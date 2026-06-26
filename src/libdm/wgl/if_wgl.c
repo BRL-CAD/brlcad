@@ -53,6 +53,8 @@
 #include "bu/str.h"
 #include "bu/snooze.h"
 #include "bu/parallel.h"
+#include "bu/binding.h"
+#include "bu/file.h"
 #include "rt/geom.h"
 #include "raytrace.h"
 #include "dm.h"
@@ -368,6 +370,56 @@ wgl_xmit_scanlines(struct fb *ifp, int ybase, int nlines, int xbase, int npix)
 }
 
 
+static void
+wgl_action_fb_print_pixel_rgb(const char *event_json, void *UNUSED(registered_data), void *event_data)
+{
+    struct fb *ifp = (struct fb *)event_data;
+    int x = -1, y = -1;
+    const char *p;
+    struct fb_pixel *wglp;
+
+    if (!ifp) return;
+
+    if ((p = strstr(event_json, "\"x\":"))) {
+        sscanf(p + 4, "%d", &x);
+    }
+    if ((p = strstr(event_json, "\"y\":"))) {
+        sscanf(p + 4, "%d", &y);
+    }
+
+    if (x < 0 || y < 0) {
+        fb_log("No RGB (outside image viewport)\n");
+        return;
+    }
+
+    wglp = (struct fb_pixel *)&ifp->i->if_mem[
+        (y*WIN(ifp)->mi_memwidth)*
+        sizeof(struct fb_pixel)];
+
+    fb_log("At image (%d, %d), real RGB=(%3d %3d %3d)\n",
+           x, y, (int)wglp[x].red, (int)wglp[x].green, (int)wglp[x].blue);
+}
+
+static void
+wgl_action_fb_close_window(const char *UNUSED(event_json), void *UNUSED(registered_data), void *event_data)
+{
+    struct fb *ifp = (struct fb *)event_data;
+    if (ifp) {
+        WGL(ifp)->alive = 0;
+    }
+}
+
+static int bindings_loaded = 0;
+static void
+wgl_init_bindings(void)
+{
+    if (bindings_loaded) return;
+    bindings_loaded = 1;
+
+    bu_binding_register_action("fb_print_pixel_rgb", wgl_action_fb_print_pixel_rgb, NULL);
+    bu_binding_register_action("fb_close_window", wgl_action_fb_close_window, NULL);
+}
+
 static LRESULT WINAPI
 MainWndProc(HWND hWnd, UINT uMsg, WPARAM wParam, LPARAM lParam)
 {
@@ -404,6 +456,12 @@ MainWndProc(HWND hWnd, UINT uMsg, WPARAM wParam, LPARAM lParam)
 		ev.x = ex;
 		ev.y = ey;
 		fb_enqueue_event(saveifp, &ev);
+	    } else {
+		int button = (uMsg == WM_LBUTTONDOWN) ? 0 : (uMsg == WM_MBUTTONDOWN) ? 1 : 2;
+		struct bu_vls ev_json = BU_VLS_INIT_ZERO;
+		bu_vls_sprintf(&ev_json, "{\"type\": \"mouse-press\", \"button\": %d, \"x\": %d, \"y\": %d}", button, ex, ey);
+		bu_binding_process_event("fb", bu_vls_cstr(&ev_json), saveifp);
+		bu_vls_free(&ev_json);
 	    }
 	    break;
 	case WM_CLOSE:
@@ -416,44 +474,15 @@ MainWndProc(HWND hWnd, UINT uMsg, WPARAM wParam, LPARAM lParam)
 	    }
 	    break;
 	case WM_LBUTTONUP:
+	case WM_MBUTTONUP:
 	case WM_RBUTTONUP:
 	    if (interactive) {
 		memset(&ev, 0, sizeof(ev));
 		ev.type = FB_EVENT_BUTTON_RELEASE;
-		ev.button = (uMsg == WM_LBUTTONUP) ? 1 : 3;
+		ev.button = (uMsg == WM_LBUTTONUP) ? 1 : (uMsg == WM_MBUTTONUP) ? 2 : 3;
 		ev.x = ex;
 		ev.y = ey;
 		fb_enqueue_event(saveifp, &ev);
-	    } else {
-		WGL(saveifp)->alive = 0;
-	    }
-	    break;
-	case WM_MBUTTONUP:
-	    if (interactive) {
-		memset(&ev, 0, sizeof(ev));
-		ev.type = FB_EVENT_BUTTON_RELEASE;
-		ev.button = 2;
-		ev.x = ex;
-		ev.y = ey;
-		fb_enqueue_event(saveifp, &ev);
-	    } else {
-		int x, y;
-		struct fb_pixel *wglp;
-
-		x = GET_X_LPARAM(lParam);
-		y = saveifp->i->if_height - GET_Y_LPARAM(lParam) - 1;
-
-		if (x < 0 || y < 0) {
-		    fb_log("No RGB (outside image viewport)\n");
-		    break;
-		}
-
-		wglp = (struct fb_pixel *)&saveifp->i->if_mem[
-		    (y*WIN(saveifp)->mi_memwidth)*
-		    sizeof(struct fb_pixel)];
-
-		fb_log("At image (%d, %d), real RGB=(%3d %3d %3d)\n",
-		       x, y, (int)wglp[x].red, (int)wglp[x].green, (int)wglp[x].blue);
 	    }
 	    break;
 	case WM_MOUSEMOVE:
@@ -474,11 +503,16 @@ MainWndProc(HWND hWnd, UINT uMsg, WPARAM wParam, LPARAM lParam)
 		/* VK codes for digits and letters coincide with ASCII */
 		ev.keycode = (int)wParam;
 		fb_enqueue_event(saveifp, &ev);
+	    } else {
+		char key_str[2] = {(char)wParam, '\0'};
+		const char *key = (wParam == VK_ESCAPE) ? "Escape" : key_str;
+		struct bu_vls ev_json = BU_VLS_INIT_ZERO;
+		bu_vls_sprintf(&ev_json, "{\"type\": \"key-press\", \"key\": \"%s\"}", key);
+		bu_binding_process_event("fb", bu_vls_cstr(&ev_json), saveifp);
+		bu_vls_free(&ev_json);
 	    }
 	    break;
 	case WM_KEYUP:
-	    if (!interactive)
-		WGL(saveifp)->alive = 0;
 	    break;
 	case WM_SIZE:
 	    if (interactive) {
@@ -719,6 +753,8 @@ wgl_open(struct fb *ifp, const char *file, int width, int height)
 
     WGL(ifp)->glxc = wglCreateContext(WGL(ifp)->hdc);
 
+    wgl_init_bindings();
+
     /* count windows */
     wgl_nwindows++;
 
@@ -825,6 +861,8 @@ open_existing(struct fb *ifp,
 
     WGL(ifp)->alive = 1;
     WGL(ifp)->firstTime = 1;
+
+    wgl_init_bindings();
 
     fb_clipper(ifp);
 

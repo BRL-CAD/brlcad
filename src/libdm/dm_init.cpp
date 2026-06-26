@@ -35,6 +35,7 @@
 
 #include "bu/defines.h"
 #include "bu/app.h"
+#include "bu/binding.h"
 #include "bu/dylib.h"
 #include "bu/file.h"
 #include "bu/malloc.h"
@@ -73,6 +74,13 @@ struct dm_backend_registry {
 
     dm_backend_registry()
     {
+	const char *dm_schema = bu_dir(NULL, 0, BU_DIR_DATA, "bindings", "dm_schema.json", NULL);
+	if (dm_schema)
+	    bu_binding_register_schema("dm", dm_schema);
+	const char *fb_schema = bu_dir(NULL, 0, BU_DIR_DATA, "bindings", "fb_schema.json", NULL);
+	if (fb_schema)
+	    bu_binding_register_schema("fb", fb_schema);
+
 	/* Built-ins must be ready before a plugin constructor can call back. */
 	for (const auto *backend : builtin_displays)
 	    display[display_key(backend)] = backend;

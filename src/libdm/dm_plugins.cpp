@@ -34,6 +34,7 @@
 #include <cstdio>
 
 #include "bu/app.h"
+#include "bu/binding.h"
 #include "bu/dylib.h"
 #include "bu/file.h"
 #include "bu/log.h"
@@ -112,6 +113,15 @@ dm_resolve_type(const char *type)
 }
 
 
+static void
+load_default_bindings()
+{
+    const char *bindings_path = bu_dir(NULL, 0, BU_DIR_DATA, "bindings", "dm_bindings.json", NULL);
+    if (bindings_path && bu_binding_load(bindings_path) < 0)
+	bu_log("libdm: unable to load bindings from %s\n", bindings_path);
+}
+
+
 extern "C" struct dm *
 dm_open(void *ctx, void *interp, const char *type, int argc, const char *argv[])
 {
@@ -130,6 +140,9 @@ dm_open(void *ctx, void *interp, const char *type, int argc, const char *argv[])
     struct dm *dmp = d->i->dm_open(ctx, interp, argc, argv);
     if (dmp && !BU_STR_EQUIV(type, key.c_str()))
 	dm_configure_x_replacement(dmp);
+
+    load_default_bindings();
+
     return dmp;
 }
 
@@ -596,6 +609,8 @@ found_interface:
 
         return FB_NULL;
     }
+    load_default_bindings();
+
     return ifp;
 }
 
