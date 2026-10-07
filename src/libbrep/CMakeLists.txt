@@ -17,6 +17,7 @@ set(
   boolean_topology.cpp
   cdt/assembly.cpp
   cdt/chart.cpp
+  cobb.cpp
   cdt/cdt.cpp
   cdt/fast.cpp
   cdt/fast_face.cpp
