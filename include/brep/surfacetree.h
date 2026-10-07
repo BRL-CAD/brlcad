@@ -100,18 +100,18 @@ namespace brlcad {
 	BBNode *getRootNode() const;
 
 	/**
-	 * Transfer a complete surface tree to a larger hierarchy. The
-	 * caller owns both the returned root and its shared m_ctree.
-	 * An unsuccessful build leaves ownership here.
+	 * Transfer ownership of the prepared surface hierarchy to a caller.
+	 * The returned node must be deleted by the caller.  After this call the
+	 * SurfaceTree destructor will not delete the hierarchy.
 	 */
-	BBNode *releaseRootNode() {
-	    BBNode *root = m_root;
-	    if (root) {
-		m_root = nullptr;
-		m_ctree = nullptr;
-	    }
-	    return root;
-	}
+	BBNode *releaseRootNode();
+
+	/**
+	 * Transfer ownership of the curve hierarchy referenced by the prepared
+	 * BBNodes to a caller.  The curve tree must outlive the BBNode hierarchy.
+	 * After this call the SurfaceTree destructor will not delete it.
+	 */
+	const CurveTree *releaseCurveTree();
 
 	/**
 	 * Calculate, using the surface bounding volume hierarchy, a uv

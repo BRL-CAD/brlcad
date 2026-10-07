@@ -263,6 +263,10 @@ add_dependencies(rt_brep_boolean_worker_test brep_boolean_worker)
 brlcad_add_test(NAME rt_brep_boolean_worker COMMAND rt_brep_boolean_worker_test)
 set_tests_properties(rt_brep_boolean_worker PROPERTIES TIMEOUT 60)
 
+# Directed analytic primitive vs converted-BRep ray intersections
+brlcad_addexec(rt_brep_ray brep_ray.cpp "librt;libbrep;libbu;${M_LIBRARY}" TEST)
+brlcad_add_test(NAME rt_brep_ray COMMAND rt_brep_ray)
+
 # stand-alone Crofton estimator tests
 brlcad_addexec(rt_crofton crofton.c "librt;libwdb;libbu;${M_LIBRARY}" TEST)
 brlcad_add_test(NAME rt_crofton COMMAND rt_crofton)
@@ -305,6 +309,7 @@ set(
   brep_boolean_tests.g
   brep_import.c
   brep_io.cpp
+  brep_ray.cpp
   canonicalize.c
   crofton.c
   cyclic_tests.g
