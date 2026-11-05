@@ -383,7 +383,11 @@ rt_eto_prep(struct soltab *stp, struct rt_db_internal *ip, struct rt_i *rtip)
 	return 1;
     }
 
-    eto->ev = fabs(cos_phi);	/* vertical component of Cu */
+    /* Preserve the tilt of C toward either side of the revolution plane.
+     * Taking the absolute value mirrors negative-tilt ETOs across that plane
+     * in the ray representation while plotting, tessellation, and B-Rep
+     * conversion all retain the signed direction. */
+    eto->ev = cos_phi;		/* vertical component of Cu */
     eto->eu = sin_phi;		/* horizontal component */
     eto->fu = -eto->ev;
     eto->fv =  eto->eu;
@@ -2388,10 +2392,6 @@ rt_eto_functab_validate(struct bu_vls *error_msg, const struct rt_db_internal *i
         bu_vls_printf(error_msg, "%s{\"problem_type\":\"zero_length_n_vector\"}", comma);
         comma = ",";
         issues++;
-    } else if (!NEAR_EQUAL(MAGSQ(eto->eto_N), 1.0, tol->dist)) {
-        bu_vls_printf(error_msg, "%s{\"problem_type\":\"n_not_unit_length\"}", comma);
-        comma = ",";
-        issues++;
     }
 
     if (MAGNITUDE(eto->eto_C) < tol->dist) {
@@ -2416,15 +2416,6 @@ rt_eto_functab_validate(struct bu_vls *error_msg, const struct rt_db_internal *i
         bu_vls_printf(error_msg, "%s{\"problem_type\":\"rd_greater_than_c\"}", comma);
         comma = ",";
         issues++;
-    }
-
-    if (MAGNITUDE(eto->eto_N) > SQRT_SMALL_FASTF && MAGNITUDE(eto->eto_C) > SQRT_SMALL_FASTF) {
-        fastf_t f = VDOT(eto->eto_N, eto->eto_C) / MAGNITUDE(eto->eto_C);
-        if (!NEAR_ZERO(f, tol->perp)) {
-            bu_vls_printf(error_msg, "%s{\"problem_type\":\"n_not_perp_c\"}", comma);
-            comma = ",";
-            issues++;
-        }
     }
 
     bu_vls_printf(error_msg, "]");
