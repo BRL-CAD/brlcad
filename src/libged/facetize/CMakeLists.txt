@@ -25,7 +25,7 @@ ged_plugin_library(ged-facetize
   ${FACETIZE_SRCS}
   INCLUDES ${CMAKE_CURRENT_SOURCE_DIR}
   LIBS ${FACETIZE_LIBS}
-  RUNTIME_DEPENDS ged_exec facetize_process
+  RUNTIME_DEPENDS ged_exec facetize_process brep_boolean_worker
   UNITY_BUILD_SKIP ${FACETIZE_SRCS}
 )
 
