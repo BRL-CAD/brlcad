@@ -765,9 +765,9 @@ static struct fb *clt_fbp = FB_NULL;
 
 
 void
-clt_connect_fb(struct fb *fbp)
+clt_connect_fb(struct fb *ifp)
 {
-    clt_fbp = fbp;
+    clt_fbp = ifp;
 }
 
 void
@@ -788,7 +788,7 @@ clt_view_init(unsigned int mode)
 }
 
 void
-clt_run(int cur_pixel, int last_pixel)
+clt_run(int start_pixel, int end_pixel)
 {
     int ibackground[3];      /* integer 0..255 version */
     int inonbackground[3];   /* integer non-background */
@@ -802,11 +802,11 @@ clt_run(int cur_pixel, int last_pixel)
     ssize_t size;
     ssize_t count;
 
-    npix = last_pixel-cur_pixel+1;
+    npix = end_pixel-start_pixel+1;
     size = npix * clt_o[1];
 
-    a_y = (int)(cur_pixel/width);
-    a_x = (int)(cur_pixel - (a_y * width));
+    a_y = (int)(start_pixel/width);
+    a_x = (int)(start_pixel - (a_y * width));
 
     /* Obtain fresh copy of global application struct */
     a = APP;
@@ -840,12 +840,12 @@ clt_run(int cur_pixel, int last_pixel)
 
     pixels = (uint8_t*)bu_calloc(size, sizeof(uint8_t), "image buffer");
 
-    clt_frame(pixels, clt_o, cur_pixel, last_pixel, width,
+    clt_frame(pixels, clt_o, start_pixel, end_pixel, width,
               ibackground, inonbackground,
 	      airdensity, haze, gamma_corr, view2model, cell_width,
               cell_height, aspect, lightmodel, APP.a_no_booleans);
 
-    pixelp = pixels + cur_pixel*clt_o[1];
+    pixelp = pixels + start_pixel*clt_o[1];
 
     if (clt_fbp != FB_NULL) {
         bu_semaphore_acquire(BU_SEM_SYSCALL);
@@ -856,7 +856,7 @@ clt_run(int cur_pixel, int last_pixel)
     }
     if (outfp) {
         bu_semaphore_acquire(BU_SEM_SYSCALL);
-        if (bu_fseek(outfp, cur_pixel*clt_o[1], 0) != 0)
+        if (bu_fseek(outfp, start_pixel*clt_o[1], 0) != 0)
             fprintf(stderr, "fseek error\n");
         if (fwrite(pixelp, size, 1, outfp) != 1)
             bu_exit(EXIT_FAILURE, "pixel fwrite error");
@@ -881,7 +881,7 @@ clt_run(int cur_pixel, int last_pixel)
     /* Tally up the statistics */
     for (cpu = 0; cpu < MAX_PSW; cpu++) {
 	if (resource[cpu].re_magic != RESOURCE_MAGIC) {
-	    bu_log("ERROR: CPU %d resources corrupted, statistics bad\n", cpu);
+	    bu_log("ERROR: CPU %zu resources corrupted, statistics bad\n", cpu);
 	    continue;
 	}
 	rt_add_res_stats(APP.a_rt_i, &resource[cpu]);
