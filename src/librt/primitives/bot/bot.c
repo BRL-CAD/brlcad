@@ -2462,7 +2462,8 @@ rt_bot_mat(struct rt_db_internal *rop, const mat_t mat, const struct rt_db_inter
     if (tip->bot_flags & RT_BOT_HAS_TEXTURE_UVS) {
 	if (!(top->bot_flags & RT_BOT_HAS_TEXTURE_UVS))
 	    return BRLCAD_ERROR;
-	if (tip->num_uvs != top->num_uvs)
+	if (tip->num_uvs != top->num_uvs ||
+	    (tip->num_uvs && (!tip->uvs || !top->uvs)))
 	    return BRLCAD_ERROR;
     }
 
