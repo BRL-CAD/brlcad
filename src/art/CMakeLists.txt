@@ -4,6 +4,8 @@ set(
   CMakeLists.txt
   art.h
   art.cpp
+  materials.h
+  materials.cpp
   brlcadplugin.h
   brlcadplugin.cpp
   tile.h
@@ -48,6 +50,7 @@ set(
   ../rt/grid.c
   ../rt/usage.cpp
   art.cpp
+  materials.cpp
   brlcadplugin.cpp
   tile.cpp
 )
