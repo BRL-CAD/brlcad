@@ -134,6 +134,7 @@ RT_DECLARE_INTERFACE(script);
 extern "C" {
 
 extern int rt_bot_normals(const struct hit *, struct soltab *, struct xray *, vect_t, vect_t);
+extern int rt_bot_surface_derivatives(struct application *, struct soltab *, const struct hit *, struct rt_surface_derivatives *);
 extern int rt_dsp_normals(const struct hit *, struct soltab *, struct xray *, vect_t, vect_t);
 
 /* generics for object manipulation, in generic.c */
@@ -252,7 +253,8 @@ const struct rt_functab OBJ[] = {
 	NULL,
 	NULL, /* validate */
 	NULL /* canonicalize */,
-	NULL /* normals */
+	NULL /* normals */,
+	NULL /* surface_derivatives */
     },
 
     {
@@ -306,7 +308,8 @@ const struct rt_functab OBJ[] = {
 	RTFUNCTAB_FUNC_SCENE_OBJ_CAST(rt_generic_scene_obj),
 	NULL, /* validate */
 	RTFUNCTAB_FUNC_CANONICALIZE_CAST(rt_tor_canonicalize) /* canonicalize */,
-	NULL /* normals */
+	NULL /* normals */,
+	NULL /* surface_derivatives */
     },
 
     {
@@ -360,7 +363,8 @@ const struct rt_functab OBJ[] = {
 	RTFUNCTAB_FUNC_SCENE_OBJ_CAST(rt_generic_scene_obj),
 	RTFUNCTAB_FUNC_VALIDATE_CAST(rt_tgc_functab_validate), /* validate */
 	RTFUNCTAB_FUNC_CANONICALIZE_CAST(rt_tgc_canonicalize) /* canonicalize */,
-	NULL /* normals */
+	NULL /* normals */,
+	NULL /* surface_derivatives */
     },
 
     {
@@ -414,7 +418,8 @@ const struct rt_functab OBJ[] = {
 	RTFUNCTAB_FUNC_SCENE_OBJ_CAST(rt_generic_scene_obj),
 	RTFUNCTAB_FUNC_VALIDATE_CAST(rt_ell_functab_validate), /* validate */
 	RTFUNCTAB_FUNC_CANONICALIZE_CAST(rt_ell_canonicalize),
-	NULL /* normals */
+	NULL /* normals */,
+	NULL /* surface_derivatives */
     },
 
     {
@@ -468,7 +473,8 @@ const struct rt_functab OBJ[] = {
 	RTFUNCTAB_FUNC_SCENE_OBJ_CAST(rt_generic_scene_obj),
 	RTFUNCTAB_FUNC_VALIDATE_CAST(rt_arb_functab_validate), /* validate */
 	RTFUNCTAB_FUNC_CANONICALIZE_CAST(rt_arb_canonicalize) /* canonicalize */,
-	NULL /* normals */
+	NULL /* normals */,
+	NULL /* surface_derivatives */
     },
 
     {
@@ -522,7 +528,8 @@ const struct rt_functab OBJ[] = {
 	RTFUNCTAB_FUNC_SCENE_OBJ_CAST(rt_generic_scene_obj),
 	NULL, /* validate */
 	NULL /* canonicalize */,
-	NULL /* normals */
+	NULL /* normals */,
+	NULL /* surface_derivatives */
     },
 
     {
@@ -576,7 +583,8 @@ const struct rt_functab OBJ[] = {
 	RTFUNCTAB_FUNC_SCENE_OBJ_CAST(rt_generic_scene_obj),
 	NULL, /* validate */
 	RTFUNCTAB_FUNC_CANONICALIZE_CAST(rt_hlf_canonicalize),
-	NULL /* normals */
+	NULL /* normals */,
+	NULL /* surface_derivatives */
     },
 
     {
@@ -630,7 +638,8 @@ const struct rt_functab OBJ[] = {
 	RTFUNCTAB_FUNC_SCENE_OBJ_CAST(rt_generic_scene_obj),
 	NULL, /* validate */
 	RTFUNCTAB_FUNC_CANONICALIZE_CAST(rt_tgc_canonicalize) /* canonicalize */,
-	NULL /* normals */
+	NULL /* normals */,
+	NULL /* surface_derivatives */
     },
 
     {
@@ -684,7 +693,8 @@ const struct rt_functab OBJ[] = {
 	NULL  /* scene_obj */,
 	NULL, /* validate */
 	NULL /* canonicalize */,
-	NULL /* normals */
+	NULL /* normals */,
+	NULL /* surface_derivatives */
     },
 
     {
@@ -738,7 +748,8 @@ const struct rt_functab OBJ[] = {
 	RTFUNCTAB_FUNC_SCENE_OBJ_CAST(rt_generic_scene_obj),
 	NULL, /* validate */
 	NULL /* canonicalize */,
-	NULL /* normals */
+	NULL /* normals */,
+	NULL /* surface_derivatives */
     },
 
     {
@@ -792,7 +803,8 @@ const struct rt_functab OBJ[] = {
 	RTFUNCTAB_FUNC_SCENE_OBJ_CAST(rt_generic_scene_obj),
 	NULL, /* validate */
 	RTFUNCTAB_FUNC_CANONICALIZE_CAST(rt_ell_canonicalize),
-	NULL /* normals */
+	NULL /* normals */,
+	NULL /* surface_derivatives */
     },
 
     {
@@ -846,7 +858,8 @@ const struct rt_functab OBJ[] = {
 	RTFUNCTAB_FUNC_SCENE_OBJ_CAST(rt_generic_scene_obj),
 	NULL, /* validate */
 	NULL /* canonicalize */,
-	NULL /* normals */
+	NULL /* normals */,
+	NULL /* surface_derivatives */
     },
 
     {
@@ -900,7 +913,8 @@ const struct rt_functab OBJ[] = {
 	RTFUNCTAB_FUNC_SCENE_OBJ_CAST(rt_generic_scene_obj),
 	NULL, /* validate */
 	NULL /* canonicalize */,
-	NULL /* normals */
+	NULL /* normals */,
+	NULL /* surface_derivatives */
     },
 
     {
@@ -954,7 +968,8 @@ const struct rt_functab OBJ[] = {
 	RTFUNCTAB_FUNC_SCENE_OBJ_CAST(rt_generic_scene_obj),
 	NULL, /* validate */
 	NULL /* canonicalize */,
-	NULL /* normals */
+	NULL /* normals */,
+	NULL /* surface_derivatives */
     },
 
     {
@@ -1008,7 +1023,8 @@ const struct rt_functab OBJ[] = {
 	RTFUNCTAB_FUNC_SCENE_OBJ_CAST(rt_generic_scene_obj),
 	NULL, /* validate */
 	NULL /* canonicalize */,
-	NULL /* normals */
+	NULL /* normals */,
+	NULL /* surface_derivatives */
     },
 
     {
@@ -1062,7 +1078,8 @@ const struct rt_functab OBJ[] = {
 	RTFUNCTAB_FUNC_SCENE_OBJ_CAST(rt_generic_scene_obj),
 	NULL, /* validate */
 	NULL /* canonicalize */,
-	NULL /* normals */
+	NULL /* normals */,
+	NULL /* surface_derivatives */
     },
 
     {
@@ -1116,7 +1133,8 @@ const struct rt_functab OBJ[] = {
 	RTFUNCTAB_FUNC_SCENE_OBJ_CAST(rt_generic_scene_obj),
 	NULL, /* validate */
 	RTFUNCTAB_FUNC_CANONICALIZE_CAST(rt_part_canonicalize) /* canonicalize */,
-	NULL /* normals */
+	NULL /* normals */,
+	NULL /* surface_derivatives */
     },
 
     {
@@ -1170,7 +1188,8 @@ const struct rt_functab OBJ[] = {
 	RTFUNCTAB_FUNC_SCENE_OBJ_CAST(rt_generic_scene_obj),
 	RTFUNCTAB_FUNC_VALIDATE_CAST(rt_rpc_functab_validate), /* validate */
 	RTFUNCTAB_FUNC_CANONICALIZE_CAST(rt_rpc_canonicalize) /* canonicalize */,
-	NULL /* normals */
+	NULL /* normals */,
+	NULL /* surface_derivatives */
     },
 
     {
@@ -1224,7 +1243,8 @@ const struct rt_functab OBJ[] = {
 	RTFUNCTAB_FUNC_SCENE_OBJ_CAST(rt_generic_scene_obj),
 	RTFUNCTAB_FUNC_VALIDATE_CAST(rt_rhc_functab_validate), /* validate */
 	RTFUNCTAB_FUNC_CANONICALIZE_CAST(rt_rhc_canonicalize) /* canonicalize */,
-	NULL /* normals */
+	NULL /* normals */,
+	NULL /* surface_derivatives */
     },
 
     {
@@ -1278,7 +1298,8 @@ const struct rt_functab OBJ[] = {
 	RTFUNCTAB_FUNC_SCENE_OBJ_CAST(rt_generic_scene_obj),
 	RTFUNCTAB_FUNC_VALIDATE_CAST(rt_epa_functab_validate), /* validate */
 	RTFUNCTAB_FUNC_CANONICALIZE_CAST(rt_epa_canonicalize) /* canonicalize */,
-	NULL /* normals */
+	NULL /* normals */,
+	NULL /* surface_derivatives */
     },
 
     {
@@ -1332,7 +1353,8 @@ const struct rt_functab OBJ[] = {
 	RTFUNCTAB_FUNC_SCENE_OBJ_CAST(rt_generic_scene_obj),
 	RTFUNCTAB_FUNC_VALIDATE_CAST(rt_ehy_functab_validate), /* validate */
 	RTFUNCTAB_FUNC_CANONICALIZE_CAST(rt_ehy_canonicalize) /* canonicalize */,
-	NULL /* normals */
+	NULL /* normals */,
+	NULL /* surface_derivatives */
     },
 
     {
@@ -1386,7 +1408,8 @@ const struct rt_functab OBJ[] = {
 	RTFUNCTAB_FUNC_SCENE_OBJ_CAST(rt_generic_scene_obj),
 	RTFUNCTAB_FUNC_VALIDATE_CAST(rt_eto_functab_validate), /* validate */
 	RTFUNCTAB_FUNC_CANONICALIZE_CAST(rt_eto_canonicalize) /* canonicalize */,
-	NULL /* normals */
+	NULL /* normals */,
+	NULL /* surface_derivatives */
     },
 
     {
@@ -1440,7 +1463,8 @@ const struct rt_functab OBJ[] = {
 	RTFUNCTAB_FUNC_SCENE_OBJ_CAST(rt_generic_scene_obj),
 	NULL, /* validate */
 	NULL /* canonicalize */,
-	NULL /* normals */
+	NULL /* normals */,
+	NULL /* surface_derivatives */
     },
 
     {
@@ -1494,7 +1518,8 @@ const struct rt_functab OBJ[] = {
 	RTFUNCTAB_FUNC_SCENE_OBJ_CAST(rt_generic_scene_obj),
 	NULL, /* validate */
 	NULL /* canonicalize */,
-	NULL /* normals */
+	NULL /* normals */,
+	NULL /* surface_derivatives */
     },
 
     {
@@ -1548,7 +1573,8 @@ const struct rt_functab OBJ[] = {
 	RTFUNCTAB_FUNC_SCENE_OBJ_CAST(rt_generic_scene_obj),
 	NULL, /* validate */
 	NULL /* canonicalize */,
-	NULL /* normals */
+	NULL /* normals */,
+	NULL /* surface_derivatives */
     },
 
     {
@@ -1602,7 +1628,8 @@ const struct rt_functab OBJ[] = {
 	RTFUNCTAB_FUNC_SCENE_OBJ_CAST(rt_generic_scene_obj),
 	NULL, /* validate */
 	NULL /* canonicalize */,
-	RTFUNCTAB_FUNC_NORMALS_CAST(rt_dsp_normals)
+	RTFUNCTAB_FUNC_NORMALS_CAST(rt_dsp_normals),
+	NULL /* surface_derivatives */
     },
 
     {
@@ -1656,7 +1683,8 @@ const struct rt_functab OBJ[] = {
 	RTFUNCTAB_FUNC_SCENE_OBJ_CAST(rt_generic_scene_obj),
 	NULL, /* validate */
 	NULL /* canonicalize */,
-	NULL /* normals */
+	NULL /* normals */,
+	NULL /* surface_derivatives */
     },
 
     {
@@ -1710,7 +1738,8 @@ const struct rt_functab OBJ[] = {
 	RTFUNCTAB_FUNC_SCENE_OBJ_CAST(rt_generic_scene_obj),
 	NULL, /* validate */
 	NULL /* canonicalize */,
-	NULL /* normals */
+	NULL /* normals */,
+	NULL /* surface_derivatives */
     },
 
     {
@@ -1764,7 +1793,8 @@ const struct rt_functab OBJ[] = {
 	RTFUNCTAB_FUNC_SCENE_OBJ_CAST(rt_generic_scene_obj),
 	NULL, /* validate */
 	NULL /* canonicalize */,
-	NULL /* normals */
+	NULL /* normals */,
+	NULL /* surface_derivatives */
     },
 
     {
@@ -1818,7 +1848,8 @@ const struct rt_functab OBJ[] = {
 	RTFUNCTAB_FUNC_SCENE_OBJ_CAST(rt_generic_scene_obj),
 	NULL, /* validate */
 	NULL /* canonicalize */,
-	NULL /* normals */
+	NULL /* normals */,
+	NULL /* surface_derivatives */
     },
 
     {
@@ -1872,7 +1903,8 @@ const struct rt_functab OBJ[] = {
 	NULL   /* scene_obj */,
 	RTFUNCTAB_FUNC_VALIDATE_CAST(rt_bot_functab_validate), /* validate */
 	RTFUNCTAB_FUNC_CANONICALIZE_CAST(rt_bot_canonicalize) /* canonicalize */,
-	RTFUNCTAB_FUNC_NORMALS_CAST(rt_bot_normals)
+	RTFUNCTAB_FUNC_NORMALS_CAST(rt_bot_normals),
+	RTFUNCTAB_FUNC_SURFACE_DERIVATIVES_CAST(rt_bot_surface_derivatives)
     },
 
     {
@@ -1926,7 +1958,8 @@ const struct rt_functab OBJ[] = {
 	NULL   /* scene_obj */,
 	NULL, /* validate */
 	NULL /* canonicalize */,
-	NULL /* normals */
+	NULL /* normals */,
+	NULL /* surface_derivatives */
     },
 
     {
@@ -1982,7 +2015,8 @@ const struct rt_functab OBJ[] = {
 	NULL  /* scene_obj */,
 	NULL, /* validate */
 	NULL /* canonicalize */,
-	NULL /* normals */
+	NULL /* normals */,
+	NULL /* surface_derivatives */
     },
 
     {
@@ -2036,7 +2070,8 @@ const struct rt_functab OBJ[] = {
 	NULL  /* scene_obj */,
 	NULL, /* validate */
 	NULL /* canonicalize */,
-	NULL /* normals */
+	NULL /* normals */,
+	NULL /* surface_derivatives */
     },
 
     {
@@ -2092,7 +2127,8 @@ const struct rt_functab OBJ[] = {
 	NULL  /* scene_obj */,
 	NULL, /* validate */
 	NULL /* canonicalize */,
-	NULL /* normals */
+	NULL /* normals */,
+	NULL /* surface_derivatives */
     },
 
     {
@@ -2146,7 +2182,8 @@ const struct rt_functab OBJ[] = {
 	RTFUNCTAB_FUNC_SCENE_OBJ_CAST(rt_generic_scene_obj),
 	NULL, /* validate */
 	RTFUNCTAB_FUNC_CANONICALIZE_CAST(rt_superell_canonicalize) /* canonicalize */,
-	NULL /* normals */
+	NULL /* normals */,
+	NULL /* surface_derivatives */
     },
 
     {
@@ -2200,7 +2237,8 @@ const struct rt_functab OBJ[] = {
 	RTFUNCTAB_FUNC_SCENE_OBJ_CAST(rt_generic_scene_obj),
 	NULL, /* validate */
 	NULL /* canonicalize */,
-	NULL /* normals */
+	NULL /* normals */,
+	NULL /* surface_derivatives */
     },
 
     {
@@ -2254,7 +2292,8 @@ const struct rt_functab OBJ[] = {
 	NULL   /* scene_obj */,
 	NULL, /* validate */
 	NULL /* canonicalize */,
-	NULL /* normals */
+	NULL /* normals */,
+	NULL /* surface_derivatives */
     },
 
     {
@@ -2308,7 +2347,8 @@ const struct rt_functab OBJ[] = {
 	RTFUNCTAB_FUNC_SCENE_OBJ_CAST(rt_generic_scene_obj),
 	NULL, /* validate */
 	NULL /* canonicalize */,
-	NULL /* normals */
+	NULL /* normals */,
+	NULL /* surface_derivatives */
     },
 
     {
@@ -2362,7 +2402,8 @@ const struct rt_functab OBJ[] = {
 	RTFUNCTAB_FUNC_SCENE_OBJ_CAST(rt_generic_scene_obj),
 	NULL, /* validate */
 	NULL /* canonicalize */,
-	NULL /* normals */
+	NULL /* normals */,
+	NULL /* surface_derivatives */
     },
 
     {
@@ -2416,7 +2457,8 @@ const struct rt_functab OBJ[] = {
 	RTFUNCTAB_FUNC_SCENE_OBJ_CAST(rt_generic_scene_obj),
 	NULL, /* validate */
 	NULL /* canonicalize */,
-	NULL /* normals */
+	NULL /* normals */,
+	NULL /* surface_derivatives */
     },
 
     {
@@ -2470,7 +2512,8 @@ const struct rt_functab OBJ[] = {
 	RTFUNCTAB_FUNC_SCENE_OBJ_CAST(rt_generic_scene_obj),
 	NULL, /* validate */
 	NULL /* canonicalize */,
-	NULL /* normals */
+	NULL /* normals */,
+	NULL /* surface_derivatives */
     },
 
     {
@@ -2524,7 +2567,8 @@ const struct rt_functab OBJ[] = {
 	RTFUNCTAB_FUNC_SCENE_OBJ_CAST(rt_generic_scene_obj),
 	NULL, /* validate */
 	NULL /* canonicalize */,
-	NULL /* normals */
+	NULL /* normals */,
+	NULL /* surface_derivatives */
     },
 
     {
@@ -2578,7 +2622,8 @@ const struct rt_functab OBJ[] = {
 	RTFUNCTAB_FUNC_SCENE_OBJ_CAST(rt_generic_scene_obj),
 	NULL, /* validate */
 	NULL /* canonicalize */,
-	NULL /* normals */
+	NULL /* normals */,
+	NULL /* surface_derivatives */
     },
 
 
@@ -2633,7 +2678,8 @@ const struct rt_functab OBJ[] = {
 	RTFUNCTAB_FUNC_SCENE_OBJ_CAST(rt_generic_scene_obj),
 	NULL, /* validate */
 	NULL /* canonicalize */,
-	NULL /* normals */
+	NULL /* normals */,
+	NULL /* surface_derivatives */
     },
 
 
@@ -2688,7 +2734,8 @@ const struct rt_functab OBJ[] = {
 	NULL  /* scene_obj */,
 	NULL, /* validate */
 	NULL /* canonicalize */,
-	NULL /* normals */
+	NULL /* normals */,
+	NULL /* surface_derivatives */
     },
 
     {
@@ -2742,7 +2789,8 @@ const struct rt_functab OBJ[] = {
 	NULL  /* scene_obj */,
 	NULL, /* validate */
 	NULL /* canonicalize */,
-	NULL /* normals */
+	NULL /* normals */,
+	NULL /* surface_derivatives */
     },
 
     {
@@ -2796,7 +2844,8 @@ const struct rt_functab OBJ[] = {
 	NULL  /* scene_obj */,
 	NULL, /* validate */
 	NULL /* canonicalize */,
-	NULL /* normals */
+	NULL /* normals */,
+	NULL /* surface_derivatives */
     }
 };
 

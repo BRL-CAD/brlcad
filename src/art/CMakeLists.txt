@@ -66,8 +66,6 @@ target_compile_definitions(art PRIVATE "APPLESEED_ROOT=\"${APPLESEED_CONF_ROOT}\
 target_include_directories(art BEFORE PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
 target_include_directories(art SYSTEM PRIVATE ${Appleseed_INCLUDE_DIRS})
 
-<<<<<<< HEAD
-=======
 if(BUILD_TESTING)
   brlcad_addexec(art_intersection_test "intersections_test.cpp;brlcadplugin.cpp" "${ART_LIBS};libwdb" TEST)
   set_target_properties(art_intersection_test PROPERTIES UNITY_BUILD OFF)
@@ -77,7 +75,6 @@ endif()
 
 # copy precompiled appleseed.dll into same dir as art.exe
 
->>>>>>> acc5a75952 (Own prepared geometry and query resources in art objects)
 if(CMAKE_SHARED_LIBRARY_SUFFIX STREQUAL ".dll")
   # Locate the runtime separately from MSVC and MinGW import library names.
   get_filename_component(appleseed_library_dir "${Appleseed_LIBRARY}" DIRECTORY)
