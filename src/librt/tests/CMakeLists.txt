@@ -17,6 +17,9 @@ brlcad_add_test(NAME rt_v4_region COMMAND rt_v4_region_test)
 brlcad_addexec(rt_instance_paths instance_paths.cpp "librt;libwdb;libbu" TEST)
 brlcad_add_test(NAME rt_instance_paths COMMAND rt_instance_paths)
 
+brlcad_addexec(rt_db_open_modes db_open_modes.cpp "librt;libwdb;libbu" TEST)
+brlcad_add_test(NAME rt_db_open_modes COMMAND rt_db_open_modes)
+
 if(TARGET librt-static)
   brlcad_addexec(rt_static_init static_init.cpp "librt-static;${M_LIBRARY}" TEST)
   brlcad_add_test(NAME rt_static_init COMMAND rt_static_init)
@@ -262,6 +265,7 @@ set(
   datum_annot_semantics.c
   db_anim.c
   db_name.c
+  db_open_modes.cpp
   default_object.c
   dsp_raytrace_check.c
   dsp_sa_vol_check.c
