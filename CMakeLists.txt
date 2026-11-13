@@ -3485,6 +3485,11 @@ if(TARGET libdm AND LIBDM_STATIC_CORE)
   set(BRLCAD_FIND_DEP_OSMESA "find_dependency(OSMESA MODULE)")
 endif()
 
+set(BRLCAD_FIND_DEP_OPENEXR "")
+if(TARGET libicv)
+  set(BRLCAD_FIND_DEP_OPENEXR "find_dependency(OpenEXR 3.5 CONFIG)")
+endif()
+
 set(BRLCAD_HAVE_TCL FALSE)
 if(BRLCAD_ENABLE_TCL)
   set(BRLCAD_HAVE_TCL TRUE)
