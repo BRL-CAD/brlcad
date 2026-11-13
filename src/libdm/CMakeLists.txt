@@ -40,6 +40,7 @@ set_property(
 )
 
 brlcad_find_package(PNG REQUIRED)
+brlcad_find_package(STRUETYPE REQUIRED)
 
 set(DM_LOCAL_INCLUDE_DIRS
   ${CMAKE_CURRENT_SOURCE_DIR}
