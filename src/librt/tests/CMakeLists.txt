@@ -248,6 +248,9 @@ brlcad_add_test(NAME rt_obj_dispatch COMMAND rt_obj_dispatch)
 brlcad_addexec(rt_eto_wireframe eto_wireframe.c "librt;libbu;${M_LIBRARY}" TEST)
 brlcad_add_test(NAME rt_eto_wireframe COMMAND rt_eto_wireframe)
 
+brlcad_addexec(rt_joint joint.c "${RT_TEST_LIBS}" TEST)
+brlcad_add_test(NAME rt_joint COMMAND rt_joint)
+
 set(
   distcheck_files
   CMakeLists.txt
@@ -270,6 +273,7 @@ set(
   dsp_sa_vol_check.c
   extreme_ssi_test.g
   invalid_inmem.c
+  joint.c
   lcomb_large.c
   matrix_tests.g
   metaball_adjust.c
