@@ -1551,7 +1551,7 @@ art_cm_end(const int UNUSED(argc), const char** UNUSED(argv))
     if (!inspect_materials && !art_prepare_geometry(APP.a_rt_i))
 	return -1;
     const std::string filename = art_frame_filename(outputfile, curframe);
-    return art_process_scene(false, filename.c_str()) ? 0 : -1;
+    return art_process_scene(framebuffer != nullptr, filename.c_str()) ? 0 : -1;
 }
 
 
