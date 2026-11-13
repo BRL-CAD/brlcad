@@ -37,7 +37,7 @@ add_definitions(-DUSE_MGL_NAMESPACE)
 
 set(SWRAST_SRCS ${SWRAST_SRCS} ${swrast_moc_srcs})
 
-set(swrast_linklibs libdm libbu ${OSMESA_LIBRARY})
+set(swrast_linklibs libdm libbu STRUETYPE::STRUETYPE ${OSMESA_LIBRARY})
 if(BRLCAD_ENABLE_QT)
   list(APPEND swrast_linklibs libqtcad)
   if(Qt6Widgets_FOUND)
