@@ -25,6 +25,7 @@ if(BRLCAD_ENABLE_TK)
     set(TKSWRAST_LIBS
       libdm
       libbu
+      STRUETYPE::STRUETYPE
       ${TCL_LIBRARY}
       ${TK_LIBRARY}
     )

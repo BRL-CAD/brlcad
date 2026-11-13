@@ -24,7 +24,7 @@ include_directories(
 # system OpenGL libs
 add_definitions(-DUSE_MGL_NAMESPACE)
 
-set(swrast_linklibs libdm libbu OSMESA::OSMESA)
+set(swrast_linklibs libdm libbu STRUETYPE::STRUETYPE OSMESA::OSMESA)
 
 dm_plugin_library(dm-swrast
   ${SWRAST_SRCS}

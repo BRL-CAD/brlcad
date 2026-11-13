@@ -18,6 +18,7 @@ if(BRLCAD_ENABLE_QT AND BRLCAD_ENABLE_OPENGL AND OPENGL_TARGETS)
   set(qtgl_linklibs
     libdm
     libbu
+    STRUETYPE::STRUETYPE
   )
 
   if(Qt6Widgets_FOUND)
