@@ -11,13 +11,24 @@ joint - manage kinematic joint and constraint data for articulated models
 [source]
 ----
 joint subcommand [args]
+joint object joint_name operation [args]
+joint legacy subcommand [args]
 ----
 
 
 [[description]]
 == DESCRIPTION
 
-The *joint* command manages kinematic joint and constraint data used to describe articulated geometry models. Joints define degrees of freedom between parts, and constraints restrict that motion.
+The *joint* command is the front door for articulated model operations.
+The *object* namespace operates on persistent database-backed joint objects.
+The *legacy* namespace explicitly selects the transient file-loaded joint and
+constraint implementation.  Existing unnamespaced legacy forms remain aliases
+for compatibility.
+
+Database-backed joints define stable parent and child links, optional geometry
+path bindings, rigid attachment frames, ordered degrees of freedom, and an
+affine pose.  Object operations include `show`, `validate`, `matrix`, `apply`,
+`position`, and `pose`; see *joint2*(nged) for their current behavior.
 
 This command reads legacy text definitions. Joint moves are stored as animation transforms for the open database, not as edits to the geometry. Use *saveview* to export a posed raytrace script before closing MGED. The experimental *joint2* command instead operates on database joint primitives.
 
@@ -26,6 +37,14 @@ This command reads legacy text definitions. Joint moves are stored as animation 
 [cols="1,2,3"]
 |===
 |Subcommand |Arguments |Description
+
+|`object`
+|joint_name operation [args]
+|Operate on a persistent database-backed joint object.
+
+|`legacy`
+|subcommand [args]
+|Explicitly select the transient legacy implementation.
 
 |`?`
 |[commands]
@@ -106,6 +125,18 @@ redraw man.g
 ----
 
 The setup groups the existing shapes into limbs, neck and head without changing their rest positions. The `-m` option skips the grip mesh on load; these examples do not use grips. Run the saved view with `sh woodsman-posed.sh` where `rt` is on the executable search path, or use the batch example below to render PNGs directly on Windows or Unix.
+
+[discrete]
+=== Position a database-backed joint
+
+[source,console]
+----
+mged> joint object elbow.j position 0 45
+mged> joint object elbow.j apply
+----
+
+This sets the first degree of freedom and applies the resulting relationship
+matrix to the bound child geometry instance.
 
 [discrete]
 === Articulate ktank

@@ -3535,7 +3535,12 @@ ged_joint_core(struct ged *gedp, int argc, const char *argv[])
     argc--;
     argv++;
 
-    status = joint_cmd(gedp, argc, argv, &joint_tab[0]);
+    if (argc > 0 && BU_STR_EQUAL(argv[0], "object"))
+	status = _ged_joint_object_core(gedp, argc - 1, argv + 1);
+    else if (argc > 0 && BU_STR_EQUAL(argv[0], "legacy"))
+	status = joint_cmd(gedp, argc - 1, argv + 1, &joint_tab[0]);
+    else
+	status = joint_cmd(gedp, argc, argv, &joint_tab[0]);
 
     if (status == BRLCAD_OK)
 	return BRLCAD_OK;
