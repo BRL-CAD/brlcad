@@ -40,6 +40,7 @@ model/stl					stl
 model/vnd.blender				blend
 model/vnd.brlcad+binary				g brlcad
 model/vnd.brlcad+asc				asc
+model/vnd.brlcad+json				gson
 model/vnd.fastgen				bdf fas fg fg4
 model/vnd.gift					cg comgeom
 model/vnd.intaval				tgf
