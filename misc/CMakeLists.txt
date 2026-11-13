@@ -117,6 +117,7 @@ set(
   macosx/openUp.c
   mime.types
   mime_cad.types
+  mime_extensions.types
   cpack/exe/header.bmp
   cpack/exe/sidebar.bmp
   cpack/icons/brlcad.ico
