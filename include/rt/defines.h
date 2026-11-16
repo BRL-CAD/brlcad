@@ -115,7 +115,7 @@
  * NOTE: must update the non-geometric object id's below the
  * ADD_BELOW_HERE marker
  */
-#define ID_MAX_SOLID    48      /**< @brief Maximum defined ID_xxx for solids */
+#define ID_MAX_SOLID    49      /**< @brief Maximum defined ID_xxx for solids */
 
 /*
  * Non-geometric objects
@@ -126,6 +126,7 @@
 #define ID_UNUSED2      34      /**< @brief UNUSED (placeholder) */
 #define ID_CONSTRAINT   39      /**< @brief Constraint object */
 #define ID_MATERIAL     46      /**< @brief Material object */
+#define ID_ANIMATION    48      /**< @brief Animation channels */
 
 /* - ADD_BELOW_HERE - */
 /* superellipsoid should be 31, but is not v5 compatible */
@@ -140,7 +141,7 @@
 #define ID_DATUM        44      /**< @brief Datum references */
 #define ID_SCRIPT       45      /**< @brief Script */
 #define ID_VDB          47      /**< @brief OpenVDB sparse field */
-#define ID_MAXIMUM      48      /**< @brief Maximum defined ID_xxx value */
+#define ID_MAXIMUM      49      /**< @brief Maximum defined ID_xxx value */
 
 
 /* Used when instructing whether lower nodes in trees override higher nodes
