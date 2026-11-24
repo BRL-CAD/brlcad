@@ -40,7 +40,7 @@ target_include_directories(
 )
 add_dependencies(nirt-core nirt_debug_cmd)
 
-brlcad_addexec(nirt "main.cpp;options.cpp" "nirt-core;librt;libbu;${LINENOISE_LIBRARIES};${M_LIBRARY}")
+brlcad_addexec(nirt "main.cpp;options.cpp" "nirt-core;librt;libbu;${LINENOISE_LIBRARIES};${M_LIBRARY}" ARG_SCHEMA)
 if(TARGET nirt)
   add_dependencies(nirt nirt_debug_cmd)
 endif()
@@ -91,7 +91,7 @@ if(TARGET libtclcad)
   endif()
 endif()
 
-brlcad_addexec(showshot showshot.c "libbn;${M_LIBRARY}")
+brlcad_addexec(showshot showshot.c "libbn;${M_LIBRARY}" ARG_SCHEMA)
 
 cmakefiles(
   CMakeLists.txt

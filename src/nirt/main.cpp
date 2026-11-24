@@ -46,8 +46,8 @@ extern "C" b_off_t ftello(FILE *);
 #include "vmath.h"
 #include "brlcad_ident.h"
 #include "bu/app.h"
+#include "bu/arg.h"
 #include "bu/env.h"
-#include "bu/opt.h"
 #include "bu/path.h"
 #include "bu/process.h"
 #include "bu/units.h"
@@ -167,7 +167,7 @@ nirt_runtime_command(struct nirt_runtime *runtime, const char *script)
 }
 
 
-/* TODO - need some libbu mechanism for subcommands a.l.a. bu_opt... */
+/* TODO - publish these subcommands using command metadata. */
 struct nirt_help_desc {
     const char *cmd;
     const char *desc;
@@ -694,9 +694,6 @@ main(int argc, const char **argv)
 	bu_vls_printf(&launch_cmd, "%s", argv[argc-1]);
     }
 
-    /* Let libbu know where we are */
-    bu_setprogname(argv[0]);
-
     argv++; argc--;
 
     ac = bu_arg_schema_parse(schema, &optv, &optparse_msg, argc,
@@ -1054,4 +1051,3 @@ done:
 // c-file-style: "stroustrup"
 // End:
 // ex: shiftwidth=4 tabstop=8
-
