@@ -105,7 +105,7 @@ endif()
 
 set(TTCP_SOURCE ttcp.c)
 if(COMMAND brlcad_addexec)
-  brlcad_addexec(ttcp ${TTCP_SOURCE} "${TTCP_LIBRARIES}" FOLDER Util)
+  brlcad_addexec(ttcp ${TTCP_SOURCE} "${TTCP_LIBRARIES}" FOLDER Util SELF_CONTAINED_OPTIONS)
 else()
   add_executable(ttcp ${TTCP_SOURCE})
   if(TTCP_LIBRARIES)
