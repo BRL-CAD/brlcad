@@ -9,11 +9,12 @@ graph - Layout and export the object-reference graph of a geometry database.
 
 == SYNOPSIS
 
-[source]
-----
-graph [options] [output.svg|output.json|output.txt]
-graph --igraph [show|positions]
-----
+// BEGIN GENERATED BU_ARG SYNOPSIS
+[verse]
+*graph* [*-h*] [*--tree*] [*--skip-routing*] [*--depth* _depth_] [*--root-obj* _object_]...
+      [*-l* _method_] [*--layout-option* _name=value_]... [*-f* _format_] [*--igraph*]
+      [_output_or_operation_]
+// END GENERATED BU_ARG SYNOPSIS
 
 == DESCRIPTION
 
