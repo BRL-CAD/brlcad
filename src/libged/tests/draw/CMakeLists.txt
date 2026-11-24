@@ -99,6 +99,7 @@ cmakefiles(
   moss.g
   moss.png
   rook.g
+  test_opts.h
   ${draw_test_common_srcs}
   ${basic_view_test_srcs}
   ${basic_view_test_ctrls}

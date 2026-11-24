@@ -33,6 +33,7 @@
 #endif
 
 #include "bu/app.h"
+#include "bu/arg.h"
 #include "bu/process.h"
 #include "bu/str.h"
 #include "dm.h"
@@ -288,6 +289,16 @@ ged_rtwizard_core(struct ged *gedp, int argc, const char *argv[])
 }
 
 
+static const struct bu_arg_operand rtwizard_schema_operands[] = {
+    BU_ARG_OPERAND("arguments", BU_ARG_VALUE_RAW, 0, BU_ARG_COUNT_UNLIMITED,
+	"Arguments passed to rtwizard", NULL),
+    BU_ARG_OPERAND_NULL
+};
+const struct bu_arg_schema rtwizard_cmd_schema = {
+    "rtwizard", "Launch rtwizard for the current view", NULL,
+    rtwizard_schema_operands, BU_ARG_PARSE_STOP_AT_FIRST_OPERAND,
+    BU_ARG_SCHEMA_CONSTRAINTS(NULL, NULL)
+};
 /*
  * Local Variables:
  * mode: C

@@ -101,6 +101,15 @@ ged_fbclear_core(struct ged *gedp, int argc, const char *argv[])
     return BRLCAD_OK;
 }
 
+static const struct bu_arg_operand fbclear_schema_operands[] = {
+    BU_ARG_OPERAND("color", BU_ARG_VALUE_COLOR, 0, 1,
+	"Optional packed RGB color", NULL),
+    BU_ARG_OPERAND_NULL
+};
+const struct bu_arg_schema fbclear_cmd_schema = {
+    "fbclear", "Clear the framebuffer", NULL, fbclear_schema_operands,
+    BU_ARG_PARSE_STOP_AT_FIRST_OPERAND, BU_ARG_SCHEMA_CONSTRAINTS(NULL, NULL)
+};
 /*
  * Local Variables:
  * mode: C
