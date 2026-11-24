@@ -50,7 +50,6 @@
 #include "bu/cmd.h"
 #include "bu/env.h"
 #include "bu/file.h"
-#include "bu/opt.h"
 #include "bu/path.h"
 #include "bu/sort.h"
 #include "bu/str.h"
@@ -647,23 +646,6 @@ _ged_vls_col_pr4v(struct bu_vls *vls,
 }
 
 /*********************************************************/
-
-void
-_ged_cmd_help(struct ged *gedp, const char *usage, struct bu_opt_desc *d)
-{
-    struct bu_vls str = BU_VLS_INIT_ZERO;
-    char *option_help;
-
-    bu_vls_sprintf(&str, "%s", usage);
-
-    if ((option_help = bu_opt_describe(d, NULL))) {
-	bu_vls_printf(&str, "Options:\n%s\n", option_help);
-	bu_free(option_help, "help str");
-    }
-
-    bu_vls_vlscat(gedp->ged_result_str, &str);
-    bu_vls_free(&str);
-}
 
 /* Sort the argv array to list existing objects first and everything else at
  * the end.  Returns the number of argv entries where db_lookup failed */

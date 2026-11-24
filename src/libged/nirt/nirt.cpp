@@ -58,7 +58,7 @@
 
 #include "bn.h"
 #include "bu/app.h"
-#include "bu/cmd.h"
+#include "bu/arg.h"
 #include "bu/file.h"
 #include "bu/interrupt.h"
 #include "bu/snooze.h"
@@ -103,6 +103,22 @@ static const int NIRT_TERMINATE_TIMEOUT_MS = 1000;
 static const size_t NIRT_RESPONSE_HEADER_MAX = 128;
 static const size_t NIRT_RESPONSE_MAX = 64 * 1024 * 1024;
 static const size_t NIRT_DIAGNOSTIC_MAX = 64 * 1024;
+
+struct ged_nirt_args {
+    struct nirt_cli_opt_vals nirt;
+    int reset_session;
+    int request_timeout_ms;
+};
+
+static const struct bu_arg_option ged_nirt_options[] = {
+    BU_ARG_FLAG(NULL, "reset", struct ged_nirt_args, reset_session,
+	"Reset persistent state before this request"),
+    BU_ARG_VALUE_VALIDATE(NULL, "timeout-ms", struct ged_nirt_args,
+	request_timeout_ms, BU_ARG_VALUE_INTEGER,
+	bu_arg_positive_integer_validate, "milliseconds",
+	"Set the maximum GED request duration"),
+    BU_ARG_OPTION_NULL
+};
 
 enum nirt_write_status {
     NIRT_WRITE_PENDING,
@@ -700,7 +716,9 @@ ged_nirt_core(struct ged *gedp, int argc, const char *argv[])
     //
     // Execution scripts are an exception to the above - user specified
     // options there are additive to what we use, not instead of.
-    struct nirt_cli_opt_vals nv = NIRT_CLI_OPT_INIT;
+    struct ged_nirt_args args = {NIRT_CLI_OPT_INIT, 0,
+	NIRT_REQUEST_TIMEOUT_MS};
+    struct nirt_cli_opt_vals &nv = args.nirt;
     np.nv = &nv;
 
     /* For now, we need to support the deprecated x y z at end of args
@@ -711,10 +729,9 @@ ged_nirt_core(struct ged *gedp, int argc, const char *argv[])
 	int have_xyz = 1;
 
 	// First, see if they are all numbers
-	const char *xyz_str[2] = {NULL};
 	for (int i = 0; i < 3; i++) {
-	    xyz_str[0] = argv[i];
-	    if (bu_opt_fastf_t(NULL, 1, (const char **)xyz_str, NULL) != 1) {
+	    fastf_t value;
+	    if (!bu_arg_number_from_str(NULL, &value, argv[i])) {
 		have_xyz = 0;
 		break;
 	    }
@@ -725,8 +742,7 @@ ged_nirt_core(struct ged *gedp, int argc, const char *argv[])
 	    bu_log("WARNING: Specifying center with 'x y z' at the end of the nirt command is deprecated - use the --xyz option instead\n");
 	    for (int i = 0; i < 3; i++) {
 		fastf_t val;
-		xyz_str[0] = argv[i];
-		bu_opt_fastf_t(NULL, 1, (const char **)xyz_str, &val);
+		bu_arg_number_from_str(NULL, &val, argv[i]);
 		nv.center_model[i] = val;
 	    }
 
@@ -760,52 +776,42 @@ ged_nirt_core(struct ged *gedp, int argc, const char *argv[])
     rgbc[BLU] = gedp->i->ged_gdp->gd_qray_overlap_color.b;
     bu_color_from_rgb_chars(&nv.color_ovlp, rgbc);
 
-    int request_timeout_ms = NIRT_REQUEST_TIMEOUT_MS;
-    int reset_session = 0;
+    const struct bu_arg_schema *shared_schema = nirt_cli_arg_schema();
+    size_t common_option_count = 0;
+    while (shared_schema->options[common_option_count].shortopt ||
+	shared_schema->options[common_option_count].longopt)
+	common_option_count++;
+    size_t ged_option_count = common_option_count + 2;
+    struct bu_arg_option *options = (struct bu_arg_option *)bu_calloc(
+	ged_option_count + 1, sizeof(struct bu_arg_option), "GED NIRT options");
+    memcpy(options, shared_schema->options,
+	common_option_count * sizeof(struct bu_arg_option));
+    memcpy(options + common_option_count, ged_nirt_options,
+	3 * sizeof(struct bu_arg_option));
+    struct bu_arg_schema schema = *shared_schema;
+    schema.options = options;
 
-    /* Do a nirt option parse to set nv values based on command line args. */
+    /* Parse shared NIRT options and GED-only session controls together. */
     if (argc > 0) {
-	struct bu_opt_desc *d = nirt_cli_opt_desc(&nv);
-	size_t count = 0;
-	while (d[count].shortopt || d[count].longopt)
-	    count++;
-	d = (struct bu_opt_desc *)bu_realloc(d, (count + 3) * sizeof(*d), "nirt options");
-	BU_OPT(d[count], "", "reset", NULL, NULL, &reset_session,
-		"reset persistent state before this request");
-	BU_OPT(d[count + 1], "", "timeout-ms", "milliseconds", bu_opt_int,
-		&request_timeout_ms, "maximum GED request duration (default 300000 ms)");
-	BU_OPT_NULL(d[count + 2]);
-	struct bu_vls optparse_msg = BU_VLS_INIT_ZERO;
-	int ac = bu_opt_parse(&optparse_msg, argc, (const char **)argv, d);
-	if (request_timeout_ms <= 0)
-	    bu_vls_strcat(&optparse_msg, "--timeout-ms must be positive");
-	if (ac < 0 || request_timeout_ms <= 0) {
-	    bu_free(d, "nirt opt desc");
+	struct bu_vls parse_msg = BU_VLS_INIT_ZERO;
+	int operand_index = bu_arg_schema_parse(&schema, &args, &parse_msg,
+		argc, (const char **)argv);
+	if (operand_index < 0) {
+	    bu_free(options, "GED NIRT options");
 	    bu_free(nirt, "nirt exec");
 	    nirt_cli_opt_vals_free(&nv);
-	    bu_vls_printf(gedp->ged_result_str, "ERROR: option parsing failed: %s.\n", bu_vls_cstr(&optparse_msg));
-	    bu_vls_free(&optparse_msg);
+	    bu_vls_printf(gedp->ged_result_str,
+		    "ERROR: option parsing failed: %s.\n",
+		    bu_vls_cstr(&parse_msg));
+	    bu_vls_free(&parse_msg);
 	    return BRLCAD_ERROR;
-	} else if (ac > 0) {
-	    size_t badopts = 0;
-	    for (int i=0; i < ac; i++) {
-		if (argv[i][0] == '-') {
-		    bu_log("ERROR: unrecognized option %s\n", argv[i]);
-		    badopts++;
-		}
-	    }
-	    if (badopts) {
-		bu_free(d, "nirt opt desc");
-	    bu_free(nirt, "nirt exec");
-		nirt_cli_opt_vals_free(&nv);
-		bu_vls_free(&optparse_msg);
-		return BRLCAD_ERROR;
-	    }
 	}
-	argc = ac;
-	bu_free(d, "bu_opt_desc");
-	bu_vls_free(&optparse_msg);
+	argv += operand_index;
+	argc -= operand_index;
+	bu_vls_free(&parse_msg);
     }
+    bu_free(options, "GED NIRT options");
+    rt_debug = nv.rt_debug_value;
 
     int have_user_plotfile = bu_vls_strlen(&nv.plotfile);
     if (!have_user_plotfile) {
@@ -871,7 +877,7 @@ ged_nirt_core(struct ged *gedp, int argc, const char *argv[])
 
     }
 
-    if (reset_session && nirt_process_reset(gedp) != BRLCAD_OK) {
+    if (args.reset_session && nirt_process_reset(gedp) != BRLCAD_OK) {
 	bu_free(nirt, "nirt exec");
 	nirt_cli_opt_vals_free(&nv);
 	return BRLCAD_ERROR;
@@ -1023,7 +1029,7 @@ ged_nirt_core(struct ged *gedp, int argc, const char *argv[])
     bu_vls_free(&nirt_cmd);
 
     int retcode = nirt_process_request(gedp, process, objects, &np.setup,
-	    &np.script, request_timeout_ms);
+	    &np.script, args.request_timeout_ms);
     bu_vls_free(&np.setup);
     bu_vls_free(&np.script);
     if (retcode != BRLCAD_OK) {
@@ -1188,13 +1194,13 @@ ged_vnirt_core(struct ged *gedp, int argc, const char *argv[])
 #include "../include/plugin.h"
 
 #define GED_NIRT_COMMANDS(X, XID) \
-    X(nirt, ged_nirt_core, GED_CMD_DEFAULT) \
-    X(query_ray, ged_nirt_core, GED_CMD_DEFAULT) \
-    X(vnirt, ged_vnirt_core, GED_CMD_DEFAULT) \
-    X(vquery_ray, ged_vnirt_core, GED_CMD_DEFAULT) \
+    X(nirt, ged_nirt_core, GED_CMD_DEFAULT, &nirt_command_schema) \
+    X(query_ray, ged_nirt_core, GED_CMD_DEFAULT, &nirt_command_schema) \
+    X(vnirt, ged_vnirt_core, GED_CMD_DEFAULT, &nirt_command_schema) \
+    X(vquery_ray, ged_vnirt_core, GED_CMD_DEFAULT, &nirt_command_schema) \
 
-GED_DECLARE_COMMAND_SET(GED_NIRT_COMMANDS)
-GED_DECLARE_PLUGIN_MANIFEST("libged_nirt", 1, GED_NIRT_COMMANDS)
+GED_DECLARE_COMMAND_SET_WITH_NATIVE_SCHEMA(GED_NIRT_COMMANDS)
+GED_DECLARE_PLUGIN_MANIFEST_WITH_NATIVE_SCHEMA("libged_nirt", 1, GED_NIRT_COMMANDS)
 
 // Local Variables:
 // tab-width: 8

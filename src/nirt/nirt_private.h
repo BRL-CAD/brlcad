@@ -23,6 +23,7 @@
 
 #include "common.h"
 
+#include "bu/arg.h"
 #include "bu/opt.h"
 #include "bu/ptbl.h"
 #include "bu/vls.h"
@@ -61,6 +62,7 @@ struct nirt_cli_opt_vals {
     int silent_mode;
     int use_air;
     int verbose_mode;
+    int rt_debug_value;
     struct bu_ptbl attrs;
     int fmt_set;
     int script_set;
@@ -75,9 +77,9 @@ struct nirt_cli_opt_vals {
     struct bu_color color_ovlp;
 };
 
-#define NIRT_CLI_OPT_INIT {0, 0, 1, NIRT_CLI_OVLP_RESOLVE, 0, 0, 0, NIRT_CLI_SILENT_UNSET, 0, 0, BU_PTBL_INIT_ZERO, 0, 0, BU_PTBL_INIT_ZERO, BU_VLS_INIT_ZERO, BU_VLS_INIT_ZERO, VINIT_ZERO, BU_VLS_INIT_ZERO, BU_COLOR_CYAN, BU_COLOR_YELLOW, BU_COLOR_PURPLE, BU_COLOR_WHITE}
+#define NIRT_CLI_OPT_INIT {0, 0, 1, NIRT_CLI_OVLP_RESOLVE, 0, 0, 0, NIRT_CLI_SILENT_UNSET, 0, 0, 0, BU_PTBL_INIT_ZERO, 0, 0, BU_PTBL_INIT_ZERO, BU_VLS_INIT_ZERO, BU_VLS_INIT_ZERO, VINIT_ZERO, BU_VLS_INIT_ZERO, BU_COLOR_CYAN, BU_COLOR_YELLOW, BU_COLOR_PURPLE, BU_COLOR_WHITE}
 
-struct bu_opt_desc *nirt_cli_opt_desc(struct nirt_cli_opt_vals *options);
+const struct bu_arg_schema *nirt_cli_arg_schema(void);
 void nirt_cli_opt_vals_reset(struct nirt_cli_opt_vals *options);
 void nirt_cli_opt_vals_free(struct nirt_cli_opt_vals *options);
 void nirt_cli_opt_mk_args(struct bu_ptbl *args, struct nirt_cli_opt_vals *target,

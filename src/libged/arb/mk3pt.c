@@ -29,6 +29,7 @@
 #include <ctype.h>
 #include <string.h>
 
+#include "bu/arg.h"
 #include "rt/geom.h"
 #include "ged/objects.h"
 
@@ -62,7 +63,6 @@ ged_arb_mk3pt_core(struct ged *gedp, int argc, const char *argv[])
     struct directory *dp;
     struct rt_db_internal internal;
     struct rt_arb_internal *aip;
-    static const char *usage = "name x1 y1 z1 x2 y2 z2 x3 y3 z3 coord c1 c2 th";
 
     GED_CHECK_DATABASE_OPEN(gedp, BRLCAD_ERROR);
     GED_CHECK_READ_ONLY(gedp, BRLCAD_ERROR);
@@ -72,7 +72,7 @@ ged_arb_mk3pt_core(struct ged *gedp, int argc, const char *argv[])
     bu_vls_trunc(gedp->ged_result_str, 0);
 
     if (argc > 15) {
-	bu_vls_printf(gedp->ged_result_str, "Usage: %s %s", argv[0], usage);
+	ged_cmd_help_append(gedp->ged_result_str, argv[0], argv[0]);
 	return BRLCAD_ERROR;
     }
 
@@ -293,6 +293,31 @@ ged_3ptarb_core(struct ged *gedp, int argc, const char *argv[])
     bu_log("WARNING: '3ptarb' is deprecated and will be removed in a future release; use 'arb mk3pt' instead.\n");
     return ged_arb_mk3pt_core(gedp, argc, argv);
 }
+
+static const char * const threeptarb_coord_keywords[] = {"x", "y", "z", NULL};
+static const struct bu_arg_operand threeptarb_schema_operands[] = {
+    BU_ARG_OPERAND("name", BU_ARG_VALUE_STRING, 1, 1,
+	"New ARB name", NULL),
+    BU_ARG_OPERAND("face_points", BU_ARG_VALUE_NUMBER, 9, 9,
+	"Three X Y Z face points", NULL),
+    BU_ARG_OPERAND_KEYWORDS("solved_coordinate", BU_ARG_VALUE_KEYWORD, 1, 1,
+	"Coordinate to solve", NULL, threeptarb_coord_keywords),
+    BU_ARG_OPERAND("fourth_point_coordinates", BU_ARG_VALUE_NUMBER, 2, 2,
+	"Known coordinates of the fourth point", NULL),
+    BU_ARG_OPERAND("thickness", BU_ARG_VALUE_NUMBER, 1, 1,
+	"ARB thickness", NULL),
+    BU_ARG_OPERAND_NULL
+};
+const struct bu_arg_schema ged_arb_mk3pt_schema = {
+    "mk3pt", "Create an ARB from three points", NULL,
+    threeptarb_schema_operands, BU_ARG_PARSE_STOP_AT_FIRST_OPERAND,
+    BU_ARG_SCHEMA_CONSTRAINTS(NULL, NULL)
+};
+const struct bu_arg_schema ged_3ptarb_schema = {
+    "3ptarb", "Create an ARB from three points", NULL,
+    threeptarb_schema_operands, BU_ARG_PARSE_STOP_AT_FIRST_OPERAND,
+    BU_ARG_SCHEMA_CONSTRAINTS(NULL, NULL)
+};
 
 /*
  * Local Variables:

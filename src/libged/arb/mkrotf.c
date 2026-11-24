@@ -29,8 +29,28 @@
 #include <ctype.h>
 #include <string.h>
 
+#include "bu/arg.h"
 #include "rt/geom.h"
 #include "../ged_private.h"
+
+static int
+rfarb_thickness_validate(struct bu_vls *msg, const char *arg)
+{
+    char *end = NULL;
+    double value;
+
+    if (!arg || !arg[0])
+	goto invalid;
+    value = strtod(arg, &end);
+    if (!end || *end || ZERO(value))
+	goto invalid;
+    return 0;
+
+invalid:
+    if (msg)
+	bu_vls_printf(msg, "thickness must be nonzero");
+    return -1;
+}
 
 
 int
@@ -50,8 +70,6 @@ ged_arb_mkrotf_core(struct ged *gedp, int argc, const char *argv[])
     fastf_t thick;
     fastf_t rota;
     fastf_t fba;
-
-    static const char *usage = "name pX pY pZ rA fbA c X Y c X Y c X Y th";
 
     GED_CHECK_DATABASE_OPEN(gedp, BRLCAD_ERROR);
     GED_CHECK_READ_ONLY(gedp, BRLCAD_ERROR);
@@ -282,6 +300,35 @@ ged_rfarb_core(struct ged *gedp, int argc, const char *argv[])
     bu_log("WARNING: 'rfarb' is deprecated and will be removed in a future release; use 'arb mkrotf' instead.\n");
     return ged_arb_mkrotf_core(gedp, argc, argv);
 }
+
+static const char * const rfarb_coord_keywords[] = {"x", "y", "z", NULL};
+static const struct bu_arg_operand rfarb_schema_operands[] = {
+    BU_ARG_OPERAND("name", BU_ARG_VALUE_STRING, 1, 1, "New ARB name", NULL),
+    BU_ARG_OPERAND("known_point", BU_ARG_VALUE_NUMBER, 3, 3, "Known X Y Z point", NULL),
+    BU_ARG_OPERAND("angles", BU_ARG_VALUE_NUMBER, 2, 2, "Rotation and fallback angles", NULL),
+    BU_ARG_OPERAND_KEYWORDS("coordinate_1", BU_ARG_VALUE_KEYWORD, 1, 1,
+	"First coordinate to solve", NULL, rfarb_coord_keywords),
+    BU_ARG_OPERAND("point_1", BU_ARG_VALUE_NUMBER, 2, 2, "First pair of known coordinates", NULL),
+    BU_ARG_OPERAND_KEYWORDS("coordinate_2", BU_ARG_VALUE_KEYWORD, 1, 1,
+	"Second coordinate to solve", NULL, rfarb_coord_keywords),
+    BU_ARG_OPERAND("point_2", BU_ARG_VALUE_NUMBER, 2, 2, "Second pair of known coordinates", NULL),
+    BU_ARG_OPERAND_KEYWORDS("coordinate_3", BU_ARG_VALUE_KEYWORD, 1, 1,
+	"Third coordinate to solve", NULL, rfarb_coord_keywords),
+    BU_ARG_OPERAND("point_3", BU_ARG_VALUE_NUMBER, 2, 2, "Third pair of known coordinates", NULL),
+    BU_ARG_OPERAND_VALIDATE("thickness", BU_ARG_VALUE_NUMBER, 1, 1,
+	rfarb_thickness_validate, "Nonzero ARB thickness", NULL),
+    BU_ARG_OPERAND_NULL
+};
+const struct bu_arg_schema ged_arb_mkrotf_schema = {
+    "mkrotf", "Create an ARB from a point and plane angles", NULL,
+    rfarb_schema_operands, BU_ARG_PARSE_STOP_AT_FIRST_OPERAND,
+    BU_ARG_SCHEMA_CONSTRAINTS(NULL, NULL)
+};
+const struct bu_arg_schema ged_rfarb_schema = {
+    "rfarb", "Create an ARB from a point and plane angles", NULL,
+    rfarb_schema_operands, BU_ARG_PARSE_STOP_AT_FIRST_OPERAND,
+    BU_ARG_SCHEMA_CONSTRAINTS(NULL, NULL)
+};
 
 /*
  * Local Variables:
