@@ -880,7 +880,7 @@ clt_linear_bvh_create(long n_primitives, struct clt_linear_bvh_node **nodes_p,
 	long nodes_created = 0;
 	struct bvh_build_node *root;
 
-	pool = hlbvh_init_pool(n_primatives);
+	pool = hlbvh_init_pool(n_primitives);
 	root = hlbvh_create(4, pool, centroids_prims, bounds_prims, &nodes_created,
 		n_primitives, ordered_prims);
 

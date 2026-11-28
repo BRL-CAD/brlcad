@@ -1399,13 +1399,12 @@ rt_bot_free(struct soltab *stp)
     }
 
     if (bot) {
+#ifdef USE_OPENCL
+	clt_bot_free(bot);
+#endif
 	BU_PUT(bot, struct bot_specific);
 	stp->st_specific = NULL;
     }
-
-#ifdef USE_OPENCL
-    clt_bot_free(bot);
-#endif
 }
 
 
