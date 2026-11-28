@@ -41,7 +41,26 @@ brlcad_addexec(u-bw u-bw.c libbu FOLDER Sig)
 brlcad_addexec(u-d u-d.c libbu FOLDER Sig)
 brlcad_addexec(u-f u-f.c libbu FOLDER Sig)
 
-cmakefiles(CMakeLists.txt)
+brlcad_add_test(
+  NAME sig_dstats_negative_values
+  COMMAND
+    "${CMAKE_COMMAND}" "-DBW_D=$<TARGET_FILE:bw-d>" "-DDMOD=$<TARGET_FILE:dmod>" "-DDSTATS=$<TARGET_FILE:dstats>"
+    "-DTEST_DIR=${CMAKE_CURRENT_BINARY_DIR}" -P "${CMAKE_CURRENT_SOURCE_DIR}/test_dstats_negative_values.cmake"
+)
+
+brlcad_add_test(
+  NAME sig_ihist_input_handling
+  COMMAND
+    "${CMAKE_COMMAND}" "-DBW_D=$<TARGET_FILE:bw-d>" "-DDMOD=$<TARGET_FILE:dmod>" "-DD_I=$<TARGET_FILE:d-i>"
+    "-DIHIST=$<TARGET_FILE:ihist>" "-DTEST_DIR=${CMAKE_CURRENT_BINARY_DIR}"
+    -P "${CMAKE_CURRENT_SOURCE_DIR}/test_ihist_input_handling.cmake"
+)
+
+cmakefiles(
+  CMakeLists.txt
+  test_dstats_negative_values.cmake
+  test_ihist_input_handling.cmake
+)
 
 # Local Variables:
 # tab-width: 8
