@@ -424,11 +424,11 @@ pipe_route_finalize_options(struct ged *gedp, struct pipe_route_request *request
 	options->grid_size = PIPE_ROUTE_DEFAULT_GRID_BEND_MULTIPLIER * options->bend_radius;
     if (!request->spacing_set)
 	options->wire_spacing = PIPE_ROUTE_DEFAULT_WIRE_SPACING_MULTIPLIER * options->outer_diameter;
-	if (options->profile != PIPE_ROUTE_PROFILE_HARNESS && (request->wires_set || request->spacing_set)) {
+    if (options->profile != PIPE_ROUTE_PROFILE_HARNESS && (request->wires_set || request->spacing_set)) {
 	bu_vls_printf(gedp->ged_result_str, "pipe route: --wires and --spacing are only valid with --profile harness");
 	return BRLCAD_ERROR;
-	}
-	if (options->profile == PIPE_ROUTE_PROFILE_HARNESS && (request->inner_set || request->wall_set)) {
+    }
+    if (options->profile == PIPE_ROUTE_PROFILE_HARNESS && (request->inner_set || request->wall_set)) {
 	bu_vls_printf(gedp->ged_result_str, "pipe route: harness wires are solid; --inner-diameter and --wall are not supported");
 	return BRLCAD_ERROR;
     }
