@@ -46,10 +46,10 @@ public:
 	explicit CreateFunc(const RtInstance &rt_instance, unsigned grid_radius,
 			    btIDebugDraw &debug_draw);
 
-	virtual btCollisionAlgorithm *CreateCollisionAlgorithm(
+	btCollisionAlgorithm *CreateCollisionAlgorithm(
 	    btCollisionAlgorithmConstructionInfo &cinfo,
 	    const btCollisionObjectWrapper *body_a_wrap,
-	    const btCollisionObjectWrapper *body_b_wrap);
+	    const btCollisionObjectWrapper *body_b_wrap) override;
 
 
     private:
@@ -67,13 +67,13 @@ public:
 				  unsigned grid_radius, btIDebugDraw &debug_draw);
     virtual ~RtCollisionAlgorithm();
 
-    virtual void processCollision(const btCollisionObjectWrapper *body_a_wrap,
+    void processCollision(const btCollisionObjectWrapper *body_a_wrap,
 				  const btCollisionObjectWrapper *body_b_wrap,
-				  const btDispatcherInfo &dispatch_info, btManifoldResult *result);
-    virtual btScalar calculateTimeOfImpact(btCollisionObject *body_a,
+				  const btDispatcherInfo &dispatch_info, btManifoldResult *result) override;
+    btScalar calculateTimeOfImpact(btCollisionObject *body_a,
 					   btCollisionObject *body_b, const btDispatcherInfo &dispatch_info,
-					   btManifoldResult *result);
-    virtual void getAllContactManifolds(btManifoldArray &manifold_array);
+					   btManifoldResult *result) override;
+    void getAllContactManifolds(btManifoldArray &manifold_array) override;
 
 
 private:

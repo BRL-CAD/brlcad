@@ -50,9 +50,9 @@ public:
     CartesianTransformationOperator();
     virtual ~CartesianTransformationOperator();
     CartesianTransformationOperator(STEPWrapper *sw, int step_id);
-    bool Load(STEPWrapper *sw, SDAI_Application_instance *sse);
-    virtual bool LoadONBrep(ON_Brep *brep);
-    virtual void Print(int level);
+    bool Load(STEPWrapper *sw, SDAI_Application_instance *sse) override;
+    bool LoadONBrep(ON_Brep *brep) override;
+    void Print(int level) override;
     Direction *Axis1() const { return axis1; }
     Direction *Axis2() const { return axis2; }
     CartesianPoint *LocalOrigin() const { return local_origin; }

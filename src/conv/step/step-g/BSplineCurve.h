@@ -50,13 +50,13 @@ public:
     virtual ~BSplineCurve();
     BSplineCurve(STEPWrapper *sw, int step_id);
     void AddPolyLine(ON_Brep *brep);
-    bool Load(STEPWrapper *sw, SDAI_Application_instance *sse);
-    virtual bool LoadONBrep(ON_Brep *brep);
+    bool Load(STEPWrapper *sw, SDAI_Application_instance *sse) override;
+    bool LoadONBrep(ON_Brep *brep) override;
     /*TODO: remove
 	virtual const double *PointAtEnd();
 	virtual const double *PointAtStart();
     */
-    virtual void Print(int level);
+    void Print(int level) override;
 
     //static methods
     static STEPEntity *Create(STEPWrapper *sw, SDAI_Application_instance *sse);

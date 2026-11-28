@@ -35,10 +35,10 @@ public:
     CompoundRepresentationItem(STEPWrapper *sw, int step_id);
     virtual ~CompoundRepresentationItem();
 
-    bool Load(STEPWrapper *sw, SDAI_Application_instance *sse);
+    bool Load(STEPWrapper *sw, SDAI_Application_instance *sse) override;
     const std::vector<RepresentationItem *> &Elements() const { return elements; }
-    virtual bool LoadONBrep(ON_Brep *brep);
-    virtual void Print(int level);
+    bool LoadONBrep(ON_Brep *brep) override;
+    void Print(int level) override;
 
     static STEPEntity *Create(STEPWrapper *sw, SDAI_Application_instance *sse);
 };

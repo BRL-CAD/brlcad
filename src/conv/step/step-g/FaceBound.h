@@ -74,7 +74,7 @@ public:
     bool GetEdgeAxisProjectionBounds(ON_Brep *brep,
 	const ON_3dPoint &origin, const ON_3dVector &axis,
 	double *minimum, double *maximum);
-    bool Load(STEPWrapper *sw, SDAI_Application_instance *sse);
+    bool Load(STEPWrapper *sw, SDAI_Application_instance *sse) override;
     bool CreateONLoop(ON_Brep *brep, bool sole_face_bound = false);
     bool PrepareONBrep(ON_Brep *brep, std::vector<int> *edge_indices);
     bool FinishONBrep(ON_Brep *brep, int loop_index,
@@ -82,8 +82,8 @@ public:
 	double item_scale_override = 0.0,
 	std::shared_ptr<brlcad::PullbackContext> surface_cache =
 	    std::shared_ptr<brlcad::PullbackContext>());
-    virtual bool LoadONBrep(ON_Brep *brep);
-    virtual void Print(int level);
+    bool LoadONBrep(ON_Brep *brep) override;
+    void Print(int level) override;
     bool Oriented();
     Loop *GetBound() const { return bound; }
     void SetFaceIndex(int index) {

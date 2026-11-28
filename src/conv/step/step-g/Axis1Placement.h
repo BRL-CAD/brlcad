@@ -49,13 +49,13 @@ public:
     virtual ~Axis1Placement();
     Axis1Placement(STEPWrapper *sw, int step_id);
     const double *GetAxis();
-    virtual const double *GetOrigin();
-    virtual const double *GetNormal();
-    virtual const double *GetXAxis();
-    virtual const double *GetYAxis();
-    bool Load(STEPWrapper *sw, SDAI_Application_instance *sse);
-    virtual bool LoadONBrep(ON_Brep *brep);
-    virtual void Print(int level);
+    const double *GetOrigin() override;
+    const double *GetNormal() override;
+    const double *GetXAxis() override;
+    const double *GetYAxis() override;
+    bool Load(STEPWrapper *sw, SDAI_Application_instance *sse) override;
+    bool LoadONBrep(ON_Brep *brep) override;
+    void Print(int level) override;
 
     //static methods
     static STEPEntity *Create(STEPWrapper *sw, SDAI_Application_instance *sse);

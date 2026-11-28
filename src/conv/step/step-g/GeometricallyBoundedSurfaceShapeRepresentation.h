@@ -51,8 +51,8 @@ public:
     GeometricallyBoundedSurfaceShapeRepresentation(STEPWrapper *sw, int step_id);
     virtual ~GeometricallyBoundedSurfaceShapeRepresentation();
     Axis2Placement3D *GetAxis2Placement3d();
-    bool Load(STEPWrapper *sw, SDAI_Application_instance *sse);
-    virtual void Print(int level);
+    bool Load(STEPWrapper *sw, SDAI_Application_instance *sse) override;
+    void Print(int level) override;
 
     //static methods
     static STEPEntity *Create(STEPWrapper *sw, SDAI_Application_instance *sse);

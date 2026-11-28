@@ -43,9 +43,9 @@ public:
     SolidModel();
     SolidModel(STEPWrapper *sw, int step_id);
     virtual ~SolidModel();
-    bool Load(STEPWrapper *sw, SDAI_Application_instance *sse);
+    bool Load(STEPWrapper *sw, SDAI_Application_instance *sse) override;
     //virtual void LoadONBrep(ON_Brep *brep);
-    virtual void Print(int level);
+    void Print(int level) override;
 
     //static methods
     static STEPEntity *Create(STEPWrapper *sw, SDAI_Application_instance *sse);

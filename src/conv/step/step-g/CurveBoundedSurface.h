@@ -49,12 +49,12 @@ public:
     CurveBoundedSurface();
     virtual ~CurveBoundedSurface();
     CurveBoundedSurface(STEPWrapper *sw, int step_id);
-    bool Load(STEPWrapper *sw, SDAI_Application_instance *sse);
-    virtual bool LoadONBrep(ON_Brep *brep);
+    bool Load(STEPWrapper *sw, SDAI_Application_instance *sse) override;
+    bool LoadONBrep(ON_Brep *brep) override;
     Surface *BasisSurface() const { return basis_surface; }
     const LIST_OF_BOUNDARIES &Boundaries() const { return boundaries; }
     Boolean ImplicitOuter() const { return implicit_outer; }
-    virtual void Print(int level);
+    void Print(int level) override;
 
     //static methods
     static STEPEntity *Create(STEPWrapper *sw, SDAI_Application_instance *sse);

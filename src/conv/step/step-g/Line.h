@@ -46,17 +46,17 @@ public:
     Line();
     virtual ~Line();
     Line(STEPWrapper *sw, int step_id);
-    virtual curve_type CurveType() {
+    curve_type CurveType() override {
 	return LINE;
     };
     const double *GetOrigin() const;
     const double *GetDirection() const;
     void StartPoint(double *p);
     void EndPoint(double *p);
-    bool Load(STEPWrapper *sw, SDAI_Application_instance *sse);
-    virtual bool LoadONBrep(ON_Brep *brep);
-    virtual void SetParameterTrim(double start, double end);
-    virtual void Print(int level);
+    bool Load(STEPWrapper *sw, SDAI_Application_instance *sse) override;
+    bool LoadONBrep(ON_Brep *brep) override;
+    void SetParameterTrim(double start, double end) override;
+    void Print(int level) override;
 
     //static methods
     static STEPEntity *Create(STEPWrapper *sw, SDAI_Application_instance *sse);

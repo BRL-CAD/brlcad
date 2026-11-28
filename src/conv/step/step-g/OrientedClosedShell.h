@@ -43,10 +43,10 @@ public:
     OrientedClosedShell();
     virtual ~OrientedClosedShell();
     OrientedClosedShell(STEPWrapper *sw, int step_id);
-    bool Load(STEPWrapper *sw, SDAI_Application_instance *sse);
-    virtual bool LoadONBrep(ON_Brep *brep);
-    virtual void Print(int level);
-    virtual size_t FaceCount() const;
+    bool Load(STEPWrapper *sw, SDAI_Application_instance *sse) override;
+    bool LoadONBrep(ON_Brep *brep) override;
+    void Print(int level) override;
+    size_t FaceCount() const override;
 
     //static methods
     static STEPEntity *Create(STEPWrapper *sw, SDAI_Application_instance *sse);

@@ -31,7 +31,7 @@ public:
     RepresentationMap();
     RepresentationMap(STEPWrapper *sw, int step_id);
     virtual ~RepresentationMap();
-    bool Load(STEPWrapper *sw, SDAI_Application_instance *sse);
+    bool Load(STEPWrapper *sw, SDAI_Application_instance *sse) override;
     virtual void Print(int level);
     RepresentationItem *MappingOrigin() const { return mapping_origin; }
     Representation *MappedRepresentation() const { return mapped_representation; }

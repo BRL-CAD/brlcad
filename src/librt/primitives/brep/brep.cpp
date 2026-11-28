@@ -2847,7 +2847,7 @@ public:
     size_t CurrentPosition() const;
     bool SeekFromCurrentPosition(int);
     bool SeekFromStart(size_t);
-    bool AtEnd() const;
+    bool AtEnd() const override;
 
     size_t Size() const;
     /**
@@ -2860,13 +2860,13 @@ public:
 protected:
     size_t Read(size_t, void*);
     size_t Write(size_t, const void*);
-    bool Flush();
+    bool Flush() override;
 
-    ON__UINT64 Internal_CurrentPositionOverride() const;
-    bool Internal_SeekFromCurrentPositionOverride(int);
-    bool Internal_SeekToStartOverride();
-    size_t Internal_ReadOverride( size_t, void* );
-    size_t Internal_WriteOverride( size_t, const void* );
+    ON__UINT64 Internal_CurrentPositionOverride() const override;
+    bool Internal_SeekFromCurrentPositionOverride(int) override;
+    bool Internal_SeekToStartOverride() override;
+    size_t Internal_ReadOverride( size_t, void* ) override;
+    size_t Internal_WriteOverride( size_t, const void* ) override;
 
 private:
     size_t pos;

@@ -44,9 +44,9 @@ public:
     CartesianTransformationOperator3D();
     virtual ~CartesianTransformationOperator3D();
     CartesianTransformationOperator3D(STEPWrapper *sw, int step_id);
-    bool Load(STEPWrapper *sw, SDAI_Application_instance *sse);
-    virtual bool LoadONBrep(ON_Brep *brep);
-    virtual void Print(int level);
+    bool Load(STEPWrapper *sw, SDAI_Application_instance *sse) override;
+    bool LoadONBrep(ON_Brep *brep) override;
+    void Print(int level) override;
     Direction *Axis3() const { return axis3; }
 
     //static methods

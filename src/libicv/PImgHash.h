@@ -429,7 +429,7 @@ public:
     DCTHasher(unsigned M, bool even);
 
     //! Apply the hash function
-    hash_type apply(const Image<float>& image);
+    hash_type apply(const Image<float>& image) override;
 };
 
 }

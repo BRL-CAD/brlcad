@@ -45,9 +45,9 @@ public:
     GlobalUncertaintyAssignedContext();
     virtual ~GlobalUncertaintyAssignedContext();
     GlobalUncertaintyAssignedContext(STEPWrapper *sw, int step_id);
-    bool Load(STEPWrapper *sw, SDAI_Application_instance *sse);
+    bool Load(STEPWrapper *sw, SDAI_Application_instance *sse) override;
     double GetLengthUncertainty() const;
-    virtual void Print(int level);
+    void Print(int level) override;
 
     //static methods
     static STEPEntity *Create(STEPWrapper *sw, SDAI_Application_instance *sse);

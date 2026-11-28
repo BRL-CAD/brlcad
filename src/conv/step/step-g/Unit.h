@@ -41,7 +41,7 @@ public:
     Unit();
     virtual ~Unit();
     Unit(STEPWrapper *sw, int step_id);
-    bool Load(STEPWrapper *sw, SDAI_Application_instance *sse);
+    bool Load(STEPWrapper *sw, SDAI_Application_instance *sse) override;
     virtual void Print(int level);
 
     //static methods

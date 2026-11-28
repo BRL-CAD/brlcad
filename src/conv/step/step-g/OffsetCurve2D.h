@@ -46,13 +46,13 @@ public:
     OffsetCurve2D();
     virtual ~OffsetCurve2D();
     OffsetCurve2D(STEPWrapper *sw, int step_id);
-    virtual curve_type CurveType() {
+    curve_type CurveType() override {
 	return OFFSET_CURVE_2D;
     };
-    bool Load(STEPWrapper *sw, SDAI_Application_instance *sse);
-    virtual const double *PointAtEnd();
-    virtual const double *PointAtStart();
-    virtual void Print(int level);
+    bool Load(STEPWrapper *sw, SDAI_Application_instance *sse) override;
+    const double *PointAtEnd() override;
+    const double *PointAtStart() override;
+    void Print(int level) override;
 
     //static methods
     static STEPEntity *Create(STEPWrapper *sw, SDAI_Application_instance *sse);

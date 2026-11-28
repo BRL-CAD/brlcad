@@ -220,13 +220,13 @@ class QgConsole::pqImplementation :
 
 	// Try to keep the scrollbar slider from getting too small to be usable
 	void resizeEvent(QResizeEvent *e)
-	{
+	override {
 	    this->setMaximumBlockCount(2*this->height());
 	    QPlainTextEdit::resizeEvent(e);
 	}
 
 	void insertFromMimeData(const QMimeData * s)
-	{
+	override {
 	    QTextCursor text_cursor = this->textCursor();
 
 	    // Set to true if the cursor overlaps the history area
@@ -246,7 +246,7 @@ class QgConsole::pqImplementation :
 	}
 
 	void keyPressEvent(QKeyEvent* e)
-	{
+	override {
 	    if (this->Completer && this->Completer->popup()->isVisible()) {
 		// The following keys are forwarded by the completer to the widget
 		switch (e->key()) {
@@ -407,7 +407,7 @@ class QgConsole::pqImplementation :
 	}
 
 	void focusOutEvent(QFocusEvent *e)
-	{
+	override {
 	    QPlainTextEdit::focusOutEvent(e);
 
 	    // For some reason the QCompleter tries to set the focus policy to

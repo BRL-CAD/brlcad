@@ -40,25 +40,25 @@ public:
 private:
     rt_bot_internal *bot;
 
-    int getNumVertices();
-    void initVertices();
-    int getNumFaces();
-    void initStartEdge();
-    void initEdges();
-    void initIncidentFace();
-    void initPrevEdge();
-    void initNextEdge();
+    int getNumVertices() override;
+    void initVertices() override;
+    int getNumFaces() override;
+    void initStartEdge() override;
+    void initEdges() override;
+    void initIncidentFace() override;
+    void initPrevEdge() override;
+    void initNextEdge() override;
 
-    void setNumVertices();
-    void setNumFaces();
-    void setVertices();
-    void setFaces();
-    void setVertexCoords(int ID);
-    void setVertex(int v1, int v2);
-    void deleteVertex(int ID);
-    void deleteFace(int ID);
-    void addFace();
-    void addVertex(int ID);
+    void setNumVertices() override;
+    void setNumFaces() override;
+    void setVertices() override;
+    void setFaces() override;
+    void setVertexCoords(int ID) override;
+    void setVertex(int v1, int v2) override;
+    void deleteVertex(int ID) override;
+    void deleteFace(int ID) override;
+    void addFace() override;
+    void addVertex(int ID) override;
 
     /* Test function
     void createBot();*/

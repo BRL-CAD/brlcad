@@ -129,7 +129,7 @@ public:
 
     /* Make eventFilter virtual so callers can store a base-class pointer
      * and swap derived implementations without an explicit cast. */
-    virtual bool eventFilter(QObject *, QEvent *) { return false; }
+    bool eventFilter(QObject *, QEvent *) override { return false; }
 
 signals:
     /**
@@ -173,7 +173,7 @@ class QTCAD_EXPORT QgSketchPickVertexFilter : public QgSketchFilter
     Q_OBJECT
 
 public:
-    bool eventFilter(QObject *, QEvent *e);
+    bool eventFilter(QObject *, QEvent *e) override;
 };
 
 
@@ -194,7 +194,7 @@ class QTCAD_EXPORT QgSketchMoveVertexFilter : public QgSketchFilter
     Q_OBJECT
 
 public:
-    bool eventFilter(QObject *, QEvent *e);
+    bool eventFilter(QObject *, QEvent *e) override;
 
 private:
     bool m_dragging = false;
@@ -217,7 +217,7 @@ class QTCAD_EXPORT QgSketchAddVertexFilter : public QgSketchFilter
     Q_OBJECT
 
 public:
-    bool eventFilter(QObject *, QEvent *e);
+    bool eventFilter(QObject *, QEvent *e) override;
 };
 
 
@@ -237,7 +237,7 @@ class QTCAD_EXPORT QgSketchPickSegmentFilter : public QgSketchFilter
     Q_OBJECT
 
 public:
-    bool eventFilter(QObject *, QEvent *e);
+    bool eventFilter(QObject *, QEvent *e) override;
 };
 
 
@@ -254,7 +254,7 @@ class QTCAD_EXPORT QgSketchMoveSegmentFilter : public QgSketchFilter
     Q_OBJECT
 
 public:
-    bool eventFilter(QObject *, QEvent *e);
+    bool eventFilter(QObject *, QEvent *e) override;
 
 private:
     bool    m_dragging = false;
@@ -283,7 +283,7 @@ class QTCAD_EXPORT QgSketchArcRadiusFilter : public QgSketchFilter
     Q_OBJECT
 
 public:
-    bool eventFilter(QObject *, QEvent *e);
+    bool eventFilter(QObject *, QEvent *e) override;
 
 private:
     bool    m_dragging  = false;
@@ -310,7 +310,7 @@ class QTCAD_EXPORT QgSketchCursorTracker : public QgSketchFilter
     Q_OBJECT
 
 public:
-    bool eventFilter(QObject *, QEvent *e);
+    bool eventFilter(QObject *, QEvent *e) override;
 
 signals:
     /**
@@ -346,7 +346,7 @@ public:
     /** Tangency angle in radians (0 = smooth / G1 join). */
     fastf_t tangency_angle = 0.0;
 
-    bool eventFilter(QObject *, QEvent *e);
+    bool eventFilter(QObject *, QEvent *e) override;
 };
 
 

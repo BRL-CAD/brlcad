@@ -52,10 +52,10 @@ public:
     RepresentationRelationshipWithTransformation(STEPWrapper *sw, int step_id);
     Axis2Placement3D *GetTransformItem_1();
     Axis2Placement3D *GetTransformItem_2();
-    bool Load(STEPWrapper *sw, SDAI_Application_instance *sse);
-    virtual bool LoadONBrep(ON_Brep *brep);
+    bool Load(STEPWrapper *sw, SDAI_Application_instance *sse) override;
+    bool LoadONBrep(ON_Brep *brep) override;
     string ClassName();
-    virtual void Print(int level);
+    void Print(int level) override;
 
     //static methods
     static STEPEntity *Create(STEPWrapper *sw, SDAI_Application_instance *sse);

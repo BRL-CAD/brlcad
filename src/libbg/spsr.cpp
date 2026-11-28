@@ -83,12 +83,12 @@ struct point_stream : public Reconstructor::InputOrientedSampleStream<Real, Dim>
     {
     }
 
-    void reset(void)
+    void reset(void) override
     {
         current = 0;
     }
 
-    bool read(Point<Real, Dim> &point, Point<Real, Dim> &normal)
+    bool read(Point<Real, Dim> &point, Point<Real, Dim> &normal) override
     {
         if (current >= input.size())
             return false;
@@ -113,12 +113,12 @@ struct polygon_stream : public Reconstructor::OutputFaceStream<2>
     {
     }
 
-    size_t size(void) const
+    size_t size(void) const override
     {
         return polygons.size();
     }
 
-    size_t write(const std::vector<node_index_type> &polygon)
+    size_t write(const std::vector<node_index_type> &polygon) override
     {
         std::vector<Index> converted(polygon.size());
         for (size_t i = 0; i < polygon.size(); i++)
@@ -138,13 +138,13 @@ struct vertex_stream : public Reconstructor::OutputLevelSetVertexStream<Real, Di
     {
     }
 
-    size_t size(void) const
+    size_t size(void) const override
     {
         return coordinates.size() / Dim;
     }
 
     size_t write(const Point<Real, Dim> &point, const Point<Real, Dim> &,
-        const Real &)
+        const Real &) override
     {
         for (unsigned int dimension = 0; dimension < Dim; dimension++)
             coordinates.push_back(point[dimension]);

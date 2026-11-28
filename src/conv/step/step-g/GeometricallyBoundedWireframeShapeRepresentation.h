@@ -24,9 +24,9 @@ public:
     GeometricallyBoundedWireframeShapeRepresentation();
     GeometricallyBoundedWireframeShapeRepresentation(STEPWrapper *sw, int step_id);
     virtual ~GeometricallyBoundedWireframeShapeRepresentation();
-    bool Load(STEPWrapper *sw, SDAI_Application_instance *sse);
+    bool Load(STEPWrapper *sw, SDAI_Application_instance *sse) override;
     virtual bool LoadONBrep(ON_Brep *brep);
-    virtual void Print(int level);
+    void Print(int level) override;
 
     static STEPEntity *Create(STEPWrapper *sw, SDAI_Application_instance *sse);
 };

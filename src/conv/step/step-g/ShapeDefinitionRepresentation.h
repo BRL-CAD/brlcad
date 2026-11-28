@@ -48,12 +48,12 @@ public:
     ShapeDefinitionRepresentation();
     virtual ~ShapeDefinitionRepresentation();
     ShapeDefinitionRepresentation(STEPWrapper *sw, int step_id);
-    AdvancedBrepShapeRepresentation *GetAdvancedBrepShapeRepresentation();
-    ShapeRepresentation *GetShapeRepresentation();
-    bool Load(STEPWrapper *sw, SDAI_Application_instance *sse);
-    virtual bool LoadONBrep(ON_Brep *brep);
+    AdvancedBrepShapeRepresentation *GetAdvancedBrepShapeRepresentation() override;
+    ShapeRepresentation *GetShapeRepresentation() override;
+    bool Load(STEPWrapper *sw, SDAI_Application_instance *sse) override;
+    bool LoadONBrep(ON_Brep *brep) override;
     string ClassName();
-    virtual void Print(int level);
+    void Print(int level) override;
 
     //static methods
     static STEPEntity *Create(STEPWrapper *sw, SDAI_Application_instance *sse);

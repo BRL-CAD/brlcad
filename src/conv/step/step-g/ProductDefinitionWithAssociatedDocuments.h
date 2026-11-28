@@ -44,9 +44,9 @@ public:
     ProductDefinitionWithAssociatedDocuments();
     virtual ~ProductDefinitionWithAssociatedDocuments();
     ProductDefinitionWithAssociatedDocuments(STEPWrapper *sw, int step_id);
-    bool Load(STEPWrapper *sw, SDAI_Application_instance *sse);
+    bool Load(STEPWrapper *sw, SDAI_Application_instance *sse) override;
     string ClassName();
-    virtual void Print(int level);
+    void Print(int level) override;
 
     //static methods
     static STEPEntity *Create(STEPWrapper *sw, SDAI_Application_instance *sse);

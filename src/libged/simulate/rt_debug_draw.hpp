@@ -75,23 +75,23 @@ class RtDebugDraw : public btIDebugDraw
 public:
     explicit RtDebugDraw(db_i &db);
 
-    virtual void reportErrorWarning(const char *message);
+    void reportErrorWarning(const char *message) override;
 
-    virtual void drawLine(const btVector3 &from, const btVector3 &to,
-			  const btVector3 &color);
-    virtual void draw3dText(const btVector3 &location, const char *text);
+    void drawLine(const btVector3 &from, const btVector3 &to,
+			  const btVector3 &color) override;
+    void draw3dText(const btVector3 &location, const char *text) override;
 
-    virtual void drawAabb(const btVector3 &from, const btVector3 &to,
-			  const btVector3 &color);
-    virtual void drawContactPoint(const btVector3 &point_on_b,
+    void drawAabb(const btVector3 &from, const btVector3 &to,
+			  const btVector3 &color) override;
+    void drawContactPoint(const btVector3 &point_on_b,
 				  const btVector3 &normal_world_on_b, btScalar distance, int lifetime,
-				  const btVector3 &color);
+				  const btVector3 &color) override;
 
-    virtual void setDebugMode(int mode);
-    virtual int getDebugMode() const;
+    void setDebugMode(int mode) override;
+    int getDebugMode() const override;
 
-    virtual void setDefaultColors(const DefaultColors &default_colors);
-    virtual DefaultColors getDefaultColors() const;
+    void setDefaultColors(const DefaultColors &default_colors) override;
+    DefaultColors getDefaultColors() const override;
 
 
 private:

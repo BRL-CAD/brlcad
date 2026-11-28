@@ -40,9 +40,9 @@ public:
     PolyLoop();
     PolyLoop(STEPWrapper *sw, int step_id);
     virtual ~PolyLoop();
-    bool Load(STEPWrapper *sw, SDAI_Application_instance *sse);
-    virtual bool LoadONBrep(ON_Brep *brep);
-    virtual void Print(int level);
+    bool Load(STEPWrapper *sw, SDAI_Application_instance *sse) override;
+    bool LoadONBrep(ON_Brep *brep) override;
+    void Print(int level) override;
     const LIST_OF_POINTS &Polygon() const { return polygon; }
 
     static STEPEntity *Create(STEPWrapper *sw, SDAI_Application_instance *sse);

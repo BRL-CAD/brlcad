@@ -156,7 +156,7 @@ class QTCAD_EXPORT QgToolPalette: public QWidget
 	int alwaysSelected() const { return always_selected; }
 	QgToolPaletteElement *selectedElement() const { return selected; }
 
-	void resizeEvent(QResizeEvent *pevent);
+	void resizeEvent(QResizeEvent *pevent) override;
 
    signals:
 

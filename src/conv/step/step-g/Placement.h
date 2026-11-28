@@ -48,8 +48,8 @@ public:
     virtual const double *GetNormal();
     virtual const double *GetXAxis();
     virtual const double *GetYAxis();
-    bool Load(STEPWrapper *sw, SDAI_Application_instance *sse);
-    virtual void Print(int level);
+    bool Load(STEPWrapper *sw, SDAI_Application_instance *sse) override;
+    void Print(int level) override;
 
     //static methods
     static STEPEntity *Create(STEPWrapper *sw, SDAI_Application_instance *sse);

@@ -26,8 +26,8 @@ public:
     CsgSolid();
     CsgSolid(STEPWrapper *sw, int step_id);
     virtual ~CsgSolid();
-    bool Load(STEPWrapper *sw, SDAI_Application_instance *sse);
-    virtual bool LoadONBrep(ON_Brep *brep);
+    bool Load(STEPWrapper *sw, SDAI_Application_instance *sse) override;
+    bool LoadONBrep(ON_Brep *brep) override;
     static STEPEntity *Create(STEPWrapper *sw, SDAI_Application_instance *sse);
 };
 

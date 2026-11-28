@@ -54,7 +54,7 @@ public:
     PCurveOrSurface();
     virtual ~PCurveOrSurface();
     PCurveOrSurface(STEPWrapper *sw, int step_id);
-    bool Load(STEPWrapper *sw, SDAI_Application_instance *sse);
+    bool Load(STEPWrapper *sw, SDAI_Application_instance *sse) override;
     virtual void Print(int level);
     PCurve *GetPCurve() const { return pcurve; }
     Surface *GetSurface() const { return surface; }

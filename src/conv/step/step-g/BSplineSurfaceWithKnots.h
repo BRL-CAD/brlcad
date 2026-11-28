@@ -50,11 +50,11 @@ public:
     BSplineSurfaceWithKnots();
     virtual ~BSplineSurfaceWithKnots();
     BSplineSurfaceWithKnots(STEPWrapper *sw, int step_id);
-    bool Load(STEPWrapper *sw, SDAI_Application_instance *sse);
+    bool Load(STEPWrapper *sw, SDAI_Application_instance *sse) override;
     ON_Brep *GetONBrep();
-    virtual bool LoadONBrep(ON_Brep *brep);
-    virtual void Print(int level);
-    virtual size_t PullbackSpanEstimate() const;
+    bool LoadONBrep(ON_Brep *brep) override;
+    void Print(int level) override;
+    size_t PullbackSpanEstimate() const override;
 
     //static methods
     static STEPEntity *Create(STEPWrapper *sw, SDAI_Application_instance *sse);

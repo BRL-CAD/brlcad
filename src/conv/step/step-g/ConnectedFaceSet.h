@@ -46,9 +46,9 @@ public:
     ConnectedFaceSet();
     virtual ~ConnectedFaceSet();
     ConnectedFaceSet(STEPWrapper *sw, int step_id);
-    bool Load(STEPWrapper *sw, SDAI_Application_instance *sse);
-    virtual bool LoadONBrep(ON_Brep *brep);
-    virtual void Print(int level);
+    bool Load(STEPWrapper *sw, SDAI_Application_instance *sse) override;
+    bool LoadONBrep(ON_Brep *brep) override;
+    void Print(int level) override;
     virtual void ReverseFaceSet();
     virtual size_t FaceCount() const { return cfs_faces.size(); }
     const LIST_OF_FACES &Faces() const { return cfs_faces; }

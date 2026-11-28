@@ -47,9 +47,9 @@ public:
     ManifoldSolidBrep();
     ManifoldSolidBrep(STEPWrapper *sw, int step_id);
     virtual ~ManifoldSolidBrep();
-    bool Load(STEPWrapper *sw, SDAI_Application_instance *sse);
-    virtual bool LoadONBrep(ON_Brep *brep);
-    virtual void Print(int level);
+    bool Load(STEPWrapper *sw, SDAI_Application_instance *sse) override;
+    bool LoadONBrep(ON_Brep *brep) override;
+    void Print(int level) override;
     virtual size_t FaceCount() const;
     size_t MaximumPullbackSpanEstimate() const;
 

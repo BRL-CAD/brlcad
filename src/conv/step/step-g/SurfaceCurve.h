@@ -51,18 +51,18 @@ public:
     virtual ~SurfaceCurve();
     SurfaceCurve(STEPWrapper *sw, int step_id);
     //TODO: check for ANDOR types of SURFACE_CURVE
-    virtual curve_type CurveType() {
+    curve_type CurveType() override {
 	return SURFACE_CURVE;
     };
-    bool Load(STEPWrapper *sw, SDAI_Application_instance *sse);
-    virtual bool LoadONBrep(ON_Brep *brep);
-    virtual const double *PointAtEnd();
-    virtual const double *PointAtStart();
+    bool Load(STEPWrapper *sw, SDAI_Application_instance *sse) override;
+    bool LoadONBrep(ON_Brep *brep) override;
+    const double *PointAtEnd() override;
+    const double *PointAtStart() override;
     Curve *Curve3D() const { return curve_3d; }
     const LIST_OF_PCURVE_OR_SURFACE &AssociatedGeometry() const {
 	return associated_geometry;
     }
-    virtual void Print(int level);
+    void Print(int level) override;
 
     //static methods
     static STEPEntity *Create(STEPWrapper *sw, SDAI_Application_instance *sse);

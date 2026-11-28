@@ -439,7 +439,7 @@ public:
 
 
 protected:
-    virtual std::ostream &get_ostream();
+    std::ostream &get_ostream() override;
 
 
 private:
@@ -491,7 +491,7 @@ public:
 
 
 protected:
-    virtual std::ostream &get_ostream();
+    std::ostream &get_ostream() override;
 
 
 private:

@@ -56,10 +56,10 @@ public:
     BSplineSurface();
     virtual ~BSplineSurface();
     BSplineSurface(STEPWrapper *sw, int step_id);
-    bool Load(STEPWrapper *sw, SDAI_Application_instance *sse);
-    virtual bool LoadONBrep(ON_Brep *brep);
-    virtual void Print(int level);
-    virtual size_t PullbackSpanEstimate() const;
+    bool Load(STEPWrapper *sw, SDAI_Application_instance *sse) override;
+    bool LoadONBrep(ON_Brep *brep) override;
+    void Print(int level) override;
+    size_t PullbackSpanEstimate() const override;
     string Form();
 
     //static methods

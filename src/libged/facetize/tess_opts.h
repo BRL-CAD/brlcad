@@ -85,10 +85,10 @@ class method_opts {
 
 class sample_opts : public method_opts {
     public:
-	std::string about_method() { return std::string(""); }
-	std::string print_options_help();
-	int set_var(const std::string &key, const std::string &val);
-	void sync(method_options_t &) {};
+	std::string about_method() override { return std::string(""); }
+	std::string print_options_help() override;
+	int set_var(const std::string &key, const std::string &val) override;
+	void sync(method_options_t &) override {};
 	void sync(sample_opts &o);
 	bool equals(sample_opts &other);
 
@@ -107,10 +107,10 @@ class sample_opts : public method_opts {
 
 class nmg_opts : public method_opts {
     public:
-	std::string about_method();
-	std::string print_options_help();
-	int set_var(const std::string &key, const std::string &val);
-	void sync(method_options_t &mopts);
+	std::string about_method() override;
+	std::string print_options_help() override;
+	int set_var(const std::string &key, const std::string &val) override;
+	void sync(method_options_t &mopts) override;
 
 	struct bn_tol tol = BN_TOL_INIT_TOL;
 	struct bg_tess_tol ttol = BG_TESS_TOL_INIT_TOL;
@@ -121,10 +121,10 @@ class nmg_opts : public method_opts {
 
 class mdc_opts : public method_opts {
     public:
-	std::string about_method();
-	std::string print_options_help();
-	int set_var(const std::string &key, const std::string &val);
-	void sync(method_options_t &mopts);
+	std::string about_method() override;
+	std::string print_options_help() override;
+	int set_var(const std::string &key, const std::string &val) override;
+	void sync(method_options_t &mopts) override;
 
 	fastf_t feature_size = 0.0;
 	long max_rays = ANALYZE_MDC_DEFAULT_MAX_RAYS;
@@ -139,10 +139,10 @@ class mdc_opts : public method_opts {
 
 class spsr_opts : public sample_opts {
     public:
-	std::string about_method();
-	std::string print_options_help();
-	int set_var(const std::string &key, const std::string &val);
-	void sync(method_options_t &mopts);
+	std::string about_method() override;
+	std::string print_options_help() override;
+	int set_var(const std::string &key, const std::string &val) override;
+	void sync(method_options_t &mopts) override;
 	void sync(sample_opts &sopts);
 
 	struct bg_3d_spsr_opts s_opts = BG_3D_SPSR_OPTS_DEFAULT;

@@ -44,16 +44,16 @@ protected:
 
 public:
     virtual ~Ellipse();
-    virtual curve_type CurveType() {
+    curve_type CurveType() override {
 	return CONIC;
     };
-    virtual conic_type ConicType() {
+    conic_type ConicType() override {
 	return ELLIPSE;
     };
-    bool Load(STEPWrapper *sw, SDAI_Application_instance *sse);
-    virtual bool LoadONBrep(ON_Brep *brep);
-    virtual void Print(int level);
-    virtual void SetParameterTrim(double start, double end);
+    bool Load(STEPWrapper *sw, SDAI_Application_instance *sse) override;
+    bool LoadONBrep(ON_Brep *brep) override;
+    void Print(int level) override;
+    void SetParameterTrim(double start, double end) override;
 
     //static methods
     static STEPEntity *Create(STEPWrapper *sw, SDAI_Application_instance *sse);

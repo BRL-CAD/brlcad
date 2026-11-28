@@ -45,14 +45,14 @@ public:
     CurveReplica();
     virtual ~CurveReplica();
     CurveReplica(STEPWrapper *sw, int step_id);
-    virtual curve_type CurveType() {
+    curve_type CurveType() override {
 	return CURVE_REPLICA;
     };
-    bool Load(STEPWrapper *sw, SDAI_Application_instance *sse);
-    virtual bool LoadONBrep(ON_Brep *brep);
-    virtual const double *PointAtEnd();
-    virtual const double *PointAtStart();
-    virtual void Print(int level);
+    bool Load(STEPWrapper *sw, SDAI_Application_instance *sse) override;
+    bool LoadONBrep(ON_Brep *brep) override;
+    const double *PointAtEnd() override;
+    const double *PointAtStart() override;
+    void Print(int level) override;
 
     //static methods
     static STEPEntity *Create(STEPWrapper *sw, SDAI_Application_instance *sse);

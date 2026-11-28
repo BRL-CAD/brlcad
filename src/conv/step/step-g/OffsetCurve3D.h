@@ -49,14 +49,14 @@ public:
     OffsetCurve3D();
     virtual ~OffsetCurve3D();
     OffsetCurve3D(STEPWrapper *sw, int step_id);
-    virtual curve_type CurveType() {
+    curve_type CurveType() override {
 	return OFFSET_CURVE_3D;
     };
-    bool Load(STEPWrapper *sw, SDAI_Application_instance *sse);
-    virtual const double *PointAtEnd();
-    virtual const double *PointAtStart();
-    virtual bool LoadONBrep(ON_Brep *brep);
-    virtual void Print(int level);
+    bool Load(STEPWrapper *sw, SDAI_Application_instance *sse) override;
+    const double *PointAtEnd() override;
+    const double *PointAtStart() override;
+    bool LoadONBrep(ON_Brep *brep) override;
+    void Print(int level) override;
 
     //static methods
     static STEPEntity *Create(STEPWrapper *sw, SDAI_Application_instance *sse);

@@ -50,9 +50,9 @@ public:
     GeometricSet();
     GeometricSet(STEPWrapper *sw, int step_id);
     virtual ~GeometricSet();
-    bool Load(STEPWrapper *sw, SDAI_Application_instance *sse);
-    virtual bool LoadONBrep(ON_Brep *brep);
-    virtual void Print(int level);
+    bool Load(STEPWrapper *sw, SDAI_Application_instance *sse) override;
+    bool LoadONBrep(ON_Brep *brep) override;
+    void Print(int level) override;
 
     LIST_OF_GEOMETRIC_SET_SELECT *GetElements() { return &elements; };
 

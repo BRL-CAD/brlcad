@@ -64,7 +64,7 @@ public:
     double GetSolidAngleConversionFactor();
     double GetLengthUncertainty();
     string GetRepresentationContextName();
-    bool Load(STEPWrapper *sw, SDAI_Application_instance *sse);
+    bool Load(STEPWrapper *sw, SDAI_Application_instance *sse) override;
     virtual void Print(int level);
 
     string Name();

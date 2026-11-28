@@ -78,8 +78,8 @@ public:
 
     const db_full_path &get_path() const;
 
-    virtual void getWorldTransform(btTransform &dest) const;
-    virtual void setWorldTransform(const btTransform &transform);
+    void getWorldTransform(btTransform &dest) const override;
+    void setWorldTransform(const btTransform &transform) override;
 
 
 private:

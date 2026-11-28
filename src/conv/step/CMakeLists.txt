@@ -16,6 +16,8 @@ if(BRLCAD_ENABLE_STEP)
   if (NOT STEPCODE_FOUND)
     message("BRLCAD_ENABLE_STEP is on, but STEPCODE not found - disabling.")
     set(BRLCAD_ENABLE_STEP OFF)
+  else()
+    include_directories(SYSTEM ${STEPCODE_INCLUDE_DIRS})
   endif()
 endif(BRLCAD_ENABLE_STEP)
 

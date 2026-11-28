@@ -448,9 +448,9 @@ static int _parse_pos_or_obj(point_t *pos, const char **argv, int argc, struct g
  * ------------------------------------------------------------------ */
 class cmd_translate : public ged_subcmd {
     public:
-	std::string usage()   { return std::string("edit [options] [geometry] translate [-a|-r] [-x|-y|-z] [-k FROM] TO"); }
-	std::string purpose() { return std::string("translate primitive or comb instance"); }
-	int exec(struct ged *, void *, int, const char **);
+	std::string usage()   override { return std::string("edit [options] [geometry] translate [-a|-r] [-x|-y|-z] [-k FROM] TO"); }
+	std::string purpose() override { return std::string("translate primitive or comb instance"); }
+	int exec(struct ged *, void *, int, const char **) override;
 };
 static cmd_translate edit_translate_cmd;
 
@@ -741,9 +741,9 @@ cmd_translate::exec(struct ged *gedp, void *u_data, int argc, const char **argv)
  * ------------------------------------------------------------------ */
 class cmd_tra : public ged_subcmd {
     public:
-	std::string usage()   { return std::string("edit [options] [geometry] tra X Y Z"); }
-	std::string purpose() { return std::string("relative translate (alias for translate -r X Y Z)"); }
-	int exec(struct ged *, void *, int, const char **);
+	std::string usage()   override { return std::string("edit [options] [geometry] tra X Y Z"); }
+	std::string purpose() override { return std::string("relative translate (alias for translate -r X Y Z)"); }
+	int exec(struct ged *, void *, int, const char **) override;
 };
 static cmd_tra edit_tra_cmd;
 
@@ -833,9 +833,9 @@ _parse_pos_or_obj(point_t *pos, const char **argv, int argc, struct ged *gedp)
  * ------------------------------------------------------------------ */
 class cmd_rotate : public ged_subcmd {
     public:
-	std::string usage()   { return std::string("edit [options] [geometry] rotate [-R] [-x|-y|-z] [[-k AXIS_FROM] [-a|-r AXIS_TO] [-c CENTER] [-d DEGREES]] X [Y [Z]]"); }
-	std::string purpose() { return std::string("rotate primitive or comb instance (Euler angles, or arbitrary-axis with -k/-a/-r)"); }
-	int exec(struct ged *, void *, int, const char **);
+	std::string usage()   override { return std::string("edit [options] [geometry] rotate [-R] [-x|-y|-z] [[-k AXIS_FROM] [-a|-r AXIS_TO] [-c CENTER] [-d DEGREES]] X [Y [Z]]"); }
+	std::string purpose() override { return std::string("rotate primitive or comb instance (Euler angles, or arbitrary-axis with -k/-a/-r)"); }
+	int exec(struct ged *, void *, int, const char **) override;
 };
 static cmd_rotate edit_rotate_cmd;
 
@@ -1302,9 +1302,9 @@ cmd_rotate::exec(struct ged *gedp, void *u_data, int argc, const char **argv)
  * ------------------------------------------------------------------ */
 class cmd_scale : public ged_subcmd {
     public:
-	std::string usage()   { return std::string("edit [options] [geometry] scale [-k FROM] [-c CENTER] [-a|-r TO] FACTOR"); }
-	std::string purpose() { return std::string("scale primitive or comb instance (uniform or per-axis factor > 0)"); }
-	int exec(struct ged *, void *, int, const char **);
+	std::string usage()   override { return std::string("edit [options] [geometry] scale [-k FROM] [-c CENTER] [-a|-r TO] FACTOR"); }
+	std::string purpose() override { return std::string("scale primitive or comb instance (uniform or per-axis factor > 0)"); }
+	int exec(struct ged *, void *, int, const char **) override;
 };
 static cmd_scale edit_scale_cmd;
 
@@ -1625,9 +1625,9 @@ _edit_ctx_session(struct ged_edit_ctx *ctx, ged_edit_session_ref *session)
  * ------------------------------------------------------------------ */
 class cmd_checkpoint : public ged_subcmd {
     public:
-	std::string usage()   { return std::string("edit [options] [geometry] checkpoint"); }
-	std::string purpose() { return std::string("save a restore-point for the current edit session"); }
-	int exec(struct ged *, void *, int, const char **);
+	std::string usage()   override { return std::string("edit [options] [geometry] checkpoint"); }
+	std::string purpose() override { return std::string("save a restore-point for the current edit session"); }
+	int exec(struct ged *, void *, int, const char **) override;
 };
 static cmd_checkpoint edit_checkpoint_cmd;
 
@@ -1655,9 +1655,9 @@ cmd_checkpoint::exec(struct ged *gedp, void *u_data, int argc, const char **argv
  * ------------------------------------------------------------------ */
 class cmd_revert : public ged_subcmd {
     public:
-	std::string usage()   { return std::string("edit [options] [geometry] revert"); }
-	std::string purpose() { return std::string("restore the edit session to the last checkpoint"); }
-	int exec(struct ged *, void *, int, const char **);
+	std::string usage()   override { return std::string("edit [options] [geometry] revert"); }
+	std::string purpose() override { return std::string("restore the edit session to the last checkpoint"); }
+	int exec(struct ged *, void *, int, const char **) override;
 };
 static cmd_revert edit_revert_cmd;
 
@@ -1688,9 +1688,9 @@ cmd_revert::exec(struct ged *gedp, void *u_data, int argc, const char **argv)
  * ------------------------------------------------------------------ */
 class cmd_reset : public ged_subcmd {
     public:
-	std::string usage()   { return std::string("edit [options] [geometry] reset"); }
-	std::string purpose() { return std::string("abandon in-buffer edit state and revert to on-disk geometry"); }
-	int exec(struct ged *, void *, int, const char **);
+	std::string usage()   override { return std::string("edit [options] [geometry] reset"); }
+	std::string purpose() override { return std::string("abandon in-buffer edit state and revert to on-disk geometry"); }
+	int exec(struct ged *, void *, int, const char **) override;
 };
 static cmd_reset edit_reset_cmd;
 
@@ -1717,9 +1717,9 @@ cmd_reset::exec(struct ged *gedp, void *u_data, int argc, const char **argv)
  * ------------------------------------------------------------------ */
 class cmd_status : public ged_subcmd {
     public:
-	std::string usage()   { return std::string("edit [geometry] status"); }
-	std::string purpose() { return std::string("report the current shared intermediate edit state"); }
-	int exec(struct ged *, void *, int, const char **);
+	std::string usage()   override { return std::string("edit [geometry] status"); }
+	std::string purpose() override { return std::string("report the current shared intermediate edit state"); }
+	int exec(struct ged *, void *, int, const char **) override;
 };
 static cmd_status edit_status_cmd;
 
@@ -1758,9 +1758,9 @@ cmd_status::exec(struct ged *gedp, void *u_data, int argc, const char **argv)
 
 class cmd_get : public ged_subcmd {
     public:
-	std::string usage()   { return std::string("edit [geometry] get operation"); }
-	std::string purpose() { return std::string("read operation values from the shared intermediate state"); }
-	int exec(struct ged *, void *, int, const char **);
+	std::string usage()   override { return std::string("edit [geometry] get operation"); }
+	std::string purpose() override { return std::string("read operation values from the shared intermediate state"); }
+	int exec(struct ged *, void *, int, const char **) override;
 };
 static cmd_get edit_get_cmd;
 
@@ -1845,9 +1845,9 @@ cmd_get::exec(struct ged *gedp, void *u_data, int argc, const char **argv)
 
 class cmd_commit : public ged_subcmd {
     public:
-	std::string usage()   { return std::string("edit [geometry] commit"); }
-	std::string purpose() { return std::string("commit and close the shared edit session"); }
-	int exec(struct ged *, void *, int, const char **);
+	std::string usage()   override { return std::string("edit [geometry] commit"); }
+	std::string purpose() override { return std::string("commit and close the shared edit session"); }
+	int exec(struct ged *, void *, int, const char **) override;
 };
 static cmd_commit edit_commit_cmd;
 
@@ -1872,9 +1872,9 @@ cmd_commit::exec(struct ged *gedp, void *u_data, int argc, const char **argv)
 
 class cmd_cancel : public ged_subcmd {
     public:
-	std::string usage()   { return std::string("edit [geometry] cancel"); }
-	std::string purpose() { return std::string("discard and close the shared edit session"); }
-	int exec(struct ged *, void *, int, const char **);
+	std::string usage()   override { return std::string("edit [geometry] cancel"); }
+	std::string purpose() override { return std::string("discard and close the shared edit session"); }
+	int exec(struct ged *, void *, int, const char **) override;
 };
 static cmd_cancel edit_cancel_cmd;
 
@@ -1902,9 +1902,9 @@ cmd_cancel::exec(struct ged *gedp, void *u_data, int argc, const char **argv)
  * ------------------------------------------------------------------ */
 class cmd_mat : public ged_subcmd {
     public:
-	std::string usage()   { return std::string("edit [options] [geometry] mat M00 M01 ... M33"); }
-	std::string purpose() { return std::string("apply a 4x4 matrix (row-major, 16 values) to the primitive"); }
-	int exec(struct ged *, void *, int, const char **);
+	std::string usage()   override { return std::string("edit [options] [geometry] mat M00 M01 ... M33"); }
+	std::string purpose() override { return std::string("apply a 4x4 matrix (row-major, 16 values) to the primitive"); }
+	int exec(struct ged *, void *, int, const char **) override;
 };
 static cmd_mat edit_mat_cmd;
 
@@ -1962,9 +1962,9 @@ cmd_mat::exec(struct ged *gedp, void *u_data, int argc, const char **argv)
 // Perturb command
 class cmd_perturb : public ged_subcmd {
     public:
-	std::string usage()   { return std::string("edit [options] [geometry] perturb factor"); }
-	std::string purpose() { return std::string("perturb primitive or primitives below comb by the specified factor (must be greater than 0)"); }
-	int exec(struct ged *, void *, int, const char **);
+	std::string usage()   override { return std::string("edit [options] [geometry] perturb factor"); }
+	std::string purpose() override { return std::string("perturb primitive or primitives below comb by the specified factor (must be greater than 0)"); }
+	int exec(struct ged *, void *, int, const char **) override;
 	struct ged_edit_ctx *ctx;
     private:
 	int dp_perturb(struct directory *dp);

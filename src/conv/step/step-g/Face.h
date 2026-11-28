@@ -66,14 +66,14 @@ public:
     bool GetEdgeAxisProjectionBounds(ON_Brep *brep,
 	const ON_3dPoint &origin, const ON_3dVector &axis,
 	double *minimum, double *maximum);
-    bool Load(STEPWrapper *sw, SDAI_Application_instance *sse);
-    virtual bool LoadONBrep(ON_Brep *brep);
+    bool Load(STEPWrapper *sw, SDAI_Application_instance *sse) override;
+    bool LoadONBrep(ON_Brep *brep) override;
     bool PrepareONBrepLoops(ON_Brep *brep,
 	std::vector<PreparedBound> *prepared_bounds);
     bool FinishONBrepLoops(ON_Brep *brep,
 	const std::vector<PreparedBound> &prepared_bounds,
 	double item_scale_override = 0.0);
-    virtual void Print(int level);
+    void Print(int level) override;
     virtual void ReverseFace();
     const LIST_OF_FACE_BOUNDS &Bounds() const { return bounds; }
 

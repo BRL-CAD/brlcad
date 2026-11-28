@@ -37,7 +37,7 @@ class QTCAD_EXPORT QgDockWidget : public QDockWidget
 
     public:
 	QgDockWidget(const QString &title, QWidget *parent);
-	bool event(QEvent *e);
+	bool event(QEvent *e) override;
 
 	void setModel(QgModel *model_ptr) { m = model_ptr; }
 

@@ -46,17 +46,17 @@ public:
     PCurve();
     virtual ~PCurve();
     PCurve(STEPWrapper *sw, int step_id);
-    virtual curve_type CurveType() {
+    curve_type CurveType() override {
 	return PCURVE;
     };
-    bool Load(STEPWrapper *sw, SDAI_Application_instance *sse);
-    virtual const double *PointAtEnd();
-    virtual const double *PointAtStart();
+    bool Load(STEPWrapper *sw, SDAI_Application_instance *sse) override;
+    const double *PointAtEnd() override;
+    const double *PointAtStart() override;
     Surface *BasisSurface() const { return basis_surface; }
     DefinitionalRepresentation *ReferenceToCurve() const {
 	return reference_to_curve;
     }
-    virtual void Print(int level);
+    void Print(int level) override;
 
     //static methods
     static STEPEntity *Create(STEPWrapper *sw, SDAI_Application_instance *sse);

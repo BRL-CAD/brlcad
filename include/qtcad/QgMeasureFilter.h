@@ -53,7 +53,7 @@ class QTCAD_EXPORT QgMeasureFilter : public QObject
 	// Primary mouse interaction.  As it happens the 2D and 3D mouse event
 	// filtering is the same, so this is not a virtual function.  See
 	// get_point for the 2D/3D specific logic.
-	bool eventFilter(QObject *, QEvent *);
+	bool eventFilter(QObject *, QEvent *) override;
 
 	// Initialization common to the various polygon filter types
 	QMouseEvent *view_sync(QEvent *e);
@@ -104,10 +104,10 @@ class QTCAD_EXPORT QMeasure2DFilter : public QgMeasureFilter
     Q_OBJECT
 
     public:
-	bool eventFilter(QObject *, QEvent *e);
+	bool eventFilter(QObject *, QEvent *e) override;
 
     private:
-	bool get_point();
+	bool get_point() override;
 };
 
 
@@ -118,11 +118,11 @@ class QTCAD_EXPORT QMeasure3DFilter : public QgMeasureFilter
     public:
 	QMeasure3DFilter();
 	~QMeasure3DFilter();
-	bool eventFilter(QObject *, QEvent *e);
+	bool eventFilter(QObject *, QEvent *e) override;
 	struct db_i *dbip = NULL;
 
     private:
-	bool get_point();
+	bool get_point() override;
 
 	int prev_cnt = 0;
 	struct bu_ptbl scene_obj_set = BU_PTBL_INIT_ZERO;

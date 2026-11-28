@@ -101,22 +101,22 @@ public:
 
     class mul : public dvec_op {
     public:
-	double operator()(double a, double b) const { return a * b; }
+	double operator()(double a, double b) const override { return a * b; }
     };
 
     class add : public dvec_op {
     public:
-	double operator()(double a, double b) const { return a + b; }
+	double operator()(double a, double b) const override { return a + b; }
     };
 
     class sub : public dvec_op {
     public:
-	double operator()(double a, double b) const { return a - b; }
+	double operator()(double a, double b) const override { return a - b; }
     };
 
     class sqrt : public dvec_unop {
     public:
-	double operator()(double a) const { return ::sqrt(a); }
+	double operator()(double a) const override { return ::sqrt(a); }
     };
 private:
     dvec_internal<LEN> data;

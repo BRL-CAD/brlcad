@@ -1218,6 +1218,7 @@ if(BRLCAD_ENABLE_PARALLEL_CONFIG_PROBES AND NOT MSVC)
       _brlcad_register_flag_probe(CXX "${_brlcad_warning_flag}")
     endforeach()
     _brlcad_register_flag_probe(C "Wc++-compat")
+    _brlcad_register_flag_probe(CXX Wsuggest-override)
     _brlcad_register_flag_probe(C Winline)
     if("${CMAKE_CXX_COMPILER_ID}" STREQUAL "GNU")
       _brlcad_register_flag_probe(CXX Wno-inline)
@@ -1687,6 +1688,8 @@ if(NOT MSVC)
     # this catches a lot more, also good
     check_c_flag(Wextra)
     check_cxx_flag(Wextra)
+
+    check_cxx_flag(Wsuggest-override)
 
     # make sure our preprocessor logic references defined symbol names
     check_c_flag(Wundef)

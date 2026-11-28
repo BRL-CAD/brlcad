@@ -24,8 +24,8 @@ public:
     FacetedBrepShapeRepresentation();
     FacetedBrepShapeRepresentation(STEPWrapper *sw, int step_id);
     virtual ~FacetedBrepShapeRepresentation();
-    bool Load(STEPWrapper *sw, SDAI_Application_instance *sse);
-    virtual void Print(int level);
+    bool Load(STEPWrapper *sw, SDAI_Application_instance *sse) override;
+    void Print(int level) override;
 
     static STEPEntity *Create(STEPWrapper *sw, SDAI_Application_instance *sse);
 };

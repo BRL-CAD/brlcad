@@ -45,8 +45,8 @@ public:
     Surface();
     virtual ~Surface();
     Surface(STEPWrapper *sw, int step_id);
-    bool Load(STEPWrapper *sw, SDAI_Application_instance *sse);
-    virtual void Print(int level);
+    bool Load(STEPWrapper *sw, SDAI_Application_instance *sse) override;
+    void Print(int level) override;
     /** Estimate the number of tensor-product surface spans a global
      * pullback search may need to index.  Analytic surfaces have one span. */
     virtual size_t PullbackSpanEstimate() const { return 1; }

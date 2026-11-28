@@ -20,7 +20,7 @@ public:
     ExtrudedAreaSolid();
     ExtrudedAreaSolid(STEPWrapper *sw, int step_id);
     virtual ~ExtrudedAreaSolid();
-    bool Load(STEPWrapper *sw, SDAI_Application_instance *sse);
+    bool Load(STEPWrapper *sw, SDAI_Application_instance *sse) override;
     static STEPEntity *Create(STEPWrapper *sw, SDAI_Application_instance *sse);
 };
 

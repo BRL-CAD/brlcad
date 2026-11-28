@@ -104,7 +104,7 @@ class QPolyMod : public QWidget
 	void toggle_grid_snapping(bool);
 
     protected:
-	bool eventFilter(QObject *, QEvent *);
+	bool eventFilter(QObject *, QEvent *) override;
 
     private:
 	void poly_type_settings(struct bv_polygon *ip);

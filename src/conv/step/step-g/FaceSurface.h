@@ -49,8 +49,8 @@ public:
     virtual ~FaceSurface();
     FaceSurface(STEPWrapper *sw, int step_id);
     void AddFace(ON_Brep *brep);
-    bool Load(STEPWrapper *sw, SDAI_Application_instance *sse);
-    virtual bool LoadONBrep(ON_Brep *brep);
+    bool Load(STEPWrapper *sw, SDAI_Application_instance *sse) override;
+    bool LoadONBrep(ON_Brep *brep) override;
     /** Serially build the face surface, loops, and 3-D edge topology.  The
      * expensive pcurve phase is deliberately deferred to FinishONBrep(). */
     bool PrepareONBrep(ON_Brep *brep,
@@ -60,7 +60,7 @@ public:
 	const std::vector<Face::PreparedBound> &prepared_bounds,
 	double item_scale_override = 0.0);
     size_t PullbackSpanEstimate() const;
-    virtual void Print(int level);
+    void Print(int level) override;
 
     //static methods
     static STEPEntity *Create(STEPWrapper *sw, SDAI_Application_instance *sse);

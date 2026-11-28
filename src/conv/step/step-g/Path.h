@@ -75,8 +75,8 @@ public:
     bool GetEdgeAxisProjectionBounds(ON_Brep *brep,
 	const ON_3dPoint &origin, const ON_3dVector &axis,
 	double *minimum, double *maximum);
-    bool Load(STEPWrapper *sw, SDAI_Application_instance *sse);
-    virtual bool LoadONBrep(ON_Brep *brep);
+    bool Load(STEPWrapper *sw, SDAI_Application_instance *sse) override;
+    bool LoadONBrep(ON_Brep *brep) override;
     /** Load the immutable 3-D edge topology needed by a later trim job and
      * retain its destination-BREP edge indices.  Face batching calls this
      * serially because some STEP curve adapters cache endpoint information. */
@@ -90,7 +90,7 @@ public:
 	double item_scale_override = 0.0,
 	std::shared_ptr<brlcad::PullbackContext> surface_cache =
 	    std::shared_ptr<brlcad::PullbackContext>());
-    virtual void Print(int level);
+    void Print(int level) override;
     void SetPathIndex(int index) {
 	ON_path_index = index;
     };

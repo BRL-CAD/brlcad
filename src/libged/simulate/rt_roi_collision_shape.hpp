@@ -90,16 +90,16 @@ public:
 
     virtual ~RtRoiCollisionShape();
 
-    virtual const char *getName() const;
-    virtual void getAabb(const btTransform &transform, btVector3 &dest_aabb_min,
-			 btVector3 &dest_aabb_max) const;
-    virtual void calculateLocalInertia(btScalar mass,
-				       btVector3 &dest_inertia) const;
-    virtual const btVector3 &getLocalScaling() const;
-    virtual btScalar getMargin() const;
+    const char *getName() const override;
+    void getAabb(const btTransform &transform, btVector3 &dest_aabb_min,
+			 btVector3 &dest_aabb_max) const override;
+    void calculateLocalInertia(btScalar mass,
+				       btVector3 &dest_inertia) const override;
+    const btVector3 &getLocalScaling() const override;
+    btScalar getMargin() const override;
 
-    virtual void setLocalScaling(const btVector3 &local_scaling);
-    virtual void setMargin(btScalar collision_margin);
+    void setLocalScaling(const btVector3 &local_scaling) override;
+    void setMargin(btScalar collision_margin) override;
 
     // Update the ROI AABB, clamped to global bounds
     // The ROI center becomes the new transform origin for the rigid body

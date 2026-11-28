@@ -43,17 +43,17 @@ public:
     CartesianPoint();
     virtual ~CartesianPoint();
     CartesianPoint(STEPWrapper *sw, int step_id);
-    bool Load(STEPWrapper *sw, SDAI_Application_instance *sse);
-    virtual bool LoadONBrep(ON_Brep *brep);
-    virtual void AddVertex(ON_Brep *brep);
-    virtual void ResetONState() {
+    bool Load(STEPWrapper *sw, SDAI_Application_instance *sse) override;
+    bool LoadONBrep(ON_Brep *brep) override;
+    void AddVertex(ON_Brep *brep) override;
+    void ResetONState() override {
 	STEPEntity::ResetONState();
 	vertex_index = -1;
     }
-    virtual const double *Point3d() {
+    const double *Point3d() override {
 	return coordinates;
     };
-    virtual void Print(int level);
+    void Print(int level) override;
     double X() {
 	return coordinates[0];
     };

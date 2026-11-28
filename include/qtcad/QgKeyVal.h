@@ -58,18 +58,18 @@ class QTCAD_EXPORT QgKeyValModel : public QAbstractItemModel
 	QgKeyValModel(QObject *p = NULL);
 	~QgKeyValModel();
 
-	QModelIndex index(int row, int column, const QModelIndex &parent) const;
-	QModelIndex parent(const QModelIndex &child) const;
-	int rowCount(const QModelIndex &child) const;
-	int columnCount(const QModelIndex &child) const;
+	QModelIndex index(int row, int column, const QModelIndex &parent) const override;
+	QModelIndex parent(const QModelIndex &child) const override;
+	int rowCount(const QModelIndex &child) const override;
+	int columnCount(const QModelIndex &child) const override;
 
 	void setRootNode(QgKeyValNode *root);
 	QgKeyValNode* rootNode();
 
-	QVariant headerData(int section, Qt::Orientation orientation, int role) const;
+	QVariant headerData(int section, Qt::Orientation orientation, int role) const override;
 
-	QVariant data(const QModelIndex & index, int role = Qt::DisplayRole) const;
-	bool setData(const QModelIndex & index, const QVariant & value, int role = Qt::EditRole);
+	QVariant data(const QModelIndex & index, int role = Qt::DisplayRole) const override;
+	bool setData(const QModelIndex & index, const QVariant & value, int role = Qt::EditRole) override;
 
 	QgKeyValNode *m_root;
 	QModelIndex NodeIndex(QgKeyValNode *node) const;
@@ -87,8 +87,8 @@ class QTCAD_EXPORT QgKeyValDelegate : public QStyledItemDelegate
     public:
 	QgKeyValDelegate(QWidget *pparent = 0) : QStyledItemDelegate(pparent) {}
 
-	void paint(QPainter *painter, const QStyleOptionViewItem &option, const QModelIndex &index) const;
-	QSize sizeHint(const QStyleOptionViewItem &option, const QModelIndex &index) const;
+	void paint(QPainter *painter, const QStyleOptionViewItem &option, const QModelIndex &index) const override;
+	QSize sizeHint(const QStyleOptionViewItem &option, const QModelIndex &index) const override;
 };
 
 class QTCAD_EXPORT QgKeyValView : public QTreeView

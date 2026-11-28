@@ -53,7 +53,7 @@ class QTCAD_EXPORT QgPolyFilter : public QObject
 	// We want to be able to swap derived QgPolyFilter classes in
 	// parent calling code - make eventFilter virtual to help
 	// simplify doing so.
-	virtual bool eventFilter(QObject *, QEvent *) { return false; };
+	bool eventFilter(QObject *, QEvent *) override { return false; };
 
     signals:
         void view_updated(QgViewUpdateFlags);
@@ -82,7 +82,7 @@ class QTCAD_EXPORT QPolyCreateFilter : public QgPolyFilter
     Q_OBJECT
 
     public:
-	bool eventFilter(QObject *, QEvent *e);
+	bool eventFilter(QObject *, QEvent *e) override;
 	void finalize(bool);
 
 	struct bu_ptbl bool_objs = BU_PTBL_INIT_ZERO;
@@ -93,7 +93,7 @@ class QTCAD_EXPORT QPolyUpdateFilter : public QgPolyFilter
     Q_OBJECT
 
     public:
-	bool eventFilter(QObject *, QEvent *e);
+	bool eventFilter(QObject *, QEvent *e) override;
 
 	struct bu_ptbl bool_objs = BU_PTBL_INIT_ZERO;
 };
@@ -103,7 +103,7 @@ class QTCAD_EXPORT QPolySelectFilter : public QgPolyFilter
     Q_OBJECT
 
     public:
-	bool eventFilter(QObject *, QEvent *e);
+	bool eventFilter(QObject *, QEvent *e) override;
 };
 
 class QTCAD_EXPORT QPolyPointFilter : public QgPolyFilter
@@ -111,7 +111,7 @@ class QTCAD_EXPORT QPolyPointFilter : public QgPolyFilter
     Q_OBJECT
 
     public:
-	bool eventFilter(QObject *, QEvent *e);
+	bool eventFilter(QObject *, QEvent *e) override;
 };
 
 class QTCAD_EXPORT QPolyMoveFilter : public QgPolyFilter
@@ -119,7 +119,7 @@ class QTCAD_EXPORT QPolyMoveFilter : public QgPolyFilter
     Q_OBJECT
 
     public:
-	bool eventFilter(QObject *, QEvent *e);
+	bool eventFilter(QObject *, QEvent *e) override;
 	struct bu_ptbl move_objs = BU_PTBL_INIT_ZERO;
 };
 

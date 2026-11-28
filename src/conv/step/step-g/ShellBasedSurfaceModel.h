@@ -48,10 +48,10 @@ public:
     ShellBasedSurfaceModel();
     ShellBasedSurfaceModel(STEPWrapper *sw, int step_id);
     virtual ~ShellBasedSurfaceModel();
-    bool Load(STEPWrapper *sw, SDAI_Application_instance *sse);
+    bool Load(STEPWrapper *sw, SDAI_Application_instance *sse) override;
     ON_Brep *GetONBrep();
-    virtual bool LoadONBrep(ON_Brep *brep);
-    virtual void Print(int level);
+    bool LoadONBrep(ON_Brep *brep) override;
+    void Print(int level) override;
     size_t MaximumPullbackSpanEstimate() const;
     size_t BoundaryCount() const;
     size_t OpenShellCount() const;

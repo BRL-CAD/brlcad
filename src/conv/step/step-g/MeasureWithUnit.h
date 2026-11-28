@@ -48,7 +48,7 @@ public:
     double GetLengthConversionFactor();
     double GetPlaneAngleConversionFactor();
     double GetSolidAngleConversionFactor();
-    bool Load(STEPWrapper *sw, SDAI_Application_instance *sse);
+    bool Load(STEPWrapper *sw, SDAI_Application_instance *sse) override;
     virtual void Print(int level);
 
     //static methods

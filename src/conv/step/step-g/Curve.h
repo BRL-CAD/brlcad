@@ -64,11 +64,11 @@ public:
     virtual curve_type CurveType() {
 	return CURVE_UNKNOWN;
     };
-    bool Load(STEPWrapper *sw, SDAI_Application_instance *sse);
-    virtual bool LoadONBrep(ON_Brep *brep);
+    bool Load(STEPWrapper *sw, SDAI_Application_instance *sse) override;
+    bool LoadONBrep(ON_Brep *brep) override;
     virtual const double *PointAtEnd();
     virtual const double *PointAtStart();
-    virtual void Print(int level);
+    void Print(int level) override;
     virtual void SetParameterTrim(double start, double end);
     void SetPointTrim(const double *start, const double *end);
     void Start(Vertex *v);

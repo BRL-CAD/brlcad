@@ -46,10 +46,10 @@ public:
     virtual ~VertexLoop();
     VertexLoop(STEPWrapper *sw, int step_id);
     //ON_BoundingBox *GetEdgeBounds(ON_Brep *brep);
-    bool Load(STEPWrapper *sw, SDAI_Application_instance *sse);
+    bool Load(STEPWrapper *sw, SDAI_Application_instance *sse) override;
     Vertex *LoopVertex() const { return loop_vertex; }
-    virtual bool LoadONBrep(ON_Brep *brep);
-    virtual void Print(int level);
+    bool LoadONBrep(ON_Brep *brep) override;
+    void Print(int level) override;
 
     //static methods
     static STEPEntity *Create(STEPWrapper *sw, SDAI_Application_instance *sse);

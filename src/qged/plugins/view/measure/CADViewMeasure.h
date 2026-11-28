@@ -69,7 +69,7 @@ class CADViewMeasure : public QWidget
 	void update_color();
 
     protected:
-	bool eventFilter(QObject *, QEvent *);
+	bool eventFilter(QObject *, QEvent *) override;
 
     private:
 	struct bv_scene_obj *s = NULL;

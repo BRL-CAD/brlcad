@@ -45,11 +45,11 @@ public:
     Polyline();
     virtual ~Polyline();
     Polyline(STEPWrapper *sw, int step_id);
-    bool Load(STEPWrapper *sw, SDAI_Application_instance *sse);
-    virtual bool LoadONBrep(ON_Brep *brep);
-    virtual const double *PointAtEnd();
-    virtual const double *PointAtStart();
-    virtual void Print(int level);
+    bool Load(STEPWrapper *sw, SDAI_Application_instance *sse) override;
+    bool LoadONBrep(ON_Brep *brep) override;
+    const double *PointAtEnd() override;
+    const double *PointAtStart() override;
+    void Print(int level) override;
 
     //static methods
     static STEPEntity *Create(STEPWrapper *sw, SDAI_Application_instance *sse);

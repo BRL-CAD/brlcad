@@ -49,7 +49,7 @@ public:
     ApplicationContextElement();
     virtual ~ApplicationContextElement();
     ApplicationContextElement(STEPWrapper *sw, int step_id);
-    bool Load(STEPWrapper *sw, SDAI_Application_instance *sse);
+    bool Load(STEPWrapper *sw, SDAI_Application_instance *sse) override;
     virtual bool LoadONBrep(ON_Brep *brep);
     string ClassName();
     string Name();
