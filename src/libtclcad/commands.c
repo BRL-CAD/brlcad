@@ -4449,7 +4449,7 @@ to_new_view(struct ged *gedp,
     if (argv[2][0] == 'X' || argv[2][0] == 'x')
 	type = argv[2];
 
-    if (BU_STR_EQUAL(argv[2], "tk"))
+    if (BU_STR_EQUAL(argv[2], "tk") || BU_STR_EQUAL(argv[2], "tkswrast"))
 	type = argv[2];
 
     if (BU_STR_EQUAL(argv[2], "ogl"))
@@ -4498,7 +4498,7 @@ to_new_view(struct ged *gedp,
 	    av[i+newargs] = argv[i];
 	av[i+newargs] = (const char *)NULL;
 
-	new_gdvp->dmp = (void *)dm_open(NULL, (void *)current_top->to_interp, type, ac, av);
+	new_gdvp->dmp = (void *)dm_open(new_gdvp, (void *)current_top->to_interp, type, ac, av);
 	if ((struct dm *)new_gdvp->dmp == DM_NULL) {
 	    bu_ptbl_free(callbacks);
 	    BU_PUT(callbacks, struct bu_ptbl);
