@@ -231,7 +231,7 @@ set(CMAKE_FIND_USE_PACKAGE_REGISTRY FALSE)
 # Prepare to manage and build BRL-CAD's external dependencies. Specifies a
 # specific commit hash to use in the 'bext' repository.
 include(BRLCAD_ExternalDeps)
-brlcad_bext_init(f8245e0bb31c5f96b17d8d32a988b9a7679fe4b9)
+brlcad_bext_init(c506b3830ce0dc364d033790d7ac641b22cb64cd)
 
 #---------------------------------------------------------------------
 # Define various utilities.
@@ -288,7 +288,13 @@ include(Path_Setup)
 # For cleaning files as part of the distclean command, CMake needs
 # to be aware of what various generators will (or might) write out
 # in each build directory.
-set(DISTCLEAN_OUTFILES CTestTestfile.cmake Testing/Temporary/CTestCostData.txt Testing/Temporary/LastTest.log Testing/Temporary/LastTestsFailed.log)
+set(DISTCLEAN_OUTFILES
+  CTestTestfile.cmake
+  Testing/Temporary/CTestCostData.txt
+  Testing/Temporary/LastTest.log
+  Testing/Temporary/LastTestsFailed.log
+  Testing/Temporary/LastTestsDisabled.log
+)
 if("${CMAKE_GENERATOR}" MATCHES "Make")
   set(DISTCLEAN_OUTFILES ${DISTCLEAN_OUTFILES} Makefile)
 endif("${CMAKE_GENERATOR}" MATCHES "Make")
@@ -2996,6 +3002,9 @@ set(
   "${BRLCAD_CMAKE_DIR}/FindTCL.cmake"
   "${BRLCAD_CMAKE_DIR}/FindZLIB.cmake"
 )
+if(BRLCAD_ENABLE_TCL AND BRLCAD_ENABLE_TK)
+  list(APPEND BRLCAD_PACKAGE_MODULE_FILES "${BRLCAD_CMAKE_DIR}/FindLITEHTML.cmake")
+endif()
 if(BRLCAD_ENABLE_OPENVDB)
   list(
     APPEND

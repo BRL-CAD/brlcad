@@ -20,6 +20,8 @@
 ###
 # Exercise MGED command manuals, searches, and help dialogs.
 
+# Use the mapped combined window for menu assertions.
+set ::mged_default(window_docked) {command graphics}
 source $::env(MGED_GUI_TEST_LIBRARY)
 
 namespace eval ::mged::xmin::help {
@@ -42,13 +44,13 @@ proc ::mged::xmin::help::exercise_command_manual {top} {
     set toc [$browser component manpagelistbox]
     ::gui::test::require {
 	[winfo exists $toc] && [$toc size] > 100 &&
-	[lsearch -exact [$toc get 0 end] rt] >= 0
-    } "manual browser did not populate the program-page table of contents"
+	[lsearch -exact [$toc get 0 end] {rt (n)}] >= 0
+    } "manual browser did not populate the command-page table of contents"
 
     man rt
     set selection [$toc curselection]
     ::gui::test::require {
-	[llength $selection] == 1 && [$toc get $selection] eq "rt"
+	[llength $selection] == 1 && [$toc get $selection] eq "rt (n)"
     } "man rt did not select and load the rt manual page"
 
     event generate $toc <<ListboxSelect>>
@@ -61,6 +63,17 @@ proc ::mged::xmin::help::exercise_command_manual {top} {
     ::mged::gui::test::settle
     ::gui::test::require {[lindex [$html_widget yview] 0] > 0.0} \
 	"manual browser did not follow an in-page hyperlink"
+
+    set original_location [$html_view location]
+    set load_status [$browser loadPage xmin_page_that_does_not_exist]
+    ::gui::test::require {
+	!$load_status && [$html_view location] eq $original_location &&
+	[$html_view error] ne ""
+    } "manual browser did not preserve its page after a load failure"
+    ::gui::test::require {[$browser loadPage search]} \
+	"manual browser did not recover after a load failure"
+    ::gui::test::require {[$html_view error] eq ""} \
+	"manual browser did not clear its error after recovery"
 
     ::gui::test::require {
 	[catch {man xmin_page_that_does_not_exist} message] &&
@@ -82,7 +95,7 @@ proc ::mged::xmin::help::exercise_command_manual {top} {
 	"manual browser search widget did not refresh results"
     [$browser component search_frame].clear invoke
     ::gui::test::require {
-	[$toc size] > 100 && [lsearch -exact [$toc get 0 end] rt] >= 0
+	[$toc size] > 100 && [lsearch -exact [$toc get 0 end] {rt (n)}] >= 0
     } "manual browser Clear did not restore the table of contents"
     $browser deactivate
 }
@@ -102,7 +115,7 @@ proc ::mged::xmin::help::exercise_manual_search {top} {
 proc ::mged::xmin::help::exercise_apropos {top} {
     ::mged::gui::test::with_dialog_answer $top.apropos Apropos \
 	$top.apropos.mid.ent view $top.apropos.bot.button0 \
-	[list ::mged::gui::test::invoke $top {Help Apropos}]
+	[list ::mged::gui::test::invoke $top {Help {Search Commands (Apropos)}}]
     set help_window $top.help
     ::gui::test::require {
 	[winfo exists $help_window] && [winfo ismapped $help_window] &&
@@ -177,7 +190,7 @@ proc ::mged::xmin::help::exercise_html_manual {top} {
     } "internal Manual viewer did not preserve special path characters"
 
     set html [$viewer html]
-    set contents [$html text text]
+    set contents [$html text]
     ::gui::test::require {
 	[string first "Preface" $contents] >= 0 &&
 	[string first "background-color" $contents] < 0
@@ -185,16 +198,30 @@ proc ::mged::xmin::help::exercise_html_manual {top} {
 
     $viewer goto mged.html#csg
     ::mged::gui::test::settle
-    set contents [$html text text]
+    set contents [$html text]
+    set manual_title [$viewer title]
+    set manual_heading [string first "Modeling With CSG" $contents]
     ::gui::test::require {
-	[$viewer title] eq "Mged User's Manual" &&
-	[string first "Modeling With CSG" $contents] >= 0
+	$manual_title eq "Mged User's Manual" && $manual_heading >= 0
     } "internal Manual viewer did not follow its document links"
 
     $fallback.f.back invoke
     ::mged::gui::test::settle
     ::gui::test::require {[$viewer title] eq "Table of Contents"} \
 	"internal Manual viewer Back button did not restore the prior page"
+
+    set original_location [$viewer location]
+    set missing_path [file join $::env(GUI_TEST_DIR) missing-manual.html]
+    set navigation_status \
+	[::mged::manual::navigate $viewer goto $missing_path]
+    ::gui::test::require {
+	!$navigation_status && [$viewer location] eq $original_location &&
+	[$viewer title] eq "Table of Contents" && [$viewer error] ne ""
+    } "internal Manual viewer did not preserve a failed navigation"
+    ::gui::test::require {
+	[::mged::manual::navigate $viewer goto $original_location] &&
+	[$viewer error] eq ""
+    } "internal Manual viewer did not recover after a navigation failure"
     destroy $fallback
 }
 
