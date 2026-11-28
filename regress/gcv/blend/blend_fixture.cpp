@@ -69,6 +69,7 @@ constexpr uint32_t META_ELEMENT_BALL = 0;
 constexpr uint32_t META_ELEMENT_NEGATIVE = 2;
 constexpr char TEXT_CONTENT[] = "Blend Text!";
 constexpr uint32_t POINT_CLOUD_COUNT = 3;
+constexpr uint32_t POINT_CLOUD_LAYER_COUNT = 2;
 
 enum DnaNameIndex : uint16_t {
     NAME_ID_NAME,
@@ -462,7 +463,7 @@ make_point_cloud()
     append_fixed_text(point_cloud, "PTPoints", ID_NAME_SIZE);
     point_cloud.insert(point_cloud.end(), 2, 0);
     append_u32(point_cloud, POINT_CLOUD_COUNT);
-    append_u32(point_cloud, 2);
+    append_u32(point_cloud, POINT_CLOUD_LAYER_COUNT);
     append_u64(point_cloud, POINT_CLOUD_LAYER_ADDRESS);
     return point_cloud;
 }
@@ -695,6 +696,8 @@ make_fixture()
 	make_object("Metaball", METABALL_ADDRESS));
     append_block(file, "OB", TEXT_OBJECT_ADDRESS, STRUCTURE_OBJECT, 1,
 	make_object("Text", TEXT_CURVE_ADDRESS));
+    append_block(file, "OB", POINT_CLOUD_OBJECT_ADDRESS, STRUCTURE_OBJECT, 1,
+	make_object("Points", POINT_CLOUD_ADDRESS));
     append_block(file, "CU", CURVE_ADDRESS, STRUCTURE_CURVE, 1, make_curve());
     append_block(file, "CU", TEXT_CURVE_ADDRESS, STRUCTURE_CURVE, 1,
 	make_text_curve());
@@ -734,6 +737,14 @@ make_fixture()
 	    META_ELEMENT_NEGATIVE, 6.5f, 0.0f, 1.5f, 0.5f));
     append_block(file, "DATA", TEXT_STRING_ADDRESS, STRUCTURE_ID,
 	static_cast<uint32_t>(sizeof(TEXT_CONTENT)), make_text_content());
+    append_block(file, "PT", POINT_CLOUD_ADDRESS, STRUCTURE_POINT_CLOUD, 1,
+	make_point_cloud());
+    append_block(file, "DATA", POINT_CLOUD_LAYER_ADDRESS, STRUCTURE_CUSTOM_DATA_LAYER,
+	POINT_CLOUD_LAYER_COUNT, make_point_cloud_layers());
+    append_block(file, "DATA", POINT_POSITION_ADDRESS, STRUCTURE_ID,
+	POINT_CLOUD_COUNT, make_point_positions());
+    append_block(file, "DATA", POINT_RADIUS_ADDRESS, STRUCTURE_ID,
+	POINT_CLOUD_COUNT, make_point_radii());
     append_block(file, "DNA1", 0, STRUCTURE_ID, 1, make_sdna());
     append_block(file, "ENDB", 0, 0, 0, {});
     return file;
