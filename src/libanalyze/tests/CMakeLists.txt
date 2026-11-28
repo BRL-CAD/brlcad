@@ -4,6 +4,8 @@ brlcad_add_test(NAME analyze_contour COMMAND analyze_contour)
 brlcad_addexec(analyze_raydiff raydiff.c "libanalyze;librt;libbu" TEST)
 brlcad_addexec(analyze_sp solid_partitions.c "libanalyze;librt;libbu" TEST)
 brlcad_addexec(analyze_nhit nhit.cpp "libanalyze;librt;libbu" TEST_USESDATA)
+brlcad_addexec(analyze_voxelize voxelize.c "libanalyze;libwdb;librt;libbu" TEST)
+brlcad_add_test(NAME analyze_voxelize COMMAND analyze_voxelize)
 
 #####################################
 #      analyze_densities testing    #
@@ -20,6 +22,7 @@ cmakefiles(
   arbs.g
   contour.cpp
   raydiff.g
+  voxelize.c
 )
 
 # Local Variables:
