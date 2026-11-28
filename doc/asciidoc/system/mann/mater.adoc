@@ -10,7 +10,7 @@ mater - Assigns shader parameters, RGB color, and inheritance to an existing com
 
 [source]
 ----
-mater [-s] {combination} [shader_parameters  [RGB  [inheritance]]]
+mater [-s] {combination} [shader_parameters r g b inheritance]
 ----
 
 
@@ -71,7 +71,14 @@ mater {-d} {map} {--names-from-ids} [density_file]
 [[description]]
 == DESCRIPTION
 
-In its default mode, *mater* assigns shader parameters, RGB color, and inheritance to an existing combination. The color is set as the color attribute. If the combination has no color set, the *mater* command will set both the color and rgb attributes. If rgb is present it will not change rgb but will update the color attribute. The color attribute takes precedence over the rgb attribute. Likewise, the *mater* command will set both the shader and oshader attributes if neither are present. If the oshader attribute is present *mater* will not change it but will update just the shader attribute. The shader attribute takes precendence over the oshader attribute. The information may be included on the command line; otherwise the user will be prompted for it. Some available shaders are:
+In its default mode, *mater* assigns shader parameters, RGB color, and inheritance to an existing combination. The color is set as the color attribute. If the combination has no color set, the *mater* command will set both the color and rgb attributes. If rgb is present it will not change rgb but will update the color attribute. The color attribute takes precedence over the rgb attribute. Likewise, the *mater* command will set both the shader and oshader attributes if neither are present. If the oshader attribute is present *mater* will not change it but will update just the shader attribute. The shader attribute takes precedence over the oshader attribute. The information may be included on the command line; otherwise the user will be prompted for it. Some available shaders are:
+
+Each color component must be an integer from 0 through 255. The inheritance
+value accepts 0 or 1 and the equivalent yes/no, true/false, and on/off forms.
+Use `.` for any shader, color component, or inheritance argument that should
+retain its current value. A color component cannot be skipped if the
+combination does not already have a color. Use `del` as the shader or color
+argument to remove that property.
 
 
 * bump -- bump maps.
