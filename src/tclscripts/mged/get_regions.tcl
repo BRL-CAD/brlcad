@@ -54,7 +54,7 @@ proc get_regions { args } {
     set regions [list]
 
     # process children
-    set children [lt $object]
+    set children [lt -- $object]
     if { $children != "" } {
 	foreach node $children {
 	    set child [lindex $node 1]
