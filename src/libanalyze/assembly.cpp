@@ -951,7 +951,7 @@ analyze_assembly_solve_inverse(struct analyze_assembly *assembly, size_t request
 	    const fastf_t original = joint.values[active_dof.dof];
 	    const fastf_t step = angular_dof(joint, active_dof.dof) ? options.angular_step : options.linear_step;
 	    const fastf_t perturbed = limited_value(joint, active_dof.dof, original + step);
-	    if (perturbed == original)
+	    if (EQUAL(perturbed, original))
 		continue;
 	    joint.values[active_dof.dof] = perturbed;
 	    struct analyze_assembly_solve_result perturb_result;
@@ -991,7 +991,7 @@ analyze_assembly_solve_inverse(struct analyze_assembly *assembly, size_t request
 	    Joint &joint = assembly->joints[active_dof.joint_index];
 	    const fastf_t updated = limited_value(joint, active_dof.dof,
 		joint.values[active_dof.dof] + update[index]);
-	    changed = changed || updated != joint.values[active_dof.dof];
+	    changed = changed || !EQUAL(updated, joint.values[active_dof.dof]);
 	    joint.values[active_dof.dof] = updated;
 	}
 	if (!changed) {
