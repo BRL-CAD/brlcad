@@ -14,7 +14,6 @@ cmakefiles(
   ${BLEND_SRCS}
   CMakeLists.txt
   README
-  VALIDATION.md
 )
 
 # Local Variables:
