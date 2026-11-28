@@ -66,7 +66,7 @@ const struct cp_case pass_cases[] = {
 /* TODO/FIXME: labels 'in' currently rejects */
 const char* fail_labels[] = {
     "poly", "pg", "bspline", "spline", "nurb", "nmg", "sketch", "cline",
-    "comb", "brep", "constrnt", "hf", "notaprim", NULL
+    "comb", "brep", "constrnt", "hf", "vdb", "notaprim", NULL
 };
 
 /* TODO/FIXME: most of these are valid 'in' types, but the pass_cases harness 

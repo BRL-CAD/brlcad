@@ -174,6 +174,7 @@ struct db5_ondisk_header {
 #define DB5_MINORTYPE_BRLCAD_DATUM		44
 #define DB5_MINORTYPE_BRLCAD_SCRIPT     45
 #define DB5_MINORTYPE_BRLCAD_MATERIAL   46
+#define DB5_MINORTYPE_BRLCAD_VDB        47
 
 /* Uniform-array binary. rt_binunif_typestr depends on
  * the values of these definitions. */

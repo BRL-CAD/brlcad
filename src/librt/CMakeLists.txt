@@ -138,6 +138,7 @@ set(
   dir.c
   dspline.c
   edit.cpp
+  field.c
   fortray.c
   globals.c
   htbl.c
@@ -255,6 +256,7 @@ set(
   primitives/pipe/pipe_brep.cpp
   primitives/pipe/pipe_mirror.c
   primitives/pnts/pnts.c
+  primitives/pnts/pnts_field.c
   primitives/pnts/pnts_brep.cpp
   primitives/poly/poly.c
   primitives/poly/poly_brep.cpp
@@ -294,6 +296,7 @@ set(
   primitives/vol/vol.c
   primitives/vol/vol_brep.cpp
   primitives/vol/vol_mirror.c
+  primitives/vdb/vdb.c
   primitives/xxx/xxx.c
   reduce.c
   reduce_db.cpp
@@ -317,6 +320,19 @@ set(
   wdb.c
 )
 
+if(BRLCAD_ENABLE_OPENVDB)
+  list(APPEND LIBRT_SOURCES primitives/vdb/vdb_openvdb.cpp)
+  set(VDB_PRIVATE_LIBS OpenVDB::openvdb)
+  set(VDB_UNITY_BUILD_SKIP primitives/vdb/vdb_openvdb.cpp)
+  # OpenVDB's public headers include third-party headers outside BRL-CAD's
+  # warning policy.  Keep them isolated from librt's unity translation units.
+  set_property(SOURCE primitives/vdb/vdb_openvdb.cpp APPEND PROPERTY COMPILE_FLAGS "${OpenVDB_DEFINITIONS} -w")
+  cmakefiles(primitives/vdb/vdb_no_openvdb.c)
+else(BRLCAD_ENABLE_OPENVDB)
+  list(APPEND LIBRT_SOURCES primitives/vdb/vdb_no_openvdb.c)
+  cmakefiles(primitives/vdb/vdb_openvdb.cpp)
+endif(BRLCAD_ENABLE_OPENVDB)
+
 set(
   librt_ignored_files
   cache.h
@@ -325,6 +341,8 @@ set(
   material/materialX.cpp
   material/materialX.h
   cut_hlbvh.h
+  field_private.h
+  primitives/pnts/pnts_field.h
   prcomb.c
   primitives/bot/bot_edge.h
   primitives/bot/decimate_private.h
@@ -431,6 +449,7 @@ set(
   LIBRT_PRIVATE_LIBS
   Threads::Threads
   ${OPENCL_LIBS}
+  ${VDB_PRIVATE_LIBS}
   mmesh::mmesh
   REGEX::REGEX
   ${WINSOCK_LIB}
@@ -477,6 +496,7 @@ brlcad_addlib(librt "${LIBRT_SOURCES}" "${RT_INCLUDE_DIRS}" "${RT_LOCAL_INCLUDE_
     rt_init.cpp
     search.cpp
     search_old.cpp
+    ${VDB_UNITY_BUILD_SKIP}
     primitives/annot/annot.c
     primitives/vol/vol_brep.cpp
     primitives/dsp/dsp.c

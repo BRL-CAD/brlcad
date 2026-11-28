@@ -89,8 +89,12 @@ target_include_directories(obj-g PRIVATE ${BRLCAD_SOURCE_DIR}/src/libgcv/plugins
 brlcad_addexec(g-voxel g-voxel.c "librt;libbu;libwdb;libanalyze;" FOLDER Conv)
 
 if(BRLCAD_ENABLE_OPENVDB)
-  brlcad_addexec(g-vdb g-vdb.cpp "librt;libbu;libwdb;libanalyze;OpenVDB::openvdb" FOLDER Conv)
-  target_include_directories(g-vdb SYSTEM PRIVATE ${OpenVDB_INCLUDE_DIRS})
+  set(G_VDB_LIBS librt libbu libwdb libanalyze OpenVDB::openvdb ${Tbb_LIBRARIES})
+  if(TARGET Imath::Imath)
+    list(APPEND G_VDB_LIBS Imath::Imath)
+  endif(TARGET Imath::Imath)
+  brlcad_addexec(g-vdb g-vdb.cpp "${G_VDB_LIBS}" FOLDER Conv)
+  target_include_directories(g-vdb SYSTEM PRIVATE ${OpenVDB_INCLUDE_DIRS} ${Tbb_INCLUDE_DIRS} ${IlmBase_INCLUDE_DIRS})
   # warnings off due to unfixable errors in boost and Ilmbase/half headers
   set_property(SOURCE g-vdb.cpp APPEND PROPERTY COMPILE_OPTIONS "-w")
   target_link_options(g-vdb PRIVATE -Wno-alloc-size-larger-than)

@@ -2996,6 +2996,17 @@ set(
   "${BRLCAD_CMAKE_DIR}/FindTCL.cmake"
   "${BRLCAD_CMAKE_DIR}/FindZLIB.cmake"
 )
+if(BRLCAD_ENABLE_OPENVDB)
+  list(
+    APPEND
+    BRLCAD_PACKAGE_MODULE_FILES
+    "${BRLCAD_CMAKE_DIR}/FindBlosc.cmake"
+    "${BRLCAD_CMAKE_DIR}/FindIlmBase.cmake"
+    "${BRLCAD_CMAKE_DIR}/FindOpenVDB.cmake"
+    "${BRLCAD_CMAKE_DIR}/FindTBB.cmake"
+    "${BRLCAD_CMAKE_DIR}/OpenVDBUtils.cmake"
+  )
+endif(BRLCAD_ENABLE_OPENVDB)
 
 foreach(_brlcad_dep ZLIB LMDB MANIFOLD MMESH REGEX PNG NETPBM OPENNURBS)
   if("${${_brlcad_dep}_STATUS}" STREQUAL "Bundled")
@@ -3032,6 +3043,11 @@ endif()
 set(BRLCAD_HAVE_OPENCL FALSE)
 if(BRLCAD_ENABLE_OPENCL)
   set(BRLCAD_HAVE_OPENCL TRUE)
+endif()
+
+set(BRLCAD_HAVE_OPENVDB FALSE)
+if(BRLCAD_ENABLE_OPENVDB)
+  set(BRLCAD_HAVE_OPENVDB TRUE)
 endif()
 
 set(BRLCAD_HAVE_OPENGL FALSE)

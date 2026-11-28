@@ -189,6 +189,13 @@ if(BRLCAD_FIND_COMPONENTS)
   endif()
 endif()
 
+# librt's OpenVDB implementation is compiled into the static archive.  Its
+# private build dependency consequently appears as LINK_ONLY in the exported
+# static target and must exist before BRLCADStaticTargets.cmake is loaded.
+if(@BRLCAD_HAVE_OPENVDB@ AND _brlcad_want_static)
+  find_dependency(OpenVDB MODULE COMPONENTS openvdb)
+endif()
+
 # ------------------------------------------------------------------
 # 6.  Include the generated targets file(s)
 #

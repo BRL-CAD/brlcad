@@ -24,6 +24,7 @@ set(
   directory.h
   dspline.h
   edit.h
+  field.h
   func.h
   functab.h
   geom.h
