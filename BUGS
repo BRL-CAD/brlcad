@@ -63,6 +63,9 @@ Recent Bugs
   It is mis-identified as a v4 .g file due to the file header's
   first character matching the v4 .g first character.
 
+* TGC tess fails when we have a near-zero c axis and a larger d
+  axis, or vice versa.
+
 * MGED on Mac hides the main command window on File->Open when you
   cancel the open.  Presumably the withdraw is somehow getting routed
   to the window and not just the open dialog.
@@ -149,12 +152,6 @@ Recent Bugs
   gets better the larger the render size (indicating there's some
   neighbor distance coming into play that is not affected by
   max_dist).  eoes not happen in non-perspective ray-traces.
-
-* get_regions tcl command doesn't respond well to situations where
-  child object names in combs have dashes (the "-" character) in
-  names.  It tries to interpret the dash as an argument delimiter.
-  Looks like this may be only in situations where the "-" is the
-  lead character and on Windows?  Been hard to reproduce...
 
 * dsp does not facetize correctly with zero elevation areas in the
   data - need robustness improvements
@@ -491,9 +488,6 @@ Recent Bugs
 * nirt/query_ray reports intersection messages in triplicate if the
   shot routines miss but still print out messages
 
-* mged's plot tool (the gui one, not the 'plot' command) outputs a
-  plot file that has an erase as the last command, causing empty plots
-
 * interactive mouse edits in mged can go haywire on Mac OS X with
   snap-to-grid enabled
 
@@ -530,13 +524,6 @@ Recent Bugs
 * triangulation of some pipe in toyjeep.g fails (rather reliably) on
   some given bend.  fails in nmg_triangulate model().
 
-* debugbu 2 immediately reports a bu_vls_free() error.. apparently
-  been a problem since 4.5 days.  this occurs because
-  bu_memdebug_add() is not called unless memory checking is enabled
-  via bu_debug.  so when bu_debug is set to 2 or 3, it ends up
-  reporting errors during bu_free() for items that were allocated and
-  were not yet being tracked.
-
 * mged View menu says I and O are keybindings for zoom in/out -- they
   are apparently not.
 
@@ -547,9 +534,6 @@ Recent Bugs
 * Create menu.. create "part" boo hiss..
 
 * fbed is looking for /usr/lib/vfont/nonie.r.12
-
-* mged doesn't check if html_dir does not exist when searching for
-  docs/browser.
 
 * permute then translate doesn't refresh the graphics window
     permute 4378
