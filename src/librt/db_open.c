@@ -234,6 +234,11 @@ db_open(const char *name, const char *mode)
     dbip->i->dbi_version = 0; /* make db_version() calculate */
     dbip->i->dbi_version = db_version(dbip);
 
+    if (dbip->i->dbi_version < 0) {
+	db_close(dbip);
+	return DBI_NULL;
+    }
+
     if (dbip->i->dbi_version < 5) {
 	if (rt_db_flip_endian(dbip)) {
 	    if (dbip->i->dbi_version > 0) {
