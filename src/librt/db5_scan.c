@@ -28,6 +28,7 @@
 #include "bu/parse.h"
 #include "vmath.h"
 #include "bn.h"
+#include "rt/db4.h"
 #include "rt/db5.h"
 #include "raytrace.h"
 #include "librt_private.h"
@@ -614,6 +615,20 @@ db_dirbuild_inmem(struct db_i *dbip, const void *data, b_off_t data_size)
 }
 
 
+static int
+db4_header_is_valid(const unsigned char *header)
+{
+    if (header[0] != ID_IDENT)
+	return 0;
+    if (header[1] > ID_MI_UNIT)
+	return 0;
+    if (memcmp(&header[2], ID_VERSION, sizeof(ID_VERSION)) != 0)
+	return 0;
+
+    return 1;
+}
+
+
 int
 db_version(const struct db_i *dbip)
 {
@@ -641,7 +656,7 @@ db_version(const struct db_i *dbip)
 
     if (db5_header_is_valid(header)) {
 	return 5;
-    } else if (header[0] == 'I') {
+    } else if (db4_header_is_valid(header)) {
 	return 4;
     }
 
@@ -673,7 +688,7 @@ db_version_inmem(const struct db_i *dbip, const void *data, b_off_t data_size)
 
     if (db5_header_is_valid(header))
 	return 5;
-    else if (header[0] == 'I')
+    else if (db4_header_is_valid(header))
 	return 4;
 
     return -1;
