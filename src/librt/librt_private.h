@@ -106,6 +106,13 @@ struct db_i_internal {
     struct bu_ptbl   dbi_directory_blocks;      /**< @brief Table of malloc'ed blocks */
 };
 
+/* Look up a literal directory entry name without interpreting '/' as a
+ * hierarchy separator. */
+struct directory *_db_lookup_exact(const struct db_i *dbip, const char *name);
+
+/* Internal path parser variant used when callers request quiet lookups. */
+int _db_string_to_path(struct db_full_path *pp, const struct db_i *dbip, const char *str, int noisy);
+
 struct db_i_internal * db_i_internal_create(void);
 void db_i_internal_destroy(struct db_i_internal *i);
 
