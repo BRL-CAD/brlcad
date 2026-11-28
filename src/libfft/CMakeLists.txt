@@ -34,10 +34,10 @@ function(fft_gen numlist targetdir outfiles)
   set(${outfiles} "${output_files}" PARENT_SCOPE)
 endfunction(fft_gen numlist targetdir outfiles)
 
-# 512 and 1024 are tough in optimized compiles, don't
-# go that high until there's a demonstrated need. Only
-# use in BRL-CAD right now is 256.
-set(FFT_NUMLIST "16;32;64;128;256")
+# 512 is tough with optimized compiles, don't go higher without
+# demonstrated need.  going up to 512 lets us do convolutions on
+# default image sizes.
+set(FFT_NUMLIST "16;32;64;128;256;512")
 
 set(LIBFFT_SRCS fftfast.c splitdit.c ditsplit.c)
 fft_gen("${FFT_NUMLIST}" "${CMAKE_CURRENT_BINARY_DIR}/shared" FFT_GEN_SHARED_SRCS)
