@@ -13,6 +13,7 @@ changes made.  See document footer for additional details.
 --- 2026-12-XX  Release 7.48.0                                     ---
 ----------------------------------------------------------------------
 
+* added support for voxelizing to any voxel size - Sean Morrison
 * improved handling of object names vs paths - Sean Morrison
 
 
