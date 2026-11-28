@@ -2602,9 +2602,9 @@ hoc_register_menu_data "Create" "$ptype..." "Make a $ptype" $ksl
 	Coords\" item in the \"Settings\" menu, which allows the selection of any one of
 	the model, view, and object coordinate systems.
 	" } }
-    .$id.menubar.help add command -label "Apropos" -underline 1\
+    .$id.menubar.help add command -label "Search Commands (Apropos)" -underline 0\
 	-command "ia_apropos .$id $screen"
-    hoc_register_menu_data "Help" "Apropos" "Apropos"\
+    hoc_register_menu_data "Help" "Search Commands (Apropos)" "Search Commands (Apropos)"\
 	{ { summary "Tool for searching for information about
 	MGED's commands." }
 	    { see_also "apropos" } }
