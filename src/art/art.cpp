@@ -47,10 +47,10 @@
  *
  * COMPILATION NOTES
  * -----------------
- * Once you have Appleseed and a corresponding Boost installed, run
+ * Once you have Appleseed installed, run
  * BRL-CAD's CMake with Appleseed enabled:
  *
- * cmake .. -DAppleseed_ROOT=/path/to/appleseed -DBOOST_ROOT=/path/to/boost
+ * cmake .. -DAppleseed_ROOT=/path/to/appleseed
  *
  * (appleseed root path should contain bin, lib and include dirs)
  *
@@ -400,7 +400,7 @@ art_validate_options(void)
 		 "path-tracer quality with -c \"set samples=<N>\" instead "
 		 "(current default is 25)");
 
-    if (use_air != 0 || airdensity != 0.0 || densityfile != NULL)
+    if (use_air != 0 || !ZERO(airdensity) || densityfile != NULL)
 	ART_WARN("-U air-region handling, -m atmospheric haze, and -d density "
 		 "file are ignored; art has no participating-media model");
 

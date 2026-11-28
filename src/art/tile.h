@@ -29,10 +29,10 @@ class ArtTileCallback
 	//
 
 	// This method is called before a frame is rendered.
-	void on_tiled_frame_begin(const renderer::Frame*) {;}
+	void on_tiled_frame_begin(const renderer::Frame*) override {}
 
 	// This method is called after a frame is rendered.
-	void on_tiled_frame_end(const renderer::Frame*) {;}
+	void on_tiled_frame_end(const renderer::Frame*) override {}
 
 	// This method is called before a tile is rendered.
 	void on_tile_begin(
@@ -41,14 +41,14 @@ class ArtTileCallback
 		const size_t,           //tile_y
 		const size_t,           //thread_index
 		const size_t            //thread_count
-		) {;}
+		) override {}
 
 	// This method is called after a tile is rendered.
 	void on_tile_end(
 		const renderer::Frame*,           //frame
 		const size_t,           //tile_x
 		const size_t            //tile_y
-		);
+		) override;
 
 	// This method is called after the frame has been updated.
 	void on_progressive_frame_update(
@@ -57,10 +57,10 @@ class ArtTileCallback
 		const std::uint64_t,    //samples
 		const double,           //samples_per_pixel
 		const std::uint64_t     //samples_per_second
-		) {;}
+		) override {}
 
 
-	void release() {};
+	void release() override {}
 };
 
 /*

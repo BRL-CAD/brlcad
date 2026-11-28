@@ -11,7 +11,9 @@ set(
 )
 cmakefiles(${art_ignore_files})
 
-set(Appleseed_ROOT "${CMAKE_BINARY_DIR}")
+if(NOT Appleseed_ROOT)
+  set(Appleseed_ROOT "${CMAKE_BINARY_DIR}")
+endif()
 find_package(Appleseed)
 if(NOT Appleseed_FOUND)
   message("'art' appleseed ray tracing is DISABLED")
@@ -19,21 +21,12 @@ if(NOT Appleseed_FOUND)
 endif(NOT Appleseed_FOUND)
 message("Found Appleseed: ${Appleseed_LIBRARIES}")
 
-set(Boost_ROOT "${CMAKE_BINARY_DIR}")
-set(Boost_USE_STATIC_LIBS OFF)
-find_package(
-  Boost
-  COMPONENTS chrono date_time filesystem regex system thread wave
-)
-if(NOT Boost_FOUND)
-  message("'art' appleseed ray tracing is DISABLED")
-  return()
-endif(NOT Boost_FOUND)
-message("Found Boost: ${Boost_LIBRARIES}")
+list(PREPEND CMAKE_PREFIX_PATH "${Appleseed_ROOT}")
+find_package(OpenImageIO CONFIG REQUIRED)
 
 string(REPLACE "\\" "/" APPLESEED_CONF_ROOT ${Appleseed_ROOT}) # use forward slashes
-config_h_append(BRLCAD "#define APPLESEED_ROOT \"${APPLESEED_CONF_ROOT}\"\n")
 
+# Appleseed's inline parameter helpers call OpenImageIO utility symbols.
 set(
   ART_LIBS
   Threads::Threads
@@ -44,11 +37,9 @@ set(
   liboptical
   libicv
   ${Appleseed_LIBRARIES}
-  ${Boost_LIBRARIES}
+  OpenImageIO::OpenImageIO_Util
   ${M_LIBRARY}
 )
-
-set(ART_INCLUDE_DIRS ${Appleseed_INCLUDE_DIRS} ${Boost_INCLUDE_DIRS})
 
 set(
   ART_SRCS
@@ -61,10 +52,10 @@ set(
   tile.cpp
 )
 
-add_definitions(-DBOOST_ALL_DYN_LINK)
 brlcad_addexec(art "${ART_SRCS}" "${ART_LIBS}" FOLDER Rt)
+target_compile_definitions(art PRIVATE "APPLESEED_ROOT=\"${APPLESEED_CONF_ROOT}\"")
 target_include_directories(art BEFORE PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
-target_include_directories(art SYSTEM PRIVATE ${ART_INCLUDE_DIRS})
+target_include_directories(art SYSTEM PRIVATE ${Appleseed_INCLUDE_DIRS})
 
 # copy precompiled appleseed.dll into same dir as art.exe
 

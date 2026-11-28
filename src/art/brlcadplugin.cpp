@@ -401,6 +401,7 @@ BrlcadObject::intersect(const asr::ShadingRay& ray) const
 void
 BrlcadObject::refine_and_offset(
     const asf::Ray3d& obj_inst_ray,
+    const asf::Vector3d& UNUSED(obj_inst_geometric_normal),
     asf::Vector3d& obj_inst_front_point,
     asf::Vector3d& obj_inst_back_point,
     asf::Vector3d& obj_inst_geo_normal) const
