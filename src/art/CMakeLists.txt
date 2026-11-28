@@ -19,6 +19,13 @@ if(NOT Appleseed_FOUND)
 endif(NOT Appleseed_FOUND)
 message("Found Appleseed: ${Appleseed_LIBRARIES}")
 
+set(OpenImageIO_ROOT "${Appleseed_ROOT}")
+find_package(OpenImageIO CONFIG QUIET)
+if(NOT TARGET OpenImageIO::OpenImageIO_Util)
+  message("'art' appleseed ray tracing is DISABLED (OpenImageIO utility library not found)")
+  return()
+endif()
+
 set(Boost_ROOT "${CMAKE_BINARY_DIR}")
 set(Boost_USE_STATIC_LIBS OFF)
 find_package(
@@ -44,6 +51,7 @@ set(
   liboptical
   libicv
   ${Appleseed_LIBRARIES}
+  OpenImageIO::OpenImageIO_Util
   ${Boost_LIBRARIES}
   ${M_LIBRARY}
 )
@@ -64,7 +72,7 @@ set(
 add_definitions(-DBOOST_ALL_DYN_LINK)
 brlcad_addexec(art "${ART_SRCS}" "${ART_LIBS}" FOLDER Rt)
 target_include_directories(art BEFORE PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
-target_include_directories(art PRIVATE ${ART_INCLUDE_DIRS})
+target_include_directories(art SYSTEM PRIVATE ${ART_INCLUDE_DIRS})
 
 # copy precompiled appleseed.dll into same dir as art.exe
 
