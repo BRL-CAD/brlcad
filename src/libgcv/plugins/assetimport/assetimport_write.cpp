@@ -40,6 +40,49 @@
 #include <assimp/scene.h>
 #include <assimp/metadata.h>
 #include <assimp/Exporter.hpp>
+#include <assimp/DefaultIOSystem.h>
+
+class pbrt_io_system : public Assimp::IOSystem {
+public:
+    explicit pbrt_io_system(const std::string &dest_path) :
+	destination(dest_path), parent(Assimp::DefaultIOSystem::absolutePath(dest_path))
+    {}
+
+    bool Exists(const char *path) const override
+    {
+	return filesystem.Exists(path);
+    }
+
+    char getOsSeparator() const override
+    {
+	return filesystem.getOsSeparator();
+    }
+
+    Assimp::IOStream *Open(const char *path, const char *mode = "rb") override
+    {
+	/* Assimp 5.3.1 opens the parent directory as the scene file;
+	 * newer exporters open the complete destination.  Correct only
+	 * that legacy write request, preserving companion asset paths. */
+	if (BU_STR_EQUAL(path, parent.c_str()) && mode && mode[0] == 'w')
+	    path = destination.c_str();
+	return filesystem.Open(path, mode);
+    }
+
+    void Close(Assimp::IOStream *stream) override
+    {
+	filesystem.Close(stream);
+    }
+
+    bool CreateDirectory(const std::string &path) override
+    {
+	return filesystem.CreateDirectory(path);
+    }
+
+private:
+    Assimp::DefaultIOSystem filesystem;
+    const std::string destination;
+    const std::string parent;
+};
 
 typedef struct assetimport_write_options {
     char* format;
@@ -504,6 +547,7 @@ assetimport_write(struct gcv_context *context, const struct gcv_opts *gcv_option
 	/* Keep the SDK's parent nonempty for bare names and root paths. */
 	const size_t separator = output_path.find_last_of("/\\");
 	output_path.insert(separator == std::string::npos ? 0 : separator + 1, "./");
+	exporter.SetIOHandler(new pbrt_io_system(output_path));
     }
 
     /* generate aiScene from .g */

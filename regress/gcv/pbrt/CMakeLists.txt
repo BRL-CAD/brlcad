@@ -8,6 +8,8 @@ if(TARGET gcv-assetimport)
   set_tests_properties(regress-gcv-pbrt PROPERTIES
     SKIP_REGULAR_EXPRESSION "PBRT exporter unavailable")
   distclean("${CMAKE_CURRENT_BINARY_DIR}/scene.pbrt" "${CMAKE_CURRENT_BINARY_DIR}/relative.pbrt")
+  distclean("${CMAKE_CURRENT_BINARY_DIR}/nested.path" "${CMAKE_CURRENT_BINARY_DIR}/missing-parent"
+    "${CMAKE_CURRENT_BINARY_DIR}/invalid.payload" "${CMAKE_CURRENT_BINARY_DIR}/invalid.pbrt")
 endif()
 
 cmakefiles(CMakeLists.txt regress-gcv-pbrt.cmake.in)
