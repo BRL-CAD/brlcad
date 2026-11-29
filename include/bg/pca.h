@@ -27,6 +27,16 @@
  * variations in the supplied data.  Intuitively, it "aligns" with the
  * shape of the points.
  *
+ * References for the numerical techniques used here:
+ * - Welford (1962), online corrected sums:
+ *   https://doi.org/10.1080/00401706.1962.10490022
+ * - Chan, Golub and LeVeque (1983), shifted and merged moments:
+ *   https://doi.org/10.1080/00031305.1983.10483115
+ * - Kahan (1965), compensated summation:
+ *   https://doi.org/10.1145/363707.363723
+ * - Demmel et al. (2012), sequential tall-skinny QR reduction:
+ *   https://doi.org/10.1137/080731992
+ *
  * To apply the coordinate system to the input points to relocate them to
  * the aligned position in model space, you can construct matrices and
  * apply them:
@@ -89,15 +99,19 @@ struct bg_pca_frame {
  * scatter stores the symmetric centered sum in xx, xy, xz, yy, yz, zz
  * order.  Producers may update it while streaming points and merge bounded
  * worker results without retaining the source array.
+ * mean_correction retains the low-order mean bits when coordinates have a
+ * large common translation; the compensated mean is mean - mean_correction.
+ * Initialize and update this state through the accumulator routines.
  */
 struct bg_pca_accumulator {
     uint64_t point_count;
     double mean[3];
     double scatter[6];
+    double mean_correction[3];
 };
 
 #define BG_PCA_ACCUMULATOR_INIT {0, {0.0, 0.0, 0.0}, \
-    {0.0, 0.0, 0.0, 0.0, 0.0, 0.0}}
+    {0.0, 0.0, 0.0, 0.0, 0.0, 0.0}, {0.0, 0.0, 0.0}}
 
 /** Initialize an empty PCA accumulator. */
 BG_EXPORT extern void bg_pca_accumulator_init(
@@ -112,7 +126,13 @@ BG_EXPORT extern int bg_pca_accumulator_merge(
 	struct bg_pca_accumulator *target,
 	const struct bg_pca_accumulator *source);
 
-/** Solve a principal-component frame from accumulated source moments. */
+/**
+ * Solve a principal-component frame from accumulated source moments.
+ *
+ * Rounded second moments cannot resolve arbitrarily small principal spreads.
+ * Use bg_pca_get_frame when the original points are available and accurate
+ * minor spreads or axes are needed for a very thin point set.
+ */
 BG_EXPORT extern int bg_pca_accumulator_frame(
 	struct bg_pca_frame *frame,
 	const struct bg_pca_accumulator *accumulator);
@@ -142,6 +162,8 @@ BG_EXPORT extern int bg_pca(point_t *c, vect_t *xaxis, vect_t *yaxis, vect_t *za
  *
  * Unlike bg_pca, this API exposes the information needed to decide whether
  * the frame is sufficiently distinct for use as a geometry cache key.
+ * Uses constant workspace, including a QR/SVD reduction for ill-conditioned
+ * point sets whose minor spreads are obscured by covariance roundoff.
  */
 BG_EXPORT extern int bg_pca_get_frame(struct bg_pca_frame *frame,
 	size_t npnts, const point_t *pnts);

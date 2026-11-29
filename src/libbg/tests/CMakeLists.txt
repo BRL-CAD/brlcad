@@ -529,6 +529,13 @@ brlcad_add_test(NAME bg_trimesh_topology COMMAND bg_trimesh_topology)
 brlcad_addexec(bg_pca_extended pca.cpp "${BG_TEST_LIBS}" TEST)
 brlcad_add_test(NAME bg_pca_extended COMMAND bg_pca_extended)
 
+brlcad_addexec(bg_pca_accuracy pca_accuracy.cpp "${BG_TEST_LIBS}" TEST)
+if(TARGET bg_pca_accuracy)
+  target_include_directories(bg_pca_accuracy SYSTEM PRIVATE "${EIGEN3_INCLUDE_DIR}")
+  target_compile_definitions(bg_pca_accuracy PRIVATE EIGEN_DONT_VECTORIZE)
+endif()
+brlcad_add_test(NAME bg_pca_accuracy COMMAND bg_pca_accuracy)
+
 brlcad_addexec(bg_trimesh_diff trimesh_diff.cpp "${BG_TEST_LIBS}" TEST)
 brlcad_add_test(NAME bg_trimesh_diff COMMAND bg_trimesh_diff)
 

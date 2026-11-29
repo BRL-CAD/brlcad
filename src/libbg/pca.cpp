@@ -44,6 +44,8 @@
 #  pragma clang diagnostic ignored "-Wfloat-equal"
 #endif
 #include <Eigen/Eigenvalues>
+#include <Eigen/QR>
+#include <Eigen/SVD>
 #if defined(__GNUC__) && !defined(__clang__)
 #  pragma GCC diagnostic pop /* end ignoring warnings */
 #elif defined(__clang__)
@@ -54,6 +56,20 @@
 #include "vmath.h"
 #include "bn/mat.h"
 #include "bg/pca.h"
+
+static void
+pca_frame_set(struct bg_pca_frame *frame, const double center[3],
+    const Eigen::Matrix3d &axes, const Eigen::Vector3d &singular_values)
+{
+    VMOVE(frame->center, center);
+    for (int axis = 0; axis < 3; axis++) {
+	frame->xaxis[axis] = axes(axis, 0);
+	frame->yaxis[axis] = axes(axis, 1);
+	frame->zaxis[axis] = axes(axis, 2);
+	frame->singular_values[axis] = singular_values[axis];
+    }
+}
+
 
 static int
 pca_frame_from_moments(struct bg_pca_frame *frame, const double center[3],
@@ -74,22 +90,20 @@ pca_frame_from_moments(struct bg_pca_frame *frame, const double center[3],
 	covariance[2], covariance[4], covariance[5];
 
     Eigen::SelfAdjointEigenSolver<Eigen::Matrix3d> solver(covarianceMatrix);
-    if (solver.info() != Eigen::Success)
+    if (solver.info() != Eigen::Success ||
+	!solver.eigenvalues().allFinite() || !solver.eigenvectors().allFinite())
 	return BRLCAD_ERROR;
 
-    frame->center[X] = static_cast<fastf_t>(center[X]);
-    frame->center[Y] = static_cast<fastf_t>(center[Y]);
-    frame->center[Z] = static_cast<fastf_t>(center[Z]);
-    const Eigen::Matrix3d axes = solver.eigenvectors();
-    vect_t *outputAxes[3] = {&frame->xaxis, &frame->yaxis, &frame->zaxis};
+    Eigen::Vector3d singular_values;
     for (int i = 0; i < 3; i++) {
 	const int axisIndex = 2 - i;
-	(*outputAxes[i])[X] = axes(0, axisIndex);
-	(*outputAxes[i])[Y] = axes(1, axisIndex);
-	(*outputAxes[i])[Z] = axes(2, axisIndex);
 	const double eigenvalue = std::max(0.0, solver.eigenvalues()(axisIndex));
-	frame->singular_values[i] = static_cast<fastf_t>(std::sqrt(eigenvalue));
+	singular_values[i] = std::sqrt(eigenvalue);
     }
+    if (!singular_values.allFinite())
+	return BRLCAD_ERROR;
+    pca_frame_set(frame, center, solver.eigenvectors().rowwise().reverse(),
+	singular_values);
 
     return BRLCAD_OK;
 }
@@ -100,7 +114,8 @@ pca_accumulator_finite(const struct bg_pca_accumulator *accumulator)
     if (!accumulator)
 	return false;
     for (size_t axis = 0; axis < 3; ++axis)
-	if (!isfinite(accumulator->mean[axis]))
+	if (!isfinite(accumulator->mean[axis]) ||
+	    !isfinite(accumulator->mean_correction[axis]))
 	    return false;
     for (size_t value = 0; value < 6; ++value)
 	if (!isfinite(accumulator->scatter[value]))
@@ -108,42 +123,84 @@ pca_accumulator_finite(const struct bg_pca_accumulator *accumulator)
     return true;
 }
 
+
+static int
+pca_frame_from_points(struct bg_pca_frame *frame, size_t count,
+    const point_t *points, const double offset[3])
+{
+    /* Reducing fixed-size blocks to R preserves the singular values and
+     * right singular vectors without forming a rounded normal matrix or
+     * retaining an N-point copy.  Only poorly conditioned clouds need this
+     * additional pass; ordinary meshes keep the covariance fast path. */
+    constexpr int batch_points = 32;
+    typedef Eigen::Matrix<double, batch_points + 3, 3> QrBlock;
+    Eigen::HouseholderQR<QrBlock> qr;
+    Eigen::Matrix3d factor = Eigen::Matrix3d::Zero();
+    const double scale = frame->singular_values[0];
+    const double inverse_scale = 1.0 / scale;
+    for (size_t start = 0; start < count;) {
+	const size_t batch_count = std::min(count - start,
+	    static_cast<size_t>(batch_points));
+	QrBlock block = QrBlock::Zero();
+	block.topRows<3>() = factor;
+	for (size_t i = 0; i < batch_count; i++)
+	    for (size_t axis = 0; axis < 3; axis++)
+		block(i + 3, axis) = ((points[start + i][axis] -
+		    points[0][axis]) - offset[axis]) * inverse_scale;
+	qr.compute(block);
+	factor = qr.matrixQR().topRows<3>().triangularView<Eigen::Upper>();
+	start += batch_count;
+    }
+    if (!factor.allFinite())
+	return BRLCAD_ERROR;
+    Eigen::JacobiSVD<Eigen::Matrix3d> solver(factor, Eigen::ComputeFullV);
+    if (solver.info() != Eigen::Success || !solver.matrixV().allFinite())
+	return BRLCAD_ERROR;
+    const Eigen::Vector3d singular_values = solver.singularValues() * scale;
+    if (!singular_values.allFinite())
+	return BRLCAD_ERROR;
+    pca_frame_set(frame, frame->center, solver.matrixV(), singular_values);
+    return BRLCAD_OK;
+}
+
+
 static int
 pca_frame(struct bg_pca_frame *frame, size_t npnts, const point_t *pnts)
 {
     if (!frame || npnts == 0 || !pnts)
 	return BRLCAD_ERROR;
 
-    // 1.  Find the center point
-    double center[3] = {0.0, 0.0, 0.0};
+    /* Summing offsets avoids overflowing a large common translation and
+     * keeps rounding the absolute output center out of the scatter sum. */
+    double offset[3] = {0.0, 0.0, 0.0};
     double centerCompensation[3] = {0.0, 0.0, 0.0};
     for (size_t i = 0; i < npnts; i++) {
 	if (!isfinite(pnts[i][X]) || !isfinite(pnts[i][Y]) ||
 	    !isfinite(pnts[i][Z]))
 	    return BRLCAD_ERROR;
 	for (int axis = 0; axis < 3; axis++) {
-	    const double corrected = static_cast<double>(pnts[i][axis]) -
+	    const double corrected = (pnts[i][axis] - pnts[0][axis]) -
 		centerCompensation[axis];
-	    const double next = center[axis] + corrected;
-	    centerCompensation[axis] = (next - center[axis]) - corrected;
-	    center[axis] = next;
+	    const double next = offset[axis] + corrected;
+	    centerCompensation[axis] = (next - offset[axis]) - corrected;
+	    offset[axis] = next;
 	}
     }
-    for (int axis = 0; axis < 3; axis++)
-	center[axis] /= static_cast<double>(npnts);
+    double center[3];
+    for (int axis = 0; axis < 3; axis++) {
+	offset[axis] /= static_cast<double>(npnts);
+	center[axis] = pnts[0][axis] + offset[axis];
+    }
 
-    // 2.  Accumulate the 3x3 covariance matrix.  This is mathematically
-    // equivalent to the left singular vectors of the centered 3xN matrix,
-    // but avoids allocating a second copy of every input point.
-    // Symmetry leaves six independent values.  Scalar compensated sums avoid
-    // Eigen expression work in the per-vertex hot loop.
+    /* Six symmetric scatter terms avoid a 3-by-N point copy for the initial
+     * solve.  The QR fallback handles spreads lost to covariance roundoff. */
     double covariance[6] = {0.0, 0.0, 0.0, 0.0, 0.0, 0.0};
     double covarianceCompensation[6] = {0.0, 0.0, 0.0,
 	0.0, 0.0, 0.0};
     for (size_t i = 0; i < npnts; i++) {
-	const double dx = static_cast<double>(pnts[i][X]) - center[X];
-	const double dy = static_cast<double>(pnts[i][Y]) - center[Y];
-	const double dz = static_cast<double>(pnts[i][Z]) - center[Z];
+	const double dx = (pnts[i][X] - pnts[0][X]) - offset[X];
+	const double dy = (pnts[i][Y] - pnts[0][Y]) - offset[Y];
+	const double dz = (pnts[i][Z] - pnts[0][Z]) - offset[Z];
 	const double values[6] = {dx * dx, dx * dy, dx * dz,
 	    dy * dy, dy * dz, dz * dz};
 	for (size_t valueIndex = 0; valueIndex < 6; valueIndex++) {
@@ -156,7 +213,37 @@ pca_frame(struct bg_pca_frame *frame, size_t npnts, const point_t *pnts)
 	}
     }
 
-    return pca_frame_from_moments(frame, center, covariance);
+    if (pca_frame_from_moments(frame, center, covariance) != BRLCAD_OK)
+	return BRLCAD_ERROR;
+    /* Small eigenvalues of a rounded covariance matrix have an absolute
+     * error proportional to its largest eigenvalue. */
+    const double covariance_roundoff_factor = 64.0;
+    const double covariance_resolution =
+	std::sqrt(covariance_roundoff_factor * DBL_EPSILON);
+    if (frame->singular_values[0] > 0.0 &&
+	frame->singular_values[2] <=
+	    frame->singular_values[0] * covariance_resolution)
+	return pca_frame_from_points(frame, npnts, pnts, offset);
+    return BRLCAD_OK;
+}
+
+
+static bool
+pca_accumulator_update_mean(struct bg_pca_accumulator *accumulator,
+    const double delta[3], double weight)
+{
+    /* Preserve increments smaller than an ULP of the absolute mean. */
+    for (size_t axis = 0; axis < 3; axis++) {
+	const double increment = delta[axis] * weight -
+	    accumulator->mean_correction[axis];
+	const double next = accumulator->mean[axis] + increment;
+	accumulator->mean_correction[axis] =
+	    (next - accumulator->mean[axis]) - increment;
+	accumulator->mean[axis] = next;
+	if (!isfinite(next) || !isfinite(accumulator->mean_correction[axis]))
+	    return false;
+    }
+    return true;
 }
 
 extern "C" void
@@ -177,23 +264,23 @@ bg_pca_accumulator_add(struct bg_pca_accumulator *accumulator,
 
     struct bg_pca_accumulator candidate = *accumulator;
     const uint64_t nextCount = candidate.point_count + 1;
-    double delta[3] = {
-	static_cast<double>(point[X]) - candidate.mean[X],
-	static_cast<double>(point[Y]) - candidate.mean[Y],
-	static_cast<double>(point[Z]) - candidate.mean[Z]
+    const double delta[3] = {
+	(point[X] - candidate.mean[X]) + candidate.mean_correction[X],
+	(point[Y] - candidate.mean[Y]) + candidate.mean_correction[Y],
+	(point[Z] - candidate.mean[Z]) + candidate.mean_correction[Z]
     };
     const double inverseCount = 1.0 / static_cast<double>(nextCount);
-    for (size_t axis = 0; axis < 3; ++axis)
-	candidate.mean[axis] += delta[axis] * inverseCount;
-    const double updatedDelta[3] = {
-	static_cast<double>(point[X]) - candidate.mean[X],
-	static_cast<double>(point[Y]) - candidate.mean[Y],
-	static_cast<double>(point[Z]) - candidate.mean[Z]
+    if (!pca_accumulator_update_mean(&candidate, delta, inverseCount))
+	return BRLCAD_ERROR;
+    const double weight = static_cast<double>(candidate.point_count) *
+	inverseCount;
+    const double weightedDelta[3] = {
+	delta[X] * weight, delta[Y] * weight, delta[Z] * weight
     };
     const double products[6] = {
-	delta[X] * updatedDelta[X], delta[X] * updatedDelta[Y],
-	delta[X] * updatedDelta[Z], delta[Y] * updatedDelta[Y],
-	delta[Y] * updatedDelta[Z], delta[Z] * updatedDelta[Z]
+	delta[X] * weightedDelta[X], delta[X] * weightedDelta[Y],
+	delta[X] * weightedDelta[Z], delta[Y] * weightedDelta[Y],
+	delta[Y] * weightedDelta[Z], delta[Z] * weightedDelta[Z]
     };
     for (size_t value = 0; value < 6; ++value) {
 	candidate.scatter[value] += products[value];
@@ -228,26 +315,31 @@ bg_pca_accumulator_merge(struct bg_pca_accumulator *target,
     const double sourceWeight = static_cast<double>(source->point_count);
     const double combinedWeight = static_cast<double>(combinedCount);
     const double delta[3] = {
-	source->mean[X] - candidate.mean[X],
-	source->mean[Y] - candidate.mean[Y],
-	source->mean[Z] - candidate.mean[Z]
+	(source->mean[X] - candidate.mean[X]) - source->mean_correction[X] +
+	    candidate.mean_correction[X],
+	(source->mean[Y] - candidate.mean[Y]) - source->mean_correction[Y] +
+	    candidate.mean_correction[Y],
+	(source->mean[Z] - candidate.mean[Z]) - source->mean_correction[Z] +
+	    candidate.mean_correction[Z]
     };
     const double crossWeight = targetWeight * sourceWeight / combinedWeight;
+    const double weightedDelta[3] = {
+	delta[X] * crossWeight, delta[Y] * crossWeight, delta[Z] * crossWeight
+    };
     const double products[6] = {
-	delta[X] * delta[X], delta[X] * delta[Y], delta[X] * delta[Z],
-	delta[Y] * delta[Y], delta[Y] * delta[Z], delta[Z] * delta[Z]
+	delta[X] * weightedDelta[X], delta[X] * weightedDelta[Y],
+	delta[X] * weightedDelta[Z], delta[Y] * weightedDelta[Y],
+	delta[Y] * weightedDelta[Z], delta[Z] * weightedDelta[Z]
     };
     for (size_t value = 0; value < 6; ++value) {
 	candidate.scatter[value] += source->scatter[value] +
-	    products[value] * crossWeight;
+	    products[value];
 	if (!isfinite(candidate.scatter[value]))
 	    return BRLCAD_ERROR;
     }
-    for (size_t axis = 0; axis < 3; ++axis) {
-	candidate.mean[axis] += delta[axis] * sourceWeight / combinedWeight;
-	if (!isfinite(candidate.mean[axis]))
-	    return BRLCAD_ERROR;
-    }
+    if (!pca_accumulator_update_mean(&candidate, delta,
+	sourceWeight / combinedWeight))
+	return BRLCAD_ERROR;
     candidate.point_count = combinedCount;
     *target = candidate;
     return BRLCAD_OK;
@@ -260,8 +352,12 @@ bg_pca_accumulator_frame(struct bg_pca_frame *frame,
     if (!frame || !accumulator || !accumulator->point_count ||
 	!pca_accumulator_finite(accumulator))
 	return BRLCAD_ERROR;
-    return pca_frame_from_moments(frame, accumulator->mean,
-	accumulator->scatter);
+    const double center[3] = {
+	accumulator->mean[X] - accumulator->mean_correction[X],
+	accumulator->mean[Y] - accumulator->mean_correction[Y],
+	accumulator->mean[Z] - accumulator->mean_correction[Z]
+    };
+    return pca_frame_from_moments(frame, center, accumulator->scatter);
 }
 
 static int
@@ -299,7 +395,6 @@ bg_pca_get_frame(struct bg_pca_frame *frame, size_t npnts, const point_t *pnts)
     return pca_frame(frame, npnts, pnts);
 }
 
-// Use SVD algorithm from Soderkvist to fit a plane to vertex points
 extern "C" int
 bg_pca(point_t *c, vect_t *xa, vect_t *ya, vect_t *za, size_t npnts,
 	const point_t *pnts)
