@@ -891,6 +891,76 @@ operation_command(const DatabaseOperation &operation)
     return command.str();
 }
 
+static json
+animation_document(const rtwizard_settings *s)
+{
+    const auto &a = s->animation;
+    json animation;
+    if (bu_vls_strlen(s->animation_tracks)) {
+	animation = json::parse(bu_vls_addr(s->animation_tracks));
+    } else {
+	const char *preset = s->cut_steps ? "cut" : bu_vls_addr(s->animation_preset);
+	animation["preset"] = preset;
+	if (BU_STR_EQUAL(preset, "cut") && s->cut_direction_set)
+	    animation["options"]["cut_direction"] = {V3ARGS(s->cut_direction)};
+	if (BU_STR_EQUAL(preset, "orbit")) {
+	    auto &options = animation["options"];
+	    options = {{"orbit_angle", a.orbit_angle}, {"orbit_axis", {V3ARGS(a.orbit_axis)}}};
+	    if (a.orbit_center[0] < DBL_MAX) options["orbit_center"] = {V3ARGS(a.orbit_center)};
+	    if (a.orbit_elevation < DBL_MAX) options["orbit_elevation"] = a.orbit_elevation;
+	    if (a.orbit_radius < DBL_MAX) options["orbit_radius"] = a.orbit_radius;
+	}
+	if (BU_STR_EQUAL(preset, "turntable")) {
+	    auto &options = animation["options"];
+	    options = {{"turntable_angle", a.turntable_angle}, {"turntable_axis", {V3ARGS(a.turntable_axis)}},
+		{"turntable_object", bu_vls_addr(s->turntable_object)}};
+	    if (a.turntable_center[0] < DBL_MAX) options["turntable_center"] = {V3ARGS(a.turntable_center)};
+	}
+    }
+    animation["timing"] = {
+	{"duration", a.duration > 0.0 ? a.duration : RTWIZARD_ANIMATION_DURATION_DEFAULT},
+	{"fps", s->animation_fps}, {"plays", a.plays},
+	{"frames", s->cut_steps ? s->cut_steps : a.frames}
+    };
+    if (a.cyclic >= 0) animation["timing"]["cyclic"] = a.cyclic != 0;
+    return animation;
+}
+
+std::string
+rtwizard_preview_document(const rtwizard_settings *s, char picture_type, const std::string &frame_dir)
+{
+    json root = {
+	{"schema", "brlcad.rtwizard.render"},
+	{"version", 1},
+	{"database", fs::absolute(bu_vls_addr(s->input_file)).string()},
+	{"image", {{"width", s->width}, {"height", s->height}, {"type", std::string(1, picture_type)}}},
+	{"view", {{"view_size", s->viewsize}, {"orientation", {V4ARGS(s->orientation)}},
+		{"eye", {V3ARGS(s->eye_pt)}}, {"perspective", s->perspective}}},
+	{"output", {{"frame_dir", frame_dir}}},
+	{"runtime", {{"no_gui", true}, {"benchmark", s->benchmark != 0},
+		{"cpu_count", s->cpus}, {"process_timeout", s->process_timeout}}},
+	{"animation", animation_document(s)}
+    };
+    for (const auto &entry : {std::make_pair("color", s->color), std::make_pair("ghost", s->ghost),
+	    std::make_pair("line", s->line)}) {
+	json objects = json::array();
+	for (size_t i = 0; i < BU_PTBL_LEN(entry.second); ++i)
+	    objects.push_back(reinterpret_cast<const char *>(BU_PTBL_GET(entry.second, i)));
+	root["objects"][entry.first] = std::move(objects);
+    }
+    auto rgb = [](const struct bu_color *color) {
+	unsigned char c[3];
+	bu_color_to_rgb_chars(color, c);
+	return json::array({c[0], c[1], c[2]});
+    };
+    root["style"] = {
+	{"background", rgb(s->bkg_color)}, {"line_color", rgb(s->line_color)},
+	{"non_line_color", rgb(s->non_line_color)}, {"ghost_intensity", s->ghost_intensity},
+	{"occlusion", s->occlusion}, {"ao_samples", s->ao_samples}, {"ao_radius", s->ao_radius}
+    };
+    return root.dump();
+}
+
 AnimationPlan
 rtwizard_track_plan(const rtwizard_settings *settings, const AnimationFrame &base, double local2base)
 {
