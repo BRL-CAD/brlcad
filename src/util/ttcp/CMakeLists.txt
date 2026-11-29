@@ -99,6 +99,9 @@ elseif(HAVE_WINSOCK2_H)
 endif()
 
 configure_file(ttcp_config.h.in ttcp_config.h)
+if(COMMAND distclean)
+  distclean("${CMAKE_CURRENT_BINARY_DIR}/ttcp_config.h")
+endif()
 
 set(TTCP_SOURCE ttcp.c)
 if(COMMAND brlcad_addexec)

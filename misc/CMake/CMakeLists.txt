@@ -126,6 +126,9 @@ cmakefiles(${cmake_ignore_files})
 cmakefiles(NOTES)
 
 if(BUILD_TESTING)
+  foreach(test_root bext-manifest-test package-bundle-test package-name-test)
+    distclean("${CMAKE_CURRENT_BINARY_DIR}/${test_root}")
+  endforeach()
   add_test(
     NAME cmake-bext-manifest
     COMMAND "${CMAKE_COMMAND}"

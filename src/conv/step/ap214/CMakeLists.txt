@@ -1852,6 +1852,11 @@ set(_ap214_generated_tests
   spherical_antipodal_boundary_with_hole
   style_layer
 )
+foreach(_fixture IN LISTS periodic_face_fixtures)
+  foreach(_policy IN ITEMS safe none)
+    list(APPEND _ap214_generated_tests "${_fixture}_${_policy}")
+  endforeach()
+endforeach()
 foreach(_test_name IN LISTS _ap214_generated_tests)
   foreach(_extension IN ITEMS json g stp csv)
     distclean("${CMAKE_CURRENT_BINARY_DIR}/ap214_${_test_name}.${_extension}")

@@ -762,6 +762,9 @@ if(BRLCAD_ENABLE_STEP)
             -DWORK=${CMAKE_CURRENT_BINARY_DIR}
             -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/step_occurrence_appearance.cmake
           )
+          foreach(_extension IN ITEMS stp g json)
+            distclean("${CMAKE_CURRENT_BINARY_DIR}/appearance_${_schema}.${_extension}")
+          endforeach()
         endif()
       endforeach()
     endif()

@@ -67,6 +67,13 @@ if(BRLCAD_ENABLE_STEP)
   endfunction()
   cmake_language(DEFER DIRECTORY "${CMAKE_SOURCE_DIR}" CALL STEP_ADD_VALID_OUTPUT_TEST)
 
+  distclean("${CMAKE_CURRENT_BINARY_DIR}/g_step_valid_output_input.g")
+  foreach(_suffix IN ITEMS "" _ap203e2 _ap214 _ap242e1 _ap242e2 _ap242e3 _ap242e4)
+    distclean("${CMAKE_CURRENT_BINARY_DIR}/g_step_valid_output${_suffix}.stp"
+      "${CMAKE_CURRENT_BINARY_DIR}/g_step_valid_output${_suffix}_roundtrip.g"
+      "${CMAKE_CURRENT_BINARY_DIR}/g_step_valid_output${_suffix}_roundtrip.json")
+  endforeach()
+
   if (TARGET mged AND TARGET asc2g)
     brlcad_add_test(
       NAME g_step_native_csg

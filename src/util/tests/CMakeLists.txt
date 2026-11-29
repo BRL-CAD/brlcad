@@ -53,6 +53,8 @@ brlcad_add_test(
     "${CMAKE_COMMAND}" "-DPIX_SUN=$<TARGET_FILE:pix-sun>" "-DTEST_DIR=${CMAKE_CURRENT_BINARY_DIR}"
     -P "${CMAKE_CURRENT_SOURCE_DIR}/test_pix_sun_header.cmake"
 )
+distclean("${CMAKE_CURRENT_BINARY_DIR}/pix-sun-header-input.pix"
+  "${CMAKE_CURRENT_BINARY_DIR}/pix-sun-header-output.ras")
 
 cmakefiles(
   CMakeLists.txt

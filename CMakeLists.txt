@@ -283,6 +283,7 @@ set(DISTCLEAN_OUTFILES
   Testing/Temporary/LastTest.log
   Testing/Temporary/LastTestsFailed.log
   Testing/Temporary/LastTestsDisabled.log
+  Testing/Temporary/LastTestRun
 )
 if("${CMAKE_GENERATOR}" MATCHES "Make")
   set(DISTCLEAN_OUTFILES ${DISTCLEAN_OUTFILES} Makefile)
