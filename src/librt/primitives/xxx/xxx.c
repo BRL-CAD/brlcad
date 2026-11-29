@@ -281,7 +281,7 @@ rt_xxx_tess(struct nmgregion **r, struct model *m, struct rt_db_internal *ip, co
 {
     struct rt_xxx_internal *xxx_ip;
 
-    if (r) NMG_CK_REGION(*r);
+    if (r && *r) NMG_CK_REGION(*r);
     if (m) NMG_CK_MODEL(m);
     RT_CK_DB_INTERNAL(ip);
     xxx_ip = (struct rt_xxx_internal *)ip->idb_ptr;

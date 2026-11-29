@@ -827,7 +827,7 @@ rt_submodel_tess(struct nmgregion **r, struct model *m, struct rt_db_internal *i
 {
     struct rt_submodel_internal *sip;
 
-    if (r) NMG_CK_REGION(*r);
+    if (r && *r) NMG_CK_REGION(*r);
     if (m) NMG_CK_MODEL(m);
     RT_CK_DB_INTERNAL(ip);
 

@@ -880,7 +880,7 @@ struct superell_vert_strip {
 C_DECL int
 rt_superell_tess(struct nmgregion **r, struct model *m, struct rt_db_internal *ip, const struct bg_tess_tol *UNUSED(ttol), const struct bn_tol *UNUSED(tol))
 {
-    if (r) NMG_CK_REGION(*r);
+    if (r && *r) NMG_CK_REGION(*r);
     if (m) NMG_CK_MODEL(m);
     if (ip) RT_CK_DB_INTERNAL(ip);
 
