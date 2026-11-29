@@ -95,7 +95,7 @@ bu_cache_open(const char *cache_db, int create, size_t max_cache_size)
 
 	// Ensure the necessary top level dirs are present
 	bu_dir(cdb, MAXPATHLEN, BU_DIR_CACHE, NULL);
-	if (!bu_file_exists(cdb, NULL))
+	if (cdb[0] && !bu_file_exists(cdb, NULL))
 	    bu_mkdir(cdb);
 
 	// Break cache_db up into component directories with bu_path_component,
@@ -112,7 +112,7 @@ bu_cache_open(const char *cache_db, int create, size_t max_cache_size)
 	    bu_path_component(&cdbd, bu_vls_cstr(&cdbd), BU_PATH_DIRNAME);
 	}
 	bu_dir(cdb, MAXPATHLEN, BU_DIR_CACHE, NULL);
-	bu_vls_sprintf(&ctmp, "%s", cdb);
+	bu_vls_sprintf(&ctmp, "%s", cdb[0] ? cdb : ".");
 	for (long long i = dirs.size() - 1; i >= 0; i--) {
 	    bu_vls_printf(&ctmp, "%c%s", BU_DIR_SEPARATOR, dirs[i].c_str());
 	    if (!bu_file_exists(bu_vls_cstr(&ctmp), NULL))
