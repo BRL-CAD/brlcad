@@ -1267,8 +1267,13 @@ render_animation(JobContext &job, const rtwizard_settings *s, const ViewState &v
 	throw std::runtime_error("animation dimensions are too large");
 
     const AnimationPlan plan = plan_animation(s, view, dbip, picture_type);
+    const bool ranged = s->animation.first_frame != 0;
+    const size_t first = ranged ? static_cast<size_t>(s->animation.first_frame) : 1;
+    const size_t last = ranged ? static_cast<size_t>(s->animation.last_frame) : plan.frames.size();
+    if (last > plan.frames.size())
+	throw std::runtime_error("frame range exceeds the animation's " + std::to_string(plan.frames.size()) + " frames");
     std::unique_ptr<icv_anim_t, decltype(&icv_anim_destroy)> animation(nullptr, &icv_anim_destroy);
-    if (!output.empty()) {
+    if (!ranged && !output.empty()) {
 	const icv_anim_format_t format = animation_format(bu_vls_addr(s->output_file));
 	if (format == ICV_ANIM_UNKNOWN)
 	    throw std::runtime_error("animation output must use .png, .apng, .avi, or .mjpg");
@@ -1283,7 +1288,7 @@ render_animation(JobContext &job, const rtwizard_settings *s, const ViewState &v
 	fs::create_directories(directory);
 	signature = frame_signature(s, plan, picture_type, width, height);
 	if (!s->animation.resume) {
-	    for (size_t i = 1; i <= plan.frames.size(); ++i) {
+	    for (size_t i = first; i <= last; ++i) {
 		if (fs::exists(frame_path(directory, i)))
 		    throw std::runtime_error("frame already exists: '" + frame_path(directory, i).string() + "' (use --resume)");
 	    }
@@ -1292,7 +1297,7 @@ render_animation(JobContext &job, const rtwizard_settings *s, const ViewState &v
 
     const int total = static_cast<int>(plan.frames.size());
     Image first_frame;
-    for (size_t i = 0; i < plan.frames.size(); ++i) {
+    for (size_t i = first - 1; i < last; ++i) {
 	if (job.cancelled()) throw std::runtime_error("render cancelled");
 	const AnimationFrame &frame = plan.frames[i];
 	const fs::path path = directory.empty() ? fs::path() : frame_path(directory, i + 1);
@@ -1328,8 +1333,8 @@ render_animation(JobContext &job, const rtwizard_settings *s, const ViewState &v
 	}
 	if (animation && icv_anim_add_frame(animation.get(), image.get()) != 0)
 	    throw std::runtime_error("unable to add output animation frame");
-	if (s->use_gui && i == 0) first_frame = std::move(image);
-	job.progress(static_cast<int>(i + 1), total);
+	if (s->use_gui && !ranged && i == 0) first_frame = std::move(image);
+	job.progress(static_cast<int>(i + 2 - first), static_cast<int>(last + 1 - first));
 	if (callbacks && callbacks->frame && !path.empty())
 	    callbacks->frame(callback_data, path.string().c_str(), static_cast<int>(i + 1), total);
     }
@@ -1447,6 +1452,9 @@ rtwizard_render(const rtwizard_settings *settings, char picture_type, const rtwi
 	    throw std::runtime_error("invalid animation timing");
 	if (settings->animation.resume && (!rtwizard_is_animated(settings) || !bu_vls_strlen(settings->frame_dir)))
 	    throw std::runtime_error("--resume requires an animation and a frame directory");
+	if (settings->animation.first_frame && (!rtwizard_is_animated(settings) ||
+	    !bu_vls_strlen(settings->frame_dir) || bu_vls_strlen(settings->save_view_keyframe)))
+	    throw std::runtime_error("--frame-range requires an animation and a frame directory");
 	if (bu_vls_strlen(settings->frame_dir) && !rtwizard_is_animated(settings))
 	    throw std::runtime_error("--frame-dir requires an animation");
         JobContext job(callbacks, callback_data, bu_vls_addr(settings->log_file), bu_vls_addr(settings->pid_file), settings->verbose != 0);

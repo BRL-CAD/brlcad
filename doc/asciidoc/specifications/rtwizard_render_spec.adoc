@@ -178,6 +178,7 @@ Arrays used for points, vectors, quaternions, and colors contain only numbers.
 |`image` |`type` |Picture type `A` through `F`.
 |`output` |`file` |Still or animation filename.
 |`output` |`frame_dir` |Directory for numbered PNG frames.
+|`output` |`frame_range` |Inclusive, one-based array `[first, last]` for rendering a subset into `frame_dir`.
 |`output` |`resume` |Reuse valid, correctly sized frames already in `frame_dir`.
 |`output` |`framebuffer`, `framebuffer_port` |Framebuffer device and optional port.
 |`view` |`azimuth`, `elevation`, `twist`, `zoom` |High-level view controls.
@@ -329,7 +330,14 @@ If `output.frame_dir` is set, each completed frame is atomically stored as
 true.  Resume accepts only readable images whose provenance marker matches the
 database and complete render plan, and rerenders stale or invalid ones.  The
 final animation is also written when
-`output.file` is present.
+`output.file` is present and no frame range is selected.
+
+Set `output.frame_range` to an inclusive range such as `[25, 48]`, or pass
+`--frame-range 25:48` to override it for one invocation. A range requires
+`frame_dir` and preserves the full plan's numbering and sample times. Render
+separate ranges into the same directory, then run the full plan with resume
+enabled to reuse those PNGs and assemble the animation file. Omit the range
+when rendering the full plan.
 
 An interactively selected or command-line view can be captured into a render
 specification without rendering:

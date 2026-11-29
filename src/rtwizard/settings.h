@@ -39,6 +39,8 @@ struct rtwizard_animation_options {
     int plays;
     int cyclic;
     int resume;
+    int first_frame;
+    int last_frame;
     double orbit_angle;
     vect_t orbit_axis;
     vect_t orbit_center;
