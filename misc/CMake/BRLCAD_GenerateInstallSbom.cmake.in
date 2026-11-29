@@ -24,10 +24,12 @@ endif()
 
 file(WRITE "${_brlcad_project_manifest}" "")
 foreach(_brlcad_installed_file IN LISTS CMAKE_INSTALL_MANIFEST_FILES)
-  file(RELATIVE_PATH _brlcad_relative "${_brlcad_install_root}" "${_brlcad_installed_file}")
+  # CMake's install manifest omits DESTDIR even when files are staged there.
+  set(_brlcad_staged_file "$ENV{DESTDIR}${_brlcad_installed_file}")
+  file(RELATIVE_PATH _brlcad_relative "${_brlcad_install_root}" "${_brlcad_staged_file}")
   string(REPLACE "\\" "/" _brlcad_relative "${_brlcad_relative}")
   if(NOT _brlcad_relative IN_LIST _brlcad_bext_files)
-    file(APPEND "${_brlcad_project_manifest}" "${_brlcad_installed_file}\n")
+    file(APPEND "${_brlcad_project_manifest}" "${_brlcad_staged_file}\n")
   endif()
 endforeach()
 

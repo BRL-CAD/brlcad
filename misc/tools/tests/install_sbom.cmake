@@ -165,3 +165,40 @@ execute_process(
 if(NOT dependency_result EQUAL 0 OR NOT EXISTS "${output}")
   message(FATAL_ERROR "Install SBOM treated a staged bext file as BRL-CAD-owned")
 endif()
+
+# Exercise CMake's manifest semantics rather than supplying staged paths.
+# DESTDIR staging is used by CPack's RPM generator and is unsupported on Windows.
+if(NOT WIN32)
+  file(SHA256 "${output}" unstaged_hash)
+  set(install_project "${TEST_ROOT}/install-project")
+  file(MAKE_DIRECTORY "${install_project}")
+  file(WRITE "${install_project}/CMakeLists.txt"
+    "cmake_minimum_required(VERSION 3.26)\n"
+    "project(InstallSbomTest NONE)\n"
+    "install(FILES \"${installed_file}\" DESTINATION bin)\n"
+    "install(FILES \"${TEST_ROOT}/install/lib/zlib-test.txt\" DESTINATION lib)\n"
+    "install(SCRIPT \"${dependency_script}\")\n")
+  execute_process(
+    COMMAND "${CMAKE_COMMAND}" -S "${install_project}" -B "${install_project}/build"
+    RESULT_VARIABLE configure_result
+  )
+  if(NOT configure_result EQUAL 0)
+    message(FATAL_ERROR "Unable to configure the staged install-SBOM fixture")
+  endif()
+
+  set(install_prefix "${TEST_ROOT}/prefix")
+  set(staging_root "${TEST_ROOT}/stage")
+  execute_process(
+    COMMAND "${CMAKE_COMMAND}" -E env "DESTDIR=${staging_root}"
+      "${CMAKE_COMMAND}" --install "${install_project}/build" --prefix "${install_prefix}"
+    RESULT_VARIABLE staged_result
+  )
+  set(staged_output "${staging_root}${install_prefix}/share/doc/brlcad.spdx.json")
+  if(NOT staged_result EQUAL 0 OR NOT EXISTS "${staged_output}")
+    message(FATAL_ERROR "Install SBOM failed with DESTDIR staging")
+  endif()
+  file(SHA256 "${staged_output}" staged_hash)
+  if(NOT staged_hash STREQUAL unstaged_hash)
+    message(FATAL_ERROR "DESTDIR staging changed the installed SBOM")
+  endif()
+endif()
