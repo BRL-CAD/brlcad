@@ -523,6 +523,9 @@ endif()
 
 brlcad_add_test(NAME bg_geogram_optimizer COMMAND bg_geogram_optimizer)
 
+brlcad_addexec(bg_trimesh_topology trimesh_topology.cpp "${BG_TEST_LIBS}" TEST)
+brlcad_add_test(NAME bg_trimesh_topology COMMAND bg_trimesh_topology)
+
 cmakefiles(
   bg_test.c.in
   geogram_optimizer.cpp
