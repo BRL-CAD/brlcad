@@ -55,6 +55,57 @@ main(int UNUSED(argc), const char **argv)
 	transformed[i][Z] = asymmetric[i][Z] + 3.0;
     }
 
+    int faces[9] = {0, 1, 2, 0, 3, 1, 1, 3, 2};
+    struct bg_trimesh_pca_signature firstSignature;
+    struct bg_trimesh_pca_signature secondSignature;
+    failures += expect("first PCA signature", bg_trimesh_pca_get_signature(
+	&firstSignature, faces, 3, asymmetric, 5, 1.0e-6, 1.0e-6) == BRLCAD_OK);
+    failures += expect("rotated PCA signature", bg_trimesh_pca_get_signature(
+	&secondSignature, faces, 3, transformed, 5, 1.0e-6, 1.0e-6) == BRLCAD_OK);
+    failures += expect("transform-invariant signature",
+	firstSignature.hash == secondSignature.hash);
+    failures += expect("transform-invariant PCA equality", bg_trimesh_pca_equal(
+	&firstSignature, faces, 3, asymmetric, 5, &secondSignature, faces, 3,
+	transformed, 5, 1.0e-6) == 0);
+
+    point_t distant[5];
+    for (size_t i = 0; i < 5; i++) {
+	distant[i][X] = -asymmetric[i][Y] + 1000000000.0;
+	distant[i][Y] = asymmetric[i][X] - 1000000000.0;
+	distant[i][Z] = asymmetric[i][Z] + 500000000.0;
+    }
+    struct bg_trimesh_pca_signature distantSignature;
+    failures += expect("distant PCA signature", bg_trimesh_pca_get_signature(
+	&distantSignature, faces, 3, distant, 5, 1.0e-6, 1.0e-6) == BRLCAD_OK);
+    failures += expect("distant PCA equality", bg_trimesh_pca_equal(
+	&firstSignature, faces, 3, asymmetric, 5, &distantSignature, faces, 3,
+	distant, 5, 1.0e-6) == 0);
+
+    mat_t firstToSecond;
+    failures += expect("PCA relative transform", bg_pca_frame_relative_matrix(
+	firstToSecond, &firstSignature.frame, &secondSignature.frame) == BRLCAD_OK);
+    for (size_t i = 0; i < 5; i++) {
+	point_t mapped;
+	MAT4X3PNT(mapped, firstToSecond, asymmetric[i]);
+	failures += expect("PCA relative transform maps vertices",
+	    NEAR_EQUAL(mapped[X], transformed[i][X], 1.0e-8) &&
+	    NEAR_EQUAL(mapped[Y], transformed[i][Y], 1.0e-8) &&
+	    NEAR_EQUAL(mapped[Z], transformed[i][Z], 1.0e-8));
+    }
+
+    point_t changed[5];
+    for (size_t i = 0; i < 5; i++)
+	VMOVE(changed[i], transformed[i]);
+    changed[4][Z] += 0.25;
+    struct bg_trimesh_pca_signature changedSignature;
+    failures += expect("changed PCA signature", bg_trimesh_pca_get_signature(
+	&changedSignature, faces, 3, changed, 5, 1.0e-6, 1.0e-6) == BRLCAD_OK);
+    failures += expect("changed signature differs",
+	firstSignature.hash != changedSignature.hash);
+    failures += expect("changed PCA equality rejected", bg_trimesh_pca_equal(
+	&firstSignature, faces, 3, asymmetric, 5, &changedSignature, faces, 3,
+	changed, 5, 1.0e-6) != 0);
+
     struct bg_pca_frame first;
     struct bg_pca_frame second;
     failures += expect("asymmetric canonical frame",

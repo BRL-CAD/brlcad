@@ -529,6 +529,9 @@ brlcad_add_test(NAME bg_trimesh_topology COMMAND bg_trimesh_topology)
 brlcad_addexec(bg_pca_extended pca.cpp "${BG_TEST_LIBS}" TEST)
 brlcad_add_test(NAME bg_pca_extended COMMAND bg_pca_extended)
 
+brlcad_addexec(bg_trimesh_diff trimesh_diff.cpp "${BG_TEST_LIBS}" TEST)
+brlcad_add_test(NAME bg_trimesh_diff COMMAND bg_trimesh_diff)
+
 cmakefiles(
   bg_test.c.in
   geogram_optimizer.cpp
