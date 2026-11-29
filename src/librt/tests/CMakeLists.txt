@@ -226,6 +226,9 @@ brlcad_add_test(NAME rt_metaball_adjust COMMAND rt_metaball_adjust)
 brlcad_addexec(rt_external_view external_view.c "librt;libwdb;libbu;${M_LIBRARY}" TEST)
 brlcad_add_test(NAME rt_external_view COMMAND rt_external_view)
 
+brlcad_addexec(rt_obj_dispatch obj_dispatch.c "librt;libbu;${M_LIBRARY}" TEST)
+brlcad_add_test(NAME rt_obj_dispatch COMMAND rt_obj_dispatch)
+
 set(
   distcheck_files
   CMakeLists.txt
