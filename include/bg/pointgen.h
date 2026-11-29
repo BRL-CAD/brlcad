@@ -32,6 +32,7 @@
 #define BG_POINTGEN_H
 
 #include "common.h"
+#include <stddef.h>
 #include "vmath.h"
 #include "bn/numgen.h"
 #include "bg/defines.h"
