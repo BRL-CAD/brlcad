@@ -67,6 +67,7 @@
 #define BG_SPSR_H
 
 #include "common.h"
+#include <stddef.h>
 #include <stdint.h>
 #include "vmath.h"
 #include "bg/defines.h"

@@ -31,6 +31,7 @@
 #define BG_POLYGON_TYPES_H
 
 #include "common.h"
+#include <stddef.h>
 #include "vmath.h"
 
 __BEGIN_DECLS
