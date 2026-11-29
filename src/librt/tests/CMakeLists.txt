@@ -223,6 +223,9 @@ brlcad_add_test(NAME rt_test_invalid_in_memory COMMAND rt_invalid_inmem)
 brlcad_addexec(rt_metaball_adjust metaball_adjust.c "${RT_TEST_LIBS}" TEST)
 brlcad_add_test(NAME rt_metaball_adjust COMMAND rt_metaball_adjust)
 
+brlcad_addexec(rt_external_view external_view.c "librt;libwdb;libbu;${M_LIBRARY}" TEST)
+brlcad_add_test(NAME rt_external_view COMMAND rt_external_view)
+
 set(
   distcheck_files
   CMakeLists.txt
