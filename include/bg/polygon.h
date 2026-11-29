@@ -317,15 +317,21 @@ bg_poly_triangulate(int **faces, int *num_faces, point2d_t **out_pts, int *num_o
  * @brief
  * Triangulate a bg_polygon.
  *
+ * Contours must be closed and contain at least three finite points.  Explicit
+ * hole flags associate holes with the innermost containing outline; without
+ * flags, the first contour is the outline and the rest are holes.
+ * Outputs are cleared on failure.  On success, faces index the returned 3D
+ * point array, and the caller releases both arrays with bu_free().
+ *
  * @param[out] faces Set of faces in the triangulation, stored as integer indices to the pts.  The first three indices are the vertices of the first face, the second three define the second face, and so forth.
  * @param[out] num_faces Number of faces created
- * @param[out] out_pts output points used by faces set, if an algorithm was selected that generates new points
- * @param[out] num_outpts number of output points, if an algorithm was selected that generates new points
+ * @param[out] out_pts 3D points indexed by faces, allocated on success
+ * @param[out] num_outpts number of returned 3D points
  * @param[in] p bg_polygon holding the polygon contours to be triangulated
  * @param[in] type Triangulation type
  *
  * @return 0 if triangulation is successful
- * @return 1 if triangulation is unsuccessful
+ * @return nonzero if triangulation is unsuccessful
  */
 BG_EXPORT extern int
 bg_polygon_triangulate(int **faces, int *num_faces, point_t **out_pts, int *num_outpts,

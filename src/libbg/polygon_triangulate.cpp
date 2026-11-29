@@ -33,6 +33,7 @@
 #include <cstdio>
 #include <limits>
 #include <map>
+#include <memory>
 #include <set>
 #include <utility>
 #include <vector>
@@ -2129,77 +2130,162 @@ extern "C" int
 bg_polygon_triangulate(int **faces, int *num_faces, point_t **out_pts, int *num_outpts,
 	struct bg_polygon *p, triangulation_t type)
 {
-    if (!faces || !num_faces || !out_pts || !num_outpts || !p)
+    if (faces) *faces = NULL;
+    if (num_faces) *num_faces = 0;
+    if (out_pts) *out_pts = NULL;
+    if (num_outpts) *num_outpts = 0;
+    if (!faces || !num_faces || !out_pts || !num_outpts || !p ||
+	!p->num_contours || !p->contour)
 	return -1;
 
-    // Fit the outer contour to get a 2D plane (bg_polygon is in principle a 3D data structure)
-    point_t pcenter;
-    vect_t  pnorm;
-    plane_t pl;
-    if (bg_fit_plane(&pcenter, &pnorm, p->contour[0].num_points, p->contour[0].point)) {
+    const size_t max_index = static_cast<size_t>(std::numeric_limits<int>::max());
+    if (p->num_contours > max_index / 3)
 	return -1;
+    auto is_hole = [&](size_t contour) {
+	return p->hole ? p->hole[contour] != 0 : contour != 0;
+    };
+    size_t point_count = 0;
+    std::vector<size_t> outlines;
+    for (size_t i = 0; i < p->num_contours; i++) {
+	const struct bg_poly_contour &contour = p->contour[i];
+	if (contour.open || contour.num_points < 3 || !contour.point ||
+	    contour.num_points > max_index - point_count)
+	    return -1;
+	point_count += contour.num_points;
+	for (size_t j = 0; j < contour.num_points; j++)
+	    for (size_t axis = 0; axis < 3; axis++)
+		if (!std::isfinite(contour.point[j][axis]))
+		    return -1;
+	if (!is_hole(i))
+	    outlines.push_back(i);
     }
-    bg_plane_pt_nrml(&pl, pcenter, pnorm);
+    if (outlines.empty())
+	return -1;
 
-    // Count all points
-    int pnt_cnt = 0;
-    for (size_t i = 0; i < p->num_contours; ++i) {
-	pnt_cnt += p->contour[i].num_points;
-    }
+    point_t center;
+    vect_t normal;
+    plane_t plane;
+    const struct bg_poly_contour &first = p->contour[outlines.front()];
+    if (bg_fit_plane(&center, &normal, first.num_points, first.point) ||
+	bg_plane_pt_nrml(&plane, center, normal))
+	return -1;
 
-    // Translate the bg_polygon into bg_nested_poly_triangulate inputs
-    point2d_t *pnts_2d = (point2d_t *)bu_calloc(pnt_cnt, sizeof(point2d_t), "projected points");
-    int *ocontour = NULL;
-    int ocontour_cnt = 0;
-    int **holes_array = (int **)bu_calloc(p->num_contours - 1, sizeof(int *), "holes");
-    size_t *holes_npts = (size_t *)bu_calloc(p->num_contours - 1, sizeof(size_t), "holes_cnt");
-    int curr_pnt = 0;
-    for (size_t i = 0; i < p->num_contours; ++i) {
-	int *cpnts = (int *)bu_calloc(p->contour[i].num_points, sizeof(int), "point indices");
-	if (i > 0) {
-	    holes_array[i-1] = cpnts;
-	    holes_npts[i-1] = p->contour[i].num_points;
-	} else {
-	    ocontour = cpnts;
-	    ocontour_cnt = p->contour[i].num_points;
+    std::vector<std::vector<std::array<fastf_t, 2>>> projected(p->num_contours);
+    for (size_t i = 0; i < p->num_contours; i++) {
+	projected[i].resize(p->contour[i].num_points);
+	for (size_t j = 0; j < p->contour[i].num_points; j++) {
+	    auto &point = projected[i][j];
+	    if (bg_plane_closest_pt(&point[X], &point[Y], &plane,
+		    &p->contour[i].point[j]) ||
+		!std::isfinite(point[X]) || !std::isfinite(point[Y]))
+		return -1;
 	}
-	for (size_t j = 0; j < p->contour[i].num_points; ++j) {
-	    vect2d_t p2d;
-	    bg_plane_closest_pt(&p2d[0], &p2d[1], &pl, &p->contour[i].point[j]);
-	    V2MOVE(pnts_2d[curr_pnt], p2d);
-	    cpnts[j] = curr_pnt;
-	    curr_pnt++;
+    }
+    auto contains = [&](size_t outer, size_t inner) {
+	return bg_pnt_in_polygon(projected[outer].size(),
+	    reinterpret_cast<const point2d_t *>(projected[outer].data()),
+	    reinterpret_cast<const point2d_t *>(projected[inner].data())) != 0;
+    };
+    /* A filled island may itself have holes.  Assign each hole to its
+     * innermost containing outline instead of treating all later contours
+     * as holes of the first one. */
+    std::vector<std::vector<size_t>> hole_groups(p->num_contours);
+    for (size_t i = 0; i < p->num_contours; i++) {
+	if (!is_hole(i))
+	    continue;
+	size_t owner = p->num_contours;
+	for (size_t outer : outlines)
+	    if (contains(outer, i) &&
+		(owner == p->num_contours || contains(owner, outer)))
+		owner = outer;
+	if (owner == p->num_contours)
+	    return -1;
+	hole_groups[owner].push_back(i);
+    }
+
+    std::vector<int> result_faces;
+    std::vector<std::array<fastf_t, 3>> result_points;
+    result_points.reserve(point_count);
+    for (size_t outer : outlines) {
+	std::vector<std::array<fastf_t, 2>> component_points;
+	std::vector<std::vector<int>> rings;
+	auto append_contour = [&](size_t contour) {
+	    rings.emplace_back();
+	    for (const auto &point : projected[contour]) {
+		rings.back().push_back(static_cast<int>(component_points.size()));
+		component_points.push_back(point);
+	    }
+	};
+	append_contour(outer);
+	for (size_t hole : hole_groups[outer])
+	    append_contour(hole);
+	std::vector<const int *> holes;
+	std::vector<size_t> hole_counts;
+	for (size_t i = 1; i < rings.size(); i++) {
+	    holes.push_back(rings[i].data());
+	    hole_counts.push_back(rings[i].size());
+	}
+
+	point2d_t *input = reinterpret_cast<point2d_t *>(component_points.data());
+	int *component_faces = NULL;
+	int component_face_count = 0;
+	point2d_t *component_output = NULL;
+	int component_output_count = 0;
+	const int ret = bg_nested_poly_triangulate(&component_faces,
+	    &component_face_count, &component_output, &component_output_count,
+	    rings[0].data(), rings[0].size(), holes.data(), hole_counts.data(),
+	    holes.size(), NULL, 0, input, component_points.size(), type);
+	auto free_result = [](void *pointer) {
+	    bu_free(pointer, "polygon triangulation result");
+	};
+	std::unique_ptr<int, decltype(free_result)> face_storage(
+	    component_faces, free_result);
+	/* Detria may borrow the input or return a cleaned, owned point array.
+	 * Ear clipping leaves the output array unset and indexes the input. */
+	const bool owns_output = component_output && component_output != input;
+	std::unique_ptr<point2d_t, decltype(free_result)> point_storage(
+	    owns_output ? component_output : NULL, free_result);
+	if (ret)
+	    return ret;
+	if (!component_faces || component_face_count < 1 ||
+	    (owns_output && component_output_count < 1))
+	    return -1;
+	const size_t count = owns_output ?
+	    static_cast<size_t>(component_output_count) : component_points.size();
+	if (count > max_index - result_points.size() ||
+	    static_cast<size_t>(component_face_count) >
+		max_index - result_faces.size() / 3 ||
+	    static_cast<size_t>(component_face_count) >
+		(SIZE_MAX - result_faces.size()) / 3)
+	    return -1;
+	const point2d_t *points = component_output ? component_output : input;
+	const int offset = static_cast<int>(result_points.size());
+	for (size_t i = 0; i < static_cast<size_t>(component_face_count) * 3; i++) {
+	    if (component_faces[i] < 0 ||
+		static_cast<size_t>(component_faces[i]) >= count)
+		return -1;
+	    result_faces.push_back(offset + component_faces[i]);
+	}
+	for (size_t i = 0; i < count; i++) {
+	    point_t point;
+	    if (bg_plane_pt_at(&point, &plane, points[i][X], points[i][Y]) ||
+		!std::isfinite(point[X]) || !std::isfinite(point[Y]) ||
+		!std::isfinite(point[Z]))
+		return -1;
+	    result_points.push_back({point[X], point[Y], point[Z]});
 	}
     }
 
-    int *tri_faces = NULL;
-    int tri_num_faces = 0;
-    point2d_t *tri_out_pts = NULL;
-    int tri_num_outpts = 0;
-    int ret = bg_nested_poly_triangulate(&tri_faces, &tri_num_faces, &tri_out_pts, &tri_num_outpts, ocontour, ocontour_cnt, (const int **)holes_array, (const size_t *)holes_npts, p->num_contours - 1, NULL, 0, pnts_2d, pnt_cnt, type);
-
-
-    // Translate 2D plane points into 3D points
-    point_t *pnts_3d = (point_t *)bu_calloc(pnt_cnt, sizeof(point_t), "3D points");
-    for (int i = 0; i < pnt_cnt; i++) {
-	bg_plane_pt_at(&pnts_3d[i], &pl, pnts_2d[i][0], pnts_2d[i][1]);
-    }
-
-    // Assign outputs
-    *faces = tri_faces;
-    *num_faces = tri_num_faces;
-    *out_pts = pnts_3d;
-    *num_outpts = tri_num_outpts;
-
-    // Clean up 2D and translation arrays
-    bu_free(ocontour, "free ocontour");
-    for (size_t i = 0; i < p->num_contours - 1; i++) {
-	bu_free(holes_array[i], "free holes array");
-    }
-    bu_free(holes_npts, "hole cnts");
-    bu_free(pnts_2d, "2d pnts");
-
-    return ret;
+    *faces = static_cast<int *>(bu_calloc(result_faces.size(), sizeof(int),
+	"polygon triangulation faces"));
+    std::copy(result_faces.begin(), result_faces.end(), *faces);
+    *out_pts = static_cast<point_t *>(bu_calloc(result_points.size(),
+	sizeof(point_t), "polygon triangulation points"));
+    for (size_t i = 0; i < result_points.size(); i++)
+	VMOVE((*out_pts)[i], result_points[i].data());
+    *num_faces = static_cast<int>(result_faces.size() / 3);
+    *num_outpts = static_cast<int>(result_points.size());
+    return 0;
 }
 
 // Local Variables:

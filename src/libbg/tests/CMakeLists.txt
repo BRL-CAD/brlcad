@@ -335,6 +335,8 @@ brlcad_addexec(bg_polygon_triangulate_strict polygon_triangulate_strict.c "${BG_
 brlcad_add_test(NAME bg_polygon_triangulate	    COMMAND bg_polygon_triangulate)
 brlcad_add_test(NAME bg_polygon_triangulate_clean COMMAND bg_polygon_triangulate_clean)
 brlcad_add_test(NAME bg_polygon_triangulate_strict COMMAND bg_polygon_triangulate_strict)
+brlcad_addexec(bg_polygon_triangulate_value polygon_triangulate_value.c "${BG_TEST_LIBS}" TEST)
+brlcad_add_test(NAME bg_polygon_triangulate_value COMMAND bg_polygon_triangulate_value)
 
 #  ************ RTree tests *************
 brlcad_addexec(bg_rtree rtree.cpp "${BG_TEST_LIBS}" TEST)
