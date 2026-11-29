@@ -148,6 +148,56 @@ same(turntable.png ranged.png)
 reject("range exceeds" ${TURNTABLE} --frame-dir unused --frame-range 3:5)
 reject("requires an animation and a frame directory" ${TURNTABLE} --frame-range 1:1)
 
+set(path_spec [=[
+{
+  "schema": "brlcad.rtwizard.render", "version": 1,
+  "database": "__DATABASE__",
+  "objects": {"color": ["groundplane.r", "arb8_quadrants.c"]},
+  "image": {"size": 128, "type": "A"},
+  "output": {"frame_dir": "path"},
+  "animation": {
+    "timing": {"duration": 5, "frames": 6},
+    "tracks": [{
+      "type": "transform", "path": "/arb8_quadrants.c",
+      "operation": "left_multiply", "orient_along_path": true,
+      "keyframes": [
+        {"time": 0, "translation": [0, 0, 0]},
+        {"time": 1, "translation": [0, 0, 0]},
+        {"time": 2, "translation": [0, 120, 0]},
+        {"time": 3, "translation": [0, 120, 0]},
+        {"time": 4, "translation": [140, 120, 0]},
+        {"time": 5, "translation": [140, 120, 0]}
+      ]
+    }]
+  }
+}
+]=])
+string(REPLACE "__DATABASE__" "${DB}" path_spec "${path_spec}")
+file(WRITE "${WORK}/path.json" "${path_spec}")
+render(--render-spec path.json)
+same("path/frame-000001.png" "path/frame-000002.png")
+same("path/frame-000005.png" "path/frame-000006.png")
+different("path/frame-000003.png" "path/frame-000004.png")
+
+# Compare the initial heading, stopped heading, and heading after the
+# turn to explicit +Y, +Y, and +X transforms on the same sample times.
+string(JSON matrix_spec REMOVE "${path_spec}" animation tracks 0 orient_along_path)
+string(JSON matrix_spec SET "${matrix_spec}" animation tracks 0 keyframes [=[
+[
+  {"time": 0, "matrix": [0, -1, 0, 0, 1, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]},
+  {"time": 1.5, "matrix": [0, -1, 0, 0, 1, 0, 0, 120, 0, 0, 1, 0, 0, 0, 0, 1]},
+  {"time": 2.5, "matrix": [1, 0, 0, 0, 0, 1, 0, 120, 0, 0, 1, 0, 0, 0, 0, 1]}
+]
+]=])
+file(WRITE "${WORK}/path-control.json" "${matrix_spec}")
+render(--render-spec path-control.json --frame-dir path-control --frame-range 1:4)
+foreach(frame IN ITEMS 000001 000003 000004)
+  same("path/frame-${frame}.png" "path-control/frame-${frame}.png")
+endforeach()
+string(JSON matrix_spec SET "${matrix_spec}" animation tracks 0 orient_along_path true)
+file(WRITE "${WORK}/invalid-path.json" "${matrix_spec}")
+reject("orient_along_path requires translation" --render-spec invalid-path.json --frame-dir unused)
+
 file(WRITE "${WORK}/tracks.json" "
 {
   \"schema\": \"brlcad.rtwizard.render\", \"version\": 1,
