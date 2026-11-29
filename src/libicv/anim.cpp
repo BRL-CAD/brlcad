@@ -137,7 +137,7 @@ extern "C" {
 }
 
     static apngmini::Frame
-    icv_to_apng(const icv_image_t *img, uint32_t delay_usec, int fps)
+    icv_to_apng(const icv_image_t *img, uint32_t delay_usec, int fps = 0)
     {
 	apngmini::Frame f;
 	f.width = img->width;
