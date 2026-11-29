@@ -22,6 +22,8 @@
  */
 
 #include "common.h"
+#include <errno.h>
+#include <limits.h>
 #include <string.h>
 
 #ifdef HAVE_WINDOWS_H
@@ -543,6 +545,29 @@ opt_cut_direction(struct bu_vls *msg, size_t argc, const char **argv, void *sett
     if (ret != -1)
 	s->cut_direction_set = 1;
     return ret;
+}
+
+
+static int
+opt_frame_range(struct bu_vls *msg, size_t argc, const char **argv, void *settings)
+{
+    struct rtwizard_animation_options *animation = (struct rtwizard_animation_options *)settings;
+    if (argc && argv[0]) {
+	const char *start = argv[0];
+	char *separator, *end;
+	errno = 0;
+	long first = strtol(start, &separator, 10);
+	if (errno == 0 && separator != start && *separator == ':' && first > 0 && first <= INT_MAX) {
+	    long last = strtol(separator + 1, &end, 10);
+	    if (errno == 0 && end != separator + 1 && !*end && last >= first && last <= INT_MAX) {
+		animation->first_frame = (int)first;
+		animation->last_frame = (int)last;
+		return 1;
+	    }
+	}
+    }
+    if (msg) bu_vls_printf(msg, "frame range must be FIRST:LAST with 1 <= FIRST <= LAST");
+    return -1;
 }
 
 
@@ -1242,7 +1267,7 @@ rtwizard_help(struct bu_opt_desc *d)
     bu_vls_sprintf(&str, "\nUsage: rtwizard [options]\n\n");
 
     /* I/O options */
-    bu_vls_sprintf(&filtered, "h help-dev i o s w n cut-steps cut-direction animation-fps render-spec A animate animation-spec animation-duration animation-frames animation-plays animation-cyclic turntable-object frame-dir resume save-view-keyframe time replace-keyframe");
+    bu_vls_sprintf(&filtered, "h help-dev i o s w n cut-steps cut-direction animation-fps render-spec A animate animation-spec animation-duration animation-frames animation-plays animation-cyclic turntable-object frame-dir frame-range resume save-view-keyframe time replace-keyframe");
     settings.accept = bu_vls_addr(&filtered);
     option_help = bu_opt_describe(d, &settings);
     if (option_help) {
@@ -1502,7 +1527,7 @@ main(int argc, char **argv)
     struct bu_vls optparse_msg = BU_VLS_INIT_ZERO;
     struct bu_vls info_msg = BU_VLS_INIT_ZERO;
     struct rtwizard_settings *s = rtwizard_settings_create();
-    struct bu_opt_desc d[54];
+    struct bu_opt_desc d[55];
 
     BU_OPT(d[0],  "h", "help",          "",             NULL,            &need_help,     "Print options help and exit");
     BU_OPT(d[1],  "",  "help-dev",      "",             NULL,            &need_help_dev, "Print development and programmatic options.");
@@ -1567,7 +1592,8 @@ main(int argc, char **argv)
     BU_OPT(d[50], "",  "save-view-keyframe", "<file.json>", &bu_opt_vls, s->save_view_keyframe, "Create or append a camera keyframe");
     BU_OPT(d[51], "",  "time", "<seconds>", &bu_opt_fastf_t, &s->keyframe_time, "Time of the captured camera keyframe");
     BU_OPT(d[52], "",  "replace-keyframe", "", NULL, &s->replace_keyframe, "Replace a keyframe at the requested time");
-    BU_OPT_NULL(d[53]);
+    BU_OPT(d[53], "",  "frame-range", "FIRST:LAST", &opt_frame_range, &s->animation, "Render only these numbered PNG frames (inclusive, starting at 1)");
+    BU_OPT_NULL(d[54]);
 
     /* initialize progname for run-time resource finding */
     bu_setprogname(argv[0]);
@@ -1697,11 +1723,14 @@ main(int argc, char **argv)
 	bu_exit(EXIT_FAILURE, "ERROR: --cut-direction must be a non-zero vector.\n");
     const int animated = rtwizard_is_animated(s);
     const int capture = bu_vls_strlen(s->save_view_keyframe) != 0;
+    const int ranged = s->animation.first_frame != 0;
     if (s->use_gui && s->no_gui)
 	bu_exit(EXIT_FAILURE, "ERROR: --gui and --no-gui are mutually exclusive.\n");
+    if (ranged && (!animated || capture || !bu_vls_strlen(s->frame_dir)))
+	bu_exit(EXIT_FAILURE, "ERROR: --frame-range requires an animation and a frame directory.\n");
     if (animated && !capture && !bu_vls_strlen(s->output_file) && !bu_vls_strlen(s->frame_dir) && !s->use_gui)
 	bu_exit(EXIT_FAILURE, "ERROR: animation requires a file output or frame directory.\n");
-    if (animated && !capture && bu_vls_strlen(s->output_file) &&
+    if (animated && !capture && !ranged && bu_vls_strlen(s->output_file) &&
 	!rtwizard_anim_path_supported(bu_vls_addr(s->output_file)))
 	bu_exit(EXIT_FAILURE, "ERROR: animation output must use .apng, .png, .avi, or .mjpg.\n");
     if (!animated && !s->use_gui && !capture && bu_vls_strlen(s->output_file) &&
@@ -1817,7 +1846,7 @@ main(int argc, char **argv)
 	bu_log("Warning - no output file or framebuffer specified - using file rtwizard.pix for output.\n");
 	bu_vls_strcpy(s->output_file, "rtwizard.pix");
     }
-    if (!capture && !s->animation.resume && bu_vls_strlen(s->output_file) && bu_file_exists(bu_vls_addr(s->output_file), NULL))
+    if (!capture && !ranged && !s->animation.resume && bu_vls_strlen(s->output_file) && bu_file_exists(bu_vls_addr(s->output_file), NULL))
 	bu_exit(EXIT_FAILURE, "ERROR: cannot create output file, %s already exists.\n", bu_vls_addr(s->output_file));
 
     {

@@ -702,9 +702,20 @@ apply_render_spec(const char *path, struct rtwizard_settings *settings)
 
     if (root.contains("output")) {
 	const json &output = root["output"];
-	check_keys(output, {"file", "frame_dir", "framebuffer", "framebuffer_port", "resume"}, "output");
+	check_keys(output, {"file", "frame_dir", "frame_range", "framebuffer", "framebuffer_port", "resume"}, "output");
 	if (output.contains("file")) set_file(settings->output_file, output["file"], base, "output.file");
 	if (output.contains("frame_dir")) set_file(settings->frame_dir, output["frame_dir"], base, "output.frame_dir");
+	if (output.contains("frame_range")) {
+	    const json &range = output["frame_range"];
+	    if (!range.is_array() || range.size() != 2)
+		throw std::runtime_error("output.frame_range must contain the first and last frame numbers");
+	    const int first = integer_value(range[0], "output.frame_range first frame");
+	    const int last = integer_value(range[1], "output.frame_range last frame");
+	    if (first <= 0 || last < first)
+		throw std::runtime_error("output.frame_range must satisfy 1 <= first <= last");
+	    settings->animation.first_frame = first;
+	    settings->animation.last_frame = last;
+	}
 	if (output.contains("framebuffer")) set_string(settings->fb_dev, output["framebuffer"], "output.framebuffer");
 	if (output.contains("framebuffer_port")) settings->port = integer_value(output["framebuffer_port"], "output.framebuffer_port");
 	if (output.contains("resume")) settings->animation.resume = boolean_value(output, "resume", "output");
