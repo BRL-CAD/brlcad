@@ -1258,6 +1258,8 @@ rt_revolve_plot(struct bu_list *vhead, struct rt_db_internal *ip, const struct b
     struct bu_list *vlfree = &rt_vlfree;
     rip = (struct rt_revolve_internal *)ip->idb_ptr;
     RT_REVOLVE_CK_MAGIC(rip);
+    if (!rip->skt)
+	return -1;
 
     nseg = rip->skt->curve.count;
     nvert = rip->skt->vert_count;
