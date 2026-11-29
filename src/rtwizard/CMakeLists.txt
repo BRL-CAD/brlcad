@@ -40,11 +40,26 @@ if(RTWIZARD_HAVE_TCL)
   )
 endif(RTWIZARD_HAVE_TCL)
 
+if(BUILD_TESTING)
+  brlcad_addexec(
+    rtwizard_preset_plan_test
+    "preset_plan_test.cpp;animation_plan.cpp;preset_plan.cpp"
+    "libbn;libbu;${M_LIBRARY}"
+    TEST
+  )
+  brlcad_add_test(NAME rtwizard_preset_plan COMMAND rtwizard_preset_plan_test)
+endif(BUILD_TESTING)
+
 cmakefiles(
   CMakeLists.txt
   main.c
   render.cpp
   render.h
+  animation_plan.cpp
+  animation_plan.h
+  preset_plan.cpp
+  preset_plan.h
+  preset_plan_test.cpp
   settings.h
   rtwizard.rc
   rtwizard.ico
