@@ -1527,7 +1527,7 @@ main(int argc, char **argv)
     struct bu_vls optparse_msg = BU_VLS_INIT_ZERO;
     struct bu_vls info_msg = BU_VLS_INIT_ZERO;
     struct rtwizard_settings *s = rtwizard_settings_create();
-    struct bu_opt_desc d[55];
+    struct bu_opt_desc d[56];
 
     BU_OPT(d[0],  "h", "help",          "",             NULL,            &need_help,     "Print options help and exit");
     BU_OPT(d[1],  "",  "help-dev",      "",             NULL,            &need_help_dev, "Print development and programmatic options.");
@@ -1593,7 +1593,8 @@ main(int argc, char **argv)
     BU_OPT(d[51], "",  "time", "<seconds>", &bu_opt_fastf_t, &s->keyframe_time, "Time of the captured camera keyframe");
     BU_OPT(d[52], "",  "replace-keyframe", "", NULL, &s->replace_keyframe, "Replace a keyframe at the requested time");
     BU_OPT(d[53], "",  "frame-range", "FIRST:LAST", &opt_frame_range, &s->animation, "Render only these numbered PNG frames (inclusive, starting at 1)");
-    BU_OPT_NULL(d[54]);
+    BU_OPT(d[54], "",  "preview-worker", "", NULL, &s->preview_worker, "Render private animation preview frames");
+    BU_OPT_NULL(d[55]);
 
     /* initialize progname for run-time resource finding */
     bu_setprogname(argv[0]);
@@ -1724,6 +1725,8 @@ main(int argc, char **argv)
     const int animated = rtwizard_is_animated(s);
     const int capture = bu_vls_strlen(s->save_view_keyframe) != 0;
     const int ranged = s->animation.first_frame != 0;
+    if (s->preview_worker && (!s->no_gui || s->use_gui || capture))
+	bu_exit(EXIT_FAILURE, "ERROR: invalid animation preview request.\n");
     if (s->use_gui && s->no_gui)
 	bu_exit(EXIT_FAILURE, "ERROR: --gui and --no-gui are mutually exclusive.\n");
     if (ranged && (!animated || capture || !bu_vls_strlen(s->frame_dir)))

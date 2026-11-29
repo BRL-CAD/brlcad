@@ -82,6 +82,7 @@ struct rtwizard_settings {
     struct bu_vls *animation_preset;
     struct bu_vls *animation_tracks;
     struct bu_vls *frame_dir;
+    int preview_worker;
     struct bu_vls *turntable_object;
     struct bu_vls *save_view_keyframe;
     double keyframe_time;
