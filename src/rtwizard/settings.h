@@ -3,6 +3,19 @@
  *
  * Copyright (c) 2026 United States Government as represented by
  * the U.S. Army Research Laboratory.
+ *
+ * This library is free software; you can redistribute it and/or
+ * modify it under the terms of the GNU Lesser General Public License
+ * version 2.1 as published by the Free Software Foundation.
+ *
+ * This library is distributed in the hope that it will be useful, but
+ * WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
+ * Lesser General Public License for more details.
+ *
+ * You should have received a copy of the GNU Lesser General Public
+ * License along with this file; see the file named COPYING for more
+ * information.
  */
 
 #ifndef RTWIZARD_SETTINGS_H
@@ -16,7 +29,25 @@
 #include "bu/vls.h"
 
 #define RTWIZARD_SIZE_DEFAULT 512
+#define RTWIZARD_ANIMATION_FPS_DEFAULT 24
+#define RTWIZARD_ANIMATION_DURATION_DEFAULT 5.0
 #define RTWIZARD_MAGIC 0x72747769
+
+struct rtwizard_animation_options {
+    double duration;
+    int frames;
+    int plays;
+    int cyclic;
+    int resume;
+    double orbit_angle;
+    vect_t orbit_axis;
+    vect_t orbit_center;
+    double orbit_elevation;
+    double orbit_radius;
+    double turntable_angle;
+    vect_t turntable_axis;
+    vect_t turntable_center;
+};
 
 struct rtwizard_settings {
     uint32_t magic;
@@ -58,6 +89,15 @@ struct rtwizard_settings {
     int animation_fps;
     vect_t cut_direction;
     int cut_direction_set;
+    struct rtwizard_animation_options animation;
+    struct bu_vls *animation_preset;
+    struct bu_vls *animation_tracks;
+    struct bu_vls *frame_dir;
+    struct bu_vls *turntable_object;
+    struct bu_vls *save_view_keyframe;
+    double keyframe_time;
+    int replace_keyframe;
+    char image_type;
 
     int ao_samples;
     double ao_radius;
@@ -71,5 +111,9 @@ struct rtwizard_settings {
     double zoom;
     vect_t center;
 };
+
+__BEGIN_DECLS
+int rtwizard_is_animated(const struct rtwizard_settings *s);
+__END_DECLS
 
 #endif /* RTWIZARD_SETTINGS_H */
