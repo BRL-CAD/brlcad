@@ -163,17 +163,17 @@ jobs:
       - name: Build
         shell: cmd
         run: |
-          cmake --build build_winstd --config Release --target mged
+          python brlcad/.github/scripts/build-with-diagnostics.py build_winstd --config Release --target mged
 
       - name: Check
         shell: cmd
         run: |
-          cmake --build build_winstd --config Release --target check
+          python brlcad/.github/scripts/build-with-diagnostics.py build_winstd --config Release --target check
 
       - name: Package
         shell: cmd
         run: |
-          cmake --build build_winstd --config Release --target package
+          python brlcad/.github/scripts/build-with-diagnostics.py build_winstd --config Release --target package
 
   osx_bext:
     name: macOS - BRL-CAD bext build
@@ -219,14 +219,9 @@ jobs:
         working-directory: ${{ github.workspace }}/build_osx
 
       - name: Package
-        id: package
         run: |
-          make package
+          python3 ../brlcad/.github/scripts/build-with-diagnostics.py . --target package
         working-directory: ${{ github.workspace }}/build_osx
-
-      - name: CPack failure diagnostics
-        if: failure() && steps.package.outcome == 'failure'
-        run: python3 brlcad/.github/scripts/print-cpack-logs.py build_osx
 
   linux_static:
     name: Clang Static Analyser

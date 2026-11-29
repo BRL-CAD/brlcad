@@ -3517,7 +3517,7 @@ include(BRLCAD_CPack)
 set(hidden_files
   .github/actions/prepare-bext/action.yml
   .github/scripts/pgo-build.py
-  .github/scripts/print-cpack-logs.py
+  .github/scripts/build-with-diagnostics.py
   .github/workflows/distcheck.yml
   .github/workflows/linux_interactive.yml
   .github/workflows/push.yml
