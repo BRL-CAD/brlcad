@@ -219,9 +219,14 @@ jobs:
         working-directory: ${{ github.workspace }}/build_osx
 
       - name: Package
+        id: package
         run: |
           make package
         working-directory: ${{ github.workspace }}/build_osx
+
+      - name: CPack failure diagnostics
+        if: failure() && steps.package.outcome == 'failure'
+        run: python3 brlcad/.github/scripts/print-cpack-logs.py build_osx
 
   linux_static:
     name: Clang Static Analyser

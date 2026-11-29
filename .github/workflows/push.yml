@@ -462,10 +462,15 @@ jobs:
         run: cmake --build build_osx --config Release --target regress-rtwiz_fb_transport regress-remrt-tls --parallel 1
 
       - name: Package
+        id: package
         run: |
           export PATH=$GITHUB_WORKSPACE:$PATH
           make package
         working-directory: ${{ github.workspace }}/build_osx
+
+      - name: CPack failure diagnostics
+        if: failure() && steps.package.outcome == 'failure'
+        run: python3 brlcad/.github/scripts/print-cpack-logs.py build_osx
 
   # BRL-CAD's STABLE branch is intended to represent the most recent
   # SHA1 that has successfully passed our primary tests on our CI
