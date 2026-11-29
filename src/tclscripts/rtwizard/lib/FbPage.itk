@@ -109,7 +109,7 @@ namespace eval RtWizard {
 	    method getStepInfo {}
 	    method getWidth {}
 	    method getHeight {}
-	    method getFrameBuffer {width height {screenOnly false}}
+	    method getFrameBuffer {width height {preview false}}
 	}
 
 	private {
@@ -122,6 +122,7 @@ namespace eval RtWizard {
 
 	    method onToScreen {}
 	    method onToFile {}
+	    method renderDimension {axis}
 
 	    method updateWidth {}
 	    method incrWidth {}
@@ -130,6 +131,7 @@ namespace eval RtWizard {
 	    method updateHeight {}
 	    method incrHeight {}
 	    method decrHeight {}
+	    method onAnimationToggle {}
 
 	    #
 	    # variables
@@ -154,8 +156,8 @@ namespace eval RtWizard {
     #
     ::itcl::body FbPage::constructor {args} {
 	if {![info exists ::RtWizard::wizard_state(make_animation)]} { set ::RtWizard::wizard_state(make_animation) 0 }
-	if {![info exists ::RtWizard::wizard_state(cut_steps)]} { set ::RtWizard::wizard_state(cut_steps) 30 }
-	if {![info exists ::RtWizard::wizard_state(animation_fps)]} { set ::RtWizard::wizard_state(animation_fps) 10 }
+	if {![info exists ::RtWizard::wizard_state(cut_steps)]} { set ::RtWizard::wizard_state(cut_steps) 0 }
+	if {![info exists ::RtWizard::wizard_state(animation_fps)]} { set ::RtWizard::wizard_state(animation_fps) 24 }
 	if {![info exists ::RtWizard::wizard_state(cut_direction)]} { set ::RtWizard::wizard_state(cut_direction) "" }
 	if {![info exists ::RtWizard::wizard_state(ao_samples)]} { set ::RtWizard::wizard_state(ao_samples) 0 }
 	if {![info exists ::RtWizard::wizard_state(ao_radius)]} { set ::RtWizard::wizard_state(ao_radius) 0 }
@@ -237,9 +239,6 @@ namespace eval RtWizard {
 	    keep -textbackground
 	}
 
-	$itk_component(width) clear
-	$itk_component(width) insert 0 -1
-
 	itk_component add height {
 	    iwidgets::spinint $szCs.height \
 		-labeltext "Height:" \
@@ -251,8 +250,37 @@ namespace eval RtWizard {
 	    keep -textbackground
 	}
 
-	$itk_component(height) clear
-	$itk_component(height) insert 0 -1
+	foreach {axis setting} {width width height scanlines} {
+	    set value -1
+	    if {[info exists ::RtWizard::wizard_state($setting)]} {
+		set value $::RtWizard::wizard_state($setting)
+	    }
+	    $itk_component($axis) clear
+	    $itk_component($axis) insert 0 $value
+	}
+
+	itk_component add motionFrame {
+	    iwidgets::labeledframe $itk_component(ltFrame).motionFrame \
+		-labeltext "Animation motion" -labelpos nw -relief groove
+	}
+	set motionCs [$itk_component(motionFrame) childsite]
+	foreach {component setting label default} {
+	    animationDuration animation_duration {Duration (seconds):} 5
+	    orbitSettings orbit_angle {Orbit angle:} 360
+	    orbitAxis orbit_axis {Orbit axis XYZ:} {0 0 1}
+	    turntableSettings turntable_angle {Turntable angle:} 360
+	    turntableAxis turntable_axis {Turntable axis XYZ:} {0 0 1}
+	} {
+	    if {![info exists ::RtWizard::wizard_state($setting)]} {
+		set ::RtWizard::wizard_state($setting) $default
+	    }
+	    itk_component add $component {
+		iwidgets::entryfield $motionCs.$component \
+		    -labeltext $label -width 16 \
+		    -textvariable ::RtWizard::wizard_state($setting)
+	    } { usual }
+	    pack $itk_component($component) -anchor w
+	}
 
 	#
 	# Build the contents of the right-hand-size
@@ -303,13 +331,24 @@ namespace eval RtWizard {
 
 	itk_component add cutAnimation {
 	    checkbutton $devCs.cutAnimation \
-		-text "Cutting-plane animation" \
-		-variable ::RtWizard::wizard_state(make_animation)
+		-text "Animate" \
+		-variable ::RtWizard::wizard_state(make_animation) \
+		-command [::itcl::code $this onAnimationToggle]
+	}
+
+	itk_component add animationPreset {
+	    set presets {cut orbit turntable}
+	    if {$::RtWizard::wizard_state(animation_preset) eq "tracks"} {
+		lappend presets tracks
+	    }
+	    set control $devCs.animationPreset
+	    tk_optionMenu $control ::RtWizard::wizard_state(animation_preset) {*}$presets
+	    set control
 	}
 
 	itk_component add cutSteps {
 	    iwidgets::entryfield $devCs.cutSteps \
-		-labeltext "Frames:" -width 8 \
+		-labeltext "Frames (0 = automatic):" -width 8 \
 		-validate integer \
 		-textvariable ::RtWizard::wizard_state(cut_steps)
 	} { usual }
@@ -325,6 +364,12 @@ namespace eval RtWizard {
 	    iwidgets::entryfield $devCs.cutDirection \
 		-labeltext "Direction XYZ (blank = view):" -width 24 \
 		-textvariable ::RtWizard::wizard_state(cut_direction)
+	} { usual }
+
+	itk_component add turntableObject {
+	    iwidgets::entryfield $devCs.turntableObject \
+		-labeltext "Turntable object (optional):" -width 24 \
+		-textvariable ::RtWizard::wizard_state(turntable_object)
 	} { usual }
 
 	itk_component add aoSamples {
@@ -374,9 +419,11 @@ namespace eval RtWizard {
 	pack $itk_component(fileName) -anchor w
 	pack $itk_component(browse)  -anchor e
 	pack $itk_component(cutAnimation) -anchor w
+	pack $itk_component(animationPreset) -anchor w
 	pack $itk_component(cutSteps) -anchor w
 	pack $itk_component(animationFps) -anchor w
 	pack $itk_component(cutDirection) -anchor w
+	pack $itk_component(turntableObject) -anchor w
 	pack $itk_component(aoSamples) -anchor w
 	pack $itk_component(aoRadius) -anchor w
 
@@ -384,6 +431,7 @@ namespace eval RtWizard {
 	# Pack the size frame and dev frame
 	#
 	pack $itk_component(szFrame) -fill y -expand 1
+	pack $itk_component(motionFrame) -fill y -expand 1
 	pack $itk_component(devFrame) -fill y -expand 1
 
 	#
@@ -409,7 +457,12 @@ namespace eval RtWizard {
 	#
 	# Select to screen
 	#
-	$itk_component(radBox) select 0
+	if {$::RtWizard::wizard_state(make_animation) ||
+	    $::RtWizard::wizard_state(output_filename) ne ""} {
+	    $itk_component(radBox) select toFile
+	} else {
+	    $itk_component(radBox) select toScreen
+	}
 
 	#
 	# Evaluate any other args
@@ -424,12 +477,11 @@ namespace eval RtWizard {
     # when this page is selected.
     #
     ::itcl::body FbPage::onSelect {} {
-	if { [$itk_component(width) get] <= 0 || [$itk_component(height) get] <= 0 } {
-	    if { [winfo width $::mgedObj] > 3 && [winfo height $::mgedObj] > 3 } {
-		$itk_component(width) clear
-		$itk_component(width) insert 0 [winfo width $::mgedObj]
-		$itk_component(height) clear
-		$itk_component(height) insert 0 [winfo height $::mgedObj]
+	foreach axis {width height} {
+	    if {[$itk_component($axis) get] <= 0} {
+		set value [renderDimension $axis]
+		$itk_component($axis) clear
+		$itk_component($axis) insert 0 $value
 	    }
 	}
     }
@@ -465,32 +517,30 @@ namespace eval RtWizard {
     # getWidth - returns the current width
     #
     ::itcl::body FbPage::getWidth {} {
-	if { [$itk_component(width) get] <= 0 || [$itk_component(height) get] <= 0 } {
-	    return [winfo width $::mgedObj]
-	} else {
-	    return [$itk_component(width) get]
-	}
+	return [renderDimension width]
     }
 
     #
     # getHeight - returns the current height
     #
     ::itcl::body FbPage::getHeight {} {
-	if { [$itk_component(width) get] <= 0 || [$itk_component(height) get] <= 0 } {
-	    return [winfo height $::mgedObj]
-	} else {
-	    return [$itk_component(height) get]
-	}
+	return [renderDimension height]
     }
 
     #
     # getFrameBuffer - opens a frame buffer and returns its target.
     #
-    ::itcl::body FbPage::getFrameBuffer { width height {screenOnly false} } {
+    ::itcl::body FbPage::getFrameBuffer { width height {preview false} } {
 	set mode [$itk_component(radBox) get]
+	if {$::RtWizard::wizard_state(make_animation)} {
+	    if {!$preview && ($mode ne "toFile" || ($::RtWizard::wizard_state(output_filename) eq "" &&
+		$::RtWizard::wizard_state(frame_dir) eq ""))} {
+		error "Choose an animation output file on the framebuffer page."
+	    }
+	    return ""
+	}
 	if {$mode eq "toFile" &&
-	    [string length $::RtWizard::wizard_state(output_filename)] > 0 &&
-	    !$screenOnly} {
+	    [string length $::RtWizard::wizard_state(output_filename)] > 0} {
 	    return ""
 	}
 
@@ -508,6 +558,17 @@ namespace eval RtWizard {
     #--------------------#
     #  Private Methods   #
     #--------------------#
+    ::itcl::body FbPage::renderDimension {axis} {
+	set size [$itk_component($axis) get]
+	if {$size > 0} {return $size}
+	# Before the view has been laid out, its geometry may be only 1x1.
+	if {[info exists ::mgedObj]} {
+	    set size [winfo $axis $::mgedObj]
+	    if {$size > 1} {return $size}
+	}
+	return $::RtWizard::default_render_size
+    }
+
     #
     # onOK - called when the OK button is called
     #
@@ -569,6 +630,12 @@ namespace eval RtWizard {
     ::itcl::body FbPage::onToFile { } {
 	$itk_component(fileName) configure -state normal
 	$itk_component(browse) configure -state normal
+    }
+
+    ::itcl::body FbPage::onAnimationToggle {} {
+	if {$::RtWizard::wizard_state(make_animation)} {
+	    $itk_component(radBox) select toFile
+	}
     }
 
     #

@@ -31,6 +31,7 @@
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
+#include <initializer_list>
 #include <limits>
 #include <locale>
 #include <map>
@@ -961,6 +962,104 @@ rtwizard_preview_document(const rtwizard_settings *s, char picture_type, const s
     return root.dump();
 }
 
+#if RTWIZARD_HAVE_TCL
+static Tcl_Obj *
+gui_setting(Tcl_Interp *interp, Tcl_Obj *dict, const char *name)
+{
+    Tcl_Obj *value = NULL;
+    Tcl_Obj *key = Tcl_NewStringObj(name, -1);
+    Tcl_IncrRefCount(key);
+    const int status = Tcl_DictObjGet(interp, dict, key, &value);
+    Tcl_DecrRefCount(key);
+    if (status != TCL_OK) throw std::runtime_error(Tcl_GetStringResult(interp));
+    return value;
+}
+
+static double
+gui_number(Tcl_Interp *interp, Tcl_Obj *value)
+{
+    double number;
+    if (Tcl_GetDoubleFromObj(interp, value, &number) != TCL_OK)
+	throw std::runtime_error(Tcl_GetStringResult(interp));
+    if (!std::isfinite(number)) throw std::runtime_error("animation values must be finite");
+    return number;
+}
+
+static void
+gui_animation_section(Tcl_Interp *interp, Tcl_Obj *dict, json &section,
+    std::initializer_list<const char *> integers,
+    std::initializer_list<const char *> numbers,
+    std::initializer_list<const char *> vectors)
+{
+    for (const char *name : integers) {
+	if (Tcl_Obj *value = gui_setting(interp, dict, name)) {
+	    int number;
+	    if (Tcl_GetIntFromObj(interp, value, &number) != TCL_OK)
+		throw std::runtime_error(Tcl_GetStringResult(interp));
+	    section[name] = number;
+	}
+    }
+    for (const char *name : numbers) {
+	if (Tcl_Obj *value = gui_setting(interp, dict, name)) section[name] = gui_number(interp, value);
+    }
+    for (const char *name : vectors) {
+	if (Tcl_Obj *value = gui_setting(interp, dict, name)) {
+	    Tcl_Obj **items;
+	    int count;
+	    if (Tcl_ListObjGetElements(interp, value, &count, &items) != TCL_OK)
+		throw std::runtime_error(Tcl_GetStringResult(interp));
+	    json vector = json::array();
+	    for (int i = 0; i < count; ++i) vector.push_back(gui_number(interp, items[i]));
+	    section[name] = number_array(vector, 3, name);
+	}
+    }
+}
+
+extern "C" int
+rtwizard_animation_gui_cmd(ClientData initial, Tcl_Interp *interp, int objc, Tcl_Obj *const objv[])
+{
+    if (objc != 2) {
+	Tcl_WrongNumArgs(interp, 1, objv, "animation_settings");
+	return TCL_ERROR;
+    }
+    try {
+	json animation = animation_document(static_cast<const rtwizard_settings *>(initial));
+	Tcl_Obj *preset = gui_setting(interp, objv[1], "preset");
+	if (!preset) throw std::runtime_error("animation preset is required");
+	const std::string choice = Tcl_GetString(preset);
+	if (choice == "tracks") {
+	    if (!animation.contains("tracks"))
+		throw std::runtime_error("load an animation specification with tracks before selecting tracks");
+	} else {
+	    if (choice != "cut" && choice != "orbit" && choice != "turntable")
+		throw std::runtime_error("animation preset must be cut, orbit, turntable, or tracks");
+	    if (animation.value("preset", "") != choice) animation.erase("options");
+	    animation.erase("tracks");
+	    animation["preset"] = choice;
+	}
+	if (Tcl_Obj *timing = gui_setting(interp, objv[1], "timing"))
+	    gui_animation_section(interp, timing, animation["timing"], {"fps", "frames"}, {"duration"}, {});
+	if (choice != "tracks") {
+	    if (Tcl_Obj *options = gui_setting(interp, objv[1], "options")) {
+		if (!animation["options"].is_object()) animation["options"] = json::object();
+		gui_animation_section(interp, options, animation["options"], {},
+		    {"orbit_angle", "turntable_angle"}, {"cut_direction", "orbit_axis", "turntable_axis"});
+		if (Tcl_Obj *object = gui_setting(interp, options, "turntable_object"))
+		    animation["options"]["turntable_object"] = Tcl_GetString(object);
+		if (choice == "cut" && !gui_setting(interp, options, "cut_direction"))
+		    animation["options"].erase("cut_direction");
+	    }
+	}
+	const std::string document = animation.dump();
+	Tcl_SetObjResult(interp, Tcl_NewStringObj(document.c_str(), static_cast<int>(document.size())));
+	return TCL_OK;
+    } catch (const std::exception &error) {
+	Tcl_SetObjResult(interp, Tcl_NewStringObj(error.what(), -1));
+	return TCL_ERROR;
+    }
+}
+#endif
+
 AnimationPlan
 rtwizard_track_plan(const rtwizard_settings *settings, const AnimationFrame &base, double local2base)
 {
@@ -1171,6 +1270,20 @@ rtwizard_spec_apply(const char *path, struct rtwizard_settings *settings, char *
 	return 0;
     } catch (const std::exception &e) {
 	if (errmsg) *errmsg = bu_strdup(e.what());
+	return -1;
+    }
+}
+
+extern "C" int
+rtwizard_animation_json_apply(const char *document, struct rtwizard_settings *settings, char **errmsg)
+{
+    if (!document || !settings) return -1;
+    try {
+	apply_animation(json::parse(document), settings);
+	if (errmsg) *errmsg = NULL;
+	return 0;
+    } catch (const std::exception &error) {
+	if (errmsg) *errmsg = bu_strdup(error.what());
 	return -1;
     }
 }

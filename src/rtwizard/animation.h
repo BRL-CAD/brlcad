@@ -23,12 +23,21 @@
 
 #include "common.h"
 
+#if defined(RTWIZARD_HAVE_TCL) && RTWIZARD_HAVE_TCL
+#include "tcl.h"
+#endif
+
 struct rtwizard_settings;
 
 __BEGIN_DECLS
 
 int rtwizard_spec_apply(const char *path, struct rtwizard_settings *settings, char **errmsg);
 int rtwizard_animation_spec_apply(const char *path, struct rtwizard_settings *settings, char **errmsg);
+int rtwizard_animation_json_apply(const char *document, struct rtwizard_settings *settings, char **errmsg);
+
+#if defined(RTWIZARD_HAVE_TCL) && RTWIZARD_HAVE_TCL
+int rtwizard_animation_gui_cmd(ClientData initial, Tcl_Interp *interp, int objc, Tcl_Obj *const objv[]);
+#endif
 
 __END_DECLS
 

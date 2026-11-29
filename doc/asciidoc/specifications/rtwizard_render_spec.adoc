@@ -65,6 +65,14 @@ the combined rendered-object bounds.  Turntable rotates the unique top-level
 roots of the rendered object paths around their combined bounds center. Use
 `--turntable-object` to keep other objects, such as a ground plane, stationary.
 
+The GUI's framebuffer page exposes duration, frame count, playback rate,
+cut direction, and orbit and turntable angles and axes. Set the frame count
+to zero to calculate it from duration and playback rate. These controls
+produce an animation specification that uses the same JSON parser as
+`--animation-spec`, including when rendering a preview. Settings loaded at
+startup, such as an orbit center or camera tracks, are preserved when the
+corresponding animation mode remains selected.
+
 Use `--animation-spec` to customize the selected preset without restating the
 normal render:
 

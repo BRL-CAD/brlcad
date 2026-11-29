@@ -72,7 +72,8 @@ proc ::rtwizard::xmin::toplevels {} {
 proc ::rtwizard::xmin::dismiss_dialog {} {
     variable dialog_seen
     foreach widget [toplevels] {
-	if {$widget eq "." || ![winfo ismapped $widget]} {
+	# The startup feedback window can still be mapped when an alert opens.
+	if {![winfo ismapped $widget] || [winfo class $widget] ne "Dialog"} {
 	    continue
 	}
 	set dialog_seen [wm title $widget]
@@ -140,6 +141,11 @@ proc ::rtwizard::xmin::exercise_framebuffer_controls {} {
     foreach {component variable value} {
 	cutSteps cut_steps 12
 	animationFps animation_fps 8
+	animationDuration animation_duration 1.5
+	orbitSettings orbit_angle 90
+	orbitAxis orbit_axis {0 1 1}
+	turntableSettings turntable_angle 270
+	turntableAxis turntable_axis {1 0 1}
 	cutDirection cut_direction {1 0 -1}
 	aoSamples ao_samples 16
 	aoRadius ao_radius 2.5
@@ -185,6 +191,97 @@ proc ::rtwizard::xmin::check_process_timeout {} {
 	rename ::brlcad::rtwizard {}
 	rename ::rtwizard::xmin::native_dispatch ::brlcad::rtwizard
     }
+}
+
+proc ::rtwizard::xmin::check_animation_settings {} {
+    set preset $::RtWizard::wizard_state(animation_preset)
+    set axis $::RtWizard::wizard_state(orbit_axis)
+    try {
+	set ::RtWizard::wizard_state(animation_preset) orbit
+	set ::RtWizard::wizard_state(orbit_axis) {0 1}
+	::gui::test::require {
+	    [catch {::RtWizard::animation_settings} error] &&
+	    [string match {*exactly 3*} $error]
+	} "an invalid orbit axis was accepted"
+    } finally {
+	set ::RtWizard::wizard_state(animation_preset) $preset
+	set ::RtWizard::wizard_state(orbit_axis) $axis
+    }
+}
+
+proc ::rtwizard::xmin::compare_animation_cli {output motion} {
+    set spec "$output.json"
+    set channel [open "$output.gui.json" w]
+    puts $channel [::RtWizard::animation_settings]
+    close $channel
+    switch -- $motion {
+	cut {set options {"cut_direction": [1, 0, -1]}}
+	orbit {set options {"orbit_angle": 90, "orbit_axis": [0, 1, 1]}}
+	turntable {set options {"turntable_angle": 270, "turntable_axis": [1, 0, 1], "turntable_object": "arb8_quadrants.c"}}
+    }
+    set channel [open $spec w]
+    puts $channel [format {{"preset": "%s", "timing": {"duration": 1.5, "frames": 3, "fps": 24}, "options": {%s}}} \
+	$motion $options]
+    close $channel
+    set view [regsub -all {;} [$::mgedObj gedCmd get_eyemodel] {}]
+    lassign [split [string trim $view] \n] size orientation eye
+    set args [list [file join [bu_dir bin] rtwizard] --no-gui --benchmark \
+	-i $::env(RTWIZARD_TEST_DATABASE) -c groundplane.r,arb8_quadrants.c -t A \
+	-s [$::fbp getWidth] --viewsize [lindex $size 1] \
+	--orientation [join [lrange $orientation 1 end] /] \
+	--eye_pt [join [lrange $eye 1 end] /] \
+	--perspective [$::mgedObj gedCmd perspective] \
+	--ao-samples $::RtWizard::wizard_state(ao_samples) \
+	--ao-radius $::RtWizard::wizard_state(ao_radius) \
+	--animation-spec $spec -o "$output.cli.png"]
+    exec {*}$args 2>@1
+    foreach path [list $output "$output.cli.png"] {
+	set channel [open $path rb]
+	lappend images [read $channel]
+	close $channel
+    }
+    ::gui::test::require {[lindex $images 0] eq [lindex $images 1]} \
+	"GUI $motion settings rendered differently from their JSON specification"
+}
+
+proc ::rtwizard::xmin::wait_for_preview {condition message} {
+    variable ready_retry_limit
+    variable retry_delay_ms
+    for {set i 0} {$i < $ready_retry_limit} {incr i} {
+	update
+	if {[uplevel 1 [list expr $condition]]} {return}
+	after $retry_delay_ms
+    }
+    error $message
+}
+
+proc ::rtwizard::xmin::exercise_animation_preview {title dimension output} {
+    set win .rtwizard_animation_preview
+    upvar #0 ::RtWizard::AnimationPreview::state preview
+    ::gui::test::invoke_menu_entry . {Render Preview}
+    ::gui::test::require {[winfo exists $win]} "missing animation player for '$title'"
+    wait_for_preview {!$preview(running)} "animation preview did not finish for '$title'"
+    ::gui::test::require {
+	$preview(status) eq "Preview ready (3 frames)" &&
+	[image width $preview(photo)] == $dimension &&
+	[image height $preview(photo)] == $dimension
+    } "unexpected '$title' animation preview: $preview(status)"
+
+    $win.controls.play invoke
+    $win.frame set 1
+    update idletasks
+    set first [$preview(photo) data]
+    $win.frame set 3
+    update idletasks
+    ::gui::test::require {$preview(frame) == 3 && $first ne [$preview(photo) data]} \
+	"scrubbing did not display a different frame for '$title'"
+    $win.controls.play invoke
+    wait_for_preview {$preview(frame) != 3} "playback did not advance or loop for '$title'"
+    set directory $preview(directory)
+    $win.controls.close invoke
+    ::gui::test::require {![winfo exists $win] && ![file exists $directory]} \
+	"closing the '$title' animation preview did not clean up"
+    ::gui::test::require {![file exists $output]} "preview published the final animation for '$title'"
 }
 
 proc ::rtwizard::xmin::run {} {
@@ -254,6 +351,7 @@ proc ::rtwizard::xmin::run {} {
     }
 
     exercise_framebuffer_controls
+    check_animation_settings
 
     exercise_dialog {Help About...} "About RtWizard"
 
@@ -278,8 +376,14 @@ proc ::rtwizard::xmin::run {} {
     }
     [$::fbp component radBox] select toFile
     set ::RtWizard::wizard_state(make_animation) 0
+    set animation [$::fbp component cutAnimation]
+    set preset [$::fbp component animationPreset]
+    set_framebuffer_entry cutSteps cut_steps 3
+    set_framebuffer_entry animationFps animation_fps 24
+    set_framebuffer_entry turntableObject turntable_object arb8_quadrants.c
     set rgb_bytes_per_pixel 3
     set expected_size [expr {$render_dimension * $render_dimension * $rgb_bytes_per_pixel}]
+    set preview_dimension [expr {$render_dimension / 2}]
     ::gui::test::require {
 	[info exists ::RtWizard::wizard_state(verbose)]
     } "RaytraceWizard did not initialize its optional verbose state"
@@ -301,15 +405,41 @@ proc ::rtwizard::xmin::run {} {
 	set old_output [open $render_file w]
 	puts $old_output "previous image"
 	close $old_output
-	set ::RtWizard::wizard_state(output_filename) $render_file
+	set_framebuffer_entry fileName output_filename $render_file
 	::gui::test::invoke_menu_entry . {Render Full-Size}
 	::gui::test::require {[file exists $render_file]} \
 	    "rtwizard '$title' render did not create its output file"
 	::gui::test::require {[file size $render_file] == $expected_size} \
 	    "rtwizard '$title' render has an unexpected byte count"
+
+	$animation invoke
+	foreach motion {cut orbit turntable} {
+	    [$preset cget -menu] invoke $motion
+	    ::gui::test::require {$::RtWizard::wizard_state(animation_preset) eq $motion} \
+		"animation menu did not select $motion"
+	    set render_file [file join $::env(GUI_TEST_DIR) rtwizard-$basename-$motion.png]
+	    set_framebuffer_entry fileName output_filename $render_file
+	    exercise_animation_preview "$title / $motion" $preview_dimension $render_file
+	    ::gui::test::invoke_menu_entry . {Render Full-Size}
+	    set prefix [file join $::env(GUI_TEST_DIR) rtwizard-$basename-$motion-frame]
+	    exec [file join [bu_dir bin] icv] anim extract $render_file $prefix
+	    set files [lsort [glob -- "$prefix*.png"]]
+	    ::gui::test::require {[llength $files] == 3} \
+	        "rtwizard '$title' $motion did not render all three animation frames"
+	    set channel [open [lindex $files 0] rb]
+	    set first [read $channel]
+	    close $channel
+	    set channel [open [lindex $files end] rb]
+	    set last [read $channel]
+	    close $channel
+	    ::gui::test::require {$first ne $last} "rtwizard '$title' $motion animation did not move"
+	    if {$basename eq "full-color"} {
+		compare_animation_cli $render_file $motion
+	    }
+	}
+	$animation invoke
     }
 
-    set preview_dimension [expr {$render_dimension / 2}]
     set expected_preview_size [expr {
 	$preview_dimension * $preview_dimension * $rgb_bytes_per_pixel
     }]
@@ -320,13 +450,40 @@ proc ::rtwizard::xmin::run {} {
 	[file exists $preview_file] && [file size $preview_file] == $expected_preview_size
     } "rtwizard preview did not create the expected half-size image"
 
+    $animation invoke
+    set ::RtWizard::wizard_state(animation_preset) orbit
+    set_framebuffer_entry cutSteps cut_steps 0
+    set_framebuffer_entry animationDuration animation_duration 1
+    set_framebuffer_entry animationFps animation_fps 2
+    set automatic_output "$preview_file.animation.png"
+    set_framebuffer_entry fileName output_filename $automatic_output
+    exercise_animation_preview "automatic frame count" $preview_dimension $automatic_output
+    set_framebuffer_entry animationFps animation_fps 24
+    set_framebuffer_entry fileName output_filename ""
+    set_framebuffer_entry cutSteps cut_steps 120
+    set win .rtwizard_animation_preview
+    upvar #0 ::RtWizard::AnimationPreview::state preview
+    ::gui::test::invoke_menu_entry . {Render Preview}
+    wait_for_preview {$preview(ready) > 0} "no preview frame arrived before cancellation"
+    ::gui::test::require {$preview(running)} "preview completed before cancellation could be exercised"
+    $win.controls.cancel invoke
+    wait_for_preview {!$preview(running)} "cancelled animation preview did not stop"
+    ::gui::test::require {
+	$preview(status) eq "Preview cancelled" && $preview(ready) < 120 &&
+	[image width $preview(photo)] == $preview_dimension
+    } "cancelling the preview did not stop rendering and retain completed frames"
+    set directory $preview(directory)
+    $win.controls.close invoke
+    ::gui::test::require {![file exists $directory]} "cancelled preview left temporary frames"
+    $animation invoke
+
     set ::RtWizard::wizard_state(output_filename) ""
     [$::fbp component radBox] select toScreen
     ::gui::test::invoke_menu_entry . {Render Preview}
 
     $::wizardInstance select exp
     update
-    finish 0 "PASS: rtwizard menus, pages, controls, preview, and all renderers"
+    finish 0 "PASS: rtwizard menus, controls, preview, and stills and animations for all six picture types"
 }
 
 proc ::rtwizard::xmin::run_checked {} {
@@ -340,10 +497,15 @@ proc ::rtwizard::xmin::run_checked {} {
 }
 
 namespace eval ::RtWizard {}
+set ::benchmark_mode -B
 set ::env(RTWIZARD_RCFILE) [file join $::env(GUI_TEST_DIR) .rtwizardrc]
 set ::RtWizard::wizard_state(dbFile) $::env(RTWIZARD_TEST_DATABASE)
-foreach object_list {color_objlist ghost_objlist line_objlist} {
-    set ::RtWizard::wizard_state($object_list) {all.g}
+foreach {role objects} {
+    color {groundplane.r arb8_quadrants.c}
+    ghost {arb8_axes.c}
+    line {arb8_quadrants.c}
+} {
+    set ::RtWizard::wizard_state(${role}_objlist) $objects
 }
 set argv {}
 set argc 0

@@ -25,10 +25,10 @@ BRL-CAD image-manipulation tools.  These layers are composited into a
 single image written to a *pix*(5) or PNG file, or displayed on a
 framebuffer.
 
-When *--cut-steps* is supplied, rtwizard produces an animation in which a
-cutting plane advances through the rendered objects.  The output may be APNG
-or MJPEG, and every full-color, ghost, and edge pass uses the same cutting
-plane for each frame.
+*rtwizard* can produce APNG or MJPEG animations using cut, orbit, and
+turntable presets or JSON camera, cutting-plane, transform, color, material,
+and temperature tracks. Every full-color, ghost, and edge pass uses the same
+animation state for each frame.
 
 *rtwizard* has two modes.  With no arguments (or with *--gui*) it launches
 a wizard-style graphical interface that guides the user through building an
@@ -38,6 +38,14 @@ command line invocation lacks enough information to produce the requested
 image, *rtwizard* falls back to the GUI unless *--no-gui* is given.
 The command-line renderer does not require Tcl.  The graphical interface is
 available only in builds configured with Tcl/Tk support.
+
+With animation enabled in the GUI, *Render > Preview* opens a low-resolution
+player. It renders in the background and makes frames available for playback
+and scrubbing as they finish. Cancel stops rendering and keeps completed
+preview frames available until the player closes.
+The framebuffer page provides duration, playback rate, cut direction, and
+orbit and turntable angles and axes. Set Frames to zero to calculate the
+frame count from duration and playback rate.
 
 The kind of image produced is governed by the *--type* option, or inferred
 from which object lists are supplied.  The six picture types are:
@@ -77,7 +85,7 @@ preferred.
 *-o* _filename_, *--output-file* _filename_::
   Output image file.  A .png extension produces a PNG image; otherwise
   a BRL-CAD *pix*(5) image is written.  Other supported extensions are
-  .ppm, .bw, and .dpix.  In cutting-plane animation mode, .png and .apng
+  .ppm, .bw, and .dpix.  In animation mode, .png and .apng
   produce APNG while .avi and .mjpg produce MJPEG.
 
 *-s* _#_, *--size* _#_::
