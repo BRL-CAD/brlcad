@@ -35,6 +35,7 @@
 #include "rt/defines.h"
 #include "rt/geom.h"
 #include "rt/db_internal.h"
+#include "rt/func.h"
 #include "rt/wdb.h"
 
 #include "../librt_private.h"
@@ -67,7 +68,22 @@ rt_sample_pnts(struct bv_scene_obj *s, struct rt_db_internal *ip)
 	if (!dbip)
 	    return BRLCAD_ERROR;
 	struct rt_wdb *wdbp = wdb_dbopen(dbip, RT_WDB_TYPE_DB_INMEM);
-	wdb_export(wdbp, oname, ip->idb_ptr, ip->idb_type, 1.0);
+	if (!wdbp) {
+	    db_close(dbip);
+	    return BRLCAD_ERROR;
+	}
+	struct rt_db_internal copied_internal;
+	RT_DB_INTERNAL_INIT(&copied_internal);
+	mat_t identity;
+	MAT_IDN(identity);
+	if (rt_obj_xform(&copied_internal, identity, ip, 0, dbip) < 0) {
+	    db_close(dbip);
+	    return BRLCAD_ERROR;
+	}
+	if (wdb_put_internal(wdbp, oname, &copied_internal, 1.0) < 0) {
+	    db_close(dbip);
+	    return BRLCAD_ERROR;
+	}
     }
 
     const char *oav[2] = {oname, NULL};
@@ -106,6 +122,7 @@ rt_sample_pnts(struct bv_scene_obj *s, struct rt_db_internal *ip)
     if (rt_gen_obj_pnts(pnts, &avg_thickness, dbip, oname, &btol, flags, max_pnts, max_time, 2)) {
 	if (ip->idb_type != ID_COMBINATION)
 	    db_close(dbip);
+	rt_db_free_internal(&internal);
 	return BRLCAD_ERROR;
     }
 
@@ -142,23 +159,15 @@ rt_sample_pnts(struct bv_scene_obj *s, struct rt_db_internal *ip)
 	VADD2(v1pp, v1fp, pn->v);
 	VADD2(v2pp, v2fp, pn->v);
 	VADD2(v3pp, v3fp, pn->v);
-#if 0
-	/* Wireframe  */
-	BV_ADD_VLIST(vlfree, vhead, v1pp, BV_VLIST_LINE_MOVE);
-	BV_ADD_VLIST(vlfree, vhead, v2pp, BV_VLIST_LINE_DRAW);
-	BV_ADD_VLIST(vlfree, vhead, v3pp, BV_VLIST_LINE_DRAW);
-	BV_ADD_VLIST(vlfree, vhead, v1pp, BV_VLIST_LINE_DRAW);
-#else
 	/* Shaded */
 	BV_ADD_VLIST(vlfree, vhead, pn->n, BV_VLIST_TRI_START);
 	BV_ADD_VLIST(vlfree, vhead, v1pp, BV_VLIST_TRI_MOVE);
 	BV_ADD_VLIST(vlfree, vhead, v2pp, BV_VLIST_TRI_DRAW);
 	BV_ADD_VLIST(vlfree, vhead, v3pp, BV_VLIST_TRI_DRAW);
 	BV_ADD_VLIST(vlfree, vhead, v1pp, BV_VLIST_TRI_END);
-#endif
     }
 
-    BU_PUT(internal.idb_ptr, struct rt_pnts_internal);
+    rt_db_free_internal(&internal);
 
     if (ip->idb_type != ID_COMBINATION)
 	db_close(dbip);

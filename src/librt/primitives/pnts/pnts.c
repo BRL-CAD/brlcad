@@ -770,10 +770,6 @@ rt_pnts_ifree(struct rt_db_internal *internal)
     pnts = ((struct rt_pnts_internal *)(internal->idb_ptr));
     RT_PNTS_CK_MAGIC(pnts);
 
-    if (pnts->count == 0) {
-	return;
-    }
-
     pnts_data_free(pnts);
 
     /* free the internal container */

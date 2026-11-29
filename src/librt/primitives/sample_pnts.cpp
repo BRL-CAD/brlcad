@@ -264,7 +264,7 @@ outer_pnts_hit(struct application *ap, struct partition *PartHeadp, struct seg *
 
     in_pt = pnthickness_create();
     VJOIN1(in_pt->pt->v, ap->a_ray.r_pt, in_part->pt_inhit->hit_dist, ap->a_ray.r_dir);
-    RT_HIT_NORMAL(in_pt->pt->n, in_part->pt_inhit, stp, &(app->a_ray), in_part->pt_inflip);
+    RT_HIT_NORMAL(in_pt->pt->n, in_part->pt_inhit, stp, &(ap->a_ray), in_part->pt_inflip);
     in_pt->thickness = 0.0;
     bu_ptbl_ins(pnset, (long *)in_pt);
 
@@ -272,7 +272,7 @@ outer_pnts_hit(struct application *ap, struct partition *PartHeadp, struct seg *
     if (bu_strncmp("half", ostp->st_meth->ft_label, 4) != 0) {
 	out_pt = pnthickness_create();
 	VJOIN1(out_pt->pt->v, ap->a_ray.r_pt, out_part->pt_outhit->hit_dist, ap->a_ray.r_dir);
-	RT_HIT_NORMAL(out_pt->pt->n, out_part->pt_outhit, ostp, &(app->a_ray), out_part->pt_outflip);
+	RT_HIT_NORMAL(out_pt->pt->n, out_part->pt_outhit, ostp, &(ap->a_ray), out_part->pt_outflip);
 	// If we don't have a viable normal, we don't want the point
 	if (!VNEAR_ZERO(out_pt->pt->n, VUNITIZE_TOL)) {
 	    bu_ptbl_ins(pnset, (long *)out_pt);
@@ -474,7 +474,10 @@ rt_gen_obj_pnts(struct rt_pnts_internal *rpnts, fastf_t *avg_thickness, struct d
 	state[i].ind_src = &ind;
 	rt_init_resource(state[i].resp, (int)i, rtip);
     }
-    if (rt_gettree(rtip, obj) < 0) return -1;
+    if (rt_gettree(rtip, obj) < 0) {
+	ret = -1;
+	goto memfree;
+    }
 
     rt_prep_parallel(rtip, (int)ncpus);
 
