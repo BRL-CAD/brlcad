@@ -102,6 +102,7 @@
 # FIXME: File defines globals used outside this file.
 
 include(CMakePushCheckState)
+include("${CMAKE_CURRENT_LIST_DIR}/BRLCAD_MacOS.cmake")
 
 # When we need to have CMake treat includes as system paths to avoid
 # warnings, we add those patterns to the SYS_INCLUDE_PATTERNS list.
@@ -423,7 +424,7 @@ function(
   endif("${TXT_FILE}" GREATER 0)
 
   # Some kind of binary file, can we set an RPATH?
-  if(P_RPATH_EXECUTABLE)
+  if(P_RPATH_EXECUTABLE AND NOT APPLE)
     execute_process(
       COMMAND ${P_RPATH_EXECUTABLE} ${CMAKE_BINARY_DIR}/${fname}
       RESULT_VARIABLE NOT_BIN_OBJ
@@ -438,24 +439,19 @@ function(
       brlcad_ext_record_file_type(BRLCAD_EXT_NBINARY_FILES BRLCAD_EXT_NBINARY_COUNT "shared object or executable" 100 ${ALL_CNT} "${fname}")
       return()
     endif(NOT_BIN_OBJ)
-  endif(P_RPATH_EXECUTABLE)
+  endif()
   if(APPLE)
     execute_process(
-      COMMAND otool -l ${CMAKE_BINARY_DIR}/${fname}
+      COMMAND otool -hv -l "${CMAKE_BINARY_DIR}/${fname}"
       RESULT_VARIABLE ORESULT
       OUTPUT_VARIABLE OTOOL_OUT
       ERROR_VARIABLE NB_ERR
     )
-    if("${OTOOL_OUT}" MATCHES "Archive")
+    brlcad_macho_is_runtime("${OTOOL_OUT}" IS_RUNTIME)
+    if(NOT ORESULT EQUAL 0 OR NOT IS_RUNTIME)
       brlcad_ext_record_file_type(BRLCAD_EXT_NNOEXEC_FILES BRLCAD_EXT_NNOEXEC_COUNT "binary" 100 ${ALL_CNT} "${fname}")
       return()
-    endif("${OTOOL_OUT}" MATCHES "Archive")
-    if("${OTOOL_OUT}" MATCHES "not an object")
-      brlcad_ext_record_file_type(BRLCAD_EXT_NNOEXEC_FILES BRLCAD_EXT_NNOEXEC_COUNT "binary" 100 ${ALL_CNT} "${fname}")
-      return()
-    endif("${OTOOL_OUT}" MATCHES "not an object")
-    # Not one of the exceptions - binary
-    #message("File needing RPATH setting: ${fname}")
+    endif()
     brlcad_ext_record_file_type(BRLCAD_EXT_NBINARY_FILES BRLCAD_EXT_NBINARY_COUNT "shared object or executable" 100 ${ALL_CNT} "${fname}")
     return()
   endif(APPLE)
@@ -780,7 +776,7 @@ function(rpath_build_dir_process ROOT_DIR lf logfile history_log updated_var)
                   GROUP_READ GROUP_EXECUTE WORLD_READ WORLD_EXECUTE)
   endif()
 
-  if(P_RPATH_EXECUTABLE)
+  if(P_RPATH_EXECUTABLE AND NOT APPLE)
     execute_process(
       COMMAND ${P_RPATH_EXECUTABLE} --set-rpath "${ROOT_DIR}/${LIB_DIR}" ${lf}
       WORKING_DIRECTORY ${ROOT_DIR}
@@ -789,27 +785,16 @@ function(rpath_build_dir_process ROOT_DIR lf logfile history_log updated_var)
     )
     if(NOT "${_brlcad_ext_rpath_result}" STREQUAL "0")
       message(WARNING "RPATH update failed for ${ROOT_DIR}/${lf} (${_brlcad_ext_rpath_result}): ${_brlcad_ext_rpath_error}")
-      #return()
     endif(NOT "${_brlcad_ext_rpath_result}" STREQUAL "0")
   elseif(APPLE)
-    execute_process(
-      COMMAND install_name_tool -delete_rpath "${BRLCAD_EXT_INSTALL_DIR}/${LIB_DIR}" ${lf}
-      WORKING_DIRECTORY ${ROOT_DIR}
-      OUTPUT_VARIABLE OOUT
-      RESULT_VARIABLE ORESULT
-      ERROR_VARIABLE OERROR
+    brlcad_macho_update_rpath(
+      "${ROOT_DIR}/${lf}" "${BRLCAD_EXT_INSTALL_DIR}/${LIB_DIR}"
+      "${ROOT_DIR}/${LIB_DIR}" _brlcad_macho_runtime
     )
-    execute_process(
-      COMMAND install_name_tool -add_rpath "${ROOT_DIR}/${LIB_DIR}" ${lf}
-      WORKING_DIRECTORY ${CMAKE_BINARY_DIR}
-    )
-  endif(P_RPATH_EXECUTABLE)
+  endif()
 
   # RPATH updates are complete - now clear out any other stale paths
   # in the file
-  #message("${STRCLEAR_EXECUTABLE} -v -b -c ${ROOT_DIR}/${lf} \"${BRLCAD_EXT_DIR_REAL}/${LIB_DIR}\"
-  #    \"${BRLCAD_EXT_DIR_REAL}/${BIN_DIR}\" \"${BRLCAD_EXT_DIR_REAL}/${INCLUDE_DIR}\" \"${BRLCAD_EXT_DIR_REAL}/\"")
-
   execute_process(
     COMMAND
       ${STRCLEAR_EXECUTABLE} -v -p -b -c ${ROOT_DIR}/${lf} ${_brlcad_ext_binary_clear_targets}
@@ -831,12 +816,16 @@ function(rpath_build_dir_process ROOT_DIR lf logfile history_log updated_var)
   # https://developer.apple.com/documentation/security/updating_mac_software
   # https://developer.apple.com/documentation/xcode/embedding-nonstandard-code-structures-in-a-bundle
   # https://stackoverflow.com/questions/71744856/install-name-tool-errors-on-arm64
-  if(APPLE)
+  if(APPLE AND _brlcad_macho_runtime)
     execute_process(
-      COMMAND codesign --force -s - ${lf}
-      WORKING_DIRECTORY ${ROOT_DIR}
+      COMMAND codesign --force -s - "${ROOT_DIR}/${lf}"
+      RESULT_VARIABLE _brlcad_codesign_result
+      ERROR_VARIABLE _brlcad_codesign_error
     )
-  endif(APPLE)
+    if(NOT _brlcad_codesign_result EQUAL 0)
+      message(FATAL_ERROR "Ad-hoc signing failed for ${ROOT_DIR}/${lf}: ${_brlcad_codesign_error}")
+    endif()
+  endif()
 endfunction(rpath_build_dir_process)
 
 # bext repository management
@@ -1272,7 +1261,9 @@ function(brlcad_bext_process)
   set(BRLCAD_EXT_INSTALL_POSTPROCESS_SCRIPT "${CMAKE_BINARY_DIR}/CMakeFiles/BRLCADInstallPostprocess.cmake")
   set(BRLCAD_EXT_INSTALL_POSTPROCESS_STAMP_DIR "${CMAKE_BINARY_DIR}/CMakeFiles/install-postprocess")
   file(MAKE_DIRECTORY "${BRLCAD_EXT_INSTALL_POSTPROCESS_STAMP_DIR}")
-  file(WRITE "${BRLCAD_EXT_INSTALL_POSTPROCESS_SCRIPT}" [=[
+  file(READ "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/BRLCAD_MacOS.cmake" _brlcad_macos_helpers)
+  file(WRITE "${BRLCAD_EXT_INSTALL_POSTPROCESS_SCRIPT}" "${_brlcad_macos_helpers}\n")
+  file(APPEND "${BRLCAD_EXT_INSTALL_POSTPROCESS_SCRIPT}" [=[
 function(_brlcad_postprocess_stamp_path outvar stamp_dir source file signature)
   file(MAKE_DIRECTORY "${stamp_dir}")
   string(SHA256 _brlcad_stamp_key "${source}|${file}|${signature}")
@@ -1417,48 +1408,9 @@ function(brlcad_install_binary_postprocess stamp_dir strclear source install_fil
       ERROR_VARIABLE _brlcad_rpath_error
     )
   elseif("${mode}" STREQUAL "APPLE")
-    execute_process(
-      COMMAND otool -l "${_brlcad_physical_file}"
-      RESULT_VARIABLE _brlcad_result
-      OUTPUT_VARIABLE _brlcad_rpath_output
-      ERROR_VARIABLE _brlcad_rpath_error
+    brlcad_macho_update_rpath(
+      "${_brlcad_physical_file}" "${build_lib_path}" "${rel_rpath}" _brlcad_macho_runtime
     )
-    if(_brlcad_result EQUAL 0)
-      # Dependencies may already carry the install RPATH alongside the
-      # build RPATH.  Only request edits that their load commands need.
-      string(REGEX MATCHALL
-        "cmd LC_RPATH\n[ \t]*cmdsize [0-9]+\n[ \t]*path [^\n]+"
-        _brlcad_rpath_commands "${_brlcad_rpath_output}"
-      )
-      set(_brlcad_rpaths)
-      foreach(_brlcad_rpath_command IN LISTS _brlcad_rpath_commands)
-        string(REGEX MATCH "path (.*) \\(offset [0-9]+\\)" _brlcad_rpath_match "${_brlcad_rpath_command}")
-        list(APPEND _brlcad_rpaths "${CMAKE_MATCH_1}")
-      endforeach()
-      # Stub-linked extensions may need no RPATH and lack header space
-      # for a new load command.  Add one only for @rpath imports or to
-      # replace an existing build search path, including transitive use.
-      set(_brlcad_needs_rpath FALSE)
-      if(build_lib_path IN_LIST _brlcad_rpaths OR
-          _brlcad_rpath_output MATCHES "cmd LC_(LOAD|LOAD_WEAK|REEXPORT|LOAD_UPWARD|LAZY_LOAD)_DYLIB\n[ \t]*cmdsize [0-9]+\n[ \t]*name @rpath/")
-        set(_brlcad_needs_rpath TRUE)
-      endif()
-      set(_brlcad_rpath_args)
-      if(build_lib_path IN_LIST _brlcad_rpaths)
-        list(APPEND _brlcad_rpath_args -delete_rpath "${build_lib_path}")
-      endif()
-      if(_brlcad_needs_rpath AND NOT rel_rpath IN_LIST _brlcad_rpaths)
-        list(APPEND _brlcad_rpath_args -add_rpath "${rel_rpath}")
-      endif()
-      if(_brlcad_rpath_args)
-        execute_process(
-          COMMAND install_name_tool ${_brlcad_rpath_args} "${_brlcad_physical_file}"
-          RESULT_VARIABLE _brlcad_result
-          OUTPUT_VARIABLE _brlcad_rpath_output
-          ERROR_VARIABLE _brlcad_rpath_error
-        )
-      endif()
-    endif()
   endif()
 
   if(NOT _brlcad_result EQUAL 0)
@@ -1474,7 +1426,7 @@ function(brlcad_install_binary_postprocess stamp_dir strclear source install_fil
     _brlcad_install_binary_clear("${strclear}" "${_brlcad_physical_file}" "${build_lib_path}" "${verbose}")
   endif()
 
-  if("${mode}" STREQUAL "APPLE")
+  if("${mode}" STREQUAL "APPLE" AND _brlcad_macho_runtime)
     execute_process(
       COMMAND codesign --force -s - "${_brlcad_physical_file}"
       RESULT_VARIABLE _brlcad_result
@@ -1522,13 +1474,14 @@ endfunction()
   # or producer path spellings.  Restage existing copies when those inputs
   # change, including builds staged before this signature was introduced.
   file(SHA256 "${CMAKE_CURRENT_FUNCTION_LIST_FILE}" _brlcad_ext_script_hash)
+  file(SHA256 "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/BRLCAD_MacOS.cmake" _brlcad_ext_macos_hash)
   file(SHA256 "${STRCLEAR_EXECUTABLE}" _brlcad_ext_strclear_hash)
   set(_brlcad_ext_rpath_hash "")
   if(P_RPATH_EXECUTABLE)
     file(SHA256 "${P_RPATH_EXECUTABLE}" _brlcad_ext_rpath_hash)
   endif()
   string(SHA256 TP_PROCESSING_SIGNATURE
-    "${_brlcad_ext_script_hash}|${_brlcad_ext_strclear_hash}|${_brlcad_ext_rpath_hash}|${_brlcad_ext_install_path_forms}|${CMAKE_BINARY_DIR}")
+    "${_brlcad_ext_script_hash}|${_brlcad_ext_macos_hash}|${_brlcad_ext_strclear_hash}|${_brlcad_ext_rpath_hash}|${_brlcad_ext_install_path_forms}|${CMAKE_BINARY_DIR}")
   set(TP_PREVIOUS_SIGNATURE "")
   if(EXISTS "${TP_PROCESSING_STAMP}")
     file(STRINGS "${TP_PROCESSING_STAMP}" TP_PREVIOUS_SIGNATURE)
@@ -2085,13 +2038,13 @@ endfunction()
       set(_brlcad_install_postprocess_mode "STRCLEAR_ONLY")
       set(_brlcad_install_postprocess_tool "")
       set(_brlcad_install_postprocess_rpath "")
-      if(P_RPATH_EXECUTABLE)
+      if(P_RPATH_EXECUTABLE AND NOT APPLE)
         set(_brlcad_install_postprocess_mode "RPATH_TOOL")
         set(_brlcad_install_postprocess_tool "${P_RPATH_EXECUTABLE}")
         set(_brlcad_install_postprocess_rpath "\${CMAKE_INSTALL_PREFIX}/${LIB_DIR}${REL_RPATH}")
       elseif(APPLE)
         set(_brlcad_install_postprocess_mode "APPLE")
-      endif(P_RPATH_EXECUTABLE)
+      endif()
       install(
         CODE
           "include(\"${BRLCAD_EXT_INSTALL_POSTPROCESS_SCRIPT}\")\nbrlcad_install_binary_postprocess(\"${BRLCAD_EXT_INSTALL_POSTPROCESS_STAMP_DIR}\" \"${STRCLEAR_EXECUTABLE}\" \"${CMAKE_BINARY_DIR}/${tf}\" \"\${CMAKE_INSTALL_PREFIX}/${tf}\" \"PROGRAM\" \"${_brlcad_install_postprocess_mode}\" \"${_brlcad_install_postprocess_tool}\" \"${_brlcad_install_postprocess_rpath}\" \"${CMAKE_BINARY_DIR}/${LIB_DIR}\" \"${REL_RPATH}\" \"${BRLCAD_VERBOSE}\")"

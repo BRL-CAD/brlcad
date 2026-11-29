@@ -10,6 +10,7 @@ set(
   BRLCAD_Environment_Setup.cmake
   BRLCAD_EXT_Setup.cmake
   BRLCAD_ExternalDeps.cmake
+  BRLCAD_MacOS.cmake
   BRLCAD_Find_Package.cmake
   BRLCAD_GenerateInstallSbom.cmake.in
   BRLCAD_Install_Prefix.cmake
@@ -117,12 +118,17 @@ set(
   scripts/timestamp.cmake
   package_name_test.cmake
   package_bundle_test.cmake
+  macho_rpath_test.cmake
 )
 cmakefiles(${cmake_ignore_files})
 
 cmakefiles(NOTES)
 
 if(BUILD_TESTING)
+  add_test(
+    NAME cmake-macho-rpath
+    COMMAND "${CMAKE_COMMAND}" -P "${CMAKE_CURRENT_SOURCE_DIR}/macho_rpath_test.cmake"
+  )
   add_test(
     NAME cmake-package-bundle
     COMMAND "${CMAKE_COMMAND}"
