@@ -337,6 +337,7 @@ ReadArgs(struct ged *gedp, int argc, const char *argv[], struct bu_vls *name, st
     struct coil_data_t *coil_data;
 
     usedefaults = (argc == 1) ;
+    bu_optind = 1;
 
     while ((c=bu_getopt(argc, (char * const *)argv, options)) != -1) {
 	switch (c) {
