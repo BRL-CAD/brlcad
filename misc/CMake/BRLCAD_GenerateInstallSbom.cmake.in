@@ -101,10 +101,20 @@ if(EXISTS [==[@CMAKE_SOURCE_DIR@/.git]==])
     string(SUBSTRING "${_brlcad_dirty_digest}" 0 12 _brlcad_dirty_digest)
     string(APPEND _brlcad_revision "-dirty-${_brlcad_dirty_digest}")
   endif()
-  set(_brlcad_saved_epoch "$ENV{SOURCE_DATE_EPOCH}")
+  if(DEFINED ENV{SOURCE_DATE_EPOCH})
+    set(_brlcad_saved_epoch "$ENV{SOURCE_DATE_EPOCH}")
+  else()
+    unset(_brlcad_saved_epoch)
+  endif()
   set(ENV{SOURCE_DATE_EPOCH} "${_brlcad_epoch}")
   string(TIMESTAMP _brlcad_created "%Y-%m-%dT%H:%M:%SZ" UTC)
-  set(ENV{SOURCE_DATE_EPOCH} "${_brlcad_saved_epoch}")
+  # CPack reuses this environment for later preinstall builds.  Clang
+  # rejects an empty epoch, so restore an absent variable explicitly.
+  if(DEFINED _brlcad_saved_epoch)
+    set(ENV{SOURCE_DATE_EPOCH} "${_brlcad_saved_epoch}")
+  else()
+    unset(ENV{SOURCE_DATE_EPOCH})
+  endif()
 endif()
 
 if(_brlcad_bext_sbom_required AND
