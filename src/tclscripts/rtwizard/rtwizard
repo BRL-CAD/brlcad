@@ -22,6 +22,7 @@
 
 namespace eval RtWizard {
     variable wizard_state
+    variable default_render_size 512
 
     foreach {name value} {
 	pid_filename {}
@@ -37,9 +38,11 @@ namespace eval RtWizard {
 	ne_color {0 0 0}
 	occmode 1
 	ghost_intensity 6
-	width 512
-	scanlines 512
-	animation_fps 10
+	animation_fps 24
+	animation_preset cut
+	turntable_object {}
+	output_filename {}
+	frame_dir {}
 	ao_samples 0
 	ao_radius 0
 	verbose 0
@@ -49,15 +52,44 @@ namespace eval RtWizard {
 	}
     }
 
-    proc render {type render_settings} {
+    proc animation_settings {} {
+	variable wizard_state
+	set settings [dict create preset $wizard_state(animation_preset) timing [dict create \
+	    duration $wizard_state(animation_duration) frames $wizard_state(cut_steps) \
+	    fps $wizard_state(animation_fps)]]
+	set options {}
+	switch -- $wizard_state(animation_preset) {
+	    cut {
+		if {[string length $wizard_state(cut_direction)]} {
+		    dict set options cut_direction $wizard_state(cut_direction)
+		}
+	    }
+	    orbit {
+		dict set options orbit_angle $wizard_state(orbit_angle)
+		dict set options orbit_axis $wizard_state(orbit_axis)
+	    }
+	    turntable {
+		dict set options turntable_object $wizard_state(turntable_object)
+		dict set options turntable_angle $wizard_state(turntable_angle)
+		dict set options turntable_axis $wizard_state(turntable_axis)
+	    }
+	}
+	dict set settings options $options
+	return [::brlcad::rtwizard animation $settings]
+    }
+
+    proc render {type render_settings {preview 0}} {
 	variable wizard_state
 
-	if {[info exists wizard_state(output_filename)]} {
+	set animate [expr {[info exists wizard_state(make_animation)] && $wizard_state(make_animation)}]
+	if {!($preview && $animate) && [dict exists $render_settings _port] &&
+	    [dict get $render_settings _port] eq ""} {
 	    dict set render_settings _output_file $wizard_state(output_filename)
 	}
 	foreach {state setting} {
 	    log_file _log_file
 	    pid_filename _pid_filename
+	    cpu_count _cpu_count
 	    process_timeout _process_timeout
 	} {
 	    if {[info exists wizard_state($state)] &&
@@ -68,12 +100,14 @@ namespace eval RtWizard {
 	if {[info exists ::benchmark_mode]} {
 	    dict set render_settings _benchmark_mode $::benchmark_mode
 	}
-	if {[info exists wizard_state(make_animation)] && $wizard_state(make_animation)} {
-	    dict set render_settings _cut_steps $wizard_state(cut_steps)
-	    dict set render_settings _animation_fps $wizard_state(animation_fps)
-	    if {[info exists wizard_state(cut_direction)] &&
-		[string length $wizard_state(cut_direction)]} {
-		dict set render_settings _cut_direction $wizard_state(cut_direction)
+	if {$animate} {
+	    dict set render_settings _animation_json [animation_settings]
+	    dict set render_settings _frame_dir $wizard_state(frame_dir)
+	    if {$preview} {
+		dict set render_settings _w [$::fbp getWidth]
+		dict set render_settings _n [$::fbp getHeight]
+		::RtWizard::AnimationPreview::open $type $render_settings $wizard_state(animation_fps)
+		return
 	    }
 	}
 
@@ -81,6 +115,7 @@ namespace eval RtWizard {
     }
 }
 
+source [file join [file dirname [info script]] AnimationPreview.tcl]
 package require RaytraceWizard
 
 # Local Variables:

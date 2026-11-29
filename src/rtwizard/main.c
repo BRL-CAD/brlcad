@@ -941,9 +941,16 @@ rtwizard_dict_objects(Tcl_Interp *interp, Tcl_Obj *dict, const char *key, struct
 }
 
 
+struct rtwizard_gui {
+    const struct rtwizard_settings *initial;
+    struct rtwizard_preview *preview;
+};
+
+
 static int
-rtwizard_render_cmd(ClientData UNUSED(client_data), Tcl_Interp *interp, int objc, Tcl_Obj *const objv[])
+rtwizard_render_cmd(ClientData client_data, Tcl_Interp *interp, int objc, Tcl_Obj *const objv[])
 {
+    struct rtwizard_gui *gui = (struct rtwizard_gui *)client_data;
     struct rtwizard_settings *s = NULL;
     Tcl_Obj *obj = NULL;
     const char *type_string;
@@ -951,12 +958,15 @@ rtwizard_render_cmd(ClientData UNUSED(client_data), Tcl_Interp *interp, int objc
     char *render_error = NULL;
     int width;
     int height;
+    int preview = 0;
     int status = TCL_ERROR;
 
-    if (objc != 3) {
-	Tcl_WrongNumArgs(interp, 1, objv, "type render_settings");
+    if (objc != 3 && objc != 4) {
+	Tcl_WrongNumArgs(interp, 1, objv, "type render_settings ?preview?");
 	return TCL_ERROR;
     }
+    if (objc == 4 && Tcl_GetBooleanFromObj(interp, objv[3], &preview) != TCL_OK)
+	return TCL_ERROR;
     type_string = Tcl_GetString(objv[1]);
     if (strlen(type_string) != 1 || type_string[0] < 'A' || type_string[0] > 'F') {
 	Tcl_SetObjResult(interp, Tcl_NewStringObj("render type must be A, B, C, D, E, or F", -1));
@@ -965,6 +975,9 @@ rtwizard_render_cmd(ClientData UNUSED(client_data), Tcl_Interp *interp, int objc
     type = type_string[0];
     s = rtwizard_settings_create();
     s->use_gui = 1;
+    s->animation.resume = gui->initial->animation.resume;
+    s->animation.first_frame = gui->initial->animation.first_frame;
+    s->animation.last_frame = gui->initial->animation.last_frame;
 
     if (rtwizard_dict_vls(interp, objv[2], "_dbfile", 1, s->input_file) != TCL_OK ||
 	rtwizard_dict_vls(interp, objv[2], "_output_file", 0, s->output_file) != TCL_OK ||
@@ -979,8 +992,7 @@ rtwizard_render_cmd(ClientData UNUSED(client_data), Tcl_Interp *interp, int objc
 	rtwizard_dict_int(interp, objv[2], "_occmode", 0, &s->occlusion) != TCL_OK ||
 	rtwizard_dict_int(interp, objv[2], "_ao_samples", 0, &s->ao_samples) != TCL_OK ||
 	rtwizard_dict_double(interp, objv[2], "_ao_radius", 0, &s->ao_radius) != TCL_OK ||
-	rtwizard_dict_int(interp, objv[2], "_cut_steps", 0, &s->cut_steps) != TCL_OK ||
-	rtwizard_dict_int(interp, objv[2], "_animation_fps", 0, &s->animation_fps) != TCL_OK ||
+	rtwizard_dict_int(interp, objv[2], "_cpu_count", 0, &s->cpus) != TCL_OK ||
 	rtwizard_dict_int(interp, objv[2], "_process_timeout", 0, &s->process_timeout) != TCL_OK ||
 	rtwizard_dict_color(interp, objv[2], "_bgcolor", s->bkg_color) != TCL_OK ||
 	rtwizard_dict_color(interp, objv[2], "_ecolor", s->line_color) != TCL_OK ||
@@ -989,6 +1001,14 @@ rtwizard_render_cmd(ClientData UNUSED(client_data), Tcl_Interp *interp, int objc
 	rtwizard_dict_objects(interp, objv[2], "_ghost_objects", s->ghost) != TCL_OK ||
 	rtwizard_dict_objects(interp, objv[2], "_edge_objects", s->line) != TCL_OK)
 	goto cleanup;
+
+    if (rtwizard_dict_get(interp, objv[2], "_animation_json", 0, &obj) != TCL_OK ||
+	rtwizard_dict_vls(interp, objv[2], "_frame_dir", 0, s->frame_dir) != TCL_OK)
+	goto cleanup;
+    if (obj && rtwizard_animation_json_apply(Tcl_GetString(obj), s, &render_error) != BRLCAD_OK) {
+	Tcl_SetObjResult(interp, Tcl_NewStringObj(render_error, -1));
+	goto cleanup;
+    }
 
     if (width <= 0 || height <= 0) {
 	Tcl_SetObjResult(interp, Tcl_NewStringObj("render width and height must be positive", -1));
@@ -1009,29 +1029,72 @@ rtwizard_render_cmd(ClientData UNUSED(client_data), Tcl_Interp *interp, int objc
 	Tcl_SetObjResult(interp, Tcl_NewStringObj("render eye point must be an XYZ vector", -1));
 	goto cleanup;
     }
-    if (rtwizard_dict_get(interp, objv[2], "_cut_direction", 0, &obj) != TCL_OK)
-	goto cleanup;
-    if (obj && Tcl_GetCharLength(obj) > 0) {
-	if (bn_decode_vect(s->cut_direction, Tcl_GetString(obj)) != 3) {
-	    Tcl_SetObjResult(interp, Tcl_NewStringObj("cut direction must be an XYZ vector", -1));
-	    goto cleanup;
-	}
-	s->cut_direction_set = 1;
-    }
     if (rtwizard_dict_get(interp, objv[2], "_benchmark_mode", 0, &obj) != TCL_OK)
 	goto cleanup;
     s->benchmark = obj && Tcl_GetCharLength(obj) > 0;
 
-    if (rtwizard_render(s, type, NULL, NULL, &render_error) != BRLCAD_OK) {
-	Tcl_SetObjResult(interp, Tcl_NewStringObj(render_error ? render_error : "render failed", -1));
+    if (preview) {
+	if (gui->preview) {
+	    Tcl_SetObjResult(interp, Tcl_NewStringObj("Close the current animation preview first.", -1));
+	    goto cleanup;
+	}
+	gui->preview = rtwizard_preview_start(s, type, &render_error);
+	if (gui->preview) {
+	    Tcl_SetObjResult(interp, Tcl_NewStringObj(rtwizard_preview_directory(gui->preview), -1));
+	    status = TCL_OK;
+	    goto cleanup;
+	}
+    } else if (rtwizard_render(s, type, NULL, NULL, &render_error) == BRLCAD_OK) {
+	status = TCL_OK;
 	goto cleanup;
     }
-    status = TCL_OK;
+    Tcl_SetObjResult(interp, Tcl_NewStringObj(render_error ? render_error : "render failed", -1));
 
 cleanup:
     bu_free(render_error, "rtwizard render error");
     rtwizard_settings_destroy(s);
     return status;
+}
+
+
+static int
+rtwizard_preview_cmd(ClientData client_data, Tcl_Interp *interp, int objc, Tcl_Obj *const objv[])
+{
+    static const char *const actions[] = {"poll", "cancel", "release", NULL};
+    enum {PREVIEW_POLL, PREVIEW_CANCEL, PREVIEW_RELEASE};
+    struct rtwizard_gui *gui = (struct rtwizard_gui *)client_data;
+    char *error = NULL;
+    int action;
+    int result = BRLCAD_OK;
+    if (objc != 2) {
+	Tcl_WrongNumArgs(interp, 1, objv, "poll|cancel|release");
+	return TCL_ERROR;
+    }
+    if (Tcl_GetIndexFromObj(interp, objv[1], actions, "action", TCL_EXACT, &action) != TCL_OK)
+	return TCL_ERROR;
+    if (!gui->preview) {
+	Tcl_SetObjResult(interp, Tcl_NewStringObj("No animation preview is open.", -1));
+	return TCL_ERROR;
+    }
+    if (action == PREVIEW_POLL) {
+	int running, ready, total;
+	result = rtwizard_preview_poll(gui->preview, &running, &ready, &total, &error);
+	if (result == BRLCAD_OK) {
+	    Tcl_Obj *values[] = {Tcl_NewBooleanObj(running), Tcl_NewIntObj(ready), Tcl_NewIntObj(total)};
+	    Tcl_SetObjResult(interp, Tcl_NewListObj(3, values));
+	}
+    } else if (action == PREVIEW_CANCEL) {
+	result = rtwizard_preview_cancel(gui->preview, &error);
+    } else {
+	rtwizard_preview_destroy(gui->preview);
+	gui->preview = NULL;
+    }
+    if (result != BRLCAD_OK) {
+	Tcl_SetObjResult(interp, Tcl_NewStringObj(error ? error : "animation preview failed", -1));
+	bu_free(error, "animation preview error");
+	return TCL_ERROR;
+    }
+    return TCL_OK;
 }
 
 
@@ -1068,8 +1131,11 @@ rtwizard_fbserv_start_cmd(ClientData UNUSED(client_data), Tcl_Interp *interp, in
 
 
 static void
-rtwizard_fbserv_exit(ClientData UNUSED(client_data))
+rtwizard_gui_exit(ClientData client_data)
 {
+    struct rtwizard_gui *gui = (struct rtwizard_gui *)client_data;
+    rtwizard_preview_destroy(gui->preview);
+    gui->preview = NULL;
     rtwizard_fbserv_stop();
 }
 
@@ -1178,14 +1244,38 @@ Init_RtWizard_Vars(Tcl_Interp *interp, struct rtwizard_settings *s)
     bu_vls_sprintf(&tcl_cmd, "%d", s->process_timeout);
     rtwizard_set_state(interp, "process_timeout", bu_vls_addr(&tcl_cmd));
 
-    if (s->cut_steps) {
-	bu_vls_sprintf(&tcl_cmd, "set ::RtWizard::wizard_state(cut_steps) %d", s->cut_steps);
-	(void)Tcl_Eval(interp, bu_vls_addr(&tcl_cmd));
-	(void)Tcl_SetVar2(interp, "::RtWizard::wizard_state", "make_animation", "1", TCL_GLOBAL_ONLY);
+    if (rtwizard_is_animated(s)) {
+	const char *preset = bu_vls_strlen(s->animation_tracks) ? "tracks" :
+	    (s->cut_steps ? "cut" : bu_vls_addr(s->animation_preset));
+	rtwizard_set_state(interp, "animation_preset", preset);
+	rtwizard_set_state(interp, "make_animation", "1");
     }
-
-    bu_vls_sprintf(&tcl_cmd, "set ::RtWizard::wizard_state(animation_fps) %d", s->animation_fps);
-    (void)Tcl_Eval(interp, bu_vls_addr(&tcl_cmd));
+    if (s->cut_steps || rtwizard_is_animated(s)) {
+	bu_vls_sprintf(&tcl_cmd, "%d", s->cut_steps ? s->cut_steps : s->animation.frames);
+	rtwizard_set_state(interp, "cut_steps", bu_vls_addr(&tcl_cmd));
+    }
+    bu_vls_sprintf(&tcl_cmd, "%d", s->animation_fps);
+    rtwizard_set_state(interp, "animation_fps", bu_vls_addr(&tcl_cmd));
+    {
+	const struct {
+	    const char *name;
+	    double value;
+	} controls[] = {
+	    {"animation_duration", s->animation.duration > 0.0 ? s->animation.duration : RTWIZARD_ANIMATION_DURATION_DEFAULT},
+	    {"orbit_angle", s->animation.orbit_angle},
+	    {"turntable_angle", s->animation.turntable_angle}
+	};
+	for (size_t i = 0; i < sizeof(controls) / sizeof(controls[0]); ++i) {
+	    bu_vls_sprintf(&tcl_cmd, "%.17g", controls[i].value);
+	    rtwizard_set_state(interp, controls[i].name, bu_vls_addr(&tcl_cmd));
+	}
+	bu_vls_sprintf(&tcl_cmd, "%.17g %.17g %.17g", V3ARGS(s->animation.orbit_axis));
+	rtwizard_set_state(interp, "orbit_axis", bu_vls_addr(&tcl_cmd));
+	bu_vls_sprintf(&tcl_cmd, "%.17g %.17g %.17g", V3ARGS(s->animation.turntable_axis));
+	rtwizard_set_state(interp, "turntable_axis", bu_vls_addr(&tcl_cmd));
+    }
+    rtwizard_set_state(interp, "turntable_object", bu_vls_addr(s->turntable_object));
+    rtwizard_set_state(interp, "frame_dir", bu_vls_addr(s->frame_dir));
 
     if (s->cut_direction_set) {
 	bu_vls_sprintf(&tcl_cmd, "set ::RtWizard::wizard_state(cut_direction) \"%0.15f %0.15f %0.15f\"", V3ARGS(s->cut_direction));
@@ -1760,8 +1850,11 @@ main(int argc, char **argv)
 	const char *result = NULL;
 	Tcl_DString temp;
 	Tcl_Interp *interp = Tcl_CreateInterp();
-	static const struct tclcad_objcmdtab commands[] = {
-	    {"render", "rtwizard_render", rtwizard_render_cmd, NULL},
+	struct rtwizard_gui gui = {s, NULL};
+	const struct tclcad_objcmdtab commands[] = {
+	    {"render", "rtwizard_render", rtwizard_render_cmd, &gui},
+	    {"preview", "rtwizard_preview", rtwizard_preview_cmd, &gui},
+	    {"animation", NULL, rtwizard_animation_gui_cmd, s},
 	    {"fbserv_start", "rtwizard_fbserv_start", rtwizard_fbserv_start_cmd, NULL},
 	    {NULL, NULL, NULL, NULL}
 	};
@@ -1780,7 +1873,7 @@ main(int argc, char **argv)
 		    "ERROR: RtWizard Tcl command registration failed: %s\n",
 		    Tcl_GetStringResult(interp));
 	}
-	Tcl_CreateExitHandler(rtwizard_fbserv_exit, NULL);
+	Tcl_CreateExitHandler(rtwizard_gui_exit, &gui);
 
 	/* Normalize .g and output image file paths, since they're to be used
 	 * in Tcl scripts */
@@ -1836,8 +1929,8 @@ main(int argc, char **argv)
 		bu_log("%s\n", error_info);
 	}
 
-	Tcl_DeleteExitHandler(rtwizard_fbserv_exit, NULL);
-	rtwizard_fbserv_stop();
+	Tcl_DeleteExitHandler(rtwizard_gui_exit, &gui);
+	rtwizard_gui_exit(&gui);
 	/*Tcl_DeleteInterp(interp);*/
 	return status;
 #else
