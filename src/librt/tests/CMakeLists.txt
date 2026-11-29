@@ -3,6 +3,14 @@ set(RT_TEST_LIBS "librt;${M_LIBRARY}")
 brlcad_addexec(rt_db_ident_test db_ident.c "${RT_TEST_LIBS}" TEST)
 brlcad_add_test(NAME rt_db_ident COMMAND rt_db_ident_test)
 
+brlcad_addexec(rt_db_anim db_anim.c "librt;libwdb;libbu;${M_LIBRARY}" TEST)
+brlcad_add_test(NAME rt_db_anim COMMAND rt_db_anim)
+brlcad_add_test(NAME rt_db_anim_instances COMMAND rt_db_anim)
+if(BUILD_TESTING AND TARGET rt_db_anim)
+  set_tests_properties(rt_db_anim PROPERTIES ENVIRONMENT "LIBRT_USE_COMB_INSTANCE_SPECIFIERS=0")
+  set_tests_properties(rt_db_anim_instances PROPERTIES ENVIRONMENT "LIBRT_USE_COMB_INSTANCE_SPECIFIERS=1")
+endif()
+
 brlcad_addexec(rt_v4_region_test v4_region.c "${RT_TEST_LIBS}" TEST)
 brlcad_add_test(NAME rt_v4_region COMMAND rt_v4_region_test)
 
@@ -246,6 +254,7 @@ set(
   crofton.c
   cyclic_tests.g
   datum_annot_semantics.c
+  db_anim.c
   db_name.c
   default_object.c
   dsp_raytrace_check.c
