@@ -229,6 +229,9 @@ brlcad_add_test(NAME rt_external_view COMMAND rt_external_view)
 brlcad_addexec(rt_obj_dispatch obj_dispatch.c "librt;libbu;${M_LIBRARY}" TEST)
 brlcad_add_test(NAME rt_obj_dispatch COMMAND rt_obj_dispatch)
 
+brlcad_addexec(rt_eto_wireframe eto_wireframe.c "librt;libbu;${M_LIBRARY}" TEST)
+brlcad_add_test(NAME rt_eto_wireframe COMMAND rt_eto_wireframe)
+
 set(
   distcheck_files
   CMakeLists.txt
