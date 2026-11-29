@@ -118,6 +118,7 @@ set(
   scripts/timestamp.cmake
   package_name_test.cmake
   package_bundle_test.cmake
+  bext_manifest_test.cmake
   macho_rpath_test.cmake
 )
 cmakefiles(${cmake_ignore_files})
@@ -125,6 +126,12 @@ cmakefiles(${cmake_ignore_files})
 cmakefiles(NOTES)
 
 if(BUILD_TESTING)
+  add_test(
+    NAME cmake-bext-manifest
+    COMMAND "${CMAKE_COMMAND}"
+      "-DTEST_ROOT=${CMAKE_CURRENT_BINARY_DIR}/bext-manifest-test"
+      -P "${CMAKE_CURRENT_SOURCE_DIR}/bext_manifest_test.cmake"
+  )
   add_test(
     NAME cmake-macho-rpath
     COMMAND "${CMAKE_COMMAND}" -P "${CMAKE_CURRENT_SOURCE_DIR}/macho_rpath_test.cmake"

@@ -955,7 +955,7 @@ function(brlcad_load_bext_manifest manifest install_root valid_var reason_var)
   set(${reason_var} "" PARENT_SCOPE)
 endfunction(brlcad_load_bext_manifest)
 
-function(brlcad_load_bext_install_exclude_manifest manifest install_root valid_var reason_var)
+function(brlcad_load_bext_install_exclude_manifest manifest valid_var reason_var)
   set(${valid_var} FALSE PARENT_SCOPE)
   set(${reason_var} "unknown manifest error" PARENT_SCOPE)
 
@@ -980,11 +980,11 @@ function(brlcad_load_bext_install_exclude_manifest manifest install_root valid_v
     return()
   endif()
 
+  # Bext archives can omit excluded tools, so exclusions need not exist.
   foreach(_brlcad_relative IN LISTS _brlcad_excluded_files)
     if(IS_ABSOLUTE "${_brlcad_relative}" OR
-       "${_brlcad_relative}" MATCHES "(^|/)\\.\\.(/|$)" OR
-       NOT EXISTS "${install_root}/${_brlcad_relative}")
-      set(${reason_var} "invalid or missing install exclusion path: ${_brlcad_relative}" PARENT_SCOPE)
+       "${_brlcad_relative}" MATCHES "(^|/)\\.\\.(/|$)")
+      set(${reason_var} "invalid install exclusion path: ${_brlcad_relative}" PARENT_SCOPE)
       return()
     endif()
   endforeach()
@@ -1154,7 +1154,6 @@ function(brlcad_bext_process)
   if(EXISTS "${BEXT_INSTALL_EXCLUDE_MANIFEST_PATH}")
     brlcad_load_bext_install_exclude_manifest(
       "${BEXT_INSTALL_EXCLUDE_MANIFEST_PATH}"
-      "${BRLCAD_EXT_INSTALL_DIR}"
       BEXT_INSTALL_EXCLUDE_MANIFEST_VALID
       BEXT_INSTALL_EXCLUDE_MANIFEST_ERROR
     )
