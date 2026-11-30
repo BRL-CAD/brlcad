@@ -163,7 +163,7 @@ BU_EXPORT extern int bu_process_func(struct bu_process_func_info *info, bu_proce
  * @param[in,out] pinfo - address of the process handle; set to NULL after the
  * process is reaped or released for platform-managed cleanup
  * @param[in] wtime - maximum wait time (in ms) before forcibly stopping the
- * process.  A value of 0 waits indefinitely
+ * process.  Values less than or equal to zero wait indefinitely
  *
  * @return
  * 0 on success; ERROR_PROCESS_ABORTED for aborted process; -1 if termination
@@ -174,12 +174,13 @@ BU_EXPORT extern int bu_process_wait_n(struct bu_process **pinfo, int wtime);
 
 
 /**
- * @brief determine whether process is still running
+ * @brief determine whether a child process is still running
  *
  * @param[in] pinfo - bu_process structure of interest
  *
  * @return
- * 1 if alive, else 0
+ * 1 if alive, else 0.  On POSIX, an observed exited child is reaped and
+ * its status is retained for a subsequent bu_process_wait_n call.
  */
 BU_EXPORT extern int bu_process_alive(struct bu_process *pinfo);
 
@@ -244,7 +245,7 @@ DEPRECATED BU_EXPORT extern int bu_process_pending(int fd);
  *
  * @param[in] pinfo - bu_process structure of interest
  * @param[in] d - channel (BU_PROCESS_STDOUT, BU_PROCESS_STDERR)
- * @param[in] n - max number of bytes to be read
+ * @param[in] n - positive maximum number of bytes to be read
  * @param[out] buff - data read from channel
  *
  * @return
@@ -264,12 +265,14 @@ BU_EXPORT extern int bu_process_read_n(struct bu_process *pinfo, bu_process_io_t
  *
  * Caller should not close these FILE pointers directly.  Call
  * bu_process_file_close() instead.
+ * With BU_PROCESS_OUT_EQ_ERR, stdout and stderr return the same stream.
  *
  * @param[in] pinfo - bu_process structure of interest
  * @param[in] d - channel (BU_PROCESS_STDIN, BU_PROCESS_STDOUT, BU_PROCESS_STDERR)
  *
  * @return
- * FILE pointer for specified channel
+ * FILE pointer for specified channel, or NULL for invalid input or if
+ * the stream cannot be opened
  */
 BU_EXPORT extern FILE *bu_process_file_open(struct bu_process *pinfo, bu_process_io_t d);
 
@@ -279,6 +282,9 @@ BU_EXPORT extern FILE *bu_process_file_open(struct bu_process *pinfo, bu_process
  *
  * @param[in] pinfo - bu_process structure of interest
  * @param[in] d - channel (BU_PROCESS_STDIN, BU_PROCESS_STDOUT, BU_PROCESS_STDERR)
+ *
+ * With BU_PROCESS_OUT_EQ_ERR, closing either output channel closes their
+ * shared stream and makes both channels unavailable.
  */
 BU_EXPORT extern void bu_process_file_close(struct bu_process *pinfo, bu_process_io_t d);
 
@@ -344,7 +350,9 @@ BU_EXPORT extern int bu_pid(void);
  * @param[in] pid - process ID of interest
  *
  * @return
- * 1 if alive, else 0
+ * 1 if alive, else 0.  Nonpositive IDs return 0.  This check does not reap a
+ * child process.  On POSIX, an exited but unreaped child may therefore still
+ * report alive.
  */
 BU_EXPORT extern int bu_pid_alive(int pid);
 
@@ -355,7 +363,8 @@ BU_EXPORT extern int bu_pid_alive(int pid);
  * @param[in] pid - process ID of interest
  *
  * @return
- * returns truthfully whether the process could be killed
+ * returns truthfully whether the process could be killed.  Nonpositive IDs
+ * return false.
  */
 BU_EXPORT extern int bu_pid_terminate(int pid);
 

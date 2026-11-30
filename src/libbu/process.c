@@ -377,6 +377,8 @@ bu_process_file_open(struct bu_process *pinfo, bu_process_io_t d)
     if (d == BU_PROCESS_STDIN) {
 	if (pinfo->fp_in)
 	    return pinfo->fp_in;
+	if (pinfo->fd_in < 0)
+	    return NULL;
 	pinfo->fp_in = fdopen(pinfo->fd_in, "wb");
 	return pinfo->fp_in;
     }
@@ -387,6 +389,8 @@ bu_process_file_open(struct bu_process *pinfo, bu_process_io_t d)
 	    pinfo->fp_out = pinfo->fp_err;
 	    return pinfo->fp_out;
 	}
+	if (pinfo->fd_out < 0)
+	    return NULL;
 	pinfo->fp_out = fdopen(pinfo->fd_out, "rb");
 	return pinfo->fp_out;
     }
@@ -397,6 +401,8 @@ bu_process_file_open(struct bu_process *pinfo, bu_process_io_t d)
 	    pinfo->fp_err = pinfo->fp_out;
 	    return pinfo->fp_err;
 	}
+	if (pinfo->fd_err < 0)
+	    return NULL;
 	pinfo->fp_err = fdopen(pinfo->fd_err, "rb");
 	return pinfo->fp_err;
     }
@@ -460,7 +466,7 @@ bu_process_args(const char **cmd, const char * const **argv, struct bu_process *
 int
 bu_process_read_n(struct bu_process *pinfo, bu_process_io_t d, int n, char *buff)
 {
-    if (!pinfo || !buff || !n)
+    if (!pinfo || !buff || n <= 0)
 	return -1;
 
     int read_fd = -1;
@@ -470,6 +476,9 @@ bu_process_read_n(struct bu_process *pinfo, bu_process_io_t d, int n, char *buff
 	read_fd = (int)pinfo->fd_err;
     else
 	return -1;	// invalid channel specified
+
+    if (read_fd < 0)
+	return -1;
 
     int ret = read(read_fd, buff, n);
 
@@ -1720,7 +1729,14 @@ bu_pid_alive(int pid)
 	return ret == win_wait_timeout;
     }
 #else
-    return waitpid(pid, NULL, WNOHANG) == 0;
+#ifdef HAVE_KILL
+    if (kill((pid_t)pid, 0) == 0)
+	return 1;
+
+    return errno == EPERM;
+#else
+    return 0;
+#endif
 #endif
 
 
@@ -1730,9 +1746,10 @@ bu_pid_alive(int pid)
 int
 bu_pid_terminate(int process)
 {
-    int successful = 0;
     if (process <= 0)
-	return successful;
+	return 0;
+
+    int successful = 0;
 
 #ifdef HAVE_KILL
     /* kill process and all children (negative pid, sysv extension) */

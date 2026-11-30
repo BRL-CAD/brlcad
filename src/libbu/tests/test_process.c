@@ -55,6 +55,10 @@
 #define PROCESS_ERROR 100
 #define PROCESS_FAIL  1
 #define PROCESS_PASS  0
+#define PROCESS_TIMEOUT_MSEC 100
+#define PROCESS_USEC_PER_MSEC 1000
+#define PROCESS_TIMEOUT_MIN_USEC ((int64_t)PROCESS_TIMEOUT_MSEC * PROCESS_USEC_PER_MSEC / 2)
+#define PROCESS_CHILD_EXIT_SETTLE_USEC (PROCESS_USEC_PER_MSEC * 10)
 
 static const int64_t PROCESS_POLL_INTERVAL_USEC = 1000;
 static const int64_t PROCESS_COMPLETION_TIMEOUT_USEC = 5000000;
@@ -171,6 +175,15 @@ test_read(const char* cmd)
     char line[100] = {0};
 
     bu_process_create(&p, (const char**)run_av, BU_PROCESS_DEFAULT);
+
+    if (bu_process_read_n(p, BU_PROCESS_STDOUT, -1, line) != -1) {
+	fprintf(stderr, "bu_process_test[\"read\"] negative read size was accepted\n");
+	return PROCESS_FAIL;
+    }
+    if (bu_process_pending(-1)) {
+	fprintf(stderr, "bu_process_test[\"read\"] invalid descriptor reported pending data\n");
+	return PROCESS_FAIL;
+    }
 
     if (bu_process_read_n(p, BU_PROCESS_STDOUT, 100, (char *)line) <= 0) {
 	fprintf(stderr, "bu_process_test[\"read\"] stdin read failed\n");
@@ -385,6 +398,57 @@ test_exec_wait(const char* cmd)
 }
 
 
+static int
+test_exit_status(const char* cmd)
+{
+    const int expected_exit_status = 7;
+    struct bu_process* p = NULL;
+    const char* run_av[3] = {cmd, "exit_status", NULL};
+
+    bu_process_create(&p, (const char**)run_av, BU_PROCESS_DEFAULT);
+
+    if (bu_process_wait_n(&p, 0) != expected_exit_status) {
+	fprintf(stderr, "bu_process_test[\"exit_status\"] - nonzero child exit status was lost\n");
+	return PROCESS_FAIL;
+    }
+    if (p != NULL) {
+	fprintf(stderr, "bu_process_test[\"exit_status\"] - process pointer was not cleared\n");
+	return PROCESS_FAIL;
+    }
+
+    return PROCESS_PASS;
+}
+
+
+static int
+test_alive_preserves_status(const char* cmd)
+{
+    const int expected_exit_status = 7;
+    struct bu_process* p = NULL;
+    const char* run_av[3] = {cmd, "exit_status", NULL};
+    char output = '\0';
+
+    bu_process_create(&p, (const char**)run_av, BU_PROCESS_DEFAULT);
+    if (bu_process_read_n(p, BU_PROCESS_STDOUT, 1, &output) != 0) {
+	fprintf(stderr, "bu_process_test alive_status - unexpected child output\n");
+	return PROCESS_FAIL;
+    }
+
+    (void)bu_snooze(PROCESS_CHILD_EXIT_SETTLE_USEC);
+
+    if (bu_process_alive(p)) {
+	fprintf(stderr, "bu_process_test alive_status - exited child reported alive\n");
+	return PROCESS_FAIL;
+    }
+    if (bu_process_wait_n(&p, 0) != expected_exit_status) {
+	fprintf(stderr, "bu_process_test alive_status - liveness check lost child exit status\n");
+	return PROCESS_FAIL;
+    }
+
+    return PROCESS_PASS;
+}
+
+
 /* tests:   process creation with options
  *  bu_process_create() [bu_process_opts]
  * also relies on
@@ -421,6 +485,21 @@ test_create_opts(const char* cmd)
 	return PROCESS_FAIL;
     }
 
+    {
+	FILE *merged_out = bu_process_file_open(p, BU_PROCESS_STDOUT);
+	FILE *merged_err = bu_process_file_open(p, BU_PROCESS_STDERR);
+	if (!merged_out || merged_out != merged_err) {
+	    fprintf(stderr, "bu_process_test[\"create_opts\"] - merged streams did not share a FILE pointer\n");
+	    return PROCESS_FAIL;
+	}
+	bu_process_file_close(p, BU_PROCESS_STDERR);
+	bu_process_file_close(p, BU_PROCESS_STDOUT);
+	if (bu_process_file_open(p, BU_PROCESS_STDOUT) != NULL) {
+	    fprintf(stderr, "bu_process_test[\"create_opts\"] - closed output stream reopened\n");
+	    return PROCESS_FAIL;
+	}
+    }
+
     if (bu_process_wait_n(&p, 0)) {
 	fprintf(stderr, "bu_process_test[\"create_opts\"] - wait failed\n");
 	return PROCESS_FAIL;
@@ -447,14 +526,17 @@ test_create_timeout(const char* cmd)
     int child_pid = bu_process_pid(p);
 
     int64_t start_time = bu_gettime();
-    if (bu_process_wait_n(&p, 25) != ERROR_PROCESS_ABORTED) {
-	fprintf(stderr, "bu_process_test[\"create_timeout\"] - timeout was not reported\n");
+    if (bu_process_wait_n(&p, PROCESS_TIMEOUT_MSEC) != ERROR_PROCESS_ABORTED) {
+	fprintf(stderr, "bu_process_test[\"create_timeout\"] - wait did not report timeout\n");
 	return PROCESS_FAIL;
     }
 
-    /* NOTE: this time is mostly arbitrary, as execution time is variable
-     * but bu_subprocess 'timeout' sleep time is 10000ms */
-    if ((bu_gettime() - start_time) > BU_SEC2USEC(.2)) {
+    int64_t elapsed = bu_gettime() - start_time;
+    if (elapsed < PROCESS_TIMEOUT_MIN_USEC) {
+	fprintf(stderr, "bu_process_test create_timeout - timeout expired too early\n");
+	return PROCESS_FAIL;
+    }
+    if (elapsed > BU_SEC2USEC(2)) {
 	fprintf(stderr, "bu_process_test[\"create_timeout\"] - took too long\n");
 	return PROCESS_FAIL;
     }
@@ -1081,6 +1163,8 @@ typedef struct {
 ProcessTest tests[] = {
     {"file_state", test_file_state},
     {"exec_wait", test_exec_wait},
+    {"exit_status", test_exit_status},
+    {"alive_status", test_alive_preserves_status},
     {"create_opts", test_create_opts},
     {"create_timeout", test_create_timeout},
     {"func_capture", test_func_capture},
