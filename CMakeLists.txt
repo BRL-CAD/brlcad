@@ -220,7 +220,7 @@ set(CMAKE_FIND_USE_PACKAGE_REGISTRY FALSE)
 # Prepare to manage and build BRL-CAD's external dependencies. Specifies a
 # specific commit hash to use in the 'bext' repository.
 include(BRLCAD_ExternalDeps)
-brlcad_bext_init(8444d6b65fc1dde58c6b526566248b9596b0fea3)
+brlcad_bext_init(4b8c5357e2bef71a1f2bfc0d87ad6988c9255498)
 
 #---------------------------------------------------------------------
 # Define various utilities.
