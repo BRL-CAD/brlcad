@@ -173,23 +173,35 @@ timer_mach_thread(void)
 void
 bu_utctime(struct bu_vls *vls_gmtime, const int64_t time_val)
 {
-    static const char *nulltime = "0000-00-00T00:00:00Z";
+    static const char *invalid_time = "0000-00-00T00:00:00Z";
+    static const date::sys_days minimum_date{
+	date::year::min() / date::January / date::day{1}};
+    static const date::sys_days after_maximum_date =
+	date::sys_days{date::year::max() / date::December / date::day{31}} + date::days{1};
+
+    if (!vls_gmtime)
+	return;
+
+    BU_CK_VLS(vls_gmtime);
+
+    const date::sys_seconds utc_time{std::chrono::seconds{time_val}};
+    if (utc_time < minimum_date || utc_time >= after_maximum_date) {
+	bu_vls_sprintf(vls_gmtime, "%s", invalid_time);
+	return;
+    }
 
     // NOTE - once we bump to C++20 we can used std::format and remove date.h
     std::string iso;
     bu_semaphore_acquire(BU_SEM_DATETIME);
     try {
-	auto sval = std::chrono::seconds(time_val);
-	auto tmpt = std::chrono::system_clock::time_point(sval);
-	iso = date::format("%FT%TZ", date::floor<std::chrono::seconds>(tmpt));
+	iso = date::format("%FT%TZ", utc_time);
     } catch (...) {
 	bu_log("Exception thrown by date.h\n");
     }
     bu_semaphore_release(BU_SEM_DATETIME);
 
     if (!iso.length()) {
-	/* error: but set something, an invalid "NULL" time. */
-	bu_vls_sprintf(vls_gmtime, "%s", nulltime);
+	bu_vls_sprintf(vls_gmtime, "%s", invalid_time);
 	return;
     }
 
@@ -207,7 +219,9 @@ bu_gettime(void)
 
     struct timeval nowTime;
 
-    gettimeofday(&nowTime, NULL);
+    if (gettimeofday(&nowTime, NULL) != 0)
+	return -1;
+
     return ((int64_t)nowTime.tv_sec * usec_per_sec
 	    + (int64_t)nowTime.tv_usec);
 

@@ -33,6 +33,8 @@
  * SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
  */
 
+#include <time.h>
+
 #include "bu.h"
 
 
@@ -48,6 +50,9 @@ static const int64_t CPU_TIMER_PARALLEL_TARGET_NSEC = 100000000;
 static const int64_t CPU_TIMER_PARALLEL_TOLERANCE_NSEC = 50000000;
 static const int64_t CPU_TIMER_BARRIER_SLEEP_USEC = 1000;
 static const int64_t CPU_TIMER_BARRIER_TIMEOUT_USEC = 5000000;
+static const int64_t GETTIME_COMPARISON_TOLERANCE_USEC = BU_SEC2USEC(5);
+static const int64_t UTCTIME_YEAR_2500_SECONDS = 16725225600LL;
+static const char UTCTIME_INVALID[] = "0000-00-00T00:00:00Z";
 
 struct cpu_timer_parallel_data {
     size_t ncpu;
@@ -247,35 +252,20 @@ main(int argc, char *argv[])
 
     switch (function_num) {
 	case 0:	{
-	    int64_t time0 = 0;
-	    int64_t time1 = 0;
-	    int64_t time2 = 0;
-	    int64_t i = 0;
-	    size_t counter = 1;
+	    time_t current_time = time(NULL);
+	    int64_t timestamp = bu_gettime();
 
-	    time0 = bu_gettime();
-	    bu_snooze(BU_SEC2USEC(1));
-	    time1 = bu_gettime();
+	    if (timestamp < 0)
+		bu_exit(1, "ERROR: bu_gettime failed!\n");
 
-	    if (time1 - time0 <= 0)
-		bu_exit(1, "ERROR: We went back in time!\n");
+	    if (current_time != (time_t)-1) {
+		int64_t expected = (int64_t)current_time * BU_SEC2USEC(1);
 
-	    /* iterate for exactly 1 second */
-	    while (i < 1.0e6 && counter < 1.0e15) {
-		counter++;
-		time2 = bu_gettime();
-		i = time2 - time1;
+		if (timestamp < expected - GETTIME_COMPARISON_TOLERANCE_USEC
+			|| timestamp > expected + GETTIME_COMPARISON_TOLERANCE_USEC)
+		    bu_exit(1, "ERROR: bu_gettime is not close to the Unix epoch (%lld, %lld)!\n",
+			    (long long)timestamp, (long long)expected);
 	    }
-
-	    if (time2 - time1 <= 0)
-		bu_exit(1, "ERROR: We looped back in time!\n");
-
-#if 0
-	    bu_log("Called bu_gettime() %zu times\n", counter);
-	    bu_log("Time1: %llu\n", (unsigned long)time1);
-	    bu_log("Time2: %llu\n", (unsigned long)time2);
-	    bu_log("Time delta (Time2-Time1): %d\n", i);
-#endif
 
 	    return 0;
 	}
@@ -345,36 +335,19 @@ main(int argc, char *argv[])
 	    return test_cpu_timer(bu_timer_cpu_thread, "Thread CPU time");
 	case 13:
 	    return test_cpu_timer_scope();
-#if 0
-	case 11:
-	    {
-		/* Per POSIX and Microsoft's docs, time should return the time
-		 * as seconds elapsed since the POSIX Epoch (midnight, January
-		 * 1, 1970).  Since bu_utctime is assuming a time offset from
-		 * the epoch, check that bu_gettime and time are more or less
-		 * on the same page. */
-		struct bu_vls result1 = BU_VLS_INIT_ZERO;
-		struct bu_vls result2 = BU_VLS_INIT_ZERO;
-		time_t t = time(NULL);
-		int64_t t_since_epoc_systime = (int64_t)t * 1.0e6;
-		int64_t t_since_epoc_gettime = bu_gettime();
-		if (llabs((long long)(t_since_epoc_gettime - t_since_epoc_systime)) > 1.0e6) {
-		    bu_exit(1, "ERROR: bu_gettime(%lld) and time(%lld) disagree by > 1.0e6", (long long int)t_since_epoc_gettime, (long long int)t_since_epoc_systime);
-		}
-		/* If we got this far, bu_utctime should give us the same
-		 * result - probably redundant to do so given the numerical
-		 * comparison above, but go ahead and make sure the strings
-		 * check out as equal. */
-		bu_utctime(&result1, t_since_epoc_gettime/1.0e6);
-		bu_utctime(&result2, t_since_epoc_systime/1.0e6);
-		if (!BU_STR_EQUAL(bu_vls_cstr(&result1), bu_vls_cstr(&result2))) {
-		    bu_exit(1, "ERROR: bu_gettime(%s) and time(%s) bu_utctime strings differ", bu_vls_cstr(&result1), bu_vls_cstr(&result2));
-		}
-		bu_vls_free(&result1);
-		bu_vls_free(&result2);
-		return 0;
-	    }
-#endif
+	case 14:
+	    bu_utctime(&result, UTCTIME_YEAR_2500_SECONDS);
+	    if (!BU_STR_EQUAL(result.vls_str, "2500-01-01T00:00:00Z"))
+		return 1;
+	    break;
+	case 15:
+	    bu_utctime(&result, INT64_MAX);
+	    if (!BU_STR_EQUAL(result.vls_str, UTCTIME_INVALID))
+		return 1;
+	    break;
+	case 16:
+	    bu_utctime(NULL, 0);
+	    break;
     }
     return 0;
 }

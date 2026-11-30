@@ -39,7 +39,10 @@ __BEGIN_DECLS
 /** @file bu/datetime.h */
 
 /**
- * Returns a microsecond-accurate wall-clock time counter.
+ * Returns the current Unix-epoch wall-clock timestamp in microseconds.
+ *
+ * This is not a monotonic clock: system time corrections can cause
+ * successive values to move backwards.
  *
  * Example use:
  * @code
@@ -50,35 +53,40 @@ __BEGIN_DECLS
  * printf("time: %.2f\n", seconds);
  * @endcode
  *
+ * @return The current Unix-epoch timestamp, or -1 if the clock is
+ * unavailable or its query fails.
  */
 BU_EXPORT extern int64_t bu_gettime(void);
 
 /**
- * Returns a high-resolution CPU (user+system) time counter for the
- * current process, in nanoseconds.
+ * Returns the accumulated CPU (user+system) time counter for the current
+ * process, in nanoseconds.
  *
  * Unlike bu_gettime(), this value is not a wall-clock or epoch timestamp.  It
- * measures CPU time consumed by the process across all threads.  Returns -1 if
- * a process CPU timer is not available on the platform.
+ * measures CPU time consumed by the process across all threads.  Its resolution
+ * depends on the platform.  Returns -1 if the timer is unavailable or its query
+ * fails.
  */
 BU_EXPORT extern int64_t bu_timer_cpu(void);
 
 /**
- * Returns a high-resolution CPU (user+system) time counter for the
- * current thread, in nanoseconds.
+ * Returns the accumulated CPU (user+system) time counter for the current
+ * thread, in nanoseconds.
  *
  * This is useful for profiling small regions of threaded work without charging
- * scheduler preemption or other threads' work to the measured interval.
- * Returns -1 if a current-thread CPU timer is not available on the platform.
+ * scheduler preemption or other threads' work to the measured interval.  Its
+ * resolution depends on the platform.  Returns -1 if the timer is unavailable
+ * or its query fails.
  */
 BU_EXPORT extern int64_t bu_timer_cpu_thread(void);
 
 /**
- * Evaluate the time_t input as UTC time in ISO format.
+ * Evaluate a Unix-epoch seconds input as UTC time in ISO-8601 format.
  *
- * The UTC time is written into the user-provided bu_vls struct and is
- * also returned and guaranteed to be a non-null result, returning a
- * static "NULL" UTC time if an error is encountered.
+ * The function replaces the contents of an initialized \p utc_result.  A NULL
+ * output pointer produces no output.  If \p time_val is outside the date
+ * formatter's supported range or conversion otherwise fails, the function
+ * writes "0000-00-00T00:00:00Z".
  */
 BU_EXPORT void bu_utctime(struct bu_vls *utc_result, const int64_t time_val);
 

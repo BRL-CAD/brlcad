@@ -763,7 +763,7 @@ brlcad_add_test(NAME bu_opt_4_double_finite  COMMAND bu_test test_opt 4 d 3)
 #  *********** test_datetime.c tests ************
 #
 
-foreach(num RANGE 0 13)
+foreach(num RANGE 0 16)
   brlcad_add_test(NAME "bu_datetime${num}" COMMAND bu_test test_datetime "${num}")
 endforeach()
 
