@@ -52,7 +52,11 @@ __BEGIN_DECLS
  * version 4 or 5, in big endian network order.  Version 4 UUIDs are
  * suitable for a random object identifier (with 122 bits of random
  * entropy).  Providing a byte array and namespace will create a (SHA1-based)
- * version 5 UUID suitable for repeatable identifier hashing.
+ * version 5 UUID suitable for repeatable identifier hashing.  A nonempty
+ * byte array and namespace UUID request version 5; other inputs request
+ * version 4.
+ *
+ * @return 4 for a random version 4 UUID or 5 for a name-based version 5 UUID.
  */
 BU_EXPORT int
 bu_uuid_create(uint8_t uuid[STATIC_ARRAY(16)], size_t nbytes, const uint8_t *bytes, const uint8_t *namespace_uuid);
@@ -95,9 +99,12 @@ bu_uuid_encode(const uint8_t uuid[STATIC_ARRAY(16)], uint8_t cp[STATIC_ARRAY(37)
 
 /**
  * Converts a string (e.g., "{12B01234-f543-39d9-BFE0-0098765432F1}")
- * into a UUID.  The input string must be nul-terminated.  Brackets
+ * into a UUID.  The input string must be nul-terminated.  Braces
  * are optional and are ignored.  Hyphens can appear anywhere or be
  * missing.  The hex digits can be any mixture of upper or lower case.
+ * Other characters are invalid.  uuid is unchanged on failure.
+ *
+ * @return 0 on success, 1 for a null input or output, and 2 for invalid text.
  */
 BU_EXPORT int
 bu_uuid_decode(const char *cp, uint8_t uuid[STATIC_ARRAY(16)]);

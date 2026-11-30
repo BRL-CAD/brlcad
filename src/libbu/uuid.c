@@ -28,7 +28,6 @@
 #include <stdio.h>
 #include <string.h>
 #include <stdlib.h>
-#include <ctype.h>
 #if defined(HAVE_UUID_UUID_H)
 #  include <uuid/uuid.h>
 #elif defined(HAVE_UUID_H)
@@ -38,11 +37,24 @@
 /* implementation headers */
 #include "sha1.h"
 #include "bu/exit.h"
-#include "bu/log.h"
 
 #ifndef HAVE_DECL_DRAND48
 extern double drand48(void);
 #endif
+
+
+static void
+uuid_sha1_update(SHA1_CTX *context, const uint8_t *bytes, size_t nbytes)
+{
+    while (nbytes > UINT32_MAX) {
+	SHA1Update(context, bytes, UINT32_MAX);
+	bytes += UINT32_MAX;
+	nbytes -= UINT32_MAX;
+    }
+
+    if (nbytes > 0)
+	SHA1Update(context, bytes, (uint32_t)nbytes);
+}
 
 
 int
@@ -80,13 +92,13 @@ bu_uuid_create(uint8_t uuid[STATIC_ARRAY(16)], size_t nbytes, const uint8_t *byt
 
 	    SHA1Init(&context);
 	    SHA1Update(&context, (const unsigned char *)namespace_uuid, 16);
-	    SHA1Update(&context, (const unsigned char *)bytes, (uint32_t)nbytes);
+	    uuid_sha1_update(&context, bytes, nbytes);
 	    SHA1Final(buffer, &context);
 
 	    memcpy(uuid, buffer, 16);
 
 	    /* set the UUIDv5 reserved bits */
-	    uuid[6] = (uuid[6] & 0x0F) | 0x5F; /* version */
+	    uuid[6] = (uuid[6] & 0x0F) | 0x50; /* version */
 	    uuid[8] = (uuid[8] & 0x3F) | 0x80; /* 0b10 high-order byte */
 	    break;
 	}
@@ -124,39 +136,55 @@ bu_uuid_encode(const uint8_t uuid[STATIC_ARRAY(16)], uint8_t cp[STATIC_ARRAY(37)
 }
 
 
+static int
+uuid_hex_value(unsigned char character)
+{
+    if (character >= '0' && character <= '9')
+	return character - '0';
+    if (character >= 'A' && character <= 'F')
+	return character - 'A' + 10;
+    if (character >= 'a' && character <= 'f')
+	return character - 'a' + 10;
+
+    return -1;
+}
+
+
 int
 bu_uuid_decode(const char *cp, uint8_t uuid[STATIC_ARRAY(16)])
 {
-    const char *orig_cp = cp;
+    const unsigned char *input;
+    uint8_t decoded[16];
+    size_t byte_count = 0;
+    int high_nibble = -1;
 
-    size_t count = 0;
-
-    if (!cp)
+    if (!cp || !uuid)
 	return 1;
 
-    while (*cp) {
-	if (isxdigit(*cp)) {
-	    count++;
-	}
-	cp++;
-    }
+    for (input = (const unsigned char *)cp; *input; input++) {
+	int value = uuid_hex_value(*input);
 
-    /* expecting exactly 2 hexchars per byte */
-    if (count != 32)
+	if (value >= 0) {
+	    if (high_nibble < 0) {
+		high_nibble = value;
+		continue;
+	    }
+
+	    if (byte_count == sizeof(decoded))
+		return 2;
+	    decoded[byte_count++] = (uint8_t)((high_nibble << 4) | value);
+	    high_nibble = -1;
+	    continue;
+	}
+
+	if (*input != '-' && *input != '{' && *input != '}')
+	    return 2;
+	}
+
+    if (high_nibble >= 0 || byte_count != sizeof(decoded))
 	return 2;
 
-    count = 0;
-    cp = orig_cp;
-    while (*cp) {
-	int chars = 1;
-	if (isxdigit(*cp)) {
-	    unsigned int value;
-	    bu_sscanf(cp, "%02X%n", &value, &chars);
-	    uuid[count++] = (uint8_t)value;
-	}
-	cp += chars;
-    }
-
+    memcpy(uuid, decoded, sizeof(decoded));
     return 0;
 }
 
