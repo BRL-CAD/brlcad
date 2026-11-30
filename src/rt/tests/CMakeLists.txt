@@ -28,6 +28,7 @@ set(
   eye_backoff
   view_aspect
   matflag
+  animation_file
   cell_width
   cell_height
   subgrid
