@@ -17,7 +17,7 @@
  * License along with this file; see the file named COPYING for more
  * information.
  */
-/** @file QgMeasureFilter.h
+/** @file QgSelectFilter.h
  *
  *  Qt mouse filters for graphically selecting elements in a view.
  */

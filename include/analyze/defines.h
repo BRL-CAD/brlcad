@@ -22,7 +22,7 @@
  *
  */
 /** @{ */
-/** @file analyze/nirt.h */
+/** @file analyze/defines.h */
 
 #ifndef ANALYZE_DEFINES_H
 #define ANALYZE_DEFINES_H

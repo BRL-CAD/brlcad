@@ -24,7 +24,7 @@
  *
  */
 /** @{ */
-/** @file include/analyze.h */
+/** @file analyze/pnts.h */
 
 #ifndef ANALYZE_PNTS_H
 #define ANALYZE_PNTS_H

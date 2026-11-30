@@ -34,7 +34,7 @@ __BEGIN_DECLS
  *
  */
 /** @{ */
-/** @file bu/log.h */
+/** @file bu/hook.h */
 
 
 /** log indentation hook */

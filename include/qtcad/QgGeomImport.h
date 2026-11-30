@@ -17,7 +17,7 @@
  * License along with this file; see the file named COPYING for more
  * information.
  */
-/** @file cadappexec.h
+/** @file QgGeomImport.h
  *
  * Encapsulates a graphical process for getting a path to a .g file to
  * open, wrapping patterns for graphical configuration and in-dialogue

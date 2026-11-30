@@ -17,7 +17,7 @@
  * License along with this file; see the file named COPYING for more
  * information.
  */
-/** @file cadappexec.h
+/** @file QgAppExecDialog.h
  *
  *  Support for running console programs and viewing the output stream
  *  in a dialog window.
