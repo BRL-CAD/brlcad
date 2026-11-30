@@ -76,6 +76,9 @@ bu_dlsym(void *handle, const char *symbol)
 int
 bu_dlclose(void *handle)
 {
+    if (!handle)
+	return -1;
+
     if (++n_handles >= max_handles) {
 
 	/* start with just a few but then double quickly */

@@ -42,6 +42,15 @@ main(int ac, const char *av[])
 	return EXIT_FAILURE;
     }
 
+    if (bu_dlclose(NULL) == 0) {
+	bu_log("bu_dlclose accepted a NULL handle.\n");
+	return -1;
+    }
+    if (bu_dlunload()) {
+	bu_log("bu_dlunload reported failure after rejecting a NULL handle.\n");
+	return -1;
+    }
+
     int pcnt = dylib_load_plugins(&plugins, &handles);
     if (pcnt < expected_plugins) {
 	bu_log("Expected %d plugins, found %d.\n", expected_plugins, pcnt);
@@ -109,14 +118,42 @@ main(int ac, const char *av[])
     bu_ptbl_free(&plugins);
 
     if (dylib_close_plugins(&handles)) {
-	bu_log("bu_dlclose failed to unload plugins.\n");
+	bu_log("bu_dlclose failed to queue plugins for unload.\n");
 	expected_results = 0;
     }
     bu_ptbl_free(&handles);
 
-    if (ac == 2 && atexit(unload_plugins_at_exit)) {
-	bu_log("Failed to register plugin unload handler.\n");
-	return EXIT_FAILURE;
+    if (ac == 2) {
+	if (atexit(unload_plugins_at_exit)) {
+	    bu_log("Failed to register plugin unload handler.\n");
+	    return EXIT_FAILURE;
+	}
+    } else {
+	if (bu_dlunload()) {
+	    bu_log("bu_dlunload failed to unload plugins.\n");
+	    expected_results = 0;
+	}
+
+	struct bu_ptbl reloaded_plugins = BU_PTBL_INIT_ZERO;
+	struct bu_ptbl reloaded_handles = BU_PTBL_INIT_ZERO;
+
+	pcnt = dylib_load_plugins(&reloaded_plugins, &reloaded_handles);
+	if (pcnt < expected_plugins) {
+	    bu_log("Expected %d plugins after reload, found %d.\n", expected_plugins, pcnt);
+	    expected_results = 0;
+	}
+
+	bu_ptbl_free(&reloaded_plugins);
+	if (dylib_close_plugins(&reloaded_handles)) {
+	    bu_log("bu_dlclose failed to queue reloaded plugins for unload.\n");
+	    expected_results = 0;
+	}
+	bu_ptbl_free(&reloaded_handles);
+
+	if (bu_dlunload()) {
+	    bu_log("bu_dlunload failed to unload reloaded plugins.\n");
+	    expected_results = 0;
+	}
     }
 
     // If everything is as expected, return 0
