@@ -39,11 +39,25 @@
 #include "string.h"
 
 
-/* sort from small to big for unsigned int */
+/* Sort signed integers from small to big. */
 static int
-comp_1(const void *num1, const void *num2, void *UNUSED(arg))
+comp_int(const void *num1, const void *num2, void *UNUSED(arg))
 {
-    return (*((unsigned int *)num1) - *((unsigned int *)num2));
+    const int value1 = *(const int *)num1;
+    const int value2 = *(const int *)num2;
+
+    return (value1 > value2) - (value1 < value2);
+}
+
+
+/* Sort unsigned integers from small to big. */
+static int
+comp_uint(const void *num1, const void *num2, void *UNUSED(arg))
+{
+    const unsigned int value1 = *(const unsigned int *)num1;
+    const unsigned int value2 = *(const unsigned int *)num2;
+
+    return (value1 > value2) - (value1 < value2);
 }
 
 
@@ -75,6 +89,17 @@ comp_4(const void *num1, const void *num2, void *cmp)
 	return 1;
     else if (fabs(*(fastf_t *)num1 - *(fastf_t *)cmp) < fabs((*(fastf_t *)num2)- *(fastf_t *)cmp))
 	return -1;
+    return 0;
+}
+
+
+static int comparison_count = 0;
+
+
+static int
+count_compare(const void *UNUSED(left), const void *UNUSED(right), void *UNUSED(context))
+{
+    comparison_count++;
     return 0;
 }
 
@@ -120,18 +145,19 @@ main(int argc, char *argv[])
     switch (function_num) {
 	case 11: {
 	    int singleton = 42;
-	    bu_sort(NULL, 0, sizeof(singleton), comp_1, NULL);
-	    bu_sort(&singleton, 1, sizeof(singleton), comp_1, NULL);
-	    return singleton != 42;
+	    comparison_count = 0;
+	    bu_sort(NULL, 0, sizeof(singleton), count_compare, NULL);
+	    bu_sort(&singleton, 1, sizeof(singleton), count_compare, NULL);
+	    return singleton != 42 || comparison_count != 0;
 	}
 	case 1:
-	    bu_sort(&arg_1, 6, sizeof(int), comp_1, NULL);
+	    bu_sort(&arg_1, 6, sizeof(int), comp_int, NULL);
 	    for (i = 0; i < 6; i++)
 		if (arg_1[i] != exp_1[i])
 		    return 1;
 	    break;
 	case 2:
-	    bu_sort(&arg_2, 8, sizeof(int), comp_1, NULL);
+	    bu_sort(&arg_2, 8, sizeof(int), comp_uint, NULL);
 	    for (i = 0; i < 8; i++)
 		if (arg_2[i] != exp_2[i])
 		    return 1;

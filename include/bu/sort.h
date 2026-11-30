@@ -34,17 +34,28 @@ __BEGIN_DECLS
  * @brief
  * Platform-independent re-entrant version of qsort.
  *
- * The first argument is the array to sort, the second the number of elements
- * inside the array, the third the size of one element, the fourth the
- * comparison-function and the fifth a variable which is handed as a third
- * argument to the comparison-function.
+ * Sorts element_count elements of element_size bytes in array in place.  The
+ * comparison callback receives pointers to two elements and context, which is
+ * passed unchanged for every callback.  It must return a value less than,
+ * equal to, or greater than zero when its first element sorts before, equal
+ * to, or after its second element, respectively.  The callback must define a
+ * consistent ordering; context may be NULL.
+ *
+ * The sort is not stable, so equivalent elements may be reordered.  For fewer
+ * than two elements, this function does nothing and does not access array or
+ * compare.  Otherwise array and compare must be non-NULL, element_size must
+ * be non-zero, and array must describe element_count contiguous writable
+ * elements.
  *
  */
 /** @{ */
 /** @file bu/sort.h */
 
-BU_EXPORT extern void bu_sort(void *array, size_t nummemb, size_t sizememb,
-			      int (*compare)(const void *, const void *, void *), void *context);
+BU_EXPORT extern void bu_sort(void *array, size_t element_count,
+			      size_t element_size,
+			      int (*compare)(const void *left, const void *right,
+				     void *context),
+			      void *context);
 
 
 /** @} */

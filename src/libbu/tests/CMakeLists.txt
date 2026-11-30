@@ -400,8 +400,8 @@ include(tests_vls.cmake)
 #
 #  ************ test_sort.c test *************
 #
-brlcad_add_test(NAME bu_sort_unsigned_int_1 COMMAND bu_test test_sort 1)
-brlcad_add_test(NAME bu_sort_unsigned_int_2 COMMAND bu_test test_sort 2)
+brlcad_add_test(NAME bu_sort_signed_int COMMAND bu_test test_sort 1)
+brlcad_add_test(NAME bu_sort_unsigned_int COMMAND bu_test test_sort 2)
 brlcad_add_test(NAME bu_sort_fastf_t_1 COMMAND bu_test test_sort 3)
 brlcad_add_test(NAME bu_sort_fastf_t_2 COMMAND bu_test test_sort 4)
 brlcad_add_test(NAME bu_sort_string_1 COMMAND bu_test test_sort 5)
@@ -410,7 +410,7 @@ brlcad_add_test(NAME bu_sort_dist_to_int_1 COMMAND bu_test test_sort 7)
 brlcad_add_test(NAME bu_sort_dist_to_int_2 COMMAND bu_test test_sort 8)
 brlcad_add_test(NAME bu_sort_fastf_empty COMMAND bu_test test_sort 9)
 brlcad_add_test(NAME bu_sort_fastf_inf COMMAND bu_test test_sort 10)
-brlcad_add_test(NAME bu_sort_empty_and_singleton COMMAND bu_test test_sort 11)
+brlcad_add_test(NAME bu_sort_small_input COMMAND bu_test test_sort 11)
 
 #
 #  *********** test_cache.cpp tests ************
