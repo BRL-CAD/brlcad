@@ -497,6 +497,15 @@ function(brlcad_ext_setup)
     list(APPEND CMAKE_CMD_ARGS
       "-DBEXT_XMIN_ROOT:PATH=${BRLCAD_XMIN_ROOT}"
     )
+  elseif(BRLCAD_ENABLE_X11 AND X11_X11_INCLUDE_PATH AND X11_X11_LIB)
+    # Hand bext the X11 found here so bundled dependencies build against the
+    # same installation instead of searching for their own.
+    get_filename_component(_bext_x11_lib_dir "${X11_X11_LIB}" DIRECTORY)
+    list(APPEND CMAKE_CMD_ARGS
+      "-DBEXT_X11_INCLUDE_DIR:PATH=${X11_X11_INCLUDE_PATH}"
+      "-DBEXT_X11_LIBRARY_DIR:PATH=${_bext_x11_lib_dir}"
+    )
+    unset(_bext_x11_lib_dir)
   endif()
 
   # Preserve optional toolkit patch/configure lists when BRL-CAD manages bext.
