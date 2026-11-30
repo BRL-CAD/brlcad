@@ -18,8 +18,14 @@ rtwizard - composite BRL-CAD images from color, ghost, and edge-line renderings
          [*--non-line-color* _color_] [*-G* _value_] [*-O* _mode_] [*--gui*] [*--no-gui*]
          [*-d* _device_] [*-p* _port_] [*--benchmark*] [*--cpu-count* _count_]
          [*--pid-file* _filename_] [*--log-file* _filename_] [*-v* _level_] [*--cut-steps* _count_]
-         [*--cut-direction* _x/y/z_] [*--animation-fps* _fps_] [*--ao-samples* _count_]
-         [*--ao-radius* _radius_] [_input-or-object_ ...]
+         [*--cut-direction* _x/y/z_] [*--animation-fps* _fps_] [*--render-spec* _file.json_]
+         [*-A* _cut|orbit|turntable_] [*--animation-spec* _file.json_]
+         [*--animation-duration* _seconds_] [*--animation-frames* _count_]
+         [*--animation-plays* _count_] [*--animation-cyclic* _0|1_] [*--turntable-object* _path_]
+         [*--frame-dir* _directory_] [*--resume*] [*--save-view-keyframe* _file.json_]
+         [*--time* _seconds_] [*--replace-keyframe*] [*--frame-range* _FIRST:LAST_]
+         [*--preview-worker*] [*--ao-samples* _count_] [*--ao-radius* _radius_]
+         [*--process-timeout* _seconds_] [_input-or-object_ ...]
 // END GENERATED BU_ARG SYNOPSIS
 
 [[description]]
@@ -119,28 +125,46 @@ preferred.
 *--animation-fps* _#_::
   Animation playback rate in frames per second (default 24). APNG loops by default.
 
-*--animate* _cut|orbit|turntable_::
+*-A* _cut|orbit|turntable_, *--animate* _cut|orbit|turntable_::
   Select a native animation preset. Orbit moves the camera around the model.
   Turntable keeps the camera fixed and rotates the rendered objects. Use
   *--turntable-object* to rotate a single object while the rest of the scene
   stays fixed. Presets default to five seconds at 24 frames per second.
 
+*--animation-spec* _file.json_::
+  Load an animation-only JSON overlay for a render configured on the command
+  line or from the active GED view.
+
+*--animation-duration* _seconds_::
+  Set the animation duration used with the playback rate to calculate the
+  frame count when *--animation-frames* is not specified.
+
 *--animation-frames* _#_::
-  Set an exact frame count. *--animation-duration* sets the duration in seconds
-  when the frame count is calculated from the playback rate.
+  Set an exact animation frame count.
 
 *--animation-plays* _#_::
   Number of APNG plays. Zero means continuous playback.
+
+*--animation-cyclic* _0|1_::
+  Control whether the duplicate endpoint is excluded from cyclic animation
+  sampling. A value of 1 excludes the endpoint.
+
+*--turntable-object* _path_::
+  Rotate only the specified object or database path during a turntable
+  animation, leaving the rest of the scene fixed.
 
 *--render-spec* _file.json_::
   Load a versioned RtWizard render specification with scene, view, output and
   animation settings. Explicit command-line options override the file. When
   invoked through GED, a full render specification supplies its own scene,
-  view and output. Use *--animation-spec* for an animation-only overlay on a
-  render configured on the command line or from the active GED view.
+  view and output.
 
 *--frame-dir* _directory_::
-  Save numbered PNG animation frames. Use *--resume* to reuse matching frames.
+  Save numbered PNG animation frames in the specified directory.
+
+*--resume*::
+  Reuse matching PNG frames from *--frame-dir* instead of rendering them
+  again.
 
 *--frame-range* _FIRST:LAST_::
   Render an inclusive, one-based range into *--frame-dir*, using the numbering
@@ -148,8 +172,16 @@ preferred.
   this invocation. Run the full plan with *--resume* to reuse the saved frames.
 
 *--save-view-keyframe* _file.json_::
-  Save the resolved camera as a keyframe at *--time* _seconds_. Use
-  *--replace-keyframe* to update an existing keyframe.
+  Save the resolved camera as a keyframe in the specified JSON file.
+
+*--time* _seconds_::
+  Set the time of the camera keyframe saved by *--save-view-keyframe*.
+
+*--replace-keyframe*::
+  Replace a keyframe at the requested time instead of requiring a new time.
+
+*--preview-worker*::
+  Render private animation preview frames for the graphical interface.
 
 *-t* _A|B|C|D|E|F_, *--type* _A|B|C|D|E|F_::
   Picture type to produce (see the table above).  If a type is requested
