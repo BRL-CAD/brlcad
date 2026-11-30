@@ -184,9 +184,10 @@ typedef struct bu_list bu_list_t;
  * returns truthfully whether a bu_list has been initialized via
  * BU_LIST_INIT().  lists initialized with BU_LIST_INIT_ZERO or
  * zero-allocated will not return true as their forward/backward
- * pointers reference nothing.
+ * pointers reference nothing.  This checks only that both link fields are
+ * non-NULL; it does not validate a list's full topology.
  */
-#define BU_LIST_IS_INITIALIZED(_headp) (((struct bu_list *)(_headp) != BU_LIST_NULL) && LIKELY((_headp)->forw != BU_LIST_NULL))
+#define BU_LIST_IS_INITIALIZED(_headp) (((struct bu_list *)(_headp) != BU_LIST_NULL) && LIKELY((_headp)->forw != BU_LIST_NULL && (_headp)->back != BU_LIST_NULL))
 
 
 /**
@@ -280,9 +281,10 @@ typedef struct bu_list bu_list_t;
  *
  * BU_LIST_INSERT_LIST places src_headp elements at head of dest_headp list,
  * BU_LIST_APPEND_LIST places src_headp elements at end of dest_headp list.
+ * A transfer from a list to itself is a no-op.
  */
 #define BU_LIST_INSERT_LIST(dest_headp, src_headp) \
-    if (LIKELY(BU_LIST_NON_EMPTY(src_headp))) { \
+    if (LIKELY((dest_headp) != (src_headp) && BU_LIST_NON_EMPTY(src_headp))) { \
 	struct bu_list *_first = (src_headp)->forw; \
 	struct bu_list *_last = (src_headp)->back; \
 	(dest_headp)->forw->back = _last; \
@@ -293,7 +295,7 @@ typedef struct bu_list bu_list_t;
     }
 
 #define BU_LIST_APPEND_LIST(dest_headp, src_headp) \
-    if (LIKELY(BU_LIST_NON_EMPTY(src_headp))) {\
+    if (LIKELY((dest_headp) != (src_headp) && BU_LIST_NON_EMPTY(src_headp))) {\
 	struct bu_list *_first = (src_headp)->forw; \
 	struct bu_list *_last = (src_headp)->back; \
 	_first->back = (dest_headp)->back; \

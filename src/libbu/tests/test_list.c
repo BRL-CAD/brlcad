@@ -35,6 +35,8 @@
 
 #include "common.h"
 
+#include <string.h>
+
 #include "bu.h"
 
 
@@ -60,6 +62,39 @@ int build_list_append(struct test_list *list, long lcnt)
 }
 
 
+static int
+list_contracts(void)
+{
+    struct test_list head;
+    struct test_list entry;
+    struct bu_list partial = BU_LIST_INIT_ZERO;
+
+    partial.forw = &partial;
+    if (BU_LIST_IS_INITIALIZED(&partial))
+	return 1;
+    BU_LIST_INIT(&partial);
+    if (!BU_LIST_IS_INITIALIZED(&partial))
+	return 1;
+
+    BU_LIST_INIT(&head.l);
+    BU_LIST_INIT(&entry.l);
+    BU_LIST_APPEND(&head.l, &entry.l);
+    BU_LIST_APPEND_LIST(&head.l, &head.l);
+    if (bu_list_len(&head.l) != 1 || BU_LIST_FIRST(test_list, &head.l) != &entry)
+	return 1;
+    BU_LIST_DEQUEUE(&entry.l);
+
+    BU_LIST_INIT(&entry.l);
+    BU_LIST_APPEND(&head.l, &entry.l);
+    BU_LIST_INSERT_LIST(&head.l, &head.l);
+    if (bu_list_len(&head.l) != 1 || BU_LIST_FIRST(test_list, &head.l) != &entry)
+	return 1;
+    BU_LIST_DEQUEUE(&entry.l);
+
+    return BU_LIST_IS_EMPTY(&head.l) ? 0 : 1;
+}
+
+
 int
 main(int argc, char *argv[])
 {
@@ -75,6 +110,9 @@ main(int argc, char *argv[])
 
     if (argc != 1)
 	bu_exit(1, "Usage: bu_test list list_element_cnt");
+
+    if (bu_strcmp(argv[0], "contracts") == 0)
+	return list_contracts();
 
     if (bu_opt_long(NULL, 1, (const char **) argv, (void *) &lcnt) < 0 || lcnt < 0)
 	bu_exit(1, "Error reading list element count\n");

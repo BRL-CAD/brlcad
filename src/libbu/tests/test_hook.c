@@ -38,7 +38,7 @@
 #include "bu.h"
 
 
-#define NUM_TEST_HOOKS 1
+#define NUM_TEST_HOOKS 3
 
 
 static int was_called[NUM_TEST_HOOKS] = {0};
@@ -49,7 +49,7 @@ test_bu_hook_basic_hook(void *cdata, void *UNUSED(buf))
 {
     int *which_hook = (int *)cdata;
 
-    was_called[*which_hook] = 1;
+    was_called[*which_hook]++;
 
     return 0;
 }
@@ -58,10 +58,15 @@ test_bu_hook_basic_hook(void *cdata, void *UNUSED(buf))
 static int
 test_bu_hook_basic(void)
 {
-    struct bu_hook_list hl;
+    bu_hook_list_t hl = BU_HOOK_LIST_INIT_ZERO;
     int which_hook = 0;
 
     bu_hook_list_init(&hl);
+    bu_hook_delete_all(&hl);
+    if (BU_HOOK_LIST_IS_INITIALIZED(&hl) || hl.size != 0 || hl.hooks != NULL) {
+	printf("\nbu_hook_basic FAILED");
+	return BRLCAD_ERROR;
+    }
 
     /**
      * Add a NULL hook
@@ -124,6 +129,7 @@ test_bu_hook_multiadd(void)
 {
     struct bu_hook_list hl;
     int which_hook[NUM_TEST_HOOKS];
+    const size_t removed_hook = NUM_TEST_HOOKS / 2;
     size_t i;
 
     bu_hook_list_init(&hl);
@@ -137,9 +143,23 @@ test_bu_hook_multiadd(void)
     bu_hook_call(&hl, NULL);
 
     for (i = 0; i < NUM_TEST_HOOKS; i++) {
-	if (!was_called[which_hook[i]]) {
-	    printf("\nbu_hook_multiadd FAILED");
-	    return BRLCAD_ERROR;
+	if (was_called[which_hook[i]] != 1) {
+		printf("\nbu_hook_multiadd FAILED");
+		return BRLCAD_ERROR;
+	}
+    }
+
+    for (i = 0; i < NUM_TEST_HOOKS; i++) {
+	was_called[i] = 0;
+    }
+    bu_hook_delete(&hl, test_bu_hook_basic_hook, &which_hook[removed_hook]);
+    bu_hook_call(&hl, NULL);
+
+    for (i = 0; i < NUM_TEST_HOOKS; i++) {
+	if ((i == removed_hook && was_called[which_hook[i]] != 0)
+		|| (i != removed_hook && was_called[which_hook[i]] != 1)) {
+		printf("\nbu_hook_multiadd FAILED");
+		return BRLCAD_ERROR;
 	}
     }
 
@@ -179,7 +199,12 @@ test_bu_hook_saverestore(void)
 	bu_hook_add(&from_hl, test_bu_hook_basic_hook, &which_hook[i]);
     }
 
+    bu_hook_add(&to_hl, NULL, NULL);
     bu_hook_save_all(&from_hl, &to_hl);
+    if (to_hl.size != (size_t)NUM_TEST_HOOKS + 1) {
+	printf("\nbu_hook_saverestore FAILED");
+	return BRLCAD_ERROR;
+    }
     bu_hook_delete_all(&from_hl);
 
     bu_hook_call(&from_hl, NULL);
@@ -192,14 +217,23 @@ test_bu_hook_saverestore(void)
     }
 
     bu_hook_restore_all(&from_hl, &to_hl);
+    if (from_hl.size != (size_t)NUM_TEST_HOOKS + 1) {
+	printf("\nbu_hook_saverestore FAILED");
+	return BRLCAD_ERROR;
+    }
+    bu_hook_save_all(&from_hl, &from_hl);
+    bu_hook_restore_all(&from_hl, &from_hl);
     bu_hook_call(&from_hl, NULL);
 
     for (i = 0; i < NUM_TEST_HOOKS; i++) {
-	if (!was_called[which_hook[i]]) {
+	if (was_called[which_hook[i]] != 1) {
 	    printf("\nbu_hook_saverestore FAILED");
 	    return BRLCAD_ERROR;
 	}
     }
+
+    bu_hook_delete_all(&from_hl);
+    bu_hook_delete_all(&to_hl);
 
     printf("\nbu_hook_saverestore PASSED");
     return BRLCAD_OK;

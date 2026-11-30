@@ -28,61 +28,63 @@
 
 __BEGIN_DECLS
 
-/** @addtogroup bu_log
+/** @addtogroup bu_hook
  *
- * These are hook routines for keeping track of callback functions.
+ * These routines manage shallow lists of callback functions.  A hook list has
+ * no internal synchronization; callers must serialize all operations on a
+ * list with bu_hook_call().  Callbacks must not modify the list currently
+ * being called.
  *
  */
 /** @{ */
 /** @file bu/hook.h */
 
 
-/** log indentation hook */
+/** Hook callback.  Its return value is ignored. */
 typedef int (*bu_hook_t)(void *, void *);
 
 struct bu_hook {
     bu_hook_t hookfunc; /**< function to call */
-    void *clientdata; /**< data for caller */
+    void *clientdata; /**< caller-owned data passed to the function */
 };
 
 
 struct bu_hook_list {
     size_t size, capacity;
-    struct bu_hook *hooks; /**< linked list */
+    struct bu_hook *hooks; /**< hook array */
 };
-typedef struct bu_hook bu_hook_list_t;
+typedef struct bu_hook_list bu_hook_list_t;
 
 
 /**
  * macro suitable for declaration statement initialization of a
- * bu_hook_list struct.  does not allocate memory.  not suitable for
- * initialization of a list head node.
+ * bu_hook_list struct.  does not allocate memory.
  */
 #define BU_HOOK_LIST_INIT_ZERO { 0, 0, NULL}
 
 
 /**
- * returns truthfully whether a non-head node bu_hook_list has been
- * initialized via BU_HOOK_LIST_INIT() or BU_HOOK_LIST_INIT_ZERO.
+ * returns truthfully whether a hook list has allocated storage.
  */
 #define BU_HOOK_LIST_IS_INITIALIZED(_p) ((_p)->capacity != 0)
 
 
 /**
- * initialize a hook list to empty
+ * Initialize a hook list to empty.
  *
- * the caller is responsible for ensuring memory is not leaked.
+ * The pointer must be non-NULL.  This overwrites the list fields without
+ * freeing existing storage, so callers must first use bu_hook_delete_all()
+ * when reinitializing an allocated list.
  */
 BU_EXPORT extern void bu_hook_list_init(struct bu_hook_list *hlp);
 
 
 /**
- * add a hook to the list.
+ * Add a hook to the list.
  *
- * in addition to the callback, the call may optionally provide a data
- * pointer that will get passed as the first argument to the 'func'
- * hook function.  the hook function may be NULL, which will result in
- * a no-op (skipped) when bu_hook_call() is called.
+ * The call may provide client data, which is passed as the first argument to
+ * func and remains caller-owned.  A NULL function is stored but skipped by
+ * bu_hook_call().  Passing a NULL list is a no-op.
  */
 BU_EXPORT extern void bu_hook_add(struct bu_hook_list *hlp,
 				  bu_hook_t func,
@@ -90,10 +92,10 @@ BU_EXPORT extern void bu_hook_add(struct bu_hook_list *hlp,
 
 
 /**
- * delete a hook from the list.
+ * Delete the first matching hook from the list.
  *
- * this removes a specified callback function registered with a
- * particular data pointer via bu_hook_add() from the hook list.
+ * This removes the first callback and client-data pair registered with
+ * bu_hook_add().  Passing a NULL list is a no-op.
  */
 BU_EXPORT extern void bu_hook_delete(struct bu_hook_list *hlp,
 				     bu_hook_t func,
@@ -101,35 +103,45 @@ BU_EXPORT extern void bu_hook_delete(struct bu_hook_list *hlp,
 
 
 /**
- * call all registered hooks.
+ * Call all registered hooks.
  *
- * this invokes all callbacks added via bu_hook_add() passing any data
- * pointer as the first argument and the provided 'buf' argument as
- * the second argument, either of which may be NULL if desired.
+ * This invokes callbacks added via bu_hook_add(), passing their client data as
+ * the first argument and buf as the second.  Either argument may be NULL.  A
+ * NULL list is a no-op.
  */
 BU_EXPORT extern void bu_hook_call(struct bu_hook_list *hlp,
 				   void *buf);
 
 
 /**
- * copy all hooks from one list to another
+ * Append shallow copies of all hooks from one list to another.
+ *
+ * The destination is not cleared.  Functions and client-data pointers remain
+ * caller-owned.  NULL lists or identical source and destination lists are
+ * no-ops.
  */
 BU_EXPORT extern void bu_hook_save_all(struct bu_hook_list *source,
 				       struct bu_hook_list *destination);
 
 
 /**
- * delete all hooks in a list
+ * Delete all hooks in a list.
+ *
+ * This frees only the hook array, not callbacks or client data.  Passing a
+ * NULL list is a no-op.
  */
 BU_EXPORT extern void bu_hook_delete_all(struct bu_hook_list *hlp);
 
 
 /**
- * replace all hooks in a list with the hooks from another list
+ * Replace all hooks in a list with shallow copies from another list.
  *
  * all hooks from the 'destination' hook list will be deleted and all
  * hooks in the 'source' list will be copied into the 'destination'
  * list.
+ *
+ * Functions and client-data pointers remain caller-owned.  NULL lists or
+ * identical source and destination lists are no-ops.
  */
 BU_EXPORT extern void bu_hook_restore_all(struct bu_hook_list *destination,
 					  struct bu_hook_list *source);

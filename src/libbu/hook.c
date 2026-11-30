@@ -116,7 +116,7 @@ bu_hook_save_all(struct bu_hook_list *from, struct bu_hook_list *to)
 {
     size_t i;
 
-    if (UNLIKELY(!from))
+    if (UNLIKELY(!from || !to || from == to))
 	return;
 
     for (i = 0; i < from->size; i++) {
@@ -141,6 +141,9 @@ bu_hook_delete_all(struct bu_hook_list *hlp)
 void
 bu_hook_restore_all(struct bu_hook_list *to, struct bu_hook_list *from)
 {
+    if (UNLIKELY(!to || !from || to == from))
+	return;
+
     /* first delete what's there */
     bu_hook_delete_all(to);
 
