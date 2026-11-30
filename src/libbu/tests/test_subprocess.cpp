@@ -54,6 +54,7 @@
 
 
 const char* lorem_25 = "sagittis id consectetur purus ut faucibus pulvinar elementum integer enim neque volutpat ac tincidunt vitae semper quis lectus nulla at volutpat diam ut venenatis tellus";
+static const int TEST_NONZERO_EXIT_STATUS = 7;
 
 
 int
@@ -90,8 +91,8 @@ main(int argc, const char *argv[])
 	return 0;
     }
 
-    if (BU_STR_EQUAL(argv[1], "exit7"))
-	return 7;
+    if (BU_STR_EQUAL(argv[1], "exit_status") || BU_STR_EQUAL(argv[1], "exit7"))
+	return TEST_NONZERO_EXIT_STATUS;
 
     if (BU_STR_EQUAL(argv[1], "output")) {
 	// single write to stdout and stderr
