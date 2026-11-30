@@ -137,6 +137,7 @@ reset_globals(void)
     extern char *string_pix_end;
     extern int pix_start, pix_end;
     extern int matflag;
+    extern const char *animation_file;
     extern int desiredframe, finalframe, curframe;
     extern char *outputfile;
     extern int benchmark;
@@ -194,6 +195,7 @@ reset_globals(void)
     string_pix_start = string_pix_end = NULL;
     pix_start = -1; pix_end = 0;
     matflag = 0;
+    animation_file = NULL;
     desiredframe = 0; finalframe = -1; curframe = 0;
     outputfile    = NULL;
     benchmark     = 0;
@@ -547,6 +549,19 @@ test_opt_matflag(void)
     MAKE_ARGV(av2, "rt", "--read-matrix");
     CALL_GET_ARGS(av2, 1);
     CHECK_INT("--read-matrix", 1, matflag);
+}
+
+
+/* --animation-file */
+static void
+test_opt_animation_file(void)
+{
+    extern const char *animation_file;
+
+    reset_globals();
+    MAKE_ARGV(av, "rt", "--animation-file", "motion.script");
+    CALL_GET_ARGS(av, 1);
+    CHECK_STR("--animation-file", "motion.script", animation_file);
 }
 
 
@@ -1649,6 +1664,7 @@ static struct rt_opt_test_entry all_tests[] = {
     { "eye_backoff",     test_opt_eye_backoff     },
     { "view_aspect",     test_opt_view_aspect     },
     { "matflag",         test_opt_matflag         },
+    { "animation_file",  test_opt_animation_file  },
     { "cell_width",      test_opt_cell_width      },
     { "cell_height",     test_opt_cell_height     },
     { "subgrid",         test_opt_subgrid         },
