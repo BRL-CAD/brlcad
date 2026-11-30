@@ -152,7 +152,7 @@ int
 bu_setenv(const char *name, const char *value, int overwrite)
 {
     /* Sanity check setenv inputs */
-    if (!name || !value)
+    if (!name || !value || !name[0] || strchr(name, '='))
 	return EINVAL;
     if (strlen(name) > BU_ENV_MAXLEN)
 	return ENOMEM;
@@ -162,20 +162,18 @@ bu_setenv(const char *name, const char *value, int overwrite)
 #ifdef HAVE_SETENV
     return setenv(name, value, overwrite);
 #else
-    int errcode = 0;
-
+#  ifdef HAVE_GETENV_S
     if (!overwrite) {
 	size_t envsize = 0;
+	int errcode = getenv_s(&envsize, NULL, 0, name);
 
-#  ifdef HAVE_GETENV_S
-	errcode = getenv_s(&envsize, NULL, 0, name);
-#  else
-	if (getenv(name) == NULL)
-	    errcode = EINVAL;
-#  endif
 	if (errcode || envsize)
 	    return errcode;
     }
+#  else
+    if (!overwrite && getenv(name) != NULL)
+	return 0;
+#  endif
 
     /* set/overwrite value */
 #  ifdef HAVE__PUTENV_S
@@ -713,40 +711,44 @@ bu_mem(int type, size_t *sz)
 static int
 editor_not_compatible(const char **elist, const char *candidate)
 {
+    int i = 0;
+    int incompatible = 0;
+    char tstr[MAXPATHLEN];
+    struct bu_vls component=BU_VLS_INIT_ZERO;
+
     if (!elist)
 	return 0;
 
-    int i = 0;
-    const char *e_str = elist[i];
-    char tstr[MAXPATHLEN];
-    struct bu_vls component=BU_VLS_INIT_ZERO;
-    while (e_str) {
+    for (i = 0; elist[i]; i++) {
+	const char *e_str = elist[i];
 
-	if (BU_STR_EQUAL(e_str, candidate))
-	    return 1;
+	if (BU_STR_EQUAL(e_str, candidate)) {
+	    incompatible = 1;
+	    break;
+	}
 
 	bu_dir(tstr, MAXPATHLEN, candidate, BU_DIR_EXT, NULL);
-	if (BU_STR_EQUAL(e_str, tstr))
-	    return 1;
+	if (BU_STR_EQUAL(e_str, tstr)) {
+	    incompatible = 1;
+	    break;
+	}
 
 	bu_path_component(&component, candidate, BU_PATH_BASENAME_EXTLESS);
 	if (BU_STR_EQUAL(e_str, bu_vls_cstr(&component))) {
-	    bu_vls_free(&component);
-	    return 1;
+	    incompatible = 1;
+	    break;
 	}
 
 	bu_path_component(&component, candidate, BU_PATH_EXTLESS);
 	if (BU_STR_EQUAL(e_str, bu_vls_cstr(&component))) {
-	    bu_vls_free(&component);
-	    return 1;
+	    incompatible = 1;
+	    break;
 	}
-
-	e_str = elist[i++];
     }
 
     bu_vls_free(&component);
 
-    return 0;
+    return incompatible;
 }
 
 static int
@@ -810,7 +812,6 @@ bu_editor(struct bu_ptbl *editor_opts, int etype, int check_for_cnt, const char 
     int i;
     const char *env_editor = NULL;
     static char bu_editor[MAXPATHLEN] = {0};
-    const char *e_str = NULL;
     const char **ncompat_list = NULL;
     // Arrays for internal editor checking, in priority order.
     // Note that this order may be changed arbitrarily and is
@@ -881,23 +882,17 @@ bu_editor(struct bu_ptbl *editor_opts, int etype, int check_for_cnt, const char 
 
     // Start with GUI editors
     if (!etype || etype == 2) {
-	i = 0;
-	e_str = gui_editor_list[i];
-	while (e_str) {
-	    if (editor_file_check(bu_editor, e_str, ncompat_list))
+	for (i = 0; gui_editor_list[i]; i++) {
+	    if (editor_file_check(bu_editor, gui_editor_list[i], ncompat_list))
 		goto do_opt;
-	    e_str = gui_editor_list[i++];
 	}
     }
 
     // Next up are console editors
     if (!etype || etype == 1) {
-	i = 0;
-	e_str = nongui_editor_list[i];
-	while (e_str) {
-	    if (editor_file_check(bu_editor, e_str, ncompat_list))
+	for (i = 0; nongui_editor_list[i]; i++) {
+	    if (editor_file_check(bu_editor, nongui_editor_list[i], ncompat_list))
 		goto do_opt;
-	    e_str = nongui_editor_list[i++];
 	}
     }
 

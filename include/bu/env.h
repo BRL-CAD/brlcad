@@ -38,6 +38,19 @@ __BEGIN_DECLS
 /** @{ */
 /** @file bu/env.h */
 
+/**
+ * Set a name/value pair in the current process environment.
+ *
+ * Both inputs must be non-NULL.  The name must be nonempty and must not
+ * contain an equals sign.  If \p overwrite is zero and the variable already
+ * exists, its value is retained.  A nonzero \p overwrite replaces it.
+ *
+ * The process environment is global mutable state.  Callers must externally
+ * synchronize this function with concurrent environment readers or writers.
+ *
+ * @return Zero on success, including an existing value retained because
+ * \p overwrite is zero.  Returns a nonzero error indicator on failure.
+ */
 BU_EXPORT extern int bu_setenv(const char *name, const char *value, int overwrite);
 
 
@@ -62,9 +75,13 @@ BU_EXPORT extern int bu_setenv(const char *name, const char *value, int overwrit
  * information is unavailable.  Accounting of pages shared with other
  * processes is platform specific.
  *
- * Returns -1 on error and the size of the requested memory type on
- * success.  Optionally if sz is non-NULL, the size of the requested
- * memory type will be set to it.
+ * The \p type argument must be one of the BU_MEM_* constants above.  If the
+ * BU_MEM_NOCHECK environment variable is set, non-process-limit queries
+ * return zero without querying the operating system.
+ *
+ * @return The requested size on success, or -1 for an invalid query, an
+ * unavailable result, or a result that cannot fit in ssize_t.  When \p sz is
+ * non-NULL, it receives the successful result.
  */
 BU_EXPORT extern ssize_t bu_mem(int type, size_t *sz);
 
@@ -72,15 +89,14 @@ BU_EXPORT extern ssize_t bu_mem(int type, size_t *sz);
 /**
  * Select an editor.
  *
- * Returns a string naming an editor to be used.  If an option is needed for
- * invoking the editor, it is supplied via the editor_opt output.
+ * Returns a string naming an editor to be used.  Any options needed to invoke
+ * the editor are supplied through the \p editor_opts table.
  *
- * When 0 is supplied to the etype parameter, all editors will be considered
- * when using libbu's internal editors list.  To restrict the set searched to
- * console editors, set etype to 1.  For only GUI editors, set etype to 2.
+ * Set \p etype to 0 to consider all editors in libbu's internal list, 1 to
+ * restrict the search to console editors, or 2 to restrict it to GUI editors.
  *
  * The general pattern for trying to locate an editor using inputs (either
- * internal or user supplied is:
+ * internal or user supplied) is:
  *
  * 1.  If the input is a full, valid path it will be used as-is.
  * 2.  Otherwise, the BRL-CAD's binaries will be checked for a bundled copy.
@@ -90,20 +106,20 @@ BU_EXPORT extern ssize_t bu_mem(int type, size_t *sz);
  * (for graphical editors) and BRLCAD_EDITOR_CONSOLE for console editors.  If
  * those are unset or don't satisfy the criteria, the VISUAL (2nd priority) or
  * EDITOR (3rd priority) environment variables are checked next.  If any of
- * those variables are set and identify a valid edtior per current criteria
+ * those variables are set and identify a valid editor per current criteria
  * they take priority over both libbu's internal list and a user supplied list.
  *
  * If the environment variables don't pan out, the next priority is any user
  * supplied options via the check_for_editors array.  As with the env
  * variables, an attempt will be made to respect the etype setting.
  *
- * If the optional check_for_editors array is provided, libbu will first
- * attempt to use the contents of that array to find an editor.  The main
+ * After the environment variables, libbu attempts to use an optional
+ * check_for_editors array to find an editor.  The main
  * purpose of check_for_editors is to allow applications to define their own
  * preferred precedence order in case there are specific advantages to using
  * some editors over others.  It is also useful if an app wishes to list some
  * specialized editor not part of the normal listings, although users should
- * note that the etype modal checks will not be useful when such editors are
+ * note that the etype mode checks will not be useful when such editors are
  * supplied.  If an application wishes to use ONLY a check_for_editors list and
  * not fall back on libbu's internal list if it fails, they should assign the
  * last entry of check_for_editors to be NULL to signal libbu to stop looking
@@ -138,10 +154,12 @@ BU_EXPORT extern ssize_t bu_mem(int type, size_t *sz);
  * returning (for example) nano from an EDITOR setting when a GUI editor type
  * was requested.
  *
- * Caller should NOT free the main string return from bu_editor or the contents
- * of the editor_opts bu_ptbl. The caller has ownership of the editor_opts
- * bu_ptbl container however, so they ARE responsible for for freeing the table
- * itself once use of editor_opts is complete.
+ * If \p editor_opts is non-NULL, it must be initialized and is reset before
+ * the lookup.  The caller owns and must free the bu_ptbl container, but must
+ * not free its entries.  The returned path and any option entries are internal
+ * storage and may be overwritten by a later bu_editor call.  This function
+ * accesses the process environment and shared return storage, so callers must
+ * externally serialize concurrent calls.
  */
 BU_EXPORT const char *bu_editor(struct bu_ptbl *editor_opts, int etype, int check_for_cnt, const char **check_for_editors);
 

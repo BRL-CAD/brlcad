@@ -66,6 +66,57 @@ shrink_path(struct bu_vls *tp, const char *lp)
 #endif
 }
 
+
+static int
+setenv_tests(void)
+{
+    static const char test_name[] = "BRLCAD_BU_SETENV_TEST";
+    static const char initial_value[] = "initial-value";
+    static const char replacement_value[] = "replacement-value";
+    const char *value = NULL;
+
+    if (bu_setenv(test_name, initial_value, 1) != 0) {
+	bu_log("bu_setenv failed to set an initial value\n");
+	return -1;
+    }
+    value = getenv(test_name);
+    if (!value || !BU_STR_EQUAL(value, initial_value)) {
+	bu_log("bu_setenv did not set the requested initial value\n");
+	return -1;
+    }
+
+    if (bu_setenv(test_name, replacement_value, 0) != 0) {
+	bu_log("bu_setenv failed with overwrite disabled\n");
+	return -1;
+    }
+    value = getenv(test_name);
+    if (!value || !BU_STR_EQUAL(value, initial_value)) {
+	bu_log("bu_setenv overwrote an existing value with overwrite disabled\n");
+	return -1;
+    }
+
+    if (bu_setenv(test_name, replacement_value, 1) != 0) {
+	bu_log("bu_setenv failed to overwrite an existing value\n");
+	return -1;
+    }
+    value = getenv(test_name);
+    if (!value || !BU_STR_EQUAL(value, replacement_value)) {
+	bu_log("bu_setenv did not overwrite the existing value\n");
+	return -1;
+    }
+
+    if (bu_setenv(NULL, initial_value, 1) != EINVAL
+	|| bu_setenv(test_name, NULL, 1) != EINVAL
+	|| bu_setenv("", initial_value, 1) != EINVAL
+	|| bu_setenv("BRLCAD_BU_SETENV_TEST=invalid", initial_value, 1) != EINVAL) {
+	bu_log("bu_setenv accepted an invalid variable name or value\n");
+	return -1;
+    }
+
+    return 0;
+}
+
+
 static int
 process_mem_tests(void)
 {
@@ -511,6 +562,8 @@ main(int ac, char *av[])
 	return process_resident_tests(BU_MEM_PROCESS_RESIDENT);
     if (ac > 1 && BU_STR_EQUAL(av[1], "-p"))
 	return process_resident_tests(BU_MEM_PROCESS_PEAK_RESIDENT);
+    if (ac > 1 && BU_STR_EQUAL(av[1], "-s"))
+	return setenv_tests();
 
     if (bu_mem(-1, NULL) >= 0 ||
 	    bu_mem(BU_MEM_PROCESS_PEAK_RESIDENT + 1, NULL) >= 0)
