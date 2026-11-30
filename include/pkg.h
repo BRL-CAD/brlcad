@@ -34,6 +34,8 @@
 /* for size_t */
 #include <stddef.h>
 
+#include "bu/vls.h"
+
 #ifndef PKG_EXPORT
 #  if defined(PKG_DLL_EXPORTS) && defined(PKG_DLL_IMPORTS)
 #    error "Only PKG_DLL_EXPORTS or PKG_DLL_IMPORTS can be defined, not both."

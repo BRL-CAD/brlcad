@@ -32,6 +32,7 @@
 #include <QStringList>
 #include <QVBoxLayout>
 #include <QProcess>
+#include <QFile>
 #include <QDialog>
 #include <QDialogButtonBox>
 #include <QTextStream>

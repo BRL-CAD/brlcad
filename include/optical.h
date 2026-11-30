@@ -31,6 +31,8 @@
 
 #include "common.h"
 
+#include <stdio.h>
+
 #include "bu/vls.h"
 __BEGIN_DECLS
 

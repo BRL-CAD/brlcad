@@ -34,6 +34,8 @@
 #ifndef _MSC_INTTYPES_H_
 #define _MSC_INTTYPES_H_
 
+#include "pstdint.h"
+
 /* 7.8 Format conversion of integer types */
 
 typedef struct {

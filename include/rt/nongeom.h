@@ -27,6 +27,7 @@
 
 #include "common.h"
 #include "vmath.h"
+#include "bu/avs.h"
 #include "bu/vls.h"
 
 __BEGIN_DECLS

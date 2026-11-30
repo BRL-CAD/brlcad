@@ -27,6 +27,11 @@
 
 #include "common.h"
 
+#include <stddef.h>
+
+#include "bu/parse.h"
+#include "optical/defines.h"
+
 #define PL_NULL ((struct phong_specific *)0)
 #define PL_O(m) offsetof(struct phong_specific, m)
 

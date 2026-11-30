@@ -44,6 +44,7 @@
 #include <QString>
 #include <QStringList>
 
+#include "bu/vls.h"
 #include "qtcad/defines.h"
 
 class QTCAD_EXPORT QgGeomImport : public QObject
