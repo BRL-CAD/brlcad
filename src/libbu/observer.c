@@ -66,7 +66,7 @@ observer_attach(void *clientData, int argc, const char **argv)
 	if (BU_STR_EQUAL(bu_vls_addr(&op->observer), argv[1])) {
 	    if (argc == 2)
 		/* clobber cmd */
-		bu_vls_init(&op->cmd);
+		bu_vls_trunc(&op->cmd, 0);
 	    else
 		/* overwrite cmd */
 		bu_vls_strcpy(&op->cmd, argv[2]);
@@ -81,9 +81,8 @@ observer_attach(void *clientData, int argc, const char **argv)
     observers->size++;
 
     /* initialize observer */
-    bu_vls_init(&op->observer);
+    BU_OBSERVER_INIT(op);
     bu_vls_strcpy(&op->observer, argv[1]);
-    bu_vls_init(&op->cmd);
 
     if (argc == 3)
 	bu_vls_strcpy(&op->cmd, argv[2]);
@@ -187,12 +186,17 @@ bu_observer_free(struct bu_observer_list *observers)
 {
     size_t i;
 
+    if (UNLIKELY(!observers))
+	return;
+
     for (i = 0; i < observers->size; i++) {
 	bu_vls_free(&observers->observers[i].observer);
 	bu_vls_free(&observers->observers[i].cmd);
     }
 
     bu_free(observers->observers, "freeing observers");
+    observers->observers = NULL;
+    observers->size = observers->capacity = 0;
 }
 
 
@@ -211,6 +215,18 @@ int
 bu_observer_cmd(void *clientData, int argc, const char **argv)
 {
     int ret;
+    int i;
+
+    if (UNLIKELY(!clientData || argc < 1 || !argv)) {
+	bu_log("ERROR: invalid observer command arguments\n");
+	return BRLCAD_ERROR;
+    }
+    for (i = 0; i < argc; i++) {
+	if (UNLIKELY(!argv[i])) {
+	    bu_log("ERROR: invalid observer command arguments\n");
+	    return BRLCAD_ERROR;
+	}
+    }
     if (bu_cmd(bu_observer_cmds, argc, argv, 0, clientData, &ret) == BRLCAD_OK)
 	return ret;
 

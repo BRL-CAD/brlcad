@@ -85,11 +85,17 @@ test_observer_api(void)
     const char *attach_alpha[] = {"attach", "alpha", NULL};
     const char *attach_beta[] = {"attach", "beta", "beta refresh", NULL};
     const char *reattach_beta[] = {"attach", "beta", "beta check", NULL};
+    const char *reattach_beta_default[] = {"attach", "beta", NULL};
     const char *detach_alpha[] = {"detach", "alpha", NULL};
     const char *detach_missing[] = {"detach", "ghost", NULL};
     const char *show_argv[] = {"show", NULL};
 
     memset(&notify, 0, sizeof(notify));
+
+    TEST_API_CHECK(bu_observer_cmd(NULL, 2, attach_alpha) == BRLCAD_ERROR,
+		   "NULL observer list should be rejected");
+    TEST_API_CHECK(bu_observer_cmd(&observers, 0, NULL) == BRLCAD_ERROR,
+		   "invalid observer argv should be rejected");
 
     test_api_log_capture_begin(&capture);
     TEST_API_CHECK(bu_observer_cmd(&observers, 1, attach_alpha) == BRLCAD_ERROR,
@@ -104,6 +110,10 @@ test_observer_api(void)
     TEST_API_CHECK(bu_observer_cmd(&observers, 3, attach_beta) == BRLCAD_OK,
 		   "attach with custom command should succeed");
     TEST_API_CHECK(observers.size == 2, "expected two observers after attach, got %zu", observers.size);
+    TEST_API_CHECK(BU_OBSERVER_IS_INITIALIZED(&observers.observers[0]),
+		   "first attached observer should be initialized");
+    TEST_API_CHECK(BU_OBSERVER_IS_INITIALIZED(&observers.observers[1]),
+		   "second attached observer should be initialized");
 
     test_api_log_capture_begin(&capture);
     TEST_API_CHECK(bu_observer_cmd(&observers, 1, show_argv) == BRLCAD_OK, "show should succeed");
@@ -144,7 +154,19 @@ test_observer_api(void)
     TEST_API_CHECK(observer_capture_has(&notify, "beta check"),
 		   "remaining observer should still receive notifications");
 
+    memset(&notify, 0, sizeof(notify));
+    TEST_API_CHECK(bu_observer_cmd(&observers, 2, reattach_beta_default) == BRLCAD_OK,
+		   "reattach without command should clear the custom command");
+    bu_observer_notify(&notify, &observers, (char *)"subject", observer_capture_append);
+    TEST_API_CHECK(notify.count == 1, "expected one callback after clearing the command");
+    TEST_API_CHECK(observer_capture_has(&notify, "beta update subject"),
+		   "cleared observer command should use the default update command");
+
     bu_observer_free(&observers);
+    TEST_API_CHECK(observers.size == 0 && observers.capacity == 0 && !observers.observers,
+		   "free should reset the observer list");
+    bu_observer_free(&observers);
+    bu_observer_free(NULL);
 
     return errors ? BRLCAD_ERROR : BRLCAD_OK;
 }

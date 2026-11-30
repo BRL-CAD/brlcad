@@ -134,7 +134,10 @@ typedef enum {
 } bu_color_rand_t;
 
 /**
- * Function to generate random color
+ * Generate a random RGB color.
+ *
+ * The alpha channel is unchanged.  Returns 0 on success and -1 if c is
+ * NULL or type is unsupported.
  *
  * Refactoring points:
  *   truly random color
@@ -266,10 +269,17 @@ BU_EXPORT extern int bu_color_convert(const double in[4],
  * New color-space and text conversions should use bu_color_convert(),
  * bu_color_parse(), and bu_color_format().
  */
+/**
+ * Copy finite normalized RGB components from rgb into cp.
+ *
+ * The alpha channel is unchanged.  Returns 1 on success and 0 if either
+ * pointer is NULL or an RGB component is nonfinite or outside [0.0, 1.0].
+ * On failure, cp is unchanged.
+ */
 BU_EXPORT extern int bu_color_from_rgb_floats(struct bu_color *cp, const fastf_t *rgb);
 BU_EXPORT extern int bu_color_from_rgb_chars(struct bu_color *cp, const unsigned char *rgb);
 /** Compatibility parser equivalent to bu_color_parse(), except that cp's
- * alpha channel is left unchanged.
+ * alpha channel is left unchanged.  On failure, cp is unchanged.
  */
 BU_EXPORT extern int bu_color_from_str(struct bu_color *cp, const char *str);
 /* UNIMPLEMENTED: BU_EXPORT extern int bu_color_from_hsv_floats(struct bu_color *cp, fastf_t *hsv); */

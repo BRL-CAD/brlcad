@@ -85,8 +85,11 @@ struct bu_observer_list {
 /** @brief Routines for implementing the observer pattern. */
 
 /**
- * runs a given command, calling the corresponding observer callback
- * if it matches.
+ * Run a given observer command.
+ *
+ * clientData must point to a bu_observer_list and argv must contain argc
+ * non-NULL strings.  Returns BRLCAD_ERROR for invalid input or an unknown
+ * command.
  */
 BU_EXPORT extern int bu_observer_cmd(void *clientData, int argc, const char *argv[]);
 
@@ -96,7 +99,9 @@ BU_EXPORT extern int bu_observer_cmd(void *clientData, int argc, const char *arg
 BU_EXPORT extern void bu_observer_notify(void *context, struct bu_observer_list *observers, char *self, bu_observer_eval_t *ofunc);
 
 /**
- * Free observers.
+ * Free observers and reset the list to BU_OBSERVER_LIST_INIT_ZERO.
+ *
+ * This function accepts NULL and may be called repeatedly on the same list.
  */
 BU_EXPORT extern void bu_observer_free(struct bu_observer_list *);
 

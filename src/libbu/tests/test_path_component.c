@@ -91,7 +91,24 @@ main(int argc, char *argv[])
 
     /* If we don't have any args at all, test NULL */
     if (argc == 1) {
+	int path_argc = 42;
+	char **path_argv = NULL;
+
 	pc_compare(NULL, NULL, BU_PATH_DIRNAME);
+	if (bu_path_to_argv(NULL, &path_argc) != NULL || path_argc != 0)
+	    bu_exit(EXIT_FAILURE, "path_to_argv: NULL path did not return an empty result\n");
+	path_argc = 42;
+	if (bu_path_to_argv("/", &path_argc) != NULL || path_argc != 0)
+	    bu_exit(EXIT_FAILURE, "path_to_argv: slash-only path did not return an empty result\n");
+	if (bu_path_to_argv("one", NULL) != NULL)
+	    bu_exit(EXIT_FAILURE, "path_to_argv: NULL argc pointer was accepted\n");
+
+	path_argv = bu_path_to_argv("/one//two/", &path_argc);
+	if (!path_argv || path_argc != 2
+	    || !BU_STR_EQUAL(path_argv[0], "one")
+	    || !BU_STR_EQUAL(path_argv[1], "two"))
+	    bu_exit(EXIT_FAILURE, "path_to_argv: path components were parsed incorrectly\n");
+	bu_argv_free((size_t)path_argc, path_argv);
 	return 0;
     }
 

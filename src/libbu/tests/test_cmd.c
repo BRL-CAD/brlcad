@@ -79,6 +79,7 @@ cmd_test_noop(void *data, int argc, const char **argv)
 static const struct bu_cmdtab cmd_api_cmds[] = {
     {"run", cmd_test_run},
     {"noop", cmd_test_noop},
+    {"unavailable", BU_CMD_NULL},
     {(const char *)NULL, BU_CMD_NULL}
 };
 
@@ -93,12 +94,16 @@ test_cmd_api(void)
     const char *run_argv[] = {"prefix", "run", "tail", NULL};
     const char *noop_argv[] = {"noop", NULL};
     const char *bad_argv[] = {"prefix", "missing", NULL};
+    const char *null_command_argv[] = {"prefix", NULL};
+    const char *unavailable_argv[] = {"prefix", "unavailable", NULL};
 
     memset(&state, 0, sizeof(state));
 
     TEST_API_CHECK(bu_cmd_valid(cmd_api_cmds, "run") == BRLCAD_OK, "known command should validate");
     TEST_API_CHECK(bu_cmd_valid(cmd_api_cmds, "missing") == BRLCAD_ERROR,
 		   "unknown command should not validate");
+    TEST_API_CHECK(bu_cmd_valid(cmd_api_cmds, "unavailable") == BRLCAD_OK,
+		   "unavailable command should still validate");
     TEST_API_CHECK(bu_cmd_valid(NULL, "run") == BRLCAD_ERROR,
 		   "NULL command table should fail validation");
     TEST_API_CHECK(bu_cmd_valid(cmd_api_cmds, NULL) == BRLCAD_ERROR,
@@ -119,6 +124,27 @@ test_cmd_api(void)
 
     TEST_API_CHECK(bu_cmd(cmd_api_cmds, 2, bad_argv, 2, &state, &retval) == BRLCAD_ERROR,
 		   "cmd_index beyond argc should fail");
+    TEST_API_CHECK(bu_cmd(cmd_api_cmds, 2, bad_argv, -1, &state, &retval) == BRLCAD_ERROR,
+		   "negative cmd_index should fail");
+    TEST_API_CHECK(bu_cmd(NULL, 2, bad_argv, 1, &state, &retval) == BRLCAD_ERROR,
+		   "NULL command table should fail dispatch");
+    TEST_API_CHECK(bu_cmd(cmd_api_cmds, 2, NULL, 1, &state, &retval) == BRLCAD_ERROR,
+		   "NULL argument vector should fail dispatch");
+    TEST_API_CHECK(bu_cmd(cmd_api_cmds, 2, null_command_argv, 1, &state, &retval) == BRLCAD_ERROR,
+		   "NULL command name should fail dispatch");
+
+    retval = BRLCAD_OK;
+    test_api_log_capture_begin(&capture);
+    TEST_API_CHECK(bu_cmd(cmd_api_cmds, 2, unavailable_argv, 1, &state, &retval) == BRLCAD_OK,
+		   "unavailable command should still be found");
+    test_api_log_capture_end(&capture);
+    TEST_API_CHECK(retval == BRLCAD_ERROR,
+		   "unavailable command should report BRLCAD_ERROR through result");
+    TEST_API_CHECK(state.calls == 2,
+		   "unavailable command should not invoke a callback");
+    TEST_API_CHECK(test_api_text_contains(bu_vls_addr(&capture.text), "unavailable"),
+		   "unavailable command should explain the failure");
+    test_api_log_capture_free(&capture);
 
     test_api_log_capture_begin(&capture);
     TEST_API_CHECK(bu_cmd(cmd_api_cmds, 2, bad_argv, 1, &state, &retval) == BRLCAD_ERROR,

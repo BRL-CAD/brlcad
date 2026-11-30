@@ -229,6 +229,27 @@ color_near_equal(const double a[4], const double b[4], double tolerance)
 
 
 static int
+test_bu_color_legacy_contracts(void)
+{
+    const fastf_t invalid_rgb[3] = {-0.125, 0.25, 0.375};
+    struct bu_color color = {{0.125, 0.25, 0.375, 0.5}};
+    struct bu_color unchanged = {{0.125, 0.25, 0.375, 0.5}};
+
+    if (bu_color_from_rgb_floats(&color, invalid_rgb)
+	|| !BU_COLOR_NEAR_EQUAL(color, unchanged, SMALL_FASTF)) {
+	bu_log("bu_color_from_rgb_floats accepted invalid input\n");
+	return 1;
+    }
+    if (bu_color_from_str(NULL, "red")) {
+	bu_log("bu_color_from_str accepted a NULL destination\n");
+	return 1;
+    }
+
+    return 0;
+}
+
+
+static int
 test_bu_color_parse(int argc, char *argv[])
 {
     static const struct {
@@ -237,6 +258,7 @@ test_bu_color_parse(int argc, char *argv[])
     } valid[] = {
 	{"255/0/0", {1.0, 0.0, 0.0, 1.0}},
 	{"1.0 0 0", {1.0, 0.0, 0.0, 1.0}},
+	{"0 0.5 1", {0.0, 0.5, 1.0, 1.0}},
 	{"#f008", {1.0, 0.0, 0.0, 136.0 / 255.0}},
 	{"rebeccapurple", {0x66 / 255.0, 0x33 / 255.0, 0x99 / 255.0, 1.0}},
 	{"green", {0.0, 128.0 / 255.0, 0.0, 1.0}},
@@ -292,6 +314,9 @@ test_bu_color_parse(int argc, char *argv[])
 	    return 1;
 	}
     }
+
+    if (test_bu_color_legacy_contracts())
+	return 1;
 
     return 0;
 }

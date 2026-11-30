@@ -45,8 +45,15 @@ main(int UNUSED(ac), const char **av)
 {
     int status;
     char host[MAXPATHLEN] = {0};
+    char one_char[1] = {'x'};
 
     bu_setprogname(av[0]);
+
+    if (bu_gethostname(NULL, 0) != -1)
+	return 1;
+
+    if (bu_gethostname(one_char, sizeof(one_char)) != 0 || one_char[0] != '\0')
+	return 1;
 
     status = bu_gethostname(host, MAXPATHLEN);
     if (BU_STR_EMPTY(host))

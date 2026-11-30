@@ -243,7 +243,12 @@ bu_path_to_argv(const char *path, int *ac)
     char *headpath;
     register int i;
 
-    if (UNLIKELY(path == (char *)0 || path[0] == '\0'))
+    if (UNLIKELY(!ac))
+	return (char **)0;
+
+    *ac = 0;
+
+    if (UNLIKELY(!path || path[0] == '\0'))
 	return (char **)0;
 
     newstr = bu_strdup(path);

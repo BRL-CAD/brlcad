@@ -76,12 +76,22 @@ __BEGIN_DECLS
  * @param data		- data/state associated with the command
  * @param result	- if non-NULL, return value from the command
  *
+ * cmds and argv must be non-NULL, argc must be positive, cmd_index must
+ * select an argv element, and argv[cmd_index] must be non-NULL.  Invalid
+ * inputs return BRLCAD_ERROR without dispatching a command.
+ *
+ * A matching BU_CMD_NULL entry is treated as a known but unavailable command:
+ * the function returns BRLCAD_OK and stores BRLCAD_ERROR in result when it is
+ * non-NULL.
+ *
  * @return BRLCAD_OK if command was found, otherwise, BRLCAD_ERROR.
  */
 BU_EXPORT extern int bu_cmd(const struct bu_cmdtab *cmds, int argc, const char *argv[], int cmd_index, void *data, int *result);
 
 /**
- * Returns BRLCAD_OK if cmdname defines a command in the cmds table, and BRLCAD_ERROR otherwise */
+ * Returns BRLCAD_OK if cmdname defines a command in the cmds table, and
+ * BRLCAD_ERROR otherwise.  A BU_CMD_NULL entry is still a defined command.
+ */
 BU_EXPORT extern int bu_cmd_valid(const struct bu_cmdtab *cmds, const char *cmdname);
 
 __END_DECLS

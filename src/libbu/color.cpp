@@ -469,18 +469,19 @@ bu_color_rand(struct bu_color *c, bu_color_rand_t type)
     }
 
     if (type == BU_COLOR_RANDOM_LIGHTENED) {
-	/* golden ratio */
-	static fastf_t hsv[3] = { 0.0, 0.5, 0.95 };
-	static double golden_ratio_conjugate = 0.618033988749895;
+	static const fastf_t lightened_saturation = 0.5;
+	static const fastf_t lightened_value = 0.95;
+	static const double golden_ratio_conjugate = 0.618033988749895;
 	std::uniform_real_distribution<double> g_rand(0, 1);
 	std::random_device rdev;
 	std::default_random_engine engine(rdev());
 	fastf_t h = (fastf_t)g_rand(engine);
-	h = fmod(h+golden_ratio_conjugate,1.0);
-	*hsv = h * 360.0;
+	fastf_t hsv[3] = { 0.0, lightened_saturation, lightened_value };
+	h = fmod(h + golden_ratio_conjugate, 1.0);
+	hsv[HUE] = h * 360.0;
 
 	fastf_t float_rgb[3] = { 0.0, 0.0, 0.0 };
-	if (_bu_hsv_to_float_rgb((fastf_t *)float_rgb, hsv) < 0) {
+	if (_bu_hsv_to_float_rgb(float_rgb, hsv) < 0) {
 	    return -1;
 	}
 	c->buc_rgb[RED] = float_rgb[RED];
@@ -639,7 +640,8 @@ bu_color_from_rgb_floats(struct bu_color *cp, const fastf_t *rgb)
     if (UNLIKELY(!cp || !rgb)) {
 	return 0;
     }
-    if (rgb[RED] > 1.0 || rgb[GRN] > 1.0 || rgb[BLU] > 1.0)
+    if (!_bu_color_in_unit(rgb[RED]) || !_bu_color_in_unit(rgb[GRN])
+	    || !_bu_color_in_unit(rgb[BLU]))
 	return 0;
 
     VMOVE(cp->buc_rgb, rgb);
@@ -734,7 +736,13 @@ _bu_color_rgb_components(const struct bu_color_components *components,
 
     if (components->count != count)
 	return 0;
-    normalized = components->fractional[0];
+    normalized = 0;
+    for (i = 0; i < 3; i++) {
+	if (components->fractional[i]) {
+	    normalized = 1;
+	    break;
+	}
+    }
     for (i = 0; i < 3; i++) {
 	double value = components->value[i];
 	if (components->percent[i])
@@ -1041,6 +1049,8 @@ bu_color_from_str(struct bu_color *color, const char *str)
 {
     struct bu_color parsed = BU_COLOR_INIT_ZERO;
 
+    if (UNLIKELY(!color))
+	return 0;
     if (!bu_color_parse(str, &parsed))
 	return 0;
 

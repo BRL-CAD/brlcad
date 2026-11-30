@@ -137,13 +137,17 @@ BU_EXPORT extern char *bu_path_basename(const char *path, char *basename);
 
 
 /**
- * Normalize a path according to rules used for realpath, but
- * without filesystem (or database object) validation.
+ * Normalize a slash-separated path according to rules used for
+ * realpath, but without filesystem (or database object) validation.
+ * This is a lexical, POSIX-style operation: the result is rooted at
+ * "/" and does not preserve relative or native Windows path semantics.
  *
  * @return
  * A thread-local STATIC buffer is returned.  It is the caller's
  * responsibility to call bu_strdup() or make other provisions to save the
- * returned string before calling again from the same thread.
+ * returned string before calling again from the same thread.  NULL is
+ * returned for NULL or empty input, or if the normalized path would exceed
+ * MAXPATHLEN characters.
  */
 BU_EXPORT extern const char *bu_path_normalize(const char *path);
 
@@ -179,10 +183,12 @@ BU_EXPORT extern int bu_path_component(struct bu_vls *component, const char *pat
  * Generate an argv array from a path
  *
  * Given a path string, separate the path elements into a dynamically
- * allocated argv array with the path separators removed.  It is the
- * caller's responsibility to free the array that is returned as well
- * as all elements in the array using bu_argv_free() or manually
- * calling bu_free().
+ * allocated argv array with the path separators removed.  ac is
+ * required and is set to zero before the input is examined.  NULL,
+ * empty, and slash-only paths return NULL with an element count of
+ * zero.  It is the caller's responsibility to free the array that is
+ * returned as well as all elements in the array using bu_argv_free()
+ * or manually calling bu_free().
  */
 BU_EXPORT extern char **bu_path_to_argv(const char *path, int *ac);
 

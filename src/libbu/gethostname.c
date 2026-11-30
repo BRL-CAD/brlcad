@@ -46,6 +46,11 @@ bu_gethostname(char *result, size_t hostlen)
 {
     char hostname[MAXPATHLEN] = {0};
 
+    if (!result || hostlen == 0)
+	return -1;
+
+    result[0] = '\0';
+
 #ifdef HAVE_WINSOCK_H
     /**
      * Windows requires winsock networking library be initialized
@@ -59,8 +64,10 @@ bu_gethostname(char *result, size_t hostlen)
 
     /* METHOD 1: use gethostname() */
 #ifdef HAVE_GETHOSTNAME
-    if (BU_STR_EMPTY(hostname))
-	gethostname(hostname, MAXPATHLEN);
+    if (BU_STR_EMPTY(hostname)) {
+	(void)gethostname(hostname, MAXPATHLEN - 1);
+	hostname[MAXPATHLEN - 1] = '\0';
+    }
 #endif
 
     /* METHOD 2: use uname() */
@@ -76,8 +83,10 @@ bu_gethostname(char *result, size_t hostlen)
     /* METHOD 3: try procfs, typically on Linux */
     if (BU_STR_EMPTY(hostname) && bu_file_exists("/proc/sys/kernel/hostname", NULL)) {
 	FILE *fp = fopen("/proc/sys/kernel/hostname", "r");
-	bu_fgets(hostname, MAXPATHLEN, fp);
-	fclose(fp);
+	if (fp) {
+	    bu_fgets(hostname, MAXPATHLEN, fp);
+	    fclose(fp);
+	}
     }
 
     /* METHOD 4: try GetComputerName, typically on Windows.  it's not
@@ -102,10 +111,9 @@ bu_gethostname(char *result, size_t hostlen)
 	WSACleanup();
 #endif
 
-    if (!BU_STR_EMPTY(hostname))
-	bu_strlcpy(result, hostname, hostlen);
+    bu_strlcpy(result, hostname, hostlen);
 
-    return (strlen(hostname) == 0) ? -1 : 0;
+    return BU_STR_EMPTY(hostname) ? -1 : 0;
 }
 
 /*

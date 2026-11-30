@@ -53,8 +53,12 @@ BU_EXPORT extern bu_endian_t bu_byteorder(void);
 /**
  * Get the current operating host's name.  This is usually also the
  * network name of the current host.  The name is written into the
- * provided hostname buffer of at least len size.  The hostname is
- * always null-terminated and should be sized accordingly.
+ * provided hostname buffer.  hostname must be non-NULL and len must
+ * be nonzero.  The hostname is always null-terminated when the call
+ * succeeds; a one-character buffer receives an empty string.
+ *
+ * @return 0 after writing a hostname (or the fallback "unknown"), or
+ * -1 for an invalid output buffer.
  */
 BU_EXPORT extern int bu_gethostname(char *hostname, size_t len);
 
