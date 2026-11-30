@@ -35,6 +35,24 @@
 #include "bv/view_sets.h"
 #include "./bv_private.h"
 
+static void
+bv_set_detach_all_views(struct bview_set *s)
+{
+    if (!s || !s->i)
+	return;
+
+    for (size_t i = 0; i < BU_PTBL_LEN(&s->i->views); i++) {
+	struct bview *v = (struct bview *)BU_PTBL_GET(&s->i->views, i);
+	if (!v || v->vset != s)
+	    continue;
+
+	v->vset = NULL;
+	v->independent = 1;
+    }
+
+    bu_ptbl_reset(&s->i->views);
+}
+
 void
 bv_set_init(struct bview_set *s)
 {
@@ -51,36 +69,41 @@ bv_set_init(struct bview_set *s)
 void
 bv_set_free(struct bview_set *s)
 {
-    if (s->i) {
-	bu_ptbl_free(&s->i->views);
-	bu_ptbl_free(&s->i->shared_db_objs);
-	bu_ptbl_free(&s->i->shared_view_objs);
+    if (!s || !s->i)
+	return;
 
-	// TODO - replace free_scene_obj with bu_ptbl
-	struct bv_scene_obj *sp, *nsp;
-	sp = BU_LIST_NEXT(bv_scene_obj, &s->i->free_scene_obj->l);
-	while (BU_LIST_NOT_HEAD(sp, &s->i->free_scene_obj->l)) {
-	    nsp = BU_LIST_PNEXT(bv_scene_obj, sp);
-	    BU_LIST_DEQUEUE(&((sp)->l));
-	    if (sp->s_free_callback)
-		(*sp->s_free_callback)(sp);
-	    if (sp->s_dlist_free_callback)
-		(*sp->s_dlist_free_callback)(sp);
-	    bu_ptbl_free(&sp->children);
-	    BU_PUT(sp, struct bv_scene_obj);
-	    sp = nsp;
-	}
-	BU_PUT(s->i->free_scene_obj, struct bv_scene_obj);
-	BU_PUT(s->i, struct bview_set_internal);
+    bv_set_detach_all_views(s);
+    bu_ptbl_free(&s->i->views);
+    bu_ptbl_free(&s->i->shared_db_objs);
+    bu_ptbl_free(&s->i->shared_view_objs);
+
+    // TODO - replace free_scene_obj with bu_ptbl
+    struct bv_scene_obj *sp, *nsp;
+    sp = BU_LIST_NEXT(bv_scene_obj, &s->i->free_scene_obj->l);
+    while (BU_LIST_NOT_HEAD(sp, &s->i->free_scene_obj->l)) {
+	nsp = BU_LIST_PNEXT(bv_scene_obj, sp);
+	BU_LIST_DEQUEUE(&((sp)->l));
+	if (sp->s_free_callback)
+	    (*sp->s_free_callback)(sp);
+	if (sp->s_dlist_free_callback)
+	    (*sp->s_dlist_free_callback)(sp);
+	bu_ptbl_free(&sp->children);
+	BU_PUT(sp, struct bv_scene_obj);
+	sp = nsp;
     }
+    BU_PUT(s->i->free_scene_obj, struct bv_scene_obj);
+    BU_PUT(s->i, struct bview_set_internal);
 
     // TODO - clean up vlfree
 }
 
 void
 bv_set_add_view(struct bview_set *s, struct bview *v){
-    if (!s || !v)
+    if (!s || !s->i || !v)
 	return;
+
+    if (v->vset && v->vset != s)
+	bv_set_rm_view(v->vset, v);
 
     bu_ptbl_ins_unique(&s->i->views, (long *)v);
 
@@ -102,7 +125,7 @@ clear_view_draw_data(struct bv_scene_obj *s, struct bview *v)
 void
 bv_set_rm_view(struct bview_set *s, struct bview *v)
 {
-    if (!s)
+    if (!s || !s->i)
 	return;
 
     if (!v) {
@@ -125,6 +148,9 @@ bv_set_rm_view(struct bview_set *s, struct bview *v)
 
     bu_ptbl_rm(&s->i->views, (long int *)v);
 
+    if (v->vset != s)
+	return;
+
     v->vset = NULL;
 
     // By default, when we remove a view from a set it is considered
@@ -135,7 +161,7 @@ bv_set_rm_view(struct bview_set *s, struct bview *v)
 
 struct bu_ptbl *
 bv_set_views(struct bview_set *s){
-    if (!s)
+    if (!s || !s->i)
 	return NULL;
 
     return &s->i->views;
@@ -145,6 +171,9 @@ struct bview *
 bv_set_find_view(struct bview_set *s, const char *vname)
 {
     struct bview *v = NULL;
+    if (!s || !s->i || !vname)
+	return NULL;
+
     for (size_t i = 0; i < BU_PTBL_LEN(&s->i->views); i++) {
 	struct bview *tv = (struct bview *)BU_PTBL_GET(&s->i->views, i);
 	if (BU_STR_EQUAL(bu_vls_cstr(&tv->gv_name), vname)) {
@@ -159,6 +188,9 @@ bv_set_find_view(struct bview_set *s, const char *vname)
 struct bv_scene_obj *
 bv_set_fsos(struct bview_set *s)
 {
+    if (!s || !s->i)
+	return NULL;
+
     return s->i->free_scene_obj;
 }
 

@@ -40,33 +40,36 @@ BV_EXPORT void
 bv_set_init(struct bview_set *s);
 
 /**
- * Free view set
+ * Release a view set's resources.  The set does not own its bview objects;
+ * registered views are detached but not freed.
  */
 BV_EXPORT void
 bv_set_free(struct bview_set *s);
 
 /**
- * Add view v to set s, handling shared memory assignments.
+ * Add view v to set s, handling shared memory assignments.  A view already
+ * belonging to another set is first removed from that set.
  */
 BV_EXPORT void
 bv_set_add_view(struct bview_set *s, struct bview *v);
 
 /**
  * Remove view v from set s.  If v == NULL, all views
- * are removed from the set.
+ * are detached from the set.
  */
 BV_EXPORT void
 bv_set_rm_view(struct bview_set *s, struct bview *v);
 
 /**
- * Return a bu_ptbl holding pointers to all views in set s
+ * Return a bu_ptbl holding pointers to all views in set s, or NULL if s is
+ * not initialized.
  */
 BV_EXPORT struct bu_ptbl *
 bv_set_views(struct bview_set *s);
 
 /**
  * Return a pointer to the view with name vname, if it is present in s.  If not
- * found, returns NULL
+ * found or s is not initialized, return NULL.
  */
 BV_EXPORT struct bview *
 bv_set_find_view(struct bview_set *s, const char *vname);
