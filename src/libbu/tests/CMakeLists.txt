@@ -35,6 +35,7 @@ set(
   test_mappedfile.c
   test_observer.c
   test_opt.c
+  test_opt_contracts.c
   test_parallel.c
   test_path_component.c
   test_vls_incr.c
@@ -713,6 +714,7 @@ brlcad_add_test(NAME bu_opt_1_i_01  COMMAND bu_test test_opt 1 i 1)
 brlcad_add_test(NAME bu_opt_1_i_02  COMMAND bu_test test_opt 1 i 2)
 brlcad_add_test(NAME bu_opt_1_i_03  COMMAND bu_test test_opt 1 i 3)
 brlcad_add_test(NAME bu_opt_1_i_04  COMMAND bu_test test_opt 1 i 4)
+brlcad_add_test(NAME bu_opt_contracts COMMAND bu_test test_opt_contracts)
 
 # Long int option testing
 brlcad_add_test(NAME bu_opt_1_l_01  COMMAND bu_test test_opt 1 l 1)

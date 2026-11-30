@@ -1034,7 +1034,7 @@ bu_opt_int(struct bu_vls *msg, size_t argc, const char **argv, void *set_var)
     errno = 0;
     l = strtol(argv[0], &endptr, 0);
 
-    if (endptr != NULL && strlen(endptr) > 0) {
+    if (endptr == argv[0] || *endptr != '\0') {
 	/* Had some invalid character in the input, fail */
 	if (msg)
 	    bu_vls_printf(msg, "Invalid string specifier for int: %s\n", argv[0]);
@@ -1048,7 +1048,7 @@ bu_opt_int(struct bu_vls *msg, size_t argc, const char **argv, void *set_var)
     }
 
     /* If the long fits inside an int, we're OK */
-    if (l <= INT_MAX && l >= -INT_MAX) {
+    if (l <= INT_MAX && l >= INT_MIN) {
 	i = (int)l;
     } else {
 	/* Too big or too small, fail */
@@ -1075,7 +1075,7 @@ bu_opt_long(struct bu_vls *msg, size_t argc, const char **argv, void *set_var)
     errno = 0;
     l = strtol(argv[0], &endptr, 0);
 
-    if (endptr != NULL && strlen(endptr) > 0) {
+    if (endptr == argv[0] || *endptr != '\0') {
 	/* Had some invalid character in the input, fail */
 	if (msg)
 	    bu_vls_printf(msg, "Invalid string specifier for long: %s\n", argv[0]);
@@ -1106,7 +1106,7 @@ bu_opt_long_hex(struct bu_vls *msg, size_t argc, const char **argv, void *set_va
     errno = 0;
     l = strtol(argv[0], &endptr, 16);
 
-    if (endptr != NULL && strlen(endptr) > 0) {
+    if (endptr == argv[0] || *endptr != '\0') {
 	/* Had some invalid character in the input, fail */
 	if (msg) {
 	    bu_vls_printf(msg, "Invalid string specifier for long: %s\n", argv[0]);
@@ -1139,7 +1139,7 @@ bu_opt_fastf_t(struct bu_vls *msg, size_t argc, const char **argv, void *set_var
     errno = 0;
     d = strtod(argv[0], &endptr);
 
-    if (endptr != NULL && strlen(endptr) > 0) {
+    if (endptr == argv[0] || *endptr != '\0') {
 	/* Had some invalid character in the input, fail */
 	if (msg) {
 	    bu_vls_printf(msg, "Invalid string specifier for fastf_t: %s\n", argv[0]);
@@ -1154,7 +1154,8 @@ bu_opt_fastf_t(struct bu_vls *msg, size_t argc, const char **argv, void *set_var
 	return -1;
     }
 
-    if (sizeof(fastf_t) == sizeof(float) && (d > FLT_MAX)) {
+    if (sizeof(fastf_t) == sizeof(float)
+	&& (d > FLT_MAX || d < -FLT_MAX)) {
 	if (msg) {
 	    bu_vls_printf(msg, "Invalid input for fastf_t (range error): %s\n", argv[0]);
 	}
