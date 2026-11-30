@@ -128,6 +128,10 @@ main(int argc, char *argv[])
 	    if (bu_strncmp(plain, non_alloc, strlen(plain))) /* should match */
 		bu_exit(EXIT_FAILURE, "temp_filename failure: expected match, got [%s] | [%s]\n", plain, non_alloc);
 
+	    const char *null_output = bu_temp_file_name(NULL, 1);
+	    if (!BU_STR_EQUAL(plain, null_output))
+		bu_exit(EXIT_FAILURE, "temp_filename failure: NULL output buffer was not handled safely\n");
+
 	    // prefix - buffer + no-buffer should match
 	    char prefix[25] = "prefix";
 	    bu_temp_file_name(prefix, 25);

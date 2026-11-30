@@ -131,8 +131,12 @@ temp_add_to_list(const char *fn, int fd)
 	all_temp_files.capacity = NUM_INITIAL_TEMP_FILES;
 	all_temp_files.temp_files = initial_temp_files;
     } else if (all_temp_files.size == NUM_INITIAL_TEMP_FILES) {
+	struct temp_file *resized_files;
+
 	all_temp_files.capacity *= 2;
-	all_temp_files.temp_files = (struct temp_file *)bu_malloc(all_temp_files.capacity * sizeof(struct temp_file), "initial resize of temp file list");
+	resized_files = (struct temp_file *)bu_malloc(all_temp_files.capacity * sizeof(struct temp_file), "initial resize of temp file list");
+	memcpy(resized_files, all_temp_files.temp_files, all_temp_files.size * sizeof(struct temp_file));
+	all_temp_files.temp_files = resized_files;
     } else if (all_temp_files.size == all_temp_files.capacity) {
 	all_temp_files.capacity *= 2;
 	all_temp_files.temp_files = (struct temp_file *)bu_realloc(all_temp_files.temp_files, all_temp_files.capacity * sizeof(struct temp_file), "additional resize of temp file list");
@@ -165,8 +169,8 @@ bu_temp_file_name(char* filename, size_t len)
     snprintf(buf, MAX_FILELEN, "%s_%d_%d", prefix, procID, threadID);
 
     /* if user supplied buffer, copy over */
-    if (len > 0 && strlen(buf) > 0) {
-	int maxlen = len > MAX_FILELEN ? MAX_FILELEN : len; /* cap len at MAX_FILELEN */
+    if (filename && len > 0 && strlen(buf) > 0) {
+	size_t maxlen = len > MAX_FILELEN ? MAX_FILELEN : len; /* cap len at MAX_FILELEN */
 	bu_strlcpy(filename, buf, maxlen);
 	return filename;
     }
@@ -294,11 +298,14 @@ bu_temp_file(char *filepath, size_t len)
 	return NULL;
     }
 
-    if (filepath) {
-	if (UNLIKELY(len < strlen(tempfile))) {
-	    bu_log("INTERNAL ERROR: bu_temp_file filepath buffer size is insufficient (%zu < %zu)\n", len, strlen(tempfile));
+    if (filepath && len > 0) {
+	size_t required_len = strlen(tempfile) + 1;
+	if (UNLIKELY(len < required_len)) {
+	    bu_log("INTERNAL ERROR: bu_temp_file filepath buffer size is insufficient (%zu < %zu)\n", len, required_len);
+	    filepath[0] = '\0';
+	} else {
+	    bu_strlcpy(filepath, tempfile, len);
 	}
-	snprintf(filepath, len, "%s", tempfile);
     }
 
     fp = fdopen(fd, "wb+");
