@@ -26,6 +26,8 @@
 
 #include "common.h"
 
+#include <algorithm>
+
 #include "bg/polygon.h"
 #include "bv.h"
 #include "raytrace.h" // For finalize polygon sketch export functionality (TODO - need to move...)
@@ -305,8 +307,12 @@ QgView::current()
 void
 QgView::add_event_filter(QObject *o)
 {
+    if (!o)
+	return;
+
     curr_event_filter = o;
-    filters.push_back(o);
+    if (std::find(filters.begin(), filters.end(), o) == filters.end())
+	filters.push_back(o);
 #ifdef BRLCAD_OPENGL
     if (canvas_gl) {
 	canvas_gl->installEventFilter(o);

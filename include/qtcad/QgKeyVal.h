@@ -63,7 +63,9 @@ class QTCAD_EXPORT QgKeyValModel : public QAbstractItemModel
 	int rowCount(const QModelIndex &child) const override;
 	int columnCount(const QModelIndex &child) const override;
 
+	/* The model does not own root.  It must outlive the model assignment. */
 	void setRootNode(QgKeyValNode *root);
+	/* Returns the current non-owning root node, or NULL for an empty model. */
 	QgKeyValNode* rootNode();
 
 	QVariant headerData(int section, Qt::Orientation orientation, int role) const override;
@@ -71,7 +73,7 @@ class QTCAD_EXPORT QgKeyValModel : public QAbstractItemModel
 	QVariant data(const QModelIndex & index, int role = Qt::DisplayRole) const override;
 	bool setData(const QModelIndex & index, const QVariant & value, int role = Qt::EditRole) override;
 
-	QgKeyValNode *m_root;
+	QgKeyValNode *m_root = NULL;
 	QModelIndex NodeIndex(QgKeyValNode *node) const;
 	QgKeyValNode *IndexNode(const QModelIndex &index) const;
 

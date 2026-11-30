@@ -40,10 +40,10 @@ QgAppExecDialog::QgAppExecDialog(QWidget *pparent, QString executable, QStringLi
     setLayout(dlayout);
     dlayout->addWidget(console);
     dlayout->addWidget(buttonBox);
-    logfile = NULL;
     if (lfile.length() > 0) {
-	logfile = new QFile(lfile);
+	logfile = new QFile(lfile, this);
 	if (!logfile->open(QIODevice::Append | QIODevice::Text)) {
+	    delete logfile;
 	    logfile = NULL;
 	    return;
 	}
@@ -79,7 +79,8 @@ void QgAppExecDialog::read_stderr()
 void QgAppExecDialog::process_abort()
 {
     QTCAD_SLOT("QgAppExecDialog::process_abort", 1);
-    proc->kill();
+    if (proc)
+	proc->kill();
     console->printString("\nAborted!\n");
     if (logfile) {
 	QTextStream log_stream(logfile);

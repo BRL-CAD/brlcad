@@ -83,7 +83,8 @@ class QTCAD_EXPORT QgView : public QWidget
 
 	// Wrappers around Qt's facility for adding eventFilter objects to
 	// widgets.  This is how custom key binding modes are enabled and
-	// disabled in QgView windows.
+	// disabled in QgView windows.  QgView does not own the filter objects;
+	// callers must remove a filter before destroying it.
 	void add_event_filter(QObject *);
 
 	// If a filter object is supplied, remove just that filter.  If NULL is

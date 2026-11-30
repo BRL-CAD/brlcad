@@ -50,9 +50,8 @@ class QTCAD_EXPORT QgMeasureFilter : public QObject
     Q_OBJECT
 
     public:
-	// Primary mouse interaction.  As it happens the 2D and 3D mouse event
-	// filtering is the same, so this is not a virtual function.  See
-	// get_point for the 2D/3D specific logic.
+	// Primary mouse interaction.  The 2D and 3D variants share this QObject
+	// event-filter callback and customize only get_point.
 	bool eventFilter(QObject *, QEvent *) override;
 
 	// Initialization common to the various polygon filter types
@@ -60,6 +59,8 @@ class QTCAD_EXPORT QgMeasureFilter : public QObject
 
 	double length1();
 	double length2();
+	/* Return the angle at the second point in radians when radians is true,
+	 * otherwise in degrees. */
 	double angle(bool radians);
 
 	// Current state of the measurement tool (clients may need to

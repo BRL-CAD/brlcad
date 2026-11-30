@@ -46,7 +46,7 @@ class QTCAD_EXPORT QgAppExecDialog : public QDialog
 
     public:
 	QgAppExecDialog(QWidget *pparent, QString executable, QStringList args, QString lfile = "");
-	~QgAppExecDialog() {}
+	~QgAppExecDialog() override = default;
 
     public slots:
 	void read_stdout();
@@ -55,10 +55,10 @@ class QTCAD_EXPORT QgAppExecDialog : public QDialog
 	void process_done(int, QProcess::ExitStatus);
 
     public:
-	QFile *logfile;
-        QgConsole *console;
-        QProcess *proc;
-        QDialogButtonBox *buttonBox;
+	QFile *logfile = NULL;
+        QgConsole *console = NULL;
+        QProcess *proc = NULL;
+        QDialogButtonBox *buttonBox = NULL;
 };
 
 #endif // QGAPPEXECDIALOG_H

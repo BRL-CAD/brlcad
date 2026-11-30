@@ -52,9 +52,9 @@ QgKeyValModel::~QgKeyValModel()
 }
 
 QVariant
-QgKeyValModel::headerData(int section, Qt::Orientation, int role) const
+QgKeyValModel::headerData(int section, Qt::Orientation orientation, int role) const
 {
-    if (role != Qt::DisplayRole) return QVariant();
+    if (orientation != Qt::Horizontal || role != Qt::DisplayRole) return QVariant();
     if (section == 0) return QString("Property");
     if (section == 1) return QString("Value");
     return QVariant();
@@ -63,11 +63,11 @@ QgKeyValModel::headerData(int section, Qt::Orientation, int role) const
 QVariant
 QgKeyValModel::data(const QModelIndex & idx, int role) const
 {
-    if (!idx.isValid()) return QVariant();
+    if (!idx.isValid() || (role != Qt::DisplayRole && role != Qt::EditRole)) return QVariant();
     QgKeyValNode *curr_node = IndexNode(idx);
     if (!curr_node) return QVariant();
-    if (role == Qt::DisplayRole && idx.column() == 0) return QVariant(curr_node->name);
-    if (role == Qt::DisplayRole && idx.column() == 1) return QVariant(curr_node->value);
+    if (idx.column() == 0) return QVariant(curr_node->name);
+    if (idx.column() == 1) return QVariant(curr_node->value);
     return QVariant();
 }
 
@@ -75,17 +75,23 @@ bool
 QgKeyValModel::setData(const QModelIndex & idx, const QVariant & value, int role)
 {
     if (!idx.isValid()) return false;
-    QVector<int> roles;
-    bool ret = false;
+    if (role != Qt::DisplayRole && role != Qt::EditRole) return false;
     QgKeyValNode *curr_node = IndexNode(idx);
     if (!curr_node) return false;
-    if (role == Qt::DisplayRole) {
+
+    if (idx.column() == 0) {
 	curr_node->name = value.toString();
-	roles.append(Qt::DisplayRole);
-	ret = true;
+	} else if (idx.column() == 1) {
+	    curr_node->value = value.toString();
+	} else {
+	    return false;
     }
-    if (ret) emit dataChanged(idx, idx, roles);
-    return ret;
+
+    QVector<int> roles;
+    roles.append(Qt::DisplayRole);
+    roles.append(Qt::EditRole);
+    emit dataChanged(idx, idx, roles);
+    return true;
 }
 
 void QgKeyValModel::setRootNode(QgKeyValNode *root)
@@ -150,6 +156,12 @@ int QgKeyValModel::NodeRow(QgKeyValNode *node) const
 {
     if (!node || !node->parent) return -1;
     return node->parent->children.indexOf(node);
+}
+
+QgKeyValNode *
+QgKeyValModel::rootNode()
+{
+    return m_root;
 }
 
 QgKeyValNode *

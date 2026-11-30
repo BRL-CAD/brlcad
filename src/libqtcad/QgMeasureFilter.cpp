@@ -97,10 +97,13 @@ QgMeasureFilter::angle(bool radians)
     VSUB2(v2, p3, p2);
     VUNITIZE(v1);
     VUNITIZE(v2);
-    double a = acos(VDOT(v1, v2));
+    double dot = VDOT(v1, v2);
+    if (dot < -1.0) dot = -1.0;
+    if (dot > 1.0) dot = 1.0;
+    double a = acos(dot);
     if (radians)
-	return a*180/M_PI;
-    return a;
+	return a;
+    return a * 180.0 / M_PI;
 }
 
 void

@@ -235,6 +235,7 @@ QgGeomImport::exec_console_app_in_window(QString command, QStringList options, Q
 	connect(out_win->proc, static_cast<void (QProcess::*)(int, QProcess::ExitStatus)>(&QProcess::finished), out_win, &QgAppExecDialog::process_done);
 	out_win->proc->start();
 	out_win->exec();
+	delete out_win;
     }
     return 0;
 }

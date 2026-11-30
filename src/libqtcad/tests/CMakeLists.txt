@@ -183,6 +183,32 @@ if(TARGET test_qtcad_event_player)
     QT_QPA_PLATFORM=offscreen
   )
 endif()
+set(QTCAD_API_CONTRACTS_SRCS api_contracts.cpp)
+
+if(TARGET Qt6::Widgets)
+  add_executable(qtcad_api_contracts ${QTCAD_API_CONTRACTS_SRCS})
+  target_link_libraries(
+    qtcad_api_contracts
+    libqtcad
+    libbv
+    libbu
+    Qt6::Widgets
+  )
+endif(TARGET Qt6::Widgets)
+if(TARGET Qt5::Widgets AND NOT TARGET Qt6::Widgets)
+  add_executable(qtcad_api_contracts ${QTCAD_API_CONTRACTS_SRCS})
+  target_link_libraries(
+    qtcad_api_contracts
+    libqtcad
+    libbv
+    libbu
+    Qt5::Widgets
+  )
+endif(TARGET Qt5::Widgets AND NOT TARGET Qt6::Widgets)
+if(TARGET qtcad_api_contracts)
+  target_compile_definitions(qtcad_api_contracts PRIVATE BRLCADBUILD HAVE_CONFIG_H)
+  brlcad_add_test(NAME qtcad_api_contracts COMMAND qtcad_api_contracts)
+endif(TARGET qtcad_api_contracts)
 
 if(TARGET Qt6::Test)
   add_executable(qgmodel qgmodel.cpp)
@@ -286,6 +312,7 @@ distclean("${CMAKE_BINARY_DIR}/${BIN_DIR}/qsketch.pdb")
 cmakefiles(
   CMakeLists.txt
   qgmodel_db_update.cpp
+  ${QTCAD_API_CONTRACTS_SRCS}
   ${QGMODEL_SRCS}
   ${QGVIEW_SRCS}
   ${QSKETCH_SRCS}
