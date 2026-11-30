@@ -97,19 +97,13 @@ rt_read_timer(char *str, int len)
 {
     struct bu_vls vls = BU_VLS_INIT_ZERO;
     double cpu;
-    int todo;
 
-    if (!str)
+    if (!str || len <= 0)
 	return rt_get_timer((struct bu_vls *)0, (double *)0);
 
     cpu = rt_get_timer(&vls, (double *)0);
-    todo = bu_vls_strlen(&vls);
-
-    /* Whatever the vls length is, we're not writing more
-     * content than the str length supplied by the caller */
-    todo = (todo > len) ? len : todo;
-
-    bu_strlcpy(str, bu_vls_addr(&vls), todo);
+    bu_strlcpy(str, bu_vls_addr(&vls), (size_t)len);
+    bu_vls_free(&vls);
 
     return cpu;
 }

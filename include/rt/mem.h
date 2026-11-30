@@ -74,9 +74,9 @@ RT_EXPORT extern struct mem_map * rt_memalloc_nosplit(struct mem_map **pp,
  * size,
  * address.
  *
- * Comments:
- * The routine does not check for wrap around when increasing sizes
- * or changing addresses.  Other wrap-around conditions are flagged.
+ * Ranges with a negative address or an unrepresentable end address are
+ * rejected without modifying the map.  Other overlap conditions are logged
+ * and rejected as well.
  */
 RT_EXPORT extern void rt_memfree(struct mem_map **pp,
 				 size_t size,

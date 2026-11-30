@@ -47,6 +47,10 @@ RT_EXPORT extern void rt_htbl_free(struct rt_htbl *b);
 
 /**
  * Allocate another hit structure, extending the array if necessary.
+ *
+ * A later call may grow the backing array and invalidate pointers returned
+ * by earlier calls.  rt_htbl_reset() makes previous entries available for
+ * overwrite, and rt_htbl_free() invalidates all references to the table.
  */
 RT_EXPORT extern struct hit *rt_htbl_get(struct rt_htbl *b);
 

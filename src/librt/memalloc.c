@@ -47,6 +47,8 @@
 
 #include "common.h"
 
+#include <stdint.h>
+
 #include "bio.h"
 
 #include "vmath.h"
@@ -147,6 +149,12 @@ rt_memfree(struct mem_map **pp, size_t size, b_off_t addr)
 
     if (size == 0)
 	return;		/* Nothing to free */
+
+    if (addr < 0 || size > (size_t)(INTMAX_MAX - (intmax_t)addr)) {
+	bu_log("rt_memfree(addr=%jd, size=%zu) invalid range\n",
+	       (intmax_t)addr, size);
+	return;
+    }
 
     /* Find the position in the list such that (prevp)<(addr)<(curp) */
     for (curp = *pp; curp; curp = (prevp=curp)->m_nxtp)

@@ -42,16 +42,18 @@ __BEGIN_DECLS
 RT_EXPORT extern void rt_prep_timer(void);
 
 /**
- * Reports on the passage of time, since rt_prep_timer() was called.  Explicit
- * return is number of CPU seconds.  String return is descriptive.  If "wall"
- * pointer is non-null, number of elapsed seconds per the wall clock are
- * returned.  Times returned will never be zero.
+ * Reports on the passage of time since rt_prep_timer() was called.  The
+ * return value is CPU seconds and the optional string is descriptive.  If
+ * `elapsed` is non-NULL, it receives elapsed wall-clock seconds.  Very short
+ * intervals may report zero.
  */
 RT_EXPORT extern double rt_get_timer(struct bu_vls *vp, double *elapsed);
 /* Return CPU time, text, & wall clock time off the global timer */
 
 /**
- * Compatibility routine
+ * Compatibility routine.  If `str` is non-NULL and `len` is positive, writes
+ * a NUL-terminated description using at most `len` bytes.  Otherwise no
+ * string is written.
  */
 RT_EXPORT extern double rt_read_timer(char *str, int len);
 
