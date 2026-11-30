@@ -120,6 +120,14 @@ test_ulp(void)
 	report_failure(test, "bn_ulp(INFINITY) should be infinite");
 	failures++;
     }
+    if (!isinf(bn_ulp(-INFINITY)) || signbit(bn_ulp(-INFINITY))) {
+	report_failure(test, "bn_ulp(-INFINITY) should be positive infinity");
+	failures++;
+    }
+    if (!isinf(bn_ulpf(-INFINITY)) || signbit(bn_ulpf(-INFINITY))) {
+	report_failure(test, "bn_ulpf(-INFINITY) should be positive infinity");
+	failures++;
+    }
     if (!isinf(bn_nextafter_up(INFINITY))) {
 	report_failure(test, "bn_nextafter_up(INFINITY) should stay infinite");
 	failures++;

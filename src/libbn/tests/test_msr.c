@@ -103,6 +103,7 @@ test_msr_gaussian(void)
 	report_failure(test, "bn_gauss_fill(NULL) should return 0.0");
 	failures++;
     }
+    bn_gauss_free(NULL);
 
     g1 = bn_gauss_init(321L, 0);
     g2 = bn_gauss_init(321L, 0);

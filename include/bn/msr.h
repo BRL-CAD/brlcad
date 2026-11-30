@@ -82,11 +82,10 @@ struct bn_gauss {
  *
  * @par Entry
  *	setseed	seed to use
- *	method  method to use to generate numbers;
+ *	method  must be zero; other values call bu_bomb().
  *
  * @par Exit
  *	returns	a pointer to a bn_unif structure.
- *	returns 0 on error.
  *
  * @par Uses
  *	None.
@@ -177,11 +176,10 @@ BN_EXPORT extern double bn_unif_double_fill(struct bn_unif *p);
  *
  * @par Entry
  *	setseed		Seed to use.
- *	method		method to use to generate numbers (not used)
+ *	method		must be zero; other values call bu_bomb().
  *
  * @par Exit
- *	Returns a pointer to a bn_msr_gauss structure.
- *	returns 0 on error.
+ *	Returns a pointer to a bn_gauss structure.
  *
  * @par Calls
  *	bu_malloc
@@ -200,7 +198,7 @@ BN_EXPORT extern struct bn_gauss *bn_gauss_init(long setseed,
 						int method);
 
 /*
- * bn_gauss_free	free random number table
+ * bn_gauss_free	free random number table.  A null pointer is accepted.
  *
  */
 BN_EXPORT extern void bn_gauss_free(struct bn_gauss *p);
@@ -209,11 +207,11 @@ BN_EXPORT extern void bn_gauss_free(struct bn_gauss *p);
  *
  * Use the msrad algorithm to fill a random number table.  These
  * numbers can (and are) extracted from the random number table via
- * high speed macros and bn_msr_gauss_fill called when the table is
+ * high speed macros and bn_gauss_fill called when the table is
  * exhausted.
  *
  * @par Entry
- *	p	pointer to a bn_msr_gauss structure.
+ *	p	pointer to a bn_gauss structure.
  *
  * @par Exit
  *	if (!p) returns 0.0 else returns a value with a mean of 0 and
@@ -229,11 +227,8 @@ BN_EXPORT extern void bn_gauss_free(struct bn_gauss *p);
  *
  * @par Method @code
  *	if (!p) return (0.0)
- *	if p->msr_longs != NULL
- *		msr_longs is reloaded with random numbers;
- *		msr_long_ptr is set to BN_MSR_MAXTBL
- *	endif
- *	msr_seed is updated.
+ *	refill the Gaussian table when it is exhausted.
+ *	generate the remaining value with the polar form of the Box-Muller method.
  @endcode
 */
 BN_EXPORT extern double bn_gauss_fill(struct bn_gauss *p);

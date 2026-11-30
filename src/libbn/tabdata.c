@@ -20,6 +20,7 @@
 
 #include "common.h"
 
+#include <stdint.h>
 #include <math.h>
 #include <string.h>
 #include "bio.h"
@@ -938,7 +939,16 @@ bn_tabdata_binary_read(const char *filename, size_t num, const struct bn_table *
 
     BN_CK_TABLE(tabp);
 
+    if (num == 0) {
+	bu_log("bn_tabdata_binary_read(): num must be greater than zero\n");
+	return NULL;
+    }
+
     nbytes = BN_SIZEOF_TABDATA(tabp);
+    if (num > (SIZE_MAX - 8) / nbytes) {
+	bu_log("bn_tabdata_binary_read(): requested data exceeds size limits\n");
+	return NULL;
+    }
     len = num * nbytes;
 
     bu_semaphore_acquire(BU_SEM_SYSCALL);
@@ -1005,6 +1015,14 @@ bn_tabdata_malloc_array(const struct bn_table *tabp, size_t num) {
     BN_CK_TABLE(tabp);
     nw = tabp->nx;
     nbytes = BN_SIZEOF_TABDATA(tabp);
+    if (num == 0) {
+	bu_log("bn_tabdata_malloc_array(): num must be greater than zero\n");
+	return NULL;
+	}
+    if (num > SIZE_MAX / nbytes) {
+	bu_log("bn_tabdata_malloc_array(): requested data exceeds size limits\n");
+	return NULL;
+	}
 
     data = (struct bn_tabdata *)bu_calloc(num,
 					  nbytes, "struct bn_tabdata[]");

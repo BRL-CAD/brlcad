@@ -20,6 +20,7 @@
 
 #include "common.h"
 
+#include <stdint.h>
 #include <stdio.h>
 #include <math.h>
 #include <string.h>
@@ -35,9 +36,10 @@
 void
 bn_spm_free(bn_spm_map_t *mp)
 {
-    BN_CK_SPM_MAP(mp);
     if (mp == BN_SPM_MAP_NULL)
 	return;
+
+    BN_CK_SPM_MAP(mp);
 
     (void) bu_free((char *)mp->_data, "sph _data");
     mp->_data = NULL;
@@ -55,10 +57,16 @@ bn_spm_free(bn_spm_map_t *mp)
 bn_spm_map_t *
 bn_spm_init(int N, int elsize)
 {
-    int i, nx, total, idx;
+    const int min_equator_points = 4;
+    int i, nx;
+    size_t total, idx;
     register bn_spm_map_t *mapp;
 
-    if (!N || !elsize) {
+    if (N < min_equator_points || N % min_equator_points || elsize <= 0) {
+	return BN_SPM_MAP_NULL;
+    }
+    if ((size_t)(N / 2) > SIZE_MAX / sizeof(*mapp->nx) ||
+	(size_t)(N / 2) > SIZE_MAX / sizeof(*mapp->xbin)) {
 	return BN_SPM_MAP_NULL;
     }
 
@@ -67,14 +75,15 @@ bn_spm_init(int N, int elsize)
 	return BN_SPM_MAP_NULL;
     memset((char *)mapp, 0, sizeof(bn_spm_map_t));
 
+    mapp->magic = BN_SPM_MAGIC;
     mapp->elsize = elsize;
     mapp->ny = N/2;
-    mapp->nx = (int *) bu_malloc((unsigned)(N/2 * sizeof(*(mapp->nx))), "sph nx");
+    mapp->nx = (int *) bu_malloc((size_t)mapp->ny * sizeof(*(mapp->nx)), "sph nx");
     if (mapp->nx == NULL) {
 	bn_spm_free(mapp);
 	return BN_SPM_MAP_NULL;
     }
-    mapp->xbin = (unsigned char **) bu_malloc((unsigned)(N/2 * sizeof(char *)), "sph xbin");
+    mapp->xbin = (unsigned char **) bu_malloc((size_t)mapp->ny * sizeof(char *), "sph xbin");
     if (mapp->xbin == NULL) {
 	bn_spm_free(mapp);
 	return BN_SPM_MAP_NULL;
@@ -88,10 +97,18 @@ bn_spm_init(int N, int elsize)
 	mapp->nx[ N/4 + i ] = nx;
 	mapp->nx[ N/4 - i -1 ] = nx;
 
-	total += 2*nx;
+	if ((size_t)nx > (SIZE_MAX - total) / 2) {
+	    bn_spm_free(mapp);
+	    return BN_SPM_MAP_NULL;
+	}
+	total += 2 * (size_t)nx;
     }
 
-    mapp->_data = (unsigned char *) bu_calloc((unsigned)total, elsize, "bn_spm_init data");
+    if (total > SIZE_MAX / (size_t)elsize) {
+	bn_spm_free(mapp);
+	return BN_SPM_MAP_NULL;
+    }
+    mapp->_data = (unsigned char *) bu_calloc(total, (size_t)elsize, "bn_spm_init data");
     if (mapp->_data == NULL) {
 	bn_spm_free(mapp);
 	return BN_SPM_MAP_NULL;
@@ -100,9 +117,8 @@ bn_spm_init(int N, int elsize)
     idx = 0;
     for (i = 0; i < N/2; i++) {
 	mapp->xbin[i] = &((mapp->_data)[idx]);
-	idx += elsize * mapp->nx[i];
+	idx += (size_t)elsize * (size_t)mapp->nx[i];
     }
-    mapp->magic = BN_SPM_MAGIC;
     return mapp;
 }
 

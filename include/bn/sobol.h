@@ -29,9 +29,9 @@
  * double *snums;
  * struct bn_soboldata *sd = bn_sobol_create(3, time(NULL));
  * if (sd) {
- *   bn_sobol_skip(s, 4000, snums);
+ *   bn_sobol_skip(sd, 4000);
  *   for (i = 0; i < 4000; i++) {
- *     snums = bn_sobol_next(s, NULL, NULL);
+ *     snums = bn_sobol_next(sd, NULL, NULL);
  *     printf("x[%d]: %g %g %g", i, snums[0], snums[1], snums[2]);
  *   }
  *   bn_sobol_destroy(sd);
@@ -59,9 +59,11 @@ struct bn_soboldata;
 #define BN_SOBOL_MAXDIM 1111
 
 /**
- * Create and initialize an instance of a Sobol sequence data container.  If seed
- * is non-zero the value will be used in initialization, otherwise a default will
- * be used.  User must destroy the returned data with bn_sobol_destroy */
+ * Create and initialize an instance of a Sobol sequence data container.
+ * sdim must be in [1, BN_SOBOL_MAXDIM].  If seed is non-zero, it is used
+ * in initialization; otherwise a default is used.  Returns NULL for an
+ * invalid dimension.  Destroy a successful result with bn_sobol_destroy.
+ */
 BN_EXPORT extern struct bn_soboldata * bn_sobol_create(unsigned int sdim, unsigned long seed);
 
 /** Destroy a Sobol data container */
@@ -72,7 +74,8 @@ BN_EXPORT extern void bn_sobol_destroy(struct bn_soboldata *s);
  *
  * If lb and ub are NULL, x[i] will be in the range (0,1).
  *
- * The return vector is read only and is managed internally by bn_sobodata.
+ * The return vector is managed internally by the Sobol data object and
+ * is overwritten by the next sampling call.  Callers must not modify it.
  *
  * Note: not performing the scale saves some math operations, so NULL lb and ub
  * are recommend if the required interval for the caller's application happens

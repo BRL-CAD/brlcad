@@ -171,7 +171,7 @@ bn_gauss_init(long int setseed, int method)
     struct bn_gauss *p;
 
     if (method != 0)
-	bu_bomb("Method not yet supported in bn_unif_init()");
+	bu_bomb("Method not yet supported in bn_gauss_init()");
 
     BU_ALLOC(p, struct bn_gauss);
     p->msr_gausses=(double *) bu_malloc(BN_MSR_MAXTBL*sizeof(double), "msr gauss table");
@@ -219,6 +219,9 @@ bn_gauss_fill(struct bn_gauss *p)
 void
 bn_gauss_free(struct bn_gauss *p)
 {
+    if (!p)
+	return;
+
     bu_free(p->msr_gauss_doubles, "msr gauss doubles");
     bu_free(p->msr_gausses, "msr gauss table");
     bu_free(p, "bn_msr_gauss");

@@ -40,7 +40,11 @@
 __BEGIN_DECLS
 
 /**
- *  @brief Support routines for the math functions
+ *  @brief Support routines for the math functions.
+ *
+ *  The decoding functions return the number of converted components or
+ *  zero for null inputs.  Matrix, quaternion, and vector outputs are
+ *  updated only after their complete value has been converted.
  */
 
 /* XXX Really need a decode_array function that uses atof(),

@@ -64,9 +64,9 @@ BN_EXPORT extern float  bn_nextafterf_dn(float val);
 /**
  * @brief Calculate unit in the last place (ULP) for a given value.
  *
- * If provided value is positive, it's the positive distance to the
- * next double.  If provided value is negative, it's the negative
- * distance to the next negative double.
+ * The result is the nonnegative distance to the next representable
+ * value toward positive infinity.  NaN returns NaN, and either
+ * infinity returns positive infinity.
  *
  * @param val the input double value.
  * @return distance to the next representable double precision value

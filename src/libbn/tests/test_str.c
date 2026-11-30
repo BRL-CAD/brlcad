@@ -131,6 +131,42 @@ test_str_roundtrip(void)
 	failures++;
     }
 
+    {
+	vect_t vec_before = {11.0, 12.0, 13.0};
+	quat_t quat_before = {14.0, 15.0, 16.0, 17.0};
+	mat_t mat_before = {
+	    1.0, 2.0, 3.0, 4.0,
+	    5.0, 6.0, 7.0, 8.0,
+	    9.0, 10.0, 11.0, 12.0,
+	    13.0, 14.0, 15.0, 16.0
+	};
+
+	VMOVE(vout, vec_before);
+	if (bn_decode_vect(vout, "1 2") != 2 || !vect_close(vout, vec_before, 0.0)) {
+	    report_failure(test, "incomplete vector decoding modified its output");
+	    failures++;
+	}
+
+	HMOVE(qout, quat_before);
+	if (bn_decode_quat(qout, "1 2 3") != 3 || !hvect_close(qout, quat_before, 0.0)) {
+	    report_failure(test, "incomplete quaternion decoding modified its output");
+	    failures++;
+	}
+
+	MAT_COPY(mout, mat_before);
+	if (bn_decode_mat(mout, "1 2 3") != 3 || !mat_close(mout, mat_before, 0.0)) {
+	    report_failure(test, "incomplete matrix decoding modified its output");
+	    failures++;
+	}
+    }
+
+    if (bn_decode_angle(NULL, "1") != 0 || bn_decode_angle(&ang, NULL) != 0 ||
+	bn_decode_mat(NULL, "I") != 0 || bn_decode_quat(NULL, "1 2 3 4") != 0 ||
+	bn_decode_vect(NULL, "1 2 3") != 0) {
+	report_failure(test, "decode functions did not reject null inputs");
+	failures++;
+    }
+
     bu_vls_free(&vls);
     return failures;
 }

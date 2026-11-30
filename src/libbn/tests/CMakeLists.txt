@@ -13,6 +13,7 @@ set(
   test_qmath.c
   test_rand.c
   test_sobol.c
+  test_spm.c
   test_str.c
   test_tabdata.c
   test_ulp.c
@@ -57,6 +58,8 @@ brlcad_add_test(NAME test_sobol_skip COMMAND test_sobol skip)
 brlcad_add_test(NAME test_sobol_bounds COMMAND test_sobol bounds)
 brlcad_add_test(NAME test_sobol_sphere COMMAND test_sobol sphere)
 brlcad_add_test(NAME test_sobol_integrand COMMAND test_sobol integrand)
+
+brlcad_add_test(NAME test_spm COMMAND test_spm)
 
 brlcad_add_test(NAME test_anim_basic COMMAND test_anim basic)
 brlcad_add_test(NAME test_anim_quat COMMAND test_anim quat)

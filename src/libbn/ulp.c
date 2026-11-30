@@ -259,7 +259,7 @@ bn_nextafter_up(double val)
     union dbl_bits bits;
     int type = fpclassify(val);
 
-    if (type == FP_NAN || type == FP_INFINITE)
+    if (type == FP_NAN || (type == FP_INFINITE && val > 0.0))
 	return val;
 
     /* unify both +0 and -0 into +0’s next subnormal */
@@ -269,7 +269,11 @@ bn_nextafter_up(double val)
     }
 
     bits.d = val;
-    bits.i++; /* always moves toward +∞ */
+    if (val > 0.0) {
+	bits.u++;
+    } else {
+	bits.u--;
+    }
     return bits.d;
 #endif
 }
@@ -284,7 +288,7 @@ bn_nextafter_dn(double val)
     union dbl_bits bits;
     int type = fpclassify(val);
 
-    if (type == FP_NAN || type == FP_INFINITE)
+    if (type == FP_NAN || (type == FP_INFINITE && val < 0.0))
 	return val;
 
     /* unify both +0 and -0 into -0’s next subnormal */
@@ -295,7 +299,11 @@ bn_nextafter_dn(double val)
     }
 
     bits.d = val;
-    bits.i--; /* always moves toward −∞ */
+    if (val > 0.0) {
+	bits.u--;
+    } else {
+	bits.u++;
+    }
     return bits.d;
 #endif
 }
@@ -310,7 +318,7 @@ bn_nextafterf_up(float val)
     union flt_bits bits;
     int type = fpclassify(val);
 
-    if (type == FP_NAN || type == FP_INFINITE)
+    if (type == FP_NAN || (type == FP_INFINITE && val > 0.0f))
 	return val;
 
     if (type == FP_ZERO) {
@@ -319,7 +327,11 @@ bn_nextafterf_up(float val)
     }
 
     bits.f = val;
-    bits.i++; /* always moves toward +∞ */
+    if (val > 0.0f) {
+	bits.u++;
+    } else {
+	bits.u--;
+    }
     return bits.f;
 #endif
 }
@@ -334,7 +346,7 @@ bn_nextafterf_dn(float val)
     union flt_bits bits;
     int type = fpclassify(val);
 
-    if (type == FP_NAN || type == FP_INFINITE)
+    if (type == FP_NAN || (type == FP_INFINITE && val < 0.0f))
 	return val;
 
     /* unify both +0 and -0 into -0’s next subnormal */
@@ -345,7 +357,11 @@ bn_nextafterf_dn(float val)
     }
 
     bits.f = val;
-    bits.i--; /* always moves toward −∞ */
+    if (val > 0.0f) {
+	bits.u--;
+    } else {
+	bits.u++;
+    }
     return bits.f;
 #endif
 }
@@ -356,8 +372,10 @@ bn_ulp(double val)
 {
     double up;
 
-    if (isnan(val) || isinf(val))
+    if (isnan(val))
 	return val;
+    if (isinf(val))
+	return fabs(val);
 
     up = bn_nextafter_up(val);
     return fabs(up - val);
@@ -369,8 +387,10 @@ bn_ulpf(float val)
 {
     float up;
 
-    if (isnan(val) || isinf(val))
+    if (isnan(val))
 	return val;
+    if (isinf(val))
+	return fabsf(val);
 
     up = bn_nextafterf_up(val);
     return fabsf(up - val);

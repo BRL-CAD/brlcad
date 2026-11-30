@@ -55,13 +55,15 @@ __BEGIN_DECLS
  * ring of "triangular" pixels at the poles.  An alternative would be
  * to have the pole region map to a single pixel.
  *
- * Returns BN_SPM_NULL on error.
+ * N must be at least four and divisible by four.  elsize must be
+ * positive.  Returns BN_SPM_MAP_NULL on error.
  */
 BN_EXPORT extern bn_spm_map_t *bn_spm_init(int N, int elsize);
 
 /**
  *@brief
- * Free the storage associated with a sphere structure.
+ * Free the storage associated with a sphere structure.  A null pointer
+ * is accepted.
  */
 BN_EXPORT extern void bn_spm_free(bn_spm_map_t *mp);
 

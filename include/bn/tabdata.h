@@ -380,6 +380,10 @@ BN_EXPORT extern int bn_print_table_and_tabdata(const char *filename,
  */
 BN_EXPORT extern struct bn_tabdata *bn_read_table_and_tabdata(const char *filename);
 
+/**
+ * Read num serialized tabdata records for tabp.  num must be nonzero.
+ * Returns NULL for invalid sizes or I/O errors.
+ */
 BN_EXPORT extern struct bn_tabdata *bn_tabdata_binary_read(const char *filename,
 							   size_t num,
 							   const struct bn_table *tabp);
@@ -387,7 +391,7 @@ BN_EXPORT extern struct bn_tabdata *bn_tabdata_binary_read(const char *filename,
 /*
  *@brief
  *  Allocate storage for, and initialize, an array of 'num' data table
- *  structures.
+ *  structures.  num must be nonzero.
  *  This subroutine is provided because the bn_tabdata structures
  *  are variable length.
  */

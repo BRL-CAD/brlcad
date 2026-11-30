@@ -286,12 +286,17 @@ struct bn_soboldata *
 bn_sobol_create(unsigned int sdim, unsigned long seed)
 {
     struct bn_soboldata *s = NULL;
-    BU_ASSERT(sdim <= BN_SOBOL_MAXDIM);
+
+    if (!sdim || sdim > BN_SOBOL_MAXDIM)
+	return NULL;
 
     s = (struct bn_soboldata *)bu_calloc(1, sizeof(struct bn_soboldata), "sobol data");
     s->cvec = (double *)bu_calloc(SOBOL_MAXDIM, sizeof(double), "results array");
 
-    sobol_init(s, sdim, seed);
+    if (!sobol_init(s, sdim, seed)) {
+	bn_sobol_destroy(s);
+	return NULL;
+    }
 
     return s;
 }

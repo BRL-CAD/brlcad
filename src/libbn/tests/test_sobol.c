@@ -92,8 +92,16 @@ test_sobol_bounds(void)
     double ub[3] = {1.0, 20.0, 120.0};
     double *p1;
     double *p2;
+    struct bn_soboldata *invalid = NULL;
     int i;
     int j;
+
+    invalid = bn_sobol_create(0, 0UL);
+    if (invalid) {
+	report_failure(test, "bn_sobol_create accepted a zero dimension");
+	failures++;
+	bn_sobol_destroy(invalid);
+    }
 
     s1 = bn_sobol_create(3, 777UL);
     s2 = bn_sobol_create(3, 777UL);

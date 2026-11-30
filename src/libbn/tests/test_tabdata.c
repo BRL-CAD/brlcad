@@ -35,6 +35,7 @@ test_tabdata_io(void)
     struct bn_tabdata *data = NULL;
     struct bn_tabdata *text_read = NULL;
     struct bn_tabdata *bin_read = NULL;
+    struct bn_tabdata *zero_count = NULL;
     char table_path[MAXPATHLEN] = {0};
     char text_path[MAXPATHLEN] = {0};
     char bin_path[MAXPATHLEN] = {0};
@@ -93,6 +94,22 @@ test_tabdata_io(void)
 	failures++;
     }
 
+    zero_count = bn_tabdata_binary_read(bin_path, 0, table);
+    if (zero_count) {
+	report_failure(test, "bn_tabdata_binary_read accepted a zero record count");
+	failures++;
+	bn_tabdata_free(zero_count);
+	zero_count = NULL;
+    }
+
+    zero_count = bn_tabdata_malloc_array(table, 0);
+    if (zero_count) {
+	report_failure(test, "bn_tabdata_malloc_array accepted a zero record count");
+	failures++;
+	bn_tabdata_free(zero_count);
+	zero_count = NULL;
+    }
+
     bn_tabdata_constval(data, 2.5);
     if (!scalar_close(data->y[0], 2.5, 0.0) ||
 	!scalar_close(data->y[1], 2.5, 0.0) ||
@@ -116,6 +133,7 @@ cleanup:
 	bn_table_free((struct bn_table *)text_table);
     }
     if (bin_read) bn_tabdata_free(bin_read);
+    if (zero_count) bn_tabdata_free(zero_count);
     if (data) bn_tabdata_free(data);
     if (table) bn_table_free(table);
 
