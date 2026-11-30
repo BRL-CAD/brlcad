@@ -210,12 +210,13 @@ static size_t
 test_bu_ptbl_trunc(void)
 {
     struct bu_ptbl b;
-    long p;
+    long p, q;
     size_t i, how_many = DEFAULT_HOW_MANY, result;
 
     bu_ptbl_init(&b, 0, "test_bu_ptbl_trunc");
 
     p = 0x12;
+    q = 0x34;
 
     for (i = 0; i < how_many; i++) {
 	bu_ptbl_ins(&b, &p);
@@ -224,11 +225,52 @@ test_bu_ptbl_trunc(void)
     bu_ptbl_trunc(&b, 16);
     result = b.end == 16 ? BRLCAD_OK : BRLCAD_ERROR;
 
+    bu_ptbl_reset(&b);
+    bu_ptbl_ins(&b, &p);
+    bu_ptbl_ins(&b, &q);
+    bu_ptbl_trunc(&b, 1);
+    bu_ptbl_trunc(&b, 2);
+    if (b.end != 2 || b.buffer[1] != &q)
+	result = BRLCAD_ERROR;
+
     bu_ptbl_free(&b);
 
     printf("\nbu_ptbl_trunc ");
     printf(result == BRLCAD_OK ? "PASSED" : "FAILED");
     return result;
+}
+
+
+static int
+test_bu_ptbl_for(void)
+{
+    struct bu_ptbl b = BU_PTBL_INIT_ZERO;
+    long p = 0x12;
+    long **entry = NULL;
+    int count = 0;
+    int ret = BRLCAD_OK;
+
+    for (BU_PTBL_FOR(entry, (long **), &b)) {
+	count++;
+    }
+    for (BU_PTBL_FOR(entry, (long **), NULL)) {
+	count++;
+    }
+    if (count != 0)
+	ret = BRLCAD_ERROR;
+
+    bu_ptbl_init(&b, 1, "test_bu_ptbl_for");
+    bu_ptbl_ins(&b, &p);
+    for (BU_PTBL_FOR(entry, (long **), &b)) {
+	if (*entry != &p)
+	    ret = BRLCAD_ERROR;
+	count++;
+    }
+    if (count != 1)
+	ret = BRLCAD_ERROR;
+
+    bu_ptbl_free(&b);
+    return ret;
 }
 
 
@@ -244,7 +286,7 @@ main(int argc, char *argv[])
 	bu_setprogname(argv[0]);
 
     if (argc < 2) {
-	bu_exit(1, "Usage: %s (init|reset|ins|locate|rm|cat|trunc) [test_args...]\n", argv[0]);
+	bu_exit(1, "Usage: %s (init|reset|ins|locate|rm|cat|trunc|iter) [test_args...]\n", argv[0]);
     }
 
     if (BU_STR_EQUAL(argv[1], "init")) {
@@ -268,6 +310,8 @@ main(int argc, char *argv[])
 	ret = test_bu_ptbl_cat(argc > 2 ? BU_STR_EQUAL(argv[2], "uniq") : 0);
     } else if (BU_STR_EQUAL(argv[1], "trunc")) {
 	ret = test_bu_ptbl_trunc();
+    } else if (BU_STR_EQUAL(argv[1], "iter")) {
+	ret = test_bu_ptbl_for();
     }
 
     return ret;

@@ -250,6 +250,7 @@ void
 bu_pr_ptbl(const char *title, const struct bu_ptbl *tbl, int verbose)
 {
     register long **lp;
+    size_t i;
 
     BU_CK_PTBL(tbl);
 
@@ -258,8 +259,9 @@ bu_pr_ptbl(const char *title, const struct bu_ptbl *tbl, int verbose)
     if (!verbose)
 	return;
 
-    /* Go in ascending order */
-    for (lp = (long **)BU_PTBL_BASEADDR(tbl); lp <= (long **)BU_PTBL_LASTADDR(tbl); lp++) {
+
+    for (i = 0; i < tbl->end; i++) {
+	lp = &tbl->buffer[i];
 	if (*lp == 0) {
 	    bu_log("  %p NULL entry\n", (void *)*lp);
 	    continue;

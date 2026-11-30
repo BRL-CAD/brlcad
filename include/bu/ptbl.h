@@ -92,17 +92,17 @@ typedef struct bu_ptbl bu_ptbl_t;
 /*
  * For those routines that have to "peek" into the ptbl a little bit.
  */
-#define BU_PTBL_LEN(ptbl)		(((uintptr_t)(ptbl) != (uintptr_t)NULL)?(ptbl)->end:0)
-#define BU_PTBL_TEST(ptbl)		(((uintptr_t)(ptbl) != (uintptr_t)NULL)?(ptbl)->l.magic == BU_PTBL_MAGIC:0)
+#define BU_PTBL_LEN(ptbl)		(((struct bu_ptbl *)(ptbl) != NULL)?((struct bu_ptbl *)(ptbl))->end:0)
+#define BU_PTBL_TEST(ptbl)		(((struct bu_ptbl *)(ptbl) != NULL)?((struct bu_ptbl *)(ptbl))->l.magic == BU_PTBL_MAGIC:0)
 #define BU_PTBL_GET(ptbl, i)		((ptbl)->buffer[(i)])
 #define BU_PTBL_SET(ptbl, i, val)	((ptbl)->buffer[(i)] = (long*)(val))
 
-/** DEPRECATED */
+/** @deprecated Use BU_PTBL_LEN instead. */
 #define BU_PTBL_END(ptbl)	((ptbl)->end)
-/** DEPRECATED */
-#define BU_PTBL_BASEADDR(ptbl)	(((uintptr_t)(ptbl) != (uintptr_t)NULL)?(ptbl)->buffer:NULL)
-/** DEPRECATED */
-#define BU_PTBL_LASTADDR(ptbl)	(((uintptr_t)(ptbl) != (uintptr_t)NULL)?(ptbl)->buffer + (ptbl)->end - 1:NULL)
+/** @deprecated Use BU_PTBL_LEN with BU_PTBL_GET instead. */
+#define BU_PTBL_BASEADDR(ptbl)	(((struct bu_ptbl *)(ptbl) != NULL)?((struct bu_ptbl *)(ptbl))->buffer:NULL)
+/** @deprecated Only valid for nonempty tables.  Use BU_PTBL_FOR instead. */
+#define BU_PTBL_LASTADDR(ptbl)	(((struct bu_ptbl *)(ptbl) != NULL)?((struct bu_ptbl *)(ptbl))->buffer + ((struct bu_ptbl *)(ptbl))->end - 1:NULL)
 
 /**
  * A handy way to visit all the elements of the table is:
@@ -117,7 +117,8 @@ typedef struct bu_ptbl bu_ptbl_t;
  * }
  */
 #define BU_PTBL_FOR(ip, cast, ptbl)	\
-    ip = cast BU_PTBL_LASTADDR(ptbl); ip >= cast BU_PTBL_BASEADDR(ptbl); ip--
+    size_t _bu_ptbl_index = BU_PTBL_LEN(ptbl); \
+    _bu_ptbl_index > 0 && (((ip) = cast &(((struct bu_ptbl *)(ptbl))->buffer[--_bu_ptbl_index])), 1);
 
 /**
  * This collection of routines implements a "pointer table" data
@@ -226,7 +227,10 @@ BU_EXPORT extern void bu_pr_ptbl(const char *title,
 				 int verbose);
 
 /**
- * truncate a bu_ptbl to the specified size.
+ * Set the logical size of a bu_ptbl to the specified size.  end may increase
+ * the current logical size up to the allocated capacity, restoring retained
+ * entries from an earlier truncation.  A request larger than the allocated
+ * capacity leaves the table unchanged.
  */
 BU_EXPORT extern void bu_ptbl_trunc(struct bu_ptbl *tbl, size_t end);
 

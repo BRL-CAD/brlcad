@@ -816,6 +816,7 @@ brlcad_add_test(NAME bu_ptbl_cat COMMAND bu_test test_ptbl cat)
 brlcad_add_test(NAME bu_ptbl_cat_uniq COMMAND bu_test test_ptbl cat uniq)
 
 brlcad_add_test(NAME bu_ptbl_trunc COMMAND bu_test test_ptbl trunc)
+brlcad_add_test(NAME bu_ptbl_iter COMMAND bu_test test_ptbl iter)
 
 #
 #  *********** test_hook.c tests ************
