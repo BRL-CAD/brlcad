@@ -50,6 +50,10 @@
 
 __BEGIN_DECLS
 
+/**
+ * The generator state is process-global.  Seeding or sampling from one
+ * caller affects all callers, and concurrent calls are not thread-safe.
+ */
 BN_EXPORT extern double bn_randmt(void);
 BN_EXPORT extern void bn_randmt_seed(unsigned long seed);
 

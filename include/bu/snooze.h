@@ -33,18 +33,20 @@
 __BEGIN_DECLS
 
 /**
- * Convert seconds to microseconds
+ * Convert seconds to microseconds.
  */
 #define BU_SEC2USEC(sec) (1000000LL * (sec))
 
 
 /**
- * suspend the current thread for at least the specified number of
- * microseconds.
+ * Suspend the calling thread for at least the specified number of
+ * microseconds.  System scheduling may extend the observed delay.
  *
- * this is a portability replacement for usleep(3).
+ * This is a portability replacement for usleep(3).  A zero duration
+ * succeeds without an intentional delay; negative durations are invalid.
  *
- * returns 0 on success, non-zero on error
+ * @return BRLCAD_OK unless \p useconds is negative, in which case
+ * BRLCAD_ERROR is returned.
  */
 BU_EXPORT extern int bu_snooze(int64_t useconds);
 

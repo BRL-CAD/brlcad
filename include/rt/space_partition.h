@@ -128,7 +128,9 @@ RT_EXPORT extern void rt_cut_extend(union cutter *cutp,
 /**
  * Return pointer to cell 'n' along a given ray.  Used for debugging
  * of how space partitioning interacts with shootray.  Intended to
- * mirror the operation of rt_shootray().  The first cell is 0.
+ * mirror the operation of rt_shootray().  The first cell is 0.  A
+ * negative index, or an index beyond the cells visited by the ray,
+ * returns CUTTER_NULL.
  */
 RT_EXPORT extern const union cutter *rt_cell_n_on_ray(struct application *ap,
 						      int n);

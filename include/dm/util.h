@@ -34,6 +34,12 @@
 
 __BEGIN_DECLS
 
+/**
+ * Return a hash of drawing-relevant generic and backend display-manager state.
+ *
+ * The display-manager name and dirty flag are intentionally excluded.  Returns
+ * 0 when dmp is NULL or hash initialization fails.
+ */
 DM_EXPORT unsigned long long dm_hash(struct dm *dmp);
 
 DM_EXPORT void dm_generic_hook(const struct bu_structparse *sdp, const char *name, void *base, const char *value, void *data);

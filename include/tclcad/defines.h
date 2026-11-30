@@ -32,8 +32,8 @@
 #include "common.h"
 
 /* Tcl_CreateFileHandler is not implemented by every Tcl notifier.  Keep the
- * platform test here so libtclcad code can select the required event I/O
- * mechanism by capability instead of scattering OS tests. */
+ * platform selection here so libtclcad code can choose its event I/O backend
+ * without scattering OS-specific tests. */
 #if defined(_WIN32) && !defined(__CYGWIN__)
 #  define USE_TCL_CHAN 1
 #endif
@@ -86,7 +86,7 @@ __BEGIN_DECLS
 #define TCLCAD_OBJ_FB_MODE_INTERLAY 2
 #define TCLCAD_OBJ_FB_MODE_OVERLAY  3
 
-/* Use fbserv */
+/* Framebuffer server support is enabled unconditionally. */
 #define USE_FBSERV 1
 
 __END_DECLS

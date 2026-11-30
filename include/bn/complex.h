@@ -70,8 +70,9 @@ typedef struct bn_complex {
  *@brief
  * Divide one complex by another
  *
- * bn_cx_div(&a, &b).  divides a by b.  Zero divisor fails.  a and b
- * may coincide.  Result stored in a.
+ * bn_cx_div(&a, &b) divides a by b.  a and b may coincide and the
+ * result is stored in a.  A zero divisor is reported and stores the
+ * legacy sentinel {1e20, 1e20}; it does not produce IEEE infinity.
  */
 BN_EXPORT extern void bn_cx_div(bn_complex_t *ap,
 				const bn_complex_t *bp);

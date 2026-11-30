@@ -143,7 +143,10 @@ BG_EXPORT extern int bg_pca_accumulator_frame(
  * @brief
  * Perform a Principal Component Analysis on a set of points.
  *
- * Outputs are a center point and XYZ vectors for the coordinate system.
+ * Outputs are a center point and XYZ vectors for the coordinate system.  The
+ * axes are orthonormal and ordered from greatest to least variation.  Equal
+ * or zero-variation directions are not uniquely defined; rank-deficient
+ * inputs, including a single point, still produce an orthonormal basis.
  *
  * @param[out]	c	Origin of aligned coordinate system
  * @param[out]	xaxis	Vector of X axis of aligned coordinate system (unit length)
@@ -151,6 +154,8 @@ BG_EXPORT extern int bg_pca_accumulator_frame(
  * @param[out]	zaxis	Vector of Z axis of aligned coordinate system (unit length)
  * @param[in]	npnts	Number of points in input pnts array
  * @param[in]	pnts	Array of points to analyze
+ *
+ * All input coordinates must be finite.
  *
  * @return BRLCAD_OK success
  * @return BRLCAD_ERROR if inputs are invalid or calculation fails

@@ -37,7 +37,7 @@
  * 2.  The application will provide a do_view_changed slot, whose
  * responsibility is to issue a view_update signal in response to signals of
  * view changes from widgets.  The application should connect the view_changed
- * signal to from any widgets that potentially have an impact on the view to
+ * signals from any widgets that potentially have an impact on the view to
  * this slot.
  *
  * 3.  The widgets will provide a view_changed signal, which is emitted by the

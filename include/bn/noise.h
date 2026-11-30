@@ -66,18 +66,16 @@ BN_EXPORT extern void bn_noise_init(void);
  */
 BN_EXPORT extern double bn_noise_perlin(point_t pt);
 
-/* FIXME: Why isn't the result listed first? */
-
 /**
- * Vector-valued "Noise"
+ * Vector-valued noise.  The result is the second argument for legacy
+ * compatibility.
  */
 BN_EXPORT extern void bn_noise_vec(point_t point,
 				   point_t result);
 
 /**
  * @brief
- * Procedural fBm evaluated at "point"; returns value stored in
- * "value".
+ * Procedural fBm evaluated at "point"; returns the noise value.
  *
  * @param point          location to sample noise
  * @param h_val      fractal increment parameter

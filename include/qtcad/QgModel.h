@@ -25,7 +25,7 @@
  * for BRL-CAD hierarchy visualization the most natural fit in Qt is to define
  * a Qt Model that corresponds to the .g data.  There are challenges in
  * defining such a model that aren't immediately apparent, and they complicate
- * the implication considerably.  In essence it is necessary to translate
+ * the implementation considerably.  In essence it is necessary to translate
  * BRL-CAD's data concepts to those needed by Qt and vice versa.  To attempt
  * to articulate the motivations for the model as defined here, the following
  * discussion tries to detail the issues encountered.
@@ -148,7 +148,7 @@ class QTCAD_EXPORT QgItem
 	 * of the separation between view and model, but the alternative -
 	 * storing a map in the view class or the selection proxy model
 	 * where we can set and store these flags - is a fair bit more
-	 * involved.  Give we already have some separation between this logic
+	 * involved.  Given we already have some separation between this logic
 	 * and the instance logic which is the real wrapper around the .g
 	 * information, going with the simple approach for now. */
 	/** Return whether a view has marked this hierarchy item open. */
@@ -234,7 +234,7 @@ class QTCAD_EXPORT QgItem
  * tree that are NOT the same model items by virtue of having different B
  * parent instances further up in the hierarchy: Au[M1]B and Au[M2]B.
  *
- * To with this the primary model hierarchy is an items hierarchy which holds
+ * To handle this the primary model hierarchy is an items hierarchy which holds
  * QgItems that encode a reference to an instance and the parent/child data
  * specific to an individual place in the hierarchy.  It is a QgItem, not an
  * instance, which can correspond to a row in a Qt abstract model.  QgItems are
@@ -395,7 +395,7 @@ class QTCAD_EXPORT QgModel : public QAbstractItemModel
 	// its awareness of what is drawn
 	void view_changed(QgViewUpdateFlags);
 
-	// Let the tree view know it has highlighting work to do it wouldn't
+	// Let the tree view know it has highlighting work to do that it wouldn't
 	// otherwise see
 	void check_highlights();
 

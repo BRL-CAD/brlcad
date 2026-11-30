@@ -38,7 +38,8 @@
  *     need_update(QgViewUpdateFlags) slot, and filter->sketch_changed()
  *     to whatever slot performs a
  *     wireframe refresh.
- *  6. To switch mode, clear the old filter and install the new one.
+ *  6. To switch mode, remove the old filter with clear_event_filter() before
+ *     deleting it, then install the new one.
  *
  * The demo program src/libqtcad/tests/qsketch.cpp shows a complete
  * integration.
@@ -127,8 +128,7 @@ public:
 			fastf_t snap_px = 10.0,
 			int *snapped_idx = NULL) const;
 
-    /* Make eventFilter virtual so callers can store a base-class pointer
-     * and swap derived implementations without an explicit cast. */
+    /* QObject dispatches eventFilter through this base-class override. */
     bool eventFilter(QObject *, QEvent *) override { return false; }
 
 signals:
@@ -206,8 +206,8 @@ private:
  *
  * Each left button press adds a vertex at the cursor's sketch-plane UV
  * position using ECMD_SKETCH_ADD_VERTEX and selects it (curr_vert is
- * updated).  The newly placed vertex index is reported via
- * sketch_changed() so the application can update its vertex table.
+ * updated).  sketch_changed() then notifies the application to query the
+ * updated rt_edit state and refresh its vertex table.
  *
  * This mode is the building block for interactive segment creation:
  * the application places vertices and then calls an append command.

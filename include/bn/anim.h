@@ -176,6 +176,9 @@ BN_EXPORT extern void anim_tran(mat_t m);
  * then x. The angles are stored in radians as a vector in the order
  * x, y, z. A return value of ERROR1 means that arbitrary assumptions
  * were necessary. ERROR2 means that the conversion failed.
+ * The function retains process-global prior-output state to resolve
+ * ambiguous rotations, so independent sequences must not be interleaved
+ * and concurrent calls are not thread-safe.
  */
 BN_EXPORT extern int anim_mat2zyx(const mat_t viewrot,
 				  vect_t angle);
@@ -188,6 +191,9 @@ BN_EXPORT extern int anim_mat2zyx(const mat_t viewrot,
  * z-axis. The angles are stored in radians as a vector in the order
  * y, p, r.  A return of ERROR1 means that arbitrary assumptions were
  * necessary.  ERROR2 means that the conversion failed.
+ * The function retains process-global prior-output state to resolve
+ * ambiguous rotations, so independent sequences must not be interleaved
+ * and concurrent calls are not thread-safe.
  */
 BN_EXPORT extern int anim_mat2ypr(mat_t viewrot,
 				  vect_t angle);
@@ -199,6 +205,8 @@ BN_EXPORT extern int anim_mat2ypr(mat_t viewrot,
  * the order x, y, z, w.  The algorithm is from Ken Shoemake,
  * Animating Rotation with Quaternion Curves, 1985 SIGGraph Conference
  * Proceeding, p.245.
+ * The function retains process-global prior-output state to select a
+ * continuous quaternion sign, so concurrent calls are not thread-safe.
  */
 BN_EXPORT extern int anim_mat2quat(quat_t quat,
 				   const mat_t viewrot);
@@ -344,6 +352,8 @@ BN_EXPORT extern void anim_dirn2mat(mat_t m,
  * matrix, and the remembered value of the current position, as
  * arguments; return 1 as the normal value, and 0 when there is not
  * yet information to remember.
+ * This function stores its sequence state globally; separate steering
+ * sequences must not be interleaved and concurrent calls are not safe.
  */
 BN_EXPORT extern int anim_steer_mat(mat_t mat,
 				    vect_t point,

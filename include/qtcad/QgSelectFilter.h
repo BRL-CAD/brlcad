@@ -62,9 +62,10 @@ class QTCAD_EXPORT QgSelectFilter : public QObject
 	struct bview *v = NULL;
 
 	// Whenever we're doing selections, we may want either all the objects
-	// that match the selection criteria, or just the "closest" object.
-	// Default behavior is to return everything, but this flag allows the
-	// caller to request the more limited result as well.
+	// that match the selection criteria, or just the closest object.  Point
+	// selection determines closeness from object bounding boxes.  Default
+	// behavior is to return everything, but this flag requests the more
+	// limited result.
 	bool first_only = false;
 
     signals:

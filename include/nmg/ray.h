@@ -319,6 +319,10 @@ NMG_EXPORT extern int nmg_class_ray_vs_shell(struct nmg_ray *rp,
                                              struct bu_list *vlfree,
                                              const struct bn_tol *tol);
 
+/**
+ * Intersect a ray with an NMG model.  Linear edge geometry is processed, but
+ * CNURB edge geometry is currently skipped.
+ */
 NMG_EXPORT extern void nmg_isect_ray_model(struct nmg_ray_data *rd, struct bu_list *vlfree);
 
 __END_DECLS
