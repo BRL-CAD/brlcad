@@ -55,6 +55,9 @@ test_vlb_api(void)
     unsigned char large[600];
     unsigned char expected[603];
     unsigned char file_buf[603];
+    unsigned char alias_data[] = {'a', 'b', 'c', 'd', 'e', 'f', 'g'};
+    unsigned char alias_expected[sizeof(alias_data) * 2];
+    struct bu_vlb alias = BU_VLB_INIT_ZERO;
     FILE *fp = NULL;
     size_t i;
     size_t read_cnt = 0;
@@ -84,6 +87,22 @@ test_vlb_api(void)
     TEST_API_CHECK(vlb.bufCapacity >= sizeof(expected), "vlb capacity should grow to fit written data");
     TEST_API_CHECK(memcmp(bu_vlb_addr(&vlb), expected, sizeof(expected)) == 0,
 		   "vlb bytes should preserve write order");
+
+    memcpy(alias_expected, alias_data, sizeof(alias_data));
+    memcpy(alias_expected + sizeof(alias_data), alias_data, sizeof(alias_data));
+    bu_vlb_initialize(&alias, sizeof(alias_data) + 1);
+    bu_vlb_write(&alias, alias_data, sizeof(alias_data));
+    bu_vlb_write(&alias, bu_vlb_addr(&alias), bu_vlb_buflen(&alias));
+    TEST_API_CHECK(bu_vlb_buflen(&alias) == sizeof(alias_expected),
+		   "self append should retain all VLB bytes");
+    TEST_API_CHECK(memcmp(bu_vlb_addr(&alias), alias_expected,
+		   sizeof(alias_expected)) == 0,
+		   "self append should remain valid after VLB growth");
+    bu_vlb_reset(&alias);
+    bu_vlb_write(&alias, NULL, 0);
+    TEST_API_CHECK(bu_vlb_buflen(&alias) == 0,
+		   "zero-length write should leave the VLB unchanged");
+    bu_vlb_free(&alias);
 
     fp = tmpfile();
     TEST_API_CHECK(fp != NULL, "tmpfile failed");

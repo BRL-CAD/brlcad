@@ -102,11 +102,15 @@ BU_EXPORT extern void bu_vlb_initialize(struct bu_vlb *vlb,
  * additional memory will be allocated.
  *
  * @param vlb Pointer to the bu_vlb structure to receive the bytes
- * @param start Pointer to the first byte to be copied to the bu_vlb structure
+ * @param start Pointer to the first byte to be copied to the bu_vlb structure.
+ *              It may refer to bytes already stored in vlb.
  * @param len The number of bytes to copy to the bu_vlb structure
+ *
+ * start must point to at least len readable bytes when len is nonzero.  A
+ * zero-length write is a no-op and permits a NULL start pointer.
  */
 BU_EXPORT extern void bu_vlb_write(struct bu_vlb *vlb,
-				   unsigned char *start,
+				   const unsigned char *start,
 				   size_t len);
 
 /**
