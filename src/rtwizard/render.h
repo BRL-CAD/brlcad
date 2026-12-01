@@ -40,12 +40,17 @@ int rtwizard_render(const struct rtwizard_settings *settings, char picture_type,
     char **errmsg);
 
 struct rtwizard_preview *rtwizard_preview_start(const struct rtwizard_settings *settings,
-    char picture_type, char **errmsg);
+    char picture_type, int full_render, char **errmsg);
 int rtwizard_preview_poll(struct rtwizard_preview *preview, int *running, int *ready,
     int *total, char **errmsg);
 const char *rtwizard_preview_directory(const struct rtwizard_preview *preview);
 int rtwizard_preview_cancel(struct rtwizard_preview *preview, char **errmsg);
+int rtwizard_preview_save(struct rtwizard_preview *preview, const char *filename,
+    char **errmsg);
+int rtwizard_preview_save_poll(struct rtwizard_preview *preview, int *running,
+    char **errmsg);
 void rtwizard_preview_destroy(struct rtwizard_preview *preview);
+int rtwizard_temp_cleanup(int *removed, int *active, int *failed, char **errmsg);
 
 int rtwizard_fbserv_start(char *target, size_t target_size, int width,
     int height, const char *device, int port, char **errmsg);

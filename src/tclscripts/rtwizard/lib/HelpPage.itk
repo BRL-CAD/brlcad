@@ -312,7 +312,7 @@ namespace eval RtWizard {
 	    Level1Tag
 
 	$t insert insert \
-	    "When all of the MGED pages have been configured, the Render menu becomes active. The Render menu contains two entries, preview and full-size. Selecting full-size will generate an image of the size specified on the framebuffer page to the specified framebuffer device. Selecting preview will generate a one-quarter size image to the screen. For example, a 1024x1024 image will preview at 512x512.\n\nNote that line drawings are always one pixel wide, thus the smaller the image, the more dominant the lines appear.\n\n" \
+	    "When all of the MGED pages have been configured, the Render menu becomes active. Preview and Full-Size both open the RtWizard render viewer. Preview uses reduced dimensions for a faster result, while Full-Size uses the dimensions specified on the framebuffer page. The viewer displays completed frames as rendering proceeds and can save the finished image or animation with Save As. If a file output was selected before a full-size render, RtWizard also publishes the completed result to that file.\n\nNote that line drawings are always one pixel wide, thus the smaller the image, the more dominant the lines appear.\n\n" \
 	    NormalTag
 
 

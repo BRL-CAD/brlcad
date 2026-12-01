@@ -13,14 +13,25 @@ string(REGEX REPLACE "${BIN_DIR}$" "" RDIR "${BDIR}")
 set(SRCFILE "${RDIR}/${INPUTFILE}")
 
 set(ANIM "${TEST_DIR}/rtwizard_cut.apng")
+set(GIF "${TEST_DIR}/rtwizard_cut.gif")
+set(WORKER_GIF "${TEST_DIR}/rtwizard_cut_worker.gif")
+set(WORKER_STILL "${TEST_DIR}/frame-000001.png")
+set(WORKER_DIR "${TEST_DIR}/rtwizard_cut_worker_frames")
 set(STILL "${TEST_DIR}/rtwizard_cut_still.pix")
 set(FIRST "${TEST_DIR}/rtwizard_cut_first.pix")
 set(LAST "${TEST_DIR}/rtwizard_cut_last.pix")
 set(PREFIX "${TEST_DIR}/rtwizard_cut_frame_")
-file(REMOVE "${ANIM}" "${STILL}" "${FIRST}" "${LAST}")
+set(GIF_PREFIX "${TEST_DIR}/rtwizard_cut_gif_frame_")
+file(REMOVE "${ANIM}" "${GIF}" "${WORKER_GIF}" "${WORKER_STILL}" "${STILL}" "${FIRST}" "${LAST}")
+file(REMOVE_RECURSE "${WORKER_DIR}")
+file(MAKE_DIRECTORY "${WORKER_DIR}")
 file(GLOB OLD_FRAMES "${PREFIX}*")
+file(GLOB OLD_GIF_FRAMES "${GIF_PREFIX}*")
 if(OLD_FRAMES)
   file(REMOVE ${OLD_FRAMES})
+endif()
+if(OLD_GIF_FRAMES)
+  file(REMOVE ${OLD_GIF_FRAMES})
 endif()
 
 execute_process(
@@ -47,6 +58,52 @@ if(extract_result OR NOT FRAME_COUNT EQUAL 3)
 endif()
 list(GET FRAMES 0 FIRST_PNG)
 list(GET FRAMES 2 LAST_PNG)
+
+execute_process(
+  COMMAND "${RTWIZ}" --no-gui -i "${SRCFILE}" -o "${GIF}"
+          -c component -s 64 --cut-steps 3 --benchmark
+  RESULT_VARIABLE gif_result
+  OUTPUT_VARIABLE gif_log
+  ERROR_VARIABLE gif_log
+)
+if(gif_result OR NOT EXISTS "${GIF}")
+  message(FATAL_ERROR "rtwizard GIF generation failed (${gif_result}):\n${gif_log}")
+endif()
+execute_process(
+  COMMAND "${ICV_EXEC}" anim extract "${GIF}" "${GIF_PREFIX}"
+  RESULT_VARIABLE gif_extract_result
+  OUTPUT_VARIABLE gif_extract_log
+  ERROR_VARIABLE gif_extract_log
+)
+file(GLOB GIF_FRAMES "${GIF_PREFIX}*_ctrl.png")
+list(LENGTH GIF_FRAMES GIF_FRAME_COUNT)
+if(gif_extract_result OR NOT GIF_FRAME_COUNT EQUAL 3)
+  message(FATAL_ERROR "Expected 3 extracted GIF frames, found ${GIF_FRAME_COUNT}:\n${gif_extract_log}")
+endif()
+
+execute_process(
+  COMMAND "${RTWIZ}" --no-gui --preview-worker -i "${SRCFILE}" -o "${WORKER_GIF}"
+          --frame-dir "${WORKER_DIR}" -c component -s 64 --cut-steps 3 --benchmark
+  RESULT_VARIABLE worker_result
+  OUTPUT_VARIABLE worker_log
+  ERROR_VARIABLE worker_log
+)
+file(GLOB WORKER_FRAMES "${WORKER_DIR}/frame-*.png")
+list(LENGTH WORKER_FRAMES WORKER_FRAME_COUNT)
+if(worker_result OR NOT EXISTS "${WORKER_GIF}" OR NOT WORKER_FRAME_COUNT EQUAL 3)
+  message(FATAL_ERROR "Full-size animation worker failed (${worker_result}, ${WORKER_FRAME_COUNT} frames):\n${worker_log}")
+endif()
+
+execute_process(
+  COMMAND "${RTWIZ}" --no-gui --preview-worker -i "${SRCFILE}" -o "${WORKER_STILL}"
+          -c component -s 64 --benchmark
+  RESULT_VARIABLE still_worker_result
+  OUTPUT_VARIABLE still_worker_log
+  ERROR_VARIABLE still_worker_log
+)
+if(still_worker_result OR NOT EXISTS "${WORKER_STILL}")
+  message(FATAL_ERROR "Still-image preview worker failed (${still_worker_result}):\n${still_worker_log}")
+endif()
 
 execute_process(
   COMMAND "${RTWIZ}" --no-gui -i "${SRCFILE}" -o "${STILL}"
@@ -78,4 +135,5 @@ if(last_convert_result OR stat_result OR stat_log MATCHES "Min[ \t]+255[ \t]+255
   message(FATAL_ERROR "The final animation frame is fully clipped:\n${stat_log}")
 endif()
 
-file(REMOVE "${ANIM}" "${STILL}" "${FIRST}" "${LAST}" ${FRAMES})
+file(REMOVE "${ANIM}" "${GIF}" "${WORKER_GIF}" "${WORKER_STILL}" "${STILL}" "${FIRST}" "${LAST}" ${FRAMES} ${GIF_FRAMES})
+file(REMOVE_RECURSE "${WORKER_DIR}")

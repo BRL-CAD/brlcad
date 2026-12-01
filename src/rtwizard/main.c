@@ -759,7 +759,7 @@ rtwizard_anim_only_path(const char *path)
 {
     const char *ext = strrchr(path, '.');
     return (ext && (BU_STR_EQUIV(ext, ".apng") || BU_STR_EQUIV(ext, ".avi") ||
-	BU_STR_EQUIV(ext, ".mjpg")));
+	BU_STR_EQUIV(ext, ".mjpg") || BU_STR_EQUIV(ext, ".gif")));
 }
 
 
@@ -820,6 +820,8 @@ rtwizard_anim_format(const char *path)
 	return ICV_ANIM_APNG;
     if (BU_STR_EQUIV(ext, ".avi") || BU_STR_EQUIV(ext, ".mjpg"))
 	return ICV_ANIM_MJPG;
+    if (BU_STR_EQUIV(ext, ".gif"))
+	return ICV_ANIM_GIF;
 
     return ICV_ANIM_UNKNOWN;
 }
@@ -943,13 +945,35 @@ rtwizard_dict_objects(Tcl_Interp *interp, Tcl_Obj *dict, const char *key, struct
 
 struct rtwizard_gui {
     const struct rtwizard_settings *initial;
-    struct rtwizard_preview *preview;
+    struct rtwizard_preview *session;
 };
+
+
+static void
+rtwizard_tcl_progress(void *data, int completed, int total)
+{
+    Tcl_Interp *interp = (Tcl_Interp *)data;
+    Tcl_Obj *command[3];
+    int i;
+
+    command[0] = Tcl_NewStringObj("::RtWizard::renderProgress", -1);
+    command[1] = Tcl_NewIntObj(completed);
+    command[2] = Tcl_NewIntObj(total);
+    for (i = 0; i < 3; i++)
+	Tcl_IncrRefCount(command[i]);
+    if (Tcl_EvalObjv(interp, 3, command, TCL_EVAL_GLOBAL) != TCL_OK)
+	bu_log("RtWizard progress update failed: %s\n", Tcl_GetStringResult(interp));
+    Tcl_ResetResult(interp);
+    for (i = 0; i < 3; i++)
+	Tcl_DecrRefCount(command[i]);
+}
 
 
 static int
 rtwizard_render_cmd(ClientData client_data, Tcl_Interp *interp, int objc, Tcl_Obj *const objv[])
 {
+    static const char *const background_modes[] = {"preview", "render", NULL};
+    enum {BACKGROUND_PREVIEW, BACKGROUND_RENDER};
     struct rtwizard_gui *gui = (struct rtwizard_gui *)client_data;
     struct rtwizard_settings *s = NULL;
     Tcl_Obj *obj = NULL;
@@ -958,14 +982,16 @@ rtwizard_render_cmd(ClientData client_data, Tcl_Interp *interp, int objc, Tcl_Ob
     char *render_error = NULL;
     int width;
     int height;
-    int preview = 0;
+    int background = -1;
     int status = TCL_ERROR;
 
     if (objc != 3 && objc != 4) {
-	Tcl_WrongNumArgs(interp, 1, objv, "type render_settings ?preview?");
+	Tcl_WrongNumArgs(interp, 1, objv, "type render_settings ?preview|render?");
 	return TCL_ERROR;
     }
-    if (objc == 4 && Tcl_GetBooleanFromObj(interp, objv[3], &preview) != TCL_OK)
+
+    if (objc == 4 && Tcl_GetIndexFromObj(interp, objv[3], background_modes,
+	    "background mode", TCL_EXACT, &background) != TCL_OK)
 	return TCL_ERROR;
     type_string = Tcl_GetString(objv[1]);
     if (strlen(type_string) != 1 || type_string[0] < 'A' || type_string[0] > 'F') {
@@ -1033,20 +1059,26 @@ rtwizard_render_cmd(ClientData client_data, Tcl_Interp *interp, int objc, Tcl_Ob
 	goto cleanup;
     s->benchmark = obj && Tcl_GetCharLength(obj) > 0;
 
-    if (preview) {
-	if (gui->preview) {
-	    Tcl_SetObjResult(interp, Tcl_NewStringObj("Close the current animation preview first.", -1));
+    if (background >= 0) {
+	if (gui->session) {
+	    Tcl_SetObjResult(interp, Tcl_NewStringObj("Close the current render window first.", -1));
 	    goto cleanup;
 	}
-	gui->preview = rtwizard_preview_start(s, type, &render_error);
-	if (gui->preview) {
-	    Tcl_SetObjResult(interp, Tcl_NewStringObj(rtwizard_preview_directory(gui->preview), -1));
+	gui->session = rtwizard_preview_start(s, type,
+	    background == BACKGROUND_RENDER, &render_error);
+	if (gui->session) {
+	    Tcl_SetObjResult(interp, Tcl_NewStringObj(rtwizard_preview_directory(gui->session), -1));
 	    status = TCL_OK;
 	    goto cleanup;
 	}
-    } else if (rtwizard_render(s, type, NULL, NULL, &render_error) == BRLCAD_OK) {
-	status = TCL_OK;
-	goto cleanup;
+    } else {
+	const struct rtwizard_render_callbacks callbacks = {
+	    NULL, rtwizard_tcl_progress, NULL, NULL
+	};
+	if (rtwizard_render(s, type, &callbacks, interp, &render_error) == BRLCAD_OK) {
+	    status = TCL_OK;
+	    goto cleanup;
+	}
     }
     Tcl_SetObjResult(interp, Tcl_NewStringObj(render_error ? render_error : "render failed", -1));
 
@@ -1058,40 +1090,51 @@ cleanup:
 
 
 static int
-rtwizard_preview_cmd(ClientData client_data, Tcl_Interp *interp, int objc, Tcl_Obj *const objv[])
+rtwizard_session_cmd(ClientData client_data, Tcl_Interp *interp, int objc, Tcl_Obj *const objv[])
 {
-    static const char *const actions[] = {"poll", "cancel", "release", NULL};
-    enum {PREVIEW_POLL, PREVIEW_CANCEL, PREVIEW_RELEASE};
+    static const char *const actions[] = {"poll", "cancel", "save", "save_poll", "release", NULL};
+    enum {SESSION_POLL, SESSION_CANCEL, SESSION_SAVE, SESSION_SAVE_POLL, SESSION_RELEASE};
     struct rtwizard_gui *gui = (struct rtwizard_gui *)client_data;
     char *error = NULL;
     int action;
     int result = BRLCAD_OK;
-    if (objc != 2) {
-	Tcl_WrongNumArgs(interp, 1, objv, "poll|cancel|release");
+    if (objc < 2 || objc > 3) {
+	Tcl_WrongNumArgs(interp, 1, objv, "poll|cancel|save filename|save_poll|release");
 	return TCL_ERROR;
     }
     if (Tcl_GetIndexFromObj(interp, objv[1], actions, "action", TCL_EXACT, &action) != TCL_OK)
 	return TCL_ERROR;
-    if (!gui->preview) {
-	Tcl_SetObjResult(interp, Tcl_NewStringObj("No animation preview is open.", -1));
+    if (!gui->session) {
+	Tcl_SetObjResult(interp, Tcl_NewStringObj("No render session is open.", -1));
 	return TCL_ERROR;
     }
-    if (action == PREVIEW_POLL) {
+    if ((action == SESSION_SAVE && objc != 3) || (action != SESSION_SAVE && objc != 2)) {
+	Tcl_WrongNumArgs(interp, 1, objv, "poll|cancel|save filename|save_poll|release");
+	return TCL_ERROR;
+    }
+    if (action == SESSION_POLL) {
 	int running, ready, total;
-	result = rtwizard_preview_poll(gui->preview, &running, &ready, &total, &error);
+	result = rtwizard_preview_poll(gui->session, &running, &ready, &total, &error);
 	if (result == BRLCAD_OK) {
 	    Tcl_Obj *values[] = {Tcl_NewBooleanObj(running), Tcl_NewIntObj(ready), Tcl_NewIntObj(total)};
 	    Tcl_SetObjResult(interp, Tcl_NewListObj(3, values));
 	}
-    } else if (action == PREVIEW_CANCEL) {
-	result = rtwizard_preview_cancel(gui->preview, &error);
+    } else if (action == SESSION_CANCEL) {
+	result = rtwizard_preview_cancel(gui->session, &error);
+    } else if (action == SESSION_SAVE) {
+	result = rtwizard_preview_save(gui->session, Tcl_GetString(objv[2]), &error);
+    } else if (action == SESSION_SAVE_POLL) {
+	int running;
+	result = rtwizard_preview_save_poll(gui->session, &running, &error);
+	if (result == BRLCAD_OK)
+	    Tcl_SetObjResult(interp, Tcl_NewBooleanObj(running));
     } else {
-	rtwizard_preview_destroy(gui->preview);
-	gui->preview = NULL;
+	rtwizard_preview_destroy(gui->session);
+	gui->session = NULL;
     }
     if (result != BRLCAD_OK) {
-	Tcl_SetObjResult(interp, Tcl_NewStringObj(error ? error : "animation preview failed", -1));
-	bu_free(error, "animation preview error");
+	Tcl_SetObjResult(interp, Tcl_NewStringObj(error ? error : "render session failed", -1));
+	bu_free(error, "render session error");
 	return TCL_ERROR;
     }
     return TCL_OK;
@@ -1130,12 +1173,35 @@ rtwizard_fbserv_start_cmd(ClientData UNUSED(client_data), Tcl_Interp *interp, in
 }
 
 
+static int
+rtwizard_cleanup_cmd(ClientData UNUSED(client_data), Tcl_Interp *interp, int objc, Tcl_Obj *const objv[])
+{
+    char *error = NULL;
+    int removed, active, failed;
+    if (objc != 1) {
+	Tcl_WrongNumArgs(interp, 1, objv, NULL);
+	return TCL_ERROR;
+    }
+    if (rtwizard_temp_cleanup(&removed, &active, &failed, &error) != BRLCAD_OK) {
+	Tcl_SetObjResult(interp, Tcl_NewStringObj(error ? error :
+	    "temporary render cleanup failed", -1));
+	bu_free(error, "temporary render cleanup error");
+	return TCL_ERROR;
+    }
+    Tcl_Obj *values[] = {
+	Tcl_NewIntObj(removed), Tcl_NewIntObj(active), Tcl_NewIntObj(failed)
+    };
+    Tcl_SetObjResult(interp, Tcl_NewListObj(3, values));
+    return TCL_OK;
+}
+
+
 static void
 rtwizard_gui_exit(ClientData client_data)
 {
     struct rtwizard_gui *gui = (struct rtwizard_gui *)client_data;
-    rtwizard_preview_destroy(gui->preview);
-    gui->preview = NULL;
+    rtwizard_preview_destroy(gui->session);
+    gui->session = NULL;
     rtwizard_fbserv_stop();
 }
 
@@ -1674,7 +1740,7 @@ main(int argc, char **argv)
     BU_OPT(d[42], "",  "animation-spec", "<file.json>", &bu_opt_vls, NULL, "Overlay an animation-only JSON specification");
     BU_OPT(d[43], "",  "animation-duration", "<seconds>", &bu_opt_fastf_t, &s->animation.duration, "Animation duration in seconds");
     BU_OPT(d[44], "",  "animation-frames", "#", &bu_opt_int, &s->animation.frames, "Exact animation frame count");
-    BU_OPT(d[45], "",  "animation-plays", "#", &bu_opt_int, &s->animation.plays, "Number of APNG plays (default 0, indefinite)");
+    BU_OPT(d[45], "",  "animation-plays", "#", &bu_opt_int, &s->animation.plays, "Number of animation plays (default 0, indefinite)");
     BU_OPT(d[46], "",  "animation-cyclic", "0|1", &bu_opt_int, &s->animation.cyclic, "Exclude the duplicate animation endpoint");
     BU_OPT(d[47], "",  "turntable-object", "<path>", &bu_opt_vls, s->turntable_object, "Rotate only this object or database path");
     BU_OPT(d[48], "",  "frame-dir", "<directory>", &bu_opt_vls, s->frame_dir, "Keep numbered PNG frames in this directory");
@@ -1816,7 +1882,7 @@ main(int argc, char **argv)
     const int capture = bu_vls_strlen(s->save_view_keyframe) != 0;
     const int ranged = s->animation.first_frame != 0;
     if (s->preview_worker && (!s->no_gui || s->use_gui || capture))
-	bu_exit(EXIT_FAILURE, "ERROR: invalid animation preview request.\n");
+	bu_exit(EXIT_FAILURE, "ERROR: invalid render preview request.\n");
     if (s->use_gui && s->no_gui)
 	bu_exit(EXIT_FAILURE, "ERROR: --gui and --no-gui are mutually exclusive.\n");
     if (ranged && (!animated || capture || !bu_vls_strlen(s->frame_dir)))
@@ -1825,10 +1891,10 @@ main(int argc, char **argv)
 	bu_exit(EXIT_FAILURE, "ERROR: animation requires a file output or frame directory.\n");
     if (animated && !capture && !ranged && bu_vls_strlen(s->output_file) &&
 	!rtwizard_anim_path_supported(bu_vls_addr(s->output_file)))
-	bu_exit(EXIT_FAILURE, "ERROR: animation output must use .apng, .png, .avi, or .mjpg.\n");
+	bu_exit(EXIT_FAILURE, "ERROR: animation output must use .apng, .png, .avi, .mjpg, or .gif.\n");
     if (!animated && !s->use_gui && !capture && bu_vls_strlen(s->output_file) &&
 	rtwizard_anim_only_path(bu_vls_addr(s->output_file)))
-	bu_exit(EXIT_FAILURE, "ERROR: .apng, .avi, and .mjpg outputs require an animation.\n");
+	bu_exit(EXIT_FAILURE, "ERROR: .apng, .avi, .mjpg, and .gif outputs require an animation.\n");
 
     if (!s->use_gui && !rtwizard_info_sufficient(&info_msg, s, type)) {
 	if ((!s->use_gui) && (!s->no_gui)) {
@@ -1853,7 +1919,8 @@ main(int argc, char **argv)
 	struct rtwizard_gui gui = {s, NULL};
 	const struct tclcad_objcmdtab commands[] = {
 	    {"render", "rtwizard_render", rtwizard_render_cmd, &gui},
-	    {"preview", "rtwizard_preview", rtwizard_preview_cmd, &gui},
+	    {"session", "rtwizard_session", rtwizard_session_cmd, &gui},
+	    {"cleanup", NULL, rtwizard_cleanup_cmd, NULL},
 	    {"animation", NULL, rtwizard_animation_gui_cmd, s},
 	    {"fbserv_start", "rtwizard_fbserv_start", rtwizard_fbserv_start_cmd, NULL},
 	    {NULL, NULL, NULL, NULL}

@@ -309,7 +309,7 @@ namespace eval RtWizard {
 	    -command "[::itcl::code $this onToScreen]"
 
 	$itk_component(radBox) add toFile \
-	    -text "Write to File" \
+	    -text "Write to File and Display" \
 	    -selectcolor green \
 	    -command "[::itcl::code $this onToFile]"
 
@@ -532,15 +532,8 @@ namespace eval RtWizard {
     #
     ::itcl::body FbPage::getFrameBuffer { width height {preview false} } {
 	set mode [$itk_component(radBox) get]
-	if {$::RtWizard::wizard_state(make_animation)} {
-	    if {!$preview && ($mode ne "toFile" || ($::RtWizard::wizard_state(output_filename) eq "" &&
-		$::RtWizard::wizard_state(frame_dir) eq ""))} {
-		error "Choose an animation output file on the framebuffer page."
-	    }
-	    return ""
-	}
-	if {$mode eq "toFile" &&
-	    [string length $::RtWizard::wizard_state(output_filename)] > 0} {
+	set ::RtWizard::wizard_state(write_output) [expr {$mode eq "toFile"}]
+	if {$preview || ![string length $::RtWizard::wizard_state(frame_dir)]} {
 	    return ""
 	}
 
@@ -608,7 +601,7 @@ namespace eval RtWizard {
     #
     ::itcl::body FbPage::selectFbFile { } {
 	set of [tk_getSaveFile -initialfile rtwizard.png \
-	    -filetypes {{"Images and animations" {.png .apng .avi .mjpg .pix}} {"All files" *}}]
+	    -filetypes {{"Images and animations" {.png .apng .avi .mjpg .gif .pix}} {"All files" *}}]
 	set ::RtWizard::wizard_state(output_filename) $of
     }
 

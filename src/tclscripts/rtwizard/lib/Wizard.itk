@@ -138,8 +138,10 @@ namespace eval RtWizard {
 
 	    method fullSize {}
 	    method preview {}
+	    method renderProgress {completed total {message ""} {busy false}}
 
 	    method UpdateRC {}
+	    method cleanupTemporaryRenders {}
 	    method showAbout {}
 
 	    method updateRenderMenu {}
@@ -161,6 +163,7 @@ namespace eval RtWizard {
 
 	    variable pagePaths ""
 	    variable helpVar
+	    variable renderStatus "Ready"
 
 	    variable statusVariables ""
 
@@ -227,11 +230,26 @@ namespace eval RtWizard {
 	    usual
 	}
 
+	itk_component add renderBar {
+	    ttk::frame $itk_interior.renderBar
+	} {}
+	itk_component add renderStatus {
+	    ttk::label $itk_component(renderBar).status \
+		-textvariable [itcl::scope renderStatus] -anchor w -width 28
+	} {}
+	itk_component add renderProgress {
+	    ttk::progressbar $itk_component(renderBar).progress \
+		-mode determinate -maximum 1 -value 0
+	} {}
+	pack $itk_component(renderStatus) -side left -padx 4
+	pack $itk_component(renderProgress) -side left -fill x -expand 1 -padx 4
+
 	#
 	# Pack em!
 	#
 	pack $itk_component(menubar) -fill x
 	pack $itk_component(notebook) -fill both -expand 1
+	pack $itk_component(renderBar) -fill x -pady 2
 	pack $itk_component(helpThing) -fill x
 
 	set wizardInstance $this
@@ -280,6 +298,11 @@ namespace eval RtWizard {
 	    -label "Write .rtwizardrc" \
 	    -helpstr "Create or update a .rtwizardrc file" \
 	    -command "[itcl::code $this UpdateRC]"
+
+	$itk_component(menubar) add command .file.cleanupRenders \
+	    -label "Clean Temporary Renders..." \
+	    -helpstr "Remove temporary renders whose RtWizard process is no longer running" \
+	    -command "[itcl::code $this cleanupTemporaryRenders]"
 
 	$itk_component(menubar) add separator .file.sep
 
@@ -605,6 +628,23 @@ namespace eval RtWizard {
 	    -type ok
     }
 
+    itcl::body Wizard::cleanupTemporaryRenders {} {
+	set answer [tk_messageBox -parent . -type okcancel -icon question \
+	    -title "Clean Temporary Renders" \
+	    -message "Remove temporary render directories whose owning RtWizard process is no longer running?\n\nTemporary renders belonging to active processes will be preserved."]
+	if {$answer ne "ok"} {return}
+	if {[catch {::brlcad::rtwizard cleanup} result]} {
+	    tk_messageBox -parent . -type ok -icon error \
+		-title "Temporary Render Cleanup Failed" -message [string trim $result]
+	    return
+	}
+	lassign $result removed active failed
+	set message "Inactive directories removed: $removed\nActive directories preserved: $active"
+	if {$failed > 0} {append message "\nDirectories that could not be removed: $failed"}
+	tk_messageBox -parent . -type ok -icon [expr {$failed ? "warning" : "info"}] \
+	    -title "Temporary Render Cleanup" -message $message
+    }
+
     itcl::body Wizard::showAbout {} {
 	tk_messageBox -parent . -title "About RtWizard" -icon info -type ok \
 	    -message "RtWizard\nBRL-CAD raytracing wizard"
@@ -616,7 +656,8 @@ namespace eval RtWizard {
     #
     itcl::body Wizard::fullSize { } {
 	set obj [$::exp getCurrentTypeObj]
-	namespace inscope ::RtWizard::ExamplePage $obj fullSize
+	if {![string match ::* $obj]} {set obj ::RtWizard::ExamplePage::$obj}
+	$obj fullSize
     }
 
     #
@@ -624,7 +665,31 @@ namespace eval RtWizard {
     #
     itcl::body Wizard::preview { } {
 	set obj [$::exp getCurrentTypeObj]
-	namespace inscope ::RtWizard::ExamplePage $obj preview
+	if {![string match ::* $obj]} {set obj ::RtWizard::ExamplePage::$obj}
+	$obj preview
+    }
+
+    itcl::body Wizard::renderProgress {completed total {message ""} {busy false}} {
+	set mode [$itk_component(renderProgress) cget -mode]
+	if {$busy && $mode ne "indeterminate"} {
+	    $itk_component(renderProgress) configure -mode indeterminate
+	    $itk_component(renderProgress) start
+	} elseif {!$busy && $mode ne "determinate"} {
+	    $itk_component(renderProgress) stop
+	    $itk_component(renderProgress) configure -mode determinate
+	}
+	if {$total > 0} {
+	    $itk_component(renderProgress) configure -maximum $total -value $completed
+	    if {$message eq ""} {
+		set renderStatus "Rendering frame $completed of $total"
+	    } else {
+		set renderStatus $message
+	    }
+	} else {
+	    $itk_component(renderProgress) configure -maximum 1 -value 0
+	    set renderStatus [expr {$message eq "" ? "Starting render..." : $message}]
+	}
+	update idletasks
     }
 
     #

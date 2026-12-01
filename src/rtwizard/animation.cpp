@@ -928,7 +928,8 @@ animation_document(const rtwizard_settings *s)
 }
 
 std::string
-rtwizard_preview_document(const rtwizard_settings *s, char picture_type, const std::string &frame_dir)
+rtwizard_preview_document(const rtwizard_settings *s, char picture_type,
+    const std::string &frame_dir, const std::string &output_file)
 {
     json root = {
 	{"schema", "brlcad.rtwizard.render"},
@@ -937,11 +938,15 @@ rtwizard_preview_document(const rtwizard_settings *s, char picture_type, const s
 	{"image", {{"width", s->width}, {"height", s->height}, {"type", std::string(1, picture_type)}}},
 	{"view", {{"view_size", s->viewsize}, {"orientation", {V4ARGS(s->orientation)}},
 		{"eye", {V3ARGS(s->eye_pt)}}, {"perspective", s->perspective}}},
-	{"output", {{"frame_dir", frame_dir}}},
+	{"output", json::object()},
 	{"runtime", {{"no_gui", true}, {"benchmark", s->benchmark != 0},
-		{"cpu_count", s->cpus}, {"process_timeout", s->process_timeout}}},
-	{"animation", animation_document(s)}
+		{"cpu_count", s->cpus}, {"process_timeout", s->process_timeout}}}
     };
+    if (rtwizard_is_animated(s)) {
+	root["output"]["frame_dir"] = frame_dir;
+	root["animation"] = animation_document(s);
+    }
+    if (!output_file.empty()) root["output"]["file"] = output_file;
     for (const auto &entry : {std::make_pair("color", s->color), std::make_pair("ghost", s->ghost),
 	    std::make_pair("line", s->line)}) {
 	json objects = json::array();

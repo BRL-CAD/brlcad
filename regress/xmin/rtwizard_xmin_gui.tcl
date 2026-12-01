@@ -229,12 +229,38 @@ proc ::rtwizard::xmin::check_process_timeout {} {
 	}
 	return [dict get $settings _process_timeout]
     }
+    set frame_dir $::RtWizard::wizard_state(frame_dir)
     try {
+	set ::RtWizard::wizard_state(frame_dir) mock-synchronous-render
 	set timeout [::RtWizard::render A {}]
 	::gui::test::require {$timeout == 7} "render did not receive the CLI process timeout"
     } finally {
+	set ::RtWizard::wizard_state(frame_dir) $frame_dir
 	rename ::brlcad::rtwizard {}
 	rename ::rtwizard::xmin::native_dispatch ::brlcad::rtwizard
+    }
+}
+
+proc ::rtwizard::xmin::check_temp_cleanup {} {
+    set channel [file tempfile temporary]
+    close $channel
+    file delete -- $temporary
+    set root [file dirname $temporary]
+    set dead [file join $root .rtwizard-2147483646-cleanup-dead]
+    set live [file join $root .rtwizard-[pid]-cleanup-live]
+    set worker [file join $root .rtwizard-2147483646-cleanup-worker]
+    file mkdir $dead $live $worker
+    set channel [open [file join $worker preview.worker] w]
+    puts $channel [pid]
+    close $channel
+    try {
+	lassign [::brlcad::rtwizard cleanup] removed active failed
+	::gui::test::require {
+	    ![file exists $dead] && [file isdirectory $live] && [file isdirectory $worker] &&
+	    $removed >= 1 && $active >= 2 && $failed == 0
+	} "temporary cleanup did not preserve active RtWizard owners: $removed $active $failed"
+    } finally {
+	file delete -force -- $dead $live $worker
     }
 }
 
@@ -300,17 +326,36 @@ proc ::rtwizard::xmin::wait_for_preview {condition message} {
     error $message
 }
 
+proc ::rtwizard::xmin::wait_for_save {} {
+    variable ready_retry_limit
+    variable retry_delay_ms
+    for {set i 0} {$i < $ready_retry_limit} {incr i} {
+	update
+	if {![::brlcad::rtwizard session save_poll]} {return}
+	after $retry_delay_ms
+    }
+    error "render viewer Save As did not finish"
+}
+
 proc ::rtwizard::xmin::exercise_animation_preview {title dimension output} {
-    set win .rtwizard_animation_preview
-    upvar #0 ::RtWizard::AnimationPreview::state preview
+    set win .rtwizard_render_viewer
+    upvar #0 ::RtWizard::RenderViewer::state preview
     ::gui::test::invoke_menu_entry . {Render Preview}
     ::gui::test::require {[winfo exists $win]} "missing animation player for '$title'"
     wait_for_preview {!$preview(running)} "animation preview did not finish for '$title'"
     ::gui::test::require {
 	$preview(status) eq "Preview ready (3 frames)" &&
 	[image width $preview(photo)] == $dimension &&
-	[image height $preview(photo)] == $dimension
+	[image height $preview(photo)] == $dimension &&
+	[$win.controls.save cget -state] eq "normal"
     } "unexpected '$title' animation preview: $preview(status)"
+
+    set saved_output "$output.saved.gif"
+    file delete -force -- $saved_output
+    ::brlcad::rtwizard session save $saved_output
+    wait_for_save
+    ::gui::test::require {[file exists $saved_output]} \
+	"Save As backend did not create an animation for '$title'"
 
     $win.controls.play invoke
     $win.frame set 1
@@ -348,6 +393,7 @@ proc ::rtwizard::xmin::run {} {
 	"unexpected rtwizard main-window title"
 
     check_process_timeout
+    check_temp_cleanup
 
     set widget_inventory [::gui::test::widget_inventory .]
     set menu_inventory [::gui::test::menu_inventory .]
@@ -425,6 +471,7 @@ proc ::rtwizard::xmin::run {} {
     set ::RtWizard::wizard_state(make_animation) 0
     set animation [$::fbp component cutAnimation]
     set preset [$::fbp component animationPreset]
+    upvar #0 ::RtWizard::RenderViewer::state render_window
     set_framebuffer_entry cutSteps cut_steps 3
     set_framebuffer_entry animationFps animation_fps 24
     set_framebuffer_entry turntableObject turntable_object arb8_quadrants.c
@@ -454,20 +501,45 @@ proc ::rtwizard::xmin::run {} {
 	close $old_output
 	set_framebuffer_entry fileName output_filename $render_file
 	::gui::test::invoke_menu_entry . {Render Full-Size}
+	wait_for_preview {!$render_window(running)} \
+	    "rtwizard '$title' still render did not finish"
+	::gui::test::require {
+	    [string match {Render complete*} $render_window(status)] &&
+	    !$render_window(animated) &&
+	    [image width $render_window(photo)] == $render_dimension &&
+	    [image height $render_window(photo)] == $render_dimension &&
+	    ![winfo ismapped .rtwizard_render_viewer.frame] &&
+	    ![winfo ismapped .rtwizard_render_viewer.controls.play]
+	} "rtwizard '$title' still render window is incorrect"
 	::gui::test::require {[file exists $render_file]} \
 	    "rtwizard '$title' render did not create its output file"
 	::gui::test::require {[file size $render_file] == $expected_size} \
 	    "rtwizard '$title' render has an unexpected byte count"
+	::gui::test::require {
+	    [$::wizardInstance component renderProgress cget -value] ==
+	    [$::wizardInstance component renderProgress cget -maximum]
+	} "rtwizard '$title' render did not complete its progress bar"
+	::RtWizard::RenderViewer::close
 
 	$animation invoke
 	foreach motion {cut orbit turntable} {
 	    [$preset cget -menu] invoke $motion
 	    ::gui::test::require {$::RtWizard::wizard_state(animation_preset) eq $motion} \
 		"animation menu did not select $motion"
-	    set render_file [file join $::env(GUI_TEST_DIR) rtwizard-$basename-$motion.png]
+	    set extension [expr {$basename eq "full-color" && $motion eq "cut" ? "gif" : "png"}]
+	    set render_file [file join $::env(GUI_TEST_DIR) rtwizard-$basename-$motion.$extension]
 	    set_framebuffer_entry fileName output_filename $render_file
 	    exercise_animation_preview "$title / $motion" $preview_dimension $render_file
 	    ::gui::test::invoke_menu_entry . {Render Full-Size}
+	    wait_for_preview {!$render_window(running)} \
+		"rtwizard '$title' $motion full-size render did not finish"
+	    ::gui::test::require {
+		[string match {Render complete*} $render_window(status)]
+	    } "rtwizard '$title' $motion full-size render did not report completion"
+	    ::gui::test::require {
+		[$::wizardInstance component renderProgress cget -value] ==
+		[$::wizardInstance component renderProgress cget -maximum]
+	    } "rtwizard '$title' $motion animation did not complete its progress bar"
 	    set prefix [file join $::env(GUI_TEST_DIR) rtwizard-$basename-$motion-frame]
 	    exec [file join [bu_dir bin] icv] anim extract $render_file $prefix
 	    set files [lsort [glob -- "$prefix*.png"]]
@@ -483,6 +555,7 @@ proc ::rtwizard::xmin::run {} {
 	    if {$basename eq "full-color"} {
 		compare_animation_cli $render_file $motion
 	    }
+	    ::RtWizard::RenderViewer::close
 	}
 	$animation invoke
     }
@@ -493,9 +566,14 @@ proc ::rtwizard::xmin::run {} {
     set preview_file [file join $::env(GUI_TEST_DIR) rtwizard-preview.pix]
     set ::RtWizard::wizard_state(output_filename) $preview_file
     ::gui::test::invoke_menu_entry . {Render Preview}
+    wait_for_preview {!$render_window(running)} "rtwizard still preview did not finish"
     ::gui::test::require {
+	$render_window(status) eq "Preview ready" && !$render_window(animated) &&
+	[image width $render_window(photo)] == $preview_dimension &&
+	[image height $render_window(photo)] == $preview_dimension &&
 	[file exists $preview_file] && [file size $preview_file] == $expected_preview_size
     } "rtwizard preview did not create the expected half-size image"
+    ::RtWizard::RenderViewer::close
 
     $animation invoke
     set ::RtWizard::wizard_state(animation_preset) orbit
@@ -508,8 +586,8 @@ proc ::rtwizard::xmin::run {} {
     set_framebuffer_entry animationFps animation_fps 24
     set_framebuffer_entry fileName output_filename ""
     set_framebuffer_entry cutSteps cut_steps 120
-    set win .rtwizard_animation_preview
-    upvar #0 ::RtWizard::AnimationPreview::state preview
+    set win .rtwizard_render_viewer
+    upvar #0 ::RtWizard::RenderViewer::state preview
     ::gui::test::invoke_menu_entry . {Render Preview}
     wait_for_preview {$preview(ready) > 0} "no preview frame arrived before cancellation"
     ::gui::test::require {$preview(running)} "preview completed before cancellation could be exercised"
@@ -527,6 +605,12 @@ proc ::rtwizard::xmin::run {} {
     set ::RtWizard::wizard_state(output_filename) ""
     [$::fbp component radBox] select toScreen
     ::gui::test::invoke_menu_entry . {Render Preview}
+    wait_for_preview {!$render_window(running)} "screen-only still preview did not finish"
+    ::gui::test::require {
+	$render_window(status) eq "Preview ready" && $render_window(output) eq "" &&
+	[$win.controls.save cget -state] eq "normal"
+    } "screen-only still preview did not remain available for Save As"
+    ::RtWizard::RenderViewer::close
 
     $::wizardInstance select exp
     update

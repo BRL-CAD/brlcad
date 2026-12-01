@@ -42,6 +42,7 @@ namespace eval RtWizard {
 	animation_preset cut
 	turntable_object {}
 	output_filename {}
+	write_output 0
 	frame_dir {}
 	ao_samples 0
 	ao_radius 0
@@ -82,8 +83,8 @@ namespace eval RtWizard {
 	variable wizard_state
 
 	set animate [expr {[info exists wizard_state(make_animation)] && $wizard_state(make_animation)}]
-	if {!($preview && $animate) && [dict exists $render_settings _port] &&
-	    [dict get $render_settings _port] eq ""} {
+	if {!($preview && $animate) && $wizard_state(write_output) &&
+	    [string length $wizard_state(output_filename)]} {
 	    dict set render_settings _output_file $wizard_state(output_filename)
 	}
 	foreach {state setting} {
@@ -106,16 +107,37 @@ namespace eval RtWizard {
 	    if {$preview} {
 		dict set render_settings _w [$::fbp getWidth]
 		dict set render_settings _n [$::fbp getHeight]
-		::RtWizard::AnimationPreview::open $type $render_settings $wizard_state(animation_fps)
-		return
 	    }
 	}
+	if {$preview || ![string length $wizard_state(frame_dir)]} {
+	    renderProgress 0 0
+	    set mode [expr {$preview ? "preview" : "render"}]
+	    ::RtWizard::RenderViewer::open $type $render_settings $wizard_state(animation_fps) $mode
+	    return
+	}
 
-	return [::brlcad::rtwizard render $type $render_settings]
+	renderProgress 0 0
+	set status [catch {::brlcad::rtwizard render $type $render_settings} result options]
+	if {$status} {
+	    if {[info exists ::wizardInstance] && $::wizardInstance ne ""} {
+		$::wizardInstance renderProgress 0 0 "Render failed"
+	    }
+	    return -options $options $result
+	}
+	if {[info exists ::wizardInstance] && $::wizardInstance ne ""} {
+	    $::wizardInstance renderProgress 1 1 "Render complete"
+	}
+	return $result
+    }
+
+    proc renderProgress {completed total} {
+	if {[info exists ::wizardInstance] && $::wizardInstance ne ""} {
+	    $::wizardInstance renderProgress $completed $total
+	}
     }
 }
 
-source [file join [file dirname [info script]] AnimationPreview.tcl]
+source [file join [file dirname [info script]] RenderViewer.tcl]
 package require RaytraceWizard
 
 # Local Variables:

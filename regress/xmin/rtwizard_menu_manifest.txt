@@ -1,4 +1,5 @@
 File New command disabled
+File {Clean Temporary Renders...} command normal
 File Quit command normal
 File {Open BRL-CAD Database} command disabled
 File {Write .rtwizardrc} command normal

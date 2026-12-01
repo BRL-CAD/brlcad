@@ -30,6 +30,7 @@
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <future>
 #include <iomanip>
 #include <limits>
 #include <locale>
@@ -90,6 +91,7 @@ constexpr auto PREVIEW_CANCEL_TIMEOUT = std::chrono::seconds(3);
 constexpr size_t PREVIEW_LONG_EDGE = 320;
 constexpr char PREVIEW_CANCEL_FILE[] = "preview.cancel";
 constexpr char PREVIEW_PLAN_FILE[] = "preview.plan";
+constexpr char PREVIEW_WORKER_FILE[] = "preview.worker";
 constexpr size_t PROCESS_DRAIN_CHUNK_LIMIT = 64;
 constexpr size_t FBSERV_TOKEN_SIZE = 65;
 constexpr size_t FBSERV_TLS_PIN_SIZE = 65;
@@ -1067,6 +1069,7 @@ animation_format(const char *path)
     if (!extension) return ICV_ANIM_UNKNOWN;
     if (BU_STR_EQUIV(extension, ".png") || BU_STR_EQUIV(extension, ".apng")) return ICV_ANIM_APNG;
     if (BU_STR_EQUIV(extension, ".avi") || BU_STR_EQUIV(extension, ".mjpg")) return ICV_ANIM_MJPG;
+    if (BU_STR_EQUIV(extension, ".gif")) return ICV_ANIM_GIF;
     return ICV_ANIM_UNKNOWN;
 }
 
@@ -1273,16 +1276,18 @@ render_animation(JobContext &job, const rtwizard_settings *s, const ViewState &v
     const AnimationPlan plan = plan_animation(s, view, dbip, picture_type);
     rtwizard_settings preview_settings;
     if (s->preview_worker) {
-	// Plan at the final size so size-dependent parameters, such as cut
-	// margins, are identical to those used in the actual animation.
-	const double scale = std::min(0.5, static_cast<double>(PREVIEW_LONG_EDGE) / std::max(width, height));
-	width = std::max<size_t>(1, std::lround(width * scale));
-	height = std::max<size_t>(1, std::lround(height * scale));
-	preview_settings = *s;
-	preview_settings.width = width;
-	preview_settings.height = height;
-	preview_settings.width_set = preview_settings.height_set = 1;
-	s = &preview_settings;
+	if (output.empty()) {
+	    // Plan at the final size so size-dependent parameters, such as cut
+	    // margins, are identical to those used in the actual animation.
+	    const double scale = std::min(0.5, static_cast<double>(PREVIEW_LONG_EDGE) / std::max(width, height));
+	    width = std::max<size_t>(1, std::lround(width * scale));
+	    height = std::max<size_t>(1, std::lround(height * scale));
+	    preview_settings = *s;
+	    preview_settings.width = width;
+	    preview_settings.height = height;
+	    preview_settings.width_set = preview_settings.height_set = 1;
+	    s = &preview_settings;
+	}
 	const StagedOutput metadata(directory / PREVIEW_PLAN_FILE);
 	write_text(metadata.path(), std::to_string(plan.frames.size()) + '\n');
 	metadata.publish(false);
@@ -1296,7 +1301,7 @@ render_animation(JobContext &job, const rtwizard_settings *s, const ViewState &v
     if (!ranged && !output.empty()) {
 	const icv_anim_format_t format = animation_format(bu_vls_addr(s->output_file));
 	if (format == ICV_ANIM_UNKNOWN)
-	    throw std::runtime_error("animation output must use .png, .apng, .avi, or .mjpg");
+	    throw std::runtime_error("animation output must use .png, .apng, .avi, .mjpg, or .gif");
 	animation.reset(icv_anim_create(format, static_cast<uint32_t>(width),
 	    static_cast<uint32_t>(height), plan.fps));
 	if (!animation || icv_anim_set_plays(animation.get(), plan.plays) != 0)
@@ -1358,7 +1363,11 @@ render_animation(JobContext &job, const rtwizard_settings *s, const ViewState &v
 	}
 	if (animation && icv_anim_add_frame(animation.get(), image.get()) != 0)
 	    throw std::runtime_error("unable to add output animation frame");
-	if (s->use_gui && !ranged && i == 0) first_frame = std::move(image);
+	if (s->use_gui && !ranged && bu_vls_strlen(s->fb_target)) {
+	    (void)write_framebuffer(job, s, image.get());
+	} else if (s->use_gui && !ranged && i == 0) {
+	    first_frame = std::move(image);
+	}
 	job.progress(static_cast<int>(i + 2 - first), static_cast<int>(last + 1 - first));
 	if (callbacks && callbacks->frame && !path.empty())
 	    callbacks->frame(callback_data, path.string().c_str(), static_cast<int>(i + 1), total);
@@ -1387,8 +1396,15 @@ struct rtwizard_preview {
     std::string directory{storage.path().string()};
     bu_process *worker = nullptr;
     std::string diagnostics;
+    fs::path output;
+    fs::path worker_output;
     std::chrono::steady_clock::time_point cancel_deadline;
+    std::future<std::string> save_future;
     bool cancelled = false;
+    bool published = false;
+    bool animated = false;
+    int fps = RTWIZARD_ANIMATION_FPS_DEFAULT;
+    int plays = 0;
     int ready = 0;
     int total = 0;
     int result = 0;
@@ -1403,6 +1419,7 @@ struct rtwizard_preview {
 
     ~rtwizard_preview()
     {
+	if (save_future.valid()) save_future.wait();
 	if (!worker) return;
 	try {
 	    cancel();
@@ -1414,21 +1431,36 @@ struct rtwizard_preview {
 };
 
 extern "C" rtwizard_preview *
-rtwizard_preview_start(const rtwizard_settings *s, char picture_type, char **errmsg)
+rtwizard_preview_start(const rtwizard_settings *s, char picture_type, int full_render,
+    char **errmsg)
 {
     if (errmsg) *errmsg = nullptr;
     try {
-	if (!rtwizard_is_animated(s))
-	    throw std::runtime_error("preview requires an animation");
 	auto preview = std::make_unique<rtwizard_preview>();
+	preview->animated = rtwizard_is_animated(s);
+	preview->fps = s->animation_fps;
+	preview->plays = s->animation.plays;
 	const fs::path spec = preview->storage.path() / "preview.json";
-	write_text(spec, rtwizard_preview_document(s, picture_type, preview->directory));
+	if (bu_vls_strlen(s->output_file) && (!preview->animated || full_render))
+	    preview->output = fs::absolute(bu_vls_addr(s->output_file));
+	if (!preview->animated) {
+	    preview->worker_output = frame_path(preview->storage.path(), 1);
+	    preview->total = 1;
+	} else if (full_render) {
+	    preview->worker_output = preview->storage.path() /
+		("animation" + (preview->output.empty() ? std::string(".apng") :
+		preview->output.extension().string()));
+	}
+	write_text(spec, rtwizard_preview_document(s, picture_type, preview->directory,
+	    preview->worker_output.string()));
 	const std::string program = executable("rtwizard");
 	const std::string filename = spec.string();
 	const char *argv[] = {program.c_str(), "--preview-worker", "--render-spec", filename.c_str(), nullptr};
 	bu_process_create(&preview->worker, argv, BU_PROCESS_OUT_EQ_ERR | BU_PROCESS_HIDE_WINDOW);
 	if (!preview->worker)
-	    throw std::runtime_error("unable to start animation preview");
+	    throw std::runtime_error("unable to start render worker");
+	write_text(preview->storage.path() / PREVIEW_WORKER_FILE,
+	    std::to_string(bu_process_pid(preview->worker)) + '\n');
 	bu_process_file_close(preview->worker, BU_PROCESS_STDIN);
 	return preview.release();
     } catch (const std::exception &error) {
@@ -1463,7 +1495,23 @@ rtwizard_preview_poll(rtwizard_preview *preview, int *running, int *ready, int *
 	*total = preview->total;
 	if (!*running && !preview->cancelled &&
 	    (preview->result != 0 || !*total || *ready != *total))
-	    throw std::runtime_error(preview->diagnostics.empty() ? "animation preview failed" : preview->diagnostics);
+	    throw std::runtime_error(preview->diagnostics.empty() ? "animation render failed" : preview->diagnostics);
+	if (!*running && !preview->cancelled && !preview->output.empty() &&
+		!preview->published) {
+	    if (!fs::is_regular_file(preview->worker_output))
+		throw std::runtime_error("render did not produce its output file");
+	    if (preview->animated) {
+		const StagedOutput staged(preview->output);
+		fs::copy_file(preview->worker_output, staged.path(),
+		    fs::copy_options::overwrite_existing);
+		staged.publish(true);
+	    } else {
+		Image image(icv_read(preview->worker_output.string().c_str(), BU_MIME_IMAGE_PNG, 0, 0));
+		if (!image) throw std::runtime_error("unable to read rendered image");
+		write_image_atomic(preview->output, image.get(), true);
+	    }
+	    preview->published = true;
+	}
 	return BRLCAD_OK;
     } catch (const std::exception &error) {
 	set_error(errmsg, error.what());
@@ -1490,10 +1538,151 @@ rtwizard_preview_cancel(rtwizard_preview *preview, char **errmsg)
     }
 }
 
+extern "C" int
+rtwizard_preview_save(rtwizard_preview *preview, const char *filename, char **errmsg)
+{
+    if (errmsg) *errmsg = nullptr;
+    try {
+	if (!filename || !filename[0]) throw std::runtime_error("output path is empty");
+	if (preview->save_future.valid()) throw std::runtime_error("an output save is already in progress");
+	if (preview->worker) throw std::runtime_error("animation rendering is still in progress");
+	if (preview->cancelled || preview->result != 0 || !preview->total || preview->ready != preview->total)
+	    throw std::runtime_error("rendering did not complete");
+	const std::string output_name(filename);
+	preview->save_future = std::async(std::launch::async, [preview, output_name]() {
+	    try {
+		if (!preview->animated) {
+		    Image image(icv_read(preview->worker_output.string().c_str(), BU_MIME_IMAGE_PNG, 0, 0));
+		    if (!image) throw std::runtime_error("unable to read rendered image");
+		    write_image_atomic(fs::absolute(output_name), image.get(), true);
+		    return std::string();
+		}
+		const icv_anim_format_t format = animation_format(output_name.c_str());
+		if (format == ICV_ANIM_UNKNOWN)
+		    throw std::runtime_error("animation output must use .png, .apng, .avi, .mjpg, or .gif");
+
+		Image first(icv_read(frame_path(preview->storage.path(), 1).string().c_str(),
+		    BU_MIME_IMAGE_PNG, 0, 0));
+		if (!first) throw std::runtime_error("unable to read the first rendered animation frame");
+		std::unique_ptr<icv_anim_t, decltype(&icv_anim_destroy)> animation(
+		    icv_anim_create(format, static_cast<uint32_t>(first->width),
+			static_cast<uint32_t>(first->height), preview->fps), &icv_anim_destroy);
+		if (!animation || icv_anim_set_plays(animation.get(), preview->plays) != 0)
+		    throw std::runtime_error("unable to create output animation");
+		if (icv_anim_add_frame(animation.get(), first.get()) != 0)
+		    throw std::runtime_error("unable to add rendered animation frame 1");
+		for (int frame = 2; frame <= preview->total; ++frame) {
+		    Image image(icv_read(frame_path(preview->storage.path(), static_cast<size_t>(frame)).string().c_str(),
+			BU_MIME_IMAGE_PNG, 0, 0));
+		    if (!image || icv_anim_add_frame(animation.get(), image.get()) != 0)
+			throw std::runtime_error("unable to add rendered animation frame " + std::to_string(frame));
+		}
+		const fs::path output = fs::absolute(output_name);
+		const StagedOutput staged(output);
+		if (icv_anim_write(animation.get(), staged.path().string().c_str()) != 0)
+		    throw std::runtime_error("unable to write output animation '" + output.string() + "'");
+		staged.publish(true);
+		return std::string();
+	    } catch (const std::exception &error) {
+		return std::string(error.what());
+	    }
+	});
+	return BRLCAD_OK;
+    } catch (const std::exception &error) {
+	set_error(errmsg, error.what());
+	return BRLCAD_ERROR;
+    }
+}
+
+extern "C" int
+rtwizard_preview_save_poll(rtwizard_preview *preview, int *running, char **errmsg)
+{
+    if (errmsg) *errmsg = nullptr;
+    if (!running) {
+	set_error(errmsg, "invalid save status output");
+	return BRLCAD_ERROR;
+    }
+    if (!preview->save_future.valid()) {
+	set_error(errmsg, "no output save is in progress");
+	return BRLCAD_ERROR;
+    }
+    if (preview->save_future.wait_for(std::chrono::milliseconds(0)) != std::future_status::ready) {
+	*running = 1;
+	return BRLCAD_OK;
+    }
+    *running = 0;
+    const std::string error = preview->save_future.get();
+    if (!error.empty()) {
+	set_error(errmsg, error);
+	return BRLCAD_ERROR;
+    }
+    return BRLCAD_OK;
+}
+
 extern "C" void
 rtwizard_preview_destroy(rtwizard_preview *preview)
 {
     delete preview;
+}
+
+extern "C" int
+rtwizard_temp_cleanup(int *removed, int *active, int *failed, char **errmsg)
+{
+    if (errmsg) *errmsg = nullptr;
+    if (!removed || !active || !failed) {
+	set_error(errmsg, "invalid temporary render cleanup counters");
+	return BRLCAD_ERROR;
+    }
+    *removed = *active = *failed = 0;
+    try {
+	const std::string prefix = ".rtwizard-";
+	std::error_code iterator_error;
+	fs::directory_iterator entries(fs::absolute(fs::temp_directory_path()), iterator_error);
+	if (iterator_error)
+	    throw fs::filesystem_error("unable to inspect temporary render directory",
+		fs::temp_directory_path(), iterator_error);
+	for (const fs::directory_entry &entry : entries) {
+	    std::error_code status_error;
+	    const fs::file_status status = entry.symlink_status(status_error);
+	    if (status_error || !fs::is_directory(status)) continue;
+	    const std::string name = entry.path().filename().string();
+	    if (name.rfind(prefix, 0) != 0) continue;
+	    const size_t separator = name.find('-', prefix.size());
+	    if (separator == std::string::npos || separator == prefix.size()) continue;
+	    const std::string text = name.substr(prefix.size(), separator - prefix.size());
+	    if (!std::all_of(text.begin(), text.end(), [](unsigned char c) { return std::isdigit(c); }))
+		continue;
+	    long long owner = 0;
+	    try {
+		owner = std::stoll(text);
+	    } catch (const std::exception &) {
+		continue;
+	    }
+	    if (owner <= 0 || owner > std::numeric_limits<int>::max()) continue;
+	    if (bu_pid_alive(static_cast<int>(owner))) {
+		++*active;
+		continue;
+	    }
+	    std::ifstream worker_file(entry.path() / PREVIEW_WORKER_FILE);
+	    long long worker = 0;
+	    if (worker_file >> worker && worker > 0 && worker <= std::numeric_limits<int>::max() &&
+		bu_pid_alive(static_cast<int>(worker))) {
+		++*active;
+		continue;
+	    }
+	    std::error_code remove_error;
+	    fs::remove_all(entry.path(), remove_error);
+	    if (remove_error) {
+		++*failed;
+	    } else {
+		++*removed;
+	    }
+	}
+	return BRLCAD_OK;
+    } catch (const std::exception &error) {
+	set_error(errmsg, error.what());
+	return BRLCAD_ERROR;
+    }
 }
 
 extern "C" int
@@ -1606,16 +1795,19 @@ rtwizard_render(const rtwizard_settings *settings, char picture_type, const rtwi
 	const rtwizard_render_callbacks preview_callbacks = {nullptr, nullptr, nullptr, preview_cancelled};
 	std::string cancel_path;
 	if (settings->preview_worker) {
-	    if (!rtwizard_is_animated(settings) || !bu_vls_strlen(settings->frame_dir) ||
-		bu_vls_strlen(settings->output_file) || settings->animation.resume ||
-		settings->animation.first_frame || settings->use_gui)
-		throw std::runtime_error("invalid animation preview request");
-	    cancel_path = (fs::path(bu_vls_addr(settings->frame_dir)) / PREVIEW_CANCEL_FILE).string();
+	    const bool animated = rtwizard_is_animated(settings);
+	    if (settings->animation.resume || settings->animation.first_frame || settings->use_gui ||
+		(animated && !bu_vls_strlen(settings->frame_dir)) ||
+		(!animated && (!bu_vls_strlen(settings->output_file) || bu_vls_strlen(settings->frame_dir))))
+		throw std::runtime_error("invalid render preview request");
+	    const fs::path storage = animated ? fs::path(bu_vls_addr(settings->frame_dir)) :
+		fs::path(bu_vls_addr(settings->output_file)).parent_path();
+	    cancel_path = (storage / PREVIEW_CANCEL_FILE).string();
 	    callbacks = &preview_callbacks;
 	    callback_data = &cancel_path;
 	}
 	const fs::path scratch = settings->preview_worker ?
-	    fs::path(bu_vls_addr(settings->frame_dir)) : fs::temp_directory_path();
+	    fs::path(cancel_path).parent_path() : fs::temp_directory_path();
         JobContext job(callbacks, callback_data, bu_vls_addr(settings->log_file),
 	    bu_vls_addr(settings->pid_file), settings->verbose != 0, scratch);
 	if (job.cancelled()) throw std::runtime_error("render cancelled");
