@@ -2663,7 +2663,7 @@ macro(find_package_qt)
     endif()
   endif(NOT Qt6Widgets_FOUND)
   if(NOT Qt6Widgets_FOUND AND NOT Qt5Widgets_FOUND AND BRLCAD_ENABLE_QT)
-    message("Qt requested, but Qt installation not found - disabling")
+    message(WARNING "Qt requested, but Qt installation not found - disabling.  To enable Qt, use a bext built with USE_QT=ON or install Qt.")
     set(BRLCAD_ENABLE_QT OFF)
   endif(NOT Qt6Widgets_FOUND AND NOT Qt5Widgets_FOUND AND BRLCAD_ENABLE_QT)
 
