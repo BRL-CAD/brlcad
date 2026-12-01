@@ -655,6 +655,17 @@ _view_cmd_core(void *bs, int argc, const char **argv, view_core_func_t func)
 }
 
 static int
+_view_cmd_align(void *bs, int argc, const char **argv)
+{
+    const char *usage_string = "view [options] align [-i] x y z";
+    const char *purpose_string = "align the eye point, view center, and a target point";
+    if (_view_cmd_msgs(bs, argc, argv, usage_string, purpose_string))
+	return BRLCAD_OK;
+
+    return _view_cmd_core(bs, argc, argv, ged_align_core);
+}
+
+static int
 _view_cmd_auto(void *bs, int argc, const char **argv)
 {
     const char *usage_string = "view [options] auto [options] [object ...]";
@@ -663,6 +674,17 @@ _view_cmd_auto(void *bs, int argc, const char **argv)
 	return BRLCAD_OK;
 
     return _view_cmd_core(bs, argc, argv, ged_autoview_core);
+}
+
+static int
+_view_cmd_data_lines(void *bs, int argc, const char **argv)
+{
+    const char *usage_string = "view [options] [s]data_lines [subcommand] [args]";
+    const char *purpose_string = "manage view data lines";
+    if (_view_cmd_msgs(bs, argc, argv, usage_string, purpose_string))
+	return BRLCAD_OK;
+
+    return _view_cmd_core(bs, argc, argv, ged_view_data_lines);
 }
 
 static int
@@ -718,9 +740,11 @@ _view_cmd_knob(void *bs, int argc, const char **argv)
 const struct bu_cmdtab _view_cmds[] = {
     { "ae",         _view_cmd_aet},
     { "aet",        _view_cmd_aet},
+    { "align",      _view_cmd_align},
     { "auto",       _view_cmd_auto},
     { "autoview",   _view_cmd_auto},
     { "center",     _view_cmd_center},
+    { "data_lines", _view_cmd_data_lines},
     { "dir",        _view_cmd_dir},
     { "eye",        _view_cmd_eye},
     { "faceplate",  _view_cmd_faceplate},
@@ -737,6 +761,7 @@ const struct bu_cmdtab _view_cmds[] = {
     { "quat",       _view_cmd_quat},
     { "save",       _view_cmd_save},
     { "saveview",   _view_cmd_save},
+    { "sdata_lines",_view_cmd_data_lines},
     { "selections", _view_cmd_selections},
     { "size",       _view_cmd_size},
     { "snap",       _view_cmd_snap},
