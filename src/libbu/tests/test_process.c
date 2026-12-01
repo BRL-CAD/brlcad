@@ -180,7 +180,7 @@ test_read(const char* cmd)
 	fprintf(stderr, "bu_process_test[\"read\"] negative read size was accepted\n");
 	return PROCESS_FAIL;
     }
-    if (bu_process_pending(-1)) {
+    if (bu_fd_read_ready(-1, 0) != -1) {
 	fprintf(stderr, "bu_process_test[\"read\"] invalid descriptor reported pending data\n");
 	return PROCESS_FAIL;
     }

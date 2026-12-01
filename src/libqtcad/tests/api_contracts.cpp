@@ -38,7 +38,6 @@
 #include "qtcad/QgConsole.h"
 #include "qtcad/QgConsoleListener.h"
 #include "qtcad/QgDockWidget.h"
-#include "qtcad/QgEdit.h"
 #include "qtcad/QgFlowLayout.h"
 #include "qtcad/QgGL.h"
 #include "qtcad/QgGeomImport.h"
