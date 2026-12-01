@@ -81,7 +81,8 @@ static bool
 send_mouse_event(QgMeasureFilter *filter, QEvent::Type type,
 	Qt::MouseButton button, Qt::MouseButtons buttons)
 {
-    QMouseEvent event(type, QPointF(0.0, 0.0), button, buttons,
+    const QPointF position(0.0, 0.0);
+    QMouseEvent event(type, position, position, button, buttons,
 	Qt::NoModifier);
     return filter->eventFilter(NULL, &event);
 }

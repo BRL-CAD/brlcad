@@ -13,7 +13,22 @@ function(run_checked step)
     WORKING_DIRECTORY "${TEST_DIR}" TIMEOUT 120)
   if(NOT "${status}" STREQUAL "0")
     file(READ "${TEST_DIR}/${step}.log" output)
-    message(FATAL_ERROR "${step} failed (${status}):\n${output}")
+    string(JOIN "\" \"" command ${ARGN})
+    if("${status}" MATCHES "^-?[0-9]+$")
+      set(result "exit status ${status}")
+      set(abnormal_note "")
+    else()
+      set(result "non-numeric process result '${status}'")
+      set(abnormal_note
+        "\nCMake reports a textual result when the process cannot start or terminates abnormally; a debugger or crash dump is needed for a stack trace.\n")
+    endif()
+    message(FATAL_ERROR
+      "${step} failed with ${result}.\n"
+      "Command: \"${command}\"\n"
+      "Working directory: ${TEST_DIR}\n"
+      "Process log: ${TEST_DIR}/${step}.log\n"
+      "${abnormal_note}"
+      "Process output:\n${output}")
   endif()
 endfunction()
 
