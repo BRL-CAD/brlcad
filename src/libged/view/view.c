@@ -798,6 +798,9 @@ view_dispatch(struct ged *gedp, int argc, const char *argv[])
     gd.gopts = d;
 
     argc = bu_opt_parse_leading(NULL, argc, argv, d);
+    /* hack to keep qvrot as an alias for legacy scripts but not expose it as a subcommand */
+    if (argc > 0 && BU_STR_EQUAL(argv[0], "qvrot"))
+	argv[0] = "dir";
     int cmd_pos = (argc > 0 && bu_cmd_valid(_view_cmds, argv[0]) == BRLCAD_OK) ? 0 : -1;
     if (argc < 0 || (argc > 0 && cmd_pos < 0)) {
 	help = 1;
