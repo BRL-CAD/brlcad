@@ -629,13 +629,14 @@ ged_free(struct ged *gedp)
 
     gedp->ged_gvp = NULL;
 
+    /* The set detaches its views, so it must still have live view objects. */
+    bv_set_free(&gedp->ged_views);
     for (size_t i = 0; i < BU_PTBL_LEN(&gedp->ged_free_views); i++) {
 	struct bview *gdvp = (struct bview *)BU_PTBL_GET(&gedp->ged_free_views, i);
 	bv_free(gdvp);
 	bu_free((void *)gdvp, "bv");
     }
     bu_ptbl_free(&gedp->ged_free_views);
-    bv_set_free(&gedp->ged_views);
 
     if (gedp->i->ged_gdp != GED_DRAWABLE_NULL) {
 
