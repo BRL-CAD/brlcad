@@ -47,6 +47,7 @@ const char *rtwizard_preview_directory(const struct rtwizard_preview *preview);
 int rtwizard_preview_cancel(struct rtwizard_preview *preview, char **errmsg);
 int rtwizard_preview_save(struct rtwizard_preview *preview, const char *filename,
     char **errmsg);
+int rtwizard_preview_save_cancel(struct rtwizard_preview *preview, char **errmsg);
 int rtwizard_preview_save_poll(struct rtwizard_preview *preview, int *running,
     char **errmsg);
 void rtwizard_preview_destroy(struct rtwizard_preview *preview);

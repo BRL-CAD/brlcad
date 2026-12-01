@@ -111,6 +111,13 @@ namespace eval ::RtWizard::RenderViewer {
 	play [expr {!$state(playing)}]
     }
 
+    proc set_save_idle {} {
+	variable window
+	$window.controls.save configure -state normal
+	$window.controls.cancel configure -text Cancel -command [namespace code cancel] -state disabled
+	$window.controls.close configure -state normal
+    }
+
     proc save_as {} {
 	variable window
 	variable state
@@ -143,17 +150,29 @@ namespace eval ::RtWizard::RenderViewer {
 	set state(saveOutput) $filename
 	set state(saveNoun) $noun
 	$window.controls.save configure -state disabled
+	$window.controls.cancel configure -text Cancel -command [namespace code cancel_save] -state normal
 	$window.controls.close configure -state disabled
 	update idletasks
 	if {[catch {::brlcad::rtwizard session save $filename} message]} {
 	    set state(saving) 0
 	    set state(status) [string trim $message]
 	    tk_messageBox -parent $window -type ok -icon error -title "Save $noun Failed" -message $state(status)
-	    $window.controls.save configure -state normal
-	    $window.controls.close configure -state normal
+	    set_save_idle
 	    return
 	}
 	set state(savePoll) [after $poll_ms [namespace code poll_save]]
+    }
+
+    proc cancel_save {} {
+	variable window
+	variable state
+	if {!$state(saving)} {return}
+	if {[catch {::brlcad::rtwizard session save_cancel} message]} {
+	    set state(status) [string trim $message]
+	    return
+	}
+	set state(status) "Cancelling save..."
+	$window.controls.cancel configure -text "Cancelling..." -state disabled
     }
 
     proc poll_save {} {
@@ -164,8 +183,12 @@ namespace eval ::RtWizard::RenderViewer {
 	if {[catch {::brlcad::rtwizard session save_poll} result]} {
 	    set state(saving) 0
 	    set state(status) [string trim $result]
-	    tk_messageBox -parent $window -type ok -icon error \
-		-title "Save $state(saveNoun) Failed" -message $state(status)
+	    if {$state(status) eq "save cancelled"} {
+		set state(status) "Save cancelled"
+	    } else {
+		tk_messageBox -parent $window -type ok -icon error \
+		    -title "Save $state(saveNoun) Failed" -message $state(status)
+	    }
 	} elseif {$result} {
 	    set state(savePoll) [after $poll_ms [namespace code poll_save]]
 	    return
@@ -174,8 +197,7 @@ namespace eval ::RtWizard::RenderViewer {
 	    set state(output) $state(saveOutput)
 	    set state(status) "$state(saveNoun) saved: $state(saveOutput)"
 	}
-	$window.controls.save configure -state normal
-	$window.controls.close configure -state normal
+	set_save_idle
     }
 
     proc cancel {} {

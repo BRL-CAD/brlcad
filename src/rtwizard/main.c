@@ -1092,14 +1092,14 @@ cleanup:
 static int
 rtwizard_session_cmd(ClientData client_data, Tcl_Interp *interp, int objc, Tcl_Obj *const objv[])
 {
-    static const char *const actions[] = {"poll", "cancel", "save", "save_poll", "release", NULL};
-    enum {SESSION_POLL, SESSION_CANCEL, SESSION_SAVE, SESSION_SAVE_POLL, SESSION_RELEASE};
+    static const char *const actions[] = {"poll", "cancel", "save", "save_cancel", "save_poll", "release", NULL};
+    enum {SESSION_POLL, SESSION_CANCEL, SESSION_SAVE, SESSION_SAVE_CANCEL, SESSION_SAVE_POLL, SESSION_RELEASE};
     struct rtwizard_gui *gui = (struct rtwizard_gui *)client_data;
     char *error = NULL;
     int action;
     int result = BRLCAD_OK;
     if (objc < 2 || objc > 3) {
-	Tcl_WrongNumArgs(interp, 1, objv, "poll|cancel|save filename|save_poll|release");
+	Tcl_WrongNumArgs(interp, 1, objv, "poll|cancel|save filename|save_cancel|save_poll|release");
 	return TCL_ERROR;
     }
     if (Tcl_GetIndexFromObj(interp, objv[1], actions, "action", TCL_EXACT, &action) != TCL_OK)
@@ -1109,7 +1109,7 @@ rtwizard_session_cmd(ClientData client_data, Tcl_Interp *interp, int objc, Tcl_O
 	return TCL_ERROR;
     }
     if ((action == SESSION_SAVE && objc != 3) || (action != SESSION_SAVE && objc != 2)) {
-	Tcl_WrongNumArgs(interp, 1, objv, "poll|cancel|save filename|save_poll|release");
+	Tcl_WrongNumArgs(interp, 1, objv, "poll|cancel|save filename|save_cancel|save_poll|release");
 	return TCL_ERROR;
     }
     if (action == SESSION_POLL) {
@@ -1123,6 +1123,8 @@ rtwizard_session_cmd(ClientData client_data, Tcl_Interp *interp, int objc, Tcl_O
 	result = rtwizard_preview_cancel(gui->session, &error);
     } else if (action == SESSION_SAVE) {
 	result = rtwizard_preview_save(gui->session, Tcl_GetString(objv[2]), &error);
+    } else if (action == SESSION_SAVE_CANCEL) {
+	result = rtwizard_preview_save_cancel(gui->session, &error);
     } else if (action == SESSION_SAVE_POLL) {
 	int running;
 	result = rtwizard_preview_save_poll(gui->session, &running, &error);

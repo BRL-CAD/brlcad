@@ -22,6 +22,7 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cerrno>
 #include <chrono>
 #include <cctype>
@@ -1400,6 +1401,8 @@ struct rtwizard_preview {
     fs::path worker_output;
     std::chrono::steady_clock::time_point cancel_deadline;
     std::future<std::string> save_future;
+    std::mutex save_mutex;
+    std::atomic_bool save_cancelled{false};
     bool cancelled = false;
     bool published = false;
     bool animated = false;
@@ -1548,13 +1551,28 @@ rtwizard_preview_save(rtwizard_preview *preview, const char *filename, char **er
 	if (preview->worker) throw std::runtime_error("animation rendering is still in progress");
 	if (preview->cancelled || preview->result != 0 || !preview->total || preview->ready != preview->total)
 	    throw std::runtime_error("rendering did not complete");
+	preview->save_cancelled = false;
 	const std::string output_name(filename);
 	preview->save_future = std::async(std::launch::async, [preview, output_name]() {
 	    try {
+		auto check_cancelled = [preview]() {
+		    if (preview->save_cancelled.load()) throw std::runtime_error("save cancelled");
+		};
+		auto publish = [preview](const StagedOutput &staged) {
+		    const std::lock_guard<std::mutex> lock(preview->save_mutex);
+		    if (preview->save_cancelled.load()) throw std::runtime_error("save cancelled");
+		    staged.publish(true);
+		};
+		check_cancelled();
 		if (!preview->animated) {
 		    Image image(icv_read(preview->worker_output.string().c_str(), BU_MIME_IMAGE_PNG, 0, 0));
 		    if (!image) throw std::runtime_error("unable to read rendered image");
-		    write_image_atomic(fs::absolute(output_name), image.get(), true);
+		    check_cancelled();
+		    const fs::path output = fs::absolute(output_name);
+		    const StagedOutput staged(output);
+		    if (icv_write(image.get(), staged.path().string().c_str(), BU_MIME_IMAGE_AUTO) != 0)
+			throw std::runtime_error("unable to write output image '" + output.string() + "'");
+		    publish(staged);
 		    return std::string();
 		}
 		const icv_anim_format_t format = animation_format(output_name.c_str());
@@ -1572,6 +1590,7 @@ rtwizard_preview_save(rtwizard_preview *preview, const char *filename, char **er
 		if (icv_anim_add_frame(animation.get(), first.get()) != 0)
 		    throw std::runtime_error("unable to add rendered animation frame 1");
 		for (int frame = 2; frame <= preview->total; ++frame) {
+		    check_cancelled();
 		    Image image(icv_read(frame_path(preview->storage.path(), static_cast<size_t>(frame)).string().c_str(),
 			BU_MIME_IMAGE_PNG, 0, 0));
 		    if (!image || icv_anim_add_frame(animation.get(), image.get()) != 0)
@@ -1579,9 +1598,10 @@ rtwizard_preview_save(rtwizard_preview *preview, const char *filename, char **er
 		}
 		const fs::path output = fs::absolute(output_name);
 		const StagedOutput staged(output);
+		check_cancelled();
 		if (icv_anim_write(animation.get(), staged.path().string().c_str()) != 0)
 		    throw std::runtime_error("unable to write output animation '" + output.string() + "'");
-		staged.publish(true);
+		publish(staged);
 		return std::string();
 	    } catch (const std::exception &error) {
 		return std::string(error.what());
@@ -1592,6 +1612,19 @@ rtwizard_preview_save(rtwizard_preview *preview, const char *filename, char **er
 	set_error(errmsg, error.what());
 	return BRLCAD_ERROR;
     }
+}
+
+extern "C" int
+rtwizard_preview_save_cancel(rtwizard_preview *preview, char **errmsg)
+{
+    if (errmsg) *errmsg = nullptr;
+    if (!preview->save_future.valid()) {
+	set_error(errmsg, "no output save is in progress");
+	return BRLCAD_ERROR;
+    }
+    const std::lock_guard<std::mutex> lock(preview->save_mutex);
+    preview->save_cancelled = true;
+    return BRLCAD_OK;
 }
 
 extern "C" int
