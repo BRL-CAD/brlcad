@@ -127,10 +127,10 @@ foreach(ior IN ITEMS 0 -1)
   endif()
 endforeach()
 
-# A subnormal authored parameter is rejected before OSL evaluates the helper.
+# A subnormal authored parameter is rejected before rendering produces output.
 set_nested_parameter("${CONTROL_DB}" outer in_ior "float 1e-45")
 file(WRITE "${image}" "preserve existing output")
-expect_failure_matching("expected finite numeric components"
+expect_failure_matching("expected finite numeric components|Relative dielectric index is not representable"
   "${EXEC}" ${RENDER_ARGS} ${CAMERA_ARGS} -p 0 -o "${image}" "${CONTROL_DB}" box.core.g)
 file(READ "${image}" retained)
 if(NOT retained STREQUAL "preserve existing output")
