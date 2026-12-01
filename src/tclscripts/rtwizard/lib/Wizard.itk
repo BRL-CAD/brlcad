@@ -596,6 +596,9 @@ namespace eval RtWizard {
 	puts $fp "set ::wizard_width $cwidth"
 	puts $fp "set ::wizard_height $cheight"
 	puts $fp "set ::gpane [list $::gpane]"
+	if {[info exists ::gpane_width]} {
+	    puts $fp "set ::gpane_width $::gpane_width"
+	}
 	close $fp
 	tk_messageBox -parent . \
 	    -message "Updated RtWizard configuration file is located at $config_file" \

@@ -109,6 +109,51 @@ proc ::rtwizard::xmin::step_labels {} {
     return [lsort -dictionary $labels]
 }
 
+proc ::rtwizard::xmin::exercise_pane_resize {} {
+    $::wizardInstance select fullColor
+    update
+    set pages [itcl::find objects -class ::RtWizard::FullColorPage]
+    ::gui::test::require {[llength $pages] > 0} \
+	"rtwizard did not create the full-color MGED page"
+    set page [lindex $pages 0]
+
+    set panes [$page component midFrame]
+    set hierarchy [$panes childsite hierarchyView]
+    set sash [$panes component sash1]
+    set original_geometry [wm geometry .]
+    set original_width [winfo width $hierarchy]
+    lassign [list [winfo width .] [winfo height .]] window_width window_height
+
+    wm geometry . "[expr {$window_width + 200}]x$window_height"
+    update
+    ::gui::test::require {
+	abs([winfo width $hierarchy] - $original_width) <= 1
+    } "resizing rtwizard changed the hierarchy pane width"
+
+    set drag_distance 50
+    event generate $sash <ButtonPress-1> -x 0 -y 0
+    event generate $sash <B1-Motion> -x $drag_distance -y 0
+    event generate $sash <B1-ButtonRelease-1> -x $drag_distance -y 0
+    update
+    after 50
+    update
+    set dragged_width [winfo width $hierarchy]
+    ::gui::test::require {$dragged_width > $original_width} \
+	"dragging the hierarchy sash did not increase its width"
+    ::gui::test::require {abs($::gpane_width - $dragged_width) <= 1} \
+	"rtwizard did not retain the manually selected hierarchy width"
+
+    wm geometry . "[expr {$window_width + 300}]x$window_height"
+    update
+    ::gui::test::require {
+	abs([winfo width $hierarchy] - $dragged_width) <= 1
+    } "resizing rtwizard changed the manually selected hierarchy width"
+
+    set ::gpane_width $original_width
+    wm geometry . $original_geometry
+    update
+}
+
 proc ::rtwizard::xmin::set_framebuffer_entry {component variable value} {
     set control [$::fbp component $component]
     ::gui::test::require {[winfo exists $control]} \
@@ -349,6 +394,8 @@ proc ::rtwizard::xmin::run {} {
 	    $actual_steps eq [lsort -dictionary $expected_steps]
 	} "unexpected Steps menu for '$title': $actual_steps"
     }
+
+    exercise_pane_resize
 
     exercise_framebuffer_controls
     check_animation_settings

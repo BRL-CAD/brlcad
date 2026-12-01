@@ -133,6 +133,13 @@ namespace eval RtWizard {
 
 	    method captureView {}
 	    method restoreView {}
+	    method schedulePaneResize {}
+	    method restorePaneWidth {}
+	    method finishPaneResize {}
+	    method beginPaneDrag {}
+	    method endPaneDrag {}
+	    method schedulePaneCapture {}
+	    method capturePaneWidth {}
 
 	    method createSizeDialog {parent}
 	    method sizeDialogReveal {}
@@ -218,6 +225,11 @@ namespace eval RtWizard {
 	    common optionsCount 0
 
 	    variable status
+	    variable paneResizeAfter ""
+	    variable paneCaptureAfter ""
+	    variable paneRestoring false
+	    variable paneSettleDelay 25
+	    variable sashDragging false
 	}
     }
 
@@ -373,6 +385,18 @@ namespace eval RtWizard {
 	    set ::gpane [list 40 60]
 	}
 	$itk_component(midFrame) fraction [lindex $::gpane 0] [lindex $::gpane 1]
+	set sash [$itk_component(midFrame) component sash1]
+	bind $sash <ButtonPress-1> +[itcl::code $this beginPaneDrag]
+	bind $sash <B1-ButtonRelease-1> +[itcl::code $this endPaneDrag]
+	set paneHull [$itk_component(midFrame) component hull]
+	bind $paneHull <Configure> +[itcl::code $this schedulePaneResize]
+	set hierarchy [$itk_component(midFrame) childsite hierarchyView]
+	bind $hierarchy <Configure> +[itcl::code $this schedulePaneResize]
+	if {[info exists ::gpane_width]} {
+	    schedulePaneResize
+	} else {
+	    schedulePaneCapture
+	}
     }
 
     #
@@ -429,8 +453,14 @@ namespace eval RtWizard {
 	    -expand 1 -fill both
 
 
-	# set the pane to the global pane setting
-	$itk_component(midFrame) fraction [lindex $::gpane 0] [lindex $::gpane 1]
+	# Restore the hierarchy pane's user-selected pixel width. Older
+	# configurations only have a fraction, which is captured after layout.
+	if {[info exists ::gpane_width]} {
+	    schedulePaneResize
+	} else {
+	    $itk_component(midFrame) fraction [lindex $::gpane 0] [lindex $::gpane 1]
+	    schedulePaneCapture
+	}
 
 	#
 	# Create menus - use the singleton
@@ -509,6 +539,8 @@ namespace eval RtWizard {
 	set tgpane [$itk_component(midFrame) fraction]
 	if { [lindex $tgpane 0] > 3 } {
 	    set ::gpane $tgpane
+	    set width [winfo width [$itk_component(midFrame) childsite hierarchyView]]
+	    if {$width > 3} {set ::gpane_width $width}
 	}
 
 	#
@@ -538,6 +570,74 @@ namespace eval RtWizard {
 	# update isSelectedFlag
 	#
 	set isSelected false
+    }
+
+    itcl::body MGEDpage::schedulePaneResize {} {
+	if {![info exists ::gpane_width]} {
+	    schedulePaneCapture
+	    return
+	}
+	if {$paneRestoring || $sashDragging || $paneCaptureAfter ne ""} {return}
+	if {$paneResizeAfter ne ""} {after cancel $paneResizeAfter}
+	set paneResizeAfter [after idle [itcl::code $this restorePaneWidth]]
+    }
+
+    itcl::body MGEDpage::restorePaneWidth {} {
+	set paneResizeAfter ""
+	if {$paneRestoring || $sashDragging || $paneCaptureAfter ne ""} {return}
+	set paneHull [$itk_component(midFrame) component hull]
+	if {![info exists ::gpane_width] || ![winfo exists $paneHull]} {return}
+	set hierarchy [$itk_component(midFrame) childsite hierarchyView]
+	set available [winfo width $paneHull]
+	if {$available <= 2} {return}
+	set width [expr {max(1, min($::gpane_width, $available - 1))}]
+	if {abs([winfo width $hierarchy] - $width) <= 1} {return}
+	set fraction [expr {100.0 * $width / $available}]
+	set paneRestoring true
+	$itk_component(midFrame) fraction $fraction [expr {100.0 - $fraction}]
+	after $paneSettleDelay [itcl::code $this finishPaneResize]
+    }
+
+    itcl::body MGEDpage::finishPaneResize {} {
+	set paneRestoring false
+    }
+
+    itcl::body MGEDpage::beginPaneDrag {} {
+	set paneRestoring false
+	set sashDragging true
+	if {$paneResizeAfter ne ""} {
+	    after cancel $paneResizeAfter
+	    set paneResizeAfter ""
+	}
+	if {$paneCaptureAfter ne ""} {
+	    after cancel $paneCaptureAfter
+	    set paneCaptureAfter ""
+	}
+    }
+
+    itcl::body MGEDpage::endPaneDrag {} {
+	set sashDragging false
+	schedulePaneCapture
+    }
+
+    itcl::body MGEDpage::schedulePaneCapture {} {
+	if {$paneResizeAfter ne ""} {
+	    after cancel $paneResizeAfter
+	    set paneResizeAfter ""
+	}
+	if {$paneCaptureAfter ne ""} {after cancel $paneCaptureAfter}
+	set paneCaptureAfter [after $paneSettleDelay [itcl::code $this capturePaneWidth]]
+    }
+
+    itcl::body MGEDpage::capturePaneWidth {} {
+	set paneCaptureAfter ""
+	set paneHull [$itk_component(midFrame) component hull]
+	if {![winfo exists $paneHull]} {return}
+	set hierarchy [$itk_component(midFrame) childsite hierarchyView]
+	set width [winfo width $hierarchy]
+	if {$width <= 3} {return}
+	set ::gpane_width $width
+	set ::gpane [$itk_component(midFrame) fraction]
     }
 
     #
