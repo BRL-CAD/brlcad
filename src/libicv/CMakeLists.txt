@@ -88,7 +88,9 @@ cmakefiles(
   PImgHash.h
   TODO
   apngmini.hpp
+  gif_load.h
   icv_private.h
+  msf_gif.h
   pixcii.hpp
   rle.hpp
 )

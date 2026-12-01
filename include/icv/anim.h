@@ -19,7 +19,7 @@
  */
 /** @addtogroup libicv
  *
- * Functions for creating and manipulating animations (APNG, MJPG)
+ * Functions for creating and manipulating animations (APNG, MJPG, GIF)
  * provided by the LIBICV image processing library.
  *
  */
@@ -38,7 +38,8 @@ __BEGIN_DECLS
 typedef enum {
     ICV_ANIM_UNKNOWN = 0,
     ICV_ANIM_APNG    = 1,
-    ICV_ANIM_MJPG    = 2
+    ICV_ANIM_MJPG    = 2,
+    ICV_ANIM_GIF     = 3
 } icv_anim_format_t;
 
 /** Opaque animation object */
@@ -50,7 +51,7 @@ typedef struct icv_anim_writer icv_anim_writer_t;
 /**
  * Create a new empty animation object.
  *
- * @param format The output format (ICV_ANIM_APNG or ICV_ANIM_MJPG).
+ * @param format The output format.
  * @param width The canvas width (can be 0 to auto-detect based on frames).
  * @param height The canvas height (can be 0 to auto-detect based on frames).
  * @param fps The default frames per second for the animation.
@@ -139,6 +140,18 @@ ICV_EXPORT extern size_t icv_anim_num_frames(const icv_anim_t *anim);
  * @return 0 on success, -1 on invalid input.
  */
 ICV_EXPORT extern int icv_anim_set_fps(icv_anim_t *anim, int fps);
+
+/**
+ * Select the container used by the next icv_anim_write call.
+ *
+ * This permits animations read from one supported format to be written in
+ * another.  GIF and MJPG encoding are lossy.
+ *
+ * @param anim The animation object.
+ * @param format The output format.
+ * @return 0 on success, -1 on invalid input.
+ */
+ICV_EXPORT extern int icv_anim_set_format(icv_anim_t *anim, icv_anim_format_t format);
 
 /** Set the container playback count.  Zero means indefinite playback.
  * Formats without playback-count metadata ignore this value. */

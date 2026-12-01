@@ -313,6 +313,37 @@ cmd_diff(int ac, const char **av)
 
 /* ---- icv anim subcommand ---------------------------------------------- */
 
+static icv_anim_format_t
+anim_format_from_path(const char *path)
+{
+    const char *extension = path ? strrchr(path, '.') : NULL;
+    if (!extension) return ICV_ANIM_UNKNOWN;
+    if (BU_STR_EQUIV(extension, ".apng") || BU_STR_EQUIV(extension, ".png"))
+	return ICV_ANIM_APNG;
+    if (BU_STR_EQUIV(extension, ".avi") || BU_STR_EQUIV(extension, ".mjpg"))
+	return ICV_ANIM_MJPG;
+    if (BU_STR_EQUIV(extension, ".gif")) return ICV_ANIM_GIF;
+    return ICV_ANIM_UNKNOWN;
+}
+
+static bool
+explicit_animation_path(const char *path)
+{
+    const char *extension = path ? strrchr(path, '.') : NULL;
+    return extension && (BU_STR_EQUIV(extension, ".apng") ||
+	BU_STR_EQUIV(extension, ".avi") || BU_STR_EQUIV(extension, ".mjpg"));
+}
+
+static int
+write_animation(icv_anim_t *anim, icv_anim_format_t format, const char *output_file)
+{
+    if (format == ICV_ANIM_MJPG || format == ICV_ANIM_GIF)
+	bu_log("Warning: %s output is a lossy conversion.\n",
+	    format == ICV_ANIM_MJPG ? "MJPG" : "GIF");
+    return icv_anim_set_format(anim, format) ||
+	icv_anim_write(anim, output_file);
+}
+
 static int
 cmd_anim(int ac, const char **av)
 {
@@ -320,13 +351,14 @@ cmd_anim(int ac, const char **av)
 	bu_log("Usage:\n"
 	       "  icv anim add <anim_file> <img1> [<img2> ...]\n"
 	       "  icv anim extract <anim_file> <out_prefix>\n"
+	       "  icv anim convert <input_anim> <output_anim>\n"
 	       "  icv anim replace <anim_file> <index> <img_file>\n"
 	       "  icv anim insert <anim_file> <index> <img_file>\n"
 	       "  icv anim remove <anim_file> <index>\n"
 	       "  icv anim set-fps <anim_file> <fps>\n"
 	       "  icv anim set-delay <anim_file> <index> <delay_usec>\n"
 	       "Note: <index> is 1-based.\n"
-	       "When creating a new animation via 'add', format is inferred from the extension (.apng or .avi).\n");
+	       "Formats are inferred from .apng/.png, .avi/.mjpg, and .gif extensions.\n");
 	return 1;
     }
 
@@ -338,11 +370,9 @@ cmd_anim(int ac, const char **av)
 
 	icv_anim_t *anim = icv_anim_read(anim_file);
 	if (!anim) {
-	    icv_anim_format_t fmt = ICV_ANIM_UNKNOWN;
-	    if (strstr(anim_file, ".apng") || strstr(anim_file, ".png")) fmt = ICV_ANIM_APNG;
-	    else if (strstr(anim_file, ".avi") || strstr(anim_file, ".mjpg")) fmt = ICV_ANIM_MJPG;
+	    icv_anim_format_t fmt = anim_format_from_path(anim_file);
 	    if (fmt == ICV_ANIM_UNKNOWN) {
-		bu_log("Unknown animation format for '%s'. Use .apng or .avi extension.\n", anim_file);
+		bu_log("Unknown animation format for '%s'.\n", anim_file);
 		return 1;
 	    }
 	    anim = icv_anim_create(fmt, 0, 0, 10);
@@ -362,6 +392,23 @@ cmd_anim(int ac, const char **av)
 	icv_anim_write(anim, anim_file);
 	icv_anim_destroy(anim);
 	return 0;
+
+	} else if (BU_STR_EQUAL(action, "convert")) {
+	if (ac < 3) return 1;
+	const char *output_file = av[2];
+	icv_anim_format_t format = anim_format_from_path(output_file);
+	if (format == ICV_ANIM_UNKNOWN) {
+	    bu_log("Unknown output animation format for '%s'.\n", output_file);
+	    return 1;
+	}
+	icv_anim_t *anim = icv_anim_read(anim_file);
+	if (!anim) {
+	    bu_log("Failed to read animation '%s'\n", anim_file);
+	    return 1;
+	}
+	int status = write_animation(anim, format, output_file);
+	icv_anim_destroy(anim);
+	return status ? 1 : 0;
 
     } else if (BU_STR_EQUAL(action, "extract")) {
 	if (ac < 3) return 1;
@@ -492,8 +539,8 @@ print_usage(void)
 	   "Subcommands:\n"
 	   "  info   Report image size, format, and other information.\n"
 	   "  diff   Compare two images (pixdiff-compatible; see 'icv diff -h').\n"
-	   "  anim   Manage animation files (APNG, MJPG). Run 'icv anim' for usage.\n\n"
-	   "Without a subcommand, icv converts the input image to the output format\n"
+	   "  anim   Manage animation files (APNG, MJPG, GIF). Run 'icv anim' for usage.\n\n"
+	   "Without a subcommand, icv converts the input image or animation to the output format\n"
 	   "as inferred from the file extensions (or specified with --input-format /\n"
 	   "--output-format).\n");
 }
@@ -606,6 +653,29 @@ main(int ac, const char **av)
     if (bu_vls_strlen(&in_path) > 0 && BU_STR_EQUAL(bu_vls_addr(&in_path), bu_vls_addr(&out_path))) {
 	bu_vls_printf(&slog, "Error: identical path specified for both input and output: %s\n", bu_vls_addr(&out_path));
 	ret = 1;
+    }
+
+    /* Animation containers need a frame-preserving path.  PNG and GIF may
+     * also be static images, so only select this path when they contain more
+     * than one frame.  Explicit APNG and AVI/MJPG paths are animation
+     * containers even when they happen to contain a single frame. */
+    if (!ret && bu_vls_strlen(&in_path) && bu_vls_strlen(&out_path)) {
+	const icv_anim_format_t input_anim_format =
+	    anim_format_from_path(bu_vls_addr(&in_path));
+	const icv_anim_format_t output_anim_format =
+	    anim_format_from_path(bu_vls_addr(&out_path));
+	if (input_anim_format != ICV_ANIM_UNKNOWN &&
+		output_anim_format != ICV_ANIM_UNKNOWN) {
+	    icv_anim_t *anim = icv_anim_read(bu_vls_addr(&in_path));
+	    if (anim && (explicit_animation_path(bu_vls_addr(&in_path)) ||
+		    icv_anim_num_frames(anim) > 1)) {
+		ret = write_animation(anim, output_anim_format,
+		    bu_vls_addr(&out_path)) ? 1 : 0;
+		icv_anim_destroy(anim);
+		goto cleanup;
+	    }
+	    icv_anim_destroy(anim);
+	}
     }
 
     /* Find out what input file type we are dealing with */

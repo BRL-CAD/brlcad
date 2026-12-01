@@ -32,7 +32,13 @@ brlcad_add_test(NAME icv_pimghash COMMAND icv_pimghash)
 brlcad_addexec(icv_apngmini apngmini.cpp "libicv;libbu;PNG::PNG;ZLIB::ZLIB" TEST)
 brlcad_add_test(NAME icv_apngmini COMMAND icv_apngmini)
 
-cmakefiles(CMakeLists.txt)
+brlcad_addexec(icv_anim_test anim.cpp "libicv;libbu" TEST)
+brlcad_add_test(NAME icv_anim_test COMMAND icv_anim_test "${CMAKE_CURRENT_SOURCE_DIR}/gears_animation.gif")
+if(BUILD_TESTING AND TARGET icv_anim_test)
+  set_tests_properties(icv_anim_test PROPERTIES WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}")
+endif()
+
+cmakefiles(CMakeLists.txt anim.cpp gears_animation.gif)
 
 # Local Variables:
 # tab-width: 8

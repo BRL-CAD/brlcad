@@ -119,6 +119,7 @@ icv_guess_file_format(const char *filename, struct bu_vls *trimmedname)
     } prefixed_formats[] = {
 	{"PIX:", BU_MIME_IMAGE_PIX},
 	{"PNG:", BU_MIME_IMAGE_PNG},
+	{"GIF:", BU_MIME_IMAGE_GIF},
 	{"JPEG:", BU_MIME_IMAGE_JPEG},
 	{"PPM:", BU_MIME_IMAGE_PPM},
 	{"BMP:", BU_MIME_IMAGE_BMP},
@@ -206,6 +207,9 @@ icv_read(const char *filename, bu_mime_image_t format, size_t width, size_t heig
 	case BU_MIME_IMAGE_JPEG :
 	    oimg = jpeg_read(fp);
 	    break;
+	case BU_MIME_IMAGE_GIF:
+	    oimg = gif_read(fp);
+	    break;
 	default:
 	    bu_log("icv_read not implemented for this format\n");
 	    fclose(fp);
@@ -253,6 +257,9 @@ icv_read_mem(const unsigned char *buffer, size_t size, bu_mime_image_t format, s
 	    break;
 	case BU_MIME_IMAGE_RLE:
 	    oimg = rle_read_mem(buffer, size);
+	    break;
+	case BU_MIME_IMAGE_GIF:
+	    oimg = gif_read_mem(buffer, size);
 	    break;
 	default:
 	    bu_log("icv_read_mem not implemented for this format\n");
@@ -316,6 +323,9 @@ icv_write(icv_image_t *bif, const char *filename, bu_mime_image_t format)
 	    // lossy - it gives us larger file sizes for little in return.
 	    ret = jpeg_write(bif, fp, 90);
 	    break;
+	case BU_MIME_IMAGE_GIF:
+	    ret = gif_write(bif, fp);
+	    break;
 	default:
 	    ret = pix_write(bif, fp);
     }
@@ -367,6 +377,9 @@ icv_write_mem(icv_image_t *bif, unsigned char **buffer, size_t *size, bu_mime_im
 	    break;
 	case BU_MIME_IMAGE_SUN:
 	    ret = sun_write_mem(bif, buffer, size, 0);
+	    break;
+	case BU_MIME_IMAGE_GIF:
+	    ret = gif_write_mem(bif, buffer, size);
 	    break;
 	default:
 	    bu_log("ERROR: icv_write_mem not implemented for this format\n");

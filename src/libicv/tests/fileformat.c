@@ -25,6 +25,7 @@
 #include "common.h"
 
 #include <stdio.h>
+#include <stdlib.h>
 
 #include "bu/app.h"
 #include "bu/file.h"
@@ -146,6 +147,75 @@ test_auto_write_prefixed_filename(void)
 }
 
 
+static void
+test_gif_round_trip(void)
+{
+    icv_image_t *img = make_pixel();
+    icv_image_t *read_img = NULL;
+    int ret = BRLCAD_ERROR;
+
+    CHECK(img != NULL, "created source pixel image for GIF");
+    if (!img)
+	return;
+
+    bu_file_delete("icv_single.gif");
+    ret = icv_write(img, "icv_single.gif", BU_MIME_IMAGE_AUTO);
+    CHECK(ret == BRLCAD_OK, "AUTO write supports single-image GIF");
+    read_img = icv_read("icv_single.gif", BU_MIME_IMAGE_AUTO, 0, 0);
+    CHECK(read_img != NULL, "AUTO read supports single-image GIF");
+    if (read_img) {
+	CHECK(read_img->width == 1 && read_img->height == 1,
+	    "single-image GIF dimensions round trip");
+	icv_destroy(read_img);
+    }
+    icv_destroy(img);
+    bu_file_delete("icv_single.gif");
+}
+
+
+static void
+test_gif_transparency(void)
+{
+    icv_image_t *img = icv_create(2, 1, ICV_COLOR_SPACE_RGB);
+    icv_image_t *read_img = NULL;
+
+    CHECK(img != NULL, "created RGBA source image for GIF");
+    if (!img)
+	return;
+    double *rgba_data = (double *)realloc(img->data, 8 * sizeof(double));
+    CHECK(rgba_data != NULL, "expanded source image to RGBA storage");
+    if (!rgba_data) {
+	icv_destroy(img);
+	return;
+    }
+    img->data = rgba_data;
+    img->channels = 4;
+    img->alpha_channel = 1;
+    img->data[0] = 1.0;
+    img->data[1] = 0.0;
+    img->data[2] = 0.0;
+    img->data[3] = 0.0;
+    img->data[4] = 0.0;
+    img->data[5] = 1.0;
+    img->data[6] = 0.0;
+    img->data[7] = 1.0;
+
+    bu_file_delete("icv_alpha.gif");
+    CHECK(icv_write(img, "icv_alpha.gif", BU_MIME_IMAGE_GIF) == BRLCAD_OK,
+	"GIF write accepts RGBA pixels");
+    read_img = icv_read("icv_alpha.gif", BU_MIME_IMAGE_GIF, 0, 0);
+    CHECK(read_img != NULL, "transparent GIF reads back");
+    if (read_img) {
+	CHECK(read_img->channels == 4, "GIF read preserves an alpha channel");
+	CHECK(read_img->data[3] < 0.5, "GIF transparent pixel remains transparent");
+	CHECK(read_img->data[7] > 0.5, "GIF opaque pixel remains opaque");
+	icv_destroy(read_img);
+    }
+    icv_destroy(img);
+    bu_file_delete("icv_alpha.gif");
+}
+
+
 int
 main(int argc, char **argv)
 {
@@ -156,6 +226,8 @@ main(int argc, char **argv)
     test_auto_write_short_filename();
     test_auto_write_percent_filename();
     test_auto_write_prefixed_filename();
+    test_gif_round_trip();
+    test_gif_transparency();
 
     bu_log("icv_fileformat_test: %d/%d checks passed\n", tests_passed, tests_run);
 

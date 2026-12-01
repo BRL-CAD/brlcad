@@ -1,0 +1,12 @@
+This work is in the public domain in the United States because it is a work
+of the United States Department of Labor under Title 17, Chapter 1, Section
+105 of the United States Code and the Department of Labor copyright policy.
+
+Title: Gears animation
+Description: Animation of intermeshing gears
+Author: OSHA Directorate of Technical Support and Emergency Management
+Source: https://commons.wikimedia.org/wiki/File:Gears_animation.gif
+Original source: http://www.osha.gov/SLTC/etools/machineguarding/animations/gears.html
+SHA-1: c483aee29ea5bc7fba74c313c6b7285c7bb421bd
+
+file:/src/libicv/tests/gears_animation.gif

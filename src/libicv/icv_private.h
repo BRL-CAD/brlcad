@@ -64,6 +64,12 @@ extern icv_image_t *jpeg_read_mem(const unsigned char *buffer, size_t size);
 extern int jpeg_write(icv_image_t *bif, FILE *fp, int quality);
 extern int jpeg_write_mem(icv_image_t *bif, unsigned char **outbuffer, size_t *outsize, int quality);
 
+/* defined in anim.cpp */
+extern icv_image_t *gif_read(FILE *fp);
+extern icv_image_t *gif_read_mem(const unsigned char *buffer, size_t size);
+extern int gif_write(icv_image_t *bif, FILE *fp);
+extern int gif_write_mem(icv_image_t *bif, unsigned char **outbuffer, size_t *outsize);
+
 /* defined in png.cpp */
 extern icv_image_t* png_read(FILE *fp);
 extern icv_image_t* png_read_mem(const unsigned char *buffer, size_t size);
