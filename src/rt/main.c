@@ -516,7 +516,7 @@ int main(int argc, char *argv[])
 	     */
 	    bu_vls_from_argv(&str,
 			     objc <= 16 ? objc : 16,
-			     (const char **)argv+bu_optind+1);
+			     (const char **)objv);
 	    if (objc > 16)
 		bu_vls_strcat(&str, " ...");
 	    else

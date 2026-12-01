@@ -10,6 +10,10 @@ function(scene_query output_variable)
   set(${output_variable} "${output}" PARENT_SCOPE)
 endfunction()
 
+get_filename_component(WORK "${OUTPUT}" DIRECTORY)
+file(MAKE_DIRECTORY "${WORK}/cache")
+set(ENV{BU_DIR_CACHE} "${WORK}/cache")
+
 function(check_bounds path expected)
   scene_query(bounds bb -eq "${path}")
   if(NOT bounds STREQUAL expected)

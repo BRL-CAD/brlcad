@@ -58,6 +58,7 @@ extern FILE *fdopen(int, const char *);
 struct temp_file {
     struct bu_vls fn;
     int fd;
+    FILE *stream;
 };
 
 struct temp_file initial_temp_files[NUM_INITIAL_TEMP_FILES];
@@ -105,8 +106,14 @@ temp_close_files(void)
 
 	/* close up shop */
 	if (all_temp_files.temp_files[i].fd != -1) {
+#if defined(HAVE_WINDOWS_H)
+	    if (_get_osfhandle(all_temp_files.temp_files[i].fd) != -1)
+		fclose(all_temp_files.temp_files[i].stream);
+#else
 	    close(all_temp_files.temp_files[i].fd);
+#endif
 	    all_temp_files.temp_files[i].fd = -1;
+	    all_temp_files.temp_files[i].stream = NULL;
 	}
 
 	/* burn the house down */
@@ -125,7 +132,7 @@ temp_close_files(void)
 
 
 static void
-temp_add_to_list(const char *fn, int fd)
+temp_add_to_list(const char *fn, int fd, FILE *stream)
 {
     if (all_temp_files.capacity == 0) {
 	all_temp_files.capacity = NUM_INITIAL_TEMP_FILES;
@@ -150,6 +157,7 @@ temp_add_to_list(const char *fn, int fd)
     bu_vls_init(&all_temp_files.temp_files[all_temp_files.size].fn);
     bu_vls_strcpy(&all_temp_files.temp_files[all_temp_files.size].fn, fn);
     all_temp_files.temp_files[all_temp_files.size].fd = fd;
+    all_temp_files.temp_files[all_temp_files.size].stream = stream;
 
     all_temp_files.size++;
 }
@@ -317,7 +325,7 @@ bu_temp_file(char *filepath, size_t len)
     }
 
     /* add the file to the atexit auto-close list */
-    temp_add_to_list(tempfile, fd);
+    temp_add_to_list(tempfile, fd, fp);
 
     return fp;
 }

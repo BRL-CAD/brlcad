@@ -13,6 +13,9 @@ function(run output_variable)
   set(${output_variable} "${output}" PARENT_SCOPE)
 endfunction()
 
+file(MAKE_DIRECTORY "${TEST_DIR}/cache")
+set(ENV{BU_DIR_CACHE} "${TEST_DIR}/cache")
+
 function(check_faces db expected)
   run(objects "${MGED}" -c "${db}" ls -s)
   string(REGEX MATCHALL "[^ \t\r\n]+" names "${objects}")
