@@ -1109,15 +1109,38 @@ function(brlcad_bext_process)
     endif(NOT BEXT_EIGEN_ENABLED OR NOT BEXT_OPENCV_ENABLED OR NOT BEXT_ZLIB_ENABLED)
   endif()
 
+  # A bext that BRL-CAD built itself must follow later changes to the
+  # BRLCAD_ENABLE_<pkg> options, or e.g. enabling Qt in an existing build
+  # never builds Qt.  An externally provided bext is the developer's to
+  # manage, so it is never reconfigured here.
+  set(BEXT_RECONFIGURE_NEEDED FALSE)
+  if(
+    BRLCAD_EXT_DIR STREQUAL "${CMAKE_CURRENT_BINARY_DIR}/bext_output"
+    AND EXISTS "${BRLCAD_EXT_BUILD_CACHE}"
+  )
+    brlcad_bext_use_options()
+    foreach(_bext_pkg ${BRLCAD_BEXT_USE_PACKAGES})
+      file(STRINGS "${BRLCAD_EXT_BUILD_CACHE}" _bext_use_entry REGEX "^USE_${_bext_pkg}:BOOL=")
+      string(REGEX REPLACE "^USE_${_bext_pkg}:BOOL=" "" _bext_use_cached "${_bext_use_entry}")
+      if(_bext_use_cached AND NOT BEXT_USE_${_bext_pkg})
+        set(BEXT_RECONFIGURE_NEEDED TRUE)
+      elseif(NOT _bext_use_cached AND BEXT_USE_${_bext_pkg})
+        set(BEXT_RECONFIGURE_NEEDED TRUE)
+      endif()
+    endforeach()
+  endif()
+
   # Refresh managed output from before OpenVDB became a regular dependency.
   if(NOT EXISTS "${BRLCAD_EXT_INSTALL_DIR}" OR NOT EXISTS "${BRLCAD_EXT_NOINSTALL_DIR}"
-      OR BEXT_REFRESH_NEEDED
+      OR BEXT_REFRESH_NEEDED OR BEXT_RECONFIGURE_NEEDED
       OR (DEFINED BRLCAD_BEXT_OPENVDB AND NOT BRLCAD_BEXT_OPENVDB
           AND BRLCAD_EXT_DIR STREQUAL "${CMAKE_CURRENT_BINARY_DIR}/bext_output"))
     message("Attempting to prepare our own version of the bext dependencies\n")
     if(BEXT_REFRESH_NEEDED)
       message("Refreshing bext configuration to enforce bundled Eigen, OpenCV, and Zlib.\n")
       file(REMOVE_RECURSE "${CMAKE_CURRENT_BINARY_DIR}/bext_build" "${CMAKE_CURRENT_BINARY_DIR}/bext_output")
+    elseif(BEXT_RECONFIGURE_NEEDED)
+      message("Reconfiguring bext to match the enabled BRL-CAD features.\n")
     endif(BEXT_REFRESH_NEEDED)
     brlcad_ext_setup()
   endif()
