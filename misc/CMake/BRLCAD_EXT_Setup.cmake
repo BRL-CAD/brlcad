@@ -370,18 +370,41 @@ function(setup_bext_dir)
       message(FATAL_ERROR "BEXT_SHA1 hash is unset.  This should be set in the top level BRL-CAD CMakeLists.txt file.")
     endif()
 
-    # no pre-existing sources, so we're cloning into the build dir
+    # no user-specified sources, so we use a clone in the build dir
     set(BRLCAD_EXT_SOURCE_DIR "${CMAKE_CURRENT_BINARY_DIR}/bext")
 
     brlcad_repository_git_command(git_command)
-    message(STATUS "Cloning bext from ${_BRLCAD_BEXT_REPOSITORY}")
-    execute_process(
-      COMMAND ${git_command} clone "${_BRLCAD_BEXT_REPOSITORY}" "${BRLCAD_EXT_SOURCE_DIR}"
-      WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}"
-      RESULT_VARIABLE git_result
-    )
-    if(NOT git_result STREQUAL "0")
-      message(FATAL_ERROR "Unable to clone bext from ${_BRLCAD_BEXT_REPOSITORY} (${git_result})")
+    if(EXISTS "${BRLCAD_EXT_SOURCE_DIR}/.git")
+      # A later setup pass (pin change, managed-bext refresh) reuses the
+      # earlier clone; cloning again would fail on the existing directory.
+      # Fetch only when the pinned commit is not already present.
+      message(STATUS "Reusing bext clone in ${BRLCAD_EXT_SOURCE_DIR}")
+      execute_process(
+	COMMAND ${git_command} cat-file -e "${BEXT_SHA1}^{commit}"
+	WORKING_DIRECTORY "${BRLCAD_EXT_SOURCE_DIR}"
+	RESULT_VARIABLE git_result
+	OUTPUT_QUIET ERROR_QUIET
+      )
+      if(NOT git_result STREQUAL "0")
+	execute_process(
+	  COMMAND ${git_command} fetch origin
+	  WORKING_DIRECTORY "${BRLCAD_EXT_SOURCE_DIR}"
+	  RESULT_VARIABLE git_result
+	)
+	if(NOT git_result STREQUAL "0")
+	  message(FATAL_ERROR "Unable to fetch bext into ${BRLCAD_EXT_SOURCE_DIR} (${git_result})")
+	endif()
+      endif()
+    else()
+      message(STATUS "Cloning bext from ${_BRLCAD_BEXT_REPOSITORY}")
+      execute_process(
+	COMMAND ${git_command} clone "${_BRLCAD_BEXT_REPOSITORY}" "${BRLCAD_EXT_SOURCE_DIR}"
+	WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}"
+	RESULT_VARIABLE git_result
+      )
+      if(NOT git_result STREQUAL "0")
+	message(FATAL_ERROR "Unable to clone bext from ${_BRLCAD_BEXT_REPOSITORY} (${git_result})")
+      endif()
     endif()
     execute_process(
       COMMAND ${git_command} -c advice.detachedHead=false checkout "${BEXT_SHA1}"
