@@ -635,8 +635,9 @@ bool_region_seglist_for_partition(struct bu_ptbl *sl, const struct partition *pp
     bu_ptbl_init(sl, 8, "region seglist for partition");
 
     /* Walk the partitions segment list */
-    for (BU_PTBL_FOR(segpp, (const struct seg **), &pp->pt_seglist)) {
+    for (size_t segment_index = BU_PTBL_LEN(&pp->pt_seglist); segment_index > 0;) {
 	const struct region **srpp;
+	segpp = (const struct seg **)&pp->pt_seglist.buffer[--segment_index];
 
 	RT_CK_SEG(*segpp);
 	/* For every segment in part, walk the solid's region list */
@@ -912,7 +913,8 @@ rt_default_multioverlap(struct application *ap, struct partition *pp, struct bu_
 	}
 
 	/* Second, resolve plate_mode/volume_mode overlaps */
-	for (BU_PTBL_FOR(fr1, (struct region **), regiontable)) {
+	for (size_t plate_index = BU_PTBL_LEN(regiontable); plate_index > 0;) {
+	    fr1 = (struct region **)&regiontable->buffer[--plate_index];
 	    if (*fr1 == REGION_NULL) continue;
 	    RT_CK_REGION(*fr1);
 	    if ((*fr1)->reg_is_fastgen != REGION_FASTGEN_PLATE)

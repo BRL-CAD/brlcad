@@ -427,7 +427,8 @@ comb_lift_region(struct ged *gedp, struct directory *dp)
 
 	(void)db_search(&combs_in_tree, DB_SEARCH_RETURN_UNIQ_DP, combs_in_tree_plan, 1, &dp, gedp->dbip, NULL, NULL, NULL);
 	bu_ptbl_ins(&combs_in_tree, (long *)dp);
-	for (BU_PTBL_FOR(dp_curr, (struct directory **), &regions_to_wrap)) {
+	for (size_t wrap_index = BU_PTBL_LEN(&regions_to_wrap); wrap_index > 0;) {
+	    dp_curr = (struct directory **)&regions_to_wrap.buffer[--wrap_index];
 	    if ((*dp_curr) != dp) {
 		struct directory **dp_comb_from_tree;
 		if (comb_wrap(gedp, (*dp_curr)) == BRLCAD_ERROR) {
