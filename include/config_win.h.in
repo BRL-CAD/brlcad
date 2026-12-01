@@ -36,16 +36,27 @@
 #include <math.h>
 #endif
 
-#define _CRT_SECURE_NO_WARNINGS
+#ifndef _CRT_SECURE_NO_WARNINGS
+#  define _CRT_SECURE_NO_WARNINGS
+#endif
+#ifndef _CRT_NONSTDC_NO_WARNINGS
+#  define _CRT_NONSTDC_NO_WARNINGS
+#endif
+#ifndef _WINSOCK_DEPRECATED_NO_WARNINGS
+#  define _WINSOCK_DEPRECATED_NO_WARNINGS
+#endif
 
 /* 4127 conditional expression is constant
  * 4244 conversion from type 1 to type 2
  * 4305 truncation
  * 4312 type cast: conversion from type1 to type2 of greater size
  * 4018 signed/unsigned mismatch
- * 4996 deprecation warning on non-secure functions
+ * 4996 deprecation warning
  */
-#pragma warning( disable : 4127 4244 4312 4996 )
+#pragma warning( disable : 4127 4244 4312 )
+#ifndef BRLCAD_MSVC_DEPRECATION_WARNINGS
+#  pragma warning( disable : 4996 )
+#endif
 /* #pragma warning( disable : 4244 4305 4018) */
 
 #ifndef EXPAND_IN_STRING

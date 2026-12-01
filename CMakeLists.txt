@@ -617,6 +617,11 @@ set(CMAKE_CXX_FLAGS "${CXX_STANDARD_FLAGS}")
 # D9002).  _brlcad_run_flag_batch now scans for those diagnostics and matches
 # check_compiler_flag exactly (validated via misc/CMake/probe_validation/), so
 # the batch is safe - and most valuable - on MSVC.
+if(MSVC)
+  set(_brlcad_msvc_warning_flags w14456 w14457 w14458 w14459 w14996)
+  set(_brlcad_msvc_strict_warning_flags we4456 we4457 we4458 we4459 we4996)
+endif()
+
 if(BRLCAD_ENABLE_PARALLEL_CONFIG_PROBES)
   foreach(_brlcad_early_flag IN ITEMS
       pipe
@@ -645,6 +650,19 @@ if(BRLCAD_ENABLE_PARALLEL_CONFIG_PROBES)
     foreach(_brlcad_debug_flag IN ITEMS g ggdb3)
       _brlcad_register_flag_probe(C "${_brlcad_debug_flag}")
       _brlcad_register_flag_probe(CXX "${_brlcad_debug_flag}")
+    endforeach()
+  endif()
+
+  if(MSVC AND (BRLCAD_WARNINGS OR BRLCAD_ENABLE_STRICT))
+    foreach(_brlcad_msvc_warning IN LISTS _brlcad_msvc_warning_flags)
+      _brlcad_register_flag_probe(C "${_brlcad_msvc_warning}")
+      _brlcad_register_flag_probe(CXX "${_brlcad_msvc_warning}")
+    endforeach()
+  endif()
+  if(MSVC AND BRLCAD_ENABLE_STRICT)
+    foreach(_brlcad_msvc_error IN LISTS _brlcad_msvc_strict_warning_flags)
+      _brlcad_register_flag_probe(C "${_brlcad_msvc_error}")
+      _brlcad_register_flag_probe(CXX "${_brlcad_msvc_error}")
     endforeach()
   endif()
 
@@ -1861,10 +1879,35 @@ if(NOT MSVC)
   # TODO - figure out if this should be integrated above
   check_compiler_flag(C "-Wunused-const-variable" HAVE_C_WUNUSED_CONST_VARIABLE)
 else()
+  if(BRLCAD_WARNINGS OR BRLCAD_ENABLE_STRICT)
+    # Target shadowing and deprecated API use without enabling the full,
+    # currently noisy MSVC level-four warning set.  Keep Microsoft's CRT and
+    # Winsock advisories suppressed so C4996 identifies deprecated
+    # project APIs rather than Microsoft's platform-specific alternatives.
+    add_compile_definitions(
+      BRLCAD_MSVC_DEPRECATION_WARNINGS
+      _CRT_SECURE_NO_WARNINGS
+      _CRT_NONSTDC_NO_WARNINGS
+      _WINSOCK_DEPRECATED_NO_WARNINGS
+    )
+    foreach(_brlcad_msvc_warning IN LISTS _brlcad_msvc_warning_flags)
+      check_c_flag(${_brlcad_msvc_warning})
+      check_cxx_flag(${_brlcad_msvc_warning})
+    endforeach()
+  endif()
+  if(BRLCAD_ENABLE_STRICT)
+    foreach(_brlcad_msvc_error IN LISTS _brlcad_msvc_strict_warning_flags)
+      check_c_flag(${_brlcad_msvc_error})
+      check_cxx_flag(${_brlcad_msvc_error})
+    endforeach()
+  endif()
+
   # Whether a debug or release build, we want our own code
   # to be usable with a debugger
   add_link_options(/DEBUG)
 endif(NOT MSVC)
+unset(_brlcad_msvc_warning_flags)
+unset(_brlcad_msvc_strict_warning_flags)
 
 if(BRLCAD_LINKER_FAST)
   # If specifically requested, see if we can use a faster linker.  This is not
@@ -2694,10 +2737,6 @@ endif(HAVE_CXX_LOGB)
 # to the windows specific config file, not CONFIG_H_FILE - hence,
 # just run the test and it will be handled by configure_file later.
 if(WIN32)
-  # consider all warnings as errors (MSVC)
-  # CHECK_C_FLAG(WX)
-  # CHECK_CXX_FLAG(WX)
-
   check_symbol_exists(hypot "math.h" HAVE_HYPOT)
   if(NOT HAVE_HYPOT)
     set(hypot 1)
