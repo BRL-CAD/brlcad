@@ -3085,6 +3085,13 @@ brlcad_bext_process()
 # from stale cache entries; a later lookup cannot replace an existing target.
 find_package_zlib()
 
+# Look for Qt once, before any Qt consumer requires it.  An externally
+# provided bext (or system) without Qt then disables Qt support with a
+# message, instead of failing in the first consumer's required lookup.
+if(BRLCAD_ENABLE_QT)
+  find_package_qt()
+endif(BRLCAD_ENABLE_QT)
+
 # Define some Tcl related variables for libtclcad
 if(BRLCAD_ITCL_BUILD)
   config_h_append(BRLCAD "#cmakedefine ITCL_VERSION \"${ITCL_VERSION}\"\n")
