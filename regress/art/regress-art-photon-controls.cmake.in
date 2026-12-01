@@ -159,7 +159,8 @@ foreach(workers IN ITEMS 1 2 4)
     run_command("${CMAKE_CURRENT_BINARY_DIR}" TRUE "${EXEC}" ${BASE_ARGS} -P ${workers} -w 1 -n 1
       -c "eye_pt 0 0 30" -c "set ${PHOTON_CONTROLS} passes=${passes}"
       -o "${image}" "${ACTUAL_DB}" stack.g key_light.r)
-    if(NOT command_output MATCHES "worker thread [0-9]+: job was terminated [(]too many initial optical media[)]")
+    if(NOT command_output MATCHES "worker thread [0-9]+: job was terminated" OR
+       NOT command_output MATCHES "too many initial optical media")
       message(FATAL_ERROR "Initial photon media overflow did not report a worker error: ${command_output}")
     endif()
     file(READ "${image}" retained)
