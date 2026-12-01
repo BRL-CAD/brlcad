@@ -158,7 +158,9 @@ bu_uuid_decode(const char *cp, uint8_t uuid[STATIC_ARRAY(16)])
     size_t byte_count = 0;
     int high_nibble = -1;
 
-    if (!cp || !uuid)
+    /* STATIC_ARRAY requires uuid to be non-null; only cp is
+     * optional. */
+    if (!cp)
 	return 1;
 
     for (input = (const unsigned char *)cp; *input; input++) {

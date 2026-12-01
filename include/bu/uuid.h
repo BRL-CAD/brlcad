@@ -102,9 +102,11 @@ bu_uuid_encode(const uint8_t uuid[STATIC_ARRAY(16)], uint8_t cp[STATIC_ARRAY(37)
  * into a UUID.  The input string must be nul-terminated.  Braces
  * are optional and are ignored.  Hyphens can appear anywhere or be
  * missing.  The hex digits can be any mixture of upper or lower case.
- * Other characters are invalid.  uuid is unchanged on failure.
+ * Other characters are invalid.  The caller must provide a non-null
+ * 16-byte output array; decoding has no useful operation without output
+ * storage.  uuid is unchanged on failure.
  *
- * @return 0 on success, 1 for a null input or output, and 2 for invalid text.
+ * @return 0 on success, 1 for a null input, and 2 for invalid text.
  */
 BU_EXPORT int
 bu_uuid_decode(const char *cp, uint8_t uuid[STATIC_ARRAY(16)]);
