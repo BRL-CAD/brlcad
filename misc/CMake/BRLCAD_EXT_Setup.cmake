@@ -431,6 +431,21 @@ function(setup_bext_dir)
 
 endfunction()
 
+# Map BRL-CAD feature options onto the bext USE_<pkg> tags.  Both the
+# managed bext configure and the check for a stale managed bext use
+# this, so they cannot disagree about which packages BRL-CAD wants.
+set(BRLCAD_BEXT_USE_PACKAGES GDAL QT TCL APPLESEED)
+macro(brlcad_bext_use_options)
+  foreach(_bext_pkg ${BRLCAD_BEXT_USE_PACKAGES})
+    if(BRLCAD_ENABLE_${_bext_pkg})
+      set(BEXT_USE_${_bext_pkg} ON)
+    else()
+      set(BEXT_USE_${_bext_pkg} OFF)
+    endif()
+  endforeach()
+  unset(_bext_pkg)
+endmacro()
+
 function(brlcad_ext_setup)
 
   if(BRLCAD_DISABLE_RELOCATION)
@@ -485,22 +500,7 @@ function(brlcad_ext_setup)
   if("${BRLCAD_BUNDLED_LIBS}" STREQUAL "BUNDLED" OR ENABLE_ALL)
     set(BEXT_ENABLE_ALL ON)
   endif("${BRLCAD_BUNDLED_LIBS}" STREQUAL "BUNDLED" OR ENABLE_ALL)
-  set(BEXT_USE_GDAL ON)
-  if(NOT BRLCAD_ENABLE_GDAL)
-    set(BEXT_USE_GDAL OFF)
-  endif(NOT BRLCAD_ENABLE_GDAL)
-  set(BEXT_USE_QT ON)
-  if(NOT BRLCAD_ENABLE_QT)
-    set(BEXT_USE_QT OFF)
-  endif(NOT BRLCAD_ENABLE_QT)
-  set(BEXT_USE_TCL ON)
-  if(NOT BRLCAD_ENABLE_TCL)
-    set(BEXT_USE_TCL OFF)
-  endif(NOT BRLCAD_ENABLE_TCL)
-  set(BEXT_USE_APPLESEED OFF)
-  if(BRLCAD_ENABLE_APPLESEED)
-    set(BEXT_USE_APPLESEED ON)
-  endif(BRLCAD_ENABLE_APPLESEED)
+  brlcad_bext_use_options()
 
   # Define CMake arguments we'll need regardless of mode
   set(bext_shallow_clone ON)
