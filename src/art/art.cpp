@@ -1917,6 +1917,17 @@ art_setting_color(const std::string& value, std::array<double, 3>& rgb)
     return true;
 }
 
+static std::string
+art_format_real(const double value, const bool showpoint = false)
+{
+    std::ostringstream output;
+    output.imbue(std::locale::classic());
+    if (showpoint)
+	output << std::showpoint;
+    output << std::setprecision(std::numeric_limits<double>::max_digits10) << value;
+    return output.str();
+}
+
 static void
 art_print_color_setting(const char *name, const double *rgb)
 {
@@ -1924,9 +1935,10 @@ art_print_color_setting(const char *name, const double *rgb)
 	bu_log("%s=inherit\n", name);
 	return;
     }
-    const int digits = std::numeric_limits<double>::max_digits10;
-    bu_log("%s=%#.*g/%#.*g/%#.*g\n", name,
-	digits, rgb[0], digits, rgb[1], digits, rgb[2]);
+    const std::string red = art_format_real(rgb[0], true);
+    const std::string green = art_format_real(rgb[1], true);
+    const std::string blue = art_format_real(rgb[2], true);
+    bu_log("%s=%s/%s/%s\n", name, red.c_str(), green.c_str(), blue.c_str());
 }
 
 static int
@@ -1963,10 +1975,12 @@ art_cm_set(const int argc, const char **argv)
 	    {"environment_intensity", environment_controls.environment_intensity},
 	    {"background_intensity", environment_controls.background_intensity}};
 	for (const auto& power : powers) {
-	    if (power.second)
-		bu_log("%s=%.*g\n", power.first, std::numeric_limits<double>::max_digits10, *power.second);
-	    else
+	    if (power.second) {
+		const std::string value = art_format_real(*power.second);
+		bu_log("%s=%s\n", power.first, value.c_str());
+	    } else {
 		bu_log("%s=inherit\n", power.first);
+	    }
 	}
 	std::ostringstream controls;
 	controls.imbue(std::locale::classic());

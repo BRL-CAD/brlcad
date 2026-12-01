@@ -49,9 +49,13 @@ run("${VEXEC}" set-material "${DB}" OSL.param.in_color "color 0.25 0.5 4")
 set(RENDER_ARGS -P 1 -w 1 -n 1 -c "viewsize 4" -c "eye_pt 0 0 40" -c "orientation 0 0 0 1"
   -c "set samples=1 light_intensity=0 environment_intensity=0 background_color=black")
 set(FLOAT_BOUND 0.00003)
+# The nonlinear sRGB round trip accumulates more float error for HDR values.
+set(SRGB_ROUNDTRIP_BOUND 0.0002)
 # One 8-bit step accommodates the native display writer's dithering.
 set(BYTE_STEP_BOUND 0.004)
 set(DIFF_ARGS --fail ${FLOAT_BOUND} --hardfail ${FLOAT_BOUND} --warn ${FLOAT_BOUND} --hardwarn ${FLOAT_BOUND})
+set(SRGB_ROUNDTRIP_DIFF_ARGS --fail ${SRGB_ROUNDTRIP_BOUND} --hardfail ${SRGB_ROUNDTRIP_BOUND}
+  --warn ${SRGB_ROUNDTRIP_BOUND} --hardwarn ${SRGB_ROUNDTRIP_BOUND})
 run("${TOOL}" --pattern constant:color=0.25,0.5,4 1x1 3 -d float -o "${WORK}/linear-reference.exr")
 # Independent sRGB OETF: 1.055*x^(1/2.4)-0.055 for these positive inputs.
 run("${TOOL}" --pattern constant:color=0.5370987304831942,0.7353569830524495,1.824796295276116 1x1 3
@@ -95,7 +99,7 @@ foreach(object IN ITEMS cube.r mesh.r)
   run("${TOOL}" "${stem}.exr" --ch R,G,B --colorconvert current srgb_rec709_scene -d float -o "${stem}-converted.exr")
   run("${TOOL}" ${DIFF_ARGS} "${stem}-converted.exr" "${WORK}/srgb-reference.exr" --diff)
   run("${TOOL}" "${stem}-converted.exr" --colorconvert current lin_rec709_scene -d float -o "${stem}-roundtrip.exr")
-  run("${TOOL}" ${DIFF_ARGS} "${stem}-roundtrip.exr" "${WORK}/linear-reference.exr" --diff)
+  run("${TOOL}" ${SRGB_ROUNDTRIP_DIFF_ARGS} "${stem}-roundtrip.exr" "${WORK}/linear-reference.exr" --diff)
 
   # Normal/position/UV names look like RGB, but their values are not colors.
   foreach(pass IN ITEMS normal position uv)

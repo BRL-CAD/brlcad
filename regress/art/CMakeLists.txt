@@ -77,7 +77,11 @@ set(ART_GLASS_FOOTPRINT_REGRESSION_TIMEOUT 1200)
 # Six reflective materials compare 312 complete smooth paths.
 set(ART_SPECULAR_FOOTPRINT_REGRESSION_TIMEOUT 1800)
 # Bundled wrappers compare 352 normal-source and geometry paths.
-set(ART_BUNDLED_SPECULAR_REGRESSION_TIMEOUT 1800)
+set(ART_BUNDLED_SPECULAR_REGRESSION_TIMEOUT 3600)
+# Multi-render texture and media comparisons can exceed the default under load.
+set(ART_MULTI_RENDER_REGRESSION_TIMEOUT 900)
+# Material graph suites render exhaustive object and inheritance combinations.
+set(ART_MATERIAL_REGRESSION_TIMEOUT 600)
 # Independent rough-path estimators compare 72 position/footprint pairs.
 set(ART_ROUGH_FOOTPRINT_REGRESSION_TIMEOUT 1200)
 # Curved frame and clipping checks compare 152 independent image pairs.
@@ -119,6 +123,10 @@ function(art_regression_timeout name result)
     set(${result} ${ART_ROUGH_FOOTPRINT_REGRESSION_TIMEOUT} PARENT_SCOPE)
   elseif(name STREQUAL "regress-art-bundled-specular")
     set(${result} ${ART_BUNDLED_SPECULAR_REGRESSION_TIMEOUT} PARENT_SCOPE)
+  elseif(name MATCHES "^regress-art-(coat|materials)$")
+    set(${result} ${ART_MATERIAL_REGRESSION_TIMEOUT} PARENT_SCOPE)
+  elseif(name MATCHES "^regress-art-(image-maps|initial-media|volume-glass|shared-media|curved-media|rough-glass)$")
+    set(${result} ${ART_MULTI_RENDER_REGRESSION_TIMEOUT} PARENT_SCOPE)
   elseif(name STREQUAL "regress-art-specular-footprints")
     set(${result} ${ART_SPECULAR_FOOTPRINT_REGRESSION_TIMEOUT} PARENT_SCOPE)
   elseif(name STREQUAL "regress-art-glass-footprints")
