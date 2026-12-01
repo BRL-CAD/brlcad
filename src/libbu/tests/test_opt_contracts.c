@@ -44,7 +44,7 @@ empty_numeric_values_are_rejected(void)
 	&& bu_opt_long_hex(NULL, 1, arguments, &long_value) == -1
 	&& long_value == 1
 	&& bu_opt_fastf_t(NULL, 1, arguments, &fastf_value) == -1
-	&& fastf_value == 1.0;
+	&& EQUAL(fastf_value, 1.0);
 }
 
 
@@ -73,7 +73,7 @@ negative_float_overflow_is_rejected(void)
     if (sizeof(fastf_t) != sizeof(float))
 	return 1;
 
-    return bu_opt_fastf_t(NULL, 1, arguments, &value) == -1 && value == 1.0;
+    return bu_opt_fastf_t(NULL, 1, arguments, &value) == -1 && EQUAL(value, 1.0);
 }
 
 
