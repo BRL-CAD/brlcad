@@ -39,7 +39,9 @@
 #include "qtcad/QgConsoleListener.h"
 #include "qtcad/QgDockWidget.h"
 #include "qtcad/QgFlowLayout.h"
+#if defined(QTCAD_API_CONTRACTS_OPENGL)
 #include "qtcad/QgGL.h"
+#endif
 #include "qtcad/QgGeomImport.h"
 #include "qtcad/QgKeyVal.h"
 #include "qtcad/QgMeasureFilter.h"

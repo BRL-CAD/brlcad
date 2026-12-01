@@ -194,6 +194,10 @@ if(TARGET Qt6::Widgets)
     libbu
     Qt6::Widgets
   )
+  if(TARGET Qt6::OpenGL AND TARGET Qt6::OpenGLWidgets)
+    target_link_libraries(qtcad_api_contracts Qt6::OpenGL Qt6::OpenGLWidgets)
+    target_compile_definitions(qtcad_api_contracts PRIVATE QTCAD_API_CONTRACTS_OPENGL)
+  endif()
 endif(TARGET Qt6::Widgets)
 if(TARGET Qt5::Widgets AND NOT TARGET Qt6::Widgets)
   add_executable(qtcad_api_contracts ${QTCAD_API_CONTRACTS_SRCS})
@@ -204,6 +208,10 @@ if(TARGET Qt5::Widgets AND NOT TARGET Qt6::Widgets)
     libbu
     Qt5::Widgets
   )
+  if(TARGET Qt5::OpenGL)
+    target_link_libraries(qtcad_api_contracts Qt5::OpenGL)
+    target_compile_definitions(qtcad_api_contracts PRIVATE QTCAD_API_CONTRACTS_OPENGL)
+  endif()
 endif(TARGET Qt5::Widgets AND NOT TARGET Qt6::Widgets)
 if(TARGET qtcad_api_contracts)
   target_compile_definitions(qtcad_api_contracts PRIVATE BRLCADBUILD HAVE_CONFIG_H)
