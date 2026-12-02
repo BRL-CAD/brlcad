@@ -331,9 +331,8 @@ bu_vls_strncpy(struct bu_vls *vp, const char *s, size_t n)
     if (UNLIKELY(s == (const char *)NULL))
 	return;
 
-    len = strlen(s);
-    if (len > n)
-	len = n;
+    /* s need not be null-terminated within n */
+    len = strnlen(s, n);
     if (UNLIKELY(len <= 0)) {
 	vp->vls_len = 0; /* ensure string is empty */
 	return;
@@ -382,9 +381,8 @@ bu_vls_strncat(struct bu_vls *vp, const char *s, size_t n)
     if (UNLIKELY(s == (const char *)NULL))
 	return;
 
-    len = strlen(s);
-    if (len > n)
-	len = n;
+    /* s need not be null-terminated within n */
+    len = strnlen(s, n);
     if (UNLIKELY(len <= 0))
 	return;
 

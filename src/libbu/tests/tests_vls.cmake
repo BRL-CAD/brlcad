@@ -295,3 +295,4 @@ add_test(
 )
 
 brlcad_add_test(NAME bu_vls_spaces_reuse COMMAND bu_test test_vls 21)
+brlcad_add_test(NAME bu_vls_unterminated COMMAND bu_test test_vls 22)

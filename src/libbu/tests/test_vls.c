@@ -600,6 +600,37 @@ test_bu_vls_spaces_reuse(void)
     return failed;
 }
 
+/* strncpy/strncat must read no more than n bytes of their source.
+ * The source here is an exact-size heap buffer with no terminating
+ * null, so a memory checker flags any read past it. */
+static int
+test_bu_vls_unterminated(void)
+{
+    static const char text[] = "unterminated";
+    const size_t len = sizeof(text) - 1;
+    char *buf = (char *)bu_malloc(len, "unterminated buf");
+    struct bu_vls value = BU_VLS_INIT_ZERO;
+    int failed = 0;
+
+    memcpy(buf, text, len);
+
+    bu_vls_strncpy(&value, buf, len);
+    if (!BU_STR_EQUAL(bu_vls_cstr(&value), text)) {
+	bu_log("bu_vls_strncpy of unterminated source gave '%s'\n", bu_vls_cstr(&value));
+	failed = 1;
+    }
+
+    bu_vls_strncat(&value, buf, len);
+    if (!BU_STR_EQUAL(bu_vls_cstr(&value), "unterminatedunterminated")) {
+	bu_log("bu_vls_strncat of unterminated source gave '%s'\n", bu_vls_cstr(&value));
+	failed = 1;
+    }
+
+    bu_vls_free(&value);
+    bu_free(buf, "unterminated buf");
+    return failed;
+}
+
 static int
 test_bu_vls_detab(int argc, char *argv[])
 {
@@ -779,6 +810,8 @@ main(int argc, char *argv[])
 	    return test_bu_vls_substr(argc, argv);
 	case 21:
 	    return test_bu_vls_spaces_reuse();
+	case 22:
+	    return test_bu_vls_unterminated();
     }
 
     bu_log("ERROR: function_num %d is not valid [%s]\n", function_num, argv[0]);

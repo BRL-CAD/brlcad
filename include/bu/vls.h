@@ -196,7 +196,8 @@ BU_EXPORT extern void bu_vls_strcpy(struct bu_vls *vp,
 
 /**
  * Empty the vls string, and copy in a regular string, up to N bytes
- * long.
+ * long.  At most N bytes of s are read, so s need not be
+ * null-terminated within them.
  */
 BU_EXPORT extern void bu_vls_strncpy(struct bu_vls *vp,
 				     const char *s,
@@ -209,7 +210,9 @@ BU_EXPORT extern void bu_vls_strcat(struct bu_vls *vp,
 				    const char *s);
 
 /**
- * Concatenate a new string onto the end of the existing vls string.
+ * Concatenate up to N bytes of a new string onto the end of the
+ * existing vls string.  At most N bytes of s are read, so s need not
+ * be null-terminated within them.
  */
 BU_EXPORT extern void bu_vls_strncat(struct bu_vls *vp,
 				     const char *s,
