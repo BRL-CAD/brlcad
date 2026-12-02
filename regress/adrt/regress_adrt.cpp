@@ -12,6 +12,7 @@
 #include "common.h"
 
 #include <algorithm>
+#include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
@@ -413,6 +414,32 @@ distributed_test(const options &opts, const char *worker_address)
 	    goto cleanup;
 	TIE_3 bounds[2];
 	memcpy(bounds, result.data(), sizeof(bounds));
+
+	stage = "distributed shotline query";
+	std::vector<unsigned char> shotline;
+	TIE_3 ray_position = {};
+	TIE_3 ray_direction = {};
+	for (size_t axis = 0; axis < 3; ++axis)
+	    ray_position.v[axis] = bounds[1].v[axis] + 2.0 *
+		(bounds[1].v[axis] - bounds[0].v[axis]);
+	for (size_t axis = 0; axis < 3; ++axis)
+	    ray_direction.v[axis] = 0.5 *
+		(bounds[0].v[axis] + bounds[1].v[axis]) - ray_position.v[axis];
+	TFLOAT ray_length = std::sqrt(ray_direction.v[0] * ray_direction.v[0] +
+	    ray_direction.v[1] * ray_direction.v[1] +
+	    ray_direction.v[2] * ray_direction.v[2]);
+	for (size_t axis = 0; axis < 3; ++axis)
+	    ray_direction.v[axis] /= ray_length;
+	work = ADRT_WORK_SHOTLINE;
+	append(shotline, work);
+	append(shotline, workspace);
+	append(shotline, ray_position);
+	append(shotline, ray_direction);
+	if (!send_observer_message(observer, ADRT_NETOP_WORK, shotline) ||
+	    !receive_work_result(observer, work, result))
+	    goto cleanup;
+	if (result.size() < 3 * sizeof(TIE_3) + sizeof(uint32_t))
+	    goto cleanup;
 
 	stage = "frame attribute setup";
 	std::vector<unsigned char> frame_attributes;

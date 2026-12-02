@@ -127,7 +127,11 @@ adrt_slave_work(tienet_buffer_t *work, tienet_buffer_t *result)
 	    char string[256] = { 0 };
 	    uint32_t n, i, num;
 
-	    ind = 1;	/* ind is too far in for some reason, force it back to 1? */
+	    if (ind + 1 + sizeof(num) > work->ind) {
+		fprintf(stderr, "ADRT selection message is truncated\n");
+		result->ind = 0;
+		break;
+	    }
 
 	    /* reset */
 	    TCOPY(uint8_t, work->data, ind, &c, 0);
@@ -139,11 +143,24 @@ adrt_slave_work(tienet_buffer_t *work, tienet_buffer_t *result)
 	    /* number of strings to match */
 	    TCOPY(uint32_t, work->data, ind, &num, 0);
 	    ind += 4;
+	    if (num > work->ind - ind) {
+		fprintf(stderr, "ADRT selection message has an invalid name count\n");
+		result->ind = 0;
+		break;
+	    }
 
 	    for (i = 0; i < num; i++) {
 		/* string length */
-		TCOPY(uint8_t, work->data, ind, &c, 0);	/* this likes to break, 'num' is way too big. */
+		if (ind >= work->ind) {
+		    fprintf(stderr, "ADRT selection name list is truncated\n");
+		    break;
+		}
+		TCOPY(uint8_t, work->data, ind, &c, 0);
 		ind += 1;
+		if (c > work->ind - ind) {
+		    fprintf(stderr, "ADRT selection name is truncated\n");
+		    break;
+		}
 
 		/* string (NUL-terminate before the strstr below; c can be
 		 * up to 255, so string[] must have room for the terminator) */
