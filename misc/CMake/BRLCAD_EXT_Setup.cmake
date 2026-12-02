@@ -227,11 +227,9 @@ function(remote_sha1 SHA1_VAR BRANCH)
   if(NOT GIT_EXEC)
     return()
   endif()
-  brlcad_repository_git_command(git_command)
+  brlcad_repository_remote_git_command(git_remote_command)
   execute_process(
-    COMMAND "${CMAKE_COMMAND}" -E env GIT_TERMINAL_PROMPT=0 GIT_ASKPASS=false SSH_ASKPASS=false --
-      ${git_command} -c credential.helper= -c credential.interactive=false
-      ls-remote "${_BRLCAD_BEXT_REPOSITORY}" "${BRANCH}"
+    COMMAND ${git_remote_command} ls-remote "${_BRLCAD_BEXT_REPOSITORY}" "${BRANCH}"
     WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}"
     RESULT_VARIABLE git_result
     OUTPUT_VARIABLE remote_refs
@@ -374,6 +372,7 @@ function(setup_bext_dir)
     set(BRLCAD_EXT_SOURCE_DIR "${CMAKE_CURRENT_BINARY_DIR}/bext")
 
     brlcad_repository_git_command(git_command)
+    brlcad_repository_remote_git_command(git_remote_command)
     if(EXISTS "${BRLCAD_EXT_SOURCE_DIR}/.git")
       # A later setup pass (pin change, managed-bext refresh) reuses the
       # earlier clone; cloning again would fail on the existing directory.
@@ -387,7 +386,7 @@ function(setup_bext_dir)
       )
       if(NOT git_result STREQUAL "0")
 	execute_process(
-	  COMMAND ${git_command} fetch origin
+	  COMMAND ${git_remote_command} fetch origin
 	  WORKING_DIRECTORY "${BRLCAD_EXT_SOURCE_DIR}"
 	  RESULT_VARIABLE git_result
 	)
@@ -398,7 +397,7 @@ function(setup_bext_dir)
     else()
       message(STATUS "Cloning bext from ${_BRLCAD_BEXT_REPOSITORY}")
       execute_process(
-	COMMAND ${git_command} clone "${_BRLCAD_BEXT_REPOSITORY}" "${BRLCAD_EXT_SOURCE_DIR}"
+	COMMAND ${git_remote_command} clone "${_BRLCAD_BEXT_REPOSITORY}" "${BRLCAD_EXT_SOURCE_DIR}"
 	WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}"
 	RESULT_VARIABLE git_result
       )

@@ -93,6 +93,17 @@ function(brlcad_repository_git_command out_command)
   set(${out_command} "${git_command}" PARENT_SCOPE)
 endfunction()
 
+# Git command for operations that may contact a remote.  Configure must never
+# stop to prompt for credentials: a failure has to end the command so the
+# caller can halt or carry on, rather than wait on a terminal or askpass.
+function(brlcad_repository_remote_git_command out_command)
+  brlcad_repository_git_command(git_command)
+  set(${out_command}
+    "${CMAKE_COMMAND}" -E env GIT_TERMINAL_PROMPT=0 GIT_ASKPASS=false SSH_ASKPASS=false --
+    ${git_command} -c credential.helper= -c credential.interactive=false
+    PARENT_SCOPE)
+endfunction()
+
 brlcad_repository_root(_BRLCAD_REPOSITORY_ROOT _BRLCAD_REPOSITORY_LOCAL)
 set(_BRLCAD_BEXT_REPOSITORY "${_BRLCAD_REPOSITORY_ROOT}bext.git")
 message(STATUS "BRL-CAD repository root: ${_BRLCAD_REPOSITORY_ROOT}")
