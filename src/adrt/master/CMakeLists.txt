@@ -1,8 +1,6 @@
 set(
   ADRT_MASTER_SOURCES
-  ../tienet.c
   ../protocol.c
-  compnet.c
   dispatcher.c
   master.c
   tienet_sync.cpp
@@ -16,7 +14,6 @@ brlcad_addexec(adrt_master "${ADRT_MASTER_SOURCES}" "librt;libpkg;${WINSOCK_LIB}
 set(
   adrt_master_ignore_files
   CMakeLists.txt
-  compnet.h
   dispatcher.h
   master.h
   tienet_master.h

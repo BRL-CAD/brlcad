@@ -41,12 +41,30 @@ enum adrt_worker_message {
     ADRT_WORKER_COMPLETE
 };
 
+enum adrt_observer_message {
+    ADRT_OBSERVER_HELLO = 16,
+    ADRT_OBSERVER_HELLO_ACK,
+    ADRT_OBSERVER_REQUEST_WORKSPACE,
+    ADRT_OBSERVER_WORKSPACE,
+    ADRT_OBSERVER_LOAD,
+    ADRT_OBSERVER_WORK,
+    ADRT_OBSERVER_RESULT,
+    ADRT_OBSERVER_ACK,
+    ADRT_OBSERVER_SHUTDOWN,
+    ADRT_OBSERVER_COMPLETE,
+    ADRT_OBSERVER_ERROR
+};
+
 void adrt_protocol_pack_hello(char *buffer, uint16_t role);
 int adrt_protocol_validate_hello(const char *buffer, size_t size, uint16_t role);
 int adrt_protocol_encode_work(tienet_buffer_t *output, const void *input,
 	size_t input_size);
 int adrt_protocol_decode_work(tienet_buffer_t *output, const void *input,
 	size_t input_size);
+int adrt_protocol_encode_observer_work(tienet_buffer_t *output,
+	const void *input, size_t input_size);
+int adrt_protocol_decode_observer_work(tienet_buffer_t *output,
+	const void *input, size_t input_size);
 int adrt_protocol_encode_result(tienet_buffer_t *output, const void *input,
 	size_t input_size);
 int adrt_protocol_decode_result(tienet_buffer_t *output, const void *input,

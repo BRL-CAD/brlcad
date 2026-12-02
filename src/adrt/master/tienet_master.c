@@ -130,12 +130,6 @@ void tienet_master_init(int port, const char *worker_address,
 {
     int i;
 
-    if (tienet_init() != 0) {
-	fprintf(stderr, "unable to initialize networking, exiting.\n");
-	exit(1);
-    }
-
-
     tienet_master_port = port;
     tienet_master_worker_address = worker_address ? bu_strdup(worker_address) : NULL;
     tienet_master_verbose = verbose;
@@ -243,7 +237,10 @@ void tienet_master_push(const void *data, size_t size)
 
     if (size > (size_t)tienet_master_buffer[tienet_master_pos_fill].size) {
 	tienet_master_buffer[tienet_master_pos_fill].size = size;
-	tienet_master_buffer[tienet_master_pos_fill].data = bu_realloc(tienet_master_buffer[tienet_master_pos_fill].data, tienet_master_buffer[tienet_master_pos_fill].size, "master buffer data");
+	tienet_master_buffer[tienet_master_pos_fill].data = bu_realloc(
+	    tienet_master_buffer[tienet_master_pos_fill].data,
+	    tienet_master_buffer[tienet_master_pos_fill].size,
+	    "master buffer data");
     }
     memcpy(tienet_master_buffer[tienet_master_pos_fill].data, data, size);
     tienet_master_buffer[tienet_master_pos_fill].size = size;
@@ -571,7 +568,8 @@ void tienet_master_result(tienet_master_socket_t *sock, const void *data, size_t
     memcpy(tienet_master_result_buffer.data, data, size);
     tienet_master_transfer += tienet_master_result_buffer.ind;
 
-    /* Send next work unit out before processing results so that slave is not waiting while result is being processed. */
+    /* Send the next unit before processing this result so the slave does not
+     * wait while the result is handled. */
     tienet_master_send_work(sock);
 
     /* Application level result callback function to process results. */
@@ -603,7 +601,8 @@ void tienet_master_shutdown(void)
 	tienet_master_listener_started = 0;
     }
 
-    printf("Total data transferred: %.1f MiB\n", (TFLOAT)tienet_master_transfer/(TFLOAT)(1024*1024));
+    printf("Total data transferred: %.1f MiB\n",
+	(TFLOAT)tienet_master_transfer / (TFLOAT)(1024 * 1024));
 }
 
 /* This function does not support message queuing right now, so don't try it. */

@@ -44,7 +44,6 @@ typedef int test_socket_t;
 
 static const int IMAGE_SIZE = 32;
 static const int PROCESS_TIMEOUT_MS = 30000;
-static const int NETWORK_TIMEOUT_MS = 30000;
 static const int CONNECT_RETRY_USEC = 50000;
 static const int CONNECT_RETRIES = 200;
 static const int PORT_RETRIES = 10;
@@ -65,58 +64,6 @@ close_socket(test_socket_t socket_fd)
 #else
     close(socket_fd);
 #endif
-}
-
-static bool
-set_socket_timeout(test_socket_t socket_fd)
-{
-#if defined(_WIN32) && !defined(__CYGWIN__)
-    DWORD timeout = NETWORK_TIMEOUT_MS;
-    const char *timeout_data = reinterpret_cast<const char *>(&timeout);
-    int timeout_size = sizeof(timeout);
-#else
-    struct timeval timeout = {NETWORK_TIMEOUT_MS / 1000,
-	(NETWORK_TIMEOUT_MS % 1000) * 1000};
-    const void *timeout_data = &timeout;
-    socklen_t timeout_size = sizeof(timeout);
-#endif
-    return setsockopt(socket_fd, SOL_SOCKET, SO_RCVTIMEO, timeout_data, timeout_size) == 0 &&
-	setsockopt(socket_fd, SOL_SOCKET, SO_SNDTIMEO, timeout_data, timeout_size) == 0;
-}
-
-static bool
-send_all(test_socket_t socket_fd, const void *data, size_t size)
-{
-    const char *bytes = static_cast<const char *>(data);
-    while (size) {
-	int count = send(socket_fd, bytes, static_cast<int>(size), 0);
-	if (count <= 0)
-	    return false;
-	bytes += count;
-	size -= static_cast<size_t>(count);
-    }
-    return true;
-}
-
-static bool
-recv_all(test_socket_t socket_fd, void *data, size_t size)
-{
-    char *bytes = static_cast<char *>(data);
-    while (size) {
-	int count = recv(socket_fd, bytes, static_cast<int>(size), 0);
-	if (count <= 0) {
-#if defined(_WIN32) && !defined(__CYGWIN__)
-	    fprintf(stderr, "ADRT recv failed: count=%d error=%d remaining=%zu\n",
-		    count, WSAGetLastError(), size);
-#else
-	    perror("ADRT recv");
-#endif
-	    return false;
-	}
-	bytes += count;
-	size -= static_cast<size_t>(count);
-    }
-    return true;
 }
 
 template <typename T>
@@ -231,33 +178,29 @@ reserve_port(int excluded_port)
     return -1;
 }
 
-static test_socket_t
-connect_with_retry(int port)
+static struct pkg_conn *
+connect_observer(int port, const char *observer_address)
 {
-    struct sockaddr_in address = {};
-    address.sin_family = AF_INET;
-    address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
-    address.sin_port = htons(static_cast<unsigned short>(port));
+    std::string service = std::to_string(port);
 
     for (int attempt = 0; attempt < CONNECT_RETRIES; ++attempt) {
-	test_socket_t socket_fd = socket(AF_INET, SOCK_STREAM, 0);
-	if (socket_fd != TEST_INVALID_SOCKET) {
-	    if (connect(socket_fd, reinterpret_cast<struct sockaddr *>(&address), sizeof(address)) == 0) {
-		if (set_socket_timeout(socket_fd))
-		    return socket_fd;
-	    }
-	    close_socket(socket_fd);
-	}
+	struct pkg_conn *connection = observer_address ?
+	    pkg_connect_addr(observer_address, nullptr, nullptr) :
+	    pkg_open("127.0.0.1", service.c_str(), "tcp", nullptr, nullptr,
+		nullptr, nullptr);
+	if (connection != PKC_ERROR && connection != PKC_NULL)
+	    return connection;
 	bu_snooze(CONNECT_RETRY_USEC);
     }
-    return TEST_INVALID_SOCKET;
+    return PKC_ERROR;
 }
 
 static struct bu_process *
 start_process(const std::vector<const char *> &arguments)
 {
     struct bu_process *process = nullptr;
-    bu_process_create(&process, const_cast<const char **>(arguments.data()), BU_PROCESS_HIDE_WINDOW);
+    bu_process_create(&process, const_cast<const char **>(arguments.data()),
+	BU_PROCESS_HIDE_WINDOW);
     return process;
 }
 
@@ -312,6 +255,31 @@ reject_incompatible_worker(int port, const char *worker_address)
 }
 
 static bool
+reject_incompatible_observer(int port, const char *observer_address)
+{
+    static const struct pkg_switch callbacks[] = {
+	{ADRT_OBSERVER_COMPLETE, worker_rejected, "ADRT observer rejection",
+	    nullptr},
+	{0, nullptr, nullptr, nullptr}
+    };
+    struct pkg_conn *connection = connect_observer(port, observer_address);
+    char hello[ADRT_PROTOCOL_HELLO_SIZE];
+    bool rejected = false;
+
+    if (connection == PKC_ERROR || connection == PKC_NULL)
+	return false;
+    connection->pkc_switch = callbacks;
+    connection->pkc_server_data = &rejected;
+    adrt_protocol_pack_hello(hello, ADRT_ROLE_OBSERVER);
+    (void)pkg_pshort(hello + 4, ADRT_PROTOCOL_VERSION + 1);
+    if (pkg_send(ADRT_OBSERVER_HELLO, hello, sizeof(hello), connection) ==
+	(int)sizeof(hello))
+	(void)pkg_block(connection);
+    pkg_close(connection);
+    return rejected;
+}
+
+static bool
 wait_for_processes(struct bu_process *master, struct bu_process *slave)
 {
     const int poll_attempts = PROCESS_TIMEOUT_MS * 1000 / CONNECT_RETRY_USEC;
@@ -341,11 +309,13 @@ stop_process(struct bu_process **process, const char *name)
     if (bu_process_alive(*process))
 	(void)bu_process_terminate(*process);
     bu_snooze(CONNECT_RETRY_USEC);
-    while ((count = bu_process_read_n(*process, BU_PROCESS_STDOUT, sizeof(buffer) - 1, buffer)) > 0) {
+    while ((count = bu_process_read_n(*process, BU_PROCESS_STDOUT,
+	    sizeof(buffer) - 1, buffer)) > 0) {
 	buffer[count] = '\0';
 	fprintf(stderr, "%s: %s", name, buffer);
     }
-    while ((count = bu_process_read_n(*process, BU_PROCESS_STDERR, sizeof(buffer) - 1, buffer)) > 0) {
+    while ((count = bu_process_read_n(*process, BU_PROCESS_STDERR,
+	    sizeof(buffer) - 1, buffer)) > 0) {
 	buffer[count] = '\0';
 	fprintf(stderr, "%s: %s", name, buffer);
     }
@@ -353,36 +323,115 @@ stop_process(struct bu_process **process, const char *name)
 }
 
 static bool
-send_observer_message(test_socket_t socket_fd, uint8_t operation,
-	const std::vector<unsigned char> &payload)
+send_observer_message(struct pkg_conn *connection, int message_type,
+	const std::vector<unsigned char> &host_payload)
 {
-    uint32_t size = static_cast<uint32_t>(payload.size());
-    return send_all(socket_fd, &operation, sizeof(operation)) &&
-	(operation != ADRT_NETOP_LOAD && operation != ADRT_NETOP_WORK ||
-	 (send_all(socket_fd, &size, sizeof(size)) &&
-	  send_all(socket_fd, payload.data(), payload.size())));
+    tienet_buffer_t wire = {};
+    bool sent = adrt_protocol_encode_observer_work(&wire,
+	host_payload.data(), host_payload.size()) &&
+	pkg_send(message_type, (const char *)wire.data, wire.ind, connection) ==
+	    (int)wire.ind;
+    TIENET_BUFFER_FREE(wire);
+    return sent;
 }
 
 static bool
-receive_work_result(test_socket_t socket_fd, uint8_t expected,
+observer_handshake(struct pkg_conn *connection)
+{
+    char hello[ADRT_PROTOCOL_HELLO_SIZE];
+    char hello_ack[ADRT_PROTOCOL_HELLO_SIZE];
+
+    adrt_protocol_pack_hello(hello, ADRT_ROLE_OBSERVER);
+    return pkg_send(ADRT_OBSERVER_HELLO, hello, sizeof(hello), connection) ==
+	(int)sizeof(hello) &&
+	pkg_waitfor(ADRT_OBSERVER_HELLO_ACK, hello_ack, sizeof(hello_ack),
+	    connection) == (int)sizeof(hello_ack) &&
+	adrt_protocol_validate_hello(hello_ack, sizeof(hello_ack),
+	    ADRT_ROLE_OBSERVER);
+}
+
+static bool
+request_workspace(struct pkg_conn *connection, uint16_t &workspace)
+{
+    char workspace_data[2];
+
+    if (pkg_send(ADRT_OBSERVER_REQUEST_WORKSPACE, nullptr, 0, connection) != 0 ||
+	pkg_waitfor(ADRT_OBSERVER_WORKSPACE, workspace_data,
+	    sizeof(workspace_data), connection) != (int)sizeof(workspace_data))
+	return false;
+    workspace = (uint16_t)pkg_gshort(workspace_data);
+    return true;
+}
+
+static bool
+expect_observer_error(struct pkg_conn *connection,
+	int message_type, const std::vector<unsigned char> &host_payload)
+{
+    char *error_message;
+
+    if (!send_observer_message(connection, message_type, host_payload))
+	return false;
+    error_message = pkg_bwaitfor(ADRT_OBSERVER_ERROR, connection);
+    if (!error_message)
+	return false;
+    free(error_message);
+    return true;
+}
+
+static std::vector<unsigned char>
+frame_attributes(uint16_t workspace, uint16_t width, uint16_t height,
+	uint16_t format)
+{
+    std::vector<unsigned char> attributes;
+    uint8_t operation = ADRT_WORK_FRAME_ATTR;
+
+    append(attributes, operation);
+    append(attributes, workspace);
+    append(attributes, width);
+    append(attributes, height);
+    append(attributes, format);
+    return attributes;
+}
+
+static bool
+receive_work_result(struct pkg_conn *connection, uint8_t expected,
 	std::vector<unsigned char> &result)
 {
-    uint8_t operation;
+    tienet_buffer_t host = {};
+    char *wire = pkg_bwaitfor(ADRT_OBSERVER_RESULT, connection);
+    uint8_t operation = 0;
     uint16_t workspace;
-    uint32_t result_size;
-    if (!recv_all(socket_fd, &operation, sizeof(operation)) ||
-	!recv_all(socket_fd, &workspace, sizeof(workspace)) ||
-	!recv_all(socket_fd, &result_size, sizeof(result_size))) {
-	fprintf(stderr, "ADRT result header receive failed\n");
-	return false;
+    bool valid = wire && adrt_protocol_decode_result(&host, wire,
+	connection->pkc_len) && host.ind >= ADRT_PROTOCOL_WORK_HEADER_SIZE;
+
+    free(wire);
+    if (valid) {
+	operation = host.data[0];
+	memcpy(&workspace, host.data + 1, sizeof(workspace));
+	valid = operation == expected &&
+	    host.ind - ADRT_PROTOCOL_WORK_HEADER_SIZE <= MAX_RESULT_SIZE;
+    }
+    if (valid) {
+	size_t result_offset = ADRT_PROTOCOL_WORK_HEADER_SIZE;
+	if (operation == ADRT_WORK_FRAME) {
+	    camera_tile_t tile;
+	    if (host.ind - result_offset < sizeof(tile)) {
+		valid = false;
+	    } else {
+		memcpy(&tile, host.data + result_offset, sizeof(tile));
+		valid = tile.orig_x == 0 && tile.orig_y == 0 &&
+		    tile.size_x == IMAGE_SIZE && tile.size_y == IMAGE_SIZE;
+		result_offset += sizeof(tile);
+	    }
 	}
-    if (operation != expected || result_size > MAX_RESULT_SIZE) {
-	fprintf(stderr, "ADRT result header invalid: op=%u expected=%u size=%u\n",
-		operation, expected, result_size);
-	return false;
-	}
-    result.resize(result_size);
-    return recv_all(socket_fd, result.data(), result.size());
+	if (valid)
+	    result.assign(host.data + result_offset, host.data + host.ind);
+    }
+    else
+	fprintf(stderr, "ADRT canonical result invalid: op=%u expected=%u\n",
+	    operation, expected);
+    TIENET_BUFFER_FREE(host);
+    return valid;
 }
 
 static int
@@ -411,10 +460,11 @@ standalone_test(const options &opts)
 }
 
 static int
-distributed_test(const options &opts, const char *worker_address)
+distributed_test(const options &opts, const char *worker_address,
+    const char *observer_address)
 {
     int worker_port = worker_address ? 0 : reserve_port(-1);
-    int observer_port = reserve_port(worker_port);
+    int observer_port = observer_address ? 0 : reserve_port(worker_port);
     std::string worker_port_text = std::to_string(worker_port);
     std::string observer_port_text = std::to_string(observer_port);
     std::vector<const char *> master_args = {opts.master.c_str()};
@@ -426,21 +476,30 @@ distributed_test(const options &opts, const char *worker_address)
 	master_args.insert(master_args.end(), {"-p", worker_port_text.c_str()});
 	slave_args.insert(slave_args.end(), {"-p", worker_port_text.c_str()});
     }
-    master_args.insert(master_args.end(), {"-o", observer_port_text.c_str(), nullptr});
+    if (observer_address)
+	master_args.insert(master_args.end(), {"-O", observer_address});
+    else
+	master_args.insert(master_args.end(), {"-o", observer_port_text.c_str()});
+    master_args.push_back(nullptr);
     slave_args.insert(slave_args.end(), {"-t", "1"});
     if (!worker_address)
 	slave_args.push_back("127.0.0.1");
     slave_args.push_back(nullptr);
     struct bu_process *master = start_process(master_args);
     struct bu_process *slave = nullptr;
-    test_socket_t observer = TEST_INVALID_SOCKET;
+    struct pkg_conn *observer = PKC_ERROR;
+    struct pkg_conn *second_observer = PKC_ERROR;
     int status = 1;
     const char *stage = "starting master";
 
-    if (!master || (!worker_address && worker_port < 0) || observer_port < 0)
+    if (!master || (!worker_address && worker_port < 0) ||
+	(!observer_address && observer_port < 0))
 	goto cleanup;
-    observer = connect_with_retry(observer_port);
-    if (observer == TEST_INVALID_SOCKET)
+    observer = connect_observer(observer_port, observer_address);
+    if (observer == PKC_ERROR || observer == PKC_NULL)
+	goto cleanup;
+    stage = "observer protocol version rejection";
+    if (!reject_incompatible_observer(observer_port, observer_address))
 	goto cleanup;
 	stage = "worker protocol version rejection";
     if (!reject_incompatible_worker(worker_port, worker_address))
@@ -453,23 +512,53 @@ distributed_test(const options &opts, const char *worker_address)
 
     {
 	stage = "observer initialization";
-	uint8_t operation = ADRT_NETOP_INIT;
-	uint16_t endian;
 	uint16_t workspace;
-	if (!send_all(observer, &operation, 1) || !recv_all(observer, &endian, 2))
+	if (!observer_handshake(observer))
 	    goto cleanup;
-	operation = ADRT_NETOP_REQWID;
-	if (!send_all(observer, &operation, 1) || !recv_all(observer, &workspace, 2))
+	{
+	    const char malformed[] = {ADRT_WORK_FRAME};
+	    char *error_message;
+	    if (pkg_send(ADRT_OBSERVER_WORK, malformed, sizeof(malformed),
+		    observer) != (int)sizeof(malformed))
+		goto cleanup;
+	    error_message = pkg_bwaitfor(ADRT_OBSERVER_ERROR, observer);
+	    if (!error_message)
+		goto cleanup;
+	    free(error_message);
+	}
+	if (!request_workspace(observer, workspace))
 	    goto cleanup;
-
-	stage = "geometry load";
 	std::vector<unsigned char> load;
 	uint8_t work = ADRT_WORK_INIT;
 	uint8_t format = ADRT_LOAD_FORMAT_G;
 	int object_count = 1;
 	append(load, work); append(load, workspace); append(load, format); append(load, object_count);
 	append_string(load, opts.db); append_string(load, "box.r");
-	if (!send_observer_message(observer, ADRT_NETOP_LOAD, load))
+
+	stage = "observer workspace ownership";
+	second_observer = connect_observer(observer_port, observer_address);
+	if (second_observer == PKC_ERROR || second_observer == PKC_NULL ||
+	    !observer_handshake(second_observer))
+	    goto cleanup;
+	{
+	    std::vector<unsigned char> unauthorized;
+	    uint8_t operation = ADRT_WORK_MINMAX;
+	    append(unauthorized, operation);
+	    append(unauthorized, workspace);
+	    if (!expect_observer_error(second_observer, ADRT_OBSERVER_WORK,
+		    unauthorized))
+		goto cleanup;
+	}
+	if (!expect_observer_error(second_observer, ADRT_OBSERVER_LOAD, load))
+	    goto cleanup;
+	if (pkg_send(ADRT_OBSERVER_COMPLETE, nullptr, 0, second_observer) != 0)
+	    goto cleanup;
+	pkg_close(second_observer);
+	second_observer = PKC_ERROR;
+
+	stage = "geometry load";
+	if (!send_observer_message(observer, ADRT_OBSERVER_LOAD, load) ||
+	    pkg_waitfor(ADRT_OBSERVER_ACK, nullptr, 0, observer) != 0)
 	    goto cleanup;
 
 	stage = "load synchronization";
@@ -477,7 +566,7 @@ distributed_test(const options &opts, const char *worker_address)
 	std::vector<unsigned char> result;
 	work = ADRT_WORK_MINMAX;
 	append(minmax, work); append(minmax, workspace);
-	if (!send_observer_message(observer, ADRT_NETOP_WORK, minmax) ||
+	if (!send_observer_message(observer, ADRT_OBSERVER_WORK, minmax) ||
 	    !receive_work_result(observer, work, result))
 	    goto cleanup;
 	stage = "network result validation";
@@ -506,23 +595,29 @@ distributed_test(const options &opts, const char *worker_address)
 	append(shotline, workspace);
 	append(shotline, ray_position);
 	append(shotline, ray_direction);
-	if (!send_observer_message(observer, ADRT_NETOP_WORK, shotline) ||
+	if (!send_observer_message(observer, ADRT_OBSERVER_WORK, shotline) ||
 	    !receive_work_result(observer, work, result))
 	    goto cleanup;
 	if (result.size() < 3 * sizeof(TIE_3) + sizeof(uint32_t))
 	    goto cleanup;
 
 	stage = "frame attribute setup";
-	std::vector<unsigned char> frame_attributes;
 	uint16_t image_size = IMAGE_SIZE;
 	uint16_t image_format = RENDER_CAMERA_BIT_DEPTH_24;
 	work = ADRT_WORK_FRAME_ATTR;
-	append(frame_attributes, work);
-	append(frame_attributes, workspace);
-	append(frame_attributes, image_size);
-	append(frame_attributes, image_size);
-	append(frame_attributes, image_format);
-	if (!send_observer_message(observer, ADRT_NETOP_WORK, frame_attributes) ||
+	if (!expect_observer_error(observer, ADRT_OBSERVER_WORK,
+		frame_attributes(workspace, 0, image_size, image_format)) ||
+	    !expect_observer_error(observer, ADRT_OBSERVER_WORK,
+		frame_attributes(workspace, image_size, image_size,
+		    UINT16_MAX)) ||
+	    !expect_observer_error(observer, ADRT_OBSERVER_WORK,
+		frame_attributes(workspace, UINT16_MAX, UINT16_MAX,
+		    RENDER_CAMERA_BIT_DEPTH_128)))
+	    goto cleanup;
+	std::vector<unsigned char> attributes = frame_attributes(workspace,
+	    image_size, image_size, image_format);
+	if (!send_observer_message(observer, ADRT_OBSERVER_WORK,
+		attributes) ||
 	    !receive_work_result(observer, work, result))
 	    goto cleanup;
 
@@ -549,19 +644,25 @@ distributed_test(const options &opts, const char *worker_address)
 	append(frame, position);
 	append(frame, focus);
 	append(frame, render_method);
-	if (!send_observer_message(observer, ADRT_NETOP_WORK, frame) ||
+	if (!send_observer_message(observer, ADRT_OBSERVER_WORK, frame) ||
 	    !receive_work_result(observer, work, result))
 	    goto cleanup;
 	if (result.size() != 3 * IMAGE_SIZE * IMAGE_SIZE ||
-	    std::all_of(result.begin(), result.end(), [&](unsigned char pixel) { return pixel == result[0]; }))
+	    std::all_of(result.begin(), result.end(),
+		[&](unsigned char pixel) { return pixel == result[0]; })) {
+	    fprintf(stderr, "ADRT frame validation failed: size=%zu uniform=%d\n",
+		result.size(), result.empty() ? -1 :
+		(int)std::all_of(result.begin(), result.end(),
+		    [&](unsigned char pixel) { return pixel == result[0]; }));
 	    goto cleanup;
+	}
 
 	stage = "master shutdown";
-	operation = ADRT_NETOP_SHUTDOWN;
-	if (!send_all(observer, &operation, 1))
+	if (pkg_send(ADRT_OBSERVER_SHUTDOWN, nullptr, 0, observer) != 0 ||
+	    pkg_waitfor(ADRT_OBSERVER_COMPLETE, nullptr, 0, observer) != 0)
 	    goto cleanup;
-	close_socket(observer);
-	observer = TEST_INVALID_SOCKET;
+	pkg_close(observer);
+	observer = PKC_ERROR;
 	stage = "clean process shutdown";
 	if (!wait_for_processes(master, slave))
 	    goto cleanup;
@@ -570,8 +671,10 @@ distributed_test(const options &opts, const char *worker_address)
 
 cleanup:
     if (status != 0) {
-	const char *transport = worker_address ? "local IPC" : "TCP";
-	fprintf(stderr, "ADRT %s regression failed during %s\n", transport, stage);
+	const char *transport = worker_address || observer_address ?
+	    "local IPC" : "TCP";
+	fprintf(stderr, "ADRT %s regression failed during %s\n", transport,
+	    stage);
     }
     if (status != 0)
 	bu_snooze(BU_SEC2USEC(1));
@@ -585,8 +688,10 @@ cleanup:
 	int poll_status = bu_process_poll(slave, &exit_status);
 	fprintf(stderr, "slave poll=%d status=%d\n", poll_status, exit_status);
     }
-    if (observer != TEST_INVALID_SOCKET)
-	close_socket(observer);
+    if (observer != PKC_ERROR && observer != PKC_NULL)
+	pkg_close(observer);
+    if (second_observer != PKC_ERROR && second_observer != PKC_NULL)
+	pkg_close(second_observer);
     stop_process(&master, "master");
     stop_process(&slave, "slave");
     return status;
@@ -596,7 +701,8 @@ static int
 network_test(const options &opts)
 {
     char worker_address[MAXPATHLEN] = {0};
-    int status = distributed_test(opts, nullptr);
+    char observer_address[MAXPATHLEN] = {0};
+    int status = distributed_test(opts, nullptr, nullptr);
 
     if (status != 0)
 	return status;
@@ -608,7 +714,16 @@ network_test(const options &opts)
 	fprintf(stderr, "ADRT local IPC regression received invalid listener address\n");
 	return 1;
     }
-    return distributed_test(opts, worker_address);
+    if (pkg_ipc_addr(observer_address, sizeof(observer_address),
+	    "regress-adrt-observer") != 0) {
+	fprintf(stderr, "ADRT observer IPC regression skipped: transport unavailable\n");
+	return 0;
+    }
+    if (!pkg_addr_is_ipc_listener(observer_address)) {
+	fprintf(stderr, "ADRT observer IPC regression received invalid address\n");
+	return 1;
+    }
+    return distributed_test(opts, worker_address, observer_address);
 }
 
 int

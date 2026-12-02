@@ -38,7 +38,7 @@
 /* Pixel Format: 0 = unsigned char, 1 =  TFLOAT */
 #define	ADRT_PIXEL_FMT		0
 
-/* these are contained in an ADRT_NETOP_WORK message */
+/* Work operations carried by the versioned ADRT protocol. */
 #define ADRT_WORK_BASE 0x10
 enum
 {
@@ -53,28 +53,6 @@ enum
     ADRT_WORK_END
 };
 
-
-#define ADRT_NETOP_BASE 0x20
-/* top level messages */
-enum
-{
-    ADRT_NETOP_NOP = ADRT_NETOP_BASE,	/* 20 */
-    ADRT_NETOP_INIT,			/* 21 */
-    ADRT_NETOP_REQWID,			/* 22 */
-    ADRT_NETOP_LOAD,			/* 23 */
-    ADRT_NETOP_WORK,			/* 24 */
-    ADRT_NETOP_MESG,			/* 25 */
-    ADRT_NETOP_QUIT,			/* 26 */
-    ADRT_NETOP_SHUTDOWN,		/* 27 */
-    ADRT_NETOP_END
-};
-
-
-/* fill in a human readable version of the adrt op (for debugging) */
-#define ADRT_MESSAGE_NAME(op) \
-    (op >= ADRT_WORK_BASE && op <= ADRT_WORK_END) ? adrt_work_table[op-ADRT_WORK_BASE] : \
-    (op >= ADRT_NETOP_BASE && op <= ADRT_NETOP_END) ? adrt_netop_table[op-ADRT_NETOP_BASE] : \
-    "Unknown"
 
 /* use the high bit to indicate if mode has changed */
 #define ADRT_MESSAGE_MODE_CHANGE(x) (x |= 0x80)
@@ -93,7 +71,8 @@ enum
 #define ADRT_LOAD_FORMAT_REG 43
 #define ADRT_LOAD_FORMAT_KDTREE 44
 
-RENDER_EXPORT extern int load_g(struct tie_s *tie, const char *db, int argc, const char **argv, struct adrt_mesh_s **);
+RENDER_EXPORT extern int load_g(struct tie_s *tie, const char *db, int argc,
+	const char **argv, struct adrt_mesh_s **);
 
 #endif
 

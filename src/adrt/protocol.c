@@ -495,9 +495,9 @@ adrt_protocol_validate_hello(const char *buffer, size_t size, uint16_t role)
 }
 
 
-int
-adrt_protocol_encode_work(tienet_buffer_t *output, const void *input,
-	size_t input_size)
+static int
+adrt_protocol_encode_work_internal(tienet_buffer_t *output,
+	const void *input, size_t input_size, int include_tile)
 {
     struct adrt_reader reader = {
 	(const unsigned char *)input, input_size, 0
@@ -577,14 +577,16 @@ adrt_protocol_encode_work(tienet_buffer_t *output, const void *input,
 		size_t tile_offset;
 		size_t argument_size;
 
-		if (reader.size < sizeof(tile) ||
-		    !adrt_read_host_u8(&reader, &camera_type) ||
+		if (!adrt_read_host_u8(&reader, &camera_type) ||
 		    !adrt_read_host_float(&reader, &field_of_view) ||
 		    !adrt_read_host_vector(&reader, &position) ||
 		    !adrt_read_host_vector(&reader, &focus) ||
 		    !adrt_read_host_u8(&reader, &render_method))
 		    return 0;
-		tile_offset = reader.size - sizeof(tile);
+		if (include_tile && reader.size - reader.offset < sizeof(tile))
+		    return 0;
+		tile_offset = include_tile ? reader.size - sizeof(tile) :
+		    reader.size;
 		argument_size = adrt_frame_argument_size(render_method);
 		if (ADRT_MESSAGE_MODE(render_method) != RENDER_METHOD_CUT) {
 		    if (reader.offset + argument_size + sizeof(path_samples) ==
@@ -602,10 +604,12 @@ adrt_protocol_encode_work(tienet_buffer_t *output, const void *input,
 		    !adrt_write_net_u8(output, render_method) ||
 		    !adrt_write_net_u16(output, path_samples) ||
 		    !adrt_encode_frame_arguments(output, &reader, render_method,
-			tile_offset) ||
-		    !adrt_read_host_tile(&reader, &tile) ||
-		    reader.offset != reader.size ||
-		    !adrt_write_net_tile(output, &tile))
+			tile_offset))
+		    return 0;
+		if (include_tile && (!adrt_read_host_tile(&reader, &tile) ||
+		    !adrt_write_net_tile(output, &tile)))
+		    return 0;
+		if (reader.offset != reader.size)
 		    return 0;
 		return 1;
 	    }
@@ -616,8 +620,24 @@ adrt_protocol_encode_work(tienet_buffer_t *output, const void *input,
 
 
 int
-adrt_protocol_decode_work(tienet_buffer_t *output, const void *input,
+adrt_protocol_encode_work(tienet_buffer_t *output, const void *input,
 	size_t input_size)
+{
+    return adrt_protocol_encode_work_internal(output, input, input_size, 1);
+}
+
+
+int
+adrt_protocol_encode_observer_work(tienet_buffer_t *output,
+	const void *input, size_t input_size)
+{
+    return adrt_protocol_encode_work_internal(output, input, input_size, 0);
+}
+
+
+static int
+adrt_protocol_decode_work_internal(tienet_buffer_t *output,
+	const void *input, size_t input_size, int include_tile)
 {
     struct adrt_reader reader = {
 	(const unsigned char *)input, input_size, 0
@@ -709,16 +729,34 @@ adrt_protocol_decode_work(tienet_buffer_t *output, const void *input,
 		    !adrt_write_host_vector(output, &focus) ||
 		    !adrt_write_host_u8(output, render_method) ||
 		    !adrt_write_host_u16(output, path_samples) ||
-		    !adrt_decode_frame_arguments(output, &reader, render_method) ||
-		    !adrt_read_net_tile(&reader, &tile) ||
-		    reader.offset != reader.size ||
-		    !adrt_write_host_tile(output, &tile))
+		    !adrt_decode_frame_arguments(output, &reader, render_method))
+		    return 0;
+		if (include_tile && (!adrt_read_net_tile(&reader, &tile) ||
+		    !adrt_write_host_tile(output, &tile)))
+		    return 0;
+		if (reader.offset != reader.size)
 		    return 0;
 		return 1;
 	    }
 	default:
 	    return 0;
     }
+}
+
+
+int
+adrt_protocol_decode_work(tienet_buffer_t *output, const void *input,
+	size_t input_size)
+{
+    return adrt_protocol_decode_work_internal(output, input, input_size, 1);
+}
+
+
+int
+adrt_protocol_decode_observer_work(tienet_buffer_t *output,
+	const void *input, size_t input_size)
+{
+    return adrt_protocol_decode_work_internal(output, input, input_size, 0);
 }
 
 
