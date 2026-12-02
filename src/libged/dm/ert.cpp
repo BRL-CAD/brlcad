@@ -103,9 +103,10 @@ ged_ert_core(struct ged *gedp, int argc, const char *argv[])
     struct fbserv_obj *fbs = gedp->ged_fbs;
     fbs->fbs_fbp = fbp;
     struct bu_process_create_info create_info = {};
-    const char *env_overrides[3] = {NULL, NULL, NULL};
+    const char *env_overrides[5] = {NULL, NULL, NULL, NULL, NULL};
     int inherit_fds[2] = {-1, -1};
     char auth_env[sizeof("FBSERV_TOKEN=") + sizeof(fbs->fbs_auth_token)] = {0};
+    char pin_env[sizeof("FBSERV_TLS_PIN=") + PKG_TLS_FINGERPRINT_HEX_LEN + 1] = {0};
 
     /* Prefer local IPC to avoid TCP port binding, firewall traversal, and
      * port collisions.  Fall back to the traditional TCP listen path when
@@ -123,8 +124,8 @@ ged_ert_core(struct ged *gedp, int argc, const char *argv[])
     }
     if (!using_ipc) {
 	create_info = {};
-	if (_ged_configure_fbs_auth(gedp, &create_info, env_overrides,
-		auth_env, sizeof(auth_env)) != BRLCAD_OK) {
+	if (_ged_configure_fbs_transport(gedp, &create_info, env_overrides,
+		auth_env, sizeof(auth_env), pin_env, sizeof(pin_env)) != BRLCAD_OK) {
 	    bu_vls_printf(gedp->ged_result_str,
 		"could not configure framebuffer authentication\n");
 	    return BRLCAD_ERROR;

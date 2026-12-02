@@ -63,6 +63,13 @@ __BEGIN_DECLS
 
 struct fbserv_obj;
 
+enum fbs_tls_state {
+    FBS_TLS_PLAIN = 0,
+    FBS_TLS_NEGOTIATING,
+    FBS_TLS_HANDSHAKING,
+    FBS_TLS_READY
+};
+
 struct fbserv_listener {
     int fbsl_fd;                        /**< @brief socket fd to listen for connections (copy of listener fd) */
     void *fbsl_chan;                    /**< @brief platform/toolkit specific channel */
@@ -83,6 +90,9 @@ struct fbserv_client {
     int fbsc_auth_ok;                   /**< @brief !0 = client has sent a valid MSG_FBAUTH */
     int fbsc_pending_drop;              /**< @brief !0 = drop this client after pkg_process() returns */
     int fbsc_is_ipc;                    /**< @brief !0 = client is connected via IPC (not TCP) */
+    enum fbs_tls_state fbsc_tls_state;
+    int64_t fbsc_tls_deadline;
+    void *fbsc_tls_handler;             /**< @brief toolkit-specific handshake timer */
 };
 
 
@@ -127,6 +137,8 @@ struct fbserv_obj {
 
     char fbs_auth_token[65];  /**< @brief session token (64 hex chars + NUL); empty = no auth required */
     int fbs_require_auth;     /**< @brief !0 = reject clients that don't send MSG_FBAUTH */
+    pkg_tls_ctx_t *fbs_tls_ctx;
+    char fbs_tls_fingerprint[PKG_TLS_FINGERPRINT_HEX_LEN + 1];
 };
 
 DM_EXPORT extern int fbs_open(struct fbserv_obj *fbsp, int port);
@@ -190,6 +202,23 @@ DM_EXPORT extern size_t fbs_ipc_child_fds(struct fbserv_obj *fbsp, int fds[2]);
  * child.  The server endpoint remains active until the child disconnects.
  */
 DM_EXPORT extern void fbs_close_ipc_child(struct fbserv_obj *fbsp);
+
+/** Enable pinned TLS for subsequent TCP clients. */
+DM_EXPORT extern int fbs_tls_enable(struct fbserv_obj *fbsp,
+	const char *certfile, const char *keyfile);
+
+/** Disable TLS and release the server identity. */
+DM_EXPORT extern void fbs_tls_disable(struct fbserv_obj *fbsp);
+
+/** Return the active server public-key fingerprint, or NULL. */
+DM_EXPORT extern const char *fbs_tls_fingerprint(const struct fbserv_obj *fbsp);
+
+/** Advance one client's non-blocking TLS handshake. */
+DM_EXPORT extern int fbs_client_tls_step(struct fbserv_obj *fbsp, int client_id);
+
+/** Return non-zero when application protocol messages may be processed. */
+DM_EXPORT extern int fbs_client_transport_ready(const struct fbserv_obj *fbsp,
+	int client_id);
 
 /**
  * Initialise @p fbsp->fbs_auth_token for session authentication.

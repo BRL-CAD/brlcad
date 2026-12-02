@@ -189,7 +189,6 @@ static char _pkg_errbuf[MAX_PKG_ERRBUF_SIZE] = {0};
 static FILE *_pkg_debug = (FILE*)NULL;
 
 /* Forward declarations for internal functions used by the Listener API */
-static int pkg_permserver(const char *service, const char *protocol, int backlog, void (*errlog)(const char *msg));
 static struct pkg_conn *
 pkg_getclient(int fd, const struct pkg_switch *switchp, void (*errlog)(const char *msg), int nodelay);
 
@@ -933,6 +932,9 @@ static int
 _pkg_permserver_impl(struct in_addr iface, const char *service, const char *protocol, int backlog, void (*errlog)(const char *msg))
 {
     struct servent *sp;
+    char *service_end = NULL;
+    long service_port;
+    int numeric_service;
 #ifdef HAVE_WINSOCK2_H
     SOCKET pkg_listenfd;
     SOCKADDR_IN saServer;
@@ -951,6 +953,10 @@ _pkg_permserver_impl(struct in_addr iface, const char *service, const char *prot
 
     if (service == NULL)
       return -1;
+
+    service_port = strtol(service, &service_end, 10);
+    numeric_service = service[0] != '\0' && service_end &&
+	*service_end == '\0' && service_port >= 0 && service_port <= USHRT_MAX;
 
     _pkg_ck_debug();
     if (_pkg_debug) {
@@ -974,8 +980,8 @@ _pkg_permserver_impl(struct in_addr iface, const char *service, const char *prot
 
     memset((char *)&saServer, 0, sizeof(saServer));
 
-    if (atoi(service) > 0) {
-	saServer.sin_port = htons((unsigned short)atoi(service));
+    if (numeric_service) {
+	saServer.sin_port = htons((unsigned short)service_port);
     } else {
 	if ((sp = getservbyname(service, "tcp")) == NULL) {
 	    snprintf(_pkg_errbuf, MAX_PKG_ERRBUF_SIZE,
@@ -1063,8 +1069,8 @@ _pkg_permserver_impl(struct in_addr iface, const char *service, const char *prot
     }
 #  endif /* HAVE_SYS_UN_H */
     /* Determine port for service */
-    if (atoi(service) > 0) {
-	sinme.sin_port = htons((unsigned short)atoi(service));
+    if (numeric_service) {
+	sinme.sin_port = htons((unsigned short)service_port);
     } else {
 	if ((sp = getservbyname(service, "tcp")) == NULL) {
 	    snprintf(_pkg_errbuf, MAX_PKG_ERRBUF_SIZE,
@@ -1125,15 +1131,6 @@ _pkg_permserver_impl(struct in_addr iface, const char *service, const char *prot
     }
     return pkg_listenfd;
 #endif /* HAVE_WINSOCK2_H */
-}
-
-
-static int
-pkg_permserver(const char *service, const char *protocol, int backlog, void (*errlog)(const char *msg))
-{
-    struct in_addr iface;
-    iface.s_addr = INADDR_ANY;
-    return _pkg_permserver_impl(iface, service, protocol, backlog, errlog);
 }
 
 
@@ -2383,6 +2380,7 @@ pkg_listener_t *
 pkg_listen(const char *service, const char *iface_or_null, int backlog, pkg_errlog errlog)
 {
     int lfd;
+    struct in_addr iface;
     struct pkg_listener *L;
     const char *listen_service = service;
     int kind = 0;
@@ -2393,9 +2391,6 @@ pkg_listen(const char *service, const char *iface_or_null, int backlog, pkg_errl
 #ifdef _WIN32
     HANDLE pipe_h = INVALID_HANDLE_VALUE;
 #endif
-
-    /* iface_or_null is ignored for now - binds to INADDR_ANY */
-    (void)iface_or_null;
 
 #ifdef _WIN32
     if (service && strncmp(service, "npipe:", 6) == 0) {
@@ -2443,7 +2438,14 @@ pkg_listen(const char *service, const char *iface_or_null, int backlog, pkg_errl
     if (service && strncmp(service, "unix:", 5) == 0)
 	listen_service = service + 5;
 
-    lfd = pkg_permserver(listen_service, "tcp", backlog, errlog);
+    iface.s_addr = INADDR_ANY;
+    if (iface_or_null && inet_pton(AF_INET, iface_or_null, &iface) != 1) {
+	snprintf(_pkg_errbuf, MAX_PKG_ERRBUF_SIZE,
+		"pkg_listen: invalid IPv4 interface %s\n", iface_or_null);
+	(errlog ? errlog : _pkg_errlog)(_pkg_errbuf);
+	return NULL;
+    }
+    lfd = _pkg_permserver_impl(iface, listen_service, "tcp", backlog, errlog);
     if (lfd < 0) {
 #ifndef _WIN32
 	if (private_dir[0] != '\0') {

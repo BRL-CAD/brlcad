@@ -30,6 +30,7 @@
 #include "common.h"
 
 #include "dm.h"	/* struct dm */
+#include "dm/fbserv.h"
 
 #include "pkg.h" /* struct pkg_conn */
 #include "ged.h"
@@ -95,23 +96,6 @@ struct trail {
     int		t_cur_index;      /* index of first free entry */
     int		t_nused;          /* max index in use */
     point_t	t_pt[MAX_TRAIL];
-};
-
-
-#ifdef MAX_CLIENTS
-#	undef MAX_CLIENTS
-#	define MAX_CLIENTS 32
-#else
-#	define MAX_CLIENTS 32
-#endif
-
-struct client {
-    int			c_fd;
-    Tcl_Channel         c_chan;
-    Tcl_FileProc        *c_handler;
-    struct pkg_conn	*c_pkg;
-    int			c_auth_ok;         /**< @brief !0 if client sent a valid MSG_FBAUTH */
-    int			c_pending_drop;    /**< @brief !0 = drop after pkg_process() returns */
 };
 
 
@@ -358,11 +342,7 @@ struct _menu_state {
 struct mged_dm {
     struct dm		*dm_dmp;
     struct fb		*dm_fbp;
-    int			dm_netfd;			/* socket used to listen for connections */
-    Tcl_Channel		dm_netchan;
-    struct client	dm_clients[MAX_CLIENTS];
-    char		dm_session_token[65];		/* fbserv auth token (64 hex + NUL); empty = no auth */
-    int			dm_require_auth;		/* !0 = reject unauthenticated fb clients */
+    struct fbserv_obj	dm_fbs;
     int			dm_dirty;			/* true if received an expose or configuration event */
     int			dm_mapped;
     int			dm_owner;			/* true if owner of the view info */
@@ -424,7 +404,6 @@ __END_DECLS
 #define DMP s->mged_curr_dm->dm_dmp
 #define DMP_dirty s->mged_curr_dm->dm_dirty
 #define fbp s->mged_curr_dm->dm_fbp
-#define clients s->mged_curr_dm->dm_clients
 #define curr_dm_mapped s->mged_curr_dm->dm_mapped
 #define mged_dm_owner s->mged_curr_dm->dm_owner
 #define am_mode s->mged_curr_dm->dm_am_mode

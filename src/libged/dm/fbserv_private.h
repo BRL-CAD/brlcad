@@ -38,12 +38,14 @@ extern int _ged_open_fbs_ipc(
 	struct bu_process_create_info *create_info,
 	const char *env_overrides[2],
 	int inherit_fds[2]);
-extern int _ged_configure_fbs_auth(
+extern int _ged_configure_fbs_transport(
 	struct ged *gedp,
 	struct bu_process_create_info *create_info,
-	const char *env_overrides[3],
+	const char *env_overrides[5],
 	char *auth_env,
-	size_t auth_env_size);
+	size_t auth_env_size,
+	char *pin_env,
+	size_t pin_env_size);
 
 __END_DECLS
 

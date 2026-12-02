@@ -90,6 +90,9 @@ TCLCAD_EXPORT extern void tclcad_bn_setup(Tcl_Interp *interp);
 
 struct fbserv_obj;
 
+/** Configure all Tcl event-loop callbacks for a framebuffer server. */
+TCLCAD_EXPORT extern void tclcad_configure_fbserv_handlers(struct fbserv_obj *fbsp);
+
 /** Configure event-loop callbacks for local framebuffer IPC clients. */
 TCLCAD_EXPORT extern void tclcad_configure_ipc_handlers(struct fbserv_obj *fbsp);
 

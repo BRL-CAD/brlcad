@@ -49,6 +49,43 @@ comm_error(const char *str)
     bu_log("%s", str);
 }
 
+
+#define TCL_FBS_TLS_POLL_MS 10
+
+static void
+tclcad_tls_poll(ClientData clientData)
+{
+    struct fbserv_client *client = (struct fbserv_client *)clientData;
+    struct fbserv_obj *fbsp;
+    int client_id;
+    int status;
+
+    if (!client || !(fbsp = client->fbsc_fbsp) || !client->fbsc_pkg)
+	return;
+    client->fbsc_tls_handler = NULL;
+    client_id = (int)(client - fbsp->fbs_clients);
+    status = fbs_client_tls_step(fbsp, client_id);
+    if (status == PKG_TLS_ERR) {
+	fbs_drop_client(fbsp, client_id);
+	return;
+    }
+    if (status == PKG_TLS_PENDING)
+	client->fbsc_tls_handler = (void *)Tcl_CreateTimerHandler(
+	    TCL_FBS_TLS_POLL_MS, tclcad_tls_poll, clientData);
+}
+
+
+static void
+tclcad_start_tls_poll(struct fbserv_obj *fbsp, int client_id)
+{
+    struct fbserv_client *client = &fbsp->fbs_clients[client_id];
+
+    if (client->fbsc_tls_state == FBS_TLS_PLAIN)
+	return;
+    client->fbsc_tls_handler = (void *)Tcl_CreateTimerHandler(
+	TCL_FBS_TLS_POLL_MS, tclcad_tls_poll, (ClientData)client);
+}
+
 #ifdef USE_TCL_CHAN
 /* Per SVN commit r29234, this function is needed because Windows uses
  * Tcl_OpenTcpServer rather than pkg_permserver to set up communication
@@ -185,11 +222,17 @@ tclcad_open_client_handler(struct fbserv_obj *fbsp, int i, void *UNUSED(data))
     Tcl_CreateFileHandler(fbsp->fbs_clients[i].fbsc_fd, TCL_READABLE,
 	    fbs_existing_client_handler, (ClientData)&fbsp->fbs_clients[i]);
 #endif
+    tclcad_start_tls_poll(fbsp, i);
 }
 
 C_DECL void
 tclcad_close_client_handler(struct fbserv_obj *fbsp, int sub)
 {
+    if (fbsp->fbs_clients[sub].fbsc_tls_handler) {
+	Tcl_DeleteTimerHandler(
+	    (Tcl_TimerToken)fbsp->fbs_clients[sub].fbsc_tls_handler);
+	fbsp->fbs_clients[sub].fbsc_tls_handler = NULL;
+    }
 #ifdef USE_TCL_CHAN
     Tcl_Channel channel = (Tcl_Channel)fbsp->fbs_clients[sub].fbsc_chan;
     Tcl_DeleteChannelHandler(channel,
@@ -277,6 +320,22 @@ tclcad_close_ipc_client_win(struct fbserv_obj *fbsp, int sub)
     }
 }
 #endif /* USE_TCL_CHAN */
+
+
+TCLCAD_EXPORT void
+tclcad_configure_fbserv_handlers(struct fbserv_obj *fbsp)
+{
+    if (!fbsp)
+	return;
+
+    fbsp->fbs_is_listening = tclcad_is_listening;
+    fbsp->fbs_listen_on_port = tclcad_listen_on_port;
+    fbsp->fbs_open_server_handler = tclcad_open_server_handler;
+    fbsp->fbs_close_server_handler = tclcad_close_server_handler;
+    fbsp->fbs_open_client_handler = tclcad_open_client_handler;
+    fbsp->fbs_close_client_handler = tclcad_close_client_handler;
+    tclcad_configure_ipc_handlers(fbsp);
+}
 
 
 TCLCAD_EXPORT void

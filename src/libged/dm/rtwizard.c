@@ -172,9 +172,10 @@ ged_rtwizard_core(struct ged *gedp, int argc, const char *argv[])
     int use_fb_dimensions = use_embedded_fb && !size_supplied;
 
     struct bu_process_create_info create_info = {0};
-    const char *env_overrides[3] = {NULL, NULL, NULL};
+    const char *env_overrides[5] = {NULL, NULL, NULL, NULL, NULL};
     int inherit_fds[2] = {-1, -1};
     char auth_env[sizeof("FBSERV_TOKEN=") + sizeof(fbs->fbs_auth_token)] = {0};
+    char pin_env[sizeof("FBSERV_TLS_PIN=") + PKG_TLS_FINGERPRINT_HEX_LEN + 1] = {0};
     if (use_embedded_fb) {
 	fbs->fbs_fbp = framebuffer;
 	if (fbs->fbs_open_ipc_client_handler &&
@@ -188,8 +189,8 @@ ged_rtwizard_core(struct ged *gedp, int argc, const char *argv[])
 		return BRLCAD_ERROR;
 	    }
 	    snprintf(port, sizeof(port), "%d", fbs->fbs_listener.fbsl_port);
-	    if (_ged_configure_fbs_auth(gedp, &create_info, env_overrides,
-		auth_env, sizeof(auth_env)) != BRLCAD_OK) {
+	    if (_ged_configure_fbs_transport(gedp, &create_info, env_overrides,
+		auth_env, sizeof(auth_env), pin_env, sizeof(pin_env)) != BRLCAD_OK) {
 		bu_vls_printf(gedp->ged_result_str, "could not configure embedded framebuffer authentication\n");
 		return BRLCAD_ERROR;
 	    }
