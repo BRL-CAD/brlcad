@@ -433,22 +433,27 @@ static void
 tables_header(struct bu_vls *tabvls, int argc, const char **argv, struct ged *gedp, char *timep)
 {
     int i;
+    const char *user = "UNKNOWN";
+#ifndef _WIN32
+    /* the uid may have no passwd entry, e.g. in a container, and
+     * service accounts often have an empty gecos field */
+    struct passwd *pw = getpwuid(getuid());
+    if (pw && pw->pw_gecos && pw->pw_gecos[0] != '\0')
+	user = pw->pw_gecos;
+    else if (pw && pw->pw_name)
+	user = pw->pw_name;
+#else
+    char uname[256];
+    DWORD dwNumBytes = sizeof(uname);
+    if (GetUserName(uname, &dwNumBytes))
+	user = uname;
+#endif
+
     bu_vls_printf(tabvls, "1 -8    Summary Table {%s}  (written: %s)\n", argv[0], timep);
     bu_vls_printf(tabvls, "2 -7         file name    : %s\n", gedp->dbip->dbi_filename);
     bu_vls_printf(tabvls, "3 -6         \n");
     bu_vls_printf(tabvls, "4 -5         \n");
-#ifndef _WIN32
-    bu_vls_printf(tabvls, "5 -4         user         : %s\n", getpwuid(getuid())->pw_gecos);
-#else
-    {
-	char uname[256];
-	DWORD dwNumBytes = 256;
-	if (GetUserName(uname, &dwNumBytes))
-	    bu_vls_printf(tabvls, "5 -4         user         : %s\n", uname);
-	else
-	    bu_vls_printf(tabvls, "5 -4         user         : UNKNOWN\n");
-    }
-#endif
+    bu_vls_printf(tabvls, "5 -4         user         : %s\n", user);
     bu_vls_printf(tabvls, "6 -3         target title : %s\n", gedp->dbip->dbi_title);
     bu_vls_printf(tabvls, "7 -2         target units : %s\n", bu_units_string(gedp->dbip->dbi_local2base));
     bu_vls_printf(tabvls, "8 -1         objects      :");
