@@ -8,10 +8,15 @@ if(BRLCAD_ENABLE_TK)
     set(TKSWRAST_INCLUDE_DIRS
       ${CMAKE_CURRENT_SOURCE_DIR}
       ${CMAKE_CURRENT_SOURCE_DIR}/..
-      ${BRLCAD_BINARY_DIR}/include
       ${BRLCAD_SOURCE_DIR}/include
       ${BRLCAD_SOURCE_DIR}/src/libbu
       ${BU_INCLUDE_DIRS}
+    )
+    # Third-party headers are system includes so their warnings do not
+    # trip -Werror.  Aqua Tk installs its own Xlib emulation headers
+    # (X11/*.h) alongside tk.h, so this matters there in particular.
+    set(TKSWRAST_SYSTEM_INCLUDE_DIRS
+      ${BRLCAD_BINARY_DIR}/include
       ${OSMESA_INCLUDE_DIR}
       ${TCL_INCLUDE_PATH}
       ${TK_INCLUDE_PATH}
@@ -36,6 +41,7 @@ if(BRLCAD_ENABLE_TK)
     endif()
 
     include_directories(${TKSWRAST_INCLUDE_DIRS})
+    include_directories(SYSTEM ${TKSWRAST_SYSTEM_INCLUDE_DIRS})
 
     add_definitions(-DDM_PLUGIN)
     add_definitions(-DUSE_MGL_NAMESPACE)
