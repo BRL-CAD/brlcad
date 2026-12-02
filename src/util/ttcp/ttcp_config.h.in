@@ -3,7 +3,6 @@
 
 #cmakedefine HAVE_ARPA_INET_H 1
 #cmakedefine HAVE_GETADDRINFO 1
-#cmakedefine HAVE_GETHOSTBYNAME 1
 #cmakedefine HAVE_GETRUSAGE 1
 #cmakedefine HAVE_GETTIMEOFDAY 1
 #cmakedefine HAVE_NETDB_H 1

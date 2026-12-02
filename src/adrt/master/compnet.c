@@ -29,19 +29,12 @@
 
 #include <stdlib.h>
 #include <string.h>
-#ifdef HAVE_NETDB_H
-#  include <netdb.h>
-#endif
 #include "bnetwork.h"
 #include "bio.h"
 
 #include "rt/tie.h"
 #include "adrt.h"
 #include "tienet.h"
-
-#if defined(HAVE_GETHOSTBYNAME) && !defined(HAVE_DECL_GETHOSTBYNAME) && !defined(_WINSOCKAPI_)
-extern struct hostent *gethostbyname(const char *);
-#endif
 
 int master_compserv_socket;
 int master_compserv_active;
@@ -64,7 +57,7 @@ int master_compserv_active;
  * Establish a connection to the component server.
  */
 void compnet_connect(char *host, int port) {
-    struct hostent hostent;
+    uint32_t compserv_address;
 #ifdef __cplusplus
     struct sockaddr_in compserv = {};
     struct sockaddr_in master = {};
@@ -80,9 +73,7 @@ void compnet_connect(char *host, int port) {
 	return;
 
     /* server address */
-    if (gethostbyname(host)) {
-	hostent = gethostbyname(host)[0];
-    } else {
+    if (tienet_resolve(host, &compserv_address) != 0) {
 	fprintf(stderr, "hostname %s unknown, exiting.\n", host);
 	exit(1);
     }
@@ -98,8 +89,8 @@ void compnet_connect(char *host, int port) {
     master.sin_addr.s_addr = INADDR_ANY;
     master.sin_port = htons(0);
 
-    compserv.sin_family = hostent.h_addrtype;
-    memcpy((char*)&compserv.sin_addr.s_addr, hostent.h_addr_list[0], hostent.h_length);
+    compserv.sin_family = AF_INET;
+    compserv.sin_addr.s_addr = compserv_address;
     compserv.sin_port = htons(port);
 
     if (bind(master_compserv_socket, (struct sockaddr *)&master, sizeof(master)) < 0) {

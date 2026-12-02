@@ -115,8 +115,6 @@ char *host;			/* ptr to name of host */
 int trans;			/* 0=receive, !0=transmit mode */
 int sinkmode;			/* 0=normal I/O, !0=sink/source mode */
 
-struct hostent *addr;
-
 char Usage[] = "\
 Usage: ttcp -t [-options] host <in\n\
 	-l##	length of bufs written to network (default 1024)\n\
@@ -155,44 +153,6 @@ parse_option_int_arg(const char *arg, int min_value, int max_value, const char *
 
     *out_value = (int)value;
     return 1;
-}
-
-static int
-is_numeric_host(const char *host_name)
-{
-    const char *segment = host_name;
-    int octets = 0;
-
-    if (host_name == NULL || *host_name == '\0')
-        return 0;
-
-    while (*segment != '\0') {
-        char *end = NULL;
-        unsigned long value;
-
-        if (!isdigit((unsigned char)*segment))
-            return 0;
-
-        errno = 0;
-        value = strtoul(segment, &end, 10);
-        if (errno != 0 || end == segment || value > 255)
-            return 0;
-
-        octets++;
-        if (octets > 4)
-            return 0;
-
-        if (*end == '\0')
-            return octets == 4;
-        if (*end != '.')
-            return 0;
-
-        segment = end + 1;
-        if (*segment == '\0')
-            return 0;
-    }
-
-    return 0;
 }
 
 /*
@@ -495,38 +455,17 @@ main(int argc, char **argv)
         if (argc != 1) goto usage;
         memset((char *)&sinhim, 0, sizeof(sinhim));
         host = argv[0];
-        if (is_numeric_host(host)) {
-            /* Numeric */
-            sinhim.sin_family = AF_INET;
-            sinhim.sin_addr.s_addr = inet_addr(host);
-        } else {
-#if defined(HAVE_GETADDRINFO)
-            {
-                struct addrinfo hints, *res;
-                int result;
-                memset(&hints, 0, sizeof(hints));
-                hints.ai_family = AF_INET;
-                hints.ai_socktype = udp ? SOCK_DGRAM : SOCK_STREAM;
-                result = getaddrinfo(host, NULL, &hints, &res);
-                if (result != 0 || res == NULL)
-                    err("bad hostname");
-                sinhim = *(struct sockaddr_in *)res->ai_addr;
-                freeaddrinfo(res);
-            }
-#elif defined(HAVE_GETHOSTBYNAME)
-            addr = (struct hostent *)gethostbyname(host);
-            if (addr == NULL)
+        {
+            struct addrinfo hints, *res;
+            int result;
+            memset(&hints, 0, sizeof(hints));
+            hints.ai_family = AF_INET;
+            hints.ai_socktype = udp ? SOCK_DGRAM : SOCK_STREAM;
+            result = getaddrinfo(host, NULL, &hints, &res);
+            if (result != 0 || res == NULL)
                 err("bad hostname");
-            sinhim.sin_family = addr->h_addrtype;
-            {
-                unsigned long addr_tmp;
-                memcpy((char *)&addr_tmp, addr->h_addr_list[0], addr->h_length);
-                sinhim.sin_addr.s_addr = addr_tmp;
-            }
-#else
-            fprintf(stderr, "No hostname resolution available\n");
-            exit(1);
-#endif
+            sinhim = *(struct sockaddr_in *)res->ai_addr;
+            freeaddrinfo(res);
         }
         sinhim.sin_port = htons((unsigned short)port);
         sinme.sin_port = 0;		/* free choice */

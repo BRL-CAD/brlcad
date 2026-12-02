@@ -27,7 +27,6 @@
 #include "common.h"
 
 #include <stdlib.h>
-#include <ctype.h>		/* used by inet_addr() routine, below */
 #include <limits.h>
 #include <stddef.h>
 #include <time.h>
@@ -51,13 +50,14 @@
 #ifdef HAVE_WINSOCK2_H
 #  include <process.h>
 #  include <winsock2.h>
+#  include <ws2tcpip.h>
 #else
 #  include <sys/socket.h>
 #  include <sys/ioctl.h>	/* for FIONBIO */
 #  include <netinet/in.h>	/* for htons(), etc. */
 #  include <netdb.h>
 #  include <netinet/tcp.h>	/* for TCP_NODELAY sockopt */
-#  include <arpa/inet.h>	/* for inet_addr() */
+#  include <arpa/inet.h>
 #  undef LITTLE_ENDIAN		/* defined in netinet/{ip.h, tcp.h} */
 #endif
 
@@ -85,16 +85,6 @@
 
 #include "pkg.h"
 
-#if defined(HAVE_GETHOSTBYNAME) && !defined(HAVE_DECL_GETHOSTBYNAME) && !defined(_WINSOCKAPI_)
-#ifdef __cplusplus
-extern "C" {
-#endif
-extern struct hostent *gethostbyname(const char *);
-#ifdef __cplusplus
-}
-#endif
-#endif
-
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -102,6 +92,24 @@ struct pkg_conn *pkg_open_fds(int rfd, int wfd, const struct pkg_switch *switchp
 #ifdef __cplusplus
 }
 #endif
+
+static int
+_pkg_resolve_ipv4(const char *host, struct in_addr *address)
+{
+    struct addrinfo hints = {0};
+    struct addrinfo *result = NULL;
+    int status;
+
+    hints.ai_family = AF_INET;
+    hints.ai_socktype = SOCK_STREAM;
+    status = getaddrinfo(host, NULL, &hints, &result);
+    if (status != 0 || result == NULL)
+	return -1;
+
+    *address = ((struct sockaddr_in *)result->ai_addr)->sin_addr;
+    freeaddrinfo(result);
+    return 0;
+}
 
 /* compatibility for pedantic bug/limitation in gcc 4.6.2, need to
  * mark macros as extensions else they may emit "ISO C forbids
@@ -715,7 +723,6 @@ pkg_open(const char *host, const char *service, const char *protocol, const char
 	return _pkg_makeconn(PKG_STDIO_MODE, switchp, errlog);
     }
 #ifdef HAVE_WINSOCK2_H
-    LPHOSTENT lpHostEntry;
     SOCKET netfd;
     SOCKADDR_IN saServer;
     WORD wVersionRequested;		/* initialize Windows socket networking, increment reference count */
@@ -726,7 +733,6 @@ pkg_open(const char *host, const char *service, const char *protocol, const char
 #ifdef HAVE_SYS_UN_H
     struct sockaddr_un sunhim;		/* Server, UNIX Domain */
 #endif
-    struct hostent *hp;
     int netfd;
     struct sockaddr *addr;			/* UNIX or INET addr */
     size_t addrlen;			/* length of address */
@@ -753,18 +759,20 @@ pkg_open(const char *host, const char *service, const char *protocol, const char
 	return PKC_ERROR;
     }
 
-    if ((lpHostEntry = gethostbyname(host)) == NULL) {
-	_pkg_perror(errlog, "pkg_open: gethostbyname");
+    memset((char *)&saServer, 0, sizeof(saServer));
+    if (_pkg_resolve_ipv4(host, &saServer.sin_addr) != 0) {
+	snprintf(_pkg_errbuf, MAX_PKG_ERRBUF_SIZE,
+		 "pkg_open(%s, %s): unknown host\n", host, service);
+	errlog(_pkg_errbuf);
+	WSACleanup();
 	return PKC_ERROR;
     }
 
     if ((netfd = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP)) == INVALID_SOCKET) {
 	_pkg_perror(errlog, "pkg_open: socket");
+	WSACleanup();
 	return PKC_ERROR;
     }
-
-    memset((char *)&saServer, 0, sizeof(saServer));
-
     if (atoi(service) > 0) {
 	saServer.sin_port = htons((unsigned short)atoi(service));
     } else {
@@ -773,16 +781,18 @@ pkg_open(const char *host, const char *service, const char *protocol, const char
 	    snprintf(_pkg_errbuf, MAX_PKG_ERRBUF_SIZE, "pkg_open(%s, %s): unknown service\n",
 		     host, service);
 	    errlog(_pkg_errbuf);
+	    closesocket(netfd);
+	    WSACleanup();
 	    return PKC_ERROR;
 	}
 	saServer.sin_port = sp->s_port;
     }
     saServer.sin_family = AF_INET;
-    saServer.sin_addr = *((LPIN_ADDR)*lpHostEntry->h_addr_list);
 
     if (connect(netfd, (LPSOCKADDR)&saServer, sizeof(struct sockaddr)) == SOCKET_ERROR) {
 	_pkg_perror(errlog, "pkg_open: client connect");
 	closesocket(netfd);
+	WSACleanup();
 	return PKC_ERROR;
     }
 
@@ -816,21 +826,14 @@ pkg_open(const char *host, const char *service, const char *protocol, const char
 	sinhim.sin_port = sp->s_port;
     }
 
-    /* Get InterNet address */
-    if (atoi(host) > 0) {
-	/* Numeric */
-	sinhim.sin_family = AF_INET;
-	sinhim.sin_addr.s_addr = inet_addr(host);
-    } else {
-	if ((hp = gethostbyname(host)) == NULL) {
-	    snprintf(_pkg_errbuf, MAX_PKG_ERRBUF_SIZE, "pkg_open(%s, %s): unknown host\n",
-		     host, service);
-	    errlog(_pkg_errbuf);
-	    return PKC_ERROR;
-	}
-	sinhim.sin_family = hp->h_addrtype;
-	memcpy((char *)&sinhim.sin_addr, hp->h_addr_list[0], (size_t)hp->h_length);
+    /* Get Internet address */
+    if (_pkg_resolve_ipv4(host, &sinhim.sin_addr) != 0) {
+	snprintf(_pkg_errbuf, MAX_PKG_ERRBUF_SIZE, "pkg_open(%s, %s): unknown host\n",
+		 host, service);
+	errlog(_pkg_errbuf);
+	return PKC_ERROR;
     }
+    sinhim.sin_family = AF_INET;
     addr = (struct sockaddr *) &sinhim;
     addrlen = sizeof(struct sockaddr_in);
 

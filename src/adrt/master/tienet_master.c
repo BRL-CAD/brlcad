@@ -34,9 +34,6 @@
 #include "zlib.h"
 #include <stdlib.h>
 #include <string.h>
-#ifdef HAVE_NETDB_H
-#  include <netdb.h>
-#endif
 
 /* public api headers */
 #include "rt/tie.h"
@@ -50,11 +47,6 @@
 /* local api headers */
 #include "./tienet_master.h"
 #include "./master.h"
-
-
-#if defined(HAVE_GETHOSTBYNAME) && !defined(HAVE_DECL_GETHOSTBYNAME) && !defined(_WINSOCKAPI_)
-extern struct hostent *gethostbyname(const char *);
-#endif
 
 
 typedef struct tienet_master_data_s {
@@ -134,6 +126,11 @@ void tienet_master_init(int port, void fcb_result(tienet_buffer_t *result), char
 {
     bu_thrd_t thread;
     int i;
+
+    if (tienet_init() != 0) {
+	fprintf(stderr, "unable to initialize networking, exiting.\n");
+	exit(1);
+    }
 
 
     tienet_master_port = port;
@@ -312,7 +309,6 @@ void tienet_master_connect_slaves(fd_set *readfds)
     struct sockaddr_in tdaemon = {0};
     struct sockaddr_in slave = {0};
 #endif
-    struct hostent slave_ent;
     tienet_master_socket_t *tmp = NULL;
     short op = 0;
     char host[64] = {'\0'};
@@ -337,15 +333,20 @@ void tienet_master_connect_slaves(fd_set *readfds)
 		    host[strlen(host)-1] = 0;
 		}
 
-		/* check to see if this slave is in dns */
-		if (gethostbyname(host)) {
+		/* Check whether this slave has a usable IPv4 address. */
+		{
+		    uint32_t slave_address;
 		    int daemon_socket;
 
-		    slave_ent = gethostbyname(host)[0];
+		    if (tienet_resolve(host, &slave_address) != 0) {
+			fprintf(stderr, "unknown host: %s, skipping.\n", host);
+			host[0] = 0;
+			continue;
+		    }
 
 		    /* This is what we're connecting to */
-		    slave.sin_family = slave_ent.h_addrtype;
-		    memcpy((char *)&slave.sin_addr.s_addr, slave_ent.h_addr_list[0], slave_ent.h_length);
+		    slave.sin_family = AF_INET;
+		    slave.sin_addr.s_addr = slave_address;
 		    slave.sin_port = htons(port);
 
 		    /* Make a communications socket that will get stuffed into the list */
@@ -361,14 +362,14 @@ void tienet_master_connect_slaves(fd_set *readfds)
 
 		    if (bind(daemon_socket, (struct sockaddr *)&tdaemon, sizeof(tdaemon)) < 0) {
 			fprintf(stderr, "unable to bind socket, exiting.\n");
-			close(daemon_socket);
+			tienet_close(daemon_socket);
 			exit(1);
 		    }
 
 		    /* Make an attempt to connect to this host and initiate work */
 		    if (connect(daemon_socket, (struct sockaddr *)&slave, sizeof(slave)) < 0) {
 			fprintf(stderr, "cannot connect to slave: %s:%d, skipping.\n", host, port);
-			close(daemon_socket);
+			tienet_close(daemon_socket);
 		    } else {
 			/* Send endian to slave */
 			op = 1;
@@ -405,8 +406,6 @@ void tienet_master_connect_slaves(fd_set *readfds)
 			    V_MAX(tienet_master_highest_fd, daemon_socket);
 			}
 		    }
-		} else {
-		    fprintf(stderr, "unknown host: %s, skipping.\n", host);
 		}
 	    }
 	    host[0] = 0;
@@ -492,8 +491,11 @@ int tienet_master_listener(void *UNUSED(ptr))
 		    /* New Connections, Always LAST in readfds list */
 		    slave_socket = accept(master_socket, (struct sockaddr *)&slave, &addrlen);
 		    if (slave_socket >= 0) {
-			if (tienet_master_verbose)
-			    printf ("The slave %s has connected on port: %d, sock_num: %d\n", inet_ntoa(slave.sin_addr), tienet_master_port, slave_socket);
+			if (tienet_master_verbose) {
+			    char slave_address[TIENET_ADDRSTRLEN] = "unknown";
+			    (void)tienet_ntop(slave.sin_addr.s_addr, slave_address, sizeof(slave_address));
+			    printf("The slave %s has connected on port: %d, sock_num: %d\n", slave_address, tienet_master_port, slave_socket);
+			}
 			tmp = tienet_master_socket_list;
 
 			BU_ALLOC(tienet_master_socket_list, tienet_master_socket_t);
@@ -777,7 +779,7 @@ void tienet_master_shutdown(void)
 	     */
 
 	    tienet_recv(tsocket->num, &op, sizeof(short));
-	    close(tsocket->num);
+	    tienet_close(tsocket->num);
 	}
     }
 

@@ -20,10 +20,89 @@
 
 #include "tienet.h"
 
+#include <limits.h>
+
 #include "bio.h"
 #include "bresource.h"
 #include "bsocket.h"
 #include "bnetwork.h"
+#ifdef HAVE_NETDB_H
+#  include <netdb.h>
+#endif
+
+static int tienet_initialized = 0;
+
+
+static int
+tienet_transfer_size(size_t remaining)
+{
+    return remaining > INT_MAX ? INT_MAX : (int)remaining;
+}
+
+
+int
+tienet_init(void)
+{
+    if (tienet_initialized)
+	return 0;
+
+#if defined(_WIN32) && !defined(__CYGWIN__)
+    {
+	WSADATA winsock_data;
+	if (WSAStartup(MAKEWORD(2, 2), &winsock_data) != 0)
+	    return -1;
+    }
+#endif
+
+    tienet_initialized = 1;
+    return 0;
+}
+
+
+int
+tienet_resolve(const char *host, uint32_t *address)
+{
+    struct addrinfo hints = {0};
+    struct addrinfo *result = NULL;
+    int status;
+
+    if (!host || !address)
+	return -1;
+
+    hints.ai_family = AF_INET;
+    hints.ai_socktype = SOCK_STREAM;
+    status = getaddrinfo(host, NULL, &hints, &result);
+    if (status != 0 || !result)
+	return -1;
+
+    *address = ((struct sockaddr_in *)result->ai_addr)->sin_addr.s_addr;
+    freeaddrinfo(result);
+    return 0;
+}
+
+
+int
+tienet_ntop(uint32_t address, char *buffer, size_t buffer_size)
+{
+    struct in_addr network_address;
+
+    if (!buffer || buffer_size < TIENET_ADDRSTRLEN)
+	return -1;
+
+    network_address.s_addr = address;
+    return inet_ntop(AF_INET, &network_address, buffer, TIENET_ADDRSTRLEN) ? 0 : -1;
+}
+
+
+int
+tienet_close(int socket)
+{
+#if defined(_WIN32) && !defined(__CYGWIN__)
+    return closesocket((SOCKET)socket);
+#else
+    return close(socket);
+#endif
+}
 
 int
 tienet_send(int tsocket, void* data, size_t size)
@@ -37,7 +116,7 @@ tienet_send(int tsocket, void* data, size_t size)
 
     do {
 	select(tsocket+1, NULL, &set, NULL, NULL);
-	r = write(tsocket, &((char*)data)[ind], (unsigned int)(size-ind));
+	r = send(tsocket, &((char *)data)[ind], tienet_transfer_size(size-ind), 0);
 	if (r <= 0)
 	    return 1;	/* Error, socket is probably dead */
 	ind += r;
@@ -50,7 +129,7 @@ int
 tienet_recv(int tsocket, void* data, size_t size)
 {
     fd_set	 set;
-    unsigned int ind = 0;
+    size_t ind = 0;
     int		 r;
 
     FD_ZERO(&set);
@@ -58,7 +137,7 @@ tienet_recv(int tsocket, void* data, size_t size)
 
     do {
 	select(tsocket+1, NULL, &set, NULL, NULL);
-	r = read(tsocket, &((char*)data)[ind], size-ind);
+	r = recv(tsocket, &((char *)data)[ind], tienet_transfer_size(size-ind), 0);
 	if (r <= 0) return 1;	/* Error, socket is probably dead */
 	ind += r;		/* only advance after confirming a good read */
     } while (ind < size);

@@ -56,7 +56,7 @@
 #  include <sys/types.h>
 #  include <netinet/in.h> /* sockaddr */
 #  include <netinet/tcp.h> /* for TCP_NODELAY sockopt */
-#  include <arpa/inet.h> /* hton/ntoh, inet_addr functions */
+#  include <arpa/inet.h> /* byte-order and address conversion functions */
 #  include <sys/socket.h> /* accept, connect, send, recv, ... */
 /* for c90/c99 compatibility */
 #  if !defined(HAVE_DECL_HTONL) && !defined(htonl)

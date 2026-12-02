@@ -29,10 +29,17 @@ if(OpenSSL_FOUND OR OPENSSL_FOUND)
   target_compile_definitions(rtsrv PRIVATE HAVE_OPENSSL_RAND_H=1 HAVE_OPENSSL_SSL_H=1)
 endif()
 
+if(BUILD_TESTING)
+  brlcad_addexec(remrt_ihost_test "ihost.c;ihost_test.c" "libbu;${WINSOCK_LIB}" TEST)
+  target_include_directories(remrt_ihost_test BEFORE PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+  brlcad_add_test(NAME remrt_ihost_resolver COMMAND remrt_ihost_test)
+endif()
+
 cmakefiles(
   auth.h
   ihost.c
   ihost.h
+  ihost_test.c
   protocol.h
   remrt.c
   rtsrv.c

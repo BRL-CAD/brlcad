@@ -94,6 +94,7 @@ cmakefiles(isst.c)
 
 add_subdirectory(master)
 add_subdirectory(slave)
+add_subdirectory(tests)
 
 set(adrt_ignore_files load.h tienet.h)
 cmakefiles(${adrt_ignore_files})

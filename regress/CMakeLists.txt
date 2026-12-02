@@ -105,6 +105,9 @@ add_subdirectory(repository)
 add_subdirectory(art)
 add_subdirectory(art_display)
 
+# ADRT standalone and distributed rendering
+add_subdirectory(adrt)
+
 # remrt Network Distributed RT Regression Tests
 add_subdirectory(remrt)
 

@@ -33,9 +33,6 @@
 #include "zlib.h"
 #include <stdlib.h>
 #include <string.h>
-#ifdef HAVE_NETDB_H
-#  include <netdb.h>
-#endif
 
 /* public api headers */
 #include "rt/tie.h"
@@ -46,11 +43,6 @@
 
 /* local api headers */
 #include "./tienet_slave.h"
-
-
-#if defined(HAVE_GETHOSTBYNAME) && !defined(HAVE_DECL_GETHOSTBYNAME) && !defined(_WINSOCKAPI_)
-extern struct hostent *gethostbyname(const char *);
-#endif
 
 
 void	tienet_slave_worker(int port, char *host);
@@ -71,6 +63,11 @@ void tienet_slave_init(int port, char *host,
 		       void fcb_free(void),
 		       int ver_key)
 {
+    if (tienet_init() != 0) {
+	fprintf(stderr, "unable to initialize networking, exiting.\n");
+	exit(1);
+    }
+
     tienet_slave_fcb_work = fcb_work;
     tienet_slave_fcb_free = fcb_free;
 
@@ -108,7 +105,7 @@ void tienet_slave_worker(int port, char *host) {
     struct sockaddr_in master = {0};
     struct sockaddr_in slave = {0};
 #endif
-    struct hostent h;
+    uint32_t master_address;
     short op = 0;
     uint32_t size = 0;
     int slave_socket = 0;
@@ -122,15 +119,13 @@ void tienet_slave_worker(int port, char *host) {
     TIENET_BUFFER_INIT(buffer);
     TIENET_BUFFER_INIT(buffer_comp);
 
-    if (gethostbyname(host)) {
-	h = gethostbyname(host)[0];
-    } else {
+    if (tienet_resolve(host, &master_address) != 0) {
 	fprintf(stderr, "unknown host: %s\n", host);
 	exit(1);
     }
 
-    master.sin_family = h.h_addrtype;
-    memcpy((char *)&master.sin_addr.s_addr, h.h_addr_list[0], h.h_length);
+    master.sin_family = AF_INET;
+    master.sin_addr.s_addr = master_address;
     master.sin_port = htons(port);
 
     /* Create a socket */
@@ -172,7 +167,7 @@ void tienet_slave_worker(int port, char *host) {
     while (1) {
 	tienet_recv(slave_socket, &op, sizeof(short));
 	if (op == TN_OP_SHUTDOWN || op == TN_OP_COMPLETE) {
-	    close(slave_socket);
+	    tienet_close(slave_socket);
 	    exit(0);
 	} else {
 	    tienet_recv(slave_socket, &size, sizeof(uint32_t));

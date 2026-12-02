@@ -1,0 +1,401 @@
+/*                 R E G R E S S _ A D R T . C P P
+ * BRL-CAD
+ *
+ * Copyright (c) 2026 United States Government as represented by
+ * the U.S. Army Research Laboratory.
+ *
+ * This program is free software; you can redistribute it and/or
+ * modify it under the terms of the GNU Lesser General Public License
+ * version 2.1 as published by the Free Software Foundation.
+ */
+
+#include "common.h"
+
+#include <algorithm>
+#include <cstdint>
+#include <cstdio>
+#include <cstring>
+#include <fstream>
+#include <string>
+#include <vector>
+
+#include "zlib.h"
+
+#include "bnetwork.h"
+#include "bu/app.h"
+#include "bu/file.h"
+#include "bu/process.h"
+#include "bu/snooze.h"
+#include "rt/tie.h"
+
+#include "adrt.h"
+
+#if defined(_WIN32) && !defined(__CYGWIN__)
+typedef SOCKET test_socket_t;
+#  define TEST_INVALID_SOCKET INVALID_SOCKET
+#else
+typedef int test_socket_t;
+#  define TEST_INVALID_SOCKET (-1)
+#endif
+
+static const int IMAGE_SIZE = 32;
+static const int PROCESS_TIMEOUT_MS = 30000;
+static const int NETWORK_TIMEOUT_MS = 30000;
+static const int CONNECT_RETRY_USEC = 50000;
+static const int CONNECT_RETRIES = 200;
+static const int PORT_RETRIES = 10;
+static const uint32_t MAX_COMPRESSED_RESULT = 64U * 1024U * 1024U;
+
+struct options {
+    std::string adrt;
+    std::string master;
+    std::string slave;
+    std::string db;
+};
+
+static void
+close_socket(test_socket_t socket_fd)
+{
+#if defined(_WIN32) && !defined(__CYGWIN__)
+    closesocket(socket_fd);
+#else
+    close(socket_fd);
+#endif
+}
+
+static bool
+set_socket_timeout(test_socket_t socket_fd)
+{
+#if defined(_WIN32) && !defined(__CYGWIN__)
+    DWORD timeout = NETWORK_TIMEOUT_MS;
+    const char *timeout_data = reinterpret_cast<const char *>(&timeout);
+    int timeout_size = sizeof(timeout);
+#else
+    struct timeval timeout = {NETWORK_TIMEOUT_MS / 1000,
+	(NETWORK_TIMEOUT_MS % 1000) * 1000};
+    const void *timeout_data = &timeout;
+    socklen_t timeout_size = sizeof(timeout);
+#endif
+    return setsockopt(socket_fd, SOL_SOCKET, SO_RCVTIMEO, timeout_data, timeout_size) == 0 &&
+	setsockopt(socket_fd, SOL_SOCKET, SO_SNDTIMEO, timeout_data, timeout_size) == 0;
+}
+
+static bool
+send_all(test_socket_t socket_fd, const void *data, size_t size)
+{
+    const char *bytes = static_cast<const char *>(data);
+    while (size) {
+	int count = send(socket_fd, bytes, static_cast<int>(size), 0);
+	if (count <= 0)
+	    return false;
+	bytes += count;
+	size -= static_cast<size_t>(count);
+    }
+    return true;
+}
+
+static bool
+recv_all(test_socket_t socket_fd, void *data, size_t size)
+{
+    char *bytes = static_cast<char *>(data);
+    while (size) {
+	int count = recv(socket_fd, bytes, static_cast<int>(size), 0);
+	if (count <= 0) {
+#if defined(_WIN32) && !defined(__CYGWIN__)
+	    fprintf(stderr, "ADRT recv failed: count=%d error=%d remaining=%zu\n",
+		    count, WSAGetLastError(), size);
+#else
+	    perror("ADRT recv");
+#endif
+	    return false;
+	}
+	bytes += count;
+	size -= static_cast<size_t>(count);
+    }
+    return true;
+}
+
+template <typename T>
+static void
+append(std::vector<unsigned char> &message, const T &value)
+{
+    const unsigned char *bytes = reinterpret_cast<const unsigned char *>(&value);
+    message.insert(message.end(), bytes, bytes + sizeof(value));
+}
+
+static void
+append_string(std::vector<unsigned char> &message, const std::string &value)
+{
+    message.insert(message.end(), value.begin(), value.end());
+    message.push_back(0);
+}
+
+static int
+reserve_port(int excluded_port)
+{
+    for (int attempt = 0; attempt < PORT_RETRIES; ++attempt) {
+	test_socket_t socket_fd = socket(AF_INET, SOCK_STREAM, 0);
+	struct sockaddr_in address = {};
+#if defined(_WIN32) && !defined(__CYGWIN__)
+	int address_size = sizeof(address);
+#else
+	socklen_t address_size = sizeof(address);
+#endif
+	int port = -1;
+
+	if (socket_fd == TEST_INVALID_SOCKET)
+	    return -1;
+	address.sin_family = AF_INET;
+	address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+	if (bind(socket_fd, reinterpret_cast<struct sockaddr *>(&address), sizeof(address)) == 0 &&
+	    getsockname(socket_fd, reinterpret_cast<struct sockaddr *>(&address), &address_size) == 0)
+	    port = ntohs(address.sin_port);
+	close_socket(socket_fd);
+	if (port != excluded_port)
+	    return port;
+    }
+    return -1;
+}
+
+static test_socket_t
+connect_with_retry(int port)
+{
+    struct sockaddr_in address = {};
+    address.sin_family = AF_INET;
+    address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    address.sin_port = htons(static_cast<unsigned short>(port));
+
+    for (int attempt = 0; attempt < CONNECT_RETRIES; ++attempt) {
+	test_socket_t socket_fd = socket(AF_INET, SOCK_STREAM, 0);
+	if (socket_fd != TEST_INVALID_SOCKET) {
+	    if (connect(socket_fd, reinterpret_cast<struct sockaddr *>(&address), sizeof(address)) == 0) {
+		if (set_socket_timeout(socket_fd))
+		    return socket_fd;
+	    }
+	    close_socket(socket_fd);
+	}
+	bu_snooze(CONNECT_RETRY_USEC);
+    }
+    return TEST_INVALID_SOCKET;
+}
+
+static struct bu_process *
+start_process(const std::vector<const char *> &arguments)
+{
+    struct bu_process *process = nullptr;
+    bu_process_create(&process, const_cast<const char **>(arguments.data()), BU_PROCESS_HIDE_WINDOW);
+    return process;
+}
+
+static void
+stop_process(struct bu_process **process, const char *name)
+{
+    char buffer[4096];
+    int count;
+
+    if (!process || !*process)
+	return;
+    if (bu_process_alive(*process))
+	(void)bu_process_terminate(*process);
+    bu_snooze(CONNECT_RETRY_USEC);
+    while ((count = bu_process_read_n(*process, BU_PROCESS_STDOUT, sizeof(buffer) - 1, buffer)) > 0) {
+	buffer[count] = '\0';
+	fprintf(stderr, "%s: %s", name, buffer);
+    }
+    while ((count = bu_process_read_n(*process, BU_PROCESS_STDERR, sizeof(buffer) - 1, buffer)) > 0) {
+	buffer[count] = '\0';
+	fprintf(stderr, "%s: %s", name, buffer);
+    }
+    (void)bu_process_wait_n(process, PROCESS_TIMEOUT_MS);
+}
+
+static bool
+send_observer_message(test_socket_t socket_fd, uint8_t operation,
+	const std::vector<unsigned char> &payload)
+{
+    uint32_t size = static_cast<uint32_t>(payload.size());
+    return send_all(socket_fd, &operation, sizeof(operation)) &&
+	(operation != ADRT_NETOP_LOAD && operation != ADRT_NETOP_WORK ||
+	 (send_all(socket_fd, &size, sizeof(size)) &&
+	  send_all(socket_fd, payload.data(), payload.size())));
+}
+
+static bool
+receive_work_result(test_socket_t socket_fd, uint8_t expected,
+	std::vector<unsigned char> &result)
+{
+    uint8_t operation;
+    uint16_t workspace;
+    uint32_t result_size;
+    uint32_t compressed_size;
+    std::vector<unsigned char> compressed;
+
+    if (!recv_all(socket_fd, &operation, sizeof(operation)) ||
+	!recv_all(socket_fd, &workspace, sizeof(workspace)) ||
+	!recv_all(socket_fd, &result_size, sizeof(result_size)) ||
+	!recv_all(socket_fd, &compressed_size, sizeof(compressed_size))) {
+	fprintf(stderr, "ADRT result header receive failed\n");
+	return false;
+	}
+    if (operation != expected || compressed_size > MAX_COMPRESSED_RESULT) {
+	fprintf(stderr, "ADRT result header invalid: op=%u expected=%u size=%u compressed=%u\n",
+		operation, expected, result_size, compressed_size);
+	return false;
+	}
+    compressed.resize(compressed_size);
+    if (!recv_all(socket_fd, compressed.data(), compressed.size())) {
+	fprintf(stderr, "ADRT compressed result receive failed\n");
+	return false;
+	}
+    result.resize(result_size);
+    uLongf output_size = result_size;
+    int zstatus = uncompress(result.data(), &output_size, compressed.data(), compressed.size());
+    if (zstatus != Z_OK || output_size != result_size)
+	fprintf(stderr, "ADRT result decompression failed: zlib=%d output=%lu expected=%u\n",
+		zstatus, static_cast<unsigned long>(output_size), result_size);
+    return zstatus == Z_OK && output_size == result_size;
+}
+
+static int
+standalone_test(const options &opts)
+{
+    const char *output = "adrt.pix";
+    const char *arguments[] = {opts.adrt.c_str(), "-s", "32", "-P", "1", "-m", "normal",
+	"-o", output, opts.db.c_str(), "box.r", nullptr};
+    struct bu_process *process = nullptr;
+    bu_file_delete(output);
+    bu_process_create(&process, arguments, BU_PROCESS_HIDE_WINDOW);
+    if (!process || bu_process_wait_n(&process, PROCESS_TIMEOUT_MS) != 0)
+	{
+	fprintf(stderr, "ADRT standalone process failed\n");
+	return 1;
+	}
+    std::ifstream stream(output, std::ios::binary);
+    std::vector<unsigned char> pixels((std::istreambuf_iterator<char>(stream)), {});
+    if (pixels.size() != 3 * IMAGE_SIZE * IMAGE_SIZE ||
+	std::all_of(pixels.begin(), pixels.end(), [&](unsigned char pixel) { return pixel == pixels[0]; }))
+	{
+	fprintf(stderr, "ADRT standalone image validation failed\n");
+	return 1;
+	}
+    return 0;
+}
+
+static int
+network_test(const options &opts)
+{
+    int worker_port = reserve_port(-1);
+    int observer_port = reserve_port(worker_port);
+    std::string worker_port_text = std::to_string(worker_port);
+    std::string observer_port_text = std::to_string(observer_port);
+    std::vector<const char *> master_args = {opts.master.c_str(), "-p", worker_port_text.c_str(),
+	"-o", observer_port_text.c_str(), nullptr};
+    std::vector<const char *> slave_args = {opts.slave.c_str(), "-p", worker_port_text.c_str(),
+	"-t", "1", "127.0.0.1", nullptr};
+    struct bu_process *master = start_process(master_args);
+    struct bu_process *slave = nullptr;
+    test_socket_t observer = TEST_INVALID_SOCKET;
+    int status = 1;
+    const char *stage = "starting master";
+
+    if (!master || worker_port < 0 || observer_port < 0)
+	goto cleanup;
+    observer = connect_with_retry(observer_port);
+    if (observer == TEST_INVALID_SOCKET)
+	goto cleanup;
+	stage = "starting slave";
+	slave = start_process(slave_args);
+    if (!slave)
+	goto cleanup;
+    bu_snooze(BU_SEC2USEC(1));
+
+    {
+	stage = "observer initialization";
+	uint8_t operation = ADRT_NETOP_INIT;
+	uint16_t endian;
+	uint16_t workspace;
+	if (!send_all(observer, &operation, 1) || !recv_all(observer, &endian, 2))
+	    goto cleanup;
+	operation = ADRT_NETOP_REQWID;
+	if (!send_all(observer, &operation, 1) || !recv_all(observer, &workspace, 2))
+	    goto cleanup;
+
+	stage = "geometry load";
+	std::vector<unsigned char> load;
+	uint8_t work = ADRT_WORK_INIT;
+	uint8_t format = ADRT_LOAD_FORMAT_G;
+	int object_count = 1;
+	append(load, work); append(load, workspace); append(load, format); append(load, object_count);
+	append_string(load, opts.db); append_string(load, "box.r");
+	if (!send_observer_message(observer, ADRT_NETOP_LOAD, load))
+	    goto cleanup;
+
+	stage = "load synchronization";
+	std::vector<unsigned char> minmax;
+	std::vector<unsigned char> result;
+	work = ADRT_WORK_MINMAX;
+	append(minmax, work); append(minmax, workspace);
+	if (!send_observer_message(observer, ADRT_NETOP_WORK, minmax) ||
+	    !receive_work_result(observer, work, result))
+	    goto cleanup;
+	stage = "network result validation";
+	if (result.size() != 2 * sizeof(TIE_3))
+	    goto cleanup;
+
+	stage = "master shutdown";
+	operation = ADRT_NETOP_SHUTDOWN;
+	if (!send_all(observer, &operation, 1))
+	    goto cleanup;
+	status = 0;
+    }
+
+cleanup:
+    if (status != 0)
+	fprintf(stderr, "ADRT distributed regression failed during %s\n", stage);
+    if (status != 0)
+	bu_snooze(BU_SEC2USEC(1));
+    if (status != 0 && master) {
+	int exit_status = 0;
+	int poll_status = bu_process_poll(master, &exit_status);
+	fprintf(stderr, "master poll=%d status=%d\n", poll_status, exit_status);
+    }
+    if (status != 0 && slave) {
+	int exit_status = 0;
+	int poll_status = bu_process_poll(slave, &exit_status);
+	fprintf(stderr, "slave poll=%d status=%d\n", poll_status, exit_status);
+    }
+    if (observer != TEST_INVALID_SOCKET)
+	close_socket(observer);
+    stop_process(&master, "master");
+    stop_process(&slave, "slave");
+    return status;
+}
+
+int
+main(int argc, char **argv)
+{
+    options opts;
+
+    bu_setprogname(argv[0]);
+    for (int i = 1; i + 1 < argc; i += 2) {
+	std::string key = argv[i];
+	if (key == "--adrt") opts.adrt = argv[i+1];
+	else if (key == "--master") opts.master = argv[i+1];
+	else if (key == "--slave") opts.slave = argv[i+1];
+	else if (key == "--db") opts.db = argv[i+1];
+    }
+    if (opts.adrt.empty() || opts.master.empty() || opts.slave.empty() || opts.db.empty())
+	return 1;
+#if defined(_WIN32) && !defined(__CYGWIN__)
+    WSADATA winsock_data;
+    if (WSAStartup(MAKEWORD(2, 2), &winsock_data) != 0)
+	return 1;
+#endif
+    int status = standalone_test(opts);
+    if (status == 0)
+	status = network_test(opts);
+#if defined(_WIN32) && !defined(__CYGWIN__)
+    WSACleanup();
+#endif
+    return status;
+}

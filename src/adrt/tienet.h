@@ -38,6 +38,8 @@
 #define TN_OP_OKAY		0x0016
 #define	TN_OP_MESSAGE		0x0017
 
+#define TIENET_ADDRSTRLEN sizeof("255.255.255.255")
+
 #define TIENET_BUFFER_INIT(_b) { \
 	_b.data = NULL; \
 	_b.size = 0; \
@@ -65,6 +67,10 @@ typedef struct tienet_sem_s {
 } tienet_sem_t;
 
 
+int tienet_init(void);
+int tienet_resolve(const char *host, uint32_t *address);
+int tienet_ntop(uint32_t address, char *buffer, size_t buffer_size);
+int tienet_close(int socket);
 int tienet_send(int socket, void* data, size_t size);
 int tienet_recv(int socket, void* data, size_t size);
 

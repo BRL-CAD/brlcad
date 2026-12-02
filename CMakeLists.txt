@@ -1882,13 +1882,12 @@ else()
   add_compile_definitions(
     _CRT_SECURE_NO_WARNINGS
     _CRT_NONSTDC_NO_WARNINGS
-    _WINSOCK_DEPRECATED_NO_WARNINGS
   )
   if(BRLCAD_WARNINGS OR BRLCAD_ENABLE_STRICT)
     # Target shadowing and deprecated API use without enabling the full,
-    # currently noisy MSVC level-four warning set.  Keep Microsoft's CRT and
-    # Winsock advisories suppressed so C4996 identifies deprecated
-    # project APIs rather than Microsoft's platform-specific alternatives.
+    # currently noisy MSVC level-four warning set.  Keep Microsoft's CRT
+    # advisories suppressed so C4996 identifies deprecated project APIs
+    # rather than Microsoft's platform-specific alternatives.
     add_compile_definitions(
       BRLCAD_MSVC_DEPRECATION_WARNINGS
     )
@@ -2013,9 +2012,6 @@ endif(UUID_FOUND)
 
 # network socket library (linux, bsd)
 brlcad_check_library(SOCKET socket socket)
-
-# network socket library (solaris)
-brlcad_check_library(NSL nsl gethostbyaddr)
 
 # network socket library (haiku, beos)
 brlcad_check_library(NETWORK network socket)
@@ -2824,16 +2820,6 @@ endif(HAVE_WORKING_LRINT_MACRO)
 # test for tgamma
 set(tgamma_test "#include <math.h>\nint main(void) {double tga = tgamma(3.14); return 0;}")
 brlcad_function_exists(tgamma COMPILE_TEST_SRCS tgamma_test REQUIRED_LIBS ${M_LIBRARY})
-
-# test for gethostbyaddr
-set(gethostbyaddr_test "#include<stdlib.h>\n#include <netdb.h>\nint main(void) {(void)gethostbyaddr; return 0;}")
-set(GETHOSTBYADDR_REQUIRED_FLAGS "-Werror")
-brlcad_function_exists(gethostbyaddr DECL_TEST_SRCS gethostbyaddr_test REQUIRED_LIBS ${NL_LIBRARY})
-
-# test for gethostbyname
-set(gethostbyname_test "#include<stdlib.h>\n#include <netdb.h>\nint main(void) {(void)gethostbyname; return 0;}")
-set(GETHOSTBYNAME_REQUIRED_FLAGS "-Werror")
-brlcad_function_exists(gethostbyname DECL_TEST_SRCS gethostbyname_test REQUIRED_LIBS ${NL_LIBRARY})
 
 # Check for logb in C++
 check_cxx_source_compiles("#include <cmath>\nint main(void) {return logb(3.14);}" HAVE_CXX_LOGB)

@@ -32,6 +32,7 @@
 #  include <netdb.h>
 #endif
 #include "bnetwork.h"
+#include "bu/list.h"
 
 
 /* Internal Host table */

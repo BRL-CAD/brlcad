@@ -22,14 +22,13 @@
  * Internal host table routines.
  *
  * Uses getaddrinfo()/getnameinfo() (POSIX.1-2001, available on all
- * modern platforms including Windows Vista+) instead of the deprecated
- * gethostbyname()/gethostbyaddr() functions.
+ * modern platforms including Windows Vista+) instead of legacy resolver
+ * functions that return shared static storage.
  */
 
 #include "common.h"
 
 #include <stdlib.h>
-#include <ctype.h>
 #include <errno.h>
 #include <math.h>
 #include <string.h>
@@ -132,8 +131,6 @@ get_our_hostname(void)
  * Resolve a canonical hostname from a connected socket's peer address.
  * Falls back to numeric dotted-quad / colon-hex notation if name
  * resolution fails.
- *
- * Replaces the old gethostbyaddr()-based approach.
  *
  * Loopback special-case: on many CI / container hosts getnameinfo() on
  * 127.0.0.1 returns the machine's FQDN or "127.0.0.1" rather than
@@ -238,13 +235,12 @@ host_lookup_by_name(const char *name, int enter)
     char canon[NI_MAXHOST];
     int ret;
 
-    if (isdigit((int)*name)) {
-	/* Numeric address — build a sockaddr_in and look up by address */
+    {
 	struct sockaddr_in sockhim;
 	memset(&sockhim, 0, sizeof(sockhim));
 	sockhim.sin_family = AF_INET;
-	sockhim.sin_addr.s_addr = inet_addr(name);
-	return host_lookup_by_addr(&sockhim, enter);
+	if (inet_pton(AF_INET, name, &sockhim.sin_addr) == 1)
+	    return host_lookup_by_addr(&sockhim, enter);
     }
 
     memset(&hints, 0, sizeof(hints));
