@@ -35,6 +35,7 @@ set(
   QgConsoleListener.cpp
   QgDockWidget.cpp
   QgFlowLayout.cpp
+  QgFbServer.cpp
   QgGedEventBatch.cpp
   QgGeomImport.cpp
   QgKeyVal.cpp
@@ -80,6 +81,7 @@ set(
   QgConsole
   QgConsoleListener
   QgDockWidget
+  QgFbServer
   QgGeomImport
   QgKeyVal
   QgMeasureFilter
@@ -119,11 +121,11 @@ if(BRLCAD_ENABLE_QT)
   if(Qt6Widgets_FOUND)
     qt6_wrap_cpp(qtcad_moc_srcs ${qtcad_moc_hdrs})
     qt6_add_resources(qtcad_qrc qtcad_resources.qrc)
-    set(QTCAD_PUBLIC_LIBS ${QTCAD_PUBLIC_LIBS} Qt6::Core Qt6::Widgets ${QT_OPENGL_LIBS} ${OPENGL_TARGETS})
+    set(QTCAD_PUBLIC_LIBS ${QTCAD_PUBLIC_LIBS} Qt6::Core Qt6::Network Qt6::Widgets ${QT_OPENGL_LIBS} ${OPENGL_TARGETS})
   else()
     qt5_wrap_cpp(qtcad_moc_srcs ${qtcad_moc_hdrs})
     qt5_add_resources(qtcad_qrc qtcad_resources.qrc)
-    set(QTCAD_PUBLIC_LIBS ${QTCAD_PUBLIC_LIBS} Qt5::Core Qt5::Widgets ${QT_OPENGL_LIBS} ${OPENGL_TARGETS})
+    set(QTCAD_PUBLIC_LIBS ${QTCAD_PUBLIC_LIBS} Qt5::Core Qt5::Network Qt5::Widgets ${QT_OPENGL_LIBS} ${OPENGL_TARGETS})
   endif(Qt6Widgets_FOUND)
   set(QTCAD_SRCS ${QTCAD_SRCS} ${qtcad_moc_srcs} ${qtcad_qrc})
 

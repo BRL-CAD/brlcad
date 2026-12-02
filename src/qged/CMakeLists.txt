@@ -23,7 +23,6 @@ set(
   qth_names
   QgEdApp
   QgEdFilter
-  fbserv
   QgEdMainWindow
 )
 foreach(qh ${qth_names})
@@ -47,7 +46,6 @@ if(BRLCAD_ENABLE_QT)
   endif(Qt6Widgets_FOUND)
 
   add_executable(qged WIN32 main.cpp ${qged_srcs} ${moc_srcs} ${theme_qrc})
-  # Note - Network is needed for async embedded raytracing display
   set_property(TARGET qged PROPERTY POSITION_INDEPENDENT_CODE TRUE)
   if(QGED_LINK_PIE_SUPPORTED)
     target_link_options(qged PRIVATE "-pie")
@@ -60,7 +58,6 @@ if(BRLCAD_ENABLE_QT)
       librt
       libbu
       Qt6::Widgets
-      Qt6::Network
     )
   else()
     target_link_libraries(
@@ -70,7 +67,6 @@ if(BRLCAD_ENABLE_QT)
       librt
       libbu
       Qt5::Widgets
-      Qt5::Network
     )
   endif(Qt6Widgets_FOUND)
   target_compile_definitions(qged PRIVATE BRLCADBUILD HAVE_CONFIG_H)

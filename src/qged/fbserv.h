@@ -28,79 +28,7 @@
 
 #include "common.h"
 
-#include <QByteArray>
-#include <QHostAddress>
-#include <QObject>
-#ifdef _WIN32
-#  include <QTimer>
-#else
-#  include <QSocketNotifier>
-#endif
-#include <QTcpServer>
-#include <QTcpSocket>
-#include <iostream>
-
 #include "dm/fbserv.h"
-
-// Per client info (TCP path)
-class QFBSocket : public QObject
-{
-    Q_OBJECT
-
-    public:
-	QTcpSocket *s = nullptr;
-	int ind = -1;
-	struct fbserv_obj *fbsp = nullptr;
-
-    signals:
-	void updated();
-
-    public slots:
-	void client_handler();
-
-    private:
-        QByteArray buff;
-};
-
-// Per client info (IPC path — pipe/socketpair instead of TCP)
-class QFBIPCSocket : public QObject
-{
-    Q_OBJECT
-
-    public:
-#ifdef _WIN32
-	QTimer *timer = nullptr;
-#else
-	QSocketNotifier *notifier = nullptr;
-#endif
-	int ind = -1;
-	struct fbserv_obj *fbsp = nullptr;
-	void set_enabled(bool enabled);
-
-    signals:
-	void updated();
-
-    public slots:
-	void ipc_handler();
-};
-
-// Overall server that sets up clients
-// in response to connection requests
-class QFBServer : public QTcpServer
-{
-    Q_OBJECT
-
-    public:
-	QFBServer(struct fbserv_obj *fp = NULL);
-	~QFBServer();
-
-	int port = -1;
-	struct fbserv_obj *fbsp;
-
-    public slots:
-	void on_Connect();
-};
-
 
 __BEGIN_DECLS
 
