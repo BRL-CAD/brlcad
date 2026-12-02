@@ -133,14 +133,14 @@ master_setup(void)
 
 
 void
-master_init(int port, int obs_port, char *list, char *exec, char *comp_host, int verbose)
+master_init(int port, const char *worker_address, int obs_port, char *list, char *exec, char *comp_host, int verbose)
 {
     /* Setup defaults */
     master_setup();
 
     /* Initialize tienet master */
     master.tile_num = DISPATCHER_TILE_NUM * DISPATCHER_TILE_NUM;
-    tienet_master_init(port, master_result, list, exec, 5, ADRT_VER_KEY, verbose);
+    tienet_master_init(port, worker_address, master_result, list, exec, 5, ADRT_VER_KEY, verbose);
     tienet_sem_init(&master.wait_sem, 0);
 
     /* Launch a thread to handle networking */
@@ -636,6 +636,7 @@ static struct option longopts[] =
 {
     { "exec",	required_argument,	NULL, 'e' },
     { "help",	no_argument,		NULL, 'h' },
+    { "ipc", required_argument, NULL, 'I' },
     { "comp_host",	required_argument,	NULL, 'c' },
     { "daemon",	no_argument,		NULL, 'd' },
     { "obs_port",	required_argument,	NULL, 'o' },
@@ -646,7 +647,7 @@ static struct option longopts[] =
 };
 #endif
 
-static char shortopts[] = "bc:de:i:ho:p:vl:h?";
+static char shortopts[] = "bc:de:I:ho:p:vl:h?";
 
 unsigned char go_daemon_mode = 0;
 unsigned int master_listener_result = 1;
@@ -661,6 +662,7 @@ static void finish(int sig) {
 static void help(void) {
     fprintf(stderr,"%s\n", "Usage: adrt_master [options]\n\
   -h\t\tdisplay help.\n\
+  -I\t\tuse an opaque libpkg IPC address for workers.\n\
   -c\t\tconnect to component server.\n\
   -d\t\tdaemon mode.\n\
   -e\t\tscript to execute that starts slaves.\n\
@@ -675,6 +677,7 @@ static void help(void) {
 int main(int argc, char **argv) {
     int port = 0, obs_port = 0, c = 0;
     char exec[64], list[64], comp_host[64];
+    const char *worker_address = NULL;
     int verbose = 0;
 
     bu_setprogname(argv[0]);
@@ -705,6 +708,10 @@ int main(int argc, char **argv) {
 #endif
 	if (bu_optopt == '?') c='h';
 	switch (c) {
+	    case 'I':
+		worker_address = bu_optarg;
+		break;
+
 	    case 'c':
 		bu_strlcpy(comp_host, bu_optarg, 64);
 		break;
@@ -748,7 +755,7 @@ int main(int argc, char **argv) {
 	}
     }
 
-    master_init(port, obs_port, list, exec, comp_host, verbose);
+    master_init(port, worker_address, obs_port, list, exec, comp_host, verbose);
 
     return EXIT_SUCCESS;
 }

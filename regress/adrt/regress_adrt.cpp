@@ -197,25 +197,36 @@ worker_rejected(struct pkg_conn *connection, char *buffer)
     free(buffer);
 }
 
+static struct pkg_conn *
+connect_worker(int port, const char *worker_address,
+    const struct pkg_switch *callbacks)
+{
+    std::string service = std::to_string(port);
+
+    for (int attempt = 0; attempt < CONNECT_RETRIES; ++attempt) {
+	struct pkg_conn *connection = worker_address ?
+	    pkg_connect_addr(worker_address, callbacks, nullptr) :
+	    pkg_open("127.0.0.1", service.c_str(), "tcp", nullptr,
+		nullptr, callbacks, nullptr);
+	if (connection != PKC_ERROR && connection != PKC_NULL)
+	    return connection;
+	bu_snooze(CONNECT_RETRY_USEC);
+    }
+    return PKC_ERROR;
+}
+
 static bool
-reject_incompatible_worker(int port)
+reject_incompatible_worker(int port, const char *worker_address)
 {
     static const struct pkg_switch callbacks[] = {
 	{ADRT_WORKER_COMPLETE, worker_rejected, "ADRT worker rejection", nullptr},
 	{0, nullptr, nullptr, nullptr}
     };
-    std::string service = std::to_string(port);
-    struct pkg_conn *connection = PKC_ERROR;
+    struct pkg_conn *connection;
     char hello[ADRT_PROTOCOL_HELLO_SIZE];
     bool rejected = false;
 
-    for (int attempt = 0; attempt < CONNECT_RETRIES; ++attempt) {
-	connection = pkg_open("127.0.0.1", service.c_str(), "tcp", nullptr,
-	    nullptr, callbacks, nullptr);
-	if (connection != PKC_ERROR && connection != PKC_NULL)
-	    break;
-	bu_snooze(CONNECT_RETRY_USEC);
-    }
+    connection = connect_worker(port, worker_address, callbacks);
     if (connection == PKC_ERROR || connection == PKC_NULL)
 	return false;
 
@@ -328,29 +339,39 @@ standalone_test(const options &opts)
 }
 
 static int
-network_test(const options &opts)
+distributed_test(const options &opts, const char *worker_address)
 {
-    int worker_port = reserve_port(-1);
+    int worker_port = worker_address ? 0 : reserve_port(-1);
     int observer_port = reserve_port(worker_port);
     std::string worker_port_text = std::to_string(worker_port);
     std::string observer_port_text = std::to_string(observer_port);
-    std::vector<const char *> master_args = {opts.master.c_str(), "-p", worker_port_text.c_str(),
-	"-o", observer_port_text.c_str(), nullptr};
-    std::vector<const char *> slave_args = {opts.slave.c_str(), "-p", worker_port_text.c_str(),
-	"-t", "1", "127.0.0.1", nullptr};
+    std::vector<const char *> master_args = {opts.master.c_str()};
+    std::vector<const char *> slave_args = {opts.slave.c_str()};
+    if (worker_address) {
+	master_args.insert(master_args.end(), {"-I", worker_address});
+	slave_args.insert(slave_args.end(), {"-I", worker_address});
+    } else {
+	master_args.insert(master_args.end(), {"-p", worker_port_text.c_str()});
+	slave_args.insert(slave_args.end(), {"-p", worker_port_text.c_str()});
+    }
+    master_args.insert(master_args.end(), {"-o", observer_port_text.c_str(), nullptr});
+    slave_args.insert(slave_args.end(), {"-t", "1"});
+    if (!worker_address)
+	slave_args.push_back("127.0.0.1");
+    slave_args.push_back(nullptr);
     struct bu_process *master = start_process(master_args);
     struct bu_process *slave = nullptr;
     test_socket_t observer = TEST_INVALID_SOCKET;
     int status = 1;
     const char *stage = "starting master";
 
-    if (!master || worker_port < 0 || observer_port < 0)
+    if (!master || (!worker_address && worker_port < 0) || observer_port < 0)
 	goto cleanup;
     observer = connect_with_retry(observer_port);
     if (observer == TEST_INVALID_SOCKET)
 	goto cleanup;
 	stage = "worker protocol version rejection";
-    if (!reject_incompatible_worker(worker_port))
+    if (!reject_incompatible_worker(worker_port, worker_address))
 	goto cleanup;
 	stage = "starting slave";
 	slave = start_process(slave_args);
@@ -450,8 +471,10 @@ network_test(const options &opts)
     }
 
 cleanup:
-    if (status != 0)
-	fprintf(stderr, "ADRT distributed regression failed during %s\n", stage);
+    if (status != 0) {
+	const char *transport = worker_address ? "local IPC" : "TCP";
+	fprintf(stderr, "ADRT %s regression failed during %s\n", transport, stage);
+    }
     if (status != 0)
 	bu_snooze(BU_SEC2USEC(1));
     if (status != 0 && master) {
@@ -469,6 +492,25 @@ cleanup:
     stop_process(&master, "master");
     stop_process(&slave, "slave");
     return status;
+}
+
+static int
+network_test(const options &opts)
+{
+    char worker_address[MAXPATHLEN] = {0};
+    int status = distributed_test(opts, nullptr);
+
+    if (status != 0)
+	return status;
+    if (pkg_ipc_addr(worker_address, sizeof(worker_address), "regress-adrt") != 0) {
+	fprintf(stderr, "ADRT local IPC regression skipped: transport unavailable\n");
+	return 0;
+    }
+    if (!pkg_addr_is_ipc_listener(worker_address)) {
+	fprintf(stderr, "ADRT local IPC regression received invalid listener address\n");
+	return 1;
+    }
+    return distributed_test(opts, worker_address);
 }
 
 int

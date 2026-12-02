@@ -91,7 +91,7 @@ tienet_slave_complete(struct pkg_conn *connection, char *buffer)
 
 
 static void
-tienet_slave_worker(int port, const char *host)
+tienet_slave_worker(int port, const char *host, const char *worker_address)
 {
     static const struct pkg_switch callbacks[] = {
 	{ADRT_WORKER_HELLO_ACK, tienet_slave_hello_ack, "ADRT worker hello", NULL},
@@ -104,8 +104,12 @@ tienet_slave_worker(int port, const char *host)
     char hello[ADRT_PROTOCOL_HELLO_SIZE];
     char service[16];
 
-    snprintf(service, sizeof(service), "%d", port);
-    connection = pkg_open(host, service, "tcp", NULL, NULL, callbacks, NULL);
+    if (worker_address) {
+	connection = pkg_connect_addr(worker_address, callbacks, NULL);
+    } else {
+	snprintf(service, sizeof(service), "%d", port);
+	connection = pkg_open(host, service, "tcp", NULL, NULL, callbacks, NULL);
+    }
     if (connection == PKC_ERROR || connection == PKC_NULL) {
 	fprintf(stderr, "cannot connect to master, exiting.\n");
 	return;
@@ -125,14 +129,14 @@ tienet_slave_worker(int port, const char *host)
 
 
 void
-tienet_slave_init(int port, char *host,
+tienet_slave_init(int port, char *host, const char *worker_address,
 	void fcb_work(tienet_buffer_t *work, tienet_buffer_t *result),
 	void UNUSED(fcb_free)(void), int UNUSED(ver_key))
 {
     tienet_slave_fcb_work = fcb_work;
 
-    if (host[0]) {
-	tienet_slave_worker(port, host);
+    if (worker_address || host[0]) {
+	tienet_slave_worker(port, host, worker_address);
     } else {
 	fprintf(stdout, "missing hostname, exiting.\n");
 	exit(1);

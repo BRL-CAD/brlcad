@@ -34,6 +34,8 @@
 
 /* public api headers */
 #include "rt/tie.h"
+#include "bu/malloc.h"
+#include "bu/snooze.h"
 #include "bu/str.h"
 #include "pkg.h"
 
@@ -65,7 +67,9 @@ typedef struct tienet_master_socket_s {
 } tienet_master_socket_t;
 
 
-void tienet_master_init(int port, void fcb_result(tienet_buffer_t *result), char *list, char *exec, int buffer_size, int ver_key, int verbose);
+void tienet_master_init(int port, const char *worker_address,
+	void fcb_result(tienet_buffer_t *result), char *list, char *exec,
+	int buffer_size, int ver_key, int verbose);
 void tienet_master_free(void);
 void tienet_master_push(const void *data, size_t size);
 void tienet_master_shutdown(void);
@@ -81,6 +85,7 @@ void tienet_master_result(tienet_master_socket_t *sock, const void *data, size_t
 void tienet_master_shutdown(void);
 
 static int tienet_master_port;
+static char *tienet_master_worker_address;
 
 int tienet_master_active_slaves;
 int tienet_master_socket_num;
@@ -116,7 +121,9 @@ typedef void tienet_master_fcb_result_t(tienet_buffer_t *result);
 tienet_master_fcb_result_t *tienet_master_fcb_result;
 
 
-void tienet_master_init(int port, void fcb_result(tienet_buffer_t *result), char *UNUSED(list), char *exec, int buffer_size, int UNUSED(ver_key), int verbose)
+void tienet_master_init(int port, const char *worker_address,
+	void fcb_result(tienet_buffer_t *result), char *UNUSED(list),
+	char *exec, int buffer_size, int UNUSED(ver_key), int verbose)
 {
     int i;
 
@@ -127,6 +134,7 @@ void tienet_master_init(int port, void fcb_result(tienet_buffer_t *result), char
 
 
     tienet_master_port = port;
+    tienet_master_worker_address = worker_address ? bu_strdup(worker_address) : NULL;
     tienet_master_verbose = verbose;
     tienet_master_buffer_size = buffer_size;
 
@@ -199,6 +207,9 @@ void tienet_master_free(void)
 	bu_free(tienet_master_buffer[i].data, "tienet master buffer data");
 
     bu_free(tienet_master_buffer, "tienet master buffer");
+    if (tienet_master_worker_address)
+	bu_free(tienet_master_worker_address, "worker address");
+    tienet_master_worker_address = NULL;
 
     /* Free every node exactly once.  The previous loop freed each node's
      * ->prev, which leaked the tail node and left the list head dangling. */
@@ -336,16 +347,46 @@ tienet_master_drop_worker(pkg_mux_t *mux, tienet_master_socket_t *sock)
 }
 
 
+static void
+tienet_master_accept_worker(pkg_listener_t *listener, pkg_mux_t *mux)
+{
+    struct pkg_conn *connection = pkg_accept(listener,
+	tienet_master_callbacks, NULL, 1);
+
+    if (connection != PKC_NULL && connection != PKC_ERROR) {
+	tienet_master_socket_t *head = tienet_master_socket_list;
+	tienet_master_socket_t *sock;
+
+	BU_ALLOC(sock, tienet_master_socket_t);
+	sock->connection = connection;
+	sock->idle = 1;
+	sock->next = head;
+	head->prev = sock;
+	tienet_master_socket_list = sock;
+	connection->pkc_server_data = sock;
+	tienet_master_socket_num++;
+	if (pkg_mux_add_conn(mux, connection) < 0)
+	    tienet_master_drop_worker(mux, sock);
+    }
+}
+
+
 int
 tienet_master_listener(void *UNUSED(ptr))
 {
+    static const int ipc_poll_interval_usec = 10000;
     pkg_listener_t *listener;
     pkg_mux_t *mux;
     tienet_master_socket_t *sock;
     char service[16];
+    const char *listener_address = tienet_master_worker_address;
+    int listener_muxed;
 
-    snprintf(service, sizeof(service), "%d", tienet_master_port);
-    listener = pkg_listen(service, NULL, 3, NULL);
+    if (!listener_address) {
+	snprintf(service, sizeof(service), "%d", tienet_master_port);
+	listener_address = service;
+    }
+    listener = pkg_listen(listener_address, NULL, 3, NULL);
     if (!listener) {
 	fprintf(stderr, "cannot create worker listener, exiting.\n");
 	return 1;
@@ -353,7 +394,8 @@ tienet_master_listener(void *UNUSED(ptr))
     master_listener_result = 0;
 
     mux = pkg_mux_create();
-    if (!mux || pkg_mux_add_listener(mux, listener) < 0) {
+    listener_muxed = pkg_get_listener_fd(listener) >= 0;
+    if (!mux || (listener_muxed && pkg_mux_add_listener(mux, listener) < 0)) {
 	pkg_mux_destroy(mux);
 	pkg_listener_close(listener);
 	return 1;
@@ -366,30 +408,22 @@ tienet_master_listener(void *UNUSED(ptr))
 	fprintf(stderr, "worker launch command failed.\n");
 
     while (!tienet_master_halt_networking) {
-	int ready = pkg_mux_wait(mux, 100);
+	int ready;
+
+	if (!listener_muxed)
+	    tienet_master_accept_worker(listener, mux);
+
+	ready = pkg_mux_wait(mux, 100);
 	if (ready < 0)
 	    break;
-	if (ready == 0)
+	if (ready == 0) {
+	    if (!listener_muxed)
+		bu_snooze(ipc_poll_interval_usec);
 	    continue;
-
-	if (pkg_mux_is_ready_listener(mux, listener)) {
-	    struct pkg_conn *connection = pkg_accept(listener,
-		tienet_master_callbacks, NULL, 1);
-	    if (connection != PKC_NULL && connection != PKC_ERROR) {
-		tienet_master_socket_t *head = tienet_master_socket_list;
-		BU_ALLOC(sock, tienet_master_socket_t);
-		sock->connection = connection;
-		sock->idle = 1;
-		sock->next = head;
-		head->prev = sock;
-		tienet_master_socket_list = sock;
-		connection->pkc_server_data = sock;
-		tienet_master_socket_num++;
-		if (pkg_mux_add_conn(mux, connection) < 0) {
-		    tienet_master_drop_worker(mux, sock);
-		}
-	    }
 	}
+
+	if (listener_muxed && pkg_mux_is_ready_listener(mux, listener))
+	    tienet_master_accept_worker(listener, mux);
 
 	for (sock = tienet_master_socket_list; sock && sock->next;) {
 	    tienet_master_socket_t *next = sock->next;
