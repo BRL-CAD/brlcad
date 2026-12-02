@@ -427,21 +427,38 @@ void printtime(long tdiff) {
   if (tdiff == 0 && d_mins == 0 && d_hrs == 0 && d_days == 0) { printf(\"0 seconds \"); }
 }
 
+/* Timing information is optional and must not fail an otherwise
+ * successful build. */
+static void printelapsed(time_t now, const char *timestamp_file) {
+  FILE *infp = fopen(timestamp_file, \"r\");
+  long start_time;
+  int valid = 0;
+  if (infp) {
+    valid = (fscanf(infp, \"%ld\", &start_time) == 1);
+    fclose(infp);
+  }
+  if (!valid) {
+    printf(\"unavailable\");
+    return;
+  }
+  printtime(((long)now) - start_time);
+}
+
 int main(int argc, const char **argv) {
 
-  FILE *infp = NULL; time_t t = time(NULL); long start_time;
+  time_t t = time(NULL);
   if (argc < 3) return 1;
   if (strncmp(argv[1], \"final\", 5) == 0) {
     if (argc < 4) return 1;
     printf(\"Done.\\n\\nBRL-CAD Release ${BRLCAD_VERSION}, Build ${CONFIG_DATE}\\n\\nElapsed compilation time: \");
-    infp = fopen(argv[2], \"r\"); if (!fscanf(infp, \"%ld\", &start_time)) return 1; fclose(infp); printtime(((long)t) - start_time);
+    printelapsed(t, argv[2]);
     printf(\"\\nElapsed time since configuration: \");
-    infp = fopen(argv[3], \"r\"); if (!fscanf(infp, \"%ld\", &start_time)) return 1; fclose(infp); printtime(((long)t) - start_time);
+    printelapsed(t, argv[3]);
     printf(\"\\n---\\n${INSTALL_LINE}\\n${BENCHMARK_LINE}\\n\\n\");
     return 0;
   }
   printf(\"%s\", argv[1]);
-  infp = fopen(argv[2], \"r\"); if (!fscanf(infp, \"%ld\", &start_time)) return 1; ; fclose(infp); printtime(((long)t) - start_time);
+  printelapsed(t, argv[2]);
   printf(\"\\n\");
   return 0;
 }
