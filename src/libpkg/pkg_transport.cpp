@@ -90,6 +90,28 @@ _pkg_build_addr_env(struct pkg_conn *pc)
 }
 
 
+static void
+_pkg_safe_name(char *output, size_t output_size, const char *input)
+{
+    size_t output_index = 0;
+
+    if (!output || output_size == 0)
+	return;
+    if (!input)
+	input = "";
+    for (size_t input_index = 0; input[input_index] != '\0' &&
+	    output_index < output_size - 1; input_index++) {
+	unsigned char character = (unsigned char)input[input_index];
+	if (isalnum(character) || character == '-' || character == '_' ||
+	    character == '.')
+	    output[output_index++] = (char)character;
+	else
+	    output[output_index++] = '_';
+    }
+    output[output_index] = '\0';
+}
+
+
 static int
 _pkg_parse_int(const char *text, int minimum, int maximum, const char **end)
 {
@@ -342,7 +364,7 @@ _try_tcp(struct pkg_conn **parent_end, struct pkg_conn **child_end,
          const struct pkg_switch *switchp, pkg_errlog errlog)
 {
     int lsock, csock, psock;
-    struct sockaddr_in sa, bound, csa, peer;
+    struct sockaddr_in sa, bound, csa, client_local, peer;
 #ifdef _WIN32
     int blen, plen;
 #else
@@ -411,6 +433,18 @@ _try_tcp(struct pkg_conn **parent_end, struct pkg_conn **child_end,
         return -1;
     }
 
+    plen = sizeof(client_local);
+    memset(&client_local, 0, sizeof(client_local));
+    if (getsockname(csock, (struct sockaddr *)&client_local, &plen) < 0) {
+#ifdef _WIN32
+        closesocket((SOCKET)csock); closesocket((SOCKET)lsock);
+        _pkg_wsa_cleanup_pair();
+#else
+        close(csock); close(lsock);
+#endif
+        return -1;
+    }
+
     plen = sizeof(peer);
     memset(&peer, 0, sizeof(peer));
 #ifdef _WIN32
@@ -426,6 +460,18 @@ _try_tcp(struct pkg_conn **parent_end, struct pkg_conn **child_end,
     close(lsock);
     if (psock < 0) { close(csock); return -1; }
 #endif
+
+    if (peer.sin_family != AF_INET ||
+            peer.sin_addr.s_addr != client_local.sin_addr.s_addr ||
+            peer.sin_port != client_local.sin_port) {
+#ifdef _WIN32
+        closesocket((SOCKET)psock); closesocket((SOCKET)csock);
+        _pkg_wsa_cleanup_pair();
+#else
+        close(psock); close(csock);
+#endif
+        return -1;
+    }
 
     struct pkg_conn *pe = pkg_open_fds(psock, psock, switchp, errlog);
     if (pe == PKC_ERROR || pe == PKC_NULL) {
@@ -585,6 +631,8 @@ pkg_addr_is_ipc_listener(const char *addr)
 	return 1;
 #endif
 #if defined(HAVE_SYS_UN_H) && !defined(_WIN32)
+    if (strncmp(addr, "unix-private:", 13) == 0)
+	return 1;
     if (strncmp(addr, "unix:", 5) == 0)
 	return 1;
 #  if defined(__linux__)
@@ -602,8 +650,11 @@ pkg_ipc_addr(char *addr, size_t len, const char *name_hint)
     const char *hint = (name_hint && name_hint[0]) ? name_hint : "brlcad-pkg";
 #ifndef _WIN32
     const char *tmpdir = getenv("TMPDIR");
+#  if defined(HAVE_SYS_UN_H) && defined(HAVE_GETEUID)
+    char safe_hint[32] = {0};
     time_t now = time(NULL);
     int need;
+#  endif
 
     if (!addr || len == 0)
 	return -1;
@@ -611,31 +662,30 @@ pkg_ipc_addr(char *addr, size_t len, const char *name_hint)
     if (!tmpdir || tmpdir[0] == '\0')
 	tmpdir = "/tmp";
 
-#  if defined(HAVE_SYS_UN_H)
-#  if defined(__linux__)
-    need = snprintf(addr, len, "unix-abstract:%s-%ld-%lld-%lu",
-		    hint, (long)getpid(), (long long)now,
-		    counter.fetch_add(1, std::memory_order_relaxed));
-    if (need >= 0 && (size_t)need < len &&
-	    strlen(addr + 14) < sizeof(((struct sockaddr_un *)0)->sun_path) - 1)
-	return 0;
-#  endif
-
-    need = snprintf(addr, len, "unix:%s/%s-%ld-%lld-%lu.sock",
-		    tmpdir, hint, (long)getpid(), (long long)now,
-		    counter.fetch_add(1, std::memory_order_relaxed));
+#  if defined(HAVE_SYS_UN_H) && defined(HAVE_GETEUID)
+    if (tmpdir[0] != '/')
+	tmpdir = "/tmp";
+    _pkg_safe_name(safe_hint, sizeof(safe_hint), hint);
+    if (safe_hint[0] == '\0')
+	snprintf(safe_hint, sizeof(safe_hint), "%s", "brlcad-pkg");
+    need = snprintf(addr, len,
+	"unix-private:%s/.%s-%lu-%ld-%lld-%lu/socket",
+	tmpdir, safe_hint, (unsigned long)geteuid(), (long)getpid(),
+	(long long)now, counter.fetch_add(1, std::memory_order_relaxed));
     if (need < 0 || (size_t)need >= len) {
 	addr[0] = '\0';
 	return -1;
     }
 
-    if (strlen(addr + 5) >= sizeof(((struct sockaddr_un *)0)->sun_path)) {
+    if (strlen(addr + 13) >= sizeof(((struct sockaddr_un *)0)->sun_path)) {
 	if (strcmp(tmpdir, "/tmp") != 0) {
-	    need = snprintf(addr, len, "unix:/tmp/%s-%ld-%lld-%lu.sock",
-			    hint, (long)getpid(), (long long)now,
-			    counter.fetch_add(1, std::memory_order_relaxed));
+	    need = snprintf(addr, len,
+		"unix-private:/tmp/.%s-%lu-%ld-%lld-%lu/socket",
+		safe_hint, (unsigned long)geteuid(), (long)getpid(),
+		(long long)now,
+		counter.fetch_add(1, std::memory_order_relaxed));
 	    if (need < 0 || (size_t)need >= len ||
-		    strlen(addr + 5) >= sizeof(((struct sockaddr_un *)0)->sun_path)) {
+		    strlen(addr + 13) >= sizeof(((struct sockaddr_un *)0)->sun_path)) {
 		addr[0] = '\0';
 		return -1;
 	    }
@@ -646,26 +696,19 @@ pkg_ipc_addr(char *addr, size_t len, const char *name_hint)
     }
     return 0;
 #  endif
+    (void)hint;
+    (void)counter;
     addr[0] = '\0';
     return -1;
 #else
     char safe_hint[64] = {0};
     time_t now = time(NULL);
-    size_t i, j = 0;
     int need;
 
     if (!addr || len == 0)
 	return -1;
 
-    for (i = 0; hint[i] != '\0' && j < sizeof(safe_hint) - 1; i++) {
-	char c = hint[i];
-	if ((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') ||
-		(c >= '0' && c <= '9') || c == '-' || c == '_' || c == '.')
-	    safe_hint[j++] = c;
-	else
-	    safe_hint[j++] = '_';
-    }
-    safe_hint[j] = '\0';
+    _pkg_safe_name(safe_hint, sizeof(safe_hint), hint);
     if (safe_hint[0] == '\0')
 	snprintf(safe_hint, sizeof(safe_hint), "%s", "brlcad-pkg");
 
@@ -851,10 +894,12 @@ pkg_connect_addr(const char *addr, const struct pkg_switch *switchp, pkg_errlog 
 #  endif
     }
 
-    if (strncmp(addr, "unix:", 5) == 0) {
+    if (strncmp(addr, "unix-private:", 13) == 0 ||
+	    strncmp(addr, "unix:", 5) == 0) {
 	int csock;
 	struct sockaddr_un csa;
-	const char *path = addr + 5;
+	const char *path = addr +
+	    (strncmp(addr, "unix-private:", 13) == 0 ? 13 : 5);
 
 	if (path[0] == '\0' || strlen(path) >= sizeof(csa.sun_path))
 	    return PKC_ERROR;

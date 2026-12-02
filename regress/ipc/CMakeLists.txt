@@ -20,6 +20,9 @@ set(ipc_runtime_path_modification "LD_LIBRARY_PATH=path_list_prepend:${CMAKE_BIN
 if(TARGET libbu AND TARGET libdm AND TARGET libpkg AND TARGET libtclcad AND TARGET fbserv)
 
   set(regress_ipc_libs libbu libdm libpkg libtclcad ${TCL_LIBRARY} Threads::Threads)
+  if(WIN32)
+    list(APPEND regress_ipc_libs advapi32)
+  endif()
 
   brlcad_addexec(regress_ipc regress_ipc.cpp "${regress_ipc_libs}" TEST)
   if(TARGET regress_ipc)

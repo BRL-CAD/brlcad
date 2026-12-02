@@ -194,14 +194,69 @@ static struct pkg_conn *
 pkg_getclient(int fd, const struct pkg_switch *switchp, void (*errlog)(const char *msg), int nodelay);
 
 #ifdef _WIN32
+#  ifndef PIPE_REJECT_REMOTE_CLIENTS
+#    define PIPE_REJECT_REMOTE_CLIENTS 0x00000008
+#  endif
+
 static HANDLE
 pkg_create_named_pipe(const char *pipe_name)
 {
-    return CreateNamedPipeA(pipe_name,
-			    PIPE_ACCESS_DUPLEX,
-			    PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT,
-			    PIPE_UNLIMITED_INSTANCES,
-			    65536, 65536, 0, NULL);
+    HANDLE token = NULL;
+    TOKEN_USER *token_user = NULL;
+    BYTE system_sid[SECURITY_MAX_SID_SIZE] = {0};
+    DWORD system_sid_size = sizeof(system_sid);
+    DWORD token_user_size = 0;
+    DWORD acl_size;
+    PACL dacl = NULL;
+    SECURITY_DESCRIPTOR descriptor;
+    SECURITY_ATTRIBUTES security = {0};
+    HANDLE pipe_h = INVALID_HANDLE_VALUE;
+
+    if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &token))
+	goto done;
+    (void)GetTokenInformation(token, TokenUser, NULL, 0, &token_user_size);
+    if (GetLastError() != ERROR_INSUFFICIENT_BUFFER)
+	goto done;
+    token_user = (TOKEN_USER *)LocalAlloc(LPTR, token_user_size);
+    if (!token_user ||
+	!GetTokenInformation(token, TokenUser, token_user, token_user_size,
+	    &token_user_size) ||
+	!CreateWellKnownSid(WinLocalSystemSid, NULL, system_sid,
+	    &system_sid_size))
+	goto done;
+
+    acl_size = sizeof(ACL) +
+	2 * (sizeof(ACCESS_ALLOWED_ACE) - sizeof(DWORD)) +
+	GetLengthSid(token_user->User.Sid) + GetLengthSid(system_sid);
+    dacl = (PACL)LocalAlloc(LPTR, acl_size);
+    if (!dacl || !InitializeAcl(dacl, acl_size, ACL_REVISION) ||
+	!AddAccessAllowedAce(dacl, ACL_REVISION, GENERIC_ALL,
+	    token_user->User.Sid) ||
+	!AddAccessAllowedAce(dacl, ACL_REVISION, GENERIC_ALL, system_sid) ||
+	!InitializeSecurityDescriptor(&descriptor,
+	    SECURITY_DESCRIPTOR_REVISION) ||
+	!SetSecurityDescriptorOwner(&descriptor, token_user->User.Sid, FALSE) ||
+	!SetSecurityDescriptorDacl(&descriptor, TRUE, dacl, FALSE) ||
+	!SetSecurityDescriptorControl(&descriptor, SE_DACL_PROTECTED,
+	    SE_DACL_PROTECTED))
+	goto done;
+
+    security.nLength = sizeof(security);
+    security.lpSecurityDescriptor = &descriptor;
+    pipe_h = CreateNamedPipeA(pipe_name,
+	PIPE_ACCESS_DUPLEX,
+	PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT |
+	PIPE_REJECT_REMOTE_CLIENTS,
+	PIPE_UNLIMITED_INSTANCES, 65536, 65536, 0, &security);
+
+done:
+    if (dacl)
+	LocalFree(dacl);
+    if (token_user)
+	LocalFree(token_user);
+    if (token)
+	CloseHandle(token);
+    return pipe_h;
 }
 
 static int
@@ -2321,6 +2376,7 @@ struct pkg_listener {
 #endif
     pkg_errlog errlog;
     char path[MAXPATHLEN];
+    char cleanup_dir[MAXPATHLEN];
 };
 
 pkg_listener_t *
@@ -2331,6 +2387,9 @@ pkg_listen(const char *service, const char *iface_or_null, int backlog, pkg_errl
     const char *listen_service = service;
     int kind = 0;
     int port = -1;
+#ifndef _WIN32
+    char private_dir[MAXPATHLEN] = {0};
+#endif
 #ifdef _WIN32
     HANDLE pipe_h = INVALID_HANDLE_VALUE;
 #endif
@@ -2352,11 +2411,59 @@ pkg_listen(const char *service, const char *iface_or_null, int backlog, pkg_errl
     }
 #endif
 
+#ifndef _WIN32
+    if (service && strncmp(service, "unix-private:", 13) == 0) {
+#  ifdef HAVE_GETEUID
+	const char *separator;
+	struct stat directory_stat;
+	size_t directory_len;
+
+	listen_service = service + 13;
+	separator = strrchr(listen_service, '/');
+	directory_len = separator ? (size_t)(separator - listen_service) : 0;
+	if (listen_service[0] != '/' || directory_len == 0 ||
+	    directory_len >= sizeof(private_dir))
+	    return NULL;
+	memcpy(private_dir, listen_service, directory_len);
+	private_dir[directory_len] = '\0';
+	if (mkdir(private_dir, 0700) != 0 || chmod(private_dir, 0700) != 0 ||
+	    stat(private_dir, &directory_stat) != 0 ||
+	    !S_ISDIR(directory_stat.st_mode) ||
+	    directory_stat.st_uid != geteuid() ||
+	    (directory_stat.st_mode & 0777) != 0700) {
+	    (void)rmdir(private_dir);
+	    return NULL;
+	}
+#  else
+	return NULL;
+#  endif
+    }
+#endif
+
     if (service && strncmp(service, "unix:", 5) == 0)
 	listen_service = service + 5;
 
     lfd = pkg_permserver(listen_service, "tcp", backlog, errlog);
-    if (lfd < 0) return NULL;
+    if (lfd < 0) {
+#ifndef _WIN32
+	if (private_dir[0] != '\0') {
+	    (void)remove(listen_service);
+	    (void)rmdir(private_dir);
+	}
+#endif
+	return NULL;
+    }
+
+#ifndef _WIN32
+    if (listen_service && listen_service[0] == '/' &&
+	chmod(listen_service, 0600) != 0) {
+	close(lfd);
+	(void)remove(listen_service);
+	if (private_dir[0] != '\0')
+	    (void)rmdir(private_dir);
+	return NULL;
+    }
+#endif
 
     {
 	struct sockaddr_in addr;
@@ -2386,6 +2493,12 @@ have_lfd:
 #else
 	close(lfd);
 #endif
+#ifndef _WIN32
+	if (listen_service && listen_service[0] == '/')
+	    (void)remove(listen_service);
+	if (private_dir[0] != '\0')
+	    (void)rmdir(private_dir);
+#endif
 	return NULL;
     }
     L->fd     = lfd;
@@ -2396,11 +2509,16 @@ have_lfd:
 #endif
     L->errlog = errlog;
     L->path[0] = '\0';
+    L->cleanup_dir[0] = '\0';
     if (listen_service && listen_service[0] == '/')
 	snprintf(L->path, sizeof(L->path), "%s", listen_service);
 #ifdef _WIN32
     if (kind == 2)
 	snprintf(L->path, sizeof(L->path), "%s", listen_service);
+#endif
+#ifndef _WIN32
+    if (private_dir[0] != '\0')
+	snprintf(L->cleanup_dir, sizeof(L->cleanup_dir), "%s", private_dir);
 #endif
     return L;
 }
@@ -2514,6 +2632,8 @@ pkg_listener_close(pkg_listener_t *L)
     }
     if (L->path[0] != '\0')
 	(void)remove(L->path);
+    if (L->cleanup_dir[0] != '\0')
+	(void)rmdir(L->cleanup_dir);
     free(L);
 }
 

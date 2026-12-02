@@ -63,10 +63,14 @@
 #ifdef HAVE_SYS_TIME_H
 #  include <sys/time.h>
 #endif
+#ifdef HAVE_SYS_STAT_H
+#  include <sys/stat.h>
+#endif
 #ifdef HAVE_SYS_WAIT_H
 #  include <sys/wait.h>
 #endif
 #ifdef _WIN32
+#  include <aclapi.h>
 #  include <io.h>
 #  ifndef X_OK
 #    define X_OK 0
@@ -95,6 +99,80 @@
 #else
 #  define ipc_fd_write(fd, buf, n)  ((ssize_t)write((fd), (buf), (n)))
 #  define ipc_fd_read(fd,  buf, n)  ((ssize_t)read((fd),  (buf), (n)))
+#endif
+
+#ifdef _WIN32
+static bool
+named_pipe_acl_is_private(struct pkg_conn *connection)
+{
+    HANDLE pipe_handle;
+    HANDLE token = NULL;
+    PSID owner = NULL;
+    PACL dacl = NULL;
+    PSECURITY_DESCRIPTOR descriptor = NULL;
+    DWORD token_user_size = 0;
+    std::vector<unsigned char> token_buffer;
+    BYTE system_buffer[SECURITY_MAX_SID_SIZE] = {0};
+    DWORD system_size = sizeof(system_buffer);
+    bool owner_matches = false;
+    bool user_allowed = false;
+    bool system_allowed = false;
+    bool unexpected_ace = false;
+
+    if (!connection || connection == PKC_ERROR)
+	return false;
+    pipe_handle = (HANDLE)_get_osfhandle(pkg_get_read_fd(connection));
+    if (pipe_handle == INVALID_HANDLE_VALUE ||
+	GetSecurityInfo(pipe_handle, SE_KERNEL_OBJECT,
+	    OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION,
+	    &owner, NULL, &dacl, NULL, &descriptor) != ERROR_SUCCESS ||
+	!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &token))
+	goto done;
+    (void)GetTokenInformation(token, TokenUser, NULL, 0, &token_user_size);
+    if (GetLastError() != ERROR_INSUFFICIENT_BUFFER)
+	goto done;
+    token_buffer.resize(token_user_size);
+    if (!GetTokenInformation(token, TokenUser, token_buffer.data(),
+	    token_user_size, &token_user_size) ||
+	!CreateWellKnownSid(WinLocalSystemSid, NULL, system_buffer,
+	    &system_size))
+	goto done;
+
+    {
+	TOKEN_USER *token_user = (TOKEN_USER *)token_buffer.data();
+	owner_matches = owner && EqualSid(owner, token_user->User.Sid);
+	if (!dacl)
+	    goto done;
+	for (DWORD index = 0; index < dacl->AceCount; index++) {
+	    void *ace_pointer = NULL;
+	    if (!GetAce(dacl, index, &ace_pointer))
+		goto done;
+	    ACE_HEADER *header = (ACE_HEADER *)ace_pointer;
+	    if (header->AceType != ACCESS_ALLOWED_ACE_TYPE) {
+		unexpected_ace = true;
+		continue;
+	    }
+	    ACCESS_ALLOWED_ACE *ace = (ACCESS_ALLOWED_ACE *)ace_pointer;
+	    PSID sid = (PSID)&ace->SidStart;
+	    bool full_access = (ace->Mask & GENERIC_ALL) ||
+		(ace->Mask & FILE_ALL_ACCESS) == FILE_ALL_ACCESS;
+	    if (EqualSid(sid, token_user->User.Sid) &&
+		full_access)
+		user_allowed = true;
+	    else if (EqualSid(sid, system_buffer) && full_access)
+		system_allowed = true;
+	    else
+		unexpected_ace = true;
+	}
+    }
+
+done:
+    if (token)
+	CloseHandle(token);
+    if (descriptor)
+	LocalFree(descriptor);
+    return owner_matches && user_allowed && system_allowed && !unexpected_ace;
+}
 #endif
 
 /* ------------------------------------------------------------------ */
@@ -697,14 +775,36 @@ test_pkg_ipc_listener(void)
     if (g_verbose) fprintf(stdout, "\n[Group 9] reusable local IPC listener\n");
 
     char addr[MAXPATHLEN] = {0};
+#if defined(HAVE_SYS_UN_H) && defined(HAVE_GETEUID)
+    char unsafe_addr[MAXPATHLEN] = {0};
+    char socket_path[MAXPATHLEN] = {0};
+    char directory_path[MAXPATHLEN] = {0};
+#endif
     int rc = pkg_ipc_addr(addr, sizeof(addr), "regress-ipc");
-#ifdef HAVE_SYS_UN_H
+#if defined(HAVE_SYS_UN_H) && defined(HAVE_GETEUID)
+    struct stat path_stat;
+    const char *separator;
+    size_t directory_length;
+
     TEST("pkg_ipc_addr succeeds", rc == 0);
     TEST("pkg_ipc_addr returns listener address",
          rc == 0 && pkg_addr_is_ipc_listener(addr));
-    TEST("pkg_ipc_addr returns UNIX-domain address",
-         rc == 0 && (bu_strncmp(addr, "unix:", 5) == 0 ||
-                     bu_strncmp(addr, "unix-abstract:", 14) == 0));
+    TEST("pkg_ipc_addr returns a private UNIX-domain address",
+         rc == 0 && bu_strncmp(addr, "unix-private:", 13) == 0);
+    TEST("pkg_ipc_addr sanitizes an untrusted name hint",
+	 pkg_ipc_addr(unsafe_addr, sizeof(unsafe_addr), "../unsafe name") == 0 &&
+	 strstr(unsafe_addr, "/../") == NULL &&
+	 strstr(unsafe_addr, "unsafe_name") != NULL);
+
+    if (rc == 0) {
+	snprintf(socket_path, sizeof(socket_path), "%s", addr + 13);
+	separator = strrchr(socket_path, '/');
+	directory_length = separator ? (size_t)(separator - socket_path) : 0;
+	if (directory_length > 0 && directory_length < sizeof(directory_path)) {
+	    memcpy(directory_path, socket_path, directory_length);
+	    directory_path[directory_length] = '\0';
+	}
+    }
 #else
     TEST("pkg_ipc_addr reports unavailable UNIX-domain listeners", rc != 0);
 #endif
@@ -716,6 +816,21 @@ test_pkg_ipc_listener(void)
     TEST("pkg_listen on local IPC address succeeds", listener != NULL);
     if (!listener)
         return;
+
+#if defined(HAVE_SYS_UN_H) && defined(HAVE_GETEUID)
+    TEST("private IPC directory is owned by the current user",
+	 directory_path[0] != '\0' && stat(directory_path, &path_stat) == 0 &&
+	 path_stat.st_uid == geteuid());
+    TEST("private IPC directory mode is 0700",
+	 directory_path[0] != '\0' && stat(directory_path, &path_stat) == 0 &&
+	 (path_stat.st_mode & 0777) == 0700);
+    TEST("private IPC socket is owned by the current user",
+	 socket_path[0] != '\0' && stat(socket_path, &path_stat) == 0 &&
+	 path_stat.st_uid == geteuid());
+    TEST("private IPC socket mode is 0600",
+	 socket_path[0] != '\0' && stat(socket_path, &path_stat) == 0 &&
+	 (path_stat.st_mode & 0777) == 0600);
+#endif
 
     const char *client_msg[2] = {"IPC_CLIENT_ONE", "IPC_CLIENT_TWO"};
     const char *server_msg[2] = {"IPC_ACK_ONE", "IPC_ACK_TWO"};
@@ -758,6 +873,12 @@ test_pkg_ipc_listener(void)
     }
 
     pkg_listener_close(listener);
+#if defined(HAVE_SYS_UN_H) && defined(HAVE_GETEUID)
+    TEST("private IPC socket is removed on listener close",
+	 stat(socket_path, &path_stat) != 0 && errno == ENOENT);
+    TEST("private IPC directory is removed on listener close",
+	 stat(directory_path, &path_stat) != 0 && errno == ENOENT);
+#endif
 }
 #endif
 
@@ -1416,6 +1537,9 @@ test_pkg_ipc_listener_win(void)
         TEST(i == 0 ? "nonblocking accept returns pending npipe client" :
              "blocking accept returns local IPC client",
              server != NULL && server != PKC_ERROR);
+	if (server && server != PKC_ERROR)
+	    TEST("named pipe ACL is limited to the current user and system",
+		named_pipe_acl_is_private(server));
 
         if (!server || server == PKC_ERROR) {
             pkg_listener_close(listener);

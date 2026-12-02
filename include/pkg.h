@@ -531,8 +531,9 @@ PKG_EXPORT extern struct pkg_conn *pkg_connect_addr(const char *addr,
  * intended to be passed unchanged to a server's pkg_listen() and client-side
  * pkg_connect_addr() calls.  It does not bind the listener itself.  The
  * concrete transport is selected by libpkg for the current platform.
- * Current implementations include POSIX UNIX-domain sockets and Windows
- * named pipes; callers must not parse the returned address.
+ * Current implementations include POSIX UNIX-domain sockets in a private
+ * directory and Windows named pipes restricted to the current user and local
+ * machine.  Callers must not parse the returned address.
  * Platforms may support inherited endpoint IPC via pkg_pair() even when
  * they do not provide a reusable listener transport here.
  *

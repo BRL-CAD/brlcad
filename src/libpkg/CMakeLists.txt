@@ -5,6 +5,9 @@ set(PKG_LIBS
   ${libpkg_deps}
   ${WINSOCK_LIB}
   )
+if(WIN32)
+  list(APPEND PKG_LIBS advapi32)
+endif()
 
 brlcad_addlib(libpkg "${LIBPKG_SOURCES}" "" ""
   PRIVATE_LIBS ${PKG_LIBS}
