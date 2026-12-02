@@ -1,4 +1,4 @@
-set(PLUGIN_LIBS libged libbu)
+set(PLUGIN_LIBS libged libanalyze libbu)
 
 ged_plugin_library(ged-nirt
   nirt.cpp

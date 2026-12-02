@@ -4,6 +4,16 @@ if(TARGET ged_test_terminal_columns)
 endif()
 brlcad_add_test(NAME ged_terminal_columns COMMAND ged_test_terminal_columns)
 
+brlcad_addexec(ged_test_nirt_session test_nirt_session.cpp libged TEST)
+if(TARGET ged_test_nirt_session)
+  add_dependencies(ged_test_nirt_session ged_plugins)
+endif()
+brlcad_add_test(NAME ged_nirt_session COMMAND ged_test_nirt_session)
+if(TARGET ged_test_nirt_session)
+  set_property(TEST ged_nirt_session APPEND PROPERTY
+    ENVIRONMENT BRLCAD_ROOT=${CMAKE_BINARY_DIR})
+endif()
+
 brlcad_addexec(ged_test_event test_event.cpp libged TEST)
 brlcad_add_test(NAME ged_test_event COMMAND ged_test_event)
 if(TARGET ged_test_event)
@@ -185,6 +195,7 @@ cmakefiles(
   ged_tests.g
   pnts_in_out.g
   test_bo.c
+  test_nirt_session.cpp
   test_db_index.cpp
   test_scene.cpp
 )

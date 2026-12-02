@@ -50,6 +50,7 @@ extern "C" b_off_t ftello(FILE *);
 #include "bu/process.h"
 #include "bu/units.h"
 #include "analyze.h"
+#include "ged.h"
 
 #include "linenoise.hpp"
 
@@ -168,62 +169,77 @@ list_formats(struct nirt_io_data *io_data, char ***names)
 }
 
 static int
-nirt_stdout_hook(struct nirt_state *ns, void *u_data)
+nirt_ged_command(struct ged *gedp, const char *script)
 {
-    struct nirt_io_data *io_data = (struct nirt_io_data *)u_data;
-    struct bu_vls out = BU_VLS_INIT_ZERO;
-    nirt_log(&out, ns, NIRT_OUT);
-    nirt_out(io_data, bu_vls_addr(&out));
-    bu_vls_free(&out);
-    return 0;
+    const char *av[3] = {"nirt", "--ged-session-exec", script};
+    return ged_exec(gedp, 3, av);
 }
 
 
 static int
-nirt_msg_hook(struct nirt_state *ns, void *u_data)
+nirt_ged_result(struct ged *gedp, struct nirt_io_data *io_data, int ret)
 {
-    struct nirt_io_data *io_data = (struct nirt_io_data *)u_data;
-    struct bu_vls out = BU_VLS_INIT_ZERO;
-    nirt_log(&out, ns, NIRT_MSG);
-    nirt_msg(io_data, bu_vls_addr(&out));
-    bu_vls_free(&out);
-    return 0;
+    if (bu_vls_strlen(gedp->ged_result_str)) {
+	if (ret & BRLCAD_ERROR)
+	    nirt_err(io_data, bu_vls_cstr(gedp->ged_result_str));
+	else
+	    nirt_out(io_data, bu_vls_cstr(gedp->ged_result_str));
+    }
+
+    if (ret & BRLCAD_ERROR)
+	return -1;
+    return (ret & GED_EXIT) ? 1 : 0;
 }
 
 
 static int
-nirt_stderr_hook(struct nirt_state *ns, void *u_data)
+nirt_ged_exec(struct ged *gedp, struct nirt_io_data *io_data, const char *script)
 {
-    struct nirt_io_data *io_data = (struct nirt_io_data *)u_data;
-    struct bu_vls out = BU_VLS_INIT_ZERO;
-    nirt_log(&out, ns, NIRT_ERR);
-    nirt_err(io_data, bu_vls_addr(&out));
-    bu_vls_free(&out);
-    return 0;
+    return nirt_ged_result(gedp, io_data, nirt_ged_command(gedp, script));
 }
 
 
 static int
-nirt_show_menu_hook(struct nirt_state *ns, void *u_data)
+nirt_ged_attach(struct ged *gedp, struct nirt_io_data *io_data)
 {
-    struct bu_vls *log = (struct bu_vls *)u_data;
-    struct bu_vls nline = BU_VLS_INIT_ZERO;
-    nirt_log(&nline, ns, NIRT_OUT);
-    bu_vls_printf(log, "%s", bu_vls_addr(&nline));
-    bu_vls_free(&nline);
-    return 0;
+    const char *av[2] = {"nirt", "--ged-session-attach"};
+    return nirt_ged_result(gedp, io_data, ged_exec(gedp, 2, av));
 }
 
 
 static int
-nirt_dump_hook(struct nirt_state *ns, void *u_data)
+nirt_ged_configure(struct ged *gedp, const struct nirt_opt_vals *optv,
+	const struct bu_vls *launch_cmd)
 {
-    struct bu_vls tmp = BU_VLS_INIT_ZERO;
-    struct bu_vls *log = (struct bu_vls *)u_data;
-    nirt_log(&tmp, ns, NIRT_OUT);
-    bu_vls_printf(log, "%s", bu_vls_addr(&tmp));
-    bu_vls_free(&tmp);
-    return 0;
+    struct bu_vls odd = BU_VLS_INIT_ZERO;
+    struct bu_vls even = BU_VLS_INIT_ZERO;
+    struct bu_vls gap = BU_VLS_INIT_ZERO;
+    struct bu_vls overlap = BU_VLS_INIT_ZERO;
+    int rgb[3] = {0, 0, 0};
+
+    bu_color_to_rgb_ints(&optv->color_odd, &rgb[RED], &rgb[GRN], &rgb[BLU]);
+    bu_vls_sprintf(&odd, "%d/%d/%d", V3ARGS(rgb));
+    bu_color_to_rgb_ints(&optv->color_even, &rgb[RED], &rgb[GRN], &rgb[BLU]);
+    bu_vls_sprintf(&even, "%d/%d/%d", V3ARGS(rgb));
+    bu_color_to_rgb_ints(&optv->color_gap, &rgb[RED], &rgb[GRN], &rgb[BLU]);
+    bu_vls_sprintf(&gap, "%d/%d/%d", V3ARGS(rgb));
+    bu_color_to_rgb_ints(&optv->color_ovlp, &rgb[RED], &rgb[GRN], &rgb[BLU]);
+    bu_vls_sprintf(&overlap, "%d/%d/%d", V3ARGS(rgb));
+
+    const char *av[10] = {
+	"nirt", "--ged-session-config", bu_vls_cstr(launch_cmd),
+	bu_vls_cstr(&optv->filename), bu_vls_cstr(&optv->plotfile),
+	bu_vls_cstr(&odd), bu_vls_cstr(&even), bu_vls_cstr(&gap),
+	bu_vls_cstr(&overlap),
+	(optv->silent_mode == NIRT_SILENT_YES) ? "0" : "1"
+    };
+    int ret = ged_exec(gedp, 10, av);
+
+    bu_vls_free(&odd);
+    bu_vls_free(&even);
+    bu_vls_free(&gap);
+    bu_vls_free(&overlap);
+    return ret;
 }
 
 
@@ -313,7 +329,7 @@ nirt_dest_cmd(struct nirt_io_data *io_data, struct bu_vls *iline)
 
 
 static int
-nirt_app_exec(struct nirt_state *ns, struct bu_vls *iline, struct bu_vls *state_file, struct nirt_io_data *io_data)
+nirt_app_exec(struct ged *gedp, struct bu_vls *iline, struct bu_vls *state_file, struct nirt_io_data *io_data)
 {
     int nret = 0;
 
@@ -332,13 +348,13 @@ nirt_app_exec(struct nirt_state *ns, struct bu_vls *iline, struct bu_vls *state_
 	    return -1;
 	}
 	struct bu_vls dumpstr = BU_VLS_INIT_ZERO;
-	// Capture output for post-processing
-	(void)nirt_udata(ns, (void *)&dumpstr);
-	nirt_hook(ns, &nirt_dump_hook, NIRT_OUT);
-	(void)nirt_exec(ns, "state -d");
-	// Restore "normal" settings
-	(void)nirt_udata(ns, (void *)io_data);
-	nirt_hook(ns, &nirt_stdout_hook, NIRT_OUT);
+	int dump_ret = nirt_ged_command(gedp, "state -d");
+	if (dump_ret & BRLCAD_ERROR) {
+	    nirt_err(io_data, bu_vls_cstr(gedp->ged_result_str));
+	    bu_vls_free(&dumpstr);
+	    return -1;
+	}
+	bu_vls_strcpy(&dumpstr, bu_vls_cstr(gedp->ged_result_str));
 	if(BU_STR_EQUAL(bu_vls_addr(io_data->outfile), "stdout")) {
 	    bu_vls_printf(&dumpstr, "dest default");
 	} else {
@@ -373,7 +389,7 @@ nirt_app_exec(struct nirt_state *ns, struct bu_vls *iline, struct bu_vls *state_
 	    int ret = 0;
 	    struct bu_vls fl = BU_VLS_INIT_ZERO;
 	    while (bu_vls_gets(&fl, sfPtr)) {
-		ret = nirt_exec(ns, bu_vls_addr(&fl));
+		ret = nirt_ged_exec(gedp, io_data, bu_vls_addr(&fl));
 		if (ret < 0) {
 		    fprintf(io_data->err, "Error: failed to execute nirt script:\n\n%s\n\nwhen reading from statefile %s\n", bu_vls_addr(&fl), bu_vls_addr(state_file));
 		    bu_vls_free(&fl);
@@ -399,14 +415,8 @@ nirt_app_exec(struct nirt_state *ns, struct bu_vls *iline, struct bu_vls *state_
     }
     if (BU_STR_EQUAL(bu_vls_addr(iline), "?")) {
 	// Get library documentation and add app level help to it.
-	struct bu_vls helpstr = BU_VLS_INIT_ZERO;
-	(void)nirt_udata(ns, (void *)&helpstr);
-	nirt_hook(ns, &nirt_show_menu_hook, NIRT_OUT);
-	(void)nirt_exec(ns, "?");
-	(void)nirt_udata(ns, (void *)io_data);
-	nirt_hook(ns, &nirt_stdout_hook, NIRT_OUT);
-	fprintf(io_data->out, "%s\n", bu_vls_addr(&helpstr));
-	bu_vls_free(&helpstr);
+	(void)nirt_ged_exec(gedp, io_data, "?");
+	fprintf(io_data->out, "\n");
 
 	const struct nirt_help_desc *hd;
 	for (hd = nirt_help_descs; hd->cmd != NULL; hd++) {
@@ -417,7 +427,7 @@ nirt_app_exec(struct nirt_state *ns, struct bu_vls *iline, struct bu_vls *state_
     }
 
     /* Not one of the command level commands - up to the library */
-    nret = nirt_exec(ns, bu_vls_addr(iline));
+    nret = nirt_ged_exec(gedp, io_data, bu_vls_addr(iline));
 
     return nret;
 }
@@ -450,9 +460,9 @@ main(int argc, const char **argv)
     struct bu_vls nirt_debug = BU_VLS_INIT_ZERO;
     struct bu_vls optparse_msg = BU_VLS_INIT_ZERO;
     struct bu_vls state_file = BU_VLS_INIT_ZERO;
-    struct db_i *dbip;
+    struct ged *gedp = NULL;
+    struct db_i *dbip = NULL;
     struct nirt_io_data io_data = IO_DATA_NULL;
-    struct nirt_state *ns = NULL;
 
     /* These bu_opt_desc_opts settings approximate the old struct nirt_state help formatting */
     struct bu_opt_desc_opts dopts = { BU_OPT_ASCII, 1, 15, 65, NULL, NULL, NULL, 1, NULL, NULL };
@@ -594,81 +604,61 @@ main(int argc, const char **argv)
 	bu_vls_sprintf(&msg, "Database file:  '%s'\n", argv[0]);
 	nirt_msg(&io_data, bu_vls_cstr(&msg));
     }
-    if ((dbip = db_open(argv[0], DB_OPEN_READONLY)) == DBI_NULL) {
+    if (optv.silent_mode != NIRT_SILENT_YES)
+	nirt_msg(&io_data, "Building the directory...\n");
+    gedp = ged_open("db", argv[0], 1);
+    if (!gedp) {
 	bu_vls_sprintf(&msg, "Unable to open db file %s\n", argv[0]);
 	nirt_err(&io_data, bu_vls_cstr(&msg));
 	ret = EXIT_FAILURE;
 	goto done;
     }
+    dbip = gedp->dbip;
     RT_CK_DBI(dbip);
 
-    if (optv.silent_mode != NIRT_SILENT_YES)
-	nirt_msg(&io_data, "Building the directory...\n");
-    if (db_dirbuild(dbip) < 0) {
-	db_close(dbip);
-	bu_vls_sprintf(&msg, "db_dirbuild failed: %s\n", argv[0]);
-	nirt_err(&io_data, bu_vls_cstr(&msg));
-	ret = EXIT_FAILURE;
-	goto done;
-    }
-
-    BU_GET(ns, struct nirt_state);
-    if (nirt_init(ns) == -1) {
-	BU_PUT(ns, struct nirt_state);
+    const char *session_init[2] = {"nirt", "--ged-session-init"};
+    if (ged_exec(gedp, 2, session_init) != BRLCAD_OK) {
 	nirt_err(&io_data, "nirt state initialization failed\n");
 	ret = EXIT_FAILURE;
 	goto done;
     }
 
-    // Sync relevant nirt options to the nirt state
-    bu_vls_sprintf(&ns->plotfile, "%s", bu_vls_cstr(&optv.plotfile));
-    BU_COLOR_CPY(&ns->color_odd, &optv.color_odd);
-    BU_COLOR_CPY(&ns->color_even, &optv.color_even);
-    BU_COLOR_CPY(&ns->color_gap, &optv.color_gap);
-    BU_COLOR_CPY(&ns->color_ovlp, &optv.color_ovlp);
-
-    /* Store the execution command as a commented nirt output line */
-    bu_vls_sprintf(&ns->nirt_cmd, "# %s", bu_vls_cstr(&launch_cmd));
-    bu_vls_sprintf(&ns->nirt_format_file, "%s", bu_vls_cstr(&optv.filename));
-
-    /* Set up hooks so we can capture I/O from nirt_exec */
-    (void)nirt_udata(ns, (void *)&io_data);
-    nirt_hook(ns, &nirt_stdout_hook, NIRT_OUT);
-    if (optv.silent_mode != NIRT_SILENT_YES) {
-	nirt_hook(ns, &nirt_msg_hook, NIRT_MSG);
+    if (nirt_ged_configure(gedp, &optv, &launch_cmd) != BRLCAD_OK) {
+	nirt_err(&io_data, bu_vls_cstr(gedp->ged_result_str));
+	ret = EXIT_FAILURE;
+	goto done;
     }
-    nirt_hook(ns, &nirt_stderr_hook, NIRT_ERR);
 
     /* If any of the options require state setup, run the appropriate commands
      * to put the struct nirt_state environment in the correct state. */
 
     if (optv.silent_mode != NIRT_SILENT_UNSET) {
 	bu_vls_sprintf(&ncmd, "state silent_mode %d", optv.silent_mode);
-	(void)nirt_exec(ns, bu_vls_cstr(&ncmd));
+	(void)nirt_ged_exec(gedp, &io_data, bu_vls_cstr(&ncmd));
     }
 
     if (optv.current_center) {
-	(void)nirt_exec(ns, "backout 0");
+	(void)nirt_ged_exec(gedp, &io_data, "backout 0");
     }
 
     if (optv.use_air) {
 	bu_vls_sprintf(&ncmd, "useair %d", optv.use_air);
-	(void)nirt_exec(ns, bu_vls_cstr(&ncmd));
+	(void)nirt_ged_exec(gedp, &io_data, bu_vls_cstr(&ncmd));
     }
 
     if (optv.overlap_claims) {
 	switch (optv.overlap_claims) {
 	    case NIRT_OVLP_RESOLVE:
-		(void)nirt_exec(ns, "overlap_claims resolve");
+		(void)nirt_ged_exec(gedp, &io_data, "overlap_claims resolve");
 		break;
 	    case NIRT_OVLP_REBUILD_FASTGEN:
-		(void)nirt_exec(ns, "overlap_claims rebuild_fastgen");
+		(void)nirt_ged_exec(gedp, &io_data, "overlap_claims rebuild_fastgen");
 		break;
 	    case NIRT_OVLP_REBUILD_ALL:
-		(void)nirt_exec(ns, "overlap_claims rebuild_all");
+		(void)nirt_ged_exec(gedp, &io_data, "overlap_claims rebuild_all");
 		break;
 	    case NIRT_OVLP_RETAIN:
-		(void)nirt_exec(ns, "overlap_claims retain");
+		(void)nirt_ged_exec(gedp, &io_data, "overlap_claims retain");
 		break;
 	    default:
 		bu_exit(EXIT_FAILURE, "Unknown overlap_claims value: %d\n", optv.overlap_claims);
@@ -680,7 +670,7 @@ main(int argc, const char **argv)
 	// when we're explicitly calling within libged, ignore
 	if (!BU_STR_EQUAL(bu_vls_cstr(&optv.nirt_debug), "ged")) {
 	    bu_vls_sprintf(&ncmd, "debug -V ANALYZE %s", bu_vls_cstr(&optv.nirt_debug));
-	    (void)nirt_exec(ns, bu_vls_cstr(&ncmd));
+	    (void)nirt_ged_exec(gedp, &io_data, bu_vls_cstr(&ncmd));
 	}
     }
 
@@ -692,7 +682,7 @@ main(int argc, const char **argv)
 	    const char *a = (const char *)BU_PTBL_GET(&optv.attrs, i);
 	    bu_vls_printf(&ncmd, " %s", a);
 	}
-	(void)nirt_exec(ns, bu_vls_cstr(&ncmd));
+	(void)nirt_ged_exec(gedp, &io_data, bu_vls_cstr(&ncmd));
     }
 
     /* If we have a non-zero center point, set it */
@@ -700,7 +690,7 @@ main(int argc, const char **argv)
 	vect_t cml;
 	VSCALE(cml, optv.center_model, dbip->dbi_base2local);
 	bu_vls_sprintf(&ncmd, "xyz %0.17f %0.17f %0.17f;", V3ARGS(cml));
-	(void)nirt_exec(ns, bu_vls_cstr(&ncmd));
+	(void)nirt_ged_exec(gedp, &io_data, bu_vls_cstr(&ncmd));
     }
 
     /* Draw the initial set of objects, if supplied */
@@ -709,18 +699,14 @@ main(int argc, const char **argv)
 	for (i = 1; i < (size_t)ac; i++) {
 	    bu_vls_printf(&ncmd, " %s", argv[i]);
 	}
-	(void)nirt_exec(ns, bu_vls_cstr(&ncmd));
+	(void)nirt_ged_exec(gedp, &io_data, bu_vls_cstr(&ncmd));
     }
 
-    /* We know enough now to initialize */
-    if (nirt_init_dbip(ns, dbip) == -1) {
-	BU_PUT(ns, struct nirt_state);
-	bu_vls_sprintf(&msg, "nirt_init_dbip failed: %s\n", argv[0]);
-	nirt_err(&io_data, bu_vls_cstr(&msg));
+    if (nirt_ged_attach(gedp, &io_data) < 0) {
+	nirt_err(&io_data, "nirt database initialization failed\n");
 	ret = EXIT_FAILURE;
 	goto done;
     }
-    db_close(dbip); /* nirt will now manage its own copies of the dbip */
 
     /* Report Database info */
     if (optv.silent_mode != NIRT_SILENT_YES) {
@@ -729,7 +715,7 @@ main(int argc, const char **argv)
 	nirt_msg(&io_data, bu_vls_cstr(&msg));
 	bu_vls_sprintf(&msg, "Database units: '%s'\n", (units_str) ? units_str : "Unknown units");
 	nirt_msg(&io_data, bu_vls_cstr(&msg));
-	(void)nirt_exec(ns, "state model_bounds");
+	(void)nirt_ged_exec(gedp, &io_data, "state model_bounds");
     }
 
     /* Initialize the state file to "nirt_state" */
@@ -739,7 +725,7 @@ main(int argc, const char **argv)
     if (BU_PTBL_LEN(&optv.init_scripts) > 0) {
 	for (i = 0; i < BU_PTBL_LEN(&optv.init_scripts); i++) {
 	    const char *a = (const char *)BU_PTBL_GET(&optv.init_scripts, i);
-	    if (nirt_exec(ns, a) == 1) {
+	    if (nirt_ged_exec(gedp, &io_data, a) == 1) {
 		goto done;
 	    }
 	}
@@ -753,7 +739,7 @@ main(int argc, const char **argv)
 
 		bu_vls_sprintf(&eye_pt_cmd, "xyz %s", buf + 6);
 
-		if (nirt_exec(ns, bu_vls_cstr(&eye_pt_cmd)) < 0) {
+		if (nirt_ged_exec(gedp, &io_data, bu_vls_cstr(&eye_pt_cmd)) < 0) {
 		    bu_vls_free(&eye_pt_cmd);
 		    nirt_err(&io_data, "nirt: read_mat(): Failed to read eye_pt\n");
 		    ret = EXIT_FAILURE;
@@ -801,13 +787,13 @@ main(int argc, const char **argv)
 
 	// Now, construct a dir command line from the m matrix
 	bu_vls_sprintf(&ncmd, "dir %.*f %.*f %.*f", (int)prec, -m[8], (int)prec, -m[9], (int)prec, -m[10]);
-	if (nirt_exec(ns, bu_vls_cstr(&ncmd)) < 0) {
+	if (nirt_ged_exec(gedp, &io_data, bu_vls_cstr(&ncmd)) < 0) {
 	    nirt_err(&io_data, "nirt: read_mat(): Failed to set the view direction\n");
 	    ret = EXIT_FAILURE;
 	    goto done;
 	}
 
-	if (nirt_exec(ns, "s") < 0) {
+	if (nirt_ged_exec(gedp, &io_data, "s") < 0) {
 	    nirt_err(&io_data, "nirt: read_mat(): Shot failed\n");
 	    ret = EXIT_FAILURE;
 	    goto done;
@@ -844,7 +830,7 @@ main(int argc, const char **argv)
 	    continue;
 	}
 
-	nret = nirt_app_exec(ns, &iline, &state_file, &io_data);
+	nret = nirt_app_exec(gedp, &iline, &state_file, &io_data);
 	if (nret == 1)
 	    goto done;
 	bu_vls_trunc(&iline, 0);
@@ -873,9 +859,8 @@ done:
     bu_vls_free(io_data.errfile);
     BU_PUT(io_data.outfile, struct bu_vls);
     BU_PUT(io_data.errfile, struct bu_vls);
-    nirt_destroy(ns);
-    if (ns)
-	BU_PUT(ns, struct nirt_state);
+    if (gedp)
+	ged_close(gedp);
 
     return ret;
 }

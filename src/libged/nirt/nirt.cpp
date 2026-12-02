@@ -53,9 +53,176 @@
 #include "bu/datetime.h"
 #include "bu/process.h"
 #include "vmath.h"
+#include "analyze/nirt.h"
 
 #include "../qray.h"
 #include "../ged_private.h"
+
+#define GED_NIRT_SESSION_INIT "--ged-session-init"
+#define GED_NIRT_SESSION_ATTACH "--ged-session-attach"
+#define GED_NIRT_SESSION_EXEC "--ged-session-exec"
+#define GED_NIRT_SESSION_RESET "--ged-session-reset"
+#define GED_NIRT_SESSION_CONFIG "--ged-session-config"
+
+struct ged_nirt_session {
+    struct nirt_state *ns;
+    struct bu_vls output;
+    int show_messages;
+    int db_attached;
+};
+
+static int
+nirt_session_append(struct nirt_state *ns, void *data, int output_type)
+{
+    struct ged_nirt_session *session = (struct ged_nirt_session *)data;
+    struct bu_vls output = BU_VLS_INIT_ZERO;
+
+    nirt_log(&output, ns, output_type);
+    bu_vls_vlscat(&session->output, &output);
+    bu_vls_free(&output);
+    return 0;
+}
+
+static int
+nirt_session_out(struct nirt_state *ns, void *data)
+{
+    return nirt_session_append(ns, data, NIRT_OUT);
+}
+
+static int
+nirt_session_msg(struct nirt_state *ns, void *data)
+{
+    struct ged_nirt_session *session = (struct ged_nirt_session *)data;
+    return session->show_messages ? nirt_session_append(ns, data, NIRT_MSG) : 0;
+}
+
+static int
+nirt_session_err(struct nirt_state *ns, void *data)
+{
+    return nirt_session_append(ns, data, NIRT_ERR);
+}
+
+static void
+nirt_session_destroy(void *data)
+{
+    struct ged_nirt_session *session = (struct ged_nirt_session *)data;
+
+	if (!session)
+	return;
+
+    nirt_destroy(session->ns);
+    BU_PUT(session->ns, struct nirt_state);
+    bu_vls_free(&session->output);
+    BU_PUT(session, struct ged_nirt_session);
+}
+
+static void
+nirt_session_clear(struct ged *gedp)
+{
+    Ged_Internal *internal = gedp->i->i;
+
+    if (internal->nirt_session_destroy && internal->nirt_session)
+	internal->nirt_session_destroy(internal->nirt_session);
+    internal->nirt_session = nullptr;
+    internal->nirt_session_dbip = nullptr;
+    internal->nirt_session_destroy = nullptr;
+}
+
+static struct ged_nirt_session *
+nirt_session_get(struct ged *gedp, int reset)
+{
+    Ged_Internal *internal = gedp->i->i;
+
+    if (reset || internal->nirt_session_dbip != gedp->dbip)
+	nirt_session_clear(gedp);
+
+    if (internal->nirt_session)
+	return (struct ged_nirt_session *)internal->nirt_session;
+
+    struct ged_nirt_session *session;
+    struct nirt_state *ns;
+    BU_GET(session, struct ged_nirt_session);
+    BU_GET(ns, struct nirt_state);
+    session->ns = ns;
+    session->output = BU_VLS_INIT_ZERO;
+    session->show_messages = 1;
+    session->db_attached = 0;
+    if (nirt_init(ns) < 0) {
+	BU_PUT(ns, struct nirt_state);
+	bu_vls_free(&session->output);
+	BU_PUT(session, struct ged_nirt_session);
+	return NULL;
+    }
+
+    (void)nirt_udata(ns, session);
+    nirt_hook(ns, nirt_session_out, NIRT_OUT);
+    nirt_hook(ns, nirt_session_msg, NIRT_MSG);
+    nirt_hook(ns, nirt_session_err, NIRT_ERR);
+
+    internal->nirt_session = session;
+    internal->nirt_session_dbip = gedp->dbip;
+    internal->nirt_session_destroy = nirt_session_destroy;
+    return session;
+}
+
+static int
+nirt_session_command(struct ged *gedp, int argc, const char *argv[])
+{
+    const int reset = BU_STR_EQUAL(argv[0], GED_NIRT_SESSION_RESET);
+    struct ged_nirt_session *session = nirt_session_get(gedp, reset);
+
+    bu_vls_trunc(gedp->ged_result_str, 0);
+    if (!session) {
+	bu_vls_strcpy(gedp->ged_result_str, "Unable to initialize the NIRT session.\n");
+	return BRLCAD_ERROR;
+    }
+    struct nirt_state *ns = session->ns;
+
+    if (BU_STR_EQUAL(argv[0], GED_NIRT_SESSION_INIT) || reset)
+	return BRLCAD_OK;
+
+    if (BU_STR_EQUAL(argv[0], GED_NIRT_SESSION_ATTACH)) {
+	if (session->db_attached)
+	    return BRLCAD_OK;
+	bu_vls_trunc(&session->output, 0);
+	if (nirt_init_dbip(ns, gedp->dbip) < 0) {
+	    bu_vls_vlscat(gedp->ged_result_str, &session->output);
+	    nirt_session_clear(gedp);
+	    return BRLCAD_ERROR;
+	}
+	session->db_attached = 1;
+	bu_vls_vlscat(gedp->ged_result_str, &session->output);
+	return BRLCAD_OK;
+    }
+
+    if (BU_STR_EQUAL(argv[0], GED_NIRT_SESSION_CONFIG)) {
+	if (argc != 9 || !bu_color_from_str(&ns->color_odd, argv[4]) ||
+		!bu_color_from_str(&ns->color_even, argv[5]) ||
+		!bu_color_from_str(&ns->color_gap, argv[6]) ||
+		!bu_color_from_str(&ns->color_ovlp, argv[7])) {
+	    bu_vls_strcpy(gedp->ged_result_str, "Invalid internal NIRT session configuration.\n");
+	    return BRLCAD_ERROR;
+	}
+	bu_vls_sprintf(&ns->nirt_cmd, "# %s", argv[1]);
+	bu_vls_sprintf(&ns->nirt_format_file, "%s", argv[2]);
+	bu_vls_sprintf(&ns->plotfile, "%s", argv[3]);
+	session->show_messages = atoi(argv[8]);
+	return BRLCAD_OK;
+    }
+
+    if (argc != 2 || !BU_STR_EQUAL(argv[0], GED_NIRT_SESSION_EXEC)) {
+	bu_vls_strcpy(gedp->ged_result_str, "Invalid internal NIRT session request.\n");
+	return BRLCAD_ERROR;
+    }
+
+    bu_vls_trunc(&session->output, 0);
+    int ret = nirt_exec(ns, argv[1]);
+    bu_vls_vlscat(gedp->ged_result_str, &session->output);
+
+    if (ret < 0)
+	return BRLCAD_ERROR;
+    return (ret > 0) ? GED_EXIT : BRLCAD_OK;
+}
 
 static void
 dl_set_wflag(struct bu_list *hdlp, int wflag)
@@ -191,6 +358,15 @@ ged_nirt_core(struct ged *gedp, int argc, const char *argv[])
 
     /* initialize result */
     bu_vls_trunc(gedp->ged_result_str, 0);
+
+    if (argc > 0 && (BU_STR_EQUAL(argv[0], GED_NIRT_SESSION_INIT) ||
+	    BU_STR_EQUAL(argv[0], GED_NIRT_SESSION_ATTACH) ||
+	    BU_STR_EQUAL(argv[0], GED_NIRT_SESSION_EXEC) ||
+	    BU_STR_EQUAL(argv[0], GED_NIRT_SESSION_RESET) ||
+	    BU_STR_EQUAL(argv[0], GED_NIRT_SESSION_CONFIG))) {
+	GED_CHECK_DATABASE_OPEN(gedp, BRLCAD_ERROR);
+	return nirt_session_command(gedp, argc, argv);
+    }
 
     /* If we don't have the nirt executable, we're out of luck. */
     char nexec_buf[MAXPATHLEN] = {'\0'};
