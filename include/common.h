@@ -38,22 +38,11 @@
 #ifndef COMMON_H
 #define COMMON_H
 
-/* include the venerable config.h file.  use a pregenerated one for
- * windows when we cannot auto-generate it easily. do not include
- * config.h if this file has been installed.  (public header files
- * should not use config defines)
+/* Include the build configuration header only for in-tree compilation.
+ * Public installed headers should not use config defines.
  */
 #if defined(BRLCADBUILD) && defined(HAVE_CONFIG_H)
-
-#  if defined(_WIN32) && !defined(__CYGWIN__) && !defined(__MINGW32__)
-#    include "brlcad_config.h"
-    /* Put Windows config after brlcad_config.h, since some of the
-     * tests in it require defines from brlcad_config.h
-     */
-#    include "config_win.h"
-#  else
-#    include "brlcad_config.h"
-#  endif  /* _WIN32 */
+#  include "brlcad_config.h"
 
 /* Simulates drand48() functionality using rand() which is assumed to
  * exist everywhere. The range is [0, 1).
@@ -67,7 +56,7 @@
 extern double drand48(void);
 #  endif
 
-# if !defined(__cplusplus) || defined(HAVE_SHARED_RINT_TEST)
+# if !defined(__cplusplus)
 /* make sure lrint() is provided */
 #   if !defined(lrint)
 #     if !defined(HAVE_LRINT)

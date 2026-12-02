@@ -78,7 +78,7 @@
 #include "bu/mapped_file.h"
 #include "bu/str.h"
 
-#define EXPECTED_PLATFORM_SYMBOLS 140
+#define EXPECTED_PLATFORM_SYMBOLS 133
 #define DEFAULT_FALLBACK_THREADS 4
 
 /* -------- Environment helpers -------- */
@@ -432,7 +432,6 @@ init_repo_config(RepoConfig &cfg)
 	const char *common_exempt_files[] = {
 	    "bio.h",
 	    "bnetwork.h",
-	    "config_win.h",
 	    "obj_grammar.c",
 	    "obj_grammar.cpp",
 	    "obj_libgcv_grammar.cpp",

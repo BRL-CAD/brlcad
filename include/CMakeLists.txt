@@ -53,9 +53,6 @@ endif(BRLCAD_VERSION_AMEND)
 # Generate the version header
 build_cfg_hdr(brlcad_version.h.in ${INCLUDE_DIR}/brlcad)
 
-# FIXME: shouldn't exist, needs to be absorbed into brlcad_config.h
-build_cfg_hdr(config_win.h.in ${INCLUDE_DIR}/brlcad)
-
 set(
   include_misc
   CMakeLists.txt
@@ -64,7 +61,6 @@ set(
   conf/MAJOR
   conf/MINOR
   conf/PATCH
-  config_win.h.in
 )
 cmakefiles(${include_misc})
 

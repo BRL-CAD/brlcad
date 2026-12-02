@@ -501,22 +501,17 @@ main(int argc, char **argv)
 		return 0;
 	}
 
-	/* Go into our own process group */
-	n = bu_pid();
-#  ifdef HAVE_SETPGID
-	if (setpgid(n, n) < 0)
-	    perror("setpgid");
-#  else
-	/* SysV uses setpgrp with no args and it can't fail,
-	 * obsoleted by setpgid.
-	 */
-	setpgrp();
-#  endif
-
-	/* Create our own session */
 #  ifdef HAVE_SETSID
 	if (setsid() < 0)
 	    perror("setsid");
+#  elif defined(HAVE_SETPGID)
+	/* If setsid is unavailable, at least isolate our process group. */
+	n = bu_pid();
+	if (setpgid(n, n) < 0)
+	    perror("setpgid");
+#  elif defined(HAVE_SETPGRP)
+	if (setpgrp() < 0)
+	    perror("setpgrp");
 #  endif
 #endif /* HAVE_FORK */
 

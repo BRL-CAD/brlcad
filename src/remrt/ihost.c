@@ -47,6 +47,7 @@
 #include "bio.h"
 
 #include "vmath.h"
+#include "bu/app.h"
 #include "bu/interrupt.h"
 #include "raytrace.h"
 
@@ -110,7 +111,7 @@ get_our_hostname(void)
     /* Init list head here */
     BU_LIST_INIT(&HostHead);
 
-    gethostname(temp, sizeof(temp) - 1);
+    (void)bu_gethostname(temp, sizeof(temp));
 
     memset(&hints, 0, sizeof(hints));
     hints.ai_family   = AF_UNSPEC;

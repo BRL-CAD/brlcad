@@ -1879,6 +1879,11 @@ if(NOT MSVC)
   # TODO - figure out if this should be integrated above
   check_compiler_flag(C "-Wunused-const-variable" HAVE_C_WUNUSED_CONST_VARIABLE)
 else()
+  add_compile_definitions(
+    _CRT_SECURE_NO_WARNINGS
+    _CRT_NONSTDC_NO_WARNINGS
+    _WINSOCK_DEPRECATED_NO_WARNINGS
+  )
   if(BRLCAD_WARNINGS OR BRLCAD_ENABLE_STRICT)
     # Target shadowing and deprecated API use without enabling the full,
     # currently noisy MSVC level-four warning set.  Keep Microsoft's CRT and
@@ -1886,9 +1891,6 @@ else()
     # project APIs rather than Microsoft's platform-specific alternatives.
     add_compile_definitions(
       BRLCAD_MSVC_DEPRECATION_WARNINGS
-      _CRT_SECURE_NO_WARNINGS
-      _CRT_NONSTDC_NO_WARNINGS
-      _WINSOCK_DEPRECATED_NO_WARNINGS
     )
     foreach(_brlcad_msvc_warning IN LISTS _brlcad_msvc_warning_flags)
       check_c_flag(${_brlcad_msvc_warning})
@@ -2170,12 +2172,9 @@ _brlcad_include_probe(uuid/uuid.h HAVE_UUID_UUID_H) # for uuid_generate() on Mac
 # Native Windows compilers provide the Win32 API used by the console, file,
 # and timing implementations.
 if(WIN32)
-  brlcad_deferred_define("HAVE_WINDOWS_H 1")
-  set(HAVE_WINDOWS_H 1)
-  if(MINGW)
-    _brlcad_include_probe(winsock.h HAVE_WINSOCK_H)
-    _brlcad_include_probe(winsock2.h HAVE_WINSOCK2_H)
-  endif()
+  _brlcad_include_probe(windows.h HAVE_WINDOWS_H)
+  _brlcad_include_probe(winsock2.h HAVE_WINSOCK2_H)
+  _brlcad_include_probe("winsock2.h;ws2tcpip.h" HAVE_WS2TCPIP_H)
 endif()
 
 # custom sys/sysctl.h test due to BSDisms when compiling
@@ -2242,18 +2241,37 @@ if(NOT HAVE_SOCKLEN_T)
     brlcad_type_size("socklen_t" "sys/socket.h")
   endif(NOT HAVE_SOCKLEN_T)
 endif(NOT HAVE_SOCKLEN_T)
+if(WIN32 AND NOT HAVE_SOCKLEN_T)
+  brlcad_type_size("socklen_t" "winsock2.h;ws2tcpip.h")
+endif()
 
 # FIXME: false negative on barebones linux
 brlcad_type_size("cpu_set_t" "sched.h")
 
+brlcad_type_size("gid_t" "")
+if(NOT HAVE_GID_T)
+  brlcad_type_size("gid_t" "sys/types.h")
+endif()
 brlcad_type_size("int" "")
 brlcad_type_size("intptr_t" "stdint.h")
 brlcad_type_size("long" "")
 brlcad_type_size("long long" "")
+brlcad_type_size("mode_t" "")
+if(NOT HAVE_MODE_T)
+  brlcad_type_size("mode_t" "sys/types.h;sys/stat.h")
+endif()
 brlcad_type_size("off_t" "")
+brlcad_type_size("pid_t" "")
+if(NOT HAVE_PID_T)
+  brlcad_type_size("pid_t" "sys/types.h")
+endif()
 brlcad_type_size("ptrdiff_t" "")
 brlcad_type_size("size_t" "")
 brlcad_type_size("ssize_t" "")
+brlcad_type_size("uid_t" "")
+if(NOT HAVE_UID_T)
+  brlcad_type_size("uid_t" "sys/types.h")
+endif()
 brlcad_type_size("uint64_t" "")
 brlcad_type_size("uintptr_t" "")
 brlcad_deferred_define("SIZEOF_VOID_P ${CMAKE_SIZEOF_VOID_P}")
@@ -2324,6 +2342,7 @@ endif(BRLCAD_PRINT_MSGS)
 include(CheckSymbolExists)
 
 _brlcad_func_probe(FUNC XQueryExtension VAR HAVE_XQUERYEXTENSION)
+_brlcad_func_probe(FUNC _putenv VAR HAVE__PUTENV)
 _brlcad_func_probe(FUNC _putenv_s VAR HAVE__PUTENV_S)
 _brlcad_func_probe(FUNC _splitpath VAR HAVE__SPLITPATH)
 _brlcad_func_probe(FUNC _strtoi64 VAR HAVE__STRTOI64)
@@ -2335,8 +2354,9 @@ _brlcad_func_probe(FUNC dladdr VAR HAVE_DLADDR)
 _brlcad_func_probe(FUNC drand48 VAR HAVE_DRAND48)
 _brlcad_func_probe(FUNC fchmod VAR HAVE_FCHMOD)
 _brlcad_func_probe(FUNC fdopen VAR HAVE_FDOPEN)
+_brlcad_func_probe(FUNC fmax VAR HAVE_FMAX LIBS ${M_LIBRARY})
 _brlcad_func_probe(FUNC fmemopen VAR HAVE_FMEMOPEN)
-_brlcad_func_probe(FUNC fpclassify VAR HAVE_FPCLASSIFY LIBS ${M_LIBRARY})
+_brlcad_func_probe(FUNC fork VAR HAVE_FORK)
 _brlcad_func_probe(FUNC fseeko VAR HAVE_FSEEKO) # implies ftello
 _brlcad_func_probe(FUNC fsync VAR HAVE_FSYNC)
 _brlcad_func_probe(FUNC funopen VAR HAVE_FUNOPEN)
@@ -2345,7 +2365,19 @@ _brlcad_func_probe(FUNC getcwd VAR HAVE_GETCWD)
 _brlcad_func_probe(FUNC getegid VAR HAVE_GETEGID)
 _brlcad_func_probe(FUNC getenv_s VAR HAVE_GETENV_S)
 _brlcad_func_probe(FUNC geteuid VAR HAVE_GETEUID)
-_brlcad_func_probe(FUNC gethostname VAR HAVE_GETHOSTNAME)
+if(WIN32)
+  set(
+    gethostname_decl_test
+    "#include <winsock2.h>\n#include <ws2tcpip.h>\nint main(void) { char name[256] = {0}; return gethostname(name, sizeof(name)); }"
+  )
+  brlcad_function_exists(
+    gethostname
+    DECL_TEST_SRCS gethostname_decl_test
+    REQUIRED_LIBS ${WINSOCK_LIB}
+  )
+else()
+  _brlcad_func_probe(FUNC gethostname VAR HAVE_GETHOSTNAME)
+endif()
 _brlcad_func_probe(FUNC getloadavg VAR HAVE_GETLOADAVG)
 _brlcad_func_probe(FUNC getopt_long VAR HAVE_GETOPT_LONG)
 _brlcad_func_probe(FUNC getpid VAR HAVE_GETPID)
@@ -2356,8 +2388,6 @@ _brlcad_func_probe(FUNC htonl VAR HAVE_HTONL)
 _brlcad_func_probe(FUNC htonll VAR HAVE_HTONLL)
 _brlcad_func_probe(FUNC hypot VAR HAVE_HYPOT LIBS ${M_LIBRARY})
 _brlcad_func_probe(FUNC isascii VAR HAVE_ISASCII)
-_brlcad_func_probe(FUNC isinf VAR HAVE_ISINF LIBS ${M_LIBRARY})
-_brlcad_func_probe(FUNC isnan VAR HAVE_ISNAN LIBS ${M_LIBRARY})
 _brlcad_func_probe(FUNC logb VAR HAVE_LOGB LIBS ${M_LIBRARY})
 _brlcad_func_probe(FUNC lrand48 VAR HAVE_LRAND48)
 _brlcad_func_probe(FUNC lseek VAR HAVE_LSEEK)
@@ -2366,6 +2396,7 @@ _brlcad_func_probe(FUNC mkstemp VAR HAVE_MKSTEMP)
 _brlcad_func_probe(FUNC modff VAR HAVE_MODFF LIBS ${M_LIBRARY})
 _brlcad_func_probe(FUNC nextafter VAR HAVE_NEXTAFTER LIBS ${M_LIBRARY})
 _brlcad_func_probe(FUNC nextafterf VAR HAVE_NEXTAFTERF LIBS ${M_LIBRARY})
+_brlcad_func_probe(FUNC nextafterl VAR HAVE_NEXTAFTERL LIBS ${M_LIBRARY})
 _brlcad_func_probe(FUNC ntohll VAR HAVE_NTOHLL)
 _brlcad_func_probe(FUNC pipe VAR HAVE_PIPE)
 _brlcad_func_probe(FUNC _pipe VAR HAVE__PIPE)
@@ -2374,19 +2405,20 @@ _brlcad_func_probe(FUNC popen VAR HAVE_POPEN)
 _brlcad_func_probe(FUNC posix_memalign VAR HAVE_POSIX_MEMALIGN) # IEEE Std 1003.1-2001
 _brlcad_func_probe(FUNC proc_pidpath VAR HAVE_PROC_PIDPATH) # Mac OS X
 _brlcad_func_probe(FUNC program_invocation_name VAR HAVE_PROGRAM_INVOCATION_NAME)
+_brlcad_func_probe(FUNC putenv VAR HAVE_PUTENV)
 _brlcad_func_probe(FUNC random VAR HAVE_RANDOM)
 _brlcad_func_probe(FUNC realpath VAR HAVE_REALPATH)
 _brlcad_func_probe(FUNC rint VAR HAVE_RINT LIBS ${M_LIBRARY})
 _brlcad_func_probe(FUNC select VAR HAVE_SELECT LIBS ${SOCKET_LIBRARY} ${WINSOCK_LIB})
 _brlcad_func_probe(FUNC setenv VAR HAVE_SETENV)
 _brlcad_func_probe(FUNC setpgid VAR HAVE_SETPGID)
+_brlcad_func_probe(FUNC setpgrp VAR HAVE_SETPGRP)
 _brlcad_func_probe(FUNC setpriority VAR HAVE_SETPRIORITY)
 _brlcad_func_probe(FUNC setsid VAR HAVE_SETSID)
 _brlcad_func_probe(FUNC shmat VAR HAVE_SHMAT)
 _brlcad_func_probe(FUNC shmctl VAR HAVE_SHMCTL)
 _brlcad_func_probe(FUNC shmdt VAR HAVE_SHMDT)
 _brlcad_func_probe(FUNC shmget VAR HAVE_SHMGET)
-_brlcad_func_probe(FUNC snprintf VAR HAVE_SNPRINTF)
 _brlcad_func_probe(FUNC srand48 VAR HAVE_SRAND48)
 _brlcad_func_probe(FUNC strcasecmp VAR HAVE_STRCASECMP)
 _brlcad_func_probe(FUNC strdup VAR HAVE_STRDUP)
@@ -2403,8 +2435,6 @@ _brlcad_func_probe(FUNC toascii VAR HAVE_TOASCII)
 _brlcad_func_probe(FUNC tzset VAR HAVE_TZSET)
 _brlcad_func_probe(FUNC uname VAR HAVE_UNAME)
 _brlcad_func_probe(FUNC vfork VAR HAVE_VFORK)
-_brlcad_func_probe(FUNC vsnprintf VAR HAVE_VSNPRINTF)
-_brlcad_func_probe(FUNC vsscanf VAR HAVE_VSSCANF)
 _brlcad_func_probe(FUNC wait VAR HAVE_WAIT)
 _brlcad_func_probe(FUNC writev VAR HAVE_WRITEV)
 
@@ -2423,8 +2453,99 @@ _brlcad_func_probe(FUNC sysconf VAR HAVE_SYSCONF)
 
 _brlcad_run_probe_batch(FUNC_EXISTS)
 
+# C11 interfaces may be macros, intrinsics, or inline wrappers rather than
+# standalone link symbols.  Test real calls with their standard headers.
+set(
+  FPCLASSIFY_C_SOURCE
+  [[
+#include <math.h>
+int main(void) { return fpclassify(0.0) == FP_ZERO ? 0 : 1; }
+]]
+)
+set(
+  ISINF_C_SOURCE
+  [[
+#include <math.h>
+int main(void) { return isinf(HUGE_VAL) ? 0 : 1; }
+]]
+)
+set(
+  ISNAN_C_SOURCE
+  [[
+#include <math.h>
+int main(void) { return isnan(NAN) ? 0 : 1; }
+]]
+)
+set(
+  SNPRINTF_C_SOURCE
+  [[
+#include <stdio.h>
+int main(void) { char buffer[2]; return snprintf(buffer, sizeof(buffer), "%s", "") < 0; }
+]]
+)
+set(
+  VSNPRINTF_C_SOURCE
+  [[
+#include <stdarg.h>
+#include <stdio.h>
+static int format(char *buffer, size_t size, const char *fmt, ...)
+{
+  int ret;
+  va_list args;
+  va_start(args, fmt);
+  ret = vsnprintf(buffer, size, fmt, args);
+  va_end(args);
+  return ret;
+}
+int main(void) { char buffer[2]; return format(buffer, sizeof(buffer), "%s", "") < 0; }
+]]
+)
+set(
+  VSSCANF_C_SOURCE
+  [[
+#include <stdarg.h>
+#include <stdio.h>
+static int scan(const char *text, const char *fmt, ...)
+{
+  int ret;
+  va_list args;
+  va_start(args, fmt);
+  ret = vsscanf(text, fmt, args);
+  va_end(args);
+  return ret;
+}
+int main(void) { int value = 0; return scan("1", "%d", &value) != 1; }
+]]
+)
+cmake_push_check_state()
+set(CMAKE_REQUIRED_FLAGS "${CMAKE_REQUIRED_FLAGS} ${C_STANDARD_FLAGS}")
+set(CMAKE_REQUIRED_LIBRARIES ${M_LIBRARY})
+foreach(_c11_interface FPCLASSIFY ISINF ISNAN SNPRINTF VSNPRINTF VSSCANF)
+  check_c_source_compiles("${${_c11_interface}_C_SOURCE}" ${_c11_interface}_C_COMPILES)
+  set(
+    HAVE_${_c11_interface}
+    ${${_c11_interface}_C_COMPILES}
+    CACHE BOOL
+    "Have usable ${_c11_interface}"
+    FORCE
+  )
+  set(
+    HAVE_DECL_${_c11_interface}
+    ${${_c11_interface}_C_COMPILES}
+    CACHE BOOL
+    "Have declaration for ${_c11_interface}"
+    FORCE
+  )
+  mark_as_advanced(HAVE_${_c11_interface} HAVE_DECL_${_c11_interface})
+  if(${_c11_interface}_C_COMPILES)
+    brlcad_deferred_define("HAVE_${_c11_interface} 1")
+    brlcad_deferred_define("HAVE_DECL_${_c11_interface} 1")
+  endif()
+endforeach()
+cmake_pop_check_state()
+unset(_c11_interface)
+
 if(BRLCAD_ENABLE_PARALLEL_CONFIG_PROBES)
-  if(NOT MSVC)
     standard_header_cppflags(_decl_hdr_flags)
     set(_decl_src_dir "${CMAKE_BINARY_DIR}/CMakeTmp/FUNC_DECL_sources")
     file(MAKE_DIRECTORY "${_decl_src_dir}")
@@ -2486,32 +2607,21 @@ if(BRLCAD_ENABLE_PARALLEL_CONFIG_PROBES)
     unset(_decl_batch_vars)
     unset(_decl_hdr_flags)
     unset(_func_batch_vars)
-  else()
-    get_property(_func_batch_vars GLOBAL PROPERTY "BRLCAD_PROBE_BATCH_FUNC_EXISTS")
-    foreach(_fvar IN LISTS _func_batch_vars)
-      if(${_fvar})
-        string(REGEX REPLACE "^HAVE_" "" _func_uc "${_fvar}")
-        set("HAVE_DECL_${_func_uc}" 1 CACHE BOOL "Have decl for ${_func_uc}" FORCE)
-        mark_as_advanced("HAVE_DECL_${_func_uc}")
-        if(CONFIG_H_FILE)
-          brlcad_deferred_define("HAVE_DECL_${_func_uc} 1")
-        endif()
-      endif()
-    endforeach()
-    unset(_fvar)
-    unset(_func_uc)
-    unset(_func_batch_vars)
+endif()
+
+# On native Windows, pipe() is provided by the generated compatibility section
+# as a binary-mode wrapper around the probed _pipe() CRT function.
+if(WIN32 AND NOT MINGW AND NOT CYGWIN AND NOT HAVE_PIPE AND HAVE__PIPE)
+  set(HAVE_PIPE 1 CACHE INTERNAL "pipe available via _pipe compatibility wrapper")
+  if(CONFIG_H_FILE)
+    brlcad_deferred_define("HAVE_PIPE 1")
   endif()
 endif()
 
-# On Windows, pipe() is not a real CRT symbol; it is a macro in config_win.h
-# that wraps _pipe().  check_function_exists tests for a linkable symbol and
-# therefore misses the macro.  If _pipe was found but pipe was not, treat
-# pipe as available because the config_win.h wrapper makes it usable.
-if(NOT HAVE_PIPE AND HAVE__PIPE)
-  set(HAVE_PIPE 1 CACHE INTERNAL "pipe available via config_win.h macro wrapper")
+if(WIN32 AND NOT MINGW AND NOT CYGWIN AND NOT HAVE_PUTENV AND HAVE__PUTENV)
+  set(HAVE_PUTENV 1 CACHE INTERNAL "putenv available via _putenv compatibility alias")
   if(CONFIG_H_FILE)
-    brlcad_deferred_define("HAVE_PIPE 1")
+    brlcad_deferred_define("HAVE_PUTENV 1")
   endif()
 endif()
 
@@ -2733,52 +2843,7 @@ endif(HAVE_CXX_LOGB)
 
 #-----------------------------------------------------------------------
 
-# On Windows, we need to check for hypot etc.  This test pertains
-# to the windows specific config file, not CONFIG_H_FILE - hence,
-# just run the test and it will be handled by configure_file later.
 if(WIN32)
-  check_symbol_exists(hypot "math.h" HAVE_HYPOT)
-  if(NOT HAVE_HYPOT)
-    set(hypot 1)
-  endif(NOT HAVE_HYPOT)
-
-  check_symbol_exists(asinh "math.h" HAVE_ASINH)
-  if(NOT HAVE_ASINH)
-    set(asinh 1)
-  endif(NOT HAVE_ASINH)
-
-  check_symbol_exists(isnan "math.h" HAVE_ISNAN)
-  if(HAVE_ISNAN)
-    brlcad_deferred_define("HAVE_ISNAN 1")
-  else(HAVE_ISNAN)
-    check_symbol_exists(_isnan "float.h" HAVE__ISNAN)
-    if(HAVE__ISNAN)
-      brlcad_deferred_define("HAVE__ISNAN 1")
-    endif(HAVE__ISNAN)
-  endif(HAVE_ISNAN)
-
-  check_symbol_exists(isinf "math.h" HAVE_ISINF)
-  if(NOT HAVE_ISINF)
-    set(isinf 1)
-  endif(NOT HAVE_ISINF)
-
-  check_symbol_exists(rint "math.h" HAVE_RINT)
-
-  check_symbol_exists(fmax "math.h" HAVE_FMAX)
-  if(NOT HAVE_FMAX)
-    set(fmax 1)
-  endif(NOT HAVE_FMAX)
-
-  check_symbol_exists(nextafterf "math.h" HAVE_NEXTAFTERF)
-  if(NOT HAVE_NEXTAFTERF)
-    set(nextafterf 1)
-  endif(NOT HAVE_NEXTAFTERF)
-
-  check_symbol_exists(nextafterl "math.h" HAVE_NEXTAFTERL)
-  if(NOT HAVE_NEXTAFTERL)
-    set(nextafterl 1)
-  endif(NOT HAVE_NEXTAFTERL)
-
   brlcad_function_exists(_fseeki64)
   brlcad_function_exists(_lseeki64)
   brlcad_function_exists(_ftelli64)
@@ -3363,10 +3428,7 @@ endif()
 unset(_brlcad_def)
 unset(_brlcad_deferred_defines)
 
-# If we're building on Windows with MSVC, use config_win.h file
-if(MSVC)
-  config_h_append(BRLCAD "#include \"config_win.h\"\n")
-endif(MSVC)
+brlcad_append_native_windows_config()
 
 # Finalize brlcad_config.h
 config_h_append(BRLCAD "#endif /* __CONFIG_H__ */\n")

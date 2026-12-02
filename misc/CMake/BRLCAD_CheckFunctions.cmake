@@ -52,10 +52,27 @@ set(
   standard_header_template
   "
 #include <stdio.h>
+#include <stdarg.h>
+#include <stddef.h>
+#include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 #include <math.h>
 #include <ctype.h>
+#ifdef HAVE_DIRECT_H
+# include <direct.h>
+#endif
+#ifdef HAVE_IO_H
+# include <io.h>
+#endif
+#ifdef HAVE_PROCESS_H
+# include <process.h>
+#endif
+#ifdef HAVE_WINSOCK2_H
+# include <winsock2.h>
+# include <ws2tcpip.h>
+#endif
 #ifdef HAVE_SYS_TYPES_H
 # include <sys/types.h>
 #endif
@@ -812,14 +829,14 @@ macro(BRLCAD_FUNCTION_EXISTS function)
       # get the cppflags once, the first time we test
       standard_header_cppflags(have_header_cppflags)
     endif("${have_header_cppflags}" STREQUAL "")
-    set(CMAKE_REQUIRED_DEFINITIONS "${have_header_cppflags} ${CMAKE_REQUIRED_DEFINITIONS}")
+    if(have_header_cppflags)
+      separate_arguments(_header_definitions NATIVE_COMMAND "${have_header_cppflags}")
+      list(APPEND CMAKE_REQUIRED_DEFINITIONS ${_header_definitions})
+      unset(_header_definitions)
+    endif()
 
     # First (permissive) test
     check_function_exists(${function} HAVE_${var})
-
-    # Now, restore the C flags - any subsequent tests will be done using the
-    # parent C_FLAGS environment.
-    set(CMAKE_C_FLAGS "${CMAKE_C_FLAGS_TMP}")
 
     if(HAVE_${var})
       # Test if the function is declared.This will set the HAVE_DECL_${var}
@@ -827,35 +844,33 @@ macro(BRLCAD_FUNCTION_EXISTS function)
       # written to the CONFIG_H_FILE - the caller must do so if they want to
       # capture the results.
       if(NOT DEFINED HAVE_DECL_${var})
-        if(NOT MSVC)
-          if(NOT "${${var}_DECL_TEST_SRCS}" STREQUAL "")
-            if(ENABLE_ALL_CXX_COMPILE)
-              check_cxx_source_compiles("${${${var}_DECL_TEST_SRCS}}" HAVE_DECL_${var})
-            else(ENABLE_ALL_CXX_COMPILE)
-              check_c_source_compiles("${${${var}_DECL_TEST_SRCS}}" HAVE_DECL_${var})
-            endif(ENABLE_ALL_CXX_COMPILE)
-          else(NOT "${${var}_DECL_TEST_SRCS}" STREQUAL "")
-            if(ENABLE_ALL_CXX_COMPILE)
-              check_cxx_source_compiles(
-                "${standard_header_template}\nint main(void) {(void)${function}; return 0;}"
-                HAVE_DECL_${var}
-              )
-            else(ENABLE_ALL_CXX_COMPILE)
-              check_c_source_compiles(
-                "${standard_header_template}\nint main(void) {(void)${function}; return 0;}"
-                HAVE_DECL_${var}
-              )
-            endif(ENABLE_ALL_CXX_COMPILE)
-          endif(NOT "${${var}_DECL_TEST_SRCS}" STREQUAL "")
-        else()
-          # Note - config_win.h (and probably other issues) make the decl tests
-          # a no-go with Visual Studio - punt until the larger issues are
-          # sorted out.
-          set(HAVE_DECL_${var} 1)
-        endif(NOT MSVC)
+        if(NOT "${${var}_DECL_TEST_SRCS}" STREQUAL "")
+          if(ENABLE_ALL_CXX_COMPILE)
+            check_cxx_source_compiles("${${${var}_DECL_TEST_SRCS}}" HAVE_DECL_${var})
+          else(ENABLE_ALL_CXX_COMPILE)
+            check_c_source_compiles("${${${var}_DECL_TEST_SRCS}}" HAVE_DECL_${var})
+          endif(ENABLE_ALL_CXX_COMPILE)
+        else(NOT "${${var}_DECL_TEST_SRCS}" STREQUAL "")
+          if(ENABLE_ALL_CXX_COMPILE)
+            check_cxx_source_compiles(
+              "${standard_header_template}\nint main(void) {(void)${function}; return 0;}"
+              HAVE_DECL_${var}
+            )
+          else(ENABLE_ALL_CXX_COMPILE)
+            check_c_source_compiles(
+              "${standard_header_template}\nint main(void) {(void)${function}; return 0;}"
+              HAVE_DECL_${var}
+            )
+          endif(ENABLE_ALL_CXX_COMPILE)
+        endif(NOT "${${var}_DECL_TEST_SRCS}" STREQUAL "")
         set(HAVE_DECL_${var} ${HAVE_DECL_${var}} CACHE BOOL "Cache decl test result")
         mark_as_advanced(HAVE_DECL_${var})
       endif(NOT DEFINED HAVE_DECL_${var})
+
+      # Declaration checks only establish whether an interface is visible.
+      # Project warning policy must not turn a declared, deprecated interface
+      # into a false negative.  Restore it before behavioral checks.
+      set(CMAKE_C_FLAGS "${CMAKE_C_FLAGS_TMP}")
 
       # If we have sources supplied for the purpose, test if the function is working.
       if(NOT "${${var}_COMPILE_TEST_SRCS}" STREQUAL "")
@@ -875,6 +890,8 @@ macro(BRLCAD_FUNCTION_EXISTS function)
           mark_as_advanced(HAVE_WORKING_${var})
         endif(NOT DEFINED HAVE_WORKING_${var})
       endif(NOT "${${var}_COMPILE_TEST_SRCS}" STREQUAL "")
+    else(HAVE_${var})
+      set(CMAKE_C_FLAGS "${CMAKE_C_FLAGS_TMP}")
     endif(HAVE_${var})
 
     cmake_pop_check_state()
@@ -956,6 +973,9 @@ macro(BRLCAD_TYPE_SIZE typename headers)
 
   # Produce config.h lines as appropriate
   if(CONFIG_H_FILE AND ${testvar})
+    # Header-qualified retries use a distinct cache variable, but callers need
+    # the canonical HAVE_<TYPE> value to reflect any successful check.
+    set(HAVE_${var} ${${testvar}})
     brlcad_deferred_define("HAVE_${var} 1")
     brlcad_deferred_define("SIZEOF_${var} ${${testvar}}")
   endif(CONFIG_H_FILE AND ${testvar})
@@ -1227,6 +1247,237 @@ int main(void)
     return()
   endif()
 endfunction()
+
+###
+# Append native Windows CRT compatibility definitions to the generated config
+# header.  Capability macros come from configure probes; this section only
+# adapts names and constants needed by portable project code.
+###
+function(brlcad_append_native_windows_config)
+  if(NOT WIN32 OR MINGW)
+    return()
+  endif()
+
+  config_h_append(BRLCAD [=[
+
+/* Native Windows CRT compatibility. */
+#if defined(_WIN32) && !defined(__CYGWIN__) && !defined(__MINGW32__)
+
+#include <ctype.h>
+#include <direct.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <io.h>
+#include <process.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/stat.h>
+
+#if defined(_MSC_VER)
+#  pragma warning(disable : 4127 4244 4312)
+#  if !defined(BRLCAD_MSVC_DEPRECATION_WARNINGS)
+#    pragma warning(disable : 4996)
+#  endif
+#endif
+
+/* Descriptor APIs use underscore-prefixed names in the Microsoft CRT. */
+#if !defined(__cplusplus)
+#  define access _access
+#  define chmod _chmod
+#  define creat _creat
+#  define dup _dup
+#  define dup2 _dup2
+#  define open _open
+#  define close _close
+#  define unlink _unlink
+#  if defined(HAVE__PIPE)
+#    define BRLCAD_PIPE_BUFFER_SIZE 4096
+#    define pipe(_fd) _pipe((_fd), BRLCAD_PIPE_BUFFER_SIZE, _O_BINARY)
+#  endif
+#  define read _read
+#  define tzset _tzset
+#  define umask _umask
+#  define write _write
+#endif
+
+#ifndef isatty
+#  define isatty _isatty
+#endif
+#ifndef setmode
+#  define setmode _setmode
+#endif
+#ifndef execl
+#  define execl _execl
+#endif
+#ifndef execvp
+#  define execvp _execvp
+#endif
+#ifndef fdopen
+#  define fdopen _fdopen
+#endif
+#ifndef fileno
+#  define fileno _fileno
+#endif
+#ifndef getpid
+#  define getpid _getpid
+#endif
+#ifndef isascii
+#  define isascii __isascii
+#endif
+#ifndef pclose
+#  define pclose _pclose
+#endif
+#ifndef popen
+#  define popen _popen
+#endif
+#ifndef putenv
+#  define putenv _putenv
+#endif
+#ifndef strcasecmp
+#  define strcasecmp _stricmp
+#endif
+#ifndef strncasecmp
+#  define strncasecmp _strnicmp
+#endif
+#ifndef strdup
+#  define strdup _strdup
+#endif
+#ifndef getcwd
+#  define getcwd _getcwd
+#endif
+#ifndef chdir
+#  define chdir _chdir
+#endif
+
+#ifndef HAVE_PID_T
+typedef int pid_t;
+#endif
+#ifndef HAVE_SOCKLEN_T
+typedef int socklen_t;
+#endif
+#ifndef HAVE_GID_T
+typedef unsigned int gid_t;
+#endif
+#ifndef HAVE_UID_T
+typedef unsigned int uid_t;
+#endif
+#ifndef HAVE_MODE_T
+typedef int mode_t;
+#endif
+
+#ifndef S_IFMT
+#  define S_IFMT _S_IFMT
+#endif
+#ifndef S_IREAD
+#  define S_IREAD _S_IREAD
+#endif
+#ifndef S_IWRITE
+#  define S_IWRITE _S_IWRITE
+#endif
+#ifndef S_IEXEC
+#  define S_IEXEC _S_IEXEC
+#endif
+#ifndef S_IRUSR
+#  define S_IRUSR S_IREAD
+#endif
+#ifndef S_IWUSR
+#  define S_IWUSR S_IWRITE
+#endif
+#ifndef S_IXUSR
+#  define S_IXUSR S_IEXEC
+#endif
+#ifndef S_IRWXU
+#  define S_IRWXU (S_IRUSR | S_IWUSR | S_IXUSR)
+#endif
+#ifndef S_IRGRP
+#  define S_IRGRP (S_IRUSR >> 3)
+#endif
+#ifndef S_IWGRP
+#  define S_IWGRP (S_IWUSR >> 3)
+#endif
+#ifndef S_IXGRP
+#  define S_IXGRP (S_IXUSR >> 3)
+#endif
+#ifndef S_IRWXG
+#  define S_IRWXG (S_IRWXU >> 3)
+#endif
+#ifndef S_IROTH
+#  define S_IROTH (S_IRUSR >> 6)
+#endif
+#ifndef S_IWOTH
+#  define S_IWOTH (S_IWUSR >> 6)
+#endif
+#ifndef S_IXOTH
+#  define S_IXOTH (S_IXUSR >> 6)
+#endif
+#ifndef S_IRWXO
+#  define S_IRWXO (S_IRWXU >> 6)
+#endif
+
+#ifndef O_APPEND
+#  define O_APPEND _O_APPEND
+#endif
+#ifndef O_BINARY
+#  define O_BINARY _O_BINARY
+#endif
+#ifndef O_CREAT
+#  define O_CREAT _O_CREAT
+#endif
+#ifndef O_EXCL
+#  define O_EXCL _O_EXCL
+#endif
+#ifndef O_RDONLY
+#  define O_RDONLY _O_RDONLY
+#endif
+#ifndef O_RDWR
+#  define O_RDWR _O_RDWR
+#endif
+#ifndef O_TRUNC
+#  define O_TRUNC _O_TRUNC
+#endif
+#ifndef O_WRONLY
+#  define O_WRONLY _O_WRONLY
+#endif
+
+#ifndef R_OK
+#  define R_OK 4
+#endif
+#ifndef W_OK
+#  define W_OK 2
+#endif
+#ifndef X_OK
+#  define X_OK 1
+#endif
+#ifndef F_OK
+#  define F_OK 0
+#endif
+
+#ifndef STDIN_FILENO
+#  ifdef _STDIN_FILENO
+#    define STDIN_FILENO _STDIN_FILENO
+#  else
+#    define STDIN_FILENO _fileno(stdin)
+#  endif
+#endif
+#ifndef STDOUT_FILENO
+#  ifdef _STDOUT_FILENO
+#    define STDOUT_FILENO _STDOUT_FILENO
+#  else
+#    define STDOUT_FILENO _fileno(stdout)
+#  endif
+#endif
+#ifndef STDERR_FILENO
+#  ifdef _STDERR_FILENO
+#    define STDERR_FILENO _STDERR_FILENO
+#  else
+#    define STDERR_FILENO _fileno(stderr)
+#  endif
+#endif
+
+#endif /* native Windows */
+]=])
+endfunction(brlcad_append_native_windows_config)
 
 ###
 # See if the compiler supports the C99 %z print specifier for size_t.

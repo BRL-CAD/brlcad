@@ -511,14 +511,9 @@ Generic platform checks (e.g. #ifdef unix, #ifdef _WIN32) are highly
 discouraged and should generally not be used.  Replace system checks
 with tests for the actual facility being utilized instead.
 
-The Windows platform utilizes its own manually-generated configure
-results header (include/config_win.h) that has to be manually updated
-if new tests are added to the CMake build logic.
-
 Only the BRL-CAD sources should include and utilize the common.h
-header.  They should not include brlcad_config.h or config_win.h
-directly.  If used, the common.h header should be listed before any
-system headers.
+header.  They should not include brlcad_config.h directly.  If used,
+the common.h header should be listed before any system headers.
 
 Language Compliance:
 

@@ -48,9 +48,9 @@
 #  include <sys/stat.h>
 #endif
 
-#ifdef HAVE_WINSOCK_H
+#ifdef HAVE_WINSOCK2_H
 #  include <process.h>
-#  include <winsock.h>
+#  include <winsock2.h>
 #else
 #  include <sys/socket.h>
 #  include <sys/ioctl.h>	/* for FIONBIO */
@@ -125,7 +125,7 @@ struct pkg_conn *pkg_open_fds(int rfd, int wfd, const struct pkg_switch *switchp
 /* XXX is this really necessary?  the _read() and _write()
  * compatibility macros should take care of this.
  */
-#ifdef HAVE_WINSOCK_H
+#ifdef HAVE_WINSOCK2_H
 static int _pkg_read_win(int d, void *buf, int nbytes) {
     intptr_t osfd = _get_osfhandle(d);
     HANDLE h = (HANDLE)osfd;
@@ -362,7 +362,7 @@ _pkg_io_read(struct pkg_conn *pc, void *buf, size_t n)
 {
     if (pc->pkc_tls_read)
 	return (ssize_t)pc->pkc_tls_read(pc->pkc_tls_ctx, buf, n);
-#ifdef HAVE_WINSOCK_H
+#ifdef HAVE_WINSOCK2_H
     /* pkc_fd is a WinSock SOCKET stored as int.  _get_osfhandle() must NOT
      * be called with a raw SOCKET value — on modern Windows it invokes
      * _invalid_parameter_noinfo_noreturn() which calls __fastfail() and
@@ -406,7 +406,7 @@ _pkg_io_write(struct pkg_conn *pc, const void *buf, size_t n)
 {
     if (pc->pkc_tls_write)
 	return (ssize_t)pc->pkc_tls_write(pc->pkc_tls_ctx, buf, n);
-#ifdef HAVE_WINSOCK_H
+#ifdef HAVE_WINSOCK2_H
     /* Same reasoning as _pkg_io_read: pkc_fd is a WinSock SOCKET; must use
      * send() directly rather than PKG_SEND/_get_osfhandle().               */
     if (pc->pkc_tx_kind == 1)
@@ -544,7 +544,7 @@ struct pkg_conn *
 pkg_adopt_socket(int fd, const struct pkg_switch *switchp, pkg_errlog errlog)
 {
     struct pkg_conn *pc;
-#ifdef HAVE_WINSOCK_H
+#ifdef HAVE_WINSOCK2_H
     WORD wVersionRequested;
     WSADATA wsaData;
 #endif
@@ -555,7 +555,7 @@ pkg_adopt_socket(int fd, const struct pkg_switch *switchp, pkg_errlog errlog)
     if (errlog == NULL)
 	errlog = _pkg_errlog;
 
-#ifdef HAVE_WINSOCK_H
+#ifdef HAVE_WINSOCK2_H
     /* WSAStartup is reference-counted; safe to call once per pkg_conn. */
     wVersionRequested = MAKEWORD(1, 1);
     if (WSAStartup(wVersionRequested, &wsaData) != 0) {
@@ -565,7 +565,7 @@ pkg_adopt_socket(int fd, const struct pkg_switch *switchp, pkg_errlog errlog)
 #endif
 
     pc = _pkg_makeconn(fd, switchp, errlog);
-#ifdef HAVE_WINSOCK_H
+#ifdef HAVE_WINSOCK2_H
     if (pc == PKC_ERROR || pc == PKC_NULL)
 	WSACleanup();
 #endif
@@ -714,7 +714,7 @@ pkg_open(const char *host, const char *service, const char *protocol, const char
     if (strlen(host) == 5 && !strncmp(host, "STDIO", 5)) {
 	return _pkg_makeconn(PKG_STDIO_MODE, switchp, errlog);
     }
-#ifdef HAVE_WINSOCK_H
+#ifdef HAVE_WINSOCK2_H
     LPHOSTENT lpHostEntry;
     SOCKET netfd;
     SOCKADDR_IN saServer;
@@ -746,7 +746,7 @@ pkg_open(const char *host, const char *service, const char *protocol, const char
     if (errlog == NULL)
 	errlog = _pkg_errlog;
 
-#ifdef HAVE_WINSOCK_H
+#ifdef HAVE_WINSOCK2_H
     wVersionRequested = MAKEWORD(1, 1);
     if (WSAStartup(wVersionRequested, &wsaData) != 0) {
 	_pkg_perror(errlog, "pkg_open: could not find a usable WinSock DLL");
@@ -856,7 +856,7 @@ pkg_open(const char *host, const char *service, const char *protocol, const char
 
     if (connect(netfd, addr, addrlen) < 0) {
 	_pkg_perror(errlog, "pkg_open: client connect");
-#ifdef HAVE_WINSOCK_H
+#ifdef HAVE_WINSOCK2_H
 	(void)closesocket(netfd);
 #else
 	(void)close(netfd);
@@ -875,7 +875,7 @@ static int
 _pkg_permserver_impl(struct in_addr iface, const char *service, const char *protocol, int backlog, void (*errlog)(const char *msg))
 {
     struct servent *sp;
-#ifdef HAVE_WINSOCK_H
+#ifdef HAVE_WINSOCK2_H
     SOCKET pkg_listenfd;
     SOCKADDR_IN saServer;
     WORD wVersionRequested;		/* initialize Windows socket networking, increment reference count */
@@ -907,7 +907,7 @@ _pkg_permserver_impl(struct in_addr iface, const char *service, const char *prot
     if (errlog == NULL)
 	errlog = _pkg_errlog;
 
-#ifdef HAVE_WINSOCK_H
+#ifdef HAVE_WINSOCK2_H
     wVersionRequested = MAKEWORD(1, 1);
     if (WSAStartup(wVersionRequested, &wsaData) != 0) {
 	_pkg_perror(errlog, "pkg_open: could not find a usable WinSock DLL");
@@ -956,7 +956,7 @@ _pkg_permserver_impl(struct in_addr iface, const char *service, const char *prot
 
     return (int)pkg_listenfd;
 
-#else /* !HAVE_WINSOCK_H */
+#else /* !HAVE_WINSOCK2_H */
 
     memset((char *)&sinme, 0, sizeof(sinme));
 
@@ -1047,7 +1047,7 @@ _pkg_permserver_impl(struct in_addr iface, const char *service, const char *prot
 
     if (bind(pkg_listenfd, addr, addrlen) < 0) {
 	_pkg_perror(errlog, "pkg_permserver: bind");
-#  ifdef HAVE_WINSOCK_H
+#  ifdef HAVE_WINSOCK2_H
 	(void)closesocket(pkg_listenfd);
 #  else
 	close(pkg_listenfd);
@@ -1058,7 +1058,7 @@ _pkg_permserver_impl(struct in_addr iface, const char *service, const char *prot
     if (backlog > 5)  backlog = 5;
     if (listen(pkg_listenfd, backlog) < 0) {
 	_pkg_perror(errlog, "pkg_permserver: listen");
-#  ifdef HAVE_WINSOCK_H
+#  ifdef HAVE_WINSOCK2_H
 	(void)closesocket(pkg_listenfd);
 #  else
 	close(pkg_listenfd);
@@ -1066,7 +1066,7 @@ _pkg_permserver_impl(struct in_addr iface, const char *service, const char *prot
 	return -1;
     }
     return pkg_listenfd;
-#endif /* HAVE_WINSOCK_H */
+#endif /* HAVE_WINSOCK2_H */
 }
 
 
@@ -1083,7 +1083,7 @@ pkg_permserver(const char *service, const char *protocol, int backlog, void (*er
 static int
 pkg_set_nonblocking(int fd, int enabled)
 {
-#  ifdef HAVE_WINSOCK_H
+#  ifdef HAVE_WINSOCK2_H
     u_long mode = (u_long)enabled;
     int result = ioctlsocket((SOCKET)(uintptr_t)fd, FIONBIO, &mode);
     if (result == SOCKET_ERROR)
@@ -1105,7 +1105,7 @@ pkg_getclient(int fd, const struct pkg_switch *switchp, void (*errlog)(const cha
 	return _pkg_makeconn(fd, switchp, errlog);
     }
     int s2;
-#ifdef HAVE_WINSOCK_H
+#ifdef HAVE_WINSOCK2_H
     WORD wVersionRequested;		/* initialize Windows socket networking, increment reference count */
     WSADATA wsaData;
 #endif
@@ -1122,7 +1122,7 @@ pkg_getclient(int fd, const struct pkg_switch *switchp, void (*errlog)(const cha
     if (errlog == NULL)
 	errlog = _pkg_errlog;
 
-#ifdef HAVE_WINSOCK_H
+#ifdef HAVE_WINSOCK2_H
     wVersionRequested = MAKEWORD(1, 1);
     if (WSAStartup(wVersionRequested, &wsaData) != 0) {
 	_pkg_perror(errlog, "pkg_open: could not find a usable WinSock DLL");
@@ -1137,7 +1137,7 @@ pkg_getclient(int fd, const struct pkg_switch *switchp, void (*errlog)(const cha
 
     do  {
 	errno = 0;
-#ifdef HAVE_WINSOCK_H
+#ifdef HAVE_WINSOCK2_H
 	s2 = accept(fd, (struct sockaddr *)NULL, NULL);
 #else
 	s2 = accept(fd, (struct sockaddr *)NULL, NULL);
@@ -1145,7 +1145,7 @@ pkg_getclient(int fd, const struct pkg_switch *switchp, void (*errlog)(const cha
 	if (s2 < 0) {
 	    if (errno == EINTR)
 		continue;
-#ifdef HAVE_WINSOCK_H
+#ifdef HAVE_WINSOCK2_H
 		errno = WSAGetLastError();
 	    if (errno == WSAEWOULDBLOCK)
 		return PKC_NULL;
@@ -1154,7 +1154,7 @@ pkg_getclient(int fd, const struct pkg_switch *switchp, void (*errlog)(const cha
 		return PKC_NULL;
 #endif
 	    _pkg_perror(errlog, "pkg_getclient: accept");
-#ifdef HAVE_WINSOCK_H
+#ifdef HAVE_WINSOCK2_H
 		char msgbuf[256] = { '\0' };
 		FormatMessage(FORMAT_MESSAGE_FROM_SYSTEM | FORMAT_MESSAGE_IGNORE_INSERTS, NULL, errno, MAKELANGID(LANG_NEUTRAL, SUBLANG_DEFAULT), msgbuf, sizeof(msgbuf), NULL);
 		_pkg_perror(errlog, (char *)msgbuf);
@@ -1215,7 +1215,7 @@ pkg_close(struct pkg_conn *pc)
 	    pc->pkc_tls_free(pc->pkc_tls_ctx);
 	pc->pkc_tls_ctx = NULL;
 	if (pc->pkc_listen_fd >= 0) {
-#ifdef HAVE_WINSOCK_H
+#ifdef HAVE_WINSOCK2_H
 	    (void)closesocket(pc->pkc_listen_fd);
 #else
 	    (void)close(pc->pkc_listen_fd);
@@ -1223,13 +1223,13 @@ pkg_close(struct pkg_conn *pc)
 	    pc->pkc_listen_fd = -1;
 	}
 	if (pc->pkc_fd >= 0 && pc->pkc_owns_fd) {
-#ifdef HAVE_WINSOCK_H
+#ifdef HAVE_WINSOCK2_H
 	    (void)closesocket(pc->pkc_fd);
 #else
 	    (void)close(pc->pkc_fd);
 #endif
 	}
-#ifdef HAVE_WINSOCK_H
+#ifdef HAVE_WINSOCK2_H
 	WSACleanup();
 #endif
     }
@@ -2272,7 +2272,7 @@ pkg_suckin(struct pkg_conn *pc)
 	    ret = 0;	/* EOF */
 	    goto out;
 	}
-#ifndef HAVE_WINSOCK_H
+#ifndef HAVE_WINSOCK2_H
 	_pkg_perror(pc->pkc_errlog, "pkg_suckin: read");
 	snprintf(_pkg_errbuf, MAX_PKG_ERRBUF_SIZE, "pkg_suckin: read(%d, %p, %ld) ret=%d inbuf=%p, inend=%d\n",
 		 pc->pkc_fd, (void *)(&pc->pkc_inbuf[pc->pkc_inend]), (long)avail,
@@ -2378,7 +2378,7 @@ have_lfd:
 	    CloseHandle(pipe_h);
 	else
 #endif
-#ifdef HAVE_WINSOCK_H
+#ifdef HAVE_WINSOCK2_H
 	closesocket(lfd);
 #else
 	close(lfd);
@@ -2503,7 +2503,7 @@ pkg_listener_close(pkg_listener_t *L)
     }
 #endif
     if (L->fd >= 0) {
-#ifdef HAVE_WINSOCK_H
+#ifdef HAVE_WINSOCK2_H
 	closesocket(L->fd);
 #else
 	close(L->fd);

@@ -63,9 +63,6 @@
 #if !defined(HAVE_DECL_FDOPEN) && !defined(fdopen)
 extern FILE *fdopen(int fd, const char *mode);
 #endif
-#if !defined(HAVE_DECL_VFORK) && !defined(vfork)
-extern pid_t vfork(void);
-#endif
 #if !defined(HAVE_DECL_FCHMOD) && !defined(fchmod)
 extern int fchmod(int fd, mode_t mode);
 #endif
@@ -115,14 +112,6 @@ extern int gettimeofday(struct timeval *, void *);
 #include "./tls_wrap.h"
 #include "brlcad_ident.h"
 
-
-#ifndef HAVE_VFORK
-#  ifdef HAVE_FORK
-#    define vfork fork
-#  else
-#    define vfork() -1
-#  endif
-#endif
 
 #define REMRT_TCP_DEFAULT_PORT 4446
 #define REMRT_TLS_ENV "REMRT_TLS"

@@ -51,7 +51,7 @@ bu_gethostname(char *result, size_t hostlen)
 
     result[0] = '\0';
 
-#ifdef HAVE_WINSOCK_H
+#ifdef HAVE_WINSOCK2_H
     /**
      * Windows requires winsock networking library be initialized
      * before the hostname can be retrieved.
@@ -65,7 +65,8 @@ bu_gethostname(char *result, size_t hostlen)
     /* METHOD 1: use gethostname() */
 #ifdef HAVE_GETHOSTNAME
     if (BU_STR_EMPTY(hostname)) {
-	(void)gethostname(hostname, MAXPATHLEN - 1);
+	if (gethostname(hostname, MAXPATHLEN - 1) != 0)
+	    hostname[0] = '\0';
 	hostname[MAXPATHLEN - 1] = '\0';
     }
 #endif
@@ -93,20 +94,20 @@ bu_gethostname(char *result, size_t hostlen)
      * exactly what we're wanting, but close enough if gethostname()
      * failed for some reason.
      */
-#ifdef HAVE_WINSOCK_H
+#ifdef HAVE_WINDOWS_H
     if (BU_STR_EMPTY(hostname)) {
 	DWORD length = (DWORD)sizeof(hostname);
 	if (!GetComputerNameA(hostname, &length))
 	    hostname[0] = '\0';
     }
-#endif /* HAVE_WINSOCK_H */
+#endif /* HAVE_WINDOWS_H */
 
     if (BU_STR_EMPTY(hostname)) {
 	/* non-NULL fallback */
 	bu_strlcpy(hostname, "unknown", sizeof(hostname));
     }
 
-#ifdef HAVE_WINSOCK_H
+#ifdef HAVE_WINSOCK2_H
     if (winsock_started)
 	WSACleanup();
 #endif

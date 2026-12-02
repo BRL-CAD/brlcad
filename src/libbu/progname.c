@@ -71,8 +71,8 @@ _bu_progname_raw(void)
     return (const char *)bu_progname;
 }
 
-const char *
-bu_argv0_full_path(void)
+static const char *
+bu_argv0_full_path_impl(void)
 {
     static char buffer[MAXPATHLEN] = {0};
     char tbuf[MAXPATHLEN] = {0};
@@ -152,6 +152,13 @@ bu_argv0_full_path(void)
 
 
 const char *
+bu_argv0_full_path(void)
+{
+    return bu_argv0_full_path_impl();
+}
+
+
+const char *
 bu_getprogname(void)
 {
     /* this static buffer is needed so we don't have to write into
@@ -176,6 +183,11 @@ bu_getprogname(void)
 	if (!name)
 	    name = bu_progname;
     }
+#endif
+
+#ifdef HAVE_WINDOWS_H
+    if (name[0] == '\0')
+	name = bu_argv0_full_path_impl();
 #endif
 
     /* want just the basename from paths, otherwise default result */

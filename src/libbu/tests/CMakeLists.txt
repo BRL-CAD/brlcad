@@ -131,6 +131,9 @@ validate_style("${bu_test_srcs}" bu_test)
 
 brlcad_addexec(bu_sscanf test_sscanf.c libbu TEST)
 brlcad_addexec(bu_gethostname test_gethostname.c libbu TEST)
+set_source_files_properties(test_config.c PROPERTIES NO_CXX_COMPILE TRUE)
+brlcad_addexec(bu_config_c test_config.c libbu TEST)
+brlcad_addexec(bu_config_cxx test_config.cpp libbu TEST)
 brlcad_add_test(NAME bu_argv COMMAND bu_test test_argv)
 brlcad_add_test(NAME bu_backtrace COMMAND bu_test test_backtrace)
 brlcad_add_test(NAME bu_bomb COMMAND bu_test test_bomb "$<TARGET_FILE:bu_test>")
@@ -143,6 +146,8 @@ brlcad_add_test(NAME bu_list_contracts COMMAND bu_test test_list contracts)
 brlcad_add_test(NAME bu_sscanf_compare COMMAND bu_sscanf)
 brlcad_add_test(NAME bu_scan_fastf_t COMMAND bu_test test_scan)
 brlcad_add_test(NAME bu_gethostname_lookup COMMAND bu_gethostname)
+brlcad_add_test(NAME bu_config_c COMMAND bu_config_c)
+brlcad_add_test(NAME bu_config_cxx COMMAND bu_config_cxx)
 
 
 #
@@ -909,6 +914,8 @@ add_subdirectory(dylib)
 cmakefiles(
   CMakeLists.txt
   test_api.h
+  test_config.c
+  test_config.cpp
   bu_test.cpp.in
   dylib/CMakeLists.txt
   dylib/README.txt
