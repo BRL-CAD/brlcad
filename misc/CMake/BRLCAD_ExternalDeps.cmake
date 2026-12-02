@@ -2269,6 +2269,11 @@ function(find_package_opengl)
     if (HAVE_GL_GL_H)
       brlcad_deferred_define("HAVE_GL_GL_H 1")
     endif()
+    # Apple's OpenGL framework provides OpenGL/gl.h instead of GL/gl.h.
+    check_include_files(OpenGL/gl.h HAVE_OPENGL_GL_H)
+    if (HAVE_OPENGL_GL_H)
+      brlcad_deferred_define("HAVE_OPENGL_GL_H 1")
+    endif()
     check_include_files(gl/device.h HAVE_GL_DEVICE_H)
     if (HAVE_GL_DEVICE_H)
       brlcad_deferred_define("HAVE_GL_DEVICE_H 1")
@@ -2285,10 +2290,6 @@ function(find_package_opengl)
 
     if(USING_X11 AND TARGET OpenGL::GLX)
       brlcad_deferred_define("HAVE_GL_GLX_H 1")
-    endif()
-
-    if(OPENGL_USING_FRAMEWORK)
-      brlcad_deferred_define("HAVE_OPENGL_GL_H 1")
     endif()
 
   endif()
