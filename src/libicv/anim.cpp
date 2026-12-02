@@ -854,9 +854,10 @@ extern "C" {
 		    f.delay_usec = (uint32_t)(aapng.frames[i].delay.seconds() * 1000000.0);
 		    anim->frames.push_back(f);
 		}
-	    if (!anim->frames.empty() && anim->frames[0].delay_usec)
-		anim->fps = std::max(1, static_cast<int>(1000000u /
-		    anim->frames[0].delay_usec));
+		if (!anim->frames.empty() && anim->frames[0].delay_usec) {
+		    anim->fps = std::max(1, static_cast<int>(1000000u /
+			anim->frames[0].delay_usec));
+		}
 		return anim;
 	    } catch (const std::exception &e) {
 		bu_log("icv_anim_read (APNG): Exception parsing file '%s': %s\n", filename, e.what());

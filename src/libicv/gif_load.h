@@ -212,7 +212,9 @@ GIF_EXTR long GIF_Load(void *data, long size,
         uint8_t tran;        /** transparent color index                  **/
     } *egch = 0;
     #pragma pack(pop)
-    struct GIF_WHDR wtmp, whdr = {0}; /** GIF struct: user-facing / internal **/
+    struct GIF_WHDR wtmp, whdr = { /** GIF struct: user-facing / internal **/
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0
+    };
     long mark = 0, blen; /** current GIF chunk mark / bytes of data left **/
     unsigned long fmax; /** maximum frame buffer size **/
     uint8_t *buff; /** the main data buffer **/
