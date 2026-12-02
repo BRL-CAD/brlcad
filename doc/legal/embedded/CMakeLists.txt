@@ -21,6 +21,7 @@ brlcad_manage_files(earcut.txt                 ${DOC_DIR}/legal/embedded TRIGGER
 brlcad_manage_files(Eigen.txt                  ${DOC_DIR}/legal/embedded TRIGGER libbg)
 brlcad_manage_files(fnmatch.txt                ${DOC_DIR}/legal/embedded TRIGGER libbu)
 brlcad_manage_files(fontstash.txt              ${DOC_DIR}/legal/embedded TRIGGER libdm)
+brlcad_manage_files(gears_animation.txt        ${DOC_DIR}/legal/embedded TRIGGER libicv)
 brlcad_manage_files(gif_load.txt               ${DOC_DIR}/legal/embedded TRIGGER libicv)
 brlcad_manage_files(osifont.txt                ${DOC_DIR}/legal/embedded TRIGGER librt)
 brlcad_manage_files(fort.txt                   ${DOC_DIR}/legal/embedded TRIGGER libbu)

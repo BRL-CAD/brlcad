@@ -248,7 +248,8 @@ static inline int msf_imax(int a, int b) { return b < a? a : b; }
 /// Frame Cooking                                                                                                    ///
 ////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
 
-#if (defined (__SSE2__) || defined (_M_X64) || _M_IX86_FP == 2) && !defined(MSF_GIF_NO_SSE2)
+#if (defined(__SSE2__) || defined(_M_X64) || (defined(_M_IX86_FP) && _M_IX86_FP == 2)) && !defined(MSF_GIF_NO_SSE2)
+#define MSF_GIF_USE_SSE2
 #include <emmintrin.h>
 #endif
 
@@ -296,7 +297,7 @@ static void msf_cook_frame(MsfCookedFrame * frame, uint8_t * raw, uint8_t * used
         MsfTimeLoop("cook") for (int y = 0; y < height; ++y) {
             int x = 0;
 
-            #if (defined (__SSE2__) || defined (_M_X64) || _M_IX86_FP == 2) && !defined(MSF_GIF_NO_SSE2)
+            #ifdef MSF_GIF_USE_SSE2
                 __m128i k = _mm_loadu_si128((__m128i *) &ditherKernel[(y & 3) * 4]);
                 __m128i k2 = _mm_or_si128(_mm_srli_epi32(k, rbits), _mm_slli_epi32(_mm_srli_epi32(k, bbits), 16));
                 for (; x < width - 3; x += 4) {
