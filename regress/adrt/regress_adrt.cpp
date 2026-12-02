@@ -24,10 +24,12 @@
 #include "bu/file.h"
 #include "bu/process.h"
 #include "bu/snooze.h"
+#include "pkg.h"
 #include "rt/tie.h"
 
 #include "adrt.h"
 #include "camera.h"
+#include "protocol.h"
 #include "render_internal.h"
 
 #if defined(_WIN32) && !defined(__CYGWIN__)
@@ -187,6 +189,45 @@ start_process(const std::vector<const char *> &arguments)
     return process;
 }
 
+static void
+worker_rejected(struct pkg_conn *connection, char *buffer)
+{
+    bool *rejected = static_cast<bool *>(connection->pkc_server_data);
+    *rejected = true;
+    free(buffer);
+}
+
+static bool
+reject_incompatible_worker(int port)
+{
+    static const struct pkg_switch callbacks[] = {
+	{ADRT_WORKER_COMPLETE, worker_rejected, "ADRT worker rejection", nullptr},
+	{0, nullptr, nullptr, nullptr}
+    };
+    std::string service = std::to_string(port);
+    struct pkg_conn *connection = PKC_ERROR;
+    char hello[ADRT_PROTOCOL_HELLO_SIZE];
+    bool rejected = false;
+
+    for (int attempt = 0; attempt < CONNECT_RETRIES; ++attempt) {
+	connection = pkg_open("127.0.0.1", service.c_str(), "tcp", nullptr,
+	    nullptr, callbacks, nullptr);
+	if (connection != PKC_ERROR && connection != PKC_NULL)
+	    break;
+	bu_snooze(CONNECT_RETRY_USEC);
+    }
+    if (connection == PKC_ERROR || connection == PKC_NULL)
+	return false;
+
+    connection->pkc_server_data = &rejected;
+    adrt_protocol_pack_hello(hello, ADRT_ROLE_WORKER);
+    (void)pkg_pshort(hello + 4, ADRT_PROTOCOL_VERSION + 1);
+    if (pkg_send(ADRT_WORKER_HELLO, hello, sizeof(hello), connection) == (int)sizeof(hello))
+	(void)pkg_block(connection);
+    pkg_close(connection);
+    return rejected;
+}
+
 static bool
 wait_for_processes(struct bu_process *master, struct bu_process *slave)
 {
@@ -307,6 +348,9 @@ network_test(const options &opts)
 	goto cleanup;
     observer = connect_with_retry(observer_port);
     if (observer == TEST_INVALID_SOCKET)
+	goto cleanup;
+	stage = "worker protocol version rejection";
+    if (!reject_incompatible_worker(worker_port))
 	goto cleanup;
 	stage = "starting slave";
 	slave = start_process(slave_args);

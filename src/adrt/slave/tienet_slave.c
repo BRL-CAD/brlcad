@@ -19,64 +19,117 @@
  */
 /** @file tienet_slave.c
  *
- *  Comments -
- *      TIE Networking Slave
- *
+ * ADRT worker protocol client.
  */
 
 #include "common.h"
 
-/* system headers */
-#include "bio.h"
-#include "bsocket.h"
-#include "bnetwork.h"
 #include <stdlib.h>
-#include <string.h>
 
-/* public api headers */
+#include "pkg.h"
 #include "rt/tie.h"
 
-/* adrt headers */
 #include "adrt.h"
+#include "protocol.h"
 #include "tienet.h"
 
-/* local api headers */
 #include "./tienet_slave.h"
 
 
-void	tienet_slave_worker(int port, char *host);
-
-int	tienet_slave_ver_key;
-
-
-/* work function callback */
 typedef void tienet_slave_fcb_work_t(tienet_buffer_t *work, tienet_buffer_t *result);
-tienet_slave_fcb_work_t	*tienet_slave_fcb_work;
+static tienet_slave_fcb_work_t *tienet_slave_fcb_work;
 
-/* free function callback */
-typedef void tienet_slave_fcb_free_t(void);
-tienet_slave_fcb_free_t	*tienet_slave_fcb_free;
+struct tienet_slave_state {
+    tienet_buffer_t result;
+    int accepted;
+    int running;
+};
 
-void tienet_slave_init(int port, char *host,
-		       void fcb_work(tienet_buffer_t *work, tienet_buffer_t *result),
-		       void fcb_free(void),
-		       int ver_key)
+
+static void
+tienet_slave_hello_ack(struct pkg_conn *connection, char *buffer)
 {
-    if (tienet_init() != 0) {
-	fprintf(stderr, "unable to initialize networking, exiting.\n");
-	exit(1);
+    struct tienet_slave_state *state = (struct tienet_slave_state *)connection->pkc_server_data;
+
+    state->accepted = adrt_protocol_validate_hello(buffer, connection->pkc_len,
+	ADRT_ROLE_WORKER);
+    state->running = state->accepted;
+    free(buffer);
+}
+
+
+static void
+tienet_slave_work(struct pkg_conn *connection, char *buffer)
+{
+    struct tienet_slave_state *state = (struct tienet_slave_state *)connection->pkc_server_data;
+    tienet_buffer_t work = {(uint8_t *)buffer, (uint32_t)connection->pkc_len,
+	(uint32_t)connection->pkc_len};
+
+    if (!state->accepted) {
+	state->running = 0;
+	free(buffer);
+	return;
     }
 
+    tienet_slave_fcb_work(&work, &state->result);
+    if (state->result.ind &&
+	pkg_send(ADRT_WORKER_RESULT, (const char *)state->result.data,
+	    state->result.ind, connection) != (int)state->result.ind)
+	state->running = 0;
+    free(buffer);
+}
+
+
+static void
+tienet_slave_complete(struct pkg_conn *connection, char *buffer)
+{
+    struct tienet_slave_state *state = (struct tienet_slave_state *)connection->pkc_server_data;
+
+    state->running = 0;
+    free(buffer);
+}
+
+
+static void
+tienet_slave_worker(int port, const char *host)
+{
+    static const struct pkg_switch callbacks[] = {
+	{ADRT_WORKER_HELLO_ACK, tienet_slave_hello_ack, "ADRT worker hello", NULL},
+	{ADRT_WORKER_WORK, tienet_slave_work, "ADRT work", NULL},
+	{ADRT_WORKER_COMPLETE, tienet_slave_complete, "ADRT completion", NULL},
+	{0, NULL, NULL, NULL}
+    };
+    struct tienet_slave_state state = {{NULL, 0, 0}, 0, 1};
+    struct pkg_conn *connection;
+    char hello[ADRT_PROTOCOL_HELLO_SIZE];
+    char service[16];
+
+    snprintf(service, sizeof(service), "%d", port);
+    connection = pkg_open(host, service, "tcp", NULL, NULL, callbacks, NULL);
+    if (connection == PKC_ERROR || connection == PKC_NULL) {
+	fprintf(stderr, "cannot connect to master, exiting.\n");
+	return;
+    }
+    connection->pkc_server_data = &state;
+
+    adrt_protocol_pack_hello(hello, ADRT_ROLE_WORKER);
+    if (pkg_send(ADRT_WORKER_HELLO, hello, sizeof(hello), connection) != (int)sizeof(hello))
+	state.running = 0;
+
+    while (state.running && pkg_block(connection) >= 0)
+	;
+
+    pkg_close(connection);
+    TIENET_BUFFER_FREE(state.result);
+}
+
+
+void
+tienet_slave_init(int port, char *host,
+	void fcb_work(tienet_buffer_t *work, tienet_buffer_t *result),
+	void UNUSED(fcb_free)(void), int UNUSED(ver_key))
+{
     tienet_slave_fcb_work = fcb_work;
-    tienet_slave_fcb_free = fcb_free;
-
-
-    /* Store version key for comparison with version key on master */
-    tienet_slave_ver_key = ver_key;
-
-    /*
-     * If host is specified, connect to master, do work, shutdown.
-     */
 
     if (host[0]) {
 	tienet_slave_worker(port, host);
@@ -87,126 +140,9 @@ void tienet_slave_init(int port, char *host,
 }
 
 
-void tienet_slave_free(void)
+void
+tienet_slave_free(void)
 {
-}
-
-
-void tienet_slave_worker(int port, char *host) {
-    tienet_buffer_t result;
-    TIENET_BUFFER_INIT(result);
-    tienet_buffer_t buffer;
-    TIENET_BUFFER_INIT(buffer);
-#ifdef __cplusplus
-    struct sockaddr_in master = {};
-    struct sockaddr_in slave = {};
-#else
-    struct sockaddr_in master = {0};
-    struct sockaddr_in slave = {0};
-#endif
-    uint32_t master_address;
-    short op = 0;
-    uint32_t size = 0;
-    int slave_socket = 0;
-
-
-    /* Initialize res_buf to NULL for realloc'ing */
-    TIENET_BUFFER_INIT(result);
-    TIENET_BUFFER_INIT(buffer);
-
-    if (tienet_resolve(host, &master_address) != 0) {
-	fprintf(stderr, "unknown host: %s\n", host);
-	exit(1);
-    }
-
-    master.sin_family = AF_INET;
-    master.sin_addr.s_addr = master_address;
-    master.sin_port = htons(port);
-
-    /* Create a socket */
-    if ((slave_socket = socket(AF_INET, SOCK_STREAM, 0)) < 0) {
-	fprintf(stderr, "unable to create socket, exiting.\n");
-	exit(1);
-    }
-
-    /* Bind any available port number */
-    slave.sin_family = AF_INET;
-    slave.sin_addr.s_addr = htonl(INADDR_ANY);
-    slave.sin_port = htons(0);
-
-    if (bind(slave_socket, (struct sockaddr *)&slave, sizeof(slave)) < 0) {
-	fprintf(stderr, "unable to bind socket, exiting\n");
-	exit(1);
-    }
-
-    /* connect to master and request work */
-    if (connect(slave_socket, (struct sockaddr *)&master, sizeof(master)) < 0) {
-	fprintf(stderr, "cannot connect to master, exiting.\n");
-	exit(1);
-    }
-
-    /* receive endian of master (currently unused, kept for protocol compatibility) */
-    {
-	short tienet_endian;
-	if (tienet_recv(slave_socket, &tienet_endian, sizeof(short)))
-	    goto cleanup;
-    }
-
-    /* send version key, master will respond whether to continue or not */
-    if (tienet_send(slave_socket, &tienet_slave_ver_key, sizeof(int)))
-	goto cleanup;
-
-    /* If version mismatch then exit */
-    if (tienet_recv(slave_socket, &op, sizeof(short)))
-	goto cleanup;
-    if (op == TN_OP_COMPLETE)
-	goto cleanup;
-
-    while (1) {
-	if (tienet_recv(slave_socket, &op, sizeof(short)))
-	    break;
-	if (op == TN_OP_SHUTDOWN || op == TN_OP_COMPLETE) {
-	    break;
-	} else {
-	    if (tienet_recv(slave_socket, &size, sizeof(uint32_t)))
-		break;
-	    TIENET_BUFFER_SIZE(buffer, size);
-	    if (tienet_recv(slave_socket, buffer.data, size))
-		break;
-	    buffer.ind = size;
-
-	    /* Process work and Generate Results */
-	    tienet_slave_fcb_work(&buffer, &result);
-
-	    if (!result.ind)
-		continue;
-
-	    /* Send the operation, result length, and result data. */
-	    TIENET_BUFFER_SIZE(buffer, result.ind + sizeof(short) + sizeof(uint32_t));
-
-	    buffer.ind = 0;
-
-	    /* Pack Operation Code */
-	    op = TN_OP_RESULT;
-	    TCOPY(short, &op, 0, buffer.data, buffer.ind);
-	    buffer.ind += sizeof(short);
-
-	    /* Pack Result Length */
-	    TCOPY(uint32_t, &result.ind, 0, buffer.data, buffer.ind);
-	    buffer.ind += sizeof(uint32_t);
-
-	    /* Pack Result Data */
-	    memcpy(&((char *)buffer.data)[buffer.ind], result.data, result.ind);
-	    buffer.ind += result.ind;
-	    if (tienet_send(slave_socket, buffer.data, buffer.ind))
-		break;
-	}
-    }
-
-cleanup:
-    tienet_close(slave_socket);
-    TIENET_BUFFER_FREE(result);
-    TIENET_BUFFER_FREE(buffer);
 }
 
 /*

@@ -1,6 +1,7 @@
 set(
   ADRT_MASTER_SOURCES
   ../tienet.c
+  ../protocol.c
   compnet.c
   dispatcher.c
   master.c
@@ -10,7 +11,7 @@ set(
 
 include_directories(${CMAKE_CURRENT_SOURCE_DIR}/.. ${CMAKE_CURRENT_SOURCE_DIR}/../librender)
 
-brlcad_addexec(adrt_master "${ADRT_MASTER_SOURCES}" "librt;${WINSOCK_LIB}")
+brlcad_addexec(adrt_master "${ADRT_MASTER_SOURCES}" "librt;libpkg;${WINSOCK_LIB}")
 
 set(
   adrt_master_ignore_files
