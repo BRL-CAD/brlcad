@@ -23,6 +23,8 @@
 #include "protocol.h"
 #include "render_internal.h"
 
+#include <zlib.h>
+
 #if SIZEOF_NETWORK_DOUBLE != ADRT_PROTOCOL_SCALAR_SIZE
 #  error "ADRT protocol requires eight-byte IEEE network doubles"
 #endif
@@ -475,23 +477,157 @@ adrt_decode_load(tienet_buffer_t *output, struct adrt_reader *reader)
 }
 
 void
-adrt_protocol_pack_hello(char *buffer, uint16_t role)
+adrt_protocol_pack_hello(char *buffer, uint16_t role, uint32_t capabilities)
 {
     (void)pkg_plong(buffer, ADRT_PROTOCOL_MAGIC);
     (void)pkg_pshort(buffer + 4, ADRT_PROTOCOL_VERSION);
     (void)pkg_pshort(buffer + 6, role);
+    (void)pkg_plong(buffer + 8, capabilities);
 }
 
 
 int
-adrt_protocol_validate_hello(const char *buffer, size_t size, uint16_t role)
+adrt_protocol_validate_hello(const char *buffer, size_t size, uint16_t role,
+	uint32_t *capabilities)
 {
     if (!buffer || size != ADRT_PROTOCOL_HELLO_SIZE)
 	return 0;
 
-    return pkg_glong((char *)buffer) == ADRT_PROTOCOL_MAGIC &&
-	pkg_gshort((char *)buffer + 4) == ADRT_PROTOCOL_VERSION &&
-	pkg_gshort((char *)buffer + 6) == role;
+    if (pkg_glong((char *)buffer) != ADRT_PROTOCOL_MAGIC ||
+	pkg_gshort((char *)buffer + 4) != ADRT_PROTOCOL_VERSION ||
+	pkg_gshort((char *)buffer + 6) != role)
+	return 0;
+    if (capabilities)
+	*capabilities = (uint32_t)pkg_glong((char *)buffer + 8);
+    return 1;
+}
+
+
+static void
+adrt_protocol_write_envelope(tienet_buffer_t *output, uint8_t encoding,
+	uint32_t payload_size)
+{
+    output->data[0] = encoding;
+    output->data[1] = 0;
+    (void)pkg_pshort((char *)output->data + 2,
+	ADRT_PROTOCOL_ENVELOPE_VERSION);
+    (void)pkg_plong((char *)output->data + 4, payload_size);
+}
+
+
+static int
+adrt_protocol_inflate(void *output, size_t output_size, const void *input,
+	size_t input_size)
+{
+    z_stream stream = {0};
+    int status;
+    int valid;
+
+    if (input_size > UINT_MAX || output_size > UINT_MAX)
+	return 0;
+    stream.next_in = (Bytef *)input;
+    stream.avail_in = (uInt)input_size;
+    stream.next_out = (Bytef *)output;
+    stream.avail_out = (uInt)output_size;
+    if (inflateInit(&stream) != Z_OK)
+	return 0;
+    status = inflate(&stream, Z_FINISH);
+    valid = status == Z_STREAM_END && !stream.avail_in &&
+	stream.total_out == output_size;
+    if (inflateEnd(&stream) != Z_OK)
+	valid = 0;
+    return valid;
+}
+
+
+int
+adrt_protocol_wrap_payload(tienet_buffer_t *output, const void *input,
+	size_t input_size, uint32_t capabilities)
+{
+    static const size_t compression_threshold = 128;
+    size_t envelope_size;
+
+    output->ind = 0;
+    if ((!input && input_size) || input_size > ADRT_PROTOCOL_MAX_PAYLOAD)
+	return 0;
+
+    if ((capabilities & ADRT_CAPABILITY_ZLIB) &&
+	input_size >= compression_threshold) {
+	uLong source_size = (uLong)input_size;
+	uLongf compressed_size = compressBound(source_size);
+
+	if (compressed_size <= UINT32_MAX - ADRT_PROTOCOL_ENVELOPE_SIZE) {
+	    int status;
+
+	    TIENET_BUFFER_SIZE((*output), ADRT_PROTOCOL_ENVELOPE_SIZE +
+		compressed_size);
+	    status = compress2(output->data + ADRT_PROTOCOL_ENVELOPE_SIZE,
+		&compressed_size, (const Bytef *)input, source_size,
+		Z_DEFAULT_COMPRESSION);
+	    if (status != Z_OK)
+		return 0;
+	    if (compressed_size < input_size) {
+		adrt_protocol_write_envelope(output, ADRT_ENCODING_ZLIB,
+		    (uint32_t)input_size);
+		output->ind = (uint32_t)(ADRT_PROTOCOL_ENVELOPE_SIZE +
+		    compressed_size);
+		return 1;
+	    }
+	}
+    }
+
+    envelope_size = ADRT_PROTOCOL_ENVELOPE_SIZE + input_size;
+    TIENET_BUFFER_SIZE((*output), envelope_size);
+    adrt_protocol_write_envelope(output, ADRT_ENCODING_NONE,
+	(uint32_t)input_size);
+    if (input_size)
+	memcpy(output->data + ADRT_PROTOCOL_ENVELOPE_SIZE, input, input_size);
+    output->ind = (uint32_t)envelope_size;
+    return 1;
+}
+
+
+int
+adrt_protocol_unwrap_payload(tienet_buffer_t *output, const void *input,
+	size_t input_size, uint32_t capabilities)
+{
+    const unsigned char *bytes = (const unsigned char *)input;
+    size_t encoded_size;
+    uint32_t output_size;
+
+    output->ind = 0;
+    if (!input || input_size < ADRT_PROTOCOL_ENVELOPE_SIZE ||
+	input_size > ADRT_PROTOCOL_ENVELOPE_SIZE + ADRT_PROTOCOL_MAX_PAYLOAD ||
+	bytes[1] != 0 ||
+	pkg_gshort((char *)bytes + 2) != ADRT_PROTOCOL_ENVELOPE_VERSION)
+	return 0;
+    output_size = (uint32_t)pkg_glong((char *)bytes + 4);
+    if (output_size > ADRT_PROTOCOL_MAX_PAYLOAD)
+	return 0;
+    encoded_size = input_size - ADRT_PROTOCOL_ENVELOPE_SIZE;
+
+    if (bytes[0] == ADRT_ENCODING_NONE) {
+	if (encoded_size != output_size)
+	    return 0;
+	TIENET_BUFFER_SIZE((*output), output_size);
+	if (output_size)
+	    memcpy(output->data, bytes + ADRT_PROTOCOL_ENVELOPE_SIZE,
+		output_size);
+	output->ind = output_size;
+	return 1;
+    }
+    if (bytes[0] == ADRT_ENCODING_ZLIB) {
+	if (!(capabilities & ADRT_CAPABILITY_ZLIB) || !output_size ||
+	    !encoded_size || encoded_size >= output_size)
+	    return 0;
+	TIENET_BUFFER_SIZE((*output), output_size);
+	if (!adrt_protocol_inflate(output->data, output_size,
+		bytes + ADRT_PROTOCOL_ENVELOPE_SIZE, encoded_size))
+	    return 0;
+	output->ind = output_size;
+	return 1;
+    }
+    return 0;
 }
 
 

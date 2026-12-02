@@ -94,7 +94,7 @@ cmakefiles(isst.c)
 
 add_subdirectory(master)
 add_subdirectory(slave)
-set(adrt_ignore_files load.h protocol.h tienet.h)
+set(adrt_ignore_files load.h protocol.adoc protocol.h tienet.h)
 cmakefiles(${adrt_ignore_files})
 cmakefiles(CMakeLists.txt)
 

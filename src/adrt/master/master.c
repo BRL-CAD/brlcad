@@ -30,7 +30,6 @@
 #include "./master.h"
 
 /* system headers */
-#include <limits.h>
 #include <stdlib.h>
 #include <string.h>
 #ifdef HAVE_SYS_TIME_H
@@ -69,6 +68,7 @@ typedef struct master_socket_s
     int controller;
     int validated;
     int closing;
+    uint32_t capabilities;
     uint8_t workspaces[ADRT_MAX_WORKSPACE_NUM];
     tienet_sem_t frame_sem;
     struct master_socket_s *prev;
@@ -93,6 +93,8 @@ typedef struct master_s
     tienet_buffer_t buf;
     tienet_buffer_t observer_work;
     tienet_buffer_t observer_result;
+    tienet_buffer_t observer_payload;
+    tienet_buffer_t observer_wire;
     uint32_t frame_ind;
     tienet_thread_t networking_thread;
     uint32_t active_connections;
@@ -141,7 +143,8 @@ master_frame_size(uint16_t width, uint16_t height, uint16_t format,
 	return 0;
     pixels = (size_t)width * height;
     if (pixels > UINT32_MAX / pixel_size ||
-	pixels > ((size_t)INT_MAX - wire_overhead) / wire_pixel_size)
+	pixels > (ADRT_PROTOCOL_MAX_PAYLOAD - wire_overhead) /
+	    wire_pixel_size)
 	return 0;
     *frame_size = pixels * pixel_size;
     return 1;
@@ -163,6 +166,8 @@ master_setup(void)
     TIENET_BUFFER_INIT(master.buf);
     TIENET_BUFFER_INIT(master.observer_work);
     TIENET_BUFFER_INIT(master.observer_result);
+    TIENET_BUFFER_INIT(master.observer_payload);
+    TIENET_BUFFER_INIT(master.observer_wire);
 
     /* 0 indicates this slot is not used and thus does not contain an open project. */
     for (i = 0; i < ADRT_MAX_WORKSPACE_NUM; i++)
@@ -216,6 +221,8 @@ master_init(int port, const char *worker_address, int obs_port,
     TIENET_BUFFER_FREE(master.buf);
     TIENET_BUFFER_FREE(master.observer_work);
     TIENET_BUFFER_FREE(master.observer_result);
+    TIENET_BUFFER_FREE(master.observer_payload);
+    TIENET_BUFFER_FREE(master.observer_wire);
     tienet_sem_free(&master.wait_sem);
 }
 
@@ -381,21 +388,35 @@ master_observer_error(master_socket_t *sock, const char *message)
 }
 
 
+static int
+master_observer_decode(master_socket_t *sock, const void *buffer,
+	size_t buffer_size)
+{
+    return adrt_protocol_unwrap_payload(&master.observer_wire, buffer,
+	buffer_size, sock->capabilities) &&
+	adrt_protocol_decode_observer_work(&master.observer_work,
+	    master.observer_wire.data, master.observer_wire.ind);
+}
+
+
 static void
 master_observer_hello(struct pkg_conn *connection, char *buffer)
 {
     master_socket_t *sock = (master_socket_t *)connection->pkc_server_data;
     char hello[ADRT_PROTOCOL_HELLO_SIZE];
+    uint32_t requested_capabilities = 0;
 
     sock->validated = adrt_protocol_validate_hello(buffer,
-	connection->pkc_len, ADRT_ROLE_OBSERVER);
+	connection->pkc_len, ADRT_ROLE_OBSERVER, &requested_capabilities);
     free(buffer);
     if (!sock->validated) {
 	(void)pkg_send(ADRT_OBSERVER_COMPLETE, NULL, 0, connection);
 	sock->closing = 1;
 	return;
     }
-    adrt_protocol_pack_hello(hello, ADRT_ROLE_OBSERVER);
+    sock->capabilities = requested_capabilities & ADRT_PROTOCOL_CAPABILITIES;
+    adrt_protocol_pack_hello(hello, ADRT_ROLE_OBSERVER,
+	sock->capabilities);
     (void)pkg_send(ADRT_OBSERVER_HELLO_ACK, hello, sizeof(hello), connection);
 }
 
@@ -432,8 +453,8 @@ master_observer_load(struct pkg_conn *connection, char *buffer)
     master_socket_t *sock = (master_socket_t *)connection->pkc_server_data;
     uint16_t workspace;
 
-    if (!sock->validated || !adrt_protocol_decode_observer_work(
-	    &master.observer_work, buffer, connection->pkc_len) ||
+    if (!sock->validated || !master_observer_decode(sock, buffer,
+	    connection->pkc_len) ||
 	master.observer_work.ind < ADRT_PROTOCOL_WORK_HEADER_SIZE ||
 	master.observer_work.data[0] != ADRT_WORK_INIT) {
 	master_observer_error(sock, "invalid ADRT load message");
@@ -484,9 +505,13 @@ master_observer_send_result(master_socket_t *sock, uint8_t operation,
     if (!adrt_protocol_encode_result(&master.observer_result,
 	    master.observer_work.data, master.observer_work.ind))
 	return 0;
+    if (!adrt_protocol_wrap_payload(&master.observer_payload,
+	    master.observer_result.data, master.observer_result.ind,
+	    sock->capabilities))
+	return 0;
     return pkg_send(ADRT_OBSERVER_RESULT,
-	(const char *)master.observer_result.data, master.observer_result.ind,
-	sock->connection) == (int)master.observer_result.ind;
+	(const char *)master.observer_payload.data, master.observer_payload.ind,
+	sock->connection) == (int)master.observer_payload.ind;
 }
 
 
@@ -500,8 +525,8 @@ master_observer_work(struct pkg_conn *connection, char *buffer)
     int wait_for_result = 0;
     int include_data = 0;
 
-    if (!sock->validated || !adrt_protocol_decode_observer_work(
-	    &master.observer_work, buffer, connection->pkc_len) ||
+    if (!sock->validated || !master_observer_decode(sock, buffer,
+	    connection->pkc_len) ||
 	master.observer_work.ind < ADRT_PROTOCOL_WORK_HEADER_SIZE) {
 	master_observer_error(sock, "invalid ADRT work message");
 	free(buffer);

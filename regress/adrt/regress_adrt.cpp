@@ -89,6 +89,7 @@ protocol_codec_test()
     std::vector<unsigned char> host_message;
     tienet_buffer_t wire = {};
     tienet_buffer_t decoded = {};
+    tienet_buffer_t wrapped = {};
     uint8_t operation = ADRT_WORK_SHOTLINE;
     uint16_t workspace = 7;
     TIE_3 position = {{1.25, -2.5, 3.75}};
@@ -141,11 +142,59 @@ protocol_codec_test()
     if (adrt_protocol_decode_work(&decoded, malformed_selection,
 	    sizeof(malformed_selection)))
 	goto cleanup;
+
+    {
+	std::vector<unsigned char> compressible(4096, 0x5a);
+	unsigned char saved_byte;
+
+	if (!adrt_protocol_wrap_payload(&wrapped, compressible.data(),
+		compressible.size(), ADRT_PROTOCOL_CAPABILITIES) ||
+	    wrapped.data[0] != ADRT_ENCODING_ZLIB ||
+	    !adrt_protocol_unwrap_payload(&decoded, wrapped.data, wrapped.ind,
+		ADRT_PROTOCOL_CAPABILITIES) ||
+	    decoded.ind != compressible.size() ||
+	    memcmp(decoded.data, compressible.data(), compressible.size()) != 0)
+	    goto cleanup;
+	if (adrt_protocol_unwrap_payload(&decoded, wrapped.data, wrapped.ind, 0))
+	    goto cleanup;
+	saved_byte = wrapped.data[wrapped.ind - 1];
+	wrapped.data[wrapped.ind - 1] ^= 0xff;
+	if (adrt_protocol_unwrap_payload(&decoded, wrapped.data, wrapped.ind,
+		ADRT_PROTOCOL_CAPABILITIES))
+	    goto cleanup;
+	wrapped.data[wrapped.ind - 1] = saved_byte;
+	if (adrt_protocol_unwrap_payload(&decoded, wrapped.data,
+		wrapped.ind - 1, ADRT_PROTOCOL_CAPABILITIES))
+	    goto cleanup;
+	wrapped.data[wrapped.ind] = 0;
+	if (adrt_protocol_unwrap_payload(&decoded, wrapped.data,
+		wrapped.ind + 1, ADRT_PROTOCOL_CAPABILITIES))
+	    goto cleanup;
+	{
+	    unsigned char oversized[ADRT_PROTOCOL_ENVELOPE_SIZE + 1] = {};
+	    oversized[0] = ADRT_ENCODING_ZLIB;
+	    (void)pkg_pshort((char *)oversized + 2,
+		ADRT_PROTOCOL_ENVELOPE_VERSION);
+	    (void)pkg_plong((char *)oversized + 4,
+		ADRT_PROTOCOL_MAX_PAYLOAD + 1U);
+	    if (adrt_protocol_unwrap_payload(&decoded, oversized,
+		    sizeof(oversized), ADRT_PROTOCOL_CAPABILITIES))
+		goto cleanup;
+	}
+	if (!adrt_protocol_wrap_payload(&wrapped, compressible.data(),
+		compressible.size(), 0) ||
+	    wrapped.data[0] != ADRT_ENCODING_NONE ||
+	    !adrt_protocol_unwrap_payload(&decoded, wrapped.data, wrapped.ind, 0) ||
+	    decoded.ind != compressible.size() ||
+	    memcmp(decoded.data, compressible.data(), compressible.size()) != 0)
+	    goto cleanup;
+    }
     status = 0;
 
 cleanup:
     TIENET_BUFFER_FREE(wire);
     TIENET_BUFFER_FREE(decoded);
+    TIENET_BUFFER_FREE(wrapped);
     if (status)
 	fprintf(stderr, "ADRT canonical protocol codec validation failed\n");
     return status;
@@ -246,7 +295,8 @@ reject_incompatible_worker(int port, const char *worker_address)
 	return false;
 
     connection->pkc_server_data = &rejected;
-    adrt_protocol_pack_hello(hello, ADRT_ROLE_WORKER);
+    adrt_protocol_pack_hello(hello, ADRT_ROLE_WORKER,
+	ADRT_PROTOCOL_CAPABILITIES);
     (void)pkg_pshort(hello + 4, ADRT_PROTOCOL_VERSION + 1);
     if (pkg_send(ADRT_WORKER_HELLO, hello, sizeof(hello), connection) == (int)sizeof(hello))
 	(void)pkg_block(connection);
@@ -270,7 +320,8 @@ reject_incompatible_observer(int port, const char *observer_address)
 	return false;
     connection->pkc_switch = callbacks;
     connection->pkc_server_data = &rejected;
-    adrt_protocol_pack_hello(hello, ADRT_ROLE_OBSERVER);
+    adrt_protocol_pack_hello(hello, ADRT_ROLE_OBSERVER,
+	ADRT_PROTOCOL_CAPABILITIES);
     (void)pkg_pshort(hello + 4, ADRT_PROTOCOL_VERSION + 1);
     if (pkg_send(ADRT_OBSERVER_HELLO, hello, sizeof(hello), connection) ==
 	(int)sizeof(hello))
@@ -324,30 +375,39 @@ stop_process(struct bu_process **process, const char *name)
 
 static bool
 send_observer_message(struct pkg_conn *connection, int message_type,
-	const std::vector<unsigned char> &host_payload)
+	const std::vector<unsigned char> &host_payload,
+	uint32_t capabilities = ADRT_PROTOCOL_CAPABILITIES)
 {
     tienet_buffer_t wire = {};
+    tienet_buffer_t payload = {};
     bool sent = adrt_protocol_encode_observer_work(&wire,
 	host_payload.data(), host_payload.size()) &&
-	pkg_send(message_type, (const char *)wire.data, wire.ind, connection) ==
-	    (int)wire.ind;
+	adrt_protocol_wrap_payload(&payload, wire.data, wire.ind,
+	    capabilities) &&
+	pkg_send(message_type, (const char *)payload.data, payload.ind,
+	    connection) == (int)payload.ind;
     TIENET_BUFFER_FREE(wire);
+    TIENET_BUFFER_FREE(payload);
     return sent;
 }
 
 static bool
-observer_handshake(struct pkg_conn *connection)
+observer_handshake(struct pkg_conn *connection,
+	uint32_t requested_capabilities = ADRT_PROTOCOL_CAPABILITIES)
 {
     char hello[ADRT_PROTOCOL_HELLO_SIZE];
     char hello_ack[ADRT_PROTOCOL_HELLO_SIZE];
+    uint32_t capabilities = 0;
 
-    adrt_protocol_pack_hello(hello, ADRT_ROLE_OBSERVER);
+    adrt_protocol_pack_hello(hello, ADRT_ROLE_OBSERVER,
+	requested_capabilities);
     return pkg_send(ADRT_OBSERVER_HELLO, hello, sizeof(hello), connection) ==
 	(int)sizeof(hello) &&
 	pkg_waitfor(ADRT_OBSERVER_HELLO_ACK, hello_ack, sizeof(hello_ack),
 	    connection) == (int)sizeof(hello_ack) &&
 	adrt_protocol_validate_hello(hello_ack, sizeof(hello_ack),
-	    ADRT_ROLE_OBSERVER);
+	    ADRT_ROLE_OBSERVER, &capabilities) &&
+	capabilities == (requested_capabilities & ADRT_PROTOCOL_CAPABILITIES);
 }
 
 static bool
@@ -365,11 +425,13 @@ request_workspace(struct pkg_conn *connection, uint16_t &workspace)
 
 static bool
 expect_observer_error(struct pkg_conn *connection,
-	int message_type, const std::vector<unsigned char> &host_payload)
+	int message_type, const std::vector<unsigned char> &host_payload,
+	uint32_t capabilities = ADRT_PROTOCOL_CAPABILITIES)
 {
     char *error_message;
 
-    if (!send_observer_message(connection, message_type, host_payload))
+    if (!send_observer_message(connection, message_type, host_payload,
+	    capabilities))
 	return false;
     error_message = pkg_bwaitfor(ADRT_OBSERVER_ERROR, connection);
     if (!error_message)
@@ -395,14 +457,21 @@ frame_attributes(uint16_t workspace, uint16_t width, uint16_t height,
 
 static bool
 receive_work_result(struct pkg_conn *connection, uint8_t expected,
-	std::vector<unsigned char> &result)
+	std::vector<unsigned char> &result, bool require_compressed = false)
 {
     tienet_buffer_t host = {};
+    tienet_buffer_t payload = {};
     char *wire = pkg_bwaitfor(ADRT_OBSERVER_RESULT, connection);
     uint8_t operation = 0;
     uint16_t workspace;
-    bool valid = wire && adrt_protocol_decode_result(&host, wire,
-	connection->pkc_len) && host.ind >= ADRT_PROTOCOL_WORK_HEADER_SIZE;
+    bool compressed = wire && connection->pkc_len >=
+	ADRT_PROTOCOL_ENVELOPE_SIZE &&
+	(unsigned char)wire[0] == ADRT_ENCODING_ZLIB;
+    bool valid = (!require_compressed || compressed) && wire &&
+	adrt_protocol_unwrap_payload(&payload, wire,
+	connection->pkc_len, ADRT_PROTOCOL_CAPABILITIES) &&
+	adrt_protocol_decode_result(&host, payload.data, payload.ind) &&
+	host.ind >= ADRT_PROTOCOL_WORK_HEADER_SIZE;
 
     free(wire);
     if (valid) {
@@ -431,6 +500,7 @@ receive_work_result(struct pkg_conn *connection, uint8_t expected,
 	fprintf(stderr, "ADRT canonical result invalid: op=%u expected=%u\n",
 	    operation, expected);
     TIENET_BUFFER_FREE(host);
+    TIENET_BUFFER_FREE(payload);
     return valid;
 }
 
@@ -538,7 +608,7 @@ distributed_test(const options &opts, const char *worker_address,
 	stage = "observer workspace ownership";
 	second_observer = connect_observer(observer_port, observer_address);
 	if (second_observer == PKC_ERROR || second_observer == PKC_NULL ||
-	    !observer_handshake(second_observer))
+	    !observer_handshake(second_observer, 0))
 	    goto cleanup;
 	{
 	    std::vector<unsigned char> unauthorized;
@@ -546,10 +616,10 @@ distributed_test(const options &opts, const char *worker_address,
 	    append(unauthorized, operation);
 	    append(unauthorized, workspace);
 	    if (!expect_observer_error(second_observer, ADRT_OBSERVER_WORK,
-		    unauthorized))
+		    unauthorized, 0))
 		goto cleanup;
 	}
-	if (!expect_observer_error(second_observer, ADRT_OBSERVER_LOAD, load))
+	if (!expect_observer_error(second_observer, ADRT_OBSERVER_LOAD, load, 0))
 	    goto cleanup;
 	if (pkg_send(ADRT_OBSERVER_COMPLETE, nullptr, 0, second_observer) != 0)
 	    goto cleanup;
@@ -645,7 +715,7 @@ distributed_test(const options &opts, const char *worker_address,
 	append(frame, focus);
 	append(frame, render_method);
 	if (!send_observer_message(observer, ADRT_OBSERVER_WORK, frame) ||
-	    !receive_work_result(observer, work, result))
+	    !receive_work_result(observer, work, result, true))
 	    goto cleanup;
 	if (result.size() != 3 * IMAGE_SIZE * IMAGE_SIZE ||
 	    std::all_of(result.begin(), result.end(),

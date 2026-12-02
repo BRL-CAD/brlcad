@@ -61,6 +61,7 @@ typedef struct tienet_master_socket_s {
     struct pkg_conn *connection;
     int validated;
     int protocol_error;
+    uint32_t capabilities;
     tienet_master_data_t mesg;	/* Used for a broadcast message */
     tienet_master_data_t work;	/* The work unit currently being processed */
     struct tienet_master_socket_s *prev;
@@ -115,6 +116,8 @@ static int tienet_master_listener_started;
 tienet_buffer_t tienet_master_result_buffer;
 static tienet_buffer_t tienet_master_wire_buffer;
 static tienet_buffer_t tienet_master_decode_buffer;
+static tienet_buffer_t tienet_master_payload_buffer;
+static tienet_buffer_t tienet_master_unwrap_buffer;
 tienet_mutex_t tienet_master_send_mut;
 tienet_mutex_t tienet_master_push_mut;
 tienet_mutex_t tienet_master_broadcast_mut;
@@ -155,6 +158,8 @@ void tienet_master_init(int port, const char *worker_address,
     TIENET_BUFFER_INIT(tienet_master_result_buffer);
     TIENET_BUFFER_INIT(tienet_master_wire_buffer);
     TIENET_BUFFER_INIT(tienet_master_decode_buffer);
+    TIENET_BUFFER_INIT(tienet_master_payload_buffer);
+    TIENET_BUFFER_INIT(tienet_master_unwrap_buffer);
 
     bu_strlcpy(tienet_master_exec, exec, sizeof(tienet_master_exec));
 
@@ -203,6 +208,8 @@ void tienet_master_free(void)
     TIENET_BUFFER_FREE(tienet_master_result_buffer);
     TIENET_BUFFER_FREE(tienet_master_wire_buffer);
     TIENET_BUFFER_FREE(tienet_master_decode_buffer);
+    TIENET_BUFFER_FREE(tienet_master_payload_buffer);
+    TIENET_BUFFER_FREE(tienet_master_unwrap_buffer);
 
     for (i = 0; i < tienet_master_buffer_size; i++)
 	bu_free(tienet_master_buffer[i].data, "tienet master buffer data");
@@ -288,16 +295,18 @@ tienet_master_hello(struct pkg_conn *connection, char *buffer)
 {
     tienet_master_socket_t *sock = (tienet_master_socket_t *)connection->pkc_server_data;
     char hello[ADRT_PROTOCOL_HELLO_SIZE];
+    uint32_t requested_capabilities = 0;
 
     sock->validated = adrt_protocol_validate_hello(buffer, connection->pkc_len,
-	ADRT_ROLE_WORKER);
+	ADRT_ROLE_WORKER, &requested_capabilities);
     free(buffer);
     if (!sock->validated) {
 	(void)pkg_send(ADRT_WORKER_COMPLETE, NULL, 0, connection);
 	return;
     }
 
-    adrt_protocol_pack_hello(hello, ADRT_ROLE_WORKER);
+    sock->capabilities = requested_capabilities & ADRT_PROTOCOL_CAPABILITIES;
+    adrt_protocol_pack_hello(hello, ADRT_ROLE_WORKER, sock->capabilities);
     if (pkg_send(ADRT_WORKER_HELLO_ACK, hello, sizeof(hello), connection) == (int)sizeof(hello))
 	tienet_master_send_work(sock);
 }
@@ -309,8 +318,11 @@ tienet_master_result_message(struct pkg_conn *connection, char *buffer)
     tienet_master_socket_t *sock = (tienet_master_socket_t *)connection->pkc_server_data;
 
     if (sock->validated) {
-	if (adrt_protocol_decode_result(&tienet_master_decode_buffer,
-		buffer, connection->pkc_len)) {
+	if (adrt_protocol_unwrap_payload(&tienet_master_unwrap_buffer,
+		buffer, connection->pkc_len, sock->capabilities) &&
+	    adrt_protocol_decode_result(&tienet_master_decode_buffer,
+		tienet_master_unwrap_buffer.data,
+		tienet_master_unwrap_buffer.ind)) {
 	    tienet_master_result(sock, tienet_master_decode_buffer.data,
 		tienet_master_decode_buffer.ind);
 	} else {
@@ -466,6 +478,20 @@ tienet_master_listener(void *UNUSED(ptr))
     return 0;
 }
 
+static int
+tienet_master_send_payload(tienet_master_socket_t *sock)
+{
+    if (!adrt_protocol_wrap_payload(&tienet_master_payload_buffer,
+	    tienet_master_wire_buffer.data, tienet_master_wire_buffer.ind,
+	    sock->capabilities))
+	return 0;
+    return pkg_send(ADRT_WORKER_WORK,
+	(const char *)tienet_master_payload_buffer.data,
+	tienet_master_payload_buffer.ind, sock->connection) ==
+	(int)tienet_master_payload_buffer.ind;
+}
+
+
 void tienet_master_send_work(tienet_master_socket_t *sock)
 {
     size_t size;
@@ -494,9 +520,7 @@ void tienet_master_send_work(tienet_master_socket_t *sock)
     if (sock->mesg.size) {
 	if (adrt_protocol_encode_work(&tienet_master_wire_buffer,
 		sock->mesg.data, sock->mesg.size))
-	    (void)pkg_send(ADRT_WORKER_WORK,
-		(const char *)tienet_master_wire_buffer.data,
-		tienet_master_wire_buffer.ind, sock->connection);
+	    sock->protocol_error = !tienet_master_send_payload(sock);
 
 	bu_free(sock->mesg.data, "message data");
 	sock->mesg.data = NULL;
@@ -520,9 +544,7 @@ void tienet_master_send_work(tienet_master_socket_t *sock)
 	size = tienet_master_buffer[tienet_master_pos_read].size;
 	if (adrt_protocol_encode_work(&tienet_master_wire_buffer,
 		tienet_master_buffer[tienet_master_pos_read].data, size))
-	    (void)pkg_send(ADRT_WORKER_WORK,
-		(const char *)tienet_master_wire_buffer.data,
-		tienet_master_wire_buffer.ind, sock->connection);
+	    sock->protocol_error = !tienet_master_send_payload(sock);
 
 	if (size > sock->work.size) {
 	    sock->work.size = size;

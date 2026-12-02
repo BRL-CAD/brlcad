@@ -1,5 +1,8 @@
 if(TARGET adrt AND TARGET adrt_master AND TARGET adrt_slave)
-  brlcad_addexec(regress_adrt "regress_adrt.cpp;../../src/adrt/protocol.c" "libbu;libpkg;${WINSOCK_LIB}" TEST)
+  brlcad_addexec(
+    regress_adrt "regress_adrt.cpp;../../src/adrt/protocol.c"
+    "libbu;libpkg;ZLIB::ZLIB;${WINSOCK_LIB}" TEST
+  )
   target_include_directories(
     regress_adrt BEFORE PRIVATE
     ${BRLCAD_SOURCE_DIR}/src/adrt

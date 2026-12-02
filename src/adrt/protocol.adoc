@@ -1,0 +1,53 @@
+= ADRT Distributed Protocol
+
+The ADRT worker and observer channels use `libpkg` for both TCP and local
+IPC.  Protocol compatibility is determined before any work messages are
+accepted.  Integer fields use network byte order, floating-point fields use
+eight-byte IEEE network doubles, and payloads never contain native structure
+layouts.
+
+== Hello
+
+Protocol version 3 uses a 12-byte hello payload:
+
+* 32-bit magic (`ADRT`)
+* 16-bit protocol version
+* 16-bit endpoint role (worker or observer)
+* 32-bit capability mask
+
+A client advertises supported capabilities.  The server acknowledges only
+the intersection of those capabilities and its own supported set.  Unknown
+capability bits are ignored.  A payload encoding may only be used after its
+capability has been acknowledged.
+
+== Payload envelope
+
+Work, load, and result messages contain an eight-byte envelope before their
+canonical payload:
+
+* 8-bit encoding identifier
+* 8-bit flags, currently zero
+* 16-bit envelope version
+* 32-bit uncompressed payload size
+
+Encoding zero stores the canonical payload without compression.  Encoding
+one uses an RFC 1950 zlib stream and requires the zlib capability.  Senders
+use zlib only when the encoded payload is smaller.  Receivers reject unknown
+encodings, unsupported capabilities, nonzero flags, truncated streams,
+trailing data, size mismatches, and payloads larger than the one-GiB protocol
+limit.  `compressBound()` sizes compression buffers, and every zlib return
+value is checked.
+
+== Transport security
+
+TLS belongs below `libpkg` framing and above the TCP transport.  It must be
+established before the ADRT hello so capability negotiation cannot downgrade
+transport security.  `pkg_conn` owns the transport for the lifetime of each
+worker or observer, allowing `pkg_set_tls()` to install that layer without a
+wire-protocol redesign.  Native local IPC does not require the TCP TLS layer.
+
+Compression can reveal information when secrets and attacker-controlled
+input share an encrypted compression context.  ADRT messages currently carry
+private scene and rendering data without such mixed input.  Any future public
+protocol use must preserve that separation or disable compression for the
+affected message class.

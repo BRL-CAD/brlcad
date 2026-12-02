@@ -22,8 +22,12 @@
 __BEGIN_DECLS
 
 #define ADRT_PROTOCOL_MAGIC 0x41445254UL
-#define ADRT_PROTOCOL_VERSION 2
-#define ADRT_PROTOCOL_HELLO_SIZE 8
+#define ADRT_PROTOCOL_VERSION 3
+#define ADRT_PROTOCOL_HELLO_SIZE 12
+#define ADRT_PROTOCOL_ENVELOPE_VERSION 1
+#define ADRT_PROTOCOL_ENVELOPE_SIZE 8
+/* Bound allocations while retaining support for large rendered images. */
+#define ADRT_PROTOCOL_MAX_PAYLOAD (1024U * 1024U * 1024U)
 #define ADRT_PROTOCOL_WORK_HEADER_SIZE 3
 #define ADRT_PROTOCOL_SCALAR_SIZE 8
 #define ADRT_PROTOCOL_TILE_SIZE 12
@@ -31,6 +35,17 @@ __BEGIN_DECLS
 enum adrt_protocol_role {
     ADRT_ROLE_OBSERVER = 1,
     ADRT_ROLE_WORKER = 2
+};
+
+enum adrt_protocol_capability {
+    ADRT_CAPABILITY_ZLIB = 1U << 0
+};
+
+#define ADRT_PROTOCOL_CAPABILITIES ADRT_CAPABILITY_ZLIB
+
+enum adrt_protocol_encoding {
+    ADRT_ENCODING_NONE = 0,
+    ADRT_ENCODING_ZLIB = 1
 };
 
 enum adrt_worker_message {
@@ -55,8 +70,14 @@ enum adrt_observer_message {
     ADRT_OBSERVER_ERROR
 };
 
-void adrt_protocol_pack_hello(char *buffer, uint16_t role);
-int adrt_protocol_validate_hello(const char *buffer, size_t size, uint16_t role);
+void adrt_protocol_pack_hello(char *buffer, uint16_t role,
+	uint32_t capabilities);
+int adrt_protocol_validate_hello(const char *buffer, size_t size, uint16_t role,
+	uint32_t *capabilities);
+int adrt_protocol_wrap_payload(tienet_buffer_t *output, const void *input,
+	size_t input_size, uint32_t capabilities);
+int adrt_protocol_unwrap_payload(tienet_buffer_t *output, const void *input,
+	size_t input_size, uint32_t capabilities);
 int adrt_protocol_encode_work(tienet_buffer_t *output, const void *input,
 	size_t input_size);
 int adrt_protocol_decode_work(tienet_buffer_t *output, const void *input,
