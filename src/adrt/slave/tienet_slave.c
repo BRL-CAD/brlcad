@@ -40,7 +40,9 @@ typedef void tienet_slave_fcb_work_t(tienet_buffer_t *work, tienet_buffer_t *res
 static tienet_slave_fcb_work_t *tienet_slave_fcb_work;
 
 struct tienet_slave_state {
+    tienet_buffer_t work;
     tienet_buffer_t result;
+    tienet_buffer_t wire_result;
     int accepted;
     int running;
 };
@@ -62,8 +64,6 @@ static void
 tienet_slave_work(struct pkg_conn *connection, char *buffer)
 {
     struct tienet_slave_state *state = (struct tienet_slave_state *)connection->pkc_server_data;
-    tienet_buffer_t work = {(uint8_t *)buffer, (uint32_t)connection->pkc_len,
-	(uint32_t)connection->pkc_len};
 
     if (!state->accepted) {
 	state->running = 0;
@@ -71,11 +71,21 @@ tienet_slave_work(struct pkg_conn *connection, char *buffer)
 	return;
     }
 
-    tienet_slave_fcb_work(&work, &state->result);
-    if (state->result.ind &&
-	pkg_send(ADRT_WORKER_RESULT, (const char *)state->result.data,
-	    state->result.ind, connection) != (int)state->result.ind)
+    if (!adrt_protocol_decode_work(&state->work, buffer,
+	    connection->pkc_len)) {
 	state->running = 0;
+    } else {
+	tienet_slave_fcb_work(&state->work, &state->result);
+	if (state->result.ind) {
+	    if (!adrt_protocol_encode_result(&state->wire_result,
+		    state->result.data, state->result.ind) ||
+		pkg_send(ADRT_WORKER_RESULT,
+		    (const char *)state->wire_result.data,
+		    state->wire_result.ind, connection) !=
+		(int)state->wire_result.ind)
+		state->running = 0;
+	}
+    }
     free(buffer);
 }
 
@@ -99,7 +109,9 @@ tienet_slave_worker(int port, const char *host, const char *worker_address)
 	{ADRT_WORKER_COMPLETE, tienet_slave_complete, "ADRT completion", NULL},
 	{0, NULL, NULL, NULL}
     };
-    struct tienet_slave_state state = {{NULL, 0, 0}, 0, 1};
+    struct tienet_slave_state state = {
+	{NULL, 0, 0}, {NULL, 0, 0}, {NULL, 0, 0}, 0, 1
+    };
     struct pkg_conn *connection;
     char hello[ADRT_PROTOCOL_HELLO_SIZE];
     char service[16];
@@ -124,7 +136,9 @@ tienet_slave_worker(int port, const char *host, const char *worker_address)
 	;
 
     pkg_close(connection);
+    TIENET_BUFFER_FREE(state.work);
     TIENET_BUFFER_FREE(state.result);
+    TIENET_BUFFER_FREE(state.wire_result);
 }
 
 

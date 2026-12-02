@@ -17,11 +17,16 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include "tienet.h"
+
 __BEGIN_DECLS
 
 #define ADRT_PROTOCOL_MAGIC 0x41445254UL
-#define ADRT_PROTOCOL_VERSION 1
+#define ADRT_PROTOCOL_VERSION 2
 #define ADRT_PROTOCOL_HELLO_SIZE 8
+#define ADRT_PROTOCOL_WORK_HEADER_SIZE 3
+#define ADRT_PROTOCOL_SCALAR_SIZE 8
+#define ADRT_PROTOCOL_TILE_SIZE 12
 
 enum adrt_protocol_role {
     ADRT_ROLE_OBSERVER = 1,
@@ -38,6 +43,14 @@ enum adrt_worker_message {
 
 void adrt_protocol_pack_hello(char *buffer, uint16_t role);
 int adrt_protocol_validate_hello(const char *buffer, size_t size, uint16_t role);
+int adrt_protocol_encode_work(tienet_buffer_t *output, const void *input,
+	size_t input_size);
+int adrt_protocol_decode_work(tienet_buffer_t *output, const void *input,
+	size_t input_size);
+int adrt_protocol_encode_result(tienet_buffer_t *output, const void *input,
+	size_t input_size);
+int adrt_protocol_decode_result(tienet_buffer_t *output, const void *input,
+	size_t input_size);
 
 __END_DECLS
 

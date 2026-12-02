@@ -182,15 +182,21 @@ adrt_slave_work(tienet_buffer_t *work, tienet_buffer_t *result)
 	case ADRT_WORK_SHOTLINE:
 	{
 	    struct tie_ray_s ray;
+	    TIE_3 ray_position, ray_direction;
 	    void *mesg;
 	    size_t dlen;
+	    size_t axis;
 
 	    mesg = NULL;
 
 	    /* coordinates */
-	    TCOPY(TIE_3, work->data, ind, ray.pos, 0);
+	    TCOPY(TIE_3, work->data, ind, &ray_position, 0);
 	    ind += sizeof (TIE_3);
-	    TCOPY(TIE_3, work->data, ind, ray.dir, 0);
+	    TCOPY(TIE_3, work->data, ind, &ray_direction, 0);
+	    for (axis = 0; axis < 3; axis++) {
+		ray.pos[axis] = (fastf_t)ray_position.v[axis];
+		ray.dir[axis] = (fastf_t)ray_direction.v[axis];
+	    }
 
 	    /* Fire the shot */
 	    ray.depth = 0;
@@ -201,10 +207,10 @@ adrt_slave_work(tienet_buffer_t *work, tienet_buffer_t *result)
 	    memcpy(&result->data[result->ind], mesg, dlen);
 	    result->ind += dlen;
 
-	    TCOPY(TIE_3, &ray.pos, 0, result->data, result->ind);
+	    TCOPY(TIE_3, &ray_position, 0, result->data, result->ind);
 	    result->ind += sizeof (TIE_3);
 
-	    TCOPY(TIE_3, &ray.dir, 0, result->data, result->ind);
+	    TCOPY(TIE_3, &ray_direction, 0, result->data, result->ind);
 	    result->ind += sizeof (TIE_3);
 
 	    free (mesg);
@@ -392,11 +398,17 @@ adrt_slave_work(tienet_buffer_t *work, tienet_buffer_t *result)
 
 	    /* Update camera if different frame */
 	    if (tile.frame != adrt_workspace_list[wid].last_frame) {
+		size_t axis;
+
 		adrt_workspace_list[wid].camera.type = type;
 		adrt_workspace_list[wid].camera.fov = fov;
 
-		TCOPY(TIE_3, &pos, 0, adrt_workspace_list[wid].camera.pos, 0);
-		TCOPY(TIE_3, &foc, 0, adrt_workspace_list[wid].camera.focus, 0);
+		for (axis = 0; axis < 3; axis++) {
+		    adrt_workspace_list[wid].camera.pos[axis] =
+			(fastf_t)pos.v[axis];
+		    adrt_workspace_list[wid].camera.focus[axis] =
+			(fastf_t)foc.v[axis];
+		}
 
 		render_camera_prep (&adrt_workspace_list[wid].camera);
 	    }

@@ -132,12 +132,14 @@ void
 render_util_shotline_list(struct tie_s *tie, struct tie_ray_s *ray, void **data, size_t *dlen) {
     struct tie_id_s id;
     struct render_shotline_s shotline;
+    TIE_3 in_hit;
     uint32_t i;
     size_t c;
 
     shotline.seglist = NULL;
     shotline.segnum = 0;
     shotline.segind = 0;
+    VSETALL(shotline.in_hit, 0.0);
 
     TIE_WORK(tie, ray, &id, shot_hit, &shotline);
 
@@ -145,8 +147,10 @@ render_util_shotline_list(struct tie_s *tie, struct tie_ray_s *ray, void **data,
     *dlen = 0;
 
     /* in-hit */
+    for (i = 0; i < 3; i++)
+	in_hit.v[i] = (TFLOAT)shotline.in_hit[i];
     *data = bu_realloc(*data, sizeof(TIE_3), "render_util_shotline_list: Growing in-hit");
-    memcpy(&((char *)*data)[*dlen], &shotline.in_hit, sizeof(TIE_3));
+    memcpy(&((char *)*data)[*dlen], &in_hit, sizeof(TIE_3));
     *dlen = sizeof(TIE_3);
 
     /* number of segments */
@@ -159,7 +163,7 @@ render_util_shotline_list(struct tie_s *tie, struct tie_ray_s *ray, void **data,
 	c = strlen(shotline.seglist[i].mesh->name) + 1;
 
 	/* Grow the data */
-	*data = bu_realloc(*data, *dlen + 1 + c + sizeof(uint32_t), "render_util_shotline_list");
+	*data = bu_realloc(*data, *dlen + 1 + c + sizeof(TFLOAT), "render_util_shotline_list");
 
 	/* length of string */
 	memcpy(&((char *)*data)[*dlen], &c, 1);

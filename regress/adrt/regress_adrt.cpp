@@ -22,6 +22,7 @@
 
 #include "bnetwork.h"
 #include "bu/app.h"
+#include "bu/cv.h"
 #include "bu/file.h"
 #include "bu/process.h"
 #include "bu/snooze.h"
@@ -131,6 +132,76 @@ append_string(std::vector<unsigned char> &message, const std::string &value)
 {
     message.insert(message.end(), value.begin(), value.end());
     message.push_back(0);
+}
+
+static int
+protocol_codec_test()
+{
+    const size_t shotline_wire_size = ADRT_PROTOCOL_WORK_HEADER_SIZE +
+	6 * ADRT_PROTOCOL_SCALAR_SIZE;
+    std::vector<unsigned char> host_message;
+    tienet_buffer_t wire = {};
+    tienet_buffer_t decoded = {};
+    uint8_t operation = ADRT_WORK_SHOTLINE;
+    uint16_t workspace = 7;
+    TIE_3 position = {{1.25, -2.5, 3.75}};
+    TIE_3 direction = {{-0.5, 0.25, 0.75}};
+    unsigned char truncated[] = {ADRT_WORK_FRAME, 0};
+    unsigned char malformed_selection[8] = {};
+    int status = 1;
+
+    append(host_message, operation);
+    append(host_message, workspace);
+    append(host_message, position);
+    append(host_message, direction);
+    if (!adrt_protocol_encode_work(&wire, host_message.data(),
+	    host_message.size()) || wire.ind != shotline_wire_size)
+	goto cleanup;
+    if (!adrt_protocol_decode_work(&decoded, wire.data, wire.ind) ||
+	decoded.ind != host_message.size() ||
+	memcmp(decoded.data, host_message.data(), host_message.size()) != 0)
+	goto cleanup;
+
+    {
+	const size_t frame_wire_size = ADRT_PROTOCOL_WORK_HEADER_SIZE +
+	    ADRT_PROTOCOL_TILE_SIZE + 4 * ADRT_PROTOCOL_SCALAR_SIZE;
+	camera_tile_t tile = {0, 0, 1, 1, RENDER_CAMERA_BIT_DEPTH_128, 3};
+	TFLOAT pixels[4] = {0.125, 0.25, 0.5, 1.0};
+
+	host_message.clear();
+	operation = ADRT_WORK_FRAME;
+	append(host_message, operation);
+	append(host_message, workspace);
+	append(host_message, tile);
+	for (TFLOAT pixel : pixels)
+	    append(host_message, pixel);
+	if (!adrt_protocol_encode_result(&wire, host_message.data(),
+		host_message.size()) || wire.ind != frame_wire_size)
+	    goto cleanup;
+	if (!adrt_protocol_decode_result(&decoded, wire.data, wire.ind) ||
+	    decoded.ind != host_message.size() ||
+	    memcmp(decoded.data, host_message.data(), host_message.size()) != 0)
+	    goto cleanup;
+    }
+
+    if (adrt_protocol_decode_work(&decoded, truncated, sizeof(truncated)))
+	goto cleanup;
+
+    malformed_selection[0] = ADRT_WORK_SELECT;
+    (void)pkg_pshort((char *)&malformed_selection[1], workspace);
+    malformed_selection[3] = 1;
+    (void)pkg_plong((char *)&malformed_selection[4], 1);
+    if (adrt_protocol_decode_work(&decoded, malformed_selection,
+	    sizeof(malformed_selection)))
+	goto cleanup;
+    status = 0;
+
+cleanup:
+    TIENET_BUFFER_FREE(wire);
+    TIENET_BUFFER_FREE(decoded);
+    if (status)
+	fprintf(stderr, "ADRT canonical protocol codec validation failed\n");
+    return status;
 }
 
 static int
@@ -561,6 +632,8 @@ main(int argc, char **argv)
 	return 1;
 #endif
     int status = standalone_test(opts);
+    if (status == 0)
+	status = protocol_codec_test();
     if (status == 0)
 	status = network_test(opts);
 #if defined(_WIN32) && !defined(__CYGWIN__)
