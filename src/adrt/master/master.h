@@ -27,9 +27,15 @@
 #define ADRT_MASTER_MASTER_H
 
 #include "rt/tie.h"
+#include "pkg.h"
 
 extern void master_init(int port, const char *worker_address, int obs_port,
 	const char *observer_address, char *list, char *exec, int verbose);
+extern int master_tls_init(const char *certfile, const char *keyfile,
+	const char *fingerprint_file);
+extern void master_tls_free(void);
+extern int master_tls_enabled(void);
+extern int master_tls_accept_step(struct pkg_conn *connection);
 
 extern unsigned char go_daemon_mode;
 extern unsigned int master_listener_result;

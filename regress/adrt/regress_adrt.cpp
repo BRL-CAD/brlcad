@@ -48,6 +48,8 @@ static const int CONNECT_RETRY_USEC = 50000;
 static const int CONNECT_RETRIES = 200;
 static const int PORT_RETRIES = 10;
 static const uint32_t MAX_RESULT_SIZE = 64U * 1024U * 1024U;
+static const char TLS_REQUEST[] = "ADTLS1\r\n";
+static const char TLS_RESPONSE[] = "ADTLS1OK";
 
 struct options {
     std::string adrt;
@@ -228,7 +230,8 @@ reserve_port(int excluded_port)
 }
 
 static struct pkg_conn *
-connect_observer(int port, const char *observer_address)
+connect_observer(int port, const char *observer_address,
+	const char *tls_fingerprint = nullptr)
 {
     std::string service = std::to_string(port);
 
@@ -237,8 +240,18 @@ connect_observer(int port, const char *observer_address)
 	    pkg_connect_addr(observer_address, nullptr, nullptr) :
 	    pkg_open("127.0.0.1", service.c_str(), "tcp", nullptr, nullptr,
 		nullptr, nullptr);
-	if (connection != PKC_ERROR && connection != PKC_NULL)
-	    return connection;
+	if (connection != PKC_ERROR && connection != PKC_NULL) {
+	    if (!tls_fingerprint)
+		return connection;
+	    pkg_tls_ctx_t *tls_context = pkg_tls_client_ctx();
+	    int status = tls_context ? pkg_tls_connect(tls_context, connection,
+		tls_fingerprint, TLS_REQUEST, TLS_RESPONSE,
+		sizeof(TLS_REQUEST) - 1) : PKG_TLS_ERR;
+	    pkg_tls_ctx_free(tls_context);
+	    if (status == PKG_TLS_OK)
+		return connection;
+	    pkg_close(connection);
+	}
 	bu_snooze(CONNECT_RETRY_USEC);
     }
     return PKC_ERROR;
@@ -253,6 +266,40 @@ start_process(const std::vector<const char *> &arguments)
     return process;
 }
 
+
+static bool
+wait_for_tls_fingerprint(const char *path, std::string &fingerprint)
+{
+    for (int attempt = 0; attempt < CONNECT_RETRIES; ++attempt) {
+	std::ifstream stream(path);
+	if (stream >> fingerprint)
+	    return pkg_tls_fingerprint_valid(fingerprint.c_str()) != 0;
+	bu_snooze(CONNECT_RETRY_USEC);
+    }
+    return false;
+}
+
+
+static bool
+reject_wrong_tls_pin(int port)
+{
+    const char wrong_fingerprint[PKG_TLS_FINGERPRINT_HEX_LEN + 1] =
+	"0000000000000000000000000000000000000000000000000000000000000000";
+    struct pkg_conn *connection = connect_observer(port, nullptr);
+    pkg_tls_ctx_t *tls_context;
+    int status;
+
+    if (connection == PKC_ERROR || connection == PKC_NULL)
+	return false;
+    tls_context = pkg_tls_client_ctx();
+    status = tls_context ? pkg_tls_connect(tls_context, connection,
+	wrong_fingerprint, TLS_REQUEST, TLS_RESPONSE,
+	sizeof(TLS_REQUEST) - 1) : PKG_TLS_ERR;
+    pkg_tls_ctx_free(tls_context);
+    pkg_close(connection);
+    return status == PKG_TLS_ERR;
+}
+
 static void
 worker_rejected(struct pkg_conn *connection, char *buffer)
 {
@@ -263,7 +310,7 @@ worker_rejected(struct pkg_conn *connection, char *buffer)
 
 static struct pkg_conn *
 connect_worker(int port, const char *worker_address,
-    const struct pkg_switch *callbacks)
+    const struct pkg_switch *callbacks, const char *tls_fingerprint = nullptr)
 {
     std::string service = std::to_string(port);
 
@@ -272,15 +319,26 @@ connect_worker(int port, const char *worker_address,
 	    pkg_connect_addr(worker_address, callbacks, nullptr) :
 	    pkg_open("127.0.0.1", service.c_str(), "tcp", nullptr,
 		nullptr, callbacks, nullptr);
-	if (connection != PKC_ERROR && connection != PKC_NULL)
-	    return connection;
+	if (connection != PKC_ERROR && connection != PKC_NULL) {
+	    if (!tls_fingerprint)
+		return connection;
+	    pkg_tls_ctx_t *tls_context = pkg_tls_client_ctx();
+	    int status = tls_context ? pkg_tls_connect(tls_context, connection,
+		tls_fingerprint, TLS_REQUEST, TLS_RESPONSE,
+		sizeof(TLS_REQUEST) - 1) : PKG_TLS_ERR;
+	    pkg_tls_ctx_free(tls_context);
+	    if (status == PKG_TLS_OK)
+		return connection;
+	    pkg_close(connection);
+	}
 	bu_snooze(CONNECT_RETRY_USEC);
     }
     return PKC_ERROR;
 }
 
 static bool
-reject_incompatible_worker(int port, const char *worker_address)
+reject_incompatible_worker(int port, const char *worker_address,
+	const char *tls_fingerprint)
 {
     static const struct pkg_switch callbacks[] = {
 	{ADRT_WORKER_COMPLETE, worker_rejected, "ADRT worker rejection", nullptr},
@@ -290,7 +348,8 @@ reject_incompatible_worker(int port, const char *worker_address)
     char hello[ADRT_PROTOCOL_HELLO_SIZE];
     bool rejected = false;
 
-    connection = connect_worker(port, worker_address, callbacks);
+    connection = connect_worker(port, worker_address, callbacks,
+	tls_fingerprint);
     if (connection == PKC_ERROR || connection == PKC_NULL)
 	return false;
 
@@ -305,14 +364,16 @@ reject_incompatible_worker(int port, const char *worker_address)
 }
 
 static bool
-reject_incompatible_observer(int port, const char *observer_address)
+reject_incompatible_observer(int port, const char *observer_address,
+	const char *tls_fingerprint)
 {
     static const struct pkg_switch callbacks[] = {
 	{ADRT_OBSERVER_COMPLETE, worker_rejected, "ADRT observer rejection",
 	    nullptr},
 	{0, nullptr, nullptr, nullptr}
     };
-    struct pkg_conn *connection = connect_observer(port, observer_address);
+    struct pkg_conn *connection = connect_observer(port, observer_address,
+	tls_fingerprint);
     char hello[ADRT_PROTOCOL_HELLO_SIZE];
     bool rejected = false;
 
@@ -531,7 +592,7 @@ standalone_test(const options &opts)
 
 static int
 distributed_test(const options &opts, const char *worker_address,
-    const char *observer_address)
+    const char *observer_address, bool use_tls = false)
 {
     int worker_port = worker_address ? 0 : reserve_port(-1);
     int observer_port = observer_address ? 0 : reserve_port(worker_port);
@@ -539,6 +600,8 @@ distributed_test(const options &opts, const char *worker_address,
     std::string observer_port_text = std::to_string(observer_port);
     std::vector<const char *> master_args = {opts.master.c_str()};
     std::vector<const char *> slave_args = {opts.slave.c_str()};
+    const char *tls_pin_path = "adrt_tls.pin";
+    std::string tls_fingerprint;
     if (worker_address) {
 	master_args.insert(master_args.end(), {"-I", worker_address});
 	slave_args.insert(slave_args.end(), {"-I", worker_address});
@@ -550,11 +613,14 @@ distributed_test(const options &opts, const char *worker_address,
 	master_args.insert(master_args.end(), {"-O", observer_address});
     else
 	master_args.insert(master_args.end(), {"-o", observer_port_text.c_str()});
+    if (use_tls) {
+	bu_file_delete(tls_pin_path);
+	master_args.insert(master_args.end(), {"-T", "-F", tls_pin_path});
+    }
     master_args.push_back(nullptr);
     slave_args.insert(slave_args.end(), {"-t", "1"});
     if (!worker_address)
 	slave_args.push_back("127.0.0.1");
-    slave_args.push_back(nullptr);
     struct bu_process *master = start_process(master_args);
     struct bu_process *slave = nullptr;
     struct pkg_conn *observer = PKC_ERROR;
@@ -565,16 +631,30 @@ distributed_test(const options &opts, const char *worker_address,
     if (!master || (!worker_address && worker_port < 0) ||
 	(!observer_address && observer_port < 0))
 	goto cleanup;
-    observer = connect_observer(observer_port, observer_address);
+    if (use_tls) {
+	stage = "TLS identity publication";
+	if (!wait_for_tls_fingerprint(tls_pin_path, tls_fingerprint))
+	    goto cleanup;
+	stage = "TLS certificate pin rejection";
+	if (!reject_wrong_tls_pin(observer_port))
+	    goto cleanup;
+	slave_args.insert(slave_args.end() - 1,
+	    {"-C", tls_fingerprint.c_str()});
+    }
+    slave_args.push_back(nullptr);
+    observer = connect_observer(observer_port, observer_address,
+	use_tls ? tls_fingerprint.c_str() : nullptr);
     if (observer == PKC_ERROR || observer == PKC_NULL)
 	goto cleanup;
     stage = "observer protocol version rejection";
-    if (!reject_incompatible_observer(observer_port, observer_address))
+    if (!reject_incompatible_observer(observer_port, observer_address,
+	    use_tls ? tls_fingerprint.c_str() : nullptr))
 	goto cleanup;
-	stage = "worker protocol version rejection";
-    if (!reject_incompatible_worker(worker_port, worker_address))
+    stage = "worker protocol version rejection";
+    if (!reject_incompatible_worker(worker_port, worker_address,
+	    use_tls ? tls_fingerprint.c_str() : nullptr))
 	goto cleanup;
-	stage = "starting slave";
+    stage = "starting slave";
 	slave = start_process(slave_args);
     if (!slave)
 	goto cleanup;
@@ -606,7 +686,8 @@ distributed_test(const options &opts, const char *worker_address,
 	append_string(load, opts.db); append_string(load, "box.r");
 
 	stage = "observer workspace ownership";
-	second_observer = connect_observer(observer_port, observer_address);
+	second_observer = connect_observer(observer_port, observer_address,
+	    use_tls ? tls_fingerprint.c_str() : nullptr);
 	if (second_observer == PKC_ERROR || second_observer == PKC_NULL ||
 	    !observer_handshake(second_observer, 0))
 	    goto cleanup;
@@ -764,6 +845,8 @@ cleanup:
 	pkg_close(second_observer);
     stop_process(&master, "master");
     stop_process(&slave, "slave");
+    if (use_tls)
+	bu_file_delete(tls_pin_path);
     return status;
 }
 
@@ -776,6 +859,11 @@ network_test(const options &opts)
 
     if (status != 0)
 	return status;
+    if (pkg_tls_available()) {
+	status = distributed_test(opts, nullptr, nullptr, true);
+	if (status != 0)
+	    return status;
+    }
     if (pkg_ipc_addr(worker_address, sizeof(worker_address), "regress-adrt") != 0) {
 	fprintf(stderr, "ADRT local IPC regression skipped: transport unavailable\n");
 	return 0;

@@ -21,7 +21,8 @@
 #ifndef ADRT_SLAVE_SLAVE_H
 #define ADRT_SLAVE_SLAVE_H
 
-extern void adrt_slave(int port, char *host, const char *worker_address, int threads);
+extern void adrt_slave(int port, char *host, const char *worker_address,
+	const char *tls_fingerprint, int threads);
 
 #endif
 

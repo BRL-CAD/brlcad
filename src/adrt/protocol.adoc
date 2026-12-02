@@ -40,11 +40,26 @@ value is checked.
 
 == Transport security
 
-TLS belongs below `libpkg` framing and above the TCP transport.  It must be
-established before the ADRT hello so capability negotiation cannot downgrade
-transport security.  `pkg_conn` owns the transport for the lifetime of each
-worker or observer, allowing `pkg_set_tls()` to install that layer without a
-wire-protocol redesign.  Native local IPC does not require the TCP TLS layer.
+TLS is optional for TCP worker and observer channels.  The master enables it
+with `-T`, or implicitly when `-C` and `-K` select PEM certificate-chain and
+private-key files.  Without those files, the master generates an ephemeral
+self-signed identity.  `-F` writes the identity's lowercase SHA-256 public-key
+fingerprint to a file; the master also prints it.  Slaves use `-C` to require
+that fingerprint.  Observer clients must apply the same pin.
+
+Immediately after TCP connection establishment, the client sends the fixed
+eight-byte `ADTLS1\r\n` request and the master replies with the fixed eight-byte
+`ADTLS1OK` response.  Both sides then perform a TLS handshake.  This transport
+version is separate from the ADRT application protocol version so either can
+evolve without overloading the other.  The TLS exchange completes before any
+`libpkg` framing or ADRT hello, preventing application capability negotiation
+from downgrading transport security.  Clients authenticate the master's
+certificate by its public-key pin rather than by a certificate authority.
+
+Native local IPC selected with `-I` or `-O` does not use the TCP TLS layer, and
+the master rejects combining those options with TLS.  Local IPC relies on the
+operating system's local transport access controls and avoids needless
+encryption overhead.
 
 Compression can reveal information when secrets and attacker-controlled
 input share an encrypted compression context.  ADRT messages currently carry

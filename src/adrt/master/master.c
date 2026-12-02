@@ -46,6 +46,7 @@
 #include "bu/log.h"
 #include "bu/malloc.h"
 #include "bu/debug.h"
+#include "bu/datetime.h"
 #include "bu/getopt.h"
 #include "bu/str.h"
 #include "bu/snooze.h"
@@ -68,6 +69,8 @@ typedef struct master_socket_s
     int controller;
     int validated;
     int closing;
+    int tls_ready;
+    int64_t tls_deadline;
     uint32_t capabilities;
     uint8_t workspaces[ADRT_MAX_WORKSPACE_NUM];
     tienet_sem_t frame_sem;
@@ -113,6 +116,69 @@ int master_networking(void *ptr);
 void master_result(tienet_buffer_t *result);
 
 master_t master;
+
+static pkg_tls_ctx_t *master_tls_context = NULL;
+static const char master_tls_request[] = "ADTLS1\r\n";
+static const char master_tls_response[] = "ADTLS1OK";
+
+
+int
+master_tls_init(const char *certfile, const char *keyfile,
+	const char *fingerprint_file)
+{
+    char fingerprint[PKG_TLS_FINGERPRINT_HEX_LEN + 1] = {0};
+    FILE *stream = NULL;
+
+    master_tls_context = pkg_tls_server_ctx(certfile, keyfile);
+    if (!master_tls_context ||
+	!pkg_tls_server_fingerprint(master_tls_context, fingerprint,
+	    sizeof(fingerprint)))
+	return 0;
+    if (fingerprint_file) {
+	int write_failed;
+
+	stream = fopen(fingerprint_file, "wb");
+	if (!stream) {
+	    master_tls_free();
+	    return 0;
+	}
+	write_failed = fprintf(stream, "%s\n", fingerprint) < 0;
+	if (fclose(stream) != 0)
+	    write_failed = 1;
+	if (write_failed) {
+	    master_tls_free();
+	    return 0;
+	}
+    }
+    fprintf(stderr, "ADRT TLS public-key pin: %s\n", fingerprint);
+    return 1;
+}
+
+
+void
+master_tls_free(void)
+{
+    pkg_tls_ctx_free(master_tls_context);
+    master_tls_context = NULL;
+}
+
+
+int
+master_tls_enabled(void)
+{
+    return master_tls_context != NULL;
+}
+
+
+int
+master_tls_accept_step(struct pkg_conn *connection)
+{
+    if (!master_tls_context)
+	return PKG_TLS_OK;
+    return pkg_tls_accept_step(master_tls_context, connection,
+	master_tls_request, master_tls_response,
+	sizeof(master_tls_request) - 1);
+}
 
 
 static size_t
@@ -671,6 +737,9 @@ master_accept_observer(pkg_listener_t *listener, pkg_mux_t *mux)
 	return;
     BU_ALLOC(sock, master_socket_t);
     sock->connection = connection;
+    sock->tls_ready = !master_tls_enabled();
+    sock->tls_deadline = bu_gettime() +
+	(int64_t)PKG_TLS_HANDSHAKE_TIMEOUT_MS * 1000;
     sock->controller = master.active_connections == 0;
     sock->next = master.socklist;
     if (master.socklist)
@@ -736,20 +805,35 @@ master_networking(void *ptr)
     while (master.alive) {
 	if (!listener_muxed)
 	    master_accept_observer(listener, mux);
-	int ready = pkg_mux_wait(mux, 100);
+	int ready = pkg_mux_wait(mux, master_tls_enabled() ?
+	    PKG_TLS_HANDSHAKE_POLL_MS : 100);
 	if (ready < 0)
 	    break;
 	if (ready == 0) {
 	    if (!listener_muxed)
 		bu_snooze(ipc_poll_interval_usec);
-	    continue;
 	}
 	if (listener_muxed && pkg_mux_is_ready_listener(mux, listener))
 	    master_accept_observer(listener, mux);
 	for (sock = master.socklist; sock;) {
 	    master_socket_t *next = sock->next;
+	    if (!sock->tls_ready && bu_gettime() >= sock->tls_deadline) {
+		master_drop_observer(mux, sock);
+		sock = next;
+		continue;
+	    }
+	    if (!sock->tls_ready) {
+		int status = master_tls_accept_step(sock->connection);
+		if (status == PKG_TLS_OK)
+		    sock->tls_ready = 1;
+		else if (status == PKG_TLS_ERR)
+		    master_drop_observer(mux, sock);
+		sock = next;
+		continue;
+	    }
 	    if (pkg_mux_is_ready_conn(mux, sock->connection)) {
-		int status = pkg_suckin(sock->connection);
+		int status;
+		status = pkg_suckin(sock->connection);
 		if (status > 0) {
 		    while ((status = pkg_process(sock->connection)) > 0)
 			;
@@ -778,6 +862,10 @@ static struct option longopts[] =
     { "exec",	required_argument,	NULL, 'e' },
     { "help",	no_argument,		NULL, 'h' },
     { "ipc", required_argument, NULL, 'I' },
+    { "tls", no_argument, NULL, 'T' },
+    { "tls-cert", required_argument, NULL, 'C' },
+    { "tls-key", required_argument, NULL, 'K' },
+    { "tls-fingerprint-file", required_argument, NULL, 'F' },
     { "daemon",	no_argument,		NULL, 'd' },
     { "obs_port",	required_argument,	NULL, 'o' },
     { "observer_ipc", required_argument, NULL, 'O' },
@@ -788,7 +876,7 @@ static struct option longopts[] =
 };
 #endif
 
-static char shortopts[] = "bde:I:O:ho:p:vl:h?";
+static char shortopts[] = "bdC:e:F:I:K:O:Tho:p:vl:?";
 
 unsigned char go_daemon_mode = 0;
 unsigned int master_listener_result = 1;
@@ -804,6 +892,10 @@ static void help(void) {
     fprintf(stderr,"%s\n", "Usage: adrt_master [options]\n\
   -h\t\tdisplay help.\n\
   -I\t\tuse an opaque libpkg IPC address for workers.\n\
+  -T\t\tenable TLS with an ephemeral identity.\n\
+  -C\t\tTLS certificate chain file.\n\
+  -K\t\tTLS private key file.\n\
+  -F\t\twrite the TLS public-key pin to a file.\n\
   -d\t\tdaemon mode.\n\
   -e\t\tscript to execute that starts slaves.\n\
   -l\t\tfile containing list of slaves to use as compute nodes.\n\
@@ -820,6 +912,10 @@ int main(int argc, char **argv) {
     char exec[64], list[64];
     const char *worker_address = NULL;
     const char *observer_address = NULL;
+    const char *tls_cert = NULL;
+    const char *tls_key = NULL;
+    const char *tls_fingerprint_file = NULL;
+    int use_tls = 0;
     int verbose = 0;
 
     bu_setprogname(argv[0]);
@@ -849,11 +945,26 @@ int main(int argc, char **argv) {
 #endif
 	if (bu_optopt == '?') c='h';
 	switch (c) {
+	    case 'C':
+		tls_cert = bu_optarg;
+		use_tls = 1;
+		break;
+	    case 'F':
+		tls_fingerprint_file = bu_optarg;
+		use_tls = 1;
+		break;
 	    case 'I':
 		worker_address = bu_optarg;
 		break;
 	    case 'O':
 		observer_address = bu_optarg;
+		break;
+	    case 'K':
+		tls_key = bu_optarg;
+		use_tls = 1;
+		break;
+	    case 'T':
+		use_tls = 1;
 		break;
 
 	    case 'd':
@@ -895,8 +1006,19 @@ int main(int argc, char **argv) {
 	}
     }
 
+    if ((tls_cert && !tls_key) || (!tls_cert && tls_key))
+	bu_exit(EXIT_FAILURE, "TLS certificate and key must be specified together\n");
+    if (use_tls && (worker_address || observer_address))
+	bu_exit(EXIT_FAILURE, "TLS cannot be used with local IPC listeners\n");
+    if (use_tls && !pkg_tls_available())
+	bu_exit(EXIT_FAILURE, "TLS requested but OpenSSL support is unavailable\n");
+    if (use_tls && !master_tls_init(tls_cert, tls_key,
+	    tls_fingerprint_file))
+	bu_exit(EXIT_FAILURE, "ADRT TLS initialization failed\n");
+
     master_init(port, worker_address, obs_port, observer_address, list, exec,
 	verbose);
+    master_tls_free();
 
     return EXIT_SUCCESS;
 }

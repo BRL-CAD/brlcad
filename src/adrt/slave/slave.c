@@ -42,6 +42,7 @@
 #include "bu/getopt.h"
 #include "bu/interrupt.h"
 #include "bu/str.h"
+#include "pkg.h"
 #include "rt/tie.h"
 
 /* adrt headers */
@@ -458,11 +459,13 @@ adrt_slave_work(tienet_buffer_t *work, tienet_buffer_t *result)
 }
 
 void
-adrt_slave(int port, char *host, const char *worker_address, int threads)
+adrt_slave(int port, char *host, const char *worker_address,
+	const char *tls_fingerprint, int threads)
 {
     int i;
     adrt_slave_threads = threads;
-    tienet_slave_init(port, host, worker_address, adrt_slave_work, adrt_slave_free, ADRT_VER_KEY);
+    tienet_slave_init(port, host, worker_address, tls_fingerprint,
+	adrt_slave_work, adrt_slave_free, ADRT_VER_KEY);
 
     /* Initialize all workspaces as inactive */
     for (i = 0; i < ADRT_MAX_WORKSPACE_NUM; i++)
@@ -475,12 +478,13 @@ static struct option longopts[] =
 {
     { "help",	no_argument,		NULL, 'h' },
     { "ipc", required_argument, NULL, 'I' },
+    { "tls-fingerprint", required_argument, NULL, 'C' },
     { "port",	required_argument,	NULL, 'p' },
     { "threads",	required_argument,	NULL, 't' },
     { "version",	no_argument,		NULL, 'v' },
 };
 #endif
-static char shortopts[] = "XdI:hp:t:vh?";
+static char shortopts[] = "C:XdI:hp:t:vh?";
 
 
 static void finish(int sig)
@@ -503,6 +507,7 @@ static void help(void)
   -v\t\tdisplay version\n\
   -h\t\tdisplay help\n\
   -I\t\tuse an opaque libpkg IPC address\n\
+  -C\t\trequire TLS with the specified SHA-256 public-key pin\n\
   -p\t\tport number\n\
   -t ...\tnumber of threads to launch for processing\n");
 }
@@ -514,6 +519,7 @@ main(int argc, char **argv)
     int		port = 0, c = 0, threads = 0;
     char		host[64], temp[64];
     const char	*worker_address = NULL;
+    const char	*tls_fingerprint = NULL;
 
     bu_setprogname(argv[0]);
 
@@ -547,6 +553,9 @@ main(int argc, char **argv)
 #endif
 	if (bu_optopt == '?') c='h';
 	switch (c) {
+	    case 'C':
+		tls_fingerprint = bu_optarg;
+		break;
 	    case 'I':
 		worker_address = bu_optarg;
 		break;
@@ -591,7 +600,12 @@ main(int argc, char **argv)
 	}
     }
 
-    adrt_slave(port, host, worker_address, threads);
+    if (worker_address && tls_fingerprint)
+	bu_exit(EXIT_FAILURE, "TLS cannot be used with local IPC\n");
+    if (tls_fingerprint && !pkg_tls_fingerprint_valid(tls_fingerprint))
+	bu_exit(EXIT_FAILURE, "invalid TLS public-key fingerprint\n");
+
+    adrt_slave(port, host, worker_address, tls_fingerprint, threads);
 
     return EXIT_SUCCESS;
 }

@@ -35,6 +35,7 @@
 /* public api headers */
 #include "rt/tie.h"
 #include "bu/malloc.h"
+#include "bu/datetime.h"
 #include "bu/snooze.h"
 #include "bu/str.h"
 #include "pkg.h"
@@ -61,6 +62,8 @@ typedef struct tienet_master_socket_s {
     struct pkg_conn *connection;
     int validated;
     int protocol_error;
+    int tls_ready;
+    int64_t tls_deadline;
     uint32_t capabilities;
     tienet_master_data_t mesg;	/* Used for a broadcast message */
     tienet_master_data_t work;	/* The work unit currently being processed */
@@ -383,6 +386,9 @@ tienet_master_accept_worker(pkg_listener_t *listener, pkg_mux_t *mux)
 	BU_ALLOC(sock, tienet_master_socket_t);
 	sock->connection = connection;
 	sock->idle = 1;
+	sock->tls_ready = !master_tls_enabled();
+	sock->tls_deadline = bu_gettime() +
+	    (int64_t)PKG_TLS_HANDSHAKE_TIMEOUT_MS * 1000;
 	sock->next = head;
 	head->prev = sock;
 	tienet_master_socket_list = sock;
@@ -436,13 +442,13 @@ tienet_master_listener(void *UNUSED(ptr))
 	if (!listener_muxed)
 	    tienet_master_accept_worker(listener, mux);
 
-	ready = pkg_mux_wait(mux, 100);
+	ready = pkg_mux_wait(mux, master_tls_enabled() ?
+	    PKG_TLS_HANDSHAKE_POLL_MS : 100);
 	if (ready < 0)
 	    break;
 	if (ready == 0) {
 	    if (!listener_muxed)
 		bu_snooze(ipc_poll_interval_usec);
-	    continue;
 	}
 
 	if (listener_muxed && pkg_mux_is_ready_listener(mux, listener))
@@ -450,8 +456,23 @@ tienet_master_listener(void *UNUSED(ptr))
 
 	for (sock = tienet_master_socket_list; sock && sock->next;) {
 	    tienet_master_socket_t *next = sock->next;
+	    if (!sock->tls_ready && bu_gettime() >= sock->tls_deadline) {
+		tienet_master_drop_worker(mux, sock);
+		sock = next;
+		continue;
+	    }
+	    if (!sock->tls_ready) {
+		int status = master_tls_accept_step(sock->connection);
+		if (status == PKG_TLS_OK)
+		    sock->tls_ready = 1;
+		else if (status == PKG_TLS_ERR)
+		    tienet_master_drop_worker(mux, sock);
+		sock = next;
+		continue;
+	    }
 	    if (pkg_mux_is_ready_conn(mux, sock->connection)) {
-		int status = pkg_suckin(sock->connection);
+		int status;
+		status = pkg_suckin(sock->connection);
 		if (status <= 0) {
 		    tienet_master_drop_worker(mux, sock);
 		} else {

@@ -111,7 +111,8 @@ tienet_slave_complete(struct pkg_conn *connection, char *buffer)
 
 
 static void
-tienet_slave_worker(int port, const char *host, const char *worker_address)
+tienet_slave_worker(int port, const char *host, const char *worker_address,
+	const char *tls_fingerprint)
 {
     static const struct pkg_switch callbacks[] = {
 	{ADRT_WORKER_HELLO_ACK, tienet_slave_hello_ack, "ADRT worker hello", NULL},
@@ -133,6 +134,21 @@ tienet_slave_worker(int port, const char *host, const char *worker_address)
     if (connection == PKC_ERROR || connection == PKC_NULL) {
 	fprintf(stderr, "cannot connect to master, exiting.\n");
 	return;
+    }
+    if (tls_fingerprint) {
+	static const char tls_request[] = "ADTLS1\r\n";
+	static const char tls_response[] = "ADTLS1OK";
+	pkg_tls_ctx_t *tls_context = pkg_tls_client_ctx();
+
+	if (!tls_context || pkg_tls_connect(tls_context, connection,
+		tls_fingerprint, tls_request, tls_response,
+		sizeof(tls_request) - 1) != PKG_TLS_OK) {
+	    fprintf(stderr, "TLS negotiation with master failed.\n");
+	    pkg_tls_ctx_free(tls_context);
+	    pkg_close(connection);
+	    return;
+	}
+	pkg_tls_ctx_free(tls_context);
     }
     connection->pkc_server_data = &state;
     state.running = 1;
@@ -156,13 +172,14 @@ tienet_slave_worker(int port, const char *host, const char *worker_address)
 
 void
 tienet_slave_init(int port, char *host, const char *worker_address,
+	const char *tls_fingerprint,
 	void fcb_work(tienet_buffer_t *work, tienet_buffer_t *result),
 	void UNUSED(fcb_free)(void), int UNUSED(ver_key))
 {
     tienet_slave_fcb_work = fcb_work;
 
     if (worker_address || host[0]) {
-	tienet_slave_worker(port, host, worker_address);
+	tienet_slave_worker(port, host, worker_address, tls_fingerprint);
     } else {
 	fprintf(stdout, "missing hostname, exiting.\n");
 	exit(1);
