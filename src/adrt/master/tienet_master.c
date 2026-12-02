@@ -31,7 +31,6 @@
 #include "bio.h"
 #include "bsocket.h"
 #include "bnetwork.h"
-#include "zlib.h"
 #include <stdlib.h>
 #include <string.h>
 
@@ -109,13 +108,13 @@ int tienet_master_verbose;
 int tienet_master_endflag;
 int tienet_master_shutdown_state;
 int tienet_master_halt_networking;
+static tienet_thread_t tienet_master_listener_thread;
+static int tienet_master_listener_started;
 
 tienet_buffer_t tienet_master_result_buffer;
-bu_mtx_t tienet_master_send_mut;
-bu_mtx_t tienet_master_push_mut;
-bu_mtx_t tienet_master_broadcast_mut;
-
-tienet_buffer_t tienet_master_result_buffer_comp;
+tienet_mutex_t tienet_master_send_mut;
+tienet_mutex_t tienet_master_push_mut;
+tienet_mutex_t tienet_master_broadcast_mut;
 
 /* result data callback */
 typedef void tienet_master_fcb_result_t(tienet_buffer_t *result);
@@ -124,7 +123,6 @@ tienet_master_fcb_result_t *tienet_master_fcb_result;
 
 void tienet_master_init(int port, void fcb_result(tienet_buffer_t *result), char *list, char *exec, int buffer_size, int ver_key, int verbose)
 {
-    bu_thrd_t thread;
     int i;
 
     if (tienet_init() != 0) {
@@ -150,12 +148,12 @@ void tienet_master_init(int port, void fcb_result(tienet_buffer_t *result), char
     tienet_master_endflag = 0;
     tienet_master_shutdown_state = 0;
     tienet_master_halt_networking = 0;
+    tienet_master_listener_started = 0;
 
     tienet_master_pos_fill = 0;
     tienet_master_pos_read = 0;
 
     TIENET_BUFFER_INIT(tienet_master_result_buffer);
-    TIENET_BUFFER_INIT(tienet_master_result_buffer_comp);
 
     bu_strlcpy(tienet_master_list, list, sizeof(tienet_master_list));
     bu_strlcpy(tienet_master_exec, exec, sizeof(tienet_master_exec));
@@ -176,12 +174,18 @@ void tienet_master_init(int port, void fcb_result(tienet_buffer_t *result), char
 
     tienet_sem_init(&tienet_master_sem_app, 0);
     tienet_sem_init(&tienet_master_sem_out, 0);
-    bu_mtx_init(&tienet_master_send_mut);
-    bu_mtx_init(&tienet_master_push_mut);
-    bu_mtx_init(&tienet_master_broadcast_mut);
+    tienet_sem_init(&tienet_master_sem_shutdown, 0);
+    tienet_mutex_init(&tienet_master_send_mut);
+    tienet_mutex_init(&tienet_master_push_mut);
+    tienet_mutex_init(&tienet_master_broadcast_mut);
 
     /* Start the Listener as a Thread */
-    bu_thrd_create(&thread, (bu_thrd_start_t)tienet_master_listener, NULL);
+    if (tienet_thread_start(&tienet_master_listener_thread,
+	tienet_master_listener, NULL)) {
+	fprintf(stderr, "unable to start listener thread, exiting.\n");
+	exit(1);
+    }
+    tienet_master_listener_started = 1;
 }
 
 
@@ -194,9 +198,12 @@ void tienet_master_free(void)
     tienet_sem_free(&tienet_master_sem_read);
     tienet_sem_free(&tienet_master_sem_app);
     tienet_sem_free(&tienet_master_sem_out);
+    tienet_sem_free(&tienet_master_sem_shutdown);
+    tienet_mutex_free(&tienet_master_send_mut);
+    tienet_mutex_free(&tienet_master_push_mut);
+    tienet_mutex_free(&tienet_master_broadcast_mut);
 
     TIENET_BUFFER_FREE(tienet_master_result_buffer);
-    TIENET_BUFFER_FREE(tienet_master_result_buffer_comp);
 
     for (i = 0; i < tienet_master_buffer_size; i++)
 	bu_free(tienet_master_buffer[i].data, "tienet master buffer data");
@@ -218,7 +225,7 @@ void tienet_master_push(const void *data, size_t size)
     tienet_master_socket_t *tsocket, *tmp;
     short op;
 
-    bu_mtx_lock(&tienet_master_push_mut);
+    tienet_mutex_lock(&tienet_master_push_mut);
 
     op = TN_OP_SENDWORK;
 
@@ -276,13 +283,13 @@ void tienet_master_push(const void *data, size_t size)
 	    tienet_master_send_work(tsocket);
     }
 
-    bu_mtx_unlock(&tienet_master_push_mut);
+    tienet_mutex_unlock(&tienet_master_push_mut);
 }
 
 
 void tienet_master_begin(void)
 {
-    if (!tienet_master_sem_app.val)
+    if (!tienet_sem_value(&tienet_master_sem_app))
 	tienet_master_endflag = 0;
 }
 
@@ -610,15 +617,8 @@ void tienet_master_send_work(tienet_master_socket_t *sock)
     int size;
     short op;
 
-    /*
-     * This exists to prevent a collision from tienet_master_push
-     * calling this function as a result of a socket being idle and
-     * then given work.  If this function were called and 2 threads
-     * entered the if (tienet_master_sem_read.val) block and waited on
-     * tienet_master_sem_read with the first one hitting the wait on a
-     * value of one the other one could end up waiting forever.
-     */
-    bu_mtx_lock(&tienet_master_send_mut);
+    /* Serialize work claims from the producer and network threads. */
+    tienet_mutex_lock(&tienet_master_send_mut);
 
     /*
      * If shutdown has been initiated, do not send any data to the slaves,
@@ -626,9 +626,9 @@ void tienet_master_send_work(tienet_master_socket_t *sock)
      */
     if (tienet_master_shutdown_state) {
 	/* if no work units are out, allow the shutdown to proceed. */
-	if (!tienet_master_sem_out.val)
+	if (!tienet_sem_value(&tienet_master_sem_out))
 	    tienet_sem_post(&tienet_master_sem_shutdown);
-	bu_mtx_unlock(&tienet_master_send_mut);
+	tienet_mutex_unlock(&tienet_master_send_mut);
 	return;
     }
 
@@ -637,7 +637,7 @@ void tienet_master_send_work(tienet_master_socket_t *sock)
      * Check to see if a broadcast message is sitting in the queue.
      * The mutex prevents a read and write from occurring at the same time.
      */
-    bu_mtx_lock(&tienet_master_broadcast_mut);
+    tienet_mutex_lock(&tienet_master_broadcast_mut);
     if (sock->mesg.size) {
 	op = TN_OP_SENDWORK;
 	tienet_send(sock->num, &op, sizeof(short));
@@ -648,17 +648,16 @@ void tienet_master_send_work(tienet_master_socket_t *sock)
 	sock->mesg.data = NULL;
 	sock->mesg.size = 0;
 
-	bu_mtx_unlock(&tienet_master_broadcast_mut);
-	bu_mtx_unlock(&tienet_master_send_mut);
+	tienet_mutex_unlock(&tienet_master_broadcast_mut);
+	tienet_mutex_unlock(&tienet_master_send_mut);
 	return;
     }
-    bu_mtx_unlock(&tienet_master_broadcast_mut);
+    tienet_mutex_unlock(&tienet_master_broadcast_mut);
 
 
     /* Check to see if work is available */
-    if (tienet_master_sem_read.val) {
+    if (tienet_sem_trywait(&tienet_master_sem_read)) {
 	sock->idle = 0;
-	tienet_sem_wait(&tienet_master_sem_read);
 
 	/* Increment counter for work units out */
 	tienet_sem_post(&tienet_master_sem_out);
@@ -687,16 +686,12 @@ void tienet_master_send_work(tienet_master_socket_t *sock)
 	sock->idle = 1;
     }
 
-    bu_mtx_unlock(&tienet_master_send_mut);
+    tienet_mutex_unlock(&tienet_master_send_mut);
 }
 
 
 void tienet_master_result(tienet_master_socket_t *sock)
 {
-#if defined(ADRT_USE_COMPRESSION) && ADRT_USE_COMPRESSION
-    unsigned long comp_len, dest_len;
-#endif
-
     /* A work unit has come in, this slave is officially active */
     if (!sock->active) {
 	sock->active = 1;
@@ -713,25 +708,9 @@ void tienet_master_result(tienet_master_socket_t *sock)
     /* allocate memory for result buffer if more is needed */
     TIENET_BUFFER_SIZE(tienet_master_result_buffer, tienet_master_result_buffer.ind);
 
-#if defined(ADRT_USE_COMPRESSION) && ADRT_USE_COMPRESSION
-    /* receive compressed length */
-    tienet_recv(sock->num, &tienet_master_result_buffer_comp.ind, sizeof(unsigned int));
-
-    comp_len = tienet_master_result_buffer_comp.ind;
-    TIENET_BUFFER_SIZE(tienet_master_result_buffer_comp, comp_len);
-
-    tienet_recv(sock->num, tienet_master_result_buffer_comp.data, comp_len);
-
-    /* uncompress the data */
-    dest_len = tienet_master_result_buffer.ind+32;	/* some extra padding for zlib to work with */
-    uncompress(tienet_master_result_buffer.data, &dest_len, tienet_master_result_buffer_comp.data, tienet_master_result_buffer_comp.ind);
-
-    tienet_master_transfer += tienet_master_result_buffer_comp.ind + sizeof(unsigned int);
-#else
     /* receive result data */
     tienet_recv(sock->num, tienet_master_result_buffer.data, tienet_master_result_buffer.ind);
     tienet_master_transfer += tienet_master_result_buffer.ind;
-#endif
 
     /* Send next work unit out before processing results so that slave is not waiting while result is being processed. */
     tienet_master_send_work(sock);
@@ -744,7 +723,8 @@ void tienet_master_result(tienet_master_socket_t *sock)
      * and there's no available work left in the buffer, we're done.
      */
 
-    if (!tienet_master_sem_out.val && tienet_master_endflag && !tienet_master_sem_read.val) {
+    if (!tienet_sem_value(&tienet_master_sem_out) && tienet_master_endflag &&
+	!tienet_sem_value(&tienet_master_sem_read)) {
 	/* Release the wait semaphore, we're all done. */
 	tienet_sem_post(&tienet_master_sem_shutdown);
 	tienet_sem_post(&tienet_master_sem_app);
@@ -783,6 +763,11 @@ void tienet_master_shutdown(void)
 	}
     }
 
+    if (tienet_master_listener_started) {
+	tienet_thread_join(&tienet_master_listener_thread);
+	tienet_master_listener_started = 0;
+    }
+
     printf("Total data transferred: %.1f MiB\n", (TFLOAT)tienet_master_transfer/(TFLOAT)(1024*1024));
 }
 
@@ -793,7 +778,7 @@ void tienet_master_broadcast(const void *mesg, size_t mesg_len)
     tienet_master_socket_t *tsocket;
 
     /* Prevent a Read and Write of the broadcast from occurring at the same time */
-    bu_mtx_lock(&tienet_master_broadcast_mut);
+    tienet_mutex_lock(&tienet_master_broadcast_mut);
 
     /* Send a message to each available socket */
     for (tsocket = tienet_master_socket_list; tsocket; tsocket = tsocket->next) {
@@ -804,7 +789,7 @@ void tienet_master_broadcast(const void *mesg, size_t mesg_len)
 	    memcpy(tsocket->mesg.data, mesg, mesg_len);
 	}
     }
-    bu_mtx_unlock(&tienet_master_broadcast_mut);
+    tienet_mutex_unlock(&tienet_master_broadcast_mut);
 
     /*
      * Tell any idle slaves to get back to work.  This is the case

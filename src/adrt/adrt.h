@@ -33,7 +33,6 @@
 #include "adrt_struct.h"
 
 #define	ADRT_PORT		1982
-#define	ADRT_USE_COMPRESSION	1
 #define ADRT_MAX_WORKSPACE_NUM	64
 
 /* Pixel Format: 0 = unsigned char, 1 =  TFLOAT */

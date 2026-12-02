@@ -146,42 +146,6 @@ tienet_recv(int tsocket, void* data, size_t size)
 }
 
 
-void tienet_sem_init(tienet_sem_t *sem, int val)
-{
-    bu_mtx_init(&sem->mut);
-    bu_cnd_init(&sem->cond);
-    bu_mtx_lock(&sem->mut);
-    sem->val = val;
-    bu_mtx_unlock(&sem->mut);
-}
-
-
-void tienet_sem_free(tienet_sem_t *sem)
-{
-    bu_mtx_destroy(&sem->mut);
-    bu_cnd_destroy(&sem->cond);
-}
-
-
-void tienet_sem_post(tienet_sem_t *sem)
-{
-    bu_mtx_lock(&sem->mut);
-    sem->val++;
-    bu_cnd_signal(&sem->cond);
-    bu_mtx_unlock(&sem->mut);
-}
-
-
-void tienet_sem_wait(tienet_sem_t *sem)
-{
-    bu_mtx_lock(&sem->mut);
-    if (!sem->val)
-	bu_cnd_wait(&sem->cond, &sem->mut);
-    sem->val--;
-    bu_mtx_unlock(&sem->mut);
-}
-
-
 /*
  * Local Variables:
  * tab-width: 8

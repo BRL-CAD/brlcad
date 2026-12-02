@@ -24,7 +24,8 @@
 #include "common.h"
 
 #include "bu/malloc.h"
-#include "bu/tc.h"
+
+__BEGIN_DECLS
 
 #define	TN_MASTER_PORT		1980
 #define	TN_SLAVE_PORT		1981
@@ -61,10 +62,18 @@ typedef struct tienet_buffer_s {
 
 
 typedef struct tienet_sem_s {
-    int val;
-    bu_mtx_t mut;
-    bu_cnd_t cond;
+    void *state;
 } tienet_sem_t;
+
+typedef struct tienet_mutex_s {
+    void *state;
+} tienet_mutex_t;
+
+typedef struct tienet_thread_s {
+    void *state;
+} tienet_thread_t;
+
+typedef int tienet_thread_func_t(void *arg);
 
 
 int tienet_init(void);
@@ -78,6 +87,16 @@ void tienet_sem_init(tienet_sem_t *sem, int val);
 void tienet_sem_free(tienet_sem_t *sem);
 void tienet_sem_post(tienet_sem_t *sem);
 void tienet_sem_wait(tienet_sem_t *sem);
+int tienet_sem_trywait(tienet_sem_t *sem);
+int tienet_sem_value(tienet_sem_t *sem);
+void tienet_mutex_init(tienet_mutex_t *mutex);
+void tienet_mutex_free(tienet_mutex_t *mutex);
+void tienet_mutex_lock(tienet_mutex_t *mutex);
+void tienet_mutex_unlock(tienet_mutex_t *mutex);
+int tienet_thread_start(tienet_thread_t *thread, tienet_thread_func_t *func, void *arg);
+void tienet_thread_join(tienet_thread_t *thread);
+
+__END_DECLS
 
 #endif
 

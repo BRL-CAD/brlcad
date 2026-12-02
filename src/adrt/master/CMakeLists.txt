@@ -4,12 +4,13 @@ set(
   compnet.c
   dispatcher.c
   master.c
+  tienet_sync.cpp
   tienet_master.c
 )
 
 include_directories(${CMAKE_CURRENT_SOURCE_DIR}/.. ${CMAKE_CURRENT_SOURCE_DIR}/../librender)
 
-brlcad_addexec(adrt_master "${ADRT_MASTER_SOURCES}" "librt;ZLIB::ZLIB;${WINSOCK_LIB}")
+brlcad_addexec(adrt_master "${ADRT_MASTER_SOURCES}" "librt;${WINSOCK_LIB}")
 
 set(
   adrt_master_ignore_files

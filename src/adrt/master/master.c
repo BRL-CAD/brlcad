@@ -38,7 +38,6 @@
 #ifdef HAVE_GETOPT_H
 #  include <getopt.h>
 #endif
-#include "zlib.h"
 #include "bnetwork.h"
 #include "bio.h"
 
@@ -88,12 +87,10 @@ typedef struct master_s
     tienet_sem_t wait_sem;
 
     tienet_buffer_t buf;
-    tienet_buffer_t buf_comp;
-
     uint32_t frame_ind;
     uint8_t slave_data[64];
     uint32_t slave_data_len;
-    bu_thrd_t networking_thread;
+    tienet_thread_t networking_thread;
     uint32_t active_connections;
     uint32_t alive;
 } master_t;
@@ -128,7 +125,6 @@ master_setup(void)
     master.frame_ind = 0;
 
     TIENET_BUFFER_INIT(master.buf);
-    TIENET_BUFFER_INIT(master.buf_comp);
 
     /* 0 indicates this slot is not used and thus does not contain an open project. */
     for (i = 0; i < ADRT_MAX_WORKSPACE_NUM; i++)
@@ -145,17 +141,19 @@ master_init(int port, int obs_port, char *list, char *exec, char *comp_host, int
     /* Initialize tienet master */
     master.tile_num = DISPATCHER_TILE_NUM * DISPATCHER_TILE_NUM;
     tienet_master_init(port, master_result, list, exec, 5, ADRT_VER_KEY, verbose);
+    tienet_sem_init(&master.wait_sem, 0);
 
     /* Launch a thread to handle networking */
-    bu_thrd_create(&master.networking_thread, (bu_thrd_start_t)master_networking, &obs_port);
+    if (tienet_thread_start(&master.networking_thread, master_networking, &obs_port)) {
+	fprintf(stderr, "unable to start observer thread, exiting.\n");
+	exit(1);
+    }
 
     /* Connect to the component Server */
     compnet_connect(comp_host, ISST_COMPNET_PORT);
 
     /* Initialize the work dispatcher */
     master_dispatcher_init();
-
-    tienet_sem_init(&master.wait_sem, 0);
 
     /* Process work units */
     tienet_sem_wait(&master.wait_sem);
@@ -166,6 +164,9 @@ master_init(int port, int obs_port, char *list, char *exec, char *comp_host, int
     /* Shutdown */
     tienet_master_shutdown();
 
+    /* Wait for observer networking to release its sockets. */
+    tienet_thread_join(&master.networking_thread);
+
     /* Free network data */
     tienet_master_free();
 
@@ -173,10 +174,7 @@ master_init(int port, int obs_port, char *list, char *exec, char *comp_host, int
     master_dispatcher_free();
 
     TIENET_BUFFER_FREE(master.buf);
-    TIENET_BUFFER_FREE(master.buf_comp);
-
-    /* Wait for networking thread to end */
-    bu_thrd_join(master.networking_thread, NULL);
+    tienet_sem_free(&master.wait_sem);
 }
 
 
@@ -331,8 +329,7 @@ master_result(tienet_buffer_t *result)
     if (update)
 	for (sock = master.socklist; sock; sock = sock->next)
 	    if (sock->next)
-		if (!sock->frame_sem.val)
-		    tienet_sem_post(&(sock->frame_sem));
+		tienet_sem_post(&(sock->frame_sem));
 }
 
 
@@ -487,8 +484,7 @@ master_networking(void *ptr)
 	    switch (op) {
 		case ADRT_NETOP_SHUTDOWN:
 		    tienet_sem_post(&master.wait_sem);
-		    return 0;
-		    break;
+		    goto cleanup;
 
 		case ADRT_NETOP_INIT:
 		    /* send endian */
@@ -599,27 +595,8 @@ master_networking(void *ptr)
 			/* Size of result data */
 			tienet_send(sock->num, &master.buf.ind, 4);
 
-#if defined(ADRT_USE_COMPRESSION) && ADRT_USE_COMPRESSION
-			{
-			    unsigned long dest_len;
-			    unsigned int comp_size;
-
-			    dest_len = master.buf.ind + 32;
-			    TIENET_BUFFER_SIZE(master.buf_comp, dest_len);
-
-			    /* result data */
-			    compress(&master.buf_comp.data[sizeof(unsigned int)], &dest_len, master.buf.data, master.buf.ind);
-			    comp_size = dest_len;
-
-			    TCOPY(uint32_t, &comp_size, 0, master.buf_comp.data, 0);
-
-			    /* int compressed data size in bytes followed by actual rgb frame data */
-			    tienet_send(sock->num, master.buf_comp.data, comp_size + sizeof(unsigned int));
-			}
-#else
 			/* result data */
 			tienet_send(sock->num, master.buf.data, master.buf.ind);
-#endif
 		    }
 		    break;
 
@@ -640,10 +617,14 @@ master_networking(void *ptr)
 	}
     }
 
-    /* free master.socklist */
-    if (master.socklist) {
-	for (sock = master.socklist->next; sock; sock = sock->next)
-	    bu_free(sock->prev, "master socket list");
+cleanup:
+    while (master.socklist) {
+	sock = master.socklist;
+	master.socklist = sock->next;
+	if (sock->num != master_socket)
+	    tienet_sem_free(&sock->frame_sem);
+	tienet_close(sock->num);
+	bu_free(sock, "master socket list");
     }
 
     return 0;

@@ -19,8 +19,6 @@
 #include <string>
 #include <vector>
 
-#include "zlib.h"
-
 #include "bnetwork.h"
 #include "bu/app.h"
 #include "bu/file.h"
@@ -29,6 +27,8 @@
 #include "rt/tie.h"
 
 #include "adrt.h"
+#include "camera.h"
+#include "render_internal.h"
 
 #if defined(_WIN32) && !defined(__CYGWIN__)
 typedef SOCKET test_socket_t;
@@ -44,7 +44,7 @@ static const int NETWORK_TIMEOUT_MS = 30000;
 static const int CONNECT_RETRY_USEC = 50000;
 static const int CONNECT_RETRIES = 200;
 static const int PORT_RETRIES = 10;
-static const uint32_t MAX_COMPRESSED_RESULT = 64U * 1024U * 1024U;
+static const uint32_t MAX_RESULT_SIZE = 64U * 1024U * 1024U;
 
 struct options {
     std::string adrt;
@@ -187,6 +187,25 @@ start_process(const std::vector<const char *> &arguments)
     return process;
 }
 
+static bool
+wait_for_processes(struct bu_process *master, struct bu_process *slave)
+{
+    const int poll_attempts = PROCESS_TIMEOUT_MS * 1000 / CONNECT_RETRY_USEC;
+    int master_status = 0;
+    int slave_status = 0;
+
+    for (int attempt = 0; attempt < poll_attempts; ++attempt) {
+	int master_done = bu_process_poll(master, &master_status);
+	int slave_done = bu_process_poll(slave, &slave_status);
+	if (master_done == 1 && slave_done == 1)
+	    return master_status == 0 && slave_status == 0;
+	if (master_done < 0 || slave_done < 0)
+	    return false;
+	bu_snooze(CONNECT_RETRY_USEC);
+    }
+    return false;
+}
+
 static void
 stop_process(struct bu_process **process, const char *name)
 {
@@ -227,33 +246,19 @@ receive_work_result(test_socket_t socket_fd, uint8_t expected,
     uint8_t operation;
     uint16_t workspace;
     uint32_t result_size;
-    uint32_t compressed_size;
-    std::vector<unsigned char> compressed;
-
     if (!recv_all(socket_fd, &operation, sizeof(operation)) ||
 	!recv_all(socket_fd, &workspace, sizeof(workspace)) ||
-	!recv_all(socket_fd, &result_size, sizeof(result_size)) ||
-	!recv_all(socket_fd, &compressed_size, sizeof(compressed_size))) {
+	!recv_all(socket_fd, &result_size, sizeof(result_size))) {
 	fprintf(stderr, "ADRT result header receive failed\n");
 	return false;
 	}
-    if (operation != expected || compressed_size > MAX_COMPRESSED_RESULT) {
-	fprintf(stderr, "ADRT result header invalid: op=%u expected=%u size=%u compressed=%u\n",
-		operation, expected, result_size, compressed_size);
-	return false;
-	}
-    compressed.resize(compressed_size);
-    if (!recv_all(socket_fd, compressed.data(), compressed.size())) {
-	fprintf(stderr, "ADRT compressed result receive failed\n");
+    if (operation != expected || result_size > MAX_RESULT_SIZE) {
+	fprintf(stderr, "ADRT result header invalid: op=%u expected=%u size=%u\n",
+		operation, expected, result_size);
 	return false;
 	}
     result.resize(result_size);
-    uLongf output_size = result_size;
-    int zstatus = uncompress(result.data(), &output_size, compressed.data(), compressed.size());
-    if (zstatus != Z_OK || output_size != result_size)
-	fprintf(stderr, "ADRT result decompression failed: zlib=%d output=%lu expected=%u\n",
-		zstatus, static_cast<unsigned long>(output_size), result_size);
-    return zstatus == Z_OK && output_size == result_size;
+    return recv_all(socket_fd, result.data(), result.size());
 }
 
 static int
@@ -341,10 +346,61 @@ network_test(const options &opts)
 	stage = "network result validation";
 	if (result.size() != 2 * sizeof(TIE_3))
 	    goto cleanup;
+	TIE_3 bounds[2];
+	memcpy(bounds, result.data(), sizeof(bounds));
+
+	stage = "frame attribute setup";
+	std::vector<unsigned char> frame_attributes;
+	uint16_t image_size = IMAGE_SIZE;
+	uint16_t image_format = RENDER_CAMERA_BIT_DEPTH_24;
+	work = ADRT_WORK_FRAME_ATTR;
+	append(frame_attributes, work);
+	append(frame_attributes, workspace);
+	append(frame_attributes, image_size);
+	append(frame_attributes, image_size);
+	append(frame_attributes, image_format);
+	if (!send_observer_message(observer, ADRT_NETOP_WORK, frame_attributes) ||
+	    !receive_work_result(observer, work, result))
+	    goto cleanup;
+
+	stage = "distributed frame render";
+	std::vector<unsigned char> frame;
+	uint8_t camera_type = RENDER_CAMERA_PERSPECTIVE;
+	uint8_t render_method = RENDER_METHOD_NORMAL;
+	TFLOAT field_of_view = 25.0;
+	TIE_3 focus = {};
+	TIE_3 position = {};
+	for (size_t axis = 0; axis < 3; ++axis)
+	    focus.v[axis] = 0.5 * (bounds[0].v[axis] + bounds[1].v[axis]);
+	TFLOAT extent = bounds[1].v[0] - bounds[0].v[0];
+	for (size_t axis = 1; axis < 3; ++axis)
+	    extent = std::max(extent, bounds[1].v[axis] - bounds[0].v[axis]);
+	position.v[0] = focus.v[0] + 2.0 * extent;
+	position.v[1] = focus.v[1] + 2.0 * extent;
+	position.v[2] = focus.v[2] + extent;
+	work = ADRT_WORK_FRAME;
+	append(frame, work);
+	append(frame, workspace);
+	append(frame, camera_type);
+	append(frame, field_of_view);
+	append(frame, position);
+	append(frame, focus);
+	append(frame, render_method);
+	if (!send_observer_message(observer, ADRT_NETOP_WORK, frame) ||
+	    !receive_work_result(observer, work, result))
+	    goto cleanup;
+	if (result.size() != 3 * IMAGE_SIZE * IMAGE_SIZE ||
+	    std::all_of(result.begin(), result.end(), [&](unsigned char pixel) { return pixel == result[0]; }))
+	    goto cleanup;
 
 	stage = "master shutdown";
 	operation = ADRT_NETOP_SHUTDOWN;
 	if (!send_all(observer, &operation, 1))
+	    goto cleanup;
+	close_socket(observer);
+	observer = TEST_INVALID_SOCKET;
+	stage = "clean process shutdown";
+	if (!wait_for_processes(master, slave))
 	    goto cleanup;
 	status = 0;
     }

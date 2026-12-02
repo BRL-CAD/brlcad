@@ -30,7 +30,6 @@
 #include "bio.h"
 #include "bsocket.h"
 #include "bnetwork.h"
-#include "zlib.h"
 #include <stdlib.h>
 #include <string.h>
 
@@ -109,15 +108,11 @@ void tienet_slave_worker(int port, char *host) {
     short op = 0;
     uint32_t size = 0;
     int slave_socket = 0;
-    tienet_buffer_t buffer_comp;
-    TIENET_BUFFER_INIT(buffer_comp);
-    unsigned long dest_len = 0;
 
 
     /* Initialize res_buf to NULL for realloc'ing */
     TIENET_BUFFER_INIT(result);
     TIENET_BUFFER_INIT(buffer);
-    TIENET_BUFFER_INIT(buffer_comp);
 
     if (tienet_resolve(host, &master_address) != 0) {
 	fprintf(stderr, "unknown host: %s\n", host);
@@ -153,26 +148,31 @@ void tienet_slave_worker(int port, char *host) {
     /* receive endian of master (currently unused, kept for protocol compatibility) */
     {
 	short tienet_endian;
-	tienet_recv(slave_socket, &tienet_endian, sizeof(short));
+	if (tienet_recv(slave_socket, &tienet_endian, sizeof(short)))
+	    goto cleanup;
     }
 
     /* send version key, master will respond whether to continue or not */
-    tienet_send(slave_socket, &tienet_slave_ver_key, sizeof(int));
+    if (tienet_send(slave_socket, &tienet_slave_ver_key, sizeof(int)))
+	goto cleanup;
 
     /* If version mismatch then exit */
-    tienet_recv(slave_socket, &op, sizeof(short));
+    if (tienet_recv(slave_socket, &op, sizeof(short)))
+	goto cleanup;
     if (op == TN_OP_COMPLETE)
-	return;
+	goto cleanup;
 
     while (1) {
-	tienet_recv(slave_socket, &op, sizeof(short));
+	if (tienet_recv(slave_socket, &op, sizeof(short)))
+	    break;
 	if (op == TN_OP_SHUTDOWN || op == TN_OP_COMPLETE) {
-	    tienet_close(slave_socket);
-	    exit(0);
+	    break;
 	} else {
-	    tienet_recv(slave_socket, &size, sizeof(uint32_t));
+	    if (tienet_recv(slave_socket, &size, sizeof(uint32_t)))
+		break;
 	    TIENET_BUFFER_SIZE(buffer, size);
-	    tienet_recv(slave_socket, buffer.data, size);
+	    if (tienet_recv(slave_socket, buffer.data, size))
+		break;
 	    buffer.ind = size;
 
 	    /* Process work and Generate Results */
@@ -181,8 +181,8 @@ void tienet_slave_worker(int port, char *host) {
 	    if (!result.ind)
 		continue;
 
-	    /* Send Result Back, length of: result + op_code + result_length + compression_length */
-	    TIENET_BUFFER_SIZE(buffer, result.ind+sizeof(short)+sizeof(int)+sizeof(uint32_t));
+	    /* Send the operation, result length, and result data. */
+	    TIENET_BUFFER_SIZE(buffer, result.ind + sizeof(short) + sizeof(uint32_t));
 
 	    buffer.ind = 0;
 
@@ -195,38 +195,18 @@ void tienet_slave_worker(int port, char *host) {
 	    TCOPY(uint32_t, &result.ind, 0, buffer.data, buffer.ind);
 	    buffer.ind += sizeof(uint32_t);
 
-#if defined(ADRT_USE_COMPRESSION) && ADRT_USE_COMPRESSION
-	    /* Compress the result buffer */
-	    TIENET_BUFFER_SIZE(buffer_comp, result.ind+32);
-
-	    dest_len = buffer_comp.size+32;
-	    compress(buffer_comp.data, &dest_len, result.data, result.ind);
-	    size = (uint32_t)dest_len;
-
-	    /* buffer was only sized for the uncompressed result; compression can
-	     * expand incompressible data past result.ind, so grow it to hold the
-	     * compressed length + data before packing them. */
-	    TIENET_BUFFER_SIZE(buffer, buffer.ind + sizeof(uint32_t) + size);
-
-	    /* Pack Compressed Result Length */
-	    TCOPY(uint32_t, &size, 0, buffer.data, buffer.ind);
-	    buffer.ind += sizeof(uint32_t);
-
-	    /* Pack Compressed Result Data */
-	    memcpy(&((char *)buffer.data)[buffer.ind], buffer_comp.data, size);
-	    buffer.ind += size;
-#else
 	    /* Pack Result Data */
 	    memcpy(&((char *)buffer.data)[buffer.ind], result.data, result.ind);
 	    buffer.ind += result.ind;
-#endif
-	    tienet_send(slave_socket, buffer.data, buffer.ind);
+	    if (tienet_send(slave_socket, buffer.data, buffer.ind))
+		break;
 	}
     }
 
+cleanup:
+    tienet_close(slave_socket);
     TIENET_BUFFER_FREE(result);
     TIENET_BUFFER_FREE(buffer);
-    TIENET_BUFFER_FREE(buffer_comp);
 }
 
 /*
