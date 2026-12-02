@@ -87,7 +87,7 @@ namespace eval RtWizard {
     #
     # FbPage
     #
-    # The FbPage contains some entryfields.
+    # The FbPage contains rendering and output settings.
     #
     ::itcl::class FbPage {
 	inherit ::iwidgets::Labeledwidget
@@ -117,33 +117,12 @@ namespace eval RtWizard {
 	    # methods
 	    #
 	    method loadHelpText {widget}
-	    method onOK {}
 	    method selectFbFile {}
+	    method selectBackgroundColor {}
+	    method updateBackgroundColor {}
 
-	    method onToScreen {}
-	    method onToFile {}
 	    method renderDimension {axis}
-
-	    method updateWidth {}
-	    method incrWidth {}
-	    method decrWidth {}
-
-	    method updateHeight {}
-	    method incrHeight {}
-	    method decrHeight {}
-	    method onAnimationToggle {}
-
-	    #
-	    # variables
-	    #
-	    common topSpot 8
-	    variable rbvar
-
-	    variable width
-	    variable height
-
-	    variable widthIndex
-	    variable heightIndex
+	    method adjustDimension {axis amount}
 
 	}
     }
@@ -175,7 +154,7 @@ namespace eval RtWizard {
 	    ::iwidgets::scrolledtext $cs.#auto \
 		-hscrollmode none \
 		-vscrollmode none \
-		-visibleitems 80x3 \
+		-visibleitems 68x3 \
 		-wrap word \
 		-relief flat \
 		-textfont {avantgarde 12 italic}
@@ -200,17 +179,22 @@ namespace eval RtWizard {
 	}
 
 	#
-	# Create two frames, the left frame will hold the size and
-	# color stuff, the right will hold the device stuff.
+	# Group the compact image/output settings above animation.
 	#
+	itk_component add topFrame {
+	    frame $itk_component(sfm).topFrame
+	} {
+	    usual
+	}
+
 	itk_component add ltFrame {
-	    frame $itk_component(sfm).ltFrame
+	    frame $itk_component(topFrame).ltFrame
 	} {
 	    usual
 	}
 
 	itk_component add rtFrame {
-	    frame $itk_component(sfm).rtFrame
+	    frame $itk_component(topFrame).rtFrame
 	} {
 	    usual
 	}
@@ -232,23 +216,44 @@ namespace eval RtWizard {
 		-labeltext "Width:" \
 		-width 6 \
 		-labelmargin 2 \
-		-increment "[::itcl::code $this incrWidth]" \
-		-decrement "[::itcl::code $this decrWidth]"
+		-increment "[::itcl::code $this adjustDimension width 1]" \
+		-decrement "[::itcl::code $this adjustDimension width -1]"
 	} {
 	    ignore -textfont
 	    keep -textbackground
 	}
 
 	itk_component add height {
-	    iwidgets::spinint $szCs.height \
+	    iwidgets::spinner $szCs.height \
 		-labeltext "Height:" \
 		-width 6 \
-		-increment "[::itcl::code $this incrHeight]" \
-		-decrement "[::itcl::code $this decrHeight]"
+		-increment "[::itcl::code $this adjustDimension height 1]" \
+		-decrement "[::itcl::code $this adjustDimension height -1]"
 	} {
 	    ignore -textfont
 	    keep -textbackground
 	}
+
+	itk_component add backgroundRow {
+	    frame $szCs.backgroundRow
+	} {
+	    usual
+	}
+
+	itk_component add backgroundLabel {
+	    label $itk_component(backgroundRow).label \
+		-text "Background:"
+	} {
+	    usual
+	}
+
+	itk_component add backgroundColor {
+	    button $itk_component(backgroundRow).color \
+		-command "[::itcl::code $this selectBackgroundColor]"
+	} {
+	    usual
+	}
+	updateBackgroundColor
 
 	foreach {axis setting} {width width height scanlines} {
 	    set value -1
@@ -259,13 +264,144 @@ namespace eval RtWizard {
 	    $itk_component($axis) insert 0 $value
 	}
 
-	itk_component add motionFrame {
-	    iwidgets::labeledframe $itk_component(ltFrame).motionFrame \
-		-labeltext "Animation motion" -labelpos nw -relief groove
+	itk_component add outputFrame {
+	    iwidgets::labeledframe $itk_component(ltFrame).outputFrame \
+		-labeltext "Output" \
+		-labelpos nw \
+		-relief groove
+	} {
+	    usual
 	}
-	set motionCs [$itk_component(motionFrame) childsite]
+	set outputCs [$itk_component(outputFrame) childsite]
+
+	itk_component add fileName {
+	    iwidgets::entryfield $outputCs.fileName \
+		-labeltext "File (optional):" -width 24 \
+		-textvariable ::RtWizard::wizard_state(output_filename)
+	} {
+	    usual
+	}
+
+	itk_component add browse {
+	    button $outputCs.browse \
+		-text "Browse..." \
+		-command "[::itcl::code $this selectFbFile]"
+	} {
+	    usual
+	}
+
+	itk_component add aoFrame {
+	    iwidgets::labeledframe $itk_component(ltFrame).aoFrame \
+		-labeltext "Ambient Occlusion" \
+		-labelpos nw \
+		-relief groove
+	} {
+	    usual
+	}
+	set aoCs [$itk_component(aoFrame) childsite]
+
+	itk_component add aoSamples {
+	    iwidgets::entryfield $aoCs.aoSamples \
+		-labeltext "Samples:" -width 8 \
+		-validate integer \
+		-textvariable ::RtWizard::wizard_state(ao_samples)
+	} { usual }
+
+	itk_component add aoRadius {
+	    iwidgets::entryfield $aoCs.aoRadius \
+		-labeltext "Radius:" -width 12 \
+		-textvariable ::RtWizard::wizard_state(ao_radius)
+	} { usual }
+
+	#
+	# Build the animation controls on the right-hand side.
+	#
+	itk_component add animationFrame {
+	    iwidgets::labeledframe $itk_component(sfm).animationFrame \
+		-labeltext "Animation" \
+		-labelpos nw \
+		-relief groove
+	} {
+	    usual
+	}
+	set animationCs [$itk_component(animationFrame) childsite]
+
+	itk_component add animationGeneral {
+	    frame $animationCs.general -relief groove -bd 2
+	} {
+	    usual
+	}
+
+	itk_component add animationMotion {
+	    frame $animationCs.motion -relief groove -bd 2
+	} {
+	    usual
+	}
+
+	itk_component add animationGeneralLabel {
+	    label $itk_component(animationGeneral).label -text "Timing and Cut"
+	} {
+	    usual
+	}
+
+	itk_component add animationMotionLabel {
+	    label $itk_component(animationMotion).label -text "Orbit and Turntable"
+	} {
+	    usual
+	}
+
+	itk_component add cutAnimation {
+	    checkbutton $itk_component(animationGeneral).cutAnimation \
+		-text "Animate" \
+		-variable ::RtWizard::wizard_state(make_animation)
+	}
+
+	itk_component add animationPreset {
+	    set presets {cut orbit turntable}
+	    if {$::RtWizard::wizard_state(animation_preset) eq "tracks"} {
+		lappend presets tracks
+	    }
+	    set control $itk_component(animationGeneral).animationPreset
+	    tk_optionMenu $control ::RtWizard::wizard_state(animation_preset) {*}$presets
+	    set control
+	}
+
+	itk_component add cutSteps {
+	    iwidgets::entryfield $itk_component(animationGeneral).cutSteps \
+		-labeltext "Frames (0 = automatic):" -width 8 \
+		-validate integer \
+		-textvariable ::RtWizard::wizard_state(cut_steps)
+	} { usual }
+
+	itk_component add animationFps {
+	    iwidgets::entryfield $itk_component(animationGeneral).animationFps \
+		-labeltext "Frames/sec:" -width 8 \
+		-validate integer \
+		-textvariable ::RtWizard::wizard_state(animation_fps)
+	} { usual }
+
+	itk_component add cutDirection {
+	    iwidgets::entryfield $itk_component(animationGeneral).cutDirection \
+		-labeltext "Direction XYZ (blank = view):" -width 14 \
+		-textvariable ::RtWizard::wizard_state(cut_direction)
+	} { usual }
+
+	itk_component add turntableObject {
+	    iwidgets::entryfield $itk_component(animationMotion).turntableObject \
+		-labeltext "Object (optional):" -width 14 \
+		-textvariable ::RtWizard::wizard_state(turntable_object)
+	} { usual }
+
+	if {![info exists ::RtWizard::wizard_state(animation_duration)]} {
+	    set ::RtWizard::wizard_state(animation_duration) 5
+	}
+	itk_component add animationDuration {
+	    iwidgets::entryfield $itk_component(animationGeneral).animationDuration \
+		-labeltext "Duration (seconds):" -width 10 \
+		-textvariable ::RtWizard::wizard_state(animation_duration)
+	} { usual }
+
 	foreach {component setting label default} {
-	    animationDuration animation_duration {Duration (seconds):} 5
 	    orbitSettings orbit_angle {Orbit angle:} 360
 	    orbitAxis orbit_axis {Orbit axis XYZ:} {0 0 1}
 	    turntableSettings turntable_angle {Turntable angle:} 360
@@ -275,128 +411,23 @@ namespace eval RtWizard {
 		set ::RtWizard::wizard_state($setting) $default
 	    }
 	    itk_component add $component {
-		iwidgets::entryfield $motionCs.$component \
-		    -labeltext $label -width 16 \
+		iwidgets::entryfield $itk_component(animationMotion).$component \
+		    -labeltext $label -width 12 \
 		    -textvariable ::RtWizard::wizard_state($setting)
 	    } { usual }
-	    pack $itk_component($component) -anchor w
 	}
 
 	#
-	# Build the contents of the right-hand-size
+	# Add the render action.
 	#
-	itk_component add devFrame {
-	    iwidgets::labeledframe $itk_component(rtFrame).devFrame \
-		-labeltext "Device" \
-		-labelpos nw \
-		-relief groove
-
+	itk_component add render {
+	    button $cs.render \
+		-text "Render" \
+		-state disabled \
+		-command "[::itcl::code $::wizardInstance] fullSize"
 	} {
 	    usual
 	}
-	set devCs [$itk_component(devFrame) childsite]
-
-	itk_component add radBox {
-	    iwidgets::radiobox $devCs.radBox \
-		-relief flat
-	} {
-	    usual
-	}
-
-	$itk_component(radBox) add toScreen \
-	    -text "Display on Screen" \
-	    -selectcolor green \
-	    -command "[::itcl::code $this onToScreen]"
-
-	$itk_component(radBox) add toFile \
-	    -text "Write to File and Display" \
-	    -selectcolor green \
-	    -command "[::itcl::code $this onToFile]"
-
-	itk_component add fileName {
-	    iwidgets::entryfield $devCs.fileName \
-		-labeltext "File:" -width 48 \
-		-textvariable ::RtWizard::wizard_state(output_filename)
-	} {
-	    usual
-	}
-
-	itk_component add browse {
-	    button $devCs.browse \
-		-text "Browse" \
-		-command "[::itcl::code $this selectFbFile]"
-	} {
-	    usual
-	}
-
-	itk_component add cutAnimation {
-	    checkbutton $devCs.cutAnimation \
-		-text "Animate" \
-		-variable ::RtWizard::wizard_state(make_animation) \
-		-command [::itcl::code $this onAnimationToggle]
-	}
-
-	itk_component add animationPreset {
-	    set presets {cut orbit turntable}
-	    if {$::RtWizard::wizard_state(animation_preset) eq "tracks"} {
-		lappend presets tracks
-	    }
-	    set control $devCs.animationPreset
-	    tk_optionMenu $control ::RtWizard::wizard_state(animation_preset) {*}$presets
-	    set control
-	}
-
-	itk_component add cutSteps {
-	    iwidgets::entryfield $devCs.cutSteps \
-		-labeltext "Frames (0 = automatic):" -width 8 \
-		-validate integer \
-		-textvariable ::RtWizard::wizard_state(cut_steps)
-	} { usual }
-
-	itk_component add animationFps {
-	    iwidgets::entryfield $devCs.animationFps \
-		-labeltext "Frames/sec:" -width 8 \
-		-validate integer \
-		-textvariable ::RtWizard::wizard_state(animation_fps)
-	} { usual }
-
-	itk_component add cutDirection {
-	    iwidgets::entryfield $devCs.cutDirection \
-		-labeltext "Direction XYZ (blank = view):" -width 24 \
-		-textvariable ::RtWizard::wizard_state(cut_direction)
-	} { usual }
-
-	itk_component add turntableObject {
-	    iwidgets::entryfield $devCs.turntableObject \
-		-labeltext "Turntable object (optional):" -width 24 \
-		-textvariable ::RtWizard::wizard_state(turntable_object)
-	} { usual }
-
-	itk_component add aoSamples {
-	    iwidgets::entryfield $devCs.aoSamples \
-		-labeltext "Ambient samples:" -width 8 \
-		-validate integer \
-		-textvariable ::RtWizard::wizard_state(ao_samples)
-	} { usual }
-
-	itk_component add aoRadius {
-	    iwidgets::entryfield $devCs.aoRadius \
-		-labeltext "Ambient radius:" -width 12 \
-		-textvariable ::RtWizard::wizard_state(ao_radius)
-	} { usual }
-
-	#
-	# Add a buttonbox
-	#
-	itk_component add bbox {
-	    iwidgets::buttonbox $cs.bbox
-	} {
-	    usual
-	}
-
-	$itk_component(bbox) add OK \
-	    -text "OK" \
-	    -command "[::itcl::code $::wizardInstance] selectPrev"
 
 	#
 	# Pack the items
@@ -407,62 +438,84 @@ namespace eval RtWizard {
 	#
 	pack $itk_component(width)
 	pack $itk_component(height)
+	pack $itk_component(backgroundLabel) -side left
+	pack $itk_component(backgroundColor) -side left -padx 4
+	pack $itk_component(backgroundRow) -anchor w
 
 	eval iwidgets::Labeledwidget::alignlabels \
 	    $itk_component(height) \
 	    $itk_component(width)
 
 	#
-	# Pack the contents of the devFrame
+	# Pack the output and ambient occlusion controls.
 	#
-	pack $itk_component(radBox) -anchor w
-	pack $itk_component(fileName) -anchor w
-	pack $itk_component(browse)  -anchor e
+	pack $itk_component(fileName) -side left -fill x -expand 1
+	pack $itk_component(browse) -side right -padx 4
+	pack $itk_component(aoSamples) -anchor w
+	pack $itk_component(aoRadius) -anchor w
+	eval iwidgets::Labeledwidget::alignlabels \
+	    $itk_component(aoSamples) \
+	    $itk_component(aoRadius)
+
+	#
+	# Pack the animation controls.
+	#
+	pack $itk_component(animationGeneralLabel) -anchor w -padx 4 -pady 2
 	pack $itk_component(cutAnimation) -anchor w
 	pack $itk_component(animationPreset) -anchor w
 	pack $itk_component(cutSteps) -anchor w
 	pack $itk_component(animationFps) -anchor w
+	pack $itk_component(animationDuration) -anchor w
 	pack $itk_component(cutDirection) -anchor w
+	pack $itk_component(animationMotionLabel) -anchor w -padx 4 -pady 2
 	pack $itk_component(turntableObject) -anchor w
-	pack $itk_component(aoSamples) -anchor w
-	pack $itk_component(aoRadius) -anchor w
+	foreach component {
+	    orbitSettings orbitAxis turntableSettings turntableAxis
+	} {
+	    pack $itk_component($component) -anchor w
+	}
+	eval iwidgets::Labeledwidget::alignlabels \
+	    $itk_component(cutSteps) \
+	    $itk_component(animationFps) \
+	    $itk_component(cutDirection) \
+	    $itk_component(animationDuration)
+	eval iwidgets::Labeledwidget::alignlabels \
+	    $itk_component(turntableObject) \
+	    $itk_component(orbitSettings) \
+	    $itk_component(orbitAxis) \
+	    $itk_component(turntableSettings) \
+	    $itk_component(turntableAxis)
+	pack $itk_component(animationGeneral) -side left -fill both -expand 1 -padx 4 -pady 2
+	pack $itk_component(animationMotion) -side right -fill both -expand 1 -padx 4 -pady 2
 
 	#
-	# Pack the size frame and dev frame
+	# Pack the grouped settings.
 	#
-	pack $itk_component(szFrame) -fill y -expand 1
-	pack $itk_component(motionFrame) -fill y -expand 1
-	pack $itk_component(devFrame) -fill y -expand 1
+	pack $itk_component(szFrame) -fill x -padx 4 -pady 4
+	pack $itk_component(aoFrame) -fill x -padx 4 -pady 4
+	pack $itk_component(outputFrame) -fill x -padx 4 -pady 4
 
 	#
 	# Pack the lhs and rhs frame into the middle
 	#
-	pack $itk_component(ltFrame) -side left
-	pack $itk_component(rtFrame) -side right
+	pack $itk_component(ltFrame) -side left -fill both -expand 1
+	pack $itk_component(rtFrame) -side right -fill both -expand 1
+	pack $itk_component(topFrame) -fill x
+	pack $itk_component(animationFrame) -fill both -expand 1 -padx 4 -pady 4
 
 	#
 	# Now pack the top-level widgets.
 	#
 	pack $itk_component(helpPanel) -side top
-	pack $itk_component(sfm)
-	pack $itk_component(bbox) -side right
+	pack $itk_component(sfm) -fill both -expand 1 -padx 4
+	pack $itk_component(render) -side right -padx 12 -pady 8
 
 
 	#
 	# Configure the labeledframe
 	#
 	configure -labelpos nw
-	configure -labeltext "Configure the Framebuffer"
-
-	#
-	# Select to screen
-	#
-	if {$::RtWizard::wizard_state(make_animation) ||
-	    $::RtWizard::wizard_state(output_filename) ne ""} {
-	    $itk_component(radBox) select toFile
-	} else {
-	    $itk_component(radBox) select toScreen
-	}
+	configure -labeltext "Render Settings"
 
 	#
 	# Evaluate any other args
@@ -477,6 +530,7 @@ namespace eval RtWizard {
     # when this page is selected.
     #
     ::itcl::body FbPage::onSelect {} {
+	updateBackgroundColor
 	foreach axis {width height} {
 	    if {[$itk_component($axis) get] <= 0} {
 		set value [renderDimension $axis]
@@ -531,8 +585,6 @@ namespace eval RtWizard {
     # getFrameBuffer - opens a frame buffer and returns its target.
     #
     ::itcl::body FbPage::getFrameBuffer { width height {preview false} } {
-	set mode [$itk_component(radBox) get]
-	set ::RtWizard::wizard_state(write_output) [expr {$mode eq "toFile"}]
 	if {$preview || ![string length $::RtWizard::wizard_state(frame_dir)]} {
 	    return ""
 	}
@@ -562,37 +614,21 @@ namespace eval RtWizard {
 	return $::RtWizard::default_render_size
     }
 
-    #
-    # onOK - called when the OK button is called
-    #
-    ::itcl::body FbPage::onOK {} {
-	set tmpwidth [ lindex $sizes $widthIndex ]
-	set tmpheight [ lindex $sizes $heightIndex ]
-	if { $tmpwidth > 0 && $tmpheight > 0 } {
-	    $itk_component(width) clear
-	    $itk_component(width) insert 0 [ lindex $sizes $widthIndex ]
-	    $itk_component(height) clear
-	    $itk_component(height) insert 0 [ lindex $sizes $heightIndex ]
-	} else {
-	    if { [winfo width $::mgedObj] > 3 && [winfo height $::mgedObj] > 3 } {
-		if { $tmpwidth != [winfo width $::mgedObj] || $tmpheight != [winfo height $::mgedObj] } {
-		    $itk_component(width) clear
-		    $itk_component(width) insert 0 [winfo width $::mgedObj]
-		    $itk_component(height) clear
-		    $itk_component(height) insert 0 [winfo height $::mgedObj]
-		}
-	    }
+    ::itcl::body FbPage::adjustDimension {axis amount} {
+	set size [$itk_component($axis) get]
+	if {![string is integer -strict $size] || $size < 1} {
+	    set size [renderDimension $axis]
 	}
-
-	$::wizardInstance select intro
+	set size [expr {max(1, $size + $amount)}]
+	$itk_component($axis) clear
+	$itk_component($axis) insert 0 $size
     }
-
     #
     # loadHelpText - loads a bit of helpful information into a
     #                text widget
     #
     ::itcl::body FbPage::loadHelpText { widget } {
-	set help "Copious help on frame buffer stuff"
+	set help "Choose the image size and optional output file, then render the configured image. Animations and ambient occlusion can be adjusted below."
 	$widget insert end $help
     }
 
@@ -602,95 +638,27 @@ namespace eval RtWizard {
     ::itcl::body FbPage::selectFbFile { } {
 	set of [tk_getSaveFile -initialfile rtwizard.png \
 	    -filetypes {{"Images and animations" {.png .apng .avi .mjpg .gif .pix}} {"All files" *}}]
-	set ::RtWizard::wizard_state(output_filename) $of
-    }
-
-    #
-    # onToScreen - called when the toScreen radiobutton is
-    #             selected. Deactivates the "fileName" and
-    #             "browse" components.
-    #
-    ::itcl::body FbPage::onToScreen { } {
-	$itk_component(fileName) configure -state disabled
-	$itk_component(browse) configure -state disabled
-    }
-
-    #
-    # onToFile - called when the toFile radiobutton is
-    #            selected. Activates the "fileName" and
-    #            "browse" components.
-    #
-    ::itcl::body FbPage::onToFile { } {
-	$itk_component(fileName) configure -state normal
-	$itk_component(browse) configure -state normal
-    }
-
-    ::itcl::body FbPage::onAnimationToggle {} {
-	if {$::RtWizard::wizard_state(make_animation)} {
-	    $itk_component(radBox) select toFile
+	if {$of ne ""} {
+	    set ::RtWizard::wizard_state(output_filename) $of
 	}
     }
 
-    #
-    # updateWidth - clears the width widget and inserts the
-    #               current value.
-    #
-    ::itcl::body FbPage::updateWidth { } {
-	$itk_component(width) clear
-	$itk_component(width) insert 0 [ lindex $sizes $widthIndex ]
+    ::itcl::body FbPage::selectBackgroundColor {} {
+	lassign $::RtWizard::wizard_state(bg_color) red green blue
+	set initial [format "#%02x%02x%02x" $red $green $blue]
+	set selected [tk_chooseColor -initialcolor $initial -title "Background Color"]
+	if {$selected eq ""} {return}
+	regexp {^#(..)(..)(..)$} $selected rgb red green blue
+	set ::RtWizard::wizard_state(bg_color) [list \
+	    [expr {0x$red}] [expr {0x$green}] [expr {0x$blue}]]
+	updateBackgroundColor
     }
 
-    #
-    # incrWidth - called when the width spinner's up button
-    #             is pressed.
-    #
-    ::itcl::body FbPage::incrWidth { } {
-	if { $widthIndex < $topSpot } {
-	    incr widthIndex
-	}
-	updateWidth
-    }
-
-    #
-    # decrWidth - called when the width spinner's down button
-    #             is pressed.
-    #
-    ::itcl::body FbPage::decrWidth { } {
-	if { $widthIndex > 0 } {
-	    incr widthIndex -1
-	}
-	updateWidth
-    }
-
-    #
-    # updateHeight - clears the height widget and inserts the
-    #                current value.
-    #
-    ::itcl::body FbPage::updateHeight { } {
-	$itk_component(height) clear
-	$itk_component(height) insert 0 [ lindex $sizes $heightIndex ]
-    }
-
-    #
-    # incrHeight - called when the height spinner's up button
-    #              is pressed.
-    #
-    ::itcl::body FbPage::incrHeight { } {
-	if { $heightIndex < $topSpot } {
-	    incr heightIndex
-	}
-	updateHeight
-    }
-
-    #
-    # decrHeight - called when the height spinner's down button
-    #              is pressed.
-    #
-    ::itcl::body FbPage::decrHeight { } {
-	if { $heightIndex > 0 } {
-	    incr heightIndex -1
-	}
-	updateHeight
+    ::itcl::body FbPage::updateBackgroundColor {} {
+	lassign $::RtWizard::wizard_state(bg_color) red green blue
+	set color [format "#%02x%02x%02x" $red $green $blue]
+	$itk_component(backgroundColor) configure \
+	    -text "$red $green $blue" -background $color -activebackground $color
     }
 
 }

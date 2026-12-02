@@ -206,19 +206,79 @@ proc ::rtwizard::xmin::exercise_framebuffer_controls {} {
     ::gui::test::require {$::RtWizard::wizard_state(make_animation) == 1} \
 	"cut-animation control did not update its state"
 
-    set radiobox [$::fbp component radBox]
     set filename [$::fbp component fileName]
     set browse [$::fbp component browse]
-    $radiobox select toScreen
-    ::gui::test::require {
-	[$filename cget -state] eq "disabled" &&
-	[$browse cget -state] eq "disabled"
-    } "screen output did not disable file controls"
-    $radiobox select toFile
+    set render [$::fbp component render]
+    set background [$::fbp component backgroundColor]
     ::gui::test::require {
 	[$filename cget -state] eq "normal" &&
-	[$browse cget -state] eq "normal"
-    } "file output did not enable file controls"
+	[$browse cget -state] eq "normal" &&
+	[$render cget -text] eq "Render"
+    } "render output controls are not available"
+
+    set original_background $::RtWizard::wizard_state(bg_color)
+    set ::RtWizard::wizard_state(bg_color) {12 34 56}
+    $::fbp onSelect
+    ::gui::test::require {
+	[$background cget -text] eq "12 34 56"
+    } "background color control did not reflect the render setting"
+    set ::RtWizard::wizard_state(bg_color) $original_background
+    $::fbp onSelect
+}
+
+proc ::rtwizard::xmin::check_render_viewer {} {
+    variable mock_poll_result {1 0 1}
+    set directory [file join $::env(GUI_TEST_DIR) rtwizard-placeholder]
+    file delete -force -- $directory
+    file mkdir $directory
+    rename ::brlcad::rtwizard ::rtwizard::xmin::native_dispatch
+    proc ::brlcad::rtwizard {subcommand args} {
+	switch -- $subcommand {
+	    render {return $::rtwizard::xmin::mock_render_directory}
+	    session {
+		switch -- [lindex $args 0] {
+		    poll {return $::rtwizard::xmin::mock_poll_result}
+		    cancel - release {return}
+		}
+	    }
+	}
+	error "unexpected RtWizard request: $subcommand $args"
+    }
+    try {
+	set ::rtwizard::xmin::mock_render_directory $directory
+	set settings [dict create _w 37 _n 29 _bgcolor {12 34 56}]
+	::RtWizard::RenderViewer::open A $settings 24 preview
+	upvar #0 ::RtWizard::RenderViewer::state viewer
+	::gui::test::require {
+	    [image width $viewer(photo)] == 37 &&
+	    [image height $viewer(photo)] == 29 &&
+	    [$viewer(photo) get 0 0] eq {12 34 56}
+	} "render viewer did not open with the target-sized background"
+
+	set rendered [image create photo -width 37 -height 29]
+	$rendered put #c86432 -to 0 0 37 29
+	$rendered write [file join $directory frame-000001.png] -format png
+	image delete $rendered
+	after cancel $viewer(poll)
+	set viewer(poll) {}
+	set mock_poll_result {0 1 1}
+	::RtWizard::RenderViewer::poll
+	::gui::test::require {
+	    $viewer(frame) == 1 && $viewer(ready) == 1 &&
+	    [image width $viewer(source)] == 37 &&
+	    [$viewer(photo) get 0 0] eq {200 100 50}
+	} "single-frame render did not replace the background"
+    } finally {
+	if {[winfo exists .rtwizard_render_viewer]} {
+	    set viewer(running) 0
+	    ::RtWizard::RenderViewer::close
+	}
+	rename ::brlcad::rtwizard {}
+	rename ::rtwizard::xmin::native_dispatch ::brlcad::rtwizard
+	file delete -force -- $directory
+	unset -nocomplain ::rtwizard::xmin::mock_render_directory \
+	    ::rtwizard::xmin::mock_poll_result
+    }
 }
 
 proc ::rtwizard::xmin::check_process_timeout {} {
@@ -267,6 +327,7 @@ proc ::rtwizard::xmin::check_temp_cleanup {} {
 proc ::rtwizard::xmin::check_animation_settings {} {
     set preset $::RtWizard::wizard_state(animation_preset)
     set axis $::RtWizard::wizard_state(orbit_axis)
+    set direction $::RtWizard::wizard_state(cut_direction)
     try {
 	set ::RtWizard::wizard_state(animation_preset) orbit
 	set ::RtWizard::wizard_state(orbit_axis) {0 1}
@@ -274,9 +335,18 @@ proc ::rtwizard::xmin::check_animation_settings {} {
 	    [catch {::RtWizard::animation_settings} error] &&
 	    [string match {*exactly 3*} $error]
 	} "an invalid orbit axis was accepted"
+
+	foreach value {{0 0 1} {0,0,1} {0, 0, 1}} {
+	    set ::RtWizard::wizard_state(animation_preset) cut
+	    set ::RtWizard::wizard_state(cut_direction) $value
+	    ::gui::test::require {
+		![catch {::RtWizard::animation_settings}]
+	    } "cut direction '$value' was rejected"
+	}
     } finally {
 	set ::RtWizard::wizard_state(animation_preset) $preset
 	set ::RtWizard::wizard_state(orbit_axis) $axis
+	set ::RtWizard::wizard_state(cut_direction) $direction
     }
 }
 
@@ -393,6 +463,7 @@ proc ::rtwizard::xmin::run {} {
 	"unexpected rtwizard main-window title"
 
     check_process_timeout
+    check_render_viewer
     check_temp_cleanup
 
     set widget_inventory [::gui::test::widget_inventory .]
@@ -434,7 +505,7 @@ proc ::rtwizard::xmin::run {} {
 	    update
 	}
 	set expected_steps [concat $expected_steps \
-	    {Greeting {Configure Framebuffer}}]
+	    {Greeting {Configure Rendering}}]
 	set actual_steps [step_labels]
 	::gui::test::require {
 	    $actual_steps eq [lsort -dictionary $expected_steps]
@@ -467,10 +538,10 @@ proc ::rtwizard::xmin::run {} {
 	$control clear
 	$control insert 0 $render_dimension
     }
-    [$::fbp component radBox] select toFile
     set ::RtWizard::wizard_state(make_animation) 0
     set animation [$::fbp component cutAnimation]
     set preset [$::fbp component animationPreset]
+    set render [$::fbp component render]
     upvar #0 ::RtWizard::RenderViewer::state render_window
     set_framebuffer_entry cutSteps cut_steps 3
     set_framebuffer_entry animationFps animation_fps 24
@@ -500,7 +571,7 @@ proc ::rtwizard::xmin::run {} {
 	puts $old_output "previous image"
 	close $old_output
 	set_framebuffer_entry fileName output_filename $render_file
-	::gui::test::invoke_menu_entry . {Render Full-Size}
+	$render invoke
 	wait_for_preview {!$render_window(running)} \
 	    "rtwizard '$title' still render did not finish"
 	::gui::test::require {
@@ -530,7 +601,7 @@ proc ::rtwizard::xmin::run {} {
 	    set render_file [file join $::env(GUI_TEST_DIR) rtwizard-$basename-$motion.$extension]
 	    set_framebuffer_entry fileName output_filename $render_file
 	    exercise_animation_preview "$title / $motion" $preview_dimension $render_file
-	    ::gui::test::invoke_menu_entry . {Render Full-Size}
+	    $render invoke
 	    wait_for_preview {!$render_window(running)} \
 		"rtwizard '$title' $motion full-size render did not finish"
 	    ::gui::test::require {
@@ -603,7 +674,6 @@ proc ::rtwizard::xmin::run {} {
     $animation invoke
 
     set ::RtWizard::wizard_state(output_filename) ""
-    [$::fbp component radBox] select toScreen
     ::gui::test::invoke_menu_entry . {Render Preview}
     wait_for_preview {!$render_window(running)} "screen-only still preview did not finish"
     ::gui::test::require {

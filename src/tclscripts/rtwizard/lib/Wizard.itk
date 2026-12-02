@@ -571,8 +571,8 @@ namespace eval RtWizard {
 	$itk_component(menubar) add separator .$stepMenu.sep2
 
 	$itk_component(menubar) add command .$stepMenu.fb \
-	    -label "Configure Framebuffer" \
-	    -helpstr "Configure the framebuffer" \
+	    -label "Configure Rendering" \
+	    -helpstr "Configure rendering, output, and animation settings" \
 	    -command "[itcl::code $this select fbp]"
     }
 
@@ -718,12 +718,10 @@ namespace eval RtWizard {
 	    }
 	}
 
-	if {$state == 1} {
-	    $itk_component(menubar) menuconfigure render \
-		-state normal
-	} else {
-	    $itk_component(menubar) menuconfigure render \
-		-state disabled
+	set renderState [expr {$state == 1 ? "normal" : "disabled"}]
+	$itk_component(menubar) menuconfigure render -state $renderState
+	if {[info exists ::fbp]} {
+	    catch {[$::fbp component render] configure -state $renderState}
 	}
     }
 

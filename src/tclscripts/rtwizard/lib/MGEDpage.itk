@@ -115,7 +115,10 @@ namespace eval RtWizard {
 	    method getOrientation
 	    method getLineColor {} {return $lineColor}
 	    method getNonLineColor {} {return $nonLineColor}
-	    method getBackgroundColor {} {return $backgroundColor}
+	    method getBackgroundColor {} {
+		lassign $::RtWizard::wizard_state(bg_color) red green blue
+		return [format "#%02x%02x%02x" $red $green $blue]
+	    }
 	    method getIntensity {} {return [expr {$intensity + 1}]}
 	    method getRegionColorFlag {} {return $useRegionColors}
 	    method getOcclusionMode {}
@@ -206,9 +209,6 @@ namespace eval RtWizard {
 	    # nonlinecolor stuff
 	    #
 	    variable nonLineColor "#ffffff"
-
-	    # Background Color stuff
-	    variable backgroundColor "#ffffff"
 
 	    # Occlusion Mode stuff
 	    variable occMode 1
@@ -1443,14 +1443,16 @@ namespace eval RtWizard {
     #                          is requested from the menu bar
     #
     ::itcl::body MGEDpage::backgroundColorChooser {} {
-	set inColor $backgroundColor
+	set inColor [getBackgroundColor]
 
 	set outColor [tk_chooseColor \
 			  -initialcolor $inColor \
 			  -title "Background Color"]
 
 	if {[string length $outColor] == 7 } {
-	    set backgroundColor $outColor
+	    regexp {^#(..)(..)(..)$} $outColor rgb red green blue
+	    set ::RtWizard::wizard_state(bg_color) [list \
+		[expr {0x$red}] [expr {0x$green}] [expr {0x$blue}]]
 	}
 	updateStatus
     }

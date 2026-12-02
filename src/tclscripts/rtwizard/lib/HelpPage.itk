@@ -312,7 +312,7 @@ namespace eval RtWizard {
 	    Level1Tag
 
 	$t insert insert \
-	    "When all of the MGED pages have been configured, the Render menu becomes active. Preview and Full-Size both open the RtWizard render viewer. Preview uses reduced dimensions for a faster result, while Full-Size uses the dimensions specified on the framebuffer page. The viewer displays completed frames as rendering proceeds and can save the finished image or animation with Save As. Cancel stops the active render or save operation. If a file output was selected before a full-size render, RtWizard also publishes the completed result to that file.\n\nNote that line drawings are always one pixel wide, thus the smaller the image, the more dominant the lines appear.\n\n" \
+	    "When all of the MGED pages have been configured, the Render menu becomes active. Preview and Full-Size both open the RtWizard render viewer. Preview uses reduced dimensions for a faster result, while Full-Size uses the dimensions specified in Render Settings. The viewer displays completed frames as rendering proceeds and can save the finished image or animation with Save As. Cancel stops the active render or save operation. When an optional output filename is specified, RtWizard also publishes the completed result to that file.\n\nNote that line drawings are always one pixel wide, thus the smaller the image, the more dominant the lines appear.\n\n" \
 	    NormalTag
 
 

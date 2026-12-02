@@ -42,7 +42,6 @@ namespace eval RtWizard {
 	animation_preset cut
 	turntable_object {}
 	output_filename {}
-	write_output 0
 	frame_dir {}
 	ao_samples 0
 	ao_radius 0
@@ -53,6 +52,18 @@ namespace eval RtWizard {
 	}
     }
 
+    proc animation_vector {value} {
+	if {[string first "," $value] < 0} {
+	    return $value
+	}
+
+	set components [split $value ","]
+	if {[llength $components] != 3} {
+	    return $value
+	}
+	return [lmap component $components {string trim $component}]
+    }
+
     proc animation_settings {} {
 	variable wizard_state
 	set settings [dict create preset $wizard_state(animation_preset) timing [dict create \
@@ -61,18 +72,18 @@ namespace eval RtWizard {
 	set options {}
 	switch -- $wizard_state(animation_preset) {
 	    cut {
-		if {[string length $wizard_state(cut_direction)]} {
-		    dict set options cut_direction $wizard_state(cut_direction)
+		if {[string length [string trim $wizard_state(cut_direction)]]} {
+		    dict set options cut_direction [animation_vector $wizard_state(cut_direction)]
 		}
 	    }
 	    orbit {
 		dict set options orbit_angle $wizard_state(orbit_angle)
-		dict set options orbit_axis $wizard_state(orbit_axis)
+		dict set options orbit_axis [animation_vector $wizard_state(orbit_axis)]
 	    }
 	    turntable {
 		dict set options turntable_object $wizard_state(turntable_object)
 		dict set options turntable_angle $wizard_state(turntable_angle)
-		dict set options turntable_axis $wizard_state(turntable_axis)
+		dict set options turntable_axis [animation_vector $wizard_state(turntable_axis)]
 	    }
 	}
 	dict set settings options $options
@@ -83,7 +94,7 @@ namespace eval RtWizard {
 	variable wizard_state
 
 	set animate [expr {[info exists wizard_state(make_animation)] && $wizard_state(make_animation)}]
-	if {!($preview && $animate) && $wizard_state(write_output) &&
+	if {!($preview && $animate) &&
 	    [string length $wizard_state(output_filename)]} {
 	    dict set render_settings _output_file $wizard_state(output_filename)
 	}

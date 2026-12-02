@@ -22,6 +22,13 @@ namespace eval ::RtWizard::RenderViewer {
     variable state
     variable poll_ms 75
 
+    proc display_divisor {width height} {
+	set max_width [expr {min(960, max(1, round(0.75 * [winfo screenwidth .])))}]
+	set max_height [expr {min(720, max(1, round(0.65 * [winfo screenheight .])))}]
+	return [expr {max(1, int(ceil(double($width) / $max_width)),
+	    int(ceil(double($height) / $max_height)))}]
+    }
+
     proc open {type settings fps {mode preview}} {
 	variable window
 	variable state
@@ -39,7 +46,16 @@ namespace eval ::RtWizard::RenderViewer {
 	if {$animated && $fps <= 0} {error "Animation frame rate must be positive."}
 	set directory [::brlcad::rtwizard render $type $settings $mode]
 	set output [expr {[dict exists $settings _output_file] ? [dict get $settings _output_file] : ""}]
-	array set state [list directory $directory photo [image create photo] source [image create photo] \
+	set width [dict get $settings _w]
+	set height [dict get $settings _n]
+	set divisor [display_divisor $width $height]
+	set display_width [expr {int(ceil(double($width) / $divisor))}]
+	set display_height [expr {int(ceil(double($height) / $divisor))}]
+	lassign [dict get $settings _bgcolor] red green blue
+	set background [format "#%02x%02x%02x" $red $green $blue]
+	set photo [image create photo -width $display_width -height $display_height]
+	$photo put $background -to 0 0 $display_width $display_height
+	array set state [list directory $directory photo $photo source [image create photo] \
 		frame 0 ready 0 running 1 playing 1 cancelled 0 closing 0 failureShown 0 saving 0 \
 		mode $mode animated $animated output $output \
 		tick {} poll {} savePoll {} interval [expr {max(1, round(1000.0 / $fps))}] \
@@ -75,10 +91,7 @@ namespace eval ::RtWizard::RenderViewer {
 	set number [expr {int($number)}]
 	if {$number < 1 || $number > $state(ready)} {return}
 	$state(source) configure -file [file join $state(directory) [format "frame-%06d.png" $number]]
-	set max_width [expr {min(960, max(1, round(0.75 * [winfo screenwidth $window])))}]
-	set max_height [expr {min(720, max(1, round(0.65 * [winfo screenheight $window])))}]
-	set divisor [expr {max(1, int(ceil(double([image width $state(source)]) / $max_width)),
-	    int(ceil(double([image height $state(source)]) / $max_height)))}]
+	set divisor [display_divisor [image width $state(source)] [image height $state(source)]]
 	$state(photo) blank
 	$state(photo) copy $state(source) -subsample $divisor $divisor
 	set state(frame) $number
@@ -257,7 +270,7 @@ namespace eval ::RtWizard::RenderViewer {
 	    if {$ready > $state(ready)} {
 		set state(ready) $ready
 		$window.frame configure -to $ready
-		if {$state(frame) < 1 || [image width $state(photo)] == 0} {show_frame 1}
+		if {[image width $state(source)] == 0} {show_frame 1}
 		if {$ready > 1} {
 		    $window.frame configure -state normal
 		    $window.controls.play configure -state normal
