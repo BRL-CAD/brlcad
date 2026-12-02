@@ -13,6 +13,7 @@ At the heart of the system is the `pkg_conn` structure. It serves as the context
 * *Transport Abstraction*: It tracks the underlying file descriptors (`pkc_fd`, or split `pkc_in_fd`/`pkc_out_fd` for pipes).
 * *Buffer Management*: It manages multi-level buffers. Data is ingested from the OS in large chunks (`pkc_inbuf`) for efficiency, then sliced into dynamic user buffers (`pkc_buf`). A separate stream buffer (`pkc_stream`) exists for packing short outbound messages together before flushing.
 * *Pluggable TLS / Framing*: The library provides function pointers (`pkc_tls_read`, `pkc_tls_write`) to allow an overlay like TLS/SSL to wrap the raw I/O transparently.
+* *Shared TLS helpers*: When OpenSSL is available, `pkg_tls_server_ctx()` and `pkg_tls_client_ctx()` create opaque contexts, and `pkg_tls_accept_step()` or `pkg_tls_connect()` installs the encrypted I/O callbacks.  Servers may load a PEM identity or generate an ephemeral one.  Clients authenticate the server with a SHA-256 public-key pin.  Applications may supply a short fixed pre-TLS request and response to version and explicitly select TLS before application framing; passing a zero size starts TLS directly when selection already occurred inside the application protocol.
 
 === 2.2 Message Dispatching (`pkg_switch`)
 Multiplexing is achieved through a routing table array called the `pkg_switch`. When a connection receives a message, it extracts the message type and looks up the corresponding `pkg_callback` in the switch table. 

@@ -97,10 +97,6 @@
 #include "./auth.h"
 
 /* Enable TLS server-side functions */
-#define FBSERV_TLS_IMPL
-#define FBSERV_TLS_SERVER_CTX
-#include "./tls_wrap.h"
-
 
 fd_set select_list;			/* master copy */
 int max_fd;
@@ -163,11 +159,11 @@ static int clients_auth[MAX_CLIENTS];
 static int clients_pending_drop[MAX_CLIENTS];
 
 /*
- * TLS server context.  Initialized at startup when HAVE_OPENSSL_SSL_H
+ * TLS server context.  Initialized at startup when HAVE_PKG_TLS
  * is defined and -T flag is given (or FBSERV_TLS env var is set).
  */
-#ifdef HAVE_OPENSSL_SSL_H
-static SSL_CTX *fbserv_ssl_ctx = NULL;
+#ifdef HAVE_PKG_TLS
+static pkg_tls_ctx_t *fbserv_ssl_ctx = NULL;
 
 static int
 publish_tls_fingerprint(const char *fingerprint)
@@ -193,7 +189,7 @@ publish_tls_fingerprint(const char *fingerprint)
 #define MAX_CLIENTS 32
 struct pkg_conn *clients[MAX_CLIENTS];
 #define FBSERV_TLS_POLL_USEC 10000
-#ifdef HAVE_OPENSSL_SSL_H
+#ifdef HAVE_PKG_TLS
 enum fbserv_tls_state {
     FBSERV_TLS_PLAIN = 0,
     FBSERV_TLS_NEGOTIATING,
@@ -224,7 +220,7 @@ void fbserv_set_client_auth(int idx, int val) { clients_auth[idx] = val; }
 int
 fbserv_client_transport_ready(int idx)
 {
-#ifdef HAVE_OPENSSL_SSL_H
+#ifdef HAVE_PKG_TLS
     if (idx < 0 || idx >= MAX_CLIENTS)
 	return 0;
     return !use_tls || clients_tls_state[idx] == FBSERV_TLS_READY;
@@ -237,7 +233,7 @@ fbserv_client_transport_ready(int idx)
 int
 fbserv_begin_tls(int idx)
 {
-#ifdef HAVE_OPENSSL_SSL_H
+#ifdef HAVE_PKG_TLS
     if (idx < 0 || idx >= MAX_CLIENTS || !use_tls || !fbserv_ssl_ctx ||
 	clients_tls_state[idx] != FBSERV_TLS_NEGOTIATING)
 	return 0;
@@ -478,7 +474,7 @@ fbserv_drop_client(int sub)
     clients[sub] = PKC_NULL;
     clients_auth[sub] = 0;
     clients_pending_drop[sub] = 0;
-#ifdef HAVE_OPENSSL_SSL_H
+#ifdef HAVE_PKG_TLS
     clients_tls_state[sub] = FBSERV_TLS_PLAIN;
     clients_tls_deadline[sub] = 0;
 #endif
@@ -488,7 +484,7 @@ fbserv_drop_client(int sub)
 static int
 fbserv_client_tls_ready(int sub)
 {
-#ifdef HAVE_OPENSSL_SSL_H
+#ifdef HAVE_PKG_TLS
     int status;
 
     if (clients_tls_state[sub] == FBSERV_TLS_PLAIN ||
@@ -502,14 +498,14 @@ fbserv_client_tls_ready(int sub)
     if (clients_tls_state[sub] == FBSERV_TLS_NEGOTIATING)
 	return 1;
 
-    status = fbserv_tls_accept_step(fbserv_ssl_ctx, clients[sub]);
-    if (status == FBSERV_TLS_OK) {
+    status = pkg_tls_accept_step(fbserv_ssl_ctx, clients[sub], NULL, NULL, 0);
+    if (status == PKG_TLS_OK) {
 	clients_tls_state[sub] = FBSERV_TLS_READY;
 	if (verbose)
 	    fprintf(stderr, "fbserv: TLS established with client %d\n", sub);
 	return 1;
     }
-    if (status == FBSERV_TLS_PENDING)
+    if (status == PKG_TLS_PENDING)
 	return 0;
 
     fprintf(stderr, "fbserv: TLS handshake failed for client %d; dropping connection\n",
@@ -526,7 +522,7 @@ fbserv_client_tls_ready(int sub)
 static int
 fbserv_tls_pending(void)
 {
-#ifdef HAVE_OPENSSL_SSL_H
+#ifdef HAVE_PKG_TLS
     int i;
 
     for (i = 0; i < MAX_CLIENTS; i++) {
@@ -601,11 +597,11 @@ fbserv_add_client(struct pkg_conn *pcp, int watch_fd)
 	clients[i] = pcp;
 	clients_auth[i] = 0;  /* not yet authenticated */
 	clients_pending_drop[i] = 0;
-#ifdef HAVE_OPENSSL_SSL_H
+#ifdef HAVE_PKG_TLS
 	clients_tls_state[i] = (use_tls && fbserv_ssl_ctx) ?
 	    FBSERV_TLS_NEGOTIATING : FBSERV_TLS_PLAIN;
 	clients_tls_deadline[i] = bu_gettime() +
-	    (int64_t)FBSERV_TLS_HANDSHAKE_TIMEOUT_MS * 1000;
+	    (int64_t)PKG_TLS_HANDSHAKE_TIMEOUT_MS * 1000;
 #endif
 	{
 	    int rfd = pkg_get_read_fd(pcp);
@@ -952,20 +948,20 @@ main(int argc, char **argv)
 	return 0;
     }
 
-#ifdef HAVE_OPENSSL_SSL_H
+#ifdef HAVE_PKG_TLS
     /* Optional TLS.  Check -T flag or FBSERV_TLS environment variable. */
     if (use_tls || getenv("FBSERV_TLS")) {
 	const char *certfile = getenv("FBSERV_TLS_CERT");
 	const char *keyfile  = getenv("FBSERV_TLS_KEY");
-	char fingerprint[FBSERV_TLS_FINGERPRINT_HEX_LEN + 1] = {0};
-	fbserv_ssl_ctx = fbserv_tls_server_ctx(certfile, keyfile);
+	char fingerprint[PKG_TLS_FINGERPRINT_HEX_LEN + 1] = {0};
+	fbserv_ssl_ctx = pkg_tls_server_ctx(certfile, keyfile);
 	if (!fbserv_ssl_ctx ||
-	    !fbserv_tls_server_fingerprint(fbserv_ssl_ctx, fingerprint,
+	    !pkg_tls_server_fingerprint(fbserv_ssl_ctx, fingerprint,
 		sizeof(fingerprint)) ||
 	    !publish_tls_fingerprint(fingerprint)) {
 	    fprintf(stderr, "fbserv: TLS initialization failed\n");
 	    if (fbserv_ssl_ctx)
-		SSL_CTX_free(fbserv_ssl_ctx);
+		pkg_tls_ctx_free(fbserv_ssl_ctx);
 	    return 1;
 	}
 	use_tls = 1;
@@ -1098,7 +1094,7 @@ fb_log(const char *fmt, ...)
     want = strlen(outbuf)+1;
     for (i = MAX_CLIENTS-1; i >= 0; i--) {
 	if (clients[i] == NULL) continue;
-#ifdef HAVE_OPENSSL_SSL_H
+#ifdef HAVE_PKG_TLS
 	if (clients_tls_state[i] != FBSERV_TLS_PLAIN &&
 	    clients_tls_state[i] != FBSERV_TLS_READY) continue;
 #endif

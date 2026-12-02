@@ -71,10 +71,6 @@
 #include "../rt/ext.h"
 #include "./protocol.h"
 #include "./auth.h"
-/* Enable TLS client-side functions */
-#define REMRT_TLS_IMPL
-#include "./tls_wrap.h"
-
 __BEGIN_DECLS
 
 struct bu_list WorkHead;
@@ -187,8 +183,10 @@ int debug = 0;		/* 0=off, 1=debug, 2=verbose */
  * TCP connections require this token; local inherited IPC receives it too.
  */
 static char srv_auth_token[REMRT_AUTH_TOKEN_LEN + 1] = {0};
-#ifdef HAVE_OPENSSL_SSL_H
-static char srv_tls_fingerprint[REMRT_TLS_FINGERPRINT_HEX_LEN + 1] = {0};
+#ifdef HAVE_PKG_TLS
+static char srv_tls_fingerprint[PKG_TLS_FINGERPRINT_HEX_LEN + 1] = {0};
+static const char remrt_tls_request[] = "RTTLS1\r\n";
+static const char remrt_tls_response[] = "RTTLS1OK";
 #endif
 
 char srv_usage[] = "Usage: rtsrv [-d] [-S token] [-C sha256-pin] "
@@ -346,7 +344,7 @@ main(int argc, char **argv)
 	    bu_strlcpy(srv_auth_token, argv[2],
 		       sizeof(srv_auth_token));
 	    argc--; argv++;
-#ifdef HAVE_OPENSSL_SSL_H
+#ifdef HAVE_PKG_TLS
 	} else if (BU_STR_EQUAL(argv[1], "-C")) {
 	    if (argc < 3) {
 		fprintf(stderr, "%s", srv_usage);
@@ -410,9 +408,9 @@ main(int argc, char **argv)
 		return 2;
 	    }
 
-#ifdef HAVE_OPENSSL_SSL_H
+#ifdef HAVE_PKG_TLS
 	    if (srv_tls_fingerprint[0] != '\0' &&
-		!remrt_tls_fingerprint_valid(srv_tls_fingerprint)) {
+		!pkg_tls_fingerprint_valid(srv_tls_fingerprint)) {
 		fprintf(stderr, "rtsrv: -C requires a valid dispatcher TLS fingerprint\n");
 		return 2;
 	    }
@@ -433,7 +431,7 @@ main(int argc, char **argv)
 	}
     }
 
-#ifdef HAVE_OPENSSL_SSL_H
+#ifdef HAVE_PKG_TLS
     if (!control_host && srv_tls_fingerprint[0] != '\0') {
 	fprintf(stderr, "rtsrv: -C cannot be used with local IPC\n");
 	pkg_close(pcsrv);
@@ -443,19 +441,20 @@ main(int argc, char **argv)
     /* A certificate pin explicitly requests TLS.  Skip TLS in IPC mode --
      * the libpkg transport is inherited locally and needs no encryption. */
     if (control_host && srv_tls_fingerprint[0] != '\0') {
-	SSL_CTX *tls_ctx = remrt_tls_client_ctx();
-	if (!tls_ctx || remrt_tls_connect(tls_ctx, pcsrv,
-		srv_tls_fingerprint) != REMRT_TLS_OK) {
+	pkg_tls_ctx_t *tls_ctx = pkg_tls_client_ctx();
+	if (!tls_ctx || pkg_tls_connect(tls_ctx, pcsrv,
+		srv_tls_fingerprint, remrt_tls_request, remrt_tls_response,
+		sizeof(remrt_tls_request) - 1) != PKG_TLS_OK) {
 	    fprintf(stderr, "rtsrv: TLS negotiation with %s failed\n",
 		control_host);
 	    if (tls_ctx)
-		SSL_CTX_free(tls_ctx);
+		pkg_tls_ctx_free(tls_ctx);
 	    pkg_close(pcsrv);
 	    return 1;
 	}
 	if (debug)
 	    fprintf(stderr, "rtsrv: TLS established with %s\n", control_host);
-	SSL_CTX_free(tls_ctx);
+	pkg_tls_ctx_free(tls_ctx);
     }
 #endif
 

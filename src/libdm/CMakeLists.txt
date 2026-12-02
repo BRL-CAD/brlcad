@@ -50,9 +50,6 @@ set(DM_LOCAL_INCLUDE_DIRS
 )
 
 set(LIBDM_PUBLIC_LIBS ${libdm_deps})
-if(OpenSSL_FOUND OR OPENSSL_FOUND)
-  list(APPEND LIBDM_PUBLIC_LIBS OpenSSL::SSL OpenSSL::Crypto)
-endif()
 
 # Note - libdm_deps is defined by ${BRLCAD_SOURCE_DIR}/src/source_dirs.cmake
 brlcad_addlib(libdm "${LIBDM_SRCS}" "" "${DM_LOCAL_INCLUDE_DIRS}"
@@ -66,13 +63,12 @@ set_target_properties(libdm PROPERTIES
 )
 
 if(OpenSSL_FOUND OR OPENSSL_FOUND)
-  target_compile_definitions(libdm PRIVATE HAVE_OPENSSL_SSL_H=1)
+  target_compile_definitions(libdm PRIVATE HAVE_PKG_TLS=1)
   if(TARGET libdm-obj)
-    target_compile_definitions(libdm-obj PRIVATE HAVE_OPENSSL_SSL_H=1)
+    target_compile_definitions(libdm-obj PRIVATE HAVE_PKG_TLS=1)
   endif()
   if(TARGET libdm-brlcad-obj)
-    target_compile_definitions(libdm-brlcad-obj PRIVATE HAVE_OPENSSL_SSL_H=1)
-    brlcad_register_aggregate_link_libs(OpenSSL::SSL OpenSSL::Crypto)
+    target_compile_definitions(libdm-brlcad-obj PRIVATE HAVE_PKG_TLS=1)
   endif()
 endif()
 

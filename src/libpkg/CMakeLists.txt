@@ -1,4 +1,4 @@
-set(LIBPKG_SOURCES pkg.c pkg_transport.cpp vers.c)
+set(LIBPKG_SOURCES pkg.c pkg_tls.c pkg_transport.cpp vers.c)
 
 # Note - libpkg_deps is defined by ${BRLCAD_SOURCE_DIR}/src/source_dirs.cmake
 set(PKG_LIBS
@@ -10,6 +10,18 @@ brlcad_addlib(libpkg "${LIBPKG_SOURCES}" "" ""
   PRIVATE_LIBS ${PKG_LIBS}
 )
 set_target_properties(libpkg PROPERTIES VERSION 21.0.0 SOVERSION 21)
+
+if(OpenSSL_FOUND OR OPENSSL_FOUND)
+  target_link_libraries(libpkg PRIVATE OpenSSL::SSL OpenSSL::Crypto)
+  target_compile_definitions(libpkg PRIVATE HAVE_OPENSSL_SSL_H=1)
+  if(TARGET libpkg-obj)
+    target_compile_definitions(libpkg-obj PRIVATE HAVE_OPENSSL_SSL_H=1)
+  endif()
+  if(TARGET libpkg-brlcad-obj)
+    target_compile_definitions(libpkg-brlcad-obj PRIVATE HAVE_OPENSSL_SSL_H=1)
+    brlcad_register_aggregate_link_libs(OpenSSL::SSL OpenSSL::Crypto)
+  endif()
+endif()
 
 brlcad_adddata(tpkg.c sample_applications)
 if (TARGET libbu)

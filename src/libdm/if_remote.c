@@ -55,12 +55,6 @@
 #include "./include/private.h"
 #include "dm.h"
 
-/* Enable TLS client-side functions */
-#define FBSERV_TLS_IMPL
-#define FBSERV_TLS_CLIENT
-#include "../fbserv/tls_wrap.h"
-
-
 #define NET_LONG_LEN 4	/* # bytes to network long */
 
 #define MAX_HOSTNAME 128
@@ -74,6 +68,19 @@ static struct pkg_switch pkgswitch[] = {
     { MSG_ERROR, pkgerror, "Error Message", NULL },
     { 0, NULL, NULL, NULL }
 };
+
+
+static int
+rem_tls_negotiate(struct pkg_conn *connection)
+{
+    const char request = 1;
+    char response = 0;
+
+    return pkg_send(MSG_FBTLS, &request, sizeof(request), connection) ==
+	(int)sizeof(request) &&
+	pkg_waitfor(MSG_FBTLS, &response, sizeof(response), connection) ==
+	(int)sizeof(response) && response == 1;
+}
 
 
 /* True if the non-null string s is all digits */
@@ -303,20 +310,22 @@ ipc_connected:
     if (!tls_pin)
 	tls_pin = getenv("FBSERV_TLS_PIN");
 
-#ifdef HAVE_OPENSSL_SSL_H
+#ifdef HAVE_PKG_TLS
     /* Local IPC is already protected by the inherited transport. */
     if (!is_ipc && (getenv("FBSERV_TLS") || tls_pin)) {
-	SSL_CTX *tls_ctx = fbserv_tls_client_ctx();
-	if (!tls_ctx || fbserv_tls_connect(tls_ctx, pc, tls_pin) != FBSERV_TLS_OK) {
+	pkg_tls_ctx_t *tls_ctx = pkg_tls_client_ctx();
+	if (!tls_ctx || !rem_tls_negotiate(pc) ||
+	    pkg_tls_connect(tls_ctx, pc, tls_pin, NULL, NULL, 0) !=
+	    PKG_TLS_OK) {
 	    fb_log("rem_open: authenticated TLS connection to %s failed\n", hostname);
 	    if (tls_ctx)
-		SSL_CTX_free(tls_ctx);
+		pkg_tls_ctx_free(tls_ctx);
 	    pkg_close(pc);
 	    PCPL(ifp) = NULL;
 	    return -9;
 	}
 	fb_log("rem_open: TLS established with %s\n", hostname);
-	SSL_CTX_free(tls_ctx);
+	pkg_tls_ctx_free(tls_ctx);
     }
 #else
     if (!is_ipc && (getenv("FBSERV_TLS") || tls_pin)) {

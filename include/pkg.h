@@ -364,6 +364,65 @@ PKG_EXPORT extern int pkg_set_tls(struct pkg_conn *pc,
 				  int (*tls_pending)(void *ctx),
 				  void (*tls_free)(void *ctx));
 
+/** Opaque context used by the optional libpkg TLS helpers. */
+typedef void pkg_tls_ctx_t;
+
+#define PKG_TLS_OK 1
+#define PKG_TLS_ERR 0
+#define PKG_TLS_PENDING (-1)
+#define PKG_TLS_HANDSHAKE_TIMEOUT_MS 5000
+#define PKG_TLS_HANDSHAKE_POLL_MS 10
+#define PKG_TLS_FINGERPRINT_LEN 32
+#define PKG_TLS_FINGERPRINT_HEX_LEN (PKG_TLS_FINGERPRINT_LEN * 2)
+#define PKG_TLS_NEGOTIATION_MAX 64
+
+/** Return non-zero when libpkg was built with TLS support. */
+PKG_EXPORT extern int pkg_tls_available(void);
+
+/**
+ * Create a TLS server context.  If both paths are NULL, generate an
+ * ephemeral self-signed identity.  Otherwise both paths must name PEM
+ * certificate-chain and private-key files.  Free with pkg_tls_ctx_free().
+ */
+PKG_EXPORT extern pkg_tls_ctx_t *pkg_tls_server_ctx(const char *certfile,
+						     const char *keyfile);
+
+/** Create a certificate-pin-verifying TLS client context. */
+PKG_EXPORT extern pkg_tls_ctx_t *pkg_tls_client_ctx(void);
+PKG_EXPORT extern void pkg_tls_ctx_free(pkg_tls_ctx_t *ctx);
+
+/** Write the server public-key SHA-256 fingerprint as lowercase hex. */
+PKG_EXPORT extern int pkg_tls_server_fingerprint(pkg_tls_ctx_t *ctx,
+						  char *buffer,
+						  size_t buffer_size);
+
+/** Return non-zero if text is a valid SHA-256 fingerprint in hex. */
+PKG_EXPORT extern int pkg_tls_fingerprint_valid(const char *text);
+
+/**
+ * Advance a non-blocking server handshake.  Optional fixed-size request and
+ * response tokens are exchanged in cleartext before TLS when
+ * negotiation_size is non-zero.  Call again after socket activity when
+ * PKG_TLS_PENDING is returned.  Close the connection on PKG_TLS_ERR.
+ */
+PKG_EXPORT extern int pkg_tls_accept_step(pkg_tls_ctx_t *ctx,
+					   struct pkg_conn *pc,
+					   const void *request,
+					   const void *response,
+					   size_t negotiation_size);
+
+/**
+ * Perform a blocking client handshake and verify the server public-key pin.
+ * Optional request and response tokens have the same meaning as for
+ * pkg_tls_accept_step().  The timeout is PKG_TLS_HANDSHAKE_TIMEOUT_MS.
+ */
+PKG_EXPORT extern int pkg_tls_connect(pkg_tls_ctx_t *ctx,
+				       struct pkg_conn *pc,
+				       const char *expected_fingerprint,
+				       const void *request,
+				       const void *response,
+				       size_t negotiation_size);
+
 /**
  * Wrap an already-connected socket fd in a pkg_conn without performing
  * any network connect/accept.

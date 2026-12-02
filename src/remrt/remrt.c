@@ -107,9 +107,6 @@ extern int gettimeofday(struct timeval *, void *);
 /* Enable generate/verify functions — only the dispatcher (remrt) needs them */
 #define REMRT_AUTH_IMPL
 #include "./auth.h"
-/* Enable TLS server-side functions */
-#define REMRT_TLS_IMPL
-#include "./tls_wrap.h"
 #include "brlcad_ident.h"
 
 
@@ -117,6 +114,8 @@ extern int gettimeofday(struct timeval *, void *);
 #define REMRT_TLS_ENV "REMRT_TLS"
 #define REMRT_TLS_CERT_ENV "REMRT_TLS_CERT"
 #define REMRT_TLS_KEY_ENV "REMRT_TLS_KEY"
+static const char remrt_tls_request[] = "RTTLS1\r\n";
+static const char remrt_tls_response[] = "RTTLS1OK";
 
 #define TARDY_SERVER_INTERVAL	120		/* max seconds of silence after pixel assignment */
 #define SETUP_TIMEOUT_INTERVAL	120		/* max seconds for dirbuild/gettrees setup */
@@ -230,7 +229,7 @@ struct servers {
 #define SRST_CLOSING		7	/* Needs to be closed */
 #define SRST_DOING_GETTREES	8	/* doing gettrees */
 #define SRST_COMMAND		9	/* authenticated command-only connection */
-#ifdef HAVE_OPENSSL_SSL_H
+#ifdef HAVE_PKG_TLS
     int sr_tls_ready;
     int64_t sr_tls_deadline;
 #endif
@@ -446,13 +445,13 @@ pkg_listener_t *tcp_listener = NULL;
 
 int rem_debug;		/* dispatcher debugging flag */
 
-#ifdef HAVE_OPENSSL_SSL_H
+#ifdef HAVE_PKG_TLS
 /*
  * TLS server context.  When requested, initialized at startup and shared by
  * all TCP worker connections accepted during this session.
  */
-static SSL_CTX *remrt_ssl_ctx = NULL;
-static char remrt_tls_fingerprint[REMRT_TLS_FINGERPRINT_HEX_LEN + 1] = {0};
+static pkg_tls_ctx_t *remrt_ssl_ctx = NULL;
+static char remrt_tls_fingerprint[PKG_TLS_FINGERPRINT_HEX_LEN + 1] = {0};
 #endif
 
 
@@ -779,10 +778,10 @@ addclient(struct pkg_conn *pc)
     sp->sr_lump = 32;
     sp->sr_host = ihp;
     statechange(sp, SRST_NEW);
-#ifdef HAVE_OPENSSL_SSL_H
+#ifdef HAVE_PKG_TLS
     sp->sr_tls_ready = remrt_ssl_ctx == NULL;
     sp->sr_tls_deadline = bu_gettime() +
-	(int64_t)REMRT_TLS_HANDSHAKE_TIMEOUT_MS * 1000;
+	(int64_t)PKG_TLS_HANDSHAKE_TIMEOUT_MS * 1000;
 #endif
 
     /* Clear any frame state that may remain from an earlier server */
@@ -848,7 +847,7 @@ addclient_ipc(struct pkg_conn *pc, struct ihost *ihp)
     sp->sr_lump = 32;
     sp->sr_host = ihp;
     statechange(sp, SRST_NEW);
-#ifdef HAVE_OPENSSL_SSL_H
+#ifdef HAVE_PKG_TLS
     sp->sr_tls_ready = 1;
 #endif
 
@@ -869,7 +868,7 @@ input_error(const char *str)
 static int
 server_tls_ready(struct servers *sp)
 {
-#ifdef HAVE_OPENSSL_SSL_H
+#ifdef HAVE_PKG_TLS
     int status;
 
     if (sp->sr_tls_ready)
@@ -885,14 +884,15 @@ server_tls_ready(struct servers *sp)
 	return -1;
     }
 
-    status = remrt_tls_accept_step(remrt_ssl_ctx, sp->sr_pc);
-    if (status == REMRT_TLS_OK) {
+    status = pkg_tls_accept_step(remrt_ssl_ctx, sp->sr_pc,
+	remrt_tls_request, remrt_tls_response, sizeof(remrt_tls_request) - 1);
+    if (status == PKG_TLS_OK) {
 	sp->sr_tls_ready = 1;
 	if (rem_debug)
 	    bu_log("%s TLS established with %s\n", stamp(), sp->sr_host->ht_name);
 	return 1;
     }
-    if (status == REMRT_TLS_PENDING)
+    if (status == PKG_TLS_PENDING)
 	return 0;
 
     drop_server(sp, "TLS negotiation failed");
@@ -904,7 +904,7 @@ server_tls_ready(struct servers *sp)
 }
 
 
-#ifdef HAVE_OPENSSL_SSL_H
+#ifdef HAVE_PKG_TLS
 static int
 server_tls_pending(void)
 {
@@ -976,9 +976,9 @@ check_input(int waittime)
 
     /* Step 3: Wait */
     int timeout_ms = (waittime > 0) ? waittime * 1000 : 0;
-#ifdef HAVE_OPENSSL_SSL_H
-    if (server_tls_pending() && timeout_ms > REMRT_TLS_HANDSHAKE_POLL_MS)
-	timeout_ms = REMRT_TLS_HANDSHAKE_POLL_MS;
+#ifdef HAVE_PKG_TLS
+    if (server_tls_pending() && timeout_ms > PKG_TLS_HANDSHAKE_POLL_MS)
+	timeout_ms = PKG_TLS_HANDSHAKE_POLL_MS;
 #endif
     val = pkg_mux_wait(mux, timeout_ms);
 
@@ -1532,7 +1532,7 @@ add_host(struct ihost *ihp)
 	}
 	options_len = (size_t)written;
     }
-#ifdef HAVE_OPENSSL_SSL_H
+#ifdef HAVE_PKG_TLS
     if (remrt_ssl_ctx) {
 	int written = snprintf(rtsrv_options + options_len,
 	    sizeof(rtsrv_options) - options_len, " -C %s",
@@ -4194,7 +4194,7 @@ main(int argc, char *argv[])
     fprintf(stderr, "%s Session token: %s\n", stamp(), session_token);
     fflush(stderr);
 
-#ifdef HAVE_OPENSSL_SSL_H
+#ifdef HAVE_PKG_TLS
     if (remrt_tls_requested()) {
 	const char *certfile = getenv(REMRT_TLS_CERT_ENV);
 	const char *keyfile  = getenv(REMRT_TLS_KEY_ENV);
@@ -4207,8 +4207,8 @@ main(int argc, char *argv[])
 		"%s REMRT_TLS_CERT and REMRT_TLS_KEY must be set together\n",
 		stamp());
 	}
-	remrt_ssl_ctx = remrt_tls_server_ctx(certfile, keyfile);
-	if (remrt_ssl_ctx && remrt_tls_server_fingerprint(remrt_ssl_ctx,
+	remrt_ssl_ctx = pkg_tls_server_ctx(certfile, keyfile);
+	if (remrt_ssl_ctx && pkg_tls_server_fingerprint(remrt_ssl_ctx,
 		remrt_tls_fingerprint, sizeof(remrt_tls_fingerprint))) {
 	    fprintf(stderr, "%s TLS enabled (%s)\n", stamp(),
 		    (certfile && keyfile) ? certfile : "self-signed cert");
@@ -4332,9 +4332,9 @@ main(int argc, char *argv[])
 	bu_log("%s Task accomplished\n", stamp());
     }
 
-#ifdef HAVE_OPENSSL_SSL_H
+#ifdef HAVE_PKG_TLS
     if (remrt_ssl_ctx) {
-	SSL_CTX_free(remrt_ssl_ctx);
+	pkg_tls_ctx_free(remrt_ssl_ctx);
 	remrt_ssl_ctx = NULL;
     }
 #endif
