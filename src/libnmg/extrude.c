@@ -942,11 +942,13 @@ nmg_extrude_cleanup(struct shell *in_shell, const int is_void, struct bu_list *v
 	/* temp region contains multiple valid shells that we must merge */
 
 	in_shell = BU_LIST_FIRST(shell, &new_r->s_hd);
-	for (BU_LIST_FOR(s_tmp, shell, &new_r->s_hd)) {
-	    if (s_tmp == in_shell) {
-		continue;
-	    }
+	s_tmp = BU_LIST_PNEXT(shell, &in_shell->l);
+	while (BU_LIST_NOT_HEAD(s_tmp, &new_r->s_hd)) {
+	    /* nmg_js() frees s_tmp, so step past it first */
+	    struct shell *next_s = BU_LIST_PNEXT(shell, &s_tmp->l);
+
 	    nmg_js(in_shell, s_tmp, vlfree, tol);
+	    s_tmp = next_s;
 	}
 
 	/* move resulting shell back to the original region */
