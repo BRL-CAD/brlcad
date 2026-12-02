@@ -39,6 +39,8 @@
 #include <string.h>
 #include <math.h>
 
+#include "bio.h"
+
 #ifdef HAVE_SYS_TYPES_H
 #  include <sys/types.h>
 #endif
@@ -53,176 +55,10 @@
 #include "bu/datetime.h"
 #include "bu/process.h"
 #include "vmath.h"
-#include "analyze/nirt.h"
+#include "../../nirt/nirt_private.h"
 
 #include "../qray.h"
 #include "../ged_private.h"
-
-#define GED_NIRT_SESSION_INIT "--ged-session-init"
-#define GED_NIRT_SESSION_ATTACH "--ged-session-attach"
-#define GED_NIRT_SESSION_EXEC "--ged-session-exec"
-#define GED_NIRT_SESSION_RESET "--ged-session-reset"
-#define GED_NIRT_SESSION_CONFIG "--ged-session-config"
-
-struct ged_nirt_session {
-    struct nirt_state *ns;
-    struct bu_vls output;
-    int show_messages;
-    int db_attached;
-};
-
-static int
-nirt_session_append(struct nirt_state *ns, void *data, int output_type)
-{
-    struct ged_nirt_session *session = (struct ged_nirt_session *)data;
-    struct bu_vls output = BU_VLS_INIT_ZERO;
-
-    nirt_log(&output, ns, output_type);
-    bu_vls_vlscat(&session->output, &output);
-    bu_vls_free(&output);
-    return 0;
-}
-
-static int
-nirt_session_out(struct nirt_state *ns, void *data)
-{
-    return nirt_session_append(ns, data, NIRT_OUT);
-}
-
-static int
-nirt_session_msg(struct nirt_state *ns, void *data)
-{
-    struct ged_nirt_session *session = (struct ged_nirt_session *)data;
-    return session->show_messages ? nirt_session_append(ns, data, NIRT_MSG) : 0;
-}
-
-static int
-nirt_session_err(struct nirt_state *ns, void *data)
-{
-    return nirt_session_append(ns, data, NIRT_ERR);
-}
-
-static void
-nirt_session_destroy(void *data)
-{
-    struct ged_nirt_session *session = (struct ged_nirt_session *)data;
-
-	if (!session)
-	return;
-
-    nirt_destroy(session->ns);
-    BU_PUT(session->ns, struct nirt_state);
-    bu_vls_free(&session->output);
-    BU_PUT(session, struct ged_nirt_session);
-}
-
-static void
-nirt_session_clear(struct ged *gedp)
-{
-    Ged_Internal *internal = gedp->i->i;
-
-    if (internal->nirt_session_destroy && internal->nirt_session)
-	internal->nirt_session_destroy(internal->nirt_session);
-    internal->nirt_session = nullptr;
-    internal->nirt_session_dbip = nullptr;
-    internal->nirt_session_destroy = nullptr;
-}
-
-static struct ged_nirt_session *
-nirt_session_get(struct ged *gedp, int reset)
-{
-    Ged_Internal *internal = gedp->i->i;
-
-    if (reset || internal->nirt_session_dbip != gedp->dbip)
-	nirt_session_clear(gedp);
-
-    if (internal->nirt_session)
-	return (struct ged_nirt_session *)internal->nirt_session;
-
-    struct ged_nirt_session *session;
-    struct nirt_state *ns;
-    BU_GET(session, struct ged_nirt_session);
-    BU_GET(ns, struct nirt_state);
-    session->ns = ns;
-    session->output = BU_VLS_INIT_ZERO;
-    session->show_messages = 1;
-    session->db_attached = 0;
-    if (nirt_init(ns) < 0) {
-	BU_PUT(ns, struct nirt_state);
-	bu_vls_free(&session->output);
-	BU_PUT(session, struct ged_nirt_session);
-	return NULL;
-    }
-
-    (void)nirt_udata(ns, session);
-    nirt_hook(ns, nirt_session_out, NIRT_OUT);
-    nirt_hook(ns, nirt_session_msg, NIRT_MSG);
-    nirt_hook(ns, nirt_session_err, NIRT_ERR);
-
-    internal->nirt_session = session;
-    internal->nirt_session_dbip = gedp->dbip;
-    internal->nirt_session_destroy = nirt_session_destroy;
-    return session;
-}
-
-static int
-nirt_session_command(struct ged *gedp, int argc, const char *argv[])
-{
-    const int reset = BU_STR_EQUAL(argv[0], GED_NIRT_SESSION_RESET);
-    struct ged_nirt_session *session = nirt_session_get(gedp, reset);
-
-    bu_vls_trunc(gedp->ged_result_str, 0);
-    if (!session) {
-	bu_vls_strcpy(gedp->ged_result_str, "Unable to initialize the NIRT session.\n");
-	return BRLCAD_ERROR;
-    }
-    struct nirt_state *ns = session->ns;
-
-    if (BU_STR_EQUAL(argv[0], GED_NIRT_SESSION_INIT) || reset)
-	return BRLCAD_OK;
-
-    if (BU_STR_EQUAL(argv[0], GED_NIRT_SESSION_ATTACH)) {
-	if (session->db_attached)
-	    return BRLCAD_OK;
-	bu_vls_trunc(&session->output, 0);
-	if (nirt_init_dbip(ns, gedp->dbip) < 0) {
-	    bu_vls_vlscat(gedp->ged_result_str, &session->output);
-	    nirt_session_clear(gedp);
-	    return BRLCAD_ERROR;
-	}
-	session->db_attached = 1;
-	bu_vls_vlscat(gedp->ged_result_str, &session->output);
-	return BRLCAD_OK;
-    }
-
-    if (BU_STR_EQUAL(argv[0], GED_NIRT_SESSION_CONFIG)) {
-	if (argc != 9 || !bu_color_from_str(&ns->color_odd, argv[4]) ||
-		!bu_color_from_str(&ns->color_even, argv[5]) ||
-		!bu_color_from_str(&ns->color_gap, argv[6]) ||
-		!bu_color_from_str(&ns->color_ovlp, argv[7])) {
-	    bu_vls_strcpy(gedp->ged_result_str, "Invalid internal NIRT session configuration.\n");
-	    return BRLCAD_ERROR;
-	}
-	bu_vls_sprintf(&ns->nirt_cmd, "# %s", argv[1]);
-	bu_vls_sprintf(&ns->nirt_format_file, "%s", argv[2]);
-	bu_vls_sprintf(&ns->plotfile, "%s", argv[3]);
-	session->show_messages = atoi(argv[8]);
-	return BRLCAD_OK;
-    }
-
-    if (argc != 2 || !BU_STR_EQUAL(argv[0], GED_NIRT_SESSION_EXEC)) {
-	bu_vls_strcpy(gedp->ged_result_str, "Invalid internal NIRT session request.\n");
-	return BRLCAD_ERROR;
-    }
-
-    bu_vls_trunc(&session->output, 0);
-    int ret = nirt_exec(ns, argv[1]);
-    bu_vls_vlscat(gedp->ged_result_str, &session->output);
-
-    if (ret < 0)
-	return BRLCAD_ERROR;
-    return (ret > 0) ? GED_EXIT : BRLCAD_OK;
-}
 
 static void
 dl_set_wflag(struct bu_list *hdlp, int wflag)
@@ -244,10 +80,213 @@ dl_set_wflag(struct bu_list *hdlp, int wflag)
 }
 
 struct nirt_info {
-    struct nirt_opt_vals *nv;
+    struct nirt_cli_opt_vals *nv;
     struct bu_process *p;
     FILE *fp_in;
+    struct bu_vls setup;
+    struct bu_vls script;
 };
+
+struct ged_nirt_process {
+    struct ged *gedp;
+    struct db_i *dbip;
+    struct ged_subprocess *subprocess;
+    FILE *input;
+    FILE *output;
+    unsigned long long request_id;
+    int invalidated;
+};
+
+static void nirt_process_database_changed(struct db_i *, struct directory *,
+	int, void *);
+
+static void
+nirt_process_destroy(void *data)
+{
+    struct ged_nirt_process *session = (struct ged_nirt_process *)data;
+    if (!session)
+	return;
+
+    if (session->dbip)
+	(void)db_rm_changed_clbk(session->dbip, nirt_process_database_changed, session);
+
+    if (session->subprocess) {
+	struct ged_subprocess *subprocess = session->subprocess;
+	if (subprocess->p) {
+	    bu_process_file_close(subprocess->p, BU_PROCESS_STDIN);
+	    if (!subprocess->aborted && bu_process_alive(subprocess->p)) {
+		(void)bu_process_terminate(subprocess->p);
+		subprocess->aborted = 1;
+	    }
+	    (void)bu_process_wait_n(&subprocess->p, 0);
+	}
+	bu_ptbl_rm(&session->gedp->ged_subp, (long *)subprocess);
+	BU_PUT(subprocess, struct ged_subprocess);
+    }
+
+    Ged_Internal *internal = session->gedp->i->i;
+    if (internal->nirt_process == session) {
+	internal->nirt_process = nullptr;
+	internal->nirt_process_destroy = nullptr;
+    }
+    BU_PUT(session, struct ged_nirt_process);
+}
+
+static void
+nirt_process_database_changed(struct db_i *, struct directory *, int, void *data)
+{
+    struct ged_nirt_process *session = (struct ged_nirt_process *)data;
+    if (!session || session->invalidated)
+	return;
+    session->invalidated = 1;
+    if (session->subprocess && session->subprocess->p) {
+	struct ged_subprocess *subprocess = session->subprocess;
+	(void)bu_process_terminate(subprocess->p);
+	subprocess->aborted = 1;
+	(void)bu_process_wait_n(&subprocess->p, 0);
+	bu_ptbl_rm(&session->gedp->ged_subp, (long *)subprocess);
+	BU_PUT(subprocess, struct ged_subprocess);
+	session->subprocess = NULL;
+	session->input = NULL;
+	session->output = NULL;
+    }
+}
+
+static struct ged_nirt_process *
+nirt_process_get(struct ged *gedp, const char *executable)
+{
+    Ged_Internal *internal = gedp->i->i;
+    struct ged_nirt_process *session =
+	(struct ged_nirt_process *)internal->nirt_process;
+    if (session && (session->invalidated || session->dbip != gedp->dbip ||
+	    !session->subprocess || session->subprocess->aborted ||
+	    !bu_process_alive(session->subprocess->p))) {
+	nirt_process_destroy(session);
+	session = NULL;
+    }
+    if (session)
+	return session;
+
+    const char *command[] = {
+	executable, "--ged-server", gedp->dbip->dbi_filename, NULL
+    };
+    struct bu_process *process = NULL;
+    bu_process_create(&process, command, BU_PROCESS_HIDE_WINDOW);
+    if (!process || bu_process_pid(process) == -1) {
+	if (process)
+	    (void)bu_process_wait_n(&process, 0);
+	return NULL;
+    }
+
+    BU_GET(session, struct ged_nirt_process);
+    session->gedp = gedp;
+    session->dbip = gedp->dbip;
+    session->input = bu_process_file_open(process, BU_PROCESS_STDIN);
+    session->output = bu_process_file_open(process, BU_PROCESS_STDOUT);
+    session->request_id = 0;
+    session->invalidated = 0;
+    if (session->input)
+	(void)setmode(fileno(session->input), O_BINARY);
+    if (session->output)
+	(void)setmode(fileno(session->output), O_BINARY);
+
+    BU_GET(session->subprocess, struct ged_subprocess);
+    session->subprocess->magic = GED_CMD_MAGIC;
+    session->subprocess->p = process;
+    session->subprocess->chan = NULL;
+    session->subprocess->aborted = 0;
+    session->subprocess->gedp = gedp;
+    session->subprocess->end_clbk = NULL;
+    session->subprocess->end_clbk_data = NULL;
+    session->subprocess->stdin_active = 0;
+    session->subprocess->stdout_active = 0;
+    session->subprocess->stderr_active = 0;
+
+    if (!session->input || !session->output ||
+	    db_add_changed_clbk(session->dbip, nirt_process_database_changed,
+		session) != 0) {
+	nirt_process_destroy(session);
+	return NULL;
+    }
+
+    bu_ptbl_ins(&gedp->ged_subp, (long *)session->subprocess);
+    internal->nirt_process = session;
+    internal->nirt_process_destroy = nirt_process_destroy;
+    return session;
+}
+
+static bool
+nirt_process_read(FILE *stream, void *data, size_t length)
+{
+    unsigned char *bytes = (unsigned char *)data;
+    while (length) {
+	size_t count = fread(bytes, 1, length, stream);
+	if (!count)
+	    return false;
+	bytes += count;
+	length -= count;
+    }
+    return true;
+}
+
+static int
+nirt_process_request(struct ged *gedp, struct ged_nirt_process *session,
+	const std::vector<std::string> &objects, const struct bu_vls *setup,
+	const struct bu_vls *script)
+{
+    unsigned long long request_id = ++session->request_id;
+    size_t setup_length = bu_vls_strlen(setup);
+    size_t script_length = bu_vls_strlen(script);
+    fprintf(session->input, NIRT_SERVER_PROTOCOL " %llu %zu %zu %zu\n",
+	    request_id, objects.size(), setup_length, script_length);
+    for (const std::string &object : objects) {
+	fprintf(session->input, "%zu\n", object.size());
+	if (!object.empty())
+	    fwrite(object.data(), 1, object.size(), session->input);
+    }
+    if (setup_length)
+	fwrite(bu_vls_cstr(setup), 1, setup_length, session->input);
+    if (script_length)
+	fwrite(bu_vls_cstr(script), 1, script_length, session->input);
+    if (fflush(session->input) != 0)
+	return BRLCAD_ERROR;
+
+    struct bu_vls header = BU_VLS_INIT_ZERO;
+    if (!bu_vls_gets(&header, session->output)) {
+	char error_buffer[RT_MAXLINE];
+	int count = bu_process_read_n(session->subprocess->p,
+		BU_PROCESS_STDERR, RT_MAXLINE - 1, error_buffer);
+	if (count > 0) {
+	    error_buffer[count] = '\0';
+	    bu_vls_printf(gedp->ged_result_str, "%s", error_buffer);
+	}
+	bu_vls_free(&header);
+	return BRLCAD_ERROR;
+    }
+    unsigned long long response_id = 0;
+    int status = BRLCAD_ERROR;
+    size_t result_length = 0;
+    if (sscanf(bu_vls_cstr(&header), NIRT_SERVER_PROTOCOL " %llu %d %zu", &response_id,
+	    &status, &result_length) != 3 || response_id != request_id) {
+	bu_vls_printf(gedp->ged_result_str,
+		"Invalid NIRT server response: %s", bu_vls_cstr(&header));
+	bu_vls_free(&header);
+	return BRLCAD_ERROR;
+    }
+    bu_vls_free(&header);
+
+    std::string result(result_length, '\0');
+    if (!nirt_process_read(session->output, result.data(), result_length))
+	return BRLCAD_ERROR;
+    size_t carriage_return = 0;
+    while ((carriage_return = result.find("\r\n", carriage_return)) !=
+	    std::string::npos)
+	result.erase(carriage_return, 1);
+    if ((DG_QRAY_TEXT(gedp->i->ged_gdp) || status != BRLCAD_OK) &&
+	    !result.empty())
+	bu_vls_strncat(gedp->ged_result_str, result.data(), result.size());
+    return status;
+}
 
 
 static void
@@ -349,7 +388,8 @@ int
 ged_nirt_core(struct ged *gedp, int argc, const char *argv[])
 {
     // Container holding info common to both setup and printing stages
-    struct nirt_info np = {NULL, NULL, NULL};
+    struct nirt_info np = {NULL, NULL, NULL, BU_VLS_INIT_ZERO,
+	BU_VLS_INIT_ZERO};
 
     GED_CHECK_ARGC_GT_0(gedp, argc, BRLCAD_ERROR);
 
@@ -358,15 +398,6 @@ ged_nirt_core(struct ged *gedp, int argc, const char *argv[])
 
     /* initialize result */
     bu_vls_trunc(gedp->ged_result_str, 0);
-
-    if (argc > 0 && (BU_STR_EQUAL(argv[0], GED_NIRT_SESSION_INIT) ||
-	    BU_STR_EQUAL(argv[0], GED_NIRT_SESSION_ATTACH) ||
-	    BU_STR_EQUAL(argv[0], GED_NIRT_SESSION_EXEC) ||
-	    BU_STR_EQUAL(argv[0], GED_NIRT_SESSION_RESET) ||
-	    BU_STR_EQUAL(argv[0], GED_NIRT_SESSION_CONFIG))) {
-	GED_CHECK_DATABASE_OPEN(gedp, BRLCAD_ERROR);
-	return nirt_session_command(gedp, argc, argv);
-    }
 
     /* If we don't have the nirt executable, we're out of luck. */
     char nexec_buf[MAXPATHLEN] = {'\0'};
@@ -446,7 +477,7 @@ ged_nirt_core(struct ged *gedp, int argc, const char *argv[])
     //
     // Execution scripts are an exception to the above - user specified
     // options there are additive to what we use, not instead of.
-    struct nirt_opt_vals nv = NIRT_OPT_INIT;
+    struct nirt_cli_opt_vals nv = NIRT_CLI_OPT_INIT;
     np.nv = &nv;
 
     /* For now, we need to support the deprecated x y z at end of args
@@ -508,12 +539,12 @@ ged_nirt_core(struct ged *gedp, int argc, const char *argv[])
 
     /* Do a nirt option parse to set nv values based on command line args. */
     if (argc > 0) {
-	struct bu_opt_desc *d = nirt_opt_desc(&nv);
+	struct bu_opt_desc *d = nirt_cli_opt_desc(&nv);
 	struct bu_vls optparse_msg = BU_VLS_INIT_ZERO;
 	int ac = bu_opt_parse(&optparse_msg, argc, (const char **)argv, d);
 	if (ac < 0) {
 	    bu_free(d, "nirt opt desc");
-	    nirt_opt_vals_free(&nv);
+	    nirt_cli_opt_vals_free(&nv);
 	    bu_vls_printf(gedp->ged_result_str, "ERROR: option parsing failed: %s.\n", bu_vls_cstr(&optparse_msg));
 	    bu_vls_free(&optparse_msg);
 	    return BRLCAD_ERROR;
@@ -527,7 +558,7 @@ ged_nirt_core(struct ged *gedp, int argc, const char *argv[])
 	    }
 	    if (badopts) {
 		bu_free(d, "nirt opt desc");
-		nirt_opt_vals_free(&nv);
+		nirt_cli_opt_vals_free(&nv);
 		bu_vls_free(&optparse_msg);
 		return BRLCAD_ERROR;
 	    }
@@ -598,79 +629,30 @@ ged_nirt_core(struct ged *gedp, int argc, const char *argv[])
 
     }
 
-    /*****************************************************************/
-    /* Options are complete - ready to start assembling the command. */
-    /*****************************************************************/
-
-    /* We'll use a bu_ptbl to collect everything we need for the nirt argv. */
-    struct bu_ptbl av_args = BU_PTBL_INIT_ZERO;
-
-    /* No matter what, we'll always start with the nirt executable */
-    bu_ptbl_ins(&av_args, (long *)nirt);
-
-    /* We will be launching from ged, so populate those options */
-    bu_ptbl_ins(&av_args, (long *)bu_strdup("-X"));
-    bu_ptbl_ins(&av_args, (long *)bu_strdup("ged"));
-
-    /* Subprocess behavior must not depend on the parent's terminal setup. */
-    bu_ptbl_ins(&av_args, (long *)bu_strdup("-s"));
-
-    /* We only need to provide options for things that aren't set to defaults,
-     * so use the appropriate libanalyze function to set up the args.
-     * We deliberately do not incorporate the init scripts into the argv,
-     * as those will be fed in after the process is launched */
-    struct nirt_opt_vals nv_default = NIRT_OPT_INIT;
-    nirt_opt_mk_args(&av_args, &nv, &nv_default, 0);
-
-    /* Options complete, add filename */
-    bu_ptbl_ins(&av_args, (long *)bu_strdup(gedp->dbip->dbi_filename));
-
-    /* Prepare the argv array.  Object specification will be done
-     * via the draw command to limit argv length, so we don't
-     * incorporate them here. */
-    const char **av = (const char **)bu_calloc(BU_PTBL_LEN(&av_args) + 1, sizeof(char *), "av");
-    for (size_t i = 0; i < BU_PTBL_LEN(&av_args); i++) {
-	av[i] = (const char *)BU_PTBL_GET(&av_args, i);
-    }
-    av[BU_PTBL_LEN(&av_args)] = NULL;
-
-    if (gedp->i->ged_gdp->gd_qray_cmd_echo) {
-	/* Print out the command we are about to run */
-	for (size_t i = 0; i < BU_PTBL_LEN(&av_args); i++)
-	    bu_vls_printf(gedp->ged_result_str, "%s ", av[i]);
-
-	bu_vls_printf(gedp->ged_result_str, "\n");
-    }
-
-    /* argv ready.  Start up the process */
-    bu_process_create(&np.p, av, BU_PROCESS_HIDE_WINDOW);
-
-    if (bu_process_pid(np.p) == -1) {
-	bu_vls_printf(gedp->ged_result_str, "\nunable to successfully launch subprocess:\n");
-	for (size_t i = 0; i < BU_PTBL_LEN(&av_args); i++)
-	    bu_vls_printf(gedp->ged_result_str, "%s ", av[i]);
-	bu_vls_printf(gedp->ged_result_str, "\n");
-	for (size_t i = 0; i < BU_PTBL_LEN(&av_args); i++) {
-	    struct bu_vls *a = (struct bu_vls *)BU_PTBL_GET(&av_args, i);
-	    bu_vls_free(a);
-	    BU_PUT(a, struct bu_vls);
-	}
-	bu_ptbl_free(&av_args);
-	bu_free(av, "av");
+    struct ged_nirt_process *process = nirt_process_get(gedp, nirt);
+    bu_free(nirt, "nirt exec");
+    if (!process) {
+	bu_vls_printf(gedp->ged_result_str,
+		"Unable to launch the persistent NIRT subprocess.\n");
+	nirt_cli_opt_vals_free(&nv);
 	return BRLCAD_ERROR;
     }
 
-    /* Process successfully launched, no longer need args */
-    for (size_t i = 0; i < BU_PTBL_LEN(&av_args); i++) {
-	char *a = (char *)BU_PTBL_GET(&av_args, i);
-	bu_free(a, "av arg");
-    }
-    bu_ptbl_free(&av_args);
-    bu_free(av, "av");
+    if (gedp->i->ged_gdp->gd_qray_cmd_echo)
+	bu_vls_printf(gedp->ged_result_str, "nirt --ged-server %s\n",
+		gedp->dbip->dbi_filename);
 
-
-    /* Set up the pipes.  fp_in is for sending commands.   */
-    np.fp_in = bu_process_file_open(np.p, BU_PROCESS_STDIN);
+    int rgb[3] = {0, 0, 0};
+    bu_vls_printf(&np.setup, "plotfile \"%s\"\n",
+	    bu_vls_cstr(&nv.plotfile));
+    bu_color_to_rgb_ints(&nv.color_odd, &rgb[RED], &rgb[GRN], &rgb[BLU]);
+    bu_vls_printf(&np.setup, "color odd %d/%d/%d\n", V3ARGS(rgb));
+    bu_color_to_rgb_ints(&nv.color_even, &rgb[RED], &rgb[GRN], &rgb[BLU]);
+    bu_vls_printf(&np.setup, "color even %d/%d/%d\n", V3ARGS(rgb));
+    bu_color_to_rgb_ints(&nv.color_gap, &rgb[RED], &rgb[GRN], &rgb[BLU]);
+    bu_vls_printf(&np.setup, "color gap %d/%d/%d\n", V3ARGS(rgb));
+    bu_color_to_rgb_ints(&nv.color_ovlp, &rgb[RED], &rgb[GRN], &rgb[BLU]);
+    bu_vls_printf(&np.setup, "color overlap %d/%d/%d\n", V3ARGS(rgb));
 
     // NOTE: user specified -f, if present, will come later in option
     // processing and override these settings.
@@ -680,7 +662,8 @@ ged_nirt_core(struct ged *gedp, int argc, const char *argv[])
 
 	    for (int i = 0; gedp->i->ged_gdp->gd_qray_fmts[i].type != (char)0; ++i) {
 		struct ged_qray_fmt *d = &gedp->i->ged_gdp->gd_qray_fmts[i];
-		fprintf(np.fp_in, "fmt %c %s\n", d->type, bu_vls_cstr(&d->fmt));
+		bu_vls_printf(&np.setup, "fmt %c %s\n", d->type,
+			bu_vls_cstr(&d->fmt));
 	    }
 
 	} else {
@@ -691,7 +674,7 @@ ged_nirt_core(struct ged *gedp, int argc, const char *argv[])
 	    std::ifstream file;
 	    file.open(bu_vls_cstr(&ged_fmt_file));
 	    while (std::getline(file, s))
-		fprintf(np.fp_in, "%s\n", s.c_str());
+		bu_vls_printf(&np.setup, "%s\n", s.c_str());
 	    file.close();
 	    bu_vls_free(&ged_fmt_file);
 	}
@@ -708,43 +691,58 @@ ged_nirt_core(struct ged *gedp, int argc, const char *argv[])
 
     // Base our backout setting on the current_center value
     bu_vls_sprintf(&nirt_cmd, "backout %d", (nv.current_center) ? 0 : 1);
-    fprintf(np.fp_in, "%s\n", bu_vls_cstr(&nirt_cmd));
+    bu_vls_printf(&np.setup, "%s\n", bu_vls_cstr(&nirt_cmd));
+
+    bu_vls_printf(&np.setup, "useair %d\n", nv.use_air);
+    const char *overlap_claims[] = {
+	"resolve", "rebuild_fastgen", "rebuild_all", "retain"
+    };
+    if (nv.overlap_claims >= NIRT_CLI_OVLP_RESOLVE &&
+	    nv.overlap_claims <= NIRT_CLI_OVLP_RETAIN)
+	bu_vls_printf(&np.setup, "overlap_claims %s\n",
+		overlap_claims[nv.overlap_claims]);
+
+    if (BU_PTBL_LEN(&nv.attrs)) {
+	bu_vls_printf(&np.setup, "attr");
+	for (size_t i = 0; i < BU_PTBL_LEN(&nv.attrs); i++)
+	    bu_vls_printf(&np.setup, " %s",
+		    (const char *)BU_PTBL_GET(&nv.attrs, i));
+	bu_vls_printf(&np.setup, "\n");
+    }
 
     // xyz center - either from the view or by user setting
     bu_vls_sprintf(&nirt_cmd, "xyz %0.17f %0.17f %0.17f", V3ARGS(nv.center_model));
-    fprintf(np.fp_in, "%s\n", bu_vls_cstr(&nirt_cmd));
+    bu_vls_printf(&np.setup, "%s\n", bu_vls_cstr(&nirt_cmd));
 
     // calculate the ray direction from the view.
     vect_t dir = VINIT_ZERO;
     VMOVEN(dir, gedp->ged_gvp->gv_rotation + 8, 3);
     VSCALE(dir, dir, -1.0);
     bu_vls_sprintf(&nirt_cmd, "dir %0.17f %0.17f %0.17f", V3ARGS(dir));
-    fprintf(np.fp_in, "%s\n", bu_vls_cstr(&nirt_cmd));
+    bu_vls_printf(&np.setup, "%s\n", bu_vls_cstr(&nirt_cmd));
 
 
     /* If we do have user specified objects, append.  Otherwise, pull from the
      * who list */
+    std::vector<std::string> objects;
     if (skip_drawn) {
-	for (int i = 0; i < argc; i++) {
-	    bu_vls_sprintf(&nirt_cmd, "draw %s", argv[i]);
-	    fprintf(np.fp_in, "%s\n", bu_vls_cstr(&nirt_cmd));
-	}
+	for (int i = 0; i < argc; i++)
+	    objects.push_back(argv[i]);
     } else {
 	size_t drawn_cnt = ged_who_argc(gedp);
 	char **who_argv = (char **)bu_calloc(drawn_cnt+1, sizeof(char *), "who_argv");
 	/* Note - ged_who_argv sets the last vp to (char *)0 */
 	drawn_cnt = ged_who_argv(gedp, who_argv, (const char **)&who_argv[drawn_cnt+1]);
-	for (size_t i = 0; i < drawn_cnt; i++) {
-	    bu_vls_sprintf(&nirt_cmd, "draw %s", who_argv[i]);
-	    fprintf(np.fp_in, "%s\n", bu_vls_cstr(&nirt_cmd));
-	}
+	for (size_t i = 0; i < drawn_cnt; i++)
+	    objects.push_back(who_argv[i]);
 	bu_free(who_argv, "who_argv");
     }
 
     // If we have a script stored in the GED structure, start there
     int have_script = 0;
     if (bu_vls_strlen(&gedp->i->ged_gdp->gd_qray_script)) {
-	fprintf(np.fp_in, "%s\n", bu_vls_cstr(&gedp->i->ged_gdp->gd_qray_script));
+	bu_vls_printf(&np.script, "%s\n",
+		bu_vls_cstr(&gedp->i->ged_gdp->gd_qray_script));
 	have_script = 1;
     }
 
@@ -757,7 +755,7 @@ ged_nirt_core(struct ged *gedp, int argc, const char *argv[])
     if (BU_PTBL_LEN(&nv.init_scripts)) {
 	for (size_t i = 0; i < BU_PTBL_LEN(&nv.init_scripts); i++) {
 	    const char *escript = (const char *)BU_PTBL_GET(&nv.init_scripts, i);
-	    fprintf(np.fp_in, "%s\n", escript);
+	    bu_vls_printf(&np.script, "%s\n", escript);
 	}
     }
     if (!have_script && !nv.script_set) {
@@ -769,20 +767,25 @@ ged_nirt_core(struct ged *gedp, int argc, const char *argv[])
 	} else {
 	    bu_vls_printf(gedp->ged_result_str, "\nFiring from view center...\n");
 	}
-	fprintf(np.fp_in, "s\n");
+	bu_vls_printf(&np.script, "s\n");
     }
 
-    /* Done sending commands - send quit command to nirt */
-    fprintf(np.fp_in, "q\n");
-    bu_process_file_close(np.p, BU_PROCESS_STDIN);
+    /* Flush plot output and delimit this request without ending the server. */
+    bu_vls_printf(&np.script, "q\n");
     bu_vls_free(&nirt_cmd);
 
-    /* Export output */
-    nirt_cmd_print(gedp, &np);
-
-    int retcode = bu_process_wait_n(&np.p, 0);
-    if (retcode != 0)
-	_ged_wait_status(gedp->ged_result_str, retcode);
+    int retcode = nirt_process_request(gedp, process, objects, &np.setup,
+	    &np.script);
+    bu_vls_free(&np.setup);
+    bu_vls_free(&np.script);
+    if (retcode != BRLCAD_OK) {
+	if (!bu_vls_strlen(gedp->ged_result_str))
+	    bu_vls_printf(gedp->ged_result_str,
+		    "NIRT subprocess request failed or was aborted.\n");
+	process->invalidated = 1;
+	nirt_cli_opt_vals_free(&nv);
+	return BRLCAD_ERROR;
+    }
 
     dl_set_wflag(gedp->i->ged_gdp->gd_headDisplay, DOWN);
 
@@ -834,7 +837,7 @@ ged_nirt_core(struct ged *gedp, int argc, const char *argv[])
 	bu_file_delete(bu_vls_cstr(&nv.plotfile));
 
     /* Free option memory */
-    nirt_opt_vals_free(&nv);
+    nirt_cli_opt_vals_free(&nv);
 
     // Success
     return BRLCAD_OK;

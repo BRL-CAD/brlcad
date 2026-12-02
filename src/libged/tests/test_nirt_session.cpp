@@ -19,12 +19,69 @@
 
 #include "common.h"
 
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <string>
 
 #include "bu/app.h"
+#include "bu/file.h"
 #include "bu/log.h"
 #include "ged.h"
+#include "wdb.h"
+#include "../../nirt/nirt_private.h"
+
+struct test_nirt_engine {
+    struct nirt_core_state *state;
+    struct db_i *dbip;
+    struct bu_vls output;
+    int attached;
+};
+
+static struct test_nirt_engine engine = {NULL, NULL, BU_VLS_INIT_ZERO, 0};
+
+static int
+engine_append(struct nirt_core_state *state, void *, int output_type)
+{
+    struct bu_vls output = BU_VLS_INIT_ZERO;
+    nirt_core_log(&output, state, output_type);
+    bu_vls_vlscat(&engine.output, &output);
+    bu_vls_free(&output);
+    return 0;
+}
+
+static int engine_out(struct nirt_core_state *state, void *data)
+{ return engine_append(state, data, NIRT_CORE_OUT); }
+static int engine_msg(struct nirt_core_state *, void *)
+{ return 0; }
+static int engine_err(struct nirt_core_state *state, void *data)
+{ return engine_append(state, data, NIRT_CORE_ERR); }
+
+static void
+engine_destroy(void)
+{
+    nirt_core_destroy(engine.state);
+    engine.state = NULL;
+    engine.dbip = NULL;
+    engine.attached = 0;
+    bu_vls_free(&engine.output);
+}
+
+static int
+engine_create(struct ged *gedp)
+{
+    engine.state = nirt_core_create();
+    engine.dbip = gedp->dbip;
+    engine.output = BU_VLS_INIT_ZERO;
+    engine.attached = 0;
+    if (!engine.state)
+	return BRLCAD_ERROR;
+    (void)nirt_core_udata(engine.state, &engine);
+    nirt_core_hook(engine.state, engine_out, NIRT_CORE_OUT);
+    nirt_core_hook(engine.state, engine_msg, NIRT_CORE_MSG);
+    nirt_core_hook(engine.state, engine_err, NIRT_CORE_ERR);
+    return BRLCAD_OK;
+}
 
 static void
 check(bool condition, const char *message)
@@ -35,44 +92,291 @@ check(bool condition, const char *message)
     }
 }
 
-static int
-nirt_request(struct ged *gedp, const char *request)
+static void
+check_result(struct ged *gedp, int actual_ret, int expected_ret,
+	const char *expected_output, const char *message)
 {
-    const char *argv[2] = {"nirt", request};
-    return ged_exec(gedp, 2, argv);
+    if (actual_ret == expected_ret &&
+	BU_STR_EQUAL(bu_vls_cstr(gedp->ged_result_str), expected_output))
+	return;
+
+    bu_log("nirt session: %s\nexpected return: %d\nactual return: %d\n"
+	    "expected output: [%s]\nactual output: [%s]\n", message,
+	    expected_ret, actual_ret, expected_output,
+	    bu_vls_cstr(gedp->ged_result_str));
+    exit(EXIT_FAILURE);
+}
+
+static void
+check_error(struct ged *gedp, int actual_ret, const char *expected_output,
+	const char *message)
+{
+    if (actual_ret == BRLCAD_ERROR &&
+	(!expected_output[0] ||
+	 strstr(bu_vls_cstr(gedp->ged_result_str), expected_output)))
+	return;
+
+    bu_log("nirt session: %s\nexpected an error containing: [%s]\n"
+	    "actual return: %d\nactual output: [%s]\n", message,
+	    expected_output, actual_ret, bu_vls_cstr(gedp->ged_result_str));
+    exit(EXIT_FAILURE);
+}
+
+static void
+check_contains(struct ged *gedp, int actual_ret, const char *expected_output,
+	const char *message)
+{
+    if (actual_ret == BRLCAD_OK &&
+	    strstr(bu_vls_cstr(gedp->ged_result_str), expected_output))
+	return;
+
+    bu_log("nirt session: %s\nexpected output containing: [%s]\n"
+	    "actual return: %d\nactual output: [%s]\n", message,
+	    expected_output, actual_ret, bu_vls_cstr(gedp->ged_result_str));
+    exit(EXIT_FAILURE);
+}
+
+static int
+engine_init(struct ged *gedp)
+{
+    return engine.state ? BRLCAD_OK : engine_create(gedp);
+}
+
+static int
+engine_attach(void)
+{
+    if (engine.attached)
+	return BRLCAD_OK;
+    if (nirt_core_init_dbip(engine.state, engine.dbip) < 0)
+	return BRLCAD_ERROR;
+    engine.attached = 1;
+    return BRLCAD_OK;
+}
+
+static int
+engine_reset(struct ged *gedp)
+{
+    engine_destroy();
+    return engine_create(gedp);
 }
 
 static int
 nirt_exec(struct ged *gedp, const char *script)
 {
-    const char *argv[3] = {"nirt", "--ged-session-exec", script};
-    return ged_exec(gedp, 3, argv);
+    bu_vls_trunc(&engine.output, 0);
+    int ret = nirt_core_exec(engine.state, script);
+    bu_vls_strcpy(gedp->ged_result_str, bu_vls_cstr(&engine.output));
+    if (ret < 0)
+	return BRLCAD_ERROR;
+    return ret > 0 ? GED_EXIT : BRLCAD_OK;
+}
+
+static int
+nirt_configure(struct ged *gedp)
+{
+    struct bu_color odd = BU_COLOR_CYAN;
+    struct bu_color even = BU_COLOR_YELLOW;
+    struct bu_color gap = BU_COLOR_PURPLE;
+    struct bu_color overlap = BU_COLOR_WHITE;
+    return nirt_core_configure(engine.state, "nirt session test", "", "",
+	    &odd, &even, &gap, &overlap) < 0 ? BRLCAD_ERROR : BRLCAD_OK;
+}
+
+static int
+create_fixture(const char *path)
+{
+    struct rt_wdb *wdbp = wdb_fopen(path);
+    if (!wdbp)
+	return 0;
+
+    point_t minimum = {-3.0, -1.0, -1.0};
+    point_t maximum = {-1.0, 1.0, 1.0};
+    int success = mk_id_units(wdbp, "NIRT session regression geometry", "mm") == 0;
+    success = success && mk_rpp(wdbp, "left.s", minimum, maximum) == 0;
+    success = success && mk_region1(wdbp, "left.r", "left.s", NULL, NULL, NULL) == 0;
+
+    VSET(minimum, 1.0, -1.0, -1.0);
+    VSET(maximum, 3.0, 1.0, 1.0);
+    success = success && mk_rpp(wdbp, "right.s", minimum, maximum) == 0;
+    success = success && mk_region1(wdbp, "right.r", "right.s", NULL, NULL, NULL) == 0;
+
+    wdb_close(wdbp);
+    return success;
+}
+
+static void
+check_state_commands(struct ged *gedp)
+{
+    check_result(gedp, nirt_exec(gedp, "useair 1;useair"), BRLCAD_OK,
+	"use_air = 1\n", "useair state persists");
+    check_result(gedp, nirt_exec(gedp, "backout 0;backout"), BRLCAD_OK,
+	"backout = 0\n", "backout state persists");
+    check_result(gedp, nirt_exec(gedp, "units cm;units"), BRLCAD_OK,
+	"units = 'cm'\n", "unit state persists");
+    check_result(gedp, nirt_exec(gedp, "overlap_claims retain;overlap_claims"),
+	BRLCAD_OK, "retain (3)\n", "overlap policy state persists");
+    check_result(gedp, nirt_exec(gedp, "color odd"), BRLCAD_OK,
+	"0 255 255\n", "default odd plot color is available");
+    check_result(gedp, nirt_exec(gedp, "color gap 1/2/3"), BRLCAD_OK,
+	"1 2 3\n", "plot colors can be changed");
+    check_result(gedp, nirt_exec(gedp, "units mm;xyz 1 2 3;xyz"), BRLCAD_OK,
+	"(x, y, z) = (1.00, 2.00, 3.00)\n", "target coordinates persist");
+    check_result(gedp, nirt_exec(gedp, "center -1 -2 -3;center"), BRLCAD_OK,
+	"(x, y, z) = (-1.00, -2.00, -3.00)\n", "center aliases target coordinates");
+    check_result(gedp, nirt_exec(gedp, "dir 0 -2 0;dir"), BRLCAD_OK,
+	"(x, y, z) = (0.00, -1.00, 0.00)\n", "direction vectors are normalized");
+    check_result(gedp, nirt_exec(gedp, "ae 90 30;ae"), BRLCAD_OK,
+	"(az, el) = (90.00, 30.00)\n", "azimuth and elevation persist");
+    check_result(gedp, nirt_exec(gedp, "hv 4 5 6;hv"), BRLCAD_OK,
+	"(h, v, d) = (4.00, 5.00, 6.00)\n", "grid coordinates persist");
+    check_result(gedp, nirt_exec(gedp, "xyz 7 8 9;print x_orig y_orig z_orig"),
+	BRLCAD_OK, "7\n8\n9\n", "individual output values can be queried");
+}
+
+static void
+check_invalid_commands(struct ged *gedp)
+{
+    check_error(gedp, nirt_exec(gedp, "backout 2"), "backout must be set",
+	"invalid backout value fails");
+    check_error(gedp, nirt_exec(gedp, "useair invalid"), "value read failure",
+	"invalid useair value fails");
+    check_error(gedp, nirt_exec(gedp, "units not_a_unit"), "Invalid unit specification",
+	"invalid units fail");
+    check_error(gedp, nirt_exec(gedp, "overlap_claims invalid"),
+	"Invalid overlap_claims specification", "invalid overlap policy fails");
+    check_error(gedp, nirt_exec(gedp, "dir 1 2"), "Usage:  dir",
+	"incomplete direction fails");
+    check_error(gedp, nirt_exec(gedp, "ae 361 0"), "|azimuth| <= 360",
+	"out-of-range azimuth fails");
+    check_error(gedp, nirt_exec(gedp, "color unknown"), "Usage:  color",
+	"unknown plot color fails safely");
+    check_error(gedp, nirt_exec(gedp, "fmt p \"%n\" reg_name"),
+	"could not find valid format specifier", "unsafe format specifier fails");
+    check_error(gedp, nirt_exec(gedp, "not_a_nirt_command"), "",
+	"unknown command fails");
+}
+
+static void
+check_geometry_commands(struct ged *gedp)
+{
+    const char *formats =
+	"fmt r \"\";fmt h \"\";fmt p \"%s\\n\" reg_name;"
+	"fmt f \"\";fmt m \"MISS\\n\";fmt o \"\";fmt g \"\"";
+    check_result(gedp, nirt_exec(gedp, formats), BRLCAD_OK, "",
+	"deterministic test formats install");
+    check_result(gedp, nirt_exec(gedp,
+	"draw left.r right.r;xyz 0 0 0;dir -1 0 0;backout 1;s"),
+	BRLCAD_OK, "right.r\nleft.r\n", "draw and shoot process both regions");
+    check_result(gedp, nirt_exec(gedp, "useair 0;s"), BRLCAD_OK,
+	"right.r\nleft.r\n", "disabling air reprepares the active geometry");
+    check_result(gedp, nirt_exec(gedp, "useair 1;s"), BRLCAD_OK,
+	"right.r\nleft.r\n", "enabling air reprepares the active geometry");
+    check_result(gedp, nirt_exec(gedp, "erase right.r;s"), BRLCAD_OK,
+	"left.r\n", "erase removes a region from subsequent shots");
+    check_result(gedp, nirt_exec(gedp, "erase left.r;s"), BRLCAD_OK, "",
+	"erasing the final region leaves no stale geometry");
+    check_error(gedp, nirt_exec(gedp, "draw missing.r;s"),
+	"rt_gettrees() failed", "missing geometry fails during preparation");
+}
+
+static int
+nirt_process_shot(struct ged *gedp, const char *object)
+{
+    const char *script =
+	"fmt r \"\";fmt h \"\";fmt p \"%s\\n\" reg_name;"
+	"fmt f \"\";fmt m \"MISS\\n\";fmt o \"\";fmt g \"\";"
+	"xyz 0 0 0;dir -1 0 0;backout 1;s";
+    const char *argv[] = {"nirt", "-e", script, object};
+    return ged_exec(gedp, 4, argv);
+}
+
+static std::string
+process_list(struct ged *gedp)
+{
+    const char *argv[] = {"process", "list"};
+    check(ged_exec(gedp, 2, argv) == BRLCAD_OK, "process list failed");
+    return bu_vls_cstr(gedp->ged_result_str);
+}
+
+static void
+check_process_session(struct ged *gedp)
+{
+    check_contains(gedp, nirt_process_shot(gedp, "left.r"), "left.r\n",
+	"initial subprocess shot failed");
+    std::string first_process = process_list(gedp);
+    check(first_process.find("nirt --ged-server") != std::string::npos,
+	"NIRT server is not registered");
+
+    check_contains(gedp, nirt_process_shot(gedp, "left.r"), "left.r\n",
+	"reused subprocess shot failed");
+    check(process_list(gedp) == first_process,
+	"unchanged database did not reuse the NIRT server");
+
+    check_contains(gedp, nirt_process_shot(gedp, "right.r"), "right.r\n",
+	"changed object set was not applied");
+    check(process_list(gedp) == first_process,
+	"changing objects unnecessarily restarted the NIRT server");
+
+    const char *title_argv[] = {"title", "NIRT mutation test"};
+    check(ged_exec(gedp, 2, title_argv) == BRLCAD_OK,
+	"database mutation command failed");
+    check(process_list(gedp).find("No currently running") != std::string::npos,
+	"database mutation did not unregister the NIRT server");
+
+    check_contains(gedp, nirt_process_shot(gedp, "left.r"), "left.r\n",
+	"shot after database mutation failed");
+    std::string replacement_process = process_list(gedp);
+    check(replacement_process.find("nirt --ged-server") != std::string::npos,
+	"NIRT server was not relaunched after mutation");
+
+    int pid = -1;
+    check(sscanf(replacement_process.c_str(), "%*[^0-9]%d", &pid) == 1 &&
+	pid > 0, "could not parse NIRT server process id");
+    std::string pid_string = std::to_string(pid);
+    const char *abort_argv[] = {"process", "pabort", pid_string.c_str()};
+    check(ged_exec(gedp, 3, abort_argv) == BRLCAD_OK,
+	"NIRT server abort failed");
+    check_contains(gedp, nirt_process_shot(gedp, "left.r"), "left.r\n",
+	"NIRT server did not recover after abort");
 }
 
 int
 main(int, char **argv)
 {
     bu_setprogname(argv[0]);
-    struct ged *gedp = ged_open("inmem", "0", 0);
+
+    char path[MAXPATHLEN] = {0};
+    FILE *temp = bu_temp_file(path, MAXPATHLEN);
+    check(temp != NULL, "could not create temporary database path");
+    std::fclose(temp);
+    check(create_fixture(path), "could not create test geometry");
+
+    struct ged *gedp = ged_open("db", path, 1);
     check(gedp != NULL, "could not create GED context");
+    check_process_session(gedp);
+    check(engine_init(gedp) == BRLCAD_OK,
+	"initialization failed");
+    check(nirt_configure(gedp) == BRLCAD_OK, "configuration failed");
+    check(engine_attach() == BRLCAD_OK,
+	"database attachment failed");
+    check(engine_attach() == BRLCAD_OK,
+	"repeated database attachment failed");
 
-    check(nirt_request(gedp, "--ged-session-init") == BRLCAD_OK,
-	    "initialization failed");
-    check(nirt_exec(gedp, "useair 1") == BRLCAD_OK,
-	    "state update failed");
-    check(nirt_exec(gedp, "useair") == BRLCAD_OK,
-	    "state query failed");
-    check(BU_STR_EQUAL(bu_vls_cstr(gedp->ged_result_str), "use_air = 1\n"),
-	    "state did not persist between commands");
+    check_state_commands(gedp);
+    check_invalid_commands(gedp);
+    check_geometry_commands(gedp);
 
-    check(nirt_request(gedp, "--ged-session-attach") == BRLCAD_OK,
-	    "database attachment failed");
-    check(nirt_exec(gedp, "not_a_nirt_command") == BRLCAD_ERROR,
-	    "invalid command did not fail");
-    check(nirt_exec(gedp, "q") == GED_EXIT,
-	    "quit did not request exit");
+    check(engine_reset(gedp) == BRLCAD_OK,
+	"session reset failed");
+    check_result(gedp, nirt_exec(gedp, "useair"), BRLCAD_OK,
+	"use_air = 0\n", "reset restores initial state");
+    check(engine_attach() == BRLCAD_OK,
+	"attachment after reset failed");
+    check(nirt_exec(gedp, "q") == GED_EXIT, "quit did not request exit");
 
+    engine_destroy();
     ged_close(gedp);
+    check(bu_file_delete(path), "database remains open after session teardown");
     return EXIT_SUCCESS;
 }
 

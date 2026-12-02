@@ -446,6 +446,12 @@ ged_subprocesses_terminate(struct ged *gedp)
     if (gedp == GED_NULL)
 	return;
 
+    Ged_Internal *internal = gedp->i->i;
+    if (internal->nirt_process_destroy && internal->nirt_process)
+	internal->nirt_process_destroy(internal->nirt_process);
+    internal->nirt_process = nullptr;
+    internal->nirt_process_destroy = nullptr;
+
     /* Detach application event-loop handlers before freeing their ClientData,
      * then terminate every subprocess.  Removing from the end avoids skipping
      * entries as the table shrinks. */

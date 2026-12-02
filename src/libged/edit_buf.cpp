@@ -59,11 +59,10 @@ static void _edit_database_changed(struct db_i *, struct directory *, int,
 
 Ged_Internal::~Ged_Internal()
 {
-    if (nirt_session_destroy && nirt_session)
-	nirt_session_destroy(nirt_session);
-    nirt_session = nullptr;
-    nirt_session_dbip = nullptr;
-    nirt_session_destroy = nullptr;
+    if (nirt_process_destroy && nirt_process)
+	nirt_process_destroy(nirt_process);
+    nirt_process = nullptr;
+    nirt_process_destroy = nullptr;
 
     if (edit_dbip)
 	(void)db_rm_changed_clbk(edit_dbip, _edit_database_changed, this);
