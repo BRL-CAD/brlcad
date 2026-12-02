@@ -35,6 +35,7 @@
 #include "bsocket.h"
 
 #include "bu/env.h"
+#include "bu/secure_random.h"
 #include "bu/str.h"
 #include "tcl.h"
 #include "vmath.h"
@@ -44,7 +45,6 @@
 #include "./mged_dm.h"
 
 /* Enable token verification for MGED's embedded fbserv */
-#define FBSERV_AUTH_SERVER
 #define FBSERV_AUTH_IMPL
 #include "../fbserv/auth.h"
 
@@ -373,7 +373,12 @@ fbserv_set_port(const struct bu_structparse *UNUSED(sp), const char *UNUSED(c1),
     /* Token-capable BRL-CAD clients present this display manager's
      * token.  Tokenless clients remain accepted for compatibility with the
      * public "listen for clients" feature and older framebuffer tools. */
-    fbserv_generate_token(s->mged_curr_dm->dm_session_token);
+    if (bu_secure_random_hex(s->mged_curr_dm->dm_session_token,
+	    sizeof(s->mged_curr_dm->dm_session_token)) != BRLCAD_OK) {
+	bu_log("Unable to generate a secure framebuffer session token\n");
+	mged_variables->mv_listen = 0;
+	return;
+    }
     s->mged_curr_dm->dm_require_auth = 0;
     mged_fbserv_set_active_session(s->mged_curr_dm);
 

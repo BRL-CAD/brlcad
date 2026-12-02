@@ -80,6 +80,8 @@ _ged_configure_fbs_auth(struct ged *gedp,
 	return BRLCAD_ERROR;
 
     token = fbs_generate_token(gedp->ged_fbs);
+    if (!token)
+	return BRLCAD_ERROR;
     written = snprintf(auth_env, auth_env_size, "FBSERV_TOKEN=%s", token);
     if (written < 0 || (size_t)written >= auth_env_size)
 	return BRLCAD_ERROR;

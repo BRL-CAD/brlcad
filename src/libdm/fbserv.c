@@ -35,16 +35,14 @@
 #include "bio.h"
 #include "bnetwork.h"
 
+#include "bu/secure_random.h"
 #include "bu/str.h"
 #include "raytrace.h"
 #include "dm.h"
 #include "./include/private.h"
 
-/* Enable token generation AND verification for the embedded fbserv.
- * Hosting apps call fbs_generate_token() to create a session token;
- * the MSG_FBAUTH handler verifies incoming client tokens. */
+/* Enable token verification for the embedded fbserv. */
 #define FBSERV_AUTH_IMPL
-#define FBSERV_AUTH_SERVER
 #include "../fbserv/auth.h"
 
 /**
@@ -906,7 +904,9 @@ fbs_generate_token(struct fbserv_obj *fbsp)
 	bu_strlcpy(fbsp->fbs_auth_token, env_token,
 		   sizeof(fbsp->fbs_auth_token));
     } else {
-	fbserv_generate_token(fbsp->fbs_auth_token);
+	if (bu_secure_random_hex(fbsp->fbs_auth_token,
+		sizeof(fbsp->fbs_auth_token)) != BRLCAD_OK)
+	    return NULL;
     }
     return fbsp->fbs_auth_token;
 }
@@ -918,8 +918,7 @@ fbs_create_token(char *token, size_t token_size)
     if (!token || token_size < FBSERV_AUTH_TOKEN_LEN + 1)
 	return BRLCAD_ERROR;
 
-    fbserv_generate_token(token);
-    return BRLCAD_OK;
+    return bu_secure_random_hex(token, FBSERV_AUTH_TOKEN_LEN + 1);
 }
 
 

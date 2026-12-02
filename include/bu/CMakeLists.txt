@@ -36,6 +36,7 @@ set(
   path.h
   process.h
   ptbl.h
+  secure_random.h
   simd.h
   snooze.h
   sort.h

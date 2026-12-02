@@ -40,14 +40,8 @@
  * backward compatibility.  Pass '-A' to fbserv for strict mode where
  * ALL connecting clients must authenticate.
  *
- * PORTABILITY
- * -----------
- * The token generation logic selects the strongest available entropy
- * source at compile time, in priority order:
- *   1. OpenSSL RAND_bytes()  (if HAVE_OPENSSL_RAND_H is defined)
- *   2. /dev/urandom          (POSIX platforms)
- *   3. CryptGenRandom()      (Windows)
- *   4. time()+PID seeded rand()  (last-resort fallback)
+ * Token generation uses libbu's operating-system-backed CSPRNG and fails
+ * closed if secure entropy is unavailable.
  */
 
 #ifndef FBSERV_AUTH_H
@@ -55,27 +49,7 @@
 
 #include "common.h"
 
-#include <stdio.h>
-#include <stdlib.h>
 #include <string.h>
-#include <time.h>
-
-#include "bu/process.h"
-#ifdef HAVE_SYS_TIME_H
-#  include <sys/time.h>
-#endif
-
-#ifdef HAVE_OPENSSL_RAND_H
-#  include <openssl/rand.h>
-#endif
-
-#ifdef HAVE_WINDOWS_H
-#  ifndef WIN32_LEAN_AND_MEAN
-#    define WIN32_LEAN_AND_MEAN
-#  endif
-#  include <windows.h>
-#  include <wincrypt.h>
-#endif
 
 /**
  * Length of the hex-encoded authentication token string (not counting
@@ -90,83 +64,11 @@
 
 
 /**
- * Fill @p buf (at least FBSERV_AUTH_TOKEN_LEN+1 bytes) with a freshly
- * generated, NUL-terminated, lower-case hex session token.
- *
- * Compiled only when FBSERV_AUTH_SERVER is defined before including
- * this header.  Only fbserv.c (the main dispatcher TU) needs token
- * generation; protocol handlers and clients only verify or forward.
- */
-#ifdef FBSERV_AUTH_SERVER
-static void
-fbserv_generate_token(char *buf)
-{
-    unsigned char raw[32];
-    int i;
-    int ok = 0;
-
-    memset(raw, 0, sizeof(raw));
-
-#ifdef HAVE_OPENSSL_RAND_H
-    if (!ok && RAND_bytes(raw, (int)sizeof(raw)) == 1)
-	ok = 1;
-#endif
-
-#ifdef HAVE_WINDOWS_H
-    if (!ok) {
-	HCRYPTPROV hProv = 0;
-	if (CryptAcquireContextW(&hProv, NULL, NULL,
-				 PROV_RSA_FULL, CRYPT_VERIFYCONTEXT)) {
-	    if (CryptGenRandom(hProv, (DWORD)sizeof(raw), raw))
-		ok = 1;
-	    CryptReleaseContext(hProv, 0);
-	}
-    }
-#else
-    /* POSIX: read from /dev/urandom */
-    if (!ok) {
-	FILE *fp = fopen("/dev/urandom", "rb");
-	if (fp) {
-	    if (fread(raw, 1, sizeof(raw), fp) == sizeof(raw))
-		ok = 1;
-	    fclose(fp);
-	}
-    }
-#endif
-
-    /* Last-resort fallback: mix several cheap entropy sources */
-    if (!ok) {
-#ifdef HAVE_SYS_TIME_H
-	struct timeval tv;
-	unsigned int seed;
-	gettimeofday(&tv, NULL);
-	seed = (unsigned int)tv.tv_sec
-	    ^ (unsigned int)tv.tv_usec
-	    ^ (unsigned int)bu_pid();
-#else
-	unsigned int seed = (unsigned int)time(NULL)
-	    ^ (unsigned int)bu_pid();
-#endif
-	srand(seed);
-	for (i = 0; i < 32; i++)
-	    raw[i] = (unsigned char)(rand() & 0xff);
-    }
-
-    /* Encode as lower-case hex */
-    for (i = 0; i < 32; i++)
-	snprintf(buf + i * 2, 3, "%02x", (unsigned int)raw[i]);
-    buf[FBSERV_AUTH_TOKEN_LEN] = '\0';
-}
-#endif /* FBSERV_AUTH_SERVER */
-
-
-/**
  * Constant-time token comparison to resist timing side-channels.
  *
  * Compiled only when FBSERV_AUTH_IMPL is defined before including
  * this header.  Protocol handlers (server.c, libdm/fbserv.c) define
- * FBSERV_AUTH_IMPL to get this function; fbserv.c uses FBSERV_AUTH_SERVER
- * for generation only and does NOT need to call verify directly.
+ * FBSERV_AUTH_IMPL to get this function.
  */
 #ifdef FBSERV_AUTH_IMPL
 static int

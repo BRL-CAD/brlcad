@@ -2684,6 +2684,18 @@ _brlcad_srccompile_probe(HAVE_WORKING_STRTOK_R_FUNCTION
   "#include <string.h>\nint main(void) { char text[] = \"a b\"; char *state = NULL; char *(*tokenize)(char *, const char *, char **) = strtok_r; return tokenize(text, \" \", &state) == NULL; }"
   SRCCOMPILE_FUNC
 )
+_brlcad_srccompile_probe(HAVE_GETENTROPY
+  "#include <unistd.h>\nint main(void) { unsigned char byte; return getentropy(&byte, sizeof(byte)); }"
+  SRCCOMPILE_FUNC
+)
+_brlcad_srccompile_probe(HAVE_GETRANDOM
+  "#include <sys/types.h>\n#include <sys/random.h>\nint main(void) { unsigned char byte; return getrandom(&byte, sizeof(byte), 0) < 0; }"
+  SRCCOMPILE_FUNC
+)
+_brlcad_srccompile_probe(HAVE_ARC4RANDOM_BUF
+  "#include <stdlib.h>\nint main(void) { unsigned char byte; arc4random_buf(&byte, sizeof(byte)); return 0; }"
+  SRCCOMPILE_FUNC
+)
 _brlcad_run_probe_batch(SRCCOMPILE_FUNC)
 cmake_pop_check_state()
 

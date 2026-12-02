@@ -97,6 +97,7 @@ set(
   progname.c
   ptbl.c
   realpath.c
+  secure_random.c
   semaphore.c
   semaphore_register.cpp
   sha1.c
@@ -195,6 +196,9 @@ set(
   ${EXECINFO_LIBRARY}
   ${M_LIBRARY}
 )
+if(WIN32)
+  list(APPEND BU_PRIVATE_LIBS bcrypt)
+endif()
 
 # Include directories needed by libbu users
 set(BU_INCLUDE_DIRS ${BRLCAD_BINARY_DIR}/include ${BRLCAD_SOURCE_DIR}/include)

@@ -45,6 +45,7 @@ set(
   test_ptbl.c
   test_realpath.c
   test_scan.c
+  test_secure_random.c
   test_semaphore.c
   test_snooze.c
   test_sort.c
@@ -179,6 +180,7 @@ brlcad_add_test(NAME bu_path_basename_p_                                     COM
 brlcad_add_test(NAME bu_path_basename_p__p_                                  COMMAND bu_test test_basename "..")
 brlcad_add_test(NAME bu_path_basename_p__p__p_                               COMMAND bu_test test_basename "...")
 brlcad_add_test(NAME bu_path_basename_sp__sp__sp_                            COMMAND bu_test test_basename "   ")
+brlcad_add_test(NAME bu_secure_random COMMAND bu_test test_secure_random)
 
 ##########################################
 #      bu_file_path_component testing    #

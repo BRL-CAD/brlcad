@@ -201,11 +201,11 @@ DM_EXPORT extern void fbs_close_ipc_child(struct fbserv_obj *fbsp);
  * Token authentication works regardless of whether TLS is enabled.
  *
  * If FBSERV_TOKEN is not set or is the wrong length, a fresh random
- * 256-bit token is generated.  Falls back to /dev/urandom or a
- * time+PID PRNG when OpenSSL is not available.
+ * 256-bit token is generated using the operating system CSPRNG.
  *
  * Call this before fbs_open() so the token is ready for the first
- * connecting client.  Returns a pointer to fbsp->fbs_auth_token.
+ * connecting client.  Returns a pointer to fbsp->fbs_auth_token, or NULL if
+ * secure random generation fails.
  */
 DM_EXPORT extern const char *fbs_generate_token(struct fbserv_obj *fbsp);
 

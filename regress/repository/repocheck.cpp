@@ -78,7 +78,7 @@
 #include "bu/mapped_file.h"
 #include "bu/str.h"
 
-#define EXPECTED_PLATFORM_SYMBOLS 134
+#define EXPECTED_PLATFORM_SYMBOLS 135
 #define DEFAULT_FALLBACK_THREADS 4
 
 /* -------- Environment helpers -------- */

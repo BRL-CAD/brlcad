@@ -91,6 +91,7 @@ extern int gettimeofday(struct timeval *, void *);
 
 #include "bu/getopt.h"
 #include "bu/list.h"
+#include "bu/secure_random.h"
 #include "bu/str.h"
 #include "vmath.h"
 #include "bn.h"
@@ -4190,7 +4191,10 @@ main(int argc, char *argv[])
     /* Generate a session authentication token so that auto-launched
      * rtsrv workers can prove they belong to this session.
      * Print it so operators can pass it manually to passive workers. */
-    remrt_generate_token(session_token);
+    if (bu_secure_random_hex(session_token, sizeof(session_token)) !=
+	BRLCAD_OK)
+	bu_exit(EXIT_FAILURE,
+	    "%s Unable to generate a secure session token\n", stamp());
     fprintf(stderr, "%s Session token: %s\n", stamp(), session_token);
     fflush(stderr);
 

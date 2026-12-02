@@ -85,15 +85,13 @@
 /* bu/ipc.h removed - transport handled by libpkg */
 #include "bu/log.h"
 #include "bu/malloc.h"
+#include "bu/secure_random.h"
 #include "bu/snooze.h"
 #include "bu/str.h"
 #include "vmath.h"
 #include "dm.h"
 #include "pkg.h"
 
-/* Enable token generation for the server (fbserv.c generates and forwards
- * the token; server.c does the per-connection verification). */
-#define FBSERV_AUTH_SERVER
 #include "./auth.h"
 
 /* Enable TLS server-side functions */
@@ -882,7 +880,10 @@ main(int argc, char **argv)
 	    bu_strlcpy(session_token, env_token, sizeof(session_token));
 	    fprintf(stderr, "fbserv: Using pre-supplied session token from FBSERV_TOKEN\n");
 	} else {
-	    fbserv_generate_token(session_token);
+	    if (bu_secure_random_hex(session_token, sizeof(session_token)) !=
+		BRLCAD_OK)
+		bu_exit(EXIT_FAILURE,
+		    "fbserv: Unable to generate a secure session token\n");
 	    fprintf(stderr, "fbserv: Session token: %s\n", session_token);
 	    fprintf(stderr, "fbserv: Set FBSERV_TOKEN=%s in client environment\n",
 		    session_token);
