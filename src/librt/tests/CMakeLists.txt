@@ -143,6 +143,8 @@ brlcad_add_test(NAME rt_cache_parallel_multiple_identical_objects  COMMAND rt_ca
 brlcad_add_test(NAME rt_cache_serial_multiple_different_objects COMMAND rt_cache 5 10)
 brlcad_add_test(NAME rt_cache_parallel_multiple_different_objects  COMMAND rt_cache 6 10)
 brlcad_add_test(NAME rt_cache_parallel_multiple_different_objects_hierarchy_1  COMMAND rt_cache 7 10)
+brlcad_add_test(NAME rt_cache_empty_entry_recovery COMMAND rt_cache 8 10)
+set_tests_properties(rt_cache_empty_entry_recovery PROPERTIES TIMEOUT 30)
 
 # lod testing
 brlcad_addexec(rt_lod lod.c "librt;libbg;${M_LIBRARY}" TEST)

@@ -22,6 +22,9 @@
 
 #include "common.h"
 
+#include <filesystem>
+#include <fstream>
+
 #include "vmath.h"
 #include "bu/app.h"
 #include "bu/avs.h"
@@ -162,6 +165,30 @@ cache_count(const char *cache_dir, int ignore_temp)
     bu_argv_free(objdir_cnt, obj_dirs);
     bu_vls_free(&wpath);
     return cache_objects;
+}
+
+
+static size_t
+truncate_cache_entries(const char *cache_dir)
+{
+    size_t count = 0;
+    try {
+	const auto objects = std::filesystem::path(cache_dir) / "objects";
+	for (const auto &entry : std::filesystem::recursive_directory_iterator(objects)) {
+	    if (!entry.is_regular_file())
+		continue;
+	    std::ofstream output(entry.path(), std::ios::binary | std::ios::trunc);
+	    if (!output)
+		bu_exit(1, "Unable to truncate cache entry %s\n", entry.path().string().c_str());
+	    output.close();
+	    if (!output)
+		bu_exit(1, "Unable to close cache entry %s\n", entry.path().string().c_str());
+	    ++count;
+	}
+    } catch (const std::filesystem::filesystem_error &error) {
+	bu_exit(1, "Unable to inspect cache entries: %s\n", error.what());
+    }
+    return count;
 }
 
 
@@ -371,7 +398,9 @@ subprocess_launcher(int id, void *data)
  * correct number of object(s) is/are created, and that a second rtip can be
  * successfully created after the cache is initialized. */
 static int
-test_cache(char *rp, long int test_num, long int obj_cnt, int do_parallel, int different_content, int subprocess_cnt, int comb_cnt)
+test_cache(char *rp, long int test_num, long int obj_cnt, int do_parallel,
+	int different_content, int subprocess_cnt, int comb_cnt,
+	bool empty_entries = false)
 {
     struct bu_vls cache_dir = BU_VLS_INIT_ZERO;
     struct bu_vls gfile = BU_VLS_INIT_ZERO;
@@ -384,6 +413,11 @@ test_cache(char *rp, long int test_num, long int obj_cnt, int do_parallel, int d
     size_t ncpus = 1;
     if (do_parallel) {
 	ncpus =	(bu_avail_cpus() > MAX_PSW) ? MAX_PSW : bu_avail_cpus();
+    }
+    if (empty_entries) {
+	// Exercise a lock handoff even on hosts reporting a single CPU.
+	const size_t recovery_workers = 2;
+	ncpus = recovery_workers;
     }
 
     bu_vls_sprintf(&cache_dir, "%s_dir_%ld_%ld", RTC_PREFIX, test_num, obj_cnt);
@@ -478,6 +512,9 @@ test_cache(char *rp, long int test_num, long int obj_cnt, int do_parallel, int d
 	rt_clean(rtip_stage_1);
 	rt_i_destroy(rtip_stage_1);
 
+	if (empty_entries && truncate_cache_entries(cache_path) != cc)
+	    bu_exit(1, "Test %ld: failed to truncate every cache entry\n", test_num);
+
 	/*** Now, do it again with the cache in place */
 	rtip_stage_2 = build_rtip(test_num, bu_vls_cstr(&gfile), bu_vls_cstr(&cname), 2, do_parallel, (int)ncpus, resp);
 	rt_clean(rtip_stage_2);
@@ -535,6 +572,7 @@ const char *rt_cache_test_usage =
 "       rt_cache 5 [obj_count] (Multiple distinct object serial test)\n"
 "       rt_cache 6 [obj_count] (Multiple distinct object parallel test)\n"
 "       rt_cache 7 [obj_count] (Multiple distinct objects, multiple instances in tree parallel test)\n"
+"       rt_cache 8 [obj_count] (Parallel prep after truncating cache entries)\n"
 "       rt_cache 20 [obj_count] [subprocess_count] (Multiple process identical objects test)\n"
 "       rt_cache 21 [obj_count] [subprocess_count] (Multiple process distinct objects test)\n";
 
@@ -614,6 +652,8 @@ main(int ac, char *av[])
 	case 7:
 	    /* Parallel prep API, multiple objects, non-unique content, multiple instances in tree */
 	    return test_cache(rp, test_num, obj_cnt, 1, 1, 0, 5);
+	case 8:
+	    return test_cache(rp, test_num, obj_cnt, 1, 1, 0, 0, true);
 	case 20:
 	    /* Multiple objects, same content, multi-process */
 	    return test_cache(rp, test_num, obj_cnt, 1, 0, subprocess_cnt, 0);

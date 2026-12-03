@@ -444,6 +444,7 @@ cache_read_entry(const struct rt_cache *cache, const char *name)
 
     fbytes = bu_file_size(path);
     if (fbytes <= 0) {
+	bu_semaphore_release(cache->semaphore);
 	return NULL;
     }
     BU_GET(e, struct rt_cache_entry);
