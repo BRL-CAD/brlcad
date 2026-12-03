@@ -42,7 +42,7 @@ __BEGIN_DECLS
  * processors/threads that may be spawned. The actual number of
  * available processors is found at runtime by calling bu_avail_cpus()
  */
-#define MAX_PSW 4096 /* FIXME: just enough for 64 x 64 threads */
+#define MAX_PSW 4096
 
 /**
  * @brief
@@ -140,7 +140,17 @@ BU_EXPORT extern void bu_avail_cpus_set(size_t ncpu);
  * more than that many threads.  Calling bu_parallel_id() provides the
  * id of the current thread, which can be used as an index into a
  * MAX_PSW per-cpu array.  The id is also passed as the func_cpu_id
- * parameter to the bu_parallel callback function.
+ * parameter to the bu_parallel callback function.  Recursive calls
+ * can together request more threads than that; invocations that find
+ * no free id, or whose thread cannot be created (e.g. at a per-process
+ * thread limit), run one after another in the calling thread, under
+ * the caller's id, so ids stay unique among running threads.
+ *
+ * That fallback makes per-id state reentrant: a callback that calls
+ * bu_parallel() while it is using the slot for its own id may find
+ * a nested callback using the same slot, on the same thread, before
+ * the call returns.  Finish with or save that state before making a
+ * nested call, or keep the nested work's state elsewhere.
  *
  * All invocations of the specified 'func' callback function are
  * passed two parameters: 1) it's assigned thread number and 2) a

@@ -416,29 +416,18 @@ bu_avail_cpus_set(size_t ncpu)
 /* this function provides book-keeping so that we give out unique
  * thread identifiers and for tracking a thread's parent context.
  *
- * it must be able to keep track of a maximum of MAX_PSW*MAX_PSW
- * threads, where each primary thread kicks off at least as many
- * secondary threads.
+ * A worker's slot index is its public parallel ID, which callers use
+ * to index MAX_PSW-sized per-thread arrays, so there are only MAX_PSW
+ * slots.  Slot 0 belongs to threads not created by bu_parallel().
+ * Recursive bu_parallel() calls can want more live workers than that;
+ * a request for a new slot then returns NULL and the caller runs the
+ * work itself (see parallel_claim_id()).
  */
 static struct parallel_info *
 parallel_mapping(parallel_action_t action, int id, size_t max)
 {
-    /* Container for recursive invocation data, limits, and current values.
-     *
-     * FIXME: With MAX_PSW at 4096 this array contributes 512 MiB to
-     * libbu's BSS.  Loading libbu under Valgrind consequently emits two
-     * "set address range perms: large range" warnings while the dynamic
-     * loader establishes permissions on libbu's large RW segment.  Both
-     * warnings reproduce by preloading libbu into an otherwise empty
-     * process; they are not heap leaks.
-     *
-     * Do not simply reduce this to MAX_PSW.  The squared capacity was added
-     * for recursive bu_parallel() calls, whose live parent and child thread
-     * records can exceed MAX_PSW.  This should instead become sparse/dynamic
-     * bookkeeping as part of a fix that also keeps public parallel IDs safe
-     * for callers' MAX_PSW-sized per-thread arrays.
-     */
-    static struct parallel_info mapping[MAX_PSW*MAX_PSW] = {{0, 0, 0, 0, 0}};
+    /* Container for recursive invocation data, limits, and current values. */
+    static struct parallel_info mapping[MAX_PSW] = {{0, 0, 0, 0, 0}};
     struct parallel_info *result = NULL;
     int got_cpu = id;
 
@@ -453,7 +442,7 @@ parallel_mapping(parallel_action_t action, int id, size_t max)
     switch (action) {
 	case PARALLEL_GET:
 	    if (id < 0) {
-		for (got_cpu = 1; got_cpu < MAX_PSW*MAX_PSW; got_cpu++) {
+		for (got_cpu = 1; got_cpu < MAX_PSW; got_cpu++) {
 		    if (mapping[got_cpu].id == 0) {
 			mapping[got_cpu].id = got_cpu;
 			mapping[got_cpu].started = 0;
@@ -462,14 +451,14 @@ parallel_mapping(parallel_action_t action, int id, size_t max)
 			break;
 		    }
 		}
-	    } else {
+	    } else if (got_cpu < MAX_PSW) {
 		if (mapping[got_cpu].id != got_cpu) {
 		    /* presumably id == 0 */
 		    mapping[got_cpu].id = got_cpu;
 		}
 	    }
 
-	    if (got_cpu >= 0 && got_cpu < MAX_PSW*MAX_PSW) {
+	    if (got_cpu >= 0 && got_cpu < MAX_PSW) {
 		if (mapping[got_cpu].lim == 0 && max > 0)
 		    mapping[got_cpu].lim = max;
 		result = &mapping[got_cpu];
@@ -484,12 +473,67 @@ parallel_mapping(parallel_action_t action, int id, size_t max)
 
     bu_semaphore_release(BU_SEM_THREAD);
 
-    if (action == PARALLEL_GET && !result) {
-	bu_log("Compile-time parallelism limit reached (%d >= %d).\n", got_cpu, MAX_PSW*MAX_PSW);
+    /* Running out of new slots is handled by the caller; failing to
+     * look up an existing ID means the bookkeeping is corrupt.
+     */
+    if (action == PARALLEL_GET && !result && id >= 0) {
+	bu_log("Parallel ID %d is outside the tracked range (0 to %d).\n", id, MAX_PSW - 1);
 	bu_bomb("Unable to track threading.\n");
     }
 
     return result;
+}
+
+
+/* Run a worker's callback in the calling thread under the caller's ID,
+ * for a worker that cannot have a thread of its own.  The caller is
+ * blocked in bu_parallel(), so no other thread uses that ID meanwhile,
+ * and the callback still runs once per requested worker.
+ *
+ * Beware: if the caller is itself a bu_parallel() callback partway
+ * through using its per-ID state (an rt resource[cpu], say), the
+ * inline callback reuses that same state before the caller resumes.
+ * That is reentrancy, not a data race, and it is documented for
+ * callers with bu_parallel() in bu/parallel.h.  Making it safe would
+ * need IDs beyond MAX_PSW, which is what overflowed callers' arrays.
+ */
+static void
+parallel_run_inline(struct thread_data *worker)
+{
+    (*worker->user_func)(bu_parallel_id(), worker->user_arg);
+}
+
+
+/* Give a worker a parallel ID of its own before its thread is created.
+ * Returns 0 when every ID is in use, after running the worker inline.
+ */
+static int
+parallel_claim_id(struct thread_data *worker, size_t ncpu)
+{
+    struct parallel_info *slot = parallel_mapping(PARALLEL_GET, -1, ncpu);
+
+    if (slot) {
+	worker->cpu_id = slot->id;
+	return 1;
+    }
+
+    parallel_run_inline(worker);
+    return 0;
+}
+
+
+/* The worker's thread could not be created, e.g. at a per-process
+ * thread limit: release its ID and run it inline so its work is not
+ * lost.  Only the first failure of a bu_parallel() call is reported.
+ */
+static void
+parallel_create_failed(struct thread_data *worker, size_t *failures)
+{
+    if ((*failures)++ == 0)
+	bu_log("WARNING: bu_parallel(): unable to create a thread; running its work in the calling thread\n");
+
+    parallel_mapping(PARALLEL_PUT, worker->cpu_id, 0);
+    parallel_run_inline(worker);
 }
 
 
@@ -624,6 +668,9 @@ bu_parallel(void (*func)(int, void *), size_t ncpu, void *arg)
     size_t nthreadc;
     size_t nthreade;
 
+    /* threads that could not be created, whose work ran inline */
+    size_t create_failures = 0;
+
     char *libbu_affinity = NULL;
 
     /* OFF by default as modern schedulers are smarter than this. */
@@ -717,13 +764,13 @@ bu_parallel(void (*func)(int, void *), size_t ncpu, void *arg)
 
     thread_context = (struct thread_data *)bu_calloc(ncpu, sizeof(*thread_context), "struct thread_data *thread_context");
 
-    /* Fill in the data of thread_context structures of all threads */
+    /* Fill in the data of thread_context structures of all threads.  IDs
+     * are claimed as each thread is created, so a throttled call does not
+     * hold IDs for workers that are still waiting for a slot.
+     */
     for (x = 0; x < ncpu; x++) {
-	struct parallel_info *next = parallel_mapping(PARALLEL_GET, -1, ncpu);
-
 	thread_context[x].user_func = func;
 	thread_context[x].user_arg  = arg;
-	thread_context[x].cpu_id    = next->id;
 	thread_context[x].affinity  = affinity;
 	thread_context[x].parent    = parent;
     }
@@ -753,12 +800,11 @@ bu_parallel(void (*func)(int, void *), size_t ncpu, void *arg)
     /* Create the threads */
     for (x = 0; x < ncpu; x++) {
 	parallel_wait_for_slot(throttle, parent, ncpu);
+	if (!parallel_claim_id(&thread_context[x], ncpu))
+	    continue;
 
 	if (thr_create(0, 0, parallel_interface_arg, &thread_context[x], 0, &thread)) {
-	    bu_log("ERROR: bu_parallel: thr_create(0x0, 0x0, 0x%x, 0x0, 0, 0x%x) failed for processor thread # %d\n",
-		   parallel_interface_arg, &thread, x);
-	    parallel_mapping(PARALLEL_PUT, thread_context[x].cpu_id, 0);
-	    /* Not much to do, lump it */
+	    parallel_create_failed(&thread_context[x], &create_failures);
 	} else {
 	    if (UNLIKELY(bu_debug & BU_DEBUG_PARALLEL))
 		bu_log("bu_parallel(): created thread: (thread: 0x%x) (loop:%d) (nthreadc:%zu)\n",
@@ -822,16 +868,16 @@ bu_parallel(void (*func)(int, void *), size_t ncpu, void *arg)
     nthreadc = 0;
     for (x = 0; x < ncpu; x++) {
 	pthread_attr_t attrs;
+
+	parallel_wait_for_slot(throttle, parent, ncpu);
+	if (!parallel_claim_id(&thread_context[x], ncpu))
+	    continue;
+
 	pthread_attr_init(&attrs);
 	pthread_attr_setstacksize(&attrs, 10*1024*1024);
 
-	parallel_wait_for_slot(throttle, parent, ncpu);
-
 	if (pthread_create(&thread, &attrs, parallel_interface_arg, &thread_context[x])) {
-	    bu_log("ERROR: bu_parallel: pthread_create(0x0, 0x0, 0x%lx, 0x0, 0, %p) failed for processor thread # %zu\n",
-		   (unsigned long int)parallel_interface_arg, (void *)&thread, x);
-	    parallel_mapping(PARALLEL_PUT, thread_context[x].cpu_id, 0);
-
+	    parallel_create_failed(&thread_context[x], &create_failures);
 	} else {
 	    if (UNLIKELY(bu_debug & BU_DEBUG_PARALLEL)) {
 		bu_log("bu_parallel(): created thread: (thread: %p) (loop: %zu) (nthreadc: %zu)\n",
@@ -892,6 +938,8 @@ bu_parallel(void (*func)(int, void *), size_t ncpu, void *arg)
     nthreadc = 0;
     for (i = 0; i < ncpu; i++) {
 	parallel_wait_for_slot(throttle, parent, ncpu);
+	if (!parallel_claim_id(&thread_context[i], ncpu))
+	    continue;
 
 	thread = CreateThread(
 	    NULL,
@@ -903,8 +951,9 @@ bu_parallel(void (*func)(int, void *), size_t ncpu, void *arg)
 	thread_context[i].thread_handle = thread;
 
 	if (thread == NULL) {
-	    bu_log("bu_parallel(): Error in CreateThread, Win32 error code %lu.\n", GetLastError());
-	    parallel_mapping(PARALLEL_PUT, thread_context[i].cpu_id, 0);
+	    if (create_failures == 0)
+		bu_log("bu_parallel(): Error in CreateThread, Win32 error code %lu.\n", GetLastError());
+	    parallel_create_failed(&thread_context[i], &create_failures);
 	} else {
 	    nthreadc++;
 	}

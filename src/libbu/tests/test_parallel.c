@@ -48,6 +48,7 @@
 struct parallel_data {
     size_t iterations;
     void (*call)(int, void*);
+    size_t inner_ncpu; /* workers per recursive call, 0 inherits the limit */
 };
 
 
@@ -56,6 +57,9 @@ struct parallel_data {
  * bu_semaphore_acquire().
  */
 size_t counter[MAX_PSW] = {0};
+
+/* callbacks given an ID that cannot index a MAX_PSW-sized array */
+static size_t bad_ids = 0;
 
 
 static void
@@ -66,6 +70,13 @@ callback(int cpu, void *d)
     size_t iterations = 0;
 
     /* bu_log("I'm child %d (id=%d)\n", cpu, bu_parallel_id()); */
+
+    if (cpu < 0 || cpu >= MAX_PSW) {
+	bu_semaphore_acquire(BU_SEM_GENERAL);
+	bad_ids++;
+	bu_semaphore_release(BU_SEM_GENERAL);
+	return;
+    }
 
     if (data)
 	iterations = data->iterations;
@@ -85,10 +96,11 @@ recursive_callback(int UNUSED(cpu), void *d)
     struct parallel_data data;
     data.iterations = parent->iterations;
     data.call = NULL;
+    data.inner_ncpu = 0;
 
     /* bu_log("I'm parent %d (id=%d)\n", cpu, bu_parallel_id()); */
 
-    bu_parallel(parent->call, 0, &data);
+    bu_parallel(parent->call, parent->inner_ncpu, &data);
 }
 
 
@@ -114,7 +126,8 @@ main(int argc, char *argv[])
     int c;
     size_t ncpu = bu_avail_cpus();
     unsigned long ncpu_opt;
-    struct parallel_data data;
+    struct parallel_data data = {0, NULL, 0};
+    size_t nested_ncpu;
 
     // Normally this file is part of bu_test, so only set this if it
     // looks like the program name is still unset.
@@ -125,7 +138,7 @@ main(int argc, char *argv[])
 	size_t detected_cpus = bu_avail_cpus();
 	size_t requested_cpus = (detected_cpus > MAX_PSW) ? MAX_PSW :
 	    detected_cpus;
-	struct parallel_data limit_data = {1, NULL};
+	struct parallel_data limit_data = {1, NULL, 0};
 	bu_avail_cpus_set(1);
 	if (bu_avail_cpus() != 1) {
 	    bu_log("bu_avail_cpus process limit [FAIL]\n");
@@ -247,6 +260,25 @@ main(int argc, char *argv[])
 	return 1;
     }
     bu_log("bu_parallel recursive callback, many iterations [PASS]\n");
+
+    /* test recursive calls that together request more workers than
+     * there are parallel IDs, which must not hand out IDs that
+     * overflow MAX_PSW-sized per-cpu arrays.
+     */
+    nested_ncpu = 1;
+    while (nested_ncpu * nested_ncpu <= MAX_PSW)
+	nested_ncpu++;
+    memset(counter, 0, sizeof(counter));
+    bad_ids = 0;
+    data.iterations = 10;
+    data.call = &callback;
+    data.inner_ncpu = nested_ncpu;
+    bu_parallel(recursive_callback, nested_ncpu, &data);
+    if (bad_ids != 0 || tally(MAX_PSW) != nested_ncpu*nested_ncpu*data.iterations) {
+	bu_log("bu_parallel recursive callback, more workers than IDs [FAIL] (got %zd with %zd bad IDs, expected %zd)\n", tally(MAX_PSW), bad_ids, nested_ncpu*nested_ncpu*data.iterations);
+	return 1;
+    }
+    bu_log("bu_parallel recursive callback, more workers than IDs [PASS]\n");
 
     return 0;
 }
