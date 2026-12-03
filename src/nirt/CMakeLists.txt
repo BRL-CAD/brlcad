@@ -31,6 +31,7 @@ set(
   diff.cpp
 )
 add_library(nirt-core OBJECT ${NIRT_CORE_SOURCES})
+target_compile_definitions(nirt-core PRIVATE BRLCADBUILD HAVE_CONFIG_H)
 target_link_libraries(nirt-core PRIVATE librt libbu ${M_LIBRARY})
 target_include_directories(
   nirt-core BEFORE PRIVATE

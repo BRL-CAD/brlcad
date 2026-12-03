@@ -172,7 +172,7 @@ nirt_exec(struct ged *gedp, const char *script)
 }
 
 static int
-nirt_configure(struct ged *gedp)
+nirt_configure(void)
 {
     struct bu_color odd = BU_COLOR_CYAN;
     struct bu_color even = BU_COLOR_YELLOW;
@@ -356,7 +356,7 @@ main(int, char **argv)
     check_process_session(gedp);
     check(engine_init(gedp) == BRLCAD_OK,
 	"initialization failed");
-    check(nirt_configure(gedp) == BRLCAD_OK, "configuration failed");
+    check(nirt_configure() == BRLCAD_OK, "configuration failed");
     check(engine_attach() == BRLCAD_OK,
 	"database attachment failed");
     check(engine_attach() == BRLCAD_OK,
