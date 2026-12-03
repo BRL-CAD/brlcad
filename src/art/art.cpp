@@ -1420,7 +1420,7 @@ main(int argc, char **argv)
     rtip = rt_dirbuild(title_file, title, sizeof(title));
     if (rtip == RTI_NULL) {
 	RENDERER_LOG_INFO("building the database directory for [%s] FAILED\n", title_file);
-	return -1;
+	return EXIT_FAILURE;
     }
 
     for (int ic = 0; ic < MAX_PSW; ic++) {
@@ -1447,7 +1447,7 @@ main(int argc, char **argv)
 	/* include objects from database */
 	if (rt_gettrees(rtip, objc, (const char**)objv, (int)npsw) < 0) {
 	    RENDERER_LOG_INFO("loading the geometry for [%s...] FAILED\n", objv[0]);
-	    return -1;
+	    return EXIT_FAILURE;
 	}
 
 	/* prepare database for raytracing */
