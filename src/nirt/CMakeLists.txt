@@ -92,6 +92,7 @@ brlcad_addexec(showshot showshot.c "libbn;${M_LIBRARY}")
 
 cmakefiles(
   CMakeLists.txt
+  ${NIRT_CORE_SOURCES}
   debug.h
   nirt_compat.h
   nirt_compat_undef.h
