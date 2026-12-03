@@ -284,6 +284,148 @@ check_geometry_commands(struct ged *gedp)
 	"rt_gettrees() failed", "missing geometry fails during preparation");
 }
 
+static void
+check_diff_commands(struct ged *gedp, const char *data_dir)
+{
+    const std::string synthetic_left = std::string(data_dir) + "/diff_synthetic_left.json";
+    const std::string synthetic_right = std::string(data_dir) + "/diff_synthetic_right.json";
+    const std::string mixed_schema = std::string(data_dir) + "/diff_mixed_schema.json";
+    const std::string duplicate_ray = std::string(data_dir) + "/diff_duplicate_ray.json";
+    const std::string nonfinite = std::string(data_dir) + "/diff_nonfinite.json";
+    const std::string baseline = std::string(data_dir) + "/m35_hash_baseline.json";
+    const std::string current = std::string(data_dir) + "/m35_hash_current.json";
+    const std::string suspension_baseline = std::string(data_dir) +
+	"/m35_suspension_hash_baseline.json";
+    const std::string suspension_current = std::string(data_dir) +
+	"/m35_suspension_hash_current.json";
+
+    check_contains(gedp, nirt_exec(gedp, "diff"),
+	"One input file compares recorded partitions with the active geometry",
+	"diff help does not explain live comparison mode");
+    std::string command = "diff load " + synthetic_left + " " + synthetic_right;
+    check_contains(gedp, nirt_exec(gedp, command.c_str()), "loaded 8 shots from 2 files",
+	"synthetic diff load failed");
+    check_contains(gedp, nirt_exec(gedp, "diff list different"),
+	"different shots: 1-3, 5-7\n6 shots listed",
+	"synthetic differences were not reported as index ranges");
+    check_result(gedp, nirt_exec(gedp, "diff list different 2"), BRLCAD_OK,
+	"different shots: 1-2\n2 shots listed\n",
+	"limited difference listing did not bound and compress its indices");
+    check_contains(gedp, nirt_exec(gedp, "diff list all 1"), "origin=(",
+	"full shot listing omitted ray details");
+    check_contains(gedp, nirt_exec(gedp, "diff settings distance_tolerance"), "0.0005",
+	"default distance tolerance is not the librt tolerance");
+    check_error(gedp, nirt_exec(gedp, "diff settings normal_tolerance invalid"),
+	"invalid value", "invalid diff tolerance was accepted");
+    check_result(gedp, nirt_exec(gedp, "diff report 0"), BRLCAD_OK,
+	"shot 0: equal\n", "numeric strings and numbers compare differently");
+    check_contains(gedp, nirt_exec(gedp, "diff report 1"),
+	"partition interval [3, 4]", "boundary movement was not bounded");
+    check_contains(gedp, nirt_exec(gedp, "diff report 2"),
+	"left {region /old}, right {region /new}", "region rename was not reported");
+    check_contains(gedp, nirt_exec(gedp, "diff report 3"),
+	"region /inserted", "inserted partition was not reported");
+    check_result(gedp, nirt_exec(gedp, "diff report 4"), BRLCAD_OK,
+	"shot 4: equal\n", "primitive ordering changed comparison results");
+    check_contains(gedp, nirt_exec(gedp, "diff report 5"),
+	"absent from right input", "left-only shot was not reported");
+    check_contains(gedp, nirt_exec(gedp, "diff report 6"),
+	"surface=1", "primitive surface change omitted the left surface number");
+    check_contains(gedp, nirt_exec(gedp, "diff report 6"),
+	"surface=3", "primitive surface change omitted the right surface number");
+    check_contains(gedp, nirt_exec(gedp, "diff report 6"),
+	"source=primitive /surface", "evaluated contributor identity was not reported");
+    check_contains(gedp, nirt_exec(gedp, "diff settings primitives off;diff report 6"),
+	"source=primitive /surface", "partition contributor comparison depends on raw segments");
+    check_result(gedp, nirt_exec(gedp, "diff settings partitions off;diff report 6"),
+	BRLCAD_OK, "shot 6: equal\n", "disabled partition and primitive layers still differed");
+    check_contains(gedp, nirt_exec(gedp, "diff settings primitives on;diff report 6"),
+	"primitive transition", "primitive comparison switch was ignored");
+    check_result(gedp, nirt_exec(gedp, "diff settings primitives off;diff report 2"),
+	BRLCAD_OK, "shot 2: equal\n", "partition comparison switch was ignored");
+    check_result(gedp, nirt_exec(gedp, "diff settings partitions on;diff settings primitives on"),
+	BRLCAD_OK, "", "comparison layers could not be restored");
+    check_contains(gedp, nirt_exec(gedp, "diff report 7"),
+	"absent from left input", "right-only shot was not reported");
+    command = "diff load " + mixed_schema;
+    check_error(gedp, nirt_exec(gedp, command.c_str()), "mixed primitive capture formats",
+	"mixed rtcmp schemas were accepted");
+    command = "diff load " + duplicate_ray;
+    check_error(gedp, nirt_exec(gedp, command.c_str()), "duplicate ray",
+	"duplicate rtcmp rays were silently discarded");
+    command = "diff load " + nonfinite;
+    check_error(gedp, nirt_exec(gedp, command.c_str()), "non-finite vector component",
+	"non-finite rtcmp geometry was accepted");
+
+    check_result(gedp, nirt_exec(gedp, "draw component"), BRLCAD_OK, "",
+	"M35 component preparation failed");
+    command = "diff load " + baseline + " " + current;
+    check_contains(gedp, nirt_exec(gedp, command.c_str()), "loaded 4 shots from 2 files",
+	"two-file diff load failed");
+    check_contains(gedp, nirt_exec(gedp, "diff list different"),
+	"different shots: 1, 3\n2 shots listed",
+	"changed shot filtering failed");
+    check_result(gedp, nirt_exec(gedp, "diff report 0"), BRLCAD_OK,
+	"shot 0: equal\n", "unchanged hash control differs");
+    check_contains(gedp, nirt_exec(gedp, "diff report 1"),
+	"partition transition near", "changed hash shot was not reported");
+    check_contains(gedp, nirt_exec(gedp, "diff report 1"),
+	"left at", "changed hash shot omitted old and new transition locations");
+    check_contains(gedp, nirt_exec(gedp, "diff report 1"),
+	"normal=(", "changed hash shot omitted transition normals");
+    check_result(gedp, nirt_exec(gedp, "diff select 2;diff next"), BRLCAD_OK,
+	"selected shot 2\nselected shot 3\n", "shot navigation failed");
+    check_contains(gedp, nirt_exec(gedp, "diff report"), "shot 3: different",
+	"selected shot report failed");
+
+    command = "diff load " + current;
+    check_contains(gedp, nirt_exec(gedp, command.c_str()), "loaded 4 shots from 1 file",
+	"one-file current load failed");
+    check_result(gedp, nirt_exec(gedp, "diff report 0"), BRLCAD_OK,
+	"shot 0: equal\n", "current shot replay differs from live component");
+    check_result(gedp, nirt_exec(gedp, "diff report 1"), BRLCAD_OK,
+	"shot 1: equal\n", "changed current shot differs from live component");
+    check_result(gedp, nirt_exec(gedp, "diff list different"), BRLCAD_OK,
+	"different shots: none\n0 shots listed\n",
+	"empty live difference listing was not reported concisely");
+    check_result(gedp, nirt_exec(gedp, "diff replay"), BRLCAD_OK,
+	"replayed shot 1\n", "explicit shot replay failed");
+
+    command = "diff load " + baseline;
+    check_contains(gedp, nirt_exec(gedp, command.c_str()), "loaded 4 shots from 1 file",
+	"one-file baseline load failed");
+    check_contains(gedp, nirt_exec(gedp, "diff list different"),
+	"different shots: 1, 3\n2 shots listed",
+	"one-file live difference filtering failed");
+    check_contains(gedp, nirt_exec(gedp, "diff report 1"), "shot 1: different",
+	"historical shot did not differ from live component");
+
+    check_result(gedp, nirt_exec(gedp, "erase component;draw component/suspension"),
+	BRLCAD_OK, "", "restricted suspension preparation failed");
+    command = "diff load " + suspension_baseline + " " + suspension_current;
+    check_contains(gedp, nirt_exec(gedp, command.c_str()), "loaded 1 shot from 2 files",
+	"restricted two-file load failed");
+    check_contains(gedp, nirt_exec(gedp, "diff report"), "shot 0: different",
+	"restricted active-tree delta was not reported");
+    check_result(gedp, nirt_exec(gedp, "diff settings normals off;diff report"),
+	BRLCAD_OK, "shot 0: equal\n", "normal comparison switch was ignored");
+    check_contains(gedp, nirt_exec(gedp,
+	"diff settings distance_tolerance 0.0001;diff report"),
+	"shot 0: different", "distance tolerance did not expose the restricted delta");
+    check_result(gedp, nirt_exec(gedp,
+	"diff settings distance_tolerance 0.0005;diff settings normals on"),
+	BRLCAD_OK, "", "diff settings could not be restored");
+    command = "diff load " + suspension_current;
+    check_contains(gedp, nirt_exec(gedp, command.c_str()), "loaded 1 shot from 1 file",
+	"restricted one-file load failed");
+    check_result(gedp, nirt_exec(gedp, "diff report"), BRLCAD_OK,
+	"shot 0: equal\n", "restricted current shot differs from live suspension");
+    check_result(gedp, nirt_exec(gedp, "diff clear"), BRLCAD_OK, "",
+	"diff state clear failed");
+    check_error(gedp, nirt_exec(gedp, "diff report"), "no loaded shots",
+	"report after clear did not fail safely");
+}
+
 static int
 nirt_process_shot(struct ged *gedp, const char *object)
 {
@@ -478,6 +620,15 @@ main(int, char **argv)
     engine_destroy();
     ged_close(gedp);
     check(bu_file_delete(path), "database remains open after session teardown");
+
+    gedp = ged_open("db", NIRT_DIFF_M35_FILE, 1);
+    check(gedp != NULL, "could not open M35 regression geometry");
+    check(engine_init(gedp) == BRLCAD_OK, "M35 session initialization failed");
+    check(nirt_configure() == BRLCAD_OK, "M35 session configuration failed");
+    check(engine_attach() == BRLCAD_OK, "M35 database attachment failed");
+    check_diff_commands(gedp, NIRT_DIFF_TEST_DATA_DIR);
+    engine_destroy();
+    ged_close(gedp);
     return EXIT_SUCCESS;
 }
 

@@ -237,6 +237,7 @@ nirt_process_get(struct ged *gedp, const char *executable)
     session->dbip = gedp->dbip;
     session->input = bu_process_file_open(process, BU_PROCESS_STDIN);
     BU_GET(session->subprocess, struct ged_subprocess);
+    *session->subprocess = {};
     session->subprocess->magic = GED_CMD_MAGIC;
     session->subprocess->p = process;
     session->subprocess->gedp = gedp;

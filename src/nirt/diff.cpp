@@ -19,1293 +19,1254 @@
  */
 /** @file nirt/diff.cpp
  *
- * Implementation of Natalie's Interactive Ray-Tracer (NIRT)
- * functionality specific to the diff subcommand.
+ * Interactive comparison and replay of rtcmp NDJSON shot records.
  *
- * This subcommand is experimental and incomplete.  Its output and comparison
- * behavior are not stable interfaces and are intentionally excluded from the
- * NIRT regression expectations pending a design and implementation review.
+ * The diff command is intended to localize raytrace behavior changes, not
+ * merely establish that two serialized results differ.  A record source is
+ * indexed once by ray origin and direction while its NDJSON records remain
+ * on disk.  With two sources, matching rays are compared directly.  With one
+ * source, each recorded ray is replayed exactly against the active geometry
+ * and compared with the resulting partitions.  Exact replay deliberately
+ * bypasses NIRT backout so the recorded origin remains suitable for debugger
+ * reproduction.  Live comparison is limited to evaluated partitions because
+ * ordinary NIRT output cannot observe rtcmp primitive-capture metadata.
  *
+ * Comparison treats a shot as topology along a directed ray.  Segment entry
+ * and exit distances become ordered boundary events, coincident events are
+ * grouped, and a monotonic minimum-cost alignment pairs nearby boundaries.
+ * The cost first minimizes unmatched boundaries and then their displacement.
+ * This prevents one inserted, removed, or shifted boundary from making every
+ * subsequent line-of-sight value appear different.  Between aligned
+ * boundaries, the active region or primitive sets identify interval changes;
+ * at aligned boundaries, optional normals, surfaces, transforms, and evaluated
+ * partition contributors identify changes in the transition itself.  Missing
+ * optional contributor metadata is ignored so older rtcmp records remain
+ * comparable with newer ones.
+ *
+ * Reports describe the smallest useful neighborhood of each change: the old
+ * and new transition distances, what enters or exits there, and the attributes
+ * that distinguish them.  They favor localized evidence over inferred cause;
+ * for example, a contributor or normal change is reported as observed rather
+ * than diagnosed as a Boolean or primitive bug.  Configurable tolerances and
+ * comparison layers suppress irrelevant numerical noise, while replay lets a
+ * developer reproduce the selected ray and investigate the reported boundary
+ * in a debugger.
  */
 
-/* BRL-CAD includes */
 #include "common.h"
 
-#include <map>
-#include <regex>
+#include <algorithm>
+#include <array>
 #include <cmath>
+#include <fstream>
+#include <iomanip>
+#include <limits>
+#include <sstream>
+#include <string>
+#include <unordered_map>
+#include <vector>
 
 #include "bu/cmd.h"
-
+#include "../libbu/json.hpp"
 #include "nirt_compat.h"
 #include "nirt_impl.h"
 
+namespace {
 
-/**
- * Design thoughts for nirt diffing:
- *
- * NIRT difference events come in two primary forms: "transition" differences
- * in the form of entry/exit hits, and differences in segments - the regions
- * between transitions.  In the context of a diff, a segment by definition
- * contains no transitions on *either* shotline path.  Even if a segment
- * contains no transitions along its own shotline, if a transition from the
- * other shot falls within its bounds the original segment will be treated as
- * two sequential segments of the same type for the purposes of comparison.
- *
- * Transitions are compared only to other transitions, and segments are
- * compared only to other segments.
- *
- * The comparison criteria are as follows:
- *
- * Transition points:
- *
- * 1.  DIST_PNT_PNT - if there is a transition on either path that does not align
- *     within the specified distance tolerance with a transition on the other
- *     path, the transition is unmatched and reported as a difference.
- * 2.  Obliquity delta - if two transition points align within the distance
- *     tolerance, the next test is the difference between their normals. If
- *     these match in direction and obliquity angle, the transition points
- *     are deemed to be matching.  Otherwise, a difference is reported on the
- *     transition point.
- *
- * Segments:
- *
- * 1.  The first comparison made between segments is their type. Type
- *     differences will always be reported as a difference.
- *
- * 2.  If types match, behavior will depend on options and the specific
- *     types being compared:
- *
- *     GAPS:       always match.
- *
- *     PARTITIONS: Match if all active criteria match.  If no criteria
- *                 are active, match.  Possible active criteria:
- *
- *                 Region name
- *                 Path name
- *                 Region ID
- *                 TODO - Attributes?
- *
- *     OVERLAPS:   Match if all active criteria match.  If no criteria
- *                 are active, match.  Possible active criteria:
- *
- *                 Overlap region set
- *                 Overlap path set
- *                 Overlap region id set
- *                 Selected "winning" partition in the overlap
- */
+enum class segment_type { partition, primitive };
 
-typedef enum {
-    NIRT_LEFT = 0,
-    NIRT_RIGHT
-} n_origin_t;
-
-typedef enum {
-    NIRT_T_IN = 0,
-    NIRT_T_OUT
-} n_transition_t;
-
-typedef enum {
-    NIRT_SEG_HIT = 0,
-    NIRT_SEG_OVLP
-} n_seg_t;
-
-#define NIRT_DIFF_PNT_OBLIQ           0x1
-#define NIRT_DIFF_PNT_TRANS_TYPE      0x2  /* Points are geometrically the same (within tolerance) but denote opposite state transitions */
-
-#define NIRT_DIFF_OVLPS               0x1
-#define NIRT_DIFF_SEG_REGNAME         0x2
-#define NIRT_DIFF_SEG_PATHNAME        0x4
-#define NIRT_DIFF_SEG_ID              0x8
-#define NIRT_DIFF_SEG_OVLP_SELECTED   0x16
-
-struct nirt_diff_state;
-
-struct nirt_diff_ray_state {
-    point_t orig;
-    vect_t dir;
-    std::vector<nirt_seg> old_segs;
-    std::vector<nirt_seg> new_segs;
-    struct nirt_diff_state *nds;
+struct boundary_source {
+    bool present = false;
+    std::string name;
+    std::array<double, ELEMENTS_PER_MAT> transform{};
+    int surface = 0;
 };
 
-struct nirt_diff_state {
-
-    struct bu_vls diff_file = BU_VLS_INIT_ZERO;
-    struct nirt_diff_ray_state *cdiff = NULL;
-    std::vector<struct nirt_diff_ray_state> rays;
-
-    /* Diff element-specific settings */
-    bool partitions = true;
-    bool partition_reg_ids = true;
-    bool partition_reg_names = true;
-    bool partition_path_names = true;
-    bool partition_obliq = true;
-    bool overlaps = true;
-    bool overlap_reg_names = true;
-    bool overlap_reg_ids = true;
-    bool overlap_obliq = true;
-
-    /* Tolerances */
-    fastf_t dist_tol = BN_TOL_DIST;
-    fastf_t obliq_tol = BN_TOL_DIST;
-    fastf_t los_tol = BN_TOL_DIST;
-    fastf_t scaled_los_tol = BN_TOL_DIST;
-
-    struct nirt_state *nss;
-    bool run_complete = false;
-
-    struct bu_opt_desc *d = NULL;
-    const struct bu_cmdtab *cmds = NULL;
+struct shot_segment {
+    segment_type type = segment_type::partition;
+    std::string name;
+    double in_dist = 0.0;
+    double out_dist = 0.0;
+    point_t in = VINIT_ZERO;
+    point_t out = VINIT_ZERO;
+    vect_t in_normal = VINIT_ZERO;
+    vect_t out_normal = VINIT_ZERO;
+    std::array<double, ELEMENTS_PER_MAT> transform{};
+    int in_surfno = 0;
+    int out_surfno = 0;
+    bool geometry_valid = true;
+    boundary_source in_source;
+    boundary_source out_source;
 };
 
-class half_segment {
-    public:
-	n_origin_t origin;
-	n_transition_t type;
-	double dist;
-	double obliq;
-	nirt_seg *seg;
-	bool operator<(half_segment other) const
-	{
-	    if (origin == NIRT_LEFT && other.origin == NIRT_RIGHT) {
-		return true;
-	    }
-	    if (origin == NIRT_RIGHT && other.origin == NIRT_LEFT) {
-		return false;
-	    }
-	    if (type == NIRT_T_OUT && other.type == NIRT_T_IN) {
-		return true;
-	    }
-	    if (type == NIRT_T_IN && other.type == NIRT_T_OUT) {
-		return false;
-	    }
-	    return (seg < other.seg);
-	}
-
-	struct nirt_diff_state *nds;
-
-	// Define an equality check that doesn't involve the origin type and
-	// uses geometry tolerances.
-	bool operator==(half_segment other) const
-	{
-	    if (type != other.type) {
-		return false;
-	    }
-	    if (!NEAR_EQUAL(dist, other.dist, nds->dist_tol)) {
-		return false;
-	    }
-	    if (!NEAR_EQUAL(obliq, other.obliq, nds->obliq_tol)) {
-		return false;
-	    }
-	    return true;
-	}
+struct shot_record {
+    point_t origin = VINIT_ZERO;
+    vect_t direction = VINIT_ZERO;
+    std::vector<shot_segment> partitions;
+    std::vector<shot_segment> primitives;
+    bool primitive_schema = false;
 };
 
-static bool
-_nirt_partition_diff(struct nirt_diff_state *nds, nirt_seg *left, nirt_seg *right)
+struct shot_source {
+    std::string filename;
+    mutable std::ifstream input;
+    std::vector<std::streamoff> offsets;
+    std::vector<std::string> keys;
+    std::unordered_map<std::string, size_t> positions;
+    bool has_primitives = false;
+};
+
+struct shot_pair {
+    size_t left = std::numeric_limits<size_t>::max();
+    size_t right = std::numeric_limits<size_t>::max();
+};
+
+struct diff_result {
+    bool different = false;
+    std::vector<std::string> lines;
+};
+
+struct boundary_event {
+    const shot_segment *segment = nullptr;
+    bool entering = false;
+};
+
+struct boundary_group {
+    double distance = 0.0;
+    std::vector<boundary_event> events;
+};
+
+struct merged_boundary {
+    double distance = 0.0;
+    const boundary_group *left = nullptr;
+    const boundary_group *right = nullptr;
+};
+
+enum class boundary_alignment { none, match, left_only, right_only };
+
+struct boundary_alignment_cost {
+    size_t unmatched = std::numeric_limits<size_t>::max();
+    double distance = std::numeric_limits<double>::infinity();
+    boundary_alignment step = boundary_alignment::none;
+};
+
+constexpr size_t NO_SHOT = std::numeric_limits<size_t>::max();
+
+double
+json_number(const nlohmann::json &value)
 {
-    if (!nds) return false;
+    if (value.is_number()) return value.get<double>();
+    if (!value.is_string()) throw std::invalid_argument("expected a number");
+    const std::string text = value.get<std::string>();
+    size_t consumed = 0;
+    const double number = std::stod(text, &consumed);
+    if (consumed != text.size()) throw std::invalid_argument("invalid numeric string");
+    return number;
+}
 
-    if (left->reg_id != right->reg_id) return true;
-    if (left->reg_name != right->reg_name) return true;
-    if (left->path_name != right->path_name) return true;
+void
+json_vector(const nlohmann::json &value, fastf_t *vector)
+{
+    vector[X] = json_number(value.at("X"));
+    vector[Y] = json_number(value.at("Y"));
+    vector[Z] = json_number(value.at("Z"));
+    if (!std::isfinite(vector[X]) || !std::isfinite(vector[Y]) ||
+	!std::isfinite(vector[Z]))
+	throw std::invalid_argument("non-finite vector component");
+}
 
-    fastf_t los_delta = fabs(left->los - right->los);
-    if (los_delta > nds->los_tol) return true;
+void
+json_transform(const nlohmann::json &value, std::array<double, ELEMENTS_PER_MAT> &transform)
+{
+    if (value.size() != transform.size()) throw std::invalid_argument("invalid transform");
+    for (size_t i = 0; i < transform.size(); ++i) {
+	transform[i] = json_number(value.at(i));
+	if (!std::isfinite(transform[i])) throw std::invalid_argument("non-finite transform");
+    }
+}
 
-    fastf_t scaled_los_delta = fabs(left->scaled_los - right->scaled_los);
-    if (scaled_los_delta > nds->scaled_los_tol) return true;
+boundary_source
+json_boundary_source(const nlohmann::json &value)
+{
+    boundary_source source;
+    source.present = true;
+    source.name = value.at("primitive").get<std::string>();
+    json_transform(value.at("transform"), source.transform);
+    source.surface = value.at("surface").get<int>();
+    return source;
+}
 
-    fastf_t obliq_in_delta = fabs(left->obliq_in - right->obliq_in);
-    if (obliq_in_delta > nds->obliq_tol) return true;
+std::string
+ray_key(const fastf_t *origin, const fastf_t *direction)
+{
+    auto canonical_zero = [](double value) {
+	return std::fpclassify(value) == FP_ZERO ? 0.0 : value;
+    };
+    std::ostringstream key;
+    key.imbue(std::locale::classic());
+    key << std::hexfloat << canonical_zero(origin[X]) << ','
+	<< canonical_zero(origin[Y]) << ',' << canonical_zero(origin[Z]) << ','
+	<< canonical_zero(direction[X]) << ',' << canonical_zero(direction[Y]) << ','
+	<< canonical_zero(direction[Z]);
+    return key.str();
+}
 
-    fastf_t obliq_out_delta = fabs(left->obliq_out - right->obliq_out);
-    if (obliq_out_delta > nds->obliq_tol) return true;
+shot_record
+parse_shot(const std::string &line)
+{
+    const nlohmann::json json = nlohmann::json::parse(line);
+    shot_record shot;
+    json_vector(json.at("ray_pt"), shot.origin);
+    json_vector(json.at("ray_dir"), shot.direction);
+    if (!std::isfinite(shot.origin[X]) || !std::isfinite(shot.origin[Y]) ||
+	!std::isfinite(shot.origin[Z]) || !std::isfinite(shot.direction[X]) ||
+	!std::isfinite(shot.direction[Y]) || !std::isfinite(shot.direction[Z]) ||
+	ZERO(MAGSQ(shot.direction)))
+	throw std::invalid_argument("invalid ray");
+    for (const auto &item : json.at("partitions")) {
+	shot_segment segment;
+	segment.name = item.at("region").get<std::string>();
+	segment.in_dist = json_number(item.at("in_dist"));
+	segment.out_dist = json_number(item.at("out_dist"));
+	if (!std::isfinite(segment.in_dist) || !std::isfinite(segment.out_dist) ||
+	    segment.out_dist < segment.in_dist)
+	    throw std::invalid_argument("invalid partition interval");
+	json_vector(item.at("in_pt"), segment.in);
+	json_vector(item.at("out_pt"), segment.out);
+	json_vector(item.at("in_norm"), segment.in_normal);
+	json_vector(item.at("out_norm"), segment.out_normal);
+	const bool has_in_source = item.contains("in_source");
+	const bool has_out_source = item.contains("out_source");
+	if (has_in_source != has_out_source)
+	    throw std::invalid_argument("incomplete partition source metadata");
+	if (has_in_source) {
+	    segment.in_source = json_boundary_source(item.at("in_source"));
+	    segment.out_source = json_boundary_source(item.at("out_source"));
+	}
+	shot.partitions.push_back(std::move(segment));
+    }
+    shot.primitive_schema = json.contains("segments");
+    if (!shot.primitive_schema) return shot;
+    for (const auto &item : json.at("segments")) {
+	shot_segment segment;
+	segment.type = segment_type::primitive;
+	segment.name = item.at("primitive").get<std::string>();
+	segment.in_dist = json_number(item.at("in_dist"));
+	segment.out_dist = json_number(item.at("out_dist"));
+	if (!std::isfinite(segment.in_dist) || !std::isfinite(segment.out_dist) ||
+	    segment.out_dist < segment.in_dist)
+	    throw std::invalid_argument("invalid primitive interval");
+	json_transform(item.at("transform"), segment.transform);
+	segment.in_surfno = item.at("in_surfno").get<int>();
+	segment.out_surfno = item.at("out_surfno").get<int>();
+	segment.geometry_valid = !item.at("in_norm").is_null();
+	if (segment.geometry_valid) {
+	    json_vector(item.at("in_pt"), segment.in);
+	    json_vector(item.at("out_pt"), segment.out);
+	    json_vector(item.at("in_norm"), segment.in_normal);
+	    json_vector(item.at("out_norm"), segment.out_normal);
+	} else if (!item.at("out_norm").is_null() || !item.at("in_pt").is_null() ||
+	    !item.at("out_pt").is_null()) {
+	    throw std::invalid_argument("inconsistent primitive geometry");
+	}
+	shot.primitives.push_back(std::move(segment));
+    }
+    return shot;
+}
 
+bool
+index_source(shot_source &source, const char *filename, std::string &error)
+{
+    source = shot_source{};
+    source.input.open(filename, std::ios::binary);
+    if (!source.input.is_open()) {
+	error = std::string("could not open ") + filename;
+	return false;
+    }
+    source.filename = filename;
+    bool schema_seen = false;
+    std::string line;
+    size_t line_number = 0;
+    while (true) {
+	const std::streamoff offset = source.input.tellg();
+	if (!std::getline(source.input, line)) break;
+	++line_number;
+	if (line.empty()) continue;
+	try {
+	    shot_record shot = parse_shot(line);
+	    const bool primitives = shot.primitive_schema;
+	    if (schema_seen && primitives != source.has_primitives)
+		throw std::invalid_argument("mixed primitive capture formats");
+	    schema_seen = true;
+	    source.has_primitives = primitives;
+	    const std::string key = ray_key(shot.origin, shot.direction);
+	    if (source.positions.find(key) != source.positions.end())
+		throw std::invalid_argument("duplicate ray");
+	    source.positions[key] = source.offsets.size();
+	    source.offsets.push_back(offset);
+	    source.keys.push_back(key);
+	} catch (const std::exception &exception) {
+	    std::ostringstream message;
+	    message << filename << ':' << line_number << ": " << exception.what();
+	    error = message.str();
+	    return false;
+	}
+    }
+    if (!source.offsets.empty()) return true;
+    error = std::string(filename) + " contains no shot records";
     return false;
 }
 
-
-static bool
-_nirt_overlap_diff(struct nirt_diff_state *nds, nirt_seg *left, nirt_seg *right)
+bool
+read_shot(const shot_source &source, size_t index, shot_record &shot, std::string &error)
 {
-    if (!nds) return false;
-
-    if (left->ov_reg1_name != right->ov_reg1_name) return true;
-    if (left->ov_reg2_name != right->ov_reg2_name) return true;
-    if (left->ov_reg1_id != right->ov_reg1_id) return true;
-    if (left->ov_reg2_id != right->ov_reg2_id) return true;
-
-    fastf_t ov_in_delta = DIST_PNT_PNT(left->ov_in, right->ov_in);
-    if (ov_in_delta > nds->dist_tol) return true;
-
-    fastf_t ov_out_delta = DIST_PNT_PNT(left->ov_out, right->ov_out);
-    if (ov_out_delta > nds->dist_tol) return true;
-
-    fastf_t ov_los_delta = fabs(left->ov_los - right->ov_los);
-    if (ov_los_delta > nds->los_tol) return true;
-
-    return false;
+    if (index >= source.offsets.size()) {
+	error = "shot index is out of range";
+	return false;
+    }
+    if (!source.input.is_open()) {
+	error = std::string("shot input is not open: ") + source.filename;
+	return false;
+    }
+    source.input.clear();
+    source.input.seekg(source.offsets[index]);
+    std::string line;
+    if (!std::getline(source.input, line)) {
+	error = "could not read indexed shot record";
+	return false;
+    }
+    try {
+	shot = parse_shot(line);
+    } catch (const std::exception &exception) {
+	error = exception.what();
+	return false;
+    }
+    return true;
 }
 
-static bool
-_nirt_segs_diff(struct nirt_diff_state *nds, nirt_seg *left, nirt_seg *right)
+bool
+near_number(double left, double right, double tolerance)
 {
-    /* Sanity */
-    if (!nds || (!left && !right)) return false;
-    if ((left && !right) || (!left && right)) return true;
-
-    if (left->type != right->type) {
-	/* Fundamental segment difference - no point going further, they're different */
-	return true;
-    }
-
-    switch(left->type) {
-	case NIRT_MISS_SEG:
-	    /* Types don't differ and they're both misses - we're good */
-	    return false;
-	case NIRT_PARTITION_SEG:
-	    return _nirt_partition_diff(nds, left, right);
-	case NIRT_GAP_SEG:
-	    /* With transitions managing the point differences, gaps don't diff with
-	     * other gaps */
-	    return false;
-	case NIRT_OVERLAP_SEG:
-	    return _nirt_overlap_diff(nds, left, right);
-	default:
-	    nerr(nds->nss, "NIRT diff error: unknown segment type: %d\n", left->type);
-	    return 0;
-    }
+    if (std::isnan(left) || std::isnan(right)) return std::isnan(left) && std::isnan(right);
+    if (std::isinf(left) || std::isinf(right))
+	return std::isinf(left) && std::isinf(right) && std::signbit(left) == std::signbit(right);
+    return std::fabs(left - right) <= tolerance;
 }
 
-
-class diff_segment {
-    public:
-	bool done;
-	n_origin_t origin;
-	n_seg_t type;
-	nirt_seg *seg;
-	std::pair<long, long> trans_start = {LONG_MAX, LONG_MAX};
-	std::pair<long, long> trans_end = {LONG_MAX, LONG_MAX};
-	struct nirt_diff_state *nds;
-
-	diff_segment()
-	{
-	    done = false;
-	    seg = NULL;
-	    nds = NULL;
-	}
-
-	diff_segment(const diff_segment &other)
-	{
-	    done = other.done;
-	    origin = other.origin;
-	    type = other.type;
-	    seg = other.seg;
-	    trans_start = other.trans_start;
-	    trans_end = other.trans_end;
-	}
-
-	bool operator<(diff_segment &other) const
-	{
-	    if ((type == NIRT_SEG_HIT) && (other.type != NIRT_SEG_HIT)) {
-		return true;
-	    }
-	    if ((type != NIRT_SEG_HIT) && (other.type == NIRT_SEG_HIT)) {
-		return false;
-	    }
-	    if ((type == NIRT_SEG_OVLP) && (other.type != NIRT_SEG_OVLP)) {
-		return true;
-	    }
-	    if ((type != NIRT_SEG_OVLP) && (other.type == NIRT_SEG_OVLP)) {
-		return false;
-	    }
-	    return (seg < other.seg);
-	}
-
-
-	// Define an equality check that doesn't involve the origin type and
-	// uses geometry tolerances.
-	bool operator==(diff_segment &other) const
-	{
-	    if (type != other.type) {
-		return false;
-	    }
-	    if (trans_start != other.trans_start) {
-		return false;
-	    }
-	    if (trans_end != other.trans_end) {
-		return false;
-	    }
-	    return _nirt_segs_diff(nds, seg, other.seg);
-	}
-
-	diff_segment& operator=(const diff_segment &other)
-	{
-	    done = other.done;
-	    origin = other.origin;
-	    type = other.type;
-	    seg = other.seg;
-	    trans_start = other.trans_start;
-	    trans_end = other.trans_end;
-	    return *this;
-	}
-};
-
-class segment_bin {
-    public:
-	std::vector<diff_segment> left;
-	std::vector<diff_segment> right;
-	half_segment *start;
-	half_segment *end;
-};
-
-// If we have a lot of small segments (i.e. nearby points) and large distance
-// tolerances, we need to be able to decide when points are the same within
-// tolerance.  Fuzziness of error bars around points means we're going to have
-// to make some sort of binning decision, which needs to be consistent across
-// multiple decisions.
-//
-// The intent here is to use the distance delta tolerance to trim the supplied
-// distance's digits down and center the point between the two closest "steps"
-// of the order of the tolerance along the ray.  We'll still use NEAR_EQUAL for
-// comparisons, but after pre-processing according to the below procedure
-// everything should be clamped away from the edges of the bin ranges.
-//
-// Once we're within a bin, points within that bin will be resolved only
-// against other points in the same bin.  That means points which land on the
-// edge of a bin near a point in another bin won't be identified as being the
-// same despite being within tolerance (even if there is no nearby point
-// actually in the shared bin), but some such partitioning is inevitable if we
-// want to avoid the classic three point problem:
-//
-//                                A - B - C
-//
-// where A is within tol of B and B is within tol of C, but A is not within
-// tol of C.  We can only do EITHER A == B or B == C: A == B == C would imply
-// A == C which is not true.
-//
-// This is a basic alternative to a full-fledged decision tree implementation.
-std::pair<long, long>
-dist_bin(double dist, double dist_tol)
+bool
+near_vector(const fastf_t *left, const fastf_t *right, double tolerance)
 {
-    bu_log("dist: %.15f\n", dist);
-
-    // Get the exponent of the base 10 tolerance number (i.e. how may orders).
-    int tolexp = (int)std::floor(std::log10(std::fabs(dist_tol)));
-
-    if (abs(tolexp) > 12) {
-	// Either a super large or super small tolerance - don't bin?
-	return std::make_pair(LONG_MAX, LONG_MAX);
-    }
-
-    // Do the same for the distance value
-    int distexp = (int)std::floor(std::log10(std::fabs(dist)));
-
-    // If the tolerance is large compared to the value, clamp
-    if (abs(tolexp) > (distexp)) {
-	distexp = 0;
-    }
-
-    // Break the distance into larger and smaller components.  We'll need to
-    // shift the value to truncate its significant digits, and we store the
-    // larger component of the distance separately so we can do so with greater
-    // safety in case the necessary shift would make for a very large number.
-    double dmult = std::pow(10, (abs(distexp) - abs(tolexp)));
-    long dA = std::trunc(dist/dmult)*dmult;
-    double dB = dist - dA;
-
-    // Now, find out how many digits we need to shift the distance left to
-    // truncate it at dist_tol precision
-    double tmult = std::pow(10, tolexp);
-
-    // Shift and truncate the smaller portion of the distance
-    long d1 = std::trunc(dB/tmult/10) * 10;
-
-    // Add half the bin range to shift the new number into the
-    // middle of a bin.
-    long d2 = d1 + 5;
-
-    // Reassemble the new binned distance value
-    double dbinned = dA +  d2*tmult;
-
-    // Debugging
-    double b1 = dA + d1 * tmult;
-    double b2 = dA + d1 * tmult + 1*std::pow(10,tolexp);
-    bu_log("dist   : %.15f, tol: %15f\n", dist, dist_tol);
-    bu_log("dA: %ld, dB: %.15f, d1: %ld, d2: %ld\n", dA, dB, d1, d2);
-    bu_log("bin1: %.15f, dist - bin1: %.15f, bin2: %.15f, bin2 - dist: %.15f\n", b1, dist - b1, b2, b2 - dist);
-    bu_log("dbinned: %.15f, delta: %.15f\n", dbinned, fabs(dist - dbinned));
-
-    return std::make_pair(dA,d2);
+    return near_number(left[X], right[X], tolerance) &&
+	near_number(left[Y], right[Y], tolerance) &&
+	near_number(left[Z], right[Z], tolerance);
 }
 
-
-int
-_nirt_segs_analyze(struct nirt_diff_state *nds)
+bool
+near_transform(const std::array<double, ELEMENTS_PER_MAT> &left,
+	const std::array<double, ELEMENTS_PER_MAT> &right, double tolerance)
 {
-    std::vector<struct nirt_diff_ray_state> &dfs = nds->rays;
-    for (size_t i = 0; i < dfs.size(); i++) {
-	struct nirt_diff_ray_state *rstate = &(dfs[i]);
-	std::map<long, std::map<long, std::map<n_transition_t, std::set<half_segment>>>> ordered_transitions;
-	std::map<long, std::map<long, std::vector<diff_segment>>> ordered_subsegments;
+    for (size_t i = 0; i < left.size(); ++i)
+	if (!near_number(left[i], right[i], tolerance)) return false;
+    return true;
+}
 
-	std::pair<long, long> key;
-	// Map the segments into ordered transitions
-	for (size_t j = 0; j < rstate->old_segs.size(); j++) {
-	    nirt_seg *curr = &rstate->old_segs[j];
-	    half_segment in_seg;
-	    in_seg.dist = DIST_PNT_PNT(rstate->orig, curr->in);
-	    in_seg.origin = NIRT_LEFT;
-	    in_seg.type = NIRT_T_IN;
-	    in_seg.seg = curr;
-	    in_seg.obliq = curr->obliq_in;
-	    in_seg.nds = nds;
-	    key = dist_bin(in_seg.dist, nds->dist_tol);
-	    ordered_transitions[key.first][key.second][NIRT_T_IN].insert(in_seg);
+bool
+same_boundary_source(const boundary_source &left, const boundary_source &right,
+	double tolerance)
+{
+    if (!left.present || !right.present) return true;
+    return left.name == right.name && left.surface == right.surface &&
+	near_transform(left.transform, right.transform, tolerance);
+}
 
-	    half_segment out_seg;
-	    out_seg.dist = DIST_PNT_PNT(rstate->orig, curr->out);
-	    out_seg.origin = NIRT_LEFT;
-	    out_seg.type = NIRT_T_OUT;
-	    out_seg.seg = curr;
-	    out_seg.obliq = curr->obliq_out;
-	    out_seg.nds = nds;
-	    key = dist_bin(out_seg.dist, nds->dist_tol);
-	    ordered_transitions[key.first][key.second][NIRT_T_OUT].insert(out_seg);
+bool
+same_segment(const shot_segment &left, const shot_segment &right, double tolerance)
+{
+    if (left.type != right.type || left.name != right.name) return false;
+    if (left.type == segment_type::partition) return true;
+    if (left.geometry_valid != right.geometry_valid) return false;
+    return near_transform(left.transform, right.transform, tolerance);
+}
+
+std::string
+segment_label(const shot_segment &segment)
+{
+    return (segment.type == segment_type::partition ? "region " : "primitive ") + segment.name;
+}
+
+std::vector<const shot_segment *>
+active_segments(const std::vector<shot_segment> &segments, double distance)
+{
+    std::vector<const shot_segment *> active;
+    for (const shot_segment &segment : segments)
+	if (distance > segment.in_dist && distance < segment.out_dist) active.push_back(&segment);
+    return active;
+}
+
+bool
+same_active_set(const std::vector<const shot_segment *> &left,
+	const std::vector<const shot_segment *> &right, double tolerance)
+{
+    if (left.size() != right.size()) return false;
+    std::vector<bool> used(right.size(), false);
+    for (const shot_segment *left_segment : left) {
+	bool found = false;
+	for (size_t i = 0; i < right.size(); ++i) {
+	    if (!used[i] && same_segment(*left_segment, *right[i], tolerance)) {
+		used[i] = true;
+		found = true;
+		break;
+	    }
 	}
-	for (size_t j = 0; j < rstate->old_segs.size(); j++) {
-	    nirt_seg *curr = &rstate->new_segs[j];
-	    half_segment in_seg;
-	    in_seg.dist = DIST_PNT_PNT(rstate->orig, curr->in);
-	    in_seg.origin = NIRT_RIGHT;
-	    in_seg.type = NIRT_T_IN;
-	    in_seg.seg = curr;
-	    in_seg.obliq = curr->obliq_in;
-	    in_seg.nds = nds;
-	    key = dist_bin(in_seg.dist, nds->dist_tol);
-	    ordered_transitions[key.first][key.second][NIRT_T_IN].insert(in_seg);
+	if (!found) return false;
+    }
+    return true;
+}
 
-	    half_segment out_seg;
-	    out_seg.dist = DIST_PNT_PNT(rstate->orig, curr->out);
-	    out_seg.origin = NIRT_RIGHT;
-	    out_seg.type = NIRT_T_OUT;
-	    out_seg.seg = curr;
-	    out_seg.obliq = curr->obliq_out;
-	    out_seg.nds = nds;
-	    key = dist_bin(out_seg.dist, nds->dist_tol);
-	    ordered_transitions[key.first][key.second][NIRT_T_OUT].insert(out_seg);
+std::string
+active_labels(const std::vector<const shot_segment *> &segments)
+{
+    if (segments.empty()) return "empty";
+    std::vector<std::string> labels;
+    for (const shot_segment *segment : segments) labels.push_back(segment_label(*segment));
+    std::sort(labels.begin(), labels.end());
+    std::ostringstream output;
+    for (size_t i = 0; i < labels.size(); ++i) {
+	if (i) output << ", ";
+	output << labels[i];
+    }
+    return output.str();
+}
+
+std::string
+distance_label(double distance)
+{
+    std::ostringstream output;
+    output << std::setprecision(17) << distance;
+    return output.str();
+}
+
+std::vector<boundary_group>
+make_boundaries(const std::vector<shot_segment> &segments)
+{
+    std::vector<std::pair<double, boundary_event>> events;
+    for (const shot_segment &segment : segments) {
+	events.push_back({segment.in_dist, {&segment, true}});
+	events.push_back({segment.out_dist, {&segment, false}});
+    }
+    std::sort(events.begin(), events.end(), [](const auto &left, const auto &right) {
+	return left.first < right.first;
+    });
+
+    std::vector<boundary_group> groups;
+    for (const auto &event : events) {
+	const double scale = std::max({1.0, std::fabs(event.first),
+		groups.empty() ? 1.0 : std::fabs(groups.back().distance)});
+	if (groups.empty() || std::fabs(event.first - groups.back().distance) >
+		std::numeric_limits<double>::epsilon() * scale * 8.0) {
+	    groups.push_back({event.first, {}});
 	}
-	std::map<long, std::map<long, std::map<n_transition_t, std::set<half_segment>>>>::iterator o_it;
-	std::vector<diff_segment> *prev_subsegs = NULL;
-	for (o_it = ordered_transitions.begin(); o_it != ordered_transitions.end(); o_it++) {
-	    std::cout << o_it->first;
-	    std::map<long, std::map<n_transition_t, std::set<half_segment>>> &l2 = o_it->second;
-	    std::map<long, std::map<n_transition_t, std::set<half_segment>>>::iterator l2_it;
-	    for (l2_it = l2.begin(); l2_it != l2.end(); l2_it++) {
-		std::pair<long, long> tkey = std::make_pair(o_it->first, l2_it->first);
-		std::cout << "  " << l2_it->first << ":\n";
-		// If we're in the bin, the points are (basically) the same within tolerance. At the same point,
-		// out hits are processed first
-		std::map<n_transition_t, std::set<half_segment>> &l3 = l2_it->second;
-		std::map<n_transition_t, std::set<half_segment>>::reverse_iterator l3_it;
-		for (l3_it = l3.rbegin(); l3_it != l3.rend(); l3_it++) {
-		    std::vector<diff_segment> new_subsegs;
+	groups.back().events.push_back(event.second);
+    }
+    return groups;
+}
 
-		    // At any given transition point, all segments active in the
-		    // previous transition with an OUT point in the current bin are
-		    // terminated and stored.  If any prior segment does not have
-		    // an OUT point corresponding to the current transition bin the
-		    // prior segment is still terminated and stored, but a new
-		    // segment of the same type is started at the center bin point.
-		    // Any IN points in the transition bin also start new segment
-		    // definitions.  OUT points will start gap segments, and IN points
-		    // will terminate them.
-		    if (prev_subsegs) {
-			for (size_t ps = 0; ps < prev_subsegs->size(); ps++) {
-			    diff_segment &pseg = (*prev_subsegs)[ps];
-			    pseg.nds = nds;
-			    if (pseg.done) continue;
-			    pseg.trans_end = tkey;
-			    // If we have a nirt_seg being broken up by a
-			    // transition point from the other side we need to
-			    // special-case the subsegment creation
-			    if (pseg.type == NIRT_SEG_HIT || pseg.type == NIRT_SEG_OVLP) {
-				double dist = DIST_PNT_PNT(rstate->orig, (*prev_subsegs)[ps].seg->out);
-				std::pair<long, long> out_key = dist_bin(dist, nds->dist_tol);
-				if (out_key != tkey) {
-				    // Not ending an existing nirt_seg here - add new diff_segment of same type
-				    // with same origin, but with new start key
-				    diff_segment cseg = pseg;
-				    cseg.trans_start = tkey;
-				    new_subsegs.push_back(cseg);
-				    std::cout << "INFO: existing seg not closed\n";
-				}
-			    }
-			}
-		    }
-
-		    std::set<const half_segment *> hseg_ptrs;
-
-		    std::set<half_segment> &hsegs = l3_it->second;
-		    std::set<half_segment>::iterator h_it;
-		    for (h_it = hsegs.begin(); h_it != hsegs.end(); h_it++) {
-			hseg_ptrs.insert(&(*h_it));
-		    }
-
-		    std::string ttype = (l3_it->first == NIRT_T_IN) ? std::string("NIRT_T_IN") : std::string("NIRT_T_OUT");
-		    std::cout << "   " << ttype << ":" << hsegs.size() << "\n";
-
-
-		    // With all segments defined in this fashion, they can be
-		    // indexed by their starting transition bin only - they are all
-		    // defined to end at the next transition point and segment
-		    // differencing can be handled locally.  As the transitions are
-		    // walked, the segments starting at each transition can be found
-		    // using a map container similar to the transition container with
-		    // the same dual-long key indexing to assemble an overall diff report
-		    // that is distance ordered.
-		    //
-		    // TODO - think about what to do for the case where the IN
-		    // and OUT points of a segment are both in the same bin.
-		    // In that case do we have no segment - its length is below
-		    // tolerance - or do we define a degenerate segment so we
-		    // can still report in the diff if we have an unmatched
-		    // region_id or some such in the hits?  My initial though is
-		    // we need the degenerate segment.  Regardless we'll
-		    // need to check for it, since if we're processing OUT hits
-		    // first we may encounter a case where an OUT hit has no
-		    // corresponding segment in any previous logic and we need
-		    // to hunt up the corresponding in hit in the current bin to
-		    // prevent the assembly logic from getting confused.
-		    while (hseg_ptrs.size()) {
-			const half_segment *h = *(hseg_ptrs.begin());
-			hseg_ptrs.erase(hseg_ptrs.begin());
-			if (h->type == NIRT_T_OUT) {
-			    bool paired = false;
-
-			    if (prev_subsegs) {
-				// If we have an out hit, check it against prev_subsegs to see if it
-				// terminates one of them.
-				for (size_t ps = 0; ps < prev_subsegs->size(); ps++) {
-				    diff_segment &pseg = (*prev_subsegs)[ps];
-				    // Don't need to check origins in this case - only the exact nirt_seg
-				    // will match in this test
-				    if (pseg.seg == h->seg) {
-					paired = true;
-				    }
-				}
-			    }
-
-			    // If it doesn't terminate one of them, check to see if it terminates
-			    // an IN point in the current bin
-			    const half_segment *h_lin = NULL;
-			    if (!paired) {
-				std::set<const half_segment *>::iterator hp_it;
-				for (hp_it = hseg_ptrs.begin(); hp_it != hseg_ptrs.end(); hp_it++) {
-				    const half_segment *hc = *hp_it;
-				    // Don't need to check origins in this case - only the exact nirt_seg
-				    // will match in this test
-				    if (h->seg == hc->seg) {
-					// Pairing in bin - make degen segment
-					std::cout << "degen seg\n";
-					h_lin = hc;
-					paired = true;
-				    }
-				}
-			    }
-			    if (paired && !h_lin) {
-				// Standard case - out closing a previous seg.  This does not
-				// require the introduction of a new segment
-				std::cout << "closed prev seg\n";
-			    }
-			    if (paired && h_lin) {
-				// Degen case - in and out pairing within bin.  We must introduce
-				// a new degenerate segment with both this in and out point, and
-				// remove the in point from the working set.
-				std::cout << "degen seg\n";
-				diff_segment cseg;
-				cseg.trans_start = tkey;
-				cseg.trans_end = tkey;
-				cseg.origin = h_lin->origin;
-				cseg.type = (h_lin->seg->type == NIRT_OVERLAP_SEG) ? NIRT_SEG_OVLP : NIRT_SEG_HIT;
-				cseg.seg = h_lin->seg;
-				new_subsegs.push_back(cseg);
-
-			    }
-			    if (!paired) {
-				// Error - every out point must have an in point.
-				std::cout << "error\n";
-			    }
-			}
-			if (h->type == NIRT_T_IN) {
-			    // In points always start new segment
-			    std::cout << "new in seg\n";
-			    diff_segment cseg;
-			    cseg.trans_start = tkey;
-			    cseg.origin = h->origin;
-			    cseg.type = (h->seg->type == NIRT_OVERLAP_SEG) ? NIRT_SEG_OVLP : NIRT_SEG_HIT;
-			    cseg.seg = h->seg;
-			    new_subsegs.push_back(cseg);
-			}
-		    }
-		    //
-		    // Transitions are compared first (is a point only defined left or right,
-		    // do the obliquities match?) then the sub-segments associated with that
-		    // transition (more extensive criteria - region info, names, overlaps, etc.
-		    // that define most of the reporting differences.)
-		    ordered_subsegments[tkey.first][tkey.second] = new_subsegs;
-		    prev_subsegs = &(ordered_subsegments[tkey.first][tkey.second]);
+std::vector<merged_boundary>
+merge_boundaries(const std::vector<boundary_group> &left,
+	const std::vector<boundary_group> &right, double tolerance)
+{
+    const size_t columns = right.size() + 1;
+    std::vector<boundary_alignment_cost> costs((left.size() + 1) * columns);
+    auto cell = [&](size_t left_index, size_t right_index) -> boundary_alignment_cost & {
+	return costs[left_index * columns + right_index];
+    };
+    auto improves = [](const boundary_alignment_cost &candidate, const boundary_alignment_cost &current) {
+	return candidate.unmatched < current.unmatched ||
+	    (candidate.unmatched == current.unmatched && candidate.distance < current.distance);
+    };
+    cell(0, 0) = {0, 0.0, boundary_alignment::none};
+    for (size_t left_index = 0; left_index <= left.size(); ++left_index) {
+	for (size_t right_index = 0; right_index <= right.size(); ++right_index) {
+	    const boundary_alignment_cost current = cell(left_index, right_index);
+	    if (current.unmatched == std::numeric_limits<size_t>::max()) continue;
+	    if (left_index < left.size()) {
+		boundary_alignment_cost candidate = {current.unmatched + 1, current.distance, boundary_alignment::left_only};
+		if (improves(candidate, cell(left_index + 1, right_index)))
+		    cell(left_index + 1, right_index) = candidate;
+	    }
+	    if (right_index < right.size()) {
+		boundary_alignment_cost candidate = {current.unmatched + 1, current.distance, boundary_alignment::right_only};
+		if (improves(candidate, cell(left_index, right_index + 1)))
+		    cell(left_index, right_index + 1) = candidate;
+	    }
+	    if (left_index < left.size() && right_index < right.size()) {
+		const double delta = std::fabs(left[left_index].distance - right[right_index].distance);
+		if (delta <= tolerance) {
+		    boundary_alignment_cost candidate = {current.unmatched, current.distance + delta, boundary_alignment::match};
+		    if (improves(candidate, cell(left_index + 1, right_index + 1)))
+			cell(left_index + 1, right_index + 1) = candidate;
 		}
 	    }
 	}
     }
 
+    std::vector<merged_boundary> merged;
+    size_t left_index = left.size();
+    size_t right_index = right.size();
+    while (left_index || right_index) {
+	switch (cell(left_index, right_index).step) {
+	    case boundary_alignment::match:
+		--left_index;
+		--right_index;
+		merged.push_back({0.5 * (left[left_index].distance + right[right_index].distance),
+		    &left[left_index], &right[right_index]});
+		break;
+	    case boundary_alignment::left_only:
+		--left_index;
+		merged.push_back({left[left_index].distance, &left[left_index], nullptr});
+		break;
+	    case boundary_alignment::right_only:
+		--right_index;
+		merged.push_back({right[right_index].distance, nullptr, &right[right_index]});
+		break;
+	    default:
+		return {};
+	}
+    }
+    std::reverse(merged.begin(), merged.end());
+    std::stable_sort(merged.begin(), merged.end(), [](const merged_boundary &first,
+		const merged_boundary &second) { return first.distance < second.distance; });
+    return merged;
+}
+
+bool
+same_boundary_events(const boundary_group &left, const boundary_group &right,
+	double geometry_tolerance, double normal_tolerance, bool compare_normals,
+	bool compare_sources)
+{
+    if (left.events.size() != right.events.size()) return false;
+    std::vector<bool> used(right.events.size(), false);
+    for (const boundary_event &left_event : left.events) {
+	bool found = false;
+	for (size_t i = 0; i < right.events.size(); ++i) {
+	    const boundary_event &right_event = right.events[i];
+	    if (used[i] || left_event.entering != right_event.entering ||
+		!same_segment(*left_event.segment, *right_event.segment, geometry_tolerance)) continue;
+	    if (left_event.segment->type == segment_type::primitive) {
+		const int left_surface = left_event.entering ? left_event.segment->in_surfno : left_event.segment->out_surfno;
+		const int right_surface = right_event.entering ? right_event.segment->in_surfno : right_event.segment->out_surfno;
+		if (left_surface != right_surface) continue;
+	    } else if (compare_sources) {
+		const boundary_source &left_source = left_event.entering ?
+		    left_event.segment->in_source : left_event.segment->out_source;
+		const boundary_source &right_source = right_event.entering ?
+		    right_event.segment->in_source : right_event.segment->out_source;
+		if (!same_boundary_source(left_source, right_source, geometry_tolerance)) continue;
+	    }
+	    if (compare_normals && left_event.segment->geometry_valid && right_event.segment->geometry_valid) {
+		const fastf_t *left_normal = left_event.entering ? left_event.segment->in_normal : left_event.segment->out_normal;
+		const fastf_t *right_normal = right_event.entering ? right_event.segment->in_normal : right_event.segment->out_normal;
+		if (!near_vector(left_normal, right_normal, normal_tolerance)) continue;
+	    }
+	    used[i] = true;
+	    found = true;
+	    break;
+	}
+	if (!found) return false;
+    }
+    return true;
+}
+
+std::string
+boundary_labels(const boundary_group *group, bool compare_normals)
+{
+    if (!group) return "none";
+    std::vector<std::string> labels;
+    for (const boundary_event &event : group->events) {
+	std::ostringstream label;
+	label << (event.entering ? "enter " : "exit ") << segment_label(*event.segment);
+	if (event.segment->type == segment_type::primitive) {
+	    label << " surface=" << (event.entering ? event.segment->in_surfno : event.segment->out_surfno);
+	} else {
+	    const boundary_source &source = event.entering ?
+		event.segment->in_source : event.segment->out_source;
+	    if (source.present)
+		label << " source=primitive " << source.name << " surface=" << source.surface;
+	}
+	if (compare_normals) {
+	    if (event.segment->geometry_valid) {
+		const fastf_t *normal = event.entering ? event.segment->in_normal : event.segment->out_normal;
+		label << " normal=(" << std::setprecision(17) << normal[X] << ' '
+		      << normal[Y] << ' ' << normal[Z] << ')';
+	    } else {
+		label << " normal=unavailable";
+	    }
+	}
+	labels.push_back(label.str());
+    }
+    std::sort(labels.begin(), labels.end());
+    std::ostringstream output;
+    for (size_t i = 0; i < labels.size(); ++i) {
+	if (i) output << ", ";
+	output << labels[i];
+    }
+    return output.str();
+}
+
+bool
+boundary_transforms_differ(const boundary_group &left, const boundary_group &right,
+	double tolerance)
+{
+    for (const boundary_event &left_event : left.events) {
+	const boundary_source &left_source = left_event.entering ?
+	    left_event.segment->in_source : left_event.segment->out_source;
+	const auto *left_transform = left_event.segment->type == segment_type::primitive ?
+	    &left_event.segment->transform : (left_source.present ? &left_source.transform : nullptr);
+	if (!left_transform) continue;
+	bool identity_found = false;
+	bool equal_transform_found = false;
+	for (const boundary_event &right_event : right.events) {
+	    if (left_event.entering != right_event.entering ||
+		left_event.segment->type != right_event.segment->type ||
+		left_event.segment->name != right_event.segment->name) continue;
+	    const boundary_source &right_source = right_event.entering ?
+		right_event.segment->in_source : right_event.segment->out_source;
+	    if (left_event.segment->type == segment_type::partition &&
+		(!right_source.present || left_source.name != right_source.name)) continue;
+	    identity_found = true;
+	    const auto &right_transform = left_event.segment->type == segment_type::primitive ?
+		right_event.segment->transform : right_source.transform;
+	    if (near_transform(*left_transform, right_transform, tolerance)) {
+		equal_transform_found = true;
+		break;
+	    }
+	}
+	if (identity_found && !equal_transform_found) return true;
+    }
+    return false;
+}
+
+void
+compare_layer(diff_result &result, const char *layer,
+	const std::vector<shot_segment> &left_segments,
+	const std::vector<shot_segment> &right_segments, double distance_tolerance,
+	double normal_tolerance, bool compare_normals, bool compare_sources)
+{
+    const std::vector<boundary_group> left_boundaries = make_boundaries(left_segments);
+    const std::vector<boundary_group> right_boundaries = make_boundaries(right_segments);
+    const std::vector<merged_boundary> boundaries = merge_boundaries(left_boundaries, right_boundaries,
+	distance_tolerance);
+
+    for (const merged_boundary &boundary : boundaries) {
+	if (boundary.left && boundary.right &&
+	    same_boundary_events(*boundary.left, *boundary.right, distance_tolerance,
+		normal_tolerance, compare_normals, compare_sources)) continue;
+	result.different = true;
+	std::ostringstream line;
+	if (boundary.left && boundary.right) {
+	    line << layer << " transition near " << distance_label(boundary.distance)
+		 << ": left at " << distance_label(boundary.left->distance) << " {"
+		 << boundary_labels(boundary.left, compare_normals) << "}, right at "
+		 << distance_label(boundary.right->distance) << " {"
+		 << boundary_labels(boundary.right, compare_normals) << '}';
+	    if (boundary_transforms_differ(*boundary.left, *boundary.right, distance_tolerance))
+		line << " (transform differs)";
+	} else {
+	    line << layer << " transition at " << distance_label(boundary.distance)
+		 << ": left {" << boundary_labels(boundary.left, compare_normals)
+		 << "}, right {" << boundary_labels(boundary.right, compare_normals) << '}';
+	}
+	result.lines.push_back(line.str());
+    }
+
+    struct interval_difference {
+	double start;
+	double end;
+	std::string left;
+	std::string right;
+    };
+    std::vector<interval_difference> intervals;
+    for (size_t i = 1; i < boundaries.size(); ++i) {
+	const double start = boundaries[i - 1].distance;
+	const double end = boundaries[i].distance;
+	if (!(end > start)) continue;
+	const double midpoint = start + 0.5 * (end - start);
+	const auto left_active = active_segments(left_segments, midpoint);
+	const auto right_active = active_segments(right_segments, midpoint);
+	if (same_active_set(left_active, right_active, distance_tolerance)) continue;
+	const std::string left_label = active_labels(left_active);
+	const std::string right_label = active_labels(right_active);
+	if (!intervals.empty() && intervals.back().left == left_label &&
+	    intervals.back().right == right_label && EQUAL(intervals.back().end, start)) {
+	    intervals.back().end = end;
+	} else {
+	    intervals.push_back({start, end, left_label, right_label});
+	}
+    }
+    for (const interval_difference &interval : intervals) {
+	result.different = true;
+	std::ostringstream line;
+	line << layer << " interval [" << distance_label(interval.start) << ", "
+	     << distance_label(interval.end) << "]: left {" << interval.left
+	     << "}, right {" << interval.right << '}';
+	result.lines.push_back(line.str());
+    }
+}
+
+diff_result
+compare_shots(const shot_record &left, const shot_record &right, double distance_tolerance,
+	double normal_tolerance, bool compare_normals, bool compare_partitions,
+	bool compare_primitives, bool compare_sources)
+{
+    diff_result result;
+    if (!near_vector(left.origin, right.origin, distance_tolerance) ||
+	!near_vector(left.direction, right.direction, distance_tolerance)) {
+	result.different = true;
+	result.lines.push_back("ray origin or direction differs");
+    }
+    if (compare_partitions)
+	compare_layer(result, "partition", left.partitions, right.partitions,
+		distance_tolerance, normal_tolerance, compare_normals, compare_sources);
+    if (compare_primitives)
+	compare_layer(result, "primitive", left.primitives, right.primitives,
+		distance_tolerance, normal_tolerance, compare_normals, true);
+    return result;
+}
+
+double
+ray_parameter(const fastf_t *point, const fastf_t *origin, const fastf_t *direction)
+{
+    vect_t delta;
+    VSUB2(delta, point, origin);
+    const double denominator = VDOT(direction, direction);
+    return ZERO(denominator) ? 0.0 : VDOT(delta, direction) / denominator;
+}
+
+} // namespace
+
+struct nirt_diff_state {
+    struct nirt_state *nss = nullptr;
+    std::vector<shot_source> sources;
+    std::vector<shot_pair> pairs;
+    std::vector<nirt_seg> live_segments;
+    size_t selected = 0;
+    double distance_tolerance = BN_TOL_DIST;
+    double normal_tolerance = BN_TOL_DIST;
+    bool compare_normals = true;
+    bool compare_partitions = true;
+    bool compare_primitives = true;
+    bool capturing_live = false;
+};
+
+namespace {
+
+bool
+read_pair(nirt_diff_state *state, size_t index, shot_record &left, shot_record &right,
+	std::string &error)
+{
+    if (index >= state->pairs.size()) {
+	error = "shot index is out of range";
+	return false;
+    }
+    const shot_pair &pair = state->pairs[index];
+    if (pair.left == NO_SHOT || pair.right == NO_SHOT) {
+	error = "shot is absent from one input";
+	return false;
+    }
+    return read_shot(state->sources[0], pair.left, left, error) &&
+	read_shot(state->sources[1], pair.right, right, error);
+}
+
+bool
+pair_records(nirt_diff_state *state, size_t index, shot_record &left, shot_record &right,
+	std::string &error)
+{
+    if (state->sources.size() == 2) return read_pair(state, index, left, right, error);
+    if (index >= state->pairs.size() || state->pairs[index].left == NO_SHOT) {
+	error = "shot index is out of range";
+	return false;
+    }
+    return read_shot(state->sources[0], state->pairs[index].left, left, error);
+}
+
+void
+build_pairs(nirt_diff_state *state)
+{
+    state->pairs.clear();
+    if (state->sources.empty()) return;
+    const shot_source &left = state->sources[0];
+    for (size_t i = 0; i < left.keys.size(); ++i) {
+	shot_pair pair;
+	pair.left = i;
+	if (state->sources.size() == 2) {
+	    const auto found = state->sources[1].positions.find(left.keys[i]);
+	    if (found != state->sources[1].positions.end()) pair.right = found->second;
+	}
+	state->pairs.push_back(pair);
+    }
+    if (state->sources.size() != 2) return;
+    const shot_source &right = state->sources[1];
+    for (size_t i = 0; i < right.keys.size(); ++i) {
+	if (left.positions.find(right.keys[i]) == left.positions.end())
+	    state->pairs.push_back({NO_SHOT, i});
+    }
+}
+
+shot_record
+live_record(const nirt_diff_state *state, const shot_record &reference)
+{
+    shot_record shot;
+    VMOVE(shot.origin, reference.origin);
+    VMOVE(shot.direction, reference.direction);
+    for (const nirt_seg &captured : state->live_segments) {
+	if (captured.type != NIRT_PARTITION_SEG) continue;
+	shot_segment segment;
+	segment.name = captured.path_name;
+	segment.in_dist = ray_parameter(captured.in, shot.origin, shot.direction);
+	segment.out_dist = ray_parameter(captured.out, shot.origin, shot.direction);
+	VMOVE(segment.in, captured.in);
+	VMOVE(segment.out, captured.out);
+	VMOVE(segment.in_normal, captured.nm_in);
+	VMOVE(segment.out_normal, captured.nm_out);
+	segment.in_surfno = captured.surf_num_in;
+	segment.out_surfno = captured.surf_num_out;
+	shot.partitions.push_back(std::move(segment));
+    }
+    return shot;
+}
+
+bool
+replay_shot(nirt_diff_state *state, const shot_record &shot, std::string &error)
+{
+    struct nirt_state *nss = state->nss;
+    if (!_nirt_get_rtip(nss)) {
+	error = "no active geometry is available";
+	return false;
+    }
+    if (nss->i->need_reprep && _nirt_raytrace_prep(nss)) {
+	error = "raytrace preparation failed";
+	return false;
+    }
+    nss->i->ap->a_rt_i = _nirt_get_rtip(nss);
+    nss->i->ap->a_resource = _nirt_get_resource(nss);
+    VMOVE(nss->i->vals->orig, shot.origin);
+    VMOVE(nss->i->vals->dir, shot.direction);
+    VMOVE(nss->i->ap->a_ray.r_pt, shot.origin);
+    VMOVE(nss->i->ap->a_ray.r_dir, shot.direction);
+    _nirt_targ2grid(nss);
+    _nirt_dir2ae(nss);
+
+    nirt_fmt_state saved_format = nss->i->fmt;
+    nss->i->fmt.clear();
+    state->live_segments.clear();
+    state->capturing_live = true;
+    _nirt_init_ovlp(nss);
+    (void)rt_shootray(nss->i->ap);
+    state->capturing_live = false;
+    nss->i->fmt = std::move(saved_format);
+    return true;
+}
+
+void
+print_report(nirt_diff_state *state, size_t index, const diff_result &result)
+{
+    nout(state->nss, "shot %zu: %s\n", index, result.different ? "different" : "equal");
+    for (const std::string &line : result.lines) nout(state->nss, "%s\n", line.c_str());
+}
+
+diff_result
+evaluate_pair(nirt_diff_state *state, size_t index, std::string &error)
+{
+    diff_result result;
+    if (index >= state->pairs.size()) {
+	error = "shot index is out of range";
+	return result;
+    }
+    const shot_pair &pair = state->pairs[index];
+    if (pair.left == NO_SHOT || (state->sources.size() == 2 && pair.right == NO_SHOT)) {
+	result.different = true;
+	result.lines.push_back(pair.left == NO_SHOT ? "shot is absent from left input" :
+		"shot is absent from right input");
+	return result;
+    }
+
+    shot_record left;
+    shot_record right;
+    if (!pair_records(state, index, left, right, error)) return result;
+    bool compare_primitives = state->compare_primitives;
+    if (state->sources.size() == 1) {
+	if (!replay_shot(state, left, error)) return result;
+	right = live_record(state, left);
+	compare_primitives = false;
+    }
+    return compare_shots(left, right, state->distance_tolerance, state->normal_tolerance,
+	state->compare_normals, state->compare_partitions, compare_primitives,
+	state->sources.size() == 2);
+}
+
+int
+diff_cmd_load(void *context, int argc, const char *argv[])
+{
+    nirt_diff_state *state = static_cast<nirt_diff_state *>(context);
+    if (argc < 2 || argc > 3) {
+	nerr(state->nss, "Usage: diff load file [file2]\n");
+	return -1;
+    }
+    std::vector<shot_source> sources(static_cast<size_t>(argc - 1));
+    std::string error;
+    for (int i = 1; i < argc; ++i) {
+	if (!index_source(sources[static_cast<size_t>(i - 1)], argv[i], error)) {
+	    nerr(state->nss, "diff load: %s\n", error.c_str());
+	    return -1;
+	}
+    }
+    if (sources.size() == 2 && sources[0].has_primitives != sources[1].has_primitives) {
+	nerr(state->nss, "diff load: inputs use incompatible primitive capture formats\n");
+	return -1;
+    }
+    state->sources = std::move(sources);
+    build_pairs(state);
+    state->selected = 0;
+    nout(state->nss, "loaded %zu shot%s from %zu file%s\n", state->pairs.size(),
+	state->pairs.size() == 1 ? "" : "s", state->sources.size(),
+	state->sources.size() == 1 ? "" : "s");
     return 0;
 }
 
+int
+diff_cmd_clear(void *context, int argc, const char **UNUSED(argv))
+{
+    nirt_diff_state *state = static_cast<nirt_diff_state *>(context);
+    if (argc != 1) {
+	nerr(state->nss, "Usage: diff clear\n");
+	return -1;
+    }
+    state->sources.clear();
+    state->pairs.clear();
+    state->live_segments.clear();
+    state->selected = 0;
+    return 0;
+}
+
+bool
+parse_index(const char *text, size_t &index)
+{
+    try {
+	size_t consumed = 0;
+	const unsigned long long value = std::stoull(text, &consumed);
+	if (consumed != std::string(text).size()) return false;
+	index = static_cast<size_t>(value);
+	return static_cast<unsigned long long>(index) == value;
+    } catch (const std::exception &) {
+	return false;
+    }
+}
+
+int
+diff_cmd_select(void *context, int argc, const char *argv[])
+{
+    nirt_diff_state *state = static_cast<nirt_diff_state *>(context);
+    size_t index = 0;
+    if (argc != 2 || !parse_index(argv[1], index) || index >= state->pairs.size()) {
+	nerr(state->nss, "Usage: diff select index\n");
+	return -1;
+    }
+    state->selected = index;
+    nout(state->nss, "selected shot %zu\n", index);
+    return 0;
+}
+
+int
+diff_cmd_step(void *context, int argc, const char **UNUSED(argv), bool forward)
+{
+    nirt_diff_state *state = static_cast<nirt_diff_state *>(context);
+    if (argc != 1 || state->pairs.empty()) {
+	nerr(state->nss, "diff: no loaded shots\n");
+	return -1;
+    }
+    if (forward) {
+	if (state->selected + 1 >= state->pairs.size()) {
+	    nerr(state->nss, "diff: already at the last shot\n");
+	    return -1;
+	}
+	++state->selected;
+    } else {
+	if (state->selected == 0) {
+	    nerr(state->nss, "diff: already at the first shot\n");
+	    return -1;
+	}
+	--state->selected;
+    }
+    nout(state->nss, "selected shot %zu\n", state->selected);
+    return 0;
+}
+
+int diff_cmd_next(void *context, int argc, const char *argv[])
+{
+    return diff_cmd_step(context, argc, argv, true);
+}
+
+int diff_cmd_previous(void *context, int argc, const char *argv[])
+{
+    return diff_cmd_step(context, argc, argv, false);
+}
+
+int
+diff_cmd_replay(void *context, int argc, const char **UNUSED(argv))
+{
+    nirt_diff_state *state = static_cast<nirt_diff_state *>(context);
+    if (argc != 1 || state->sources.empty() || state->selected >= state->pairs.size()) {
+	nerr(state->nss, "Usage: diff replay\n");
+	return -1;
+    }
+    const shot_pair &pair = state->pairs[state->selected];
+    const size_t source_index = pair.left != NO_SHOT ? 0 : 1;
+    const size_t shot_index = pair.left != NO_SHOT ? pair.left : pair.right;
+    shot_record shot;
+    std::string error;
+    if (!read_shot(state->sources[source_index], shot_index, shot, error) ||
+	!replay_shot(state, shot, error)) {
+	nerr(state->nss, "diff replay: %s\n", error.c_str());
+	return -1;
+    }
+    nout(state->nss, "replayed shot %zu\n", state->selected);
+    return 0;
+}
+
+int
+diff_cmd_report(void *context, int argc, const char *argv[])
+{
+    nirt_diff_state *state = static_cast<nirt_diff_state *>(context);
+    if (state->pairs.empty()) {
+	nerr(state->nss, "diff report: no loaded shots\n");
+	return -1;
+    }
+    size_t index = state->selected;
+    if (argc > 2 || (argc == 2 && !parse_index(argv[1], index)) || index >= state->pairs.size()) {
+	nerr(state->nss, "Usage: diff report [index]\n");
+	return -1;
+    }
+    std::string error;
+    const diff_result result = evaluate_pair(state, index, error);
+    if (!error.empty()) {
+	nerr(state->nss, "diff report: %s\n", error.c_str());
+	return -1;
+    }
+    state->selected = index;
+    print_report(state, index, result);
+    return 0;
+}
+
+std::string
+index_ranges(const std::vector<size_t> &indices)
+{
+    if (indices.empty()) return "none";
+    std::ostringstream output;
+    for (size_t begin = 0; begin < indices.size();) {
+	size_t end = begin;
+	while (end + 1 < indices.size() && indices[end + 1] == indices[end] + 1)
+	    ++end;
+	if (begin) output << ", ";
+	output << indices[begin];
+	if (end != begin) output << '-' << indices[end];
+	begin = end + 1;
+    }
+    return output.str();
+}
+
+int
+diff_cmd_list(void *context, int argc, const char *argv[])
+{
+    nirt_diff_state *state = static_cast<nirt_diff_state *>(context);
+    bool different_only = state->sources.size() == 2;
+    size_t limit = std::numeric_limits<size_t>::max();
+    int argument = 1;
+    if (argument < argc && (BU_STR_EQUAL(argv[argument], "all") ||
+	BU_STR_EQUAL(argv[argument], "different"))) {
+	different_only = BU_STR_EQUAL(argv[argument], "different");
+	++argument;
+    }
+    if (argument < argc && !parse_index(argv[argument++], limit)) {
+	nerr(state->nss, "Usage: diff list [all|different] [limit]\n");
+	return -1;
+    }
+    if (argument != argc || state->sources.empty()) {
+	nerr(state->nss, "Usage: diff list [all|different] [limit]\n");
+	return -1;
+    }
+    std::vector<size_t> listed_indices;
+    for (size_t i = 0; i < state->pairs.size() && listed_indices.size() < limit; ++i) {
+	if (different_only) {
+	    std::string error;
+	    const diff_result result = evaluate_pair(state, i, error);
+	    if (!error.empty()) {
+		nerr(state->nss, "diff list: %s\n", error.c_str());
+		return -1;
+	    }
+	    if (!result.different) continue;
+	    listed_indices.push_back(i);
+	    continue;
+	}
+	const shot_pair &pair = state->pairs[i];
+	const size_t source_index = pair.left != NO_SHOT ? 0 : 1;
+	const size_t shot_index = pair.left != NO_SHOT ? pair.left : pair.right;
+	shot_record shot;
+	std::string error;
+	if (!read_shot(state->sources[source_index], shot_index, shot, error)) {
+	    nerr(state->nss, "diff list: %s\n", error.c_str());
+	    return -1;
+	}
+	nout(state->nss, "%c%zu origin=(%.17g %.17g %.17g) direction=(%.17g %.17g %.17g)%s\n",
+	    i == state->selected ? '*' : ' ', i, V3ARGS(shot.origin), V3ARGS(shot.direction),
+	    pair.left == NO_SHOT ? " [right only]" :
+	    (state->sources.size() == 2 && pair.right == NO_SHOT ? " [left only]" : ""));
+	listed_indices.push_back(i);
+    }
+    if (different_only)
+	nout(state->nss, "different shots: %s\n", index_ranges(listed_indices).c_str());
+    nout(state->nss, "%zu shot%s listed\n", listed_indices.size(),
+	listed_indices.size() == 1 ? "" : "s");
+    return 0;
+}
+
+bool
+parse_switch(const char *text, bool &value)
+{
+    if (BU_STR_EQUAL(text, "1") || BU_STR_EQUAL(text, "on") || BU_STR_EQUAL(text, "true")) {
+	value = true;
+	return true;
+    }
+    if (BU_STR_EQUAL(text, "0") || BU_STR_EQUAL(text, "off") || BU_STR_EQUAL(text, "false")) {
+	value = false;
+	return true;
+    }
+    return false;
+}
+
+int
+diff_cmd_settings(void *context, int argc, const char *argv[])
+{
+    nirt_diff_state *state = static_cast<nirt_diff_state *>(context);
+    if (argc == 1) {
+	nout(state->nss, "distance_tolerance %.17g\nnormal_tolerance %.17g\n",
+	    state->distance_tolerance, state->normal_tolerance);
+	nout(state->nss, "normals %s\npartitions %s\nprimitives %s\n",
+	    state->compare_normals ? "on" : "off", state->compare_partitions ? "on" : "off",
+	    state->compare_primitives ? "on" : "off");
+	return 0;
+    }
+    if (argc > 3) {
+	nerr(state->nss, "Usage: diff settings [key [value]]\n");
+	return -1;
+    }
+    const std::string key(argv[1]);
+    if (argc == 2) {
+	if (key == "distance_tolerance") nout(state->nss, "%.17g\n", state->distance_tolerance);
+	else if (key == "normal_tolerance") nout(state->nss, "%.17g\n", state->normal_tolerance);
+	else if (key == "normals") nout(state->nss, "%s\n", state->compare_normals ? "on" : "off");
+	else if (key == "partitions") nout(state->nss, "%s\n", state->compare_partitions ? "on" : "off");
+	else if (key == "primitives") nout(state->nss, "%s\n", state->compare_primitives ? "on" : "off");
+	else {
+	    nerr(state->nss, "diff settings: unknown key %s\n", key.c_str());
+	    return -1;
+	}
+	return 0;
+    }
+    try {
+	if (key == "distance_tolerance" || key == "normal_tolerance") {
+	    size_t consumed = 0;
+	    const double value = std::stod(argv[2], &consumed);
+	    if (consumed != std::string(argv[2]).size() || value < 0.0 || !std::isfinite(value))
+		throw std::invalid_argument("invalid tolerance");
+	    (key == "distance_tolerance" ? state->distance_tolerance : state->normal_tolerance) = value;
+	} else {
+	    bool *setting = key == "normals" ? &state->compare_normals :
+		(key == "partitions" ? &state->compare_partitions :
+		(key == "primitives" ? &state->compare_primitives : nullptr));
+	    if (!setting || !parse_switch(argv[2], *setting)) throw std::invalid_argument("invalid setting");
+	}
+    } catch (const std::exception &) {
+	nerr(state->nss, "diff settings: invalid value for %s\n", key.c_str());
+	return -1;
+    }
+    return 0;
+}
+
+const struct bu_cmdtab diff_commands[] = {
+    {"clear", diff_cmd_clear},
+    {"list", diff_cmd_list},
+    {"load", diff_cmd_load},
+    {"next", diff_cmd_next},
+    {"previous", diff_cmd_previous},
+    {"replay", diff_cmd_replay},
+    {"report", diff_cmd_report},
+    {"select", diff_cmd_select},
+    {"settings", diff_cmd_settings},
+    {nullptr, nullptr}
+};
+
+void
+diff_usage(struct nirt_state *nss)
+{
+    nout(nss,
+	"Usage: diff load file [file2]\n"
+	"       diff list [all|different] [limit]\n"
+	"       diff select index | next | previous\n"
+	"       diff replay | report [index]\n"
+	"       diff settings [key [value]]\n"
+	"       diff clear\n"
+	"One input file compares recorded partitions with the active geometry;\n"
+	"two input files compare recorded results directly.  list different may\n"
+	"raytrace many records in one-file mode.  replay shoots the selected ray.\n"
+	"Primitive segments and partition contributors require two-file comparison.\n"
+	"Settings: distance_tolerance, normal_tolerance, normals, partitions, primitives.\n");
+}
+
+} // namespace
 
 void
 _nirt_diff_create(struct nirt_state *nss)
 {
+    if (!nss || !nss->i) return;
     nss->i->diff_state = new nirt_diff_state;
     nss->i->diff_state->nss = nss;
 }
 
-
 void
 _nirt_diff_destroy(struct nirt_state *nss)
 {
-    bu_vls_free(&nss->i->diff_state->diff_file);
+    if (!nss || !nss->i) return;
     delete nss->i->diff_state;
+    nss->i->diff_state = nullptr;
 }
-
 
 void
-_nirt_diff_add_seg(struct nirt_state *nss, nirt_seg *nseg)
+_nirt_diff_add_seg(struct nirt_state *nss, nirt_seg *segment)
 {
-    if (nss->i->diff_state && nss->i->diff_state->cdiff) {
-	nss->i->diff_state->cdiff->new_segs.push_back(*nseg);
-    }
+    if (!nss || !nss->i || !nss->i->diff_state || !segment ||
+	!nss->i->diff_state->capturing_live) return;
+    nss->i->diff_state->live_segments.push_back(*segment);
 }
-
-static bool
-parse_ray(struct nirt_diff_state *nds, std::string &line)
-{
-    // First up, find out what formatting version we need to deal with.
-    // This is done so that as long as the RAY,#, prefix is respected,
-    // we can take older diff.nrt files and use them in newer code while
-    // preserving the ability to adjust the format if we need/want to.
-
-    struct nirt_diff_ray_state df;
-    df.nds = nds;
-
-    std::regex ray_regex("RAY,([0-9]+),(.*)");
-
-    std::smatch s1;
-    if (!std::regex_search(line, s1, ray_regex)) {
-	nerr(nds->nss, "Error processing ray line \042%s\042!\nUnable to identify formatting version\n", line.c_str());
-	return false;
-    }
-
-    int ray_version = _nirt_str_to_int(s1[1]);
-    std::string ray_data = s1[2];
-
-    std::cerr << "version: " << ray_version << "\n";
-    std::cerr << "data   : " << ray_data << "\n";
-
-    if (ray_version == 1) {
-	std::vector<std::string> substrs = _nirt_string_split(ray_data);
-	if (substrs.size() != 6) {
-	    nerr(nds->nss, "Error processing ray line \042%s\042!\nExpected 6 elements, found %zu\n", ray_data.c_str(), substrs.size());
-	    return false;
-	}
-	VSET(df.orig, _nirt_str_to_dbl(substrs[0], 0), _nirt_str_to_dbl(substrs[1], 0), _nirt_str_to_dbl(substrs[2], 0));
-	VSET(df.dir,  _nirt_str_to_dbl(substrs[3], 0), _nirt_str_to_dbl(substrs[4], 0), _nirt_str_to_dbl(substrs[5], 0));
-	nds->rays.push_back(df);
-	nds->cdiff = &(nds->rays[nds->rays.size() - 1]);
-	return true;
-    }
-
-    nerr(nds->nss, "Error processing ray line \042%s\042!\nUnsupported version: %d\n", line.c_str(), ray_version);
-    return false;
-}
-
-
-static bool
-parse_hit(struct nirt_diff_state *nds, std::string &line)
-{
-    std::regex hit_regex("HIT,([0-9]+),(.*)");
-
-    std::smatch s1;
-    if (!std::regex_search(line, s1, hit_regex)) {
-	nerr(nds->nss, "Error processing hit line \042%s\042!\nUnable to identify formatting version\n", line.c_str());
-	return false;
-    }
-
-    if (!nds->cdiff) {
-	nerr(nds->nss, "Error: Hit line found but no ray set.\n");
-	return false;
-    }
-
-    int hit_version = _nirt_str_to_int(s1[1]);
-    std::string hit_data = s1[2];
-
-    if (hit_version == 1) {
-	std::vector<std::string> substrs = _nirt_string_split(hit_data);
-
-	if (substrs.size() != 15) {
-	    nerr(nds->nss, "Error processing hit line \042%s\042!\nExpected 15 elements, found %zu\n", hit_data.c_str(), substrs.size());
-	    return false;
-	}
-
-	nirt_seg *segp = new nirt_seg;
-	segp->type = NIRT_PARTITION_SEG;
-	struct bu_vls rdecode = BU_VLS_INIT_ZERO;
-	bu_vls_decode(&rdecode, substrs[0].c_str());
-	segp->reg_name = std::string(bu_vls_cstr(&rdecode));
-	bu_vls_free(&rdecode);
-	struct bu_vls pdecode = BU_VLS_INIT_ZERO;
-	bu_vls_decode(&pdecode, substrs[1].c_str());
-	segp->path_name = std::string(bu_vls_cstr(&pdecode));
-	bu_vls_free(&pdecode);
-	segp->reg_id = _nirt_str_to_int(substrs[2]);
-	VSET(segp->in, _nirt_str_to_dbl(substrs[3], 0), _nirt_str_to_dbl(substrs[4], 0), _nirt_str_to_dbl(substrs[5], 0));
-	segp->d_in = _nirt_str_to_dbl(substrs[6], 0);
-	VSET(segp->out, _nirt_str_to_dbl(substrs[7], 0), _nirt_str_to_dbl(substrs[8], 0), _nirt_str_to_dbl(substrs[9], 0));
-	segp->d_out = _nirt_str_to_dbl(substrs[10], 0);
-	segp->los = _nirt_str_to_dbl(substrs[11], 0);
-	segp->scaled_los = _nirt_str_to_dbl(substrs[12], 0);
-	segp->obliq_in = _nirt_str_to_dbl(substrs[13], 0);
-	segp->obliq_out = _nirt_str_to_dbl(substrs[14], 0);
-	nds->cdiff->old_segs.push_back(*segp);
-	delete segp;
-	return true;
-    }
-
-    nerr(nds->nss, "Error processing hit line \042%s\042!\nUnsupported version: %d\n", line.c_str(), hit_version);
-    return false;
-
-}
-static bool
-parse_overlap(struct nirt_diff_state *nds, std::string &line)
-{
-    std::regex overlap_regex("OVERLAP,([0-9]+),(.*)");
-
-    std::smatch s1;
-    if (!std::regex_search(line, s1, overlap_regex)) {
-	nerr(nds->nss, "Error processing overlap line \042%s\042!\nUnable to identify formatting version\n", line.c_str());
-	return false;
-    }
-
-    if (!nds->cdiff) {
-	nerr(nds->nss, "Error: Overlap line found but no ray set.\n");
-	return false;
-    }
-
-    int overlap_version = _nirt_str_to_int(s1[1]);
-    std::string overlap_data = s1[2];
-
-    if (overlap_version == 1) {
-	std::vector<std::string> substrs = _nirt_string_split(overlap_data);
-	if (substrs.size() != 11) {
-	    nerr(nds->nss, "Error processing overlap line \042%s\042!\nExpected 11 elements, found %zu\n", overlap_data.c_str(), substrs.size());
-	    return false;
-	}
-	nirt_seg *segp = new nirt_seg;
-	segp->type = NIRT_OVERLAP_SEG;
-	struct bu_vls r1decode = BU_VLS_INIT_ZERO;
-	bu_vls_decode(&r1decode, substrs[0].c_str());
-	segp->ov_reg1_name = std::string(bu_vls_cstr(&r1decode));
-	bu_vls_free(&r1decode);
-	struct bu_vls r2decode = BU_VLS_INIT_ZERO;
-	bu_vls_decode(&r2decode, substrs[1].c_str());
-	segp->ov_reg2_name = std::string(bu_vls_cstr(&r2decode));
-	bu_vls_free(&r2decode);
-	segp->ov_reg1_id = _nirt_str_to_int(substrs[2]);
-	segp->ov_reg2_id = _nirt_str_to_int(substrs[3]);
-	VSET(segp->ov_in, _nirt_str_to_dbl(substrs[4], 0), _nirt_str_to_dbl(substrs[5], 0), _nirt_str_to_dbl(substrs[6], 0));
-	VSET(segp->ov_out, _nirt_str_to_dbl(substrs[7], 0), _nirt_str_to_dbl(substrs[8], 0), _nirt_str_to_dbl(substrs[9], 0));
-	VMOVE(segp->in, segp->ov_in);
-	VMOVE(segp->out, segp->ov_out);
-	segp->ov_los = _nirt_str_to_dbl(substrs[10], 0);
-	nds->cdiff->old_segs.push_back(*segp);
-	delete segp;
-	return true;
-    }
-
-    nerr(nds->nss, "Error processing overlap line \042%s\042!\nUnsupported version: %d\n", line.c_str(), overlap_version);
-    return false;
-}
-
-
-static int
-_nirt_cmd_msgs(void *ndsv, int argc, const char **argv, const char *us, const char *ps)
-{
-    struct nirt_diff_state *nds = (struct nirt_diff_state *)ndsv;
-    struct nirt_state *nss = nds->nss;
-    if (argc == 2 && BU_STR_EQUAL(argv[1], HELPFLAG)) {
-	nout(nss, "%s\n%s\n", us, ps);
-	return 1;
-    }
-    if (argc == 2 && BU_STR_EQUAL(argv[1], PURPOSEFLAG)) {
-	nout(nss, "%s\n", ps);
-	return 1;
-    }
-    return 0;
-}
-
 
 extern "C" int
-_nirt_diff_cmd_clear(void *ndsv, int argc, const char **argv)
+_nirt_cmd_diff(void *context, int argc, const char *argv[])
 {
-    struct nirt_diff_state *nds = (struct nirt_diff_state *)ndsv;
-
-    const char *usage_string = "diff [options] clear";
-    const char *purpose_string = "reset NIRT diff state";
-    if (_nirt_cmd_msgs(nds, argc, argv, usage_string, purpose_string)) {
-	return 0;
-    }
-
-    argv++; argc--;
-
-    nds->rays.clear();
-    nds->cdiff = NULL;
-    bu_vls_trunc(&nds->diff_file, 0);
-    return 0;
-}
-
-
-extern "C" int
-_nirt_diff_cmd_load(void *ndsv, int argc, const char **argv)
-{
-    size_t cmt = std::string::npos;
-    struct nirt_diff_state *nds = (struct nirt_diff_state *)ndsv;
-    struct nirt_state *nss = nds->nss;
-
-    const char *usage_string = "diff [options] load <nirt_diff_file>";
-    const char *purpose_string = "load pre-existing NIRT shotline information";
-    if (_nirt_cmd_msgs(nds, argc, argv, usage_string, purpose_string)) {
-	return 0;
-    }
-
-    argv++; argc--;
-
-    if (argc != 1) {
-	nerr(nss, "please specify a nirt diff file to load.\n");
-	return -1;
-    }
-
-    std::string line;
-    std::ifstream ifs;
-    ifs.open(argv[0]);
-    if (!ifs.is_open()) {
-	nerr(nss, "error: could not open file %s\n", argv[0]);
-	return -1;
-    }
-
-    const char *av0 = "diff";
-    const char *av1 = "clear";
-    const char *av[3];
-    av[0] = av0;
-    av[1] = av1;
-    av[2] = NULL;
-    _nirt_diff_cmd_clear(ndsv, 2, (const char **)av);
-
-    if (nss->i->need_reprep) {
-	/* if we need to (re)prep, do it now. failure is an error. */
-	if (_nirt_raytrace_prep(nss)) {
-	    nerr(nss, "error: raytrace prep failed!\n");
-	    return -1;
-	}
-    } else {
-	/* based on current settings, tell the ap which rtip to use */
-	nss->i->ap->a_rt_i = _nirt_get_rtip(nss);
-	nss->i->ap->a_resource = _nirt_get_resource(nss);
-    }
-
-    bu_vls_sprintf(&nds->diff_file, "%s", argv[0]);
-    while (std::getline(ifs, line)) {
-	/* if part of the line is commented, skip that part */
-	cmt = _nirt_find_first_unescaped(line, "#", 0);
-	if (cmt != std::string::npos) {
-	    line.erase(cmt);
-	}
-
-	/* if the whole line was a comment, skip it */
-	_nirt_trim_whitespace(line);
-	if (!line.length()) continue;
-
-	/* not a comment - has to be a valid type, or it's an error */
-	int ltype = -1;
-	ltype = (ltype < 0 && !line.compare(0, 4, "RAY,")) ? 0 : ltype;
-	ltype = (ltype < 0 && !line.compare(0, 4, "HIT,")) ? 1 : ltype;
-	ltype = (ltype < 0 && !line.compare(0, 8, "OVERLAP,")) ? 4 : ltype;
-	if (ltype < 0) {
-	    nerr(nss, "Error processing diff file, line \042%s\042!\nUnknown line type\n", line.c_str());
-	    return -1;
-	}
-
-	/* Ray */
-	if (ltype == 0) {
-	    if (!parse_ray(nds, line)) {
-		_nirt_diff_cmd_clear((void *)nds, 0, NULL);
-		return -1;
-	    }
-	    continue;
-	}
-
-	/* Hit */
-	if (ltype == 1) {
-	    if (!parse_hit(nds, line)) {
-		_nirt_diff_cmd_clear((void *)nds, 0, NULL);
-		return -1;
-	    }
-	    continue;
-	}
-
-	/* Overlap */
-	if (ltype == 4) {
-	    if (!parse_overlap(nds, line)) {
-		_nirt_diff_cmd_clear((void *)nds, 0, NULL);
-		return -1;
-	    }
-	    continue;
-	}
-#ifdef NIRT_DIFF_DEBUG
-	nerr(nss, "Warning - unknown line type, skipping: %s\n", line.c_str());
-#endif
-    }
-
-    ifs.close();
-
-    // New loading complete - we now need to do a new shot run
-    nds->run_complete = false;
-
-    // Done with if_hit and friends
-    return 0;
-}
-
-
-// Thought - if we have rays but no pre-defined output, write out the
-// expected output to stdout - in this mode diff will generate a diff
-// input file from a supplied list of rays.
-extern "C" int
-_nirt_diff_cmd_run(void *ndsv, int argc, const char **argv)
-{
-    struct nirt_diff_state *nds = (struct nirt_diff_state *)ndsv;
-    struct nirt_state *nss = nds->nss;
-
-    const char *usage_string = "diff [options] run";
-    const char *purpose_string = "compute new shotlines to compare with loaded data";
-    if (_nirt_cmd_msgs(nds, argc, argv, usage_string, purpose_string)) {
-	return 0;
-    }
-
-    argv++; argc--;
-
-    // Clear any preexisting new_segs in case this is a repeated run
-    for (unsigned int i = 0; i < nds->rays.size(); i++) {
-	nds->rays[i].new_segs.clear();
-    }
-
-    // Temporarily suppress all formatting output for a silent diff run...
-    nirt_fmt_state old_fmt = nds->nss->i->fmt;
-    nds->nss->i->fmt.clear();
-
-    for (unsigned int i = 0; i < nds->rays.size(); i++) {
-	nds->cdiff = &(nds->rays[i]);
-	VMOVE(nss->i->vals->dir,  nds->cdiff->dir);
-	VMOVE(nss->i->vals->orig, nds->cdiff->orig);
-	_nirt_targ2grid(nss);
-	_nirt_dir2ae(nss);
-	for (int ii = 0; ii < 3; ++ii) {
-	    nss->i->ap->a_ray.r_pt[ii] = nss->i->vals->orig[ii];
-	    nss->i->ap->a_ray.r_dir[ii] = nss->i->vals->dir[ii];
-	}
-	_nirt_init_ovlp(nss);
-	(void)rt_shootray(nss->i->ap);
-    }
-
-    nds->nss->i->fmt = old_fmt;
-    nds->run_complete = true;
-
-    return 0;
-}
-
-
-extern "C" int
-_nirt_diff_cmd_report(void *ndsv, int argc, const char **argv)
-{
-    struct nirt_diff_state *nds = (struct nirt_diff_state *)ndsv;
-
-    const char *usage_string = "diff [options] report";
-    const char *purpose_string = "report differences (if any) between old and new shotlines";
-    if (_nirt_cmd_msgs(nds, argc, argv, usage_string, purpose_string)) {
-	return 0;
-    }
-
-    argv++; argc--;
-
-    // Report diff results according to the NIRT diff settings.
-    if (!bu_vls_strlen(&nds->diff_file)) {
-	nerr(nds->nss, "No diff file loaded - please load a diff file with \042diff load <filename>\042\n");
-	return -1;
-    } else {
-
-	if (!nds->run_complete) {
-	    const char *av0 = "diff";
-	    const char *av1 = "run";
-	    const char *av[3];
-	    av[0] = av0;
-	    av[1] = av1;
-	    av[2] = NULL;
-	    _nirt_diff_cmd_run(ndsv, 2, (const char **)av);
-	}
-
-	// Analyze the partition sets
-	return _nirt_segs_analyze(nds);
-    }
-}
-
-
-extern "C" int
-_nirt_diff_cmd_settings(void *ndsv, int argc, const char **argv)
-{
-    struct nirt_diff_state *nds = (struct nirt_diff_state *)ndsv;
-    struct nirt_state *nss = nds->nss;
-
-    const char *usage_string = "diff [options] settings [key] [val]";
-    const char *purpose_string = "print and change reporting and tolerance settings";
-    if (_nirt_cmd_msgs(nds, argc, argv, usage_string, purpose_string)) {
-	return 0;
-    }
-
-    argv++; argc--;
-
-    if (!argc) {
-	//print current settings
-	nout(nss, "partitions:           %d\n", nds->partitions);
-	nout(nss, "overlaps:             %d\n", nds->overlaps);
-	nout(nss, "partition_reg_ids:    %d\n", nds->partition_reg_ids);
-	nout(nss, "partition_reg_names:  %d\n", nds->partition_reg_names);
-	nout(nss, "partition_path_names: %d\n", nds->partition_path_names);
-	nout(nss, "partition_obliq:      %d\n", nds->partition_obliq);
-	nout(nss, "overlap_reg_names:    %d\n", nds->overlap_reg_names);
-	nout(nss, "overlap_reg_ids:      %d\n", nds->overlap_reg_ids);
-	nout(nss, "overlap_obliq:        %d\n", nds->overlap_obliq);
-	nout(nss, "dist_tol:              %g\n", nds->dist_tol);
-	nout(nss, "obliq_tol:             %g\n", nds->obliq_tol);
-	nout(nss, "los_tol:               %g\n", nds->los_tol);
-	nout(nss, "scaled_los_tol:        %g\n", nds->scaled_los_tol);
-	return 0;
-    }
+    struct nirt_state *nss = static_cast<struct nirt_state *>(context);
+    if (!nss || !nss->i || !nss->i->diff_state) return -1;
     if (argc == 1) {
-	//print specific setting
-	if (BU_STR_EQUAL(argv[0], "partitions")) nout(nss, "%d\n", nds->partitions);
-	if (BU_STR_EQUAL(argv[0], "overlaps")) nout(nss, "%d\n", nds->overlaps);
-	if (BU_STR_EQUAL(argv[0], "partition_reg_ids")) nout(nss, "%d\n", nds->partition_reg_ids);
-	if (BU_STR_EQUAL(argv[0], "partition_reg_names")) nout(nss, "%d\n", nds->partition_reg_names);
-	if (BU_STR_EQUAL(argv[0], "partition_path_names")) nout(nss, "%d\n", nds->partition_path_names);
-	if (BU_STR_EQUAL(argv[0], "partition_obliq")) nout(nss, "%d\n", nds->partition_obliq);
-	if (BU_STR_EQUAL(argv[0], "overlap_reg_names")) nout(nss, "%d\n", nds->overlap_reg_names);
-	if (BU_STR_EQUAL(argv[0], "overlap_reg_ids")) nout(nss, "%d\n", nds->overlap_reg_ids);
-	if (BU_STR_EQUAL(argv[0], "overlap_obliq")) nout(nss, "%d\n", nds->overlap_obliq);
-	if (BU_STR_EQUAL(argv[0], "dist_tol")) nout(nss, "%g\n", nds->dist_tol);
-	if (BU_STR_EQUAL(argv[0], "obliq_tol")) nout(nss, "%g\n", nds->obliq_tol);
-	if (BU_STR_EQUAL(argv[0], "los_tol")) nout(nss, "%g\n", nds->los_tol);
-	if (BU_STR_EQUAL(argv[0], "scaled_los_tol")) nout(nss, "%g\n", nds->scaled_los_tol);
+	diff_usage(nss);
 	return 0;
     }
-    if (argc == 2) {
-	//set setting
-	struct bu_vls opt_msg = BU_VLS_INIT_ZERO;
-	bool *setting_bool = NULL;
-	fastf_t *setting_fastf_t = NULL;
-	if (BU_STR_EQUAL(argv[0], "partitions")) setting_bool = &(nds->partitions);
-	if (BU_STR_EQUAL(argv[0], "overlaps")) setting_bool = &(nds->overlaps);
-	if (BU_STR_EQUAL(argv[0], "partition_reg_ids")) setting_bool = &(nds->partition_reg_ids);
-	if (BU_STR_EQUAL(argv[0], "partition_reg_names")) setting_bool = &(nds->partition_reg_names);
-	if (BU_STR_EQUAL(argv[0], "partition_path_names")) setting_bool = &(nds->partition_path_names);
-	if (BU_STR_EQUAL(argv[0], "partition_obliq")) setting_bool = &(nds->partition_obliq);
-	if (BU_STR_EQUAL(argv[0], "overlap_reg_names")) setting_bool = &(nds->overlap_reg_names);
-	if (BU_STR_EQUAL(argv[0], "overlap_reg_ids")) setting_bool = &(nds->overlap_reg_ids);
-	if (BU_STR_EQUAL(argv[0], "overlap_obliq")) setting_bool = &(nds->overlap_obliq);
-	if (BU_STR_EQUAL(argv[0], "dist_tol")) setting_fastf_t = &(nds->dist_tol);
-	if (BU_STR_EQUAL(argv[0], "obliq_tol")) setting_fastf_t = &(nds->obliq_tol);
-	if (BU_STR_EQUAL(argv[0], "los_tol")) setting_fastf_t = &(nds->los_tol);
-	if (BU_STR_EQUAL(argv[0], "scaled_los_tol")) setting_fastf_t = &(nds->scaled_los_tol);
-
-	if (setting_bool) {
-	    if (bu_opt_bool(&opt_msg, 1, (const char **)&argv[1], (void *)setting_bool) == -1) {
-		nerr(nss, "Error: bu_opt value read failure: %s\n", bu_vls_cstr(&opt_msg));
-		bu_vls_free(&opt_msg);
-		return -1;
-	    }
-	    return 0;
-	}
-	if (setting_fastf_t) {
-	    if (BU_STR_EQUAL(argv[1], "BN_TOL_DIST") || BU_STR_EQUIV(argv[1], "default")) {
-		*setting_fastf_t = BN_TOL_DIST;
-	    } else {
-		if (bu_opt_fastf_t(&opt_msg, 1, (const char **)&argv[1], (void *)setting_fastf_t) == -1) {
-		    nerr(nss, "Error: bu_opt value read failure: %s\n", bu_vls_cstr(&opt_msg));
-		    bu_vls_free(&opt_msg);
-		    return -1;
-		}
-	    }
-	    return 0;
-	}
-    }
-
-    // anything else is an error
-    return -1;
-}
-
-
-extern "C" int
-_nirt_diff_help(void *ndsv, int argc, const char **argv)
-{
-    struct nirt_diff_state *nds = (struct nirt_diff_state *)ndsv;
-    struct nirt_state *nss = nds->nss;
-
-    if (!argc || !argv || BU_STR_EQUAL(argv[0], "help")) {
-	nout(nss, "diff [options] subcommand [args]\n");
-	if (nds->d) {
-	    char *option_help = bu_opt_describe(nds->d, NULL);
-	    if (option_help) {
-		nout(nss, "Options:\n%s\n", option_help);
-		bu_free(option_help, "help str");
-	    }
-	}
-	nout(nss, "Available subcommands:\n");
-	const struct bu_cmdtab *ctp = NULL;
-	int ret;
-	const char *helpflag[2];
-	helpflag[1] = PURPOSEFLAG;
-	for (ctp = nds->cmds; ctp->ct_name != (char *)NULL; ctp++) {
-	    nout(nss, "  %s\t\t", ctp->ct_name);
-	    if (!BU_STR_EQUAL(ctp->ct_name, "help")) {
-		helpflag[0] = ctp->ct_name;
-		bu_cmd(nds->cmds, 2, helpflag, 0, (void *)nds, &ret);
-	    } else {
-		nout(nss, "print help and exit\n");
-	    }
-	}
-    } else {
-	int ret;
-	const char **helpargv = (const char **)bu_calloc(argc+1, sizeof(char *), "help argv");
-	helpargv[0] = argv[0];
-	helpargv[1] = HELPFLAG;
-	for (int i = 1; i < argc; i++) {
-	    helpargv[i+1] = argv[i];
-	}
-	bu_cmd(nds->cmds, argc+1, helpargv, 0, (void *)nds, &ret);
-	bu_free(helpargv, "help argv");
-	return ret;
-    }
-
-    return 0;
-}
-
-
-const struct bu_cmdtab _nirt_diff_cmds[] = {
-    { "load", _nirt_diff_cmd_load},
-    { "run", _nirt_diff_cmd_run},
-    { "report", _nirt_diff_cmd_report},
-    { "clear", _nirt_diff_cmd_clear},
-    { "settings", _nirt_diff_cmd_settings},
-    { (char *)NULL, NULL}
-};
-
-
-//#define NIRT_DIFF_DEBUG 1
-
-extern "C" int
-_nirt_cmd_diff(void *ns, int argc, const char *argv[])
-{
-    if (!ns) return -1;
-    struct nirt_state *nss = (struct nirt_state *)ns;
-    struct nirt_diff_state *nds = nss->i->diff_state;
-    int help = 0;
-    struct bu_opt_desc d[2];
-    BU_OPT(d[0],  "h", "help",       "",             NULL,   &help, "print help and exit");
-    BU_OPT_NULL(d[1]);
-
-    // Need for help printing
-    nds->d = (struct bu_opt_desc *)d;
-    nds->cmds = _nirt_diff_cmds;
-
-    argv++; argc--;
-
-    // Diff does everything in mm
-    double l2base = nss->i->local2base;
-    double base2l = nss->i->base2local;
-
-    nss->i->local2base = 1.0;
-    nss->i->base2local = 1.0;
-
-    // High level options are only defined prior to the subcommand
-    int cmd_pos = -1;
-    for (int i = 0; i < argc; i++) {
-	if (bu_cmd_valid(_nirt_diff_cmds, argv[i]) == BRLCAD_OK) {
-	    cmd_pos = i;
-	    break;
-	}
-    }
-
-    int acnt = (cmd_pos >= 0) ? cmd_pos : argc;
-
-    struct bu_vls optparse_msg = BU_VLS_INIT_ZERO;
-    if (bu_opt_parse(&optparse_msg, acnt, argv, d) == -1) {
-	nerr(nss, "%s", bu_vls_cstr(&optparse_msg));
-	bu_vls_free(&optparse_msg);
-	nss->i->local2base = l2base;
-	nss->i->base2local = base2l;
+    int result = 0;
+    if (bu_cmd(diff_commands, argc - 1, argv + 1, 0, nss->i->diff_state, &result) != BRLCAD_OK) {
+	nerr(nss, "diff: unknown subcommand %s\n", argv[1]);
+	diff_usage(nss);
 	return -1;
     }
-    bu_vls_free(&optparse_msg);
-
-    if (help) {
-	if (cmd_pos >= 0) {
-	    argc = argc - cmd_pos;
-	    argv = &argv[cmd_pos];
-	    _nirt_diff_help(nds, argc, argv);
-	} else {
-	    _nirt_diff_help(nds, 0, NULL);
-	}
-	nss->i->local2base = l2base;
-	nss->i->base2local = base2l;
-	return 0;
-    }
-
-    // Must have a subcommand
-    if (cmd_pos == -1) {
-	nerr(nss, ": no valid subcommand specified\n");
-	_nirt_diff_help(nds, 0, NULL);
-	nss->i->local2base = l2base;
-	nss->i->base2local = base2l;
-	return -1;
-    }
-
-    argc = argc - cmd_pos;
-    argv = &argv[cmd_pos];
-
-    int ret;
-    if (bu_cmd(_nirt_diff_cmds, argc, argv, 0, (void *)nds, &ret) == BRLCAD_OK) {
-	nss->i->local2base = l2base;
-	nss->i->base2local = base2l;
-	return ret;
-    }
-
-    nss->i->local2base = l2base;
-    nss->i->base2local = base2l;
-    return -1;
+    return result;
 }
 
 #include "nirt_compat_undef.h"
-
 
 // Local Variables:
 // tab-width: 8

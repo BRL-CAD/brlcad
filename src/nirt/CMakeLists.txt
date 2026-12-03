@@ -54,7 +54,12 @@ set_property(TARGET nirt APPEND PROPERTY COMPILE_DEFINITIONS "LINENOISE_DLL_IMPO
 
 brlcad_addexec(ged_test_nirt_session ../libged/tests/test_nirt_session.cpp "nirt-core;libged;libwdb" TEST)
 if(TARGET ged_test_nirt_session)
-  add_dependencies(ged_test_nirt_session ged_plugins nirt)
+  add_dependencies(ged_test_nirt_session ged_plugins m35.g nirt)
+  target_compile_definitions(
+    ged_test_nirt_session PRIVATE
+    NIRT_DIFF_M35_FILE="${CMAKE_BINARY_DIR}/${DATA_DIR}/db/m35.g"
+    NIRT_DIFF_TEST_DATA_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tests"
+  )
 endif()
 brlcad_add_test(NAME ged_nirt_session COMMAND ged_test_nirt_session)
 if(TARGET ged_test_nirt_session)
@@ -98,6 +103,17 @@ cmakefiles(
   nirt_compat_undef.h
   nirt_impl.h
   nirt_private.h
+  tests/diff_duplicate_ray.json
+  tests/diff_mixed_schema.json
+  tests/diff_nonfinite.json
+  tests/diff_synthetic_left.json
+  tests/diff_synthetic_right.json
+  tests/m35_hash.rays
+  tests/m35_hash_baseline.json
+  tests/m35_hash_current.json
+  tests/m35_suspension_hash.rays
+  tests/m35_suspension_hash_baseline.json
+  tests/m35_suspension_hash_current.json
 )
 
 # Local Variables:

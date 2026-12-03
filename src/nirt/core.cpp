@@ -1531,7 +1531,7 @@ static const struct nirt_cmd_desc nirt_descs[] = {
     { "center",         "set/query target coordinates",                  "X Y Z" },
     { "color",          "set/query plot colors",                         "<odd|even|gap|ovlp> [r/g/b]" },
     { "dir",            "set/query direction vector",                    "x-component y-component z-component" },
-    { "diff",           "test a ray result against a supplied default",  "[-t tol] partition_info" },
+    { "diff",           "compare and replay rtcmp shot records",          "<subcommand> [args]" },
     { "hv",             "set/query gridplane coordinates",               "horz vert [dist]" },
     { "xyz",            "set/query target coordinates",                  "X Y Z" },
     { "s",              "shoot a ray at the target",                     NULL },
