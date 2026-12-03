@@ -54,6 +54,7 @@ extern FILE *fdopen(int, const char *);
 #endif
 
 #define NUM_INITIAL_TEMP_FILES 8
+#define TEMP_FILES_SEM_NAME "bu_temp_files"
 
 struct temp_file {
     struct bu_vls fn;
@@ -134,6 +135,19 @@ temp_close_files(void)
 static void
 temp_add_to_list(const char *fn, int fd, FILE *stream)
 {
+    /* bu_temp_file() may be called from several threads at once.  Use a
+     * dedicated semaphore rather than BU_SEM_SYSCALL: the allocations
+     * below bu_bomb() on failure, bu_bomb() may acquire BU_SEM_SYSCALL
+     * to report, and relocking a libbu semaphore is only safe where the
+     * native lock happens to be recursive.  The ID is looked up on each
+     * call because caching it would need a lock of its own.
+     *
+     * temp_close_files() does not take this semaphore: that bu_bomb()
+     * exits with it held, which would hang the exit handler. */
+    unsigned int sem = (unsigned int)bu_semaphore_register(TEMP_FILES_SEM_NAME);
+
+    bu_semaphore_acquire(sem);
+
     if (all_temp_files.capacity == 0) {
 	all_temp_files.capacity = NUM_INITIAL_TEMP_FILES;
 	all_temp_files.temp_files = initial_temp_files;
@@ -160,6 +174,8 @@ temp_add_to_list(const char *fn, int fd, FILE *stream)
     all_temp_files.temp_files[all_temp_files.size].stream = stream;
 
     all_temp_files.size++;
+
+    bu_semaphore_release(sem);
 }
 
 #define MAX_FILELEN 25	/* arbitrary len */

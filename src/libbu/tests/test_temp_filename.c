@@ -40,6 +40,7 @@
 #include "bio.h"
 #include "bu/app.h"
 #include "bu/file.h"
+#include "bu/parallel.h"
 
 
 static int
@@ -84,6 +85,28 @@ temp_file_binary(void)
     }
 
     return 0;
+}
+
+
+/* Enough concurrent temp files to grow libbu's tracking list past both
+ * its initial static array and its first heap allocation. */
+#define TEMP_FILE_THREADS 4
+#define TEMP_FILES_PER_THREAD 6
+
+
+static void
+temp_file_thread(int UNUSED(cpu), void *ptr)
+{
+    int *failures = (int *)ptr;
+
+    for (int i = 0; i < TEMP_FILES_PER_THREAD; i++) {
+	/* left open: libbu closes and deletes tracked files at exit */
+	if (!bu_temp_file(NULL, 0)) {
+	    bu_semaphore_acquire(BU_SEM_GENERAL);
+	    (*failures)++;
+	    bu_semaphore_release(BU_SEM_GENERAL);
+	}
+    }
 }
 
 
@@ -154,6 +177,12 @@ main(int argc, char *argv[])
 	} else if (!bu_strcmp(curr, "binary")) {
 	    if (temp_file_binary())
 		return EXIT_FAILURE;
+	} else if (!bu_strcmp(curr, "parallel_file")) {
+	    int failures = 0;
+
+	    bu_parallel(temp_file_thread, TEMP_FILE_THREADS, &failures);
+	    if (failures)
+		bu_exit(EXIT_FAILURE, "temp_filename failure: %d concurrent temp files not created\n", failures);
 	} else if (!bu_strcmp(curr, "parallel")) {
 	    // test parallel / threaded -
 	    uint8_t threads = bu_avail_cpus();
