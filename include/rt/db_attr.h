@@ -54,7 +54,7 @@ enum {
     ATTR_COLOR,
     ATTR_SHADER,
     ATTR_INHERIT,
-    ATTR_TIMESTAMP, /* a binary attribute */
+    ATTR_TIMESTAMP,
     ATTR_NULL
 };
 
@@ -364,6 +364,60 @@ RT_EXPORT extern int db5_replace_attributes(struct directory *dp,
 RT_EXPORT extern int db5_get_attributes(const struct db_i *dbip,
 					struct bu_attribute_value_set *avs,
 					const struct directory *dp);
+
+
+/** Status values returned by the database timestamp APIs. */
+enum db_timestamp_status {
+    DB_TIMESTAMP_OK = 0,
+    DB_TIMESTAMP_MISSING = -1,
+    DB_TIMESTAMP_INVALID = -2,
+    DB_TIMESTAMP_ERROR = -3,
+    DB_TIMESTAMP_DISABLED = -4
+};
+
+/**
+ * Return modification timestamps as Unix-epoch microseconds.  The object
+ * timestamp reports dp itself.  The tree timestamp reports the newest value
+ * among dp and all reachable members.  Either output may be NULL, but at least
+ * one must be requested.  Tree traversal is skipped when tree_timestamp is
+ * NULL.  Requested outputs are unchanged if the operation fails.
+ */
+RT_EXPORT extern int db_timestamp(int64_t *object_timestamp,
+				  int64_t *tree_timestamp,
+				  const struct db_i *dbip,
+				  const struct directory *dp);
+
+/**
+ * Set an object's mtime to the current time.  Timestamp maintenance must
+ * already be enabled for the database.
+ */
+RT_EXPORT extern int db_timestamp_touch(struct db_i *dbip,
+					struct directory *dp);
+
+/**
+ * Assign timestamp to every database object that does not already have an
+ * mtime attribute, then enable automatic timestamp maintenance.  If timestamp
+ * is negative, capture the current time once and use it for all initialized
+ * objects.  The initialized count is optional.
+ */
+RT_EXPORT extern int db_timestamp_initialize(struct db_i *dbip,
+					      int64_t timestamp,
+					      size_t *initialized);
+
+/**
+ * Assign timestamp to every database object and enable automatic timestamp
+ * maintenance.  If timestamp is negative, capture the current time once and
+ * use it for all objects.  The reset count is optional.
+ */
+RT_EXPORT extern int db_timestamp_reset(struct db_i *dbip,
+					 int64_t timestamp,
+					 size_t *reset);
+
+/**
+ * Remove mtime from every database object and disable automatic timestamp
+ * maintenance.  The cleared count is optional.
+ */
+RT_EXPORT extern int db_timestamp_clear(struct db_i *dbip, size_t *cleared);
 
 
 

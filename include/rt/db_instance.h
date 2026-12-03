@@ -163,6 +163,10 @@ extern RT_EXPORT int db_rm_update_nref_clbk(struct db_i *dbip, dbi_update_nref_t
  * file.  They may be overridden by setting the environment variable
  * BRLCAD_FILE_PATH.
  *
+ * DB5 databases with automatic modification timestamps enabled record that
+ * state on the _GLOBAL object and resume maintenance when opened.  Timestamp
+ * maintenance is disabled by default and has no effect on DB4 databases.
+ *
  * Returns:
  * DBI_NULL error
  * db_i * success

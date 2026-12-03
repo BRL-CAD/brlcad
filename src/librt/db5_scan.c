@@ -357,6 +357,14 @@ db_diradd4(struct db_i *dbi, const char *s, b_off_t o,  size_t st,  int i,  void
     return 1;
 }
 
+static void
+db_timestamp_configure(struct db_i *dbip, const struct bu_attribute_value_set *avs)
+{
+    const char *value = bu_avs_get(avs, DB_TIMESTAMP_ENABLE_ATTRIBUTE);
+
+    dbip->i->dbi_store_mtime = value && BU_STR_EQUAL(value, DB_TIMESTAMP_ENABLE_VALUE);
+}
+
 int
 db_dirbuild(struct db_i *dbip)
 {
@@ -461,6 +469,7 @@ db_dirbuild(struct db_i *dbip)
 	    /* Import the region-id coloring table */
 	    db5_import_color_table(dbip, (char *)cp);
 	}
+	db_timestamp_configure(dbip, &avs);
 	bu_avs_free(&avs);
 	bu_free_external(&ext);	/* not until after done with avs! */
 
@@ -582,6 +591,8 @@ db_dirbuild_inmem(struct db_i *dbip, const void *data, b_off_t data_size)
 	if ((cp = bu_avs_get(&avs, "regionid_colortable")) != NULL)
 	    /* Import the region-id coloring table */
 	    db5_import_color_table(dbip, (char *)cp);
+
+	db_timestamp_configure(dbip, &avs);
 
 	bu_avs_free(&avs);
 	bu_free_external(&ext);	/* not until after done with avs! */

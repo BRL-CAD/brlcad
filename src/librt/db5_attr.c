@@ -122,12 +122,12 @@ const struct db5_attr_ctype db5_attr_std[] = {
       /* long_description, if any: */
       "The Inherit Properties value, if true, indicates all child objects inherit the attributes of this parent object."
     },
-    { ATTR_TIMESTAMP, 1, ATTR_STANDARD, /* first binary attribute */
+    { ATTR_TIMESTAMP, 0, ATTR_STANDARD,
       "mtime",
 
-      "a binary time stamp for an object's last mod time (the time is displayed in human-readable form with the 'attr' command)",
+      "signed decimal Unix-epoch microseconds for an object's last modification",
 
-      "", /* examples */
+      "'1796151296123456'", /* examples */
       "timestamp, time_stamp, modtime, mod_time, mtime",  /* aliases, if any */
       "Time Stamp",  /* property, if any */
       /* long_description, if any: */

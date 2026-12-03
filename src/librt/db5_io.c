@@ -773,6 +773,11 @@ db_put_external5(struct bu_external *ep, struct directory *dp, struct db_i *dbip
 	return -1;
     }
 
+    if (db5_update_mtime(ep, dbip) < 0) {
+	bu_log("db_put_external5(%s) failure updating mtime\n", dp->d_namep);
+	return -1;
+    }
+
     /* Second, obtain storage for final object */
     if (ep->ext_nbytes != dp->d_len || (size_t)dp->d_addr == (size_t)RT_DIR_PHONY_ADDR) {
 	if (db5_realloc(dbip, dp, ep) < 0) {
@@ -814,6 +819,11 @@ rt_db_put_internal_v5(
 	goto fail;
     }
     BU_CK_EXTERNAL(&ext);
+
+    if (db5_update_mtime(&ext, dbip) < 0) {
+	bu_log("rt_db_put_internal5(%s): mtime update failed\n", dp->d_namep);
+	goto fail;
+    }
 
     if (ext.ext_nbytes != dp->d_len || dp->d_addr == RT_DIR_PHONY_ADDR) {
 	if (db5_realloc(dbip, dp, &ext) < 0) {

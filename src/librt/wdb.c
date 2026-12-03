@@ -233,7 +233,10 @@ wdb_export_external(
 	    }
 	    wdb_set_directory_type(dp, version, major_type, minor_type);
 
-	    db_inmem(dp, ep, flags, wdbp->dbip);
+	    if (db_dir_to_inmem(dp, ep, flags, wdbp->dbip) < 0) {
+		bu_log("wdb_export_external(%s): db_inmem error\n", name);
+		return -3;
+	    }
 	    /* ep->buf has been stolen, replaced with null. */
 	    break;
 
@@ -251,7 +254,10 @@ wdb_export_external(
 	    }
 	    wdb_set_directory_type(dp, version, major_type, minor_type);
 
-	    db_inmem(dp, ep, flags, wdbp->dbip);
+	    if (db_dir_to_inmem(dp, ep, flags, wdbp->dbip) < 0) {
+		bu_log("wdb_export_external(%s): db_inmem error\n", name);
+		return -3;
+	    }
 	    /* ep->buf has been stolen, replaced with null. */
 	    break;
     }

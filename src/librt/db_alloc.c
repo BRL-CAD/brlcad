@@ -140,6 +140,7 @@ db_delete(struct db_i *dbip, struct directory *dp)
 				    dp->d_namep, (void *)dbip, (void *)dp);
 
     if (dp->d_flags & RT_DIR_INMEM) {
+	db_timestamp_cache_invalidate(dbip, dp);
 	bu_free(dp->d_un.ptr, "db_delete d_un.ptr");
 	dp->d_un.ptr = NULL;
 	dp->d_len = 0;

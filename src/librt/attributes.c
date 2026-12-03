@@ -20,10 +20,16 @@
 
 #include "common.h"
 
+#include <errno.h>
+#include <inttypes.h>
 #include <math.h>
+#include <stdlib.h>
 #include <string.h>
 
+#include "bu/datetime.h"
 #include "bu/debug.h"
+#include "bu/hash.h"
+#include "bu/parallel.h"
 #include "raytrace.h"
 #include "librt_private.h"
 
@@ -220,6 +226,233 @@ db5_export_attributes(struct bu_external *ext, const struct bu_attribute_value_s
     /* sanity check */
     need = cp - ((char *)ext->ext_buf);
     BU_ASSERT(need == ext->ext_nbytes);
+}
+
+
+static int
+db_timestamp_parse(int64_t *timestamp, const char *value)
+{
+    char *end = NULL;
+    intmax_t parsed;
+
+    if (!timestamp || !value)
+	return DB_TIMESTAMP_MISSING;
+    if (!value[0])
+	return DB_TIMESTAMP_INVALID;
+
+    errno = 0;
+    parsed = strtoimax(value, &end, 10);
+    if (errno == ERANGE || end == value || *end != '\0' || parsed < 0 || parsed > INT64_MAX)
+	return DB_TIMESTAMP_INVALID;
+
+    *timestamp = (int64_t)parsed;
+    return DB_TIMESTAMP_OK;
+}
+
+
+struct db_timestamp_cache_entry {
+    int64_t timestamp;
+    int status;
+};
+
+
+static int
+db_timestamp_cache_lookup(int64_t *timestamp, const struct db_i *dbip,
+			  const struct directory *dp)
+{
+    struct db_timestamp_cache_entry *entry;
+    int status = DB_TIMESTAMP_ERROR;
+
+    bu_semaphore_acquire(dbip->i->dbi_mtime_cache_sem);
+    if (!dbip->i->dbi_mtime_cache)
+	goto done;
+
+    entry = (struct db_timestamp_cache_entry *)bu_hash_get(
+	dbip->i->dbi_mtime_cache, (const uint8_t *)&dp, sizeof(dp));
+    if (!entry)
+	goto done;
+
+    if (entry->status == DB_TIMESTAMP_OK)
+	*timestamp = entry->timestamp;
+    status = entry->status;
+
+done:
+    bu_semaphore_release(dbip->i->dbi_mtime_cache_sem);
+    return status;
+}
+
+
+static void
+db_timestamp_cache_store(const struct db_i *dbip, const struct directory *dp,
+			 int64_t timestamp, int status)
+{
+    struct db_timestamp_cache_entry *entry;
+
+    if (status != DB_TIMESTAMP_OK && status != DB_TIMESTAMP_MISSING &&
+	status != DB_TIMESTAMP_INVALID)
+	return;
+
+    bu_semaphore_acquire(dbip->i->dbi_mtime_cache_sem);
+    if (!dbip->i->dbi_mtime_cache)
+	dbip->i->dbi_mtime_cache = bu_hash_create((unsigned long)dbip->i->dbi_nrec);
+    if (!dbip->i->dbi_mtime_cache)
+	goto done;
+
+    entry = (struct db_timestamp_cache_entry *)bu_hash_get(
+	dbip->i->dbi_mtime_cache, (const uint8_t *)&dp, sizeof(dp));
+    if (!entry) {
+	BU_GET(entry, struct db_timestamp_cache_entry);
+	if (bu_hash_set(dbip->i->dbi_mtime_cache,
+		(const uint8_t *)&dp, sizeof(dp), entry) < 0) {
+	    BU_PUT(entry, struct db_timestamp_cache_entry);
+	    goto done;
+	}
+    }
+    entry->timestamp = timestamp;
+    entry->status = status;
+
+done:
+    bu_semaphore_release(dbip->i->dbi_mtime_cache_sem);
+}
+
+
+void
+db_timestamp_cache_invalidate(struct db_i *dbip, const struct directory *dp)
+{
+    struct db_timestamp_cache_entry *entry;
+
+    if (!dbip || !dp)
+	return;
+
+    bu_semaphore_acquire(dbip->i->dbi_mtime_cache_sem);
+    if (!dbip->i->dbi_mtime_cache)
+	goto done;
+
+    entry = (struct db_timestamp_cache_entry *)bu_hash_get(
+	dbip->i->dbi_mtime_cache, (const uint8_t *)&dp, sizeof(dp));
+    if (!entry)
+	goto done;
+
+    bu_hash_rm(dbip->i->dbi_mtime_cache, (const uint8_t *)&dp, sizeof(dp));
+    BU_PUT(entry, struct db_timestamp_cache_entry);
+
+done:
+    bu_semaphore_release(dbip->i->dbi_mtime_cache_sem);
+}
+
+
+void
+db_timestamp_cache_destroy(struct db_i_internal *i)
+{
+    struct bu_hash_entry *hash_entry;
+
+    if (!i)
+	return;
+
+    bu_semaphore_acquire(i->dbi_mtime_cache_sem);
+    if (!i->dbi_mtime_cache)
+	goto done;
+
+    hash_entry = bu_hash_next(i->dbi_mtime_cache, NULL);
+    while (hash_entry) {
+	struct db_timestamp_cache_entry *entry =
+	    (struct db_timestamp_cache_entry *)bu_hash_value(hash_entry, NULL);
+	hash_entry = bu_hash_next(i->dbi_mtime_cache, hash_entry);
+	BU_PUT(entry, struct db_timestamp_cache_entry);
+    }
+    bu_hash_destroy(i->dbi_mtime_cache);
+    i->dbi_mtime_cache = NULL;
+
+done:
+    bu_semaphore_release(i->dbi_mtime_cache_sem);
+}
+
+
+static int
+db_timestamp_read(int64_t *timestamp, const struct db_i *dbip,
+		  const struct directory *dp)
+{
+    struct bu_attribute_value_set avs;
+    int64_t parsed = 0;
+    int status;
+
+    status = db_timestamp_cache_lookup(timestamp, dbip, dp);
+    if (status != DB_TIMESTAMP_ERROR)
+	return status;
+
+    bu_avs_init_empty(&avs);
+    if (db5_get_attributes(dbip, &avs, dp) < 0)
+	return DB_TIMESTAMP_ERROR;
+
+    status = db_timestamp_parse(&parsed,
+	bu_avs_get(&avs, db5_standard_attribute(ATTR_TIMESTAMP)));
+    bu_avs_free(&avs);
+    db_timestamp_cache_store(dbip, dp, parsed, status);
+    if (status == DB_TIMESTAMP_OK)
+	*timestamp = parsed;
+    return status;
+}
+
+
+int
+db5_update_mtime(struct bu_external *ep, struct db_i *dbip)
+{
+    struct bu_attribute_value_set avs;
+    struct bu_external attributes;
+    struct bu_external updated;
+    struct db5_raw_internal raw;
+    struct bu_vls value = BU_VLS_INIT_ZERO;
+    const char *old_value;
+    int64_t old_timestamp;
+    int64_t timestamp;
+
+    RT_CK_DBI(dbip);
+    BU_CK_EXTERNAL(ep);
+
+    if (!dbip->i->dbi_store_mtime)
+	return 0;
+
+    if (db5_get_raw_internal_ptr(&raw, ep->ext_buf) == NULL)
+	return -1;
+
+    bu_avs_init_empty(&avs);
+    if (raw.attributes.ext_buf && db5_import_attributes(&avs, &raw.attributes) < 0)
+	return -1;
+
+    timestamp = bu_gettime();
+    if (timestamp < 0) {
+	bu_avs_free(&avs);
+	return -1;
+    }
+
+    old_value = bu_avs_get(&avs, db5_standard_attribute(ATTR_TIMESTAMP));
+    if (db_timestamp_parse(&old_timestamp, old_value) == DB_TIMESTAMP_OK && timestamp <= old_timestamp) {
+	if (old_timestamp == INT64_MAX) {
+	    bu_avs_free(&avs);
+	    return -1;
+	}
+	timestamp = old_timestamp + 1;
+    }
+
+    bu_vls_printf(&value, "%" PRId64, timestamp);
+    (void)bu_avs_add(&avs, db5_standard_attribute(ATTR_TIMESTAMP), bu_vls_cstr(&value));
+    db5_export_attributes(&attributes, &avs);
+    BU_EXTERNAL_INIT(&updated);
+    db5_export_object3(&updated,
+		       raw.h_dli,
+		       (const char *)raw.name.ext_buf,
+		       raw.h_name_hidden,
+		       &attributes,
+		       &raw.body,
+		       raw.major_type, raw.minor_type,
+		       raw.a_zzz, raw.b_zzz);
+
+    bu_vls_free(&value);
+    bu_avs_free(&avs);
+    bu_free_external(&attributes);
+    bu_free_external(ep);
+    *ep = updated;
+    return 0;
 }
 
 
@@ -518,6 +751,315 @@ db5_fwrite_ident(FILE *fp, const char *title, double local2mm)
     }
 
     return 0;
+}
+
+
+struct db_timestamp_walk {
+    const struct db_i *dbip;
+    struct bu_hash_tbl *visited;
+    int64_t newest;
+};
+
+
+static int db_timestamp_object(struct db_timestamp_walk *walk, const struct directory *dp);
+
+
+static int
+db_timestamp_tree(struct db_timestamp_walk *walk, const union tree *tree)
+{
+    struct directory *member;
+    int status;
+
+    if (!tree)
+	return DB_TIMESTAMP_OK;
+
+    RT_CK_TREE(tree);
+    switch (tree->tr_op) {
+	case OP_NOP:
+	    return DB_TIMESTAMP_OK;
+	case OP_DB_LEAF:
+	    member = db_lookup((struct db_i *)walk->dbip, tree->tr_l.tl_name, LOOKUP_QUIET);
+	    if (member == RT_DIR_NULL)
+		return DB_TIMESTAMP_ERROR;
+	    return db_timestamp_object(walk, member);
+	case OP_NOT:
+	case OP_GUARD:
+	case OP_XNOP:
+	    return db_timestamp_tree(walk, tree->tr_b.tb_left);
+	case OP_UNION:
+	case OP_INTERSECT:
+	case OP_SUBTRACT:
+	case OP_XOR:
+	    status = db_timestamp_tree(walk, tree->tr_b.tb_left);
+	    if (status != DB_TIMESTAMP_OK)
+		return status;
+	    return db_timestamp_tree(walk, tree->tr_b.tb_right);
+	default:
+	    return DB_TIMESTAMP_ERROR;
+    }
+}
+
+
+static int
+db_timestamp_object(struct db_timestamp_walk *walk, const struct directory *dp)
+{
+    struct rt_db_internal intern;
+    int64_t timestamp;
+    int status;
+
+    if (bu_hash_get(walk->visited, (const uint8_t *)&dp, sizeof(dp)))
+	return DB_TIMESTAMP_OK;
+    if (bu_hash_set(walk->visited, (const uint8_t *)&dp, sizeof(dp), walk) < 0)
+	return DB_TIMESTAMP_ERROR;
+
+    status = db_timestamp_read(&timestamp, walk->dbip, dp);
+    if (status != DB_TIMESTAMP_OK)
+	return status;
+
+    if (timestamp > walk->newest)
+	walk->newest = timestamp;
+
+    if (!(dp->d_flags & RT_DIR_COMB))
+	return DB_TIMESTAMP_OK;
+
+    RT_DB_INTERNAL_INIT(&intern);
+    if (rt_db_get_internal(&intern, dp, walk->dbip, NULL) < 0)
+	return DB_TIMESTAMP_ERROR;
+
+    status = db_timestamp_tree(walk,
+	((const struct rt_comb_internal *)intern.idb_ptr)->tree);
+    rt_db_free_internal(&intern);
+    return status;
+}
+
+
+int
+db_timestamp(int64_t *object_timestamp, int64_t *tree_timestamp,
+	     const struct db_i *dbip, const struct directory *dp)
+{
+    struct db_timestamp_walk walk;
+    int64_t direct_timestamp;
+    int status;
+
+    if ((!object_timestamp && !tree_timestamp) || !dbip || !dp ||
+	db_version(dbip) != 5)
+	return DB_TIMESTAMP_ERROR;
+
+    status = db_timestamp_read(&direct_timestamp, dbip, dp);
+    if (status != DB_TIMESTAMP_OK)
+	return status;
+
+    if (!tree_timestamp) {
+	*object_timestamp = direct_timestamp;
+	return DB_TIMESTAMP_OK;
+    }
+
+    walk.dbip = dbip;
+    walk.newest = -1;
+    walk.visited = bu_hash_create((unsigned long)dbip->i->dbi_nrec);
+    if (!walk.visited)
+	return DB_TIMESTAMP_ERROR;
+    status = db_timestamp_object(&walk, dp);
+    bu_hash_destroy(walk.visited);
+    if (status == DB_TIMESTAMP_OK) {
+	if (object_timestamp)
+	    *object_timestamp = direct_timestamp;
+	*tree_timestamp = walk.newest;
+    }
+    return status;
+}
+
+
+int
+db_timestamp_touch(struct db_i *dbip, struct directory *dp)
+{
+    struct bu_attribute_value_set avs;
+    struct bu_vls timestamp_value = BU_VLS_INIT_ZERO;
+    const char *mtime = db5_standard_attribute(ATTR_TIMESTAMP);
+    const char *old_value;
+    int64_t old_timestamp;
+    int64_t timestamp;
+    int ret;
+
+    if (!dbip || !dp || db_version(dbip) != 5 || dbip->dbi_read_only)
+	return DB_TIMESTAMP_ERROR;
+    if (!dbip->i->dbi_store_mtime)
+	return DB_TIMESTAMP_DISABLED;
+
+    bu_avs_init_empty(&avs);
+    if (db5_get_attributes(dbip, &avs, dp) < 0) {
+	bu_avs_free(&avs);
+	return DB_TIMESTAMP_ERROR;
+    }
+
+    timestamp = bu_gettime();
+    if (timestamp < 0) {
+	bu_avs_free(&avs);
+	return DB_TIMESTAMP_ERROR;
+    }
+    old_value = bu_avs_get(&avs, mtime);
+    if (db_timestamp_parse(&old_timestamp, old_value) == DB_TIMESTAMP_OK &&
+	timestamp <= old_timestamp) {
+	if (old_timestamp == INT64_MAX) {
+	    bu_avs_free(&avs);
+	    return DB_TIMESTAMP_ERROR;
+	}
+	timestamp = old_timestamp + 1;
+    }
+
+    bu_vls_printf(&timestamp_value, "%" PRId64, timestamp);
+    (void)bu_avs_add(&avs, mtime, bu_vls_cstr(&timestamp_value));
+    bu_vls_free(&timestamp_value);
+
+    dbip->i->dbi_store_mtime = 0;
+    ret = db5_replace_attributes(dp, &avs, dbip);
+    dbip->i->dbi_store_mtime = 1;
+    return ret < 0 ? DB_TIMESTAMP_ERROR : DB_TIMESTAMP_OK;
+}
+
+
+enum db_timestamp_action {
+    DB_TIMESTAMP_INITIALIZE,
+    DB_TIMESTAMP_RESET,
+    DB_TIMESTAMP_CLEAR
+};
+
+
+static int
+db_timestamp_set_marker(struct db_i *dbip, int enabled)
+{
+    struct bu_attribute_value_set avs;
+    struct directory *dp;
+    const char *value;
+
+    dp = db_lookup(dbip, DB5_GLOBAL_OBJECT_NAME, LOOKUP_QUIET);
+    if (dp == RT_DIR_NULL)
+	return DB_TIMESTAMP_ERROR;
+
+    bu_avs_init_empty(&avs);
+    if (db5_get_attributes(dbip, &avs, dp) < 0) {
+	bu_avs_free(&avs);
+	return DB_TIMESTAMP_ERROR;
+    }
+
+    value = bu_avs_get(&avs, DB_TIMESTAMP_ENABLE_ATTRIBUTE);
+    if (enabled) {
+	if (value && BU_STR_EQUAL(value, DB_TIMESTAMP_ENABLE_VALUE)) {
+	    bu_avs_free(&avs);
+	    return DB_TIMESTAMP_OK;
+	}
+	(void)bu_avs_add(&avs, DB_TIMESTAMP_ENABLE_ATTRIBUTE, DB_TIMESTAMP_ENABLE_VALUE);
+    } else {
+	if (!value) {
+	    bu_avs_free(&avs);
+	    return DB_TIMESTAMP_OK;
+	}
+	(void)bu_avs_remove(&avs, DB_TIMESTAMP_ENABLE_ATTRIBUTE);
+    }
+
+    return db5_replace_attributes(dp, &avs, dbip) < 0 ?
+	DB_TIMESTAMP_ERROR : DB_TIMESTAMP_OK;
+}
+
+
+static int
+db_timestamp_apply(struct db_i *dbip, int64_t timestamp,
+		   enum db_timestamp_action action, size_t *changed)
+{
+    struct directory *dp;
+    struct bu_vls timestamp_value = BU_VLS_INIT_ZERO;
+    const char *mtime = db5_standard_attribute(ATTR_TIMESTAMP);
+    size_t count = 0;
+    int previous_enabled;
+    int status = DB_TIMESTAMP_OK;
+
+    if (changed)
+	*changed = 0;
+    if (!dbip || db_version(dbip) != 5 || dbip->dbi_read_only)
+	return DB_TIMESTAMP_ERROR;
+
+    if (action != DB_TIMESTAMP_CLEAR && timestamp < 0) {
+	timestamp = bu_gettime();
+	if (timestamp < 0)
+	    return DB_TIMESTAMP_ERROR;
+    }
+    if (action != DB_TIMESTAMP_CLEAR)
+	bu_vls_printf(&timestamp_value, "%" PRId64, timestamp);
+
+    previous_enabled = dbip->i->dbi_store_mtime;
+    dbip->i->dbi_store_mtime = 0;
+    if (action == DB_TIMESTAMP_CLEAR &&
+	db_timestamp_set_marker(dbip, 0) != DB_TIMESTAMP_OK) {
+	dbip->i->dbi_store_mtime = previous_enabled;
+	status = DB_TIMESTAMP_ERROR;
+	goto done;
+    }
+
+    FOR_ALL_DIRECTORY_START(dp, dbip)
+	struct bu_attribute_value_set avs;
+	const char *value;
+
+	bu_avs_init_empty(&avs);
+	if (db5_get_attributes(dbip, &avs, dp) < 0) {
+	    bu_avs_free(&avs);
+	    status = DB_TIMESTAMP_ERROR;
+	    break;
+	}
+	value = bu_avs_get(&avs, mtime);
+	if ((action == DB_TIMESTAMP_INITIALIZE && value) ||
+	    (action == DB_TIMESTAMP_CLEAR && !value)) {
+	    bu_avs_free(&avs);
+	    continue;
+	}
+
+	if (action == DB_TIMESTAMP_CLEAR)
+	    (void)bu_avs_remove(&avs, mtime);
+	else
+	    (void)bu_avs_add(&avs, mtime, bu_vls_cstr(&timestamp_value));
+
+	if (db5_replace_attributes(dp, &avs, dbip) < 0) {
+	    status = DB_TIMESTAMP_ERROR;
+	    break;
+	}
+	count++;
+    FOR_ALL_DIRECTORY_END;
+
+    if (action == DB_TIMESTAMP_CLEAR) {
+	dbip->i->dbi_store_mtime = 0;
+    } else if (status == DB_TIMESTAMP_OK &&
+	db_timestamp_set_marker(dbip, 1) == DB_TIMESTAMP_OK) {
+	dbip->i->dbi_store_mtime = 1;
+    } else {
+	dbip->i->dbi_store_mtime = previous_enabled;
+	status = DB_TIMESTAMP_ERROR;
+    }
+
+done:
+    bu_vls_free(&timestamp_value);
+    if (changed)
+	*changed = count;
+    return status;
+}
+
+
+int
+db_timestamp_initialize(struct db_i *dbip, int64_t timestamp, size_t *initialized)
+{
+    return db_timestamp_apply(dbip, timestamp, DB_TIMESTAMP_INITIALIZE, initialized);
+}
+
+
+int
+db_timestamp_reset(struct db_i *dbip, int64_t timestamp, size_t *reset)
+{
+    return db_timestamp_apply(dbip, timestamp, DB_TIMESTAMP_RESET, reset);
+}
+
+
+int
+db_timestamp_clear(struct db_i *dbip, size_t *cleared)
+{
+    return db_timestamp_apply(dbip, 0, DB_TIMESTAMP_CLEAR, cleared);
 }
 
 

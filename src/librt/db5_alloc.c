@@ -45,6 +45,8 @@ db5_write_free(struct db_i *dbip, struct directory *dp, size_t length)
     RT_CK_DBI(dbip);
     RT_CK_DIR(dp);
 
+    db_timestamp_cache_invalidate(dbip, dp);
+
     if (length <= 8192) {
 
 	BU_EXTERNAL_INIT(&ext);

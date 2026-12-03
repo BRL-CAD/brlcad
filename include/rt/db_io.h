@@ -725,11 +725,19 @@ RT_EXPORT extern int rt_db_flip_endian(struct db_i *dbip);
 /**
  * Transmogrify an existing directory entry to be an in-memory-only
  * one, stealing the external representation from 'ext'.
+ *
+ * Returns 0 on success and -1 on failure.
  */
-RT_EXPORT extern void db_inmem(struct directory *dp,
-			       struct bu_external *ext,
-			       int flags,
-			       struct db_i *dbip);
+RT_EXPORT extern int db_dir_to_inmem(struct directory *dp,
+				    struct bu_external *ext,
+				    int flags,
+				    struct db_i *dbip);
+
+/** @deprecated Use db_dir_to_inmem() to receive write errors. */
+DEPRECATED RT_EXPORT extern void db_inmem(struct directory *dp,
+					 struct bu_external *ext,
+					 int flags,
+					 struct db_i *dbip);
 
 /* db_name.c */
 

@@ -388,6 +388,8 @@ void
 db_notify_changed(struct db_i *dbip, struct directory *dp, int mode)
 {
     struct bu_ptbl *callbacks = &dbip->i->dbi_changed_clbks;
+
+    db_timestamp_cache_invalidate(dbip, dp);
     if (!BU_PTBL_IS_INITIALIZED(callbacks))
 	return;
     for (size_t i = 0; i < BU_PTBL_LEN(callbacks); i++) {

@@ -111,6 +111,25 @@ main(int argc, char **argv)
 	return BRLCAD_ERROR;
     }
 
+    const char *timestamp_help_av[] = {"db", "help", "timestamp"};
+    ret = ged_exec(gedp, 3, timestamp_help_av);
+    if (ret != GED_HELP ||
+	!strstr(bu_vls_cstr(gedp->ged_result_str), "db timestamp [--tree] object") ||
+	!strstr(bu_vls_cstr(gedp->ged_result_str), "db timestamp --reset") ||
+	!strstr(bu_vls_cstr(gedp->ged_result_str), "db timestamp --clear")) {
+	bu_log("db timestamp targeted help failed: ret %d, result [%s]\n", ret, bu_vls_cstr(gedp->ged_result_str));
+	ged_close(gedp);
+	return BRLCAD_ERROR;
+    }
+
+    const char *touch_help_av[] = {"db", "help", "touch"};
+    ret = ged_exec(gedp, 3, touch_help_av);
+    if (ret != GED_HELP || !strstr(bu_vls_cstr(gedp->ged_result_str), "db touch object [object ...]")) {
+	bu_log("db touch targeted help failed: ret %d, result [%s]\n", ret, bu_vls_cstr(gedp->ged_result_str));
+	ged_close(gedp);
+	return BRLCAD_ERROR;
+    }
+
     const char *unknown_av[] = {"db", "application_only"};
     ret = ged_exec(gedp, 2, unknown_av);
     if (!(ret & GED_UNKNOWN)) {

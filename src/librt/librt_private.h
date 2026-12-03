@@ -121,6 +121,9 @@ struct db_i_internal {
     struct bu_ptbl dbi_changed_clbks;     /**< @brief dbi_changed_t callbacks */
     struct bu_ptbl dbi_update_nref_clbks; /**< @brief dbi_update_nref_t callbacks */
     int dbi_use_comb_instance_ids;        /**< @brief flag for comb instance tracking */
+    int dbi_store_mtime;                  /**< @brief update object mtime on writes */
+    struct bu_hash_tbl *dbi_mtime_cache;  /**< @brief cached parsed object mtimes */
+    unsigned int dbi_mtime_cache_sem;     /**< @brief protects mtime cache state */
 
     struct directory *dbi_directory_hd;         /**< @brief directory entry freelist */
     struct bu_ptbl   dbi_directory_blocks;      /**< @brief Table of malloc'ed blocks */
@@ -129,6 +132,12 @@ struct db_i_internal {
 struct db_i_internal * db_i_internal_create(void);
 void db_i_internal_destroy(struct db_i_internal *i);
 void db_notify_changed(struct db_i *dbip, struct directory *dp, int mode);
+int db5_update_mtime(struct bu_external *ep, struct db_i *dbip);
+void db_timestamp_cache_invalidate(struct db_i *dbip, const struct directory *dp);
+void db_timestamp_cache_destroy(struct db_i_internal *i);
+
+#define DB_TIMESTAMP_ENABLE_ATTRIBUTE "rt::mtime"
+#define DB_TIMESTAMP_ENABLE_VALUE "1"
 
 
 /**

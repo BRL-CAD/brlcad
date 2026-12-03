@@ -597,6 +597,10 @@ db_i_internal_create(void)
     i->dbi_magic = DBI_MAGIC;
     i->dbi_use_comb_instance_ids = BU_STR_EQUAL(
 	getenv("LIBRT_USE_COMB_INSTANCE_SPECIFIERS"), "1");
+    i->dbi_store_mtime = 0;
+    i->dbi_mtime_cache = NULL;
+    i->dbi_mtime_cache_sem =
+	(unsigned int)bu_semaphore_register("LIBRT_DB_MTIME_CACHE");
     i->material_head = MATER_NULL;
     i->dbi_directory_hd = NULL;
     bu_ptbl_init(&i->dbi_directory_blocks, 8, "dbi_directory_blocks");
@@ -612,6 +616,8 @@ db_i_internal_destroy(struct db_i_internal *i)
 
     if (i->mesh_c)
 	bv_mesh_lod_context_destroy(i->mesh_c);
+
+    db_timestamp_cache_destroy(i);
 
     /* Free any directory blocks */
     for (size_t ii = 0; ii < BU_PTBL_LEN(&i->dbi_directory_blocks); ii++)

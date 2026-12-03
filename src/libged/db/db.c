@@ -29,6 +29,7 @@
 
 #include "common.h"
 
+#include <inttypes.h>
 #include <string.h>
 
 #include "bu/cmd.h"
@@ -230,6 +231,123 @@ _db_cmd_version(void *bs, int argc, const char **argv)
 
 
 static int
+_db_cmd_timestamp(void *bs, int argc, const char **argv)
+{
+    const char *usage = "db timestamp [--tree] object\n"
+	"       db timestamp --initialize\n"
+	"       db timestamp --reset\n"
+	"       db timestamp --clear";
+    const char *purpose = "report or manage database object modification timestamps";
+    struct _ged_db_info *gd = (struct _ged_db_info *)bs;
+    struct directory *dp;
+    int64_t timestamp;
+    size_t changed = 0;
+    int recursive = 0;
+    int status;
+
+    if (_db_cmd_msgs(bs, argc, argv, usage, purpose))
+	return BRLCAD_OK;
+
+    GED_CHECK_DATABASE_OPEN(gd->gedp, BRLCAD_ERROR);
+
+    if (argc == 2 && (BU_STR_EQUAL(argv[1], "--initialize") ||
+	BU_STR_EQUAL(argv[1], "--reset") || BU_STR_EQUAL(argv[1], "--clear"))) {
+	GED_CHECK_READ_ONLY(gd->gedp, BRLCAD_ERROR);
+	if (BU_STR_EQUAL(argv[1], "--initialize"))
+	    status = db_timestamp_initialize(gd->gedp->dbip, -1, &changed);
+	else if (BU_STR_EQUAL(argv[1], "--reset"))
+	    status = db_timestamp_reset(gd->gedp->dbip, -1, &changed);
+	else
+	    status = db_timestamp_clear(gd->gedp->dbip, &changed);
+	if (status != DB_TIMESTAMP_OK) {
+	    bu_vls_printf(gd->gedp->ged_result_str,
+		"Unable to complete database timestamp operation %s", argv[1]);
+	    return BRLCAD_ERROR;
+	}
+	bu_vls_printf(gd->gedp->ged_result_str, "%zu", changed);
+	return BRLCAD_OK;
+    }
+
+    if (argc == 3 && BU_STR_EQUAL(argv[1], "--tree")) {
+	recursive = 1;
+	argv++;
+	argc--;
+    }
+    if (argc != 2) {
+	bu_vls_printf(gd->gedp->ged_result_str, "Usage: %s", usage);
+	return BRLCAD_ERROR;
+    }
+
+    dp = db_lookup(gd->gedp->dbip, argv[1], LOOKUP_QUIET);
+    if (dp == RT_DIR_NULL) {
+	bu_vls_printf(gd->gedp->ged_result_str, "%s: object not found", argv[1]);
+	return BRLCAD_ERROR;
+    }
+
+    status = db_timestamp(recursive ? NULL : &timestamp,
+	recursive ? &timestamp : NULL, gd->gedp->dbip, dp);
+    if (status == DB_TIMESTAMP_MISSING) {
+	bu_vls_printf(gd->gedp->ged_result_str, "%s: mtime is not set", argv[1]);
+	return BRLCAD_ERROR;
+    }
+    if (status == DB_TIMESTAMP_INVALID) {
+	bu_vls_printf(gd->gedp->ged_result_str, "%s: mtime is invalid", argv[1]);
+	return BRLCAD_ERROR;
+    }
+    if (status != DB_TIMESTAMP_OK) {
+	bu_vls_printf(gd->gedp->ged_result_str, "%s: unable to determine mtime", argv[1]);
+	return BRLCAD_ERROR;
+    }
+
+    bu_vls_printf(gd->gedp->ged_result_str, "%" PRId64, timestamp);
+    return BRLCAD_OK;
+}
+
+
+static int
+_db_cmd_touch(void *bs, int argc, const char **argv)
+{
+    const char *usage = "db touch object [object ...]";
+    const char *purpose = "update modification timestamps on database objects";
+    struct _ged_db_info *gd = (struct _ged_db_info *)bs;
+    int i;
+
+    if (_db_cmd_msgs(bs, argc, argv, usage, purpose))
+	return BRLCAD_OK;
+
+    GED_CHECK_DATABASE_OPEN(gd->gedp, BRLCAD_ERROR);
+    GED_CHECK_READ_ONLY(gd->gedp, BRLCAD_ERROR);
+    if (argc < 2) {
+	bu_vls_printf(gd->gedp->ged_result_str, "Usage: %s", usage);
+	return BRLCAD_ERROR;
+    }
+
+    for (i = 1; i < argc; i++) {
+	struct directory *dp = db_lookup(gd->gedp->dbip, argv[i], LOOKUP_QUIET);
+	int status;
+
+	if (dp == RT_DIR_NULL) {
+	    bu_vls_printf(gd->gedp->ged_result_str, "%s: object not found", argv[i]);
+	    return BRLCAD_ERROR;
+	}
+	status = db_timestamp_touch(gd->gedp->dbip, dp);
+	if (status == DB_TIMESTAMP_DISABLED) {
+	    bu_vls_printf(gd->gedp->ged_result_str,
+		"Database timestamps are disabled; run db timestamp --initialize");
+	    return BRLCAD_ERROR;
+	}
+	if (status != DB_TIMESTAMP_OK) {
+	    bu_vls_printf(gd->gedp->ged_result_str,
+		"%s: unable to update mtime", argv[i]);
+	    return BRLCAD_ERROR;
+	}
+    }
+
+    return BRLCAD_OK;
+}
+
+
+static int
 _db_cmd_forward(void *bs, const char *target, int argc, const char **argv)
 {
     struct _ged_db_info *gd = (struct _ged_db_info *)bs;
@@ -359,6 +477,8 @@ static const struct bu_cmdtab _db_cmds[] = {
     DB_FORWARD_COMMANDS(DB_TABLE_FORWARD)
 #undef DB_TABLE_FORWARD
     {"find", _db_cmd_find},
+    {"timestamp", _db_cmd_timestamp},
+    {"touch", _db_cmd_touch},
     {"version", _db_cmd_version},
     {NULL, NULL}
 };

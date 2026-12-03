@@ -158,11 +158,14 @@ db_create_inmem(void) {
     return dbip;
 }
 
-void
-db_inmem(struct directory *dp, struct bu_external *ext, int flags, struct db_i *dbip)
+int
+db_dir_to_inmem(struct directory *dp, struct bu_external *ext, int flags, struct db_i *dbip)
 {
     BU_CK_EXTERNAL(ext);
     RT_CK_DIR(dp);
+
+    if (db_version(dbip) == 5 && db5_update_mtime(ext, dbip) < 0)
+	return -1;
 
     if (dp->d_flags & RT_DIR_INMEM)
 	bu_free(dp->d_un.ptr, "db_inmem() ext ptr");
@@ -179,6 +182,15 @@ db_inmem(struct directory *dp, struct bu_external *ext, int flags, struct db_i *
     ext->ext_buf = (uint8_t *)NULL;
     ext->ext_nbytes = 0;
     db_notify_changed(dbip, dp, 0);
+    return 0;
+}
+
+
+void
+db_inmem(struct directory *dp, struct bu_external *ext, int flags, struct db_i *dbip)
+{
+    if (db_dir_to_inmem(dp, ext, flags, dbip) < 0)
+	bu_log("db_inmem(%s): unable to store external object\n", dp->d_namep);
 }
 
 

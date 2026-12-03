@@ -3,6 +3,9 @@ set(RT_TEST_LIBS "librt;${M_LIBRARY}")
 brlcad_addexec(rt_db_ident_test db_ident.c "${RT_TEST_LIBS}" TEST)
 brlcad_add_test(NAME rt_db_ident COMMAND rt_db_ident_test)
 
+brlcad_addexec(rt_db_timestamp db_timestamp.c "librt;libwdb;libbu;${M_LIBRARY}" TEST)
+brlcad_add_test(NAME rt_db_timestamp COMMAND rt_db_timestamp)
+
 brlcad_addexec(rt_db_anim db_anim.c "librt;libwdb;libbu;${M_LIBRARY}" TEST)
 brlcad_add_test(NAME rt_db_anim COMMAND rt_db_anim)
 brlcad_add_test(NAME rt_db_anim_instances COMMAND rt_db_anim)
@@ -261,6 +264,7 @@ set(
   datum_annot_semantics.c
   db_anim.c
   db_name.c
+  db_timestamp.c
   default_object.c
   dsp_raytrace_check.c
   dsp_sa_vol_check.c
