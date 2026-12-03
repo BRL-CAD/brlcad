@@ -3365,6 +3365,7 @@ ged_in_core(struct ged *gedp, int argc, const char *argv[])
     struct rt_db_internal internal;
     const char **menu;
     int nvals;
+    int new_argc = 1;
     int (*fn_in)(struct ged *, const char **, struct rt_db_internal *) = NULL;
     int (*fn_in_2)(struct ged *, const char **, struct rt_db_internal *, const char *) = NULL;
     int (*fn_in_3)(struct ged *, int, const char **, struct rt_db_internal *) = NULL;
@@ -3372,6 +3373,16 @@ ged_in_core(struct ged *gedp, int argc, const char *argv[])
     GED_CHECK_DATABASE_OPEN(gedp, BRLCAD_ERROR);
     GED_CHECK_READ_ONLY(gedp, BRLCAD_ERROR);
     GED_CHECK_ARGC_GT_0(gedp, argc, BRLCAD_ERROR);
+
+    /* Scrub whitespace-only arguments (e.g. stray CR/LF from copy/paste) */
+    for (int i = 1; i < argc; i++) {
+	const char *cp = argv[i];
+	while (cp && *cp && isspace((unsigned char)*cp))
+	    cp++;
+	if (cp && *cp)
+	    argv[new_argc++] = argv[i];
+    }
+    argc = new_argc;
 
     /* initialize result */
     bu_vls_trunc(gedp->ged_result_str, 0);
