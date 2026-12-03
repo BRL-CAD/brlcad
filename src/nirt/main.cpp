@@ -389,6 +389,11 @@ nirt_server(const char *database)
 	if (status == BRLCAD_OK) {
 	    status = nirt_server_exec(runtime, script, &result);
 	}
+	bu_vls_trunc(&runtime->output, 0);
+	if (nirt_core_flush_plot(runtime->state) < 0) {
+	    status = BRLCAD_ERROR;
+	    bu_vls_vlscat(&result, &runtime->output);
+	}
 
 	const char *result_string = bu_vls_cstr(&result);
 	size_t result_length = bu_vls_strlen(&result);

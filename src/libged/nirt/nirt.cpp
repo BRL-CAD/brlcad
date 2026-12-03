@@ -31,10 +31,17 @@
 
 #include "common.h"
 
+#include <atomic>
+#include <chrono>
+#include <exception>
+#include <locale>
+#include <sstream>
 #include <string>
+#include <thread>
 #include <fstream>
 
 #include <stdlib.h>
+#include <errno.h>
 #include <stdio.h>
 #include <string.h>
 #include <math.h>
@@ -44,6 +51,9 @@
 #ifdef HAVE_SYS_TYPES_H
 #  include <sys/types.h>
 #endif
+#ifdef HAVE_PTHREAD_H
+#  include <pthread.h>
+#endif
 #include "bresource.h"
 
 #include "bn.h"
@@ -52,8 +62,8 @@
 #include "bu/file.h"
 #include "bu/interrupt.h"
 #include "bu/snooze.h"
-#include "bu/datetime.h"
 #include "bu/process.h"
+#include "bu/str.h"
 #include "vmath.h"
 #include "../../nirt/nirt_private.h"
 
@@ -87,18 +97,74 @@ struct nirt_info {
     struct bu_vls script;
 };
 
+static const int NIRT_REQUEST_TIMEOUT_MS = 300000;
+static const int NIRT_IO_POLL_USEC = 1000;
+static const int NIRT_TERMINATE_TIMEOUT_MS = 1000;
+static const size_t NIRT_RESPONSE_HEADER_MAX = 128;
+static const size_t NIRT_RESPONSE_MAX = 64 * 1024 * 1024;
+static const size_t NIRT_DIAGNOSTIC_MAX = 64 * 1024;
+
+enum nirt_write_status {
+    NIRT_WRITE_PENDING,
+    NIRT_WRITE_COMPLETE,
+    NIRT_WRITE_FAILED
+};
+
+struct nirt_request {
+    unsigned long long id;
+    std::string response;
+    std::string diagnostics;
+    std::string error;
+    size_t length = 0;
+    int status = BRLCAD_ERROR;
+    bool header_received = false;
+    bool complete = false;
+    bool diagnostics_truncated = false;
+    bool stderr_closed = false;
+};
+
 struct ged_nirt_process {
     struct ged *gedp;
     struct db_i *dbip;
     struct ged_subprocess *subprocess;
     FILE *input;
-    FILE *output;
     unsigned long long request_id;
     int invalidated;
+    int updating_plot;
+    struct nirt_request *request;
 };
 
 static void nirt_process_database_changed(struct db_i *, struct directory *,
 	int, void *);
+
+static void
+nirt_process_detach(struct ged_nirt_process *session)
+{
+    if (!session->subprocess || !session->gedp->ged_delete_io_handler)
+	return;
+    session->gedp->ged_delete_io_handler(session->subprocess, BU_PROCESS_STDOUT);
+    session->gedp->ged_delete_io_handler(session->subprocess, BU_PROCESS_STDERR);
+}
+
+static void
+nirt_process_close(struct ged_nirt_process *session)
+{
+    if (!session->subprocess)
+	return;
+    nirt_process_detach(session);
+    struct ged_subprocess *subprocess = session->subprocess;
+    if (subprocess->p) {
+	if (bu_process_alive(subprocess->p)) {
+	    (void)bu_process_terminate(subprocess->p);
+	    subprocess->aborted = 1;
+	}
+	(void)bu_process_wait_n(&subprocess->p, NIRT_TERMINATE_TIMEOUT_MS);
+    }
+    bu_ptbl_rm(&session->gedp->ged_subp, (long *)subprocess);
+    BU_PUT(subprocess, struct ged_subprocess);
+    session->subprocess = NULL;
+    session->input = NULL;
+}
 
 static void
 nirt_process_destroy(void *data)
@@ -106,24 +172,9 @@ nirt_process_destroy(void *data)
     struct ged_nirt_process *session = (struct ged_nirt_process *)data;
     if (!session)
 	return;
-
     if (session->dbip)
 	(void)db_rm_changed_clbk(session->dbip, nirt_process_database_changed, session);
-
-    if (session->subprocess) {
-	struct ged_subprocess *subprocess = session->subprocess;
-	if (subprocess->p) {
-	    bu_process_file_close(subprocess->p, BU_PROCESS_STDIN);
-	    if (!subprocess->aborted && bu_process_alive(subprocess->p)) {
-		(void)bu_process_terminate(subprocess->p);
-		subprocess->aborted = 1;
-	    }
-	    (void)bu_process_wait_n(&subprocess->p, 0);
-	}
-	bu_ptbl_rm(&session->gedp->ged_subp, (long *)subprocess);
-	BU_PUT(subprocess, struct ged_subprocess);
-    }
-
+    nirt_process_close(session);
     Ged_Internal *internal = session->gedp->i->i;
     if (internal->nirt_process == session) {
 	internal->nirt_process = nullptr;
@@ -133,22 +184,23 @@ nirt_process_destroy(void *data)
 }
 
 static void
-nirt_process_database_changed(struct db_i *, struct directory *, int, void *data)
+nirt_process_database_changed(struct db_i *, struct directory *entry, int, void *data)
 {
     struct ged_nirt_process *session = (struct ged_nirt_process *)data;
     if (!session || session->invalidated)
 	return;
+    /* Query plots are transient directory entries, not geometry changes
+     * visible to the subprocess reading the database file. */
+    if (session->updating_plot && entry && entry->d_addr == RT_DIR_PHONY_ADDR)
+	return;
     session->invalidated = 1;
-    if (session->subprocess && session->subprocess->p) {
-	struct ged_subprocess *subprocess = session->subprocess;
-	(void)bu_process_terminate(subprocess->p);
-	subprocess->aborted = 1;
-	(void)bu_process_wait_n(&subprocess->p, 0);
-	bu_ptbl_rm(&session->gedp->ged_subp, (long *)subprocess);
-	BU_PUT(subprocess, struct ged_subprocess);
-	session->subprocess = NULL;
-	session->input = NULL;
-	session->output = NULL;
+    if (session->request) {
+	/* A request still owns the pipes until its writer has joined. */
+	session->request->error = "Database changed during NIRT request.\n";
+	(void)bu_process_terminate(session->subprocess->p);
+	session->subprocess->aborted = 1;
+    } else {
+	nirt_process_close(session);
     }
 }
 
@@ -158,6 +210,8 @@ nirt_process_get(struct ged *gedp, const char *executable)
     Ged_Internal *internal = gedp->i->i;
     struct ged_nirt_process *session =
 	(struct ged_nirt_process *)internal->nirt_process;
+    if (session && session->request)
+	return session;
     if (session && (session->invalidated || session->dbip != gedp->dbip ||
 	    !session->subprocess || session->subprocess->aborted ||
 	    !bu_process_alive(session->subprocess->p))) {
@@ -182,27 +236,13 @@ nirt_process_get(struct ged *gedp, const char *executable)
     session->gedp = gedp;
     session->dbip = gedp->dbip;
     session->input = bu_process_file_open(process, BU_PROCESS_STDIN);
-    session->output = bu_process_file_open(process, BU_PROCESS_STDOUT);
-    session->request_id = 0;
-    session->invalidated = 0;
-    if (session->input)
-	(void)setmode(fileno(session->input), O_BINARY);
-    if (session->output)
-	(void)setmode(fileno(session->output), O_BINARY);
-
     BU_GET(session->subprocess, struct ged_subprocess);
     session->subprocess->magic = GED_CMD_MAGIC;
     session->subprocess->p = process;
-    session->subprocess->chan = NULL;
-    session->subprocess->aborted = 0;
     session->subprocess->gedp = gedp;
-    session->subprocess->end_clbk = NULL;
-    session->subprocess->end_clbk_data = NULL;
-    session->subprocess->stdin_active = 0;
-    session->subprocess->stdout_active = 0;
-    session->subprocess->stderr_active = 0;
 
-    if (!session->input || !session->output ||
+    if (!session->input || setvbuf(session->input, NULL, _IONBF, 0) != 0 ||
+	    setmode(fileno(session->input), O_BINARY) < 0 ||
 	    db_add_changed_clbk(session->dbip, nirt_process_database_changed,
 		session) != 0) {
 	nirt_process_destroy(session);
@@ -215,77 +255,230 @@ nirt_process_get(struct ged *gedp, const char *executable)
     return session;
 }
 
-static bool
-nirt_process_read(FILE *stream, void *data, size_t length)
+static void
+nirt_process_response(struct nirt_request &request, const char *data, size_t length)
 {
-    unsigned char *bytes = (unsigned char *)data;
-    while (length) {
-	size_t count = fread(bytes, 1, length, stream);
-	if (!count)
-	    return false;
-	bytes += count;
-	length -= count;
+    request.response.append(data, length);
+    if (!request.header_received) {
+	size_t end = request.response.find('\n');
+	if ((end == std::string::npos && request.response.size() > NIRT_RESPONSE_HEADER_MAX) ||
+	    (end != std::string::npos && end > NIRT_RESPONSE_HEADER_MAX)) {
+	    request.error = "NIRT response header is too long.\n";
+	    return;
+	}
+	if (end == std::string::npos)
+	    return;
+	std::istringstream header(request.response.substr(0, end));
+	header.imbue(std::locale::classic());
+	std::string protocol;
+	unsigned long long id = 0;
+	if (!(header >> protocol >> id >> request.status >> request.length) ||
+	    protocol != NIRT_SERVER_PROTOCOL || id != request.id ||
+	    (request.status != BRLCAD_OK && request.status != BRLCAD_ERROR) ||
+	    request.length > NIRT_RESPONSE_MAX) {
+	    request.error = "Invalid NIRT server response header.\n";
+	    return;
+	}
+	header >> std::ws;
+	if (!header.eof()) {
+	    request.error = "Unexpected data in NIRT response header.\n";
+	    return;
+	}
+	request.header_received = true;
+	request.response.erase(0, end + 1);
     }
-    return true;
+    if (request.response.size() > request.length)
+	request.error = "Unexpected data after NIRT response.\n";
+    else
+	request.complete = request.response.size() == request.length;
+}
+
+static void
+nirt_process_read(struct ged_nirt_process *session, bu_process_io_t stream)
+{
+    if (!session->request || !session->request->error.empty())
+	return;
+    struct nirt_request &request = *session->request;
+    if (stream == BU_PROCESS_STDERR && request.stderr_closed)
+	return;
+    int fd = bu_process_fileno(session->subprocess->p, stream);
+    int ready = bu_fd_read_ready(fd, 0);
+    if (ready == 0 || (ready < 0 && errno == EINTR))
+	return;
+    char buffer[RT_MAXLINE];
+    int count = ready > 0 ? bu_process_read_n(session->subprocess->p,
+	    stream, sizeof(buffer), buffer) : -1;
+    if (count < 0 && errno == EINTR)
+	return;
+    if (count > 0) {
+	if (stream == BU_PROCESS_STDOUT) {
+	    nirt_process_response(request, buffer, (size_t)count);
+	} else {
+	    request.diagnostics.append(buffer, (size_t)count);
+	    if (request.diagnostics.size() > NIRT_DIAGNOSTIC_MAX) {
+		request.diagnostics.erase(0, request.diagnostics.size() - NIRT_DIAGNOSTIC_MAX);
+		request.diagnostics_truncated = true;
+	    }
+	}
+    } else {
+	if (stream == BU_PROCESS_STDERR)
+	    request.stderr_closed = true;
+	if (session->gedp->ged_delete_io_handler)
+	    session->gedp->ged_delete_io_handler(session->subprocess, stream);
+	if (stream == BU_PROCESS_STDOUT || count < 0) {
+	    session->invalidated = 1;
+	    request.error = "NIRT subprocess closed its output before completing the request.\n";
+	}
+    }
+}
+
+static void
+nirt_process_stdout(void *data, int)
+{
+    nirt_process_read((struct ged_nirt_process *)data, BU_PROCESS_STDOUT);
+}
+
+static void
+nirt_process_stderr(void *data, int)
+{
+    nirt_process_read((struct ged_nirt_process *)data, BU_PROCESS_STDERR);
+}
+
+static bool
+nirt_process_write(FILE *input, const std::string &request)
+{
+#if defined(HAVE_PTHREAD_H) && defined(SIGPIPE)
+    /* Suppress only this writer's broken-pipe signal; changing the
+     * application's process-wide signal disposition is unsafe here. */
+    sigset_t signals, saved, pending;
+    if (sigemptyset(&signals) != 0 || sigaddset(&signals, SIGPIPE) != 0 ||
+	pthread_sigmask(SIG_BLOCK, &signals, &saved) != 0)
+	return false;
+    bool was_pending = sigpending(&pending) == 0 && sigismember(&pending, SIGPIPE) == 1;
+#endif
+    bool written = fwrite(request.data(), 1, request.size(), input) == request.size() &&
+	fflush(input) == 0;
+#if defined(HAVE_PTHREAD_H) && defined(SIGPIPE)
+    if (!was_pending && sigpending(&pending) == 0 && sigismember(&pending, SIGPIPE) == 1) {
+	int received = 0;
+	if (sigwait(&signals, &received) != 0)
+	    written = false;
+    }
+    if (pthread_sigmask(SIG_SETMASK, &saved, NULL) != 0)
+	written = false;
+#endif
+    return written;
 }
 
 static int
 nirt_process_request(struct ged *gedp, struct ged_nirt_process *session,
 	const std::vector<std::string> &objects, const struct bu_vls *setup,
-	const struct bu_vls *script)
+	const struct bu_vls *script, int timeout_ms)
 {
-    unsigned long long request_id = ++session->request_id;
-    size_t setup_length = bu_vls_strlen(setup);
-    size_t script_length = bu_vls_strlen(script);
-    fprintf(session->input, NIRT_SERVER_PROTOCOL " %llu %zu %zu %zu\n",
-	    request_id, objects.size(), setup_length, script_length);
-    for (const std::string &object : objects) {
-	fprintf(session->input, "%zu\n", object.size());
-	if (!object.empty())
-	    fwrite(object.data(), 1, object.size(), session->input);
-    }
-    if (setup_length)
-	fwrite(bu_vls_cstr(setup), 1, setup_length, session->input);
-    if (script_length)
-	fwrite(bu_vls_cstr(script), 1, script_length, session->input);
-    if (fflush(session->input) != 0)
+    if (session->request) {
+	bu_vls_printf(gedp->ged_result_str, "A NIRT request is already running.\n");
 	return BRLCAD_ERROR;
+    }
+    struct nirt_request request;
+    request.id = ++session->request_id;
+    std::ostringstream payload;
+    payload.imbue(std::locale::classic());
+    payload << NIRT_SERVER_PROTOCOL << ' ' << request.id << ' ' << objects.size() << ' '
+	<< bu_vls_strlen(setup) << ' ' << bu_vls_strlen(script) << '\n';
+    for (const std::string &object : objects)
+	payload << object.size() << '\n' << object;
+    payload << bu_vls_cstr(setup) << bu_vls_cstr(script);
+    std::string commands = payload.str();
 
-    struct bu_vls header = BU_VLS_INIT_ZERO;
-    if (!bu_vls_gets(&header, session->output)) {
-	char error_buffer[RT_MAXLINE];
-	int count = bu_process_read_n(session->subprocess->p,
-		BU_PROCESS_STDERR, RT_MAXLINE - 1, error_buffer);
-	if (count > 0) {
-	    error_buffer[count] = '\0';
-	    bu_vls_printf(gedp->ged_result_str, "%s", error_buffer);
+    bu_clbk_t service_events = NULL;
+    void *event_data = NULL;
+    ged_clbk_get(&service_events, &event_data, gedp, "nirt", BU_CLBK_DURING);
+    /* A host may be executing GED on a worker, where installing its GUI
+     * handlers would violate toolkit thread ownership. */
+    const char *capability[] = {"io-handlers"};
+    const bool use_handlers = service_events &&
+	service_events(1, capability, gedp, event_data) > 0 &&
+	gedp->ged_create_io_handler && gedp->ged_delete_io_handler;
+    session->request = &request;
+    if (use_handlers) {
+	gedp->ged_create_io_handler(session->subprocess, BU_PROCESS_STDOUT,
+		nirt_process_stdout, session);
+	gedp->ged_create_io_handler(session->subprocess, BU_PROCESS_STDERR,
+		nirt_process_stderr, session);
+    }
+
+    std::atomic<nirt_write_status> write_status{NIRT_WRITE_PENDING};
+    std::thread writer;
+    auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeout_ms);
+    try {
+	/* Only the writer touches stdin.  A blocked large request must not
+	 * prevent stderr draining, cancellation, or the request deadline. */
+	writer = std::thread([&]() {
+	    write_status.store(nirt_process_write(session->input, commands) ?
+		    NIRT_WRITE_COMPLETE : NIRT_WRITE_FAILED, std::memory_order_release);
+	});
+    } catch (const std::exception &error) {
+	request.error = std::string("Unable to start the NIRT request writer: ") + error.what() + "\n";
+    }
+
+    while (request.error.empty()) {
+	if (service_events && service_events(0, NULL, gedp, event_data) != BRLCAD_OK) {
+	    request.error = "NIRT request interrupted.\n";
+	    break;
 	}
-	bu_vls_free(&header);
-	return BRLCAD_ERROR;
+	/* The same readers support clients without an event loop and classic
+	 * MGED, where servicing Tcl file events would consume scripted stdin. */
+	if (!request.complete)
+	    nirt_process_read(session, BU_PROCESS_STDOUT);
+	nirt_process_read(session, BU_PROCESS_STDERR);
+	nirt_write_status written = write_status.load(std::memory_order_acquire);
+	if (written == NIRT_WRITE_FAILED)
+	    request.error = "Unable to write the NIRT request.\n";
+	else if (request.complete && written == NIRT_WRITE_COMPLETE &&
+		(request.stderr_closed || bu_fd_read_ready(bu_process_fileno(
+		    session->subprocess->p, BU_PROCESS_STDERR), 0) == 0))
+	    break;
+	else if (session->subprocess->aborted)
+	    request.error = "NIRT request aborted.\n";
+	else if (std::chrono::steady_clock::now() >= deadline)
+	    request.error = "NIRT request timed out.\n";
+	else if (!bu_process_alive(session->subprocess->p) &&
+		bu_fd_read_ready(bu_process_fileno(session->subprocess->p,
+		    BU_PROCESS_STDOUT), 0) == 0)
+	    request.error = "NIRT subprocess exited before completing the request.\n";
+	if (request.error.empty())
+	    (void)bu_snooze(NIRT_IO_POLL_USEC);
     }
-    unsigned long long response_id = 0;
-    int status = BRLCAD_ERROR;
-    size_t result_length = 0;
-    if (sscanf(bu_vls_cstr(&header), NIRT_SERVER_PROTOCOL " %llu %d %zu", &response_id,
-	    &status, &result_length) != 3 || response_id != request_id) {
-	bu_vls_printf(gedp->ged_result_str,
-		"Invalid NIRT server response: %s", bu_vls_cstr(&header));
-	bu_vls_free(&header);
-	return BRLCAD_ERROR;
+    if (!request.error.empty()) {
+	session->invalidated = 1;
+	(void)bu_process_terminate(session->subprocess->p);
+	session->subprocess->aborted = 1;
     }
-    bu_vls_free(&header);
+    if (writer.joinable())
+	writer.join();
+    /* Handlers belong to a request, not the idle service lifetime. */
+    nirt_process_detach(session);
+    session->request = NULL;
 
-    std::string result(result_length, '\0');
-    if (!nirt_process_read(session->output, result.data(), result_length))
+    if (request.diagnostics_truncated)
+	bu_vls_printf(gedp->ged_result_str, "NIRT diagnostics truncated to the last %zu bytes.\n", NIRT_DIAGNOSTIC_MAX);
+    bu_vls_strncat(gedp->ged_result_str, request.diagnostics.data(), request.diagnostics.size());
+    if (!request.error.empty()) {
+	bu_vls_strcat(gedp->ged_result_str, request.error.c_str());
+	nirt_process_close(session);
 	return BRLCAD_ERROR;
-    size_t carriage_return = 0;
-    while ((carriage_return = result.find("\r\n", carriage_return)) !=
-	    std::string::npos)
-	result.erase(carriage_return, 1);
-    if ((DG_QRAY_TEXT(gedp->i->ged_gdp) || status != BRLCAD_OK) &&
-	    !result.empty())
-	bu_vls_strncat(gedp->ged_result_str, result.data(), result.size());
-    return status;
+    }
+    size_t output_length = 0;
+    for (size_t i = 0; i < request.response.size(); i++) {
+	if (request.response[i] == '\r' && i + 1 < request.response.size() &&
+	    request.response[i + 1] == '\n')
+	    continue;
+	request.response[output_length++] = request.response[i];
+    }
+    request.response.resize(output_length);
+    if (DG_QRAY_TEXT(gedp->i->ged_gdp) || request.status != BRLCAD_OK)
+	bu_vls_strncat(gedp->ged_result_str, request.response.data(), request.response.size());
+    return request.status;
 }
 
 
@@ -455,6 +648,10 @@ ged_nirt_core(struct ged *gedp, int argc, const char *argv[])
 	bu_free(nirt, "nirt exec");
 
 	nirt_cmd_print(gedp, &np);
+	if (!BU_STR_EQUAL(info_arg, "-L"))
+	    bu_vls_printf(gedp->ged_result_str,
+		    "GED option: --timeout-ms milliseconds (default %d)\n",
+		    NIRT_REQUEST_TIMEOUT_MS);
 
 	int retcode = bu_process_wait_n(&np.p, 0);
 	if (retcode != 0)
@@ -537,13 +734,25 @@ ged_nirt_core(struct ged *gedp, int argc, const char *argv[])
     rgbc[BLU] = gedp->i->ged_gdp->gd_qray_overlap_color.b;
     bu_color_from_rgb_chars(&nv.color_ovlp, rgbc);
 
+    int request_timeout_ms = NIRT_REQUEST_TIMEOUT_MS;
+
     /* Do a nirt option parse to set nv values based on command line args. */
     if (argc > 0) {
 	struct bu_opt_desc *d = nirt_cli_opt_desc(&nv);
+	size_t count = 0;
+	while (d[count].shortopt || d[count].longopt)
+	    count++;
+	d = (struct bu_opt_desc *)bu_realloc(d, (count + 2) * sizeof(*d), "nirt options");
+	BU_OPT(d[count], "", "timeout-ms", "milliseconds", bu_opt_int,
+		&request_timeout_ms, "maximum GED request duration (default 300000 ms)");
+	BU_OPT_NULL(d[count + 1]);
 	struct bu_vls optparse_msg = BU_VLS_INIT_ZERO;
 	int ac = bu_opt_parse(&optparse_msg, argc, (const char **)argv, d);
-	if (ac < 0) {
+	if (request_timeout_ms <= 0)
+	    bu_vls_strcat(&optparse_msg, "--timeout-ms must be positive");
+	if (ac < 0 || request_timeout_ms <= 0) {
 	    bu_free(d, "nirt opt desc");
+	    bu_free(nirt, "nirt exec");
 	    nirt_cli_opt_vals_free(&nv);
 	    bu_vls_printf(gedp->ged_result_str, "ERROR: option parsing failed: %s.\n", bu_vls_cstr(&optparse_msg));
 	    bu_vls_free(&optparse_msg);
@@ -558,6 +767,7 @@ ged_nirt_core(struct ged *gedp, int argc, const char *argv[])
 	    }
 	    if (badopts) {
 		bu_free(d, "nirt opt desc");
+	    bu_free(nirt, "nirt exec");
 		nirt_cli_opt_vals_free(&nv);
 		bu_vls_free(&optparse_msg);
 		return BRLCAD_ERROR;
@@ -585,6 +795,7 @@ ged_nirt_core(struct ged *gedp, int argc, const char *argv[])
 	struct bu_vls ncachefile = BU_VLS_INIT_ZERO;
 	bu_vls_sprintf(&ncachefile, "%d_plots.pl", bu_pid());
 	bu_dir(dir, MAXPATHLEN, BU_DIR_CACHE, "nirt", bu_vls_cstr(&ncachefile), NULL);
+	bu_vls_free(&ncachefile);
 	bu_vls_sprintf(&nv.plotfile, "%s", dir);
     }
 
@@ -625,6 +836,8 @@ ged_nirt_core(struct ged *gedp, int argc, const char *argv[])
     }
     if (invalid_obj) {
 	bu_vls_printf(gedp->ged_result_str, "\nUser specified invalid objects.\n");
+	bu_free(nirt, "nirt exec");
+	nirt_cli_opt_vals_free(&nv);
 	return BRLCAD_ERROR;
 
     }
@@ -643,8 +856,10 @@ ged_nirt_core(struct ged *gedp, int argc, const char *argv[])
 		gedp->dbip->dbi_filename);
 
     int rgb[3] = {0, 0, 0};
-    bu_vls_printf(&np.setup, "plotfile \"%s\"\n",
-	    bu_vls_cstr(&nv.plotfile));
+    struct bu_vls plot_path = BU_VLS_INIT_ZERO;
+    bu_vls_printf(&np.setup, "plotfile %s\n",
+	    bu_vls_encode(&plot_path, bu_vls_cstr(&nv.plotfile)));
+    bu_vls_free(&plot_path);
     bu_color_to_rgb_ints(&nv.color_odd, &rgb[RED], &rgb[GRN], &rgb[BLU]);
     bu_vls_printf(&np.setup, "color odd %d/%d/%d\n", V3ARGS(rgb));
     bu_color_to_rgb_ints(&nv.color_even, &rgb[RED], &rgb[GRN], &rgb[BLU]);
@@ -735,7 +950,7 @@ ged_nirt_core(struct ged *gedp, int argc, const char *argv[])
 	drawn_cnt = ged_who_argv(gedp, who_argv, (const char **)&who_argv[drawn_cnt+1]);
 	for (size_t i = 0; i < drawn_cnt; i++)
 	    objects.push_back(who_argv[i]);
-	bu_free(who_argv, "who_argv");
+	bu_argv_free(drawn_cnt, who_argv);
     }
 
     // If we have a script stored in the GED structure, start there
@@ -770,19 +985,18 @@ ged_nirt_core(struct ged *gedp, int argc, const char *argv[])
 	bu_vls_printf(&np.script, "s\n");
     }
 
-    /* Flush plot output and delimit this request without ending the server. */
-    bu_vls_printf(&np.script, "q\n");
     bu_vls_free(&nirt_cmd);
 
     int retcode = nirt_process_request(gedp, process, objects, &np.setup,
-	    &np.script);
+	    &np.script, request_timeout_ms);
     bu_vls_free(&np.setup);
     bu_vls_free(&np.script);
     if (retcode != BRLCAD_OK) {
 	if (!bu_vls_strlen(gedp->ged_result_str))
 	    bu_vls_printf(gedp->ged_result_str,
 		    "NIRT subprocess request failed or was aborted.\n");
-	process->invalidated = 1;
+	if (!have_user_plotfile)
+	    bu_file_delete(bu_vls_cstr(&nv.plotfile));
 	nirt_cli_opt_vals_free(&nv);
 	return BRLCAD_ERROR;
     }
@@ -791,6 +1005,7 @@ ged_nirt_core(struct ged *gedp, int argc, const char *argv[])
 
     /* Whether or not we're doing graphics, if we took a shot we should clear any
      * old objects from prior shots. */
+    process->updating_plot = 1;
     if (gedp->new_cmd_forms) {
 	struct bview *view = gedp->ged_gvp;
 	struct bv_scene_obj *nobj = bv_find_obj(view, bu_vls_cstr(&gedp->i->ged_gdp->gd_qray_basename));
@@ -803,6 +1018,8 @@ ged_nirt_core(struct ged *gedp, int argc, const char *argv[])
 	size_t lscnt = db_ls(gedp->dbip, DB_LS_PHONY, bu_vls_cstr(&dp_pattern), &dpv);
 	for (size_t i = 0; i < lscnt; i++)
 	    dl_erasePathFromDisplay(gedp, dpv[i]->d_namep, 0);
+	if (lscnt)
+	    bu_free(dpv, "query plot directory entries");
 	bu_vls_free(&dp_pattern);
     }
 
@@ -829,8 +1046,8 @@ ged_nirt_core(struct ged *gedp, int argc, const char *argv[])
 		bv_vlblock_free(vbp);
 	    }
 	}
-	bu_file_delete(bu_vls_cstr(&nv.plotfile));
     }
+    process->updating_plot = 0;
 
     /* Delete the plot file, if the user didn't ask for it. */
     if (!have_user_plotfile)

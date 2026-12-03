@@ -2239,11 +2239,17 @@ _nirt_cmd_plotfile(void *ns, int argc, const char **argv)
 
     if (argc > 1) {
 	nerr(nss, "Usage:  plotfile %s\n", _nirt_get_desc_args("plotfile"));
-	return 0;
+	return -1;
     }
 
-    if (argc)
-	bu_vls_sprintf(&nss->plotfile, "%s", argv[0]);
+    if (argc) {
+	bu_vls_trunc(&nss->plotfile, 0);
+	size_t length = strlen(argv[0]);
+	if (length >= 2 && argv[0][0] == '"' && argv[0][length - 1] == '"')
+	    bu_vls_decode(&nss->plotfile, argv[0]);
+	else
+	    bu_vls_strcpy(&nss->plotfile, argv[0]);
+    }
 
 
     nout(nss, "%s\n", bu_vls_cstr(&nss->plotfile));
@@ -2327,17 +2333,33 @@ _nirt_cmd_debug(void *ns, int argc, const char **argv)
 
 
 extern "C" int
+nirt_core_flush_plot(struct nirt_core_state *ns)
+{
+    if (bu_vls_strlen(&ns->plotfile)) {
+	FILE *fp = fopen(bu_vls_cstr(&ns->plotfile), "wb");
+	if (!fp) {
+	    nerr(ns, "Unable to open plot file: %s\n", bu_vls_cstr(&ns->plotfile));
+	    return -1;
+	}
+	bv_plot_vlblock(fp, ns->i->segs);
+	int failed = ferror(fp);
+	if (fclose(fp) != 0)
+	    failed = 1;
+	if (failed) {
+	    nerr(ns, "Unable to write plot file: %s\n", bu_vls_cstr(&ns->plotfile));
+	    return -1;
+	}
+    }
+    return 0;
+}
+
+
+extern "C" int
 _nirt_cmd_quit(void *nsv, int UNUSED(argc), const char **UNUSED(argv))
 {
     struct nirt_state *ns = (struct nirt_state *)nsv;
-    if (bu_vls_strlen(&ns->plotfile)) {
-	FILE *fp = fopen(bu_vls_cstr(&ns->plotfile), "wb");
-	if (fp) {
-	    bv_plot_vlblock(fp, ns->i->segs);
-	    fclose(fp);
-	}
-    }
-
+    if (nirt_core_flush_plot(ns) < 0)
+	return -1;
     nmsg(ns, "Quitting...\n");
     return 1;
 }

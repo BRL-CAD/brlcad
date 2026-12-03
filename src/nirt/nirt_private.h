@@ -95,6 +95,7 @@ int nirt_core_configure(struct nirt_core_state *state, const char *command,
 int nirt_core_init(struct nirt_core_state *state);
 int nirt_core_init_dbip(struct nirt_core_state *state, struct db_i *dbip);
 int nirt_core_clear_dbip(struct nirt_core_state *state);
+int nirt_core_flush_plot(struct nirt_core_state *state);
 int nirt_core_set_objects(struct nirt_core_state *state, int argc,
 	const char *argv[]);
 void nirt_core_destroy(struct nirt_core_state *state);

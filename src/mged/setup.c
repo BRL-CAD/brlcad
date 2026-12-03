@@ -779,6 +779,8 @@ mged_setup(struct mged_state *s)
     ged_clbk_set(s->gedp, "closedb", BU_CLBK_POST, &mged_post_closedb_clbk, (void *)&mged_global_db_ctx);
     ged_clbk_set(s->gedp, "db", BU_CLBK_DURING, &mged_db_during_clbk, (void *)s);
 
+    ged_clbk_set(s->gedp, "nirt", BU_CLBK_DURING, &mged_nirt_wait, (void *)s);
+
     // Register during-execution callback function for search command
     ged_clbk_set(s->gedp, "search", BU_CLBK_PRE,    &mged_search_pre_clbk,      (void *)s);
     ged_clbk_set(s->gedp, "search", BU_CLBK_DURING, &mged_db_search_callback,   (void *)s);

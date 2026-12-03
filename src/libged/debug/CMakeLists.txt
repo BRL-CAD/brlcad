@@ -18,14 +18,26 @@ settargetfolder(debug2c "Compilation Utilities")
 distclean(${CMAKE_CURRENT_BINARY_DIR}/debug2c/Makefile)
 
 set(DEBUG_CMD_CPP "${CMAKE_CURRENT_BINARY_DIR}/debug_cmd.cpp")
+set(GED_DEBUG_HEADERS
+  ${BRLCAD_SOURCE_DIR}/include/analyze/debug.h
+  ${BRLCAD_SOURCE_DIR}/include/bu/debug.h
+  ${BRLCAD_SOURCE_DIR}/include/nmg/debug.h
+  ${BRLCAD_SOURCE_DIR}/include/optical/debug.h
+  ${BRLCAD_SOURCE_DIR}/include/rt/debug.h
+)
+# Executable-private debug variables cannot be referenced by this plugin.
+set(DEBUG_CMD_HDRS "${CMAKE_CURRENT_BINARY_DIR}/debug_headers.cmake")
+string(REPLACE ";" "\n" GED_DEBUG_HEADER_LIST "${GED_DEBUG_HEADERS}")
+file(GENERATE OUTPUT "${DEBUG_CMD_HDRS}" CONTENT "${GED_DEBUG_HEADER_LIST}\n")
 add_custom_command(
   OUTPUT ${DEBUG_CMD_CPP}
   COMMAND ${BRLCAD_SANITIZER_BUILD_TOOL_LAUNCHER}
-    $<TARGET_FILE:debug2c> ${CMAKE_BINARY_DIR}/cmakefiles.cmake ${DEBUG_CMD_CPP}
-  DEPENDS debug2c
+    $<TARGET_FILE:debug2c> ${DEBUG_CMD_HDRS} ${DEBUG_CMD_CPP}
+  DEPENDS debug2c ${GED_DEBUG_HEADERS} ${DEBUG_CMD_HDRS}
   COMMENT "[DEBUG2C] Scanning for debugging variables"
 )
 distclean(${DEBUG_CMD_CPP})
+distclean(${DEBUG_CMD_HDRS})
 set_source_files_properties(debug.cpp PROPERTIES OBJECT_DEPENDS ${DEBUG_CMD_CPP})
 
 ged_plugin_library(ged-debug

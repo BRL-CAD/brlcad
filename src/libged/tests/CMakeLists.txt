@@ -186,6 +186,7 @@ cmakefiles(
   pnts_in_out.g
   test_bo.c
   test_nirt_session.cpp
+  test_nirt_io.cpp
   test_db_index.cpp
   test_scene.cpp
 )

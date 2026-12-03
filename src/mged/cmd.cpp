@@ -38,7 +38,6 @@
 #include <math.h>
 #include <time.h>
 #include <string.h>
-#include <signal.h>
 #ifdef HAVE_SYS_TIME_H
 #  include <sys/time.h>
 #endif
@@ -52,6 +51,7 @@
 
 #include "vmath.h"
 #include "bu/getopt.h"
+#include "bu/interrupt.h"
 #include "bu/path.h"
 #include "bu/datetime.h"
 #include "bu/snooze.h"
@@ -119,6 +119,10 @@ namespace {
 struct WakeEvent {
     Tcl_Event event;
 };
+
+/* SIGINT must request cooperative cancellation rather than longjmp past
+ * NIRT's request-owned I/O handlers and writer thread. */
+static volatile sig_atomic_t nirt_signal_interrupt = 0;
 
 struct AsyncCommandState {
     std::atomic<bool> interrupt_requested{false};
@@ -267,9 +271,11 @@ mged_terminal_columns(struct mged_state *s)
  * execute in order without interference from channel handlers.
  *
  * In both cases the caller's stack frame remains valid for the entire call.
+ * Commands which service their own events can disable worker dispatch to
+ * retain toolkit thread ownership while using the same command-state guard.
  */
 static int
-run_ged_async(struct mged_state *s, std::function<int()> func)
+run_ged_async(struct mged_state *s, std::function<int()> func, bool use_worker = true)
 {
     /* In classic / non-interactive mode there is no GUI to keep responsive,
      * and stdin may be a script file.  Pumping the Tcl event loop while a
@@ -288,7 +294,7 @@ run_ged_async(struct mged_state *s, std::function<int()> func)
     s->command_state = &command_state;
     s->cmd_running = 1;
 
-    if (s->startup.ui != MGED_UI_GUI) {
+    if (!use_worker || s->startup.ui != MGED_UI_GUI) {
 	int command_result = func();
 	delete_search_interp(&command_state);
 	s->command_state = NULL;
@@ -379,7 +385,8 @@ mged_command_interrupted(struct mged_state *s)
 	return 0;
 
     AsyncCommandState *command_state = active_command_state(s);
-    return command_state->interrupt_requested.load(std::memory_order_acquire) ? 1 : 0;
+    return nirt_signal_interrupt ||
+	command_state->interrupt_requested.load(std::memory_order_acquire) ? 1 : 0;
 }
 
 
@@ -553,6 +560,36 @@ mged_ged_exec_async(struct mged_state *s, int argc, const char *argv[])
     return run_ged_async(s, [&]() -> int {
 	return ged_exec(s->gedp, argc, argv);
     });
+}
+
+
+static void
+nirt_interrupt(int UNUSED(signal_number))
+{
+    nirt_signal_interrupt = 1;
+}
+
+
+int
+mged_ged_exec_with_events(struct mged_state *s, int argc, const char *argv[])
+{
+    /* NIRT's I/O callbacks must remain on the Tcl owner thread.  Its
+     * during-command callback services events while the request is pending. */
+    nirt_signal_interrupt = 0;
+    void (*previous_sigint)(int) = signal(SIGINT, nirt_interrupt);
+    if (previous_sigint == SIG_ERR) {
+	bu_log("Unable to install the NIRT interrupt handler.\n");
+	return BRLCAD_ERROR;
+    }
+    int result = run_ged_async(s, [&]() -> int {
+	return ged_exec(s->gedp, argc, argv);
+    }, false);
+    if (signal(SIGINT, previous_sigint) == SIG_ERR) {
+	bu_log("Unable to restore the interrupt handler after NIRT.\n");
+	result = BRLCAD_ERROR;
+    }
+    nirt_signal_interrupt = 0;
+    return result;
 }
 
 

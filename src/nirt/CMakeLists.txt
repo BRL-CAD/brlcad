@@ -67,6 +67,27 @@ if(TARGET ged_test_nirt_session)
       LIBRT_CACHE=${CMAKE_CURRENT_BINARY_DIR}/nirt_cache)
 endif()
 
+if(UNIX AND TARGET libtclcad)
+  set(nirt_io_root "${CMAKE_CURRENT_BINARY_DIR}/nirt_io_root")
+  brlcad_addexec(ged_test_nirt_io ../libged/tests/test_nirt_io.cpp "libged;libwdb;libtclcad;${TCL_LIBRARY}" TEST)
+  if(TARGET ged_test_nirt_io)
+    add_dependencies(ged_test_nirt_io ged_plugins)
+    file(MAKE_DIRECTORY "${nirt_io_root}/bin")
+    foreach(dir lib libexec share)
+      if(NOT IS_SYMLINK "${nirt_io_root}/${dir}")
+        file(CREATE_LINK "${CMAKE_BINARY_DIR}/${dir}" "${nirt_io_root}/${dir}" SYMBOLIC)
+      endif()
+    endforeach()
+    add_custom_command(TARGET ged_test_nirt_io POST_BUILD
+      COMMAND ${CMAKE_COMMAND} -E copy_if_different
+        $<TARGET_FILE:ged_test_nirt_io> "${nirt_io_root}/bin/nirt")
+    brlcad_add_test(NAME ged_nirt_io COMMAND ged_test_nirt_io)
+    set_tests_properties(ged_nirt_io PROPERTIES TIMEOUT 30
+      ENVIRONMENT "BRLCAD_ROOT=${nirt_io_root};BU_DIR_CACHE=${CMAKE_CURRENT_BINARY_DIR}/nirt_io_cache;LIBRT_CACHE=${CMAKE_CURRENT_BINARY_DIR}/nirt_io_cache")
+    distclean("${nirt_io_root}" "${CMAKE_CURRENT_BINARY_DIR}/nirt_io_cache")
+  endif()
+endif()
+
 brlcad_addexec(showshot showshot.c "libbn;${M_LIBRARY}")
 
 cmakefiles(

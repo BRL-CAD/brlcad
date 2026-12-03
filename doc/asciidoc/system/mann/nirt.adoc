@@ -31,6 +31,19 @@ Additional arguments may be supplied on the command line. See the *nirt(1)* man 
 
 See the _nirt(1)_ man page for options documentation.
 
+*--timeout-ms* _milliseconds_::
+Limit the duration of a GED query, including sending its request and receiving
+the complete response. The default is 300000 milliseconds (five minutes), and
+the value must be positive. A timeout or interruption terminates the cached
+NIRT subprocess; the next query starts a new session. Successful queries reuse
+the session and its prepared geometry. This option applies to the GED command.
+Responses are limited to 64 MiB. Subprocess diagnostics are continuously drained;
+if necessary, only their final 64 KiB are retained in the command result.
+
+In graphical MGED, events continue to be processed while a query is pending.
+The *interrupt* command cancels the query. Other GED commands are rejected
+until the current query completes or is cancelled.
+
 
 [[examples]]
 == EXAMPLES

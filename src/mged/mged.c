@@ -2572,6 +2572,19 @@ apply_cli_overrides(struct mged_state *s, struct mged_cli_overrides *cl)
 }
 
 
+static int
+subprocess_io_pending(const struct ged *gedp)
+{
+    for (size_t i = 0; i < BU_PTBL_LEN(&gedp->ged_subp); i++) {
+	const struct ged_subprocess *process =
+	    (const struct ged_subprocess *)BU_PTBL_GET(&gedp->ged_subp, i);
+	if (process->stdin_active || process->stdout_active || process->stderr_active)
+	    return 1;
+    }
+    return 0;
+}
+
+
 int
 main(int argc, char *argv[])
 {
@@ -3296,12 +3309,11 @@ main(int argc, char *argv[])
 	cmdline(s, &s->input_str, 1);
 	bu_vls_free(&s->input_str);
 
-	// If we launched subcommands, we need to process their
-	// output before quitting.  Do one up front to catch
-	// anything produced by a process that already exited,
-	// and loop while libged still reports running processes.
+	/* Drain asynchronous command output before quitting.  Persistent
+	 * services such as NIRT stay registered until shutdown, but do not
+	 * have pending event-loop I/O after their synchronous requests. */
 	Tcl_DoOneEvent(TCL_ALL_EVENTS|TCL_DONT_WAIT);
-	while (BU_PTBL_LEN(&s->gedp->ged_subp)) {
+	while (subprocess_io_pending(s->gedp)) {
 	    Tcl_DoOneEvent(TCL_ALL_EVENTS|TCL_DONT_WAIT);
 	}
 

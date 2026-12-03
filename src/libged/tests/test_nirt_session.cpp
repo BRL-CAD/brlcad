@@ -317,6 +317,33 @@ check_process_session(struct ged *gedp)
     check(process_list(gedp) == first_process,
 	"changing objects unnecessarily restarted the NIRT server");
 
+    std::string saved_plot = std::string(gedp->dbip->dbi_filename) + ".query plot";
+    const char *plot_query[] = {"nirt", "--plotfile", saved_plot.c_str(),
+	"-e", "xyz 0 0 0;dir -1 0 0;s", "left.r"};
+    check_contains(gedp, ged_exec(gedp, 6, plot_query), "left.r",
+	"query with a quoted plot filename failed");
+    check(bu_file_size(saved_plot.c_str()) > 0,
+	"requested plot was empty or removed");
+    check(bu_file_delete(saved_plot.c_str()), "could not remove saved plot");
+
+    const char *empty_query[] = {"nirt", "-e", "plotfile \"\";units mm", "left.r"};
+    check_result(gedp, ged_exec(gedp, 4, empty_query), BRLCAD_OK, "\n",
+	"query with plotting disabled did not complete");
+    check(process_list(gedp) == first_process,
+	"query without plotting restarted the NIRT server");
+    const char *empty_response[] = {"nirt", "-e", "units mm", "left.r"};
+    check_result(gedp, ged_exec(gedp, 4, empty_response), BRLCAD_OK, "",
+	"zero-byte response did not complete");
+    std::string bad_plot = std::string(gedp->dbip->dbi_filename) + "/plot";
+    const char *bad_plot_query[] = {"nirt", "--plotfile", bad_plot.c_str(),
+	"-e", "units mm", "left.r"};
+    check_error(gedp, ged_exec(gedp, 6, bad_plot_query), "Unable to open plot file",
+	"plot flush failure was not returned to GED");
+    check_contains(gedp, nirt_process_shot(gedp, "left.r"), "left.r\n",
+	"query did not recover after a plot flush error");
+    check(process_list(gedp) == first_process,
+	"plot flush error discarded the persistent server");
+
     const char *title_argv[] = {"title", "NIRT mutation test"};
     check(ged_exec(gedp, 2, title_argv) == BRLCAD_OK,
 	"database mutation command failed");
@@ -338,6 +365,19 @@ check_process_session(struct ged *gedp)
 	"NIRT server abort failed");
     check_contains(gedp, nirt_process_shot(gedp, "left.r"), "left.r\n",
 	"NIRT server did not recover after abort");
+
+    const char *create_argv[] = {"make", "mutation.s", "sph"};
+    check(ged_exec(gedp, 3, create_argv) == BRLCAD_OK,
+	"geometry creation failed");
+    check(process_list(gedp).find("No currently running") != std::string::npos,
+	"geometry creation did not invalidate the server");
+    check_contains(gedp, nirt_process_shot(gedp, "left.r"), "left.r\n",
+	"query after geometry creation failed");
+    const char *delete_argv[] = {"kill", "mutation.s"};
+    check(ged_exec(gedp, 2, delete_argv) == BRLCAD_OK,
+	"geometry deletion failed");
+    check(process_list(gedp).find("No currently running") != std::string::npos,
+	"geometry deletion did not invalidate the server");
 }
 
 int
