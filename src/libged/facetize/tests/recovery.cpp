@@ -130,11 +130,13 @@ run_facetize(const char *gfile, int jobs, std::string &output)
     bu_log_add_hook(capture_log, &log_output);
 
     std::string job_count = std::to_string(jobs);
+    // Leaf conversion always uses staged writes, even when memory limits the
+    // worker pool to one process.  Every recovery case needs that protocol.
     const char *argv[] = {
-	"facetize", "-v", "--jobs", job_count.c_str(), "--methods", "NMG",
+	"facetize", "-v", "--leaves", "--jobs", job_count.c_str(), "--methods", "NMG",
 	TEST_COMBINATION, TEST_OUTPUT, NULL
     };
-    int ret = ged_exec(gedp, 8, argv);
+    int ret = ged_exec(gedp, 9, argv);
     output = bu_vls_cstr(gedp->ged_result_str);
     ged_close(gedp);
 
@@ -187,10 +189,32 @@ object_external(const char *gfile, const char *object_name,
 static bool
 outputs_match(const char *control_file, const char *test_file)
 {
-    std::vector<unsigned char> control;
-    std::vector<unsigned char> test;
-    return object_external(control_file, TEST_OUTPUT, control) &&
-	object_external(test_file, TEST_OUTPUT, test) && control == test;
+    struct db_i *dbip = db_open(control_file, DB_OPEN_READONLY);
+    if (!dbip)
+	return false;
+    if (db_dirbuild(dbip) < 0 ||
+	    !db_lookup(dbip, TEST_OUTPUT, LOOKUP_QUIET)) {
+	db_close(dbip);
+	return false;
+    }
+
+    // Compare the meshes as well as the combinations that reference them.
+    struct directory **objects = NULL;
+    size_t count = db_ls(dbip, DB_LS_PRIM | DB_LS_COMB, NULL, &objects);
+    std::vector<std::string> names;
+    for (size_t i = 0; i < count; ++i)
+	names.emplace_back(objects[i]->d_namep);
+    bu_free(objects, "recovery control objects");
+    db_close(dbip);
+
+    for (const std::string &name : names) {
+	std::vector<unsigned char> control;
+	std::vector<unsigned char> test;
+	if (!object_external(control_file, name.c_str(), control) ||
+		!object_external(test_file, name.c_str(), test) || control != test)
+	    return false;
+    }
+    return !names.empty();
 }
 
 static bool
