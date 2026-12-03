@@ -376,6 +376,9 @@ nirt_server(const char *database)
 	if (!nirt_server_read(script.data(), script_length))
 	    break;
 
+	/* Each GED request replaces the plot while reusing prepared geometry. */
+	nirt_core_clear(runtime->state, NIRT_CORE_SEGS);
+
 	std::vector<const char *> object_argv;
 	object_argv.reserve(objects.size());
 	for (const std::string &object : objects)

@@ -3199,6 +3199,8 @@ nirt_core_clear(struct nirt_core_state *ns, int flags)
     }
 
     if (NCFC(NIRT_CORE_SEGS)) {
+	for (size_t i = 0; i < ns->i->segs->nused; ++i)
+	    BV_FREE_VLIST(ns->i->segs->free_vlist_hd, &ns->i->segs->head[i]);
     }
 
     if (NCFC(NIRT_CORE_OBJS)) {

@@ -19,15 +19,20 @@
 
 #include "common.h"
 
+#include <algorithm>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <string>
+#include <vector>
 
 #include "bu/app.h"
 #include "bu/file.h"
 #include "bu/log.h"
+#include "bv/plot3.h"
+#include "bv/vlist.h"
 #include "ged.h"
+#include "rt/vlist.h"
 #include "wdb.h"
 #include "../../nirt/nirt_private.h"
 
@@ -299,6 +304,54 @@ process_list(struct ged *gedp)
 }
 
 static void
+check_process_plot(struct ged *gedp, const char *script,
+	const std::vector<fastf_t> &shot_y)
+{
+    std::string path = std::string(gedp->dbip->dbi_filename) + ".query plot";
+    const char *argv[] = {"nirt", "--plotfile", path.c_str(),
+	"-e", script, "left.r"};
+    check(ged_exec(gedp, 6, argv) == BRLCAD_OK, "plot query failed");
+
+    FILE *plot = fopen(path.c_str(), "rb");
+    check(plot != NULL, "could not open saved plot");
+    struct bu_list free_vlist;
+    BU_LIST_INIT(&free_vlist);
+    /* The block initializes yellow and white color entries. */
+    const int initial_colors = 2;
+    struct bv_vlblock *vectors = bv_vlblock_init(&free_vlist, initial_colors);
+    check(rt_uplot_to_vlist(vectors, plot, 1.0, PL_OUTPUT_MODE_BINARY) == 0,
+	"could not read saved plot");
+    check(fclose(plot) == 0, "could not close saved plot");
+    check(bu_file_delete(path.c_str()), "could not remove saved plot");
+
+    std::vector<fastf_t> actual_y;
+    for (size_t color = 0; color < vectors->nused; ++color) {
+	struct bv_vlist *vlist;
+	for (BU_LIST_FOR(vlist, bv_vlist, &vectors->head[color])) {
+	    for (size_t i = 0; i < vlist->nused; ++i) {
+		check(vlist->cmd[i] == BV_VLIST_LINE_MOVE ||
+		    vlist->cmd[i] == BV_VLIST_LINE_DRAW, "unexpected plot command");
+		actual_y.push_back(vlist->pt[i][Y]);
+	    }
+	}
+    }
+    bv_vlblock_free(vectors);
+    bv_vlist_cleanup(&free_vlist);
+
+    std::vector<fastf_t> expected_y;
+    for (fastf_t y : shot_y) {
+	expected_y.push_back(y);
+	expected_y.push_back(y);
+    }
+    check(actual_y.size() == expected_y.size(),
+	"plot contains segments from an earlier request");
+    std::sort(actual_y.begin(), actual_y.end());
+    std::sort(expected_y.begin(), expected_y.end());
+    for (size_t i = 0; i < expected_y.size(); ++i)
+	check(EQUAL(actual_y[i], expected_y[i]), "plot contains an earlier shot");
+}
+
+static void
 check_process_session(struct ged *gedp)
 {
     check_contains(gedp, nirt_process_shot(gedp, "left.r"), "left.r\n",
@@ -316,6 +369,14 @@ check_process_session(struct ged *gedp)
 	"changed object set was not applied");
     check(process_list(gedp) == first_process,
 	"changing objects unnecessarily restarted the NIRT server");
+
+    check_process_plot(gedp, "xyz 0 0 0;dir -1 0 0;s", {0.0});
+    check_process_plot(gedp, "xyz 0 0.5 0;dir -1 0 0;s", {0.5});
+    check_process_plot(gedp, "xyz 0 2 0;dir -1 0 0;s", {});
+    check_process_plot(gedp,
+	"xyz 0 0 0;dir -1 0 0;s;xyz 0 0.5 0;s", {0.0, 0.5});
+    check(process_list(gedp) == first_process,
+	"replacing plot segments restarted the NIRT server");
 
     std::string saved_plot = std::string(gedp->dbip->dbi_filename) + ".query plot";
     const char *plot_query[] = {"nirt", "--plotfile", saved_plot.c_str(),
