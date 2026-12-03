@@ -78,6 +78,42 @@ append_json_string(std::ostream &out, const char *value)
     out << '"';
 }
 
+void
+append_primitive_name(std::ostream &out, const struct soltab *stp)
+{
+    if (stp && stp->st_path.magic == DB_FULL_PATH_MAGIC) {
+        char *path = db_path_to_string(&stp->st_path);
+        append_json_string(out, path);
+        bu_free(path, "primitive path");
+        return;
+    }
+    append_json_string(out, stp ? stp->st_name : "unnamed");
+}
+
+void
+append_transform(std::ostream &out, const struct soltab *stp)
+{
+    const mat_t identity = MAT_INIT_IDN;
+    const fastf_t *mat = stp && stp->st_matp ? stp->st_matp : identity;
+    out << '[';
+    for (size_t i = 0; i < ELEMENTS_PER_MAT; ++i) {
+        if (i) out << ',';
+        out << '"' << mat[i] << '"';
+    }
+    out << ']';
+}
+
+void
+append_partition_source(std::ostream &out, const struct seg *segment, int surface)
+{
+    const struct soltab *stp = segment ? segment->seg_stp : nullptr;
+    out << "{\"primitive\":";
+    append_primitive_name(out, stp);
+    out << ",\"transform\":";
+    append_transform(out, stp);
+    out << ",\"surface\":" << surface << '}';
+}
+
 std::string
 format_shot(const struct application *ap, const struct partition *head, const std::string *segments = nullptr)
 {
@@ -94,8 +130,8 @@ format_shot(const struct application *ap, const struct partition *head, const st
 
         VJOIN1(in.hit_point, ap->a_ray.r_pt, in.hit_dist, ap->a_ray.r_dir);
         VJOIN1(out_hit.hit_point, ap->a_ray.r_pt, out_hit.hit_dist, ap->a_ray.r_dir);
-        RT_HIT_NORMAL(in_norm, &in, part->pt_inseg->seg_stp, ap->a_ray, 0);
-        RT_HIT_NORMAL(out_norm, &out_hit, part->pt_outseg->seg_stp, ap->a_ray, 0);
+        RT_HIT_NORMAL(in_norm, &in, part->pt_inseg->seg_stp, ap->a_ray, part->pt_inflip);
+        RT_HIT_NORMAL(out_norm, &out_hit, part->pt_outseg->seg_stp, ap->a_ray, part->pt_outflip);
 
         if (!first) out << ',';
         first = false;
@@ -107,6 +143,12 @@ format_shot(const struct application *ap, const struct partition *head, const st
         append_xyz(out, out_norm);
         out << ",\"out_pt\":";
         append_xyz(out, out_hit.hit_point);
+        if (segments) {
+            out << ",\"in_source\":";
+            append_partition_source(out, part->pt_inseg, in.hit_surfno);
+            out << ",\"out_source\":";
+            append_partition_source(out, part->pt_outseg, out_hit.hit_surfno);
+        }
         out << ",\"region\":";
         append_json_string(out, part->pt_regionp->reg_name);
         out << '}';
@@ -147,21 +189,10 @@ append_segment(CaptureState &state, const struct application *ap, const struct s
 
     if (!state.segments.empty()) out << ',';
     out << "{\"primitive\":";
-    if (stp && stp->st_path.magic == DB_FULL_PATH_MAGIC) {
-        char *path = db_path_to_string(&stp->st_path);
-        append_json_string(out, path);
-        bu_free(path, "primitive path");
-    } else {
-        append_json_string(out, stp ? stp->st_name : "unnamed");
-    }
-    out << ",\"transform\":[";
-    const mat_t identity = MAT_INIT_IDN;
-    const fastf_t *mat = stp && stp->st_matp ? stp->st_matp : identity;
-    for (size_t i = 0; i < ELEMENTS_PER_MAT; ++i) {
-        if (i) out << ',';
-        out << '\"' << mat[i] << '\"';
-    }
-    out << "],\"in_dist\":\"" << in.hit_dist << "\",\"in_norm\":";
+    append_primitive_name(out, stp);
+    out << ",\"transform\":";
+    append_transform(out, stp);
+    out << ",\"in_dist\":\"" << in.hit_dist << "\",\"in_norm\":";
     if (geometry_valid) append_xyz(out, in_norm);
     else out << "null";
     out << ",\"in_pt\":";

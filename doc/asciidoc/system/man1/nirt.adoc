@@ -124,6 +124,34 @@ Sets the direction vector to point _from_ azimuth = _az_ and elevation = _el_. I
 Fires a ray from the current origination point in the current direction.
 
 
+*diff load* _file_ *[* _file2_ *]*::
+Loads newline-delimited JSON shot records produced by *rtcmp*. With one file, recorded evaluated partitions are compared to rays shot against the currently active geometry. With two files, matching rays are compared directly. Primitive segments and evaluated-boundary contributor identities are compared only when both input records provide them.
+
+
+*diff list [all|different] [* _limit_ *]*::
+Lists loaded rays and their indices. A `different` listing prints only differing indices and compresses contiguous indices into ranges; an `all` listing includes each ray origin and direction. The default is `different` for two-file comparisons and `all` for one-file comparisons. Listing differences in one-file mode shoots the recorded rays against the active geometry and may take significant time for a large shot set.
+
+
+*diff select* _index_::
+Selects a loaded ray. *diff next* and *diff previous* move the selection by one record.
+
+
+*diff report [* _index_ *]*::
+Reports topological interval and transition differences for the selected or specified ray. Transition reports include the old and new distances, normals, primitive surfaces, and evaluated-boundary contributors when available.
+
+
+*diff replay*::
+Shoots the selected recorded ray against the active geometry. This sets the current NIRT origin and direction to the exact recorded values, making the shot suitable for interactive inspection or debugger reproduction.
+
+
+*diff settings [* _key_ *[* _value_ *]]*::
+Prints or changes comparison settings. Supported keys are `distance_tolerance`, `normal_tolerance`, `normals`, `partitions`, and `primitives`. Boolean settings accept `on`, `off`, `true`, `false`, `1`, or `0`.
+
+
+*diff clear*::
+Closes the loaded shot files and clears the current diff selection.
+
+
 *backout [* _n_*]*::
 Command to set the backout flag. With no option, prints the current value. When activated, backs the ray origination point out of the geometry: _h_ and _v_ retain their previous values and _d_ is set to _Dmax_, the largest value of _d_ anywhere in the geometry. Default is 0 (deactivated), 1 is active.
 
@@ -190,6 +218,81 @@ Prints a help menu to the standard output.
 
 *q*::
 Quits *nirt*.
+
+
+[[comparing_shot_records]]
+== COMPARING SHOT RECORDS
+
+The *diff* command is intended to localize a raytrace behavior change, not only to establish that two result files differ. It accepts newline-delimited JSON shot records produced by *rtcmp*. Records are matched by their ray origin and direction rather than by their line number. Supplying two files compares their matching recorded rays directly. Supplying one file replays each recorded ray exactly against the objects active in the current *nirt* session and compares the recorded partitions with the live result. Exact replay does not apply normal NIRT origin backout, so *diff replay* reproduces the recorded shotline for interactive inspection or a debugger.
+
+The comparison models each shot as topology along its directed ray. Partition or primitive entry and exit distances form ordered boundary events. Coincident events are grouped, then nearby old and new boundaries are aligned monotonically. Alignment first minimizes unmatched boundaries and then boundary displacement. This keeps one inserted, removed, or shifted boundary from making every subsequent line-of-sight value appear different. The active region or primitive sets between aligned boundaries identify interval changes. At an aligned boundary, normals, surface numbers, instance transforms, and contributing primitives identify changes in the transition itself.
+
+Reports describe the smallest useful neighborhood around each observed difference. _Left_ refers to the first input file and _right_ to the second; in one-file mode they refer to the recorded and live results, respectively. A report states what entered or exited, where each transition occurred, and which available attributes differ. It deliberately reports evidence rather than inferring a cause: a changed normal or contributing primitive may result from Boolean evaluation, primitive intersection, traversal order, or another implementation detail. *diff replay* is the mechanism for investigating that cause.
+
+The default distance tolerance is 0.0005 mm, and the default normal-component tolerance is 0.0005. Use *diff settings* to distinguish a meaningful topology or identity change from expected floating-point variation, or to isolate evaluated partitions from captured primitive segments. Evaluated-boundary contributor and primitive-segment comparisons require two records containing the optional *rtcmp --primitive-hits* data. Missing optional contributor metadata is ignored so older records remain comparable.
+
+=== M35 DIRECTORY-HASH EXAMPLE
+
+The BRL-CAD regression fixtures _m35_hash_baseline.json_ and _m35_hash_current.json_ contain two unchanged control rays and two rays whose rendered pixels changed when directory hashing changed. The baseline was generated at commit `298b222d02d3cbb4491bac36088591112957c4e6`; the updated record was generated at commit `af1afdbced788cfab7a38f9adb29b994c95ceef9`. After loading both files, *diff list different* identifies the shot indices worth investigating. Reporting the unchanged control and the first listed difference gives the following result (long output lines are wrapped here for readability):
+
+[source,console]
+----
+nirt> diff load m35_hash_baseline.json m35_hash_current.json
+loaded 4 shots from 2 files
+nirt> diff list different
+different shots: 1, 3
+2 shots listed
+nirt> diff report 0
+shot 0: equal
+nirt> diff report 1
+shot 1: different
+partition transition near 22716.953472822122:
+  left at 22716.953627894403 {
+    enter region /component/suspension/r355
+    normal=(0.96870182197843036 -0.0016671315033934401
+            0.24822167666869954)
+  },
+  right at 22716.953317749842 {
+    enter region /component/suspension/r355
+    normal=(0.9687031356611665 0 0.24822214840787971)
+  }
+----
+
+The unchanged control demonstrates that merely being adjacent to the changed pixel does not produce a difference. The changed shot retains the same region identity, while its entry distance and normal differ. The report localizes the change to that entry transition rather than describing all later line-of-sight values as changed.
+
+The restricted _m35_suspension_hash_ fixture isolates the pixel at (399,275). Its distance shift is within the default distance tolerance, but its normal changes:
+
+[source,console]
+----
+nirt> diff load m35_suspension_hash_baseline.json \
+           m35_suspension_hash_current.json
+loaded 1 shot from 2 files
+nirt> diff report 0
+shot 0: different
+partition transition near 23454.97048505675:
+  left at 23454.970262222716 {
+    enter region /component/suspension/r368
+    normal=(0.89209816853109281 0 0.45184162900674618)
+  },
+  right at 23454.970707890789 {
+    enter region /component/suspension/r368
+    normal=(0.89209689524951064 -0.00169992859320293
+            0.45184094516650669)
+  }
+nirt> diff settings normals off
+nirt> diff report 0
+shot 0: equal
+----
+
+Disabling normal comparison makes the records equal at the default distance tolerance, showing that the visible pixel change is driven by the selected surface normal. Setting _distance_tolerance_ to `0.0001` reports the smaller entry-distance shift as well. After selecting a record, *diff replay* fires its exact origin and direction against the active database:
+
+[source,console]
+----
+nirt> diff select 0
+selected shot 0
+nirt> diff replay
+replayed shot 0
+----
 
 
 

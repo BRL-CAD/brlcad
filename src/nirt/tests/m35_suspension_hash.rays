@@ -1,0 +1,7 @@
+**m35 suspension directory-hash regression ray [1]**
+# m35_suspension_hash_baseline.json generated at 298b222d02d3cbb4491bac36088591112957c4e6
+# m35_suspension_hash_current.json generated at af1afdbced788cfab7a38f9adb29b994c95ceef9
+# The updated commit changes db_dirhash from the baseline revision.
+# RtWizard D color-pass pixel 399,275; active object component/suspension
+xyz 17279.306184673987 13246.425015148217 10676.751091278613
+dir -0.74240387650610373 -0.51983679072568478 -0.42261826174069977
