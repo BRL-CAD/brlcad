@@ -10,7 +10,7 @@ endif()
 add_custom_target(
   regress
   COMMAND
-    ${CMAKE_CTEST_COMMAND} -L Regression --output-on-failure --output-log "${CMAKE_BINARY_DIR}/regress_output.log"
+    ${CMAKE_CTEST_COMMAND} -C "$<CONFIG>" -L Regression --output-on-failure --output-log "${CMAKE_BINARY_DIR}/regress_output.log"
     ${JFLAG}
 )
 distclean(${CMAKE_BINARY_DIR}/regress_output.log)

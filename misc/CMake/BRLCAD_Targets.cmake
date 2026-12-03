@@ -1584,7 +1584,7 @@ function(BRLCAD_REGRESSION_TEST testname depends_list)
   endif(NOT ${testname}_TEST_DEFINED)
 
   # Every regression test gets a build target
-  add_custom_target(${testname} COMMAND ${CMAKE_CTEST_COMMAND} -R ^${testname}$ --output-on-failure VERBATIM)
+  add_custom_target(${testname} COMMAND ${CMAKE_CTEST_COMMAND} -C "$<CONFIG>" -R ^${testname}$ --output-on-failure VERBATIM)
   if(depends_list)
     add_dependencies(${testname} ${depends_list})
   endif(depends_list)

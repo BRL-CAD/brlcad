@@ -8,7 +8,7 @@ if(BUILD_TESTING AND TARGET rtwizard)
   add_custom_target(
     regress-rtwizard
     COMMAND
-      ${CMAKE_CTEST_COMMAND} -L Regression -R regress-rtwiz --output-on-failure --output-log
+      ${CMAKE_CTEST_COMMAND} -C "$<CONFIG>" -L Regression -R regress-rtwiz --output-on-failure --output-log
       "${CMAKE_BINARY_DIR}/regress-rtwizard_output.log"
   )
   set_target_properties(regress-rtwizard PROPERTIES FOLDER "BRL-CAD Regression Tests/rtwizard")
