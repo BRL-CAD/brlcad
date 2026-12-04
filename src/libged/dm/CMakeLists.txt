@@ -14,7 +14,7 @@ set(DM_SRCS
 )
 
 if(NOT TARGET libdm)
-  cmakefiles(${DM_SRCS} CMakeLists.txt fbserv.h)
+  cmakefiles(${DM_SRCS} CMakeLists.txt fbserv_private.h)
   return()
 endif()
 
@@ -27,7 +27,7 @@ ged_plugin_library(ged-dm
 
 cmakefiles(
   CMakeLists.txt
-  fbserv.h
+  fbserv_private.h
 )
 
 # Local Variables:

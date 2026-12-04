@@ -48,6 +48,7 @@
 #include "bv/plot3.h"
 
 #include "bv/defines.h"
+#include "dm/fbserv.h"
 
 #include "./ged_private.h"
 #include "./include/plugin.h"

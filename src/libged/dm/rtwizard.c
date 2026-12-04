@@ -39,7 +39,7 @@
 
 
 #include "../ged_private.h"
-#include "fbserv.h"
+#include "fbserv_private.h"
 
 static int
 rtwizard_option_matches(const char *arg, char short_name, const char *long_name)

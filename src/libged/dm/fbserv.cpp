@@ -27,7 +27,7 @@
 #include <cstdio>
 
 #include "ged.h"
-#include "fbserv.h"
+#include "fbserv_private.h"
 
 
 int

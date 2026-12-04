@@ -1,4 +1,4 @@
-/*                         F B S E R V . H
+/*                 F B S E R V _ P R I V A T E . H
  * BRL-CAD
  *
  * Copyright (c) 2008-2026 United States Government as represented by
@@ -17,15 +17,15 @@
  * License along with this file; see the file named COPYING for more
  * information.
  */
-/** @file libged/dm/fbserv.h
+/** @file libged/dm/fbserv_private.h
  *
  * Framebuffer subprocess setup shared by ert and rtwizard.
  */
 
 #include "common.h"
 
-#ifndef GED_DM_FBSERV_H
-#define GED_DM_FBSERV_H
+#ifndef GED_DM_FBSERV_PRIVATE_H
+#define GED_DM_FBSERV_PRIVATE_H
 
 #include "bu/process.h"
 
@@ -47,7 +47,7 @@ extern int _ged_configure_fbs_auth(
 
 __END_DECLS
 
-#endif /* GED_DM_FBSERV_H */
+#endif /* GED_DM_FBSERV_PRIVATE_H */
 
 /*
  * Local Variables:

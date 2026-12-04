@@ -43,7 +43,7 @@
 #include "dm.h"
 
 #include "../ged_private.h"
-#include "fbserv.h"
+#include "fbserv_private.h"
 
 extern "C" int
 ged_ert_core(struct ged *gedp, int argc, const char *argv[])
