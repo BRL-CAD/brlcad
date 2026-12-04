@@ -1,3 +1,12 @@
+if(LIBGED_STATIC_CORE)
+  brlcad_addexec(ged_test_labels labels.cpp "libged;libwdb;libnmg" TEST)
+  brlcad_add_test(NAME ged_labels COMMAND ged_test_labels)
+  if(TARGET ged_test_labels)
+    set_tests_properties(ged_labels PROPERTIES TIMEOUT 15 ENVIRONMENT "GED_NO_PLUGIN_SCAN=1")
+  endif()
+endif()
+cmakefiles(labels.cpp)
+
 brlcad_addexec(ged_test_terminal_columns terminal_columns.cpp libged TEST)
 if(TARGET ged_test_terminal_columns)
   add_dependencies(ged_test_terminal_columns ged_plugins)
