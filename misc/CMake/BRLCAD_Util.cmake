@@ -197,27 +197,29 @@ function(BOX_PRINT input_string border_string)
 endfunction()
 
 #-----------------------------------------------------------------------------
+# Configuration-specific defaults take precedence over the generic target
+# properties, so override both when choosing a target's output directory.
+function(brlcad_set_output_directory target_name output_dir)
+  set(dir_types LIBRARY RUNTIME ARCHIVE)
+  foreach(dir_type ${dir_types})
+    set_property(TARGET ${target_name} PROPERTY ${dir_type}_OUTPUT_DIRECTORY "${output_dir}")
+  endforeach()
+  set(config_types ${CMAKE_CONFIGURATION_TYPES} ${CMAKE_BUILD_TYPE})
+  list(REMOVE_DUPLICATES config_types)
+  foreach(config_type ${config_types})
+    string(TOUPPER "${config_type}" config_upper)
+    foreach(dir_type ${dir_types})
+      set_property(TARGET ${target_name} PROPERTY ${dir_type}_OUTPUT_DIRECTORY_${config_upper} "${output_dir}")
+    endforeach()
+  endforeach()
+endfunction()
+
+#-----------------------------------------------------------------------------
 # Plugins for libraries need a specific override of their output directories
 # to put them in the correct relative location
 function(PLUGIN_SETUP plugin_targets subdir)
-  set(DIR_TYPES LIBRARY RUNTIME ARCHIVE)
   foreach(target_name ${plugin_targets})
-    foreach(dt ${DIR_TYPES})
-      set_property(TARGET ${target_name} PROPERTY ${dt}_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/${LIBEXEC_DIR}/${subdir}")
-    endforeach(dt ${DIR_TYPES})
-    set(CFG_TYPES ${CMAKE_CONFIGURATION_TYPES} ${CMAKE_BUILD_TYPE})
-    if(CFG_TYPES)
-      list(REMOVE_DUPLICATES CFG_TYPES)
-      foreach(CFG_TYPE ${CFG_TYPES})
-        string(TOUPPER "${CFG_TYPE}" CTU)
-        foreach(dt ${DIR_TYPES})
-          set_property(
-            TARGET ${target_name}
-            PROPERTY ${dt}_OUTPUT_DIRECTORY_${CTU} "${CMAKE_BINARY_DIR}/${LIBEXEC_DIR}/${subdir}"
-          )
-        endforeach(dt ${DIR_TYPES})
-      endforeach(CFG_TYPE ${CFG_TYPES})
-    endif(CFG_TYPES)
+    brlcad_set_output_directory(${target_name} "${CMAKE_BINARY_DIR}/${LIBEXEC_DIR}/${subdir}")
     set_target_properties(${target_name} PROPERTIES FOLDER "BRL-CAD Plugins/${subdir}")
     install(
       TARGETS ${target_name}

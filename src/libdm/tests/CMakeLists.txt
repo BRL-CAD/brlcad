@@ -7,9 +7,8 @@ if(BUILD_TESTING)
   add_library(dm_init_plugin SHARED init_plugin.cpp)
   target_link_libraries(dm_init_plugin PRIVATE libdm)
   target_compile_definitions(dm_init_plugin PRIVATE BRLCADBUILD HAVE_CONFIG_H)
+  brlcad_set_output_directory(dm_init_plugin "${_dm_init_root}/${LIBEXEC_DIR}/dm")
   set_target_properties(dm_init_plugin PROPERTIES
-    LIBRARY_OUTPUT_DIRECTORY "$<1:${_dm_init_root}/${LIBEXEC_DIR}/dm>"
-    RUNTIME_OUTPUT_DIRECTORY "$<1:${_dm_init_root}/${LIBEXEC_DIR}/dm>"
     FOLDER "BRL-CAD Executables/Test Programs"
   )
 

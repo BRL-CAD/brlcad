@@ -3,9 +3,8 @@ if(BUILD_TESTING)
   add_library(ged_init_plugin SHARED init_plugin.cpp)
   target_link_libraries(ged_init_plugin PRIVATE libged)
   target_compile_definitions(ged_init_plugin PRIVATE BRLCADBUILD HAVE_CONFIG_H)
+  brlcad_set_output_directory(ged_init_plugin "${_ged_init_root}/${LIBEXEC_DIR}/ged")
   set_target_properties(ged_init_plugin PROPERTIES
-    LIBRARY_OUTPUT_DIRECTORY "$<1:${_ged_init_root}/${LIBEXEC_DIR}/ged>"
-    RUNTIME_OUTPUT_DIRECTORY "$<1:${_ged_init_root}/${LIBEXEC_DIR}/ged>"
     FOLDER "BRL-CAD Executables/Test Programs"
   )
   brlcad_addexec(test_ged_plugin_init plugin_init.cpp "libged;Threads::Threads" TEST)
