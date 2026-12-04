@@ -823,11 +823,23 @@ ged_dm_core(struct ged *gedp, int argc, const char *argv[])
 #include "../include/plugin.h"
 
 extern int ged_ert_core(struct ged *gedp, int argc, const char *argv[]);
+extern int ged_rtwizard_core(struct ged *gedp, int argc, const char *argv[]);
 extern int ged_screen_grab_core(struct ged *gedp, int argc, const char *argv[]);
+extern int ged_fb2pix_core(struct ged *gedp, int argc, const char *argv[]);
+extern int ged_fbclear_core(struct ged *gedp, int argc, const char *argv[]);
+extern int ged_overlay_core(struct ged *gedp, int argc, const char *argv[]);
+extern int ged_pix2fb_core(struct ged *gedp, int argc, const char *argv[]);
+extern int ged_png2fb_core(struct ged *gedp, int argc, const char *argv[]);
 
 #define GED_DM_COMMANDS(X, XID) \
     X(ert, ged_ert_core, GED_CMD_DEFAULT) \
     X(dm, ged_dm_core, GED_CMD_DEFAULT) \
+    X(fb2pix, ged_fb2pix_core, GED_CMD_DEFAULT) \
+    X(fbclear, ged_fbclear_core, GED_CMD_DEFAULT) \
+    X(overlay, ged_overlay_core, GED_CMD_DEFAULT) \
+    X(pix2fb, ged_pix2fb_core, GED_CMD_DEFAULT) \
+    X(png2fb, ged_png2fb_core, GED_CMD_DEFAULT) \
+    X(rtwizard, ged_rtwizard_core, GED_CMD_DEFAULT) \
     X(screen_grab, ged_screen_grab_core, GED_CMD_DEFAULT) \
     X(screengrab, ged_screen_grab_core, GED_CMD_DEFAULT) \
 

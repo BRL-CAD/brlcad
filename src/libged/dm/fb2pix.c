@@ -166,14 +166,6 @@ ged_fb2pix_core(struct ged *gedp, int argc, const char *argv[])
     return BRLCAD_ERROR;
 }
 
-#include "../include/plugin.h"
-
-#define GED_FB2PIX_COMMANDS(X, XID) \
-    X(fb2pix, ged_fb2pix_core, GED_CMD_DEFAULT) \
-
-GED_DECLARE_COMMAND_SET(GED_FB2PIX_COMMANDS)
-GED_DECLARE_PLUGIN_MANIFEST("libged_fb2pix", 1, GED_FB2PIX_COMMANDS)
-
 /*
  * Local Variables:
  * mode: C

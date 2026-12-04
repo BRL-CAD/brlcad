@@ -6,7 +6,6 @@ set(
   ged-dm
   ged-facetize
   ged-open
-  ged-png2fb
   ged-select
   ged-tol
   ged-view

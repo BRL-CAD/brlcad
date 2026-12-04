@@ -101,14 +101,6 @@ ged_fbclear_core(struct ged *gedp, int argc, const char *argv[])
     return BRLCAD_OK;
 }
 
-#include "../include/plugin.h"
-
-#define GED_FBCLEAR_COMMANDS(X, XID) \
-    X(fbclear, ged_fbclear_core, GED_CMD_DEFAULT) \
-
-GED_DECLARE_COMMAND_SET(GED_FBCLEAR_COMMANDS)
-GED_DECLARE_PLUGIN_MANIFEST("libged_fbclear", 1, GED_FBCLEAR_COMMANDS)
-
 /*
  * Local Variables:
  * mode: C

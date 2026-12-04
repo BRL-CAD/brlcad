@@ -17,7 +17,7 @@
  * License along with this file; see the file named COPYING for more
  * information.
  */
-/** @file libged/rtwizard.c
+/** @file libged/dm/rtwizard.c
  *
  * The rtwizard command.
  *
@@ -39,6 +39,7 @@
 
 
 #include "../ged_private.h"
+#include "fbserv.h"
 
 static int
 rtwizard_option_matches(const char *arg, char short_name, const char *long_name)
@@ -286,14 +287,6 @@ ged_rtwizard_core(struct ged *gedp, int argc, const char *argv[])
     return ret;
 }
 
-
-#include "../include/plugin.h"
-
-#define GED_RTWIZARD_COMMANDS(X, XID) \
-    X(rtwizard, ged_rtwizard_core, GED_CMD_DEFAULT) \
-
-GED_DECLARE_COMMAND_SET(GED_RTWIZARD_COMMANDS)
-GED_DECLARE_PLUGIN_MANIFEST("libged_rtwizard", 1, GED_RTWIZARD_COMMANDS)
 
 /*
  * Local Variables:

@@ -202,14 +202,6 @@ ged_png2fb_core(struct ged *gedp, int argc, const char *argv[])
 }
 
 
-#include "../include/plugin.h"
-
-#define GED_PNG2FB_COMMANDS(X, XID) \
-    X(png2fb, ged_png2fb_core, GED_CMD_DEFAULT) \
-
-GED_DECLARE_COMMAND_SET(GED_PNG2FB_COMMANDS)
-GED_DECLARE_PLUGIN_MANIFEST("libged_png2fb", 1, GED_PNG2FB_COMMANDS)
-
 /*
  * Local Variables:
  * mode: C
