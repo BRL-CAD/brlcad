@@ -302,6 +302,7 @@ ged_preview_core(struct ged *gedp, int argc, const char *argv[])
     mat_t *ged_viewrot = &gedp->i->i->ged_viewrot;
     char **gd_rt_cmd = NULL;
     int gd_rt_cmd_len = 0;
+    int ret = BRLCAD_OK;
 
     GED_CHECK_DATABASE_OPEN(gedp, BRLCAD_ERROR);
     GED_CHECK_DRAWABLE(gedp, BRLCAD_ERROR);
@@ -424,7 +425,20 @@ ged_preview_core(struct ged *gedp, int argc, const char *argv[])
 	    bu_vls_sprintf(&fullname, "%s%05d%s", bu_vls_cstr(&name),
 		    preview_currentframe, bu_vls_cstr(&extension));
 	    screengrab_args[1] = bu_vls_cstr(&fullname);
-	    ged_exec_screengrab(gedp, 2, screengrab_args);
+	    int screengrab_ret = ged_exec(gedp, 2, screengrab_args);
+	    if (screengrab_ret != BRLCAD_OK) {
+		if (screengrab_ret & GED_UNKNOWN) {
+		    bu_vls_printf(gedp->ged_result_str,
+			    "\npreview: image output requires the screengrab command from the ged-dm plugin\n");
+		} else {
+		    bu_vls_printf(gedp->ged_result_str,
+			    "\npreview: screengrab failed while writing %s\n",
+			    bu_vls_cstr(&fullname));
+		}
+		ret = screengrab_ret;
+		bu_vls_free(&fullname);
+		break;
+	    }
 
 	    bu_vls_free(&fullname);
 	}
@@ -457,7 +471,7 @@ ged_preview_core(struct ged *gedp, int argc, const char *argv[])
     bu_ptbl_reset(&gedp->ged_uptrs);
     bu_ptbl_cat(&gedp->ged_uptrs, &ged_tmp_uptrs);
 
-    return BRLCAD_OK;
+    return ret;
 }
 
 
