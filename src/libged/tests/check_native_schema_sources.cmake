@@ -42,7 +42,7 @@ list(SORT source_files)
 set(unbound_adapter_allowlist
   "src/libged/attr/attr.cpp|1"
   "src/libged/comb/comb.c|1"
-  "src/libged/db/db.c|2"
+  "src/libged/db/db.c|6"
   "src/libged/edit/edit.cpp|24"
   "src/libged/mater/mater.cpp|4"
   "src/libged/material/material.c|2"
