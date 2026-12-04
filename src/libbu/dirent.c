@@ -20,14 +20,10 @@
 
 #include "common.h"
 
-#include <stdio.h>
-#include <stdlib.h>
-#include <string.h>
-#include <sys/types.h>
-
 #include "bu/file.h"
 #include "bu/path.h"
 #include "bu/malloc.h"
+#include "bu/ptbl.h"
 #include "bu/sort.h"
 #include "bu/str.h"
 #include "uce-dirent.h"
@@ -43,45 +39,30 @@ cmpdir(const void *a, const void *b, void *UNUSED(context))
 size_t
 bu_file_list(const char *path, const char *pattern, char ***files)
 {
-    size_t i = 0;
     size_t filecount = 0;
-    DIR *dir = NULL;
+    struct bu_ptbl names = BU_PTBL_INIT_ZERO;
+    DIR *dir = opendir(path);
     struct dirent *dp = NULL;
 
-    /* calculate file count */
-    dir = opendir(path);
+    /* Entries may change while the directory is being read.  Collect names
+     * and count them in the same pass so the array matches its count. */
     while (dir && (dp = readdir(dir)) != NULL) {
-	if (!pattern
-	    || (strlen(pattern) == 0)
-	    || (bu_path_match(pattern, dp->d_name, 0) == 0))
-	{
-	    filecount++;
-	}
+	if (pattern && pattern[0] && bu_path_match(pattern, dp->d_name, 0))
+	    continue;
+	if (files)
+	    bu_ptbl_ins(&names, (long *)bu_strdup(dp->d_name));
+	++filecount;
     }
     if (dir)
 	(void)closedir(dir);
 
-    /* bail now if there's no files array pointer to fill in */
-    if (!files) {
-	return filecount;
+    if (files) {
+	*files = (char **)bu_calloc(filecount+1, sizeof(char *), "files alloc");
+	for (size_t i = 0; i < filecount; ++i)
+	    (*files)[i] = (char *)BU_PTBL_GET(&names, i);
+	bu_ptbl_free(&names);
+	bu_sort(*files, filecount, sizeof(char *), cmpdir, NULL);
     }
-
-    /* allocate enough space plus room for a null entry too */
-    *files = (char **)bu_calloc(filecount+1, sizeof(char *), "files alloc");
-
-    dir = opendir(path);
-    while (dir && (dp = readdir(dir)) != NULL) {
-	if (!pattern
-	    || (strlen(pattern) == 0)
-	    || (bu_path_match(pattern, dp->d_name, 0) == 0))
-	{
-	    (*files)[i++] = bu_strdup(dp->d_name);
-	}
-    }
-    if (dir)
-	(void)closedir(dir);
-
-    bu_sort(*files, filecount, sizeof(char *), cmpdir, NULL);
 
     return filecount;
 }

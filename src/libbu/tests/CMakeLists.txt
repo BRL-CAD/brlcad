@@ -98,6 +98,10 @@ endif()
 brlcad_addexec(bu_semaphore_registry test_semaphore_registry.cpp "libbu;Threads::Threads" TEST)
 brlcad_add_test(NAME bu_semaphore_registry COMMAND bu_semaphore_registry)
 
+# Use controlled directory enumeration to exercise concurrent entry removal.
+brlcad_addexec(bu_file_list test_file_list.c "libbu" TEST)
+brlcad_add_test(NAME bu_file_list COMMAND bu_file_list)
+
 brlcad_addexec(bu_parallel_concurrency test_parallel_concurrency.cpp "libbu;Threads::Threads" TEST)
 brlcad_add_test(NAME bu_parallel_concurrency COMMAND bu_parallel_concurrency)
 if(BUILD_TESTING AND TARGET bu_parallel_concurrency)
