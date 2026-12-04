@@ -81,10 +81,10 @@ if(Adaptagrams_FOUND)
   endforeach()
   list(REMOVE_DUPLICATES _Adaptagrams_INCS)
 
-  set(Adaptagrams_INCLUDE_DIRS "${_Adaptagrams_INCS}" CACHE STRING "Adaptagrams include directories (config)")
-  set(Adaptagrams_LIBRARIES    "${_Adaptagrams_TARGETS}" CACHE STRING "Adaptagrams chooser targets (config)")
+  set(Adaptagrams_INCLUDE_DIRS "${_Adaptagrams_INCS}")
+  set(Adaptagrams_LIBRARIES "${_Adaptagrams_TARGETS}")
   # Limit components list to those actually found (some may be optional)
-  set(Adaptagrams_COMPONENTS   "${_Adaptagrams_REQUESTED_COMPONENTS}" CACHE STRING "Adaptagrams requested components (config)")
+  set(Adaptagrams_COMPONENTS "${_Adaptagrams_REQUESTED_COMPONENTS}")
 
   include(FindPackageHandleStandardArgs)
   find_package_handle_standard_args(Adaptagrams DEFAULT_MSG Adaptagrams_LIBRARIES Adaptagrams_INCLUDE_DIRS)

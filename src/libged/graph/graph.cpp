@@ -88,6 +88,12 @@
 #ifdef RIGHT
 #  undef RIGHT
 #endif
+#ifdef NONE
+#  undef NONE
+#endif
+#ifdef STRICT
+#  undef STRICT
+#endif
 
 #undef PARALLEL
 #include <libavoid/geomtypes.h>
