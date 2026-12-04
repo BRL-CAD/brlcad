@@ -237,8 +237,10 @@ class GshState {
 	// Command line interactive prompt
 	std::shared_ptr<linenoise::linenoiseState> l;
 	std::atomic<bool> linenoise_done = false;
-	std::atomic<bool> io_working = false;
 	std::mutex print_mutex;
+	void lineedit_input_begin();
+	void lineedit_input_end();
+	void lineedit_print_async(const std::string &output);
 
 	// Create a listener for a subprocess
 	void listen(int fd, struct ged_subprocess *p, bu_process_io_t t, ged_io_func_t c, void *d);
@@ -259,6 +261,8 @@ class GshState {
 	// Active listeners
 	std::map<std::pair<struct ged_subprocess *, bu_process_io_t>, ProcessIOHandler *> listeners;
 	std::mutex listeners_lock;
+	struct bu_lineedit_session *lineedit = NULL;
+	void lineedit_process(enum bu_lineedit_event_type type);
 
 };
 
@@ -379,6 +383,10 @@ Gsh_ClearScreen(int UNUSED(ac), const char **UNUSED(av), void *UNUSED(gedp), voi
 
 GshState::GshState()
 {
+    lineedit = bu_lineedit_session_create();
+    if (!lineedit)
+	bu_bomb("Unable to create line editing session");
+
     BU_GET(gedp, struct ged);
     ged_init(gedp);
 
@@ -422,6 +430,56 @@ GshState::~GshState()
 #endif
 
     ged_close(gedp);
+    bu_lineedit_session_destroy(lineedit);
+}
+
+void
+GshState::lineedit_process(enum bu_lineedit_event_type type)
+{
+    const struct bu_lineedit_event event = {type};
+    struct bu_lineedit_effects effects = {};
+    if (bu_lineedit_session_process(lineedit, &event, &effects) != BRLCAD_OK)
+	bu_bomb("Invalid line editing state transition");
+
+    for (size_t i = 0; i < effects.count; i++) {
+	switch (effects.effects[i]) {
+	    case BU_LINEEDIT_SUSPEND_INPUT:
+		l.get()->WipeLine();
+		break;
+	    case BU_LINEEDIT_RESTORE_INPUT:
+		l.get()->RefreshLine();
+		break;
+	    case BU_LINEEDIT_HIDE_COMPLETION:
+	    case BU_LINEEDIT_RESTORE_COMPLETION:
+		bu_bomb("Unsupported GSH line editing effect");
+	}
+    }
+}
+
+void
+GshState::lineedit_input_begin()
+{
+    std::lock_guard<std::mutex> guard(print_mutex);
+    lineedit_process(BU_LINEEDIT_INPUT_ACTIVATE);
+}
+
+void
+GshState::lineedit_input_end()
+{
+    std::lock_guard<std::mutex> guard(print_mutex);
+    lineedit_process(BU_LINEEDIT_INPUT_DEACTIVATE);
+}
+
+void
+GshState::lineedit_print_async(const std::string &output)
+{
+    if (output.empty())
+	return;
+
+    std::lock_guard<std::mutex> guard(print_mutex);
+    lineedit_process(BU_LINEEDIT_OUTPUT_BEGIN);
+    std::cout << output;
+    lineedit_process(BU_LINEEDIT_OUTPUT_END);
 }
 
 int
@@ -524,9 +582,7 @@ GshState::subprocess_output()
     // as cleaning up any instances that are done.
     std::map<std::pair<struct ged_subprocess *, bu_process_io_t>, ProcessIOHandler *>::iterator l_it;
 
-    // We won't want to refresh the command prompt line unless we actually have
-    // some output to print
-    bool prompt_cleared = false;
+    std::string output;
 
     // Check every active command.  Ordering is not guaranteed - the user
     // should avoid multiple long running commands in one gsh session if that
@@ -537,17 +593,7 @@ GshState::subprocess_output()
 	// Once we do the read, the thread buffer is cleared - we now
 	// have the only copy, so it's on us to print it or lose it.
 	std::string oline = l_it->second->read();
-	if (oline.length()) {
-	    // If we DO have something to print, we need to clear the
-	    // existing command line string before we proceed.
-	    print_mutex.lock();
-	    if (!prompt_cleared) {
-		l.get()->WipeLine();
-		prompt_cleared = true;
-	    }
-	    std::cout << oline;
-	    print_mutex.unlock();
-	}
+	output.append(oline);
 	if (l_it->second->thread_done)
 	    stale.insert(l_it->first);
     }
@@ -558,16 +604,7 @@ GshState::subprocess_output()
     for (s_it = stale.begin(); s_it != stale.end(); ++s_it)
 	disconnect(s_it->first, s_it->second);
 
-    // If we did clear the prompt, we MAY need to restore it.  If the linenoise
-    // thread indicates it is doing its own processing (i.e. it is not
-    // currently handling user input with a prompt) we don't want to inject a
-    // spurious prompt ourselves and mess up its output.  The linenoise thread
-    // will take care of restoration when it resets after its own work is done.
-    if (prompt_cleared && io_working) {
-	print_mutex.lock();
-	l.get()->RefreshLine();
-	print_mutex.unlock();
-    }
+    lineedit_print_async(output);
 }
 
 size_t
@@ -634,7 +671,6 @@ g_cmdline(
 	std::shared_ptr<GshState> gs,
 	std::shared_ptr<linenoise::linenoiseState> l,
 	std::atomic<bool> &thread_done,
-	std::atomic<bool> &io_working,
 	std::mutex &print_mutex
 	)
 {
@@ -645,14 +681,11 @@ g_cmdline(
     while (true) {
 	std::string line;
 	// Blocking linenoise I/O
-	io_working = true;
+	gs.get()->lineedit_input_begin();
 	auto quit = l.get()->Readline(line);
+	gs.get()->lineedit_input_end();
 	if (quit)
 	    break;
-	// While we're processing, we don't have an active
-	// command prompt, so the main loop shouldn't be
-	// restoring the prompt for us.
-	io_working = false;
 
 	// Take what linenoise gives us and prepare it for LIBGED processing
 	bu_vls_sprintf(&iline, "%s", line.c_str());
@@ -894,7 +927,6 @@ main(int argc, const char **argv)
     std::thread g_cmdline_thread(
 	    g_cmdline, gs, gs.get()->l,
 	    std::ref(gs.get()->linenoise_done),
-	    std::ref(gs.get()->io_working),
 	    std::ref(gs.get()->print_mutex)
 	    );
 
