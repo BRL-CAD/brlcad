@@ -13,9 +13,16 @@ set(DM_SRCS
   screengrab.c
 )
 
+if(NOT TARGET libdm)
+  cmakefiles(${DM_SRCS} CMakeLists.txt fbserv.h)
+  return()
+endif()
+
+# These commands require a renderer; keep them outside the built-in core.
 ged_plugin_library(ged-dm
   ${DM_SRCS}
   LIBS ${PLUGIN_LIBS}
+  PLUGIN_ONLY
 )
 
 cmakefiles(

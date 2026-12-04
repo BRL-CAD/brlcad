@@ -28,7 +28,6 @@
 #include <stdlib.h>
 
 #include "bu/str.h"
-#include "dm.h"
 #include "../ged_private.h"
 
 extern int ged_autoview2_core(struct ged *gedp, int argc, const char *argv[]);

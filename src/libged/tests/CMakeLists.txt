@@ -1,3 +1,23 @@
+if(BUILD_TESTING AND TARGET libdm)
+  set(_ged_dm_test_root "${CMAKE_CURRENT_BINARY_DIR}/dm_plugins")
+  add_custom_target(ged_dm_test_plugins
+    COMMAND ${CMAKE_COMMAND} -E make_directory "${_ged_dm_test_root}/${LIBEXEC_DIR}/ged"
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different $<TARGET_FILE:ged-dm> "${_ged_dm_test_root}/${LIBEXEC_DIR}/ged/"
+    DEPENDS ged-dm
+    VERBATIM
+  )
+  brlcad_addexec(ged_test_dm_plugin dm_plugin.cpp libged TEST)
+  add_dependencies(ged_test_dm_plugin ged_dm_test_plugins)
+  brlcad_add_test(NAME ged_dm_plugin COMMAND ged_test_dm_plugin automatic)
+  brlcad_add_test(NAME ged_dm_plugin_blocked COMMAND ged_test_dm_plugin blocked)
+  set_tests_properties(ged_dm_plugin ged_dm_plugin_blocked PROPERTIES
+    TIMEOUT 15
+    ENVIRONMENT "BRLCAD_ROOT=${_ged_dm_test_root};GED_NO_PLUGIN_SCAN=0"
+  )
+  set_property(TEST ged_dm_plugin_blocked PROPERTY ENVIRONMENT
+    "BRLCAD_ROOT=${_ged_dm_test_root};GED_NO_PLUGIN_SCAN=1")
+endif()
+
 if(LIBGED_STATIC_CORE)
   brlcad_addexec(ged_test_labels labels.cpp "libged;libwdb;libnmg" TEST)
   brlcad_add_test(NAME ged_labels COMMAND ged_test_labels)
@@ -5,7 +25,7 @@ if(LIBGED_STATIC_CORE)
     set_tests_properties(ged_labels PROPERTIES TIMEOUT 15 ENVIRONMENT "GED_NO_PLUGIN_SCAN=1")
   endif()
 endif()
-cmakefiles(labels.cpp)
+cmakefiles(dm_plugin.cpp labels.cpp)
 
 brlcad_addexec(ged_test_terminal_columns terminal_columns.cpp libged TEST)
 if(TARGET ged_test_terminal_columns)

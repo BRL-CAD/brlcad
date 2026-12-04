@@ -28,7 +28,6 @@
 #include <cstdlib>
 
 #include "bu/opt.h"
-#include "dm.h"
 #include "../ged_private.h"
 
 /* Return 1 (and set *v) if the entire string parses as a number. */
