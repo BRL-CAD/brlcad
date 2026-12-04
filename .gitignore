@@ -36,6 +36,7 @@ CMakeLists.txt.user
 
 # Misc
 .clang-format
+.worktrees
 *__pycache__*
 
 
