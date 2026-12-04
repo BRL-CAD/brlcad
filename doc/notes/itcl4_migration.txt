@@ -315,9 +315,10 @@ defects:
   definition duplicated Itk 4.2.7's implementation and therefore provided no
   compatibility behavior while making ownership and future updates unclear.
 * Archer's primitive-editor and Tank Wizard panel builders now invoke stored
-  callbacks as Tcl command prefixes.  GraphEditor and GeometryBrowser also name
-  the Iwidgets Panedwindow explicitly instead of depending on whether Tk or
-  Iwidgets last imported an unqualified ``panedwindow`` command.
+  callbacks as Tcl command prefixes.  ``cadwidgets::GraphEditor`` and
+  GeometryBrowser also name the Iwidgets Panedwindow explicitly instead of
+  depending on whether Tk or Iwidgets last imported an unqualified
+  ``panedwindow`` command.
 * Archer disconnects its registered Tk menu components before top-level
   teardown, preventing deferred ``<Destroy>`` hooks from reporting errors
   against component records that Itk has already cleared.

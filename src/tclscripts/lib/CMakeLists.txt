@@ -7,6 +7,7 @@ set(
   Command.tcl
   Ged.tcl
   GeometryIO.tcl
+  GraphEditor.tcl
   Help.tcl
   Legend.tcl
   ModelAxesControl.tcl

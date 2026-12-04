@@ -22,7 +22,7 @@
  *
  *   1) Legacy "igraph" textual mode (original graph.cpp functionality)
  *      enabled via --igraph. Produces textual node rectangles and edge
- *      polylines for the Tcl/Tk GraphEditor/igraph scripts.
+ *      polylines for the Tcl/Tk cadwidgets::GraphEditor/igraph scripts.
  *      updated for current libavoid API usage (Router::deleteConnector(),
  *      Router::deleteShape(), batched transactions, pin creation semantics).
  *

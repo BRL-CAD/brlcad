@@ -264,7 +264,9 @@ proc who {} {
 }
 
 proc graph {args} {
-    return {}
+    return {brlcad_graph_layout 1
+bounds 0 0 80 50
+node 1 1 primitive 10 10 60 30 dGVzdC5z}
 }
 
 foreach package {
@@ -273,10 +275,10 @@ foreach package {
     GeometryChecker
     OverlapFileTool
     GeometryBrowser
-    GraphEditor
     cadwidgets::Accordion
     cadwidgets::Ged
     cadwidgets::GeometryIO
+    cadwidgets::GraphEditor
     cadwidgets::RtImage
     RtWizard::Wizard
     Sdialogs
@@ -453,7 +455,7 @@ foreach lifecycle {
     {cadwidgets::pattern_control .lifecycle_pattern_control}
     {Command .lifecycle_command}
     {GeometryChecker .geometry_checker}
-    {GraphEditor .lifecycle_graph_editor}
+    {cadwidgets::GraphEditor .lifecycle_graph_editor -command graph}
     {OverlapFileTool .overlap_file_tool}
     {Splash .lifecycle_splash -message Lifecycle}
     {TabWindow .lifecycle_tab_window}

@@ -27,9 +27,8 @@
 exec bwish "$0" "$@"
 
 
-package require GraphEditor
+package require cadwidgets::GraphEditor 1.0
 
-### # All GraphEditor stuff is in the GraphEditor namespace
 proc igraph {args} {
     set ge .igraph
 
@@ -39,7 +38,7 @@ proc igraph {args} {
 	return $ge
     }
 
-    GraphEditor $ge {*}$args
+    cadwidgets::GraphEditor $ge {*}$args
     return $ge
 }
 

@@ -22,9 +22,9 @@
 package require Itcl
 package require Itk
 
-package provide GraphEditor 2.0
+package provide cadwidgets::GraphEditor 1.0
 
-::itcl::class GraphEditor {
+::itcl::class cadwidgets::GraphEditor {
     inherit itk::Toplevel
 
     itk_option define -command command Command {}
@@ -51,12 +51,12 @@ package provide GraphEditor 2.0
     }
 }
 
-::itcl::body GraphEditor::constructor {args} {
+::itcl::body cadwidgets::GraphEditor::constructor {args} {
     eval itk_initialize $args
 
     if {$itk_option(-command) eq ""} {
 	if {![llength [info commands ::brlcad::mged]]} {
-	    error "GraphEditor requires a GED command prefix"
+	    error "cadwidgets::GraphEditor requires a GED command prefix"
 	}
 	set itk_option(-command) [list ::brlcad::mged]
     }
@@ -134,7 +134,7 @@ package provide GraphEditor 2.0
     $this refresh
 }
 
-::itcl::body GraphEditor::refresh {} {
+::itcl::body cadwidgets::GraphEditor::refresh {} {
     set graph_command [list {*}$itk_option(-command) graph --format plain]
     if {!$itk_option(-routeedges)} {
 	lappend graph_command --skip-routing
@@ -146,14 +146,14 @@ package provide GraphEditor 2.0
     $this autosizeDisplay
 }
 
-::itcl::body GraphEditor::clearDisplay {} {
+::itcl::body cadwidgets::GraphEditor::clearDisplay {} {
     $itk_component(canvas) delete all
     set _scale 1.0
     set _status "No graph loaded"
     $itk_component(canvas) configure -scrollregion {0 0 1 1}
 }
 
-::itcl::body GraphEditor::drawLayout {serialized} {
+::itcl::body cadwidgets::GraphEditor::drawLayout {serialized} {
     set lines [split [string trim $serialized] \n]
     if {[llength $lines] < 2 || [lindex $lines 0] ne "brlcad_graph_layout 1"} {
 	error "Unsupported graph layout data"
@@ -232,7 +232,7 @@ package provide GraphEditor 2.0
     $this updateScrollRegion
 }
 
-::itcl::body GraphEditor::nodeColor {kind} {
+::itcl::body cadwidgets::GraphEditor::nodeColor {kind} {
     switch -- $kind {
 	primitive { return #a5c8ff }
 	region { return #b9ffb9 }
@@ -241,7 +241,7 @@ package provide GraphEditor 2.0
     }
 }
 
-::itcl::body GraphEditor::edgeColor {operation} {
+::itcl::body cadwidgets::GraphEditor::edgeColor {operation} {
     switch -- $operation {
 	union { return #3572b0 }
 	intersection { return #7a3db8 }
@@ -250,7 +250,7 @@ package provide GraphEditor 2.0
     }
 }
 
-::itcl::body GraphEditor::mouseWheel {delta} {
+::itcl::body cadwidgets::GraphEditor::mouseWheel {delta} {
     if {$delta > 0} {
 	$this zoomDisplay in
     } else {
@@ -258,7 +258,7 @@ package provide GraphEditor 2.0
     }
 }
 
-::itcl::body GraphEditor::updateScrollRegion {} {
+::itcl::body cadwidgets::GraphEditor::updateScrollRegion {} {
     set bounds [$itk_component(canvas) bbox all]
     if {[llength $bounds] != 4} {
 	$itk_component(canvas) configure -scrollregion {0 0 1 1}
@@ -271,7 +271,7 @@ package provide GraphEditor 2.0
 	      [expr {$x2 + $padding}] [expr {$y2 + $padding}]]
 }
 
-::itcl::body GraphEditor::autosizeDisplay {} {
+::itcl::body cadwidgets::GraphEditor::autosizeDisplay {} {
     set canvas $itk_component(canvas)
     set bounds [$canvas bbox all]
     if {[llength $bounds] != 4} {
@@ -300,7 +300,7 @@ package provide GraphEditor 2.0
     $canvas yview moveto 0
 }
 
-::itcl::body GraphEditor::zoomDisplay {{zoom in}} {
+::itcl::body cadwidgets::GraphEditor::zoomDisplay {{zoom in}} {
     if {$zoom eq "in"} {
 	set factor 1.2
     } elseif {$zoom eq "out"} {
