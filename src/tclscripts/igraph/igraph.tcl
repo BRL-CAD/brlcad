@@ -30,19 +30,17 @@ exec bwish "$0" "$@"
 package require GraphEditor
 
 ### # All GraphEditor stuff is in the GraphEditor namespace
-proc igraph { } {
+proc igraph {args} {
     set ge .igraph
 
     # see if the window is already open.  If so, just raise it up.
     if [ winfo exists $ge ] {
 	raise $ge
-	return
+	return $ge
     }
 
-    # just to quell the tk name returned and report fatal errors
-    if [ catch { GraphEditor $ge } geName ] {
-	puts $geName
-    }
+    GraphEditor $ge {*}$args
+    return $ge
 }
 
 # Local Variables:

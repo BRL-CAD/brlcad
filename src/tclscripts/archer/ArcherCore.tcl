@@ -6609,7 +6609,7 @@ namespace delete ::ArcherCoreBootstrap
 }
 
 ::itcl::body ArcherCore::igraph {args} {
-    eval ::igraph $args
+    ::igraph -command [list $itk_component(ged)] {*}$args
 }
 
 ::itcl::body ArcherCore::importFg4Section {args} {

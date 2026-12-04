@@ -64,7 +64,7 @@ if(BRLCAD_X11_PROVIDER_RESOLVED STREQUAL "XMIN" AND
         "${_gui_test_db}"
     )
     brlcad_regression_test(regress-mged-xmin-gui-workflows
-      "mged;dm-tkswrast;m35.g" STAND_ALONE TEST_DEFINED)
+      "mged;dm-tkswrast;ged-graph;m35.g" STAND_ALONE TEST_DEFINED)
 
     function(mged_add_xmin_gui_fixture test_name dependencies)
       string(REPLACE "-" "_" script_name "${test_name}")

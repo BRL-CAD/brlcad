@@ -45,6 +45,10 @@ if(TARGET libged)
   endif(TARGET regress_lint_brep)
   brlcad_regression_test(regress-ged_lint_brep "regress_lint_brep;ged_exec" EXEC regress_lint_brep)
   distclean("${CMAKE_CURRENT_BINARY_DIR}/regress-ged_lint_brep.log")
+
+  brlcad_addexec(regress_graph regress_graph.cpp "libged;libwdb;librt;libbu" TEST_USESDATA)
+  brlcad_regression_test(regress-ged_graph "regress_graph;ged-graph;ged_exec" EXEC regress_graph)
+  distclean("${CMAKE_CURRENT_BINARY_DIR}/regress_graph.g")
 endif(TARGET libged)
 
 cmakefiles(
@@ -55,6 +59,7 @@ cmakefiles(
   regress_facetize.cpp
   regress_lint_raytrace.cpp
   regress_lint_brep.cpp
+  regress_graph.cpp
   d2push_tests.g
   dpush_tests.g
   dxpush_tests.g
@@ -66,6 +71,7 @@ cmakefiles(
   regress-ged_facetize.cmake.in
   regress-ged_lint_raytrace.cmake.in
   regress-ged_lint_brep.cmake.in
+  regress-ged_graph.cmake.in
   rpush_tests.g
   xpush_tests.g
 )
