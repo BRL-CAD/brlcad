@@ -152,6 +152,7 @@ set(
   dm-extgl.cpp
   if_TEMPLATE.c
   null/dm-Null.h
+  include/backends.h
   include/private.h
   include/calltable.h
   include/gl_text.h

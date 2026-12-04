@@ -28,12 +28,6 @@
 #ifndef DM_PRIVATE_H
 #define DM_PRIVATE_H
 
-/* Opaque containers that hold the set of available libdm
- * backend implementations.  This is initialized at startup
- * and it's contents are cleared at the end by dm_init.cpp */
-extern void *dm_backends;
-extern void *fb_backends;
-
 /* Authentication override for the current thread's remote fb_open call. */
 __BEGIN_DECLS
 extern const char *fb_auth_token_override(void);

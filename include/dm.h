@@ -163,8 +163,38 @@ DM_EXPORT extern const char *dm_version(void);
 
 
 /* Plugin related functions */
+/**
+ * Backend discovery runs once, on the first registry query or backend open.
+ * Set DM_NO_PLUGIN_SCAN=1 before that call to use only built-in backends.
+ * dm_init_msgs() follows the same automatic discovery policy.
+ */
 DM_EXPORT extern int dm_valid_type(const char *name, const char *dpy_string);
+/**
+ * Return the backend discovery diagnostics collected so far. The first
+ * registry query samples DM_NO_PLUGIN_SCAN: when discovery is permitted,
+ * this call can trigger the one-time automatic scan before returning its
+ * diagnostics. When discovery is suppressed, this call does not load
+ * plugins. Use dm_load_plugins() to explicitly override suppression later.
+ */
 DM_EXPORT const char * dm_init_msgs(void);
+/**
+ * Discover backends once, even when DM_NO_PLUGIN_SCAN=1 suppresses automatic
+ * discovery. Call when the application is ready to load backend plugins and
+ * their shared-library dependencies, while other threads are not using
+ * backend APIs.
+ *
+ * Returns BRLCAD_OK if all discovered plugins loaded, or BRLCAD_ERROR if any
+ * failed. Repeated calls return the original result without rescanning.
+ * A recursive call from a plugin being loaded returns BRLCAD_ERROR.
+ * Diagnostics are available through dm_init_msgs().
+ *
+ * Loading plugins from a static host can load a second core-library copy.
+ * Prefer shared core linkage when using plugins. Supported ELF linkers
+ * accept -Wl,--exclude-libs,ALL on the host's final link to hide archive
+ * symbols and reduce interposition. This also hides intentional archive
+ * exports; it does not unify core state or make mixed linkage generally safe.
+ */
+DM_EXPORT int dm_load_plugins(void);
 DM_EXPORT extern struct dm *dm_open(void *ctx,
 	                     void *interp,
 			     const char *type,

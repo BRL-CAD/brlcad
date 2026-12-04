@@ -42,6 +42,7 @@
 #include "bu/vls.h"
 
 #include "dm.h"
+#include "./include/backends.h"
 #include "./include/private.h"
 
 
@@ -72,11 +73,11 @@ dm_open(void *ctx, void *interp, const char *type, int argc, const char *argv[])
 	return dm_null.i->dm_open(ctx , interp, argc, argv);
     }
 
-    std::map<std::string, const struct dm *> *dmb = (std::map<std::string, const struct dm *> *)dm_backends;
+    const auto &backends = dm_backend_map();
     std::string key(type);
     std::transform(key.begin(), key.end(), key.begin(), [](unsigned char c) { return std::tolower(c); });
-    std::map<std::string, const struct dm *>::iterator d_it = dmb->find(key);
-    if (d_it == dmb->end()) {
+    std::map<std::string, const struct dm *>::const_iterator d_it = backends.find(key);
+    if (d_it == backends.end()) {
 	return DM_NULL;
     }
 
@@ -91,10 +92,10 @@ dm_have_graphics()
 {
     int ret = 0;
 
-    std::map<std::string, const struct dm *> *dmb = (std::map<std::string, const struct dm *> *)dm_backends;
-    std::map<std::string, const struct dm *>::iterator d_it;
+    const auto &backends = dm_backend_map();
+    std::map<std::string, const struct dm *>::const_iterator d_it;
 
-    for (d_it = dmb->begin(); d_it != dmb->end(); d_it++) {
+    for (d_it = backends.begin(); d_it != backends.end(); d_it++) {
 	std::string key = d_it->first;
 	const struct dm *d = d_it->second;
 	if (dm_graphical(d)) {
@@ -112,10 +113,10 @@ dm_graphics_system(const char *dmtype)
 {
     const char *ret = NULL;
 
-    std::map<std::string, const struct dm *> *dmb = (std::map<std::string, const struct dm *> *)dm_backends;
-    std::map<std::string, const struct dm *>::iterator d_it;
+    const auto &backends = dm_backend_map();
+    std::map<std::string, const struct dm *>::const_iterator d_it;
 
-    for (d_it = dmb->begin(); d_it != dmb->end(); d_it++) {
+    for (d_it = backends.begin(); d_it != backends.end(); d_it++) {
 	std::string key = d_it->first;
 	const struct dm *d = d_it->second;
 	const char *dname = dm_get_dm_name(d);
@@ -142,7 +143,7 @@ dm_list_types(struct bu_vls *list, const char *separator)
     if (!separator)
 	separator = " ";
 
-    std::map<std::string, const struct dm *> *dmb = (std::map<std::string, const struct dm *> *)dm_backends;
+    const auto &backends = dm_backend_map();
 
     std::set<std::string> checked;
 
@@ -154,8 +155,8 @@ dm_list_types(struct bu_vls *list, const char *separator)
 	std::string key(b);
 	std::transform(key.begin(), key.end(), key.begin(), [](unsigned char c) { return std::tolower(c); });
 	checked.insert(key);
-	std::map<std::string, const struct dm *>::iterator d_it = dmb->find(key);
-	if (d_it == dmb->end()) {
+	std::map<std::string, const struct dm *>::const_iterator d_it = backends.find(key);
+	if (d_it == backends.end()) {
 	    i++;
 	    b = priority_list[i];
 	    continue;
@@ -177,8 +178,8 @@ dm_list_types(struct bu_vls *list, const char *separator)
     if (BU_STR_EQUAL(cmd2, "1"))
 	report_swrast = 1;
 
-    std::map<std::string, const struct dm *>::iterator d_it;
-    for (d_it = dmb->begin(); d_it != dmb->end(); d_it++) {
+    std::map<std::string, const struct dm *>::const_iterator d_it;
+    for (d_it = backends.begin(); d_it != backends.end(); d_it++) {
 	if (checked.find(d_it->first) != checked.end()) {
 	    continue;
 	}
@@ -207,12 +208,12 @@ dm_validXType(const char *dpy_string, const char *name)
 	return 1;
     }
 
-    std::map<std::string, const struct dm *> *dmb = (std::map<std::string, const struct dm *> *)dm_backends;
+    const auto &backends = dm_backend_map();
     std::string key(name);
     std::transform(key.begin(), key.end(), key.begin(), [](unsigned char c) { return std::tolower(c); });
-    std::map<std::string, const struct dm *>::iterator d_it = dmb->find(key);
+    std::map<std::string, const struct dm *>::const_iterator d_it = backends.find(key);
 
-    if (d_it == dmb->end()) {
+    if (d_it == backends.end()) {
 	return 0;
     }
 
@@ -250,7 +251,7 @@ dm_valid_type(const char *name, const char *dpy_string)
 extern "C" const char *
 dm_bestXType(const char *dpy_string)
 {
-    std::map<std::string, const struct dm *> *dmb = (std::map<std::string, const struct dm *> *)dm_backends;
+    const auto &backends = dm_backend_map();
     const char *ret = NULL;
 
     int i = 0;
@@ -259,9 +260,9 @@ dm_bestXType(const char *dpy_string)
     while (b) {
 	std::string key(b);
 	std::transform(key.begin(), key.end(), key.begin(), [](unsigned char c) { return std::tolower(c); });
-	std::map<std::string, const struct dm *>::iterator d_it = dmb->find(key);
+	std::map<std::string, const struct dm *>::const_iterator d_it = backends.find(key);
 
-	if (d_it == dmb->end()) {
+	if (d_it == backends.end()) {
 	    i++;
 	    b = priority_list[i];
 	    continue;
@@ -293,7 +294,7 @@ dm_bestXType(const char *dpy_string)
 extern "C" const char *
 dm_default_type()
 {
-    std::map<std::string, const struct dm *> *dmb = (std::map<std::string, const struct dm *> *)dm_backends;
+    const auto &backends = dm_backend_map();
     const char *ret = NULL;
 
     int i = 0;
@@ -302,9 +303,9 @@ dm_default_type()
     while (b) {
 	std::string key(b);
 	std::transform(key.begin(), key.end(), key.begin(), [](unsigned char c) { return std::tolower(c); });
-	std::map<std::string, const struct dm *>::iterator d_it = dmb->find(key);
+	std::map<std::string, const struct dm *>::const_iterator d_it = backends.find(key);
 
-	if (d_it == dmb->end()) {
+	if (d_it == backends.end()) {
 	    i++;
 	    b = priority_list[i];
 	    continue;
@@ -325,10 +326,10 @@ fb_set_interface(struct fb *ifp, const char *interface_type)
     if (!ifp)
 	return 0;
 
-    std::map<std::string, const struct fb *> *fmb = (std::map<std::string, const struct fb *> *)fb_backends;
-    std::map<std::string, const struct fb *>::iterator f_it;
+    const auto &backends = fb_backend_map();
+    std::map<std::string, const struct fb *>::const_iterator f_it;
 
-    for (f_it = fmb->begin(); f_it != fmb->end(); f_it++) {
+    for (f_it = backends.begin(); f_it != backends.end(); f_it++) {
 	const struct fb *f = f_it->second;
         if (bu_strncmp(interface_type, f->i->if_name+5, strlen(interface_type)) == 0) {
 	    /* found it, copy its struct in */
@@ -344,10 +345,10 @@ fb_set_interface(struct fb *ifp, const char *interface_type)
 extern "C" struct fb_platform_specific *
 fb_get_platform_specific(uint32_t magic)
 {
-    std::map<std::string, const struct fb *> *fmb = (std::map<std::string, const struct fb *> *)fb_backends;
-    std::map<std::string, const struct fb *>::iterator f_it;
+    const auto &backends = fb_backend_map();
+    std::map<std::string, const struct fb *>::const_iterator f_it;
 
-    for (f_it = fmb->begin(); f_it != fmb->end(); f_it++) {
+    for (f_it = backends.begin(); f_it != backends.end(); f_it++) {
 	const struct fb *f = f_it->second;
         if (magic == f->i->type_magic) {
             /* found it, get its specific struct */
@@ -364,10 +365,10 @@ fb_put_platform_specific(struct fb_platform_specific *fb_p)
 {
     if (!fb_p) return;
 
-    std::map<std::string, const struct fb *> *fmb = (std::map<std::string, const struct fb *> *)fb_backends;
-    std::map<std::string, const struct fb *>::iterator f_it;
+    const auto &backends = fb_backend_map();
+    std::map<std::string, const struct fb *>::const_iterator f_it;
 
-    for (f_it = fmb->begin(); f_it != fmb->end(); f_it++) {
+    for (f_it = backends.begin(); f_it != backends.end(); f_it++) {
 	const struct fb *f = f_it->second;
 	if (fb_p->magic == f->i->type_magic) {
 	    f->i->if_existing_put(fb_p);
@@ -436,8 +437,8 @@ fb_open(const char *file, int width, int height)
     int i = 0;
     const char *b;
 
-    std::map<std::string, const struct fb *> *fmb = (std::map<std::string, const struct fb *> *)fb_backends;
-    std::map<std::string, const struct fb *>::iterator f_it;
+    const auto &backends = fb_backend_map();
+    std::map<std::string, const struct fb *>::const_iterator f_it;
 
     if (width < 0 || height < 0)
         return FB_NULL;
@@ -460,8 +461,8 @@ fb_open(const char *file, int width, int height)
 	    b = device;
 
 	    while (priority_list[i]) {
-		f_it = fmb->find(std::string(b));
-		if (f_it == fmb->end()) {
+		f_it = backends.find(std::string(b));
+		if (f_it == backends.end()) {
 		    i++;
 		    snprintf(device, sizeof(device), "/dev/%s", priority_list[i]);
 		    b = device;
@@ -495,12 +496,12 @@ fb_open(const char *file, int width, int height)
      * else strip out "/path/devname" and try to look it up in the
      * device array.  If we don't find it assume it's a file.
      */
-    for (f_it = fmb->begin(); f_it != fmb->end(); f_it++) {
+    for (f_it = backends.begin(); f_it != backends.end(); f_it++) {
 	if (bu_strncmp(file, f_it->first.c_str(), strlen(f_it->first.c_str())) == 0) {
 	    break;
 	}
     }
-    if (f_it != fmb->end()) {
+    if (f_it != backends.end()) {
 	const struct fb *f = f_it->second;
 	*ifp->i = *(f->i);        /* struct copy */
 	goto found_interface;
@@ -595,10 +596,10 @@ fb_is_remote_ipc(const struct fb *ifp)
 extern "C" int
 fb_genhelp(void)
 {
-    std::map<std::string, const struct fb *> *fmb = (std::map<std::string, const struct fb *> *)fb_backends;
-    std::map<std::string, const struct fb *>::iterator f_it;
+    const auto &backends = fb_backend_map();
+    std::map<std::string, const struct fb *>::const_iterator f_it;
 
-    for (f_it = fmb->begin(); f_it != fmb->end(); f_it++) {
+    for (f_it = backends.begin(); f_it != backends.end(); f_it++) {
 	const struct fb *f = f_it->second;
 	fb_log("%-12s  %s\n", f->i->if_name, f->i->if_type);
     }

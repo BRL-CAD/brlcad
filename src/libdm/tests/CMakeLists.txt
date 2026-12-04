@@ -2,6 +2,37 @@
 
 brlcad_addexec(dm_test dm_test.c "libdm;libbu" TEST)
 
+if(BUILD_TESTING)
+  set(_dm_init_root "${CMAKE_CURRENT_BINARY_DIR}/backend_init")
+  add_library(dm_init_plugin SHARED init_plugin.cpp)
+  target_link_libraries(dm_init_plugin PRIVATE libdm)
+  target_compile_definitions(dm_init_plugin PRIVATE BRLCADBUILD HAVE_CONFIG_H)
+  set_target_properties(dm_init_plugin PROPERTIES
+    LIBRARY_OUTPUT_DIRECTORY "$<1:${_dm_init_root}/${LIBEXEC_DIR}/dm>"
+    RUNTIME_OUTPUT_DIRECTORY "$<1:${_dm_init_root}/${LIBEXEC_DIR}/dm>"
+    FOLDER "BRL-CAD Executables/Test Programs"
+  )
+
+  brlcad_addexec(test_dm_backend_init backend_init.cpp "libdm;Threads::Threads" TEST)
+  add_dependencies(test_dm_backend_init dm_init_plugin)
+  brlcad_add_test(NAME dm_backend_init COMMAND test_dm_backend_init enabled)
+  brlcad_add_test(NAME dm_backend_init_blocked COMMAND test_dm_backend_init blocked)
+  brlcad_add_test(NAME dm_backend_init_manual COMMAND test_dm_backend_init manual)
+  set(_dm_init_tests dm_backend_init dm_backend_init_blocked dm_backend_init_manual)
+  if(TARGET libdm-static)
+    brlcad_addexec(test_dm_static_backend_init backend_init.cpp "libdm-static;Threads::Threads" TEST)
+    add_dependencies(test_dm_static_backend_init dm_init_plugin)
+    brlcad_add_test(NAME dm_static_backend_init COMMAND test_dm_static_backend_init blocked)
+    list(APPEND _dm_init_tests dm_static_backend_init)
+  endif()
+  set_tests_properties(${_dm_init_tests} PROPERTIES
+    TIMEOUT 15
+    ENVIRONMENT "BRLCAD_ROOT=${_dm_init_root};DM_TEST_PLUGIN_STATE=unloaded;DM_NO_PLUGIN_SCAN=1"
+  )
+  set_property(TEST dm_backend_init PROPERTY ENVIRONMENT
+    "BRLCAD_ROOT=${_dm_init_root};DM_TEST_PLUGIN_STATE=unloaded;DM_NO_PLUGIN_SCAN=0")
+endif()
+
 # dm_dlist_sensor register/fire/clear
 brlcad_addexec(test_dm_dlist_sensor test_dlist_sensor.c "libdm;libbv;libbu" TEST)
 brlcad_add_test(NAME dm_dlist_sensor COMMAND test_dm_dlist_sensor)
@@ -39,6 +70,8 @@ brlcad_add_test(NAME dm_fb_disk_fd COMMAND test_fb_disk_fd)
 cmakefiles(CMakeLists.txt)
 cmakefiles(
   dm_test.c
+  backend_init.cpp
+  init_plugin.cpp
   faceplate.c
   status_text.c
   fontstash_test.c

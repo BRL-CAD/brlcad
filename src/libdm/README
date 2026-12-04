@@ -13,6 +13,49 @@
 
 * break cyclic dependency with libged, enable screengrab without libged being aware of libdm
 
+Backend discovery
+-----------------
+
+Display and framebuffer plugins are discovered on the first backend registry
+query or backend open, when automatic discovery is permitted, rather than
+during library startup. dm_init_msgs() follows this policy: it can trigger
+the automatic scan before returning diagnostics, but does not load plugins
+when discovery is suppressed. Opening the built-in null display manager does
+not require a scan.
+Discovery runs once; a plugin constructor querying the registry during that
+scan sees built-in backends and plugins already registered.
+
+Set DM_NO_PLUGIN_SCAN=1 before the first query to disable discovery. The null
+display manager and built-in null, debug, memory, stack, disk, and remote
+framebuffers remain available. Static embedders that also use GED should set
+GED_NO_PLUGIN_SCAN=1 to disable its separate command plugin scan. Applications
+using both libraries must disable both scans to avoid loading shared core
+libraries through the shipped plugins.
+After startup, dm_load_plugins() explicitly discovers backends even while
+DM_NO_PLUGIN_SCAN remains set. Repeated calls return the first scan's status.
+Pause concurrent backend use until an explicit discovery call returns.
+Using dynamic backends with static core libraries can load a second copy of
+the core; applications requiring those plugins should use shared core linkage.
+
+Static hosts and shared plugins
+------------------------------
+
+dm_load_plugins() controls discovery timing. It does not control how plugins
+link their dependencies or merge the state of separately loaded core libraries.
+
+When supported by an ELF linker, -Wl,--exclude-libs,ALL on the final host link
+keeps symbols from embedded static archives private. This can prevent shared
+plugins from binding their globals and destructors to the host's copies,
+including the OpenNURBS static object collision found in an embedded host.
+Apply the option when linking the application or host shared library that
+contains the archives; compiling the archives with it has no effect.
+
+The option also hides any intended archive-based exports from the host's
+interface. It does not unify core state, coordinate separate registries, or
+make exchanging objects and allocations between core copies generally safe.
+Use shared core libraries when the application and dynamic plugins need to
+share those objects or state.
+
 Faceplate controls
 ------------------
 
