@@ -2004,38 +2004,76 @@ ged_native_semantic_state(bu_arg_validate_state_t state)
 }
 
 static const struct bu_arg_option *
-ged_native_find_option(const struct bu_arg_schema *schema, const char *arg)
+ged_native_canonical_option(const struct bu_arg_schema *schema,
+	const struct bu_arg_option *option)
 {
-    int longopt = 0;
-    const char *name = NULL;
-    std::string name_storage;
+    if (!schema || !option)
+	return NULL;
+    if (!option->alias_of)
+	return option;
+    for (size_t i = 0; bu_arg_option_is_valid(&schema->options[i]); i++) {
+	const struct bu_arg_option *canonical = &schema->options[i];
+	if (!canonical->alias_of &&
+		BU_STR_EQUAL(bu_arg_option_canonical(canonical), option->alias_of))
+	    return canonical;
+    }
+    return NULL;
+}
 
+
+static const struct bu_arg_option *
+ged_native_named_option(const struct bu_arg_schema *schema, const char *name,
+	int longopt)
+{
+    if (!schema || !schema->options || !name || !name[0])
+	return NULL;
+    for (size_t i = 0; bu_arg_option_is_valid(&schema->options[i]); i++) {
+	const struct bu_arg_option *option = &schema->options[i];
+	const char *spelling = longopt ? option->longopt : option->shortopt;
+	if (spelling && BU_STR_EQUAL(name, spelling))
+	    return ged_native_canonical_option(schema, option);
+    }
+    return NULL;
+}
+
+
+static const struct bu_arg_option *
+ged_native_find_option(const struct bu_arg_schema *schema, const char *arg,
+	const char **attached)
+{
+    const struct bu_arg_option *option = NULL;
+    const char *name = NULL;
+    const char *equal = NULL;
+    int longopt = 0;
+
+    if (attached)
+	*attached = NULL;
     if (!schema || !schema->options || !arg || arg[0] != '-' || !arg[1])
 	return NULL;
     longopt = arg[1] == '-';
     name = arg + (longopt ? 2 : 1);
-    name_storage.assign(name);
-    size_t equal = name_storage.find('=');
-    if (equal != std::string::npos)
-	name_storage.resize(equal);
-    name = name_storage.c_str();
-    for (size_t i = 0; bu_arg_option_is_valid(&schema->options[i]); i++) {
-	const struct bu_arg_option *option = &schema->options[i];
-	const char *spelling = longopt ? option->longopt : option->shortopt;
-	size_t spelling_len = spelling ? strlen(spelling) : 0;
-	if (!spelling || bu_strncmp(name, spelling, spelling_len) ||
-		(name[spelling_len] && name[spelling_len] != '='))
-	    continue;
-	if (!option->alias_of)
+    option = ged_native_named_option(schema, name, longopt);
+    if (option)
+	return option;
+    equal = strchr(name, '=');
+    if (equal && equal != name) {
+	std::string option_name(name, (size_t)(equal - name));
+	option = ged_native_named_option(schema, option_name.c_str(), longopt);
+	if (option) {
+	    if (attached)
+		*attached = equal + 1;
 	    return option;
-	for (size_t ci = 0; bu_arg_option_is_valid(&schema->options[ci]); ci++) {
-	    const struct bu_arg_option *canonical = &schema->options[ci];
-	    if (!canonical->alias_of && BU_STR_EQUAL(bu_arg_option_canonical(canonical), option->alias_of))
-		return canonical;
 	}
-	return NULL;
     }
-    return NULL;
+    if (longopt || !name[0] || !name[1])
+	return NULL;
+    char short_name[2] = {name[0], '\0'};
+    option = ged_native_named_option(schema, short_name, 0);
+    if (!option || option->arg_requirement == BU_ARG_NONE)
+	return NULL;
+    if (attached)
+	*attached = name[1] == '=' ? name + 2 : name + 1;
+    return option;
 }
 
 static void
@@ -2091,14 +2129,14 @@ ged_native_analyze(struct ged *gedp, const struct bu_arg_schema *schema, const s
 	    continue;
 	}
 	if (options_allowed && arg[0] == '-' && arg[1]) {
-	    const struct bu_arg_option *option = ged_native_find_option(schema, arg);
-	    const char *eq = strchr(arg, '=');
+	    const char *attached = NULL;
+	    const struct bu_arg_option *option = ged_native_find_option(schema, arg, &attached);
 	    token->role = GED_CMD_TOKEN_OPTION;
 	    token->semantic_state = option ? GED_CMD_SEMANTIC_VALID : GED_CMD_SEMANTIC_INVALID;
 	    token->hint = option ? "option" : "unknown option";
 	    if (!option)
 		continue;
-	if (eq && option->value_type != BU_ARG_VALUE_FLAG) {
+	if (attached && option->value_type != BU_ARG_VALUE_FLAG) {
 		struct bu_arg_validate_result result = BU_ARG_VALIDATE_RESULT_NULL;
 		const char *provider = ged_native_semantic_provider(option->value_type, option->semantic_provider);
 		if (custom_token_validate) {
@@ -2119,14 +2157,14 @@ ged_native_analyze(struct ged *gedp, const struct bu_arg_schema *schema, const s
 			GED_CMD_SEMANTIC_INVALID);
 		token->validator = provider;
 		if (token->semantic_state == GED_CMD_SEMANTIC_VALID && token->validator) {
-		    ged_cmd_semantic_state_t state = ged_semantic_validate(gedp, token->value_type, token->validator, eq + 1);
+		    ged_cmd_semantic_state_t state = ged_semantic_validate(gedp, token->value_type, token->validator, attached);
 		    if (state != GED_CMD_SEMANTIC_UNKNOWN)
 			token->semantic_state = state;
 		}
 		token->hint = (custom_token_validate && result.hint) ?
 		    result.hint : "option with argument";
 		bu_arg_validate_result_clear(&result);
-	    } else if (eq) {
+	    } else if (attached) {
 		token->semantic_state = GED_CMD_SEMANTIC_INVALID;
 		token->hint = "option does not take an argument";
 	    } else if (option->value_type != BU_ARG_VALUE_FLAG) {
