@@ -29,6 +29,7 @@
 
 #include "common.h"
 
+#include <inttypes.h>
 #include <string.h>
 
 #include "bu/arg.h"
@@ -425,14 +426,25 @@ DB_FORWARD_COMMANDS(DB_DECLARE_FORWARD)
     };
 DB_FORWARD_COMMANDS(DB_DECLARE_SCHEMA)
 
+static const struct bu_arg_option db_timestamp_options[] = {
+    BU_ARG_UNBOUND(NULL, "tree", "tree", BU_ARG_VALUE_FLAG, BU_ARG_NONE,
+	NULL, "Include the object hierarchy", NULL),
+    BU_ARG_UNBOUND(NULL, "initialize", "initialize", BU_ARG_VALUE_FLAG,
+	BU_ARG_NONE, NULL, "Enable timestamps and initialize missing values", NULL),
+    BU_ARG_UNBOUND(NULL, "reset", "reset", BU_ARG_VALUE_FLAG, BU_ARG_NONE,
+	NULL, "Reset all timestamps", NULL),
+    BU_ARG_UNBOUND(NULL, "clear", "clear", BU_ARG_VALUE_FLAG, BU_ARG_NONE,
+	NULL, "Disable and remove all timestamps", NULL),
+    BU_ARG_OPTION_NULL
+};
 static const struct bu_arg_operand db_timestamp_operands[] = {
-    BU_ARG_OPERAND("arguments", BU_ARG_VALUE_RAW, 0, BU_ARG_COUNT_UNLIMITED,
-	"Timestamp operation and objects", NULL),
+    BU_ARG_OPERAND("object", BU_ARG_VALUE_DB_OBJECT, 0, 1,
+	"Object whose modification timestamp is reported", "ged.db_object_any"),
     BU_ARG_OPERAND_NULL
 };
 static const struct bu_arg_schema db_timestamp_schema = {
     "timestamp", "Report or manage database object modification timestamps",
-    NULL, db_timestamp_operands, BU_ARG_PARSE_STOP_AT_FIRST_OPERAND,
+    db_timestamp_options, db_timestamp_operands, BU_ARG_PARSE_OPTIONS_FIRST,
     BU_ARG_SCHEMA_CONSTRAINTS(NULL, NULL)
 };
 static const struct bu_arg_operand db_touch_operands[] = {
@@ -445,6 +457,9 @@ static const struct bu_arg_schema db_touch_schema = {
     db_touch_operands, BU_ARG_PARSE_STOP_AT_FIRST_OPERAND,
     BU_ARG_SCHEMA_CONSTRAINTS(NULL, NULL)
 };
+
+static int _db_cmd_timestamp(void *, int, const char **);
+static int _db_cmd_touch(void *, int, const char **);
 
 
 #define DB_TREE_FORWARD(_name, _target) \
@@ -466,6 +481,131 @@ static const struct bu_arg_tree_node db_subcommands[] = {
 static const struct bu_arg_tree db_tree = {
     &db_root_schema, db_subcommands, BU_ARG_TREE_CHILD_AFTER_OPTIONS
 };
+
+
+static int
+_db_cmd_schema_message(void *bs, int argc, const char **argv,
+	const struct bu_arg_schema *schema)
+{
+    struct _ged_db_info *gd = (struct _ged_db_info *)bs;
+
+    if (argc != 2)
+	return 0;
+    if (BU_STR_EQUAL(argv[1], HELPFLAG)) {
+	if (schema == &db_timestamp_schema)
+	    bu_vls_printf(gd->gedp->ged_result_str,
+		"Usage: db timestamp [--tree] object\n"
+		"       db timestamp --initialize\n"
+		"       db timestamp --reset\n"
+		"       db timestamp --clear\n%s\n", schema->help);
+	else
+	    bu_vls_printf(gd->gedp->ged_result_str,
+		"Usage: db touch object [object ...]\n%s\n", schema->help);
+	return 1;
+    }
+    if (BU_STR_EQUAL(argv[1], PURPOSEFLAG)) {
+	bu_vls_printf(gd->gedp->ged_result_str, "%s\n", schema->help);
+	return 1;
+    }
+    return 0;
+}
+
+
+static int
+_db_cmd_timestamp(void *bs, int argc, const char **argv)
+{
+    struct _ged_db_info *gd = (struct _ged_db_info *)bs;
+    struct directory *dp;
+    int64_t timestamp;
+    size_t changed = 0;
+    int recursive = 0;
+    int status;
+
+    if (_db_cmd_schema_message(bs, argc, argv, &db_timestamp_schema))
+	return BRLCAD_OK;
+    GED_CHECK_DATABASE_OPEN(gd->gedp, BRLCAD_ERROR);
+
+    if (argc == 2 && (BU_STR_EQUAL(argv[1], "--initialize") ||
+	BU_STR_EQUAL(argv[1], "--reset") || BU_STR_EQUAL(argv[1], "--clear"))) {
+	GED_CHECK_READ_ONLY(gd->gedp, BRLCAD_ERROR);
+	if (BU_STR_EQUAL(argv[1], "--initialize"))
+	    status = db_timestamp_initialize(gd->gedp->dbip, -1, &changed);
+	else if (BU_STR_EQUAL(argv[1], "--reset"))
+	    status = db_timestamp_reset(gd->gedp->dbip, -1, &changed);
+	else
+	    status = db_timestamp_clear(gd->gedp->dbip, &changed);
+	if (status != DB_TIMESTAMP_OK) {
+	    bu_vls_printf(gd->gedp->ged_result_str,
+		"Unable to complete database timestamp operation %s", argv[1]);
+	    return BRLCAD_ERROR;
+	}
+	bu_vls_printf(gd->gedp->ged_result_str, "%zu", changed);
+	return BRLCAD_OK;
+    }
+
+    if (argc == 3 && BU_STR_EQUAL(argv[1], "--tree")) {
+	recursive = 1;
+	argv++;
+	argc--;
+    }
+    if (argc != 2)
+	return BRLCAD_ERROR;
+    dp = db_lookup(gd->gedp->dbip, argv[1], LOOKUP_QUIET);
+    if (dp == RT_DIR_NULL) {
+	bu_vls_printf(gd->gedp->ged_result_str, "%s: object not found", argv[1]);
+	return BRLCAD_ERROR;
+    }
+    status = db_timestamp(recursive ? NULL : &timestamp,
+	recursive ? &timestamp : NULL, gd->gedp->dbip, dp);
+    if (status == DB_TIMESTAMP_MISSING) {
+	bu_vls_printf(gd->gedp->ged_result_str, "%s: mtime is not set", argv[1]);
+	return BRLCAD_ERROR;
+    }
+    if (status == DB_TIMESTAMP_INVALID) {
+	bu_vls_printf(gd->gedp->ged_result_str, "%s: mtime is invalid", argv[1]);
+	return BRLCAD_ERROR;
+    }
+    if (status != DB_TIMESTAMP_OK) {
+	bu_vls_printf(gd->gedp->ged_result_str, "%s: unable to determine mtime", argv[1]);
+	return BRLCAD_ERROR;
+    }
+    bu_vls_printf(gd->gedp->ged_result_str, "%" PRId64, timestamp);
+    return BRLCAD_OK;
+}
+
+
+static int
+_db_cmd_touch(void *bs, int argc, const char **argv)
+{
+    struct _ged_db_info *gd = (struct _ged_db_info *)bs;
+
+    if (_db_cmd_schema_message(bs, argc, argv, &db_touch_schema))
+	return BRLCAD_OK;
+    GED_CHECK_DATABASE_OPEN(gd->gedp, BRLCAD_ERROR);
+    GED_CHECK_READ_ONLY(gd->gedp, BRLCAD_ERROR);
+    if (argc < 2)
+	return BRLCAD_ERROR;
+
+    for (int i = 1; i < argc; i++) {
+	struct directory *dp = db_lookup(gd->gedp->dbip, argv[i], LOOKUP_QUIET);
+	if (dp == RT_DIR_NULL) {
+	    bu_vls_printf(gd->gedp->ged_result_str, "%s: object not found", argv[i]);
+	    return BRLCAD_ERROR;
+	}
+	int status = db_timestamp_touch(gd->gedp->dbip, dp);
+	if (status == DB_TIMESTAMP_DISABLED) {
+	    bu_vls_printf(gd->gedp->ged_result_str,
+		"Database timestamps are disabled; run db timestamp --initialize");
+	    return BRLCAD_ERROR;
+	}
+	if (status != DB_TIMESTAMP_OK) {
+	    bu_vls_printf(gd->gedp->ged_result_str,
+		"%s: unable to update mtime", argv[i]);
+	    return BRLCAD_ERROR;
+	}
+    }
+    return BRLCAD_OK;
+}
 
 
 int
