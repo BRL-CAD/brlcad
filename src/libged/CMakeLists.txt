@@ -51,6 +51,7 @@ add_library(libged_plugin_deps INTERFACE)
 # Define global accumulation properties (if not already defined)
 define_property(GLOBAL PROPERTY GED_COMMAND_STATIC_SRCS BRIEF_DOCS "libged static command sources" FULL_DOCS "")
 define_property(GLOBAL PROPERTY GED_COMMAND_ALL_SRCS BRIEF_DOCS "all libged command sources" FULL_DOCS "")
+define_property(GLOBAL PROPERTY GED_COMMAND_STATIC_LIBS BRIEF_DOCS "dependencies of built-in libged commands" FULL_DOCS "")
 
 # Helper function for collecting info onto properties
 function(_libged_accumulate_global prop)
@@ -195,7 +196,7 @@ function(ged_plugin_library name)
     list(APPEND GEDPL_LIBS ${DL_LIBRARY})
     if(GEDPL_LIBS)
       list(REMOVE_ITEM GEDPL_LIBS libged)
-      target_link_libraries(libged_plugin_deps INTERFACE ${GEDPL_LIBS})
+      _libged_accumulate_global(GED_COMMAND_STATIC_LIBS ${GEDPL_LIBS})
     endif()
     if(GEDPL_DEFINITIONS)
       target_compile_definitions(libged_plugin_deps INTERFACE ${GEDPL_DEFINITIONS})
@@ -713,6 +714,19 @@ message("Adding plugin wrapper generation rules... done.")
 
 
 if(LIBGED_STATIC_CORE)
+  # Resolve command dependencies after all plugin directories have contributed
+  # them.  Sharing their link interface would pull shared core libraries into
+  # consumers of libged-static.
+  get_property(_ged_command_libs GLOBAL PROPERTY GED_COMMAND_STATIC_LIBS)
+  brlcad_resolve_libdeps(_ged_static_command_libs STATIC ${_ged_command_libs})
+  target_link_libraries(libged PRIVATE ${_ged_command_libs})
+  if(TARGET libged-static)
+    target_link_libraries(libged-static PRIVATE ${_ged_static_command_libs})
+  endif()
+  if(TARGET libged-brlcad-obj)
+    target_link_libraries(libged-brlcad-obj PRIVATE ${_ged_command_libs})
+  endif()
+
   # Static libged exposes libged_plugin_deps through its exported link closure.
   # Keep the helper target exportable, but avoid leaking build-tree include dirs
   # into installed package metadata.  Do this after plugin subdirectories have
