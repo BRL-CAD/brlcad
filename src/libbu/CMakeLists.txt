@@ -76,6 +76,7 @@ set(
   htonf.c
   interrupt.c
   lex.c
+  lineedit.cpp
   linebuf.c
   list.c
   log.c

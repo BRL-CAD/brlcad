@@ -22,6 +22,7 @@ set(
   hist.h
   hook.h
   interrupt.h
+  lineedit_state.h
   list.h
   log.h
   magic.h
