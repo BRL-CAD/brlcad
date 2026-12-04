@@ -429,7 +429,6 @@ class QgConsole::pqImplementation :
 	{
 	    if (this->Completer && this->Completer->completionCount() == 1) {
 		this->Parent.insertCompletion(this->Completer->currentCompletion());
-		this->Completer->popup()->hide();
 	    }
 	}
 
@@ -456,8 +455,9 @@ class QgConsole::pqImplementation :
 		    cr.setWidth(this->Completer->popup()->sizeHintForColumn(0) +
 			    this->Completer->popup()->verticalScrollBar()->sizeHint().width());
 		    this->Completer->complete(cr);
+		    this->Parent.processLineeditEvent(BU_LINEEDIT_COMPLETION_ACTIVATE);
 		} else {
-		    this->Completer->popup()->hide();
+		    this->Parent.processLineeditEvent(BU_LINEEDIT_COMPLETION_DEACTIVATE);
 		}
 	    }
 	}
@@ -489,6 +489,8 @@ class QgConsole::pqImplementation :
 	/// Implements command-execution
 	void internalExecuteCommand()
 	{
+	    this->Parent.processLineeditEvent(BU_LINEEDIT_INPUT_DEACTIVATE);
+
 	    // First update the history cache. It's essential to update the
 	    // this->CommandPosition before calling internalExecuteCommand() since that
 	    // can result in a clearing of the current command (BUG #8765).
@@ -540,6 +542,10 @@ QgConsole::QgConsole(QWidget* Parent) :
     QWidget(Parent),
     Implementation(new pqImplementation(*this))
 {
+    LineEdit = bu_lineedit_session_create();
+    if (!LineEdit)
+	bu_bomb("Unable to create line editing session");
+
     QVBoxLayout* const l = new QVBoxLayout(this);
 #if QT_VERSION < QT_VERSION_CHECK(6, 0, 0)
     // TODO - figure out what to do for Qt6 here...
@@ -555,6 +561,63 @@ QgConsole::~QgConsole()
     while (!m_listeners.empty())
 	removeListener(m_listeners.begin()->first.first, m_listeners.begin()->first.second);
     delete this->Implementation;
+    bu_lineedit_session_destroy(LineEdit);
+}
+
+//-----------------------------------------------------------------------------
+void QgConsole::processLineeditEvent(enum bu_lineedit_event_type type)
+{
+    const struct bu_lineedit_event event = {type};
+    struct bu_lineedit_effects effects = {};
+    if (bu_lineedit_session_process(LineEdit, &event, &effects) != BRLCAD_OK)
+	bu_bomb("Invalid QgConsole line editing state transition");
+
+    for (size_t i = 0; i < effects.count; i++) {
+	switch (effects.effects[i]) {
+	    case BU_LINEEDIT_HIDE_COMPLETION:
+		if (Implementation->Completer)
+		    Implementation->Completer->popup()->hide();
+		break;
+	    case BU_LINEEDIT_SUSPEND_INPUT:
+		suspendInput();
+		break;
+	    case BU_LINEEDIT_RESTORE_INPUT:
+		restoreInput();
+		break;
+	    case BU_LINEEDIT_RESTORE_COMPLETION:
+		Implementation->updateCompleter();
+		break;
+	}
+    }
+}
+
+//-----------------------------------------------------------------------------
+void QgConsole::suspendInput()
+{
+    Implementation->setReadOnly(true);
+    QTextCursor text_cursor = Implementation->textCursor();
+    SuspendedCursorOffset = text_cursor.position() -
+	(prompt_start + prompt_str.length());
+    text_cursor.setPosition(prompt_start);
+    text_cursor.setPosition(Implementation->documentEnd(),
+	QTextCursor::KeepAnchor);
+    text_cursor.removeSelectedText();
+    Implementation->setTextCursor(text_cursor);
+}
+
+//-----------------------------------------------------------------------------
+void QgConsole::restoreInput()
+{
+    QTextCursor text_cursor = Implementation->textCursor();
+    prompt_start = Implementation->documentEnd();
+    Implementation->insertPlainText(prompt_str);
+    Implementation->textCursor().insertText(Implementation->commandBuffer());
+    Implementation->InteractivePosition = prompt_start + prompt_str.length();
+    Implementation->ensureCursorVisible();
+    text_cursor.setPosition(Implementation->InteractivePosition +
+	SuspendedCursorOffset);
+    Implementation->setTextCursor(text_cursor);
+    Implementation->setReadOnly(false);
 }
 
 //-----------------------------------------------------------------------------
@@ -683,6 +746,7 @@ void QgConsole::detach(struct ged_subprocess *p, int t)
 //-----------------------------------------------------------------------------
 void QgConsole::setCompleter(QgConsoleWidgetCompleter* completer)
 {
+    processLineeditEvent(BU_LINEEDIT_COMPLETION_DEACTIVATE);
     this->Implementation->setCompleter(completer);
 }
 
@@ -710,6 +774,7 @@ void QgConsole::insertCompletion(const QString& completion)
 	this->Implementation->setTextCursor(tc);
     }
     this->Implementation->updateCommandBuffer();
+    processLineeditEvent(BU_LINEEDIT_COMPLETION_DEACTIVATE);
 }
 
 
@@ -755,54 +820,15 @@ void QgConsole::printStringBeforePrompt(const QString& Text)
 
 	log_timestamp = bu_gettime();
 
-	// While we're manipulating the console contents, we don't want
-	// the user modifying anything.
-	this->Implementation->setReadOnly(true);
-
-	// Make a copy of the text cursor on which to operate.  Note that this
-	// is not the actual cursor being used for editing and we need to use
-	// setTextCursor to impact that cursor.  For most of this operation we
-	// don't need to, but it's important for restoring the editing state
-	// to the user at the end.
-	QTextCursor tc = this->Implementation->textCursor();
-
-	// Store the current editing point relative to the prompt (it may not
-	// be the end of the command, if the user is editing mid-command.)
-	int curr_pos_offset = tc.position() - (prompt_start + prompt_str.length());
-
-	// Before appending new content to the log, clear the old prompt and
-	// command string.  We restore them after the new log content is added.
-	tc.setPosition(prompt_start);
-	tc.setPosition(this->Implementation->documentEnd(), QTextCursor::KeepAnchor);
-	tc.removeSelectedText();
+	bool completion_visible = this->Implementation->Completer &&
+	    this->Implementation->Completer->popup()->isVisible();
+	processLineeditEvent(completion_visible ? BU_LINEEDIT_COMPLETION_ACTIVATE :
+	    BU_LINEEDIT_COMPLETION_DEACTIVATE);
+	processLineeditEvent(BU_LINEEDIT_OUTPUT_BEGIN);
 
 	// Print the accumulated logged output to the command window.
 	this->Implementation->insertPlainText(llogbuf);
-
-	// Before we re-add the prompt and command buffer, store the new prompt
-	// starting point for use in the next write cycle.
-	prompt_start = tc.position();
-
-	// Restore the prompt and the next command (if any)
-	this->Implementation->insertPlainText(prompt_str);
-	this->Implementation->textCursor().insertText(this->Implementation->commandBuffer());
-
-	// Denote the interactive portion of the new state of the buffer as starting after
-	// the new prompt.
-	this->Implementation->InteractivePosition = prompt_start + prompt_str.length();
-
-	// Make sure the scrolling is set to view the new prompt
-	this->Implementation->ensureCursorVisible();
-
-	// The final touch - in case the cursor was not at the end of the command buffer,
-	// restore it to its prior offset from the prompt.  Since we are altering the
-	// user-interactive editing cursor this time, and not just manipulating the text,
-	// we must use setTextCursor to apply the change.
-	tc.setPosition(prompt_start + prompt_str.length() + curr_pos_offset);
-	this->Implementation->setTextCursor(tc);
-
-	// All done - unlock
-	this->Implementation->setReadOnly(false);
+	processLineeditEvent(BU_LINEEDIT_OUTPUT_END);
     }
 
     // If there is anything queued up, we need to make sure we print it soon(ish)
@@ -841,6 +867,7 @@ void QgConsole::prompt(const QString& text)
     this->Implementation->textCursor().insertText(text);
     this->Implementation->InteractivePosition = this->Implementation->documentEnd();
     this->Implementation->ensureCursorVisible();
+    processLineeditEvent(BU_LINEEDIT_INPUT_ACTIVATE);
 }
 
 //-----------------------------------------------------------------------------

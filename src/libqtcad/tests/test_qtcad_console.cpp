@@ -35,6 +35,7 @@ class QgConsoleTest : public QObject
     void retiresListenersAfterNotifierCallbacks();
     void ownsActiveListeners();
     void ignoresDuplicateListeners();
+    void preservesActiveInputAcrossAsyncOutput();
 };
 
 void
@@ -87,6 +88,26 @@ QgConsoleTest::ignoresDuplicateListeners()
     QVERIFY(!original.isNull());
     QCOMPARE(console.findListener(&process, BU_PROCESS_STDOUT),
 	original.data());
+}
+
+void
+QgConsoleTest::preservesActiveInputAcrossAsyncOutput()
+{
+    QgConsole console(nullptr);
+    console.prompt("$ ");
+    console.printCommand("abc");
+
+    QPlainTextEdit *editor = console.findChild<QPlainTextEdit *>();
+    QVERIFY(editor != nullptr);
+    QTextCursor cursor = editor->textCursor();
+    cursor.setPosition(3);
+    editor->setTextCursor(cursor);
+
+    console.printStringBeforePrompt("async\n");
+
+    QCOMPARE(editor->toPlainText(), QString("async\n$ abc"));
+    QCOMPARE(editor->textCursor().position(), 9);
+    QVERIFY(!editor->isReadOnly());
 }
 
 int

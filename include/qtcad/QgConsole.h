@@ -52,6 +52,7 @@
 #include <map>
 
 #include "ged.h"
+#include "bu/lineedit_state.h"
 #include "qtcad/defines.h"
 #include "qtcad/QgConsoleListener.h"
 
@@ -177,8 +178,13 @@ private:
   QString logbuf;
 
   void internalExecuteCommand(const QString& Command);
+  void processLineeditEvent(enum bu_lineedit_event_type type);
+  void suspendInput();
+  void restoreInput();
 
   class pqImplementation;
+  struct bu_lineedit_session *LineEdit = NULL;
+  int SuspendedCursorOffset = 0;
   pqImplementation* const Implementation;
   friend class pqImplementation;
 };
