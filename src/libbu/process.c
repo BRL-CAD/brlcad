@@ -331,26 +331,38 @@ bu_process_file_close(struct bu_process *pinfo, bu_process_io_t d)
 	return;
 
     FILE *fp = NULL;
+    int fd = -1;
     if (d == BU_PROCESS_STDIN) {
 	fp = pinfo->fp_in;
+	fd = pinfo->fd_in;
     }
     if (d == BU_PROCESS_STDOUT) {
 	fp = pinfo->fp_out;
+	fd = pinfo->fd_out;
     }
     if (d == BU_PROCESS_STDERR) {
 	fp = pinfo->fp_err;
+	fd = pinfo->fd_err;
     }
-    if (!fp)
+    if (fd < 0)
 	return;
 
-    int fd = fileno(fp);
-    if (pinfo->fp_in == fp)
-	pinfo->fp_in = NULL;
-    if (pinfo->fp_out == fp)
-	pinfo->fp_out = NULL;
-    if (pinfo->fp_err == fp)
-	pinfo->fp_err = NULL;
-    (void)fclose(fp);
+    if (!fp && fd == pinfo->fd_out)
+	fp = pinfo->fp_out;
+    if (!fp && fd == pinfo->fd_err)
+	fp = pinfo->fp_err;
+
+    if (fp) {
+	if (pinfo->fp_in == fp)
+	    pinfo->fp_in = NULL;
+	if (pinfo->fp_out == fp)
+	    pinfo->fp_out = NULL;
+	if (pinfo->fp_err == fp)
+	    pinfo->fp_err = NULL;
+	(void)fclose(fp);
+    } else {
+	(void)close(fd);
+    }
 
     /* OUT_EQ_ERR aliases stdout and stderr.  Invalidate every matching
      * descriptor so neither wait nor another stream wrapper closes it twice. */
@@ -1395,22 +1407,9 @@ bu_process_wait_n(struct bu_process **pinfo, int wtime)
     struct bu_process *process = *pinfo;
     int rc = 0;
 
-    /* A FILE owns its descriptor, so close streams first.  Close any
-     * remaining raw descriptors exactly once and invalidate all aliases. */
     bu_process_file_close(process, BU_PROCESS_STDIN);
     bu_process_file_close(process, BU_PROCESS_STDOUT);
     bu_process_file_close(process, BU_PROCESS_STDERR);
-    int *fds[3] = {&process->fd_in, &process->fd_out, &process->fd_err};
-    for (size_t i = 0; i < 3; i++) {
-	int fd = *fds[i];
-	if (fd < 0)
-	    continue;
-	(void)close(fd);
-	for (size_t j = i; j < 3; j++) {
-	    if (*fds[j] == fd)
-		*fds[j] = -1;
-	}
-    }
 
 #ifndef _WIN32
     if (process->exited) {

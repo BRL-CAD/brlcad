@@ -83,12 +83,7 @@ bv_set_free(struct bview_set *s)
     while (BU_LIST_NOT_HEAD(sp, &s->i->free_scene_obj->l)) {
 	nsp = BU_LIST_PNEXT(bv_scene_obj, sp);
 	BU_LIST_DEQUEUE(&((sp)->l));
-	if (sp->s_free_callback)
-	    (*sp->s_free_callback)(sp);
-	if (sp->s_dlist_free_callback)
-	    (*sp->s_dlist_free_callback)(sp);
-	bu_ptbl_free(&sp->children);
-	BU_PUT(sp, struct bv_scene_obj);
+	bv_obj_destroy(sp);
 	sp = nsp;
     }
     BU_PUT(s->i->free_scene_obj, struct bv_scene_obj);

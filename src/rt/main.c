@@ -768,6 +768,8 @@ rt_cleanup:
     }
 
     /* Release the ray-tracer instance */
+    if (APP.a_rt_i)
+	view_cleanup(APP.a_rt_i);
     rt_i_destroy(APP.a_rt_i);
     APP.a_rt_i = NULL;
 

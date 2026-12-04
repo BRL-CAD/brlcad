@@ -182,6 +182,25 @@ stop_process(bu_process **process, std::chrono::milliseconds graceful_timeout,
         state == 1 ? 0 : static_cast<int>(PROCESS_TERMINATE_TIMEOUT.count()));
 }
 
+class ProcessGuard {
+public:
+    explicit ProcessGuard(bu_process *&p) : process(p) {}
+
+    ~ProcessGuard()
+    {
+        if (!process) return;
+        (void)bu_process_terminate(process);
+        (void)bu_process_wait_n(&process,
+            static_cast<int>(PROCESS_TERMINATE_TIMEOUT.count()));
+    }
+
+    ProcessGuard(const ProcessGuard &) = delete;
+    ProcessGuard &operator=(const ProcessGuard &) = delete;
+
+private:
+    bu_process *&process;
+};
+
 static std::string
 framebuffer_token()
 {
@@ -232,6 +251,22 @@ delete_tls_pin_file(const fs::path &path)
     if (!path.empty())
         (void)bu_file_delete(path.string().c_str());
 }
+
+class FramebufferPinFile {
+public:
+    explicit FramebufferPinFile(bool enabled) :
+        filename(enabled ? framebuffer_pin_file() : fs::path()) {}
+
+    ~FramebufferPinFile() { delete_tls_pin_file(filename); }
+
+    const fs::path &path() const { return filename; }
+
+    FramebufferPinFile(const FramebufferPinFile &) = delete;
+    FramebufferPinFile &operator=(const FramebufferPinFile &) = delete;
+
+private:
+    fs::path filename;
+};
 
 struct GuiFramebufferServer {
     bu_process *process = nullptr;
@@ -584,14 +619,10 @@ run_process(JobContext &job, const std::vector<std::string> &arguments,
     job.log(command_log.str());
 
     bu_process *process = nullptr;
+    const ProcessGuard process_guard(process);
     bu_process_create(&process, argv.data(), BU_PROCESS_OUT_EQ_ERR | BU_PROCESS_HIDE_WINDOW);
     if (!process) throw std::runtime_error("unable to start render subprocess");
-    try {
-        job.set_pid(bu_process_pid(process));
-    } catch (...) {
-        (void)stop_process(&process, std::chrono::milliseconds(0));
-        throw;
-    }
+    job.set_pid(bu_process_pid(process));
 
     bu_process_file_close(process, BU_PROCESS_STDIN);
 
@@ -897,8 +928,9 @@ write_framebuffer(JobContext &job, const rtwizard_settings *s, const icv_image_t
     const std::string device = bu_vls_strlen(s->fb_dev) ?
         bu_vls_addr(s->fb_dev) : RTWIZARD_DEFAULT_FB_DEVICE;
 
-    struct fb *framebuffer = nullptr;
     bu_process *server = nullptr;
+    const ProcessGuard server_guard(server);
+    std::unique_ptr<struct fb, decltype(&fb_close)> framebuffer(nullptr, &fb_close);
     std::string server_token;
     std::string target;
     std::string existing_server_error;
@@ -912,11 +944,11 @@ write_framebuffer(JobContext &job, const rtwizard_settings *s, const icv_image_t
         const std::string &tls_pin = std::string()) {
         for (int attempt = 0; attempt < open_attempts && !framebuffer; ++attempt) {
             if (!tls_pin.empty()) {
-                framebuffer = fb_open_with_auth_and_tls(connection.c_str(), width,
-                    height, auth_token.c_str(), tls_pin.c_str());
+                framebuffer.reset(fb_open_with_auth_and_tls(connection.c_str(), width,
+                    height, auth_token.c_str(), tls_pin.c_str()));
             } else {
-                framebuffer = auth_token.empty() ? fb_open(connection.c_str(), width, height) :
-                    fb_open_with_auth(connection.c_str(), width, height, auth_token.c_str());
+                framebuffer.reset(auth_token.empty() ? fb_open(connection.c_str(), width, height) :
+                    fb_open_with_auth(connection.c_str(), width, height, auth_token.c_str()));
             }
             if (framebuffer || (process && !bu_process_alive(process))) break;
             if (attempt + 1 < open_attempts) std::this_thread::sleep_for(open_retry_delay);
@@ -937,15 +969,14 @@ write_framebuffer(JobContext &job, const rtwizard_settings *s, const icv_image_t
     auto launch_server = [&](const std::vector<std::string> &command, const std::string &connection,
         const std::string &auth_token) {
         const bool use_tls = connection.rfind("ipc:", 0) != 0 && getenv("FBSERV_TLS");
-        fs::path pin_file;
+        const FramebufferPinFile pin_file(use_tls);
         std::string tls_pin;
         std::vector<const char *> argv;
         for (const std::string &argument : command) argv.push_back(argument.c_str());
         argv.push_back(nullptr);
         std::vector<std::string> env_storage = {"FBSERV_TOKEN=" + auth_token};
         if (use_tls) {
-            pin_file = framebuffer_pin_file();
-            env_storage.push_back("FBSERV_TLS_PIN_FILE=" + pin_file.string());
+            env_storage.push_back("FBSERV_TLS_PIN_FILE=" + pin_file.path().string());
         }
         std::vector<const char *> env_overrides;
         for (const std::string &entry : env_storage) env_overrides.push_back(entry.c_str());
@@ -955,19 +986,12 @@ write_framebuffer(JobContext &job, const rtwizard_settings *s, const icv_image_t
         create_info.env_overrides = env_overrides.data();
         bu_process_create_ex(&server, argv.data(), &create_info);
         if (!server) {
-            delete_tls_pin_file(pin_file);
             throw std::runtime_error("unable to start framebuffer server");
         }
         bu_process_file_close(server, BU_PROCESS_STDIN);
-        try {
-            job.set_pid(bu_process_pid(server));
-        } catch (...) {
-            (void)stop_process(&server, std::chrono::milliseconds(0));
-            throw;
-        }
+        job.set_pid(bu_process_pid(server));
         if (use_tls) {
-            tls_pin = wait_for_tls_pin(pin_file, server);
-            delete_tls_pin_file(pin_file);
+            tls_pin = wait_for_tls_pin(pin_file.path(), server);
             if (tls_pin.empty()) {
                 stop_server();
                 return false;
@@ -1011,7 +1035,7 @@ write_framebuffer(JobContext &job, const rtwizard_settings *s, const icv_image_t
     if (!framebuffer && !existing_target) {
         const int port = tcp_requested ? s->port : RTWIZARD_DEFAULT_FB_PORT;
         target = std::to_string(port);
-        framebuffer = fb_open(target.c_str(), width, height);
+        framebuffer.reset(fb_open(target.c_str(), width, height));
         if (framebuffer) {
             job.log("Using existing TCP framebuffer server on port " + target + ".\n");
         } else {
@@ -1031,15 +1055,13 @@ write_framebuffer(JobContext &job, const rtwizard_settings *s, const icv_image_t
     std::vector<unsigned char> pixels(image->width * image->height * 3);
     for (size_t i = 0; i < pixels.size(); ++i)
         pixels[i] = static_cast<unsigned char>(std::lround(std::clamp(image->data[i], 0.0, 1.0) * 255.0));
-    int written = fb_writerect(framebuffer, 0, 0, static_cast<int>(image->width),
+    int written = fb_writerect(framebuffer.get(), 0, 0, static_cast<int>(image->width),
         static_cast<int>(image->height), pixels.data());
     if (server) {
         /* MSG_FBFREE asks fbserv to leave its service loop and close the
          * opaque IPC listener, including its filesystem endpoint. */
-        (void)fb_free(framebuffer);
+        (void)fb_free(framebuffer.release());
         stop_server(true);
-    } else {
-        fb_close(framebuffer);
     }
     if (written < 0) throw std::runtime_error("unable to write rendered image to framebuffer");
     return 0;
@@ -1729,7 +1751,6 @@ rtwizard_fbserv_start(char *target, size_t target_size, int width, int height,
     }
 
     std::lock_guard<std::mutex> server_lock(gui_framebuffer_server_mutex);
-    fs::path pin_file;
     try {
         std::string connection;
         std::vector<std::string> command = {executable("fbserv"), "-A", "-w",
@@ -1756,12 +1777,12 @@ rtwizard_fbserv_start(char *target, size_t target_size, int width, int height,
         for (const std::string &argument : command) argv.push_back(argument.c_str());
         argv.push_back(nullptr);
         const bool use_tls = connection.rfind("ipc:", 0) != 0 && getenv("FBSERV_TLS");
+        const FramebufferPinFile pin_file(use_tls);
         std::vector<std::string> env_storage = {
             "FBSERV_TOKEN=" + gui_framebuffer_server.token
         };
         if (use_tls) {
-            pin_file = framebuffer_pin_file();
-            env_storage.push_back("FBSERV_TLS_PIN_FILE=" + pin_file.string());
+            env_storage.push_back("FBSERV_TLS_PIN_FILE=" + pin_file.path().string());
         }
         std::vector<const char *> env_overrides;
         for (const std::string &entry : env_storage) env_overrides.push_back(entry.c_str());
@@ -1776,10 +1797,8 @@ rtwizard_fbserv_start(char *target, size_t target_size, int width, int height,
         }
         bu_process_file_close(gui_framebuffer_server.process, BU_PROCESS_STDIN);
         if (use_tls) {
-            gui_framebuffer_server.tls_pin = wait_for_tls_pin(pin_file,
+            gui_framebuffer_server.tls_pin = wait_for_tls_pin(pin_file.path(),
                 gui_framebuffer_server.process);
-            delete_tls_pin_file(pin_file);
-            pin_file.clear();
             if (gui_framebuffer_server.tls_pin.empty())
                 throw std::runtime_error("unable to establish framebuffer TLS identity");
         }
@@ -1788,7 +1807,6 @@ rtwizard_fbserv_start(char *target, size_t target_size, int width, int height,
             throw std::runtime_error("framebuffer target exceeds the available buffer");
         return BRLCAD_OK;
     } catch (const std::exception &error) {
-        delete_tls_pin_file(pin_file);
         stop_gui_framebuffer_server();
         set_error(errmsg, error.what());
         return BRLCAD_ERROR;

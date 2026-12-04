@@ -913,6 +913,7 @@ rt_init_resource(struct resource *resp, int cpu_num, struct rt_i *rtip)
 
     resp->re_boolstack = NULL;
     resp->re_boolslen = 0;
+    resp->i = NULL;
 
     resp->re_cpu = cpu_num;
     resp->re_magic = RESOURCE_MAGIC;
@@ -949,6 +950,12 @@ rt_clean_resource_basic(struct rt_i *rtip, struct resource *resp)
 	return;
 
     RT_CK_RESOURCE(resp);
+
+    if (resp->i) {
+	rt_bot_resource_free(&resp->i->bot);
+	BU_PUT(resp->i, struct rt_resource_internal);
+	resp->i = NULL;
+    }
 
     /* The 'struct seg' guys are malloc()ed in blocks, not
      * individually, so they're kept track of two different ways.

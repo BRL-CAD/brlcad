@@ -331,6 +331,19 @@ bv_init(struct bview *gvp, struct bview_set *s)
 }
 
 void
+bv_obj_destroy(struct bv_scene_obj *sp)
+{
+    if (sp->s_free_callback)
+	(*sp->s_free_callback)(sp);
+    if (sp->s_dlist_free_callback)
+	(*sp->s_dlist_free_callback)(sp);
+    bu_ptbl_free(&sp->children);
+    bu_vls_free(&sp->s_name);
+    delete sp->i;
+    BU_PUT(sp, struct bv_scene_obj);
+}
+
+void
 bv_free(struct bview *gvp)
 {
     if (!gvp)
@@ -348,12 +361,7 @@ bv_free(struct bview *gvp)
     while (BU_LIST_NOT_HEAD(sp, &gvp->gv_objs.free_scene_obj->l)) {
 	nsp = BU_LIST_PNEXT(bv_scene_obj, sp);
 	BU_LIST_DEQUEUE(&((sp)->l));
-	if (sp->s_free_callback)
-	    (*sp->s_free_callback)(sp);
-	if (sp->s_dlist_free_callback)
-	    (*sp->s_dlist_free_callback)(sp);
-	bu_ptbl_free(&sp->children);
-	BU_PUT(sp, struct bv_scene_obj);
+	bv_obj_destroy(sp);
 	sp = nsp;
     }
     BU_PUT(gvp->gv_objs.free_scene_obj, struct bv_scene_obj);

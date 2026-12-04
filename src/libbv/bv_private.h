@@ -45,6 +45,8 @@ struct bv_scene_obj_internal {
     std::unordered_map<struct bview *, struct bv_scene_obj *> vobjs;
 };
 
+void bv_obj_destroy(struct bv_scene_obj *sp);
+
 #endif /* LIBBV_BV_PRIVATE_H */
 
 // Local Variables:

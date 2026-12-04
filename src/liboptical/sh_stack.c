@@ -50,6 +50,7 @@ struct mfuncs stk_mfuncs[] = {
 struct stk_specific {
     struct mfuncs *mfuncs[16];
     void *udata[16];
+    struct mfuncs material;
 };
 #define STK_O(m) bu_offsetof(struct stk_specific, m)
 
@@ -205,7 +206,6 @@ sh_stk_setup(register struct region *rp, struct bu_vls *matparm, void **dpp, con
     char *cp, *start;
     int i;
     int inputs = 0;
-    struct mfuncs *mfp;
 
     BU_CK_VLS(matparm);
     RT_CK_RTI(rtip);
@@ -255,10 +255,9 @@ sh_stk_setup(register struct region *rp, struct bu_vls *matparm, void **dpp, con
     }
 
     /* Request only those input bits needed by subordinate shaders */
-    BU_ALLOC(mfp, struct mfuncs);
-    memcpy((char *)mfp, (char *)rp->reg_mfuncs, sizeof(*mfp));
-    mfp->mf_inputs = inputs;
-    rp->reg_mfuncs = (void *)mfp;
+    sp->material = *(const struct mfuncs *)rp->reg_mfuncs;
+    sp->material.mf_inputs = inputs;
+    rp->reg_mfuncs = &sp->material;
     return 1;
 }
 

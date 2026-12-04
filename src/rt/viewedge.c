@@ -233,6 +233,7 @@ static int draw_axes = 0;
 struct bu_vls occlusion_objects = BU_VLS_INIT_ZERO;
 struct rt_i *occlusion_rtip = NULL;
 struct application **occlusion_apps;
+static size_t occlusion_app_count = 0;
 
 
 /* Viewing module specific "set" variables */
@@ -410,13 +411,85 @@ void choose_color(RGBpixel col, double intensity, struct cell *me,
 }
 
 
+static void
+prepare_occlusion(struct rt_i *rtip)
+{
+    size_t object_count;
+    int split_argc;
+    const char **objs;
+    size_t i;
+
+    bu_log("rtedge: loading occlusion geometry from %s.\n", rtip->rti_dbip->dbi_filename);
+
+    if (bu_argv_from_tcl_list(bu_vls_addr(&occlusion_objects), &split_argc, &objs) == 1) {
+	bu_log("rtedge: occlusion list = %s\n",
+	       bu_vls_addr(&occlusion_objects));
+	bu_exit(EXIT_FAILURE, "rtedge: could not parse occlusion objects list.\n");
+    }
+    object_count = split_argc;
+
+    for (i = 0; i < object_count; ++i) {
+	bu_log("rtedge: occlusion object %zu = %s\n", i, objs[i]);
+    }
+
+
+    /* Use the same database handle so occlusion sees the frame's animation. */
+    occlusion_rtip = rt_i_create(rtip->rti_dbip);
+
+    memset(occlusion_resources, 0, sizeof(occlusion_resources));
+    for (i = 0; i < MAX_PSW; i++) {
+	rt_init_resource(&occlusion_resources[i], i, occlusion_rtip);
+    }
+
+    for (i = 0; i < object_count; ++i)
+	if (rt_gettree(occlusion_rtip, objs[i]) < 0)
+	    bu_log("rtedge: gettree failed for %s\n", objs[i]);
+	else
+	    bu_log("rtedge: got tree for object %zu = %s\n", i, objs[i]);
+
+    bu_free((char *)objs, "free occlusion objs array");
+
+    bu_log("rtedge: occlusion rt_gettrees done.\n");
+
+    rt_prep(occlusion_rtip);
+
+    bu_log("rtedge: occlusion prep done.\n");
+
+    /*
+     * Create a set of application structures for the occlusion
+     * geometry. Need one per cpu, the upper half does the per-
+     * thread allocation in worker, but that's off limits.
+     */
+    occlusion_app_count = (size_t)npsw;
+    occlusion_apps = (struct application **)bu_calloc(occlusion_app_count, sizeof(struct application *),
+						      "occlusion application structure array");
+    for (i = 0; i < occlusion_app_count; ++i) {
+	BU_ALLOC(occlusion_apps[i], struct application);
+	RT_APPLICATION_INIT(occlusion_apps[i]);
+
+	occlusion_apps[i]->a_rt_i = occlusion_rtip;
+	occlusion_apps[i]->a_resource = &occlusion_resources[i];
+	occlusion_apps[i]->a_onehit = do_kut_plane ? 0 : 1;
+	occlusion_apps[i]->a_hit = occlusion_hit;
+	occlusion_apps[i]->a_miss = occlusion_miss;
+	if (rpt_overlap)
+	    occlusion_apps[i]->a_logoverlap = (void (*)(struct application *, const struct partition *, const struct bu_ptbl *, const struct partition *))NULL;
+	else
+	    occlusion_apps[i]->a_logoverlap = rt_silent_logoverlap;
+
+    }
+    bu_log("rtedge: will perform occlusion testing.\n");
+
+}
+
+
 /**
  * Called at the start of a run.
  *
  * Returns 1 if framebuffer should be opened, else 0.
  */
 int
-view_init(struct application *ap, char *file, char *UNUSED(obj), int minus_o, int minus_F)
+view_init(struct application *ap, char *UNUSED(file), char *UNUSED(obj), int minus_o, int minus_F)
 {
     /*
      * Allocate a scanline for each processor.
@@ -431,70 +504,7 @@ view_init(struct application *ap, char *file, char *UNUSED(obj), int minus_o, in
      * If so, load and prep.
      */
     if (bu_vls_strlen(&occlusion_objects) != 0) {
-	size_t nObjs;
-	int split_argc;
-	const char **objs;
-	size_t i;
-
-	bu_log("rtedge: loading occlusion geometry from %s.\n", file);
-
-	if (bu_argv_from_tcl_list(bu_vls_addr(&occlusion_objects), &split_argc, &objs) == 1) {
-	    bu_log("rtedge: occlusion list = %s\n",
-		   bu_vls_addr(&occlusion_objects));
-	    bu_exit(EXIT_FAILURE, "rtedge: could not parse occlusion objects list.\n");
-	}
-	nObjs = split_argc;
-
-	for (i=0; i<nObjs; ++i) {
-	    bu_log("rtedge: occlusion object %zu = %s\n", i, objs[i]);
-	}
-
-
-	/* Use the same database handle so occlusion sees the frame's animation. */
-	occlusion_rtip = rt_i_create(ap->a_rt_i->rti_dbip);
-
-	memset(occlusion_resources, 0, sizeof(occlusion_resources));
-	for (i=0; i < MAX_PSW; i++) {
-	    rt_init_resource(&occlusion_resources[i], i, occlusion_rtip);
-	}
-
-	for (i=0; i<nObjs; ++i)
-	    if (rt_gettree(occlusion_rtip, objs[i]) < 0)
-		bu_log("rtedge: gettree failed for %s\n", objs[i]);
-	    else
-		bu_log("rtedge: got tree for object %zu = %s\n", i, objs[i]);
-
-	bu_free((char *)objs, "free occlusion objs array");
-
-	bu_log("rtedge: occlusion rt_gettrees done.\n");
-
-	rt_prep(occlusion_rtip);
-
-	bu_log("rtedge: occlusion prep done.\n");
-
-	/*
-	 * Create a set of application structures for the occlusion
-	 * geometry. Need one per cpu, the upper half does the per-
-	 * thread allocation in worker, but that's off limits.
-	 */
-	occlusion_apps = (struct application **)bu_calloc((size_t)npsw, sizeof(struct application *),
-							  "occlusion application structure array");
-	for (i=0; i<(size_t)npsw; ++i) {
-	    BU_ALLOC(occlusion_apps[i], struct application);
-	    RT_APPLICATION_INIT(occlusion_apps[i]);
-
-	    occlusion_apps[i]->a_rt_i = occlusion_rtip;
-	    occlusion_apps[i]->a_resource = &occlusion_resources[i];
-	    occlusion_apps[i]->a_onehit = do_kut_plane ? 0 : 1;
-	    occlusion_apps[i]->a_hit = occlusion_hit;
-	    occlusion_apps[i]->a_miss = occlusion_miss;
-	    if (rpt_overlap)
-		occlusion_apps[i]->a_logoverlap = (void (*)(struct application *, const struct partition *, const struct bu_ptbl *, const struct partition *))NULL;
-	    else
-		occlusion_apps[i]->a_logoverlap = rt_silent_logoverlap;
-
-	}
-	bu_log("rtedge: will perform occlusion testing.\n");
+	prepare_occlusion(ap->a_rt_i);
 
 	/*
 	 * If an inclusion mode has not been specified, use the default.
@@ -843,17 +853,30 @@ view_eol(struct application *ap)
 }
 
 
-void view_setup(struct rt_i *UNUSED(rtip))
+void view_setup(struct rt_i *rtip)
 {
+    if (!occlusion_rtip && bu_vls_strlen(&occlusion_objects))
+	prepare_occlusion(rtip);
 }
 
 
 /**
- * end of a frame, called after rt_clean()
+ * Release view state before the main ray-tracer instance is cleaned.
  */
 void
 view_cleanup(struct rt_i *UNUSED(rtip))
 {
+    if (occlusion_rtip) {
+	rt_i_destroy(occlusion_rtip);
+	occlusion_rtip = NULL;
+    }
+    if (occlusion_apps) {
+	for (size_t i = 0; i < occlusion_app_count; i++)
+	    bu_free(occlusion_apps[i], "occlusion application");
+	bu_free(occlusion_apps, "occlusion applications");
+	occlusion_apps = NULL;
+	occlusion_app_count = 0;
+    }
 }
 
 /**

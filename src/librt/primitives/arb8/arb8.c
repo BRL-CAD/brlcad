@@ -1593,17 +1593,22 @@ rt_arb_setup(struct soltab *stp, struct rt_arb_internal *aip, struct rt_i *rtip,
 
 	/* get a bot for this arb, then pretend */
 	struct rt_bot_internal *botp = arb_to_bot(aip, arbp);
+	rt_obj_free(stp);
 
 	stp->st_id = ID_BOT;
 	stp->st_meth = &OBJ[ID_BOT];
 	stp->st_specific = NULL; /* reset for BoT prep */
 
 	struct rt_db_internal internal;
-	internal.idb_magic = RT_DB_INTERNAL_MAGIC;
-	internal.idb_major_type = ID_BOT;
+	RT_DB_INTERNAL_INIT(&internal);
+	internal.idb_major_type = DB5_MAJORTYPE_BRLCAD;
+	internal.idb_type = ID_BOT;
+	internal.idb_meth = &OBJ[ID_BOT];
 	internal.idb_ptr = botp;
 
-	return rt_obj_prep(stp, &internal, rtip);
+	int status = rt_obj_prep(stp, &internal, rtip);
+	rt_db_free_internal(&internal);
+	return status;
     }
     if (UNLIKELY(RT_G_DEBUG & RT_DEBUG_ARB8)) {
 	if (pa.pa_faces == 6 && !arb_is_planar(aip, NULL)) {

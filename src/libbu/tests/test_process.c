@@ -1056,6 +1056,46 @@ test_process_terminate(const char *cmd)
     return PROCESS_PASS;
 }
 
+static int
+test_close_channels(const char *cmd)
+{
+    struct bu_process *process = NULL;
+    const char *eof_args[] = {cmd, "eof", NULL};
+    bu_process_create(&process, eof_args, BU_PROCESS_DEFAULT);
+    if (!process)
+	return PROCESS_FAIL;
+
+    bu_process_file_close(process, BU_PROCESS_STDIN);
+    bu_process_file_close(process, BU_PROCESS_STDIN);
+    int completed = process_poll_until_complete(process, NULL);
+    if (completed != 1) {
+	fprintf(stderr, "bu_process_test[\"close_channels\"] - closing raw stdin did not deliver EOF\n");
+	(void)bu_process_terminate(process);
+    }
+    int status = bu_process_wait_n(&process, PROCESS_TIMEOUT_MSEC);
+    if (completed != 1 || status != 0)
+	return PROCESS_FAIL;
+
+    const bu_process_io_t channels[] = {BU_PROCESS_STDOUT, BU_PROCESS_STDERR};
+    const char *basic_args[] = {cmd, "basic", NULL};
+    for (size_t i = 0; i < sizeof(channels) / sizeof(channels[0]); i++) {
+	bu_process_create(&process, basic_args, BU_PROCESS_OUT_EQ_ERR);
+	if (!process)
+	    return PROCESS_FAIL;
+	int opened = bu_process_file_open(process, channels[i]) != NULL;
+	bu_process_file_close(process, channels[1 - i]);
+	int closed = bu_process_fileno(process, BU_PROCESS_STDOUT) < 0 &&
+	    bu_process_fileno(process, BU_PROCESS_STDERR) < 0 &&
+	    bu_process_file_open(process, channels[i]) == NULL;
+	status = bu_process_wait_n(&process, 0);
+	if (!opened || !closed || status != 0) {
+	    fprintf(stderr, "bu_process_test[\"close_channels\"] - merged channel was not released\n");
+	    return PROCESS_FAIL;
+	}
+    }
+    return PROCESS_PASS;
+}
+
 
 #if BU_PROCESS_ASYNC
 /* tests:   reads with lots of output; equal stdout and stderr distribution - ASYNC READS
@@ -1185,6 +1225,7 @@ ProcessTest tests[] = {
     {"wait_status", test_wait_status},
     {"poll_output", test_poll_preserves_output},
     {"process_terminate", test_process_terminate},
+    {"close_channels", test_close_channels},
 #if BU_PROCESS_ASYNC
     {"async_bal", test_async_balanced},
     {"async_unbal", test_async_unbalanced},

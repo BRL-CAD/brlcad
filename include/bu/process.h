@@ -278,7 +278,7 @@ BU_EXPORT extern FILE *bu_process_file_open(struct bu_process *pinfo, bu_process
 
 
 /**
- * @brief Close any FILE pointers internally opened via bu_process_file_open().
+ * @brief Close a process channel and its FILE pointer, if opened.
  *
  * @param[in] pinfo - bu_process structure of interest
  * @param[in] d - channel (BU_PROCESS_STDIN, BU_PROCESS_STDOUT, BU_PROCESS_STDERR)

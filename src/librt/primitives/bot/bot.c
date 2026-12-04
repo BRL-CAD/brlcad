@@ -325,11 +325,26 @@ rt_bot_bbox(struct rt_db_internal *ip, point_t *min, point_t *max, const struct 
     return bg_trimesh_aabb(min, max, bot_ip->faces, bot_ip->num_faces, (const point_t *)bot_ip->vertices, bot_ip->num_vertices);
 }
 
-typedef struct _hit_da {
-    size_t count;
-    size_t capacity;
-    struct hit *items;
-} hit_da;
+typedef struct rt_bot_hit_array hit_da;
+
+static struct rt_bot_resource *
+bot_resource(struct resource *resp)
+{
+    if (!resp)
+	resp = &rt_uniresource;
+    if (!resp->i)
+	BU_GET(resp->i, struct rt_resource_internal);
+    return &resp->i->bot;
+}
+
+void
+rt_bot_resource_free(struct rt_bot_resource *cache)
+{
+    bu_free(cache->scalar.items, "BoT scalar hits");
+
+    for (size_t i = 0; i < RT_BOT_VSHOT_PACKET; i++)
+	bu_free(cache->packet[i].items, "BoT packet hits");
+}
 
 const struct hit zeroed_hit_s = RT_HIT_INIT_ZERO;
 
@@ -924,9 +939,6 @@ bot_shot_hlbvh_flat(struct bvh_flat_node *root, struct xray* rp, triangle_s *tri
 }
 
 
-THREADLOCAL hit_da hits_per_cpu = {0, 0, NULL};
-
-
 /**
  * Intersect a ray with a bot.  If an intersection occurs, a struct
  * seg will be acquired and filled in.
@@ -954,7 +966,8 @@ rt_bot_shot_specific(struct bot_specific *bot, struct soltab *stp, struct xray *
     if (UNLIKELY(!sps))
 	return 0;
 
-    hits_per_cpu.count = 0; // New ray, new result count
+    hit_da *hits = &bot_resource(ap->a_resource)->scalar;
+    hits->count = 0;
 
     fastf_t toldist = 0.0;
     if (bot->bot_orientation != RT_BOT_UNORIENTED && bot->bot_mode == RT_BOT_SOLID) {
@@ -964,32 +977,32 @@ rt_bot_shot_specific(struct bot_specific *bot, struct soltab *stp, struct xray *
 	toldist = (DBL_EPSILON * stp->st_aradius * 10);
     }
 
-    bot_shot_hlbvh_flat(sps->root, rp, sps->tris, bot->bot_ntri, &hits_per_cpu, toldist, stp);
+    bot_shot_hlbvh_flat(sps->root, rp, sps->tris, bot->bot_ntri, hits, toldist, stp);
 
-    if (hits_per_cpu.count == 0) {
+    if (hits->count == 0) {
 	return 0;
     }
     // sort the hits
     // insertion sort
     {
-	size_t nhits = hits_per_cpu.count;
-	struct hit *hits = hits_per_cpu.items;
+	size_t nhits = hits->count;
+	struct hit *items = hits->items;
 	for (size_t i = 1; i < nhits; i++) {
-	    fastf_t i_dist = hits[i].hit_dist;
-	    struct hit swap = hits[i];
+	    fastf_t i_dist = items[i].hit_dist;
+	    struct hit swap = items[i];
 	    int j;
 	    for (j = i-1; j >= 0; j--) {
-		fastf_t j_dist = hits[j].hit_dist;
+		fastf_t j_dist = items[j].hit_dist;
 		if (j_dist < i_dist) {
 		    break;
 		}
-		hits[j+1] = hits[j];
+		items[j+1] = items[j];
 	    }
-	    hits[j+1] = swap;
+	    items[j+1] = swap;
 	}
     }
 
-    return bot_makesegs_specific(&hits_per_cpu, bot, stp, rp, ap, seghead, NULL);
+    return bot_makesegs_specific(hits, bot, stp, rp, ap, seghead, NULL);
 }
 
 
@@ -1043,7 +1056,6 @@ bot_ctz64(uint64_t x)
 }
 
 
-#define BOT_VSHOT_PACKET 64	/* rays per packet (active mask is a uint64_t) */
 
 
 /*
@@ -1068,9 +1080,9 @@ bot_vshot_packet(struct soltab *stp, struct bot_specific *bot,
 		 struct spatial_partition_s *sps, struct xray **rp,
 		 struct seg *segp, int m, struct application *ap, fastf_t toldist)
 {
-    static THREADLOCAL hit_da vhits[BOT_VSHOT_PACKET];
-    vect_t inv_dir[BOT_VSHOT_PACKET];
-    point_t b_pt[BOT_VSHOT_PACKET];
+    hit_da *vhits = bot_resource(ap->a_resource)->packet;
+    vect_t inv_dir[RT_BOT_VSHOT_PACKET];
+    point_t b_pt[RT_BOT_VSHOT_PACKET];
     struct bvh_flat_node *stack_node[HLBVH_STACK_SIZE];
     uint64_t stack_mask[HLBVH_STACK_SIZE];
     triangle_s *tris = sps->tris;
@@ -1283,8 +1295,8 @@ rt_bot_vshot(struct soltab **stp, struct xray **rp, struct seg *segp, int n, str
 	if (bot->bot_orientation != RT_BOT_UNORIENTED && bot->bot_mode == RT_BOT_SOLID)
 	    toldist = (DBL_EPSILON * stp[i]->st_aradius * 10);
 
-	for (base = i; base < j; base += BOT_VSHOT_PACKET) {
-	    int pk = (j - base < BOT_VSHOT_PACKET) ? (j - base) : BOT_VSHOT_PACKET;
+	for (base = i; base < j; base += RT_BOT_VSHOT_PACKET) {
+	    int pk = (j - base < RT_BOT_VSHOT_PACKET) ? (j - base) : RT_BOT_VSHOT_PACKET;
 	    bot_vshot_packet(stp[i], bot, sps, &rp[base], &segp[base], pk, ap, toldist);
 	}
 	i = j;
@@ -1423,12 +1435,6 @@ rt_bot_free(struct soltab *stp)
 	bu_free(sps->face_uvs, "bot face UVs");
 	BU_PUT(sps, struct spatial_partition_s);
 	bot->tie = NULL;
-    }
-
-    if (hits_per_cpu.capacity) {
-	bu_free(hits_per_cpu.items, "DA free");
-	hits_per_cpu.capacity = 0;
-	hits_per_cpu.items = NULL;
     }
 
     if (bot) {

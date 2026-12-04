@@ -91,6 +91,12 @@ main(int argc, const char *argv[])
 	return 0;
     }
 
+    if (BU_STR_EQUAL(argv[1], "eof")) {
+	while (getchar() != EOF)
+	    ;
+	return ferror(stdin) ? 1 : 0;
+    }
+
     if (BU_STR_EQUAL(argv[1], "exit_status") || BU_STR_EQUAL(argv[1], "exit7"))
 	return TEST_NONZERO_EXIT_STATUS;
 

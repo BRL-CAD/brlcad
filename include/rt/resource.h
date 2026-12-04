@@ -57,10 +57,8 @@ __BEGIN_DECLS
  * resource structure before letting LIBRT use them.
  *
  * Unless marked PUBLIC explicitly below, the details of struct resource should
- * be considered internal implementation details.  (If we can do so without
- * performance penalty, the plan is to make most of them actually hidden.  The
- * rt_init_resource() contract already required historically gives us a way to
- * set up a hypothetical rt_resource_internal.)
+ * be considered internal implementation details.  Private per-resource scratch
+ * storage is kept in rt_resource_internal.
  *
  * Per-processor statistics are initially collected in here, and then
  * posted to rt_i by rt_add_res_stats().
@@ -106,11 +104,12 @@ struct resource {
     long                re_tree_get;
     long                re_tree_malloc;
     long                re_tree_free;
+    struct rt_resource_internal *i;    /**< @brief  Private scratch storage */
 };
 
 #define RESOURCE_NULL   ((struct resource *)0)
 #define RT_CK_RESOURCE(_p) BU_CKMAG(_p, RESOURCE_MAGIC, "struct resource")
-#define RT_RESOURCE_INIT_ZERO { RESOURCE_MAGIC, 0, BU_LIST_INIT_ZERO, BU_PTBL_INIT_ZERO, 0, 0, 0, BU_LIST_INIT_ZERO, 0, 0, 0, BU_LIST_INIT_ZERO, BU_LIST_INIT_ZERO, BU_LIST_INIT_ZERO, NULL, 0, NULL, 0, 0, 0, 0, 0, 0, 0, 0, NULL, 0, 0, 0, 0, BU_PTBL_INIT_ZERO, NULL, 0, 0, 0 }
+#define RT_RESOURCE_INIT_ZERO { RESOURCE_MAGIC, 0, BU_LIST_INIT_ZERO, BU_PTBL_INIT_ZERO, 0, 0, 0, BU_LIST_INIT_ZERO, 0, 0, 0, BU_LIST_INIT_ZERO, BU_LIST_INIT_ZERO, BU_LIST_INIT_ZERO, NULL, 0, NULL, 0, 0, 0, 0, 0, 0, 0, 0, NULL, 0, 0, 0, 0, BU_PTBL_INIT_ZERO, NULL, 0, 0, 0, NULL }
 
 /**
  * Definition of global parallel-processing semaphores.

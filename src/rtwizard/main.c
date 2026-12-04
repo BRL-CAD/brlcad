@@ -2000,7 +2000,8 @@ main(int argc, char **argv)
 
 	Tcl_DeleteExitHandler(rtwizard_gui_exit, &gui);
 	rtwizard_gui_exit(&gui);
-	/*Tcl_DeleteInterp(interp);*/
+	Tcl_DeleteInterp(interp);
+	rtwizard_settings_destroy(s);
 	return status;
 #else
 	bu_exit(EXIT_FAILURE, "ERROR: this rtwizard build does not include Tcl/Tk GUI support; supply a complete render request with --no-gui.\n");
@@ -2019,12 +2020,11 @@ main(int argc, char **argv)
 	int render_status = rtwizard_render(s, type, NULL, NULL, &render_error);
 	if (render_status != BRLCAD_OK) {
 	    bu_log("rtwizard: %s\n", render_error ? render_error : "render failed");
-	    bu_free(render_error, "rtwizard render error");
-	    return EXIT_FAILURE;
 	}
 	bu_free(render_error, "rtwizard render error");
+	rtwizard_settings_destroy(s);
+	return render_status == BRLCAD_OK ? EXIT_SUCCESS : EXIT_FAILURE;
     }
-    return EXIT_SUCCESS;
 }
 
 

@@ -65,6 +65,26 @@
 
 __BEGIN_DECLS
 
+/* The packet's active-ray mask is a uint64_t. */
+#define RT_BOT_VSHOT_PACKET 64
+
+struct rt_bot_hit_array {
+    size_t count;
+    size_t capacity;
+    struct hit *items;
+};
+
+struct rt_bot_resource {
+    struct rt_bot_hit_array scalar;
+    struct rt_bot_hit_array packet[RT_BOT_VSHOT_PACKET];
+};
+
+/* Keep scratch storage reachable after worker threads exit.  Embedding
+ * the BoT cache avoids another allocation and pointer lookup per shot. */
+struct rt_resource_internal {
+    struct rt_bot_resource bot;
+};
+
 struct db_i_internal {
     uint32_t dbi_magic;
 
@@ -455,6 +475,9 @@ RT_EXPORT extern void rt_vshot_via_shot(
     int (*shotfn)(struct soltab *, struct xray *, struct application *, struct seg *),
     struct soltab **stp, struct xray **rp, struct seg *segp, int n,
     struct application *ap);
+
+/* Release the buffers owned by the embedded BoT cache. */
+extern void rt_bot_resource_free(struct rt_bot_resource *cache);
 
 /* Shoot a BoT using prep state owned by another primitive. */
 struct bot_specific;
