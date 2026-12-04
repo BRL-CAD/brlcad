@@ -421,11 +421,11 @@ proc ::mged::xmin::workflows::exercise_geometry_browser {id top} {
 }
 
 proc ::mged::xmin::workflows::exercise_graph_editor {} {
-    package require GraphEditor 2.0
+    package require cadwidgets::GraphEditor 1.0
 
     set editor .xmin_graph_editor
     try {
-	GraphEditor $editor -command [list ::brlcad::mged]
+	cadwidgets::GraphEditor $editor -command [list ::brlcad::mged]
 	settle
 	::gui::test::require {[winfo exists $editor] && [winfo ismapped $editor]} \
 	    "Graph Editor did not open"
