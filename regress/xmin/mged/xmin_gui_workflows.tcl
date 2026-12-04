@@ -420,6 +420,34 @@ proc ::mged::xmin::workflows::exercise_geometry_browser {id top} {
     ::gui::test::require {![winfo exists $browser]} "Geometry Browser did not close"
 }
 
+proc ::mged::xmin::workflows::exercise_graph_editor {} {
+    package require GraphEditor 2.0
+
+    set editor .xmin_graph_editor
+    try {
+	GraphEditor $editor -command [list ::brlcad::mged]
+	settle
+	::gui::test::require {[winfo exists $editor] && [winfo ismapped $editor]} \
+	    "Graph Editor did not open"
+	set canvas [$editor component canvas]
+	::gui::test::require {[llength [$canvas find withtag node]] > 0} \
+	    "Graph Editor did not create graph nodes"
+	$editor zoomDisplay in
+	$editor zoomDisplay out
+	$editor autosizeDisplay
+	$editor clearDisplay
+	::gui::test::require {[llength [$canvas find all]] == 0} \
+	    "Graph Editor did not clear its canvas"
+	$editor refresh
+	::gui::test::require {[llength [$canvas find withtag node]] > 0} \
+	    "Graph Editor did not refresh its graph"
+    } finally {
+	if {[llength [info commands $editor]]} {
+	    ::itcl::delete object $editor
+	}
+    }
+}
+
 proc ::mged::xmin::workflows::exercise_collaboration {id} {
     global mged_collaborators mged_gui mged_players
 
@@ -519,6 +547,7 @@ proc ::mged::xmin::workflows::run {} {
     exercise_binunif_creation $id $top
     exercise_file_operations $id $top $database
     exercise_geometry_browser $id $top
+    exercise_graph_editor
     exercise_collaboration $id
     finish 0 "PASS: MGED creation, file, browser, and collaboration workflows"
 }

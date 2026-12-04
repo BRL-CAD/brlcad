@@ -4,61 +4,88 @@
 :manmanual: BRL-CAD MGED Commands
 
 == NAME
-graph - Used to query and manipulate properties of the graph that corresponds to the currently opened .g database.
+
+graph - Layout and export the object-reference graph of a geometry database.
 
 == SYNOPSIS
 
 [source]
 ----
-graph [show] [positions]
+graph [options] [output.svg|output.json]
+graph --igraph [show|positions]
 ----
 
-
-[[description]]
 == DESCRIPTION
 
-Used to query and manipulate properties of the graph that corresponds to the currently opened .g database. The "show" subcommand displays a list of names and types of the objects from the database along with the positions within the graph of their corresponding nodes and their connection edges. The "positions" subcommand displays for each object in the geometric database its name, type, and node and positions within the graph.
+The *graph* command builds a directed graph from combination references in the
+open geometry database and lays it out with Adaptagrams.  Nodes identify
+primitives, regions, and combinations.  Edges retain their CSG operation:
+union, intersection, or subtraction.
 
+With no output file, *graph* returns versioned JSON.  An output file ending in
+`.svg` or `.json` selects that format automatically.  The *--format* option can
+select `svg`, `json`, or `plain` explicitly.  The `plain` format is a compact,
+line-oriented representation intended for lightweight clients such as the
+Tcl/Tk *igraph* viewer.
 
-[[examples]]
+The JSON schema is named `brlcad.graph.layout`, version 1.  It contains graph
+bounds, node IDs, names, kinds, directory flags and rectangles, plus edge
+source and target IDs, boolean operations, and routed polyline points.  This
+format is suitable for other front ends, including Qt-based viewers.
+
+== OPTIONS
+
+*-f, --format* _FORMAT_::
+Select `svg`, `json`, or `plain` output.
+
+*--root-obj* _OBJECT_::
+Limit traversal to an object.  May be repeated.
+
+*--depth* _DEPTH_::
+Limit traversal to a non-negative depth below each selected root.
+
+*--tree*::
+Collapse multiple incoming references to a spanning tree.
+
+*--skip-routing*::
+Return edge relationships without calculating Adaptagrams routes.  This is
+substantially faster for large databases; clients may draw straight edges.
+
+*--igraph*::
+Use the legacy textual `show` or `positions` interface.  New clients should use
+JSON or plain output.
+
 == EXAMPLES
 
-The examples demonstrate the use of the *graph* command and subcommands to access information about the representation of the objects of a database.
-
-.Displays a list with the name and type of the objects along with the nodes' and edges' positions.
+.Return a JSON layout in the command result.
 ====
-
 [source,console]
 ----
-mged> graph show
+mged> graph
 ----
-Displays a list with the name and type of the objects along with the nodes' and edges' positions.
-
-
-
 ====
 
-.Lists the names, types, positions of the corresponding nodes within the graph for the objects in the .g database.
+.Write an SVG visualization.
 ====
-
 [source,console]
 ----
-mged> graph positions
+mged> graph model.svg
 ----
-Lists the names, types, positions of the corresponding nodes within the graph for the objects in the currently opened .g database.
-
-
-
 ====
 
+.Return a fast layout for one hierarchy.
+====
+[source,console]
+----
+mged> graph --format json --skip-routing --root-obj vehicle.g --depth 4
+----
+====
 
-[[author]]
 == AUTHOR
 
 BRL-CAD Team
 
-
-[[bug_reports]]
 == BUG REPORTS
 
-Reports of bugs or problems should be submitted via electronic mail to devs@brlcad.org
+Reports of bugs or problems should be submitted via electronic mail to
+devs@brlcad.org.

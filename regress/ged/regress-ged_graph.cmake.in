@@ -1,0 +1,34 @@
+set(CBDIR "@CMAKE_CURRENT_BINARY_DIR@")
+set(LOGFILE "${CBDIR}/regress-ged_graph.log")
+set(TMPDIR "${CBDIR}/graph_regress_tmp")
+
+file(REMOVE_RECURSE "${TMPDIR}")
+file(MAKE_DIRECTORY "${TMPDIR}")
+file(WRITE "${LOGFILE}" "Starting graph regression test run\n")
+
+file(TO_CMAKE_PATH "${EXEC}" GRAPH_EXEC)
+if(NOT EXISTS "${GRAPH_EXEC}")
+  message(FATAL_ERROR "Graph regression program not found: ${GRAPH_EXEC}")
+endif()
+
+execute_process(
+  COMMAND "${GRAPH_EXEC}"
+  RESULT_VARIABLE graph_result
+  OUTPUT_VARIABLE graph_log
+  ERROR_VARIABLE graph_log
+  WORKING_DIRECTORY "${TMPDIR}"
+)
+file(APPEND "${LOGFILE}" "${graph_log}")
+if(graph_result)
+  file(READ "${LOGFILE}" LOG)
+  message(FATAL_ERROR "[regress-ged_graph] Failure: ${graph_result}.\n${LOG}")
+endif()
+
+file(REMOVE_RECURSE "${TMPDIR}")
+
+# Local Variables:
+# tab-width: 8
+# mode: cmake
+# indent-tabs-mode: t
+# End:
+# ex: shiftwidth=2 tabstop=8

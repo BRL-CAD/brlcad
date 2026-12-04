@@ -26,14 +26,15 @@
  *      updated for current libavoid API usage (Router::deleteConnector(),
  *      Router::deleteShape(), batched transactions, pin creation semantics).
  *
- *   2) New high-level Adaptagrams mode (default) producing an SVG file
- *      (required positional argument). Options:
+ *   2) High-level Adaptagrams mode producing SVG, JSON, or a compact
+ *      line-oriented format for lightweight GUI clients. Options:
  *        --tree               Collapse to spanning tree (at most one in-edge/node)
  *        --skip-routing       Skip connector routing (nodes only)
  *        --depth D            Limit traversal depth (non-negative)
  *        --root-obj OBJ       Specify traversal roots (repeatable)
  *
- * In new mode no textual positions/edges are printed; only the SVG file is written.
+ * If no output file is specified, serialized output is returned in the GED
+ * result string.  JSON is the default in that case.
  *
  * Future Enhancements (TODO):
  *   - Distinguish union/intersect/subtract edges visually (edge labels).
@@ -62,16 +63,20 @@
 #include <unordered_map>
 #include <unordered_set>
 #include <algorithm>
+#include <cctype>
 #include <sstream>
 #include <fstream>
 #include <iomanip>
 #include <limits>
+#include <tuple>
 
 #include "bu/vls.h"
 #include "bu/malloc.h"
 #include "bu/hash.h"
 #include "bu/opt.h"
+#include "bu/cv.h"
 #include "ged.h"
+#include "../../libbu/json.hpp"
 
 #ifdef HAVE_ADAPTAGRAMS
 
@@ -130,7 +135,8 @@ struct graph_opts {
     bool have_depth_limit = false;
     int  depth_limit = 0;
     std::vector<std::string> roots;
-    std::string svg_filename;
+    std::string format;
+    std::string output_filename;
     std::string igraph_subcmd;
 };
 
@@ -609,14 +615,37 @@ static int show(struct ged *gedp)
 /* High-level (default) mode                                            */
 /* -------------------------------------------------------------------- */
 
+struct child_ref {
+    std::string name;
+    std::string operation;
+};
+
 struct HLContext {
     Graph_SP graph;
     std::unordered_map<std::string, int> type_flags;
-    std::unordered_map<std::string, std::vector<std::string>> children;
+    std::unordered_map<std::string, std::vector<child_ref>> children;
     std::unordered_map<std::string, unsigned> ext_id;
     std::unordered_map<unsigned, std::string> id_to_name;
+    std::map<id_type, std::string> edge_operations;
     unsigned next_ext = 1;
 };
+
+static std::string
+hl_operation_name(int operation)
+{
+    switch (operation) {
+	case OP_UNION:
+	    return "union";
+	case OP_INTERSECT:
+	    return "intersection";
+	case OP_SUBTRACT:
+	    return "subtraction";
+	case OP_XOR:
+	    return "exclusive_or";
+	default:
+	    return "reference";
+    }
+}
 
 static unsigned
 hl_assign(HLContext &ctx, const std::string &n)
@@ -634,10 +663,9 @@ hl_scan_db(struct ged *gedp, HLContext &ctx)
 {
     struct directory *dp;
     FOR_ALL_DIRECTORY_START(dp, gedp->dbip)
+	if (!(dp->d_flags & (RT_DIR_SOLID | RT_DIR_COMB))) continue;
 
 	ctx.type_flags[dp->d_namep] = dp->d_flags;
-	hl_assign(ctx, dp->d_namep);
-
 	if (dp->d_flags & RT_DIR_COMB) {
 	    struct rt_db_internal intern;
 	    if (rt_db_get_internal(&intern, dp, gedp->dbip, (fastf_t *)NULL) < 0)
@@ -661,7 +689,10 @@ hl_scan_db(struct ged *gedp, HLContext &ctx)
 		    comb->tree = TREE_NULL;
 		    auto &vec = ctx.children[dp->d_namep];
 		    for (size_t k = 0; k < actual; ++k) {
-			vec.push_back(rta[k].tl_tree->tr_l.tl_name);
+			child_ref child;
+			child.name = rta[k].tl_tree->tr_l.tl_name;
+			child.operation = hl_operation_name(rta[k].tl_op);
+			vec.push_back(child);
 			db_free_tree(rta[k].tl_tree);
 		    }
 		    bu_free(rta, "hl rta free");
@@ -680,7 +711,11 @@ hl_populate_graph(HLContext &ctx,
 	bool have_depth,
 	int depth_limit)
 {
-    struct EdgeRec { std::string src; std::string dst; };
+    struct EdgeRec {
+	std::string src;
+	std::string dst;
+	std::string operation;
+    };
     std::vector<EdgeRec> edge_recs;
     std::unordered_set<std::string> node_seen;
 
@@ -698,12 +733,12 @@ hl_populate_graph(HLContext &ctx,
 	    auto cit = ctx.children.find(n);
 	    if (cit == ctx.children.end()) continue;
 	    for (const auto &child : cit->second) {
-		if (!ctx.type_flags.count(child)) continue;
+		if (!ctx.type_flags.count(child.name)) continue;
 		bool add = true;
-		if (tree_mode && local_incoming.count(child)) add = false;
-		if (add) edge_recs.push_back({n, child});
-		if (!node_seen.count(child)) q.emplace_back(child, d + 1);
-		if (tree_mode) local_incoming.insert(child);
+		if (tree_mode && local_incoming.count(child.name)) add = false;
+		if (add) edge_recs.push_back({n, child.name, child.operation});
+		if (!node_seen.count(child.name)) q.emplace_back(child.name, d + 1);
+		if (tree_mode) local_incoming.insert(child.name);
 	    }
 	}
     }
@@ -711,8 +746,15 @@ hl_populate_graph(HLContext &ctx,
 	if (ctx.type_flags.count(r)) node_seen.insert(r);
     }
 
+    std::vector<std::string> node_names(node_seen.begin(), node_seen.end());
+    std::sort(node_names.begin(), node_names.end());
+    std::sort(edge_recs.begin(), edge_recs.end(), [](const EdgeRec &a, const EdgeRec &b) {
+	return std::tie(a.src, a.dst, a.operation) <
+	    std::tie(b.src, b.dst, b.operation);
+    });
+
     /* Create Nodes */
-    for (const auto &nm : node_seen) {
+    for (const auto &nm : node_names) {
 	unsigned eid = hl_assign(ctx, nm);
 	double w = std::max(BASE_NODE_WIDTH,
 		TEXT_PADDING + nm.size() * CHAR_WIDTH_APPROX);
@@ -740,6 +782,7 @@ hl_populate_graph(HLContext &ctx,
 	if (!sN || !tN) continue;
 	Edge_SP e = Edge::allocate(sN, tN);
 	G.addEdge(e, true);
+	ctx.edge_operations[e->id()] = er.operation;
     }
 }
 
@@ -824,22 +867,131 @@ struct Document {
 };
 } /* namespace svg */
 
-static void
-hl_layout_and_output(struct ged *gedp, const graph_opts &opts)
+struct layout_bounds {
+    double min_x = std::numeric_limits<double>::max();
+    double min_y = std::numeric_limits<double>::max();
+    double max_x = -std::numeric_limits<double>::max();
+    double max_y = -std::numeric_limits<double>::max();
+    bool empty = true;
+
+    void update(double x, double y)
+    {
+	min_x = std::min(min_x, x);
+	min_y = std::min(min_y, y);
+	max_x = std::max(max_x, x);
+	max_y = std::max(max_y, y);
+	empty = false;
+    }
+
+    void update(double x, double y, double width, double height)
+    {
+	update(x, y);
+	update(x + width, y + height);
+    }
+
+    void pad(double amount)
+    {
+	if (empty) {
+	    min_x = 0.0;
+	    min_y = 0.0;
+	    max_x = 10.0;
+	    max_y = 10.0;
+	    empty = false;
+	}
+	min_x -= amount;
+	min_y -= amount;
+	max_x += amount;
+	max_y += amount;
+    }
+};
+
+struct layout_node {
+    unsigned id;
+    std::string name;
+    std::string kind;
+    int flags;
+    double x;
+    double y;
+    double width;
+    double height;
+};
+
+struct layout_edge {
+    unsigned source;
+    unsigned target;
+    std::string operation;
+    std::vector<Avoid::Point> points;
+};
+
+struct graph_layout {
+    std::vector<layout_node> nodes;
+    std::vector<layout_edge> edges;
+    layout_bounds bounds;
+};
+
+static std::string
+node_kind(int flags)
+{
+    if (flags & RT_DIR_REGION) return "region";
+    if (flags & RT_DIR_COMB) return "combination";
+    if (flags & RT_DIR_SOLID) return "primitive";
+    return "other";
+}
+
+static std::string
+node_fill(const std::string &kind)
+{
+    if (kind == "primitive") return "#a5c8ff";
+    if (kind == "region") return "#b9ffb9";
+    if (kind == "combination") return "#fff0a8";
+    return "#ffc4c4";
+}
+
+static std::string
+edge_color(const std::string &operation)
+{
+    if (operation == "union") return "#3572b0";
+    if (operation == "intersection") return "#7a3db8";
+    if (operation == "subtraction") return "#c43b3b";
+    return "#555555";
+}
+
+static bool
+hl_layout(struct ged *gedp, const graph_opts &opts, graph_layout &layout)
 {
     HLContext ctx;
     ctx.graph = std::make_shared<Graph>();
     hl_scan_db(gedp, ctx);
 
+    std::vector<std::string> names;
+    names.reserve(ctx.type_flags.size());
+    for (const auto &entry : ctx.type_flags) names.push_back(entry.first);
+    std::sort(names.begin(), names.end());
+    for (const auto &name : names) hl_assign(ctx, name);
+
     /* Roots: if none specified, choose indegree-0 nodes */
     std::vector<std::string> roots;
     if (opts.roots.empty()) {
 	std::unordered_map<std::string,int> indeg;
-	for (auto &kv : ctx.children) for (auto &c : kv.second) indeg[c]++;
-	for (auto &kv : ctx.type_flags) if (!indeg.count(kv.first)) roots.push_back(kv.first);
+	for (const auto &entry : ctx.children) {
+	    for (const auto &child : entry.second) indeg[child.name]++;
+	}
+	for (const auto &name : names) {
+	    if (!indeg.count(name)) roots.push_back(name);
+	}
+	if (roots.empty()) roots = names;
     } else {
 	roots = opts.roots;
+	for (const auto &root : roots) {
+	    if (!ctx.type_flags.count(root)) {
+		bu_vls_printf(gedp->ged_result_str,
+			"graph: root object '%s' does not exist\n", root.c_str());
+		return false;
+	    }
+	}
     }
+
+    std::sort(roots.begin(), roots.end());
 
     hl_populate_graph(ctx, *ctx.graph, roots,
 	    opts.tree_mode, opts.have_depth_limit, opts.depth_limit);
@@ -856,9 +1008,6 @@ hl_layout_and_output(struct ged *gedp, const graph_opts &opts)
 
     if (!opts.skip_routing) ctx.graph->route(Avoid::PolyLineRouting);
 
-    /* SVG */
-    svg::Document doc;
-
     for (auto &pair : ctx.graph->getNodeLookup()) {
 	dialect::Node_SP u = pair.second;
 	int ext;
@@ -870,100 +1019,232 @@ hl_layout_and_output(struct ged *gedp, const graph_opts &opts)
 	dimensions d = u->getDimensions();
 	double x = c.x - d.first/2.0;
 	double y = c.y - d.second/2.0;
-	std::string fill = "#ffffff";
-	if (flags & RT_DIR_SOLID) fill = "#a5c8ff";
-	else if (flags & RT_DIR_COMB) fill = "#b9ffb9";
-	else fill = "#ffc4c4";
-	doc.rect(x, y, d.first, d.second, fill, "#333333", name);
-	doc.update_rect(x, y, d.first, d.second);
+	layout.nodes.push_back({(unsigned)ext, name, node_kind(flags), flags,
+		x, y, d.first, d.second});
+	layout.bounds.update(x, y, d.first, d.second);
     }
 
-    if (!opts.skip_routing) {
-	for (auto &ep : ctx.graph->getEdgeLookup()) {
-	    Edge_SP e = ep.second;
-	    std::vector<Avoid::Point> route = e->getRoute();
-	    if (route.empty()) continue;
-	    doc.polyline(route, "#444444");
-	    for (auto &pt : route) doc.update_point(pt.x, pt.y);
+    for (auto &pair : ctx.graph->getEdgeLookup()) {
+	Edge_SP edge = pair.second;
+	Node_SP source = edge->getSourceEnd();
+	Node_SP target = edge->getTargetEnd();
+	int source_id = source->getExternalId();
+	int target_id = target->getExternalId();
+	if (source_id < 0 || target_id < 0) continue;
+	layout_edge entry;
+	entry.source = (unsigned)source_id;
+	entry.target = (unsigned)target_id;
+	entry.operation = ctx.edge_operations[edge->id()];
+	if (!opts.skip_routing) entry.points = edge->getRoute();
+	for (const auto &point : entry.points) {
+	    layout.bounds.update(point.x, point.y);
 	}
+	layout.edges.push_back(entry);
     }
 
-    doc.pad(20.0);
 
-    std::ofstream ofs(opts.svg_filename.c_str(), std::ios::out | std::ios::trunc);
+    std::sort(layout.nodes.begin(), layout.nodes.end(),
+	    [](const layout_node &a, const layout_node &b) { return a.id < b.id; });
+    std::sort(layout.edges.begin(), layout.edges.end(),
+	    [](const layout_edge &a, const layout_edge &b) {
+		return std::tie(a.source, a.target, a.operation) <
+		    std::tie(b.source, b.target, b.operation);
+	    });
+    layout.bounds.pad(20.0);
+    return true;
+}
+
+static std::string
+layout_to_svg(const graph_layout &layout)
+{
+    svg::Document doc;
+    for (const auto &edge : layout.edges) {
+	if (!edge.points.empty()) doc.polyline(edge.points, edge_color(edge.operation));
+    }
+    for (const auto &node : layout.nodes) {
+	doc.rect(node.x, node.y, node.width, node.height,
+		node_fill(node.kind), "#333333", node.name);
+    }
+    doc.minX = layout.bounds.min_x;
+    doc.minY = layout.bounds.min_y;
+    doc.maxX = layout.bounds.max_x;
+    doc.maxY = layout.bounds.max_y;
+    doc.empty = false;
+    return doc.str();
+}
+
+static std::string
+layout_to_json(const graph_layout &layout)
+{
+    using json = nlohmann::json;
+    json result;
+    result["schema"] = "brlcad.graph.layout";
+    result["version"] = 1;
+    result["bounds"] = {
+	{"min_x", layout.bounds.min_x}, {"min_y", layout.bounds.min_y},
+	{"max_x", layout.bounds.max_x}, {"max_y", layout.bounds.max_y}
+    };
+    result["nodes"] = json::array();
+    for (const auto &node : layout.nodes) {
+	result["nodes"].push_back({
+	    {"id", node.id}, {"name", node.name}, {"kind", node.kind},
+	    {"flags", node.flags}, {"x", node.x}, {"y", node.y},
+	    {"width", node.width}, {"height", node.height}
+	});
+    }
+    result["edges"] = json::array();
+    for (const auto &edge : layout.edges) {
+	json points = json::array();
+	for (const auto &point : edge.points) points.push_back({point.x, point.y});
+	result["edges"].push_back({
+	    {"source", edge.source}, {"target", edge.target},
+	    {"operation", edge.operation}, {"points", points}
+	});
+    }
+    return result.dump(2) + "\n";
+}
+
+static std::string
+layout_to_plain(const graph_layout &layout)
+{
+    std::ostringstream output;
+    output << std::setprecision(17);
+    output << "brlcad_graph_layout 1\n";
+    output << "bounds " << layout.bounds.min_x << " " << layout.bounds.min_y
+	<< " " << layout.bounds.max_x << " " << layout.bounds.max_y << "\n";
+    for (const auto &node : layout.nodes) {
+	signed char *encoded = bu_b64_encode_block(
+		(const signed char *)node.name.data(), node.name.size());
+	std::string encoded_name = encoded ? (const char *)encoded : "";
+	encoded_name.erase(std::remove_if(encoded_name.begin(), encoded_name.end(),
+		[](unsigned char c) { return std::isspace(c) != 0; }),
+		encoded_name.end());
+	output << "node " << node.id << " " << node.flags << " " << node.kind
+	    << " " << node.x << " " << node.y << " " << node.width << " "
+	    << node.height << " " << encoded_name << "\n";
+	if (encoded) bu_free(encoded, "base64 graph node name");
+    }
+    for (const auto &edge : layout.edges) {
+	output << "edge " << edge.source << " " << edge.target << " "
+	    << edge.operation << " " << edge.points.size();
+	for (const auto &point : edge.points) {
+	    output << " " << point.x << " " << point.y;
+	}
+	output << "\n";
+    }
+    return output.str();
+}
+
+static int
+write_graph_output(struct ged *gedp, const graph_opts &opts,
+	const std::string &serialized)
+{
+    if (opts.output_filename.empty()) {
+	bu_vls_strcat(gedp->ged_result_str, serialized.c_str());
+	return BRLCAD_OK;
+    }
+
+    std::ofstream ofs(opts.output_filename.c_str(),
+	    std::ios::out | std::ios::trunc | std::ios::binary);
     if (!ofs.good()) {
 	bu_vls_printf(gedp->ged_result_str,
-		"ERROR: cannot open SVG output file '%s'\n",
-		opts.svg_filename.c_str());
-	return;
+		"graph: cannot open output file '%s'\n",
+		opts.output_filename.c_str());
+	return BRLCAD_ERROR;
     }
-    ofs << doc.str();
+    ofs << serialized;
     ofs.close();
+    if (!ofs.good()) {
+	bu_vls_printf(gedp->ged_result_str,
+		"graph: failed writing output file '%s'\n",
+		opts.output_filename.c_str());
+	return BRLCAD_ERROR;
+    }
+    return BRLCAD_OK;
 }
 
 /* -------------------------------------------------------------------- */
 /* bu_opt option parsing callbacks                                      */
 /* -------------------------------------------------------------------- */
 /* Signature: int cb(struct bu_vls *msgs, size_t argc, const char **argv, void *set)
- * Return number of argv entries consumed (1 for flag, 2 for flag+arg), or -1 on error.
+ * Return the number of callback argv entries consumed, or -1 on error.
  */
 
 static int
 opt_igraph_cb(struct bu_vls * /*msgs*/, size_t argc, const char **argv, void *set)
 {
-    if (argc < 1) return 0;
+    (void)argc;
     (void)argv;
     graph_opts *go = (graph_opts *)set;
     go->igraph_mode = true;
-    return 1;
+    return 0;
 }
 
 static int
 opt_tree_cb(struct bu_vls * /*msgs*/, size_t argc, const char **argv, void *set)
 {
-    if (argc < 1) return 0;
+    (void)argc;
     (void)argv;
     graph_opts *go = (graph_opts *)set;
     go->tree_mode = true;
-    return 1;
+    return 0;
 }
 
 static int
 opt_skip_rt_cb(struct bu_vls * /*msgs*/, size_t argc, const char **argv, void *set)
 {
-    if (argc < 1) return 0;
+    (void)argc;
     (void)argv;
     graph_opts *go = (graph_opts *)set;
     go->skip_routing = true;
-    return 1;
+    return 0;
 }
 
 static int
 opt_depth_cb(struct bu_vls *msgs, size_t argc, const char **argv, void *set)
 {
-    if (argc < 2) {
+    if (argc < 1) {
 	if (msgs) bu_vls_printf(msgs, "--depth requires a value\n");
 	return -1;
     }
     char *endp = NULL;
-    long v = strtol(argv[1], &endp, 10);
+    long v = strtol(argv[0], &endp, 10);
     if (!endp || *endp != '\0' || v < 0) {
-	if (msgs) bu_vls_printf(msgs, "Invalid depth value: %s\n", argv[1]);
+	if (msgs) bu_vls_printf(msgs, "Invalid depth value: %s\n", argv[0]);
 	return -1;
     }
     graph_opts *go = (graph_opts *)set;
     go->have_depth_limit = true;
     go->depth_limit = (int)v;
-    return 2;
+    return 1;
 }
 
 static int
 opt_root_cb(struct bu_vls * /*msgs*/, size_t argc, const char **argv, void *set)
 {
-    if (argc < 2) return -1;
+    if (argc < 1) return -1;
     graph_opts *go = (graph_opts *)set;
-    go->roots.emplace_back(argv[1]);
-    return 2;
+    go->roots.emplace_back(argv[0]);
+    return 1;
+}
+
+static int
+opt_format_cb(struct bu_vls *msgs, size_t argc, const char **argv, void *set)
+{
+    if (argc < 1) {
+	if (msgs) bu_vls_printf(msgs, "--format requires a value\n");
+	return -1;
+    }
+    std::string format = argv[0];
+    std::transform(format.begin(), format.end(), format.begin(),
+	    [](unsigned char c) { return (char)std::tolower(c); });
+    if (format != "svg" && format != "json" && format != "plain") {
+	if (msgs) bu_vls_printf(msgs, "Unsupported graph format: %s\n", argv[0]);
+	return -1;
+    }
+    graph_opts *go = (graph_opts *)set;
+    go->format = format;
+    return 1;
 }
 
 /* -------------------------------------------------------------------- */
@@ -985,6 +1266,7 @@ ged_graph(struct ged *gedp, int argc, const char *argv[])
 	{"",  "skip-routing","",    opt_skip_rt_cb,(void *)&opts, "Skip connector routing in new mode"},
 	{"",  "depth",       "D",   opt_depth_cb,  (void *)&opts, "Limit traversal depth (non-negative)"},
 	{"",  "root-obj",    "OBJ", opt_root_cb,   (void *)&opts, "Specify a root object (repeatable)"},
+	{"f", "format",      "FMT", opt_format_cb, (void *)&opts, "Output format: svg, json, or plain"},
 	{"",  "igraph",      "",    opt_igraph_cb, (void *)&opts, "Enable legacy igraph textual mode"},
 	BU_OPT_DESC_NULL
     };
@@ -997,23 +1279,23 @@ ged_graph(struct ged *gedp, int argc, const char *argv[])
 	return BRLCAD_ERROR;
     }
 
-    if (!opts.igraph_mode && (print_help || optargc != 1)) {
-	    bu_vls_printf(gedp->ged_result_str,
-		    "Usage (SVG): graph [options] output.svg\n"
-		    "Options:\n"
-		    "  --tree\n"
-		    "  --skip-routing\n"
-		    "  --depth D\n"
-		    "  --root-obj OBJ (repeatable)\n"
-		    "  --igraph (legacy textual mode)\n");
-	    return (optargc != 1) ? BRLCAD_ERROR : BRLCAD_OK;
+    if (print_help) {
+	bu_vls_printf(gedp->ged_result_str,
+		"Usage: graph [options] [output.{svg,json}]\n"
+		"       graph --igraph [show|positions]\n"
+		"Options:\n"
+		"  -f, --format FMT       svg, json, or plain\n"
+		"      --tree             collapse to a spanning tree\n"
+		"      --skip-routing     omit routed edge points\n"
+		"      --depth D          limit traversal depth\n"
+		"      --root-obj OBJ     select a root (repeatable)\n"
+		"      --igraph           legacy textual mode\n"
+		"Without an output file, JSON is returned in the command result.\n");
+	return BRLCAD_OK;
     }
 
     if (opts.igraph_mode) {
-	/* Expect exactly one subcommand: show | positions.  Advance
-	 * past --igraph option. */
-	argc-=(argc>0); argv+=(argc>0);
-	if (argc != 1) {
+	if (optargc != 1) {
 	    bu_vls_printf(gedp->ged_result_str,
 		    "Usage (igraph): graph --igraph [show|positions]\n");
 	    return BRLCAD_ERROR;
@@ -1029,17 +1311,41 @@ ged_graph(struct ged *gedp, int argc, const char *argv[])
 		    opts.igraph_subcmd.c_str());
 	    return BRLCAD_ERROR;
 	}
-    } else {
-	opts.svg_filename = argv[0];
-	if (opts.svg_filename.size() < 4 ||
-		opts.svg_filename.substr(opts.svg_filename.size() - 4) != ".svg") {
+    }
+
+    if (optargc > 1) {
+	bu_vls_printf(gedp->ged_result_str,
+		"graph: expected at most one output file\n");
+	return BRLCAD_ERROR;
+    }
+    if (optargc == 1) opts.output_filename = argv[0];
+
+    if (opts.format.empty()) {
+	if (opts.output_filename.size() >= 5 &&
+		opts.output_filename.substr(opts.output_filename.size() - 5) == ".json") {
+	    opts.format = "json";
+	} else if (opts.output_filename.size() >= 4 &&
+		opts.output_filename.substr(opts.output_filename.size() - 4) == ".svg") {
+	    opts.format = "svg";
+	} else if (opts.output_filename.empty()) {
+	    opts.format = "json";
+	} else {
 	    bu_vls_printf(gedp->ged_result_str,
-		    "graph: output file must end in .svg\n");
+		    "graph: use --format for output files without .svg or .json\n");
 	    return BRLCAD_ERROR;
 	}
-	hl_layout_and_output(gedp, opts);
-	return BRLCAD_OK;
     }
+
+    graph_layout layout;
+    if (!hl_layout(gedp, opts, layout)) return BRLCAD_ERROR;
+
+    if (opts.format == "svg") {
+	return write_graph_output(gedp, opts, layout_to_svg(layout));
+    }
+    if (opts.format == "json") {
+	return write_graph_output(gedp, opts, layout_to_json(layout));
+    }
+    return write_graph_output(gedp, opts, layout_to_plain(layout));
 }
 
 #define PARALLEL BRLCAD_PARALLEL

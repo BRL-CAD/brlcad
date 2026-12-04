@@ -18,686 +18,310 @@
 # information.
 #
 ###
-#
-# Description -
-#
-# This is the GraphEditor object script. It generates a hierarchical view of
-# geometry database objects.
-#
 
 package require Itcl
 package require Itk
-package require Iwidgets
 
-package provide GraphEditor 1.0
+package provide GraphEditor 2.0
 
 ::itcl::class GraphEditor {
     inherit itk::Toplevel
 
-    constructor {} {}
-    destructor {}
+    itk_option define -command command Command {}
+    itk_option define -routeedges routeEdges RouteEdges 0
+
+    constructor {args} {}
 
     public {
-	method clearDisplay {} {}
-	method autosizeDisplay {} {}
-	method zoomDisplay { { zoom "in" } } {}
-
-	method renderPreview { {rtoptions "-P4 -R -B" } } {}
-
-	method toggleAutosizing { { state "" } } {}
-	method toggleAutorender { { state "" } } {}
-
-	method toggleDebug {} {}
-    }
-
-    protected {
-	# menu toggle options
-	variable _autoRender
-
-	# hooks to the hierarchy pop-up menus
-	variable _itemMenu
-	variable _bgMenu
+	method refresh {}
+	method clearDisplay {}
+	method autosizeDisplay {}
+	method zoomDisplay {{zoom in}}
     }
 
     private {
-	variable _debug
+	variable _scale 1.0
+	variable _status ""
 
-	# track certain menu items that are dynamic
-	variable _setcolorItemMenuIndex
-	variable _autosizeItemMenuIndex
-	variable _autosizeBgMenuIndex
-	variable _autorenderItemMenuIndex
-	variable _autorenderBgMenuIndex
-
-	# port used for preview fbserv rendering
-	variable _fbservPort
-	variable _weStartedFbserv
-
-	# save the mged framebuffer name
-	variable _mgedFramebufferId
-
-	method rgbToHex { { rgb "0 0 0" } } {}
-	method checkAutoRender {} {}
+	method drawLayout {serialized}
+	method edgeColor {operation}
+	method mouseWheel {delta}
+	method nodeColor {kind}
+	method updateScrollRegion {}
     }
 }
 
+::itcl::body GraphEditor::constructor {args} {
+    eval itk_initialize $args
 
-###########
-# begin constructor/destructor
-###########
-
-::itcl::body GraphEditor::constructor {} {
-    # used to determine the mged port number
-    global port
-    global mged_players
-
-    # set to 1/0 to turn call path debug messages on/off
-    set _debug 0
-
-    set _autoRender 0
-    set _popup ""
-
-    # pick some randomly high port for preview rendering and hope it, or one of
-    # its neighbors is open.
-    if [ catch { set port } _fbservPort ] {
-	set _fbservPort 0
-    }
-
-    set _weStartedFbserv 0
-
-    # set the window title
-    $this configure -title "Graph Editor"
-
-    itk_component add menubar {
-	menu $itk_interior.menubar
-    }
-
-    menu $itk_interior.menubar.close -title "Close"
-    $itk_interior.menubar.close add command -label "Close" -underline 0 -command ""
-
-    # set up the adjustable sliding pane with a left and right side
-    itk_component add pw_pane {
-	::iwidgets::panedwindow $itk_interior.pw_pane -orient vertical -height 512 -width 256
-    }
-
-    $itk_interior.pw_pane add left -margin 5
-    $itk_interior.pw_pane add right -margin 5 -minimum 5
-    # XXX keep the left side hidden away for now...
-    $itk_interior.pw_pane hide right
-
-    itk_component add cadtree {
-	::iwidgets::Hierarchy $itk_interior.cadtree \
-	    -markforeground blue \
-	    -markbackground red   \
-	    -selectforeground black \
-	    -selectbackground yellow \
-	    -visibleitems 20x40 \
-	    -alwaysquery 1
-    }
-
-    itk_component add cv {
-	::iwidgets::scrolledcanvas $itk_interior.cv \
-	    -textbackground gray \
-	    -autoresize 0 \
-	    -width 800 -height 400 \
-	    -vscrollmode static \
-	    -hscrollmode static
-    } {
-	keep -xscrollincrement
-	keep -xscrollincrement
-	keep -selectbackground -selectforeground
-	keep -width -height
-    }
-
-    pack $itk_interior.cv -padx 0 -pady 0 -expand yes -fill both
-
-    # save hooks to the cadtree pop-up menus for efficiency and convenience
-    set _itemMenu [ $itk_interior.cadtree component itemMenu ]
-    set _bgMenu [ $itk_interior.cadtree component bgMenu ]
-
-    $_bgMenu add separator
-
-    $_bgMenu add command \
-	-label [ $this toggleAutosizing same ] \
-	-command "[::itcl::code $this toggleAutosizing  ]"
-    # save the index of this menu entry so we may modify its label later
-    set _autosizeBgMenuIndex [ $_bgMenu index end ]
-
-    $_bgMenu add command \
-	-label [ $this toggleAutorender same ] \
-	-command "[::itcl::code $this toggleAutorender  ]"
-    # save the index of this menu entry so we may modify its label later
-    set _autorenderBgMenuIndex [ $_bgMenu index end ]
-
-    grid rowconfigure $itk_interior 0 -weight 1
-    grid columnconfigure $itk_interior 0 -weight 1
-
-    bind $_itemMenu <ButtonRelease> {::tk::MenuInvoke %W 1}
-    bind $_bgMenu <ButtonRelease> {::tk::MenuInvoke %W 1}
-
-    # get objects' names, types and positions within the graph
-    set graphViewCommand "graph --igraph show"
-
-    if { [ catch $graphViewCommand positions error] } {
-	# check if there is an error saying that Adaptagrams isn't available
-	if { [ string first "graph : ERROR This command is disabled due to the absence of Adaptagrams library" $::errorInfo ] != -1 } {
-	    # get the name of the calling procedure
-	    set calling_proc [lindex [split [info level [expr [info level] - 1]]] 0]
-
-	    # Return an error message to the calling procedure
-	    error "Error: $calling_proc : ERROR This command is disabled due to the absence of Adaptagrams library"
-	} elseif { [ string first "invalid command name \"graph\"" $::errorInfo ] != -1 } {
-	    # get the name of the calling procedure
-	    set calling_proc [lindex [split [info level [expr [info level] - 1]]] 0]
-
-	    #check if the name of the command has the "::" characters before it; if yes, erase them
-	    if { [ string first "::" $calling_proc ] != -1 } {
-		#string replace $calling_proc 0 1 "" calling_proc
-		set calling_proc [string trimleft $calling_proc :]
-	    }
-
-	    # Return an error message to the calling procedure
-	    error "Error: $calling_proc : ERROR This command is not available yet in Archer"
-	} elseif { [ string first "A database is not open!" $::errorInfo ] != -1 } {
-	    error "Error: A database is not open!"
+    if {$itk_option(-command) eq ""} {
+	if {![llength [info commands ::brlcad::mged]]} {
+	    error "GraphEditor requires a GED command prefix"
 	}
+	set itk_option(-command) [list ::brlcad::mged]
     }
 
-    # set constant values for the following type of objects: primitive, combination and something else
-    set primitive 1
-    set combination 2
+    $this configure -title "Geometry Graph"
 
-    set i 0
-    set look_for_edges 0
-    foreach element $positions {
-        if { [string equal $element edge] } {
-            if { $look_for_edges == 1} {
-                # construct the polyline that defines the connection between two nodes
-                $itk_interior.cv create line $points \
-                    -width 0.05 \
-                    -arrow first
-            }
-            set points []
-            set look_for_edges 1
-            set i 0
-            continue
-        }
+    set menubar [menu $itk_interior.menubar -tearoff 0]
+    set file_menu [menu $menubar.file -tearoff 0]
+    set view_menu [menu $menubar.view -tearoff 0]
+    $menubar add cascade -label "File" -underline 0 -menu $file_menu
+    $menubar add cascade -label "View" -underline 0 -menu $view_menu
+    $file_menu add command -label "Close" -underline 0 \
+	-command [list ::itcl::delete object $this]
+    $view_menu add command -label "Refresh" -accelerator F5 \
+	-command [::itcl::code $this refresh]
+    $view_menu add command -label "Fit" -accelerator Ctrl+0 \
+	-command [::itcl::code $this autosizeDisplay]
+    $view_menu add separator
+    $view_menu add command -label "Zoom In" -accelerator Ctrl++ \
+	-command [::itcl::code $this zoomDisplay in]
+    $view_menu add command -label "Zoom Out" -accelerator Ctrl+- \
+	-command [::itcl::code $this zoomDisplay out]
+    $view_menu add separator
+    $view_menu add checkbutton -label "Route Edges" \
+	-variable [::itcl::scope itk_option(-routeedges)] \
+	-command [::itcl::code $this refresh]
+    $this component hull configure -menu $menubar
 
-        if { $look_for_edges == 1 } {
-            lappend points $element
-            incr i
-        } else {
-            if { $i == 0 } {
-                set name $element
-                incr i
-            } elseif { $i == 1 } {
-                if { [string equal $element $primitive] } {
-                    set color red
-                } elseif { [string equal $element $combination] } {
-                    set color green
-                } else {
-                    set color yellow
-                }
-                incr i
-            } elseif { $i == 2 } {
-                set x1 $element
-                incr i
-            } elseif { $i == 3 } {
-                set y1 $element
-                incr i
-            } elseif { $i == 4 } {
-                set x2 $element
-                incr i
-            } else {
-                set y2 $element
-                set i 0
-                $itk_interior.cv create rectangle $x1 $y1 $x2 $y2 \
-                    -fill $color \
-                    -tags rectangle
-                $itk_interior.cv create text $x1 $y1 \
-                    -anchor nw \
-                    -text $name
-            }
-        }
+    itk_component add graphview {
+	frame $itk_interior.graphview
+    }
+    itk_component add canvas {
+	canvas $itk_component(graphview).canvas \
+	    -background white -highlightthickness 0 \
+	    -xscrollcommand [list $itk_component(graphview).xscroll set] \
+	    -yscrollcommand [list $itk_component(graphview).yscroll set]
+    }
+    itk_component add xscroll {
+	scrollbar $itk_component(graphview).xscroll -orient horizontal \
+	    -command [list $itk_component(canvas) xview]
+    }
+    itk_component add yscroll {
+	scrollbar $itk_component(graphview).yscroll -orient vertical \
+	    -command [list $itk_component(canvas) yview]
+    }
+    itk_component add status {
+	label $itk_interior.status -anchor w \
+	    -textvariable [::itcl::scope _status]
     }
 
-    # Flush the final pending edge polyline (last edge block)
-    if { $look_for_edges == 1 && [llength $points] >= 4 } {
-        $itk_interior.cv create line $points \
-            -width 0.05 \
-            -arrow first
-    }
+    grid $itk_component(canvas) -row 0 -column 0 -sticky nsew
+    grid $itk_component(yscroll) -row 0 -column 1 -sticky ns
+    grid $itk_component(xscroll) -row 1 -column 0 -sticky ew
+    grid rowconfigure $itk_component(graphview) 0 -weight 1
+    grid columnconfigure $itk_component(graphview) 0 -weight 1
+    pack $itk_component(graphview) -expand yes -fill both
+    pack $itk_component(status) -fill x -padx 4 -pady 2
+
+    wm minsize $itk_interior 320 240
+    wm geometry $itk_interior 900x600
+    wm protocol $itk_interior WM_DELETE_WINDOW \
+	[list ::itcl::delete object $this]
+
+    bind $itk_interior <F5> [::itcl::code $this refresh]
+    bind $itk_interior <Control-Key-0> [::itcl::code $this autosizeDisplay]
+    bind $itk_interior <Control-Key-plus> [::itcl::code $this zoomDisplay in]
+    bind $itk_interior <Control-Key-minus> [::itcl::code $this zoomDisplay out]
+    bind $itk_component(canvas) <MouseWheel> \
+	[::itcl::code $this mouseWheel %D]
+    bind $itk_component(canvas) <Button-4> \
+	[::itcl::code $this mouseWheel 1]
+    bind $itk_component(canvas) <Button-5> \
+	[::itcl::code $this mouseWheel -1]
+
+    $this refresh
 }
 
-
-::itcl::body GraphEditor::destructor {} {
-    if { $_debug } {
-	puts "destructor"
+::itcl::body GraphEditor::refresh {} {
+    set graph_command [list {*}$itk_option(-command) graph --format plain]
+    if {!$itk_option(-routeedges)} {
+	lappend graph_command --skip-routing
     }
-
-    # destroy the framebuffer, if we opened it
-    if { $_weStartedFbserv } {
-	puts "cleaning up fbserv"
-	set fbfree [file join [bu_dir bin] fbfree]
-	if { [ catch { exec $fbfree -F $_fbservPort } error ] } {
-	    puts $error
-	    puts "Unable to properly clean up after our fbserv"
-	}
-    }
+    set serialized [{*}$graph_command]
+    $this clearDisplay
+    $this drawLayout $serialized
+    update idletasks
+    $this autosizeDisplay
 }
 
-###########
-# end constructor/destructor
-###########
-
-
-###########
-# begin public methods
-###########
-
-# clearDisplay
-#
-# simply clears any displayed nodes from the graphics window
-#
 ::itcl::body GraphEditor::clearDisplay {} {
-    if { $_debug } {
-	puts "clearDisplay"
-    }
-
-    # verbosely describe what we are doing
-    puts "Z"
-    set retval [ Z ]
-    $this checkAutoRender
-    return $retval
+    $itk_component(canvas) delete all
+    set _scale 1.0
+    set _status "No graph loaded"
+    $itk_component(canvas) configure -scrollregion {0 0 1 1}
 }
 
+::itcl::body GraphEditor::drawLayout {serialized} {
+    set lines [split [string trim $serialized] \n]
+    if {[llength $lines] < 2 || [lindex $lines 0] ne "brlcad_graph_layout 1"} {
+	error "Unsupported graph layout data"
+    }
 
-# autosizeDisplay
-#
-# auto-fits the currently displayed objects to the current view size
-#
+    set nodes {}
+    set edges {}
+    foreach line [lrange $lines 1 end] {
+	if {[string trim $line] eq ""} {
+	    continue
+	}
+	switch -- [lindex $line 0] {
+	    bounds {
+		if {[llength $line] != 5} {
+		    error "Invalid graph bounds record"
+		}
+	    }
+	    node {
+		if {[llength $line] != 9} {
+		    error "Invalid graph node record"
+		}
+		lappend nodes $line
+	    }
+	    edge {
+		if {[llength $line] < 5} {
+		    error "Invalid graph edge record"
+		}
+		set point_count [lindex $line 4]
+		if {[llength $line] != 5 + 2 * $point_count} {
+		    error "Invalid graph edge point count"
+		}
+		lappend edges $line
+	    }
+	    default {
+		error "Unknown graph layout record: [lindex $line 0]"
+	    }
+	}
+    }
+
+    array set centers {}
+    foreach node $nodes {
+	lassign $node record id flags kind x y width height encoded_name
+	set centers($id) [list [expr {$x + $width / 2.0}] \
+	    [expr {$y + $height / 2.0}]]
+    }
+
+    foreach edge $edges {
+	lassign $edge record source target operation point_count
+	set points [lrange $edge 5 end]
+	if {$point_count < 2 && [info exists centers($source)] &&
+	    [info exists centers($target)]} {
+	    set points [concat $centers($source) $centers($target)]
+	}
+	if {[llength $points] >= 4} {
+	    $itk_component(canvas) create line $points -arrow last -width 2 \
+		-fill [$this edgeColor $operation] \
+		-tags [list edge "edge:$source:$target" $operation]
+	}
+    }
+
+    foreach node $nodes {
+	lassign $node record id flags kind x y width height encoded_name
+	set name [encoding convertfrom utf-8 [binary decode base64 $encoded_name]]
+	set x2 [expr {$x + $width}]
+	set y2 [expr {$y + $height}]
+	$itk_component(canvas) create rectangle $x $y $x2 $y2 \
+	    -fill [$this nodeColor $kind] -outline #333333 -width 1 \
+	    -tags [list node "node:$id" $kind]
+	$itk_component(canvas) create text [expr {$x + $width / 2.0}] \
+	    [expr {$y + $height / 2.0}] -text $name \
+	    -tags [list node_label "node:$id"]
+    }
+
+    set routing [expr {$itk_option(-routeedges) ? "routed" : "straight"}]
+    set _status "[llength $nodes] nodes, [llength $edges] $routing edges"
+    $this updateScrollRegion
+}
+
+::itcl::body GraphEditor::nodeColor {kind} {
+    switch -- $kind {
+	primitive { return #a5c8ff }
+	region { return #b9ffb9 }
+	combination { return #fff0a8 }
+	default { return #ffc4c4 }
+    }
+}
+
+::itcl::body GraphEditor::edgeColor {operation} {
+    switch -- $operation {
+	union { return #3572b0 }
+	intersection { return #7a3db8 }
+	subtraction { return #c43b3b }
+	default { return #555555 }
+    }
+}
+
+::itcl::body GraphEditor::mouseWheel {delta} {
+    if {$delta > 0} {
+	$this zoomDisplay in
+    } else {
+	$this zoomDisplay out
+    }
+}
+
+::itcl::body GraphEditor::updateScrollRegion {} {
+    set bounds [$itk_component(canvas) bbox all]
+    if {[llength $bounds] != 4} {
+	$itk_component(canvas) configure -scrollregion {0 0 1 1}
+	return
+    }
+    lassign $bounds x1 y1 x2 y2
+    set padding 20
+    $itk_component(canvas) configure -scrollregion \
+	[list [expr {$x1 - $padding}] [expr {$y1 - $padding}] \
+	      [expr {$x2 + $padding}] [expr {$y2 + $padding}]]
+}
+
 ::itcl::body GraphEditor::autosizeDisplay {} {
-    if { $_debug } {
-	puts "autosizeDisplay"
+    set canvas $itk_component(canvas)
+    set bounds [$canvas bbox all]
+    if {[llength $bounds] != 4} {
+	return
     }
 
-    # verbosely describe what we are doing
-    puts "autoview"
-    set retval [ autoview ]
-    $this checkAutoRender
-    return $retval
+    if {$_scale != 1.0} {
+	$canvas scale all 0 0 [expr {1.0 / $_scale}] [expr {1.0 / $_scale}]
+	set _scale 1.0
+	set bounds [$canvas bbox all]
+    }
+
+    update idletasks
+    lassign $bounds x1 y1 x2 y2
+    set graph_width [expr {max(1.0, $x2 - $x1)}]
+    set graph_height [expr {max(1.0, $y2 - $y1)}]
+    set view_width [expr {max(1, [winfo width $canvas] - 40)}]
+    set view_height [expr {max(1, [winfo height $canvas] - 40)}]
+    set factor [expr {min($view_width / $graph_width, $view_height / $graph_height)}]
+    if {$factor > 0.0} {
+	$canvas scale all $x1 $y1 $factor $factor
+	set _scale $factor
+    }
+    $this updateScrollRegion
+    $canvas xview moveto 0
+    $canvas yview moveto 0
 }
 
-
-# zoomDisplay
-#
-# zooms the display in or out either in jumps via the keywords "in" and "out"
-# or via a specified amount.
-#
-::itcl::body GraphEditor::zoomDisplay { { zoom "in"} } {
-    if { $_debug } {
-	puts "zoomDisplay $zoom"
-    }
-
-    if { [ string compare $zoom "" ] == 0 } {
-	set zoom "in"
-    }
-
-    if { [ string compare $zoom "in" ] == 0 } {
-	puts "zoomin"
-	return [ zoomin ]
-    } elseif { [ string compare $zoom "out" ] == 0 } {
-	puts "zoomout"
-	set retval [ zoomout ]
-	$this checkAutoRender
-	return $retval
-    }
-
-
-    # XXX we do not check if the value is a valid number, we should
-    puts "zoom $zoom"
-    set retval [ zoom $zoom ]
-    $this checkAutoRender
-    return $retval
-}
-
-
-# renderPreview
-#
-# generates a small preview image of what geometry is presently displayed to a
-# small temporary framebuffer
-#
-::itcl::body GraphEditor::renderPreview { { rtoptions "-P4 -R -B" } } {
-
-    # mged provides the port number it has available
-    global port
-    global mged_gui
-
-    set size 128
-    set device /dev/X
-    set rgb "255 255 255"
-    set rtrun ""
-    set fbserv [file join [bu_dir bin] fbserv]
-    set fbfree [file join [bu_dir bin] fbfree]
-    set fbline [file join [bu_dir bin] fbline]
-    set fbclear [file join [bu_dir bin] fbclear]
-
-    # see if we can try to use the mged graphics window instead of firing up our own framebuffer
-    set useMgedWindow 0
-    if { [ set mged_gui($_mgedFramebufferId,fb) ] == 1 } {
-	if { [ set mged_gui($_mgedFramebufferId,listen) ] == 1 } {
-	    set useMgedWindow 1
-	}
-    }
-
-    if { $_debug } {
-	if { $useMgedWindow } {
-	    puts "Using MGED Graphics Window for raytrace"
-	} else {
-	    puts "Attempting to use our own fbserv"
-	}
-    }
-
-    if { $useMgedWindow } {
-
-	# if we previously started up a framebuffer, shut it down
-	if { $_weStartedFbserv } {
-	    puts "cleaning up fbserv"
-	    if { [ catch { exec $fbfree -F $_fbservPort } error ] } {
-		puts $error
-		puts "Unable to properly clean up after our fbserv"
-	    }
-	    set _weStartedFbserv 0
-	}
-
-	# if we got here, then we should be able to attach to a running framebuffer.
-	scan $rgb {%d %d %d} r g b
-
-	# make sure we are using the mged framebuffer port
-	set _fbservPort [ set port ]
-
-	# get the image dimensions of the mged graphics window
-	set windowSize [ rt_set_fb_size $_mgedFramebufferId ]
-	set windowWidth [ lindex [ split $windowSize x ] 0 ]
-	set windowHeight [ lindex [ split $windowSize x ] 1 ]
-
-	# scale the image to the proportional window dimensions so that the raytrace
-	# "matches" the proportion size of the window.
-	if { $windowWidth > $windowHeight } {
-	    set scaledHeight [ expr round(double($size) / double($windowWidth) * double($windowHeight)) ]
-	    set rtrun "rt [ split $rtoptions ] -F $_fbservPort -w$size -n$scaledHeight -C$r/$g/$b"
-	} else {
-	    set scaledWidth [ expr round(double($size) / double($windowHeight) * double($windowWidth)) ]
-	    set rtrun "rt [ split $rtoptions ] -F $_fbservPort -w$scaledWidth -n$size -C$r/$g/$b"
-	}
-
+::itcl::body GraphEditor::zoomDisplay {{zoom in}} {
+    if {$zoom eq "in"} {
+	set factor 1.2
+    } elseif {$zoom eq "out"} {
+	set factor [expr {1.0 / 1.2}]
+    } elseif {[string is double -strict $zoom] && $zoom > 0.0} {
+	set factor $zoom
     } else {
-	# cannot use mged graphics window for whatever reason, so make do.
-	# try to fire up our own framebuffer.
-
-	# see if there is an fbserv running
-	if { [ catch { exec $fbclear -c -F $_fbservPort -s$size $rgb } error ] } {
-
-	    if { $_debug } {
-		puts "$error"
-	    }
-
-	    # failed, so try to start one
-	    puts "exec $fbserv -S $size -p $_fbservPort -F $device > [bu_file_null] &"
-	    exec $fbserv -S $size -p $_fbservPort -F $device > [bu_file_null] &
-	    exec sleep 1
-
-	    # keep track of the fact that we started this fbserv, so we have to clean up
-	    set _weStartedFbserv 1
-
-	    # try again
-	    if { [ catch { exec $fbclear -c -F $_fbservPort $rgb } error ] } {
-
-		if { $_debug } {
-		    puts "$error"
-		}
-
-		# try the next port
-		incr _fbservPort
-
-		# still failing, try to start one again
-		puts "exec $fbserv -S $size -p $_fbservPort -F $device > [bu_file_null] &"
-		exec $fbserv -S $size -p $_fbservPort -F $device > [bu_file_null] &
-		exec sleep 1
-
-		# try again
-		if { [ catch { exec $fbclear -c -F $_fbservPort $rgb } error ] } {
-
-		    if { $_debug } {
-			puts "$error"
-		    }
-
-		    incr _fbservPort
-
-		    # still failing, try to start one again
-		    puts "exec $fbserv -S $size -p $_fbservPort -F $device > [bu_file_null] &"
-		    exec $fbserv -S $size $_fbservPort $device > [bu_file_null] &
-		    exec sleep 1
-
-		    # last try
-		    if { [ catch { exec $fbclear -c -F $_fbservPort $rgb } error ] } {
-			# strike three, give up!
-			puts $error
-			puts "Unable to attach to a framebuffer"
-
-			# guess we did not really get to start it
-			set _weStartedFbserv 0
-
-			return
-		    }
-		}
-		# end try three
-	    }
-	    # end try two
-	}
-	# end try one
-
-	# write out some status lines for status-rendering cheesily via exec.
-	# these hang for some reason if sent to the mged graphics window through
-	# mged (though they work fine via command-line).
-	exec $fbline -F $_fbservPort -r 255 -g 0 -b 0 [expr $size - 1] 0 [expr $size - 1] [expr $size - 1]
-	exec $fbline -F $_fbservPort -r 0 -g 255 -b 0 [expr $size - 2] 0 [expr $size - 2] [expr $size - 1]
-	exec $fbline -F $_fbservPort -r 0 -g 0 -b 255 [expr $size - 3] 0 [expr $size - 3] [expr $size - 1]
-
-	# if we got here, then we were able to attach to a running framebuffer..
-	scan $rgb {%d %d %d} r g b
-	set rtrun "rt [ split $rtoptions ] -F $_fbservPort -s$size -C$r/$g/$b"
+	error "zoom must be 'in', 'out', or a positive number"
     }
-    # end check for using mged graphics window or using fbserv
 
-    puts "$rtrun"
-    return [ eval $rtrun ]
+    set new_scale [expr {$_scale * $factor}]
+    if {$new_scale < 0.05 || $new_scale > 20.0} {
+	return
+    }
+    set canvas $itk_component(canvas)
+    set center_x [$canvas canvasx [expr {[winfo width $canvas] / 2.0}]]
+    set center_y [$canvas canvasy [expr {[winfo height $canvas] / 2.0}]]
+    $canvas scale all $center_x $center_y $factor $factor
+    set _scale $new_scale
+    $this updateScrollRegion
 }
-
-
-# toggleAutosizing
-#
-# makes it so that the view is either auto-sizing or not.
-# XXX if the menu entries get more complex than what is already below (8 references),
-# it should really be reorganized.
-#
-::itcl::body GraphEditor::toggleAutosizing { { state "" } } {
-    if { $_debug } {
-	puts "toggleAutosizing $state"
-    }
-
-    global autosize
-
-    # handle different states
-    if { [ string compare $state "same" ] == 0 } {
-	# this one is used by the constructor to set the label to the current state
-	# we return the current state as the label
-	if [info exists autosize] {
-	    if { [ set autosize ] == 0 } {
-		return "Turn Autosizing On"
-	    }
-	}
-	return "Turn Autosizing Off"
-
-    } elseif { [ string compare $state "off" ] == 0 } {
-	# specifically turning the thing off
-	$_bgMenu entryconfigure $_autosizeBgMenuIndex -label "Turn Autosizing On"
-	puts "set autosize 0"
-	return [ set autosize 0 ]
-    } elseif { [ string compare $state "on" ] == 0 } {
-	$_bgMenu entryconfigure $_autosizeBgMenuIndex -label "Turn Autosizing Off"
-	puts "set autosize 1"
-	return [ set autosize 1 ]
-    }
-
-    if { [ set autosize ] == 0 } {
-	$_bgMenu entryconfigure $_autosizeBgMenuIndex -label "Turn Autosizing Off"
-	puts "set autosize 1"
-	return [ set autosize 1 ]
-    }
-
-    $_bgMenu entryconfigure $_autosizeBgMenuIndex -label "Turn Autosizing On"
-    puts "set autosize 0"
-    return [ set autosize 0 ]
-}
-
-
-# toggleAutorender
-#
-# makes it so that the view is either auto-sizing or not.
-# XXX if the menu entries get more complex than what is already below (8 references),
-# it should really be reorganized.
-#
-::itcl::body GraphEditor::toggleAutorender { { state "" } } {
-    if { $_debug } {
-	puts "toggleAutorender $state"
-    }
-
-    # handle different states
-    if { [ string compare $state "same" ] == 0 } {
-	# this one is used by the constructor to set the label to the current state
-	# we return the current state as the label
-	if { [ set _autoRender ] == 0 } {
-	    return "Turn Auto-Render On"
-	}
-	return "Turn Auto-Render Off"
-
-    } elseif { [ string compare $state "off" ] == 0 } {
-	# specifically turning the thing off
-	$_bgMenu entryconfigure $_autorenderBgMenuIndex -label "Turn Auto-Render On"
-	puts "set _autoRender 0"
-	set retval [ set _autoRender 0 ]
-	$this checkAutoRender
-	return $retval
-
-    } elseif { [ string compare $state "on" ] == 0 } {
-	$_bgMenu entryconfigure $_autorenderBgMenuIndex -label "Turn Auto-Render Off"
-	puts "set _autoRender 1"
-	set retval [ set _autoRender 1 ]
-	$this checkAutoRender
-	return $retval
-    }
-
-    # we are not handling a specific request, so really toggle whatever the real
-    # value is.
-
-    if { [ set _autoRender ] == 0 } {
-	$_bgMenu entryconfigure $_autorenderBgMenuIndex -label "Turn Auto-Render Off"
-	puts "set _autoRender 1"
-	set retval [ set _autoRender 1 ]
-	$this checkAutoRender
-	return $retval
-    }
-
-    $_bgMenu entryconfigure $_autorenderBgMenuIndex -label "Turn Auto-Render On"
-    puts "set _autoRender 0"
-    set retval [ set _autoRender 0 ]
-    $this checkAutoRender
-    return $retval
-}
-
-# toggleDebug
-#
-# turns debugging on/off
-#
-::itcl::body GraphEditor::toggleDebug { } {
-    if { $_debug } {
-	set _debug 0
-    } else {
-	set _debug 1
-    }
-}
-
-##########
-# end public methods
-##########
-
-
-##########
-# begin private methods
-##########
-
-# rgbToHex
-#
-# takes an rgb triplet string as input and returns an html-style
-# color entity that tcl understands.
-#
-::itcl::body GraphEditor::rgbToHex { { rgb "0 0 0" } } {
-    if { $_debug } {
-	puts "rgbToHex $rgb"
-    }
-
-    if { [ string compare $rgb "" ] == 0 } {
-	set rgb "0 0 0"
-    }
-
-    scan $rgb {%d %d %d} r g b
-
-    # clamp the values between 0 and 255
-    if { [ expr $r > 255 ] } {
-	set r 255
-    } elseif { [ expr $r < 0 ] } {
-	set r 0
-    }
-    if { [ expr $g > 255 ] } {
-	set g 255
-    } elseif { [ expr $g < 0 ] } {
-	set g 0
-    }
-    if { [ expr $b > 255 ] } {
-	set b 255
-    } elseif { [ expr $b < 0 ] } {
-	set b 0
-    }
-
-    if [ catch { format {#%02x%02x%02x} $r $g $b } color ] {
-	puts $color
-	return "#000000"
-    }
-
-    return $color
-}
-
-
-# checkAutoRender
-#
-# simply checks if a render needs to occur automatically
-#
-::itcl::body GraphEditor::checkAutoRender {} {
-    if { $_debug } {
-	puts "checkAutoRender"
-    }
-
-    if { $_autoRender == 1 } {
-	$this renderPreview
-    }
-
-    return
-}
-
-##########
-# end private methods
-##########
 
 # Local Variables:
 # mode: Tcl

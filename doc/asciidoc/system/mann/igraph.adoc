@@ -4,7 +4,8 @@
 :manmanual: BRL-CAD MGED Commands
 
 == NAME
-igraph - Used to interact with a graph based visualization of the structure of .g databases.
+
+igraph - Display an interactive graph of a geometry database.
 
 == SYNOPSIS
 
@@ -13,39 +14,37 @@ igraph - Used to interact with a graph based visualization of the structure of .
 igraph
 ----
 
-
-[[description]]
 == DESCRIPTION
 
-Used to interact with a graph based visualization of the structure of .g databases.
+The *igraph* command opens a Tcl/Tk canvas viewer for the object-reference
+graph of the current geometry database.  Primitives, regions, combinations,
+and other objects have distinct node colors.  Edge colors distinguish union,
+intersection, and subtraction references.
 
+The viewer supports refresh, fit, zoom, scrolling, and mouse-wheel zoom.
+Straight edges are used by default so large databases remain responsive.
+The *View* menu can enable Adaptagrams edge routing when a detailed routing is
+needed.
 
-[[examples]]
+The viewer uses the machine-readable layout produced by *graph*(nged).  It can
+run in MGED and in Archer because the widget accepts the host application's GED
+command interface rather than relying on MGED global commands.
+
 == EXAMPLES
 
-The examples demonstrate the use of the *igraph* command to view the corresponding graph of a .g database and access information about it.
-
-.Launches a new window that displays the graph that corresponds to a .g database.
+.Open the graph viewer.
 ====
-
 [source,console]
 ----
 mged> igraph
 ----
-Displays a graph that corresponds to the currently opened .g database.
-
-
-
 ====
 
-
-[[author]]
 == AUTHOR
 
 BRL-CAD Team
 
-
-[[bug_reports]]
 == BUG REPORTS
 
-Reports of bugs or problems should be submitted via electronic mail to devs@brlcad.org
+Reports of bugs or problems should be submitted via electronic mail to
+devs@brlcad.org.
