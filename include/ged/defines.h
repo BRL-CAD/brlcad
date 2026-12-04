@@ -447,8 +447,13 @@ struct ged_process_plugin {
 
 typedef int (*ged_process_ptr)(int, const char *[]);
 
-/* Report any messages from libged when plugins were initially loaded.
- * Can be important when diagnosing command errors. */
+/**
+ * Return plugin discovery diagnostics collected so far. This call follows
+ * the automatic discovery policy: it can trigger the one-time scan when
+ * permitted, but does not load plugins when BRLCAD_NO_PLUGIN_SCAN=1 or
+ * GED_NO_PLUGIN_SCAN=1 suppressed discovery. Use ged_load_plugins() to
+ * explicitly override either suppression flag later.
+ */
 GED_EXPORT const char * ged_init_msgs(void);
 
 

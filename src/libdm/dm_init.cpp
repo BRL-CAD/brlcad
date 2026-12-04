@@ -251,6 +251,9 @@ backend_registry()
     if (!scanning_plugins) {
 	static std::once_flag auto_scan_once;
 	std::call_once(auto_scan_once, []() {
+	    const char *common_block = getenv("BRLCAD_NO_PLUGIN_SCAN");
+	    if (common_block && BU_STR_EQUAL(common_block, "1"))
+		return;
 	    const char *env_block = getenv("DM_NO_PLUGIN_SCAN");
 	    if (!env_block || !BU_STR_EQUAL(env_block, "1"))
 		(void)dm_load_plugins();

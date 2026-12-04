@@ -18,19 +18,28 @@ if(BUILD_TESTING)
   brlcad_add_test(NAME dm_backend_init COMMAND test_dm_backend_init enabled)
   brlcad_add_test(NAME dm_backend_init_blocked COMMAND test_dm_backend_init blocked)
   brlcad_add_test(NAME dm_backend_init_manual COMMAND test_dm_backend_init manual)
-  set(_dm_init_tests dm_backend_init dm_backend_init_blocked dm_backend_init_manual)
+  brlcad_add_test(NAME dm_backend_init_common_blocked COMMAND test_dm_backend_init blocked)
+  brlcad_add_test(NAME dm_backend_init_common_manual COMMAND test_dm_backend_init manual)
+  set(_dm_init_tests dm_backend_init dm_backend_init_blocked dm_backend_init_manual
+    dm_backend_init_common_blocked dm_backend_init_common_manual)
+  set(_dm_common_tests dm_backend_init_common_blocked dm_backend_init_common_manual)
   if(TARGET libdm-static)
     brlcad_addexec(test_dm_static_backend_init backend_init.cpp "libdm-static;Threads::Threads" TEST)
     add_dependencies(test_dm_static_backend_init dm_init_plugin)
     brlcad_add_test(NAME dm_static_backend_init COMMAND test_dm_static_backend_init blocked)
-    list(APPEND _dm_init_tests dm_static_backend_init)
+    brlcad_add_test(NAME dm_static_backend_init_common COMMAND test_dm_static_backend_init blocked)
+    list(APPEND _dm_init_tests dm_static_backend_init dm_static_backend_init_common)
+    list(APPEND _dm_common_tests dm_static_backend_init_common)
   endif()
+  set(_dm_init_environment "BRLCAD_ROOT=${_dm_init_root};DM_TEST_PLUGIN_STATE=unloaded;GED_NO_PLUGIN_SCAN=1")
   set_tests_properties(${_dm_init_tests} PROPERTIES
     TIMEOUT 15
-    ENVIRONMENT "BRLCAD_ROOT=${_dm_init_root};DM_TEST_PLUGIN_STATE=unloaded;DM_NO_PLUGIN_SCAN=1"
+    ENVIRONMENT "${_dm_init_environment};BRLCAD_NO_PLUGIN_SCAN=0;DM_NO_PLUGIN_SCAN=1"
   )
   set_property(TEST dm_backend_init PROPERTY ENVIRONMENT
-    "BRLCAD_ROOT=${_dm_init_root};DM_TEST_PLUGIN_STATE=unloaded;DM_NO_PLUGIN_SCAN=0")
+    "${_dm_init_environment};BRLCAD_NO_PLUGIN_SCAN=0;DM_NO_PLUGIN_SCAN=0")
+  set_property(TEST ${_dm_common_tests} PROPERTY ENVIRONMENT
+    "${_dm_init_environment};BRLCAD_NO_PLUGIN_SCAN=1;DM_NO_PLUGIN_SCAN=0")
 endif()
 
 # dm_dlist_sensor register/fire/clear

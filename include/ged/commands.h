@@ -49,6 +49,26 @@ GED_EXPORT extern int ged_exec(struct ged *gedp, int argc, const char *argv[]);
  * call to get an updated list and size if commands are altered.  */
 GED_EXPORT size_t ged_cmd_list(const char * const **cmd_list);
 
+/**
+ * Discover dynamic GED commands once, even when BRLCAD_NO_PLUGIN_SCAN=1 or
+ * GED_NO_PLUGIN_SCAN=1 suppresses automatic discovery. Call after
+ * initialization, when ready to load plugins and their shared-library
+ * dependencies. Other threads must not execute GED commands or query the
+ * registry during this call.
+ *
+ * Returns BRLCAD_OK if all discovered plugins loaded, or BRLCAD_ERROR if any
+ * failed. Repeated calls return the original result without rescanning.
+ * A recursive call from a plugin being loaded returns BRLCAD_ERROR.
+ * Diagnostics are available through ged_init_msgs().
+ *
+ * Loading plugins from a static host can load a second core-library copy.
+ * Prefer shared core linkage when using plugins. Supported ELF linkers
+ * accept -Wl,--exclude-libs,ALL on the host's final link to hide archive
+ * symbols and reduce interposition. This also hides intentional archive
+ * exports; it does not unify core state or make mixed linkage generally safe.
+ */
+GED_EXPORT int ged_load_plugins(void);
+
 /* Report whether a string identifies a valid LIBGED command.
  *
  * Returns 1 if cmd is a valid GED command, else returns 0.

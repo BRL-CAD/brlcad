@@ -2714,6 +2714,7 @@ include/ged.h: GED_EXPORT extern int ged_echo(struct ged *gedp, int argc, const 
 include/ged.h: GED_EXPORT extern int ged_help(struct ged *gedp, int argc, const char *argv[]);
 include/ged/commands.h: GED_EXPORT extern int ged_exec(struct ged *gedp, int argc, const char *argv[]);
 include/ged/commands.h: GED_EXPORT size_t ged_cmd_list(const char * const **cmd_list);
+include/ged/commands.h: GED_EXPORT int ged_load_plugins(void);
 include/ged/commands.h: GED_EXPORT int ged_cmd_exists(const char *cmd);
 include/ged/commands.h: GED_EXPORT int ged_cmd_same(const char *cmd1, const char *cmd2);
 include/ged/commands.h: DEPRECATED GED_EXPORT int ged_cmd_valid(const char *cmd, const char *func);

@@ -22,8 +22,20 @@
  * Functions provided by the LIBGED geometry editing library.  These routines
  * are a procedural basis for the geometric editing capabilities available in
  * BRL-CAD.  The library is tightly coupled to the LIBRT library for geometric
- * representation and analysis.  The libdm API is assumed for commands that
- * manipulate geometric views.
+ * representation and analysis. Display and framebuffer commands are supplied
+ * by the dynamic ged-dm plugin, which uses libdm.
+ *
+ * Set BRLCAD_NO_PLUGIN_SCAN=1 to suppress automatic plugin discovery in
+ * libged and libdm, or GED_NO_PLUGIN_SCAN=1 to suppress libged discovery
+ * alone. Either flag set to 1 disables automatic discovery;
+ * GED_NO_PLUGIN_SCAN=0 does not override the common flag. Each library
+ * samples its policy once, at its first registry query, so changing flags
+ * later does not restart automatic discovery.
+ *
+ * ged_init() and ged_open() do not scan. Command execution, registry queries,
+ * and ged_init_msgs() follow the automatic discovery policy. Applications
+ * can call ged_load_plugins() when ready to load plugins explicitly, even
+ * while either suppression flag remains set.
  *
  * A note to C/C++ developers - calling libged's commands programmatically has
  * a disadvantage compared to calling lower level routines in that input values

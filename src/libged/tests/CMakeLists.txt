@@ -1,3 +1,34 @@
+if(BUILD_TESTING)
+  set(_ged_init_root "${CMAKE_CURRENT_BINARY_DIR}/plugin_init")
+  add_library(ged_init_plugin SHARED init_plugin.cpp)
+  target_link_libraries(ged_init_plugin PRIVATE libged)
+  target_compile_definitions(ged_init_plugin PRIVATE BRLCADBUILD HAVE_CONFIG_H)
+  set_target_properties(ged_init_plugin PROPERTIES
+    LIBRARY_OUTPUT_DIRECTORY "$<1:${_ged_init_root}/${LIBEXEC_DIR}/ged>"
+    RUNTIME_OUTPUT_DIRECTORY "$<1:${_ged_init_root}/${LIBEXEC_DIR}/ged>"
+    FOLDER "BRL-CAD Executables/Test Programs"
+  )
+  brlcad_addexec(test_ged_plugin_init plugin_init.cpp "libged;Threads::Threads" TEST)
+  add_dependencies(test_ged_plugin_init ged_init_plugin)
+  brlcad_add_test(NAME ged_plugin_init COMMAND test_ged_plugin_init automatic)
+  brlcad_add_test(NAME ged_plugin_init_blocked COMMAND test_ged_plugin_init blocked)
+  brlcad_add_test(NAME ged_plugin_init_manual COMMAND test_ged_plugin_init manual)
+  brlcad_add_test(NAME ged_plugin_init_invalid COMMAND test_ged_plugin_init invalid)
+  brlcad_add_test(NAME ged_plugin_init_common_blocked COMMAND test_ged_plugin_init blocked)
+  brlcad_add_test(NAME ged_plugin_init_common_manual COMMAND test_ged_plugin_init manual)
+  set(_ged_init_tests ged_plugin_init ged_plugin_init_blocked ged_plugin_init_manual
+    ged_plugin_init_invalid ged_plugin_init_common_blocked ged_plugin_init_common_manual)
+  set(_ged_init_environment "BRLCAD_ROOT=${_ged_init_root};GED_TEST_PLUGIN_STATE=unloaded;DM_NO_PLUGIN_SCAN=1")
+  set_tests_properties(${_ged_init_tests} PROPERTIES
+    TIMEOUT 15
+    ENVIRONMENT "${_ged_init_environment};BRLCAD_NO_PLUGIN_SCAN=0;GED_NO_PLUGIN_SCAN=1"
+  )
+  set_property(TEST ged_plugin_init PROPERTY ENVIRONMENT
+    "${_ged_init_environment};BRLCAD_NO_PLUGIN_SCAN=0;GED_NO_PLUGIN_SCAN=0")
+  set_property(TEST ged_plugin_init_common_blocked ged_plugin_init_common_manual PROPERTY ENVIRONMENT
+    "${_ged_init_environment};BRLCAD_NO_PLUGIN_SCAN=1;GED_NO_PLUGIN_SCAN=0")
+endif()
+
 if(BUILD_TESTING AND TARGET libdm)
   set(_ged_dm_test_root "${CMAKE_CURRENT_BINARY_DIR}/dm_plugins")
   add_custom_target(ged_dm_test_plugins
@@ -10,12 +41,17 @@ if(BUILD_TESTING AND TARGET libdm)
   add_dependencies(ged_test_dm_plugin ged_dm_test_plugins)
   brlcad_add_test(NAME ged_dm_plugin COMMAND ged_test_dm_plugin automatic)
   brlcad_add_test(NAME ged_dm_plugin_blocked COMMAND ged_test_dm_plugin blocked)
-  set_tests_properties(ged_dm_plugin ged_dm_plugin_blocked PROPERTIES
+  brlcad_add_test(NAME ged_dm_plugin_manual COMMAND ged_test_dm_plugin manual)
+  brlcad_add_test(NAME ged_dm_plugin_common_manual COMMAND ged_test_dm_plugin manual)
+  set(_ged_dm_environment "BRLCAD_ROOT=${_ged_dm_test_root};DM_NO_PLUGIN_SCAN=1")
+  set_tests_properties(ged_dm_plugin ged_dm_plugin_blocked ged_dm_plugin_manual ged_dm_plugin_common_manual PROPERTIES
     TIMEOUT 15
-    ENVIRONMENT "BRLCAD_ROOT=${_ged_dm_test_root};GED_NO_PLUGIN_SCAN=0"
+    ENVIRONMENT "${_ged_dm_environment};BRLCAD_NO_PLUGIN_SCAN=0;GED_NO_PLUGIN_SCAN=0"
   )
-  set_property(TEST ged_dm_plugin_blocked PROPERTY ENVIRONMENT
-    "BRLCAD_ROOT=${_ged_dm_test_root};GED_NO_PLUGIN_SCAN=1")
+  set_property(TEST ged_dm_plugin_blocked ged_dm_plugin_manual PROPERTY ENVIRONMENT
+    "${_ged_dm_environment};BRLCAD_NO_PLUGIN_SCAN=0;GED_NO_PLUGIN_SCAN=1")
+  set_property(TEST ged_dm_plugin_common_manual PROPERTY ENVIRONMENT
+    "${_ged_dm_environment};BRLCAD_NO_PLUGIN_SCAN=1;GED_NO_PLUGIN_SCAN=0")
 endif()
 
 if(LIBGED_STATIC_CORE)
@@ -25,7 +61,7 @@ if(LIBGED_STATIC_CORE)
     set_tests_properties(ged_labels PROPERTIES TIMEOUT 15 ENVIRONMENT "GED_NO_PLUGIN_SCAN=1")
   endif()
 endif()
-cmakefiles(dm_plugin.cpp labels.cpp)
+cmakefiles(dm_plugin.cpp labels.cpp init_plugin.cpp plugin_init.cpp)
 
 brlcad_addexec(ged_test_terminal_columns terminal_columns.cpp libged TEST)
 if(TARGET ged_test_terminal_columns)

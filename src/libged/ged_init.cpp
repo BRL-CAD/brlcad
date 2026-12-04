@@ -17,16 +17,10 @@
  * License along with this file; see the file named COPYING for more
  * information.
  */
-/** @file init.c
+/** @file ged_init.cpp
  *
- * NOTE: as this init is global to ALL applications before main(), care must be
- * taken to not write to STDOUT or STDERR or app output may be corrupted,
- * signals can be raised, or worse.
- *
- * Static constructors (REGISTER_GED_COMMAND) call ged_register_command before libged_init()
- * ordering isn't guaranteed across TUs, so ged_register_command is fully lazy-initializing.
- *
- * libged_init() performs a one-time plugin scan unless GED_NO_PLUGIN_SCAN=1.
+ * Built-in command registration is independent of dynamic plugin discovery.
+ * Discovery can run plugin constructors that query the existing registry.
  */
 
 #include "common.h"
@@ -34,6 +28,7 @@
 #include <algorithm>
 #include <cctype>
 #include <map>
+#include <mutex>
 #include <set>
 #include <string>
 #include <unordered_map>
@@ -50,8 +45,7 @@
 #include "./include/plugin.h"
 
 static struct bu_vls init_msgs = BU_VLS_INIT_ZERO;
-
-/* Optional: thread safety (add bu_mutex if needed in future) */
+static thread_local bool scanning_plugins = false;
 
 /* -------------------------------------------------------------------------- */
 /* Public Registry API                                                        */
@@ -141,17 +135,12 @@ ged_list_command_array(const char * const **cl, size_t *cnt)
 /* Plugin Loading                                                             */
 /* -------------------------------------------------------------------------- */
 
-static void
+static int
 scan_plugins(void)
 {
-    const char *env_block = getenv("GED_NO_PLUGIN_SCAN");
-    if (env_block && BU_STR_EQUAL(env_block, "1")) {
-	return;
-    }
-
     const char *ppath = bu_dir(NULL, 0, BU_DIR_LIBEXEC, "ged", NULL);
     if (!ppath) {
-	return;
+	return BRLCAD_OK;
     }
 
     struct bu_vls pattern = BU_VLS_INIT_ZERO;
@@ -159,16 +148,18 @@ scan_plugins(void)
     char **ged_filenames = NULL;
     size_t ged_nfiles = bu_file_list(ppath, bu_vls_cstr(&pattern), &ged_filenames);
 
+    int status = BRLCAD_OK;
     for (size_t i = 0; i < ged_nfiles; i++) {
 	char pfile[MAXPATHLEN] = {0};
 	bu_dir(pfile, MAXPATHLEN, BU_DIR_LIBEXEC, "ged", ged_filenames[i], NULL);
 
-	/* Phase 4: load plugins exclusively via generalized loader */
-	(void)bu_plugin_load(pfile);
+	if (bu_plugin_load(pfile) < 0)
+	    status = BRLCAD_ERROR;
     }
 
     bu_vls_free(&pattern);
     bu_argv_free(ged_nfiles, ged_filenames);
+    return status;
 }
 
 /* -------------------------------------------------------------------------- */
@@ -193,21 +184,53 @@ libged_init(void)
 #if defined(LIBGED_STATIC_CORE)
     ged_force_static_registration();
 #endif
-
-    /* At this point, static constructors may or may not have run for all TUs.
-     * Any that have will have already populated the registry through ged_register_command.
-     * We proceed to scan plugins once to add plugin-only and user-provided commands.
-     */
-    scan_plugins();
 }
 
-static std::once_flag g_init_once;
-
-extern "C" void ged_ensure_initialized()
+static void
+ensure_core_initialized()
 {
-    std::call_once(g_init_once, [](){
-        // Safe early init + full init path
-        libged_init();  // sets logger, initializes plugin core, does static reg (if enabled) and scans plugins once
+    static std::once_flag init_once;
+    std::call_once(init_once, libged_init);
+}
+
+extern "C" int
+ged_load_plugins(void)
+{
+    ensure_core_initialized();
+    if (scanning_plugins)
+	return BRLCAD_ERROR;
+
+    static std::once_flag scan_once;
+    static int status = BRLCAD_OK;
+    std::call_once(scan_once, []() {
+	scanning_plugins = true;
+	try {
+	    status = scan_plugins();
+	} catch (...) {
+	    scanning_plugins = false;
+	    throw;
+	}
+	scanning_plugins = false;
+    });
+    return status;
+}
+
+extern "C" void
+ged_ensure_initialized()
+{
+    ensure_core_initialized();
+    /* A plugin constructor may query commands already registered by the host. */
+    if (scanning_plugins)
+	return;
+
+    static std::once_flag auto_scan_once;
+    std::call_once(auto_scan_once, []() {
+	const char *common_block = getenv("BRLCAD_NO_PLUGIN_SCAN");
+	if (common_block && BU_STR_EQUAL(common_block, "1"))
+	    return;
+	const char *env_block = getenv("GED_NO_PLUGIN_SCAN");
+	if (!env_block || !BU_STR_EQUAL(env_block, "1"))
+	    (void)ged_load_plugins();
     });
 }
 

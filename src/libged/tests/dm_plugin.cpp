@@ -32,9 +32,10 @@ main(int argc, char **argv)
 {
     bu_setprogname(argv[0]);
     if (argc != 2 || (!BU_STR_EQUAL(argv[1], "automatic") &&
-	!BU_STR_EQUAL(argv[1], "blocked")))
+	!BU_STR_EQUAL(argv[1], "blocked") && !BU_STR_EQUAL(argv[1], "manual")))
 	return 1;
-    const bool scan_enabled = BU_STR_EQUAL(argv[1], "automatic");
+    const bool manual = BU_STR_EQUAL(argv[1], "manual");
+    bool scan_enabled = BU_STR_EQUAL(argv[1], "automatic");
     const char *commands[] = {
 	"dm", "ert", "rtwizard", "screen_grab", "screengrab",
 	"fb2pix", "fbclear", "overlay", "pix2fb", "png2fb"
@@ -52,7 +53,23 @@ main(int argc, char **argv)
 	    result = 1;
 	}
     }
+    if (manual) {
+	if (ged_load_plugins() != BRLCAD_OK) {
+	    bu_log("Explicit plugin loading failed: %s\n", ged_init_msgs());
+	    ged_free(&session);
+	    return 1;
+	}
+	for (const char *command : commands) {
+	    if (!ged_cmd_exists(command)) {
+		bu_log("%s is absent after explicit loading\n", command);
+		result = 1;
+	    }
+	}
+	scan_enabled = true;
+    }
     if (scan_enabled) {
+	if (ged_load_plugins() != BRLCAD_OK)
+	    result = 1;
 	if (!ged_cmd_same("screen_grab", "screengrab"))
 	    result = 1;
 	const char *types[] = { "dm", "types" };

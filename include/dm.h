@@ -21,6 +21,10 @@
 /** @{ */
 /** @file dm.h
  *
+ * BRLCAD_NO_PLUGIN_SCAN=1 suppresses automatic plugin discovery in libdm
+ * and libged. DM_NO_PLUGIN_SCAN=1 suppresses libdm discovery alone. See
+ * dm_valid_type() and dm_init_msgs() for the automatic discovery policy,
+ * and dm_load_plugins() for explicit loading despite suppression.
  */
 
 #ifndef DM_H
@@ -165,23 +169,27 @@ DM_EXPORT extern const char *dm_version(void);
 /* Plugin related functions */
 /**
  * Backend discovery runs once, on the first registry query or backend open.
- * Set DM_NO_PLUGIN_SCAN=1 before that call to use only built-in backends.
+ * Set BRLCAD_NO_PLUGIN_SCAN=1 before that call to suppress automatic
+ * discovery in libdm and libged, or DM_NO_PLUGIN_SCAN=1 for libdm alone.
+ * Either flag set to 1 suppresses discovery; DM_NO_PLUGIN_SCAN=0 does not
+ * override the common flag.
  * dm_init_msgs() follows the same automatic discovery policy.
  */
 DM_EXPORT extern int dm_valid_type(const char *name, const char *dpy_string);
 /**
  * Return the backend discovery diagnostics collected so far. The first
- * registry query samples DM_NO_PLUGIN_SCAN: when discovery is permitted,
- * this call can trigger the one-time automatic scan before returning its
- * diagnostics. When discovery is suppressed, this call does not load
- * plugins. Use dm_load_plugins() to explicitly override suppression later.
+ * registry query samples BRLCAD_NO_PLUGIN_SCAN and DM_NO_PLUGIN_SCAN once.
+ * When discovery is permitted, this call can trigger the automatic scan
+ * before returning its diagnostics. When discovery is suppressed, this
+ * call does not load plugins. Use dm_load_plugins() to explicitly override
+ * either suppression flag later.
  */
 DM_EXPORT const char * dm_init_msgs(void);
 /**
- * Discover backends once, even when DM_NO_PLUGIN_SCAN=1 suppresses automatic
- * discovery. Call when the application is ready to load backend plugins and
- * their shared-library dependencies, while other threads are not using
- * backend APIs.
+ * Discover backends once, even when BRLCAD_NO_PLUGIN_SCAN=1 or
+ * DM_NO_PLUGIN_SCAN=1 suppresses automatic discovery. Call when the
+ * application is ready to load backend plugins and their shared-library
+ * dependencies, while other threads are not using backend APIs.
  *
  * Returns BRLCAD_OK if all discovered plugins loaded, or BRLCAD_ERROR if any
  * failed. Repeated calls return the original result without rescanning.

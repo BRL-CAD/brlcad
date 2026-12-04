@@ -25,15 +25,18 @@ not require a scan.
 Discovery runs once; a plugin constructor querying the registry during that
 scan sees built-in backends and plugins already registered.
 
-Set DM_NO_PLUGIN_SCAN=1 before the first query to disable discovery. The null
-display manager and built-in null, debug, memory, stack, disk, and remote
-framebuffers remain available. Static embedders that also use GED should set
-GED_NO_PLUGIN_SCAN=1 to disable its separate command plugin scan. Applications
-using both libraries must disable both scans to avoid loading shared core
-libraries through the shipped plugins.
+Set BRLCAD_NO_PLUGIN_SCAN=1 before the first query to suppress automatic
+plugin discovery in both libdm and libged. DM_NO_PLUGIN_SCAN=1 independently
+suppresses libdm discovery. Either flag set to 1 disables automatic scanning;
+DM_NO_PLUGIN_SCAN=0 does not override the common flag. Each library samples
+its policy once, so clearing flags later does not restart automatic discovery.
+
+The null display manager and built-in null, debug, memory, stack, disk, and
+remote framebuffers remain available. Static embedders can use the common
+flag to avoid loading shared core dependencies through either plugin scan.
 After startup, dm_load_plugins() explicitly discovers backends even while
-DM_NO_PLUGIN_SCAN remains set. Repeated calls return the first scan's status.
-Pause concurrent backend use until an explicit discovery call returns.
+both suppression flags remain set. Repeated calls return the first scan's
+status. Pause concurrent backend use until an explicit discovery call returns.
 Using dynamic backends with static core libraries can load a second copy of
 the core; applications requiring those plugins should use shared core linkage.
 

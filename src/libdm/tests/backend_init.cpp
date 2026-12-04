@@ -79,6 +79,7 @@ main(int argc, char **argv)
 
     /* The policy is sampled once, including when discovery is disabled. */
     bu_setenv("DM_NO_PLUGIN_SCAN", blocked ? "0" : "1", 1);
+    bu_setenv("BRLCAD_NO_PLUGIN_SCAN", blocked ? "0" : "1", 1);
     struct bu_vls types = BU_VLS_INIT_ZERO;
     dm_list_types(&types, " ");
     const bool unchanged = BU_STR_EQUAL(bu_vls_cstr(&types), expected_types);
@@ -88,6 +89,7 @@ main(int argc, char **argv)
 
     if (manual) {
 	bu_setenv("DM_NO_PLUGIN_SCAN", "1", 1);
+	bu_setenv("BRLCAD_NO_PLUGIN_SCAN", "1", 1);
 	if (dm_load_plugins() != BRLCAD_OK || dm_load_plugins() != BRLCAD_OK)
 	    return 1;
 	dm_list_types(&types, " ");
