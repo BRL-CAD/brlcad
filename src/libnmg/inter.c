@@ -5620,7 +5620,9 @@ nmg_check_radial_angles(char *str, struct shell *s, struct bu_list *vlfree, cons
 		    bu_log("Too many faces in nmg_check_radial_angles (%zu)\n", face_count);
 		    bu_bomb("Too many faces in nmg_check_radial_angles\n");
 		}
-		angle[face_count] = nmg_measure_fu_angle(eu, xvec, yvec, zvec);
+		/* The fourth argument is unused.  Passing NULL avoids GCC's
+		 * false uninitialized warning in optimized unity builds. */
+		angle[face_count] = nmg_measure_fu_angle(eu, xvec, yvec, NULL);
 		fus[face_count] = fu;
 		face_count++;
 	    }
