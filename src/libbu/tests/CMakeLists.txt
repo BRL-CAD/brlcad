@@ -85,6 +85,13 @@ distclean("${CMAKE_CURRENT_BINARY_DIR}/bu_test.cpp")
 brlcad_addexec(bu_test "${CMAKE_CURRENT_BINARY_DIR}/bu_test.cpp" "libbu;Threads::Threads" TEST)
 if(TARGET bu_test)
   set_property(TARGET bu_test PROPERTY ENABLE_EXPORTS ON)
+  # test_opt.c and test_opt_contracts.c intentionally exercise the deprecated
+  # compatibility API.  Keep strict deprecation errors enabled everywhere else.
+  if(MSVC)
+    target_compile_options(bu_test PRIVATE /wd4996)
+  else()
+    target_compile_options(bu_test PRIVATE -Wno-deprecated-declarations)
+  endif()
 endif()
 distclean("${CMAKE_CURRENT_BINARY_DIR}/bu_test.core")
 distclean("${CMAKE_BINARY_DIR}/${LIB_DIR}/bu_test.exp")

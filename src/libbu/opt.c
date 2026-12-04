@@ -524,8 +524,8 @@ opt_describe_internal_docbook(const struct bu_opt_desc *ds, struct bu_opt_desc_o
 }
 
 
-char *
-bu_opt_describe(const struct bu_opt_desc *ds, struct bu_opt_desc_opts *settings)
+static char *
+opt_describe(const struct bu_opt_desc *ds, struct bu_opt_desc_opts *settings)
 {
     if (!ds)
 	return NULL;
@@ -542,6 +542,13 @@ bu_opt_describe(const struct bu_opt_desc *ds, struct bu_opt_desc_opts *settings)
 	    break;
     }
     return NULL;
+}
+
+
+char *
+bu_opt_describe(const struct bu_opt_desc *ds, struct bu_opt_desc_opts *settings)
+{
+    return opt_describe(ds, settings);
 }
 
 
@@ -1019,8 +1026,8 @@ bu_opt_parse(struct bu_vls *msgs, size_t argc, const char **argv, const struct b
 }
 
 
-char *
-bu_opt_usage(const struct bu_opt_desc *descs, const char *invocation,
+static char *
+opt_usage(const struct bu_opt_desc *descs, const char *invocation,
 	const char *operands)
 {
     struct bu_vls usage = BU_VLS_INIT_ZERO;
@@ -1040,6 +1047,14 @@ bu_opt_usage(const struct bu_opt_desc *descs, const char *invocation,
 
 
 char *
+bu_opt_usage(const struct bu_opt_desc *descs, const char *invocation,
+	const char *operands)
+{
+    return opt_usage(descs, invocation, operands);
+}
+
+
+char *
 bu_opt_help(const struct bu_opt_desc *descs, const char *invocation,
 	const char *operands, const char *summary)
 {
@@ -1049,14 +1064,14 @@ bu_opt_help(const struct bu_opt_desc *descs, const char *invocation,
 
     if (!descs || BU_STR_EMPTY(invocation))
 	return NULL;
-    usage = bu_opt_usage(descs, invocation, operands);
+    usage = opt_usage(descs, invocation, operands);
     if (usage) {
 	bu_vls_strcat(&help, usage);
 	bu_free(usage, "bu_opt usage");
     }
     if (!BU_STR_EMPTY(summary))
 	bu_vls_printf(&help, "\n%s\n", summary);
-    options = bu_opt_describe(descs, NULL);
+    options = opt_describe(descs, NULL);
     if (options && options[0])
 	bu_vls_printf(&help, "\nOptions:\n%s", options);
     if (options)
@@ -1430,8 +1445,8 @@ bu_opt_man_section(struct bu_vls *msg, size_t argc, const char **argv, void *set
  * message, which is useful when probing whether a string is a valid
  * value of a given type. */
 
-int
-bu_opt_scan_int_range(const char *str, int *val, int vmin, int vmax, const char *label)
+static int
+opt_scan_int_range(const char *str, int *val, int vmin, int vmax, const char *label)
 {
     enum bu_arg_parse_status status;
     const char *prog = bu_getprogname();
@@ -1451,9 +1466,16 @@ bu_opt_scan_int_range(const char *str, int *val, int vmin, int vmax, const char 
 
 
 int
+bu_opt_scan_int_range(const char *str, int *val, int vmin, int vmax, const char *label)
+{
+    return opt_scan_int_range(str, val, vmin, vmax, label);
+}
+
+
+int
 bu_opt_scan_int(const char *str, int *val, const char *label)
 {
-    return bu_opt_scan_int_range(str, val, INT_MIN, INT_MAX, label);
+    return opt_scan_int_range(str, val, INT_MIN, INT_MAX, label);
 }
 
 
@@ -1477,8 +1499,8 @@ bu_opt_scan_uchar(const char *str, unsigned char *val, const char *label)
 }
 
 
-int
-bu_opt_scan_long_range(const char *str, long *val, long vmin, long vmax, const char *label)
+static int
+opt_scan_long_range(const char *str, long *val, long vmin, long vmax, const char *label)
 {
     enum bu_arg_parse_status status;
     const char *prog = bu_getprogname();
@@ -1496,14 +1518,21 @@ bu_opt_scan_long_range(const char *str, long *val, long vmin, long vmax, const c
     return 0;
 }
 
+
 int
-bu_opt_scan_long(const char *str, long *val, const char *label)
+bu_opt_scan_long_range(const char *str, long *val, long vmin, long vmax, const char *label)
 {
-    return bu_opt_scan_long_range(str, val, LONG_MIN, LONG_MAX, label);
+    return opt_scan_long_range(str, val, vmin, vmax, label);
 }
 
 int
-bu_opt_scan_size_t_range(const char *str, size_t *val, size_t vmin, size_t vmax, const char *label)
+bu_opt_scan_long(const char *str, long *val, const char *label)
+{
+    return opt_scan_long_range(str, val, LONG_MIN, LONG_MAX, label);
+}
+
+static int
+opt_scan_size_t_range(const char *str, size_t *val, size_t vmin, size_t vmax, const char *label)
 {
     enum bu_arg_parse_status status;
     const char *prog = bu_getprogname();
@@ -1521,14 +1550,21 @@ bu_opt_scan_size_t_range(const char *str, size_t *val, size_t vmin, size_t vmax,
     return 0;
 }
 
+
 int
-bu_opt_scan_size_t(const char *str, size_t *val, const char *label)
+bu_opt_scan_size_t_range(const char *str, size_t *val, size_t vmin, size_t vmax, const char *label)
 {
-    return bu_opt_scan_size_t_range(str, val, 0, SIZE_MAX, label);
+    return opt_scan_size_t_range(str, val, vmin, vmax, label);
 }
 
 int
-bu_opt_scan_double_range(const char *str, double *val, double vmin, double vmax, const char *label)
+bu_opt_scan_size_t(const char *str, size_t *val, const char *label)
+{
+    return opt_scan_size_t_range(str, val, 0, SIZE_MAX, label);
+}
+
+static int
+opt_scan_double_range(const char *str, double *val, double vmin, double vmax, const char *label)
 {
     enum bu_arg_parse_status status;
     const char *prog = bu_getprogname();
@@ -1546,10 +1582,17 @@ bu_opt_scan_double_range(const char *str, double *val, double vmin, double vmax,
     return 0;
 }
 
+
+int
+bu_opt_scan_double_range(const char *str, double *val, double vmin, double vmax, const char *label)
+{
+    return opt_scan_double_range(str, val, vmin, vmax, label);
+}
+
 int
 bu_opt_scan_double(const char *str, double *val, const char *label)
 {
-    return bu_opt_scan_double_range(str, val, -DBL_MAX, DBL_MAX, label);
+    return opt_scan_double_range(str, val, -DBL_MAX, DBL_MAX, label);
 }
 
 /*

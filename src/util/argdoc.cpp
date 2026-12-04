@@ -202,9 +202,9 @@ find_named_schema(const json &value, const std::string &name)
 	if (!value.contains(member) || !value[member].is_array())
 	    continue;
 	for (const json &entry : value[member]) {
-	    const json *match = find_named_schema(entry, name);
-	    if (match)
-		return match;
+	    const json *nested_match = find_named_schema(entry, name);
+	    if (nested_match)
+		return nested_match;
 	}
     }
     if (value.contains("grammar"))
