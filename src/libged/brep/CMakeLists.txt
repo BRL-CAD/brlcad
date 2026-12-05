@@ -71,10 +71,13 @@ ged_plugin_library(ged-brep
   UNITY_BUILD_SKIP ${BREP_SRCS}
 )
 
-# Suppress warnings from the generated source code
+# Suppress generated parser warnings in both plugin and static core builds.
 check_c_compiler_flag("-w"   HAVE_C_FLAG_W)
 if (HAVE_C_FLAG_W)
-  set_property(SOURCE ${LEMON_dplot_parser_SRC} APPEND PROPERTY COMPILE_OPTIONS "-w")
+  set_property(SOURCE ${LEMON_dplot_parser_SRC}
+    DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR} ${CMAKE_CURRENT_SOURCE_DIR}/..
+    APPEND PROPERTY COMPILE_OPTIONS "-w"
+  )
 endif()
 
 cmakefiles(
