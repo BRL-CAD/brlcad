@@ -110,6 +110,7 @@ endfunction()
 #     DEFINITIONS <defs...>
 #     COMPILE_OPTIONS <opts...>
 #     DEPENDS <targets...>
+#     UNITY_BUILD_SKIP <sources...>
 #     [PLUGIN_ONLY] [FORCE_STATIC]
 #
 # This is the core function used to define the build logic for a LIBGED plugin
@@ -119,7 +120,7 @@ endfunction()
 function(ged_plugin_library name)
   set(options PLUGIN_ONLY FORCE_STATIC)
   set(oneValueArgs "")
-  set(multiValueArgs INCLUDES SYSTEM_INCLUDES LIBS DEFINITIONS COMPILE_OPTIONS DEPENDS)
+  set(multiValueArgs INCLUDES SYSTEM_INCLUDES LIBS DEFINITIONS COMPILE_OPTIONS DEPENDS UNITY_BUILD_SKIP)
   cmake_parse_arguments(GEDPL "${options}" "${oneValueArgs}" "${multiValueArgs}" ${ARGN})
 
   set(plugin_sources ${GEDPL_UNPARSED_ARGUMENTS})
@@ -137,6 +138,14 @@ function(ged_plugin_library name)
     endif()
   else()
     set(DO_STATIC FALSE)
+  endif()
+
+  if(GEDPL_UNITY_BUILD_SKIP)
+    set_source_files_properties(${GEDPL_UNITY_BUILD_SKIP} PROPERTIES SKIP_UNITY_BUILD_INCLUSION ON)
+    set_source_files_properties(${GEDPL_UNITY_BUILD_SKIP}
+      TARGET_DIRECTORY libged
+      PROPERTIES SKIP_UNITY_BUILD_INCLUSION ON
+    )
   endif()
 
   foreach(sf ${plugin_sources})

@@ -17,6 +17,14 @@ lemon_target(
 add_perplex_lemon_dependency(dplot_scanner dplot_parser)
 distclean(${CMAKE_CURRENT_BINARY_DIR}/dplot_parser_dplot_parser/dplot_parser.lemon)
 
+add_custom_target(ged_brep_generated
+  DEPENDS
+    ${PERPLEX_dplot_scanner_SRC}
+    ${PERPLEX_dplot_scanner_HDR}
+    ${LEMON_dplot_parser_SRC}
+    ${LEMON_dplot_parser_HDR}
+)
+
 set(
   BREP_LIBS
   libged
@@ -54,16 +62,13 @@ set(
   valid.cpp
 )
 
-# Because ged-brep depends on the perplex/lemon generated sources for its content,
-# its not suitable to build as part of libged proper - we would need to have
-# the parent libged library depend on the local generated file targets.  Hence
-# we mark this one as PLUGIN_ONLY
 ged_plugin_library(ged-brep
   ${BREP_SRCS}
+  DEPENDS ged_brep_generated
   INCLUDES ${BREP_INCLUDE_DIRS}
   SYSTEM_INCLUDES ${BREP_LOCAL_INCLUDE_DIRS}
   LIBS ${BREP_LIBS}
-  PLUGIN_ONLY
+  UNITY_BUILD_SKIP ${BREP_SRCS}
 )
 
 # Suppress warnings from the generated source code
