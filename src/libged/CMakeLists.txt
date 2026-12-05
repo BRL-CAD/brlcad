@@ -51,48 +51,28 @@ add_library(libged_plugin_deps INTERFACE)
 # Define global accumulation properties (if not already defined)
 define_property(GLOBAL PROPERTY GED_COMMAND_STATIC_SRCS BRIEF_DOCS "libged static command sources" FULL_DOCS "")
 define_property(GLOBAL PROPERTY GED_COMMAND_ALL_SRCS BRIEF_DOCS "all libged command sources" FULL_DOCS "")
-define_property(GLOBAL PROPERTY GED_COMMAND_STATIC_LIBS BRIEF_DOCS "dependencies of built-in libged commands" FULL_DOCS "")
 
-# Helper function for collecting info onto properties
-function(_libged_accumulate_global prop)
-  set(items ${ARGN})
-  if(NOT items)
+# Helper function for collecting command sources onto properties
+function(_libged_accumulate_sources prop)
+  set(sources ${ARGN})
+  if(NOT sources)
     return()
   endif()
   get_property(curr GLOBAL PROPERTY ${prop})
   if(NOT curr)
     set(curr "")
   endif()
-  foreach(it IN LISTS items)
-    # For source list properties
-    if("${prop}" MATCHES "^GED_COMMAND_.*_SRCS$")
-      if(IS_ABSOLUTE "${it}")
-        set(abs_it "${it}")
-      elseif(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/${it}")
-        get_filename_component(abs_it "${CMAKE_CURRENT_SOURCE_DIR}/${it}" ABSOLUTE)
-      else()
-        get_filename_component(abs_it "${it}" ABSOLUTE)
-      endif()
-      set(val "${abs_it}")
-    # For library lists (i.e., things to go in target_link_libraries)
+  foreach(source IN LISTS sources)
+    if(IS_ABSOLUTE "${source}")
+      set(abs_source "${source}")
+    elseif(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/${source}")
+      get_filename_component(abs_source "${CMAKE_CURRENT_SOURCE_DIR}/${source}" ABSOLUTE)
     else()
-      set(val "${it}")
-      # Not a target, might be library path; expand
-      if(NOT TARGET "${it}" AND NOT IS_ABSOLUTE "${it}")
-	if (EXISTS "${it}")
-	  get_filename_component(abs_it "${it}" ABSOLUTE)
-	  set(val "${abs_it}")
-	elseif(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/${it}")
-	  get_filename_component(abs_it "${CMAKE_CURRENT_SOURCE_DIR}/${it}" ABSOLUTE)
-	  set(val "${abs_it}")
-	endif()
-      endif()
+      get_filename_component(abs_source "${source}" ABSOLUTE)
     endif()
-    if(val)
-      list(FIND curr "${val}" _idx)
-      if(_idx EQUAL -1)
-        list(APPEND curr "${val}")
-      endif()
+    list(FIND curr "${abs_source}" source_index)
+    if(source_index EQUAL -1)
+      list(APPEND curr "${abs_source}")
     endif()
   endforeach()
   set_property(GLOBAL PROPERTY ${prop} "${curr}")
@@ -110,6 +90,7 @@ endfunction()
 #     DEFINITIONS <defs...>
 #     COMPILE_OPTIONS <opts...>
 #     DEPENDS <targets...>
+#     RUNTIME_DEPENDS <targets...>
 #     UNITY_BUILD_SKIP <sources...>
 #     [PLUGIN_ONLY] [FORCE_STATIC]
 #
@@ -120,7 +101,7 @@ endfunction()
 function(ged_plugin_library name)
   set(options PLUGIN_ONLY FORCE_STATIC)
   set(oneValueArgs "")
-  set(multiValueArgs INCLUDES SYSTEM_INCLUDES LIBS DEFINITIONS COMPILE_OPTIONS DEPENDS UNITY_BUILD_SKIP)
+  set(multiValueArgs INCLUDES SYSTEM_INCLUDES LIBS DEFINITIONS COMPILE_OPTIONS DEPENDS RUNTIME_DEPENDS UNITY_BUILD_SKIP)
   cmake_parse_arguments(GEDPL "${options}" "${oneValueArgs}" "${multiValueArgs}" ${ARGN})
 
   set(plugin_sources ${GEDPL_UNPARSED_ARGUMENTS})
@@ -146,6 +127,10 @@ function(ged_plugin_library name)
       TARGET_DIRECTORY libged
       PROPERTIES SKIP_UNITY_BUILD_INCLUSION ON
     )
+  endif()
+
+  if(GEDPL_RUNTIME_DEPENDS)
+    add_dependencies(ged_command_runtime ${GEDPL_RUNTIME_DEPENDS})
   endif()
 
   foreach(sf ${plugin_sources})
@@ -177,10 +162,10 @@ function(ged_plugin_library name)
       # dynamically generated will be limited to dynamic loading.
 
       if(NOT _wsf_is_generated AND DO_STATIC)
-	_libged_accumulate_global(GED_COMMAND_STATIC_SRCS "${wsf}")
+	_libged_accumulate_sources(GED_COMMAND_STATIC_SRCS "${wsf}")
       endif()
       if(NOT _wsf_is_generated)
-	_libged_accumulate_global(GED_COMMAND_ALL_SRCS "${wsf}")
+	_libged_accumulate_sources(GED_COMMAND_ALL_SRCS "${wsf}")
       endif()
 
       # If it exists, tell CMake about it
@@ -216,7 +201,14 @@ function(ged_plugin_library name)
     list(APPEND GEDPL_LIBS ${DL_LIBRARY})
     if(GEDPL_LIBS)
       list(REMOVE_ITEM GEDPL_LIBS libged)
-      _libged_accumulate_global(GED_COMMAND_STATIC_LIBS ${GEDPL_LIBS})
+      brlcad_resolve_libdeps(_ged_static_plugin_libs STATIC ${GEDPL_LIBS})
+      target_link_libraries(libged PRIVATE ${GEDPL_LIBS})
+      if(TARGET libged-static)
+        target_link_libraries(libged-static PRIVATE ${_ged_static_plugin_libs})
+      endif()
+      if(TARGET libged-brlcad-obj)
+        target_link_libraries(libged-brlcad-obj PRIVATE ${GEDPL_LIBS})
+      endif()
     endif()
     if(GEDPL_DEFINITIONS)
       target_compile_definitions(libged_plugin_deps INTERFACE ${GEDPL_DEFINITIONS})
@@ -224,17 +216,13 @@ function(ged_plugin_library name)
     if(GEDPL_COMPILE_OPTIONS)
       target_compile_options(libged_plugin_deps INTERFACE ${GEDPL_COMPILE_OPTIONS})
     endif()
-
-    # Find package calls will need to be repeated at the parent scope,
-    # so pass the info up
-    get_property(local_calls DIRECTORY PROPERTY BRLCAD_LOCAL_PACKAGE_CALLS)
-    if(local_calls)
-      set_property(DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/.." APPEND PROPERTY BRLCAD_LOCAL_PACKAGE_CALLS ${local_calls})
-    endif()
   else()
     add_library(${name} SHARED ${plugin_sources})
     if(GEDPL_DEPENDS)
       add_dependencies(${name} ${GEDPL_DEPENDS})
+    endif()
+    if(GEDPL_RUNTIME_DEPENDS)
+      add_dependencies(${name} ${GEDPL_RUNTIME_DEPENDS})
     endif()
     target_compile_definitions(${name} PRIVATE GED_PLUGIN BRLCADBUILD HAVE_CONFIG_H)
     plugin_setup(${name} ged)
@@ -272,7 +260,11 @@ endfunction()
 # (otherwise LIBGED commands might fail due to their plugins not yet having
 # been built.)
 # =========================================================================
+add_custom_target(ged_command_runtime)
+set_target_properties(ged_command_runtime PROPERTIES FOLDER [=[BRL-CAD Plugins]=])
+
 add_custom_target(ged_plugins ALL DEPENDS ged_plugins_sentinel)
+add_dependencies(ged_plugins ged_command_runtime)
 set_target_properties(ged_plugins PROPERTIES FOLDER "BRL-CAD Plugins")
 
 # =========================================================================
@@ -737,19 +729,6 @@ message("Adding plugin wrapper generation rules... done.")
 
 
 if(LIBGED_STATIC_CORE)
-  # Resolve command dependencies after all plugin directories have contributed
-  # them.  Sharing their link interface would pull shared core libraries into
-  # consumers of libged-static.
-  get_property(_ged_command_libs GLOBAL PROPERTY GED_COMMAND_STATIC_LIBS)
-  brlcad_resolve_libdeps(_ged_static_command_libs STATIC ${_ged_command_libs})
-  target_link_libraries(libged PRIVATE ${_ged_command_libs})
-  if(TARGET libged-static)
-    target_link_libraries(libged-static PRIVATE ${_ged_static_command_libs})
-  endif()
-  if(TARGET libged-brlcad-obj)
-    target_link_libraries(libged-brlcad-obj PRIVATE ${_ged_command_libs})
-  endif()
-
   # Static libged exposes libged_plugin_deps through its exported link closure.
   # Keep the helper target exportable, but avoid leaking build-tree include dirs
   # into installed package metadata.  Do this after plugin subdirectories have

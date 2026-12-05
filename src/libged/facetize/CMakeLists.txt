@@ -25,11 +25,9 @@ ged_plugin_library(ged-facetize
   ${FACETIZE_SRCS}
   INCLUDES ${CMAKE_CURRENT_SOURCE_DIR}
   LIBS ${FACETIZE_LIBS}
-  PLUGIN_ONLY
+  RUNTIME_DEPENDS ged_exec facetize_process
+  UNITY_BUILD_SKIP ${FACETIZE_SRCS}
 )
-
-# Plugin requires subprocess to work
-add_dependencies(ged-facetize ged_exec facetize_process)
 
 cmakefiles(
   CMakeLists.txt

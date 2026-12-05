@@ -104,29 +104,6 @@ macro(brlcad_find_package pkg_name)
     return()
   endif()
 
-  # Record the full invocation as a string (preserving all arguments)
-  set(this_call "")
-  foreach(arg ${ARGV})
-    # Escape embedded semicolons (ultra-rare, but allowed)
-    string(REPLACE ";" "\\;" escaped_arg "${arg}")
-    if(this_call)
-      set(this_call "${this_call}|${escaped_arg}")
-    else()
-      set(this_call "${escaped_arg}")
-    endif()
-  endforeach()
-
-  # Append argument list to directory-scoped property.  We can use this in a
-  # parent directory to repeat the find_package at a higher scope if needed.
-  # Used to allow plugins to be built directly into parent library targets.
-  #
-  # There is one caveat to this approach - if the system state changes between
-  # the plugin call and the parent library call, in a way that invalidates any
-  # compile/not-compile decisions made by the plugin logic, the build will
-  # break.  Since changing the system under a configure run is likely to make a
-  # mess anyway when trying to build, this should be a workable limitation.
-  set_property(DIRECTORY APPEND PROPERTY BRLCAD_LOCAL_PACKAGE_CALLS "${this_call}")
-
   # If we have NOINSTALL or SYSPATTERN, those are BRL-CAD specific add-ons -
   # otherwise, everything goes on to find package.
   cmake_parse_arguments(F "NOINSTALL" "SYSPATTERN" "" ${ARGN})
