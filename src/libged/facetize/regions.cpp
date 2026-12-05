@@ -52,7 +52,7 @@
 #include "wdb.h"
 #include "../ged_private.h"
 #include "./ged_facetize.h"
-#include "./process.h"
+#include "./facetize_process.h"
 #include "./validation.h"
 #include "./worker.h"
 

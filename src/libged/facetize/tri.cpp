@@ -49,7 +49,7 @@
 #include "bu/datetime.h"
 #include "../ged_private.h"
 #include "./ged_facetize.h"
-#include "./process.h"
+#include "./facetize_process.h"
 #include "./tess_opts.h"
 #include "./transfer.h"
 #include "./worker.h"

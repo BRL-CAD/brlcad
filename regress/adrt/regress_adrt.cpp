@@ -20,6 +20,7 @@
 #include <string>
 #include <vector>
 
+#include "bio.h"
 #include "bnetwork.h"
 #include "bu/app.h"
 #include "bu/cv.h"
@@ -392,19 +393,22 @@ reject_incompatible_observer(int port, const char *observer_address,
 }
 
 static bool
-wait_for_processes(struct bu_process *master, struct bu_process *slave)
+wait_for_processes(const std::vector<struct bu_process *> &processes)
 {
     const int poll_attempts = PROCESS_TIMEOUT_MS * 1000 / CONNECT_RETRY_USEC;
-    int master_status = 0;
-    int slave_status = 0;
 
     for (int attempt = 0; attempt < poll_attempts; ++attempt) {
-	int master_done = bu_process_poll(master, &master_status);
-	int slave_done = bu_process_poll(slave, &slave_status);
-	if (master_done == 1 && slave_done == 1)
-	    return master_status == 0 && slave_status == 0;
-	if (master_done < 0 || slave_done < 0)
-	    return false;
+	bool finished = true;
+	for (struct bu_process *process : processes) {
+	    int status = 0;
+	    int done = bu_process_poll(process, &status);
+	    if (done < 0 || (done == 1 && status != 0))
+		return false;
+	    if (done != 1)
+		finished = false;
+	}
+	if (finished)
+	    return true;
 	bu_snooze(CONNECT_RETRY_USEC);
     }
     return false;
@@ -574,8 +578,12 @@ standalone_test(const options &opts)
     struct bu_process *process = nullptr;
     bu_file_delete(output);
     bu_process_create(&process, arguments, BU_PROCESS_HIDE_WINDOW);
-    if (!process || bu_process_wait_n(&process, PROCESS_TIMEOUT_MS) != 0)
-	{
+
+    /* Keep the output pipes open until rendering finishes.  Reaping with
+     * bu_process_wait_n closes them and can interrupt the child's logging. */
+    const bool success = process && wait_for_processes({process});
+    stop_process(&process, "adrt");
+    if (!success) {
 	fprintf(stderr, "ADRT standalone process failed\n");
 	return 1;
 	}
@@ -815,7 +823,7 @@ distributed_test(const options &opts, const char *worker_address,
 	pkg_close(observer);
 	observer = PKC_ERROR;
 	stage = "clean process shutdown";
-	if (!wait_for_processes(master, slave))
+	if (!wait_for_processes({master, slave}))
 	    goto cleanup;
 	status = 0;
     }

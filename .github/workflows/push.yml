@@ -384,7 +384,7 @@ jobs:
       - name: Check
         shell: cmd
         run: |
-          python brlcad/.github/scripts/build-with-diagnostics.py build_winstd --config Release --target check -j2
+          python brlcad/.github/scripts/build-with-diagnostics.py build_winstd --config Release --target check -j1
 
       - name: Package
         shell: cmd

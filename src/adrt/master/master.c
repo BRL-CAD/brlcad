@@ -920,6 +920,10 @@ int main(int argc, char **argv) {
 
     bu_setprogname(argv[0]);
 
+#ifdef SIGPIPE
+    /* Peer disconnects must not terminate the server. */
+    (void)signal(SIGPIPE, SIG_IGN);
+#endif
     signal(SIGINT, finish);
 
     /* Initialize strings */

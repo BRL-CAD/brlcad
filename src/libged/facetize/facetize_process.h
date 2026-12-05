@@ -1,4 +1,4 @@
-/*                     P R O C E S S . H
+/*              F A C E T I Z E _ P R O C E S S . H
  * BRL-CAD
  *
  * Copyright (c) 2026 United States Government as represented by

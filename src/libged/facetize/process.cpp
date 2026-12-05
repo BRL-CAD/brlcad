@@ -35,7 +35,7 @@
 #include "bu/snooze.h"
 
 #include "./ged_facetize.h"
-#include "./process.h"
+#include "./facetize_process.h"
 
 static const size_t FACETIZE_PROCESS_IO_BUFFER_SIZE = 4096u;
 static const size_t FACETIZE_FILE_COPY_BUFFER_SIZE = 1024u * 1024u;

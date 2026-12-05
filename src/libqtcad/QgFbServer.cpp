@@ -24,6 +24,7 @@
 
 #include <QHostAddress>
 
+#include "bio.h"
 #include "bsocket.h"
 #include "qtcad/QgFbServer.h"
 

@@ -128,6 +128,15 @@ set(
   xdr.c
 )
 
+# Keep libc extension exposure local to the entropy implementation.  Each API
+# is enabled only when configure found both its symbol and a header declaration.
+set_property(SOURCE secure_random.c APPEND PROPERTY COMPILE_DEFINITIONS
+  "$<$<BOOL:${BU_SECURE_RANDOM_USE_DEFAULT_SOURCE}>:_DEFAULT_SOURCE=1>"
+  "$<$<BOOL:${BU_SECURE_RANDOM_USE_GETENTROPY}>:BU_SECURE_RANDOM_USE_GETENTROPY>"
+  "$<$<BOOL:${BU_SECURE_RANDOM_USE_GETRANDOM}>:BU_SECURE_RANDOM_USE_GETRANDOM>"
+  "$<$<BOOL:${BU_SECURE_RANDOM_USE_ARC4RANDOM_BUF}>:BU_SECURE_RANDOM_USE_ARC4RANDOM_BUF>"
+)
+
 # Fortified swprintf macros use wchar_t, which newer compilers diagnose as a
 # C++ keyword in C mode.  Keep the suppression local to bundled libfort.
 if(BRLCAD_WARNINGS OR BRLCAD_ENABLE_STRICT)

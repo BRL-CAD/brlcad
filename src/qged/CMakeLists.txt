@@ -135,6 +135,7 @@ set(
   BUILDING_QT
   CMakeLists.txt
   TODO
+  fbserv.h
   fonts/Inconsolata-LICENSE.txt
   fonts/Inconsolata.otf
   main.cpp

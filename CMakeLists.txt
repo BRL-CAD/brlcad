@@ -2684,20 +2684,79 @@ _brlcad_srccompile_probe(HAVE_WORKING_STRTOK_R_FUNCTION
   "#include <string.h>\nint main(void) { char text[] = \"a b\"; char *state = NULL; char *(*tokenize)(char *, const char *, char **) = strtok_r; return tokenize(text, \" \", &state) == NULL; }"
   SRCCOMPILE_FUNC
 )
-_brlcad_srccompile_probe(HAVE_GETENTROPY
-  "#include <unistd.h>\nint main(void) { unsigned char byte; return getentropy(&byte, sizeof(byte)); }"
-  SRCCOMPILE_FUNC
-)
-_brlcad_srccompile_probe(HAVE_GETRANDOM
-  "#include <sys/types.h>\n#include <sys/random.h>\nint main(void) { unsigned char byte; return getrandom(&byte, sizeof(byte), 0) < 0; }"
-  SRCCOMPILE_FUNC
-)
-_brlcad_srccompile_probe(HAVE_ARC4RANDOM_BUF
-  "#include <stdlib.h>\nint main(void) { unsigned char byte; arc4random_buf(&byte, sizeof(byte)); return 0; }"
-  SRCCOMPILE_FUNC
-)
 _brlcad_run_probe_batch(SRCCOMPILE_FUNC)
 cmake_pop_check_state()
+
+# Entropy interfaces may be linkable even when the selected POSIX profile
+# hides their declarations.  Preserve both results and retry hidden
+# declarations with the libc-supported extension profile used only by
+# secure_random.c.  Undeclared symbols are not used: an implicit declaration
+# does not establish the interface's ABI.
+macro(_brlcad_secure_random_probe _srp_function _srp_decl_source)
+  string(TOUPPER "${_srp_function}" _srp_function_uc)
+
+  cmake_push_check_state(RESET)
+  set(CMAKE_REQUIRED_FLAGS "${C_STANDARD_FLAGS}")
+  check_function_exists(${_srp_function} HAVE_LINKABLE_${_srp_function_uc})
+  check_c_source_compiles(
+    "${_srp_decl_source}"
+    HAVE_DECL_${_srp_function_uc}
+  )
+  cmake_pop_check_state()
+
+  set(
+    HAVE_${_srp_function_uc}
+    ${HAVE_LINKABLE_${_srp_function_uc}}
+    CACHE BOOL "Have function ${_srp_function}" FORCE
+  )
+  mark_as_advanced(
+    HAVE_${_srp_function_uc}
+    HAVE_DECL_${_srp_function_uc}
+    HAVE_LINKABLE_${_srp_function_uc}
+  )
+
+  if(HAVE_${_srp_function_uc} AND NOT HAVE_DECL_${_srp_function_uc})
+    cmake_push_check_state(RESET)
+    set(CMAKE_REQUIRED_FLAGS "${C_STANDARD_FLAGS}")
+    set(CMAKE_REQUIRED_DEFINITIONS -D_DEFAULT_SOURCE=1)
+    check_c_source_compiles(
+      "${_srp_decl_source}"
+      HAVE_DECL_${_srp_function_uc}_WITH_DEFAULT_SOURCE
+    )
+    cmake_pop_check_state()
+    mark_as_advanced(HAVE_DECL_${_srp_function_uc}_WITH_DEFAULT_SOURCE)
+  endif()
+
+  if(HAVE_${_srp_function_uc})
+    brlcad_deferred_define("HAVE_${_srp_function_uc} 1")
+  endif()
+  if(HAVE_DECL_${_srp_function_uc})
+    brlcad_deferred_define("HAVE_DECL_${_srp_function_uc} 1")
+  endif()
+  if(HAVE_${_srp_function_uc} AND
+      (HAVE_DECL_${_srp_function_uc} OR
+       HAVE_DECL_${_srp_function_uc}_WITH_DEFAULT_SOURCE))
+    set(BU_SECURE_RANDOM_USE_${_srp_function_uc} 1)
+    if(HAVE_DECL_${_srp_function_uc}_WITH_DEFAULT_SOURCE)
+      set(BU_SECURE_RANDOM_USE_DEFAULT_SOURCE 1)
+    endif()
+  endif()
+
+  unset(_srp_function_uc)
+endmacro()
+
+_brlcad_secure_random_probe(
+  getentropy
+  "#include <unistd.h>\nint main(void) { (void)getentropy; return 0; }"
+)
+_brlcad_secure_random_probe(
+  getrandom
+  "#include <sys/types.h>\n#include <sys/random.h>\nint main(void) { (void)getrandom; return 0; }"
+)
+_brlcad_secure_random_probe(
+  arc4random_buf
+  "#include <stdlib.h>\nint main(void) { (void)arc4random_buf; return 0; }"
+)
 
 # BSD's setmode() changes permission strings rather than descriptor modes.
 _brlcad_srccompile_probe(HAVE_SETMODE

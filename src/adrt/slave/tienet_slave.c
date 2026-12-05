@@ -174,8 +174,9 @@ void
 tienet_slave_init(int port, char *host, const char *worker_address,
 	const char *tls_fingerprint,
 	void fcb_work(tienet_buffer_t *work, tienet_buffer_t *result),
-	void UNUSED(fcb_free)(void), int UNUSED(ver_key))
+	void fcb_free(void), int UNUSED(ver_key))
 {
+    (void)fcb_free;
     tienet_slave_fcb_work = fcb_work;
 
     if (worker_address || host[0]) {

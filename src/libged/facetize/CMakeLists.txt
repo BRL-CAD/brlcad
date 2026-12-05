@@ -34,7 +34,7 @@ cmakefiles(
   tess_opts.h
   ged_facetize.h
   orchestrator.h
-  process.h
+  facetize_process.h
   transfer.h
   validation.h
   worker.h

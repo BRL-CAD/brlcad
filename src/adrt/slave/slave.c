@@ -523,6 +523,11 @@ main(int argc, char **argv)
 
     bu_setprogname(argv[0]);
 
+#ifdef SIGPIPE
+    /* Handle a disconnected master through the transport error path. */
+    (void)signal(SIGPIPE, SIG_IGN);
+#endif
+
     /* Default Port */
     signal(SIGINT, finish);
 #ifdef SIGUSR1

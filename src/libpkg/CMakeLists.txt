@@ -8,6 +8,9 @@ set(PKG_LIBS
 if(WIN32)
   list(APPEND PKG_LIBS advapi32)
 endif()
+if(OpenSSL_FOUND OR OPENSSL_FOUND)
+  list(APPEND PKG_LIBS OpenSSL::SSL OpenSSL::Crypto)
+endif()
 
 brlcad_addlib(libpkg "${LIBPKG_SOURCES}" "" ""
   PRIVATE_LIBS ${PKG_LIBS}
@@ -15,7 +18,6 @@ brlcad_addlib(libpkg "${LIBPKG_SOURCES}" "" ""
 set_target_properties(libpkg PROPERTIES VERSION 21.0.0 SOVERSION 21)
 
 if(OpenSSL_FOUND OR OPENSSL_FOUND)
-  target_link_libraries(libpkg PRIVATE OpenSSL::SSL OpenSSL::Crypto)
   target_compile_definitions(libpkg PRIVATE HAVE_OPENSSL_SSL_H=1)
   if(TARGET libpkg-obj)
     target_compile_definitions(libpkg-obj PRIVATE HAVE_OPENSSL_SSL_H=1)

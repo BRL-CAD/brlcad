@@ -26,6 +26,7 @@
 
 #include "common.h"
 
+#include <ctype.h>
 #include <stdlib.h>
 #include <limits.h>
 #include <stddef.h>

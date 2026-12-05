@@ -22,28 +22,26 @@
 
 #include <errno.h>
 #include <limits.h>
+#include <stdlib.h>
 #include <string.h>
 
+#include "bio.h"
+
 #ifdef _WIN32
-#  include <windows.h>
 #  include <bcrypt.h>
-#else
-#  include <fcntl.h>
-#  ifdef HAVE_GETRANDOM
-#    include <sys/random.h>
-#  endif
-#  include <unistd.h>
+#elif defined(BU_SECURE_RANDOM_USE_GETRANDOM)
+#  include <sys/random.h>
 #endif
 
 #include "bu/secure_random.h"
 
 #define SECURE_RANDOM_CHUNK_SIZE 32
-#ifdef HAVE_GETENTROPY
+#ifdef BU_SECURE_RANDOM_USE_GETENTROPY
 #  define GETENTROPY_MAX_LENGTH 256
 #endif
 
 
-#if !defined(_WIN32) && !defined(HAVE_ARC4RANDOM_BUF)
+#if !defined(_WIN32) && !defined(BU_SECURE_RANDOM_USE_ARC4RANDOM_BUF)
 static int
 secure_random_file(unsigned char *bytes, size_t length)
 {
@@ -98,7 +96,7 @@ bu_secure_random(void *buffer, size_t length)
 	length -= request;
     }
 #else
-#  ifdef HAVE_GETENTROPY
+#  ifdef BU_SECURE_RANDOM_USE_GETENTROPY
     {
 	unsigned char *start = bytes;
 	size_t remaining = length;
@@ -119,7 +117,7 @@ bu_secure_random(void *buffer, size_t length)
 	    return BRLCAD_OK;
     }
 #  endif
-#  ifdef HAVE_GETRANDOM
+#  ifdef BU_SECURE_RANDOM_USE_GETRANDOM
     {
 	unsigned char *start = bytes;
 	size_t remaining = length;
@@ -141,7 +139,7 @@ bu_secure_random(void *buffer, size_t length)
 	    return BRLCAD_OK;
     }
 #  endif
-#  ifdef HAVE_ARC4RANDOM_BUF
+#  ifdef BU_SECURE_RANDOM_USE_ARC4RANDOM_BUF
     arc4random_buf(bytes, length);
     return BRLCAD_OK;
 #  else
