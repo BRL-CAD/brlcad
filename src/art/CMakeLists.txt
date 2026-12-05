@@ -59,21 +59,23 @@ target_compile_definitions(art PRIVATE "APPLESEED_ROOT=\"${APPLESEED_CONF_ROOT}\
 target_include_directories(art BEFORE PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
 target_include_directories(art SYSTEM PRIVATE ${Appleseed_INCLUDE_DIRS})
 
-# copy precompiled appleseed.dll into same dir as art.exe
-
 if(CMAKE_SHARED_LIBRARY_SUFFIX STREQUAL ".dll")
-  # assume the dll is in appleseed's bin dir
-  string(REPLACE ".lib" ".dll" Appleseed_DLL ${Appleseed_LIBRARY})
-  string(REPLACE "lib" "bin" Appleseed_DLL ${Appleseed_DLL})
-  add_custom_command(
-    TARGET art
-    PRE_BUILD
-    COMMAND ${CMAKE_COMMAND} -E echo "Installing appleseed.dll to $<TARGET_FILE_DIR:art>"
+  # Locate the runtime separately from MSVC and MinGW import library names.
+  get_filename_component(appleseed_library_dir "${Appleseed_LIBRARY}" DIRECTORY)
+  find_file(
+    appleseed_runtime_dll
+    NAMES "${CMAKE_SHARED_LIBRARY_PREFIX}appleseed${CMAKE_SHARED_LIBRARY_SUFFIX}"
+    HINTS "${appleseed_library_dir}/../${BIN_DIR}" "${Appleseed_ROOT}/${BIN_DIR}"
+    NO_DEFAULT_PATH
+    NO_CACHE
+    REQUIRED
   )
   add_custom_command(
     TARGET art
-    PRE_BUILD
-    COMMAND ${CMAKE_COMMAND} -E copy_if_different "${Appleseed_DLL}" $<TARGET_FILE_DIR:art>
+    POST_BUILD
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different "${appleseed_runtime_dll}" "$<TARGET_FILE_DIR:art>"
+    COMMENT "Copying the appleseed runtime for art"
+    VERBATIM
   )
 endif(CMAKE_SHARED_LIBRARY_SUFFIX STREQUAL ".dll")
 

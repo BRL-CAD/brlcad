@@ -487,10 +487,10 @@ test_pkg_mux_many_connections(void)
     }
     TEST("pkg_mux registers more than 64 socket connections", setup_ok);
 
-    static const char byte = 'x';
+    static const char payload_byte = 'x';
     bool last_ready = false;
     if (setup_ok) {
-        int count = pkg_send(999, &byte, 1, children.back());
+        int count = pkg_send(999, &payload_byte, 1, children.back());
         int ready = pkg_mux_wait(mux, 1000);
         last_ready = count == 1 && ready > 0 &&
             pkg_mux_is_ready_conn(mux, parents.back());
@@ -517,9 +517,9 @@ test_pkg_mux_state(void)
     TEST("pkg_mux stale-readiness setup succeeds", setup_ok);
 
     if (setup_ok) {
-        static const char byte = 'x';
+        static const char payload_byte = 'x';
         int fd = pkg_get_read_fd(parent);
-        bool ready = pkg_send(999, &byte, 1, child) == 1 &&
+        bool ready = pkg_send(999, &payload_byte, 1, child) == 1 &&
             pkg_mux_wait(mux, 1000) > 0 && pkg_mux_is_ready_fd(mux, fd);
         TEST("pkg_mux records ready descriptor", ready);
         pkg_mux_remove_fd(mux, fd);
@@ -541,11 +541,11 @@ static volatile sig_atomic_t g_mux_signal_wrote = 0;
 static void
 mux_alarm_handler(int UNUSED(signum))
 {
-    static const unsigned char byte = 'x';
+    static const unsigned char payload_byte = 'x';
     int fd = (int)g_mux_signal_write_fd;
     int saved_errno = errno;
 
-    g_mux_signal_wrote = fd >= 0 && write(fd, &byte, sizeof(byte)) > 0;
+    g_mux_signal_wrote = fd >= 0 && write(fd, &payload_byte, sizeof(payload_byte)) > 0;
     errno = saved_errno;
 }
 

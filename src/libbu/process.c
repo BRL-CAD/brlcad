@@ -518,6 +518,7 @@ bu_process_read(char *buff, int *count, struct bu_process *pinfo, bu_process_io_
     return (read_ret > 0) ? 1 : -1;
 }
 
+#ifndef _WIN32
 static int
 process_inherit_fd(const struct bu_process_create_info *create_info, int fd)
 {
@@ -533,7 +534,6 @@ process_inherit_fd(const struct bu_process_create_info *create_info, int fd)
 }
 
 
-#ifndef _WIN32
 static int
 process_prepare_inherited_fds(const struct bu_process_create_info *create_info)
 {
@@ -1021,7 +1021,8 @@ process_create_fail:
 	inherit_handles[inherit_handle_count++] = si.StartupInfo.hStdError;
     if (create_info && create_info->inherit_fds) {
 	for (size_t i = 0; i < create_info->inherit_fd_count; i++) {
-	    HANDLE handle = (HANDLE)_get_osfhandle(create_info->inherit_fds[i]);
+	    intptr_t os_handle = _get_osfhandle(create_info->inherit_fds[i]);
+	    HANDLE handle = (HANDLE)os_handle;
 	    int duplicate = 0;
 	    if (handle == INVALID_HANDLE_VALUE)
 		goto process_create_fail;

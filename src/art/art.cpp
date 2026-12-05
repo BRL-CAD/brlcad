@@ -92,6 +92,8 @@
 #endif
 #if defined(__GNUC__) && !defined(__clang__)
 #  pragma GCC diagnostic ignored "-Wall"
+/* GCC can infer an out-of-range pivot in Appleseed's bounded inverse loop. */
+#  pragma GCC diagnostic ignored "-Warray-bounds"
 #  pragma GCC diagnostic ignored "-Wextra"
 #endif
 #if defined(__clang__)

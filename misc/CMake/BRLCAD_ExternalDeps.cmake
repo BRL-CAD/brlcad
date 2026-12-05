@@ -2138,6 +2138,7 @@ endfunction()
   # function.  Let the parent context know as well.
   set(BRLCAD_EXT_DIR "${BRLCAD_EXT_DIR}" PARENT_SCOPE)
   set(BRLCAD_EXT_INSTALL_DIR "${BRLCAD_EXT_INSTALL_DIR}" PARENT_SCOPE)
+  set(BRLCAD_EXT_INVENTORY "${TP_INVENTORY}" PARENT_SCOPE)
   set(BRLCAD_EXT_NOINSTALL_DIR "${BRLCAD_EXT_NOINSTALL_DIR}" PARENT_SCOPE)
 
 endfunction(brlcad_bext_process)

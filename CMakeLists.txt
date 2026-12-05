@@ -2937,15 +2937,48 @@ string(STRIP "${BRLCAD_COMPILE_HOSTNAME}" BRLCAD_COMPILE_HOSTNAME)
 set(BRLCAD_COMPILE_USER $ENV{USERNAME})
 string(STRIP "${BRLCAD_COMPILE_USER}" BRLCAD_COMPILE_USER)
 
-if(MSVC)
+if(MSVC OR MINGW)
   # By default, do not warn when built on machines using only VS Express
   # From: http://www.cmake.org/pipermail/cmake/2011-May/044166.html
   if(NOT DEFINED CMAKE_INSTALL_SYSTEM_RUNTIME_LIBS_NO_WARNINGS)
     set(CMAKE_INSTALL_SYSTEM_RUNTIME_LIBS_NO_WARNINGS ON)
   endif()
-  # For Windows, we need some dlls to be redistributed with the installer.
-  include(InstallRequiredSystemLibraries)
+  if(CMAKE_CXX_COMPILER_ID STREQUAL "IntelLLVM")
+    # Recent oneAPI releases keep math runtimes beside the compiler rather
+    # than in the redist directories searched by InstallRequiredSystemLibraries.
+    get_filename_component(intel_runtime_dir "${CMAKE_CXX_COMPILER}" DIRECTORY)
+    foreach(intel_runtime IN ITEMS libmmd.dll svml_dispmd.dll)
+      if(EXISTS "${intel_runtime_dir}/${intel_runtime}")
+        list(APPEND CMAKE_INSTALL_SYSTEM_RUNTIME_LIBS "${intel_runtime_dir}/${intel_runtime}")
+      endif()
+    endforeach()
+    unset(intel_runtime)
+    unset(intel_runtime_dir)
+  elseif(MINGW)
+    get_filename_component(mingw_runtime_dir "${CMAKE_CXX_COMPILER}" DIRECTORY)
+    file(GLOB mingw_runtime_libraries
+      "${mingw_runtime_dir}/libgcc_s_*-1.dll"
+      "${mingw_runtime_dir}/libstdc++-6.dll"
+      "${mingw_runtime_dir}/libwinpthread-1.dll")
+    list(APPEND CMAKE_INSTALL_SYSTEM_RUNTIME_LIBS ${mingw_runtime_libraries})
+    unset(mingw_runtime_libraries)
+    unset(mingw_runtime_dir)
+  endif()
+  # Compiler runtimes must be available to configure-time build tools.
+  if(MSVC)
+    include(InstallRequiredSystemLibraries)
+  endif()
+  function(brlcad_stage_runtime_libraries)
+    foreach(runtime IN LISTS ARGN)
+      get_filename_component(runtime_name "${runtime}" NAME)
+      configure_file("${runtime}"
+        "${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/${runtime_name}" COPYONLY)
+    endforeach()
+  endfunction()
+  brlcad_stage_runtime_libraries(${CMAKE_INSTALL_SYSTEM_RUNTIME_LIBS})
+endif()
 
+if(MSVC)
   # Enable utf-8 support - apparently this is not enabled by default in Visual
   # Studio in all situations:
   # https://learn.microsoft.com/en-us/cpp/build/reference/utf-8-set-source-and-executable-character-sets-to-utf-8
@@ -3201,6 +3234,36 @@ include(${CMAKE_SOURCE_DIR}/src/source_dirs.cmake)
 
 # Now we have the necessary info - trigger the primary management logic
 brlcad_bext_process()
+
+if(MINGW)
+  if(NOT BRLCAD_DISABLE_RELOCATION)
+    # Scan the producer SDK so repeat configures keep all runtime install rules.
+    set(mingw_runtime_manifest "${BRLCAD_BINARY_DIR}/CMakeFiles/mingw-runtime-libraries.txt")
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
+      "${BRLCAD_CMAKE_DIR}/BRLCAD_MinGW_Runtime.cmake")
+    execute_process(
+      COMMAND "${CMAKE_COMMAND}"
+        "-DCMAKE_CXX_COMPILER=${CMAKE_CXX_COMPILER}"
+        "-DCMAKE_OBJDUMP=${CMAKE_OBJDUMP}"
+        "-DBRLCAD_RUNTIME_BUNDLE_DIRECTORY=${BRLCAD_EXT_INSTALL_DIR}"
+        "-DBRLCAD_RUNTIME_INVENTORY=${BRLCAD_EXT_INVENTORY}"
+        "-DBRLCAD_RUNTIME_MANIFEST=${mingw_runtime_manifest}"
+        -P "${BRLCAD_CMAKE_DIR}/BRLCAD_MinGW_Runtime.cmake"
+      RESULT_VARIABLE mingw_runtime_result)
+    if(NOT mingw_runtime_result EQUAL 0)
+      message(FATAL_ERROR "Could not collect MinGW runtime libraries")
+    endif()
+    file(STRINGS "${mingw_runtime_manifest}" mingw_runtime_libraries)
+    list(APPEND CMAKE_INSTALL_SYSTEM_RUNTIME_LIBS ${mingw_runtime_libraries})
+    unset(mingw_runtime_libraries)
+    unset(mingw_runtime_manifest)
+    unset(mingw_runtime_result)
+  endif()
+  list(REMOVE_DUPLICATES CMAKE_INSTALL_SYSTEM_RUNTIME_LIBS)
+  include(InstallRequiredSystemLibraries)
+  brlcad_stage_runtime_libraries(${CMAKE_INSTALL_SYSTEM_RUNTIME_LIBS})
+endif()
+
 
 # Zlib is discovered indirectly by packages such as OpenVDB, OpenNURBS, and
 # PNG.  Select it now so none of those packages can create an imported target
