@@ -157,10 +157,47 @@ struct GuiThreadEvent {
 
 }
 
+/* Worker events queued for the GUI thread and not yet run.  On Aqua, Tk's
+ * event setup proc pumps the Cocoa run loop and can eat Tcl_ThreadAlert, so
+ * gui_events_setup_proc keeps Tcl from blocking while any are pending. */
+static std::atomic<int> gui_events_pending{0};
+
+static void
+gui_events_setup_proc(ClientData UNUSED(client_data), int UNUSED(flags))
+{
+    if (gui_events_pending.load(std::memory_order_acquire) <= 0)
+	return;
+
+    Tcl_Time no_block = {0, 0};
+    Tcl_SetMaxBlockTime(&no_block);
+}
+
+static void
+queue_gui_event(Tcl_ThreadId thread, Tcl_Event *event)
+{
+    gui_events_pending.fetch_add(1, std::memory_order_release);
+    Tcl_ThreadQueueEvent(thread, event, TCL_QUEUE_TAIL);
+    Tcl_ThreadAlert(thread);
+}
+
+extern "C" void
+mged_gui_events_init(void)
+{
+    /* Tcl runs the newest source first, so registering before Tk puts this
+     * setup proc after Tk's.  mged_setup can run more than once. */
+    static bool registered = false;
+    if (registered)
+	return;
+
+    Tcl_CreateEventSource(gui_events_setup_proc, NULL, NULL);
+    registered = true;
+}
+
 /* No-op wake proc */
 static int
 wake_proc(Tcl_Event* UNUSED(evPtr), int UNUSED(mask))
 {
+    gui_events_pending.fetch_sub(1, std::memory_order_release);
     /* MUST return 1 so Tcl_ServiceEvent frees the event (ckfree);
      * returning 0 would restore the proc and requeue it forever.  Do NOT free the
      * event here -- Tcl owns it. */
@@ -175,6 +212,7 @@ gui_thread_proc(Tcl_Event *event_ptr, int UNUSED(mask))
     GuiThreadEvent *event = reinterpret_cast<GuiThreadEvent *>(event_ptr);
     GuiThreadRequest *request = event->request;
 
+    gui_events_pending.fetch_sub(1, std::memory_order_release);
     request->callback(request->data);
 
     /* Keep the request lock through notification.  The waiting worker cannot
@@ -207,9 +245,7 @@ mged_run_on_gui_thread(struct mged_state *s, mged_gui_callback_t callback,
     event->event.proc = gui_thread_proc;
     event->request = &request;
 
-    Tcl_ThreadQueueEvent(s->gui_thread_id, reinterpret_cast<Tcl_Event *>(event),
-	TCL_QUEUE_TAIL);
-    Tcl_ThreadAlert(s->gui_thread_id);
+    queue_gui_event(s->gui_thread_id, reinterpret_cast<Tcl_Event *>(event));
 
     std::unique_lock<std::mutex> lock(request.mutex);
     request.completed.wait(lock, [&request]() { return request.done; });
@@ -321,8 +357,7 @@ run_ged_async(struct mged_state *s, std::function<int()> func)
 	 * frees this block via ckfree after wake_proc returns 1 */
 	WakeEvent *ev = (WakeEvent *)ckalloc(sizeof(WakeEvent));
 	ev->event.proc = wake_proc;
-	Tcl_ThreadQueueEvent(main_tid, (Tcl_Event *)ev, TCL_QUEUE_TAIL);
-	Tcl_ThreadAlert(main_tid);
+	queue_gui_event(main_tid, (Tcl_Event *)ev);
     });
 
     /* Block until woken. The worker's queued wake event is the primary wakeup
