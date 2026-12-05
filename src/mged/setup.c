@@ -738,6 +738,8 @@ mged_setup(struct mged_state *s)
     /* Create the interpreter */
     s->interp = Tcl_CreateInterp();
     s->gui_thread_id = Tcl_GetCurrentThread();
+    /* Must precede Tk initialization; see mged_gui_events_init. */
+    mged_gui_events_init();
 
     /* Do basic Tcl initialization - note that Tk
      * is not initialized at this point. */

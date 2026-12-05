@@ -503,6 +503,7 @@ int mged_request_command_interrupt(struct mged_state *s);
 int mged_command_interrupted(struct mged_state *s);
 void mged_run_on_gui_thread(struct mged_state *s, mged_gui_callback_t callback,
 	void *data);
+void mged_gui_events_init(void);
 
 /* columns.c */
 void vls_col_item(struct bu_vls *str, const char *cp);
