@@ -109,6 +109,7 @@ endfunction()
 #     LIBS <libs...>
 #     DEFINITIONS <defs...>
 #     COMPILE_OPTIONS <opts...>
+#     DEPENDS <targets...>
 #     [PLUGIN_ONLY] [FORCE_STATIC]
 #
 # This is the core function used to define the build logic for a LIBGED plugin
@@ -118,7 +119,7 @@ endfunction()
 function(ged_plugin_library name)
   set(options PLUGIN_ONLY FORCE_STATIC)
   set(oneValueArgs "")
-  set(multiValueArgs INCLUDES SYSTEM_INCLUDES LIBS DEFINITIONS COMPILE_OPTIONS)
+  set(multiValueArgs INCLUDES SYSTEM_INCLUDES LIBS DEFINITIONS COMPILE_OPTIONS DEPENDS)
   cmake_parse_arguments(GEDPL "${options}" "${oneValueArgs}" "${multiValueArgs}" ${ARGN})
 
   set(plugin_sources ${GEDPL_UNPARSED_ARGUMENTS})
@@ -187,6 +188,16 @@ function(ged_plugin_library name)
       target_sources(libged-brlcad-obj PRIVATE ${plugin_sources})
     endif()
 
+    if(GEDPL_DEPENDS)
+      add_dependencies(libged ${GEDPL_DEPENDS})
+      if(TARGET libged-static)
+        add_dependencies(libged-static ${GEDPL_DEPENDS})
+      endif()
+      if(TARGET libged-brlcad-obj)
+        add_dependencies(libged-brlcad-obj ${GEDPL_DEPENDS})
+      endif()
+    endif()
+
     if(GEDPL_INCLUDES)
       target_include_directories(libged_plugin_deps INTERFACE ${GEDPL_INCLUDES})
     endif()
@@ -213,6 +224,9 @@ function(ged_plugin_library name)
     endif()
   else()
     add_library(${name} SHARED ${plugin_sources})
+    if(GEDPL_DEPENDS)
+      add_dependencies(${name} ${GEDPL_DEPENDS})
+    endif()
     target_compile_definitions(${name} PRIVATE GED_PLUGIN BRLCADBUILD HAVE_CONFIG_H)
     plugin_setup(${name} ged)
     validate_style(${name} ${plugin_sources})

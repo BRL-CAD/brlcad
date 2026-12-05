@@ -26,12 +26,13 @@ add_custom_command(
   COMMENT "[DEBUG2C] Scanning for debugging variables"
 )
 distclean(${DEBUG_CMD_CPP})
-set_source_files_properties(debug.cpp PROPERTIES OBJECT_DEPENDS ${DEBUG_CMD_CPP})
+add_custom_target(ged_debug_cmd DEPENDS ${DEBUG_CMD_CPP})
 
 ged_plugin_library(ged-debug
   debug.cpp
+  DEPENDS ged_debug_cmd
+  INCLUDES ${CMAKE_CURRENT_BINARY_DIR}
   LIBS ${PLUGIN_LIBS}
-  PLUGIN_ONLY
 )
 
 cmakefiles(
