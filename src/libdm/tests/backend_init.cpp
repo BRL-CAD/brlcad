@@ -54,7 +54,7 @@ main(int argc, char **argv)
 	return 1;
     }
 
-    const char *expected_types = blocked ? "nu" : "lazy-test nu";
+    const char *expected_types = blocked ? DM_TEST_BUILTIN_TYPES : DM_TEST_LOADED_TYPES;
     const char *expected_state = blocked ? "unloaded" : "loaded";
     std::atomic<bool> failed(false);
     const size_t query_threads = 8;
@@ -93,13 +93,32 @@ main(int argc, char **argv)
 	if (dm_load_plugins() != BRLCAD_OK || dm_load_plugins() != BRLCAD_OK)
 	    return 1;
 	dm_list_types(&types, " ");
-	const bool loaded = BU_STR_EQUAL(bu_vls_cstr(&types), "lazy-test nu") &&
+	const bool loaded = BU_STR_EQUAL(bu_vls_cstr(&types), DM_TEST_LOADED_TYPES) &&
 	    BU_STR_EQUAL(getenv("DM_TEST_PLUGIN_STATE"), "loaded") &&
 	    BU_STR_EQUAL(dm_init_msgs(), "");
 	bu_vls_free(&types);
 	if (!loaded)
 	    return 1;
     }
+
+#ifdef DM_TEST_BUILTIN_TXT
+    const char *attach = "attach";
+    dmp = dm_open(NULL, NULL, "TXT", 1, &attach);
+    if (!dmp || !BU_STR_EQUAL(dm_get_name(dmp), "txt")) {
+	bu_log("Built-in text display is unavailable\n");
+	return 1;
+    }
+    dm_close(dmp);
+#endif
+
+#ifdef DM_TEST_BUILTIN_X
+    struct fb *xfbp = fb_raw("X");
+    if (!xfbp || !BU_STR_EQUAL(fb_get_name(xfbp), "/dev/X")) {
+	bu_log("Built-in X framebuffer is unavailable\n");
+	return 1;
+    }
+    fb_put(xfbp);
+#endif
 
     struct fb *fbp = fb_open("/dev/mem", 1, 1);
     if (!fbp)

@@ -19,22 +19,11 @@ if(WIN32 AND BRLCAD_ENABLE_OPENGL AND OPENGL_TARGETS AND BRLCAD_ENABLE_TK)
     set_property(SOURCE dm-wgl.c APPEND PROPERTY COMPILE_DEFINITIONS FB_USE_INTERNAL_API)
     set_property(SOURCE if_wgl.c APPEND PROPERTY COMPILE_DEFINITIONS FB_USE_INTERNAL_API)
 
-    add_definitions(-DDM_PLUGIN)
-
-    dm_plugin_library(dm-wgl SHARED ${WGL_SRCS})
-    target_link_libraries(
-      dm-wgl
-      libdmgl
-      libdm
-      libbu
-      ${TCL_LIBRARY}
-      ${TK_LIBRARY}
-      ${OPENGL_TARGETS}
+    dm_plugin_library(dm-wgl
+      ${WGL_SRCS}
+      PLUGIN_ONLY
+      LIBS libdmgl libdm libbu ${TCL_LIBRARY} ${TK_LIBRARY} ${OPENGL_TARGETS}
     )
-    set_property(TARGET dm-wgl APPEND PROPERTY COMPILE_DEFINITIONS BRLCADBUILD HAVE_CONFIG_H)
-    validate_style(dm-wgl "${WGL_SRCS}")
-
-    plugin_setup(dm-wgl dm)
   endif(TCL_FOUND AND TK_FOUND)
 endif()
 

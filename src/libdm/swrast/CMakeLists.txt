@@ -31,44 +31,28 @@ include_directories(
   ${OSMESA_INCLUDE_DIR}
 )
 
-add_definitions(-DDM_PLUGIN)
-
 # Use the Mesa mechanism for mangling names so we don't collide with any
 # system OpenGL libs
 add_definitions(-DUSE_MGL_NAMESPACE)
 
 set(SWRAST_SRCS ${SWRAST_SRCS} ${swrast_moc_srcs})
 
-dm_plugin_library(dm-swrast SHARED ${SWRAST_SRCS})
+set(swrast_linklibs libdm libbu ${OSMESA_LIBRARY})
 if(BRLCAD_ENABLE_QT)
+  list(APPEND swrast_linklibs libqtcad)
   if(Qt6Widgets_FOUND)
-    target_link_libraries(
-      dm-swrast
-      libqtcad
-      libdm
-      libbu
-      ${OSMESA_LIBRARY}
-      Qt6::Core
-      Qt6::Widgets
-    )
+    list(APPEND swrast_linklibs Qt6::Core Qt6::Widgets)
   else()
-    target_link_libraries(
-      dm-swrast
-      libqtcad
-      libdm
-      libbu
-      ${OSMESA_LIBRARY}
-      Qt5::Core
-      Qt5::Widgets
-    )
-  endif(Qt6Widgets_FOUND)
-else(BRLCAD_ENABLE_QT)
-  target_link_libraries(dm-swrast libdm libbu ${OSMESA_LIBRARY})
-endif(BRLCAD_ENABLE_QT)
-set_property(TARGET dm-swrast APPEND PROPERTY COMPILE_DEFINITIONS BRLCADBUILD HAVE_CONFIG_H OSMESA)
-validate_style(dm-swrast "${SWRAST_SRCS}")
+    list(APPEND swrast_linklibs Qt5::Core Qt5::Widgets)
+  endif()
+endif()
 
-plugin_setup(dm-swrast dm)
+dm_plugin_library(dm-swrast
+  ${SWRAST_SRCS}
+  PLUGIN_ONLY
+  LIBS ${swrast_linklibs}
+  DEFINITIONS OSMESA
+)
 
 cmakefiles(
   CMakeLists.txt

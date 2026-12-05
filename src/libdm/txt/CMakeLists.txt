@@ -1,31 +1,24 @@
-set(TXT_SRCS dm-txt.c if_debug.c)
+set(TXT_SRCS dm-txt.c)
 
 if(BRLCAD_ENABLE_TCL)
   set(TCL_ENABLE_TK OFF)
   find_package_tcl(REQUIRED)
 
-  include_directories(
-    ${CMAKE_CURRENT_SOURCE_DIR}
-    ${CMAKE_CURRENT_SOURCE_DIR}/..
-    ${BRLCAD_BINARY_DIR}/include
-    ${BRLCAD_SOURCE_DIR}/include
-    ${BU_INCLUDE_DIRS}
-    ${TCL_INCLUDE_PATH}
+  dm_plugin_library(dm-txt
+    ${TXT_SRCS}
+    # The debug framebuffer is already compiled into libdm in built-in mode.
+    PLUGIN_SOURCES if_debug.c
+    BACKEND dm_txt
+    INCLUDES ${CMAKE_CURRENT_SOURCE_DIR} ${CMAKE_CURRENT_SOURCE_DIR}/..
+    SYSTEM_INCLUDES ${TCL_INCLUDE_PATH}
+    LIBS libdm libbu ${TCL_LIBRARY}
   )
-
-  add_definitions(-DDM_PLUGIN)
-
-  dm_plugin_library(dm-txt SHARED ${TXT_SRCS})
-  target_link_libraries(dm-txt libdm libbu ${TCL_LIBRARY})
-  set_property(TARGET dm-txt APPEND PROPERTY COMPILE_DEFINITIONS BRLCADBUILD HAVE_CONFIG_H)
-  validate_style(dm-txt "${TXT_SRCS}")
-
-  plugin_setup(dm-txt dm)
 endif(BRLCAD_ENABLE_TCL)
 
 cmakefiles(
   CMakeLists.txt
   ${TXT_SRCS}
+  if_debug.c
 )
 
 # Local Variables:

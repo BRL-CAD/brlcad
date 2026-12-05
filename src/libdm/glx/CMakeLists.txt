@@ -41,28 +41,17 @@ if(BRLCAD_ENABLE_X11 AND BRLCAD_ENABLE_TK AND BRLCAD_ENABLE_OPENGL AND OGL_PROVI
     set_property(SOURCE dm-ogl.c APPEND PROPERTY COMPILE_DEFINITIONS FB_USE_INTERNAL_API)
     set_property(SOURCE if_ogl.c APPEND PROPERTY COMPILE_DEFINITIONS FB_USE_INTERNAL_API)
 
-    add_definitions(-DDM_PLUGIN)
-
-    dm_plugin_library(dm-ogl SHARED ${OGL_SRCS})
-    target_link_libraries(
-      dm-ogl
-      libdm
-      libbu
-      ${OGL_X11_LIBRARIES}
-      ${TCL_LIBRARY}
-      ${TK_LIBRARY}
-      PNG::PNG
-      ${OGL_PROVIDER_TARGETS}
+    dm_plugin_library(dm-ogl
+      ${OGL_SRCS}
+      PLUGIN_ONLY
+      LIBS libdm libbu ${OGL_X11_LIBRARIES} ${TCL_LIBRARY} ${TK_LIBRARY} PNG::PNG ${OGL_PROVIDER_TARGETS}
+      DEFINITIONS HAVE_GL_GLX_H
     )
-    set_property(TARGET dm-ogl APPEND PROPERTY COMPILE_DEFINITIONS BRLCADBUILD HAVE_CONFIG_H)
-    set_property(TARGET dm-ogl APPEND PROPERTY COMPILE_DEFINITIONS HAVE_GL_GLX_H)
-    validate_style(dm-ogl "${OGL_SRCS}")
 
     brlcad_addexec(dm_ogl_probe "${OGL_PROBE_SRCS}" "libbu;${OGL_X11_LIBRARIES};${OGL_PROVIDER_TARGETS}")
     set_property(TARGET dm_ogl_probe APPEND PROPERTY COMPILE_DEFINITIONS BRLCADBUILD HAVE_CONFIG_H HAVE_GL_GLX_H)
     validate_style(dm_ogl_probe "${OGL_PROBE_SRCS}")
 
-    plugin_setup(dm-ogl dm)
   endif(TCL_FOUND AND TK_FOUND)
 endif()
 

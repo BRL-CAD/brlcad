@@ -171,6 +171,7 @@ DM_EXPORT extern const char *dm_version(void);
  * Backend discovery runs once, on the first registry query or backend open.
  * Set BRLCAD_NO_PLUGIN_SCAN=1 before that call to suppress automatic
  * discovery in libdm and libged, or DM_NO_PLUGIN_SCAN=1 for libdm alone.
+ * Backends built into libdm remain available when discovery is suppressed.
  * Either flag set to 1 suppresses discovery; DM_NO_PLUGIN_SCAN=0 does not
  * override the common flag.
  * dm_init_msgs() follows the same automatic discovery policy.

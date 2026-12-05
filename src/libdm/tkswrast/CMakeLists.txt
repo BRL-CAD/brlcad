@@ -43,17 +43,16 @@ if(BRLCAD_ENABLE_TK)
     include_directories(${TKSWRAST_INCLUDE_DIRS})
     include_directories(SYSTEM ${TKSWRAST_SYSTEM_INCLUDE_DIRS})
 
-    add_definitions(-DDM_PLUGIN)
     add_definitions(-DUSE_MGL_NAMESPACE)
 
     set(TKSWRAST_SRCS dm-tkswrast.cpp)
 
-    dm_plugin_library(dm-tkswrast SHARED ${TKSWRAST_SRCS})
-    target_link_libraries(dm-tkswrast ${TKSWRAST_LIBS})
-    set_property(TARGET dm-tkswrast APPEND PROPERTY COMPILE_DEFINITIONS ${TKSWRAST_COMPILE_DEFINITIONS})
-    validate_style(dm-tkswrast "${TKSWRAST_SRCS}")
-
-    plugin_setup(dm-tkswrast dm)
+    dm_plugin_library(dm-tkswrast
+      ${TKSWRAST_SRCS}
+      PLUGIN_ONLY
+      LIBS ${TKSWRAST_LIBS}
+      DEFINITIONS ${TKSWRAST_COMPILE_DEFINITIONS}
+    )
   endif(TCL_FOUND AND TK_FOUND)
 endif(BRLCAD_ENABLE_TK)
 

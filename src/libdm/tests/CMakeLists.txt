@@ -3,6 +3,19 @@
 brlcad_addexec(dm_test dm_test.c "libdm;libbu" TEST)
 
 if(BUILD_TESTING)
+  set(_dm_builtin_names)
+  foreach(backend ${DM_BUILTIN_DISPLAYS})
+    string(REGEX REPLACE "^dm_" "" backend_name "${backend}")
+    list(APPEND _dm_builtin_names ${backend_name})
+  endforeach()
+  list(SORT _dm_builtin_names)
+  set(_dm_loaded_names ${_dm_builtin_names} lazy-test)
+  list(SORT _dm_loaded_names)
+  # Null is always reported last, after the registered display backends.
+  list(APPEND _dm_builtin_names nu)
+  list(APPEND _dm_loaded_names nu)
+  string(JOIN " " _dm_builtin_types ${_dm_builtin_names})
+  string(JOIN " " _dm_loaded_types ${_dm_loaded_names})
   set(_dm_init_root "${CMAKE_CURRENT_BINARY_DIR}/backend_init")
   add_library(dm_init_plugin SHARED init_plugin.cpp)
   target_link_libraries(dm_init_plugin PRIVATE libdm)
@@ -39,6 +52,21 @@ if(BUILD_TESTING)
     "${_dm_init_environment};BRLCAD_NO_PLUGIN_SCAN=0;DM_NO_PLUGIN_SCAN=0")
   set_property(TEST ${_dm_common_tests} PROPERTY ENVIRONMENT
     "${_dm_init_environment};BRLCAD_NO_PLUGIN_SCAN=1;DM_NO_PLUGIN_SCAN=0")
+
+  foreach(test_target dm_init_plugin test_dm_backend_init test_dm_static_backend_init)
+    if(TARGET ${test_target})
+      target_compile_definitions(${test_target} PRIVATE
+        "DM_TEST_BUILTIN_TYPES=\"${_dm_builtin_types}\""
+        "DM_TEST_LOADED_TYPES=\"${_dm_loaded_types}\""
+      )
+      if(dm_txt IN_LIST DM_BUILTIN_DISPLAYS)
+        target_compile_definitions(${test_target} PRIVATE DM_TEST_BUILTIN_TXT)
+      endif()
+      if(dm_X IN_LIST DM_BUILTIN_DISPLAYS)
+        target_compile_definitions(${test_target} PRIVATE DM_TEST_BUILTIN_X)
+      endif()
+    endif()
+  endforeach()
 endif()
 
 # dm_dlist_sensor register/fire/clear

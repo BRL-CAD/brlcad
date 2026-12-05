@@ -1,3 +1,5 @@
+option(LIBDM_STATIC_CORE "Build eligible display backends into libdm" ON)
+
 # Main libdm library
 set(
   LIBDM_SRCS
@@ -113,18 +115,80 @@ add_custom_command(
 add_custom_target(dm_plugins_sentinel DEPENDS "${CMAKE_BINARY_DIR}/dm_plugins.sentinel")
 set_target_properties(dm_plugins_sentinel PROPERTIES FOLDER "BRL-CAD Plugins/dm")
 
+# BACKEND and FRAMEBUFFER name the interface objects for built-in registration.
+# PLUGIN_ONLY retains shared-library isolation for OpenGL and Qt backends.
 function(dm_plugin_library name)
-  add_library(${name} ${ARGN})
-  add_dependencies(dm_plugins_sentinel ${name})
-  # On some platforms distclean has additional cleanup to do
-  distclean("${CMAKE_BINARY_DIR}/${LIBEXEC_DIR}/dm/${name}.exp")
-  distclean("${CMAKE_BINARY_DIR}/${LIBEXEC_DIR}/dm/${name}.pdb")
+  cmake_parse_arguments(DMPL "PLUGIN_ONLY" "BACKEND;FRAMEBUFFER" "LIBS;INCLUDES;SYSTEM_INCLUDES;DEFINITIONS;PLUGIN_SOURCES" ${ARGN})
+  set(backend_sources ${DMPL_UNPARSED_ARGUMENTS})
+  if(NOT backend_sources)
+    message(FATAL_ERROR "dm_plugin_library(${name}) called with no source files")
+  endif()
+
+  if(LIBDM_STATIC_CORE AND NOT DMPL_PLUGIN_ONLY)
+    if(NOT DMPL_BACKEND)
+      message(FATAL_ERROR "dm_plugin_library(${name}) requires a built-in backend symbol")
+    endif()
+    set_property(GLOBAL APPEND PROPERTY DM_BUILTIN_DISPLAYS ${DMPL_BACKEND})
+    if(DMPL_FRAMEBUFFER)
+      set_property(GLOBAL APPEND PROPERTY DM_BUILTIN_FRAMEBUFFERS ${DMPL_FRAMEBUFFER})
+    endif()
+
+    list(TRANSFORM backend_sources PREPEND "${CMAKE_CURRENT_SOURCE_DIR}/")
+    # These files compile in libdm's directory, so keep backend definitions
+    # and local include paths on the sources and skip unity batches.
+    set_source_files_properties(${backend_sources} TARGET_DIRECTORY libdm
+      PROPERTIES SKIP_UNITY_BUILD_INCLUSION ON
+    )
+    if(DMPL_DEFINITIONS)
+      set_property(SOURCE ${backend_sources} TARGET_DIRECTORY libdm APPEND
+        PROPERTY COMPILE_DEFINITIONS ${DMPL_DEFINITIONS})
+    endif()
+    if(DMPL_INCLUDES)
+      set_property(SOURCE ${backend_sources} TARGET_DIRECTORY libdm APPEND
+        PROPERTY INCLUDE_DIRECTORIES ${DMPL_INCLUDES})
+    endif()
+
+    list(REMOVE_ITEM DMPL_LIBS libdm)
+    brlcad_resolve_libdeps(backend_static_libs STATIC ${DMPL_LIBS})
+    foreach(dm_target libdm libdm-static libdm-brlcad-obj)
+      if(NOT TARGET ${dm_target})
+        continue()
+      endif()
+      target_sources(${dm_target} PRIVATE ${backend_sources})
+      if(DMPL_SYSTEM_INCLUDES)
+        target_include_directories(${dm_target} SYSTEM PRIVATE ${DMPL_SYSTEM_INCLUDES})
+      endif()
+      if(dm_target STREQUAL "libdm-static")
+        target_link_libraries(${dm_target} PRIVATE ${backend_static_libs})
+      elseif(dm_target STREQUAL "libdm-brlcad-obj")
+        brlcad_filter_aggregate_deps(backend_aggregate_libs ${DMPL_LIBS})
+        brlcad_aggregate_dep_compile_definitions(backend_aggregate_defs ${DMPL_LIBS})
+        target_link_libraries(${dm_target} PRIVATE ${backend_aggregate_libs})
+        target_compile_definitions(${dm_target} PRIVATE ${backend_aggregate_defs})
+      else()
+        target_link_libraries(${dm_target} PRIVATE ${DMPL_LIBS})
+      endif()
+    endforeach()
+    brlcad_register_aggregate_link_libs(${DMPL_LIBS})
+  else()
+    list(APPEND backend_sources ${DMPL_PLUGIN_SOURCES})
+    add_library(${name} SHARED ${backend_sources})
+    target_compile_definitions(${name} PRIVATE DM_PLUGIN BRLCADBUILD HAVE_CONFIG_H ${DMPL_DEFINITIONS})
+    target_include_directories(${name} PRIVATE ${DMPL_INCLUDES})
+    target_include_directories(${name} SYSTEM PRIVATE ${DMPL_SYSTEM_INCLUDES})
+    target_link_libraries(${name} PRIVATE ${DMPL_LIBS})
+    validate_style(${name} "${backend_sources}")
+    plugin_setup(${name} dm)
+    add_dependencies(dm_plugins_sentinel ${name})
+    # On some platforms distclean has additional cleanup to do
+    distclean("${CMAKE_BINARY_DIR}/${LIBEXEC_DIR}/dm/${name}.exp")
+    distclean("${CMAKE_BINARY_DIR}/${LIBEXEC_DIR}/dm/${name}.pdb")
+  endif()
 endfunction()
 
 # This target is supplied so applications wanting to run libdm
 # commands at build time can depend on the plugins being built as well as
-# libdm itself (otherwise LIBGED commands might fail due to their plugins not
-# yet having been built.)
+# libdm itself.
 add_custom_target(dm_plugins ALL DEPENDS dm_plugins_sentinel)
 set_target_properties(dm_plugins PROPERTIES FOLDER "BRL-CAD Plugins")
 
@@ -140,6 +204,27 @@ add_subdirectory(tkswrast)
 add_subdirectory(txt)
 add_subdirectory(wgl)
 
+# Explicit references retain built-in backends when linking static archives.
+get_property(DM_BUILTIN_DISPLAYS GLOBAL PROPERTY DM_BUILTIN_DISPLAYS)
+get_property(DM_BUILTIN_FRAMEBUFFERS GLOBAL PROPERTY DM_BUILTIN_FRAMEBUFFERS)
+set(DM_BUILTIN_DECLARATIONS "")
+set(DM_BUILTIN_DISPLAY_ENTRIES "")
+set(DM_BUILTIN_FRAMEBUFFER_ENTRIES "")
+foreach(backend ${DM_BUILTIN_DISPLAYS})
+  string(APPEND DM_BUILTIN_DECLARATIONS "extern struct dm ${backend};\n")
+  string(APPEND DM_BUILTIN_DISPLAY_ENTRIES "    &${backend},\n")
+endforeach()
+foreach(backend ${DM_BUILTIN_FRAMEBUFFERS})
+  string(APPEND DM_BUILTIN_DECLARATIONS "extern struct fb ${backend};\n")
+  string(APPEND DM_BUILTIN_FRAMEBUFFER_ENTRIES "    &${backend},\n")
+endforeach()
+configure_file(dm_builtin.h.in dm_builtin.h @ONLY)
+foreach(dm_target libdm libdm-obj libdm-static libdm-brlcad-obj)
+  if(TARGET ${dm_target})
+    target_include_directories(${dm_target} PRIVATE ${CMAKE_CURRENT_BINARY_DIR})
+  endif()
+endforeach()
+
 add_subdirectory(tests)
 
 set(
@@ -148,6 +233,7 @@ set(
   README
   TODO
   dm-gl.c
+  dm_builtin.h.in
   dm-gl.h
   dm-extgl.cpp
   if_TEMPLATE.c

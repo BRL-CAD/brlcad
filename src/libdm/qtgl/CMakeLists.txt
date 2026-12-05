@@ -47,11 +47,11 @@ if(BRLCAD_ENABLE_QT AND BRLCAD_ENABLE_OPENGL AND OPENGL_TARGETS)
 
   set(QTGL_SRCS ${QTGL_SRCS} ${qtgl_moc_srcs})
 
-  dm_plugin_library(dm-qtgl SHARED ${QTGL_SRCS})
-  target_link_libraries(dm-qtgl ${qtgl_linklibs})
-  set_property(TARGET dm-qtgl APPEND PROPERTY COMPILE_DEFINITIONS DM_PLUGIN BRLCADBUILD HAVE_CONFIG_H)
-  validate_style(dm-qtgl "${QTGL_SRCS}")
-  plugin_setup(dm-qtgl dm)
+  dm_plugin_library(dm-qtgl
+    ${QTGL_SRCS}
+    PLUGIN_ONLY
+    LIBS ${qtgl_linklibs}
+  )
 
   distclean(moc_qtglwin.cpp_parameters)
 

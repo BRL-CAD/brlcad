@@ -37,7 +37,7 @@ struct reentrant_backend {
 	struct bu_vls types = BU_VLS_INIT_ZERO;
 	dm_list_types(&types, " ");
 	struct fb *fbp = fb_open("/dev/null", 1, 1);
-	const bool ready = BU_STR_EQUAL(bu_vls_cstr(&types), "nu") && fbp &&
+	const bool ready = BU_STR_EQUAL(bu_vls_cstr(&types), DM_TEST_BUILTIN_TYPES) && fbp &&
 	    dm_load_plugins() == BRLCAD_ERROR;
 	if (fbp) {
 	    test_fb_impl = *fbp->i;

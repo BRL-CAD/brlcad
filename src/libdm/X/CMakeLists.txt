@@ -10,39 +10,15 @@ if(BRLCAD_ENABLE_X11 AND BRLCAD_ENABLE_TK)
   find_package_tcl()
 
   if(TCL_FOUND AND TK_FOUND)
-    include_directories(
-      ${CMAKE_CURRENT_SOURCE_DIR}
-      ${BRLCAD_BINARY_DIR}/include
-      ${BRLCAD_SOURCE_DIR}/include
-      SYSTEM
-      ${PNG_INCLUDE_DIRS}
-      ${BRLCAD_X11_INCLUDE_DIRS}
-      ${TCL_INCLUDE_PATH}
-      ${TK_INCLUDE_PATH}
+    dm_plugin_library(dm-X
+      ${X_SRCS}
+      BACKEND dm_X
+      FRAMEBUFFER X24_interface
+      INCLUDES ${CMAKE_CURRENT_SOURCE_DIR}
+      SYSTEM_INCLUDES ${PNG_INCLUDE_DIRS} ${BRLCAD_X11_INCLUDE_DIRS} ${TCL_INCLUDE_PATH} ${TK_INCLUDE_PATH}
+      LIBS libdm libbu PNG::PNG ${TCL_LIBRARY} ${TK_LIBRARY} ${BRLCAD_X11_LIBRARIES}
+      DEFINITIONS FB_USE_INTERNAL_API HAVE_TK
     )
-
-    set_property(SOURCE dm-X.c APPEND PROPERTY COMPILE_DEFINITIONS FB_USE_INTERNAL_API)
-    set_property(SOURCE if_X24.c APPEND PROPERTY COMPILE_DEFINITIONS FB_USE_INTERNAL_API)
-
-    add_definitions(-DDM_PLUGIN)
-
-    dm_plugin_library(dm-X SHARED ${X_SRCS})
-    target_link_libraries(
-      dm-X
-      libdm
-      libbu
-      PNG::PNG
-      ${TCL_LIBRARY}
-      ${TK_LIBRARY}
-      ${BRLCAD_X11_LIBRARIES}
-    )
-    set_property(TARGET dm-X APPEND PROPERTY COMPILE_DEFINITIONS BRLCADBUILD HAVE_CONFIG_H)
-    if(TK_LIBRARY)
-      set_property(TARGET dm-X APPEND PROPERTY COMPILE_DEFINITIONS HAVE_TK)
-    endif(TK_LIBRARY)
-    validate_style(dm-X "${X_SRCS}")
-
-    plugin_setup(dm-X dm)
   endif(TCL_FOUND AND TK_FOUND)
 endif()
 

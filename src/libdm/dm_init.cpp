@@ -26,6 +26,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <initializer_list>
 #include <iterator>
 #include <map>
 #include <mutex>
@@ -42,15 +43,17 @@
 
 #include "./include/backends.h"
 #include "./include/private.h"
+#include "dm_builtin.h"
 
 namespace {
 
-const struct fb *const builtin_framebuffers[] = {
-    &fb_null_interface,
-    &debug_interface,
-    &memory_interface,
-    &stk_interface
-};
+static std::string
+display_key(const struct dm *backend)
+{
+    std::string key(dm_get_name(backend));
+    std::transform(key.begin(), key.end(), key.begin(), [](unsigned char c) { return std::tolower(c); });
+    return key;
+}
 
 struct dm_backend_registry {
     std::map<std::string, const struct dm *> display;
@@ -61,6 +64,8 @@ struct dm_backend_registry {
     dm_backend_registry()
     {
 	/* Built-ins must be ready before a plugin constructor can call back. */
+	for (const auto *backend : builtin_displays)
+	    display[display_key(backend)] = backend;
 	for (const auto *backend : builtin_framebuffers)
 	    framebuffer[fb_get_name(backend)] = backend;
     }
@@ -163,8 +168,7 @@ scan_plugins(struct dm_backend_registry &registry)
 		bu_dlclose(dl_handle);
 		continue;
 	    }
-	    std::string key(dname);
-	    std::transform(key.begin(), key.end(), key.begin(), [](unsigned char c){ return std::tolower(c); });
+	    std::string key = display_key(d);
 	    dm_without_fb = (key == "extgl" || key == "plot" || key == "ps" || key == "tkswrast");
 	    if (registry.display.find(key) != registry.display.end()) {
 		bu_vls_printf(&registry.messages, "Warning - file '%s' provides backend '%s' but that backend has already been loaded, skipping\n", pfile, dname);
