@@ -64,6 +64,7 @@
 #include "bu/opt.h"
 #include "bu/str.h"
 #include "bu/vls.h"
+#include "bu/interrupt.h"
 #include "bn/mat.h"
 #include "vmath.h"
 #include "rt/db4.h"
@@ -120,6 +121,7 @@ struct NameCache {
     NameSet names;
     std::unordered_map<NameSequenceKey, std::map<long long, long long>,
 	NameSequenceKeyHash> numeric_ranges;
+	bool seeded = false;
 };
 
 /* NOTE: avoid using SPH — it is #defined as 11 in rt/db4.h */
@@ -233,6 +235,21 @@ struct CloneState {
  * names already present in the database and names reserved by this
  * operation, so a candidate that was rejected once is not looked up again.
  */
+static void
+clone_seed_name_cache(struct db_i *dbip, NameCache *cache)
+{
+		if(!dbip || !cache || cache->seeded)
+        return;
+
+    struct directory *dp;
+    FOR_ALL_DIRECTORY_START(dp, dbip) {
+        if (dp->d_namep && dp->d_namep[0])
+            cache->names.insert(dp->d_namep);
+    } FOR_ALL_DIRECTORY_END;
+
+    cache->seeded = true;
+}
+
 static bool
 clone_reserve_name(struct db_i *dbip, const std::string& candidate,
 			   NameCache *cache)
@@ -240,7 +257,8 @@ clone_reserve_name(struct db_i *dbip, const std::string& candidate,
     if (!cache)
 	return db_lookup(dbip, candidate.c_str(), LOOKUP_QUIET)
 	    == RT_DIR_NULL;
-
+		if(cache->seeded)
+	return cache->names.insert(candidate).second;
     if (!cache->names.insert(candidate).second)
 	return false;
 
@@ -318,6 +336,16 @@ clone_reserve_numeric_name(struct db_i *dbip, const std::string& prefix,
 	    continue;
 	}
 
+	/* Seeded cache: not present  =>  not in dbip.  Reserve and return
+	 * without calling db_lookup. */
+	if(cache && cache->seeded) {
+			cache->names.insert(candidate);
+			if(ranges) 
+					clone_reserve_numeric_value(*ranges, *value, step);
+			if(result)
+					*result = candidate;
+			return true;
+	}
 	if (cache)
 	    cache->names.insert(candidate);
 	if (!dbip || db_lookup(dbip, candidate.c_str(), LOOKUP_QUIET)
@@ -2472,45 +2500,106 @@ ged_clone_core(struct ged *gedp, int argc, const char *argv[])
 	}
 	state.srcs = new_srcs;
     }
-
-    std::vector<std::string> top_names;
+	size_t expect_lookups = state.n_copies * state.srcs.size();
+  		if (state.pattern != PatternMode::LINEAR) {
+        	size_t grid = (size_t)state.nx * state.ny * state.nz;
+          if (state.pattern == PatternMode::SPHERICAL)
+              grid = (size_t)state.naz * state.nel * state.nr;
+          else if (state.pattern == PatternMode::CYL)
+              grid = (size_t)state.naz * state.nr * state.nh;
+          expect_lookups = grid * state.srcs.size();
+      }
+      if (expect_lookups > 256)
+          clone_seed_name_cache(gedp->dbip, state.name_cachep);
+			
+		std::vector<std::string> top_names;
+		
+    bu_interrupt_suspend();
 
     switch (state.pattern) {
 	case PatternMode::LINEAR: {
-	    if (state.depth == DepthMode::REGIONS) {
-		/* Regions depth in linear mode: copy_regions + apply mat */
-		mat_t mat;
-		MAT_IDN(mat);
+	  if (state.depth == DepthMode::TOP) {
+		state.clones_total = state.n_copies * state.srcs.size();
+		state.clones_done  = 0;
+
+		mat_t base_mat;
+		MAT_IDN(base_mat);
 		if (state.miraxis != W) {
-		    mat[state.miraxis * 5] = -1.0;
-		    mat[3 + state.miraxis * 4] = 2.0 * state.mirpos;
+		    base_mat[state.miraxis * 5] = -1.0;
+		    base_mat[3 + state.miraxis * 4] = 2.0 * state.mirpos;
 		}
-		if (!ZERO(state.trans[W]))
-		    MAT_DELTAS_ADD_VEC(mat, state.trans);
 		if (!ZERO(state.rot[W])) {
 		    mat_t m2, t;
 		    bn_mat_angles(m2, state.rot[X], state.rot[Y], state.rot[Z]);
 		    if (!ZERO(state.rpnt[W])) {
 			mat_t m3;
 			bn_mat_xform_about_pnt(m3, m2, state.rpnt);
-			bn_mat_mul(t, mat, m3);
+			bn_mat_mul(t, base_mat, m3);
 		    } else {
-			bn_mat_mul(t, mat, m2);
+			bn_mat_mul(t, base_mat, m2);
 		    }
-		    MAT_COPY(mat, t);
+		    MAT_COPY(base_mat, t);
 		}
-		state.clones_total = state.srcs.size();
+
+		for (size_t i = 0; i < state.n_copies; i++) {
+		    mat_t mat;
+		    MAT_COPY(mat, base_mat);
+		    if (!ZERO(state.trans[W])) {
+			vect_t tv;
+			VSCALE(tv, state.trans, (fastf_t)(i + 1));
+			MAT_DELTAS_ADD_VEC(mat, tv);
+		    }
+		    for (auto *src : state.srcs) {
+			std::string n = apply_one_position(&state, src, mat);
+			if (!n.empty()) {
+			    top_names.push_back(n);
+			    bu_vls_printf(gedp->ged_result_str, "%s ", n.c_str());
+			    clone_fire_progress(&state, n);
+			}
+		    }
+		}
+		bu_vls_printf(gedp->ged_result_str, " {%s}", bu_vls_cstr(&state.olist));
+	    } else if (state.depth == DepthMode::REGIONS) {
+		state.clones_total = state.n_copies * state.srcs.size();
 		state.clones_done  = 0;
-		for (auto *src : state.srcs) {
-		    std::string n = apply_one_position_regions(&state, src, mat);
-		    if (!n.empty()) {
-			top_names.push_back(n);
-			bu_vls_printf(gedp->ged_result_str, "%s", n.c_str());
-			clone_fire_progress(&state, n);
+
+		mat_t base_mat;
+		MAT_IDN(base_mat);
+		if (state.miraxis != W) {
+		    base_mat[state.miraxis * 5] = -1.0;
+		    base_mat[3 + state.miraxis * 4] = 2.0 * state.mirpos;
+		}
+		if (!ZERO(state.rot[W])) {
+		    mat_t m2, t;
+		    bn_mat_angles(m2, state.rot[X], state.rot[Y], state.rot[Z]);
+		    if (!ZERO(state.rpnt[W])) {
+			mat_t m3;
+			bn_mat_xform_about_pnt(m3, m2, state.rpnt);
+			bn_mat_mul(t, base_mat, m3);
+		    } else {
+			bn_mat_mul(t, base_mat, m2);
+		    }
+		    MAT_COPY(base_mat, t);
+		}
+
+		for (size_t i = 0; i < state.n_copies; i++) {
+		    mat_t mat;
+		    MAT_COPY(mat, base_mat);
+		    if (!ZERO(state.trans[W])) {
+			vect_t tv;
+			VSCALE(tv, state.trans, (fastf_t)(i + 1));
+			MAT_DELTAS_ADD_VEC(mat, tv);
+		    }
+		    for (auto *src : state.srcs) {
+			std::string n = apply_one_position_regions(&state, src, mat);
+			if (!n.empty()) {
+			    top_names.push_back(n);
+			    bu_vls_printf(gedp->ged_result_str, "%s ", n.c_str());
+			    clone_fire_progress(&state, n);
+			}
 		    }
 		}
-		bu_vls_printf(gedp->ged_result_str,
-			     " {%s}", bu_vls_cstr(&state.olist));
+		bu_vls_printf(gedp->ged_result_str, " {%s}", bu_vls_cstr(&state.olist));
 	    } else {
 		state.clones_total = 1;
 		state.clones_done  = 0;
@@ -2542,6 +2631,8 @@ ged_clone_core(struct ged *gedp, int argc, const char *argv[])
 	    break;
     }
 
+    bu_interrupt_restore();
+		
     if (!state.group_name.empty())
 	create_group(&state, top_names);
 
