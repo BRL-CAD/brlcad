@@ -13,15 +13,15 @@ add_custom_command(
   COMMENT "[ENV2C] Scanning for environment variable usage"
 )
 distclean(${ENV_CMD_C})
-set_source_files_properties(env.c PROPERTIES OBJECT_DEPENDS ${ENV_CMD_C})
+add_custom_target(ged_env_cmd DEPENDS ${ENV_CMD_C})
 
 set(PLUGIN_LIBS libged libbu)
 
 ged_plugin_library(ged-env
   env.c
+  DEPENDS ged_env_cmd
   INCLUDES ${CMAKE_CURRENT_BINARY_DIR}
   LIBS ${PLUGIN_LIBS}
-  PLUGIN_ONLY
 )
 
 cmakefiles(
