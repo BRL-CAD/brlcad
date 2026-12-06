@@ -44,10 +44,6 @@
 #  include <sys/sysinfo.h>
 #endif
 
-#ifdef linux
-#  include <sys/stat.h>
-#endif
-
 #if defined(__FreeBSD__) || defined(__OpenBSD__)
 #  include <sys/param.h>
 #  include <sys/sysctl.h>

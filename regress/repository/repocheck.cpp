@@ -118,13 +118,6 @@ ltrim_sv(std::string_view sv)
     return sv.substr(i);
 }
 
-static bool
-is_cmake_comment_line(std::string_view line)
-{
-    std::string_view trimmed = ltrim_sv(line);
-    return (!trimmed.empty() && trimmed[0] == '#');
-}
-
 /* Identifier char test */
 static inline bool
 is_ident_char(char c)
@@ -134,7 +127,7 @@ is_ident_char(char c)
 
 /* Produce sanitized code-only line */
 static std::string
-sanitize_code_line(const std::string &line, bool &in_block_comment)
+sanitize_code_line(const std::string &line, bool &in_block_comment, bool cmake)
 {
     std::string out;
     out.reserve(line.size());
@@ -157,6 +150,9 @@ sanitize_code_line(const std::string &line, bool &in_block_comment)
 	}
 
 	if (!in_string && !in_char) {
+	    if (cmake && c == '#') {
+		break;
+	    }
 	    if (c == '/' && next == '/') {
 		break; // end-of-line comment
 	    }
@@ -814,7 +810,7 @@ scan_file(const RepoConfig &cfg,
 	if (line.empty()) continue;
 
 	// Sanitize once per line for all detection:
-	std::string sanitized = sanitize_code_line(line, in_block_comment);
+	std::string sanitized = sanitize_code_line(line, in_block_comment, fclass == FileClass::Build);
 	if (sanitized.empty())
 	    sanitized.assign(line.size(), ' ');
 
@@ -883,7 +879,8 @@ scan_file(const RepoConfig &cfg,
 
 	// Platform symbols
 	if (check_platform && !any_regex_match(cfg.platform.exemptions, path) && !in_block_comment) {
-	    if (fclass == FileClass::Build && is_cmake_comment_line(line))
+	    // Header paths are not platform conditions, even with angle brackets.
+	    if (fclass != FileClass::Build && !parse_include_target(sanitized).empty())
 		continue;
 	    std::string_view sv = ltrim_sv(sanitized);
 	    bool plausible =
