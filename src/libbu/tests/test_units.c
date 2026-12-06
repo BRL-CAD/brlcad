@@ -111,6 +111,12 @@ test_units_api(void)
 	{"millimeters", "mm", 1.0},
 	{"plural feet", " feet ", 304.8},
 	{"upper-case foot", "FT", 304.8},
+	{"decameter symbol", "Dm", 10000.0},
+	{"megameter symbol", "Mm", 1.0e+9},
+	{"petameter symbol", "Pm", 1.0e+18},
+	{"zettameter symbol", "Zm", 1.0e+24},
+	{"yottameter symbol", "Ym", 1.0e+27},
+	{"upper-case millimeter fallback", "MM", 1.0},
 	{"volume", "cu yards", 764554857.984},
 	{"mass", "KG", 1000.0}
     };
@@ -118,7 +124,9 @@ test_units_api(void)
 	{"bare number", "12", 12.0},
 	{"concatenated", "5ft", 1524.0},
 	{"spaced plural", " 2 feet ", 609.6},
-	{"mixed case", "3.5CM", 35.0}
+	{"mixed case", "3.5CM", 35.0},
+	{"megameter value", "1Mm", 1.0e+9},
+	{"decameter value", "1.5Dm", 15000.0}
     };
     static const double canonical_lengths[] = {1.0, 25.4, 304.8, 1000.0, 1609344.0};
 
