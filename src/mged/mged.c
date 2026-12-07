@@ -3167,7 +3167,7 @@ main(int argc, char *argv[])
 	    if (old_mged_gui) {
 		if (s->startup.dm_type && strlen(s->startup.dm_type) > 0) {
 		    Tcl_SetVar2(s->interp, "mged_default", "dm_type", s->startup.dm_type, TCL_GLOBAL_ONLY);
-		    if (BU_STR_EQUAL(s->startup.dm_type, "tkswrast")) {
+		    if (BU_STR_EQUAL(dm_resolve_type(s->startup.dm_type), "tkswrast")) {
 			bu_vls_printf(&vls, "gui -dt %s -config g", s->startup.dm_type);
 		    } else {
 			bu_vls_printf(&vls, "gui -dt %s", s->startup.dm_type);

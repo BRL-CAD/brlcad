@@ -37,6 +37,7 @@
 #include "bu/dylib.h"
 #include "bu/file.h"
 #include "bu/log.h"
+#include "bu/parse.h"
 #include "bu/ptbl.h"
 #include "bu/str.h"
 #include "bu/vls.h"
@@ -66,6 +67,51 @@ fb_tls_pin_override(void)
 }
 
 
+/* Requests for the X backend stay valid without an X plugin: "X" is then
+ * served by tkswrast drawing the way X did, through the fast wireframe
+ * path and without display lists (X never had them). */
+static const char * const dm_x_type = "x";
+static const char * const dm_x_replacement_type = "tkswrast";
+
+
+/* Map key of the backend that serves a requested type. */
+static std::string
+dm_backend_key(const char *type)
+{
+    std::string key(type ? type : "");
+    std::transform(key.begin(), key.end(), key.begin(), [](unsigned char c) { return std::tolower(c); });
+
+    const auto &backends = dm_backend_map();
+    if (key == dm_x_type && backends.find(key) == backends.end())
+	return dm_x_replacement_type;
+    return key;
+}
+
+
+static void
+dm_configure_x_replacement(struct dm *dmp)
+{
+    struct bu_vls settings = BU_VLS_INIT_ZERO;
+
+    dmp->i->dm_displaylist = 0;
+    bu_vls_strcpy(&settings, "fast_wireframe=1");
+    if (bu_struct_parse(&settings, dm_get_vparse(dmp), (const char *)dm_get_mvars(dmp), NULL) < 0)
+	bu_log("dm_open: unable to enable fast wireframe drawing for X\n");
+    bu_vls_free(&settings);
+}
+
+
+extern "C" const char *
+dm_resolve_type(const char *type)
+{
+    const auto &backends = dm_backend_map();
+    std::map<std::string, const struct dm *>::const_iterator d_it = backends.find(dm_backend_key(type));
+    if (d_it == backends.end())
+	return type;
+    return dm_get_name(d_it->second);
+}
+
+
 extern "C" struct dm *
 dm_open(void *ctx, void *interp, const char *type, int argc, const char *argv[])
 {
@@ -74,8 +120,7 @@ dm_open(void *ctx, void *interp, const char *type, int argc, const char *argv[])
     }
 
     const auto &backends = dm_backend_map();
-    std::string key(type);
-    std::transform(key.begin(), key.end(), key.begin(), [](unsigned char c) { return std::tolower(c); });
+    std::string key = dm_backend_key(type);
     std::map<std::string, const struct dm *>::const_iterator d_it = backends.find(key);
     if (d_it == backends.end()) {
 	return DM_NULL;
@@ -83,6 +128,8 @@ dm_open(void *ctx, void *interp, const char *type, int argc, const char *argv[])
 
     const struct dm *d = d_it->second;
     struct dm *dmp = d->i->dm_open(ctx, interp, argc, argv);
+    if (dmp && !BU_STR_EQUIV(type, key.c_str()))
+	dm_configure_x_replacement(dmp);
     return dmp;
 }
 
@@ -112,6 +159,8 @@ extern "C" const char *
 dm_graphics_system(const char *dmtype)
 {
     const char *ret = NULL;
+
+    dmtype = dm_resolve_type(dmtype);
 
     const auto &backends = dm_backend_map();
     std::map<std::string, const struct dm *>::const_iterator d_it;
@@ -209,9 +258,7 @@ dm_validXType(const char *dpy_string, const char *name)
     }
 
     const auto &backends = dm_backend_map();
-    std::string key(name);
-    std::transform(key.begin(), key.end(), key.begin(), [](unsigned char c) { return std::tolower(c); });
-    std::map<std::string, const struct dm *>::const_iterator d_it = backends.find(key);
+    std::map<std::string, const struct dm *>::const_iterator d_it = backends.find(dm_backend_key(name));
 
     if (d_it == backends.end()) {
 	return 0;
