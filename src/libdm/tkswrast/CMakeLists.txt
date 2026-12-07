@@ -35,9 +35,17 @@ if(BRLCAD_ENABLE_TK)
     # If Tk is using X11, we need the X11 headers/libs as well.  Aqua Tk
     # builds do not need or want these.
     if("${TK_WINDOWING_SYSTEM}" STREQUAL "x11")
-      list(APPEND TKSWRAST_INCLUDE_DIRS ${BRLCAD_X11_INCLUDE_DIRS})
+      list(APPEND TKSWRAST_SYSTEM_INCLUDE_DIRS ${BRLCAD_X11_INCLUDE_DIRS})
       list(APPEND TKSWRAST_LIBS ${BRLCAD_X11_LIBRARIES})
       list(APPEND TKSWRAST_COMPILE_DEFINITIONS TKSWRAST_X11)
+      # MIT-SHM lives in Xext, which FindX11 links with the system X11.
+      if(X11_XShm_FOUND AND NOT BRLCAD_X11_PROVIDER_RESOLVED STREQUAL "XMIN")
+        list(APPEND TKSWRAST_COMPILE_DEFINITIONS TKSWRAST_XSHM)
+      endif()
+    elseif("${TK_WINDOWING_SYSTEM}" STREQUAL "aqua")
+      # Tk's Xlib emulation declares XPutImage and friends only for Aqua
+      # builds that define this.
+      list(APPEND TKSWRAST_COMPILE_DEFINITIONS MAC_OSX_TK)
     endif()
 
     include_directories(${TKSWRAST_INCLUDE_DIRS})
