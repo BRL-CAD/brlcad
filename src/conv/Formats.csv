@@ -5,7 +5,7 @@ CY,Y,,
 ComGeom,Y,Y,GIFT format (several versions)
 DXF,Y,Y,AutoCAD
 ENF,Y,,
-Euclid Ascii,Y,Y,
+Euclid Ascii,N,N,Removed in BRL-CAD 7.30.2 (obsolete format)
 Fastgen,Y,,
 IGES,Y,Y,"old ""common"" format"
 Jack,Y,Y,
