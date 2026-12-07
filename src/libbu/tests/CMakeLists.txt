@@ -332,7 +332,7 @@ endforeach()
 #################################
 #      bu_str_escape testing    #
 #################################
-foreach(num RANGE 1 31)
+foreach(num RANGE 1 40)
   brlcad_add_test(NAME "bu_str_escape_${num}" COMMAND bu_test test_escape 2 "${num}")
 endforeach()
 
