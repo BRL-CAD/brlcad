@@ -217,6 +217,12 @@ DM_EXPORT extern int dm_have_graphics(void);
  * right now would be NULL, Tk or Qt - another eventual possibility is GLFW...) */
 DM_EXPORT extern const char *dm_graphics_system(const char *dmtype);
 
+/* Name of the backend that serves the requested dm type.  This differs from
+ * the request when a type is provided by another backend, such as "X" served
+ * by tkswrast when no X backend is available.  Unknown types are returned
+ * unchanged. */
+DM_EXPORT extern const char *dm_resolve_type(const char *type);
+
 /* functions to make a dm struct hideable - will need to
  * sort these out later */
 
