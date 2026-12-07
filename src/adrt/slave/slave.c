@@ -72,12 +72,22 @@ struct adrt_slave_args {
     int threads;
 };
 
+static int
+adrt_slave_tls_fingerprint_validate(struct bu_vls *msg, const char *fingerprint)
+{
+    if (pkg_tls_fingerprint_valid(fingerprint))
+	return 0;
+    if (msg)
+	bu_vls_printf(msg, "invalid TLS public-key fingerprint\n");
+    return -1;
+}
+
 static const struct bu_arg_option adrt_slave_options[] = {
     BU_ARG_VALUE("I", "ipc", struct adrt_slave_args, worker_address,
 	BU_ARG_VALUE_STRING, BU_ARG_REQUIRED, "address",
 	"Connect through a local libpkg IPC address"),
-    BU_ARG_VALUE("C", "tls-fingerprint", struct adrt_slave_args, tls_fingerprint,
-	BU_ARG_VALUE_STRING, BU_ARG_REQUIRED, "sha256-pin",
+    BU_ARG_VALUE_VALIDATE("C", "tls-fingerprint", struct adrt_slave_args, tls_fingerprint,
+	BU_ARG_VALUE_STRING, adrt_slave_tls_fingerprint_validate, "sha256-pin",
 	"Require TLS with the specified SHA-256 public-key pin"),
     BU_ARG_INTEGER_RANGE("p", "port", struct adrt_slave_args, port,
 	1, 1, 1, 65535, "port", "Set the TCP port"),
@@ -97,10 +107,20 @@ static const struct bu_arg_operand adrt_slave_operands[] = {
     BU_ARG_OPERAND_NULL
 };
 
+static const char * const adrt_slave_ipc_conflicts[] = {
+    "ipc", "tls-fingerprint", NULL
+};
+static const struct bu_arg_constraint adrt_slave_constraints[] = {
+    BU_ARG_CONSTRAINT(BU_ARG_CONSTRAINT_OPTION_CONFLICTS,
+	BU_ARG_CONDITION_ALWAYS, adrt_slave_ipc_conflicts, 0, 0,
+	"TLS cannot be used with local IPC"),
+    BU_ARG_CONSTRAINT_NULL
+};
+
 static const struct bu_arg_schema adrt_slave_schema = BU_ARG_SCHEMA(
     "adrt_slave", "Run an ADRT distributed rendering worker",
     adrt_slave_options, adrt_slave_operands, BU_ARG_PARSE_INTERSPERSED,
-    BU_ARG_SCHEMA_META_HELP(NULL, NULL, NULL, NULL, NULL));
+    BU_ARG_SCHEMA_META_HELP(NULL, adrt_slave_constraints, NULL, NULL, NULL));
 
 static const struct bu_arg_grammar adrt_slave_grammar = {
     &adrt_slave_schema, NULL, NULL
@@ -595,11 +615,6 @@ main(int argc, char **argv)
 	    port = TN_MASTER_PORT;
 	}
     }
-
-    if (args.worker_address && args.tls_fingerprint)
-	bu_exit(EXIT_FAILURE, "TLS cannot be used with local IPC\n");
-    if (args.tls_fingerprint && !pkg_tls_fingerprint_valid(args.tls_fingerprint))
-	bu_exit(EXIT_FAILURE, "invalid TLS public-key fingerprint\n");
 
     adrt_slave(port, host, args.worker_address, args.tls_fingerprint, threads);
 

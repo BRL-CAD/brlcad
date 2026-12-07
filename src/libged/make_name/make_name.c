@@ -125,11 +125,10 @@ static const struct bu_arg_schema_case make_name_schema_cases[] = {
 	make_name_schema_operands, NULL),
     BU_ARG_SCHEMA_CASE_NULL
 };
-static const struct bu_arg_schema make_name_cmd_schema = {
+static const struct bu_arg_schema make_name_cmd_schema = BU_ARG_SCHEMA(
     "make_name", "Generate a unique object name", make_name_schema_options,
 	NULL, BU_ARG_PARSE_OPTIONS_FIRST,
-	BU_ARG_SCHEMA_META_CASES(NULL, NULL, NULL, NULL, make_name_schema_cases)
-};
+	BU_ARG_SCHEMA_META_CASES(NULL, NULL, NULL, NULL, make_name_schema_cases));
 
 static const struct bu_arg_schema *
 make_name_schema(void)

@@ -495,23 +495,20 @@ static const struct bu_arg_operand bot_dump_operands[] = {
 	"BoT object or path (defaults to all BoTs)", "ged.db_path"),
     BU_ARG_OPERAND_NULL
 };
-extern "C" const struct bu_arg_schema ged_bot_dump_schema = {
+extern "C" const struct bu_arg_schema ged_bot_dump_schema = BU_ARG_SCHEMA(
     "bot_dump", "Export BoT geometry", bot_dump_options, bot_dump_operands,
     BU_ARG_PARSE_INTERSPERSED,
-    BU_ARG_SCHEMA_META_HELP(NULL, bot_dump_constraints, NULL, NULL, NULL)
-};
+    BU_ARG_SCHEMA_META_HELP(NULL, bot_dump_constraints, NULL, NULL, NULL));
 /* The direct command keeps its public bot_dump spelling.  The parent tree
  * reuses these executable rows through the canonical child-name view. */
-extern "C" const struct bu_arg_schema ged_bot_dump_subcommand_schema = {
+extern "C" const struct bu_arg_schema ged_bot_dump_subcommand_schema = BU_ARG_SCHEMA(
     "dump", "Export BoT geometry", bot_dump_options, bot_dump_operands,
     BU_ARG_PARSE_INTERSPERSED,
-    BU_ARG_SCHEMA_META_HELP(NULL, bot_dump_constraints, NULL, NULL, NULL)
-};
-extern "C" const struct bu_arg_schema ged_dbot_dump_schema = {
+    BU_ARG_SCHEMA_META_HELP(NULL, bot_dump_constraints, NULL, NULL, NULL));
+extern "C" const struct bu_arg_schema ged_dbot_dump_schema = BU_ARG_SCHEMA(
     "dbot_dump", "Export displayed BoT geometry", bot_dump_options,
     bot_dump_operands, BU_ARG_PARSE_INTERSPERSED,
-    BU_ARG_SCHEMA_META_HELP(NULL, bot_dump_constraints, NULL, NULL, NULL)
-};
+    BU_ARG_SCHEMA_META_HELP(NULL, bot_dump_constraints, NULL, NULL, NULL));
 
 static void
 bot_dump_usage(struct bu_vls *str, const char *cmd)

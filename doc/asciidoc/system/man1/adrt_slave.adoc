@@ -10,7 +10,7 @@ adrt_slave - ADRT distributed ray-tracing rendering worker
 
 // BEGIN GENERATED BU_ARG SYNOPSIS
 [verse]
-*adrt_slave* [*-p* _port_] [*-t* _count_] [*-v*] [_host_]
+*adrt_slave* [*-I* _address_] [*-C* _sha256-pin_] [*-p* _port_] [*-t* _count_] [*-v*] [_host_]
 // END GENERATED BU_ARG SYNOPSIS
 
 [[description]]
@@ -33,6 +33,15 @@ driven by *isst*(1).
 
 [[options]]
 == OPTIONS
+
+*-I* _address_, *--ipc*=_address_::
+  Connect through a local libpkg IPC address instead of TCP. This mode
+  cannot be combined with *--tls-fingerprint*.
+
+*-C* _sha256-pin_, *--tls-fingerprint*=_sha256-pin_::
+  Require TLS and authenticate the dispatcher using its 64-character
+  hexadecimal SHA-256 public-key pin. The dispatcher prints the pin at
+  startup or writes it with *adrt_master --tls-fingerprint-file*.
 
 *-p* _port_, *--port*=_port_::
   Use the given TCP _port_ instead of the protocol default (1980 when

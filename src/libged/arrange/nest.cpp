@@ -104,14 +104,15 @@ struct nest_cli_args {
     const char *orientation = NULL;
     const char *quality = "balanced";
     point_t gravity = {0.0, 0.0, -1.0};
-    std::map<std::string, double> values;
+    /* Keep schema offsets independent of the map implementation layout. */
+    std::map<std::string, double> *values = nullptr;
 };
 
 static int
 parse_value_option(struct bu_vls *msg, const char *arg, void *storage)
 {
     std::map<std::string, double> temporary;
-    auto &values = storage ? *static_cast<std::map<std::string, double> *>(storage) : temporary;
+    auto &values = storage ? **static_cast<std::map<std::string, double> **>(storage) : temporary;
     if (arg && parse_value(arg, values))
         return 0;
     if (msg)
@@ -183,7 +184,9 @@ parse_options(struct ged *gedp, int argc, const char *argv[], NestOptions &optio
             break;
     }
 
+    std::map<std::string, double> values;
     nest_cli_args args;
+    args.values = &values;
     int operand_index = bu_arg_schema_parse_complete(&ged_arrange_nest_schema,
         &args, gedp->ged_result_str, argc - 1, argv + 1);
     if (operand_index < 0)
@@ -209,7 +212,7 @@ parse_options(struct ged *gedp, int argc, const char *argv[], NestOptions &optio
         bu_vls_printf(gedp->ged_result_str, "arrange nest: gravity must be nonzero\n");
         return false;
     }
-    options.values = std::move(args.values);
+    options.values = std::move(values);
     options.output = argv[first_operand++];
     options.container = argv[first_operand++];
     while (first_operand < argc)

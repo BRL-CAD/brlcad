@@ -847,13 +847,17 @@ BU_EXPORT extern int bu_arg_integer_pair_optional_validate(size_t argc,
     {_kind, _condition, _options, _min, _max, _hint}
 #define BU_ARG_CONSTRAINT_NULL {BU_ARG_CONSTRAINT_OPTION_COUNT, BU_ARG_CONDITION_ALWAYS, NULL, 0, 0, NULL}
 /**
- * Compatibility initializers for a schema's operand-group and validation tail.
+ * Compatibility initializers for a schema's operand-group, validation, and
+ * presentation tail.
  * Prefer BU_ARG_SCHEMA with BU_ARG_SCHEMA_META for new native schemas: it
  * makes all independent metadata dimensions visible in one declaration.
  */
-#define BU_ARG_SCHEMA_CONSTRAINTS(_validator, _constraints) NULL, {_validator, _constraints, NULL, NULL, 0, NULL, 0}
-#define BU_ARG_SCHEMA_CONTEXT_VALIDATOR(_validator) NULL, {NULL, NULL, _validator, NULL, 0, NULL, 0}
-#define BU_ARG_SCHEMA_GROUPS(_validator, _constraints, _groups) _groups, {_validator, _constraints, NULL, NULL, 0, NULL, 0}
+#define BU_ARG_SCHEMA_CONSTRAINTS(_validator, _constraints) \
+    BU_ARG_SCHEMA_META(NULL, _constraints, _validator, NULL), NULL
+#define BU_ARG_SCHEMA_CONTEXT_VALIDATOR(_validator) \
+    BU_ARG_SCHEMA_META(NULL, NULL, NULL, _validator), NULL
+#define BU_ARG_SCHEMA_GROUPS(_validator, _constraints, _groups) \
+    BU_ARG_SCHEMA_META(_groups, _constraints, _validator, NULL), NULL
 #define BU_ARG_SCHEMA_META(_groups, _constraints, _validator, _context) \
     _groups, {_validator, _constraints, _context, NULL, 0, NULL, 0}
 #define BU_ARG_SCHEMA_META_CASES(_groups, _constraints, _validator, _context, _cases) \

@@ -144,19 +144,17 @@ static const struct bu_arg_operand bot_exterior_operands[] = {
 	"Optional new BoT name", NULL),
     BU_ARG_OPERAND_NULL
 };
-extern "C" const struct bu_arg_schema ged_bot_exterior_schema = {
+extern "C" const struct bu_arg_schema ged_bot_exterior_schema = BU_ARG_SCHEMA(
     "bot_exterior", "Extract exterior BoT faces", bot_exterior_options,
     bot_exterior_operands, BU_ARG_PARSE_INTERSPERSED,
-    BU_ARG_SCHEMA_META_HELP(NULL, bot_exterior_constraints, NULL, NULL, NULL)
-};
+    BU_ARG_SCHEMA_META_HELP(NULL, bot_exterior_constraints, NULL, NULL, NULL));
 /* The direct command retains its public `bot_exterior` spelling.  The parent
  * tree reuses the same options, operands, and validation through this
  * canonical child-name view rather than duplicating a completion-only table. */
-extern "C" const struct bu_arg_schema ged_bot_exterior_subcommand_schema = {
+extern "C" const struct bu_arg_schema ged_bot_exterior_subcommand_schema = BU_ARG_SCHEMA(
     "exterior", "Extract exterior BoT faces", bot_exterior_options,
     bot_exterior_operands, BU_ARG_PARSE_INTERSPERSED,
-    BU_ARG_SCHEMA_META_HELP(NULL, bot_exterior_constraints, NULL, NULL, NULL)
-};
+    BU_ARG_SCHEMA_META_HELP(NULL, bot_exterior_constraints, NULL, NULL, NULL));
 
 
 /* ======================================================================

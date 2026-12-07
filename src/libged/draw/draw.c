@@ -154,7 +154,7 @@ static const struct bu_arg_operand legacy_draw_operands[] = {
 };
 static const struct bu_arg_schema legacy_draw_schema =
     BU_ARG_SCHEMA("draw", "Draw database objects", legacy_draw_options,
-	legacy_draw_operands, BU_ARG_PARSE_OPTIONS_FIRST, NULL);
+	legacy_draw_operands, BU_ARG_PARSE_OPTIONS_FIRST, BU_ARG_SCHEMA_META(NULL, NULL, NULL, NULL));
 
 /* declare our callbacks used by _ged_drawtrees() */
 static int drawtrees_depth = 0;

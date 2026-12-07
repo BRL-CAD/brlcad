@@ -483,11 +483,10 @@ static const struct bu_arg_operand stat_schema_operands[] = {
 };
 
 
-static const struct bu_arg_schema stat_cmd_schema = {
+static const struct bu_arg_schema stat_cmd_schema = BU_ARG_SCHEMA(
     "stat", "Report tabular database object statistics", stat_schema_options,
     stat_schema_operands, BU_ARG_PARSE_INTERSPERSED,
-    BU_ARG_SCHEMA_META_HELP(NULL, NULL, NULL, NULL, NULL)
-};
+    BU_ARG_SCHEMA_META_HELP(NULL, NULL, NULL, NULL, NULL));
 
 
 static void

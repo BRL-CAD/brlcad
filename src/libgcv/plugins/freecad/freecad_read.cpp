@@ -53,8 +53,8 @@
 #include "bn/mat.h"
 #include "bg/trimesh.h"
 #include "bu/app.h"
+#include "bu/arg.h"
 #include "bu/file.h"
-#include "bu/opt.h"
 #include "bu/path.h"
 #include "bu/process.h"
 #include "gcv/api.h"
@@ -1451,19 +1451,24 @@ struct ReaderOptions {
     const char *python = nullptr;
 };
 
+static const struct bu_arg_option freecad_read_options[] = {
+    BU_ARG_FLAG(NULL, "strict", ReaderOptions, strict, "reject partial geometry imports"),
+    BU_ARG_VALUE(NULL, "recompute", ReaderOptions, python, BU_ARG_VALUE_FILE,
+	BU_ARG_REQUIRED, "PYTHON",
+	"recompute trusted documents using a Python executable that can import FreeCAD"),
+    BU_ARG_OPTION_NULL
+};
+
+static const struct bu_arg_schema freecad_read_schema = BU_ARG_SCHEMA(
+    "freecad-read", "FreeCAD reader options", freecad_read_options, NULL,
+    BU_ARG_PARSE_INTERSPERSED, BU_ARG_SCHEMA_META(NULL, NULL, NULL, NULL));
+
 static void
-create_options(struct bu_opt_desc **descriptions, void **data)
+create_options(const struct bu_arg_schema **schema, void **data)
 {
-    auto reader_options = std::make_unique<ReaderOptions>();
-    const struct bu_opt_desc options[] = {
-	{"", "strict", "", nullptr, &reader_options->strict, "reject partial geometry imports"},
-	{"", "recompute", "PYTHON", bu_opt_str, &reader_options->python,
-	    "recompute trusted documents using a Python executable that can import FreeCAD"},
-	BU_OPT_DESC_NULL
-    };
-    *descriptions = static_cast<struct bu_opt_desc *>(bu_malloc(sizeof(options), "FreeCAD reader options"));
-    std::copy_n(options, sizeof(options) / sizeof(options[0]), *descriptions);
-    *data = reader_options.release();
+    auto reader_options_data = std::make_unique<ReaderOptions>();
+    *schema = &freecad_read_schema;
+    *data = reader_options_data.release();
 }
 
 static void

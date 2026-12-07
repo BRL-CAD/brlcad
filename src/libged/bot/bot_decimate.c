@@ -78,11 +78,10 @@ static const struct bu_arg_constraint bot_decimate_constraints[] = {
 	"-f may not be used with -c, -n, or -e"),
     BU_ARG_CONSTRAINT_NULL
 };
-const struct bu_arg_schema ged_bot_decimate_schema = {
+const struct bu_arg_schema ged_bot_decimate_schema = BU_ARG_SCHEMA(
     "bot_decimate", "Reduce BOT triangle count", bot_decimate_schema_options,
     bot_decimate_schema_operands, BU_ARG_PARSE_OPTIONS_FIRST,
-    BU_ARG_SCHEMA_META_HELP(NULL, bot_decimate_constraints, NULL, NULL, NULL)
-};
+    BU_ARG_SCHEMA_META_HELP(NULL, bot_decimate_constraints, NULL, NULL, NULL));
 
 
 int

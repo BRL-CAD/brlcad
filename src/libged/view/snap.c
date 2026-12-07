@@ -81,11 +81,10 @@ static const struct bu_arg_operand ged_view_snap_operands[] = {
 	"Two screen or three model coordinates", NULL),
     BU_ARG_OPERAND_NULL
 };
-static const struct bu_arg_schema ged_view_snap_schema = {
+static const struct bu_arg_schema ged_view_snap_schema = BU_ARG_SCHEMA(
     "snap", "Snap a point to view elements", ged_view_snap_options,
     ged_view_snap_operands, BU_ARG_PARSE_INTERSPERSED,
-    BU_ARG_SCHEMA_META_HELP(NULL, NULL, ged_view_snap_validate, NULL, NULL)
-};
+    BU_ARG_SCHEMA_META_HELP(NULL, NULL, ged_view_snap_validate, NULL, NULL));
 
 
 static void

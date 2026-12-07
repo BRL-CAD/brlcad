@@ -9,6 +9,7 @@
 
 #include "common.h"
 
+#include <algorithm>
 #include <memory>
 #include <stdexcept>
 #include <string>

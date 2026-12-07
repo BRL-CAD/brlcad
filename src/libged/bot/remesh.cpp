@@ -152,11 +152,10 @@ static const struct bu_arg_schema_case bot_remesh_cases[] = {
 	bot_remesh_operands, NULL),
     BU_ARG_SCHEMA_CASE_NULL
 };
-extern "C" const struct bu_arg_schema ged_bot_remesh_subcommand_schema = {
+extern "C" const struct bu_arg_schema ged_bot_remesh_subcommand_schema = BU_ARG_SCHEMA(
     "remesh", "Create a remeshed version of a BoT", bot_remesh_options,
     NULL, BU_ARG_PARSE_INTERSPERSED,
-    BU_ARG_SCHEMA_META_HELP(NULL, NULL, NULL, NULL, bot_remesh_cases)
-};
+    BU_ARG_SCHEMA_META_HELP(NULL, NULL, NULL, NULL, bot_remesh_cases));
 
 static void
 bot_remesh_usage(struct bu_vls *str, const char *cmd)

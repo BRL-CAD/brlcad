@@ -987,7 +987,7 @@ class QgConsole::pqImplementation :
 	    }
 	    }
 
-	void mousePressEvent(QMouseEvent *e)
+        void mousePressEvent(QMouseEvent *e) override
 	{
 	    clearCompletionState();
 	    QPlainTextEdit::mousePressEvent(e);

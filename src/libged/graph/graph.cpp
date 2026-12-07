@@ -199,11 +199,10 @@ graph_schema_validate(const struct bu_arg_schema *schema, size_t argc,
     return 0;
 }
 
-static const struct bu_arg_schema graph_cmd_schema = {
+static const struct bu_arg_schema graph_cmd_schema = BU_ARG_SCHEMA(
     "graph", "Generate hierarchy graph data or legacy graph positions",
     graph_options, graph_native_operands, BU_ARG_PARSE_INTERSPERSED,
-    BU_ARG_SCHEMA_META_HELP(NULL, NULL, graph_schema_validate, NULL, NULL)
-};
+    BU_ARG_SCHEMA_META_HELP(NULL, NULL, graph_schema_validate, NULL, NULL));
 
 #ifdef HAVE_ADAPTAGRAMS
 

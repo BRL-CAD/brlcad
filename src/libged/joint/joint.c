@@ -2336,10 +2336,57 @@ static const struct bu_arg_option joint_solve_options[] = {
     BU_ARG_OPTION_NULL
 };
 
-static const struct bu_arg_schema joint_accept_schema;
-static const struct bu_arg_schema joint_load_schema;
-static const struct bu_arg_schema joint_reject_schema;
-static const struct bu_arg_schema joint_solve_schema;
+static const struct bu_arg_operand joint_args[] = {
+    BU_ARG_OPERAND("arguments", BU_ARG_VALUE_RAW, 0, BU_ARG_COUNT_UNLIMITED,
+	"Joint-specific arguments", NULL),
+    BU_ARG_OPERAND_NULL
+};
+static const struct bu_arg_operand joint_debug_args[] = {
+    BU_ARG_OPERAND("flags", BU_ARG_VALUE_HEX_INTEGER, 0, 1,
+	"Debugging bit vector", NULL),
+    BU_ARG_OPERAND_NULL
+};
+static const struct bu_arg_operand joint_move_args[] = {
+    BU_ARG_OPERAND("joint", BU_ARG_VALUE_STRING, 1, 1,
+	"Joint name", NULL),
+    BU_ARG_OPERAND("parameter", BU_ARG_VALUE_NUMBER, 1, 6,
+	"One through six joint parameter values", NULL),
+    BU_ARG_OPERAND_NULL
+};
+static const struct bu_arg_operand joint_constraint_args[] = {
+    BU_ARG_OPERAND("constraint", BU_ARG_VALUE_STRING, 0,
+	BU_ARG_COUNT_UNLIMITED, "Constraint names; omit to select all", NULL),
+    BU_ARG_OPERAND_NULL
+};
+static const struct bu_arg_operand joint_file[] = {
+    BU_ARG_OPERAND("file", BU_ARG_VALUE_FILE, 1, 1,
+	"Joint definition file", "ged.file_path"),
+    BU_ARG_OPERAND_NULL
+};
+static const struct bu_arg_operand joint_files[] = {
+    BU_ARG_OPERAND("files", BU_ARG_VALUE_FILE, 1, BU_ARG_COUNT_UNLIMITED,
+	"Joint definition files", "ged.file_path"),
+    BU_ARG_OPERAND_NULL
+};
+#define JOINT_SCHEMA(_id, _name, _help, _opts, _ops) \
+    static const struct bu_arg_schema _id##_schema = \
+	BU_ARG_SCHEMA(_name, _help, _opts, _ops, BU_ARG_PARSE_OPTIONS_FIRST, \
+	    BU_ARG_SCHEMA_META(NULL, NULL, NULL, NULL))
+JOINT_SCHEMA(joint_root, "joint", "Load, inspect, solve, and move articulated joints", NULL, NULL);
+JOINT_SCHEMA(joint_help, "?", "List joint commands", NULL, joint_args);
+JOINT_SCHEMA(joint_accept, "accept", "Accept joint moves", joint_mesh_options, joint_args);
+JOINT_SCHEMA(joint_debug, "debug", "Query or set joint debugging", NULL, joint_debug_args);
+JOINT_SCHEMA(joint_usage, "help", "Print joint command help", NULL, joint_args);
+JOINT_SCHEMA(joint_holds, "holds", "List constraints", NULL, joint_args);
+JOINT_SCHEMA(joint_list, "list", "List joints", NULL, joint_args);
+JOINT_SCHEMA(joint_load, "load", "Load joint definitions", joint_load_options, joint_files);
+JOINT_SCHEMA(joint_mesh, "mesh", "Build the grip mesh", NULL, NULL);
+JOINT_SCHEMA(joint_move, "move", "Adjust a joint", NULL, joint_move_args);
+JOINT_SCHEMA(joint_reject, "reject", "Reject joint motions", joint_mesh_options, joint_args);
+JOINT_SCHEMA(joint_save, "save", "Save joint definitions", NULL, joint_file);
+JOINT_SCHEMA(joint_solve, "solve", "Solve constraints", joint_solve_options, joint_constraint_args);
+JOINT_SCHEMA(joint_unload, "unload", "Unload joint definitions", NULL, NULL);
+#undef JOINT_SCHEMA
 
 static int
 joint_load(struct ged *gedp, int argc, const char *argv[])
@@ -3620,57 +3667,7 @@ struct funtab joint_tab[] = {
 };
 
 #include "../include/plugin.h"
-static const struct bu_arg_operand joint_args[] = {
-    BU_ARG_OPERAND("arguments", BU_ARG_VALUE_RAW, 0, BU_ARG_COUNT_UNLIMITED,
-	"Joint-specific arguments", NULL),
-    BU_ARG_OPERAND_NULL
-};
-static const struct bu_arg_operand joint_debug_args[] = {
-    BU_ARG_OPERAND("flags", BU_ARG_VALUE_HEX_INTEGER, 0, 1,
-	"Debugging bit vector", NULL),
-    BU_ARG_OPERAND_NULL
-};
-static const struct bu_arg_operand joint_move_args[] = {
-    BU_ARG_OPERAND("joint", BU_ARG_VALUE_STRING, 1, 1,
-	"Joint name", NULL),
-    BU_ARG_OPERAND("parameter", BU_ARG_VALUE_NUMBER, 1, 6,
-	"One through six joint parameter values", NULL),
-    BU_ARG_OPERAND_NULL
-};
-static const struct bu_arg_operand joint_constraint_args[] = {
-    BU_ARG_OPERAND("constraint", BU_ARG_VALUE_STRING, 0,
-	BU_ARG_COUNT_UNLIMITED, "Constraint names; omit to select all", NULL),
-    BU_ARG_OPERAND_NULL
-};
-static const struct bu_arg_operand joint_file[] = {
-    BU_ARG_OPERAND("file", BU_ARG_VALUE_FILE, 1, 1,
-	"Joint definition file", "ged.file_path"),
-    BU_ARG_OPERAND_NULL
-};
-static const struct bu_arg_operand joint_files[] = {
-    BU_ARG_OPERAND("files", BU_ARG_VALUE_FILE, 1, BU_ARG_COUNT_UNLIMITED,
-	"Joint definition files", "ged.file_path"),
-    BU_ARG_OPERAND_NULL
-};
-#define JOINT_SCHEMA(_id, _name, _help, _opts, _ops) \
-    static const struct bu_arg_schema _id##_schema = \
-	BU_ARG_SCHEMA(_name, _help, _opts, _ops, BU_ARG_PARSE_OPTIONS_FIRST, \
-	    BU_ARG_SCHEMA_META(NULL, NULL, NULL, NULL))
-JOINT_SCHEMA(joint_root, "joint", "Load, inspect, solve, and move articulated joints", NULL, NULL);
-JOINT_SCHEMA(joint_help, "?", "List joint commands", NULL, joint_args);
-JOINT_SCHEMA(joint_accept, "accept", "Accept joint moves", joint_mesh_options, joint_args);
-JOINT_SCHEMA(joint_debug, "debug", "Query or set joint debugging", NULL, joint_debug_args);
-JOINT_SCHEMA(joint_usage, "help", "Print joint command help", NULL, joint_args);
-JOINT_SCHEMA(joint_holds, "holds", "List constraints", NULL, joint_args);
-JOINT_SCHEMA(joint_list, "list", "List joints", NULL, joint_args);
-JOINT_SCHEMA(joint_load, "load", "Load joint definitions", joint_load_options, joint_files);
-JOINT_SCHEMA(joint_mesh, "mesh", "Build the grip mesh", NULL, NULL);
-JOINT_SCHEMA(joint_move, "move", "Adjust a joint", NULL, joint_move_args);
-JOINT_SCHEMA(joint_reject, "reject", "Reject joint motions", joint_mesh_options, joint_args);
-JOINT_SCHEMA(joint_save, "save", "Save joint definitions", NULL, joint_file);
-JOINT_SCHEMA(joint_solve, "solve", "Solve constraints", joint_solve_options, joint_constraint_args);
-JOINT_SCHEMA(joint_unload, "unload", "Unload joint definitions", NULL, NULL);
-#undef JOINT_SCHEMA
+
 
 static const struct bu_arg_tree_node joint_subcommands[] = {
     BU_ARG_TREE_NODE(&joint_help_schema, NULL, NULL, BU_ARG_TREE_CHILD_AFTER_OPTIONS, NULL),

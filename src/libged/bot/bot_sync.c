@@ -49,11 +49,10 @@ static const struct bu_arg_operand bot_sync_operands[] = {
 	"BoT object to synchronize", "ged.db_object"),
     BU_ARG_OPERAND_NULL
 };
-const struct bu_arg_schema ged_bot_sync_schema = {
+const struct bu_arg_schema ged_bot_sync_schema = BU_ARG_SCHEMA(
     "bot_sync", "Synchronize BoT orientation", bot_sync_options,
     bot_sync_operands, BU_ARG_PARSE_INTERSPERSED,
-    BU_ARG_SCHEMA_META_HELP(NULL, NULL, NULL, NULL, NULL)
-};
+    BU_ARG_SCHEMA_META_HELP(NULL, NULL, NULL, NULL, NULL));
 
 static void
 bot_sync_usage(struct bu_vls *result, const char *cmd)

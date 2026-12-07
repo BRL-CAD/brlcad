@@ -57,21 +57,18 @@ static const struct bu_arg_operand find_bot_operands[] = {
 	"Packed view-space XYZ coordinate", "ged.vector"),
     BU_ARG_OPERAND_NULL
 };
-const struct bu_arg_schema ged_get_bot_edges_schema = {
+const struct bu_arg_schema ged_get_bot_edges_schema = BU_ARG_SCHEMA(
     "get_bot_edges", "List BoT edges", edbot_help_options,
     get_bot_edges_operands, BU_ARG_PARSE_INTERSPERSED,
-    BU_ARG_SCHEMA_META_HELP(NULL, NULL, NULL, NULL, NULL)
-};
-const struct bu_arg_schema ged_find_bot_edge_schema = {
+    BU_ARG_SCHEMA_META_HELP(NULL, NULL, NULL, NULL, NULL));
+const struct bu_arg_schema ged_find_bot_edge_schema = BU_ARG_SCHEMA(
     "find_bot_edge", "Find the nearest BoT edge", edbot_help_options,
     find_bot_operands, BU_ARG_PARSE_INTERSPERSED,
-    BU_ARG_SCHEMA_META_HELP(NULL, NULL, NULL, NULL, NULL)
-};
-const struct bu_arg_schema ged_find_bot_pnt_schema = {
+    BU_ARG_SCHEMA_META_HELP(NULL, NULL, NULL, NULL, NULL));
+const struct bu_arg_schema ged_find_bot_pnt_schema = BU_ARG_SCHEMA(
     "find_bot_pnt", "Find the nearest BoT vertex", edbot_help_options,
     find_bot_operands, BU_ARG_PARSE_INTERSPERSED,
-    BU_ARG_SCHEMA_META_HELP(NULL, NULL, NULL, NULL, NULL)
-};
+    BU_ARG_SCHEMA_META_HELP(NULL, NULL, NULL, NULL, NULL));
 
 struct edbot_move_args {
     int relative;

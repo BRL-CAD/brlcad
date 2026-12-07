@@ -1133,7 +1133,8 @@ main(int argc, const char **argv)
     //gs.get()->l->EnableMultiLine();
 
     // If we're handling commands from stdin, we want an empty prompt
-    std::string p = (bu_file_is_terminal(stdin)) ? std::string(DEFAULT_GSH_PROMPT) : std::string("");
+    const bool interactive = bu_file_is_terminal(stdin) != 0;
+    std::string p = interactive ? std::string(DEFAULT_GSH_PROMPT) : std::string("");
     gs.get()->l->SetPrompt(p);
 
     if (gsh_color_debug()) {
@@ -1142,14 +1143,14 @@ main(int argc, const char **argv)
 	const char *no_color = getenv("NO_COLOR");
 	fprintf(stderr,
 		"gsh color diagnostics: interactive=%d TERM=%s COLORTERM=%s NO_COLOR=%s semantic_callbacks=%s\n",
-		bu_interactive() ? 1 : 0,
+		interactive ? 1 : 0,
 		(term && term[0]) ? term : "(unset)",
 		(colorterm && colorterm[0]) ? colorterm : "(unset)",
 		(no_color && no_color[0]) ? no_color : "(unset)",
-		bu_interactive() ? "enabled" : "disabled");
+		interactive ? "enabled" : "disabled");
     }
 
-    if (bu_interactive()) {
+    if (interactive) {
 	GshState *gsp = gs.get();
 	gs.get()->l->SetCompletionCallback([gsp](const char *line, size_t cursor_pos, linenoise::CompletionResult &result) {
 	    struct ged_cmd_completion_result ged_result = GED_CMD_COMPLETION_RESULT_NULL;

@@ -41,7 +41,7 @@ static const struct bu_arg_operand shaded_mode_operands[] = {
 };
 static const struct bu_arg_schema shaded_mode_cmd_schema =
     BU_ARG_SCHEMA("shaded_mode", "Query or set display shading mode", NULL,
-	shaded_mode_operands, BU_ARG_PARSE_OPTIONS_FIRST, NULL);
+	shaded_mode_operands, BU_ARG_PARSE_OPTIONS_FIRST, BU_ARG_SCHEMA_META(NULL, NULL, NULL, NULL));
 
 /*
  * Set/get the shaded mode.

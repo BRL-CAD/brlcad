@@ -631,7 +631,7 @@ static const struct bu_arg_presentation presented_help =
 static const struct bu_arg_schema presented_schema =
     BU_ARG_SCHEMA_PRESENTED("presented", "Presentation metadata fixture",
 	presented_options, NULL, BU_ARG_PARSE_OPTIONS_FIRST,
-	BU_ARG_SCHEMA_CONSTRAINTS(NULL, NULL), &presented_help);
+	BU_ARG_SCHEMA_META(NULL, NULL, NULL, NULL), &presented_help);
 
 static int
 packed_quaternion_validate(struct bu_vls *UNUSED(msg), const char *arg)
@@ -802,7 +802,7 @@ test_leading_options(void)
 
     for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
 	const char *args[MAX_ARGS];
-	struct leading_args parsed = {0};
+	struct leading_args parsed = {0, NULL, 0, {0, 0, 0}};
 	const vect_t expected_vector = {1, 2, 3};
 	struct bu_vls msgs = BU_VLS_INIT_ZERO;
 	int argc = 0;

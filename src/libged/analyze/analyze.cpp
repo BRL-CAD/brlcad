@@ -235,36 +235,30 @@ static const struct bu_arg_operand analyze_boolean_operands[] = {
 	"Objects to combine", "ged.db_object"),
     BU_ARG_OPERAND_NULL
 };
-static const struct bu_arg_schema analyze_root_schema = {
+static const struct bu_arg_schema analyze_root_schema = BU_ARG_SCHEMA(
     "analyze", "Analyze primitives and Boolean combinations", analyze_root_options,
     NULL, BU_ARG_PARSE_OPTIONS_FIRST,
-    BU_ARG_SCHEMA_META_HELP(NULL, NULL, NULL, NULL, NULL)
-};
-static const struct bu_arg_schema analyze_implicit_summary_schema = {
+    BU_ARG_SCHEMA_META_HELP(NULL, NULL, NULL, NULL, NULL));
+static const struct bu_arg_schema analyze_implicit_summary_schema = BU_ARG_SCHEMA(
     "analyze", "Summarize object properties", analyze_root_options,
     analyze_object_operands, BU_ARG_PARSE_OPTIONS_FIRST,
-    BU_ARG_SCHEMA_META_HELP(NULL, NULL, NULL, NULL, NULL)
-};
-static const struct bu_arg_schema analyze_summarize_schema = {
+    BU_ARG_SCHEMA_META_HELP(NULL, NULL, NULL, NULL, NULL));
+static const struct bu_arg_schema analyze_summarize_schema = BU_ARG_SCHEMA(
     "summarize", "Summarize object properties", analyze_child_help_options,
     analyze_object_operands, BU_ARG_PARSE_OPTIONS_FIRST,
-    BU_ARG_SCHEMA_META_HELP(NULL, NULL, NULL, NULL, NULL)
-};
-static const struct bu_arg_schema analyze_inside_schema = {
+    BU_ARG_SCHEMA_META_HELP(NULL, NULL, NULL, NULL, NULL));
+static const struct bu_arg_schema analyze_inside_schema = BU_ARG_SCHEMA(
     "inside", "Test whether a point is inside an object", analyze_child_help_options,
     analyze_inside_operands, BU_ARG_PARSE_OPTIONS_FIRST,
-    BU_ARG_SCHEMA_META_HELP(NULL, NULL, NULL, NULL, NULL)
-};
-static const struct bu_arg_schema analyze_intersect_schema = {
+    BU_ARG_SCHEMA_META_HELP(NULL, NULL, NULL, NULL, NULL));
+static const struct bu_arg_schema analyze_intersect_schema = BU_ARG_SCHEMA(
     "intersect", "Intersect objects", analyze_boolean_options,
     analyze_boolean_operands, BU_ARG_PARSE_INTERSPERSED,
-    BU_ARG_SCHEMA_META_HELP(NULL, NULL, NULL, NULL, NULL)
-};
-static const struct bu_arg_schema analyze_subtract_schema = {
+    BU_ARG_SCHEMA_META_HELP(NULL, NULL, NULL, NULL, NULL));
+static const struct bu_arg_schema analyze_subtract_schema = BU_ARG_SCHEMA(
     "subtract", "Subtract objects", analyze_boolean_options,
     analyze_boolean_operands, BU_ARG_PARSE_INTERSPERSED,
-    BU_ARG_SCHEMA_META_HELP(NULL, NULL, NULL, NULL, NULL)
-};
+    BU_ARG_SCHEMA_META_HELP(NULL, NULL, NULL, NULL, NULL));
 
 static void
 analyze_schema_help(struct ged *gedp, const struct bu_arg_schema *schema)

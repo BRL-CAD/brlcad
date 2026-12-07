@@ -1256,8 +1256,8 @@ bu_opt_str(struct bu_vls *msg, size_t argc, const char **argv, void *set_var)
 }
 
 
-int
-bu_opt_vls(struct bu_vls *msg, size_t argc, const char **argv, void *set_var)
+static int
+opt_vls(struct bu_vls *msg, size_t argc, const char **argv, void *set_var)
 {
     struct bu_vls *s_set = (struct bu_vls *)set_var;
 
@@ -1271,6 +1271,13 @@ bu_opt_vls(struct bu_vls *msg, size_t argc, const char **argv, void *set_var)
 	}
     }
     return 1;
+}
+
+
+int
+bu_opt_vls(struct bu_vls *msg, size_t argc, const char **argv, void *set_var)
+{
+    return opt_vls(msg, argc, argv, set_var);
 }
 
 
@@ -1395,7 +1402,7 @@ bu_opt_lang(struct bu_vls *msg, size_t argc, const char **argv, void *l)
     size_t i = 0;
     struct bu_vls *lang = (struct bu_vls *)l;
     if (lang) {
-	int ret = bu_opt_vls(msg, argc, argv, (void *)l);
+	int ret = opt_vls(msg, argc, argv, l);
 	if (ret == -1)
 	    return -1;
 	if (bu_vls_strlen(lang) != 2)

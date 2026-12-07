@@ -10,8 +10,8 @@ facetize - Creates __new_object__ using __old_object__ as a guide, creating an e
 
 // BEGIN GENERATED BU_ARG SYNOPSIS
 [verse]
-*facetize* [*-h*[_all_]] [*-v*]... [*-q*] [*-n*] [*-r*] [*-j* _count_] [*-s* _suffix_]
-         [*--leaves*] [*-p* _prefix_] [*--in-place*] [*--max-time* _seconds_] [*--max-pnts* _count_] [*--resume*]
+*facetize* [*-h*[_all_]] [*-v*]... [*-q*] [*-n*] [*-r*] [*--leaves*] [*-j* _count_] [*-s* _suffix_]
+         [*-p* _prefix_] [*--in-place*] [*--max-time* _seconds_] [*--max-pnts* _count_] [*--resume*]
          [*--methods* _method[,method...]_] [_object_ ...]
 // END GENERATED BU_ARG SYNOPSIS
 

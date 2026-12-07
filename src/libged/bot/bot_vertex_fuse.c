@@ -50,11 +50,10 @@ static const struct bu_arg_operand bot_vertex_fuse_operands[] = {
 	"Source BoT object", "ged.db_object"),
     BU_ARG_OPERAND_NULL
 };
-const struct bu_arg_schema ged_bot_vertex_fuse_schema = {
+const struct bu_arg_schema ged_bot_vertex_fuse_schema = BU_ARG_SCHEMA(
     "bot_vertex_fuse", "Fuse duplicate BoT vertices", bot_vertex_fuse_options,
     bot_vertex_fuse_operands, BU_ARG_PARSE_INTERSPERSED,
-    BU_ARG_SCHEMA_META_HELP(NULL, NULL, NULL, NULL, NULL)
-};
+    BU_ARG_SCHEMA_META_HELP(NULL, NULL, NULL, NULL, NULL));
 
 static void
 bot_vertex_fuse_usage(struct bu_vls *result, const char *cmd)
