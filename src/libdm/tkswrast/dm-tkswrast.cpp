@@ -620,6 +620,10 @@ tkswrast_open(void *ctx, void *vinterp, int argc, const char **argv)
     {
 	struct gl_vars *mvars = (struct gl_vars *)dmp->i->m_vars;
 	if (mvars) {
+	    /* The wrapped swrast enables fast wireframe by default; keep
+	     * the full OpenGL path here unless it is requested. */
+	    mvars->fast_wireframe = 0;
+	    mvars->fast_wireframe_active = 0;
 	    mvars->adaptive_zclip = 1;
 	    mvars->adaptive_zclip_factor = 2.0;
 	    mvars->adaptive_zclip_min = 100.0;

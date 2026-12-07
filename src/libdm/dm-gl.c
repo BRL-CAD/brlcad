@@ -529,6 +529,7 @@ int gl_drawEnd(struct dm *dmp)
  */
 int gl_loadMatrix(struct dm *dmp, fastf_t *mat, int which_eye)
 {
+    struct gl_vars *mvars = (struct gl_vars *)dmp->i->m_vars;
     fastf_t *mptr;
     GLfloat gtmat[16];
 
@@ -561,6 +562,12 @@ int gl_loadMatrix(struct dm *dmp, fastf_t *mat, int which_eye)
 		      (YSTEREO+YOFFSET_LEFT)-(YOFFSET_LEFT)+1);
 	    break;
     }
+
+    /* The fast wireframe path draws without OpenGL and needs the same
+     * transform.  It has no stereo viewport handling, so only a mono
+     * matrix is usable. */
+    MAT_COPY(mvars->loaded_mat, mat);
+    mvars->loaded_mat_valid = (which_eye == 0);
 
     mptr = mat;
 
@@ -822,6 +829,13 @@ int gl_drawVListHiddenLine(struct dm *dmp, register struct bv_vlist *vp)
 
 
 int gl_drawVList(struct dm *dmp, struct bv_vlist *vp)
+{
+    if (gl_fast_drawVList(dmp, vp) == BRLCAD_OK)
+	return BRLCAD_OK;
+    return gl_drawVList_gl(dmp, vp);
+}
+
+int gl_drawVList_gl(struct dm *dmp, struct bv_vlist *vp)
 {
     struct gl_vars *mvars = (struct gl_vars *)dmp->i->m_vars;
     struct bv_vlist *tvp;
@@ -1919,6 +1933,22 @@ void gl_fog_hook(const struct bu_structparse *sdp,
     dm_generic_hook(sdp, name, base, value, data);
 }
 
+/* OSMesa-backed display managers (swrast, and tkswrast which wraps it)
+ * render into a client memory buffer the fast wireframe path can draw
+ * into directly. */
+int
+gl_osmesa_dm(struct dm *dmp)
+{
+    const char *name;
+
+    if (!dmp)
+	return 0;
+    name = dm_get_dm_name(dmp);
+    if (!name)
+	return 0;
+    return (BU_STR_EQUAL(name, "swrast") || BU_STR_EQUAL(name, "tkswrast"));
+}
+
 static void
 gl_fast_wireframe_hook(const struct bu_structparse *sdp,
 	const char *name,
@@ -1931,12 +1961,7 @@ gl_fast_wireframe_hook(const struct bu_structparse *sdp,
 
     dm_generic_hook(sdp, name, base, value, data);
 
-    mvars->fast_wireframe_active = 0;
-    if (!dmp || !dm_get_dm_name(dmp))
-	return;
-
-    if (mvars->fast_wireframe && BU_STR_EQUAL(dm_get_dm_name(dmp), "swrast"))
-	mvars->fast_wireframe_active = 1;
+    mvars->fast_wireframe_active = (mvars->fast_wireframe && gl_osmesa_dm(dmp)) ? 1 : 0;
 }
 
 

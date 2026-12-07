@@ -339,7 +339,7 @@ swrast_open(void *ctx, void *UNUSED(interp), int argc, const char **argv)
     }
 
     /* Lines will be solid when stippling disabled, dashed when enabled*/
-    glLineStipple(1, 0xCF33);
+    glLineStipple(1, DMGL_DASHED_LINE_STIPPLE);
     glDisable(GL_LINE_STIPPLE);
 
     backgnd[0] = backgnd[1] = backgnd[2] = backgnd[3] = 0.0;

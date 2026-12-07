@@ -106,6 +106,12 @@ struct gl_internal_vars {
     float backDiffuseColorLight[4];
 };
 
+/* Line stipple patterns (factor 1).  Software paths that draw lines
+ * without OpenGL use the same patterns so dashed lines match. */
+#define DMGL_SOLID_LINE_STIPPLE 0xFFFF
+#define DMGL_DASHED_LINE_STIPPLE 0xCF33
+#define DMGL_STIPPLE_BITS_MASK 0xF
+
 struct gl_vars {
     struct dm *this_dm;
     struct bu_hash_tbl *texture_cache;
@@ -115,6 +121,8 @@ struct gl_vars {
     int lighting_on;
     int fast_wireframe;
     int fast_wireframe_active;
+    mat_t loaded_mat;		/* last non-stereo gl_loadMatrix input */
+    int loaded_mat_valid;
     int transparency_on;
     int fastfog;
     double fogdensity;
@@ -164,6 +172,9 @@ DMGL_EXPORT extern int gl_drawPoints3D(struct dm *dmp, int npoints, point_t *poi
 DMGL_EXPORT extern int gl_drawVList(struct dm *dmp, struct bv_vlist *vp);
 DMGL_EXPORT extern int gl_drawVListHiddenLine(struct dm *dmp, struct bv_vlist *vp);
 DMGL_EXPORT extern int gl_draw_obj(struct dm *dmp, struct bv_scene_obj *s);
+extern int gl_osmesa_dm(struct dm *dmp);
+extern int gl_fast_drawVList(struct dm *dmp, struct bv_vlist *vp);
+extern int gl_drawVList_gl(struct dm *dmp, struct bv_vlist *vp);
 DMGL_EXPORT extern int gl_bind_texture(struct dm *dmp, const struct bv_texture *image);
 DMGL_EXPORT extern void gl_texture_cache_clear(struct dm *dmp, int have_context);
 DMGL_EXPORT extern int gl_draw_data_axes(struct dm *dmp, fastf_t sf,  struct bv_data_axes_state *bndasp);

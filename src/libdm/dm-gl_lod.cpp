@@ -106,7 +106,7 @@ gl_swrast_database_wireframe(struct dm *dmp, struct bv_scene_obj *s)
 static int
 gl_swrast_wireframe_obj(struct dm *dmp, struct bv_scene_obj *s)
 {
-    if (!dmp || !s || !dm_get_dm_name(dmp) || !BU_STR_EQUAL(dm_get_dm_name(dmp), "swrast"))
+    if (!dmp || !s || !gl_osmesa_dm(dmp))
 	return 0;
     if (!(s->s_type_flags & BV_DB_OBJS))
 	return 0;
@@ -125,17 +125,37 @@ swrast_put_pixel_rgba(struct swrast_vars_fast *pv, int w, int h, int x, int y, c
     pix[3] = 255;
 }
 
+/* How lines are painted: colour, a 16-bit OpenGL style stipple pattern
+ * (factor 1, one bit per pixel) and the pixel width.  The pattern position
+ * continues along a line strip, as it does in OpenGL. */
+struct swrast_stroke {
+    const unsigned char *fg;
+    unsigned int stipple;
+    unsigned int stipple_pos;
+    int width;
+};
+
+/* Bresenham line.  Wide lines stamp a span of stroke->width pixels across
+ * the minor axis at each step, which gives the butt-capped wide lines X11
+ * draws with CapButt. */
 static void
-swrast_draw_line_rgba(struct swrast_vars_fast *pv, int w, int h, int x0, int y0, int x1, int y1, const unsigned char *fg)
+swrast_draw_line_rgba(struct swrast_vars_fast *pv, int w, int h, int x0, int y0, int x1, int y1, struct swrast_stroke *stroke)
 {
     int dx = abs(x1 - x0);
     int sx = x0 < x1 ? 1 : -1;
     int dy = -abs(y1 - y0);
     int sy = y0 < y1 ? 1 : -1;
     int err = dx + dy;
+    int span_x = (dx < -dy) ? 1 : 0;
+    int span_y = 1 - span_x;
+    int span_start = -(stroke->width - 1) / 2;
+    int span_end = span_start + stroke->width;
 
     for (;;) {
-	swrast_put_pixel_rgba(pv, w, h, x0, y0, fg);
+	if ((stroke->stipple >> (stroke->stipple_pos++ & DMGL_STIPPLE_BITS_MASK)) & 1) {
+	    for (int o = span_start; o < span_end; o++)
+		swrast_put_pixel_rgba(pv, w, h, x0 + o * span_x, y0 + o * span_y, stroke->fg);
+	}
 	if (x0 == x1 && y0 == y1)
 	    break;
 	int e2 = 2 * err;
@@ -199,13 +219,13 @@ clip_line_to_win(int *x0, int *y0, int *x1, int *y1, int w, int h)
 }
 
 static int
-swrast_drawVList_fast(struct dm *dmp, struct bv_vlist *vp)
+swrast_drawVList_fast(struct dm *dmp, struct bv_vlist *vp, const fastf_t *model2view)
 {
-    if (!dmp || !vp)
+    if (!dmp || !vp || !model2view)
 	return BRLCAD_ERROR;
 
     struct swrast_vars_fast *pv = (struct swrast_vars_fast *)dmp->i->dm_vars.priv_vars;
-    if (!pv || !pv->os_b || !pv->v)
+    if (!pv || !pv->os_b)
 	return BRLCAD_ERROR;
 
     int w = dmp->i->dm_width;
@@ -213,7 +233,7 @@ swrast_drawVList_fast(struct dm *dmp, struct bv_vlist *vp)
     if (w <= 0 || h <= 0)
 	return BRLCAD_ERROR;
 
-    fastf_t *xmat = pv->v->gv_model2view;
+    const fastf_t *xmat = model2view;
     point_t lpnt, pnt;
     int have_lpnt = 0;
     point_t *pt_prev = NULL;
@@ -224,7 +244,11 @@ swrast_drawVList_fast(struct dm *dmp, struct bv_vlist *vp)
     if (delta < SQRT_SMALL_FASTF)
 	delta = SQRT_SMALL_FASTF;
 
-    const unsigned char *fg = dmp->i->dm_fg;
+    struct swrast_stroke stroke;
+    stroke.fg = dmp->i->dm_fg;
+    stroke.stipple = (dmp->i->dm_lineStyle == DM_DASHED_LINE) ? DMGL_DASHED_LINE_STIPPLE : DMGL_SOLID_LINE_STIPPLE;
+    stroke.stipple_pos = 0;
+    stroke.width = (dmp->i->dm_lineWidth > 1) ? dmp->i->dm_lineWidth : 1;
     struct bv_vlist *tvp;
     for (BU_LIST_FOR(tvp, bv_vlist, &vp->l)) {
 	int *cmd = tvp->cmd;
@@ -232,10 +256,8 @@ swrast_drawVList_fast(struct dm *dmp, struct bv_vlist *vp)
 	for (size_t i = 0; i < tvp->nused; i++, cmd++, pt++) {
 	    switch (*cmd) {
 		case BV_VLIST_MODEL_MAT:
-		    xmat = pv->v->gv_model2view;
-		    continue;
 		case BV_VLIST_DISPLAY_MAT:
-		    xmat = pv->v->gv_model2view;
+		    xmat = model2view;
 		    continue;
 		case BV_VLIST_POLY_START:
 		case BV_VLIST_POLY_VERTNORM:
@@ -245,6 +267,7 @@ swrast_drawVList_fast(struct dm *dmp, struct bv_vlist *vp)
 		case BV_VLIST_POLY_MOVE:
 		case BV_VLIST_LINE_MOVE:
 		case BV_VLIST_TRI_MOVE: {
+		    stroke.stipple_pos = 0;
 		    if (dmp->i->dm_perspective > 0) {
 			fastf_t dist = VDOT(*pt, &xmat[12]) + xmat[15];
 			if (dist <= 0.0) {
@@ -298,7 +321,7 @@ swrast_drawVList_fast(struct dm *dmp, struct bv_vlist *vp)
 		    int x1 = GED_TO_Xx(dmp, pnt[0]);
 		    int y1 = GED_TO_Xy(dmp, pnt[1]);
 		    if (clip_line_to_win(&x0, &y0, &x1, &y1, w, h)) {
-			swrast_draw_line_rgba(pv, w, h, x0, y0, x1, y1, fg);
+			swrast_draw_line_rgba(pv, w, h, x0, y0, x1, y1, &stroke);
 		    }
 		    VMOVE(lpnt, pnt);
 		    continue;
@@ -310,6 +333,48 @@ swrast_drawVList_fast(struct dm *dmp, struct bv_vlist *vp)
     }
 
     return BRLCAD_OK;
+}
+
+static const fastf_t *
+swrast_view_model2view(struct dm *dmp)
+{
+    struct swrast_vars_fast *pv = (struct swrast_vars_fast *)dmp->i->dm_vars.priv_vars;
+    return (pv && pv->v) ? pv->v->gv_model2view : NULL;
+}
+
+static bool
+vlist_lines_only(struct bv_vlist *vp)
+{
+    struct bv_vlist *tvp;
+    for (BU_LIST_FOR(tvp, bv_vlist, &vp->l)) {
+	for (size_t i = 0; i < tvp->nused; i++) {
+	    if (tvp->cmd[i] != BV_VLIST_LINE_MOVE && tvp->cmd[i] != BV_VLIST_LINE_DRAW)
+		return false;
+	}
+    }
+    return true;
+}
+
+/* Immediate-mode entry used by applications that load their own matrices
+ * (MGED).  Only plain wireframe is drawn here; anything the fast drawer
+ * cannot reproduce (points, polygons, stereo, or a
+ * display list being compiled) is left to the OpenGL path. */
+int
+gl_fast_drawVList(struct dm *dmp, struct bv_vlist *vp)
+{
+    struct gl_vars *mvars = (struct gl_vars *)dmp->i->m_vars;
+    if (!mvars || !mvars->fast_wireframe_active || !mvars->loaded_mat_valid)
+	return BRLCAD_ERROR;
+
+    GLint compiling_list = 0;
+    glGetIntegerv(GL_LIST_INDEX, &compiling_list);
+    if (compiling_list)
+	return BRLCAD_ERROR;
+
+    if (!vlist_lines_only(vp))
+	return BRLCAD_ERROR;
+
+    return swrast_drawVList_fast(dmp, vp, mvars->loaded_mat);
 }
 
 static void
@@ -690,7 +755,7 @@ int gl_draw_obj(struct dm *dmp, struct bv_scene_obj *s)
 		glColor3ub((GLubyte)fg[0], (GLubyte)fg[1], (GLubyte)fg[2]);
 		restoreLighting = 1;
 	    }
-	    if (gl_swrast_database_wireframe(dmp, s) && swrast_drawVList_fast(dmp, (struct bv_vlist *)&s->s_vlist) == BRLCAD_OK) {
+	    if (gl_swrast_database_wireframe(dmp, s) && swrast_drawVList_fast(dmp, (struct bv_vlist *)&s->s_vlist, swrast_view_model2view(dmp)) == BRLCAD_OK) {
 		if (restoreLighting)
 		    glEnable(GL_LIGHTING);
 		return BRLCAD_OK;
@@ -704,7 +769,8 @@ int gl_draw_obj(struct dm *dmp, struct bv_scene_obj *s)
 	if (s->s_os->s_dmode == 4) {
 	    dm_draw_vlist_hidden_line(dmp, (struct bv_vlist *)&s->s_vlist);
 	} else {
-	    dm_draw_vlist(dmp, (struct bv_vlist *)&s->s_vlist);
+	    /* The fast path for this route is decided above per object. */
+	    gl_drawVList_gl(dmp, (struct bv_vlist *)&s->s_vlist);
 	}
 	if (restoreShadeModel)
 	    glShadeModel((GLenum)originalShadeModel);
