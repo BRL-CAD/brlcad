@@ -68,8 +68,7 @@ cmakefiles(${include_misc})
 # ensure they include what is needed to resolve any symbols defined in the
 # public API.
 
-# Note: don't know how to do this on Windows - skip with Visual Studio
-if(DEFINED BRLCAD_HDR_CHECK AND NOT MSVC)
+if(BRLCAD_HDR_CHECK)
   add_custom_target(check-headers)
   set_target_properties(check-headers PROPERTIES FOLDER "BRL-CAD Header Checks")
 
@@ -77,25 +76,19 @@ if(DEFINED BRLCAD_HDR_CHECK AND NOT MSVC)
 
   foreach(hdrfile ${hdrfiles})
     if(NOT "${hdrfile}" STREQUAL "RtServerImpl.h")
-      string(REPLACE "-" "_" STMPFILE "${hdrfile}")
-      string(REPLACE "." "_" STMPFILE "${STMPFILE}")
-      string(REPLACE "/" "_" STMPFILE "${STMPFILE}")
-
-      add_custom_command(
-        OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/${STMPFILE}.stamp
-        COMMAND
-          ${CMAKE_CXX_COMPILER} -I${CMAKE_SOURCE_DIR}/include -I${CMAKE_BINARY_DIR}/include -fsyntax-only -Wall -Wextra
-          -Wno-deprecated ${CMAKE_CURRENT_SOURCE_DIR}/${hdrfile}
-        COMMAND ${CMAKE_COMMAND} -E touch ${CMAKE_CURRENT_BINARY_DIR}/${STMPFILE}.stamp
-        DEPENDS ${hdrfile}
+      string(MAKE_C_IDENTIFIER "${hdrfile}" header_name)
+      set(header_source "${CMAKE_CURRENT_BINARY_DIR}/CMakeFiles/header-checks/${header_name}.cpp")
+      file(GENERATE OUTPUT "${header_source}" CONTENT "#include \"${hdrfile}\"\n")
+      add_library(${header_name}-check OBJECT EXCLUDE_FROM_ALL "${header_source}")
+      target_include_directories(${header_name}-check PRIVATE
+        ${CMAKE_SOURCE_DIR}/include ${CMAKE_BINARY_DIR}/include
       )
-      add_custom_target(${STMPFILE}-check DEPENDS ${CMAKE_CURRENT_BINARY_DIR}/${STMPFILE}.stamp)
-      set_target_properties(${STMPFILE}-check PROPERTIES FOLDER "BRL-CAD Header Checks")
+      set_target_properties(${header_name}-check PROPERTIES FOLDER "BRL-CAD Header Checks")
 
-      add_dependencies(check-headers ${STMPFILE}-check)
+      add_dependencies(check-headers ${header_name}-check)
     endif(NOT "${hdrfile}" STREQUAL "RtServerImpl.h")
   endforeach(hdrfile ${hdrfiles})
-endif(DEFINED BRLCAD_HDR_CHECK AND NOT MSVC)
+endif()
 
 # Local Variables:
 # tab-width: 8

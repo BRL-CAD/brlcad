@@ -79,10 +79,10 @@ extern "C" {
 /*
  * The following five functions are the lowest tier API and will work IFF one
  * of these flags is set:
- * HAVE_CONIO_H         use Windows console IO
- * HAVE_TERMIOS_H	use POXIX termios and tcsetattr() call with XOPEN flags
- * SYSV			use SysV Rel3 termio and TCSETA ioctl
- * BSD			use Version 7 / BSD sgttyb and TIOCSETP ioctl
+ * HAVE_CONIO_H        use Windows console IO
+ * HAVE_TERMIOS_H      use POSIX termios and tcsetattr()
+ * HAVE_WORKING_TERMIO use termio and TCSETA ioctl
+ * HAVE_WORKING_SGTTY  use sgttyb and TIOCSETP ioctl
  */
 void clr_Echo(int fd);
 void reset_Tty(int fd);
@@ -167,72 +167,32 @@ void        termio_debug_shutdown(void);
 
 #include "bio.h"
 
-/*
- * This file will work IFF one of these three flags is set:
- * HAVE_CONIO_H         use Windows console IO
- * HAVE_TERMIOS_H	use POXIX termios and tcsetattr() call with XOPEN flags
- * SYSV			use SysV Rel3 termio and TCSETA ioctl
- * BSD			use Version 7 / BSD sgttyb and TIOCSETP ioctl
- */
-
 #include <string.h>
-#if defined(HAVE_MEMORY_H)
-#  include <memory.h>
-#endif
 
 #if defined(HAVE_TERMIOS_H)
-#  undef SYSV
-#  undef BSD
+#  define LIBTERMIO_USE_TERMIOS 1
 #  include <termios.h>
-
-static struct termios save_tio[FOPEN_MAX] = TERMIO_ZERO_INIT;
-static struct termios curr_tio[FOPEN_MAX] = TERMIO_ZERO_INIT;
-
-#else	/* !defined(HAVE_TERMIOS_H) */
-
-#  ifdef SYSV
-#    undef BSD
-#    include <termio.h>
-#    include <memory.h>
-static struct termio save_tio[FOPEN_MAX] = TERMIO_ZERO_INIT;
-static struct termio curr_tio[FOPEN_MAX] = TERMIO_ZERO_INIT;
-#  endif /* SYSV */
-
-#  ifdef BSD
-#    undef SYSV
-#    include <sys/ioctl.h>
-
-static struct sgttyb save_tio[FOPEN_MAX] = TERMIO_ZERO_INIT;
-static struct sgttyb curr_tio[FOPEN_MAX] = TERMIO_ZERO_INIT;
-#  endif /* BSD */
-
-#endif /* HAVE_TERMIOS_H */
-
-#if defined(HAVE_CONIO_H)
-#  include <conio.h>
-/* array of unused function pointers, but created for consistency */
-static int (*save_tio[FOPEN_MAX])(void) = TERMIO_ZERO_INIT;
-static int (*curr_tio[FOPEN_MAX])(void) = TERMIO_ZERO_INIT;
-#endif
-
-
-static void
-copy_Tio(
-#if defined(BSD)
-	struct sgttyb *to, struct sgttyb *from
-#elif defined(SYSV)
-	struct termio *to, struct termio *from
-#elif defined(HAVE_TERMIOS_H)
-	struct termios *to, struct termios*from
+typedef struct termios termio_state_t;
+#elif defined(HAVE_WORKING_TERMIO)
+#  define LIBTERMIO_USE_TERMIO 1
+#  include <termio.h>
+#  include <sys/ioctl.h>
+typedef struct termio termio_state_t;
+#elif defined(HAVE_WORKING_SGTTY)
+#  define LIBTERMIO_USE_SGTTY 1
+#  include <sgtty.h>
+#  include <sys/ioctl.h>
+typedef struct sgttyb termio_state_t;
 #elif defined(HAVE_CONIO_H)
-	int (**to)(), int (**from)()
+#  define LIBTERMIO_USE_CONIO 1
+#  include <conio.h>
+typedef int (*termio_state_t)(void);
+#else
+#  error "No supported terminal I/O API"
 #endif
-	)
-{
-    if (to && from)
-	(void)memcpy((char *) to, (char *) from, sizeof(*from));
-    return;
-}
+
+static termio_state_t save_tio[FOPEN_MAX] = TERMIO_ZERO_INIT;
+static termio_state_t curr_tio[FOPEN_MAX] = TERMIO_ZERO_INIT;
 
 
 /*
@@ -241,19 +201,19 @@ copy_Tio(
 void
 clr_Echo(int fd)
 {
-#ifdef BSD
+#ifdef LIBTERMIO_USE_SGTTY
     curr_tio[fd].sg_flags &= ~ECHO;		/* Echo mode OFF.	*/
     (void) ioctl(fd, TIOCSETP, &curr_tio[fd]);
 #endif
-#ifdef SYSV
+#ifdef LIBTERMIO_USE_TERMIO
     curr_tio[fd].c_lflag &= ~ECHO;		/* Echo mode OFF.	*/
     (void) ioctl(fd, TCSETA, &curr_tio[fd]);
 #endif
-#ifdef HAVE_TERMIOS_H
+#ifdef LIBTERMIO_USE_TERMIOS
     curr_tio[fd].c_lflag &= ~ECHO;		/* Echo mode OFF.	*/
     (void)tcsetattr(fd, TCSANOW, &curr_tio[fd]);
 #endif
-#ifdef HAVE_CONIO_H
+#ifdef LIBTERMIO_USE_CONIO
     (void)fd;
 #endif
     return;
@@ -266,18 +226,18 @@ clr_Echo(int fd)
 void
 reset_Tty(int fd)
 {
-#ifdef BSD
+#ifdef LIBTERMIO_USE_SGTTY
     (void) ioctl(fd, TIOCSETP, &save_tio[fd]); /* Write setting.		*/
 #endif
-#ifdef SYSV
+#ifdef LIBTERMIO_USE_TERMIO
     (void) ioctl(fd, TCSETA, &save_tio[fd]); /* Write setting.		*/
 #endif
-#ifdef HAVE_TERMIOS_H
+#ifdef LIBTERMIO_USE_TERMIOS
     (void)tcsetattr(fd, TCSAFLUSH, &save_tio[fd]);
 #endif
-#ifdef HAVE_CONIO_H
+#ifdef LIBTERMIO_USE_CONIO
     curr_tio[fd] = save_tio[fd];
- #endif
+#endif
     return;
 }
 
@@ -287,19 +247,16 @@ reset_Tty(int fd)
 void
 save_Tty(int fd)
 {
-#ifdef BSD
+#ifdef LIBTERMIO_USE_SGTTY
     (void) ioctl(fd, TIOCGETP, &save_tio[fd]);
 #endif
-#ifdef SYSV
+#ifdef LIBTERMIO_USE_TERMIO
     (void) ioctl(fd, TCGETA, &save_tio[fd]);
 #endif
-#ifdef HAVE_TERMIOS_H
+#ifdef LIBTERMIO_USE_TERMIOS
     (void)tcgetattr(fd, &save_tio[fd]);
 #endif
-#ifdef HAVE_CONIO_H
-    /* nothing to do, 'cept copy */
-#endif
-    copy_Tio(&curr_tio[fd], &save_tio[fd]);
+    memcpy(&curr_tio[fd], &save_tio[fd], sizeof(curr_tio[fd]));
     return;
 }
 
@@ -309,23 +266,23 @@ save_Tty(int fd)
 void
 set_Cbreak(int fd)
 {
-#ifdef BSD
+#ifdef LIBTERMIO_USE_SGTTY
     curr_tio[fd].sg_flags |= CBREAK;	/* CBREAK mode ON.	*/
     (void) ioctl(fd, TIOCSETP, &curr_tio[fd]);
 #endif
-#ifdef SYSV
+#ifdef LIBTERMIO_USE_TERMIO
     curr_tio[fd].c_lflag &= ~ICANON;	/* Canonical input OFF. */
     curr_tio[fd].c_cc[VMIN] = 1;
     curr_tio[fd].c_cc[VTIME] = 0;
     (void) ioctl(fd, TCSETA, &curr_tio[fd]);
 #endif
-#ifdef HAVE_TERMIOS_H
+#ifdef LIBTERMIO_USE_TERMIOS
     curr_tio[fd].c_lflag &= ~ICANON;	/* Canonical input OFF. */
     curr_tio[fd].c_cc[VMIN] = 1;
     curr_tio[fd].c_cc[VTIME] = 0;
     (void)tcsetattr(fd, TCSANOW, &curr_tio[fd]);
 #endif
-#ifdef HAVE_CONIO_H
+#ifdef LIBTERMIO_USE_CONIO
     (void)fd;
 #endif
     return;
@@ -337,25 +294,25 @@ set_Cbreak(int fd)
 void
 set_Raw(int fd)
 {
-#ifdef BSD
+#ifdef LIBTERMIO_USE_SGTTY
     curr_tio[fd].sg_flags |= RAW;		/* Raw mode ON.		*/
     (void) ioctl(fd, TIOCSETP, &curr_tio[fd]);
 #endif
-#ifdef SYSV
+#ifdef LIBTERMIO_USE_TERMIO
     curr_tio[fd].c_lflag &= ~ICANON;	/* Canonical input OFF. */
     curr_tio[fd].c_lflag &= ~ISIG;		/* Signals OFF.		*/
     curr_tio[fd].c_cc[VMIN] = 1;
     curr_tio[fd].c_cc[VTIME] = 0;
     (void) ioctl(fd, TCSETA, &curr_tio[fd]);
 #endif
-#ifdef HAVE_TERMIOS_H
+#ifdef LIBTERMIO_USE_TERMIOS
     curr_tio[fd].c_lflag &= ~ICANON;	/* Canonical input OFF. */
     curr_tio[fd].c_lflag &= ~ISIG;		/* Signals OFF.		*/
     curr_tio[fd].c_cc[VMIN] = 1;
     curr_tio[fd].c_cc[VTIME] = 0;
     (void)tcsetattr(fd, TCSANOW, &curr_tio[fd]);
 #endif
-#ifdef HAVE_CONIO_H
+#ifdef LIBTERMIO_USE_CONIO
     (void)fd;
 #endif
     return;

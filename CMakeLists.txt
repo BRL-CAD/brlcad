@@ -1321,16 +1321,19 @@ if(HAVE_DEBUGBREAK)
   brlcad_deferred_define("HAVE_DEBUGBREAK 1")
 endif(HAVE_DEBUGBREAK)
 
-# Check whether #pragma fp_contract(off) is accepted without warnings (MSVC only).
-# GCC/Clang only warn about this unknown pragma; the test must be run with
-# -Werror so that unsupported compilers cause the test to fail.
+# An ignored pragma must not be mistaken for control of contraction.
+check_c_compiler_flag("-Werror=unknown-pragmas" BRLCAD_C_WERROR_UNKNOWN_PRAGMAS)
+check_c_compiler_flag("/we4068" BRLCAD_C_ERROR_UNKNOWN_PRAGMAS)
 cmake_push_check_state()
-if(NOT MSVC)
-  set(CMAKE_REQUIRED_FLAGS "-Werror=unknown-pragmas")
+if(BRLCAD_C_WERROR_UNKNOWN_PRAGMAS)
+  string(APPEND CMAKE_REQUIRED_FLAGS " -Werror=unknown-pragmas")
+elseif(BRLCAD_C_ERROR_UNKNOWN_PRAGMAS)
+  string(APPEND CMAKE_REQUIRED_FLAGS " /we4068")
 endif()
 check_c_source_compiles(
   "#pragma fp_contract(off)\nint main(int argc, char *argv[]) { (void)argc; (void)argv; return 0; }"
   HAVE_PRAGMA_FP_CONTRACT
+  FAIL_REGEX "unknown pragma" "ignoring.*pragma" "unrecognized.*pragma"
 )
 cmake_pop_check_state()
 if(HAVE_PRAGMA_FP_CONTRACT)
@@ -2165,13 +2168,9 @@ _brlcad_include_probe(uuid.h HAVE_UUID_H) # for uuid_generate() on BSD
 _brlcad_include_probe(unistd.h HAVE_UNISTD_H)
 _brlcad_include_probe(uuid/uuid.h HAVE_UUID_UUID_H) # for uuid_generate() on Mac & Linux
 
-# Native Windows compilers provide the Win32 API used by the console, file,
-# and timing implementations.
-if(WIN32)
-  _brlcad_include_probe(windows.h HAVE_WINDOWS_H)
-  _brlcad_include_probe(winsock2.h HAVE_WINSOCK2_H)
-  _brlcad_include_probe("winsock2.h;ws2tcpip.h" HAVE_WS2TCPIP_H)
-endif()
+_brlcad_include_probe(windows.h HAVE_WINDOWS_H)
+_brlcad_include_probe(winsock2.h HAVE_WINSOCK2_H)
+_brlcad_include_probe("winsock2.h;ws2tcpip.h" HAVE_WS2TCPIP_H)
 
 # custom sys/sysctl.h test due to BSDisms when compiling
 _brlcad_srccompile_probe(HAVE_SYS_SYSCTL_H
@@ -2194,6 +2193,82 @@ _brlcad_include_probe(termios.h HAVE_TERMIOS_H)
 _brlcad_include_probe(termio.h HAVE_TERMIO_H)
 
 _brlcad_run_probe_batch(INCLUDE_PROBE C_FLAGS "${C_STANDARD_FLAGS}")
+
+# Probe the operations needed by the legacy terminal backends, not just
+# headers that may contain only forward declarations.
+_brlcad_srccompile_probe(HAVE_WORKING_TERMIO [=[
+#include <termio.h>
+#include <sys/ioctl.h>
+int main(void)
+{
+    struct termio state = {0};
+    state.c_lflag &= ~(ECHO | ICANON | ISIG);
+    state.c_cc[VMIN] = 1;
+    state.c_cc[VTIME] = 0;
+    (void)&ioctl;
+    return ioctl(0, TCGETA, &state) + ioctl(0, TCSETA, &state);
+}
+]=] SRCCOMPILE_TERMINAL)
+cmake_push_check_state()
+if(HAVE_SYS_IOCTL_COMPAT_H)
+  list(APPEND CMAKE_REQUIRED_DEFINITIONS "-DHAVE_SYS_IOCTL_COMPAT_H=1")
+endif()
+_brlcad_srccompile_probe(HAVE_WORKING_SGTTY [=[
+#if defined(HAVE_SYS_IOCTL_COMPAT_H)
+#  if defined(__FreeBSD__) && !defined(COMPAT_43TTY)
+#    define COMPAT_43TTY 1
+#  endif
+#  include <sys/ioctl_compat.h>
+#endif
+#include <sgtty.h>
+#include <sys/ioctl.h>
+int main(void)
+{
+    struct sgttyb state = {0};
+    state.sg_flags = (state.sg_flags & ~ECHO) | CBREAK | RAW;
+    (void)&ioctl;
+    return ioctl(0, TIOCGETP, &state) + ioctl(0, TIOCSETP, &state);
+}
+]=] SRCCOMPILE_TERMINAL)
+cmake_pop_check_state()
+_brlcad_run_probe_batch(SRCCOMPILE_TERMINAL C_FLAGS "${C_STANDARD_FLAGS}")
+
+# Preserve the legacy thread backend when POSIX threads are unavailable.
+find_library(SOLARIS_THREAD_LIBRARY NAMES thread)
+mark_as_advanced(SOLARIS_THREAD_LIBRARY)
+cmake_push_check_state()
+if(SOLARIS_THREAD_LIBRARY)
+  list(APPEND CMAKE_REQUIRED_LIBRARIES "${SOLARIS_THREAD_LIBRARY}")
+endif()
+check_c_source_compiles([=[
+#include <thread.h>
+#include <synch.h>
+static void *thread_test(void *arg) { return arg; }
+int main(void)
+{
+    thread_t thread;
+    mutex_t mutex = DEFAULTMUTEX;
+    (void)&thr_setconcurrency;
+    (void)&thr_create;
+    (void)&thr_join;
+    (void)&mutex_init;
+    (void)&mutex_lock;
+    (void)&mutex_unlock;
+    (void)&mutex_destroy;
+    int status = thr_setconcurrency(1);
+    status += thr_create(0, 0, thread_test, 0, 0, &thread);
+    status += thr_join(thread, 0, 0);
+    status += mutex_init(&mutex, USYNC_THREAD, 0);
+    status += mutex_lock(&mutex);
+    status += mutex_unlock(&mutex);
+    status += mutex_destroy(&mutex);
+    return status;
+}
+]=] HAVE_SOLARIS_THREADS)
+cmake_pop_check_state()
+if(HAVE_SOLARIS_THREADS)
+  brlcad_deferred_define("HAVE_SOLARIS_THREADS 1")
+endif()
 
 # C++
 brlcad_include_file_cxx(istream HAVE_ISTREAM)
@@ -2237,7 +2312,7 @@ if(NOT HAVE_SOCKLEN_T)
     brlcad_type_size("socklen_t" "sys/socket.h")
   endif(NOT HAVE_SOCKLEN_T)
 endif(NOT HAVE_SOCKLEN_T)
-if(WIN32 AND NOT HAVE_SOCKLEN_T)
+if(HAVE_WS2TCPIP_H AND NOT HAVE_SOCKLEN_T)
   brlcad_type_size("socklen_t" "winsock2.h;ws2tcpip.h")
 endif()
 
@@ -2361,7 +2436,7 @@ _brlcad_func_probe(FUNC getcwd VAR HAVE_GETCWD)
 _brlcad_func_probe(FUNC getegid VAR HAVE_GETEGID)
 _brlcad_func_probe(FUNC getenv_s VAR HAVE_GETENV_S)
 _brlcad_func_probe(FUNC geteuid VAR HAVE_GETEUID)
-if(WIN32)
+if(HAVE_WS2TCPIP_H)
   set(
     gethostname_decl_test
     "#include <winsock2.h>\n#include <ws2tcpip.h>\nint main(void) { char name[256] = {0}; return gethostname(name, sizeof(name)); }"
@@ -2900,11 +2975,9 @@ endif(HAVE_CXX_LOGB)
 
 #-----------------------------------------------------------------------
 
-if(WIN32)
-  brlcad_function_exists(_fseeki64)
-  brlcad_function_exists(_lseeki64)
-  brlcad_function_exists(_ftelli64)
-endif(WIN32)
+brlcad_function_exists(_fseeki64)
+brlcad_function_exists(_lseeki64)
+brlcad_function_exists(_ftelli64)
 
 # *******************************************************************
 if(BRLCAD_PRINT_MSGS)

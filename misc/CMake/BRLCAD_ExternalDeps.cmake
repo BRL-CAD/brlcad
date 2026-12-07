@@ -2225,16 +2225,7 @@ function(find_package_opengl)
   # Core component is always required
   set(OPENGL_COMPONENTS OpenGL)
 
-  # Check if we are intentionally targeting X11/GLX
-  set(USING_X11 FALSE)
-  if(APPLE AND NOT BRLCAD_ENABLE_AQUA)
-    set(USING_X11 TRUE)
-  elseif(WIN32 AND BRLCAD_ENABLE_X11)
-    set(USING_X11 TRUE)
-  elseif(UNIX AND NOT APPLE)
-    # Linux/BSD default to X11 unless wayland-only (handled by GLX component)
-    set(USING_X11 TRUE)
-  endif()
+  set(USING_X11 ${BRLCAD_ENABLE_X11})
 
   if(USING_X11)
     # If we're trying X11 on Mac, it currently (07/2026) doesn't work reliably
@@ -2289,7 +2280,10 @@ function(find_package_opengl)
     include(CheckIncludeFiles)
     cmake_push_check_state()
     set(CMAKE_REQUIRED_FLAGS "${CMAKE_REQUIRED_FLAGS} ${C_STANDARD_FLAGS}")
-    if(WIN32)
+    # OpenGL detection precedes the general header probes.  Resolve the
+    # Windows prerequisite before choosing the GL header include order.
+    check_include_files(windows.h HAVE_WINDOWS_H)
+    if(HAVE_WINDOWS_H)
       check_include_files("windows.h;GL/gl.h" HAVE_GL_GL_H)
     else()
       check_include_files(GL/gl.h HAVE_GL_GL_H)

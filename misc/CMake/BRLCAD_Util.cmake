@@ -399,13 +399,10 @@ function(generate_dreport)
     set(INSTALL_LINE "Run 'xcodebuild -target install' to begin installation into ${CMAKE_INSTALL_PREFIX}")
     set(BENCHMARK_LINE "Run 'xcodebuild -target benchmark' to run the BRL-CAD Benchmark Suite")
   endif("${CMAKE_GENERATOR}" MATCHES "Xcode")
-  if(MSVC)
-    # slightly misuse the lines for MSVC, since we don't usually do the
-    # install/benchmark routine there. (Benchmarks aren't currently supported
-    # in MSVC anyway.)
+  if(CMAKE_GENERATOR MATCHES "^Visual Studio")
     set(INSTALL_LINE "To build, launch Visual Studio and open ${CMAKE_BINARY_DIR}/BRLCAD.sln")
     set(BENCHMARK_LINE "Build the ALL_BUILD target.  To create packages, build the PACKAGE target")
-  endif(MSVC)
+  endif()
 
   set(
     dreport_src

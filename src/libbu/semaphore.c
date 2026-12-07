@@ -69,9 +69,7 @@ sem_bomb(int eno) {
 /*
  * multithreading support for SunOS 5.X / Solaris 2.x
  */
-#if defined(SUNOS) && SUNOS >= 52
-#  include <sys/unistd.h>
-#  include <thread.h>
+#if defined(BU_SOLARIS_THREADS)
 #  include <synch.h>
 #  define SEMAPHORE_INIT DEFAULTMUTEX
 struct bu_semaphores {
@@ -79,7 +77,7 @@ struct bu_semaphores {
     mutex_t mu;
 };
 
-static mutext_t bu_init_lock = SEMAPHORE_INIT;
+static mutex_t bu_init_lock = SEMAPHORE_INIT;
 #  define DEFINED_BU_SEMAPHORES 1
 
 /*
@@ -189,7 +187,7 @@ bu_semaphore_init(unsigned int nsemaphores)
      * Begin vendor-specific initialization sections.
      */
 
-#  if defined(SUNOS)
+#  if defined(BU_SOLARIS_THREADS)
     if (mutex_lock(&bu_init_lock)) {
 	fprintf(stderr, "bu_semaphore_acquire(): mutex_lock() failed on init lock\n");
 	bu_bomb("fatal semaphore acquisition failure");
@@ -265,7 +263,7 @@ bu_semaphore_free(void)
     unsigned int initialized = semaphore_count();
 
     /* Close out the mutexes already created. */
-#  if defined(SUNOS)
+#  if defined(BU_SOLARIS_THREADS)
     for (i = 0; i < initialized; i++) {
 	if (mutex_destroy(&bu_semaphores[i].mu)) {
 	    fprintf(stderr, "bu_semaphore_free(): mutex_destroy() failed on [%d] of [%d]\n", i+1, initialized);
@@ -307,7 +305,7 @@ bu_semaphore_acquire(unsigned int i)
      * Begin vendor-specific initialization sections.
      */
 
-#  ifdef SUNOS
+#  if defined(BU_SOLARIS_THREADS)
     if (mutex_lock(&bu_semaphores[i].mu)) {
 	fprintf(stderr, "bu_semaphore_acquire(): mutex_lock() failed on [%d]\n", i);
 	bu_bomb("fatal semaphore acquisition failure");
@@ -348,7 +346,7 @@ bu_semaphore_release(unsigned int i)
      * Begin vendor-specific initialization sections.
      */
 
-#  ifdef SUNOS
+#  if defined(BU_SOLARIS_THREADS)
     if (mutex_unlock(&bu_semaphores[i].mu)) {
 	fprintf(stderr, "bu_semaphore_acquire(): mutex_unlock() failed on [%d]\n", i);
 	bu_bomb("fatal semaphore acquisition failure");

@@ -208,6 +208,9 @@ set(
 if(WIN32)
   list(APPEND BU_PRIVATE_LIBS bcrypt)
 endif()
+if(HAVE_SOLARIS_THREADS AND NOT HAVE_PTHREAD_H AND SOLARIS_THREAD_LIBRARY)
+  list(APPEND BU_PRIVATE_LIBS ${SOLARIS_THREAD_LIBRARY})
+endif()
 
 # Include directories needed by libbu users
 set(BU_INCLUDE_DIRS ${BRLCAD_BINARY_DIR}/include ${BRLCAD_SOURCE_DIR}/include)

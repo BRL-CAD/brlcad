@@ -25,6 +25,11 @@
 
 #define BU_SEMAPHORE_MAX 1024
 
+/* Prefer the POSIX backend when both thread APIs are available. */
+#if defined(HAVE_SOLARIS_THREADS) && !defined(HAVE_PTHREAD_H) && !defined(_WIN32)
+#  define BU_SOLARIS_THREADS 1
+#endif
+
 /**
  * Set affinity mask of current thread to the CPU set it is currently
  * running on. If it is not running on any CPUs in the set, it is

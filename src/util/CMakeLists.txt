@@ -1,9 +1,5 @@
 brlcad_find_package(PNG REQUIRED)
 
-if(MSVC)
-  add_definitions(-D_CONSOLE -DIF_WGL)
-endif(MSVC)
-
 if(BRLCAD_ENABLE_TK)
   brlcad_addexec(bombardier bombardier.c "libtclcad;libbu;${TK_LIBRARY};${TCL_LIBRARY}")
   brlcad_addexec(plot3-dm plot3-dm.c "libtclcad;libdm;libbv;libbu;${TK_LIBRARY};${TCL_LIBRARY};${M_LIBRARY}")

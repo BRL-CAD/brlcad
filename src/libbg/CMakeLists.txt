@@ -148,10 +148,7 @@ set(
 
 # Note - libbg_deps is defined by ${BRLCAD_SOURCE_DIR}/src/source_dirs.cmake
 set(BG_PUBLIC_LIBS ${libbg_deps})
-set(BG_PRIVATE_LIBS manifold::manifold)
-if(UNIX)
-  list(APPEND BG_PRIVATE_LIBS pthread dl)
-endif()
+set(BG_PRIVATE_LIBS manifold::manifold Threads::Threads ${CMAKE_DL_LIBS})
 
 set(BG_INCLUDE_DIRS
   ${LMDB_INCLUDE_DIR}

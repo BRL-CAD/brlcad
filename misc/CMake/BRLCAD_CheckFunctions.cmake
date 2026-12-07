@@ -1156,96 +1156,33 @@ int main(void)
 }
 ")
 
-  if(MSVC)
-    set(ALLOCA_IMPL "
-#include <malloc.h>
-#define BRLCAD_ALLOCA(size) _alloca(size)
-")
-    string(CONFIGURE "${ALLOCA_TEST_TEMPLATE}" TEST_SRC @ONLY)
-    cmake_push_check_state()
-    set(CMAKE_REQUIRED_FLAGS "${ALLOCA_REQUIRED_FLAGS}")
-    if(ENABLE_ALL_CXX_COMPILE)
-      check_cxx_source_runs("${TEST_SRC}" HAVE_WORKING_ALLOCA)
-    else()
-      check_c_source_runs("${TEST_SRC}" HAVE_WORKING_ALLOCA)
-    endif()
-    cmake_pop_check_state()
-    if(HAVE_WORKING_ALLOCA)
-      config_h_append(BRLCAD "
-#define HAVE_ALLOCA 1
-#include <malloc.h>
-#define BRLCAD_ALLOCA(size) _alloca(size)
-")
-      return()
-    endif()
-  endif()
+  set(ALLOCA_IMPL_NATIVE "#include <malloc.h>\n#define BRLCAD_ALLOCA(size) _alloca(size)")
+  set(ALLOCA_IMPL_BUILTIN "#define BRLCAD_ALLOCA(size) __builtin_alloca(size)")
+  set(ALLOCA_IMPL_BUILTIN_HEADER "#include <alloca.h>\n#define BRLCAD_ALLOCA(size) __builtin_alloca(size)")
+  set(ALLOCA_IMPL_HEADER "#include <alloca.h>\n#define BRLCAD_ALLOCA(size) alloca(size)")
 
-  if(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang"
-      OR CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
-    set(ALLOCA_IMPL "
-#define BRLCAD_ALLOCA(size) __builtin_alloca(size)
-")
-    string(CONFIGURE "${ALLOCA_TEST_TEMPLATE}" TEST_SRC @ONLY)
-    cmake_push_check_state()
-    set(CMAKE_REQUIRED_FLAGS "${ALLOCA_REQUIRED_FLAGS}")
-    if(ENABLE_ALL_CXX_COMPILE)
-      check_cxx_source_runs("${TEST_SRC}" HAVE_WORKING_BUILTIN_ALLOCA)
-    else()
-      check_c_source_runs("${TEST_SRC}" HAVE_WORKING_BUILTIN_ALLOCA)
+  foreach(implementation NATIVE BUILTIN BUILTIN_HEADER HEADER)
+    set(ALLOCA_IMPL "${ALLOCA_IMPL_${implementation}}")
+    if(NOT DEFINED HAVE_WORKING_ALLOCA_${implementation})
+      string(CONFIGURE "${ALLOCA_TEST_TEMPLATE}" TEST_SRC @ONLY)
+      cmake_push_check_state()
+      set(CMAKE_REQUIRED_FLAGS "${ALLOCA_REQUIRED_FLAGS}")
+      if(ENABLE_ALL_CXX_COMPILE)
+        check_cxx_source_runs("${TEST_SRC}" HAVE_WORKING_ALLOCA_${implementation})
+      else()
+        check_c_source_runs("${TEST_SRC}" HAVE_WORKING_ALLOCA_${implementation})
+      endif()
+      cmake_pop_check_state()
     endif()
-    cmake_pop_check_state()
-    if(HAVE_WORKING_BUILTIN_ALLOCA)
-      config_h_append(BRLCAD "
-#define HAVE_ALLOCA 1
-#define BRLCAD_ALLOCA(size) __builtin_alloca(size)
-")
+    if(HAVE_WORKING_ALLOCA_${implementation})
+      config_h_append(BRLCAD "\n#define HAVE_ALLOCA 1\n")
+      if(implementation MATCHES "HEADER$")
+        config_h_append(BRLCAD "#define HAVE_ALLOCA_H 1\n")
+      endif()
+      config_h_append(BRLCAD "${ALLOCA_IMPL}\n")
       return()
     endif()
-    set(ALLOCA_IMPL "
-    #include <alloca.h>
-    #define BRLCAD_ALLOCA(size) __builtin_alloca(size)
-    ")
-    cmake_push_check_state()
-    set(CMAKE_REQUIRED_FLAGS "${ALLOCA_REQUIRED_FLAGS}")
-    if(ENABLE_ALL_CXX_COMPILE)
-      check_cxx_source_runs("${TEST_SRC}" HAVE_WORKING_BUILTIN_ALLOCA_W_HDR)
-    else()
-      check_c_source_runs("${TEST_SRC}" HAVE_WORKING_BUILTIN_ALLOCA_W_HDR)
-    endif()
-    cmake_pop_check_state()
-    message("HAVE_WORKING_BUILTIN_ALLOCA_W_HDR: ${HAVE_WORKING_BUILTIN_ALLOCA_W_HDR}")
-    if(HAVE_WORKING_BUILTIN_ALLOCA_W_HDR)
-      config_h_append(BRLCAD "
-#define HAVE_ALLOCA 1
-#define BRLCAD_ALLOCA(size) __builtin_alloca(size)
-")
-      return()
-    endif()
-  endif()
-
-  # Fallback: alloca.h
-  set(ALLOCA_IMPL "
-#include <alloca.h>
-#define BRLCAD_ALLOCA(size) alloca(size)
-")
-  string(CONFIGURE "${ALLOCA_TEST_TEMPLATE}" TEST_SRC @ONLY)
-  cmake_push_check_state()
-  set(CMAKE_REQUIRED_FLAGS "${ALLOCA_REQUIRED_FLAGS}")
-  if(ENABLE_ALL_CXX_COMPILE)
-    check_cxx_source_runs("${TEST_SRC}" HAVE_WORKING_ALLOCA_H)
-  else()
-    check_c_source_runs("${TEST_SRC}" HAVE_WORKING_ALLOCA_H)
-  endif()
-  cmake_pop_check_state()
-  if(HAVE_WORKING_ALLOCA_H)
-    config_h_append(BRLCAD "
-#define HAVE_ALLOCA 1
-#define HAVE_ALLOCA_H 1
-#include <alloca.h>
-#define BRLCAD_ALLOCA(size) alloca(size)
-")
-    return()
-  endif()
+  endforeach()
 endfunction()
 
 ###

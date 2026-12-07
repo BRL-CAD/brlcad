@@ -53,11 +53,6 @@
 #  pragma clang diagnostic pop
 #endif
 
-#if defined(linux)
-#  undef X_NOT_STDC_ENV
-#  undef X_NOT_POSIX
-#endif
-
 #ifdef HAVE_TK
 #  include "tk.h"
 #endif

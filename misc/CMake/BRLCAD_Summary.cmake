@@ -200,11 +200,8 @@ function(BRLCAD_Summary)
     set(${setting_label} "${${setting_label}} =")
   endforeach(setting_label ${ALL_FLAG_LABELS})
 
-  # If we're not using MSVC, go ahead and print the compilers
-  if(NOT MSVC)
-    message("${C_COMPILER_LABEL} ${CMAKE_C_COMPILER}")
-    message("${CXX_COMPILER_LABEL} ${CMAKE_CXX_COMPILER}")
-  endif(NOT MSVC)
+  message("${C_COMPILER_LABEL} ${CMAKE_C_COMPILER}")
+  message("${CXX_COMPILER_LABEL} ${CMAKE_CXX_COMPILER}")
 
   list(GET ALL_FLAG_LABELS 0 LABEL_LENGTH_STR)
   string(LENGTH "${LABEL_LENGTH_STR}" LABEL_LENGTH)

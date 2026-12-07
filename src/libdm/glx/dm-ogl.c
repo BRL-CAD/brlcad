@@ -39,10 +39,6 @@
 #  include <X11/Xfuncproto.h>
 #  include <X11/Xosdefs.h>
 #endif
-#ifdef linux
-#  undef X_NOT_STDC_ENV
-#  undef X_NOT_POSIX
-#endif
 
 #ifdef HAVE_X11_EXTENSIONS_XINPUT_H
 #  include <X11/extensions/XInput.h>

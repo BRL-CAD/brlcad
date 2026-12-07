@@ -433,12 +433,12 @@ if (LIBGED_STATIC_CORE)
   endif()
 
 
-  # With the Microsoft linker, retain "unused" static command
-  # registration symbols
-  if(MSVC)
-    target_link_options(libged PRIVATE "/OPT:NOREF")
+  # Retain static command registration symbols when the linker supports it.
+  brlcad_check_linker_flag(CXX "LINKER:/OPT:NOREF" BRLCAD_LINKER_OPT_NOREF)
+  if(BRLCAD_LINKER_OPT_NOREF)
+    target_link_options(libged PRIVATE "LINKER:/OPT:NOREF")
     if (TARGET libged-static)
-      target_link_options(libged-static PRIVATE "/OPT:NOREF")
+      target_link_options(libged-static PRIVATE "LINKER:/OPT:NOREF")
     endif()
   endif()
 endif()

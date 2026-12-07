@@ -84,16 +84,7 @@
 #endif
 
 #include "bresource.h"
-
-/*
- * multithreading support for SunOS 5.X / Solaris 2.x
- */
-#if defined(SUNOS) && SUNOS >= 52
-#  include <sys/unistd.h>
-#  include <thread.h>
-#  include <synch.h>
-#  define rt_thread_t thread_t
-#endif /* SUNOS */
+#include "./parallel.h"
 
 /*
  * multithread support built on POSIX Threads (pthread) library.
@@ -103,6 +94,9 @@
 #elif defined(HAVE_PTHREAD_H)
 #  include <pthread.h>
 #  define rt_thread_t pthread_t
+#elif defined(BU_SOLARIS_THREADS)
+#  include <thread.h>
+#  define rt_thread_t thread_t
 #endif
 
 #include "bio.h"
@@ -114,8 +108,6 @@
 #include "bu/parallel.h"
 #include "bu/snooze.h"
 #include "bu/str.h"
-
-#include "./parallel.h"
 
 /* #define CPP11THREAD */
 
@@ -337,36 +329,6 @@ bu_avail_cpus(void)
 #endif
 
 
-#  if defined(linux)
-    if (ncpu < 0) {
-	/* old linux method */
-	/*
-	 * Ultra-kludgey way to determine the number of cpus in a
-	 * linux box--count the number of processor entries in
-	 * /proc/cpuinfo!
-	 */
-
-#    define CPUINFO_FILE "/proc/cpuinfo"
-	FILE *fp;
-	char buf[128];
-
-	fp = fopen (CPUINFO_FILE, "r");
-
-	if (fp == NULL) {
-	    perror (CPUINFO_FILE);
-	} else {
-	    ncpu = 0;
-	    while (bu_fgets(buf, 80, fp) != NULL) {
-		if (bu_strncmp (buf, "processor", 9) == 0) {
-		    ncpu++;
-		}
-	    }
-	    fclose (fp);
-	}
-    }
-#  endif
-
-
 #  if defined(_WIN32)
     /* Windows */
     if (ncpu < 0) {
@@ -377,6 +339,24 @@ bu_avail_cpus(void)
     }
 #  endif
 
+
+    if (ncpu < 0) {
+	/* A missing proc filesystem is normal on other hosts. */
+	FILE *fp = fopen("/proc/cpuinfo", "r");
+	if (fp) {
+	    const char processor_label[] = "processor";
+	    char buf[BUFSIZ];
+	    int processor_count = 0;
+	    while (bu_fgets(buf, sizeof(buf), fp) != NULL) {
+		if (bu_strncmp(buf, processor_label, sizeof(processor_label) - 1) == 0) {
+		    processor_count++;
+		}
+	    }
+	    if (!ferror(fp) && processor_count > 0)
+		ncpu = processor_count;
+	    fclose(fp);
+	}
+    }
 
 #endif /* PARALLEL */
 
@@ -771,10 +751,7 @@ bu_parallel(void (*func)(int, void *), size_t ncpu, void *arg)
 	thread_context[x].parent    = parent;
     }
 
-    /*
-     * multithreading support for SunOS 5.X / Solaris 2.x
-     */
-#  if defined(SUNOS) && SUNOS >= 52
+#  if defined(BU_SOLARIS_THREADS)
 
     nthreadc = 0;
 
@@ -803,8 +780,8 @@ bu_parallel(void (*func)(int, void *), size_t ncpu, void *arg)
 	    parallel_create_failed(&thread_context[x], &create_failures);
 	} else {
 	    if (UNLIKELY(bu_debug & BU_DEBUG_PARALLEL))
-		bu_log("bu_parallel(): created thread: (thread: 0x%x) (loop:%d) (nthreadc:%zu)\n",
-		       thread, x, nthreadc);
+		bu_log("bu_parallel(): created thread: (thread: 0x%lx) (loop:%zu) (nthreadc:%zu)\n",
+		       (unsigned long)thread, x, nthreadc);
 
 	    thread_tbl[nthreadc] = thread;
 	    nthreadc++;
@@ -813,7 +790,7 @@ bu_parallel(void (*func)(int, void *), size_t ncpu, void *arg)
 
     if (UNLIKELY(bu_debug & BU_DEBUG_PARALLEL))
 	for (i = 0; i < nthreadc; i++)
-	    bu_log("bu_parallel(): thread_tbl[%d] = 0x%x\n", i, thread_tbl[i]);
+	    bu_log("bu_parallel(): thread_tbl[%zu] = 0x%lx\n", i, (unsigned long)thread_tbl[i]);
 
     /*
      * Wait for completion of all threads.  We don't wait for threads
@@ -823,7 +800,7 @@ bu_parallel(void (*func)(int, void *), size_t ncpu, void *arg)
     nthreade = 0;
     for (x = 0; x < nthreadc; x++) {
 	if (UNLIKELY(bu_debug & BU_DEBUG_PARALLEL))
-	    bu_log("bu_parallel(): waiting for thread to complete:\t(loop:%d) (nthreadc:%zu) (nthreade:%zu)\n",
+	    bu_log("bu_parallel(): waiting for thread to complete:\t(loop:%zu) (nthreadc:%zu) (nthreade:%zu)\n",
 		   x, nthreadc, nthreade);
 
 	if (thr_join((rt_thread_t)0, &thread, NULL)) {
@@ -842,18 +819,18 @@ bu_parallel(void (*func)(int, void *), size_t ncpu, void *arg)
 	}
 
 	if (i >= nthreadc) {
-	    bu_log("bu_parallel(): unknown thread %d completed.\n",
-		   thread);
+	    bu_log("bu_parallel(): unknown thread %lu completed.\n",
+		   (unsigned long)thread);
 	}
 
 	if (UNLIKELY(bu_debug & BU_DEBUG_PARALLEL))
-	    bu_log("bu_parallel(): thread completed: (thread: %d)\t(loop:%d) (nthreadc:%zu) (nthreade:%zu)\n",
-		   thread, x, nthreadc, nthreade);
+	    bu_log("bu_parallel(): thread completed: (thread: %lu)\t(loop:%zu) (nthreadc:%zu) (nthreade:%zu)\n",
+		   (unsigned long)thread, x, nthreadc, nthreade);
     }
 
     if (UNLIKELY(bu_debug & BU_DEBUG_PARALLEL))
-	bu_log("bu_parallel(): %zu threads created.  %zud threads exited.\n", nthreadc, nthreade);
-#  endif	/* SUNOS */
+	bu_log("bu_parallel(): %zu threads created.  %zu threads exited.\n", nthreadc, nthreade);
+#  endif
 
 #  if defined(HAVE_PTHREAD_H) && !defined(_WIN32)
 
