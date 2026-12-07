@@ -49,11 +49,10 @@ static const struct bu_arg_operand bot_flip_operands[] = {
 	"BoT object to flip", "ged.db_object"),
     BU_ARG_OPERAND_NULL
 };
-const struct bu_arg_schema ged_bot_flip_schema = {
+const struct bu_arg_schema ged_bot_flip_schema = BU_ARG_SCHEMA(
     "bot_flip", "Reverse BoT orientation", bot_flip_options,
     bot_flip_operands, BU_ARG_PARSE_INTERSPERSED,
-    BU_ARG_SCHEMA_META_HELP(NULL, NULL, NULL, NULL, NULL)
-};
+    BU_ARG_SCHEMA_META_HELP(NULL, NULL, NULL, NULL, NULL));
 
 static void
 bot_flip_usage(struct bu_vls *result, const char *cmd)

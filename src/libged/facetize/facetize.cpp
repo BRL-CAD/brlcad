@@ -47,30 +47,6 @@
 
 static const char FACETIZE_OUTPUT_FILE_SUFFIX[] = "_outputs.g";
 
-static int
-facetize_process_output(struct bu_vls *output, const char **command)
-{
-    if (!output || !command || !command[0])
-	return BRLCAD_ERROR;
-
-    bu_vls_trunc(output, 0);
-    struct bu_process *process = NULL;
-    bu_process_create(&process, command,
-	    BU_PROCESS_HIDE_WINDOW | BU_PROCESS_OUT_EQ_ERR);
-    if (!process)
-	return BRLCAD_ERROR;
-
-    char buffer[BUFSIZ];
-    int count = 0;
-    while ((count = bu_process_read_n(process, BU_PROCESS_STDOUT,
-		    (int)sizeof(buffer), buffer)) > 0)
-	bu_vls_strncat(output, buffer, (size_t)count);
-
-    int status = bu_process_wait_n(&process, 0);
-    return (status == 0 && bu_vls_strlen(output)) ?
-	BRLCAD_OK : BRLCAD_ERROR;
-}
-
 struct facetize_parse_args {
     int print_help = 0;
     long verbosity = 0;
@@ -722,7 +698,7 @@ static const struct bu_arg_presentation facetize_presentation =
 
 static const struct bu_arg_schema facetize_cmd_schema = BU_ARG_SCHEMA_PRESENTED(
     "facetize", "Convert geometry to BOT or NMG form", facetize_options, facetize_operands,
-    BU_ARG_PARSE_INTERSPERSED, BU_ARG_SCHEMA_CONSTRAINTS(NULL, facetize_constraints),
+    BU_ARG_PARSE_INTERSPERSED, BU_ARG_SCHEMA_META(NULL, facetize_constraints, NULL, NULL),
     &facetize_presentation);
 
 static const struct bu_arg_schema *

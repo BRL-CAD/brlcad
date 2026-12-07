@@ -242,10 +242,39 @@ static const struct bu_arg_operand adrt_master_operands[] = {
     BU_ARG_OPERAND_NULL
 };
 
+static const char * const adrt_master_cert_requires[] = {
+    "tls-cert", "tls-key", NULL
+};
+static const char * const adrt_master_key_requires[] = {
+    "tls-key", "tls-cert", NULL
+};
+static const char * const adrt_master_worker_ipc_conflicts[] = {
+    "ipc", "tls", "tls-cert", "tls-key", "tls-fingerprint-file", NULL
+};
+static const char * const adrt_master_observer_ipc_conflicts[] = {
+    "observer-ipc", "tls", "tls-cert", "tls-key", "tls-fingerprint-file", NULL
+};
+
+static const struct bu_arg_constraint adrt_master_constraints[] = {
+    BU_ARG_CONSTRAINT(BU_ARG_CONSTRAINT_OPTION_REQUIRES,
+	BU_ARG_CONDITION_ALWAYS, adrt_master_cert_requires, 0, 0,
+	"TLS certificate and key must be specified together"),
+    BU_ARG_CONSTRAINT(BU_ARG_CONSTRAINT_OPTION_REQUIRES,
+	BU_ARG_CONDITION_ALWAYS, adrt_master_key_requires, 0, 0,
+	"TLS certificate and key must be specified together"),
+    BU_ARG_CONSTRAINT(BU_ARG_CONSTRAINT_OPTION_CONFLICTS,
+	BU_ARG_CONDITION_ALWAYS, adrt_master_worker_ipc_conflicts, 0, 0,
+	"TLS cannot be used with local IPC listeners"),
+    BU_ARG_CONSTRAINT(BU_ARG_CONSTRAINT_OPTION_CONFLICTS,
+	BU_ARG_CONDITION_ALWAYS, adrt_master_observer_ipc_conflicts, 0, 0,
+	"TLS cannot be used with local IPC listeners"),
+    BU_ARG_CONSTRAINT_NULL
+};
+
 static const struct bu_arg_schema adrt_master_schema = BU_ARG_SCHEMA(
     "adrt_master", "Coordinate distributed ADRT rendering workers",
     adrt_master_options, adrt_master_operands, BU_ARG_PARSE_OPTIONS_FIRST,
-    BU_ARG_SCHEMA_META_HELP(NULL, NULL, NULL, NULL, NULL));
+    BU_ARG_SCHEMA_META_HELP(NULL, adrt_master_constraints, NULL, NULL, NULL));
 
 static const struct bu_arg_grammar adrt_master_grammar = {
     &adrt_master_schema, NULL, NULL
@@ -995,10 +1024,6 @@ int main(int argc, char **argv) {
 
     int use_tls = args.use_tls || args.tls_cert || args.tls_key ||
 	args.tls_fingerprint_file;
-    if ((args.tls_cert && !args.tls_key) || (!args.tls_cert && args.tls_key))
-	bu_exit(EXIT_FAILURE, "TLS certificate and key must be specified together\n");
-    if (use_tls && (args.worker_address || args.observer_address))
-	bu_exit(EXIT_FAILURE, "TLS cannot be used with local IPC listeners\n");
     if (use_tls && !pkg_tls_available())
 	bu_exit(EXIT_FAILURE, "TLS requested but OpenSSL support is unavailable\n");
     if (use_tls && !master_tls_init(args.tls_cert, args.tls_key,

@@ -11,8 +11,8 @@ adrt_master - dispatch and coordinate distributed ADRT ray tracing slaves
 
 // BEGIN GENERATED BU_ARG SYNOPSIS
 [verse]
-*adrt_master* [*-c* _host_] [*-d*] [*-e* _script_] [*-l* _file_] [*-o* _port_] [*-p* _port_] [*-b*]
-            [*-v*]
+*adrt_master* [*-I* _address_] [*-O* _address_] [*-T*] [*-C* _file_] [*-K* _file_] [*-F* _file_]
+            [*-d*] [*-e* _script_] [*-l* _file_] [*-o* _port_] [*-p* _port_] [*-b*] [*-v*]
 // END GENERATED BU_ARG SYNOPSIS
 
 [[description]]
@@ -26,8 +26,8 @@ clients such as *isst*(1).
 
 The master listens on two TCP ports: a master port for slave connections
 (default 1980) and an observer port for client connections (default 1982).
-It optionally connects to a component-name server (default port 1983) so
-that the names of geometry components hit by shotlines can be reported.
+Local workers and observers may instead connect through libpkg IPC
+addresses. TCP connections can use TLS with a pinned public key.
 Slaves may be enumerated from a host list file and launched automatically
 through a user-supplied execution script.
 
@@ -41,10 +41,28 @@ exits.
 *-b*, *--build*::
   Print the build date and time of this *adrt_master* binary and exit.
 
-*-c* _host_, *--component-host*=_host_::
-  Connect to the component-name server running on _host_ (port 1983).
-  This server supplies geometry component names used when reporting
-  shotline intersections.
+*-I* _address_, *--ipc*=_address_::
+  Use a local libpkg IPC address for worker connections instead of TCP.
+
+*-O* _address_, *--observer-ipc*=_address_::
+  Use a local libpkg IPC address for observer connections instead of TCP.
+  The legacy spelling *--observer_ipc* is also accepted.
+
+*-T*, *--tls*::
+  Enable TLS on both TCP listeners with an ephemeral identity. TLS cannot
+  be combined with local IPC listeners and requires OpenSSL support.
+
+*-C* _file_, *--tls-cert*=_file_::
+  Enable TLS using a certificate chain from _file_. The private key must
+  also be supplied with *--tls-key*.
+
+*-K* _file_, *--tls-key*=_file_::
+  Enable TLS using a private key from _file_. The certificate chain must
+  also be supplied with *--tls-cert*.
+
+*-F* _file_, *--tls-fingerprint-file*=_file_::
+  Enable TLS and write the SHA-256 public-key pin to _file_. Pass this pin
+  to workers with *adrt_slave --tls-fingerprint*.
 
 *-d*, *--daemon*::
   Run in daemon mode. Once both the master and observer listening sockets
@@ -88,15 +106,15 @@ launched by running _start_slaves.sh_. An observer such as *isst*(1) can
 then connect to port 1982 to view the rendered geometry interactively.
 ====
 
-.Run the master as a background daemon with a component server
+.Run the master as a background daemon with TLS
 ====
 [source,console]
 ----
-$ adrt_master -d -c compsrv.example.org -l hosts.txt -e start_slaves.sh
+$ adrt_master -d -T -F master.pin -l hosts.txt -e start_slaves.sh
 ----
-Connects to the component-name server on _compsrv.example.org_ so shotline
-hits can be reported by component name, launches the listed slaves, and
-detaches to run as a daemon once both sockets are bound.
+Enables TLS, writes the public-key pin to _master.pin_, launches the
+listed slaves, and detaches once both sockets are bound. The slave
+startup script must pass the pin to each worker.
 ====
 
 [[see_also]]

@@ -212,12 +212,11 @@ static const struct bu_arg_operand ged_view_knob_operands[] = {
 	"Knob action/value stream", NULL),
     BU_ARG_OPERAND_NULL
 };
-GED_EXPORT const struct bu_arg_schema ged_view_knob_schema = {
+GED_EXPORT const struct bu_arg_schema ged_view_knob_schema = BU_ARG_SCHEMA(
     "knob", "Apply low-level view controls", ged_view_knob_options,
     ged_view_knob_operands, BU_ARG_PARSE_INTERSPERSED,
     BU_ARG_SCHEMA_META_HELP(NULL, ged_view_knob_constraints,
-	ged_view_knob_validate, NULL, NULL)
-};
+	ged_view_knob_validate, NULL, NULL));
 
 
 static void

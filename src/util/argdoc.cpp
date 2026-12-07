@@ -87,7 +87,7 @@ struct schema_view {
     bool required = true;
     bool render = true;
     bool summarize_subcommands = false;
-    std::string child_phase;
+    std::string child_phase = {};
 };
 
 static void

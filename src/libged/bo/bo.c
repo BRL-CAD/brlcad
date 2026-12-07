@@ -97,12 +97,11 @@ static const struct bu_arg_constraint bo_schema_constraints[] = {
 	"exactly one of -i or -o is required"),
     BU_ARG_CONSTRAINT_NULL
 };
-static const struct bu_arg_schema bo_cmd_schema = {
+static const struct bu_arg_schema bo_cmd_schema = BU_ARG_SCHEMA(
     "bo", "Import or export uniform binary objects", bo_schema_options,
 	NULL, BU_ARG_PARSE_OPTIONS_FIRST,
 	BU_ARG_SCHEMA_META_CASES(NULL, bo_schema_constraints, NULL, NULL,
-	    bo_schema_cases)
-};
+	    bo_schema_cases));
 
 
 static int

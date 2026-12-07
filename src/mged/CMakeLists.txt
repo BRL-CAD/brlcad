@@ -152,7 +152,7 @@ if(BRLCAD_ENABLE_TCL)
       ${CMAKE_SOURCE_DIR}/src/tclscripts/mged/text.tcl
   )
 
-  if(UNIX)
+  if(HAVE_FORK AND HAVE_POLL_H AND HAVE_TERMIOS_H AND HAVE_SYS_IOCTL_H AND HAVE_SYS_WAIT_H)
     brlcad_addexec(mged_completion_terminal_test tests/completion_terminal_test.c "libbu" TEST)
     add_dependencies(mged_completion_terminal_test mged)
     foreach(completion_mode filter cycle off prefix)

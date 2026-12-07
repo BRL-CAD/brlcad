@@ -51,11 +51,10 @@ static const struct bu_arg_operand bot_repair_operands[] = {
 	"Input BoT object", "ged.db_object"),
     BU_ARG_OPERAND_NULL
 };
-extern "C" const struct bu_arg_schema ged_bot_repair_subcommand_schema = {
+extern "C" const struct bu_arg_schema ged_bot_repair_subcommand_schema = BU_ARG_SCHEMA(
     "repair", "Repair manifold BoT geometry", bot_repair_options,
     bot_repair_operands, BU_ARG_PARSE_INTERSPERSED,
-	BU_ARG_SCHEMA_META_HELP(NULL, bot_repair_constraints, NULL, NULL, NULL)
-};
+	BU_ARG_SCHEMA_META_HELP(NULL, bot_repair_constraints, NULL, NULL, NULL));
 
 extern "C" int
 _bot_cmd_repair(void *bs, int argc, const char **argv)

@@ -1414,10 +1414,9 @@ test_opt_help(void)
     CALL_GET_ARGS(av, 0);   /* expect 0 = help */
 
     help = rt_arg_help("rt");
-    CHECK(help && strstr(help, "Output:\n") &&
+    CHECK("ordinary help visibility", help && strstr(help, "Output:\n") &&
 	!strstr(help, "Grid and cells:\n") &&
-	!strstr(help, "Diagnostics and performance:\n"),
-	"ordinary help visibility");
+	!strstr(help, "Diagnostics and performance:\n"));
     if (help)
 	bu_free(help, "rt help test");
 
@@ -1433,9 +1432,9 @@ test_opt_help(void)
     MAKE_ARGV(av4, "rt", "--help=all");
     CALL_GET_ARGS(av4, 0);
     help = rt_arg_help("rt");
-    CHECK(help && strstr(help, "Grid and cells:\n") &&
+    CHECK("extended help visibility", help && strstr(help, "Grid and cells:\n") &&
 	strstr(help, "Diagnostics and performance:\n") &&
-	!strstr(help, "space-partition"), "extended help visibility");
+	!strstr(help, "space-partition"));
     if (help)
 	bu_free(help, "extended rt help test");
 

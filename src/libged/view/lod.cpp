@@ -316,15 +316,14 @@ static const struct bu_arg_operand ged_view_lod_operands[] = {
 	"LoD action and optional values", NULL),
     BU_ARG_OPERAND_NULL
 };
-extern "C" GED_EXPORT const struct bu_arg_schema ged_view_lod_schema = {
+extern "C" GED_EXPORT const struct bu_arg_schema ged_view_lod_schema = BU_ARG_SCHEMA(
     "lod", "Manage level-of-detail drawing settings", ged_view_lod_options,
     ged_view_lod_operands, BU_ARG_PARSE_INTERSPERSED,
-    BU_ARG_SCHEMA_META_HELP(NULL, NULL, ged_view_lod_validate, NULL, NULL)
-};
+    BU_ARG_SCHEMA_META_HELP(NULL, NULL, ged_view_lod_validate, NULL, NULL));
 
 static const struct bu_arg_schema ged_view_lod_query_schema =
     BU_ARG_SCHEMA("lod", "Report level-of-detail settings", ged_view_lod_options,
-	NULL, BU_ARG_PARSE_INTERSPERSED, NULL);
+	NULL, BU_ARG_PARSE_INTERSPERSED, BU_ARG_SCHEMA_META(NULL, NULL, NULL, NULL));
 static const struct bu_arg_operand ged_view_lod_toggle_operands[] = {
     BU_ARG_OPERAND_KEYWORDS("enabled", BU_ARG_VALUE_KEYWORD, 1, 1,
 	"Enable or disable adaptive drawing", NULL, ged_view_lod_toggle_actions),
@@ -332,7 +331,7 @@ static const struct bu_arg_operand ged_view_lod_toggle_operands[] = {
 };
 static const struct bu_arg_schema ged_view_lod_toggle_schema =
     BU_ARG_SCHEMA("lod", "Enable or disable adaptive drawing", ged_view_lod_options,
-	ged_view_lod_toggle_operands, BU_ARG_PARSE_INTERSPERSED, NULL);
+	ged_view_lod_toggle_operands, BU_ARG_PARSE_INTERSPERSED, BU_ARG_SCHEMA_META(NULL, NULL, NULL, NULL));
 static const struct bu_arg_operand ged_view_lod_mode_operands[] = {
     BU_ARG_OPERAND_KEYWORDS("mode", BU_ARG_VALUE_KEYWORD, 1, 1,
 	"Drawing mode", NULL, ged_view_lod_mode_actions),
@@ -343,7 +342,7 @@ static const struct bu_arg_operand ged_view_lod_mode_operands[] = {
 static const struct bu_arg_schema ged_view_lod_mode_schema =
     BU_ARG_SCHEMA("lod", "Query or set an adaptive drawing mode",
 	ged_view_lod_options, ged_view_lod_mode_operands,
-	BU_ARG_PARSE_INTERSPERSED, NULL);
+	BU_ARG_PARSE_INTERSPERSED, BU_ARG_SCHEMA_META(NULL, NULL, NULL, NULL));
 static const struct bu_arg_operand ged_view_lod_cache_query_operands[] = {
     BU_ARG_OPERAND_KEYWORDS("cache", BU_ARG_VALUE_KEYWORD, 1, 1,
 	"Select cache operations", NULL, ged_view_lod_cache),
@@ -351,7 +350,7 @@ static const struct bu_arg_operand ged_view_lod_cache_query_operands[] = {
 };
 static const struct bu_arg_schema ged_view_lod_cache_query_schema =
     BU_ARG_SCHEMA("lod", "Build the current database cache", ged_view_lod_options,
-	ged_view_lod_cache_query_operands, BU_ARG_PARSE_INTERSPERSED, NULL);
+	ged_view_lod_cache_query_operands, BU_ARG_PARSE_INTERSPERSED, BU_ARG_SCHEMA_META(NULL, NULL, NULL, NULL));
 static const struct bu_arg_operand ged_view_lod_cache_clear_operands[] = {
     BU_ARG_OPERAND_KEYWORDS("cache", BU_ARG_VALUE_KEYWORD, 1, 1,
 	"Select cache operations", NULL, ged_view_lod_cache),
@@ -364,7 +363,7 @@ static const struct bu_arg_operand ged_view_lod_cache_clear_operands[] = {
 static const struct bu_arg_schema ged_view_lod_cache_clear_schema =
     BU_ARG_SCHEMA("lod", "Clear cached level-of-detail data",
 	ged_view_lod_options, ged_view_lod_cache_clear_operands,
-	BU_ARG_PARSE_INTERSPERSED, NULL);
+	BU_ARG_PARSE_INTERSPERSED, BU_ARG_SCHEMA_META(NULL, NULL, NULL, NULL));
 static const struct bu_arg_operand ged_view_lod_cache_exists_operands[] = {
     BU_ARG_OPERAND_KEYWORDS("cache", BU_ARG_VALUE_KEYWORD, 1, 1,
 	"Select cache operations", NULL, ged_view_lod_cache),
@@ -375,7 +374,7 @@ static const struct bu_arg_operand ged_view_lod_cache_exists_operands[] = {
 static const struct bu_arg_schema ged_view_lod_cache_exists_schema =
     BU_ARG_SCHEMA("lod", "Test level-of-detail cache completeness",
 	ged_view_lod_options, ged_view_lod_cache_exists_operands,
-	BU_ARG_PARSE_INTERSPERSED, NULL);
+	BU_ARG_PARSE_INTERSPERSED, BU_ARG_SCHEMA_META(NULL, NULL, NULL, NULL));
 static const struct bu_arg_operand ged_view_lod_scale_operands[] = {
     BU_ARG_OPERAND_KEYWORDS("setting", BU_ARG_VALUE_KEYWORD, 1, 1,
 	"Scale setting", NULL, ged_view_lod_scale_actions),
@@ -386,7 +385,7 @@ static const struct bu_arg_operand ged_view_lod_scale_operands[] = {
 static const struct bu_arg_schema ged_view_lod_scale_schema =
     BU_ARG_SCHEMA("lod", "Query or set a level-of-detail scale",
 	ged_view_lod_options, ged_view_lod_scale_operands,
-	BU_ARG_PARSE_INTERSPERSED, NULL);
+	BU_ARG_PARSE_INTERSPERSED, BU_ARG_SCHEMA_META(NULL, NULL, NULL, NULL));
 static const struct bu_arg_operand ged_view_lod_threshold_operands[] = {
     BU_ARG_OPERAND_KEYWORDS("setting", BU_ARG_VALUE_KEYWORD, 1, 1,
 	"BoT threshold setting", NULL, ged_view_lod_threshold_actions),
@@ -397,7 +396,7 @@ static const struct bu_arg_operand ged_view_lod_threshold_operands[] = {
 static const struct bu_arg_schema ged_view_lod_threshold_schema =
     BU_ARG_SCHEMA("lod", "Query or set the BoT face threshold",
 	ged_view_lod_options, ged_view_lod_threshold_operands,
-	BU_ARG_PARSE_INTERSPERSED, NULL);
+	BU_ARG_PARSE_INTERSPERSED, BU_ARG_SCHEMA_META(NULL, NULL, NULL, NULL));
 static const struct bu_arg_form ged_view_lod_native_forms[] = {
     BU_ARG_FORM("query", "Report all settings", &ged_view_lod_query_schema, NULL),
     BU_ARG_FORM("toggle", "Enable or disable adaptive drawing", &ged_view_lod_toggle_schema, NULL),

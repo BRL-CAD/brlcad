@@ -65,11 +65,10 @@ static const struct bu_arg_constraint bot_fuse_schema_constraints[] = {
 	"-s and -p are mutually exclusive"),
     BU_ARG_CONSTRAINT_NULL
 };
-const struct bu_arg_schema ged_bot_fuse_schema = {
+const struct bu_arg_schema ged_bot_fuse_schema = BU_ARG_SCHEMA(
     "bot_fuse", "Fuse BOT vertices and faces", bot_fuse_schema_options,
     bot_fuse_schema_operands, BU_ARG_PARSE_INTERSPERSED,
-    BU_ARG_SCHEMA_META_HELP(NULL, bot_fuse_schema_constraints, NULL, NULL, NULL)
-};
+    BU_ARG_SCHEMA_META_HELP(NULL, bot_fuse_schema_constraints, NULL, NULL, NULL));
 
 static void
 bot_fuse_usage(struct bu_vls *result, const char *cmd)

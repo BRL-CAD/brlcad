@@ -132,11 +132,10 @@ static const struct bu_arg_operand bot_subd_operands[] = {
 	"Optional output BoT name", NULL),
     BU_ARG_OPERAND_NULL
 };
-extern "C" const struct bu_arg_schema ged_bot_subd_subcommand_schema = {
+extern "C" const struct bu_arg_schema ged_bot_subd_subcommand_schema = BU_ARG_SCHEMA(
     "subd", "Subdivide a BoT", bot_subd_options, bot_subd_operands,
     BU_ARG_PARSE_INTERSPERSED,
-    BU_ARG_SCHEMA_META_HELP(NULL, NULL, NULL, NULL, NULL)
-};
+    BU_ARG_SCHEMA_META_HELP(NULL, NULL, NULL, NULL, NULL));
 
 static void
 subd_usage(struct bu_vls *str, const char *cmd)

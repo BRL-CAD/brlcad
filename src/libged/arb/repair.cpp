@@ -50,11 +50,10 @@ static const struct bu_arg_operand arb_repair_operands[] = {
 	"ARB objects to repair", NULL),
     BU_ARG_OPERAND_NULL
 };
-extern "C" const struct bu_arg_schema ged_arb_repair_schema = {
+extern "C" const struct bu_arg_schema ged_arb_repair_schema = BU_ARG_SCHEMA(
     "repair", "Repair and canonicalize ARB objects", arb_repair_options,
     arb_repair_operands, BU_ARG_PARSE_INTERSPERSED,
-    BU_ARG_SCHEMA_META_HELP(NULL, arb_repair_constraints, NULL, NULL, NULL)
-};
+    BU_ARG_SCHEMA_META_HELP(NULL, arb_repair_constraints, NULL, NULL, NULL));
 
 extern "C" int
 _arb_cmd_repair(void *bs, int argc, const char **argv)

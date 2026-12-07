@@ -51,11 +51,10 @@ static const struct bu_arg_operand repair_operands[] = {
 	"Object to repair", "ged.db_object"),
     BU_ARG_OPERAND_NULL
 };
-static const struct bu_arg_schema ged_repair_schema = {
+static const struct bu_arg_schema ged_repair_schema = BU_ARG_SCHEMA(
     "repair", "Repair an object using its primitive-specific repair routine",
     repair_options, repair_operands, BU_ARG_PARSE_INTERSPERSED,
-    BU_ARG_SCHEMA_META_HELP(NULL, NULL, NULL, NULL, NULL)
-};
+    BU_ARG_SCHEMA_META_HELP(NULL, NULL, NULL, NULL, NULL));
 
 static void
 repair_usage(struct bu_vls *log_str, const char *cmd)

@@ -65,12 +65,11 @@ static const struct bu_arg_constraint erase_legacy_constraints[] = {
 	"-r cannot be combined with -A or -o"),
     BU_ARG_CONSTRAINT_NULL
 };
-GED_EXPORT const struct bu_arg_schema ged_erase_legacy_schema = {
+GED_EXPORT const struct bu_arg_schema ged_erase_legacy_schema = BU_ARG_SCHEMA(
     "erase", "Erase database paths from the display (legacy form)",
     erase_legacy_options, NULL, BU_ARG_PARSE_OPTIONS_FIRST,
     BU_ARG_SCHEMA_META_CASES(NULL, erase_legacy_constraints, NULL, NULL,
-	erase_legacy_cases)
-};
+	erase_legacy_cases));
 
 
 static const struct bu_arg_option erase_new_options[] = {

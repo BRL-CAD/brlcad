@@ -139,11 +139,10 @@ static const struct bu_arg_operand bot_smooth_operands[] = {
 	"Optional output BoT name", NULL),
     BU_ARG_OPERAND_NULL
 };
-extern "C" const struct bu_arg_schema ged_bot_smooth_subcommand_schema = {
+extern "C" const struct bu_arg_schema ged_bot_smooth_subcommand_schema = BU_ARG_SCHEMA(
     "smooth", "Smooth a BoT", bot_smooth_options, bot_smooth_operands,
     BU_ARG_PARSE_INTERSPERSED,
-    BU_ARG_SCHEMA_META_HELP(NULL, NULL, NULL, NULL, NULL)
-};
+    BU_ARG_SCHEMA_META_HELP(NULL, NULL, NULL, NULL, NULL));
 
 static void
 smooth_usage(struct bu_vls *str, const char *cmd)

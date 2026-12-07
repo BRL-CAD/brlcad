@@ -221,7 +221,7 @@ static const struct bu_arg_operand check_operands[] = {
 };
 static const struct bu_arg_schema check_parse_schema =
     BU_ARG_SCHEMA("check", "Analyze geometric and physical properties",
-	check_options, check_operands, BU_ARG_PARSE_OPTIONS_FIRST, NULL);
+	check_options, check_operands, BU_ARG_PARSE_OPTIONS_FIRST, BU_ARG_SCHEMA_META(NULL, NULL, NULL, NULL));
 
 static int
 parse_check_args(struct ged *gedp, int ac, const char **av,
@@ -716,7 +716,7 @@ freemem:
 #define CHECK_SCHEMA(_id, _name, _help) \
     static const struct bu_arg_schema _id##_schema = \
 	BU_ARG_SCHEMA(_name, _help, check_options, check_operands, \
-	    BU_ARG_PARSE_OPTIONS_FIRST, NULL)
+	    BU_ARG_PARSE_OPTIONS_FIRST, BU_ARG_SCHEMA_META(NULL, NULL, NULL, NULL))
 CHECK_SCHEMA(check_adj_air, "adj_air", "Find adjacent air regions with differing codes");
 CHECK_SCHEMA(check_centroid, "centroid", "Compute centroids");
 CHECK_SCHEMA(check_exp_air, "exp_air", "Find exposed air regions");

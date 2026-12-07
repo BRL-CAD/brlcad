@@ -20,6 +20,8 @@
 
 #include "common.h"
 
+#include <string.h>
+
 #include "bu/file.h"
 #include "bu/path.h"
 #include "bu/malloc.h"

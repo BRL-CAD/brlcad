@@ -49,11 +49,10 @@ static const struct bu_arg_operand bot_face_sort_operands[] = {
 	"BoT object to sort", "ged.db_object"),
     BU_ARG_OPERAND_NULL
 };
-const struct bu_arg_schema ged_bot_face_sort_schema = {
+const struct bu_arg_schema ged_bot_face_sort_schema = BU_ARG_SCHEMA(
     "bot_face_sort", "Sort BoT faces into pieces", bot_face_sort_options,
     bot_face_sort_operands, BU_ARG_PARSE_INTERSPERSED,
-    BU_ARG_SCHEMA_META_HELP(NULL, NULL, NULL, NULL, NULL)
-};
+    BU_ARG_SCHEMA_META_HELP(NULL, NULL, NULL, NULL, NULL));
 
 static void
 bot_face_sort_usage(struct bu_vls *result, const char *cmd)

@@ -52,11 +52,10 @@ static const struct bu_arg_operand bot_smooth_operands[] = {
 	"Source BoT object", "ged.db_object"),
     BU_ARG_OPERAND_NULL
 };
-const struct bu_arg_schema ged_bot_smooth_schema = {
+const struct bu_arg_schema ged_bot_smooth_schema = BU_ARG_SCHEMA(
     "bot_smooth", "Compute BoT surface normals", bot_smooth_options,
     bot_smooth_operands, BU_ARG_PARSE_INTERSPERSED,
-    BU_ARG_SCHEMA_META_HELP(NULL, NULL, NULL, NULL, NULL)
-};
+    BU_ARG_SCHEMA_META_HELP(NULL, NULL, NULL, NULL, NULL));
 
 static void
 bot_smooth_usage(struct bu_vls *result, const char *cmd)

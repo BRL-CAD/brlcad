@@ -10,8 +10,9 @@ rtsrv - remote ray-tracing worker for the remrt distributed renderer
 
 // BEGIN GENERATED BU_ARG SYNOPSIS
 [verse]
-*rtsrv* [*-d*]... [*-x* _mask_] [*-X* _mask_] [*-S* _token_] *-I* _address_
-*rtsrv* [*-d*]... [*-x* _mask_] [*-X* _mask_] [*-S* _token_] [*-C* _sha256-pin_] _control-host_ _tcp-port_ [_command_]
+*rtsrv* [*-d*]... [*-x* _mask_] [*-X* _mask_] [*-S* _token_] [*-C* _sha256-pin_] *-I* _address_
+*rtsrv* [*-d*]... [*-x* _mask_] [*-X* _mask_] [*-S* _token_] [*-C* _sha256-pin_] _control-host_
+      _tcp-port_ [_command_]
 // END GENERATED BU_ARG SYNOPSIS
 
 [[description]]
@@ -57,14 +58,6 @@ nonzero if the command fails or the acknowledgment is missing.
 *-d*, *--debug*::
   Stay in the foreground instead of daemonizing and enable protocol tracing written to standard error. May be repeated.
 
-*-C* _sha256-pin_, *--tls-fingerprint*=_sha256-pin_::
-  Expected SHA-256 fingerprint of the dispatcher's TLS certificate public key.
-  Supplying this 64-character hexadecimal value enables TLS for a TCP worker,
-  which rejects the connection if the presented certificate does not match.
-  Omit this option to use plain TCP. A TLS-enabled *remrt* supplies the value
-  automatically for workers launched through *ssh*(1) and prints it for
-  manually launched workers.
-
 *-x* _mask_, *--rt-debug*=_mask_::
   Set the librt hexadecimal debug flags, with the same meaning as rt -x.
 
@@ -74,10 +67,19 @@ nonzero if the command fails or the acknowledgment is missing.
 *-S* _token_, *--session-token*=_token_::
   Authenticate with the 64-character hexadecimal token printed by remrt; launched workers normally receive it automatically.
 
+*-C* _sha256-pin_, *--tls-fingerprint*=_sha256-pin_::
+  Require TLS and authenticate the dispatcher with its SHA-256 public-key pin.
+
 *-I* _address_, *--ipc-address*=_address_::
   Connect through the supplied local IPC channel instead of TCP; an address may also be inherited through PKG_ADDR.
 
 // END GENERATED BU_ARG OPTIONS
+
+The TLS fingerprint is a 64-character hexadecimal SHA-256 public-key pin.
+The worker rejects a dispatcher whose key does not match. Omit this option
+to use plain TCP; TLS cannot be combined with local IPC. A TLS-enabled
+*remrt* supplies the pin automatically to workers launched through
+*ssh*(1) and prints it for manually launched workers.
 
 _control-host_::
   Hostname or IP address of the machine running *remrt*.

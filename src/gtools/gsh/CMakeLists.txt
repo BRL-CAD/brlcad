@@ -21,7 +21,7 @@ brlcad_add_test(
   COMMAND ${CMAKE_COMMAND} -DGSH_EXECUTABLE=$<TARGET_FILE:gsh> -P ${CMAKE_CURRENT_SOURCE_DIR}/schema_test.cmake
 )
 
-if(UNIX)
+if(HAVE_FORK AND HAVE_POLL_H AND HAVE_TERMIOS_H AND HAVE_SYS_IOCTL_H AND HAVE_SYS_WAIT_H)
   brlcad_addexec(gsh_completion_terminal_test completion_terminal_test.c "libbu" TEST)
   add_dependencies(gsh_completion_terminal_test gsh)
   brlcad_add_test(

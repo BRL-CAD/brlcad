@@ -452,11 +452,10 @@ static const struct bu_arg_operand bot_check_operands[] = {
 	"BoT, or check kind followed by a BoT", "bot.check"),
     BU_ARG_OPERAND_NULL
 };
-extern "C" const struct bu_arg_schema ged_bot_check_subcommand_schema = {
+extern "C" const struct bu_arg_schema ged_bot_check_subcommand_schema = BU_ARG_SCHEMA(
     "check", "Check BoT topology and geometry", bot_check_options,
     bot_check_operands, BU_ARG_PARSE_STOP_AT_FIRST_OPERAND,
-    BU_ARG_SCHEMA_META_HELP(NULL, NULL, bot_check_schema_validate, NULL, NULL)
-};
+    BU_ARG_SCHEMA_META_HELP(NULL, NULL, bot_check_schema_validate, NULL, NULL));
 
 
 extern "C" int

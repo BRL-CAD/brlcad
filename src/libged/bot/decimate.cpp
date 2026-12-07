@@ -114,12 +114,11 @@ static const struct bu_arg_operand bot_decimate_subcommand_operands[] = {
 	"Optional output BoT name", NULL),
     BU_ARG_OPERAND_NULL
 };
-extern "C" const struct bu_arg_schema ged_bot_decimate_subcommand_schema = {
+extern "C" const struct bu_arg_schema ged_bot_decimate_subcommand_schema = BU_ARG_SCHEMA(
     "decimate", "Reduce BoT triangle count", bot_decimate_subcommand_options,
     bot_decimate_subcommand_operands, BU_ARG_PARSE_INTERSPERSED,
     BU_ARG_SCHEMA_META_HELP(NULL, NULL,
-	bot_decimate_subcommand_schema_validate, NULL, NULL)
-};
+	bot_decimate_subcommand_schema_validate, NULL, NULL));
 
 static void
 decimate_usage(struct bu_vls *str, const char *cmd)

@@ -1128,10 +1128,8 @@ static const struct bu_arg_operand saveview_operands[] = {
     BU_ARG_OPERAND_NULL
 };
 #define VIEW_SCHEMA(_id, _name, _help, _opts, _ops, _policy) \
-    static const struct bu_arg_schema _id##_cmd_schema = { \
-	_name, _help, _opts, _ops, _policy, NULL, \
-	{NULL, NULL, NULL, NULL, 0, NULL, 1} \
-    }
+    static const struct bu_arg_schema _id##_cmd_schema = \
+	BU_ARG_SCHEMA_EXTERNAL(_name, _help, _opts, _ops, _policy, NULL, NULL, NULL)
 VIEW_SCHEMA(ae, "ae", "Query or set azimuth, elevation, and twist", view_increment_options, view_aet_operands, BU_ARG_PARSE_INTERSPERSED);
 VIEW_SCHEMA(aet, "aet", "Query or set azimuth, elevation, and twist", view_increment_options, view_aet_operands, BU_ARG_PARSE_INTERSPERSED);
 VIEW_SCHEMA(autoview, "autoview", "Fit the view to objects", autoview_schema_options, autoview_operands, BU_ARG_PARSE_INTERSPERSED);

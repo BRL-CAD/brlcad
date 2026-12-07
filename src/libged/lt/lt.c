@@ -58,7 +58,7 @@ static const struct bu_arg_operand lt_operands[] = {
 };
 static const struct bu_arg_schema lt_cmd_schema =
     BU_ARG_SCHEMA("lt", "List combination children", lt_options, lt_operands,
-	BU_ARG_PARSE_OPTIONS_FIRST, NULL);
+	BU_ARG_PARSE_OPTIONS_FIRST, BU_ARG_SCHEMA_META(NULL, NULL, NULL, NULL));
 
 
 static int

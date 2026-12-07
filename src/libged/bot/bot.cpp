@@ -217,11 +217,10 @@ static const struct bu_arg_operand bot_get_operands[] = {
 	"BoT object", "ged.db_object"),
     BU_ARG_OPERAND_NULL
 };
-static const struct bu_arg_schema bot_get_subcommand_schema = {
+static const struct bu_arg_schema bot_get_subcommand_schema = BU_ARG_SCHEMA(
     "get", "Query BoT properties", bot_help_options, bot_get_operands,
     BU_ARG_PARSE_INTERSPERSED,
-    BU_ARG_SCHEMA_META_HELP(NULL, NULL, NULL, NULL, NULL)
-};
+    BU_ARG_SCHEMA_META_HELP(NULL, NULL, NULL, NULL, NULL));
 
 static void
 bot_get_usage(struct bu_vls *result)
@@ -631,11 +630,10 @@ static const struct bu_arg_operand bot_set_operands[] = {
 	"Property value", "bot.set_value"),
     BU_ARG_OPERAND_NULL
 };
-static const struct bu_arg_schema bot_set_subcommand_schema = {
+static const struct bu_arg_schema bot_set_subcommand_schema = BU_ARG_SCHEMA(
     "set", "Set BoT properties", bot_help_options, bot_set_operands,
     BU_ARG_PARSE_INTERSPERSED,
-    BU_ARG_SCHEMA_META_HELP(NULL, NULL, bot_set_schema_validate, NULL, NULL)
-};
+    BU_ARG_SCHEMA_META_HELP(NULL, NULL, bot_set_schema_validate, NULL, NULL));
 
 
 static void
@@ -833,11 +831,10 @@ static const struct bu_arg_operand bot_chull_operands[] = {
 	"Optional output BoT name", NULL),
     BU_ARG_OPERAND_NULL
 };
-static const struct bu_arg_schema bot_chull_subcommand_schema = {
+static const struct bu_arg_schema bot_chull_subcommand_schema = BU_ARG_SCHEMA(
     "chull", "Generate a convex hull", bot_help_options, bot_chull_operands,
     BU_ARG_PARSE_INTERSPERSED,
-    BU_ARG_SCHEMA_META_HELP(NULL, NULL, NULL, NULL, NULL)
-};
+    BU_ARG_SCHEMA_META_HELP(NULL, NULL, NULL, NULL, NULL));
 
 static void
 bot_chull_usage(struct bu_vls *result)
@@ -1010,11 +1007,10 @@ static const struct bu_arg_operand bot_isect_operands[] = {
 	"Second BoT object", "ged.db_object"),
     BU_ARG_OPERAND_NULL
 };
-static const struct bu_arg_schema bot_isect_subcommand_schema = {
+static const struct bu_arg_schema bot_isect_subcommand_schema = BU_ARG_SCHEMA(
     "isect", "Intersect BoT geometry", bot_help_options, bot_isect_operands,
     BU_ARG_PARSE_INTERSPERSED,
-    BU_ARG_SCHEMA_META_HELP(NULL, NULL, NULL, NULL, NULL)
-};
+    BU_ARG_SCHEMA_META_HELP(NULL, NULL, NULL, NULL, NULL));
 
 static void
 bot_isect_usage(struct bu_vls *result)
@@ -1098,11 +1094,10 @@ static const struct bu_arg_operand bot_single_object_operands[] = {
 	"BoT object", "ged.db_object"),
     BU_ARG_OPERAND_NULL
 };
-static const struct bu_arg_schema bot_sync_subcommand_schema = {
+static const struct bu_arg_schema bot_sync_subcommand_schema = BU_ARG_SCHEMA(
     "sync", "Synchronize BoT orientation", bot_help_options,
     bot_single_object_operands, BU_ARG_PARSE_INTERSPERSED,
-    BU_ARG_SCHEMA_META_HELP(NULL, NULL, NULL, NULL, NULL)
-};
+    BU_ARG_SCHEMA_META_HELP(NULL, NULL, NULL, NULL, NULL));
 struct bot_split_subcommand_args {
     int print_help;
     const char *group_name;
@@ -1114,11 +1109,10 @@ static const struct bu_arg_option bot_split_subcommand_options[] = {
         "name", "Name the combination containing split BoTs"),
     BU_ARG_OPTION_NULL
 };
-static const struct bu_arg_schema bot_split_subcommand_schema = {
+static const struct bu_arg_schema bot_split_subcommand_schema = BU_ARG_SCHEMA(
     "split", "Split disconnected BoT components", bot_split_subcommand_options,
     bot_single_object_operands, BU_ARG_PARSE_INTERSPERSED,
-    BU_ARG_SCHEMA_META_HELP(NULL, NULL, NULL, NULL, NULL)
-};
+    BU_ARG_SCHEMA_META_HELP(NULL, NULL, NULL, NULL, NULL));
 
 static void
 bot_single_object_usage(struct bu_vls *result, const struct bu_arg_schema *schema,
@@ -1207,16 +1201,14 @@ static const struct bu_arg_operand bot_index_list_operands[] = {
 	"Index or index-list/range specification", NULL),
     BU_ARG_OPERAND_NULL
 };
-static const struct bu_arg_schema bot_plot_subcommand_schema = {
+static const struct bu_arg_schema bot_plot_subcommand_schema = BU_ARG_SCHEMA(
     "plot", "Plot BoT diagnostic faces", bot_help_options, bot_index_list_operands,
     BU_ARG_PARSE_INTERSPERSED,
-    BU_ARG_SCHEMA_META_HELP(NULL, NULL, NULL, NULL, NULL)
-};
-static const struct bu_arg_schema bot_vertex_subcommand_schema = {
+    BU_ARG_SCHEMA_META_HELP(NULL, NULL, NULL, NULL, NULL));
+static const struct bu_arg_schema bot_vertex_subcommand_schema = BU_ARG_SCHEMA(
     "vertex", "Report BoT vertex coordinates", bot_help_options, bot_index_list_operands,
     BU_ARG_PARSE_INTERSPERSED,
-    BU_ARG_SCHEMA_META_HELP(NULL, NULL, NULL, NULL, NULL)
-};
+    BU_ARG_SCHEMA_META_HELP(NULL, NULL, NULL, NULL, NULL));
 
 static void
 bot_index_list_usage(struct bu_vls *result, const struct bu_arg_schema *schema,
@@ -1315,11 +1307,10 @@ static const struct bu_arg_operand bot_pca_operands[] = {
 	"Optional transformed-copy name", NULL),
     BU_ARG_OPERAND_NULL
 };
-static const struct bu_arg_schema bot_pca_subcommand_schema = {
+static const struct bu_arg_schema bot_pca_subcommand_schema = BU_ARG_SCHEMA(
     "pca", "Analyze BoT principal components", bot_help_options, bot_pca_operands,
     BU_ARG_PARSE_INTERSPERSED,
-    BU_ARG_SCHEMA_META_HELP(NULL, NULL, NULL, NULL, NULL)
-};
+    BU_ARG_SCHEMA_META_HELP(NULL, NULL, NULL, NULL, NULL));
 
 static void
 bot_pca_usage(struct bu_vls *result)
@@ -1549,11 +1540,10 @@ static const struct bu_arg_operand bot_strip_operands[] = {
 	"Output BoT name", NULL),
     BU_ARG_OPERAND_NULL
 };
-static const struct bu_arg_schema bot_strip_subcommand_schema = {
+static const struct bu_arg_schema bot_strip_subcommand_schema = BU_ARG_SCHEMA(
     "strip", "Remove degenerate-volume triangles from a BoT", bot_help_options,
     bot_strip_operands, BU_ARG_PARSE_INTERSPERSED,
-    BU_ARG_SCHEMA_META_HELP(NULL, NULL, NULL, NULL, NULL)
-};
+    BU_ARG_SCHEMA_META_HELP(NULL, NULL, NULL, NULL, NULL));
 
 static void
 bot_strip_usage(struct bu_vls *result)
@@ -1752,11 +1742,10 @@ static const struct bu_arg_operand bot_stat_operands[] = {
 	"Database-object search pattern", NULL),
     BU_ARG_OPERAND_NULL
 };
-static const struct bu_arg_schema bot_stat_subcommand_schema = {
+static const struct bu_arg_schema bot_stat_subcommand_schema = BU_ARG_SCHEMA(
     "stat", "Report BoT statistics", bot_help_options, bot_stat_operands,
     BU_ARG_PARSE_INTERSPERSED,
-    BU_ARG_SCHEMA_META_HELP(NULL, NULL, NULL, NULL, NULL)
-};
+    BU_ARG_SCHEMA_META_HELP(NULL, NULL, NULL, NULL, NULL));
 
 static void
 bot_stat_usage(struct bu_vls *result)
@@ -2014,11 +2003,10 @@ static const struct bu_arg_operand bot_pick_operands[] = {
 	"Optional --first and six-coordinate ray", "bot.ray"),
     BU_ARG_OPERAND_NULL
 };
-static const struct bu_arg_schema bot_pick_subcommand_schema = {
+static const struct bu_arg_schema bot_pick_subcommand_schema = BU_ARG_SCHEMA(
     "pick", "Pick BoT elements", bot_help_options, bot_pick_operands,
     BU_ARG_PARSE_STOP_AT_FIRST_OPERAND,
-    BU_ARG_SCHEMA_META_HELP(NULL, NULL, bot_pick_schema_validate, NULL, NULL)
-};
+    BU_ARG_SCHEMA_META_HELP(NULL, NULL, bot_pick_schema_validate, NULL, NULL));
 
 
 static void
@@ -2295,11 +2283,10 @@ static const struct bu_arg_operand bot_info_operands[] = {
 	"Optional integer index, range, or index list", "bot.index_list"),
     BU_ARG_OPERAND_NULL
 };
-static const struct bu_arg_schema bot_info_subcommand_schema = {
+static const struct bu_arg_schema bot_info_subcommand_schema = BU_ARG_SCHEMA(
     "info", "Report BoT vertex and face information", bot_help_options,
     bot_info_operands, BU_ARG_PARSE_INTERSPERSED,
-    BU_ARG_SCHEMA_META_HELP(NULL, NULL, bot_info_schema_validate, NULL, NULL)
-};
+    BU_ARG_SCHEMA_META_HELP(NULL, NULL, bot_info_schema_validate, NULL, NULL));
 
 
 static void
@@ -2374,11 +2361,10 @@ static const struct bu_arg_operand bot_copy_operands[] = {
 };
 
 #define BOT_COPY_SCHEMA(_var, _name, _help) \
-    static const struct bu_arg_schema _var = { \
+    static const struct bu_arg_schema _var = BU_ARG_SCHEMA( \
 	_name, _help, bot_help_options, bot_copy_operands, \
 	BU_ARG_PARSE_INTERSPERSED, \
-	BU_ARG_SCHEMA_META_HELP(NULL, NULL, NULL, NULL, NULL) \
-    }
+	BU_ARG_SCHEMA_META_HELP(NULL, NULL, NULL, NULL, NULL))
 
 BOT_COPY_SCHEMA(bot_condense_subcommand_schema, "condense",
     "Remove unreferenced BoT vertices");
@@ -2394,11 +2380,10 @@ static const struct bu_arg_operand bot_sort_operands[] = {
 	"BoT object to sort", "ged.db_object"),
     BU_ARG_OPERAND_NULL
 };
-static const struct bu_arg_schema bot_sort_subcommand_schema = {
+static const struct bu_arg_schema bot_sort_subcommand_schema = BU_ARG_SCHEMA(
     "sort", "Group adjacent BoT faces for ray tracing", bot_help_options,
     bot_sort_operands, BU_ARG_PARSE_INTERSPERSED,
-    BU_ARG_SCHEMA_META_HELP(NULL, NULL, NULL, NULL, NULL)
-};
+    BU_ARG_SCHEMA_META_HELP(NULL, NULL, NULL, NULL, NULL));
 
 static const struct bu_arg_operand bot_merge_operands[] = {
     BU_ARG_OPERAND("output_bot", BU_ARG_VALUE_STRING, 1, 1,
@@ -2407,11 +2392,10 @@ static const struct bu_arg_operand bot_merge_operands[] = {
 	BU_ARG_COUNT_UNLIMITED, "Source BoT objects", "ged.db_object"),
     BU_ARG_OPERAND_NULL
 };
-static const struct bu_arg_schema bot_merge_subcommand_schema = {
+static const struct bu_arg_schema bot_merge_subcommand_schema = BU_ARG_SCHEMA(
     "merge", "Merge BoT objects", bot_help_options, bot_merge_operands,
     BU_ARG_PARSE_INTERSPERSED,
-    BU_ARG_SCHEMA_META_HELP(NULL, NULL, NULL, NULL, NULL)
-};
+    BU_ARG_SCHEMA_META_HELP(NULL, NULL, NULL, NULL, NULL));
 
 struct bot_normals_args {
     int print_help;
@@ -2425,11 +2409,10 @@ static const struct bu_arg_option bot_normals_options[] = {
 	"Maximum angle between faces to smooth"),
     BU_ARG_OPTION_NULL
 };
-static const struct bu_arg_schema bot_normals_subcommand_schema = {
+static const struct bu_arg_schema bot_normals_subcommand_schema = BU_ARG_SCHEMA(
     "normals", "Compute and store BoT surface normals", bot_normals_options,
     bot_copy_operands, BU_ARG_PARSE_INTERSPERSED,
-    BU_ARG_SCHEMA_META_HELP(NULL, NULL, NULL, NULL, NULL)
-};
+    BU_ARG_SCHEMA_META_HELP(NULL, NULL, NULL, NULL, NULL));
 
 struct bot_fuse_subcommand_args {
     int print_help;
@@ -2454,12 +2437,11 @@ static const struct bu_arg_constraint bot_fuse_subcommand_constraints[] = {
 	"--show-open-edges and --plot-open-edges are mutually exclusive"),
     BU_ARG_CONSTRAINT_NULL
 };
-static const struct bu_arg_schema bot_fuse_subcommand_schema = {
+static const struct bu_arg_schema bot_fuse_subcommand_schema = BU_ARG_SCHEMA(
     "fuse", "Heal coincident BoT topology through an NMG conversion",
     bot_fuse_subcommand_options, bot_copy_operands, BU_ARG_PARSE_INTERSPERSED,
     BU_ARG_SCHEMA_META_HELP(NULL, bot_fuse_subcommand_constraints, NULL, NULL,
-	NULL)
-};
+	NULL));
 
 static int
 bot_subcommand_parse(struct _ged_bot_info *gb, const struct bu_arg_schema *schema,

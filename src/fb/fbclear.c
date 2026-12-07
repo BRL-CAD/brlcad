@@ -194,8 +194,11 @@ main(int argc, char **argv)
 	return 0;
     }
 
-    int color_count = argc - operand_index - 1;
-    for (int i = 0; i < color_count; i++) {
+    const size_t pixel_channels = sizeof(pixel) / sizeof(pixel[0]);
+    size_t color_count = (size_t)(argc - operand_index - 1);
+    if (color_count > pixel_channels)
+	bu_exit(1, "fbclear: too many color channels\n");
+    for (size_t i = 0; i < color_count; i++) {
 	int value;
 	if (!bu_arg_integer_range_from_str(&msg, &value,
 		argv[operand_index + i + 1], 10, 0, 255))
@@ -204,7 +207,7 @@ main(int argc, char **argv)
     }
     bu_vls_free(&msg);
 
-    if (color_count == 3) {
+    if (color_count == pixel_channels) {
 	use_custom_pixel = 1;
     } else if (color_count == 1) {
 	pixel[GRN] = pixel[BLU] = pixel[RED];

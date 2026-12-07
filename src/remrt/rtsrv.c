@@ -292,10 +292,24 @@ static const struct bu_arg_schema_case rtsrv_cases[] = {
     BU_ARG_SCHEMA_CASE_NULL
 };
 
+#ifdef HAVE_PKG_TLS
+static const char * const rtsrv_ipc_conflicts[] = {
+    "ipc-address", "tls-fingerprint", NULL
+};
+#endif
+static const struct bu_arg_constraint rtsrv_constraints[] = {
+#ifdef HAVE_PKG_TLS
+    BU_ARG_CONSTRAINT(BU_ARG_CONSTRAINT_OPTION_CONFLICTS,
+	BU_ARG_CONDITION_ALWAYS, rtsrv_ipc_conflicts, 0, 0,
+	"TLS cannot be used with local IPC"),
+#endif
+    BU_ARG_CONSTRAINT_NULL
+};
+
 static const struct bu_arg_schema rtsrv_schema = BU_ARG_SCHEMA(
     "rtsrv", "Run a remote ray-tracing worker for remrt", rtsrv_options,
     NULL, BU_ARG_PARSE_OPTIONS_FIRST,
-    BU_ARG_SCHEMA_META_HELP(NULL, NULL, NULL, NULL, rtsrv_cases));
+    BU_ARG_SCHEMA_META_HELP(NULL, rtsrv_constraints, NULL, NULL, rtsrv_cases));
 
 static const struct bu_arg_grammar rtsrv_grammar = {
     &rtsrv_schema, NULL, NULL

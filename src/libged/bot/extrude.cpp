@@ -161,12 +161,11 @@ static const struct bu_arg_constraint bot_extrude_constraints[] = {
 	"--in-place cannot be used with --comb"),
     BU_ARG_CONSTRAINT_NULL
 };
-extern "C" const struct bu_arg_schema ged_bot_extrude_subcommand_schema = {
+extern "C" const struct bu_arg_schema ged_bot_extrude_subcommand_schema = BU_ARG_SCHEMA(
     "extrude", "Extrude a plate-mode BoT", bot_extrude_options,
     NULL, BU_ARG_PARSE_INTERSPERSED,
     BU_ARG_SCHEMA_META_HELP(NULL, bot_extrude_constraints, NULL, NULL,
-	bot_extrude_cases)
-};
+	bot_extrude_cases));
 
 static void
 extrude_usage(struct bu_vls *str, const char *cmd)
