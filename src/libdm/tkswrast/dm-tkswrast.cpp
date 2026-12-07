@@ -30,6 +30,13 @@
 
 #include "tcl.h"
 #include "tk.h"
+#include <X11/Xutil.h>
+
+#ifdef TKSWRAST_XSHM
+#  include <sys/ipc.h>
+#  include <sys/shm.h>
+#  include <X11/extensions/XShm.h>
+#endif
 
 #include "OSMesa/gl.h"
 #include "OSMesa/osmesa.h"
@@ -41,20 +48,34 @@ extern "C" {
 #include "../swrast/dm-swrast.h"
 }
 
+#define TKSWRAST_CHANNEL_BITS 8
+#define TKSWRAST_CHANNEL_MAX 0xFFUL
+#define TKSWRAST_PIXEL_BITS 32
+#define TKSWRAST_RGB_CHANNELS 3
+#define TKSWRAST_OSMESA_PIXEL_SIZE 4	/* OSMESA_RGBA */
+
 struct tkswrast_vars {
     Tk_Window top;
     Tk_Window xtkwin;
-    Tk_PhotoHandle photo;
-    struct bu_vls photo_name;
-    struct bu_vls label_path;
-    int photo_ready;
-    int photo_w;
-    int photo_h;
+    GC gc;
+    /* Server-side copy of the last frame, so Expose only needs a copy */
+    Pixmap frame;
+    int frame_w;
+    int frame_h;
     int mapped_once;
     int (*orig_configureWin)(struct dm *, int);
     int (*orig_close)(struct dm *);
-    unsigned char *img_b;
+    /* Frame staging buffer, top row first, packed for the window visual */
+    uint32_t *img_b;
     size_t img_b_size;
+#ifdef TKSWRAST_XSHM
+    /* MIT-SHM staging image, used instead of img_b when the server allows */
+    int shm_usable;
+    XImage *shm_img;
+    XShmSegmentInfo shm;
+    int shm_busy;	/* server may still be reading the segment */
+#endif
+    int channel_shift[TKSWRAST_RGB_CHANNELS];	/* R, G, B */
 };
 
 static int tkswrast_debug(void);
@@ -169,22 +190,180 @@ tkswrast_log_startup_windows(struct dm *dmp, const char *tag)
     bu_vls_free(&cmd);
 }
 
-static void
-tkswrast_safe_image_name(struct bu_vls *out, const char *path)
+/* Shift of an 8-bit channel mask, or -1 if the visual packs channels
+ * some other way. */
+static int
+tkswrast_channel_shift(unsigned long mask)
 {
-    bu_vls_sprintf(out, "tkswrast_img");
-    if (!path)
-	return;
-    for (const char *c = path; *c; c++) {
-	if ((*c >= 'a' && *c <= 'z') ||
-		(*c >= 'A' && *c <= 'Z') ||
-		(*c >= '0' && *c <= '9') ||
-		*c == '_') {
-	    bu_vls_putc(out, *c);
-	} else {
-	    bu_vls_putc(out, '_');
-	}
+    for (int shift = 0; shift + TKSWRAST_CHANNEL_BITS <= TKSWRAST_PIXEL_BITS; shift += TKSWRAST_CHANNEL_BITS) {
+	if (mask == (TKSWRAST_CHANNEL_MAX << shift))
+	    return shift;
     }
+    return -1;
+}
+
+static void
+tkswrast_present(struct tkswrast_vars *tv)
+{
+    if (!tv->frame || !Tk_IsMapped(tv->xtkwin))
+	return;
+    Display *dpy = Tk_Display(tv->xtkwin);
+    XCopyArea(dpy, tv->frame, Tk_WindowId(tv->xtkwin), tv->gc, 0, 0, tv->frame_w, tv->frame_h, 0, 0);
+    XFlush(dpy);
+}
+
+static int
+tkswrast_host_byte_order(void)
+{
+    return (bu_byteorder() == BU_BIG_ENDIAN) ? MSBFirst : LSBFirst;
+}
+
+#ifdef TKSWRAST_XSHM
+static int
+tkswrast_shm_error(ClientData clientData, XErrorEvent *UNUSED(errEventPtr))
+{
+    *(int *)clientData = 1;
+    return 0;
+}
+
+static void
+tkswrast_shm_release(struct tkswrast_vars *tv)
+{
+    if (!tv->shm_img)
+	return;
+    Display *dpy = Tk_Display(tv->xtkwin);
+    XShmDetach(dpy, &tv->shm);
+    XSync(dpy, False);
+    shmdt(tv->shm.shmaddr);
+    tv->shm_img->data = NULL;
+    XDestroyImage(tv->shm_img);
+    tv->shm_img = NULL;
+    tv->shm_busy = 0;
+}
+
+/* Shared memory image for a width x height frame, or NULL if MIT-SHM is
+ * unavailable (e.g. a remote display), in which case it stays off. */
+static XImage *
+tkswrast_shm_image(struct tkswrast_vars *tv, int width, int height)
+{
+    if (tv->shm_img && tv->shm_img->width == width && tv->shm_img->height == height)
+	return tv->shm_img;
+    tkswrast_shm_release(tv);
+    if (!tv->shm_usable)
+	return NULL;
+
+    Display *dpy = Tk_Display(tv->xtkwin);
+    XImage *img = XShmCreateImage(dpy, Tk_Visual(tv->xtkwin), Tk_Depth(tv->xtkwin),
+	    ZPixmap, NULL, &tv->shm, width, height);
+    if (!img || img->bits_per_pixel != TKSWRAST_PIXEL_BITS ||
+	    img->byte_order != tkswrast_host_byte_order()) {
+	if (img)
+	    XDestroyImage(img);
+	tv->shm_usable = 0;
+	return NULL;
+    }
+
+    tv->shm.shmid = shmget(IPC_PRIVATE, (size_t)img->bytes_per_line * (size_t)height, IPC_CREAT | 0600);
+    void *addr = (tv->shm.shmid < 0) ? (void *)-1 : shmat(tv->shm.shmid, NULL, 0);
+    int failed = (addr == (void *)-1);
+    if (!failed) {
+	tv->shm.shmaddr = img->data = (char *)addr;
+	tv->shm.readOnly = True;
+	Tk_ErrorHandler handler = Tk_CreateErrorHandler(dpy, -1, -1, -1, tkswrast_shm_error, (ClientData)&failed);
+	XShmAttach(dpy, &tv->shm);
+	XSync(dpy, False);
+	Tk_DeleteErrorHandler(handler);
+	if (failed)
+	    shmdt(addr);
+    }
+    /* Removed once both sides detach; nothing leaks if we crash. */
+    if (tv->shm.shmid >= 0)
+	shmctl(tv->shm.shmid, IPC_RMID, NULL);
+
+    if (failed) {
+	img->data = NULL;
+	XDestroyImage(img);
+	tv->shm_usable = 0;
+	return NULL;
+    }
+    tv->shm_img = img;
+    return img;
+}
+#endif
+
+/* Buffer for the next frame's pixels, packed for the window visual. */
+static uint32_t *
+tkswrast_stage(struct tkswrast_vars *tv, int width, int height)
+{
+#ifdef TKSWRAST_XSHM
+    XImage *shm_img = tkswrast_shm_image(tv, width, height);
+    if (shm_img) {
+	/* The server must finish reading the last frame first. */
+	if (tv->shm_busy)
+	    XSync(Tk_Display(tv->xtkwin), False);
+	tv->shm_busy = 0;
+	return (uint32_t *)shm_img->data;
+    }
+#endif
+    size_t need = (size_t)width * (size_t)height * sizeof(uint32_t);
+    if (!tv->img_b || tv->img_b_size < need) {
+	tv->img_b = (uint32_t *)bu_realloc(tv->img_b, need, "tkswrast image buffer");
+	tv->img_b_size = need;
+    }
+    return tv->img_b;
+}
+
+/* Upload the staged frame to the frame pixmap and show it.  The image
+ * goes to a pixmap rather than straight to the window because Xlib
+ * splits a large XPutImage into several requests, and a rootless server
+ * (XQuartz) pushes the window to the compositor between each of them.
+ * Tk emulates these calls on Aqua and Windows, so this one path serves
+ * all three platforms. */
+static void
+tkswrast_upload(struct tkswrast_vars *tv, int width, int height)
+{
+    Display *dpy = Tk_Display(tv->xtkwin);
+    if (!tv->frame || tv->frame_w != width || tv->frame_h != height) {
+	if (tv->frame)
+	    Tk_FreePixmap(dpy, tv->frame);
+	tv->frame = Tk_GetPixmap(dpy, Tk_WindowId(tv->xtkwin), width, height, Tk_Depth(tv->xtkwin));
+	tv->frame_w = width;
+	tv->frame_h = height;
+    }
+
+#ifdef TKSWRAST_XSHM
+    if (tv->shm_img) {
+	XShmPutImage(dpy, tv->frame, tv->gc, tv->shm_img, 0, 0, 0, 0, width, height, False);
+	tv->shm_busy = 1;
+	tkswrast_present(tv);
+	return;
+    }
+#endif
+
+    XImage *img = XCreateImage(dpy, Tk_Visual(tv->xtkwin), Tk_Depth(tv->xtkwin),
+	    ZPixmap, 0, (char *)tv->img_b, width, height, TKSWRAST_PIXEL_BITS, 0);
+    if (!img)
+	return;
+
+    /* img_b holds host-order 32-bit pixels; Xlib swaps if the server differs. */
+    img->byte_order = tkswrast_host_byte_order();
+    XPutImage(dpy, tv->frame, tv->gc, img, 0, 0, 0, 0, width, height);
+
+    /* The pixels belong to img_b, so detach them before freeing the image. */
+    img->data = NULL;
+    XDestroyImage(img);
+
+    tkswrast_present(tv);
+}
+
+/* Aqua draws to a window only inside the view's drawRect, so on Aqua the
+ * copy from tkswrast_upload lands here via Expose; X11 needs this for
+ * real exposes. */
+static void
+tkswrast_expose(ClientData clientData, XEvent *eventPtr)
+{
+    if (eventPtr->xexpose.count == 0)
+	tkswrast_present((struct tkswrast_vars *)clientData);
 }
 
 static int
@@ -285,131 +464,32 @@ tkswrast_SwapBuffers(struct dm *dmp)
 		dmp->i->dm_width, dmp->i->dm_height, format);
     }
 
-    {
-	Tcl_Interp *ti_geom = (Tcl_Interp *)dmp->i->dm_interp;
-	if (ti_geom && bu_vls_strlen(&tv->label_path) > 0) {
-	    struct bu_vls pcmd = BU_VLS_INIT_ZERO;
-	    bu_vls_printf(&pcmd,
-		    "if {[winfo exists %s]} {place configure %s -x 0 -y 0 -relwidth 1 -relheight 1; raise %s}",
-		    bu_vls_addr(&tv->label_path), bu_vls_addr(&tv->label_path),
-		    bu_vls_addr(&tv->label_path));
-	    (void)Tcl_Eval(ti_geom, bu_vls_addr(&pcmd));
-	    if (tkswrast_debug()) {
-		bu_vls_trunc(&pcmd, 0);
-		bu_vls_printf(&pcmd,
-			"if {[winfo exists %s]} {list [winfo geometry %s] [winfo ismapped %s] [winfo manager %s]}",
-			bu_vls_addr(&tv->label_path), bu_vls_addr(&tv->label_path), bu_vls_addr(&tv->label_path), bu_vls_addr(&tv->label_path));
-		if (Tcl_Eval(ti_geom, bu_vls_addr(&pcmd)) == TCL_OK) {
-		    tkswrast_log("tkswrast_label[%s]: %s\n", bu_vls_addr(&dmp->i->dm_pathName), Tcl_GetStringResult(ti_geom));
-		}
-	    }
-	    bu_vls_free(&pcmd);
-	}
-    }
+    uint32_t *dst = tkswrast_stage(tv, width, height);
 
-    size_t need = (size_t)width * (size_t)height * 4;
-    if (!tv->img_b || tv->img_b_size < need) {
-	tv->img_b = (unsigned char *)bu_realloc(tv->img_b, need, "tkswrast image buffer");
-	tv->img_b_size = need;
-    }
-
-    unsigned char *src = (unsigned char *)buffer;
+    /* OSMesa rows are bottom-up RGBA; X images are top-down. */
+    const unsigned char *src = (const unsigned char *)buffer;
     for (int y = 0; y < height; y++) {
-	int sy = src_h - 1 - y;
-	for (int x = 0; x < width; x++) {
-	    size_t si = ((size_t)sy * (size_t)src_w + (size_t)x) * 4;
-	    size_t di = ((size_t)y * (size_t)width + (size_t)x) * 4;
-	    tv->img_b[di + 0] = src[si + 0];
-	    tv->img_b[di + 1] = src[si + 1];
-	    tv->img_b[di + 2] = src[si + 2];
-	    tv->img_b[di + 3] = 255;
+	const unsigned char *sp = src + (size_t)(src_h - 1 - y) * (size_t)src_w * TKSWRAST_OSMESA_PIXEL_SIZE;
+	uint32_t *dp = dst + (size_t)y * (size_t)width;
+	for (int x = 0; x < width; x++, sp += TKSWRAST_OSMESA_PIXEL_SIZE) {
+	    dp[x] = ((uint32_t)sp[0] << tv->channel_shift[0]) |
+		((uint32_t)sp[1] << tv->channel_shift[1]) |
+		((uint32_t)sp[2] << tv->channel_shift[2]);
 	}
     }
 
-    if (!tv->photo) {
-	Tcl_Interp *ti = (Tcl_Interp *)dmp->i->dm_interp;
-	if (!ti)
-	    return BRLCAD_ERROR;
-	tv->photo = Tk_FindPhoto(ti, bu_vls_addr(&tv->photo_name));
-    }
-    if (!tv->photo)
-	return BRLCAD_ERROR;
-
-    Tcl_Interp *ti = (Tcl_Interp *)dmp->i->dm_interp;
-    if (!ti)
-	return BRLCAD_ERROR;
-
-    if (tv->photo_w != width || tv->photo_h != height) {
-	(void)Tk_PhotoSetSize(ti, tv->photo, width, height);
-	tv->photo_w = width;
-	tv->photo_h = height;
-    }
-
-    Tk_PhotoImageBlock pb;
-    pb.pixelPtr = tv->img_b;
-    pb.width = width;
-    pb.height = height;
-    pb.pitch = width * 4;
-    pb.pixelSize = 4;
-    pb.offset[0] = 0;
-    pb.offset[1] = 1;
-    pb.offset[2] = 2;
-    pb.offset[3] = 3;
-
-    if (Tk_PhotoPutBlock(ti, tv->photo, &pb, 0, 0, width, height, TK_PHOTO_COMPOSITE_SET) != TCL_OK) {
-	if (tkswrast_debug()) {
-	    tkswrast_log("tkswrast_swap[%s]: Tk_PhotoPutBlock failed: %s\n",
-		    bu_vls_addr(&dmp->i->dm_pathName), Tcl_GetStringResult(ti));
-	}
-	return BRLCAD_ERROR;
-    }
-
-    if (bu_vls_strlen(&tv->label_path) > 0) {
-	struct bu_vls lcmd = BU_VLS_INIT_ZERO;
-	bu_vls_printf(&lcmd,
-		"if {[winfo exists %s]} {%s configure -image %s}",
-		bu_vls_addr(&tv->label_path),
-		bu_vls_addr(&tv->label_path),
-		bu_vls_addr(&tv->photo_name));
-	(void)Tcl_Eval(ti, bu_vls_addr(&lcmd));
-	bu_vls_free(&lcmd);
-    }
-
-    (void)Tcl_Eval(ti, "update idletasks");
-
-    if (tkswrast_debug() && width > 0 && height > 0) {
-	struct bu_vls qcmd = BU_VLS_INIT_ZERO;
-	bu_vls_printf(&qcmd,
-		"set _iw [image width %s]; set _ih [image height %s]; set _iu [image inuse %s]; "
-		"set _li \"\"; if {[winfo exists %s]} {set _li [%s cget -image]}; "
-		"list $_iw $_ih $_iu $_li",
-		bu_vls_addr(&tv->photo_name),
-		bu_vls_addr(&tv->photo_name),
-		bu_vls_addr(&tv->photo_name),
-		bu_vls_addr(&tv->label_path),
-		bu_vls_addr(&tv->label_path));
-	if (Tcl_Eval(ti, bu_vls_addr(&qcmd)) == TCL_OK) {
-	    tkswrast_log("tkswrast_photo[%s]: %s\n",
-		    bu_vls_addr(&dmp->i->dm_pathName), Tcl_GetStringResult(ti));
-	} else {
-	    tkswrast_log("tkswrast_photo[%s]: query failed: %s\n",
-		    bu_vls_addr(&dmp->i->dm_pathName), Tcl_GetStringResult(ti));
-	}
-	bu_vls_free(&qcmd);
-	tkswrast_log("tkswrast_swap[%s]: px0=%u,%u,%u,%u\n",
-		bu_vls_addr(&dmp->i->dm_pathName),
-		(unsigned int)tv->img_b[0],
-		(unsigned int)tv->img_b[1],
-		(unsigned int)tv->img_b[2],
-		(unsigned int)tv->img_b[3]);
-    }
+    tkswrast_upload(tv, width, height);
     return BRLCAD_OK;
 }
 
 static int
 tkswrast_doevent(struct dm *dmp, void *UNUSED(vclientData), void *veventPtr)
 {
-    if (veventPtr) {
+    /* Expose is repainted from the saved frame by tkswrast_expose.
+     * Re-rendering here would loop on Aqua, where every blit comes
+     * back as an Expose. */
+    XEvent *eventPtr = (XEvent *)veventPtr;
+    if (eventPtr && eventPtr->type != Expose) {
 	dm_set_dirty(dmp, 1);
     }
     return TCL_OK;
@@ -422,14 +502,19 @@ tkswrast_close(struct dm *dmp)
     int (*orig_close)(struct dm *) = NULL;
     if (tv) {
 	orig_close = tv->orig_close;
-	if (tv->xtkwin)
+	if (tv->xtkwin) {
+	    Tk_DeleteEventHandler(tv->xtkwin, ExposureMask, tkswrast_expose, (ClientData)tv);
+#ifdef TKSWRAST_XSHM
+	    tkswrast_shm_release(tv);
+#endif
+	    if (tv->frame)
+		Tk_FreePixmap(Tk_Display(tv->xtkwin), tv->frame);
+	    if (tv->gc)
+		Tk_FreeGC(Tk_Display(tv->xtkwin), tv->gc);
 	    Tk_DestroyWindow(tv->xtkwin);
+	}
 	if (tv->img_b)
 	    bu_free(tv->img_b, "tkswrast image buffer");
-	if (BU_VLS_IS_INITIALIZED(&tv->photo_name))
-	    bu_vls_free(&tv->photo_name);
-	if (BU_VLS_IS_INITIALIZED(&tv->label_path))
-	    bu_vls_free(&tv->label_path);
 	bu_free(tv, "tkswrast vars");
 	dmp->i->dm_udata = NULL;
     }
@@ -460,8 +545,6 @@ tkswrast_open(void *ctx, void *vinterp, int argc, const char **argv)
 
     struct tkswrast_vars *tv = NULL;
     BU_ALLOC(tv, struct tkswrast_vars);
-    bu_vls_init(&tv->photo_name);
-    bu_vls_init(&tv->label_path);
     tv->orig_configureWin = dmp->i->dm_configureWin;
     tv->orig_close = dmp->i->dm_close;
 
@@ -530,77 +613,31 @@ tkswrast_open(void *ctx, void *vinterp, int argc, const char **argv)
     Tk_SetWindowBackground(tv->xtkwin, tkswrast_black_pixel(tv->xtkwin));
     Tk_MakeWindowExist(tv->xtkwin);
 
-    tkswrast_safe_image_name(&tv->photo_name, bu_vls_addr(&dmp->i->dm_pathName));
-    bu_vls_printf(&tv->label_path, "%s.__img", bu_vls_addr(&dmp->i->dm_pathName));
-
     {
-	struct bu_vls tcmd = BU_VLS_INIT_ZERO;
-	bu_vls_printf(&tcmd, "if {[catch {image create photo %s}]} {image create photo %s}", bu_vls_addr(&tv->photo_name), bu_vls_addr(&tv->photo_name));
-	if (Tcl_Eval(interp, bu_vls_addr(&tcmd)) != TCL_OK && tkswrast_debug()) {
-	    tkswrast_log("tkswrast_open: photo create failed: %s\n", Tcl_GetStringResult(interp));
+	Visual *vis = Tk_Visual(tv->xtkwin);
+	const unsigned long masks[TKSWRAST_RGB_CHANNELS] = {vis->red_mask, vis->green_mask, vis->blue_mask};
+	for (int c = 0; c < TKSWRAST_RGB_CHANNELS; c++) {
+	    tv->channel_shift[c] = tkswrast_channel_shift(masks[c]);
+	    if (tv->channel_shift[c] < 0) {
+		bu_log("tkswrast: unsupported visual (masks %lx %lx %lx), need 8 bits per channel\n",
+			masks[0], masks[1], masks[2]);
+		Tk_DestroyWindow(tv->xtkwin);
+		bu_free(tv, "tkswrast vars");
+		dm_close(dmp);
+		return DM_NULL;
+	    }
 	}
-	bu_vls_trunc(&tcmd, 0);
-	bu_vls_printf(&tcmd, "if {![winfo exists %s]} {label %s -image %s -bd 0 -highlightthickness 0 -background black}", bu_vls_addr(&tv->label_path), bu_vls_addr(&tv->label_path), bu_vls_addr(&tv->photo_name));
-	if (Tcl_Eval(interp, bu_vls_addr(&tcmd)) != TCL_OK && tkswrast_debug()) {
-	    tkswrast_log("tkswrast_open: label create failed: %s\n", Tcl_GetStringResult(interp));
-	}
-	bu_vls_trunc(&tcmd, 0);
-	bu_vls_printf(&tcmd, "set _bt [bindtags %s]; if {[lsearch -exact $_bt %s] < 0} {bindtags %s [linsert $_bt end-1 %s]}", bu_vls_addr(&tv->label_path), bu_vls_addr(&dmp->i->dm_pathName), bu_vls_addr(&tv->label_path), bu_vls_addr(&dmp->i->dm_pathName));
-	if (Tcl_Eval(interp, bu_vls_addr(&tcmd)) != TCL_OK && tkswrast_debug()) {
-	    tkswrast_log("tkswrast_open: bindtags failed: %s\n", Tcl_GetStringResult(interp));
-	}
-	bu_vls_trunc(&tcmd, 0);
-	bu_vls_printf(&tcmd, "bind %s <Expose> {catch {%s dirty 1}; catch {%s configure}}", bu_vls_addr(&dmp->i->dm_pathName), bu_vls_addr(&dmp->i->dm_pathName), bu_vls_addr(&dmp->i->dm_pathName));
-	(void)Tcl_Eval(interp, bu_vls_addr(&tcmd));
-	bu_vls_trunc(&tcmd, 0);
-	bu_vls_printf(&tcmd, "bind %s <Configure> {catch {%s dirty 1}; catch {%s configure}}", bu_vls_addr(&tv->label_path), bu_vls_addr(&dmp->i->dm_pathName), bu_vls_addr(&dmp->i->dm_pathName));
-	(void)Tcl_Eval(interp, bu_vls_addr(&tcmd));
-	bu_vls_trunc(&tcmd, 0);
-	bu_vls_printf(&tcmd, "bind %s <Expose> {catch {%s dirty 1}; catch {%s configure}}", bu_vls_addr(&tv->label_path), bu_vls_addr(&dmp->i->dm_pathName), bu_vls_addr(&dmp->i->dm_pathName));
-	(void)Tcl_Eval(interp, bu_vls_addr(&tcmd));
-	bu_vls_trunc(&tcmd, 0);
-	bu_vls_printf(&tcmd,
-		"bind %s <ButtonPress> {event generate %s <ButtonPress> -x %%x -y %%y -state %%s -button %%b; break}",
-		bu_vls_addr(&tv->label_path), bu_vls_addr(&dmp->i->dm_pathName));
-	(void)Tcl_Eval(interp, bu_vls_addr(&tcmd));
-	bu_vls_trunc(&tcmd, 0);
-	bu_vls_printf(&tcmd,
-		"bind %s <ButtonRelease> {event generate %s <ButtonRelease> -x %%x -y %%y -state %%s -button %%b; break}",
-		bu_vls_addr(&tv->label_path), bu_vls_addr(&dmp->i->dm_pathName));
-	(void)Tcl_Eval(interp, bu_vls_addr(&tcmd));
-	bu_vls_trunc(&tcmd, 0);
-	bu_vls_printf(&tcmd,
-		"bind %s <Motion> {event generate %s <Motion> -x %%x -y %%y -state %%s; break}",
-		bu_vls_addr(&tv->label_path), bu_vls_addr(&dmp->i->dm_pathName));
-	(void)Tcl_Eval(interp, bu_vls_addr(&tcmd));
-	bu_vls_trunc(&tcmd, 0);
-	bu_vls_printf(&tcmd,
-		"bind %s <B1-Motion> {event generate %s <B1-Motion> -x %%x -y %%y -state %%s; break}",
-		bu_vls_addr(&tv->label_path), bu_vls_addr(&dmp->i->dm_pathName));
-	(void)Tcl_Eval(interp, bu_vls_addr(&tcmd));
-	bu_vls_trunc(&tcmd, 0);
-	bu_vls_printf(&tcmd,
-		"bind %s <B2-Motion> {event generate %s <B2-Motion> -x %%x -y %%y -state %%s; break}",
-		bu_vls_addr(&tv->label_path), bu_vls_addr(&dmp->i->dm_pathName));
-	(void)Tcl_Eval(interp, bu_vls_addr(&tcmd));
-	bu_vls_trunc(&tcmd, 0);
-	bu_vls_printf(&tcmd,
-		"bind %s <B3-Motion> {event generate %s <B3-Motion> -x %%x -y %%y -state %%s; break}",
-		bu_vls_addr(&tv->label_path), bu_vls_addr(&dmp->i->dm_pathName));
-	(void)Tcl_Eval(interp, bu_vls_addr(&tcmd));
-	bu_vls_trunc(&tcmd, 0);
-	bu_vls_printf(&tcmd, "place %s -in %s -x 0 -y 0 -relwidth 1 -relheight 1", bu_vls_addr(&tv->label_path), bu_vls_addr(&dmp->i->dm_pathName));
-	if (Tcl_Eval(interp, bu_vls_addr(&tcmd)) != TCL_OK && tkswrast_debug()) {
-	    tkswrast_log("tkswrast_open: label place failed: %s\n", Tcl_GetStringResult(interp));
-	}
-	bu_vls_trunc(&tcmd, 0);
-	bu_vls_printf(&tcmd, "raise %s", bu_vls_addr(&tv->label_path));
-	(void)Tcl_Eval(interp, bu_vls_addr(&tcmd));
-	bu_vls_free(&tcmd);
     }
-
-    tv->photo = Tk_FindPhoto(interp, bu_vls_addr(&tv->photo_name));
-    tv->photo_ready = (tv->photo != NULL);
+    {
+	/* Frame copies come from our own pixmap, never an obscured source. */
+	XGCValues gcv;
+	gcv.graphics_exposures = False;
+	tv->gc = Tk_GetGC(tv->xtkwin, GCGraphicsExposures, &gcv);
+    }
+#ifdef TKSWRAST_XSHM
+    tv->shm_usable = XShmQueryExtension(Tk_Display(tv->xtkwin));
+#endif
+    Tk_CreateEventHandler(tv->xtkwin, ExposureMask, tkswrast_expose, (ClientData)tv);
 
     dmp->i->dm_udata = (void *)tv;
     dmp->i->dm_id = Tk_WindowId(tv->xtkwin);
