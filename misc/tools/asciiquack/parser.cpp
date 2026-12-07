@@ -1099,10 +1099,20 @@ void Parser::apply_block_attributes(
     for (auto& [k, v] : pending_attrs) {
         block.set_attr(k, v);
     }
+    auto role_it = pending_attrs.find("role");
+    if (role_it != pending_attrs.end()) {
+        block.set_role(role_it->second);
+    }
     // style is the first positional attribute (key "1")
     auto sit = pending_attrs.find("1");
     if (sit != pending_attrs.end() && block.style().empty()) {
-        block.set_style(sit->second);
+        if (!sit->second.empty() && sit->second.front() == '.') {
+            std::string role = sit->second.substr(1);
+            std::replace(role.begin(), role.end(), '.', ' ');
+            block.set_role(std::move(role));
+        } else {
+            block.set_style(sit->second);
+        }
     }
 }
 

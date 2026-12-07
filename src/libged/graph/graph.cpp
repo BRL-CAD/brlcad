@@ -26,7 +26,7 @@
  *      updated for current libavoid API usage (Router::deleteConnector(),
  *      Router::deleteShape(), batched transactions, pin creation semantics).
  *
- *   2) High-level Adaptagrams mode producing SVG, JSON, or a compact
+ *   2) High-level Adaptagrams mode producing SVG, JSON, ASCII, or a compact
  *      line-oriented format for lightweight GUI clients. Options:
  *        --tree               Collapse to spanning tree (at most one in-edge/node)
  *        --skip-routing       Skip connector routing (nodes only)
@@ -60,6 +60,7 @@
 #include <vector>
 #include <deque>
 #include <map>
+#include <set>
 #include <unordered_map>
 #include <unordered_set>
 #include <algorithm>
@@ -68,9 +69,11 @@
 #include <fstream>
 #include <iomanip>
 #include <limits>
+#include <stdexcept>
 #include <tuple>
 
 #include "bu/vls.h"
+#include "bu/log.h"
 #include "bu/malloc.h"
 #include "bu/hash.h"
 #include "bu/opt.h"
@@ -110,6 +113,7 @@
 
 #include <libcola/compound_constraints.h>
 #include <libdialect/graphs.h>
+#include <libdialect/hola.h>
 #include <libdialect/routing.h>
 #include <libdialect/ortho.h>
 #include <libdialect/opts.h>
@@ -124,6 +128,19 @@ static const double BASE_NODE_WIDTH   = 60.0;
 static const double BASE_NODE_HEIGHT  = 30.0;
 static const double CHAR_WIDTH_APPROX = 7.0;
 static const double TEXT_PADDING      = 16.0;
+static const double DEFAULT_NODE_HORIZONTAL_GAP = 30.0;
+static const double DEFAULT_RANK_VERTICAL_GAP = 50.0;
+static const double DEFAULT_COLA_EDGE_LENGTH = 70.0;
+static const double ASCII_HORIZONTAL_SCALE = 7.0;
+static const double ASCII_VERTICAL_SCALE = 7.5;
+static const size_t ASCII_MAX_COLUMNS = 240;
+static const size_t ASCII_MAX_ROWS = 120;
+
+/* Keep interactive warnings aligned with observed havoc.g and m35.g costs. */
+static const uint64_t COLA_LAYOUT_WARNING_WORK = 50000;
+static const uint64_t HOLA_LAYOUT_WARNING_WORK = 10000;
+static const uint64_t HOLA_TREE_WARNING_WORK = 25000;
+static const uint64_t ROUTING_WARNING_WORK = 500000;
 
 /* -------------------------------------------------------------------- */
 /* Options                                                              */
@@ -135,6 +152,8 @@ struct graph_opts {
     bool have_depth_limit = false;
     int  depth_limit = 0;
     std::vector<std::string> roots;
+    std::vector<std::pair<std::string, std::string>> layout_options;
+    std::string layout = "hierarchy";
     std::string format;
     std::string output_filename;
     std::string igraph_subcmd;
@@ -786,6 +805,252 @@ hl_populate_graph(HLContext &ctx,
     }
 }
 
+static void
+hl_hierarchical_layout(dialect::Graph &graph, double node_gap, double rank_gap)
+{
+    std::map<unsigned, Node_SP> nodes;
+    std::unordered_map<unsigned, unsigned> indegree;
+    std::unordered_map<unsigned, std::vector<unsigned>> children;
+    std::unordered_map<unsigned, std::vector<unsigned>> parents;
+
+    for (const auto &entry : graph.getNodeLookup()) {
+	Node_SP node = entry.second;
+	int external_id = node->getExternalId();
+	if (external_id < 0) continue;
+	unsigned id = (unsigned)external_id;
+	nodes[id] = node;
+	indegree[id] = 0;
+    }
+
+    for (const auto &entry : graph.getEdgeLookup()) {
+	Edge_SP edge = entry.second;
+	int source_id = edge->getSourceEnd()->getExternalId();
+	int target_id = edge->getTargetEnd()->getExternalId();
+	if (source_id < 0 || target_id < 0) continue;
+	unsigned source = (unsigned)source_id;
+	unsigned target = (unsigned)target_id;
+	children[source].push_back(target);
+	parents[target].push_back(source);
+	indegree[target]++;
+    }
+
+    std::set<unsigned> ready;
+    std::unordered_map<unsigned, size_t> depth;
+    for (const auto &entry : nodes) {
+	if (indegree[entry.first] == 0) ready.insert(entry.first);
+	depth[entry.first] = 0;
+    }
+
+    while (!ready.empty()) {
+	unsigned source = *ready.begin();
+	ready.erase(ready.begin());
+	for (unsigned target : children[source]) {
+	    depth[target] = std::max(depth[target], depth[source] + 1);
+	    if (--indegree[target] == 0) ready.insert(target);
+	}
+    }
+
+    std::map<size_t, std::vector<unsigned>> ranks;
+    for (const auto &entry : nodes) ranks[depth[entry.first]].push_back(entry.first);
+
+    std::unordered_map<unsigned, size_t> order;
+    for (auto &rank : ranks) {
+	if (rank.first > 0) {
+	    std::unordered_map<unsigned, double> parent_position;
+	    for (unsigned id : rank.second) {
+		double total = 0.0;
+		size_t count = 0;
+		for (unsigned parent : parents[id]) {
+		    auto position = order.find(parent);
+		    if (position == order.end()) continue;
+		    total += position->second;
+		    count++;
+		}
+		parent_position[id] = count ? total / count : 0.0;
+	    }
+	    std::stable_sort(rank.second.begin(), rank.second.end(),
+		[&parent_position](unsigned left, unsigned right) {
+		    double left_position = parent_position.at(left);
+		    double right_position = parent_position.at(right);
+		    if (left_position < right_position) return true;
+		    if (right_position < left_position) return false;
+		    return left < right;
+		});
+	}
+	for (size_t i = 0; i < rank.second.size(); ++i) order[rank.second[i]] = i;
+    }
+
+    double y = 0.0;
+    for (const auto &rank : ranks) {
+	double rank_width = 0.0;
+	double rank_height = 0.0;
+	for (unsigned id : rank.second) {
+	    dimensions size = nodes[id]->getDimensions();
+	    rank_width += size.first;
+	    rank_height = std::max(rank_height, size.second);
+	}
+	if (rank.second.size() > 1)
+	    rank_width += node_gap * (rank.second.size() - 1);
+
+	double x = -rank_width / 2.0;
+	for (unsigned id : rank.second) {
+	    dimensions size = nodes[id]->getDimensions();
+	    nodes[id]->setCentre(x + size.first / 2.0, y + rank_height / 2.0);
+	    x += size.first + node_gap;
+	}
+	y += rank_height + rank_gap;
+    }
+}
+
+static void
+hl_warn_layout_cost(const graph_opts &opts, const dialect::Graph &graph)
+{
+    uint64_t node_count = graph.getNodeLookup().size();
+    uint64_t edge_count = graph.getEdgeLookup().size();
+    uint64_t max_degree = graph.getMaxDegree();
+    bool is_forest = edge_count < node_count;
+    uint64_t work = opts.layout == "hola" && is_forest ?
+	node_count * max_degree :
+	node_count * node_count + edge_count * max_degree;
+    uint64_t warning_work = COLA_LAYOUT_WARNING_WORK;
+    if (opts.layout == "hola")
+	warning_work = is_forest ? HOLA_TREE_WARNING_WORK :
+	    HOLA_LAYOUT_WARNING_WORK;
+    if (opts.layout == "hierarchy" || work < warning_work) return;
+    bu_log("graph: warning: projected %s layout cost is high for %llu nodes, "
+	    "%llu edges, and maximum degree %llu; consider --root-obj, --depth, "
+	    "--tree, or --layout hierarchy\n", opts.layout.c_str(),
+	    (unsigned long long)node_count, (unsigned long long)edge_count,
+	    (unsigned long long)max_degree);
+}
+
+static bool
+hl_bool_option(const std::string &name, std::string value)
+{
+    std::transform(value.begin(), value.end(), value.begin(),
+	    [](unsigned char c) { return (char)std::tolower(c); });
+    if (value == "1" || value == "true" || value == "on" || value == "yes") return true;
+    if (value == "0" || value == "false" || value == "off" || value == "no") return false;
+    throw std::invalid_argument(name + " expects a boolean value");
+}
+
+static double
+hl_double_option(const std::string &name, const std::string &value)
+{
+    char *endp = NULL;
+    double result = strtod(value.c_str(), &endp);
+    if (!endp || *endp != '\0' || !std::isfinite(result) || result < 0.0)
+	throw std::invalid_argument(name + " expects a non-negative number");
+    return result;
+}
+
+static unsigned
+hl_unsigned_option(const std::string &name, const std::string &value)
+{
+    if (value.empty() || value[0] == '-')
+	throw std::invalid_argument(name + " expects a non-negative integer");
+    char *endp = NULL;
+    unsigned long result = strtoul(value.c_str(), &endp, 10);
+    if (!endp || *endp != '\0' || result > std::numeric_limits<unsigned>::max())
+	throw std::invalid_argument(name + " expects a non-negative integer");
+    return (unsigned)result;
+}
+
+static CardinalDir
+hl_cardinal_option(const std::string &name, const std::string &value)
+{
+    if (value == "north") return CardinalDir::NORTH;
+    if (value == "east") return CardinalDir::EAST;
+    if (value == "south") return CardinalDir::SOUTH;
+    if (value == "west") return CardinalDir::WEST;
+    throw std::invalid_argument(name + " expects north, east, south, or west");
+}
+
+static void
+hl_apply_hierarchy_layout(const graph_opts &opts, dialect::Graph &graph)
+{
+    double node_gap = DEFAULT_NODE_HORIZONTAL_GAP;
+    double rank_gap = DEFAULT_RANK_VERTICAL_GAP;
+    for (const auto &option : opts.layout_options) {
+	if (option.first == "node-separation")
+	    node_gap = hl_double_option(option.first, option.second);
+	else if (option.first == "rank-separation")
+	    rank_gap = hl_double_option(option.first, option.second);
+	else
+	    throw std::invalid_argument("hierarchy layout does not support option '" +
+		option.first + "'");
+    }
+    hl_hierarchical_layout(graph, node_gap, rank_gap);
+}
+
+static void
+hl_apply_cola_layout(const graph_opts &opts, dialect::Graph &graph)
+{
+    ColaOptions layout_opts;
+    layout_opts.preventOverlaps = true;
+    layout_opts.makeFeasible = true;
+    layout_opts.idealEdgeLength = DEFAULT_COLA_EDGE_LENGTH;
+    for (const auto &option : opts.layout_options) {
+	const std::string &name = option.first;
+	const std::string &value = option.second;
+	if (name == "ideal-edge-length") layout_opts.idealEdgeLength = hl_double_option(name, value);
+	else if (name == "prevent-overlaps") layout_opts.preventOverlaps = hl_bool_option(name, value);
+	else if (name == "solidify-aligned-edges") layout_opts.solidifyAlignedEdges = hl_bool_option(name, value);
+	else if (name == "x-axis") layout_opts.xAxis = hl_bool_option(name, value);
+	else if (name == "y-axis") layout_opts.yAxis = hl_bool_option(name, value);
+	else if (name == "make-feasible") layout_opts.makeFeasible = hl_bool_option(name, value);
+	else if (name == "feasible-x-border") layout_opts.makeFeasible_xBorder = hl_double_option(name, value);
+	else if (name == "feasible-y-border") layout_opts.makeFeasible_yBorder = hl_double_option(name, value);
+	else if (name == "neighbour-stress") layout_opts.useNeighbourStress = hl_bool_option(name, value);
+	else if (name == "neighbour-stress-edge-length-scalar")
+	    layout_opts.nbrStressIELScalar = hl_double_option(name, value);
+	else if (name == "majorization") layout_opts.useMajorization = hl_bool_option(name, value);
+	else if (name == "scaling") layout_opts.useScaling = hl_bool_option(name, value);
+	else throw std::invalid_argument("cola layout does not support option '" + name + "'");
+    }
+    graph.putInBasePosition();
+    graph.destress(layout_opts);
+}
+
+static void
+hl_apply_hola_layout(const graph_opts &opts, dialect::Graph &graph)
+{
+    HolaOpts layout_opts;
+    for (const auto &option : opts.layout_options) {
+	const std::string &name = option.first;
+	const std::string &value = option.second;
+	if (name == "tree-growth-direction") layout_opts.defaultTreeGrowthDir = hl_cardinal_option(name, value);
+	else if (name == "tree-node-separation") layout_opts.treeLayoutScalar_nodeSep = hl_double_option(name, value);
+	else if (name == "tree-rank-separation") layout_opts.treeLayoutScalar_rankSep = hl_double_option(name, value);
+	else if (name == "prefer-convex-trees") layout_opts.preferConvexTrees = hl_bool_option(name, value);
+	else if (name == "avoid-flat-triangles") layout_opts.orthoHubAvoidFlatTriangles = hl_bool_option(name, value);
+	else if (name == "aca-links") layout_opts.useACAforLinks = hl_bool_option(name, value);
+	else if (name == "crossing-penalty") layout_opts.routingScalar_crossingPenalty = hl_double_option(name, value);
+	else if (name == "segment-penalty") layout_opts.routingScalar_segmentPenalty = hl_double_option(name, value);
+	else if (name == "nudging-distance") layout_opts.routingAbs_nudgingDistance = hl_double_option(name, value);
+	else if (name == "near-alignment") layout_opts.do_near_align = hl_bool_option(name, value);
+	else if (name == "alignment-repetitions") layout_opts.align_reps = hl_unsigned_option(name, value);
+	else if (name == "node-padding") layout_opts.nodePaddingScalar = hl_double_option(name, value);
+	else if (name == "preferred-tree-growth-direction")
+	    layout_opts.preferredTreeGrowthDir = hl_cardinal_option(name, value);
+	else if (name == "aspect-ratio") {
+	    if (value == "none") layout_opts.preferredAspectRatio = AspectRatioClass::NONE;
+	    else if (value == "portrait") layout_opts.preferredAspectRatio = AspectRatioClass::PORTRAIT;
+	    else if (value == "landscape") layout_opts.preferredAspectRatio = AspectRatioClass::LANDSCAPE;
+	    else throw std::invalid_argument(name + " expects none, portrait, or landscape");
+	} else throw std::invalid_argument("hola layout does not support option '" + name + "'");
+    }
+    doHOLA(graph, layout_opts);
+}
+
+static void
+hl_apply_layout(const graph_opts &opts, dialect::Graph &graph)
+{
+    if (opts.layout == "hierarchy") hl_apply_hierarchy_layout(opts, graph);
+    else if (opts.layout == "cola") hl_apply_cola_layout(opts, graph);
+    else hl_apply_hola_layout(opts, graph);
+}
+
 /* SVG document builder */
 namespace svg {
 static std::string escape(const std::string &s)
@@ -996,17 +1261,28 @@ hl_layout(struct ged *gedp, const graph_opts &opts, graph_layout &layout)
     hl_populate_graph(ctx, *ctx.graph, roots,
 	    opts.tree_mode, opts.have_depth_limit, opts.depth_limit);
 
-    ctx.graph->putInBasePosition();
-    ColaOptions layout_opts;
-    layout_opts.useMajorization = false;     /* faster default */
-    layout_opts.preventOverlaps = false;
-    layout_opts.makeFeasible = true;
-    layout_opts.xAxis = true;
-    layout_opts.yAxis = true;
-    layout_opts.idealEdgeLength = 70.0;
-    ctx.graph->destress(layout_opts);
+    hl_warn_layout_cost(opts, *ctx.graph);
+    try {
+	hl_apply_layout(opts, *ctx.graph);
+    } catch (const std::exception &error) {
+	bu_vls_printf(gedp->ged_result_str, "graph: %s layout failed: %s\n",
+		opts.layout.c_str(), error.what());
+	return false;
+    } catch (...) {
+	bu_vls_printf(gedp->ged_result_str, "graph: %s layout failed\n",
+		opts.layout.c_str());
+	return false;
+    }
 
-    if (!opts.skip_routing) ctx.graph->route(Avoid::PolyLineRouting);
+    if (!opts.skip_routing && opts.layout != "hola") {
+	uint64_t routing_work = (uint64_t)ctx.graph->getNodeLookup().size() *
+	    ctx.graph->getEdgeLookup().size();
+	if (routing_work >= ROUTING_WARNING_WORK) {
+	    bu_log("graph: warning: routing %zu edges may take a long time; consider --skip-routing\n",
+		    ctx.graph->getEdgeLookup().size());
+	}
+	ctx.graph->route(Avoid::PolyLineRouting);
+    }
 
     for (auto &pair : ctx.graph->getNodeLookup()) {
 	dialect::Node_SP u = pair.second;
@@ -1135,6 +1411,158 @@ layout_to_plain(const graph_layout &layout)
     return output.str();
 }
 
+static char
+ascii_line_character(int delta_x, int delta_y)
+{
+    if (delta_x == 0) return '|';
+    if (delta_y == 0) return '-';
+    return ((delta_x < 0) == (delta_y < 0)) ? '\\' : '/';
+}
+
+static void
+ascii_plot(std::vector<std::string> &canvas, int x, int y, char value)
+{
+    if (x < 0 || y < 0 || (size_t)y >= canvas.size() ||
+	    (size_t)x >= canvas[(size_t)y].size()) return;
+    char &cell = canvas[(size_t)y][(size_t)x];
+    if (cell == ' ' || cell == value) {
+	cell = value;
+    } else {
+	cell = '+';
+    }
+}
+
+static void
+ascii_line(std::vector<std::string> &canvas, int x0, int y0, int x1, int y1)
+{
+    int delta_x = std::abs(x1 - x0);
+    int step_x = x0 < x1 ? 1 : -1;
+    int delta_y = -std::abs(y1 - y0);
+    int step_y = y0 < y1 ? 1 : -1;
+    int error = delta_x + delta_y;
+    char value = ascii_line_character(x1 - x0, y1 - y0);
+
+    while (true) {
+	ascii_plot(canvas, x0, y0, value);
+	if (x0 == x1 && y0 == y1) break;
+	int twice_error = 2 * error;
+	if (twice_error >= delta_y) {
+	    error += delta_y;
+	    x0 += step_x;
+	}
+	if (twice_error <= delta_x) {
+	    error += delta_x;
+	    y0 += step_y;
+	}
+    }
+}
+
+static std::string
+ascii_label(const std::string &name, size_t max_length)
+{
+    std::string label = name.substr(0, max_length);
+    for (char &value : label) {
+	unsigned char byte = (unsigned char)value;
+	if (byte < 32 || byte > 126) value = '?';
+    }
+    return label;
+}
+
+static std::string
+layout_to_ascii(const graph_layout &layout)
+{
+    size_t columns = (size_t)std::ceil(
+	    (layout.bounds.max_x - layout.bounds.min_x) / ASCII_HORIZONTAL_SCALE) + 1;
+    size_t rows = (size_t)std::ceil(
+	    (layout.bounds.max_y - layout.bounds.min_y) / ASCII_VERTICAL_SCALE) + 1;
+    std::ostringstream output;
+    if (columns > ASCII_MAX_COLUMNS || rows > ASCII_MAX_ROWS) {
+	output << "graph: ASCII layout would require " << columns << " columns by "
+	    << rows << " rows; select a subtree with --root-obj and --depth "
+	    << "or use SVG output\n";
+	return output.str();
+    }
+
+    std::vector<std::string> canvas(rows, std::string(columns, ' '));
+    auto canvas_x = [&layout](double x) {
+	return (int)std::lround((x - layout.bounds.min_x) / ASCII_HORIZONTAL_SCALE);
+    };
+    auto canvas_y = [&layout](double y) {
+	return (int)std::lround((y - layout.bounds.min_y) / ASCII_VERTICAL_SCALE);
+    };
+    std::unordered_map<unsigned, std::pair<int, int>> centers;
+    for (const auto &node : layout.nodes) {
+	centers[node.id] = std::make_pair(
+		canvas_x(node.x + node.width / 2.0),
+		canvas_y(node.y + node.height / 2.0));
+    }
+
+    for (const auto &edge : layout.edges) {
+	if (edge.points.size() > 1) {
+	    for (size_t i = 1; i < edge.points.size(); ++i) {
+		ascii_line(canvas, canvas_x(edge.points[i - 1].x),
+			canvas_y(edge.points[i - 1].y), canvas_x(edge.points[i].x),
+			canvas_y(edge.points[i].y));
+	    }
+	    continue;
+	}
+	auto source = centers.find(edge.source);
+	auto target = centers.find(edge.target);
+	if (source != centers.end() && target != centers.end()) {
+	    ascii_line(canvas, source->second.first, source->second.second,
+		    target->second.first, target->second.second);
+	}
+    }
+
+    for (const auto &node : layout.nodes) {
+	int left = canvas_x(node.x);
+	int top = canvas_y(node.y);
+	int width = std::max(3, (int)std::ceil(node.width / ASCII_HORIZONTAL_SCALE));
+	int height = std::max(3, (int)std::ceil(node.height / ASCII_VERTICAL_SCALE));
+	int right = left + width;
+	int bottom = top + height - 1;
+	for (int y = top + 1; y < bottom; ++y) {
+	    for (int x = left + 1; x < right; ++x) {
+		if (x >= 0 && y >= 0 && (size_t)y < canvas.size() &&
+			(size_t)x < canvas[(size_t)y].size()) {
+		    canvas[(size_t)y][(size_t)x] = ' ';
+		}
+	    }
+	}
+	for (int x = left + 1; x < right; ++x) {
+	    ascii_plot(canvas, x, top, '-');
+	    ascii_plot(canvas, x, bottom, '-');
+	}
+	for (int y = top + 1; y < bottom; ++y) {
+	    ascii_plot(canvas, left, y, '|');
+	    ascii_plot(canvas, right, y, '|');
+	}
+	ascii_plot(canvas, left, top, '+');
+	ascii_plot(canvas, right, top, '+');
+	ascii_plot(canvas, left, bottom, '+');
+	ascii_plot(canvas, right, bottom, '+');
+	std::string label = ascii_label(node.name, (size_t)(width - 1));
+	int label_x = left + std::max(1, (width - (int)label.size()) / 2);
+	int label_y = top + height / 2;
+	for (size_t i = 0; i < label.size(); ++i) {
+	    int x = label_x + (int)i;
+	    if (x < right && label_y >= 0 && (size_t)label_y < canvas.size()) {
+		canvas[(size_t)label_y][(size_t)x] = label[i];
+	    }
+	}
+    }
+
+    while (!canvas.empty() && canvas.back().find_first_not_of(' ') == std::string::npos) {
+	canvas.pop_back();
+    }
+    for (std::string &line : canvas) {
+	size_t end = line.find_last_not_of(' ');
+	if (end != std::string::npos) output << line.substr(0, end + 1);
+	output << '\n';
+    }
+    return output.str();
+}
+
 static int
 write_graph_output(struct ged *gedp, const graph_opts &opts,
 	const std::string &serialized)
@@ -1229,6 +1657,50 @@ opt_root_cb(struct bu_vls * /*msgs*/, size_t argc, const char **argv, void *set)
 }
 
 static int
+opt_layout_option_cb(struct bu_vls *msgs, size_t argc, const char **argv, void *set)
+{
+    if (argc < 1) {
+	if (msgs) bu_vls_printf(msgs, "--layout-option requires name=value\n");
+	return -1;
+    }
+    std::string setting = argv[0];
+    size_t separator = setting.find('=');
+    if (separator == std::string::npos || separator == 0 ||
+	    separator == setting.size() - 1) {
+	if (msgs) bu_vls_printf(msgs, "Invalid layout option: %s\n", argv[0]);
+	return -1;
+    }
+    std::string name = setting.substr(0, separator);
+    std::string value = setting.substr(separator + 1);
+    std::transform(name.begin(), name.end(), name.begin(),
+	    [](unsigned char c) { return (char)std::tolower(c); });
+    std::transform(value.begin(), value.end(), value.begin(),
+	    [](unsigned char c) { return (char)std::tolower(c); });
+    graph_opts *go = (graph_opts *)set;
+    go->layout_options.emplace_back(name, value);
+    return 1;
+}
+
+static int
+opt_layout_cb(struct bu_vls *msgs, size_t argc, const char **argv, void *set)
+{
+    if (argc < 1) {
+	if (msgs) bu_vls_printf(msgs, "--layout requires a value\n");
+	return -1;
+    }
+    std::string layout = argv[0];
+    std::transform(layout.begin(), layout.end(), layout.begin(),
+	    [](unsigned char c) { return (char)std::tolower(c); });
+    if (layout != "hierarchy" && layout != "cola" && layout != "hola") {
+	if (msgs) bu_vls_printf(msgs, "Unsupported graph layout: %s\n", argv[0]);
+	return -1;
+    }
+    graph_opts *go = (graph_opts *)set;
+    go->layout = layout;
+    return 1;
+}
+
+static int
 opt_format_cb(struct bu_vls *msgs, size_t argc, const char **argv, void *set)
 {
     if (argc < 1) {
@@ -1238,7 +1710,8 @@ opt_format_cb(struct bu_vls *msgs, size_t argc, const char **argv, void *set)
     std::string format = argv[0];
     std::transform(format.begin(), format.end(), format.begin(),
 	    [](unsigned char c) { return (char)std::tolower(c); });
-    if (format != "svg" && format != "json" && format != "plain") {
+    if (format != "svg" && format != "json" && format != "ascii" &&
+	    format != "plain") {
 	if (msgs) bu_vls_printf(msgs, "Unsupported graph format: %s\n", argv[0]);
 	return -1;
     }
@@ -1266,7 +1739,9 @@ ged_graph(struct ged *gedp, int argc, const char *argv[])
 	{"",  "skip-routing","",    opt_skip_rt_cb,(void *)&opts, "Skip connector routing in new mode"},
 	{"",  "depth",       "D",   opt_depth_cb,  (void *)&opts, "Limit traversal depth (non-negative)"},
 	{"",  "root-obj",    "OBJ", opt_root_cb,   (void *)&opts, "Specify a root object (repeatable)"},
-	{"f", "format",      "FMT", opt_format_cb, (void *)&opts, "Output format: svg, json, or plain"},
+	{"l", "layout",      "METHOD", opt_layout_cb, (void *)&opts, "Layout: hierarchy, cola, or hola"},
+	{"",  "layout-option", "N=V", opt_layout_option_cb, (void *)&opts, "Algorithm-specific layout option"},
+	{"f", "format",      "FMT", opt_format_cb, (void *)&opts, "Output format: svg, json, ascii, or plain"},
 	{"",  "igraph",      "",    opt_igraph_cb, (void *)&opts, "Enable legacy igraph textual mode"},
 	BU_OPT_DESC_NULL
     };
@@ -1281,10 +1756,12 @@ ged_graph(struct ged *gedp, int argc, const char *argv[])
 
     if (print_help) {
 	bu_vls_printf(gedp->ged_result_str,
-		"Usage: graph [options] [output.{svg,json}]\n"
+		"Usage: graph [options] [output.{svg,json,txt}]\n"
 		"       graph --igraph [show|positions]\n"
 		"Options:\n"
-		"  -f, --format FMT       svg, json, or plain\n"
+		"  -f, --format FMT       svg, json, ascii, or plain\n"
+		"  -l, --layout METHOD    hierarchy, cola, or hola\n"
+		"      --layout-option N=V algorithm-specific option (repeatable)\n"
 		"      --tree             collapse to a spanning tree\n"
 		"      --skip-routing     omit routed edge points\n"
 		"      --depth D          limit traversal depth\n"
@@ -1327,11 +1804,14 @@ ged_graph(struct ged *gedp, int argc, const char *argv[])
 	} else if (opts.output_filename.size() >= 4 &&
 		opts.output_filename.substr(opts.output_filename.size() - 4) == ".svg") {
 	    opts.format = "svg";
+	} else if (opts.output_filename.size() >= 4 &&
+		opts.output_filename.substr(opts.output_filename.size() - 4) == ".txt") {
+	    opts.format = "ascii";
 	} else if (opts.output_filename.empty()) {
 	    opts.format = "json";
 	} else {
 	    bu_vls_printf(gedp->ged_result_str,
-		    "graph: use --format for output files without .svg or .json\n");
+		    "graph: use --format for output files without .svg, .json, or .txt\n");
 	    return BRLCAD_ERROR;
 	}
     }
@@ -1344,6 +1824,9 @@ ged_graph(struct ged *gedp, int argc, const char *argv[])
     }
     if (opts.format == "json") {
 	return write_graph_output(gedp, opts, layout_to_json(layout));
+    }
+    if (opts.format == "ascii") {
+	return write_graph_output(gedp, opts, layout_to_ascii(layout));
     }
     return write_graph_output(gedp, opts, layout_to_plain(layout));
 }

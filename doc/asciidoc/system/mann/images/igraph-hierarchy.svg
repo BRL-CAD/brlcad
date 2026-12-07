@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="-179 -20 358 150" width="358" height="150">
+<defs><style><![CDATA[text{font-family:Helvetica,Arial,sans-serif;}]]></style></defs>
+<polyline points="0,15 -116,95 " fill="none" stroke="#3572b0" stroke-width="2"/>
+<polyline points="0,15 0,95 " fill="none" stroke="#3572b0" stroke-width="2"/>
+<polyline points="0,15 116,95 " fill="none" stroke="#3572b0" stroke-width="2"/>
+<rect x="-159" y="80" width="86" height="30" fill="#fff0a8" stroke="#333333" stroke-width="1"/>
+<text x="-116" y="95" font-size="12" text-anchor="middle" dominant-baseline="central" fill="#000">ft_weapons</text>
+<rect x="-43" y="80" width="86" height="30" fill="#fff0a8" stroke="#333333" stroke-width="1"/>
+<text x="0" y="95" font-size="12" text-anchor="middle" dominant-baseline="central" fill="#000">lt_weapons</text>
+<rect x="73" y="80" width="86" height="30" fill="#fff0a8" stroke="#333333" stroke-width="1"/>
+<text x="116" y="95" font-size="12" text-anchor="middle" dominant-baseline="central" fill="#000">rt_weapons</text>
+<rect x="-32.5" y="0" width="65" height="30" fill="#fff0a8" stroke="#333333" stroke-width="1"/>
+<text x="0" y="15" font-size="12" text-anchor="middle" dominant-baseline="central" fill="#000">weapons</text>
+</svg>

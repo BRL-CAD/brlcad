@@ -28,7 +28,12 @@ package provide cadwidgets::GraphEditor 1.0
     inherit itk::Toplevel
 
     itk_option define -command command Command {}
+    itk_option define -depth depth Depth {}
+    itk_option define -layout layout Layout hierarchy
+    itk_option define -layoutoptions layoutOptions LayoutOptions {}
+    itk_option define -rootobjects rootObjects RootObjects {}
     itk_option define -routeedges routeEdges RouteEdges 0
+    itk_option define -tree tree Tree 0
 
     constructor {args} {}
 
@@ -45,6 +50,7 @@ package provide cadwidgets::GraphEditor 1.0
 
 	method drawLayout {serialized}
 	method edgeColor {operation}
+	method layoutChanged {}
 	method mouseWheel {delta}
 	method nodeColor {kind}
 	method updateScrollRegion {}
@@ -60,12 +66,23 @@ package provide cadwidgets::GraphEditor 1.0
 	}
 	set itk_option(-command) [list ::brlcad::mged]
     }
+    if {$itk_option(-layout) ni {hierarchy cola hola}} {
+	error "layout must be hierarchy, cola, or hola"
+    }
+    if {$itk_option(-depth) ne "" &&
+	![string is integer -strict $itk_option(-depth)]} {
+	error "depth must be a non-negative integer"
+    }
+    if {$itk_option(-depth) ne "" && $itk_option(-depth) < 0} {
+	error "depth must be a non-negative integer"
+    }
 
     $this configure -title "Geometry Graph"
 
     set menubar [menu $itk_interior.menubar -tearoff 0]
     set file_menu [menu $menubar.file -tearoff 0]
     set view_menu [menu $menubar.view -tearoff 0]
+    set layout_menu [menu $view_menu.layout -tearoff 0]
     $menubar add cascade -label "File" -underline 0 -menu $file_menu
     $menubar add cascade -label "View" -underline 0 -menu $view_menu
     $file_menu add command -label "Close" -underline 0 \
@@ -79,6 +96,13 @@ package provide cadwidgets::GraphEditor 1.0
 	-command [::itcl::code $this zoomDisplay in]
     $view_menu add command -label "Zoom Out" -accelerator Ctrl+- \
 	-command [::itcl::code $this zoomDisplay out]
+    $view_menu add separator
+    $view_menu add cascade -label "Layout" -menu $layout_menu
+    foreach {label value} {Hierarchy hierarchy COLA cola HOLA hola} {
+	$layout_menu add radiobutton -label $label -value $value \
+	    -variable [::itcl::scope itk_option(-layout)] \
+	    -command [::itcl::code $this layoutChanged]
+    }
     $view_menu add separator
     $view_menu add checkbutton -label "Route Edges" \
 	-variable [::itcl::scope itk_option(-routeedges)] \
@@ -135,7 +159,20 @@ package provide cadwidgets::GraphEditor 1.0
 }
 
 ::itcl::body cadwidgets::GraphEditor::refresh {} {
-    set graph_command [list {*}$itk_option(-command) graph --format plain]
+    set graph_command [list {*}$itk_option(-command) graph --format plain \
+	--layout $itk_option(-layout)]
+    foreach option $itk_option(-layoutoptions) {
+	lappend graph_command --layout-option $option
+    }
+    foreach root $itk_option(-rootobjects) {
+	lappend graph_command --root-obj $root
+    }
+    if {$itk_option(-depth) ne ""} {
+	lappend graph_command --depth $itk_option(-depth)
+    }
+    if {$itk_option(-tree)} {
+	lappend graph_command --tree
+    }
     if {!$itk_option(-routeedges)} {
 	lappend graph_command --skip-routing
     }
@@ -144,6 +181,11 @@ package provide cadwidgets::GraphEditor 1.0
     $this drawLayout $serialized
     update idletasks
     $this autosizeDisplay
+}
+
+::itcl::body cadwidgets::GraphEditor::layoutChanged {} {
+    set itk_option(-layoutoptions) {}
+    $this refresh
 }
 
 ::itcl::body cadwidgets::GraphEditor::clearDisplay {} {
@@ -228,7 +270,8 @@ package provide cadwidgets::GraphEditor 1.0
     }
 
     set routing [expr {$itk_option(-routeedges) ? "routed" : "straight"}]
-    set _status "[llength $nodes] nodes, [llength $edges] $routing edges"
+    set _status "[llength $nodes] nodes, [llength $edges] $routing edges, \
+	$itk_option(-layout) layout"
     $this updateScrollRegion
 }
 

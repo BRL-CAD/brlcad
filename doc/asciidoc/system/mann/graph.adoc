@@ -11,20 +11,24 @@ graph - Layout and export the object-reference graph of a geometry database.
 
 [source]
 ----
-graph [options] [output.svg|output.json]
+graph [options] [output.svg|output.json|output.txt]
 graph --igraph [show|positions]
 ----
 
 == DESCRIPTION
 
 The *graph* command builds a directed graph from combination references in the
-open geometry database and lays it out with Adaptagrams.  Nodes identify
+open geometry database.  By default it arranges the graph as a top-to-bottom
+hierarchy; Adaptagrams COLA and HOLA layouts are also available.  Nodes identify
 primitives, regions, and combinations.  Edges retain their CSG operation:
 union, intersection, or subtraction.
 
 With no output file, *graph* returns versioned JSON.  An output file ending in
-`.svg` or `.json` selects that format automatically.  The *--format* option can
-select `svg`, `json`, or `plain` explicitly.  The `plain` format is a compact,
+`.svg`, `.json`, or `.txt` selects SVG, JSON, or ASCII output automatically.
+The *--format* option can select `svg`, `json`, `ascii`, or `plain` explicitly.
+The `ascii` format draws a portable character-cell approximation for small
+graphs.  Layouts projected beyond 240 columns or 120 rows produce guidance to
+select a subtree or use SVG instead.  The `plain` format is a compact,
 line-oriented representation intended for lightweight clients such as the
 Tcl/Tk *igraph* viewer.
 
@@ -36,7 +40,13 @@ format is suitable for other front ends, including Qt-based viewers.
 == OPTIONS
 
 *-f, --format* _FORMAT_::
-Select `svg`, `json`, or `plain` output.
+Select `svg`, `json`, `ascii`, or `plain` output.
+
+*-l, --layout* _METHOD_::
+Select `hierarchy` (the default), `cola`, or `hola`.  See *LAYOUT METHODS*.
+
+*--layout-option* _NAME=VALUE_::
+Set an algorithm-specific control.  May be repeated.  See *LAYOUT OPTIONS*.
 
 *--root-obj* _OBJECT_::
 Limit traversal to an object.  May be repeated.
@@ -48,12 +58,244 @@ Limit traversal to a non-negative depth below each selected root.
 Collapse multiple incoming references to a spanning tree.
 
 *--skip-routing*::
-Return edge relationships without calculating Adaptagrams routes.  This is
-substantially faster for large databases; clients may draw straight edges.
+Return edge relationships without route points and skip separate Adaptagrams
+routing.  This is substantially faster for large hierarchy and COLA layouts;
+clients may draw straight edges.  HOLA routing is integral to its layout and is
+still calculated, although its route points are omitted from the result.
 
 *--igraph*::
 Use the legacy textual `show` or `positions` interface.  New clients should use
 JSON or plain output.
+
+== LAYOUT METHODS
+
+*hierarchy*::
+Arrange references in deterministic top-to-bottom ranks.  This method prevents
+node overlap and has the best performance on large geometry databases.
+
+*cola*::
+Use Adaptagrams COLA constrained stress layout.  This can produce a more organic
+layout for a selected subgraph, but its cost rises rapidly with graph size.
+
+*hola*::
+Use Adaptagrams HOLA human-like orthogonal network layout.  HOLA includes its own
+orthogonal routing and is most suitable for small or medium selected subgraphs.
+
+Before starting COLA, HOLA, or large explicit routing jobs, *graph* reports a
+warning when the graph size projects a high interactive cost.  The warning does
+not prevent the operation.  Use *--root-obj*, *--depth*, or *--tree* to reduce
+the graph, or select *--layout hierarchy*.  The projection considers node and
+edge counts, maximum node degree, and whether the selected graph is a forest;
+this accounts for broad flat combinations as well as deep hierarchies.
+
+== LAYOUT OPTIONS
+
+Boolean values accept `true`, `false`, `yes`, `no`, `on`, `off`, `1`, or `0`.
+Distances and scalar values must be non-negative.  Later repetitions of the same
+option take precedence.
+
+=== Hierarchy
+
+`node-separation` (default `30`)::
+Horizontal distance between nodes on the same rank.
+
+`rank-separation` (default `50`)::
+Vertical distance between ranks.
+
+=== COLA
+
+`ideal-edge-length` (default `70`)::
+Preferred edge length used by the stress solver.
+
+`prevent-overlaps` (default `true`)::
+Prevent node rectangles from overlapping.
+
+`solidify-aligned-edges` (default `false`)::
+Keep aligned edges clear while overlap prevention is active.
+
+`x-axis`, `y-axis` (defaults `true`)::
+Enable optimization in each dimension.
+
+`make-feasible` (default `true`)::
+Find a feasible starting position before stress optimization.
+
+`feasible-x-border`, `feasible-y-border` (defaults `0`)::
+Additional rectangle borders used by feasibility processing.
+
+`neighbour-stress` (default `false`)::
+Limit stress terms to directly connected nodes.
+
+`neighbour-stress-edge-length-scalar` (default `0.05`)::
+Scale the ideal edge length when neighbour stress is enabled.
+
+`majorization` (default `false`)::
+Use constrained majorization instead of constrained force-directed layout.
+
+`scaling` (default `false`)::
+Enable scaling in constrained majorization.
+
+=== HOLA
+
+`tree-growth-direction` (default `south`)::
+Set whole-tree growth to `north`, `east`, `south`, or `west`.
+
+`tree-node-separation` (default `0.25`)::
+Set same-rank tree separation as an ideal-edge-length scalar.
+
+`tree-rank-separation` (default `1.0`)::
+Set tree rank separation as an ideal-edge-length scalar.
+
+`prefer-convex-trees` (default `true`)::
+Prefer convex subtree orderings.
+
+`avoid-flat-triangles` (default `true`)::
+Avoid flat triangles in orthogonal hub layout.
+
+`aca-links` (default `true`)::
+Use ACA rather than shape-conforming link configuration.
+
+`crossing-penalty` (default `2`), `segment-penalty` (default `0.5`)::
+Set routing penalties as ideal-edge-length scalars.
+
+`nudging-distance` (default `4`)::
+Set the absolute connector nudging distance.
+
+`near-alignment` (default `true`)::
+Enable near-alignment processing.
+
+`alignment-repetitions` (default `2`)::
+Set the number of near-alignment attempts.
+
+`node-padding` (default `0.25`)::
+Set node padding as an ideal-edge-length scalar.
+
+`aspect-ratio` (default `landscape`)::
+Select `none`, `portrait`, or `landscape`.
+
+`preferred-tree-growth-direction` (default `south`)::
+Choose the preferred tree direction when selecting the final rotation.
+
+Adaptagrams callback objects, custom constraints, clusters, loggers, and custom
+edge-length functions are not exposed because they cannot be represented safely
+as command-line scalar values.
+
+== PRACTICAL RECIPES
+
+The following settings were exercised on the distributed `havoc.g` and `m35.g`
+databases.  Timings vary by system, but the relative behavior is useful when
+choosing a method.
+
+Large overview::
+Use `hierarchy`, straight edges, and moderately reduced spacing.  This remains
+responsive for the complete 2,950-node `havoc.g` reference graph.  A spacing of
+`15` between nodes and `35` between ranks also worked well for selected
+subtrees without allowing overlap.
+
+Small organic subgraph::
+Use COLA defaults with `--skip-routing` for roughly tens to low hundreds of
+nodes.  The 34-node `weapons` subtree at depth 3 completed quickly and produced
+a compact layout.  Keep `prevent-overlaps=true`, `make-feasible=true`, and
+`ideal-edge-length=70` unless there is a specific reason to tune them.
+
+Orthogonal hierarchy::
+Use HOLA together with `--tree`.  On the 203-node `frame` subtree in `m35.g`,
+HOLA without tree reduction exceeded one minute, while the tree-reduced compact
+recipe completed in under a second.  Values of `0.1` for tree node separation,
+`0.6` for tree rank separation, and `0.1` for node padding reduce breadth while
+retaining readable separation.
+
+Flat combinations::
+Very broad unions are intrinsically wide in hierarchy and HOLA layouts.  For
+example, `m35.g` object `cab` has 197 immediate references.  Use hierarchy for
+fast inspection, or the compact HOLA tree recipe when orthogonal structure is
+more important than width.  COLA tends to arrange such stars in a tall column.
+
+Majorization caution::
+COLA majorization is fast, but testing on the flat `cab` subtree produced many
+overlaps even with overlap prevention enabled.  It is exposed for experimentation
+but is not recommended as a general viewing preset.
+
+== LAYOUT EXAMPLES
+
+These examples use the same `weapons` root at depth 1 in the distributed
+`havoc.g` database.  Graphical HTML viewers show SVG output.  The ASCII version
+is embedded in the same HTML for console dumps and is emitted as a literal
+diagram by the troff manual page.
+
+=== Hierarchy
+
+The default hierarchy layout emphasizes parent-to-child ranks.
+
+image::images/igraph-hierarchy.svg[Hierarchy layout of the weapons subtree,358,150]
+
+[.console-only]
+....
+                     +---------+
+                     |         |
+                     |weapons  |
+                     +--+++++--+
+                      //  |  \
+                     /    |   \\
+                   //     |     \\
+                 //       |       \
+               //         |        \\
+              /           |          \
+   +--------++--+  +------+-----+   +-++---------+
+   |            |  |            |   |            |
+   |ft_weapons  |  |lt_weapons  |   |rt_weapons  |
+   +------------+  +------------+   +------------+
+....
+
+=== COLA
+
+COLA produces a compact stress layout without fixed ranks.
+
+image::images/igraph-cola.svg[COLA layout of the weapons subtree,126,180]
+
+[.console-only]
+....
+   +------------+
+   |            |
+   |ft_weapons  |
+   +--++--------+
+    //
+   +------------+
+   |            |
+   |lt_weapons  |
+   +--++--------+
+   |//
+   +------------+
+   |            |
+   |rt_weapons  |
+   +-----+------+
+   ++----+----+
+    |         |
+    |weapons  |
+    +---------+
+....
+
+=== HOLA
+
+The compact HOLA tree settings produce orthogonal branches.
+
+image::images/igraph-hola.svg[HOLA layout of the weapons subtree,364,136]
+
+[.console-only]
+....
+                     +---------+
+                     |         |
+         +-----------+weapons  +-----------+
+         |           +----+----+           |
+         |                |                |
+         |                |                |
+         |                |                |
+         |                |                |
+         |                |                |
+   +-----+------+   +-----+------+   +-----+------+
+   |            |   |            |   |            |
+   |rt_weapons  |   |ft_weapons  |   |lt_weapons  |
+   +------------+   +------------+   +------------+
+....
 
 == EXAMPLES
 
@@ -73,11 +315,41 @@ mged> graph model.svg
 ----
 ====
 
+.Print a small hierarchy as portable ASCII.
+====
+[source,console]
+----
+mged> graph --format ascii --root-obj weapons --depth 1
+----
+====
+
 .Return a fast layout for one hierarchy.
 ====
 [source,console]
 ----
-mged> graph --format json --skip-routing --root-obj vehicle.g --depth 4
+mged> graph --format json --skip-routing --root-obj havoc --depth 3 \
+        --layout-option node-separation=15 \
+        --layout-option rank-separation=35
+----
+====
+
+.Use COLA on the `havoc.g` weapons subtree.
+====
+[source,console]
+----
+mged> graph --layout cola --root-obj weapons --depth 3 \
+        --layout-option ideal-edge-length=70 --skip-routing
+----
+====
+
+.Use the compact HOLA tree recipe on the `m35.g` frame subtree.
+====
+[source,console]
+----
+mged> graph --layout hola --root-obj frame --depth 2 --tree \
+        --layout-option tree-node-separation=0.1 \
+        --layout-option tree-rank-separation=0.6 \
+        --layout-option node-padding=0.1 --skip-routing
 ----
 ====
 

@@ -22,6 +22,7 @@
 
 #include <set>
 #include <string>
+#include <vector>
 
 #include "bu/app.h"
 #include "bu/file.h"
@@ -76,14 +77,41 @@ main(int argc, char **argv)
 	return 1;
     }
 
-    const char *command[] = {"graph", "--format", "json", "--skip-routing"};
-    int status = ged_exec(gedp, 4, command);
+    const char *command[] = {"graph", "--format", "json", "--skip-routing",
+	"--layout", "hierarchy", "--layout-option", "node-separation=45"};
+    int status = ged_exec(gedp, 8, command);
     std::string output = bu_vls_cstr(gedp->ged_result_str);
+    if (status == BRLCAD_OK) {
+	const char *cola_command[] = {"graph", "--format", "json",
+	    "--skip-routing", "--layout", "cola", "--layout-option",
+	    "prevent-overlaps=true"};
+	status = ged_exec(gedp, 8, cola_command);
+    }
+    if (status == BRLCAD_OK) {
+	const char *hola_command[] = {"graph", "--format", "json",
+	    "--skip-routing", "--layout", "hola", "--tree",
+	    "--layout-option", "tree-node-separation=0.1"};
+	status = ged_exec(gedp, 9, hola_command);
+    }
+    std::string ascii_output;
+    if (status == BRLCAD_OK) {
+	const char *ascii_command[] = {"graph", "--format", "ascii"};
+	status = ged_exec(gedp, 3, ascii_command);
+	ascii_output = bu_vls_cstr(gedp->ged_result_str);
+    }
+    if (status != BRLCAD_OK) output = bu_vls_cstr(gedp->ged_result_str);
     ged_close(gedp);
     bu_file_delete(filename);
 
     if (status != BRLCAD_OK) {
 	bu_log("regress_graph: graph command failed: %s\n", output.c_str());
+	return 1;
+    }
+    if (ascii_output.find("result.r") == std::string::npos ||
+	    ascii_output.find("left.s") == std::string::npos ||
+	    ascii_output.find("right.s") == std::string::npos ||
+	    ascii_output.find('+') == std::string::npos) {
+	bu_log("regress_graph: ASCII layout is incomplete\n");
 	return 1;
     }
 
@@ -97,8 +125,10 @@ main(int argc, char **argv)
 	}
 
 	std::set<std::string> names;
+	std::vector<nlohmann::json> nodes;
 	for (const auto &node : layout.at("nodes")) {
 	    names.insert(node.at("name").get<std::string>());
+	    nodes.push_back(node);
 	}
 	if (names != std::set<std::string>({"left.s", "result.r", "right.s"})) {
 	    bu_log("regress_graph: unexpected graph node names\n");
@@ -112,6 +142,33 @@ main(int argc, char **argv)
 	if (!operations.count("union") || !operations.count("subtraction")) {
 	    bu_log("regress_graph: boolean edge operations were not preserved\n");
 	    return 1;
+	}
+
+	double result_y = 0.0;
+	for (const auto &node : nodes) {
+	    if (node.at("name") == "result.r") result_y = node.at("y");
+	}
+	for (const auto &node : nodes) {
+	    if (node.at("name") != "result.r" && node.at("y") <= result_y) {
+		bu_log("regress_graph: hierarchy does not flow from parent to child\n");
+		return 1;
+	    }
+	}
+	for (size_t i = 0; i < nodes.size(); ++i) {
+	    for (size_t j = i + 1; j < nodes.size(); ++j) {
+		double ix = nodes[i].at("x");
+		double iy = nodes[i].at("y");
+		double iw = nodes[i].at("width");
+		double ih = nodes[i].at("height");
+		double jx = nodes[j].at("x");
+		double jy = nodes[j].at("y");
+		double jw = nodes[j].at("width");
+		double jh = nodes[j].at("height");
+		if (ix < jx + jw && jx < ix + iw && iy < jy + jh && jy < iy + ih) {
+		    bu_log("regress_graph: layout contains overlapping nodes\n");
+		    return 1;
+		}
+	    }
 	}
     } catch (const std::exception &error) {
 	bu_log("regress_graph: invalid JSON result: %s\n", error.what());

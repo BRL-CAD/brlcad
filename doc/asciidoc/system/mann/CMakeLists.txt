@@ -402,8 +402,16 @@ set(
   zoom.adoc
 )
 
+set(
+  mann_IMAGES
+  images/igraph-cola.svg
+  images/igraph-hierarchy.svg
+  images/igraph-hola.svg
+)
+
 if(BRLCAD_EXTRADOCS)
-  add_asciidoc("MANN" mann_EN mann "" REQUIRED "libged")
+  add_doc(mann_IMAGES html/mann/images)
+  add_asciidoc("MANN" mann_EN mann mann_IMAGES_cp REQUIRED "libged")
 endif(BRLCAD_EXTRADOCS)
 
 set(mann_INTRO Introduction.adoc)
@@ -415,6 +423,7 @@ cmakefiles(
   CMakeLists.txt
   ${mann_EN}
   ${mann_INTRO}
+  ${mann_IMAGES}
   mged_cmd_template.adoc
 )
 cmakefiles(

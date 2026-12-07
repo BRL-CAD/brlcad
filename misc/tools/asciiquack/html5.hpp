@@ -599,7 +599,10 @@ private:
         const std::string& language = lang_explicit.empty() ? lang_pos2 : lang_explicit;
         bool is_source = (style == "source") || !language.empty();
 
-        out << "<div class=\"listingblock\"";
+        const std::string& role = block.role();
+        out << "<div class=\"listingblock";
+        if (!role.empty()) { out << " " << role; }
+        out << "\"";
         emit_id_attr(block, out);
         out << ">\n";
         if (block.has_title()) {
@@ -647,7 +650,10 @@ private:
 
     void convert_literal(const Block& block, const Document& doc,
                          OutputBuffer& out) const {
-        out << "<div class=\"literalblock\"";
+        const std::string& role = block.role();
+        out << "<div class=\"literalblock";
+        if (!role.empty()) { out << " " << role; }
+        out << "\"";
         emit_id_attr(block, out);
         out << ">\n";
         if (block.has_title()) {
@@ -1417,6 +1423,7 @@ private:
             "img{max-width:100%;height:auto}\n"
             ".imageblock{text-align:center;margin:1em 0}\n"
             ".imageblock .title{font-style:italic;color:#666;margin-top:.5em}\n"
+            ".console-only{display:none}\n"
             "video,audio{max-width:100%}\n"
             ".videoblock,.audioblock{margin:1em 0}\n"
             ".sectnum{margin-right:.25em}\n"
