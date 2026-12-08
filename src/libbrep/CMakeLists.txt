@@ -58,7 +58,7 @@ set(BREP_LOCAL_INCLUDE_DIRS
   ${GTE_INCLUDE_DIR})
 
 # Note - libbrep_deps is defined by ${BRLCAD_SOURCE_DIR}/src/source_dirs.cmake
-set(BREP_PUBLIC_LIBS ${libbrep_deps} OPENNURBS::OPENNURBS)
+set(BREP_PUBLIC_LIBS ${libbrep_deps} OPENNURBS::OPENNURBS Threads::Threads)
 set(
   BREP_PRIVATE_LIBS
   ${WINSOCK_LIB}
