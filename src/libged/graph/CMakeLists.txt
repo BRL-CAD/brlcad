@@ -2,7 +2,7 @@ set(GRAPH_LIBS libged libbu)
 brlcad_find_package(Adaptagrams COMPONENTS avoid cola dialect topology)
 if(Adaptagrams_FOUND)
   set(ADAPT_DEF "HAVE_ADAPTAGRAMS")
-  set(GRAPH_LIBS ${GED_GRAPH_LIBS}
+  set(GRAPH_LIBS ${GRAPH_LIBS}
     adaptagrams::dialect
     adaptagrams::topology
     adaptagrams::cola

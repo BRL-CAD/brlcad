@@ -378,14 +378,11 @@ static int build_graph(struct ged *gedp, graph_data *dag)
     dag->router->processTransaction(); /* shapes committed */
 
     /* Pass 2: process combinations, creating edges immediately */
-    {
-    struct directory *dp;
     FOR_ALL_DIRECTORY_START(dp, gedp->dbip)
         if (dp->d_flags & RT_DIR_COMB) {
             process_comb(gedp, dp, dag);
         }
     FOR_ALL_DIRECTORY_END;
-    }
 
     dag->router->processTransaction(); /* connectors committed */
     return BRLCAD_OK;
