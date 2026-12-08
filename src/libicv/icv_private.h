@@ -76,6 +76,10 @@ extern icv_image_t* png_read_mem(const unsigned char *buffer, size_t size);
 extern int png_write(icv_image_t *bif, FILE *fp);
 extern int png_write_mem(icv_image_t *bif, unsigned char **outbuffer, size_t *outsize);
 
+/* defined in svg.cpp */
+extern icv_image_t *svg_read(FILE *fp);
+extern icv_image_t *svg_read_mem(const unsigned char *buffer, size_t size);
+
 /* defined in ppm.c */
 extern icv_image_t* ppm_read(FILE *fp);
 extern icv_image_t* ppm_read_mem(const unsigned char *buffer, size_t size);

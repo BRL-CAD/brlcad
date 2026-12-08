@@ -68,6 +68,11 @@
 #include <utility>
 #include <vector>
 
+#ifdef BRLCADBUILD
+#include "bu/malloc.h"
+#include "icv.h"
+#endif
+
 namespace tklitehtml
 {
 namespace
@@ -2702,6 +2707,102 @@ std::string HtmlWidget::resource(const char* kind, const std::string& url)
     return result;
 }
 
+#ifdef BRLCADBUILD
+static bool create_svg_photo(Tcl_Interp* interp, const std::string& name,
+                             const std::filesystem::path& path, std::size_t byte_limit,
+                             std::size_t& file_bytes)
+{
+    std::ifstream stream(path, std::ios::binary | std::ios::ate);
+    if(!stream)
+    {
+        return false;
+    }
+    const std::streamoff byte_count = stream.tellg();
+    if(byte_count < 0 || static_cast<std::uintmax_t>(byte_count) > byte_limit ||
+       static_cast<std::uintmax_t>(byte_count) > std::numeric_limits<std::size_t>::max())
+    {
+        return false;
+    }
+    file_bytes = static_cast<std::size_t>(byte_count);
+    std::vector<unsigned char> encoded(file_bytes);
+    stream.seekg(0);
+    if(file_bytes > 0 && !stream.read(reinterpret_cast<char*>(encoded.data()),
+                                      static_cast<std::streamsize>(file_bytes)))
+    {
+        return false;
+    }
+    std::unique_ptr<icv_image_t, decltype(&icv_destroy)> image(
+        icv_read_mem(encoded.data(), encoded.size(), BU_MIME_IMAGE_SVG_PLUS_XML, 0, 0),
+        &icv_destroy);
+    if(!image || image->width == 0 || image->height == 0 || image->channels != 4 ||
+       image->width > static_cast<std::size_t>(std::numeric_limits<int>::max()) ||
+       image->height > static_cast<std::size_t>(std::numeric_limits<int>::max()))
+    {
+        return false;
+    }
+    const int width = static_cast<int>(image->width);
+    const int height = static_cast<int>(image->height);
+    std::vector<unsigned char> pixels(image->width * image->height * 4);
+    unsigned char* icv_pixels = icv_data2uchar(image.get());
+    if(icv_pixels == nullptr)
+    {
+        return false;
+    }
+    for(std::size_t y = 0; y < image->height; ++y)
+    {
+        const std::size_t source = (image->height - 1 - y) * image->width * 4;
+        const std::size_t target = y * image->width * 4;
+        std::memcpy(pixels.data() + target, icv_pixels + source, image->width * 4);
+    }
+    bu_free(icv_pixels, "TkLiteHTML SVG pixels");
+
+    Tcl_Obj* arguments[8] = {
+        Tcl_NewStringObj("image", -1), Tcl_NewStringObj("create", -1),
+        Tcl_NewStringObj("photo", -1), Tcl_NewStringObj(name.c_str(), -1),
+        Tcl_NewStringObj("-width", -1), Tcl_NewIntObj(width),
+        Tcl_NewStringObj("-height", -1), Tcl_NewIntObj(height)};
+    for(auto* argument : arguments)
+    {
+        Tcl_IncrRefCount(argument);
+    }
+    const int create_code = Tcl_EvalObjv(interp, 8, arguments, TCL_EVAL_GLOBAL);
+    for(auto* argument : arguments)
+    {
+        Tcl_DecrRefCount(argument);
+    }
+    Tk_PhotoHandle photo = create_code == TCL_OK ? Tk_FindPhoto(interp, name.c_str()) : nullptr;
+    Tk_PhotoImageBlock block{};
+    block.pixelPtr = pixels.data();
+    block.width = width;
+    block.height = height;
+    block.pitch = width * 4;
+    block.pixelSize = 4;
+    block.offset[0] = 0;
+    block.offset[1] = 1;
+    block.offset[2] = 2;
+    block.offset[3] = 3;
+    if(photo != nullptr && Tk_PhotoPutBlock(interp, photo, &block, 0, 0, width, height,
+                                            TK_PHOTO_COMPOSITE_SET) == TCL_OK)
+    {
+        return true;
+    }
+    Tcl_Obj* delete_arguments[3] = {
+        Tcl_NewStringObj("image", -1), Tcl_NewStringObj("delete", -1),
+        Tcl_NewStringObj(name.c_str(), -1)};
+    for(auto* argument : delete_arguments)
+    {
+        Tcl_IncrRefCount(argument);
+    }
+    Tcl_EvalObjv(interp, 3, delete_arguments, TCL_EVAL_GLOBAL);
+    for(auto* argument : delete_arguments)
+    {
+        Tcl_DecrRefCount(argument);
+    }
+    Tcl_ResetResult(interp);
+    return false;
+}
+#endif
+
 Image* HtmlWidget::image_for(const std::string& url)
 {
     const auto found = images_.find(url);
@@ -2714,7 +2815,8 @@ Image* HtmlWidget::image_for(const std::string& url)
     image.name = resource("image", url);
     std::error_code filesystem_error;
     std::size_t file_bytes = 0;
-    if(image.name.empty() && std::filesystem::is_regular_file(path_from_utf8(url), filesystem_error))
+    const std::filesystem::path local_path = path_from_utf8(url);
+    if(image.name.empty() && std::filesystem::is_regular_file(local_path, filesystem_error))
     {
         const auto size = std::filesystem::file_size(path_from_utf8(url), filesystem_error);
         if(!filesystem_error)
@@ -2727,6 +2829,17 @@ Image* HtmlWidget::image_for(const std::string& url)
         }
         image.name     = internal_image_name("resource", ++image_serial_);
         image.internal = true;
+#ifdef BRLCADBUILD
+        std::string extension = local_path.extension().u8string();
+        std::transform(extension.begin(), extension.end(), extension.begin(),
+                       [](unsigned char character) { return static_cast<char>(std::tolower(character)); });
+        if(extension == ".svg" && create_svg_photo(interp_, image.name, local_path,
+               max_document_bytes_ - document_resource_bytes_, file_bytes))
+        {
+            Tcl_ResetResult(interp_);
+        } else
+#endif
+        {
         Tcl_Obj* arguments[6] = {Tcl_NewStringObj("image", -1), Tcl_NewStringObj("create", -1),
                                  Tcl_NewStringObj("photo", -1), Tcl_NewStringObj(image.name.c_str(), -1),
                                  Tcl_NewStringObj("-file", -1), Tcl_NewStringObj(url.c_str(), -1)};
@@ -2744,6 +2857,7 @@ Image* HtmlWidget::image_for(const std::string& url)
             image.name.clear();
             image.internal = false;
             Tcl_ResetResult(interp_);
+        }
         }
     }
     if(image.name.empty())

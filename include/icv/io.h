@@ -93,7 +93,9 @@ ICV_EXPORT extern int icv_image_size(const char *label, size_t dpi, size_t data_
  * called with format=ICV_IMAGE_AUTO.
  *
  * The data is packed in icv_image struct in double format with varied
- * channels as per the specification of image to be loaded.
+ * channels as per the specification of image to be loaded.  SVG input is
+ * rasterized with bounded dimensions and supports NanoSVG graphics plus a
+ * practical text subset rendered with BRL-CAD's bundled ProFont.
  *
  * To read stream from stdin pass NULL pointer for filename.
  *

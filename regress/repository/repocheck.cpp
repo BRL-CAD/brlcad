@@ -487,6 +487,8 @@ init_repo_config(RepoConfig &cfg)
 	    "bu/path[.]h$",
 	    "bu/str[.]h$",
 	    "file[.]cpp$",
+	    "libicv/nanosvg[.]h$",
+	    "libicv/nanosvgrast[.]h$",
 	    "linenoise[.]hpp$",
 	    "misc/CMake/compat/.*",
 	    "pstdint.h",

@@ -125,7 +125,8 @@ icv_guess_file_format(const char *filename, struct bu_vls *trimmedname)
 	{"BMP:", BU_MIME_IMAGE_BMP},
 	{"BW:", BU_MIME_IMAGE_BW},
 	{"DPIX:", BU_MIME_IMAGE_DPIX},
-	{"RLE:", BU_MIME_IMAGE_RLE}
+	{"RLE:", BU_MIME_IMAGE_RLE},
+	{"SVG:", BU_MIME_IMAGE_SVG_PLUS_XML}
     };
     struct bu_vls ext = BU_VLS_INIT_ZERO;
     int mime_type = -1;
@@ -210,6 +211,9 @@ icv_read(const char *filename, bu_mime_image_t format, size_t width, size_t heig
 	case BU_MIME_IMAGE_GIF:
 	    oimg = gif_read(fp);
 	    break;
+	case BU_MIME_IMAGE_SVG_PLUS_XML:
+	    oimg = svg_read(fp);
+	    break;
 	default:
 	    bu_log("icv_read not implemented for this format\n");
 	    fclose(fp);
@@ -260,6 +264,9 @@ icv_read_mem(const unsigned char *buffer, size_t size, bu_mime_image_t format, s
 	    break;
 	case BU_MIME_IMAGE_GIF:
 	    oimg = gif_read_mem(buffer, size);
+	    break;
+	case BU_MIME_IMAGE_SVG_PLUS_XML:
+	    oimg = svg_read_mem(buffer, size);
 	    break;
 	default:
 	    bu_log("icv_read_mem not implemented for this format\n");

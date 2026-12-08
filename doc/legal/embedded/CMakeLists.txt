@@ -46,6 +46,7 @@ brlcad_manage_files(mt19937ar.txt              ${DOC_DIR}/legal/embedded TRIGGER
 brlcad_manage_files(msf_gif.txt                ${DOC_DIR}/legal/embedded TRIGGER libicv)
 brlcad_manage_files(naca.txt                   ${DOC_DIR}/legal/embedded TRIGGER naca456)
 brlcad_manage_files(nanoflann.txt              ${DOC_DIR}/legal/embedded TRIGGER libbg)
+brlcad_manage_files(nanosvg.txt                ${DOC_DIR}/legal/embedded TRIGGER libicv)
 brlcad_manage_files(netbsd_test.txt            ${DOC_DIR}/legal/embedded TRIGGER libged)
 brlcad_manage_files(normalize.txt              ${DOC_DIR}/legal/embedded TRIGGER libbu)
 brlcad_manage_files(Open3d.txt                 ${DOC_DIR}/legal/embedded TRIGGER libbg)

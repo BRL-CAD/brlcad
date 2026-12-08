@@ -78,7 +78,7 @@ if(BRLCAD_ENABLE_TCL)
 
   # Note - libtclcad_deps is defined by ${BRLCAD_SOURCE_DIR}/src/source_dirs.cmake
   set(TCLCAD_PUBLIC_LIBS ${libtclcad_deps} TCL::TCL)
-  set(TCLCAD_PRIVATE_LIBS ${TCLCAD_XLIBS} PNG::PNG)
+  set(TCLCAD_PRIVATE_LIBS ${TCLCAD_XLIBS} PNG::PNG libicv)
   if(TKLITEHTML_SOURCES)
     list(APPEND TCLCAD_PRIVATE_LIBS LITEHTML::LITEHTML)
   endif()

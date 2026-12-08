@@ -47,10 +47,17 @@
 #include <QApplication>
 #include <QObject>
 #include <QFile>
+#include <QFileInfo>
 #include <QDialog>
+#include <QImage>
 #include <QListWidget>
+#include <QPainter>
+#include <QPalette>
+#include <QSvgRenderer>
+#include <QTextDocument>
 #include <QVBoxLayout>
 #include <QTextBrowser>
+#include <QUrl>
 #include <QSplitter>
 #include <QDialogButtonBox>
 #include "qtcad/QgAccordion.h"
@@ -842,6 +849,80 @@ class ManViewer : public QDialog
 	QDialogButtonBox *buttons;
 };
 
+class ManTextBrowser : public QTextBrowser
+{
+    protected:
+        QVariant loadResource(int type, const QUrl &name) override
+        {
+            const QUrl resource = name.isRelative() ? document()->baseUrl().resolved(name) : name;
+            if (type == QTextDocument::ImageResource && resource.isLocalFile() &&
+                    resource.path().endsWith(".svg", Qt::CaseInsensitive)) {
+                QFile file(resource.toLocalFile());
+                if (file.open(QFile::ReadOnly)) {
+                    QSvgRenderer renderer(file.readAll());
+                    const QSize size = renderer.defaultSize();
+                    constexpr int max_dimension = 16384;
+                    constexpr qint64 max_pixels = 64LL * 1024LL * 1024LL;
+                    if (renderer.isValid() && size.width() > 0 && size.height() > 0 &&
+                            size.width() <= max_dimension && size.height() <= max_dimension &&
+                            static_cast<qint64>(size.width()) * size.height() <= max_pixels) {
+                        QImage image(size, QImage::Format_ARGB32_Premultiplied);
+                        image.fill(Qt::transparent);
+                        QPainter painter(&image);
+                        renderer.render(&painter);
+                        return image;
+                    }
+                }
+            }
+            return QTextBrowser::loadResource(type, name);
+        }
+};
+
+static QByteArray
+html_without_console_fallbacks(QByteArray html)
+{
+    static const QByteArray marker("console-only");
+    static const QByteArray open_div("<div");
+    static const QByteArray close_div("</div");
+    qsizetype search_from = 0;
+
+    while ((search_from = html.indexOf(marker, search_from)) >= 0) {
+	const qsizetype block_start = html.lastIndexOf(open_div, search_from);
+	qsizetype cursor = block_start;
+	int depth = 0;
+	bool removed = false;
+	if (block_start < 0) {
+	    search_from += marker.size();
+	    continue;
+	}
+	while (cursor < html.size()) {
+	    const qsizetype next_open = html.indexOf(open_div, cursor);
+	    const qsizetype next_close = html.indexOf(close_div, cursor);
+	    if (next_close < 0)
+		break;
+	    if (next_open >= 0 && next_open < next_close) {
+		++depth;
+		cursor = next_open + open_div.size();
+		continue;
+	    }
+	    --depth;
+	    cursor = html.indexOf('>', next_close);
+	    if (cursor < 0)
+		break;
+	    ++cursor;
+	    if (depth == 0) {
+		html.remove(block_start, cursor - block_start);
+		search_from = block_start;
+		removed = true;
+		break;
+	    }
+	}
+	if (!removed)
+	    search_from += marker.size();
+    }
+    return html;
+}
+
 void
 ManViewer::do_man1(QListWidgetItem *i, QListWidgetItem *UNUSED(p))
 {
@@ -893,7 +974,8 @@ ManViewer::do_select(const char *man_name, char man_section)
     QString filename(man_file);
     QFile manfile(filename);
     if (manfile.open(QFile::ReadOnly | QFile::Text)) {
-	browser->setHtml(manfile.readAll());
+	browser->document()->setBaseUrl(QUrl::fromLocalFile(QFileInfo(filename).absoluteFilePath()));
+	browser->setHtml(html_without_console_fallbacks(manfile.readAll()));
     }
 }
 
@@ -955,7 +1037,10 @@ ManViewer::ManViewer(QWidget *pparent, const char *man_name, char man_section, c
 	    break;
     }
 
-    browser = new QTextBrowser();
+    browser = new ManTextBrowser();
+    QPalette browser_palette = browser->palette();
+    browser_palette.setColor(QPalette::Base, Qt::white);
+    browser->setPalette(browser_palette);
 
     if (!man_name) {
 	do_select("Introduction", 'n');

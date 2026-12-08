@@ -52,6 +52,7 @@ set(
   size.c
   stat.c
   sun.c
+  svg.cpp
 )
 
 
@@ -62,12 +63,17 @@ set(LOCAL_ICV_INCLUDE_DIRS
   ${NETPBM_INCLUDE_DIR}
   ${JPEG_INCLUDE_DIR}
   ${CMAKE_CURRENT_SOURCE_DIR}
+  ${CMAKE_CURRENT_SOURCE_DIR}/../libbu
 )
 
 brlcad_addlib(libicv "${LIBICV_SOURCES}" "" "${LOCAL_ICV_INCLUDE_DIRS}"
   PRIVATE_LIBS ${ICV_LIBS}
 )
 set_target_properties(libicv PROPERTIES VERSION 20.0.1 SOVERSION 20)
+
+if(TARGET profont_ProFont_ttf_cp)
+  add_dependencies(libicv profont_ProFont_ttf_cp)
+endif()
 
 if(HIDE_INTERNAL_SYMBOLS)
   set_property(TARGET libicv APPEND PROPERTY COMPILE_DEFINITIONS NETPBM_DLL_IMPORTS)
@@ -91,6 +97,8 @@ cmakefiles(
   gif_load.h
   icv_private.h
   msf_gif.h
+  nanosvg.h
+  nanosvgrast.h
   pixcii.hpp
   rle.hpp
 )

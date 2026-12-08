@@ -10,6 +10,12 @@ if(BUILD_TESTING AND TARGET icv_fileformat_test)
   set_tests_properties(icv_fileformat_test PROPERTIES WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}")
 endif()
 
+brlcad_addexec(icv_svg_test svg.cpp "libicv;libbu" TEST)
+brlcad_add_test(NAME icv_svg_test COMMAND icv_svg_test)
+if(TARGET icv_svg_test AND TARGET profont_ProFont_ttf_cp)
+  add_dependencies(icv_svg_test profont_ProFont_ttf_cp)
+endif()
+
 brlcad_addexec(icv_sun_test sun.c "libicv;libbu" TEST)
 brlcad_add_test(NAME icv_sun_test COMMAND icv_sun_test)
 
@@ -38,7 +44,7 @@ if(BUILD_TESTING AND TARGET icv_anim_test)
   set_tests_properties(icv_anim_test PROPERTIES WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}")
 endif()
 
-cmakefiles(CMakeLists.txt anim.cpp gears_animation.gif)
+cmakefiles(CMakeLists.txt anim.cpp gears_animation.gif svg.cpp)
 
 # Local Variables:
 # tab-width: 8
