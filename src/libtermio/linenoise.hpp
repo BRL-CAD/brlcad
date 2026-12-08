@@ -8,6 +8,8 @@
  *  - ANSI.c (https://github.com/adoxa/ansicon)
  *  - Win32_ANSI.h and Win32_ANSI.c (https://github.com/MSOpenTech/redis)
  *
+ *  This copy has been adapted and modified for BRL-CAD.
+ *
  * ------------------------------------------------------------------------
  *
  *  Copyright (c) 2015 yhirose

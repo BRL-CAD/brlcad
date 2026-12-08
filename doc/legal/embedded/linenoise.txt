@@ -1,5 +1,8 @@
 https://github.com/yhirose/cpp-linenoise
 
+The BRL-CAD copy of linenoise.hpp contains local portability and behavior
+changes.  The altered source file is marked accordingly.
+
 Copyright (c) 2015 yhirose
 All rights reserved.
 
@@ -113,4 +116,3 @@ POSSIBILITY OF SUCH DAMAGE.
 
 
 file:/src/libtermio/linenoise.hpp
-

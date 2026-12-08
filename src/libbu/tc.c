@@ -1,5 +1,5 @@
 /************************************************************************/
-/* Bits from tinycthread for portable threads
+/* Portions of tinycthread adapted and modified for BRL-CAD portable threads
  *
  * Copyright (c) 2012 Marcus Geelnard
  * Copyright (c) 2013-2016 Evan Nemerson

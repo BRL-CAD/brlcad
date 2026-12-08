@@ -7,6 +7,10 @@
  * the License.  Please obtain a copy of the License at
  * http://www.opensource.apple.com/apsl/ and read it before using this file.
  *
+ * Modified by BRL-CAD contributors between 2003-08-08 and 2022-11-16.
+ * Changes include argument validation, warning and portability fixes,
+ * initialization updates, and source formatting.
+ *
  * The Original Code and all software distributed under the License are
  * distributed on an 'AS IS' basis, WITHOUT WARRANTY OF ANY KIND, EITHER
  * EXPRESS OR IMPLIED, AND APPLE HEREBY DISCLAIMS ALL SUCH WARRANTIES,

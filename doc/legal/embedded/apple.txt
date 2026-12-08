@@ -1,6 +1,10 @@
 APPLE PUBLIC SOURCE LICENSE
 Version 2.0 -  August 6, 2003
 
+BRL-CAD distributes a locally modified copy of Apple's openUp.c utility.
+The source file identifies the modification period and summarizes the local
+changes as required by this license.
+
 Please read this License carefully before downloading this software.  By
 downloading or using this software, you are agreeing to be bound by the terms
 of this License.  If you do not or cannot agree to the terms of this License,

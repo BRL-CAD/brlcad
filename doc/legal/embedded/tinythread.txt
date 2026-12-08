@@ -1,5 +1,9 @@
 https://github.com/tinycthread/tinycthread
 
+BRL-CAD uses adapted and locally modified portions of tinycthread for its
+internal portable threading support.  The altered source files are marked
+accordingly.
+
 Copyright (c) 2012 Marcus Geelnard
 Copyright (c) 2013-2016 Evan Nemerson
 
