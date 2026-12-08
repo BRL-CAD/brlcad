@@ -55,6 +55,7 @@ int writesolid(struct mged_state *), readsolid(struct mged_state *);
  */
 int
 editit(struct mged_state *s, const char *tempfile) {
+    int ret;
     int argc = 3;
     const char *av[6] = {NULL, NULL, NULL, NULL, NULL, NULL};
 
@@ -68,10 +69,10 @@ editit(struct mged_state *s, const char *tempfile) {
     av[2] = tempfile;
     av[3] = NULL;
 
-    ged_exec(s->gedp, argc, (const char **)av);
+    ret = ged_exec(s->gedp, argc, (const char **)av);
 
     ged_clear_editor(s->gedp);
-    return TCL_OK;
+    return (ret == BRLCAD_OK) ? TCL_OK : TCL_ERROR;
 }
 
 int
