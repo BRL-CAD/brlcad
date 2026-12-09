@@ -29,6 +29,7 @@
 #define ICV_IO_H
 
 #include <stddef.h> /* for size_t */
+#include <stdio.h>  /* for FILE */
 
 #include "common.h"
 #include "vmath.h"
@@ -141,6 +142,20 @@ ICV_EXPORT extern icv_image_t *icv_read_mem(const unsigned char *buffer, size_t 
  * @return on success 0, on failure -1 with log messages.
  */
 ICV_EXPORT extern int icv_write(icv_image_t *bif, const char*filename, bu_mime_image_t format);
+
+/**
+ * Writes an image to an existing stream in the requested format.
+ *
+ * The stream remains open after this function returns. Automatic format
+ * detection is unavailable without a filename, so format must name a
+ * specific image type.
+ *
+ * @param bif Image structure.
+ * @param fp Output stream.
+ * @param format Specific format of the image to be written.
+ * @return on success 0, on failure -1 with log messages.
+ */
+ICV_EXPORT extern int icv_write_stream(icv_image_t *bif, FILE *fp, bu_mime_image_t format);
 
 /**
  * Saves Image to a dynamically allocated memory buffer in the respective format.

@@ -315,10 +315,9 @@ extgl_internal_var(struct bu_vls *UNUSED(result), struct dm *UNUSED(dmp),
 }
 
 static int
-extgl_write_image(struct bu_vls *UNUSED(messages), FILE *UNUSED(file),
-	struct dm *UNUSED(dmp))
+extgl_write_image(struct bu_vls *messages, FILE *file, struct dm *dmp)
 {
-    return BRLCAD_ERROR;
+    return gl_write_image(messages, file, dmp);
 }
 
 static int

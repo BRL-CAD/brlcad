@@ -105,6 +105,7 @@
 #  define gl_getBound dm_osmesa_gl_getBound
 #  define gl_getBoundFlag dm_osmesa_gl_getBoundFlag
 #  define gl_getDisplayImage dm_osmesa_gl_getDisplayImage
+#  define gl_write_image dm_osmesa_gl_write_image
 #  define gl_getLight dm_osmesa_gl_getLight
 #  define gl_getTransparency dm_osmesa_gl_getTransparency
 #  define gl_getZBuffer dm_osmesa_gl_getZBuffer
@@ -285,6 +286,7 @@ DMGL_EXPORT extern int gl_endDList(struct dm *dmp);
 DMGL_EXPORT extern int gl_freeDLists(struct dm *dmp, unsigned int list, int range);
 DMGL_EXPORT extern int gl_genDLists(struct dm *dmp, size_t range);
 DMGL_EXPORT extern int gl_getDisplayImage(struct dm *dmp, unsigned char **image, int flip, int alpha);
+DMGL_EXPORT extern int gl_write_image(struct bu_vls *messages, FILE *file, struct dm *dmp);
 DMGL_EXPORT extern int gl_get_internal(struct dm *dmp);
 DMGL_EXPORT extern int gl_loadMatrix(struct dm *dmp, fastf_t *mat, int which_eye);
 DMGL_EXPORT extern int gl_loadPMatrix(struct dm *dmp, const fastf_t *mat);

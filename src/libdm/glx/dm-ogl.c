@@ -44,8 +44,6 @@
 #  include <X11/extensions/XInput.h>
 #endif /* HAVE_X11_XINPUT_H */
 
-#include "png.h"
-
 #if defined(__clang__)
 #  pragma clang diagnostic pop /* end ignoring warnings */
 #endif
@@ -877,45 +875,10 @@ ogl_internal_var(struct bu_vls *result, struct dm *dmp, const char *key)
 }
 
 
-// TODO - this and getDisplayImage need to be consolidated...
 int
 ogl_write_image(struct bu_vls *messages, FILE *file, struct dm *dmp)
 {
-    unsigned char *image = NULL;
-    if (!file || ogl_capture(dm_gl_data(dmp), &image, 1, 1) != BRLCAD_OK)
-	return BRLCAD_ERROR;
-    png_structp writer = png_create_write_struct(PNG_LIBPNG_VER_STRING, NULL, NULL, NULL);
-    png_infop info = writer ? png_create_info_struct(writer) : NULL;
-    if (!writer || !info) {
-	if (writer)
-	    png_destroy_write_struct(&writer, NULL);
-	bu_free(image, "X drawable image");
-	return BRLCAD_ERROR;
-    }
-    const int width = dm_get_width(dmp);
-    const int height = dm_get_height(dmp);
-    unsigned char **rows = (unsigned char **)bu_malloc((size_t)height * sizeof(*rows), "PNG rows");
-    for (int row = 0; row < height; ++row)
-	rows[row] = image + (size_t)row * width * 4;
-    int result = BRLCAD_ERROR;
-    if (!setjmp(png_jmpbuf(writer))) {
-	png_init_io(writer, file);
-	png_set_IHDR(writer, info, width, height, 8, PNG_COLOR_TYPE_RGBA,
-	    PNG_INTERLACE_NONE, PNG_COMPRESSION_TYPE_DEFAULT, PNG_FILTER_TYPE_DEFAULT);
-	/* Preserve the legacy screenshot gamma. */
-	const double image_gamma = 0.77;
-	png_set_gAMA(writer, info, image_gamma);
-	png_write_info(writer, info);
-	png_write_image(writer, rows);
-	png_write_end(writer, NULL);
-	result = BRLCAD_OK;
-    }
-    png_destroy_write_struct(&writer, &info);
-    bu_free(rows, "PNG rows");
-    bu_free(image, "X drawable image");
-    if (result != BRLCAD_OK && messages)
-	bu_vls_strcat(messages, "Unable to write OpenGL screenshot\n");
-    return result;
+    return gl_write_image(messages, file, dmp);
 }
 
 int

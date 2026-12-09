@@ -223,6 +223,7 @@ refresh(void) {
     }
 
     dm_hud_begin(dmp);
+    dm_hud_end(dmp);
     dm_draw_end(dmp);
 }
 

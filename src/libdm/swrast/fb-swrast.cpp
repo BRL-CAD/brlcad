@@ -515,15 +515,14 @@ swrast_view(struct fb *ifp, int xcenter, int ycenter, int xzoom, int yzoom)
     if (ifp->i->dmp) {
 	dm_make_current(ifp->i->dmp);
 
-	gl_debug_print(ifp->i->dmp, "FB: qtgl_view", ifp->i->dmp->i->dm_debugLevel);
+	gl_debug_print(ifp->i->dmp, "FB: swrast_view", ifp->i->dmp->i->dm_debugLevel);
     }
 
     fb_clipper(ifp);
 
     if (ifp->i->dmp && ifp->i->dmp->i->dm_debugLevel > 3)
-	gl_debug_print(ifp->i->dmp, "FB: qtgl_view after:", ifp->i->dmp->i->dm_debugLevel);
+	gl_debug_print(ifp->i->dmp, "FB: swrast_view after:", ifp->i->dmp->i->dm_debugLevel);
 
-    // TODO - somehow, we need to trigger an update event here for incremental display...
     dm_set_dirty(ifp->i->dmp, 1);
     return 0;
 }

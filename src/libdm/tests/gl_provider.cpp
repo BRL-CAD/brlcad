@@ -21,6 +21,10 @@
  * Exercise the software renderer without a window toolkit or plugin scan.
  */
 #include "common.h"
+
+#include <cstdio>
+#include <cstring>
+
 #include "bu/app.h"
 #include "bu/env.h"
 #include "bu/exit.h"
@@ -87,6 +91,17 @@ main(int UNUSED(argc), char **argv)
 	check(green, "Software capture lost its foreground");
     }
     check(line->s_dlist != 0, "Software geometry was not cached");
+    FILE *output = tmpfile();
+    check(output != NULL, "Software screenshot stream creation failed");
+    check(dm_write_image(NULL, output, dmp) == BRLCAD_OK, "Software screenshot encoding failed");
+    rewind(output);
+    const unsigned char png_signature[] = {137, 80, 78, 71, 13, 10, 26, 10};
+    unsigned char signature[sizeof(png_signature)] = {0};
+    check(fread(signature, 1, sizeof(signature), output) == sizeof(signature),
+	"Software screenshot output was truncated");
+    check(memcmp(signature, png_signature, sizeof(signature)) == 0,
+	"Software screenshot output was not PNG");
+    fclose(output);
     check(dm_close(dmp) == BRLCAD_OK, "Software close failed");
     check(!line->s_dlist, "Software close retained cached geometry");
     bv_obj_put(line);

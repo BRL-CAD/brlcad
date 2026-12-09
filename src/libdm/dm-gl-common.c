@@ -31,6 +31,8 @@
 #include "dm-gl.h"
 #include "include/private.h"
 
+#include "icv.h"
+
 void glvars_init(struct dm *dmp)
 {
     struct gl_vars *mvars = (struct gl_vars *)dmp->i->m_vars;
@@ -156,12 +158,8 @@ int gl_drawBegin(struct dm *dmp)
 	}
     }
 
-    // In case we were left in a faceplace matrix state, clear it.
-    //
-    // TODO - not all display environments will tolerate being left in the HUD
-    // state - Qt, for example, will not properly display solid wireframes in
-    // that case.  Leaving this here for now, but we really need to take care
-    // of this immediately after we're done drawing faceplate...
+    /* Preserve compatibility with external callers that leave the HUD matrix
+     * active. Qt cannot render solid wireframes correctly in that state. */
     dm_hud_end(dmp);
 
     if (dmp->i->dm_debugLevel > 3)
@@ -328,13 +326,16 @@ int gl_draw_display_list(struct dm *dmp, struct display_list *obj)
 	(void)gl_beginDList(dmp, sp->s_dlist);
 	if (sp->s_iflag == UP)
 	    (void)dm_set_fg(dmp, 255, 255, 255, 0, sp->s_os->transparency);
-	else {
-	    // TODO - do we need to respect override color here??
+	else if (sp->s_os->color_override)
 	    (void)dm_set_fg(dmp,
-		    (unsigned char)sp->s_color[0],
-		    (unsigned char)sp->s_color[1],
-		    (unsigned char)sp->s_color[2], 0, sp->s_os->transparency);
-	}
+		    sp->s_os->color[0],
+		    sp->s_os->color[1],
+		    sp->s_os->color[2], 0, sp->s_os->transparency);
+	else
+	    (void)dm_set_fg(dmp,
+		    sp->s_color[0],
+		    sp->s_color[1],
+		    sp->s_color[2], 0, sp->s_os->transparency);
 	(void)dm_draw_vlist(dmp, (struct bv_vlist *)&sp->s_vlist);
 	(void)gl_endDList(dmp);
     }
@@ -377,6 +378,42 @@ gl_getDisplayImage(struct dm *dmp, unsigned char **image, int flip, int alpha)
     if (dm_make_current(dmp) != BRLCAD_OK)
 	return BRLCAD_ERROR;
     return gl_capture_buffer(dmp, image, flip, alpha, GL_FRONT);
+}
+
+int
+gl_write_image(struct bu_vls *messages, FILE *file, struct dm *dmp)
+{
+    const size_t channel_count = 3;
+    unsigned char *pixels = NULL;
+    icv_image_t *output = NULL;
+    int result = BRLCAD_ERROR;
+
+    if (!file || !dmp || dm_get_width(dmp) <= 0 || dm_get_height(dmp) <= 0)
+	goto cleanup;
+    if (dm_get_display_image(dmp, &pixels, 1, 0) != BRLCAD_OK || !pixels)
+	goto cleanup;
+
+    output = icv_create((size_t)dm_get_width(dmp),
+	    (size_t)dm_get_height(dmp), ICV_COLOR_SPACE_RGB);
+    if (!output)
+	goto cleanup;
+
+    for (size_t row = 0; row < output->height; ++row) {
+	unsigned char *source = pixels +
+	    (output->height - row - 1) * output->width * channel_count;
+	if (icv_writeline(output, row, source, ICV_DATA_UCHAR) != BRLCAD_OK)
+	    goto cleanup;
+    }
+    result = icv_write_stream(output, file, BU_MIME_IMAGE_PNG);
+
+cleanup:
+    if (output)
+	icv_destroy(output);
+    if (pixels)
+	bu_free(pixels, "OpenGL display image");
+    if (result != BRLCAD_OK && messages)
+	bu_vls_strcat(messages, "Unable to write OpenGL screenshot\n");
+    return result;
 }
 
 int gl_get_internal(struct dm *dmp)

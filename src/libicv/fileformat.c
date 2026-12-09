@@ -278,9 +278,55 @@ icv_read_mem(const unsigned char *buffer, size_t size, bu_mime_image_t format, s
 
 
 int
+icv_write_stream(icv_image_t *bif, FILE *fp, bu_mime_image_t format)
+{
+    const int jpeg_quality = 90;
+    int ret = 0;
+
+    if (!bif || !fp || format == BU_MIME_IMAGE_AUTO)
+	return BRLCAD_ERROR;
+
+    ICV_IMAGE_VAL_INT(bif);
+
+    switch (format) {
+	case BU_MIME_IMAGE_PPM:
+	    ret = ppm_write(bif, fp);
+	    break;
+	case BU_MIME_IMAGE_PNG:
+	    ret = png_write(bif, fp);
+	    break;
+	case BU_MIME_IMAGE_PIX:
+	    ret = pix_write(bif, fp);
+	    break;
+	case BU_MIME_IMAGE_BW:
+	    ret = bw_write(bif, fp);
+	    break;
+	case BU_MIME_IMAGE_DPIX:
+	    ret = dpix_write(bif, fp);
+	    break;
+	case BU_MIME_IMAGE_RLE:
+	    ret = rle_write(bif, fp);
+	    break;
+	case BU_MIME_IMAGE_SUN:
+	    ret = sun_write(bif, fp, 0);
+	    break;
+	case BU_MIME_IMAGE_JPEG:
+	    ret = jpeg_write(bif, fp, jpeg_quality);
+	    break;
+	case BU_MIME_IMAGE_GIF:
+	    ret = gif_write(bif, fp);
+	    break;
+	default:
+	    ret = pix_write(bif, fp);
+    }
+
+    return ret;
+}
+
+
+int
 icv_write(icv_image_t *bif, const char *filename, bu_mime_image_t format)
 {
-    int ret = 0;
     struct bu_vls ofilename = BU_VLS_INIT_ZERO;
     const char *ofname = filename;
 
@@ -296,46 +342,11 @@ icv_write(icv_image_t *bif, const char *filename, bu_mime_image_t format)
     if (UNLIKELY(fp==NULL)) {
 	perror("fopen");
 	bu_log("ERROR: icv_write failed to get a FILE pointer for %s\n", filename);
+	bu_vls_free(&ofilename);
 	return BRLCAD_ERROR;
     }
 
-    switch (format) {
-	/* case BU_MIME_IMAGE_BMP:
-	   return bmp_write(bif, ofname); */
-	case BU_MIME_IMAGE_PPM:
-	    ret = ppm_write(bif, fp);
-	    break;
-	case BU_MIME_IMAGE_PNG:
-	    ret = png_write(bif, fp);
-	    break;
-	case BU_MIME_IMAGE_PIX:
-	    ret = pix_write(bif, fp);
-	    break;
-	case BU_MIME_IMAGE_BW:
-	    ret = bw_write(bif, fp);
-	    break;
-	case BU_MIME_IMAGE_DPIX :
-	    ret = dpix_write(bif, fp);
-	    break;
-	case BU_MIME_IMAGE_RLE :
-	    ret = rle_write(bif, fp);
-	    break;
-	case BU_MIME_IMAGE_SUN:
-	    ret = sun_write(bif, fp, 0);
-	    break;
-	case BU_MIME_IMAGE_JPEG :
-	    // The icv write function doesn't expose a quality setting - we
-	    // try to make a good trade-off between file size and quality.
-	    // There is little point in 100% quality, since JPEG is inherently
-	    // lossy - it gives us larger file sizes for little in return.
-	    ret = jpeg_write(bif, fp, 90);
-	    break;
-	case BU_MIME_IMAGE_GIF:
-	    ret = gif_write(bif, fp);
-	    break;
-	default:
-	    ret = pix_write(bif, fp);
-    }
+    int ret = icv_write_stream(bif, fp, format);
 
     if (fp != stdout) {
 	fflush(fp);

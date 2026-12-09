@@ -23,13 +23,9 @@
  *
  * An OpenGL framebuffer using Qt.
  *
- * TODO:  I think the way to go about this is probably going to be to have the
- * fb ALWAYS be an internal fb in a dm.  If we don't get the open existing
- * call, we'll create a dm, store the dm pointer internally, and use that dm's
- * fb.  That way all the implementation logic is the same for both modes and
- * it's just the open and close for fb itself that will need to do more.  That
- * was one of the motivations for libqtcad - so the Qt dm display widget can
- * be re-used for scenarios like this one.
+ * The framebuffer is always attached to a display manager. Embedded callers
+ * supply that manager to open_existing; standalone callers obtain one from a
+ * registered fb_window provider and then use the same implementation path.
  *
  * Unless it proves impractical for some reason, go with the ISST approach of
  * using and displaying a texture.  The only practical scenario I know of where
@@ -552,7 +548,6 @@ qtgl_view(struct fb *ifp, int xcenter, int ycenter, int xzoom, int yzoom)
     if (ifp->i->dmp && ifp->i->dmp->i->dm_debugLevel > 3)
 	gl_debug_print(ifp->i->dmp, "FB: qtgl_view after:", ifp->i->dmp->i->dm_debugLevel);
 
-    // TODO - somehow, we need to trigger an update event here for incremental display...
     dm_set_dirty(ifp->i->dmp, 1);
     return 0;
 }
