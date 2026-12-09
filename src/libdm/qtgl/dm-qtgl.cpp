@@ -17,546 +17,250 @@
  * License along with this file; see the file named COPYING for more
  * information.
  */
-/** @file libdm/dm-ogl.c
+/** @file libdm/dm-qtgl.cpp
  *
- * A Qt OpenGL Display Manager.
- *
+ * QOpenGLWidget adapter for the common external-context display manager.
  */
 
 #include "common.h"
 
-#include "./dm-qtgl.h"
-
-#include <stdlib.h>
-#include <stdio.h>
-#include <math.h>
-#include <string.h>
-
+#include <cstring>
 #include <QEvent>
+#include <QImage>
+#include <QOpenGLContext>
+#include <QOpenGLFunctions>
 #include <QtMath>
 
-#undef VMIN		/* is used in vmath.h, too */
-
-extern "C" {
-#include "vmath.h"
-#include "bu.h"
-#include "bn.h"
-#include "bv/defines.h"
-#include "dm.h"
-#include "../null/dm-Null.h"
-#include "../dm-gl.h"
-}
-
+#include "dm-qtgl.h"
+#include "dm/util.h"
 #include "../include/private.h"
 #include "../include/gl_text.h"
 
-#define ENABLE_POINT_SMOOTH 1
+static const int font_atlas_size = 512;
 
-#define VIEWFACTOR      (1.0/(*dmp->i->dm_vp))
-#define VIEWSIZE        (2.0*(*dmp->i->dm_vp))
-
-/* these are from /usr/include/gl.h could be device dependent */
-#define XMAXSCREEN	1279
-#define YMAXSCREEN	1023
-#define YSTEREO		491	/* subfield height, in scanlines */
-#define YOFFSET_LEFT	532	/* YSTEREO + YBLANK ? */
-
-/* Display Manager package interface */
-#define IRBOUND 4095.9	/* Max magnification in Rot matrix */
-#define PLOTBOUND 1000.0	/* Max magnification in Rot matrix */
-
-static struct dm *qtgl_open(void *ctx, void *interp, int argc, const char **argv);
-static int qtgl_close(struct dm *dmp);
-static int qtgl_drawString2D(struct dm *dmp, const char *str, fastf_t x, fastf_t y, int size, int use_aspect);
-static int qtgl_String2DBBox(struct dm *dmp, vect2d_t *bmin, vect2d_t *bmax, const char *str, fastf_t x, fastf_t y, int size, int use_aspect);
-static int qtgl_configureWin(struct dm *dmp, int force);
-static int qtgl_makeCurrent(struct dm *dmp);
-
-
-static int
-qtgl_makeCurrent(struct dm *dmp)
+static void
+qtgl_context_clear(struct qtgl_vars *vars, bool have_context)
 {
-    struct qtgl_vars *privars = (struct qtgl_vars *)dmp->i->dm_vars.priv_vars;
-
-    gl_debug_print(dmp, "qtgl_makeCurrent", dmp->i->dm_debugLevel);
-
-    privars->qw->makeCurrent();
-
-    return BRLCAD_OK;
-}
-
-static int
-qtgl_doevent(struct dm *dmp, void *UNUSED(vclientData), void *veventPtr)
-{
-    QEvent *eventPtr= (QEvent *)veventPtr;
-    if (eventPtr->type() == QEvent::Expose) {
-	(void)dm_make_current(dmp);
-	glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
-	dm_set_dirty(dmp, 1);
-	return BRLCAD_OK;
+    if (vars->dmp)
+	dm_gl_context_clear(vars->dmp, have_context);
+    if (vars->fs) {
+	/* Fontstash owns CPU data as well as the atlas texture. */
+	if (!have_context)
+	    static_cast<GLFONScontext *>(vars->fs->params.userPtr)->tex = 0;
+	glfonsDelete(vars->fs);
+	vars->fs = NULL;
     }
-    /* allow further processing of this event */
-    return BRLCAD_OK;
+    QObject::disconnect(vars->context_destroyed);
+    vars->context = NULL;
 }
 
 static int
-qtgl_configureWin(struct dm *dmp, int UNUSED(force))
+qtgl_make_current(void *data)
 {
-    struct qtgl_vars *privars = (struct qtgl_vars *)dmp->i->dm_vars.priv_vars;
-
-    gl_debug_print(dmp, "qtgl_configureWin", dmp->i->dm_debugLevel);
-
-    if (!privars || !privars->qw) {
-	bu_log("qtgl_configureWin: Couldn't make context current\n");
+    auto *vars = static_cast<struct qtgl_vars *>(data);
+    QOpenGLContext *context = vars->qw->context();
+    if (!context || !context->isValid())
 	return BRLCAD_ERROR;
+    vars->qw->makeCurrent();
+    if (QOpenGLContext::currentContext() != context)
+	return BRLCAD_ERROR;
+    context->functions()->glBindFramebuffer(GL_FRAMEBUFFER,
+	vars->qw->defaultFramebufferObject());
+    const bool replacement = vars->context != context;
+    if (replacement) {
+	if (vars->context)
+	    qtgl_context_clear(vars, false);
+	vars->context = context;
+	vars->context_destroyed = QObject::connect(context,
+	    &QOpenGLContext::aboutToBeDestroyed, vars->qw, [vars, context]() {
+		vars->qw->makeCurrent();
+		qtgl_context_clear(vars, QOpenGLContext::currentContext() == context);
+	    }, Qt::DirectConnection);
     }
-
-    /* QWidget geometry is expressed in device-independent pixels, while
-     * OpenGL viewport and framebuffer dimensions are device pixels. */
-    qreal dpr = privars->qw->devicePixelRatioF();
-    int width = qRound(privars->qw->width() * dpr);
-    int height = qRound(privars->qw->height() * dpr);
-    gl_reshape(dmp, width, height);
-
-    /* this is where font information is set up, if not already done */
-    if (!privars->fs) {
-	privars->fs = glfonsCreate(512, 512, FONS_ZERO_TOPLEFT);
-	if (privars->fs == NULL) {
-	    bu_log("dm-qtgl: Failed to create font stash");
+    if (!vars->fs) {
+	vars->fs = glfonsCreate(font_atlas_size, font_atlas_size, FONS_ZERO_TOPLEFT);
+	if (!vars->fs)
+	    return BRLCAD_ERROR;
+	vars->fontNormal = fonsAddFont(vars->fs, "sans",
+	    bu_dir(NULL, 0, BU_DIR_DATA, "fonts", "ProFont.ttf", NULL));
+	if (vars->fontNormal == FONS_INVALID) {
+	    glfonsDelete(vars->fs);
+	    vars->fs = NULL;
 	    return BRLCAD_ERROR;
 	}
-	privars->fontNormal = FONS_INVALID;
-	privars->fontNormal = fonsAddFont(privars->fs, "sans", bu_dir(NULL, 0, BU_DIR_DATA, "fonts", "ProFont.ttf", NULL));
     }
-
+    if (replacement && vars->dmp && !vars->initializing) {
+	vars->initializing = true;
+	const int result = dm_gl_initialize(vars->dmp);
+	vars->initializing = false;
+	if (result != BRLCAD_OK) {
+	    qtgl_context_clear(vars, true);
+	    return result;
+	}
+    }
     return BRLCAD_OK;
 }
 
 static int
-qtgl_getDisplayImage(struct dm *dmp, unsigned char **image, int flip, int alpha)
+qtgl_framebuffer_size(void *data, int *width, int *height)
 {
-    gl_debug_print(dmp, "qgl_getDisplayImage", dmp->i->dm_debugLevel);
-
-    struct qtgl_vars *privars = (struct qtgl_vars *)dmp->i->dm_vars.priv_vars;
-    QImage qimg = privars->qw->grabFramebuffer();
-    unsigned char *idata;
-    int width;
-    int height;
-
-    width = dmp->i->dm_width;
-    height = dmp->i->dm_height;
-
-    if (!alpha) {
-	QImage img32 = qimg.convertToFormat(QImage::Format_RGB888);
-	idata = (unsigned char*)bu_calloc(height * width * 3, sizeof(unsigned char), "rgb data");
-	memcpy(idata, img32.bits(), height * width * 3);
-	*image = idata;
-    } else {
-	QImage img32 = qimg.convertToFormat(QImage::Format_RGBA8888);
-	idata = (unsigned char*)bu_calloc(height * width * 4, sizeof(unsigned char), "rgba data");
-	memcpy(idata, img32.bits(), height * width * 4);
-	*image = idata;
-    }
-    if (!flip)
-	flip_display_image_vertically(*image, width, height, alpha);
-
-    return BRLCAD_OK; /* caller will need to bu_free(idata, "image data"); */
-
-}
-
-
-/*
- * Gracefully release the display.
- */
-int
-qtgl_close(struct dm *dmp)
-{
-    struct qtgl_vars *pv = (struct qtgl_vars *)dmp->i->dm_vars.priv_vars;
-    gl_debug_print(dmp, "qtgl_close", dmp->i->dm_debugLevel);
-    if (qtgl_makeCurrent(dmp) == BRLCAD_OK) {
-	if (pv->fs) {
-	    glfonsDelete(pv->fs);
-	    pv->fs = NULL;
-	}
-	gl_texture_cache_clear(dmp, 1);
-    }
-    (void)gl_put_internal(dmp);
-    bu_vls_free(&dmp->i->dm_pathName);
-    bu_vls_free(&dmp->i->dm_tkName);
-    bu_vls_free(&dmp->i->dm_dName);
-    bu_free(dmp->i->dm_vars.priv_vars, "qtgl_close: qtgl_vars");
-    bu_free(dmp->i->dm_vars.pub_vars, "qtgl_close: dm_qtvars");
-    BU_PUT(dmp->i, struct dm_impl);
-    BU_PUT(dmp, struct dm);
-
+    auto *vars = static_cast<struct qtgl_vars *>(data);
+    const qreal ratio = vars->qw->devicePixelRatioF();
+    *width = qRound(vars->qw->width() * ratio);
+    *height = qRound(vars->qw->height() * ratio);
     return BRLCAD_OK;
 }
 
-int
-qtgl_viable(const char *UNUSED(dpy_string))
+static void
+qtgl_release(void *data)
 {
-    return 1;
+    auto *vars = static_cast<struct qtgl_vars *>(data);
+    vars->dmp = NULL;
+    qtgl_context_clear(vars, QOpenGLContext::currentContext() == vars->context);
+    delete vars;
 }
 
-/*
- * Fire up the display manager, and the display processor.
- *
- */
-struct dm *
-qtgl_open(void *ctx, void *UNUSED(interp), int argc, const char **argv)
+static int
+qtgl_capture(void *data, unsigned char **image, int flip, int alpha)
 {
-    static int count = 0;
-    GLfloat backgnd[4];
-    struct bu_vls str = BU_VLS_INIT_ZERO;
-    struct bu_vls init_proc_vls = BU_VLS_INIT_ZERO;
-    struct dm *dmp = NULL;
-    struct dm_impl *dmpi = NULL;
-    struct gl_vars *mvars = NULL;
-    struct dm_qtvars *pubvars = NULL;
-    struct qtgl_vars *privars = NULL;
+    auto *vars = static_cast<struct qtgl_vars *>(data);
+    const QImage captured = vars->qw->grabFramebuffer().convertToFormat(
+	alpha ? QImage::Format_RGBA8888 : QImage::Format_RGB888);
+    if (captured.isNull())
+	return BRLCAD_ERROR;
+    const size_t row_bytes = (size_t)captured.width() * (alpha ? 4 : 3);
+    *image = static_cast<unsigned char *>(bu_malloc(row_bytes * captured.height(), "qtgl image"));
+    for (int row = 0; row < captured.height(); ++row)
+	memcpy(*image + row * row_bytes, captured.constScanLine(row), row_bytes);
+    if (!flip)
+	flip_display_image_vertically(*image, captured.width(), captured.height(), alpha);
+    return BRLCAD_OK;
+}
 
-    /* Make sure we have a ctx - if not, we can't proceed.  struct bview
-     * gets passed in as a "default" context when the application hasn't
-     * supplied anything else, so we check the magic value to catch it. */
-    struct bview *vctx = (struct bview *)ctx;
-    if (!ctx || vctx->magic == BV_MAGIC)
-	return NULL;
+static int
+qtgl_draw_string(void *data, const char *text, int size)
+{
+    auto *vars = static_cast<struct qtgl_vars *>(data);
+    GLboolean valid;
+    GLfloat raster[4];
+    glGetBooleanv(GL_CURRENT_RASTER_POSITION_VALID, &valid);
+    if (!valid)
+	return BRLCAD_OK;
+    glGetFloatv(GL_CURRENT_RASTER_POSITION, raster);
+    const GLfloat origin[2] = {raster[0], dm_get_height(vars->dmp) - raster[1]};
+    return dm_gl_draw_text_at(vars->dmp, vars->fs, vars->fontNormal,
+	qRound(size * vars->qw->devicePixelRatioF()), text, origin);
+}
 
-    BU_GET(dmp, struct dm);
-    dmp->magic = DM_MAGIC;
-    dmp->start_time = 0;
+static int
+qtgl_string_bounds(void *data, const char *text, int size, double *width, double *height)
+{
+    auto *vars = static_cast<struct qtgl_vars *>(data);
+    fonsSetFont(vars->fs, vars->fontNormal);
+    fonsSetSize(vars->fs, qRound(size * vars->qw->devicePixelRatioF()));
+    float bounds[4];
+    fonsTextBounds(vars->fs, 0, 0, text, NULL, bounds);
+    *width = bounds[2] - bounds[0];
+    *height = bounds[3] - bounds[1];
+    return BRLCAD_OK;
+}
 
-    BU_GET(dmpi, struct dm_impl);
-    *dmpi = *dm_qtgl.i; /* struct copy */
-    dmp->i = dmpi;
-
-    dmp->i->dm_lineWidth = 1;
-    dmp->i->dm_bytes_per_pixel = sizeof(GLuint);
-    dmp->i->dm_bits_per_channel = 8;
-    bu_vls_init(&(dmp->i->dm_log));
-
-    BU_ALLOC(dmp->i->dm_vars.pub_vars, struct dm_qtvars);
-    pubvars = (struct dm_qtvars *)dmp->i->dm_vars.pub_vars;
-
-    BU_ALLOC(dmp->i->dm_vars.priv_vars, struct qtgl_vars);
-    privars = (struct qtgl_vars *)dmp->i->dm_vars.priv_vars;
-    privars->qw = (QOpenGLWidget *)ctx;
-    dmp->i->dm_ctx = ctx;
-
-    dmp->i->dm_get_internal(dmp);
-    mvars = (struct gl_vars *)dmp->i->m_vars;
-    glvars_init(dmp);
-
-    dmp->i->dm_vp = &mvars->i.default_viewscale;
-
-    bu_vls_init(&dmp->i->dm_pathName);
-    bu_vls_init(&dmp->i->dm_tkName);
-    bu_vls_init(&dmp->i->dm_dName);
-
-    dm_processOptions(dmp, &init_proc_vls, --argc, ++argv);
-
-    if (bu_vls_strlen(&dmp->i->dm_pathName) == 0)
-	bu_vls_printf(&dmp->i->dm_pathName, ".dm_qtgl%d", count);
-    ++count;
-    /* The supplied QOpenGLWidget determines the Qt display.  Keep dm_dName
-     * empty unless the caller supplied -d; DISPLAY is an X11 setting and
-     * cannot identify a Qt context on every supported platform. */
-
-    /* initialize dm specific variables */
-    pubvars->devmotionnotify = 0;
-    pubvars->devbuttonpress = 0;
-    pubvars->devbuttonrelease = 0;
-    dmp->i->dm_aspect = 1.0;
-    dmp->i->dm_fontsize = 20;
-
-    /* initialize modifiable variables */
-    mvars->depth = 24;
-    mvars->zbuf = 1;
-    mvars->rgb = 1;
-    mvars->doublebuffer = 1;
-    mvars->fastfog = 1;
-    mvars->fogdensity = 1.0;
-    mvars->lighting_on = 1;
-    mvars->zbuffer_on = 1;
-    mvars->zclipping_on = 0;
-    mvars->bound = 1.0;
-    mvars->boundFlag = 1;
-
-    /* this is important so that qtgl_configureWin knows to set the font */
-    privars->fs = NULL;
-
-
-    bu_vls_free(&init_proc_vls);
-    bu_vls_free(&str);
-
-
-    dm_make_current(dmp);
-
-    // FOR INITIALIZATION DEBUGGING - enable debugging/logging from the beginning
-    //dmp->i->dm_debugLevel = 5;
-    //bu_vls_sprintf(&dmp->i->dm_log, "qdm.log");
-
-    gl_setBGColor(dmp, 0, 0, 0, 0, 0, 0);
-    glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
-
-    if (mvars->doublebuffer)
-	glDrawBuffer(GL_BACK);
-    else
-	glDrawBuffer(GL_FRONT);
-
-    /* do viewport, ortho commands and initialize font */
-    (void)qtgl_configureWin(dmp, 1);
-
-    /* Lines will be solid when stippling disabled, dashed when enabled*/
-    glLineStipple(1, 0xCF33);
-    glDisable(GL_LINE_STIPPLE);
-
-    backgnd[0] = backgnd[1] = backgnd[2] = backgnd[3] = 0.0;
-    glFogi(GL_FOG_MODE, GL_LINEAR);
-    glFogf(GL_FOG_START, 0.0);
-    glFogf(GL_FOG_END, 2.0);
-    glFogfv(GL_FOG_COLOR, backgnd);
-
-    /*XXX Need to do something about VIEWFACTOR */
-    glFogf(GL_FOG_DENSITY, VIEWFACTOR);
-
-    /* Initialize matrices */
-    /* Leave it in model_view mode normally */
-    glMatrixMode(GL_PROJECTION);
-    glLoadIdentity();
-    glOrtho(-mvars->i.xlim_view, mvars->i.xlim_view, -mvars->i.ylim_view, mvars->i.ylim_view, 0.0, 2.0);
-    glGetDoublev(GL_PROJECTION_MATRIX, mvars->i.faceplate_mat);
-    glPushMatrix();
-    glMatrixMode(GL_MODELVIEW);
-    glLoadIdentity();
-    glPushMatrix();
-    glLoadIdentity();
-    mvars->i.faceFlag = 1;	/* faceplate matrix is on top of stack */
-
-    gl_setZBuffer(dmp, mvars->zbuffer_on);
-    gl_setLight(dmp, mvars->lighting_on);
-
+static struct dm *
+qtgl_open(void *context, void *UNUSED(interp), int argc, const char **argv)
+{
+    if (!context || static_cast<struct bview *>(context)->magic == BV_MAGIC)
+	return DM_NULL;
+    auto *vars = new struct qtgl_vars();
+    vars->qw = static_cast<QOpenGLWidget *>(context);
+    vars->fontNormal = FONS_INVALID;
+    const struct dm_extgl_context host = {
+	DM_EXTGL_API, vars, qtgl_make_current, qtgl_framebuffer_size,
+	NULL, qtgl_capture, qtgl_draw_string, qtgl_string_bounds
+    };
+    struct dm *dmp = dm_gl_open(&dm_qtgl, &host, qtgl_release, argc, argv);
+    if (!dmp)
+	return DM_NULL;
+    vars->dmp = dmp;
+    dmp->i->dm_ctx = context;
+    dmp->i->dm_vars.pub_vars = &vars->events;
     return dmp;
 }
 
 static int
-qtgl_font_size(struct dm *dmp, const struct qtgl_vars *privars)
+qtgl_event(struct dm *dmp, void *UNUSED(client_data), void *event)
 {
-    /* Fontstash uses device pixels, while Qt exposes the font size in
-     * device-independent pixels. */
-    return dm_get_fontsize(dmp) * privars->qw->devicePixelRatioF();
+    if (static_cast<QEvent *>(event)->type() == QEvent::Expose) {
+	if (dm_make_current(dmp) != BRLCAD_OK)
+	    return BRLCAD_ERROR;
+	glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+	dm_set_dirty(dmp, 1);
+    }
+    return BRLCAD_OK;
 }
 
-
-static int
-qtgl_drawString2D(struct dm *dmp, const char *str, fastf_t x, fastf_t y, int UNUSED(size), int use_aspect)
-{
-    struct qtgl_vars *privars = (struct qtgl_vars *)dmp->i->dm_vars.priv_vars;
-    gl_debug_print(dmp, "qtgl_drawString2D", dmp->i->dm_debugLevel);
-    return dm_gl_draw_text(dmp, privars->fs, privars->fontNormal, qtgl_font_size(dmp, privars), str, x, y, use_aspect);
-}
-
-
-static int
-qtgl_String2DBBox(struct dm *dmp, vect2d_t *bmin, vect2d_t *bmax, const char *str, fastf_t x, fastf_t y, int UNUSED(size), int use_aspect)
-{
-    struct qtgl_vars *privars = (struct qtgl_vars *)dmp->i->dm_vars.priv_vars;
-    gl_debug_print(dmp, "qtgl_String2DBBox", dmp->i->dm_debugLevel);
-    return dm_gl_text_bounds(dmp, privars->fs, privars->fontNormal, qtgl_font_size(dmp, privars), bmin, bmax, str, x, y, use_aspect);
-}
-
-
-int
-qtgl_openFb(struct dm *dmp)
-{
-    struct fb_platform_specific *fb_ps;
-    fb_ps = fb_get_platform_specific(FB_QTGL_MAGIC);
-    fb_ps->data = (void *)dmp;
-    gl_debug_print(dmp, "qtgl_openFb", dmp->i->dm_debugLevel);
-    dmp->i->fbp = fb_open_existing("qtgl", dm_get_width(dmp), dm_get_height(dmp), fb_ps);
-    if (dmp->i->dm_debugLevel > 1)
-	gl_debug_print(dmp, "qtgl_openFb after:", dmp->i->dm_debugLevel);
-    fb_put_platform_specific(fb_ps);
-    return 0;
-}
-
-int
-qtgl_geometry_request(struct dm *dmp, int UNUSED(width), int UNUSED(height))
-{
-    if (!dmp) return -1;
-    //Tk_GeometryRequest(((struct dm_qtvars *)dmp->i->dm_vars.pub_vars)->xtkwin, width, height);
-    return 0;
-}
 
 #define QTVARS_MV_O(_m) offsetof(struct dm_qtvars, _m)
 
-struct bu_structparse dm_qtvars_vparse[] = {
+static const struct bu_structparse dm_qtvars_vparse[] = {
     {"%d",      1,      "devmotionnotify",      QTVARS_MV_O(devmotionnotify),    BU_STRUCTPARSE_FUNC_NULL, NULL, NULL },
     {"%d",      1,      "devbuttonpress",       QTVARS_MV_O(devbuttonpress),     BU_STRUCTPARSE_FUNC_NULL, NULL, NULL },
     {"%d",      1,      "devbuttonrelease",     QTVARS_MV_O(devbuttonrelease),   BU_STRUCTPARSE_FUNC_NULL, NULL, NULL },
     {"",        0,      (char *)0,              0,                      BU_STRUCTPARSE_FUNC_NULL, NULL, NULL }
 };
 
-int
+static int
 qtgl_internal_var(struct bu_vls *result, struct dm *dmp, const char *key)
 {
     if (!dmp || !result) return -1;
     if (!key) {
-        // Print all current vars
-        bu_vls_struct_print2(result, "dm internal GLX variables", dm_qtvars_vparse, (const char *)dmp->i->dm_vars.pub_vars);
+        bu_vls_struct_print2(result, "dm internal Qt variables", dm_qtvars_vparse, (const char *)dmp->i->dm_vars.pub_vars);
         return 0;
     }
-    // Print specific var
     bu_vls_struct_item_named(result, dm_qtvars_vparse, key, (const char *)dmp->i->dm_vars.pub_vars, ',');
     return 0;
 }
 
 
-// TODO - this and getDisplayImage need to be consolidated...
-int
-qtgl_write_image(struct bu_vls *UNUSED(msgs), FILE *UNUSED(fp), struct dm *UNUSED(dmp))
-{
-    return -1;
-}
-
-int
+static int
 qtgl_event_cmp(struct dm *dmp, dm_event_t type, int event)
 {
-    struct dm_qtvars *pubvars = (struct dm_qtvars *)dmp->i->dm_vars.pub_vars;
+    const auto *events = static_cast<const struct dm_qtvars *>(dmp->i->dm_vars.pub_vars);
     switch (type) {
 	case DM_MOTION_NOTIFY:
-	    return (event == pubvars->devmotionnotify) ? 1 : 0;
-	    break;
+	    return event == events->devmotionnotify;
 	case DM_BUTTON_PRESS:
-	    return (event == pubvars->devbuttonpress) ? 1 : 0;
-	    break;
+	    return event == events->devbuttonpress;
 	case DM_BUTTON_RELEASE:
-	    return (event == pubvars->devbuttonrelease) ? 1 : 0;
-	    break;
+	    return event == events->devbuttonrelease;
 	default:
 	    return -1;
-	    break;
-    };
+    }
 }
 
-struct dm_impl dm_qtgl_impl = {
-    qtgl_open,
-    qtgl_close,
-    qtgl_viable,
-    gl_drawBegin,
-    gl_drawEnd,
-    gl_hud_begin,
-    gl_hud_end,
-    gl_loadMatrix,
-    gl_loadPMatrix,
-    gl_popPMatrix,
-    qtgl_drawString2D,
-    qtgl_String2DBBox,
-    gl_drawLine2D,
-    gl_drawLine3D,
-    gl_drawLines3D,
-    gl_drawPoint2D,
-    gl_drawPoint3D,
-    gl_drawPoints3D,
-    gl_drawVList,
-    gl_drawVListHiddenLine,
-    gl_draw_obj,
-    gl_draw_data_axes,
-    gl_draw,
-    gl_setFGColor,
-    gl_setBGColor,
-    gl_setLineAttr,
-    qtgl_configureWin,
-    gl_setWinBounds,
-    gl_setLight,
-    gl_getLight,
-    gl_setTransparency,
-    gl_getTransparency,
-    gl_setDepthMask,
-    gl_setZBuffer,
-    gl_getZBuffer,
-    gl_setZClip,
-    gl_getZClip,
-    gl_setBound,
-    gl_getBound,
-    gl_setBoundFlag,
-    gl_getBoundFlag,
-    gl_debug,
-    gl_logfile,
-    gl_beginDList,
-    gl_endDList,
-    gl_drawDList,
-    gl_freeDLists,
-    gl_genDLists,
-    gl_draw_display_list,
-    qtgl_getDisplayImage, /* display to image function */
-    gl_reshape,
-    qtgl_makeCurrent,
-    null_SwapBuffers,
-    qtgl_doevent,
-    qtgl_openFb,
-    gl_get_internal,
-    gl_put_internal,
-    qtgl_geometry_request,
-    qtgl_internal_var,
-    qtgl_write_image,
-    NULL,
-    NULL,
-    qtgl_event_cmp,
-    gl_fogHint,
-    NULL, //qtgl_share_dlist,
-    0,
-    1,				/* is graphical */
-    "Qt",                       /* uses Qt graphics system */
-    1,				/* has displaylist */
-    0,                          /* no stereo by default */
-    "qtgl",
-    "Qt Windows with OpenGL graphics",
-    1, /* top */
-    0, /* width */
-    0, /* height */
-    0, /* dirty */
-    0, /* bytes per pixel */
-    0, /* bits per channel */
-    0,
-    0,
-    1.0, /* aspect ratio */
-    0,
-    {0, 0},
-    NULL,
-    NULL,
-    BU_VLS_INIT_ZERO,		/* bu_vls path name*/
-    BU_VLS_INIT_ZERO,		/* bu_vls full name drawing window */
-    BU_VLS_INIT_ZERO,		/* bu_vls short name drawing window */
-    BU_VLS_INIT_ZERO,		/* bu_vls logfile */
-    {0, 0, 0},			/* bg1 color */
-    {0, 0, 0},			/* bg2 color */
-    {0, 0, 0},			/* fg color */
-    {BV_MIN, BV_MIN, BV_MIN},	/* clipmin */
-    {BV_MAX, BV_MAX, BV_MAX},	/* clipmax */
-    0,				/* no debugging */
-    0,				/* no perspective */
-    1,				/* depth buffer is writable */
-    0,                          /* clear back buffer after drawing and swap */
-    0,                          /* not overriding the auto font size */
-    gl_vparse,
-    FB_NULL,
-    0,				/* Tcl interpreter */
-    NULL,                       /* Drawing context */
-    NULL,                       /* App data */
-    NULL,                       /* dlist sensors */
-    NULL                        /* faceplate GUI */
-};
+static struct dm_impl dm_qtgl_impl = []() {
+    struct dm_impl impl = {};
+    impl.dm_open = qtgl_open;
+    impl.dm_viable = dm_gl_viable;
+    impl.dm_displaylist = 1;
+    impl.dm_graphical = 1;
+    impl.dm_top = 1;
+    impl.dm_doevent = qtgl_event;
+    impl.dm_event_cmp = qtgl_event_cmp;
+    impl.dm_internal_var = qtgl_internal_var;
+    impl.dm_name = "qtgl";
+    impl.dm_lname = "Qt Windows with OpenGL graphics";
+    impl.graphics_system = "Qt";
+    return impl;
+}();
 
-struct dm dm_qtgl = { DM_MAGIC, &dm_qtgl_impl, 0 };
+struct dm dm_qtgl = {DM_MAGIC, &dm_qtgl_impl, 0};
 
 #ifdef DM_PLUGIN
-static const struct dm_plugin pinfo = { DM_API, &dm_qtgl };
-extern "C" {
-COMPILER_DLLEXPORT const struct dm_plugin *dm_plugin_info(void)
+extern "C" COMPILER_DLLEXPORT const struct dm_plugin *
+dm_plugin_info(void)
 {
-    return &pinfo;
-}
+    static const struct dm_plugin info = {DM_API, &dm_qtgl};
+    return &info;
 }
 #endif
 

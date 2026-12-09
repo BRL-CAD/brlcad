@@ -25,6 +25,7 @@ extern "C" {
 #include "../include/calltable.h"
 }
 
+#ifdef DM_PLUGIN
 static const struct dm_plugin pinfo = { DM_API, &dm_extgl };
 
 extern "C" {
@@ -34,6 +35,8 @@ dm_plugin_info(void)
     return &pinfo;
 }
 }
+
+#endif
 
 /*
  * Local Variables:

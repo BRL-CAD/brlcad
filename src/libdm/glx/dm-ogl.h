@@ -44,10 +44,11 @@ extern struct dm dm_ogl;
 
 /* Private, platform specific OpenGL variables */
 struct pogl_vars {
+    struct dm *dmp;
+    struct dm_glxvars *pub;
+    XVisualInfo *visuals;
     GLXContext glxc;
-    int fontOffset;
-    int ovec;		/* Old color map entry number */
-    char is_direct;
+    GLuint fontOffset;
 };
 
 struct dm_glxvars {

@@ -36,6 +36,12 @@ extern "C" {
 #include "bindings.h"
 #include "qtcad/QgSW.h"
 
+static void
+qgsw_image_cleanup(void *data)
+{
+    bu_free(data, "software display image");
+}
+
 // Using the full BV_MIN/BV_MAX was causing drawing artifacts with moss I
 // in shaded mode (I think I was seeing the "Z-fighting" problem:
 // https://www.sjbaker.org/steve/omniv/love_your_z_buffer.html )
@@ -184,7 +190,8 @@ void QgSW::paintEvent(QPaintEvent *e)
     if (dm_get_display_image(dmp, &dm_image, 0, 1)) {
 	return;
     }
-    QImage image(dm_image, dm_get_width(dmp), dm_get_height(dmp), QImage::Format_RGBX8888);
+    QImage image(dm_image, dm_get_width(dmp), dm_get_height(dmp),
+	QImage::Format_RGBX8888, qgsw_image_cleanup, dm_image);
     QPainter painter(this);
     painter.translate(0, height());
     painter.scale(1.0, -1.0);
@@ -379,7 +386,8 @@ void QgSW::save_image() {
     if (dm_get_display_image(dmp, &dm_image, 0, 1)) {
 	return;
     }
-    QImage image(dm_image, dm_get_width(dmp), dm_get_height(dmp), QImage::Format_RGBX8888);
+    QImage image(dm_image, dm_get_width(dmp), dm_get_height(dmp),
+	QImage::Format_RGBX8888, qgsw_image_cleanup, dm_image);
 #if QT_VERSION >= QT_VERSION_CHECK(6, 9, 0)
     image.flipped(Qt::Vertical).save("file.png");
 #else

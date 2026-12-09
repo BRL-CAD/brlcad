@@ -45,22 +45,10 @@ extern "C" {
 extern struct fb swrast_interface;
 }
 
-#ifdef SWRAST_QT
-// NOTE - Qt is used here because we need a dm window to display the fb in
-// stand-alone mode.  There should be nothing specific to Qt in most of the
-// core swrast logic, and we should always be able to replace the Qt dm here
-// with any other dm backend to achieve the same results.
-#include <QApplication>
-#include "swrastwin.h"
-#endif
+#include "../include/fb_window.h"
 
 struct swrastinfo {
-    int ac;
-    char **av;
-#ifdef SWRAST_QT
-    QApplication *qapp = NULL;
-    QgSWWin *mw = NULL;
-#endif
+    struct fb_window *window;
     int cmap_size;		/* hardware colormap size */
     int win_width;              /* actual window width */
     int win_height;             /* actual window height */
@@ -71,7 +59,6 @@ struct swrastinfo {
 
     int mi_memwidth;            /* width of scanline in if_mem */
 
-    int alive;
 };
 
 #define SWRAST(ptr) ((struct swrastinfo *)((ptr)->i->pp))
@@ -156,16 +143,7 @@ swrast_xmit_scanlines(struct fb *ifp, int ybase, int nlines, int xbase, int npix
 }
 
 
-#ifdef SWRAST_QT
-static void
-qt_destroy(struct swrastinfo *qi)
-{
-    delete qi->mw;
-    delete qi->qapp;
-    free(qi->av[0]);
-    free(qi->av);
-}
-#endif
+
 
 
 static int
@@ -222,7 +200,7 @@ fail:
  *	 - the portion of the image which is visible in the viewport
  *		(xpixmin, xpixmax, ypixmin, ypixmax)
  */
-void
+static void
 fb_clipper(struct fb *ifp)
 {
     struct fb_clip *clp;
@@ -304,17 +282,9 @@ swrast_configureWindow(struct fb *ifp, int width, int height)
 
 
 static void
-#ifdef SWRAST_QT
 swrast_update_window(struct fb *ifp)
-#else
-swrast_update_window(struct fb *UNUSED(ifp))
-#endif
 {
-#ifdef SWRAST_QT
-    /* Only standalone framebuffers own a Qt window. */
-    if (SWRAST(ifp)->mw)
-	SWRAST(ifp)->mw->update();
-#endif
+    fb_window_update(SWRAST(ifp)->window);
 }
 
 static int
@@ -323,7 +293,7 @@ swrast_open_existing(struct fb *ifp, int width, int height, struct fb_platform_s
     BU_CKMAG(fb_p, FB_SWFB_MAGIC, "swrast framebuffer");
 
     // If this really is an existing ifp, may not need to create this container
-    // - swrast_open may already have allocated it to store Qt window info.
+    // - swrast_open may already have allocated its window-provider state.
     if (!ifp->i->pp) {
 	if ((ifp->i->pp = (char *)calloc(1, sizeof(struct swrastinfo))) == NULL) {
 	    fb_log("fb_swrast:  swrastinfo malloc failed\n");
@@ -354,8 +324,8 @@ swrast_open_existing(struct fb *ifp, int width, int height, struct fb_platform_s
     fb_clipper(ifp);
 
     ifp->i->dmp = (struct dm *)fb_p->data;
-    if (ifp->i->dmp)
-	ifp->i->dmp->i->fbp = ifp;
+    if (ifp->i->dmp && dm_gl_borrow_fb(ifp->i->dmp, ifp) != BRLCAD_OK)
+	return -1;
 
     return 0;
 }
@@ -364,54 +334,24 @@ static int
 fb_swrast_open(struct fb *ifp, const char *UNUSED(file), int width, int height)
 {
     FB_CK_FB(ifp->i);
-
-    if ((ifp->i->pp = (char *)calloc(1, sizeof(struct swrastinfo))) == NULL) {
-	fb_log("fb_swrast:  swrastinfo malloc failed\n");
+    width = width > 0 ? width : ifp->i->if_width;
+    height = height > 0 ? height : ifp->i->if_height;
+    ifp->i->pp = (char *)bu_calloc(1, sizeof(struct swrastinfo), "swrast framebuffer state");
+    ifp->i->stand_alone = 1;
+    SWRAST(ifp)->window = fb_window_open("swrast", ifp, width, height);
+    if (!SWRAST(ifp)->window) {
+	bu_free(ifp->i->pp, "swrast framebuffer state");
+	ifp->i->pp = NULL;
 	return -1;
     }
-
-    ifp->i->stand_alone = 1;
-
-    struct swrastinfo *qi = SWRAST(ifp);
-    qi->av = (char **)calloc(2, sizeof(char *));
-    qi->ac = 1;
-    qi->av[0] = bu_strdup("Frame buffer");
-    qi->av[1] = NULL;
-    FB_CK_FB(ifp->i);
-
-    qi->win_width = qi->vp_width = width;
-    qi->win_height = qi->vp_width = height;
-
-#ifdef SWRAST_QT
-    qi->qapp = new QApplication(qi->ac, qi->av);
-    qi->mw = new QgSWWin(ifp);
-
-    BU_GET(qi->mw->canvas->v, struct bview);
-    bv_init(qi->mw->canvas->v, NULL);
-    qi->mw->canvas->v->gv_s->gv_fb_mode = 1;
-    qi->mw->canvas->v->gv_width = width;
-    qi->mw->canvas->v->gv_height = height;
-
-
-    qi->mw->canvas->setFixedSize(width, height);
-    qi->mw->adjustSize();
-    qi->mw->setFixedSize(qi->mw->size());
-    qi->mw->show();
-
-    // Do the standard libdm attach to get our rendering backend.
-    const char *acmd = "attach";
-    struct dm *dmp = dm_open((void *)qi->mw->canvas->v, NULL, "swrast", 1, &acmd);
-    if (!dmp)
+    struct fb_platform_specific platform;
+    platform.magic = FB_SWFB_MAGIC;
+    platform.data = fb_window_dm(SWRAST(ifp)->window);
+    if (swrast_open_existing(ifp, width, height, &platform) < 0) {
+	swrast_free(ifp);
 	return -1;
-
-    struct fb_platform_specific fbps;
-    fbps.magic = FB_SWFB_MAGIC;
-    fbps.data = (void *)dmp;
-
-    return swrast_open_existing(ifp, width, height, &fbps);
-#else
-    return -1;
-#endif
+    }
+    return 0;
 }
 
 static struct fb_platform_specific *
@@ -443,23 +383,12 @@ swrast_flush(struct fb *UNUSED(ifp))
 
 
 static int
-#ifdef SWRAST_QT
 fb_swrast_close(struct fb *ifp)
-#else
-fb_swrast_close(struct fb *UNUSED(ifp))
-#endif
 {
-
-#ifdef SWRAST_QT
-    struct swrastinfo *qi = SWRAST(ifp);
-    /* if a window was created wait for user input and process events */
-    if (qi->qapp) {
-	return qi->qapp->exec();
-	qt_destroy(qi);
-    }
-#endif
-
-    return 0;
+    if (fb_window_close(SWRAST(ifp)->window) != BRLCAD_OK)
+	return -1;
+    SWRAST(ifp)->window = NULL;
+    return swrast_free(ifp);
 }
 
 int
@@ -475,11 +404,8 @@ swrast_close_existing(struct fb *ifp)
 static int
 swrast_poll(struct fb *ifp)
 {
-    swrast_update_window(ifp);
-
-    if (SWRAST(ifp)->alive)
-	return 0;
-    return 1;
+    fb_window_update(SWRAST(ifp)->window);
+    return fb_window_poll(SWRAST(ifp)->window);
 }
 
 
@@ -495,6 +421,11 @@ swrast_free(struct fb *ifp)
     /* Close the framebuffer */
     if (FB_DEBUG)
 	printf("swrast_free: All done...goodbye!\n");
+
+    if (SWRASTL(ifp)) {
+	fb_window_free(SWRAST(ifp)->window);
+	SWRAST(ifp)->window = NULL;
+    }
 
     if (ifp->i->if_mem != NULL) {
 	/* free up memory associated with image */
@@ -1020,16 +951,14 @@ struct fb_impl swrast_interface_impl =
 
 extern "C" {
 struct fb swrast_interface = { &swrast_interface_impl };
+}
 
 #ifdef DM_PLUGIN
-static const struct fb_plugin finfo = { &swrast_interface };
-
-extern "C" {
-COMPILER_DLLEXPORT const struct fb_plugin *fb_plugin_info(void)
+extern "C" COMPILER_DLLEXPORT const struct fb_plugin *
+fb_plugin_info(void)
 {
-    return &finfo;
-}
-}
+    static const struct fb_plugin info = { &swrast_interface };
+    return &info;
 }
 #endif
 

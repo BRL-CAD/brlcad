@@ -585,9 +585,9 @@ endfunction(BRLCAD_FILTER_AGGREGATE_DEPS)
 # Preserve non-BRL-CAD usage requirements from internal dependencies that are
 # filtered out of aggregate object targets.  The aggregate target cannot link
 # those internal libraries because their object code is linked directly into
-# brlcad.dll, but it must still inherit external compile definitions exposed by
-# their dependency targets.
-function(BRLCAD_AGGREGATE_DEP_COMPILE_DEFINITIONS out_var)
+# brlcad.dll, but it must still inherit external compile definitions and include
+# paths exposed by their dependency targets.
+function(BRLCAD_AGGREGATE_DEP_USAGE_REQUIREMENTS target)
   set(_defs)
   foreach(_dep ${ARGN})
     set(_candidate "${_dep}")
@@ -602,6 +602,10 @@ function(BRLCAD_AGGREGATE_DEP_COMPILE_DEFINITIONS out_var)
       continue()
     endif()
 
+    # Evaluate include usage transitively, preserving external headers exposed
+    # by public BRL-CAD headers without inheriting internal DLL imports.
+    target_include_directories(${target} SYSTEM PRIVATE
+      "$<TARGET_PROPERTY:${_candidate},INTERFACE_INCLUDE_DIRECTORIES>")
     get_target_property(_iface_defs "${_candidate}" INTERFACE_COMPILE_DEFINITIONS)
     if(NOT _iface_defs)
       continue()
@@ -616,9 +620,9 @@ function(BRLCAD_AGGREGATE_DEP_COMPILE_DEFINITIONS out_var)
   endforeach()
   if(_defs)
     list(REMOVE_DUPLICATES _defs)
+    target_compile_definitions(${target} PRIVATE ${_defs})
   endif()
-  set(${out_var} ${_defs} PARENT_SCOPE)
-endfunction(BRLCAD_AGGREGATE_DEP_COMPILE_DEFINITIONS)
+endfunction(BRLCAD_AGGREGATE_DEP_USAGE_REQUIREMENTS)
 
 
 # Resolve external link items while package/imported targets are still visible
@@ -877,10 +881,7 @@ function(
         set_property(TARGET ${libname}-brlcad-obj APPEND PROPERTY COMPILE_DEFINITIONS "${UPPER_CORE}_DLL_EXPORTS")
       endif(HIDE_INTERNAL_SYMBOLS)
       brlcad_filter_aggregate_deps(_aggregate_obj_deps ${_obj_deps})
-      brlcad_aggregate_dep_compile_definitions(_aggregate_dep_defs ${_obj_deps})
-      if(_aggregate_dep_defs)
-        target_compile_definitions(${libname}-brlcad-obj PRIVATE ${_aggregate_dep_defs})
-      endif(_aggregate_dep_defs)
+      brlcad_aggregate_dep_usage_requirements(${libname}-brlcad-obj ${_obj_deps})
       if(_aggregate_obj_deps)
         target_link_libraries(${libname}-brlcad-obj PRIVATE ${_aggregate_obj_deps})
       endif(_aggregate_obj_deps)

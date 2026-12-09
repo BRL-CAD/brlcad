@@ -1,4 +1,4 @@
-/*                          D M - O G L . H
+/*                          D M - Q T G L . H
  * BRL-CAD
  *
  * Copyright (c) 1993-2026 United States Government as represented by
@@ -23,8 +23,8 @@
  *
  */
 
-#ifndef DM_OGL_H
-#define DM_OGL_H
+#ifndef DM_QTGL_H
+#define DM_QTGL_H
 
 #include "common.h"
 
@@ -37,6 +37,7 @@
 
 #ifdef __cplusplus
 #  include <QtGlobal>
+#  include <QMetaObject>
 #  if QT_VERSION < QT_VERSION_CHECK(6, 0, 0)
 #    include <QtWidgets/QOpenGLWidget>
 #  else
@@ -54,11 +55,16 @@ extern "C" {
 #endif
 #if defined(__GNUC__) && !defined(__clang__)
 #  pragma GCC diagnostic ignored "-Wfloat-equal"
+#  pragma GCC diagnostic ignored "-Wunused-function"
 #endif
 #if defined(__clang__)
 #  pragma clang diagnostic ignored "-Wfloat-equal"
+#  pragma clang diagnostic ignored "-Wunused-function"
 #endif
 
+/* Font implementation symbols stay private when linked with librt. */
+#define STT_STATIC
+#define FONS_STATIC
 #define FONTSTASH_IMPLEMENTATION
 #include "../fontstash/fontstash.h"
 #define GLFONTSTASH_IMPLEMENTATION
@@ -70,21 +76,9 @@ extern "C" {
 #if defined(__clang__)
 #  pragma clang diagnostic pop
 #endif
-}
 
 extern struct dm dm_qtgl;
-
-struct qtgl_vars {
-#ifdef __cplusplus
-    QOpenGLWidget *qw;
-#endif
-    struct FONScontext *fs;
-    int fontNormal;
-    int fontOffset;
-    int *perspective_mode;
-    int ovec;		/* Old color map entry number */
-    char is_direct;
-};
+}
 
 struct dm_qtvars {
     int devmotionnotify;
@@ -92,7 +86,18 @@ struct dm_qtvars {
     int devbuttonrelease;
 };
 
-#endif /* DM_OGL_H */
+struct qtgl_vars {
+    QOpenGLWidget *qw;
+    QOpenGLContext *context;
+    QMetaObject::Connection context_destroyed;
+    bool initializing;
+    struct FONScontext *fs;
+    int fontNormal;
+    struct dm *dmp;
+    struct dm_qtvars events;
+};
+
+#endif /* DM_QTGL_H */
 
 /** @} */
 /*

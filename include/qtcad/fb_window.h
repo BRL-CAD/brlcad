@@ -1,7 +1,7 @@
-/*                  S W R A S T W I N . C P P
+/*                       F B _ W I N D O W . H
  * BRL-CAD
  *
- * Copyright (c) 2014-2026 United States Government as represented by
+ * Copyright (c) 2026 United States Government as represented by
  * the U.S. Army Research Laboratory.
  *
  * This library is free software; you can redistribute it and/or
@@ -17,27 +17,29 @@
  * License along with this file; see the file named COPYING for more
  * information.
  */
-/** @file swrastwin.cpp
- *
+/** @file qtcad/fb_window.h
+ * Qt providers for standalone framebuffer windows.
  */
-
-#include "swrastwin.h"
-
-QgSWWin::QgSWWin(struct fb *fbp)
-{
-    canvas = new QgSW(this, fbp);
-    this->setCentralWidget(canvas);
-    canvas->setMinimumSize(1,1);
-}
+#ifndef QTCAD_FB_WINDOW_H
+#define QTCAD_FB_WINDOW_H
+#include "common.h"
+#include "qtcad/defines.h"
+__BEGIN_DECLS
+/**
+ * Register factories using the general QgGL and QgSW widgets. Call on the GUI
+ * thread before opening standalone windows. Existing QApplication ownership
+ * is preserved. May be called with plugin discovery disabled.
+ */
+QTCAD_EXPORT int qtcad_register_fb_window_providers(void);
+__END_DECLS
+#endif /* QTCAD_FB_WINDOW_H */
 
 /*
  * Local Variables:
- * mode: C++
+ * mode: C
  * tab-width: 8
- * c-basic-offset: 4
  * indent-tabs-mode: t
  * c-file-style: "stroustrup"
  * End:
  * ex: shiftwidth=4 tabstop=8
  */
-

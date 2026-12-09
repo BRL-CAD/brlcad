@@ -49,6 +49,8 @@ struct wgl_fb_info {
     int double_buffer;
     int soft_cmap;
 };
+/* Update a borrowed context after display-list sharing replaces it. */
+extern void wgl_fb_context(struct fb *fbp, HGLRC context);
 #endif /* FB_USE_INTERNAL_API */
 
 /*

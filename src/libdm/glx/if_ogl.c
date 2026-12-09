@@ -129,6 +129,14 @@ struct oglinfo {
 #define if_zoomflag u4.l	/* zoom > 1 */
 #define if_mode u5.l		/* see MODE_* defines */
 
+void
+ogl_fb_context(struct fb *fbp, GLXContext context)
+{
+    if (fbp && fbp->i->if_magic == FB_OGL_MAGIC && OGL(fbp))
+	OGL(fbp)->glxc = context;
+}
+
+
 #define CLIP_XTRA 1
 
 
@@ -561,7 +569,7 @@ ogl_zapmem(void)
  *	 - the portion of the image which is visible in the viewport
  *		(xpixmin, xpixmax, ypixmin, ypixmax)
  */
-void
+static void
 fb_clipper(register struct fb *ifp)
 {
     register struct fb_clip *clp;

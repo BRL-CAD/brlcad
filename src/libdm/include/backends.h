@@ -32,6 +32,9 @@
 
 #include "dm/defines.h"
 
+/* The discovery policy is shared by rendering and standalone UI providers. */
+bool dm_plugin_scan_allowed();
+
 /* Access initializes backend discovery on first use. */
 const std::map<std::string, const struct dm *> &dm_backend_map();
 const std::map<std::string, const struct fb *> &fb_backend_map();

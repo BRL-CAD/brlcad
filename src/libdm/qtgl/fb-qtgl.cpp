@@ -54,6 +54,9 @@
 
 #include "common.h"
 
+#include <cerrno>
+#include <cstring>
+
 #include "bu/app.h"
 
 extern "C" {
@@ -65,14 +68,10 @@ extern struct fb qtgl_interface;
 #include "../dm-gl.h"
 }
 
-#include <QApplication>
-#include "qtglwin.h"
+#include "../include/fb_window.h"
 
 struct qtglinfo {
-    int ac;
-    char **av;
-    QApplication *qapp = NULL;
-    QgGLWin *mw = NULL;
+    struct fb_window *window;
 
     int cmap_size;		/* hardware colormap size */
     int win_width;              /* actual window width */
@@ -84,8 +83,9 @@ struct qtglinfo {
 
     int mi_memwidth;            /* width of scanline in if_mem */
 
-    int alive;
 };
+
+static int qtgl_free(struct fb *ifp);
 
 #define QTGL(ptr) ((struct qtglinfo *)((ptr)->i->pp))
 #define QTGLL(ptr) ((ptr)->i->pp)     /* left hand side version */
@@ -168,14 +168,6 @@ qtgl_xmit_scanlines(struct fb *ifp, int ybase, int nlines, int xbase, int npix)
 
 
 
-static void
-qt_destroy(struct qtglinfo *qi)
-{
-    delete qi->mw;
-    delete qi->qapp;
-    free(qi->av[0]);
-    free(qi->av);
-}
 
 
 static int
@@ -232,7 +224,7 @@ fail:
  *	 - the portion of the image which is visible in the viewport
  *		(xpixmin, xpixmax, ypixmin, ypixmax)
  */
-void
+static void
 fb_clipper(struct fb *ifp)
 {
     struct fb_clip *clp;
@@ -313,11 +305,6 @@ qtgl_configureWindow(struct fb *ifp, int width, int height)
 }
 
 
-static void
-qtgl_do_event(struct fb *ifp)
-{
-    QTGL(ifp)->mw->update();
-}
 
 static int
 qtgl_open_existing(struct fb *ifp, int width, int height, struct fb_platform_specific *fb_p)
@@ -325,7 +312,7 @@ qtgl_open_existing(struct fb *ifp, int width, int height, struct fb_platform_spe
     BU_CKMAG(fb_p, FB_QTGL_MAGIC, "qtgl framebuffer");
 
     // If this really is an existing ifp, may not need to create this container
-    // - qtgl_open may already have allocated it to store Qt window info.
+    // - qtgl_open may already have allocated its window-provider state.
     if (!ifp->i->pp) {
 	if ((ifp->i->pp = (char *)calloc(1, sizeof(struct qtglinfo))) == NULL) {
 	    fb_log("fb_qtgl:  qtglinfo malloc failed\n");
@@ -336,7 +323,8 @@ qtgl_open_existing(struct fb *ifp, int width, int height, struct fb_platform_spe
     ifp->i->dmp = (struct dm *)fb_p->data;
 
     if (ifp->i->dmp) {
-	ifp->i->dmp->i->fbp = ifp;
+	if (dm_gl_borrow_fb(ifp->i->dmp, ifp) != BRLCAD_OK)
+	    return -1;
 
 	// Since the fb is in the context of a dm, print its debugging output in dm style
 	gl_debug_print(ifp->i->dmp, "FB: qtgl_open_existing", ifp->i->dmp->i->dm_debugLevel);
@@ -371,49 +359,24 @@ static int
 fb_qtgl_open(struct fb *ifp, const char *UNUSED(file), int width, int height)
 {
     FB_CK_FB(ifp->i);
-
-    if ((ifp->i->pp = (char *)calloc(1, sizeof(struct qtglinfo))) == NULL) {
-	fb_log("fb_qtgl:  qtglinfo malloc failed\n");
+    width = width > 0 ? width : ifp->i->if_width;
+    height = height > 0 ? height : ifp->i->if_height;
+    ifp->i->pp = (char *)bu_calloc(1, sizeof(struct qtglinfo), "qtgl framebuffer state");
+    ifp->i->stand_alone = 1;
+    QTGL(ifp)->window = fb_window_open("qtgl", ifp, width, height);
+    if (!QTGL(ifp)->window) {
+	bu_free(ifp->i->pp, "qtgl framebuffer state");
+	ifp->i->pp = NULL;
 	return -1;
     }
-
-    ifp->i->stand_alone = 1;
-
-    struct qtglinfo *qi = QTGL(ifp);
-    qi->av = (char **)calloc(2, sizeof(char *));
-    qi->ac = 1;
-    qi->av[0] = bu_strdup("Frame buffer");
-    qi->av[1] = NULL;
-    FB_CK_FB(ifp->i);
-
-    qi->win_width = qi->vp_width = width;
-    qi->win_height = qi->vp_height = height;
-
-    qi->qapp = new QApplication(qi->ac, qi->av);
-
-    QSurfaceFormat fmt;
-    fmt.setDepthBufferSize(24);
-    QSurfaceFormat::setDefaultFormat(fmt);
-
-    qi->mw = new QgGLWin(ifp);
-    qi->mw->canvas->setFixedSize(width, height);
-    qi->mw->adjustSize();
-    qi->mw->setFixedSize(qi->mw->size());
-    qi->mw->show();
-
-    // Do the standard libdm attach to get our rendering backend.
-    const char *acmd = "attach";
-    struct dm *dmp = dm_open((void *)qi->mw->canvas, NULL, "qtgl", 1, &acmd);
-    if (!dmp)
+    struct fb_platform_specific platform;
+    platform.magic = FB_QTGL_MAGIC;
+    platform.data = fb_window_dm(QTGL(ifp)->window);
+    if (qtgl_open_existing(ifp, width, height, &platform) < 0) {
+	qtgl_free(ifp);
 	return -1;
-    qi->mw->canvas->v->gv_s->gv_fb_mode = 1;
-
-    struct fb_platform_specific fbps;
-    fbps.magic = FB_QTGL_MAGIC;
-    fbps.data = (void *)dmp;
-
-    return qtgl_open_existing(ifp, dm_get_width(dmp), dm_get_height(dmp),
-	&fbps);
+    }
+    return 0;
 }
 
 static struct fb_platform_specific *
@@ -447,21 +410,21 @@ qtgl_flush(struct fb *UNUSED(ifp))
 static int
 fb_qtgl_close(struct fb *ifp)
 {
-    struct qtglinfo *qi = QTGL(ifp);
-
-    /* if a window was created wait for user input and process events */
-    if (qi->qapp) {
-	return qi->qapp->exec();
-	qt_destroy(qi);
-    }
-
-    return 0;
+    if (fb_window_close(QTGL(ifp)->window) != BRLCAD_OK)
+	return -1;
+    QTGL(ifp)->window = NULL;
+    return qtgl_free(ifp);
 }
 
 int
-qtgl_close_existing(struct fb *UNUSED(ifp))
+qtgl_close_existing(struct fb *ifp)
 {
-    return 0;
+    if (ifp->i->dmp && ifp->i->dmp->i->fbp == ifp) {
+	ifp->i->dmp->i->fbp = NULL;
+	dm_gl_own_fb(ifp->i->dmp);
+    }
+    ifp->i->dmp = NULL;
+    return qtgl_free(ifp);
 }
 
 /*
@@ -470,11 +433,8 @@ qtgl_close_existing(struct fb *UNUSED(ifp))
 static int
 qtgl_poll(struct fb *ifp)
 {
-    qtgl_do_event(ifp);
-
-    if (QTGL(ifp)->alive)
-	return 0;
-    return 1;
+    fb_window_update(QTGL(ifp)->window);
+    return fb_window_poll(QTGL(ifp)->window);
 }
 
 
@@ -490,6 +450,11 @@ qtgl_free(struct fb *ifp)
     /* Close the framebuffer */
     if (FB_DEBUG)
 	printf("qtgl_free: All done...goodbye!\n");
+
+    if (QTGLL(ifp)) {
+	fb_window_free(QTGL(ifp)->window);
+	QTGL(ifp)->window = NULL;
+    }
 
     if (ifp->i->if_mem != NULL) {
 	/* free up memory associated with image */
@@ -786,7 +751,7 @@ qtgl_writerect(struct fb *ifp, int xmin, int ymin, int width, int height, const 
 	}
     }
 
-    QTGL(ifp)->mw->update();
+    fb_window_update(QTGL(ifp)->window);
 
     return width*height;
 }
@@ -827,7 +792,7 @@ qtgl_bwwriterect(struct fb *ifp, int xmin, int ymin, int width, int height, cons
 	}
     }
 
-    QTGL(ifp)->mw->update();
+    fb_window_update(QTGL(ifp)->window);
 
     return width*height;
 }
@@ -932,7 +897,15 @@ qtgl_refresh(struct fb *ifp, int x, int y, int w, int h)
     glLoadIdentity();
 
     glViewport(0, 0, QTGL(ifp)->win_width, QTGL(ifp)->win_height);
+    /* The framebuffer stores RGB with unused alpha. Qt composites the
+     * target as premultiplied RGBA, so present these pixels as opaque. */
+    glPushAttrib(GL_ENABLE_BIT | GL_PIXEL_MODE_BIT);
+    glDisable(GL_BLEND);
+    glDisable(GL_ALPHA_TEST);
+    glPixelTransferf(GL_ALPHA_SCALE, 0);
+    glPixelTransferf(GL_ALPHA_BIAS, 1);
     qtgl_xmit_scanlines(ifp, y, h, x, w);
+    glPopAttrib();
     if (ifp->i->dmp && ifp->i->dmp->i->dm_debugLevel > 3)
 	gl_debug_print(ifp->i->dmp, "FB: qtgl_refresh mid:", ifp->i->dmp->i->dm_debugLevel);
 
@@ -1020,16 +993,14 @@ struct fb_impl qtgl_interface_impl =
 
 extern "C" {
 struct fb qtgl_interface = { &qtgl_interface_impl };
+}
 
 #ifdef DM_PLUGIN
-static const struct fb_plugin finfo = { &qtgl_interface };
-
-extern "C" {
-COMPILER_DLLEXPORT const struct fb_plugin *fb_plugin_info(void)
+extern "C" COMPILER_DLLEXPORT const struct fb_plugin *
+fb_plugin_info(void)
 {
-    return &finfo;
-}
-}
+    static const struct fb_plugin info = { &qtgl_interface };
+    return &info;
 }
 #endif
 

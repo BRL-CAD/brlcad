@@ -27,40 +27,25 @@
 static inline bool
 dm_gl_text_position(struct dm *dmp, fastf_t x, fastf_t y, int use_aspect, GLfloat origin[2])
 {
-    if (use_aspect)
-	y *= dm_get_aspect(dmp);
-    if (x > 1 || y > 1)
-	return false;
-
-    /* Shift offscreen origins into the clip volume so partially visible
-     * text can still be drawn. Fontstash takes top-left pixel coordinates. */
-    const bool left = x < -1;
-    const bool below = y < -1;
-    GLboolean valid;
     GLfloat raster[4];
     glPushAttrib(GL_CURRENT_BIT);
-    glRasterPos2d(left ? x + 2 : x, below ? y + 2 : y);
-    glGetBooleanv(GL_CURRENT_RASTER_POSITION_VALID, &valid);
+    const bool valid = gl_text_raster_pos(dmp, x, y, use_aspect) != 0;
     if (valid)
 	glGetFloatv(GL_CURRENT_RASTER_POSITION, raster);
     glPopAttrib();
     if (!valid)
 	return false;
 
-    origin[0] = raster[0] - (left ? dm_get_width(dmp) : 0);
-    origin[1] = (below ? 2 : 1) * dm_get_height(dmp) - raster[1];
+    origin[0] = raster[0];
+    origin[1] = dm_get_height(dmp) - raster[1];
     return true;
 }
 
 
 static inline int
-dm_gl_draw_text(struct dm *dmp, FONScontext *fs, int font, int font_size,
-	const char *text, fastf_t x, fastf_t y, int use_aspect)
+dm_gl_draw_text_at(struct dm *dmp, FONScontext *fs, int font, int font_size,
+    const char *text, const GLfloat origin[2])
 {
-    GLfloat origin[2];
-    if (font == FONS_INVALID || !dm_gl_text_position(dmp, x, y, use_aspect, origin))
-	return BRLCAD_OK;
-
     /* The HUD already uses a projection stack entry. Save the matrices
      * directly so text drawing works even at the minimum stack depth. */
     GLdouble projection[16], modelview[16];
@@ -87,6 +72,17 @@ dm_gl_draw_text(struct dm *dmp, FONScontext *fs, int font, int font_size,
     glLoadMatrixd(projection);
     glPopAttrib();
     return BRLCAD_OK;
+}
+
+
+static inline int
+dm_gl_draw_text(struct dm *dmp, FONScontext *fs, int font, int font_size,
+    const char *text, fastf_t x, fastf_t y, int use_aspect)
+{
+    GLfloat origin[2];
+    if (font == FONS_INVALID || !dm_gl_text_position(dmp, x, y, use_aspect, origin))
+	return BRLCAD_OK;
+    return dm_gl_draw_text_at(dmp, fs, font, font_size, text, origin);
 }
 
 

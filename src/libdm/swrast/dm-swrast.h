@@ -43,13 +43,20 @@ extern "C" {
 #endif
 #if defined(__GNUC__) && !defined(__clang__)
 #  pragma GCC diagnostic ignored "-Wfloat-equal"
+#  pragma GCC diagnostic ignored "-Wunused-function"
 #endif
 #if defined(__clang__)
 #  pragma clang diagnostic ignored "-Wfloat-equal"
+#  pragma clang diagnostic ignored "-Wunused-function"
 #endif
 
+#define STT_STATIC
+#define FONS_STATIC
 #define FONTSTASH_IMPLEMENTATION
 #include "../fontstash/fontstash.h"
+#define glfonsCreate swrast_glfonsCreate
+#define glfonsDelete swrast_glfonsDelete
+#define glfonsRGBA swrast_glfonsRGBA
 #define GLFONTSTASH_IMPLEMENTATION
 #include "../fontstash/glfontstash.h"
 
@@ -59,29 +66,26 @@ extern "C" {
 #if defined(__clang__)
 #  pragma clang diagnostic pop
 #endif
-}
 
 extern struct dm dm_swrast;
-
-struct swrast_vars {
-    struct bview *v;
-    OSMesaContext ctx;
-    void *os_b;
-    struct FONScontext *fs;
-    int fontNormal;
-    int fontOffset;
-    int *perspective_mode;
-    int ovec;		/* Old color map entry number */
-    char is_direct;
-    int buffer_width;
-    int buffer_height;
-    bool owns_framebuffer;
-};
+}
 
 struct dm_swvars {
     int devmotionnotify;
     int devbuttonpress;
     int devbuttonrelease;
+};
+
+struct swrast_vars {
+    struct bview *v;
+    struct dm *dmp;
+    OSMesaContext ctx;
+    void *os_b;
+    struct FONScontext *fs;
+    int fontNormal;
+    int buffer_width;
+    int buffer_height;
+    struct dm_swvars events;
 };
 
 #endif /* DM_SWRAST_H */

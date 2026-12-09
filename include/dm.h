@@ -87,6 +87,7 @@ DM_EXPORT extern void *dm_interp(struct dm *dmp);
 DM_EXPORT extern void *dm_get_ctx(struct dm *dmp);
 DM_EXPORT extern void *dm_get_udata(struct dm *dmp);
 DM_EXPORT extern void dm_set_udata(struct dm *dmp, void *udata);
+/** Share display lists with dmp2, or use a private context when dmp2 is NULL. */
 DM_EXPORT extern int dm_share_dlist(struct dm *dmp1,
 				    struct dm *dmp2);
 DM_EXPORT extern fastf_t dm_Xx2Normal(struct dm *dmp,
@@ -264,6 +265,7 @@ DM_EXPORT extern int dm_get_linestyle(struct dm *dmp);
 DM_EXPORT extern void dm_set_linestyle(struct dm *dmp, int linestyle);
 DM_EXPORT extern int dm_get_perspective(struct dm *dmp);
 DM_EXPORT extern void dm_set_perspective(struct dm *dmp, fastf_t perspective);
+/** Capture an RGB or RGBA image. On success the caller owns the bu_malloc() buffer. */
 DM_EXPORT extern int dm_get_display_image(struct dm *dmp, unsigned char **image, int flip, int alpha);
 DM_EXPORT extern int dm_draw_vlist(struct dm *dmp, struct bv_vlist *vp);
 DM_EXPORT extern int dm_draw_vlist_hidden_line(struct dm *dmp, struct bv_vlist *vp);

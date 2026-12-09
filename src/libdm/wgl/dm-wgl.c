@@ -34,7 +34,6 @@
 #include <stdlib.h>
 #include <stdio.h>
 #include <string.h>
-#include <math.h>
 
 #include "vmath.h"
 #include "bn.h"
@@ -47,24 +46,22 @@
 
 #include "../include/private.h"
 
-#define ENABLE_POINT_SMOOTH 1
+#define WGL_FONT_GLYPH_COUNT 256
 
-#define VIEWFACTOR      (1.0/(*dmp->i->dm_vp))
-#define VIEWSIZE        (2.0*(*dmp->i->dm_vp))
+static int wgl_configureWin(struct dm *dmp, int force);
+static int wgl_make_current(void *data);
 
-/* these are from /usr/include/gl.h could be device dependent */
-#define XMAXSCREEN	1279
-#define YMAXSCREEN	1023
-#define YSTEREO		491	/* subfield height, in scanlines */
-#define YOFFSET_LEFT	532	/* YSTEREO + YBLANK ? */
-
-/* Display Manager package interface */
-#define IRBOUND	4095.9	/* Max magnification in Rot matrix */
-
-#define PLOTBOUND	1000.0	/* Max magnification in Rot matrix */
-static int	wgl_close();
-static int	wgl_drawString2D();
-static int	wgl_configureWin_guts();
+static int
+wgl_tcl_command(Tcl_Interp *interp, int argc, const char *const *argv)
+{
+    Tcl_Obj *command = Tcl_NewListObj(0, NULL);
+    Tcl_IncrRefCount(command);
+    for (int i = 0; i < argc; ++i)
+	Tcl_ListObjAppendElement(interp, command, Tcl_NewStringObj(argv[i], -1));
+    int result = Tcl_EvalObjEx(interp, command, 0);
+    Tcl_DecrRefCount(command);
+    return result;
+}
 
 static void
 WGLEventProc(ClientData clientData, XEvent *UNUSED(eventPtr))
@@ -80,209 +77,79 @@ WGLEventProc(ClientData clientData, XEvent *UNUSED(eventPtr))
 }
 
 int
-wgl_share_dlist(struct dm *dmp1, struct dm *dmp2)
+wgl_share_dlist(struct dm *source, struct dm *destination)
 {
-    GLfloat backgnd[4];
-    GLfloat vf;
-    HGLRC old_glxContext;
-    struct gl_vars *mvars;
-
-    if (dmp1 == (struct dm *)NULL)
+    if (!source || (destination &&
+	(!BU_STR_EQUAL(source->i->dm_name, destination->i->dm_name) ||
+	 bu_vls_strcmp(&source->i->dm_dName, &destination->i->dm_dName))))
 	return BRLCAD_ERROR;
-
-    mvars = (struct gl_vars *)dmp1->i->m_vars;
-
-    if (dmp2 == (struct dm *)NULL) {
-	/* create a new graphics context for dmp1 with private display lists */
-
-	old_glxContext = ((struct wgl_vars *)dmp1->i->dm_vars.priv_vars)->glxc;
-
-	if ((((struct wgl_vars *)dmp1->i->dm_vars.priv_vars)->glxc =
-	     wglCreateContext(((struct dm_wglvars *)dmp1->i->dm_vars.pub_vars)->hdc))==NULL) {
-	    bu_log("wgl_share_dlist: couldn't create glXContext.\nUsing old context\n.");
-	    ((struct wgl_vars *)dmp1->i->dm_vars.priv_vars)->glxc = old_glxContext;
-	    return BRLCAD_ERROR;
-	}
-
-	if (!wglMakeCurrent(((struct dm_wglvars *)dmp1->i->dm_vars.pub_vars)->hdc,
-			    ((struct wgl_vars *)dmp1->i->dm_vars.priv_vars)->glxc)) {
-	    bu_log("wgl_share_dlist: Couldn't make context current\nUsing old context\n.");
-	    ((struct wgl_vars *)dmp1->i->dm_vars.priv_vars)->glxc = old_glxContext;
-
-	    return BRLCAD_ERROR;
-	}
-
-	/* display list (fontOffset + char) will display a given ASCII char */
-	if ((((struct wgl_vars *)dmp1->i->dm_vars.priv_vars)->fontOffset = glGenLists(128))==0) {
-	    bu_log("dm-wgl: Can't make display lists for font.\nUsing old context\n.");
-	    ((struct wgl_vars *)dmp1->i->dm_vars.priv_vars)->glxc = old_glxContext;
-
-	    return BRLCAD_ERROR;
-	}
-
-	/* This is the applications display list offset */
-	dmp1->i->dm_displaylist = ((struct wgl_vars *)dmp1->i->dm_vars.priv_vars)->fontOffset + 128;
-
-	gl_setBGColor(dmp1, 0, 0, 0, 0, 0, 0);
-	glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
-
-	if (mvars->doublebuffer)
-	    glDrawBuffer(GL_BACK);
-	else
-	    glDrawBuffer(GL_FRONT);
-
-	/* this is important so that wgl_configureWin knows to set the font */
-	((struct dm_wglvars *)dmp1->i->dm_vars.pub_vars)->fontstruct = NULL;
-
-	/* do viewport, ortho commands and initialize font */
-	(void)wgl_configureWin_guts(dmp1, 1);
-
-	/* Lines will be solid when stippling disabled, dashed when enabled*/
-	glLineStipple(1, 0xCF33);
-	glDisable(GL_LINE_STIPPLE);
-
-	backgnd[0] = backgnd[1] = backgnd[2] = backgnd[3] = 0.0;
-	glFogi(GL_FOG_MODE, GL_LINEAR);
-	glFogf(GL_FOG_START, 0.0);
-	glFogf(GL_FOG_END, 2.0);
-	glFogfv(GL_FOG_COLOR, backgnd);
-
-	/*XXX Need to do something about VIEWFACTOR */
-	vf = 1.0/(*dmp1->i->dm_vp);
-	glFogf(GL_FOG_DENSITY, vf);
-
-	/* Initialize matrices */
-	/* Leave it in model_view mode normally */
-	glMatrixMode(GL_PROJECTION);
-	glLoadIdentity();
-	glOrtho(-mvars->i.xlim_view, mvars->i.xlim_view, -mvars->i.ylim_view, mvars->i.ylim_view, 0.0, 2.0);
-	glGetDoublev(GL_PROJECTION_MATRIX, mvars->i.faceplate_mat);
-	glPushMatrix();
-	glMatrixMode(GL_MODELVIEW);
-	glLoadIdentity();
-	glPushMatrix();
-	glLoadIdentity();
-	mvars->i.faceFlag = 1; /* faceplate matrix is on top of stack */
-
-	/* destroy old context */
-	wglMakeCurrent(((struct dm_wglvars *)dmp1->i->dm_vars.pub_vars)->hdc,
-		       ((struct wgl_vars *)dmp1->i->dm_vars.priv_vars)->glxc);
-	wglDeleteContext(old_glxContext);
-    } else {
-	/* dmp1 will share its display lists with dmp2 */
-
-	if (!BU_STR_EQUAL(dmp1->i->dm_name, dmp2->i->dm_name)) {
-	    return BRLCAD_ERROR;
-	}
-	if (bu_vls_strcmp(&dmp1->i->dm_dName, &dmp2->i->dm_dName)) {
-	    return BRLCAD_ERROR;
-	}
-
-	old_glxContext = ((struct wgl_vars *)dmp2->i->dm_vars.priv_vars)->glxc;
-
-	if ((((struct wgl_vars *)dmp2->i->dm_vars.priv_vars)->glxc =
-	     wglCreateContext(((struct dm_wglvars *)dmp1->i->dm_vars.pub_vars)->hdc))==NULL) {
-	    bu_log("wgl_share_dlist: couldn't create glXContext.\nUsing old context\n.");
-	    ((struct wgl_vars *)dmp2->i->dm_vars.priv_vars)->glxc = old_glxContext;
-
-	    return BRLCAD_ERROR;
-	}
-
-	if (!wglMakeCurrent(((struct dm_wglvars *)dmp2->i->dm_vars.pub_vars)->hdc,
-			    ((struct wgl_vars *)dmp2->i->dm_vars.priv_vars)->glxc)) {
-	    bu_log("wgl_share_dlist: Couldn't make context current\nUsing old context\n.");
-	    ((struct wgl_vars *)dmp2->i->dm_vars.priv_vars)->glxc = old_glxContext;
-
-	    return BRLCAD_ERROR;
-	}
-
-	((struct wgl_vars *)dmp2->i->dm_vars.priv_vars)->fontOffset = ((struct wgl_vars *)dmp1->i->dm_vars.priv_vars)->fontOffset;
-	dmp2->i->dm_displaylist = dmp1->i->dm_displaylist;
-
-	gl_setBGColor(dmp2, 0, 0, 0, 0, 0, 0);
-	glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
-
-	if (mvars->doublebuffer)
-	    glDrawBuffer(GL_BACK);
-	else
-	    glDrawBuffer(GL_FRONT);
-
-	/* do viewport, ortho commands and initialize font */
-	(void)wgl_configureWin_guts(dmp2, 1);
-
-	/* Lines will be solid when stippling disabled, dashed when enabled*/
-	glLineStipple(1, 0xCF33);
-	glDisable(GL_LINE_STIPPLE);
-
-	backgnd[0] = backgnd[1] = backgnd[2] = backgnd[3] = 0.0;
-	glFogi(GL_FOG_MODE, GL_LINEAR);
-	glFogf(GL_FOG_START, 0.0);
-	glFogf(GL_FOG_END, 2.0);
-	glFogfv(GL_FOG_COLOR, backgnd);
-
-	/*XXX Need to do something about VIEWFACTOR */
-	vf = 1.0/(*dmp2->i->dm_vp);
-	glFogf(GL_FOG_DENSITY, vf);
-
-	/* Initialize matrices */
-	/* Leave it in model_view mode normally */
-	glMatrixMode(GL_PROJECTION);
-	glLoadIdentity();
-	glOrtho(-mvars->i.xlim_view, mvars->i.xlim_view, -mvars->i.ylim_view, mvars->i.ylim_view, 0.0, 2.0);
-	glGetDoublev(GL_PROJECTION_MATRIX, mvars->i.faceplate_mat);
-	glPushMatrix();
-	glMatrixMode(GL_MODELVIEW);
-	glLoadIdentity();
-	glPushMatrix();
-	glLoadIdentity();
-	mvars->i.faceFlag = 1; /* faceplate matrix is on top of stack */
-
-	/* destroy old context */
-	wglMakeCurrent(((struct dm_wglvars *)dmp2->i->dm_vars.pub_vars)->hdc,
-		       ((struct wgl_vars *)dmp2->i->dm_vars.priv_vars)->glxc);
-	wglDeleteContext(old_glxContext);
+    struct dm *target = destination ? destination : source;
+    struct wgl_vars *vars = (struct wgl_vars *)dm_gl_data(target);
+    struct wgl_vars *shared = (struct wgl_vars *)dm_gl_data(source);
+    HGLRC context = wglCreateContext(vars->pub->hdc);
+    if (!context)
+	return BRLCAD_ERROR;
+    if ((destination && !wglShareLists(shared->glxc, context)) ||
+	dm_make_current(target) != BRLCAD_OK) {
+	wglDeleteContext(context);
+	return BRLCAD_ERROR;
     }
-
-    struct dm *target_dmp = dmp2 ? dmp2 : dmp1;
-    struct gl_vars *target_mvars = (struct gl_vars *)target_dmp->i->m_vars;
-    gl_setZBuffer(target_dmp, target_mvars->zbuffer_on);
-    gl_setLight(target_dmp, target_mvars->lighting_on);
-
+    gl_dlist_cache_clear(target, 1);
+    gl_texture_cache_clear(target, 1);
+    HGLRC previous = vars->glxc;
+    const GLuint old_font = vars->fontOffset;
+    const int old_displaylist = target->i->dm_displaylist;
+    struct gl_vars *glvars = (struct gl_vars *)target->i->m_vars;
+    const int old_face = glvars->i.faceFlag;
+    vars->glxc = context;
+    int result = wgl_make_current(vars);
+    if (result == BRLCAD_OK) {
+	vars->fontOffset = glGenLists(WGL_FONT_GLYPH_COUNT);
+	if (!vars->fontOffset)
+	    result = BRLCAD_ERROR;
+    }
+    if (result == BRLCAD_OK) {
+	target->i->dm_displaylist = destination ? source->i->dm_displaylist :
+	    (int)(vars->fontOffset + WGL_FONT_GLYPH_COUNT);
+	glvars->i.faceFlag = 0;
+	result = dm_gl_initialize(target);
+    }
+    if (result != BRLCAD_OK) {
+	vars->glxc = previous;
+	vars->fontOffset = old_font;
+	target->i->dm_displaylist = old_displaylist;
+	glvars->i.faceFlag = old_face;
+	(void)wgl_make_current(vars);
+	wglDeleteContext(context);
+	return result;
+    }
+    wgl_fb_context(target->i->fbp, context);
+    wglDeleteContext(previous);
     return BRLCAD_OK;
 }
 
-/*
- *  Gracefully release the display.
- */
-static int
-wgl_close(struct dm *dmp)
+static void
+wgl_release(void *data)
 {
-    struct dm_wglvars *pubvars = (struct dm_wglvars *)dmp->i->dm_vars.pub_vars;
-    struct wgl_vars *privars = (struct wgl_vars *)dmp->i->dm_vars.priv_vars;
-    if (pubvars->dpy) {
-	if (privars->glxc) {
-	    wglMakeCurrent(pubvars->hdc, privars->glxc);
-	    wglDeleteContext(privars->glxc);
-	}
-
-	if (pubvars->cmap)
-	    XFreeColormap(pubvars->dpy, pubvars->cmap);
-
-	if (pubvars->xtkwin) {
-	    Tk_DeleteEventHandler(pubvars->xtkwin, VisibilityChangeMask, WGLEventProc, (ClientData)dmp);
-	    Tk_DestroyWindow(pubvars->xtkwin);
-	}
+    struct wgl_vars *vars = (struct wgl_vars *)data;
+    struct dm_wglvars *pub = vars->pub;
+    if (vars->glxc) {
+	if (wglGetCurrentContext() == vars->glxc)
+	    wglMakeCurrent(NULL, NULL);
+	wglDeleteContext(vars->glxc);
     }
-
-    bu_vls_free(&dmp->i->dm_pathName);
-    bu_vls_free(&dmp->i->dm_tkName);
-    bu_vls_free(&dmp->i->dm_dName);
-    bu_free(dmp->i->dm_vars.priv_vars, "wgl_close: wgl_vars");
-    bu_free(dmp->i->dm_vars.pub_vars, "wgl_close: dm_wglvars");
-    bu_free(dmp->i, "wgl_close: dmpi");
-    bu_free(dmp, "wgl_close: dmp");
-
-    return BRLCAD_OK;
+    if (pub->fontstruct)
+	DeleteObject(pub->fontstruct);
+    if (pub->hdc)
+	ReleaseDC(vars->hwnd, pub->hdc);
+    if (pub->xtkwin) {
+	Tk_DeleteEventHandler(pub->xtkwin, VisibilityChangeMask, WGLEventProc, (ClientData)vars->dmp);
+	Tk_DestroyWindow(pub->xtkwin);
+    }
+    if (pub->dpy && pub->cmap)
+	XFreeColormap(pub->dpy, pub->cmap);
+    bu_free(pub, "WGL window variables");
+    bu_free(vars, "WGL context variables");
 }
 
 int
@@ -297,25 +164,14 @@ wgl_viable(const char *UNUSED(dpy_string))
  * The starting position of the beam is as specified.
  */
 static int
-wgl_drawString2D(struct dm *dmp, const char *str, fastf_t x, fastf_t y, int UNUSED(size), int use_aspect)
+wgl_draw_string(void *data, const char *text, int UNUSED(size))
 {
-    struct wgl_vars *privars = (struct wgl_vars *)dmp->i->dm_vars.priv_vars;
-    if (dmp->i->dm_debugLevel)
-	bu_log("wgl_drawString2D()\n");
-
-    if (use_aspect)
-	glRasterPos2f(x, y * dmp->i->dm_aspect);
-    else
-	glRasterPos2f(x, y);
-
-    glListBase(privars->fontOffset);
-    glCallLists((GLuint)strlen(str), GL_UNSIGNED_BYTE,  str);
-
+    struct wgl_vars *vars = (struct wgl_vars *)data;
+    glListBase(vars->fontOffset);
+    glCallLists((GLsizei)strlen(text), GL_UNSIGNED_BYTE, text);
     return BRLCAD_OK;
 }
 
-
-#define WGL_DO_STEREO 1
 /* currently, get a double buffered rgba visual that works with Tk and
  * OpenGL
  */
@@ -349,7 +205,14 @@ wgl_choose_visual(struct dm *dmp)
 
     mvars->zbuf = 1;
     iPixelFormat = ChoosePixelFormat(pubvars->hdc, &pfd);
-    return SetPixelFormat(pubvars->hdc, iPixelFormat, &pfd) != FALSE;
+    if (!iPixelFormat || !SetPixelFormat(pubvars->hdc, iPixelFormat, &pfd))
+	return 0;
+    struct wgl_vars *vars = (struct wgl_vars *)dm_gl_data(dmp);
+    if (!DescribePixelFormat(pubvars->hdc, iPixelFormat, sizeof(vars->format), &vars->format))
+	return 0;
+    pubvars->vip = &vars->format;
+    mvars->depth = vars->format.cDepthBits;
+    return 1;
 }
 
 
@@ -361,365 +224,103 @@ wgl_choose_visual(struct dm *dmp)
  * also change font size if necessary
  */
 static int
-wgl_configureWin_guts(struct dm *dmp,
-		      int force)
+wgl_font_height(struct dm *dmp)
 {
-    struct dm_wglvars *pubvars = (struct dm_wglvars *)dmp->i->dm_vars.pub_vars;
-    struct wgl_vars *privars = (struct wgl_vars *)dmp->i->dm_vars.priv_vars;
-    HFONT newfontstruct, oldfont;
-    LOGFONT logfont;
-    HWND hwnd;
-    RECT xwa;
-
-    if (dmp->i->dm_debugLevel)
-	bu_log("wgl_configureWin_guts()\n");
-
-    hwnd = WindowFromDC(pubvars->hdc);
-    GetWindowRect(hwnd, &xwa);
-
-    /* nothing to do */
-    if (!force &&
-	dmp->i->dm_height == (xwa.bottom-xwa.top) &&
-	dmp->i->dm_width == (xwa.right-xwa.left))
-	return BRLCAD_OK;
-
-    gl_reshape(dmp, xwa.right-xwa.left, xwa.bottom-xwa.top);
-
-    /* First time through, load a font or quit */
-    if (pubvars->fontstruct == NULL) {
-	logfont.lfHeight = 18;
-	logfont.lfWidth = 0;
-	logfont.lfEscapement = 0;
-	logfont.lfOrientation = 10;
-	logfont.lfWeight = FW_NORMAL;
-	logfont.lfItalic = FALSE;
-	logfont.lfUnderline = FALSE;
-	logfont.lfStrikeOut = FALSE;
-	logfont.lfCharSet = ANSI_CHARSET;
-	logfont.lfOutPrecision = OUT_DEFAULT_PRECIS;
-	logfont.lfClipPrecision =  CLIP_DEFAULT_PRECIS;
-	logfont.lfQuality = DEFAULT_QUALITY;
-	logfont.lfPitchAndFamily = DEFAULT_PITCH | FF_DONTCARE;
-	logfont.lfFaceName[0] = (TCHAR)0;
-
-	pubvars->fontstruct = CreateFontIndirect(&logfont);
-	if (pubvars->fontstruct == NULL) {
-	    /* ????? add backup later */
-	    /* Try hardcoded backup font */
-	    /*     if ((pubvars->fontstruct =
-		   (HFONT *)CreateFontIndirect(&logfont)) == NULL) */
-	    {
-		bu_log("wgl_configureWin_guts: Can't open font '%s' or '%s'\n", FONT9, FONTBACK);
-		return BRLCAD_ERROR;
-	    }
-	}
-
-	oldfont = SelectObject(pubvars->hdc, ((struct dm_wglvars *)dmp->i->dm_vars.pub_vars)->fontstruct);
-	wglUseFontBitmaps(pubvars->hdc, 0, 256, privars->fontOffset);
-
-	if (oldfont != NULL)
-	    DeleteObject(SelectObject(pubvars->hdc, oldfont));
+    static const struct { int width_limit; int height; } sizes[] = {
+	{582, 14}, {679, 15}, {776, 16}, {873, 17}, {970, 18},
+	{1067, 19}, {1164, 20}, {1261, 21}, {1358, 22}, {1455, 23},
+	{1552, 24}, {1649, 25}, {1746, 26}, {1843, 27}, {1940, 28}
+    };
+    if (DM_VALID_FONT_SIZE(dmp->i->dm_fontsize))
+	return dmp->i->dm_fontsize;
+    for (size_t i = 0; i < sizeof(sizes) / sizeof(sizes[0]); ++i) {
+	if (dmp->i->dm_width < sizes[i].width_limit)
+	    return sizes[i].height;
     }
-
-    /* Always try to choose a the font that best fits the window size.
-     */
-
-    if (!GetObject(pubvars->fontstruct, sizeof(LOGFONT), &logfont)) {
-	logfont.lfHeight = 18;
-	logfont.lfWidth = 0;
-	logfont.lfEscapement = 0;
-	logfont.lfOrientation = 10;
-	logfont.lfWeight = FW_NORMAL;
-	logfont.lfItalic = FALSE;
-	logfont.lfUnderline = FALSE;
-	logfont.lfStrikeOut = FALSE;
-	logfont.lfCharSet = ANSI_CHARSET;
-	logfont.lfOutPrecision = OUT_DEFAULT_PRECIS;
-	logfont.lfClipPrecision =  CLIP_DEFAULT_PRECIS;
-	logfont.lfQuality = DEFAULT_QUALITY;
-	logfont.lfPitchAndFamily = DEFAULT_PITCH | FF_DONTCARE;
-	logfont.lfFaceName[0] = (TCHAR) 0;
-
-	if ((pubvars->fontstruct =
-	     CreateFontIndirect(&logfont)) == NULL) {
-	    bu_log("wgl_configureWin_guts: Can't open font '%s' or '%s'\n", FONT9, FONTBACK);
-	    return BRLCAD_ERROR;
-	}
-
-	oldfont = SelectObject(pubvars->hdc, ((struct dm_wglvars *)dmp->i->dm_vars.pub_vars)->fontstruct);
-	wglUseFontBitmaps(pubvars->hdc, 0, 256, privars->fontOffset);
-
-	if (oldfont != NULL)
-	    DeleteObject(SelectObject(pubvars->hdc, oldfont));
-    }
-
-
-    if (DM_VALID_FONT_SIZE(dmp->i->dm_fontsize)) {
-	if (logfont.lfHeight != dmp->i->dm_fontsize) {
-	    logfont.lfHeight = dmp->i->dm_fontsize;
-	    logfont.lfWidth = 0;
-	    if ((newfontstruct = CreateFontIndirect(&logfont)) != NULL) {
-
-		pubvars->fontstruct = newfontstruct;
-		oldfont = SelectObject(pubvars->hdc, ((struct dm_wglvars *)dmp->i->dm_vars.pub_vars)->fontstruct);
-		wglUseFontBitmaps(pubvars->hdc, 0, 256, privars->fontOffset);
-
-		if (oldfont != NULL)
-		    DeleteObject(SelectObject(pubvars->hdc, oldfont));
-	    }
-	}
-    } else {
-	if (dmp->i->dm_width < 582) {
-	    if (logfont.lfHeight != 14) {
-		logfont.lfHeight = 14;
-		logfont.lfWidth = 0;
-		if ((newfontstruct = CreateFontIndirect(&logfont)) != NULL) {
-
-		    pubvars->fontstruct = newfontstruct;
-		    oldfont = SelectObject(pubvars->hdc, ((struct dm_wglvars *)dmp->i->dm_vars.pub_vars)->fontstruct);
-		    wglUseFontBitmaps(pubvars->hdc, 0, 256, privars->fontOffset);
-
-		    if (oldfont != NULL)
-			DeleteObject(SelectObject(pubvars->hdc, oldfont));
-		}
-	    }
-	} else if (dmp->i->dm_width < 679) {
-	    if (logfont.lfHeight != 15) {
-		logfont.lfHeight = 15;
-		logfont.lfWidth = 0;
-
-		if ((newfontstruct = CreateFontIndirect(&logfont)) != NULL) {
-		    pubvars->fontstruct = newfontstruct;
-		    oldfont = SelectObject(pubvars->hdc, ((struct dm_wglvars *)dmp->i->dm_vars.pub_vars)->fontstruct);
-		    wglUseFontBitmaps(pubvars->hdc, 0, 256, privars->fontOffset);
-
-		    if (oldfont != NULL)
-			DeleteObject(SelectObject(pubvars->hdc, oldfont));
-		}
-	    }
-	} else if (dmp->i->dm_width < 776) {
-	    if (logfont.lfHeight != 16) {
-		logfont.lfHeight = 16;
-		logfont.lfWidth = 0;
-
-		if ((newfontstruct = CreateFontIndirect(&logfont)) != NULL) {
-		    pubvars->fontstruct = newfontstruct;
-		    oldfont = SelectObject(pubvars->hdc, ((struct dm_wglvars *)dmp->i->dm_vars.pub_vars)->fontstruct);
-		    wglUseFontBitmaps(pubvars->hdc, 0, 256, privars->fontOffset);
-		    DeleteObject(SelectObject(pubvars->hdc, oldfont));
-		}
-	    }
-	} else if (dmp->i->dm_width < 873) {
-	    if (logfont.lfHeight != 17) {
-		logfont.lfHeight = 17;
-		logfont.lfWidth = 0;
-		if ((newfontstruct = CreateFontIndirect(&logfont)) != NULL) {
-		    pubvars->fontstruct = newfontstruct;
-		    oldfont = SelectObject(pubvars->hdc, ((struct dm_wglvars *)dmp->i->dm_vars.pub_vars)->fontstruct);
-		    wglUseFontBitmaps(pubvars->hdc, 0, 256, privars->fontOffset);
-
-		    if (oldfont != NULL)
-			DeleteObject(SelectObject(pubvars->hdc, oldfont));
-		}
-	    }
-	} else if (dmp->i->dm_width < 970) {
-	    if (logfont.lfWidth != 18) {
-		logfont.lfHeight = 18;
-		logfont.lfWidth = 0;
-		if ((newfontstruct = CreateFontIndirect(&logfont)) != NULL) {
-		    pubvars->fontstruct = newfontstruct;
-		    oldfont = SelectObject(pubvars->hdc, ((struct dm_wglvars *)dmp->i->dm_vars.pub_vars)->fontstruct);
-		    wglUseFontBitmaps(pubvars->hdc, 0, 256, privars->fontOffset);
-
-		    if (oldfont != NULL)
-			DeleteObject(SelectObject(pubvars->hdc, oldfont));
-		}
-	    }
-	} else if (dmp->i->dm_width < 1067) {
-	    if (logfont.lfWidth != 19) {
-		logfont.lfHeight = 19;
-		logfont.lfWidth = 0;
-		if ((newfontstruct = CreateFontIndirect(&logfont)) != NULL) {
-		    pubvars->fontstruct = newfontstruct;
-		    oldfont = SelectObject(pubvars->hdc, ((struct dm_wglvars *)dmp->i->dm_vars.pub_vars)->fontstruct);
-		    wglUseFontBitmaps(pubvars->hdc, 0, 256, privars->fontOffset);
-
-		    if (oldfont != NULL)
-			DeleteObject(SelectObject(pubvars->hdc, oldfont));
-		}
-	    }
-	} else if (dmp->i->dm_width < 1164) {
-	    if (logfont.lfWidth != 20) {
-		logfont.lfHeight = 20;
-		logfont.lfWidth = 0;
-		if ((newfontstruct = CreateFontIndirect(&logfont)) != NULL) {
-		    pubvars->fontstruct = newfontstruct;
-		    oldfont = SelectObject(pubvars->hdc, ((struct dm_wglvars *)dmp->i->dm_vars.pub_vars)->fontstruct);
-		    wglUseFontBitmaps(pubvars->hdc, 0, 256, privars->fontOffset);
-
-		    if (oldfont != NULL)
-			DeleteObject(SelectObject(pubvars->hdc, oldfont));
-		}
-	    }
-	} else if (dmp->i->dm_width < 1261) {
-	    if (logfont.lfWidth != 21) {
-		logfont.lfHeight = 21;
-		logfont.lfWidth = 0;
-		if ((newfontstruct = CreateFontIndirect(&logfont)) != NULL) {
-		    pubvars->fontstruct = newfontstruct;
-		    oldfont = SelectObject(pubvars->hdc, ((struct dm_wglvars *)dmp->i->dm_vars.pub_vars)->fontstruct);
-		    wglUseFontBitmaps(pubvars->hdc, 0, 256, privars->fontOffset);
-
-		    if (oldfont != NULL)
-			DeleteObject(SelectObject(pubvars->hdc, oldfont));
-		}
-	    }
-	} else if (dmp->i->dm_width < 1358) {
-	    if (logfont.lfWidth != 22) {
-		logfont.lfHeight = 22;
-		logfont.lfWidth = 0;
-		if ((newfontstruct = CreateFontIndirect(&logfont)) != NULL) {
-		    pubvars->fontstruct = newfontstruct;
-		    oldfont = SelectObject(pubvars->hdc, ((struct dm_wglvars *)dmp->i->dm_vars.pub_vars)->fontstruct);
-		    wglUseFontBitmaps(pubvars->hdc, 0, 256, privars->fontOffset);
-
-		    if (oldfont != NULL)
-			DeleteObject(SelectObject(pubvars->hdc, oldfont));
-		}
-	    }
-	} else if (dmp->i->dm_width < 1455) {
-	    if (logfont.lfWidth != 23) {
-		logfont.lfHeight = 23;
-		logfont.lfWidth = 0;
-		if ((newfontstruct = CreateFontIndirect(&logfont)) != NULL) {
-		    pubvars->fontstruct = newfontstruct;
-		    oldfont = SelectObject(pubvars->hdc, ((struct dm_wglvars *)dmp->i->dm_vars.pub_vars)->fontstruct);
-		    wglUseFontBitmaps(pubvars->hdc, 0, 256, privars->fontOffset);
-
-		    if (oldfont != NULL)
-			DeleteObject(SelectObject(pubvars->hdc, oldfont));
-		}
-	    }
-	} else if (dmp->i->dm_width < 1552) {
-	    if (logfont.lfWidth != 24) {
-		logfont.lfHeight = 24;
-		logfont.lfWidth = 0;
-		if ((newfontstruct = CreateFontIndirect(&logfont)) != NULL) {
-		    pubvars->fontstruct = newfontstruct;
-		    oldfont = SelectObject(pubvars->hdc, ((struct dm_wglvars *)dmp->i->dm_vars.pub_vars)->fontstruct);
-		    wglUseFontBitmaps(pubvars->hdc, 0, 256, privars->fontOffset);
-
-		    if (oldfont != NULL)
-			DeleteObject(SelectObject(pubvars->hdc, oldfont));
-		}
-	    }
-	} else if (dmp->i->dm_width < 1649) {
-	    if (logfont.lfWidth != 25) {
-		logfont.lfHeight = 25;
-		logfont.lfWidth = 0;
-		if ((newfontstruct = CreateFontIndirect(&logfont)) != NULL) {
-		    pubvars->fontstruct = newfontstruct;
-		    oldfont = SelectObject(pubvars->hdc, ((struct dm_wglvars *)dmp->i->dm_vars.pub_vars)->fontstruct);
-		    wglUseFontBitmaps(pubvars->hdc, 0, 256, privars->fontOffset);
-
-		    if (oldfont != NULL)
-			DeleteObject(SelectObject(pubvars->hdc, oldfont));
-		}
-	    }
-	} else if (dmp->i->dm_width < 1746) {
-	    if (logfont.lfWidth != 26) {
-		logfont.lfHeight = 26;
-		logfont.lfWidth = 0;
-		if ((newfontstruct = CreateFontIndirect(&logfont)) != NULL) {
-		    pubvars->fontstruct = newfontstruct;
-		    oldfont = SelectObject(pubvars->hdc, ((struct dm_wglvars *)dmp->i->dm_vars.pub_vars)->fontstruct);
-		    wglUseFontBitmaps(pubvars->hdc, 0, 256, privars->fontOffset);
-
-		    if (oldfont != NULL)
-			DeleteObject(SelectObject(pubvars->hdc, oldfont));
-		}
-	    }
-	} else if (dmp->i->dm_width < 1843) {
-	    if (logfont.lfWidth != 27) {
-		logfont.lfHeight = 27;
-		logfont.lfWidth = 0;
-		if ((newfontstruct = CreateFontIndirect(&logfont)) != NULL) {
-		    pubvars->fontstruct = newfontstruct;
-		    oldfont = SelectObject(pubvars->hdc, ((struct dm_wglvars *)dmp->i->dm_vars.pub_vars)->fontstruct);
-		    wglUseFontBitmaps(pubvars->hdc, 0, 256, privars->fontOffset);
-
-		    if (oldfont != NULL)
-			DeleteObject(SelectObject(pubvars->hdc, oldfont));
-		}
-	    }
-	} else if (dmp->i->dm_width < 1940) {
-	    if (logfont.lfWidth != 28) {
-		logfont.lfHeight = 28;
-		logfont.lfWidth = 0;
-		if ((newfontstruct = CreateFontIndirect(&logfont)) != NULL) {
-		    pubvars->fontstruct = newfontstruct;
-		    oldfont = SelectObject(pubvars->hdc, ((struct dm_wglvars *)dmp->i->dm_vars.pub_vars)->fontstruct);
-		    wglUseFontBitmaps(pubvars->hdc, 0, 256, privars->fontOffset);
-
-		    if (oldfont != NULL)
-			DeleteObject(SelectObject(pubvars->hdc, oldfont));
-		}
-	    }
-	} else {
-	    if (logfont.lfWidth != 29) {
-		logfont.lfHeight = 29;
-		logfont.lfWidth = 0;
-		if ((newfontstruct = CreateFontIndirect(&logfont)) != NULL) {
-		    pubvars->fontstruct = newfontstruct;
-		    oldfont = SelectObject(pubvars->hdc, ((struct dm_wglvars *)dmp->i->dm_vars.pub_vars)->fontstruct);
-		    wglUseFontBitmaps(pubvars->hdc, 0, 256, privars->fontOffset);
-
-		    if (oldfont != NULL)
-			DeleteObject(SelectObject(pubvars->hdc, oldfont));
-		}
-	    }
-	}
-    }
-
-    return BRLCAD_OK;
+    return sizes[sizeof(sizes) / sizeof(sizes[0]) - 1].height + 1;
 }
 
-
 static int
-wgl_makeCurrent(struct dm *dmp)
+wgl_configureWin(struct dm *dmp, int force)
 {
-    struct dm_wglvars *pubvars = (struct dm_wglvars *)dmp->i->dm_vars.pub_vars;
-    struct wgl_vars *privars = (struct wgl_vars *)dmp->i->dm_vars.priv_vars;
-    if (dmp->i->dm_debugLevel)
-	bu_log("wgl_makeCurrent()\n");
-
-    if (!wglMakeCurrent(pubvars->hdc, privars->glxc)) {
-	bu_log("wgl_makeCurrent: Couldn't make context current\n");
+    struct wgl_vars *vars = (struct wgl_vars *)dm_gl_data(dmp);
+    struct dm_wglvars *pub = vars->pub;
+    const int old_width = dm_get_width(dmp);
+    const int old_height = dm_get_height(dmp);
+    if (dm_gl_configure(dmp, force) != BRLCAD_OK)
+	return BRLCAD_ERROR;
+    if (!force && old_width == dm_get_width(dmp) && old_height == dm_get_height(dmp))
+	return BRLCAD_OK;
+    LOGFONT description = {0};
+    description.lfHeight = wgl_font_height(dmp);
+    const LONG legacy_font_orientation = 10;
+    description.lfOrientation = legacy_font_orientation;
+    description.lfWeight = FW_NORMAL;
+    description.lfCharSet = ANSI_CHARSET;
+    description.lfOutPrecision = OUT_DEFAULT_PRECIS;
+    description.lfClipPrecision = CLIP_DEFAULT_PRECIS;
+    description.lfQuality = DEFAULT_QUALITY;
+    description.lfPitchAndFamily = DEFAULT_PITCH | FF_DONTCARE;
+    HFONT font = CreateFontIndirect(&description);
+    if (!font)
+	return BRLCAD_ERROR;
+    HGDIOBJ previous = SelectObject(pub->hdc, font);
+    if (!previous || previous == HGDI_ERROR) {
+	DeleteObject(font);
 	return BRLCAD_ERROR;
     }
-
+    BOOL loaded = wglUseFontBitmaps(pub->hdc, 0, WGL_FONT_GLYPH_COUNT, vars->fontOffset);
+    SelectObject(pub->hdc, previous);
+    if (!loaded) {
+	DeleteObject(font);
+	return BRLCAD_ERROR;
+    }
+    if (pub->fontstruct)
+	DeleteObject(pub->fontstruct);
+    pub->fontstruct = font;
     return BRLCAD_OK;
 }
 
 static int
-wgl_SwapBuffers(struct dm *dmp)
+wgl_make_current(void *data)
 {
-    struct dm_wglvars *pubvars = (struct dm_wglvars *)dmp->i->dm_vars.pub_vars;
-    if (dmp->i->dm_debugLevel)
-	bu_log("wgl_SwapBuffers()\n");
+    struct wgl_vars *vars = (struct wgl_vars *)data;
+    return vars->glxc && vars->pub->hdc && wglMakeCurrent(vars->pub->hdc, vars->glxc)
+	? BRLCAD_OK : BRLCAD_ERROR;
+}
 
-    SwapBuffers(pubvars->hdc);
+static int
+wgl_present(void *data)
+{
+    struct wgl_vars *vars = (struct wgl_vars *)data;
+    return SwapBuffers(vars->pub->hdc) ? BRLCAD_OK : BRLCAD_ERROR;
+}
 
+static int
+wgl_framebuffer_size(void *data, int *width, int *height)
+{
+    struct wgl_vars *vars = (struct wgl_vars *)data;
+    RECT client;
+    if (!GetClientRect(vars->hwnd, &client))
+	return BRLCAD_ERROR;
+    *width = client.right - client.left;
+    *height = client.bottom - client.top;
     return BRLCAD_OK;
+}
+
+static int
+wgl_capture(void *data, unsigned char **image, int flip, int alpha)
+{
+    struct wgl_vars *vars = (struct wgl_vars *)data;
+    return gl_getDisplayImage(vars->dmp, image, flip, alpha);
 }
 
 static int
 wgl_doevent(struct dm *dmp, void *UNUSED(vclientData), void *veventPtr)
 {
     XEvent *eventPtr= (XEvent *)veventPtr;
-    if (!dm_make_current(dmp))
-        /* allow further processing of this event */
-        return TCL_OK;
+    if (!eventPtr || dm_make_current(dmp) != BRLCAD_OK)
+	return BRLCAD_ERROR;
 
     if (eventPtr->type == Expose && eventPtr->xexpose.count == 0) {
         glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
@@ -733,19 +334,6 @@ wgl_doevent(struct dm *dmp, void *UNUSED(vclientData), void *veventPtr)
 }
 
 
-static int
-wgl_configureWin(struct dm *dmp, int force)
-{
-    struct dm_wglvars *pubvars = (struct dm_wglvars *)dmp->i->dm_vars.pub_vars;
-    struct wgl_vars *privars = (struct wgl_vars *)dmp->i->dm_vars.priv_vars;
-    if (!wglMakeCurrent(pubvars->hdc, privars->glxc)) {
-	bu_log("wgl_configureWin: Couldn't make context current\n");
-	return BRLCAD_ERROR;
-    }
-
-    return wgl_configureWin_guts(dmp, force);
-}
-
 int
 wgl_openFb(struct dm *dmp)
 {
@@ -753,9 +341,11 @@ wgl_openFb(struct dm *dmp)
     struct wgl_fb_info *wfb_ps;
     struct gl_vars *mvars = (struct gl_vars *)dmp->i->m_vars;
     struct dm_wglvars *pubvars = (struct dm_wglvars *)dmp->i->dm_vars.pub_vars;
-    struct wgl_vars *privars = (struct wgl_vars *)dmp->i->dm_vars.priv_vars;
+    struct wgl_vars *privars = (struct wgl_vars *)dm_gl_data(dmp);
 
     fb_ps = fb_get_platform_specific(FB_WGL_MAGIC);
+    if (!fb_ps)
+	return BRLCAD_ERROR;
     wfb_ps = (struct wgl_fb_info *)fb_ps->data;
     wfb_ps->dpy = pubvars->dpy;
     wfb_ps->win = pubvars->win;
@@ -767,7 +357,8 @@ wgl_openFb(struct dm *dmp)
     wfb_ps->soft_cmap = 0;
     dmp->i->fbp = fb_open_existing("wgl", dm_get_width(dmp), dm_get_height(dmp), fb_ps);
     fb_put_platform_specific(fb_ps);
-    return 0;
+    dm_gl_own_fb(dmp);
+    return dmp->i->fbp ? BRLCAD_OK : BRLCAD_ERROR;
 }
 
 int
@@ -831,149 +422,29 @@ wgl_event_cmp(struct dm *dmp, dm_event_t type, int event)
     };
 }
 
-struct bu_structparse wgl_vparse[] = {
-    {"%d",  1, "depthcue",         gl_MV_O(cueing_on),       gl_colorchange, NULL, NULL },
-    {"%d",  1, "zclip",            gl_MV_O(zclipping_on),    gl_zclip_hook, NULL, NULL },
-    {"%d",  1, "zbuffer",          gl_MV_O(zbuffer_on),      gl_zbuffer_hook, NULL, NULL },
-    {"%d",  1, "lighting",         gl_MV_O(lighting_on),     gl_lighting_hook, NULL, NULL },
-    {"%d",  1, "transparency",     gl_MV_O(transparency_on), gl_transparency_hook, NULL, NULL },
-    {"%d",  1, "fastfog",          gl_MV_O(fastfog),         gl_fog_hook, NULL, NULL },
-    {"%g",  1, "density",          gl_MV_O(fogdensity),      dm_generic_hook, NULL, NULL },
-    {"%d",  1, "has_zbuf",         gl_MV_O(zbuf),            dm_generic_hook, NULL, NULL },
-    {"%d",  1, "has_rgb",          gl_MV_O(rgb),             dm_generic_hook, NULL, NULL },
-    {"%d",  1, "has_doublebuffer", gl_MV_O(doublebuffer),    dm_generic_hook, NULL, NULL },
-    {"%d",  1, "depth",            gl_MV_O(depth),           dm_generic_hook, NULL, NULL },
-    {"%V",  1, "log",              gl_MV_O(log),             gl_logfile_hook, NULL, NULL },
-    {"%g",  1, "bound",            gl_MV_O(bound),           gl_bound_hook, NULL, NULL },
-    {"%d",  1, "useBound",         gl_MV_O(boundFlag),       gl_bound_flag_hook, NULL, NULL },
-    {"",    0, (char *)0,          0,                        BU_STRUCTPARSE_FUNC_NULL, NULL, NULL }
+struct dm *wgl_open(void *ctx, void *vinterp, int argc, const char **argv);
+
+static struct dm_impl dm_wgl_impl = {
+    .dm_open = wgl_open,
+    .dm_displaylist = 1,
+    .dm_viable = wgl_viable,
+    .dm_configureWin = wgl_configureWin,
+    .dm_doevent = wgl_doevent,
+    .dm_openFb = wgl_openFb,
+    .dm_geometry_request = wgl_geometry_request,
+    .dm_internal_var = wgl_internal_var,
+    .dm_event_cmp = wgl_event_cmp,
+    .dm_share_dlist = wgl_share_dlist,
+    .dm_graphical = 1,
+    .graphics_system = "Tk",
+    .dm_name = "wgl",
+    .dm_lname = "Windows with OpenGL graphics",
+    .dm_top = 1
 };
 
-/* Forward declare for dm_wgl_impl */
-struct dm *wgl_open(void *ctx, void *vinterp, int argc, const char *argv[]);
-
-struct dm_impl dm_wgl_impl = {
-    wgl_open,
-    wgl_close,
-    wgl_viable,
-    gl_drawBegin,
-    gl_drawEnd,
-    gl_hud_begin,
-    gl_hud_end,
-    gl_loadMatrix,
-    gl_loadPMatrix,
-    gl_popPMatrix,
-    wgl_drawString2D,
-    null_String2DBBox,
-    gl_drawLine2D,
-    gl_drawLine3D,
-    gl_drawLines3D,
-    gl_drawPoint2D,
-    gl_drawPoint3D,
-    gl_drawPoints3D,
-    gl_drawVList,
-    gl_drawVListHiddenLine,
-    null_draw_obj,
-    gl_draw_data_axes,
-    gl_draw,
-    gl_setFGColor,
-    gl_setBGColor,
-    gl_setLineAttr,
-    wgl_configureWin,
-    gl_setWinBounds,
-    gl_setLight,
-    gl_getLight,
-    gl_setTransparency,
-    gl_getTransparency,
-    gl_setDepthMask,
-    gl_setZBuffer,
-    gl_getZBuffer,
-    gl_setZClip,
-    gl_getZClip,
-    gl_setBound,
-    gl_getBound,
-    gl_setBoundFlag,
-    gl_getBoundFlag,
-    gl_debug,
-    NULL,
-    gl_beginDList,
-    gl_endDList,
-    gl_drawDList,
-    gl_freeDLists,
-    gl_genDLists,
-    gl_draw_display_list,
-    gl_getDisplayImage,	/* display to image function */
-    gl_reshape,
-    wgl_makeCurrent,
-    wgl_SwapBuffers,
-    wgl_doevent,
-    wgl_openFb,
-    gl_get_internal,
-    gl_put_internal,
-    wgl_geometry_request,
-    wgl_internal_var,
-    NULL,
-    NULL,
-    NULL,
-    wgl_event_cmp,
-    gl_fogHint,
-    wgl_share_dlist,
-    0,
-    1,				/* is graphical */
-    "Tk",                       /* uses Tk graphics system */
-    1,				/* has displaylist */
-    0,                          /* no stereo by default */
-    "wgl",
-    "Windows with OpenGL graphics",
-    1, /* top */
-    0, /* width */
-    0, /* height */
-    0, /* dirty */
-    0, /* bytes per pixel */
-    0, /* bits per channel */
-    1,
-    0,
-    1.0, /* aspect ratio */
-    0,
-    {0, 0},
-    NULL,
-    NULL,
-    BU_VLS_INIT_ZERO,		/* bu_vls path name*/
-    BU_VLS_INIT_ZERO,		/* bu_vls full name drawing window */
-    BU_VLS_INIT_ZERO,		/* bu_vls short name drawing window */
-    BU_VLS_INIT_ZERO,		/* bu_vls logfile */
-    {0, 0, 0},			/* bg1 color */
-    {0, 0, 0},			/* bg2 color */
-    {0, 0, 0},			/* fg color */
-    {BV_MIN, BV_MIN, BV_MIN},	/* clipmin */
-    {BV_MAX, BV_MAX, BV_MAX},	/* clipmax */
-    0,				/* no debugging */
-    0,				/* no perspective */
-    1,				/* depth buffer is writable */
-    0,                          /* clear back buffer after drawing and swap */
-    0,                          /* not overriding the auto font size */
-    wgl_vparse,
-    FB_NULL,
-    0,				/* Tcl interpreter */
-    NULL,                       /* Drawing context */
-    NULL,                       /* App data */
-    NULL,                       /* dlist sensors */
-    NULL                        /* faceplate GUI */
-};
-
-/*
- * Fire up the display manager, and the display processor.
- *
- * Note: with Visual C++ the dm_wgl_impl struct copy below
- * doesn't get set up unless we first define the struct,
- * then define the function.
- *
- */
 struct dm *
 wgl_open(void *UNUSED(ctx), void *vinterp, int argc, const char *argv[])
 {
-    static int count = 0;
-    GLfloat backgnd[4];
     int make_square = -1;
     struct bu_vls str = BU_VLS_INIT_ZERO;
     struct bu_vls init_proc_vls = BU_VLS_INIT_ZERO;
@@ -985,38 +456,25 @@ wgl_open(void *UNUSED(ctx), void *vinterp, int argc, const char *argv[])
     HDC hdc;
     int gotvisual;
 
-    if ((tkwin = Tk_MainWindow(interp)) == NULL) {
+    if (!interp || (tkwin = Tk_MainWindow(interp)) == NULL)
 	return DM_NULL;
-    }
-
-    BU_ALLOC(dmp, struct dm);
-    dmp->magic = DM_MAGIC;
-    dmp->start_time = 0;
-    BU_ALLOC(dmp->i, struct dm_impl);
-
-    *dmp->i = dm_wgl_impl; /* struct copy */
+    struct wgl_vars *privars;
+    struct dm_wglvars *pubvars;
+    BU_ALLOC(privars, struct wgl_vars);
+    BU_ALLOC(pubvars, struct dm_wglvars);
+    privars->pub = pubvars;
+    const struct dm_extgl_context host = {
+	DM_EXTGL_API, privars, wgl_make_current, wgl_framebuffer_size,
+	wgl_present, wgl_capture, wgl_draw_string, NULL
+    };
+    dmp = dm_gl_create(&dm_wgl, &host, wgl_release, argc, argv, &init_proc_vls);
+    if (!dmp)
+	return DM_NULL;
+    privars->dmp = dmp;
+    dmp->i->dm_vars.pub_vars = pubvars;
     dmp->i->dm_interp = interp;
-
-    BU_ALLOC(dmp->i->dm_vars.pub_vars, struct dm_wglvars);
-    struct dm_wglvars *pubvars = (struct dm_wglvars *)dmp->i->dm_vars.pub_vars;
-    BU_ALLOC(dmp->i->dm_vars.priv_vars, struct wgl_vars);
-    struct wgl_vars *privars = (struct wgl_vars *)dmp->i->dm_vars.priv_vars;
-
-    dmp->i->dm_get_internal(dmp);
+    dmp->i->dm_fontsize = 0;
     mvars = (struct gl_vars *)dmp->i->m_vars;
-    glvars_init(dmp);
-
-    dmp->i->dm_vp = &mvars->i.default_viewscale;
-
-    bu_vls_init(&dmp->i->dm_pathName);
-    bu_vls_init(&dmp->i->dm_tkName);
-    bu_vls_init(&dmp->i->dm_dName);
-
-    dm_processOptions(dmp, &init_proc_vls, --argc, ++argv);
-
-    if (bu_vls_strlen(&dmp->i->dm_pathName) == 0)
-	bu_vls_printf(&dmp->i->dm_pathName, ".dm_wgl%d", count);
-    ++count;
 
     if (bu_vls_strlen(&dmp->i->dm_dName) == 0) {
 	/* DISPLAY names an X server and is not meaningful to WGL.  Unix-like
@@ -1031,20 +489,6 @@ wgl_open(void *UNUSED(ctx), void *vinterp, int argc, const char *argv[])
     pubvars->devbuttonpress = LASTEvent;
     pubvars->devbuttonrelease = LASTEvent;
     dmp->i->dm_aspect = 1.0;
-
-    /* initialize modifiable variables */
-    mvars->rgb = 1;
-    mvars->doublebuffer = 1;
-    mvars->fastfog = 1;
-    mvars->fogdensity = 1.0;
-    mvars->lighting_on = 1;
-    mvars->zbuffer_on = 1;
-    mvars->zclipping_on = 0;
-    mvars->bound = 1.0;
-    mvars->boundFlag = 1;
-
-    /* this is important so that wgl_configureWin knows to set the font */
-    pubvars->fontstruct = NULL;
 
     if (dmp->i->dm_width == 0) {
 	dmp->i->dm_width = GetSystemMetrics(SM_CXSCREEN) - 30;
@@ -1069,17 +513,13 @@ wgl_open(void *UNUSED(ctx), void *vinterp, int argc, const char *argv[])
 	 * by Tk_MakeWindowExist.  Calling wm deiconify before the HWND
 	 * exists is silently ignored on Windows, so the window would never
 	 * appear.  The deiconify is deferred until after Tk_MapWindow. */
-	Tcl_DString ds;
-
-	Tcl_DStringInit(&ds);
-	Tcl_DStringAppend(&ds, "toplevel ", -1);
-	Tcl_DStringAppend(&ds, bu_vls_addr(&dmp->i->dm_pathName), -1);
-	if (Tcl_Eval(interp, Tcl_DStringValue(&ds)) != BRLCAD_OK) {
-	    Tcl_DStringFree(&ds);
+	const char *command[] = {"toplevel", bu_vls_cstr(&dmp->i->dm_pathName)};
+	if (wgl_tcl_command(interp, 2, command) != TCL_OK) {
+	    bu_vls_free(&init_proc_vls);
+	    dm_close(dmp);
 	    return DM_NULL;
 	}
-	pubvars->xtkwin = Tk_NameToWindow(interp, bu_vls_addr(&dmp->i->dm_pathName), tkwin);
-	Tcl_DStringFree(&ds);
+	pubvars->xtkwin = Tk_NameToWindow(interp, bu_vls_cstr(&dmp->i->dm_pathName), tkwin);
 	pubvars->top = pubvars->xtkwin;
     }
     else {
@@ -1105,7 +545,7 @@ wgl_open(void *UNUSED(ctx), void *vinterp, int argc, const char *argv[])
     if (pubvars->xtkwin == NULL) {
 	bu_log("open_gl: Failed to open %s\n", bu_vls_addr(&dmp->i->dm_pathName));
 	bu_vls_free(&init_proc_vls);
-	(void)wgl_close(dmp);
+	(void)dm_close(dmp);
 	return DM_NULL;
     }
 
@@ -1118,7 +558,7 @@ wgl_open(void *UNUSED(ctx), void *vinterp, int argc, const char *argv[])
 	    bu_log("open_wgl: dm init failed\n");
 	    bu_vls_free(&init_proc_vls);
 	    bu_vls_free(&str);
-	    (void)wgl_close(dmp);
+	    (void)dm_close(dmp);
 	    return DM_NULL;
 	}
     }
@@ -1131,7 +571,7 @@ wgl_open(void *UNUSED(ctx), void *vinterp, int argc, const char *argv[])
 
     /* make sure there really is a display before proceeding. */
     if (!pubvars->dpy) {
-	(void)wgl_close(dmp);
+	(void)dm_close(dmp);
 	return DM_NULL;
     }
 
@@ -1145,78 +585,44 @@ wgl_open(void *UNUSED(ctx), void *vinterp, int argc, const char *argv[])
     hwnd = TkWinGetHWND(pubvars->win);
     hdc = GetDC(hwnd);
     pubvars->hdc = hdc;
+    privars->hwnd = hwnd;
 
     gotvisual = wgl_choose_visual(dmp);
     if (!gotvisual) {
 	bu_log("wgl_open: Can't get an appropriate visual.\n");
-	(void)wgl_close(dmp);
+	(void)dm_close(dmp);
 	return DM_NULL;
     }
 
     pubvars->depth = mvars->depth;
 
-    /* open GLX context */
+    /* Create the native context after selecting the window pixel format. */
     if ((privars->glxc = wglCreateContext(pubvars->hdc)) == NULL) {
-	bu_log("wgl_open: couldn't create glXContext.\n");
-	(void)wgl_close(dmp);
+	bu_log("wgl_open: could not create WGL context.\n");
+	(void)dm_close(dmp);
 	return DM_NULL;
     }
 
     if (!wglMakeCurrent(pubvars->hdc, privars->glxc)) {
 	bu_log("wgl_open: couldn't make context current\n");
-	(void)wgl_close(dmp);
+	(void)dm_close(dmp);
 	return DM_NULL;
     }
 
     /* display list (fontOffset + char) will display a given ASCII char */
-    if ((privars->fontOffset = glGenLists(128)) == 0) {
+    if ((privars->fontOffset = glGenLists(WGL_FONT_GLYPH_COUNT)) == 0) {
 	bu_log("wgl_open: couldn't make display lists for font.\n");
-	(void)wgl_close(dmp);
+	(void)dm_close(dmp);
 	return DM_NULL;
     }
 
     /* This is the applications display list offset */
-    dmp->i->dm_displaylist = privars->fontOffset + 128;
+    dmp->i->dm_displaylist = privars->fontOffset + WGL_FONT_GLYPH_COUNT;
 
-    gl_setBGColor(dmp, 0, 0, 0, 0, 0, 0);
-    glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
-
-    if (mvars->doublebuffer)
-	glDrawBuffer(GL_BACK);
-    else
-	glDrawBuffer(GL_FRONT);
-
-    /* do viewport, ortho commands and initialize font */
-    (void)wgl_configureWin_guts(dmp, 1);
-
-    /* Lines will be solid when stippling disabled, dashed when enabled*/
-    glLineStipple(1, 0xCF33);
-    glDisable(GL_LINE_STIPPLE);
-
-    backgnd[0] = backgnd[1] = backgnd[2] = backgnd[3] = 0.0;
-    glFogi(GL_FOG_MODE, GL_LINEAR);
-    glFogf(GL_FOG_START, 0.0);
-    glFogf(GL_FOG_END, 2.0);
-    glFogfv(GL_FOG_COLOR, backgnd);
-
-    /*XXX Need to do something about VIEWFACTOR */
-    glFogf(GL_FOG_DENSITY, VIEWFACTOR);
-
-    /* Initialize matrices */
-    /* Leave it in model_view mode normally */
-    glMatrixMode(GL_PROJECTION);
-    glLoadIdentity();
-    glOrtho(-mvars->i.xlim_view, mvars->i.xlim_view, -mvars->i.ylim_view, mvars->i.ylim_view, 0.0, 2.0);
-    glGetDoublev(GL_PROJECTION_MATRIX, mvars->i.faceplate_mat);
-    glPushMatrix();
-    glMatrixMode(GL_MODELVIEW);
-    glLoadIdentity();
-    glPushMatrix();
-    glLoadIdentity();
-    mvars->i.faceFlag = 1; /* faceplate matrix is on top of stack */
-
-    gl_setZBuffer(dmp, mvars->zbuffer_on);
-    gl_setLight(dmp, mvars->lighting_on);
+    if (dm_gl_initialize(dmp) != BRLCAD_OK) {
+	dm_close(dmp);
+	return DM_NULL;
+    }
 
     if (!wglMakeCurrent((HDC)NULL, (HGLRC)NULL)) {
 	DWORD err = GetLastError();
@@ -1226,31 +632,17 @@ wgl_open(void *UNUSED(ctx), void *vinterp, int argc, const char *argv[])
 		NULL, err, 0, message, sizeof(message), NULL))
 	    bu_log("wgl_open: %s", message);
 
+	dm_close(dmp);
 	return DM_NULL;
     }
 
     Tk_MapWindow(pubvars->xtkwin);
 
-    /* Now that the native HWND exists (created above by Tk_MakeWindowExist)
-     * and the window has been mapped, explicitly deiconify so the window
-     * manager shows it.  This is the companion to removing the premature
-     * wm deiconify from the toplevel creation above. We only want this if
-     * the target window is in fact a top level window, so check first.*/
-	{
-    /*
-     * The window path may contain characters (such as leading dots)
-     * that the Tcl expression parser treats specially.  Quote the
-     * path values in the test and the wm command so the expression is
-     * evaluated as a string comparison rather than attempting to parse
-     * the path as a numeric or variable name.  This avoids runtime
-     * errors like: "invalid character "." in expression "...". */
-    struct bu_vls deico = BU_VLS_INIT_ZERO;
-    const char *wpath = bu_vls_cstr(&dmp->i->dm_pathName);
-    bu_vls_printf(&deico, "if {\"%s\" eq [winfo toplevel \"%s\"]} { wm deiconify \"%s\" }", wpath, wpath, wpath);
-    if (Tcl_Eval(interp, bu_vls_cstr(&deico)) != BRLCAD_OK)
-	bu_log("wgl_open: wm deiconify %s failed: %s\n",
-	       bu_vls_addr(&dmp->i->dm_pathName), Tcl_GetStringResult(interp));
-    bu_vls_free(&deico);
+    /* Windows needs the toplevel deiconified after its HWND exists. */
+    if (dmp->i->dm_top) {
+	const char *command[] = {"wm", "deiconify", bu_vls_cstr(&dmp->i->dm_pathName)};
+	if (wgl_tcl_command(interp, 3, command) != TCL_OK)
+	    bu_log("wgl_open: could not show window: %s\n", Tcl_GetStringResult(interp));
     }
 
     Tk_CreateEventHandler(pubvars->xtkwin, VisibilityChangeMask, WGLEventProc, (ClientData)dmp);

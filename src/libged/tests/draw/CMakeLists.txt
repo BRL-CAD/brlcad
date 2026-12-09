@@ -65,7 +65,7 @@ if(TARGET libdm)
   brlcad_add_test(NAME ged_test_drawing_lod COMMAND ged_test_lod -c "${CMAKE_CURRENT_SOURCE_DIR}")
   distclean(${CMAKE_CURRENT_BINARY_DIR}/moss_lod_tmp.g)
 
-  if(TARGET dm-swrast)
+  if(TARGET dm-swrast OR LIBDM_STATIC_CORE)
     brlcad_addexec(ged_test_draw_texture "${texture_test_srcs}" "libged;libdm;libwdb" TEST)
     ged_draw_test_dependencies(ged_test_draw_texture ${draw_test_deps})
     brlcad_add_test(NAME ged_test_drawing_texture COMMAND ged_test_draw_texture)

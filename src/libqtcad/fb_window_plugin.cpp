@@ -1,7 +1,7 @@
-/*                   S W R A S T W I N . H
+/*                       F B _ W I N D O W _ P L U G I N . C P P
  * BRL-CAD
  *
- * Copyright (c) 2014-2026 United States Government as represented by
+ * Copyright (c) 2026 United States Government as represented by
  * the U.S. Army Research Laboratory.
  *
  * This library is free software; you can redistribute it and/or
@@ -17,37 +17,24 @@
  * License along with this file; see the file named COPYING for more
  * information.
  */
-/** @file main_window.h
- *
- * Defines the toplevel Qt window for a stand-alone swrast dm.
- *
+/** @file fb_window_plugin.cpp
+ * Optional standalone frontend for applications that do not link libqtcad.
  */
+#include "common.h"
+#include "qtcad/fb_window.h"
 
-#ifndef QTSWRASTWIN_H
-#define QTSWRASTWIN_H
-
-#include <QMainWindow>
-#include "dm.h"
-#include "qtcad/QgSW.h"
-
-class QgSWWin : public QMainWindow
+extern "C" COMPILER_DLLEXPORT int
+fb_window_provider_init(void)
 {
-    Q_OBJECT
-    public:
-	QgSWWin(struct fb *fbp);
-	QgSW *canvas = NULL;
-};
-
-#endif /* QTSWRASTWIN_H */
+    return qtcad_register_fb_window_providers();
+}
 
 /*
  * Local Variables:
  * mode: C++
  * tab-width: 8
- * c-basic-offset: 4
  * indent-tabs-mode: t
  * c-file-style: "stroustrup"
  * End:
  * ex: shiftwidth=4 tabstop=8
  */
-

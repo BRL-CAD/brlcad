@@ -140,6 +140,14 @@ struct wglinfo {
 
 #define MARGIN 4 /* # pixels margin to screen edge */
 
+void
+wgl_fb_context(struct fb *fbp, HGLRC context)
+{
+    if (fbp && fbp->i->if_magic == FB_WGL_MAGIC && WGL(fbp))
+	WGL(fbp)->glxc = context;
+}
+
+
 #define CLIP_XTRA 1
 
 #define WIN_L (ifp->i->if_max_width - ifp->i->if_width - MARGIN)

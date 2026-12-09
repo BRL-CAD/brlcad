@@ -1,5 +1,6 @@
 set(
   qtcad_headers
+  fb_window.h
   QgAccordion.h
   QgAppExecDialog.h
   QgAttributesModel.h

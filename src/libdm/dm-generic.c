@@ -133,7 +133,7 @@ dm_fogHint(struct dm *dmp, int fastfog)
 int
 dm_share_dlist(struct dm *dmp1, struct dm *dmp2)
 {
-    if (UNLIKELY(!dmp1) || UNLIKELY(!dmp2)) return BRLCAD_ERROR;
+    if (UNLIKELY(!dmp1)) return BRLCAD_ERROR;
 
     if (dmp1->i->dm_share_dlist) {
 	return dmp1->i->dm_share_dlist(dmp1, dmp2);

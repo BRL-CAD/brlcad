@@ -15,6 +15,7 @@ set(
   dm_plugins.cpp
   dm_util.c
   faceplate.c
+  fb_window.cpp
   fb_generic.c
   fb_log.c
   fb_paged_io.c
@@ -36,7 +37,7 @@ set(
 
 set_property(SOURCE dm_obj.c APPEND PROPERTY COMPILE_DEFINITIONS FB_USE_INTERNAL_API)
 set_property(
-  SOURCE dm_init.cpp
+  SOURCE dm_init.cpp fb_window.cpp
   APPEND
   PROPERTY COMPILE_DEFINITIONS "DM_PLUGIN_SUFFIX=\"${CMAKE_SHARED_LIBRARY_SUFFIX}\""
 )
@@ -51,11 +52,25 @@ set(DM_LOCAL_INCLUDE_DIRS
 
 set(LIBDM_PUBLIC_LIBS ${libdm_deps})
 
+# Compile the shared implementation separately in each provider's owner.
+# The native copy belongs to libdm; OSMesa and alternate providers compile
+# the same source set with their own headers, definitions, and GL entry points.
+set(DM_GL_IMPLEMENTATION_SRCS
+  ${CMAKE_CURRENT_SOURCE_DIR}/dm-gl.c
+  ${CMAKE_CURRENT_SOURCE_DIR}/dm-gl-common.c
+  ${CMAKE_CURRENT_SOURCE_DIR}/dm-gl_lod.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/dm-extgl.cpp
+)
+if(BRLCAD_ENABLE_OPENGL AND OPENGL_TARGETS)
+  list(APPEND LIBDM_SRCS ${DM_GL_IMPLEMENTATION_SRCS})
+  list(APPEND LIBDM_PRIVATE_LIBS ${OPENGL_TARGETS})
+endif()
+
 # Note - libdm_deps is defined by ${BRLCAD_SOURCE_DIR}/src/source_dirs.cmake
 brlcad_addlib(libdm "${LIBDM_SRCS}" "" "${DM_LOCAL_INCLUDE_DIRS}"
   PUBLIC_LIBS ${LIBDM_PUBLIC_LIBS}
-  PRIVATE_LIBS PNG::PNG ${WINSOCK_LIB}
-  UNITY_BUILD_SKIP dm_init.cpp faceplate.c view.c
+  PRIVATE_LIBS PNG::PNG ${WINSOCK_LIB} ${LIBDM_PRIVATE_LIBS}
+  UNITY_BUILD_SKIP dm_init.cpp fb_window.cpp faceplate.c view.c ${DM_GL_IMPLEMENTATION_SRCS} dm-extgl.cpp
 )
 set_target_properties(libdm PROPERTIES
   VERSION 20.0.1
@@ -76,33 +91,6 @@ if(TARGET profont_ProFont_ttf_cp)
   add_dependencies(libdm profont_ProFont_ttf_cp)
 endif()
 
-# Many of the backends use the same OpenGL drawing logic for much of their
-# functionality. If OpenGL support is available, encapsulate the common
-# elements of this logic in a libdmgl library used by those plugins.
-set(LIBDMGL_SRCS
-  dm-gl.c
-  dm-gl_lod.cpp
-  dm-extgl.cpp
-)
-
-if(BRLCAD_ENABLE_OPENGL AND OPENGL_TARGETS)
-  set(_libdmgl_private_libs
-    libdm
-    libbn
-    libbu
-    ${OPENGL_TARGETS}
-  )
-
-  message("OPENGL_TARGETS: ${OPENGL_TARGETS}")
-
-  brlcad_addlib(libdmgl "${LIBDMGL_SRCS}" "" "${DM_LOCAL_INCLUDE_DIRS}"
-    PRIVATE_LIBS ${_libdmgl_private_libs}
-  )
-  set_target_properties(libdmgl PROPERTIES
-    VERSION 20.0.1
-    SOVERSION 20
-  )
-endif()
 
 add_custom_command(
   OUTPUT "${CMAKE_BINARY_DIR}/dm_plugins.sentinel"
@@ -112,7 +100,7 @@ add_custom_target(dm_plugins_sentinel DEPENDS "${CMAKE_BINARY_DIR}/dm_plugins.se
 set_target_properties(dm_plugins_sentinel PROPERTIES FOLDER "BRL-CAD Plugins/dm")
 
 # BACKEND and FRAMEBUFFER name the interface objects for built-in registration.
-# PLUGIN_ONLY retains shared-library isolation for OpenGL and Qt backends.
+# PLUGIN_ONLY retains isolation for alternate GL providers.
 function(dm_plugin_library name)
   cmake_parse_arguments(DMPL "PLUGIN_ONLY" "BACKEND;FRAMEBUFFER" "LIBS;INCLUDES;SYSTEM_INCLUDES;DEFINITIONS;PLUGIN_SOURCES" ${ARGN})
   set(backend_sources ${DMPL_UNPARSED_ARGUMENTS})
@@ -129,7 +117,12 @@ function(dm_plugin_library name)
       set_property(GLOBAL APPEND PROPERTY DM_BUILTIN_FRAMEBUFFERS ${DMPL_FRAMEBUFFER})
     endif()
 
-    list(TRANSFORM backend_sources PREPEND "${CMAKE_CURRENT_SOURCE_DIR}/")
+    set(absolute_sources)
+    foreach(source ${backend_sources})
+      get_filename_component(source "${source}" ABSOLUTE BASE_DIR "${CMAKE_CURRENT_SOURCE_DIR}")
+      list(APPEND absolute_sources "${source}")
+    endforeach()
+    set(backend_sources ${absolute_sources})
     # These files compile in libdm's directory, so keep backend definitions
     # and local include paths on the sources and skip unity batches.
     set_source_files_properties(${backend_sources} TARGET_DIRECTORY libdm
@@ -158,9 +151,8 @@ function(dm_plugin_library name)
         target_link_libraries(${dm_target} PRIVATE ${backend_static_libs})
       elseif(dm_target STREQUAL "libdm-brlcad-obj")
         brlcad_filter_aggregate_deps(backend_aggregate_libs ${DMPL_LIBS})
-        brlcad_aggregate_dep_compile_definitions(backend_aggregate_defs ${DMPL_LIBS})
+        brlcad_aggregate_dep_usage_requirements(${dm_target} ${DMPL_LIBS})
         target_link_libraries(${dm_target} PRIVATE ${backend_aggregate_libs})
-        target_compile_definitions(${dm_target} PRIVATE ${backend_aggregate_defs})
       else()
         target_link_libraries(${dm_target} PRIVATE ${DMPL_LIBS})
       endif()
@@ -229,12 +221,15 @@ set(
   README
   TODO
   dm-gl.c
+  dm-gl-common.c
+  dm-gl_lod.cpp
   dm_builtin.h.in
   dm-gl.h
   dm-extgl.cpp
   if_TEMPLATE.c
   null/dm-Null.h
   include/backends.h
+  include/fb_window.h
   include/private.h
   include/calltable.h
   include/gl_text.h
