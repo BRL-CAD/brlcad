@@ -39,6 +39,9 @@
 #ifdef HAVE_SYS_TYPES_H
 #  include <sys/types.h>
 #endif
+#ifdef HAVE_SYS_WAIT_H
+#  include <sys/wait.h>
+#endif
 
 #include "bio.h"
 #include "bresource.h"
@@ -1504,9 +1507,15 @@ _ged_editit(struct ged *gedp, const char *editstring, const char *filename)
     /* wait for the editor to terminate */
     while ((xpid = wait(&status)) >= 0) {
 	if (xpid == pid) {
+#ifdef HAVE_SYS_WAIT_H
+	    if (!WIFEXITED(status) || WEXITSTATUS(status) != 0)
+		ret = 0;
+#endif
 	    break;
 	}
     }
+    if (xpid < 0)
+	ret = 0;
 #endif
 
 #if defined(SIGINT) && defined(SIGQUIT)
