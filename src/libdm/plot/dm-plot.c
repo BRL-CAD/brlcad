@@ -851,7 +851,7 @@ struct dm_impl dm_plot_impl = {
     0,
     0,
     1.0, /* aspect ratio */
-    NULL,
+    0.0,
     {0, 0},
     NULL,
     NULL,

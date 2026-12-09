@@ -51,7 +51,7 @@ main(int UNUSED(argc), char **argv)
     struct dm *dmp = dm_open(&view, NULL, "swrast", 3, options);
     check(dmp != NULL, "Built-in OSMesa renderer unavailable");
     view.dmp = dmp;
-    dm_set_vp(dmp, &view.gv_scale);
+    dm_set_view_scale(dmp, view.gv_scale);
     auto *line = bv_obj_get(&view, BV_LOCAL_OBJS | BV_DB_OBJS);
     line->s_os->s_dmode = 0;
     line->s_iflag = DOWN;

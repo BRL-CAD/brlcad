@@ -28,7 +28,6 @@
 
 #include <stdlib.h>
 #include <stdio.h>
-#include <math.h>
 #include <string.h>
 #include "vmath.h"
 #include "bu.h"
@@ -40,6 +39,9 @@
 
 
 #define ENABLE_POINT_SMOOTH 1
+/* Preserve the established depth-cue profile while centralizing its setup. */
+#define GL_FOG_DENSITY_FACTOR 0.5
+#define GL_FOG_END_FACTOR 2.2
 
 
 /* these are from /usr/include/gl.h could be device dependent */
@@ -369,10 +371,48 @@ gl_bind_texture(struct dm *dmp, const struct bv_texture *image)
  * Load a new transformation matrix.  This will be followed by
  * many calls to gl_draw().
  */
+static void
+gl_adaptive_zclip_update(struct dm *dmp)
+{
+    struct gl_vars *mvars = (struct gl_vars *)dmp->i->m_vars;
+    if (!mvars->adaptive_zclip || mvars->zclipping_on)
+	return;
+
+    fastf_t depth = dm_get_view_scale(dmp) * mvars->adaptive_zclip_factor;
+    if (depth < mvars->adaptive_zclip_min)
+	depth = mvars->adaptive_zclip_min;
+    if (depth > mvars->adaptive_zclip_max)
+	depth = mvars->adaptive_zclip_max;
+
+    if (NEAR_EQUAL(dmp->i->dm_clipmin[2], -depth, SMALL_FASTF) &&
+	NEAR_EQUAL(dmp->i->dm_clipmax[2], depth, SMALL_FASTF))
+	return;
+
+    fastf_t bounds[6] = {
+	dmp->i->dm_clipmin[0], dmp->i->dm_clipmax[0],
+	dmp->i->dm_clipmin[1], dmp->i->dm_clipmax[1],
+	-depth, depth
+    };
+    (void)dm_set_win_bounds(dmp, bounds);
+}
+
+static void
+gl_fog_update(struct dm *dmp)
+{
+    struct gl_vars *mvars = (struct gl_vars *)dmp->i->m_vars;
+    const fastf_t view_scale = dm_get_view_scale(dmp);
+    glFogf(GL_FOG_END, GL_FOG_END_FACTOR * view_scale);
+    glFogf(GL_FOG_DENSITY, GL_FOG_DENSITY_FACTOR * mvars->fogdensity /
+	view_scale);
+    glFogi(GL_FOG_MODE, dmp->i->dm_perspective ? GL_EXP : GL_LINEAR);
+}
+
 int gl_loadMatrix(struct dm *dmp, fastf_t *mat, int which_eye)
 {
     fastf_t *mptr;
     GLfloat gtmat[16];
+    gl_adaptive_zclip_update(dmp);
+    gl_fog_update(dmp);
 
     gl_debug_print(dmp, "gl_loadMatrix", dmp->i->dm_debugLevel);
     if (dmp->i->dm_debugLevel == 3) {
@@ -895,8 +935,6 @@ int gl_hud_end(struct dm *dmp)
 {
     struct gl_vars *mvars = (struct gl_vars *)dmp->i->m_vars;
 
-    GLfloat fogdepth;
-
     gl_debug_print(dmp, "gl_hud_end", dmp->i->dm_debugLevel);
     if (dmp->i->dm_debugLevel > 3) {
 	struct bu_vls msg = BU_VLS_INIT_ZERO;
@@ -913,13 +951,7 @@ int gl_hud_end(struct dm *dmp)
 	mvars->i.faceFlag = 0;
 	if (mvars->cueing_on) {
 	    glEnable(GL_FOG);
-	    /*XXX Need to do something with Viewscale */
-	    fogdepth = 2.2 * (*dmp->i->dm_vp); /* 2.2 is heuristic */
-	    glFogf(GL_FOG_END, fogdepth);
-	    fogdepth = (GLfloat) (0.5*mvars->fogdensity/
-		    (*dmp->i->dm_vp));
-	    glFogf(GL_FOG_DENSITY, fogdepth);
-	    glFogi(GL_FOG_MODE, dmp->i->dm_perspective ? GL_EXP : GL_LINEAR);
+	    gl_fog_update(dmp);
 	}
 	if (mvars->lighting_on) {
 	    glEnable(GL_LIGHTING);

@@ -40,8 +40,6 @@ extern "C" {
 
 #include "include/private.h"
 
-#define VIEWFACTOR (1.0 / (*dmp->i->dm_vp))
-
 struct extgl_vars {
     struct dm_extgl_context host;
     void (*release)(void *data);
@@ -387,7 +385,6 @@ dm_gl_create(const struct dm *backend, const struct dm_extgl_context *host,
     dmp->i->dm_get_internal(dmp);
     glvars = (struct gl_vars *)dmp->i->m_vars;
     glvars_init(dmp);
-    dmp->i->dm_vp = &glvars->i.default_viewscale;
 
     bu_vls_init(&dmp->i->dm_pathName);
     bu_vls_init(&dmp->i->dm_tkName);
@@ -484,7 +481,7 @@ dm_gl_initialize(struct dm *dmp)
     glFogf(GL_FOG_START, 0.0);
     glFogf(GL_FOG_END, 2.0);
     glFogfv(GL_FOG_COLOR, background);
-    glFogf(GL_FOG_DENSITY, VIEWFACTOR);
+    glFogf(GL_FOG_DENSITY, 1.0 / dm_get_view_scale(dmp));
 
     glMatrixMode(GL_PROJECTION);
     glLoadIdentity();

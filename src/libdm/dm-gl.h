@@ -175,7 +175,6 @@ struct gl_internal_vars {
     GLdouble faceplate_mat[16];
     GLclampf r1, g1, b1, r2, g2, b2;
 
-    fastf_t default_viewscale;
     double xlim_view;  /* args for glOrtho*/
     double ylim_view;
 

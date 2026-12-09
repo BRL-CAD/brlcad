@@ -63,6 +63,7 @@ dozoom(struct mged_state *s, int which_eye)
 
     s->mged_curr_dm->dm_ndrawn = 0;
     inv_viewsize = view_state->vs_gvp->gv_isize;
+    dm_set_view_scale(DMP, view_state->vs_gvp->gv_scale);
 
     /*
      * Draw all solids not involved in an edit.

@@ -201,6 +201,7 @@ go_draw_dlist(struct bview *gdvp)
 void
 go_draw(struct bview *gdvp)
 {
+    dm_set_view_scale((struct dm *)gdvp->dmp, gdvp->gv_scale);
     (void)dm_loadmatrix((struct dm *)gdvp->dmp, gdvp->gv_model2view, 0);
 
     if (SMALL_FASTF < gdvp->gv_perspective)

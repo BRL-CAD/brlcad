@@ -150,9 +150,6 @@ void QgSW::paintEvent(QPaintEvent *e)
 	fastf_t windowbounds[6] = { -1, 1, -1, 1, QTSW_ZMIN, QTSW_ZMAX };
 	dm_set_win_bounds(dmp, windowbounds);
 
-	// Associate the view scale with the dmp
-	dm_set_vp(dmp, &v->gv_scale);
-
 	// Let the view know it has an associated dm.
 	v->dmp = dmp;
 
@@ -429,7 +426,6 @@ void QgSW::get_viewport_image(QImage &img)
 	dm_set_zbuffer(dmp, 1);
 	fastf_t windowbounds[6] = { -1, 1, -1, 1, QTSW_ZMIN, QTSW_ZMAX };
 	dm_set_win_bounds(dmp, windowbounds);
-	dm_set_vp(dmp, &v->gv_scale);
 	v->dmp = dmp;
 	v->gv_width  = dm_get_width(dmp);
 	v->gv_height = dm_get_height(dmp);

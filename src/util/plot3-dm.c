@@ -207,6 +207,7 @@ refresh(void) {
     struct plot_list *plp;
 
     dm_draw_begin(dmp);
+    dm_set_view_scale(dmp, Viewscale);
     dm_loadmatrix(dmp, model2view, 0);
 
     for (BU_LIST_FOR(plp, plot_list, &HeadPlot.l)) {

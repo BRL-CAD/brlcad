@@ -150,7 +150,7 @@ struct dm_impl {
     int dm_lineWidth;
     int dm_lineStyle;
     fastf_t dm_aspect;
-    fastf_t *dm_vp;		/**< @brief (FIXME: ogl still depends on this) Viewscale pointer */
+    fastf_t dm_view_scale;	/**< @brief model-space half-width represented by the viewport */
     struct dm_vars dm_vars;	/**< @brief display manager dependent variables */
     void *m_vars;
     void *p_vars;

@@ -449,7 +449,6 @@ main(int argc, const char **argv)
     dm_set_win_bounds(display, bounds);
     view->gv_width = dm_get_width(display);
     view->gv_height = dm_get_height(display);
-    dm_set_vp(display, &view->gv_scale);
     view->gv_base2local = gedp->dbip->dbi_base2local;
     view->gv_local2base = gedp->dbip->dbi_local2base;
 

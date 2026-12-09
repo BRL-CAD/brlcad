@@ -36,7 +36,7 @@
 void glvars_init(struct dm *dmp)
 {
     struct gl_vars *mvars = (struct gl_vars *)dmp->i->m_vars;
-    mvars->i.default_viewscale = 1000.0;
+    dmp->i->dm_view_scale = 1000.0;
     mvars->i.xlim_view = 1.0;
     mvars->i.ylim_view = 1.0;
     mvars->i.amb_three[0] = 0.3;
@@ -62,39 +62,6 @@ void glvars_init(struct dm *dmp)
     mvars->adaptive_zclip_factor = 2.0;
     mvars->adaptive_zclip_min = 100.0;
     mvars->adaptive_zclip_max = 5000.0;
-}
-
-static void
-gl_adaptive_zclip_update(struct dm *dmp)
-{
-    struct gl_vars *mvars = (struct gl_vars *)dmp->i->m_vars;
-    if (!mvars || !mvars->adaptive_zclip || mvars->zclipping_on)
-        return;
-    if (!dmp->i->dm_vp)
-        return;
-
-    fastf_t scale = *(dmp->i->dm_vp);
-    if (scale < 0.0)
-        scale = -scale;
-    if (scale < SMALL_FASTF)
-        scale = 1.0;
-
-    fastf_t z = scale * mvars->adaptive_zclip_factor;
-    if (z < mvars->adaptive_zclip_min)
-        z = mvars->adaptive_zclip_min;
-    if (z > mvars->adaptive_zclip_max)
-        z = mvars->adaptive_zclip_max;
-
-    if (NEAR_EQUAL(dmp->i->dm_clipmin[2], -z, SMALL_FASTF) &&
-        NEAR_EQUAL(dmp->i->dm_clipmax[2], z, SMALL_FASTF))
-        return;
-
-    fastf_t bounds[6] = {
-        dmp->i->dm_clipmin[0], dmp->i->dm_clipmax[0],
-        dmp->i->dm_clipmin[1], dmp->i->dm_clipmax[1],
-        -z, z
-    };
-    (void)dm_set_win_bounds(dmp, bounds);
 }
 
 int gl_setBGColor(struct dm *dmp,
@@ -144,8 +111,6 @@ int gl_drawBegin(struct dm *dmp)
     if (dm_make_current(dmp) != BRLCAD_OK) {
 	return BRLCAD_ERROR;
     }
-
-    gl_adaptive_zclip_update(dmp);
 
     /* clear back buffer */
     if (!dmp->i->dm_clearBufferAfter && mvars->doublebuffer) {

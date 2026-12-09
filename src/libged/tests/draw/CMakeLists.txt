@@ -32,6 +32,7 @@ set(quad_test_ctrls quad_00.apng quad_01.apng quad_02.apng quad_03.apng)
 set(aet_test_srcs aet.cpp)
 set(aet_test_ctrls aet_00.apng aet_01.apng aet_02.apng aet_03.apng)
 set(texture_test_srcs texture.cpp)
+set(fog_test_srcs fog.cpp)
 
 if(TARGET libdm)
   set(draw_test_libs libged libdm PNG::PNG ZLIB::ZLIB Threads::Threads)
@@ -66,6 +67,11 @@ if(TARGET libdm)
   distclean(${CMAKE_CURRENT_BINARY_DIR}/moss_lod_tmp.g)
 
   if(TARGET dm-swrast OR LIBDM_STATIC_CORE)
+    brlcad_addexec(ged_test_draw_fog "${fog_test_srcs}" "libged;libdm;libwdb" TEST)
+    ged_draw_test_dependencies(ged_test_draw_fog ${draw_test_deps})
+    brlcad_add_test(NAME ged_test_drawing_fog COMMAND ged_test_draw_fog)
+    set_property(TEST ged_test_drawing_fog APPEND PROPERTY ENVIRONMENT BRLCAD_ROOT=${CMAKE_BINARY_DIR})
+
     brlcad_addexec(ged_test_draw_texture "${texture_test_srcs}" "libged;libdm;libwdb" TEST)
     ged_draw_test_dependencies(ged_test_draw_texture ${draw_test_deps})
     brlcad_add_test(NAME ged_test_drawing_texture COMMAND ged_test_draw_texture)
@@ -115,6 +121,7 @@ cmakefiles(
   ${aet_test_srcs}
   ${aet_test_ctrls}
   ${texture_test_srcs}
+  ${fog_test_srcs}
 )
 
 cmakefiles(CMakeLists.txt)

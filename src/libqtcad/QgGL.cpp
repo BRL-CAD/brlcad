@@ -124,9 +124,6 @@ void QgGL::paintGL()
 	dm_set_win_bounds(dmp, windowbounds);
 
 	if (v) {
-	    // Associate the view scale with the dmp
-	    dm_set_vp(dmp, &v->gv_scale);
-
 	    // Let the view know it now has an associated display manager
 	    v->dmp = dmp;
 
