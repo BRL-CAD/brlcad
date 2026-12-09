@@ -33,15 +33,31 @@
 #include "bu/str.h"
 #include "bv.h"
 #include "dm.h"
+#include "framebuffer_contract.h"
 
 static const int display_unavailable = 77;
-static const int image_size = 64;
+#ifdef _WIN32
+/* Decorated Windows toplevels enforce a client width near 120 pixels. */
+static const int default_image_size = 128;
+#else
+static const int default_image_size = 64;
+#endif
 
 static void
 check(bool success, const char *message)
 {
     if (!success)
 	bu_exit(1, "%s\n", message);
+}
+
+static void
+check_size(struct dm *dmp, int expected)
+{
+    const int width = dm_get_width(dmp);
+    const int height = dm_get_height(dmp);
+    if (width != expected || height != expected)
+	bu_exit(1, "Requested %dx%d framebuffer, got %dx%d\n",
+	    expected, expected, width, height);
 }
 
 static void
@@ -95,6 +111,7 @@ main(int argc, char **argv)
     bu_setprogname(argv[0]);
     if (argc != 2)
 	return 1;
+    const int image_size = default_image_size;
     bu_setenv("BRLCAD_NO_PLUGIN_SCAN", "1", 1);
     Tcl_FindExecutable(argv[0]);
     Tcl_Interp *interp = Tcl_CreateInterp();
@@ -119,6 +136,19 @@ main(int argc, char **argv)
     check(Tcl_Eval(interp, bu_vls_cstr(&command)) == TCL_OK, "Tk parent creation failed");
     bu_vls_free(&command);
     const std::string requested_size = std::to_string(image_size);
+    if (BU_STR_EQUAL(argv[1], "tkswrast")) {
+	struct bview failed_view;
+	bv_init(&failed_view, NULL);
+	const char *missing_parent_args[] = {
+	    "attach", "-n", ".missing.child", "-t", "0",
+	    "-s", requested_size.c_str()
+	};
+	struct dm *failed = dm_open(&failed_view, interp, argv[1],
+	    sizeof(missing_parent_args) / sizeof(missing_parent_args[0]),
+	    missing_parent_args);
+	check(failed == NULL, "Backend accepted a missing Tk parent");
+	bv_free(&failed_view);
+    }
     struct bview first_view, second_view;
     bv_init(&first_view, NULL);
     bv_init(&second_view, NULL);
@@ -129,8 +159,7 @@ main(int argc, char **argv)
 	check(BU_STR_EQUAL(Tcl_GetVar(interp, "initialized_path", TCL_GLOBAL_ONLY), ".first"), "Tk initializer was not preserved");
     check(Tcl_Eval(interp, "raise .first; update") == TCL_OK, "Tk toplevel update failed");
     check(dm_configure_win(first, 1) == BRLCAD_OK, "Toplevel configure failed");
-    check(dm_get_width(first) == image_size && dm_get_height(first) == image_size,
-	"Requested framebuffer dimensions were not preserved");
+    check_size(first, image_size);
     render(first, 0);
     const char *second_args[] = {"attach", "-n", ".host.second", "-t", "0", "-s", requested_size.c_str()};
     struct dm *second = dm_open(&second_view, interp, argv[1], sizeof(second_args) / sizeof(second_args[0]), second_args);
@@ -140,6 +169,8 @@ main(int argc, char **argv)
     render(second, 0);
     struct fb *framebuffer = dm_get_fb(second);
     check(framebuffer != NULL, "Embedded framebuffer could not attach");
+    exercise_framebuffer_contract(framebuffer, image_size * 2, image_size);
+    exercise_framebuffer_resize_contract(framebuffer, image_size * 2, image_size);
     bu_vls_printf(&command, ".host configure -width %d -height %d; update", image_size * 3, image_size * 2);
     check(Tcl_Eval(interp, bu_vls_cstr(&command)) == TCL_OK, "Embedded resize failed");
     bu_vls_free(&command);
@@ -149,13 +180,7 @@ main(int argc, char **argv)
     check(fb_getwidth(framebuffer) == dm_get_width(second) && fb_getheight(framebuffer) == dm_get_height(second),
 	"Attached framebuffer did not follow drawable resize");
     render(second, 0);
-    if (BU_STR_EQUAL(argv[1], "ogl")) {
-	FILE *output = bu_temp_file(NULL, 0);
-	check(output != NULL, "Screenshot temporary file failed");
-	check(dm_write_image(NULL, output, second) == BRLCAD_OK && ftell(output) > 0,
-	    "Native screenshot writer failed");
-	fclose(output);
-    }
+    exercise_screenshot_contract(second);
 
     if (!BU_STR_EQUAL(argv[1], "tkswrast")) {
 	check(dm_make_current(first) == BRLCAD_OK, "Source context activation failed");

@@ -222,6 +222,7 @@ set(
   TODO
   dm-gl.c
   dm-gl-common.c
+  fb-gl.cpp
   dm-gl_lod.cpp
   dm_builtin.h.in
   dm-gl.h

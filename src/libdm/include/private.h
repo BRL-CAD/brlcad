@@ -186,6 +186,22 @@ struct fb_mem_platform_data {
 DM_EXPORT extern int fb_sim_writerect(struct fb *ifp, int xmin, int ymin, int _width, int _height, const unsigned char *pp);
 DM_EXPORT extern int fb_sim_bwwriterect(struct fb *ifp, int xmin, int ymin, int _width, int _height, const unsigned char *pp);
 
+DM_EXPORT extern void fb_store_clear(struct fb *ifp, int scanline_width, const unsigned char *pixel);
+DM_EXPORT extern int fb_store_size(size_t *pixel_size, size_t *storage_size, int scanline_width, int height);
+DM_EXPORT extern int fb_store_create(char **storage, size_t *pixel_size, int scanline_width, int height);
+DM_EXPORT extern int fb_store_allocate(struct fb *ifp, int scanline_width, int height);
+DM_EXPORT extern ssize_t fb_store_read(struct fb *ifp, int scanline_width, int x, int y, unsigned char *pixels, size_t count);
+DM_EXPORT extern ssize_t fb_store_write(struct fb *ifp, int scanline_width, int x, int y, const unsigned char *pixels, size_t count);
+DM_EXPORT extern int fb_store_writerect(struct fb *ifp, int scanline_width, int xmin, int ymin, int width, int height, const unsigned char *pixels, int monochrome);
+DM_EXPORT extern int fb_store_view(struct fb *ifp, int xcenter, int ycenter, int xzoom, int yzoom);
+DM_EXPORT extern void fb_store_clipper(struct fb *ifp, int viewport_width, int viewport_height, int pixel_width, int pixel_height, struct fb_clip *clip);
+DM_EXPORT extern void fb_store_colormap_init(struct fb *ifp);
+DM_EXPORT extern int fb_store_colormap_read(struct fb *ifp, ColorMap *cmap);
+DM_EXPORT extern int fb_store_colormap_write(struct fb *ifp, const ColorMap *cmap, short *nonlinear);
+DM_EXPORT extern int fb_store_colormap_is_linear(const struct fb *ifp);
+DM_EXPORT extern int fb_store_refresh_rect(int *x, int *y, int *width, int *height);
+DM_EXPORT extern int fb_store_scanline_count(const struct fb *ifp, int x, size_t count);
+
 __END_DECLS
 
 /************************************************/

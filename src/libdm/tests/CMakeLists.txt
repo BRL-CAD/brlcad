@@ -6,15 +6,17 @@ if(LIBDM_STATIC_CORE)
       set(provider_library libdm)
     endif()
     if(TARGET ${provider_library})
-      brlcad_addexec(test_dm_${variant}_gl_provider gl_provider.cpp "${provider_library}" TEST)
+      brlcad_addexec(test_dm_${variant}_gl_provider gl_provider.cpp "${provider_library};libicv" TEST)
       brlcad_add_test(NAME dm_${variant}_gl_provider COMMAND test_dm_${variant}_gl_provider)
       set_tests_properties(dm_${variant}_gl_provider PROPERTIES
         ENVIRONMENT "BRLCAD_ROOT=${CMAKE_BINARY_DIR}" TIMEOUT 30)
+      brlcad_addexec(test_dm_${variant}_fb_store fb_store.cpp "${provider_library}" TEST)
+      brlcad_add_test(NAME dm_${variant}_fb_store COMMAND test_dm_${variant}_fb_store)
     endif()
   endforeach()
   function(dm_add_aggregate_provider_test)
     if(TARGET libbrlcad)
-      brlcad_addexec(test_dm_aggregate_gl_provider "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/gl_provider.cpp" "libbrlcad" TEST)
+      brlcad_addexec(test_dm_aggregate_gl_provider "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/gl_provider.cpp" "libbrlcad;libicv" TEST)
       brlcad_add_test(NAME dm_aggregate_gl_provider COMMAND test_dm_aggregate_gl_provider)
       set_tests_properties(dm_aggregate_gl_provider PROPERTIES
         ENVIRONMENT "BRLCAD_ROOT=${CMAKE_BINARY_DIR}" TIMEOUT 30)
@@ -116,11 +118,11 @@ if(BRLCAD_ENABLE_TK)
   find_package_tcl(TCL)
 endif()
 if(BRLCAD_ENABLE_TK AND TCL_FOUND AND TK_FOUND)
-  brlcad_addexec(test_dm_tk_gl tk_gl.cpp "libdm;${TCL_LIBRARY};${TK_LIBRARY}" TEST)
+  brlcad_addexec(test_dm_tk_gl tk_gl.cpp "libdm;libicv;${TCL_LIBRARY};${TK_LIBRARY}" TEST)
   if(TARGET test_dm_tk_gl)
     set(tk_gl_targets test_dm_tk_gl)
     if(LIBDM_STATIC_CORE AND TARGET libdm-static)
-      brlcad_addexec(test_dm_static_tk_gl tk_gl.cpp "libdm-static;${TCL_LIBRARY};${TK_LIBRARY}" TEST)
+      brlcad_addexec(test_dm_static_tk_gl tk_gl.cpp "libdm-static;libicv;${TCL_LIBRARY};${TK_LIBRARY}" TEST)
       if(TARGET test_dm_static_tk_gl)
         target_compile_definitions(test_dm_static_tk_gl PRIVATE DM_TEST_STATIC_NATIVE)
         list(APPEND tk_gl_targets test_dm_static_tk_gl)
@@ -189,6 +191,8 @@ brlcad_add_test(NAME dm_fb_disk_fd COMMAND test_fb_disk_fd)
 cmakefiles(CMakeLists.txt)
 cmakefiles(
   dm_test.c
+  fb_store.cpp
+  framebuffer_contract.h
   gl_provider.cpp
   window_provider.cpp
   tk_gl.cpp

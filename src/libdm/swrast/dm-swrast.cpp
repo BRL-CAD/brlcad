@@ -197,15 +197,6 @@ swrast_open(void *context, void *UNUSED(interp), int argc, const char **argv)
     return dmp;
 }
 
-void
-swrast_detach_fb(struct dm *dmp, struct fb *fbp)
-{
-    if (dmp && dmp->i->fbp == fbp) {
-	dmp->i->fbp = FB_NULL;
-	dm_gl_own_fb(dmp);
-    }
-}
-
 static int
 swrast_open_fb(struct dm *dmp)
 {

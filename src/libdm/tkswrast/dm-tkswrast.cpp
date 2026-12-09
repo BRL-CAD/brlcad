@@ -88,6 +88,31 @@ tkswrast_log(const char *fmt, ...)
     fflush(lfp);
 }
 
+static int
+tkswrast_create_toplevel(Tcl_Interp *interp, const char *path, const char *screen)
+{
+    Tcl_Obj *command = Tcl_NewListObj(0, NULL);
+    Tcl_IncrRefCount(command);
+    Tcl_ListObjAppendElement(interp, command, Tcl_NewStringObj("toplevel", -1));
+    Tcl_ListObjAppendElement(interp, command, Tcl_NewStringObj(path, -1));
+    Tcl_ListObjAppendElement(interp, command, Tcl_NewStringObj("-screen", -1));
+    Tcl_ListObjAppendElement(interp, command, Tcl_NewStringObj(screen, -1));
+    int result = Tcl_EvalObjEx(interp, command, TCL_EVAL_DIRECT);
+    Tcl_DecrRefCount(command);
+    return result;
+}
+
+static void
+tkswrast_destroy_path(Tcl_Interp *interp, const char *path)
+{
+    Tcl_Obj *command = Tcl_NewListObj(0, NULL);
+    Tcl_IncrRefCount(command);
+    Tcl_ListObjAppendElement(interp, command, Tcl_NewStringObj("destroy", -1));
+    Tcl_ListObjAppendElement(interp, command, Tcl_NewStringObj(path, -1));
+    (void)Tcl_EvalObjEx(interp, command, TCL_EVAL_DIRECT);
+    Tcl_DecrRefCount(command);
+}
+
 static unsigned long
 tkswrast_black_pixel(Tk_Window tkwin)
 {
@@ -476,8 +501,16 @@ tkswrast_open(void *ctx, void *vinterp, int argc, const char **argv)
 
     char *cp = strrchr(bu_vls_addr(&dmp->i->dm_pathName), '.');
     if (dmp->i->dm_top) {
-	tv->xtkwin = Tk_CreateWindowFromPath(interp, tkwin,
-		bu_vls_addr(&dmp->i->dm_pathName), bu_vls_addr(&dmp->i->dm_dName));
+	if (tkswrast_create_toplevel(interp, bu_vls_addr(&dmp->i->dm_pathName),
+		bu_vls_addr(&dmp->i->dm_dName)) != TCL_OK) {
+	    bu_vls_free(&tv->photo_name);
+	    bu_vls_free(&tv->label_path);
+	    bu_free(tv, "tkswrast vars");
+	    dm_close(dmp);
+	    return DM_NULL;
+	}
+	tv->xtkwin = Tk_NameToWindow(interp,
+		bu_vls_addr(&dmp->i->dm_pathName), tkwin);
 	tv->top = tv->xtkwin;
     } else {
 	if (!cp || cp == bu_vls_addr(&dmp->i->dm_pathName)) {
@@ -492,7 +525,8 @@ tkswrast_open(void *ctx, void *vinterp, int argc, const char **argv)
 	    bu_vls_free(&top_vls);
 	    cp++;
 	}
-	tv->xtkwin = Tk_CreateWindow(interp, tv->top, cp, (char *)NULL);
+	if (tv->top)
+	    tv->xtkwin = Tk_CreateWindow(interp, tv->top, cp, (char *)NULL);
     }
 
     if (tkswrast_debug()) {
@@ -502,6 +536,10 @@ tkswrast_open(void *ctx, void *vinterp, int argc, const char **argv)
     tkswrast_log_startup_windows(dmp, "open-precreate");
 
     if (!tv->xtkwin) {
+	if (dmp->i->dm_top)
+	    tkswrast_destroy_path(interp, bu_vls_addr(&dmp->i->dm_pathName));
+	bu_vls_free(&tv->photo_name);
+	bu_vls_free(&tv->label_path);
 	bu_free(tv, "tkswrast vars");
 	dm_close(dmp);
 	return DM_NULL;
