@@ -147,7 +147,9 @@ brlcad_add_test(NAME rt_cache_serial_multiple_different_objects COMMAND rt_cache
 brlcad_add_test(NAME rt_cache_parallel_multiple_different_objects  COMMAND rt_cache 6 10)
 brlcad_add_test(NAME rt_cache_parallel_multiple_different_objects_hierarchy_1  COMMAND rt_cache 7 10)
 brlcad_add_test(NAME rt_cache_empty_entry_recovery COMMAND rt_cache 8 10)
-set_tests_properties(rt_cache_empty_entry_recovery PROPERTIES TIMEOUT 30)
+if(TEST rt_cache_empty_entry_recovery)
+  set_tests_properties(rt_cache_empty_entry_recovery PROPERTIES TIMEOUT 30)
+endif()
 
 # lod testing
 brlcad_addexec(rt_lod lod.c "librt;libbg;${M_LIBRARY}" TEST)
@@ -155,9 +157,11 @@ brlcad_addexec(rt_lod lod.c "librt;libbg;${M_LIBRARY}" TEST)
 # VDS vertex tree construction and traversal.  Compile the private VDS
 # implementation into the test because its symbols are not part of librt's ABI.
 brlcad_addexec(rt_vds_tree "vds_tree.c;../vds/vds.c" "libbu;${M_LIBRARY}" TEST)
-target_include_directories(rt_vds_tree PRIVATE
-  ${CMAKE_CURRENT_SOURCE_DIR}/../vds
-)
+if(TARGET rt_vds_tree)
+  target_include_directories(rt_vds_tree PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/../vds
+  )
+endif()
 brlcad_add_test(NAME rt_vds_tree COMMAND rt_vds_tree)
 
 # bv_polygon <-> sketch testing
@@ -181,7 +185,9 @@ brlcad_addexec(rt_bot_split
   "librt;libbg;${M_LIBRARY}"
   TEST
 )
-target_include_directories(rt_bot_split PRIVATE ${BRLCAD_SOURCE_DIR}/src/libbg)
+if(TARGET rt_bot_split)
+  target_include_directories(rt_bot_split PRIVATE ${BRLCAD_SOURCE_DIR}/src/libbg)
+endif()
 brlcad_add_test(NAME rt_bot_split COMMAND rt_bot_split)
 
 brlcad_addexec(rt_ars_inside ars_inside.c "librt;libwdb;libbu;${M_LIBRARY}" TEST)

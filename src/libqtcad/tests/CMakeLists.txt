@@ -48,10 +48,12 @@ if(QTCAD_TEST_QT_TEST)
   )
   add_dependencies(test_qtcad_model_invariants ged_plugins)
   brlcad_add_test(NAME test_qtcad_model_invariants COMMAND test_qtcad_model_invariants)
-  set_property(TEST test_qtcad_model_invariants APPEND PROPERTY ENVIRONMENT
-    BRLCAD_ROOT=${CMAKE_BINARY_DIR}
-    QT_QPA_PLATFORM=offscreen
-  )
+  if(TEST test_qtcad_model_invariants)
+    set_property(TEST test_qtcad_model_invariants APPEND PROPERTY ENVIRONMENT
+      BRLCAD_ROOT=${CMAKE_BINARY_DIR}
+      QT_QPA_PLATFORM=offscreen
+    )
+  endif()
 
   add_executable(test_qtcad_plugin_context ${TEST_QTCAD_PLUGIN_CONTEXT_SRCS})
   set_target_properties(test_qtcad_plugin_context PROPERTIES AUTOMOC ON)
@@ -115,13 +117,15 @@ if(QTCAD_TEST_QT_TEST)
     "-DTEST_EXECUTABLE=$<TARGET_FILE:test_qtcad_plugin_manager>"
     -P "${CMAKE_CURRENT_SOURCE_DIR}/test_qtcad_plugin_manager.cmake"
   )
-  set_property(TEST test_qtcad_plugin_manager APPEND PROPERTY ENVIRONMENT
-    "QTCAD_TEST_PLUGIN_DIR=$<TARGET_FILE_DIR:qtcad_test_plugin_valid>"
-    BRLCAD_ROOT=${CMAKE_BINARY_DIR}
-    QT_QPA_PLATFORM=offscreen
-    QT_DEBUG_PLUGINS=1
-    QT_FORCE_STDERR_LOGGING=1
-  )
+  if(TEST test_qtcad_plugin_manager)
+    set_property(TEST test_qtcad_plugin_manager APPEND PROPERTY ENVIRONMENT
+      "QTCAD_TEST_PLUGIN_DIR=$<TARGET_FILE_DIR:qtcad_test_plugin_valid>"
+      BRLCAD_ROOT=${CMAKE_BINARY_DIR}
+      QT_QPA_PLATFORM=offscreen
+      QT_DEBUG_PLUGINS=1
+      QT_FORCE_STDERR_LOGGING=1
+    )
+  endif()
 endif()
 
 if(TARGET Qt6::Test)
@@ -149,9 +153,11 @@ if(TARGET test_qtcad_widgets)
   set_target_properties(test_qtcad_widgets PROPERTIES AUTOMOC ON)
   target_compile_definitions(test_qtcad_widgets PRIVATE BRLCADBUILD HAVE_CONFIG_H)
   brlcad_add_test(NAME test_qtcad_widgets COMMAND test_qtcad_widgets)
-  set_property(TEST test_qtcad_widgets APPEND PROPERTY ENVIRONMENT
-    QT_QPA_PLATFORM=offscreen
-  )
+  if(TEST test_qtcad_widgets)
+    set_property(TEST test_qtcad_widgets APPEND PROPERTY ENVIRONMENT
+      QT_QPA_PLATFORM=offscreen
+    )
+  endif()
 endif()
 
 if(TARGET Qt6::Test)
@@ -178,10 +184,12 @@ endif()
 if(TARGET test_qtcad_event_player)
   target_compile_definitions(test_qtcad_event_player PRIVATE BRLCADBUILD HAVE_CONFIG_H)
   brlcad_add_test(NAME test_qtcad_event_player COMMAND test_qtcad_event_player)
-  set_property(TEST test_qtcad_event_player APPEND PROPERTY ENVIRONMENT
-    BRLCAD_ROOT=${CMAKE_BINARY_DIR}
-    QT_QPA_PLATFORM=offscreen
-  )
+  if(TEST test_qtcad_event_player)
+    set_property(TEST test_qtcad_event_player APPEND PROPERTY ENVIRONMENT
+      BRLCAD_ROOT=${CMAKE_BINARY_DIR}
+      QT_QPA_PLATFORM=offscreen
+    )
+  endif()
 endif()
 set(QTCAD_API_CONTRACTS_SRCS api_contracts.cpp)
 

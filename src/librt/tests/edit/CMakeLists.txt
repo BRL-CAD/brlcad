@@ -61,8 +61,10 @@ distclean("${CMAKE_CURRENT_BINARY_DIR}/cases.inc")
 
 brlcad_addexec(rt_edit_test "${edit_sources}" "librt;libnmg;libwdb;libbrep;${WINSOCK_LIB}" TEST)
 # The cases have translation-unit-local fixture helpers with shared names.
-set_target_properties(rt_edit_test PROPERTIES UNITY_BUILD OFF)
-target_include_directories(rt_edit_test PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
+if(TARGET rt_edit_test)
+  set_target_properties(rt_edit_test PROPERTIES UNITY_BUILD OFF)
+  target_include_directories(rt_edit_test PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
+endif()
 
 foreach(edit_case IN LISTS edit_cases)
   brlcad_add_test(NAME rt_edit_test_${edit_case} COMMAND rt_edit_test ${edit_case})

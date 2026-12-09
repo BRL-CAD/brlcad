@@ -39,7 +39,9 @@ brlcad_add_test(
   NAME mkbuilding_generate
   COMMAND mkbuilding --force --no-auto-openings -o ${CMAKE_CURRENT_BINARY_DIR}/mkbuilding-test.g
   )
-set_tests_properties(mkbuilding_generate PROPERTIES FIXTURES_SETUP mkbuilding_house_database)
+if(TEST mkbuilding_generate)
+  set_tests_properties(mkbuilding_generate PROPERTIES FIXTURES_SETUP mkbuilding_house_database)
+endif()
 brlcad_add_test(
   NAME mkbuilding_gable_closure
   COMMAND ${CMAKE_COMMAND}
@@ -47,7 +49,9 @@ brlcad_add_test(
     -DBUILDING_DATABASE=${CMAKE_CURRENT_BINARY_DIR}/mkbuilding-test.g
     -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/gable_closure.cmake
   )
-set_tests_properties(mkbuilding_gable_closure PROPERTIES FIXTURES_REQUIRED mkbuilding_house_database)
+if(TEST mkbuilding_gable_closure)
+  set_tests_properties(mkbuilding_gable_closure PROPERTIES FIXTURES_REQUIRED mkbuilding_house_database)
+endif()
 brlcad_add_test(
   NAME mkbuilding_roof_support
   COMMAND ${CMAKE_COMMAND}
@@ -60,7 +64,9 @@ brlcad_add_test(
   NAME mkbuilding_demo_unique_geometry
   COMMAND mkbuilding --force --demo-file ${CMAKE_CURRENT_BINARY_DIR}/mkbuilding-demo-test.g
   )
-set_tests_properties(mkbuilding_demo_unique_geometry PROPERTIES PASS_REGULAR_EXPRESSION "Generated 51 building\\(s\\)")
+if(TEST mkbuilding_demo_unique_geometry)
+  set_tests_properties(mkbuilding_demo_unique_geometry PROPERTIES PASS_REGULAR_EXPRESSION "Generated 51 building\\(s\\)")
+endif()
 
 set(building_test_outputs
   ${CMAKE_CURRENT_BINARY_DIR}/mkbuilding-osm-test.g

@@ -138,7 +138,7 @@ if(@_OPENSSL_FOUND@)
 endif()
 
 
-# Optional deps gated by the build-time feature flags
+# Optional dependencies required by requested components
 set(_brlcad_need_tcl FALSE)
 set(_brlcad_need_qt FALSE)
 if(BRLCAD_FIND_COMPONENTS)
@@ -156,9 +156,9 @@ if(@BRLCAD_HAVE_TCL@ AND _brlcad_need_tcl)
   find_dependency(TCL)
 endif()
 if(@BRLCAD_HAVE_QT@ AND _brlcad_need_qt)
-  find_dependency(Qt6 COMPONENTS Core Gui Widgets OpenGLWidgets QUIET)
+  find_dependency(Qt6 COMPONENTS Core Gui Network Widgets OpenGL OpenGLWidgets QUIET)
   if(NOT Qt6_FOUND)
-    find_dependency(Qt5 COMPONENTS Core Gui Widgets)
+    find_dependency(Qt5 COMPONENTS Core Gui Network Widgets OpenGL)
   endif()
 endif()
 # Built-in X backends can require the Xmin SDK even without OpenGL.

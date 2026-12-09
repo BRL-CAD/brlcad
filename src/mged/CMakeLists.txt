@@ -105,7 +105,9 @@ if(BRLCAD_ENABLE_TCL)
 
   brlcad_addexec(mged_startup_test "tests/mged_startup_test.c;mged_startup.c" libbu TEST)
   set(MGED_STARTUP_TEST_INCLUDE_DIRS "${CMAKE_CURRENT_SOURCE_DIR}")
-  brlcad_include_dirs(mged_startup_test MGED_STARTUP_TEST_INCLUDE_DIRS PRIVATE)
+  if(TARGET mged_startup_test)
+    brlcad_include_dirs(mged_startup_test MGED_STARTUP_TEST_INCLUDE_DIRS PRIVATE)
+  endif()
   brlcad_add_test(NAME mged_startup_modes COMMAND mged_startup_test)
 
   brlcad_add_test(
