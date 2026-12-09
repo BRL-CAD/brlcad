@@ -35,6 +35,7 @@ set(
   extrude.cpp
   info.cpp
   pick.cpp
+  plot.cpp
   remesh.cpp
   repair.cpp
   smooth.cpp

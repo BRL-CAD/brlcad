@@ -27,6 +27,7 @@
 
 #include "common.h"
 
+#include <climits>
 #include <set>
 
 #include "bu/cmd.h"
@@ -39,6 +40,53 @@ struct _ged_bot_iinfo {
     const struct rt_bot_internal *bot;
     const struct bu_cmdtab *cmds;
 };
+
+static int _bot_info_msgs(void *bs, int argc, const char **argv, const char *us, const char *ps);
+
+/* E - unique derived edges */
+extern "C" int
+_bot_cmd_edge_info(void *bs, int argc, const char **argv)
+{
+    const char *usage_string = "bot [options] info <objname> E [[index][index-index]]";
+    const char *purpose_string = "unique edge endpoint vertex indices";
+    if (_bot_info_msgs(bs, argc, argv, usage_string, purpose_string))
+	return BRLCAD_OK;
+
+    argc--; argv++;
+    struct _ged_bot_iinfo *gib = (struct _ged_bot_iinfo *)bs;
+    size_t *edge_vertices = NULL;
+    size_t edge_count = rt_bot_get_edge_list(gib->bot, &edge_vertices);
+    if (edge_count > INT_MAX) {
+	bu_vls_printf(gib->vls, "edge count exceeds supported index range\n");
+	if (edge_vertices)
+	    bu_free(edge_vertices, "BoT edge list");
+	return BRLCAD_ERROR;
+    }
+    std::set<int> elements;
+    if (_bot_face_specifiers(elements, gib->vls, argc, argv) != BRLCAD_OK) {
+	if (edge_vertices)
+	    bu_free(edge_vertices, "BoT edge list");
+	return BRLCAD_ERROR;
+    }
+    if (!elements.size()) {
+	for (size_t i = 0; i < edge_count; i++)
+	    elements.insert((int)i);
+    }
+    for (int edge_index : elements) {
+	if (edge_index < 0 || (size_t)edge_index >= edge_count) {
+	    bu_vls_printf(gib->vls, "edge index %d out of range (0..%zu)\n",
+		edge_index, edge_count ? edge_count - 1 : 0);
+	    if (edge_vertices)
+		bu_free(edge_vertices, "BoT edge list");
+	    return BRLCAD_ERROR;
+	}
+	bu_vls_printf(gib->vls, "E[%d]: V[%zu] -- V[%zu]\n", edge_index,
+	    edge_vertices[edge_index * 2], edge_vertices[edge_index * 2 + 1]);
+    }
+    if (edge_vertices)
+	bu_free(edge_vertices, "BoT edge list");
+    return BRLCAD_OK;
+}
 
 static int
 _bot_info_msgs(void *bs, int argc, const char **argv, const char *us, const char *ps)
@@ -60,7 +108,7 @@ _bot_info_msgs(void *bs, int argc, const char **argv, const char *us, const char
 extern "C" int
 _bot_cmd_vertex_info(void *bs, int argc, const char **argv)
 {
-    const char *usage_string = "bot [options] <objname> info V [[index][index-index]]";
+    const char *usage_string = "bot [options] info <objname> V [[index][index-index]]";
     const char *purpose_string = "3D vertex coordinates and associated normals";
     if (_bot_info_msgs(bs, argc, argv, usage_string, purpose_string)) {
 	return BRLCAD_OK;
@@ -134,7 +182,7 @@ _bot_cmd_vertex_info(void *bs, int argc, const char **argv)
 extern "C" int
 _bot_cmd_face_info(void *bs, int argc, const char **argv)
 {
-    const char *usage_string = "bot [options] <objname> info F [[index][index-index]]";
+    const char *usage_string = "bot [options] info <objname> F [[index][index-index]]";
     const char *purpose_string = "face vertex indices and v1->v2->v3 triangle structure";
     if (_bot_info_msgs(bs, argc, argv, usage_string, purpose_string)) {
 	return BRLCAD_OK;
@@ -187,7 +235,7 @@ _bot_info_help(struct _ged_bot_iinfo *bs, int argc, const char **argv)
 {
     struct _ged_bot_iinfo *gib = (struct _ged_bot_iinfo *)bs;
     if (!argc || !argv) {
-	bu_vls_printf(gib->vls, "bot [options] <objname> info <subcommand> [args]\n");
+	bu_vls_printf(gib->vls, "bot [options] info <objname> <subcommand> [args]\n");
 	bu_vls_printf(gib->vls, "Available subcommands:\n");
 	const struct bu_cmdtab *ctp = NULL;
 	int ret;
@@ -208,6 +256,7 @@ _bot_info_help(struct _ged_bot_iinfo *bs, int argc, const char **argv)
 }
 
 const struct bu_cmdtab _bot_info_cmds[] = {
+    { "E",          _bot_cmd_edge_info},
     { "F",          _bot_cmd_face_info},
     { "V",          _bot_cmd_vertex_info},
     { (char *)NULL, NULL}
@@ -228,6 +277,11 @@ bot_info(struct _ged_bot_info *gb, int argc, const char **argv)
 	/* No subcommand: print summary counts */
 	bu_vls_printf(gib.vls, "vertices:     %zu\n", bot->num_vertices);
 	bu_vls_printf(gib.vls, "faces:        %zu\n", bot->num_faces);
+	size_t *edge_vertices = NULL;
+	size_t edge_count = rt_bot_get_edge_list(bot, &edge_vertices);
+	bu_vls_printf(gib.vls, "edges:        %zu\n", edge_count);
+	if (edge_vertices)
+	    bu_free(edge_vertices, "BoT edge list");
 	bu_vls_printf(gib.vls, "normals:      %zu\n", bot->num_normals);
 	bu_vls_printf(gib.vls, "face normals: %zu\n", bot->num_face_normals);
 	return BRLCAD_OK;

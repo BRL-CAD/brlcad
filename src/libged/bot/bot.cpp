@@ -656,71 +656,6 @@ _bot_cmd_sync(void *bs, int argc, const char **argv)
     return BRLCAD_OK;
 }
 
-static void
-_bot_vlblock_plot(struct ged *gedp, struct bv_vlblock *vbp, const char *sname)
-{
-    struct bview *view = gedp->ged_gvp;
-    if (gedp->new_cmd_forms) {
-	struct bu_vls nroot = BU_VLS_INIT_ZERO;
-	bu_vls_sprintf(&nroot, "bot::%s", sname);
-	bv_vlblock_obj(vbp, view, bu_vls_cstr(&nroot));
-	bu_vls_free(&nroot);
-    } else {
-	_ged_cvt_vlblock_to_solids(gedp, vbp, sname, 0);
-    }
-}
-
-extern "C" int
-_bot_cmd_plot(void *bs, int argc, const char **argv)
-{
-    const char *usage_string = "bot plot <objname> tri_index [tri_index ...]";
-    const char *purpose_string = "Plot specified triangle face(s)";
-    if (_bot_cmd_msgs(bs, argc, argv, usage_string, purpose_string)) {
-	return BRLCAD_OK;
-    }
-
-    argc--; argv++;
-
-    struct _ged_bot_info *gb = (struct _ged_bot_info *)bs;
-    struct bu_color *color = gb->color;
-    struct bv_vlblock *vbp = gb->vbp;
-    struct bu_list *vlfree = gb->vlfree;
-
-    if (_bot_obj_setup(gb, argv[0]) & BRLCAD_ERROR) {
-	return BRLCAD_ERROR;
-    }
-
-    argc--; argv++;
-
-    std::set<int> elements;
-    if (_bot_face_specifiers(elements, gb->gedp->ged_result_str, argc, argv) != BRLCAD_OK) {
-	return BRLCAD_ERROR;
-    }
-
-    unsigned char rgb[3] = {255, 255, 0};
-    if (color)
-	bu_color_to_rgb_chars(color, rgb);
-
-    struct rt_bot_internal *bot = (struct rt_bot_internal *)(gb->intern->idb_ptr);
-
-    struct bu_list *vhead = bv_vlblock_find(vbp, (int)rgb[0], (int)rgb[1], (int)rgb[2]);
-
-    std::set<int>::iterator f_it;
-    for (f_it = elements.begin(); f_it != elements.end(); ++f_it) {
-	point_t v[3];
-	for (int i = 0; i < 3; i++)
-          VMOVE(v[i], &bot->vertices[bot->faces[*f_it*3+i]*3]);
-	BV_ADD_VLIST(vlfree, vhead, v[0], BV_VLIST_LINE_MOVE);
-	BV_ADD_VLIST(vlfree, vhead, v[1], BV_VLIST_LINE_DRAW);
-	BV_ADD_VLIST(vlfree, vhead, v[2], BV_VLIST_LINE_DRAW);
-	BV_ADD_VLIST(vlfree, vhead, v[0], BV_VLIST_LINE_DRAW);
-    }
-
-    _bot_vlblock_plot(gb->gedp, vbp, "_bot_face_plot");
-
-    return BRLCAD_OK;
-}
-
 // bg_fit_plane uses this underlying math, but will only return the center
 // point and normal vector.  We want all the axis vectors for the coordinate
 // system, so we do the SVD calculation here.
@@ -1152,7 +1087,7 @@ _bot_cmd_stat(void *bs, int argc, const char **argv)
 extern "C" int
 _bot_cmd_pick(void *bs, int argc, const char **argv)
 {
-    const char *usage_string = "bot [options] <objname> pick F|V|E [px py pz dx dy dz]";
+    const char *usage_string = "bot [options] pick <objname> F|V|E [px py pz dx dy dz]";
     const char *purpose_string = "graphically identify components of the BoT object";
     if (_bot_cmd_msgs(bs, argc, argv, usage_string, purpose_string)) {
 	return BRLCAD_OK;
@@ -1180,7 +1115,7 @@ _bot_cmd_pick(void *bs, int argc, const char **argv)
 extern "C" int
 _bot_cmd_vertex(void *bs, int argc, const char **argv)
 {
-    const char *usage_string = "bot [options] <objname> vertex [idx ...]";
+    const char *usage_string = "bot [options] vertex <objname> [idx ...]";
     const char *purpose_string = "translate vertex indices to 3D point coordinates";
     if (_bot_cmd_msgs(bs, argc, argv, usage_string, purpose_string)) {
 	return BRLCAD_OK;
@@ -1240,8 +1175,8 @@ _bot_cmd_vertex(void *bs, int argc, const char **argv)
 extern "C" int
 _bot_cmd_info(void *bs, int argc, const char **argv)
 {
-    const char *usage_string = "bot [options] <objname> info [V|F] [index ...]";
-    const char *purpose_string = "report detailed information about BoT vertices and faces";
+    const char *usage_string = "bot [options] info <objname> [E|F|V] [index ...]";
+    const char *purpose_string = "report detailed information about BoT vertices, edges, and faces";
     if (_bot_cmd_msgs(bs, argc, argv, usage_string, purpose_string)) {
 	return BRLCAD_OK;
     }
@@ -1523,7 +1458,7 @@ ged_bot_core(struct ged *gedp, int argc, const char *argv[])
 
     gb.gopts = d;
 
-    const char *b_args = "[options] <objname> subcommand [args]";
+    const char *b_args = "[options] subcommand [args]";
     const struct bu_cmdtab *bcmds = (const struct bu_cmdtab *)_bot_cmds;
     struct bu_opt_desc *boptd = (struct bu_opt_desc *)d;
 
@@ -1584,7 +1519,7 @@ bot_cleanup:
 	rt_db_free_internal(gb.intern);
 	BU_PUT(gb.intern, struct rt_db_internal);
     }
-    if (gb.visualize) {
+    if (gb.vbp) {
 	bv_vlblock_free(gb.vbp);
 	gb.vbp = (struct bv_vlblock *)NULL;
     }

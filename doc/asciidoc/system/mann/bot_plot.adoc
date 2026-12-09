@@ -1,0 +1,82 @@
+= BOT_PLOT(nged)
+:doctype: manpage
+:mansource: BRL-CAD
+:manmanual: BRL-CAD User Commands
+
+== NAME
+bot plot - Plot specific components and data of BoT objects in a 3D scene.
+
+== SYNOPSIS
+
+[source]
+----
+bot plot {obj} {E | F | FN | N | P | UV | V} [arguments]
+----
+
+== DESCRIPTION
+
+The *bot plot* command creates view geometry for selected components or data
+of the BoT object _obj_.  Index arguments accept individual indices, inclusive
+ranges, and comma-separated sets.  If no indices are supplied, all applicable
+elements are plotted.  The *-C* option of the parent *bot* command sets the
+plot color.
+
+For compatibility, face indices may immediately follow _obj_ without the *F*
+subcommand.  New scripts should specify *F* explicitly.
+
+== SUBCOMMANDS
+
+*E* [_indices_]::
+Plot unique mesh edges.  Edge indices use the order returned by the BoT edge
+table.
+
+*F* [*--outline*] [_indices_]::
+Plot triangle faces.  Each face is outlined and crosshatched by default so it
+remains visible over wireframe geometry without obscuring the underlying
+object.  The *--outline* option suppresses crosshatching.
+
+*FN* [*--scale* _length_] [_indices_]::
+Plot geometric face normals beginning at triangle centroids.  The default
+length is five percent of the mesh bounding-box diagonal.
+
+*N* [*--scale* _length_] [_face_indices_]::
+Plot stored per-corner surface normals.  This requires valid BoT surface
+normal data.
+
+*P* [_face_indices_]::
+Plot nominal plate thickness along each geometric face normal.  This requires
+a plate-mode BoT with thickness data.
+
+*UV* [_face_indices_]::
+Plot face triangles in two-dimensional texture-coordinate space.  This
+requires valid per-corner UV data.
+
+*V* [_indices_]::
+Plot mesh vertices as points.
+
+== EXAMPLES
+
+.Plot selected faces with crosshatching
+====
+[source,console]
+----
+mged> bot plot mesh.bot F 1,3,5-8
+----
+====
+
+.Plot face normals at an explicit length
+====
+[source,console]
+----
+mged> bot plot mesh.bot FN --scale 25 1-10
+----
+====
+
+== AUTHOR
+
+BRL-CAD Team
+
+== BUG REPORTS
+
+Reports of bugs or problems should be submitted via electronic mail to
+devs@brlcad.org

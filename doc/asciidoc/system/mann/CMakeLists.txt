@@ -40,6 +40,7 @@ set(
   bot_flip.adoc
   bot_fuse.adoc
   bot_merge.adoc
+  bot_plot.adoc
   bot_repair.adoc
   bot_smooth.adoc
   bot_split.adoc

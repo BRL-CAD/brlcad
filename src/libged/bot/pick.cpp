@@ -143,7 +143,7 @@ _bot_pick_ray(struct _ged_bot_ipick *gib, int argc, const char **argv,
 extern "C" int
 _bot_cmd_vertex_pick(void *bs, int argc, const char **argv)
 {
-    const char *usage_string = "bot [options] <objname> pick V [--first] [px py pz dx dy dz]";
+    const char *usage_string = "bot [options] pick <objname> V [--first] [px py pz dx dy dz]";
     const char *purpose_string = "pick closest vertex to line";
     if (_bot_pick_msgs(bs, argc, argv, usage_string, purpose_string)) {
 	return BRLCAD_OK;
@@ -266,7 +266,7 @@ _bot_cmd_vertex_pick(void *bs, int argc, const char **argv)
 extern "C" int
 _bot_cmd_edge_pick(void *bs, int argc, const char **argv)
 {
-    const char *usage_string = "bot [options] <objname> pick E [--first] [px py pz dx dy dz]";
+    const char *usage_string = "bot [options] pick <objname> E [--first] [px py pz dx dy dz]";
     const char *purpose_string = "pick closest edge to line";
     if (_bot_pick_msgs(bs, argc, argv, usage_string, purpose_string)) {
 	return BRLCAD_OK;
@@ -462,7 +462,7 @@ _bot_cmd_edge_pick(void *bs, int argc, const char **argv)
 extern "C" int
 _bot_cmd_face_pick(void *bs, int argc, const char **argv)
 {
-    const char *usage_string = "bot [options] <objname> pick F [px py pz dx dy dz]";
+    const char *usage_string = "bot [options] pick <objname> F [px py pz dx dy dz]";
     const char *purpose_string = "pick closest face to line";
     if (_bot_pick_msgs(bs, argc, argv, usage_string, purpose_string)) {
 	return BRLCAD_OK;
@@ -603,7 +603,7 @@ _bot_pick_help(struct _ged_bot_ipick *bs, int argc, const char **argv)
 {
     struct _ged_bot_ipick *gib = (struct _ged_bot_ipick *)bs;
     if (!argc || !argv) {
-	bu_vls_printf(gib->vls, "bot [options] <objname> pick <subcommand> [args]\n");
+	bu_vls_printf(gib->vls, "bot [options] pick <objname> <subcommand> [args]\n");
 	bu_vls_printf(gib->vls, "Available subcommands:\n");
 	const struct bu_cmdtab *ctp = NULL;
 	int ret;

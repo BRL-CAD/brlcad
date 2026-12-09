@@ -77,7 +77,12 @@ get {faces | minEdge | maxEdge | orientation | type | vertices} {objname}
 
 [source]
 ----
-info {objname} [V|F] [index ...]
+info {objname} [E|F|V] [index ...]
+----
+
+[source]
+----
+plot {objname} {E | F | FN | N | P | UV | V} [arguments]
 ----
 
 

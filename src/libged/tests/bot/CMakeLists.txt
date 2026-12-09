@@ -20,8 +20,19 @@ if(TARGET ged_test_bot_vdb)
 endif()
 distclean(${CMAKE_CURRENT_BINARY_DIR}/bot_vdb.g)
 
+brlcad_addexec(ged_test_bot_plot bot_plot.cpp "libged;libwdb;librt;libbu" TEST)
+if(TARGET ged_test_bot_plot)
+  add_dependencies(ged_test_bot_plot ged-bot)
+endif()
+brlcad_add_test(NAME ged_test_bot_plot COMMAND ged_test_bot_plot "${CMAKE_CURRENT_BINARY_DIR}/bot_plot.g")
+if(TARGET ged_test_bot_plot)
+  set_property(TEST ged_test_bot_plot APPEND PROPERTY ENVIRONMENT BRLCAD_ROOT=${CMAKE_BINARY_DIR})
+endif()
+distclean(${CMAKE_CURRENT_BINARY_DIR}/bot_plot.g)
+
 cmakefiles(
   CMakeLists.txt
+  bot_plot.cpp
   bot_split.cpp
   bot_vdb.cpp
   arb4.dxf
