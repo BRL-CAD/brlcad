@@ -615,6 +615,20 @@ db_dirbuild_inmem(struct db_i *dbip, const void *data, b_off_t data_size)
 }
 
 
+static int
+db_header_version(const unsigned char header[8])
+{
+    if (db5_header_is_valid(header)) {
+	return 5;
+    }
+    /* Check 'v' and '4' as well since non-database files (e.g., .tif) can start with 'I'. */
+    if (header[0] == 'I' && header[2] == 'v' && header[3] == '4') {
+	return 4;
+    }
+    return -1;
+}
+
+
 int
 db_version(const struct db_i *dbip)
 {
@@ -640,21 +654,13 @@ db_version(const struct db_i *dbip)
 	return -1;
     }
 
-    if (db5_header_is_valid(header)) {
-	return 5;
-    } else if (header[0] == 'I') {
-	return 4;
-    }
-
-    return -1;
+    return db_header_version(header);
 }
 
 
 int
 db_version_inmem(const struct db_i *dbip, const void *data, b_off_t data_size)
 {
-    const unsigned char* header;
-
     if (!dbip)
 	return -1;
 
@@ -670,14 +676,7 @@ db_version_inmem(const struct db_i *dbip, const void *data, b_off_t data_size)
 	return -1;
     }
 
-    header = (const unsigned char *)data;
-
-    if (db5_header_is_valid(header))
-	return 5;
-    else if (header[0] == 'I')
-	return 4;
-
-    return -1;
+    return db_header_version((const unsigned char *)data);
 }
 
 
