@@ -218,6 +218,108 @@ clip_line_to_win(int *x0, int *y0, int *x1, int *y1, int w, int h)
     }
 }
 
+/* One-pixel line between two points already known to be inside the
+ * window, so no per-pixel bounds checks are needed.  Pixel order and
+ * stipple stepping match swrast_draw_line_rgba. */
+static inline void
+swrast_draw_line_1px_in(uint32_t *rows, int w, int h, int x0, int y0, int x1, int y1, uint32_t color, struct swrast_stroke *stroke)
+{
+    if (x0 == x1 && y0 == y1) {
+	if ((stroke->stipple >> (stroke->stipple_pos++ & DMGL_STIPPLE_BITS_MASK)) & 1)
+	    rows[(h - 1 - y0) * w + x0] = color;
+	return;
+    }
+    int dx = abs(x1 - x0);
+    int sx = x0 < x1 ? 1 : -1;
+    int dy = -abs(y1 - y0);
+    int sy = y0 < y1 ? 1 : -1;
+    int err = dx + dy;
+    uint32_t *pix = rows + (h - 1 - y0) * w + x0;
+    const int step_y = -sy * w;
+    for (;;) {
+	if ((stroke->stipple >> (stroke->stipple_pos++ & DMGL_STIPPLE_BITS_MASK)) & 1)
+	    *pix = color;
+	if (x0 == x1 && y0 == y1)
+	    break;
+	int e2 = 2 * err;
+	if (e2 >= dy) {
+	    err += dy;
+	    x0 += sx;
+	    pix += sx;
+	}
+	if (e2 <= dx) {
+	    err += dx;
+	    y0 += sy;
+	    pix += step_y;
+	}
+    }
+}
+
+/* Orthographic one-pixel wireframe: the view matrix, the 2047 scale and
+ * the GED_TO_X conversion are folded into a 2x4 matrix, so each vertex
+ * costs six multiply-adds and no divide.  Returns BRLCAD_ERROR, having
+ * drawn nothing, when the view or stroke needs the general path. */
+static int
+swrast_drawVList_fast_ortho(struct dm *dmp, struct bv_vlist *vp, const fastf_t *m, struct swrast_vars_fast *pv, int w, int h, struct swrast_stroke *stroke)
+{
+    if (dmp->i->dm_perspective > 0 || stroke->width != 1)
+	return BRLCAD_ERROR;
+    if (!ZERO(m[12]) || !ZERO(m[13]) || !ZERO(m[14]) || ZERO(m[15]))
+	return BRLCAD_ERROR;
+
+    /* x = (int)((2047 * X / 4096 + 0.5) * w),
+     * y = (int)((0.5 - 2047 * aspect * Y / 4096) * h) */
+    const double f = 1.0 / m[15];
+    const double sx = f * 2047.0 / 4096.0 * w;
+    const double sy = -f * 2047.0 * dmp->i->dm_aspect / 4096.0 * h;
+    const double px[4] = {m[0] * sx, m[1] * sx, m[2] * sx, m[3] * sx + 0.5 * w};
+    const double py[4] = {m[4] * sy, m[5] * sy, m[6] * sy, m[7] * sy + 0.5 * h};
+
+    const unsigned char *fg = stroke->fg;
+    unsigned char rgba[4] = {fg[0], fg[1], fg[2], 255};
+    uint32_t color;
+    memcpy(&color, rgba, sizeof(color));
+    uint32_t *rows = (uint32_t *)pv->os_b;
+
+    int lx = 0, ly = 0;
+    int have_lpnt = 0;
+    struct bv_vlist *tvp;
+    for (BU_LIST_FOR(tvp, bv_vlist, &vp->l)) {
+	const int *cmd = tvp->cmd;
+	const point_t *pt = tvp->pt;
+	for (size_t i = 0; i < tvp->nused; i++) {
+	    int c = cmd[i];
+	    int is_move = (c == BV_VLIST_LINE_MOVE || c == BV_VLIST_POLY_MOVE || c == BV_VLIST_TRI_MOVE);
+	    int is_draw = (c == BV_VLIST_LINE_DRAW || c == BV_VLIST_POLY_DRAW || c == BV_VLIST_POLY_END ||
+			   c == BV_VLIST_TRI_DRAW || c == BV_VLIST_TRI_END);
+	    if (!is_move && !is_draw)
+		continue;
+	    const fastf_t *p = pt[i];
+	    int x = (int)(px[0] * p[X] + px[1] * p[Y] + px[2] * p[Z] + px[3]);
+	    int y = (int)(py[0] * p[X] + py[1] * p[Y] + py[2] * p[Z] + py[3]);
+	    if (is_move) {
+		stroke->stipple_pos = 0;
+		lx = x;
+		ly = y;
+		have_lpnt = 1;
+		continue;
+	    }
+	    if (!have_lpnt)
+		continue;
+	    int x0 = lx, y0 = ly, x1 = x, y1 = y;
+	    lx = x;
+	    ly = y;
+	    if ((unsigned)x0 < (unsigned)w && (unsigned)y0 < (unsigned)h &&
+		(unsigned)x1 < (unsigned)w && (unsigned)y1 < (unsigned)h) {
+		swrast_draw_line_1px_in(rows, w, h, x0, y0, x1, y1, color, stroke);
+	    } else if (clip_line_to_win(&x0, &y0, &x1, &y1, w, h)) {
+		swrast_draw_line_rgba(pv, w, h, x0, y0, x1, y1, stroke);
+	    }
+	}
+    }
+    return BRLCAD_OK;
+}
+
 static int
 swrast_drawVList_fast(struct dm *dmp, struct bv_vlist *vp, const fastf_t *model2view)
 {
@@ -232,6 +334,16 @@ swrast_drawVList_fast(struct dm *dmp, struct bv_vlist *vp, const fastf_t *model2
     int h = dmp->i->dm_height;
     if (w <= 0 || h <= 0)
 	return BRLCAD_ERROR;
+
+    {
+	struct swrast_stroke ostroke;
+	ostroke.fg = dmp->i->dm_fg;
+	ostroke.stipple = (dmp->i->dm_lineStyle == DM_DASHED_LINE) ? DMGL_DASHED_LINE_STIPPLE : DMGL_SOLID_LINE_STIPPLE;
+	ostroke.stipple_pos = 0;
+	ostroke.width = (dmp->i->dm_lineWidth > 1) ? dmp->i->dm_lineWidth : 1;
+	if (swrast_drawVList_fast_ortho(dmp, vp, model2view, pv, w, h, &ostroke) == BRLCAD_OK)
+	    return BRLCAD_OK;
+    }
 
     const fastf_t *xmat = model2view;
     point_t lpnt, pnt;
