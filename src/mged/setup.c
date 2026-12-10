@@ -383,7 +383,7 @@ static struct cmdtab mged_cmdtab[] = {
     {MGED_CMD_MAGIC, "release", f_release, GED_FUNC_PTR_NULL, NULL},
     {MGED_CMD_MAGIC, "reset", f_bv_reset, GED_FUNC_PTR_NULL, NULL},
     {MGED_CMD_MAGIC, "restore", f_bv_vrestore, GED_FUNC_PTR_NULL, NULL},
-    {MGED_CMD_MAGIC, "rfarb", f_rfarb, GED_FUNC_PTR_NULL, NULL},
+    {MGED_CMD_MAGIC, "rfarb", cmd_ged_more_wrapper, ged_exec_rfarb, NULL},
     {MGED_CMD_MAGIC, "right", f_bv_right, GED_FUNC_PTR_NULL, NULL},
     {MGED_CMD_MAGIC, "rm", cmd_ged_plain_wrapper, ged_exec_rm, NULL},
     {MGED_CMD_MAGIC, "rmap", cmd_ged_plain_wrapper, ged_exec_rmap, NULL},

@@ -1566,7 +1566,7 @@ cmd_ged_more_wrapper(ClientData clientData, Tcl_Interp *interpreter, int argc, c
      * commands.
      */
     new_cmd[0] = "draw";
-    if (BU_STR_EQUAL(argv[0], "3ptarb"))
+    if (BU_STR_EQUAL(argv[0], "3ptarb") || BU_STR_EQUAL(argv[0], "rfarb"))
 	new_cmd[1] = argv[1];
     else if (BU_STR_EQUAL(argv[0], "inside"))
 	new_cmd[1] = argv[2];

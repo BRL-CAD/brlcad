@@ -12,6 +12,10 @@ arb - Performs operations on ARB shapes, such as creation and repair.
 ----
 arb create {arb_name} {rotation} {fallback}
 
+arb mk3pt {arb_name} {x1} {y1} {z1} {x2} {y2} {z2} {x3} {y3} {z3} {x|y|z} {coord1} {coord2} {thickness}
+
+arb mkrotf {arb_name} {point_x} {point_y} {point_z} {rotation} {fallback} {x|y|z} {coord1} {coord2} {x|y|z} {coord1} {coord2} {x|y|z} {coord1} {coord2} {thickness}
+
 arb repair [-h] [-t tol] [-o output_name] {arb_name} [arb_name...]
 ----
 
@@ -23,6 +27,12 @@ The *arb* command performs operations on ARB shapes depending on the subcommand 
 
 *create*::
 Creates a new ARB shape with the specified __arb_name__. The new ARB will be 20 inches by 20 inches and 2 inches thick. The square faces will be perpendicular to the direction defined by the rotation and fallback angles. This direction can be determined by interpreting the rotation angle as an azimuth and the fallback angle as an elevation as in the *ae* command. (Note: the legacy syntax `arb arb_name rotation fallback` is deprecated and will be removed in a future release).
+
+*mk3pt*::
+Builds an ARB8 by extruding a quadrilateral through a specified thickness. The first three points are supplied in full. For the fourth point, the `x|y|z` argument selects the coordinate to calculate, and __coord1__ and __coord2__ supply the other two coordinates. Calculating the remaining coordinate ensures that all four points are coplanar. The point order determines the extrusion direction by the right-hand rule: the quadrilateral is extruded toward a viewer for whom the points appear counter-clockwise. If arguments are omitted in an interactive MGED session, the command prompts for them. The top-level *3ptarb* form is a deprecated alias.
+
+*mkrotf*::
+Builds an ARB8 whose first face is perpendicular to the direction defined by the rotation and fallback angles. One corner is supplied in full. Each of the other three corners specifies a coordinate to calculate with `x|y|z` and supplies the remaining two coordinate values. The command calculates the omitted values to make the face planar, then extrudes the face normally by __thickness__. The top-level *rfarb* form is a deprecated alias.
 
 *repair*::
 Attempts to repair and canonicalize an existing ARB primitive. If `-o output_name` is provided, the repaired ARB is saved as a new object; otherwise, the repair happens in-place. A distance tolerance for snapping vertices can be supplied via the `-t` option. If omitted, the default BRL-CAD editing tolerance is used.
@@ -52,6 +62,33 @@ mged> ae 35 25
 ----
 
 Rotates view to look straight on at square face of __new_arb__.
+
+====
+
+.Create an ARB8 from three complete points and a partial fourth point
+====
+[source,console]
+----
+mged> arb mk3pt thing 0 0 0 1 0 0 1 1 0 z 0 1 3
+----
+
+Creates `thing` with its first three points at `(0,0,0)`, `(1,0,0)`, and
+`(1,1,0)`. The fourth point has x and y values 0 and 1; its z value is
+calculated. The face is extruded by 3 local units.
+
+====
+
+.Create an ARB8 from rotation and fallback angles
+====
+[source,console]
+----
+mged> arb mkrotf rotated_arb 0 0 0 45 35 z 1 0 z 1 1 z 0 1 2
+----
+
+Creates `rotated_arb` with one corner at the origin and a face normal
+defined by rotation 45 degrees and fallback 35 degrees. The z coordinates
+of the other three corners are calculated, and the face is extruded by 2
+local units.
 
 ====
 

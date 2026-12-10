@@ -7,7 +7,6 @@ find_package_tcl()
 set(
   MGED_SOURCES
   adc.c
-  arbs.c
   attach.c
   axes.c
   buttons.c

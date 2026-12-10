@@ -6164,7 +6164,7 @@ package provide cadwidgets::Ged 1.0
 
     $help add ?			{{} {list available commands}}
     $help add apropos		{{key} {list relevant commands given a keyword}}
-    $help add 3ptarb		{{name x1 y1 z1 x2 y2 z2 x3 y3 z3 coord c1 c2 th} {creates an arb}}
+    $help add 3ptarb		{{args} {deprecated alias for arb mk3pt}}
     $help add adc		{{args} {set/get adc attributes}}
     $help add adjust		{{} {adjust database object parameters}}
     $help add ae2dir		{{[-i] az el} {return the view direction}}
@@ -6172,7 +6172,7 @@ package provide cadwidgets::Ged 1.0
     $help add aet		{{["az el tw"]} {set/get the azimuth, elevation and twist}}
     $help add analyze		{{object(s)} {analyze objects}}
     $help add annotate		{{[object(s)] [-n name] [-p x y z]} {annotate objects}}
-    $help add arb		{{name rot fb} {creates an arb}}
+    $help add arb		{{<create|mk3pt|mkrotf|repair> [args]} {creates or repairs an arb}}
     $help add arced     	{{a/b anim_cmd ...} {edit the matrix, etc., along an arc}}
     $help add arot		{{x y z angle} {rotate about axis x,y,z by angle (degrees)}}
     $help add attr      	{{{set|get|rm|append} object [args]}
@@ -6414,7 +6414,7 @@ package provide cadwidgets::Ged 1.0
     $help add red		{{comb} {edit comb}}
     $help add regdef		{{item air los mat} {get/set region defaults}}
     $help add regions		{{file object(s)} {returns an ascii summary of regions}}
-    $help add rfarb		{{} {makes an arb given a point, 2 coords of 3 points, rot, fb and thickness}}
+    $help add rfarb		{{args} {deprecated alias for arb mkrotf}}
     $help add rm		{{[options] <object-or-path>...} {delete database objects or remove a child path}}
     $help add rmap		{{} {returns a region ids to region(s) mapping}}
     $help add rmat		{{} {get/set the rotation matrix}}

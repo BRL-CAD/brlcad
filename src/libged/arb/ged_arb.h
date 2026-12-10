@@ -24,7 +24,13 @@ struct _ged_arb_info {
 };
 
 extern int _arb_cmd_create(void *bs, int argc, const char *argv[]);
+extern int _arb_cmd_mk3pt(void *bs, int argc, const char *argv[]);
+extern int _arb_cmd_mkrotf(void *bs, int argc, const char *argv[]);
 extern int _arb_cmd_repair(void *bs, int argc, const char *argv[]);
+extern int ged_arb_mk3pt_core(struct ged *gedp, int argc, const char *argv[]);
+extern int ged_arb_mkrotf_core(struct ged *gedp, int argc, const char *argv[]);
+extern int ged_3ptarb_core(struct ged *gedp, int argc, const char *argv[]);
+extern int ged_rfarb_core(struct ged *gedp, int argc, const char *argv[]);
 
 __END_DECLS
 

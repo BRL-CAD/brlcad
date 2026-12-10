@@ -1,6 +1,6 @@
 set(PLUGIN_LIBS libged libbu)
 
-set(arb_srcs arb.cpp repair.cpp rotate_arb_face.c)
+set(arb_srcs arb.cpp mk3pt.c mkrotf.c repair.cpp rotate_arb_face.c)
 ged_plugin_library(ged-arb
   ${arb_srcs}
   LIBS ${PLUGIN_LIBS}

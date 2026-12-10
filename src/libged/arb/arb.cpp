@@ -115,8 +115,24 @@ _arb_cmd_create(void *bs, int argc, const char *argv[])
     return BRLCAD_OK;
 }
 
+extern "C" int
+_arb_cmd_mk3pt(void *bs, int argc, const char *argv[])
+{
+    struct _ged_arb_info *gb = (struct _ged_arb_info *)bs;
+    return ged_arb_mk3pt_core(gb->gedp, argc, argv);
+}
+
+extern "C" int
+_arb_cmd_mkrotf(void *bs, int argc, const char *argv[])
+{
+    struct _ged_arb_info *gb = (struct _ged_arb_info *)bs;
+    return ged_arb_mkrotf_core(gb->gedp, argc, argv);
+}
+
 const struct bu_cmdtab _arb_cmds[] = {
     { "create", _arb_cmd_create },
+    { "mk3pt", _arb_cmd_mk3pt },
+    { "mkrotf", _arb_cmd_mkrotf },
     { "repair", _arb_cmd_repair },
     { NULL, NULL }
 };
@@ -136,7 +152,7 @@ ged_arb_core(struct ged *gedp, int argc, const char *argv[])
     /* must be wanting help */
     if (argc == 1) {
 	bu_vls_printf(gedp->ged_result_str, "Usage: %s <subcommand> [args]\n", argv[0]);
-	bu_vls_printf(gedp->ged_result_str, "Subcommands: create, repair\n");
+	bu_vls_printf(gedp->ged_result_str, "Subcommands: create, mk3pt, mkrotf, repair\n");
 	bu_vls_printf(gedp->ged_result_str, "Legacy Usage: %s name rot fb\n", argv[0]);
 	return GED_HELP;
     }
@@ -166,7 +182,7 @@ ged_arb_core(struct ged *gedp, int argc, const char *argv[])
     }
 
     bu_vls_printf(gedp->ged_result_str, "Usage: %s <subcommand> [args]\n", argv[0]);
-    bu_vls_printf(gedp->ged_result_str, "Subcommands: create, repair\n");
+    bu_vls_printf(gedp->ged_result_str, "Subcommands: create, mk3pt, mkrotf, repair\n");
     return BRLCAD_ERROR;
 }
 
@@ -176,6 +192,8 @@ extern "C" int ged_rotate_arb_face_core(struct ged *gedp, int argc, const char *
 
 #define GED_ARB_COMMANDS(X, XID) \
     X(arb, ged_arb_core, GED_CMD_DEFAULT) \
+    XID(threeptarb, "3ptarb", ged_3ptarb_core, GED_CMD_DEFAULT) \
+    X(rfarb, ged_rfarb_core, GED_CMD_DEFAULT) \
     X(rotate_arb_face, ged_rotate_arb_face_core, GED_CMD_DEFAULT)
 
 GED_DECLARE_COMMAND_SET(GED_ARB_COMMANDS)

@@ -1,4 +1,4 @@
-/*                         3 P T A R B . C
+/*                         M K 3 P T . C
  * BRL-CAD
  *
  * Copyright (c) 2008-2026 United States Government as represented by
@@ -17,9 +17,9 @@
  * License along with this file; see the file named COPYING for more
  * information.
  */
-/** @file libged/3ptarb.c
+/** @file libged/arb/mk3pt.c
  *
- * The 3ptarb command.
+ * The arb mk3pt command and its deprecated 3ptarb alias.
  *
  */
 
@@ -49,7 +49,7 @@ static char *p_arb3pt[] = {
 
 
 int
-ged_3ptarb_core(struct ged *gedp, int argc, const char *argv[])
+ged_arb_mk3pt_core(struct ged *gedp, int argc, const char *argv[])
 {
     int i, solve;
     vect_t vec1;
@@ -286,13 +286,13 @@ ged_3ptarb_core(struct ged *gedp, int argc, const char *argv[])
     return BRLCAD_OK;
 }
 
-#include "../include/plugin.h"
 
-#define GED_3PTARB_COMMANDS(X, XID) \
-    XID(threeptarb, "3ptarb", ged_3ptarb_core,  GED_CMD_DEFAULT)
-
-GED_DECLARE_COMMAND_SET(GED_3PTARB_COMMANDS)
-GED_DECLARE_PLUGIN_MANIFEST("libged_3ptarb", 1, GED_3PTARB_COMMANDS)
+int
+ged_3ptarb_core(struct ged *gedp, int argc, const char *argv[])
+{
+    bu_log("WARNING: '3ptarb' is deprecated and will be removed in a future release; use 'arb mk3pt' instead.\n");
+    return ged_arb_mk3pt_core(gedp, argc, argv);
+}
 
 /*
  * Local Variables:

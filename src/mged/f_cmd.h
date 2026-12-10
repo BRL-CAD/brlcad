@@ -84,7 +84,6 @@ extern int f_red(ClientData, Tcl_Interp *, int, const char *[]);
 extern int f_refresh(ClientData, Tcl_Interp *, int, const char *[]);
 extern int f_regdebug(ClientData, Tcl_Interp *, int, const char *[]);
 extern int f_release(ClientData, Tcl_Interp *, int, const char *[]);
-extern int f_rfarb(ClientData, Tcl_Interp *, int, const char *[]);
 extern int f_rmats(ClientData, Tcl_Interp *, int, const char *[]);
 extern int f_rot_obj(ClientData, Tcl_Interp *, int, const char *[]);
 extern int f_rset(ClientData, Tcl_Interp *, int, const char *[]);

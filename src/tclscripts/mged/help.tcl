@@ -34,7 +34,7 @@ set mged_help_data(?devel)	{{}	{summary of available mged developer commands}}
 set mged_help_data(%)		{{}	{Escape to an interactive shell. Note - This only works in a
     command window associated with a tty (i.e. the window used
 					  to start MGED in classic mode). }}
-set mged_help_data(3ptarb)	{{}	{makes arb given 3 pts, 2 coord of 4th pt, and thickness}}
+set mged_help_data(3ptarb)	{{}	{deprecated alias for arb mk3pt}}
 set mged_help_data(adc)		{{[<a1|a2|dst|dh|dv|hv|dx|dy|dz|xyz|reset|help> [value(s)]]}	{control the angle/distance cursor}}
 set mged_help_data(adjust)	$helplib_data(wdb_adjust)
 set mged_help_data(ae)		$helplib_data(vo_aet)
@@ -44,7 +44,7 @@ set mged_help_data(apropos)	{{[-k|-K] keyword}	{finds commands whose description
 set mged_help_data(aproposdevel)	{{keyword}	{finds commands used for development whose descriptions
     contain the given keyword}}
 set mged_help_data(aproposlib)	{{keyword}	{finds library commands whose descriptions contain the given keyword}}
-set mged_help_data(arb)		{{name rot fb}	{make arb8, rotation + fallback}}
+set mged_help_data(arb)		{{<create|mk3pt|mkrotf|repair> [args]}	{create or repair an ARB}}
 set mged_help_data(arced)	{{a/b ...anim_command...}	{edit matrix or materials on combination's arc}}
 set mged_help_data(area)	{{[endpoint_tolerance]}	{calculate presented area of view (use ev -wT)}}
 set mged_help_data(arot)        $helplib_data(vo_arot)
@@ -304,7 +304,7 @@ set mged_help_data(release)	{{[name]}	{release display processor}}
 set mged_help_data(relos)	{{comb los%}	{assign same line-of-sight thickness percentage to all regions under a given combination}}
 set mged_help_data(remat)	{{comb materialID}	{assign the same material ID number to all regions under a given combination}}
 set mged_help_data(reset)	{{}	{Reset view to top (270, 90) and reset view size such that all solids can be seen}}
-set mged_help_data(rfarb)	{{}	{makes arb given point, 2 coord of 3 pts, rot, fb, thickness}}
+set mged_help_data(rfarb)	{{}	{deprecated alias for arb mkrotf}}
 set mged_help_data(rm)		$helplib_data(wdb_rm)
 set mged_help_data(rmater)	{{filename}	{read combination materials from filename}}
 set mged_help_data(rmats)	{{file}	{load view(s) from 'savekey' file}}

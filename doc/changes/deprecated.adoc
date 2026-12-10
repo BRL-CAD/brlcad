@@ -56,6 +56,14 @@ libged commands
 	ordering during the deprecation window.
 	[deprecated 7.48]
 
+	3ptarb -> arb mk3pt
+	rfarb -> arb mkrotf
+
+	The top-level compatibility commands remain available during the
+	deprecation window.  New scripts and interactive workflows should use the
+	arb subcommand forms.
+	[deprecated 7.48]
+
 == 7.46
 
 include/bg/trimesh.h

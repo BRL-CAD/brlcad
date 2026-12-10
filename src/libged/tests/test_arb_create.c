@@ -120,9 +120,30 @@ main(int argc, char **argv)
     const char *bad_3pt[] = {
 	"3ptarb", "bad_3pt.s", "x", "0", "0", "1", "0", "0", "1", "1", "0", "z", "0", "1", "1", NULL
     };
+    const char *bad_mk3pt[] = {
+	"arb", "mk3pt", "bad_mk3pt.s", "x", "0", "0", "1", "0", "0", "1", "1", "0", "z", "0", "1", "1", NULL
+    };
     const char *bad_rfarb[] = {
 	"rfarb", "bad_rfarb.s", "0", "0", "0", "0", "90",
 	"x", "bad", "0", "y", "0", "0", "z", "0", "0", "1", NULL
+    };
+    const char *bad_mkrotf[] = {
+	"arb", "mkrotf", "bad_mkrotf.s", "0", "0", "0", "0", "90",
+	"x", "bad", "0", "y", "0", "0", "z", "0", "0", "1", NULL
+    };
+    const char *valid_3pt[] = {
+	"3ptarb", "alias_3pt.s", "0", "0", "0", "1", "0", "0", "1", "1", "0", "z", "0", "1", "1", NULL
+    };
+    const char *valid_mk3pt[] = {
+	"arb", "mk3pt", "subcmd_3pt.s", "0", "0", "0", "1", "0", "0", "1", "1", "0", "z", "0", "1", "1", NULL
+    };
+    const char *valid_rfarb[] = {
+	"rfarb", "alias_rotf.s", "0", "0", "0", "45", "35",
+	"z", "1", "0", "z", "1", "1", "z", "0", "1", "1", NULL
+    };
+    const char *valid_mkrotf[] = {
+	"arb", "mkrotf", "subcmd_rotf.s", "0", "0", "0", "45", "35",
+	"z", "1", "0", "z", "1", "1", "z", "0", "1", "1", NULL
     };
     char database_path[MAXPATHLEN] = {0};
     struct bu_vls before = BU_VLS_INIT_ZERO;
@@ -182,14 +203,45 @@ main(int argc, char **argv)
 	bu_log("FAIL: invalid 3ptarb was accepted: %s\n", bu_vls_cstr(gedp->ged_result_str));
 	failures++;
     }
+    if (run(gedp, bad_mk3pt) != BRLCAD_ERROR || check_missing(gedp, "bad_mk3pt.s")) {
+	bu_log("FAIL: invalid arb mk3pt was accepted: %s\n", bu_vls_cstr(gedp->ged_result_str));
+	failures++;
+    }
     if (run(gedp, bad_rfarb) != BRLCAD_ERROR || check_missing(gedp, "bad_rfarb.s")) {
 	bu_log("FAIL: invalid rfarb was accepted: %s\n", bu_vls_cstr(gedp->ged_result_str));
+	failures++;
+    }
+    if (run(gedp, bad_mkrotf) != BRLCAD_ERROR || check_missing(gedp, "bad_mkrotf.s")) {
+	bu_log("FAIL: invalid arb mkrotf was accepted: %s\n", bu_vls_cstr(gedp->ged_result_str));
 	failures++;
     }
     if (run(gedp, bad_arb) != BRLCAD_ERROR || check_missing(gedp, "bad_arb.s")) {
 	bu_log("FAIL: invalid arb create was accepted: %s\n", bu_vls_cstr(gedp->ged_result_str));
 	failures++;
     }
+
+    if (run(gedp, valid_3pt) != BRLCAD_OK ||
+	snapshot(gedp, "alias_3pt.s", &before) != BRLCAD_OK ||
+	run(gedp, valid_mk3pt) != BRLCAD_OK ||
+	snapshot(gedp, "subcmd_3pt.s", &after) != BRLCAD_OK ||
+	!BU_STR_EQUAL(bu_vls_cstr(&before), bu_vls_cstr(&after))) {
+	bu_log("FAIL: arb mk3pt did not match 3ptarb: %s\n", bu_vls_cstr(gedp->ged_result_str));
+	failures++;
+    }
+
+    bu_vls_trunc(&before, 0);
+    bu_vls_trunc(&after, 0);
+    if (run(gedp, valid_rfarb) != BRLCAD_OK ||
+	snapshot(gedp, "alias_rotf.s", &before) != BRLCAD_OK ||
+	run(gedp, valid_mkrotf) != BRLCAD_OK ||
+	snapshot(gedp, "subcmd_rotf.s", &after) != BRLCAD_OK ||
+	!BU_STR_EQUAL(bu_vls_cstr(&before), bu_vls_cstr(&after))) {
+	bu_log("FAIL: arb mkrotf did not match rfarb: %s\n", bu_vls_cstr(gedp->ged_result_str));
+	failures++;
+    }
+
+    bu_vls_trunc(&before, 0);
+    bu_vls_trunc(&after, 0);
 
     if (run(gedp, make) != BRLCAD_OK || snapshot(gedp, "editable.s", &before) != BRLCAD_OK) {
 	bu_log("FAIL: test ARB creation failed: %s\n", bu_vls_cstr(gedp->ged_result_str));

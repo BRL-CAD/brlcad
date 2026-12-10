@@ -1,4 +1,4 @@
-/*                         R F A R B . C
+/*                         M K R O T F . C
  * BRL-CAD
  *
  * Copyright (c) 2008-2026 United States Government as represented by
@@ -17,9 +17,9 @@
  * License along with this file; see the file named COPYING for more
  * information.
  */
-/** @file libged/rfarb.c
+/** @file libged/arb/mkrotf.c
  *
- * The rfarb command.
+ * The arb mkrotf command and its deprecated rfarb alias.
  *
  */
 
@@ -34,7 +34,7 @@
 
 
 int
-ged_rfarb_core(struct ged *gedp, int argc, const char *argv[])
+ged_arb_mkrotf_core(struct ged *gedp, int argc, const char *argv[])
 {
     struct directory *dp;
     struct rt_db_internal internal;
@@ -60,20 +60,29 @@ ged_rfarb_core(struct ged *gedp, int argc, const char *argv[])
     /* initialize result */
     bu_vls_trunc(gedp->ged_result_str, 0);
 
-    /* must be wanting help */
-    if (argc == 1) {
-	bu_vls_printf(gedp->ged_result_str, "Usage: %s %s", argv[0], usage);
-	return GED_HELP;
-    }
-
-    if (argc != 16) {
+    if (argc > 17) {
 	bu_vls_printf(gedp->ged_result_str, "Usage: %s %s", argv[0], usage);
 	return BRLCAD_ERROR;
+    }
+
+    if (argc < 2) {
+	bu_vls_printf(gedp->ged_result_str, "Enter name for this arb: ");
+	return GED_MORE;
     }
 
     if (db_lookup(gedp->dbip, argv[1], LOOKUP_QUIET) != RT_DIR_NULL) {
 	bu_vls_printf(gedp->ged_result_str, "%s: %s already exists\n", argv[0], argv[1]);
 	return BRLCAD_ERROR;
+    }
+
+    if (argc < 5) {
+	static const char *point_prompts[] = {
+	    "Enter X, Y, Z of the known point: ",
+	    "Enter Y, Z: ",
+	    "Enter Z: "
+	};
+	bu_vls_printf(gedp->ged_result_str, "%s", point_prompts[argc-2]);
+	return GED_MORE;
     }
 
     if (_ged_parse_finite_fastf(gedp->ged_result_str, "known point X", argv[2], &known_pt[X]) != BRLCAD_OK ||
@@ -84,11 +93,19 @@ ged_rfarb_core(struct ged *gedp, int argc, const char *argv[])
 	return BRLCAD_ERROR;
     }
 
+    if (argc < 6) {
+	bu_vls_printf(gedp->ged_result_str, "Enter ROTATION angle (deg): ");
+	return GED_MORE;
+    }
     if (_ged_parse_finite_fastf(gedp->ged_result_str, "rotation angle", argv[5], &rota) != BRLCAD_OK) {
 	bu_vls_printf(gedp->ged_result_str, "%s: bad rotation angle - %s", argv[0], argv[5]);
 	return BRLCAD_ERROR;
     }
 
+    if (argc < 7) {
+	bu_vls_printf(gedp->ged_result_str, "Enter FALL BACK angle (deg): ");
+	return GED_MORE;
+    }
     if (_ged_parse_finite_fastf(gedp->ged_result_str, "fallback angle", argv[6], &fba) != BRLCAD_OK) {
 	bu_vls_printf(gedp->ged_result_str, "%s: bad fallback angle - %s", argv[0], argv[6]);
 	return BRLCAD_ERROR;
@@ -103,6 +120,13 @@ ged_rfarb_core(struct ged *gedp, int argc, const char *argv[])
     norm[2] = sin(fba);
 
     for (i = 0; i < 3; i++) {
+	const char *coordinate_prompt = NULL;
+	const char *last_coordinate_prompt = NULL;
+	if (argc < 8+3*i) {
+	    bu_vls_printf(gedp->ged_result_str,
+			  "POINT %d...\nEnter coordinate to solve for (x, y, or z): ", i+2);
+	    return GED_MORE;
+	}
 	switch (argv[7+3*i][0]) {
 	    case 'x':
 		if (ZERO(norm[0])) {
@@ -110,16 +134,8 @@ ged_rfarb_core(struct ged *gedp, int argc, const char *argv[])
 		    return BRLCAD_ERROR;
 		}
 		solve[i] = X;
-
-		if (_ged_parse_finite_fastf(gedp->ged_result_str, "face coordinate", argv[7+3*i+1], &pt[i][X]) != BRLCAD_OK ||
-		    _ged_parse_finite_fastf(gedp->ged_result_str, "face coordinate", argv[7+3*i+2], &pt[i][Y]) != BRLCAD_OK) {
-		    bu_vls_printf(gedp->ged_result_str, "%s: at least one bad value - %s %s",
-				  argv[0], argv[7+3*i+1], argv[7+3*i+2]);
-		    return BRLCAD_ERROR;
-		}
-
-		pt[i][X] *= gedp->dbip->dbi_local2base;
-		pt[i][Y] *= gedp->dbip->dbi_local2base;
+		coordinate_prompt = "Enter the Y, Z coordinate values: ";
+		last_coordinate_prompt = "Enter the Z coordinate value: ";
 		break;
 
 	    case 'y':
@@ -128,16 +144,8 @@ ged_rfarb_core(struct ged *gedp, int argc, const char *argv[])
 		    return BRLCAD_ERROR;
 		}
 		solve[i] = Y;
-
-		if (_ged_parse_finite_fastf(gedp->ged_result_str, "face coordinate", argv[7+3*i+1], &pt[i][X]) != BRLCAD_OK ||
-		    _ged_parse_finite_fastf(gedp->ged_result_str, "face coordinate", argv[7+3*i+2], &pt[i][Y]) != BRLCAD_OK) {
-		    bu_vls_printf(gedp->ged_result_str, "%s: at least one bad value - %s %s",
-				  argv[0], argv[7+3*i+1], argv[7+3*i+2]);
-		    return BRLCAD_ERROR;
-		}
-
-		pt[i][X] *= gedp->dbip->dbi_local2base;
-		pt[i][Y] *= gedp->dbip->dbi_local2base;
+		coordinate_prompt = "Enter the X, Z coordinate values: ";
+		last_coordinate_prompt = "Enter the Z coordinate value: ";
 		break;
 
 	    case 'z':
@@ -146,24 +154,37 @@ ged_rfarb_core(struct ged *gedp, int argc, const char *argv[])
 		    return BRLCAD_ERROR;
 		}
 		solve[i] = Z;
-
-		if (_ged_parse_finite_fastf(gedp->ged_result_str, "face coordinate", argv[7+3*i+1], &pt[i][X]) != BRLCAD_OK ||
-		    _ged_parse_finite_fastf(gedp->ged_result_str, "face coordinate", argv[7+3*i+2], &pt[i][Y]) != BRLCAD_OK) {
-		    bu_vls_printf(gedp->ged_result_str, "%s: at least one bad value - %s %s",
-				  argv[0], argv[7+3*i+1], argv[7+3*i+2]);
-		    return BRLCAD_ERROR;
-		}
-
-		pt[i][X] *= gedp->dbip->dbi_local2base;
-		pt[i][Y] *= gedp->dbip->dbi_local2base;
+		coordinate_prompt = "Enter the X, Y coordinate values: ";
+		last_coordinate_prompt = "Enter the Y coordinate value: ";
 		break;
 
 	    default:
 		bu_vls_printf(gedp->ged_result_str, "coordinate must be x, y, or z\n");
 		return BRLCAD_ERROR;
 	}
+
+	if (argc < 9+3*i) {
+	    bu_vls_printf(gedp->ged_result_str, "%s", coordinate_prompt);
+	    return GED_MORE;
+	}
+	if (argc < 10+3*i) {
+	    bu_vls_printf(gedp->ged_result_str, "%s", last_coordinate_prompt);
+	    return GED_MORE;
+	}
+	if (_ged_parse_finite_fastf(gedp->ged_result_str, "face coordinate", argv[7+3*i+1], &pt[i][X]) != BRLCAD_OK ||
+	    _ged_parse_finite_fastf(gedp->ged_result_str, "face coordinate", argv[7+3*i+2], &pt[i][Y]) != BRLCAD_OK) {
+	    bu_vls_printf(gedp->ged_result_str, "%s: at least one bad value - %s %s",
+			  argv[0], argv[7+3*i+1], argv[7+3*i+2]);
+	    return BRLCAD_ERROR;
+	}
+	pt[i][X] *= gedp->dbip->dbi_local2base;
+	pt[i][Y] *= gedp->dbip->dbi_local2base;
     }
 
+    if (argc < 17) {
+	bu_vls_printf(gedp->ged_result_str, "Enter thickness for this arb: ");
+	return GED_MORE;
+    }
     if (_ged_parse_finite_fastf(gedp->ged_result_str, "thickness", argv[7+3*3], &thick) != BRLCAD_OK || ZERO(thick)) {
 	bu_vls_printf(gedp->ged_result_str, "%s: bad thickness - %s", argv[0], argv[7+3*3]);
 	return BRLCAD_ERROR;
@@ -255,13 +276,12 @@ ged_rfarb_core(struct ged *gedp, int argc, const char *argv[])
 }
 
 
-#include "../include/plugin.h"
-
-#define GED_RFARB_COMMANDS(X, XID) \
-    X(rfarb, ged_rfarb_core, GED_CMD_DEFAULT) \
-
-GED_DECLARE_COMMAND_SET(GED_RFARB_COMMANDS)
-GED_DECLARE_PLUGIN_MANIFEST("libged_rfarb", 1, GED_RFARB_COMMANDS)
+int
+ged_rfarb_core(struct ged *gedp, int argc, const char *argv[])
+{
+    bu_log("WARNING: 'rfarb' is deprecated and will be removed in a future release; use 'arb mkrotf' instead.\n");
+    return ged_arb_mkrotf_core(gedp, argc, argv);
+}
 
 /*
  * Local Variables:
