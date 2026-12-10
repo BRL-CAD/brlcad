@@ -352,24 +352,62 @@ proc gets_execute_cmd {w} {
     set getsVal [$w get promptEnd insert]
 }
 
+namespace eval ::brlcad::mged::text {
+    variable busy_tag MgedBusyPrompt
+    variable typeahead
+}
+
+proc ::brlcad::mged::text::busy_key {w {keysym ""} {char ""}} {
+    variable typeahead
+
+    if {[llength [info commands ::execute_cmd_save]]} {
+	return
+    }
+    if {$keysym eq "BackSpace"} {
+	set typeahead($w) [string range $typeahead($w) 0 end-1]
+    } elseif {![string is control $char]} {
+	append typeahead($w) $char
+    }
+    return -code break
+}
+
 proc execute_cmd {w} {
     global mged_gui
+    variable ::brlcad::mged::text::busy_tag
+    variable ::brlcad::mged::text::typeahead
 
-    $w mark set insert {end - 2c}
-    $w insert insert "\n"
+    # Async GED execution pumps Tk events before ia_invoke returns; disable
+    # undo and buffer typed input while active so Ctrl-Z is a no-op and
+    # typeahead populates the next prompt.
+    $w configure -undo 0
+    set typeahead($w) ""
+    bindtags $w [linsert [bindtags $w] 0 $busy_tag]
+    try {
+	$w mark set insert {end - 2c}
+	$w insert insert "\n"
 
-    $w see insert
-    update
+	$w see insert
+	update
 
-    ia_invoke $w
-    set mged_gui($w,freshline) 1
-    cursor_highlight $w
-    $w edit reset
+	ia_invoke $w
+    } finally {
+	if {[winfo exists $w]} {
+	    bindtags $w [lsearch -all -inline -not -exact [bindtags $w] $busy_tag]
+	    set mged_gui($w,freshline) 1
+	    $w configure -undo 1
+	    $w edit reset
+	    $w insert insert $typeahead($w)
+	    cursor_highlight $w
+	    $w see insert
+	}
+	unset -nocomplain typeahead($w)
+    }
 }
 
 proc interrupt_cmd { w } {
     global mged_gui
 
+    set ::brlcad::mged::text::typeahead($w) ""
     if {[llength [info commands ::brlcad::mged]] &&
 	[::brlcad::mged interrupt]} {
 	$w insert insert "\nInterrupt requested.\n"
@@ -2162,6 +2200,14 @@ proc set_text_key_bindings { id } {
 	tk::TextScrollPages %W 1
 	break
     }
+
+    set busy_tag $::brlcad::mged::text::busy_tag
+    bind $busy_tag <Prior> {# allow page scroll}
+    bind $busy_tag <Next> {# allow page scroll}
+    bind $busy_tag <<Copy>> {# allow copy}
+    bind $busy_tag <Control-c> {# allow copy or interrupt}
+    bind $busy_tag <<Undo>> {::brlcad::mged::text::busy_key %W}
+    bind $busy_tag <Key> {::brlcad::mged::text::busy_key %W %K %A}
 }
 
 proc set_text_button_bindings { w } {
