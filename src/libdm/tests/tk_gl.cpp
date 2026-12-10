@@ -36,12 +36,9 @@
 #include "framebuffer_contract.h"
 
 static const int display_unavailable = 77;
-#ifdef _WIN32
-/* Decorated Windows toplevels enforce a client width near 120 pixels. */
+/* Window managers enforce a minimum toplevel width: near 120 pixels for
+ * decorated Windows toplevels, 72 under XQuartz on macOS. */
 static const int default_image_size = 128;
-#else
-static const int default_image_size = 64;
-#endif
 
 static void
 check(bool success, const char *message)
@@ -61,15 +58,19 @@ check_size(struct dm *dmp, int expected)
 }
 
 static void
-set_library_path(Tcl_Interp *interp, const char *variable, const char *directory)
+set_library_path(Tcl_Interp *interp, const char *variable, const char *env_variable, const char *directory)
 {
     char library[MAXPATHLEN];
     bu_dir(library, sizeof(library), BU_DIR_LIB, directory, NULL);
     /* Bundled Tcl/Tk scripts move with the build tree.  System libraries
      * retain their own search paths when no bundled directory exists. */
-    if (bu_file_directory(library))
-	check(Tcl_SetVar(interp, variable, library, TCL_GLOBAL_ONLY) != NULL,
-	    "Script library path setup failed");
+    if (!bu_file_directory(library))
+	return;
+    check(Tcl_SetVar(interp, variable, library, TCL_GLOBAL_ONLY) != NULL,
+	"Script library path setup failed");
+    /* Aqua Tk creates a separate console interpreter when stdin is
+     * /dev/null (as under ctest).  It only sees the environment. */
+    bu_setenv(env_variable, library, 1);
 }
 
 static void
@@ -115,8 +116,8 @@ main(int argc, char **argv)
     bu_setenv("BRLCAD_NO_PLUGIN_SCAN", "1", 1);
     Tcl_FindExecutable(argv[0]);
     Tcl_Interp *interp = Tcl_CreateInterp();
-    set_library_path(interp, "tcl_library", "tcl" TCL_VERSION);
-    set_library_path(interp, "tk_library", "tk" TK_VERSION);
+    set_library_path(interp, "tcl_library", "TCL_LIBRARY", "tcl" TCL_VERSION);
+    set_library_path(interp, "tk_library", "TK_LIBRARY", "tk" TK_VERSION);
     if (Tcl_Init(interp) != TCL_OK)
 	bu_exit(1, "Tcl initialization failed: %s\n", Tcl_GetStringResult(interp));
     if (Tk_Init(interp) != TCL_OK) {

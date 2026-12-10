@@ -24,6 +24,10 @@
 
 #include "common.h"
 
+/* First, so GL_SILENCE_DEPRECATION is defined before any Qt header
+ * includes the macOS OpenGL headers. */
+#include "dm-qtgl.h"
+
 #include <cstring>
 #include <QEvent>
 #include <QImage>
@@ -31,7 +35,6 @@
 #include <QOpenGLFunctions>
 #include <QtMath>
 
-#include "dm-qtgl.h"
 #include "dm/util.h"
 #include "../include/private.h"
 #include "../include/gl_text.h"

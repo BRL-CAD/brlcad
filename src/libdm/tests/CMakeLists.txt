@@ -137,6 +137,11 @@ if(BRLCAD_ENABLE_TK AND TCL_FOUND AND TK_FOUND)
     endif()
     foreach(test_target ${tk_gl_targets})
       target_include_directories(${test_target} SYSTEM PRIVATE ${TCL_INCLUDE_PATH} ${TK_INCLUDE_PATH})
+      # tk.h includes the X11 headers when Tk uses X11, which are not on
+      # the default include path everywhere (e.g. XQuartz on macOS).
+      if("${TK_WINDOWING_SYSTEM}" STREQUAL "x11")
+	target_include_directories(${test_target} SYSTEM PRIVATE ${BRLCAD_X11_INCLUDE_DIRS})
+      endif()
     endforeach()
     add_dependencies(test_dm_tk_gl dm_plugins_sentinel)
     set(tk_gl_backends tkswrast)
