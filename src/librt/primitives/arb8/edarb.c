@@ -1619,6 +1619,7 @@ rt_arb_edit(struct bu_vls *error_msg_ret,
 	struct rt_arb_internal repaired_arb;
 	if (rt_arb_repair(&repaired_arb, arb, tol, RT_ARB_REPAIR_SNAP_VERTICES) < 0) {
 	    bu_vls_printf(error_msg_ret, "rt_arb_edit: edit produced an invalid ARB that could not be repaired\n");
+	    (void)rt_arb_validate(error_msg_ret, arb, tol, NULL);
 	    goto err;
 	}
 	memcpy(arb->pt, repaired_arb.pt, sizeof(point_t) * 8);
@@ -2160,16 +2161,89 @@ edarb_select_element(struct rt_edit *s, int command_id)
 static int
 arb_mouse_move_element(struct rt_edit *s, const vect_t mousevec)
 {
+    static const int clamp_iterations = 32;
+    struct rt_arb8_edit *edit = (struct rt_arb8_edit *)s->ipe_ptr;
+    struct rt_arb_internal *arb = (struct rt_arb_internal *)s->es_int.idb_ptr;
+    struct rt_arb_internal original_arb = *arb;
+    struct rt_arb_internal best_arb = original_arb;
+    plane_t original_planes[6];
+    plane_t best_planes[6];
+    struct bu_vls failure = BU_VLS_INIT_ZERO;
+    vect_t start_model = VINIT_ZERO;
+    vect_t delta_model = VINIT_ZERO;
+    vect_t trial_model = VINIT_ZERO;
+    vect_t start_view = VINIT_ZERO;
+    vect_t delta_view = VINIT_ZERO;
     vect_t pos_view = VINIT_ZERO;	/* Unrotated view space pos */
     vect_t temp = VINIT_ZERO;
     vect_t pos_model = VINIT_ZERO;	/* Rotated screen space pos */
+    fastf_t low = 0.0;
+    fastf_t high = 1.0;
+    int original_edit_flag = s->edit_flag;
+    int original_edit_mode = s->edit_mode;
+    int log_length = (int)bu_vls_strlen(s->log_str);
+
+    memcpy(original_planes, edit->es_peqn, sizeof(original_planes));
+    memcpy(best_planes, original_planes, sizeof(best_planes));
     MAT4X3PNT(pos_view, s->vp->gv_model2view, s->curr_e_axes_pos);
+    VMOVE(start_view, pos_view);
+    MAT4X3PNT(temp, s->vp->gv_view2model, start_view);
+    MAT4X3PNT(start_model, s->e_invmat, temp);
     pos_view[X] = mousevec[X];
     pos_view[Y] = mousevec[Y];
+    VSUB2(delta_view, pos_view, start_view);
     MAT4X3PNT(temp, s->vp->gv_view2model, pos_view);
     MAT4X3PNT(pos_model, s->e_invmat, temp);
-    if (editarb(s, pos_model) != BRLCAD_OK)
-	return BRLCAD_ERROR;
+    if (editarb(s, pos_model) != BRLCAD_OK) {
+	if (original_edit_flag != PTARB)
+	    return BRLCAD_ERROR;
+
+	bu_vls_strncpy(&failure, bu_vls_cstr(s->log_str) + log_length,
+		bu_vls_strlen(s->log_str) - log_length);
+	VSUB2(delta_model, pos_model, start_model);
+	/* Clamp to the furthest position along the requested drag segment that
+	 * remains continuously valid from the starting geometry.  Staying on the
+	 * segment preserves the drag direction, avoids sideways jumps, and does
+	 * not cross an invalid configuration. */
+	for (int iteration = 0; iteration < clamp_iterations; iteration++) {
+	    fastf_t fraction = 0.5 * (low + high);
+
+	    *arb = original_arb;
+	    memcpy(edit->es_peqn, original_planes, sizeof(original_planes));
+	    s->edit_flag = original_edit_flag;
+	    s->edit_mode = original_edit_mode;
+	    bu_vls_trunc(s->log_str, log_length);
+	    VJOIN1(trial_model, start_model, fraction, delta_model);
+	    if (editarb(s, trial_model) == BRLCAD_OK) {
+		low = fraction;
+		best_arb = *arb;
+		memcpy(best_planes, edit->es_peqn, sizeof(best_planes));
+	    } else {
+		high = fraction;
+	    }
+	    if ((high - low) * MAGNITUDE(delta_model) <= s->tol->dist)
+		break;
+	}
+
+	if (ZERO(low)) {
+	    *arb = original_arb;
+	    memcpy(edit->es_peqn, original_planes, sizeof(original_planes));
+	    s->edit_flag = original_edit_flag;
+	    s->edit_mode = original_edit_mode;
+	    bu_vls_trunc(s->log_str, log_length);
+	    bu_vls_vlscat(s->log_str, &failure);
+	    bu_vls_free(&failure);
+	    return BRLCAD_ERROR;
+	}
+
+	*arb = best_arb;
+	memcpy(edit->es_peqn, best_planes, sizeof(best_planes));
+	s->edit_flag = original_edit_flag;
+	s->edit_mode = original_edit_mode;
+	bu_vls_trunc(s->log_str, log_length);
+	VJOIN1(pos_view, start_view, low, delta_view);
+    }
+    bu_vls_free(&failure);
     edit_abs_tra(s, pos_view);
     return BRLCAD_OK;
 }
