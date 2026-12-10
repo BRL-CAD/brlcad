@@ -1449,6 +1449,7 @@ arb_in(struct ged *gedp, const char **cmd_argvs, struct rt_db_internal *intern)
 {
     int i, j, n;
     struct rt_arb_internal *aip;
+    fastf_t coordinate;
 
     intern->idb_major_type = DB5_MAJORTYPE_BRLCAD;
     intern->idb_type = ID_ARB8;
@@ -1458,9 +1459,15 @@ arb_in(struct ged *gedp, const char **cmd_argvs, struct rt_db_internal *intern)
     aip->magic = RT_ARB_INTERNAL_MAGIC;
 
     n = atoi(&cmd_argvs[2][3]); /* get # from "arb#" */
-    for (j = 0; j < n; j++)
-	for (i = 0; i < ELEMENTS_PER_POINT; i++)
-	    aip->pt[j][i] = atof(cmd_argvs[3+i+3*j]) * gedp->dbip->dbi_local2base;
+    for (j = 0; j < n; j++) {
+	for (i = 0; i < ELEMENTS_PER_POINT; i++) {
+	    char label[32];
+	    snprintf(label, sizeof(label), "ARB vertex %d coordinate %d", j + 1, i + 1);
+	    if (_ged_parse_finite_fastf(gedp->ged_result_str, label, cmd_argvs[3+i+3*j], &coordinate) != BRLCAD_OK)
+		return BRLCAD_ERROR;
+	    aip->pt[j][i] = coordinate * gedp->dbip->dbi_local2base;
+	}
+    }
 
     if (BU_STR_EQUAL("arb4", cmd_argvs[2])) {
 	VMOVE(aip->pt[7], aip->pt[3]);
@@ -3516,6 +3523,11 @@ ged_in_core(struct ged *gedp, int argc, const char *argv[])
 			  argv[0], argv[2]);
 	    return BRLCAD_ERROR;
 	}
+	if (argc > 3 + 3*n) {
+	    bu_vls_printf(gedp->ged_result_str, "%s: ERROR: arb%d expects exactly %d coordinates\n",
+			  argv[0], n, 3*n);
+	    return BRLCAD_ERROR;
+	}
 
 	nvals = 3*n;
 	menu = p_arb;
@@ -3724,6 +3736,19 @@ ged_in_core(struct ged *gedp, int argc, const char *argv[])
     } else {
 	bu_vls_printf(gedp->ged_result_str, "%s: ERROR %s not made!\n", argv[0], argv[2]);
 	return BRLCAD_ERROR;
+    }
+
+    if (internal.idb_type == ID_ARB8 && bu_strncmp(argv[2], "arb", 3) == 0) {
+	struct rt_arb_internal suggestion;
+	int suggestion_type = 0;
+	int requested_type = atoi(&argv[2][3]);
+	if (_ged_validate_arb(gedp, &internal, "object was not created", requested_type,
+			      &suggestion, &suggestion_type) != BRLCAD_OK) {
+	    if (suggestion_type)
+		_ged_append_arb_in_suggestion(gedp, name, suggestion_type, &suggestion);
+	    rt_db_free_internal(&internal);
+	    return BRLCAD_ERROR;
+	}
     }
 
 do_new_update:

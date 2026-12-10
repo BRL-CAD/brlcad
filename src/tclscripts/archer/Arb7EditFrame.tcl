@@ -709,7 +709,7 @@
 	return
     }
 
-    $itk_option(-mged) adjust $itk_option(-geometryObject) \
+    set command [list $itk_option(-mged) adjust $itk_option(-geometryObject) \
 	V1 [list $mV1x $mV1y $mV1z] \
 	V2 [list $mV2x $mV2y $mV2z] \
 	V3 [list $mV3x $mV3y $mV3z] \
@@ -717,7 +717,10 @@
 	V5 [list $mV5x $mV5y $mV5z] \
 	V6 [list $mV6x $mV6y $mV6z] \
 	V7 [list $mV7x $mV7y $mV7z] \
-	V8 [list $mV5x $mV5y $mV5z]
+	V8 [list $mV5x $mV5y $mV5z]]
+    if {![applyGeometryUpdate $command]} {
+	return
+    }
 
     # update unseen (by the user via the upper panel) variables
     set mV8x $mV5x

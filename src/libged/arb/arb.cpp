@@ -42,7 +42,7 @@ _arb_cmd_create(void *bs, int argc, const char *argv[])
     struct rt_db_internal internal;
     struct rt_arb_internal *arb;
     int i, j;
-    double rota, fb_a;
+    fastf_t rota, fb_a;
     vect_t norm1, norm2, norm3;
     static const char *usage = "name rot fb";
 
@@ -54,13 +54,13 @@ _arb_cmd_create(void *bs, int argc, const char *argv[])
     GED_CHECK_EXISTS(gedp, argv[1], LOOKUP_QUIET, BRLCAD_ERROR);
 
     /* get rotation angle */
-    if (sscanf(argv[2], "%lf", &rota) != 1) {
+    if (_ged_parse_finite_fastf(gedp->ged_result_str, "rotation angle", argv[2], &rota) != BRLCAD_OK) {
 	bu_vls_printf(gedp->ged_result_str, "%s: bad rotation angle - %s", argv[0], argv[2]);
 	return BRLCAD_ERROR;
     }
 
     /* get fallback angle */
-    if (sscanf(argv[3], "%lf", &fb_a) != 1) {
+    if (_ged_parse_finite_fastf(gedp->ged_result_str, "fallback angle", argv[3], &fb_a) != BRLCAD_OK) {
 	bu_vls_printf(gedp->ged_result_str, "%s: bad fallback angle - %s", argv[0], argv[3]);
 	return BRLCAD_ERROR;
     }
@@ -103,6 +103,11 @@ _arb_cmd_create(void *bs, int argc, const char *argv[])
     VJOIN2(arb->pt[2], arb->pt[0], 508.0, norm2, -508.0, norm3);
     for (i = 0; i < 4; i++)
 	VJOIN1(arb->pt[i+4], arb->pt[i], -50.8, norm1);
+
+    if (_ged_validate_arb(gedp, &internal, "object was not created", ARB8, NULL, NULL) != BRLCAD_OK) {
+	rt_db_free_internal(&internal);
+	return BRLCAD_ERROR;
+    }
 
     GED_DB_DIRADD(gedp, dp, argv[1], RT_DIR_PHONY_ADDR, 0, RT_DIR_SOLID, (void *)&internal.idb_type, BRLCAD_ERROR);
     GED_DB_PUT_INTERN(gedp, dp, &internal, BRLCAD_ERROR);

@@ -379,6 +379,26 @@ extern void _ged_dl_scene_path_invalidate(struct ged *gedp,
 
 GED_EXPORT extern void color_soltab(struct db_i *dbip, struct bv_scene_obj *sp);
 
+/* defined in ged_util.cpp */
+GED_EXPORT extern int _ged_parse_finite_fastf(struct bu_vls *msg,
+				       const char *label,
+				       const char *value,
+				       fastf_t *result);
+GED_EXPORT extern int _ged_validate_arb(struct ged *gedp,
+				const struct rt_db_internal *intern,
+				const char *failure_action,
+				int expected_type,
+				struct rt_arb_internal *suggested,
+				int *suggested_type);
+GED_EXPORT extern void _ged_append_arb_in_suggestion(struct ged *gedp,
+					      const char *name,
+					      int arb_type,
+					      const struct rt_arb_internal *arb);
+GED_EXPORT extern void _ged_append_arb_put_suggestion(struct ged *gedp,
+					       const char *command,
+					       const char *name,
+					       const struct rt_arb_internal *arb);
+
 /* defined in draw.c */
 GED_EXPORT extern void _ged_cvt_vlblock_to_solids(struct ged *gedp,
 				       struct bv_vlblock *vbp,

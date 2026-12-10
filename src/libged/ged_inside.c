@@ -1057,7 +1057,9 @@ ged_inside_internal(struct ged *gedp, struct rt_db_internal *ip, int argc, const
 		    bu_vls_printf(gedp->ged_result_str, "%s", prompt[i]);
 		    return GED_MORE;
 		}
-		thick[i] = atof(argv[arg]) * gedp->dbip->dbi_local2base;
+		if (_ged_parse_finite_fastf(gedp->ged_result_str, "ARB face thickness", argv[arg], &thick[i]) != BRLCAD_OK)
+		    return BRLCAD_ERROR;
+		thick[i] *= gedp->dbip->dbi_local2base;
 		++arg;
 	    }
 
@@ -1230,6 +1232,17 @@ ged_inside_internal(struct ged *gedp, struct rt_db_internal *ip, int argc, const
 		bu_vls_printf(gedp->ged_result_str, "Cannot find inside for '%s' solid\n", OBJ[ip->idb_type].ft_name);
 	    }
 	    return BRLCAD_ERROR;
+    }
+
+    if (ip->idb_type == ID_ARB8) {
+	struct rt_arb_internal suggestion;
+	int suggestion_type = 0;
+	if (_ged_validate_arb(gedp, ip, "inside object was not created", cgtype,
+			      &suggestion, &suggestion_type) != BRLCAD_OK) {
+	    if (suggestion_type)
+		_ged_append_arb_put_suggestion(gedp, "put", newname, &suggestion);
+	    return BRLCAD_ERROR;
+	}
     }
 
     /* Add to in-core directory */

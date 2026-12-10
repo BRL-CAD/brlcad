@@ -45,12 +45,11 @@ ged_rfarb_core(struct ged *gedp, int argc, const char *argv[])
     vect_t norm;
     fastf_t ndotv;
 
-    /* intentionally double for scan */
-    double known_pt[3];
-    double pt[3][2];
-    double thick;
-    double rota;
-    double fba;
+    fastf_t known_pt[3];
+    fastf_t pt[3][2];
+    fastf_t thick;
+    fastf_t rota;
+    fastf_t fba;
 
     static const char *usage = "name pX pY pZ rA fbA c X Y c X Y c X Y th";
 
@@ -77,20 +76,20 @@ ged_rfarb_core(struct ged *gedp, int argc, const char *argv[])
 	return BRLCAD_ERROR;
     }
 
-    if (sscanf(argv[2], "%lf", &known_pt[X]) != 1 ||
-	sscanf(argv[3], "%lf", &known_pt[Y]) != 1 ||
-	sscanf(argv[4], "%lf", &known_pt[Z]) != 1) {
+    if (_ged_parse_finite_fastf(gedp->ged_result_str, "known point X", argv[2], &known_pt[X]) != BRLCAD_OK ||
+	_ged_parse_finite_fastf(gedp->ged_result_str, "known point Y", argv[3], &known_pt[Y]) != BRLCAD_OK ||
+	_ged_parse_finite_fastf(gedp->ged_result_str, "known point Z", argv[4], &known_pt[Z]) != BRLCAD_OK) {
 	bu_vls_printf(gedp->ged_result_str, "%s: bad value - %s %s %s",
 		      argv[0], argv[2], argv[3], argv[4]);
 	return BRLCAD_ERROR;
     }
 
-    if (sscanf(argv[5], "%lf", &rota) != 1) {
+    if (_ged_parse_finite_fastf(gedp->ged_result_str, "rotation angle", argv[5], &rota) != BRLCAD_OK) {
 	bu_vls_printf(gedp->ged_result_str, "%s: bad rotation angle - %s", argv[0], argv[5]);
 	return BRLCAD_ERROR;
     }
 
-    if (sscanf(argv[6], "%lf", &fba) != 1) {
+    if (_ged_parse_finite_fastf(gedp->ged_result_str, "fallback angle", argv[6], &fba) != BRLCAD_OK) {
 	bu_vls_printf(gedp->ged_result_str, "%s: bad fallback angle - %s", argv[0], argv[6]);
 	return BRLCAD_ERROR;
     }
@@ -112,10 +111,11 @@ ged_rfarb_core(struct ged *gedp, int argc, const char *argv[])
 		}
 		solve[i] = X;
 
-		if (sscanf(argv[7+3*i+1], "%lf", &pt[i][X]) != 1 ||
-		    sscanf(argv[7+3*i+2], "%lf", &pt[i][Y]) != 1) {
+		if (_ged_parse_finite_fastf(gedp->ged_result_str, "face coordinate", argv[7+3*i+1], &pt[i][X]) != BRLCAD_OK ||
+		    _ged_parse_finite_fastf(gedp->ged_result_str, "face coordinate", argv[7+3*i+2], &pt[i][Y]) != BRLCAD_OK) {
 		    bu_vls_printf(gedp->ged_result_str, "%s: at least one bad value - %s %s",
 				  argv[0], argv[7+3*i+1], argv[7+3*i+2]);
+		    return BRLCAD_ERROR;
 		}
 
 		pt[i][X] *= gedp->dbip->dbi_local2base;
@@ -129,10 +129,11 @@ ged_rfarb_core(struct ged *gedp, int argc, const char *argv[])
 		}
 		solve[i] = Y;
 
-		if (sscanf(argv[7+3*i+1], "%lf", &pt[i][X]) != 1 ||
-		    sscanf(argv[7+3*i+2], "%lf", &pt[i][Y]) != 1) {
+		if (_ged_parse_finite_fastf(gedp->ged_result_str, "face coordinate", argv[7+3*i+1], &pt[i][X]) != BRLCAD_OK ||
+		    _ged_parse_finite_fastf(gedp->ged_result_str, "face coordinate", argv[7+3*i+2], &pt[i][Y]) != BRLCAD_OK) {
 		    bu_vls_printf(gedp->ged_result_str, "%s: at least one bad value - %s %s",
 				  argv[0], argv[7+3*i+1], argv[7+3*i+2]);
+		    return BRLCAD_ERROR;
 		}
 
 		pt[i][X] *= gedp->dbip->dbi_local2base;
@@ -146,10 +147,11 @@ ged_rfarb_core(struct ged *gedp, int argc, const char *argv[])
 		}
 		solve[i] = Z;
 
-		if (sscanf(argv[7+3*i+1], "%lf", &pt[i][X]) != 1 ||
-		    sscanf(argv[7+3*i+2], "%lf", &pt[i][Y]) != 1) {
+		if (_ged_parse_finite_fastf(gedp->ged_result_str, "face coordinate", argv[7+3*i+1], &pt[i][X]) != BRLCAD_OK ||
+		    _ged_parse_finite_fastf(gedp->ged_result_str, "face coordinate", argv[7+3*i+2], &pt[i][Y]) != BRLCAD_OK) {
 		    bu_vls_printf(gedp->ged_result_str, "%s: at least one bad value - %s %s",
 				  argv[0], argv[7+3*i+1], argv[7+3*i+2]);
+		    return BRLCAD_ERROR;
 		}
 
 		pt[i][X] *= gedp->dbip->dbi_local2base;
@@ -162,7 +164,7 @@ ged_rfarb_core(struct ged *gedp, int argc, const char *argv[])
 	}
     }
 
-    if (sscanf(argv[7+3*3], "%lf", &thick) != 1 || ZERO(thick)) {
+    if (_ged_parse_finite_fastf(gedp->ged_result_str, "thickness", argv[7+3*3], &thick) != BRLCAD_OK || ZERO(thick)) {
 	bu_vls_printf(gedp->ged_result_str, "%s: bad thickness - %s", argv[0], argv[7+3*3]);
 	return BRLCAD_ERROR;
     }
@@ -225,6 +227,18 @@ ged_rfarb_core(struct ged *gedp, int argc, const char *argv[])
 	VJOIN1(aip->pt[i+4], aip->pt[i], thick, norm);
     }
 
+    {
+	struct rt_arb_internal suggestion;
+	int suggestion_type = 0;
+	if (_ged_validate_arb(gedp, &internal, "object was not created", ARB8,
+			      &suggestion, &suggestion_type) != BRLCAD_OK) {
+	    if (suggestion_type)
+		_ged_append_arb_put_suggestion(gedp, "put", argv[1], &suggestion);
+	    rt_db_free_internal(&internal);
+	    return BRLCAD_ERROR;
+	}
+    }
+
     dp = db_diradd(gedp->dbip, argv[1], RT_DIR_PHONY_ADDR, 0, RT_DIR_SOLID, (void *)&internal.idb_type);
     if (dp == RT_DIR_NULL) {
 	bu_vls_printf(gedp->ged_result_str, "%s: Cannot add %s to the directory\n", argv[0], argv[1]);
@@ -234,6 +248,7 @@ ged_rfarb_core(struct ged *gedp, int argc, const char *argv[])
     if (rt_db_put_internal(dp, gedp->dbip, &internal) < 0) {
 	rt_db_free_internal(&internal);
 	bu_vls_printf(gedp->ged_result_str, "%s: Database write error, aborting.\n", argv[0]);
+	return BRLCAD_ERROR;
     }
 
     return BRLCAD_OK;

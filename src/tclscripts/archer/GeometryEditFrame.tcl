@@ -95,6 +95,7 @@
 
 	method updateUpperPanel {normal disabled}
 	method updateGeometryIfMod {}
+	method applyGeometryUpdate {command}
 
 	method clearAllTables {}
 	method initEditState {}
@@ -334,6 +335,19 @@
 }
 
 ::itcl::body GeometryEditFrame::updateGeometryIfMod {} {
+}
+
+
+::itcl::body GeometryEditFrame::applyGeometryUpdate {command} {
+    if {[catch {uplevel #0 $command} message]} {
+	if {![catch {$itk_option(-mged) get $itk_option(-geometryObject)} geometry]} {
+	    initGeometry $geometry
+	}
+	tk_messageBox -icon error -title "Invalid ARB Geometry" -message $message
+	return 0
+    }
+
+    return 1
 }
 
 

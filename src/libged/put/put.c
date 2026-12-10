@@ -29,7 +29,7 @@
 #include <ctype.h>
 #include <string.h>
 
-#include "ged.h"
+#include "../ged_private.h"
 
 
 int
@@ -95,14 +95,29 @@ ged_put_core(struct ged *gedp, int argc, const char *argv[])
 	return BRLCAD_ERROR;
     }
 
+    if (intern.idb_type == ID_ARB8) {
+	struct rt_arb_internal suggestion;
+	struct rt_wdb *wdbp = wdb_dbopen(gedp->dbip, RT_WDB_TYPE_DB_DEFAULT);
+	int expected_type = 0;
+	int suggestion_type = 0;
+	int uvec[8], svec[11];
+	(void)rt_arb_get_cgtype(&expected_type,
+		(struct rt_arb_internal *)intern.idb_ptr,
+		&wdbp->wdb_tol, uvec, svec);
+	if (_ged_validate_arb(gedp, &intern, "object was not created", expected_type,
+			      &suggestion, &suggestion_type) != BRLCAD_OK) {
+	    if (suggestion_type)
+		_ged_append_arb_put_suggestion(gedp, "put", name, &suggestion);
+	    rt_db_free_internal(&intern);
+	    return BRLCAD_ERROR;
+	}
+    }
+
     struct rt_wdb *wdbp = wdb_dbopen(gedp->dbip, RT_WDB_TYPE_DB_DEFAULT);
     if (wdb_put_internal(wdbp, name, &intern, 1.0) < 0) {
 	bu_vls_printf(gedp->ged_result_str, "wdb_put_internal(%s)", argv[1]);
-	rt_db_free_internal(&intern);
 	return BRLCAD_ERROR;
     }
-
-    rt_db_free_internal(&intern);
 
     return BRLCAD_OK;
 }

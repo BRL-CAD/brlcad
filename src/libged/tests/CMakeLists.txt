@@ -116,6 +116,15 @@ if(TARGET ged_test_repair)
   set_property(TEST ged_test_repair APPEND PROPERTY ENVIRONMENT BRLCAD_ROOT=${CMAKE_BINARY_DIR})
 endif(TARGET ged_test_repair)
 
+brlcad_addexec(ged_test_arb_create test_arb_create.c "libged;libwdb;librt;libbu" TEST)
+if(TARGET ged_test_arb_create)
+  add_dependencies(ged_test_arb_create ged_plugins)
+endif(TARGET ged_test_arb_create)
+brlcad_add_test(NAME ged_test_arb_create COMMAND ged_test_arb_create)
+if(TARGET ged_test_arb_create)
+  set_property(TEST ged_test_arb_create APPEND PROPERTY ENVIRONMENT BRLCAD_ROOT=${CMAKE_BINARY_DIR})
+endif(TARGET ged_test_arb_create)
+
 brlcad_addexec(ged_test_bo test_bo.c "libged;libwdb;librt;libbu" TEST)
 if(TARGET ged_test_bo)
   add_dependencies(ged_test_bo ged_plugins)
@@ -248,6 +257,7 @@ cmakefiles(
   obb_tests.g
   ged_tests.g
   pnts_in_out.g
+  test_arb_create.c
   test_bo.c
   test_db_index.cpp
   test_scene.cpp

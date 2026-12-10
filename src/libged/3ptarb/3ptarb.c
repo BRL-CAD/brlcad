@@ -55,6 +55,7 @@ ged_3ptarb_core(struct ged *gedp, int argc, const char *argv[])
     vect_t vec1;
     vect_t vec2;
     fastf_t pt4[2], length, thick;
+    fastf_t input_points[9];
     vect_t norm;
     fastf_t ndotv;
     char **prompts;
@@ -90,9 +91,15 @@ ged_3ptarb_core(struct ged *gedp, int argc, const char *argv[])
     }
 
     /* preliminary calculations to check input so far */
+    for (i = 0; i < 9; i++) {
+	char label[32];
+	snprintf(label, sizeof(label), "point coordinate %d", i + 1);
+	if (_ged_parse_finite_fastf(gedp->ged_result_str, label, argv[i+2], &input_points[i]) != BRLCAD_OK)
+	    return BRLCAD_ERROR;
+    }
     for (i = 0; i < 3; i++) {
-	vec1[i] = atof(argv[i+2]) - atof(argv[i+5]);
-	vec2[i] = atof(argv[i+2]) - atof(argv[i+8]);
+	vec1[i] = input_points[i] - input_points[i+3];
+	vec2[i] = input_points[i] - input_points[i+6];
     }
     VCROSS(norm, vec1, vec2);
     length = MAGNITUDE(norm);
@@ -124,8 +131,11 @@ ged_3ptarb_core(struct ged *gedp, int argc, const char *argv[])
 		return GED_MORE;
 	    }
 
-	    pt4[0] = atof(argv[12]) * gedp->dbip->dbi_local2base;
-	    pt4[1] = atof(argv[13]) * gedp->dbip->dbi_local2base;
+	    if (_ged_parse_finite_fastf(gedp->ged_result_str, "fourth point Y", argv[12], &pt4[0]) != BRLCAD_OK ||
+		_ged_parse_finite_fastf(gedp->ged_result_str, "fourth point Z", argv[13], &pt4[1]) != BRLCAD_OK)
+		return BRLCAD_ERROR;
+	    pt4[0] *= gedp->dbip->dbi_local2base;
+	    pt4[1] *= gedp->dbip->dbi_local2base;
 	    break;
 
 	case 'y':
@@ -144,8 +154,11 @@ ged_3ptarb_core(struct ged *gedp, int argc, const char *argv[])
 		return GED_MORE;
 	    }
 
-	    pt4[0] = atof(argv[12]) * gedp->dbip->dbi_local2base;
-	    pt4[1] = atof(argv[13]) * gedp->dbip->dbi_local2base;
+	    if (_ged_parse_finite_fastf(gedp->ged_result_str, "fourth point X", argv[12], &pt4[0]) != BRLCAD_OK ||
+		_ged_parse_finite_fastf(gedp->ged_result_str, "fourth point Z", argv[13], &pt4[1]) != BRLCAD_OK)
+		return BRLCAD_ERROR;
+	    pt4[0] *= gedp->dbip->dbi_local2base;
+	    pt4[1] *= gedp->dbip->dbi_local2base;
 	    break;
 
 	case 'z':
@@ -164,8 +177,11 @@ ged_3ptarb_core(struct ged *gedp, int argc, const char *argv[])
 		return GED_MORE;
 	    }
 
-	    pt4[0] = atof(argv[12]) * gedp->dbip->dbi_local2base;
-	    pt4[1] = atof(argv[13]) * gedp->dbip->dbi_local2base;
+	    if (_ged_parse_finite_fastf(gedp->ged_result_str, "fourth point X", argv[12], &pt4[0]) != BRLCAD_OK ||
+		_ged_parse_finite_fastf(gedp->ged_result_str, "fourth point Y", argv[13], &pt4[1]) != BRLCAD_OK)
+		return BRLCAD_ERROR;
+	    pt4[0] *= gedp->dbip->dbi_local2base;
+	    pt4[1] *= gedp->dbip->dbi_local2base;
 	    break;
 
 	default:
@@ -178,7 +194,8 @@ ged_3ptarb_core(struct ged *gedp, int argc, const char *argv[])
 	return GED_MORE;
     }
 
-    thick = atof(argv[14]);
+    if (_ged_parse_finite_fastf(gedp->ged_result_str, "thickness", argv[14], &thick) != BRLCAD_OK)
+	return BRLCAD_ERROR;
     if (ZERO(thick)) {
 	bu_vls_printf(gedp->ged_result_str, "%s: thickness = 0.0\n", argv[0]);
 	return BRLCAD_ERROR;
@@ -198,7 +215,9 @@ ged_3ptarb_core(struct ged *gedp, int argc, const char *argv[])
 
     for (i = 0; i < 3; i++) {
 	/* the three given vertices */
-	VSET(aip->pt[i], atof(argv[i*3+2])*gedp->dbip->dbi_local2base, atof(argv[i*3+3])*gedp->dbip->dbi_local2base, atof(argv[i*3+4])*gedp->dbip->dbi_local2base);
+	VSET(aip->pt[i], input_points[i*3]*gedp->dbip->dbi_local2base,
+	     input_points[i*3+1]*gedp->dbip->dbi_local2base,
+	     input_points[i*3+2]*gedp->dbip->dbi_local2base);
     }
 
     thick *= gedp->dbip->dbi_local2base;
@@ -246,6 +265,18 @@ ged_3ptarb_core(struct ged *gedp, int argc, const char *argv[])
     /* calculate the remaining 4 vertices */
     for (i = 0; i < 4; i++) {
 	VJOIN1(aip->pt[i+4], aip->pt[i], thick, norm);
+    }
+
+    {
+	struct rt_arb_internal suggestion;
+	int suggestion_type = 0;
+	if (_ged_validate_arb(gedp, &internal, "object was not created", ARB8,
+			      &suggestion, &suggestion_type) != BRLCAD_OK) {
+	    if (suggestion_type)
+		_ged_append_arb_put_suggestion(gedp, "put", argv[1], &suggestion);
+	    rt_db_free_internal(&internal);
+	    return BRLCAD_ERROR;
+	}
     }
 
     GED_DB_DIRADD(gedp, dp, argv[1], RT_DIR_PHONY_ADDR, 0, RT_DIR_SOLID, (void *)&internal.idb_type, BRLCAD_ERROR);

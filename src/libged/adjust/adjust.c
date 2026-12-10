@@ -29,13 +29,14 @@
 #include <ctype.h>
 #include <string.h>
 
-#include "ged.h"
+#include "../ged_private.h"
 
 
 int
 ged_adjust_core(struct ged *gedp, int argc, const char *argv[])
 {
     int status;
+    int expected_arb_type = 0;
     struct directory *dp;
     char *name;
     struct rt_db_internal intern;
@@ -71,14 +72,37 @@ ged_adjust_core(struct ged *gedp, int argc, const char *argv[])
 
     if (!intern.idb_meth->ft_adjust) {
 	bu_vls_printf(gedp->ged_result_str, "wdb_export(%s) adjust failure", name);
+	rt_db_free_internal(&intern);
 	return BRLCAD_ERROR;
     }
 
     struct rt_wdb *wdbp = wdb_dbopen(gedp->dbip, RT_WDB_TYPE_DB_DEFAULT);
+    if (intern.idb_type == ID_ARB8) {
+	int uvec[8], svec[11];
+	(void)rt_arb_get_cgtype(&expected_arb_type,
+		(struct rt_arb_internal *)intern.idb_ptr,
+		&wdbp->wdb_tol, uvec, svec);
+    }
     status = intern.idb_meth->ft_adjust(gedp->ged_result_str, &intern, argc-2, argv+2);
-    if (status == BRLCAD_OK && wdb_put_internal(wdbp, name, &intern, 1.0) < 0) {
-	bu_vls_printf(gedp->ged_result_str, "wdb_export(%s) failure", name);
+    if (status != BRLCAD_OK) {
 	rt_db_free_internal(&intern);
+	return BRLCAD_ERROR;
+    }
+
+    if (intern.idb_type == ID_ARB8) {
+	struct rt_arb_internal suggestion;
+	int suggestion_type = 0;
+	if (_ged_validate_arb(gedp, &intern, "object was not updated", expected_arb_type,
+			      &suggestion, &suggestion_type) != BRLCAD_OK) {
+	    if (suggestion_type)
+		_ged_append_arb_put_suggestion(gedp, "adjust", name, &suggestion);
+	    rt_db_free_internal(&intern);
+	    return BRLCAD_ERROR;
+	}
+    }
+
+    if (wdb_put_internal(wdbp, name, &intern, 1.0) < 0) {
+	bu_vls_printf(gedp->ged_result_str, "wdb_export(%s) failure", name);
 	return BRLCAD_ERROR;
     }
 

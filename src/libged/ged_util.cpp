@@ -29,6 +29,8 @@
 #include "common.h"
 
 #include <algorithm>
+#include <float.h>
+#include <math.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -59,6 +61,210 @@
 #include "ged.h"
 #include "./ged_private.h"
 #include "./dbi.h"
+
+
+extern "C" int
+_ged_parse_finite_fastf(struct bu_vls *msg, const char *label, const char *value, fastf_t *result)
+{
+    fastf_t parsed;
+
+    if (!value || !result || bu_opt_fastf_t(NULL, 1, &value, &parsed) != 1 || !isfinite(parsed)) {
+	if (msg)
+	    bu_vls_printf(msg, "Invalid %s: %s\n", label ? label : "number", value ? value : "(null)");
+	return BRLCAD_ERROR;
+    }
+
+    *result = parsed;
+    return BRLCAD_OK;
+}
+
+
+static int
+arb_unique_points(point_t unique[8], const struct rt_arb_internal *arb, fastf_t tol_sq)
+{
+    int count = 0;
+
+    for (int i = 0; i < 8; i++) {
+	int duplicate = 0;
+	for (int j = 0; j < count; j++) {
+	    vect_t delta;
+	    VSUB2(delta, arb->pt[i], unique[j]);
+	    if (MAGSQ(delta) < tol_sq) {
+		duplicate = 1;
+		break;
+	    }
+	}
+	if (!duplicate) {
+	    VMOVE(unique[count], arb->pt[i]);
+	    count++;
+	}
+    }
+
+    return count;
+}
+
+
+static int
+arb_same_point_set(const struct rt_arb_internal *a, const struct rt_arb_internal *b, const struct bn_tol *tol)
+{
+    point_t a_unique[8];
+    point_t b_unique[8];
+    int a_count = arb_unique_points(a_unique, a, tol->dist_sq);
+    int b_count = arb_unique_points(b_unique, b, tol->dist_sq);
+
+    if (a_count != b_count)
+	return 0;
+
+    for (int i = 0; i < a_count; i++) {
+	int found = 0;
+	for (int j = 0; j < b_count; j++) {
+	    vect_t delta;
+	    VSUB2(delta, a_unique[i], b_unique[j]);
+	    if (MAGSQ(delta) < tol->dist_sq) {
+		found = 1;
+		break;
+	    }
+	}
+	if (!found)
+	    return 0;
+    }
+
+    return 1;
+}
+
+
+extern "C" int
+_ged_validate_arb(struct ged *gedp, const struct rt_db_internal *intern, const char *failure_action,
+		  int expected_type, struct rt_arb_internal *suggested, int *suggested_type)
+{
+    struct rt_arb_internal *arb;
+    struct rt_arb_internal repaired;
+    struct bu_vls validation = BU_VLS_INIT_ZERO;
+    struct rt_wdb *wdbp;
+    int issues = 0;
+    int repaired_type;
+
+    if (suggested_type)
+	*suggested_type = 0;
+    if (!gedp || !intern || intern->idb_type != ID_ARB8)
+	return BRLCAD_OK;
+
+    arb = (struct rt_arb_internal *)intern->idb_ptr;
+    RT_ARB_CK_MAGIC(arb);
+    for (int i = 0; i < 8; i++) {
+	for (int axis = 0; axis < 3; axis++) {
+	    if (!isfinite(arb->pt[i][axis])) {
+		bu_vls_printf(gedp->ged_result_str,
+			      "Invalid ARB geometry: vertex %d has a non-finite coordinate%s%s.\n",
+			      i + 1, failure_action ? "; " : "",
+			      failure_action ? failure_action : "validation failed");
+		return BRLCAD_ERROR;
+	    }
+	}
+    }
+
+    wdbp = wdb_dbopen(gedp->dbip, RT_WDB_TYPE_DB_DEFAULT);
+    if (!wdbp)
+	return BRLCAD_ERROR;
+    if (rt_arb_validate(&validation, arb, &wdbp->wdb_tol, &issues) == BRLCAD_OK) {
+	bu_vls_free(&validation);
+	return BRLCAD_OK;
+    }
+
+    bu_vls_trimspace(&validation);
+    bu_vls_printf(gedp->ged_result_str, "Invalid ARB geometry: %s%s%s.\n",
+		  bu_vls_cstr(&validation), failure_action ? "; " : "",
+		  failure_action ? failure_action : "validation failed");
+    bu_vls_free(&validation);
+
+    repaired_type = rt_arb_repair(&repaired, arb, &wdbp->wdb_tol, 0);
+    if (repaired_type > 0 && (!expected_type || repaired_type == expected_type) &&
+	arb_same_point_set(arb, &repaired, &wdbp->wdb_tol)) {
+	if (suggested)
+	    *suggested = repaired;
+	if (suggested_type)
+	    *suggested_type = repaired_type;
+    }
+
+    return BRLCAD_ERROR;
+}
+
+
+static void
+append_local_number(struct bu_vls *command, fastf_t value)
+{
+    static const size_t number_buffer_size = 64;
+    char number[number_buffer_size];
+
+    snprintf(number, number_buffer_size, "%.*g", DECIMAL_DIG, (double)value);
+    bu_vls_strcat(command, number);
+}
+
+
+static void
+append_local_point(struct bu_vls *command, const point_t point, double base2local)
+{
+    for (int axis = 0; axis < 3; axis++) {
+	bu_vls_putc(command, ' ');
+	append_local_number(command, point[axis] * base2local);
+    }
+}
+
+
+extern "C" void
+_ged_append_arb_in_suggestion(struct ged *gedp, const char *name, int arb_type, const struct rt_arb_internal *arb)
+{
+    static const int storage[5][8] = {
+	{0, 1, 2, 4, -1, -1, -1, -1},
+	{0, 1, 2, 3, 4, -1, -1, -1},
+	{0, 1, 2, 3, 4, 6, -1, -1},
+	{0, 1, 2, 3, 4, 5, 6, -1},
+	{0, 1, 2, 3, 4, 5, 6, 7}
+    };
+    struct bu_vls encoded_name = BU_VLS_INIT_ZERO;
+    struct bu_vls command = BU_VLS_INIT_ZERO;
+
+    if (!gedp || !name || !arb || arb_type < ARB4 || arb_type > ARB8)
+	return;
+
+    bu_vls_encode(&encoded_name, name);
+    bu_vls_printf(&command, "in %s arb%d", bu_vls_cstr(&encoded_name), arb_type);
+    for (int i = 0; i < arb_type; i++)
+	append_local_point(&command, arb->pt[storage[arb_type - ARB4][i]], gedp->dbip->dbi_base2local);
+    bu_vls_printf(gedp->ged_result_str, "Suggested reordered command:\n%s\n", bu_vls_cstr(&command));
+
+    bu_vls_free(&command);
+    bu_vls_free(&encoded_name);
+}
+
+
+extern "C" void
+_ged_append_arb_put_suggestion(struct ged *gedp, const char *command_name, const char *name,
+			       const struct rt_arb_internal *arb)
+{
+    struct bu_vls encoded_name = BU_VLS_INIT_ZERO;
+    struct bu_vls command = BU_VLS_INIT_ZERO;
+
+    if (!gedp || !command_name || !name || !arb)
+	return;
+
+    bu_vls_encode(&encoded_name, name);
+    bu_vls_printf(&command, "%s %s%s", command_name, bu_vls_cstr(&encoded_name),
+		  BU_STR_EQUAL(command_name, "put") ? " arb8" : "");
+    for (int i = 0; i < 8; i++) {
+	bu_vls_printf(&command, " V%d {", i + 1);
+	append_local_number(&command, arb->pt[i][X] * gedp->dbip->dbi_base2local);
+	bu_vls_putc(&command, ' ');
+	append_local_number(&command, arb->pt[i][Y] * gedp->dbip->dbi_base2local);
+	bu_vls_putc(&command, ' ');
+	append_local_number(&command, arb->pt[i][Z] * gedp->dbip->dbi_base2local);
+	bu_vls_putc(&command, '}');
+    }
+    bu_vls_printf(gedp->ged_result_str, "Suggested reordered command:\n%s\n", bu_vls_cstr(&command));
+
+    bu_vls_free(&command);
+    bu_vls_free(&encoded_name);
+}
 
 int
 _ged_subcmd_help(struct ged *gedp, struct bu_opt_desc *gopts, const struct bu_cmdtab *cmds, const char *cmdname, const char *cmdargs, void *gd, int argc, const char **argv)
