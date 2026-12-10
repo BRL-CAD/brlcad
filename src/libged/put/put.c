@@ -37,10 +37,13 @@ ged_put_core(struct ged *gedp, int argc, const char *argv[])
 {
     struct rt_db_internal intern;
     const struct rt_functab *ftp;
+    int force = 0;
     int i;
+    int object_arg = 1;
+    int type_arg;
     char *name;
     char type[16];
-    static const char *usage = "object type attrs";
+    static const char *usage = "[-f] object type attrs";
 
     GED_CHECK_DATABASE_OPEN(gedp, BRLCAD_ERROR);
     GED_CHECK_READ_ONLY(gedp, BRLCAD_ERROR);
@@ -55,23 +58,29 @@ ged_put_core(struct ged *gedp, int argc, const char *argv[])
 	return GED_HELP;
     }
 
-    if (argc < 3) {
+    if (argc > 1 && (BU_STR_EQUAL(argv[1], "-f") || BU_STR_EQUAL(argv[1], "--force"))) {
+	force = 1;
+	object_arg++;
+    }
+    type_arg = object_arg + 1;
+
+    if (argc <= type_arg) {
 	bu_vls_printf(gedp->ged_result_str, "Usage: %s %s", argv[0], usage);
 	return BRLCAD_ERROR;
     }
 
-    name = (char *)argv[1];
+    name = (char *)argv[object_arg];
 
-    if (db_lookup(gedp->dbip, argv[1], LOOKUP_QUIET) != RT_DIR_NULL) {
-	bu_vls_printf(gedp->ged_result_str, "%s already exists", argv[1]);
+    if (db_lookup(gedp->dbip, name, LOOKUP_QUIET) != RT_DIR_NULL) {
+	bu_vls_printf(gedp->ged_result_str, "%s already exists", name);
 	return BRLCAD_ERROR;
     }
 
     RT_DB_INTERNAL_INIT(&intern);
 
-    for (i = 0; argv[2][i] != 0 && i < 15; i++) {
-	type[i] = isupper((int)argv[2][i]) ? tolower((int)argv[2][i]) :
-	    argv[2][i];
+    for (i = 0; argv[type_arg][i] != 0 && i < 15; i++) {
+	type[i] = isupper((int)argv[type_arg][i]) ? tolower((int)argv[type_arg][i]) :
+	    argv[type_arg][i];
     }
     type[i] = 0;
 
@@ -90,12 +99,13 @@ ged_put_core(struct ged *gedp, int argc, const char *argv[])
 	rt_generic_make(ftp, &intern);
     }
 
-    if (!ftp->ft_adjust || ftp->ft_adjust(gedp->ged_result_str, &intern, argc-3, argv+3) & BRLCAD_ERROR) {
+    if (!ftp->ft_adjust || ftp->ft_adjust(gedp->ged_result_str, &intern,
+		argc-type_arg-1, argv+type_arg+1) & BRLCAD_ERROR) {
 	rt_db_free_internal(&intern);
 	return BRLCAD_ERROR;
     }
 
-    if (intern.idb_type == ID_ARB8) {
+    if (!force && intern.idb_type == ID_ARB8) {
 	struct rt_arb_internal suggestion;
 	struct rt_wdb *wdbp = wdb_dbopen(gedp->dbip, RT_WDB_TYPE_DB_DEFAULT);
 	int expected_type = 0;
@@ -115,7 +125,7 @@ ged_put_core(struct ged *gedp, int argc, const char *argv[])
 
     struct rt_wdb *wdbp = wdb_dbopen(gedp->dbip, RT_WDB_TYPE_DB_DEFAULT);
     if (wdb_put_internal(wdbp, name, &intern, 1.0) < 0) {
-	bu_vls_printf(gedp->ged_result_str, "wdb_put_internal(%s)", argv[1]);
+	bu_vls_printf(gedp->ged_result_str, "wdb_put_internal(%s)", name);
 	return BRLCAD_ERROR;
     }
 

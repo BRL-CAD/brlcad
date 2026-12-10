@@ -1544,17 +1544,24 @@ main(int argc, char *argv[])
 	/* Create aliases */
 	{
 	    int i;
-	    int ac = 1;
-	    const char *av[2];
+	    const char *av[3];
 
-	    av[1] = (char *)0;
 	    for (i = 0; aliases[i] != (char *)0; ++i) {
+		int ac = 1;
 		av[0] = aliases[i];
+		av[1] = (char *)0;
+		av[2] = (char *)0;
+		/* ASCII database restoration must preserve invalid legacy geometry. */
+		if (BU_STR_EQUAL(aliases[i], "put")) {
+		    ac = 2;
+		    av[1] = "-f";
+		}
 		Tcl_CreateAlias(safe_interp, aliases[i], interp, db_name, ac, av);
 	    }
 	    /* add "find" separately */
+	    av[1] = (char *)0;
 	    av[0] = "dbfind";
-	    Tcl_CreateAlias(safe_interp, "find", interp, db_name, ac, av);
+	    Tcl_CreateAlias(safe_interp, "find", interp, db_name, 1, av);
 	}
 
 	/* Slurp the entire script into memory using block I/O, then hand it

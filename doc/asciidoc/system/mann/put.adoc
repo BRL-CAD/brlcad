@@ -10,7 +10,7 @@ put - _mged_ command which creates a new object of indicated type with supplied 
 
 [source]
 ----
-put {object type} [attrs]...
+put [-f] {object type} [attrs]...
 ----
 
 
@@ -18,6 +18,10 @@ put {object type} [attrs]...
 == DESCRIPTION
 
 Creates a new _object_ of indicated _type_. Objects attributes are per-object dependent, although there are some similarities among different object types (i.e. both sph and ell have a vertex 'V'). Use the *form* command for possible attributes and correct paramater forming. Possible values for _type_ are:
+
+The `-f` or `--force` option bypasses ARB geometry validation. This option is
+intended for faithful restoration of archival databases that already contain
+invalid legacy ARBs; it should not be used for normal object creation.
 
 
 * annot -- 2d annotations

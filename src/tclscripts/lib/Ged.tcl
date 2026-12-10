@@ -6393,7 +6393,7 @@ package provide cadwidgets::Ged 1.0
     $help add preview		{{[-v] [-d sec_delay] [-D start frame] [-K last frame] rt_script_file} {preview new style RT animation script}}
     $help add postscript	{{[-f font] [-t title] [-c creator] [-s size in inches] [-l linewidth] file} {creates a postscript file of the current view}}
     $help add push		{{object[s]} {pushes object's path transformations to solids}}
-    $help add put		{{object data} {creates an object}}
+    $help add put		{{[-f] object data} {creates an object}}
     $help add put_comb		{{comb_name color shader inherit boolean_expr is_region regionID airID materialID los%} {create a combination}}
     $help add putmat		{{a/b I|m0 m1 ... m15} {put the specified matrix on a/b}}
     $help add qray		{{subcommand}	{get/set query_ray characteristics}}

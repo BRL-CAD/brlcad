@@ -46,7 +46,7 @@ snapshot(struct ged *gedp, const char *name, struct bu_vls *result)
 
 
 static int
-check_missing(struct ged *gedp, const char *name)
+object_exists(struct ged *gedp, const char *name)
 {
     return db_lookup(gedp->dbip, name, LOOKUP_QUIET) == RT_DIR_NULL ? 0 : 1;
 }
@@ -98,6 +98,11 @@ main(int argc, char **argv)
     };
     const char *concave_put[] = {
 	"put", "concave.s", "arb8",
+	"V1", "{0 0 0}", "V2", "{1 0 0}", "V3", "{1 1 0}", "V4", "{0.6 0.4 0}",
+	"V5", "{0 0 1}", "V6", "{1 0 1}", "V7", "{1 1 1}", "V8", "{0.6 0.4 1}", NULL
+    };
+    const char *forced_concave_put[] = {
+	"put", "-f", "forced_concave.s", "arb8",
 	"V1", "{0 0 0}", "V2", "{1 0 0}", "V3", "{1 1 0}", "V4", "{0.6 0.4 0}",
 	"V5", "{0 0 1}", "V6", "{1 0 1}", "V7", "{1 1 1}", "V8", "{0.6 0.4 1}", NULL
     };
@@ -171,7 +176,7 @@ main(int argc, char **argv)
 
     if (run(gedp, wrong_order) != BRLCAD_ERROR ||
 	!strstr(bu_vls_cstr(gedp->ged_result_str), "Suggested reordered command:") ||
-	check_missing(gedp, "reordered.s")) {
+	object_exists(gedp, "reordered.s")) {
 	bu_log("FAIL: wrong-order in command was not rejected with a suggestion: %s\n",
 	       bu_vls_cstr(gedp->ged_result_str));
 	failures++;
@@ -182,40 +187,50 @@ main(int argc, char **argv)
 	}
     }
 
-    if (run(gedp, bad_number) != BRLCAD_ERROR || check_missing(gedp, "bad_number.s")) {
+    if (run(gedp, bad_number) != BRLCAD_ERROR || object_exists(gedp, "bad_number.s")) {
 	bu_log("FAIL: invalid in number was accepted: %s\n", bu_vls_cstr(gedp->ged_result_str));
 	failures++;
     }
-    if (run(gedp, extra_coordinate) != BRLCAD_ERROR || check_missing(gedp, "extra_coordinate.s")) {
+    if (run(gedp, extra_coordinate) != BRLCAD_ERROR || object_exists(gedp, "extra_coordinate.s")) {
 	bu_log("FAIL: extra in coordinate was accepted: %s\n", bu_vls_cstr(gedp->ged_result_str));
 	failures++;
     }
-    if (run(gedp, wrong_order_put) != BRLCAD_ERROR || check_missing(gedp, "put_reordered.s") ||
+    if (run(gedp, wrong_order_put) != BRLCAD_ERROR || object_exists(gedp, "put_reordered.s") ||
 	run_suggestion(gedp, "\nput ") != BRLCAD_OK) {
 	bu_log("FAIL: wrong-order put handling failed: %s\n", bu_vls_cstr(gedp->ged_result_str));
 	failures++;
     }
-    if (run(gedp, concave_put) != BRLCAD_ERROR || check_missing(gedp, "concave.s")) {
+    if (run(gedp, concave_put) != BRLCAD_ERROR || object_exists(gedp, "concave.s")) {
 	bu_log("FAIL: concave put was accepted: %s\n", bu_vls_cstr(gedp->ged_result_str));
 	failures++;
     }
-    if (run(gedp, bad_3pt) != BRLCAD_ERROR || check_missing(gedp, "bad_3pt.s")) {
+    {
+	int force_ret = run(gedp, forced_concave_put);
+	int force_exists = object_exists(gedp, "forced_concave.s");
+	if (force_ret != BRLCAD_OK || !force_exists) {
+	    bu_log("FAIL: forced put did not preserve invalid legacy geometry "
+		   "(return %d, exists %d): %s\n", force_ret, force_exists,
+		   bu_vls_cstr(gedp->ged_result_str));
+	    failures++;
+	}
+    }
+    if (run(gedp, bad_3pt) != BRLCAD_ERROR || object_exists(gedp, "bad_3pt.s")) {
 	bu_log("FAIL: invalid 3ptarb was accepted: %s\n", bu_vls_cstr(gedp->ged_result_str));
 	failures++;
     }
-    if (run(gedp, bad_mk3pt) != BRLCAD_ERROR || check_missing(gedp, "bad_mk3pt.s")) {
+    if (run(gedp, bad_mk3pt) != BRLCAD_ERROR || object_exists(gedp, "bad_mk3pt.s")) {
 	bu_log("FAIL: invalid arb mk3pt was accepted: %s\n", bu_vls_cstr(gedp->ged_result_str));
 	failures++;
     }
-    if (run(gedp, bad_rfarb) != BRLCAD_ERROR || check_missing(gedp, "bad_rfarb.s")) {
+    if (run(gedp, bad_rfarb) != BRLCAD_ERROR || object_exists(gedp, "bad_rfarb.s")) {
 	bu_log("FAIL: invalid rfarb was accepted: %s\n", bu_vls_cstr(gedp->ged_result_str));
 	failures++;
     }
-    if (run(gedp, bad_mkrotf) != BRLCAD_ERROR || check_missing(gedp, "bad_mkrotf.s")) {
+    if (run(gedp, bad_mkrotf) != BRLCAD_ERROR || object_exists(gedp, "bad_mkrotf.s")) {
 	bu_log("FAIL: invalid arb mkrotf was accepted: %s\n", bu_vls_cstr(gedp->ged_result_str));
 	failures++;
     }
-    if (run(gedp, bad_arb) != BRLCAD_ERROR || check_missing(gedp, "bad_arb.s")) {
+    if (run(gedp, bad_arb) != BRLCAD_ERROR || object_exists(gedp, "bad_arb.s")) {
 	bu_log("FAIL: invalid arb create was accepted: %s\n", bu_vls_cstr(gedp->ged_result_str));
 	failures++;
     }
@@ -247,7 +262,7 @@ main(int argc, char **argv)
 	bu_log("FAIL: test ARB creation failed: %s\n", bu_vls_cstr(gedp->ged_result_str));
 	failures++;
     }
-    if (run(gedp, bad_inside) != BRLCAD_ERROR || check_missing(gedp, "bad_inside.s")) {
+    if (run(gedp, bad_inside) != BRLCAD_ERROR || object_exists(gedp, "bad_inside.s")) {
 	bu_log("FAIL: invalid inside was accepted: %s\n", bu_vls_cstr(gedp->ged_result_str));
 	failures++;
     }
