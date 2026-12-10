@@ -165,9 +165,11 @@ rt_poly_findroot(register bn_poly_t *eqn, /* polynomial */
     }
 
     /* If the thing hasn't converged yet, it probably won't. */
-    bu_log("rt_poly_findroot: solving for %s didn't converge in %d iterations, b=%g, diff=%g\n",
-	   str, i, b, diff);
-    bu_log("nxZ=%gR+%gI, p0=%gR+%gI\n", nxZ->re, nxZ->im, p0.re, p0.im);
+    if (RT_G_DEBUG & RT_DEBUG_ROOTS) {
+	bu_log("rt_poly_findroot: solving for %s didn't converge in %d iterations, b=%g, diff=%g\n",
+	       str, i, b, diff);
+	bu_log("nxZ=%gR+%gI, p0=%gR+%gI\n", nxZ->re, nxZ->im, p0.re, p0.im);
+    }
     return -1;		/* ERROR */
 }
 
