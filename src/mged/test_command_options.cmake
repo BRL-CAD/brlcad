@@ -22,7 +22,7 @@ set(dash_database "${TEST_DIR}/-mged-command-options.g")
 file(REMOVE "${database}" "${dash_database}")
 
 # Reproduce blastsectionD without depending on the example database build.
-set(fixture "put blastsectionD arb8 V1 {-318 224 0} V2 {-248 298 0} V3 {-248 298 180} V4 {-318 224 180} V5 {-318 298 0} V6 {-248 298 0} V7 {-248 298 180} V8 {-318 298 180}")
+set(fixture "put -f blastsectionD arb8 V1 {-318 224 0} V2 {-248 298 0} V3 {-248 298 180} V4 {-318 224 180} V5 {-318 298 0} V6 {-248 298 0} V7 {-248 298 180} V8 {-318 298 180}")
 check_mged("V1" -c -a nu --no-rc "${database}" "${fixture}")
 check_mged("success" -c -a nu --no-rc "${database}" repair -o arbfixed.s blastsectionD)
 check_mged("arb8 V1" -c -a nu --no-rc "${database}" get arbfixed.s)

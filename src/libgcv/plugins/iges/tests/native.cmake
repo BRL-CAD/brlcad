@@ -13,7 +13,7 @@ set(setup "opendb {${TEST_DIR}/reference.g} y; units mm;")
 if(CASE STREQUAL "wedge")
   string(APPEND setup
     " in trapezoid arb8 10 20 30 110 20 30 30 80 30 10 80 30 10 20 70 110 20 70 30 80 70 10 80 70;"
-    " in triangle arb8 200 20 30 200 120 30 140 20 30 140 20 30 200 20 70 200 120 70 140 20 70 140 20 70;")
+    " in triangle arb6 200 20 30 200 120 30 200 120 70 200 20 70 140 20 30 140 20 70;")
   set(pairs "trapezoid,wedge.0" "triangle,wedge.1")
 elseif(CASE STREQUAL "revolve")
   string(APPEND setup

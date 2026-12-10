@@ -452,6 +452,10 @@ write_native_solid(const Document &document, const DirectoryEntry &entry,
 		points[3] = plane.PointAt(0.0, y);
 		for (size_t index = 0; index < 4; ++index)
 		    points[index + 4] = points[index] + z * plane.zaxis;
+		if (entry.type == 152 && ZERO(top)) {
+		    points = {points[0], points[1], points[5], points[4],
+			points[2], points[2], points[6], points[6]};
+		}
 		std::array<fastf_t, 24> coordinates;
 		for (size_t index = 0; index < points.size(); ++index)
 		    VMOVE(coordinates.data() + 3 * index, points[index]);
