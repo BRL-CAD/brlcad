@@ -533,12 +533,29 @@ function(brlcad_ext_setup)
   # Preserve optional toolkit patch/configure lists when BRL-CAD manages bext.
   # Escaping list separators keeps each -D assignment a single child-CMake
   # argument while reconstructing the original list in bext's cache.
-  foreach(_bext_list_var TK_EXTRA_PATCHES TK_CONFIGURE_ARGS QT_EXTRA_PATCHES)
+  foreach(_bext_list_var
+      TK_EXTRA_PATCHES TK_CONFIGURE_ARGS QT_EXTRA_PATCHES
+      QT_ADDITIONAL_MODULES QT_ADDITIONAL_MODULE_DEPENDENCIES)
     if(DEFINED ${_bext_list_var} AND NOT "${${_bext_list_var}}" STREQUAL "")
       string(REPLACE ";" "\\;" _bext_list_value "${${_bext_list_var}}")
       list(APPEND CMAKE_CMD_ARGS "-D${_bext_list_var}:STRING=${_bext_list_value}")
     endif()
   endforeach()
+  foreach(_qt_module IN LISTS QT_ADDITIONAL_MODULES)
+    string(TOUPPER "${_qt_module}" _qt_module_key)
+    string(REGEX REPLACE "[^A-Z0-9]" "_" _qt_module_key "${_qt_module_key}")
+    set(_qt_module_args_var "QT_${_qt_module_key}_CMAKE_ARGS")
+    if(DEFINED ${_qt_module_args_var} AND
+        NOT "${${_qt_module_args_var}}" STREQUAL "")
+      string(REPLACE ";" "\\;" _bext_list_value
+        "${${_qt_module_args_var}}")
+      list(APPEND CMAKE_CMD_ARGS
+        "-D${_qt_module_args_var}:STRING=${_bext_list_value}")
+    endif()
+  endforeach()
+  unset(_qt_module_args_var)
+  unset(_qt_module_key)
+  unset(_qt_module)
   unset(_bext_list_value)
   unset(_bext_list_var)
   if(DEFINED QT_XMIN_ROOT AND NOT "${QT_XMIN_ROOT}" STREQUAL "")
