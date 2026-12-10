@@ -79,60 +79,6 @@ _ged_parse_finite_fastf(struct bu_vls *msg, const char *label, const char *value
 }
 
 
-static int
-arb_unique_points(point_t unique[8], const struct rt_arb_internal *arb, fastf_t tol_sq)
-{
-    int count = 0;
-
-    for (int i = 0; i < 8; i++) {
-	int duplicate = 0;
-	for (int j = 0; j < count; j++) {
-	    vect_t delta;
-	    VSUB2(delta, arb->pt[i], unique[j]);
-	    if (MAGSQ(delta) < tol_sq) {
-		duplicate = 1;
-		break;
-	    }
-	}
-	if (!duplicate) {
-	    VMOVE(unique[count], arb->pt[i]);
-	    count++;
-	}
-    }
-
-    return count;
-}
-
-
-static int
-arb_same_point_set(const struct rt_arb_internal *a, const struct rt_arb_internal *b, const struct bn_tol *tol)
-{
-    point_t a_unique[8];
-    point_t b_unique[8];
-    int a_count = arb_unique_points(a_unique, a, tol->dist_sq);
-    int b_count = arb_unique_points(b_unique, b, tol->dist_sq);
-
-    if (a_count != b_count)
-	return 0;
-
-    for (int i = 0; i < a_count; i++) {
-	int found = 0;
-	for (int j = 0; j < b_count; j++) {
-	    vect_t delta;
-	    VSUB2(delta, a_unique[i], b_unique[j]);
-	    if (MAGSQ(delta) < tol->dist_sq) {
-		found = 1;
-		break;
-	    }
-	}
-	if (!found)
-	    return 0;
-    }
-
-    return 1;
-}
-
-
 extern "C" int
 _ged_validate_arb(struct ged *gedp, const struct rt_db_internal *intern, const char *failure_action,
 		  int expected_type, struct rt_arb_internal *suggested, int *suggested_type)
@@ -151,18 +97,6 @@ _ged_validate_arb(struct ged *gedp, const struct rt_db_internal *intern, const c
 
     arb = (struct rt_arb_internal *)intern->idb_ptr;
     RT_ARB_CK_MAGIC(arb);
-    for (int i = 0; i < 8; i++) {
-	for (int axis = 0; axis < 3; axis++) {
-	    if (!isfinite(arb->pt[i][axis])) {
-		bu_vls_printf(gedp->ged_result_str,
-			      "Invalid ARB geometry: vertex %d has a non-finite coordinate%s%s.\n",
-			      i + 1, failure_action ? "; " : "",
-			      failure_action ? failure_action : "validation failed");
-		return BRLCAD_ERROR;
-	    }
-	}
-    }
-
     wdbp = wdb_dbopen(gedp->dbip, RT_WDB_TYPE_DB_DEFAULT);
     if (!wdbp)
 	return BRLCAD_ERROR;
@@ -178,8 +112,7 @@ _ged_validate_arb(struct ged *gedp, const struct rt_db_internal *intern, const c
     bu_vls_free(&validation);
 
     repaired_type = rt_arb_repair(&repaired, arb, &wdbp->wdb_tol, 0);
-    if (repaired_type > 0 && (!expected_type || repaired_type == expected_type) &&
-	arb_same_point_set(arb, &repaired, &wdbp->wdb_tol)) {
+    if (repaired_type > 0 && (!expected_type || repaired_type == expected_type)) {
 	if (suggested)
 	    *suggested = repaired;
 	if (suggested_type)

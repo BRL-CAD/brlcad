@@ -608,11 +608,13 @@ RT_EXPORT extern int rt_arb_nonstandard_encoding(const struct rt_arb_internal *a
 #define RT_ARB_VALIDATE_NONCOPLANAR 0x2 /**< One or more faces are non-coplanar */
 #define RT_ARB_VALIDATE_CONCAVE     0x4 /**< Planar faces form a concave ARB volume */
 #define RT_ARB_VALIDATE_TWISTED     0x8 /**< Vertex ordering causes face self-intersection */
+#define RT_ARB_VALIDATE_NONFINITE  0x10 /**< One or more vertex coordinates are not finite */
 
 /**
  * ARB repair behavior flags.
  */
 #define RT_ARB_REPAIR_SNAP_VERTICES 0x1 /**< Try best-fit face planes and snap vertices to plane intersections */
+#define RT_ARB_REPAIR_USE_HULL      0x2 /**< Discard interior points and repair the convex hull */
 
 /**
  * Check an ARB for invalid shape conditions.
@@ -632,14 +634,18 @@ RT_EXPORT extern int rt_arb_validate(struct bu_vls *error_msg_ret,
 
 /**
  * Attempt to repair an invalid or non-canonical ARB by reassembling its input
- * points into a standard ARB4-ARB8 vertex ordering.
+ * points into a standard ARB4-ARB8 vertex ordering.  With flags set to zero,
+ * repair only canonicalizes the original geometrically distinct points: every
+ * output point is copied from the input, and no input point is discarded.
  *
  * The repair is intentionally conservative: it succeeds only if a candidate
  * rebuilt ARB validates cleanly with rt_arb_validate().  On success, out_arb is
  * filled with the repaired ARB and the returned value is its ARB type (4..8).
- * If RT_ARB_REPAIR_SNAP_VERTICES is set, repair may also fit planes to
- * recoverable non-coplanar candidate faces and snap vertices to their plane
- * intersections when the convex hull volume is preserved.
+ * RT_ARB_REPAIR_USE_HULL permits repair to discard interior points and
+ * canonicalize the remaining convex hull.  RT_ARB_REPAIR_SNAP_VERTICES permits
+ * fitting planes to recoverable non-coplanar candidate faces and snapping
+ * vertices to their plane intersections when the convex hull volume is
+ * preserved.  The flags are independent and may be combined.
  *
  * Returns -
  * 4..8 repaired ARB type

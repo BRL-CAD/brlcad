@@ -3039,7 +3039,8 @@ rt_edit_arb_repair(struct bu_vls *log_str, struct rt_db_internal *ip, const stru
     arb = (struct rt_arb_internal *)ip->idb_ptr;
     RT_ARB_CK_MAGIC(arb);
 
-    ret = rt_arb_repair(&repaired_arb, arb, &user_tol, RT_ARB_REPAIR_SNAP_VERTICES);
+    ret = rt_arb_repair(&repaired_arb, arb, &user_tol,
+			RT_ARB_REPAIR_SNAP_VERTICES | RT_ARB_REPAIR_USE_HULL);
     if (ret >= 0) {
         *arb = repaired_arb;
         if (log_str) {

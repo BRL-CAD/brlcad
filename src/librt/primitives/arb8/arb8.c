@@ -1325,6 +1325,10 @@ rt_arb_functab_validate(struct bu_vls *error_msg, const struct rt_db_internal *i
         bu_vls_printf(error_msg, "%s{\"problem_type\":\"twisted\"}", comma);
         comma = ",";
     }
+    if (issues & RT_ARB_VALIDATE_NONFINITE) {
+        bu_vls_printf(error_msg, "%s{%cproblem_type%c:%cnon_finite_coordinate%c}",
+                      comma, '"', '"', '"', '"');
+    }
     bu_vls_printf(error_msg, "]");
 
     bu_vls_free(&arb_log);
@@ -1348,6 +1352,22 @@ rt_arb_validate(struct bu_vls *error_msg_ret, const struct rt_arb_internal *arb,
     if (!tol)
 	tol = &default_tol;
     BN_CK_TOL(tol);
+
+    for (int vertex = 0; vertex < 8; vertex++) {
+	for (int axis = 0; axis < 3; axis++) {
+	    if (!isfinite(arb->pt[vertex][axis])) {
+		ret |= RT_ARB_VALIDATE_NONFINITE;
+		if (error_msg_ret)
+		    bu_vls_printf(error_msg_ret, "vertex %d has a non-finite %c coordinate\n",
+				  vertex + 1, "XYZ"[axis]);
+	    }
+	}
+    }
+    if (ret) {
+	if (issues)
+	    *issues = ret;
+	return ret;
+    }
 
     memcpy(&arb_copy, arb, sizeof(struct rt_arb_internal));
     if (rt_arb_get_cgtype(&cgtype, &arb_copy, tol, uvec, svec) == 0) {
@@ -3083,6 +3103,8 @@ rt_arb_repair(struct rt_arb_internal *out_arb, const struct rt_arb_internal *arb
 	memcpy(out_arb, arb, sizeof(struct rt_arb_internal));
 	return 0;
     }
+    if (issues & RT_ARB_VALIDATE_NONFINITE)
+	return -1;
 
     nsrc = arb_collect_unique_points(arb, tol->dist_sq, unique_pts);
     unique_count = nsrc;
@@ -3099,6 +3121,9 @@ rt_arb_repair(struct rt_arb_internal *out_arb, const struct rt_arb_internal *arb
 		return repaired_type;
 	}
     }
+
+    if (!(flags & RT_ARB_REPAIR_USE_HULL))
+	return -1;
 
     nsrc = arb_collect_hull_points(hull_pts, (const point_t *)unique_pts, nsrc, tol->dist_sq);
     repaired_type = arb_try_repair_points(out_arb, (const point_t *)hull_pts, nsrc, arb, tol);

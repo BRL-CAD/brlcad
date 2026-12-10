@@ -395,7 +395,10 @@ static const arb8_validation_case_t arb8_validation_cases[] = {
      RT_ARB_VALIDATE_NONCOPLANAR | RT_ARB_VALIDATE_TWISTED},
     {"NonCoplanarFace",
      {{0, 0, 0}, {1, 0, 0}, {1, 1, 0}, {0, 1, 0}, {0, 0, 1}, {1, 0, 1.2}, {1, 1, 1}, {0, 1, 1}},
-     RT_ARB_VALIDATE_NONCOPLANAR}
+     RT_ARB_VALIDATE_NONCOPLANAR},
+    {"NonFiniteCoordinate",
+     {{0, 0, 0}, {1, 0, 0}, {1, 1, 0}, {0, 1, 0}, {0, 0, 1}, {1, 0, NAN}, {1, 1, 1}, {0, 1, 1}},
+     RT_ARB_VALIDATE_NONFINITE}
 };
 
 
@@ -409,22 +412,34 @@ run_validation_tests(void)
     for (size_t i = 0; i < sizeof(arb8_validation_cases) / sizeof(arb8_validation_case_t); i++) {
 	const arb8_validation_case_t *tc = &arb8_validation_cases[i];
 	struct rt_arb_internal arb;
+	struct rt_db_internal intern;
 	struct bu_vls msg = BU_VLS_INIT_ZERO;
+	struct bu_vls generic_msg = BU_VLS_INIT_ZERO;
 	int issues = 0;
+	int generic_issues;
 
 	memset(&arb, 0, sizeof(arb));
 	arb.magic = RT_ARB_INTERNAL_MAGIC;
 	memcpy(arb.pt, tc->vertices, sizeof(point_t) * 8);
+	RT_DB_INTERNAL_INIT(&intern);
+	intern.idb_type = ID_ARB8;
+	intern.idb_meth = &OBJ[ID_ARB8];
+	intern.idb_ptr = &arb;
 
 	(void)rt_arb_validate(&msg, &arb, &tol, &issues);
-	if (issues != tc->expected_issues) {
+	generic_issues = OBJ[ID_ARB8].ft_validate(&generic_msg, &intern, &tol);
+	if (issues != tc->expected_issues || generic_issues != tc->expected_issues ||
+	    ((issues & RT_ARB_VALIDATE_NONFINITE) &&
+	     !strstr(bu_vls_cstr(&generic_msg), "non_finite_coordinate"))) {
 	    failures++;
-	    bu_log("  FAIL %s: expected 0x%x, got 0x%x (%s)\n",
-		   tc->label, tc->expected_issues, issues, bu_vls_cstr(&msg));
+	    bu_log("  FAIL %s: expected 0x%x, got direct 0x%x (%s), generic 0x%x (%s)\n",
+		   tc->label, tc->expected_issues, issues, bu_vls_cstr(&msg),
+		   generic_issues, bu_vls_cstr(&generic_msg));
 	} else {
 	    bu_log("  PASS %s\n", tc->label);
 	}
 
+	bu_vls_free(&generic_msg);
 	bu_vls_free(&msg);
     }
 
@@ -612,6 +627,18 @@ static const arb8_repair_case_t arb8_repair_cases[] = {
      8,
      0,
      0},
+    {"ConcavePlanarNoFlags",
+     {{0.0, 0.0, 0.0},
+      {1.0, 0.0, 0.0},
+      {1.0, 1.0, 0.0},
+      {0.6, 0.4, 0.0},
+      {0.0, 0.0, 1.0},
+      {1.0, 0.0, 1.0},
+      {1.0, 1.0, 1.0},
+      {0.6, 0.4, 1.0}},
+     -1,
+     0,
+     0},
     {"ConcavePlanarToHull",
      {{0.0, 0.0, 0.0},
       {1.0, 0.0, 0.0},
@@ -622,8 +649,8 @@ static const arb8_repair_case_t arb8_repair_cases[] = {
       {1.0, 1.0, 1.0},
       {0.6, 0.4, 1.0}},
      6,
-     0,
-     0},
+     RT_ARB_REPAIR_USE_HULL,
+     1},
     {"NearNonCoplanarCubeNoSnap",
      {{0, 0, 0}, {1, 0, 0}, {1, 1, 0}, {0, 1, 0}, {0, 0, 1}, {1, 0, 1.01}, {1, 1, 1}, {0, 1, 1}},
      -1,
@@ -633,7 +660,12 @@ static const arb8_repair_case_t arb8_repair_cases[] = {
      {{0, 0, 0}, {1, 0, 0}, {1, 1, 0}, {0, 1, 0}, {0, 0, 1}, {1, 0, 1.01}, {1, 1, 1}, {0, 1, 1}},
      8,
      RT_ARB_REPAIR_SNAP_VERTICES,
-     1}
+     1},
+    {"NonFiniteCoordinate",
+     {{0, 0, 0}, {1, 0, 0}, {1, 1, 0}, {0, 1, 0}, {0, 0, 1}, {1, 0, NAN}, {1, 1, 1}, {0, 1, 1}},
+     -1,
+     0,
+     0}
 };
 
 
@@ -668,6 +700,29 @@ arb8_test_hull_volume(fastf_t *volume, const point_t vertices[8])
 
 
 static int
+arb8_same_point_set(const struct rt_arb_internal *a, const struct rt_arb_internal *b, const struct bn_tol *tol)
+{
+    for (int direction = 0; direction < 2; direction++) {
+	const struct rt_arb_internal *source = direction ? b : a;
+	const struct rt_arb_internal *target = direction ? a : b;
+	for (int i = 0; i < 8; i++) {
+	    int found = 0;
+	    for (int j = 0; j < 8; j++) {
+		if (VNEAR_EQUAL(source->pt[i], target->pt[j], tol->dist)) {
+		    found = 1;
+		    break;
+		}
+	    }
+	    if (!found)
+		return 0;
+	}
+    }
+
+    return 1;
+}
+
+
+static int
 run_repair_tests(void)
 {
     struct bn_tol tol = BN_TOL_INIT_TOL;
@@ -693,6 +748,10 @@ run_repair_tests(void)
 	    failures++;
 	    bu_log("  FAIL %s: expected type %d, got %d, repaired issues 0x%x\n",
 		   tc->label, tc->expected_type, repair_type, issues);
+	} else if (!tc->flags && repair_type >= 0 &&
+		   !arb8_same_point_set(&arb, &repaired, &tol)) {
+	    failures++;
+	    bu_log("  FAIL %s: no-snap repair changed the point set\n", tc->label);
 	} else if (tc->check_volume) {
 	    fastf_t input_vol = 0.0;
 	    fastf_t repair_vol = 0.0;
