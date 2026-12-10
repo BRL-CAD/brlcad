@@ -60,6 +60,8 @@ set(ART_TEST_SHADER_NAMES
   art_instance_materials
 )
 set(ART_REGRESSION_TIMEOUT 180)
+# The baseline compiles shaders and renders three geometry classes.
+set(ART_BASELINE_REGRESSION_TIMEOUT 300)
 # Height curvature compares outgoing paths and analytic normal derivatives.
 set(ART_HEIGHT_REGRESSION_TIMEOUT 1800)
 # The energy cases use 32 million photons to bound estimator error at 1 percent.
@@ -99,7 +101,9 @@ set(ART_DIRECTIONAL_EMISSION_REGRESSION_TIMEOUT 1200)
 # Each dielectric exit case checks clear and absorbing 16-million-photon batches.
 set(ART_AREA_EXIT_REGRESSION_TIMEOUT 900)
 function(art_regression_timeout name result)
-  if(name MATCHES "^regress-art-photon-inside-(csg|bot)-")
+  if(name STREQUAL "regress-art")
+    set(${result} ${ART_BASELINE_REGRESSION_TIMEOUT} PARENT_SCOPE)
+  elseif(name MATCHES "^regress-art-photon-inside-(csg|bot)-")
     set(${result} ${ART_PHOTON_INSIDE_REGRESSION_TIMEOUT} PARENT_SCOPE)
   elseif(name MATCHES "^regress-art-area-exit-(csg|bot)-")
     set(${result} ${ART_AREA_EXIT_REGRESSION_TIMEOUT} PARENT_SCOPE)
