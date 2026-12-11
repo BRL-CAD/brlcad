@@ -263,7 +263,7 @@ run_bot_solid_repair(fastf_t length, const char *unit)
     int failures = 0;
     const char *json_args[] = {"--options-json"};
     failures += run_bot_repair_request(&ip, &tol, unit, "options-json",
-                                       1, json_args, 1, "max-hole-area");
+                                       1, json_args, 1, "voxel-size");
     const char *help_args[] = {"--help"};
     failures += run_bot_repair_request(&ip, &tol, unit, "help",
                                        1, help_args, -1, "max-hole-percent");
@@ -279,6 +279,10 @@ run_bot_solid_repair(fastf_t length, const char *unit)
     const char *invalid_args[] = {"--not-a-repair-option"};
     failures += run_bot_repair_request(&ip, &tol, unit, "invalid option",
                                        1, invalid_args, -1,
+                                       "Invalid repair options");
+    const char *invalid_method_args[] = {"--method", "unknown"};
+    failures += run_bot_repair_request(&ip, &tol, unit, "invalid method",
+                                       2, invalid_method_args, -1,
                                        "Invalid repair options");
     int result = EDOBJ[ID_BOT].ft_repair ?
         EDOBJ[ID_BOT].ft_repair(&log, &ip, &tol, 0, NULL) :

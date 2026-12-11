@@ -163,6 +163,7 @@ set(
   primitives/bot/bot_brep.cpp
   primitives/bot/bot_edge.c
   primitives/bot/bot_mirror.c
+  primitives/bot/bot_openvdb.cpp
   primitives/bot/bot_oriented_bbox.cpp
   primitives/bot/bot_plot.cpp
   primitives/bot/btg.c
@@ -327,6 +328,7 @@ set(
   cut_hlbvh.h
   prcomb.c
   primitives/bot/bot_edge.h
+  primitives/bot/bot_openvdb.h
   primitives/bot/decimate_private.h
   primitives/bot/bot_wireframe.cpp
   primitives/bot/edbot.c
@@ -437,6 +439,13 @@ set(
   ${RPCRT_LIB}
   ${STDCXX_LIBRARIES}
   manifold::manifold
+  OpenVDB::openvdb
+)
+
+check_cxx_flag(fno-lto VARS LIBRT_OPENVDB_NO_LTO_FLAG)
+set_property(
+  SOURCE primitives/bot/bot_openvdb.cpp
+  APPEND PROPERTY COMPILE_OPTIONS ${OPENVDB_NO_WARNINGS_FLAG} ${LIBRT_OPENVDB_NO_LTO_FLAG}
 )
 
 # Include directories needed by librt users
@@ -487,6 +496,7 @@ brlcad_addlib(librt "${LIBRT_SOURCES}" "${RT_INCLUDE_DIRS}" "${RT_LOCAL_INCLUDE_
     primitives/bot/bot_brep.cpp
     primitives/bot/bot_edge.c
     primitives/bot/bot_mirror.c
+    primitives/bot/bot_openvdb.cpp
     primitives/bot/bot_oriented_bbox.cpp
     primitives/bot/bot_plot.cpp
     primitives/bot/btg.c

@@ -26,7 +26,7 @@ else(BRLCAD_COMPONENTS)
 endif(BRLCAD_COMPONENTS)
 
 # The parent has staged bext and selected zlib before loading OpenVDB.
-if("conv" IN_LIST active_dirs OR "libged" IN_LIST active_dirs)
+if("conv" IN_LIST active_dirs OR "libged" IN_LIST active_dirs OR "librt" IN_LIST active_dirs)
   find_package_openvdb()
   brlcad_find_cxx_warning_suppression(OPENVDB_NO_WARNINGS_FLAG)
 endif()

@@ -17,6 +17,7 @@
 
 #include <cstdlib>
 
+#include "bg/trimesh.h"
 #include "bu/app.h"
 #include "bu/bitv.h"
 #include "bu/log.h"
@@ -355,6 +356,73 @@ test_repair_empty_bot()
 
 
 static void
+test_openvdb_repair()
+{
+    fastf_t vertices[] = {
+	0, 0, 0, 100, 0, 0, 100, 100, 0, 0, 100, 0,
+	0, 0, 100, 100, 0, 100, 100, 100, 100, 0, 100, 100
+    };
+    int faces[] = {
+	0, 2, 1, 0, 3, 2, 4, 5, 6, 4, 6, 7, 0, 1, 5, 0, 5, 4,
+	1, 2, 6, 1, 6, 5, 2, 3, 7, 2, 7, 6, 3, 0, 4, 3, 4, 7,
+	0, 2, 1
+    };
+    fastf_t normal[] = {0.0, 0.0, 1.0};
+    fastf_t uv[] = {0.0, 0.0, 0.0};
+    int face_normal_indices[39] = {};
+    int face_uv_indices[39] = {};
+    struct rt_bot_internal bot = {};
+    bot.magic = RT_BOT_INTERNAL_MAGIC;
+    bot.mode = RT_BOT_SOLID;
+    bot.orientation = RT_BOT_CCW;
+    bot.num_vertices = 8;
+    bot.vertices = vertices;
+    bot.num_faces = 13;
+    bot.faces = faces;
+    bot.bot_flags = RT_BOT_HAS_SURFACE_NORMALS | RT_BOT_HAS_TEXTURE_UVS;
+    bot.num_normals = 1;
+    bot.normals = normal;
+    bot.num_face_normals = 13;
+    bot.face_normals = face_normal_indices;
+    bot.num_uvs = 1;
+    bot.uvs = uv;
+    bot.num_face_uvs = 13;
+    bot.face_uvs = face_uv_indices;
+
+    struct rt_bot_repair_info settings = RT_BOT_REPAIR_INFO_INIT;
+    settings.method = RT_BOT_REPAIR_OPENVDB;
+    settings.voxel_size = 5.0;
+    settings.strict = 0;
+    struct rt_bot_internal *repaired = NULL;
+    int result = rt_bot_repair(&repaired, &bot, &settings);
+    CHECK(result == 0 && repaired != NULL,
+	"explicit OpenVDB repair failed");
+    CHECK(settings.output_method == RT_BOT_REPAIR_OPENVDB,
+	"OpenVDB repair did not report its backend");
+    CHECK(settings.output_volume > 0.0,
+	"OpenVDB repair did not report positive volume");
+    CHECK(settings.output_data_loss ==
+	    (RT_BOT_REPAIR_LOST_NORMALS | RT_BOT_REPAIR_LOST_UVS),
+	"OpenVDB repair did not report face-data loss");
+    if (repaired) {
+	CHECK(bg_trimesh_manifold_accepted((int)repaired->num_vertices,
+		(int)repaired->num_faces, repaired->vertices,
+		repaired->faces), "OpenVDB output is not manifold");
+	CHECK(rt_bot_inside_out(repaired) == 0,
+	    "OpenVDB output has incorrect winding");
+	rt_bot_internal_free(repaired);
+	BU_PUT(repaired, struct rt_bot_internal);
+    }
+
+    struct rt_bot_repair_info invalid_settings = RT_BOT_REPAIR_INFO_INIT;
+    invalid_settings.method = (enum rt_bot_repair_method)(RT_BOT_REPAIR_OPENVDB + 1);
+    repaired = NULL;
+    CHECK(rt_bot_repair(&repaired, &bot, &invalid_settings) == -1 && !repaired,
+	"unknown repair method was not rejected");
+}
+
+
+static void
 test_decimation_surface_validation()
 {
     fastf_t source_vertices[] = {
@@ -408,6 +476,7 @@ main(int UNUSED(argc), char **argv)
     test_connected_and_invalid_plate();
     test_repair_data_preservation();
     test_repair_empty_bot();
+    test_openvdb_repair();
     test_decimation_surface_validation();
     return failures ? EXIT_FAILURE : EXIT_SUCCESS;
 }

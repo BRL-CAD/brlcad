@@ -5476,7 +5476,7 @@ include/rt/primitives/bot.h: RT_EXPORT extern size_t rt_bot_decimate_gct(struct 
 include/rt/primitives/bot.h: RT_EXPORT extern int rt_bot_plate_to_vol(struct rt_bot_internal **obot, struct rt_bot_internal *bot, int round_outer_edges, int quiet_mode, fastf_t max_area_delta, fastf_t min_tri_threshold);
 include/rt/primitives/bot.h: #define RT_BOT_REPAIR_LOST_NORMALS 0x01
 include/rt/primitives/bot.h: #define RT_BOT_REPAIR_LOST_UVS     0x02
-include/rt/primitives/bot.h: #define RT_BOT_REPAIR_INFO_INIT {0.0, 5.0, 1, 0, 0, 0.0, 0};
+include/rt/primitives/bot.h: #define RT_BOT_REPAIR_INFO_INIT {0.0, 5.0, 1, RT_BOT_REPAIR_DEFAULT, 0.0, 0, 0, 0.0, 0, RT_BOT_REPAIR_DEFAULT};
 include/rt/primitives/bot.h: RT_EXPORT extern int rt_bot_repair(struct rt_bot_internal **obot, struct rt_bot_internal *ibot, struct rt_bot_repair_info *i);
 include/rt/primitives/bot.h: RT_EXPORT extern int rt_bot_inside_out(struct rt_bot_internal *bot);
 include/rt/primitives/bot.h: RT_EXPORT extern int rt_bot_thin_check(struct bu_ptbl *ofaces, struct rt_bot_internal *bot, struct rt_i *rtip, fastf_t tol, int verbose);

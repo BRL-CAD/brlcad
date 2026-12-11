@@ -15,9 +15,9 @@ set(
   bot_face_sort.c
   bot_flip.c
   bot_flood_exterior.cpp
+  bot_flood_occupancy.cpp
   bot_fuse.c
   bot_merge.c
-  bot_openvdb.cpp
   bot_smooth.c
   bot_split.c
   bot_sync.c
@@ -45,7 +45,7 @@ set(
 # The OpenVDB LeafManager sentinel can trigger a false positive under LTO.
 check_cxx_flag(fno-lto VARS BOT_OPENVDB_NO_LTO_FLAG)
 set_property(
-  SOURCE bot_flood_exterior.cpp bot_openvdb.cpp
+  SOURCE bot_flood_exterior.cpp bot_flood_occupancy.cpp
   APPEND PROPERTY COMPILE_OPTIONS ${OPENVDB_NO_WARNINGS_FLAG} ${BOT_OPENVDB_NO_LTO_FLAG}
 )
 
@@ -67,7 +67,7 @@ ged_plugin_library(ged-bot
 
 cmakefiles(
   CMakeLists.txt
-  bot_openvdb.h
+  bot_flood_occupancy.h
   concurrentqueue.h
   dump/ged_bot_dump.h
   ged_bot.h
