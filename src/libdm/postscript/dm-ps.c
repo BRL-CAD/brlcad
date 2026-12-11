@@ -946,7 +946,8 @@ struct dm_impl dm_ps_impl = {
     NULL,                       /* Drawing context */
     NULL,                       /* App data */
     NULL,                       /* dlist sensors */
-    NULL                        /* faceplate GUI */
+    NULL,                       /* faceplate GUI */
+    0                           /* framebuffer rectangle refresh disabled */
 };
 
 

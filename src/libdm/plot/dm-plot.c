@@ -875,7 +875,8 @@ struct dm_impl dm_plot_impl = {
     NULL,                       /* Drawing context */
     NULL,                       /* App data */
     NULL,                       /* dlist sensors */
-    NULL                        /* faceplate GUI */
+    NULL,                       /* faceplate GUI */
+    0                           /* framebuffer rectangle refresh disabled */
 };
 
 struct dm dm_plot = { DM_MAGIC, &dm_plot_impl, 0 };

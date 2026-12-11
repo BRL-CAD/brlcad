@@ -625,7 +625,8 @@ struct dm_impl dm_extgl_impl = {
     NULL,
     NULL,
     NULL,
-    NULL
+    NULL,
+    0
 };
 
 struct dm dm_extgl = { DM_MAGIC, &dm_extgl_impl, 0 };
