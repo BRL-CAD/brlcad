@@ -231,16 +231,26 @@ RT_EXPORT extern int rt_bot_plate_to_vol(struct rt_bot_internal **obot, struct r
  * response to the evolving setting needs of the repair process as various
  * algorithms are explored.
  */
+/* Select the algorithm used by rt_bot_repair. */
+enum rt_bot_repair_method {
+    RT_BOT_REPAIR_DEFAULT = 0,
+    RT_BOT_REPAIR_OPENVDB
+};
+
 struct rt_bot_repair_info {
     fastf_t max_hole_area;
     fastf_t max_hole_area_percent;
     int strict;
+
+    enum rt_bot_repair_method method;  /* Requested repair algorithm. */
+    fastf_t voxel_size;                /* OpenVDB voxel size; <= 0 is automatic. */
 
     // Info about generated output
     int output_nonmanifold;
     int output_lint_fail;
     fastf_t output_volume;
     unsigned int output_data_loss;
+    enum rt_bot_repair_method output_method; /* Algorithm that produced output. */
 };
 
 #define RT_BOT_REPAIR_LOST_NORMALS 0x01
@@ -254,7 +264,7 @@ struct rt_bot_repair_info {
  * tests.  This isn't always desirable - sometimes manifold is enough even if
  * the mesh is not otherwise well behaved - so it is an user settable param.
  */
-#define RT_BOT_REPAIR_INFO_INIT {0.0, 5.0, 1, 0, 0, 0.0, 0};
+#define RT_BOT_REPAIR_INFO_INIT {0.0, 5.0, 1, RT_BOT_REPAIR_DEFAULT, 0.0, 0, 0, 0.0, 0, RT_BOT_REPAIR_DEFAULT};
 
 /* Function to attempt repairing a non-manifold BoT.  Returns 1 if ibot was
  * already manifold (obot will contain NULL), 0 if a manifold BoT was created
@@ -262,7 +272,9 @@ struct rt_bot_repair_info {
  * error.  Only RT_BOT_SOLID inputs are accepted.  Merge-only repairs preserve
  * source normals and texture UVs.  Repairs that create or alter faces cannot
  * in general map that data to the result; output_data_loss reports which data
- * was cleared in those cases.
+ * was cleared in those cases.  RT_BOT_REPAIR_OPENVDB explicitly requests an
+ * approximate voxel reconstruction, including for already-manifold inputs.
+ * Non-positive voxel_size values select automatic sizing.
  */
 RT_EXPORT extern int rt_bot_repair(struct rt_bot_internal **obot, struct rt_bot_internal *ibot, struct rt_bot_repair_info *i);
 

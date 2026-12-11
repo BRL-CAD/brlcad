@@ -15,6 +15,9 @@
 
 #include "common.h"
 
+#include <algorithm>
+#include <vector>
+
 #include "bg/trimesh.h"
 #include "bu.h"
 #include "ged.h"
@@ -48,6 +51,100 @@ bot_faces(struct ged *gedp, const char *name)
     size_t faces = bot->num_faces;
     rt_db_free_internal(&intern);
     return faces;
+}
+
+
+static size_t
+stored_bot_faces(struct ged *gedp, const char *name)
+{
+    struct directory *dp = db_lookup(gedp->dbip, name, LOOKUP_QUIET);
+    check(dp != RT_DIR_NULL, "Expected BoT was not written");
+
+    struct rt_db_internal intern;
+    RT_DB_INTERNAL_INIT(&intern);
+    check(rt_db_get_internal(&intern, dp, gedp->dbip, NULL) == ID_BOT,
+	"Could not read output BoT");
+    struct rt_bot_internal *bot = (struct rt_bot_internal *)intern.idb_ptr;
+    size_t faces = bot->num_faces;
+    rt_db_free_internal(&intern);
+    return faces;
+}
+
+
+static void
+make_bent_cavity(struct rt_wdb *wdbp)
+{
+    static constexpr int grid_size = 5;
+    const fastf_t cell_size = 10.0;
+    int vertex_indices[grid_size + 1][grid_size + 1][grid_size + 1];
+    std::fill(&vertex_indices[0][0][0],
+	&vertex_indices[0][0][0] + (grid_size + 1) * (grid_size + 1) * (grid_size + 1), -1);
+    std::vector<fastf_t> vertices;
+    std::vector<int> faces;
+
+    auto air = [](int x, int y, int z) {
+	if (x < 0 || y < 0 || z < 0 || x >= grid_size || y >= grid_size || z >= grid_size)
+	    return true;
+	const bool cavity = x >= 1 && x <= 2 && y >= 1 && y <= 2 && z >= 1 && z <= 2;
+	const bool first_leg = x >= 2 && x <= 3 && y == 1 && z == 1;
+	const bool second_leg = x == 3 && y >= 1 && y < grid_size && z == 1;
+	return cavity || first_leg || second_leg;
+    };
+    auto vertex = [&](int x, int y, int z) {
+	int &index = vertex_indices[x][y][z];
+	if (index >= 0)
+	    return index;
+	index = (int)(vertices.size() / ELEMENTS_PER_POINT);
+	vertices.push_back(x * cell_size);
+	vertices.push_back(y * cell_size);
+	vertices.push_back(z * cell_size);
+	return index;
+    };
+    auto face = [&](const int corners[4][3]) {
+	const int first = vertex(corners[0][X], corners[0][Y], corners[0][Z]);
+	const int second = vertex(corners[1][X], corners[1][Y], corners[1][Z]);
+	const int third = vertex(corners[2][X], corners[2][Y], corners[2][Z]);
+	const int fourth = vertex(corners[3][X], corners[3][Y], corners[3][Z]);
+	faces.insert(faces.end(), {first, second, third, first, third, fourth});
+    };
+
+    for (int x = 0; x < grid_size; x++) {
+	for (int y = 0; y < grid_size; y++) {
+	    for (int z = 0; z < grid_size; z++) {
+		if (air(x, y, z))
+		    continue;
+		if (air(x - 1, y, z)) {
+		    const int corners[4][3] = {{x,y,z}, {x,y,z+1}, {x,y+1,z+1}, {x,y+1,z}};
+		    face(corners);
+		}
+		if (air(x + 1, y, z)) {
+		    const int corners[4][3] = {{x+1,y,z}, {x+1,y+1,z}, {x+1,y+1,z+1}, {x+1,y,z+1}};
+		    face(corners);
+		}
+		if (air(x, y - 1, z)) {
+		    const int corners[4][3] = {{x,y,z}, {x+1,y,z}, {x+1,y,z+1}, {x,y,z+1}};
+		    face(corners);
+		}
+		if (air(x, y + 1, z)) {
+		    const int corners[4][3] = {{x,y+1,z}, {x,y+1,z+1}, {x+1,y+1,z+1}, {x+1,y+1,z}};
+		    face(corners);
+		}
+		if (air(x, y, z - 1)) {
+		    const int corners[4][3] = {{x,y,z}, {x,y+1,z}, {x+1,y+1,z}, {x+1,y,z}};
+		    face(corners);
+		}
+		if (air(x, y, z + 1)) {
+		    const int corners[4][3] = {{x,y,z+1}, {x+1,y,z+1}, {x+1,y+1,z+1}, {x,y+1,z+1}};
+		    face(corners);
+		}
+	    }
+	}
+    }
+
+    check(mk_bot(wdbp, "bent_cavity.bot", RT_BOT_SOLID, RT_BOT_CCW, 0,
+	vertices.size() / ELEMENTS_PER_POINT, faces.size() / ELEMENTS_PER_POINT,
+	vertices.data(), faces.data(), NULL, NULL) == 0,
+	"Could not create the bent-cavity test mesh");
 }
 
 
@@ -90,6 +187,7 @@ main(int argc, char **argv)
     // A duplicate triangle makes the second mesh non-manifold.
     check(mk_bot(wdbp, "duplicate.bot", RT_BOT_SOLID, RT_BOT_CCW, 0, 8, 13,
 	    vertices, faces, NULL, NULL) == 0, "Could not create the test defect");
+    make_bent_cavity(wdbp);
     wdb_close(wdbp);
 
     struct ged *gedp = ged_open("db", argv[1], 1);
@@ -104,11 +202,22 @@ main(int argc, char **argv)
     check(status == BRLCAD_OK, bu_vls_cstr(gedp->ged_result_str));
     check(bot_faces(gedp, "duplicate.bot") > 0, "Remeshing did not persist in place");
 
+    const char *sampled_exterior[] = {"bot", "exterior", "bent_cavity.bot", "sampled.bot"};
+    status = ged_exec_bot(gedp, sizeof(sampled_exterior) / sizeof(sampled_exterior[0]),
+	sampled_exterior);
+    check(status == BRLCAD_OK, bu_vls_cstr(gedp->ged_result_str));
     const char *exterior[] = {"bot", "exterior", "--flood-fill", "--voxel-size", "5",
 	"shell.bot", "outer.bot"};
     status = ged_exec_bot(gedp, sizeof(exterior) / sizeof(exterior[0]), exterior);
     check(status == BRLCAD_OK, bu_vls_cstr(gedp->ged_result_str));
     check(bot_faces(gedp, "outer.bot") == box_faces, "Flood fill did not isolate the outside faces");
+
+    const char *flood_bent[] = {"bot", "exterior", "--flood-fill", "--voxel-size", "5",
+	"bent_cavity.bot", "flood_bent.bot"};
+    status = ged_exec_bot(gedp, sizeof(flood_bent) / sizeof(flood_bent[0]), flood_bent);
+    check(status == BRLCAD_OK, bu_vls_cstr(gedp->ged_result_str));
+    check(stored_bot_faces(gedp, "flood_bent.bot") > stored_bot_faces(gedp, "sampled.bot"),
+	"Flood fill did not follow the bent passage beyond straight-ray visibility");
     ged_close(gedp);
     return EXIT_SUCCESS;
 }

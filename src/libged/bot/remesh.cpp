@@ -39,15 +39,15 @@
 #include "ged/objects.h"
 #include "../ged_private.h"
 #include "./ged_bot.h"
-#include "bot_openvdb.h"
 
 
 static struct rt_bot_internal *
 bot_remesh_vdb(struct ged *gedp, struct rt_bot_internal *bot)
 {
-    const double auto_voxel_size = 0.0;
-    struct rt_bot_internal *remeshed = bot_openvdb_repair(bot, auto_voxel_size);
-    if (!remeshed)
+    struct rt_bot_repair_info settings = RT_BOT_REPAIR_INFO_INIT;
+    struct rt_bot_internal *remeshed = NULL;
+    settings.method = RT_BOT_REPAIR_OPENVDB;
+    if (rt_bot_repair(&remeshed, bot, &settings) != 0 || !remeshed)
 	bu_vls_printf(gedp->ged_result_str, "OpenVDB remesh failed\n");
     return remeshed;
 }

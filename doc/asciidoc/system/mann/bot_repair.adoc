@@ -10,7 +10,7 @@ bot repair - Try to generate a manifold solid mesh from an existing BoT.
 
 [source]
 ----
-bot repair [-h] [-a #] [-p #] [-o output_obj] {input_bot}...
+bot repair [-h] [-a #] [-p #] [--method default|openvdb] [--voxel-size #] [-o output_obj] {input_bot}...
 ----
 
 
@@ -26,6 +26,8 @@ For those cases which may be suitable for automatic repair, the *bot repair* com
 A "repaired" mesh may either be output as an overwrite of the input mesh (an "in-place" repair) or (if only one input mesh is specified) written to a user-specified object name as a new mesh. Note that in-place repair _is_ destructive - the original mesh is lost - but that method of repair is _very_ useful when correcting large numbers of meshes in a hierarchical model.
 
 If an input mesh is already a valid solid, no work is done. If a repair cannot be successfully made, an error is returned.
+
+The optional OpenVDB method reconstructs the mesh from a signed-distance voxel grid. Unlike the default method, it also reconstructs already-manifold inputs when explicitly selected. This process is approximate: its geometric fidelity depends on the voxel size, and it cannot preserve surface normals or texture coordinates associated with the original faces. Inspect OpenVDB results before replacing source geometry.
 
 A number of checks are made on a repaired mesh to try and ensure the processing results are valid - in particular, if the bounding box size changes or the surface area of the mesh decreases that is interpreted as an error.
 
@@ -44,8 +46,16 @@ Specify an absolute maximum area in mm for a hole size on which repair will be a
 Print command help.
 
 
+*--method default|openvdb*::
+Select the repair backend. The *default* method performs the normal topology-preserving and hole-filling repair sequence. The *openvdb* method explicitly performs an approximate voxel reconstruction. OpenVDB is never selected as an automatic fallback.
+
+
 *-p #*::
 Specify the largest viable hole size for repair as a percentage (0-100) of the mesh area. By default the limit is set to 5 percent. 0 and 100 are interpreted as attempting to fill all holes, which may produce unexpected results. If the *a* is specified it overrides this option.
+
+
+*--voxel-size #*::
+Set the OpenVDB voxel edge length in model units. Smaller values preserve finer details but require more memory and processing time. Non-positive values select automatic sizing based on one percent of the input bounding-box diagonal.
 
 
 
@@ -83,6 +93,17 @@ mged> bot repair -p 10.2 input.bot output.bot
 ----
 
 Attempt repairing holes with area up to 10.2 percent of the mesh area.
+
+====
+
+.Reconstruct a BoT with OpenVDB.
+====
+[source,console]
+----
+mged> bot repair --method openvdb --voxel-size 0.5 -o reconstructed.bot input.bot
+----
+
+Reconstruct input.bot using 0.5 model-unit voxels and write the approximate result to reconstructed.bot.
 
 ====
 

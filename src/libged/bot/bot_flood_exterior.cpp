@@ -28,8 +28,8 @@
  *
  * Algorithm
  * ---------
- *  1. Build an occupancy grid (solid / air) via rt_rtip_to_occupancy_grid
- *     (implemented in bot_openvdb.cpp).  Rays are shot in +X, +Y, +Z.
+ *  1. Build an occupancy grid (solid / air) via
+ *     bot_flood_occupancy_grid.  Rays are shot in +X, +Y, +Z.
  *     A voxel is marked solid when any hit segment encloses its centre.
  *
  *  2. BFS flood-fill starting from the corner of the padded grid boundary,
@@ -45,7 +45,7 @@
 #include <algorithm>
 #include <queue>
 
-#include "bot_openvdb.h"
+#include "bot_flood_occupancy.h"
 
 #include "vmath.h"
 #include "rt/geom.h"
@@ -143,7 +143,9 @@ bot_flood_exterior_classify(struct rt_i *rtip,
 
     /* Step 1: voxelise the model into a solid-occupancy grid. */
     bu_log("bot flood exterior: voxel_size=%.4g\n", voxel_size);
-    openvdb::BoolGrid::Ptr solid = rt_rtip_to_occupancy_grid(rtip, voxel_size, &nx, &ny, &nz);
+    openvdb::BoolGrid::Ptr solid = bot_flood_occupancy_grid(rtip, voxel_size, &nx, &ny, &nz);
+    if (!solid)
+	return -1;
     bu_log("bot flood exterior: grid %dx%dx%d\n", nx, ny, nz);
 
     /* Step 2: BFS flood fill to find exterior (water-reachable) voxels. */

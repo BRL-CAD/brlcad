@@ -1735,6 +1735,26 @@ bot_current_numbers(struct rt_edit *s, int cmd_id, fastf_t *vals)
     }
 }
 
+static int
+bot_repair_method_opt(struct bu_vls *msg, size_t argc, const char **argv,
+	void *set_var)
+{
+    enum rt_bot_repair_method *method = (enum rt_bot_repair_method *)set_var;
+    if (!argc || !argv || !argv[0] || !method)
+	return -1;
+    if (BU_STR_EQUAL(argv[0], "default")) {
+	*method = RT_BOT_REPAIR_DEFAULT;
+	return 1;
+    }
+    if (BU_STR_EQUAL(argv[0], "openvdb")) {
+	*method = RT_BOT_REPAIR_OPENVDB;
+	return 1;
+    }
+    if (msg)
+	bu_vls_printf(msg, "Unknown BoT repair method: %s", argv[0]);
+    return -1;
+}
+
 int
 rt_edit_bot_repair(struct bu_vls *log_str, struct rt_db_internal *ip, const struct bn_tol *tol, int argc, const char **argv)
 {
@@ -1752,13 +1772,15 @@ rt_edit_bot_repair(struct bu_vls *log_str, struct rt_db_internal *ip, const stru
         return -1;
     }
 
-    struct bu_opt_desc d[5];
+    struct bu_opt_desc d[7];
     int options_json = 0;
     BU_OPT(d[0], "h",  "help",                "",             NULL,                     &print_help,  "Print help");
     BU_OPT(d[1], "p",  "max-hole-percent",   "#",   bu_opt_fastf_t, &settings.max_hole_area_percent,  "Maximum hole area to repair (percentage of mesh surface area)");
     BU_OPT(d[2], "a",  "max-hole-area",     " #",   bu_opt_fastf_t,         &settings.max_hole_area,  "Maximum hole area to repair in mm (overrides -p option)");
-    BU_OPT(d[3], "",   "options-json",        "",             NULL,                   &options_json,  "Return JSON of supported options");
-    BU_OPT_NULL(d[4]);
+    BU_OPT(d[3], "",   "method",        "default|openvdb", bot_repair_method_opt,             &settings.method,  "Select the repair backend");
+    BU_OPT(d[4], "",   "voxel-size",                 "#",   bu_opt_fastf_t,         &settings.voxel_size,  "OpenVDB voxel edge length in model units (default: auto)");
+    BU_OPT(d[5], "",   "options-json",        "",             NULL,                   &options_json,  "Return JSON of supported options");
+    BU_OPT_NULL(d[6]);
 
     if (edit_repair_parse_options(log_str, argc, argv, d) != BRLCAD_OK)
         return -1;
@@ -1767,7 +1789,9 @@ rt_edit_bot_repair(struct bu_vls *log_str, struct rt_db_internal *ip, const stru
         if (log_str) {
             bu_vls_printf(log_str, "{\"options\":[");
             bu_vls_printf(log_str, "{\"name\":\"max-hole-percent\",\"type\":\"float\",\"description\":\"Maximum hole area to repair (percentage of mesh surface area)\"},");
-            bu_vls_printf(log_str, "{\"name\":\"max-hole-area\",\"type\":\"float\",\"description\":\"Maximum hole area to repair in mm (overrides max-hole-percent)\"}");
+            bu_vls_printf(log_str, "{\"name\":\"max-hole-area\",\"type\":\"float\",\"description\":\"Maximum hole area to repair in mm (overrides max-hole-percent)\"},");
+            bu_vls_printf(log_str, "{\"name\":\"method\",\"type\":\"string\",\"description\":\"Repair backend: default or openvdb\"},");
+            bu_vls_printf(log_str, "{\"name\":\"voxel-size\",\"type\":\"float\",\"description\":\"OpenVDB voxel edge length in model units (non-positive selects automatic sizing)\"}");
             bu_vls_printf(log_str, "]}");
         }
         return 1;
@@ -1804,17 +1828,18 @@ rt_edit_bot_repair(struct bu_vls *log_str, struct rt_db_internal *ip, const stru
     ip->idb_ptr = (void *)obot;
 
     if (log_str) {
+	bu_vls_printf(log_str, "{\"status\":\"success\",\"message\":\"Successfully repaired BoT%s",
+	    settings.output_method == RT_BOT_REPAIR_OPENVDB ? " using OpenVDB" : "");
 	if (settings.output_data_loss) {
-	    bu_vls_printf(log_str, "{\"status\":\"success\",\"message\":\"Successfully repaired BoT; ");
+	    bu_vls_printf(log_str, "; ");
 	    if (settings.output_data_loss & RT_BOT_REPAIR_LOST_NORMALS)
 		bu_vls_printf(log_str, "surface normals%s",
 		    (settings.output_data_loss & RT_BOT_REPAIR_LOST_UVS) ? " and " : "");
 	    if (settings.output_data_loss & RT_BOT_REPAIR_LOST_UVS)
 		bu_vls_printf(log_str, "texture UVs");
-	    bu_vls_printf(log_str, " were removed because repair changed the mesh topology\"}");
-	} else {
-	    bu_vls_printf(log_str, "{\"status\":\"success\",\"message\":\"Successfully repaired BoT\"}");
+	    bu_vls_printf(log_str, " were removed because repair changed the mesh topology");
 	}
+	bu_vls_printf(log_str, "\"}");
     }
 
     return 0;

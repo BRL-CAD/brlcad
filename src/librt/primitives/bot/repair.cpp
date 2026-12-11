@@ -30,9 +30,12 @@
 #include <algorithm>
 #include <array>
 #include <climits>
+#include <cmath>
 #include <unordered_map>
 #include <unordered_set>
 #include <vector>
+
+#include <primitives/bot/bot_openvdb.h>
 
 #include "manifold/manifold.h"
 
@@ -495,6 +498,55 @@ manifold_to_preserved_bot(const manifold::MeshGL64 &mesh,
 	mesh.NumTri());
 }
 
+static int
+openvdb_repair(struct rt_bot_internal **obot, struct rt_bot_internal *bot,
+	struct rt_bot_repair_info *rinfo, unsigned int data_loss)
+{
+    struct rt_bot_internal *repaired = rt_bot_openvdb_repair(bot,
+	    rinfo->voxel_size);
+    if (!repaired)
+	return -1;
+
+    manifold::MeshGL64 mesh;
+    for (size_t vertex = 0; vertex < repaired->num_vertices; vertex++) {
+	mesh.vertProperties.push_back(repaired->vertices[vertex * 3 + X]);
+	mesh.vertProperties.push_back(repaired->vertices[vertex * 3 + Y]);
+	mesh.vertProperties.push_back(repaired->vertices[vertex * 3 + Z]);
+    }
+    for (size_t face = 0; face < repaired->num_faces; face++) {
+	mesh.triVerts.push_back((uint32_t)repaired->faces[face * 3]);
+	mesh.triVerts.push_back((uint32_t)repaired->faces[face * 3 + 1]);
+	mesh.triVerts.push_back((uint32_t)repaired->faces[face * 3 + 2]);
+    }
+
+    manifold::Manifold certified(mesh);
+    if (certified.Status() != manifold::Manifold::Error::NoError) {
+	rinfo->output_nonmanifold = 1;
+	rt_bot_internal_free(repaired);
+	BU_PUT(repaired, struct rt_bot_internal);
+	return -1;
+    }
+
+    rinfo->output_volume = std::abs(certified.Volume());
+    if (ZERO(rinfo->output_volume)) {
+	rt_bot_internal_free(repaired);
+	BU_PUT(repaired, struct rt_bot_internal);
+	return -1;
+    }
+    if (rinfo->strict)
+	rinfo->output_lint_fail = bot_repair_lint(repaired);
+    if (rinfo->output_lint_fail) {
+	rt_bot_internal_free(repaired);
+	BU_PUT(repaired, struct rt_bot_internal);
+	return -1;
+    }
+
+    rinfo->output_data_loss = data_loss;
+    rinfo->output_method = RT_BOT_REPAIR_OPENVDB;
+    *obot = repaired;
+    return 0;
+}
+
 int
 rt_bot_repair(struct rt_bot_internal **obot, struct rt_bot_internal *bot, struct rt_bot_repair_info *rinfo)
 {
@@ -508,6 +560,12 @@ rt_bot_repair(struct rt_bot_internal **obot, struct rt_bot_internal *bot, struct
     rinfo->output_lint_fail = 0;
     rinfo->output_volume = 0.0;
     rinfo->output_data_loss = 0;
+    rinfo->output_method = RT_BOT_REPAIR_DEFAULT;
+    if (rinfo->method != RT_BOT_REPAIR_DEFAULT &&
+	rinfo->method != RT_BOT_REPAIR_OPENVDB)
+	return -1;
+    if (!std::isfinite(rinfo->voxel_size))
+	return -1;
     if (bot->mode != RT_BOT_SOLID || !bot->num_vertices ||
 	!bot->num_faces || bot->num_vertices > INT_MAX ||
 	bot->num_faces > INT_MAX || !bot->vertices || !bot->faces)
@@ -526,6 +584,9 @@ rt_bot_repair(struct rt_bot_internal **obot, struct rt_bot_internal *bot, struct
     if ((bot->bot_flags & RT_BOT_HAS_TEXTURE_UVS) || bot->uvs ||
 	bot->num_uvs || bot->face_uvs || bot->num_face_uvs)
 	data_loss |= RT_BOT_REPAIR_LOST_UVS;
+
+    if (rinfo->method == RT_BOT_REPAIR_OPENVDB)
+	return openvdb_repair(obot, bot, rinfo, data_loss);
 
     int num_vertices = (int)bot->num_vertices;
     int num_faces = (int)bot->num_faces;

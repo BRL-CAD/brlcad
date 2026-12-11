@@ -1,7 +1,7 @@
 /*                  B O T _ O P E N V D B . C P P
  * BRL-CAD
  *
- * Copyright (c) 2024-2025 United States Government as represented by
+ * Copyright (c) 2024-2026 United States Government as represented by
  * the U.S. Army Research Laboratory.
  *
  * This library is free software; you can redistribute it and/or
@@ -17,17 +17,15 @@
  * License along with this file; see the file named COPYING for more
  * information.
  */
-/** @file libged/bot/bot_openvdb.cpp
+/** @file librt/primitives/bot/bot_openvdb.cpp
  *
- * Shared OpenVDB utilities for the bot plugin.
+ * OpenVDB utilities for librt BoT repair.
  *
- * Three building blocks are implemented here:
+ * Two building blocks support the repair entry point:
  *
- *  bot_to_sdf()                — BoT → OpenVDB signed-distance field
- *  sdf_to_bot()                — OpenVDB SDF → rt_bot_internal
- *  rt_rtip_to_occupancy_grid() — raytrace a prepped rt_i into a BoolGrid
- *
- * See bot_openvdb.h for the public API documentation.
+ *  rt_bot_to_openvdb_sdf()        — BoT → OpenVDB signed-distance field
+ *  rt_bot_from_openvdb_sdf()      — OpenVDB SDF → rt_bot_internal
+ * See bot_openvdb.h for the private repair entry point.
  */
 
 #include "common.h"
@@ -44,11 +42,8 @@
 #include "bg/trimesh.h"
 #include "bu/malloc.h"
 #include "bu/log.h"
-#include "rt/application.h"
-#include "rt/ray_partition.h"
-#include "rt/seg.h"
 #include "rt/geom.h"
-#include "raytrace.h"
+#include "rt/primitives/bot.h"
 
 #include "bot_openvdb.h"
 
@@ -84,8 +79,8 @@ struct botDataAdapter {
 /* -----------------------------------------------------------------------
  * bot_to_sdf
  * ---------------------------------------------------------------------- */
-openvdb::FloatGrid::Ptr
-bot_to_sdf(struct rt_bot_internal *bot, double voxel_size)
+static openvdb::FloatGrid::Ptr
+rt_bot_to_openvdb_sdf(struct rt_bot_internal *bot, double voxel_size)
 {
     if (!bot || !bot->vertices || !bot->faces || !bot->num_vertices || !bot->num_faces)
 	return nullptr;
@@ -143,8 +138,8 @@ bot_to_sdf(struct rt_bot_internal *bot, double voxel_size)
  * extra cost.  The output is otherwise identical to the free function at
  * the same isovalue/adaptivity settings.
  * ---------------------------------------------------------------------- */
-struct rt_bot_internal *
-sdf_to_bot(openvdb::FloatGrid::Ptr grid, double adaptivity)
+static struct rt_bot_internal *
+rt_bot_from_openvdb_sdf(openvdb::FloatGrid::Ptr grid, double adaptivity)
 {
     if (!grid)
 	return NULL;
@@ -186,6 +181,10 @@ sdf_to_bot(openvdb::FloatGrid::Ptr grid, double adaptivity)
     obot->face_normals = NULL;
     obot->num_normals  = 0;
     obot->num_face_normals = 0;
+    obot->uvs          = NULL;
+    obot->face_uvs     = NULL;
+    obot->num_uvs      = 0;
+    obot->num_face_uvs = 0;
 
     obot->num_vertices = n_points;
     obot->vertices = (fastf_t *)bu_malloc(n_points * 3 * sizeof(fastf_t),
@@ -243,16 +242,16 @@ sdf_to_bot(openvdb::FloatGrid::Ptr grid, double adaptivity)
  * Caller is responsible for freeing the returned bot.
  * ---------------------------------------------------------------------- */
 struct rt_bot_internal *
-bot_openvdb_repair(struct rt_bot_internal *bot, double voxel_size)
+rt_bot_openvdb_repair(struct rt_bot_internal *bot, double voxel_size)
 {
-    openvdb::FloatGrid::Ptr grid = bot_to_sdf(bot, voxel_size);
+    openvdb::FloatGrid::Ptr grid = rt_bot_to_openvdb_sdf(bot, voxel_size);
     if (!grid) {
 	bu_log("bot_openvdb_repair: meshToVolume failed\n");
 	return NULL;
     }
 
     /* Full voxel resolution (adaptivity=0) preserves shape best for repair. */
-    struct rt_bot_internal *cand = sdf_to_bot(grid, 0.0);
+    struct rt_bot_internal *cand = rt_bot_from_openvdb_sdf(grid, 0.0);
     if (!cand || cand->num_faces == 0) {
 	bu_log("bot_openvdb_repair: volumeToMesh produced no faces\n");
 	if (cand) {
@@ -290,160 +289,6 @@ bot_openvdb_repair(struct rt_bot_internal *bot, double voxel_size)
     return cand;
 }
 
-
-/* -----------------------------------------------------------------------
- * rt_rtip_to_occupancy_grid internals
- *
- * These hit/miss callbacks and the per-ray context are used only by
- * rt_rtip_to_occupancy_grid below.
- * ---------------------------------------------------------------------- */
-
-struct OccRayCtx {
-    openvdb::BoolGrid::Accessor *acc;
-    double ray_origin_axis;
-    double mdl_min_axis;
-    double voxel_size;
-    int idx_a_padded;
-    int idx_b_padded;
-    int n_axis;
-    int axis; /* 0=+X, 1=+Y, 2=+Z */
-};
-
-
-static int
-occ_miss(struct application *UNUSED(ap))
-{
-    return 0;
-}
-
-
-static int
-occ_hit(struct application *ap, struct partition *PartHeadp, struct seg *UNUSED(seg))
-{
-    struct OccRayCtx *ctx = (struct OccRayCtx *)ap->a_uptr;
-    openvdb::BoolGrid::Accessor &acc = *ctx->acc;
-
-    for (struct partition *pp = PartHeadp->pt_forw;
-	 pp != PartHeadp;
-	 pp = pp->pt_forw) {
-	double in_world  = ctx->ray_origin_axis + pp->pt_inhit->hit_dist;
-	double out_world = ctx->ray_origin_axis + pp->pt_outhit->hit_dist;
-
-	/* Use floor() — C cast truncates toward zero, not -inf. */
-	int v_in  = (int)floor((in_world  - ctx->mdl_min_axis) / ctx->voxel_size) + 1;
-	int v_out = (int)floor((out_world - ctx->mdl_min_axis) / ctx->voxel_size) + 1;
-
-	if (v_in  < 1)                v_in  = 1;
-	if (v_out >= ctx->n_axis - 1) v_out = ctx->n_axis - 2;
-	if (v_in  > v_out)            continue;
-
-	for (int v = v_in; v <= v_out; v++) {
-	    openvdb::Coord c;
-	    switch (ctx->axis) {
-		case 0:  c = openvdb::Coord(v, ctx->idx_a_padded, ctx->idx_b_padded); break;
-		case 1:  c = openvdb::Coord(ctx->idx_b_padded, v, ctx->idx_a_padded); break;
-		default: c = openvdb::Coord(ctx->idx_a_padded, ctx->idx_b_padded, v); break;
-	    }
-	    acc.setValue(c, true);
-	}
-    }
-    return 1;
-}
-
-
-/* -----------------------------------------------------------------------
- * rt_rtip_to_occupancy_grid
- * ---------------------------------------------------------------------- */
-openvdb::BoolGrid::Ptr
-rt_rtip_to_occupancy_grid(struct rt_i *rtip, double voxel_size,
-			  int *nx, int *ny, int *nz)
-{
-    int nx_m = (int)std::ceil((rtip->mdl_max[X] - rtip->mdl_min[X]) / voxel_size);
-    int ny_m = (int)std::ceil((rtip->mdl_max[Y] - rtip->mdl_min[Y]) / voxel_size);
-    int nz_m = (int)std::ceil((rtip->mdl_max[Z] - rtip->mdl_min[Z]) / voxel_size);
-
-    if (nx_m < 1) nx_m = 1;
-    if (ny_m < 1) ny_m = 1;
-    if (nz_m < 1) nz_m = 1;
-
-    *nx = nx_m + 2;
-    *ny = ny_m + 2;
-    *nz = nz_m + 2;
-
-    openvdb::BoolGrid::Ptr solid = openvdb::BoolGrid::create(false);
-    openvdb::BoolGrid::Accessor acc = solid->getAccessor();
-
-    struct OccRayCtx ctx;
-    ctx.acc        = &acc;
-    ctx.voxel_size = voxel_size;
-
-    struct application ap;
-    RT_APPLICATION_INIT(&ap);
-    ap.a_rt_i   = rtip;
-    ap.a_hit    = occ_hit;
-    ap.a_miss   = occ_miss;
-    ap.a_onehit = 0;
-    ap.a_uptr   = &ctx;
-
-    /* Pass 1: +X rays (one per Y-Z column). */
-    ctx.axis            = 0;
-    ctx.mdl_min_axis    = rtip->mdl_min[X];
-    ctx.n_axis          = *nx;
-    ctx.ray_origin_axis = rtip->mdl_min[X] - voxel_size;
-
-    for (int k = 0; k < nz_m; k++) {
-	ctx.idx_b_padded = k + 1;
-	for (int j = 0; j < ny_m; j++) {
-	    ctx.idx_a_padded = j + 1;
-	    VSET(ap.a_ray.r_pt,
-		 ctx.ray_origin_axis,
-		 rtip->mdl_min[Y] + (j + 0.5) * voxel_size,
-		 rtip->mdl_min[Z] + (k + 0.5) * voxel_size);
-	    VSET(ap.a_ray.r_dir, 1.0, 0.0, 0.0);
-	    rt_shootray(&ap);
-	}
-    }
-
-    /* Pass 2: +Y rays (one per X-Z column). */
-    ctx.axis            = 1;
-    ctx.mdl_min_axis    = rtip->mdl_min[Y];
-    ctx.n_axis          = *ny;
-    ctx.ray_origin_axis = rtip->mdl_min[Y] - voxel_size;
-
-    for (int k = 0; k < nz_m; k++) {
-	ctx.idx_a_padded = k + 1;
-	for (int i = 0; i < nx_m; i++) {
-	    ctx.idx_b_padded = i + 1;
-	    VSET(ap.a_ray.r_pt,
-		 rtip->mdl_min[X] + (i + 0.5) * voxel_size,
-		 ctx.ray_origin_axis,
-		 rtip->mdl_min[Z] + (k + 0.5) * voxel_size);
-	    VSET(ap.a_ray.r_dir, 0.0, 1.0, 0.0);
-	    rt_shootray(&ap);
-	}
-    }
-
-    /* Pass 3: +Z rays (one per X-Y column). */
-    ctx.axis            = 2;
-    ctx.mdl_min_axis    = rtip->mdl_min[Z];
-    ctx.n_axis          = *nz;
-    ctx.ray_origin_axis = rtip->mdl_min[Z] - voxel_size;
-
-    for (int j = 0; j < ny_m; j++) {
-	ctx.idx_b_padded = j + 1;
-	for (int i = 0; i < nx_m; i++) {
-	    ctx.idx_a_padded = i + 1;
-	    VSET(ap.a_ray.r_pt,
-		 rtip->mdl_min[X] + (i + 0.5) * voxel_size,
-		 rtip->mdl_min[Y] + (j + 0.5) * voxel_size,
-		 ctx.ray_origin_axis);
-	    VSET(ap.a_ray.r_dir, 0.0, 0.0, 1.0);
-	    rt_shootray(&ap);
-	}
-    }
-
-    return solid;
-}
 
 
 /*
