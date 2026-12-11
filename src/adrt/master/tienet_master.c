@@ -78,7 +78,7 @@ void tienet_master_init(int port, const char *worker_address,
 void tienet_master_free(void);
 void tienet_master_push(const void *data, size_t size);
 void tienet_master_shutdown(void);
-void tienet_master_broadcast(const void *mesg, size_t mesg_len);
+int tienet_master_broadcast(const void *mesg, size_t mesg_len);
 
 void tienet_master_begin(void);
 void tienet_master_end(void);
@@ -124,6 +124,9 @@ static tienet_buffer_t tienet_master_unwrap_buffer;
 tienet_mutex_t tienet_master_send_mut;
 tienet_mutex_t tienet_master_push_mut;
 tienet_mutex_t tienet_master_broadcast_mut;
+/* Observer and result threads traverse workers while the listener owns their
+ * lifetime, so list access must also protect each worker through dispatch. */
+static tienet_mutex_t tienet_master_socket_mut;
 
 /* result data callback */
 typedef void tienet_master_fcb_result_t(tienet_buffer_t *result);
@@ -183,6 +186,7 @@ void tienet_master_init(int port, const char *worker_address,
     tienet_mutex_init(&tienet_master_send_mut);
     tienet_mutex_init(&tienet_master_push_mut);
     tienet_mutex_init(&tienet_master_broadcast_mut);
+    tienet_mutex_init(&tienet_master_socket_mut);
 
     /* Start the Listener as a Thread */
     if (tienet_thread_start(&tienet_master_listener_thread,
@@ -207,6 +211,7 @@ void tienet_master_free(void)
     tienet_mutex_free(&tienet_master_send_mut);
     tienet_mutex_free(&tienet_master_push_mut);
     tienet_mutex_free(&tienet_master_broadcast_mut);
+    tienet_mutex_free(&tienet_master_socket_mut);
 
     TIENET_BUFFER_FREE(tienet_master_result_buffer);
     TIENET_BUFFER_FREE(tienet_master_wire_buffer);
@@ -264,11 +269,13 @@ void tienet_master_push(const void *data, size_t size)
      * This is the case where slaves have exhausted the work buffer,
      * then new work becomes available.
      */
+    tienet_mutex_lock(&tienet_master_socket_mut);
     for (tsocket = tienet_master_socket_list; tsocket; tsocket = tsocket->next) {
 	/* Only if not master socket do we send data to slave */
 	if (tsocket->next && tsocket->idle)
 	    tienet_master_send_work(tsocket);
     }
+    tienet_mutex_unlock(&tienet_master_socket_mut);
 
     tienet_mutex_unlock(&tienet_master_push_mut);
 }
@@ -299,18 +306,25 @@ tienet_master_hello(struct pkg_conn *connection, char *buffer)
     tienet_master_socket_t *sock = (tienet_master_socket_t *)connection->pkc_server_data;
     char hello[ADRT_PROTOCOL_HELLO_SIZE];
     uint32_t requested_capabilities = 0;
+    int acknowledged;
 
-    sock->validated = adrt_protocol_validate_hello(buffer, connection->pkc_len,
+    acknowledged = adrt_protocol_validate_hello(buffer, connection->pkc_len,
 	ADRT_ROLE_WORKER, &requested_capabilities);
     free(buffer);
-    if (!sock->validated) {
+    if (!acknowledged) {
 	(void)pkg_send(ADRT_WORKER_COMPLETE, NULL, 0, connection);
 	return;
     }
 
+    tienet_mutex_lock(&tienet_master_socket_mut);
     sock->capabilities = requested_capabilities & ADRT_PROTOCOL_CAPABILITIES;
     adrt_protocol_pack_hello(hello, ADRT_ROLE_WORKER, sock->capabilities);
-    if (pkg_send(ADRT_WORKER_HELLO_ACK, hello, sizeof(hello), connection) == (int)sizeof(hello))
+
+    acknowledged = pkg_send(ADRT_WORKER_HELLO_ACK, hello, sizeof(hello),
+	connection) == (int)sizeof(hello);
+    sock->validated = acknowledged;
+    tienet_mutex_unlock(&tienet_master_socket_mut);
+    if (acknowledged)
 	tienet_master_send_work(sock);
 }
 
@@ -349,6 +363,7 @@ tienet_master_drop_worker(pkg_mux_t *mux, tienet_master_socket_t *sock)
     if (!sock || !sock->connection)
 	return;
 
+    tienet_mutex_lock(&tienet_master_socket_mut);
     pkg_mux_remove_fd(mux, pkg_get_read_fd(sock->connection));
     pkg_close(sock->connection);
     sock->connection = NULL;
@@ -359,6 +374,7 @@ tienet_master_drop_worker(pkg_mux_t *mux, tienet_master_socket_t *sock)
 	sock->next->prev = sock->prev;
     if (sock == tienet_master_socket_list)
 	tienet_master_socket_list = sock->next;
+    tienet_mutex_unlock(&tienet_master_socket_mut);
 
     if (!sock->idle && sock->work.data) {
 	tienet_sem_wait(&tienet_master_sem_out);
@@ -380,7 +396,7 @@ tienet_master_accept_worker(pkg_listener_t *listener, pkg_mux_t *mux)
 	tienet_master_callbacks, NULL, 1);
 
     if (connection != PKC_NULL && connection != PKC_ERROR) {
-	tienet_master_socket_t *head = tienet_master_socket_list;
+	tienet_master_socket_t *head;
 	tienet_master_socket_t *sock;
 
 	BU_ALLOC(sock, tienet_master_socket_t);
@@ -389,9 +405,12 @@ tienet_master_accept_worker(pkg_listener_t *listener, pkg_mux_t *mux)
 	sock->tls_ready = !master_tls_enabled();
 	sock->tls_deadline = bu_gettime() +
 	    (int64_t)PKG_TLS_HANDSHAKE_TIMEOUT_MS * 1000;
+	tienet_mutex_lock(&tienet_master_socket_mut);
+	head = tienet_master_socket_list;
 	sock->next = head;
 	head->prev = sock;
 	tienet_master_socket_list = sock;
+	tienet_mutex_unlock(&tienet_master_socket_mut);
 	connection->pkc_server_data = sock;
 	tienet_master_socket_num++;
 	if (pkg_mux_add_conn(mux, connection) < 0)
@@ -649,20 +668,23 @@ void tienet_master_shutdown(void)
 }
 
 /* This function does not support message queuing right now, so don't try it. */
-void tienet_master_broadcast(const void *mesg, size_t mesg_len)
+int tienet_master_broadcast(const void *mesg, size_t mesg_len)
 {
     tienet_master_socket_t *tsocket;
+    int recipients = 0;
 
+    tienet_mutex_lock(&tienet_master_socket_mut);
     /* Prevent a Read and Write of the broadcast from occurring at the same time */
     tienet_mutex_lock(&tienet_master_broadcast_mut);
 
     /* Send a message to each available socket */
     for (tsocket = tienet_master_socket_list; tsocket; tsocket = tsocket->next) {
 	/* Only if not master socket */
-	if (tsocket->next) {
+	if (tsocket->next && tsocket->validated) {
 	    tsocket->mesg.size = mesg_len;
 	    tsocket->mesg.data = bu_malloc(mesg_len, "message data");
 	    memcpy(tsocket->mesg.data, mesg, mesg_len);
+	    recipients++;
 	}
     }
     tienet_mutex_unlock(&tienet_master_broadcast_mut);
@@ -677,6 +699,9 @@ void tienet_master_broadcast(const void *mesg, size_t mesg_len)
 	if (tsocket->next && tsocket->idle)
 	    tienet_master_send_work(tsocket);
     }
+    tienet_mutex_unlock(&tienet_master_socket_mut);
+
+    return recipients;
 }
 
 

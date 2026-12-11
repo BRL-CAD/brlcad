@@ -118,6 +118,8 @@ void master_result(tienet_buffer_t *result);
 master_t master;
 
 static pkg_tls_ctx_t *master_tls_context = NULL;
+static const int64_t master_worker_wait_usec = 10 * 1000 * 1000;
+static const int master_worker_poll_usec = 10 * 1000;
 static const char master_tls_request[] = "ADTLS1\r\n";
 static const char master_tls_response[] = "ADTLS1OK";
 
@@ -529,9 +531,20 @@ master_observer_load(struct pkg_conn *connection, char *buffer)
 	if (workspace >= ADRT_MAX_WORKSPACE_NUM || !sock->workspaces[workspace]) {
 	    master_observer_error(sock, "invalid ADRT workspace");
 	} else {
-	    tienet_master_broadcast(master.observer_work.data,
-		master.observer_work.ind);
-	    (void)pkg_send(ADRT_OBSERVER_ACK, NULL, 0, connection);
+	    int64_t deadline = bu_gettime() + master_worker_wait_usec;
+	    int recipients;
+
+	    do {
+		recipients = tienet_master_broadcast(master.observer_work.data,
+		    master.observer_work.ind);
+		if (recipients)
+		    break;
+		bu_snooze(master_worker_poll_usec);
+	    } while (bu_gettime() < deadline);
+	    if (!recipients)
+		master_observer_error(sock, "no ADRT worker is ready");
+	    else
+		(void)pkg_send(ADRT_OBSERVER_ACK, NULL, 0, connection);
 	}
     }
     free(buffer);

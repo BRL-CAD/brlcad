@@ -666,7 +666,6 @@ distributed_test(const options &opts, const char *worker_address,
 	slave = start_process(slave_args);
     if (!slave)
 	goto cleanup;
-    bu_snooze(BU_SEC2USEC(1));
 
     {
 	stage = "observer initialization";

@@ -36,7 +36,7 @@ extern void tienet_master_begin(void);
 extern void tienet_master_end(void);
 extern void tienet_master_wait(void);
 extern void tienet_master_shutdown(void);
-extern void tienet_master_broadcast(const void* mesg, size_t mesg_len);
+extern int tienet_master_broadcast(const void *mesg, size_t mesg_len);
 extern uint64_t tienet_master_get_rays_fired(void);
 
 extern int	tienet_master_active_slaves;
