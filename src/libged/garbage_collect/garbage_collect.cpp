@@ -63,8 +63,8 @@ ged_garbage_collect_core(struct ged *gedp, int argc, const char *argv[])
     const char *av[10] = {NULL};
     fastf_t fs_percent = 0.0;
     int confirmed = 0;
-    int new_file_size = 0;
-    int old_file_size = 0;
+    int64_t new_file_size = 0;
+    int64_t old_file_size = 0;
     int path_cnt = 0;
     int print_help = 0;
     int ret = BRLCAD_OK;
@@ -334,7 +334,7 @@ ged_garbage_collect_core(struct ged *gedp, int argc, const char *argv[])
     new_file_size = bu_file_size(bu_vls_cstr(&fpath));
     if (new_file_size < old_file_size) {
 	fs_percent = ((fastf_t)old_file_size - (fastf_t)new_file_size)/(fastf_t)old_file_size * 100;
-	bu_vls_printf(gedp->ged_result_str, "Reduced by %d bytes (%g%% savings)\n", old_file_size - new_file_size, fs_percent);
+	bu_vls_printf(gedp->ged_result_str, "Reduced by %jd bytes (%g%% savings)\n", (intmax_t)(old_file_size - new_file_size), fs_percent);
 	if (fs_percent > 50.0 && old_file_size > 512) {
 	    bu_vls_printf(gedp->ged_result_str, "WARNING: Database size decreased substantially (more than 50%%)\n");
 	    verify_failure++;
@@ -345,7 +345,7 @@ ged_garbage_collect_core(struct ged *gedp, int argc, const char *argv[])
     }
     if (new_file_size > old_file_size) {
 	fs_percent = ((fastf_t)new_file_size - (fastf_t)old_file_size)/(fastf_t)old_file_size * 100;
-	bu_vls_printf(gedp->ged_result_str, "Increased by %d bytes (%g%% savings)\n", new_file_size - old_file_size, fs_percent);
+	bu_vls_printf(gedp->ged_result_str, "Increased by %jd bytes (%g%% increase)\n", (intmax_t)(new_file_size - old_file_size), fs_percent);
 	if (old_file_size > 512) {
 	    bu_vls_printf(gedp->ged_result_str, "Database got bigger!  This should generally not happen.\n");
 	    verify_failure++;

@@ -16,6 +16,14 @@ removed at any time.
 
 == 7.48
 
+include/bu/file.h libbu
+
+	bu_file_size_old -> bu_file_size
+
+	The replacement uses a signed 64-bit integer rather than int, allowing
+	sizes larger than 2 GiB to be reported correctly.
+	[deprecated 7.48]
+
 include/bu/process.h
 
 	bu_interactive -> bu_file_is_terminal, bu_file_is_open

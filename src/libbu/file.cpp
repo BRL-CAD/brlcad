@@ -119,10 +119,10 @@ bu_file_exists(const char *path, int *fd)
     return 0;
 }
 
-int
+int64_t
 bu_file_size(const char *path)
 {
-    int fbytes = 0;
+    int64_t fbytes = 0;
     if (!bu_file_exists(path, NULL)) {
 	return -1;
     }
@@ -166,6 +166,13 @@ bu_file_size(const char *path)
     }
 #endif
     return fbytes;
+}
+
+
+int
+bu_file_size_old(const char *path)
+{
+    return (int)bu_file_size(path);
 }
 
 

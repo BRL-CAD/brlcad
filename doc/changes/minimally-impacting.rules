@@ -841,3 +841,4 @@ RENAME HEADER bu\/time.h TO bu\/datetime.h SINCE 7.46 # renamed time.h header to
 # 7.48
 RENAME TOKEN ft_edit_get_params TO ft_edit_get_values SINCE 7.48 # return typed primitive edit values [7.48]
 RENAME MACRO EDFUNCTAB_FUNC_GET_PARAMS_CAST TO EDFUNCTAB_FUNC_GET_VALUES_CAST SINCE 7.48 # match edit value callback rename [7.48]
+RENAME FORM "bu_file_size\\(" TO "bu_file_size_old(" SINCE 7.48 # bu_file_size() return type widened for large files [7.48]

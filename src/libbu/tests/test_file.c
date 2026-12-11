@@ -82,18 +82,24 @@ test_file_large_offsets(void)
 
     /* Cross the 32-bit boundary without allocating a large file. */
     const b_off_t large_offset = (b_off_t)((uint64_t)UINT32_MAX + 1);
-    FILE *fp = bu_temp_file(NULL, 0);
+    char filepath[MAXPATHLEN] = {0};
+    FILE *fp = bu_temp_file(filepath, MAXPATHLEN);
     if (!fp)
 	bu_exit(1, "[FAIL] unable to open temporary file for offset tests\n");
 
     if (bu_fseek(fp, large_offset, SEEK_SET) != 0 ||
 	    bu_ftell(fp) != large_offset)
 	bu_exit(1, "[FAIL] stream positioning truncated a large offset\n");
+    if (fputc(0, fp) == EOF || fflush(fp) != 0 ||
+	    bu_file_size(filepath) != large_offset + 1)
+	bu_exit(1, "[FAIL] file size truncated a large offset\n");
     if (bu_fseek(fp, 0, SEEK_SET) != 0 ||
 	    bu_lseek(fileno(fp), large_offset, SEEK_SET) != large_offset)
 	bu_exit(1, "[FAIL] descriptor positioning truncated a large offset\n");
     if (fclose(fp) != 0)
 	bu_exit(1, "[FAIL] unable to close offset test file\n");
+    if (!bu_file_delete(filepath))
+	bu_exit(1, "[FAIL] unable to delete offset test file\n");
 }
 
 

@@ -421,7 +421,7 @@ uncompress_external(const struct rt_cache *cache, const struct bu_external *exte
 static struct rt_cache_entry *
 cache_read_entry(const struct rt_cache *cache, const char *name)
 {
-    long int fbytes = 0;
+    int64_t fbytes = 0;
     struct rt_cache_entry *e = NULL;
     char path[MAXPATHLEN] = {0};
 
@@ -670,9 +670,9 @@ cache_try_store(struct rt_cache *cache, const char *name, const struct rt_db_int
 	/* If a file already exists, stash the size of the file we just
 	 * finished (i.e. the one we have confidence is correctly sized) to use
 	 * as a sanity check. */
-	int tmp_file_size = bu_file_size(tmppath);
-	int final_file_size = bu_file_size(path);
-	int checkpnt_size = 0;
+	int64_t tmp_file_size = bu_file_size(tmppath);
+	int64_t final_file_size = bu_file_size(path);
+	int64_t checkpnt_size = 0;
 	int check_cnt = 0;
 
 	CACHE_DEBUG("++++++ [%lu.%lu] Someone else finished %s first\n", bu_pid(), bu_parallel_id(), name);
@@ -685,7 +685,7 @@ cache_try_store(struct rt_cache *cache, const char *name, const struct rt_db_int
 	}
 
 	if (tmp_file_size != final_file_size) {
-	    CACHE_DEBUG("++++++ [%lu.%lu] BUT the file size of %s (%d) doesn't match that of %s (%d)!!!  Giving up.\n", bu_pid(), bu_parallel_id(), path, final_file_size, tmpname, tmp_file_size);
+	    CACHE_DEBUG("++++++ [%lu.%lu] BUT the file size of %s (%jd) doesn't match that of %s (%jd)!!!  Giving up.\n", bu_pid(), bu_parallel_id(), path, (intmax_t)final_file_size, tmpname, (intmax_t)tmp_file_size);
 	    if (!cache->debug) {
 		bu_file_delete(tmppath);
 	    } else {

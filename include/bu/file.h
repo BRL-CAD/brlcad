@@ -73,7 +73,12 @@ BU_EXPORT extern int bu_file_exists(const char *path, int *fd);
  * @return >=0 The given filename exists.
  * @return -1 The given filename does not exist or there was an error.
  */
-BU_EXPORT extern int bu_file_size(const char *path);
+BU_EXPORT extern int64_t bu_file_size(const char *path);
+
+/**
+ * @deprecated use bu_file_size(), which supports large files.
+ */
+DEPRECATED BU_EXPORT extern int bu_file_size_old(const char *path);
 
 /**
  * Returns truthfully as to whether the two provided filenames are the

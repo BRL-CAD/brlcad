@@ -399,9 +399,9 @@ limit_test()
 	bu_log("Cache data file %s not found\n", cache_file);
 	ret = 1;
     }
-    int dfsize = bu_file_size(cache_file);
+    int64_t dfsize = bu_file_size(cache_file);
     unsigned long fdelta = std::abs((long)((long)dfsize - (long)fsize));
-    bu_log("Cache data file %s:\nApproximate expected size (bytes): %d\nObserved size(bytes):%lu\nDelta (bytes):%lu\n", cache_file, dfsize, fsize, fdelta);
+    bu_log("Cache data file %s:\nApproximate expected size (bytes): %jd\nObserved size(bytes):%lu\nDelta (bytes):%lu\n", cache_file, (intmax_t)dfsize, fsize, fdelta);
 
     // Reopen the cache with a larger size and confirm we can add the
     // remainder of the values.
