@@ -34,6 +34,19 @@
 #include "../tclcad_private.h"
 #include "../view/view.h"
 
+static int
+go_refresh_fb(struct bview *gdvp)
+{
+    struct dm *dmp = (struct dm *)gdvp->dmp;
+    if (dm_get_fb_refresh_rect(dmp))
+	return dm_refresh_rect(dmp, &gdvp->gv_s->gv_rect);
+
+    struct fb *fbp = dm_get_fb(dmp);
+    if (!fbp)
+	return BRLCAD_ERROR;
+    return fb_refresh(fbp, 0, 0, dm_get_width(dmp), dm_get_height(dmp));
+}
+
 void
 go_refresh_draw(struct ged *gedp, struct bview *gdvp, int restore_zbuffer)
 {
@@ -41,7 +54,7 @@ go_refresh_draw(struct ged *gedp, struct bview *gdvp, int restore_zbuffer)
     struct tclcad_ged_data *tgd = (struct tclcad_ged_data *)current_top->to_gedp->u_data;
     struct rt_wdb *wdbp = wdb_dbopen(gedp->dbip, RT_WDB_TYPE_DB_DEFAULT);
     if (tvd->gdv_fbs.fbs_mode == TCLCAD_OBJ_FB_MODE_OVERLAY) {
-	if (gdvp->gv_s->gv_rect.draw) {
+	if (dm_get_fb_refresh_rect((struct dm *)gdvp->dmp)) {
 	    go_draw(gdvp);
 
 	    // TODO - I wouldn't expect these values to differ from the dbi
@@ -59,9 +72,7 @@ go_refresh_draw(struct ged *gedp, struct bview *gdvp, int restore_zbuffer)
 	    /* disable write to depth buffer */
 	    (void)dm_set_depth_mask((struct dm *)gdvp->dmp, 0);
 
-	    fb_refresh(tvd->gdv_fbs.fbs_fbp,
-		       gdvp->gv_s->gv_rect.pos[X], gdvp->gv_s->gv_rect.pos[Y],
-		       gdvp->gv_s->gv_rect.dim[X], gdvp->gv_s->gv_rect.dim[Y]);
+	    (void)go_refresh_fb(gdvp);
 
 	    /* enable write to depth buffer */
 	    (void)dm_set_depth_mask((struct dm *)gdvp->dmp, 1);
@@ -72,8 +83,7 @@ go_refresh_draw(struct ged *gedp, struct bview *gdvp, int restore_zbuffer)
 	    /* disable write to depth buffer */
 	    (void)dm_set_depth_mask((struct dm *)gdvp->dmp, 0);
 
-	    fb_refresh(tvd->gdv_fbs.fbs_fbp, 0, 0,
-		       dm_get_width((struct dm *)gdvp->dmp), dm_get_height((struct dm *)gdvp->dmp));
+	    (void)go_refresh_fb(gdvp);
 
 	    /* enable write to depth buffer */
 	    (void)dm_set_depth_mask((struct dm *)gdvp->dmp, 1);
@@ -90,13 +100,7 @@ go_refresh_draw(struct ged *gedp, struct bview *gdvp, int restore_zbuffer)
 	/* disable write to depth buffer */
 	(void)dm_set_depth_mask((struct dm *)gdvp->dmp, 0);
 
-	if (gdvp->gv_s->gv_rect.draw) {
-	    fb_refresh(tvd->gdv_fbs.fbs_fbp,
-		       gdvp->gv_s->gv_rect.pos[X], gdvp->gv_s->gv_rect.pos[Y],
-		       gdvp->gv_s->gv_rect.dim[X], gdvp->gv_s->gv_rect.dim[Y]);
-	} else
-	    fb_refresh(tvd->gdv_fbs.fbs_fbp, 0, 0,
-		       dm_get_width((struct dm *)gdvp->dmp), dm_get_height((struct dm *)gdvp->dmp));
+	(void)go_refresh_fb(gdvp);
 
 	/* enable write to depth buffer */
 	(void)dm_set_depth_mask((struct dm *)gdvp->dmp, 1);
@@ -109,13 +113,7 @@ go_refresh_draw(struct ged *gedp, struct bview *gdvp, int restore_zbuffer)
 	    /* disable write to depth buffer */
 	    (void)dm_set_depth_mask((struct dm *)gdvp->dmp, 0);
 
-	    if (gdvp->gv_s->gv_rect.draw) {
-		fb_refresh(tvd->gdv_fbs.fbs_fbp,
-			   gdvp->gv_s->gv_rect.pos[X], gdvp->gv_s->gv_rect.pos[Y],
-			   gdvp->gv_s->gv_rect.dim[X], gdvp->gv_s->gv_rect.dim[Y]);
-	    } else
-		fb_refresh(tvd->gdv_fbs.fbs_fbp, 0, 0,
-			   dm_get_width((struct dm *)gdvp->dmp), dm_get_height((struct dm *)gdvp->dmp));
+	    (void)go_refresh_fb(gdvp);
 
 	    /* enable write to depth buffer */
 	    (void)dm_set_depth_mask((struct dm *)gdvp->dmp, 1);

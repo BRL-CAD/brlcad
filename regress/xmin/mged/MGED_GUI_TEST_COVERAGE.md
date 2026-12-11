@@ -78,6 +78,11 @@ Apropos, Usage, Shift Grips, and Dedication dialogs.  The
 `regress-mged-xmin-gui-editors` fixture checks Combination and Attribute editor
 state transitions and their resulting database state.
 
+The `regress-mged-xmin-gui-sweep-rect` fixture selects the paint, raytrace,
+and zoom sweep modes through their live menu controls, drives the display
+manager drag path, verifies rectangular raytrace dispatch and zoom behavior,
+and toggles persistent rectangle drawing.
+
 The `regress-mged-xmin-gui-query-pattern` fixture verifies Query Ray settings
 and creates clone groups with all three Build Pattern coordinate systems.  The
 `regress-mged-xmin-gui-bot` fixture edits and simplifies an intentionally

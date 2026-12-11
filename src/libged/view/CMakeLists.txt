@@ -23,6 +23,7 @@ set(
   polygons.c
   quat.c
   qvrot.c
+  rect.c
   saveview.c
   size.c
   snap.c

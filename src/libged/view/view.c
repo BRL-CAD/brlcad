@@ -759,6 +759,7 @@ const struct bu_cmdtab _view_cmds[] = {
     { "objs",       _view_cmd_objs},
     { "print",      _view_cmd_print_subcmd},
     { "quat",       _view_cmd_quat},
+    { "rect",       _view_cmd_rect},
     { "save",       _view_cmd_save},
     { "saveview",   _view_cmd_save},
     { "sdata_lines",_view_cmd_data_lines},
@@ -986,6 +987,7 @@ ged_view_func_core(struct ged *gedp, int argc, const char *argv[])
     X(print, _view_cmd_print, GED_CMD_DEFAULT) \
     X(quat, ged_quat_core, GED_CMD_DEFAULT) \
     X(qvrot, ged_qvrot_core, GED_CMD_DEFAULT) \
+    X(rect, ged_rect_core, GED_CMD_DEFAULT) \
     X(saveview, ged_saveview_core, GED_CMD_DEFAULT) \
     X(sdata_lines, ged_view_data_lines, GED_CMD_DEFAULT) \
     X(size, ged_size_core, GED_CMD_DEFAULT) \

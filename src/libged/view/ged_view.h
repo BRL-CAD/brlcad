@@ -48,6 +48,8 @@ extern int _view_cmd_axes(void *bs, int argc, const char **argv);
 extern int _view_cmd_labels(void *bs, int argc, const char **argv);
 extern int _view_cmd_lod(void *bs, int argc, const char **argv);
 extern int _view_cmd_polygons(void *bs, int argc, const char **argv);
+extern int _view_cmd_rect(void *bs, int argc, const char **argv);
+extern int _ged_rect_core(struct ged *gedp, int argc, const char **argv);
 extern int _view_cmd_objs(void *bs, int argc, const char **argv);
 extern int _view_cmd_gobjs(void *bs, int argc, const char **argv);
 
@@ -61,6 +63,7 @@ extern int ged_knob_core(struct ged *gedp, int argc, const char **argv);
 extern int ged_lookat_core(struct ged *gedp, int argc, const char **argv);
 extern int ged_quat_core(struct ged *gedp, int argc, const char **argv);
 extern int ged_qvrot_core(struct ged *gedp, int argc, const char **argv);
+extern int ged_rect_core(struct ged *gedp, int argc, const char **argv);
 extern int ged_saveview_core(struct ged *gedp, int argc, const char **argv);
 extern int ged_size_core(struct ged *gedp, int argc, const char **argv);
 extern int ged_view_snap(struct ged *gedp, int argc, const char *argv[]);

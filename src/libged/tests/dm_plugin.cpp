@@ -24,6 +24,8 @@
 #include "bu/app.h"
 #include "bu/log.h"
 #include "bu/str.h"
+#include "bv.h"
+#include "dm.h"
 #include "ged.h"
 
 
@@ -78,6 +80,22 @@ main(int argc, char **argv)
 	    bu_log("Plugin command execution failed: %s\n", bu_vls_cstr(session.ged_result_str));
 	    result = 1;
 	}
+	struct bview view = {};
+	struct bview_settings settings = {};
+	struct dm *dmp = dm_open(NULL, NULL, "nu", 0, NULL);
+	view.gv_s = &settings;
+	view.dmp = dmp;
+	session.ged_gvp = &view;
+	const char *set_area[] = {"dm", "fb", "area", "rect"};
+	const char *get_area[] = {"dm", "fb", "area"};
+	if (!dmp || ged_exec(&session, 4, set_area) != BRLCAD_OK || !dm_get_fb_refresh_rect(dmp) ||
+	    ged_exec(&session, 3, get_area) != BRLCAD_OK ||
+	    !BU_STR_EQUAL(bu_vls_cstr(session.ged_result_str), "rect")) {
+	    bu_log("DM framebuffer area test failed: %s\n", bu_vls_cstr(session.ged_result_str));
+	    result = 1;
+	}
+	session.ged_gvp = NULL;
+	(void)dm_close(dmp);
     }
     ged_free(&session);
     return result;

@@ -28,6 +28,13 @@ if(BUILD_TESTING)
     "${_ged_init_environment};BRLCAD_NO_PLUGIN_SCAN=1;GED_NO_PLUGIN_SCAN=0")
 endif()
 
+if(BUILD_TESTING)
+  brlcad_addexec(ged_test_view_rect view_rect.cpp libged TEST)
+  add_dependencies(ged_test_view_rect ged_plugins)
+  brlcad_add_test(NAME ged_view_rect COMMAND ged_test_view_rect)
+  set_property(TEST ged_view_rect APPEND PROPERTY ENVIRONMENT BRLCAD_ROOT=${CMAKE_BINARY_DIR})
+endif()
+
 if(BUILD_TESTING AND TARGET libdm)
   set(_ged_dm_test_root "${CMAKE_CURRENT_BINARY_DIR}/dm_plugins")
   add_custom_target(ged_dm_test_plugins
@@ -36,7 +43,7 @@ if(BUILD_TESTING AND TARGET libdm)
     DEPENDS ged-dm
     VERBATIM
   )
-  brlcad_addexec(ged_test_dm_plugin dm_plugin.cpp libged TEST)
+  brlcad_addexec(ged_test_dm_plugin dm_plugin.cpp "libged;libdm" TEST)
   add_dependencies(ged_test_dm_plugin ged_dm_test_plugins)
   brlcad_add_test(NAME ged_dm_plugin COMMAND ged_test_dm_plugin automatic)
   brlcad_add_test(NAME ged_dm_plugin_blocked COMMAND ged_test_dm_plugin blocked)
@@ -60,7 +67,7 @@ if(LIBGED_STATIC_CORE)
     set_tests_properties(ged_labels PROPERTIES TIMEOUT 15 ENVIRONMENT "GED_NO_PLUGIN_SCAN=1")
   endif()
 endif()
-cmakefiles(dm_plugin.cpp labels.cpp init_plugin.cpp plugin_init.cpp)
+cmakefiles(dm_plugin.cpp labels.cpp init_plugin.cpp plugin_init.cpp view_rect.cpp)
 
 brlcad_addexec(ged_test_terminal_columns terminal_columns.cpp libged TEST)
 if(TARGET ged_test_terminal_columns)

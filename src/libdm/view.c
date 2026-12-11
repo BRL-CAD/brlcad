@@ -866,7 +866,11 @@ dm_draw_objs(struct bview *v, void (*dm_draw_custom)(struct bview *, void *), vo
     if (v->gv_s->gv_fb_mode && dm_get_fb(dmp)) {
 	int zbuff_restore = dm_get_zbuffer(dmp);
 	dm_set_zbuffer(dmp, 0);
-	fb_refresh(dm_get_fb(dmp), 0, 0, dm_get_width(dmp), dm_get_height(dmp));
+	if (dm_get_fb_refresh_rect(dmp)) {
+	    dm_refresh_rect(dmp, &v->gv_s->gv_rect);
+	} else {
+	    fb_refresh(dm_get_fb(dmp), 0, 0, dm_get_width(dmp), dm_get_height(dmp));
+	}
 	if (zbuff_restore)
 	    dm_set_zbuffer(dmp, 1);
 	if (v->gv_s->gv_fb_mode == 1) {

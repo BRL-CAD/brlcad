@@ -46,6 +46,32 @@ proc wait_for_framebuffer {render_file framebuffer_file timeout_ms} {
     error "FAIL: embedded framebuffer did not receive the image in $render_file"
 }
 
+proc verify_subgrid {render_file width xmin ymin xmax ymax} {
+    binary scan [read_binary_file $render_file] c* pixels
+    set inside_nonzero 0
+    set pixel_count [expr {[llength $pixels] / 3}]
+    for {set pixel 0} {$pixel < $pixel_count} {incr pixel} {
+	set x [expr {$pixel % $width}]
+	set y [expr {$pixel / $width}]
+	set offset [expr {$pixel * 3}]
+	set nonzero [expr {
+	    [lindex $pixels $offset] != 0 ||
+	    [lindex $pixels [expr {$offset + 1}]] != 0 ||
+	    [lindex $pixels [expr {$offset + 2}]] != 0
+	}]
+	if {$x >= $xmin && $x <= $xmax && $y >= $ymin && $y <= $ymax} {
+	    if {$nonzero} {
+		set inside_nonzero 1
+	    }
+	} elseif {$nonzero} {
+	    error "FAIL: rectangular render modified pixel $x,$y outside its subgrid"
+	}
+    }
+    if {!$inside_nonzero} {
+	error "FAIL: rectangular render produced no pixels inside its subgrid"
+    }
+}
+
 attach -s $render_size swrast
 make ert.s sph
 draw ert.s
@@ -65,4 +91,16 @@ if {[info exists test_rtwizard]} {
 ert -P 1 -H 0 -o $render_file
 wait_for_render $render_file $expected_bytes $timeout_ms
 wait_for_framebuffer $render_file $framebuffer_file $timeout_ms
+
+set rect_file [file join [pwd] ert-rect.pix]
+set rect_min [expr {$render_size / 4}]
+set rect_dim [expr {$render_size / 2}]
+set rect_max [expr {$rect_min + $rect_dim}]
+file delete -force $rect_file
+view rect canvas $render_size $render_size
+view rect pos $rect_min $rect_min
+view rect dim $rect_dim $rect_dim
+ert --rect -P 1 -H 0 -o $rect_file
+wait_for_render $rect_file $expected_bytes $timeout_ms
+verify_subgrid $rect_file $render_size $rect_min $rect_min $rect_max $rect_max
 puts "PASS headless ERT framebuffer render"

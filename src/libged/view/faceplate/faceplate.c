@@ -47,13 +47,6 @@
 #define HELPFLAG "--print-help"
 #define PURPOSEFLAG "--print-purpose"
 
-struct _ged_fp_info {
-    struct ged *gedp;
-    long verbosity;
-    const struct bu_cmdtab *cmds;
-    struct bu_opt_desc *gopts;
-};
-
 static int
 _fp_cmd_msgs(void *bs, int argc, const char **argv, const char *us, const char *ps)
 {

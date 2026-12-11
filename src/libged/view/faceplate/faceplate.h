@@ -29,6 +29,13 @@
 #include "common.h"
 
 __BEGIN_DECLS
+struct _ged_fp_info {
+    struct ged *gedp;
+    long verbosity;
+    const struct bu_cmdtab *cmds;
+    struct bu_opt_desc *gopts;
+};
+
 extern int _fp_cmd_model_axes(void *bs, int argc, const char **argv);
 extern int _fp_cmd_view_axes(void *bs, int argc, const char **argv);
 extern int _fp_cmd_grid(void *bs, int argc, const char **argv);

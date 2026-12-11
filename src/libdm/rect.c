@@ -68,6 +68,31 @@ dm_draw_rect(struct dm *dmp, struct bv_interactive_rect_state *grsp)
 }
 
 
+int
+dm_refresh_rect(struct dm *dmp, const struct bv_interactive_rect_state *rect)
+{
+    if (!dmp || !rect || !dm_get_fb(dmp))
+	return BRLCAD_ERROR;
+
+    int x = rect->pos[X];
+    int y = rect->pos[Y];
+    int width = rect->dim[X];
+    int height = rect->dim[Y];
+    if (!width || !height)
+	return BRLCAD_ERROR;
+    if (width < 0) {
+	x += width;
+	width = -width;
+    }
+    if (height < 0) {
+	y += height;
+	height = -height;
+    }
+
+    return fb_refresh(dm_get_fb(dmp), x, y, width, height);
+}
+
+
 /*
  * Local Variables:
  * mode: C

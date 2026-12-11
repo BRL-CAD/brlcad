@@ -4784,9 +4784,7 @@ to_paint_rect_area(struct ged *gedp,
 
     (void)dm_set_depth_mask((struct dm *)gdvp->dmp, 0);
 
-    struct tclcad_view_data *tvd = (struct tclcad_view_data *)gdvp->u_data;
-    (void)fb_refresh(tvd->gdv_fbs.fbs_fbp, gdvp->gv_s->gv_rect.pos[X], gdvp->gv_s->gv_rect.pos[Y],
-	    gdvp->gv_s->gv_rect.dim[X], gdvp->gv_s->gv_rect.dim[Y]);
+    (void)dm_refresh_rect((struct dm *)gdvp->dmp, &gdvp->gv_s->gv_rect);
 
     (void)dm_set_depth_mask((struct dm *)gdvp->dmp, 1);
 

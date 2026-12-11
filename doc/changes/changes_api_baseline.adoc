@@ -2404,6 +2404,7 @@ include/dm.h: DM_EXPORT extern int vclip(point_t, point_t, fastf_t *, fastf_t *)
 include/dm.h: DM_EXPORT extern void dm_draw_grid(struct dm *dmp, struct bv_grid_state *ggsp, fastf_t scale, mat_t model2view, fastf_t base2local);
 include/dm.h: DM_EXPORT extern int dm_draw_prim_labels(struct dm *dmp, struct rt_wdb *wdbp, const char *name, mat_t viewmat, int *labelsColor, int (*labelsHook)(struct dm *dmp_arg, struct rt_wdb *wdbp_arg, const char *name_arg, mat_t viewmat_arg, int *labelsColor_arg, void *labelsHookClientdata_arg), void *labelsHookClientdata);
 include/dm.h: DM_EXPORT extern void dm_draw_rect(struct dm *dmp, struct bv_interactive_rect_state *grsp);
+include/dm.h: DM_EXPORT extern int dm_refresh_rect(struct dm *dmp, const struct bv_interactive_rect_state *rect);
 include/dm.h: DM_EXPORT extern void dm_draw_scale(struct dm *dmp, fastf_t viewSize, const char *unit, int *lineColor, int *textColor);
 include/dm.h: DM_EXPORT extern const char *dm_version(void);
 include/dm.h: DM_EXPORT extern int dm_valid_type(const char *name, const char *dpy_string);
@@ -2483,6 +2484,8 @@ include/dm.h: DM_EXPORT extern int dm_get_debug(struct dm *dmp);
 include/dm.h: DM_EXPORT extern int dm_logfile(struct dm *dmp, const char *filename);
 include/dm.h: DM_EXPORT extern struct fb *dm_get_fb(struct dm *dmp);
 include/dm.h: DM_EXPORT extern int dm_close_fb(struct dm *dmp);
+include/dm.h: DM_EXPORT extern int dm_get_fb_refresh_rect(struct dm *dmp);
+include/dm.h: DM_EXPORT extern void dm_set_fb_refresh_rect(struct dm *dmp, int enabled);
 include/dm.h: DM_EXPORT extern int dm_get_fb_visible(struct dm *dmp);
 include/dm.h: DM_EXPORT extern int dm_set_fb_visible(struct dm *dmp, int is_fb_visible);
 include/dm.h: DM_EXPORT extern int dm_get_light(struct dm *dmp);

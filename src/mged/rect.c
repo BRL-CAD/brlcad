@@ -33,8 +33,6 @@
 #include "./mged.h"
 #include "./mged_dm.h"
 
-extern int mged_vscale(struct mged_state *s, fastf_t sfactor);
-
 static void adjust_rect_for_zoom(struct mged_state *);
 
 struct _rubber_band default_rubber_band = {
@@ -63,6 +61,33 @@ struct bu_structparse rubber_band_vparse[] = {
 };
 
 
+static struct bv_interactive_rect_state *
+mged_rect_sync(struct mged_dm *m_dmp)
+{
+    struct _rubber_band *rb = m_dmp->dm_rubber_band;
+    struct bview *view = m_dmp->dm_view_state->vs_gvp;
+    struct bv_interactive_rect_state *rect = &view->gv_s->gv_rect;
+
+    rect->active = rb->rb_active;
+    rect->draw = rb->rb_draw;
+    dm_set_fb_refresh_rect(m_dmp->dm_dmp, !m_dmp->dm_mged_variables->mv_fb_all);
+    rect->line_width = rb->rb_linewidth;
+    rect->line_style = (rb->rb_linestyle == 'd') ? 1 : 0;
+    V2MOVE(rect->pos, rb->rb_pos);
+    V2MOVE(rect->dim, rb->rb_dim);
+    rect->x = rb->rb_x;
+    rect->y = rb->rb_y;
+    rect->width = rb->rb_width;
+    rect->height = rb->rb_height;
+    VMOVE(rect->bg, m_dmp->dm_color_scheme->cs_bg);
+    VMOVE(rect->color, m_dmp->dm_color_scheme->cs_rubber_band);
+    rect->cdim[X] = dm_get_width(m_dmp->dm_dmp);
+    rect->cdim[Y] = dm_get_height(m_dmp->dm_dmp);
+    rect->aspect = dm_get_aspect(m_dmp->dm_dmp);
+    return rect;
+}
+
+
 void
 rb_set_dirty_flag(const struct bu_structparse *UNUSED(sdp),
 		  const char *UNUSED(name),
@@ -75,6 +100,7 @@ rb_set_dirty_flag(const struct bu_structparse *UNUSED(sdp),
     for (size_t di = 0; di < BU_PTBL_LEN(&active_dm_set); di++) {
 	struct mged_dm *m_dmp = (struct mged_dm *)BU_PTBL_GET(&active_dm_set, di);
 	if (m_dmp->dm_rubber_band == rubber_band) {
+	    (void)mged_rect_sync(m_dmp);
 	    m_dmp->dm_dirty = 1;
 	    dm_set_dirty(m_dmp->dm_dmp, 1);
 	}
@@ -162,182 +188,57 @@ adjust_rect_for_zoom(struct mged_state *s)
 void
 draw_rect(struct mged_state *s)
 {
-    int line_style;
-
     if (ZERO(rubber_band->rb_width) &&
 	ZERO(rubber_band->rb_height))
 	return;
 
-    if (rubber_band->rb_linestyle == 'd')
-	line_style = 1; /* dashed lines */
-    else
-	line_style = 0; /* solid lines */
-
     if (rubber_band->rb_active && mged_variables->mv_mouse_behavior == 'z')
 	adjust_rect_for_zoom(s);
 
-    /* draw rectangle */
-    dm_set_fg(DMP,
-		   color_scheme->cs_rubber_band[0],
-		   color_scheme->cs_rubber_band[1],
-		   color_scheme->cs_rubber_band[2], 1, 1.0);
-    dm_set_line_attr(DMP, rubber_band->rb_linewidth, line_style);
-
-    dm_draw_line_2d(DMP,
-		    rubber_band->rb_x,
-		    rubber_band->rb_y * dm_get_aspect(DMP),
-		    rubber_band->rb_x,
-		    (rubber_band->rb_y + rubber_band->rb_height) * dm_get_aspect(DMP));
-    dm_draw_line_2d(DMP,
-		    rubber_band->rb_x,
-		    (rubber_band->rb_y + rubber_band->rb_height) * dm_get_aspect(DMP),
-		    rubber_band->rb_x + rubber_band->rb_width,
-		    (rubber_band->rb_y + rubber_band->rb_height) * dm_get_aspect(DMP));
-    dm_draw_line_2d(DMP,
-		    rubber_band->rb_x + rubber_band->rb_width,
-		    (rubber_band->rb_y + rubber_band->rb_height) * dm_get_aspect(DMP),
-		    rubber_band->rb_x + rubber_band->rb_width,
-		    rubber_band->rb_y * dm_get_aspect(DMP));
-    dm_draw_line_2d(DMP,
-		    rubber_band->rb_x + rubber_band->rb_width,
-		    rubber_band->rb_y * dm_get_aspect(DMP),
-		    rubber_band->rb_x,
-		    rubber_band->rb_y * dm_get_aspect(DMP));
+    dm_draw_rect(DMP, mged_rect_sync(s->mged_curr_dm));
 }
 
 
 void
 paint_rect_area(struct mged_state *s)
 {
-    if (!fbp)
-	return;
-
-    (void)fb_refresh(fbp, rubber_band->rb_pos[X], rubber_band->rb_pos[Y],
-		     rubber_band->rb_dim[X], rubber_band->rb_dim[Y]);
+    struct bv_interactive_rect_state *rect = mged_rect_sync(s->mged_curr_dm);
+    (void)dm_refresh_rect(DMP, rect);
 }
 
 
 void
 rt_rect_area(struct mged_state *s)
 {
-    int xmin, xmax;
-    int ymin, ymax;
-    int width, height;
-    struct bu_vls vls = BU_VLS_INIT_ZERO;
-
-    if (!fbp)
-	return;
-
     if (ZERO(rubber_band->rb_width) &&
 	ZERO(rubber_band->rb_height))
 	return;
 
-    if (mged_variables->mv_port < 0) {
-	bu_log("rt_rect_area: invalid port number - %d\n", mged_variables->mv_port);
-	return;
-    }
-
-    xmin = rubber_band->rb_pos[X];
-    ymin = rubber_band->rb_pos[Y];
-    width = rubber_band->rb_dim[X];
-    height = rubber_band->rb_dim[Y];
-
-    if (width >= 0) {
-	xmax = xmin + width;
-    } else {
-	xmax = xmin;
-	xmin += width;
-    }
-
-    if (height >= 0) {
-	ymax = ymin + height;
-    } else {
-	ymax = ymin;
-	ymin += height;
-    }
-
-    bu_vls_printf(&vls, "rt -w %d -n %d -V %lf -F %d -j %d,%d,%d,%d -C%d/%d/%d",
-		  dm_get_width(DMP), dm_get_height(DMP), dm_get_aspect(DMP),
-		  mged_variables->mv_port, xmin, ymin, xmax, ymax,
-		  color_scheme->cs_bg[0], color_scheme->cs_bg[1], color_scheme->cs_bg[2]);
-    (void)Tcl_Eval(s->interp, bu_vls_addr(&vls));
-    (void)Tcl_ResetResult(s->interp);
-    bu_vls_free(&vls);
-}
-
-void
-mged_center(struct mged_state *s, point_t center)
-{
-    char *av[5];
-    char xbuf[32];
-    char ybuf[32];
-    char zbuf[32];
-
-    if (s->gedp == GED_NULL) {
-       return;
-    }
-
-    snprintf(xbuf, 32, "%f", center[X]);
-    snprintf(ybuf, 32, "%f", center[Y]);
-    snprintf(zbuf, 32, "%f", center[Z]);
-
-    av[0] = "center";
-    av[1] = xbuf;
-    av[2] = ybuf;
-    av[3] = zbuf;
-    av[4] = (char *)0;
-    ged_exec_center(s->gedp, 4, (const char **)av);
-    (void)mged_svbase(s);
-    view_state->vs_flag = 1;
+    (void)mged_rect_sync(s->mged_curr_dm);
+    s->gedp->ged_gvp = view_state->vs_gvp;
+    s->gedp->ged_gvp->dmp = (void *)DMP;
+    const char *av[] = {"ert", "--rect", NULL};
+    if (ged_exec_ert(s->gedp, 2, av) != BRLCAD_OK)
+	Tcl_AppendResult(s->interp, bu_vls_cstr(s->gedp->ged_result_str), NULL);
 }
 
 void
 zoom_rect_area(struct mged_state *s)
 {
-    fastf_t width, height;
-    fastf_t sf;
-    point_t old_model_center;
-    point_t new_model_center;
-    point_t old_view_center;
-    point_t new_view_center;
-
     if (ZERO(rubber_band->rb_width) &&
 	ZERO(rubber_band->rb_height))
 	return;
 
-    adjust_rect_for_zoom(s);
-
-    /* find old view center */
-    MAT_DELTAS_GET_NEG(old_model_center, view_state->vs_gvp->gv_center);
-    MAT4X3PNT(old_view_center, view_state->vs_gvp->gv_model2view, old_model_center);
-
-    /* calculate new view center */
-    VSET(new_view_center,
-	 rubber_band->rb_x + rubber_band->rb_width / 2.0,
-	 rubber_band->rb_y + rubber_band->rb_height / 2.0,
-	 old_view_center[Z]);
-
-    /* find new model center */
-    MAT4X3PNT(new_model_center, view_state->vs_gvp->gv_view2model, new_view_center);
-    mged_center(s, new_model_center);
-
-    /* zoom in to fill rectangle */
-    if (rubber_band->rb_width >= 0.0)
-	width = rubber_band->rb_width;
-    else
-	width = -rubber_band->rb_width;
-
-    if (rubber_band->rb_height >= 0.0)
-	height = rubber_band->rb_height;
-    else
-	height = -rubber_band->rb_height;
-
-    if (width >= height)
-	sf = width / 2.0;
-    else
-	sf = height / 2.0 * dm_get_aspect(DMP);
-
-    mged_vscale(s, sf);
+    (void)mged_rect_sync(s->mged_curr_dm);
+    s->gedp->ged_gvp = view_state->vs_gvp;
+    s->gedp->ged_gvp->dmp = (void *)DMP;
+    const char *av[] = {"view", "rect", "zoom", NULL};
+    if (ged_exec_view(s->gedp, 3, av) != BRLCAD_OK) {
+	Tcl_AppendResult(s->interp, bu_vls_cstr(s->gedp->ged_result_str), NULL);
+	return;
+    }
+    (void)mged_svbase(s);
+    view_state->vs_flag = 1;
 
     rubber_band->rb_x = -1.0;
     rubber_band->rb_y = -1.0 / dm_get_aspect(DMP);

@@ -26,6 +26,7 @@
 
 #include "common.h"
 
+#include <algorithm>
 #include <vector>
 #include <string>
 
@@ -49,9 +50,10 @@ extern "C" int
 ged_ert_core(struct ged *gedp, int argc, const char *argv[])
 {
     static const char *usage =
-	"Usage: ert [-h] [rt-options] [-- object ...]\n"
+	"Usage: ert [-h] [--rect] [rt-options] [-- object ...]\n"
 	"Raytrace the current view into its embedded framebuffer.  Standard rt\n"
-	"options are forwarded; use -o file.pix to also save the rendered image.\n";
+	"options are forwarded; use --rect to limit rendering to the active view\n"
+	"rectangle and -o file.pix to also save the rendered image.\n";
 
     int ret = BRLCAD_OK;
 
@@ -72,6 +74,33 @@ ged_ert_core(struct ged *gedp, int argc, const char *argv[])
     if (!gedp->ged_gvp) {
 	bu_vls_printf(gedp->ged_result_str, "no current view set\n");
 	return BRLCAD_ERROR;
+    }
+
+    bool use_rect = false;
+    for (int i = 1; i < argc && !BU_STR_EQUAL(argv[i], "--"); i++) {
+	if (BU_STR_EQUAL(argv[i], "--rect"))
+	    use_rect = true;
+    }
+
+    int rect_min_x = 0;
+    int rect_min_y = 0;
+    int rect_max_x = 0;
+    int rect_max_y = 0;
+    if (use_rect) {
+	const struct bv_interactive_rect_state *rect = &gedp->ged_gvp->gv_s->gv_rect;
+	if (!rect->dim[X] || !rect->dim[Y]) {
+	    bu_vls_printf(gedp->ged_result_str, "view rectangle is empty\n");
+	    return BRLCAD_ERROR;
+	}
+	rect_min_x = rect->pos[X];
+	rect_min_y = rect->pos[Y];
+	rect_max_x = rect->pos[X] + rect->dim[X];
+	rect_max_y = rect->pos[Y] + rect->dim[Y];
+	if (rect_min_x > rect_max_x)
+	    std::swap(rect_min_x, rect_max_x);
+	if (rect_min_y > rect_max_y)
+	    std::swap(rect_min_y, rect_max_y);
+	dm_set_fb_refresh_rect((struct dm *)gedp->ged_gvp->dmp, 1);
     }
 
     struct dm *dmp = (struct dm *)gedp->ged_gvp->dmp;
@@ -166,12 +195,27 @@ ged_ert_core(struct ged *gedp, int argc, const char *argv[])
 	args.push_back(std::string(bu_vls_cstr(&wstr)));
     }
 
+    if (use_rect) {
+	args.push_back(std::string("-j"));
+	args.push_back(std::to_string(rect_min_x) + "," +
+	    std::to_string(rect_min_y) + "," +
+	    std::to_string(rect_max_x) + "," +
+	    std::to_string(rect_max_y));
+	const int *background = gedp->ged_gvp->gv_s->gv_rect.bg;
+	args.push_back(std::string("-C"));
+	args.push_back(std::to_string(background[0]) + "/" +
+	    std::to_string(background[1]) + "/" +
+	    std::to_string(background[2]));
+    }
+
     // Everything before the "--" argument is incorporated into the
     // initial command args
     int units_supplied = 0;
     int i = 0;
     for (i = 1; i < argc; i++) {
-	if (BU_STR_EQUAL(argv[i], "-u")) {
+	if (BU_STR_EQUAL(argv[i], "--rect")) {
+	    continue;
+	} else if (BU_STR_EQUAL(argv[i], "-u")) {
 	    units_supplied=1;
 	} else if (argv[i][0] == '-' && argv[i][1] == '-' && argv[i][2] == '\0') {
 	    ++i;

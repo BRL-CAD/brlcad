@@ -155,6 +155,8 @@ DM_EXPORT extern int dm_draw_prim_labels(struct dm *dmp,
 /* rect.c */
 DM_EXPORT extern void dm_draw_rect(struct dm *dmp,
 				   struct bv_interactive_rect_state *grsp);
+DM_EXPORT extern int dm_refresh_rect(struct dm *dmp,
+				     const struct bv_interactive_rect_state *rect);
 
 /* scale.c */
 DM_EXPORT extern void dm_draw_scale(struct dm *dmp,
@@ -310,6 +312,15 @@ DM_EXPORT extern struct fb *dm_get_fb(struct dm *dmp);
  * Returns BRLCAD_OK on success or BRLCAD_ERROR if the framebuffer cannot close.
  */
 DM_EXPORT extern int dm_close_fb(struct dm *dmp);
+/**
+ * Return nonzero when framebuffer refreshes are restricted to the view
+ * rectangle.
+ */
+DM_EXPORT extern int dm_get_fb_refresh_rect(struct dm *dmp);
+/**
+ * Select whether framebuffer refreshes are restricted to the view rectangle.
+ */
+DM_EXPORT extern void dm_set_fb_refresh_rect(struct dm *dmp, int enabled);
 DM_EXPORT extern int dm_get_fb_visible(struct dm *dmp);
 DM_EXPORT extern int dm_set_fb_visible(struct dm *dmp, int is_fb_visible);
 

@@ -236,6 +236,20 @@ dm_close_fb(struct dm *dmp)
     return BRLCAD_OK;
 }
 
+int
+dm_get_fb_refresh_rect(struct dm *dmp)
+{
+    if (UNLIKELY(!dmp)) return 0;
+    return dmp->i->dm_fb_refresh_rect;
+}
+
+void
+dm_set_fb_refresh_rect(struct dm *dmp, int enabled)
+{
+    if (UNLIKELY(!dmp)) return;
+    dmp->i->dm_fb_refresh_rect = enabled ? 1 : 0;
+}
+
 const char *
 dm_get_dm_name(const struct dm *dmp)
 {

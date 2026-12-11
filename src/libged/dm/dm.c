@@ -758,10 +758,94 @@ _dm_cmd_height(void *ds, int argc, const char **argv)
     return BRLCAD_OK;
 }
 
+
+static int
+_dm_cmd_fb(void *ds, int argc, const char **argv)
+{
+    const char *usage_string = "dm fb area [all|rect] | refresh [all|rect]";
+    const char *purpose_string = "control embedded framebuffer presentation";
+    if (_dm_cmd_msgs(ds, argc, argv, usage_string, purpose_string))
+	return BRLCAD_OK;
+
+    struct _ged_dm_info *dm_info = (struct _ged_dm_info *)ds;
+    struct ged *gedp = dm_info->gedp;
+    if (!gedp->ged_gvp) {
+	bu_vls_printf(gedp->ged_result_str, "no current view set\n");
+	return BRLCAD_ERROR;
+    }
+
+    argc--;
+    argv++;
+    if (argc < 1 || argc > 2) {
+	bu_vls_printf(gedp->ged_result_str, "Usage: %s\n", usage_string);
+	return BRLCAD_ERROR;
+    }
+
+    if (BU_STR_EQUAL(argv[0], "area")) {
+	if (!gedp->ged_gvp->dmp) {
+	    bu_vls_printf(gedp->ged_result_str, "no current display manager set\n");
+	    return BRLCAD_ERROR;
+	}
+	struct dm *dmp = (struct dm *)gedp->ged_gvp->dmp;
+	if (argc == 1) {
+	    bu_vls_printf(gedp->ged_result_str, "%s",
+		dm_get_fb_refresh_rect(dmp) ? "rect" : "all");
+	    return BRLCAD_OK;
+	}
+	if (BU_STR_EQUAL(argv[1], "all"))
+	    dm_set_fb_refresh_rect(dmp, 0);
+	else if (BU_STR_EQUAL(argv[1], "rect"))
+	    dm_set_fb_refresh_rect(dmp, 1);
+	else {
+	    bu_vls_printf(gedp->ged_result_str, "framebuffer area must be 'all' or 'rect'\n");
+	    return BRLCAD_ERROR;
+	}
+	return BRLCAD_OK;
+    }
+
+    if (BU_STR_EQUAL(argv[0], "refresh")) {
+	if (!gedp->ged_gvp->dmp) {
+	    bu_vls_printf(gedp->ged_result_str, "no current display manager set\n");
+	    return BRLCAD_ERROR;
+	}
+	struct fb *fbp = dm_get_fb((struct dm *)gedp->ged_gvp->dmp);
+	if (!fbp) {
+	    bu_vls_printf(gedp->ged_result_str, "current display manager has no embedded framebuffer\n");
+	    return BRLCAD_ERROR;
+	}
+	int use_rect = dm_get_fb_refresh_rect((struct dm *)gedp->ged_gvp->dmp);
+	if (argc == 2) {
+	    if (BU_STR_EQUAL(argv[1], "all"))
+		use_rect = 0;
+	    else if (BU_STR_EQUAL(argv[1], "rect"))
+		use_rect = 1;
+	    else {
+		bu_vls_printf(gedp->ged_result_str, "refresh area must be 'all' or 'rect'\n");
+		return BRLCAD_ERROR;
+	    }
+	}
+
+	if (!use_rect)
+	    return fb_refresh(fbp, 0, 0, fb_getwidth(fbp), fb_getheight(fbp));
+
+	if (!gedp->ged_gvp->gv_s->gv_rect.dim[X] ||
+	    !gedp->ged_gvp->gv_s->gv_rect.dim[Y]) {
+	    bu_vls_printf(gedp->ged_result_str, "view rectangle is empty\n");
+	    return BRLCAD_ERROR;
+	}
+	return dm_refresh_rect((struct dm *)gedp->ged_gvp->dmp,
+	    &gedp->ged_gvp->gv_s->gv_rect);
+    }
+
+    bu_vls_printf(gedp->ged_result_str, "unknown framebuffer subcommand '%s'\n", argv[0]);
+    return BRLCAD_ERROR;
+}
+
 const struct bu_cmdtab _dm_cmds[] = {
     { "attach",          _dm_cmd_attach},
     { "bg",              _dm_cmd_bg},
     { "debug",           _dm_cmd_debug},
+    { "fb",              _dm_cmd_fb},
     { "get",             _dm_cmd_get},
     { "height",          _dm_cmd_height},
     { "initmsg",         _dm_cmd_initmsg},
