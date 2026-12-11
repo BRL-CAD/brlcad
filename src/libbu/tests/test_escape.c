@@ -226,6 +226,29 @@ main(int ac, char *av[])
 		return !CMP_ESC("aaa", "^a", "aaa");
 	    case 31:
 		return !CMP_ESC("aaa", "^aaa", "aaa");
+	    /* character ranges, as documented in bu/str.h */
+	    case 32:
+		return !CMP_ESC("my fair lady", "a-zA-Z", "\\m\\y \\f\\a\\i\\r \\l\\a\\d\\y");
+	    case 33:
+		return !CMP_ESC("x5y-", "0-9", "x\\5y-");
+	    case 34:
+		return !CMP_ESC("a-c", "^a-c", "a\\-c");
+	    /* a dash at either end of the expression is literal */
+	    case 35:
+		return !CMP_ESC("a-b", "-", "a\\-b");
+	    case 36:
+		return !CMP_ESC("a-z", "a-", "\\a\\-z");
+	    case 37:
+		return !CMP_ESC("a-z", "-z", "a\\-\\z");
+	    /* a reversed range is not a range: all three characters are literal */
+	    case 38:
+		return !CMP_ESC("b-za", "z-a", "b\\-\\z\\a");
+	    /* a dash right after the circumflex is literal */
+	    case 39:
+		return !CMP_ESC("a-b", "^-", "\\a-\\b");
+	    /* the example from bu/str.h: "0-9a-c" is "0123456789abc" */
+	    case 40:
+		return !CMP_ESC("x1bd", "0-9a-c", "x\\1\\bd");
 	}
 	return 1;
     }
