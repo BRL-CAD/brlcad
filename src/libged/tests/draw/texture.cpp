@@ -286,8 +286,6 @@ main(int argc, char **argv)
     dm_set_light(display, 0);
     fastf_t bounds[6] = {-1, 1, -1, 1, -100, 100};
     dm_set_win_bounds(display, bounds);
-    dm_set_vp(display, &view->gv_scale);
-
     const char *draw[] = {"draw", "-m1", "left.r", "right.r", "plain.r"};
     if (ged_exec_draw(gedp, 5, draw) != BRLCAD_OK)
 	bu_exit(EXIT_FAILURE, "Could not draw the texture fixture\n");

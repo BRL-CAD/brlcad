@@ -1,25 +1,14 @@
 brlcad_find_package(OSMESA REQUIRED)
 
-set(SWRAST_SRCS dm-swrast.cpp fb-swrast.cpp ../dm-gl.c ../dm-gl_lod.cpp)
-
-# Qt is used for the stand-alone FB window, but other than that should not be
-# used by swrast code.  If we are building without Qt, swrast can still be used
-# in a "headless" configuration, with screengrab able to retrieve and save
-# images of the drawn scene.
-if(BRLCAD_ENABLE_QT)
-  find_package_qt(REQUIRED)
-
-  add_definitions(-DSWRAST_QT)
-
-  set(SWRAST_SRCS ${SWRAST_SRCS} swrastwin.cpp)
-  if(Qt6Widgets_FOUND)
-    qt6_wrap_cpp(swrast_moc_srcs swrastwin.h)
-  else()
-    qt5_wrap_cpp(swrast_moc_srcs swrastwin.h)
-  endif(Qt6Widgets_FOUND)
-
-  distclean(moc_swrastwin.cpp_parameters)
-endif(BRLCAD_ENABLE_QT)
+# Distinct source paths let libdm compile native and OSMesa implementations
+# with independent headers and definitions, including in static archives.
+set(SWRAST_SRCS dm-swrast.cpp fb-swrast.cpp)
+foreach(source ${DM_GL_IMPLEMENTATION_SRCS})
+  get_filename_component(source_name "${source}" NAME)
+  set(wrapper "${CMAKE_CURRENT_BINARY_DIR}/osmesa-${source_name}")
+  file(CONFIGURE OUTPUT "${wrapper}" CONTENT "#include \"${source}\"\n" @ONLY)
+  list(APPEND SWRAST_SRCS "${wrapper}")
+endforeach()
 
 include_directories(
   ${CMAKE_CURRENT_SOURCE_DIR}
@@ -35,31 +24,23 @@ include_directories(
 # system OpenGL libs
 add_definitions(-DUSE_MGL_NAMESPACE)
 
-set(SWRAST_SRCS ${SWRAST_SRCS} ${swrast_moc_srcs})
-
-set(swrast_linklibs libdm libbu ${OSMESA_LIBRARY})
-if(BRLCAD_ENABLE_QT)
-  list(APPEND swrast_linklibs libqtcad)
-  if(Qt6Widgets_FOUND)
-    list(APPEND swrast_linklibs Qt6::Core Qt6::Widgets)
-  else()
-    list(APPEND swrast_linklibs Qt5::Core Qt5::Widgets)
-  endif()
-endif()
+set(swrast_linklibs libdm libbu OSMESA::OSMESA)
 
 dm_plugin_library(dm-swrast
   ${SWRAST_SRCS}
-  PLUGIN_ONLY
+  BACKEND dm_swrast
+  FRAMEBUFFER swrast_interface
+  INCLUDES ${CMAKE_CURRENT_SOURCE_DIR} ${CMAKE_CURRENT_SOURCE_DIR}/.. ${BRLCAD_SOURCE_DIR}/src/libbu
+  SYSTEM_INCLUDES ${OSMESA_INCLUDE_DIR}
   LIBS ${swrast_linklibs}
-  DEFINITIONS OSMESA
+  DEFINITIONS OSMESA USE_MGL_NAMESPACE DMGL_LOCAL_IMPLEMENTATION
 )
 
 cmakefiles(
   CMakeLists.txt
-  ${SWRAST_SRCS}
-  swrastwin.cpp
+  dm-swrast.cpp
+  fb-swrast.cpp
   dm-swrast.h
-  swrastwin.h
 )
 
 # Local Variables:

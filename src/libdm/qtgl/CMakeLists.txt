@@ -1,7 +1,6 @@
 set(QTGL_SRCS
   dm-qtgl.cpp
   fb-qtgl.cpp
-  qtglwin.cpp
 )
 
 if(BRLCAD_ENABLE_QT AND BRLCAD_ENABLE_OPENGL AND OPENGL_TARGETS)
@@ -16,18 +15,12 @@ if(BRLCAD_ENABLE_QT AND BRLCAD_ENABLE_OPENGL AND OPENGL_TARGETS)
     ${BU_INCLUDE_DIRS}
   )
 
-  set_property(SOURCE dm-qtgl.c APPEND PROPERTY COMPILE_DEFINITIONS FB_USE_INTERNAL_API)
-  set_property(SOURCE fb-qtgl.c APPEND PROPERTY COMPILE_DEFINITIONS FB_USE_INTERNAL_API)
-
   set(qtgl_linklibs
-    libqtcad
-    libdmgl
     libdm
     libbu
   )
 
   if(Qt6Widgets_FOUND)
-    qt6_wrap_cpp(qtgl_moc_srcs qtglwin.h)
     list(APPEND qtgl_linklibs
       Qt6::Core
       Qt6::Widgets
@@ -36,7 +29,6 @@ if(BRLCAD_ENABLE_QT AND BRLCAD_ENABLE_OPENGL AND OPENGL_TARGETS)
       ${OPENGL_TARGETS}
     )
   else()
-    qt5_wrap_cpp(qtgl_moc_srcs qtglwin.h)
     list(APPEND qtgl_linklibs
       Qt5::Core
       Qt5::Widgets
@@ -45,23 +37,20 @@ if(BRLCAD_ENABLE_QT AND BRLCAD_ENABLE_OPENGL AND OPENGL_TARGETS)
     )
   endif()
 
-  set(QTGL_SRCS ${QTGL_SRCS} ${qtgl_moc_srcs})
-
   dm_plugin_library(dm-qtgl
     ${QTGL_SRCS}
-    PLUGIN_ONLY
+    BACKEND dm_qtgl
+    FRAMEBUFFER qtgl_interface
+    INCLUDES ${CMAKE_CURRENT_SOURCE_DIR} ${BRLCAD_SOURCE_DIR}/src/libbu
+    DEFINITIONS FB_USE_INTERNAL_API
     LIBS ${qtgl_linklibs}
   )
-
-  distclean(moc_qtglwin.cpp_parameters)
-
 endif()
 
 cmakefiles(
   CMakeLists.txt
   ${QTGL_SRCS}
   dm-qtgl.h
-  qtglwin.h
 )
 
 # Local Variables:

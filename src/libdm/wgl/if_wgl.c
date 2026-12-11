@@ -70,10 +70,8 @@ static void expose_callback(struct fb *ifp, int eventPtr);
 
 /* Other Internal routines */
 static void fb_clipper(struct fb *ifp);
-static int wgl_getmem(struct fb *ifp);
+static int wgl_getmem(struct fb *ifp, int width, int height);
 static void backbuffer_to_screen(struct fb *ifp, int one_y);
-static void wgl_cminit(struct fb *ifp);
-static int is_linear_cmap(struct fb *ifp);
 
 static int wgl_nwindows = 0; 	/* number of open windows */
 
@@ -130,7 +128,6 @@ struct wglinfo {
 #define WINL(ptr)	((ptr)->i->u1.p)		/* left hand side version */
 #define WGL(ptr)	((struct wglinfo *)((ptr)->i->u6.p))
 #define WGLL(ptr)	((ptr)->i->u6.p)		/* left hand side version */
-#define if_mem		u2.p			/* shared memory pointer */
 #define if_cmap		u3.p			/* color map in shared memory */
 #define CMR(x)		((struct fb_cmap *)((x)->i->if_cmap))->cmr
 #define CMG(x)		((struct fb_cmap *)((x)->i->if_cmap))->cmg
@@ -139,6 +136,14 @@ struct wglinfo {
 #define if_mode		u5.l			/* see MODE_* defines */
 
 #define MARGIN 4 /* # pixels margin to screen edge */
+
+void
+wgl_fb_context(struct fb *fbp, HGLRC context)
+{
+    if (fbp && fbp->i->if_magic == FB_WGL_MAGIC && WGL(fbp))
+	WGL(fbp)->glxc = context;
+}
+
 
 #define CLIP_XTRA 1
 
@@ -213,49 +218,15 @@ static struct modeflags {
 
 
 static int
-wgl_getmem(struct fb *ifp)
+wgl_getmem(struct fb *ifp, int width, int height)
 {
-    int pixsize;
-    int size;
-    int i;
-    char *sp;
-    int new = 0;
-
     errno = 0;
-
-    {
-	/* In this mode, only malloc as much memory as is needed. */
-	WIN(ifp)->mi_memwidth = ifp->i->if_width;
-	pixsize = ifp->i->if_height * ifp->i->if_width * sizeof(struct fb_pixel);
-	size = pixsize + sizeof(struct fb_cmap);
-
-	sp = calloc(1, size);
-	if (sp == 0) {
-	    fb_log("wgl_getmem: frame buffer memory malloc failed\n");
-	    goto fail;
-	}
-	new = 1;
-	goto success;
-    }
-
-success:
-    ifp->i->if_mem = sp;
-    ifp->i->if_cmap = sp + pixsize;	/* cmap at end of area */
-    i = CMB(ifp)[255];			/* try to deref last word */
-    CMB(ifp)[255] = i;
-
-    /* Provide non-black colormap on creation of new mem */
-    if (new)
-	wgl_cminit(ifp);
-    return 0;
-fail:
-    fb_log("wgl_getmem:  Unable to allocate memory.\n");
-    if ((sp = calloc(1, size)) == NULL) {
-	fb_log("wgl_getmem:  malloc failure\n");
+    if (fb_store_allocate(ifp, width, height) < 0) {
+	fb_log("wgl_getmem: frame buffer memory allocation failed\n");
 	return -1;
     }
-    new = 1;
-    goto success;
+    WIN(ifp)->mi_memwidth = width;
+    return 0;
 }
 
 
@@ -702,7 +673,7 @@ wgl_open(struct fb *ifp, const char *file, int width, int height)
     ifp->i->if_ycenter = height/2;
 
     /* Allocate memory, potentially with a screen repaint */
-    if (wgl_getmem(ifp) < 0)
+    if (wgl_getmem(ifp, width, height) < 0)
 	return -1;
 
     /* Register the frame class */
@@ -837,13 +808,13 @@ open_existing(struct fb *ifp,
     ifp->i->if_ycenter = height/2;
 
     /* Allocate memory, potentially with a screen repaint */
-    if (wgl_getmem(ifp) < 0)
+    if (wgl_getmem(ifp, width, height) < 0)
 	return -1;
 
     WGL(ifp)->dispp = dpy;
 
     WGL(ifp)->glxc = glxc;
-    WIN(ifp)->mi_cmap_flag = !is_linear_cmap(ifp);
+    WIN(ifp)->mi_cmap_flag = !fb_store_colormap_is_linear(ifp);
     WGL(ifp)->soft_cmap_flag = soft_cmap;
     WIN(ifp)->mi_doublebuffer = double_buffer;
     WGL(ifp)->xcmap = cmap;
@@ -1042,35 +1013,10 @@ wgl_free(struct fb *ifp)
 static int
 wgl_clear(struct fb *ifp, unsigned char *pp)
 {
-    struct fb_pixel bg;
-    struct fb_pixel *wglp;
-    int cnt;
-    int y;
-
     if (FB_DEBUG)
 	printf("entering wgl_clear\n");
 
-    /* Set clear colors */
-    if (pp != RGBPIXEL_NULL) {
-	bg.alpha = 0;
-	bg.red   = (pp)[RED];
-	bg.green = (pp)[GRN];
-	bg.blue  = (pp)[BLU];
-    } else {
-	bg.alpha = 0;
-	bg.red   = 0;
-	bg.green = 0;
-	bg.blue  = 0;
-    }
-
-    /* Flood rectangle in memory */
-    for (y=0; y < ifp->i->if_height; y++) {
-	wglp = (struct fb_pixel *)&ifp->i->if_mem[
-	    (y*WIN(ifp)->mi_memwidth+0)*sizeof(struct fb_pixel) ];
-	for (cnt=ifp->i->if_width-1; cnt >= 0; cnt--) {
-	    *wglp++ = bg;	/* struct copy */
-	}
-    }
+    fb_store_clear(ifp, WIN(ifp)->mi_memwidth, pp);
 
     if (WGL(ifp)->use_ext_ctrl) {
 	return 0;
@@ -1117,27 +1063,14 @@ static int
 wgl_view(struct fb *ifp, int xcenter, int ycenter, int xzoom, int yzoom)
 {
     struct fb_clip *clp;
+    int changed;
 
     if (FB_DEBUG)
 	printf("entering wgl_view\n");
 
-    if (xzoom < 1) xzoom = 1;
-    if (yzoom < 1) yzoom = 1;
-    if (ifp->i->if_xcenter == xcenter && ifp->i->if_ycenter == ycenter
-	&& ifp->i->if_xzoom == xzoom && ifp->i->if_yzoom == yzoom)
-	return 0;
-
-    if (xcenter < 0 || xcenter >= ifp->i->if_width)
-	return -1;
-    if (ycenter < 0 || ycenter >= ifp->i->if_height)
-	return -1;
-    if (xzoom >= ifp->i->if_width || yzoom >= ifp->i->if_height)
-	return -1;
-
-    ifp->i->if_xcenter = xcenter;
-    ifp->i->if_ycenter = ycenter;
-    ifp->i->if_xzoom = xzoom;
-    ifp->i->if_yzoom = yzoom;
+    changed = fb_store_view(ifp, xcenter, ycenter, xzoom, yzoom);
+    if (changed <= 0)
+	return changed;
 
     if (ifp->i->if_xzoom > 1 || ifp->i->if_yzoom > 1)
 	ifp->i->if_zoomflag = 1;
@@ -1191,12 +1124,7 @@ wgl_getview(struct fb *ifp, int *xcenter, int *ycenter, int *xzoom, int *yzoom)
     if (FB_DEBUG)
 	printf("entering wgl_getview\n");
 
-    *xcenter = ifp->i->if_xcenter;
-    *ycenter = ifp->i->if_ycenter;
-    *xzoom = ifp->i->if_xzoom;
-    *yzoom = ifp->i->if_yzoom;
-
-    return 0;
+    return fb_sim_getview(ifp, xcenter, ycenter, xzoom, yzoom);
 }
 
 
@@ -1206,51 +1134,10 @@ wgl_getview(struct fb *ifp, int *xcenter, int *ycenter, int *xzoom, int *yzoom)
 static ssize_t
 wgl_read(struct fb *ifp, int x, int y, unsigned char *pixelp, size_t count)
 {
-    size_t n;
-    size_t scan_count;	/* # pix on this scanline */
-    unsigned char *cp;
-    int ret;
-    struct fb_pixel *wglp;
-
     if (FB_DEBUG)
 	printf("entering wgl_read\n");
 
-    if (x < 0 || x >= ifp->i->if_width ||
-	y < 0 || y >= ifp->i->if_height)
-	return -1;
-
-    ret = 0;
-    cp = (unsigned char *)(pixelp);
-
-    while (count) {
-	if (y >= ifp->i->if_height)
-	    break;
-
-	if (count >= (size_t)(ifp->i->if_width-x))
-	    scan_count = ifp->i->if_width-x;
-	else
-	    scan_count = count;
-
-	wglp = (struct fb_pixel *)&ifp->i->if_mem[
-	    (y*WIN(ifp)->mi_memwidth+x)*sizeof(struct fb_pixel) ];
-
-	n = scan_count;
-	while (n) {
-	    cp[RED] = wglp->red;
-	    cp[GRN] = wglp->green;
-	    cp[BLU] = wglp->blue;
-	    wglp++;
-	    cp += 3;
-	    n--;
-	}
-	ret += scan_count;
-	count -= scan_count;
-	x = 0;
-	/* Advance upwards */
-	if (++y >= ifp->i->if_height)
-	    break;
-    }
-    return ret;
+    return fb_store_read(ifp, WIN(ifp)->mi_memwidth, x, y, pixelp, count);
 }
 
 
@@ -1260,85 +1147,17 @@ wgl_read(struct fb *ifp, int x, int y, unsigned char *pixelp, size_t count)
 static ssize_t
 wgl_write(struct fb *ifp, int xstart, int ystart, const unsigned char *pixelp, size_t count)
 {
-    size_t scan_count;	/* # pix on this scanline */
-    size_t pix_count;	/* # pixels to send */
-    unsigned char *cp;
-    int ret;
-    int ybase;
-    int x;
-    int y;
+    ssize_t ret;
+    int scanline_count;
 
     if (FB_DEBUG)
 	printf("entering wgl_write\n");
 
-    /* fast exit cases */
-    pix_count = count;
-    if (pix_count == 0)
-	return 0;	/* OK, no pixels transferred */
+    ret = fb_store_write(ifp, WIN(ifp)->mi_memwidth, xstart, ystart, pixelp, count);
+    if (ret <= 0)
+	return ret;
 
-    x = xstart;
-    ybase = y = ystart;
-
-    if (x < 0 || x >= ifp->i->if_width ||
-	y < 0 || y >= ifp->i->if_height)
-	return -1;
-
-    ret = 0;
-    cp = (unsigned char *)(pixelp);
-
-    while (pix_count) {
-	unsigned int n;
-	struct fb_pixel *wglp;
-
-	if (y >= ifp->i->if_height)
-	    break;
-
-	if (pix_count >= (size_t)(ifp->i->if_width-x))
-	    scan_count = ifp->i->if_width-x;
-	else
-	    scan_count = pix_count;
-
-	wglp = (struct fb_pixel *)&ifp->i->if_mem[
-	    (y*WIN(ifp)->mi_memwidth+x)*sizeof(struct fb_pixel) ];
-
-	n = scan_count;
-	if ((n & 3) != 0) {
-	    /* This code uses 60% of all CPU time */
-	    while (n) {
-		/* alpha channel is always zero */
-		wglp->red   = cp[RED];
-		wglp->green = cp[GRN];
-		wglp->blue  = cp[BLU];
-		wglp++;
-		cp += 3;
-		n--;
-	    }
-	} else {
-	    while (n) {
-		/* alpha channel is always zero */
-		wglp[0].red   = cp[RED+0*3];
-		wglp[0].green = cp[GRN+0*3];
-		wglp[0].blue  = cp[BLU+0*3];
-		wglp[1].red   = cp[RED+1*3];
-		wglp[1].green = cp[GRN+1*3];
-		wglp[1].blue  = cp[BLU+1*3];
-		wglp[2].red   = cp[RED+2*3];
-		wglp[2].green = cp[GRN+2*3];
-		wglp[2].blue  = cp[BLU+2*3];
-		wglp[3].red   = cp[RED+3*3];
-		wglp[3].green = cp[GRN+3*3];
-		wglp[3].blue  = cp[BLU+3*3];
-		wglp += 4;
-		cp += 3*4;
-		n -= 4;
-	    }
-	}
-	ret += scan_count;
-	pix_count -= scan_count;
-	x = 0;
-	if (++y >= ifp->i->if_height)
-	    break;
-    }
+    scanline_count = fb_store_scanline_count(ifp, xstart, (size_t)ret);
 
     if ((ifp->i->if_mode & MODE_12MASK) == MODE_12DELAY_WRITES_TILL_FLUSH)
 	return ret;
@@ -1350,12 +1169,12 @@ wgl_write(struct fb *ifp, int xstart, int ystart, const unsigned char *pixelp, s
 	}
 
 	if (xstart + count <= (size_t)ifp->i->if_width) {
-	    wgl_xmit_scanlines(ifp, ybase, 1, xstart, count);
+	    wgl_xmit_scanlines(ifp, ystart, 1, xstart, count);
 	    if (WIN(ifp)->mi_doublebuffer) {
 		SwapBuffers(WGL(ifp)->hdc);
 	    } else if (WGL(ifp)->copy_flag) {
 		/* repaint one scanline from backbuffer */
-		backbuffer_to_screen(ifp, ybase);
+		backbuffer_to_screen(ifp, ystart);
 	    }
 	} else {
 	    /* Normal case -- multi-pixel write */
@@ -1365,7 +1184,7 @@ wgl_write(struct fb *ifp, int xstart, int ystart, const unsigned char *pixelp, s
 		SwapBuffers(WGL(ifp)->hdc);
 	    } else {
 		/* just write rectangle */
-		wgl_xmit_scanlines(ifp, ybase, y-ybase, 0, ifp->i->if_width);
+		wgl_xmit_scanlines(ifp, ystart, scanline_count, 0, ifp->i->if_width);
 		if (WGL(ifp)->copy_flag) {
 		    backbuffer_to_screen(ifp, -1);
 		}
@@ -1393,37 +1212,18 @@ wgl_writerect(struct fb *ifp,
 	      int height,
 	      const unsigned char *pp)
 {
-    int x;
-    int y;
-    unsigned char *cp;
-    struct fb_pixel *wglp;
+    int written;
 
     if (FB_DEBUG)
 	printf("entering wgl_writerect\n");
 
-
-    if (width <= 0 || height <= 0)
-	return 0;  /* do nothing */
-    if (xmin < 0 || xmin+width > ifp->i->if_width ||
-	ymin < 0 || ymin+height > ifp->i->if_height)
-	return -1; /* no can do */
-
-    cp = (unsigned char *)(pp);
-    for (y = ymin; y < ymin+height; y++) {
-	wglp = (struct fb_pixel *)&ifp->i->if_mem[
-	    (y*WIN(ifp)->mi_memwidth+xmin)*sizeof(struct fb_pixel) ];
-	for (x = xmin; x < xmin+width; x++) {
-	    /* alpha channel is always zero */
-	    wglp->red   = cp[RED];
-	    wglp->green = cp[GRN];
-	    wglp->blue  = cp[BLU];
-	    wglp++;
-	    cp += 3;
-	}
-    }
+    written = fb_store_writerect(ifp, WIN(ifp)->mi_memwidth,
+	    xmin, ymin, width, height, pp, 0);
+    if (written <= 0)
+	return written;
 
     if ((ifp->i->if_mode & MODE_12MASK) == MODE_12DELAY_WRITES_TILL_FLUSH)
-	return width*height;
+	return written;
 
     if (!WGL(ifp)->use_ext_ctrl) {
 	if (wglMakeCurrent(WGL(ifp)->hdc, WGL(ifp)->glxc)==False) {
@@ -1446,7 +1246,7 @@ wgl_writerect(struct fb *ifp,
 	wglMakeCurrent(NULL, NULL);
     }
 
-    return width*height;
+    return written;
 }
 
 
@@ -1462,37 +1262,18 @@ wgl_bwwriterect(struct fb *ifp,
 		int height,
 		const unsigned char *pp)
 {
-    int x;
-    int y;
-    unsigned char *cp;
-    struct fb_pixel *wglp;
+    int written;
 
     if (FB_DEBUG)
 	printf("entering wgl_bwwriterect\n");
 
-
-    if (width <= 0 || height <= 0)
-	return 0;  /* do nothing */
-    if (xmin < 0 || xmin+width > ifp->i->if_width ||
-	ymin < 0 || ymin+height > ifp->i->if_height)
-	return -1; /* no can do */
-
-    cp = (unsigned char *)(pp);
-    for (y = ymin; y < ymin+height; y++) {
-	wglp = (struct fb_pixel *)&ifp->i->if_mem[
-	    (y*WIN(ifp)->mi_memwidth+xmin)*sizeof(struct fb_pixel) ];
-	for (x = xmin; x < xmin+width; x++) {
-	    int val;
-	    /* alpha channel is always zero */
-	    wglp->red   = (val = *cp++);
-	    wglp->green = val;
-	    wglp->blue  = val;
-	    wglp++;
-	}
-    }
+    written = fb_store_writerect(ifp, WIN(ifp)->mi_memwidth,
+	    xmin, ymin, width, height, pp, 1);
+    if (written <= 0)
+	return written;
 
     if ((ifp->i->if_mode & MODE_12MASK) == MODE_12DELAY_WRITES_TILL_FLUSH)
-	return width*height;
+	return written;
 
     if (!WGL(ifp)->use_ext_ctrl) {
 	if (wglMakeCurrent(WGL(ifp)->hdc, WGL(ifp)->glxc)==False) {
@@ -1515,85 +1296,32 @@ wgl_bwwriterect(struct fb *ifp,
 	wglMakeCurrent(NULL, NULL);
     }
 
-    return width*height;
+    return written;
 }
 
 
 static int
 wgl_rmap(struct fb *ifp, ColorMap *cmp)
 {
-    int i;
-
     if (FB_DEBUG)
 	printf("entering wgl_rmap\n");
 
-    /* Just parrot back the stored colormap */
-    for (i = 0; i < 256; i++) {
-	cmp->cm_red[i]   = CMR(ifp)[i]<<8;
-	cmp->cm_green[i] = CMG(ifp)[i]<<8;
-	cmp->cm_blue[i]  = CMB(ifp)[i]<<8;
-    }
-    return 0;
-}
-
-
-/*
- * Check for a color map being linear in R, G, and B.  Returns 1 for
- * linear map, 0 for non-linear map (i.e., non-identity map).
- */
-static int
-is_linear_cmap(struct fb *ifp)
-{
-    int i;
-
-    for (i=0; i<256; i++) {
-	if (CMR(ifp)[i] != i) return 0;
-	if (CMG(ifp)[i] != i) return 0;
-	if (CMB(ifp)[i] != i) return 0;
-    }
-    return 1;
-}
-
-
-static void
-wgl_cminit(struct fb *ifp)
-{
-    int i;
-
-    for (i = 0; i < 256; i++) {
-	CMR(ifp)[i] = i;
-	CMG(ifp)[i] = i;
-	CMB(ifp)[i] = i;
-    }
+    return fb_store_colormap_read(ifp, cmp);
 }
 
 
 static int
 wgl_wmap(struct fb *ifp, const ColorMap *cmp)
 {
-    int i;
-    int prev;	/* !0 = previous cmap was non-linear */
-
     if (FB_DEBUG)
 	printf("entering wgl_wmap\n");
 
-    prev = WIN(ifp)->mi_cmap_flag;
-    if (cmp == COLORMAP_NULL) {
-	wgl_cminit(ifp);
-    } else {
-	for (i = 0; i < 256; i++) {
-	    CMR(ifp)[i] = cmp-> cm_red[i]>>8;
-	    CMG(ifp)[i] = cmp-> cm_green[i]>>8;
-	    CMB(ifp)[i] = cmp-> cm_blue[i]>>8;
-	}
-    }
-    WIN(ifp)->mi_cmap_flag = !is_linear_cmap(ifp);
-
+    const int repaint = fb_store_colormap_write(ifp, cmp, &WIN(ifp)->mi_cmap_flag);
 
     if (!WGL(ifp)->use_ext_ctrl) {
 	if (WGL(ifp)->soft_cmap_flag) {
 	    /* if current and previous maps are linear, return */
-	    if (WIN(ifp)->mi_cmap_flag == 0 && prev == 0) return 0;
+	    if (!repaint) return 0;
 
 	    /* Software color mapping, trigger a repaint */
 
@@ -1681,61 +1409,10 @@ wgl_cursor(struct fb *UNUSED(ifp), int UNUSED(mode), int UNUSED(x), int UNUSED(y
 static void
 fb_clipper(struct fb *ifp)
 {
-    struct fb_clip *clp;
-    int i;
-    double pixels;
-
-    clp = &(WGL(ifp)->clip);
-
-    i = WGL(ifp)->vp_width/(2*ifp->i->if_xzoom);
-    clp->xscrmin = ifp->i->if_xcenter - i;
-    i = WGL(ifp)->vp_width/ifp->i->if_xzoom;
-    clp->xscrmax = clp->xscrmin + i;
-    pixels = (double) i;
-    clp->oleft = ((double) clp->xscrmin) - 0.25*pixels/((double) WGL(ifp)->vp_width);
-    clp->oright = clp->oleft + pixels;
-
-    i = WGL(ifp)->vp_height/(2*ifp->i->if_yzoom);
-    clp->yscrmin = ifp->i->if_ycenter - i;
-    i = WGL(ifp)->vp_height/ifp->i->if_yzoom;
-    clp->yscrmax = clp->yscrmin + i;
-    pixels = (double) i;
-    clp->obottom = ((double) clp->yscrmin) - 0.25*pixels/((double) WGL(ifp)->vp_height);
-    clp->otop = clp->obottom + pixels;
-
-    clp->xpixmin = clp->xscrmin;
-    clp->xpixmax = clp->xscrmax;
-    clp->ypixmin = clp->yscrmin;
-    clp->ypixmax = clp->yscrmax;
-
-    if (clp->xpixmin < 0) {
-	clp->xpixmin = 0;
-    }
-
-    if (clp->ypixmin < 0) {
-	clp->ypixmin = 0;
-    }
-
-    /* In copy mode, the backbuffer copy image is limited to the
-     * viewport size; use that for clipping.  Otherwise, use size of
-     * framebuffer memory segment
-     */
-    if (WGL(ifp)->copy_flag) {
-	if (clp->xpixmax > WGL(ifp)->vp_width-1) {
-	    clp->xpixmax = WGL(ifp)->vp_width-1;
-	}
-	if (clp->ypixmax > WGL(ifp)->vp_height-1) {
-	    clp->ypixmax = WGL(ifp)->vp_height-1;
-	}
-    } else {
-	if (clp->xpixmax > ifp->i->if_width-1) {
-	    clp->xpixmax = ifp->i->if_width-1;
-	}
-	if (clp->ypixmax > ifp->i->if_height-1) {
-	    clp->ypixmax = ifp->i->if_height-1;
-	}
-    }
-
+    const int pixel_width = WGL(ifp)->copy_flag ? WGL(ifp)->vp_width : ifp->i->if_width;
+    const int pixel_height = WGL(ifp)->copy_flag ? WGL(ifp)->vp_height : ifp->i->if_height;
+    fb_store_clipper(ifp, WGL(ifp)->vp_width, WGL(ifp)->vp_height,
+	pixel_width, pixel_height, &WGL(ifp)->clip);
 }
 
 
@@ -1890,19 +1567,18 @@ wgl_configureWindow(struct fb *ifp, int width, int height)
 	height == WGL(ifp)->win_height)
 	return 1;
 
+    if (wgl_getmem(ifp, width, height) < 0)
+	return -1;
+
     ifp->i->if_width = ifp->i->if_max_width = width;
     ifp->i->if_height = ifp->i->if_max_height = height;
-
     WGL(ifp)->win_width = WGL(ifp)->vp_width = width;
     WGL(ifp)->win_height = WGL(ifp)->vp_height = height;
-
     ifp->i->if_zoomflag = 0;
     ifp->i->if_xzoom = 1;
     ifp->i->if_yzoom = 1;
     ifp->i->if_xcenter = width/2;
     ifp->i->if_ycenter = height/2;
-
-    wgl_getmem(ifp);
     fb_clipper(ifp);
 
     return 0;
@@ -2000,15 +1676,8 @@ wgl_refresh(struct fb *ifp,
     int mm;
     struct fb_clip *clp;
 
-    if (w < 0) {
-	w = -w;
-	x -= w;
-    }
-
-    if (h < 0) {
-	h = -h;
-	y -= h;
-    }
+    if (fb_store_refresh_rect(&x, &y, &w, &h) < 0)
+	return BRLCAD_ERROR;
 
     glGetIntegerv(GL_MATRIX_MODE, &mm);
     glMatrixMode(GL_PROJECTION);

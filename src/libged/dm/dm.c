@@ -693,7 +693,6 @@ _dm_cmd_attach(void *ds, int argc, const char **argv)
 	return BRLCAD_ERROR;
     }
 
-    dm_set_vp(dmp, &gedp->ged_gvp->gv_scale);
     dm_configure_win(dmp, 0);
     dm_set_pathname(dmp, bu_vls_cstr(&dm_name));
     dm_set_zbuffer(dmp, 1);

@@ -2184,6 +2184,7 @@ refresh(struct mged_state *s)
 		    dm_draw_point_2d(DMP, 0.0, 0.0);
 		}
 
+		dm_hud_end(DMP);
 		dm_draw_end(DMP);
 		dm_set_dirty(DMP, 0);
 

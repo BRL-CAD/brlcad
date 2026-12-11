@@ -19,8 +19,8 @@
  */
 /** @file libdm/dm-gl.c
  *
- * OpenGL Display Manager logic common to various OpenGL based
- * libdm backend implementations.
+ * OpenGL rendering and display-manager orchestration shared by the
+ * OpenGL based libdm backend implementations.
  *
  */
 
@@ -28,21 +28,27 @@
 
 #include <stdlib.h>
 #include <stdio.h>
-#include <math.h>
 #include <string.h>
 #include "vmath.h"
 #include "bu.h"
 #include "bn.h"
 #include "bv/defines.h"
 #include "dm.h"
+#include "dm/util.h"
 #include "./dm-gl.h"
 #include "./include/private.h"
 
+#include "icv.h"
+
 
 #define ENABLE_POINT_SMOOTH 1
+/* Preserve the established depth-cue profile while centralizing its setup. */
+#define GL_FOG_DENSITY_FACTOR 0.5
+#define GL_FOG_END_FACTOR 2.2
 
-#define VIEWFACTOR      (1.0/(*dmp->i->dm_vp))
-#define VIEWSIZE        (2.0*(*dmp->i->dm_vp))
+
+/* Low-level OpenGL rendering. */
+
 
 /* these are from /usr/include/gl.h could be device dependent */
 #define XMAXSCREEN	1279
@@ -50,9 +56,28 @@
 #define YSTEREO		491	/* subfield height, in scanlines */
 #define YOFFSET_LEFT	532	/* YSTEREO + YBLANK ? */
 
-/* Display Manager package interface */
-#define IRBOUND 4095.9	/* Max magnification in Rot matrix */
-#define PLOTBOUND 1000.0	/* Max magnification in Rot matrix */
+int
+gl_text_raster_pos(struct dm *dmp, fastf_t x, fastf_t y, int use_aspect)
+{
+    if (use_aspect)
+	y *= dmp->i->dm_aspect;
+    if (x > 1 || y > 1)
+	return 0;
+
+    /* Keep a valid raster position for strings that extend into the viewport
+     * from an offscreen origin. Zero-size bitmaps move it without clipping. */
+    const int left = x < -1;
+    const int below = y < -1;
+    GLboolean valid;
+    glRasterPos2d(left ? x + 2 : x, below ? y + 2 : y);
+    glGetBooleanv(GL_CURRENT_RASTER_POSITION_VALID, &valid);
+    if (!valid)
+	return 0;
+    if (left || below)
+	glBitmap(0, 0, 0, 0, left ? -dmp->i->dm_width : 0,
+	    below ? -dmp->i->dm_height : 0, NULL);
+    return 1;
+}
 
 void gl_printmat(struct bu_vls *tmp_vls, fastf_t *mat) {
     bu_vls_printf(tmp_vls, "%g %g %g %g\n", mat[0], mat[4], mat[8], mat[12]);
@@ -113,69 +138,6 @@ gl_debug_print(struct dm *dmp, const char *title, int lvl)
     bu_vls_free(&msg);
 }
 
-void glvars_init(struct dm *dmp)
-{
-    struct gl_vars *mvars = (struct gl_vars *)dmp->i->m_vars;
-    mvars->i.default_viewscale = 1000.0;
-    mvars->i.xlim_view = 1.0;
-    mvars->i.ylim_view = 1.0;
-    mvars->i.amb_three[0] = 0.3;
-    mvars->i.amb_three[1] = 0.3;
-    mvars->i.amb_three[2] = 0.3;
-    mvars->i.amb_three[3] = 1.0;
-    mvars->i.light0_position[0] = 0.0;
-    mvars->i.light0_position[1] = 0.0;
-    mvars->i.light0_position[2] = 1.0;
-    mvars->i.light0_position[3] = 0.0;
-    /* Initialize to white */
-    mvars->i.light0_diffuse[0] = 1.0;
-    mvars->i.light0_diffuse[1] = 1.0;
-    mvars->i.light0_diffuse[2] = 1.0;
-    mvars->i.light0_diffuse[3] = 1.0;
-
-    /* Unless the app tells us different, assume OpenGL based
-     * displays are capable of transparency */
-    mvars->transparency_on = 1;
-    mvars->fast_wireframe = 0;
-    mvars->fast_wireframe_active = 0;
-    mvars->adaptive_zclip = 0;
-    mvars->adaptive_zclip_factor = 2.0;
-    mvars->adaptive_zclip_min = 100.0;
-    mvars->adaptive_zclip_max = 5000.0;
-}
-
-static void
-gl_adaptive_zclip_update(struct dm *dmp)
-{
-    struct gl_vars *mvars = (struct gl_vars *)dmp->i->m_vars;
-    if (!mvars || !mvars->adaptive_zclip || mvars->zclipping_on)
-        return;
-    if (!dmp->i->dm_vp)
-        return;
-
-    fastf_t scale = *(dmp->i->dm_vp);
-    if (scale < 0.0)
-        scale = -scale;
-    if (scale < SMALL_FASTF)
-        scale = 1.0;
-
-    fastf_t z = scale * mvars->adaptive_zclip_factor;
-    if (z < mvars->adaptive_zclip_min)
-        z = mvars->adaptive_zclip_min;
-    if (z > mvars->adaptive_zclip_max)
-        z = mvars->adaptive_zclip_max;
-
-    if (NEAR_EQUAL(dmp->i->dm_clipmin[2], -z, SMALL_FASTF) &&
-        NEAR_EQUAL(dmp->i->dm_clipmax[2], z, SMALL_FASTF))
-        return;
-
-    fastf_t bounds[6] = {
-        dmp->i->dm_clipmin[0], dmp->i->dm_clipmax[0],
-        dmp->i->dm_clipmin[1], dmp->i->dm_clipmax[1],
-        -z, z
-    };
-    (void)dm_set_win_bounds(dmp, bounds);
-}
 
 void gl_fogHint(struct dm *dmp, int fastfog)
 {
@@ -186,7 +148,7 @@ void gl_fogHint(struct dm *dmp, int fastfog)
     glHint(GL_FOG_HINT, fastfog ? GL_FASTEST : GL_NICEST);
 }
 
-static void
+void
 gl_gradient_bg(struct gl_vars *mvars)
 {
     glDisable(GL_LIGHTING);
@@ -215,44 +177,6 @@ gl_gradient_bg(struct gl_vars *mvars)
     }
 }
 
-int gl_setBGColor(struct dm *dmp,
-	unsigned char r1, unsigned char g1, unsigned char b1,
-	unsigned char r2, unsigned char g2, unsigned char b2
-	)
-{
-    gl_debug_print(dmp, "gl_setBGColor", dmp->i->dm_debugLevel);
-
-    struct gl_vars *mvars = (struct gl_vars *)dmp->i->m_vars;
-
-    dmp->i->dm_bg1[0] = r1;
-    dmp->i->dm_bg1[1] = g1;
-    dmp->i->dm_bg1[2] = b1;
-    dmp->i->dm_bg2[0] = r2;
-    dmp->i->dm_bg2[1] = g2;
-    dmp->i->dm_bg2[2] = b2;
-
-    mvars->i.r1 = r1 / 255.0;
-    mvars->i.g1 = g1 / 255.0;
-    mvars->i.b1 = b1 / 255.0;
-    mvars->i.r2 = r2 / 255.0;
-    mvars->i.g2 = g2 / 255.0;
-    mvars->i.b2 = b2 / 255.0;
-
-    if (mvars->doublebuffer) {
-	if (dmp->i->dm_SwapBuffers) {
-	    (*dmp->i->dm_SwapBuffers)(dmp);
-	}
-	if (r1 == r2 && g1 == g2 && b1 == b2) {
-	    glClearColor(mvars->i.r1, mvars->i.g1, mvars->i.b1, 0.0);
-	    glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
-	} else {
-	    // Have two colors - do gradient
-	    gl_gradient_bg(mvars);
-	}
-    }
-
-    return BRLCAD_OK;
-}
 
 int gl_reshape(struct dm *dmp, int width, int height)
 {
@@ -339,7 +263,7 @@ struct gl_texture_entry {
     int used;
 };
 
-static void
+void
 gl_texture_cache_end_frame(struct dm *dmp)
 {
     struct gl_vars *mvars = (struct gl_vars *)dmp->i->m_vars;
@@ -448,90 +372,54 @@ gl_bind_texture(struct dm *dmp, const struct bv_texture *image)
     return 1;
 }
 
-int gl_drawBegin(struct dm *dmp)
-{
-    gl_debug_print(dmp, "gl_drawBegin", dmp->i->dm_debugLevel);
-
-    struct gl_vars *mvars = (struct gl_vars *)dmp->i->m_vars;
-
-    if (dm_make_current(dmp) != BRLCAD_OK) {
-	return BRLCAD_ERROR;
-    }
-
-    gl_adaptive_zclip_update(dmp);
-
-    /* clear back buffer */
-    if (!dmp->i->dm_clearBufferAfter && mvars->doublebuffer) {
-	if (dmp->i->dm_bg1[0] == dmp->i->dm_bg2[0] && dmp->i->dm_bg1[1] == dmp->i->dm_bg2[1] && dmp->i->dm_bg1[2] == dmp->i->dm_bg2[2]) {
-	    glClearColor(mvars->i.r1, mvars->i.g1, mvars->i.b1, 0.0);
-	    glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
-	} else {
-	    // Have two colors - do gradient
-	    gl_gradient_bg(mvars);
-	}
-    }
-
-    // In case we were left in a faceplace matrix state, clear it.
-    //
-    // TODO - not all display environments will tolerate being left in the HUD
-    // state - Qt, for example, will not properly display solid wireframes in
-    // that case.  Leaving this here for now, but we really need to take care
-    // of this immediately after we're done drawing faceplate...
-    dm_hud_end(dmp);
-
-    if (dmp->i->dm_debugLevel > 3)
-	gl_debug_print(dmp, "gl_drawBegin after:", dmp->i->dm_debugLevel);
-
-    return BRLCAD_OK;
-}
-
-
-int gl_drawEnd(struct dm *dmp)
-{
-    gl_debug_print(dmp, "gl_drawEnd", dmp->i->dm_debugLevel);
-
-    struct gl_vars *mvars = (struct gl_vars *)dmp->i->m_vars;
-    gl_texture_cache_end_frame(dmp);
-
-    if (mvars->lighting_on) {
-	glMatrixMode(GL_MODELVIEW);
-	glLoadIdentity();
-	glLightfv(GL_LIGHT0, GL_POSITION, mvars->i.light0_position);
-    }
-
-    if (mvars->doublebuffer) {
-	if (dmp->i->dm_SwapBuffers) {
-	    (*dmp->i->dm_SwapBuffers)(dmp);
-	}
-
-	if (dmp->i->dm_clearBufferAfter) {
-	    /* give Graphics pipe time to work */
-	    if (dmp->i->dm_bg1[0] == dmp->i->dm_bg2[0] && dmp->i->dm_bg1[1] == dmp->i->dm_bg2[1] && dmp->i->dm_bg1[2] == dmp->i->dm_bg2[2]) {
-		glClearColor(mvars->i.r1, mvars->i.g1, mvars->i.b1, 0.0);
-		glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
-	    } else {
-		// Have two colors - do gradient
-		gl_gradient_bg(mvars);
-	    }
-	}
-    }
-
-    if (dmp->i->dm_debugLevel > 3)
-	gl_debug_print(dmp, "gl_drawEnd after:", dmp->i->dm_debugLevel);
-
-    return BRLCAD_OK;
-}
-
 
 /*
  * Load a new transformation matrix.  This will be followed by
  * many calls to gl_draw().
  */
+static void
+gl_adaptive_zclip_update(struct dm *dmp)
+{
+    struct gl_vars *mvars = (struct gl_vars *)dmp->i->m_vars;
+    if (!mvars->adaptive_zclip || mvars->zclipping_on)
+	return;
+
+    fastf_t depth = dm_get_view_scale(dmp) * mvars->adaptive_zclip_factor;
+    if (depth < mvars->adaptive_zclip_min)
+	depth = mvars->adaptive_zclip_min;
+    if (depth > mvars->adaptive_zclip_max)
+	depth = mvars->adaptive_zclip_max;
+
+    if (NEAR_EQUAL(dmp->i->dm_clipmin[2], -depth, SMALL_FASTF) &&
+	NEAR_EQUAL(dmp->i->dm_clipmax[2], depth, SMALL_FASTF))
+	return;
+
+    fastf_t bounds[6] = {
+	dmp->i->dm_clipmin[0], dmp->i->dm_clipmax[0],
+	dmp->i->dm_clipmin[1], dmp->i->dm_clipmax[1],
+	-depth, depth
+    };
+    (void)dm_set_win_bounds(dmp, bounds);
+}
+
+static void
+gl_fog_update(struct dm *dmp)
+{
+    struct gl_vars *mvars = (struct gl_vars *)dmp->i->m_vars;
+    const fastf_t view_scale = dm_get_view_scale(dmp);
+    glFogf(GL_FOG_END, GL_FOG_END_FACTOR * view_scale);
+    glFogf(GL_FOG_DENSITY, GL_FOG_DENSITY_FACTOR * mvars->fogdensity /
+	view_scale);
+    glFogi(GL_FOG_MODE, dmp->i->dm_perspective ? GL_EXP : GL_LINEAR);
+}
+
 int gl_loadMatrix(struct dm *dmp, fastf_t *mat, int which_eye)
 {
     struct gl_vars *mvars = (struct gl_vars *)dmp->i->m_vars;
     fastf_t *mptr;
     GLfloat gtmat[16];
+    gl_adaptive_zclip_update(dmp);
+    gl_fog_update(dmp);
 
     gl_debug_print(dmp, "gl_loadMatrix", dmp->i->dm_debugLevel);
     if (dmp->i->dm_debugLevel == 3) {
@@ -830,8 +718,10 @@ int gl_drawVListHiddenLine(struct dm *dmp, register struct bv_vlist *vp)
 
 int gl_drawVList(struct dm *dmp, struct bv_vlist *vp)
 {
+#ifdef OSMESA
     if (gl_fast_drawVList(dmp, vp) == BRLCAD_OK)
 	return BRLCAD_OK;
+#endif
     return gl_drawVList_gl(dmp, vp);
 }
 
@@ -1033,102 +923,6 @@ int gl_drawVList_gl(struct dm *dmp, struct bv_vlist *vp)
     return BRLCAD_OK;
 }
 
-int gl_draw_data_axes(struct dm *dmp,
-                  fastf_t sf,
-                  struct bv_data_axes_state *bndasp)
-{
-    struct gl_vars *mvars = (struct gl_vars *)dmp->i->m_vars;
-    int npoints = bndasp->num_points * 6;
-    if (npoints < 1)
-        return 0;
-
-    gl_debug_print(dmp, "gl_draw_data_axes", dmp->i->dm_debugLevel);
-
-    /* set color */
-    dm_set_fg(dmp, bndasp->color[0], bndasp->color[1], bndasp->color[2], 1, 1.0);
-
-    if (bndasp->draw > 1) {
-        if (mvars->lighting_on)
-            glDisable(GL_LIGHTING);
-
-        glPointSize(bndasp->size);
-        dm_draw_points_3d(dmp, bndasp->num_points, bndasp->points);
-        glPointSize(1);
-
-        if (mvars->lighting_on)
-            glEnable(GL_LIGHTING);
-
-	return 0;
-    }
-
-    int i, j;
-    fastf_t halfAxesSize;               /* half the length of an axis */
-    point_t ptA, ptB;
-    point_t *points;
-    /* Save the line attributes */
-    int saveLineWidth = dmp->i->dm_lineWidth;
-    int saveLineStyle = dmp->i->dm_lineStyle;
-
-    points = (point_t *)bu_calloc(npoints, sizeof(point_t), "data axes points");
-    halfAxesSize = bndasp->size * 0.5 * sf;
-
-    /* set linewidth */
-    dm_set_line_attr(dmp, bndasp->line_width, 0);  /* solid lines */
-
-    for (i = 0, j = -1; i < bndasp->num_points; ++i) {
-	/* draw X axis with x/y offsets */
-	VSET(ptA, bndasp->points[i][X] - halfAxesSize, bndasp->points[i][Y], bndasp->points[i][Z]);
-	VSET(ptB, bndasp->points[i][X] + halfAxesSize, bndasp->points[i][Y], bndasp->points[i][Z]);
-	++j;
-	VMOVE(points[j], ptA);
-	++j;
-	VMOVE(points[j], ptB);
-
-	/* draw Y axis with x/y offsets */
-	VSET(ptA, bndasp->points[i][X], bndasp->points[i][Y] - halfAxesSize, bndasp->points[i][Z]);
-	VSET(ptB, bndasp->points[i][X], bndasp->points[i][Y] + halfAxesSize, bndasp->points[i][Z]);
-	++j;
-	VMOVE(points[j], ptA);
-	++j;
-	VMOVE(points[j], ptB);
-
-	/* draw Z axis with x/y offsets */
-	VSET(ptA, bndasp->points[i][X], bndasp->points[i][Y], bndasp->points[i][Z] - halfAxesSize);
-	VSET(ptB, bndasp->points[i][X], bndasp->points[i][Y], bndasp->points[i][Z] + halfAxesSize);
-	++j;
-	VMOVE(points[j], ptA);
-	++j;
-	VMOVE(points[j], ptB);
-    }
-
-    dm_draw_lines_3d(dmp, npoints, points, 0);
-    bu_free((void *)points, "data axes points");
-
-    /* Restore the line attributes */
-    dm_set_line_attr(dmp, saveLineWidth, saveLineStyle);
-
-
-    return 0;
-}
-
-int gl_draw(struct dm *dmp, struct bv_vlist *(*callback_function)(void *), void **data)
-{
-    struct bv_vlist *vp;
-    if (!callback_function) {
-	if (data) {
-	    vp = (struct bv_vlist *)data;
-	    gl_drawVList(dmp, vp);
-	}
-    } else {
-	if (!data) {
-	    return BRLCAD_ERROR;
-	} else {
-	    (void)callback_function(data);
-	}
-    }
-    return BRLCAD_OK;
-}
-
 
 /*
  * Prepare for drawing a Head-Up Display (HUD).
@@ -1163,8 +957,6 @@ int gl_hud_end(struct dm *dmp)
 {
     struct gl_vars *mvars = (struct gl_vars *)dmp->i->m_vars;
 
-    GLfloat fogdepth;
-
     gl_debug_print(dmp, "gl_hud_end", dmp->i->dm_debugLevel);
     if (dmp->i->dm_debugLevel > 3) {
 	struct bu_vls msg = BU_VLS_INIT_ZERO;
@@ -1181,13 +973,7 @@ int gl_hud_end(struct dm *dmp)
 	mvars->i.faceFlag = 0;
 	if (mvars->cueing_on) {
 	    glEnable(GL_FOG);
-	    /*XXX Need to do something with Viewscale */
-	    fogdepth = 2.2 * (*dmp->i->dm_vp); /* 2.2 is heuristic */
-	    glFogf(GL_FOG_END, fogdepth);
-	    fogdepth = (GLfloat) (0.5*mvars->fogdensity/
-		    (*dmp->i->dm_vp));
-	    glFogf(GL_FOG_DENSITY, fogdepth);
-	    glFogi(GL_FOG_MODE, dmp->i->dm_perspective ? GL_EXP : GL_LINEAR);
+	    gl_fog_update(dmp);
 	}
 	if (mvars->lighting_on) {
 	    glEnable(GL_LIGHTING);
@@ -1319,7 +1105,6 @@ drawLine2D(struct dm *dmp, fastf_t X1, fastf_t Y1, fastf_t X2, fastf_t Y2, const
 
     return BRLCAD_OK;
 }
-
 
 
 int gl_drawLine2D(struct dm *dmp, fastf_t X1, fastf_t Y1, fastf_t X2, fastf_t Y2)
@@ -1492,20 +1277,6 @@ int gl_setLineAttr(struct dm *dmp, int width, int style)
     return BRLCAD_OK;
 }
 
-
-int gl_debug(struct dm *dmp, int lvl)
-{
-    dmp->i->dm_debugLevel = lvl;
-
-    return BRLCAD_OK;
-}
-
-int gl_logfile(struct dm *dmp, const char *filename)
-{
-    bu_vls_sprintf(&dmp->i->dm_log, "%s", filename);
-
-    return BRLCAD_OK;
-}
 
 int gl_setWinBounds(struct dm *dmp, fastf_t *w)
 {
@@ -1714,6 +1485,254 @@ int gl_genDLists(struct dm *dmp, size_t range)
     return glGenLists((GLsizei)range);
 }
 
+
+/* Display-manager orchestration. */
+
+void glvars_init(struct dm *dmp)
+{
+    struct gl_vars *mvars = (struct gl_vars *)dmp->i->m_vars;
+    dmp->i->dm_view_scale = 1000.0;
+    mvars->i.xlim_view = 1.0;
+    mvars->i.ylim_view = 1.0;
+    mvars->i.amb_three[0] = 0.3;
+    mvars->i.amb_three[1] = 0.3;
+    mvars->i.amb_three[2] = 0.3;
+    mvars->i.amb_three[3] = 1.0;
+    mvars->i.light0_position[0] = 0.0;
+    mvars->i.light0_position[1] = 0.0;
+    mvars->i.light0_position[2] = 1.0;
+    mvars->i.light0_position[3] = 0.0;
+    /* Initialize to white */
+    mvars->i.light0_diffuse[0] = 1.0;
+    mvars->i.light0_diffuse[1] = 1.0;
+    mvars->i.light0_diffuse[2] = 1.0;
+    mvars->i.light0_diffuse[3] = 1.0;
+
+    /* Unless the app tells us different, assume OpenGL based
+     * displays are capable of transparency */
+    mvars->transparency_on = 1;
+    mvars->fast_wireframe = 0;
+    mvars->fast_wireframe_active = 0;
+    mvars->adaptive_zclip = 0;
+    mvars->adaptive_zclip_factor = 2.0;
+    mvars->adaptive_zclip_min = 100.0;
+    mvars->adaptive_zclip_max = 5000.0;
+}
+
+int gl_setBGColor(struct dm *dmp,
+	unsigned char r1, unsigned char g1, unsigned char b1,
+	unsigned char r2, unsigned char g2, unsigned char b2
+	)
+{
+    gl_debug_print(dmp, "gl_setBGColor", dmp->i->dm_debugLevel);
+
+    struct gl_vars *mvars = (struct gl_vars *)dmp->i->m_vars;
+
+    dmp->i->dm_bg1[0] = r1;
+    dmp->i->dm_bg1[1] = g1;
+    dmp->i->dm_bg1[2] = b1;
+    dmp->i->dm_bg2[0] = r2;
+    dmp->i->dm_bg2[1] = g2;
+    dmp->i->dm_bg2[2] = b2;
+
+    mvars->i.r1 = r1 / 255.0;
+    mvars->i.g1 = g1 / 255.0;
+    mvars->i.b1 = b1 / 255.0;
+    mvars->i.r2 = r2 / 255.0;
+    mvars->i.g2 = g2 / 255.0;
+    mvars->i.b2 = b2 / 255.0;
+
+    if (mvars->doublebuffer) {
+	if (dmp->i->dm_SwapBuffers && dmp->i->dm_SwapBuffers(dmp) != BRLCAD_OK)
+	    return BRLCAD_ERROR;
+	if (r1 == r2 && g1 == g2 && b1 == b2) {
+	    glClearColor(mvars->i.r1, mvars->i.g1, mvars->i.b1, 0.0);
+	    glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+	} else {
+	    // Have two colors - do gradient
+	    gl_gradient_bg(mvars);
+	}
+    }
+
+    return BRLCAD_OK;
+}
+
+int gl_drawBegin(struct dm *dmp)
+{
+    gl_debug_print(dmp, "gl_drawBegin", dmp->i->dm_debugLevel);
+
+    struct gl_vars *mvars = (struct gl_vars *)dmp->i->m_vars;
+
+    if (dm_make_current(dmp) != BRLCAD_OK) {
+	return BRLCAD_ERROR;
+    }
+
+    /* clear back buffer */
+    if (!dmp->i->dm_clearBufferAfter && mvars->doublebuffer) {
+	if (dmp->i->dm_bg1[0] == dmp->i->dm_bg2[0] && dmp->i->dm_bg1[1] == dmp->i->dm_bg2[1] && dmp->i->dm_bg1[2] == dmp->i->dm_bg2[2]) {
+	    glClearColor(mvars->i.r1, mvars->i.g1, mvars->i.b1, 0.0);
+	    glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+	} else {
+	    // Have two colors - do gradient
+	    gl_gradient_bg(mvars);
+	}
+    }
+
+    /* Preserve compatibility with external callers that leave the HUD matrix
+     * active. Qt cannot render solid wireframes correctly in that state. */
+    dm_hud_end(dmp);
+
+    if (dmp->i->dm_debugLevel > 3)
+	gl_debug_print(dmp, "gl_drawBegin after:", dmp->i->dm_debugLevel);
+
+    return BRLCAD_OK;
+}
+
+int gl_drawEnd(struct dm *dmp)
+{
+    gl_debug_print(dmp, "gl_drawEnd", dmp->i->dm_debugLevel);
+
+    struct gl_vars *mvars = (struct gl_vars *)dmp->i->m_vars;
+    gl_texture_cache_end_frame(dmp);
+
+    if (mvars->lighting_on) {
+	glMatrixMode(GL_MODELVIEW);
+	glLoadIdentity();
+	glLightfv(GL_LIGHT0, GL_POSITION, mvars->i.light0_position);
+    }
+
+    if (mvars->doublebuffer) {
+	if (dmp->i->dm_SwapBuffers && dmp->i->dm_SwapBuffers(dmp) != BRLCAD_OK)
+	    return BRLCAD_ERROR;
+
+	if (dmp->i->dm_clearBufferAfter) {
+	    /* give Graphics pipe time to work */
+	    if (dmp->i->dm_bg1[0] == dmp->i->dm_bg2[0] && dmp->i->dm_bg1[1] == dmp->i->dm_bg2[1] && dmp->i->dm_bg1[2] == dmp->i->dm_bg2[2]) {
+		glClearColor(mvars->i.r1, mvars->i.g1, mvars->i.b1, 0.0);
+		glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+	    } else {
+		// Have two colors - do gradient
+		gl_gradient_bg(mvars);
+	    }
+	}
+    }
+
+    if (dmp->i->dm_debugLevel > 3)
+	gl_debug_print(dmp, "gl_drawEnd after:", dmp->i->dm_debugLevel);
+
+    return BRLCAD_OK;
+}
+
+int gl_draw_data_axes(struct dm *dmp,
+                  fastf_t sf,
+                  struct bv_data_axes_state *bndasp)
+{
+    struct gl_vars *mvars = (struct gl_vars *)dmp->i->m_vars;
+    int npoints = bndasp->num_points * 6;
+    if (npoints < 1)
+        return 0;
+
+    gl_debug_print(dmp, "gl_draw_data_axes", dmp->i->dm_debugLevel);
+
+    /* set color */
+    dm_set_fg(dmp, bndasp->color[0], bndasp->color[1], bndasp->color[2], 1, 1.0);
+
+    if (bndasp->draw > 1) {
+        if (mvars->lighting_on)
+            glDisable(GL_LIGHTING);
+
+        glPointSize(bndasp->size);
+        dm_draw_points_3d(dmp, bndasp->num_points, bndasp->points);
+        glPointSize(1);
+
+        if (mvars->lighting_on)
+            glEnable(GL_LIGHTING);
+
+	return 0;
+    }
+
+    int i, j;
+    fastf_t halfAxesSize;               /* half the length of an axis */
+    point_t ptA, ptB;
+    point_t *points;
+    /* Save the line attributes */
+    int saveLineWidth = dmp->i->dm_lineWidth;
+    int saveLineStyle = dmp->i->dm_lineStyle;
+
+    points = (point_t *)bu_calloc(npoints, sizeof(point_t), "data axes points");
+    halfAxesSize = bndasp->size * 0.5 * sf;
+
+    /* set linewidth */
+    dm_set_line_attr(dmp, bndasp->line_width, 0);  /* solid lines */
+
+    for (i = 0, j = -1; i < bndasp->num_points; ++i) {
+	/* draw X axis with x/y offsets */
+	VSET(ptA, bndasp->points[i][X] - halfAxesSize, bndasp->points[i][Y], bndasp->points[i][Z]);
+	VSET(ptB, bndasp->points[i][X] + halfAxesSize, bndasp->points[i][Y], bndasp->points[i][Z]);
+	++j;
+	VMOVE(points[j], ptA);
+	++j;
+	VMOVE(points[j], ptB);
+
+	/* draw Y axis with x/y offsets */
+	VSET(ptA, bndasp->points[i][X], bndasp->points[i][Y] - halfAxesSize, bndasp->points[i][Z]);
+	VSET(ptB, bndasp->points[i][X], bndasp->points[i][Y] + halfAxesSize, bndasp->points[i][Z]);
+	++j;
+	VMOVE(points[j], ptA);
+	++j;
+	VMOVE(points[j], ptB);
+
+	/* draw Z axis with x/y offsets */
+	VSET(ptA, bndasp->points[i][X], bndasp->points[i][Y], bndasp->points[i][Z] - halfAxesSize);
+	VSET(ptB, bndasp->points[i][X], bndasp->points[i][Y], bndasp->points[i][Z] + halfAxesSize);
+	++j;
+	VMOVE(points[j], ptA);
+	++j;
+	VMOVE(points[j], ptB);
+    }
+
+    dm_draw_lines_3d(dmp, npoints, points, 0);
+    bu_free((void *)points, "data axes points");
+
+    /* Restore the line attributes */
+    dm_set_line_attr(dmp, saveLineWidth, saveLineStyle);
+
+
+    return 0;
+}
+
+int gl_draw(struct dm *dmp, struct bv_vlist *(*callback_function)(void *), void **data)
+{
+    struct bv_vlist *vp;
+    if (!callback_function) {
+	if (data) {
+	    vp = (struct bv_vlist *)data;
+	    gl_drawVList(dmp, vp);
+	}
+    } else {
+	if (!data) {
+	    return BRLCAD_ERROR;
+	} else {
+	    (void)callback_function(data);
+	}
+    }
+    return BRLCAD_OK;
+}
+
+int gl_debug(struct dm *dmp, int lvl)
+{
+    dmp->i->dm_debugLevel = lvl;
+
+    return BRLCAD_OK;
+}
+
+int gl_logfile(struct dm *dmp, const char *filename)
+{
+    bu_vls_sprintf(&dmp->i->dm_log, "%s", filename);
+
+    return BRLCAD_OK;
+}
+
 int gl_draw_display_list(struct dm *dmp, struct display_list *obj)
 {
     gl_debug_print(dmp, "gl_draw_obj", dmp->i->dm_debugLevel);
@@ -1727,48 +1746,94 @@ int gl_draw_display_list(struct dm *dmp, struct display_list *obj)
 	(void)gl_beginDList(dmp, sp->s_dlist);
 	if (sp->s_iflag == UP)
 	    (void)dm_set_fg(dmp, 255, 255, 255, 0, sp->s_os->transparency);
-	else {
-	    // TODO - do we need to respect override color here??
+	else if (sp->s_os->color_override)
 	    (void)dm_set_fg(dmp,
-		    (unsigned char)sp->s_color[0],
-		    (unsigned char)sp->s_color[1],
-		    (unsigned char)sp->s_color[2], 0, sp->s_os->transparency);
-	}
+		    sp->s_os->color[0],
+		    sp->s_os->color[1],
+		    sp->s_os->color[2], 0, sp->s_os->transparency);
+	else
+	    (void)dm_set_fg(dmp,
+		    sp->s_color[0],
+		    sp->s_color[1],
+		    sp->s_color[2], 0, sp->s_os->transparency);
 	(void)dm_draw_vlist(dmp, (struct bv_vlist *)&sp->s_vlist);
 	(void)gl_endDList(dmp);
     }
     return 0;
 }
 
-int gl_getDisplayImage(struct dm *dmp, unsigned char **image, int flip, int alpha)
+int
+gl_capture_buffer(struct dm *dmp, unsigned char **image, int flip, int alpha, GLenum buffer)
 {
-    gl_debug_print(dmp, "gl_getDisplayImage", dmp->i->dm_debugLevel);
-
-    unsigned char *idata;
-    int width;
-    int height;
-
-    width = dmp->i->dm_width;
-    height = dmp->i->dm_height;
-
-    if (!alpha) {
-	idata = (unsigned char*)bu_calloc(height * width * 3, sizeof(unsigned char), "rgb data");
-	glReadBuffer(GL_FRONT);
-	glPixelStorei(GL_PACK_ALIGNMENT, 1);
-	glReadPixels(0, 0, width, height, GL_RGB, GL_UNSIGNED_BYTE, idata);
-	*image = idata;
-    } else {
-	idata = (unsigned char*)bu_calloc(height * width * 4, sizeof(unsigned char), "rgba data");
-	glReadBuffer(GL_FRONT);
-	glPixelStorei(GL_PACK_ALIGNMENT, 1);
-	glReadPixels(0, 0, width, height, GL_RGBA, GL_UNSIGNED_BYTE, idata);
-	*image = idata;
-    }
+    const int width = dmp->i->dm_width;
+    const int height = dmp->i->dm_height;
+    const size_t channels = alpha ? 4 : 3;
+    *image = NULL;
+    if (buffer == GL_NONE || width <= 0 || height <= 0 ||
+	(size_t)width > SIZE_MAX / (size_t)height / channels)
+	return BRLCAD_ERROR;
+    *image = (unsigned char *)bu_malloc((size_t)width * height * channels, "OpenGL image");
+    GLint read_buffer;
+    glGetIntegerv(GL_READ_BUFFER, &read_buffer);
+    glPushClientAttrib(GL_CLIENT_PIXEL_STORE_BIT);
+    glReadBuffer(buffer);
+    glPixelStorei(GL_PACK_ALIGNMENT, 1);
+    glPixelStorei(GL_PACK_ROW_LENGTH, 0);
+    glPixelStorei(GL_PACK_SKIP_PIXELS, 0);
+    glPixelStorei(GL_PACK_SKIP_ROWS, 0);
+    glReadPixels(0, 0, width, height, alpha ? GL_RGBA : GL_RGB, GL_UNSIGNED_BYTE, *image);
+    glReadBuffer(read_buffer);
+    glPopClientAttrib();
     if (flip)
 	flip_display_image_vertically(*image, width, height, alpha);
+    return BRLCAD_OK;
+}
 
-    return BRLCAD_OK; /* caller will need to bu_free(idata, "image data"); */
+int
+gl_getDisplayImage(struct dm *dmp, unsigned char **image, int flip, int alpha)
+{
+    if (!image)
+	return BRLCAD_ERROR;
+    *image = NULL;
+    if (dm_make_current(dmp) != BRLCAD_OK)
+	return BRLCAD_ERROR;
+    return gl_capture_buffer(dmp, image, flip, alpha, GL_FRONT);
+}
 
+int
+gl_write_image(struct bu_vls *messages, FILE *file, struct dm *dmp)
+{
+    const size_t channel_count = 3;
+    unsigned char *pixels = NULL;
+    icv_image_t *output = NULL;
+    int result = BRLCAD_ERROR;
+
+    if (!file || !dmp || dm_get_width(dmp) <= 0 || dm_get_height(dmp) <= 0)
+	goto cleanup;
+    if (dm_get_display_image(dmp, &pixels, 1, 0) != BRLCAD_OK || !pixels)
+	goto cleanup;
+
+    output = icv_create((size_t)dm_get_width(dmp),
+	    (size_t)dm_get_height(dmp), ICV_COLOR_SPACE_RGB);
+    if (!output)
+	goto cleanup;
+
+    for (size_t row = 0; row < output->height; ++row) {
+	unsigned char *source = pixels +
+	    (output->height - row - 1) * output->width * channel_count;
+	if (icv_writeline(output, row, source, ICV_DATA_UCHAR) != BRLCAD_OK)
+	    goto cleanup;
+    }
+    result = icv_write_stream(output, file, BU_MIME_IMAGE_PNG);
+
+cleanup:
+    if (output)
+	icv_destroy(output);
+    if (pixels)
+	bu_free(pixels, "OpenGL display image");
+    if (result != BRLCAD_OK && messages)
+	bu_vls_strcat(messages, "Unable to write OpenGL screenshot\n");
+    return result;
 }
 
 int gl_get_internal(struct dm *dmp)
@@ -1840,7 +1905,6 @@ void gl_debug_hook(const struct bu_structparse *sdp,
 {
     dm_generic_hook(sdp, name, base, value, data);
 }
-
 
 void gl_logfile_hook(const struct bu_structparse *sdp,
 	const char *name,
@@ -1933,22 +1997,6 @@ void gl_fog_hook(const struct bu_structparse *sdp,
     dm_generic_hook(sdp, name, base, value, data);
 }
 
-/* OSMesa-backed display managers (swrast, and tkswrast which wraps it)
- * render into a client memory buffer the fast wireframe path can draw
- * into directly. */
-int
-gl_osmesa_dm(struct dm *dmp)
-{
-    const char *name;
-
-    if (!dmp)
-	return 0;
-    name = dm_get_dm_name(dmp);
-    if (!name)
-	return 0;
-    return (BU_STR_EQUAL(name, "swrast") || BU_STR_EQUAL(name, "tkswrast"));
-}
-
 static void
 gl_fast_wireframe_hook(const struct bu_structparse *sdp,
 	const char *name,
@@ -1964,6 +2012,20 @@ gl_fast_wireframe_hook(const struct bu_structparse *sdp,
     mvars->fast_wireframe_active = (mvars->fast_wireframe && gl_osmesa_dm(dmp)) ? 1 : 0;
 }
 
+/* OSMesa-backed display managers render into a client memory buffer the fast
+ * wireframe path can draw into directly. */
+int
+gl_osmesa_dm(struct dm *dmp)
+{
+    const char *name;
+
+    if (!dmp)
+	return 0;
+    name = dm_get_dm_name(dmp);
+    if (!name)
+	return 0;
+    return (BU_STR_EQUAL(name, "swrast") || BU_STR_EQUAL(name, "tkswrast"));
+}
 
 struct bu_structparse gl_vparse[] = {
     {"%d",  1, "depthcue",         gl_MV_O(cueing_on),       gl_colorchange, NULL, NULL },
@@ -1987,6 +2049,8 @@ struct bu_structparse gl_vparse[] = {
     {"%g",  1, "adaptive_zclip_max", gl_MV_O(adaptive_zclip_max), dm_generic_hook, NULL, NULL },
     {"",    0, (char *)0,          0,                        BU_STRUCTPARSE_FUNC_NULL, NULL, NULL }
 };
+
+
 
 /*
  * Local Variables:

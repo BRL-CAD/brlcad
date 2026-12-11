@@ -288,8 +288,6 @@ main(int ac, char *av[]) {
     // changes - can they be done in dm_set_width/dm_set_height?
     v->gv_width = dm_get_width(dmp);
     v->gv_height = dm_get_height(dmp);
-    dm_set_vp(dmp, &v->gv_scale);
-
     v->gv_base2local = gedp->dbip->dbi_base2local;
     v->gv_local2base = gedp->dbip->dbi_local2base;
 

@@ -39,13 +39,11 @@
 #endif
 
 #include "OSMesa/gl.h"
-#include "OSMesa/osmesa.h"
 
 extern "C" {
 #include "dm.h"
 #include "../dm-gl.h"
 #include "../include/private.h"
-#include "../swrast/dm-swrast.h"
 }
 
 #define TKSWRAST_CHANNEL_BITS 8
@@ -109,6 +107,31 @@ tkswrast_log(const char *fmt, ...)
     vfprintf(lfp, fmt, ap);
     va_end(ap);
     fflush(lfp);
+}
+
+static int
+tkswrast_create_toplevel(Tcl_Interp *interp, const char *path, const char *screen)
+{
+    Tcl_Obj *command = Tcl_NewListObj(0, NULL);
+    Tcl_IncrRefCount(command);
+    Tcl_ListObjAppendElement(interp, command, Tcl_NewStringObj("toplevel", -1));
+    Tcl_ListObjAppendElement(interp, command, Tcl_NewStringObj(path, -1));
+    Tcl_ListObjAppendElement(interp, command, Tcl_NewStringObj("-screen", -1));
+    Tcl_ListObjAppendElement(interp, command, Tcl_NewStringObj(screen, -1));
+    int result = Tcl_EvalObjEx(interp, command, TCL_EVAL_DIRECT);
+    Tcl_DecrRefCount(command);
+    return result;
+}
+
+static void
+tkswrast_destroy_path(Tcl_Interp *interp, const char *path)
+{
+    Tcl_Obj *command = Tcl_NewListObj(0, NULL);
+    Tcl_IncrRefCount(command);
+    Tcl_ListObjAppendElement(interp, command, Tcl_NewStringObj("destroy", -1));
+    Tcl_ListObjAppendElement(interp, command, Tcl_NewStringObj(path, -1));
+    (void)Tcl_EvalObjEx(interp, command, TCL_EVAL_DIRECT);
+    Tcl_DecrRefCount(command);
 }
 
 static unsigned long
@@ -370,8 +393,8 @@ static int
 tkswrast_configureWin(struct dm *dmp, int force)
 {
     struct tkswrast_vars *tv = (struct tkswrast_vars *)dmp->i->dm_udata;
-    struct swrast_vars *sv = (struct swrast_vars *)dmp->i->dm_vars.priv_vars;
-    if (!tv || !sv || !sv->v)
+    struct bview *view = (struct bview *)dm_get_ctx(dmp);
+    if (!tv || !view)
 	return BRLCAD_ERROR;
 
     int width = Tk_Width(tv->xtkwin);
@@ -401,8 +424,8 @@ tkswrast_configureWin(struct dm *dmp, int force)
     if (!Tk_IsMapped(tv->xtkwin) && width > 1 && height > 1)
 	Tk_MapWindow(tv->xtkwin);
 
-    sv->v->gv_width = width;
-    sv->v->gv_height = height;
+    view->gv_width = width;
+    view->gv_height = height;
 
     int result = tv->orig_configureWin(dmp, 1);
     if (result != BRLCAD_OK)
@@ -425,8 +448,7 @@ static int
 tkswrast_SwapBuffers(struct dm *dmp)
 {
     struct tkswrast_vars *tv = (struct tkswrast_vars *)dmp->i->dm_udata;
-    struct swrast_vars *sv = (struct swrast_vars *)dmp->i->dm_vars.priv_vars;
-    if (!tv || !sv || !sv->ctx)
+    if (!tv)
 	return BRLCAD_OK;
 
     int ww = Tk_Width(tv->xtkwin);
@@ -435,10 +457,8 @@ tkswrast_SwapBuffers(struct dm *dmp)
 	(void)dmp->i->dm_configureWin(dmp, 1);
     }
 
-    int src_w = 0, src_h = 0, format = 0;
-    void *buffer = NULL;
-    if (!OSMesaGetColorBuffer(sv->ctx, &src_w, &src_h, &format, &buffer) || !buffer)
-	return BRLCAD_ERROR;
+    const int src_w = dm_get_width(dmp);
+    const int src_h = dm_get_height(dmp);
 
     int width = src_w;
     int height = src_h;
@@ -459,15 +479,18 @@ tkswrast_SwapBuffers(struct dm *dmp)
     }
 
     if (tkswrast_debug()) {
-	tkswrast_log("tkswrast_swap[%s]: tk=%dx%d osmesa=%dx%d blit=%dx%d dm=%dx%d fmt=%d\n",
+	tkswrast_log("tkswrast_swap[%s]: tk=%dx%d osmesa=%dx%d blit=%dx%d dm=%dx%d\n",
 		bu_vls_addr(&dmp->i->dm_pathName), ww, wh, src_w, src_h, width, height,
-		dmp->i->dm_width, dmp->i->dm_height, format);
+		dmp->i->dm_width, dmp->i->dm_height);
     }
 
     uint32_t *dst = tkswrast_stage(tv, width, height);
 
+    unsigned char *src = NULL;
+    if (dm_get_display_image(dmp, &src, 0, 1) != BRLCAD_OK || !src)
+	return BRLCAD_ERROR;
+
     /* OSMesa rows are bottom-up RGBA; X images are top-down. */
-    const unsigned char *src = (const unsigned char *)buffer;
     for (int y = 0; y < height; y++) {
 	const unsigned char *sp = src + (size_t)(src_h - 1 - y) * (size_t)src_w * TKSWRAST_OSMESA_PIXEL_SIZE;
 	uint32_t *dp = dst + (size_t)y * (size_t)width;
@@ -479,6 +502,7 @@ tkswrast_SwapBuffers(struct dm *dmp)
     }
 
     tkswrast_upload(tv, width, height);
+    bu_free(src, "tkswrast captured image");
     return BRLCAD_OK;
 }
 
@@ -560,8 +584,14 @@ tkswrast_open(void *ctx, void *vinterp, int argc, const char **argv)
 
     char *cp = strrchr(bu_vls_addr(&dmp->i->dm_pathName), '.');
     if (dmp->i->dm_top) {
-	tv->xtkwin = Tk_CreateWindowFromPath(interp, tkwin,
-		bu_vls_addr(&dmp->i->dm_pathName), bu_vls_addr(&dmp->i->dm_dName));
+	if (tkswrast_create_toplevel(interp, bu_vls_addr(&dmp->i->dm_pathName),
+		bu_vls_addr(&dmp->i->dm_dName)) != TCL_OK) {
+	    bu_free(tv, "tkswrast vars");
+	    dm_close(dmp);
+	    return DM_NULL;
+	}
+	tv->xtkwin = Tk_NameToWindow(interp,
+		bu_vls_addr(&dmp->i->dm_pathName), tkwin);
 	tv->top = tv->xtkwin;
     } else {
 	if (!cp || cp == bu_vls_addr(&dmp->i->dm_pathName)) {
@@ -576,7 +606,8 @@ tkswrast_open(void *ctx, void *vinterp, int argc, const char **argv)
 	    bu_vls_free(&top_vls);
 	    cp++;
 	}
-	tv->xtkwin = Tk_CreateWindow(interp, tv->top, cp, (char *)NULL);
+	if (tv->top)
+	    tv->xtkwin = Tk_CreateWindow(interp, tv->top, cp, (char *)NULL);
     }
 
     if (tkswrast_debug()) {
@@ -586,6 +617,8 @@ tkswrast_open(void *ctx, void *vinterp, int argc, const char **argv)
     tkswrast_log_startup_windows(dmp, "open-precreate");
 
     if (!tv->xtkwin) {
+	if (dmp->i->dm_top)
+	    tkswrast_destroy_path(interp, bu_vls_addr(&dmp->i->dm_pathName));
 	bu_free(tv, "tkswrast vars");
 	dm_close(dmp);
 	return DM_NULL;
@@ -600,13 +633,13 @@ tkswrast_open(void *ctx, void *vinterp, int argc, const char **argv)
 	    tkswrast_log("tkswrast_open: embedded parent initial size=%dx%d\n", pw, ph);
 	}
 	if (pw > 1 && ph > 1) {
-	    struct swrast_vars *sv = (struct swrast_vars *)dmp->i->dm_vars.priv_vars;
+	    struct bview *view = (struct bview *)dm_get_ctx(dmp);
 	    dmp->i->dm_width = pw;
 	    dmp->i->dm_height = ph;
 	    Tk_GeometryRequest(tv->xtkwin, pw, ph);
-	    if (sv && sv->v) {
-		sv->v->gv_width = pw;
-		sv->v->gv_height = ph;
+	    if (view) {
+		view->gv_width = pw;
+		view->gv_height = ph;
 	    }
 	}
     }
@@ -699,27 +732,31 @@ tkswrast_open(void *ctx, void *vinterp, int argc, const char **argv)
     return dmp;
 }
 
-static struct dm_impl dm_tkswrast_impl;
+static struct dm_impl dm_tkswrast_impl = []() {
+    struct dm_impl impl = {};
+    impl.dm_open = tkswrast_open;
+    impl.dm_close = tkswrast_close;
+    impl.dm_viable = tkswrast_viable;
+    impl.dm_configureWin = tkswrast_configureWin;
+    impl.dm_SwapBuffers = tkswrast_SwapBuffers;
+    impl.dm_doevent = tkswrast_doevent;
+    impl.dm_graphical = 1;
+    impl.graphics_system = "Tk";
+    impl.dm_name = "tkswrast";
+    impl.dm_lname = "Tk OSMesa swrast graphics";
+    return impl;
+}();
 
+__BEGIN_DECLS
 struct dm dm_tkswrast = { DM_MAGIC, &dm_tkswrast_impl, 0 };
+__END_DECLS
 
 #ifdef DM_PLUGIN
-static const struct dm_plugin pinfo = { DM_API, &dm_tkswrast };
-extern "C" {
-    COMPILER_DLLEXPORT const struct dm_plugin *dm_plugin_info(void)
-    {
-	dm_tkswrast_impl.dm_open = tkswrast_open;
-	dm_tkswrast_impl.dm_close = tkswrast_close;
-	dm_tkswrast_impl.dm_viable = tkswrast_viable;
-	dm_tkswrast_impl.dm_configureWin = tkswrast_configureWin;
-	dm_tkswrast_impl.dm_SwapBuffers = tkswrast_SwapBuffers;
-	dm_tkswrast_impl.dm_doevent = tkswrast_doevent;
-	dm_tkswrast_impl.dm_graphical = 1;
-	dm_tkswrast_impl.graphics_system = "Tk";
-	dm_tkswrast_impl.dm_name = "tkswrast";
-	dm_tkswrast_impl.dm_lname = "Tk OSMesa swrast graphics";
-	return &pinfo;
-    }
+extern "C" COMPILER_DLLEXPORT const struct dm_plugin *
+dm_plugin_info(void)
+{
+    static const struct dm_plugin info = { DM_API, &dm_tkswrast };
+    return &info;
 }
 #endif
 

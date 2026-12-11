@@ -21,13 +21,13 @@ This module defines the following variables:
 ::
 
   OSMESA_INCLUDE_DIRS   - where to find osmesa.h, etc.
-  OSMESA_LIBRARIES      - List of libraries when using openNURBS.
-  OSMESA_FOUND          - True if openNURBS found.
+  OSMESA_LIBRARIES      - List of OSMesa libraries.
+  OSMESA_FOUND          - True if OSMesa was found.
 
 Hints
 ^^^^^
 
-A user may set ``OSMESA_ROOT`` to a openNURBS installation root to tell this
+A user may set ``OSMESA_ROOT`` to an OSMesa installation root to tell this
 module where to look.
 #]=======================================================================]
 
@@ -46,12 +46,15 @@ foreach(search ${_OSMESA_SEARCHES})
   find_path(OSMESA_INCLUDE_DIR NAMES osmesa.h ${${search}} PATH_SUFFIXES include include/OSMesa OSMesa)
 endforeach()
 
-# Allow OSMESA_LIBRARY to be set manually, as the location of the openNURBS library
+find_path(OSMESA_INCLUDE_DIR NAMES osmesa.h PATH_SUFFIXES include/OSMesa OSMesa)
+
+# Allow OSMESA_LIBRARY to be set manually, as the location of the OSMesa library
 if(NOT OSMESA_LIBRARY)
   foreach(search ${_OSMESA_SEARCHES})
     find_library(OSMESA_LIBRARY NAMES ${OSMESA_NAMES} NAMES_PER_DIR ${${search}} PATH_SUFFIXES lib)
   endforeach()
 endif()
+find_library(OSMESA_LIBRARY NAMES ${OSMESA_NAMES} NAMES_PER_DIR)
 
 unset(OSMESA_NAMES)
 

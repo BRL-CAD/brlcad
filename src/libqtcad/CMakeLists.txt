@@ -27,6 +27,7 @@ add_subdirectory(images)
 set(
   qtcad_srcs
   bindings.cpp
+  fb_window.cpp
   QgAccordion.cpp
   QgAppExecDialog.cpp
   QgAttributesModel.cpp
@@ -150,6 +151,12 @@ if(BRLCAD_ENABLE_QT)
     endif(TARGET libqtcad-brlcad-obj)
   endif(OPENGL_TARGETS)
 
+  add_library(dm-qt-windows SHARED fb_window_plugin.cpp)
+  target_compile_definitions(dm-qt-windows PRIVATE BRLCADBUILD HAVE_CONFIG_H)
+  target_link_libraries(dm-qt-windows PRIVATE libqtcad)
+  plugin_setup(dm-qt-windows dm-window)
+  add_dependencies(dm_plugins_sentinel dm-qt-windows)
+
   distclean(qtcad_resources.qrc.depends)
   # Generate the cpp_parameters cleanup commands for the headers
   foreach(qh ${qth_names})
@@ -165,6 +172,7 @@ set(
   ${qtcad_srcs}
   ${qtcad_moc_hdrs}
   bindings.h
+  fb_window_plugin.cpp
   qtcad_resources.qrc
   QgGL.cpp
 )

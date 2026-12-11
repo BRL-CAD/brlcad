@@ -113,8 +113,6 @@ mged_dm_init(
     if ((DMP = dm_open(ctx, (void *)s->interp, dm_type, argc-1, argv)) == DM_NULL)
 	return TCL_ERROR;
 
-    /*XXXX this eventually needs to move into Ogl's private structure */
-    dm_set_vp(DMP, &view_state->vs_gvp->gv_scale);
     dm_set_perspective(DMP, mged_variables->mv_perspective_mode);
 
 #ifdef HAVE_TK

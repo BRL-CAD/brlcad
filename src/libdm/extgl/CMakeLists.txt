@@ -11,8 +11,8 @@ if(BRLCAD_ENABLE_OPENGL AND OPENGL_TARGETS)
 
   dm_plugin_library(dm-extgl
     ${EXTGL_SRCS}
-    PLUGIN_ONLY
-    LIBS libdmgl libdm libbu ${OPENGL_TARGETS}
+    BACKEND dm_extgl
+    LIBS libdm libbu ${OPENGL_TARGETS}
   )
 endif()
 

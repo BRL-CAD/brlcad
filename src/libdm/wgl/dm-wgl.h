@@ -39,33 +39,7 @@
 
 __BEGIN_DECLS
 
-#define CMAP_BASE 40
-
-/* Map +/-2048 GED space into -1.0..+1.0 :: x/2048*/
-#define GED2IRIS(x)	(((float)(x))*0.00048828125)
-
 extern struct dm dm_wgl;
-
-#define Ogl_MV_O(_m) offsetof(struct modifiable_ogl_vars, _m)
-
-struct modifiable_ogl_vars {
-    struct dm *this_dm;
-    int cueing_on;
-    int zclipping_on;
-    int zbuffer_on;
-    int lighting_on;
-    int transparency_on;
-    int fastfog;
-    double fogdensity;
-    int zbuf;
-    int rgb;
-    int doublebuffer;
-    int depth;
-    int debug;
-    struct bu_vls log;
-    double bound;
-    int boundFlag;
-};
 
 struct dm_wglvars {
     Display *dpy;
@@ -83,17 +57,13 @@ struct dm_wglvars {
 };
 
 struct wgl_vars {
+    struct dm *dmp;
+    struct dm_wglvars *pub;
+    HWND hwnd;
+    PIXELFORMATDESCRIPTOR format;
     HGLRC glxc;
-    GLdouble faceplate_mat[16];
-    int face_flag;
-    int *perspective_mode;
-    int fontOffset;
-    int ovec;		/* Old color map entry number */
-    char is_direct;
-    GLclampf r, g, b;
+    GLuint fontOffset;
 };
-
-extern void wgl_fogHint();
 
 __END_DECLS
 

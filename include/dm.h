@@ -87,6 +87,7 @@ DM_EXPORT extern void *dm_interp(struct dm *dmp);
 DM_EXPORT extern void *dm_get_ctx(struct dm *dmp);
 DM_EXPORT extern void *dm_get_udata(struct dm *dmp);
 DM_EXPORT extern void dm_set_udata(struct dm *dmp, void *udata);
+/** Share display lists with dmp2, or use a private context when dmp2 is NULL. */
 DM_EXPORT extern int dm_share_dlist(struct dm *dmp1,
 				    struct dm *dmp2);
 DM_EXPORT extern fastf_t dm_Xx2Normal(struct dm *dmp,
@@ -270,6 +271,13 @@ DM_EXPORT extern int dm_get_linestyle(struct dm *dmp);
 DM_EXPORT extern void dm_set_linestyle(struct dm *dmp, int linestyle);
 DM_EXPORT extern int dm_get_perspective(struct dm *dmp);
 DM_EXPORT extern void dm_set_perspective(struct dm *dmp, fastf_t perspective);
+/** Return the positive model-space half-width represented by the viewport. */
+DM_EXPORT extern fastf_t dm_get_view_scale(struct dm *dmp);
+/** Set the positive model-space half-width represented by the viewport. */
+DM_EXPORT extern void dm_set_view_scale(struct dm *dmp, fastf_t view_scale);
+/** @deprecated Use dm_set_view_scale().  The pointer is not retained. */
+DEPRECATED DM_EXPORT extern void dm_set_vp(struct dm *dmp, const fastf_t *vp);
+/** Capture an RGB or RGBA image. On success the caller owns the bu_malloc() buffer. */
 DM_EXPORT extern int dm_get_display_image(struct dm *dmp, unsigned char **image, int flip, int alpha);
 DM_EXPORT extern int dm_draw_vlist(struct dm *dmp, struct bv_vlist *vp);
 DM_EXPORT extern int dm_draw_vlist_hidden_line(struct dm *dmp, struct bv_vlist *vp);
@@ -379,10 +387,6 @@ typedef enum {
     DM_BUTTON_RELEASE
 } dm_event_t;
 DM_EXPORT extern int dm_event_cmp(struct dm *dmp, dm_event_t type, int event);
-
-/* TODO - dm_vp is supposed to go away, but until we figure it out
- * expose it here to allow dm hiding */
-DM_EXPORT extern void dm_set_vp(struct dm *dmp, fastf_t *vp);
 
 DM_EXPORT extern int dm_set_hook(const struct bu_structparse_map *map,
 				 const char *key, void *data, struct dm_hook_data *hook);

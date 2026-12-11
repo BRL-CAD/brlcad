@@ -35,6 +35,7 @@
 #include "bv/vlist.h"
 #include "bv/defines.h"
 #include "dm.h"
+#include "dm/extgl.h"
 
 #define GL_SILENCE_DEPRECATION 1
 
@@ -48,16 +49,103 @@
 #  endif
 #endif
 
-#ifndef DMGL_EXPORT
-#  if defined(DMGL_DLL_EXPORTS) && defined(DMGL_DLL_IMPORTS)
-#    error "Only DMGL_DLL_EXPORTS or DMGL_DLL_IMPORTS can be defined, not both."
-#  elif defined(DMGL_DLL_EXPORTS)
-#    define DMGL_EXPORT COMPILER_DLLEXPORT
-#  elif defined(DMGL_DLL_IMPORTS)
-#    define DMGL_EXPORT COMPILER_DLLIMPORT
-#  else
-#    define DMGL_EXPORT
+#ifdef DMGL_LOCAL_IMPLEMENTATION
+#  define DMGL_EXPORT
+#else
+#  define DMGL_EXPORT DM_EXPORT
 #endif
+
+/* The software provider can share an archive with native GL.  Hidden
+ * visibility alone does not isolate symbols during static linking. */
+#ifdef OSMESA
+#  define dm_extgl dm_osmesa_dm_extgl
+#  define dm_extgl_impl dm_osmesa_dm_extgl_impl
+#  define dm_gl_borrow_fb dm_osmesa_dm_gl_borrow_fb
+#  define dm_gl_configure dm_osmesa_dm_gl_configure
+#  define dm_gl_create dm_osmesa_dm_gl_create
+#  define dm_gl_data dm_osmesa_dm_gl_data
+#  define dm_gl_context_clear dm_osmesa_dm_gl_context_clear
+#  define dm_gl_initialize dm_osmesa_dm_gl_initialize
+#  define dm_gl_open dm_osmesa_dm_gl_open
+#  define dm_gl_own_fb dm_osmesa_dm_gl_own_fb
+#  define dm_gl_viable dm_osmesa_dm_gl_viable
+#  define drawLine2D dm_osmesa_drawLine2D
+#  define drawLine3D dm_osmesa_drawLine3D
+#  define drawLines3D dm_osmesa_drawLines3D
+#  define gl_beginDList dm_osmesa_gl_beginDList
+#  define gl_bind_texture dm_osmesa_gl_bind_texture
+#  define gl_bound_flag_hook dm_osmesa_gl_bound_flag_hook
+#  define gl_bound_hook dm_osmesa_gl_bound_hook
+#  define gl_capture_buffer dm_osmesa_gl_capture_buffer
+#  define gl_colorchange dm_osmesa_gl_colorchange
+#  define gl_debug dm_osmesa_gl_debug
+#  define gl_debug_hook dm_osmesa_gl_debug_hook
+#  define gl_dlist_cache_clear dm_osmesa_gl_dlist_cache_clear
+#  define gl_debug_print dm_osmesa_gl_debug_print
+#  define gl_draw dm_osmesa_gl_draw
+#  define gl_drawBegin dm_osmesa_gl_drawBegin
+#  define gl_drawDList dm_osmesa_gl_drawDList
+#  define gl_drawEnd dm_osmesa_gl_drawEnd
+#  define gl_drawLine2D dm_osmesa_gl_drawLine2D
+#  define gl_drawLine3D dm_osmesa_gl_drawLine3D
+#  define gl_drawLines3D dm_osmesa_gl_drawLines3D
+#  define gl_drawPoint2D dm_osmesa_gl_drawPoint2D
+#  define gl_drawPoint3D dm_osmesa_gl_drawPoint3D
+#  define gl_drawPoints3D dm_osmesa_gl_drawPoints3D
+#  define gl_drawVList dm_osmesa_gl_drawVList
+#  define gl_drawVList_gl dm_osmesa_gl_drawVList_gl
+#  define gl_drawVListHiddenLine dm_osmesa_gl_drawVListHiddenLine
+#  define gl_draw_data_axes dm_osmesa_gl_draw_data_axes
+#  define gl_draw_display_list dm_osmesa_gl_draw_display_list
+#  define gl_draw_obj dm_osmesa_gl_draw_obj
+#  define gl_endDList dm_osmesa_gl_endDList
+#  define gl_fogHint dm_osmesa_gl_fogHint
+#  define gl_fog_hook dm_osmesa_gl_fog_hook
+#  define gl_fast_drawVList dm_osmesa_gl_fast_drawVList
+#  define gl_freeDLists dm_osmesa_gl_freeDLists
+#  define gl_genDLists dm_osmesa_gl_genDLists
+#  define gl_getBound dm_osmesa_gl_getBound
+#  define gl_getBoundFlag dm_osmesa_gl_getBoundFlag
+#  define gl_getDisplayImage dm_osmesa_gl_getDisplayImage
+#  define gl_write_image dm_osmesa_gl_write_image
+#  define gl_getLight dm_osmesa_gl_getLight
+#  define gl_getTransparency dm_osmesa_gl_getTransparency
+#  define gl_getZBuffer dm_osmesa_gl_getZBuffer
+#  define gl_getZClip dm_osmesa_gl_getZClip
+#  define gl_get_internal dm_osmesa_gl_get_internal
+#  define gl_gradient_bg dm_osmesa_gl_gradient_bg
+#  define gl_hud_begin dm_osmesa_gl_hud_begin
+#  define gl_hud_end dm_osmesa_gl_hud_end
+#  define gl_lighting_hook dm_osmesa_gl_lighting_hook
+#  define gl_loadMatrix dm_osmesa_gl_loadMatrix
+#  define gl_loadPMatrix dm_osmesa_gl_loadPMatrix
+#  define gl_logfile dm_osmesa_gl_logfile
+#  define gl_logfile_hook dm_osmesa_gl_logfile_hook
+#  define gl_osmesa_dm dm_osmesa_gl_osmesa_dm
+#  define gl_popPMatrix dm_osmesa_gl_popPMatrix
+#  define gl_printglmat dm_osmesa_gl_printglmat
+#  define gl_printmat dm_osmesa_gl_printmat
+#  define gl_put_internal dm_osmesa_gl_put_internal
+#  define gl_reshape dm_osmesa_gl_reshape
+#  define gl_setBGColor dm_osmesa_gl_setBGColor
+#  define gl_setBound dm_osmesa_gl_setBound
+#  define gl_setBoundFlag dm_osmesa_gl_setBoundFlag
+#  define gl_setDepthMask dm_osmesa_gl_setDepthMask
+#  define gl_setFGColor dm_osmesa_gl_setFGColor
+#  define gl_setLight dm_osmesa_gl_setLight
+#  define gl_setLineAttr dm_osmesa_gl_setLineAttr
+#  define gl_setTransparency dm_osmesa_gl_setTransparency
+#  define gl_setWinBounds dm_osmesa_gl_setWinBounds
+#  define gl_setZBuffer dm_osmesa_gl_setZBuffer
+#  define gl_setZClip dm_osmesa_gl_setZClip
+#  define gl_text_raster_pos dm_osmesa_gl_text_raster_pos
+#  define gl_texture_cache_clear dm_osmesa_gl_texture_cache_clear
+#  define gl_texture_cache_end_frame dm_osmesa_gl_texture_cache_end_frame
+#  define gl_transparency_hook dm_osmesa_gl_transparency_hook
+#  define gl_vparse dm_osmesa_gl_vparse
+#  define gl_zbuffer_hook dm_osmesa_gl_zbuffer_hook
+#  define gl_zclip_hook dm_osmesa_gl_zclip_hook
+#  define glvars_init dm_osmesa_glvars_init
 #endif
 
 #define CMAP_BASE 40
@@ -90,7 +178,6 @@ struct gl_internal_vars {
     GLdouble faceplate_mat[16];
     GLclampf r1, g1, b1, r2, g2, b2;
 
-    fastf_t default_viewscale;
     double xlim_view;  /* args for glOrtho*/
     double ylim_view;
 
@@ -140,13 +227,42 @@ struct gl_vars {
     struct gl_internal_vars i;
 };
 
+__BEGIN_DECLS
 DMGL_EXPORT extern struct dm dm_extgl;
 
 
 /* For debugging - print specified string, and additional state
  * information depending on dm_debugLevel settings (such as
  * GL_MODELVIEW and GL_PROJECTION matrices) */
-__BEGIN_DECLS
+/* Backend prototypes provide metadata and platform hooks; drawing and lifecycle
+ * always come from extgl. The common layer owns callback data when release is supplied,
+ * including on failure. Borrowed external contexts pass NULL for release. */
+DMGL_EXPORT extern struct dm *dm_gl_open(const struct dm *backend,
+    const struct dm_extgl_context *host, void (*release)(void *),
+    int argc, const char **argv);
+
+/* Native adapters can create platform resources after options are parsed,
+ * then initialize GL. On failure, close the partially initialized manager. */
+DMGL_EXPORT extern struct dm *dm_gl_create(const struct dm *backend,
+    const struct dm_extgl_context *host, void (*release)(void *),
+    int argc, const char **argv, struct bu_vls *init_proc);
+DMGL_EXPORT extern int dm_gl_initialize(struct dm *dmp);
+/* Invalidate resources before replacing a context.  A lost context must not
+ * delete GL names in whichever unrelated context happens to be current. */
+DMGL_EXPORT extern void dm_gl_context_clear(struct dm *dmp, int have_context);
+DMGL_EXPORT extern void gl_dlist_cache_clear(struct dm *dmp, int have_context);
+DMGL_EXPORT extern int dm_gl_configure(struct dm *dmp, int force);
+DMGL_EXPORT extern int dm_gl_viable(const char *display);
+DMGL_EXPORT extern void *dm_gl_data(struct dm *dmp);
+DMGL_EXPORT extern void dm_gl_own_fb(struct dm *dmp);
+DMGL_EXPORT extern int dm_gl_borrow_fb(struct dm *dmp, struct fb *fbp);
+
+DMGL_EXPORT extern void gl_gradient_bg(struct gl_vars *vars);
+DMGL_EXPORT extern void gl_texture_cache_end_frame(struct dm *dmp);
+DMGL_EXPORT extern int gl_capture_buffer(struct dm *dmp, unsigned char **image,
+    int flip, int alpha, GLenum buffer);
+DMGL_EXPORT extern int gl_text_raster_pos(struct dm *dmp, fastf_t x,
+    fastf_t y, int use_aspect);
 DMGL_EXPORT extern void gl_debug_print(struct dm *dmp, const char *title, int lvl);
 
 DMGL_EXPORT extern struct bu_structparse gl_vparse[];
@@ -183,6 +299,7 @@ DMGL_EXPORT extern int gl_endDList(struct dm *dmp);
 DMGL_EXPORT extern int gl_freeDLists(struct dm *dmp, unsigned int list, int range);
 DMGL_EXPORT extern int gl_genDLists(struct dm *dmp, size_t range);
 DMGL_EXPORT extern int gl_getDisplayImage(struct dm *dmp, unsigned char **image, int flip, int alpha);
+DMGL_EXPORT extern int gl_write_image(struct bu_vls *messages, FILE *file, struct dm *dmp);
 DMGL_EXPORT extern int gl_get_internal(struct dm *dmp);
 DMGL_EXPORT extern int gl_loadMatrix(struct dm *dmp, fastf_t *mat, int which_eye);
 DMGL_EXPORT extern int gl_loadPMatrix(struct dm *dmp, const fastf_t *mat);

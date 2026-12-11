@@ -37,6 +37,15 @@
 #include "./include/private.h"
 #include "./null/dm-Null.h"
 
+static void
+dm_view_scale_update(struct dm *dmp, fastf_t view_scale)
+{
+    if (view_scale < 0.0)
+	view_scale = -view_scale;
+    if (view_scale > SMALL_FASTF)
+	dmp->i->dm_view_scale = view_scale;
+}
+
 void *
 dm_interp(struct dm *dmp)
 {
@@ -133,7 +142,7 @@ dm_fogHint(struct dm *dmp, int fastfog)
 int
 dm_share_dlist(struct dm *dmp1, struct dm *dmp2)
 {
-    if (UNLIKELY(!dmp1) || UNLIKELY(!dmp2)) return BRLCAD_ERROR;
+    if (UNLIKELY(!dmp1)) return BRLCAD_ERROR;
 
     if (dmp1->i->dm_share_dlist) {
 	return dmp1->i->dm_share_dlist(dmp1, dmp2);
@@ -634,6 +643,27 @@ dm_set_perspective(struct dm *dmp, fastf_t perspective)
     dmp->i->dm_perspective = perspective;
 }
 
+fastf_t
+dm_get_view_scale(struct dm *dmp)
+{
+    if (UNLIKELY(!dmp)) return 0.0;
+    return dmp->i->dm_view_scale;
+}
+
+void
+dm_set_view_scale(struct dm *dmp, fastf_t view_scale)
+{
+    if (UNLIKELY(!dmp)) return;
+    dm_view_scale_update(dmp, view_scale);
+}
+
+void
+dm_set_vp(struct dm *dmp, const fastf_t *vp)
+{
+    if (UNLIKELY(!dmp || !vp)) return;
+    dm_set_view_scale(dmp, *vp);
+}
+
 int
 dm_get_display_image(struct dm *dmp, unsigned char **image, int flip, int alpha)
 {
@@ -821,13 +851,6 @@ dm_logfile(struct dm *dmp, const char *filename)
     return dmp->i->dm_logfile(dmp, filename);
 }
 
-void
-dm_set_vp(struct dm *dmp, fastf_t *vp)
-{
-    if (UNLIKELY(!dmp)) return;
-    dmp->i->dm_vp = vp;
-}
-
 /* This is the generic "catch-all" hook that is used
  * to run any user supplied callbacks.  If more side
  * effects are needed at the libdm level, a task-specific
@@ -984,6 +1007,7 @@ dm_hash(struct dm *dmp)
     bu_data_hash_update(state, &dmp->i->dm_lineWidth, sizeof(int));
     bu_data_hash_update(state, &dmp->i->dm_lineStyle, sizeof(int));
     bu_data_hash_update(state, &dmp->i->dm_aspect, sizeof(fastf_t));
+    bu_data_hash_update(state, &dmp->i->dm_view_scale, sizeof(fastf_t));
     bu_data_hash_update(state, &dmp->i->dm_bg1, sizeof(unsigned char[3]));
     bu_data_hash_update(state, &dmp->i->dm_bg2, sizeof(unsigned char[3]));
     bu_data_hash_update(state, &dmp->i->dm_fg, sizeof(unsigned char[3]));

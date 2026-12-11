@@ -28,6 +28,8 @@
 #include <stdlib.h>
 #include <stdio.h>
 #include <math.h>
+#include <map>
+#include <mutex>
 #include <string.h>
 #include "vmath.h"
 #include "bu.h"
@@ -40,11 +42,18 @@ extern "C" {
 #include "./include/private.h"
 }
 
-struct swrast_vars_fast {
-    struct bview *v;
-    void *ctx;
-    void *os_b;
-};
+namespace {
+
+/* Scene teardown removes entries before object storage is recycled.  Keeping
+ * the owner here also avoids relying on s_v, which can name another view. */
+std::mutex dlist_mutex;
+std::map<struct bv_scene_obj *, struct dm *> dlist_owners;
+
+void remember_dlist(struct dm *dmp, struct bv_scene_obj *s)
+{
+    std::lock_guard<std::mutex> lock(dlist_mutex);
+    dlist_owners[s] = dmp;
+}
 
 class gl_texture_binding {
 public:
@@ -82,10 +91,15 @@ public:
 
 private:
     struct dm *dm;
-    unsigned char saved_fg[3];
+    unsigned char saved_fg[3] = {};
     fastf_t opacity = 1.0;
     bool bound = false;
 };
+
+} // namespace
+
+#ifdef OSMESA
+#include "OSMesa/osmesa.h"
 
 static int
 gl_swrast_database_wireframe(struct dm *dmp, struct bv_scene_obj *s)
@@ -103,6 +117,8 @@ gl_swrast_database_wireframe(struct dm *dmp, struct bv_scene_obj *s)
     return (s->s_os->s_dmode == 0 || s->s_os->s_dmode == 3);
 }
 
+#endif
+
 static int
 gl_swrast_wireframe_obj(struct dm *dmp, struct bv_scene_obj *s)
 {
@@ -113,12 +129,13 @@ gl_swrast_wireframe_obj(struct dm *dmp, struct bv_scene_obj *s)
     return (s->s_os->s_dmode == 0 || s->s_os->s_dmode == 3);
 }
 
+#ifdef OSMESA
 static inline void
-swrast_put_pixel_rgba(struct swrast_vars_fast *pv, int w, int h, int x, int y, const unsigned char *fg)
+swrast_put_pixel_rgba(unsigned char *buffer, int w, int h, int x, int y, const unsigned char *fg)
 {
-    if (!pv || !pv->os_b || x < 0 || y < 0 || x >= w || y >= h)
+    if (!buffer || x < 0 || y < 0 || x >= w || y >= h)
 	return;
-    unsigned char *pix = ((unsigned char *)pv->os_b) + (((h - 1 - y) * w + x) * 4);
+    unsigned char *pix = buffer + (((h - 1 - y) * w + x) * 4);
     pix[0] = fg[0];
     pix[1] = fg[1];
     pix[2] = fg[2];
@@ -139,7 +156,7 @@ struct swrast_stroke {
  * the minor axis at each step, which gives the butt-capped wide lines X11
  * draws with CapButt. */
 static void
-swrast_draw_line_rgba(struct swrast_vars_fast *pv, int w, int h, int x0, int y0, int x1, int y1, struct swrast_stroke *stroke)
+swrast_draw_line_rgba(unsigned char *buffer, int w, int h, int x0, int y0, int x1, int y1, struct swrast_stroke *stroke)
 {
     int dx = abs(x1 - x0);
     int sx = x0 < x1 ? 1 : -1;
@@ -154,7 +171,7 @@ swrast_draw_line_rgba(struct swrast_vars_fast *pv, int w, int h, int x0, int y0,
     for (;;) {
 	if ((stroke->stipple >> (stroke->stipple_pos++ & DMGL_STIPPLE_BITS_MASK)) & 1) {
 	    for (int o = span_start; o < span_end; o++)
-		swrast_put_pixel_rgba(pv, w, h, x0 + o * span_x, y0 + o * span_y, stroke->fg);
+		swrast_put_pixel_rgba(buffer, w, h, x0 + o * span_x, y0 + o * span_y, stroke->fg);
 	}
 	if (x0 == x1 && y0 == y1)
 	    break;
@@ -260,7 +277,7 @@ swrast_draw_line_1px_in(uint32_t *rows, int w, int h, int x0, int y0, int x1, in
  * costs six multiply-adds and no divide.  Returns BRLCAD_ERROR, having
  * drawn nothing, when the view or stroke needs the general path. */
 static int
-swrast_drawVList_fast_ortho(struct dm *dmp, struct bv_vlist *vp, const fastf_t *m, struct swrast_vars_fast *pv, int w, int h, struct swrast_stroke *stroke)
+swrast_drawVList_fast_ortho(struct dm *dmp, struct bv_vlist *vp, const fastf_t *m, unsigned char *buffer, int w, int h, struct swrast_stroke *stroke)
 {
     if (dmp->i->dm_perspective > 0 || stroke->width != 1)
 	return BRLCAD_ERROR;
@@ -279,7 +296,7 @@ swrast_drawVList_fast_ortho(struct dm *dmp, struct bv_vlist *vp, const fastf_t *
     unsigned char rgba[4] = {fg[0], fg[1], fg[2], 255};
     uint32_t color;
     memcpy(&color, rgba, sizeof(color));
-    uint32_t *rows = (uint32_t *)pv->os_b;
+    uint32_t *rows = (uint32_t *)buffer;
 
     int lx = 0, ly = 0;
     int have_lpnt = 0;
@@ -313,7 +330,7 @@ swrast_drawVList_fast_ortho(struct dm *dmp, struct bv_vlist *vp, const fastf_t *
 		(unsigned)x1 < (unsigned)w && (unsigned)y1 < (unsigned)h) {
 		swrast_draw_line_1px_in(rows, w, h, x0, y0, x1, y1, color, stroke);
 	    } else if (clip_line_to_win(&x0, &y0, &x1, &y1, w, h)) {
-		swrast_draw_line_rgba(pv, w, h, x0, y0, x1, y1, stroke);
+		swrast_draw_line_rgba(buffer, w, h, x0, y0, x1, y1, stroke);
 	    }
 	}
     }
@@ -326,14 +343,16 @@ swrast_drawVList_fast(struct dm *dmp, struct bv_vlist *vp, const fastf_t *model2
     if (!dmp || !vp || !model2view)
 	return BRLCAD_ERROR;
 
-    struct swrast_vars_fast *pv = (struct swrast_vars_fast *)dmp->i->dm_vars.priv_vars;
-    if (!pv || !pv->os_b)
+    void *pixels = NULL;
+    GLint w = 0, h = 0, format = 0;
+    if (!OSMesaGetColorBuffer(OSMesaGetCurrentContext(), &w, &h,
+	    &format, &pixels) || format != GL_RGBA || !pixels ||
+	w != dm_get_width(dmp) || h != dm_get_height(dmp))
 	return BRLCAD_ERROR;
 
-    int w = dmp->i->dm_width;
-    int h = dmp->i->dm_height;
-    if (w <= 0 || h <= 0)
-	return BRLCAD_ERROR;
+    /* Complete queued GL work before writing directly into the color buffer. */
+    glFinish();
+    auto *buffer = static_cast<unsigned char *>(pixels);
 
     {
 	struct swrast_stroke ostroke;
@@ -341,7 +360,7 @@ swrast_drawVList_fast(struct dm *dmp, struct bv_vlist *vp, const fastf_t *model2
 	ostroke.stipple = (dmp->i->dm_lineStyle == DM_DASHED_LINE) ? DMGL_DASHED_LINE_STIPPLE : DMGL_SOLID_LINE_STIPPLE;
 	ostroke.stipple_pos = 0;
 	ostroke.width = (dmp->i->dm_lineWidth > 1) ? dmp->i->dm_lineWidth : 1;
-	if (swrast_drawVList_fast_ortho(dmp, vp, model2view, pv, w, h, &ostroke) == BRLCAD_OK)
+	if (swrast_drawVList_fast_ortho(dmp, vp, model2view, buffer, w, h, &ostroke) == BRLCAD_OK)
 	    return BRLCAD_OK;
     }
 
@@ -433,7 +452,7 @@ swrast_drawVList_fast(struct dm *dmp, struct bv_vlist *vp, const fastf_t *model2
 		    int x1 = GED_TO_Xx(dmp, pnt[0]);
 		    int y1 = GED_TO_Xy(dmp, pnt[1]);
 		    if (clip_line_to_win(&x0, &y0, &x1, &y1, w, h)) {
-			swrast_draw_line_rgba(pv, w, h, x0, y0, x1, y1, &stroke);
+			swrast_draw_line_rgba(buffer, w, h, x0, y0, x1, y1, &stroke);
 		    }
 		    VMOVE(lpnt, pnt);
 		    continue;
@@ -450,8 +469,8 @@ swrast_drawVList_fast(struct dm *dmp, struct bv_vlist *vp, const fastf_t *model2
 static const fastf_t *
 swrast_view_model2view(struct dm *dmp)
 {
-    struct swrast_vars_fast *pv = (struct swrast_vars_fast *)dmp->i->dm_vars.priv_vars;
-    return (pv && pv->v) ? pv->v->gv_model2view : NULL;
+    auto *view = static_cast<struct bview *>(dm_get_ctx(dmp));
+    return view ? view->gv_model2view : NULL;
 }
 
 static bool
@@ -489,30 +508,52 @@ gl_fast_drawVList(struct dm *dmp, struct bv_vlist *vp)
     return swrast_drawVList_fast(dmp, vp, mvars->loaded_mat);
 }
 
+#endif
+
+extern "C" void
+gl_dlist_cache_clear(struct dm *dmp, int have_context)
+{
+    std::lock_guard<std::mutex> lock(dlist_mutex);
+    for (auto entry = dlist_owners.begin(); entry != dlist_owners.end();) {
+	if (entry->second != dmp) {
+	    ++entry;
+	    continue;
+	}
+	struct bv_scene_obj *s = entry->first;
+	if (have_context && s->s_dlist)
+	    glDeleteLists(s->s_dlist, 1);
+	s->s_dlist = 0;
+	s->s_dlist_stale = 1;
+	s->s_dlist_free_callback = NULL;
+	entry = dlist_owners.erase(entry);
+    }
+}
+
 static void
 dlist_free_callback(struct bv_scene_obj *s)
 {
     if (!s)
 	return;
     for (size_t i = 0; i < BU_PTBL_LEN(&s->children); i++) {
-	struct bv_scene_group *cg = (struct bv_scene_group *)BU_PTBL_GET(&s->children, i);
-	dlist_free_callback(cg);
+	auto *child = (struct bv_scene_obj *)BU_PTBL_GET(&s->children, i);
+	dlist_free_callback(child);
     }
-    if (s->s_dlist) {
-	struct dm *dmp = s->s_v ? (struct dm *)s->s_v->dmp : NULL;
-	if (dmp && dm_make_current(dmp) == BRLCAD_OK)
-	    glDeleteLists(s->s_dlist, 1);
-	s->s_dlist = 0;
+    struct dm *owner = NULL;
+    {
+	std::lock_guard<std::mutex> lock(dlist_mutex);
+	auto entry = dlist_owners.find(s);
+	if (entry != dlist_owners.end()) {
+	    owner = entry->second;
+	    dlist_owners.erase(entry);
+	}
     }
+    if (s->s_dlist && owner && dm_make_current(owner) == BRLCAD_OK)
+	glDeleteLists(s->s_dlist, 1);
+    s->s_dlist = 0;
     s->s_dlist_stale = 0;
     s->s_dlist_mode = 0;
 }
 
-// TODO - We can't currently use display lists for really large meshes, as we
-// won't be able to hold both the original data and the compiled display list
-// in memory at the same time.  For that scenario, we would first need to break
-// down the big mesh into smaller pieces as in the earlier LoD experiments in
-// order to keep using display lists...
 static void
 gl_mesh_triangles(struct bv_mesh_lod *lod, bool shaded)
 {
@@ -649,6 +690,7 @@ gl_draw_tri(struct dm *dmp, struct bv_mesh_lod *lod)
 	    s->s_dlist_mode = mode;
 	    s->s_dlist_stale = 0;
 	    s->s_dlist_free_callback = &dlist_free_callback;
+	    remember_dlist(dmp, s);
 	    if (size_est > (size_t)avail_mem / 100)
 		bv_mesh_lod_memshrink(s);
 	    dm_fire_dlist_sensors(dmp);
@@ -728,6 +770,11 @@ gl_csg_lod(struct dm *dmp, struct bv_scene_obj *s)
 	}
     }
 
+    /* Large cached vlists may have released their CPU copy.  Context
+     * replacement needs the producer to regenerate it before recompiling. */
+    if (BU_LIST_IS_EMPTY(&s->s_vlist) && s->s_update_callback)
+	s->s_update_callback(s, s->s_v, 1);
+
     // Figure out if we need a new dlist (and if so whether this vlist is a
     // candidate.)  OpenGL Display Lists are faster than immediate drawing when
     // we can use them, but they require more memory usage while they are being
@@ -742,6 +789,7 @@ gl_csg_lod(struct dm *dmp, struct bv_scene_obj *s)
 	s->s_dlist_mode = mode;
 	bu_log("gen_dlist: %d\n", s->s_dlist);
 	s->s_dlist_free_callback = &dlist_free_callback;
+	remember_dlist(dmp, s);
 	glNewList(s->s_dlist, GL_COMPILE);
     } else {
 	bu_log("Not using dlist\n");
@@ -867,11 +915,13 @@ int gl_draw_obj(struct dm *dmp, struct bv_scene_obj *s)
 		glColor3ub((GLubyte)fg[0], (GLubyte)fg[1], (GLubyte)fg[2]);
 		restoreLighting = 1;
 	    }
+#ifdef OSMESA
 	    if (gl_swrast_database_wireframe(dmp, s) && swrast_drawVList_fast(dmp, (struct bv_vlist *)&s->s_vlist, swrast_view_model2view(dmp)) == BRLCAD_OK) {
 		if (restoreLighting)
 		    glEnable(GL_LIGHTING);
 		return BRLCAD_OK;
 	    }
+#endif
 	    glGetIntegerv(GL_SHADE_MODEL, &originalShadeModel);
 	    if (originalShadeModel != GL_FLAT) {
 		glShadeModel(GL_FLAT);

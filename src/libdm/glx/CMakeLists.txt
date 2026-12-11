@@ -20,32 +20,24 @@ if(BRLCAD_ENABLE_X11 AND BRLCAD_ENABLE_TK AND BRLCAD_ENABLE_OPENGL AND OGL_PROVI
 
   if(TCL_FOUND AND TK_FOUND)
 
-    # Since ogl uses an X11 OpenGL and that may differ from the overall standard
-    # system OpenGL in use, build in the libdmgl logic rather than risking
-    # conflicting OpenGL linkages.
-    set(OGL_SRCS ${OGL_SRCS} ../dm-gl.c)
-
-    include_directories(
-      ${CMAKE_CURRENT_SOURCE_DIR}
-      ${CMAKE_CURRENT_SOURCE_DIR}/..
-      ${BRLCAD_BINARY_DIR}/include
-      ${BRLCAD_SOURCE_DIR}/include
-      ${BU_INCLUDE_DIRS}
-      SYSTEM
-      ${PNG_INCLUDE_DIRS}
-      ${BRLCAD_X11_INCLUDE_DIRS}
-      ${TCL_INCLUDE_PATH}
-      ${TK_INCLUDE_PATH}
-    )
-
-    set_property(SOURCE dm-ogl.c APPEND PROPERTY COMPILE_DEFINITIONS FB_USE_INTERNAL_API)
-    set_property(SOURCE if_ogl.c APPEND PROPERTY COMPILE_DEFINITIONS FB_USE_INTERNAL_API)
+    set(OGL_PLUGIN_ARGS)
+    set(OGL_DEFINITIONS HAVE_GL_GLX_H FB_USE_INTERNAL_API)
+    if(NOT "${OGL_PROVIDER_TARGETS}" STREQUAL "${OPENGL_TARGETS}")
+      # A different provider needs its own renderer and shared-library isolation.
+      list(APPEND OGL_SRCS ${DM_GL_IMPLEMENTATION_SRCS})
+      list(APPEND OGL_PLUGIN_ARGS PLUGIN_ONLY)
+      list(APPEND OGL_DEFINITIONS DMGL_LOCAL_IMPLEMENTATION)
+    endif()
 
     dm_plugin_library(dm-ogl
       ${OGL_SRCS}
-      PLUGIN_ONLY
-      LIBS libdm libbu ${OGL_X11_LIBRARIES} ${TCL_LIBRARY} ${TK_LIBRARY} PNG::PNG ${OGL_PROVIDER_TARGETS}
-      DEFINITIONS HAVE_GL_GLX_H
+      ${OGL_PLUGIN_ARGS}
+      BACKEND dm_ogl
+      FRAMEBUFFER ogl_interface
+      INCLUDES ${CMAKE_CURRENT_SOURCE_DIR}
+      SYSTEM_INCLUDES ${BRLCAD_X11_INCLUDE_DIRS} ${TCL_INCLUDE_PATH} ${TK_INCLUDE_PATH}
+      LIBS libdm libbu ${OGL_X11_LIBRARIES} ${TCL_LIBRARY} ${TK_LIBRARY} ${OGL_PROVIDER_TARGETS}
+      DEFINITIONS ${OGL_DEFINITIONS}
     )
 
     brlcad_addexec(dm_ogl_probe "${OGL_PROBE_SRCS}" "libbu;${OGL_X11_LIBRARIES};${OGL_PROVIDER_TARGETS}")

@@ -1,7 +1,7 @@
-/*                     Q T G L W I N . H
+/*                       F B _ W I N D O W . H
  * BRL-CAD
  *
- * Copyright (c) 2014-2026 United States Government as represented by
+ * Copyright (c) 2026 United States Government as represented by
  * the U.S. Army Research Laboratory.
  *
  * This library is free software; you can redistribute it and/or
@@ -17,37 +17,31 @@
  * License along with this file; see the file named COPYING for more
  * information.
  */
-/** @file main_window.h
- *
- * Defines the toplevel window for a stand-alone QgGL dm.
- *
+/** @file include/fb_window.h
+ * Backend access to registered standalone window providers.
  */
+#ifndef DM_PRIVATE_FB_WINDOW_H
+#define DM_PRIVATE_FB_WINDOW_H
+#include "common.h"
+#include "dm/fb_window.h"
 
-#ifndef QTGLWIN_H
-#define QTGLWIN_H
-
-#include <QMainWindow>
-#include "dm.h"
-#include "qtcad/QgGL.h"
-
-class QgGLWin : public QMainWindow
-{
-    Q_OBJECT
-    public:
-	QgGLWin(struct fb *fbp);
-	QgGL *canvas = NULL;
-};
-
-#endif /* QTGLWIN_H */
+__BEGIN_DECLS
+struct fb_window;
+DM_EXPORT struct fb_window *fb_window_open(const char *backend, struct fb *fbp, int width, int height);
+DM_EXPORT struct dm *fb_window_dm(struct fb_window *window);
+DM_EXPORT void fb_window_update(struct fb_window *window);
+DM_EXPORT int fb_window_poll(struct fb_window *window);
+DM_EXPORT int fb_window_close(struct fb_window *window);
+DM_EXPORT void fb_window_free(struct fb_window *window);
+__END_DECLS
+#endif /* DM_PRIVATE_FB_WINDOW_H */
 
 /*
  * Local Variables:
- * mode: C++
+ * mode: C
  * tab-width: 8
- * c-basic-offset: 4
  * indent-tabs-mode: t
  * c-file-style: "stroustrup"
  * End:
  * ex: shiftwidth=4 tabstop=8
  */
-

@@ -843,14 +843,14 @@ void
 dm_draw_objs(struct bview *v, void (*dm_draw_custom)(struct bview *, void *), void *u_data)
 {
     bv_log(3, "libdm:dm_draw_objs");
-    if (dm_draw_custom) {
-	(*dm_draw_custom)(v, u_data);
-	return;
-    }
-
     struct dm *dmp = (struct dm *)v->dmp;
     if (!dmp) {
 	bu_log("Warning - dm_draw_objs called when view has no associated display manager\n");
+	return;
+    }
+    dm_set_view_scale(dmp, v->gv_scale);
+    if (dm_draw_custom) {
+	(*dm_draw_custom)(v, u_data);
 	return;
     }
 

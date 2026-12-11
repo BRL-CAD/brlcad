@@ -696,9 +696,10 @@ endif(MSVC)
 brlcad_check_linker_flag(C "LINKER:--no-undefined" BRLCAD_LINKER_NO_UNDEFINED_C_FLAG_FOUND)
 brlcad_check_linker_flag(CXX "LINKER:--no-undefined" BRLCAD_LINKER_NO_UNDEFINED_CXX_FLAG_FOUND)
 if(BRLCAD_LINKER_NO_UNDEFINED_C_FLAG_FOUND AND BRLCAD_LINKER_NO_UNDEFINED_CXX_FLAG_FOUND
-   AND NOT BRLCAD_ENABLE_ADDRESS_SANITIZER)
+   AND NOT MSVC AND NOT BRLCAD_ENABLE_ADDRESS_SANITIZER)
   set(BRLCAD_LINKER_NO_UNDEFINED_FLAG "LINKER:--no-undefined" CACHE STRING "Linker flag requiring resolved shared library symbols" FORCE)
 else()
+  # MSVC can report success while ignoring this option with LNK4044.
   # Clang links the AddressSanitizer runtime into executables, leaving its
   # shared-library instrumentation symbols unresolved until then.
   set(BRLCAD_LINKER_NO_UNDEFINED_FLAG "" CACHE STRING "Linker flag requiring resolved shared library symbols" FORCE)
@@ -3460,6 +3461,7 @@ set(
   "${BRLCAD_CMAKE_DIR}/FindMMESH.cmake"
   "${BRLCAD_CMAKE_DIR}/FindNETPBM.cmake"
   "${BRLCAD_CMAKE_DIR}/FindOPENNURBS.cmake"
+  "${BRLCAD_CMAKE_DIR}/FindOSMESA.cmake"
   "${BRLCAD_CMAKE_DIR}/FindPNG.cmake"
   "${BRLCAD_CMAKE_DIR}/FindREGEX.cmake"
   "${BRLCAD_CMAKE_DIR}/FindTCL.cmake"
@@ -3475,6 +3477,10 @@ foreach(_brlcad_dep ZLIB LMDB MANIFOLD MMESH REGEX PNG NETPBM OPENNURBS)
 endforeach()
 
 set(BRLCAD_FIND_DEP_JPEG "find_dependency(JPEG)")
+set(BRLCAD_FIND_DEP_OSMESA "")
+if(TARGET libdm AND LIBDM_STATIC_CORE)
+  set(BRLCAD_FIND_DEP_OSMESA "find_dependency(OSMESA MODULE)")
+endif()
 
 set(BRLCAD_HAVE_TCL FALSE)
 if(BRLCAD_ENABLE_TCL)

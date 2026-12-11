@@ -40,10 +40,10 @@ extern "C" {
 
 #include "include/private.h"
 
-#define VIEWFACTOR (1.0 / (*dmp->i->dm_vp))
-
 struct extgl_vars {
     struct dm_extgl_context host;
+    void (*release)(void *data);
+    struct fb *owned_fb;
 };
 
 static int
@@ -59,8 +59,8 @@ extgl_make_current(struct dm *dmp)
     return BRLCAD_OK;
 }
 
-static int
-extgl_configure_win(struct dm *dmp, int UNUSED(force))
+extern "C" int
+dm_gl_configure(struct dm *dmp, int UNUSED(force))
 {
     struct extgl_vars *vars =
 	(struct extgl_vars *)dmp->i->dm_vars.priv_vars;
@@ -76,6 +76,8 @@ extgl_configure_win(struct dm *dmp, int UNUSED(force))
     if (extgl_make_current(dmp) != BRLCAD_OK)
 	return BRLCAD_ERROR;
 
+    /* Hosts may already have updated dm_width/height; configure the actual
+     * viewport and attached framebuffer independently of those fields. */
     int result = gl_reshape(dmp, width, height);
     if (result == BRLCAD_OK && dmp->i->fbp &&
 	(fb_getwidth(dmp->i->fbp) != width ||
@@ -184,6 +186,7 @@ extgl_open_fb(struct dm *dmp)
     if (!dmp->i->fbp)
 	return BRLCAD_ERROR;
     dmp->i->fbp->i->dmp = dmp;
+    ((struct extgl_vars *)dmp->i->dm_vars.priv_vars)->owned_fb = dmp->i->fbp;
     return BRLCAD_OK;
 }
 
@@ -196,55 +199,42 @@ extgl_get_display_image(struct dm *dmp, unsigned char **image, int flip,
     if (!image)
 	return BRLCAD_ERROR;
     *image = NULL;
-    if (extgl_make_current(dmp) != BRLCAD_OK)
-	return BRLCAD_ERROR;
     if (vars && vars->host.get_display_image)
 	return vars->host.get_display_image(vars->host.data, image, flip, alpha) == 0
 	    ? BRLCAD_OK : BRLCAD_ERROR;
-    GLint draw_buffer, read_buffer;
-    glGetIntegerv(GL_DRAW_BUFFER, &draw_buffer);
-    glGetIntegerv(GL_READ_BUFFER, &read_buffer);
-    const int width = dm_get_width(dmp);
-    const int height = dm_get_height(dmp);
-    const size_t channels = alpha ? 4 : 3;
-    if (draw_buffer == GL_NONE || width <= 0 || height <= 0 ||
-	(size_t)width > SIZE_MAX / (size_t)height / channels)
+    if (extgl_make_current(dmp) != BRLCAD_OK)
 	return BRLCAD_ERROR;
-
-    *image = (unsigned char *)bu_malloc((size_t)width * height * channels, "extgl image");
-    glPushClientAttrib(GL_CLIENT_PIXEL_STORE_BIT);
-    glReadBuffer(draw_buffer);
-    glPixelStorei(GL_PACK_ALIGNMENT, 1);
-    glPixelStorei(GL_PACK_ROW_LENGTH, 0);
-    glPixelStorei(GL_PACK_SKIP_PIXELS, 0);
-    glPixelStorei(GL_PACK_SKIP_ROWS, 0);
-    glReadPixels(0, 0, width, height, alpha ? GL_RGBA : GL_RGB, GL_UNSIGNED_BYTE, *image);
-    glReadBuffer(read_buffer);
-    glPopClientAttrib();
-    if (flip)
-	flip_display_image_vertically(*image, width, height, alpha);
-    return BRLCAD_OK;
+    GLint draw_buffer;
+    glGetIntegerv(GL_DRAW_BUFFER, &draw_buffer);
+    return gl_capture_buffer(dmp, image, flip, alpha, draw_buffer);
 }
 
 static int
 extgl_draw_string_2d(struct dm *dmp, const char *text, fastf_t x, fastf_t y,
-	int size, int use_aspect)
+	int UNUSED(size), int use_aspect)
 {
     struct extgl_vars *vars =
 	(struct extgl_vars *)dmp->i->dm_vars.priv_vars;
     if (!vars || !vars->host.draw_string || !text)
 	return BRLCAD_ERROR;
 
-    glRasterPos2f((GLfloat)x,
-	(GLfloat)(use_aspect ? y * dmp->i->dm_aspect : y));
-    int font_size = size > 0 ? size : dm_get_fontsize(dmp);
-    return vars->host.draw_string(vars->host.data, text, font_size) == 0
+    glPushAttrib(GL_CURRENT_BIT);
+    if (!gl_text_raster_pos(dmp, x, y, use_aspect)) {
+	glPopAttrib();
+	return BRLCAD_OK;
+    }
+    /* Legacy callers pass font selectors such as 1.  GL backends use
+     * the display manager's configured font size. */
+    const int font_size = dm_get_fontsize(dmp);
+    int result = vars->host.draw_string(vars->host.data, text, font_size) == 0
 	? BRLCAD_OK : BRLCAD_ERROR;
+    glPopAttrib();
+    return result;
 }
 
 static int
 extgl_string_2d_bbox(struct dm *dmp, vect2d_t *bmin, vect2d_t *bmax,
-	const char *text, fastf_t x, fastf_t y, int size, int use_aspect)
+	const char *text, fastf_t x, fastf_t y, int UNUSED(size), int use_aspect)
 {
     struct extgl_vars *vars =
 	(struct extgl_vars *)dmp->i->dm_vars.priv_vars;
@@ -253,7 +243,7 @@ extgl_string_2d_bbox(struct dm *dmp, vect2d_t *bmin, vect2d_t *bmax,
     if (!vars || !vars->host.string_bbox || !text)
 	return BRLCAD_ERROR;
 
-    int font_size = size > 0 ? size : dm_get_fontsize(dmp);
+    const int font_size = dm_get_fontsize(dmp);
     if (vars->host.string_bbox(vars->host.data, text, font_size, &width,
 	    &height) != 0)
 	return BRLCAD_ERROR;
@@ -273,28 +263,31 @@ extgl_close(struct dm *dmp)
 {
     if (!dmp)
 	return BRLCAD_OK;
-    if (extgl_make_current(dmp) == BRLCAD_OK) {
-	gl_texture_cache_clear(dmp, 1);
-	GLint matrix_mode;
-	glGetIntegerv(GL_MATRIX_MODE, &matrix_mode);
-	(void)gl_hud_end(dmp);
-	glMatrixMode(matrix_mode);
+    dm_gl_context_clear(dmp, extgl_make_current(dmp) == BRLCAD_OK);
+    struct extgl_vars *vars = (struct extgl_vars *)dmp->i->dm_vars.priv_vars;
+    if (dmp->i->fbp == vars->owned_fb) {
+	if (dm_close_fb(dmp) != BRLCAD_OK)
+	    return BRLCAD_ERROR;
+    } else if (dmp->i->fbp) {
+	/* A framebuffer attached by the host retains its independent lifetime. */
+	dmp->i->fbp->i->dmp = NULL;
+	dmp->i->fbp = NULL;
     }
-    if (dm_close_fb(dmp) != BRLCAD_OK)
-	return BRLCAD_ERROR;
     (void)gl_put_internal(dmp);
     bu_vls_free(&dmp->i->dm_pathName);
     bu_vls_free(&dmp->i->dm_tkName);
     bu_vls_free(&dmp->i->dm_dName);
     bu_vls_free(&dmp->i->dm_log);
-    bu_free(dmp->i->dm_vars.priv_vars, "extgl_close: extgl_vars");
+    if (vars->release)
+	vars->release(vars->host.data);
+    bu_free(vars, "extgl_close: extgl_vars");
     BU_PUT(dmp->i, struct dm_impl);
     BU_PUT(dmp, struct dm);
     return BRLCAD_OK;
 }
 
-static int
-extgl_viable(const char *UNUSED(display))
+extern "C" int
+dm_gl_viable(const char *UNUSED(display))
 {
     return 1;
 }
@@ -320,10 +313,9 @@ extgl_internal_var(struct bu_vls *UNUSED(result), struct dm *UNUSED(dmp),
 }
 
 static int
-extgl_write_image(struct bu_vls *UNUSED(messages), FILE *UNUSED(file),
-	struct dm *UNUSED(dmp))
+extgl_write_image(struct bu_vls *messages, FILE *file, struct dm *dmp)
 {
-    return BRLCAD_ERROR;
+    return gl_write_image(messages, file, dmp);
 }
 
 static int
@@ -333,21 +325,24 @@ extgl_event_cmp(struct dm *UNUSED(dmp), dm_event_t UNUSED(type),
     return 0;
 }
 
-static struct dm *
-extgl_open(void *context, void *UNUSED(interp), int argc, const char **argv)
+extern "C" struct dm *
+dm_gl_create(const struct dm *backend, const struct dm_extgl_context *host,
+    void (*release)(void *), int argc, const char **argv, struct bu_vls *init_proc)
 {
     static int count = 0;
-    struct dm_extgl_context *host = (struct dm_extgl_context *)context;
-    struct bu_vls init_proc = BU_VLS_INIT_ZERO;
+    struct bu_vls local_init = BU_VLS_INIT_ZERO;
+    struct bu_vls *parsed_init = init_proc ? init_proc : &local_init;
     struct dm *dmp = NULL;
     struct dm_impl *impl = NULL;
     struct gl_vars *glvars = NULL;
     struct extgl_vars *vars = NULL;
-    GLfloat background[4] = {0.0, 0.0, 0.0, 0.0};
 
-    if (!host || host->api_version != DM_EXTGL_API || !host->make_current ||
-	!host->get_framebuffer_size)
+    if (!backend || !backend->i || !host || host->api_version != DM_EXTGL_API ||
+	!host->make_current || !host->get_framebuffer_size) {
+	if (release && host)
+	    release(host->data);
 	return DM_NULL;
+    }
 
     BU_GET(dmp, struct dm);
     dmp->magic = DM_MAGIC;
@@ -355,6 +350,25 @@ extgl_open(void *context, void *UNUSED(interp), int argc, const char **argv)
 
     BU_GET(impl, struct dm_impl);
     *impl = *dm_extgl.i;
+    const struct dm_impl *platform = backend->i;
+    impl->dm_open = platform->dm_open;
+    impl->dm_name = platform->dm_name;
+    impl->dm_lname = platform->dm_lname;
+    impl->graphics_system = platform->graphics_system;
+    impl->dm_graphical = platform->dm_graphical;
+    impl->dm_top = platform->dm_top;
+    impl->dm_stereo = platform->dm_stereo;
+#define DM_GL_PLATFORM_HOOK(member) if (platform->member) impl->member = platform->member
+    DM_GL_PLATFORM_HOOK(dm_viable);
+    DM_GL_PLATFORM_HOOK(dm_configureWin);
+    DM_GL_PLATFORM_HOOK(dm_doevent);
+    DM_GL_PLATFORM_HOOK(dm_openFb);
+    DM_GL_PLATFORM_HOOK(dm_geometry_request);
+    DM_GL_PLATFORM_HOOK(dm_internal_var);
+    DM_GL_PLATFORM_HOOK(dm_write_image);
+    DM_GL_PLATFORM_HOOK(dm_event_cmp);
+    DM_GL_PLATFORM_HOOK(dm_share_dlist);
+#undef DM_GL_PLATFORM_HOOK
     dmp->i = impl;
 
     dmp->i->dm_lineWidth = 1;
@@ -364,23 +378,23 @@ extgl_open(void *context, void *UNUSED(interp), int argc, const char **argv)
 
     BU_ALLOC(vars, struct extgl_vars);
     vars->host = *host;
+    vars->release = release;
     dmp->i->dm_vars.priv_vars = vars;
     dmp->i->dm_ctx = host->data;
 
     dmp->i->dm_get_internal(dmp);
     glvars = (struct gl_vars *)dmp->i->m_vars;
     glvars_init(dmp);
-    dmp->i->dm_vp = &glvars->i.default_viewscale;
 
     bu_vls_init(&dmp->i->dm_pathName);
     bu_vls_init(&dmp->i->dm_tkName);
     bu_vls_init(&dmp->i->dm_dName);
 
     if (argc > 1 && argv)
-	dm_processOptions(dmp, &init_proc, argc - 1, argv + 1);
-    bu_vls_free(&init_proc);
+	dm_processOptions(dmp, parsed_init, argc - 1, argv + 1);
+    bu_vls_free(&local_init);
     if (bu_vls_strlen(&dmp->i->dm_pathName) == 0)
-	bu_vls_printf(&dmp->i->dm_pathName, ".dm_extgl%d", count++);
+	bu_vls_printf(&dmp->i->dm_pathName, ".dm_%s%d", dm_get_name(backend), count++);
 
     dmp->i->dm_aspect = 1.0;
     dmp->i->dm_fontsize = 20;
@@ -396,21 +410,78 @@ extgl_open(void *context, void *UNUSED(interp), int argc, const char **argv)
     glvars->bound = 1.0;
     glvars->boundFlag = 1;
 
-    if (extgl_make_current(dmp) != BRLCAD_OK ||
-	extgl_configure_win(dmp, 1) != BRLCAD_OK) {
-	(void)extgl_close(dmp);
-	return DM_NULL;
-    }
+    return dmp;
+}
 
-    gl_setBGColor(dmp, 0, 0, 0, 0, 0, 0);
+extern "C" void *
+dm_gl_data(struct dm *dmp)
+{
+    auto *vars = static_cast<struct extgl_vars *>(dmp->i->dm_vars.priv_vars);
+    return vars->host.data;
+}
+
+extern "C" void
+dm_gl_own_fb(struct dm *dmp)
+{
+    auto *vars = static_cast<struct extgl_vars *>(dmp->i->dm_vars.priv_vars);
+    vars->owned_fb = dmp->i->fbp;
+}
+
+extern "C" int
+dm_gl_borrow_fb(struct dm *dmp, struct fb *fbp)
+{
+    auto *vars = static_cast<struct extgl_vars *>(dmp->i->dm_vars.priv_vars);
+    struct fb *previous = dmp->i->fbp;
+    if (previous != fbp) {
+	if (previous && previous == vars->owned_fb) {
+	    if (dm_close_fb(dmp) != BRLCAD_OK)
+		return BRLCAD_ERROR;
+	} else if (previous) {
+	    previous->i->dmp = NULL;
+	}
+	vars->owned_fb = NULL;
+    }
+    dmp->i->fbp = fbp;
+    if (fbp)
+	fbp->i->dmp = dmp;
+    return BRLCAD_OK;
+}
+
+extern "C" void
+dm_gl_context_clear(struct dm *dmp, int have_context)
+{
+    gl_dlist_cache_clear(dmp, have_context);
+    gl_texture_cache_clear(dmp, have_context);
+    auto *glvars = static_cast<struct gl_vars *>(dmp->i->m_vars);
+    if (have_context) {
+	GLint mode;
+	glGetIntegerv(GL_MATRIX_MODE, &mode);
+	gl_hud_end(dmp);
+	glMatrixMode(mode);
+    }
+    glvars->i.faceFlag = 0;
+    dm_set_dirty(dmp, 1);
+}
+
+extern "C" int
+dm_gl_initialize(struct dm *dmp)
+{
+    auto *glvars = static_cast<struct gl_vars *>(dmp->i->m_vars);
+    const GLfloat background[4] = {0.0, 0.0, 0.0, 0.0};
+    if (dm_make_current(dmp) != BRLCAD_OK ||
+	dm_configure_win(dmp, 1) != BRLCAD_OK ||
+	gl_setBGColor(dmp, dmp->i->dm_bg1[0], dmp->i->dm_bg1[1],
+	    dmp->i->dm_bg1[2], dmp->i->dm_bg2[0], dmp->i->dm_bg2[1],
+	    dmp->i->dm_bg2[2]) != BRLCAD_OK)
+	return BRLCAD_ERROR;
     glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
-    glLineStipple(1, 0xCF33);
+    glLineStipple(1, DMGL_DASHED_LINE_STIPPLE);
     glDisable(GL_LINE_STIPPLE);
     glFogi(GL_FOG_MODE, GL_LINEAR);
     glFogf(GL_FOG_START, 0.0);
     glFogf(GL_FOG_END, 2.0);
     glFogfv(GL_FOG_COLOR, background);
-    glFogf(GL_FOG_DENSITY, VIEWFACTOR);
+    glFogf(GL_FOG_DENSITY, 1.0 / dm_get_view_scale(dmp));
 
     glMatrixMode(GL_PROJECTION);
     glLoadIdentity();
@@ -426,13 +497,32 @@ extgl_open(void *context, void *UNUSED(interp), int argc, const char **argv)
     gl_setZBuffer(dmp, glvars->zbuffer_on);
     gl_setLight(dmp, glvars->lighting_on);
 
+    return BRLCAD_OK;
+}
+
+extern "C" struct dm *
+dm_gl_open(const struct dm *backend, const struct dm_extgl_context *host,
+    void (*release)(void *), int argc, const char **argv)
+{
+    struct dm *dmp = dm_gl_create(backend, host, release, argc, argv, NULL);
+    if (dmp && dm_gl_initialize(dmp) != BRLCAD_OK) {
+	dm_close(dmp);
+	return DM_NULL;
+    }
     return dmp;
+}
+
+static struct dm *
+extgl_open(void *context, void *UNUSED(interp), int argc, const char **argv)
+{
+    return dm_gl_open(&dm_extgl, (const struct dm_extgl_context *)context,
+	NULL, argc, argv);
 }
 
 struct dm_impl dm_extgl_impl = {
     extgl_open,
     extgl_close,
-    extgl_viable,
+    dm_gl_viable,
     gl_drawBegin,
     gl_drawEnd,
     gl_hud_begin,
@@ -456,7 +546,7 @@ struct dm_impl dm_extgl_impl = {
     gl_setFGColor,
     gl_setBGColor,
     gl_setLineAttr,
-    extgl_configure_win,
+    dm_gl_configure,
     gl_setWinBounds,
     gl_setLight,
     gl_getLight,

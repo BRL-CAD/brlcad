@@ -17,15 +17,17 @@ Built-in backends
 -----------------
 
 LIBDM_STATIC_CORE defaults to ON. When their dependencies are enabled, the
-X, plot, ps, and txt display backends are compiled into libdm. The X framebuffer
-is included with its display backend. This applies to shared, static, and
-aggregate library builds. Set LIBDM_STATIC_CORE=OFF to build these backends as
-shared plugins instead. OpenGL backends remain shared plugins in either mode.
+X, plot, ps, txt, extgl, qtgl, swrast, tkswrast, and wgl display backends are
+compiled into libdm. The ogl backend is included when it uses the same GL
+provider as the native implementation. Their corresponding framebuffers are
+included as well. This
+applies to shared, static, and aggregate builds. Set LIBDM_STATIC_CORE=OFF
+to build these backends as shared plugins instead.
 
 Built-in backends are registered before plugin discovery and remain available
-with BRLCAD_NO_PLUGIN_SCAN=1 or DM_NO_PLUGIN_SCAN=1. Existing dependency options
-still determine which backends are built. Built-in backends bring their Tcl,
-Tk, and X11 dependencies into libdm's link dependencies as applicable.
+with BRLCAD_NO_PLUGIN_SCAN=1 or DM_NO_PLUGIN_SCAN=1. Dependency options still
+determine which backends are built. Their enabled Tcl, Tk, X11, Qt, and native
+OpenGL dependencies become libdm link dependencies as applicable.
 
 Backend discovery
 -----------------
@@ -73,54 +75,107 @@ make exchanging objects and allocations between core copies generally safe.
 Use shared core libraries when the application and dynamic plugins need to
 share those objects or state.
 
-Remaining backend conversions
------------------------------
+OpenGL implementation and platform adapters
+------------------------------------------
 
-The OpenGL backends need drawing implementation isolation before they can all
-be built into libdm. OSMesa already uses USE_MGL_NAMESPACE to call mgl* entry
-points, keeping its OpenGL calls separate from system gl* calls. However,
-dm-gl.c and dm-gl_lod.cpp expose BRL-CAD drawing functions and data with the
-same names in native and software builds. Hidden visibility isolates these
-copies in separate shared plugins but does not prevent duplicate definitions
-when the objects are linked into one library.
+extgl supplies a common display-manager implementation for host-owned OpenGL
+contexts. Applications pass a dm_extgl_context descriptor from dm/extgl.h to
+dm_open() with backend name "extgl". Context activation and physical dimensions
+are required; presentation, capture, text drawing, and text bounds are optional.
+The descriptor is copied, while callback data and the GL context remain borrowed
+until dm_close(). Compatibility-profile OpenGL is required.
 
-The next step is to give each drawing implementation its own internal symbol
-prefix, including helper functions and data such as gl_vparse. Compile each
-implementation separately with its own provider headers and definitions, and
-share a copy only among backends using the same provider. Xmin::GL may differ
-from the system OpenGL provider used by Qt, so provider identity must be
-preserved as well as the distinction between native OpenGL and OSMesa.
-If two providers expose the same gl* entry points, prefixing BRL-CAD's drawing
-functions alone is insufficient: the provider APIs also need distinct names
-or dispatch tables. Keep conflicting providers in plugins until that is
-resolved.
-RTLD_DEEPBIND currently helps isolate dynamically loaded providers on platforms
-that support it; built-in backends cannot depend on that loader mechanism.
+The qtgl, ogl, wgl, and swrast backends supply context callbacks and platform
+hooks to this common implementation. QOpenGLWidget activation binds its
+nonzero defaultFramebufferObject(), and dimensions include the device pixel
+ratio. GLX and WGL retain native windows, fonts, events, and context sharing.
+OSMesa owns an offscreen RGBA buffer, resized from its host view. tkswrast
+presents swrast through Tk without inspecting its context or renderer state.
 
-libdmgl itself links to libdm. A built-in backend cannot link libdm back to
-libdmgl without introducing a cycle. Its drawing objects would need to be
-included directly in libdm, with the plugin build continuing to supply the
-appropriate drawing library or private implementation.
+The private dm_gl_create() factory allocates common state and parses options
+before native visual and context selection. dm_gl_initialize() performs GL
+initialization after those resources exist; dm_gl_open() combines the phases
+for borrowed external contexts and Qt. Prototypes specify backend metadata and
+platform hooks; rendering and lifecycle always come from extgl. Internal
+adapters supply a release callback, called after common GL cleanup. External
+hosts retain ownership of callback data and context until dm_close().
 
-The Qt dependency cycle is in the standalone framebuffer windows:
-fb-qtgl.cpp uses QgGLWin, which creates libqtcad's QgGL widget, and the Qt-enabled
-fb-swrast.cpp uses QgSWWin and QgSW. libqtcad already depends on libdm and libged.
-The rendering code itself does not require these libqtcad widgets.
+Common configuration handles viewport and framebuffer resizing. Native
+adapters add their font updates. GLX settles resized drawable buffers before
+the next rendered frame, and captures the presented X drawable because some
+providers return an empty GL_FRONT buffer. Capture and PNG writing use the
+same pixel conversion. Native context sharing initializes the replacement
+before releasing the old context and updates any attached framebuffer's
+borrowed context. Passing NULL as dm_share_dlist()'s destination creates a
+private context.
 
-One solution is to move the canvas widgets and their shared bindings.cpp
-implementation into the Qt-enabled portion of libdm, retaining their public
-headers and adjusting exports and Qt meta-object generation. These sources
-use libdm, libbv, libbn, libbu, and Qt; they do not call libged. libqtcad could
-then consume the widgets from libdm. This preserves the existing viewer
-behavior but adds Qt linkage to libdm in that configuration. Another solution
-is to give the standalone framebuffer windows smaller backend-owned widgets;
-that requires reproducing the framebuffer presentation and event behavior
-currently provided by QgGL and QgSW.
+The native GL implementation belongs to libdm; there is no separate libdmgl
+library. dm-gl.c contains low-level rendering followed by frame orchestration,
+option hooks, traversal, and capture. dm-gl_lod.cpp supplies LoD drawing.
+Together with dm-extgl.cpp these form one implementation bundle, compiled
+against each provider's headers and entry points. Removing the separate library
+eliminates its dependency cycle without a compatibility interface for private
+implementation symbols.
 
-Validate these conversions with native and software backends in one process,
-headless software rendering, standalone framebuffer windows, and both shared
-and static hosts with discovery disabled. The current built-in option leaves
-the OpenGL and Qt backends as plugins until those changes are made.
+Provider-specific compilation remains essential. OSMesa uses USE_MGL_NAMESPACE
+to call mgl* entry points, and its private BRL-CAD renderer symbols have a
+separate prefix. Both providers can therefore coexist in shared, static, and
+aggregate libdm builds. Font rasterizers retain private implementations.
+tkswrast uses swrast's public display operations without a second renderer.
+An ogl provider differing from native GL retains a separate plugin bundle.
+
+The OSMesa dependency must reset inactive vertex attributes on both immediate
+draws and display-list playback. Older copies can retain references to a deleted
+list's vertex storage and abort during LoD drawing. The dependency's
+osmesa_display_list_lifetime regression checks this without relying on freed
+storage being recycled in a particular way.
+
+Qt observes context destruction, releases its font atlas and common GL caches,
+and initializes the replacement context on its first activation. Common LoD
+cache bookkeeping invalidates scene display lists when their manager closes
+or its context is replaced. Geometry producers reload CPU data when needed.
+Application-created display-list handles remain the application's responsibility.
+
+Capture buffers are caller-owned in every format, including unflipped OSMesa
+RGBA. Qt images release those buffers when their last image reference is freed.
+The software capture callback preserves a previously active OSMesa context.
+
+Installed CMake consumers need development headers for external dependencies
+as well as their runtime libraries. bext's RUNTIME packaging profile excludes
+development headers from the BRL-CAD install. Build bext with
+-DBEXT_PACKAGE_PROFILE=SDK to retain them in a development installation.
+Supply dependency SDK prefixes through CMAKE_PREFIX_PATH when those headers
+are installed separately from BRL-CAD.
+
+Standalone framebuffer window providers
+---------------------------------------
+
+Qt utility widgets remain in libqtcad. The qtgl and swrast framebuffer backends
+have no libqtcad dependency. Instead, dm/fb_window.h lets a library or application
+register a toolkit-independent provider by backend name. Its callbacks create a
+window and initialized display manager, request repainting, poll events,
+optionally wait for a utility window to close, and destroy the window. The
+framebuffer remains backend-owned and is borrowed by the provider.
+
+Provider descriptors are copied. Callback code and data must remain valid until
+unregistration. Identical registration is harmless; replacing a different
+provider requires unregistering first, and live windows prevent unregistration.
+Creation reserves a live reference before invoking callbacks. Callbacks run
+outside the registry lock, allowing widget initialization to call dm_open().
+Partially created handles are destroyed on failure.
+
+qtcad_register_fb_window_providers(), declared in qtcad/fb_window.h, registers
+factories using the general QgGL and QgSW widgets. It reuses an application's
+QApplication. Standalone utilities with no application share a provider-owned
+QApplication across their windows and can linger until their window is closed.
+Creation and window callbacks must run on the GUI thread.
+
+For existing framebuffer utilities, an optional frontend module in
+libexec/dm-window registers these factories when a standalone window is first
+requested. It is independent of backend discovery and is suppressed by either
+plugin-scan flag. Explicit registration works with scanning disabled and does
+not load shared libraries into a static host. Missing providers cause a clear
+standalone-open error; embedded rendering does not require a window provider.
 
 Faceplate controls
 ------------------

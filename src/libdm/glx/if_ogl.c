@@ -121,13 +121,20 @@ struct oglinfo {
 #define WINL(ptr) ((ptr)->i->u1.p)	/* left hand side version */
 #define OGL(ptr) ((struct oglinfo *)((ptr)->i->u6.p))
 #define OGLL(ptr) ((ptr)->i->u6.p)	/* left hand side version */
-#define if_mem u2.p		/* shared memory pointer */
 #define if_cmap u3.p		/* color map in shared memory */
 #define CMR(x) ((struct fb_cmap *)((x)->i->if_cmap))->cmr
 #define CMG(x) ((struct fb_cmap *)((x)->i->if_cmap))->cmg
 #define CMB(x) ((struct fb_cmap *)((x)->i->if_cmap))->cmb
 #define if_zoomflag u4.l	/* zoom > 1 */
 #define if_mode u5.l		/* see MODE_* defines */
+
+void
+ogl_fb_context(struct fb *fbp, GLXContext context)
+{
+    if (fbp && fbp->i->if_magic == FB_OGL_MAGIC && OGL(fbp))
+	OGL(fbp)->glxc = context;
+}
+
 
 #define CLIP_XTRA 1
 
@@ -173,6 +180,11 @@ struct oglinfo {
 #define MODE_15MASK	(1<<14)
 #define MODE_15NORMAL	(0<<14)
 #define MODE_15ZAP	(1<<14)	/* zap the shared memory segment */
+
+enum {
+    OGL_SHMEM_MAX_WIDTH = 1000,
+    OGL_SHMEM_MAX_HEIGHT = 1000
+};
 
 static struct modeflags {
     char c;
@@ -406,19 +418,6 @@ ogl_xmit_scanlines(register struct fb *ifp, int ybase, int nlines, int xbase, in
 }
 
 
-static void
-ogl_cminit(register struct fb *ifp)
-{
-    register int i;
-
-    for (i = 0; i < 256; i++) {
-	CMR(ifp)[i] = i;
-	CMG(ifp)[i] = i;
-	CMB(ifp)[i] = i;
-    }
-}
-
-
 /************************************************************************/
 /******************* Shared Memory Support ******************************/
 /************************************************************************/
@@ -451,74 +450,96 @@ ogl_cminit(register struct fb *ifp)
  * might need to be increased.
  */
 static int
-ogl_getmem(struct fb *ifp)
+ogl_release_store(struct fb *ifp)
 {
-    size_t pixsize;
-    size_t size;
-    int i;
-    char *sp;
-    int new_mem = 0;
-    int shm_result = 0;
-
-    errno = 0;
-
-    pixsize = ifp->i->if_height * ifp->i->if_width * sizeof(struct fb_pixel);
-
-    /* shared memory behaves badly if we try to allocate too much, so
-     * arbitrarily constrain it to our default 1000x1000 size & samller.
-     */
-    if (pixsize > sizeof(struct fb_pixel)*1000*1000) {
-	/* let the user know */
-	ifp->i->if_mode |= MODE_1MALLOC;
-	/* fb_log("ogl_getmem: image too big for shared memory, using private\n"); */
+    if (!ifp->i->if_mem) {
+	WIN(ifp)->mi_shmid = -1;
+	return 0;
     }
 
-    if ((ifp->i->if_mode & MODE_1MASK) == MODE_1MALLOC) {
-	/* In this mode, only malloc as much memory as is needed. */
-	WIN(ifp)->mi_pixwidth = ifp->i->if_width;
-	size = pixsize + sizeof(struct fb_cmap);
+    if (WIN(ifp)->mi_shmid != -1) {
+	if (shmdt(ifp->i->if_mem) == -1)
+	    return -1;
+    } else {
+	free(ifp->i->if_mem);
+    }
+    ifp->i->if_mem = NULL;
+    ifp->i->if_cmap = NULL;
+    WIN(ifp)->mi_shmid = -1;
+    return 0;
+}
 
-	sp = (char *)calloc(1, size);
-	if (!sp) {
-	    fb_log("ogl_getmem: frame buffer memory malloc failed\n");
+
+static int
+ogl_replace_private_store(struct fb *ifp, char *storage, size_t pixel_size, int width)
+{
+    if (ogl_release_store(ifp) < 0) {
+	free(storage);
+	return -1;
+    }
+    ifp->i->if_mem = storage;
+    ifp->i->if_cmap = storage + pixel_size;
+    WIN(ifp)->mi_pixwidth = width;
+    ifp->i->if_mode = (ifp->i->if_mode & ~MODE_1MASK) | MODE_1MALLOC;
+    return 0;
+}
+
+
+static int
+ogl_getmem(struct fb *ifp, int width, int height, int max_width, int max_height)
+{
+    size_t pixel_size = 0;
+    size_t storage_size = 0;
+    char *storage = NULL;
+    if (fb_store_size(&pixel_size, &storage_size, width, height) < 0)
+	return -1;
+
+    const size_t shared_pixel_limit = sizeof(struct fb_pixel) *
+	(size_t)OGL_SHMEM_MAX_WIDTH * OGL_SHMEM_MAX_HEIGHT;
+    const int private_store = ((ifp->i->if_mode & MODE_1MASK) == MODE_1MALLOC ||
+	pixel_size > shared_pixel_limit);
+    if (private_store) {
+	if (fb_store_create(&storage, &pixel_size, width, height) < 0) {
+	    fb_log("ogl_getmem: frame buffer memory allocation failed\n");
 	    return -1;
 	}
-
-	new_mem = 1;
-
-    } else {
-	/* The shared memory section never changes size */
-	WIN(ifp)->mi_pixwidth = ifp->i->if_max_width;
-
-	pixsize = ifp->i->if_max_height * ifp->i->if_max_width * sizeof(struct fb_pixel);
-	size = pixsize + sizeof(struct fb_cmap);
-
-	shm_result = bu_shmget(&(WIN(ifp)->mi_shmid), &sp, SHMEM_KEY, size);
-
-	if (shm_result == -1) {
-	    memset(sp, 0, size); /* match calloc */
-	    new_mem = 1;
-	} else if (shm_result == 1) {
-	    ifp->i->if_mode |= MODE_1MALLOC;
-	    fb_log("ogl_getmem:  Unable to attach to shared memory, using private\n");
-	    sp = (char *)calloc(1, size);
-	    if (!sp) {
-		fb_log("ogl_getmem:  malloc failure\n");
-		return -1;
-	    }
-	    new_mem = 1;
+	if (ogl_replace_private_store(ifp, storage, pixel_size, width) < 0) {
+	    fb_log("ogl_getmem: unable to release previous storage\n");
+	    return -1;
 	}
+	return 0;
     }
 
-    ifp->i->if_mem = sp;
-    ifp->i->if_cmap = sp + pixsize; /* cmap at end of area */
-    i = CMB(ifp)[255];		 /* try to deref last word */
-    CMB(ifp)[255] = i;
+    if (fb_store_size(&pixel_size, &storage_size, max_width, max_height) < 0)
+	return -1;
+    int shmid = -1;
+    const int shm_result = bu_shmget(&shmid, &storage, SHMEM_KEY, storage_size);
+    if (shm_result == 1) {
+	if (fb_store_create(&storage, &pixel_size, width, height) < 0) {
+	    fb_log("ogl_getmem: unable to attach shared memory or allocate private storage\n");
+	    return -1;
+	}
+	if (ogl_replace_private_store(ifp, storage, pixel_size, width) < 0) {
+	    fb_log("ogl_getmem: unable to release previous storage\n");
+	    return -1;
+	}
+	fb_log("ogl_getmem: unable to attach shared memory, using private storage\n");
+	return 0;
+    }
 
-    /* Provide non-black colormap on creation of new shared mem */
-    if (new_mem)
-	ogl_cminit(ifp);
-
+    if (ogl_release_store(ifp) < 0) {
+	shmdt(storage);
+	fb_log("ogl_getmem: unable to release previous storage\n");
+	return -1;
+    }
+    ifp->i->if_mem = storage;
+    ifp->i->if_cmap = storage + pixel_size;
+    WIN(ifp)->mi_shmid = shmid;
+    WIN(ifp)->mi_pixwidth = max_width;
+    if (shm_result == -1) {
+	memset(storage, 0, storage_size);
+	fb_store_colormap_init(ifp);
+    }
     return 0;
 }
 
@@ -561,64 +582,14 @@ ogl_zapmem(void)
  *	 - the portion of the image which is visible in the viewport
  *		(xpixmin, xpixmax, ypixmin, ypixmax)
  */
-void
+static void
 fb_clipper(register struct fb *ifp)
 {
-    register struct fb_clip *clp;
-    register int i;
-    double pixels;
+    int pixel_width = OGL(ifp)->copy_flag ? OGL(ifp)->vp_width : ifp->i->if_width;
+    int pixel_height = OGL(ifp)->copy_flag ? OGL(ifp)->vp_height : ifp->i->if_height;
 
-    clp = &(OGL(ifp)->clip);
-
-    i = OGL(ifp)->vp_width/(2*ifp->i->if_xzoom);
-    clp->xscrmin = ifp->i->if_xcenter - i;
-    i = OGL(ifp)->vp_width/ifp->i->if_xzoom;
-    clp->xscrmax = clp->xscrmin + i;
-    pixels = (double) i;
-    clp->oleft = ((double) clp->xscrmin) - 0.25*pixels/((double) OGL(ifp)->vp_width);
-    clp->oright = clp->oleft + pixels;
-
-    i = OGL(ifp)->vp_height/(2*ifp->i->if_yzoom);
-    clp->yscrmin = ifp->i->if_ycenter - i;
-    i = OGL(ifp)->vp_height/ifp->i->if_yzoom;
-    clp->yscrmax = clp->yscrmin + i;
-    pixels = (double) i;
-    clp->obottom = ((double) clp->yscrmin) - 0.25*pixels/((double) OGL(ifp)->vp_height);
-    clp->otop = clp->obottom + pixels;
-
-    clp->xpixmin = clp->xscrmin;
-    clp->xpixmax = clp->xscrmax;
-    clp->ypixmin = clp->yscrmin;
-    clp->ypixmax = clp->yscrmax;
-
-    if (clp->xpixmin < 0) {
-	clp->xpixmin = 0;
-    }
-
-    if (clp->ypixmin < 0) {
-	clp->ypixmin = 0;
-    }
-
-    /* In copy mode, the backbuffer copy image is limited
-     * to the viewport size; use that for clipping.
-     * Otherwise, use size of framebuffer memory segment
-     */
-    if (OGL(ifp)->copy_flag) {
-	if (clp->xpixmax > OGL(ifp)->vp_width-1) {
-	    clp->xpixmax = OGL(ifp)->vp_width-1;
-	}
-	if (clp->ypixmax > OGL(ifp)->vp_height-1) {
-	    clp->ypixmax = OGL(ifp)->vp_height-1;
-	}
-    } else {
-	if (clp->xpixmax > ifp->i->if_width-1) {
-	    clp->xpixmax = ifp->i->if_width-1;
-	}
-	if (clp->ypixmax > ifp->i->if_height-1) {
-	    clp->ypixmax = ifp->i->if_height-1;
-	}
-    }
-
+    fb_store_clipper(ifp, OGL(ifp)->vp_width, OGL(ifp)->vp_height,
+	pixel_width, pixel_height, &OGL(ifp)->clip);
 }
 
 
@@ -757,19 +728,18 @@ ogl_configureWindow(struct fb *ifp, int width, int height)
 	height == OGL(ifp)->win_height)
 	return 1;
 
+    if (ogl_getmem(ifp, width, height, width, height) < 0)
+	return -1;
+
     ifp->i->if_width = ifp->i->if_max_width = width;
     ifp->i->if_height = ifp->i->if_max_height = height;
-
     OGL(ifp)->win_width = OGL(ifp)->vp_width = width;
     OGL(ifp)->win_height = OGL(ifp)->vp_height = height;
-
     ifp->i->if_zoomflag = 0;
     ifp->i->if_xzoom = 1;
     ifp->i->if_yzoom = 1;
     ifp->i->if_xcenter = width/2;
     ifp->i->if_ycenter = height/2;
-
-    ogl_getmem(ifp);
     fb_clipper(ifp);
     return 0;
 }
@@ -996,24 +966,6 @@ fb_ogl_choose_visual(struct fb *ifp)
 }
 
 
-/**
- * Check for a color map being linear in R, G, and B.  Returns 1 for
- * linear map, 0 for non-linear map (i.e., non-identity map).
- */
-static int
-is_linear_cmap(register struct fb *ifp)
-{
-    register int i;
-
-    for (i = 0; i < 256; i++) {
-	if (CMR(ifp)[i] != i) return 0;
-	if (CMG(ifp)[i] != i) return 0;
-	if (CMB(ifp)[i] != i) return 0;
-    }
-    return 1;
-}
-
-
 static int
 fb_ogl_open(struct fb *ifp, const char *file, int width, int height)
 {
@@ -1118,7 +1070,8 @@ fb_ogl_open(struct fb *ifp, const char *file, int width, int height)
     ifp->i->if_height = height;
 
     /* Attach to shared memory, potentially with a screen repaint */
-    if (ogl_getmem(ifp) < 0)
+    if (ogl_getmem(ifp, ifp->i->if_width, ifp->i->if_height,
+	    ifp->i->if_max_width, ifp->i->if_max_height) < 0)
 	return -1;
 
     WIN(ifp)->mi_curs_on = 1;
@@ -1168,7 +1121,7 @@ fb_ogl_open(struct fb *ifp, const char *file, int width, int height)
 	printf("Framebuffer drawing context is %s.\n", glXIsDirect(OGL(ifp)->dispp, OGL(ifp)->glxc) ? "direct" : "indirect");
 
     /* Create a colormap for this visual */
-    WIN(ifp)->mi_cmap_flag = !is_linear_cmap(ifp);
+    WIN(ifp)->mi_cmap_flag = !fb_store_colormap_is_linear(ifp);
     if (!OGL(ifp)->soft_cmap_flag) {
 	if (FB_DEBUG)
 	    printf("Loading read/write colormap.\n");
@@ -1328,7 +1281,7 @@ open_existing(struct fb *ifp, Display *dpy, Window win, Colormap cmap, XVisualIn
     ifp->i->if_ycenter = height/2;
 
     /* Attach to shared memory, potentially with a screen repaint */
-    if (ogl_getmem(ifp) < 0)
+    if (ogl_getmem(ifp, width, height, width, height) < 0)
 	return -1;
 
     OGL(ifp)->dispp = dpy;
@@ -1336,7 +1289,7 @@ open_existing(struct fb *ifp, Display *dpy, Window win, Colormap cmap, XVisualIn
 
     OGL(ifp)->vip = vip;
     OGL(ifp)->glxc = glxc;
-    WIN(ifp)->mi_cmap_flag = !is_linear_cmap(ifp);
+    WIN(ifp)->mi_cmap_flag = !fb_store_colormap_is_linear(ifp);
     OGL(ifp)->soft_cmap_flag = soft_cmap;
     WIN(ifp)->mi_doublebuffer = double_buffer;
     OGL(ifp)->xcmap = cmap;
@@ -1562,35 +1515,10 @@ ogl_free(struct fb *ifp)
 static int
 ogl_clear(struct fb *ifp, unsigned char *pp)
 {
-    struct fb_pixel bg;
-    register struct fb_pixel *oglp;
-    register int cnt;
-    register int y;
-
     if (FB_DEBUG)
 	printf("entering ogl_clear\n");
 
-    /* Set clear colors */
-    if (pp != RGBPIXEL_NULL) {
-	bg.alpha = 0;
-	bg.red   = (pp)[RED];
-	bg.green = (pp)[GRN];
-	bg.blue  = (pp)[BLU];
-    } else {
-	bg.alpha = 0;
-	bg.red   = 0;
-	bg.green = 0;
-	bg.blue  = 0;
-    }
-
-    /* Flood rectangle in shared memory */
-    for (y = 0; y < ifp->i->if_height; y++) {
-	oglp = (struct fb_pixel *)&ifp->i->if_mem[
-	    (y*WIN(ifp)->mi_pixwidth)*sizeof(struct fb_pixel) ];
-	for (cnt = ifp->i->if_width-1; cnt >= 0; cnt--) {
-	    *oglp++ = bg;	/* struct copy */
-	}
-    }
+    fb_store_clear(ifp, WIN(ifp)->mi_pixwidth, pp);
 
     if (OGL(ifp)->use_ext_ctrl) {
 	return 0;
@@ -1637,27 +1565,14 @@ static int
 ogl_view(struct fb *ifp, int xcenter, int ycenter, int xzoom, int yzoom)
 {
     struct fb_clip *clp;
+    int changed;
 
     if (FB_DEBUG)
 	printf("entering ogl_view\n");
 
-    if (xzoom < 1) xzoom = 1;
-    if (yzoom < 1) yzoom = 1;
-    if (ifp->i->if_xcenter == xcenter && ifp->i->if_ycenter == ycenter
-	&& ifp->i->if_xzoom == xzoom && ifp->i->if_yzoom == yzoom)
-	return 0;
-
-    if (xcenter < 0 || xcenter >= ifp->i->if_width)
-	return -1;
-    if (ycenter < 0 || ycenter >= ifp->i->if_height)
-	return -1;
-    if (xzoom >= ifp->i->if_width || yzoom >= ifp->i->if_height)
-	return -1;
-
-    ifp->i->if_xcenter = xcenter;
-    ifp->i->if_ycenter = ycenter;
-    ifp->i->if_xzoom = xzoom;
-    ifp->i->if_yzoom = yzoom;
+    changed = fb_store_view(ifp, xcenter, ycenter, xzoom, yzoom);
+    if (changed <= 0)
+	return changed;
 
     if (ifp->i->if_xzoom > 1 || ifp->i->if_yzoom > 1)
 	ifp->i->if_zoomflag = 1;
@@ -1712,12 +1627,7 @@ ogl_getview(struct fb *ifp, int *xcenter, int *ycenter, int *xzoom, int *yzoom)
     if (FB_DEBUG)
 	printf("entering ogl_getview\n");
 
-    *xcenter = ifp->i->if_xcenter;
-    *ycenter = ifp->i->if_ycenter;
-    *xzoom = ifp->i->if_xzoom;
-    *yzoom = ifp->i->if_yzoom;
-
-    return 0;
+    return fb_sim_getview(ifp, xcenter, ycenter, xzoom, yzoom);
 }
 
 
@@ -1725,51 +1635,10 @@ ogl_getview(struct fb *ifp, int *xcenter, int *ycenter, int *xzoom, int *yzoom)
 static ssize_t
 ogl_read(struct fb *ifp, int x, int y, unsigned char *pixelp, size_t count)
 {
-    size_t n;
-    size_t scan_count;	/* # pix on this scanline */
-    register unsigned char *cp;
-    ssize_t ret;
-    register struct fb_pixel *oglp;
-
     if (FB_DEBUG)
 	printf("entering ogl_read\n");
 
-    if (x < 0 || x >= ifp->i->if_width ||
-	y < 0 || y >= ifp->i->if_height)
-	return -1;
-
-    ret = 0;
-    cp = (unsigned char *)(pixelp);
-
-    while (count) {
-	if (y >= ifp->i->if_height)
-	    break;
-
-	if (count >= (size_t)(ifp->i->if_width-x))
-	    scan_count = ifp->i->if_width-x;
-	else
-	    scan_count = count;
-
-	oglp = (struct fb_pixel *)&ifp->i->if_mem[
-	    (y*WIN(ifp)->mi_pixwidth+x)*sizeof(struct fb_pixel) ];
-
-	n = scan_count;
-	while (n) {
-	    cp[RED] = oglp->red;
-	    cp[GRN] = oglp->green;
-	    cp[BLU] = oglp->blue;
-	    oglp++;
-	    cp += 3;
-	    n--;
-	}
-	ret += scan_count;
-	count -= scan_count;
-	x = 0;
-	/* Advance upwards */
-	if (++y >= ifp->i->if_height)
-	    break;
-    }
-    return ret;
+    return fb_store_read(ifp, WIN(ifp)->mi_pixwidth, x, y, pixelp, count);
 }
 
 
@@ -1777,85 +1646,17 @@ ogl_read(struct fb *ifp, int x, int y, unsigned char *pixelp, size_t count)
 static ssize_t
 ogl_write(struct fb *ifp, int xstart, int ystart, const unsigned char *pixelp, size_t count)
 {
-    size_t scan_count;	/* # pix on this scanline */
-    register unsigned char *cp;
     ssize_t ret;
-    int ybase;
-    size_t pix_count;	/* # pixels to send */
-    register int x;
-    register int y;
+    int scanline_count;
 
     if (FB_DEBUG)
 	printf("entering ogl_write\n");
 
-    /* fast exit cases */
-    pix_count = count;
-    if (pix_count == 0)
-	return 0;	/* OK, no pixels transferred */
+    ret = fb_store_write(ifp, WIN(ifp)->mi_pixwidth, xstart, ystart, pixelp, count);
+    if (ret <= 0)
+	return ret;
 
-    x = xstart;
-    ybase = y = ystart;
-
-    if (x < 0 || x >= ifp->i->if_width ||
-	y < 0 || y >= ifp->i->if_height)
-	return -1;
-
-    ret = 0;
-    cp = (unsigned char *)(pixelp);
-
-    while (pix_count) {
-	size_t n;
-	register struct fb_pixel *oglp;
-
-	if (y >= ifp->i->if_height)
-	    break;
-
-	if (pix_count >= (size_t)(ifp->i->if_width-x))
-	    scan_count = (size_t)(ifp->i->if_width-x);
-	else
-	    scan_count = pix_count;
-
-	oglp = (struct fb_pixel *)&ifp->i->if_mem[
-	    (y*WIN(ifp)->mi_pixwidth+x)*sizeof(struct fb_pixel) ];
-
-	n = scan_count;
-	if ((n & 3) != 0) {
-	    /* This code uses 60% of all CPU time */
-	    while (n) {
-		/* alpha channel is always zero */
-		oglp->red   = cp[RED];
-		oglp->green = cp[GRN];
-		oglp->blue  = cp[BLU];
-		oglp++;
-		cp += 3;
-		n--;
-	    }
-	} else {
-	    while (n) {
-		/* alpha channel is always zero */
-		oglp[0].red   = cp[RED+0*3];
-		oglp[0].green = cp[GRN+0*3];
-		oglp[0].blue  = cp[BLU+0*3];
-		oglp[1].red   = cp[RED+1*3];
-		oglp[1].green = cp[GRN+1*3];
-		oglp[1].blue  = cp[BLU+1*3];
-		oglp[2].red   = cp[RED+2*3];
-		oglp[2].green = cp[GRN+2*3];
-		oglp[2].blue  = cp[BLU+2*3];
-		oglp[3].red   = cp[RED+3*3];
-		oglp[3].green = cp[GRN+3*3];
-		oglp[3].blue  = cp[BLU+3*3];
-		oglp += 4;
-		cp += 3*4;
-		n -= 4;
-	    }
-	}
-	ret += scan_count;
-	pix_count -= scan_count;
-	x = 0;
-	if (++y >= ifp->i->if_height)
-	    break;
-    }
+    scanline_count = fb_store_scanline_count(ifp, xstart, (size_t)ret);
 
     if ((ifp->i->if_mode & MODE_12MASK) == MODE_12DELAY_WRITES_TILL_FLUSH)
 	return ret;
@@ -1867,12 +1668,12 @@ ogl_write(struct fb *ifp, int xstart, int ystart, const unsigned char *pixelp, s
 	}
 
 	if (xstart + count < (size_t)ifp->i->if_width) {
-	    ogl_xmit_scanlines(ifp, ybase, 1, xstart, count);
+	    ogl_xmit_scanlines(ifp, ystart, 1, xstart, count);
 	    if (WIN(ifp)->mi_doublebuffer) {
 		glXSwapBuffers(OGL(ifp)->dispp, OGL(ifp)->wind);
 	    } else if (OGL(ifp)->copy_flag) {
 		/* repaint one scanline from backbuffer */
-		backbuffer_to_screen(ifp, ybase);
+		backbuffer_to_screen(ifp, ystart);
 	    }
 	} else {
 	    /* Normal case -- multi-pixel write */
@@ -1882,7 +1683,7 @@ ogl_write(struct fb *ifp, int xstart, int ystart, const unsigned char *pixelp, s
 		glXSwapBuffers(OGL(ifp)->dispp, OGL(ifp)->wind);
 	    } else {
 		/* just write rectangle */
-		ogl_xmit_scanlines(ifp, ybase, y-ybase, 0, ifp->i->if_width);
+		ogl_xmit_scanlines(ifp, ystart, scanline_count, 0, ifp->i->if_width);
 		if (OGL(ifp)->copy_flag) {
 		    backbuffer_to_screen(ifp, -1);
 		}
@@ -1907,37 +1708,19 @@ ogl_write(struct fb *ifp, int xstart, int ystart, const unsigned char *pixelp, s
 static int
 ogl_writerect(struct fb *ifp, int xmin, int ymin, int width, int height, const unsigned char *pp)
 {
-    register int x;
-    register int y;
-    register unsigned char *cp;
-    register struct fb_pixel *oglp;
+    int written;
 
     if (FB_DEBUG)
 	printf("entering ogl_writerect\n");
 
 
-    if (width <= 0 || height <= 0)
-	return 0;  /* do nothing */
-    if (xmin < 0 || xmin+width > ifp->i->if_width ||
-	ymin < 0 || ymin+height > ifp->i->if_height)
-	return -1; /* no can do */
-
-    cp = (unsigned char *)(pp);
-    for (y = ymin; y < ymin+height; y++) {
-	oglp = (struct fb_pixel *)&ifp->i->if_mem[
-	    (y*WIN(ifp)->mi_pixwidth+xmin)*sizeof(struct fb_pixel) ];
-	for (x = xmin; x < xmin+width; x++) {
-	    /* alpha channel is always zero */
-	    oglp->red   = cp[RED];
-	    oglp->green = cp[GRN];
-	    oglp->blue  = cp[BLU];
-	    oglp++;
-	    cp += 3;
-	}
-    }
+    written = fb_store_writerect(ifp, WIN(ifp)->mi_pixwidth,
+	    xmin, ymin, width, height, pp, 0);
+    if (written <= 0)
+	return written;
 
     if ((ifp->i->if_mode & MODE_12MASK) == MODE_12DELAY_WRITES_TILL_FLUSH)
-	return width*height;
+	return written;
 
     if (!OGL(ifp)->use_ext_ctrl) {
 	if (glXMakeCurrent(OGL(ifp)->dispp, OGL(ifp)->wind, OGL(ifp)->glxc)==False) {
@@ -1960,7 +1743,7 @@ ogl_writerect(struct fb *ifp, int xmin, int ymin, int width, int height, const u
 	glXMakeCurrent(OGL(ifp)->dispp, None, NULL);
     }
 
-    return width*height;
+    return written;
 }
 
 
@@ -1972,37 +1755,19 @@ ogl_writerect(struct fb *ifp, int xmin, int ymin, int width, int height, const u
 static int
 ogl_bwwriterect(struct fb *ifp, int xmin, int ymin, int width, int height, const unsigned char *pp)
 {
-    register int x;
-    register int y;
-    register unsigned char *cp;
-    register struct fb_pixel *oglp;
+    int written;
 
     if (FB_DEBUG)
 	printf("entering ogl_bwwriterect\n");
 
 
-    if (width <= 0 || height <= 0)
-	return 0;  /* do nothing */
-    if (xmin < 0 || xmin+width > ifp->i->if_width ||
-	ymin < 0 || ymin+height > ifp->i->if_height)
-	return -1; /* no can do */
-
-    cp = (unsigned char *)(pp);
-    for (y = ymin; y < ymin+height; y++) {
-	oglp = (struct fb_pixel *)&ifp->i->if_mem[
-	    (y*WIN(ifp)->mi_pixwidth+xmin)*sizeof(struct fb_pixel) ];
-	for (x = xmin; x < xmin+width; x++) {
-	    register int val;
-	    /* alpha channel is always zero */
-	    oglp->red   = (val = *cp++);
-	    oglp->green = val;
-	    oglp->blue  = val;
-	    oglp++;
-	}
-    }
+    written = fb_store_writerect(ifp, WIN(ifp)->mi_pixwidth,
+	    xmin, ymin, width, height, pp, 1);
+    if (written <= 0)
+	return written;
 
     if ((ifp->i->if_mode & MODE_12MASK) == MODE_12DELAY_WRITES_TILL_FLUSH)
-	return width*height;
+	return written;
 
     if (!OGL(ifp)->use_ext_ctrl) {
 	if (glXMakeCurrent(OGL(ifp)->dispp, OGL(ifp)->wind, OGL(ifp)->glxc)==False) {
@@ -2025,25 +1790,17 @@ ogl_bwwriterect(struct fb *ifp, int xmin, int ymin, int width, int height, const
 	glXMakeCurrent(OGL(ifp)->dispp, None, NULL);
     }
 
-    return width*height;
+    return written;
 }
 
 
 static int
 ogl_rmap(register struct fb *ifp, register ColorMap *cmp)
 {
-    register int i;
-
     if (FB_DEBUG)
 	printf("entering ogl_rmap\n");
 
-    /* Just parrot back the stored colormap */
-    for (i = 0; i < 256; i++) {
-	cmp->cm_red[i]   = CMR(ifp)[i]<<8;
-	cmp->cm_green[i] = CMG(ifp)[i]<<8;
-	cmp->cm_blue[i]  = CMB(ifp)[i]<<8;
-    }
-    return 0;
+    return fb_store_colormap_read(ifp, cmp);
 }
 
 
@@ -2051,28 +1808,16 @@ static int
 ogl_wmap(register struct fb *ifp, register const ColorMap *cmp)
 {
     register int i;
-    int prev;	/* !0 = previous cmap was non-linear */
 
     if (FB_DEBUG)
 	printf("entering ogl_wmap\n");
 
-    prev = WIN(ifp)->mi_cmap_flag;
-    if (cmp == COLORMAP_NULL) {
-	ogl_cminit(ifp);
-    } else {
-	for (i = 0; i < 256; i++) {
-	    CMR(ifp)[i] = cmp-> cm_red[i]>>8;
-	    CMG(ifp)[i] = cmp-> cm_green[i]>>8;
-	    CMB(ifp)[i] = cmp-> cm_blue[i]>>8;
-	}
-    }
-    WIN(ifp)->mi_cmap_flag = !is_linear_cmap(ifp);
-
+    const int repaint = fb_store_colormap_write(ifp, cmp, &WIN(ifp)->mi_cmap_flag);
 
     if (!OGL(ifp)->use_ext_ctrl) {
 	if (OGL(ifp)->soft_cmap_flag) {
 	    /* if current and previous maps are linear, return */
-	    if (WIN(ifp)->mi_cmap_flag == 0 && prev == 0) return 0;
+	    if (!repaint) return 0;
 
 	    /* Software color mapping, trigger a repaint */
 
@@ -2250,15 +1995,8 @@ ogl_refresh(struct fb *ifp, int x, int y, int w, int h)
     int mm;
     struct fb_clip *clp;
 
-    if (w < 0) {
-	w = -w;
-	x -= w;
-    }
-
-    if (h < 0) {
-	h = -h;
-	y -= h;
-    }
+    if (fb_store_refresh_rect(&x, &y, &w, &h) < 0)
+	return BRLCAD_ERROR;
 
 #if 0
     struct bu_vls msg = BU_VLS_INIT_ZERO;
