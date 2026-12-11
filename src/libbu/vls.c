@@ -184,8 +184,10 @@ bu_vls_trunc(struct bu_vls *vp, int len)
     BU_CK_VLS(vp);
 
     if (len < 0) {
-	/* now an absolute length */
+	/* now an absolute length, trimming at most the whole string */
 	len = (int)vp->vls_len + len;
+	if (len < 0)
+	    len = 0;
     }
     if (vp->vls_len <= (size_t)len)
 	return;
@@ -454,11 +456,9 @@ bu_vls_substr(struct bu_vls *dest, const struct bu_vls *src, size_t begin, size_
     if (end > len)
 	end = len;
 
+    /* bu_vls_putc() keeps dest null-terminated */
     for (i = begin; i < end; ++i)
 	bu_vls_putc(dest, bu_vls_cstr(src)[i]);
-
-    /* ensure we have an end */
-    bu_vls_putc(dest, '\0');
 }
 
 
