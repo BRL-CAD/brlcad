@@ -298,12 +298,6 @@ cs_set_bg(const struct bu_structparse *UNUSED(sdp),
     struct mged_state *s = (struct mged_state *)data;
     MGED_CK_STATE(s);
     struct mged_dm *save_curr_m_dmp = s->mged_curr_dm;
-    struct bu_vls vls = BU_VLS_INIT_ZERO;
-
-    bu_vls_printf(&vls, "dm bg %d %d %d",
-		  color_scheme->cs_bg[0],
-		  color_scheme->cs_bg[1],
-		  color_scheme->cs_bg[2]);
 
     // set_curr_dm will update ged_gvp, but we don't
     // want that here - stash the current ged_gvp
@@ -318,11 +312,14 @@ cs_set_bg(const struct bu_structparse *UNUSED(sdp),
 	    m_dmp->dm_dirty = 1;
 	    dm_set_dirty(m_dmp->dm_dmp, 1);
 	    set_curr_dm(s, m_dmp);
-	    Tcl_Eval(s->interp, bu_vls_addr(&vls));
+	    (void)dm_make_current(m_dmp->dm_dmp);
+	    (void)dm_set_bg(m_dmp->dm_dmp,
+		    color_scheme->cs_bg[0], color_scheme->cs_bg[1],
+		    color_scheme->cs_bg[2], color_scheme->cs_bg[0],
+		    color_scheme->cs_bg[1], color_scheme->cs_bg[2]);
 	}
     }
 
-    bu_vls_free(&vls);
     set_curr_dm(s, save_curr_m_dmp);
     s->gedp->ged_gvp = cbv;
 }
