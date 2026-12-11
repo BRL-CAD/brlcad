@@ -37,6 +37,22 @@ if(EXCLUDED_CASE)
   message(FATAL_ERROR "Excluded bext file was accepted from an external manifest")
 endif()
 
+if(NON_STRING_CASE)
+  set(CPACK_TEMPORARY_DIRECTORY "${TEST_ROOT}/stage-non-string")
+  file(MAKE_DIRECTORY "${CPACK_TEMPORARY_DIRECTORY}")
+  set(CPACK_GENERATOR TGZ)
+  set(CPACK_PACKAGE_FILE_NAME bundle-non-string)
+  set(BRLCAD_BUNDLE_MANIFESTS "${TEST_ROOT}/non-string.json")
+  set(BRLCAD_BUNDLE_CONFLICT_POLICY BRLCAD_WINS)
+  set(BRLCAD_BUNDLE_SYSTEM_NAME "${TEST_SYSTEM_NAME}")
+  set(BRLCAD_BUNDLE_INSTALL_PREFIX "/opt/brlcad")
+  set(BRLCAD_BUNDLE_LIB_DIR lib)
+  set(BRLCAD_BUNDLE_AUDIT_DIR "${TEST_ROOT}/audit")
+  set(BRLCAD_BUNDLE_SKIP_RELOCATION TRUE)
+  include("${MODULE_FILE}")
+  message(FATAL_ERROR "Non-string manifest entry was accepted")
+endif()
+
 function(write_manifest path root files)
   file(TO_CMAKE_PATH "${root}" root)
   set(json "{\n  \"schema\": 1,\n  \"platform\": \"${TEST_SYSTEM_NAME}\",\n  \"install_root\": \"${root}\",\n  \"files\": [")
@@ -57,7 +73,8 @@ function(run_case policy expected_same)
   set(CPACK_TEMPORARY_DIRECTORY "${stage}")
   set(CPACK_GENERATOR TGZ)
   set(CPACK_PACKAGE_FILE_NAME "bundle-${policy}")
-  set(BRLCAD_BUNDLE_MANIFESTS "${TEST_ROOT}/one.json;${TEST_ROOT}/two.json")
+  set(BRLCAD_BUNDLE_MANIFESTS
+    "${TEST_ROOT}/one.json;${TEST_ROOT}/two.json;${TEST_ROOT}/escaped.json")
   set(BRLCAD_BUNDLE_CONFLICT_POLICY "${policy}")
   set(BRLCAD_BUNDLE_SYSTEM_NAME "${TEST_SYSTEM_NAME}")
   set(BRLCAD_BUNDLE_INSTALL_PREFIX "/opt/brlcad")
@@ -68,6 +85,7 @@ function(run_case policy expected_same)
   file(READ "${stage}/bin/same.txt" same)
   file(READ "${stage}/share/order.txt" order)
   file(READ "${stage}/share/absolute.txt" absolute)
+  file(READ "${stage}/share/semi;colon.txt" semicolon)
   if(NOT same STREQUAL "${expected_same}\n")
     message(FATAL_ERROR "${policy} selected unexpected colliding file: ${same}")
   endif()
@@ -76,6 +94,9 @@ function(run_case policy expected_same)
   endif()
   if(NOT absolute STREQUAL "absolute\n")
     message(FATAL_ERROR "${policy} did not normalize an absolute source entry")
+  endif()
+  if(NOT semicolon STREQUAL "semicolon\n")
+    message(FATAL_ERROR "${policy} did not decode an escaped manifest entry")
   endif()
   file(READ "${TEST_ROOT}/audit/bundle-merge-TGZ.log" audit)
   if(NOT audit MATCHES "COMPLETE" OR NOT audit MATCHES "SKIP BRL-CAD|REPLACE BASE")
@@ -146,10 +167,16 @@ file(WRITE "${TEST_ROOT}/one/share/order.txt" "one\n")
 file(WRITE "${TEST_ROOT}/one/share/absolute.txt" "absolute\n")
 file(WRITE "${TEST_ROOT}/two/bin/same.txt" "two\n")
 file(WRITE "${TEST_ROOT}/two/share/order.txt" "two\n")
+file(WRITE "${TEST_ROOT}/one/share/semi;colon.txt" "semicolon\n")
 set(one_files "bin/same.txt;share/order.txt;${TEST_ROOT}/one/share/absolute.txt")
 set(two_files "bin/same.txt;share/order.txt")
 write_manifest("${TEST_ROOT}/one.json" "${TEST_ROOT}/one" "${one_files}")
 write_manifest("${TEST_ROOT}/two.json" "${TEST_ROOT}/two" "${two_files}")
+file(TO_CMAKE_PATH "${TEST_ROOT}/one" escaped_root)
+file(WRITE "${TEST_ROOT}/escaped.json"
+  "{\n  \"schema\": 1,\n  \"platform\": \"${TEST_SYSTEM_NAME}\",\n"
+  "  \"install_root\": \"${escaped_root}\",\n"
+  "  \"files\": [\n    \"share/semi\\u003bcolon.txt\"\n  ]\n}\n")
 file(WRITE "${TEST_ROOT}/excluded.json"
   "{\n  \"schema\": 2,\n  \"platform\": \"${TEST_SYSTEM_NAME}\",\n"
   "  \"files\": [\n    \"share/order.txt\"\n  ]\n}\n")
@@ -190,4 +217,23 @@ if(NOT excluded_audit MATCHES
     "ERROR: External manifest destination is excluded by bext package policy: share/order.txt")
   message(FATAL_ERROR
     "Excluded destination failure was not audited:\n${excluded_audit}\n${excluded_output}\n${excluded_error}")
+endif()
+
+file(WRITE "${TEST_ROOT}/non-string.json"
+  "{\n  \"schema\": 1,\n  \"platform\": \"${TEST_SYSTEM_NAME}\",\n"
+  "  \"install_root\": \"${escaped_root}\",\n  \"files\": [17]\n}\n")
+execute_process(
+  COMMAND "${CMAKE_COMMAND}" "-DTEST_ROOT=${TEST_ROOT}"
+    "-DMODULE_FILE=${MODULE_FILE}" "-DTEST_SYSTEM_NAME=${TEST_SYSTEM_NAME}"
+    -DNON_STRING_CASE=TRUE -P "${CMAKE_CURRENT_LIST_FILE}"
+  RESULT_VARIABLE non_string_result OUTPUT_VARIABLE non_string_output
+  ERROR_VARIABLE non_string_error
+)
+if(non_string_result EQUAL 0)
+  message(FATAL_ERROR "Non-string manifest test unexpectedly succeeded")
+endif()
+file(READ "${TEST_ROOT}/audit/bundle-merge-TGZ.log" non_string_audit)
+if(NOT non_string_audit MATCHES "ERROR: Manifest files contains a non-string value")
+  message(FATAL_ERROR
+    "Non-string manifest failure was not audited:\n${non_string_audit}\n${non_string_output}\n${non_string_error}")
 endif()
