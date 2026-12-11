@@ -240,6 +240,61 @@ expected_result_t expected_results[] = {
 };
 
 
+static int
+run_concave_promotion_test(void)
+{
+    const arb8_config_t *arb = NULL;
+    struct rt_arb_internal arb_internal;
+    struct rt_db_internal db;
+    struct soltab st = RT_SOLTAB_INIT_ZERO;
+
+    for (size_t i = 0; i < sizeof(arb8_configs) / sizeof(arb8_config_t); i++) {
+	if (BU_STR_EQUAL(arb8_configs[i].label, "ConcavePlanar")) {
+	    arb = &arb8_configs[i];
+	    break;
+	}
+    }
+    if (!arb) {
+	bu_log("FAIL: concave ARB8 promotion test configuration is missing\n");
+	return 1;
+    }
+
+    memcpy(arb_internal.pt, arb->vertices, sizeof(arb_internal.pt));
+    arb_internal.magic = RT_ARB_INTERNAL_MAGIC;
+
+    RT_DB_INTERNAL_INIT(&db);
+    db.idb_major_type = DB5_MAJORTYPE_BRLCAD;
+    db.idb_type = ID_ARB8;
+    db.idb_meth = &OBJ[ID_ARB8];
+    db.idb_ptr = &arb_internal;
+
+    st.l.magic = RT_SOLTAB_MAGIC;
+    st.l2.magic = RT_SOLTAB2_MAGIC;
+    st.st_uses = 1;
+    st.st_id = ID_ARB8;
+    st.st_meth = &OBJ[ID_ARB8];
+
+    if (rt_obj_prep(&st, &db, NULL) != 0) {
+	bu_log("FAIL: concave ARB8 prep failed\n");
+	return 1;
+    }
+
+    int failures = 0;
+    if (st.st_id != ID_BOT) {
+	bu_log("FAIL: concave ARB8 prep left soltab id %d, expected %d\n",
+		st.st_id, ID_BOT);
+	failures++;
+    }
+    if (st.st_meth != &OBJ[ID_BOT]) {
+	bu_log("FAIL: concave ARB8 prep did not install the BoT functab\n");
+	failures++;
+    }
+
+    rt_obj_free(&st);
+    return failures;
+}
+
+
 static ray_input_t *
 setupRays(const arb8_config_t *arbp, size_t *count)
 {
@@ -816,6 +871,7 @@ main(int ac, char *av[])
 
     failures += run_arb_encoding_tests();
     failures += run_arb_mk_encoding_tests();
+    failures += run_concave_promotion_test();
     failures += run_validation_tests();
     failures += run_3face_intersect_tests();
     failures += run_bg_3plane_intersection_tests();
