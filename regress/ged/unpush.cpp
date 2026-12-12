@@ -433,8 +433,8 @@ static bool
 get_bounds(struct ged *gedp, const char *name, point_t minimum, point_t maximum)
 {
     const char *objects[] = {name};
-    return rt_obj_bounds(gedp->ged_result_str, gedp->dbip, 1, objects, 1,
-	minimum, maximum) == BRLCAD_OK;
+    return rt_obj_bounds_mat(gedp->ged_result_str, gedp->dbip, 1, objects, 1,
+	nullptr, 0, minimum, maximum) == BRLCAD_OK;
 }
 
 
@@ -677,11 +677,10 @@ main(int argc, char *argv[])
 	return 1;
     }
 
-    const char *selected_object[] = {"selected.c"};
     point_t bounds_before_min;
     point_t bounds_before_max;
-    bool bounds_before_ok = rt_obj_bounds(gedp->ged_result_str, gedp->dbip, 1,
-	selected_object, 1, bounds_before_min, bounds_before_max) == BRLCAD_OK;
+    bool bounds_before_ok = get_bounds(gedp, "selected.c",
+	bounds_before_min, bounds_before_max);
 
     const char *dry_run[] = {"unpush", "-D", "-L", "-v", "-v", "selected.c"};
     int result = ged_exec(gedp, 6, dry_run);
@@ -727,8 +726,7 @@ main(int argc, char *argv[])
     point_t bounds_after_min;
     point_t bounds_after_max;
     bool bounds_preserved = bounds_before_ok &&
-	rt_obj_bounds(gedp->ged_result_str, gedp->dbip, 1, selected_object, 1,
-	    bounds_after_min, bounds_after_max) == BRLCAD_OK &&
+	get_bounds(gedp, "selected.c", bounds_after_min, bounds_after_max) &&
 	VNEAR_EQUAL(bounds_before_min, bounds_after_min, BN_TOL_DIST) &&
 	VNEAR_EQUAL(bounds_before_max, bounds_after_max, BN_TOL_DIST);
     if (!bounds_preserved)
