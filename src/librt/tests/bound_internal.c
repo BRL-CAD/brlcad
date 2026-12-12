@@ -28,6 +28,56 @@
 #include "wdb.h"
 
 
+static int
+check_tgc_bounds(struct rt_wdb *wdbp)
+{
+    /* Rotated end axes expose the excess in a rectangle-based bound.
+     * Separate tips exercise both directions of taper without preparation. */
+    const struct {
+	const char *name;
+	point_t base;
+	vect_t height, a, b, c, d;
+	point_t minimum, maximum;
+    } cases[] = {
+	{"rotated-cylinder.s", {1, 2, 3}, {0, 0, 10},
+	 {3, 4, 0}, {-4, 3, 0}, {3, 4, 0}, {-4, 3, 0},
+	 {-4, -3, 3}, {6, 7, 13}},
+	{"tilted-cylinder.s", {1, 2, 3}, {-8, 0, 6},
+	 {3, 0, 4}, {0, 5, 0}, {3, 0, 4}, {0, 5, 0},
+	 {-10, -3, -1}, {4, 7, 13}},
+	{"oblique-taper.s", {1, 2, 3}, {2, -3, 10},
+	 {3, 4, 0}, {-4, 3, 0}, {6, 8, 0}, {-12, 9, 0},
+	 {3 - sqrt(180.0), -1 - sqrt(145.0), 3},
+	 {3 + sqrt(180.0), -1 + sqrt(145.0), 13}},
+	{"top-tip.s", {1, 2, 3}, {2, -3, 10},
+	 {3, 4, 0}, {-4, 3, 0}, {0, 0, 0}, {0, 0, 0},
+	 {-4, -3, 3}, {6, 7, 13}},
+	{"base-tip.s", {1, 2, 3}, {2, -3, 10},
+	 {0, 0, 0}, {0, 0, 0}, {3, 4, 0}, {-4, 3, 0},
+	 {-2, -6, 3}, {8, 4, 13}}
+    };
+
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+	point_t minimum, maximum;
+	const char *name = cases[i].name;
+	if (mk_tgc(wdbp, name, cases[i].base, cases[i].height,
+		cases[i].a, cases[i].b, cases[i].c, cases[i].d) ||
+	    rt_obj_bounds(NULL, wdbp->dbip, 1, &name, 0,
+		minimum, maximum) != BRLCAD_OK) {
+	    bu_log("Unable to compute bounds for %s\n", name);
+	    return 1;
+	}
+	if (!VNEAR_EQUAL(minimum, cases[i].minimum, BN_TOL_DIST) ||
+	    !VNEAR_EQUAL(maximum, cases[i].maximum, BN_TOL_DIST)) {
+	    bu_log("%s bounds incorrect: (%g %g %g) (%g %g %g)\n",
+		name, V3ARGS(minimum), V3ARGS(maximum));
+	    return 1;
+	}
+    }
+    return 0;
+}
+
+
 int
 main(int UNUSED(argc), const char **argv)
 {
@@ -55,6 +105,9 @@ main(int UNUSED(argc), const char **argv)
 	return 1;
     wdbp = wdb_dbopen(dbip, RT_WDB_TYPE_DB_INMEM);
     if (!wdbp)
+	goto done;
+
+    if (check_tgc_bounds(wdbp))
 	goto done;
 
     if (mk_sph(wdbp, "left.s", center, 1.0))

@@ -164,40 +164,24 @@ clt_tgc_pack(struct bu_pool *pool, struct soltab *stp)
  */
 C_DECL int
 rt_tgc_bbox(struct rt_db_internal *ip, point_t *min, point_t *max, const struct bn_tol *UNUSED(tol)) {
-    vect_t work, temp;
-
     struct rt_tgc_internal *tip = (struct rt_tgc_internal *)ip->idb_ptr;
     RT_TGC_CK_MAGIC(tip);
 
-    VSETALL((*min), INFINITY);
-    VSETALL((*max), -INFINITY);
+    /* Each ellipse's coordinate extrema are its center +/- the length of
+     * its two axis components.  The sides interpolate between the ends,
+     * so their bounds cannot extend beyond the end ellipse bounds. */
+    for (int axis = 0; axis < 3; axis++) {
+	fastf_t base_extent = sqrt(tip->a[axis] * tip->a[axis] +
+		tip->b[axis] * tip->b[axis]);
+	fastf_t top_extent = sqrt(tip->c[axis] * tip->c[axis] +
+		tip->d[axis] * tip->d[axis]);
+	fastf_t top_center = tip->v[axis] + tip->h[axis];
 
-    /* There are 8 corners to the bounding RPP */
-    /* This may not be minimal, but does fully contain the TGC */
-    VADD2(temp, tip->v, tip->a);
-    VADD2(work, temp, tip->b);
-    VMINMAX((*min), (*max), work);	/* V + A + B */
-    VSUB2(work, temp, tip->b);
-    VMINMAX((*min), (*max), work);	/* V + A - B */
-
-    VSUB2(temp, tip->v, tip->a);
-    VADD2(work, temp, tip->b);
-    VMINMAX((*min), (*max), work);	/* V - A + B */
-    VSUB2(work, temp, tip->b);
-    VMINMAX((*min), (*max), work);	/* V - A - B */
-
-    VADD3(temp, tip->v, tip->h, tip->c);
-    VADD2(work, temp, tip->d);
-    VMINMAX((*min), (*max), work);	/* V + H + C + D */
-    VSUB2(work, temp, tip->d);
-    VMINMAX((*min), (*max), work);	/* V + H + C - D */
-
-    VADD2(temp, tip->v, tip->h);
-    VSUB2(temp, temp, tip->c);
-    VADD2(work, temp, tip->d);
-    VMINMAX((*min), (*max), work);	/* V + H - C + D */
-    VSUB2(work, temp, tip->d);
-    VMINMAX((*min), (*max), work);	/* V + H - C - D */
+	(*min)[axis] = FMIN(tip->v[axis] - base_extent,
+		top_center - top_extent);
+	(*max)[axis] = FMAX(tip->v[axis] + base_extent,
+		top_center + top_extent);
+    }
     return 0;
 }
 
