@@ -62,7 +62,7 @@ check_tgc_bounds(struct rt_wdb *wdbp)
 	const char *name = cases[i].name;
 	if (mk_tgc(wdbp, name, cases[i].base, cases[i].height,
 		cases[i].a, cases[i].b, cases[i].c, cases[i].d) ||
-	    rt_obj_bounds(NULL, wdbp->dbip, 1, &name, 0,
+	    rt_obj_bounds_mat(NULL, wdbp->dbip, 1, &name, 0, NULL, 0,
 		minimum, maximum) != BRLCAD_OK) {
 	    bu_log("Unable to compute bounds for %s\n", name);
 	    return 1;
@@ -154,16 +154,6 @@ main(int UNUSED(argc), const char **argv)
 
     VSET(expected_min, -1.0, -2.0, -3.0);
     VSET(expected_max, 1.0, 2.0, 3.0);
-    if (rt_obj_bounds(NULL, dbip, 1, objects, 0, bmin, bmax) != BRLCAD_OK) {
-	bu_log("rt_obj_bounds call failed\n");
-	goto done;
-    }
-    if (!VNEAR_EQUAL(bmin, expected_min, BN_TOL_DIST) ||
-	!VNEAR_EQUAL(bmax, expected_max, BN_TOL_DIST)) {
-	bu_log("rt_obj_bounds bounds incorrect: (%g %g %g) (%g %g %g)\n",
-		V3ARGS(bmin), V3ARGS(bmax));
-	goto done;
-    }
     if (rt_obj_bounds_mat(NULL, dbip, 1, objects, 0, NULL, 0, bmin, bmax) != BRLCAD_OK) {
 	bu_log("rt_obj_bounds_mat identity call failed\n");
 	goto done;

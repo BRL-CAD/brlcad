@@ -141,7 +141,7 @@ rt_bound_instance(point_t *bmin, point_t *bmax,
 
 /**
  * Given an argc/argv list of objects, calculate their collective
- * bounding box.
+ * bounding box using ray tracing preparation.
  *
  * NOTE: this returns a LOOSE axis-aligned RPP (it is built on rt_bound_tree()).
  * Subtracted (OP_SUBTRACT / negative) members do NOT tighten the result -- the
@@ -163,9 +163,10 @@ rt_obj_bounds(struct bu_vls *msgs,
 
 /**
  * Calculate collective object bounds after applying model2bounds before
- * primitive bounds are evaluated.  This produces tighter bounds in an
- * arbitrary coordinate system than transforming the corners of the model
- * space AABB returned by rt_obj_bounds().
+ * primitive bounds are evaluated, without ray tracing preparation.
+ * This produces tighter bounds in an arbitrary coordinate system than
+ * transforming the corners of the model space AABB returned by
+ * rt_obj_bounds().
  *
  * If model2bounds is NULL, the identity matrix is used.  By default,
  * unbounded regions produce unbounded output.  Set
