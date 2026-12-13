@@ -9,8 +9,11 @@
 
 #include "common.h"
 
+#include <algorithm>
 #include <cmath>
+#include <iterator>
 #include <utility>
+#include <vector>
 
 #include "bu/app.h"
 #include "bu/log.h"
@@ -18,6 +21,7 @@
 #include "brep.h"
 #include "brep/intersect.h"
 #include "../brep_defines.h"
+#include "../ssi_point_pair.h"
 
 
 static const double SSI_INTERSECTION_TOLERANCE = INTERSECTION_TOL;
@@ -50,6 +54,32 @@ static const int SSI_AFFINE_PLANAR_EVENT_COUNT = 1;
 static const int SSI_AFFINE_PLANAR_EMPTY_EVENT_COUNT = 0;
 static const double SSI_AFFINE_PLANAR_DISJOINT_OFFSET =
     3.0 * SSI_AFFINE_PLANAR_HALF_EXTENT;
+
+
+static int
+check_sample_order()
+{
+    // Three candidates from M35 r1099. Neighboring lengths are
+    // within tolerance, but the first and third are farther apart.
+    // Pairwise parameter tie breaks used to form a comparison cycle.
+    const SSIPointPair samples[] = {
+	{0, 1, 0.0112596273553, 0.00117623123989},
+	{1, 2, 0.0113438871087, 0.00112672905184},
+	{2, 3, 0.0114197659642, 0.000965149227384}
+    };
+    int order[] = {0, 1, 2};
+    do {
+	std::vector<SSIPointPair> pairs;
+	for (int i : order)
+	    pairs.push_back(samples[i]);
+	order_ssi_point_pairs(pairs, SSI_INTERSECTION_TOLERANCE);
+	if (pairs[0].indexA != 1 || pairs[1].indexA != 0 || pairs[2].indexA != 2) {
+	    bu_log("Inconsistent ordering of neighboring SSI samples\n");
+	    return 1;
+	}
+    } while (std::next_permutation(std::begin(order), std::end(order)));
+    return 0;
+}
 
 
 static bool
@@ -2000,7 +2030,7 @@ main(int, char *argv[])
     bu_setprogname(argv[0]);
     // The gap is resolvable but smaller than the SSI sample spacing.
     const double end_offset = 0.005;
-    return check_short_open_section() +
+    return check_sample_order() + check_short_open_section() +
 	check_affine_planar_events() + check_planar_ruled_events() +
 	check_planar_parallel_ruled_events() +
 	check_open_ruled_sections() +

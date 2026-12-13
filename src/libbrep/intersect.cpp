@@ -49,6 +49,7 @@
 #include "brep_except.h"
 #include "brep_defines.h"
 #include "affine_surface.h"
+#include "ssi_point_pair.h"
 #include "boolean_caps.h"
 
 //extern DebugPlot *dplot;
@@ -3154,25 +3155,6 @@ triangle_intersection(const struct Triangle &triA, const struct Triangle &triB, 
 }
 
 
-struct PointPair {
-    int indexA = -1;
-    int indexB = -1;
-    double distance3d = DBL_MAX;
-    double dist_uA = DBL_MAX;
-    double dist_vA = DBL_MAX;
-    double dist_uB = DBL_MAX;
-    double dist_vB = DBL_MAX;
-    double tol = DBL_MAX;
-    bool operator < (const PointPair &pp) const
-    {
-	if (ON_NearZero(distance3d - pp.distance3d, tol)) {
-	    return dist_uA + dist_vA + dist_uB + dist_vB < pp.dist_uA + pp.dist_vA + pp.dist_uB + pp.dist_vB;
-	}
-	return distance3d < pp.distance3d;
-    }
-};
-
-
 static void
 add_points_to_closed_seams(
     const ON_Surface *surfA,
@@ -5534,7 +5516,7 @@ barycentric_to_uv(const ON_3dPoint &bc, const Triangle &tri)
 
 
 static bool
-join_continuous_ppair_to_polyline(ON_SimpleArray<int> *polyline, const PointPair &ppair)
+join_continuous_ppair_to_polyline(ON_SimpleArray<int> *polyline, const SSIPointPair &ppair)
 {
     int polyline_first = (*polyline)[0];
     int polyline_last = (*polyline)[polyline->Count() - 1];
@@ -13509,32 +13491,33 @@ ON_Intersect(const ON_Surface *surfA,
 	span_vB = ssi_planar_crossings(*surfB, curve_uvB, *surfA, curve_uvA, 1, max_dist_uB);
     }
 
-    // identify the neighbors of each point
-    std::vector<PointPair> ptpairs;
-    for (int i = 0; i < curvept.Count(); i++) {
-	for (int j = i + 1; j < curvept.Count(); j++) {
-	    PointPair ppair;
-	    ppair.distance3d = curvept[i].DistanceTo(curvept[j]);
-	    ppair.dist_uA = fabs(curve_uvA[i].x - curve_uvA[j].x);
-	    ppair.dist_vA = fabs(curve_uvA[i].y - curve_uvA[j].y);
-	    ppair.dist_uB = fabs(curve_uvB[i].x - curve_uvB[j].x);
-	    ppair.dist_vB = fabs(curve_uvB[i].y - curve_uvB[j].y);
-	    ppair.tol = isect_tol;
-	    const auto neighbors = [i, j](double gap, double limit, const std::vector<int> &span) {
-		return span.empty() ? gap < limit : span[i] == span[j];
-	    };
-	    if (ppair.distance3d < max_dist &&
-		neighbors(ppair.dist_uA, max_dist_uA, span_uA) &&
-		neighbors(ppair.dist_vA, max_dist_vA, span_vA) &&
-		neighbors(ppair.dist_uB, max_dist_uB, span_uB) &&
-		neighbors(ppair.dist_vB, max_dist_vB, span_vB)) {
-		ppair.indexA = i;
-		ppair.indexB = j;
-		ptpairs.push_back(ppair);
-	    }
-	}
+    std::vector<SSIPointPair> ptpairs;
+    const auto add_pair = [&](int i, int j, bool use_spans, double nearest) {
+	const double distance = curvept[i].DistanceTo(curvept[j]);
+	if (!(distance < max_dist && distance - nearest <= isect_tol))
+	    return max_dist;
+
+	const auto neighbors = [i, j, use_spans](double gap, double bound, const std::vector<int> &span) {
+	    return use_spans && !span.empty() ? span[i] == span[j] : gap < bound;
+	};
+	const double ua = std::fabs(curve_uvA[i].x - curve_uvA[j].x);
+	const double va = std::fabs(curve_uvA[i].y - curve_uvA[j].y);
+	const double ub = std::fabs(curve_uvB[i].x - curve_uvB[j].x);
+	const double vb = std::fabs(curve_uvB[i].y - curve_uvB[j].y);
+	if (!neighbors(ua, max_dist_uA, span_uA) || !neighbors(va, max_dist_vA, span_vA) ||
+	    !neighbors(ub, max_dist_uB, span_uB) || !neighbors(vb, max_dist_vB, span_vB))
+	    return max_dist;
+	const double parameter_distance = ua + va + ub + vb;
+	if (!std::isfinite(parameter_distance))
+	    return max_dist;
+	ptpairs.push_back({i, j, distance, parameter_distance});
+	return distance;
+    };
+    for (int i = 0; i < curvept.Count(); ++i) {
+	for (int j = i + 1; j < curvept.Count(); ++j)
+	    add_pair(i, j, true, max_dist);
     }
-    std::sort(ptpairs.begin(), ptpairs.end());
+    order_ssi_point_pairs(ptpairs, isect_tol);
 
     std::vector<ON_SimpleArray<int>*> polylines(curvept.Count());
 
@@ -13665,31 +13648,23 @@ ON_Intersect(const ON_Surface *surfA,
 	    if (closed_in_model(polyline1) && closed_in_model(polyline2))
 		continue;
 
-	    // find the closest pair of adjacent points between the two polylines
-	    int point_count1 = polyline1.Count();
-	    int point_count2 = polyline2.Count();
-	    PointPair pair;
-	    pair.distance3d = DBL_MAX;
-	    for (int k = 0; k < point_count1; k++) {
-		for (int m = 0; m < point_count2; m++) {
-		    PointPair newpair;
-		    int start = polyline1[k], end = polyline2[m];
-		    newpair.distance3d = curvept[start].DistanceTo(curvept[end]);
-		    newpair.dist_uA = fabs(curve_uvA[start].x - curve_uvA[end].x);
-		    newpair.dist_vA = fabs(curve_uvA[start].y - curve_uvA[end].y);
-		    newpair.dist_uB = fabs(curve_uvB[start].x - curve_uvB[end].x);
-		    newpair.dist_vB = fabs(curve_uvB[start].y - curve_uvB[end].y);
-		    newpair.tol = isect_tol;
-		    if (newpair.dist_uA < max_dist_uA && newpair.dist_vA < max_dist_vA && newpair.dist_uB < max_dist_uB && newpair.dist_vB < max_dist_vB) {
-			if (newpair < pair) {
-			    newpair.indexA = start;
-			    newpair.indexB = end;
-			    pair = newpair;
-			}
-		    }
+	    // Only points within one tolerance of the shortest eligible
+	    // separation can win. A later pair may narrow this interval.
+	    ptpairs.clear();
+	    double minimum = max_dist;
+	    for (int k = 0; k < polyline1.Count(); ++k) {
+		for (int m = 0; m < polyline2.Count(); ++m) {
+		    minimum = std::min(minimum,
+			add_pair(polyline1[k], polyline2[m], false, minimum));
 		}
 	    }
-	    if (pair.distance3d < max_dist) {
+	    if (!ptpairs.empty()) {
+		const auto last = std::partition(ptpairs.begin(), ptpairs.end(),
+		    [minimum, isect_tol](const SSIPointPair &p) {
+			return p.distance3d - minimum <= isect_tol;
+		    });
+		const SSIPointPair &pair = *std::min_element(ptpairs.begin(), last,
+		    SSIPointPair::parameter_order);
 		// Generate a seaming curve if there are currently no
 		// intersections.
 		// TODO: These curve-curve intersections are
