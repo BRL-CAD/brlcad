@@ -13,6 +13,7 @@ changes made.  See document footer for additional details.
 --- 202X-XX-XX  Release 7.48.0                                     ---
 ----------------------------------------------------------------------
 
+* fixed B-Rep classification of fragmented cylinder caps - Cliff Yapp
 * fixed multiple B-Rep cuts across an annular rim - Cliff Yapp
 * preserved partial caps in coplanar B-Rep cuts - Cliff Yapp
 * fixed B-Rep cuts extending holes at their corners - Cliff Yapp

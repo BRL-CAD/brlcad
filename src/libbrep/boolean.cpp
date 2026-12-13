@@ -20659,10 +20659,41 @@ normalized_trimmed_face_loop(
 	intersection_tolerance = INTERSECTION_TOL;
     }
 
-    return normalized_loop_for_point_classification(loop,
-	intersection_tolerance, normalized_loop, surface,
-	boolean_model_repair_tolerance(surface ? surface->BoundingBox() :
-	    ON_BoundingBox()));
+    const double model_tolerance = boolean_model_repair_tolerance(
+	surface ? surface->BoundingBox() : ON_BoundingBox());
+    try {
+	return normalized_loop_for_point_classification(loop,
+	    intersection_tolerance, normalized_loop, surface, model_tolerance);
+    } catch (const InvalidGeometry &) {
+	// A refined cut uses a finer clearance to distinguish its two
+	// sides than to compute the section.  If that clearance prevents
+	// closing the classification copy, use the section scale for its
+	// joins.  Respect any tighter clearance imposed by a thin wall.
+	if (!surface || boolean_ssi_tolerance >= INTERSECTION_TOL ||
+	    boolean_classification_tolerance >= boolean_ssi_tolerance ||
+	    boolean_classification_tolerance <
+		BOOLEAN_TRIM_REFINEMENT * boolean_ssi_tolerance)
+	    throw;
+
+	const double section_uv = intersection_tolerance *
+	    (boolean_ssi_tolerance / boolean_classification_tolerance);
+	// The UV guard may span a large model distance.  Bound the actual
+	// gap by the combined endpoint error, even on a large surface.
+	const double gap_limit = std::min(model_tolerance,
+	    boolean_loop_closure_tolerance(INTERSECTION_TOL));
+	const double closure = boolean_loop_closure_tolerance(
+	    std::min(INTERSECTION_TOL, section_uv));
+	for (int i = 0; i < loop.Count(); ++i) {
+	    const ON_Curve *next = loop[(i + 1) % loop.Count()];
+	    if (!loop[i] || !next || !loop_gap_is_surface_small(
+		    loop[i]->PointAtEnd(), next->PointAtStart(),
+		    closure, surface, gap_limit))
+		throw;
+	}
+	if (!normalized_loop.Initialize(loop, closure, surface, gap_limit))
+	    throw;
+	return normalized_loop.Loop();
+    }
 }
 
 
