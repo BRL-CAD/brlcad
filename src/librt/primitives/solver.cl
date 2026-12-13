@@ -612,7 +612,12 @@ bn_complex_t *roots)		/* space to put roots found */
 	if ((rt_poly_findroot(eqn, dgr, &roots[n])) < 0)
 	    return n;	/* return those we found, anyways */
 
-	if (fabs(roots[n].im) > RT_ROOT_TOL* fabs(roots[n].re)) {
+	/* rt_poly_deflate() divides out a conjugate pair only when the
+	 * imaginary part is nonzero, so require that here too.  Counting
+	 * a pair while deflating by one linear factor would report more
+	 * roots than the polynomial's degree and overrun roots[].
+	 */
+	if (!ZERO(roots[n].im) && fabs(roots[n].im) > RT_ROOT_TOL * fabs(roots[n].re)) {
 	    /* If root is complex, its complex conjugate is
 	     * also a root since complex roots come in con-
 	     * jugate pairs when all coefficients are real.
