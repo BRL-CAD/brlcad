@@ -1464,7 +1464,8 @@ point_3d_to_curve_parameter_with_tolerance(
     const ON_Curve *curve,
     double point_tolerance,
     double &curve_parameter,
-    bool report_failure = true);
+    bool report_failure = true,
+    Subcurve *curve_tree = NULL);
 
 
 static bool
@@ -2745,7 +2746,8 @@ point_3d_to_curve_parameter_with_tolerance(
     const ON_Curve *curve,
     double point_tolerance,
     double &curve_parameter,
-    bool report_failure)
+    bool report_failure,
+    Subcurve *curve_tree)
 {
     if (!point.IsValid() || curve == NULL || !(point_tolerance > 0.0) ||
 	!std::isfinite(point_tolerance))
@@ -2754,7 +2756,7 @@ point_3d_to_curve_parameter_with_tolerance(
     }
 
     ON_ClassArray<ON_PX_EVENT> events;
-    ON_Intersect(point, *curve, events, point_tolerance);
+    ON_Intersect(point, *curve, events, point_tolerance, NULL, curve_tree);
     if (events.Count() == 1 &&
 	curve_parameter_matches_point_with_tolerance(curve,
 	events[0].m_b[0], point, point_tolerance))
@@ -26762,12 +26764,18 @@ project_boolean_edge_to_source_edge(
 	}
     }
 
+    // Every sample projects onto the same immutable source edge.  Keep
+    // its subdivision tree local to this comparison so later topology
+    // edits cannot leave a stale curve or bounding box in the next one.
+    Subcurve source_tree(source_edge.DuplicateCurve());
+    if (!source_tree.m_curve)
+	return false;
     std::vector<double> normalized_parameters;
     const bool projected = for_each_boolean_curve_sample(edge,
 	[&](const ON_3dPoint &point) {
 	    double source_parameter = ON_UNSET_VALUE;
 	    if (!point_3d_to_curve_parameter_with_tolerance(point, &source_edge,
-		    tolerance, source_parameter))
+		    tolerance, source_parameter, true, &source_tree))
 	    {
 		return false;
 	    }

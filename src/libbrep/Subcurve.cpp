@@ -19,6 +19,9 @@
  */
 
 #include "common.h"
+
+#include <memory>
+
 #include "brep/defines.h"
 #include "brep/intersect.h"
 
@@ -71,24 +74,27 @@ Subcurve::Split()
 	return 0;
     }
 
-    for (int i = 0; i < 2; i++) {
-	m_children[i] = new Subcurve();
-    }
+    // Publish a split only after both children are usable.  A later
+    // query on this tree must not mistake a failed split for a hit.
+    std::unique_ptr<Subcurve> left(new Subcurve());
+    std::unique_ptr<Subcurve> right(new Subcurve());
     ON_SimpleArray<double> pline_t;
     double split_t = m_t.Mid();
     if (m_curve->IsPolyline(NULL, &pline_t) && pline_t.Count() > 2) {
 	split_t = pline_t[pline_t.Count() / 2];
     }
-    if (m_curve->Split(split_t, m_children[0]->m_curve, m_children[1]->m_curve) == false) {
+    if (!m_curve->Split(split_t, left->m_curve, right->m_curve) ||
+	!left->m_curve || !right->m_curve) {
 	return -1;
     }
 
-    m_children[0]->m_t = m_children[0]->m_curve->Domain();
-    m_children[0]->SetBBox(m_children[0]->m_curve->BoundingBox());
-    m_children[0]->m_islinear = m_children[0]->m_curve->IsLinear();
-    m_children[1]->m_t = m_children[1]->m_curve->Domain();
-    m_children[1]->SetBBox(m_children[1]->m_curve->BoundingBox());
-    m_children[1]->m_islinear = m_children[1]->m_curve->IsLinear();
+    for (Subcurve *child : {left.get(), right.get()}) {
+	child->m_t = child->m_curve->Domain();
+	child->SetBBox(child->m_curve->BoundingBox());
+	child->m_islinear = child->m_curve->IsLinear();
+    }
+    m_children[0] = left.release();
+    m_children[1] = right.release();
 
     return 0;
 }
