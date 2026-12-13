@@ -271,20 +271,80 @@ static bool SPntCallback(void *data, void *a_context) {
 
 struct surface_sample_contact {
     const ON_3dPoint &point;
-    bool on_chord = false;
+    bool resampling;
+    bool excluded = false;
 };
 
 static bool
-surface_sample_on_chord(void *data, void *context)
+surface_sample_trim_contact(void *data, void *context)
 {
     const auto *trim = static_cast<const cpolyedge_t *>(data);
+    auto &contact = *static_cast<surface_sample_contact *>(context);
+    if (!contact.resampling) {
+	// Keep the clearance reserved for real boundaries.  A seam is
+	// internal to a periodic surface.  Its expanded search box can
+	// span the bore of a long cylinder, so test the actual chord.
+	const ON_Brep *brep = trim->eseg ? trim->eseg->brep : nullptr;
+	if (!brep || trim->trim_ind < 0 || trim->trim_ind >= brep->m_T.Count() ||
+	    brep->m_T[trim->trim_ind].m_type != ON_BrepTrim::seam) {
+	    contact.excluded = true;
+	    return false;
+	}
+    }
     if (!trim->eseg)
 	return true;
 
-    auto &contact = *static_cast<surface_sample_contact *>(context);
     const ON_Line chord(*trim->eseg->e_start, *trim->eseg->e_end);
-    contact.on_chord = chord.MinimumDistanceTo(contact.point) <= BN_TOL_DIST;
-    return !contact.on_chord;
+    contact.excluded = chord.MinimumDistanceTo(contact.point) <= BN_TOL_DIST;
+    return !contact.excluded;
+}
+
+static bool
+surface_sample_near_trim(RTree<void *, double, 3> &index,
+    const ON_3dPoint &point, bool resampling)
+{
+    const double tolerance = resampling ? BN_TOL_DIST : ON_ZERO_TOLERANCE;
+    const double minimum[3] = {point.x - tolerance,
+	point.y - tolerance, point.z - tolerance};
+    const double maximum[3] = {point.x + tolerance,
+	point.y + tolerance, point.z + tolerance};
+    surface_sample_contact contact{point, resampling};
+    index.Search(minimum, maximum, surface_sample_trim_contact, &contact);
+    return contact.excluded;
+}
+
+int
+cdt_test_surface_seam_samples(void)
+{
+    // The edge index pads a straight segment by a quarter of its length.
+    // A sample well inside that box can still be far from the seam.
+    ON_Brep brep;
+    ON_BrepTrim &trim = brep.NewTrim();
+    trim.m_type = ON_BrepTrim::seam;
+    ON_3dPoint start(0.0, 0.0, -8.0), end(0.0, 0.0, 8.0);
+    bedge_seg_t segment;
+    segment.brep = &brep;
+    segment.e_start = &start;
+    segment.e_end = &end;
+    cpolyedge_t edge;
+    edge.trim_ind = trim.m_trim_index;
+    edge.eseg = &segment;
+    RTree<void *, double, 3> index;
+    const double minimum[3] = {-4.0, -4.0, start.z};
+    const double maximum[3] = {4.0, 4.0, end.z};
+    index.Insert(minimum, maximum, &edge);
+
+    const ON_3dPoint interior(2.0, 0.0, 0.0);
+    if (surface_sample_near_trim(index, interior, false))
+	return 1;
+    if (!surface_sample_near_trim(index, ON_3dPoint::Origin, false))
+	return 2;
+    trim.m_type = ON_BrepTrim::boundary;
+    if (!surface_sample_near_trim(index, interior, false))
+	return 3;
+    if (surface_sample_near_trim(index, interior, true))
+	return 4;
+    return 0;
 }
 
 /* If we've got trimming curves involved, we need to be more careful about respecting
@@ -684,25 +744,8 @@ filter_surface_pnts(struct cdt_surf_info *sinfo, size_t additional_points)
 	if (!point.IsValid())
 	    return;
 
-	if (check_trim) {
-	    const double tolerance = additional_points ? BN_TOL_DIST :
-		ON_ZERO_TOLERANCE;
-	    const double minimum[3] = {point.x - tolerance,
-		point.y - tolerance, point.z - tolerance};
-	    const double maximum[3] = {point.x + tolerance,
-		point.y + tolerance, point.z + tolerance};
-	    if (additional_points) {
-		/* The trim index has expanded bounds for proximity queries.
-		 * A hit alone does not prove contact with a trim chord. */
-		surface_sample_contact contact{point};
-		trim_index.Search(minimum, maximum, surface_sample_on_chord,
-		    &contact);
-		if (contact.on_chord)
-		    return;
-	    } else if (trim_index.Search(minimum, maximum, NULL, NULL)) {
-		return;
-	    }
-	}
+	if (check_trim && surface_sample_near_trim(trim_index, point, additional_points != 0))
+	    return;
 
 	const long native = fmesh->add_point(uv);
 	fmesh->m_interior_pnts.insert(native);
