@@ -787,6 +787,15 @@ add_exact_corpus_test(m35 r266 spherical_shell_rim 3 16384 --ray-tolerance 0.000
 add_exact_corpus_test(m35 r484 shallow_torus_cut 6 65536 --ray-tolerance 0.000005 --require-trim-closure)
 add_exact_corpus_test(m35 r485 shallow_torus_cut 5 65536 --ray-tolerance 0.000005 --require-trim-closure)
 
+# Omitting a crescent between the end rim and the side cut leaves
+# an unmatched pair of arcs with exactly the same endpoints.
+add_exact_corpus_test(m35 r121 crescent_parity 11 65536 TIMEOUT 90 --ray-tolerance 0.000005 --require-trim-closure)
+
+# Trim classification must keep the narrow sides in each orientation.
+add_exact_corpus_test(havoc r.rot38 curved_trim_parity 23 65536 --ray-tolerance 0.000005 --require-trim-closure)
+add_exact_corpus_test(havoc r.rot138 curved_trim_parity 23 65536 --ray-tolerance 0.000005 --require-trim-closure)
+add_exact_corpus_test(havoc r.rot438 curved_trim_parity 22 65536 --ray-tolerance 0.000005 --require-trim-closure)
+
 # The projected radii of two crossing extrusions differ by less
 # than four millionths of a millimeter. Joining by proximity swaps
 # the two branches at a turn and leaves unmatched edges.

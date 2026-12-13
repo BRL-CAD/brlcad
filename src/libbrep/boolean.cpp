@@ -91,8 +91,6 @@ static const double BOOLEAN_MODEL_REPAIR_LIMIT = 1024.0 * INTERSECTION_TOL;
 // by a factor of about sixteen.  Require both lifts to resolve that scale.
 static const double BOOLEAN_PROJECTION_REFINEMENT = 16.0;
 static const double BOOLEAN_PROJECTED_SSI_TOL = INTERSECTION_TOL / BOOLEAN_PROJECTION_REFINEMENT;
-static const unsigned int BOOLEAN_INTERIOR_POLYGON_MAXIMUM_DEPTH = 48;
-static const size_t BOOLEAN_INTERIOR_POLYGON_MAXIMUM_SUBDIVISIONS = 65536;
 /*
  * A repaired edge has already been proved to contain both trims within its
  * assigned tolerance.  This transient tag prevents the general tolerance
@@ -1850,6 +1848,11 @@ point_loop_location(
     if (!bbox.IsPointIn(pt)) {
 	return OUTSIDE_OR_ON_LOOP;
     }
+    bool inside;
+    const double margin = std::max(intersection_tolerance,
+	boolean_coordinate_roundoff_tolerance(bbox));
+    if (BooleanLoopParity::classify(classification_loop, pt, margin, inside))
+	return inside ? INSIDE_OR_ON_LOOP : OUTSIDE_OR_ON_LOOP;
     if (is_point_on_normalized_loop(pt, classification_loop,
 	intersection_tolerance))
     {
@@ -21418,8 +21421,8 @@ append_boolean_interior_bezier_polygon(
 	return true;
     }
 
-    if (depth >= BOOLEAN_INTERIOR_POLYGON_MAXIMUM_DEPTH ||
-	++subdivisions > BOOLEAN_INTERIOR_POLYGON_MAXIMUM_SUBDIVISIONS)
+    if (depth >= BOOLEAN_LOOP_MAXIMUM_DEPTH ||
+	++subdivisions > BOOLEAN_LOOP_MAXIMUM_SUBDIVISIONS)
     {
 	return false;
     }
@@ -21458,7 +21461,7 @@ boolean_interior_curve_polygon(
     points.clear();
     maximum_error = 0.0;
     return for_each_boolean_bezier_span(nurbs, [&](const ON_BezierCurve &bezier) {
-	return ++subdivisions <= BOOLEAN_INTERIOR_POLYGON_MAXIMUM_SUBDIVISIONS &&
+	return ++subdivisions <= BOOLEAN_LOOP_MAXIMUM_SUBDIVISIONS &&
 	    append_boolean_interior_bezier_polygon(points, bezier,
 		requested_error, 0, subdivisions, maximum_error);
     }) && points.size() >= 2;
