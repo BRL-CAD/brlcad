@@ -119,23 +119,6 @@ function(add_brep_boolean_fixture fixture)
   add_dependencies(test_brep_corpus ${fixture}_fixture)
 endfunction()
 
-function(add_brep_boolean_failure_fixture fixture stage reason)
-  add_brep_boolean_fixture(${fixture})
-  set(fixture_db ${CMAKE_CURRENT_BINARY_DIR}/${fixture}.g)
-  brlcad_add_test(
-    NAME brep_corpus_${fixture}
-    COMMAND test_brep_corpus
-      --database ${fixture_db}
-      --component failure.r
-      --output ${CMAKE_CURRENT_BINARY_DIR}/${fixture}.csv
-      --rays 1
-      --timeout-ms 30000
-      --require-failure-stage ${stage}
-      --require-failure-reason ${reason}
-  )
-  set_tests_properties(brep_corpus_${fixture} PROPERTIES TIMEOUT 45)
-endfunction()
-
 function(add_brep_boolean_success_fixture fixture)
   add_brep_boolean_fixture(${fixture})
   set(fixture_db ${CMAKE_CURRENT_BINARY_DIR}/${fixture}.g)
@@ -153,25 +136,11 @@ function(add_brep_boolean_success_fixture fixture)
   set_tests_properties(brep_corpus_${fixture} PROPERTIES TIMEOUT 45)
 endfunction()
 
-# Standalone first-failing-node snapshots from the M35 hard set.  These
-# fixtures freeze the three repeated signatures before their geometry logic is
-# changed, so a later repair must produce an explicit per-region transition
-# rather than silently changing or losing the failure evidence.
-add_brep_boolean_failure_fixture(
-  brep_boolean_m35_open_ssi_missing_mate
-  edge_repair
-  open_ssi_missing_mate
-)
-add_brep_boolean_failure_fixture(
-  brep_boolean_m35_naked_edge_partition
-  edge_repair
-  naked_edge_partition
-)
-add_brep_boolean_failure_fixture(
-  brep_boolean_m35_arrangement_excess_outgoing
-  trim_arrangement
-  arrangement_excess_outgoing
-)
+# Each snapshot isolates a previously failing Boolean node.  Keep the
+# original diagnostic names so each repair can be replayed independently.
+add_brep_boolean_success_fixture(brep_boolean_m35_open_ssi_missing_mate)
+add_brep_boolean_success_fixture(brep_boolean_m35_naked_edge_partition)
+add_brep_boolean_success_fixture(brep_boolean_m35_arrangement_excess_outgoing)
 add_brep_boolean_success_fixture(brep_boolean_havoc_inner_loop_open_ssi)
 
 # An offset ARB4 plane cuts a 40-km planetary-scale spheroid shell within a
@@ -592,10 +561,23 @@ brlcad_add_test(
 )
 set_tests_properties(brep_corpus_m35_r817_duplicate_closed_ssi PROPERTIES TIMEOUT 30)
 
-# The final subtractor in this component is a distant, nonplanar ARB.  It
-# cannot affect the already evaluated minuend, so exact tree evaluation must
-# prove disjointness from loose primitive/tree bounds without trying to turn
-# that irrelevant ARB into a B-Rep.
+# The nonplanar s21 must be corrected before preparing either raytracer.
+# Comparing the repaired B-Rep to the original ARB fails on endpoint distance.
+brlcad_add_test(
+  NAME brep_corpus_m35_r21_repaired_arb
+  COMMAND test_brep_corpus
+    --database ${CMAKE_BINARY_DIR}/share/db/m35.g
+    --component r21
+    --output ${CMAKE_CURRENT_BINARY_DIR}/brep_corpus_m35_r21_repaired_arb.csv
+    --rays 16384
+    --timeout-ms 30000
+    --require-semantic-pass
+    --require-fidelity exact
+)
+set_tests_properties(brep_corpus_m35_r21_repaired_arb PROPERTIES TIMEOUT 45)
+
+# The distant final subtractor cannot affect the minuend, even after its
+# nonplanar ARB has been repaired in the validation input.
 brlcad_add_test(
   NAME brep_corpus_m35_r1047_disjoint_invalid_subtractor
   COMMAND test_brep_corpus

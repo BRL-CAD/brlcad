@@ -4454,6 +4454,7 @@ repair_open_ssi_endpoints_to_face_boundaries(
     brlcad::PullbackContext context;
     ON_3dPoint boundary_parameters[2][2];
     ON_3dPoint boundary_models[2][2];
+    bool on_trim[2] = {false, false};
     bool boundary_found[2][2] = {{false, false}, {false, false}};
     for (int endpoint = 0; endpoint < 2; ++endpoint) {
 	const bool at_end = endpoint != 0;
@@ -4472,6 +4473,11 @@ repair_open_ssi_endpoints_to_face_boundaries(
 		surfaces[side], *loops[side], parameter_points[side],
 		model_point, tolerance, boundary_parameters[side][endpoint],
 		boundary_models[side][endpoint]);
+	    if (boundary_found[side][endpoint] &&
+		boundary_models[side][endpoint].DistanceTo(model_point) <= INTERSECTION_TOL)
+	    {
+		on_trim[endpoint] = true;
+	    }
 	}
     }
     const bool first_bounded = boundary_found[0][0] && boundary_found[0][1];
@@ -4480,7 +4486,14 @@ repair_open_ssi_endpoints_to_face_boundaries(
 	return false;
     }
 
+    const bool planar_pair = first_surface->IsPlanar() && second_surface->IsPlanar();
     for (int endpoint = 0; endpoint < 2; ++endpoint) {
+	// A plane-plane cut terminates on either face's trim.  Pulling such
+	// an endpoint to the other face can displace an entire shallow cut.
+	// Fitted curves still need their endpoint alignment checked below.
+	if (planar_pair && on_trim[endpoint])
+	    continue;
+
 	const bool at_end = endpoint != 0;
 	const ON_3dPoint model_point = at_end ? repaired_model->PointAtEnd() :
 	    repaired_model->PointAtStart();
@@ -4488,26 +4501,21 @@ repair_open_ssi_endpoints_to_face_boundaries(
 	    repaired_first->PointAtStart();
 	const ON_3dPoint second_point = at_end ? repaired_second->PointAtEnd() :
 	    repaired_second->PointAtStart();
-	const bool first_found = first_bounded && boundary_found[0][endpoint];
-	const bool second_found = second_bounded && boundary_found[1][endpoint];
-	if (!first_found && !second_found) {
-	    return false;
-	}
-	if (first_found && second_found &&
+	if (first_bounded && second_bounded &&
 	    boundary_models[0][endpoint].DistanceTo(
 		boundary_models[1][endpoint]) > tolerance)
 	{
 	    return false;
 	}
 
-	const ON_3dPoint target_model = first_found ?
+	const ON_3dPoint target_model = first_bounded ?
 	    boundary_models[0][endpoint] : boundary_models[1][endpoint];
 	ON_3dPoint target_parameters[2] = {
 	    boundary_parameters[0][endpoint], boundary_parameters[1][endpoint]
 	};
 	const ON_Surface *surfaces[2] = {first_surface, second_surface};
 	const ON_3dPoint original_parameters[2] = {first_point, second_point};
-	const bool found_boundary[2] = {first_found, second_found};
+	const bool found_boundary[2] = {first_bounded, second_bounded};
 	for (int side = 0; side < 2; ++side) {
 	    if (found_boundary[side]) {
 		continue;
@@ -17167,7 +17175,8 @@ is_same_surface(const ON_Surface *surf1, const ON_Surface *surf2)
 static bool
 planar_surfaces_are_coplanar(
     const ON_Surface *first_surface,
-    const ON_Surface *second_surface)
+    const ON_Surface *second_surface,
+    double tolerance = INTERSECTION_TOL)
 {
     if (first_surface == NULL || second_surface == NULL) {
 	return false;
@@ -17191,7 +17200,7 @@ planar_surfaces_are_coplanar(
 	return false;
     }
 
-    const auto surface_within_plane = [](const ON_Surface *surface,
+    const auto surface_within_plane = [tolerance](const ON_Surface *surface,
 	const ON_Interval &u, const ON_Interval &v, const ON_Plane &plane) {
 	for (int u_end = 0; u_end < 2; ++u_end) {
 	    for (int v_end = 0; v_end < 2; ++v_end) {
@@ -17199,7 +17208,7 @@ planar_surfaces_are_coplanar(
 		    u_end == 0 ? u.Min() : u.Max(),
 		    v_end == 0 ? v.Min() : v.Max());
 		if (!point.IsValid() ||
-		    fabs(plane.DistanceTo(point)) > INTERSECTION_TOL)
+		    fabs(plane.DistanceTo(point)) > tolerance)
 		{
 		    return false;
 		}
@@ -19687,8 +19696,10 @@ planar_face_boundaries_have_disjoint_interiors(
 static int
 point_brep_surface_location(const ON_3dPoint &pt, const ON_Brep *brep,
 			    ON_SimpleArray<Subsurface *> &surf_tree,
-			    const ON_BoundingBox &brep_bbox)
+			    const ON_BoundingBox &brep_bbox,
+			    const ON_Surface *&interior_surface)
 {
+    interior_surface = NULL;
     if (brep == NULL || pt.IsUnset() || surf_tree.Count() != brep->m_S.Count()) {
 	return INDETERMINATE_BREP;
     }
@@ -19747,6 +19758,8 @@ point_brep_surface_location(const ON_3dPoint &pt, const ON_Brep *brep,
 		return INDETERMINATE_BREP;
 	    }
 	    if (location == INSIDE_FACE || location == ON_FACE_BOUNDARY) {
+		if (location == INSIDE_FACE)
+		    interior_surface = surface;
 		return ON_BREP_SURFACE;
 	    }
 	    if (location == OUTSIDE_FACE &&
@@ -19888,7 +19901,8 @@ point_brep_ray_location(const ON_3dPoint &pt, const ON_Brep *brep,
  * convex interior side for every B-Rep vertex. */
 static int
 convex_planar_brep_point_location(const ON_3dPoint &point,
-    const ON_Brep *brep, const ON_BoundingBox &bounds)
+    const ON_Brep *brep, const ON_BoundingBox &bounds,
+    double minimum_tolerance = INTERSECTION_TOL)
 {
     if (brep == NULL || !point.IsValid() || !bounds.IsValid() ||
 	brep->m_F.Count() < 4 || brep->m_V.Count() < 4)
@@ -19902,7 +19916,7 @@ convex_planar_brep_point_location(const ON_3dPoint &point,
     };
     std::vector<OrientedPlane> planes;
     planes.reserve(static_cast<size_t>(brep->m_F.Count()));
-    const double tolerance = std::max(INTERSECTION_TOL,
+    const double tolerance = std::max(minimum_tolerance,
 	boolean_coordinate_roundoff_tolerance(bounds));
 
     for (int face_index = 0; face_index < brep->m_F.Count(); ++face_index) {
@@ -21466,8 +21480,22 @@ trimmed_face_point_brep_location(const ON_2dPoint &parameter,
 	return INDETERMINATE_BREP;
     }
 
+    const ON_Surface *interior_surface;
     const int surface_location = point_brep_surface_location(point, brep,
-	 surf_tree, brep_bbox);
+	surf_tree, brep_bbox, interior_surface);
+    // A sample in a thin wedge can be within the intersection tolerance
+    // of a transverse plane.  Only resolve its side at roundoff precision
+    // when all the peer's oriented halfspaces certify a convex solid.
+    const ON_Surface *source = tface->m_face->SurfaceOf();
+    if (interior_surface && source && source->IsPlanar() &&
+	interior_surface->IsPlanar() &&
+	!planar_surfaces_are_coplanar(source, interior_surface))
+    {
+	const int side = convex_planar_brep_point_location(point, brep,
+	    brep_bbox, 0.0);
+	if (side != INDETERMINATE_BREP)
+	    return side;
+    }
     if (surface_location != OUTSIDE_BREP) {
 	return surface_location;
     }
@@ -23819,6 +23847,17 @@ replace_partial_coplanar_difference_pair(
 	second->m_face == NULL || !first->m_innerloop.empty() ||
 	!second->m_innerloop.empty() ||
 	!coplanar_faces_have_matching_orientation(*first, *second))
+    {
+	return false;
+    }
+
+    // Projecting an offset cutter onto an already split face can shift
+    // the end of a shallow crossing far along its trim.  Preserve the
+    // paired cuts unless the two planes coincide to coordinate roundoff.
+    if (trimmed_faces[first_index].Count() > 1 &&
+	!planar_surfaces_are_coplanar(first->m_face->SurfaceOf(),
+	    second->m_face->SurfaceOf(),
+	    boolean_coordinate_roundoff_tolerance(first->m_face->BoundingBox())))
     {
 	return false;
     }

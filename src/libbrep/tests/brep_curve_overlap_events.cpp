@@ -57,6 +57,109 @@ is_expected_overlap(const ON_X_EVENT &event, double expected_y)
 
 
 static int
+check_line_overlap(const ON_LineCurve &edge, const ON_LineCurve &other,
+    const ON_3dPoint &start)
+{
+    ON_SimpleArray<ON_X_EVENT> events;
+    if (ON_Intersect(&edge, &other, events, INTERSECTION_TOL) != 1 ||
+	events.Count() != 1 || events[0].m_type != ON_X_EVENT::ccx_overlap ||
+	events[0].m_A[0].DistanceTo(start) > INTERSECTION_TOL ||
+	events[0].m_A[1].DistanceTo(edge.PointAtEnd()) > INTERSECTION_TOL)
+    {
+	bu_log("Incorrect line overlap extent\n");
+	return 1;
+    }
+    const ON_X_EVENT &event = events[0];
+    for (int i = 0; i < 2; ++i) {
+	if (event.m_A[i].DistanceTo(event.m_B[i]) > INTERSECTION_TOL ||
+	    other.PointAt(event.m_b[i]).DistanceTo(event.m_B[i]) > INTERSECTION_TOL)
+	{
+	    bu_log("Mismatched line overlap endpoint %d\n", i);
+	    return 1;
+	}
+    }
+    return 0;
+}
+
+
+static int
+check_line_overlap_endpoints()
+{
+    const ON_LineCurve edge(ON_3dPoint::Origin, ON_3dPoint(1.0, 0.0, 0.0));
+    const ON_3dPoint midpoint(0.5, 0.0, 0.0);
+    const double offset = NEAR_LINEAR_CURVE_HEIGHT;
+    ON_LineCurve partial(ON_3dPoint(0.5, offset, 0.0), ON_3dPoint(1.5, offset, 0.0));
+    ON_LineCurve full(edge);
+    if (!partial.SetDomain(-2.0, 4.0) || !full.Reverse())
+	return 1;
+    int failures = check_line_overlap(edge, partial, midpoint);
+    if (!partial.Reverse())
+	return 1;
+    return failures + check_line_overlap(edge, partial, midpoint) +
+	check_line_overlap(edge, full, ON_3dPoint::Origin);
+}
+
+
+static int
+check_shallow_crossings(double length)
+{
+    /* These lines are within the default angular parallelism tolerance,
+     * but diverge by many intersection tolerances on either side. */
+    const double rise = 0.001;
+    const ON_3dPoint crossing(0.5 * length, 0.0, 0.0);
+    ON_LineCurve edge(ON_3dPoint::Origin, ON_3dPoint(length, 0.0, 0.0));
+    ON_LineCurve cut(ON_3dPoint(0.0, -rise, 0.0), ON_3dPoint(length, rise, 0.0));
+    if (!cut.SetDomain(-2.0, 4.0))
+	return 1;
+
+    int failures = 0;
+    for (int direction = 0; direction < 2; ++direction) {
+	if (direction && !edge.Reverse())
+	    return 1;
+	for (int order = 0; order < 2; ++order) {
+	    const ON_Curve *a = order ? &cut : &edge;
+	    const ON_Curve *b = order ? &edge : &cut;
+	    ON_SimpleArray<ON_X_EVENT> events;
+	    if (ON_Intersect(a, b, events, INTERSECTION_TOL) != 1 ||
+		events.Count() != 1 || events[0].m_type != ON_X_EVENT::ccx_point ||
+		a->PointAt(events[0].m_a[0]).DistanceTo(crossing) > INTERSECTION_TOL ||
+		b->PointAt(events[0].m_b[0]).DistanceTo(crossing) > INTERSECTION_TOL)
+	    {
+		bu_log("Missed shallow line crossing (length %g, direction %d, order %d)\n",
+		    length, direction, order);
+		++failures;
+	    }
+	}
+    }
+
+    const double gap = 2.0 * INTERSECTION_TOL;
+    ON_LineCurve skew(ON_3dPoint(0.0, -rise, gap), ON_3dPoint(length, rise, gap));
+    ON_SimpleArray<ON_X_EVENT> misses;
+    if (ON_Intersect(&edge, &skew, misses, INTERSECTION_TOL) != 0 || misses.Count()) {
+	bu_log("False crossing of skew lines\n");
+	++failures;
+    }
+
+    /* A line in the plane enters the bounded patch at the crossing.
+     * Only the second half is inside the patch. */
+    ON_PlaneSurface patch(ON_Plane::World_xy);
+    if (!patch.SetExtents(0, ON_Interval(0.0, length), true) ||
+	!patch.SetExtents(1, ON_Interval(0.0, 1.0), true))
+	return 1;
+    ON_SimpleArray<ON_X_EVENT> events;
+    if (ON_Intersect(&cut, &patch, events, INTERSECTION_TOL) != 1 ||
+	events.Count() != 1 || events[0].m_type != ON_X_EVENT::csx_overlap ||
+	events[0].m_A[0].DistanceTo(crossing) > INTERSECTION_TOL ||
+	events[0].m_A[1].DistanceTo(cut.PointAtEnd()) > INTERSECTION_TOL)
+    {
+	bu_log("Incorrect extent of a shallow crossing of a planar patch\n");
+	++failures;
+    }
+    return failures;
+}
+
+
+static int
 check_disconnected_curve_overlaps()
 {
     ON_3dPointArray first_points;
@@ -312,7 +415,15 @@ int
 main(int, char *argv[])
 {
     bu_setprogname(argv[0]);
-    return check_disconnected_curve_overlaps() +
+    // Keep the rise fixed while reducing the angle until the usual
+    // line-line normal equations lose precision or become singular.
+    const double long_edge = 10000.0;
+    const double nearly_parallel_edge = 100000.0;
+    return check_line_overlap_endpoints() +
+	check_shallow_crossings(1.0) +
+	check_shallow_crossings(long_edge) +
+	check_shallow_crossings(nearly_parallel_edge) +
+	check_disconnected_curve_overlaps() +
 	check_disconnected_curve_surface_overlaps() +
 	check_degenerate_curve_surface_overlap_mapping() +
 	check_curve_samples_do_not_prove_overlap() +
