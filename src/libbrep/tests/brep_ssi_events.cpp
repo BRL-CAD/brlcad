@@ -1365,6 +1365,54 @@ check_grazing_cylinder_rim()
 
 
 static int
+check_cylinder_seam_branches()
+{
+    // Equal perpendicular cylinders meet on x = +/-z.  Start the
+    // upright cylinder above z = 0 so those branches are disjoint.
+    // The horizontal seam at z = radius / sqrt(65) crosses each
+    // branch once above the low rim and misses both at the higher rim.
+    const double radius = 16.0;
+    const double half_length = 4.0 * radius;
+    const ON_Plane base(ON_3dPoint(-half_length, 0, 0),
+	ON_3dVector(0, 8, 1), ON_3dVector(0, -1, 8));
+    const ON_Cylinder horizontal(ON_Circle(base, radius), 2.0 * half_length);
+    for (double rim : {1.0, 2.0}) {
+	const ON_Plane bottom(ON_3dPoint(0, 0, rim),
+	    -ON_3dVector::YAxis, ON_3dVector::XAxis);
+	const ON_Cylinder vertical(ON_Circle(bottom, radius), radius);
+	ON_NurbsSurface upright, cross;
+	if (!normalized_cylinders(vertical, horizontal, upright, cross))
+	    return 1;
+
+	const int per_branch = rim < horizontal.circle.PointAt(0.0).z ? 2 : 1;
+	for (int order = 0; order < 2; ++order) {
+	    const ON_Surface *first = order ? &cross : &upright;
+	    const ON_Surface *second = order ? &upright : &cross;
+	    ON_ClassArray<ON_SSX_EVENT> events;
+	    if (!cylinder_sections(first, second, 2 * per_branch, false, events))
+		return 1;
+	    int positive = 0;
+	    for (int i = 0; i < events.Count(); ++i) {
+		const ON_Curve &arc = *events[i].m_curve3d;
+		const double x = arc.PointAtStart().x;
+		if (x * arc.PointAtEnd().x <= 0.0) {
+		    bu_log("Cylinder section crossed between disjoint branches\n");
+		    return 1;
+		}
+		if (x > 0.0)
+		    ++positive;
+	    }
+	    if (positive != per_branch) {
+		bu_log("Cylinder seam split the two branches inconsistently\n");
+		return 1;
+	    }
+	}
+    }
+    return 0;
+}
+
+
+static int
 check_cylinder_seam_to_end()
 {
     // Only the positive X branch is inside the horizontal cylinder's
@@ -1890,6 +1938,7 @@ main(int, char *argv[])
 	check_coaxial_elliptical_revolution_events(false) +
 	check_coaxial_elliptical_revolution_events(true) +
 	check_sphere_cylinder_events() +
+	check_cylinder_seam_branches() +
 	check_cylinder_seam_to_end() +
 	check_grazing_cylinder_rim() +
 	check_truncated_cylinder_section(end_offset) +
