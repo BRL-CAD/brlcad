@@ -1226,10 +1226,12 @@ tolerance_2d_from_3d(
 
 
 static bool
-bounding_box_is_within_chord_tolerance(const ON_BoundingBox &bbox,
-				       const ON_Line &chord,
-				       double tolerance)
+curve_bounds_within_chord_tolerance(const ON_Curve &curve, const ON_Line &chord,
+    double tolerance)
 {
+    ON_BoundingBox bbox;
+    if (!curve.GetTightBoundingBox(bbox))
+	bbox = curve.BoundingBox();
     if (!bbox.IsValid() || tolerance < 0.0) {
 	return false;
     }
@@ -1286,16 +1288,9 @@ curve_segment_is_within_chord_tolerance(const ON_Curve *curve,
 	return false;
     }
 
-    ON_BoundingBox bbox;
-    if (!segment->GetTightBoundingBox(bbox)) {
-	bbox = segment->BoundingBox();
-    }
-    if (!bbox.IsValid()) {
-	delete segment;
-	return false;
-    }
+    const bool within = curve_bounds_within_chord_tolerance(*segment, chord, tolerance);
     delete segment;
-    return bounding_box_is_within_chord_tolerance(bbox, chord, tolerance);
+    return within;
 }
 
 
@@ -1503,64 +1498,54 @@ curve_equivalence_interval_has_interior(const ON_Interval &interval,
 
 
 static bool
-curve_segment_follows_chord_monotonically(const ON_Curve *curve,
-					  double first_parameter,
-					  double second_parameter,
-					  const ON_Line &chord,
-					  double tolerance)
+curve_segment_follows_chord(const ON_Curve *curve, const ON_Interval &interval,
+    const ON_Line &chord, double tolerance)
 {
-    ON_Curve *segment = NULL;
+    std::unique_ptr<ON_Curve> segment;
     try {
-	segment = sub_curve(curve, first_parameter, second_parameter);
+	segment.reset(sub_curve(curve, interval.Min(), interval.Max()));
     } catch (InvalidInterval &) {
 	return false;
     }
 
-    if (segment == NULL) {
-	return false;
-    }
-
     ON_NurbsCurve nurbs;
-    const bool has_nurbs_form = segment->GetNurbForm(nurbs) > 0;
-    delete segment;
-    if (!has_nurbs_form || nurbs.IsRational()) {
+    if (!segment || segment->GetNurbForm(nurbs) <= 0 || !nurbs.IsValid())
 	return false;
-    }
 
     const ON_3dVector chord_direction = chord.Direction();
     const double chord_length = chord_direction.Length();
-    if (chord_length <= tolerance) {
+    if (!std::isfinite(chord_length) || chord_length <= tolerance) {
 	return false;
     }
 
-    double previous_projection = 0.0;
-    for (int control_vertex_index = 0;
-	 control_vertex_index < nurbs.CVCount(); ++control_vertex_index)
-    {
-	ON_4dPoint control_vertex;
-	if (!nurbs.GetCV(control_vertex_index, control_vertex) ||
-	    !std::isfinite(control_vertex.w) ||
-	    fabs(control_vertex.w) <= ON_ZERO_TOLERANCE)
-	{
+    // With positive weights the curve stays inside the convex hull of
+    // its controls. Projecting ordered controls onto the chord gives
+    // ordered scalar B-spline values as well. A world-aligned box can
+    // extend far outside this tube even for an exactly straight line.
+    const double roundoff = std::min(tolerance, ON_ZERO_TOLERANCE);
+    bool on_chord = true;
+    double previous = 0.0;
+    for (int i = 0; i < nurbs.CVCount(); ++i) {
+	ON_3dPoint control;
+	const double weight = nurbs.Weight(i);
+	if (!(weight > 0.0) || !std::isfinite(weight) ||
+	    !nurbs.GetCV(i, control) || !control.IsValid())
 	    return false;
-	}
 
-	const ON_3dPoint control_point(control_vertex);
-	if (!control_point.IsValid()) {
+	const double projection = ((control - chord.from) * chord_direction) / chord_length;
+	if (!std::isfinite(projection) || (i && projection < previous))
 	    return false;
-	}
-
-	const double projection = ON_DotProduct(control_point - chord.from,
-		chord_direction) / chord_length;
-	if (control_vertex_index > 0 &&
-	    projection + tolerance < previous_projection)
-	{
-	    return false;
-	}
-	previous_projection = projection;
+	const double fraction = std::max(0.0, std::min(1.0, projection / chord_length));
+	if (control.DistanceTo(chord.PointAt(fraction)) > roundoff)
+	    on_chord = false;
+	previous = projection;
     }
 
-    return true;
+    // Reserve this shortcut for coincidence to roundoff. Two distinct
+    // sides of a shallow wedge can both fit the wider tolerance tube.
+    if (on_chord)
+	return true;
+    return !nurbs.IsRational() && curve_bounds_within_chord_tolerance(*segment, chord, tolerance);
 }
 
 
@@ -1585,14 +1570,8 @@ curve_interval_pair_has_equivalence_certificate(
     }
 
     const ON_Line chord(startA, endA);
-    return curve_segment_is_within_chord_tolerance(curveA,
-	intervalA.Min(), intervalA.Max(), chord, certificate_tolerance) &&
-	curve_segment_is_within_chord_tolerance(curveB,
-	intervalB.Min(), intervalB.Max(), chord, certificate_tolerance) &&
-	curve_segment_follows_chord_monotonically(curveA,
-	intervalA.Min(), intervalA.Max(), chord, certificate_tolerance) &&
-	curve_segment_follows_chord_monotonically(curveB,
-	intervalB.Min(), intervalB.Max(), chord, certificate_tolerance);
+    return curve_segment_follows_chord(curveA, intervalA, chord, certificate_tolerance) &&
+	curve_segment_follows_chord(curveB, intervalB, chord, certificate_tolerance);
 }
 
 
