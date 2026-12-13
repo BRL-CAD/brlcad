@@ -1807,6 +1807,20 @@ intersect_line_segments(const ON_Line &lineA, const ON_Line &lineB,
 }
 
 
+// A different branch can cross the shared arc. A point belongs to
+// the overlap only if both parameters fall inside the paired ranges.
+static bool
+point_in_curve_overlap(const ON_X_EVENT &point, const ON_X_EVENT &overlap,
+    double toleranceA, double toleranceB)
+{
+    const ON_Interval rangeB(overlap.m_b[0], overlap.m_b[1]);
+    return point.m_a[0] > overlap.m_a[0] - toleranceA &&
+	point.m_a[0] < overlap.m_a[1] + toleranceA &&
+	point.m_b[0] > rangeB.Min() - toleranceB &&
+	point.m_b[0] < rangeB.Max() + toleranceB;
+}
+
+
 static double
 default_overlap_tolerance(double intersection_tolerance)
 {
@@ -2176,8 +2190,7 @@ ON_Intersect(const ON_Curve *curveA,
     for (int i = 0; i < points.Count(); i++) {
 	int j;
 	for (j = original_count; j < overlap_events; j++) {
-	    if (points[i].m_a[0] > x[j].m_a[0] - t1_tol
-		&& points[i].m_a[0] < x[j].m_a[1] + t1_tol) {
+	    if (point_in_curve_overlap(points[i], x[j], t1_tol, t2_tol)) {
 		break;
 	    }
 	}
