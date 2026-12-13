@@ -23754,9 +23754,10 @@ coplanar_face_peer_count(
 
 
 static bool
-coplanar_faces_have_matching_orientation(
+coplanar_faces_have_expected_orientation(
     const TrimmedFace &first,
-    const TrimmedFace &second)
+    const TrimmedFace &second,
+    bool same_direction)
 {
     if (first.m_face == NULL || second.m_face == NULL) {
 	return false;
@@ -23793,7 +23794,8 @@ coplanar_faces_have_matching_orientation(
     if (second.m_face->m_bRev) {
 	second_normal = -1.0 * second_normal;
     }
-    return ON_DotProduct(first_normal, second_normal) > 0.0;
+    const double dot = ON_DotProduct(first_normal, second_normal);
+    return same_direction ? dot > 0.0 : dot < 0.0;
 }
 
 
@@ -23875,6 +23877,16 @@ clear_boolean_trimmed_faces(ON_SimpleArray<TrimmedFace *> &faces)
     }
     faces.Empty();
 }
+
+
+struct BooleanFaceList {
+    ON_SimpleArray<TrimmedFace *> faces;
+
+    ~BooleanFaceList()
+    {
+	clear_boolean_trimmed_faces(faces);
+    }
+};
 
 
 static bool
@@ -24015,7 +24027,7 @@ replace_partial_coplanar_union_component(
 
 	const TrimmedFace *face = original_faces[face_index];
 	if (face == NULL || face->m_face == NULL || !face->m_innerloop.empty() ||
-	    !coplanar_faces_have_matching_orientation(*reference, *face))
+	    !coplanar_faces_have_expected_orientation(*reference, *face, true))
 	{
 	    free_boolean_loop(union_loop);
 	    return false;
@@ -24135,107 +24147,111 @@ replace_partial_coplanar_union_faces(
 
 
 static bool
+append_coplanar_difference(
+    ON_SimpleArray<TrimmedFace *> &result,
+    const TrimmedFace &source,
+    const TrimmedFace &peer)
+{
+    const ON_Surface *surface = source.m_face->SurfaceOf();
+    const ON_Surface *peer_surface = peer.m_face->SurfaceOf();
+    ON_Xform transform;
+    if (!source.m_innerloop.empty() ||
+	!planar_surface_parameter_transform(peer_surface, surface, transform))
+	return false;
+
+    struct MappedLoop {
+	ON_SimpleArray<ON_Curve *> curves;
+	~MappedLoop() { free_boolean_loop(curves); }
+    } mapped;
+    if (!transform_boolean_loop(peer.m_outerloop, transform, mapped.curves) ||
+	!mapped_boolean_loop_matches_surface(peer.m_outerloop, mapped.curves,
+	    peer_surface, surface))
+	return false;
+
+    const int start = result.Count();
+    LoopBooleanResult difference = loop_boolean(source.m_outerloop,
+	mapped.curves, BOOLEAN_DIFF, boolean_loop_tolerance_for_surface(
+	    surface, source.m_outerloop, mapped.curves));
+    append_faces_from_loops(result, &source, difference);
+    for (int i = start; i < result.Count(); ++i) {
+	const TrimmedFace *face = result[i];
+	if (!face || !is_loop_valid(face->m_outerloop, ON_ZERO_TOLERANCE))
+	    return false;
+	for (const auto &loop : face->m_innerloop) {
+	    if (!is_loop_valid(loop, ON_ZERO_TOLERANCE))
+		return false;
+	}
+    }
+    return true;
+}
+
+
+static void
 replace_partial_coplanar_difference_pair(
     ON_ClassArray<ON_SimpleArray<TrimmedFace *> > &trimmed_faces,
     const ON_SimpleArray<TrimmedFace *> &original_faces,
-    const CoplanarFacePair &pair)
+    const CoplanarFacePair &pair,
+    op_type operation)
 {
-    const int first_index = pair.m_face_index[0];
-    const int second_index = pair.m_face_index[1];
-    if (first_index < 0 || second_index < 0 ||
-	first_index >= original_faces.Count() ||
-	second_index >= original_faces.Count() ||
-	first_index >= trimmed_faces.Count() ||
-	second_index >= trimmed_faces.Count())
-    {
-	return false;
-    }
+    const int a = pair.m_face_index[0];
+    const int b = pair.m_face_index[1];
+    if (a < 0 || b < 0 || a >= original_faces.Count() || b >= original_faces.Count() ||
+	a >= trimmed_faces.Count() || b >= trimmed_faces.Count())
+	return;
 
-    const TrimmedFace *first = original_faces[first_index];
-    const TrimmedFace *second = original_faces[second_index];
-    if (first == NULL || second == NULL || first->m_face == NULL ||
-	second->m_face == NULL || !first->m_innerloop.empty() ||
-	!second->m_innerloop.empty() ||
-	!coplanar_faces_have_matching_orientation(*first, *second))
-    {
-	return false;
-    }
+    const TrimmedFace *first = original_faces[a];
+    const TrimmedFace *second = original_faces[b];
+    const bool subtract = operation == BOOLEAN_DIFF;
+    if (!first || !second || !first->m_face || !second->m_face ||
+	!first->m_innerloop.empty() || !second->m_innerloop.empty() ||
+	!coplanar_faces_have_expected_orientation(*first, *second, subtract))
+	return;
 
-    // Projecting an offset cutter onto an already split face can shift
-    // the end of a shallow crossing far along its trim.  Preserve the
-    // paired cuts unless the two planes coincide to coordinate roundoff.
-    if (trimmed_faces[first_index].Count() > 1 &&
+    // An offset projection can shift a shallow crossing far along its trim.
+    // Keep the paired cuts unless the planes coincide to coordinate roundoff.
+    if ((!subtract || trimmed_faces[a].Count() > 1) &&
 	!planar_surfaces_are_coplanar(first->m_face->SurfaceOf(),
 	    second->m_face->SurfaceOf(),
 	    boolean_coordinate_roundoff_tolerance(first->m_face->BoundingBox())))
-    {
-	return false;
-    }
+	return;
 
-    ON_Xform second_to_first;
-    if (!planar_surface_parameter_transform(second->m_face->SurfaceOf(),
-	first->m_face->SurfaceOf(), second_to_first))
-    {
-	return false;
-    }
-
-    ON_SimpleArray<ON_Curve *> second_loop;
-    if (!transform_boolean_loop(second->m_outerloop, second_to_first,
-	second_loop) || !mapped_boolean_loop_matches_surface(
-	second->m_outerloop, second_loop, second->m_face->SurfaceOf(),
-	first->m_face->SurfaceOf()))
-    {
-	free_boolean_loop(second_loop);
-	return false;
-    }
-
-    LoopBooleanResult difference_loops = loop_boolean(first->m_outerloop,
-	second_loop, BOOLEAN_DIFF, boolean_loop_tolerance_for_surface(
-	first->m_face->SurfaceOf(), first->m_outerloop, second_loop));
-    free_boolean_loop(second_loop);
-
-    ON_SimpleArray<TrimmedFace *> replacement;
-    append_faces_from_loops(replacement, first, difference_loops);
-    bool valid_replacement = true;
-    for (int face_index = 0;
-	 face_index < replacement.Count() && valid_replacement; ++face_index)
-    {
-	const TrimmedFace *face = replacement[face_index];
-	if (face == NULL || !is_loop_valid(face->m_outerloop,
-		ON_ZERO_TOLERANCE))
-	{
-	    valid_replacement = false;
-	    break;
-	}
-	for (size_t loop_index = 0;
-	     loop_index < face->m_innerloop.size();
-	     ++loop_index)
-	{
-	    if (!is_loop_valid(face->m_innerloop[loop_index],
-		ON_ZERO_TOLERANCE))
-	    {
-		valid_replacement = false;
-		break;
+    BooleanFaceList replacement[2];
+    if (subtract) {
+	// A like-facing cutter contributes no boundary on the shared plane.
+	if (!append_coplanar_difference(replacement[0].faces, *first, *second))
+	    return;
+	for (int i = 0; i < replacement[0].faces.Count(); ++i)
+	    replacement[0].faces[i]->m_belong_to_final = TrimmedFace::BELONG;
+    } else {
+	// Opposite faces in a union cancel only where their interiors overlap.
+	// An unsplit face can straddle that boundary.  Clip each existing piece
+	// against the peer so other cuts survive for solid classification.
+	if (trimmed_faces[a].Count() == 0 || trimmed_faces[b].Count() == 0 ||
+	    (trimmed_faces[a].Count() > 1 && trimmed_faces[b].Count() > 1) ||
+	    planar_face_boundaries_have_disjoint_interiors(*first->m_face,
+		*second->m_face))
+	    return;
+	for (int side = 0; side < 2; ++side) {
+	    const auto &pieces = trimmed_faces[pair.m_face_index[side]];
+	    const TrimmedFace *peer = original_faces[pair.m_face_index[1 - side]];
+	    for (int i = 0; i < pieces.Count(); ++i) {
+		if (!pieces[i] || !pieces[i]->m_face ||
+		    !append_coplanar_difference(replacement[side].faces, *pieces[i], *peer))
+		    return;
 	    }
 	}
     }
-    if (!valid_replacement) {
-	clear_boolean_trimmed_faces(replacement);
-	return false;
-    }
 
-    // The matching-oriented portion of a cutter coincides with the first
-    // face and therefore cannot contribute to a solid subtraction boundary.
-    clear_boolean_trimmed_faces(trimmed_faces[first_index]);
-    clear_boolean_trimmed_faces(trimmed_faces[second_index]);
-    for (int face_index = 0; face_index < replacement.Count(); ++face_index) {
-	TrimmedFace *face = replacement[face_index];
-	face->m_belong_to_final = TrimmedFace::BELONG;
-	face->m_rev = false;
-	trimmed_faces[first_index].Append(face);
-	replacement[face_index] = NULL;
+    // Install both sides together only after all replacement loops validate.
+    for (int side = 0; side < 2; ++side) {
+	auto &destination = trimmed_faces[pair.m_face_index[side]];
+	auto &source = replacement[side].faces;
+	clear_boolean_trimmed_faces(destination);
+	if (source.Count() > 0) {
+	    destination.Append(source.Count(), source.Array());
+	    source.Empty();
+	}
     }
-    return true;
 }
 
 
@@ -24246,30 +24262,15 @@ replace_partial_coplanar_difference_faces(
     const ON_ClassArray<CoplanarFacePair> &coplanar_pairs,
     op_type operation)
 {
-    if (operation != BOOLEAN_DIFF) {
+    if (operation != BOOLEAN_DIFF && operation != BOOLEAN_UNION)
 	return;
-    }
 
-    std::set<int> processed_faces;
-    for (int pair_index = 0; pair_index < coplanar_pairs.Count();
-	 ++pair_index)
-    {
-	const CoplanarFacePair &pair = coplanar_pairs[pair_index];
-	if (processed_faces.find(pair.m_face_index[0]) != processed_faces.end() ||
-	    processed_faces.find(pair.m_face_index[1]) != processed_faces.end() ||
-	    coplanar_face_peer_count(pair.m_face_index[0], coplanar_pairs) != 1 ||
-	    coplanar_face_peer_count(pair.m_face_index[1], coplanar_pairs) != 1)
-	{
-	    continue;
-	}
-
-	const bool replaced = replace_partial_coplanar_difference_pair(
-	    trimmed_faces, original_faces, pair);
-	if (replaced)
-	{
-	    processed_faces.insert(pair.m_face_index[0]);
-	    processed_faces.insert(pair.m_face_index[1]);
-	}
+    for (int i = 0; i < coplanar_pairs.Count(); ++i) {
+	const CoplanarFacePair &pair = coplanar_pairs[i];
+	if (coplanar_face_peer_count(pair.m_face_index[0], coplanar_pairs) == 1 &&
+	    coplanar_face_peer_count(pair.m_face_index[1], coplanar_pairs) == 1)
+	    replace_partial_coplanar_difference_pair(trimmed_faces,
+		original_faces, pair, operation);
     }
 }
 
@@ -25167,10 +25168,7 @@ get_evaluated_faces(
 	throw;
     }
 
-    struct OriginalFaces {
-	ON_SimpleArray<TrimmedFace *> faces;
-	~OriginalFaces() { clear_boolean_trimmed_faces(faces); }
-    } originals;
+    BooleanFaceList originals;
     auto &original_faces = originals.faces;
     append_trimmed_faces(brep1, original_faces);
     append_trimmed_faces(brep2, original_faces);

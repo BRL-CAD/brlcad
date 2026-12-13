@@ -671,6 +671,10 @@ endfunction()
 # ray tolerance the lost gap can pass aggregate semantic validation.
 add_exact_corpus_test(havoc r.rot453 oblique_gap 7 65536 --ray-tolerance 0.000005)
 
+# Opposing faces overlap on only part of a cut.  The longer ray sequence
+# also samples a narrow end strip lost by premature edge stitching.
+add_exact_corpus_test(havoc r.rot28 partial_contact 25 131072 --ray-tolerance 0.000005)
+
 # A face stitched to itself along its only edge can pass both IsSolid
 # and the ray comparison.  Count faces to catch these extra shells.
 # r700 also has real two-trim faces and a curved seam that must survive.
