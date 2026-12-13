@@ -673,6 +673,11 @@ add_m35_exact_test(r130 disjoint_sections 8 65536)
 add_m35_exact_test(r1065 corner_crossing 6 65536)
 add_m35_exact_test(r1078 corner_crossing 6 65536)
 
+# A box cuts two slots through a narrow band of a spheroid.  Before
+# preserving the meridian, the result passed aggregate validation but
+# kept material inside the box on four of these rays.
+add_m35_exact_test(r417 spheroid_slots 27 65536)
+
 # The distant final subtractor cannot affect the minuend, even after its
 # nonplanar ARB has been repaired in the validation input.
 brlcad_add_test(
