@@ -128,6 +128,50 @@ make_affine_planar_surface(
 
 
 static int
+check_short_open_section()
+{
+    // Two bilinear patches have the same xy term.  Their intersection
+    // follows x + y = offset between two edges of the unit square.
+    const double offset = 5.0 * SSI_INTERSECTION_TOLERANCE;
+    const double twist = 0.1;
+    ON_NurbsSurface first, second;
+    if (!make_affine_planar_surface(first, ON_3dPoint::Origin,
+	    ON_3dVector::XAxis, ON_3dVector::YAxis) ||
+	!make_affine_planar_surface(second, ON_3dPoint(0, 0, offset),
+	    ON_3dVector(1, 0, -1), ON_3dVector(0, 1, -1)) ||
+	!first.SetCV(1, 1, ON_3dPoint(1, 1, twist)) ||
+	!second.SetCV(1, 1, ON_3dPoint(1, 1, offset - 2.0 + twist)))
+	return 1;
+
+    ON_ClassArray<ON_SSX_EVENT> events;
+    if (ON_Intersect(&first, &second, events, SSI_INTERSECTION_TOLERANCE,
+	    SSI_OVERLAP_TOLERANCE, SSI_FITTING_TOLERANCE) != 1 ||
+	events.Count() != 1)
+	return 1;
+
+    const ON_SSX_EVENT &event = events[0];
+    if (event.m_type != ON_SSX_EVENT::ssx_transverse ||
+	!valid_ssi_curve("short section", event.m_curve3d) ||
+	!valid_ssi_curve("short section A", event.m_curveA) ||
+	!valid_ssi_curve("short section B", event.m_curveB) ||
+	!coherent_ssi_event(event, &first, &second))
+	return 1;
+
+    const ON_3dPoint start = event.m_curve3d->PointAtStart();
+    const ON_3dPoint end = event.m_curve3d->PointAtEnd();
+    const ON_3dPoint x_edge(offset, 0, 0), y_edge(0, offset, 0);
+    if ((start.DistanceTo(x_edge) <= SSI_INTERSECTION_TOLERANCE &&
+	    end.DistanceTo(y_edge) <= SSI_INTERSECTION_TOLERANCE) ||
+	(start.DistanceTo(y_edge) <= SSI_INTERSECTION_TOLERANCE &&
+	    end.DistanceTo(x_edge) <= SSI_INTERSECTION_TOLERANCE))
+	return 0;
+
+    bu_log("Short SSI section did not connect the two patch edges.\n");
+    return 1;
+}
+
+
+static int
 check_affine_planar_events()
 {
     const double patch_width = 2.0 * SSI_AFFINE_PLANAR_HALF_EXTENT;
@@ -1447,7 +1491,8 @@ int
 main(int, char *argv[])
 {
     bu_setprogname(argv[0]);
-    return check_affine_planar_events() + check_planar_ruled_events() +
+    return check_short_open_section() +
+	check_affine_planar_events() + check_planar_ruled_events() +
 	check_planar_parallel_ruled_events() +
 	check_open_ruled_sections() +
 	check_transverse_ruled_section() +
