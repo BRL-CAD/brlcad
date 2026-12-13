@@ -737,6 +737,10 @@ add_exact_corpus_test(havoc r.rot118 coincident_rims 7 65536 --ray-tolerance 0.0
 # an intersection. Joining independently cut walls exhausts SSI work.
 add_exact_corpus_test(havoc r.rot34 common_cut 21 65536 --ray-tolerance 0.000005 --require-trim-closure)
 
+# Factoring the first two of three directly cut bodies produces a
+# closed intermediate whose rim no longer joins the third body.
+add_exact_corpus_test(havoc l_r.lgear6 repeated_cuts 13 16384 --ray-tolerance 0.000005 --require-trim-closure)
+
 # The clip and the subtractor share a supporting plane. Constructing
 # the cut before clipping introduces a redundant coincident wall.
 add_exact_corpus_test(havoc r.wipe17 adjacent_clip 12 65536 --ray-tolerance 0.000005 --require-trim-closure)

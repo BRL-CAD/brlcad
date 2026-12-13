@@ -2295,12 +2295,14 @@ factor_common_cut(const union tree *first, const union tree *second,
     const union tree *cut = first->tr_op == OP_SUBTRACT ? first : second;
     if (cut->tr_op != OP_SUBTRACT || !cut->tr_b.tb_left || !cut->tr_b.tb_right)
 	return false;
-    const union tree *other = without_common_cut(cut == first ? second : first,
-	cut->tr_b.tb_right, path);
-    // Avoid recursively trying every partial factorization of a
-    // stack of cuts. A failure late in the sequence can otherwise
-    // force repeated evaluation of the same lower subtrees.
-    if (!other || other->tr_op == OP_SUBTRACT || cut->tr_b.tb_left->tr_op == OP_SUBTRACT)
+    // Only lift a cut buried under an intersection. Refactoring a
+    // directly cut pair can change its shared boundary with the next
+    // operand, even when the intermediate result itself is solid.
+    const union tree *branch = cut == first ? second : first;
+    if (branch->tr_op != OP_INTERSECT || cut->tr_b.tb_left->tr_op == OP_SUBTRACT)
+	return false;
+    const union tree *other = without_common_cut(branch, cut->tr_b.tb_right, path);
+    if (!other)
 	return false;
     borrow_binary_operands(joined, OP_UNION, cut == first ? cut->tr_b.tb_left : other,
 	cut == first ? other : cut->tr_b.tb_left);
