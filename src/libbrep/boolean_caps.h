@@ -32,6 +32,9 @@ bool brep_boolean_complete_spheroid(const ON_Surface *surface,
 bool brep_boolean_spheroid_side(const ON_Brep &solid, const ON_3dPoint &point,
     double tol, bool &inside);
 
+bool brep_boolean_reorient_sphere(ON_Brep &out, const ON_Brep &body,
+    const ON_BrepFace &peer, double roundoff);
+
 bool brep_boolean_convex_planes(const ON_Brep &solid,
     std::vector<ON_Plane> &planes, double tol);
 

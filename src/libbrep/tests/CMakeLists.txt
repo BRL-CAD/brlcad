@@ -152,6 +152,18 @@ endfunction()
 add_brep_boolean_success_fixture(brep_boolean_m35_open_ssi_missing_mate)
 add_brep_boolean_success_fixture(brep_boolean_m35_naked_edge_partition)
 add_brep_boolean_success_fixture(brep_boolean_m35_arrangement_excess_outgoing)
+
+# The sphere's seam grazes the section on a cylinder generator. A
+# displaced sphere also passes the ray test, so require exact fidelity.
+add_brep_boolean_fixture(brep_boolean_sphere_seam)
+foreach(order forward reverse)
+  add_brep_boolean_success_case(
+    brep_boolean_sphere_seam_${order} brep_boolean_sphere_seam ${order}.r
+    --require-faces 4 --require-trim-closure --require-material-match
+    --ray-tolerance 0.000005
+  )
+endforeach()
+
 # The second subtraction in r1078 crosses an open cylindrical profile.
 # A partial cut can leave a valid solid missing a substantial interval.
 add_brep_boolean_success_fixture(
@@ -1469,6 +1481,7 @@ cmakefiles(
   brep_boolean_havoc_narrow_strip.asc
   brep_boolean_havoc_parallel_cut.asc
   brep_boolean_annular_joins.asc
+  brep_boolean_sphere_seam.asc
   brep_boolean_havoc_crescent.asc
   brep_boolean_havoc_taper_cut.asc
   brep_boolean_havoc_thin_union.asc

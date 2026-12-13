@@ -261,6 +261,38 @@ brep_boolean_spheroid_side(const ON_Brep &solid, const ON_3dPoint &point,
 
 
 bool
+brep_boolean_reorient_sphere(ON_Brep &out, const ON_Brep &body,
+    const ON_BrepFace &peer, double roundoff)
+{
+    // A complete outward sphere has no trim-dependent choice of seam.
+    // Require a circular meridian at coordinate precision before changing
+    // the frame. An ellipsoid cannot be reoriented this way.
+    spheroid_clip::Boundary shape, inner;
+    ON_Arc profile;
+    ON_Cylinder cylinder;
+    if (body.m_F.Count() != 1 || !peer.IsCylinder(&cylinder, roundoff) ||
+	!cylinder.IsValid() || !spheroid_clip::boundaries(body, shape, inner, roundoff) ||
+	fabs(shape.radial_radius - shape.axial_radius) > roundoff ||
+	!shape.surface->m_curve->IsArc(nullptr, &profile, roundoff) ||
+	profile.Center().DistanceTo(shape.center) > roundoff)
+	return false;
+
+    // The original seam can graze the section where the sphere meets
+    // the cylinder along a generator. Face the seam radially outward
+    // and keep the poles away from the generator.
+    const ON_3dVector axis = cylinder.Axis();
+    ON_3dVector radial = shape.center - cylinder.circle.Center();
+    radial -= axis * (axis * radial);
+    if (!radial.Unitize())
+	return false;
+    ON_Sphere sphere(shape.center, shape.radial_radius);
+    sphere.plane = ON_Plane(shape.center, radial, axis);
+    return sphere.IsValid() && ON_BrepSphere(sphere, &out) &&
+	out.IsValid() && out.IsSolid();
+}
+
+
+bool
 brep_boolean_clip_spheroid(ON_Brep &out, const ON_Brep &body,
     const ON_Brep &cutter, bool keep_inside, double tol)
 {
