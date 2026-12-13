@@ -19,6 +19,29 @@
 #include "brep.h"
 
 
+// IsValid accepts the tolerances recorded by the builder.  Measure the
+// physical gap independently on valid solids, including reversed trims.
+inline double
+boolean_maximum_trim_gap(const ON_Brep &solid)
+{
+    double worst = 0.0;
+    for (int i = 0; i < solid.m_T.Count(); ++i) {
+	const ON_BrepTrim &trim = solid.m_T[i];
+	const ON_BrepEdge *edge = trim.Edge();
+	if (!edge)
+	    continue; // Singular trims have no corresponding model edge.
+	const ON_Surface *surface = trim.Face()->SurfaceOf();
+	for (int end = 0; end < 2; ++end) {
+	    const ON_3dPoint uv = trim.PointAt(trim.Domain()[end]);
+	    const ON_3dPoint model = surface->PointAt(uv.x, uv.y);
+	    const int edge_end = trim.m_bRev3d ? 1 - end : end;
+	    worst = std::max(worst, model.DistanceTo(edge->PointAt(edge->Domain()[edge_end])));
+	}
+    }
+    return worst;
+}
+
+
 // Each face can introduce additional vertices when it clips a section.
 // Agree on their order in the original model curve's normalized domain
 // before either face creates output edges.

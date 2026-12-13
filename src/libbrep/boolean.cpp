@@ -83,6 +83,7 @@ static const double BOOLEAN_SSI_COMPLETION_TOLERANCE = 0.8 * BN_TOL_DIST;
 // from the computed section itself.
 static const double BOOLEAN_TRIM_REFINEMENT = 0.1;
 static const double BOOLEAN_REFINED_SSI_TOL = BOOLEAN_TRIM_REFINEMENT * INTERSECTION_TOL;
+static const double BOOLEAN_MODEL_REPAIR_LIMIT = 1024.0 * INTERSECTION_TOL;
 // Two further bisections of a smooth section reduce the chord error
 // by a factor of about sixteen.  Require both lifts to resolve that scale.
 static const double BOOLEAN_PROJECTION_REFINEMENT = 16.0;
@@ -101,6 +102,8 @@ static const int BOOLEAN_CERTIFIED_EDGE_TOLERANCE_TAG =
 // clearance.  Scope it to this evaluation, including nested Booleans.
 static thread_local double boolean_classification_tolerance = INTERSECTION_TOL;
 static thread_local double boolean_ssi_tolerance = INTERSECTION_TOL;
+static thread_local double boolean_repair_limit = BOOLEAN_MODEL_REPAIR_LIMIT;
+static thread_local bool boolean_rim_contact = false;
 static thread_local BooleanManifoldShadowMetrics boolean_manifold_metrics;
 static thread_local struct brep_boolean_failure_info *boolean_failure_info =
     NULL;
@@ -123,14 +126,19 @@ class BooleanEvaluationScope {
 public:
     explicit BooleanEvaluationScope(struct brep_boolean_failure_info *failure,
 	double section_tolerance = INTERSECTION_TOL,
-	double classification_tolerance = INTERSECTION_TOL)
+	double classification_tolerance = INTERSECTION_TOL,
+	double repair_limit = BOOLEAN_MODEL_REPAIR_LIMIT)
 	: m_previous_tolerance(boolean_classification_tolerance),
 	  m_previous_section_tolerance(boolean_ssi_tolerance),
+	  m_previous_repair_limit(boolean_repair_limit),
+	  m_previous_contact(boolean_rim_contact),
 	  m_previous_failure(boolean_failure_info),
 	  m_previous_face(boolean_failure_face_index),
 	  m_previous_peer_face(boolean_failure_peer_face_index)
     {
 	initialize_boolean_failure_info(failure);
+	boolean_rim_contact = false;
+	boolean_repair_limit = repair_limit;
 	boolean_ssi_tolerance = section_tolerance;
 	boolean_classification_tolerance = classification_tolerance;
 	boolean_failure_info = failure;
@@ -141,6 +149,8 @@ public:
     ~BooleanEvaluationScope()
     {
 	boolean_classification_tolerance = m_previous_tolerance;
+	boolean_rim_contact = m_previous_contact;
+	boolean_repair_limit = m_previous_repair_limit;
 	boolean_ssi_tolerance = m_previous_section_tolerance;
 	boolean_failure_info = m_previous_failure;
 	boolean_failure_face_index = m_previous_face;
@@ -150,6 +160,8 @@ public:
 private:
     double m_previous_tolerance;
     double m_previous_section_tolerance;
+    double m_previous_repair_limit;
+    bool m_previous_contact;
     struct brep_boolean_failure_info *m_previous_failure;
     int m_previous_face;
     int m_previous_peer_face;
@@ -2389,12 +2401,58 @@ ssi_span_follows_edge(
 }
 
 
+static bool
+boolean_closest_curve_parameter(const ON_Curve &, const ON_3dPoint &,
+    double &, ON_3dPoint &);
+
+
+// Near a tangency, neighboring events may bound a short arc that
+// cannot be distinguished from the rim.  Require the actual clipped
+// curves to coincide.  Comparing their endpoints alone would also
+// discard resolvable crescents.
+static bool
+unresolved_rim_interval(const ON_Curve &curve, const ON_Interval &span,
+    const ON_ClassArray<ON_SimpleArray<ON_Curve *> > &loops, double tolerance)
+{
+    std::unique_ptr<ON_Curve> section;
+    try {
+	section.reset(sub_curve(&curve, span.Min(), span.Max()));
+    } catch (InvalidInterval &) {
+	return false;
+    }
+    if (!section || section->Domain() != span || !section->IsLinear(tolerance))
+	return false;
+
+    const ON_3dPoint start = section->PointAtStart();
+    const ON_3dPoint end = section->PointAtEnd();
+    for (const ON_Curve *rim : loop_boundary_curves(loops)) {
+	ON_3dPoint a, b;
+	double u, v;
+	if (!boolean_closest_curve_parameter(*rim, start, u, a) ||
+	    a.DistanceTo(start) > tolerance ||
+	    !boolean_closest_curve_parameter(*rim, end, v, b) ||
+	    b.DistanceTo(end) > tolerance)
+	    continue;
+	std::unique_ptr<ON_Curve> piece;
+	try {
+	    piece.reset(sub_curve(rim, u, v));
+	} catch (InvalidInterval &) {
+	    continue;
+	}
+	if (piece && brep_curves_coincident(*section, *piece, tolerance))
+	    return true;
+    }
+    return false;
+}
+
+
 static ON_SimpleArray<ON_Interval>
 get_curve_intervals_inside_or_on_face(
     ON_Curve *curve2D,
     const ON_ClassArray<ON_SimpleArray<ON_Curve *> > &face_loops,
     const ON_Surface *surface,
     double isect_tol,
+    double parameter_tol,
     bool clip_partial_edges = false)
 {
     /* Certify boundary coincidence before asking the curve intersection and
@@ -2428,8 +2486,19 @@ get_curve_intervals_inside_or_on_face(
     for (int i = 0; i < face_loops.Count(); ++i) {
 	for (int j = 0; j < face_loops[i].Count(); ++j) {
 	    const int event_start = ccx_events.Count();
-	    intersect_boolean_curves(curve2D, face_loops[i][j], ccx_events,
-		isect_tol);
+	    const ON_Curve *boundary = face_loops[i][j];
+	    intersect_boolean_curves(curve2D, boundary, ccx_events, isect_tol);
+	    // A straight cut can meet a circle at most twice.  A cluster of
+	    // proximity events near tangency can mimic a sequence of cuts.
+	    // Resolve those contacts at the precision of the UV geometry.
+	    if (ccx_events.Count() - event_start > 2 &&
+		ON_LineCurve::Cast(curve2D) && boundary->Degree() == 2 &&
+		surface && surface->IsPlanar() && boundary->IsArc()) {
+		ccx_events.SetCount(event_start);
+		const double scale = boundary->BoundingBox().Diagonal().Length();
+		intersect_boolean_curves(curve2D, boundary, ccx_events,
+		    std::min(isect_tol, scale * ON_SQRT_EPSILON));
+	    }
 	    if (!closed_ssi)
 		continue;
 	    const int added_events = ccx_events.Count() - event_start;
@@ -2514,6 +2583,10 @@ get_curve_intervals_inside_or_on_face(
     isect_curve_t.Insert(0, curve2D->Domain().Min());
     isect_curve_t.Append(curve2D->Domain().Max());
 
+    // A curve may traverse the entire face on [0, 1].  Compare interval
+    // widths and gaps with the tolerance derived from its lifted speed.
+    // Only the point and curve intersection tests use the UV distance.
+    //
     // A shallow crossing can put the midpoint of an exterior interval
     // within tolerance of the trim.  For a straight cut on a plane, check
     // both half-intervals before treating that contact as a boundary span.
@@ -2521,7 +2594,7 @@ get_curve_intervals_inside_or_on_face(
     ON_SimpleArray<ON_Interval> included_intervals;
     for (int i = 0; i < isect_curve_t.Count() - 1; i++) {
 	ON_Interval interval(isect_curve_t[i], isect_curve_t[i + 1]);
-	if (ON_NearZero(interval.Length(), isect_tol)) {
+	if (ON_NearZero(interval.Length(), parameter_tol)) {
 	    continue;
 	}
 	const ON_2dPoint midpoint = curve2D->PointAt(interval.Mid());
@@ -2583,7 +2656,7 @@ get_curve_intervals_inside_or_on_face(
 	    int end = first + 1;
 	    while (end < included_intervals.Count() &&
 		ON_NearZero(included_intervals[end].Min() -
-		    included_intervals[end - 1].Max(), isect_tol))
+		    included_intervals[end - 1].Max(), parameter_tol))
 		++end;
 
 	    const int before = clipped.Count();
@@ -2608,7 +2681,7 @@ get_curve_intervals_inside_or_on_face(
 	for (j = i + 1; j < included_intervals.Count(); ++j) {
 	    ON_Interval &next = included_intervals[j];
 
-	    if (ON_NearZero(next.Min() - merged_interval.Max(), isect_tol)) {
+	    if (ON_NearZero(next.Min() - merged_interval.Max(), parameter_tol)) {
 		ON_Interval new_interval = merged_interval;
 
 		if (new_interval.Union(next)) {
@@ -2623,6 +2696,29 @@ get_curve_intervals_inside_or_on_face(
 	final_intervals.Append(merged_interval);
     }
 
+    // On a closed section, two contacts with a trim can be so close
+    // that the endpoint uncertainty regions overlap.  There is no
+    // interior sample separated from both clipping vertices.
+    if (closed_ssi && clip_partial_edges && final_intervals.Count() > 1) {
+	const double separation = 2.0 * boolean_loop_closure_tolerance(parameter_tol);
+	bool resolved = false;
+	for (int i = 0; i < final_intervals.Count(); ++i) {
+	    if (final_intervals[i].Length() > separation) {
+		resolved = true;
+		break;
+	    }
+	}
+	if (!resolved)
+	    final_intervals.Empty();
+    }
+    if (clip_partial_edges && !closed_ssi && surface && surface->IsPlanar() &&
+	curve2D->Degree() > 1 && final_intervals.Count() == 1 &&
+	final_intervals[0] != curve2D->Domain() &&
+	unresolved_rim_interval(*curve2D, final_intervals[0], face_loops, isect_tol))
+    {
+	boolean_rim_contact = true;
+	final_intervals.Empty();
+    }
     return final_intervals;
 }
 
@@ -4060,7 +4156,7 @@ boolean_model_repair_tolerance(const ON_BoundingBox &model_bounds)
 {
     const double model_extent = model_bounds.IsValid() ?
 	model_bounds.Diagonal().Length() : 0.0;
-    return std::min(1024.0 * INTERSECTION_TOL,
+    return std::min(boolean_repair_limit,
 	std::max(INTERSECTION_TOL, 1.0e-4 * model_extent));
 }
 
@@ -5146,7 +5242,7 @@ parameter_curve_covers_trimmed_face(
 
     const ON_SimpleArray<ON_Interval> included =
 	get_curve_intervals_inside_or_on_face(parameter_curve, face_loops,
-	    surface, point_tolerance);
+	    surface, point_tolerance, parameter_tolerance);
     return curve_intervals_cover_domain(included,
 	parameter_curve->Domain(), parameter_tolerance);
 }
@@ -5925,11 +6021,11 @@ get_subcurves_inside_faces(
 
     intervals1 = get_curve_intervals_inside_or_on_face(event->m_curveA,
 	face1_loops, brep1->m_F[face_i1].SurfaceOf(),
-	first_point_tolerance, true);
+	first_point_tolerance, first_curve_parameter_tolerance, true);
 
     intervals2 = get_curve_intervals_inside_or_on_face(event->m_curveB,
 	face2_loops, brep2->m_F[face_i2].SurfaceOf(),
-	second_point_tolerance, true);
+	second_point_tolerance, second_curve_parameter_tolerance, true);
 
     if (DEBUG_BREP_BOOLEAN) {
 	bu_log("Boolean SSI clipping faces %d/%d.\n", face_i1, face_i2);
@@ -5964,20 +6060,15 @@ get_subcurves_inside_faces(
 		event->m_curveB->PointAtStart());
 	    first_connector.ChangeDimension(2);
 	    second_connector.ChangeDimension(2);
-	    ON_SimpleArray<ON_Interval> first_connector_intervals =
-		get_curve_intervals_inside_or_on_face(&first_connector,
-		    face1_loops, brep1->m_F[face_i1].SurfaceOf(),
-		    first_point_tolerance);
-	    ON_SimpleArray<ON_Interval> second_connector_intervals =
-		get_curve_intervals_inside_or_on_face(&second_connector,
-		    face2_loops, brep2->m_F[face_i2].SurfaceOf(),
-		    second_point_tolerance);
+	    double connector_tolerance;
+	    const bool first_covered = parameter_curve_covers_trimmed_face(
+		&first_connector, face1_loops, brep1->m_F[face_i1].SurfaceOf(),
+		connector_tolerance);
+	    const bool second_covered = parameter_curve_covers_trimmed_face(
+		&second_connector, face2_loops, brep2->m_F[face_i2].SurfaceOf(),
+		connector_tolerance);
 	    bu_log("Boolean closed SSI endpoint connectors cover faces %d/%d: "
-		"%d/%d.\n", face_i1, face_i2,
-		curve_intervals_cover_domain(first_connector_intervals,
-		    first_connector.Domain(), first_curve_parameter_tolerance),
-		curve_intervals_cover_domain(second_connector_intervals,
-		    second_connector.Domain(), second_curve_parameter_tolerance));
+		"%d/%d.\n", face_i1, face_i2, first_covered, second_covered);
 	}
     }
 
@@ -22488,11 +22579,13 @@ face_brep_location(const TrimmedFace *tface, const ON_Brep *brep,
 	bu_log("valid test point: (%g, %g, %g)\n", test_pt3d.x, test_pt3d.y, test_pt3d.z);
     }
 
-    const bool refined = boolean_ssi_tolerance < INTERSECTION_TOL;
+    // Between two curved faces a sample near a pointed end can be on
+    // the peer within tolerance even when most of the patch is inside.
+    const bool probe_strip = boolean_ssi_tolerance < INTERSECTION_TOL || !bface->IsPlanar();
     bool on_curved_surface = false;
     int location = trimmed_face_point_brep_location(test_pt2d, tface,
-	brep, surf_tree, brep_bbox, refined ? &on_curved_surface : NULL);
-    if (location == ON_BREP_SURFACE && on_curved_surface && bface->IsPlanar()) {
+	brep, surf_tree, brep_bbox, probe_strip ? &on_curved_surface : NULL);
+    if (location == ON_BREP_SURFACE && on_curved_surface) {
 	location = classify_between_trims(tface, brep, surf_tree, brep_bbox, test_pt2d);
     }
     if (location != INDETERMINATE_BREP) {
@@ -30986,6 +31079,11 @@ repair_boolean_naked_edge_partitions(
 		brep->m_F[single_face_index].m_bRev ?
 		-single_direction : single_direction;
 
+	    // An assembly-scale tolerance can span most of a short edge.
+	    // Limit both attempts locally so a missing wedge cannot be
+	    // closed by mapping its two sides onto the third.
+	    const double local_limit = std::max(INTERSECTION_TOL,
+		BOOLEAN_TRIM_REFINEMENT * reference_edge.BoundingBox().Diagonal().Length());
 	    const auto attempt_partition = [&](double attempt_tolerance,
 		bool require_shared_provenance) {
 		const double normalized_tolerance =
@@ -31234,18 +31332,18 @@ repair_boolean_naked_edge_partitions(
 		    reference_edge, single_uses, chain_uses, attempt_tolerance);
 	    };
 
-	    SharedSSIEdgeRepairResult result = attempt_partition(tolerance,
-		false);
+	    const double first_limit = std::min(tolerance, local_limit);
+	    const double retry_limit = std::min(provenance_tolerance, local_limit);
+	    SharedSSIEdgeRepairResult result = attempt_partition(first_limit, false);
 	    /* Stitching has already accepted this bounded uncertainty.  Retry at
 	     * the same two-times bound only when an original open SSI parameter
 	     * curve proves that one candidate on each operand came from the same
 	     * intersection.  Complete curve projection, interval coverage,
 	     * traversal, lift, topology, and validity checks still apply. */
 	    if (!before_stitch && result == SHARED_SSI_EDGE_REPAIR_SKIPPED &&
-		provenance_tolerance > tolerance &&
-		std::isfinite(provenance_tolerance))
+		retry_limit > first_limit && std::isfinite(retry_limit))
 	    {
-		result = attempt_partition(provenance_tolerance, true);
+		result = attempt_partition(retry_limit, true);
 	    }
 	    if (result == SHARED_SSI_EDGE_REPAIR_FAILURE) {
 		return false;
@@ -34040,7 +34138,7 @@ boolean_source_face_contains_cap(
 	    parameter_tolerance);
 	const ON_SimpleArray<ON_Interval> included =
 	    get_curve_intervals_inside_or_on_face(mapped_cap.m_outerloop[edge],
-		face_loops, source_surface, parameter_tolerance);
+		face_loops, source_surface, parameter_tolerance, curve_parameter_tolerance);
 	if (!curve_intervals_cover_domain(included,
 		mapped_cap.m_outerloop[edge]->Domain(),
 		curve_parameter_tolerance))
@@ -34373,7 +34471,7 @@ boolean_source_face_contains_nonplanar_cap(
 	    parameter_tolerance);
 	const ON_SimpleArray<ON_Interval> included =
 	    get_curve_intervals_inside_or_on_face(mapped_cap.m_outerloop[edge],
-		face_loops, surface, parameter_tolerance);
+		face_loops, surface, parameter_tolerance, curve_parameter_tolerance);
 	if (!curve_intervals_cover_domain(included,
 		mapped_cap.m_outerloop[edge]->Domain(),
 		curve_parameter_tolerance))
@@ -36370,6 +36468,37 @@ ON_Boolean(ON_Brep *evaluated_brep, const ON_Brep *brep1,
 		// the original surfaces.  Keep the caller's work limits in force.
 		BooleanEvaluationScope refinement(failure, section_tolerance, side_tolerance);
 		status = evaluate_boolean(evaluated_brep, brep1, brep2, operation);
+	    }
+	}
+	// A model-wide repair can merge the two ends of a short partition.
+	// Recompute the cuts and bound repairs throughout assembly.  Limiting
+	// the final stitch alone leaves earlier vertex merges in place.
+	if (status == BREP_BOOLEAN_INDETERMINATE &&
+	    failure->reason == BREP_BOOLEAN_FAILURE_REASON_NAKED_EDGE_PARTITION) {
+	    BooleanEvaluationScope refinement(failure, BOOLEAN_REFINED_SSI_TOL,
+		BOOLEAN_REFINED_SSI_TOL, BN_TOL_DIST);
+	    status = evaluate_boolean(evaluated_brep, brep1, brep2, operation);
+	}
+
+	// Suppressing an unresolved rim can leave a valid solid with an
+	// inaccurate endpoint.  Keep a finer solution only if it improves
+	// the worst physical gap without opening the solid.
+	if (status == BREP_BOOLEAN_SUCCESS && boolean_rim_contact) {
+	    const double error = boolean_maximum_trim_gap(*evaluated_brep);
+	    if (error > INTERSECTION_TOL) {
+		ON_Brep candidate;
+		brep_boolean_failure_info diagnostic;
+		BooleanEvaluationScope refinement(&diagnostic, BOOLEAN_REFINED_SSI_TOL,
+		    BOOLEAN_REFINED_SSI_TOL);
+		try {
+		    const int refined = evaluate_boolean(&candidate, brep1, brep2, operation);
+		    if (refined == BREP_BOOLEAN_SUCCESS && boolean_maximum_trim_gap(candidate) < error)
+			*evaluated_brep = candidate;
+		    else if (refined == BREP_BOOLEAN_INTERNAL_ERROR || refined == BREP_BOOLEAN_BUDGET_EXCEEDED)
+			status = refined;
+		} catch (const GeometryGenerationError &) {
+		    // The coarser result is still valid.
+		}
 	    }
 	}
 	if (status == BREP_BOOLEAN_INDETERMINATE && operation == BOOLEAN_UNION &&
