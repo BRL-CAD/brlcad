@@ -210,10 +210,12 @@ add_brep_boolean_success_fixture(
 add_brep_boolean_fixture(brep_boolean_havoc_crescent)
 # Resolving the crossings by both seams can require a second intersection
 # and a split of the resulting long edge into matching trim intervals.
+# The two ends of a full circuit can map to one vertex. Collapsing it
+# as a short connector drags one seam trim across the cylinder.
 foreach(component IN ITEMS r.rot147 r.rot447 r.rot247 r.rot347)
   add_brep_boolean_success_case(
     brep_boolean_havoc_crescent_${component} brep_boolean_havoc_crescent ${component}
-    TIMEOUT_SECONDS 120 --require-faces 5 --require-material-match --ray-tolerance 0.000005
+    TIMEOUT_SECONDS 120 --require-faces 5 --require-trim-closure --require-material-match --ray-tolerance 0.000005
   )
 endforeach()
 
