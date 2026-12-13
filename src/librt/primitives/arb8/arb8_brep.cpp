@@ -31,9 +31,9 @@
 #include "rt/primitives/arb8.h"
 #include "nmg.h"
 #include "brep.h"
+#include "../../librt_private.h"
 
 extern "C" {
-    extern int rt_arb_tess(struct nmgregion **r, struct model *m, struct rt_db_internal *ip, const struct bg_tess_tol *ttol, const struct bn_tol *tol);
     extern void rt_nmg_brep(ON_Brep **bi, const struct rt_db_internal *ip, const struct bn_tol *tol);
 }
 
@@ -57,17 +57,15 @@ rt_arb_brep(ON_Brep **b, const struct rt_db_internal *ip, const struct bn_tol *t
 	return;
 
     struct rt_db_internal *tmp_internal;
-    struct bg_tess_tol ttmptol = BG_TESS_TOL_INIT_TOL;
 
     BU_ALLOC(tmp_internal, struct rt_db_internal);
     RT_DB_INTERNAL_INIT(tmp_internal);
 
-    const struct bg_tess_tol *ttol = &ttmptol;
     struct model *arbm = nmg_mm();
     struct nmgregion *arbr = NULL;
 
     tmp_internal->idb_ptr = (void *)arb;
-    const int tess_result = rt_arb_tess(&arbr, arbm, tmp_internal, ttol, tol);
+    const int tess_result = _rt_arb_tess(&arbr, arbm, tmp_internal, tol, 1);
     if (tess_result == 0 && arbr != NULL) {
 	tmp_internal->idb_ptr = (void *)arbm;
 	rt_nmg_brep(b, tmp_internal, tol);

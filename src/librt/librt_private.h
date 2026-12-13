@@ -110,6 +110,11 @@ void _rt_pipe_brep_with_info(ON_Brep **brep,
 	fastf_t *maximum_approximation);
 #endif
 
+/* A B-Rep needs the vertices of the ray halfspaces even when a stored
+ * ARB corner is slightly off a face.  Keep ordinary tessellation intact. */
+int _rt_arb_tess(struct nmgregion **r, struct model *m,
+	struct rt_db_internal *ip, const struct bn_tol *tol, int for_brep);
+
 /* ARS internal curves carry an extra, non-counted copy of vertex zero at
  * index pts_per_curve.  Validate that invariant and the tessellator's
  * existing no-backtracking requirement before constructing NMG topology. */

@@ -15699,6 +15699,35 @@ boolean_find_unique_source_boundary_attachment(
 	return true;
     }
 
+    /* A shallow crossing may solve just beyond the linked curve domain.
+     * Check point incidence independently before looking for a connector.
+     * The repaired pair still has to partition the face. */
+    BooleanBoundaryEndpointHit hit;
+    if (boolean_find_exact_boundary_endpoint_hit(linked_geometry,
+	    endpoint_parameter, face->m_outerloop, split_tolerance.point, hit,
+	    true))
+    {
+	int trim_index = -1;
+	const ON_BrepEdge *source_edge = NULL;
+	const ON_BrepTrim *trim = boolean_source_trim_for_outer_boundary(face,
+	    hit.m_boundary_curve_index, trim_index, source_edge);
+	if (trim && source_edge &&
+	    boolean_boundary_attachment_is_interior(
+		*face->m_outerloop[hit.m_boundary_curve_index],
+		hit.m_boundary_parameter, *source_edge, model_endpoint,
+		split_tolerance.point, model_tolerance))
+	{
+	    attachment.m_boundary_curve_index = hit.m_boundary_curve_index;
+	    attachment.m_source_trim_index = trim_index;
+	    attachment.m_source_edge_index = trim->m_ei;
+	    attachment.m_curve_parameter = endpoint_parameter;
+	    attachment.m_boundary_parameter = hit.m_boundary_parameter;
+	    attachment.m_boundary_point = hit.m_point;
+	    attachment.m_needs_connector = false;
+	    return true;
+	}
+    }
+
     std::vector<BooleanSourceBoundaryAttachment> connectors;
     for (int boundary_index = 0;
 	 boundary_index < face->m_outerloop.Count(); ++boundary_index)
