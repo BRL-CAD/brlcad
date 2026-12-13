@@ -107,19 +107,20 @@ make_binary(int operation, union tree *left, union tree *right)
 
 static bool
 conversion_has_status(struct rt_db_internal *internal, struct db_i *dbip,
-    int expected_status)
+    int expected_status, int expected_faces = 0)
 {
     ON_Brep *owner = ON_Brep::New();
     ON_Brep *converted = owner;
     const int status = rt_comb_brep_status(&converted, internal, NULL, dbip);
 
+    const bool faces = !expected_faces || (converted && converted->m_F.Count() == expected_faces);
     const bool transactional = expected_status >= BREP_BOOLEAN_SUCCESS ||
 	converted == NULL;
     if (converted != NULL && converted != owner) {
 	delete converted;
     }
     delete owner;
-    return status == expected_status && transactional;
+    return status == expected_status && transactional && faces;
 }
 
 
@@ -432,6 +433,10 @@ main(int, char *argv[])
     const vect_t tgc_b = {1.0, 1.0, 0.0};
     const vect_t tgc_reversed_c = {-0.1, 0.1, 0.0};
     const vect_t tgc_reversed_d = {-0.2, -0.2, 0.0};
+    const point_t bore_base = {0.0, 0.0, -9.0};
+    const vect_t bore_height = {0.0, 0.0, 18.0};
+    const point_t cross_base = {-0.5, 0.0, 7.0};
+    const vect_t cross_height = {1.0, 0.0, 0.0};
     const point_t budget_first_base = {0.0, 0.0, -6.0};
     const point_t budget_second_base = {0.0, 0.0, -3.0};
     const vect_t budget_height = {0.0, 0.0, 12.0};
@@ -512,6 +517,8 @@ main(int, char *argv[])
 	    0.5) < 0 ||
 	mk_tgc(writer, "invalid.tgc", tgc_base, tgc_height, tgc_a, tgc_b,
 	    tgc_reversed_c, tgc_reversed_d) < 0 ||
+	mk_rcc(writer, "bore.s", bore_base, bore_height, 2.0) < 0 ||
+	mk_rcc(writer, "cross.s", cross_base, cross_height, 0.5) < 0 ||
 	mk_rcc(writer, "budget-first.s", budget_first_base, budget_height,
 	    6.0) < 0 ||
 	mk_rcc(writer, "budget-second.s", budget_second_base, budget_height,
@@ -935,6 +942,18 @@ main(int, char *argv[])
     if (!conversion_has_status(&fixture.internal, dbip, BREP_BOOLEAN_EMPTY)) {
 	db_close(dbip);
 	return 67;
+    }
+
+    // The bore passes through the crosspiece beyond the end of
+    // the sleeve. Moving it outside the union would erase that part.
+    fixture.SetTree(make_binary(OP_UNION,
+	make_binary(OP_SUBTRACT, make_leaf("budget-first.s"), make_leaf("bore.s")),
+	make_binary(OP_SUBTRACT, make_leaf("cross.s"), make_leaf("budget-first.s"))));
+    const int sleeve_faces = 4, cross_faces = 3;
+    if (!conversion_has_status(&fixture.internal, dbip, BREP_BOOLEAN_SUCCESS,
+	    sleeve_faces + cross_faces)) {
+	db_close(dbip);
+	return 68;
     }
 
     // Equal cutter names with different transforms do not factor.

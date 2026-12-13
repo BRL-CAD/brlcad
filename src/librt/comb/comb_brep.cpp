@@ -2424,6 +2424,148 @@ read_tgc_cutter(struct rt_tgc_internal &shape, const union tree *leaf,
 }
 
 
+// For an extrusion with section A cos(t) + B sin(t), the support
+// radius in direction n is hypot(n.A, n.B). Require both the raw
+// end vectors and their orthonormalized B-Rep versions to be within
+// one modelling tolerance of the same extrusion.
+struct ExtrusionBounds {
+    ON_3dVector v, h, a, b;
+    double margin = 0.0;
+
+    bool read(const union tree *leaf, const db_i *dbip, double distance)
+    {
+	rt_tgc_internal tgc;
+	if (!read_tgc_cutter(tgc, leaf, dbip))
+	    return false;
+	v = ON_3dVector(tgc.v);
+	h = ON_3dVector(tgc.h);
+	a = ON_3dVector(tgc.a);
+	b = ON_3dVector(tgc.b);
+	margin = distance;
+	const auto aligned = [&](ON_3dVector x, ON_3dVector y) {
+	    const ON_Plane plane(ON_3dPoint::Origin, x, y);
+	    return plane.IsValid() && (a - x).Length() + (b - y).Length() <= margin &&
+		(a - x.Length() * plane.xaxis).Length() +
+		(b - y.Length() * plane.yaxis).Length() <= margin;
+	};
+	return v.IsValid() && h.IsValid() && aligned(a, b) &&
+	    aligned(ON_3dVector(tgc.c), ON_3dVector(tgc.d));
+    }
+
+    double support(const ON_3dVector &origin, const ON_3dVector &n) const
+    {
+	return (v - origin) * n + std::max(0.0, h * n) +
+	    std::hypot(a * n, b * n) + margin * n.Length();
+    }
+
+    // Prove connector intersect bore is strictly inside this sleeve.
+    // In the basis (a,b,h) the sleeve is a unit disk times [0,1].
+    // Allow the full endpoint uncertainty on each supporting plane.
+    bool encloses_cut(const ExtrusionBounds &connector, const ExtrusionBounds &bore) const
+    {
+	ON_3dVector n = ON_CrossProduct(a, b);
+	const double det = n * h;
+	if (!(fabs(det) > margin * n.Length()))
+	    return false;
+	n /= det;
+	const auto transverse = [&](const ON_3dVector &axis) {
+	    return std::max(bore.support(v, axis), bore.support(v, -axis)) +
+		margin * axis.Length();
+	};
+	if (!(std::hypot(transverse(ON_CrossProduct(b, h) / det),
+		transverse(ON_CrossProduct(h, a) / det)) < 1.0))
+	    return false;
+
+	// The far end of a long connector can extend beyond either cap.
+	// Split n into directions perpendicular to the two axes. For a
+	// point in both solids each term is bounded by its own support.
+	const ON_3dVector across = ON_CrossProduct(bore.h, ON_CrossProduct(connector.h, bore.h));
+	const double extent = across * connector.h;
+	if (!(extent > margin * across.Length()))
+	    return false;
+	const ON_3dVector along = across * ((n * connector.h) / extent);
+	const auto axial = [&](double sign) {
+	    return connector.support(v, sign * (n - along)) + bore.support(v, sign * along);
+	};
+	const double guard = margin * n.Length();
+	return axial(-1.0) < -guard && axial(1.0) < 1.0 - guard;
+    }
+};
+
+
+// (A - B) union (E - A) = (A union E) - B when E intersect B is
+// inside A. Apply the identity across a row of sleeves only if each
+// bore also misses all other sleeves. This avoids computing a curved
+// intersection on E and then trying to retrace it on A.
+static bool
+join_before_boring(const union tree *shells, const union tree *link,
+    const db_i *dbip, const bn_tol *tol, union tree &result, std::list<union tree> &path)
+{
+    if (!tol || !std::isfinite(tol->dist) || !(tol->dist > 0.0) || link->tr_op != OP_SUBTRACT ||
+	(shells->tr_op != OP_SUBTRACT && shells->tr_op != OP_UNION))
+	return false;
+    std::vector<const union tree *> tools;
+    const union tree *base = link;
+    while (base && base->tr_op == OP_SUBTRACT) {
+	tools.push_back(base->tr_b.tb_right);
+	base = base->tr_b.tb_left;
+    }
+    if (!base || base->tr_op != OP_DB_LEAF)
+	return false;
+
+    std::vector<const union tree *> pieces;
+    while (shells && shells->tr_op == OP_UNION && pieces.size() < tools.size()) {
+	pieces.push_back(shells->tr_b.tb_right);
+	shells = shells->tr_b.tb_left;
+    }
+    pieces.push_back(shells);
+    if (pieces.size() != tools.size())
+	return false;
+    std::reverse(pieces.begin(), pieces.end());
+    for (const union tree *piece : pieces) {
+	if (!piece || piece->tr_op != OP_SUBTRACT)
+	    return false;
+	const auto match = std::find_if(tools.begin(), tools.end(), [piece](const union tree *tool) {
+	    return trees_identical(piece->tr_b.tb_left, tool);
+	});
+	if (match == tools.end())
+	    return false;
+	tools.erase(match);
+    }
+
+    ExtrusionBounds connector;
+    if (!connector.read(base, dbip, tol->dist))
+	return false;
+    std::vector<ExtrusionBounds> sleeves(pieces.size()), bores(pieces.size());
+    for (size_t i = 0; i < pieces.size(); ++i) {
+	if (!sleeves[i].read(pieces[i]->tr_b.tb_left, dbip, tol->dist) ||
+	    !bores[i].read(pieces[i]->tr_b.tb_right, dbip, tol->dist) ||
+	    !sleeves[i].encloses_cut(connector, bores[i]))
+	    return false;
+    }
+    for (size_t i = 0; i < pieces.size(); ++i) {
+	for (size_t j = 0; j < pieces.size(); ++j) {
+	    if (i == j)
+		continue;
+	    const ON_3dVector axis = sleeves[j].v - bores[i].v;
+	    if (!(bores[i].support(bores[i].v, axis) + sleeves[j].support(bores[i].v, -axis) < 0.0))
+		return false;
+	}
+    }
+
+    for (const int op : {OP_UNION, OP_SUBTRACT}) {
+	for (const union tree *piece : pieces) {
+	    path.emplace_back();
+	    const union tree *operand = op == OP_UNION ? piece->tr_b.tb_left : piece->tr_b.tb_right;
+	    borrow_binary_operands(path.back(), op, base, operand);
+	    base = &path.back();
+	}
+    }
+    result = *base;
+    return true;
+}
+
+
 // (A - B) - C = A - (B union C). When overlapping ARBs span
 // the same interval on one axis, cutting twice can intersect a
 // curved trim with a second approximation of itself. Eliminate
@@ -2680,7 +2822,8 @@ conv_tree(
 		const bool grouped = t->tr_op == OP_SUBTRACT && !state.grouping_cuts &&
 		    group_overlapping_cuts(first, second, dbip, tol, inner, difference);
 		const bool reordered = t->tr_op == OP_UNION ?
-		    factor_common_cut(first, second, inner, difference, path) :
+		    factor_common_cut(first, second, inner, difference, path) ||
+		    join_before_boring(first, second, dbip, tol, difference, path) :
 		    grouped || wider_cut_first(first, second, dbip, inner, difference);
 		if (reordered) {
 		    // A reordered operation can be harder than the original.
