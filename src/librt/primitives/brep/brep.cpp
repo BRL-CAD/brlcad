@@ -3854,8 +3854,8 @@ rt_brep_prep_serialize(struct soltab *stp, const struct rt_db_internal *ip, stru
     if (brep_preserves_invalid_solid(ip))
 	return -1;
 
-    // Rebuild cached trees to restore adjacency on nonmanifold seams.
-    const size_t current_version = 1;
+    // Earlier trim trees can omit extrema inside a curve span.
+    const size_t current_version = 2;
 
     RT_CK_SOLTAB(stp);
     BU_CK_EXTERNAL(external);
