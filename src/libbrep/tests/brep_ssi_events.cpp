@@ -9,6 +9,9 @@
 
 #include "common.h"
 
+#include <cmath>
+#include <utility>
+
 #include "bu/app.h"
 #include "bu/log.h"
 
@@ -1191,6 +1194,108 @@ check_sphere_cylinder_events()
 }
 
 
+static bool
+normalized_cylinders(const ON_Cylinder &vertical, const ON_Cylinder &horizontal,
+    ON_NurbsSurface &small, ON_NurbsSurface &large)
+{
+    if (!vertical.GetNurbForm(small) || !horizontal.GetNurbForm(large))
+	return false;
+    for (int dir = 0; dir < 2; ++dir) {
+	if (!small.SetDomain(dir, 0, 1) || !large.SetDomain(dir, 0, 1))
+	    return false;
+    }
+    return true;
+}
+
+
+static bool
+cylinder_sections(const ON_Surface *first, const ON_Surface *second,
+    int expected, bool closed, ON_ClassArray<ON_SSX_EVENT> &events)
+{
+    if (ON_Intersect(first, second, events, SSI_INTERSECTION_TOLERANCE,
+	    SSI_OVERLAP_TOLERANCE, SSI_FITTING_TOLERANCE) != expected ||
+	events.Count() != expected)
+    {
+	bu_log("Expected %d cylinder sections, got %d\n", expected, events.Count());
+	return false;
+    }
+    for (int i = 0; i < events.Count(); ++i) {
+	const ON_SSX_EVENT &event = events[i];
+	if (event.m_type != ON_SSX_EVENT::ssx_transverse ||
+	    !valid_ssi_curve("model", event.m_curve3d) ||
+	    !valid_ssi_curve("first", event.m_curveA) ||
+	    !valid_ssi_curve("second", event.m_curveB) ||
+	    event.m_curve3d->IsClosed() != closed ||
+	    !coherent_ssi_event(event, first, second))
+	    return false;
+    }
+    return true;
+}
+
+
+static int
+check_truncated_cylinder_section(double offset)
+{
+    // The small cylinder reaches only the lower side of the large one.
+    // Both ends of the large cylinder just touch the section at zero
+    // offset.  Moving either end inward opens the section across that end.
+    const double radius = 15.0;
+    const double outer = 2.0 * radius;
+    const double top = -20.0;
+    const double height = 2.0 * outer;
+    const ON_Plane base(ON_3dPoint(-radius + offset, 0, 0),
+	ON_3dVector::YAxis, ON_3dVector::ZAxis);
+    const ON_Plane bottom(ON_3dPoint(0, 0, top - height),
+	ON_3dVector::YAxis, -ON_3dVector::XAxis);
+    const ON_Cylinder horizontal(ON_Circle(base, outer), 2.0 * radius);
+    const ON_Cylinder vertical(ON_Circle(bottom, radius), height);
+    ON_NurbsSurface small, large;
+    if (!normalized_cylinders(vertical, horizontal, small, large))
+	return 1;
+
+    const bool closed = ZERO(offset);
+    const int expected = closed ? 1 : 2;
+    const double x = offset > 0.0 ? offset - radius : offset + radius;
+    const double y = std::sqrt(radius * radius - x * x);
+    const double z = -std::sqrt(outer * outer - y * y);
+    const ON_3dPoint seam(0, radius, -std::sqrt(outer * outer - radius * radius));
+    for (int order = 0; order < 2; ++order) {
+	const ON_Surface *first = order ? &large : &small;
+	const ON_Surface *second = order ? &small : &large;
+	ON_ClassArray<ON_SSX_EVENT> events;
+	if (!cylinder_sections(first, second, expected, closed, events)) {
+	    bu_log("Cylinder end offset %g failed in order %d\n", offset, order);
+	    return 1;
+	}
+	if (closed)
+	    continue;
+
+	int positive = 0;
+	for (int i = 0; i < events.Count(); ++i) {
+	    const ON_SSX_EVENT &event = events[i];
+	    ON_3dPoint a = event.m_curve3d->PointAtStart();
+	    ON_3dPoint b = event.m_curve3d->PointAtEnd();
+	    if (b.DistanceTo(seam) < a.DistanceTo(seam))
+		std::swap(a, b);
+	    const ON_3dPoint end(x, b.y > 0.0 ? y : -y, z);
+	    if (a.DistanceTo(seam) > SSI_INTERSECTION_TOLERANCE ||
+		b.DistanceTo(end) > SSI_INTERSECTION_TOLERANCE)
+	    {
+		bu_log("Cylinder section missed its seam or end boundary\n");
+		return 1;
+	    }
+	    if (b.y > 0.0)
+		++positive;
+	}
+	if (positive != 1) {
+	    bu_log("Both arcs reached the same side of the cylinder end\n");
+	    return 1;
+	}
+    }
+    return 0;
+}
+
+
 static int
 check_disjoint_cylinder_sections()
 {
@@ -1208,34 +1313,16 @@ check_disjoint_cylinder_sections()
     const ON_Cylinder vertical(ON_Circle(ON_3dPoint(0, offset, -0.5 * height),
 	small_radius), height);
     ON_NurbsSurface small, large;
-    if (!vertical.GetNurbForm(small) || !horizontal.GetNurbForm(large))
+    if (!normalized_cylinders(vertical, horizontal, small, large))
 	return 1;
-    for (int dir = 0; dir < 2; ++dir) {
-	if (!small.SetDomain(dir, 0, 1) || !large.SetDomain(dir, 0, 1))
-	    return 1;
-    }
 
     for (int order = 0; order < 2; ++order) {
 	const ON_Surface *first = order ? &large : &small;
 	const ON_Surface *second = order ? &small : &large;
 	ON_ClassArray<ON_SSX_EVENT> events;
-	if (ON_Intersect(first, second, events, SSI_INTERSECTION_TOLERANCE,
-		SSI_OVERLAP_TOLERANCE, SSI_FITTING_TOLERANCE) != 2 ||
-	    events.Count() != 2)
-	{
-	    bu_log("Expected two separate cylinder sections, got %d in order %d\n",
-		events.Count(), order);
+	if (!cylinder_sections(first, second, 2, true, events)) {
+	    bu_log("Disjoint cylinder sections failed in order %d\n", order);
 	    return 1;
-	}
-	for (int i = 0; i < events.Count(); ++i) {
-	    const ON_SSX_EVENT &event = events[i];
-	    if (event.m_type != ON_SSX_EVENT::ssx_transverse ||
-		!valid_ssi_curve("model", event.m_curve3d) ||
-		!valid_ssi_curve("first", event.m_curveA) ||
-		!valid_ssi_curve("second", event.m_curveB) ||
-		!event.m_curve3d->IsClosed() ||
-		!coherent_ssi_event(event, first, second))
-		return 1;
 	}
 	if (events[0].m_curve3d->PointAtStart().z *
 		events[1].m_curve3d->PointAtStart().z >= 0.0)
@@ -1557,6 +1644,8 @@ int
 main(int, char *argv[])
 {
     bu_setprogname(argv[0]);
+    // The gap is resolvable but smaller than the SSI sample spacing.
+    const double end_offset = 0.005;
     return check_short_open_section() +
 	check_affine_planar_events() + check_planar_ruled_events() +
 	check_planar_parallel_ruled_events() +
@@ -1569,6 +1658,9 @@ main(int, char *argv[])
 	check_coaxial_elliptical_revolution_events(false) +
 	check_coaxial_elliptical_revolution_events(true) +
 	check_sphere_cylinder_events() +
+	check_truncated_cylinder_section(end_offset) +
+	check_truncated_cylinder_section(-end_offset) +
+	check_truncated_cylinder_section(0.0) +
 	check_disjoint_cylinder_sections() +
 	check_coincident_cylinder_events() +
 	check_closed_curve_surface_overlap() + check_periodic_cylinder_budget() +
