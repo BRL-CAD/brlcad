@@ -1,4 +1,12 @@
 if(BRLCAD_ENABLE_TCL)
+  brlcad_addexec(tclcad_check_bindings check_bindings.cpp "libtclcad;libdm" TEST)
+  if(TARGET m35.g)
+    add_dependencies(tclcad_check_bindings m35.g)
+  endif()
+  brlcad_add_test(NAME tclcad_bindings COMMAND tclcad_check_bindings)
+  if(TEST tclcad_bindings)
+    set_tests_properties(tclcad_bindings PROPERTIES ENVIRONMENT "BRLCAD_ROOT=${CMAKE_BINARY_DIR}")
+  endif()
   brlcad_addexec(tclcad_check_ged_cmds check_tclcad_cmds.cpp "libtclcad;libged" TEST)
   if(TARGET tclcad_check_ged_cmds)
     add_dependencies(tclcad_check_ged_cmds libtclcad ged_plugins)
@@ -50,6 +58,7 @@ cmakefiles(
   check_itcl.cpp
   check_multi_interp.cpp
   check_namespace.cpp
+  check_bindings.cpp
   itcl4_gui.tcl
   )
 

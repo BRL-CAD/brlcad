@@ -30,6 +30,7 @@
 #include "common.h"
 
 #include <math.h>
+#include <float.h>
 #include <string.h>
 
 #include "vmath.h"
@@ -278,12 +279,38 @@ test_aet_rotation_consistency(void)
     free_view(v);
 }
 
+static void
+test_zoom(void)
+{
+    struct bview *view = make_view();
+    const double initial_scale = view->gv_scale;
+    BVCHECK(bv_view_zoom_steps(view, 7.0) == 1 && view->gv_scale > BV_MINVIEWSCALE &&
+	NEAR_EQUAL_SCALAR(view->gv_scale, initial_scale * pow(0.85, 7.0)),
+	"large wheel input must not collapse the camera");
+    BVCHECK(bv_view_zoom_steps(view, -7.0) == 1 && NEAR_EQUAL_SCALAR(view->gv_scale, initial_scale),
+	"opposite wheel steps must cancel");
+    BVCHECK(bv_view_zoom_steps(view, 0.25) == 1 && bv_view_zoom_steps(view, -0.25) == 1 &&
+	NEAR_EQUAL_SCALAR(view->gv_scale, initial_scale), "fractional wheel steps must cancel");
+    BVCHECK(bv_view_zoom_steps(view, DBL_MAX) == 1 && EQUAL(view->gv_scale, BV_MINVIEWSCALE),
+	"extreme zoom-in must clamp without overflow");
+    BVCHECK(bv_view_zoom_steps(view, -DBL_MAX) == 1 && EQUAL(view->gv_scale, SQRT_MAX_FASTF),
+	"extreme zoom-out must clamp without overflow");
+    BVCHECK(isfinite(view->gv_size) && isfinite(view->gv_isize), "camera derivatives must stay finite");
+    BVCHECK(bv_view_zoom(view, 0.0) < 0 && bv_view_zoom(view, -1.0) < 0 &&
+	bv_view_zoom_steps(view, HUGE_VAL) < 0 && bv_view_zoom_steps(view, NAN) < 0 &&
+	EQUAL(view->gv_scale, SQRT_MAX_FASTF), "invalid zoom must preserve the camera");
+    BVCHECK(bv_view_zoom_steps(view, 0.0) == 0 && bv_view_zoom(view, 1.0) == 0,
+	"zero zoom input must be a no-op");
+    free_view(view);
+}
+
 int
 main(int UNUSED(argc), char *argv[])
 {
     bu_setprogname(argv[0]);
 
     test_scale();
+    test_zoom();
     test_size();
     test_scale_size_symmetry();
     test_perspective();

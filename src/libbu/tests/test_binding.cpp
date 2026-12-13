@@ -20,90 +20,238 @@
 
 #include "common.h"
 
-#include <stdio.h>
-#include <string.h>
+#include <memory>
+#include <stdexcept>
+#include <string>
 
+#include "bu/app.h"
 #include "bu/binding.h"
-#include "bu/vls.h"
+#include "bu/log.h"
 
-int action_triggered = 0;
+namespace binding_test {
 
-void mock_action_handler(const char *event_json, void *UNUSED(registered_data), void *UNUSED(event_data)) {
-    action_triggered = 1;
-    printf("Action handler triggered with JSON: %s\n", event_json);
+static void
+check(bool valid, const char *message)
+{
+    if (!valid)
+	throw std::runtime_error(message);
 }
 
+struct capture {
+    int calls = 0;
+    int handler = 0;
+    struct bu_binding_event event = BU_BINDING_EVENT_INIT;
+};
 
+static int
+record(const struct bu_binding_event *event, const void *registered_data, void *event_data)
+{
+    auto *result = static_cast<capture *>(event_data);
+    ++result->calls;
+    result->handler = *static_cast<const int *>(registered_data);
+    result->event = *event;
+    return 1;
+}
 
-int main(int argc, char *argv[]) {
-    bu_setprogname(argv[0]);
-
-    if (argc < 2) {
-        printf("Usage: %s <path_to_test_bindings.json>\n", argv[0]);
-        return -1;
-    }
-
-    const char *json_path = argv[1];
-
-    /* Register schema to restrict allowed actions */
-    bu_binding_schema_add_action("fb", "fb_zoom", "Zoom");
-    bu_binding_schema_add_action("fb", "fb_close_window", "Close Window");
-
-    /* Register hooks before loading JSON */
-    bu_binding_register_action("fb_close_window", mock_action_handler, NULL);
-
-    printf("Loading bindings from %s\n", json_path);
-    if (bu_binding_load(json_path) < 0) {
-        printf("Failed to load bindings.\n");
-        return -1;
-    }
-
-    /* Test 1: Simulate a matching event */
-    struct bu_vls ev_json = BU_VLS_INIT_ZERO;
-    bu_vls_sprintf(&ev_json, "{\"type\": \"mouse-press\", \"button\": 2}");
-
-    action_triggered = 0;
-    bu_binding_process_event("fb", bu_vls_cstr(&ev_json), NULL);
-
-    if (!action_triggered) {
-        printf("Test 1 Failed: Expected action was not triggered.\n");
-        return -1;
-    }
-    printf("Test 1 Passed: Action triggered successfully.\n");
-
-    /* Test 2: Simulate a non-matching event */
-    bu_vls_sprintf(&ev_json, "{\"type\": \"mouse-press\", \"button\": 1}");
-    action_triggered = 0;
-    bu_binding_process_event("fb", bu_vls_cstr(&ev_json), NULL);
-
-    if (action_triggered) {
-        printf("Test 2 Failed: Action should not have been triggered.\n");
-        return -1;
-    }
-    printf("Test 2 Passed: Non-matching event correctly ignored.\n");
-
-    /* Test 3: The Escape key binding should have been rejected by the validator */
-    bu_vls_sprintf(&ev_json, "{\"type\": \"key-press\", \"key\": \"Escape\"}");
-    action_triggered = 0;
-    bu_binding_process_event("fb", bu_vls_cstr(&ev_json), NULL);
-
-    if (action_triggered) {
-        printf("Test 3 Failed: Escape binding should have been filtered by the validator.\n");
-        return -1;
-    }
-    printf("Test 3 Passed: Validator correctly rejected binding at load time.\n");
-
-    bu_vls_free(&ev_json);
-
+static int
+decline(const struct bu_binding_event *, const void *, void *)
+{
     return 0;
 }
 
-/*
- * Local Variables:
- * mode: C++
- * tab-width: 8
- * indent-tabs-mode: t
- * c-file-style: "stroustrup"
- * End:
- * ex: shiftwidth=4 tabstop=8
- */
+static int
+fail(const struct bu_binding_event *, const void *, void *)
+{
+    return -1;
+}
+
+static int
+throw_error(const struct bu_binding_event *, const void *, void *)
+{
+    throw std::runtime_error("test action failure");
+}
+
+static int
+reload(const struct bu_binding_event *, const void *configuration, void *)
+{
+    auto *bindings = const_cast<struct bu_binding_set *>(static_cast<const struct bu_binding_set *>(configuration));
+    return bu_binding_load_str(bindings, R"({"contexts":{}})", BU_BINDING_USER) == 0 ? 1 : -1;
+}
+
+using owned_bindings = std::unique_ptr<struct bu_binding_set, decltype(&bu_binding_free)>;
+
+static void
+test_key_encoding()
+{
+    char key[BU_BINDING_KEY_CAPACITY];
+    unsigned int pending = 0;
+    check(bu_binding_key_utf8('a', key) == 1 && std::string(key) == "A", "ASCII normalization failed");
+    check(bu_binding_key_utf8('"', key) == 1 && std::string(key) == "\"", "punctuation encoding failed");
+    check(bu_binding_key_utf8(0xe9, key) == 1 && std::string(key) == "\xc3\xa9", "Latin-1 key encoding failed");
+    check(bu_binding_key_utf16(&pending, 0xd83d, key) == 0 &&
+	bu_binding_key_utf16(&pending, 0xde00, key) == 1 && std::string(key) == "\xf0\x9f\x98\x80" && !pending,
+	"supplementary Unicode key encoding failed");
+    check(bu_binding_key_utf16(&pending, 0xde00, key) == 0, "unpaired low surrogate accepted");
+    check(bu_binding_key_utf16(&pending, 0xd83d, key) == 0 &&
+	bu_binding_key_utf16(&pending, 'r', key) == 1 && std::string(key) == "R" && !pending,
+	"interrupted surrogate pair corrupted the next key");
+    check(bu_binding_key_utf8(0x110000, key) == 0 && bu_binding_key_utf8(0xd800, key) == 0 &&
+	bu_binding_key_utf8('\n', key) == 0 && bu_binding_key_utf8(0x85, key) == 0, "invalid/control scalar accepted");
+}
+
+static void
+run(const char *fixture, const char *catalog)
+{
+    owned_bindings bindings(bu_binding_create(), bu_binding_free);
+    check(bindings != nullptr, "configuration creation failed");
+    auto *set = bindings.get();
+    int first = 1;
+    int second = 2;
+    int specific = 3;
+    const struct bu_binding_action actions[] = {
+	{"fb_close_window", record, &first},
+	{"general", record, &first},
+	{"specific", record, &specific},
+	{"other", record, &second},
+	{"decline", decline, nullptr},
+	{"fail", fail, nullptr},
+	{"throw", throw_error, nullptr},
+	{"reload", reload, set},
+	{nullptr, nullptr, nullptr}
+    };
+    const struct bu_binding_action other_target[] = {
+	{"fb_close_window", record, &second},
+	{nullptr, nullptr, nullptr}
+    };
+    const struct bu_binding_action missing[] = {{nullptr, nullptr, nullptr}};
+    capture target;
+    struct bu_binding_event event = BU_BINDING_EVENT_INIT;
+    event.type = BU_BINDING_MOUSE_PRESS;
+    event.button = BU_BINDING_BUTTON_RIGHT;
+    event.x = 37;
+    event.y = 91;
+    check(bu_binding_set_schema(set, "fb", catalog) == 0, "catalog load failed");
+    check(bu_binding_load(set, fixture, BU_BINDING_DEFAULTS) == 0, "fixture load failed");
+    check(bu_binding_process_event(set, "fb", &event, actions, &target) == 1 && target.handler == first,
+	"matching default did not dispatch");
+    check(target.event.x == event.x && target.event.y == event.y, "event data was not preserved");
+    check(bu_binding_process_event(set, "fb", &event, other_target, &target) == 1 && target.handler == second,
+	"target handler tables interfered");
+    check(bu_binding_process_event(set, "fb", &event, missing, &target) == 0,
+	"missing callback consumed an event");
+    check(bu_binding_load_str(set, R"({"contexts":{"fb":{"bindings":[{"match":{"type":"mouse-press"},"action":"unknown"}]}}})", BU_BINDING_USER) < 0,
+	"unknown catalog action was accepted");
+    check(bu_binding_set_schema(set, "fb", catalog) < 0, "installed catalog changed underneath bindings");
+    check(bu_binding_load_str(set, R"({"contexts":{"fb":{"bindings":[{"match":{"type":"mouse-press","button":2},"action":null}]}}})", BU_BINDING_USER) == 0,
+	"unbinding load failed");
+    check(bu_binding_process_event(set, "fb", &event, actions, &target) == 0, "unbinding fell through to defaults");
+    check(bu_binding_load(set, fixture, BU_BINDING_DEFAULTS) == 0 &&
+	bu_binding_process_event(set, "fb", &event, actions, &target) == 0,
+	"reloading defaults overwrote user layer");
+    check(bu_binding_load_str(set, R"({"contexts":{}})", BU_BINDING_USER) == 0 &&
+	bu_binding_process_event(set, "fb", &event, actions, &target) == 1, "clearing overrides did not restore defaults");
+
+    const char *overlap = R"({"version":1,"contexts":{"test":{"bindings":[
+	{"match":{"type":"key-press","key":"R"},"action":"general"},
+	{"match":{"type":"key-press","key":"R","modifiers":["Shift"]},"action":"specific"},
+	{"match":{"type":"key-press","key":"R","modifiers":["Shift"]},"action":"other"},
+	{"match":{"type":"mouse-move","button":0},"action":"general"},
+	{"match":{"type":"mouse-move","button":0,"modifiers":["Control"]},"action":"specific"},
+	{"match":{"type":"key-press","key":"Q","modifiers":[]},"action":"general"}
+    ]}}})";
+    check(bu_binding_load_str(set, overlap, BU_BINDING_DEFAULTS) == 0, "overlap fixture failed");
+    event.type = BU_BINDING_KEY_PRESS;
+    event.key = "R";
+    event.button = BU_BINDING_NO_BUTTON;
+    event.modifiers = BU_BINDING_MOD_SHIFT;
+    check(bu_binding_process_event(set, "test", &event, actions, &target) == 1 && target.handler == specific,
+	"specific key binding or file-order tie failed");
+    event.modifiers |= BU_BINDING_MOD_CONTROL;
+    check(bu_binding_process_event(set, "test", &event, actions, &target) == 1 && target.handler == first,
+	"explicit modifier set matched extra modifiers");
+    event.type = BU_BINDING_MOUSE_MOVE;
+    event.key = nullptr;
+    event.button = BU_BINDING_BUTTON_LEFT;
+    event.modifiers = BU_BINDING_MOD_CONTROL;
+    check(bu_binding_process_event(set, "test", &event, actions, &target) == 1 && target.handler == specific,
+	"generic drag shadowed specific drag");
+    event.type = BU_BINDING_KEY_PRESS;
+    event.key = "Q";
+    event.button = BU_BINDING_NO_BUTTON;
+    check(bu_binding_process_event(set, "test", &event, actions, &target) == 0,
+	"explicit empty modifiers matched modified key");
+    event.modifiers = BU_BINDING_MOD_NONE;
+    check(bu_binding_process_event(set, "test", &event, actions, &target) == 1, "unmodified key failed");
+
+    const char *user = R"({"contexts":{"test":{"bindings":[{"match":{"type":"key-press"},"action":"other"}]}}})";
+    check(bu_binding_load_str(set, user, BU_BINDING_USER) == 0 &&
+	bu_binding_process_event(set, "test", &event, actions, &target) == 1 && target.handler == second,
+	"user layer did not precede defaults");
+    const char *invalid[] = {
+	"{", "[]", R"({"version":2,"contexts":{}})",
+	R"({"contexts":{"test":{"bindings":[{"match":{"type":"key-press"},"action":"general"},{"match":{},"action":17}]}}})",
+	R"({"contexts":{"test":{"bindings":[{"match":{"type":"key-press"},"action":17}]}}})",
+	R"({"contexts":{"test":{"bindings":[{"match":[],"action":"general"}]}}})",
+	R"({"contexts":{"test":{"bindings":[{"match":{"type":"unknown"},"action":"general"}]}}})",
+	R"({"contexts":{"test":{"bindings":[{"match":{"type":"key-press","button":0},"action":"general"}]}}})",
+	R"({"contexts":{"test":{"bindings":[{"match":{"type":"mouse-press","button":99},"action":"general"}]}}})",
+	R"({"contexts":{"test":{"bindings":[{"match":{"type":"key-press","modifiers":["Unknown"]},"action":"general"}]}}})",
+	R"({"contexts":{"test":{"bindings":[{"match":{"type":"key-press","modifiers":["Shift","Shift"]},"action":"general"}]}}})",
+	R"({"contexts":{"test":{"bindings":[{"match":{"type":"key-press","typo":1},"action":"general"}]}}})"
+    };
+    for (const char *document : invalid) {
+	check(bu_binding_load_str(set, document, BU_BINDING_USER) < 0, "malformed document was accepted");
+	check(bu_binding_process_event(set, "test", &event, actions, &target) == 1 && target.handler == second,
+	    "failed replacement modified live bindings");
+    }
+    check(bu_binding_load_str(set, R"({"contexts":{}})", BU_BINDING_USER) == 0 &&
+	bu_binding_process_event(set, "test", &event, actions, &target) == 1 && target.handler == first,
+	"replaced user layer retained stale rules");
+    for (const char *action : {"decline", "fail", "throw"}) {
+	std::string document = std::string(R"({"contexts":{"test":{"bindings":[{"match":{"type":"key-press"},"action":")") + action + R"("}]}}})";
+	check(bu_binding_load_str(set, document.c_str(), BU_BINDING_USER) == 0, "handler fixture failed");
+	int result = bu_binding_process_event(set, "test", &event, actions, &target);
+	check(std::string(action) == "decline" ? result == 0 : result < 0, "handler result or exception escaped dispatch");
+    }
+    check(bu_binding_load_str(set, R"({"contexts":{"test":{"bindings":[{"match":{"type":"key-press"},"action":"reload"}]}}})", BU_BINDING_USER) == 0 &&
+	bu_binding_process_event(set, "test", &event, actions, &target) == 1 &&
+	bu_binding_process_event(set, "test", &event, actions, &target) == 1 && target.handler == first,
+	"callback could not replace configuration during dispatch");
+    check(bu_binding_process_event(nullptr, "test", &event, actions, &target) < 0, "null configuration accepted");
+    event.button = BU_BINDING_BUTTON_FORWARD + 1;
+    check(bu_binding_process_event(set, "test", &event, actions, &target) < 0, "invalid event accepted");
+
+    owned_bindings isolated(bu_binding_create(), bu_binding_free);
+    check(bu_binding_process_event(isolated.get(), "test", &event, actions, &target) < 0, "invalid isolated event accepted");
+    event.button = BU_BINDING_NO_BUTTON;
+    check(bu_binding_process_event(isolated.get(), "test", &event, actions, &target) == 0, "configurations leaked into each other");
+}
+
+} // namespace binding_test
+
+int
+main(int argc, char *argv[])
+{
+    bu_setprogname(argv[0]);
+    if (argc != 3) {
+	bu_log("Usage: %s bindings.json action_catalog.json\n", argv[0]);
+	return 1;
+    }
+    try {
+	binding_test::test_key_encoding();
+	binding_test::run(argv[1], argv[2]);
+	return 0;
+    } catch (const std::exception &error) {
+	bu_log("binding regression: %s\n", error.what());
+	return 1;
+    }
+}
+
+// Local Variables:
+// tab-width: 8
+// mode: C++
+// c-basic-offset: 4
+// indent-tabs-mode: t
+// c-file-style: "stroustrup"
+// End:
+// ex: shiftwidth=4 tabstop=8

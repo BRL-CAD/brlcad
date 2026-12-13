@@ -29,6 +29,8 @@
 #include <cctype>
 #include <cstring>
 #include <map>
+#include <memory>
+#include <initializer_list>
 #include <set>
 #include <string>
 #include <cstdio>
@@ -113,12 +115,36 @@ dm_resolve_type(const char *type)
 }
 
 
-static void
-load_default_bindings()
+extern "C" struct bu_binding_set *
+dm_binding_set(void)
 {
-    const char *bindings_path = bu_dir(NULL, 0, BU_DIR_DATA, "bindings", "dm_bindings.json", NULL);
-    if (bindings_path && bu_binding_load(bindings_path) < 0)
-	bu_log("libdm: unable to load bindings from %s\n", bindings_path);
+    struct binding_owner {
+	std::unique_ptr<struct bu_binding_set, decltype(&bu_binding_free)> bindings{bu_binding_create(), bu_binding_free};
+
+	binding_owner()
+	{
+	    if (!bindings)
+		return;
+	    for (const char *context : {"dm", "fb"}) {
+		struct bu_vls filename = BU_VLS_INIT_ZERO;
+		bu_vls_sprintf(&filename, "%s_schema.json", context);
+		const char *path = bu_dir(NULL, 0, BU_DIR_DATA, "bindings", bu_vls_cstr(&filename), NULL);
+		int status = bu_binding_set_schema(bindings.get(), context, path);
+		bu_vls_free(&filename);
+		if (status < 0) {
+		    bindings.reset();
+		    return;
+		}
+	    }
+	    const char *path = bu_dir(NULL, 0, BU_DIR_DATA, "bindings", "dm_bindings.json", NULL);
+	    if (bu_binding_load(bindings.get(), path, BU_BINDING_DEFAULTS) < 0) {
+		bindings.reset();
+	    }
+	}
+
+    };
+    static binding_owner owner;
+    return owner.bindings.get();
 }
 
 
@@ -140,8 +166,6 @@ dm_open(void *ctx, void *interp, const char *type, int argc, const char *argv[])
     struct dm *dmp = d->i->dm_open(ctx, interp, argc, argv);
     if (dmp && !BU_STR_EQUIV(type, key.c_str()))
 	dm_configure_x_replacement(dmp);
-
-    load_default_bindings();
 
     return dmp;
 }
@@ -609,8 +633,6 @@ found_interface:
 
         return FB_NULL;
     }
-    load_default_bindings();
-
     return ifp;
 }
 

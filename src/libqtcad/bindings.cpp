@@ -18,339 +18,370 @@
  * information.
  */
 /** @file bindings.cpp
- *
- * Brief description
- *
+ * Translate Qt input and execute view actions on the receiving view.
  */
-
 #include "common.h"
+
 #include <QtGlobal>
-#include <unordered_map>
+#include <cmath>
 
-extern "C" {
 #include "bn/str.h"
-#include "bv/defines.h"
+#include "bu/binding.h"
 #include "bv/util.h"
-}
-
+#include "dm.h"
 #include "qtcad/defines.h"
 #include "bindings.h"
 
-extern "C" {
-#include "bu/binding.h"
-#include "bu/file.h"
-#include "bu/log.h"
-}
+namespace {
 
-typedef void (*bounds_update_t)(struct bview *);
-static std::unordered_map<struct bview *, bounds_update_t> drag_bounds_updates;
+constexpr int click_distance_pixels = 10;
+constexpr int click_zoom_factor = 2;
+constexpr double drag_scale_sensitivity = 2.0;
+constexpr int wheel_step_units = 120;
+/* Pixel-only touchpads report scroll distance rather than wheel detents. */
+constexpr double wheel_pixels_per_step = 40.0;
 
-static void
-suspend_drag_bounds_update(struct bview *v)
+struct qtcad_binding_target {
+    struct bview *view;
+    int mode;
+    bool is_click;
+};
+
+static struct bview *
+binding_view(void *target)
 {
-    if (!v || !v->gv_bounds_update)
-	return;
-    if (drag_bounds_updates.find(v) == drag_bounds_updates.end()) {
-	drag_bounds_updates[v] = v->gv_bounds_update;
-	v->gv_bounds_update = NULL;
-    }
+    return static_cast<qtcad_binding_target *>(target)->view;
 }
 
-static void
-restore_drag_bounds_update(struct bview *v, int refresh_bounds)
+static int
+toggle_adc(const struct bu_binding_event *, const void *, void *target)
 {
-    if (!v)
-	return;
-    std::unordered_map<struct bview *, bounds_update_t>::iterator it = drag_bounds_updates.find(v);
-    if (it == drag_bounds_updates.end())
-	return;
-    v->gv_bounds_update = it->second;
-    if (refresh_bounds && v->gv_bounds_update)
-	(*(v->gv_bounds_update))(v);
-    drag_bounds_updates.erase(it);
+    struct bview *view = binding_view(target);
+    view->gv_s->gv_adc.draw = !view->gv_s->gv_adc.draw;
+    return 1;
 }
 
-static int bindings_loaded = 0;
-
-static void qtcad_action_toggle_adc(const char *, void *, void *event_data) {
-    struct bview *v = (struct bview *)event_data;
-    if (v) v->gv_s->gv_adc.draw = !v->gv_s->gv_adc.draw;
-}
-static void qtcad_action_toggle_model_axes(const char *, void *, void *event_data) {
-    struct bview *v = (struct bview *)event_data;
-    if (v) v->gv_s->gv_model_axes.draw = !v->gv_s->gv_model_axes.draw;
-}
-static void qtcad_action_toggle_view_axes(const char *, void *, void *event_data) {
-    struct bview *v = (struct bview *)event_data;
-    if (v) v->gv_s->gv_view_axes.draw = !v->gv_s->gv_view_axes.draw;
+static int
+toggle_model_axes(const struct bu_binding_event *, const void *, void *target)
+{
+    struct bview *view = binding_view(target);
+    view->gv_s->gv_model_axes.draw = !view->gv_s->gv_model_axes.draw;
+    return 1;
 }
 
-static void qtcad_action_view_set(const char *, void *registered_data, void *event_data) {
-    struct bview *v = (struct bview *)event_data;
-    const char *aet_str = (const char *)registered_data;
-    if (v && aet_str) {
-        bn_decode_vect(v->gv_aet, aet_str);
-        bv_mat_aet(v);
-        bv_update(v);
+static int
+toggle_view_axes(const struct bu_binding_event *, const void *, void *target)
+{
+    struct bview *view = binding_view(target);
+    view->gv_s->gv_view_axes.draw = !view->gv_s->gv_view_axes.draw;
+    return 1;
+}
+
+static int
+set_view(const struct bu_binding_event *, const void *preset, void *target)
+{
+    struct bview *view = binding_view(target);
+    bn_decode_vect(view->gv_aet, static_cast<const char *>(preset));
+    bv_mat_aet(view);
+    bv_update(view);
+    return 1;
+}
+
+static int
+center_at(const struct bu_binding_event *event, const void *, void *target)
+{
+    if (!static_cast<qtcad_binding_target *>(target)->is_click)
+	return 0;
+    point_t keypoint = VINIT_ZERO;
+    return bv_adjust(binding_view(target), event->x, event->y, keypoint, 0, BV_CENTER);
+}
+
+static int
+activate_view(const struct bu_binding_event *event, const void *, void *target)
+{
+    if (!static_cast<qtcad_binding_target *>(target)->is_click)
+	return 0;
+    if (static_cast<qtcad_binding_target *>(target)->mode == BV_CENTER)
+	return center_at(event, nullptr, target);
+    return bv_view_zoom(binding_view(target), 1.0 / click_zoom_factor);
+}
+
+static int
+zoom_in(const struct bu_binding_event *, const void *, void *target)
+{
+    if (!static_cast<qtcad_binding_target *>(target)->is_click ||
+	static_cast<qtcad_binding_target *>(target)->mode == BV_CENTER)
+	return 0;
+    return bv_view_zoom(binding_view(target), click_zoom_factor);
+}
+
+static int
+begin_drag(const struct bu_binding_event *, const void *, void *)
+{
+    return 1;
+}
+
+static int
+adjust_view(const struct bu_binding_event *event, const void *registered_mode, void *target)
+{
+    struct bview *view = binding_view(target);
+    int mode = *static_cast<const int *>(registered_mode);
+    if (mode == BV_IDLE) {
+	mode = static_cast<qtcad_binding_target *>(target)->mode;
+	if (mode == BV_CENTER)
+	    mode = BV_SCALE;
     }
-}
-
-static void qtcad_action_mouse_release(const char *event_json, void *, void *event_data) {
-    struct bview *v = (struct bview *)event_data;
-    if (!v) return;
-
-    int cx = 0, cy = 0, mode = 0, dx = 1, dy = 1;
-    const char *p;
-    if ((p = strstr(event_json, "\"cx\":"))) sscanf(p + 5, "%d", &cx);
-    if ((p = strstr(event_json, "\"cy\":"))) sscanf(p + 5, "%d", &cy);
-    if ((p = strstr(event_json, "\"mode\":"))) sscanf(p + 7, "%d", &mode);
-
-    int button = 0;
-    if ((p = strstr(event_json, "\"button\":"))) sscanf(p + 9, "%d", &button);
-
-    unsigned long long view_flags = BV_IDLE;
-    if (button == 0) { // Left
-        if (mode != BV_CENTER) { view_flags = BV_SCALE; dx = 10; dy = 5; }
-        else { view_flags = BV_CENTER; dx = cx; dy = cy; }
-    } else if (button == 2) { // Right
-        if (mode == BV_CENTER) return;
-        view_flags = BV_SCALE; dx = 1; dy = 2;
-    } else if (button == 1) { // Middle
-        view_flags = BV_CENTER; dx = cx; dy = cy;
-    } else {
-        return;
+    if (!event->dx && !event->dy)
+	return 0;
+    /* Suppress bounds work only while changing the camera.  Keeping this
+     * guard on the stack avoids saved view pointers and leaves callbacks
+     * enabled even when a drag is canceled or its widget is destroyed. */
+    struct bounds_guard {
+	struct bview *view;
+	void (*callback)(struct bview *);
+	explicit bounds_guard(struct bview *v) : view(v), callback(v->gv_bounds_update)
+	{
+	    view->gv_bounds_update = nullptr;
+	}
+	~bounds_guard() { view->gv_bounds_update = callback; }
+    } guard(view);
+    if (mode == BV_SCALE) {
+	if (view->gv_height <= 0)
+	    return 0;
+	double dx = event->dx;
+	double dy = event->dy;
+	double delta = std::fabs(dx) > std::fabs(dy) ? dx : -dy;
+	double factor = 1.0 + drag_scale_sensitivity * std::fabs(delta) / view->gv_height;
+	return bv_view_zoom(view, delta > 0 ? factor : 1.0 / factor);
     }
-
-    point_t keypt = VINIT_ZERO;
-    bv_adjust(v, dx, dy, keypt, 0, view_flags);
-}
-
-static void qtcad_action_adjust_view(const char *event_json, void *registered_data, void *event_data) {
-    struct bview *v = (struct bview *)event_data;
-    if (!v) return;
-
-    int dx = 0, dy = 0, mode = 0;
-    int view_flags = (int)(intptr_t)registered_data;
-    const char *p;
-
-    if ((p = strstr(event_json, "\"dx\":"))) sscanf(p + 5, "%d", &dx);
-    if ((p = strstr(event_json, "\"dy\":"))) sscanf(p + 5, "%d", &dy);
-    if ((p = strstr(event_json, "\"mode\":"))) sscanf(p + 7, "%d", &mode);
-
-    if (view_flags == 0) { // dynamic fallback
-        view_flags = mode;
-        if (mode == BV_CENTER) view_flags = BV_SCALE;
-    }
-
-    if (view_flags == BV_SCALE) {
-        int mdelta = (abs(dx) > abs(dy)) ? dx : -dy;
-        int f = (int)(2*100*(double)abs(mdelta)/(double)v->gv_height);
-        if (mdelta > 0) { dy = 101 + f; dx = 100; }
-        else { dy = 99 - f; dx = 100; }
-    }
-
     point_t center;
-    MAT_DELTAS_GET_NEG(center, v->gv_center);
-
-    if (view_flags & (BV_ROT | BV_TRANS | BV_SCALE))
-        suspend_drag_bounds_update(v);
-
-    bv_adjust(v, dx, dy, center, 0, view_flags);
+    MAT_DELTAS_GET_NEG(center, view->gv_center);
+    return bv_adjust(view, event->dx, event->dy, center, 0, mode);
 }
 
-static void qtcad_action_wheel_scale(const char *event_json, void *, void *event_data) {
-    struct bview *v = (struct bview *)event_data;
-    if (!v) return;
-
-    int delta = 0;
-    const char *p;
-    if ((p = strstr(event_json, "\"delta\":"))) sscanf(p + 8, "%d", &delta);
-
-    int dx = 100 + delta;
-    int dy = 100;
-    point_t origin = VINIT_ZERO;
-    bv_adjust(v, dx, dy, origin, 0, BV_SCALE);
+static int
+zoom_view(const struct bu_binding_event *event, const void *, void *target)
+{
+    return bv_view_zoom_steps(binding_view(target), event->wheel);
 }
 
-extern "C" QCAD_EXPORT int qtcad_load_bindings(const char *json_path) {
-    if (bu_binding_load(json_path) < 0) {
-        bu_log("libqtcad: Failed to load bindings from %s\n", json_path);
-        return -1;
+static const struct bu_binding_action *
+view_actions()
+{
+    static const int rotate_mode = BV_ROT;
+    static const int translate_mode = BV_TRANS;
+    static const int scale_mode = BV_SCALE;
+    static const int current_mode = BV_IDLE;
+    static const struct bu_binding_action actions[] = {
+	{"view_toggle_adc", toggle_adc, nullptr},
+	{"view_toggle_model_axes", toggle_model_axes, nullptr},
+	{"view_toggle_view_axes", toggle_view_axes, nullptr},
+	{"view_2", set_view, "35 -25 0"},
+	{"view_3", set_view, "35 25 0"},
+	{"view_4", set_view, "45 45 0"},
+	{"view_5", set_view, "145 25 0"},
+	{"view_6", set_view, "215 25 0"},
+	{"view_7", set_view, "325 25 0"},
+	{"view_front", set_view, "0 0 0"},
+	{"view_top", set_view, "270 90 0"},
+	{"view_bottom", set_view, "270 -90 0"},
+	{"view_left", set_view, "90 0 0"},
+	{"view_rear", set_view, "180 0 0"},
+	{"view_right", set_view, "270 0 0"},
+	{"view_begin_drag", begin_drag, nullptr},
+	{"view_activate", activate_view, nullptr},
+	{"view_zoom_in", zoom_in, nullptr},
+	{"view_center_at", center_at, nullptr},
+	{"view_rotate", adjust_view, &rotate_mode},
+	{"view_translate", adjust_view, &translate_mode},
+	{"view_scale", adjust_view, &scale_mode},
+	{"view_adjust", adjust_view, &current_mode},
+	{"view_zoom", zoom_view, nullptr},
+	{nullptr, nullptr, nullptr}
+    };
+    return actions;
+}
+
+static unsigned int
+qt_modifiers(Qt::KeyboardModifiers modifiers)
+{
+    return (modifiers.testFlag(Qt::ShiftModifier) ? BU_BINDING_MOD_SHIFT : 0) |
+	(modifiers.testFlag(Qt::ControlModifier) ? BU_BINDING_MOD_CONTROL : 0) |
+	(modifiers.testFlag(Qt::AltModifier) ? BU_BINDING_MOD_ALT : 0) |
+	(modifiers.testFlag(Qt::MetaModifier) ? BU_BINDING_MOD_META : 0);
+}
+
+static int
+qt_button(Qt::MouseButton button)
+{
+    switch (button) {
+	case Qt::LeftButton: return BU_BINDING_BUTTON_LEFT;
+	case Qt::MiddleButton: return BU_BINDING_BUTTON_MIDDLE;
+	case Qt::RightButton: return BU_BINDING_BUTTON_RIGHT;
+	case Qt::BackButton: return BU_BINDING_BUTTON_BACK;
+	case Qt::ForwardButton: return BU_BINDING_BUTTON_FORWARD;
+	default: return BU_BINDING_NO_BUTTON;
     }
+}
 
-    if (!bu_binding_action_is_bound("dm", "view_toggle_adc") ||
-        !bu_binding_action_is_bound("dm", "view_2")) {
-        bu_log("libqtcad Validation Failed: Provided bindings missing required standard actions.\n");
-        return -1;
+static QPointF
+qt_position(const QMouseEvent *event)
+{
+#if QT_VERSION < QT_VERSION_CHECK(6, 0, 0)
+    return event->localPos();
+#else
+    return event->position();
+#endif
+}
+
+static QString
+qt_key(const QKeyEvent *event)
+{
+    switch (event->key()) {
+	case Qt::Key_Escape: return "Escape";
+	case Qt::Key_Return: case Qt::Key_Enter: return "Enter";
+	case Qt::Key_Left: return "ArrowLeft";
+	case Qt::Key_Right: return "ArrowRight";
+	case Qt::Key_Up: return "ArrowUp";
+	case Qt::Key_Down: return "ArrowDown";
+	case Qt::Key_Backspace: return "Backspace";
+	case Qt::Key_Delete: return "Delete";
+	case Qt::Key_Tab: return "Tab";
+	case Qt::Key_Home: return "Home";
+	case Qt::Key_End: return "End";
+	case Qt::Key_PageUp: return "PageUp";
+	case Qt::Key_PageDown: return "PageDown";
+	default: break;
+    }
+    if (event->key() >= Qt::Key_F1 && event->key() <= Qt::Key_F35)
+	return QString("F%1").arg(event->key() - Qt::Key_F1 + 1);
+    if (event->key() >= Qt::Key_Space && event->key() <= Qt::Key_AsciiTilde)
+	return QString(QChar(event->key()));
+    return event->text();
+}
+
+static int
+dispatch_view(struct bview *view, int mode, struct bu_binding_event &event, const QInputEvent *native, bool is_click = true)
+{
+    event.modifiers = qt_modifiers(native->modifiers());
+    qtcad_binding_target target = {view, mode, is_click};
+    int handled = bu_binding_process_event(dm_binding_set(), "dm", &event, view_actions(), &target);
+    if (handled < 0)
+	bu_log("Qt view binding dispatch failed\n");
+    return handled > 0 ? 1 : 0;
+}
+
+} // namespace
+
+extern "C" QTCAD_EXPORT int
+qtcad_load_bindings(const char *path)
+{
+    return bu_binding_load(dm_binding_set(), path, BU_BINDING_USER);
+}
+
+static int
+key_event(struct bview *view, QKeyEvent *native, enum bu_binding_event_type type)
+{
+    if (!view)
+	return 0;
+    QByteArray key = qt_key(native).toUtf8();
+    if (key.isEmpty())
+	return 0;
+    struct bu_binding_event event = BU_BINDING_EVENT_INIT;
+    event.type = type;
+    event.key = key.constData();
+    return dispatch_view(view, BV_IDLE, event, native);
+}
+
+int
+CADkeyPressEvent(struct bview *view, int UNUSED(x_prev), int UNUSED(y_prev), QKeyEvent *native)
+{
+    QTCAD_EVENT("keyPress", 1);
+    return key_event(view, native, BU_BINDING_KEY_PRESS);
+}
+
+int
+CADkeyReleaseEvent(struct bview *view, QKeyEvent *native)
+{
+    QTCAD_EVENT("keyRelease", 1);
+    return key_event(view, native, BU_BINDING_KEY_RELEASE);
+}
+
+int
+CADmousePressEvent(struct bview *view, int UNUSED(x_prev), int UNUSED(y_prev), QMouseEvent *native)
+{
+    QTCAD_EVENT("mousePress", 1);
+    if (!view)
+	return 0;
+    struct bu_binding_event event = BU_BINDING_EVENT_INIT;
+    event.type = BU_BINDING_MOUSE_PRESS;
+    event.button = qt_button(native->button());
+    event.x = static_cast<int>(qt_position(native).x());
+    event.y = static_cast<int>(qt_position(native).y());
+    return dispatch_view(view, BV_IDLE, event, native);
+}
+
+bool
+CADmouseIsClick(double x_press, double y_press, const QMouseEvent *native)
+{
+    QPointF position = qt_position(native);
+    return std::fabs(position.x() - x_press) <= click_distance_pixels &&
+	std::fabs(position.y() - y_press) <= click_distance_pixels;
+}
+
+int
+CADmouseReleaseEvent(struct bview *view, bool is_click, QMouseEvent *native, int mode)
+{
+    QTCAD_EVENT("mouseRelease", 1);
+    if (!view)
+	return 0;
+    if (view->gv_bounds_update)
+	view->gv_bounds_update(view);
+    QPointF position = qt_position(native);
+    struct bu_binding_event event = BU_BINDING_EVENT_INIT;
+    event.type = BU_BINDING_MOUSE_RELEASE;
+    event.button = qt_button(native->button());
+    event.x = static_cast<int>(position.x());
+    event.y = static_cast<int>(position.y());
+    return dispatch_view(view, mode, event, native, is_click);
+}
+
+int
+CADmouseMoveEvent(struct bview *view, int x_prev, int y_prev, QMouseEvent *native, int mode)
+{
+    QTCAD_EVENT("mouseMove", 2);
+    if (!view || x_prev == -INT_MAX || native->buttons() == Qt::NoButton)
+	return 0;
+    struct bu_binding_event event = BU_BINDING_EVENT_INIT;
+    event.type = BU_BINDING_MOUSE_MOVE;
+    event.x = static_cast<int>(qt_position(native).x());
+    event.y = static_cast<int>(qt_position(native).y());
+    event.dx = event.x - x_prev;
+    event.dy = event.y - y_prev;
+    static const Qt::MouseButton buttons[] = {
+	Qt::LeftButton, Qt::MiddleButton, Qt::RightButton, Qt::BackButton, Qt::ForwardButton
+    };
+    for (Qt::MouseButton button : buttons) {
+	if (!native->buttons().testFlag(button))
+	    continue;
+	event.button = qt_button(button);
+	if (dispatch_view(view, mode, event, native))
+	    return 1;
     }
     return 0;
 }
 
-static void qtcad_init_bindings(void) {
-    if (bindings_loaded) return;
-    bindings_loaded = 1;
-
-    bu_binding_register_action("view_toggle_adc", qtcad_action_toggle_adc, NULL);
-    bu_binding_register_action("view_toggle_model_axes", qtcad_action_toggle_model_axes, NULL);
-    bu_binding_register_action("view_toggle_view_axes", qtcad_action_toggle_view_axes, NULL);
-
-    bu_binding_register_action("view_2", qtcad_action_view_set, (void*)"35 -25 0");
-    bu_binding_register_action("view_3", qtcad_action_view_set, (void*)"35 25 0");
-    bu_binding_register_action("view_4", qtcad_action_view_set, (void*)"45 45 0");
-    bu_binding_register_action("view_5", qtcad_action_view_set, (void*)"145 25 0");
-    bu_binding_register_action("view_6", qtcad_action_view_set, (void*)"215 25 0");
-    bu_binding_register_action("view_7", qtcad_action_view_set, (void*)"325 25 0");
-    bu_binding_register_action("view_front", qtcad_action_view_set, (void*)"0 0 0");
-    bu_binding_register_action("view_top", qtcad_action_view_set, (void*)"270 90 0");
-    bu_binding_register_action("view_bottom", qtcad_action_view_set, (void*)"270 -90 0");
-    bu_binding_register_action("view_left", qtcad_action_view_set, (void*)"90 0 0");
-    bu_binding_register_action("view_rear", qtcad_action_view_set, (void*)"180 0 0");
-    bu_binding_register_action("view_right", qtcad_action_view_set, (void*)"270 0 0");
-
-    bu_binding_register_action("view_mouse_release_left", qtcad_action_mouse_release, NULL);
-    bu_binding_register_action("view_mouse_release_right", qtcad_action_mouse_release, NULL);
-    bu_binding_register_action("view_mouse_release_middle", qtcad_action_mouse_release, NULL);
-
-    bu_binding_register_action("view_mouse_drag_rotate", qtcad_action_adjust_view, (void*)(intptr_t)BV_ROT);
-    bu_binding_register_action("view_mouse_drag_translate", qtcad_action_adjust_view, (void*)(intptr_t)BV_TRANS);
-    bu_binding_register_action("view_mouse_drag_scale", qtcad_action_adjust_view, (void*)(intptr_t)BV_SCALE);
-    bu_binding_register_action("view_mouse_drag_adjust", qtcad_action_adjust_view, (void*)(intptr_t)0);
-    bu_binding_register_action("view_mouse_wheel_scale", qtcad_action_wheel_scale, NULL);
-}
-
-static void append_modifiers(struct bu_vls *vls, QInputEvent *e) {
-    if (!e->modifiers()) return;
-    bu_vls_printf(vls, ", \"modifiers\": [");
-    int added = 0;
-    if (e->modifiers().testFlag(Qt::ShiftModifier)) { bu_vls_printf(vls, "\"Shift\""); added=1; }
-    if (e->modifiers().testFlag(Qt::ControlModifier)) { if(added) bu_vls_printf(vls, ", "); bu_vls_printf(vls, "\"Control\""); added=1; }
-    if (e->modifiers().testFlag(Qt::AltModifier)) { if(added) bu_vls_printf(vls, ", "); bu_vls_printf(vls, "\"Alt\""); }
-    bu_vls_printf(vls, "]");
-}
-
-int CADkeyPressEvent(struct bview *v, int UNUSED(x_prev), int UNUSED(y_prev), QKeyEvent *k)
-{
-    QTCAD_EVENT("keyPress", 1);
-    if (!v) return 0;
-    qtcad_init_bindings();
-
-    struct bu_vls ev_json = BU_VLS_INIT_ZERO;
-    char key_str[8] = {0};
-    if (k->key() >= 0x20 && k->key() <= 0x7E) {
-        key_str[0] = (char)k->key();
-    } else {
-        QString kstr = QKeySequence(k->key()).toString();
-        strncpy(key_str, kstr.toStdString().c_str(), 7);
-    }
-
-    bu_vls_sprintf(&ev_json, "{\"type\": \"key-press\", \"key\": \"%s\"", key_str);
-    append_modifiers(&ev_json, k);
-    bu_vls_printf(&ev_json, "}");
-
-    int handled = bu_binding_process_event("dm", bu_vls_cstr(&ev_json), v);
-    bu_vls_free(&ev_json);
-    return handled;
-}
-
-int CADmousePressEvent(struct bview *v, int UNUSED(x_prev), int UNUSED(y_prev), QMouseEvent *e)
-{
-    QTCAD_EVENT("mousePress", 1);
-    if (!v) return 0;
-    qtcad_init_bindings();
-
-    int button = -1;
-    if (e->buttons().testFlag(Qt::LeftButton)) button = 0;
-    else if (e->buttons().testFlag(Qt::MiddleButton)) button = 1;
-    else if (e->buttons().testFlag(Qt::RightButton)) button = 2;
-    if (button < 0) return 0;
-
-    struct bu_vls ev_json = BU_VLS_INIT_ZERO;
-    bu_vls_sprintf(&ev_json, "{\"type\": \"mouse-press\", \"button\": %d", button);
-    append_modifiers(&ev_json, e);
-    bu_vls_printf(&ev_json, "}");
-
-    int handled = bu_binding_process_event("dm", bu_vls_cstr(&ev_json), v);
-    bu_vls_free(&ev_json);
-    return handled;
-}
-
-int CADmouseReleaseEvent(struct bview *v, double x_press, double y_press, int UNUSED(x_prev), int UNUSED(y_prev), QMouseEvent *e, int mode)
-{
-    QTCAD_EVENT("mouseRelease", 1);
-    if (!v) return 0;
-    qtcad_init_bindings();
-    restore_drag_bounds_update(v, 1);
-
-#if QT_VERSION < QT_VERSION_CHECK(6, 0, 0)
-    double cx = e->x();
-    double cy = e->y();
-#else
-    double cx = e->position().x();
-    double cy = e->position().y();
-#endif
-
-    if ((fabs(cx - x_press) > 10) || (fabs(cy - y_press) > 10)) return 0;
-
-    int button = -1;
-    if (e->button() == Qt::LeftButton) button = 0;
-    else if (e->button() == Qt::MiddleButton) button = 1;
-    else if (e->button() == Qt::RightButton) button = 2;
-    if (button < 0) return 0;
-
-    struct bu_vls ev_json = BU_VLS_INIT_ZERO;
-    bu_vls_sprintf(&ev_json, "{\"type\": \"mouse-release\", \"button\": %d, \"cx\": %d, \"cy\": %d, \"mode\": %d", button, (int)cx, (int)cy, mode);
-    append_modifiers(&ev_json, e);
-    bu_vls_printf(&ev_json, "}");
-
-    int handled = bu_binding_process_event("dm", bu_vls_cstr(&ev_json), v);
-    bu_vls_free(&ev_json);
-    return handled;
-}
-
-int CADmouseMoveEvent(struct bview *v, int x_prev, int y_prev, QMouseEvent *e, int mode)
-{
-    QTCAD_EVENT("mouseMove", 2);
-    if (!v) return 0;
-    qtcad_init_bindings();
-
-    if (x_prev == -INT_MAX) return 0;
-    if (!e->buttons().testFlag(Qt::LeftButton)) return 0;
-
-#if QT_VERSION < QT_VERSION_CHECK(6, 0, 0)
-    int dx = e->x() - x_prev;
-    int dy = e->y() - y_prev;
-#else
-    int dx = e->position().x() - x_prev;
-    int dy = e->position().y() - y_prev;
-#endif
-
-    struct bu_vls ev_json = BU_VLS_INIT_ZERO;
-    bu_vls_sprintf(&ev_json, "{\"type\": \"mouse-move\", \"button\": 0, \"dx\": %d, \"dy\": %d, \"mode\": %d", dx, dy, mode);
-    append_modifiers(&ev_json, e);
-    bu_vls_printf(&ev_json, "}");
-
-    int handled = bu_binding_process_event("dm", bu_vls_cstr(&ev_json), v);
-    bu_vls_free(&ev_json);
-    return handled;
-}
-
-int CADwheelEvent(struct bview *v, QWheelEvent *e)
+int
+CADwheelEvent(struct bview *view, QWheelEvent *native)
 {
     QTCAD_EVENT("mouseWheel", 1);
-    if (!v) return 0;
-    qtcad_init_bindings();
-
-    QPoint delta = e->angleDelta();
-    int mdelta = -1 * delta.y() / 8;
-
-    struct bu_vls ev_json = BU_VLS_INIT_ZERO;
-    bu_vls_sprintf(&ev_json, "{\"type\": \"mouse-wheel\", \"delta\": %d", mdelta);
-    append_modifiers(&ev_json, e);
-    bu_vls_printf(&ev_json, "}");
-
-    int handled = bu_binding_process_event("dm", bu_vls_cstr(&ev_json), v);
-    bu_vls_free(&ev_json);
-    return handled;
+    if (!view)
+	return 0;
+    struct bu_binding_event event = BU_BINDING_EVENT_INIT;
+    event.type = BU_BINDING_MOUSE_WHEEL;
+    event.wheel = native->angleDelta().y() ? static_cast<double>(native->angleDelta().y()) / wheel_step_units :
+	static_cast<double>(native->pixelDelta().y()) / wheel_pixels_per_step;
+    return dispatch_view(view, BV_IDLE, event, native);
 }
 
 // Local Variables:

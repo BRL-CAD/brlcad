@@ -73,12 +73,12 @@
 #include <ctype.h>
 
 #include "bu/binding.h"
+#include "../include/bindings_x11.h"
 #include "bu/file.h"
 
 #include "bio.h"
 
 #include "bu/color.h"
-#include "bu/file.h"
 #include "bu/malloc.h"
 #include "bu/str.h"
 #include "../include/private.h"
@@ -816,7 +816,7 @@ x24_setup(struct fb *ifp, int width, int height)
      * Fill in XSetWindowAttributes struct for XCreateWindow.
      */
     xswa.event_mask = ExposureMask | ButtonPressMask | ButtonReleaseMask |
-	PointerMotionMask | KeyPressMask | StructureNotifyMask;
+	PointerMotionMask | KeyPressMask | KeyReleaseMask | StructureNotifyMask;
     xswa.background_pixel = xi->xi_bp;
     xswa.border_pixel = xi->xi_wp;
     xswa.bit_gravity = ForgetGravity;
@@ -2440,9 +2440,6 @@ X24_destroy(struct xinfo *xi)
 }
 
 
-static void X24_init_bindings(void);
-
-
 static int
 X24_open(struct fb *ifp, const char *file, int width, int height)
 {
@@ -2854,8 +2851,6 @@ _X24_open_existing(struct fb *ifp, Display *dpy, const Drawable *drawable, Windo
     xi->xi_xheight = 0;
     X24_configureWindow(ifp, width, height);
 
-    X24_init_bindings();
-
     return 0;
 }
 
@@ -2894,27 +2889,20 @@ X24_open_existing(struct fb *ifp, int width, int height, struct fb_platform_spec
 
 static int alive = 1;
 
-static void
-X24_action_fb_print_pixel_rgb(const char *event_json, void *UNUSED(registered_data), void *event_data)
+static int
+X24_action_fb_print_pixel_rgb(const struct bu_binding_event *event, const void *UNUSED(registered_data), void *event_data)
 {
     struct fb *ifp = (struct fb *)event_data;
     struct xinfo *xi;
-    int x = -1, y = -1;
-    const char *p;
+    int x = event->x, y = event->y;
 
-    if (!ifp) return;
+    if (!ifp) return 0;
     xi = XI(ifp);
 
-    if ((p = strstr(event_json, "\"x\":"))) {
-        sscanf(p + 4, "%d", &x);
-    }
-    if ((p = strstr(event_json, "\"y\":"))) {
-        sscanf(p + 4, "%d", &y);
-    }
 
     if (x < 0 || y < 0) {
         fb_log("No RGB (outside image viewport)\n");
-        return;
+        return 1;
     }
 
     int ix, isy;
@@ -2924,7 +2912,7 @@ X24_action_fb_print_pixel_rgb(const char *event_json, void *UNUSED(registered_da
     y -= xi->xi_xheight - xi->xi_xbt - 1;
     if (x < 0 || y < 0) {
 	fb_log("No RGB (outside image) 1\n");
-	return;
+	return 1;
     }
 
     if (x < xi->xi_ilf_w)
@@ -2939,30 +2927,28 @@ X24_action_fb_print_pixel_rgb(const char *event_json, void *UNUSED(registered_da
 
     if (ix >= xi->xi_iwidth || isy >= xi->xi_iheight) {
 	fb_log("No RGB (outside image) 2\n");
-	return;
+	return 1;
     }
 
     cp = &(xi->xi_mem[(isy*xi->xi_iwidth + ix)*3]);
     fb_log("At image (%d, %d), real RGB=(%3d %3d %3d)\n",
 	   ix, isy, cp[RED], cp[GRN], cp[BLU]);
+    return 1;
 }
 
-static void
-X24_action_fb_close_window(const char *UNUSED(event_json), void *UNUSED(registered_data), void *UNUSED(event_data))
+static int
+X24_action_fb_close_window(const struct bu_binding_event *UNUSED(event), const void *UNUSED(registered_data), void *UNUSED(event_data))
 {
     alive = 0;
+    return 1;
 }
 
-static int bindings_loaded = 0;
-static void
-X24_init_bindings(void)
-{
-    if (bindings_loaded) return;
-    bindings_loaded = 1;
+static const struct bu_binding_action X24_binding_actions[] = {
+    {"fb_print_pixel_rgb", X24_action_fb_print_pixel_rgb, NULL},
+    {"fb_close_window", X24_action_fb_close_window, NULL},
+    {NULL, NULL, NULL}
+};
 
-    bu_binding_register_action("fb_print_pixel_rgb", X24_action_fb_print_pixel_rgb, NULL);
-    bu_binding_register_action("fb_close_window", X24_action_fb_close_window, NULL);
-}
 
 static void
 X24_handle_event(struct fb *ifp, XEvent *event)
@@ -3014,42 +3000,13 @@ X24_handle_event(struct fb *ifp, XEvent *event)
 		    fb_enqueue_event(ifp, &ev);
 		    break;
 		}
-		int w3c_button = 0;
-
-		if (button == Button1) {
-		    /* Check for single button mouse remap.
-		     * ctrl-1 => 2
-		     * meta-1 => 3
-		     * cmdkey => 3
-		     */
-		    if (event->xbutton.state & ControlMask) {
-			button = Button2;
-		    } else if (event->xbutton.state & Mod1Mask) {
-			button = Button3;
-		    } else if (event->xbutton.state & Mod2Mask) {
-			button = Button3;
-		    }
-
-		}
-
-		/* Map X11 button to W3C button:
-		   X11: Button1(1)=Left, Button2(2)=Middle, Button3(3)=Right
-		   W3C: Left=0, Middle=1, Right=2 */
-		if (button == Button1) w3c_button = 0;
-		else if (button == Button2) w3c_button = 1;
-		else if (button == Button3) w3c_button = 2;
-		else w3c_button = button;
-
-		struct bu_vls ev_json = BU_VLS_INIT_ZERO;
-		int x = event->xbutton.x;
-		int y = xi->xi_xheight - event->xbutton.y - 1;
-
-		bu_vls_sprintf(&ev_json, "{\"type\": \"mouse-press\", \"button\": %d, \"x\": %d, \"y\": %d}", w3c_button, x, y);
-
-		if (!bu_binding_process_event("fb", bu_vls_cstr(&ev_json), ifp)) {
-		    fb_log("unhandled mouse event\n");
-		}
-		bu_vls_free(&ev_json);
+		struct bu_binding_event input = BU_BINDING_EVENT_INIT;
+		input.type = BU_BINDING_MOUSE_PRESS;
+		input.x = event->xbutton.x;
+		input.y = xi->xi_xheight - event->xbutton.y - 1;
+		input.modifiers = dm_x11_modifiers(event->xbutton.state);
+		if (dm_x11_button_event((unsigned int)button, &input))
+		    bu_binding_process_event(dm_binding_set(), "fb", &input, X24_binding_actions, ifp);
 		break;
 	    }
 	case ButtonRelease:
@@ -3062,6 +3019,14 @@ X24_handle_event(struct fb *ifp, XEvent *event)
 		ev.y = xi->xi_xheight - event->xbutton.y - 1;
 		ev.state = (int)event->xbutton.state;
 		fb_enqueue_event(ifp, &ev);
+	    } else {
+		struct bu_binding_event input = BU_BINDING_EVENT_INIT;
+		input.type = BU_BINDING_MOUSE_RELEASE;
+		input.x = event->xbutton.x;
+		input.y = xi->xi_xheight - event->xbutton.y - 1;
+		input.modifiers = dm_x11_modifiers(event->xbutton.state);
+		if (dm_x11_button_event(event->xbutton.button, &input))
+		    bu_binding_process_event(dm_binding_set(), "fb", &input, X24_binding_actions, ifp);
 	    }
 	    break;
 	case MotionNotify:
@@ -3075,8 +3040,11 @@ X24_handle_event(struct fb *ifp, XEvent *event)
 		fb_enqueue_event(ifp, &ev);
 	    }
 	    break;
+	case KeyRelease:
 	case KeyPress:
 	    if (fb_get_interactive(ifp)) {
+		if (event->type == KeyRelease)
+		    break;
 		struct fb_event ev;
 		char kbuf[8] = {0};
 		KeySym ks;
@@ -3088,15 +3056,13 @@ X24_handle_event(struct fb *ifp, XEvent *event)
 		ev.state = (int)event->xkey.state;
 		fb_enqueue_event(ifp, &ev);
 	    } else {
-		KeySym keysym = XLookupKeysym(&event->xkey, 0);
-		char *key_str = XKeysymToString(keysym);
-
-		if (key_str) {
-		    struct bu_vls ev_json = BU_VLS_INIT_ZERO;
-		    bu_vls_sprintf(&ev_json, "{\"type\": \"key-press\", \"key\": \"%s\"}", key_str);
-		    bu_binding_process_event("fb", bu_vls_cstr(&ev_json), ifp);
-		    bu_vls_free(&ev_json);
-		}
+		char printable[BU_BINDING_KEY_CAPACITY];
+		struct bu_binding_event input = BU_BINDING_EVENT_INIT;
+		input.type = event->type == KeyPress ? BU_BINDING_KEY_PRESS : BU_BINDING_KEY_RELEASE;
+		input.key = dm_x11_event_key(&event->xkey, printable);
+		input.modifiers = dm_x11_modifiers(event->xkey.state);
+		if (input.key)
+		    bu_binding_process_event(dm_binding_set(), "fb", &input, X24_binding_actions, ifp);
 	    }
 	    break;
 	case ClientMessage:

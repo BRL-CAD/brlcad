@@ -107,6 +107,7 @@ struct wglinfo {
     Window wind;		/* Window identifier */
     int firstTime;
     int alive;
+    unsigned int pending_high_surrogate;
     long event_mask;		/* event types to be received */
     short front_flag;		/* front buffer being used (b-mode) */
     short copy_flag;		/* pan and zoom copied from backbuffer */
@@ -370,26 +371,19 @@ wgl_xmit_scanlines(struct fb *ifp, int ybase, int nlines, int xbase, int npix)
 }
 
 
-static void
-wgl_action_fb_print_pixel_rgb(const char *event_json, void *UNUSED(registered_data), void *event_data)
+static int
+wgl_action_fb_print_pixel_rgb(const struct bu_binding_event *event, const void *UNUSED(registered_data), void *event_data)
 {
     struct fb *ifp = (struct fb *)event_data;
-    int x = -1, y = -1;
-    const char *p;
+    int x = event->x, y = event->y;
     struct fb_pixel *wglp;
 
-    if (!ifp) return;
+    if (!ifp) return 0;
 
-    if ((p = strstr(event_json, "\"x\":"))) {
-        sscanf(p + 4, "%d", &x);
-    }
-    if ((p = strstr(event_json, "\"y\":"))) {
-        sscanf(p + 4, "%d", &y);
-    }
 
-    if (x < 0 || y < 0) {
+    if (x < 0 || y < 0 || x >= ifp->i->if_width || y >= ifp->i->if_height) {
         fb_log("No RGB (outside image viewport)\n");
-        return;
+        return 1;
     }
 
     wglp = (struct fb_pixel *)&ifp->i->if_mem[
@@ -398,35 +392,83 @@ wgl_action_fb_print_pixel_rgb(const char *event_json, void *UNUSED(registered_da
 
     fb_log("At image (%d, %d), real RGB=(%3d %3d %3d)\n",
            x, y, (int)wglp[x].red, (int)wglp[x].green, (int)wglp[x].blue);
+    return 1;
 }
 
-static void
-wgl_action_fb_close_window(const char *UNUSED(event_json), void *UNUSED(registered_data), void *event_data)
+static int
+wgl_action_fb_close_window(const struct bu_binding_event *UNUSED(event), const void *UNUSED(registered_data), void *event_data)
 {
     struct fb *ifp = (struct fb *)event_data;
     if (ifp) {
         WGL(ifp)->alive = 0;
     }
+    return 1;
 }
 
-static int bindings_loaded = 0;
-static void
-wgl_init_bindings(void)
-{
-    if (bindings_loaded) return;
-    bindings_loaded = 1;
+static const struct bu_binding_action wgl_binding_actions[] = {
+    {"fb_print_pixel_rgb", wgl_action_fb_print_pixel_rgb, NULL},
+    {"fb_close_window", wgl_action_fb_close_window, NULL},
+    {NULL, NULL, NULL}
+};
 
-    bu_binding_register_action("fb_print_pixel_rgb", wgl_action_fb_print_pixel_rgb, NULL);
-    bu_binding_register_action("fb_close_window", wgl_action_fb_close_window, NULL);
+
+static unsigned int
+wgl_binding_modifiers(void)
+{
+    return ((GetKeyState(VK_SHIFT) < 0) ? BU_BINDING_MOD_SHIFT : 0) |
+	((GetKeyState(VK_CONTROL) < 0) ? BU_BINDING_MOD_CONTROL : 0) |
+	((GetKeyState(VK_MENU) < 0) ? BU_BINDING_MOD_ALT : 0) |
+	((GetKeyState(VK_LWIN) < 0 || GetKeyState(VK_RWIN) < 0) ? BU_BINDING_MOD_META : 0);
+}
+
+
+static const char *
+wgl_binding_key(WPARAM code, unsigned int modifiers, char key[BU_BINDING_KEY_CAPACITY])
+{
+    switch (code) {
+	case VK_ESCAPE: return "Escape";
+	case VK_RETURN: return "Enter";
+	case VK_TAB: return "Tab";
+	case VK_BACK: return "Backspace";
+	case VK_DELETE: return "Delete";
+	case VK_INSERT: return "Insert";
+	case VK_LEFT: return "ArrowLeft";
+	case VK_RIGHT: return "ArrowRight";
+	case VK_UP: return "ArrowUp";
+	case VK_DOWN: return "ArrowDown";
+	case VK_HOME: return "Home";
+	case VK_END: return "End";
+	case VK_PRIOR: return "PageUp";
+	case VK_NEXT: return "PageDown";
+	default: break;
+    }
+    if (code >= VK_F1 && code <= VK_F24) {
+	(void)snprintf(key, BU_BINDING_KEY_CAPACITY, "F%u", (unsigned int)(code - VK_F1 + 1));
+	return key;
+    }
+    /* Ctrl-letter character messages contain control codes.  AltGr text
+     * is left to WM_CHAR, where the keyboard layout has resolved it. */
+    if ((modifiers & BU_BINDING_MOD_CONTROL) && !(modifiers & BU_BINDING_MOD_ALT) &&
+	((code >= 'A' && code <= 'Z') || (code >= '0' && code <= '9')))
+	return bu_binding_key_utf8((unsigned int)code, key) ? key : NULL;
+    return NULL;
+}
+
+static int
+wgl_dispatch_binding_key(struct fb *ifp, const char *key)
+{
+    struct bu_binding_event event = BU_BINDING_EVENT_INIT;
+    event.type = BU_BINDING_KEY_PRESS;
+    event.key = key;
+    event.modifiers = wgl_binding_modifiers();
+    return bu_binding_process_event(dm_binding_set(), "fb", &event, wgl_binding_actions, ifp);
 }
 
 static LRESULT WINAPI
 MainWndProc(HWND hWnd, UINT uMsg, WPARAM wParam, LPARAM lParam)
 {
-    /* When the framebuffer is in interactive mode, input events are reported
-     * to the application via the libfb event queue instead of being consumed
-     * here.  In the default (non-interactive) mode the historical behavior is
-     * preserved so existing libfb clients are unaffected. */
+    /* Interactive applications receive queued events.  Standalone windows
+     * resolve normalized input through their own binding handlers. */
     int interactive = fb_get_interactive(saveifp);
     struct fb_event ev;
     int ex = GET_X_LPARAM(lParam);
@@ -457,11 +499,14 @@ MainWndProc(HWND hWnd, UINT uMsg, WPARAM wParam, LPARAM lParam)
 		ev.y = ey;
 		fb_enqueue_event(saveifp, &ev);
 	    } else {
-		int button = (uMsg == WM_LBUTTONDOWN) ? 0 : (uMsg == WM_MBUTTONDOWN) ? 1 : 2;
-		struct bu_vls ev_json = BU_VLS_INIT_ZERO;
-		bu_vls_sprintf(&ev_json, "{\"type\": \"mouse-press\", \"button\": %d, \"x\": %d, \"y\": %d}", button, ex, ey);
-		bu_binding_process_event("fb", bu_vls_cstr(&ev_json), saveifp);
-		bu_vls_free(&ev_json);
+		struct bu_binding_event input = BU_BINDING_EVENT_INIT;
+		input.type = BU_BINDING_MOUSE_PRESS;
+		input.button = (uMsg == WM_LBUTTONDOWN) ? BU_BINDING_BUTTON_LEFT :
+		    (uMsg == WM_MBUTTONDOWN) ? BU_BINDING_BUTTON_MIDDLE : BU_BINDING_BUTTON_RIGHT;
+		input.x = ex;
+		input.y = ey;
+		input.modifiers = wgl_binding_modifiers();
+		bu_binding_process_event(dm_binding_set(), "fb", &input, wgl_binding_actions, saveifp);
 	    }
 	    break;
 	case WM_CLOSE:
@@ -493,9 +538,10 @@ MainWndProc(HWND hWnd, UINT uMsg, WPARAM wParam, LPARAM lParam)
 		ev.y = ey;
 		fb_enqueue_event(saveifp, &ev);
 	    } else {
-		return DefWindowProc(hWnd, uMsg, wParam, lParam);
+		return DefWindowProcW(hWnd, uMsg, wParam, lParam);
 	    }
 	    break;
+	case WM_SYSKEYDOWN:
 	case WM_KEYDOWN:
 	    if (interactive) {
 		memset(&ev, 0, sizeof(ev));
@@ -504,14 +550,51 @@ MainWndProc(HWND hWnd, UINT uMsg, WPARAM wParam, LPARAM lParam)
 		ev.keycode = (int)wParam;
 		fb_enqueue_event(saveifp, &ev);
 	    } else {
-		char key_str[2] = {(char)wParam, '\0'};
-		const char *key = (wParam == VK_ESCAPE) ? "Escape" : key_str;
-		struct bu_vls ev_json = BU_VLS_INIT_ZERO;
-		bu_vls_sprintf(&ev_json, "{\"type\": \"key-press\", \"key\": \"%s\"}", key);
-		bu_binding_process_event("fb", bu_vls_cstr(&ev_json), saveifp);
-		bu_vls_free(&ev_json);
+		char key[BU_BINDING_KEY_CAPACITY];
+		const char *name = wgl_binding_key(wParam, wgl_binding_modifiers(), key);
+		WGL(saveifp)->pending_high_surrogate = 0;
+		if (!name || wgl_dispatch_binding_key(saveifp, name) <= 0)
+		    return DefWindowProcW(hWnd, uMsg, wParam, lParam);
 	    }
 	    break;
+	case WM_CHAR:
+	case WM_SYSCHAR:
+	    if (!interactive) {
+		char key[BU_BINDING_KEY_CAPACITY];
+		if (bu_binding_key_utf16(&WGL(saveifp)->pending_high_surrogate, (unsigned int)wParam, key) &&
+		    wgl_dispatch_binding_key(saveifp, key) <= 0)
+		    return DefWindowProcW(hWnd, uMsg, wParam, lParam);
+		return 0;
+	    }
+	    return DefWindowProcW(hWnd, uMsg, wParam, lParam);
+	case WM_UNICHAR:
+	    if (wParam == UNICODE_NOCHAR)
+		return TRUE;
+	    if (!interactive) {
+		char key[BU_BINDING_KEY_CAPACITY];
+		if (bu_binding_key_utf8((unsigned int)wParam, key))
+		    (void)wgl_dispatch_binding_key(saveifp, key);
+		return 0;
+	    }
+	    return DefWindowProcW(hWnd, uMsg, wParam, lParam);
+	case WM_KILLFOCUS:
+	    WGL(saveifp)->pending_high_surrogate = 0;
+	    return DefWindowProcW(hWnd, uMsg, wParam, lParam);
+	case WM_MOUSEWHEEL:
+	    if (!interactive) {
+		struct bu_binding_event input = BU_BINDING_EVENT_INIT;
+		POINT point = {GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam)};
+		if (!ScreenToClient(hWnd, &point))
+		    return DefWindowProcW(hWnd, uMsg, wParam, lParam);
+		input.type = BU_BINDING_MOUSE_WHEEL;
+		input.x = point.x;
+		input.y = saveifp->i->if_height - point.y - 1;
+		input.wheel = (double)GET_WHEEL_DELTA_WPARAM(wParam) / WHEEL_DELTA;
+		input.modifiers = wgl_binding_modifiers();
+		if (bu_binding_process_event(dm_binding_set(), "fb", &input, wgl_binding_actions, saveifp) > 0)
+		    return 0;
+	    }
+	    return DefWindowProcW(hWnd, uMsg, wParam, lParam);
 	case WM_KEYUP:
 	    break;
 	case WM_SIZE:
@@ -522,9 +605,9 @@ MainWndProc(HWND hWnd, UINT uMsg, WPARAM wParam, LPARAM lParam)
 		ev.y = HIWORD(lParam);
 		fb_enqueue_event(saveifp, &ev);
 	    }
-	    return DefWindowProc(hWnd, uMsg, wParam, lParam);
+	    return DefWindowProcW(hWnd, uMsg, wParam, lParam);
 	default:
-	    return DefWindowProc (hWnd, uMsg, wParam, lParam);
+	    return DefWindowProcW (hWnd, uMsg, wParam, lParam);
     }
 
     return 1;
@@ -603,9 +686,11 @@ wgl_choose_visual(struct fb *ifp)
 static int
 wgl_open(struct fb *ifp, const char *file, int width, int height)
 {
-    static char title[128];
+    enum { WINDOW_TITLE_CAPACITY = 128 };
+    char title[WINDOW_TITLE_CAPACITY];
+    WCHAR wide_title[WINDOW_TITLE_CAPACITY];
     int mode;
-    WNDCLASS wndclass;
+    WNDCLASSW wndclass;
     int gotvisual;
 
     FB_CK_FB(ifp->i);
@@ -691,7 +776,7 @@ wgl_open(struct fb *ifp, const char *file, int width, int height)
     WIN(ifp)->mi_curs_on = 1;
 
     /* Build a descriptive window title bar */
-    (void)snprintf(title, 128, "BRL-CAD /dev/wgl %s, %s",
+    (void)snprintf(title, sizeof(title), "BRL-CAD /dev/wgl %s, %s",
 		   ((ifp->i->if_mode & MODE_2MASK) == MODE_2TRANSIENT) ?
 		   "Transient Win":
 		   "Lingering Win",
@@ -716,20 +801,27 @@ wgl_open(struct fb *ifp, const char *file, int width, int height)
     wndclass.cbClsExtra    = 0;
     wndclass.cbWndExtra    = 0;
     wndclass.hInstance     = Tk_GetHINSTANCE();
-    wndclass.hIcon         = LoadIcon (Tk_GetHINSTANCE(), "Win OpenGL");
-    wndclass.hCursor       = LoadCursor (NULL, IDC_ARROW);
+    wndclass.hIcon         = LoadIconW(Tk_GetHINSTANCE(), L"Win OpenGL");
+    wndclass.hCursor       = LoadCursor(NULL, IDC_ARROW);
     wndclass.hbrBackground = (HBRUSH)(COLOR_WINDOW+1);
-    wndclass.lpszMenuName  = "Win OpenGL";
-    wndclass.lpszClassName = "Win OpenGL";
+    wndclass.lpszMenuName  = L"Win OpenGL";
+    wndclass.lpszClassName = L"Win OpenGL";
 
-    RegisterClass(&wndclass);
+    if (!RegisterClassW(&wndclass) && GetLastError() != ERROR_CLASS_ALREADY_EXISTS) {
+	fb_log("wgl_open: cannot register window class (%lu)\n", (unsigned long)GetLastError());
+	return -1;
+    }
+    if (!MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, title, -1, wide_title, WINDOW_TITLE_CAPACITY)) {
+	fb_log("wgl_open: cannot convert window title\n");
+	return -1;
+    }
 
     titleBarHeight = GetSystemMetrics(SM_CYCAPTION);
     borderWidth = GetSystemMetrics(SM_CYFRAME);
 
-    WGL(ifp)->hwnd =  CreateWindow(
-	"Win OpenGL",  /* pointer to registered class name */
-	title, /* pointer to window name */
+    WGL(ifp)->hwnd = CreateWindowW(
+	L"Win OpenGL",  /* pointer to registered class name */
+	wide_title, /* pointer to window name */
 	WS_OVERLAPPEDWINDOW | WS_CLIPSIBLINGS | WS_CLIPCHILDREN, /* window style */
 	CW_USEDEFAULT, /* horizontal position of window */
 	CW_USEDEFAULT, /* vertical position of window */
@@ -741,6 +833,10 @@ wgl_open(struct fb *ifp, const char *file, int width, int height)
 	NULL /* pointer to window-creation data */
 	);
 
+    if (!WGL(ifp)->hwnd) {
+	fb_log("wgl_open: cannot create window (%lu)\n", (unsigned long)GetLastError());
+	return -1;
+    }
     WGL(ifp)->hdc = GetDC(WGL(ifp)->hwnd);
 
 
@@ -752,8 +848,6 @@ wgl_open(struct fb *ifp, const char *file, int width, int height)
     }
 
     WGL(ifp)->glxc = wglCreateContext(WGL(ifp)->hdc);
-
-    wgl_init_bindings();
 
     /* count windows */
     wgl_nwindows++;
@@ -861,8 +955,6 @@ open_existing(struct fb *ifp,
 
     WGL(ifp)->alive = 1;
     WGL(ifp)->firstTime = 1;
-
-    wgl_init_bindings();
 
     fb_clipper(ifp);
 
@@ -1467,9 +1559,9 @@ wgl_do_event(struct fb *ifp)
     /* Dispatch all currently-pending messages without blocking.  Callers use
      * this as a non-blocking poll (they bu_snooze() between calls), so we must
      * not block waiting for a message the way GetMessage() would. */
-    while (PeekMessage(&msg, NULL, 0, 0, PM_REMOVE)) {
+    while (PeekMessageW(&msg, NULL, 0, 0, PM_REMOVE)) {
 	TranslateMessage(&msg);
-	DispatchMessage(&msg);
+	DispatchMessageW(&msg);
     }
 }
 

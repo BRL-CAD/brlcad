@@ -20,343 +20,359 @@
 
 #include "common.h"
 
+#include <array>
+#include <cmath>
+#include <fstream>
+#include <map>
+#include <mutex>
+#include <set>
+#include <sstream>
+#include <stdexcept>
 #include <string>
 #include <vector>
-#include <map>
-#include <set>
-#include <fstream>
-#include <sstream>
 
 #include "bu/binding.h"
 #include "bu/log.h"
-#include "bu/malloc.h"
 #include "bu/str.h"
-#include "bu/vls.h"
-
 #include "json.hpp"
 
-using json = nlohmann::json;
+namespace bu_binding_detail {
 
-/*
- * Internal data structures to hold the parsed bindings and callbacks
- */
-struct ActionCallback {
-    bu_action_func_t func;
-    void *client_data;
+enum {
+    binding_unicode_max = 0x10ffff,
+    binding_utf16_high_first = 0xd800,
+    binding_utf16_low_first = 0xdc00,
+    binding_utf16_surrogate_last = 0xdfff,
+    binding_utf16_pair_base = 0x10000,
+    binding_utf16_payload_bits = 10
 };
 
-struct BindingDef {
-    json match;
+using binding_json = nlohmann::json;
+constexpr int binding_format_version = 1;
+constexpr unsigned int binding_modifiers = BU_BINDING_MOD_SHIFT |
+    BU_BINDING_MOD_CONTROL | BU_BINDING_MOD_ALT | BU_BINDING_MOD_META;
+
+struct binding_rule {
+    enum bu_binding_event_type type = BU_BINDING_EVENT_NONE;
+    std::string key;
+    int button = BU_BINDING_NO_BUTTON;
+    bool exact_modifiers = false;
+    unsigned int modifiers = BU_BINDING_MOD_NONE;
     std::string action;
+
+    int specificity() const
+    {
+	return (!key.empty() ? 1 : 0) +
+	    (button != BU_BINDING_NO_BUTTON ? 1 : 0) +
+	    (exact_modifiers ? 1 : 0);
+    }
 };
 
-/* Global state for libbu bindings */
-static std::map<std::string, std::vector<BindingDef>>& get_contexts() {
-    static auto* ptr = new std::map<std::string, std::vector<BindingDef>>();
-    return *ptr;
-}
-static std::map<std::string, ActionCallback>& get_action_registry() {
-    static auto* ptr = new std::map<std::string, ActionCallback>();
-    return *ptr;
-}
-static std::map<std::string, std::string>& get_schema_paths() {
-    static auto* ptr = new std::map<std::string, std::string>();
-    return *ptr;
-}
-static std::map<std::string, std::set<std::string>>& get_schemas() {
-    static auto* ptr = new std::map<std::string, std::set<std::string>>();
-    return *ptr;
-}
+using binding_contexts = std::map<std::string, std::vector<binding_rule>>;
+using binding_catalogs = std::map<std::string, std::set<std::string>>;
 
 static void
-ensure_schema_loaded(const std::string& ctx_name)
+require_binding(bool valid, const std::string &message)
 {
-    if (get_schemas().find(ctx_name) != get_schemas().end()) {
-        return;
-    }
-
-    auto it = get_schema_paths().find(ctx_name);
-    if (it == get_schema_paths().end()) {
-        return;
-    }
-
-    std::ifstream file(it->second);
-    if (!file.is_open()) {
-        bu_log("ensure_schema_loaded: Failed to open schema %s\n", it->second.c_str());
-        return;
-    }
-
-    json j;
-    try {
-        file >> j;
-    } catch (const json::parse_error& e) {
-        bu_log("ensure_schema_loaded: JSON parse error in schema %s: %s\n", it->second.c_str(), e.what());
-        return;
-    }
-
-    std::set<std::string> valid_actions;
-    if (j.contains("actions") && j["actions"].is_object()) {
-        for (auto el = j["actions"].begin(); el != j["actions"].end(); ++el) {
-            valid_actions.insert(el.key());
-        }
-    }
-    get_schemas()[ctx_name] = valid_actions;
+    if (!valid)
+	throw std::runtime_error(message);
 }
 
-/* W3C Key validation placeholder. A full implementation would check against
- * an exhaustive list of W3C standard keys (e.g., "Escape", "ArrowUp").
- * For demonstration, we'll just implement a simple sanity check.
- */
-static int
-validate_w3c_key(const std::string& key)
+static binding_json
+read_binding_document(const char *path)
 {
-    /* Example: Reject completely upper-case strings that might be native C macros */
-    if (key.length() > 1 && key == "RETURN") return 0;
-    if (key.length() > 1 && key == "SPACE") return 0;
-
-    return 1;
+    require_binding(path && path[0], "missing configuration path");
+    std::ifstream file(path);
+    require_binding(file.is_open(), std::string("cannot open ") + path);
+    binding_json document;
+    file >> document;
+    require_binding(!file.bad(), std::string("cannot read ") + path);
+    return document;
 }
 
-/* W3C Button validation. Values 0, 1, 2, 3, 4 are standard. */
-static int
-validate_w3c_button(int button)
+static enum bu_binding_event_type
+binding_event_type(const std::string &name)
 {
-    return (button >= 0 && button <= 4);
+    static const std::array<const char *, BU_BINDING_MOUSE_WHEEL + 1> names = {
+	"", "key-press", "key-release", "mouse-press", "mouse-release",
+	"mouse-move", "mouse-wheel"
+    };
+    for (size_t i = 1; i < names.size(); ++i) {
+	if (name == names[i])
+	    return static_cast<enum bu_binding_event_type>(i);
+    }
+    throw std::runtime_error("unknown event type: " + name);
 }
 
+static unsigned int
+binding_modifier(const std::string &name)
+{
+    if (name == "Shift") return BU_BINDING_MOD_SHIFT;
+    if (name == "Control") return BU_BINDING_MOD_CONTROL;
+    if (name == "Alt") return BU_BINDING_MOD_ALT;
+    if (name == "Meta") return BU_BINDING_MOD_META;
+    throw std::runtime_error("unknown modifier: " + name);
+}
+
+static binding_contexts
+parse_binding_document(const binding_json &document, const binding_catalogs &catalogs)
+{
+    require_binding(document.is_object(), "configuration must be an object");
+    if (document.contains("version"))
+	require_binding(document["version"].is_number_integer() && document["version"] == binding_format_version,
+	    "unsupported binding format version");
+    require_binding(document.contains("contexts") && document["contexts"].is_object(), "missing contexts object");
+    binding_contexts contexts;
+    for (const auto &context : document["contexts"].items()) {
+	require_binding(!context.key().empty(), "empty context name");
+	const auto &value = context.value();
+	require_binding(value.is_object() && value.contains("bindings") && value["bindings"].is_array(),
+	    "context " + context.key() + " needs a bindings array");
+	auto &rules = contexts[context.key()];
+	for (const auto &entry : value["bindings"]) {
+	    require_binding(entry.is_object() && entry.contains("match") && entry["match"].is_object() &&
+		entry.contains("action"), "binding needs a match object and action");
+	    binding_rule rule;
+	    const auto &match = entry["match"];
+	    require_binding(match.contains("type") && match["type"].is_string(), "match needs an event type");
+	    rule.type = binding_event_type(match["type"].get<std::string>());
+	    for (const auto &field : match.items())
+		require_binding(field.key() == "type" || field.key() == "key" || field.key() == "button" ||
+		    field.key() == "modifiers", "unknown match field: " + field.key());
+	    if (match.contains("key")) {
+		require_binding(match["key"].is_string(), "key must be a string");
+		rule.key = match["key"].get<std::string>();
+		require_binding(!rule.key.empty() && (rule.type == BU_BINDING_KEY_PRESS || rule.type == BU_BINDING_KEY_RELEASE),
+		    "key matches require a nonempty key and keyboard event");
+	    }
+	    if (match.contains("button")) {
+		require_binding(match["button"].is_number_integer() && match["button"] >= BU_BINDING_BUTTON_LEFT &&
+		    match["button"] <= BU_BINDING_BUTTON_FORWARD, "button must be a supported button integer");
+		require_binding(rule.type == BU_BINDING_MOUSE_PRESS || rule.type == BU_BINDING_MOUSE_RELEASE ||
+		    rule.type == BU_BINDING_MOUSE_MOVE, "button matches require a mouse button or motion event");
+		rule.button = match["button"].get<int>();
+	    }
+	    if (match.contains("modifiers")) {
+		require_binding(match["modifiers"].is_array(), "modifiers must be an array");
+		rule.exact_modifiers = true;
+		for (const auto &modifier : match["modifiers"]) {
+		    require_binding(modifier.is_string(), "modifier must be a string");
+		    unsigned int flag = binding_modifier(modifier.get<std::string>());
+		    require_binding(!(rule.modifiers & flag), "duplicate modifier");
+		    rule.modifiers |= flag;
+		}
+	    }
+	    require_binding(entry["action"].is_null() || entry["action"].is_string(), "action must be a string or null");
+	    if (!entry["action"].is_null()) {
+		rule.action = entry["action"].get<std::string>();
+		require_binding(!rule.action.empty(), "empty action name");
+		auto catalog = catalogs.find(context.key());
+		require_binding(catalog == catalogs.end() || catalog->second.count(rule.action),
+		    "unknown action in " + context.key() + ": " + rule.action);
+	    }
+	    rules.push_back(std::move(rule));
+	}
+    }
+    return contexts;
+}
+
+static const binding_rule *
+match_binding(const binding_contexts &contexts, const char *context, const struct bu_binding_event &event)
+{
+    auto found = contexts.find(context);
+    if (found == contexts.end())
+	return nullptr;
+    const binding_rule *best = nullptr;
+    for (const auto &rule : found->second) {
+	if (rule.type != event.type || (!rule.key.empty() && (!event.key || rule.key != event.key)) ||
+	    (rule.button != BU_BINDING_NO_BUTTON && rule.button != event.button) ||
+	    (rule.exact_modifiers && rule.modifiers != event.modifiers))
+	    continue;
+	if (!best || rule.specificity() > best->specificity())
+	    best = &rule;
+    }
+    return best;
+}
+
+} // namespace bu_binding_detail
 
 int
-bu_binding_load(const char *json_path)
+bu_binding_key_utf8(unsigned int scalar, char key[BU_BINDING_KEY_CAPACITY])
 {
-    if (!json_path) return -1;
-
-    std::ifstream file(json_path);
-    if (!file.is_open()) {
-        bu_log("bu_binding_load: Failed to open %s\n", json_path);
-        return -1;
-    }
-
-    std::stringstream buffer;
-    buffer << file.rdbuf();
-    return bu_binding_load_str(buffer.str().c_str());
-}
-
-int
-bu_binding_load_str(const char *json_string)
-{
-    if (!json_string) return -1;
-
-    json j;
-    try {
-        j = json::parse(json_string);
-    } catch (const json::parse_error& e) {
-        bu_log("bu_binding_load_str: JSON parse error: %s\n", e.what());
-        return -1;
-    }
-
-    if (!j.contains("contexts") || !j["contexts"].is_object()) {
-        bu_log("bu_binding_load_str: Invalid JSON structure (missing 'contexts' object)\n");
-        return -1;
-    }
-
-    for (auto it = j["contexts"].begin(); it != j["contexts"].end(); ++it) {
-        std::string ctx_name = it.key();
-        const auto& ctx_obj = it.value();
-
-        if (!ctx_obj.contains("bindings") || !ctx_obj["bindings"].is_array()) {
-            continue;
-        }
-
-        std::vector<BindingDef> defs;
-
-        ensure_schema_loaded(ctx_name);
-        bool has_schema = (get_schemas().find(ctx_name) != get_schemas().end());
-
-        for (const auto& binding : ctx_obj["bindings"]) {
-            if (!binding.contains("match") || !binding.contains("action")) {
-                bu_log("bu_binding_load_str: Binding missing 'match' or 'action' in context %s. Skipping.\n", ctx_name.c_str());
-                continue;
-            }
-
-            const json& match = binding["match"];
-            std::string action = binding["action"].get<std::string>();
-
-            /* Phase 1 Validation: Check W3C standard compliance */
-            int is_valid = 1;
-            if (match.contains(BU_BINDING_ATTR_KEY)) {
-                if (!match[BU_BINDING_ATTR_KEY].is_string() || !validate_w3c_key(match[BU_BINDING_ATTR_KEY].get<std::string>())) {
-                    bu_log("bu_binding_load_str: Invalid W3C key '%s' in context %s. Binding rejected.\n",
-                           match[BU_BINDING_ATTR_KEY].dump().c_str(), ctx_name.c_str());
-                    is_valid = 0;
-                }
-            }
-            if (match.contains(BU_BINDING_ATTR_BUTTON)) {
-                if (!match[BU_BINDING_ATTR_BUTTON].is_number_integer() || !validate_w3c_button(match[BU_BINDING_ATTR_BUTTON].get<int>())) {
-                    bu_log("bu_binding_load_str: Invalid W3C button '%s' in context %s. Binding rejected.\n",
-                           match[BU_BINDING_ATTR_BUTTON].dump().c_str(), ctx_name.c_str());
-                    is_valid = 0;
-                }
-            }
-
-            if (!is_valid) continue;
-
-            /* Phase 2 Validation: Schema constraints */
-            if (has_schema) {
-                if (get_schemas()[ctx_name].find(action) == get_schemas()[ctx_name].end()) {
-                    bu_log("bu_binding_load_str: Binding for action '%s' rejected by schema for context '%s'.\n",
-                           action.c_str(), ctx_name.c_str());
-                    continue;
-                }
-            }
-
-            BindingDef def;
-            def.match = match;
-            def.action = action;
-            get_contexts()[ctx_name].insert(get_contexts()[ctx_name].begin(), def);
-        }
-    }
-
-    return 0;
-}
-
-void
-bu_binding_register_schema(const char *context, const char *json_path)
-{
-    if (!context || !json_path) return;
-    get_schema_paths()[std::string(context)] = std::string(json_path);
-}
-
-void
-bu_binding_schema_add_action(const char *context, const char *action_name, const char *UNUSED(description))
-{
-    if (!context || !action_name) return;
-    std::string ctx(context);
-    ensure_schema_loaded(ctx);
-    get_schemas()[ctx].insert(std::string(action_name));
-}
-
-void
-bu_binding_schema_remove_action(const char *context, const char *action_name)
-{
-    if (!context || !action_name) return;
-    std::string ctx(context);
-    ensure_schema_loaded(ctx);
-    get_schemas()[ctx].erase(std::string(action_name));
-}
-
-void
-bu_binding_register_action(const char *action_name, bu_action_func_t func, void *client_data)
-{
-    if (!action_name || !func) return;
-
-    ActionCallback cb;
-    cb.func = func;
-    cb.client_data = client_data;
-
-    get_action_registry()[std::string(action_name)] = cb;
-}
-
-/* Helper to check if the json 'event' contains all the key-value pairs required by 'match' */
-static int
-is_match(const json& match, const json& event)
-{
-    for (auto it = match.begin(); it != match.end(); ++it) {
-        if (!event.contains(it.key())) {
-            return 0;
-        }
-
-        /* If it's an array (like modifiers), we need to ensure all elements in 'match' exist in 'event' */
-        if (it.value().is_array()) {
-            if (!event[it.key()].is_array()) return 0;
-
-            for (const auto& req_mod : it.value()) {
-                int found = 0;
-                for (const auto& ev_mod : event[it.key()]) {
-                    if (ev_mod == req_mod) {
-                        found = 1;
-                        break;
-                    }
-                }
-                if (!found) return 0;
-            }
-        }
-        /* Otherwise, simple equality */
-        else if (event[it.key()] != it.value()) {
-            return 0;
-        }
+    using namespace bu_binding_detail;
+    if (!key)
+	return 0;
+    if (scalar < ' ' || (scalar >= 0x7f && scalar <= 0x9f) || scalar > binding_unicode_max ||
+	(scalar >= binding_utf16_high_first && scalar <= binding_utf16_surrogate_last))
+	return 0;
+    if (scalar >= 'a' && scalar <= 'z')
+	scalar = scalar - 'a' + 'A';
+    if (scalar <= 0x7f) {
+	key[0] = (char)scalar;
+	key[1] = '\0';
+    } else if (scalar <= 0x7ff) {
+	key[0] = (char)(0xc0 | (scalar >> 6));
+	key[1] = (char)(0x80 | (scalar & 0x3f));
+	key[2] = '\0';
+    } else if (scalar <= 0xffff) {
+	key[0] = (char)(0xe0 | (scalar >> 12));
+	key[1] = (char)(0x80 | ((scalar >> 6) & 0x3f));
+	key[2] = (char)(0x80 | (scalar & 0x3f));
+	key[3] = '\0';
+    } else {
+	key[0] = (char)(0xf0 | (scalar >> 18));
+	key[1] = (char)(0x80 | ((scalar >> 12) & 0x3f));
+	key[2] = (char)(0x80 | ((scalar >> 6) & 0x3f));
+	key[3] = (char)(0x80 | (scalar & 0x3f));
+	key[4] = '\0';
     }
     return 1;
 }
 
-
 int
-bu_binding_process_event(const char *context, const char *event_json, void *event_data)
+bu_binding_key_utf16(unsigned int *pending_high, unsigned int unit, char key[BU_BINDING_KEY_CAPACITY])
 {
-    if (!context || !event_json) return 0;
-
-    std::string ctx_name(context);
-    auto it = get_contexts().find(ctx_name);
-    if (it == get_contexts().end()) {
-        return 0; /* Context not found */
+    using namespace bu_binding_detail;
+    if (!pending_high || !key)
+	return 0;
+    unsigned int high = *pending_high;
+    *pending_high = 0;
+    if (unit >= binding_utf16_high_first && unit < binding_utf16_low_first) {
+	*pending_high = unit;
+	return 0;
     }
-
-    const char *json_str = event_json;
-
-    json event_json_obj;
-    try {
-        event_json_obj = json::parse(json_str);
-    } catch (const json::parse_error& e) {
-        bu_log("bu_binding_process_event: Invalid event JSON: %s\n", e.what());
-        return 0;
+    if (unit >= binding_utf16_low_first && unit <= binding_utf16_surrogate_last) {
+	if (high < binding_utf16_high_first || high >= binding_utf16_low_first)
+	    return 0;
+	return bu_binding_key_utf8(binding_utf16_pair_base + ((high - binding_utf16_high_first) << binding_utf16_payload_bits) +
+	    unit - binding_utf16_low_first, key);
     }
-
-    if (!event_json_obj.is_object()) {
-        return 0;
-    }
-
-    for (const auto& def : it->second) {
-        if (is_match(def.match, event_json_obj)) {
-            /* Match found */
-            auto reg_it = get_action_registry().find(def.action);
-            if (reg_it != get_action_registry().end()) {
-                reg_it->second.func(event_json, reg_it->second.client_data, event_data);
-                return 1;
-            } else {
-                /* We have a binding, but no callback registered for this action */
-                bu_log("Warning: Event mapped to action '%s', but no callback is registered.\n", def.action.c_str());
-                return 1; /* Still mark as handled since it matched a binding */
-            }
-        }
-    }
-
-    return 0; /* Unhandled */
+    return unit <= 0xffff ? bu_binding_key_utf8(unit, key) : 0;
 }
 
-extern "C" int
-bu_binding_action_is_bound(const char *context, const char *action_name)
+struct bu_binding_set {
+    std::mutex mutex;
+    bu_binding_detail::binding_catalogs catalogs;
+    std::array<bu_binding_detail::binding_contexts, BU_BINDING_USER + 1> layers;
+};
+
+struct bu_binding_set *
+bu_binding_create(void)
 {
-    if (!context || !action_name) return 0;
-
-    std::string ctx(context);
-    std::string act(action_name);
-
-    auto it = get_contexts().find(ctx);
-    if (it == get_contexts().end()) return 0;
-
-    for (const auto& def : it->second) {
-        if (def.action == act) {
-            return 1;
-        }
+    try {
+	return new bu_binding_set;
+    } catch (const std::exception &error) {
+	bu_log("bu_binding_create: %s\n", error.what());
+	return nullptr;
     }
+}
+
+void
+bu_binding_free(struct bu_binding_set *bindings)
+{
+    delete bindings;
+}
+
+int
+bu_binding_set_schema(struct bu_binding_set *bindings, const char *context, const char *path)
+{
+    if (!bindings || !context || !context[0])
+	return -1;
+    try {
+	const auto document = bu_binding_detail::read_binding_document(path);
+	bu_binding_detail::require_binding(document.is_object() && document.contains("actions") && document["actions"].is_object(),
+	    "catalog needs an actions object");
+	std::set<std::string> actions;
+	for (const auto &action : document["actions"].items()) {
+	    bu_binding_detail::require_binding(!action.key().empty() && action.value().is_string(), "invalid action catalog entry");
+	    actions.insert(action.key());
+	}
+	std::lock_guard<std::mutex> lock(bindings->mutex);
+	for (const auto &layer : bindings->layers)
+	    bu_binding_detail::require_binding(layer.find(context) == layer.end(), "load catalogs before installing context bindings");
+	bindings->catalogs[context] = std::move(actions);
+	return 0;
+    } catch (const std::exception &error) {
+	bu_log("bu_binding_set_schema: %s\n", error.what());
+	return -1;
+    }
+}
+
+static int
+install_binding_document(struct bu_binding_set *bindings, const bu_binding_detail::binding_json &document, enum bu_binding_layer layer)
+{
+    std::lock_guard<std::mutex> lock(bindings->mutex);
+    auto contexts = bu_binding_detail::parse_binding_document(document, bindings->catalogs);
+    bindings->layers[layer].swap(contexts);
     return 0;
 }
 
-/*
- * Local Variables:
- * mode: C++
- * tab-width: 8
- * indent-tabs-mode: t
- * c-file-style: "stroustrup"
- * End:
- * ex: shiftwidth=4 tabstop=8
- */
+int
+bu_binding_load(struct bu_binding_set *bindings, const char *path, enum bu_binding_layer layer)
+{
+    if (!bindings || (layer != BU_BINDING_DEFAULTS && layer != BU_BINDING_USER))
+	return -1;
+    try {
+	return install_binding_document(bindings, bu_binding_detail::read_binding_document(path), layer);
+    } catch (const std::exception &error) {
+	bu_log("bu_binding_load: %s\n", error.what());
+	return -1;
+    }
+}
+
+int
+bu_binding_load_str(struct bu_binding_set *bindings, const char *document, enum bu_binding_layer layer)
+{
+    if (!bindings || !document || (layer != BU_BINDING_DEFAULTS && layer != BU_BINDING_USER))
+	return -1;
+    try {
+	return install_binding_document(bindings, bu_binding_detail::binding_json::parse(document), layer);
+    } catch (const std::exception &error) {
+	bu_log("bu_binding_load_str: %s\n", error.what());
+	return -1;
+    }
+}
+
+int
+bu_binding_process_event(struct bu_binding_set *bindings, const char *context, const struct bu_binding_event *event,
+    const struct bu_binding_action *actions, void *event_data)
+{
+    if (!bindings || !context || !context[0] || !event || !actions || event->type <= BU_BINDING_EVENT_NONE ||
+	event->type > BU_BINDING_MOUSE_WHEEL || (event->modifiers & ~bu_binding_detail::binding_modifiers) ||
+	event->button < BU_BINDING_NO_BUTTON || event->button > BU_BINDING_BUTTON_FORWARD || !std::isfinite(event->wheel))
+	return -1;
+    try {
+	std::string action;
+	{
+	    std::lock_guard<std::mutex> lock(bindings->mutex);
+	    const bu_binding_detail::binding_rule *rule = bu_binding_detail::match_binding(bindings->layers[BU_BINDING_USER], context, *event);
+	    if (!rule)
+		rule = bu_binding_detail::match_binding(bindings->layers[BU_BINDING_DEFAULTS], context, *event);
+	    if (!rule)
+		return 0;
+	    action = rule->action;
+	}
+	if (action.empty())
+	    return 0;
+	for (const struct bu_binding_action *handler = actions; handler->name; ++handler) {
+	    if (handler->func && action == handler->name)
+		return handler->func(event, handler->data, event_data);
+	}
+	return 0;
+    } catch (const std::exception &error) {
+	bu_log("bu_binding_process_event: %s\n", error.what());
+	return -1;
+    } catch (...) {
+	bu_log("bu_binding_process_event: action threw an unknown exception\n");
+	return -1;
+    }
+}
+
+// Local Variables:
+// tab-width: 8
+// mode: C++
+// c-basic-offset: 4
+// indent-tabs-mode: t
+// c-file-style: "stroustrup"
+// End:
+// ex: shiftwidth=4 tabstop=8

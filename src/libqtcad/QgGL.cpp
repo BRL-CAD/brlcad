@@ -32,6 +32,7 @@ extern "C" {
 #include "bu/malloc.h"
 }
 #include "bindings.h"
+#include "canvas.h"
 #include "qtcad/QgGL.h"
 
 // FROM MGED
@@ -75,12 +76,16 @@ QgGL::QgGL(QWidget *parent, struct fb *fbp)
 
 QgGL::~QgGL()
 {
-    if (dmp)
-	dm_close(dmp);
+    qtcad_set_canvas_view(this, nullptr);
     if (ifp && !fb_get_standalone(ifp)) {
 	fb_close_existing(ifp);
     }
-    BU_PUT(local_v, struct bv);
+    if (dmp)
+	dm_close(dmp);
+    /* Shared view settings belong to the model, not this canvas. */
+    local_v->gv_s = &local_v->gv_ls;
+    bv_free(local_v);
+    BU_PUT(local_v, struct bview);
 }
 
 
@@ -184,128 +189,154 @@ void QgGL::need_update()
     update();
 }
 
-void QgGL::keyPressEvent(QKeyEvent *k) {
-
-    if (!dmp || !v || !current || !use_default_keybindings) {
-	QOpenGLWidget::keyPressEvent(k);
-	return;
-    }
-
-    // Let bv know what the current view width and height are, in
-    // case the dx/dy mouse translations need that information
-    v->gv_width = width();
-    v->gv_height = height();
-
-    if (CADkeyPressEvent(v, x_prev, y_prev, k)) {
-	dm_set_dirty(dmp, 1);
-	update();
-	emit changed();
-    }
-
-    QOpenGLWidget::keyPressEvent(k);
-}
-
-void QgGL::mousePressEvent(QMouseEvent *e) {
-
-    if (!dmp || !v || !current || !use_default_mousebindings) {
-	QOpenGLWidget::mousePressEvent(e);
-	return;
-    }
-
-    // Let bv know what the current view width and height are, in
-    // case the dx/dy mouse translations need that information
-    v->gv_width = width();
-    v->gv_height = height();
-
-    if (CADmousePressEvent(v, x_prev, y_prev, e)) {
-	dm_set_dirty(dmp, 1);
-	update();
-	emit changed();
-    }
-
-#if QT_VERSION < QT_VERSION_CHECK(6, 0, 0)
-    x_press_pos = (double)e->x();
-    y_press_pos = (double)e->y();
-#else
-    x_press_pos = e->position().x();
-    y_press_pos = e->position().y();
-#endif
-    //bu_log("X,Y: %g, %g\n", x_press_pos, y_press_pos);
-
-    QOpenGLWidget::mousePressEvent(e);
-}
-
-void QgGL::mouseReleaseEvent(QMouseEvent *e) {
-
-    if (!v) {
-	QOpenGLWidget::mouseReleaseEvent(e);
-	return;
-    }
-
-    // To avoid an abrupt jump in scene motion the next time movement is
-    // started with the mouse, after we release we return to the default state.
+void
+QgGL::cancelInteraction()
+{
     x_prev = -INT_MAX;
     y_prev = -INT_MAX;
-
-    if (CADmouseReleaseEvent(v, x_press_pos, y_press_pos, x_prev, y_prev, e, lmouse_mode)) {
-       dm_set_dirty(dmp, 1);
-       update();
-       emit changed();
-    }
-
-    QOpenGLWidget::mouseReleaseEvent(e);
+    x_press_pos = -INT_MAX;
+    y_press_pos = -INT_MAX;
+    mouse_dragged = false;
 }
 
-void QgGL::mouseMoveEvent(QMouseEvent *e)
+bool
+QgGL::event(QEvent *native)
 {
-    if (!dmp || !v || !current || !use_default_mousebindings) {
-	QOpenGLWidget::mouseMoveEvent(e);
-	return;
+    switch (native->type()) {
+	case QEvent::FocusOut:
+	case QEvent::WindowDeactivate:
+	case QEvent::Hide:
+	case QEvent::UngrabMouse:
+	    cancelInteraction();
+	    break;
+	default:
+	    break;
     }
-
-    // Let bv know what the current view width and height are, in
-    // case the dx/dy mouse translations need that information
-    v->gv_width = width();
-    v->gv_height = height();
-
-    int mret = CADmouseMoveEvent(v, x_prev, y_prev, e, lmouse_mode);
-    if (mret > 0) {
-	dm_set_dirty(dmp, 1);
-	update();
-	emit changed();
-    }
-
-    // Current positions are the new previous positions
-#if QT_VERSION < QT_VERSION_CHECK(6, 0, 0)
-    x_prev = e->x();
-    y_prev = e->y();
-#else
-    x_prev = e->position().x();
-    y_prev = e->position().y();
-#endif
-
-    QOpenGLWidget::mouseMoveEvent(e);
+    return QOpenGLWidget::event(native);
 }
 
-void QgGL::wheelEvent(QWheelEvent *e) {
-
-    if (!dmp || !v || !current || !use_default_mousebindings) {
-	QOpenGLWidget::wheelEvent(e);
-	return;
+void
+QgGL::keyPressEvent(QKeyEvent *native)
+{
+    if (dmp && v && current && use_default_keybindings) {
+	v->gv_width = width();
+	v->gv_height = height();
+	if (CADkeyPressEvent(v, x_prev, y_prev, native)) {
+	    dm_set_dirty(dmp, 1);
+	    update();
+	    emit changed();
+	    native->accept();
+	    return;
+	}
     }
+    QOpenGLWidget::keyPressEvent(native);
+}
 
-    // Let bv know what the current view width and height are, in
-    // case the dx/dy mouse translations need that information
-    v->gv_width = width();
-    v->gv_height = height();
-
-    if (CADwheelEvent(v, e)) {
+void
+QgGL::keyReleaseEvent(QKeyEvent *native)
+{
+    if (dmp && v && current && use_default_keybindings && CADkeyReleaseEvent(v, native)) {
 	dm_set_dirty(dmp, 1);
 	update();
 	emit changed();
+	native->accept();
+	return;
     }
+    QOpenGLWidget::keyReleaseEvent(native);
+}
 
-    QOpenGLWidget::wheelEvent(e);
+void
+QgGL::mousePressEvent(QMouseEvent *native)
+{
+    if (dmp && v && current && use_default_mousebindings) {
+	v->gv_width = width();
+	v->gv_height = height();
+#if QT_VERSION < QT_VERSION_CHECK(6, 0, 0)
+	QPointF position = native->localPos();
+#else
+	QPointF position = native->position();
+#endif
+	x_press_pos = position.x();
+	y_press_pos = position.y();
+	mouse_dragged = false;
+	x_prev = static_cast<int>(position.x());
+	y_prev = static_cast<int>(position.y());
+	if (CADmousePressEvent(v, x_prev, y_prev, native)) {
+	    dm_set_dirty(dmp, 1);
+	    update();
+	    emit changed();
+	    native->accept();
+	    return;
+	}
+    }
+    QOpenGLWidget::mousePressEvent(native);
+}
+
+void
+QgGL::mouseReleaseEvent(QMouseEvent *native)
+{
+    int handled = 0;
+    if (dmp && v && current && use_default_mousebindings) {
+	bool is_click = !mouse_dragged && CADmouseIsClick(x_press_pos, y_press_pos, native);
+	handled = CADmouseReleaseEvent(v, is_click, native, lmouse_mode);
+    }
+    if (native->buttons() == Qt::NoButton)
+	cancelInteraction();
+    if (handled) {
+	dm_set_dirty(dmp, 1);
+	update();
+	emit changed();
+	native->accept();
+	return;
+    }
+    QOpenGLWidget::mouseReleaseEvent(native);
+}
+
+void
+QgGL::mouseMoveEvent(QMouseEvent *native)
+{
+    if (dmp && v && current && use_default_mousebindings) {
+	v->gv_width = width();
+	v->gv_height = height();
+	if (x_prev == -INT_MAX) {
+	    QOpenGLWidget::mouseMoveEvent(native);
+	    return;
+	}
+	mouse_dragged = mouse_dragged || !CADmouseIsClick(x_press_pos, y_press_pos, native);
+	int handled = CADmouseMoveEvent(v, x_prev, y_prev, native, lmouse_mode);
+#if QT_VERSION < QT_VERSION_CHECK(6, 0, 0)
+	QPointF position = native->localPos();
+#else
+	QPointF position = native->position();
+#endif
+	x_prev = static_cast<int>(position.x());
+	y_prev = static_cast<int>(position.y());
+	if (handled) {
+	    dm_set_dirty(dmp, 1);
+	    update();
+	    emit changed();
+	    native->accept();
+	    return;
+	}
+    }
+    QOpenGLWidget::mouseMoveEvent(native);
+}
+
+void
+QgGL::wheelEvent(QWheelEvent *native)
+{
+    if (dmp && v && current && use_default_mousebindings) {
+	v->gv_width = width();
+	v->gv_height = height();
+	if (CADwheelEvent(v, native)) {
+	    dm_set_dirty(dmp, 1);
+	    update();
+	    emit changed();
+	    native->accept();
+	    return;
+	}
+    }
+    QOpenGLWidget::wheelEvent(native);
 }
 
 void QgGL::stash_hashes()
@@ -407,6 +438,7 @@ QgGL::enableDefaultMouseBindings()
 void
 QgGL::disableDefaultMouseBindings()
 {
+    cancelInteraction();
     use_default_mousebindings = false;
 }
 

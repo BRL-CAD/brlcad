@@ -33,6 +33,7 @@
 #include "common.h"
 
 #include "vmath.h"
+#include "bu/binding.h"
 #include "bu/log.h"
 #include "bu/vls.h"
 #include "bn.h"
@@ -80,6 +81,13 @@ struct dm_hook_data {
     void(*dm_hook)(const struct bu_structparse *, const char *, void *, const char *, void *);
     void *dmh_data;
 };
+
+/** Borrow the library's input configuration.  Defaults and catalogs are loaded
+ * once on first access.  User loads affect all views sharing this configuration;
+ * handlers are always supplied by the receiving target.  Do not free the result.
+ * Returns NULL if installed defaults cannot be loaded.
+ */
+DM_EXPORT extern struct bu_binding_set *dm_binding_set(void);
 
 DM_EXPORT extern struct dm dm_null;
 

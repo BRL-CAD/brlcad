@@ -14,7 +14,7 @@
             "type": "key-press",
             "key": "Escape"
           },
-          "action": "fb_invalid_action"
+          "action": "fb_close_window"
         }
       ]
     }

@@ -31,9 +31,13 @@
 
 int CADkeyPressEvent(struct bview *v, int x_prev, int y_prev, QKeyEvent *k);
 
+int CADkeyReleaseEvent(struct bview *v, QKeyEvent *event);
+
 int CADmousePressEvent(struct bview *v, int x_prev, int y_prev, QMouseEvent *e);
 
-int CADmouseReleaseEvent(struct bview *v, double x_press, double y_press, int x_prev, int y_prev, QMouseEvent *e, int mode);
+bool CADmouseIsClick(double x_press, double y_press, const QMouseEvent *e);
+
+int CADmouseReleaseEvent(struct bview *v, bool is_click, QMouseEvent *e, int mode);
 
 int CADmouseMoveEvent(struct bview *v, int x_prev, int y_prev, QMouseEvent *e, int mode);
 

@@ -223,6 +223,7 @@ set(
   libdm_ignore_files
   CMakeLists.txt
   README
+  README.bindings
   TODO
   dm-gl.c
   fb-gl.cpp
@@ -233,6 +234,7 @@ set(
   if_TEMPLATE.c
   null/dm-Null.h
   include/backends.h
+  include/bindings_x11.h
   include/fb_window.h
   include/private.h
   include/calltable.h

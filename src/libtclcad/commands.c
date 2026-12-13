@@ -91,6 +91,9 @@ ged_objects(Tcl_Interp *interp, int *created)
 {
     return tclcad_interp_objects(interp, TCLCAD_GED_ASSOC_KEY, "GED", created);
 }
+static int tclcad_load_bindings_cmd(ClientData, Tcl_Interp *, int, const char *[]);
+static int tclcad_dispatch_event_cmd(ClientData, Tcl_Interp *, int, const char *[]);
+
 static int to_base2local(struct ged *gedp,
 	int argc,
 	const char *argv[],
@@ -979,6 +982,9 @@ Ged_Init(Tcl_Interp *interp)
 
     (void)Tcl_CreateCommand(interp, (const char *)"dm_list", dm_list_tcl,
 	    (ClientData)NULL, (Tcl_CmdDeleteProc *)NULL);
+
+    (void)Tcl_CreateCommand(interp, "tclcad_dispatch_event", tclcad_dispatch_event_cmd, NULL, NULL);
+    (void)Tcl_CreateCommand(interp, "tclcad_load_bindings", tclcad_load_bindings_cmd, NULL, NULL);
 
     return TCL_OK;
 }
@@ -2828,212 +2834,332 @@ to_data_vZ(struct ged *gedp,
 }
 
 
-static void tclcad_action_eval_aet(const struct bu_vls *ev, void *reg, void *event_data) {
-    struct bview *gdvp = (struct bview *)event_data;
-    const char *aet_args = (const char *)reg;
-    struct bu_vls cmd = BU_VLS_INIT_ZERO;
-    bu_vls_printf(&cmd, "%s aet %s %s", bu_vls_cstr(&current_top->to_gedp->go_name), bu_vls_cstr(&gdvp->gv_name), aet_args);
-    Tcl_Eval(current_top->to_interp, bu_vls_cstr(&cmd));
-    bu_vls_free(&cmd);
+struct tclcad_binding_target {
+    struct tclcad_obj *object;
+    struct bview *view;
+    int is_click;
+};
+
+static int
+tclcad_binding_eval(struct tclcad_binding_target *target, const char *command, int argc, Tcl_Obj *const argv[])
+{
+    Tcl_Obj *call = Tcl_NewListObj(0, NULL);
+    Tcl_IncrRefCount(call);
+    Tcl_ListObjAppendElement(target->object->to_interp, call,
+	Tcl_NewStringObj(bu_vls_cstr(&target->object->to_gedp->go_name), -1));
+    Tcl_ListObjAppendElement(target->object->to_interp, call, Tcl_NewStringObj(command, -1));
+    Tcl_ListObjAppendElement(target->object->to_interp, call, Tcl_NewStringObj(bu_vls_cstr(&target->view->gv_name), -1));
+    for (int i = 0; i < argc; ++i)
+	Tcl_ListObjAppendElement(target->object->to_interp, call, argv[i]);
+    int status = Tcl_EvalObjEx(target->object->to_interp, call, TCL_EVAL_DIRECT);
+    Tcl_DecrRefCount(call);
+    return status == TCL_OK ? 1 : -1;
 }
 
-static void tclcad_action_mouse_drag(const struct bu_vls *ev, void *reg, void *event_data) {
-    struct bview *gdvp = (struct bview *)event_data;
-    const char *cmd_name = (const char *)reg;
-    int cx = gdvp->gv_prevMouseX;
-    int cy = gdvp->gv_prevMouseY;
-    char *p;
-    if ((p = strstr(bu_vls_cstr(ev), "\"cx\":"))) sscanf(p + 5, "%d", &cx);
-    if ((p = strstr(bu_vls_cstr(ev), "\"cy\":"))) sscanf(p + 5, "%d", &cy);
-
-    struct bu_vls cmd = BU_VLS_INIT_ZERO;
-    bu_vls_printf(&cmd, "%s %s %s %d %d", bu_vls_cstr(&current_top->to_gedp->go_name), cmd_name, bu_vls_cstr(&gdvp->gv_name), cx, cy);
-    Tcl_Eval(current_top->to_interp, bu_vls_cstr(&cmd));
-    bu_vls_free(&cmd);
+static int
+tclcad_action_aet(const struct bu_binding_event *UNUSED(event), const void *preset, void *data)
+{
+    struct tclcad_binding_target *target = (struct tclcad_binding_target *)data;
+    bn_decode_vect(target->view->gv_aet, (const char *)preset);
+    bv_mat_aet(target->view);
+    bv_update(target->view);
+    return tclcad_binding_eval(target, "refresh", 0, NULL);
 }
 
-static void tclcad_action_wheel_scale(const struct bu_vls *ev, void *reg, void *event_data) {
-    struct bview *gdvp = (struct bview *)event_data;
-    int delta = 0;
-    char *p;
-    if ((p = strstr(bu_vls_cstr(ev), "\"delta\":"))) sscanf(p + 8, "%d", &delta);
-    const char *sf = (delta > 0) ? "1.1" : "0.9";
-    struct bu_vls cmd = BU_VLS_INIT_ZERO;
-    bu_vls_printf(&cmd, "%s zoom %s %s", bu_vls_cstr(&current_top->to_gedp->go_name), bu_vls_cstr(&gdvp->gv_name), sf);
-    Tcl_Eval(current_top->to_interp, bu_vls_cstr(&cmd));
-    bu_vls_free(&cmd);
+static int
+tclcad_action_drag(const struct bu_binding_event *event, const void *command, void *data)
+{
+    struct tclcad_binding_target *target = (struct tclcad_binding_target *)data;
+    Tcl_Obj *args[] = {Tcl_NewIntObj(event->x), Tcl_NewIntObj(event->y)};
+    return tclcad_binding_eval(target, (const char *)command, (int)(sizeof(args)/sizeof(args[0])), args);
 }
 
-static void tclcad_action_mouse_click(const struct bu_vls *ev, void *reg, void *event_data) {
-    struct bview *gdvp = (struct bview *)event_data;
-    const char *cmd_format = (const char *)reg;
-    int cx = gdvp->gv_prevMouseX;
-    int cy = gdvp->gv_prevMouseY;
-    char *p;
-    if ((p = strstr(bu_vls_cstr(ev), "\"cx\":"))) sscanf(p + 5, "%d", &cx);
-    if ((p = strstr(bu_vls_cstr(ev), "\"cy\":"))) sscanf(p + 5, "%d", &cy);
-
-    struct bu_vls cmd = BU_VLS_INIT_ZERO;
-    bu_vls_printf(&cmd, cmd_format, bu_vls_cstr(&current_top->to_gedp->go_name), bu_vls_cstr(&gdvp->gv_name), cx, cy);
-    Tcl_Eval(current_top->to_interp, bu_vls_cstr(&cmd));
-    bu_vls_free(&cmd);
+static int
+tclcad_action_zoom(const struct bu_binding_event *event, const void *factor, void *data)
+{
+    struct tclcad_binding_target *target = (struct tclcad_binding_target *)data;
+    if (!target->is_click)
+	return 0;
+    int changed = factor ? bv_view_zoom(target->view, *(const double *)factor) :
+	bv_view_zoom_steps(target->view, event->wheel);
+    return changed > 0 ? tclcad_binding_eval(target, "refresh", 0, NULL) : changed;
 }
 
-static int bindings_loaded_mged = 0;
+static int
+tclcad_action_center(const struct bu_binding_event *event, const void *UNUSED(registered_data), void *data)
+{
+    struct tclcad_binding_target *target = (struct tclcad_binding_target *)data;
+    if (!target->is_click)
+	return 0;
+    point_t keypoint = VINIT_ZERO;
+    if (!bv_adjust(target->view, event->x, event->y, keypoint, 0, BV_CENTER))
+	return 0;
+    return tclcad_binding_eval(target, "refresh", 0, NULL);
+}
 
-static int tclcad_load_bindings_cmd(ClientData clientData, Tcl_Interp *interp, int argc, const char *argv[]) {
-    if (argc < 2) {
-        Tcl_AppendResult(interp, "wrong # args: should be \"", argv[0], " <json_path>\"", NULL);
-        return TCL_ERROR;
+static int
+tclcad_action_toggle(const struct bu_binding_event *UNUSED(event), const void *axis, void *data)
+{
+    struct tclcad_binding_target *target = (struct tclcad_binding_target *)data;
+    int *draw = NULL;
+    const char *name = (const char *)axis;
+    if (BU_STR_EQUAL(name, "adc")) draw = &target->view->gv_s->gv_adc.draw;
+    if (BU_STR_EQUAL(name, "model")) draw = &target->view->gv_s->gv_model_axes.draw;
+    if (BU_STR_EQUAL(name, "view")) draw = &target->view->gv_s->gv_view_axes.draw;
+    if (!draw)
+	return 0;
+    *draw = !*draw;
+    return tclcad_binding_eval(target, "refresh", 0, NULL);
+}
+
+static int
+tclcad_action_begin(const struct bu_binding_event *UNUSED(event), const void *UNUSED(registered_data), void *UNUSED(data))
+{
+    return 1;
+}
+
+static const struct bu_binding_action *
+tclcad_binding_actions(void)
+{
+    static const double activate_scale = 0.5;
+    static const double zoom_in_scale = 2.0;
+    static const struct bu_binding_action actions[] = {
+	{"view_2", tclcad_action_aet, "35 -25 0"},
+	{"view_3", tclcad_action_aet, "35 25 0"},
+	{"view_4", tclcad_action_aet, "45 45 0"},
+	{"view_5", tclcad_action_aet, "145 25 0"},
+	{"view_6", tclcad_action_aet, "215 25 0"},
+	{"view_7", tclcad_action_aet, "325 25 0"},
+	{"view_front", tclcad_action_aet, "0 0 0"},
+	{"view_top", tclcad_action_aet, "270 90 0"},
+	{"view_bottom", tclcad_action_aet, "270 -90 0"},
+	{"view_left", tclcad_action_aet, "90 0 0"},
+	{"view_rear", tclcad_action_aet, "180 0 0"},
+	{"view_right", tclcad_action_aet, "270 0 0"},
+	{"view_toggle_adc", tclcad_action_toggle, "adc"},
+	{"view_toggle_model_axes", tclcad_action_toggle, "model"},
+	{"view_toggle_view_axes", tclcad_action_toggle, "view"},
+	{"view_begin_drag", tclcad_action_begin, NULL},
+	{"view_activate", tclcad_action_zoom, &activate_scale},
+	{"view_zoom_in", tclcad_action_zoom, &zoom_in_scale},
+	{"view_center_at", tclcad_action_center, NULL},
+	{"view_rotate", tclcad_action_drag, "mouse_rot"},
+	{"view_translate", tclcad_action_drag, "mouse_trans"},
+	{"view_scale", tclcad_action_drag, "mouse_scale"},
+	{"view_adjust", tclcad_action_drag, "mouse_scale"},
+	{"view_zoom", tclcad_action_zoom, NULL},
+	{NULL, NULL, NULL}
+    };
+    return actions;
+}
+
+static int
+tclcad_load_bindings_cmd(ClientData UNUSED(clientData), Tcl_Interp *interp, int argc, const char *argv[])
+{
+    if (argc != 2) {
+	Tcl_AppendResult(interp, "Usage: ", argv[0], " path", NULL);
+	return TCL_ERROR;
     }
-
-    char *path = (char *)bu_dir(NULL, 0, BU_DIR_DATA, argv[1], NULL);
-    if (!path) {
-        Tcl_AppendResult(interp, "Failed to resolve path: ", argv[1], NULL);
-        return TCL_ERROR;
+    if (bu_binding_load(dm_binding_set(), argv[1], BU_BINDING_USER) < 0) {
+	Tcl_AppendResult(interp, "Failed to load bindings from: ", argv[1], NULL);
+	return TCL_ERROR;
     }
-
-    if (bu_binding_load(path) < 0) {
-        bu_free(path, "path");
-        Tcl_AppendResult(interp, "Failed to load bindings from: ", argv[1], NULL);
-        return TCL_ERROR;
-    }
-    bu_free(path, "path");
-
-    /* Validate that application provided required bindings */
-    if (!bu_binding_action_is_bound("dm", "view_mouse_drag_rotate") ||
-        !bu_binding_action_is_bound("dm", "view_mouse_drag_translate") ||
-        !bu_binding_action_is_bound("dm", "view_mouse_drag_scale")) {
-        Tcl_AppendResult(interp, "Validation Failed: The provided bindings do not map inputs for view_mouse_drag_rotate/translate/scale. These are required standard actions.", NULL);
-        return TCL_ERROR;
-    }
-
     return TCL_OK;
 }
 
-static int tclcad_dispatch_event_cmd(ClientData clientData, Tcl_Interp *interp, int argc, const char *argv[]) {
-    if (argc < 8) return TCL_OK;
-    struct tclcad_obj *to = (struct tclcad_obj *)clientData;
-    struct bview *gdvp = bv_set_find_view(&to->to_gedp->ged_views, argv[2]);
-    if (!gdvp) return TCL_OK;
-
-    int x = atoi(argv[5]);
-    int y = atoi(argv[6]);
-    int state = atoi(argv[7]);
-
-    struct bu_vls ev = BU_VLS_INIT_ZERO;
-    bu_vls_printf(&ev, "{\"type\": \"%s\"", argv[3]);
-
-    if (!strcmp(argv[3], "key-press")) {
-        char key_str[16] = {0};
-        bu_strlcpy(key_str, argv[4], sizeof(key_str));
-        if (strlen(key_str) == 1 && key_str[0] >= 'a' && key_str[0] <= 'z') {
-            key_str[0] = key_str[0] - 'a' + 'A';
-        }
-        bu_vls_printf(&ev, ", \"key\": \"%s\"", key_str);
-    } else if (!strcmp(argv[3], "mouse-wheel")) {
-        int delta = (argc > 8) ? atoi(argv[8]) : 0;
-        int mdelta = -1 * delta / 120;
-        bu_vls_printf(&ev, ", \"delta\": %d", mdelta);
+static int
+tclcad_dispatch_event_cmd(ClientData UNUSED(clientData), Tcl_Interp *interp, int argc, const char *argv[])
+{
+    enum { OBJECT_ARG = 1, VIEW_ARG, TYPE_ARG, DETAIL_ARG, X_ARG, Y_ARG, STATE_ARG, EVENT_ARGC, WHEEL_ARG = EVENT_ARGC };
+    /* Tk's %s substitution uses the X modifier and button-mask values. */
+    enum { TK_SHIFT = 1, TK_CONTROL = 4, TK_ALT = 8, TK_META = 64,
+	TK_BUTTON_LEFT = 256, TK_BUTTON_MIDDLE = 512, TK_BUTTON_RIGHT = 1024,
+	TK_WHEEL_STEP = 120, CLICK_DISTANCE = 10, TK_WHEEL_UP = 4, TK_WHEEL_DOWN = 5, TK_BACK = 8, TK_FORWARD = 9 };
+    if (argc != EVENT_ARGC && argc != EVENT_ARGC + 1) {
+	Tcl_AppendResult(interp, "Usage: ", argv[0], " object view type detail x y state [delta]", NULL);
+	return TCL_ERROR;
+    }
+    struct tclcad_obj *object = NULL;
+    struct bu_list *objects = ged_objects(interp, NULL);
+    if (objects) {
+	struct tclcad_obj *candidate;
+	for (BU_LIST_FOR(candidate, tclcad_obj, objects)) {
+	    if (BU_STR_EQUAL(bu_vls_cstr(&candidate->to_gedp->go_name), argv[OBJECT_ARG])) {
+		object = candidate;
+		break;
+	    }
+	}
+    }
+    struct bview *view = object ? bv_set_find_view(&object->to_gedp->ged_views, argv[VIEW_ARG]) : NULL;
+    if (!view) {
+	Tcl_AppendResult(interp, "Unknown binding target: ", argv[OBJECT_ARG], " ", argv[VIEW_ARG], NULL);
+	return TCL_ERROR;
+    }
+    struct bu_binding_event event = BU_BINDING_EVENT_INIT;
+    int state;
+    if (Tcl_GetInt(interp, argv[X_ARG], &event.x) != TCL_OK ||
+	Tcl_GetInt(interp, argv[Y_ARG], &event.y) != TCL_OK ||
+	Tcl_GetInt(interp, argv[STATE_ARG], &state) != TCL_OK)
+	return TCL_ERROR;
+    event.modifiers = ((state & TK_SHIFT) ? BU_BINDING_MOD_SHIFT : 0) |
+	((state & TK_CONTROL) ? BU_BINDING_MOD_CONTROL : 0) |
+	((state & TK_ALT) ? BU_BINDING_MOD_ALT : 0) |
+	((state & TK_META) ? BU_BINDING_MOD_META : 0);
+    struct bu_vls key = BU_VLS_INIT_ZERO;
+    if (BU_STR_EQUAL(argv[TYPE_ARG], "key-press") || BU_STR_EQUAL(argv[TYPE_ARG], "key-release")) {
+	event.type = BU_STR_EQUAL(argv[TYPE_ARG], "key-press") ? BU_BINDING_KEY_PRESS : BU_BINDING_KEY_RELEASE;
+	const char *name = argv[DETAIL_ARG];
+	static const char *aliases[][2] = {
+	    {"Return", "Enter"}, {"KP_Enter", "Enter"}, {"Left", "ArrowLeft"},
+	    {"Right", "ArrowRight"}, {"Up", "ArrowUp"}, {"Down", "ArrowDown"},
+	    {"BackSpace", "Backspace"}, {"Prior", "PageUp"}, {"Next", "PageDown"}, {"space", " "}
+	};
+	for (size_t i = 0; i < sizeof(aliases)/sizeof(aliases[0]); ++i) {
+	    if (BU_STR_EQUAL(name, aliases[i][0])) {
+		name = aliases[i][1];
+		break;
+	    }
+	}
+	/* Tk's keysym names for punctuation and Unicode are not literal text. */
+	if (argc == EVENT_ARGC + 1 && (unsigned char)argv[WHEEL_ARG][0] >= ' ')
+	    name = argv[WHEEL_ARG];
+	bu_vls_strcpy(&key, name);
+	if (bu_vls_strlen(&key) == 1 && name[0] >= 'a' && name[0] <= 'z')
+	    bu_vls_addr(&key)[0] = name[0] - 'a' + 'A';
+	event.key = bu_vls_cstr(&key);
+    } else if (BU_STR_EQUAL(argv[TYPE_ARG], "mouse-wheel")) {
+	int delta;
+	if (argc != EVENT_ARGC + 1 || Tcl_GetInt(interp, argv[WHEEL_ARG], &delta) != TCL_OK) {
+	    Tcl_AppendResult(interp, "Missing or invalid wheel delta", NULL);
+	    return TCL_ERROR;
+	}
+	event.type = BU_BINDING_MOUSE_WHEEL;
+	event.wheel = (double)delta / TK_WHEEL_STEP;
     } else {
-        int btn = atoi(argv[4]) - 1;
-        if (!strcmp(argv[3], "mouse-move")) {
-            if (state & 0x100) btn = 0;
-            else if (state & 0x200) btn = 1;
-            else if (state & 0x400) btn = 2;
-            else btn = -1;
-
-            int dx = x - gdvp->gv_prevMouseX;
-            int dy = y - gdvp->gv_prevMouseY;
-            bu_vls_printf(&ev, ", \"dx\": %d, \"dy\": %d, \"mode\": 0", dx, dy);
-        }
-        if (btn >= 0) bu_vls_printf(&ev, ", \"button\": %d", btn);
-        bu_vls_printf(&ev, ", \"cx\": %d, \"cy\": %d", x, y);
+	int button;
+	if (Tcl_GetInt(interp, argv[DETAIL_ARG], &button) != TCL_OK)
+	    return TCL_ERROR;
+	event.button = button == TK_BACK ? BU_BINDING_BUTTON_BACK :
+	    button == TK_FORWARD ? BU_BINDING_BUTTON_FORWARD : button - 1;
+	if (button == TK_WHEEL_UP || button == TK_WHEEL_DOWN) {
+	    if (BU_STR_EQUAL(argv[TYPE_ARG], "mouse-release")) {
+		Tcl_SetObjResult(interp, Tcl_NewBooleanObj(0));
+		return TCL_OK;
+	    }
+	    event.type = BU_BINDING_MOUSE_WHEEL;
+	    event.wheel = button == TK_WHEEL_UP ? 1.0 : -1.0;
+	    event.button = BU_BINDING_NO_BUTTON;
+	} else if (BU_STR_EQUAL(argv[TYPE_ARG], "mouse-move")) {
+	    event.type = BU_BINDING_MOUSE_MOVE;
+	    event.button = (state & TK_BUTTON_LEFT) ? BU_BINDING_BUTTON_LEFT :
+		(state & TK_BUTTON_MIDDLE) ? BU_BINDING_BUTTON_MIDDLE :
+		(state & TK_BUTTON_RIGHT) ? BU_BINDING_BUTTON_RIGHT : BU_BINDING_NO_BUTTON;
+	    event.dx = event.x - (int)view->gv_prevMouseX;
+	    event.dy = event.y - (int)view->gv_prevMouseY;
+	} else if (BU_STR_EQUAL(argv[TYPE_ARG], "mouse-press")) {
+	    event.type = BU_BINDING_MOUSE_PRESS;
+	} else if (BU_STR_EQUAL(argv[TYPE_ARG], "mouse-release")) {
+	    event.type = BU_BINDING_MOUSE_RELEASE;
+	} else {
+	    Tcl_AppendResult(interp, "Unknown binding event: ", argv[TYPE_ARG], NULL);
+	    return TCL_ERROR;
+	}
     }
-
-    if (state & (1 | 4 | 8)) {
-        bu_vls_printf(&ev, ", \"modifiers\": [");
-        int added = 0;
-        if (state & 1) { bu_vls_printf(&ev, "\"Shift\""); added=1; }
-        if (state & 4) { if(added) bu_vls_printf(&ev, ", "); bu_vls_printf(&ev, "\"Control\""); added=1; }
-        if (state & 8) { if(added) bu_vls_printf(&ev, ", "); bu_vls_printf(&ev, "\"Alt\""); }
-        bu_vls_printf(&ev, "]");
+    struct tclcad_view_data *view_data = (struct tclcad_view_data *)view->u_data;
+    if (view_data && event.type == BU_BINDING_MOUSE_PRESS) {
+	view_data->binding_press_x = event.x;
+	view_data->binding_press_y = event.y;
+	view_data->binding_dragged = 0;
     }
-    bu_vls_printf(&ev, "}");
-
-    bu_binding_process_event("dm", bu_vls_cstr(&ev), gdvp);
-
-    gdvp->gv_prevMouseX = x;
-    gdvp->gv_prevMouseY = y;
-
-    bu_vls_free(&ev);
+    if (view_data && event.type == BU_BINDING_MOUSE_MOVE && event.button != BU_BINDING_NO_BUTTON &&
+	(abs(event.x - view_data->binding_press_x) > CLICK_DISTANCE || abs(event.y - view_data->binding_press_y) > CLICK_DISTANCE))
+	view_data->binding_dragged = 1;
+    struct tclcad_binding_target target = {object, view,
+	!(view_data && event.type == BU_BINDING_MOUSE_RELEASE && view_data->binding_dragged)};
+    int handled = bu_binding_process_event(dm_binding_set(), "dm", &event, tclcad_binding_actions(), &target);
+    view->gv_prevMouseX = event.x;
+    view->gv_prevMouseY = event.y;
+    bu_vls_free(&key);
+    if (handled < 0)
+	return TCL_ERROR;
+    Tcl_SetObjResult(interp, Tcl_NewBooleanObj(handled > 0));
     return TCL_OK;
 }
 
 static void
-to_init_default_bindings(struct bview *gdvp)
+tclcad_binding_command(Tcl_DString *command, const char *const words[])
 {
-    struct bu_vls bindings = BU_VLS_INIT_ZERO;
+    Tcl_DStringInit(command);
+    for (const char *const *word = words; *word; ++word)
+	Tcl_DStringAppendElement(command, *word);
+}
 
-    if (dm_get_pathname((struct dm *)gdvp->dmp)) {
-	struct bu_vls *pathvls = dm_get_pathname((struct dm *)gdvp->dmp);
-	if (pathvls) {
-	    if (!bindings_loaded_mged) {
-		bindings_loaded_mged = 1;
+static int
+tclcad_binding_eval_words(Tcl_Interp *interp, const char *const words[])
+{
+    Tcl_DString command;
+    tclcad_binding_command(&command, words);
+    int status = Tcl_EvalEx(interp, Tcl_DStringValue(&command), Tcl_DStringLength(&command), TCL_EVAL_DIRECT);
+    Tcl_DStringFree(&command);
+    if (status != TCL_OK)
+	bu_log("TclCAD binding setup: %s\n", Tcl_GetStringResult(interp));
+    return status;
+}
 
+static void
+tclcad_bind_input(Tcl_Interp *interp, const char *widget, const char *sequence, const char *const words[], int conditional)
+{
+    Tcl_DString command;
+    tclcad_binding_command(&command, words);
+    struct bu_vls script = BU_VLS_INIT_ZERO;
+    if (conditional)
+	bu_vls_sprintf(&script, "if {[%s]} {break}", Tcl_DStringValue(&command));
+    else
+	bu_vls_sprintf(&script, "%s; break", Tcl_DStringValue(&command));
+    const char *args[] = {"bind", widget, sequence, bu_vls_cstr(&script), NULL};
+    (void)tclcad_binding_eval_words(interp, args);
+    bu_vls_free(&script);
+    Tcl_DStringFree(&command);
+}
 
-		bu_binding_register_action("view_2", tclcad_action_eval_aet, (void*)"35 -25 0");
-		bu_binding_register_action("view_3", tclcad_action_eval_aet, (void*)"35 25 0");
-		bu_binding_register_action("view_4", tclcad_action_eval_aet, (void*)"45 45 0");
-		bu_binding_register_action("view_5", tclcad_action_eval_aet, (void*)"145 25 0");
-		bu_binding_register_action("view_6", tclcad_action_eval_aet, (void*)"215 25 0");
-		bu_binding_register_action("view_7", tclcad_action_eval_aet, (void*)"325 25 0");
-		bu_binding_register_action("view_front", tclcad_action_eval_aet, (void*)"0 0 0");
-		bu_binding_register_action("view_top", tclcad_action_eval_aet, (void*)"270 90 0");
-		bu_binding_register_action("view_bottom", tclcad_action_eval_aet, (void*)"270 -90 0");
-		bu_binding_register_action("view_left", tclcad_action_eval_aet, (void*)"90 0 0");
-		bu_binding_register_action("view_rear", tclcad_action_eval_aet, (void*)"180 0 0");
-		bu_binding_register_action("view_right", tclcad_action_eval_aet, (void*)"270 0 0");
+static void
+to_init_default_bindings(struct bview *view)
+{
+    struct bu_vls *pathname = dm_get_pathname((struct dm *)view->dmp);
+    if (!pathname || !bu_vls_strlen(pathname))
+	return;
+    const char *widget = bu_vls_cstr(pathname);
+    const char *object_name = bu_vls_cstr(&current_top->to_gedp->go_name);
+    const char *view_name = bu_vls_cstr(&view->gv_name);
+    Tcl_Interp *interp = current_top->to_interp;
+    const char *configure[] = {object_name, "configure", view_name, NULL};
+    const char *expose[] = {object_name, "handle_expose", view_name, "%c", NULL};
+    const char *enter[] = {"focus", widget, NULL};
+    tclcad_bind_input(interp, widget, "<Configure>", configure, 0);
+    tclcad_bind_input(interp, widget, "<Expose>", expose, 0);
+    tclcad_bind_input(interp, widget, "<Enter>", enter, 0);
 
-		bu_binding_register_action("view_mouse_drag_rotate", tclcad_action_mouse_drag, (void*)"mouse_rot");
-		bu_binding_register_action("view_mouse_drag_translate", tclcad_action_mouse_drag, (void*)"mouse_trans");
-		bu_binding_register_action("view_mouse_drag_scale", tclcad_action_mouse_drag, (void*)"mouse_scale");
-		bu_binding_register_action("view_mouse_wheel_scale", tclcad_action_wheel_scale, NULL);
+    Tcl_DString close_command;
+    const char *close_words[] = {object_name, "delete_view", view_name, NULL};
+    tclcad_binding_command(&close_command, close_words);
+    const char *close[] = {"wm", "protocol", widget, "WM_DELETE_WINDOW", Tcl_DStringValue(&close_command), NULL};
+    (void)tclcad_binding_eval_words(interp, close);
+    Tcl_DStringFree(&close_command);
 
-		bu_binding_register_action("view_mouse_press_left", tclcad_action_mouse_click, (void*)"%s zoom %s 0.5");
-		bu_binding_register_action("view_mouse_press_right", tclcad_action_mouse_click, (void*)"%s zoom %s 2.0");
-
-		Tcl_CreateCommand(current_top->to_interp, "tclcad_dispatch_event", tclcad_dispatch_event_cmd, (ClientData)current_top, (Tcl_CmdDeleteProc *)NULL);
-		Tcl_CreateCommand(current_top->to_interp, "tclcad_load_bindings", tclcad_load_bindings_cmd, (ClientData)current_top, (Tcl_CmdDeleteProc *)NULL);
-	    }
-
-	    bu_vls_printf(&bindings, "bind %s <Configure> {%s configure %s; break}; ",
-		    bu_vls_addr(pathvls),
-		    bu_vls_addr(&current_top->to_gedp->go_name),
-		    bu_vls_addr(&gdvp->gv_name));
-	    bu_vls_printf(&bindings, "bind %s <Enter> {focus %s; break}; ",
-		    bu_vls_addr(pathvls),
-		    bu_vls_addr(pathvls));
-	    bu_vls_printf(&bindings, "bind %s <Expose> {%s handle_expose %s %%c; break}; ",
-		    bu_vls_addr(pathvls),
-		    bu_vls_addr(&current_top->to_gedp->go_name),
-		    bu_vls_addr(&gdvp->gv_name));
-	    bu_vls_printf(&bindings, "catch {wm protocol %s WM_DELETE_WINDOW {%s delete_view %s; break}}; ",
-		    bu_vls_addr(pathvls),
-		    bu_vls_addr(&current_top->to_gedp->go_name),
-		    bu_vls_addr(&gdvp->gv_name));
-
-	    /* Dispatch all events to bu_binding */
-	    bu_vls_printf(&bindings, "bind %s <Any-KeyPress> {tclcad_dispatch_event %%W %s %s key-press %%K %%x %%y %%s; break}; ", bu_vls_addr(pathvls), bu_vls_addr(&current_top->to_gedp->go_name), bu_vls_addr(&gdvp->gv_name));
-	    bu_vls_printf(&bindings, "bind %s <Any-ButtonPress> {tclcad_dispatch_event %%W %s %s mouse-press %%b %%x %%y %%s; break}; ", bu_vls_addr(pathvls), bu_vls_addr(&current_top->to_gedp->go_name), bu_vls_addr(&gdvp->gv_name));
-	    bu_vls_printf(&bindings, "bind %s <Any-ButtonRelease> {tclcad_dispatch_event %%W %s %s mouse-release %%b %%x %%y %%s; break}; ", bu_vls_addr(pathvls), bu_vls_addr(&current_top->to_gedp->go_name), bu_vls_addr(&gdvp->gv_name));
-	    bu_vls_printf(&bindings, "bind %s <Any-Motion> {tclcad_dispatch_event %%W %s %s mouse-move 0 %%x %%y %%s; break}; ", bu_vls_addr(pathvls), bu_vls_addr(&current_top->to_gedp->go_name), bu_vls_addr(&gdvp->gv_name));
-	    bu_vls_printf(&bindings, "bind %s <MouseWheel> {tclcad_dispatch_event %%W %s %s mouse-wheel 0 %%x %%y %%s %%D; break}; ", bu_vls_addr(pathvls), bu_vls_addr(&current_top->to_gedp->go_name), bu_vls_addr(&gdvp->gv_name));
-
-	    Tcl_Eval(current_top->to_interp, bu_vls_cstr(&bindings));
-	}
+    static const struct { const char *sequence; const char *type; const char *detail; } inputs[] = {
+	{"<Any-KeyPress>", "key-press", "%K"},
+	{"<Any-KeyRelease>", "key-release", "%K"},
+	{"<Any-ButtonPress>", "mouse-press", "%b"},
+	{"<Any-ButtonRelease>", "mouse-release", "%b"},
+	{"<Any-Motion>", "mouse-move", "0"},
+	{"<MouseWheel>", "mouse-wheel", "0"}
+    };
+    for (size_t i = 0; i < sizeof(inputs)/sizeof(inputs[0]); ++i) {
+	const char *args[] = {"tclcad_dispatch_event", object_name, view_name, inputs[i].type, inputs[i].detail,
+	    "%x", "%y", "%s", BU_STR_EQUAL(inputs[i].type, "mouse-wheel") ? "%D" :
+	    (BU_STR_EQUAL(inputs[i].type, "key-press") || BU_STR_EQUAL(inputs[i].type, "key-release")) ? "%A" : NULL, NULL};
+	tclcad_bind_input(interp, widget, inputs[i].sequence, args, 1);
     }
-    bu_vls_free(&bindings);
 }
 
 
@@ -4471,6 +4597,9 @@ to_new_view(struct ged *gedp,
     tvd->gdv_edit_motion_delta_callback_cnt = 0;
     bu_vls_init(&tvd->gdv_callback);
     tvd->gdv_callback_cnt = 0;
+    tvd->binding_press_x = 0;
+    tvd->binding_press_y = 0;
+    tvd->binding_dragged = 0;
     tvd->gedp = current_top->to_gedp;
     new_gdvp->u_data = (void *)tvd;
 

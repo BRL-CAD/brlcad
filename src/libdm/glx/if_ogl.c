@@ -62,6 +62,7 @@
 #include "./fb_ogl.h"
 
 #include "bu/binding.h"
+#include "../include/bindings_x11.h"
 #include "bu/file.h"
 #include <X11/keysym.h>
 
@@ -748,25 +749,18 @@ ogl_configureWindow(struct fb *ifp, int width, int height)
     return 0;
 }
 
-static void
-ogl_action_fb_print_pixel_rgb(const char *event_json, void *UNUSED(registered_data), void *event_data)
+static int
+ogl_action_fb_print_pixel_rgb(const struct bu_binding_event *event, const void *UNUSED(registered_data), void *event_data)
 {
     struct fb *ifp = (struct fb *)event_data;
-    int x = -1, y = -1;
-    const char *p;
+    int x = event->x, y = event->y;
 
-    if (!ifp) return;
+    if (!ifp) return 0;
 
-    if ((p = strstr(event_json, "\"x\":"))) {
-        sscanf(p + 4, "%d", &x);
-    }
-    if ((p = strstr(event_json, "\"y\":"))) {
-        sscanf(p + 4, "%d", &y);
-    }
 
-    if (x < 0 || y < 0) {
+    if (x < 0 || y < 0 || x >= ifp->i->if_width || y >= ifp->i->if_height) {
         fb_log("No RGB (outside image viewport)\n");
-        return;
+        return 1;
     }
 
     size_t memidx = (y * WIN(ifp)->mi_pixwidth) * sizeof(struct fb_pixel);
@@ -774,26 +768,23 @@ ogl_action_fb_print_pixel_rgb(const char *event_json, void *UNUSED(registered_da
 
     fb_log("At image (%d, %d), real RGB=(%3d %3d %3d)\n",
            x, y, (int)oglp[x].red, (int)oglp[x].green, (int)oglp[x].blue);
+    return 1;
 }
 
-static void
-ogl_action_fb_close_window(const char *UNUSED(event_json), void *UNUSED(registered_data), void *event_data)
+static int
+ogl_action_fb_close_window(const struct bu_binding_event *UNUSED(event), const void *UNUSED(registered_data), void *event_data)
 {
     struct fb *ifp = (struct fb *)event_data;
     if (ifp) OGL(ifp)->alive = 0;
+    return 1;
 }
 
-static int bindings_loaded = 0;
-static void
-ogl_init_bindings(void)
-{
-    if (bindings_loaded) return;
-    bindings_loaded = 1;
+static const struct bu_binding_action ogl_binding_actions[] = {
+    {"fb_print_pixel_rgb", ogl_action_fb_print_pixel_rgb, NULL},
+    {"fb_close_window", ogl_action_fb_close_window, NULL},
+    {NULL, NULL, NULL}
+};
 
-
-    bu_binding_register_action("fb_print_pixel_rgb", ogl_action_fb_print_pixel_rgb, NULL);
-    bu_binding_register_action("fb_close_window", ogl_action_fb_close_window, NULL);
-}
 
 static void
 ogl_do_event(struct fb *ifp)
@@ -807,58 +798,29 @@ ogl_do_event(struct fb *ifp)
 		if (!OGL(ifp)->use_ext_ctrl)
 		    expose_callback(ifp);
 		break;
+	    case ButtonRelease:
 	    case ButtonPress:
 		{
 		    int button = (int) event.xbutton.button;
-		    int w3c_button = 0;
-		    if (button == Button1) {
-			/* Check for single button mouse remap.
-			 * ctrl-1 => 2
-			 * meta-1 => 3
-			 * cmdkey => 3
-			 */
-			if (event.xbutton.state & ControlMask) {
-			    button = Button2;
-			} else if (event.xbutton.state & Mod1Mask) {
-			    button = Button3;
-			} else if (event.xbutton.state & Mod2Mask) {
-			    button = Button3;
-			}
-		    }
-
-		    /* Map X11 button to W3C button:
-		       X11: Button1(1)=Left, Button2(2)=Middle, Button3(3)=Right
-		       W3C: Left=0, Middle=1, Right=2 */
-		    if (button == Button1) w3c_button = 0;
-		    else if (button == Button2) w3c_button = 1;
-		    else if (button == Button3) w3c_button = 2;
-		    else w3c_button = button;
-
-		    struct bu_vls ev_json = BU_VLS_INIT_ZERO;
-		    int x = event.xbutton.x;
-		    int y = ifp->i->if_height - event.xbutton.y - 1;
-
-		    bu_vls_sprintf(&ev_json, "{\"type\": \"mouse-press\", \"button\": %d, \"x\": %d, \"y\": %d}", w3c_button, x, y);
-
-		    if (!bu_binding_process_event("fb", bu_vls_cstr(&ev_json), ifp)) {
-			fb_log("unhandled mouse event\n");
-		    }
-		    bu_vls_free(&ev_json);
+		    struct bu_binding_event input = BU_BINDING_EVENT_INIT;
+		    input.type = event.type == ButtonPress ? BU_BINDING_MOUSE_PRESS : BU_BINDING_MOUSE_RELEASE;
+		    input.x = event.xbutton.x;
+		    input.y = ifp->i->if_height - event.xbutton.y - 1;
+		    input.modifiers = dm_x11_modifiers(event.xbutton.state);
+		    if (dm_x11_button_event((unsigned int)button, &input))
+			bu_binding_process_event(dm_binding_set(), "fb", &input, ogl_binding_actions, ifp);
 		    break;
 		}
+	    case KeyRelease:
 	    case KeyPress:
 		{
-		    KeySym keysym = XLookupKeysym(&event.xkey, 0);
-		    char *key_str = XKeysymToString(keysym);
-
-		    if (key_str) {
-			struct bu_vls ev_json = BU_VLS_INIT_ZERO;
-			bu_vls_sprintf(&ev_json, "{\"type\": \"key-press\", \"key\": \"%s\"}", key_str);
-			if (!bu_binding_process_event("fb", bu_vls_cstr(&ev_json), ifp)) {
-			    /* optionally log unhandled key event */
-			}
-			bu_vls_free(&ev_json);
-		    }
+		    char printable[BU_BINDING_KEY_CAPACITY];
+		    struct bu_binding_event input = BU_BINDING_EVENT_INIT;
+		    input.type = event.type == KeyPress ? BU_BINDING_KEY_PRESS : BU_BINDING_KEY_RELEASE;
+		    input.key = dm_x11_event_key(&event.xkey, printable);
+		    input.modifiers = dm_x11_modifiers(event.xkey.state);
+		    if (input.key)
+		        bu_binding_process_event(dm_binding_set(), "fb", &input, ogl_binding_actions, ifp);
 		    break;
 		}
 	    case ConfigureNotify:
@@ -1027,8 +989,6 @@ fb_ogl_open(struct fb *ifp, const char *file, int width, int height)
     long valuemask;
     XSetWindowAttributes swa;
     FB_CK_FB(ifp->i);
-
-    ogl_init_bindings();
 
     /*
      * First, attempt to determine operating mode for this open,
@@ -1389,7 +1349,6 @@ ogl_open_existing(struct fb *ifp, int width, int height, struct fb_platform_spec
     struct ogl_fb_info *ogl_internal = (struct ogl_fb_info *)fb_p->data;
     BU_CKMAG(fb_p, FB_OGL_MAGIC, "ogl framebuffer");
 
-    ogl_init_bindings();
     return open_existing(ifp, ogl_internal->dpy, ogl_internal->win,
 			 ogl_internal->cmap, ogl_internal->vip, width, height, ogl_internal->glxc,
 			 ogl_internal->double_buffer, ogl_internal->soft_cmap);

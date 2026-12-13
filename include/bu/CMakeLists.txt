@@ -3,6 +3,7 @@ set(
   app.h
   assert.h
   avs.h
+  binding.h
   bitv.h
   cache.h
   cmd.h

@@ -36,6 +36,13 @@
 #include "ged.h"
 #endif
 
+__BEGIN_DECLS
+/** Replace user input overrides; invalid files preserve existing bindings.
+ * Returns zero on success and negative on failure.  Defaults are retained.
+ */
+QTCAD_EXPORT extern int qtcad_load_bindings(const char *path);
+__END_DECLS
+
 /**
  * Given a dp and its parent dbip, report its comb type (non-combs will
  * return QgCombTypeId::StandardObj)

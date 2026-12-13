@@ -75,6 +75,7 @@ class QTCAD_EXPORT QgGL : public QOpenGLWidget, protected QOpenGLFunctions
 
 	void enableDefaultMouseBindings();
 	void disableDefaultMouseBindings();
+	void cancelInteraction();
 
     signals:
 	void changed();
@@ -85,10 +86,12 @@ class QTCAD_EXPORT QgGL : public QOpenGLWidget, protected QOpenGLFunctions
         void set_lmouse_move_default(int);
 
     protected:
+	bool event(QEvent *event) override;
 	void paintGL() override;
 	void resizeGL(int w, int h) override;
 
 	void keyPressEvent(QKeyEvent *k) override;
+	void keyReleaseEvent(QKeyEvent *k) override;
 	void mouseMoveEvent(QMouseEvent *e) override;
 	void mousePressEvent(QMouseEvent *e) override;
 	void mouseReleaseEvent(QMouseEvent *e) override;
@@ -107,6 +110,7 @@ class QTCAD_EXPORT QgGL : public QOpenGLWidget, protected QOpenGLFunctions
 	int y_prev = -INT_MAX;
 	double x_press_pos = -INT_MAX;
 	double y_press_pos = -INT_MAX;
+	bool mouse_dragged = false;
 
 	struct bview *local_v = NULL;
 };

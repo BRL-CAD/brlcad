@@ -172,6 +172,7 @@ set(
   ${qtcad_srcs}
   ${qtcad_moc_hdrs}
   bindings.h
+  canvas.h
   fb_window_plugin.cpp
   qtcad_resources.qrc
   QgGL.cpp

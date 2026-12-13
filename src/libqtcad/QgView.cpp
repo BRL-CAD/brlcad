@@ -33,6 +33,7 @@
 #include "raytrace.h" // For finalize polygon sketch export functionality (TODO - need to move...)
 #include "qtcad/QgView.h"
 #include "qtcad/QgSignalFlags.h"
+#include "canvas.h"
 
 extern "C" {
 #include "bu/malloc.h"
@@ -213,10 +214,9 @@ QgView::set_view(struct bview *nv)
 {
 #ifdef BRLCAD_OPENGL
     if (canvas_gl) {
-	canvas_gl->v = nv;
+	qtcad_set_canvas_view(canvas_gl, nv);
 	if (canvas_gl->dmp && canvas_gl->v) {
-	    canvas_gl->v->dmp = canvas_gl->dmp;
-	    struct dm *dmp = (struct dm *)canvas_gl->dmp;
+	    struct dm *dmp = canvas_gl->dmp;
 	    dm_configure_win(dmp, 0);
 	    canvas_gl->v->gv_width = canvas_gl->width();
 	    canvas_gl->v->gv_height = canvas_gl->height();
@@ -224,10 +224,9 @@ QgView::set_view(struct bview *nv)
     }
 #endif
     if (canvas_sw) {
-	canvas_sw->v = nv;
-    	if (canvas_sw->dmp && canvas_sw->v) {
-	    canvas_sw->v->dmp = canvas_sw->dmp;
-	    struct dm *dmp = (struct dm *)canvas_sw->dmp;
+	qtcad_set_canvas_view(canvas_sw, nv);
+	if (canvas_sw->dmp && canvas_sw->v) {
+	    struct dm *dmp = canvas_sw->dmp;
 	    dm_configure_win(dmp, 0);
 	    canvas_sw->v->gv_width = dm_get_width(dmp);
 	    canvas_sw->v->gv_height = dm_get_height(dmp);

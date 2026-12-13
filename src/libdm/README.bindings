@@ -1,0 +1,100 @@
+Input bindings
+==============
+
+libbu matches normalized input events against an owned bu_binding_set.
+JSON is a configuration format; input events and action arguments are C
+structures.  Each dispatch supplies the receiving target's action table
+and instance data.  Opening another backend cannot replace its handlers.
+
+libdm provides dm_binding_set(), a borrowed configuration shared by its
+view and framebuffer adapters.  Installed catalogs and defaults load once
+on first use.  Applications may instead own independent configurations.
+Classic MGED retains its Tcl bindings until its separate input path has a
+complete adapter; TclCAD's view bindings do not replace that input path.
+
+Configuration
+-------------
+
+Documents contain an optional version (currently 1) and a contexts object:
+
+  {
+    "version": 1,
+    "contexts": {
+      "dm": {
+        "bindings": [
+          {
+            "match": {
+              "type": "key-press",
+              "key": "R",
+              "modifiers": ["Shift"]
+            },
+            "action": "view_rear"
+          }
+        ]
+      }
+    }
+  }
+
+Supported event types are key-press, key-release, mouse-press,
+mouse-release, mouse-move, and mouse-wheel.  Keys are printable UTF-8 or
+canonical names such as Escape, Enter, ArrowLeft, and F1.  ASCII letter shortcuts
+use uppercase names; Shift is reported separately.  Buttons use 0 for
+left, 1 for middle, 2 for right, 3 for back, and 4 for forward.  Modifier
+names are Shift, Control, Alt, and Meta.  Coordinates are local to the
+receiving view; wheel deltas are steps, positive away from the user.
+
+An omitted modifiers field matches any modifier state.  An explicit
+modifiers array matches exactly that set, including an empty array for
+unmodified input.  Within each layer the match with the most specified
+constraints wins; equal specificity uses file order.  User matches take
+precedence over all default matches.  A null action explicitly unbinds an
+input and blocks fallback to defaults.  A missing handler leaves the event
+unhandled; it does not cause a different action to run.
+
+Loading replaces the entire selected layer.  An empty contexts object
+clears that layer.  Catalog and configuration errors return a negative
+status and leave the previous configuration intact.  Action catalogs must
+be installed before bindings for their contexts.  They are action
+allowlists, not general JSON Schema documents.
+
+For shared libdm settings, load user files with:
+
+  bu_binding_load(dm_binding_set(), path, BU_BINDING_USER);
+
+qtcad_load_bindings and the tclcad_load_bindings Tcl command load the same
+user layer.  A user file may override a subset of defaults or unbind them;
+it need not repeat every standard action.  Actions describe operations,
+such as view_center_at and view_rotate, rather than the original button.
+
+Configuration operations are synchronized.  Callbacks run outside the
+configuration lock and may reload settings.  A target remains responsible
+for its own thread and lifetime rules.  Destroy owned configurations only
+after their users have stopped dispatching; never free dm_binding_set().
+
+Adapter behavior
+----------------
+
+Qt and TclCAD use bv_view_zoom_steps for wheel input.  One positive step
+multiplies camera scale by 0.85; fractional steps are preserved and opposite
+steps cancel away from the camera limits.  Scales clamp to BV_MINVIEWSCALE
+and SQRT_MAX_FASTF.  Qt accepts angle deltas and pixel-only touchpad events.
+
+Release events always reach binding lookup.  The standard click actions
+(view_activate, view_zoom_in, and view_center_at) decline releases after a
+drag; other release actions remain available for cleanup or custom input.
+Returning to the press position does not turn a drag into a click.
+Qt supports dragging with any of the five normalized buttons.  Simultaneous
+buttons are tried in left/middle/right/back/forward order until handled.
+Focus loss, hiding, lost capture, and changing a canvas's view cancel its
+pointer history.  Bounds callbacks are suppressed only during an individual
+camera operation and restored before dispatch returns, with no saved view
+pointers remaining after a drag or canvas destruction.
+Switching or destroying a Qt canvas clears its display association from the
+old view if that association still belongs to the canvas.  The software
+backend's size source belongs to the canvas and survives view replacement.
+
+X11 Buttons 4 and 5 produce wheel steps on press only; Buttons 8 and 9 are
+back and forward.  Shifted keys use the active X11 layout.  Windows uses
+named virtual keys for non-text input and Unicode character messages for
+text, including UTF-16 surrogate pairs.  ASCII letter shortcuts normalize
+to uppercase; other printable Unicode text retains its original spelling.

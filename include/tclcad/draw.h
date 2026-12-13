@@ -46,6 +46,9 @@ struct tclcad_view_data {
     struct bu_vls	gdv_callback;
     int			gdv_callback_cnt;
     struct fbserv_obj	gdv_fbs;
+    int binding_press_x;
+    int binding_press_y;
+    int binding_dragged;
 };
 
 TCLCAD_EXPORT extern void go_refresh(struct ged *gedp,

@@ -61,6 +61,8 @@ set(
 )
 #  file_glob.c
 
+cmakefiles(test_bindings.json)
+
 # Generate and assemble the necessary per-test-type source code
 set(BU_TEST_SRC_INCLUDES)
 set(BU_TEST_SRC_SWITCHES)
@@ -140,7 +142,7 @@ brlcad_add_test(NAME bu_argv COMMAND bu_test test_argv)
 brlcad_add_test(NAME bu_backtrace COMMAND bu_test test_backtrace)
 brlcad_add_test(NAME bu_bomb COMMAND bu_test test_bomb "$<TARGET_FILE:bu_test>")
 brlcad_add_test(NAME bu_interrupt COMMAND bu_test test_interrupt)
-brlcad_add_test(NAME bu_binding COMMAND bu_test test_binding "${CMAKE_CURRENT_SOURCE_DIR}/test_bindings.json")
+brlcad_add_test(NAME bu_binding COMMAND bu_test test_binding "${CMAKE_CURRENT_SOURCE_DIR}/test_bindings.json" "${CMAKE_SOURCE_DIR}/src/libdm/fb_schema.json")
 brlcad_add_test(NAME bu_dir COMMAND bu_test test_dir)
 brlcad_add_test(NAME bu_list_empty COMMAND bu_test test_list 0)
 brlcad_add_test(NAME bu_list_single COMMAND bu_test test_list 1)

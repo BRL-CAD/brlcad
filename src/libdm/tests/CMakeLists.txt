@@ -1,3 +1,24 @@
+if(BRLCAD_ENABLE_X11)
+  brlcad_addexec(test_dm_bindings_x11 bindings_x11.cpp "libbu;${BRLCAD_X11_LIBRARIES}" TEST)
+  if(TARGET test_dm_bindings_x11)
+    target_include_directories(test_dm_bindings_x11 SYSTEM PRIVATE ${BRLCAD_X11_INCLUDE_DIRS})
+  endif()
+  if(BRLCAD_X11_PROVIDER_RESOLVED STREQUAL "XMIN")
+    brlcad_add_gui_test(NAME dm_bindings_x11 COMMAND test_dm_bindings_x11)
+  else()
+    brlcad_add_test(NAME dm_bindings_x11 COMMAND test_dm_bindings_x11)
+  endif()
+  if(TEST dm_bindings_x11)
+    set_tests_properties(dm_bindings_x11 PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 15)
+  endif()
+endif()
+
+brlcad_addexec(test_dm_bindings bindings.cpp "libdm;libbu" TEST)
+brlcad_add_test(NAME dm_bindings COMMAND test_dm_bindings)
+if(TEST dm_bindings)
+  set_tests_properties(dm_bindings PROPERTIES ENVIRONMENT "BRLCAD_ROOT=${CMAKE_BINARY_DIR}")
+endif()
+
 if(LIBDM_STATIC_CORE)
   foreach(variant shared static)
     if(variant STREQUAL "static")
@@ -196,6 +217,8 @@ brlcad_add_test(NAME dm_fb_disk_fd COMMAND test_fb_disk_fd)
 cmakefiles(CMakeLists.txt)
 cmakefiles(
   dm_test.c
+  bindings.cpp
+  bindings_x11.cpp
   fb_store.cpp
   framebuffer_contract.h
   gl_provider.cpp

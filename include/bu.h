@@ -64,6 +64,7 @@
 #include "./bu/version.h"
 #include "./bu/app.h"
 #include "./bu/avs.h"
+#include "./bu/binding.h"
 #include "./bu/bitv.h"
 #include "./bu/cache.h"
 #include "./bu/cmd.h"

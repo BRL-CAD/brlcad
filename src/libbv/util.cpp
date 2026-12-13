@@ -25,6 +25,7 @@
 
 #include "common.h"
 #include <string.h>
+#include <cmath>
 #include "vmath.h"
 #include "bu/log.h"
 #include "bu/malloc.h"
@@ -571,6 +572,43 @@ bv_view_set_scale(struct bview *v, fastf_t scale)
     v->gv_scale = scale;
     v->gv_size  = scale * 2.0;
     v->gv_isize = (v->gv_size > 0.0) ? 1.0 / v->gv_size : 0.0;
+}
+
+static int
+bv_zoom_log_scale(struct bview *view, double log_scale)
+{
+    const double min_log_scale = std::log(BV_MINVIEWSCALE);
+    const double max_log_scale = std::log(SQRT_MAX_FASTF);
+    double scale = log_scale <= min_log_scale ? BV_MINVIEWSCALE :
+	log_scale >= max_log_scale ? SQRT_MAX_FASTF : std::exp(log_scale);
+    if (EQUAL(scale, view->gv_scale))
+	return 0;
+    bv_view_set_scale(view, scale);
+    bv_update(view);
+    return 1;
+}
+
+int
+bv_view_zoom(struct bview *view, double factor)
+{
+    if (!view || !std::isfinite(view->gv_scale) || view->gv_scale <= 0 ||
+	!std::isfinite(factor) || factor <= 0)
+	return -1;
+    if (EQUAL(factor, 1.0))
+	return 0;
+    return bv_zoom_log_scale(view, std::log(view->gv_scale) - std::log(factor));
+}
+
+int
+bv_view_zoom_steps(struct bview *view, double steps)
+{
+    if (!view || !std::isfinite(view->gv_scale) || view->gv_scale <= 0 || !std::isfinite(steps))
+	return -1;
+    if (ZERO(steps))
+	return 0;
+    /* Preserve the Qt adapter's 15 percent change for one wheel detent. */
+    const double wheel_scale_step = 0.85;
+    return bv_zoom_log_scale(view, std::log(view->gv_scale) + steps * std::log(wheel_scale_step));
 }
 
 fastf_t

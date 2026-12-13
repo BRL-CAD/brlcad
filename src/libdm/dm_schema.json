@@ -15,11 +15,14 @@
         "view_left": "Set Left View",
         "view_right": "Set Right View",
         "view_rear": "Set Rear View",
-        "view_mouse_drag_rotate": "Rotate view via mouse drag",
-        "view_mouse_drag_translate": "Translate view via mouse drag",
-        "view_mouse_drag_scale": "Scale view via mouse drag",
-        "view_mouse_wheel_scale": "Scale view via mouse wheel",
-        "view_mouse_press_left": "Left mouse press action",
-        "view_mouse_press_right": "Right mouse press action"
+        "view_begin_drag": "Begin a view drag",
+        "view_rotate": "Rotate view via mouse drag",
+        "view_translate": "Translate view via mouse drag",
+        "view_scale": "Scale view via mouse drag",
+        "view_zoom": "Scale view via mouse wheel",
+        "view_activate": "Activate the current view tool at the pointer",
+        "view_zoom_in": "Zoom in",
+        "view_center_at": "Center the view at the pointer",
+        "view_adjust": "Adjust the view using the current tool"
     }
 }

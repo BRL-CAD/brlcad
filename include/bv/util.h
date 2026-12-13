@@ -77,6 +77,17 @@ BV_EXPORT extern void bv_sync(struct bview *dest, struct bview *src);
  * Setters maintain all three automatically. */
 BV_EXPORT extern fastf_t bv_view_get_scale(const struct bview *v);
 BV_EXPORT extern void    bv_view_set_scale(struct bview *v, fastf_t scale);
+/** Zoom by a positive finite factor; factors above one zoom in.  Clamp the
+ * resulting scale between BV_MINVIEWSCALE and SQRT_MAX_FASTF so camera size
+ * and squared distances remain representable.  Recompute derived camera
+ * state.  Return 1 on change, 0 at a limit, or -1 for invalid input.
+ */
+BV_EXPORT extern int bv_view_zoom(struct bview *v, double factor);
+/** Apply fractional wheel steps using the same sensitivity in every adapter.
+ * Positive steps zoom in; opposite steps are inverse operations away from
+ * the scale limits.  Return values and bounds match bv_view_zoom().
+ */
+BV_EXPORT extern int bv_view_zoom_steps(struct bview *v, double steps);
 BV_EXPORT extern fastf_t bv_view_get_size(const struct bview *v);
 BV_EXPORT extern void    bv_view_set_size(struct bview *v, fastf_t size);
 
