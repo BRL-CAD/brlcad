@@ -13,6 +13,7 @@ changes made.  See document footer for additional details.
 --- 202X-XX-XX  Release 7.48.0                                     ---
 ----------------------------------------------------------------------
 
+* fixed false connections between closed B-Rep cuts - Cliff Yapp
 * preserved partial cuts on open B-Rep profiles - Cliff Yapp
 * fixed B-Rep intersections with short split edges - Cliff Yapp
 * kept nearby B-Rep intersection curves distinct - Cliff Yapp
