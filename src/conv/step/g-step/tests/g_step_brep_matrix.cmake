@@ -49,6 +49,37 @@ if(NOT create_result EQUAL 0)
     "could not create BRep export matrix:\n${create_output}${create_error}")
 endif()
 
+# The two radius-10 spheres are disjoint but their bounding boxes overlap.
+# Each shell needs its own material volume and presentation item.  A single
+# BREP_WITH_VOIDS would turn one of the spheres into a cavity.
+execute_process(
+  COMMAND "${MGED}" -c "${input}"
+    "in other.s sph 16 16 0 10; comb pair.c u sphere.s u other.s; brep pair.c brep pair.b; attr set pair.b step:color_rgb {0.3 0.45 0.75}"
+  RESULT_VARIABLE pair_result
+  OUTPUT_VARIABLE pair_output
+  ERROR_VARIABLE pair_error
+)
+if(NOT pair_result EQUAL 0)
+  message(FATAL_ERROR "could not create disjoint solids\n${pair_output}${pair_error}")
+endif()
+set(pair_step "${OUTPUT_DIR}/g_step_brep_pair.stp")
+file(REMOVE "${pair_step}")
+execute_process(
+  COMMAND "${G_STEP}" --schema ap214 --strict -o "${pair_step}" "${input}" pair.b
+  RESULT_VARIABLE pair_result
+  OUTPUT_VARIABLE pair_output
+  ERROR_VARIABLE pair_error
+)
+if(NOT pair_result EQUAL 0 OR NOT EXISTS "${pair_step}")
+  message(FATAL_ERROR "disjoint BRep export failed\n${pair_output}${pair_error}")
+endif()
+file(READ "${pair_step}" pair_text)
+require_entity_count("${pair_text}" "PRODUCT" 1 "disjoint product")
+require_entity_count("${pair_text}" "ADVANCED_BREP_SHAPE_REPRESENTATION" 1 "disjoint representation")
+require_entity_count("${pair_text}" "MANIFOLD_SOLID_BREP" 2 "disjoint solids")
+require_entity_count("${pair_text}" "BREP_WITH_VOIDS" 0 "disjoint solids")
+require_entity_count("${pair_text}" "STYLED_ITEM" 2 "disjoint presentation")
+
 # These BReps exercise singular sphere poles, closed periodic cylinder/cone
 # seams, both periodic directions of a torus, and shared planar box topology.
 set(topology_checks

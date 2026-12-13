@@ -515,10 +515,8 @@ STEPMechanicalExport(int argc, char *argv[], const STEPMechanicalExportConfig &c
 
     contents->solid_to_step = new std::map<struct directory *, STEPentity *>;
     contents->solid_to_step_shape = new std::map<struct directory *, STEPentity *>;
-    contents->solid_to_step_manifold = new std::map<struct directory *, STEPentity *>;
     contents->comb_to_step = new std::map<struct directory *, STEPentity *>;
     contents->comb_to_step_shape = new std::map<struct directory *, STEPentity *>;
-    contents->comb_to_step_manifold = new std::map<struct directory *, STEPentity *>;
     contents->occurrence_to_step =
 	new std::map<std::pair<struct directory *, size_t>, STEPentity *>;
     contents->representation_memberships =
@@ -786,10 +784,8 @@ STEPMechanicalExport(int argc, char *argv[], const STEPMechanicalExportConfig &c
     delete step_file;
     delete contents->solid_to_step;
     delete contents->solid_to_step_shape;
-    delete contents->solid_to_step_manifold;
     delete contents->comb_to_step;
     delete contents->comb_to_step_shape;
-    delete contents->comb_to_step_manifold;
     delete contents->occurrence_to_step;
     delete contents->representation_memberships;
     delete contents;

@@ -13,6 +13,7 @@
 #include <set>
 #include <string>
 #include <utility>
+#include <vector>
 
 #include <sdai.h>
 #include <Registry.h>
@@ -31,12 +32,13 @@ struct AP203_Contents {
 #endif
     std::map<struct directory *, STEPentity *> *solid_to_step = NULL;
     std::map<struct directory *, STEPentity *> *solid_to_step_shape = NULL;
-    std::map<struct directory *, STEPentity *> *solid_to_step_manifold = NULL;
     std::map<struct directory *, STEPentity *> *comb_to_step = NULL;
     std::map<struct directory *, STEPentity *> *comb_to_step_shape = NULL;
-    std::map<struct directory *, STEPentity *> *comb_to_step_manifold = NULL;
     std::map<std::pair<struct directory *, size_t>, STEPentity *> *occurrence_to_step = NULL;
     std::set<std::pair<struct directory *, size_t> > *representation_memberships = NULL;
+    // One product may contain several disconnected solids.  Presentation
+    // metadata belongs on each representation item, including wrappers.
+    std::map<struct directory *, std::vector<STEPentity *> > presentation_items;
     int flip_transforms = 0;
     /** Physical millimetres represented by one output length unit and the
      * reciprocal scale applied to BRL-CAD's millimetre geometry. */

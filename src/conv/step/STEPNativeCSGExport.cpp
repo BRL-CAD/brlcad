@@ -592,18 +592,20 @@ private:
 	}
 	STEPentity *shape = NULL;
 	STEPentity *product = NULL;
-	STEPentity *manifold = NULL;
+	std::vector<STEPentity *> items;
 	std::string brep_diagnostic;
 	const bool brep_written = ON_BRep_to_STEP(dp, brep, sc, &shape,
-	    &product, &manifold, false, &brep_diagnostic);
+	    &product, items, false, &brep_diagnostic);
 	delete brep;
-	if (!brep_written || !shape || !manifold)
+	if (!brep_written || !shape || items.empty())
 	    return fail(std::string("STEP BRep materialization failed for ") +
 		dp->d_namep + (brep_diagnostic.empty() ? std::string() :
 		std::string(": ") + brep_diagnostic));
+	if (items.size() != 1)
+	    return fail("multiple BRep solids cannot form one STEP Boolean operand");
 	CsgNode result;
 	result.kind = CSG_NODE_SOLID_MODEL;
-	result.entity = manifold;
+	result.entity = items.front();
 	result.representation = shape;
 	return result;
     }
@@ -745,12 +747,11 @@ ExportSTEPNativeCSG(struct directory *dp, struct rt_wdb *wdbp,
 	    if (dp->d_flags & RT_DIR_COMB) {
 		(*sc->comb_to_step)[dp] = product;
 		(*sc->comb_to_step_shape)[dp] = root.representation;
-		(*sc->comb_to_step_manifold)[dp] = root.entity;
 	    } else {
 		(*sc->solid_to_step)[dp] = product;
 		(*sc->solid_to_step_shape)[dp] = root.representation;
-		(*sc->solid_to_step_manifold)[dp] = root.entity;
 	    }
+	    sc->presentation_items[dp] = {root.entity};
 	    diagnostic = "object has no legal CSG_SOLID root; exported its exact BRep representation";
 	    return STEP_NATIVE_CSG_SUCCESS;
 	}
@@ -783,14 +784,13 @@ ExportSTEPNativeCSG(struct directory *dp, struct rt_wdb *wdbp,
 	diagnostic = "could not relate the AP CSG representation to a product";
 	return STEP_NATIVE_CSG_ERROR;
     }
+    sc->presentation_items[dp] = {solid};
     if (dp->d_flags & RT_DIR_COMB) {
 	(*sc->comb_to_step)[dp] = product;
 	(*sc->comb_to_step_shape)[dp] = representation;
-	(*sc->comb_to_step_manifold)[dp] = solid;
     } else {
 	(*sc->solid_to_step)[dp] = product;
 	(*sc->solid_to_step_shape)[dp] = representation;
-	(*sc->solid_to_step_manifold)[dp] = solid;
     }
     return STEP_NATIVE_CSG_SUCCESS;
 }

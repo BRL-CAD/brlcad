@@ -76,7 +76,7 @@ namespace {
 
 struct BrepShellPlan {
     bool solid = false;
-    int outer_component = -1;
+    int outer_component = -1; // Only set for a solid with voids.
     std::vector<std::vector<int> > components;
     std::vector<bool> component_closed;
 };
@@ -158,16 +158,9 @@ build_shell_plan(const ON_Brep &brep, BrepShellPlan &plan,
 	plan.component_closed.push_back(copy->IsSolid());
 	component_breps.push_back(std::unique_ptr<ON_Brep>(copy));
     }
-    if (!plan.solid) return true;
-    if (plan.components.size() == 1) {
-	plan.outer_component = 0;
-	return true;
-    }
+    if (!plan.solid || plan.components.size() == 1) return true;
 
-    /* A STEP BREP_WITH_VOIDS has exactly one outer shell.  Prove that choice
-     * geometrically instead of treating every disconnected solid component
-     * as a cavity.  This also rejects a single BRL-CAD BRep containing two
-     * independent volumes, for which one MANIFOLD_SOLID_BREP would be false. */
+    // A BREP_WITH_VOIDS needs a unique outer shell enclosing all the others.
     std::vector<int> outer_candidates;
     for (size_t candidate = 0; candidate < component_breps.size(); ++candidate) {
 	bool contains_all = plan.component_closed[candidate];
@@ -186,11 +179,34 @@ build_shell_plan(const ON_Brep &brep, BrepShellPlan &plan,
 	}
 	if (contains_all) outer_candidates.push_back(static_cast<int>(candidate));
     }
-    if (outer_candidates.size() != 1) {
-	diagnostic = "multiple closed BRep components are not one provable outer shell with voids";
-	return false;
+    if (outer_candidates.size() == 1) {
+	plan.outer_component = outer_candidates.front();
+	return true;
     }
-    plan.outer_component = outer_candidates.front();
+
+    // Independent material volumes belong in separate representation
+    // items.  Trimmed surfaces can have overlapping bounding boxes even
+    // when the solids are disjoint.  Require an empty common volume for
+    // every such pair, including pairs that might be nested.
+    for (size_t i = 0; i < component_breps.size(); ++i) {
+	if (!plan.component_closed[i]) {
+	    diagnostic = "a solid BRep contains an open component";
+	    return false;
+	}
+	const ON_Brep *first = component_breps[i].get();
+	const ON_BoundingBox bounds = first->BoundingBox();
+	for (size_t j = 0; j < i; ++j) {
+	    const ON_Brep *second = component_breps[j].get();
+	    if (bounds.IsDisjoint(second->BoundingBox()))
+		continue;
+	    ON_Brep common;
+	    if (ON_Boolean(&common, second, first, BOOLEAN_INTERSECT) !=
+		    BREP_BOOLEAN_EMPTY) {
+		diagnostic = "closed BRep shells are neither proven separate solids nor one solid with voids";
+		return false;
+	    }
+	}
+    }
     return true;
 }
 
@@ -249,7 +265,8 @@ Populate_Instance_List(ON_Brep_Info_AP203 *info)
 
     // High level structures
     info->instance_list->Append((STEPentity *)(info->advanced_brep), completeSE);
-    info->instance_list->Append((STEPentity *)(info->manifold_solid_brep), completeSE);
+    for (STEPentity *item : info->items)
+	info->instance_list->Append(item, completeSE);
     for (v_it = info->oriented_shells.begin();
 	    v_it != info->oriented_shells.end(); ++v_it)
 	info->instance_list->Append((STEPentity *)(*v_it), completeSE);
@@ -324,7 +341,7 @@ Populate_Instance_List(ON_Brep_Info_AP203 *info)
 
 bool
 ON_BRep_to_STEP(struct directory *dp, ON_Brep *brep, AP203_Contents *sc,
-    STEPentity **brep_shape, STEPentity **brep_product, STEPentity **brep_manifold,
+    STEPentity **brep_shape, STEPentity **brep_product, std::vector<STEPentity *> &items,
     bool create_product, std::string *diagnostic)
 {
     //ON_wString wstr;
@@ -334,7 +351,7 @@ ON_BRep_to_STEP(struct directory *dp, ON_Brep *brep, AP203_Contents *sc,
     //bu_log("Brep:\n %s\n", ssw.Array());
     if (brep_shape) *brep_shape = NULL;
     if (brep_product) *brep_product = NULL;
-    if (brep_manifold) *brep_manifold = NULL;
+    items.clear();
     if (!brep || !brep->m_F.Count()) {
 	if (diagnostic) *diagnostic = "BRep has no exportable faces";
 	return false;
@@ -359,8 +376,6 @@ ON_BRep_to_STEP(struct directory *dp, ON_Brep *brep, AP203_Contents *sc,
     info->edge_loops.assign(brep->m_L.Count(), (STEPentity *)0);
     info->surfaces.assign(brep->m_S.Count(), (STEPentity *)0);
     info->faces.assign(brep->m_F.Count(), (STEPentity *)0);
-    info->closed_shell = NULL;
-    info->manifold_solid_brep = NULL;
     info->advanced_brep = NULL;
 
     STEPentity *context = sc->default_context;
@@ -574,7 +589,7 @@ ON_BRep_to_STEP(struct directory *dp, ON_Brep *brep, AP203_Contents *sc,
      * the false-oriented wrapper then reconstructs the source face direction
      * exactly rather than reversing the cavity twice. */
     std::vector<bool> reverse_void_base_face(brep->m_F.Count(), false);
-    if (shell_plan.solid && shell_plan.components.size() > 1) {
+    if (shell_plan.outer_component >= 0) {
 	for (size_t component = 0; component < shell_plan.components.size(); ++component) {
 	    if (static_cast<int>(component) == shell_plan.outer_component) continue;
 	    for (std::vector<int>::const_iterator face =
@@ -626,9 +641,7 @@ ON_BRep_to_STEP(struct directory *dp, ON_Brep *brep, AP203_Contents *sc,
 	}
     }
 
-    /* Preserve the source topology class.  Open BReps are surface models;
-     * disconnected shells in a solid are emitted as one outer shell plus
-     * explicitly oriented voids only after build_shell_plan proves nesting. */
+    // Keep each connected component in its own STEP shell.
     for (size_t component = 0; component < shell_plan.components.size(); ++component) {
 	const char *shell_type = shell_plan.solid ||
 	    shell_plan.component_closed[component] ? "CLOSED_SHELL" : "OPEN_SHELL";
@@ -653,28 +666,27 @@ ON_BRep_to_STEP(struct directory *dp, ON_Brep *brep, AP203_Contents *sc,
 
     const char *representation_type = NULL;
     if (shell_plan.solid) {
-	info->closed_shell = info->shells[shell_plan.outer_component];
-	if (info->shells.size() == 1) {
-	    info->manifold_solid_brep =
-		info->registry->ObjCreate("MANIFOLD_SOLID_BREP");
-	} else {
-	    info->manifold_solid_brep = info->registry->ObjCreate("BREP_WITH_VOIDS");
+	const bool has_voids = shell_plan.outer_component >= 0;
+	for (size_t i = 0; i < info->shells.size(); ++i) {
+	    if (has_voids && static_cast<int>(i) != shell_plan.outer_component)
+		continue;
+	    STEPentity *solid = info->registry->ObjCreate(
+		has_voids ? "BREP_WITH_VOIDS" : "MANIFOLD_SOLID_BREP");
+	    if (!solid || !brlcad::step::SetEntity(solid, "outer", info->shells[i])) {
+		if (diagnostic) *diagnostic = "could not construct a STEP manifold BRep";
+		delete info;
+		return false;
+	    }
+	    brlcad::step::SetString(solid, "name", "");
+	    info->items.push_back(solid);
 	}
-	if (!info->manifold_solid_brep ||
-		!brlcad::step::SetEntity(info->manifold_solid_brep, "outer",
-		    info->closed_shell)) {
-	    if (diagnostic) *diagnostic = "could not construct a STEP manifold BRep";
-	    delete info;
-	    return false;
-	}
-	brlcad::step::SetString(info->manifold_solid_brep, "name", "");
-	for (size_t component = 0; component < info->shells.size(); ++component) {
+	for (size_t component = 0; has_voids && component < info->shells.size(); ++component) {
 	    if (static_cast<int>(component) == shell_plan.outer_component) continue;
 	    STEPentity *oriented = info->registry->ObjCreate("ORIENTED_CLOSED_SHELL");
 	    if (!oriented ||
 		    !brlcad::step::SetEntity(oriented, "closed_shell_element",
 			info->shells[component]) ||
-		    !brlcad::step::AddEntity(info->manifold_solid_brep, "voids",
+		    !brlcad::step::AddEntity(info->items.front(), "voids",
 			oriented)) {
 		if (diagnostic) *diagnostic = "could not construct a STEP oriented void shell";
 		delete info;
@@ -686,17 +698,17 @@ ON_BRep_to_STEP(struct directory *dp, ON_Brep *brep, AP203_Contents *sc,
 	}
 	representation_type = "ADVANCED_BREP_SHAPE_REPRESENTATION";
     } else {
-	info->manifold_solid_brep =
-	    info->registry->ObjCreate("SHELL_BASED_SURFACE_MODEL");
-	if (!info->manifold_solid_brep) {
+	STEPentity *model = info->registry->ObjCreate("SHELL_BASED_SURFACE_MODEL");
+	if (!model) {
 	    if (diagnostic) *diagnostic = "schema cannot represent a shell-based surface model";
 	    delete info;
 	    return false;
 	}
-	brlcad::step::SetString(info->manifold_solid_brep, "name", "");
+	brlcad::step::SetString(model, "name", "");
+	info->items.push_back(model);
 	for (std::vector<STEPentity *>::const_iterator shell = info->shells.begin();
 		shell != info->shells.end(); ++shell) {
-	    if (!brlcad::step::AddEntity(info->manifold_solid_brep,
+	    if (!brlcad::step::AddEntity(model,
 		    "sbsm_boundary", *shell)) {
 		if (diagnostic) *diagnostic = "could not assign a surface-model boundary";
 		delete info;
@@ -711,24 +723,24 @@ ON_BRep_to_STEP(struct directory *dp, ON_Brep *brep, AP203_Contents *sc,
     ss << "'" << dp->d_namep << "'";
     std::string str = ss.str();
     brlcad::step::SetString(info->advanced_brep, "name", str.c_str());
-    if (!brlcad::step::AddEntity(info->advanced_brep, "items",
-	    info->manifold_solid_brep)) {
-	bu_log("Unable to add BRep representation item for %s\n", dp->d_namep);
-	if (diagnostic) *diagnostic = "could not add geometry to its STEP shape representation";
-	delete info;
-	return false;
+    for (STEPentity *item : info->items) {
+	if (!brlcad::step::AddEntity(info->advanced_brep, "items", item)) {
+	    if (diagnostic) *diagnostic = "could not add geometry to its STEP shape representation";
+	    delete info;
+	    return false;
+	}
     }
     brlcad::step::SetEntity(info->advanced_brep, "context_of_items", context);
 
     (*brep_product) = create_product ?
 	Add_Shape_Definition_Representation(dp, sc, info->advanced_brep) : NULL;
     (*brep_shape) = info->advanced_brep;
-    (*brep_manifold) = info->manifold_solid_brep;
 
     Populate_Instance_List(info);
+    items.swap(info->items);
 
     delete info;
-    return (!create_product || *brep_product) && *brep_shape && *brep_manifold;
+    return (!create_product || *brep_product) && *brep_shape && !items.empty();
 }
 
 

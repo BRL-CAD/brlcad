@@ -67,17 +67,6 @@ metadata_mapped_product(struct directory *entry, AP203_Contents *contents)
     return solid == contents->solid_to_step->end() ? NULL : solid->second;
 }
 
-static STEPentity *
-mapped_presentation_item(struct directory *entry, AP203_Contents *contents)
-{
-    if (!entry || !contents) return NULL;
-    const auto combination = contents->comb_to_step_manifold->find(entry);
-    if (combination != contents->comb_to_step_manifold->end())
-	return combination->second;
-    const auto solid = contents->solid_to_step_manifold->find(entry);
-    return solid == contents->solid_to_step_manifold->end() ? NULL : solid->second;
-}
-
 #if defined(AP203e2) || defined(AP214e3) || defined(AP242)
 static bool
 set_attribute(STEPentity *entity, const char *name, const std::string &value,
@@ -147,8 +136,11 @@ choose_mapped_objects(const StepExportPlan &plan, AP203_Contents *contents,
 	    if (entry == RT_DIR_NULL) continue;
 	    STEPentity *product = metadata_mapped_product(entry, contents);
 	    if (product) products[product] = &object;
-	    STEPentity *item = mapped_presentation_item(entry, contents);
-	    if (item) presentation[item] = &object;
+	    const auto items = contents->presentation_items.find(entry);
+	    if (items != contents->presentation_items.end()) {
+		for (STEPentity *item : items->second)
+		    presentation[item] = &object;
+	    }
 	}
     }
 }

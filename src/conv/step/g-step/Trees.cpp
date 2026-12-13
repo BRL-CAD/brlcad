@@ -204,10 +204,9 @@ Comb_Tree_to_STEP(struct directory *dp, struct rt_wdb *wdbp, AP203_Contents *sc)
 		    std::string str = ss.str();
 		    (*sc->comb_to_step)[curr_dp] = sc->solid_to_step->find(child)->second;
 		    (*sc->comb_to_step_shape)[curr_dp] = sc->solid_to_step_shape->find(child)->second;
-		    std::map<struct directory *, STEPentity *>::const_iterator manifold =
-			sc->solid_to_step_manifold->find(child);
-		    if (manifold != sc->solid_to_step_manifold->end())
-			(*sc->comb_to_step_manifold)[curr_dp] = manifold->second;
+		    const auto items = sc->presentation_items.find(child);
+		    if (items != sc->presentation_items.end())
+			sc->presentation_items[curr_dp] = items->second;
 		    //bu_log("Comb wrapper: %s\n", curr_dp->d_namep);
 		    STEPentity *formation = brlcad::step::Entity(
 			(*sc->comb_to_step)[curr_dp], "formation");
