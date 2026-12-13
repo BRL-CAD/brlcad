@@ -2247,6 +2247,18 @@ conv_tree(
 		failure_reason = RT_BREP_FAILURE_REASON_INVALID_TREE;
 		break;
 	    }
+	    /* (A - B) - B = A - B.  Intersecting B with the face it just
+	     * created can exhaust the surface intersection budget.  Evaluate
+	     * the first cut normally, including operand validation, and skip
+	     * the second only for identical unperturbed instances. */
+	    if (t->tr_op == OP_SUBTRACT && regularization == NULL &&
+		t->tr_b.tb_left->tr_op == OP_SUBTRACT &&
+		trees_identical(t->tr_b.tb_left->tr_b.tb_right, t->tr_b.tb_right))
+	    {
+		return conv_tree(b, t->tr_b.tb_left, dbip, tol,
+		    regularization, bound, finite_context, tree_path + ".L",
+		    model_expansion, state);
+	    }
 	    if (trees_identical(t->tr_b.tb_left, t->tr_b.tb_right)) {
 		if (t->tr_op == OP_UNION || t->tr_op == OP_INTERSECT) {
 		    return conv_tree(b, t->tr_b.tb_left, dbip, tol,

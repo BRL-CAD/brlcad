@@ -160,6 +160,10 @@ add_brep_boolean_success_fixture(brep_boolean_havoc_narrow_strip --require-faces
 add_brep_boolean_success_case(
   brep_boolean_havoc_open_section brep_boolean_havoc_narrow_strip section.r --require-faces 11
 )
+# The original tree subtracts the same cutter again at this node.
+add_brep_boolean_success_case(
+  brep_boolean_havoc_repeat_cut brep_boolean_havoc_narrow_strip repeat.r --require-faces 11
+)
 
 # An offset ARB4 plane cuts a 40-km planetary-scale spheroid shell within a
 # fraction of a millimeter of two trim endpoints.  Model-space tolerances must
