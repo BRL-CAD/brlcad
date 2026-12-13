@@ -13,6 +13,7 @@ changes made.  See document footer for additional details.
 --- 202X-XX-XX  Release 7.48.0                                     ---
 ----------------------------------------------------------------------
 
+* resolved B-Rep unions with a shared subtractor - Cliff Yapp
 * avoided redundant B-Rep cuts in empty combinations - Cliff Yapp
 * closed B-Rep trim gaps at stitched section endpoints - Cliff Yapp
 * fixed B-Rep unions at overlapping ellipsoid rims - Cliff Yapp

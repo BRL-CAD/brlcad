@@ -31,6 +31,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <deque>
 #include <exception>
 #include <limits>
 #include <set>
@@ -2241,6 +2242,70 @@ evaluate_intersection_tree(
     return BREP_BOOLEAN_SUCCESS;
 }
 
+// These short-lived expressions borrow both children. The database
+// tree and leaf transforms must remain unchanged for any later retry.
+static void
+borrow_binary_operands(union tree &node, int op, const union tree *left,
+    const union tree *right)
+{
+    RT_TREE_INIT(&node);
+    node.tr_op = op;
+    node.tr_b.tb_regionp = REGION_NULL;
+    node.tr_b.tb_left = const_cast<union tree *>(left);
+    node.tr_b.tb_right = const_cast<union tree *>(right);
+}
+
+
+// ((A - C) intersect B) = ((A intersect B) - C). Rebuild only the
+// path to a matching difference. Crossing a union or the right side
+// of another difference would change which material the cut removes.
+static const union tree *
+without_common_cut(const union tree *node, const union tree *cutter,
+    std::deque<union tree> &path)
+{
+    if (!node)
+	return NULL;
+    if (node->tr_op == OP_SUBTRACT && trees_identical(node->tr_b.tb_right, cutter))
+	return node->tr_b.tb_left;
+    if (node->tr_op != OP_INTERSECT || !node->tr_b.tb_left || !node->tr_b.tb_right)
+	return NULL;
+    const union tree *left = node->tr_b.tb_left;
+    const union tree *right = node->tr_b.tb_right;
+    const union tree *uncut = without_common_cut(left, cutter, path);
+    if (uncut) {
+	left = uncut;
+    } else {
+	right = without_common_cut(right, cutter, path);
+	if (!right)
+	    return NULL;
+    }
+    path.emplace_back();
+    borrow_binary_operands(path.back(), OP_INTERSECT, left, right);
+    return &path.back();
+}
+
+
+// (A - C) union (B - C) = (A union B) - C. Cutting once avoids
+// intersecting two copies of the same wall. The deque keeps all
+// borrowed child pointers stable until the conversion finishes.
+static bool
+factor_common_cut(const union tree *first, const union tree *second,
+    union tree &joined, union tree &difference, std::deque<union tree> &path)
+{
+    const union tree *cut = first->tr_op == OP_SUBTRACT ? first : second;
+    if (cut->tr_op != OP_SUBTRACT || !cut->tr_b.tb_left || !cut->tr_b.tb_right)
+	return false;
+    const union tree *other = without_common_cut(cut == first ? second : first,
+	cut->tr_b.tb_right, path);
+    if (!other)
+	return false;
+    borrow_binary_operands(joined, OP_UNION, cut == first ? cut->tr_b.tb_left : other,
+	cut == first ? other : cut->tr_b.tb_left);
+    borrow_binary_operands(difference, OP_SUBTRACT, &joined, cut->tr_b.tb_right);
+    return true;
+}
+
+
 // Each subtraction can only shrink its left operand. Removing that
 // original instance at the end makes the whole chain empty. Restrict
 // this proof to leaves, including their transforms, so an intervening
@@ -2414,16 +2479,33 @@ conv_tree(
 
 		if (simplified_left != NULL && simplified_right != NULL) {
 		    union tree simplified;
-		    RT_TREE_INIT(&simplified);
-		    simplified.tr_op = OP_UNION;
-		    simplified.tr_b.tb_regionp = REGION_NULL;
-		    simplified.tr_b.tb_left = const_cast<union tree *>(
-			simplified_left);
-		    simplified.tr_b.tb_right = const_cast<union tree *>(
-			simplified_right);
+		    borrow_binary_operands(simplified, OP_UNION, simplified_left, simplified_right);
 		    return conv_tree(b, &simplified, dbip, tol, regularization,
 			bound, finite_context, tree_path + ".S", model_expansion,
 			state);
+		}
+
+		std::deque<union tree> path;
+		union tree joined, difference;
+		if (factor_common_cut(first, second, joined, difference, path)) {
+		    // The uncut union can be harder than the original.
+		    // Keep the original tree as a fallback, within the
+		    // same intersection work budget.
+		    BooleanConversionState trial(state);
+		    trial.capture_failure_snapshot = false;
+		    if (t == state.root_tree)
+			trial.root_tree = &difference;
+		    ON_Brep *candidate = *b;
+		    const int status = conv_tree(&candidate, &difference, dbip, tol,
+			NULL, bound, finite_context, tree_path + ".S", model_expansion, trial);
+		    if (status >= BREP_BOOLEAN_SUCCESS || status == BREP_BOOLEAN_BUDGET_EXCEEDED) {
+			trial.root_tree = state.root_tree;
+			trial.capture_failure_snapshot = state.capture_failure_snapshot;
+			state = trial;
+			*b = candidate;
+			return status;
+		    }
+		    (*b)->Destroy();
 		}
 	    }
 	    if (t->tr_op == OP_XOR && regularization != NULL) {

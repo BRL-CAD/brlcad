@@ -908,6 +908,28 @@ main(int, char *argv[])
 	return 63;
     }
 
+    // Equal cutter names with different transforms do not factor.
+    fixture.SetTree(make_binary(OP_UNION,
+	make_binary(OP_SUBTRACT, make_leaf("box.brep"), make_leaf("box.brep")),
+	make_binary(OP_SUBTRACT, make_leaf("box.brep"),
+	    make_transformed_leaf("box.brep", disjoint_transform))));
+    if (!conversion_has_status(&fixture.internal, dbip, BREP_BOOLEAN_SUCCESS)) {
+	db_close(dbip);
+	return 64;
+    }
+
+    // The second branch adds back the whole box. Moving the cut out
+    // through that union would incorrectly cancel all the material.
+    fixture.SetTree(make_binary(OP_UNION,
+	make_binary(OP_SUBTRACT, make_leaf("box.brep"), make_leaf("box.brep")),
+	make_binary(OP_UNION,
+	    make_binary(OP_SUBTRACT, make_leaf("box.brep"), make_leaf("box.brep")),
+	    make_leaf("box.brep"))));
+    if (!conversion_has_status(&fixture.internal, dbip, BREP_BOOLEAN_SUCCESS)) {
+	db_close(dbip);
+	return 65;
+    }
+
     /* The first chain removes the whole box.  The second only subtracts
      * the distant copy twice, so their union still contains the box. */
     fixture.SetTree(make_binary(OP_UNION,
