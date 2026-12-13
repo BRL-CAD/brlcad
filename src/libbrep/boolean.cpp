@@ -36970,13 +36970,12 @@ boolean_section_needs_refinement(const ON_Brep &first, const ON_Brep &second,
     if (operation == BOOLEAN_DIFF)
 	return face.IsPlanar() && !peer.IsPlanar();
 
-    // Stitching can attach a section to either of two close corners.
-    // Their proximity justifies a retry, never merging the vertices.
-    if (operation != BOOLEAN_UNION || !failure.ambiguous_edge_matches)
+    if (operation != BOOLEAN_UNION)
 	return false;
     const ON_BrepLoop *left = face.OuterLoop();
     const ON_BrepLoop *right = peer.OuterLoop();
-    if (!left || !right || !face.IsPlanar() || !peer.IsPlanar())
+    ON_Plane face_plane, peer_plane;
+    if (!left || !right || !face.IsPlanar(&face_plane) || !peer.IsPlanar(&peer_plane))
 	return false;
 
     ON_BoundingBox bounds(face.BoundingBox());
@@ -36984,6 +36983,29 @@ boolean_section_needs_refinement(const ON_Brep &first, const ON_Brep &second,
     const double roundoff = boolean_coordinate_roundoff_tolerance(bounds);
     const double allowance = boolean_loop_closure_tolerance(BN_TOL_DIST);
     if (!(roundoff > 0.0) || roundoff >= allowance)
+	return false;
+
+    // A narrow strip can run along a whole edge without any close
+    // corners. At section precision the new cut can be mistaken for
+    // that edge on one face, leaving its mate on the other face.
+    const auto near_edge = [roundoff](const ON_BrepLoop &loop, const ON_Plane &plane) {
+	for (int i = 0; i < loop.TrimCount(); ++i) {
+	    const ON_BrepEdge *edge = loop.Trim(i)->Edge();
+	    if (!edge)
+		continue;
+	    const double gap = std::max(fabs(plane.DistanceTo(edge->PointAtStart())),
+		fabs(plane.DistanceTo(edge->PointAtEnd())));
+	    if (gap > roundoff && gap <= INTERSECTION_TOL && edge->IsLinear(roundoff))
+		return true;
+	}
+	return false;
+    };
+    if (near_edge(*left, peer_plane) || near_edge(*right, face_plane))
+	return true;
+
+    // Stitching can attach a section to either of two close corners.
+    // Their proximity justifies a retry, never merging the vertices.
+    if (!failure.ambiguous_edge_matches)
 	return false;
     for (int i = 0; i < left->TrimCount(); ++i) {
 	const ON_3dPoint p = left->Trim(i)->Vertex(0)->Point();
