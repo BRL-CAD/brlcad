@@ -18656,12 +18656,25 @@ collapse_boolean_output_tolerance_edges(
 	    const int previous_index = curve_index == 0 ? loop.Count() - 1 :
 		curve_index - 1;
 	    ON_Curve *previous = loop[previous_index];
-	    const ON_3dPoint replacement_endpoint = curve->PointAtEnd();
-	    if (previous == NULL || !replacement_endpoint.IsValid() ||
-		!previous->SetEndPoint(replacement_endpoint) ||
-		!previous->IsValid())
-	    {
+	    if (!previous)
 		return false;
+
+	    // Moving a seam endpoint into the interior prevents OpenNURBS
+	    // from recognizing the opposite trim when the seam is split.
+	    const ON_Surface::ISO previous_iso = surface->IsIsoparametric(*previous);
+	    const bool on_seam =
+		((previous_iso == ON_Surface::W_iso || previous_iso == ON_Surface::E_iso) &&
+		    surface->IsClosed(0)) ||
+		((previous_iso == ON_Surface::S_iso || previous_iso == ON_Surface::N_iso) &&
+		    surface->IsClosed(1));
+	    if (on_seam) {
+		ON_Curve *next = loop[(curve_index + 1) % loop.Count()];
+		if (!next || !next->SetStartPoint(parameter_start) || !next->IsValid())
+		    return false;
+	    } else {
+		const ON_3dPoint end = curve->PointAtEnd();
+		if (!end.IsValid() || !previous->SetEndPoint(end) || !previous->IsValid())
+		    return false;
 	    }
 
 	    delete curve;
@@ -29455,6 +29468,23 @@ merge_boolean_partition_endpoint_vertices(
 }
 
 
+static bool
+opposite_boolean_seam_trims(const ON_BrepTrim &first, const ON_BrepTrim &second)
+{
+    const ON_Surface *surface = first.SurfaceOf();
+    if (!surface || first.m_li != second.m_li)
+	return false;
+
+    if ((first.m_iso == ON_Surface::W_iso && second.m_iso == ON_Surface::E_iso) ||
+	(first.m_iso == ON_Surface::E_iso && second.m_iso == ON_Surface::W_iso))
+	return surface->IsClosed(0);
+    if ((first.m_iso == ON_Surface::S_iso && second.m_iso == ON_Surface::N_iso) ||
+	(first.m_iso == ON_Surface::N_iso && second.m_iso == ON_Surface::S_iso))
+	return surface->IsClosed(1);
+    return false;
+}
+
+
 static SharedSSIEdgeRepairResult
 repair_boolean_source_edge_full_partition(
     ON_Brep *brep,
@@ -29511,93 +29541,6 @@ repair_boolean_source_edge_full_partition(
 	return skipped("source tolerance is invalid");
     }
 
-    std::vector<const BooleanSourceEdgeUse *> chain;
-    chain.reserve(chain_uses.size());
-    std::set<int> edge_indices;
-    std::set<int> trim_indices;
-    edge_indices.insert(single_use.m_edge_index);
-    trim_indices.insert(single_use.m_trim_index);
-    int chain_direction = 0;
-    int chain_effective_direction = 0;
-    for (const BooleanSourceEdgeUse &use : chain_uses) {
-	if (!is_active_boolean_naked_edge(brep, use.m_edge_index) ||
-	    use.m_trim_index < 0 || use.m_trim_index >= brep->m_T.Count() ||
-	    !edge_indices.insert(use.m_edge_index).second ||
-	    !trim_indices.insert(use.m_trim_index).second)
-	{
-	    return skipped("chain candidates are not distinct naked edges");
-	}
-
-	const ON_BrepTrim &trim = brep->m_T[use.m_trim_index];
-	const int face_index = trim.FaceIndexOf();
-	if (trim.m_trim_index != use.m_trim_index || trim.m_vi[0] < 0 ||
-	    trim.m_vi[1] < 0 || trim.m_vi[0] == trim.m_vi[1] ||
-	    face_index < 0 || face_index >= brep->m_F.Count() ||
-	    face_index == single_face_index)
-	{
-	    return skipped("chain trim topology is invalid");
-	}
-	const double start = trim.m_bRev3d ? use.m_source_end :
-	    use.m_source_start;
-	const double end = trim.m_bRev3d ? use.m_source_start :
-	    use.m_source_end;
-	if (!std::isfinite(start) || !std::isfinite(end) ||
-	    fabs(end - start) <= strict_guard)
-	{
-	    return skipped("a chain source interval is degenerate");
-	}
-	const int direction = end > start ? 1 : -1;
-	const int effective_direction = brep->m_F[face_index].m_bRev ?
-	    -direction : direction;
-	if (chain_direction == 0) {
-	    chain_direction = direction;
-	} else if (direction != chain_direction) {
-	    return skipped("chain source intervals have inconsistent directions");
-	}
-	if (chain_effective_direction == 0) {
-	    chain_effective_direction = effective_direction;
-	} else if (effective_direction != chain_effective_direction) {
-	    return skipped("chain faces have inconsistent effective directions");
-	}
-	chain.push_back(&use);
-    }
-
-    std::sort(chain.begin(), chain.end(),
-	[brep, chain_direction](const BooleanSourceEdgeUse *first,
-	    const BooleanSourceEdgeUse *second) {
-	    const ON_BrepTrim &first_trim = brep->m_T[first->m_trim_index];
-	    const ON_BrepTrim &second_trim = brep->m_T[second->m_trim_index];
-	    const double first_start = first_trim.m_bRev3d ?
-		first->m_source_end : first->m_source_start;
-	    const double second_start = second_trim.m_bRev3d ?
-		second->m_source_end : second->m_source_start;
-	    return chain_direction * first_start < chain_direction * second_start;
-	});
-
-    std::vector<double> chain_starts;
-    std::vector<double> chain_ends;
-    chain_starts.reserve(chain.size());
-    chain_ends.reserve(chain.size());
-    for (size_t chain_index = 0; chain_index < chain.size(); ++chain_index) {
-	const BooleanSourceEdgeUse &use = *chain[chain_index];
-	const ON_BrepTrim &trim = brep->m_T[use.m_trim_index];
-	const double start = trim.m_bRev3d ? use.m_source_end :
-	    use.m_source_start;
-	const double end = trim.m_bRev3d ? use.m_source_start :
-	    use.m_source_end;
-	if (chain_direction * (end - start) <= strict_guard) {
-	    return skipped("a sorted chain interval does not make progress");
-	}
-	if (chain_index > 0) {
-	    if (fabs(chain_ends.back() - start) > source_tolerance)
-	    {
-		return skipped("chain intervals are not contiguous");
-	    }
-	}
-	chain_starts.push_back(start);
-	chain_ends.push_back(end);
-    }
-
     const double single_source_start = single_trim.m_bRev3d ?
 	single_use.m_source_end : single_use.m_source_start;
     const double single_source_end = single_trim.m_bRev3d ?
@@ -29613,62 +29556,100 @@ repair_boolean_source_edge_full_partition(
     const int single_effective_direction =
 	brep->m_F[single_face_index].m_bRev ?
 	-single_direction : single_direction;
-    if (single_effective_direction != -chain_effective_direction) {
-	return skipped("partition has matching effective face directions");
+
+    // Adjacent faces can have different reversal flags.  Order the pieces
+    // along the single trim, independent of each neighbor's UV traversal.
+    // Only the effective face directions must be opposite at every edge.
+    struct Piece {
+	const BooleanSourceEdgeUse *use;
+	double start;
+	double end;
+	bool reversed;
+
+	int Vertex(const ON_Brep &model, int endpoint) const
+	{
+	    const ON_BrepEdge &edge = model.m_E[use->m_edge_index];
+	    return edge.m_vi[reversed ? 1 - endpoint : endpoint];
+	}
+    };
+    std::vector<Piece> chain;
+    chain.reserve(chain_uses.size());
+    std::set<int> edge_indices;
+    std::set<int> trim_indices;
+    edge_indices.insert(single_use.m_edge_index);
+    trim_indices.insert(single_use.m_trim_index);
+    for (const BooleanSourceEdgeUse &use : chain_uses) {
+	if (!is_active_boolean_naked_edge(brep, use.m_edge_index) ||
+	    use.m_trim_index < 0 || use.m_trim_index >= brep->m_T.Count() ||
+	    !edge_indices.insert(use.m_edge_index).second ||
+	    !trim_indices.insert(use.m_trim_index).second)
+	{
+	    return skipped("chain candidates are not distinct naked edges");
+	}
+
+	const ON_BrepTrim &trim = brep->m_T[use.m_trim_index];
+	const int face_index = trim.FaceIndexOf();
+	if (trim.m_trim_index != use.m_trim_index || trim.m_vi[0] < 0 ||
+	    trim.m_vi[1] < 0 || trim.m_vi[0] == trim.m_vi[1] ||
+	    face_index < 0 || face_index >= brep->m_F.Count() ||
+	    (face_index == single_face_index &&
+		!opposite_boolean_seam_trims(single_trim, trim)))
+	{
+	    return skipped("chain trim topology is invalid");
+	}
+	const double start = trim.m_bRev3d ? use.m_source_end :
+	    use.m_source_start;
+	const double end = trim.m_bRev3d ? use.m_source_start :
+	    use.m_source_end;
+	if (!std::isfinite(start) || !std::isfinite(end) ||
+	    fabs(end - start) <= strict_guard)
+	{
+	    return skipped("a chain source interval is degenerate");
+	}
+	const int direction = end > start ? 1 : -1;
+	const int effective_direction = brep->m_F[face_index].m_bRev ?
+	    -direction : direction;
+	if (effective_direction != -single_effective_direction)
+	    return skipped("partition has matching effective face directions");
+
+	const bool reverse_trim = direction != single_direction;
+	chain.push_back({&use, reverse_trim ? end : start,
+	    reverse_trim ? start : end, reverse_trim != trim.m_bRev3d});
     }
 
-    /* Raw trim traversal can match when the two result faces have opposite
-     * m_bRev values.  The topological seam condition is opposite effective
-     * face traversal, while raw traversal determines the order in which the
-     * single trim's parameter curve must be split and attached. */
-    const bool same_traversal = single_direction == chain_direction;
-    const double chain_match_start = same_traversal ?
-	chain_starts.front() : chain_ends.back();
-    const double chain_match_end = same_traversal ?
-	chain_ends.back() : chain_starts.front();
-    if (!std::isfinite(single_source_start) ||
-	!std::isfinite(single_source_end) ||
-	fabs(single_source_start - chain_match_start) > source_tolerance ||
-	fabs(single_source_end - chain_match_end) > source_tolerance)
-    {
-	return skipped("source intervals do not form one full opposite traversal");
-    }
+    std::sort(chain.begin(), chain.end(),
+	[single_direction](const Piece &first, const Piece &second) {
+	    return single_direction * first.start < single_direction * second.start;
+	});
 
-    const ON_BrepTrim &first_chain_trim =
-	brep->m_T[chain.front()->m_trim_index];
-    const ON_BrepTrim &last_chain_trim =
-	brep->m_T[chain.back()->m_trim_index];
-    const int chain_start_vertex = same_traversal ?
-	first_chain_trim.m_vi[0] : last_chain_trim.m_vi[1];
-    const int chain_end_vertex = same_traversal ?
-	last_chain_trim.m_vi[1] : first_chain_trim.m_vi[0];
-    bool chain_topology_matches = single_is_closed ?
-	(chain_start_vertex == chain_end_vertex &&
-	 single_trim.m_vi[0] == chain_start_vertex) :
-	(single_trim.m_vi[0] == chain_start_vertex &&
-	 single_trim.m_vi[1] == chain_end_vertex);
-    for (size_t chain_index = 1;
-	 chain_index < chain.size() && chain_topology_matches; ++chain_index)
-    {
-	const ON_BrepTrim &previous =
-	    brep->m_T[chain[chain_index - 1]->m_trim_index];
-	const ON_BrepTrim &current =
-	    brep->m_T[chain[chain_index]->m_trim_index];
-	chain_topology_matches = previous.m_vi[1] == current.m_vi[0];
+    double previous_end = single_source_start;
+    int previous_vertex = single_trim.m_vi[0];
+    bool chain_topology_matches = true;
+    for (const Piece &piece : chain) {
+	if (fabs(previous_end - piece.start) > source_tolerance)
+	    return skipped("chain intervals are not contiguous");
+	if (previous_vertex != piece.Vertex(*brep, 0))
+	    chain_topology_matches = false;
+	previous_end = piece.end;
+	previous_vertex = piece.Vertex(*brep, 1);
     }
+    if (fabs(previous_end - single_source_end) > source_tolerance)
+	return skipped("chain does not cover the full source interval");
+    const int chain_start_vertex = chain.front().Vertex(*brep, 0);
+    const int chain_end_vertex = chain.back().Vertex(*brep, 1);
+    if (chain_end_vertex != single_trim.m_vi[1])
+	chain_topology_matches = false;
+
     if (!chain_topology_matches && allow_connector_collapse) {
 	ON_Brep normalized(*brep);
 	bool collapsed = false;
 	for (size_t chain_index = 1; chain_index < chain.size(); ++chain_index) {
-	    const ON_BrepTrim &previous = normalized.m_T[
-		chain[chain_index - 1]->m_trim_index];
-	    const ON_BrepTrim &current = normalized.m_T[
-		chain[chain_index]->m_trim_index];
-	    if (previous.m_vi[1] == current.m_vi[0]) {
+	    const int previous = chain[chain_index - 1].Vertex(normalized, 1);
+	    const int current = chain[chain_index].Vertex(normalized, 0);
+	    if (previous == current)
 		continue;
-	    }
 	    if (collapse_boolean_partition_connector(normalized,
-		    previous.m_vi[1], current.m_vi[0], edge_indices,
+		    previous, current, edge_indices,
 		    tolerance) != SHARED_SSI_EDGE_REPAIR_COMPLETE)
 	    {
 		return skipped("chain vertex gap has no certified connector");
@@ -29678,12 +29659,7 @@ repair_boolean_source_edge_full_partition(
 
 	const ON_BrepTrim &normalized_single =
 	    normalized.m_T[single_use.m_trim_index];
-	const ON_BrepTrim &normalized_first =
-	    normalized.m_T[chain.front()->m_trim_index];
-	const ON_BrepTrim &normalized_last =
-	    normalized.m_T[chain.back()->m_trim_index];
-	const int normalized_chain_start = same_traversal ?
-	    normalized_first.m_vi[0] : normalized_last.m_vi[1];
+	const int normalized_chain_start = chain.front().Vertex(normalized, 0);
 	if (!single_is_closed && normalized_single.m_vi[0] !=
 		normalized_chain_start)
 	{
@@ -29705,12 +29681,7 @@ repair_boolean_source_edge_full_partition(
 	}
 	const ON_BrepTrim &updated_single =
 	    normalized.m_T[single_use.m_trim_index];
-	const ON_BrepTrim &updated_first =
-	    normalized.m_T[chain.front()->m_trim_index];
-	const ON_BrepTrim &updated_last =
-	    normalized.m_T[chain.back()->m_trim_index];
-	const int updated_chain_end = same_traversal ?
-	    updated_last.m_vi[1] : updated_first.m_vi[0];
+	const int updated_chain_end = chain.back().Vertex(normalized, 1);
 	if (!single_is_closed && updated_single.m_vi[1] != updated_chain_end) {
 	    const int single_end_vertex = updated_single.m_vi[1];
 	    SharedSSIEdgeRepairResult endpoint_result =
@@ -29757,16 +29728,9 @@ repair_boolean_source_edge_full_partition(
     }
     const double domain_guard = std::max(ON_ZERO_TOLERANCE,
 	single_domain.Length() * 1.0e-10);
-    const auto chain_index_for_piece = [&chain, same_traversal](size_t piece) {
-	return same_traversal ? piece : chain.size() - 1 - piece;
-    };
     double previous_parameter = single_domain.Min();
     for (size_t piece = 0; piece + 1 < chain.size(); ++piece) {
-	const size_t chain_index = chain_index_for_piece(piece);
-	const ON_BrepTrim &replacement_trim =
-	    brep->m_T[chain[chain_index]->m_trim_index];
-	const int junction_vertex = same_traversal ?
-	    replacement_trim.m_vi[1] : replacement_trim.m_vi[0];
+	const int junction_vertex = chain[piece].Vertex(*brep, 1);
 	if (junction_vertex < 0 || junction_vertex >= brep->m_V.Count()) {
 	    return skipped("chain junction vertex is invalid");
 	}
@@ -29822,12 +29786,9 @@ repair_boolean_source_edge_full_partition(
 	return skipped("single trim has no surface");
     }
     for (size_t piece = 0; piece < pieces.size(); ++piece) {
-	const BooleanSourceEdgeUse &replacement =
-	    *chain[chain_index_for_piece(piece)];
-	const ON_BrepTrim &replacement_trim =
-	    brep->m_T[replacement.m_trim_index];
-	const bool replacement_reversed = same_traversal ?
-	    replacement_trim.m_bRev3d : !replacement_trim.m_bRev3d;
+	const BooleanSourceEdgeUse &replacement = *chain[piece].use;
+	const ON_BrepTrim &replacement_trim = brep->m_T[replacement.m_trim_index];
+	const bool replacement_reversed = chain[piece].reversed;
 	const int replacement_face_index = replacement_trim.FaceIndexOf();
 	const bool created_effective_reversed = replacement_reversed ^
 	    brep->m_F[single_face_index].m_bRev;
@@ -29889,12 +29850,7 @@ repair_boolean_source_edge_full_partition(
     new_trim_indices.reserve(pieces.size());
     bool installed = true;
     for (size_t piece = 0; piece < pieces.size() && installed; ++piece) {
-	const BooleanSourceEdgeUse &replacement =
-	    *chain[chain_index_for_piece(piece)];
-	const ON_BrepTrim &replacement_trim =
-	    brep->m_T[replacement.m_trim_index];
-	const bool replacement_reversed = same_traversal ?
-	    replacement_trim.m_bRev3d : !replacement_trim.m_bRev3d;
+	const BooleanSourceEdgeUse &replacement = *chain[piece].use;
 	const int curve_index = repaired.AddTrimCurve(pieces[piece].release());
 	if (curve_index < 0 || replacement.m_edge_index < 0 ||
 	    replacement.m_edge_index >= repaired.m_E.Count())
@@ -29904,7 +29860,7 @@ repair_boolean_source_edge_full_partition(
 	}
 	ON_BrepTrim &created = repaired.NewTrim(
 	    repaired.m_E[replacement.m_edge_index],
-	    replacement_reversed, repaired.m_L[old_loop_index],
+	    chain[piece].reversed, repaired.m_L[old_loop_index],
 	    curve_index);
 	if (created.m_trim_index < 0) {
 	    installed = false;
@@ -29927,9 +29883,8 @@ repair_boolean_source_edge_full_partition(
 	return skipped("replacement trims could not be installed");
     }
 
-    for (const BooleanSourceEdgeUse *use : chain) {
-	repaired.m_T[use->m_trim_index].m_type = ON_BrepTrim::mated;
-    }
+    for (const Piece &piece : chain)
+	repaired.m_T[piece.use->m_trim_index].m_type = ON_BrepTrim::mated;
     ON_BrepLoop &replacement_loop = repaired.m_L[old_loop_index];
     replacement_loop.m_ti.SetCount(0);
     bool old_trim_replaced = false;
@@ -30406,10 +30361,33 @@ boolean_edges_have_matching_full_projection(
 }
 
 
+// A long edge can match just the longer of two adjacent trims at the
+// stitching tolerance.  Unifying their endpoints then consumes the shorter
+// trim.  Look for complete partitions first when a real edge is at risk.
+static bool
+boolean_has_short_naked_edge(const ON_Brep &brep, double closure_tolerance,
+    double stitch_tolerance)
+{
+    for (int i = 0; i < brep.m_E.Count(); ++i) {
+	if (!is_active_boolean_naked_edge(&brep, i))
+	    continue;
+	const ON_BrepEdge &edge = brep.m_E[i];
+	const double distance = edge.PointAtStart().DistanceTo(edge.PointAtEnd());
+	if (distance > closure_tolerance && distance <= stitch_tolerance)
+	    return true;
+    }
+    return false;
+}
+
+
+enum class BooleanPartitionPass { BEFORE_STITCH, AFTER_STITCH };
+
+
 static bool
 repair_boolean_naked_edge_partitions(
     ON_Brep *brep,
     const ON_ClassArray<SharedSSICurve> &shared_curves,
+    BooleanPartitionPass pass, double tolerance,
     BooleanNakedEdgePartitionEvidence *unresolved_partition)
 {
     if (brep == NULL) {
@@ -30419,8 +30397,7 @@ repair_boolean_naked_edge_partitions(
 	*unresolved_partition = BooleanNakedEdgePartitionEvidence();
     }
 
-    const double tolerance = boolean_model_repair_tolerance(
-	brep->BoundingBox());
+    const bool before_stitch = pass == BooleanPartitionPass::BEFORE_STITCH;
     if (!(tolerance > 0.0) || !std::isfinite(tolerance)) {
 	return true;
     }
@@ -30434,7 +30411,7 @@ repair_boolean_naked_edge_partitions(
 	     ++edge_index)
 	{
 	    if (is_active_boolean_naked_edge(brep, edge_index) ||
-		is_active_boolean_closed_naked_edge(brep, edge_index)) {
+		(!before_stitch && is_active_boolean_closed_naked_edge(brep, edge_index))) {
 		naked_edges.push_back(edge_index);
 	    }
 	}
@@ -30529,7 +30506,8 @@ repair_boolean_naked_edge_partitions(
 		    const int candidate_face_index = candidate_trim.FaceIndexOf();
 		    if (candidate_face_index < 0 ||
 			candidate_face_index >= brep->m_F.Count() ||
-			candidate_face_index == single_face_index)
+			(candidate_face_index == single_face_index &&
+			    !opposite_boolean_seam_trims(single_trim, candidate_trim)))
 		    {
 			continue;
 		    }
@@ -30563,7 +30541,7 @@ repair_boolean_naked_edge_partitions(
 		    chain_uses.push_back(candidate);
 		}
 
-		if (chain_uses.size() == 1)
+		if (!before_stitch && chain_uses.size() == 1)
 		{
 		    /* Parameter seams can leave a tolerance-scale connector beside a
 		     * unique pair of fully projecting, opposite-sense edges.  This is
@@ -30727,7 +30705,7 @@ repair_boolean_naked_edge_partitions(
 	     * curve proves that one candidate on each operand came from the same
 	     * intersection.  Complete curve projection, interval coverage,
 	     * traversal, lift, topology, and validity checks still apply. */
-	    if (result == SHARED_SSI_EDGE_REPAIR_SKIPPED &&
+	    if (!before_stitch && result == SHARED_SSI_EDGE_REPAIR_SKIPPED &&
 		provenance_tolerance > tolerance &&
 		std::isfinite(provenance_tolerance))
 	    {
@@ -35454,12 +35432,33 @@ evaluate_boolean(ON_Brep *evaluated_brep, const ON_Brep *brep1,
 	evaluated_brep->Destroy();
 	return BREP_BOOLEAN_INDETERMINATE;
     }
+    const double closure_tolerance = boolean_loop_closure_tolerance(INTERSECTION_TOL);
+    const double model_stitch_tolerance = 2.0 *
+	boolean_model_repair_tolerance(evaluated_brep->BoundingBox());
+    if (!evaluated_brep->IsSolid() &&
+	boolean_has_short_naked_edge(*evaluated_brep, closure_tolerance,
+	    model_stitch_tolerance))
+    {
+	// Resolve unambiguous neighbors first so the partition check can
+	// verify shared vertices without merging across a short interval.
+	brep_assembly_result early_report;
+	if (stitch_boolean_output_edges(evaluated_brep, closure_tolerance,
+		&early_report) < 0)
+	{
+	    bu_log("Deferred early Boolean edge stitching to model-space repair.\n");
+	} else if (!repair_boolean_naked_edge_partitions(evaluated_brep, shared_curves,
+		BooleanPartitionPass::BEFORE_STITCH, closure_tolerance, NULL))
+	{
+	    record_boolean_edge_repair_failure(
+		BREP_BOOLEAN_FAILURE_REASON_NAKED_EDGE_PARTITION, evaluated_brep);
+	    evaluated_brep->Destroy();
+	    return BREP_BOOLEAN_INDETERMINATE;
+	}
+    }
     if (!evaluated_brep->IsSolid()) {
 	brep_assembly_result stitch_report;
-	const double stitch_tolerance = 2.0 *
-	    boolean_model_repair_tolerance(evaluated_brep->BoundingBox());
 	const int stitch_status = stitch_boolean_output_edges(evaluated_brep,
-	    stitch_tolerance, &stitch_report);
+	    model_stitch_tolerance, &stitch_report);
 	record_boolean_ambiguous_edge_matches(stitch_report.ambiguous_edges);
 	if (stitch_status < 0)
 	{
@@ -35467,7 +35466,7 @@ evaluate_boolean(ON_Brep *evaluated_brep, const ON_Brep *brep1,
 		"provenance-based repairs.\n");
 	} else {
 	    bu_log("Boolean edge stitch at tolerance %.17g merged %d edges; "
-		"%d naked and %d ambiguous remain.\n", stitch_tolerance,
+		"%d naked and %d ambiguous remain.\n", model_stitch_tolerance,
 		stitch_report.merged_edges, stitch_report.remaining_naked_edges,
 		stitch_report.ambiguous_edges);
 	    if (!compact_boolean_output(evaluated_brep))
@@ -35509,10 +35508,8 @@ evaluate_boolean(ON_Brep *evaluated_brep, const ON_Brep *brep1,
     }
     if (!evaluated_brep->IsSolid()) {
 	brep_assembly_result restitch_report;
-	const double stitch_tolerance =
-	    boolean_loop_closure_tolerance(INTERSECTION_TOL);
 	const int restitch_status = stitch_boolean_output_edges(evaluated_brep,
-	    stitch_tolerance, &restitch_report);
+	    closure_tolerance, &restitch_report);
 	record_boolean_ambiguous_edge_matches(restitch_report.ambiguous_edges);
 	if (restitch_status < 0)
 	{
@@ -35520,7 +35517,7 @@ evaluate_boolean(ON_Brep *evaluated_brep, const ON_Brep *brep1,
 		"remaining provenance-based repairs.\n");
 	} else if (DEBUG_BREP_BOOLEAN && restitch_report.merged_edges > 0) {
 	    bu_log("Boolean edge restitch at tolerance %.17g merged %d edges; "
-		"%d naked and %d ambiguous remain.\n", stitch_tolerance,
+		"%d naked and %d ambiguous remain.\n", closure_tolerance,
 		restitch_report.merged_edges,
 		restitch_report.remaining_naked_edges,
 		restitch_report.ambiguous_edges);
@@ -35532,6 +35529,8 @@ evaluate_boolean(ON_Brep *evaluated_brep, const ON_Brep *brep1,
     BooleanNakedEdgePartitionEvidence unresolved_partition;
     if (!evaluated_brep->IsSolid() &&
 	!repair_boolean_naked_edge_partitions(evaluated_brep, shared_curves,
+	    BooleanPartitionPass::AFTER_STITCH,
+	    boolean_model_repair_tolerance(evaluated_brep->BoundingBox()),
 	    &unresolved_partition))
     {
 	record_boolean_edge_repair_failure(

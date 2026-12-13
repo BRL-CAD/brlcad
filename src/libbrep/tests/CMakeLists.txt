@@ -199,12 +199,18 @@ add_brep_boolean_success_fixture(
   brep_boolean_havoc_tangent_lines --require-faces 5 --require-material-match --ray-tolerance 0.000005
 )
 
-# Four edge uses on the thin face left by the second cut share two
-# vertices.  Both orders of the union must retain the source edge pairs.
+# A short section of the cylinder seam bounds a 0.00125 mm lip.  If
+# stitching consumes it the next cutter misses a whole rectangular face.
+add_brep_boolean_success_case(
+  brep_boolean_havoc_cut_lip brep_boolean_havoc_tangent_lines lip.r
+  --require-faces 7 --require-material-match --ray-tolerance 0.000005
+)
+
+# Both orders of the union must preserve the extra face and its mates.
 foreach(part IN ITEMS forward reverse)
   add_brep_boolean_success_case(
     brep_boolean_havoc_thin_face_${part} brep_boolean_havoc_tangent_lines ${part}.r
-    --require-faces 9 --require-material-match --ray-tolerance 0.000005
+    --require-faces 10 --require-material-match --ray-tolerance 0.000005
   )
 endforeach()
 
