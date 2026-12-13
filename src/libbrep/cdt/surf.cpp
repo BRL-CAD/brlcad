@@ -305,41 +305,17 @@ static bool involves_trims(double *min_edge, struct cdt_surf_info *sinfo, ON_3dP
     uvbb.Set(wp1, true);
     uvbb.Set(wp2, true);
 
-    //plot_on_bbox(uvbb, "uvbb.plot3");
-
-    //plot_rtree_3d(sinfo->s_cdt->face_rtrees_3d[sinfo->f->m_face_index], "rtree.plot3");
-
-    double fMin[3];
-    fMin[0] = wp1.x;
-    fMin[1] = wp1.y;
-    fMin[2] = wp1.z;
-    double fMax[3];
-    fMax[0] = wp2.x;
-    fMax[1] = wp2.y;
-    fMax[2] = wp2.z;
-
+    // A trim segment has padded entries for both its chord and its start
+    // point.  Counting hits can force an entire thin face to the shortest
+    // edge length.  Measure only the distinct chords local to this patch.
+    double fMin[3] = {wp1.x, wp1.y, wp1.z};
+    double fMax[3] = {wp2.x, wp2.y, wp2.z};
     std::set<cpolyedge_t *> segs;
-    size_t nhits = sinfo->s_cdt->face_rtrees_3d[sinfo->f->m_face_index].Search(fMin, fMax, EdgeSegCallback, (void *)&segs);
-    //bu_log("new tree found %zu boxes and %zu segments\n", nhits, segs.size());
-
-    if (!nhits) {
+    sinfo->s_cdt->face_rtrees_3d[sinfo->f->m_face_index].Search(fMin, fMax, EdgeSegCallback, &segs);
+    if (segs.empty())
 	return false;
-    }
 
-    // The nhits threshold is basically indirectly determining how many triangles
-    // from the edge we're willing to have point to a single interior point. Too
-    // many and we'll end up with a lot of long, thin triangles.
-    if (nhits > 5) {
-	/* Boundary density is not a surface-error tolerance.  Do not force
-	 * the whole patch down to the shortest shared-edge segment; adaptive
-	 * geometry checks can add local points after triangulation. */
-	(*min_edge) = std::max(sinfo->min_edge, sinfo->within_dist);
-	return true;
-    }
-
-    std::set<cpolyedge_t *>::iterator s_it;
-    for (s_it = segs.begin(); s_it != segs.end(); s_it++) {
-	cpolyedge_t *seg = *s_it;
+    for (const auto *seg : segs) {
 	ON_BoundingBox lbb;
 	lbb.Set(*seg->eseg->e_start, true);
 	lbb.Set(*seg->eseg->e_end, true);
