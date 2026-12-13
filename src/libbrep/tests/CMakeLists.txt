@@ -753,6 +753,26 @@ add_exact_corpus_test(havoc lt_r.ecov10 torus_loop 13 65536 --ray-tolerance 0.00
 add_exact_corpus_test(havoc rt_r.ecov10 torus_loop 13 65536 --ray-tolerance 0.000005 --require-trim-closure)
 add_exact_corpus_test(havoc r.tgear1 curved_rim 7 65536 --ray-tolerance 0.000005 --require-trim-closure)
 
+# Require two natural spherical walls to join the matching cylinder
+# rims.  The native B-Rep trace of r.rad1 misses a grazing interval even
+# on the analytic hemisphere.  Keep the semantic and topology checks.
+add_exact_corpus_test(havoc r.lite8 annular_cap 5 65536 --ray-tolerance 0.000005 --require-trim-closure)
+brlcad_add_test(
+  NAME brep_corpus_havoc_r.rad1_annular_cap
+  COMMAND test_brep_corpus
+    --database ${CMAKE_BINARY_DIR}/share/db/havoc.g
+    --component r.rad1
+    --output ${CMAKE_CURRENT_BINARY_DIR}/brep_corpus_havoc_r.rad1_annular_cap.csv
+    --rays 65536
+    --ray-tolerance 0.000005
+    --timeout-ms 30000
+    --require-semantic-pass
+    --require-fidelity exact
+    --require-trim-closure
+    --require-faces 5
+)
+set_tests_properties(brep_corpus_havoc_r.rad1_annular_cap PROPERTIES TIMEOUT 45)
+
 # Opposing faces overlap on only part of a cut.  The longer ray sequence
 # also samples a narrow end strip lost by premature edge stitching.
 add_exact_corpus_test(havoc r.rot28 partial_contact 25 131072 --ray-tolerance 0.000005)

@@ -7814,7 +7814,7 @@ revolution_meridian_frame(const ON_RevSurface &revolution,
 }
 
 
-struct SpheroidRevolutionGeometry {
+struct SpheroidRevolutionGeometry : BrepSpheroid {
     const ON_RevSurface *revolution;
     const ON_Curve *profile;
     ON_NurbsCurve profile_nurbs;
@@ -7824,12 +7824,8 @@ struct SpheroidRevolutionGeometry {
     ON_Interval domains[2];
     ON_Interval full_domains[2];
     ON_Interval angle_domain;
-    ON_3dPoint center;
-    ON_3dVector axis_direction;
     ON_3dVector radial_direction;
     ON_3dVector azimuthal_direction;
-    double radial_radius;
-    double axial_radius;
     double identity_tolerance;
 };
 
@@ -8003,13 +7999,17 @@ spheroid_revolution_geometry(const ON_Surface *surface,
 
 
 bool
-brep_boolean_complete_spheroid(const ON_Surface *surface)
+brep_boolean_complete_spheroid(const ON_Surface *surface, BrepSpheroid *dimensions)
 {
     if (!ON_RevSurface::Cast(surface))
 	return false;
     SpheroidRevolutionGeometry geometry;
-    return spheroid_revolution_geometry(surface, INTERSECTION_TOL,
-	ON_ZERO_TOLERANCE, NULL, NULL, geometry);
+    if (!spheroid_revolution_geometry(surface, INTERSECTION_TOL,
+	ON_ZERO_TOLERANCE, NULL, NULL, geometry))
+	return false;
+    if (dimensions)
+	*dimensions = geometry;
+    return true;
 }
 
 

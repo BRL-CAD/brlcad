@@ -9,6 +9,8 @@
 
 #include "common.h"
 
+#include <memory>
+
 #include "bu/app.h"
 #include "bu/log.h"
 
@@ -395,6 +397,68 @@ check_component_preservation_union()
 }
 
 
+// Clip just beyond the equator.  The box is tangent in the transverse
+// directions.  Neither the tangencies nor the nearby equator should
+// supply extra edges or change the axial location of the cut.
+static int
+check_spherical_shell_cut()
+{
+    const double outer = 280.0;
+    const double inner = 279.0;
+    const double cut = -1.0 / 1024.0;
+    const double extent = 2.0 * outer;
+    ON_Brep shell, cavity;
+    if (!ON_BrepSphere(ON_Sphere(ON_3dPoint::Origin, outer), &shell) ||
+	!ON_BrepSphere(ON_Sphere(ON_3dPoint::Origin, inner), &cavity))
+	return 1;
+    cavity.Flip();
+    shell.Append(cavity);
+    std::unique_ptr<ON_Brep> box(make_box(cut, -outer, -outer, extent, outer, outer));
+    if (!box)
+	return 1;
+
+    const ON_3dPoint positive(0.5 * (inner + outer), 0.0, 0.0);
+    const ON_3dPoint negative(-positive.x, 0.0, 0.0);
+    const struct {
+	op_type op;
+	bool swap;
+    } cases[] = {
+	{BOOLEAN_DIFF, false},
+	{BOOLEAN_INTERSECT, false},
+	{BOOLEAN_INTERSECT, true}
+    };
+    for (const auto &test : cases) {
+	const bool subtract = test.op == BOOLEAN_DIFF;
+	ON_Brep result;
+	if (ON_Boolean(&result, test.swap ? box.get() : &shell,
+		test.swap ? &shell : box.get(), test.op)
+		!= BREP_BOOLEAN_SUCCESS ||
+	    !result.IsValid() || !result.IsSolid() || !result.IsValidTolerancesAndFlags() ||
+	    result.m_F.Count() != 3 || single_curve_inner_loop_count(result) != 1 ||
+	    !ON_BrepPointInside(subtract ? negative : positive, &result) ||
+	    ON_BrepPointInside(subtract ? positive : negative, &result) ||
+	    ON_BrepPointInside(ON_3dPoint::Origin, &result)) {
+	    bu_log("Invalid spherical shell cut (op %d, swapped %d)\n", test.op, test.swap);
+	    return 1;
+	}
+	int rims = 0;
+	for (int i = 0; i < result.m_E.Count(); ++i) {
+	    const ON_BrepEdge &edge = result.m_E[i];
+	    if (!edge.IsClosed())
+		continue;
+	    ON_Arc arc;
+	    if (edge.TrimCount() != 2 || !edge.IsArc(nullptr, &arc) ||
+		!arc.IsCircle() || !NEAR_EQUAL(arc.Center().x, cut, ON_ZERO_TOLERANCE))
+		return 1;
+	    ++rims;
+	}
+	if (rims != 2)
+	    return 1;
+    }
+    return 0;
+}
+
+
 int
 main(int, char *argv[])
 {
@@ -407,5 +471,6 @@ main(int, char *argv[])
     failures += check_disconnected_cylindrical_union();
     failures += check_overlapping_bounds_cylinder_sphere_union();
     failures += check_component_preservation_union();
+    failures += check_spherical_shell_cut();
     return failures;
 }
