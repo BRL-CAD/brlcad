@@ -10,6 +10,30 @@ if(BRLCAD_ENABLE_OPENCL)
   add_definitions(-DUSE_OPENCL)
 endif(BRLCAD_ENABLE_OPENCL)
 
+# The TGC batch path needs per-function AVX, vector arithmetic and a
+# runtime CPU check.  Test the link too, since the compiler can recognize
+# the builtin even when its runtime lacks the CPU detection symbols.
+if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$"
+   AND NOT CMAKE_TRY_COMPILE_TARGET_TYPE STREQUAL "STATIC_LIBRARY")
+  check_c_source_compiles([=[
+    #include <immintrin.h>
+    __attribute__((target("avx"))) static double probe(double x)
+    {
+        __m256d v = _mm256_set1_pd(x);
+        __m256d root = _mm256_sqrt_pd(1.0 / v);
+        return root[0];
+    }
+    int main(int argc, char **argv)
+    {
+        (void)argv;
+        return __builtin_cpu_supports("avx") && probe((double)argc) > 1.0;
+    }
+  ]=] HAVE_TGC_AVX)
+  if(HAVE_TGC_AVX)
+    set_property(SOURCE primitives/tgc/tgc.c APPEND PROPERTY COMPILE_DEFINITIONS TGC_AVX)
+  endif()
+endif()
+
 set(
   LIBRT_PRIMEDIT_SOURCES
   primitives/annot/edannot.c

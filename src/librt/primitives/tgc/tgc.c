@@ -36,6 +36,10 @@
 #include <math.h>
 #include "bio.h"
 
+#ifdef TGC_AVX
+#  include <immintrin.h>
+#endif
+
 #include "bu/cv.h"
 #include "vmath.h"
 #include "rt/db4.h"
@@ -531,7 +535,7 @@ rt_tgc_print(register const struct soltab *stp)
 
 /* A quartic can yield four body hits before clipping.  Each end
  * ellipse can contribute one more candidate. */
-enum { TGC_BODY_ROOTS = 4, TGC_MAX_HITS = TGC_BODY_ROOTS + 2 };
+enum { TGC_SQUARE_COEFFS = 3, TGC_BODY_ROOTS = 4, TGC_MAX_HITS = TGC_BODY_ROOTS + 2 };
 
 struct tgc_crossing {
     fastf_t k;
@@ -547,80 +551,41 @@ struct tgc_hits {
 };
 
 
-/* Substitute P + kD into X^2 Q^2 + Y^2 R^2 - R^2 Q^2 = 0.  In
- * standard cone space the ellipse radii R and Q vary linearly with
- * height from 1 at the base to C/A and D/B at the top. */
+/* Coefficients of (D k + P)^2, in descending order.  These operations
+ * are shared by the scalar and packed forms of the cone equation. */
+#define TGC_SQUARE(sq, d, p) do { \
+    (sq)[0] = (d) * (d); \
+    (sq)[1] = 2.0 * (d) * (p); \
+    (sq)[2] = (p) * (p); \
+} while (0)
+
+
+/* Keep the evaluation order identical for scalar and packed values.
+ * The inputs are the squared linear polynomials in the cone equation. */
+#define TGC_QUARTIC(c, x, y, r, q) do { \
+    (c)[0] = (q)[0] * (x)[0] + (r)[0] * (y)[0] - (r)[0] * (q)[0]; \
+    (c)[1] = (q)[0] * (x)[1] + (q)[1] * (x)[0] + \
+	(r)[0] * (y)[1] + (r)[1] * (y)[0] - \
+	((r)[0] * (q)[1] + (r)[1] * (q)[0]); \
+    (c)[2] = (q)[0] * (x)[2] + (q)[1] * (x)[1] + \
+	(q)[2] * (x)[0] + \
+	(r)[0] * (y)[2] + (r)[1] * (y)[1] + \
+	(r)[2] * (y)[0] - \
+	((r)[0] * (q)[2] + (r)[1] * (q)[1] + \
+	 (r)[2] * (q)[0]); \
+    (c)[3] = (q)[1] * (x)[2] + (q)[2] * (x)[1] + \
+	(r)[1] * (y)[2] + (r)[2] * (y)[1] - \
+	((r)[1] * (q)[2] + (r)[2] * (q)[1]); \
+    (c)[4] = (q)[2] * (x)[2] + (r)[2] * (y)[2] - (r)[2] * (q)[2]; \
+} while (0)
+
+
 static int
-tgc_body_roots(const struct soltab *stp, const point_t cor_pprime,
-	       const vect_t dprime, fastf_t k[TGC_BODY_ROOTS])
+tgc_real_roots(const struct soltab *stp, bn_poly_t *poly, fastf_t *k)
 {
-    const struct tgc_specific *tgc = (const struct tgc_specific *)stp->st_specific;
-    bn_poly_t C = BN_POLY_INIT_ZERO;
-    bn_poly_t Xsqr, Ysqr, R, Rsqr;
-
-    Xsqr.cf[0] = dprime[X] * dprime[X];
-    Xsqr.cf[1] = 2.0 * dprime[X] * cor_pprime[X];
-    Xsqr.cf[2] = cor_pprime[X] * cor_pprime[X];
-
-    Ysqr.cf[0] = dprime[Y] * dprime[Y];
-    Ysqr.cf[1] = 2.0 * dprime[Y] * cor_pprime[Y];
-    Ysqr.cf[2] = cor_pprime[Y] * cor_pprime[Y];
-
-    R.cf[0] = dprime[Z] * tgc->tgc_CdAm1;
-    R.cf[1] = (cor_pprime[Z] * tgc->tgc_CdAm1) + 1.0;
-
-    Rsqr.cf[0] = R.cf[0] * R.cf[0];
-    Rsqr.cf[1] = R.cf[0] * R.cf[1] * 2.0;
-    Rsqr.cf[2] = R.cf[1] * R.cf[1];
-
-    /* Proportional end ellipses reduce the equation to a quadratic
-     * unless the leading coefficient vanishes along this ray. */
-    C.cf[0] = Xsqr.cf[0] + Ysqr.cf[0] - Rsqr.cf[0];
-    if (tgc->tgc_AD_CB && !NEAR_ZERO(C.cf[0], RT_PCOEF_TOL)) {
-	C.cf[1] = Xsqr.cf[1] + Ysqr.cf[1] - Rsqr.cf[1];
-	C.cf[2] = Xsqr.cf[2] + Ysqr.cf[2] - Rsqr.cf[2];
-	const fastf_t disc = C.cf[1]*C.cf[1] - 4.0 * C.cf[0] * C.cf[2];
-	if (disc < 0.0)
-	    return 0;
-
-	const fastf_t f = 0.5 / C.cf[0];
-	const fastf_t root = sqrt(disc);
-	k[0] = (root - C.cf[1]) * f;
-	k[1] = (root + C.cf[1]) * -f;
-	return 2;
-    }
-
-    bn_poly_t Q, Qsqr;
     bn_complex_t val[TGC_BODY_ROOTS];
-
-    Q.cf[0] = dprime[Z] * tgc->tgc_DdBm1;
-    Q.cf[1] = (cor_pprime[Z] * tgc->tgc_DdBm1) + 1.0;
-
-    Qsqr.cf[0] = Q.cf[0] * Q.cf[0];
-    Qsqr.cf[1] = Q.cf[0] * Q.cf[1] * 2;
-    Qsqr.cf[2] = Q.cf[1] * Q.cf[1];
-
-    C.dgr = TGC_BODY_ROOTS;
-    C.cf[0] = Qsqr.cf[0] * Xsqr.cf[0] +
-	Rsqr.cf[0] * Ysqr.cf[0] -
-	(Rsqr.cf[0] * Qsqr.cf[0]);
-    C.cf[1] = Qsqr.cf[0] * Xsqr.cf[1] + Qsqr.cf[1] * Xsqr.cf[0] +
-	Rsqr.cf[0] * Ysqr.cf[1] + Rsqr.cf[1] * Ysqr.cf[0] -
-	(Rsqr.cf[0] * Qsqr.cf[1] + Rsqr.cf[1] * Qsqr.cf[0]);
-    C.cf[2] = Qsqr.cf[0] * Xsqr.cf[2] + Qsqr.cf[1] * Xsqr.cf[1] +
-	Qsqr.cf[2] * Xsqr.cf[0] +
-	Rsqr.cf[0] * Ysqr.cf[2] + Rsqr.cf[1] * Ysqr.cf[1] +
-	Rsqr.cf[2] * Ysqr.cf[0] -
-	(Rsqr.cf[0] * Qsqr.cf[2] + Rsqr.cf[1] * Qsqr.cf[1] +
-	 Rsqr.cf[2] * Qsqr.cf[0]);
-    C.cf[3] = Qsqr.cf[1] * Xsqr.cf[2] + Qsqr.cf[2] * Xsqr.cf[1] +
-	Rsqr.cf[1] * Ysqr.cf[2] + Rsqr.cf[2] * Ysqr.cf[1] -
-	(Rsqr.cf[1] * Qsqr.cf[2] + Rsqr.cf[2] * Qsqr.cf[1]);
-    C.cf[4] = Qsqr.cf[2] * Xsqr.cf[2] +
-	Rsqr.cf[2] * Ysqr.cf[2] -
-	(Rsqr.cf[2] * Qsqr.cf[2]);
-
-    const int nroots = rt_poly_roots(&C, val, stp->st_name);
+    poly->dgr = TGC_BODY_ROOTS;
+    const int nroots = rt_poly_roots(poly, val, stp->st_name);
     int npts = 0;
     for (int i = 0; i < nroots; i++) {
 	if (NEAR_ZERO(val[i].im, RT_ROOT_TOL))
@@ -630,57 +595,61 @@ tgc_body_roots(const struct soltab *stp, const point_t cor_pprime,
 }
 
 
-/* Solve in unit cone space.  Keep the transform with this pair's
- * sorted hits so either caller can recover model distances and the
- * local body points needed by rt_tgc_norm. */
+/* Substitute P + kD into X^2 Q^2 + Y^2 R^2 - R^2 Q^2 = 0.  In
+ * standard cone space the ellipse radii R and Q vary linearly with
+ * height from 1 at the base to C/A and D/B at the top. */
 static int
-tgc_intersect(const struct soltab *stp, const struct xray *rp,
-	      const struct application *ap, struct tgc_hits *hits)
+tgc_body_roots(const struct soltab *stp, const point_t cor_pprime,
+	       const vect_t dprime, fastf_t k[TGC_BODY_ROOTS])
 {
     const struct tgc_specific *tgc = (const struct tgc_specific *)stp->st_specific;
-    fastf_t *pprime = hits->origin;
-    fastf_t *dprime = hits->direction;
+    bn_poly_t poly = BN_POLY_INIT_ZERO;
+    fastf_t x2[TGC_SQUARE_COEFFS], y2[TGC_SQUARE_COEFFS], r2[TGC_SQUARE_COEFFS];
+    TGC_SQUARE(x2, dprime[X], cor_pprime[X]);
+    TGC_SQUARE(y2, dprime[Y], cor_pprime[Y]);
+    TGC_SQUARE(r2, dprime[Z] * tgc->tgc_CdAm1, cor_pprime[Z] * tgc->tgc_CdAm1 + 1.0);
+
+    /* Proportional end ellipses reduce the equation to a quadratic
+     * unless the leading coefficient vanishes along this ray. */
+    poly.cf[0] = x2[0] + y2[0] - r2[0];
+    if (tgc->tgc_AD_CB && !NEAR_ZERO(poly.cf[0], RT_PCOEF_TOL)) {
+	poly.cf[1] = x2[1] + y2[1] - r2[1];
+	poly.cf[2] = x2[2] + y2[2] - r2[2];
+	const fastf_t disc = poly.cf[1]*poly.cf[1] - 4.0 * poly.cf[0] * poly.cf[2];
+	if (disc < 0.0)
+	    return 0;
+
+	const fastf_t f = 0.5 / poly.cf[0];
+	const fastf_t root = sqrt(disc);
+	k[0] = (root - poly.cf[1]) * f;
+	k[1] = (root + poly.cf[1]) * -f;
+	return 2;
+    }
+
+    fastf_t q2[TGC_SQUARE_COEFFS];
+    TGC_SQUARE(q2, dprime[Z] * tgc->tgc_DdBm1, cor_pprime[Z] * tgc->tgc_DdBm1 + 1.0);
+
+    TGC_QUARTIC(poly.cf, x2, y2, r2, q2);
+    return tgc_real_roots(stp, &poly, k);
+}
+
+
+/* Clipping and pairing are branch-heavy and can produce different
+ * numbers of intervals per lane.  Both paths use the same rim and
+ * grazing rules here. */
+static int
+tgc_clip(const struct soltab *stp, const struct xray *rp,
+	 const struct application *ap, struct tgc_hits *hits,
+	 const fastf_t *roots, int nroots, fastf_t cor_proj)
+{
+    const struct tgc_specific *tgc = (const struct tgc_specific *)stp->st_specific;
+    const fastf_t *pprime = hits->origin;
+    const fastf_t *dprime = hits->direction;
     struct tgc_crossing *crossings = hits->crossings;
-    vect_t work, cor_pprime;
-
-    MAT4X3VEC(dprime, tgc->tgc_ScShR, rp->r_dir);
-
-    /* Undo the change in ray length when converting hits to model space. */
-    const fastf_t t_scale = MAGNITUDE(dprime);
-    if (ZERO(t_scale)) {
-	bu_log("tgc(%s) dprime=(%g, %g, %g), t_scale=%e, miss.\n", stp->st_dp->d_namep,
-	       V3ARGS(dprime), t_scale);
-	return 0;
-    }
-    hits->scale = 1.0 / t_scale;
-    VSCALE(dprime, dprime, hits->scale);
-
-    /* Treat rays parallel to the caps as horizontal before projecting. */
-    if (NEAR_ZERO(dprime[Z], RT_PCOEF_TOL))
-	dprime[Z] = 0.0;
-
-    VSUB2(work, rp->r_pt, tgc->tgc_V);
-    MAT4X3VEC(pprime, tgc->tgc_ScShR, work);
-
-    /* Shift to the closest point on the ray to the cone origin to
-     * reduce cancellation in the polynomial coefficients. */
-    const fastf_t cor_proj = -VDOT(pprime, dprime);
-    VJOIN1(cor_pprime, pprime, cor_proj, dprime);
-
-    /* Suppress roundoff in unit coordinates before squaring. */
-    for (int i = 0; i < ELEMENTS_PER_VECT; i++) {
-	if (NEAR_ZERO(dprime[i], RT_PCOEF_TOL)) {
-	    dprime[i] = 0;
-	}
-	if (ZERO(cor_pprime[i])) {
-	    cor_pprime[i] = 0;
-	}
-    }
+    vect_t work;
 
     /* Undo the origin shift and keep only body hits strictly between
      * the caps.  A hit on the rim belongs to the cap. */
-    fastf_t roots[TGC_BODY_ROOTS];
-    const int nroots = tgc_body_roots(stp, cor_pprime, dprime, roots);
     int npts = 0;
     for (int i = 0; i < nroots; i++) {
 	const fastf_t distance = roots[i] + cor_proj;
@@ -768,6 +737,58 @@ tgc_intersect(const struct soltab *stp, const struct xray *rp,
 }
 
 
+/* Solve in unit cone space.  Keep the transform with this pair's
+ * sorted hits so either caller can recover model distances and the
+ * local body points needed by rt_tgc_norm. */
+static int
+tgc_intersect(const struct soltab *stp, const struct xray *rp,
+	      const struct application *ap, struct tgc_hits *hits)
+{
+    const struct tgc_specific *tgc = (const struct tgc_specific *)stp->st_specific;
+    fastf_t *pprime = hits->origin;
+    fastf_t *dprime = hits->direction;
+    vect_t work, cor_pprime;
+
+    MAT4X3VEC(dprime, tgc->tgc_ScShR, rp->r_dir);
+
+    /* Undo the change in ray length when converting hits to model space. */
+    const fastf_t t_scale = MAGNITUDE(dprime);
+    if (ZERO(t_scale)) {
+	bu_log("tgc(%s) dprime=(%g, %g, %g), t_scale=%e, miss.\n", stp->st_dp->d_namep,
+	       V3ARGS(dprime), t_scale);
+	return 0;
+    }
+    hits->scale = 1.0 / t_scale;
+    VSCALE(dprime, dprime, hits->scale);
+
+    /* Treat rays parallel to the caps as horizontal before projecting. */
+    if (NEAR_ZERO(dprime[Z], RT_PCOEF_TOL))
+	dprime[Z] = 0.0;
+
+    VSUB2(work, rp->r_pt, tgc->tgc_V);
+    MAT4X3VEC(pprime, tgc->tgc_ScShR, work);
+
+    /* Shift to the closest point on the ray to the cone origin to
+     * reduce cancellation in the polynomial coefficients. */
+    const fastf_t cor_proj = -VDOT(pprime, dprime);
+    VJOIN1(cor_pprime, pprime, cor_proj, dprime);
+
+    /* Suppress roundoff in unit coordinates before squaring. */
+    for (int i = 0; i < ELEMENTS_PER_VECT; i++) {
+	if (NEAR_ZERO(dprime[i], RT_PCOEF_TOL)) {
+	    dprime[i] = 0;
+	}
+	if (ZERO(cor_pprime[i])) {
+	    cor_pprime[i] = 0;
+	}
+    }
+
+    fastf_t roots[TGC_BODY_ROOTS];
+    const int nroots = tgc_body_roots(stp, cor_pprime, dprime, roots);
+    return tgc_clip(stp, rp, ap, hits, roots, nroots, cor_proj);
+}
+
+
 static inline void
 tgc_set_hit(struct hit *hit, const struct tgc_hits *hits, int index, int cap)
 {
@@ -811,24 +832,166 @@ rt_tgc_shot(struct soltab *stp, struct xray *rp, struct application *ap, struct 
 }
 
 
+static inline void
+tgc_span(struct seg *out, struct soltab *stp, const struct tgc_hits *hits, int count)
+{
+    /* A flat batch slot holds the outer span even for disjoint intervals. */
+    if (count)
+	tgc_set_segment(out, stp, hits, count - 1, 0);
+    else
+	out->seg_stp = RT_SOLTAB_NULL;
+}
+
+
+#ifdef TGC_AVX
+enum { TGC_LANES = 4, TGC_ALL_LANES = (1 << TGC_LANES) - 1 };
+
+#define TGC_PACK(a, member) _mm256_setr_pd((a)[0]->member, (a)[1]->member, \
+					    (a)[2]->member, (a)[3]->member)
+
+__attribute__((target("avx")))
+static inline __m256d
+tgc_small(__m256d v, double tol)
+{
+    return _mm256_cmp_pd(_mm256_andnot_pd(_mm256_set1_pd(-0.0), v),
+			 _mm256_set1_pd(tol), _CMP_LT_OQ);
+}
+
+
+/* Each lane owns one ray/cone pair.  As in the original vector loop,
+ * batch the regular arithmetic and solve general polynomials separately.
+ * A zero return leaves the output untouched for scalar processing. */
+__attribute__((target("avx")))
+static int
+tgc_packet(struct soltab **stp, struct xray **rp, struct seg *out,
+	   const struct application *ap)
+{
+    const struct tgc_specific *cone[TGC_LANES];
+    int quadratic = 0;
+    for (int i = 0; i < TGC_LANES; i++) {
+	if (!stp[i])
+	    return 0;
+	cone[i] = (const struct tgc_specific *)stp[i]->st_specific;
+	quadratic |= cone[i]->tgc_AD_CB << i;
+    }
+
+    __m256d delta[ELEMENTS_PER_VECT], dir[ELEMENTS_PER_VECT];
+    __m256d p[ELEMENTS_PER_VECT], d[ELEMENTS_PER_VECT], shifted[ELEMENTS_PER_VECT];
+    for (int axis = X; axis <= Z; axis++) {
+	delta[axis] = TGC_PACK(rp, r_pt[axis]) - TGC_PACK(cone, tgc_V[axis]);
+	dir[axis] = TGC_PACK(rp, r_dir[axis]);
+    }
+
+    /* The matrix built by prep is affine, with a unit last element.
+     * Gather each row once for both the origin and direction. */
+    for (int axis = X; axis <= Z; axis++) {
+	__m256d row[ELEMENTS_PER_VECT];
+	for (int j = X; j <= Z; j++)
+	    row[j] = TGC_PACK(cone, tgc_ScShR[ELEMENTS_PER_HVECT*axis+j]);
+	p[axis] = VDOT(row, delta);
+	d[axis] = VDOT(row, dir);
+    }
+
+    const __m256d length = _mm256_sqrt_pd(MAGSQ(d));
+    if (_mm256_movemask_pd(tgc_small(length, SMALL_FASTF)))
+	return 0;
+
+    const __m256d scale = 1.0 / length;
+    VSCALE(d, d, scale);
+    d[Z] = _mm256_andnot_pd(tgc_small(d[Z], RT_PCOEF_TOL), d[Z]);
+    const __m256d projection = -VDOT(p, d);
+    VJOIN1(shifted, p, projection, d);
+    /* As in tgc_intersect, only Z is rounded before the projection. */
+    for (int axis = X; axis < Z; axis++)
+	d[axis] = _mm256_andnot_pd(tgc_small(d[axis], RT_PCOEF_TOL), d[axis]);
+    for (int axis = X; axis <= Z; axis++)
+	shifted[axis] = _mm256_andnot_pd(tgc_small(shifted[axis], SMALL_FASTF), shifted[axis]);
+
+    const __m256d slope = TGC_PACK(cone, tgc_CdAm1);
+    __m256d x2[TGC_SQUARE_COEFFS], y2[TGC_SQUARE_COEFFS], r2[TGC_SQUARE_COEFFS];
+    TGC_SQUARE(x2, d[X], shifted[X]);
+    TGC_SQUARE(y2, d[Y], shifted[Y]);
+    TGC_SQUARE(r2, d[Z] * slope, shifted[Z] * slope + 1.0);
+
+    /* A batch can mix quadratic and quartic cones.  A vanishing
+     * leading coefficient also sends that lane to the general solver.
+     * Mask invalid divisors and radicands before evaluating all lanes. */
+    __m256d plus, minus;
+    int no_real_roots = 0;
+    if (quadratic) {
+	__m256d c[TGC_SQUARE_COEFFS];
+	VADD2(c, x2, y2);
+	VSUB2(c, c, r2);
+	const __m256d small = tgc_small(c[0], RT_PCOEF_TOL);
+	quadratic &= ~_mm256_movemask_pd(small);
+	const __m256d disc = c[1]*c[1] - 4.0*c[0]*c[2];
+	const __m256d negative = _mm256_cmp_pd(disc, _mm256_setzero_pd(), _CMP_LT_OQ);
+	no_real_roots = _mm256_movemask_pd(negative);
+	const __m256d f = 0.5 / _mm256_blendv_pd(c[0], _mm256_set1_pd(1.0), small);
+	const __m256d root = _mm256_sqrt_pd(_mm256_andnot_pd(negative, disc));
+	plus = (root - c[1]) * f;
+	minus = (root + c[1]) * -f;
+    }
+
+    __m256d quartic[TGC_BODY_ROOTS + 1];
+    if (quadratic != TGC_ALL_LANES) {
+	const __m256d taper = TGC_PACK(cone, tgc_DdBm1);
+	__m256d q2[TGC_SQUARE_COEFFS];
+	TGC_SQUARE(q2, d[Z] * taper, shifted[Z] * taper + 1.0);
+	TGC_QUARTIC(quartic, x2, y2, r2, q2);
+    }
+
+    for (int i = 0; i < TGC_LANES; i++) {
+	struct tgc_hits hits;
+	hits.scale = scale[i];
+	VSET(hits.origin, p[X][i], p[Y][i], p[Z][i]);
+	VSET(hits.direction, d[X][i], d[Y][i], d[Z][i]);
+	fastf_t roots[TGC_BODY_ROOTS];
+	int nroots;
+	const int lane = 1 << i;
+	if (quadratic & lane) {
+	    roots[0] = plus[i];
+	    roots[1] = minus[i];
+	    nroots = (no_real_roots & lane) ? 0 : 2;
+	} else {
+	    bn_poly_t poly = BN_POLY_INIT_ZERO;
+	    for (int j = 0; j <= TGC_BODY_ROOTS; j++)
+		poly.cf[j] = quartic[j][i];
+	    nroots = tgc_real_roots(stp[i], &poly, roots);
+	}
+	const int count = tgc_clip(stp[i], rp[i], ap, &hits, roots, nroots, projection[i]);
+	tgc_span(&out[i], stp[i], &hits, count);
+    }
+    return 1;
+}
+#undef TGC_PACK
+#endif
+#undef TGC_QUARTIC
+#undef TGC_SQUARE
+
+
 C_DECL void
 rt_tgc_vshot(struct soltab **stp, struct xray **rp, struct seg *segp, int n,
 	     struct application *ap)
 {
     if (ap) RT_CK_APPLICATION(ap);
 
-    for (int i = 0; i < n; i++) {
-	if (!stp[i])
+#ifdef TGC_AVX
+    const int use_avx = n >= TGC_LANES && __builtin_cpu_supports("avx");
+#endif
+    for (int i = 0; i < n;) {
+#ifdef TGC_AVX
+	if (use_avx && n - i >= TGC_LANES && tgc_packet(stp+i, rp+i, segp+i, ap)) {
+	    i += TGC_LANES;
 	    continue;
-
-	/* The flat batch interface retains just the outer span, even
-	 * when the ray crosses multiple intervals of the same cone. */
-	struct tgc_hits hits;
-	const int count = tgc_intersect(stp[i], rp[i], ap, &hits);
-	if (count)
-	    tgc_set_segment(&segp[i], stp[i], &hits, count - 1, 0);
-	else
-	    segp[i].seg_stp = RT_SOLTAB_NULL;
+	}
+#endif
+	if (stp[i]) {
+	    struct tgc_hits hits;
+	    const int count = tgc_intersect(stp[i], rp[i], ap, &hits);
+	    tgc_span(&segp[i], stp[i], &hits, count);
+	}
+	++i;
     }
 }
 

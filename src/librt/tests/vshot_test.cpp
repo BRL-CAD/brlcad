@@ -190,11 +190,37 @@ check_tgc_hits(struct rt_i *rtip, struct resource *resp)
     split.v[Z] = across.r_pt[Z] - split.h[Z] * 0.5;
     struct directory split_entry;
     struct soltab *other = prep_solid(rtip, ID_TGC, &split, &split_entry, "split.s");
-    if (!other) {
-	stp->st_meth->ft_free(stp);
-	bu_free(stp, "vshot soltab");
+
+    /* Proportional end ellipses normally select the quadratic solver.
+     * A ray parallel to a generator makes its leading term vanish. */
+    struct rt_tgc_internal regular = split;
+    VSCALE(regular.c, regular.a, 0.5);
+    VSCALE(regular.d, regular.b, 0.5);
+    struct directory regular_entry;
+    struct soltab *tec = prep_solid(rtip, ID_TGC, &regular, &regular_entry, "regular.s");
+    const auto release_cones = [stp, other, tec]() {
+	for (auto *solid : {stp, other, tec}) {
+	    if (solid) {
+		solid->st_meth->ft_free(solid);
+		bu_free(solid, "vshot soltab");
+	    }
+	}
+    };
+    if (!other || !tec) {
+	release_cones();
 	return 1;
     }
+
+    struct xray axial = {};
+    axial.magic = RT_RAY_MAGIC;
+    VSET(axial.r_pt, 0.0, 0.0, regular.v[Z] + 2.0 * regular.h[Z]);
+    VSET(axial.r_dir, 0.0, 0.0, -1.0);
+
+    struct xray along = {};
+    along.magic = RT_RAY_MAGIC;
+    VSET(along.r_dir, regular.c[X] - regular.a[X], 0.0, regular.h[Z]);
+    VSET(along.r_pt, regular.a[X] * 0.75, 0.0, regular.v[Z] - regular.h[Z]);
+    VUNITIZE(along.r_dir);
 
     struct xray diagonal = {};
     diagonal.magic = RT_RAY_MAGIC;
@@ -205,18 +231,36 @@ check_tgc_hits(struct rt_i *rtip, struct resource *resp)
     struct xray miss = across;
     miss.r_pt[Y] = 2.0 * cone.d[Y];
 
-    /* Exercise both many rays on one cone and one ray on many cones. */
-    enum { oblique, transverse, shared, two_intervals, missed, skipped, count };
-    struct xray *rays[count] = {&ray, &across, &across, &diagonal, &miss, NULL};
-    struct soltab *solids[count] = {stp, stp, other, other, stp, NULL};
+    /* Full quartic and quadratic groups, a gap, a mixed group with a
+     * negative discriminant and a degenerate quadratic, then a tail. */
+    struct tgc_case {
+	struct soltab *solid;
+	struct xray *ray;
+	int intervals;
+    };
+    const tgc_case cases[] = {
+	{stp, &ray, 1}, {stp, &across, 1}, {other, &across, 1}, {other, &diagonal, 2},
+	{tec, &across, 1}, {tec, &axial, 1}, {tec, &across, 1}, {tec, &axial, 1},
+	{tec, &across, 1}, {NULL, NULL, 0},
+	{tec, &across, 1}, {tec, &miss, 0}, {tec, &along, 1}, {stp, &ray, 1},
+	{other, &across, 1}
+    };
+    constexpr int count = sizeof(cases) / sizeof(cases[0]);
+    struct xray *rays[count];
+    struct soltab *solids[count];
+    for (int i = 0; i < count; ++i) {
+	rays[i] = cases[i].ray;
+	solids[i] = cases[i].solid;
+    }
     struct application *applications[] = {&ap, NULL};
     struct seg segments[count];
     int failures = 0;
     for (auto *app : applications) {
 	/* A miss must clear a stale hit.  A skipped slot stays untouched. */
-	std::fill_n(segments, count, seg{});
-	segments[missed].seg_stp = stp;
-	segments[skipped].seg_stp = other;
+	for (auto &segment : segments) {
+	    segment = {};
+	    segment.seg_stp = other;
+	}
 	const long gets = resp->re_segget;
 	const long frees = resp->re_segfree;
 	stp->st_meth->ft_vshot(solids, rays, segments, count, app);
@@ -224,25 +268,24 @@ check_tgc_hits(struct rt_i *rtip, struct resource *resp)
 	    bu_log("TGC batch borrowed temporary segments\n");
 	    ++failures;
 	}
-	if (segments[missed].seg_stp || segments[skipped].seg_stp != other) {
-	    bu_log("TGC batch mishandled a miss or skipped slot\n");
-	    ++failures;
-	}
-	for (int i : {oblique, transverse, shared, two_intervals}) {
-	    const int expected = i == two_intervals ? 2 : 1;
-	    if (!check_tgc_span(solids[i], rays[i], &ap, &segments[i], expected)) {
+	for (int i = 0; i < count; i++) {
+	    if (!cases[i].intervals) {
+		if (segments[i].seg_stp != (solids[i] ? NULL : other)) {
+		    bu_log("TGC batch mishandled miss or skipped slot %d\n", i);
+		    ++failures;
+		}
+	    } else if (!check_tgc_span(solids[i], rays[i], &ap, &segments[i], cases[i].intervals)) {
 		bu_log("TGC batch ray %d disagrees with scalar span or normals\n", i);
 		++failures;
 	    }
 	}
     }
-    for (auto *solid : {stp, other}) {
-	solid->st_meth->ft_free(solid);
-	bu_free(solid, "vshot soltab");
-    }
+    release_cones();
     if (failures)
 	return failures;
 
+    /* The first two rays also have independent geometric checks. */
+    enum { oblique, transverse };
     const double mid_radius = (cone.a[X] + cone.c[X]) * 0.5;
     if (!NEAR_EQUAL(segments[transverse].seg_in.hit_dist, cone.c[X] - mid_radius, rtip->rti_tol.dist) ||
 	!NEAR_EQUAL(segments[transverse].seg_out.hit_dist, cone.c[X] + mid_radius, rtip->rti_tol.dist))
