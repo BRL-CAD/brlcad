@@ -3330,6 +3330,23 @@ ssi_crosses_boundary(const ON_Surface &patch, const ON_2dPoint &uv,
 }
 
 
+// The intersection tangent is perpendicular to the peer normal.  Its
+// cross-boundary component has the sign of -step * along / across.
+static bool
+ssi_step_exits_patch(const ON_Surface &patch, const ON_2dPoint &uv,
+    const ON_Surface &peer, const ON_2dPoint &other, int fixed, bool lower,
+    double step)
+{
+    ON_2dVector rates;
+    if (!ssi_normal_rates(patch, uv, peer, other, rates) ||
+	ON_NearZero(rates.x) || ON_NearZero(rates.y))
+	return false;
+
+    const double direction = step * rates[1 - fixed] * rates[fixed];
+    return lower ? direction > 0.0 : direction < 0.0;
+}
+
+
 // Two nearby samples on the same patch boundary can be the ends of
 // different arcs.  Check the intersection tangent at both ends before
 // spanning the gap.  A periodic seam is not an exterior boundary.
@@ -3348,22 +3365,54 @@ ssi_exits_patch(const ON_Surface &patch, const ON_2dPoint &from,
 	    continue;
 
 	const int along = 1 - fixed;
-	const auto exits = [&](const ON_2dPoint &uv, const ON_2dPoint &other,
-		double step) {
-	    ON_2dVector rates;
-	    if (!ssi_normal_rates(patch, uv, peer, other, rates))
-		return false;
-
-	    // The tangent is perpendicular to the peer normal.  Its
-	    // cross-boundary component has the sign of -step * a / b.
-	    const double a = rates[along];
-	    const double b = rates[fixed];
-	    if (ON_NearZero(a) || ON_NearZero(b))
-		return false;
-	    return lower ? step * a * b > 0.0 : step * a * b < 0.0;
-	};
 	const double step = to[along] - from[along];
-	if (exits(from, peer_from, step) && exits(to, peer_to, -step))
+	if (ssi_step_exits_patch(patch, from, peer, peer_from, fixed, lower, step) &&
+	    ssi_step_exits_patch(patch, to, peer, peer_to, fixed, lower, -step))
+	    return true;
+    }
+    return false;
+}
+
+
+// At a grazing exit a subdivision sample can still lie within tolerance
+// of both surfaces well past a true rim crossing.  The next sample in
+// the chain must already be that crossing.  Check the direction of exit
+// and independently solve the rim intersection from the suspect sample
+// before discarding it.  Never shorten a section at a periodic seam.
+static bool
+ssi_past_rim(const ON_Surface &patch, const ON_Surface &peer,
+    const ON_2dPoint &end, const ON_2dPoint &other_end,
+    const ON_2dPoint &rim, const ON_2dPoint &other_rim,
+    const ON_2dPoint &interior, double tolerance)
+{
+    for (int fixed = 0; fixed < 2; ++fixed) {
+	const ON_Interval domain = patch.Domain(fixed);
+	const double position = domain.NormalizedParameterAt(rim[fixed]);
+	const bool lower = ON_NearZero(position);
+	if ((!lower && !ON_NearZero(1.0 - position)) || patch.IsClosed(fixed))
+	    continue;
+
+	const int along = 1 - fixed;
+	const double step = end[along] - rim[along];
+	if (step * (interior[along] - rim[along]) >= 0.0 ||
+	    !ssi_step_exits_patch(patch, rim, peer, other_rim, fixed, lower, step))
+	    continue;
+
+	const ON_3dPoint crossing = patch.PointAt(rim.x, rim.y);
+	if (crossing.DistanceTo(peer.PointAt(other_rim.x, other_rim.y)) >
+	    ON_ZERO_TOLERANCE)
+	    continue;
+	const ON_3dPoint tip = patch.PointAt(end.x, end.y);
+	if (tip.DistanceTo(crossing) <= tolerance ||
+	    tip.DistanceTo(peer.PointAt(other_end.x, other_end.y)) <= ON_ZERO_TOLERANCE)
+	    continue;
+
+	std::unique_ptr<ON_Curve> edge(patch.IsoCurve(along, rim[fixed]));
+	double t = end[along], u = other_end.x, v = other_end.y;
+	if (edge && edge->PointAt(t).DistanceTo(tip) <= tolerance &&
+	    refine_csi(t, u, v, edge.get(), &peer, tolerance) &&
+	    edge->PointAt(t).DistanceTo(peer.PointAt(u, v)) <= ON_ZERO_TOLERANCE &&
+	    edge->PointAt(t).DistanceTo(crossing) <= tolerance)
 	    return true;
     }
     return false;
@@ -13317,6 +13366,19 @@ ON_Intersect(const ON_Surface *surfA,
 	bool is_seam = (i >= num_curves);
 
 	ON_SimpleArray<int> &polyline = *polylines[i];
+	const auto beyond_rim = [&](int end, int rim, int interior) {
+	    return ssi_past_rim(*surfA, *surfB, curve_uvA[end], curve_uvB[end],
+		curve_uvA[rim], curve_uvB[rim], curve_uvA[interior], isect_tol) ||
+		ssi_past_rim(*surfB, *surfA, curve_uvB[end], curve_uvA[end],
+		    curve_uvB[rim], curve_uvA[rim], curve_uvB[interior], isect_tol);
+	};
+	if (!is_seam && polyline.Count() >= 3 &&
+	    beyond_rim(polyline[0], polyline[1], polyline[2]))
+	    polyline.Remove(0);
+	const int tip = polyline.Count() - 1;
+	if (!is_seam && tip >= 2 &&
+	    beyond_rim(polyline[tip], polyline[tip - 1], polyline[tip - 2]))
+	    polyline.Remove(tip);
 	int startpoint = polyline[0];
 	int endpoint = polyline[polyline.Count() - 1];
 

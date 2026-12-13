@@ -82,6 +82,9 @@ static const double BOOLEAN_SSI_COMPLETION_TOLERANCE = 0.8 * BN_TOL_DIST;
 // from the computed section itself.
 static const double BOOLEAN_TRIM_REFINEMENT = 0.1;
 static const double BOOLEAN_REFINED_SSI_TOL = BOOLEAN_TRIM_REFINEMENT * INTERSECTION_TOL;
+// Two further bisections of a smooth section reduce the chord error
+// by a factor of about sixteen.  Require both lifts to resolve that scale.
+static const double BOOLEAN_PROJECTED_SSI_TOL = INTERSECTION_TOL / 16.0;
 static const unsigned int BOOLEAN_INTERIOR_POLYGON_MAXIMUM_DEPTH = 48;
 static const size_t BOOLEAN_INTERIOR_POLYGON_MAXIMUM_SUBDIVISIONS = 65536;
 /*
@@ -95,7 +98,7 @@ static const int BOOLEAN_CERTIFIED_EDGE_TOLERANCE_TAG =
 // The loop and face classifiers must agree on the same physical
 // clearance.  Scope it to this evaluation, including nested Booleans.
 static thread_local double boolean_classification_tolerance = INTERSECTION_TOL;
-static thread_local bool boolean_refining_trims = false;
+static thread_local double boolean_ssi_tolerance = INTERSECTION_TOL;
 static thread_local BooleanManifoldShadowMetrics boolean_manifold_metrics;
 static thread_local struct brep_boolean_failure_info *boolean_failure_info =
     NULL;
@@ -117,17 +120,17 @@ initialize_boolean_failure_info(struct brep_boolean_failure_info *failure)
 class BooleanEvaluationScope {
 public:
     explicit BooleanEvaluationScope(struct brep_boolean_failure_info *failure,
-	bool refine_trims = false)
+	double section_tolerance = INTERSECTION_TOL,
+	double classification_tolerance = INTERSECTION_TOL)
 	: m_previous_tolerance(boolean_classification_tolerance),
-	  m_previous_refinement(boolean_refining_trims),
+	  m_previous_section_tolerance(boolean_ssi_tolerance),
 	  m_previous_failure(boolean_failure_info),
 	  m_previous_face(boolean_failure_face_index),
 	  m_previous_peer_face(boolean_failure_peer_face_index)
     {
 	initialize_boolean_failure_info(failure);
-	boolean_refining_trims = refine_trims;
-	boolean_classification_tolerance = refine_trims ?
-	    BOOLEAN_TRIM_REFINEMENT * BOOLEAN_REFINED_SSI_TOL : INTERSECTION_TOL;
+	boolean_ssi_tolerance = section_tolerance;
+	boolean_classification_tolerance = classification_tolerance;
 	boolean_failure_info = failure;
 	boolean_failure_face_index = -1;
 	boolean_failure_peer_face_index = -1;
@@ -136,7 +139,7 @@ public:
     ~BooleanEvaluationScope()
     {
 	boolean_classification_tolerance = m_previous_tolerance;
-	boolean_refining_trims = m_previous_refinement;
+	boolean_ssi_tolerance = m_previous_section_tolerance;
 	boolean_failure_info = m_previous_failure;
 	boolean_failure_face_index = m_previous_face;
 	boolean_failure_peer_face_index = m_previous_peer_face;
@@ -144,7 +147,7 @@ public:
 
 private:
     double m_previous_tolerance;
-    bool m_previous_refinement;
+    double m_previous_section_tolerance;
     struct brep_boolean_failure_info *m_previous_failure;
     int m_previous_face;
     int m_previous_peer_face;
@@ -6196,7 +6199,7 @@ get_subcurves_inside_faces(
 	// strip at the end of a ruled surface.  On refinement keep the paired
 	// endpoints even on open sections when both lifts agree with the cut.
 	const bool preserve_ends = first_synchronized && second_synchronized &&
-	    (event->m_curve3d->IsClosed() || boolean_refining_trims);
+	    (event->m_curve3d->IsClosed() || boolean_ssi_tolerance < INTERSECTION_TOL);
 	if (!preserve_ends) {
 	    repair_open_ssi_endpoints_to_face_boundaries(first_surface,
 		second_surface, face1_loops, face2_loops, subcurve_3d,
@@ -10965,7 +10968,8 @@ arrangement_segment_coincidence_orientation(const CurveSegment &first,
     // During refinement use the clearances converted by the surface metric
     // and curve speeds.  A model-space distance used directly as a minimum
     // UV separation can identify distinct arcs on a large surface.
-    const double minimum = boolean_refining_trims ? ON_ZERO_TOLERANCE : INTERSECTION_TOL;
+    const double minimum = boolean_ssi_tolerance < INTERSECTION_TOL ?
+	ON_ZERO_TOLERANCE : INTERSECTION_TOL;
     const double tolerance = std::max(minimum,
 	std::max(first.tolerance.point, second.tolerance.point));
     if (ON_CurvesAreEquivalent(first_curve.get(), second_curve.get(),
@@ -21807,7 +21811,7 @@ static int
 trimmed_face_point_brep_location(const ON_2dPoint &parameter,
     const TrimmedFace *tface, const ON_Brep *brep,
     ON_SimpleArray<Subsurface *> &surf_tree,
-    const ON_BoundingBox &brep_bbox)
+    const ON_BoundingBox &brep_bbox, bool *on_curved_surface = NULL)
 {
     if (!parameter.IsValid() || tface == NULL || tface->m_face == NULL) {
 	return INDETERMINATE_BREP;
@@ -21821,6 +21825,8 @@ trimmed_face_point_brep_location(const ON_2dPoint &parameter,
     const ON_Surface *interior_surface;
     const int surface_location = point_brep_surface_location(point, brep,
 	surf_tree, brep_bbox, interior_surface);
+    if (on_curved_surface)
+	*on_curved_surface = interior_surface && !interior_surface->IsPlanar();
     const ON_Surface *source = tface->m_face->SurfaceOf();
     ON_Plane peer_plane;
     if (interior_surface && source && interior_surface->IsPlanar(&peer_plane)) {
@@ -21907,6 +21913,51 @@ fallback_trimmed_face_brep_location(const TrimmedFace *tface,
 
 
 static int
+classify_between_trims(const TrimmedFace *tface, const ON_Brep *brep,
+    ON_SimpleArray<Subsurface *> &surf_tree, const ON_BoundingBox &brep_bbox,
+    ON_2dPoint &sample)
+{
+    // The tip of a crescent can lie within tolerance of the other
+    // surface.  Probe across the strip instead.  Nearest points only
+    // propose samples, the actual trims and holes must admit each one.
+    const auto &loop = tface->m_outerloop;
+    for (int i = 0; i < loop.Count(); ++i) {
+	const ON_Curve *curve = loop[i];
+	if (!curve)
+	    continue;
+	const ON_3dPoint p = curve->PointAt(curve->Domain().Mid());
+	ON_3dPoint nearest = ON_3dPoint::UnsetPoint;
+	double distance = DBL_MAX;
+	for (int j = 0; j < loop.Count(); ++j) {
+	    if (i == j || !loop[j])
+		continue;
+	    double t;
+	    ON_3dPoint q;
+	    if (!boolean_closest_curve_parameter(*loop[j], p, t, q))
+		continue;
+	    const double gap = p.DistanceTo(q);
+	    if (gap < distance) {
+		distance = gap;
+		nearest = q;
+	    }
+	}
+	if (!nearest.IsValid())
+	    continue;
+	const ON_2dPoint mid(0.5 * (p.x + nearest.x), 0.5 * (p.y + nearest.y));
+	if (!is_point_strictly_inside_trimmed_face(mid, tface))
+	    continue;
+	const int side = trimmed_face_point_brep_location(mid, tface, brep,
+	    surf_tree, brep_bbox);
+	if (side == OUTSIDE_BREP || side == INSIDE_BREP) {
+	    sample = mid;
+	    return side;
+	}
+    }
+    return ON_BREP_SURFACE;
+}
+
+
+static int
 face_brep_location(const TrimmedFace *tface, const ON_Brep *brep,
 		   ON_SimpleArray<Subsurface *> &surf_tree,
 		   const ON_BoundingBox &brep_bbox,
@@ -21978,16 +22029,12 @@ face_brep_location(const TrimmedFace *tface, const ON_Brep *brep,
 	bu_log("valid test point: (%g, %g, %g)\n", test_pt3d.x, test_pt3d.y, test_pt3d.z);
     }
 
-    const int location = trimmed_face_point_brep_location(test_pt2d, tface,
-	brep, surf_tree, brep_bbox);
-    if (location == ON_BREP_SURFACE) {
-	// because the overlap parts will be split out as separated trimmed
-	// faces, if one point on a trimmed face is on the brep's surface,
-	// the whole trimmed face should be on the surface
-	if (classification_parameter != NULL) {
-	    *classification_parameter = test_pt2d;
-	}
-	return ON_BREP_SURFACE;
+    const bool refined = boolean_ssi_tolerance < INTERSECTION_TOL;
+    bool on_curved_surface = false;
+    int location = trimmed_face_point_brep_location(test_pt2d, tface,
+	brep, surf_tree, brep_bbox, refined ? &on_curved_surface : NULL);
+    if (location == ON_BREP_SURFACE && on_curved_surface && bface->IsPlanar()) {
+	location = classify_between_trims(tface, brep, surf_tree, brep_bbox, test_pt2d);
     }
     if (location != INDETERMINATE_BREP) {
 	if (classification_parameter != NULL) {
@@ -22854,8 +22901,6 @@ get_face_intersection_curves(
 		if (surf_tree2.Count() < brep2->m_F[j].m_si + 1)
 		    continue;
 
-		const double ssi_tolerance = boolean_refining_trims ?
-		    BOOLEAN_REFINED_SSI_TOL : INTERSECTION_TOL;
 		// Possible enhancement: Some faces may share the same surface.
 		// We can store the result of SSI to avoid re-computation.
 		if (append_exact_sphere_sphere_ssi_event(surf1, surf2, events) ||
@@ -22866,7 +22911,7 @@ get_face_intersection_curves(
 		    results = ON_Intersect(surf1,
 				   surf2,
 				   events,
-				   ssi_tolerance,
+				   boolean_ssi_tolerance,
 				   0.0,
 				   0.0,
 				   NULL,
@@ -22880,7 +22925,7 @@ get_face_intersection_curves(
 		    record_boolean_failure(
 			BREP_BOOLEAN_FAILURE_STAGE_SURFACE_INTERSECTION,
 			BREP_BOOLEAN_FAILURE_REASON_WORK_BUDGET, i,
-			face_count1 + j, -1, -1, ssi_tolerance);
+			face_count1 + j, -1, -1, boolean_ssi_tolerance);
 		    const ON_ClassId *first_class = surf1->ClassId();
 		    const ON_ClassId *second_class = surf2->ClassId();
 		    const ON_BoundingBox first_face_bounds =
@@ -35733,15 +35778,30 @@ ON_Boolean(ON_Brep *evaluated_brep, const ON_Brep *brep1,
 	try {
 	    status = evaluate_boolean(evaluated_brep, brep1, brep2, operation);
 	} catch (const GeometryGenerationError &) {
-	    if (failure->reason != BREP_BOOLEAN_FAILURE_REASON_ARRANGEMENT_EXCESS_INCOMING &&
-		failure->reason != BREP_BOOLEAN_FAILURE_REASON_ARRANGEMENT_EXCESS_OUTGOING)
-	    {
+	    double section_tolerance = BOOLEAN_REFINED_SSI_TOL;
+	    double side_tolerance = BOOLEAN_TRIM_REFINEMENT * section_tolerance;
+	    if (failure->reason == BREP_BOOLEAN_FAILURE_REASON_CURVE_PROJECTION) {
+		// Closed sections can cross two seams and a rim in a very
+		// short interval.  Resolve the projections on both surfaces
+		// before treating that interval as a separate trim.
+		const auto closed_face = [](const ON_Brep &brep, int index) {
+		    if (index < 0 || index >= brep.m_F.Count())
+			return false;
+		    const ON_Surface *surface = brep.m_F[index].SurfaceOf();
+		    return surface && (surface->IsClosed(0) || surface->IsClosed(1));
+		};
+		if (!closed_face(*brep1, failure->face_index) ||
+		    !closed_face(*brep2, failure->peer_face_index - brep1->m_F.Count()))
+		    throw;
+		section_tolerance = side_tolerance = BOOLEAN_PROJECTED_SSI_TOL;
+	    } else if (failure->reason != BREP_BOOLEAN_FAILURE_REASON_ARRANGEMENT_EXCESS_INCOMING &&
+		       failure->reason != BREP_BOOLEAN_FAILURE_REASON_ARRANGEMENT_EXCESS_OUTGOING) {
 		throw;
 	    }
 	    // A near-coincident rim can consume just one side of a trim.
 	    // Recompute the section and the arrangement together, once, on
 	    // the original surfaces.  Keep the caller's work limits in force.
-	    BooleanEvaluationScope refinement(failure, true);
+	    BooleanEvaluationScope refinement(failure, section_tolerance, side_tolerance);
 	    status = evaluate_boolean(evaluated_brep, brep1, brep2, operation);
 	}
 	if (status < BREP_BOOLEAN_SUCCESS) {
