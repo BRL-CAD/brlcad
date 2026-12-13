@@ -129,6 +129,7 @@ struct ComponentResult {
     int faces = 0;
     bool valid = false;
     bool solid = false;
+    double trim_endpoint_gap = 0.0;
     std::string semantic_status = "unavailable";
     struct rt_crofton_comparison comparison = RT_CROFTON_COMPARISON_INIT;
     BooleanManifoldShadowMetrics manifold_metrics;
@@ -523,7 +524,8 @@ result_csv(const ComponentResult &result)
 	<< metric(result.comparison.surface_area_error_fraction) << ','
 	<< metric(result.comparison.volume_error_fraction) << ','
 	<< csv_escape(result.precleaned_arbs) << ','
-	<< csv_escape(result.detail) << '\n';
+	<< csv_escape(result.detail) << ','
+	<< (result.solid ? metric(result.trim_endpoint_gap) : "") << '\n';
     return output.str();
 }
 
@@ -1195,12 +1197,15 @@ evaluate_component(const Options &options)
     result.faces = converted->m_F.Count();
     result.valid = converted->IsValid();
     result.solid = result.valid && converted->IsSolid();
-    const double gap = options.require_trim_closure && result.solid ?
-	boolean_maximum_trim_gap(*converted) : 0.0;
-    if (!result.solid || gap > BN_TOL_DIST) {
+    // Record closure independently of ray agreement. A non-strict run
+    // can then measure both errors on the same conversion.
+    if (result.solid)
+	result.trim_endpoint_gap = boolean_maximum_trim_gap(*converted);
+    if (!result.solid || (options.require_trim_closure && result.trim_endpoint_gap > BN_TOL_DIST)) {
 	result.outcome = result.solid ? "trim_gap" : "invalid_brep";
 	if (result.solid)
-	    result.detail = "Maximum trim endpoint gap in mm = " + std::to_string(gap);
+	    result.detail = "Maximum trim endpoint gap in mm = " +
+		std::to_string(result.trim_endpoint_gap);
 	result.semantic_status = "not_run";
 	delete_conversion(converted, owner);
 	result.total_ms = static_cast<double>(bu_gettime() - total_start) / 1000.0;
@@ -1529,7 +1534,8 @@ run_parent(const Options &options)
 	"partition_mismatch_fraction,"
 	"endpoint_error_p95,endpoint_error_p99,endpoint_error_max,"
 	"source_chord,chord_disagreement,chord_error_fraction,"
-	"surface_area_error_fraction,volume_error_fraction,precleaned_arbs,detail\n");
+	"surface_area_error_fraction,volume_error_fraction,precleaned_arbs,detail,"
+	"max_trim_endpoint_gap_mm\n");
 
     const std::string temporary = options.output + ".component.tmp";
     const std::string stage_file = temporary + ".stage";
