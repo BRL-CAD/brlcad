@@ -6347,6 +6347,18 @@ quadratic_rail_breaks(const ON_NurbsSurface &surface, int profile, int rail,
 }
 
 
+enum class PlaneExtent { Patch, SupportingPlane };
+
+static bool
+append_planar_ruled_ssi_event_ordered(
+	const ON_Surface *plane_surface, const ON_Surface *ruled_surface,
+	bool plane_is_surfaceA, ON_ClassArray<ON_SSX_EVENT> &events,
+	double isect_tol, double ruled_parameter_tolerance,
+	const ON_Interval *ruled_udomain, const ON_Interval *ruled_vdomain,
+	const ON_Interval *plane_udomain, const ON_Interval *plane_vdomain,
+	PlaneExtent extent = PlaneExtent::Patch);
+
+
 // With one rail strictly on one side of the plane, only crossings of
 // the other rail can change the number of cuts on a ruling.  Work on
 // the supporting plane here.  The Boolean caller clips the three curves
@@ -6362,11 +6374,21 @@ brep_boolean_partial_ruled_sections(const ON_Surface *first,
 	return false;
     const int profile = strip->Degree(0) == 2 ? 0 : 1;
     const int ruling = 1 - profile;
+    if (strip->Degree(profile) != 2 || strip->Degree(ruling) != 1 ||
+	strip->CVCount(ruling) != 2)
+	return false;
+
+    // A previous cut can leave just part of the profile.  Preserve an
+    // exact isocurve even if it extends past the planar face.  The full
+    // ruled domain needs no allowance at its parameter endpoints.
+    if (!strip->IsClosed(profile))
+	return append_planar_ruled_ssi_event_ordered(flat, strip, plane_first,
+	    events, INTERSECTION_TOL, 0.0, NULL, NULL, NULL, NULL,
+	    PlaneExtent::SupportingPlane);
+
     ON_Plane plane;
     AffinePlanarSurface mapping;
-    if (strip->Degree(profile) != 2 || strip->Degree(ruling) != 1 ||
-	strip->CVCount(ruling) != 2 || !strip->IsClosed(profile) ||
-	!affine_planar_surface_mapping(flat, mapping) || !flat->IsPlanar(&plane) ||
+    if (!affine_planar_surface_mapping(flat, mapping) || !flat->IsPlanar(&plane) ||
 	strip->IsPlanar())
 	return false;
 
@@ -6456,7 +6478,8 @@ append_planar_ruled_ssi_event_ordered(
 	bool plane_is_surfaceA, ON_ClassArray<ON_SSX_EVENT> &events,
 	double isect_tol, double ruled_parameter_tolerance,
 	const ON_Interval *ruled_udomain, const ON_Interval *ruled_vdomain,
-	const ON_Interval *plane_udomain, const ON_Interval *plane_vdomain)
+	const ON_Interval *plane_udomain, const ON_Interval *plane_vdomain,
+	PlaneExtent extent)
 {
     ON_Plane plane;
     AffinePlanarSurface plane_mapping;
@@ -6513,8 +6536,8 @@ append_planar_ruled_ssi_event_ordered(
 	if (!plane_curve)
 	    continue;
 
-	// A partial open section needs clipping by the general solver.
-	if (!closed) {
+	// The public surface intersection must respect the plane's bounds.
+	if (!closed && extent == PlaneExtent::Patch) {
 	    const ON_Interval &u = plane_udomain ?
 		*plane_udomain : plane_mapping.m_u_domain;
 	    const ON_Interval &v = plane_vdomain ?
@@ -6561,6 +6584,9 @@ append_planar_ruled_ssi_event_ordered(
 	event.m_curveB = NULL;
 	return true;
     }
+
+    if (extent == PlaneExtent::SupportingPlane)
+	return false;
 
     for (int ruling = 0; ruling < 2; ++ruling) {
 	if (ruled_domains[0] != ruled->Domain(0) ||
