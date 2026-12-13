@@ -2263,7 +2263,7 @@ loop_boundary_curves(const ON_ClassArray<ON_SimpleArray<ON_Curve *> > &loops)
 
 
 static bool
-ssi_span_follows_inner_edge(
+ssi_span_follows_edge(
     const ON_Curve &curve,
     const ON_Interval &span,
     const ON_ClassArray<ON_SimpleArray<ON_Curve *> > &loops,
@@ -2271,13 +2271,13 @@ ssi_span_follows_inner_edge(
     double tolerance)
 {
     const ON_2dPoint midpoint = curve.PointAt(span.Mid());
-    for (int i = 1; i < loops.Count(); ++i) {
-	const auto &hole = loops[i];
-	if (!is_point_on_loop(midpoint, hole, tolerance))
+    for (int i = 0; i < loops.Count(); ++i) {
+	const auto &loop = loops[i];
+	if (!is_point_on_loop(midpoint, loop, tolerance))
 	    continue;
-	for (int j = 0; j < hole.Count(); ++j) {
-	    if (hole[j] && certified_boundary_curve_covers_ssi_interval(
-		    curve, span, *hole[j], surface, tolerance))
+	for (int j = 0; j < loop.Count(); ++j) {
+	    if (loop[j] && certified_boundary_curve_covers_ssi_interval(
+		    curve, span, *loop[j], surface, tolerance))
 		return true;
 	}
     }
@@ -2291,7 +2291,7 @@ get_curve_intervals_inside_or_on_face(
     const ON_ClassArray<ON_SimpleArray<ON_Curve *> > &face_loops,
     const ON_Surface *surface,
     double isect_tol,
-    bool clip_inner_edges = false)
+    bool clip_partial_edges = false)
 {
     /* Certify boundary coincidence before asking the curve intersection and
      * point-in-loop paths to classify it.  In particular, a closed SSI can be
@@ -2464,18 +2464,31 @@ get_curve_intervals_inside_or_on_face(
 	}
     }
 
-    // A straight cut can run along a hole between two spans of material.
-    // Clipping this span later on just the perforated face leaves a single
-    // long cut on its peer.  Linking then loses one of the two branches.
-    // Split here so both pullbacks and the model curve use the same spans.
-    if (clip_inner_edges && planar_line && face_loops.Count() > 1) {
-	for (int i = included_intervals.Count() - 2; i > 0; --i) {
-	    const ON_Interval &span = included_intervals[i];
-	    if (ON_NearZero(span.Min() - included_intervals[i - 1].Max(), isect_tol) &&
-		ON_NearZero(span.Max() - included_intervals[i + 1].Min(), isect_tol) &&
-		ssi_span_follows_inner_edge(*curve2D, span, face_loops, *surface, isect_tol))
-		included_intervals.Remove(i);
+    // An intersection wholly on the boundary can still partition its peer.
+    // When a straight cut follows a trim for only part of its length, clip
+    // that part on both faces before linking.  Otherwise a shorter interior
+    // branch can be discarded as overshoot on the untrimmed peer.
+    if (clip_partial_edges && planar_line && included_intervals.Count() > 1) {
+	ON_SimpleArray<ON_Interval> clipped;
+	for (int first = 0; first < included_intervals.Count();) {
+	    int end = first + 1;
+	    while (end < included_intervals.Count() &&
+		ON_NearZero(included_intervals[end].Min() -
+		    included_intervals[end - 1].Max(), isect_tol))
+		++end;
+
+	    const int before = clipped.Count();
+	    for (int i = first; i < end; ++i) {
+		const auto &span = included_intervals[i];
+		if (end == first + 1 || !ssi_span_follows_edge(*curve2D,
+			span, face_loops, *surface, isect_tol))
+		    clipped.Append(span);
+	    }
+	    if (clipped.Count() == before)
+		clipped.Append(end - first, &included_intervals[first]);
+	    first = end;
 	}
+	included_intervals = clipped;
     }
 
     // merge continuous intervals
@@ -24392,6 +24405,12 @@ replace_partial_coplanar_difference_pair(
 	!coplanar_faces_have_expected_orientation(*first, *second, subtract))
 	return;
 
+    // When both faces split, the cutter can extend into the solid beyond
+    // the common patch.  Classify those pieces individually.  Replacing
+    // the pair by a single planar difference would discard the extension.
+    if (trimmed_faces[a].Count() > 1 && trimmed_faces[b].Count() > 1)
+	return;
+
     // An offset projection can shift a shallow crossing far along its trim.
     // Keep the paired cuts unless the planes coincide to coordinate roundoff.
     if ((!subtract || trimmed_faces[a].Count() > 1) &&
@@ -24412,7 +24431,6 @@ replace_partial_coplanar_difference_pair(
 	// An unsplit face can straddle that boundary.  Clip each existing piece
 	// against the peer so other cuts survive for solid classification.
 	if (trimmed_faces[a].Count() == 0 || trimmed_faces[b].Count() == 0 ||
-	    (trimmed_faces[a].Count() > 1 && trimmed_faces[b].Count() > 1) ||
 	    planar_face_boundaries_have_disjoint_interiors(*first->m_face,
 		*second->m_face))
 	    return;
@@ -29826,60 +29844,36 @@ repair_boolean_source_edge_full_partition(
     if (!chain_topology_matches && allow_connector_collapse) {
 	ON_Brep normalized(*brep);
 	bool collapsed = false;
-	for (size_t chain_index = 1; chain_index < chain.size(); ++chain_index) {
-	    const int previous = chain[chain_index - 1].Vertex(normalized, 1);
-	    const int current = chain[chain_index].Vertex(normalized, 0);
+	const auto join = [&](int previous, int current, double merge_tolerance) {
 	    if (previous == current)
-		continue;
-	    if (collapse_boolean_partition_connector(normalized,
-		    previous, current, edge_indices,
-		    tolerance) != SHARED_SSI_EDGE_REPAIR_COMPLETE)
-	    {
-		return skipped("chain vertex gap has no certified connector");
-	    }
+		return true;
+	    auto result = collapse_boolean_partition_connector(normalized,
+		previous, current, edge_indices, tolerance);
+	    if (result == SHARED_SSI_EDGE_REPAIR_SKIPPED)
+		result = merge_boolean_partition_endpoint_vertices(normalized,
+		    previous, current, merge_tolerance);
+	    if (result != SHARED_SSI_EDGE_REPAIR_COMPLETE)
+		return false;
 	    collapsed = true;
+	    return true;
+	};
+
+	// Independent cuts can end at the same point on the reference
+	// edge without a connector.  Only coalesce such interior joins
+	// at intersection precision, even on a looser repair pass.
+	for (size_t i = 1; i < chain.size(); ++i) {
+	    if (!join(chain[i - 1].Vertex(normalized, 1),
+		    chain[i].Vertex(normalized, 0), std::min(tolerance, INTERSECTION_TOL)))
+		return skipped("chain vertex gap cannot be certified and merged");
 	}
 
-	const ON_BrepTrim &normalized_single =
-	    normalized.m_T[single_use.m_trim_index];
-	const int normalized_chain_start = chain.front().Vertex(normalized, 0);
-	if (!single_is_closed && normalized_single.m_vi[0] !=
-		normalized_chain_start)
-	{
-	    const int single_start_vertex = normalized_single.m_vi[0];
-	    SharedSSIEdgeRepairResult endpoint_result =
-		collapse_boolean_partition_connector(normalized,
-		    single_start_vertex, normalized_chain_start, edge_indices,
-		    tolerance);
-	    if (endpoint_result != SHARED_SSI_EDGE_REPAIR_COMPLETE) {
-		endpoint_result = merge_boolean_partition_endpoint_vertices(
-		    normalized, single_start_vertex, normalized_chain_start,
-		    tolerance);
-	    }
-	    if (endpoint_result != SHARED_SSI_EDGE_REPAIR_COMPLETE)
-	    {
+	if (!single_is_closed) {
+	    if (!join(normalized.m_T[single_use.m_trim_index].m_vi[0],
+		    chain.front().Vertex(normalized, 0), tolerance))
 		return skipped("partition start gap cannot be certified and merged");
-	    }
-	    collapsed = true;
-	}
-	const ON_BrepTrim &updated_single =
-	    normalized.m_T[single_use.m_trim_index];
-	const int updated_chain_end = chain.back().Vertex(normalized, 1);
-	if (!single_is_closed && updated_single.m_vi[1] != updated_chain_end) {
-	    const int single_end_vertex = updated_single.m_vi[1];
-	    SharedSSIEdgeRepairResult endpoint_result =
-		collapse_boolean_partition_connector(normalized,
-		    single_end_vertex, updated_chain_end, edge_indices,
-		    tolerance);
-	    if (endpoint_result != SHARED_SSI_EDGE_REPAIR_COMPLETE) {
-		endpoint_result = merge_boolean_partition_endpoint_vertices(
-		    normalized, single_end_vertex, updated_chain_end, tolerance);
-	    }
-	    if (endpoint_result != SHARED_SSI_EDGE_REPAIR_COMPLETE)
-	    {
+	    if (!join(normalized.m_T[single_use.m_trim_index].m_vi[1],
+		    chain.back().Vertex(normalized, 1), tolerance))
 		return skipped("partition end gap cannot be certified and merged");
-	    }
-	    collapsed = true;
 	}
 	if (collapsed) {
 	    const SharedSSIEdgeRepairResult normalized_result =

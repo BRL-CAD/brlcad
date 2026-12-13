@@ -157,6 +157,12 @@ add_brep_boolean_success_fixture(brep_boolean_m35_arrangement_excess_outgoing)
 add_brep_boolean_success_fixture(
   brep_boolean_m35_open_profile --require-faces 9 --require-material-match
 )
+# The second cut in r6 runs partly along a coplanar face of the first.
+# Use the repaired s17 for the source rays as well as for conversion.
+add_brep_boolean_success_fixture(
+  brep_boolean_m35_partial_cap --require-faces 12 --require-material-match
+  --ray-tolerance 0.000005
+)
 add_brep_boolean_success_fixture(brep_boolean_havoc_inner_loop_open_ssi)
 
 # Both rails of the taper cross the side planes of the block.  Sampling
@@ -1320,6 +1326,7 @@ cmakefiles(
   brep_boolean_havoc_taper_cut.asc
   brep_boolean_havoc_thin_union.asc
   brep_boolean_m35_open_profile.asc
+  brep_boolean_m35_partial_cap.asc
   brep_boolean_annular_slot.asc
   brep_boolean_periodic_inner_loop.asc
   brep_boolean_periodic_chain.asc
