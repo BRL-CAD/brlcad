@@ -18,6 +18,24 @@
 #include "brep/intersect.h"
 
 
+template <typename Visitor>
+static bool
+for_each_boolean_bezier_span(const ON_NurbsCurve &curve, Visitor visit)
+{
+    bool found = false;
+    for (int span = 0; span <= curve.CVCount() - curve.Order(); ++span) {
+	const int knot = span + curve.Order() - 2;
+	if (!(curve.Knot(knot) < curve.Knot(knot + 1)))
+	    continue;
+	ON_BezierCurve bezier;
+	if (!curve.ConvertSpanToBezier(span, bezier) || !visit(bezier))
+	    return false;
+	found = true;
+    }
+    return found;
+}
+
+
 // The two sides of a thin crescent can have very different span counts.
 // Replacing them with inscribed polygons can lose more area on the outer
 // arc than the entire crescent contains, reversing the material side.

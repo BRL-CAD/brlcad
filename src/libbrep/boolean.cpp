@@ -21457,22 +21457,11 @@ boolean_interior_curve_polygon(
 
     points.clear();
     maximum_error = 0.0;
-    for (int span = 0; span <= nurbs.CVCount() - nurbs.Order(); ++span) {
-	const int knot = span + nurbs.Order() - 2;
-	if (!(nurbs.Knot(knot) < nurbs.Knot(knot + 1))) {
-	    continue;
-	}
-	ON_BezierCurve bezier;
-	if (++subdivisions > BOOLEAN_INTERIOR_POLYGON_MAXIMUM_SUBDIVISIONS ||
-	    !nurbs.ConvertSpanToBezier(span, bezier) ||
-	    !append_boolean_interior_bezier_polygon(points, bezier,
-		requested_error, 0, subdivisions, maximum_error))
-	{
-	    return false;
-	}
-    }
-
-    return points.size() >= 2;
+    return for_each_boolean_bezier_span(nurbs, [&](const ON_BezierCurve &bezier) {
+	return ++subdivisions <= BOOLEAN_INTERIOR_POLYGON_MAXIMUM_SUBDIVISIONS &&
+	    append_boolean_interior_bezier_polygon(points, bezier,
+		requested_error, 0, subdivisions, maximum_error);
+    }) && points.size() >= 2;
 }
 
 
@@ -33137,23 +33126,11 @@ boolean_curve_locus_within_plane(const ON_Curve &curve,
 	return false;
     }
 
-    bool found_span = false;
     size_t subdivisions = 0;
-    for (int span = 0; span <= nurbs.CVCount() - nurbs.Order(); ++span) {
-	const int knot = span + nurbs.Order() - 2;
-	if (!(nurbs.Knot(knot) < nurbs.Knot(knot + 1))) {
-	    continue;
-	}
-	found_span = true;
-	ON_BezierCurve bezier;
-	if (!nurbs.ConvertSpanToBezier(span, bezier) ||
-	    !boolean_bezier_locus_within_plane(bezier, plane, tolerance, 0,
-		subdivisions))
-	{
-	    return false;
-	}
-    }
-    return found_span;
+    return for_each_boolean_bezier_span(nurbs, [&](const ON_BezierCurve &bezier) {
+	return boolean_bezier_locus_within_plane(bezier, plane, tolerance, 0,
+	    subdivisions);
+    });
 }
 
 
@@ -33436,24 +33413,11 @@ certify_boolean_projected_curve(ON_NurbsCurve &curve,
 	128.0 * std::numeric_limits<double>::epsilon());
     double last_projection = -std::numeric_limits<double>::infinity();
     size_t subdivisions = 0;
-    bool found_span = false;
-    for (int span = 0; span <= curve.CVCount() - curve.Order(); ++span) {
-	const int knot = span + curve.Order() - 2;
-	if (!(curve.Knot(knot) < curve.Knot(knot + 1))) {
-	    continue;
-	}
-	found_span = true;
-	ON_BezierCurve bezier;
-	if (!curve.ConvertSpanToBezier(span, bezier) ||
-	    !certify_boolean_projected_bezier(bezier, segment_start,
-		segment_end, tolerance, parameter_tolerance, 0, subdivisions,
-		last_projection, controls))
-	{
-	    return false;
-	}
-    }
-    return found_span && !controls.empty() &&
-	last_projection >= 1.0 - parameter_tolerance;
+    return for_each_boolean_bezier_span(curve, [&](const ON_BezierCurve &bezier) {
+	return certify_boolean_projected_bezier(bezier, segment_start,
+	    segment_end, tolerance, parameter_tolerance, 0, subdivisions,
+	    last_projection, controls);
+    }) && !controls.empty() && last_projection >= 1.0 - parameter_tolerance;
 }
 
 
