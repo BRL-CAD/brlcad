@@ -385,6 +385,40 @@ check_near_linear_curve_overlap()
 }
 
 
+// The second span crosses the shared parabola at parameter 1/3 on
+// the first curve and 1 + 2/3 on the second. Testing the first range
+// alone would discard this additional contact.
+static int
+check_overlap_and_crossing()
+{
+    ON_NurbsCurve route(3, false, 3, 5);
+    if (!route.SetCV(0, ON_3dPoint::Origin) ||
+	!route.SetCV(1, ON_3dPoint(1.0, 1.0, 0.0)) ||
+	!route.SetCV(2, ON_3dPoint(2.0, 0.0, 0.0)) ||
+	!route.SetCV(3, ON_3dPoint(1.0, 0.0, 0.0)) ||
+	!route.SetCV(4, ON_3dPoint(0.0, 1.0, 0.0)))
+	return 1;
+    // A double knot joins the two quadratic pieces at their common end.
+    for (int i = 0; i < route.KnotCount(); ++i) {
+	if (!route.SetKnot(i, i / 2))
+	    return 1;
+    }
+    ON_NurbsCurve arc(route);
+    if (!arc.Trim(ON_Interval(0.0, 1.0)))
+	return 1;
+    ON_SimpleArray<ON_X_EVENT> events;
+    const int count = ON_Intersect(&arc, &route, events, INTERSECTION_TOL);
+    if (count != 2 || events.Count() != 2 || events[0].m_type != ON_X_EVENT::ccx_overlap ||
+	events[1].m_type != ON_X_EVENT::ccx_point ||
+	!NEAR_EQUAL(events[1].m_a[0], 1.0 / 3.0, INTERSECTION_TOL) ||
+	!NEAR_EQUAL(events[1].m_b[0], 5.0 / 3.0, INTERSECTION_TOL)) {
+	bu_log("Lost independent crossing beside a shared arc\n");
+	return 1;
+    }
+    return 0;
+}
+
+
 static int
 check_curved_curve_overlap()
 {
@@ -428,5 +462,6 @@ main(int, char *argv[])
 	check_degenerate_curve_surface_overlap_mapping() +
 	check_curve_samples_do_not_prove_overlap() +
 	check_near_linear_curve_overlap() +
+	check_overlap_and_crossing() +
 	check_curved_curve_overlap();
 }
