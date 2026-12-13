@@ -2235,6 +2235,16 @@ ON_Intersect(const ON_Curve *curveA,
 // Here we test 2 points uniformly distributed.
 #define CSI_OVERLAP_TEST_POINTS 2
 
+// A local step can cross one seam.  A jump beyond the neighboring
+// interval is no longer a reliable refinement of the original seed.
+static bool
+wrap_csi_step(double &parameter, const ON_Interval &domain)
+{
+    parameter += parameter < domain.Min() ? domain.Length() : -domain.Length();
+    return domain.Includes(parameter);
+}
+
+
 static bool
 refine_csi(double &t, double &u, double &v, const ON_Curve *curveA,
     const ON_Surface *surfB, double residual_limit = DBL_MAX)
@@ -2281,6 +2291,21 @@ refine_csi(double &t, double &u, double &v, const ON_Curve *curveA,
 	v -= delta[2][0];
 	if (!std::isfinite(t) || !std::isfinite(u) || !std::isfinite(v))
 	    return false;
+
+	// Evaluate the next residual on the adjoining span of a closed
+	// curve or surface.  Extrapolating and then clamping at the seam
+	// can leave a band of near-contact seeds looking like an overlap.
+	if (residual_limit < DBL_MAX) {
+	    if (!curveA->Domain().Includes(t) && curveA->IsClosed() &&
+		!wrap_csi_step(t, curveA->Domain()))
+		return false;
+	    if (!surfB->Domain(0).Includes(u) && surfB->IsClosed(0) &&
+		!wrap_csi_step(u, surfB->Domain(0)))
+		return false;
+	    if (!surfB->Domain(1).Includes(v) && surfB->IsClosed(1) &&
+		!wrap_csi_step(v, surfB->Domain(1)))
+		return false;
+	}
     }
 
     // make sure the solution is inside the domains

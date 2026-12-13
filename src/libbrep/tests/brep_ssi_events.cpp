@@ -1490,6 +1490,48 @@ check_grazing_cylinder_hits()
 
 
 static int
+check_offset_circle(const ON_NurbsSurface &wall, double offset_y)
+{
+    // The circle passes within tolerance of the cylinder at the seam.
+    // The two actual intersections lie on the perpendicular bisector
+    // of the centers.  A clamped Newton step reported overlapping arcs.
+    const double radius = SSI_CYLINDER_RADIUS;
+    const ON_3dVector offset(0.5 * SSI_INTERSECTION_TOLERANCE, offset_y, 0);
+    const ON_Circle circle(ON_3dPoint::Origin + offset, radius);
+    ON_NurbsCurve curve;
+    if (!circle.GetNurbForm(curve))
+	return 1;
+    ON_SimpleArray<ON_X_EVENT> events;
+    if (ON_Intersect(&curve, &wall, events, SSI_INTERSECTION_TOLERANCE,
+	    SSI_OVERLAP_TOLERANCE) != 2 || events.Count() != 2)
+    {
+	bu_log("Expected two offset circle crossings, got %d events\n", events.Count());
+	return 1;
+    }
+
+    const ON_3dPoint midpoint = ON_3dPoint::Origin + 0.5 * offset;
+    ON_3dVector chord = ON_CrossProduct(offset, ON_3dVector::ZAxis);
+    if (!chord.Unitize())
+	return 1;
+    chord *= std::sqrt(radius * radius - 0.25 * offset.LengthSquared());
+    if (ON_DotProduct(events[0].m_A[0] - midpoint, chord) < 0.0)
+	chord = -chord;
+    for (int i = 0; i < events.Count(); ++i) {
+	const ON_X_EVENT &hit = events[i];
+	const ON_3dPoint root = i ? midpoint - chord : midpoint + chord;
+	if (hit.m_type != ON_X_EVENT::csx_point ||
+	    root.DistanceTo(curve.PointAt(hit.m_a[0])) > SSI_INTERSECTION_TOLERANCE ||
+	    root.DistanceTo(wall.PointAt(hit.m_b[0], hit.m_b[1])) > SSI_INTERSECTION_TOLERANCE)
+	{
+	    bu_log("Incorrect circle crossing near the cylinder seam\n");
+	    return 1;
+	}
+    }
+    return 0;
+}
+
+
+static int
 check_closed_curve_surface_overlap()
 {
     const ON_Cylinder cylinder(
@@ -1503,6 +1545,12 @@ check_closed_curve_surface_overlap()
 	circle.GetNurbForm(circle_curve) == 0) {
 	return 1;
     }
+
+    // Cross each end of the parameter interval before checking true overlap.
+    const double offset = SSI_OVERLAP_TOLERANCE + SSI_INTERSECTION_TOLERANCE;
+    if (check_offset_circle(cylinder_surface, offset) ||
+	check_offset_circle(cylinder_surface, -offset))
+	return 1;
 
     ON_SimpleArray<ON_X_EVENT> events;
     ON_Intersect(&circle_curve, &cylinder_surface, events,
