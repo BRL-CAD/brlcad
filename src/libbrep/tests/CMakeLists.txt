@@ -795,6 +795,9 @@ add_exact_corpus_test(m35 r121 crescent_parity 11 65536 TIMEOUT 90 --ray-toleran
 add_exact_corpus_test(havoc r.rot38 curved_trim_parity 23 65536 --ray-tolerance 0.000005 --require-trim-closure)
 add_exact_corpus_test(havoc r.rot138 curved_trim_parity 23 65536 --ray-tolerance 0.000005 --require-trim-closure)
 add_exact_corpus_test(havoc r.rot438 curved_trim_parity 22 65536 --ray-tolerance 0.000005 --require-trim-closure)
+# The section runs within 0.000025 mm of an edge on one operand.
+# The adjoining faces have no common corner to guide refinement.
+add_exact_corpus_test(havoc r.rot338 narrow_planar_strip 24 65536 --ray-tolerance 0.000005 --require-trim-closure)
 
 # The projected radii of two crossing extrusions differ by less
 # than four millionths of a millimeter. Joining by proximity swaps
