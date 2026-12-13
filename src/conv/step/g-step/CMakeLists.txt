@@ -47,8 +47,8 @@ if(BRLCAD_ENABLE_STEP)
   target_include_directories(g-step BEFORE PRIVATE ${gstep_INCLUDE_DIRS})
 
   # Converters are configured before MGED, including in component builds.
-  # Resolve the BRep tests' optional dependencies after target creation.
-  function(STEP_ADD_BREP_TESTS)
+  # Resolve the export tests' optional dependencies after target creation.
+  function(STEP_ADD_EXPORT_TESTS)
     if(NOT TARGET mged OR NOT TARGET g-step OR NOT TARGET step-g)
       return()
     endif()
@@ -64,6 +64,21 @@ if(BRLCAD_ENABLE_STEP)
       -DOUTPUT_DIR=${_step_export_binary}
       -P ${_step_export_source}/tests/g_step_valid_output.cmake
     )
+
+    if (TARGET asc2g)
+      brlcad_add_test(
+        NAME g_step_native_csg
+        COMMAND
+        ${CMAKE_COMMAND}
+        -DG_STEP=$<TARGET_FILE:g-step>
+        -DSTEP_G=$<TARGET_FILE:step-g>
+        -DMGED=$<TARGET_FILE:mged>
+        -DASC2G=$<TARGET_FILE:asc2g>
+        -DSOURCE_DB_DIR=${CMAKE_SOURCE_DIR}/db
+        -DOUTPUT_DIR=${_step_export_binary}
+        -P ${_step_export_source}/tests/g_step_native_csg.cmake
+      )
+    endif()
 
     if (TARGET nirt AND TARGET brep_trimmed
         AND TARGET brep_invalid AND TARGET brep_cobb)
@@ -84,7 +99,7 @@ if(BRLCAD_ENABLE_STEP)
       )
     endif()
   endfunction()
-  cmake_language(DEFER DIRECTORY "${CMAKE_SOURCE_DIR}" CALL STEP_ADD_BREP_TESTS)
+  cmake_language(DEFER DIRECTORY "${CMAKE_SOURCE_DIR}" CALL STEP_ADD_EXPORT_TESTS)
 
   distclean("${CMAKE_CURRENT_BINARY_DIR}/g_step_valid_output_input.g")
   foreach(_suffix IN ITEMS "" _ap203e2 _ap214 _ap242e1 _ap242e2 _ap242e3 _ap242e4)
@@ -92,21 +107,6 @@ if(BRLCAD_ENABLE_STEP)
       "${CMAKE_CURRENT_BINARY_DIR}/g_step_valid_output${_suffix}_roundtrip.g"
       "${CMAKE_CURRENT_BINARY_DIR}/g_step_valid_output${_suffix}_roundtrip.json")
   endforeach()
-
-  if (TARGET mged AND TARGET asc2g)
-    brlcad_add_test(
-      NAME g_step_native_csg
-      COMMAND
-      ${CMAKE_COMMAND}
-      -DG_STEP=$<TARGET_FILE:g-step>
-      -DSTEP_G=$<TARGET_FILE:step-g>
-      -DMGED=$<TARGET_FILE:mged>
-      -DASC2G=$<TARGET_FILE:asc2g>
-      -DSOURCE_DB_DIR=${CMAKE_SOURCE_DIR}/db
-      -DOUTPUT_DIR=${CMAKE_CURRENT_BINARY_DIR}
-      -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/g_step_native_csg.cmake
-    )
-  endif()
 
   if (TARGET mged)
     brlcad_add_test(

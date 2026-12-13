@@ -580,18 +580,25 @@ if(NOT tetra_get_result EQUAL 0)
 endif()
 string(APPEND tetra_get "${tetra_get_error}")
 foreach(expected "arb8 V1 {0 0 0}" "V2 {0 1000 0}" "V3 {0 1000 1000}"
-    "V5 {1000 1000 0}")
+    "V4 {0 0 0}" "V5 {1000 1000 0}")
   require_text("${tetra_get}" "${expected}" "AP242 reconstructed tetrahedron")
 endforeach()
 
 set(nonplanar242 "${OUTPUT_DIR}/g_step_native_csg_nonplanar242.stp")
 file(REMOVE "${nonplanar242}")
-run_export(ap242 "${primitive_db}" arb8.r "${nonplanar242}" TRUE)
-file(READ "${nonplanar242}" nonplanar242_text)
-require_entity_count("${nonplanar242_text}" "ADVANCED_BREP_SHAPE_REPRESENTATION" 1
-  "AP242 non-planar ARB8 fallback")
-reject_text("${nonplanar242_text}" "CONVEX_HEXAHEDRON("
-  "AP242 non-planar ARB8 fallback")
+# This ARB8 has nonplanar faces that cannot be repaired.  Neither a
+# faceted primitive nor a B-Rep fallback represents a valid solid.
+execute_process(
+  COMMAND "${G_STEP}" --schema ap242 --native-csg --strict
+    -o "${nonplanar242}" "${primitive_db}" arb8.r
+  RESULT_VARIABLE nonplanar_result
+  ERROR_VARIABLE nonplanar_error
+)
+if(NOT nonplanar_result EQUAL 4 OR EXISTS "${nonplanar242}")
+  message(FATAL_ERROR "invalid ARB8 was not rejected transactionally: ${nonplanar_error}")
+endif()
+require_text("${nonplanar_error}" "BRep conversion failed for arb8.s"
+  "AP242 non-planar ARB8 rejection")
 
 set(faceted_db "${OUTPUT_DIR}/g_step_native_csg_faceted.g")
 set(hexa242 "${OUTPUT_DIR}/g_step_native_csg_hexa242.stp")
