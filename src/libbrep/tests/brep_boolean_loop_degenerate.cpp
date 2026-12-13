@@ -9,6 +9,8 @@
 
 #include "common.h"
 
+#include <memory>
+
 #include "bu/app.h"
 #include "bu/log.h"
 
@@ -259,6 +261,42 @@ check_repeated_crossing_is_retained()
 }
 
 
+static int
+check_loop_reversal_preserves_edges()
+{
+    const ON_3dPoint corners[] = {
+	ON_3dPoint(0, 0, 0), ON_3dPoint(1, 0, 0),
+	ON_3dPoint(1, 1, 0), ON_3dPoint(0, 1, 0),
+	ON_3dPoint(0, 0, 1), ON_3dPoint(1, 0, 1),
+	ON_3dPoint(1, 1, 1), ON_3dPoint(0, 1, 1)
+    };
+    std::unique_ptr<ON_Brep> box(ON_BrepBox(corners));
+    if (!box || !box->IsValid() || !box->IsSolid())
+	return 1;
+    std::unique_ptr<ON_Brep> sheet(box->DuplicateFace(0, false));
+    if (!sheet || !sheet->IsValid())
+	return 1;
+
+    // Exercise both an edge shared by adjacent faces and a naked edge
+    // which would be orphaned if its only trim moved to a copy.
+    for (ON_Brep *brep : {box.get(), sheet.get()}) {
+	ON_BrepLoop &loop = brep->m_L[0];
+	const int edge_count = brep->m_E.Count();
+	brep->FlipLoop(loop);
+	if (brep->LoopDirection(loop) >= 0)
+	    return 1;
+	standardize_loop_orientations(*brep);
+	if (brep->LoopDirection(loop) <= 0 || brep->m_E.Count() != edge_count ||
+	    !brep->IsValid() || (brep == box.get() && !brep->IsSolid()))
+	{
+	    bu_log("Boolean loop reversal changed edge topology\n");
+	    return 1;
+	}
+    }
+    return 0;
+}
+
+
 int
 main(int, char *argv[])
 {
@@ -266,6 +304,7 @@ main(int, char *argv[])
 
     ON_SimpleArray<ON_Curve *> empty_loop;
     return check_loop("empty loop", empty_loop, true) +
+	check_loop_reversal_preserves_edges() +
 	check_asymmetric_segmented_retrace() +
 	check_curved_retrace() +
 	check_rectangle_is_retained() +
