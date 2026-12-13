@@ -9925,6 +9925,12 @@ boolean_certify_outer_inner_loop_pair(
 }
 
 
+static bool
+certify_boolean_projected_curve(ON_NurbsCurve &curve,
+    const ON_2dPoint &segment_start, const ON_2dPoint &segment_end,
+    double tolerance, std::vector<ON_2dPoint> &controls);
+
+
 // Disjoint cuts across an annulus must visit the two oriented rims in
 // opposite cyclic order.  Closing every other sector then uses each cut
 // once, and the intervening sectors are left for the face splitter.
@@ -9938,27 +9944,45 @@ order_annular_cuts(ON_ClassArray<LinkedCurve> &curves,
 	    endpoint.m_hit.m_boundary_parameter);
     };
     std::vector<Position> inner(curves.Count()), outer(curves.Count());
-    std::vector<ON_Line> chords;
+    struct CutBound {
+	ON_Line chord;
+	double radius;
+    };
+    std::vector<CutBound> bounds;
     const ON_Surface *surface = face->m_face->SurfaceOf();
     for (int index : order) {
 	LinkedCurve &cut = curves[index];
+	const ON_Curve *curve = cut.Curve();
 	double tolerance, curve_tolerance;
 	BooleanInnerLoopEndpoint outside, inside;
-	if (cut.m_ssi_curves.Count() != 1 || !cut.Curve() ||
-	    !cut.Curve()->IsLinear(ON_ZERO_TOLERANCE) ||
-	    !get_face_boundary_curve_tolerances(surface, cut.Curve(),
+	if (cut.m_ssi_curves.Count() != 1 || !curve ||
+	    !get_face_boundary_curve_tolerances(surface, curve,
 		tolerance, curve_tolerance) ||
 	    !annular_cut_endpoints(cut, face, tolerance, outside, inside))
 	    return false;
 
-	// Check the boundary hits so coincident endpoints are rejected
-	// even when the original curves stop just short of a rim.
-	const ON_Line chord(inside.m_hit.m_point, outside.m_hit.m_point);
-	for (const auto &other : chords) {
-	    if (!(chord.MinimumDistanceTo(other) > tolerance))
+	// Include the rim hits even if a trim stops just short.  For a
+	// curved cut, require monotone projection and bound the whole arc
+	// by the positive-weight Bezier control hulls.  The chord is only
+	// a separation test.  Keep the original curve for the split.
+	CutBound bound = {ON_Line(inside.m_hit.m_point, outside.m_hit.m_point), 0.0};
+	if (!curve->IsLinear(ON_ZERO_TOLERANCE)) {
+	    ON_NurbsCurve nurbs;
+	    std::vector<ON_2dPoint> controls;
+	    if (curve->GetNurbForm(nurbs) <= 0 ||
+		!certify_boolean_projected_curve(nurbs, curve->PointAtStart(),
+		    curve->PointAtEnd(), tolerance, controls))
+		return false;
+	    for (const auto &point : controls)
+		bound.radius = std::max(bound.radius,
+		    bound.chord.MinimumDistanceTo(ON_3dPoint(point)));
+	}
+	for (const auto &other : bounds) {
+	    if (!(bound.chord.MinimumDistanceTo(other.chord) >
+		    tolerance + bound.radius + other.radius))
 		return false;
 	}
-	chords.push_back(chord);
+	bounds.push_back(bound);
 	inner[index] = position(inside);
 	outer[index] = position(outside);
     }

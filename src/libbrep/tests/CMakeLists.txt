@@ -742,6 +742,9 @@ add_exact_corpus_test(m35 r11 air 6 16384 --require-trim-closure)
 # The long cylinder's seam crosses two disjoint branches of the cut.
 add_exact_corpus_test(m35 r86 separate_branches 6 65536 --ray-tolerance 0.000005 --require-trim-closure)
 
+# The companion tube wall has four slightly curved cuts across its end ring.
+add_exact_corpus_test(m35 r85 curved_cap_intervals 13 65536 --ray-tolerance 0.000005 --require-trim-closure)
+
 # Thin disconnected wall sections must retain both sides of the cut,
 # including a rim shorter than the standard raytracing distance tolerance.
 add_exact_corpus_test(havoc r.wind5 planar_sections 18 65536 --ray-tolerance 0.000005 --require-trim-closure)
