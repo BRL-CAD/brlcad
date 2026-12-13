@@ -152,6 +152,22 @@ add_brep_boolean_success_fixture(
   brep_boolean_m35_open_profile --require-faces 9 --require-material-match
 )
 add_brep_boolean_success_fixture(brep_boolean_havoc_inner_loop_open_ssi)
+
+# Both rails of the taper cross the side planes of the block.  Sampling
+# these sections left short arcs that never reached the block edges.
+add_brep_boolean_success_fixture(
+  brep_boolean_havoc_taper_cut --require-faces 7 --require-material-match
+  --ray-tolerance 0.000005
+)
+
+# The plane offset between the two rails is constant and much smaller
+# than the intersection tolerance.  A perturbed retry also passed the
+# ray check for this cut, so require the original five-face section.
+add_brep_boolean_success_fixture(
+  brep_boolean_havoc_parallel_cut --require-faces 5 --require-material-match
+  --ray-tolerance 0.000005
+)
+
 # Each cap is cut by three adjacent faces of the slot.  Both ends of
 # each chain meet the same hole and never touch the outside cylinder.
 add_brep_boolean_success_fixture(
@@ -1262,6 +1278,8 @@ cmakefiles(
   brep_boolean_havoc_planar_bounds.asc
   brep_boolean_havoc_tangent_lines.asc
   brep_boolean_havoc_narrow_strip.asc
+  brep_boolean_havoc_parallel_cut.asc
+  brep_boolean_havoc_taper_cut.asc
   brep_boolean_m35_open_profile.asc
   brep_boolean_annular_slot.asc
   brep_boolean_periodic_inner_loop.asc
