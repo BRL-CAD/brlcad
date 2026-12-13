@@ -31725,6 +31725,88 @@ boolean_degenerate_source_edge_pair_candidate(
 }
 
 
+// A thin face may have two edges with the same endpoints.  Preserve
+// their original incidence only for complete, unchanged trims.  Parameter
+// direction matters, and a duplicate on the same face is ambiguous.
+static const ON_BrepTrim *
+unchanged_source_trim(const ON_BrepFace &source, const ON_BrepTrim &result)
+{
+    ON_NurbsCurve curve;
+    if (result.GetNurbForm(curve) != 1)
+	return NULL;
+
+    const ON_BrepTrim *match = NULL;
+    for (int i = 0; i < source.LoopCount(); ++i) {
+	const ON_BrepLoop *loop = source.Loop(i);
+	if (!loop)
+	    return NULL;
+	for (int j = 0; j < loop->TrimCount(); ++j) {
+	    const ON_BrepTrim *trim = loop->Trim(j);
+	    ON_NurbsCurve original;
+	    if (!trim || trim->Domain() != result.Domain() ||
+		trim->GetNurbForm(original) != 1 ||
+		!curve.IsDuplicate(original, false, 0.0))
+		continue;
+	    if (match)
+		return NULL;
+	    match = trim;
+	}
+    }
+    return match;
+}
+
+
+static bool
+preserves_source_edge(const ON_Brep &result, const ON_Brep &first,
+    const ON_Brep &second, BooleanDegenerateSourceEdgePair &pair)
+{
+    const ON_BrepEdge &a = result.m_E[pair.m_canonical_edge_index];
+    const ON_BrepEdge &b = result.m_E[pair.m_duplicate_edge_index];
+    const ON_BrepTrim *ta = a.Trim(0);
+    const ON_BrepTrim *tb = b.Trim(0);
+    const ON_BrepFace *face_a = ta ? ta->Face() : NULL;
+    const ON_BrepFace *face_b = tb ? tb->Face() : NULL;
+    if (!face_a || !face_b)
+	return false;
+    const int index_a = face_a->m_face_user.i - FACE_SOURCE_TAG_OFFSET;
+    const int index_b = face_b->m_face_user.i - FACE_SOURCE_TAG_OFFSET;
+    const int split = first.m_F.Count();
+    if (index_a < 0 || index_b < 0 || index_a == index_b ||
+	(index_a < split) != (index_b < split))
+	return false;
+
+    const int offset = index_a < split ? 0 : split;
+    const ON_Brep &source = index_a < split ? first : second;
+    const ON_BrepFace *fa = source.Face(index_a - offset);
+    const ON_BrepFace *fb = source.Face(index_b - offset);
+    if (!fa || !fb)
+	return false;
+    const ON_BrepTrim *original_a = unchanged_source_trim(*fa, *ta);
+    const ON_BrepTrim *original_b = unchanged_source_trim(*fb, *tb);
+    const ON_BrepEdge *edge = original_a ? original_a->Edge() : NULL;
+    if (!edge || !original_b || original_b->Edge() != edge || edge->TrimCount() != 2)
+	return false;
+
+    // Never use a broad stitching tolerance to override source geometry.
+    const double limit = std::min(pair.m_tolerance,
+	std::max(INTERSECTION_TOL, edge->m_tolerance));
+    bool rev_a = false, rev_b = false, reversed = false;
+    if (!brep_curves_coincident(a, *edge, limit, &rev_a) ||
+	!brep_curves_coincident(b, *edge, limit, &rev_b) ||
+	rev_a != (ta->m_bRev3d != original_a->m_bRev3d) ||
+	rev_b != (tb->m_bRev3d != original_b->m_bRev3d) ||
+	(rev_a != rev_b) != pair.m_reversed ||
+	!brep_curves_coincident(a, b, limit, &reversed) ||
+	reversed != pair.m_reversed)
+	return false;
+
+    pair.m_operand = index_a < split ? 0 : 1;
+    pair.m_source_edge_index = edge->m_edge_index;
+    pair.m_tolerance = limit;
+    return true;
+}
+
+
 static bool
 repair_boolean_degenerate_source_edge_pairs(
     ON_Brep *brep,
@@ -31796,9 +31878,28 @@ repair_boolean_degenerate_source_edge_pairs(
 	}
     }
 
-    /* Ambiguous candidates are left untouched.  Requiring one partner per
-     * edge also makes all accepted repairs disjoint before topology changes
-     * begin. */
+    // If geometry admits several pairings, require a common input
+    // edge.  Recount to catch duplicated uses of that same input edge.
+    if (std::any_of(match_counts.begin(), match_counts.end(),
+	    [](int count) { return count > 1; }))
+    {
+	const std::vector<int> counts = match_counts;
+	std::fill(match_counts.begin(), match_counts.end(), 0);
+	std::vector<BooleanDegenerateSourceEdgePair> filtered;
+	for (auto &pair : candidates) {
+	    const int a = pair.m_canonical_edge_index;
+	    const int b = pair.m_duplicate_edge_index;
+	    if ((counts[a] > 1 || counts[b] > 1) &&
+		!preserves_source_edge(*brep, *brep1, *brep2, pair))
+		continue;
+	    ++match_counts[a];
+	    ++match_counts[b];
+	    filtered.push_back(pair);
+	}
+	candidates.swap(filtered);
+    }
+
+    // All accepted repairs must be disjoint before topology changes begin.
     std::vector<BooleanDegenerateSourceEdgePair> repairs;
     for (size_t candidate_index = 0;
 	 candidate_index < candidates.size(); ++candidate_index)
