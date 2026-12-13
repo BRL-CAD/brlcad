@@ -13,6 +13,7 @@ changes made.  See document footer for additional details.
 --- 202X-XX-XX  Release 7.48.0                                     ---
 ----------------------------------------------------------------------
 
+* avoided redundant B-Rep cuts in empty combinations - Cliff Yapp
 * closed B-Rep trim gaps at stitched section endpoints - Cliff Yapp
 * fixed B-Rep unions at overlapping ellipsoid rims - Cliff Yapp
 * fixed B-Rep cuts and joins on hollow spherical ends - Cliff Yapp

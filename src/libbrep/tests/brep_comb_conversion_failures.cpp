@@ -875,6 +875,39 @@ main(int, char *argv[])
     mat_t disjoint_transform = MAT_INIT_IDN;
     disjoint_transform[MDX] = 100.0;
 
+    // A subtraction chain ending in its own source is empty even if
+    // the first cut alone would exhaust the available intersection work.
+    fixture.SetTree(make_binary(OP_SUBTRACT,
+	make_binary(OP_SUBTRACT,
+	    make_binary(OP_SUBTRACT, make_leaf("budget-first.s"), make_leaf("budget-second.s")),
+	    make_leaf("box.brep")),
+	make_leaf("budget-first.s")));
+    brlcad::SetIntersectionWorkBudget(brlcad::CreateIntersectionWorkBudget(1));
+    const bool cancelled = conversion_has_status(&fixture.internal, dbip, BREP_BOOLEAN_EMPTY);
+    brlcad::ClearIntersectionWorkBudget();
+    if (!cancelled) {
+	db_close(dbip);
+	return 61;
+    }
+
+    fixture.SetTree(make_binary(OP_SUBTRACT,
+	make_binary(OP_SUBTRACT, make_leaf("box.brep"), make_leaf("missing-object")),
+	make_leaf("box.brep")));
+    if (!conversion_has_status(&fixture.internal, dbip, BREP_BOOLEAN_INVALID_INPUT)) {
+	db_close(dbip);
+	return 62;
+    }
+
+    // A different instance of the original solid leaves material.
+    fixture.SetTree(make_binary(OP_SUBTRACT,
+	make_binary(OP_SUBTRACT, make_leaf("box.brep"),
+	    make_transformed_leaf("budget-first.s", disjoint_transform)),
+	make_transformed_leaf("box.brep", disjoint_transform)));
+    if (!conversion_has_status(&fixture.internal, dbip, BREP_BOOLEAN_SUCCESS)) {
+	db_close(dbip);
+	return 63;
+    }
+
     /* The first chain removes the whole box.  The second only subtracts
      * the distant copy twice, so their union still contains the box. */
     fixture.SetTree(make_binary(OP_UNION,
