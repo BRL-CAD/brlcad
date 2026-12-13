@@ -132,6 +132,7 @@ function(add_brep_boolean_success_fixture fixture)
       --timeout-ms 30000
       --require-semantic-pass
       --require-fidelity exact
+      ${ARGN}
   )
   set_tests_properties(brep_corpus_${fixture} PROPERTIES TIMEOUT 45)
 endfunction()
@@ -142,6 +143,14 @@ add_brep_boolean_success_fixture(brep_boolean_m35_open_ssi_missing_mate)
 add_brep_boolean_success_fixture(brep_boolean_m35_naked_edge_partition)
 add_brep_boolean_success_fixture(brep_boolean_m35_arrangement_excess_outgoing)
 add_brep_boolean_success_fixture(brep_boolean_havoc_inner_loop_open_ssi)
+
+# Reduced CSG subtractions from r.bld208 and r.bld308.  The first needs
+# unpadded plane intersections.  The second needs both roots of a ruled
+# section and a trim strip just wider than the intersection tolerance.
+add_brep_boolean_success_fixture(brep_boolean_havoc_planar_bounds)
+# The six original faces, end cap and curved strip must all survive.  A
+# seven-face result can pass the ray comparison when the strip is missed.
+add_brep_boolean_success_fixture(brep_boolean_havoc_narrow_strip --require-faces 8)
 
 # An offset ARB4 plane cuts a 40-km planetary-scale spheroid shell within a
 # fraction of a millimeter of two trim endpoints.  Model-space tolerances must
@@ -1096,6 +1105,8 @@ cmakefiles(
   CMakeLists.txt
   brep_boolean_box_cut.cpp
   brep_boolean_armor2.asc
+  brep_boolean_havoc_planar_bounds.asc
+  brep_boolean_havoc_narrow_strip.asc
   brep_boolean_periodic_inner_loop.asc
   brep_boolean_periodic_chain.asc
   brep_boolean_coplanar_overlap.cpp

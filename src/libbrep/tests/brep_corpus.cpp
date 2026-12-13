@@ -97,6 +97,7 @@ struct Options {
     bool classification_self_test = false;
     bool manifold_shadow = false;
     bool require_semantic_pass = false;
+    size_t required_faces = 0;
     std::string required_failure_stage;
     std::string required_failure_reason;
     enum rt_brep_conversion_fidelity required_fidelity =
@@ -201,6 +202,7 @@ usage(const char *program)
 	"  --require-semantic-pass    return failure if any selected component\n"
 	"                             does not produce an accepted valid B-Rep\n"
 	"  --require-fidelity value   require exact or approximate conversion\n"
+	"  --require-faces count      require this many output faces\n"
 	"  --require-failure-stage s require the detailed Boolean failure stage\n"
 	"  --require-failure-reason r require the detailed Boolean failure reason\n"
 	"  --manifold-shadow          collect Manifold shadow-oracle metrics\n"
@@ -301,6 +303,9 @@ parse_options(int argc, char **argv, Options &options)
 	    options.manifold_shadow = true;
 	} else if (argument == "--require-semantic-pass") {
 	    options.require_semantic_pass = true;
+	} else if (argument == "--require-faces") {
+	    if (i + 1 >= argc || !parse_size(argv[++i], options.required_faces))
+		return false;
 	} else if (argument == "--require-fidelity") {
 	    std::string fidelity;
 	    if (!value(fidelity))
@@ -1384,6 +1389,7 @@ run_child(const Options &options)
      * partitions, and the valid B-Rep may preserve the literal CSG volume. */
     if (result.outcome == "invalid_source_arb" ||
 	(options.require_semantic_pass && !accepted_semantics(result)) ||
+	(options.required_faces && static_cast<size_t>(result.faces) != options.required_faces) ||
 	(options.required_fidelity != RT_BREP_CONVERSION_FIDELITY_UNKNOWN &&
 	 result.conversion_info.fidelity != options.required_fidelity) ||
 	(!options.required_failure_stage.empty() &&
@@ -1534,6 +1540,7 @@ run_parent(const Options &options)
 
 	    const std::string rays = std::to_string(options.rays);
 	    const std::string max_rays = std::to_string(options.max_rays);
+	    const std::string required_faces = std::to_string(options.required_faces);
 	    const std::string ray_tolerance = metric(options.ray_tolerance);
 	    std::vector<const char *> child_arguments = {
 		options.executable.c_str(), "--child", "--database",
@@ -1547,6 +1554,10 @@ run_parent(const Options &options)
 	    }
 	    if (options.require_semantic_pass)
 		child_arguments.push_back("--require-semantic-pass");
+	    if (options.required_faces) {
+		child_arguments.push_back("--require-faces");
+		child_arguments.push_back(required_faces.c_str());
+	    }
 	    if (options.manifold_shadow)
 		child_arguments.push_back("--manifold-shadow");
 	    if (options.required_fidelity !=
