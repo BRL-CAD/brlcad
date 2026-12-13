@@ -19,17 +19,21 @@
  */
 /** @file test_dbi_cache.cpp
  *
- * DbiState keeps per-database drawing information in an on-disk
- * cache.  The test points BU_DIR_CACHE at a private directory so it
- * never reads or clears the user's own cache.
+ * DbiState keeps per-database drawing information, such as each
+ * object's color, in an on-disk cache.  Results must be the same
+ * whether they come from the attributes or from the cache.  The test
+ * points BU_DIR_CACHE at a private directory so it never reads or
+ * clears the user's own cache.
  */
 
 #include "common.h"
 
 #include <cstdio>
 #include <string>
+#include <vector>
 
 #include "bu/app.h"
+#include "bu/color.h"
 #include "bu/env.h"
 #include "bu/file.h"
 #include "ged.h"
@@ -52,7 +56,9 @@ static const char *DBI_CACHE_SUBDIR = ".Dbi";
 /* No cache format version is ever 0. */
 static const char *STALE_FORMAT = "0\n";
 
-static const char *SPHERE_OBJ = "sphere.s";
+static const char *GOOD_COLOR_OBJ = "good_color.s";
+static const char *BAD_COLOR_OBJ = "bad_color.s";
+static const char *RGB_ONLY_OBJ = "rgb_only.s";
 
 static bool
 make_dir(const std::string &path)
@@ -72,25 +78,66 @@ write_file(const std::string &path, const char *contents)
 }
 
 static bool
+add_sphere(struct rt_wdb *wdbp, const char *name, const char *attribute,
+	const char *value)
+{
+    point_t center = VINIT_ZERO;
+    return mk_sph(wdbp, name, center, 1.0) == 0 &&
+	db5_update_attribute(name, attribute, value, wdbp->dbip) == 0;
+}
+
+static bool
 create_fixture(const char *path)
 {
     struct rt_wdb *wdbp = wdb_fopen(path);
     if (!wdbp)
 	return false;
-    point_t center = VINIT_ZERO;
-    const bool created = mk_sph(wdbp, SPHERE_OBJ, center, 1.0) == 0;
+    const bool created =
+	add_sphere(wdbp, GOOD_COLOR_OBJ, "color", "0/255/0") &&
+	add_sphere(wdbp, BAD_COLOR_OBJ, "color", "not-a-color") &&
+	add_sphere(wdbp, RGB_ONLY_OBJ, "rgb", "0/0/255");
     db_close(wdbp->dbip);
     return created;
 }
 
-/* Run DbiState over the database once, as an editor opening it would. */
 static bool
-open_dbi_state(const char *db_path)
+color_is(const struct bu_color *c, int r, int g, int b)
+{
+    int cr, cg, cb;
+    return bu_color_to_rgb_ints(c, &cr, &cg, &cb) &&
+	cr == r && cg == g && cb == b;
+}
+
+/* path_color() reports whether a color was set; without one it
+ * supplies the default, red. */
+static void
+check_color(DbiState *dbis, const char *obj, bool set, int r, int g, int b,
+	const char *pass, const char *message)
+{
+    struct bu_color c = BU_COLOR_INIT_ZERO;
+    std::vector<unsigned long long> path = dbis->digest_path(obj);
+    if (dbis->path_color(&c, path) != set || !color_is(&c, r, g, b)) {
+	bu_log("FAIL (%s): %s\n", pass, message);
+	failures++;
+    }
+}
+
+/* Run DbiState over the database, as an editor opening it would, and
+ * check the drawing color it resolves for each fixture object. */
+static bool
+open_and_check_colors(const char *db_path, const char *pass)
 {
     struct ged *gedp = ged_open("db", db_path, 1);
     if (!gedp)
 	return false;
-    delete new DbiState(gedp);
+    DbiState *dbis = new DbiState(gedp);
+    check_color(dbis, GOOD_COLOR_OBJ, true, 0, 255, 0, pass,
+	"a valid color attribute is not used");
+    check_color(dbis, RGB_ONLY_OBJ, true, 0, 0, 255, pass,
+	"an rgb attribute is not used without a color attribute");
+    check_color(dbis, BAD_COLOR_OBJ, false, 255, 0, 0, pass,
+	"an unparseable color attribute does not leave the default");
+    delete dbis;
     ged_close(gedp);
     return true;
 }
@@ -107,7 +154,8 @@ test_format_change_clears_all(const std::string &cache_dir, const char *db_path)
 	write_file(dbi_dir + "/format", STALE_FORMAT),
 	"stale cache fixture is written");
 
-    CHECK(open_dbi_state(db_path), "database opens with a stale cache");
+    CHECK(open_and_check_colors(db_path, "stale format"),
+	"database opens with a stale cache");
     CHECK(!bu_file_exists(other_db_cache.c_str(), NULL),
 	"a format change clears other databases' caches");
 }
@@ -133,6 +181,11 @@ main(int argc, char **argv)
 	return 1;
     }
 
+    /* The first open fills the cache and the second reads from it. */
+    CHECK(open_and_check_colors(db_path, "empty cache"),
+	"database opens with an empty cache");
+    CHECK(open_and_check_colors(db_path, "filled cache"),
+	"database opens with a filled cache");
     test_format_change_clears_all(cache_dir, db_path);
 
     bu_dirclear(cache_dir.c_str());

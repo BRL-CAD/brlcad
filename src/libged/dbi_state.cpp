@@ -67,8 +67,9 @@ extern "C" void draw_free_data(struct bv_scene_obj *);
 #define CACHE_MAX_DB_SIZE 4294967296
 
 // Define what format of the cache is current - if it doesn't match, we need
-// to wipe and redo.
-#define CACHE_CURRENT_FORMAT 1
+// to wipe and redo.  Format 1 caches could record an unparseable color
+// attribute as black.
+#define CACHE_CURRENT_FORMAT 2
 
 /* There are various individual pieces of data in the cache associated with
  * each object key.  For lookup they use short suffix strings to distinguish
@@ -951,6 +952,28 @@ DbiState::update_dp(struct directory *dp, int reset)
     // the avs.  See if we can get away with it using dcache
     struct bu_attribute_value_set c_avs = BU_AVS_INIT_ZERO;
     bool loaded_avs = false;
+    bool avs_readable = true;
+    // Read the attributes at most once, and only for values the cache
+    // could not supply.  An unreadable set is reported and treated as
+    // empty, so the object still draws with default settings.
+    auto load_avs = [&]() {
+	if (loaded_avs)
+	    return;
+	if (db5_get_attributes(dbip, &c_avs, dp) < 0) {
+	    bu_log("DbiState::update_dp: cannot read attributes of %s\n", dp->d_namep);
+	    avs_readable = false;
+	}
+	loaded_avs = true;
+    };
+    // Defaults that stand in for unreadable attributes are not cached, so
+    // a later update reads the attributes again instead of keeping them.
+    auto cache_value = [&](const char *key, const void *value, size_t size) {
+	if (!avs_readable)
+	    return;
+	std::stringstream s;
+	s.write(static_cast<const char *>(value), size);
+	cache_write(dcache, hash, key, s);
+    };
     region_id.erase(hash);
     c_inherit.erase(hash);
     rgb.erase(hash);
@@ -999,54 +1022,36 @@ DbiState::update_dp(struct directory *dp, int reset)
 
 
     if (need_region_flag_avs) {
-	if (!loaded_avs) {
-	    db5_get_attributes(dbip, &c_avs, dp);
-	    loaded_avs = true;
-	}
+	load_avs();
 	// Check for region flag.
 	const char *region_flag_str = bu_avs_get(&c_avs, "region");
 	if (region_flag_str && (BU_STR_EQUAL(region_flag_str, "R") || BU_STR_EQUAL(region_flag_str, "1"))) {
 	    region_flag = 1;
 	}
 
-	std::stringstream s;
-	s.write(reinterpret_cast<const char *>(&region_flag), sizeof(region_flag));
-	cache_write(dcache, hash, CACHE_REGION_FLAG, s);
+	cache_value(CACHE_REGION_FLAG, &region_flag, sizeof(region_flag));
     }
 
 
     if (need_region_id_avs) {
-	if (!loaded_avs) {
-	    db5_get_attributes(dbip, &c_avs, dp);
-	    loaded_avs = true;
-	}
+	load_avs();
 	// Check for region id.  For drawing purposes this needs to be a number.
 	const char *region_id_val = bu_avs_get(&c_avs, "region_id");
 	if (region_id_val)
 	    bu_opt_int(NULL, 1, &region_id_val, (void *)&attr_region_id);
 
-	std::stringstream s;
-	s.write(reinterpret_cast<const char *>(&attr_region_id), sizeof(attr_region_id));
-	cache_write(dcache, hash, CACHE_REGION_ID, s);
+	cache_value(CACHE_REGION_ID, &attr_region_id, sizeof(attr_region_id));
     }
 
     if (need_color_inherit_avs) {
-	if (!loaded_avs) {
-	    db5_get_attributes(dbip, &c_avs, dp);
-	    loaded_avs = true;
-	}
+	load_avs();
 	color_inherit = (BU_STR_EQUAL(bu_avs_get(&c_avs, "inherit"), "1")) ? 1 : 0;
 
-	std::stringstream s;
-	s.write(reinterpret_cast<const char *>(&color_inherit), sizeof(color_inherit));
-	cache_write(dcache, hash, CACHE_INHERIT_FLAG, s);
+	cache_value(CACHE_INHERIT_FLAG, &color_inherit, sizeof(color_inherit));
     }
 
     if (need_cval_avs) {
-	if (!loaded_avs) {
-	    db5_get_attributes(dbip, &c_avs, dp);
-	    loaded_avs = true;
-	}
+	load_avs();
 	// Color (note that the db_mater_head colors and a region_id may
 	// override this, as might a parent comb with color and the inherit
 	// flag both set.
@@ -1055,15 +1060,13 @@ DbiState::update_dp(struct directory *dp, int reset)
 	const char *color_val = bu_avs_get(&c_avs, "color");
 	if (!color_val)
 	    color_val = bu_avs_get(&c_avs, "rgb");
-	if (color_val){
-	    bu_opt_color(NULL, 1, &color_val, (void *)&c);
+	// An unparseable color leaves cval unset rather than black.
+	if (color_val && bu_opt_color(NULL, 1, &color_val, (void *)&c) == 1) {
 	    cval = color_int(&c);
 	    bu_log("have color: %u\n", cval);
 	}
 
-	std::stringstream s;
-	s.write(reinterpret_cast<const char *>(&cval), sizeof(cval));
-	cache_write(dcache, hash, CACHE_COLOR, s);
+	cache_value(CACHE_COLOR, &cval, sizeof(cval));
     }
 
     // If a region flag is set but a region_id is not, there is an implicit
