@@ -152,6 +152,11 @@ add_brep_boolean_success_fixture(
   brep_boolean_m35_open_profile --require-faces 9 --require-material-match
 )
 add_brep_boolean_success_fixture(brep_boolean_havoc_inner_loop_open_ssi)
+# Each cap is cut by three adjacent faces of the slot.  Both ends of
+# each chain meet the same hole and never touch the outside cylinder.
+add_brep_boolean_success_fixture(
+  brep_boolean_annular_slot --require-faces 8 --require-material-match
+)
 
 # Reduced CSG subtractions from r.bld208 and r.bld308.  The first needs
 # unpadded plane intersections.  The second needs both roots of a ruled
@@ -1191,6 +1196,7 @@ cmakefiles(
   brep_boolean_havoc_planar_bounds.asc
   brep_boolean_havoc_narrow_strip.asc
   brep_boolean_m35_open_profile.asc
+  brep_boolean_annular_slot.asc
   brep_boolean_periodic_inner_loop.asc
   brep_boolean_periodic_chain.asc
   brep_boolean_coplanar_overlap.cpp
