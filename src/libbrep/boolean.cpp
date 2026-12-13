@@ -34891,6 +34891,21 @@ append_boolean_preserved_components(
 }
 
 
+// A narrow band of a spheroid can be an operand of another Boolean.
+// Trimming its meridian to the band loses the poles and equator used
+// to construct complete plane sections.  Leave that surface intact
+// behind its face trims.  Each caller compacts the result afterwards.
+static void
+shrink_boolean_surfaces(ON_Brep &brep)
+{
+    for (int i = 0; i < brep.m_F.Count(); ++i) {
+	ON_BrepFace &face = brep.m_F[i];
+	if (!brep_boolean_complete_spheroid(face.SurfaceOf()))
+	    brep.ShrinkSurface(face);
+    }
+}
+
+
 static int
 evaluate_boolean(ON_Brep *evaluated_brep, const ON_Brep *brep1,
     const ON_Brep *brep2, op_type operation)
@@ -34934,7 +34949,7 @@ evaluate_boolean(ON_Brep *evaluated_brep, const ON_Brep *brep1,
 		return BREP_BOOLEAN_EMPTY;
 	    }
 
-	    evaluated_brep->ShrinkSurfaces();
+	    shrink_boolean_surfaces(*evaluated_brep);
 	    evaluated_brep->Compact();
 	    return finalize_boolean_output(evaluated_brep);
 	}
@@ -34953,7 +34968,7 @@ evaluate_boolean(ON_Brep *evaluated_brep, const ON_Brep *brep1,
 	if (bounding_box_interiors_are_disjoint(brep1_bbox, brep2_bbox)) {
 	    if (operation == BOOLEAN_DIFF) {
 		evaluated_brep->Append(*brep1);
-		evaluated_brep->ShrinkSurfaces();
+		shrink_boolean_surfaces(*evaluated_brep);
 		evaluated_brep->Compact();
 		return finalize_boolean_output(evaluated_brep);
 	    }
@@ -34993,7 +35008,7 @@ evaluate_boolean(ON_Brep *evaluated_brep, const ON_Brep *brep1,
 		default:
 		    throw InvalidBooleanOperation("Error - unknown boolean operation\n");
 	    }
-	    evaluated_brep->ShrinkSurfaces();
+	    shrink_boolean_surfaces(*evaluated_brep);
 	    evaluated_brep->Compact();
 	    //dplot->WriteLog();
 	    return finalize_boolean_output(evaluated_brep);
@@ -35127,7 +35142,7 @@ evaluate_boolean(ON_Brep *evaluated_brep, const ON_Brep *brep1,
 	return BREP_BOOLEAN_EMPTY;
     }
 
-    evaluated_brep->ShrinkSurfaces();
+    shrink_boolean_surfaces(*evaluated_brep);
     if (!compact_boolean_output(evaluated_brep))
 	return BREP_BOOLEAN_INDETERMINATE;
     standardize_loop_orientations(*evaluated_brep);

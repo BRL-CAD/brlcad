@@ -21,6 +21,9 @@
 bool brep_boolean_partial_ruled_sections(const ON_Surface *first,
     const ON_Surface *second, ON_ClassArray<ON_SSX_EVENT> &events);
 
+// A pole-to-pole profile is needed by the analytic intersection routines.
+bool brep_boolean_complete_spheroid(const ON_Surface *surface);
+
 
 struct AffinePlanarSurface {
     ON_Interval m_u_domain;

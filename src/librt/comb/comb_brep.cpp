@@ -622,6 +622,7 @@ struct BooleanConversionState {
     std::set<const struct directory *> active_combinations;
     struct rt_brep_failure_info failure = RT_BREP_FAILURE_INFO_INIT;
     bool capture_failure_snapshot = false;
+    bool evaluated_boolean = false;
 };
 
 
@@ -989,6 +990,7 @@ evaluate_tree_boolean(ON_Brep *result, const ON_Brep *left,
 {
     struct brep_boolean_failure_info boolean_failure =
 	BREP_BOOLEAN_FAILURE_INFO_INIT;
+    state.evaluated_boolean = true;
     const int status = ON_Boolean(result, left, right, operation,
 	&boolean_failure);
     if (status < BREP_BOOLEAN_SUCCESS) {
@@ -2931,7 +2933,22 @@ rt_comb_brep_status_info(ON_Brep **b, const struct rt_db_internal *ip,
 	status = BREP_BOOLEAN_UNSUPPORTED;
     }
     if (status == BREP_BOOLEAN_SUCCESS) {
-	status = converted_brep_status(*b, "Combination");
+	// The Boolean kernel keeps complete spheroid profiles for later
+	// intersections.  Once the whole tree has been evaluated, limit
+	// tracing to the surviving face domains.  ShrinkSurface returns
+	// false when no smaller domain is available.
+	if (state.evaluated_boolean && *b) {
+	    bool changed = false;
+	    for (int i = 0; i < (*b)->m_F.Count(); ++i) {
+		ON_BrepFace &face = (*b)->m_F[i];
+		if (ON_RevSurface::Cast(face.SurfaceOf()) && (*b)->ShrinkSurface(face))
+		    changed = true;
+	    }
+	    if (changed && !(*b)->Compact())
+		status = BREP_BOOLEAN_INTERNAL_ERROR;
+	}
+	if (status == BREP_BOOLEAN_SUCCESS)
+	    status = converted_brep_status(*b, "Combination");
 	if (status < BREP_BOOLEAN_SUCCESS) {
 	    record_tree_failure(state, RT_BREP_FAILURE_STAGE_OUTPUT_VALIDATION,
 		brep_failure_reason(*b,

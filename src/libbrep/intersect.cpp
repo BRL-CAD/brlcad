@@ -7687,6 +7687,17 @@ spheroid_revolution_geometry(const ON_Surface *surface,
 }
 
 
+bool
+brep_boolean_complete_spheroid(const ON_Surface *surface)
+{
+    if (!ON_RevSurface::Cast(surface))
+	return false;
+    SpheroidRevolutionGeometry geometry;
+    return spheroid_revolution_geometry(surface, INTERSECTION_TOL,
+	ON_ZERO_TOLERANCE, NULL, NULL, geometry);
+}
+
+
 static bool
 spheroid_surface_parameter(const SpheroidRevolutionGeometry &geometry,
 	const ON_3dPoint &model_point, double rotation_seed,

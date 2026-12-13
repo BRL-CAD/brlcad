@@ -13,6 +13,7 @@ changes made.  See document footer for additional details.
 --- 202X-XX-XX  Release 7.48.0                                     ---
 ----------------------------------------------------------------------
 
+* preserved B-Rep cuts across trimmed spheroids - Cliff Yapp
 * fixed B-Rep slot cuts spanning multiple tool faces - Cliff Yapp
 * fixed B-Rep unions with retraced trim fragments - Cliff Yapp
 * retained short B-Rep cuts ending at trim corners - Cliff Yapp
