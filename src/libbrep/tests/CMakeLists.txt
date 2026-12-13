@@ -652,6 +652,10 @@ add_m35_exact_test(r28 oblique_seam 15 65536)
 # value of the model tolerance.  Merging them drops a material boundary.
 add_m35_exact_test(r573 close_cylinder_cuts 13 65536)
 
+# The last subtraction has two separate closed sections.  Bridging
+# them introduces a chord that cannot be projected onto either cylinder.
+add_m35_exact_test(r130 disjoint_sections 8 65536)
+
 # The distant final subtractor cannot affect the minuend, even after its
 # nonplanar ARB has been repaired in the validation input.
 brlcad_add_test(

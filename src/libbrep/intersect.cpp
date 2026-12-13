@@ -3225,6 +3225,58 @@ newton_ssi(double &uA, double &vA, double &uB, double &vB, const ON_Surface *sur
     return (pointA.DistanceTo(pointB) < isect_tol) && !std::isnan(uA) && !std::isnan(vA) && !std::isnan(uB) && !std::isnan(vB);
 }
 
+
+struct SSIPolylineSample {
+    ON_3dPoint point;
+    ON_2dPoint a, b;
+};
+
+
+// The lifts can disagree between two good samples.  Subdivide only
+// those chords and insert the same intersection sample in all three
+// curves.  A failed correction leaves the original chord for the
+// caller's normal validation.
+static void
+append_ssi_segment(const SSIPolylineSample &start, const SSIPolylineSample &end,
+    const Subsurface &first, const Subsurface &second, double tolerance,
+    IntersectionBudgetScope &budget, int depth,
+    ON_3dPointArray &model, ON_3dPointArray &uvA, ON_3dPointArray &uvB)
+{
+    const double length = start.point.DistanceTo(end.point);
+    if (depth < MAX_SSI_DEPTH && length > tolerance && !budget.IsBudgetExceeded()) {
+	SSIPolylineSample mid;
+	mid.a = 0.5 * (start.a + end.a);
+	mid.b = 0.5 * (start.b + end.b);
+	const ON_3dPoint chord = 0.5 * (start.point + end.point);
+	const ON_3dPoint a = first.m_surf->PointAt(mid.a.x, mid.a.y);
+	const ON_3dPoint b = second.m_surf->PointAt(mid.b.x, mid.b.y);
+	// Reserve most of the distance allowance for chord error.
+	const double solve_tolerance = 0.25 * tolerance;
+	if (a.IsValid() && b.IsValid() &&
+	    (a.DistanceTo(chord) > tolerance || b.DistanceTo(chord) > tolerance ||
+	     a.DistanceTo(b) > tolerance) && budget.ConsumeCandidatePair() &&
+	    newton_ssi(mid.a.x, mid.a.y, mid.b.x, mid.b.y,
+		first.m_surf, second.m_surf, solve_tolerance))
+	{
+	    mid.point = first.m_surf->PointAt(mid.a.x, mid.a.y);
+	    // Limit excursions near other branches.  Inside the sphere
+	    // on this chord both child chords are strictly shorter.
+	    if (mid.point.IsValid() && mid.point.DistanceTo(chord) < 0.5 * length) {
+		append_ssi_segment(start, mid, first, second, tolerance, budget,
+		    depth + 1, model, uvA, uvB);
+		append_ssi_segment(mid, end, first, second, tolerance, budget,
+		    depth + 1, model, uvA, uvB);
+		return;
+	    }
+	}
+    }
+
+    model.Append(end.point);
+    uvA.Append(end.a);
+    uvB.Append(end.b);
+}
+
+
 // if curve end is greater than tol distance from pt, append a linear
 // segment to the curve so it extends to the pt
 static void
@@ -12979,10 +13031,15 @@ ON_Intersect(const ON_Surface *surfA,
 	}
     }
 
-    // In some cases, the intersection curves will intersect with each
-    // other. But with our merging mechanism, a point can only belong
-    // to one curve. If curves need to share an intersection point, we
-    // need some "seaming" segments to handle it.
+    // Merging assigns each sample to only one polyline.  A second
+    // polyline sharing that point may need a connecting segment.  Two
+    // complete loops have no loose ends, even when their UV endpoints
+    // lie on opposite sides of a periodic seam.
+    const auto closed_in_model = [&curvept](const ON_SimpleArray<int> &line) {
+	return line.Count() > 2 &&
+	    curvept[line[0]].DistanceTo(curvept[line[line.Count() - 1]]) <=
+		ON_ZERO_TOLERANCE;
+    };
     size_t num_curves = polylines.size();
     for (size_t i = 0; i < num_curves; i++) {
 	if (!polylines[i]) {
@@ -12994,6 +13051,9 @@ ON_Intersect(const ON_Surface *surfA,
 	    }
 	    ON_SimpleArray<int> &polyline1 = *polylines[i];
 	    ON_SimpleArray<int> &polyline2 = *polylines[j];
+
+	    if (closed_in_model(polyline1) && closed_in_model(polyline2))
+		continue;
 
 	    // find the closest pair of adjacent points between the two polylines
 	    int point_count1 = polyline1.Count();
@@ -13080,84 +13140,51 @@ ON_Intersect(const ON_Surface *surfA,
 	    continue;
 	}
 
-	// Curve in 3D space.
-	ON_3dPointArray points3d;
-	for (int j = 0; j < polyline.Count(); j++) {
-	    points3d.Append(curvept[polyline[j]]);
+	const auto sample = [&](int index) {
+	    return SSIPolylineSample{curvept[index], curve_uvA[index], curve_uvB[index]};
+	};
+	const SSIPolylineSample start = sample(startpoint);
+	SSIPolylineSample end = start;
+	ON_3dPointArray points3d(polyline.Count()), pointsA(polyline.Count()),
+	    pointsB(polyline.Count());
+	points3d.Append(start.point);
+	pointsA.Append(start.a);
+	pointsB.Append(start.b);
+	for (int j = 1; j < polyline.Count(); ++j) {
+	    const SSIPolylineSample next = sample(polyline[j]);
+	    append_ssi_segment(end, next, *rootA, *rootB, isect_tol, budget_scope,
+		0, points3d, pointsA, pointsB);
+	    end = next;
 	}
-	// Nearby endpoints alone do not establish a loop.  A closing chord
-	// that covers the entire section would just retrace it.  In
-	// particular, two samples always define an open segment.  Make this
-	// decision once for the model curve and both parameter curves.
-	bool may_close = false;
-	if (!is_seam && endpoint_distance < max_dist) {
-	    const ON_Line chord(curvept[startpoint], curvept[endpoint]);
-	    for (int j = 1; j < points3d.Count() - 1; ++j) {
-		if (chord.MinimumDistanceTo(points3d[j]) > isect_tol) {
-		    may_close = true;
-		    break;
-		}
+
+	// Decide closure on the original samples.  Appending the first UV
+	// point again on an already closed section changes its parameterization.
+	// Two samples and retraced chords do not establish a loop.
+	if (!is_seam && endpoint_distance > ON_ZERO_TOLERANCE &&
+	    endpoint_distance < max_dist &&
+	    fabs(start.a.x - end.a.x) < max_dist_uA &&
+	    fabs(start.a.y - end.a.y) < max_dist_vA &&
+	    fabs(start.b.x - end.b.x) < max_dist_uB &&
+	    fabs(start.b.y - end.b.y) < max_dist_vB)
+	{
+	    const ON_Line chord(start.point, end.point);
+	    for (int j = 1; j < polyline.Count() - 1; ++j) {
+		if (chord.MinimumDistanceTo(curvept[polyline[j]]) <= isect_tol)
+		    continue;
+
+		append_ssi_segment(end, start, *rootA, *rootB, isect_tol,
+		    budget_scope, 0, points3d, pointsA, pointsB);
+		break;
 	    }
 	}
-	if (may_close && endpoint_distance > ON_ZERO_TOLERANCE) {
-	    points3d.Append(curvept[startpoint]);
-	}
 
-	// Curve in UV space (surfA).
-	ON_3dPointArray pointsA;
-	for (int j = 0; j < polyline.Count(); j++) {
-	    const ON_2dPoint &point2d = curve_uvA[polyline[j]];
-	    pointsA.Append(ON_3dPoint(point2d.x, point2d.y, 0.0));
-	}
-	// close curve if it forms a loop (happens rarely compared to 3D)
-	if (may_close &&
-	    fabs(curve_uvA[startpoint].x - curve_uvA[endpoint].x) < max_dist_uA &&
-	    fabs(curve_uvA[startpoint].y - curve_uvA[endpoint].y) < max_dist_vA)
-	{
-	    const ON_2dPoint &point2d = curve_uvA[startpoint];
-	    pointsA.Append(ON_3dPoint(point2d.x, point2d.y, 0.0));
-	}
-
-	// Curve in UV space (surfB).
-	ON_3dPointArray pointsB;
-	for (int j = 0; j < polyline.Count(); j++) {
-	    const ON_2dPoint &point2d = curve_uvB[polyline[j]];
-	    pointsB.Append(ON_3dPoint(point2d.x, point2d.y, 0.0));
-	}
-	// close curve if it forms a loop (happens rarely compared to 3D)
-	if (may_close &&
-	    fabs(curve_uvB[startpoint].x - curve_uvB[endpoint].x) < max_dist_uB &&
-	    fabs(curve_uvB[startpoint].y - curve_uvB[endpoint].y) < max_dist_vB)
-	{
-	    const ON_2dPoint &point2d = curve_uvB[startpoint];
-	    pointsB.Append(ON_3dPoint(point2d.x, point2d.y, 0.0));
-	}
-
-	ON_PolylineCurve *curve3d = new ON_PolylineCurve(points3d);
-	const bool has_terminal_spatial_closure = points3d.Count() > 2 &&
-	    points3d[0].DistanceTo(points3d[points3d.Count() - 1]) <=
-	    INTERSECTION_TOL;
-	const bool use_shared_parameterization_A =
-	    points3d.Count() == pointsA.Count() ||
-	    (has_terminal_spatial_closure &&
-	     points3d.Count() == pointsA.Count() + 1);
-	const bool use_shared_parameterization_B =
-	    points3d.Count() == pointsB.Count() ||
-	    (has_terminal_spatial_closure &&
-	     points3d.Count() == pointsB.Count() + 1);
-	intersect3d.push_back(curve3d);
-
-	// Keep each UV sequence paired to the 3D samples independently.  A
-	// periodic surface can omit the terminal 3D closure sample.
+	intersect3d.push_back(new ON_PolylineCurve(points3d));
 	ON_PolylineCurve *curveA = new ON_PolylineCurve(pointsA);
 	curveA->ChangeDimension(2);
-	intersect_uvA.push_back(use_shared_parameterization_A ? curveA :
-		curve_fitting(curveA, fitting_tolA));
-
+	intersect_uvA.push_back(curveA);
 	ON_PolylineCurve *curveB = new ON_PolylineCurve(pointsB);
 	curveB->ChangeDimension(2);
-	intersect_uvB.push_back(use_shared_parameterization_B ? curveB :
-		curve_fitting(curveB, fitting_tolB));
+	intersect_uvB.push_back(curveB);
 
 	delete polylines[i];
     }

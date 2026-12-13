@@ -1183,6 +1183,63 @@ check_sphere_cylinder_events()
 
 
 static int
+check_disjoint_cylinder_sections()
+{
+    // The vertical cylinder passes through the horizontal one.  Offset
+    // the axes so the two sections come close but never meet.  Each
+    // section crosses the seam of the smaller cylinder exactly once.
+    const double height = 200.0;
+    const double small_radius = 5.0;
+    const double large_radius = 25.0;
+    const double clearance = 0.2;
+    const double offset = large_radius - small_radius - clearance;
+    const ON_Plane base(ON_3dPoint(-0.5 * height, 0, 0),
+	ON_3dVector(0, -1, 0), ON_3dVector(0, 0, -1));
+    const ON_Cylinder horizontal(ON_Circle(base, large_radius), height);
+    const ON_Cylinder vertical(ON_Circle(ON_3dPoint(0, offset, -0.5 * height),
+	small_radius), height);
+    ON_NurbsSurface small, large;
+    if (!vertical.GetNurbForm(small) || !horizontal.GetNurbForm(large))
+	return 1;
+    for (int dir = 0; dir < 2; ++dir) {
+	if (!small.SetDomain(dir, 0, 1) || !large.SetDomain(dir, 0, 1))
+	    return 1;
+    }
+
+    for (int order = 0; order < 2; ++order) {
+	const ON_Surface *first = order ? &large : &small;
+	const ON_Surface *second = order ? &small : &large;
+	ON_ClassArray<ON_SSX_EVENT> events;
+	if (ON_Intersect(first, second, events, SSI_INTERSECTION_TOLERANCE,
+		SSI_OVERLAP_TOLERANCE, SSI_FITTING_TOLERANCE) != 2 ||
+	    events.Count() != 2)
+	{
+	    bu_log("Expected two separate cylinder sections, got %d in order %d\n",
+		events.Count(), order);
+	    return 1;
+	}
+	for (int i = 0; i < events.Count(); ++i) {
+	    const ON_SSX_EVENT &event = events[i];
+	    if (event.m_type != ON_SSX_EVENT::ssx_transverse ||
+		!valid_ssi_curve("model", event.m_curve3d) ||
+		!valid_ssi_curve("first", event.m_curveA) ||
+		!valid_ssi_curve("second", event.m_curveB) ||
+		!event.m_curve3d->IsClosed() ||
+		!coherent_ssi_event(event, first, second))
+		return 1;
+	}
+	if (events[0].m_curve3d->PointAtStart().z *
+		events[1].m_curve3d->PointAtStart().z >= 0.0)
+	{
+	    bu_log("Expected one section on either side of the horizontal axis\n");
+	    return 1;
+	}
+    }
+    return 0;
+}
+
+
+static int
 check_coincident_cylinder_events()
 {
     const ON_Cylinder first_cylinder(
@@ -1503,6 +1560,7 @@ main(int, char *argv[])
 	check_coaxial_elliptical_revolution_events(false) +
 	check_coaxial_elliptical_revolution_events(true) +
 	check_sphere_cylinder_events() +
+	check_disjoint_cylinder_sections() +
 	check_coincident_cylinder_events() +
 	check_closed_curve_surface_overlap() + check_periodic_cylinder_budget() +
 	check_nested_overlap_events() + check_offset_gap_overlap_events();
