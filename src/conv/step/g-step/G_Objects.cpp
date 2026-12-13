@@ -25,12 +25,13 @@
  */
 
 #include "AP_Common.h"
-#include "bu/log.h"
 #include "ON_Brep.h"
 #include "STEPBRepFallback.h"
 #include "Shape_Definition_Representation.h"
 #include "Trees.h"
 #include "G_Objects.h"
+
+#include <memory>
 
 namespace {
 
@@ -39,11 +40,6 @@ object_to_step(struct directory *dp, struct rt_db_internal *intern,
     struct rt_wdb *wdbp, AP203_Contents *sc, bool create_product,
     std::string *diagnostic)
 {
-    struct bn_tol tol;
-    ON_Brep **brep;
-    STEPentity *brep_shape = NULL;
-    STEPentity *brep_product = NULL;
-    STEPentity *brep_manifold = NULL;
     RT_CK_DB_INTERNAL(intern);
     std::map<struct directory *, STEPentity *>::iterator existing =
 	sc->solid_to_step->find(dp);
@@ -60,69 +56,45 @@ object_to_step(struct directory *dp, struct rt_db_internal *intern,
 	return existing->second != NULL;
     }
     if (sc->comb_to_step->find(dp) != sc->comb_to_step->end()) return true;
-    switch (intern->idb_minor_type) {
-	case DB5_MINORTYPE_BRLCAD_BREP:
-	    RT_BREP_CK_MAGIC((struct rt_brep_internal *)(intern->idb_ptr));
-	    if (!((struct rt_brep_internal *)(intern->idb_ptr))->brep ||
-		    !((struct rt_brep_internal *)(intern->idb_ptr))->brep->m_F.Count()) {
-		bu_log("ERROR: BRep %s has no exportable faces\n", dp->d_namep);
-		if (diagnostic) *diagnostic = "BRep has no exportable faces";
-		return false;
-	    }
-	    if (!ON_BRep_to_STEP(dp,
-		((struct rt_brep_internal *)(intern->idb_ptr))->brep, sc,
-		&brep_shape, &brep_product, &brep_manifold, create_product,
-		diagnostic))
-		return false;
-	    (*sc->solid_to_step)[dp] = brep_product;
-	    (*sc->solid_to_step_shape)[dp] = brep_shape;
-	    (*sc->solid_to_step_manifold)[dp] = brep_manifold;
-	    return (!create_product || brep_product) && brep_shape &&
-		brep_manifold;
-	case DB5_MINORTYPE_BRLCAD_COMBINATION:
-	    if (!create_product) return false;
-	    (void)Comb_Tree_to_STEP(dp, wdbp, sc);
-	    return sc->comb_to_step->find(dp) != sc->comb_to_step->end();
-	default:
-	    /* If it isn't already a BRep and it's not a comb, try to make it
-	     * into a BRep */
-	    ON_Brep *brep_obj = NULL;
-	    if (intern->idb_meth->ft_brep != NULL) {
-		tol.magic = BN_TOL_MAGIC;
-		tol.dist = BN_TOL_DIST;
-		tol.dist_sq = tol.dist * tol.dist;
-		tol.perp = SMALL_FASTF;
-		tol.para = 1.0 - tol.perp;
-		brep_obj = brlcad::step::BRepFallback(intern, &tol);
-		brep = &brep_obj;
-		if (!(*brep)) {
-		    bu_log("ERROR: failure to convert BRep %s (object type %s)\n",
-			dp->d_namep, intern->idb_meth->ft_label);
-		    if (diagnostic) *diagnostic = "BRL-CAD could not construct a BRep fallback";
-		    return false;
-		} else {
-		    if (!ON_BRep_to_STEP(dp, *brep, sc, &brep_shape,
-			    &brep_product, &brep_manifold, create_product,
-			    diagnostic)) {
-			delete brep_obj;
-			return false;
-		    }
-		}
-		(*sc->solid_to_step)[dp] = brep_product;
-		(*sc->solid_to_step_shape)[dp] = brep_shape;
-		(*sc->solid_to_step_manifold)[dp] = brep_manifold;
-	    } else {
-		bu_log("ERROR: no BRep representation is available for %s "
-		    "(object type %s)\n", dp->d_namep, intern->idb_meth->ft_label);
-		if (diagnostic) *diagnostic = "object has no BRep or schema-native representation";
-		delete brep_obj;
-		return false;
-	    }
-	    delete brep_obj;
-	    return (!create_product || brep_product) && brep_shape &&
-		brep_manifold;
+    if (intern->idb_minor_type == DB5_MINORTYPE_BRLCAD_COMBINATION) {
+	if (!create_product) return false;
+	(void)Comb_Tree_to_STEP(dp, wdbp, sc);
+	return sc->comb_to_step->find(dp) != sc->comb_to_step->end();
     }
-    return false;
+
+    ON_Brep *brep = NULL;
+    std::unique_ptr<ON_Brep> fallback;
+    if (intern->idb_minor_type == DB5_MINORTYPE_BRLCAD_BREP) {
+	const auto *source = static_cast<const struct rt_brep_internal *>(intern->idb_ptr);
+	RT_BREP_CK_MAGIC(source);
+	brep = source->brep;
+    } else {
+	if (!intern->idb_meth->ft_brep) {
+	    if (diagnostic) *diagnostic = "object has no BRep or schema-native representation";
+	    return false;
+	}
+	struct bn_tol tol = BN_TOL_INIT_TOL;
+	tol.perp = SMALL_FASTF;
+	tol.para = 1.0 - tol.perp;
+	fallback.reset(brlcad::step::BRepFallback(intern, &tol));
+	if (!fallback) {
+	    if (diagnostic) *diagnostic = "BRL-CAD could not construct a BRep fallback";
+	    return false;
+	}
+	brep = fallback.get();
+    }
+
+    STEPentity *shape = NULL;
+    STEPentity *product = NULL;
+    std::vector<STEPentity *> items;
+    if (!ON_BRep_to_STEP(dp, brep, sc, &shape, &product, items,
+	    create_product, diagnostic))
+	return false;
+
+    (*sc->solid_to_step)[dp] = product;
+    (*sc->solid_to_step_shape)[dp] = shape;
+    sc->presentation_items[dp].swap(items);
+    return true;
 }
 
 } // namespace

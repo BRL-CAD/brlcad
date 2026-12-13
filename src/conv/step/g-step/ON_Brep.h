@@ -46,8 +46,7 @@ struct ON_Brep_Info_AP203 {
     std::vector<STEPentity *> faces;
     std::vector<STEPentity *> shells;
     std::vector<STEPentity *> oriented_shells;
-    STEPentity *closed_shell;
-    STEPentity *manifold_solid_brep;
+    std::vector<STEPentity *> items;
     STEPentity *advanced_brep;
 
     std::map<STEPentity*, GenericAggregate * > surf_genagg;
@@ -62,7 +61,7 @@ void ON_NurbsSurfaceCV_Finalize_GenericAggregates(ON_Brep_Info_AP203 *info);
 bool ON_NurbsSurface_to_STEP(ON_NurbsSurface *n_surface, ON_Brep_Info_AP203 *info, int i);
 
 bool ON_BRep_to_STEP(struct directory *dp, ON_Brep *brep, AP203_Contents *sc,
-        STEPentity **brep_shape, STEPentity **brep_product, STEPentity **brep_manifold,
+        STEPentity **brep_shape, STEPentity **brep_product, std::vector<STEPentity *> &items,
 	bool create_product = true, std::string *diagnostic = NULL);
 
 #endif /* ON_BREP_H */
