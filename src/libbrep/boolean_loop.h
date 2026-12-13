@@ -36,6 +36,98 @@ for_each_boolean_bezier_span(const ON_NurbsCurve &curve, Visitor visit)
 }
 
 
+static const unsigned int BOOLEAN_LOOP_MAXIMUM_DEPTH = 48;
+static const size_t BOOLEAN_LOOP_MAXIMUM_SUBDIVISIONS = 65536;
+
+
+// A positive-weight Bezier curve lies in the convex hull of its
+// controls. A span wholly to the right of the query contributes an
+// odd number of crossings precisely when its endpoint sides differ.
+// This counts tangencies and shared vertices without finding roots.
+// Subdivide only hulls that could contain the query. Leave boundary
+// cases to the full surface and intersection tests.
+class BooleanLoopParity {
+    const ON_2dPoint &point;
+    const double margin;
+    ON_3dPoint previous;
+    bool inside = false;
+    size_t subdivisions = 0;
+
+    bool excluded(ON_BoundingBox bounds, const ON_3dPoint &end)
+    {
+	// Include the join in the exclusion test so the same half-open
+	// rule applies on both sides of a roundoff-sized gap.
+	bounds.Set(previous, true);
+	const bool right = bounds.m_min.x > point.x + margin;
+	if (!right && bounds.m_max.x >= point.x - margin &&
+	    bounds.m_min.y <= point.y + margin && bounds.m_max.y >= point.y - margin)
+	    return false;
+	if (right && (previous.y > point.y) != (end.y > point.y))
+	    inside = !inside;
+	previous = end;
+	return true;
+    }
+
+    bool span(const ON_BezierCurve &curve, unsigned int depth)
+    {
+	if (++subdivisions > BOOLEAN_LOOP_MAXIMUM_SUBDIVISIONS)
+	    return false;
+	ON_BoundingBox bounds;
+	ON_3dPoint control;
+	for (int i = 0; i < curve.CVCount(); ++i) {
+	    const double weight = curve.Weight(i);
+	    if (!(weight > 0.0) || !std::isfinite(weight) ||
+		!curve.GetCV(i, control) || !control.IsValid() ||
+		(!i && previous.DistanceTo(control) > margin))
+		return false;
+	    bounds.Set(control, i > 0);
+	}
+	if (excluded(bounds, control))
+	    return true;
+	if (depth >= BOOLEAN_LOOP_MAXIMUM_DEPTH ||
+	    previous.DistanceTo(ON_3dPoint(point)) <= margin ||
+	    control.DistanceTo(ON_3dPoint(point)) <= margin)
+	    return false;
+	ON_BezierCurve left, right;
+	return curve.Split(0.5, left, right) &&
+	    span(left, depth + 1) && span(right, depth + 1);
+    }
+
+    BooleanLoopParity(const ON_2dPoint &p, double distance, const ON_3dPoint &start)
+	: point(p), margin(distance), previous(start)
+    {
+    }
+
+public:
+    // The caller has already validated the loop and normalized its seams.
+    static bool classify(const ON_SimpleArray<ON_Curve *> &loop,
+	const ON_2dPoint &point, double margin, bool &inside)
+    {
+	if (!loop.Count() || !point.IsValid() || !(margin > 0.0) || !std::isfinite(margin))
+	    return false;
+	const ON_3dPoint start = loop[0]->PointAtStart();
+	BooleanLoopParity test(point, margin, start);
+	for (int i = 0; i < loop.Count(); ++i) {
+	    ON_NurbsCurve converted;
+	    const ON_NurbsCurve *curve = ON_NurbsCurve::Cast(loop[i]);
+	    if (!curve) {
+		if (loop[i]->GetNurbForm(converted) <= 0 || !converted.IsValid())
+		    return false;
+		curve = &converted;
+	    }
+	    if (!for_each_boolean_bezier_span(*curve,
+		    [&](const ON_BezierCurve &piece) { return test.span(piece, 0); }))
+		return false;
+	}
+	if (test.previous.DistanceTo(start) > margin ||
+	    !test.excluded(ON_BoundingBox(start, start), start))
+	    return false;
+	inside = test.inside;
+	return true;
+    }
+};
+
+
 // The two sides of a thin crescent can have very different span counts.
 // Replacing them with inscribed polygons can lose more area on the outer
 // arc than the entire crescent contains, reversing the material side.

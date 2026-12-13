@@ -194,6 +194,40 @@ check_rectangle_is_retained()
 
 
 static int
+check_circle_parity()
+{
+    ON_Circle circle(ON_3dPoint::Origin, LOOP_LENGTH);
+    ON_NurbsCurve curve;
+    if (!circle.GetNurbForm(curve))
+	return 1;
+    ON_SimpleArray<ON_Curve *> loop;
+    loop.Append(&curve);
+    const double margin = INTERSECTION_TOL;
+    // The horizontal ray passes through a quadrant junction, touches
+    // an extremum, or crosses the hull of a curved span. A query
+    // within the boundary band must defer to the surface test.
+    for (int orientation = 0; orientation < 2; ++orientation) {
+	if (orientation && !curve.Reverse())
+	    return 1;
+	bool inside = false;
+	const auto classify = [&](double x, double y) {
+	    return BooleanLoopParity::classify(loop, ON_2dPoint(x, y), margin, inside);
+	};
+	if (!classify(0, 0) || !inside ||
+	    !classify(-LOOP_LENGTH, LOOP_LENGTH) || inside ||
+	    !classify(SECOND_SUBDIVISION, SECOND_SUBDIVISION) || inside ||
+	    !classify(FIRST_SUBDIVISION, SECOND_SUBDIVISION) || !inside ||
+	    classify(LOOP_LENGTH - 0.5 * margin, 0))
+	{
+	    bu_log("Incorrect circle parity or unresolved boundary accepted\n");
+	    return 1;
+	}
+    }
+    return 0;
+}
+
+
+static int
 check_single_circle_is_retained()
 {
     ON_Circle circle(ON_3dPoint::Origin, LOOP_LENGTH);
@@ -373,6 +407,7 @@ main(int, char *argv[])
 	check_curved_retrace() +
 	check_rectangle_is_retained() +
 	check_single_circle_is_retained() +
+	check_circle_parity() +
 	check_single_collinear_retrace() +
 	check_thin_rectangle_is_retained() +
 	check_repeated_crossing_is_retained();
