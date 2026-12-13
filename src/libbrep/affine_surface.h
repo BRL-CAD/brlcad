@@ -128,4 +128,9 @@ affine_planar_surface_mapping(
     return true;
 }
 
+// Return an owned 2D curve on the affine plane, preserving rational weights.
+ON_Curve *affine_planar_parameter_curve(const ON_Curve &model_curve,
+    const ON_Plane &plane, const AffinePlanarSurface &mapping,
+    double identity_tolerance, bool require_closed = true);
+
 #endif

@@ -6047,10 +6047,10 @@ parameter_in_domain(double parameter, const ON_Interval &domain,
 }
 
 
-static ON_Curve *
+ON_Curve *
 affine_planar_parameter_curve(const ON_Curve &model_curve,
 	const ON_Plane &plane, const AffinePlanarSurface &mapping,
-	double identity_tolerance, bool require_closed = true)
+	double identity_tolerance, bool require_closed)
 {
     const double u_dot_u = ON_DotProduct(mapping.m_u_direction,
 	mapping.m_u_direction);
