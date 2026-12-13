@@ -1170,6 +1170,9 @@ brlcad_add_test(
 brlcad_addexec(test_brep_curvetree_display brep_curvetree_display.cpp "libbrep" TEST)
 brlcad_add_test(NAME brep_curvetree_display COMMAND test_brep_curvetree_display)
 
+brlcad_addexec(test_brep_curvetree_extrema brep_curvetree_extrema.cpp "libbrep;libbu" TEST)
+brlcad_add_test(NAME brep_curvetree_extrema COMMAND test_brep_curvetree_extrema)
+
 # Fast display recovery must retain thin nonlinear loops, reconstruct periodic
 # caps and bands, repair malformed pcurves from their 3-D edges, and report
 # exact zero-area imports separately from triangulation failures.
@@ -1247,6 +1250,7 @@ cmakefiles(
   brep_fast.cpp
   brep_fast_budget.cpp
   brep_curvetree_display.cpp
+  brep_curvetree_extrema.cpp
   brep_fast_repair.cpp
   brep_cdt_mesh.cpp
   cyl_hole.g
