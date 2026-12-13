@@ -34605,6 +34605,29 @@ expand_boolean_planar_output_support(
 }
 
 
+/* Stitching can identify both sides of a sliver with the same edge.
+ * OpenNURBS counts two opposite uses as a closed shell, even when the
+ * entire shell is a single planar face walking out and back along that
+ * edge.  Keep real seams on curved surfaces and thin faces bounded by
+ * distinct edges, regardless of their width. */
+static bool
+collapsed_boolean_seam(const ON_BrepFace &face)
+{
+    if (face.LoopCount() != 1)
+	return false;
+    const ON_BrepLoop *loop = face.OuterLoop();
+    if (!loop || loop->TrimCount() != 2)
+	return false;
+    const ON_BrepTrim *first = loop->Trim(0);
+    const ON_BrepTrim *second = loop->Trim(1);
+    if (!first || !second || first->m_bRev3d == second->m_bRev3d)
+	return false;
+    const ON_BrepEdge *edge = first->Edge();
+    return edge && edge == second->Edge() && edge->TrimCount() == 2 &&
+	!edge->IsClosed() && face.IsPlanar();
+}
+
+
 static int
 finalize_boolean_output(ON_Brep *brep)
 {
@@ -35240,13 +35263,17 @@ evaluate_boolean(ON_Brep *evaluated_brep, const ON_Brep *brep1,
     for (int face_index = 0; face_index < evaluated_brep->m_F.Count();
 	 ++face_index)
     {
-	evaluated_brep->m_F[face_index].m_face_user.i = 0;
+	ON_BrepFace &face = evaluated_brep->m_F[face_index];
+	face.m_face_user.i = 0;
+	if (collapsed_boolean_seam(face))
+	    evaluated_brep->DeleteFace(face, true);
     }
-    evaluated_brep->Compact();
-
-    //dplot->WriteLog();
-    //delete dplot;
-    //dplot = NULL;
+    if (!evaluated_brep->Compact() || !evaluated_brep->m_F.Count()) {
+	record_boolean_failure(BREP_BOOLEAN_FAILURE_STAGE_OUTPUT_VALIDATION,
+	    BREP_BOOLEAN_FAILURE_REASON_OUTPUT_INVALID);
+	evaluated_brep->Destroy();
+	return BREP_BOOLEAN_INDETERMINATE;
+    }
 
     return finalize_boolean_output(evaluated_brep);
 }
