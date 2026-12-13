@@ -73,14 +73,17 @@ execute_brep_command(
   "put retry_difference comb region yes tree {- {l retry-base.s} {l retry-cutter.s}}")
 check_retry_solid(retry_difference 4)
 
+# The two near-coplanar ends cross. Regularizing these operands used
+# to erase the thin wedge, leaving an empty intersection. Check both
+# the stored solid and its intervals at a scale below the overlap.
 execute_brep_command(
-  "put retry_intersection comb region yes tree {+ {l 3_s.wipe1} {l 3_s.wipe2}}")
-execute_brep_command("brep retry_intersection brep")
-if(NOT BREP_COMMAND_OUTPUT MATCHES "Retrying Boolean operation 3 with regularized primitive operands" OR
-   NOT BREP_COMMAND_OUTPUT MATCHES "Boolean result is empty")
-  message(FATAL_ERROR "intersection retry was not empty after retry: ${BREP_COMMAND_OUTPUT}")
+  "put thin_intersection comb region yes tree {+ {l 3_s.wipe1} {l 3_s.wipe2}}")
+require_output("brep thin_intersection brep" "thin_intersection.brep is made")
+if(BREP_COMMAND_OUTPUT MATCHES "Retrying Boolean operation")
+  message(FATAL_ERROR "thin intersection needed primitive regularization: ${BREP_COMMAND_OUTPUT}")
 endif()
-require_output("exists -e retry_intersection.brep" "^0$")
+require_output("brep thin_intersection.brep valid" "brep is valid")
+require_output("brep thin_intersection.brep solid" "brep is solid")
 
 execute_brep_command(
   "put retry_xor comb region yes tree {^ {l 3_s.wipe1} {l 3_s.wipe2}}")
@@ -103,21 +106,25 @@ execute_brep_command(
   "put retry_scaled_nested comb region yes tree {l retry_union {${SCALE_MATRIX}}}")
 check_retry_solid(retry_scaled_nested 2)
 
-execute_process(
-  COMMAND "${BREP_CORPUS}"
-    --database "${TEST_DB}"
-    --component retry_scaled_nested
-    --output "${TEST_DIR}/retry_scaled_nested.csv"
-    --rays 16384
-    --timeout-ms 30000
-    --require-semantic-pass
-    --require-material-match
-    --require-fidelity approximate
-  RESULT_VARIABLE SCALED_RESULT
-  OUTPUT_VARIABLE SCALED_STDOUT
-  ERROR_VARIABLE SCALED_STDERR)
-if(NOT SCALED_RESULT EQUAL 0)
-  message(FATAL_ERROR
-    "model-space-bounded transformed retry failed with ${SCALED_RESULT}: "
-    "${SCALED_STDOUT}${SCALED_STDERR}")
-endif()
+function(check_intervals COMBINATION FIDELITY)
+  execute_process(
+    COMMAND "${BREP_CORPUS}"
+      --database "${TEST_DB}"
+      --component "${COMBINATION}"
+      --output "${TEST_DIR}/${COMBINATION}.csv"
+      --rays 16384
+      --timeout-ms 30000
+      --require-semantic-pass
+      --require-material-match
+      --require-fidelity "${FIDELITY}"
+      ${ARGN}
+    RESULT_VARIABLE RESULT
+    OUTPUT_VARIABLE STDOUT
+    ERROR_VARIABLE STDERR)
+  if(NOT RESULT EQUAL 0)
+    message(FATAL_ERROR "${COMBINATION} failed with ${RESULT}: ${STDOUT}${STDERR}")
+  endif()
+endfunction()
+
+check_intervals(retry_scaled_nested approximate)
+check_intervals(thin_intersection exact --require-faces 7 --require-trim-closure --ray-tolerance 0.00000005)

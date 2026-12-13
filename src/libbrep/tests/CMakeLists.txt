@@ -178,6 +178,17 @@ add_brep_boolean_success_case(
   --ray-tolerance 0.000005
 )
 
+# Both bores miss the rim. Depending on the clearance, the spurious
+# overlap left either naked edges or an unpaired closed section.
+add_brep_boolean_fixture(brep_boolean_bore_clearance)
+foreach(clearance narrow wider)
+  add_brep_boolean_success_case(
+    brep_boolean_bore_clearance_${clearance} brep_boolean_bore_clearance ${clearance}.r
+    --require-faces 7 --require-trim-closure --require-material-match
+    --ray-tolerance 0.000005
+  )
+endforeach()
+
 # A radial cylinder ends inside the torus. Its narrow planar cap
 # clips two arcs out of the oval on the supporting plane.
 add_brep_boolean_success_fixture(
@@ -850,6 +861,15 @@ add_exact_corpus_test(m35 r489 crossing_extrusions 5 16384 TIMEOUT 90 --ray-tole
 # A geometrically straight quartic section joins two curved turns
 # on the cap. Suppressing its short chord leaves both turns open.
 add_exact_corpus_test(m35 r928 short_secants 9 65536 TIMEOUT 90 --ray-tolerance 0.000005 --require-trim-closure)
+
+# Each final subtraction previously left an unpaired open section.
+add_exact_corpus_test(m35 r1012 refined_subtraction 7 65536 --ray-tolerance 0.000005 --require-trim-closure)
+add_exact_corpus_test(m35 r271 refined_subtraction 19 65536 --ray-tolerance 0.000005 --require-trim-closure)
+add_exact_corpus_test(m35 r306 refined_subtraction 20 65536 --ray-tolerance 0.000005 --require-trim-closure)
+
+# The approximate result of an intermediate intersection added
+# 55 extraneous intervals on the standard 16,384-ray sample.
+add_exact_corpus_test(m35 r443 refined_intersection 10 65536 TIMEOUT 60 --ray-tolerance 0.000005 --require-trim-closure)
 
 # The intersection stops on the end of the ruled surface. Snapping
 # the planar trace to a second trim moved it by 0.0023 mm.
@@ -1582,6 +1602,7 @@ cmakefiles(
   brep_boolean_havoc_parallel_cut.asc
   brep_boolean_annular_joins.asc
   brep_boolean_sphere_seam.asc
+  brep_boolean_bore_clearance.asc
   brep_boolean_hole_cycle.asc
   brep_boolean_torus_rim.asc
   brep_boolean_clipped_section.asc
