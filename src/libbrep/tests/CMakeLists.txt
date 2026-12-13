@@ -754,7 +754,7 @@ add_exact_corpus_test(havoc r.rot28 partial_contact 25 131072 --ray-tolerance 0.
 # Check all four subtractions in each tree.  The first cut in r259 lost
 # a matching intersection trim.  The second cut in r46 left an edge
 # split on only one side of a seam.
-add_exact_corpus_test(m35 r259 intersection_mate 15 65536 --ray-tolerance 0.000005)
+add_exact_corpus_test(m35 r259 intersection_mate 15 65536 --ray-tolerance 0.000005 --require-trim-closure)
 add_exact_corpus_test(m35 r46 split_edge 18 65536 --ray-tolerance 0.000005)
 
 # Both caps of the second cutter run along edges of an existing hole.
@@ -762,17 +762,34 @@ add_exact_corpus_test(m35 r46 split_edge 18 65536 --ray-tolerance 0.000005)
 add_exact_corpus_test(m35 r397 hole_corners 18 65536 --ray-tolerance 0.000005)
 add_exact_corpus_test(m35 r406 hole_corners 17 65536 --ray-tolerance 0.000005)
 
+# Clipping on the planar cap must use the curve's parameter tolerance.
+# A lost end interval leaves the opposite cylinder without its mate.
+add_exact_corpus_test(m35 r318 cap_intervals 11 65536 --ray-tolerance 0.000005 --require-trim-closure)
+
+# A coarse cut can partition just one side of a shared rim.
+add_exact_corpus_test(m35 r830 rim_partition 8 65536 --ray-tolerance 0.000005 --require-trim-closure)
+
+# The two cylinders meet at the common center of their end caps.
+add_exact_corpus_test(m35 r1029 tangent_caps 12 65536 --ray-tolerance 0.000005)
+
+# The first cut leaves a narrow wedge at the cylinder seam.  Closing
+# across it instead of keeping its curved face breaks the next cut.
+add_exact_corpus_test(m35 r995 curved_wedge 9 262144 --ray-tolerance 0.000005 --require-trim-closure)
+
+# Near-tangent sections of the two end caps follow their circular rims.
+add_exact_corpus_test(m35 r1094 cap_rims 6 65536 --ray-tolerance 0.000005 --require-trim-closure)
+
 # After a section retry, a fragmented cap on the rejected side of the
 # first subtraction must still have a closed loop for classification.
-add_exact_corpus_test(m35 r1106 refined_cap 7 262144 --ray-tolerance 0.000005)
+add_exact_corpus_test(m35 r1106 refined_cap 7 262144 --ray-tolerance 0.000005 --require-trim-closure)
 
 # Refining a closing chord on a short seam-to-rim arc retraced the
 # intersection and left a missing trim in the subtraction.
 add_exact_corpus_test(m35 r128 seam_to_rim 6 65536 --ray-tolerance 0.000005)
 
 # Multiple near-tangent projections at the cylinder ends used to
-# produce spurious overlap intervals and a missing intersection trim.
-add_exact_corpus_test(m35 r1111 grazing_rim 7 65536 --ray-tolerance 0.000005)
+# leave a seventh face with two trims retracing the same half circle.
+add_exact_corpus_test(m35 r1111 grazing_rim 6 65536 --ray-tolerance 0.000005 --require-trim-closure)
 
 # A face stitched to itself along its only edge can pass both IsSolid
 # and the ray comparison.  Count faces to catch these extra shells.
