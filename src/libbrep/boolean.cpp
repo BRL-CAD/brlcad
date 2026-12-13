@@ -9844,6 +9844,13 @@ link_curves(
     const ON_Surface *surface = face && face->m_face ? face->m_face->SurfaceOf() : NULL;
     ON_ClassArray<LinkedCurve> tmp = get_joinable_ssi_curves(in, surface);
 
+    // On a long face a small UV gap can span a substantial part of a cut.
+    // Leave those ends for the source-edge and periodic checks below.
+    const auto can_bridge = [surface](const ON_3dPoint &a, const ON_3dPoint &b) {
+	return !surface || loop_gap_is_surface_small(a, b, INTERSECTION_TOL,
+	    surface, INTERSECTION_TOL);
+    };
+
     // As usual, we use a greedy approach.
     for (int i = 0; i < tmp.Count(); i++) {
 	for (int j = 0; j < tmp.Count(); j++) {
@@ -9861,11 +9868,10 @@ link_curves(
 		continue;
 	    }
 
-	    if (c1 != NULL && c2 != NULL) {
+	    if (c1 && c2 && can_bridge(c1->PointAtEnd(), c2->PointAtStart())) {
 		LinkedCurve new_curve;
 		new_curve.Append(*c1);
 		if (dist > ON_ZERO_TOLERANCE) {
-		    /* FIXME: memory leak, we never delete the ON_LineCurve */
 		    new_curve.Append(SSICurve(new ON_LineCurve(c1->PointAtEnd(), c2->PointAtStart())));
 		}
 		new_curve.Append(*c2);
@@ -9874,9 +9880,10 @@ link_curves(
 	    }
 
 	    // Check whether tmp[i] is closed within a tolerance
-	    if (tmp[i].PointAtStart().DistanceTo(tmp[i].PointAtEnd()) < INTERSECTION_TOL && !tmp[i].IsClosed()) {
-		// make IsClosed() true
-		/* FIXME: memory leak, we never delete the ON_LineCurve */
+	    if (!tmp[i].IsClosed() &&
+		tmp[i].PointAtStart().DistanceTo(tmp[i].PointAtEnd()) < INTERSECTION_TOL &&
+		can_bridge(tmp[i].PointAtEnd(), tmp[i].PointAtStart()))
+	    {
 		tmp[i].Append(SSICurve(new ON_LineCurve(tmp[i].PointAtEnd(), tmp[i].PointAtStart())));
 	    }
 
@@ -14338,6 +14345,27 @@ make_result_from_loops(const std::list<ON_SimpleArray<ON_Curve *> > &loops)
 }
 
 
+// Dropping a short side can leave a loop that goes out and back along
+// the same cut.  Two arcs between the same nodes can also bound a lens,
+// so require coincidence of the entire lifted curves.
+static bool
+arrangement_loop_retraces(const std::multiset<CurveSegment> &segments)
+{
+    if (segments.size() != 2)
+	return false;
+
+    const CurveSegment &a = *segments.begin();
+    const CurveSegment &b = *segments.rbegin();
+    if (arrangement_segment_node_orientation(a, b) != -1)
+	return false;
+
+    std::unique_ptr<ON_Curve> first(a.Curve());
+    std::unique_ptr<ON_Curve> second(b.Curve());
+    return first && second && arrangement_curves_have_certified_model_coincidence(
+	a, *first, b, *second, -1);
+}
+
+
 // Get the result of a boolean combination of two loops. Based on the
 // algorithm from this paper:
 //
@@ -14376,8 +14404,8 @@ loop_boolean_impl(
 	return out;
     }
 
-    // copy input loops
-    ON_SimpleArray<ON_Curve *> loop1, loop2;
+    // Own the copies across early returns and failed arrangements.
+    ON_CurveArray loop1, loop2;
     for (int i = 0; i < l1.Count(); ++i) {
 	loop1.Append(l1[i]->Duplicate());
     }
@@ -14397,13 +14425,6 @@ loop_boolean_impl(
 	!set_loop_direction(loop2, loop2_dir))
     {
 	bu_log("loop_boolean: couldn't standardize curve directions\n");
-
-	for (int i = 0; i < l1.Count(); ++i) {
-	    delete loop1[i];
-	}
-	for (int i = 0; i < l2.Count(); ++i) {
-	    delete loop2[i];
-	}
 	return out;
     }
 
@@ -14503,6 +14524,11 @@ loop_boolean_impl(
     std::multiset<CurveSegment> loop1_segments, loop2_segments;
     loop1_segments = make_segments(loop1_points, loop1, loop2, tolerance);
     loop2_segments = make_segments(loop2_points, loop2, loop1, tolerance);
+    if (op == BOOLEAN_INTERSECT && (arrangement_loop_retraces(loop1_segments) ||
+	    arrangement_loop_retraces(loop2_segments)))
+    {
+	return out;
+    }
 
     BooleanArrangement arrangement;
     arrangement.Add(loop1_segments);
@@ -14512,11 +14538,9 @@ loop_boolean_impl(
     select_arrangement_edges(arrangement, loop1, loop2, overlap_spans, op);
     resolve_ambiguous_sampled_boundary_conflicts(arrangement, loop1, loop2,
 	tolerance, op);
-	if (certify_single_edge_affine_intersection_sliver(arrangement, op)) {
-	    free_constructed_boolean_loop(loop1);
-	    free_constructed_boolean_loop(loop2);
-	    return out;
-	}
+    if (certify_single_edge_affine_intersection_sliver(arrangement, op)) {
+	return out;
+    }
 	if (DEBUG_BREP_BOOLEAN) {
 	    for (size_t edge_index = 0; edge_index < arrangement.edges.size();
 		 edge_index++)
@@ -14554,8 +14578,6 @@ loop_boolean_impl(
 		&unbalanced_balance))
 	{
 	    if (!recover_missing_boundary_endpoints) {
-		free_constructed_boolean_loop(loop1);
-		free_constructed_boolean_loop(loop2);
 		return loop_boolean_impl(l1, l2, op, tolerance, true);
 	    }
 	    enum brep_boolean_failure_reason reason =
@@ -14598,12 +14620,6 @@ loop_boolean_impl(
 
     const bool have_closed_loops = construct_loops_from_arrangement(
 	arrangement, new_loops);
-    for (int i = 0; i < l1.Count(); ++i) {
-	delete loop1[i];
-    }
-    for (int i = 0; i < l2.Count(); ++i) {
-	delete loop2[i];
-    }
     if (!have_closed_loops) {
 	throw GeometryGenerationError(
 	    "loop_boolean: unable to construct closed result loops.\n");
@@ -31201,13 +31217,19 @@ boolean_degenerate_source_edge_pair_candidate(
     {
 	return rejected("a curve locus has invalid bounds");
     }
-    const bool sub_tolerance_loci =
-	first_bounds.Diagonal().Length() <= tolerance &&
-	second_bounds.Diagonal().Length() <= tolerance;
+    const double first_extent = first_bounds.Diagonal().Length();
+    const double second_extent = second_bounds.Diagonal().Length();
+    const bool sub_tolerance_loci = first_extent <= tolerance &&
+	second_extent <= tolerance;
 
+    // At the model repair tolerance both directions of a short edge can
+    // pass.  Limit the curve comparison to the smaller fragment before
+    // checking the orientation required by the shared vertices.
+    const double curve_tolerance = std::min(tolerance,
+	std::min(first_extent, second_extent));
     bool curves_reversed = false;
     const bool edge_curves_certified = brep_curves_coincident(first_edge,
-	second_edge, tolerance, &curves_reversed) &&
+	second_edge, curve_tolerance, &curves_reversed) &&
 	curves_reversed == oppositely_aligned;
     const bool edge_orientation_reversed = oppositely_aligned;
 
@@ -31414,7 +31436,7 @@ boolean_degenerate_source_edge_pair_candidate(
 	    candidate.m_operand = operand;
 	    candidate.m_source_edge_index = source_edge_index;
 	    candidate.m_reversed = edge_orientation_reversed;
-	    candidate.m_tolerance = tolerance;
+	    candidate.m_tolerance = curve_tolerance;
 	}
     }
     if (match_count == 0) {
@@ -35119,23 +35141,6 @@ evaluate_boolean(ON_Brep *evaluated_brep, const ON_Brep *brep1,
 	    if (!compact_boolean_output(evaluated_brep))
 		return BREP_BOOLEAN_INDETERMINATE;
     }
-    /* Restitching can remove an ambiguous naked-edge candidate and thereby
-     * leave a unique pair of sub-tolerance source/intersection fragments.
-     * Re-run the provenance-qualified repair after that ambiguity has been
-     * resolved; the repair is idempotent and still requires matching curve
-     * loci, interval coverage, orientation, and unique source-edge ancestry. */
-    if (!evaluated_brep->IsSolid() &&
-	!repair_boolean_degenerate_source_edge_pairs(evaluated_brep, brep1,
-	    brep2, shared_curves))
-    {
-	record_boolean_edge_repair_failure(
-	    BREP_BOOLEAN_FAILURE_REASON_DEGENERATE_EDGE_PAIR,
-	    evaluated_brep);
-	bu_log("Unable to reconcile post-stitch degenerate source-edge pairs in "
-	    "Boolean output.\n");
-	evaluated_brep->Destroy();
-	return BREP_BOOLEAN_INDETERMINATE;
-    }
     BooleanNakedEdgePartitionEvidence unresolved_partition;
     if (!evaluated_brep->IsSolid() &&
 	!repair_boolean_naked_edge_partitions(evaluated_brep, shared_curves,
@@ -35145,6 +35150,20 @@ evaluate_boolean(ON_Brep *evaluated_brep, const ON_Brep *brep1,
 	    BREP_BOOLEAN_FAILURE_REASON_NAKED_EDGE_PARTITION,
 	    evaluated_brep);
 	bu_log("Unable to reconcile partitioned Boolean output seams.\n");
+	evaluated_brep->Destroy();
+	return BREP_BOOLEAN_INDETERMINATE;
+    }
+    // Both restitching and partition repair can leave a unique pair of
+    // short fragments by removing competing edges or unifying vertices.
+    if (!evaluated_brep->IsSolid() &&
+	!repair_boolean_degenerate_source_edge_pairs(evaluated_brep, brep1,
+	    brep2, shared_curves))
+    {
+	record_boolean_edge_repair_failure(
+	    BREP_BOOLEAN_FAILURE_REASON_DEGENERATE_EDGE_PAIR,
+	    evaluated_brep);
+	bu_log("Unable to reconcile post-stitch degenerate source-edge pairs in "
+	    "Boolean output.\n");
 	evaluated_brep->Destroy();
 	return BREP_BOOLEAN_INDETERMINATE;
     }

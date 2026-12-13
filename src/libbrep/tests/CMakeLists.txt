@@ -152,6 +152,12 @@ add_brep_boolean_success_fixture(brep_boolean_havoc_inner_loop_open_ssi)
 # unpadded plane intersections.  The second needs both roots of a ruled
 # section and a trim strip just wider than the intersection tolerance.
 add_brep_boolean_success_fixture(brep_boolean_havoc_planar_bounds)
+# Continue through the intersection with the repaired ARB6.  A retraced
+# trim and two short edges at the end of a partition must be reconciled.
+add_brep_boolean_success_case(
+  brep_boolean_havoc_short_seam brep_boolean_havoc_planar_bounds intersection.r
+  --require-faces 9 --require-material-match
+)
 # The six original faces, end cap and curved strip must all survive.  A
 # seven-face result can pass the ray comparison when the strip is missed.
 add_brep_boolean_success_fixture(brep_boolean_havoc_narrow_strip --require-faces 8)
