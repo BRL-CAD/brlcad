@@ -660,9 +660,11 @@ tgc_clip(const struct soltab *stp, const struct xray *rp,
 	}
     }
 
-    const fastf_t dir = VDOT(tgc->tgc_N, rp->r_dir);
-    hits->toward_top = dir > 0.0;
-    if (!ZERO(dprime[Z]) && !NEAR_ZERO(dir, RT_DOT_TOL)) {
+    /* Use the same height change as the body test.  A second angular
+     * cutoff in model space can discard the cap of a shallow crossing
+     * after we have already clipped one body hit against that cap. */
+    hits->toward_top = dprime[Z] > 0.0;
+    if (!ZERO(dprime[Z])) {
 	const fastf_t bottom = -pprime[Z] / dprime[Z];
 	const fastf_t top = (1.0 - pprime[Z]) / dprime[Z];
 

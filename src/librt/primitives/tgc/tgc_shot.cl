@@ -26,7 +26,7 @@ int tgc_shot(RESULT_TYPE *res, const double3 r_pt, const double3 r_dir, const ui
     double3 work;
     double k[6];
     int hit_type[6];
-    double t, b, zval, dir;
+    double t, b, zval;
     double t_scale;
     double alf1, alf2;
     int npts;
@@ -248,12 +248,8 @@ int tgc_shot(RESULT_TYPE *res, const double3 r_pt, const double3 r_dir, const ui
 	}
     }
 
-    /*
-     * Consider intersections with the end ellipses
-     */
-    /* bu_log("npts before base is %d; ", npts); */
-    dir = dot(vload3(0, tgc->tgc_N), r_dir);
-    if (!ZERO(dprime.z) && !NEAR_ZERO(dir, RT_DOT_TOL)) {
+    /* Use the same height change for the body and both end ellipses. */
+    if (!ZERO(dprime.z)) {
 	b = (-pprime.z)/dprime.z;
 	/* Height vector is unitized (tgc_sH == 1.0) */
 	t = (1.0 - pprime.z)/dprime.z;
@@ -338,7 +334,7 @@ int tgc_shot(RESULT_TYPE *res, const double3 r_pt, const double3 r_dir, const ui
 	if (hits[0].hit_surfno == TGC_NORM_BODY) {
 	    hits[0].hit_vpriv = pprime + k[i] * dprime;
 	} else {
-	    if (dir > 0.0) {
+	    if (dprime.z > 0.0) {
 		hits[0].hit_surfno = TGC_NORM_BOT;
 	    } else {
 		hits[0].hit_surfno = TGC_NORM_TOP;
@@ -350,7 +346,7 @@ int tgc_shot(RESULT_TYPE *res, const double3 r_pt, const double3 r_dir, const ui
 	if (hits[1].hit_surfno == TGC_NORM_BODY) {
 	    hits[1].hit_vpriv = pprime + k[i-1] * dprime;
 	} else {
-	    if (dir > 0.0) {
+	    if (dprime.z > 0.0) {
 		hits[1].hit_surfno = TGC_NORM_TOP;
 	    } else {
 		hits[1].hit_surfno = TGC_NORM_BOT;

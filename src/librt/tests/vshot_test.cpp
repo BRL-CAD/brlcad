@@ -62,6 +62,7 @@
 #include "bn/tol.h"
 #include "raytrace.h"
 #include "rt/geom.h"
+#include "rt/tol.h"
 
 
 #define MAXN 256
@@ -232,6 +233,19 @@ check_tgc_hits(struct rt_i *rtip, struct resource *resp)
     struct xray miss = across;
     miss.r_pt[Y] = 2.0 * cone.d[Y];
 
+    /* Cross each cap at its center with a slope below the model-space
+     * angular tolerance.  Both cones have the same end planes. */
+    const double slope = 0.5 * RT_DOT_TOL;
+    const double offset = regular.a[X];
+    struct xray bottom = {}, top = {};
+    bottom.magic = top.magic = RT_RAY_MAGIC;
+    VSET(bottom.r_pt, -offset, 0.0, regular.v[Z] - offset * slope);
+    VSET(top.r_pt, -offset, 0.0, regular.v[Z] + regular.h[Z] + offset * slope);
+    VSET(bottom.r_dir, 1.0, 0.0, slope);
+    VSET(top.r_dir, 1.0, 0.0, -slope);
+    VUNITIZE(bottom.r_dir);
+    VUNITIZE(top.r_dir);
+
     /* Full quartic and quadratic groups, a gap, a mixed group with a
      * negative discriminant and a degenerate quadratic, then a tail. */
     struct tgc_case {
@@ -242,6 +256,7 @@ check_tgc_hits(struct rt_i *rtip, struct resource *resp)
     const tgc_case cases[] = {
 	{stp, &ray, 1}, {stp, &across, 1}, {other, &across, 1}, {other, &diagonal, 2},
 	{tec, &across, 1}, {tec, &axial, 1}, {tec, &across, 1}, {tec, &axial, 1},
+	{tec, &bottom, 1}, {tec, &top, 1}, {other, &bottom, 1}, {other, &top, 1},
 	{tec, &across, 1}, {NULL, NULL, 0},
 	{tec, &across, 1}, {tec, &miss, 0}, {tec, &along, 1}, {stp, &ray, 1},
 	{other, &across, 1}
@@ -278,6 +293,15 @@ check_tgc_hits(struct rt_i *rtip, struct resource *resp)
 	    } else if (!check_tgc_span(solids[i], rays[i], &ap, &segments[i], cases[i].intervals)) {
 		bu_log("TGC batch ray %d disagrees with scalar span or normals\n", i);
 		++failures;
+	    } else if (rays[i] == &bottom || rays[i] == &top) {
+		const struct hit &entry_hit = segments[i].seg_in;
+		const double normal_z = rays[i] == &top ? 1.0 : -1.0;
+		if (!NEAR_EQUAL(entry_hit.hit_dist, offset / rays[i]->r_dir[X], rtip->rti_tol.dist) ||
+		    !NEAR_EQUAL(entry_hit.hit_normal[Z], normal_z, rtip->rti_tol.perp) ||
+		    !(segments[i].seg_out.hit_dist > entry_hit.hit_dist)) {
+		    bu_log("TGC ray %d missed its shallow cap crossing\n", i);
+		    ++failures;
+		}
 	    }
 	}
     }
