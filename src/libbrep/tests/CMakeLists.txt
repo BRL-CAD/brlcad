@@ -599,11 +599,8 @@ brlcad_add_test(
 )
 set_tests_properties(brep_corpus_m35_r21_repaired_arb PROPERTIES TIMEOUT 45)
 
-# A face stitched to itself along its only edge can pass both IsSolid
-# and the ray comparison.  Count faces to catch these extra shells.
-# r700 also has real two-trim faces and a curved seam that must survive.
-function(add_m35_seam_test component faces)
-  set(test_name brep_corpus_m35_${component}_collapsed_seam)
+function(add_m35_exact_test component case_name faces)
+  set(test_name brep_corpus_m35_${component}_${case_name})
   brlcad_add_test(
     NAME ${test_name}
     COMMAND test_brep_corpus
@@ -618,8 +615,16 @@ function(add_m35_seam_test component faces)
   )
   set_tests_properties(${test_name} PROPERTIES TIMEOUT 45)
 endfunction()
-add_m35_seam_test(r206 8)
-add_m35_seam_test(r700 24)
+
+# A face stitched to itself along its only edge can pass both IsSolid
+# and the ray comparison.  Count faces to catch these extra shells.
+# r700 also has real two-trim faces and a curved seam that must survive.
+add_m35_exact_test(r206 collapsed_seam 8)
+add_m35_exact_test(r700 collapsed_seam 24)
+
+# Two samples at the same corner used to produce an invalid closed
+# polyline, blocking the first cut before trim assembly.
+add_m35_exact_test(r906 corner_contact 10)
 
 # The distant final subtractor cannot affect the minuend, even after its
 # nonplanar ARB has been repaired in the validation input.

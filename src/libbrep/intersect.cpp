@@ -12858,7 +12858,13 @@ ON_Intersect(const ON_Surface *surfA,
 	int startpoint = polyline[0];
 	int endpoint = polyline[polyline.Count() - 1];
 
-	if (polyline.Count() == 1) {
+	const double endpoint_distance =
+	    curvept[startpoint].DistanceTo(curvept[endpoint]);
+	// Distinct UV samples can describe a single model-space contact.
+	// Keep the point for the existing point-on-curve check below.
+	if (polyline.Count() == 1 ||
+	    (polyline.Count() == 2 && endpoint_distance < isect_tol))
+	{
 	    single_pts.Append(startpoint);
 	    delete polylines[i];
 	    continue;
@@ -12869,11 +12875,21 @@ ON_Intersect(const ON_Surface *surfA,
 	for (int j = 0; j < polyline.Count(); j++) {
 	    points3d.Append(curvept[polyline[j]]);
 	}
-	// close curve if it forms a loop
-	const double endpoint_distance =
-	    curvept[startpoint].DistanceTo(curvept[endpoint]);
-	if (!is_seam && endpoint_distance < max_dist &&
-	    endpoint_distance > ON_ZERO_TOLERANCE) {
+	// Nearby endpoints alone do not establish a loop.  A closing chord
+	// that covers the entire section would just retrace it.  In
+	// particular, two samples always define an open segment.  Make this
+	// decision once for the model curve and both parameter curves.
+	bool may_close = false;
+	if (!is_seam && endpoint_distance < max_dist) {
+	    const ON_Line chord(curvept[startpoint], curvept[endpoint]);
+	    for (int j = 1; j < points3d.Count() - 1; ++j) {
+		if (chord.MinimumDistanceTo(points3d[j]) > isect_tol) {
+		    may_close = true;
+		    break;
+		}
+	    }
+	}
+	if (may_close && endpoint_distance > ON_ZERO_TOLERANCE) {
 	    points3d.Append(curvept[startpoint]);
 	}
 
@@ -12884,7 +12900,7 @@ ON_Intersect(const ON_Surface *surfA,
 	    pointsA.Append(ON_3dPoint(point2d.x, point2d.y, 0.0));
 	}
 	// close curve if it forms a loop (happens rarely compared to 3D)
-	if (!is_seam &&
+	if (may_close &&
 	    fabs(curve_uvA[startpoint].x - curve_uvA[endpoint].x) < max_dist_uA &&
 	    fabs(curve_uvA[startpoint].y - curve_uvA[endpoint].y) < max_dist_vA)
 	{
@@ -12899,7 +12915,7 @@ ON_Intersect(const ON_Surface *surfA,
 	    pointsB.Append(ON_3dPoint(point2d.x, point2d.y, 0.0));
 	}
 	// close curve if it forms a loop (happens rarely compared to 3D)
-	if (!is_seam &&
+	if (may_close &&
 	    fabs(curve_uvB[startpoint].x - curve_uvB[endpoint].x) < max_dist_uB &&
 	    fabs(curve_uvB[startpoint].y - curve_uvB[endpoint].y) < max_dist_vB)
 	{
