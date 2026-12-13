@@ -17,6 +17,11 @@
 #include "brep.h"
 
 
+// Sections on the supporting plane still need clipping to both face trims.
+bool brep_boolean_partial_ruled_sections(const ON_Surface *first,
+    const ON_Surface *second, ON_ClassArray<ON_SSX_EVENT> &events);
+
+
 struct AffinePlanarSurface {
     ON_Interval m_u_domain;
     ON_Interval m_v_domain;

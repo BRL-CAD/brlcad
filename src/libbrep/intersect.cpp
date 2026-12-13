@@ -6148,12 +6148,13 @@ append_general_planar_ruled_ssi_events(
 }
 
 
-/* Intersect a plane with every ruling of a closed NURBS strip.  In
+/* Intersect a plane with every ruling of a NURBS strip.  In
  * homogeneous coordinates the two rails A(t), B(t) have signed plane
  * values a(t), b(t).  The section is aB - bA and its ruling fraction is
  * a/(a-b).  Construct both curves on the same Bezier spans so the model
  * and parameter curves agree even across the surface seam.  Strictly
- * opposite control hulls prove that every ruling has exactly one cut. */
+ * opposite control hulls prove that every ruling has exactly one cut.
+ * At the ends of a clipped strip the cut can be on a rail itself. */
 static bool
 planar_ruled_section(const ON_NurbsSurface &surface, int ruling,
     const ON_Plane &plane, double tolerance,
@@ -6165,8 +6166,7 @@ planar_ruled_section(const ON_NurbsSurface &surface, int ruling,
     // ON_BinomialCoefficient is exact and nonrecursive through degree 52.
     constexpr int max_product_degree = 52;
     if (surface.Degree(ruling) != 1 || surface.CVCount(ruling) != 2 ||
-	!surface.IsClosed(profile) || degree < 1 ||
-	degree > max_product_degree / 2 || spans < 1)
+	degree < 1 || degree > max_product_degree / 2 || spans < 1)
 	return false;
 
     const int product_degree = 2 * degree;
@@ -6178,6 +6178,7 @@ planar_ruled_section(const ON_NurbsSurface &surface, int ruling,
 	return false;
 
     const ON_Interval domain = surface.Domain(ruling);
+    const bool closed = surface.IsClosed(profile);
     int offset = 0;
     for (int span = 0; span < surface.CVCount(profile) - degree; ++span) {
 	const ON_Interval interval(surface.Knot(profile, span + degree - 1),
@@ -6201,12 +6202,23 @@ planar_ruled_section(const ON_NurbsSurface &surface, int ruling,
 		!patch.GetCV(profile == 0 ? i : 1, profile == 1 ? i : 1, pair.end) ||
 		!(pair.start.w > 0.0) || !(pair.end.w > 0.0))
 		return false;
-	    const double a = homogeneous_plane_value(plane, pair.start);
-	    const double b = homogeneous_plane_value(plane, pair.end);
-	    if ((a > 0.0) == (b > 0.0) ||
-		std::fabs(a) <= tolerance * pair.start.w ||
-		std::fabs(b) <= tolerance * pair.end.w ||
-		(i > 0 && (a > 0.0) != (rails[0].start_distance > 0.0)))
+	    double a = homogeneous_plane_value(plane, pair.start);
+	    double b = homogeneous_plane_value(plane, pair.end);
+	    const bool at_start = !offset && !i;
+	    const bool at_end = offset + product_degree == count - 1 && i == degree;
+	    const bool on_start = std::fabs(a) <= tolerance * pair.start.w;
+	    const bool on_end = std::fabs(b) <= tolerance * pair.end.w;
+	    if (on_start || on_end) {
+		if (closed || !(at_start || at_end) || (on_start && on_end))
+		    return false;
+		if (on_start)
+		    a = 0.0;
+		else
+		    b = 0.0;
+	    } else if ((a > 0.0) == (b > 0.0)) {
+		return false;
+	    }
+	    if (i && (a > b) != (rails[0].start_distance > rails[0].end_distance))
 		return false;
 	    pair.start_distance = a;
 	    pair.end_distance = b;
@@ -6247,8 +6259,194 @@ planar_ruled_section(const ON_NurbsSurface &surface, int ruling,
 	    !parameters.SetKnot(i, surface.Domain(profile).Max()))
 	    return false;
     }
-    return offset == count - 1 && model.IsValid() && model.IsClosed() &&
-	parameters.IsValid();
+    return offset == count - 1 && model.IsValid() && parameters.IsValid() &&
+	model.IsClosed() == closed;
+}
+
+
+static double
+ruled_coordinate_scale(const ON_Surface &surface)
+{
+    const ON_BoundingBox bounds = surface.BoundingBox();
+    if (!bounds.IsValid())
+	return 1.0;
+    return std::max({1.0, bounds.m_min.MaximumCoordinate(),
+	bounds.m_max.MaximumCoordinate()});
+}
+
+
+static double
+ruled_identity_tolerance(double coordinate_scale, double intersection_tolerance)
+{
+    const double roundoff = 1024.0 * ON_EPSILON * coordinate_scale;
+    return std::min(intersection_tolerance, std::max(ON_ZERO_TOLERANCE, roundoff));
+}
+
+
+// A quadratic rail can enter and leave a plane in the same knot span.
+// Split at stationary values as well as roots so the control hulls on
+// either side certify the sign even near a grazing cut.
+static bool
+quadratic_rail_breaks(const ON_NurbsSurface &surface, int profile, int rail,
+    const ON_Plane &plane, double tolerance, std::vector<double> &roots,
+    std::vector<double> &extrema)
+{
+    for (int span = 0; span < surface.CVCount(profile) - 2; ++span) {
+	const ON_Interval domain(surface.Knot(profile, span + 1),
+	    surface.Knot(profile, span + 2));
+	if (!domain.IsIncreasing())
+	    continue;
+
+	ON_BezierSurface patch;
+	if (!surface.ConvertSpanToBezier(profile ? 0 : span, profile ? span : 0, patch))
+	    return false;
+	double values[3];
+	double max_weight = 0.0;
+	for (int i = 0; i < 3; ++i) {
+	    ON_4dPoint point;
+	    if (!patch.GetCV(profile ? rail : i, profile ? i : rail, point) ||
+		!(point.w > ON_ZERO_TOLERANCE))
+		return false;
+	    values[i] = homogeneous_plane_value(plane, point);
+	    max_weight = std::max(max_weight, point.w);
+	}
+
+	// Leave contacts at knots and unresolved tangencies to general SSI.
+	const double guard = max_weight * tolerance;
+	if (std::fabs(values[0]) <= guard || std::fabs(values[2]) <= guard)
+	    return false;
+	if ((values[0] > guard && values[1] > guard && values[2] > guard) ||
+	    (values[0] < -guard && values[1] < -guard && values[2] < -guard))
+	    continue;
+
+	const double a = values[0] - 2.0 * values[1] + values[2];
+	const double b = 2.0 * (values[1] - values[0]);
+	const double c = values[0];
+	if (!ZERO(a)) {
+	    const double t = -b / (2.0 * a);
+	    if (t > 0.0 && t < 1.0) {
+		if (std::fabs((a * t + b) * t + c) <= guard)
+		    return false;
+		extrema.push_back(domain.ParameterAt(t));
+	    }
+	}
+
+	double first, second;
+	const int status = ON_SolveQuadraticEquation(a, b, c, &first, &second);
+	if (status == 2)
+	    continue; // Complex conjugate pair.
+	// OpenNURBS returns -1 and the linear root when a is zero.
+	if (status != 0 && status != -1)
+	    return false;
+	if (first > 0.0 && first < 1.0)
+	    roots.push_back(domain.ParameterAt(first));
+	if (status == 0 && second > 0.0 && second < 1.0)
+	    roots.push_back(domain.ParameterAt(second));
+    }
+    return true;
+}
+
+
+// With one rail strictly on one side of the plane, only crossings of
+// the other rail can change the number of cuts on a ruling.  Work on
+// the supporting plane here.  The Boolean caller clips the three curves
+// together to both trimmed faces, including holes and the plane extent.
+bool
+brep_boolean_partial_ruled_sections(const ON_Surface *first,
+    const ON_Surface *second, ON_ClassArray<ON_SSX_EVENT> &events)
+{
+    const bool plane_first = first->Degree(0) == 1 && first->Degree(1) == 1;
+    const ON_Surface *flat = plane_first ? first : second;
+    const ON_NurbsSurface *strip = ON_NurbsSurface::Cast(plane_first ? second : first);
+    if (!strip)
+	return false;
+    const int profile = strip->Degree(0) == 2 ? 0 : 1;
+    const int ruling = 1 - profile;
+    ON_Plane plane;
+    AffinePlanarSurface mapping;
+    if (strip->Degree(profile) != 2 || strip->Degree(ruling) != 1 ||
+	strip->CVCount(ruling) != 2 || !strip->IsClosed(profile) ||
+	!affine_planar_surface_mapping(flat, mapping) || !flat->IsPlanar(&plane) ||
+	strip->IsPlanar())
+	return false;
+
+    const double tolerance = ruled_identity_tolerance(
+	ruled_coordinate_scale(*strip), INTERSECTION_TOL);
+    int crossing_rail = -1;
+    bool positive = false;
+    for (int rail = 0; rail < 2; ++rail) {
+	bool above = true, below = true;
+	for (int i = 0; i < strip->CVCount(profile); ++i) {
+	    ON_4dPoint cv;
+	    if (!surface_control_vertex(*strip, profile ? rail : i,
+		    profile ? i : rail, cv))
+		return false;
+	    const double value = homogeneous_plane_value(plane, cv);
+	    above = above && value > tolerance * cv.w;
+	    below = below && value < -tolerance * cv.w;
+	}
+	if (above || below) {
+	    positive = above;
+	} else {
+	    if (crossing_rail >= 0)
+		return false;
+	    crossing_rail = rail;
+	}
+    }
+    if (crossing_rail < 0)
+	return false;
+
+    const ON_Interval domain = strip->Domain(profile);
+    std::vector<double> cuts = {domain.Min(), domain.Max()};
+    std::vector<double> extrema;
+    if (!quadratic_rail_breaks(*strip, profile, crossing_rail, plane,
+	    tolerance, cuts, extrema))
+	return false;
+    std::sort(cuts.begin(), cuts.end());
+
+    // Stage all branches before committing any.  An unresolved branch
+    // must leave the caller free to intersect the original surface pair.
+    ON_ClassArray<ON_SSX_EVENT> sections;
+    const double rail_parameter = strip->Domain(ruling)[crossing_rail];
+    for (size_t i = 1; i < cuts.size(); ++i) {
+	const ON_Interval interval(cuts[i - 1], cuts[i]);
+	if (!interval.IsIncreasing())
+	    return false;
+	const ON_3dPoint sample = strip->PointAt(profile ? rail_parameter : interval.Mid(),
+	    profile ? interval.Mid() : rail_parameter);
+	const double distance = plane.DistanceTo(sample);
+	if (!sample.IsValid() || std::fabs(distance) <= tolerance)
+	    return false;
+	if ((distance > 0.0) == positive)
+	    continue;
+
+	ON_NurbsSurface piece(*strip);
+	if (!piece.Trim(profile, interval))
+	    return false;
+	for (double t : extrema) {
+	    if (interval.Includes(t, true) && !piece.InsertKnot(profile, t, 2))
+		return false;
+	}
+	std::unique_ptr<ON_NurbsCurve> model(ON_NurbsCurve::New());
+	std::unique_ptr<ON_NurbsCurve> uv(ON_NurbsCurve::New());
+	if (!planar_ruled_section(piece, ruling, plane, tolerance, *model, *uv))
+	    return false;
+	std::unique_ptr<ON_Curve> planar(affine_planar_parameter_curve(*model,
+	    plane, mapping, tolerance, false));
+	if (!planar || !planar_ruled_event_is_coherent(*model, *planar, *uv,
+		*flat, *strip, INTERSECTION_TOL))
+	    return false;
+	if (set_ssx_event_from_curves(sections.AppendNew(), model.release(),
+		plane_first ? planar.release() : uv.release(),
+		plane_first ? uv.release() : planar.release(), first, second))
+	    return false;
+    }
+    for (int i = 0; i < sections.Count(); ++i) {
+	ON_SSX_EVENT &event = sections[i];
+	events.Append(event);
+	event.m_curve3d = event.m_curveA = event.m_curveB = NULL;
+    }
+    return sections.Count() > 0;
 }
 
 
@@ -6273,25 +6471,9 @@ append_planar_ruled_ssi_event_ordered(
 	return false;
     }
 
-    const ON_BoundingBox bounds = ruled_surface->BoundingBox();
-    double coordinate_scale = 1.0;
-    if (bounds.IsValid()) {
-	coordinate_scale = std::max(coordinate_scale,
-	    std::fabs(bounds.m_min.x));
-	coordinate_scale = std::max(coordinate_scale,
-	    std::fabs(bounds.m_min.y));
-	coordinate_scale = std::max(coordinate_scale,
-	    std::fabs(bounds.m_min.z));
-	coordinate_scale = std::max(coordinate_scale,
-	    std::fabs(bounds.m_max.x));
-	coordinate_scale = std::max(coordinate_scale,
-	    std::fabs(bounds.m_max.y));
-	coordinate_scale = std::max(coordinate_scale,
-	    std::fabs(bounds.m_max.z));
-    }
-    const double identity_tolerance = std::min(isect_tol,
-	std::max(ON_ZERO_TOLERANCE,
-	    1024.0 * ON_EPSILON * coordinate_scale));
+    const double coordinate_scale = ruled_coordinate_scale(*ruled);
+    const double identity_tolerance = ruled_identity_tolerance(coordinate_scale,
+	isect_tol);
 
     const ON_Interval ruled_domains[2] = {
 	ruled_udomain ? *ruled_udomain : ruled_surface->Domain(0),
@@ -6384,6 +6566,8 @@ append_planar_ruled_ssi_event_ordered(
 	if (ruled_domains[0] != ruled->Domain(0) ||
 	    ruled_domains[1] != ruled->Domain(1))
 	    break;
+	if (!ruled->IsClosed(1 - ruling))
+	    continue;
 	std::unique_ptr<ON_NurbsCurve> section(ON_NurbsCurve::New());
 	std::unique_ptr<ON_NurbsCurve> uv(ON_NurbsCurve::New());
 	if (!planar_ruled_section(*ruled, ruling, plane, identity_tolerance,

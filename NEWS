@@ -13,6 +13,7 @@ changes made.  See document footer for additional details.
 --- 202X-XX-XX  Release 7.48.0                                     ---
 ----------------------------------------------------------------------
 
+* fixed partial B-Rep cuts on cones and cylinders - Cliff Yapp
 * fixed false loops on short B-Rep intersections - Cliff Yapp
 * fixed coplanar B-Rep cuts on stretched surfaces - Cliff Yapp
 * fixed plane cuts through narrow ruled B-Rep surfaces - Cliff Yapp
