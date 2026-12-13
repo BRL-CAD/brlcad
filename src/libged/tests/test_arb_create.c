@@ -84,8 +84,8 @@ main(int argc, char **argv)
 	"0", "0", "1", "1", "1", "1", "1", "0", "1", "0", "1", "1", NULL
     };
     const char *bad_number[] = {
-	"in", "bad_number.s", "arb4", "bad", "0", "0", "1", "0", "0",
-	"0", "1", "0", "0", "0", "1", NULL
+	"in", "bad_number.s", "arb4", "0", "0", "0", "1", "0", "0",
+	"0", "1", "0", "0", "0", "bad", NULL
     };
     const char *extra_coordinate[] = {
 	"in", "extra_coordinate.s", "arb4", "0", "0", "0", "1", "0", "0",
@@ -187,8 +187,10 @@ main(int argc, char **argv)
 	}
     }
 
-    if (run(gedp, bad_number) != BRLCAD_ERROR || object_exists(gedp, "bad_number.s")) {
-	bu_log("FAIL: invalid in number was accepted: %s\n", bu_vls_cstr(gedp->ged_result_str));
+    if (run(gedp, bad_number) != BRLCAD_ERROR ||
+	!strstr(bu_vls_cstr(gedp->ged_result_str), "Invalid ARB vertex 4 coordinate 3: bad") ||
+	object_exists(gedp, "bad_number.s")) {
+	bu_log("FAIL: invalid ARB coordinate handling: %s\n", bu_vls_cstr(gedp->ged_result_str));
 	failures++;
     }
     if (run(gedp, extra_coordinate) != BRLCAD_ERROR || object_exists(gedp, "extra_coordinate.s")) {

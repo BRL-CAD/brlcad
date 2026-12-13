@@ -1447,9 +1447,9 @@ half_in(struct ged *gedp, const char **cmd_argvs, struct rt_db_internal *intern,
 static int
 arb_in(struct ged *gedp, const char **cmd_argvs, struct rt_db_internal *intern)
 {
-    int i, j, n;
+    const int vertex_count = atoi(&cmd_argvs[2][3]); /* get # from "arb#" */
+    const char **coordinates = cmd_argvs + 3;
     struct rt_arb_internal *aip;
-    fastf_t coordinate;
 
     intern->idb_major_type = DB5_MAJORTYPE_BRLCAD;
     intern->idb_type = ID_ARB8;
@@ -1458,14 +1458,16 @@ arb_in(struct ged *gedp, const char **cmd_argvs, struct rt_db_internal *intern)
     aip = (struct rt_arb_internal *)intern->idb_ptr;
     aip->magic = RT_ARB_INTERNAL_MAGIC;
 
-    n = atoi(&cmd_argvs[2][3]); /* get # from "arb#" */
-    for (j = 0; j < n; j++) {
-	for (i = 0; i < ELEMENTS_PER_POINT; i++) {
-	    char label[32];
-	    snprintf(label, sizeof(label), "ARB vertex %d coordinate %d", j + 1, i + 1);
-	    if (_ged_parse_finite_fastf(gedp->ged_result_str, label, cmd_argvs[3+i+3*j], &coordinate) != BRLCAD_OK)
+    for (int vertex = 0; vertex < vertex_count; vertex++) {
+	for (int axis = 0; axis < ELEMENTS_PER_POINT; axis++) {
+	    const char *value = coordinates[vertex * ELEMENTS_PER_POINT + axis];
+	    fastf_t coordinate;
+	    if (_ged_parse_finite_fastf(NULL, NULL, value, &coordinate) != BRLCAD_OK) {
+		bu_vls_printf(gedp->ged_result_str, "Invalid ARB vertex %d coordinate %d: %s\n",
+			      vertex + 1, axis + 1, value);
 		return BRLCAD_ERROR;
-	    aip->pt[j][i] = coordinate * gedp->dbip->dbi_local2base;
+	    }
+	    aip->pt[vertex][axis] = coordinate * gedp->dbip->dbi_local2base;
 	}
     }
 
