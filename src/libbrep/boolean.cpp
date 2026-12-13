@@ -64,6 +64,7 @@
 #include "boolean_loop.h"
 #include "boolean_section.h"
 #include "boolean_manifold.h"
+#include "boolean_planar.h"
 
 //DebugPlot *dplot = NULL;
 
@@ -36009,7 +36010,8 @@ boolean_align_stitched_corners(ON_Brep &brep, const ON_Brep &a,
 static int
 evaluate_boolean(ON_Brep *evaluated_brep, const ON_Brep *brep1,
     const ON_Brep *brep2, op_type operation,
-    double max_corner_motion = BREP_EDGE_MISS_TOLERANCE)
+    double max_corner_motion = BREP_EDGE_MISS_TOLERANCE,
+    bool prefer_planar = false)
 {
     static int calls = 0;
     ++calls;
@@ -36159,16 +36161,33 @@ evaluate_boolean(ON_Brep *evaluated_brep, const ON_Brep *brep1,
 	}
     }
 
-    if (operation == BOOLEAN_UNION) {
+    if (operation == BOOLEAN_UNION || prefer_planar) {
 	ON_BoundingBox bounds(brep1_bbox);
 	bounds.Union(brep2_bbox);
 	const double tol = boolean_loop_closure_tolerance(
 	    boolean_coordinate_roundoff_tolerance(bounds));
 	ON_Brep candidate;
-	if (brep_boolean_thin_convex_union(candidate, *brep1, *brep2, tol)) {
+	if (operation == BOOLEAN_UNION &&
+	    brep_boolean_thin_convex_union(candidate, *brep1, *brep2, tol)) {
 	    BooleanEvaluationScope trial(NULL);
 	    if (finalize_boolean_output(&candidate) == BREP_BOOLEAN_SUCCESS) {
 		evaluated_brep->Append(candidate);
+		return BREP_BOOLEAN_SUCCESS;
+	    }
+	}
+
+	// Center the operands so a large translation does not set the
+	// resolution of a thin local feature. Require closure at roundoff
+	// precision on both incident planes of every constructed edge.
+	ON_Brep planar;
+	if (prefer_planar && brep_boolean_planar(planar, *brep1, *brep2,
+		operation, bounds.Center(), tol)) {
+	    if (!planar.m_F.Count())
+		return BREP_BOOLEAN_EMPTY;
+	    BooleanEvaluationScope trial(NULL);
+	    if (finalize_boolean_output(&planar) == BREP_BOOLEAN_SUCCESS &&
+		boolean_maximum_trim_gap(planar) <= tol) {
+		evaluated_brep->Append(planar);
 		return BREP_BOOLEAN_SUCCESS;
 	    }
 	}
@@ -36664,7 +36683,7 @@ boolean_failure(ON_Brep *evaluated_brep, int status, const char *detail)
 int
 ON_Boolean(ON_Brep *evaluated_brep, const ON_Brep *brep1,
     const ON_Brep *brep2, op_type operation,
-    struct brep_boolean_failure_info *failure)
+    struct brep_boolean_failure_info *failure, bool prefer_planar)
 {
     struct brep_boolean_failure_info local;
     if (!failure)
@@ -36706,7 +36725,8 @@ ON_Boolean(ON_Brep *evaluated_brep, const ON_Brep *brep1,
 
 	int status;
 	try {
-	    status = evaluate_boolean(evaluated_brep, brep1, brep2, operation);
+	    status = evaluate_boolean(evaluated_brep, brep1, brep2, operation,
+		BREP_EDGE_MISS_TOLERANCE, prefer_planar);
 	} catch (const GeometryGenerationError &) {
 	    if (failure->reason == BREP_BOOLEAN_FAILURE_REASON_FACE_CLASSIFICATION) {
 		ON_BoundingBox bounds(brep1->BoundingBox());
@@ -36866,6 +36886,15 @@ ON_Boolean(ON_Brep *evaluated_brep, const ON_Brep *brep1,
 	return boolean_failure(evaluated_brep, BREP_BOOLEAN_INTERNAL_ERROR,
 	    "unexpected non-standard exception");
     }
+}
+
+
+int
+ON_Boolean(ON_Brep *evaluated_brep, const ON_Brep *brep1,
+    const ON_Brep *brep2, op_type operation,
+    struct brep_boolean_failure_info *failure)
+{
+    return ON_Boolean(evaluated_brep, brep1, brep2, operation, failure, false);
 }
 
 

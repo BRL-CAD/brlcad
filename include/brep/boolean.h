@@ -168,6 +168,15 @@ extern BREP_EXPORT int
 ON_Boolean(ON_Brep *brepO, const ON_Brep *brepA, const ON_Brep *brepB,
 	op_type operation, struct brep_boolean_failure_info *failure);
 
+/** Prefer shared polygon topology when evaluating a polyhedral expression.
+ * Unsupported operands or a failed planar construction fall back to surface
+ * intersections. Keep the surface method for intermediate results that
+ * will be cut by curved surfaces, which depend on their parameterization. */
+extern BREP_EXPORT int
+ON_Boolean(ON_Brep *brepO, const ON_Brep *brepA, const ON_Brep *brepB,
+	op_type operation, struct brep_boolean_failure_info *failure,
+	bool prefer_planar);
+
 /**
  * Classify a point known not to lie on the boundary of a valid closed BRep.
  *

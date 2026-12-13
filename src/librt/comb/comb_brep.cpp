@@ -624,6 +624,7 @@ struct BooleanConversionState {
     struct rt_brep_failure_info failure = RT_BREP_FAILURE_INFO_INIT;
     bool capture_failure_snapshot = false;
     bool evaluated_boolean = false;
+    bool prefer_planar = false;
 };
 
 
@@ -983,6 +984,35 @@ record_tree_failure(BooleanConversionState &state,
 }
 
 
+// Choose the representation for the whole expression. Repartitioning a
+// pair of planes can change the parameterization used by a later curved
+// cut. A combination leaf can also hide curved operands, so only opt in
+// when the directory already identifies every leaf as a polyhedron.
+static bool
+polyhedral_expression(const union tree *tree, const struct db_i *dbip)
+{
+    if (!tree)
+	return false;
+    switch (tree->tr_op) {
+	case OP_UNION:
+	case OP_INTERSECT:
+	case OP_SUBTRACT:
+	    return polyhedral_expression(tree->tr_b.tb_left, dbip) &&
+		polyhedral_expression(tree->tr_b.tb_right, dbip);
+	case OP_DB_LEAF: {
+	    if (!tree->tr_l.tl_name)
+		return false;
+	    const struct directory *dp = db_lookup(dbip, tree->tr_l.tl_name, LOOKUP_QUIET);
+	    return dp && dp->d_major_type == DB5_MAJORTYPE_BRLCAD &&
+		(dp->d_minor_type == DB5_MINORTYPE_BRLCAD_ARB8 ||
+		 dp->d_minor_type == DB5_MINORTYPE_BRLCAD_ARBN);
+	}
+	default:
+	    return false;
+    }
+}
+
+
 static int
 evaluate_tree_boolean(ON_Brep *result, const ON_Brep *left,
     const ON_Brep *right, op_type operation, const std::string &tree_path,
@@ -993,7 +1023,7 @@ evaluate_tree_boolean(ON_Brep *result, const ON_Brep *left,
 	BREP_BOOLEAN_FAILURE_INFO_INIT;
     state.evaluated_boolean = true;
     const int status = ON_Boolean(result, left, right, operation,
-	&boolean_failure);
+	&boolean_failure, state.prefer_planar);
     if (status < BREP_BOOLEAN_SUCCESS) {
 	record_tree_failure(state, RT_BREP_FAILURE_STAGE_BOOLEAN_EVALUATION,
 	    RT_BREP_FAILURE_REASON_BOOLEAN_INDETERMINATE, status, tree_path,
@@ -3156,6 +3186,7 @@ rt_comb_brep_status_info(ON_Brep **b, const struct rt_db_internal *ip,
     int status = BREP_BOOLEAN_INTERNAL_ERROR;
     state.root_tree = cip->tree;
     try {
+	state.prefer_planar = polyhedral_expression(cip->tree, dbip);
 	status = conv_tree(b, cip->tree, dbip, effective_tol, NULL,
 	    BREP_BOOLEAN_REGULARIZATION_INNER, NULL, "r", 1.0, state);
     } catch (const std::exception &e) {
@@ -3204,6 +3235,7 @@ rt_comb_brep_status_info(ON_Brep **b, const struct rt_db_internal *ip,
 	    BooleanRegularization retry(scale);
 	    BooleanConversionState retry_state;
 	    retry_state.root_tree = cip->tree;
+	    retry_state.prefer_planar = state.prefer_planar;
 	    ON_Brep *retry_owner = ON_Brep::New();
 	    ON_Brep *retry_result = retry_owner;
 	    bu_log("Retrying complete combination with deterministic "

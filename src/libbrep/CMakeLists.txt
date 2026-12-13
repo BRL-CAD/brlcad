@@ -13,6 +13,7 @@ set(
   boolean_caps.cpp
   boolean_convex.cpp
   boolean_manifold.cpp
+  boolean_planar.cpp
   cdt/assembly.cpp
   cdt/chart.cpp
   cdt/cdt.cpp
@@ -88,6 +89,7 @@ cmakefiles(
   boolean_loop.h
   boolean_section.h
   boolean_manifold.h
+  boolean_planar.h
   brep_defines.h
   brep_except.h
   cdt/assembly.h
