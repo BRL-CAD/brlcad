@@ -735,6 +735,10 @@ function(add_exact_corpus_test database component case_name faces rays)
   set_tests_properties(${test_name} PROPERTIES TIMEOUT ${test_timeout})
 endfunction()
 
+# Explicitly requested air regions have geometry on both sides of the
+# comparison.  Default ray prep used to discard the CSG reference.
+add_exact_corpus_test(m35 r11 air 6 16384 --require-trim-closure)
+
 # The inner rims of the annulus are coincident with sections of the
 # cylinder.  Fragmenting either circle leaves an unmatched edge.
 add_exact_corpus_test(havoc r.rot118 coincident_rims 7 65536 --ray-tolerance 0.000005)
