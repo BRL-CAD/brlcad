@@ -105,7 +105,6 @@ static thread_local double boolean_classification_tolerance = INTERSECTION_TOL;
 static thread_local double boolean_ssi_tolerance = INTERSECTION_TOL;
 static thread_local double boolean_repair_limit = BOOLEAN_MODEL_REPAIR_LIMIT;
 static thread_local bool boolean_rim_contact = false;
-static thread_local bool boolean_displaced_trim = false;
 static thread_local BooleanManifoldShadowMetrics boolean_manifold_metrics;
 static thread_local struct brep_boolean_failure_info *boolean_failure_info =
     NULL;
@@ -134,13 +133,11 @@ public:
 	  m_previous_section_tolerance(boolean_ssi_tolerance),
 	  m_previous_repair_limit(boolean_repair_limit),
 	  m_previous_contact(boolean_rim_contact),
-	  m_previous_displacement(boolean_displaced_trim),
 	  m_previous_failure(boolean_failure_info),
 	  m_previous_face(boolean_failure_face_index),
 	  m_previous_peer_face(boolean_failure_peer_face_index)
     {
 	initialize_boolean_failure_info(failure);
-	boolean_displaced_trim = false;
 	boolean_rim_contact = false;
 	boolean_repair_limit = repair_limit;
 	boolean_ssi_tolerance = section_tolerance;
@@ -154,7 +151,6 @@ public:
     {
 	boolean_classification_tolerance = m_previous_tolerance;
 	boolean_rim_contact = m_previous_contact;
-	boolean_displaced_trim = m_previous_displacement;
 	boolean_repair_limit = m_previous_repair_limit;
 	boolean_ssi_tolerance = m_previous_section_tolerance;
 	boolean_failure_info = m_previous_failure;
@@ -167,7 +163,6 @@ private:
     double m_previous_section_tolerance;
     double m_previous_repair_limit;
     bool m_previous_contact;
-    bool m_previous_displacement;
     struct brep_boolean_failure_info *m_previous_failure;
     int m_previous_face;
     int m_previous_peer_face;
@@ -4735,10 +4730,7 @@ repair_open_ssi_endpoints_to_face_boundaries(
 	return false;
     }
 
-    const ON_BoundingBox bounds = model_curve->BoundingBox();
-    const double tolerance = boolean_model_repair_tolerance(bounds);
-    const double roundoff = std::min(INTERSECTION_TOL,
-	boolean_coordinate_roundoff_tolerance(bounds));
+    const double tolerance = boolean_model_repair_tolerance(model_curve->BoundingBox());
     const bool planar_pair = first_surface->IsPlanar() && second_surface->IsPlanar();
     std::unique_ptr<ON_Curve> repaired_model(model_curve->DuplicateCurve());
     std::unique_ptr<ON_Curve> repaired_first(
@@ -4750,7 +4742,6 @@ repair_open_ssi_endpoints_to_face_boundaries(
     }
 
     bool changed = false;
-    bool displaced_trim = false;
     brlcad::PullbackContext context;
     ON_3dPoint boundary_parameters[2][2];
     ON_3dPoint boundary_models[2][2];
@@ -4773,9 +4764,8 @@ repair_open_ssi_endpoints_to_face_boundaries(
 		surfaces[side], *loops[side], parameter_points[side],
 		model_point, tolerance, boundary_parameters[side][endpoint],
 		boundary_models[side][endpoint]);
-	    if (boundary_found[side][endpoint] &&
-		boundary_models[side][endpoint].DistanceTo(model_point) <=
-		    (planar_pair ? INTERSECTION_TOL : roundoff))
+	    if (planar_pair && boundary_found[side][endpoint] &&
+		boundary_models[side][endpoint].DistanceTo(model_point) <= INTERSECTION_TOL)
 		on_trim[endpoint] = true;
 	}
     }
@@ -4787,7 +4777,7 @@ repair_open_ssi_endpoints_to_face_boundaries(
 
     for (int endpoint = 0; endpoint < 2; ++endpoint) {
 	// A plane-plane section can terminate on either boundary.
-	if (planar_pair && on_trim[endpoint])
+	if (on_trim[endpoint])
 	    continue;
 
 	const bool at_end = endpoint != 0;
@@ -4851,23 +4841,6 @@ repair_open_ssi_endpoints_to_face_boundaries(
 	if (!endpoints_set) {
 	    return false;
 	}
-	// Adjacent fitted sections can need alignment even if one end
-	// already lies on a trim. Remember a displacement of either
-	// trace when both lifts originally agreed with the model point.
-	if (on_trim[endpoint] && !displaced_trim && !boolean_displaced_trim &&
-	    ((first_bounded &&
-		 boundary_models[0][endpoint].DistanceTo(model_point) > roundoff) ||
-	     (second_bounded &&
-		 boundary_models[1][endpoint].DistanceTo(model_point) > roundoff)))
-	{
-	    displaced_trim = true;
-	    for (int side = 0; side < 2; ++side) {
-		const ON_3dPoint lift = boolean_surface_point_at(surfaces[side],
-		    original_parameters[side]);
-		if (!lift.IsValid() || lift.DistanceTo(model_point) > roundoff)
-		    displaced_trim = false;
-	    }
-	}
 	changed = true;
     }
 
@@ -4886,8 +4859,6 @@ repair_open_ssi_endpoints_to_face_boundaries(
 	return false;
     }
 
-    if (displaced_trim)
-	boolean_displaced_trim = true;
     delete model_curve;
     delete first_parameter_curve;
     delete second_parameter_curve;
@@ -36956,16 +36927,11 @@ boolean_thin_overlap(const ON_Brep &first, const ON_Brep &second)
 // A section represented on only one operand can reflect a local error in
 // the trim arrangement even when the supporting surfaces overlap widely.
 static bool
-boolean_section_needs_refinement(const ON_Brep &first, const ON_Brep &second,
-    op_type operation, const brep_boolean_failure_info &failure)
+boolean_union_needs_refinement(const ON_Brep &first, const ON_Brep &second,
+    const brep_boolean_failure_info &failure)
 {
     if (failure.reason != BREP_BOOLEAN_FAILURE_REASON_OPEN_SSI_MISSING_MATE)
 	return false;
-
-    // A snap to the opposite face may have opened an exact endpoint.
-    // Recompute the clipped section if the result is open.
-    if (operation == BOOLEAN_DIFF && boolean_displaced_trim)
-	return true;
 
     const ON_Brep *source, *other;
     int face_index, peer_index;
@@ -36977,13 +36943,6 @@ boolean_section_needs_refinement(const ON_Brep &first, const ON_Brep &second,
 	return false;
     const ON_BrepFace &face = source->m_F[face_index];
     const ON_BrepFace &peer = other->m_F[peer_index];
-    // At a shallow crossing, two independently clipped sections on
-    // adjacent planes can end too far apart to link on the curved face.
-    if (operation == BOOLEAN_DIFF)
-	return face.IsPlanar() && !peer.IsPlanar();
-
-    if (operation != BOOLEAN_UNION)
-	return false;
     const ON_BrepLoop *left = face.OuterLoop();
     const ON_BrepLoop *right = peer.OuterLoop();
     ON_Plane face_plane, peer_plane;
@@ -37235,20 +37194,28 @@ ON_Boolean(ON_Brep *evaluated_brep, const ON_Brep *brep1,
 		}
 	    }
 	}
-	if (status == BREP_BOOLEAN_INDETERMINATE && operation == BOOLEAN_DIFF &&
-	    boolean_section_needs_refinement(*brep1, *brep2, operation, *failure)) {
-	    // Resolve both the fitted intersection and its clipping vertices
-	    // at trim precision, retaining the original edge joining limits.
+	// A missing mate means that the two sides of a cut disagree.
+	// An endpoint snap, a shallow crossing and a false overlap near a
+	// closed section can all cause this. Resolve both sides together
+	// once, retaining the original work budget and edge joining limit.
+	// For straight-edged planar operands the common subdivision avoids
+	// independently clipping the same section on each incident face.
+	if (status == BREP_BOOLEAN_INDETERMINATE &&
+	    (operation == BOOLEAN_DIFF || operation == BOOLEAN_INTERSECT) &&
+	    (failure->reason == BREP_BOOLEAN_FAILURE_REASON_OPEN_SSI_MISSING_MATE ||
+	     failure->reason == BREP_BOOLEAN_FAILURE_REASON_CLOSED_SSI_MISSING_MATE ||
+	     failure->reason == BREP_BOOLEAN_FAILURE_REASON_UNMATCHED_EDGE)) {
 	    BooleanEvaluationScope refinement(failure, BOOLEAN_REFINED_TRIM_TOL,
 		BOOLEAN_REFINED_TRIM_TOL);
-	    status = evaluate_boolean(evaluated_brep, brep1, brep2, operation);
+	    status = evaluate_boolean(evaluated_brep, brep1, brep2, operation,
+		BREP_EDGE_MISS_TOLERANCE, true);
 	}
 	if (status == BREP_BOOLEAN_INDETERMINATE && operation == BOOLEAN_UNION &&
 	    (failure->reason == BREP_BOOLEAN_FAILURE_REASON_UNMATCHED_EDGE ||
 	     failure->reason == BREP_BOOLEAN_FAILURE_REASON_OPEN_SSI_MISSING_MATE))
 	{
 	    const bool thin = boolean_thin_overlap(*brep1, *brep2);
-	    if (thin || boolean_section_needs_refinement(*brep1, *brep2, operation, *failure)) {
+	    if (thin || boolean_union_needs_refinement(*brep1, *brep2, *failure)) {
 		// Keep section and side tests at the same finer scale for
 		// corners.  Only a proven thin overlap needs the additional
 		// precision to distinguish the two sides of the strip.
