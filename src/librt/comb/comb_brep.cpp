@@ -2241,6 +2241,59 @@ evaluate_intersection_tree(
     return BREP_BOOLEAN_SUCCESS;
 }
 
+// Each subtraction can only shrink its left operand. Removing that
+// original instance at the end makes the whole chain empty. Restrict
+// this proof to leaves, including their transforms, so an intervening
+// union or a compound cutter cannot be mistaken for another cut.
+static bool
+cancelled_subtraction_chain(const union tree *left, const union tree *right,
+    const struct db_i *dbip, const struct bn_tol *tol, BooleanRegularizationBound bound,
+    const std::string &tree_path, fastf_t model_expansion, BooleanConversionState &state)
+{
+    if (left->tr_op != OP_SUBTRACT || right->tr_op != OP_DB_LEAF)
+	return false;
+    const union tree *base = left;
+    while (base && base->tr_op == OP_SUBTRACT) {
+	if (!base->tr_b.tb_right || base->tr_b.tb_right->tr_op != OP_DB_LEAF)
+	    return false;
+	base = base->tr_b.tb_left;
+    }
+    if (!trees_identical(base, right))
+	return false;
+
+    // Validate the operands without intersecting them. On failure use
+    // normal evaluation, which retains failure paths and can prune a
+    // disjoint cutter or supply a finite context for a halfspace.
+    BooleanConversionState trial(state);
+    trial.capture_failure_snapshot = false;
+    const union tree *node = left;
+    std::string path = tree_path + ".L";
+    for (;;) {
+	const bool source = node == base;
+	const union tree *operand = source ? base : node->tr_b.tb_right;
+	const char *name = operand->tr_l.tl_name;
+	const struct directory *dp = name ? db_lookup(dbip, name, LOOKUP_QUIET) : RT_DIR_NULL;
+	if (!dp || (dp->d_flags & RT_DIR_COMB))
+	    return false;
+	ON_Brep *owner = ON_Brep::New();
+	ON_Brep *converted = owner;
+	const int status = conv_tree(&converted, operand, dbip, tol, NULL,
+	    source ? bound : opposite_regularization_bound(bound), NULL,
+	    source ? path : path + ".R", model_expansion, trial);
+	delete_tree_conversion(converted, owner);
+	if (status < BREP_BOOLEAN_SUCCESS)
+	    return false;
+	if (source)
+	    break;
+	node = node->tr_b.tb_left;
+	path += ".L";
+    }
+    trial.capture_failure_snapshot = state.capture_failure_snapshot;
+    state = trial;
+    return true;
+}
+
+
 static int
 conv_tree(
     ON_Brep **b,
@@ -2293,6 +2346,12 @@ conv_tree(
 		return conv_tree(b, t->tr_b.tb_left, dbip, tol,
 		    regularization, bound, finite_context, tree_path + ".L",
 		    model_expansion, state);
+	    }
+	    if (t->tr_op == OP_SUBTRACT && regularization == NULL &&
+		cancelled_subtraction_chain(t->tr_b.tb_left, t->tr_b.tb_right,
+		    dbip, tol, bound, tree_path, model_expansion, state)) {
+		(*b)->Destroy();
+		return BREP_BOOLEAN_EMPTY;
 	    }
 	    // Perturbation retries can assign different offsets to occurrences
 	    // of the same leaf.  Only compare reordered cuts in the original tree.
