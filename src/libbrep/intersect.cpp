@@ -6784,6 +6784,20 @@ constant_rail_offset(const ON_NurbsSurface &strip, int profile,
 }
 
 
+// Keep incomplete branch sets private so a fallback can start cleanly.
+static bool
+append_section_events(ON_ClassArray<ON_SSX_EVENT> &events,
+    ON_ClassArray<ON_SSX_EVENT> &pending)
+{
+    for (int i = 0; i < pending.Count(); ++i) {
+	ON_SSX_EVENT &event = pending[i];
+	events.Append(event);
+	event.m_curve3d = event.m_curveA = event.m_curveB = nullptr;
+    }
+    return pending.Count() > 0;
+}
+
+
 // A ruling intersects the plane when its endpoints are on opposite
 // sides.  The sign on either rail can change only at a plane crossing.
 // Work on the supporting plane here.  The Boolean caller clips all
@@ -6881,12 +6895,7 @@ partial_ruled_sections(const ON_Surface *first,
 		plane_first ? uv.release() : planar.release(), first, second))
 	    return false;
     }
-    for (int i = 0; i < sections.Count(); ++i) {
-	ON_SSX_EVENT &event = sections[i];
-	events.Append(event);
-	event.m_curve3d = event.m_curveA = event.m_curveB = NULL;
-    }
-    return sections.Count() > 0;
+    return append_section_events(events, sections);
 }
 
 
@@ -9785,27 +9794,273 @@ append_planar_torus_ssi_events_ordered(
 	}
     }
 
-    for (int event_index = 0; event_index < generated_events.Count();
-	 ++event_index)
-    {
-	events.Append(generated_events[event_index]);
-	generated_events[event_index].m_curve3d = NULL;
-	generated_events[event_index].m_curveA = NULL;
-	generated_events[event_index].m_curveB = NULL;
-    }
     if (DEBUG_BREP_INTERSECT) {
 	bu_log("plane-torus SSI generated %d span events\n",
 	    generated_events.Count());
     }
-    return generated_events.Count() > 0;
+    return append_section_events(events, generated_events);
 }
 
 
+// Slice parallel to both ruling directions. Each extruded ellipse
+// supplies two straight lines in a slice. Intersect all four pairs
+// independently. When the projected radii are nearly equal a walk
+// based on proximity can switch pairs at a turn, even though the
+// intersection curves never meet.
+namespace crossed_extrusions {
+
+struct Profile {
+    const ON_NurbsSurface *surface;
+    ON_3dPoint center;
+    ON_3dVector a, b, ruling;
+    double offset, x, y, radius;
+    int side;
+    double reference;
+
+    // Match the four rational quadratic quadrants used by TGCs. Both
+    // rails must have the same parameterization up to translation.
+    bool load(const ON_Surface *input, double tolerance)
+    {
+	surface = ON_NurbsSurface::Cast(input);
+	if (!surface || surface->Degree(0) != 2 || surface->Degree(1) != 1 ||
+	    surface->CVCount(0) != 9 || surface->CVCount(1) != 2 ||
+	    !surface->IsClosed(0))
+	    return false;
+
+	const ON_Interval domain = surface->Domain(0);
+	for (int i = 0; i < surface->KnotCount(0); ++i) {
+	    const double knot = domain.ParameterAt(0.25 * (i / 2));
+	    if (!EQUAL(surface->Knot(0, i), knot))
+		return false;
+	}
+
+	ON_3dPoint p, q, r, top;
+	if (!surface->GetCV(0, 0, p) || !surface->GetCV(2, 0, q) ||
+	    !surface->GetCV(4, 0, r) || !surface->GetCV(0, 1, top))
+	    return false;
+	center = 0.5 * (p + r);
+	a = p - center;
+	b = q - center;
+	ruling = top - p;
+	const ON_3dVector axes[4] = {a, b, -a, -b};
+	for (int i = 0; i < surface->CVCount(0); ++i) {
+	    const int quadrant = i / 2;
+	    ON_3dPoint cv = center + axes[quadrant % 4];
+	    if (i % 2)
+		cv += axes[(quadrant + 1) % 4];
+	    const double weight = i % 2 ? std::sqrt(0.5) : 1.0;
+	    for (int rail = 0; rail < 2; ++rail) {
+		ON_3dPoint actual;
+		if (!surface->GetCV(i, rail, actual) || !actual.IsValid() ||
+		    actual.DistanceTo(rail ? cv + ruling : cv) > tolerance ||
+		    std::fabs(surface->Weight(i, rail) - weight) > ON_EPSILON)
+		    return false;
+	    }
+	}
+	return true;
+    }
+
+    void project(const ON_3dVector &normal, const ON_3dPoint &origin)
+    {
+	offset = (center - origin) * normal;
+	x = a * normal;
+	y = b * normal;
+	radius = std::hypot(x, y);
+    }
+
+    // Solve x*cos(angle) + y*sin(angle) = height - offset. The two
+    // choices of the perpendicular component label the two generators.
+    ON_3dPoint generator(double height, double &fraction) const
+    {
+	const double along = std::max(-1.0, std::min(1.0, (height - offset) / radius));
+	const double across = side * std::sqrt((1.0 - along) * (1.0 + along));
+	const double cosine = (along * x - across * y) / radius;
+	const double sine = (along * y + across * x) / radius;
+	double angle = std::atan2(sine, cosine);
+	if (angle < 0.0)
+	    angle += 2.0 * ON_PI;
+
+	// Invert a rational quadratic quadrant by the half-angle formula.
+	const int quadrant = std::min(3, static_cast<int>(angle / M_PI_2));
+	const double half = 0.5 * (angle - quadrant * M_PI_2);
+	const double t = std::sin(half) / (std::sin(half) + std::sin(M_PI_4 - half));
+	fraction = 0.25 * (quadrant + t);
+	return center + cosine * a + sine * b;
+    }
+
+    ON_3dPoint parameter(double fraction, double height) const
+    {
+	// Each branch spans at most half a turn. Choose the seam copy
+	// that shares a parameter rectangle with the interior sample.
+	if (std::fabs(fraction - reference) > 0.5)
+	    fraction = reference < 0.5 ? 0.0 : 1.0;
+	return ON_3dPoint(surface->Domain(0).ParameterAt(fraction),
+	    surface->Domain(1).ParameterAt(height), 0.0);
+    }
+};
+
+
+struct Section {
+    Profile first, second;
+    ON_3dVector normal;
+    double cross_length;
+    ON_Interval range;
+    double fit_tolerance;
+
+    // The cosine flattens the square root at either end of the range.
+    double height(double angle) const
+    {
+	return range.ParameterAt(0.5 * (1.0 - std::cos(angle)));
+    }
+
+    struct Sample {
+	ON_3dPoint model, uv1, uv2;
+    };
+
+    Sample sample(double angle) const
+    {
+	double u, v;
+	const double h = height(angle);
+	const ON_3dPoint p = first.generator(h, u);
+	const ON_3dPoint q = second.generator(h, v);
+	const double s = ON_CrossProduct(q - p, second.ruling) * normal / cross_length;
+	const double t = ON_CrossProduct(q - p, first.ruling) * normal / cross_length;
+	return {p + s * first.ruling, first.parameter(u, s), second.parameter(v, t)};
+    }
+
+    bool fit(const ON_Interval &span, int depth,
+	std::vector<SectionCurveSegment> &segments) const
+    {
+	// Bound subdivision as for the other analytic sections. No
+	// events are published if any branch fails to resolve.
+	constexpr size_t max_segments = 4096;
+	constexpr int max_depth = 22;
+	if (depth > max_depth || segments.size() >= max_segments)
+	    return false;
+	const Sample a = sample(span.Min());
+	const Sample b = sample(span.ParameterAt(1.0 / 3.0));
+	const Sample c = sample(span.ParameterAt(2.0 / 3.0));
+	const Sample d = sample(span.Max());
+	SectionCurveSegment piece;
+	piece.model_curve.reset(section_cubic_curve(
+	    a.model, b.model, c.model, d.model, span, 3));
+	piece.first_curve.reset(section_cubic_curve(
+	    a.uv1, b.uv1, c.uv1, d.uv1, span, 2));
+	piece.second_curve.reset(section_cubic_curve(
+	    a.uv2, b.uv2, c.uv2, d.uv2, span, 2));
+	if (!piece.model_curve || !piece.first_curve || !piece.second_curve)
+	    return false;
+
+	// Check between interpolation sites on the model and both surfaces.
+	for (double fraction : {1.0 / 6.0, 0.5, 5.0 / 6.0}) {
+	    const double t = span.ParameterAt(fraction);
+	    const ON_3dPoint p = piece.model_curve->PointAt(t);
+	    const ON_3dPoint u = piece.first_curve->PointAt(t);
+	    const ON_3dPoint v = piece.second_curve->PointAt(t);
+	    if (p.DistanceTo(sample(t).model) <= fit_tolerance &&
+		p.DistanceTo(first.surface->PointAt(u.x, u.y)) <= fit_tolerance &&
+		p.DistanceTo(second.surface->PointAt(v.x, v.y)) <= fit_tolerance)
+		continue;
+	    return fit(ON_Interval(span.Min(), span.Mid()), depth + 1, segments) &&
+		fit(ON_Interval(span.Mid(), span.Max()), depth + 1, segments);
+	}
+	segments.push_back(std::move(piece));
+	return true;
+    }
+
+    bool branch(ON_ClassArray<ON_SSX_EVENT> &events)
+    {
+	std::vector<double> cuts = {0.0, ON_PI};
+	for (const Profile *p : {&first, &second}) {
+	    const double seam = p->offset + p->x;
+	    if (p->side * p->y < 0.0 && range.Includes(seam, true))
+		cuts.push_back(std::acos(1.0 - 2.0 * range.NormalizedParameterAt(seam)));
+	}
+	std::sort(cuts.begin(), cuts.end());
+	for (size_t i = 1; i < cuts.size(); ++i) {
+	    const ON_Interval span(cuts[i - 1], cuts[i]);
+	    if (!span.IsIncreasing())
+		continue;
+	    first.generator(height(span.Mid()), first.reference);
+	    second.generator(height(span.Mid()), second.reference);
+	    std::vector<SectionCurveSegment> segments;
+	    std::unique_ptr<ON_Curve> model, uv1, uv2;
+	    if (!fit(span, 0, segments) ||
+		!join_section_segments(segments, model, uv1, uv2) ||
+		set_ssx_event_from_curves(events.AppendNew(), model.release(),
+		    uv1.release(), uv2.release(), first.surface, second.surface, true))
+		return false;
+	}
+	return true;
+    }
+};
+
+
+static bool
+intersect(const ON_Surface *a, const ON_Surface *b,
+    ON_ClassArray<ON_SSX_EVENT> &events, double tolerance)
+{
+    if (!ON_NurbsSurface::Cast(a) || !ON_NurbsSurface::Cast(b) ||
+	a->Degree(0) != 2 || b->Degree(0) != 2)
+	return false;
+
+    const double scale = std::max(ruled_coordinate_scale(*a), ruled_coordinate_scale(*b));
+    const double roundoff = ruled_identity_tolerance(scale, tolerance);
+    Section cut;
+    if (!cut.first.load(a, roundoff) || !cut.second.load(b, roundoff))
+	return false;
+    cut.normal = ON_CrossProduct(cut.first.ruling, cut.second.ruling);
+    cut.cross_length = cut.normal.Length();
+    // The line intersection amplifies roundoff by 1 / sin(angle).
+    // Allocate five percent of the section tolerance to the fit.
+    cut.fit_tolerance = tolerance / 20.0;
+    if (!cut.normal.Unitize() || cut.cross_length * cut.fit_tolerance <=
+	    roundoff * cut.first.ruling.Length() * cut.second.ruling.Length())
+	return false;
+    cut.first.project(cut.normal, cut.first.center);
+    cut.second.project(cut.normal, cut.first.center);
+
+    // Resolve pairs whose projected turns are within one section
+    // tolerance. Coincident turns can be true tangencies and need
+    // the general solver's contact handling.
+    const double delta = std::fabs(cut.first.radius - cut.second.radius);
+    const double offset = std::fabs(cut.second.offset);
+    if (delta + offset > tolerance || std::fabs(delta - offset) <= 2.0 * roundoff)
+	return false;
+    // With two rims at the same station the finite ends determine
+    // which branches meet. Intersect the bounded patches directly.
+    for (const auto &p : {cut.first.center, cut.first.center + cut.first.ruling}) {
+	for (const auto &q : {cut.second.center, cut.second.center + cut.second.ruling}) {
+	    if (p.DistanceTo(q) <= tolerance)
+		return false;
+	}
+    }
+    cut.range.Set(std::max(-cut.first.radius, cut.second.offset - cut.second.radius),
+	std::min(cut.first.radius, cut.second.offset + cut.second.radius));
+    if (cut.range.Length() <= tolerance)
+	return false;
+
+    ON_ClassArray<ON_SSX_EVENT> pending;
+    for (int i : {-1, 1}) {
+	cut.first.side = i;
+	for (int j : {-1, 1}) {
+	    cut.second.side = j;
+	    if (!cut.branch(pending))
+		return false;
+	}
+    }
+    return append_section_events(events, pending);
+}
+
+} // namespace crossed_extrusions
+
 bool
-brep_boolean_supporting_plane_sections(const ON_Surface *first,
+brep_boolean_supporting_sections(const ON_Surface *first,
     const ON_Surface *second, ON_ClassArray<ON_SSX_EVENT> &events,
     double tolerance)
 {
+    if (crossed_extrusions::intersect(first, second, events, tolerance))
+	return true;
     const bool plane_first = ON_RevSurface::Cast(second) != NULL;
     const ON_Surface *other = plane_first ? second : first;
     if (!plane_first && !ON_RevSurface::Cast(first))

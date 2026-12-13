@@ -23657,7 +23657,7 @@ get_face_intersection_curves(
 		// Possible enhancement: Some faces may share the same surface.
 		// We can store the result of SSI to avoid re-computation.
 		if (append_exact_sphere_sphere_ssi_event(surf1, surf2, events) ||
-		    brep_boolean_supporting_plane_sections(surf1, surf2, events,
+		    brep_boolean_supporting_sections(surf1, surf2, events,
 			boolean_ssi_tolerance))
 		{
 		    results = events.Count();

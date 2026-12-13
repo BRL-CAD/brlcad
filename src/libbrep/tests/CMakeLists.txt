@@ -787,6 +787,15 @@ add_exact_corpus_test(m35 r266 spherical_shell_rim 3 16384 --ray-tolerance 0.000
 add_exact_corpus_test(m35 r484 shallow_torus_cut 6 65536 --ray-tolerance 0.000005 --require-trim-closure)
 add_exact_corpus_test(m35 r485 shallow_torus_cut 5 65536 --ray-tolerance 0.000005 --require-trim-closure)
 
+# The projected radii of two crossing extrusions differ by less
+# than four millionths of a millimeter. Joining by proximity swaps
+# the two branches at a turn and leaves unmatched edges.
+add_exact_corpus_test(m35 r488 crossing_extrusions 11 65536 TIMEOUT 90 --ray-tolerance 0.000005 --require-trim-closure)
+# Use the standard corpus sample for r489. In the larger trace, ray
+# 43868 reports two native B-Rep hits outside the cutter face trim.
+# The source and four successive tessellations agree on a miss.
+add_exact_corpus_test(m35 r489 crossing_extrusions 5 16384 TIMEOUT 90 --ray-tolerance 0.000005 --require-trim-closure)
+
 # The intersection stops on the end of the ruled surface. Snapping
 # the planar trace to a second trim moved it by 0.0023 mm.
 add_exact_corpus_test(m35 r163 nearby_trim 4 65536 --ray-tolerance 0.000005 --require-trim-closure)
