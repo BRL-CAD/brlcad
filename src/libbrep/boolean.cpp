@@ -14356,13 +14356,8 @@ make_result_from_loops(const std::list<ON_SimpleArray<ON_Curve *> > &loops)
 // the same cut.  Two arcs between the same nodes can also bound a lens,
 // so require coincidence of the entire lifted curves.
 static bool
-arrangement_loop_retraces(const std::multiset<CurveSegment> &segments)
+arrangement_segments_retrace(const CurveSegment &a, const CurveSegment &b)
 {
-    if (segments.size() != 2)
-	return false;
-
-    const CurveSegment &a = *segments.begin();
-    const CurveSegment &b = *segments.rbegin();
     if (arrangement_segment_node_orientation(a, b) != -1)
 	return false;
 
@@ -14371,6 +14366,18 @@ arrangement_loop_retraces(const std::multiset<CurveSegment> &segments)
     return first && second && arrangement_curves_have_certified_model_coincidence(
 	a, *first, b, *second, -1);
 }
+
+
+static bool
+arrangement_loop_retraces(const std::multiset<CurveSegment> &segments)
+{
+    return segments.size() == 2 &&
+	arrangement_segments_retrace(*segments.begin(), *segments.rbegin());
+}
+
+
+static void
+discard_retraced_intersection_paths(BooleanArrangement &arrangement);
 
 
 // Get the result of a boolean combination of two loops. Based on the
@@ -14545,6 +14552,8 @@ loop_boolean_impl(
     select_arrangement_edges(arrangement, loop1, loop2, overlap_spans, op);
     resolve_ambiguous_sampled_boundary_conflicts(arrangement, loop1, loop2,
 	tolerance, op);
+    if (recover_missing_boundary_endpoints && op == BOOLEAN_INTERSECT)
+	discard_retraced_intersection_paths(arrangement);
     if (certify_single_edge_affine_intersection_sliver(arrangement, op)) {
 	return out;
     }
@@ -21212,6 +21221,70 @@ arrangement_node_allows_coalescing(
     }
 
     return true;
+}
+
+
+// A return trim with no material transition can retrace a common
+// boundary split at additional overlap nodes.  Only discard an isolated
+// open chain on one original curve, with a certified reverse trace of
+// its entire unsplit interval.  Any branch or attached cycle prevents
+// this simplification.
+static void
+discard_retraced_intersection_paths(BooleanArrangement &arrangement)
+{
+    using Edge = BooleanArrangement::Edge;
+    auto &edges = arrangement.edges;
+    arrangement.BuildEndpointIncidences();
+    const auto loose_end = [&arrangement, &edges](size_t node) {
+	const auto found = arrangement.endpoint_incidences.find(node);
+	if (found == arrangement.endpoint_incidences.end())
+	    return false;
+	size_t count = 0;
+	for (const auto &incidence : found->second) {
+	    if (edges[incidence.edge_index].selected)
+		++count;
+	}
+	return count == 1;
+    };
+
+    // The arrangement stores segments in source parameter order.
+    for (size_t i = 0; i < edges.size(); ++i) {
+	const Edge &start = edges[i];
+	if (!start.selected || start.selection_basis != Edge::COINCIDENT_GROUP ||
+	    !loose_end(start.segment.from.node_id) || start.segment.reversed ||
+	    start.segment.from.loop_index != start.segment.to.loop_index)
+	    continue;
+
+	CurveSegment chain(start.segment);
+	size_t end = i + 1;
+	while (end < edges.size() &&
+		arrangement_node_allows_coalescing(arrangement, chain.to.node_id)) {
+	    const Edge &next = edges[end];
+	    if (!next.selected || next.selection_basis != Edge::COINCIDENT_GROUP ||
+		!arrangement_segments_can_coalesce(chain, next.segment))
+		break;
+	    chain.to = next.segment.to;
+	    ++end;
+	}
+	if (!loose_end(chain.to.node_id))
+	    continue;
+
+	const auto &incident = arrangement.endpoint_incidences.at(chain.to.node_id);
+	for (const auto &endpoint : incident) {
+	    const Edge &back = edges[endpoint.edge_index];
+	    if (!endpoint.outgoing || back.selected ||
+		back.selection_basis != Edge::SAMPLED_NO_TRANSITION ||
+		back.segment.from.source_loop == chain.from.source_loop ||
+		!arrangement_segments_retrace(chain, back.segment))
+		continue;
+	    for (size_t j = i; j < end; ++j) {
+		edges[j].selected = false;
+		edges[j].selection_basis = Edge::NOT_SELECTED;
+		edges[j].selection_reason = "retraced intersection boundary";
+	    }
+	    break;
+	}
+    }
 }
 
 

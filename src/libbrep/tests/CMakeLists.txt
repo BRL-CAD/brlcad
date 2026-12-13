@@ -163,6 +163,12 @@ add_brep_boolean_success_case(
   brep_boolean_havoc_short_seam brep_boolean_havoc_planar_bounds intersection.r
   --require-faces 9 --require-material-match
 )
+# The other operand of r.bld208 needs the return trim to be checked
+# against the complete interval of a subdivided shared boundary.
+add_brep_boolean_success_case(
+  brep_boolean_havoc_retraced_union brep_boolean_havoc_planar_bounds union.r
+  --require-faces 14 --require-material-match
+)
 # The six original faces, end cap and curved strip must all survive.  A
 # seven-face result can pass the ray comparison when the strip is missed.
 add_brep_boolean_success_fixture(brep_boolean_havoc_narrow_strip --require-faces 8)
