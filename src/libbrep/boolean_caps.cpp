@@ -15,6 +15,7 @@
 #include <vector>
 
 #include "affine_surface.h"
+#include "boolean_caps.h"
 
 
 /* When all but one of the cutter's constraints contain the spheroid,
@@ -269,4 +270,350 @@ brep_boolean_clip_spheroid(ON_Brep &out, const ON_Brep &body,
 	return false;
     return !inner.surface ||
 	(clip_boundary(out, inner, *section, false, tol) && close_annulus(out, tol));
+}
+
+
+// Whole circular caps are an interface only if the solids stay on
+// opposite sides of their plane.  Coincident trims alone do not imply
+// this, e.g. when a second lobe overlaps behind the cap.
+struct BooleanCircularCap {
+    const ON_BrepFace *face;
+    ON_Plane plane;
+    ON_Arc circles[2];
+    int edges[2];
+};
+
+
+static bool
+boolean_circular_cap(const ON_BrepFace &face, BooleanCircularCap &cap, double tol)
+{
+    if (face.LoopCount() < 1 || face.LoopCount() > 2)
+	return false;
+    for (int i = 0; i < face.LoopCount(); ++i) {
+	const ON_BrepLoop &loop = *face.Loop(i);
+	if (loop.TrimCount() != 1 ||
+	    loop.m_type != (i ? ON_BrepLoop::inner : ON_BrepLoop::outer))
+	    return false;
+	const ON_BrepEdge *edge = loop.Trim(0)->Edge();
+	if (!edge || edge->TrimCount() != 2 || !edge->IsClosed())
+	    return false;
+	if (!i && !face.IsPlanar(&cap.plane, tol))
+	    return false;
+	if (!edge->IsArc(&cap.plane, &cap.circles[i], tol) ||
+	    !cap.circles[i].IsCircle())
+	    return false;
+	cap.edges[i] = edge->m_edge_index;
+    }
+    if (face.m_bRev)
+	cap.plane.Flip();
+    cap.face = &face;
+    return true;
+}
+
+
+static bool
+boolean_supporting_cap(const BooleanCircularCap &cap, double tol)
+{
+    const ON_BrepFace &face = *cap.face;
+    const ON_Brep &solid = *face.Brep();
+    for (int i = 0; i < solid.m_F.Count(); ++i) {
+	if (i == face.m_face_index)
+	    continue;
+	const ON_Surface *surface = solid.m_F[i].SurfaceOf();
+	ON_NurbsSurface nurbs;
+	if (ON_RevSurface::Cast(surface)) {
+	    if (!surface->GetNurbForm(nurbs))
+		return false;
+	    surface = &nurbs;
+	}
+	// Only the walls incident on this cap may reach the plane.
+	bool wall = false;
+	for (int j = 0; j < face.LoopCount(); ++j) {
+	    const ON_BrepEdge &rim = solid.m_E[cap.edges[j]];
+	    if (rim.Trim(0)->FaceIndexOf() == i || rim.Trim(1)->FaceIndexOf() == i)
+		wall = true;
+	}
+	if ((wall && surface->IsPlanar(nullptr, tol)) ||
+	    !boolean_surface_in_halfspace(surface, cap.plane.origin,
+		cap.plane.zaxis, wall ? tol : -tol))
+	    return false;
+    }
+    return true;
+}
+
+
+// A closed edge has the same vertex at either end.  Use its tangent
+// to carry the other trim's sense across the join.
+static bool
+boolean_join_rims(ON_Brep &out, ON_BrepEdge &x, ON_BrepEdge &y, double tol)
+{
+    if (x.TrimCount() != 1 || y.TrimCount() != 1 ||
+	!x.IsClosed() || !y.IsClosed() ||
+	!combine_boolean_vertices(out, x.m_vi[0], y.m_vi[0], tol))
+	return false;
+    ON_BrepTrim &peer = *y.Trim(0);
+    const bool reversed = x.TangentAt(x.Domain().Min()) *
+	y.TangentAt(y.Domain().Min()) < 0.0;
+    const bool reverse_trim = peer.m_bRev3d != reversed;
+    // CombineCoincidentEdges can choose either curve as the survivor.
+    // Attach the peer explicitly to keep the chosen parameterization.
+    if (!peer.RemoveFromEdge(true, true) ||
+	!peer.AttachToEdge(x.m_edge_index, reverse_trim))
+	return false;
+    peer.m_type = ON_BrepTrim::mated;
+    x.Trim(0)->m_type = ON_BrepTrim::mated;
+    out.DeleteEdge(y, false);
+    return true;
+}
+
+
+// A capped tube and a dome can overlap in a narrow band about the
+// equator.  At every station in the band the outer cylinder bounds the
+// union from outside and the inner meridian bounds it from inside.  The
+// two exposed rims therefore lie at different axial positions.
+namespace tangent_caps {
+
+static const ON_BrepFace *
+wall(const ON_BrepFace &cap, int loop)
+{
+    const ON_BrepEdge *rim = cap.Loop(loop)->Trim(0)->Edge();
+    const ON_BrepFace *side = rim->Trim(0)->Face();
+    if (side == &cap)
+	side = rim->Trim(1)->Face();
+    if (!side || side == &cap || !side->Brep()->FaceIsSurface(side->m_face_index))
+	return nullptr;
+    return side;
+}
+
+
+// Require a natural right cylinder terminated by a whole disk at
+// the far end.  A bore running through the back needs different topology.
+static bool
+tube_depth(const ON_BrepFace &side, const ON_Plane &section, double radius,
+    double tol, double &depth)
+{
+    ON_Cylinder cylinder;
+    if (!side.IsCylinder(&cylinder, tol) ||
+	fabs(cylinder.circle.radius - radius) > tol ||
+	ON_CrossProduct(cylinder.Axis(), section.zaxis).Length() * radius > tol)
+	return false;
+    const ON_BrepLoop &boundary = *side.OuterLoop();
+    for (int i = 0; i < boundary.TrimCount(); ++i) {
+	const ON_BrepEdge *edge = boundary.Trim(i)->Edge();
+	if (!edge || !edge->IsClosed() || edge->TrimCount() != 2)
+	    continue;
+	const ON_BrepFace *end = edge->Trim(0)->Face();
+	if (end == &side)
+	    end = edge->Trim(1)->Face();
+	BooleanCircularCap disk;
+	if (!end || end->LoopCount() != 1 || !boolean_circular_cap(*end, disk, tol))
+	    continue;
+	const ON_Arc &circle = disk.circles[0];
+	depth = -section.DistanceTo(circle.Center());
+	return depth > tol && fabs(circle.Radius() - radius) <= tol &&
+	    (section.origin - depth * section.zaxis).DistanceTo(circle.Center()) <= tol &&
+	    ON_CrossProduct(disk.plane.zaxis, section.zaxis).Length() * radius <= tol;
+    }
+    return false;
+}
+
+
+// On the short span between the lip and the equator, bound the entire
+// radial departure using the positive-weight control polygon.  Beyond
+// the equator every control point must be clear of the tube interior.
+static bool
+dome_wall(ON_Brep &out, const ON_BrepFace &face, const ON_Plane &section,
+    double radius, double overlap, bool inner, double tol, double radial_tol)
+{
+    const ON_RevSurface *rev = ON_RevSurface::Cast(face.SurfaceOf());
+    if (!rev || !rev->m_curve || !rev->IsClosed(rev->m_bTransposed ? 1 : 0) ||
+	rev->m_axis.DistanceTo(section.origin) > tol)
+	return false;
+    // A short axis stored far from the origin loses angular precision
+    // on rotation. Charge its displacement at the rim to the same
+    // allowance as the radial departure of the meridian.
+    const double tilt = radius *
+	ON_CrossProduct(rev->m_axis.Tangent(), section.zaxis).Length();
+    if (!(tilt < radial_tol))
+	return false;
+    const ON_NurbsCurve *profile = ON_NurbsCurve::Cast(rev->m_curve);
+    if (!profile || profile->Degree() != 2 || profile->SpanCount() != 2 ||
+	profile->CVCount() != 5 || !EQUAL(profile->Knot(2), profile->Knot(3)))
+	return false;
+
+    const double equator = profile->Knot(2);
+    const ON_3dVector radial = profile->PointAt(equator) - section.origin;
+    if (fabs(radial.Length() - radius) > tol ||
+	fabs(radial * section.zaxis) > tol)
+	return false;
+    const bool flip = section.DistanceTo(profile->PointAtStart()) > 0.0;
+    double previous = -overlap;
+    for (int j = 0; j < profile->CVCount(); ++j) {
+	ON_3dPoint p;
+	const int index = flip ? profile->CVCount() - 1 - j : j;
+	if (!(profile->Weight(index) > 0.0) || !profile->GetCV(index, p))
+	    return false;
+	const double height = section.DistanceTo(p);
+	if ((!j && fabs(height + overlap) > tol) || height < previous - tol)
+	    return false;
+	previous = height;
+	if (j < profile->Degree()) {
+	    const ON_3dVector r = p - section.origin - height * section.zaxis;
+	    if ((r - radial).Length() + tilt > radial_tol || r.Length() > radius + tol)
+		return false;
+	}
+    }
+    if (previous <= tol)
+	return false;
+    std::unique_ptr<ON_RevSurface> surface(ON_RevSurface::New(*rev));
+    if (!inner) {
+	ON_Interval keep = profile->Domain();
+	keep[flip ? 1 : 0] = equator;
+	if (!surface->Trim(surface->m_bTransposed ? 0 : 1, keep))
+	    return false;
+    }
+    ON_RevSurface *raw = surface.release();
+    const bool built = ON_BrepRevSurface(raw, false, false, &out) != nullptr;
+    delete raw;
+    if (!built || out.m_F.Count() != 1)
+	return false;
+    if (face.m_bRev != out.m_F[0].m_bRev)
+	out.Flip();
+    return true;
+}
+
+
+static int
+open_rim(const ON_Brep &body)
+{
+    for (int i = 0; i < body.m_E.Count(); ++i)
+	if (body.m_E[i].TrimCount() == 1 && body.m_E[i].IsClosed())
+	    return i;
+    return -1;
+}
+
+
+static bool
+join(ON_Brep &out, const BooleanCircularCap &first, const BooleanCircularCap &second,
+    double tol, double radial_tol)
+{
+    ON_Plane section(first.plane);
+    section.SetOrigin(first.circles[0].Center());
+    const double overlap = -section.DistanceTo(second.circles[0].Center());
+    const ON_3dPoint lip = section.origin - overlap * section.zaxis;
+    if (!(overlap > tol) || first.circles[1].Center().DistanceTo(section.origin) > tol ||
+	first.circles[0].Radius() - first.circles[1].Radius() <= radial_tol)
+	return false;
+
+    double outer_depth = 0.0;
+    for (int i = 0; i < 2; ++i) {
+	const bool inner = i != 0;
+	const double radius = first.circles[i].Radius();
+	const ON_BrepFace *cylinder = wall(*first.face, i);
+	const ON_BrepFace *profile = wall(*second.face, i);
+	double depth;
+	ON_Brep end;
+	if (!cylinder || !profile || second.circles[i].Center().DistanceTo(lip) > tol ||
+	    fabs(radius - second.circles[i].Radius()) > radial_tol ||
+	    !tube_depth(*cylinder, section, radius, tol, depth) ||
+	    depth <= overlap + tol || (inner && depth >= outer_depth - tol) ||
+	    !dome_wall(end, *profile, section, radius, overlap, inner, tol, radial_tol))
+	    return false;
+	if (!inner)
+	    outer_depth = depth;
+
+	// Rebuild the natural cylinder with the dome's seam longitude.
+	// The bore meets the lip, the outside meets the equator.
+	const int end_rim = open_rim(end);
+	if (end_rim < 0)
+	    return false;
+	const ON_3dPoint center = inner ? lip : section.origin;
+	ON_3dVector seam = end.m_E[end_rim].PointAtStart() - center;
+	seam -= (seam * section.zaxis) * section.zaxis;
+	const ON_Plane plane(center, seam, ON_CrossProduct(-section.zaxis, seam));
+	const ON_Cylinder portion(ON_Circle(plane, radius),
+	    inner ? depth - overlap : depth);
+	ON_Brep barrel;
+	if (!ON_BrepCylinder(portion, false, true, &barrel))
+	    return false;
+	const int barrel_rim = open_rim(barrel);
+	if (barrel_rim < 0)
+	    return false;
+	if (inner)
+	    barrel.Flip();
+	const int first_edge = out.m_E.Count() + barrel_rim;
+	out.Append(barrel);
+	const int second_edge = out.m_E.Count() + end_rim;
+	out.Append(end);
+	if (!boolean_join_rims(out, out.m_E[first_edge], out.m_E[second_edge], radial_tol))
+	    return false;
+    }
+    return out.Compact();
+}
+
+} // namespace tangent_caps
+
+
+bool
+brep_boolean_join_caps(ON_Brep &out, const ON_Brep &a, const ON_Brep &b,
+    double tol, double radial_tol, double &gap_limit)
+{
+    gap_limit = tol;
+    for (int i = 0; i < a.m_F.Count(); ++i) {
+	const ON_BrepFace &left = a.m_F[i];
+	BooleanCircularCap first;
+	if (!boolean_circular_cap(left, first, tol))
+	    continue;
+	for (int j = 0; j < b.m_F.Count(); ++j) {
+	    const ON_BrepFace &right = b.m_F[j];
+	    BooleanCircularCap second;
+	    if (left.LoopCount() != right.LoopCount() ||
+		!boolean_circular_cap(right, second, tol) ||
+		(first.plane.zaxis + second.plane.zaxis).Length() *
+		    first.circles[0].Radius() > tol)
+		continue;
+
+	    // The cup has a lip, two walls and two back disks.  The
+	    // dome has a lip and two walls ending at their poles.
+	    if (left.LoopCount() == 2 &&
+		std::max(a.m_F.Count(), b.m_F.Count()) == 5 &&
+		std::min(a.m_F.Count(), b.m_F.Count()) == 3 &&
+		a.IsSolid() && b.IsSolid()) {
+		const bool cup_first = a.m_F.Count() > b.m_F.Count();
+		if (tangent_caps::join(out, cup_first ? first : second,
+			cup_first ? second : first, tol, radial_tol)) {
+		    gap_limit = radial_tol;
+		    return true;
+		}
+		out.Destroy();
+	    }
+
+	    bool match = true;
+	    for (int k = 0; k < left.LoopCount(); ++k) {
+		const ON_Arc &x = first.circles[k], &y = second.circles[k];
+		if (x.Center().DistanceTo(y.Center()) > tol ||
+		    fabs(x.Radius() - y.Radius()) > tol ||
+		    a.m_E[first.edges[k]].PointAtStart().DistanceTo(
+			b.m_E[second.edges[k]].PointAtStart()) > tol)
+		    match = false;
+	    }
+	    if (!match || !a.IsSolid() || !b.IsSolid() ||
+		!boolean_supporting_cap(first, tol) ||
+		!boolean_supporting_cap(second, tol))
+		continue;
+
+	    out.Append(a);
+	    out.Append(b);
+	    out.DeleteFace(out.m_F[a.m_F.Count() + j], false);
+	    out.DeleteFace(out.m_F[i], false);
+	    for (int k = 0; k < left.LoopCount(); ++k) {
+		ON_BrepEdge &x = out.m_E[first.edges[k]];
+		ON_BrepEdge &y = out.m_E[a.m_E.Count() + second.edges[k]];
+		if (!boolean_join_rims(out, x, y, tol))
+		    return false;
+	    }
+	    return out.Compact();
+	}
+    }
+    return false;
 }

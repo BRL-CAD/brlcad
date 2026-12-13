@@ -773,6 +773,19 @@ brlcad_add_test(
 )
 set_tests_properties(brep_corpus_havoc_r.rad1_annular_cap PROPERTIES TIMEOUT 45)
 
+# The coincident bore edges have different parameterizations. The
+# surviving edge used to depend on which operand came first.
+add_brep_boolean_fixture(brep_boolean_annular_joins)
+add_brep_boolean_success_case(
+  reversed_annular_cap brep_boolean_annular_joins reversed.r
+  --require-faces 5 --require-material-match --require-trim-closure --ray-tolerance 0.000005
+)
+
+# The equator and the start of the bore differ by 1/1024 mm.  Keep
+# both stations even though the radial difference is much smaller.
+add_exact_corpus_test(havoc lt_r.ecov6 tangent_lip 6 65536 --ray-tolerance 0.000005 --require-trim-closure)
+add_exact_corpus_test(havoc rt_r.ecov6 tangent_lip 6 65536 --ray-tolerance 0.000005 --require-trim-closure)
+
 # Opposing faces overlap on only part of a cut.  The longer ray sequence
 # also samples a narrow end strip lost by premature edge stitching.
 add_exact_corpus_test(havoc r.rot28 partial_contact 25 131072 --ray-tolerance 0.000005)
@@ -1394,6 +1407,7 @@ cmakefiles(
   brep_boolean_havoc_tangent_lines.asc
   brep_boolean_havoc_narrow_strip.asc
   brep_boolean_havoc_parallel_cut.asc
+  brep_boolean_annular_joins.asc
   brep_boolean_havoc_crescent.asc
   brep_boolean_havoc_taper_cut.asc
   brep_boolean_havoc_thin_union.asc

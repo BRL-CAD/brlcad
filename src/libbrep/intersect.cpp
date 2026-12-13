@@ -48,6 +48,7 @@
 #include "brep_except.h"
 #include "brep_defines.h"
 #include "affine_surface.h"
+#include "boolean_caps.h"
 
 //extern DebugPlot *dplot;
 

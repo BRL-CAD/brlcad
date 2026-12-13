@@ -59,6 +59,7 @@
 #include "brep_except.h"
 #include "brep_defines.h"
 #include "affine_surface.h"
+#include "boolean_caps.h"
 #include "boolean_endpoint_pair.h"
 #include "boolean_loop.h"
 #include "boolean_section.h"
@@ -20245,7 +20246,7 @@ boolean_component_bounds_are_separated(
 // Use the full supporting surfaces.  Trimming can only shrink the set
 // enclosed by a planar rectangle or a positive-weight NURBS control hull.
 // Testing just the vertices or the trim curves could miss an interior bulge.
-static bool
+bool
 boolean_surface_in_halfspace(const ON_Surface *surface, const ON_3dPoint &origin,
     const ON_3dVector &normal, double limit)
 {
@@ -28763,7 +28764,7 @@ boolean_vertex_pair_has_other_edge(
 }
 
 
-static bool
+bool
 combine_boolean_vertices(
     ON_Brep &brep,
     int keep_vertex,
@@ -35780,131 +35781,6 @@ shrink_boolean_surfaces(ON_Brep &brep)
 }
 
 
-// Whole circular caps are an interface only if the solids stay on
-// opposite sides of their plane.  Coincident trims alone do not imply
-// this, e.g. when a second lobe overlaps behind the cap.
-struct BooleanCircularCap {
-    ON_Plane plane;
-    ON_Arc circles[2];
-    int edges[2];
-};
-
-
-static bool
-boolean_circular_cap(const ON_BrepFace &face, BooleanCircularCap &cap, double tol)
-{
-    if (face.LoopCount() < 1 || face.LoopCount() > 2)
-	return false;
-    for (int i = 0; i < face.LoopCount(); ++i) {
-	const ON_BrepLoop &loop = *face.Loop(i);
-	if (loop.TrimCount() != 1 ||
-	    loop.m_type != (i ? ON_BrepLoop::inner : ON_BrepLoop::outer))
-	    return false;
-	const ON_BrepEdge *edge = loop.Trim(0)->Edge();
-	if (!edge || edge->TrimCount() != 2 || !edge->IsClosed())
-	    return false;
-	if (!i && !face.IsPlanar(&cap.plane, tol))
-	    return false;
-	if (!edge->IsArc(&cap.plane, &cap.circles[i], tol) ||
-	    !cap.circles[i].IsCircle())
-	    return false;
-	cap.edges[i] = edge->m_edge_index;
-    }
-    if (face.m_bRev)
-	cap.plane.Flip();
-    return true;
-}
-
-
-static bool
-boolean_supporting_cap(const ON_Brep &solid, const ON_BrepFace &face,
-    const BooleanCircularCap &cap, double tol)
-{
-    for (int i = 0; i < solid.m_F.Count(); ++i) {
-	if (i == face.m_face_index)
-	    continue;
-	const ON_Surface *surface = solid.m_F[i].SurfaceOf();
-	ON_NurbsSurface nurbs;
-	if (ON_RevSurface::Cast(surface)) {
-	    if (!surface->GetNurbForm(nurbs))
-		return false;
-	    surface = &nurbs;
-	}
-	// Only the walls incident on this cap may reach the plane.
-	bool wall = false;
-	for (int j = 0; j < face.LoopCount(); ++j) {
-	    const ON_BrepEdge &rim = solid.m_E[cap.edges[j]];
-	    if (rim.Trim(0)->FaceIndexOf() == i || rim.Trim(1)->FaceIndexOf() == i)
-		wall = true;
-	}
-	if ((wall && surface->IsPlanar(nullptr, tol)) ||
-	    !boolean_surface_in_halfspace(surface, cap.plane.origin,
-		cap.plane.zaxis, wall ? tol : -tol))
-	    return false;
-    }
-    return true;
-}
-
-
-static bool
-boolean_join_circular_caps(ON_Brep &out, const ON_Brep &a, const ON_Brep &b,
-    double tol)
-{
-    for (int i = 0; i < a.m_F.Count(); ++i) {
-	const ON_BrepFace &left = a.m_F[i];
-	BooleanCircularCap first;
-	if (!boolean_circular_cap(left, first, tol))
-	    continue;
-	for (int j = 0; j < b.m_F.Count(); ++j) {
-	    const ON_BrepFace &right = b.m_F[j];
-	    BooleanCircularCap second;
-	    if (left.LoopCount() != right.LoopCount() ||
-		!boolean_circular_cap(right, second, tol) ||
-		(first.plane.zaxis + second.plane.zaxis).Length() *
-		    first.circles[0].Radius() > tol)
-		continue;
-
-	    bool match = true;
-	    for (int k = 0; k < left.LoopCount(); ++k) {
-		const ON_Arc &x = first.circles[k], &y = second.circles[k];
-		if (x.Center().DistanceTo(y.Center()) > tol ||
-		    fabs(x.Radius() - y.Radius()) > tol ||
-		    a.m_E[first.edges[k]].PointAtStart().DistanceTo(
-			b.m_E[second.edges[k]].PointAtStart()) > tol)
-		    match = false;
-	    }
-	    if (!match || !a.IsSolid() || !b.IsSolid() ||
-		!boolean_supporting_cap(a, left, first, tol) ||
-		!boolean_supporting_cap(b, right, second, tol))
-		continue;
-
-	    out.Append(a);
-	    out.Append(b);
-	    out.DeleteFace(out.m_F[a.m_F.Count() + j], false);
-	    out.DeleteFace(out.m_F[i], false);
-	    for (int k = 0; k < left.LoopCount(); ++k) {
-		ON_BrepEdge &x = out.m_E[first.edges[k]];
-		ON_BrepEdge &y = out.m_E[a.m_E.Count() + second.edges[k]];
-		if (x.TrimCount() != 1 || y.TrimCount() != 1 ||
-		    !combine_boolean_vertices(out, x.m_vi[0], y.m_vi[0], tol))
-		    return false;
-		// A closed edge has the same vertex at either end.  Use its
-		// tangent to carry the other trim's sense across the join.
-		ON_BrepTrim &peer = *y.Trim(0);
-		const bool reversed = x.TangentAt(x.Domain().Min()) *
-		    y.TangentAt(y.Domain().Min()) < 0.0;
-		const bool reverse_trim = peer.m_bRev3d != reversed;
-		if (!out.CombineCoincidentEdges(x, y) || peer.m_ei != x.m_edge_index)
-		    return false;
-		peer.m_bRev3d = reverse_trim;
-	    }
-	    return out.Compact();
-	}
-    }
-    return false;
-}
-
-
 static int
 evaluate_boolean(ON_Brep *evaluated_brep, const ON_Brep *brep1,
     const ON_Brep *brep2, op_type operation)
@@ -36036,9 +35912,11 @@ evaluate_boolean(ON_Brep *evaluated_brep, const ON_Brep *brep1,
 	bounds.Union(brep2_bbox);
 	const double tol = boolean_coordinate_roundoff_tolerance(bounds);
 	ON_Brep candidate;
+	double gap_limit = tol;
 	bool built = false;
 	if (operation == BOOLEAN_UNION) {
-	    built = boolean_join_circular_caps(candidate, *brep1, *brep2, tol);
+	    built = brep_boolean_join_caps(candidate, *brep1, *brep2, tol,
+		BOOLEAN_REFINED_TRIM_TOL, gap_limit);
 	} else if (face_count1 <= 2) {
 	    built = brep_boolean_clip_spheroid(candidate, *brep1, *brep2,
 		operation == BOOLEAN_INTERSECT, tol);
@@ -36048,7 +35926,7 @@ evaluate_boolean(ON_Brep *evaluated_brep, const ON_Brep *brep1,
 	if (built) {
 	    BooleanEvaluationScope trial(NULL);
 	    if (finalize_boolean_output(&candidate) == BREP_BOOLEAN_SUCCESS &&
-		boolean_maximum_trim_gap(candidate) <= tol) {
+		boolean_maximum_trim_gap(candidate) <= gap_limit) {
 		evaluated_brep->Append(candidate);
 		return BREP_BOOLEAN_SUCCESS;
 	    }
