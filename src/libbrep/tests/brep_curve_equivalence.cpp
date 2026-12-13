@@ -86,6 +86,33 @@ check_retraced_path_is_not_equivalent()
 }
 
 
+// A box around a diagonal stays wider than the coincidence tolerance
+// even after the maximum number of subdivisions. The curve itself is
+// straight, including when its parameter speed varies.
+static int
+check_oblique_chord()
+{
+    const ON_3dPoint end(CURVE_LENGTH, -CURVE_LENGTH, CURVE_LENGTH);
+    const ON_LineCurve chord(ON_3dPoint::Origin, end);
+    const ON_3dPoint middle = chord.PointAt(chord.Domain().Mid());
+    ON_3dPointArray points;
+    points.Append(end);
+    points.Append(middle);
+    points.Append(ON_3dPoint::Origin);
+    const ON_PolylineCurve segmented(points);
+
+    const double weight = 0.5;
+    ON_NurbsCurve rational(3, true, 3, 3);
+    if (!rational.SetCV(0, ON_3dPoint::Origin) ||
+	!rational.SetCV(1, ON_4dPoint(middle.x * weight, middle.y * weight,
+	    middle.z * weight, weight)) ||
+	!rational.SetCV(2, end) || !rational.MakeClampedUniformKnotVector())
+	return 1;
+    return check_equivalence("segmented oblique chord", &chord, &segmented, true, true) +
+	check_equivalence("rational oblique chord", &chord, &rational, false, true);
+}
+
+
 int
 main(int, char *argv[])
 {
@@ -118,6 +145,7 @@ main(int, char *argv[])
 	&nearby_reverse_line, true, true) +
 	check_equivalence("separate reverse line", &forward_line,
 	&separate_reverse_line, true, false) +
+	check_oblique_chord() +
 	check_curved_paths_are_not_equivalent() +
 	check_retraced_path_is_not_equivalent();
 }
