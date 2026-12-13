@@ -694,8 +694,8 @@ add_exact_corpus_test(m35 r1078 corner_crossing 6 65536)
 # the pocket floor produces a valid solid with 585 missing intervals.
 add_exact_corpus_test(m35 r413 thin_wall 20 65536 --ray-tolerance 0.000005)
 
-# The cutter in r914 crosses an outer edge of the wall.  Treating that
-# slot as an interior pocket leaves a cut without its matching edge.
+# The cutter in r914 crosses an outer edge of the wall.  The slot
+# floor and the cut on the adjacent face must agree at the edge.
 add_exact_corpus_test(m35 r914 edge_slot 12 65536 --ray-tolerance 0.000005)
 
 # A box cuts two slots through a narrow band of a spheroid.  Before
