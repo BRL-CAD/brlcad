@@ -9,11 +9,14 @@
 
 #include "common.h"
 
+#include <memory>
+
 #include "bu/app.h"
 #include "bu/log.h"
 
 #include "brep.h"
 #include "brep/boolean.h"
+#include "../brep_defines.h"
 
 
 static const double OUTER_MINIMUM = 0.0;
@@ -45,6 +48,34 @@ make_box(
 	ON_3dPoint(minimum_x, maximum_y, maximum_z)
     };
     return ON_BrepBox(corners);
+}
+
+
+// Rotation makes the axis-aligned boxes overlap in all three cases.
+// Only a positive gap should leave two separate shells in the union.
+static int
+check_oblique_gap(double gap, int expected_shells)
+{
+    const double side = OUTER_MAXIMUM - OUTER_MINIMUM;
+    const double angle = ON_PI / 6.0;
+    std::unique_ptr<ON_Brep> first(make_box(0, 0, 0, side, side, side));
+    std::unique_ptr<ON_Brep> second(make_box(0, 0, side + gap,
+	side, side, 2 * side + gap));
+    if (!first || !second ||
+	!first->Rotate(angle, ON_3dVector::YAxis, ON_3dPoint::Origin) ||
+	!second->Rotate(angle, ON_3dVector::YAxis, ON_3dPoint::Origin))
+	return 1;
+
+    ON_Brep result;
+    if (ON_Boolean(&result, first.get(), second.get(), BOOLEAN_UNION) !=
+	    BREP_BOOLEAN_SUCCESS || !result.IsValid() || !result.IsSolid() ||
+	result.LabelConnectedComponents() != expected_shells)
+    {
+	bu_log("Oblique box union with gap %g expected %d shells\n",
+	    gap, expected_shells);
+	return 1;
+    }
+    return 0;
 }
 
 
@@ -258,6 +289,9 @@ main(int, char *argv[])
 {
     bu_setprogname(argv[0]);
     int failures = check_nested_shared_face_union();
+    failures += check_oblique_gap(0.5 * INTERSECTION_TOL, 2);
+    failures += check_oblique_gap(0.0, 1);
+    failures += check_oblique_gap(-NESTED_MINIMUM, 1);
     failures += check_overlapping_shared_face_union();
     failures += check_multiple_shared_face_union();
     failures += check_cavity_fill_union();
