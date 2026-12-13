@@ -36,11 +36,11 @@ run_mged("in slab-outer.s rpp 0 10 12 22 0 10")
 run_mged("in slab-inner.s rpp 0 10 12.00045 22 0 10")
 run_mged("put thin-partition.r comb region yes tree {u {l main.s} {- {l slab-outer.s} {l slab-inner.s}}}")
 
-function(compare_partition output)
+function(compare_partition component output)
   execute_process(
     COMMAND "${BREP_CORPUS}"
       --database "${TEST_DB}"
-      --component thin-partition.r
+      --component "${component}"
       --output "${output}"
       --rays 4096
       --timeout-ms 30000
@@ -56,7 +56,7 @@ function(compare_partition output)
   endif()
 endfunction()
 
-compare_partition("${REPORT}")
+compare_partition(thin-partition.r "${REPORT}")
 file(READ "${REPORT}" REPORT_TEXT)
 # Exact agreement is a stronger outcome and can become possible as Boolean
 # topology improves.  Otherwise the valid solid must be retained with the
@@ -72,7 +72,8 @@ endif()
 # Set both ray tracers well below the slab thickness.  Require the override
 # to reach the child process and the two traces to agree on segment counts.
 set(TIGHT_REPORT "${TEST_DIR}/thin-tight.csv")
-compare_partition("${TIGHT_REPORT}" --ray-tolerance 0.000005)
+set(TIGHT_TOLERANCE 0.000005)
+compare_partition(thin-partition.r "${TIGHT_REPORT}" --ray-tolerance ${TIGHT_TOLERANCE})
 file(READ "${TIGHT_REPORT}" TIGHT_TEXT)
 if(NOT TIGHT_TEXT MATCHES "ray tolerance" OR
    NOT TIGHT_TEXT MATCHES ",pass,[0-9]+,([1-9][0-9]*),([1-9][0-9]*),0,0,0,0,0,")
@@ -80,4 +81,25 @@ if(NOT TIGHT_TEXT MATCHES "ray tolerance" OR
 endif()
 if(NOT CMAKE_MATCH_1 EQUAL CMAKE_MATCH_2)
   message(FATAL_ERROR "Thin partition counts differ at tight tolerance.\n${TIGHT_TEXT}")
+endif()
+
+# On this unit cube the same rays hit the same material at both settings.
+# Recomputing the sampling sphere from tolerance-padded bounds moves a
+# grazing ray across the edge, even though the two tracers still agree.
+run_mged("in cube.s rpp 0 1 0 1 0 1")
+run_mged("put cube.r comb region yes tree {l cube.s}")
+function(cube_segment_count result)
+  set(output "${TEST_DIR}/${result}.csv")
+  compare_partition(cube.r "${output}" --require-material-match ${ARGN})
+  file(READ "${output}" text)
+  if(NOT text MATCHES ",pass,[0-9]+,([1-9][0-9]*),")
+    message(FATAL_ERROR "Missing cube segment count.\n${text}")
+  endif()
+  set(${result} "${CMAKE_MATCH_1}" PARENT_SCOPE)
+endfunction()
+
+cube_segment_count(default_count)
+cube_segment_count(tight_count --ray-tolerance ${TIGHT_TOLERANCE})
+if(NOT default_count EQUAL tight_count)
+  message(FATAL_ERROR "Cube ray coverage changed from ${default_count} to ${tight_count}")
 endif()

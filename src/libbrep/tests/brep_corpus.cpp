@@ -194,7 +194,7 @@ usage(const char *program)
 	"Options:\n"
 	"  --output file.csv          report path (default brep_corpus.csv)\n"
 	"  --rays count               deterministic semantic rays per component\n"
-	"  --ray-tolerance mm         override both ray tracers' distance tolerance\n"
+	"  --ray-tolerance mm         override both ray tolerances, keep default rays\n"
 	"                             for diagnosis (default: use librt settings)\n"
 	"  --max-rays count           retry borderline endpoint percentiles up to\n"
 	"                             this many rays (default: no retry)\n"
@@ -790,7 +790,30 @@ prepared_bounds(point_t minimum, point_t maximum, struct rt_i *rtip)
 	VMIN(minimum, solid->st_min);
 	VMAX(maximum, solid->st_max);
     } RT_VISIT_ALL_SOLTABS_END;
-    return minimum[X] < MAX_FASTF;
+    return minimum[X] < MAX_FASTF && minimum[X] <= maximum[X] &&
+	minimum[Y] <= maximum[Y] && minimum[Z] <= maximum[Z];
+}
+
+
+// Prep can pad solid bounds by the tracing tolerance.  Keep the default
+// bounds for both the sampling sphere and the endpoint error threshold,
+// so changing the diagnostic tolerance replays exactly the same rays.
+static struct rt_i *
+prepare_comparison_object(struct db_i *dbip, const char *name,
+    double ray_tolerance, point_t minimum, point_t maximum)
+{
+    struct rt_i *rtip = prepare_object(dbip, name, 0.0);
+    if (!rtip)
+	return NULL;
+    if (!prepared_bounds(minimum, maximum, rtip)) {
+	rt_i_destroy(rtip);
+	return NULL;
+    }
+    if (!(ray_tolerance > 0.0))
+	return rtip;
+
+    rt_i_destroy(rtip);
+    return prepare_object(dbip, name, ray_tolerance);
 }
 
 
@@ -1176,8 +1199,9 @@ evaluate_component(const Options &options)
     }
 
     record_stage(options, "preparing source CSG for semantic comparison");
-    struct rt_i *source = prepare_object(dbip, options.component.c_str(),
-	options.ray_tolerance);
+    point_t common_min, common_max;
+    struct rt_i *source = prepare_comparison_object(dbip, options.component.c_str(),
+	options.ray_tolerance, common_min, common_max);
     if (!source) {
 	result.outcome = "semantic_unavailable";
 	result.detail = "source CSG is not raytraceable as a region hierarchy";
@@ -1206,8 +1230,9 @@ evaluate_component(const Options &options)
     }
     db_update_nref(candidate_db);
     record_stage(options, "preparing candidate B-Rep for semantic comparison");
-    struct rt_i *candidate = prepare_object(candidate_db, CANDIDATE_OBJECT,
-	options.ray_tolerance);
+    point_t candidate_min, candidate_max;
+    struct rt_i *candidate = prepare_comparison_object(candidate_db,
+	CANDIDATE_OBJECT, options.ray_tolerance, candidate_min, candidate_max);
     if (!candidate) {
 	result.outcome = "semantic_unavailable";
 	result.detail = "serialized candidate B-Rep is not raytraceable";
@@ -1219,30 +1244,25 @@ evaluate_component(const Options &options)
 	return result;
     }
 
-    point_t source_min;
-    point_t source_max;
-    double endpoint_tolerance = ENDPOINT_MODEL_TOLERANCE_SCALE * BN_TOL_DIST;
-    if (prepared_bounds(source_min, source_max, source)) {
-	const double model_diagonal = DIST_PNT_PNT(source_min, source_max);
+    const double model_diagonal = DIST_PNT_PNT(common_min, common_max);
+    double endpoint_tolerance = std::max(ENDPOINT_MODEL_TOLERANCE_SCALE *
+	BN_TOL_DIST, ENDPOINT_RELATIVE_TOLERANCE * model_diagonal);
+    if (result.conversion_info.fidelity == RT_BREP_CONVERSION_FIDELITY_APPROXIMATE &&
+	result.conversion_info.declared_relative_tolerance > 0.0 &&
+	std::isfinite(result.conversion_info.declared_relative_tolerance))
+    {
 	endpoint_tolerance = std::max(endpoint_tolerance,
-	    ENDPOINT_RELATIVE_TOLERANCE * model_diagonal);
-	if (result.conversion_info.fidelity ==
-		RT_BREP_CONVERSION_FIDELITY_APPROXIMATE &&
-	    result.conversion_info.declared_relative_tolerance > 0.0 &&
-	    std::isfinite(
-		result.conversion_info.declared_relative_tolerance))
-	{
-	    endpoint_tolerance = std::max(endpoint_tolerance,
-		result.conversion_info.declared_relative_tolerance *
-		model_diagonal);
-	}
+	    result.conversion_info.declared_relative_tolerance * model_diagonal);
     }
+
+    VMIN(common_min, candidate_min);
+    VMAX(common_max, candidate_max);
     struct rt_crofton_params parameters = {};
     parameters.n_rays = options.rays;
     const int64_t semantic_start = bu_gettime();
     record_stage(options, "comparing source and candidate semantics");
     int semantic_result = rt_crofton_compare(&result.comparison,
-	source, candidate, &parameters, 0, NULL, NULL);
+	source, candidate, &parameters, 0, common_min, common_max);
     int64_t comparison_end = bu_gettime();
     double last_comparison_ms = static_cast<double>(comparison_end -
 	semantic_start) / 1000.0;
@@ -1280,7 +1300,7 @@ evaluate_component(const Options &options)
 	    RT_CROFTON_COMPARISON_INIT;
 	const int64_t retry_start = bu_gettime();
 	const int retry_status = rt_crofton_compare(&retry_comparison, source,
-	    candidate, &parameters, 0, NULL, NULL);
+	    candidate, &parameters, 0, common_min, common_max);
 	comparison_end = bu_gettime();
 	last_comparison_ms = static_cast<double>(comparison_end - retry_start) /
 	    1000.0;
