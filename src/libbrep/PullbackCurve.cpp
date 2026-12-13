@@ -709,13 +709,18 @@ surface_GetBoundingBox(
 
 	for (int j=0; j<2; j++) {
 	    if (domSplits[1][j] != ON_Interval::EmptyInterval) {
-		if (dynamic_cast<ON_RevSurface * >(const_cast<ON_Surface *>(surf)) != NULL) {
-		    ON_NurbsSurface *bounded = surf->NurbsSurface(
-			scratch.nurbs_surface, 0.0, &domSplits[0][i],
-			&domSplits[1][j]);
-		    if (!bounded ||
-			    !bounded->GetBoundingBox(bbox, growcurrent))
-			return false;
+		if (const auto *rev = dynamic_cast<const ON_RevSurface *>(surf)) {
+		    // NurbsSurface ignores its subdomain arguments, and its
+		    // angular parameter need not match the revolution.  Trim
+		    // in the original parameters before bounding either side
+		    // of a seam.  Very short arcs may be too small to trim.
+		    ON_RevSurface patch(*rev);
+		    if (!patch.Trim(0, domSplits[0][i]) ||
+			    !patch.Trim(1, domSplits[1][j]) ||
+			    !patch.GetBoundingBox(bbox, growcurrent)) {
+			if (!rev->GetBoundingBox(bbox, growcurrent))
+			    return false;
+		    }
 		    growcurrent = true;
 		} else if (dynamic_cast<ON_NurbsSurface * >(const_cast<ON_Surface *>(surf)) != NULL) {
 		    *scratch.nurbs_surface = *dynamic_cast<ON_NurbsSurface * >(const_cast<ON_Surface *>(surf));
