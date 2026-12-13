@@ -10317,6 +10317,68 @@ close_one_certified_inner_loop_chain(
 }
 
 
+// Growing a chain can expose a joint with a chain that was already
+// considered. Join only mutually unique ends that agree to roundoff
+// both in the parameter rectangle and on the surface. Leave branches
+// and genuine gaps to the topology checks below.
+static bool
+link_one_coincident_pair(ON_ClassArray<LinkedCurve> &curves,
+    const ON_Surface *surface, double roundoff)
+{
+    if (!surface || curves.Count() < 2 || !(roundoff > 0.0))
+	return false;
+
+    std::vector<BooleanLinkedCurveEndpoint> ends;
+    for (int i = 0; i < curves.Count(); ++i) {
+	for (bool start : {false, true}) {
+	    BooleanLinkedCurveEndpoint end;
+	    if (boolean_linked_curve_endpoint(curves, i, start, end))
+		ends.push_back(end);
+	}
+    }
+
+    const auto unique_neighbor = [&](size_t i) {
+	size_t match = ends.size();
+	const ON_3dPoint &p = ends[i].m_parameter_point;
+	for (size_t j = 0; j < ends.size(); ++j) {
+	    const ON_3dPoint &q = ends[j].m_parameter_point;
+	    if (i == j || p.DistanceTo(q) > INTERSECTION_TOL ||
+		!loop_gap_is_surface_small(p, q, INTERSECTION_TOL,
+		    surface, INTERSECTION_TOL))
+		continue;
+	    if (match != ends.size())
+		return ends.size();
+	    match = j;
+	}
+	return match;
+    };
+
+    for (size_t i = 0; i < ends.size(); ++i) {
+	const size_t j = unique_neighbor(i);
+	if (j <= i || j == ends.size())
+	    continue;
+	const auto &a = ends[i];
+	const auto &b = ends[j];
+	if (a.m_curve_index == b.m_curve_index ||
+	    a.m_parameter_point.DistanceTo(b.m_parameter_point) >= ON_ZERO_TOLERANCE ||
+	    !loop_gap_is_surface_small(a.m_parameter_point, b.m_parameter_point,
+		ON_ZERO_TOLERANCE, surface, roundoff) || unique_neighbor(j) != i)
+	    continue;
+
+	LinkedCurve first(curves[a.m_curve_index]), second(curves[b.m_curve_index]);
+	if ((a.m_at_start && !first.Reverse()) || (!b.m_at_start && !second.Reverse()))
+	    continue;
+	first.Append(second);
+	if (!first.IsValid())
+	    continue;
+	curves[a.m_curve_index] = first;
+	curves[b.m_curve_index].Empty();
+	return true;
+    }
+    return false;
+}
+
+
 static ON_ClassArray<LinkedCurve>
 link_curves(
     const ON_ClassArray<SSICurve> &in,
@@ -10385,6 +10447,11 @@ link_curves(
 	    tmp[i].CloseNearZeroGap();
 	}
 
+    }
+
+    const double roundoff = boolean_coordinate_roundoff_tolerance(model_bounds);
+    while (link_one_coincident_pair(tmp, surface, roundoff)) {
+	// Each join removes one chain and can expose another junction.
     }
 
     while (link_one_certified_periodic_boundary_chain(tmp, face,

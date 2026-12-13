@@ -139,6 +139,52 @@ check_rectangular_through_cut()
 }
 
 
+// The shelf intersects a cylinder along two generators. Depending on
+// face order the far arc can arrive after both generators were visited.
+// Both orders must leave the same bore through the step and its base.
+static int
+check_stepped_bore()
+{
+    const double extent = 10.0;
+    const double radius = 2.0;
+    const double clearance = extent + radius;
+    const double floor_z = -extent + radius;
+    std::unique_ptr<ON_Brep> block(make_box(-extent, -extent, -extent,
+	extent, extent, extent));
+    std::unique_ptr<ON_Brep> notch(make_box(-clearance, -clearance, floor_z,
+	0.0, clearance, clearance));
+    // Put the cylinder seam inside a partial arc.
+    const double offset = extent + extent / 2.0;
+    const ON_Plane plane(ON_3dPoint(0.0, 0.0, offset),
+	ON_3dVector(1.0, -1.0, 0.0), ON_3dVector(-1.0, -1.0, 0.0));
+    const ON_Cylinder cylinder(ON_Circle(plane, radius), 2.0 * offset);
+    std::unique_ptr<ON_Brep> tool(ON_BrepCylinder(cylinder, true, true));
+    if (!block || !notch || !tool)
+	return 1;
+
+    const double side = 2.0 * radius;
+    const double base = (floor_z - extent) / 2.0;
+    // Splitting the riser and adding the cylinder each add one face.
+    const int added_faces = 2;
+    for (bool planar : {false, true}) {
+	ON_Brep step, result;
+	if (ON_Boolean(&step, block.get(), notch.get(), BOOLEAN_DIFF, NULL, planar)
+		!= BREP_BOOLEAN_SUCCESS ||
+	    ON_Boolean(&result, &step, tool.get(), BOOLEAN_DIFF) != BREP_BOOLEAN_SUCCESS ||
+	    !result.IsValid() || !result.IsSolid() || !result.IsValidTolerancesAndFlags() ||
+	    result.m_F.Count() != step.m_F.Count() + added_faces ||
+	    ON_BrepPointInside(ON_3dPoint(0.0, 0.0, base), &result) ||
+	    !ON_BrepPointInside(ON_3dPoint(-side, 0.0, base), &result) ||
+	    ON_BrepPointInside(ON_3dPoint(-side, 0.0, 0.0), &result) ||
+	    !ON_BrepPointInside(ON_3dPoint(side, 0.0, 0.0), &result)) {
+	    bu_log("Invalid stepped bore (planar partition %d)\n", planar);
+	    return 1;
+	}
+    }
+    return 0;
+}
+
+
 static int
 check_planar_holes()
 {
@@ -511,6 +557,7 @@ main(int, char *argv[])
     bu_setprogname(argv[0]);
     int failures = check_rectangular_through_cut();
     failures += check_planar_holes();
+    failures += check_stepped_bore();
     failures += check_coplanar_rectangular_through_cut();
     failures += check_cylindrical_through_cut();
     failures += check_rotated_cylindrical_through_cut();
