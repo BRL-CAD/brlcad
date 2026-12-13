@@ -27,6 +27,7 @@
 
 #include "common.h"
 
+#include <array>
 #include <atomic>
 #include <assert.h>
 #include <vector>
@@ -5680,7 +5681,8 @@ set_ssx_event_from_curves(
     ON_Curve *uvA,
     ON_Curve *uvB,
     const ON_Surface *surfA,
-    const ON_Surface *surfB)
+    const ON_Surface *surfB,
+    bool known_transverse = false)
 {
     int status = 0;
 
@@ -5696,9 +5698,9 @@ set_ssx_event_from_curves(
 
     // If the surfA and surfB normals of all points are
     // parallel, the intersection is considered tangent.
-    bool is_tangent = true;
+    bool is_tangent = !known_transverse;
     int count = std::min(event.m_curveA->SpanCount(), event.m_curveB->SpanCount());
-    for (int j = 0; j <= count; ++j) {
+    for (int j = 0; is_tangent && j <= count; ++j) {
 	ON_3dVector normalA, normalB;
 	ON_3dPoint pointA = event.m_curveA->PointAt((double)j / count);
 	ON_3dPoint pointB = event.m_curveB->PointAt((double)j / count);
@@ -5710,10 +5712,9 @@ set_ssx_event_from_curves(
 	    break;
 	}
     }
-    if (is_tangent) {
-	// For ssx_tangent events, the 3d curve direction may
-	// not agree with SurfaceNormalA x SurfaceNormalB
-	// (See opennurbs/opennurbs_x.h).
+    if (is_tangent || known_transverse) {
+	// Keep analytic sections oriented along normal B cross normal A,
+	// even where the generic angular test sees parallel normals.
 	ON_3dVector direction = event.m_curve3d->TangentAt(0);
 	ON_3dVector SurfaceNormalA = surfA->NormalAt(
 	    event.m_curveA->PointAtStart().x,
@@ -5729,10 +5730,8 @@ set_ssx_event_from_curves(
 		status = 1;
 	    }
 	}
-	event.m_type = ON_SSX_EVENT::ssx_tangent;
-    } else {
-	event.m_type = ON_SSX_EVENT::ssx_transverse;
     }
+    event.m_type = is_tangent ? ON_SSX_EVENT::ssx_tangent : ON_SSX_EVENT::ssx_transverse;
 
     return status;
 }
@@ -7747,10 +7746,11 @@ append_parallel_planar_spheroid_ssi_events_ordered(
 
 
 static bool
-append_parallel_planar_torus_ssi_events_ordered(
+append_planar_torus_ssi_events_ordered(
 	const ON_Surface *plane_surface, const ON_Surface *revolution_surface,
 	bool plane_is_surfaceA, ON_ClassArray<ON_SSX_EVENT> &events,
 	double isect_tol, double revolution_parameter_tolerance,
+	const ON_Interval *plane_udomain, const ON_Interval *plane_vdomain,
 	const ON_Interval *revolution_udomain,
 	const ON_Interval *revolution_vdomain);
 
@@ -7774,9 +7774,9 @@ append_planar_revolution_ssi_event(
 	append_parallel_planar_spheroid_ssi_events_ordered(surfA, surfB,
 	    true, events, isect_tol, isect_tolB, surfaceB_udomain,
 	    surfaceB_vdomain) ||
-	append_parallel_planar_torus_ssi_events_ordered(surfA, surfB, true,
-	    events, isect_tol, isect_tolB, surfaceB_udomain,
-	    surfaceB_vdomain) ||
+	append_planar_torus_ssi_events_ordered(surfA, surfB, true,
+	    events, isect_tol, isect_tolB, surfaceA_udomain, surfaceA_vdomain,
+	    surfaceB_udomain, surfaceB_vdomain) ||
 	append_axis_planar_revolution_ssi_events_ordered(surfA, surfB, true,
 	    events, isect_tol, isect_tolB, surfaceB_udomain,
 	    surfaceB_vdomain) ||
@@ -7789,9 +7789,9 @@ append_planar_revolution_ssi_event(
 	append_parallel_planar_spheroid_ssi_events_ordered(surfB, surfA,
 	    false, events, isect_tol, isect_tolA, surfaceA_udomain,
 	    surfaceA_vdomain) ||
-	append_parallel_planar_torus_ssi_events_ordered(surfB, surfA, false,
-	    events, isect_tol, isect_tolA, surfaceA_udomain,
-	    surfaceA_vdomain) ||
+	append_planar_torus_ssi_events_ordered(surfB, surfA, false,
+	    events, isect_tol, isect_tolA, surfaceB_udomain, surfaceB_vdomain,
+	    surfaceA_udomain, surfaceA_vdomain) ||
 	append_axis_planar_revolution_ssi_events_ordered(surfB, surfA, false,
 	    events, isect_tol, isect_tolA, surfaceA_udomain,
 	    surfaceA_vdomain);
@@ -9164,6 +9164,27 @@ join_parallel_revolution_cubic_segments(
 }
 
 
+// One closed section of a ring torus, split into two branches by
+// the meridian nearest the cutting plane.
+struct TorusOval {
+    ON_3dPoint center;
+    ON_3dVector radial;
+    ON_3dVector lateral;
+    double major;
+    double minor;
+    double distance;
+    double transverse;
+    double axial;
+    double tilt;
+    double depth = 0.0;
+    double half_sine;
+    double profile_start;
+    double profile_sign;
+    double rotation_start;
+    ON_2dPoint midpoint_turns;
+};
+
+
 struct ParallelPlanarTorusGeometry {
     const ON_Surface *plane_surface;
     const ON_Surface *revolution_surface;
@@ -9183,7 +9204,7 @@ struct ParallelPlanarTorusGeometry {
     ON_3dVector plane_direction;
     double plane_distance;
     double identity_tolerance;
-    double parameter_tolerance;
+    TorusOval oval;
 };
 
 
@@ -9202,10 +9223,116 @@ struct ParallelPlanarTorusCurveSegment {
 };
 
 
+// Write the plane as c*x + s*z = d in coordinates about the torus
+// axis, with c >= 0 and d >= 0. For profile angle a and radius rho,
+// c*(rho - x) = c*R - d + r*cos(a - tilt). A single oval occurs
+// when this factor changes sign and c*(rho + x) stays positive.
+// Substituting sin((a - tilt)/2) = half_sine * sin(t) makes the
+// first factor depth*cos(t)^2. This avoids a singular derivative
+// and loss of precision at both ends of a shallow cut.
 static bool
-parallel_planar_torus_sample(const ParallelPlanarTorusGeometry &geometry,
-	int branch, double profile_parameter,
-	ParallelPlanarTorusSample &sample)
+prepare_torus_oval(ParallelPlanarTorusGeometry &g, const ON_Arc &profile,
+    double major, std::array<std::vector<double>, 2> &branches)
+{
+    // The inverse angular map below requires a linear angle parameter.
+    if (!ON_ArcCurve::Cast(g.profile))
+	return false;
+    TorusOval &oval = g.oval;
+    oval.major = major;
+    oval.minor = profile.Radius();
+    oval.center = profile.Center() - major * g.radial_direction;
+    oval.distance = -g.plane.DistanceTo(oval.center);
+    ON_3dVector normal = g.plane_normal;
+    if (oval.distance < 0.0) {
+	oval.distance = -oval.distance;
+	normal = -normal;
+    }
+    oval.axial = ON_DotProduct(normal, g.axis_direction);
+    oval.radial = normal - oval.axial * g.axis_direction;
+    oval.transverse = oval.radial.Length();
+    const double projected_radius = oval.transverse * major;
+    oval.depth = projected_radius + oval.minor - oval.distance;
+    if (!oval.radial.Unitize() || !(oval.depth > g.identity_tolerance) ||
+	oval.depth >= 2.0 * oval.minor - g.identity_tolerance ||
+	projected_radius + oval.distance - oval.minor <= g.identity_tolerance)
+	return false;
+
+    oval.lateral = ON_CrossProduct(g.axis_direction, oval.radial);
+    oval.tilt = std::atan2(oval.axial, oval.transverse);
+    oval.half_sine = std::sqrt(oval.depth / (2.0 * oval.minor));
+    const ON_3dVector start = g.profile->PointAtStart() - profile.Center();
+    oval.profile_start = std::atan2(ON_DotProduct(start, g.axis_direction),
+	ON_DotProduct(start, g.radial_direction));
+    const ON_3dVector tangent = std::cos(oval.profile_start) * g.axis_direction -
+	std::sin(oval.profile_start) * g.radial_direction;
+    oval.profile_sign = ON_DotProduct(tangent,
+	g.profile->TangentAt(g.profile->Domain().Min())) > 0.0 ? 1.0 : -1.0;
+    oval.rotation_start = std::atan2(ON_DotProduct(oval.radial, g.azimuthal_direction),
+	ON_DotProduct(oval.radial, g.radial_direction)) - g.angle_domain.Min();
+
+    // Split at both periodic seams. The rotation seam is a meridian
+    // circle, so substituting its radial direction in the plane
+    // equation gives at most two additional profile angles.
+    const double half_pi = 0.5 * ON_PI;
+    const auto split = [&](std::vector<double> &spans, double angle) {
+	const double delta = std::remainder(angle - oval.tilt, 2.0 * ON_PI);
+	const double sine = std::sin(0.5 * delta) / oval.half_sine;
+	if (std::fabs(sine) >= 1.0 - ON_EPSILON)
+	    return;
+	const double t = std::asin(sine);
+	for (double existing : spans) {
+	    if (ON_NearZero(t - existing))
+		return;
+	}
+	spans.push_back(t);
+    };
+    branches[0] = {-half_pi, half_pi};
+    split(branches[0], oval.profile_start);
+    branches[1] = branches[0];
+    const double side = -std::sin(oval.rotation_start);
+    const double projection = oval.transverse * std::cos(oval.rotation_start);
+    const double amplitude = oval.minor * std::hypot(projection, oval.axial);
+    const double offset = oval.distance - major * projection;
+    if (!ON_NearZero(side) && amplitude > g.identity_tolerance && std::fabs(offset) <= amplitude) {
+	auto &spans = branches[side > 0.0 ? 0 : 1];
+	const double phase = std::atan2(oval.axial, projection);
+	const double angle = std::acos(offset / amplitude);
+	split(spans, phase + angle);
+	split(spans, phase - angle);
+    }
+    for (auto &spans : branches)
+	std::sort(spans.begin(), spans.end());
+    return true;
+}
+
+
+static ON_2dPoint
+torus_oval_point(const ParallelPlanarTorusGeometry &g, int branch,
+    double t, ON_3dPoint &model)
+{
+    const TorusOval &oval = g.oval;
+    const double angle = oval.tilt + 2.0 * std::asin(oval.half_sine * std::sin(t));
+    const double z = oval.minor * std::sin(angle);
+    const double radius = oval.major + oval.minor * std::cos(angle);
+    const double x = (oval.distance - z * oval.axial) / oval.transverse;
+    const double height = std::cos(t) *
+	std::sqrt(oval.depth * (radius + x) / oval.transverse);
+    const double y = branch == 0 ? height : -height;
+    model = oval.center + x * oval.radial + y * oval.lateral + z * g.axis_direction;
+
+    // Keep the angles continuous across each span. Its midpoint
+    // determines which side of a seam each endpoint belongs to.
+    ON_2dPoint turns;
+    turns[g.profile_direction] = oval.profile_sign * (angle - oval.profile_start) / (2.0 * ON_PI);
+    turns[g.rotation_direction] = (oval.rotation_start + std::atan2(y, x)) / (2.0 * ON_PI);
+    return turns;
+}
+
+
+static bool
+torus_profile_point(const ParallelPlanarTorusGeometry &geometry,
+    int branch, double profile_parameter, ON_3dPoint &model_point,
+    ON_2dPoint &revolution_parameter)
 {
     const ON_3dPoint profile_point = geometry.profile->PointAt(
 	profile_parameter);
@@ -9234,7 +9361,7 @@ parallel_planar_torus_sample(const ParallelPlanarTorusGeometry &geometry,
     const ON_3dPoint axis_point = geometry.revolution->m_axis.from +
 	axis_coordinate * geometry.axis_direction;
     const double height = std::sqrt(squared_height);
-    const ON_3dPoint model_point = axis_point -
+    model_point = axis_point -
 	geometry.plane_distance * geometry.plane_normal +
 	(branch == 0 ? height : -height) * geometry.plane_direction;
     ON_3dVector model_radial = model_point - axis_point;
@@ -9250,7 +9377,6 @@ parallel_planar_torus_sample(const ParallelPlanarTorusGeometry &geometry,
 	angle -= 2.0 * ON_PI;
     const double rotation_parameter = geometry.revolution->m_t.ParameterAt(
 	geometry.angle_domain.NormalizedParameterAt(angle));
-    ON_2dPoint revolution_parameter;
     if (geometry.rotation_direction == 0) {
 	revolution_parameter = ON_2dPoint(rotation_parameter,
 	    profile_parameter);
@@ -9258,8 +9384,34 @@ parallel_planar_torus_sample(const ParallelPlanarTorusGeometry &geometry,
 	revolution_parameter = ON_2dPoint(profile_parameter,
 	    rotation_parameter);
     }
+    return std::isfinite(rotation_parameter);
+}
+
+
+static bool
+parallel_planar_torus_sample(const ParallelPlanarTorusGeometry &geometry,
+	int branch, double parameter,
+	ParallelPlanarTorusSample &sample)
+{
+    ON_3dPoint model_point;
+    ON_2dPoint revolution_parameter;
+    if (geometry.oval.depth > 0.0) {
+	const ON_2dPoint turns = torus_oval_point(geometry, branch, parameter, model_point);
+	if (!turns.IsValid())
+	    return false;
+	for (int dir = 0; dir < 2; ++dir) {
+	    const double t = turns[dir] - std::floor(geometry.oval.midpoint_turns[dir]);
+	    if (t < -ON_ZERO_TOLERANCE || t > 1.0 + ON_ZERO_TOLERANCE)
+		return false;
+	    revolution_parameter[dir] = geometry.full_domains[dir].ParameterAt(
+		std::max(0.0, std::min(1.0, t)));
+	}
+    } else if (!torus_profile_point(geometry, branch, parameter,
+	    model_point, revolution_parameter)) {
+	return false;
+    }
     ON_2dPoint plane_parameter;
-    if (!std::isfinite(rotation_parameter) ||
+    if (!model_point.IsValid() ||
 	!revolution_parameter.IsValid() ||
 	!geometry.plane_mapping.ParametersAt(model_point, plane_parameter))
     {
@@ -9279,7 +9431,7 @@ parallel_planar_torus_sample(const ParallelPlanarTorusGeometry &geometry,
 	return false;
     }
 
-    sample.parameter = profile_parameter;
+    sample.parameter = parameter;
     sample.model_point = model_point;
     sample.plane_parameter = plane_parameter;
     sample.revolution_parameter = revolution_parameter;
@@ -9461,17 +9613,52 @@ join_parallel_planar_torus_cubic_segments(
 }
 
 
-/* A plane parallel to a ring torus axis cuts the torus in two closed
- * quartic-like branches.  General SSI can incorrectly retrace one half of a
- * branch when the planar patch clips a very short section near the inner
- * radius.  Parameterize each branch by the torus profile instead.  Splitting
- * at the exact profile spans preserves the shared inner/outer turning points
- * needed by Boolean loop assembly. */
+// A plane parallel to the axis and inside the inner radius gives two
+// closed sections. Use the exact profile spans to preserve their turns.
 static bool
-append_parallel_planar_torus_ssi_events_ordered(
+torus_profile_spans(const ParallelPlanarTorusGeometry &geometry,
+    const ON_Interval &profile_domain, std::vector<double> &span_parameters)
+{
+    // The two-branch parameterization does not split rotation seams.
+    const double rotation_period =
+	geometry.full_domains[geometry.rotation_direction].Length();
+    for (int branch = 0; branch < 2; ++branch) {
+	double minimum_rotation = DBL_MAX;
+	double maximum_rotation = -DBL_MAX;
+	for (int sample_index = 0; sample_index <= 128; ++sample_index) {
+	    ParallelPlanarTorusSample sample;
+	    if (!parallel_planar_torus_sample(geometry, branch,
+		    profile_domain.ParameterAt((double)sample_index / 128.0),
+		    sample))
+	    {
+		return false;
+	    }
+	    const double rotation =
+		sample.revolution_parameter[geometry.rotation_direction];
+	    minimum_rotation = std::min(minimum_rotation, rotation);
+	    maximum_rotation = std::max(maximum_rotation, rotation);
+	}
+	if (!(rotation_period > ON_ZERO_TOLERANCE) ||
+	    maximum_rotation - minimum_rotation > 0.5 * rotation_period)
+	{
+	    return false;
+	}
+    }
+
+    const int span_count = geometry.profile->SpanCount();
+    if (span_count <= 0)
+	return false;
+    span_parameters.resize(span_count + 1);
+    return geometry.profile->GetSpanVector(span_parameters.data());
+}
+
+
+static bool
+append_planar_torus_ssi_events_ordered(
 	const ON_Surface *plane_surface, const ON_Surface *revolution_surface,
 	bool plane_is_surfaceA, ON_ClassArray<ON_SSX_EVENT> &events,
 	double isect_tol, double revolution_parameter_tolerance,
+	const ON_Interval *plane_udomain, const ON_Interval *plane_vdomain,
 	const ON_Interval *revolution_udomain,
 	const ON_Interval *revolution_vdomain)
 {
@@ -9540,7 +9727,6 @@ append_parallel_planar_torus_ssi_events_ordered(
     geometry.identity_tolerance = std::min(isect_tol,
 	std::max(ON_ZERO_TOLERANCE,
 	    1024.0 * ON_EPSILON * coordinate_scale));
-    geometry.parameter_tolerance = revolution_parameter_tolerance;
     geometry.plane_normal = geometry.plane.Normal();
     if (!geometry.plane_normal.Unitize() ||
 	!revolution_meridian_frame(*geometry.revolution,
@@ -9575,8 +9761,6 @@ append_parallel_planar_torus_ssi_events_ordered(
     }
     profile_normal = profile_arc.plane.Normal();
     if (!profile_normal.Unitize() ||
-	std::fabs(ON_DotProduct(geometry.axis_direction,
-	    geometry.plane_normal)) > angular_tolerance ||
 	ON_CrossProduct(profile_normal,
 	    geometry.azimuthal_direction).Length() > angular_tolerance)
     {
@@ -9599,10 +9783,7 @@ append_parallel_planar_torus_ssi_events_ordered(
 	geometry.revolution->m_axis.from);
     if (!std::isfinite(major_radius) ||
 	center_off_meridian > geometry.identity_tolerance ||
-	!(minimum_radius > geometry.identity_tolerance) ||
-	std::fabs(geometry.plane_distance) <= geometry.identity_tolerance ||
-	std::fabs(geometry.plane_distance) >= minimum_radius -
-	    geometry.identity_tolerance)
+	!(minimum_radius > geometry.identity_tolerance))
     {
 	return false;
     }
@@ -9617,46 +9798,30 @@ append_parallel_planar_torus_ssi_events_ordered(
 	return false;
     }
 
-    /* A parameter branch crossing the revolution seam must be split at the
-	 * exact crossing.  Leave that uncommon case to general SSI for now rather
-	 * than handing clipping an out-of-domain parameter curve. */
-    const double rotation_period =
-	geometry.full_domains[geometry.rotation_direction].Length();
-    for (int branch = 0; branch < 2; ++branch) {
-	double minimum_rotation = DBL_MAX;
-	double maximum_rotation = -DBL_MAX;
-	for (int sample_index = 0; sample_index <= 128; ++sample_index) {
-	    ParallelPlanarTorusSample sample;
-	    if (!parallel_planar_torus_sample(geometry, branch,
-		    profile_domain.ParameterAt((double)sample_index / 128.0),
-		    sample))
-	    {
-		return false;
-	    }
-	    const double rotation =
-		sample.revolution_parameter[geometry.rotation_direction];
-	    minimum_rotation = std::min(minimum_rotation, rotation);
-	    maximum_rotation = std::max(maximum_rotation, rotation);
-	}
-	if (!(rotation_period > ON_ZERO_TOLERANCE) ||
-	    maximum_rotation - minimum_rotation > 0.5 * rotation_period)
-	{
+    std::array<std::vector<double>, 2> branches;
+    if (std::fabs(ON_DotProduct(geometry.axis_direction,
+	    geometry.plane_normal)) <= angular_tolerance &&
+	std::fabs(geometry.plane_distance) > geometry.identity_tolerance &&
+	std::fabs(geometry.plane_distance) < minimum_radius - geometry.identity_tolerance)
+    {
+	if (!torus_profile_spans(geometry, profile_domain, branches[0]))
 	    return false;
-	}
+	branches[1] = branches[0];
+    } else if (!prepare_torus_oval(geometry, profile_arc, major_radius, branches)) {
+	return false;
     }
-
-    const int span_count = geometry.profile->SpanCount();
-    if (span_count <= 0)
-	return false;
-    std::vector<double> span_parameters(span_count + 1, 0.0);
-    if (!geometry.profile->GetSpanVector(span_parameters.data()))
-	return false;
 
     ON_ClassArray<ON_SSX_EVENT> generated_events;
     for (int branch = 0; branch < 2; ++branch) {
-	for (int span_index = 0; span_index < span_count; ++span_index) {
+	const auto &span_parameters = branches[branch];
+	for (size_t span_index = 0; span_index + 1 < span_parameters.size(); ++span_index) {
 	    const ON_Interval span_domain(span_parameters[span_index],
 		span_parameters[span_index + 1]);
+	    if (geometry.oval.depth > 0.0) {
+		ON_3dPoint middle;
+		geometry.oval.midpoint_turns = torus_oval_point(geometry,
+		    branch, span_domain.Mid(), middle);
+	    }
 	    ParallelPlanarTorusSample first;
 	    ParallelPlanarTorusSample second;
 	    if (!span_domain.IsIncreasing() ||
@@ -9687,14 +9852,30 @@ append_parallel_planar_torus_ssi_events_ordered(
 		return false;
 	    }
 
+	    // A narrow planar patch may carry only short arcs of the oval.
+	    // Defer those to the bounded solver before publishing any span.
+	    if (geometry.oval.depth > 0.0) {
+		const ON_Interval &u = plane_udomain ? *plane_udomain :
+		    geometry.plane_mapping.m_u_domain;
+		const ON_Interval &v = plane_vdomain ? *plane_vdomain :
+		    geometry.plane_mapping.m_v_domain;
+		const ON_BoundingBox box = plane_curve->BoundingBox();
+		if (!box.IsValid() || !u.Includes(box.m_min.x) || !u.Includes(box.m_max.x) ||
+		    !v.Includes(box.m_min.y) || !v.Includes(box.m_max.y))
+		    return false;
+	    }
+
 	    ON_SSX_EVENT event;
 	    ON_Curve *curveA = plane_is_surfaceA ? plane_curve.release() :
 		revolution_curve.release();
 	    ON_Curve *curveB = plane_is_surfaceA ?
 		revolution_curve.release() : plane_curve.release();
-	    set_ssx_event_from_curves(event, model_curve.release(), curveA,
+	    // The two disjoint profiles and the single oval both exclude
+	    // the limiting planes where a section becomes tangent.
+	    if (set_ssx_event_from_curves(event, model_curve.release(), curveA,
 		curveB, plane_is_surfaceA ? plane_surface : revolution_surface,
-		plane_is_surfaceA ? revolution_surface : plane_surface);
+		plane_is_surfaceA ? revolution_surface : plane_surface, true))
+		return false;
 	    generated_events.Append(event);
 	    event.m_curve3d = NULL;
 	    event.m_curveA = NULL;
@@ -9711,7 +9892,7 @@ append_parallel_planar_torus_ssi_events_ordered(
 	generated_events[event_index].m_curveB = NULL;
     }
     if (DEBUG_BREP_INTERSECT) {
-	bu_log("parallel-plane torus SSI generated %d profile-span events\n",
+	bu_log("plane-torus SSI generated %d span events\n",
 	    generated_events.Count());
     }
     return generated_events.Count() > 0;

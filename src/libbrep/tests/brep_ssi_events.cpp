@@ -931,20 +931,11 @@ check_narrow_planar_section(double offset, const ON_Interval &heights, int expec
 
 
 static int
-check_parallel_planar_torus_events()
+check_planar_torus_events(const ON_RevSurface &torus, ON_3dVector plane_normal,
+    double plane_offset, int expected_event_count)
 {
-    static const double major_radius = 0.5;
-    static const double minor_radius = 0.01;
-    static const double plane_offset = 0.0072;
-    ON_Torus torus(ON_Plane(ON_3dPoint::Origin, ON_3dVector::ZAxis),
-	major_radius, minor_radius);
-    std::unique_ptr<ON_RevSurface> revolution(torus.RevSurfaceForm());
-    ON_3dVector plane_normal(1.0, -1.0, 0.0);
-    if (!revolution || !revolution->IsValid() ||
-	!plane_normal.Unitize())
-    {
+    if (!plane_normal.Unitize())
 	return 1;
-    }
 
     const ON_3dPoint plane_origin = ON_3dPoint::Origin +
 	plane_offset * plane_normal;
@@ -957,15 +948,11 @@ check_parallel_planar_torus_events()
 	return 1;
     }
 
-    const int expected_event_count = 2 * revolution->m_curve->SpanCount();
+    const ON_Surface *surfaces[] = {&plane_surface, &torus};
     int failures = 0;
     for (int reverse_order = 0; reverse_order < 2; ++reverse_order) {
-	const ON_Surface *surfaceA = reverse_order ?
-	    static_cast<const ON_Surface *>(revolution.get()) :
-	    static_cast<const ON_Surface *>(&plane_surface);
-	const ON_Surface *surfaceB = reverse_order ?
-	    static_cast<const ON_Surface *>(&plane_surface) :
-	    static_cast<const ON_Surface *>(revolution.get());
+	const ON_Surface *surfaceA = surfaces[reverse_order];
+	const ON_Surface *surfaceB = surfaces[1 - reverse_order];
 	ON_ClassArray<ON_SSX_EVENT> events;
 	const int result = ON_Intersect(surfaceA, surfaceB, events,
 	    SSI_INTERSECTION_TOLERANCE, SSI_OVERLAP_TOLERANCE,
@@ -973,7 +960,7 @@ check_parallel_planar_torus_events()
 	if (result != expected_event_count ||
 	    events.Count() != expected_event_count)
 	{
-	    bu_log("parallel planar-torus SSI returned %d events instead of "
+	    bu_log("plane-torus SSI returned %d events instead of "
 		"%d in order %d\n", result, expected_event_count,
 		reverse_order);
 	    failures++;
@@ -983,15 +970,27 @@ check_parallel_planar_torus_events()
 	for (int event_index = 0; event_index < events.Count(); ++event_index) {
 	    const ON_SSX_EVENT &event = events[event_index];
 	    if (event.m_type != ON_SSX_EVENT::ssx_transverse ||
-		!valid_ssi_curve("parallel planar-torus 3D", event.m_curve3d) ||
-		!valid_ssi_curve("parallel planar-torus surface A",
+		!valid_ssi_curve("plane-torus 3D", event.m_curve3d) ||
+		!valid_ssi_curve("plane-torus surface A",
 		    event.m_curveA) ||
-		!valid_ssi_curve("parallel planar-torus surface B",
+		!valid_ssi_curve("plane-torus surface B",
 		    event.m_curveB) ||
 		!coherent_ssi_event(event, surfaceA, surfaceB))
 	    {
+		bu_log("Invalid plane-torus section %d (type %d) in order %d\n",
+		    event_index, static_cast<int>(event.m_type), reverse_order);
 		failures++;
 		continue;
+	    }
+
+	    const ON_3dPoint a = event.m_curveA->PointAtStart();
+	    const ON_3dPoint b = event.m_curveB->PointAtStart();
+	    const ON_3dVector direction = ON_CrossProduct(
+		surfaceB->NormalAt(b.x, b.y), surfaceA->NormalAt(a.x, a.y));
+	    const ON_Curve &model = *event.m_curve3d;
+	    if (ON_DotProduct(direction, model.TangentAt(model.Domain().Min())) <= 0.0) {
+		bu_log("Reversed plane-torus section %d in order %d\n", event_index, reverse_order);
+		failures++;
 	    }
 
 	    const ON_3dPoint endpoints[2] = {
@@ -1027,7 +1026,7 @@ check_parallel_planar_torus_events()
 		    }
 		}
 		if (match_count != 1) {
-		    bu_log("parallel planar-torus SSI endpoint has %d peers "
+		    bu_log("plane-torus SSI endpoint has %d peers "
 			"instead of one in order %d\n", match_count,
 			reverse_order);
 		    failures++;
@@ -1035,6 +1034,35 @@ check_parallel_planar_torus_events()
 	    }
 	}
     }
+    return failures;
+}
+
+
+static int
+check_torus_sections()
+{
+    const ON_Plane frame(ON_3dPoint::Origin, ON_3dVector::ZAxis);
+    const ON_Torus ring(frame, 0.5, 0.01);
+    std::unique_ptr<ON_RevSurface> torus(ring.RevSurfaceForm());
+    if (!torus || !torus->IsValid())
+	return 1;
+    int failures = check_planar_torus_events(*torus, ON_3dVector(1.0, -1.0, 0.0),
+	0.0072, 2 * torus->m_curve->SpanCount());
+
+    // A shallow oval crosses the profile seam once on each half.
+    // Moving it off the meridian adds two rotation seam parameters.
+    const double major = 210.0;
+    const double minor = 16.0;
+    const double offset = major + minor - 0.00064;
+    const ON_Torus outer(frame, major, minor);
+    torus.reset(outer.RevSurfaceForm());
+    if (!torus || !torus->IsValid())
+	return failures + 1;
+    failures += check_planar_torus_events(*torus, ON_3dVector::XAxis, offset, 4);
+    if (!torus->Transpose())
+	return failures + 1;
+    failures += check_planar_torus_events(*torus,
+	ON_3dVector(-1.0, -0.001, -0.00001), -offset, 6);
     return failures;
 }
 
@@ -1980,7 +2008,7 @@ main(int, char *argv[])
 	check_planar_oblique_tapered_ruled_events() +
 	check_planar_revolution_events() +
 	check_planar_elliptical_revolution_events() +
-	check_parallel_planar_torus_events() +
+	check_torus_sections() +
 	// The first strip covers the upper tube.  Moving close to the
 	// outer radius puts both branches in the same narrow UV band.
 	check_narrow_planar_section(381.0, ON_Interval(40.0, 96.0), 1) +

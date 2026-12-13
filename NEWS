@@ -13,6 +13,7 @@ changes made.  See document footer for additional details.
 --- 202X-XX-XX  Release 7.48.0                                     ---
 ----------------------------------------------------------------------
 
+* preserved shallow planar cuts through B-Rep tori - Cliff Yapp
 * fixed B-Rep cuts crossing multiple holes in a face - Cliff Yapp
 * fixed B-Rep sphere seams grazing cylindrical cuts - Cliff Yapp
 * separated close B-Rep cuts on parallel extrusions - Cliff Yapp
