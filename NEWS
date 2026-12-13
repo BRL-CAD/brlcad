@@ -13,6 +13,7 @@ changes made.  See document footer for additional details.
 --- 202X-XX-XX  Release 7.48.0                                     ---
 ----------------------------------------------------------------------
 
+* recovered B-Rep intersections across narrow planar faces - Cliff Yapp
 * fixed folded meshes on curved B-Rep caps - Cliff Yapp
 * fixed excessive B-Rep subdivision near dense trims - Cliff Yapp
 * preserved shallow overlaps in B-Rep unions at oblique caps - Cliff Yapp
