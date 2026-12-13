@@ -8887,15 +8887,15 @@ normalize_parallel_revolution_parameters(
 }
 
 
-struct ParallelRevolutionCurveSegment {
+struct SectionCurveSegment {
     std::unique_ptr<ON_Curve> model_curve;
-    std::unique_ptr<ON_Curve> spheroid_curve;
-    std::unique_ptr<ON_Curve> profile_curve;
+    std::unique_ptr<ON_Curve> first_curve;
+    std::unique_ptr<ON_Curve> second_curve;
 };
 
 
 static ON_Curve *
-parallel_revolution_cubic_curve(const ON_3dPoint &first,
+section_cubic_curve(const ON_3dPoint &first,
 	const ON_3dPoint &one_third, const ON_3dPoint &two_thirds,
 	const ON_3dPoint &second, const ON_Interval &domain, int dimension)
 {
@@ -8939,7 +8939,7 @@ append_parallel_revolution_cubic_segments(
 	double boundary_parameter, const ParallelRevolutionSample &first,
 	const ParallelRevolutionSample &second, double tolerance, int depth,
 	size_t &segment_count,
-	std::vector<ParallelRevolutionCurveSegment> &segments)
+	std::vector<SectionCurveSegment> &segments)
 {
     static const int maximum_depth = 18;
     static const size_t maximum_segment_count = 4096;
@@ -8997,19 +8997,19 @@ append_parallel_revolution_cubic_segments(
     const ON_3dPoint second_profile(second.profile_parameter.x,
 	second.profile_parameter.y, 0.0);
 
-    ParallelRevolutionCurveSegment candidate;
-    candidate.model_curve.reset(parallel_revolution_cubic_curve(
+    SectionCurveSegment candidate;
+    candidate.model_curve.reset(section_cubic_curve(
 	first.model_point, one_third.model_point, two_thirds.model_point,
 	second.model_point, domain, 3));
-    candidate.spheroid_curve.reset(parallel_revolution_cubic_curve(
+    candidate.first_curve.reset(section_cubic_curve(
 	first_spheroid, one_third_spheroid, two_thirds_spheroid,
 	second_spheroid, domain, 2));
-    candidate.profile_curve.reset(parallel_revolution_cubic_curve(
+    candidate.second_curve.reset(section_cubic_curve(
 	first_profile, one_third_profile, two_thirds_profile,
 	second_profile, domain, 2));
 
-    bool accepted = candidate.model_curve && candidate.spheroid_curve &&
-	candidate.profile_curve;
+    bool accepted = candidate.model_curve && candidate.first_curve &&
+	candidate.second_curve;
     static const double validation_fractions[9] = {
 	0.0625, 0.125, 0.25, 0.375, 0.5,
 	0.625, 0.75, 0.875, 0.9375
@@ -9021,9 +9021,9 @@ append_parallel_revolution_cubic_segments(
 	    const ON_3dPoint candidate_model =
 		candidate.model_curve->PointAt(parameter);
 	    const ON_3dPoint candidate_spheroid =
-		candidate.spheroid_curve->PointAt(parameter);
+		candidate.first_curve->PointAt(parameter);
 	    const ON_3dPoint candidate_profile =
-		candidate.profile_curve->PointAt(parameter);
+		candidate.second_curve->PointAt(parameter);
 	    ParallelRevolutionSample exact;
 	    if (!candidate_model.IsValid() || !candidate_spheroid.IsValid() ||
 		!candidate_profile.IsValid() ||
@@ -9090,60 +9090,39 @@ append_parallel_revolution_cubic_segments(
 }
 
 
+// Join the same spans on all three curves. A reparameterization
+// of just one curve would move a clipping point off the section.
 static bool
-join_parallel_revolution_cubic_segments(
-	std::vector<ParallelRevolutionCurveSegment> &segments,
-	std::unique_ptr<ON_Curve> &model_curve,
-	std::unique_ptr<ON_Curve> &spheroid_curve,
-	std::unique_ptr<ON_Curve> &profile_curve)
+join_section_segments(std::vector<SectionCurveSegment> &segments,
+    std::unique_ptr<ON_Curve> &model, std::unique_ptr<ON_Curve> &first,
+    std::unique_ptr<ON_Curve> &second)
 {
     if (segments.empty())
 	return false;
-    if (segments.size() == 1) {
-	model_curve = std::move(segments[0].model_curve);
-	spheroid_curve = std::move(segments[0].spheroid_curve);
-	profile_curve = std::move(segments[0].profile_curve);
-	return model_curve && spheroid_curve && profile_curve;
-    }
-
-    std::unique_ptr<ON_PolyCurve> model_polycurve(new ON_PolyCurve());
-    std::unique_ptr<ON_PolyCurve> spheroid_polycurve(new ON_PolyCurve());
-    std::unique_ptr<ON_PolyCurve> profile_polycurve(new ON_PolyCurve());
-    model_polycurve->Reserve(static_cast<int>(segments.size()));
-    spheroid_polycurve->Reserve(static_cast<int>(segments.size()));
-    profile_polycurve->Reserve(static_cast<int>(segments.size()));
-    for (ParallelRevolutionCurveSegment &segment : segments) {
-	if (!model_polycurve->Append(segment.model_curve.release()) ||
-	    !spheroid_polycurve->Append(segment.spheroid_curve.release()) ||
-	    !profile_polycurve->Append(segment.profile_curve.release()))
-	{
-	    return false;
+    const auto join = [&](std::unique_ptr<ON_Curve> SectionCurveSegment::*member,
+	    std::unique_ptr<ON_Curve> &result) {
+	if (segments.size() == 1) {
+	    result = std::move(segments.front().*member);
+	    return result != nullptr;
 	}
-    }
-    if (!model_polycurve->IsValid() || !spheroid_polycurve->IsValid() ||
-	!profile_polycurve->IsValid())
-    {
-	return false;
-    }
-    std::unique_ptr<ON_NurbsCurve> joined_model(ON_NurbsCurve::New());
-    std::unique_ptr<ON_NurbsCurve> joined_spheroid(ON_NurbsCurve::New());
-    std::unique_ptr<ON_NurbsCurve> joined_profile(ON_NurbsCurve::New());
-    if (!joined_model || !joined_spheroid || !joined_profile ||
-	model_polycurve->GetNurbForm(*joined_model) <= 0 ||
-	spheroid_polycurve->GetNurbForm(*joined_spheroid) <= 0 ||
-	profile_polycurve->GetNurbForm(*joined_profile) <= 0 ||
-	!joined_model->IsValid() || !joined_spheroid->IsValid() ||
-	!joined_profile->IsValid() ||
-	joined_model->Domain() != model_polycurve->Domain() ||
-	joined_spheroid->Domain() != spheroid_polycurve->Domain() ||
-	joined_profile->Domain() != profile_polycurve->Domain())
-    {
-	return false;
-    }
-    model_curve.reset(joined_model.release());
-    spheroid_curve.reset(joined_spheroid.release());
-    profile_curve.reset(joined_profile.release());
-    return true;
+	ON_PolyCurve chain;
+	chain.Reserve(static_cast<int>(segments.size()));
+	for (auto &segment : segments) {
+	    auto &curve = segment.*member;
+	    if (!curve || !chain.Append(curve.get()))
+		return false;
+	    curve.release();
+	}
+	std::unique_ptr<ON_NurbsCurve> joined(ON_NurbsCurve::New());
+	if (!chain.IsValid() || !joined || chain.GetNurbForm(*joined) <= 0 ||
+	    !joined->IsValid() || joined->Domain() != chain.Domain())
+	    return false;
+	result = std::move(joined);
+	return true;
+    };
+    return join(&SectionCurveSegment::model_curve, model) &&
+	join(&SectionCurveSegment::first_curve, first) &&
+	join(&SectionCurveSegment::second_curve, second);
 }
 
 
@@ -9196,13 +9175,6 @@ struct ParallelPlanarTorusSample {
     ON_3dPoint model_point;
     ON_2dPoint plane_parameter;
     ON_2dPoint revolution_parameter;
-};
-
-
-struct ParallelPlanarTorusCurveSegment {
-    std::unique_ptr<ON_Curve> model_curve;
-    std::unique_ptr<ON_Curve> plane_curve;
-    std::unique_ptr<ON_Curve> revolution_curve;
 };
 
 
@@ -9428,7 +9400,7 @@ append_parallel_planar_torus_cubic_segments(
 	const ParallelPlanarTorusSample &first,
 	const ParallelPlanarTorusSample &second, double tolerance, int depth,
 	size_t &segment_count,
-	std::vector<ParallelPlanarTorusCurveSegment> &segments)
+	std::vector<SectionCurveSegment> &segments)
 {
     static const int maximum_depth = 18;
     static const size_t maximum_segment_count = 4096;
@@ -9466,18 +9438,18 @@ append_parallel_planar_torus_cubic_segments(
     const ON_3dPoint second_revolution(second.revolution_parameter.x,
 	second.revolution_parameter.y, 0.0);
 
-    ParallelPlanarTorusCurveSegment candidate;
-    candidate.model_curve.reset(parallel_revolution_cubic_curve(
+    SectionCurveSegment candidate;
+    candidate.model_curve.reset(section_cubic_curve(
 	first.model_point, one_third.model_point, two_thirds.model_point,
 	second.model_point, domain, 3));
-    candidate.plane_curve.reset(parallel_revolution_cubic_curve(first_plane,
+    candidate.first_curve.reset(section_cubic_curve(first_plane,
 	one_third_plane, two_thirds_plane, second_plane, domain, 2));
-    candidate.revolution_curve.reset(parallel_revolution_cubic_curve(
+    candidate.second_curve.reset(section_cubic_curve(
 	first_revolution, one_third_revolution, two_thirds_revolution,
 	second_revolution, domain, 2));
 
-    bool accepted = candidate.model_curve && candidate.plane_curve &&
-	candidate.revolution_curve;
+    bool accepted = candidate.model_curve && candidate.first_curve &&
+	candidate.second_curve;
     static const double validation_fractions[9] = {
 	0.0625, 0.125, 0.25, 0.375, 0.5,
 	0.625, 0.75, 0.875, 0.9375
@@ -9489,9 +9461,9 @@ append_parallel_planar_torus_cubic_segments(
 	    const ON_3dPoint candidate_model =
 		candidate.model_curve->PointAt(parameter);
 	    const ON_3dPoint candidate_plane =
-		candidate.plane_curve->PointAt(parameter);
+		candidate.first_curve->PointAt(parameter);
 	    const ON_3dPoint candidate_revolution =
-		candidate.revolution_curve->PointAt(parameter);
+		candidate.second_curve->PointAt(parameter);
 	    ParallelPlanarTorusSample exact;
 	    if (!candidate_model.IsValid() || !candidate_plane.IsValid() ||
 		!candidate_revolution.IsValid() ||
@@ -9538,61 +9510,6 @@ append_parallel_planar_torus_cubic_segments(
 	first, middle, tolerance, depth + 1, segment_count, segments) &&
 	append_parallel_planar_torus_cubic_segments(geometry, branch, middle,
 	    second, tolerance, depth + 1, segment_count, segments);
-}
-
-
-static bool
-join_parallel_planar_torus_cubic_segments(
-	std::vector<ParallelPlanarTorusCurveSegment> &segments,
-	std::unique_ptr<ON_Curve> &model_curve,
-	std::unique_ptr<ON_Curve> &plane_curve,
-	std::unique_ptr<ON_Curve> &revolution_curve)
-{
-    if (segments.empty())
-	return false;
-    if (segments.size() == 1) {
-	model_curve = std::move(segments[0].model_curve);
-	plane_curve = std::move(segments[0].plane_curve);
-	revolution_curve = std::move(segments[0].revolution_curve);
-	return model_curve && plane_curve && revolution_curve;
-    }
-
-    std::unique_ptr<ON_PolyCurve> model_polycurve(new ON_PolyCurve());
-    std::unique_ptr<ON_PolyCurve> plane_polycurve(new ON_PolyCurve());
-    std::unique_ptr<ON_PolyCurve> revolution_polycurve(new ON_PolyCurve());
-    model_polycurve->Reserve(static_cast<int>(segments.size()));
-    plane_polycurve->Reserve(static_cast<int>(segments.size()));
-    revolution_polycurve->Reserve(static_cast<int>(segments.size()));
-    for (ParallelPlanarTorusCurveSegment &segment : segments) {
-	if (!model_polycurve->Append(segment.model_curve.release()) ||
-	    !plane_polycurve->Append(segment.plane_curve.release()) ||
-	    !revolution_polycurve->Append(segment.revolution_curve.release()))
-	{
-	    return false;
-	}
-    }
-    if (!model_polycurve->IsValid() || !plane_polycurve->IsValid() ||
-	!revolution_polycurve->IsValid())
-    {
-	return false;
-    }
-
-    std::unique_ptr<ON_NurbsCurve> joined_model(ON_NurbsCurve::New());
-    std::unique_ptr<ON_NurbsCurve> joined_plane(ON_NurbsCurve::New());
-    std::unique_ptr<ON_NurbsCurve> joined_revolution(ON_NurbsCurve::New());
-    if (!joined_model || !joined_plane || !joined_revolution ||
-	model_polycurve->GetNurbForm(*joined_model) <= 0 ||
-	plane_polycurve->GetNurbForm(*joined_plane) <= 0 ||
-	revolution_polycurve->GetNurbForm(*joined_revolution) <= 0 ||
-	!joined_model->IsValid() || !joined_plane->IsValid() ||
-	!joined_revolution->IsValid())
-    {
-	return false;
-    }
-    model_curve.reset(joined_model.release());
-    plane_curve.reset(joined_plane.release());
-    revolution_curve.reset(joined_revolution.release());
-    return true;
 }
 
 
@@ -9819,7 +9736,7 @@ append_planar_torus_ssi_events_ordered(
 	    }
 
 	    size_t segment_count = 0;
-	    std::vector<ParallelPlanarTorusCurveSegment> segments;
+	    std::vector<SectionCurveSegment> segments;
 	    if (!append_parallel_planar_torus_cubic_segments(geometry, branch,
 		    first, second, isect_tol, 0, segment_count, segments))
 	    {
@@ -9828,7 +9745,7 @@ append_planar_torus_ssi_events_ordered(
 	    std::unique_ptr<ON_Curve> model_curve;
 	    std::unique_ptr<ON_Curve> plane_curve;
 	    std::unique_ptr<ON_Curve> revolution_curve;
-	    if (!join_parallel_planar_torus_cubic_segments(segments,
+	    if (!join_section_segments(segments,
 		    model_curve, plane_curve, revolution_curve) ||
 		!planar_ruled_event_is_coherent(*model_curve, *plane_curve,
 		    *revolution_curve, *plane_surface, *revolution_surface,
@@ -10265,7 +10182,7 @@ append_parallel_spheroid_revolution_ssi_events_ordered(
 	    return false;
 	}
 
-	std::vector<ParallelRevolutionCurveSegment> cubic_segments;
+	std::vector<SectionCurveSegment> cubic_segments;
 	size_t cubic_segment_count = 0;
 	if (!append_parallel_revolution_cubic_segments(spheroid,
 		profile_geometry, axis_separation, line_direction,
@@ -10281,7 +10198,7 @@ append_parallel_spheroid_revolution_ssi_events_ordered(
 	std::unique_ptr<ON_Curve> model_curve;
 	std::unique_ptr<ON_Curve> spheroid_curve;
 	std::unique_ptr<ON_Curve> profile_curve;
-	if (!join_parallel_revolution_cubic_segments(cubic_segments,
+	if (!join_section_segments(cubic_segments,
 		model_curve, spheroid_curve, profile_curve) ||
 	    !planar_ruled_event_is_coherent(*model_curve, *spheroid_curve,
 		*profile_curve, *spheroid_surface, *profile_surface,
