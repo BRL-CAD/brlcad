@@ -10180,84 +10180,6 @@ append_cut_between_hits(LinkedCurve &path, const LinkedCurve &cut,
 }
 
 
-// Each cut goes from one hole to another. If all cuts describe one
-// directed cycle, following each intervening trim in loop order gives
-// the new boundary. Leave branches and incomplete cycles untouched.
-static void
-close_inner_loop_cycle(ON_ClassArray<LinkedCurve> &curves,
-    const TrimmedFace *face, int source_face_index)
-{
-    if (!face || !face->m_face || face->m_innerloop.size() < 2 ||
-	!face->m_face->IsPlanar())
-	return;
-
-    struct Cut {
-	int index;
-	BooleanInnerLoopEndpoint start;
-	BooleanInnerLoopEndpoint end;
-    };
-    const ON_Surface *surface = face->m_face->SurfaceOf();
-    std::map<int, Cut> outgoing;
-    int peer = -1;
-    double tolerance = 0.0;
-    for (int i = 0; i < curves.Count(); ++i) {
-	LinkedCurve &curve = curves[i];
-	if (!curve.m_ssi_curves.Count() || curve.IsClosed())
-	    continue;
-
-	// A seam may divide one cut into several pieces. Require the
-	// same pair of intersecting faces throughout the cycle.
-	for (int j = 0; j < curve.m_ssi_curves.Count(); ++j) {
-	    const SSICurve &part = curve.m_ssi_curves[j];
-	    if (!part.m_curve || part.m_source_face_index != source_face_index ||
-		part.m_peer_face_index < 0 ||
-		(peer >= 0 && peer != part.m_peer_face_index))
-		return;
-	    peer = part.m_peer_face_index;
-	}
-
-	double point_tol, curve_tol;
-	Cut cut;
-	cut.index = i;
-	if (!get_face_boundary_curve_tolerances(surface, curve.Curve(),
-		point_tol, curve_tol) ||
-	    !boolean_find_inner_loop_endpoint(curve, true, face, point_tol, cut.start, true) ||
-	    !boolean_find_inner_loop_endpoint(curve, false, face, point_tol, cut.end, true))
-	    return;
-	const int from = cut.start.m_inner_loop_index;
-	const int to = cut.end.m_inner_loop_index;
-	if (from < 0 || to < 0 || from == to || !outgoing.emplace(from, cut).second)
-	    return;
-	tolerance = std::max(tolerance, point_tol);
-    }
-    if (outgoing.size() < 2)
-	return;
-
-    LinkedCurve path;
-    auto current = outgoing.begin();
-    for (size_t i = 0; i < outgoing.size(); ++i) {
-	const Cut &cut = current->second;
-	const int hole = cut.end.m_inner_loop_index;
-	current = outgoing.find(hole);
-	if (current == outgoing.end() ||
-	    (current == outgoing.begin() && i + 1 < outgoing.size()))
-	    return;
-	const auto &next_hit = current->second.start.m_hit;
-	if (cut.end.m_hit.m_point.DistanceTo(next_hit.m_point) <= tolerance ||
-	    !append_cut_between_hits(path, curves[cut.index], cut.start.m_hit, cut.end.m_hit) ||
-	    !boolean_append_loop_path(path, face->m_innerloop[hole],
-		cut.end.m_hit, next_hit, tolerance))
-	    return;
-    }
-    if (current != outgoing.begin() || !valid_partition_loop(path))
-	return;
-
-    for (const auto &entry : outgoing)
-	curves[entry.second.index].Empty();
-    curves[current->second.index] = path;
-}
-
-
 static bool
 ssi_meets_on_peer_edge(const ON_Brep *brep1, const ON_Brep *brep2,
     int first, int second, const ON_Surface *surface,
@@ -10272,6 +10194,120 @@ ssi_meets_on_peer_edge(const ON_Brep *brep1, const ON_Brep *brep2,
 	point_3d_to_curve_parameter_with_tolerance(
 	    surface->PointAt(start.x, start.y), edge, INTERSECTION_TOL, t, false) &&
 	surface->PointAt(end.x, end.y).DistanceTo(edge->PointAt(t)) <= INTERSECTION_TOL;
+}
+
+
+// A cut can turn around an edge of the other operand. Each change
+// of supporting face must occur at the same point on their unique
+// common edge. link_one_unique_pair may have inserted a short straight
+// connector there. Recheck its endpoints against that edge as well.
+static bool
+certify_cut_chain(const LinkedCurve &cut, int source, const ON_Surface *surface,
+    const ON_Brep *brep1, const ON_Brep *brep2, double tolerance)
+{
+    const SSICurve *previous = nullptr;
+    const auto &parts = cut.m_ssi_curves;
+    for (int i = 0; i < parts.Count(); ++i) {
+	const SSICurve &part = parts[i];
+	if (!part.m_curve)
+	    return false;
+	if (part.m_source_face_index < 0 && part.m_peer_face_index < 0) {
+	    if (!previous || i + 1 == parts.Count() || !ON_LineCurve::Cast(part.m_curve))
+		return false;
+	    const auto &next = parts[i+1];
+	    if (!next.m_curve || next.m_peer_face_index < 0 ||
+		next.m_peer_face_index == previous->m_peer_face_index ||
+		part.m_curve->PointAtStart().DistanceTo(
+		    previous->m_curve->PointAtEnd()) > ON_ZERO_TOLERANCE ||
+		part.m_curve->PointAtEnd().DistanceTo(
+		    next.m_curve->PointAtStart()) > ON_ZERO_TOLERANCE)
+		return false;
+	    continue;
+	}
+	if (part.m_source_face_index != source || part.m_peer_face_index < 0)
+	    return false;
+	if (previous && part.m_peer_face_index != previous->m_peer_face_index &&
+	    !ssi_meets_on_peer_edge(brep1, brep2, previous->m_peer_face_index,
+		part.m_peer_face_index, surface, previous->m_curve->PointAtEnd(),
+		part.m_curve->PointAtStart(), tolerance))
+	    return false;
+	previous = &part;
+    }
+    return previous != nullptr;
+}
+
+
+// Regard the outer rim and each hole as vertices, with the directed
+// cuts between them as edges. A single cycle determines a partition by
+// walking the existing trims between consecutive cuts. Cuts returning
+// to the same loop are handled separately by the single-loop splitters.
+static void
+close_boundary_cycle(ON_ClassArray<LinkedCurve> &curves,
+    const TrimmedFace *face, int source_face_index,
+    const ON_Brep *brep1, const ON_Brep *brep2)
+{
+    if (!face || !face->m_face || face->m_innerloop.empty() ||
+	!face->m_face->IsPlanar())
+	return;
+
+    struct Cut {
+	int index;
+	BooleanInnerLoopEndpoint start;
+	BooleanInnerLoopEndpoint end;
+    };
+    const ON_Surface *surface = face->m_face->SurfaceOf();
+    std::map<int, Cut> outgoing;
+    double tolerance = 0.0;
+    for (int i = 0; i < curves.Count(); ++i) {
+	LinkedCurve &curve = curves[i];
+	if (!curve.m_ssi_curves.Count() || curve.IsClosed())
+	    continue;
+
+	double point_tol, curve_tol;
+	Cut cut;
+	cut.index = i;
+	if (!get_face_boundary_curve_tolerances(surface, curve.Curve(),
+		point_tol, curve_tol) ||
+	    !boolean_find_inner_loop_endpoint(curve, true, face, point_tol, cut.start, true) ||
+	    !boolean_find_inner_loop_endpoint(curve, false, face, point_tol, cut.end, true))
+	    return;
+	const int from = cut.start.m_inner_loop_index;
+	const int to = cut.end.m_inner_loop_index;
+	if (from == to)
+	    continue;
+	if (!certify_cut_chain(curve, source_face_index, surface, brep1, brep2, point_tol) ||
+	    !outgoing.emplace(from, cut).second)
+	    return;
+	tolerance = std::max(tolerance, point_tol);
+    }
+    if (outgoing.size() < 2)
+	return;
+
+    LinkedCurve path;
+    auto current = outgoing.begin();
+    for (size_t i = 0; i < outgoing.size(); ++i) {
+	const Cut &cut = current->second;
+	const int target = cut.end.m_inner_loop_index;
+	current = outgoing.find(target);
+	if (current == outgoing.end() ||
+	    (current == outgoing.begin() && i + 1 < outgoing.size()))
+	    return;
+	const auto &boundary = cut.end.m_on_outer_loop ?
+	    face->m_outerloop : face->m_innerloop[target];
+	const auto &next_hit = current->second.start.m_hit;
+	if (cut.end.m_hit.m_point.DistanceTo(next_hit.m_point) <= tolerance ||
+	    !append_cut_between_hits(path, curves[cut.index], cut.start.m_hit, cut.end.m_hit) ||
+	    !boolean_append_loop_path(path, boundary, cut.end.m_hit, next_hit, tolerance))
+	    return;
+    }
+    if (current != outgoing.begin() || !valid_partition_loop(path))
+	return;
+
+    if (DEBUG_BREP_BOOLEAN)
+	bu_log("Closed a cycle of %zu cuts on source face %d.\n", outgoing.size(), source_face_index);
+    for (const auto &entry : outgoing)
+	curves[entry.second.index].Empty();
+    curves[current->second.index] = path;
 }
 
 
@@ -10341,45 +10377,8 @@ close_one_certified_inner_loop_chain(
 	    continue;
 	}
 
-	int peer_face_index = -1;
-	bool provenance_is_consistent = curve.m_ssi_curves.Count() > 0;
-	for (int segment_index = 0;
-	     provenance_is_consistent &&
-		 segment_index < curve.m_ssi_curves.Count();
-	     ++segment_index)
-	{
-	    const SSICurve &segment = curve.m_ssi_curves[segment_index];
-	    if (segment.m_curve == NULL ||
-		segment.m_source_face_index != source_face_index ||
-		segment.m_peer_face_index < 0)
-	    {
-		provenance_is_consistent = false;
-		break;
-	    }
-	    // A slot can turn around an edge of the cutter.  At a face
-	    // change require both ends of the join to meet at the same
-	    // point on a unique edge shared by the two cutter faces.
-	    if (peer_face_index >= 0 && segment.m_peer_face_index != peer_face_index) {
-		const ON_3dPoint end =
-		    curve.m_ssi_curves[segment_index - 1].m_curve->PointAtEnd();
-		if (!ssi_meets_on_peer_edge(brep1, brep2, peer_face_index,
-			segment.m_peer_face_index, surface, end,
-			segment.m_curve->PointAtStart(), point_tolerance))
-		{
-		    provenance_is_consistent = false;
-		    break;
-		}
-	    }
-	    peer_face_index = segment.m_peer_face_index;
-	}
-	if (!provenance_is_consistent || peer_face_index < 0) {
-	    if (DEBUG_BREP_BOOLEAN) {
-		bu_log("Inner-loop SSI candidate %d on source face %d rejected "
-		    "for inconsistent provenance (peer %d).\n", curve_index,
-		    source_face_index, peer_face_index);
-	    }
+	if (!certify_cut_chain(curve, source_face_index, surface, brep1, brep2, point_tolerance))
 	    continue;
-	}
 
 	LinkedCurve closed;
 	if (!append_cut_between_hits(closed, curve, endpoints[0].m_hit, endpoints[1].m_hit))
@@ -10393,9 +10392,8 @@ close_one_certified_inner_loop_chain(
 
 	if (DEBUG_BREP_BOOLEAN) {
 	    bu_log("Closed Boolean SSI chain %d on source face %d through "
-		"inner loop %d (peer face %d).\n", curve_index,
-		source_face_index, endpoints[0].m_inner_loop_index,
-		peer_face_index);
+		"inner loop %d.\n", curve_index, source_face_index,
+		endpoints[0].m_inner_loop_index);
 	}
 	curves[curve_index] = closed;
 	return true;
@@ -10583,7 +10581,7 @@ link_curves(
 	/* Recompute pair uniqueness after every closed annular partition. */
     }
 
-    close_inner_loop_cycle(tmp, face, source_face_index);
+    close_boundary_cycle(tmp, face, source_face_index, brep1, brep2);
 
     while (close_one_certified_inner_loop_chain(tmp, face,
 	source_face_index, brep1, brep2))
