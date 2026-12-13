@@ -248,10 +248,6 @@ int tgc_shot(RESULT_TYPE *res, const double3 r_pt, const double3 r_dir, const ui
 	}
     }
 
-    /*
-     * Consider intersections with the end ellipses
-     */
-    /* bu_log("npts before base is %d; ", npts); */
     /* Use the same height change for the body and both end ellipses. */
     if (!ZERO(dprime.z)) {
 	b = (-pprime.z)/dprime.z;

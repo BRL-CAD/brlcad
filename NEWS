@@ -13,6 +13,7 @@ changes made.  See document footer for additional details.
 --- 202X-XX-XX  Release 7.48.0                                     ---
 ----------------------------------------------------------------------
 
+* fixed missed TGC end caps on shallow rays - Cliff Yapp
 * fixed curved B-Rep cuts across ring-shaped end faces - Cliff Yapp
 * sped up B-Rep cuts with long trim loops - Cliff Yapp
 * fixed B-Rep cuts joining separate arcs at cylinder seams - Cliff Yapp

@@ -336,32 +336,34 @@ check_tgc_hits(struct rt_i *rtip, struct resource *resp)
     VSET(top.r_dir, 1.0, 0.0, -shallow_slope);
     VUNITIZE(bottom.r_dir);
     VUNITIZE(top.r_dir);
-    for (struct xray *cap_ray : {&bottom, &top}) {
-	double cap_in, cap_out;
-	const bool cap_hit = scalar_outer_span(regular_stp->st_meth,
-	    regular_stp, cap_ray, &ap, resp, cap_in, cap_out);
-	struct seg cap_segment = {};
-	regular_stp->st_meth->ft_vshot(&regular_stp, &cap_ray,
-	    &cap_segment, 1, &ap);
-	const double exp_in = cap_offset / cap_ray->r_dir[X];
-	if (!cap_hit ||
-	    !check_batch_span(regular_stp, cap_ray, &ap, &cap_segment, 1) ||
-	    !NEAR_EQUAL(cap_in, exp_in, rtip->rti_tol.dist) ||
-	    !NEAR_EQUAL(cap_segment.seg_in.hit_dist,
-		exp_in, rtip->rti_tol.dist) ||
-	    !(cap_out > cap_in) ||
-	    !(cap_segment.seg_out.hit_dist > cap_segment.seg_in.hit_dist))
-	{
-	    bu_log("TGC shallow-cap scalar span [%g, %g], batch span [%g, %g]\n",
-		cap_in, cap_out, cap_segment.seg_in.hit_dist,
-		cap_segment.seg_out.hit_dist);
-	    regular_stp->st_meth->ft_free(regular_stp);
-	    bu_free(regular_stp, "vshot soltab");
-	    stp->st_meth->ft_free(stp);
-	    bu_free(stp, "vshot soltab");
-	    return 1;
+    // The regular and split cones have the same cap planes.
+    const auto check_caps = [&](struct soltab *cap_stp) {
+	for (struct xray *cap_ray : {&bottom, &top}) {
+	    double cap_in, cap_out;
+	    const bool cap_hit = scalar_outer_span(cap_stp->st_meth,
+		cap_stp, cap_ray, &ap, resp, cap_in, cap_out);
+	    struct seg cap_segment = {};
+	    cap_stp->st_meth->ft_vshot(&cap_stp, &cap_ray,
+		&cap_segment, 1, &ap);
+	    const double exp_in = cap_offset / cap_ray->r_dir[X];
+	    if (!cap_hit ||
+		!check_batch_span(cap_stp, cap_ray, &ap, &cap_segment, 1) ||
+		!NEAR_EQUAL(cap_in, exp_in, rtip->rti_tol.dist) ||
+		!NEAR_EQUAL(cap_segment.seg_in.hit_dist,
+		    exp_in, rtip->rti_tol.dist) ||
+		!NEAR_EQUAL(cap_segment.seg_in.hit_normal[Z],
+		    (cap_ray == &top ? 1.0 : -1.0), rtip->rti_tol.perp) ||
+		!(cap_out > cap_in) ||
+		!(cap_segment.seg_out.hit_dist > cap_segment.seg_in.hit_dist))
+	    {
+		bu_log("TGC shallow-cap scalar span [%g, %g], batch span [%g, %g]\n",
+		    cap_in, cap_out, cap_segment.seg_in.hit_dist,
+		    cap_segment.seg_out.hit_dist);
+		return false;
+	    }
 	}
-    }
+	return true;
+    };
 
     const double large_radius = 1.0e14;
     const double half_chord = 1.0e7;
@@ -564,10 +566,11 @@ check_tgc_hits(struct rt_i *rtip, struct resource *resp)
     struct seg split_segments[4] = {};
     split_stp->st_meth->ft_vshot(split_solids, split_rays,
 	split_segments, 4, &ap);
-    if (!check_batch_span(split_stp, &diagonal, &ap, &split_segments[1], 2) ||
+    if (!check_caps(regular_stp) || !check_caps(split_stp) ||
+	!check_batch_span(split_stp, &diagonal, &ap, &split_segments[1], 2) ||
 	!check_batch_span(split_stp, &one_cap, &ap, &split_segments[2], 2) ||
 	!check_batch_span(split_stp, &wall_ray, &ap, &split_segments[3], 2)) {
-	bu_log("TGC batch did not preserve a two-interval outer span\n");
+	bu_log("TGC split cone span or shallow cap check failed\n");
 	split_stp->st_meth->ft_free(split_stp);
 	bu_free(split_stp, "vshot soltab");
 	regular_stp->st_meth->ft_free(regular_stp);
