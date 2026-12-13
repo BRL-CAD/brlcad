@@ -940,20 +940,22 @@ main(int, char *argv[])
     // Equal cutter names with different transforms do not factor.
     fixture.SetTree(make_binary(OP_UNION,
 	make_binary(OP_SUBTRACT, make_leaf("box.brep"), make_leaf("box.brep")),
-	make_binary(OP_SUBTRACT, make_leaf("box.brep"),
-	    make_transformed_leaf("box.brep", disjoint_transform))));
+	make_binary(OP_INTERSECT, make_leaf("clip.half"),
+	    make_binary(OP_SUBTRACT, make_leaf("box.brep"),
+		make_transformed_leaf("box.brep", disjoint_transform)))));
     if (!conversion_has_status(&fixture.internal, dbip, BREP_BOOLEAN_SUCCESS)) {
 	db_close(dbip);
 	return 64;
     }
 
-    // The second branch adds back the whole box. Moving the cut out
+    // The second branch adds back part of the box. Moving the cut out
     // through that union would incorrectly cancel all the material.
     fixture.SetTree(make_binary(OP_UNION,
 	make_binary(OP_SUBTRACT, make_leaf("box.brep"), make_leaf("box.brep")),
-	make_binary(OP_UNION,
-	    make_binary(OP_SUBTRACT, make_leaf("box.brep"), make_leaf("box.brep")),
-	    make_leaf("box.brep"))));
+	make_binary(OP_INTERSECT, make_leaf("clip.half"),
+	    make_binary(OP_UNION,
+		make_binary(OP_SUBTRACT, make_leaf("box.brep"), make_leaf("box.brep")),
+		make_leaf("box.brep")))));
     if (!conversion_has_status(&fixture.internal, dbip, BREP_BOOLEAN_SUCCESS)) {
 	db_close(dbip);
 	return 65;
