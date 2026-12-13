@@ -742,6 +742,11 @@ add_exact_corpus_test(havoc r.rot453 oblique_gap 7 65536 --ray-tolerance 0.00000
 add_exact_corpus_test(havoc r.rot153 shallow_overlap 7 65536 --ray-tolerance 0.000005)
 add_exact_corpus_test(havoc r.rot253 shallow_overlap 7 65536 --ray-tolerance 0.000005)
 
+# The trimmed ends meet at distinct corners about 0.001 mm apart.
+# Each union should retain the two small triangular faces at the joint.
+add_exact_corpus_test(havoc lt_r.ecov8 close_corners 18 65536 --ray-tolerance 0.000005)
+add_exact_corpus_test(havoc rt_r.ecov8 close_corners 18 65536 --ray-tolerance 0.000005)
+
 # Opposing faces overlap on only part of a cut.  The longer ray sequence
 # also samples a narrow end strip lost by premature edge stitching.
 add_exact_corpus_test(havoc r.rot28 partial_contact 25 131072 --ray-tolerance 0.000005)
