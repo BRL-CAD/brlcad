@@ -2262,12 +2262,36 @@ loop_boundary_curves(const ON_ClassArray<ON_SimpleArray<ON_Curve *> > &loops)
 }
 
 
+static bool
+ssi_span_follows_inner_edge(
+    const ON_Curve &curve,
+    const ON_Interval &span,
+    const ON_ClassArray<ON_SimpleArray<ON_Curve *> > &loops,
+    const ON_Surface &surface,
+    double tolerance)
+{
+    const ON_2dPoint midpoint = curve.PointAt(span.Mid());
+    for (int i = 1; i < loops.Count(); ++i) {
+	const auto &hole = loops[i];
+	if (!is_point_on_loop(midpoint, hole, tolerance))
+	    continue;
+	for (int j = 0; j < hole.Count(); ++j) {
+	    if (hole[j] && certified_boundary_curve_covers_ssi_interval(
+		    curve, span, *hole[j], surface, tolerance))
+		return true;
+	}
+    }
+    return false;
+}
+
+
 static ON_SimpleArray<ON_Interval>
 get_curve_intervals_inside_or_on_face(
     ON_Curve *curve2D,
     const ON_ClassArray<ON_SimpleArray<ON_Curve *> > &face_loops,
     const ON_Surface *surface,
-    double isect_tol)
+    double isect_tol,
+    bool clip_inner_edges = false)
 {
     /* Certify boundary coincidence before asking the curve intersection and
      * point-in-loop paths to classify it.  In particular, a closed SSI can be
@@ -2437,6 +2461,20 @@ get_curve_intervals_inside_or_on_face(
 		}
 		break;
 	    }
+	}
+    }
+
+    // A straight cut can run along a hole between two spans of material.
+    // Clipping this span later on just the perforated face leaves a single
+    // long cut on its peer.  Linking then loses one of the two branches.
+    // Split here so both pullbacks and the model curve use the same spans.
+    if (clip_inner_edges && planar_line && face_loops.Count() > 1) {
+	for (int i = included_intervals.Count() - 2; i > 0; --i) {
+	    const ON_Interval &span = included_intervals[i];
+	    if (ON_NearZero(span.Min() - included_intervals[i - 1].Max(), isect_tol) &&
+		ON_NearZero(span.Max() - included_intervals[i + 1].Min(), isect_tol) &&
+		ssi_span_follows_inner_edge(*curve2D, span, face_loops, *surface, isect_tol))
+		included_intervals.Remove(i);
 	}
     }
 
@@ -5736,11 +5774,11 @@ get_subcurves_inside_faces(
 
     intervals1 = get_curve_intervals_inside_or_on_face(event->m_curveA,
 	face1_loops, brep1->m_F[face_i1].SurfaceOf(),
-	first_point_tolerance);
+	first_point_tolerance, true);
 
     intervals2 = get_curve_intervals_inside_or_on_face(event->m_curveB,
 	face2_loops, brep2->m_F[face_i2].SurfaceOf(),
-	second_point_tolerance);
+	second_point_tolerance, true);
 
     if (DEBUG_BREP_BOOLEAN) {
 	bu_log("Boolean SSI clipping faces %d/%d.\n", face_i1, face_i2);
@@ -9234,6 +9272,58 @@ boolean_find_closed_boundary_seam_endpoint_hit(
 }
 
 
+// A cut extending a straight hole edge meets two trims at one vertex.
+// The forward loop walk has a unique start there: the outgoing trim.
+// Reject a cut that doubles back along either trim or meets two vertices.
+static bool
+boolean_find_inner_corner(
+    const ON_Curve &curve,
+    bool at_start,
+    const ON_SimpleArray<ON_Curve *> &loop,
+    const ON_Surface *surface,
+    double tolerance,
+    BooleanBoundaryEndpointHit &hit)
+{
+    if (loop.Count() < 3 || !surface || !surface->IsPlanar())
+	return false;
+
+    const double t = at_start ? curve.Domain().Min() : curve.Domain().Max();
+    const ON_3dPoint end = curve.PointAt(t);
+    const ON_3dVector away = at_start ? curve.TangentAt(t) : -curve.TangentAt(t);
+    int corner = -1;
+    for (int i = 0; i < loop.Count(); ++i) {
+	if (!loop[i])
+	    return false;
+	if (end.DistanceTo(loop[i]->PointAtStart()) <= tolerance) {
+	    if (corner >= 0)
+		return false;
+	    corner = i;
+	}
+    }
+    if (corner < 0)
+	return false;
+
+    const ON_Curve &next = *loop[corner];
+    const ON_Curve &prev = *loop[(corner + loop.Count() - 1) % loop.Count()];
+    const ON_3dPoint vertex = next.PointAtStart();
+    if (!loop_gap_is_surface_small(end, vertex, tolerance, surface, INTERSECTION_TOL) ||
+	!loop_gap_is_surface_small(end, prev.PointAtEnd(), tolerance, surface, INTERSECTION_TOL))
+	return false;
+
+    const int incoming = away.IsParallelTo(prev.TangentAt(prev.Domain().Max()), ANGLE_TOL);
+    const int outgoing = away.IsParallelTo(next.TangentAt(next.Domain().Min()), ANGLE_TOL);
+    if (!(incoming > 0 && !outgoing && prev.IsLinear(tolerance)) &&
+	!(outgoing < 0 && !incoming && next.IsLinear(tolerance)))
+	return false;
+
+    hit.m_point = vertex;
+    hit.m_boundary_curve_index = corner;
+    hit.m_boundary_parameter = next.Domain().Min();
+    hit.m_curve_parameter = t;
+    return true;
+}
+
+
 static bool
 boolean_find_inner_loop_endpoint(
     LinkedCurve &curve,
@@ -9292,7 +9382,10 @@ boolean_find_inner_loop_endpoint(
     for (size_t loop_index = 0; loop_index < face->m_innerloop.size();
 	 ++loop_index)
     {
-	if (!find_hit(face->m_innerloop[loop_index], hit))
+	const auto &loop = face->m_innerloop[loop_index];
+	if (!find_hit(loop, hit) &&
+	    !(allow_near_hit && boolean_find_inner_corner(*geometry, at_start,
+		loop, face->m_face->SurfaceOf(), parameter_tolerance, hit)))
 	{
 	    continue;
 	}

@@ -729,6 +729,11 @@ add_exact_corpus_test(havoc r.rot28 partial_contact 25 131072 --ray-tolerance 0.
 add_exact_corpus_test(m35 r259 intersection_mate 15 65536 --ray-tolerance 0.000005)
 add_exact_corpus_test(m35 r46 split_edge 18 65536 --ray-tolerance 0.000005)
 
+# Both caps of the second cutter run along edges of an existing hole.
+# A single chord through the hole used to lose the smaller cap fragment.
+add_exact_corpus_test(m35 r397 hole_corners 18 65536 --ray-tolerance 0.000005)
+add_exact_corpus_test(m35 r406 hole_corners 17 65536 --ray-tolerance 0.000005)
+
 # Refining a closing chord on a short seam-to-rim arc retraced the
 # intersection and left a missing trim in the subtraction.
 add_exact_corpus_test(m35 r128 seam_to_rim 6 65536 --ray-tolerance 0.000005)
