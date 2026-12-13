@@ -13,6 +13,7 @@ changes made.  See document footer for additional details.
 --- 202X-XX-XX  Release 7.48.0                                     ---
 ----------------------------------------------------------------------
 
+* closed B-Rep torus cuts at narrow cylinder ends - Cliff Yapp
 * preserved B-Rep cuts ending near a second trim - Cliff Yapp
 * stabilized B-Rep intersection sample ordering - Cliff Yapp
 * preserved shallow planar cuts through B-Rep tori - Cliff Yapp

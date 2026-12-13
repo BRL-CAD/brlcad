@@ -18,8 +18,9 @@
 
 
 // Sections on the supporting plane still need clipping to both face trims.
-bool brep_boolean_partial_ruled_sections(const ON_Surface *first,
-    const ON_Surface *second, ON_ClassArray<ON_SSX_EVENT> &events);
+bool brep_boolean_supporting_plane_sections(const ON_Surface *first,
+    const ON_Surface *second, ON_ClassArray<ON_SSX_EVENT> &events,
+    double tolerance);
 
 // Build a candidate only for thin, positive-volume convex polyhedral
 // overlaps.  Discard the partial result if the construction fails.
