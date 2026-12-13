@@ -98,6 +98,11 @@ if(TARGET ged_test_scene)
     ENVIRONMENT BRLCAD_ROOT=${CMAKE_BINARY_DIR})
 endif(TARGET ged_test_scene)
 
+# The test points BU_DIR_CACHE at its own temporary directory.
+brlcad_addexec(ged_test_dbi_cache test_dbi_cache.cpp
+  "libged;libwdb;librt;libbu" TEST)
+brlcad_add_test(NAME ged_test_dbi_cache COMMAND ged_test_dbi_cache)
+
 brlcad_addexec(ged_test_tops test_tops.c libged TEST)
 if(TARGET ged_test_tops)
   add_dependencies(ged_test_tops ged_plugins)
@@ -271,6 +276,7 @@ cmakefiles(
   test_arb_create.c
   test_bo.c
   test_db_index.cpp
+  test_dbi_cache.cpp
   test_scene.cpp
 )
 

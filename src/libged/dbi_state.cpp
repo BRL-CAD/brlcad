@@ -89,14 +89,14 @@ struct ged_draw_cache {
     struct bu_vls *fname;
 };
 
-void
-dbi_cache_clear(struct ged_draw_cache *c)
+// One format file covers the caches of every database, so a format change
+// invalidates all of them, not only the one being opened.
+static void
+dbi_cache_clear_all()
 {
-    if (!c)
-	return;
     char dir[MAXPATHLEN];
-    bu_dir(dir, MAXPATHLEN, BU_DIR_CACHE, DBI_CACHEDIR, bu_vls_cstr(c->fname));
-    bu_dirclear((const char *)dir);
+    bu_dir(dir, MAXPATHLEN, BU_DIR_CACHE, DBI_CACHEDIR, NULL);
+    bu_dirclear(dir);
 }
 
 struct ged_draw_cache *
@@ -160,11 +160,10 @@ dbi_cache_open(const char *name)
 	format_file.close();
 	if (disk_format_version != CACHE_CURRENT_FORMAT) {
 	    bu_log("Old GED drawing info cache (%zd) found - clearing\n", disk_format_version);
-	    dbi_cache_clear(c);
-	    /* Delete the stale format file before recursing.  Without this
-	     * the recursive call reads the same wrong version and recurses
+	    /* This also deletes the stale format file.  Without that the
+	     * recursive call reads the same wrong version and recurses
 	     * indefinitely, causing a stack overflow / segfault. */
-	    bu_file_delete(dir);
+	    dbi_cache_clear_all();
 	    mdb_env_close(c->env);
 	    bu_vls_free(&fname);
 	    bu_vls_free(c->fname);
