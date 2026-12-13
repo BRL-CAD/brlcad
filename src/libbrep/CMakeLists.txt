@@ -10,6 +10,7 @@ set(
   Subcurve.cpp
   Subsurface.cpp
   boolean.cpp
+  boolean_convex.cpp
   boolean_manifold.cpp
   cdt/assembly.cpp
   cdt/chart.cpp

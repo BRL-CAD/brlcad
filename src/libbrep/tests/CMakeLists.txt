@@ -168,6 +168,20 @@ add_brep_boolean_success_fixture(
   --ray-tolerance 0.000005
 )
 
+# Both unions previously produced valid but displaced solids on retry.
+# The first overlap tapers to zero and the second consumes a whole face.
+add_brep_boolean_fixture(brep_boolean_havoc_thin_union)
+foreach(order IN ITEMS r.wipe1 reverse.r)
+  add_brep_boolean_success_case(
+    brep_boolean_havoc_wedge_${order} brep_boolean_havoc_thin_union 2_${order}
+    --require-faces 12 --require-material-match --ray-tolerance 0.000005
+  )
+  add_brep_boolean_success_case(
+    brep_boolean_havoc_flush_${order} brep_boolean_havoc_thin_union 3_${order}
+    --require-faces 11 --require-material-match --ray-tolerance 0.000005
+  )
+endforeach()
+
 # Each cap is cut by three adjacent faces of the slot.  Both ends of
 # each chain meet the same hole and never touch the outside cylinder.
 add_brep_boolean_success_fixture(
@@ -1280,6 +1294,7 @@ cmakefiles(
   brep_boolean_havoc_narrow_strip.asc
   brep_boolean_havoc_parallel_cut.asc
   brep_boolean_havoc_taper_cut.asc
+  brep_boolean_havoc_thin_union.asc
   brep_boolean_m35_open_profile.asc
   brep_boolean_annular_slot.asc
   brep_boolean_periodic_inner_loop.asc
