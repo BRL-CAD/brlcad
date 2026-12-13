@@ -644,6 +644,36 @@ paired_pcurve_edge_contract()
     return valid;
 }
 
+static bool
+thin_cylinder_contract()
+{
+    // At the third fourfold refinement of a one-percent mesh the padded
+    // rim boxes used to exhaust the patch budget on the cylindrical side.
+    const ON_Cylinder cylinder(ON_Circle(ON_xy_plane, 22.0), 1.0);
+    ON_Brep *brep = ON_BrepCylinder(cylinder, true, true);
+    if (!brep)
+	return false;
+
+    ON_Brep_CDT_State *state = ON_Brep_CDT_Create(brep, "thin cylinder");
+    if (!state) {
+	delete brep;
+	return false;
+    }
+    struct bg_tess_tol tolerance = BG_TESS_TOL_INIT_ZERO;
+    tolerance.rel = 0.01 / 64.0;
+    ON_Brep_CDT_Tol_Set(state, &tolerance);
+    const bool ok = ON_Brep_CDT_Tessellate(state, 0, NULL) == 0 &&
+	ON_Brep_CDT_Status(state) == 0;
+    if (!ok) {
+	struct brep_cdt_diagnostic diagnostic;
+	if (ON_Brep_CDT_Diagnostic(&diagnostic, state) == 0)
+	    bu_log("Thin cylinder tessellation failed: %s\n", diagnostic.message);
+    }
+    ON_Brep_CDT_Destroy(state);
+    delete brep;
+    return ok;
+}
+
 int
 main(int argc, const char **argv)
 {
@@ -703,6 +733,7 @@ main(int argc, const char **argv)
 
     bool unused_edge = first_ok && unused_edge_contract(*bi->brep, tolerance, first);
     bool empty_rejected = empty_mesh_contract();
+    bool thin_cylinder = thin_cylinder_contract();
     bool untrimmed_tree = untrimmed_surface_tree_contract();
     bool repaired = repair_contract();
     bool relaxed_fidelity_settings = relaxed_fidelity_settings_contract();
@@ -749,7 +780,7 @@ main(int argc, const char **argv)
 	untrimmed_tree && repaired && local_surface_repaired &&
 	relaxed_fidelity_settings && relaxed_fidelity_acceptance &&
 	relaxed_invalid && relaxed_outer &&
-	paired_edge &&
+	paired_edge && thin_cylinder &&
 	invalidated && invalid_tolerance && invalid_face && invalid_input ? 0 : 1;
 }
 
