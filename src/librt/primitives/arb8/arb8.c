@@ -3155,7 +3155,7 @@ arb_candidate_unique_points(point_t unique_pts[8], int *num_unique, const struct
 
 static int
 arb_snap_candidate(struct rt_arb_internal *snapped, const struct rt_arb_internal *candidate,
-		   const struct rt_arb_internal *source, int cgtype,
+		   int cgtype,
 		   fastf_t source_volume, fastf_t source_span, const struct bn_tol *tol,
 		   fastf_t *score)
 {
@@ -3179,8 +3179,11 @@ arb_snap_candidate(struct rt_arb_internal *snapped, const struct rt_arb_internal
     if (issues)
 	return -1;
 
+    /* The candidate already accounts for the permutation and repeated
+     * slots of an ARB4 through ARB7.  Only fitting the planes and moving
+     * their intersections should consume the displacement allowance. */
     for (int i = 0; i < 8; i++) {
-	fastf_t move = DIST_PNT_PNT(snapped->pt[i], source->pt[i]);
+	fastf_t move = DIST_PNT_PNT(snapped->pt[i], candidate->pt[i]);
 	if (move > max_move)
 	    max_move = move;
     }
@@ -3206,7 +3209,7 @@ arb_snap_candidate(struct rt_arb_internal *snapped, const struct rt_arb_internal
 
 static int
 arb_try_snap_permutations(struct rt_arb_internal *best_arb, fastf_t *best_score,
-			  const point_t src[8], int nsrc, const struct rt_arb_internal *arb,
+			  const point_t src[8], int nsrc,
 			  fastf_t source_volume, fastf_t source_span, const struct bn_tol *tol,
 			  int depth, int used[8], int perm[8])
 {
@@ -3218,7 +3221,7 @@ arb_try_snap_permutations(struct rt_arb_internal *best_arb, fastf_t *best_score,
 	fastf_t score = INFINITY;
 
 	arb_make_candidate(&candidate, src, nsrc, perm);
-	if (arb_snap_candidate(&snapped, &candidate, arb, nsrc, source_volume, source_span, tol, &score) == 0) {
+	if (arb_snap_candidate(&snapped, &candidate, nsrc, source_volume, source_span, tol, &score) == 0) {
 	    if (score < *best_score) {
 		memcpy(best_arb, &snapped, sizeof(struct rt_arb_internal));
 		*best_score = score;
@@ -3233,7 +3236,7 @@ arb_try_snap_permutations(struct rt_arb_internal *best_arb, fastf_t *best_score,
 	    continue;
 	used[i] = 1;
 	perm[depth] = i;
-	if (arb_try_snap_permutations(best_arb, best_score, src, nsrc, arb,
+	if (arb_try_snap_permutations(best_arb, best_score, src, nsrc,
 				      source_volume, source_span, tol, depth + 1, used, perm))
 	    found = 1;
 	used[i] = 0;
@@ -3245,7 +3248,7 @@ arb_try_snap_permutations(struct rt_arb_internal *best_arb, fastf_t *best_score,
 
 static int
 arb_try_snap_points(struct rt_arb_internal *out_arb, const point_t src[8], int nsrc,
-		    const struct rt_arb_internal *arb, fastf_t source_volume,
+		    fastf_t source_volume,
 		    fastf_t source_span, const struct bn_tol *tol)
 {
     int used[8] = {0, 0, 0, 0, 0, 0, 0, 0};
@@ -3255,7 +3258,7 @@ arb_try_snap_points(struct rt_arb_internal *out_arb, const point_t src[8], int n
     if (nsrc < 4 || nsrc > 8)
 	return -1;
 
-    if (!arb_try_snap_permutations(out_arb, &best_score, src, nsrc, arb,
+    if (!arb_try_snap_permutations(out_arb, &best_score, src, nsrc,
 				   source_volume, source_span, tol, 0, used, perm))
 	return -1;
 
@@ -3342,7 +3345,7 @@ rt_arb_repair(struct rt_arb_internal *out_arb, const struct rt_arb_internal *arb
     if (flags & RT_ARB_REPAIR_SNAP_VERTICES) {
 	source_span = arb_point_span((const point_t *)unique_pts, unique_count);
 	if (source_span > tol->dist && arb_hull_volume_points(&source_volume, (const point_t *)unique_pts, unique_count, tol->dist_sq) == 0) {
-	    repaired_type = arb_try_snap_points(out_arb, (const point_t *)unique_pts, nsrc, arb,
+	    repaired_type = arb_try_snap_points(out_arb, (const point_t *)unique_pts, nsrc,
 						source_volume, source_span, tol);
 	    if (repaired_type > 0)
 		return repaired_type;
@@ -3362,7 +3365,7 @@ rt_arb_repair(struct rt_arb_internal *out_arb, const struct rt_arb_internal *arb
 	    return -1;
 	if (source_span <= 0.0)
 	    source_span = arb_point_span((const point_t *)unique_pts, unique_count);
-	repaired_type = arb_try_snap_points(out_arb, (const point_t *)hull_pts, nsrc, arb,
+	repaired_type = arb_try_snap_points(out_arb, (const point_t *)hull_pts, nsrc,
 					    source_volume, source_span, tol);
 	if (repaired_type > 0)
 	    return repaired_type;

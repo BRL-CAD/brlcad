@@ -716,6 +716,14 @@ static const arb8_repair_case_t arb8_repair_cases[] = {
      8,
      RT_ARB_REPAIR_SNAP_VERTICES,
      1},
+    /* Legacy triangular prism with duplicate slots 2/3 and 6/7.  The
+     * small tilt of one corner requires both reordering and snapping. */
+    {"NonstandardPrismSnap",
+     {{0, 0, 0}, {1, 0, 1}, {1, 0, 1}, {0, 0, 1},
+      {0, 10, 0}, {1, 10, 1.01}, {1, 10, 1.01}, {0, 10, 1}},
+     6,
+     RT_ARB_REPAIR_SNAP_VERTICES,
+     1},
     {"NonFiniteCoordinate",
      {{0, 0, 0}, {1, 0, 0}, {1, 1, 0}, {0, 1, 0}, {0, 0, 1}, {1, 0, NAN}, {1, 1, 1}, {0, 1, 1}},
      -1,
