@@ -626,6 +626,11 @@ add_m35_exact_test(r700 collapsed_seam 24)
 # polyline, blocking the first cut before trim assembly.
 add_m35_exact_test(r906 corner_contact 10)
 
+# A planar cut enters and leaves the side of a tapered strip across
+# its seam.  The second case includes a nearly grazing closed section.
+add_m35_exact_test(r491 partial_taper 9)
+add_m35_exact_test(r647 partial_cylinder 20)
+
 # The distant final subtractor cannot affect the minuend, even after its
 # nonplanar ARB has been repaired in the validation input.
 brlcad_add_test(
