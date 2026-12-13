@@ -799,6 +799,11 @@ add_exact_corpus_test(havoc r.rot438 curved_trim_parity 22 65536 --ray-tolerance
 # The adjoining faces have no common corner to guide refinement.
 add_exact_corpus_test(havoc r.rot338 narrow_planar_strip 24 65536 --ray-tolerance 0.000005 --require-trim-closure)
 
+# Join the common wall only once before boring the two end sleeves.
+# The second connector extends beyond a cap away from the bore.
+add_exact_corpus_test(havoc r.trot46 joined_sleeves 9 65536 --ray-tolerance 0.000005 --require-trim-closure)
+add_exact_corpus_test(havoc r.trot49 joined_sleeves 9 65536 --ray-tolerance 0.000005 --require-trim-closure)
+
 # The projected radii of two crossing extrusions differ by less
 # than four millionths of a millimeter. Joining by proximity swaps
 # the two branches at a turn and leaves unmatched edges.
