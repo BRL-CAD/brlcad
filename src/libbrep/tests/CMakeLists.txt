@@ -656,6 +656,12 @@ add_m35_exact_test(r573 close_cylinder_cuts 13 65536)
 # them introduces a chord that cannot be projected onto either cylinder.
 add_m35_exact_test(r130 disjoint_sections 8 65536)
 
+# A plane cuts a complete ruling on a previously trimmed cylinder.
+# The final subtraction crosses less than two intersection tolerances
+# between corners on the cap.  Exercise both crossing directions.
+add_m35_exact_test(r1065 corner_crossing 6 65536)
+add_m35_exact_test(r1078 corner_crossing 6 65536)
+
 # The distant final subtractor cannot affect the minuend, even after its
 # nonplanar ARB has been repaired in the validation input.
 brlcad_add_test(
