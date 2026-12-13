@@ -733,6 +733,10 @@ endfunction()
 # cylinder.  Fragmenting either circle leaves an unmatched edge.
 add_exact_corpus_test(havoc r.rot118 coincident_rims 7 65536 --ray-tolerance 0.000005)
 
+# Both branches subtract the same solid. One cut is nested inside
+# an intersection. Joining independently cut walls exhausts SSI work.
+add_exact_corpus_test(havoc r.rot34 common_cut 21 65536 --ray-tolerance 0.000005 --require-trim-closure)
+
 # Parallel oblique caps are separated by 0.0000758 mm.  At the default
 # ray tolerance the lost gap can pass aggregate semantic validation.
 add_exact_corpus_test(havoc r.rot453 oblique_gap 7 65536 --ray-tolerance 0.000005)
