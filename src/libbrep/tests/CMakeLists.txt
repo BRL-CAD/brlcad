@@ -423,7 +423,8 @@ set_tests_properties(brep_corpus_concave_arb_planar_semantics PROPERTIES TIMEOUT
 # This subtraction has a linked face loop containing a model-space
 # tolerance-scale arc.  Omitting that arc must also merge its endpoint nodes;
 # otherwise the selected arrangement has an artificial open boundary and the
-# formerly exact three-ARB result becomes indeterminate.
+# formerly exact three-ARB result becomes indeterminate.  The coplanar end
+# cut also joins within model tolerance but beyond the scalar UV tolerance.
 brlcad_add_test(
   NAME brep_corpus_truck_r14_degenerate_arc
   COMMAND test_brep_corpus
