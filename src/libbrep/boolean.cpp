@@ -2356,35 +2356,35 @@ get_curve_intervals_inside_or_on_face(
     isect_curve_t.Insert(0, curve2D->Domain().Min());
     isect_curve_t.Append(curve2D->Domain().Max());
 
-    // if the midpoint of an interval is inside/on the face, keep the
-    // entire interval
+    // A shallow crossing can put the midpoint of an exterior interval
+    // within tolerance of the trim.  For a straight cut on a plane, check
+    // both half-intervals before treating that contact as a boundary span.
+    const bool planar_line = ON_LineCurve::Cast(curve2D) && surface && surface->IsPlanar();
     ON_SimpleArray<ON_Interval> included_intervals;
     for (int i = 0; i < isect_curve_t.Count() - 1; i++) {
 	ON_Interval interval(isect_curve_t[i], isect_curve_t[i + 1]);
 	if (ON_NearZero(interval.Length(), isect_tol)) {
 	    continue;
 	}
-	ON_2dPoint pt = curve2D->PointAt(interval.Mid());
-
-	bool point_included = false;
+	const ON_2dPoint midpoint = curve2D->PointAt(interval.Mid());
 	try {
-	    // inside/on outerloop
-	    if (!is_point_outside_loop(pt, face_loops[0], isect_tol)) {
-
-		// outside/on innerloops
-		point_included = true;
-		for (int j = 1; j < face_loops.Count(); ++j) {
-		    if (is_point_inside_loop(pt, face_loops[j], isect_tol)) {
-			point_included = false;
-			break;
-		    }
+	    bool included = face_loops.Count() > 0;
+	    for (int j = 0; included && j < face_loops.Count(); ++j) {
+		const auto &loop = face_loops[j];
+		// The first loop encloses the face.  The others bound holes.
+		const auto excluded = j == 0 ? is_point_outside_loop : is_point_inside_loop;
+		included = !excluded(midpoint, loop, isect_tol);
+		if (included && planar_line && is_point_on_loop(midpoint, loop, isect_tol)) {
+		    const ON_2dPoint first = curve2D->PointAt(interval.ParameterAt(0.25));
+		    const ON_2dPoint last = curve2D->PointAt(interval.ParameterAt(0.75));
+		    included = !excluded(first, loop, isect_tol) &&
+			!excluded(last, loop, isect_tol);
 		}
 	    }
+	    if (included)
+		included_intervals.Append(interval);
 	} catch (InvalidGeometry &e) {
 	    bu_log("%s", e.what());
-	}
-	if (point_included) {
-	    included_intervals.Append(interval);
 	}
     }
 
@@ -5930,6 +5930,15 @@ get_subcurves_inside_faces(
 	 interval_index < merged_common_intervals.size(); ++interval_index)
     {
 	const ON_Interval &common_interval = merged_common_intervals[interval_index];
+	// A straight intersection can clip to a point at a shared corner.
+	// Decide this on the model line before splitting either UV curve.
+	// Curved events can have close endpoints and still enclose a loop.
+	if (first_synchronized && second_synchronized &&
+	    ON_LineCurve::Cast(event->m_curve3d) &&
+	    event->m_curve3d->PointAt(common_interval.Min()).DistanceTo(
+		event->m_curve3d->PointAt(common_interval.Max())) < INTERSECTION_TOL)
+	    continue;
+
 	ON_Interval interval_on1;
 	ON_Interval interval_on2;
 	if (!first_synchronized || !map_normalized_interval(common_interval,
@@ -6137,9 +6146,14 @@ get_subcurves_inside_faces(
 	    delete subcurve_on2;
 	    unresolved_ssi_interval();
 	}
-	repair_open_ssi_endpoints_to_face_boundaries(first_surface,
-	    second_surface, face1_loops, face2_loops, subcurve_3d,
-	    subcurve_on1, subcurve_on2);
+	// The ends of a synchronized closed section come from clipping,
+	// not fitting.  Snapping them to a nearby second trim can erase
+	// the strip between the section and the end of a ruled surface.
+	if (!(first_synchronized && second_synchronized && event->m_curve3d->IsClosed())) {
+	    repair_open_ssi_endpoints_to_face_boundaries(first_surface,
+		second_surface, face1_loops, face2_loops, subcurve_3d,
+		subcurve_on1, subcurve_on2);
+	}
 	if (DEBUG_BREP_BOOLEAN) {
 	    debug_boolean_curve("clipped model curve", subcurve_3d);
 	    debug_boolean_curve("clipped first parameter curve", subcurve_on1);
@@ -10496,8 +10510,7 @@ public:
     }
 
     bool
-    IsDegenerate(bool *certified_tolerance_scale = NULL,
-	double tolerance_multiplier = 1.0)
+    IsDegenerate(bool *certified_tolerance_scale = NULL)
     {
 	if (certified_tolerance_scale != NULL) {
 	    *certified_tolerance_scale = false;
@@ -10540,9 +10553,7 @@ public:
 	    }
 	    extent = DIST_PNT_PNT(min, max);
 	}
-	const double extent_tolerance = metric_tolerance * tolerance_multiplier;
-	const bool is_tolerance_scale = tolerance_multiplier > 0.0 &&
-	    std::isfinite(extent_tolerance) && extent < extent_tolerance;
+	const bool is_tolerance_scale = extent < metric_tolerance;
 	if (certified_tolerance_scale != NULL) {
 	    *certified_tolerance_scale = is_tolerance_scale;
 	}
@@ -12042,74 +12053,26 @@ canonicalize_arrangement_nodes(
 }
 
 
-/* Dropping a certified tolerance-scale arc without identifying its endpoints
- * leaves an artificial topological gap: one selected edge ends at one node
- * and its continuation begins at the other.  Join only arcs whose physical
- * extent was measured successfully; malformed or unprojectable curves remain
- * failures rather than becoming topology merges. */
+/* Join endpoints only for arcs that make_segments will actually drop.
+ * The larger loop-closure allowance accounts for error at two endpoints,
+ * but applying it to an intact edge turns a narrow strip into a self-loop.
+ * Failed curve extraction is not evidence of coincidence. */
 static void
 join_tolerance_scale_arrangement_nodes(
     const std::multiset<CurvePoint> &points,
     ON_SimpleArray<ON_Curve *> &loop,
-    const ON_SimpleArray<ON_Curve *> &other_loop,
-    const std::vector<BooleanOverlapSpan> &overlap_spans,
     BooleanArrangementNodes &nodes)
 {
-    if (points.size() < 2) {
+    if (points.size() < 2)
 	return;
-    }
 
-    const bool single_closed_boundary =
-	(loop.Count() == 1 && loop[0] != NULL && loop[0]->IsClosed()) ||
-	(other_loop.Count() == 1 && other_loop[0] != NULL &&
-	 other_loop[0]->IsClosed());
-
-    std::multiset<CurvePoint>::const_iterator current = points.begin();
-    std::multiset<CurvePoint>::const_iterator next = current;
+    auto current = points.begin();
+    auto next = current;
     ++next;
     for (; next != points.end(); ++current, ++next) {
 	CurveSegment segment(loop, *current, *next, CurveSegment::BOUNDARY);
-	bool base_certified = false;
-	if (segment.IsDegenerate(&base_certified)) {
-	    if (base_certified &&
-		current->node_id != CurvePoint::UNSET_NODE &&
-		next->node_id != CurvePoint::UNSET_NODE)
-	    {
-		(void)nodes.JoinWithinTolerance(current->node_id,
-		    next->node_id,
-		    BOOLEAN_LOOP_CLOSURE_TOLERANCE_MULTIPLIER);
-	    }
-	    continue;
-	}
-
-	bool closure_certified = false;
-	if (!segment.IsDegenerate(&closure_certified,
-		BOOLEAN_LOOP_CLOSURE_TOLERANCE_MULTIPLIER) ||
-	    !closure_certified)
-	{
-	    continue;
-	}
-
-	/* A certified overlap fragment, or a subdivision of a one-curve closed
-	 * loop, is real boundary between nearby events.  Preserve it unless it
-	 * meets the same ordinary degeneracy threshold used by make_segments().
-	 * Other short spans may use the two-endpoint loop-closure allowance. */
-	bool boundary_fragment = false;
-	if (current->location == CurvePoint::BOUNDARY &&
-	    next->location == CurvePoint::BOUNDARY)
-	{
-	    boundary_fragment = single_closed_boundary;
-	    for (size_t span_index = 0;
-		 !boundary_fragment && span_index < overlap_spans.size();
-		 ++span_index)
-	    {
-		boundary_fragment = overlap_spans[span_index].Contains(segment);
-	    }
-	}
-	if (!boundary_fragment &&
-	    current->node_id != CurvePoint::UNSET_NODE &&
-	    next->node_id != CurvePoint::UNSET_NODE)
-	{
+	bool certified = false;
+	if (segment.IsDegenerate(&certified) && certified) {
 	    (void)nodes.JoinWithinTolerance(current->node_id, next->node_id,
 		BOOLEAN_LOOP_CLOSURE_TOLERANCE_MULTIPLIER);
 	}
@@ -14492,10 +14455,8 @@ loop_boolean_impl(
 	    nodes);
     }
 
-	    join_tolerance_scale_arrangement_nodes(loop1_points, loop1, loop2,
-		overlap_spans, nodes);
-	    join_tolerance_scale_arrangement_nodes(loop2_points, loop2, loop1,
-		overlap_spans, nodes);
+    join_tolerance_scale_arrangement_nodes(loop1_points, loop1, nodes);
+    join_tolerance_scale_arrangement_nodes(loop2_points, loop2, nodes);
     canonicalize_arrangement_nodes(loop1_points, nodes);
     canonicalize_arrangement_nodes(loop2_points, nodes);
 
@@ -17834,13 +17795,14 @@ public:
 		open_parameter_curve_orientation_from_shared_ssi(&curve,
 		    shared_curve.m_parameter_curve[parameter_curve_index],
 		    parameter_tolerance, parameter_reversed);
-	    const double model_tolerance = boolean_model_repair_tolerance(
-		shared_curve.m_curve->BoundingBox());
+	    // A nearby source trim can run alongside a cut for its full
+	    // length.  A model-scale repair tolerance would identify both
+	    // trims as one shared edge and merge the vertices across it.
 	    std::unique_ptr<ON_Curve> lifted_curve(
 		pushup_boolean_curve(surface, curve));
 	    bool model_reversed = false;
 	    const bool model_match = lifted_curve && brep_curves_coincident(
-		*lifted_curve, *shared_curve.m_curve, model_tolerance,
+		*lifted_curve, *shared_curve.m_curve, INTERSECTION_TOL,
 		&model_reversed);
 	    if (!parameter_match && !model_match) {
 		continue;
@@ -18493,8 +18455,8 @@ collapse_boolean_output_tolerance_edges(
 	return boolean_output_loop_is_valid(loop, surface);
     }
 
-    const double collapse_tolerance =
-	boolean_loop_closure_tolerance(INTERSECTION_TOL);
+    // Match the degeneracy threshold in CurveSegment.  A connector
+    // wider than this can bound an actual face on both operands.
     bool changed = true;
     while (changed && loop.Count() >= 3) {
 	changed = false;
@@ -18546,8 +18508,8 @@ collapse_boolean_output_tolerance_edges(
 		const ON_3dPoint model_point = surface->PointAt(parameter_point.x,
 		    parameter_point.y);
 		within_tolerance = parameter_point.IsValid() &&
-		    model_point.IsValid() && model_point.DistanceTo(model_start) <=
-		    collapse_tolerance;
+		    model_point.IsValid() && model_point.DistanceTo(model_start) <
+		    INTERSECTION_TOL;
 	    }
 	    if (!within_tolerance) {
 		continue;
@@ -21487,14 +21449,19 @@ trimmed_face_point_brep_location(const ON_2dPoint &parameter,
     // of a transverse plane.  Only resolve its side at roundoff precision
     // when all the peer's oriented halfspaces certify a convex solid.
     const ON_Surface *source = tface->m_face->SurfaceOf();
-    if (interior_surface && source && source->IsPlanar() &&
-	interior_surface->IsPlanar() &&
-	!planar_surfaces_are_coplanar(source, interior_surface))
-    {
-	const int side = convex_planar_brep_point_location(point, brep,
-	    brep_bbox, 0.0);
-	if (side != INDETERMINATE_BREP)
-	    return side;
+    ON_Plane peer_plane;
+    if (interior_surface && source && interior_surface->IsPlanar(&peer_plane)) {
+	ON_3dVector normal;
+	const bool transverse = source->IsPlanar() ?
+	    !planar_surfaces_are_coplanar(source, interior_surface) :
+	    source->EvNormal(parameter.x, parameter.y, normal) &&
+	    !normal.IsParallelTo(peer_plane.Normal());
+	if (transverse) {
+	    const int side = convex_planar_brep_point_location(point, brep,
+		brep_bbox, 0.0);
+	    if (side != INDETERMINATE_BREP)
+		return side;
+	}
     }
     if (surface_location != OUTSIDE_BREP) {
 	return surface_location;

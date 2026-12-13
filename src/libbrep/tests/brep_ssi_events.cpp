@@ -189,10 +189,10 @@ check_affine_planar_events()
     }
 
     const ON_BoundingBox curve_box = event.m_curve3d->BoundingBox();
-    if (curve_box.m_min.x > -SSI_AFFINE_PLANAR_HALF_EXTENT +
-	SSI_INTERSECTION_TOLERANCE ||
-	curve_box.m_max.x < SSI_AFFINE_PLANAR_HALF_EXTENT -
-	SSI_INTERSECTION_TOLERANCE ||
+    // These axis-aligned patches have exactly representable endpoints.
+    // A tolerance-expanded intersection would extend beyond both patches.
+    if (fabs(curve_box.m_min.x + SSI_AFFINE_PLANAR_HALF_EXTENT) > ON_ZERO_TOLERANCE ||
+	fabs(curve_box.m_max.x - SSI_AFFINE_PLANAR_HALF_EXTENT) > ON_ZERO_TOLERANCE ||
 	fabs(curve_box.m_min.y) > SSI_OVERLAP_TOLERANCE ||
 	fabs(curve_box.m_max.y) > SSI_OVERLAP_TOLERANCE ||
 	fabs(curve_box.m_min.z) > SSI_OVERLAP_TOLERANCE ||

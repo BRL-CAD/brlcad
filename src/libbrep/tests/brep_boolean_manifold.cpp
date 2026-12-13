@@ -314,20 +314,6 @@ check_shadow_integration(bool coplanar)
 	    coplanar ? "coplanar" : "transverse");
 	return 1;
     }
-    if (!coplanar) {
-	if (metrics.attempted_operations != 1 ||
-	    metrics.classified_operations != 0 ||
-	    metrics.abstained_operations != 1 ||
-	    metrics.certified_shared_boundaries == 0 ||
-	    metrics.selection_disagreements != 0 ||
-	    metrics.orientation_disagreements != 0)
-	{
-	    bu_log("transverse shadow integration did not preserve its "
-		"certified-boundary abstention\n");
-	    return 1;
-	}
-	return 0;
-    }
     if (metrics.attempted_operations != 1 ||
 	metrics.classified_operations != 1 ||
 	metrics.abstained_operations != 0 || metrics.decisions == 0 ||
@@ -336,14 +322,27 @@ check_shadow_integration(bool coplanar)
 	metrics.orientation_disagreements != 0 ||
 	metrics.certified_shared_boundaries == 0)
     {
-	bu_log("coplanar shadow integration returned incomplete or contradictory "
+	bu_log("%s shadow integration returned incomplete or contradictory "
 	    "metrics (%zu/%zu/%zu operations, %zu decisions, %zu/%zu "
 	    "disagreements)\n",
+	    coplanar ? "coplanar" : "transverse",
 	    metrics.attempted_operations, metrics.classified_operations,
 	    metrics.abstained_operations, metrics.decisions,
 	    metrics.selection_disagreements,
 	    metrics.orientation_disagreements);
 	return 1;
+    }
+    if (!coplanar) {
+	// The three cut faces of each box split into two regions apiece.
+	// Exact patch bounds let both proxies close at the shared corners.
+	const size_t regions_per_box = 6 + 3;
+	if (metrics.decisions != 2 * regions_per_box ||
+	    metrics.region_abstentions || metrics.uncompared_decisions)
+	{
+	    bu_log("transverse shadow integration missed split regions\n");
+	    return 1;
+	}
+	return 0;
     }
     if (metrics.coplanar_operations != 1 ||
 	metrics.coplanar_classified_operations != 1 ||

@@ -2228,7 +2228,7 @@ ON_Intersect(const ON_Curve *curveA,
 // Here we test 2 points uniformly distributed.
 #define CSI_OVERLAP_TEST_POINTS 2
 
-static void
+static bool
 newton_csi(double &t, double &u, double &v, const ON_Curve *curveA, const ON_Surface *surfB, double isect_tol, Subsurface *tree)
 {
     // Equations:
@@ -2240,7 +2240,7 @@ newton_csi(double &t, double &u, double &v, const ON_Curve *curveA, const ON_Sur
     ON_3dPoint pointA = curveA->PointAt(t);
     ON_3dPoint pointB = surfB->PointAt(u, v);
     if (pointA.DistanceTo(pointB) < isect_tol) {
-	return;
+	return true;
     }
 
     // If curveA(t) is already on surfB... Newton iterations may not succeed
@@ -2249,7 +2249,7 @@ newton_csi(double &t, double &u, double &v, const ON_Curve *curveA, const ON_Sur
     if (ON_Intersect(pointA, *surfB, px_event, isect_tol, 0, 0, tree)) {
 	u = px_event[0].m_b.x;
 	v = px_event[0].m_b.y;
-	return;
+	return std::isfinite(u) && std::isfinite(v);
     }
 
     int iteration = 0;
@@ -2263,8 +2263,9 @@ newton_csi(double &t, double &u, double &v, const ON_Curve *curveA, const ON_Sur
 	// J[i][1] = dF[i]/du = -dS(u, v)/du
 	// J[i][2] = dF[i]/dv = -dS(u, v)/dv
 	ON_3dVector derivA, derivBu, derivBv;
-	curveA->Ev1Der(t, pointA, derivA);
-	surfB->Ev1Der(u, v, pointB, derivBu, derivBv);
+	if (!curveA->Ev1Der(t, pointA, derivA) ||
+	    !surfB->Ev1Der(u, v, pointB, derivBu, derivBv))
+	    return false;
 	ON_Matrix j(3, 3), f(3, 1);
 	for (int i = 0; i < 3; i++) {
 	    j[i][0] = derivA[i];
@@ -2280,6 +2281,8 @@ newton_csi(double &t, double &u, double &v, const ON_Curve *curveA, const ON_Sur
 	t -= delta[0][0];
 	u -= delta[1][0];
 	v -= delta[2][0];
+	if (!std::isfinite(t) || !std::isfinite(u) || !std::isfinite(v))
+	    return false;
     }
 
     // make sure the solution is inside the domains
@@ -2289,6 +2292,7 @@ newton_csi(double &t, double &u, double &v, const ON_Curve *curveA, const ON_Sur
     u = std::max(u, surfB->Domain(0).Min());
     v = std::min(v, surfB->Domain(1).Max());
     v = std::max(v, surfB->Domain(1).Min());
+    return true;
 }
 
 
@@ -2695,103 +2699,66 @@ ON_Intersect(const ON_Curve *curveA,
 	    }
 	}
 
-	// They are not both linear or planar, or the above attempt failed.
+	// Either Newton seed can diverge, especially at a stationary point
+	// of the signed distance to a plane.  Only paired, verified points
+	// can define an overlap.  Keep a single good root from either end.
+	struct Candidate {
+	    double t, u, v;
+	    ON_3dPoint curve_point, surface_point;
+	};
+	Candidate hits[2];
+	int count = 0;
+	for (double seed : {i->first->m_t.Min(), i->first->m_t.Max()}) {
+	    Candidate &hit = hits[count];
+	    hit.t = seed;
+	    hit.u = i->second->m_u.Mid();
+	    hit.v = i->second->m_v.Mid();
+	    if (!newton_csi(hit.t, hit.u, hit.v, curveA, surfaceB, isect_tol, rootB))
+		continue;
 
-	// Use two different start points - the two end-points of the interval
-	// of the Subcurve's m_t.
-	// If they converge to one point, it's considered an intersection
-	// point, otherwise it's considered an overlap event.
-	// FIXME: Find a better mechanism to check overlapping, because this method
-	// may miss some overlap cases. (Overlap events can also converge to one
-	// point).
-
-	double u1 = i->second->m_u.Mid(), v1 = i->second->m_v.Mid();
-	double t1 = i->first->m_t.Min();
-	newton_csi(t1, u1, v1, curveA, surfaceB, isect_tol, rootB);
-	double u2 = i->second->m_u.Mid(), v2 = i->second->m_v.Mid();
-	double t2 = i->first->m_t.Max();
-	newton_csi(t2, u2, v2, curveA, surfaceB, isect_tol, rootB);
-
-	if (std::isnan(u1) || std::isnan(v1) || std::isnan(t1)) {
-	    u1 = u2;
-	    v1 = v2;
-	    t1 = t2;
+	    hit.curve_point = curveA->PointAt(hit.t);
+	    hit.surface_point = surfaceB->PointAt(hit.u, hit.v);
+	    if (!hit.curve_point.IsValid() || !hit.surface_point.IsValid() ||
+		hit.curve_point.DistanceTo(hit.surface_point) >= isect_tol)
+		continue;
+	    if (count && hits[0].curve_point.DistanceTo(hit.curve_point) < isect_tol &&
+		hits[0].surface_point.DistanceTo(hit.surface_point) < isect_tol)
+		continue;
+	    ++count;
 	}
 
-	if (std::isnan(u1) || std::isnan(v1) || std::isnan(t1)) {
-	    continue;
-	}
-
-	ON_3dPoint pointA1 = curveA->PointAt(t1);
-	ON_3dPoint pointB1 = surfaceB->PointAt(u1, v1);
-	ON_3dPoint pointA2 = curveA->PointAt(t2);
-	ON_3dPoint pointB2 = surfaceB->PointAt(u2, v2);
-	if (pointA1.DistanceTo(pointA2) < isect_tol
-	    && pointB1.DistanceTo(pointB2) < isect_tol) {
-	    // it's considered the same point (both converge)
-	    double distance = pointA1.DistanceTo(pointB1);
-	    // check the validity of the solution
-	    if (distance < isect_tol) {
-		XEventProxy event(ON_X_EVENT::csx_point);
-		event.SetAPoint(pointA1);
-		event.SetBPoint(pointB1);
-		event.SetACurveParameter(t1);
-		event.SetBSurfaceParameter(u1, v1);
-		tmp_x.Append(event.Event());
+	if (count == 2) {
+	    if (hits[0].t > hits[1].t)
+		std::swap(hits[0], hits[1]);
+	    const Candidate &first = hits[0];
+	    const Candidate &last = hits[1];
+	    const ON_Interval interval(first.t, last.t);
+	    int j;
+	    for (j = 1; j < CSI_OVERLAP_TEST_POINTS; ++j) {
+		const double t = interval.ParameterAt(double(j) / CSI_OVERLAP_TEST_POINTS);
+		ON_ClassArray<ON_PX_EVENT> psi_x;
+		if (!ON_Intersect(curveA->PointAt(t), *surfaceB, psi_x, overlap_tol, 0, 0, treeB))
+		    break;
 	    }
-	} else {
-	    // check overlap
-	    // bu_log("Maybe overlap.\n");
-	    double distance1 = pointA1.DistanceTo(pointB1);
-	    double distance2 = pointA2.DistanceTo(pointB2);
-
-	    // check the validity of the solution
-	    if (distance1 < isect_tol && distance2 < isect_tol) {
+	    if (j == CSI_OVERLAP_TEST_POINTS) {
 		XEventProxy event(ON_X_EVENT::csx_overlap);
-		// make sure that m_a[0] <= m_a[1]
-		if (t1 <= t2) {
-		    event.SetAPoints(pointA1, pointA2);
-		    event.SetBPoints(pointB1, pointB2);
-		    event.SetAOverlapRange(t1, t2);
-		    event.SetBSurfaceParameters(u1, v1, u2, v2);
-		} else {
-		    event.SetAPoints(pointA2, pointA1);
-		    event.SetBPoints(pointB2, pointB1);
-		    event.SetAOverlapRange(t2, t1);
-		    event.SetBSurfaceParameters(u2, v2, u1, v1);
-		}
-		int j;
-		for (j = 1; j < CSI_OVERLAP_TEST_POINTS; j++) {
-		    double strike = 1.0 / CSI_OVERLAP_TEST_POINTS;
-		    ON_3dPoint test_point = curveA->PointAt(t1 + (t2 - t1) * j * strike);
-		    ON_ClassArray<ON_PX_EVENT> psi_x;
-		    if (!ON_Intersect(test_point, *surfaceB, psi_x, overlap_tol, 0, 0, treeB)) {
-			break;
-		    }
-		}
-		if (j == CSI_OVERLAP_TEST_POINTS) {
-		    tmp_x.Append(event.Event());
-		    continue;
-		}
-		// If j != CSI_OVERLAP_TEST_POINTS, two csx_point events may
-		// be generated. Fall through.
-	    }
-	    if (distance1 < isect_tol) {
-		XEventProxy event(ON_X_EVENT::csx_point);
-		event.SetAPoint(pointA1);
-		event.SetBPoint(pointB1);
-		event.SetACurveParameter(t1);
-		event.SetBSurfaceParameter(u1, v1);
+		event.SetAPoints(first.curve_point, last.curve_point);
+		event.SetBPoints(first.surface_point, last.surface_point);
+		event.SetAOverlapRange(first.t, last.t);
+		event.SetBSurfaceParameters(first.u, first.v, last.u, last.v);
 		tmp_x.Append(event.Event());
+		continue;
 	    }
-	    if (distance2 < isect_tol) {
-		XEventProxy event(ON_X_EVENT::csx_point);
-		event.SetAPoint(pointA2);
-		event.SetBPoint(pointB2);
-		event.SetACurveParameter(t2);
-		event.SetBSurfaceParameter(u2, v2);
-		tmp_x.Append(event.Event());
-	    }
+	}
+
+	for (int j = 0; j < count; ++j) {
+	    const Candidate &hit = hits[j];
+	    XEventProxy event(ON_X_EVENT::csx_point);
+	    event.SetAPoint(hit.curve_point);
+	    event.SetBPoint(hit.surface_point);
+	    event.SetACurveParameter(hit.t);
+	    event.SetBSurfaceParameter(hit.u, hit.v);
+	    tmp_x.Append(event.Event());
 	}
     }
 
@@ -5397,10 +5364,11 @@ affine_planar_surface_line_interval(
     for (int coordinate_index = 0; coordinate_index < 2;
 	 ++coordinate_index)
     {
-	const double lower = domains[coordinate_index].Min() -
-	    parameter_tolerance;
-	const double upper = domains[coordinate_index].Max() +
-	    parameter_tolerance;
+	// Only a parallel line needs a tolerance for deciding which side of
+	// a boundary it lies on.  Extending a transverse cut beyond the
+	// patch moves the endpoints when its UV curves are clipped later.
+	const double lower = domains[coordinate_index].Min();
+	const double upper = domains[coordinate_index].Max();
 	if (!std::isfinite(coordinates[coordinate_index]) ||
 	    !std::isfinite(directions[coordinate_index]) ||
 	    !std::isfinite(lower) || !std::isfinite(upper))
@@ -5408,8 +5376,8 @@ affine_planar_surface_line_interval(
 	    return false;
 	}
 	if (ON_NearZero(directions[coordinate_index])) {
-	    if (coordinates[coordinate_index] < lower ||
-		coordinates[coordinate_index] > upper)
+	    if (coordinates[coordinate_index] < lower - parameter_tolerance ||
+		coordinates[coordinate_index] > upper + parameter_tolerance)
 	    {
 		return true;
 	    }
