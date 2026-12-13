@@ -10469,9 +10469,16 @@ short_crossing_location(const ON_3dPoint &start, const ON_2dPoint &midpoint,
 	    if (!point_3d_to_curve_parameter_with_tolerance(point,
 		    loop[i], side_tolerance, t, false))
 		continue;
-	    if (trim >= 0)
+	    // At a corner the incoming and outgoing trims describe
+	    // one contact.  Assign it to the outgoing trim only when
+	    // both endpoints agree with the query point.  Independent
+	    // contacts still make the crossing ambiguous.
+	    const int next = (i + 1) % loop.Count();
+	    const int owner = point.DistanceTo(loop[i]->PointAtEnd()) <= side_tolerance &&
+		point.DistanceTo(loop[next]->PointAtStart()) <= side_tolerance ? next : i;
+	    if (trim >= 0 && trim != owner)
 		return -1;
-	    trim = i;
+	    trim = owner;
 	}
 	return trim;
     };
