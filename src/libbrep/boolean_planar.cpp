@@ -1,0 +1,321 @@
+/* BRL-CAD
+ *
+ * Copyright (c) 2026 United States Government as represented by
+ * the U.S. Army Research Laboratory.
+ *
+ * This library is free software; you can redistribute it and/or modify it
+ * under the terms of the GNU Lesser General Public License version 2.1.
+ */
+
+#include "common.h"
+
+#include <algorithm>
+#include <cstdint>
+#include <limits>
+#include <memory>
+#include <vector>
+
+#include <manifold/manifold.h>
+#include <manifold/polygon.h>
+
+#include "boolean_planar.h"
+
+
+bool
+PlanarBooleanBuilder::AddFace(const ON_Surface &support, AffinePlanarSurface map,
+    bool reversed, const std::vector<Loop> &loops)
+{
+    // Use physical lengths for both parameter domains. Along a long
+    // face, a valid trim can collapse to a point in unit coordinates.
+    std::unique_ptr<ON_Surface> surface(support.DuplicateSurface());
+    if (!surface || !surface->SetDomain(0, 0.0, map.m_u_direction.Length()) ||
+	!surface->SetDomain(1, 0.0, map.m_v_direction.Length()))
+	return false;
+    map.m_u_domain = surface->Domain(0);
+    map.m_v_domain = surface->Domain(1);
+    ON_BrepFace &face = m_out.NewFace(m_out.AddSurface(surface.release()));
+    face.m_bRev = reversed;
+    for (size_t i = 0; i < loops.size(); ++i) {
+	const Loop &loop = loops[i];
+	ON_BrepLoop &wire = m_out.NewLoop(i ? ON_BrepLoop::inner : ON_BrepLoop::outer, face);
+	for (int p : loop)
+	    if (m_vertices[p] < 0)
+		m_vertices[p] = m_out.NewVertex(m_points[p], 0.0).m_vertex_index;
+
+	int p = loop.back();
+	for (int q : loop) {
+	    auto entry = m_edges.emplace(std::minmax(p, q), -1);
+	    if (entry.second) {
+		ON_LineCurve *curve = new ON_LineCurve(m_points[p], m_points[q]);
+		curve->SetDomain(0.0, 1.0);
+		ON_BrepEdge &edge = m_out.NewEdge(m_out.m_V[m_vertices[p]],
+		    m_out.m_V[m_vertices[q]], m_out.AddEdgeCurve(curve));
+		entry.first->second = edge.m_edge_index;
+	    }
+	    ON_BrepEdge &edge = m_out.m_E[entry.first->second];
+	    ON_2dPoint start, end;
+	    if (!map.ParametersAt(m_points[p], start) ||
+		!map.ParametersAt(m_points[q], end))
+		return false;
+	    ON_LineCurve *trim = new ON_LineCurve(start, end);
+	    trim->SetDomain(0.0, 1.0);
+	    m_out.NewTrim(edge, edge.m_vi[0] != m_vertices[p], wire,
+		m_out.AddTrimCurve(trim));
+	    p = q;
+	}
+    }
+    return true;
+}
+
+
+namespace planar_boolean {
+
+using Loop = PlanarBooleanBuilder::Loop;
+using Arc = std::pair<int, int>;
+using Mesh = manifold::MeshGL64;
+
+struct Source {
+    const ON_Surface *surface;
+    AffinePlanarSurface map;
+    bool reversed;
+};
+
+
+// An affine patch with straight trims is exactly a polygon. Its triangles
+// are only a partition for computing incidence. Curved faces and even
+// planar faces with curved edges must stay on the surface-intersection path.
+static bool
+operand(Mesh &mesh, std::vector<Source> &sources, const ON_Brep &solid,
+    bool flip, const ON_3dPoint &origin, double tol)
+{
+    if (!solid.IsSolid())
+	return false;
+    for (int i = 0; i < solid.m_V.Count(); ++i) {
+	const ON_3dVector p = solid.m_V[i].Point() - origin;
+	mesh.vertProperties.insert(mesh.vertProperties.end(), {p.x, p.y, p.z});
+    }
+
+    for (int i = 0; i < solid.m_F.Count(); ++i) {
+	const ON_BrepFace &face = solid.m_F[i];
+	Source source;
+	source.surface = face.SurfaceOf();
+	source.reversed = face.m_bRev != flip;
+	if (!affine_planar_surface_mapping(source.surface, source.map, tol))
+	    return false;
+
+	manifold::PolygonsIdx contours;
+	size_t boundary_vertices = 0;
+	for (int j = 0; j < face.LoopCount(); ++j) {
+	    const ON_BrepLoop &loop = *face.Loop(j);
+	    if (loop.TrimCount() < 3)
+		return false;
+	    contours.emplace_back();
+	    boundary_vertices += loop.TrimCount();
+	    for (int k = 0; k < loop.TrimCount(); ++k) {
+		const ON_BrepTrim &trim = *loop.Trim(k);
+		const ON_BrepEdge *edge = trim.Edge();
+		if (!edge || edge->TrimCount() != 2 ||
+		    trim.Degree() != 1 || trim.SpanCount() != 1 ||
+		    edge->Degree() != 1 || edge->SpanCount() != 1)
+		    return false;
+
+		// A topologically valid edge can have a large stored
+		// tolerance. Replacing it by the vertex chord is exact only
+		// when both incident trims agree with it to roundoff.
+		for (int end = 0; end < 2; ++end) {
+		    const int edge_end = trim.m_bRev3d ? 1 - end : end;
+		    const ON_3dPoint &point = solid.m_V[trim.m_vi[end]].point;
+		    const ON_3dPoint uv = trim.PointAt(trim.Domain()[end]);
+		    if (edge->PointAt(edge->Domain()[edge_end]).DistanceTo(point) > tol ||
+			source.surface->PointAt(uv.x, uv.y).DistanceTo(point) > tol)
+			return false;
+		}
+		const ON_3dPoint uv = trim.PointAtStart();
+		contours.back().push_back({{uv.x, uv.y}, trim.m_vi[0]});
+	    }
+	}
+	if (contours.empty())
+	    return false;
+	const auto triangles = manifold::TriangulateIdx(contours);
+	// A polygon with n boundary vertices and h holes has n + 2h - 2
+	// triangles without Steiner points. Partial coverage is unsafe.
+	const size_t holes = contours.size() - 1;
+	if (triangles.size() != boundary_vertices + 2 * holes - 2)
+	    return false;
+	for (auto tri : triangles) {
+	    if (face.m_bRev)
+		std::swap(tri[0], tri[1]);
+	    for (int k = 0; k < 3; ++k)
+		mesh.triVerts.push_back(tri[k]);
+	    mesh.faceID.push_back(sources.size());
+	}
+	sources.push_back(source);
+    }
+    return true;
+}
+
+
+// Walk the remaining directed boundary in surface coordinates. A component
+// needs one positive outer loop. Holes run in the opposite direction.
+static bool
+boundary_loops(std::vector<Loop> &loops, std::map<int, int> &next,
+    const std::vector<ON_3dPoint> &points, const AffinePlanarSurface &map)
+{
+    const ON_3dVector normal = ON_CrossProduct(map.m_u_direction, map.m_v_direction);
+    bool have_outer = false;
+    while (!next.empty()) {
+	Loop loop;
+	const int start = next.begin()->first;
+	int p = start;
+	ON_3dVector area(0.0, 0.0, 0.0);
+	do {
+	    loop.push_back(p);
+	    auto edge = next.find(p);
+	    if (edge == next.end())
+		return false;
+	    const int q = edge->second;
+	    area += ON_CrossProduct(points[p] - points[start], points[q] - points[start]);
+	    p = q;
+	    next.erase(edge);
+	} while (p != start);
+	if (loop.size() < 3)
+	    return false;
+	loops.emplace_back(std::move(loop));
+	if (ON_DotProduct(area, normal) > 0.0) {
+	    if (have_outer)
+		return false;
+	    loops.front().swap(loops.back());
+	    have_outer = true;
+	}
+    }
+    return have_outer;
+}
+
+
+// The two sides of every edge must use the same indices in opposite
+// directions. Flood across internal diagonals only, so disconnected pieces
+// of one source face become distinct trimmed faces on the original plane.
+static bool
+assemble(ON_Brep &out, const Mesh &mesh, const std::vector<Source> &sources,
+    const ON_3dPoint &origin)
+{
+    if (mesh.numProp != 3 || !mesh.mergeFromVert.empty() ||
+	mesh.faceID.size() != mesh.NumTri() ||
+	mesh.NumVert() > static_cast<size_t>(std::numeric_limits<int>::max()))
+	return false;
+
+    std::vector<ON_3dPoint> points;
+    points.reserve(mesh.NumVert());
+    for (size_t i = 0; i < mesh.NumVert(); ++i) {
+	const ON_3dVector offset(&mesh.vertProperties[3 * i]);
+	points.push_back(origin + offset);
+    }
+
+    const auto arc = [&mesh](size_t tri, int side) {
+	return Arc(mesh.triVerts[3 * tri + side], mesh.triVerts[3 * tri + (side + 1) % 3]);
+    };
+    std::map<Arc, size_t> adjacent;
+    for (size_t i = 0; i < mesh.NumTri(); ++i)
+	for (int j = 0; j < 3; ++j)
+	    if (!adjacent.emplace(arc(i, j), i).second)
+		return false;
+
+    PlanarBooleanBuilder builder(out, points);
+    std::vector<bool> seen(mesh.NumTri());
+    for (size_t seed = 0; seed < mesh.NumTri(); ++seed) {
+	if (seen[seed])
+	    continue;
+	const size_t id = mesh.faceID[seed];
+	if (id >= sources.size())
+	    return false;
+	const Source &source = sources[id];
+	std::vector<size_t> component(1, seed);
+	seen[seed] = true;
+	std::map<int, int> next;
+	for (size_t i = 0; i < component.size(); ++i) {
+	    for (int j = 0; j < 3; ++j) {
+		Arc edge = arc(component[i], j);
+		const auto other = adjacent.find(Arc(edge.second, edge.first));
+		if (other == adjacent.end())
+		    return false;
+		const size_t neighbor = other->second;
+		if (mesh.faceID[neighbor] == id) {
+		    if (!seen[neighbor]) {
+			seen[neighbor] = true;
+			component.push_back(neighbor);
+		    }
+		    continue;
+		}
+		if (source.reversed)
+		    std::swap(edge.first, edge.second);
+		if (!next.insert(edge).second)
+		    return false;
+	    }
+	}
+	std::vector<Loop> loops;
+	if (!boundary_loops(loops, next, points, source.map) ||
+	    !builder.AddFace(*source.surface, source.map, source.reversed, loops))
+	    return false;
+    }
+    return out.IsSolid();
+}
+
+} // namespace planar_boolean
+
+
+bool
+brep_boolean_planar(ON_Brep &out, const ON_Brep &a, const ON_Brep &b,
+    op_type operation, const ON_3dPoint &origin, double tol)
+{
+    using namespace planar_boolean;
+    // XOR can retain both orientations of one source face.
+    if (operation == BOOLEAN_XOR)
+	return false;
+
+    Mesh left, right;
+    std::vector<Source> sources;
+    if (!operand(left, sources, a, false, origin, tol) ||
+	!operand(right, sources, b, operation == BOOLEAN_DIFF, origin, tol))
+	return false;
+
+    const uint32_t id = manifold::Manifold::ReserveIDs(2);
+    left.runOriginalID = {id};
+    right.runOriginalID = {id + 1};
+    left.runIndex = {0, left.triVerts.size()};
+    right.runIndex = {0, right.triVerts.size()};
+    const manifold::Manifold first(left), second(right);
+    if (first.Status() != manifold::Manifold::Error::NoError ||
+	second.Status() != manifold::Manifold::Error::NoError ||
+	!(first.Volume() > 0.0) || !(second.Volume() > 0.0))
+	return false;
+
+    manifold::Manifold result;
+    switch (operation) {
+	case BOOLEAN_UNION:
+	    result = first + second;
+	    break;
+	case BOOLEAN_DIFF:
+	    result = first - second;
+	    break;
+	case BOOLEAN_INTERSECT:
+	    result = first ^ second;
+	    break;
+	default:
+	    return false;
+    }
+    if (result.Status() != manifold::Manifold::Error::NoError)
+	return false;
+
+    if (result.IsEmpty())
+	return operation != BOOLEAN_UNION;
+    return assemble(out, result.GetMeshGL64(), sources, origin);
+}
+
+
+// Local Variables:
+// tab-width: 8
+// mode: C++
+// c-basic-offset: 4
+// indent-tabs-mode: t
+// End:
+// ex: shiftwidth=4 tabstop=8

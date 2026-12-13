@@ -140,6 +140,52 @@ check_rectangular_through_cut()
 
 
 static int
+check_planar_holes()
+{
+    // The second subtraction must re-use the first cut as an inner loop
+    // on both ends. A face for every triangulation diagonal would mask
+    // the missing holes and needlessly fragment subsequent sections.
+    const double offset = 1.0e6;
+    const double spacing = 4.0;
+    const double half_width = 1.0;
+    const double extent = 10.0;
+    const double length = 2.0 * extent;
+    std::unique_ptr<ON_Brep> body(make_box(offset - extent, -extent, -extent,
+	offset + extent, extent, extent));
+    int cuts = 0;
+    for (double x : {offset - spacing, offset + spacing}) {
+	std::unique_ptr<ON_Brep> cutter(make_box(x - half_width, -half_width, -length,
+	    x + half_width, half_width, length));
+	std::unique_ptr<ON_Brep> result(ON_Brep::New());
+	if (ON_Boolean(result.get(), body.get(), cutter.get(), BOOLEAN_DIFF,
+		NULL, true) != BREP_BOOLEAN_SUCCESS || !result->IsValid() ||
+	    !result->IsSolid() || !result->IsValidTolerancesAndFlags()) {
+	    bu_log("Unable to cut a planar opening at x=%g\n", x);
+	    return 1;
+	}
+	++cuts;
+	int ends = 0;
+	for (int i = 0; i < result->m_F.Count(); ++i)
+	    if (result->m_F[i].LoopCount() == 1 + cuts)
+		++ends;
+	// Each through-cut adds four side walls and two inner loops.
+	if (ends != 2 || result->m_F.Count() != 6 + 4 * cuts) {
+	    bu_log("Unexpected planar topology after %d cuts\n", cuts);
+	    return 1;
+	}
+	body.swap(result);
+    }
+    if (!ON_BrepPointInside(ON_3dPoint(offset, 0, 0), body.get()) ||
+	ON_BrepPointInside(ON_3dPoint(offset - spacing, 0, 0), body.get()) ||
+	ON_BrepPointInside(ON_3dPoint(offset + spacing, 0, 0), body.get())) {
+	bu_log("Incorrect material between planar openings\n");
+	return 1;
+    }
+    return 0;
+}
+
+
+static int
 check_coplanar_rectangular_through_cut()
 {
     static const double OUTER_HALF_EXTENT = 10.0;
@@ -464,6 +510,7 @@ main(int, char *argv[])
 {
     bu_setprogname(argv[0]);
     int failures = check_rectangular_through_cut();
+    failures += check_planar_holes();
     failures += check_coplanar_rectangular_through_cut();
     failures += check_cylindrical_through_cut();
     failures += check_rotated_cylindrical_through_cut();

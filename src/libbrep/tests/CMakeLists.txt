@@ -739,6 +739,16 @@ endfunction()
 # comparison.  Default ray prep used to discard the CSG reference.
 add_exact_corpus_test(m35 r11 air 6 16384 --require-trim-closure)
 
+# Thin disconnected wall sections must retain both sides of the cut,
+# including a rim shorter than the standard raytracing distance tolerance.
+add_exact_corpus_test(havoc r.wind5 planar_sections 18 65536 --ray-tolerance 0.000005 --require-trim-closure)
+
+# Successive cuts can split a single source face into several polygons.
+# The last cuts must use the remaining contours, including their holes.
+add_exact_corpus_test(m35 r669 planar_partition 39 65536 --require-trim-closure)
+add_exact_corpus_test(m35 r671 planar_partition 42 65536 --require-trim-closure)
+add_exact_corpus_test(m35 r655 planar_partition 21 65536 --require-trim-closure)
+
 # The inner rims of the annulus are coincident with sections of the
 # cylinder.  Fragmenting either circle leaves an unmatched edge.
 add_exact_corpus_test(havoc r.rot118 coincident_rims 7 65536 --ray-tolerance 0.000005)

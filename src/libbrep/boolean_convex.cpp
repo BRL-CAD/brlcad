@@ -12,12 +12,11 @@
 #include <algorithm>
 #include <cmath>
 #include <map>
-#include <memory>
 #include <set>
 #include <vector>
 
 #include "bn/tol.h"
-#include "affine_surface.h"
+#include "boolean_planar.h"
 #include "boolean_caps.h"
 
 
@@ -253,8 +252,7 @@ static bool
 assemble(ON_Brep &out, const std::vector<Face> &faces, const Vertices &points,
     const std::set<int> &common, double tol)
 {
-    std::map<Arc, int> edges;
-    std::vector<int> vertices(points.size(), -1);
+    PlanarBooleanBuilder builder(out, points);
     for (const Face &f : faces) {
 	Loop loop;
 	if (!remaining_loop(loop, f, points, common, tol))
@@ -264,44 +262,8 @@ assemble(ON_Brep &out, const std::vector<Face> &faces, const Vertices &points,
 	if (f.reversed)
 	    std::reverse(loop.begin(), loop.end());
 
-	// Use physical lengths for both parameter domains.  Along a long
-	// face, a valid trim can collapse to a point in unit coordinates.
-	std::unique_ptr<ON_Surface> surface(f.surface->DuplicateSurface());
-	AffinePlanarSurface map = f.map;
-	if (!surface || !surface->SetDomain(0, 0.0, map.m_u_direction.Length()) ||
-	    !surface->SetDomain(1, 0.0, map.m_v_direction.Length()))
+	if (!builder.AddFace(*f.surface, f.map, f.reversed, {loop}))
 	    return false;
-	map.m_u_domain = surface->Domain(0);
-	map.m_v_domain = surface->Domain(1);
-	ON_BrepFace &face = out.NewFace(out.AddSurface(surface.release()));
-	face.m_bRev = f.reversed;
-	ON_BrepLoop &wire = out.NewLoop(ON_BrepLoop::outer, face);
-
-	for (int p : loop)
-	    if (vertices[p] < 0)
-		vertices[p] = out.NewVertex(points[p], 0.0).m_vertex_index;
-	int p = loop.back();
-	for (int q : loop) {
-	    const Arc key = std::minmax(p, q);
-	    auto entry = edges.emplace(key, -1);
-	    if (entry.second) {
-		ON_LineCurve *curve = new ON_LineCurve(points[p], points[q]);
-		curve->SetDomain(0.0, 1.0);
-		ON_BrepEdge &edge = out.NewEdge(out.m_V[vertices[p]],
-		    out.m_V[vertices[q]], out.AddEdgeCurve(curve));
-		entry.first->second = edge.m_edge_index;
-	    }
-	    ON_BrepEdge &edge = out.m_E[entry.first->second];
-	    ON_2dPoint start, end;
-	    if (!map.ParametersAt(points[p], start) ||
-		!map.ParametersAt(points[q], end))
-		return false;
-	    ON_LineCurve *trim = new ON_LineCurve(start, end);
-	    trim->SetDomain(0.0, 1.0);
-	    out.NewTrim(edge, edge.m_vi[0] != vertices[p], wire,
-		out.AddTrimCurve(trim));
-	    p = q;
-	}
     }
     return out.m_F.Count() > 0 && out.IsSolid();
 }
