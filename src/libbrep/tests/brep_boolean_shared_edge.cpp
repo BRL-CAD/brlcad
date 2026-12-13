@@ -14,6 +14,7 @@
 
 #include "brep.h"
 #include "brep/boolean.h"
+#include "../boolean_section.h"
 
 
 static const double FIRST_MINIMUM = 1.4;
@@ -256,6 +257,57 @@ check_partitioned_coplanar_contact()
 }
 
 
+static int
+check_section_partition()
+{
+    // The two faces traverse a line in opposite directions.  One has a
+    // second, very close cut.  Even a sub-tolerance strip needs two edges.
+    const ON_LineCurve model(ON_3dPoint::Origin, ON_3dPoint(10.0, 0.0, 0.0));
+    const double tolerance = 1.0e-4;
+    const double fraction = 0.1;
+    const double half_gap = tolerance / (2.0 * model.m_line.Length());
+    const double first = 0.3;
+    const double second = first + half_gap;
+    const ON_Interval forward(0.0, 1.0);
+    const ON_Interval backward(1.0, 0.0);
+    BooleanSectionPartition section;
+    section.Add(0, ON_Interval(0.0, first));
+    section.Add(0, ON_Interval(first, second));
+    section.Add(0, ON_Interval(second, 1.0));
+    section.Add(1, backward);
+    section.Resolve(model, tolerance, fraction);
+    const std::vector<double> expected = {1.0, second, first, 0.0};
+    if (section.Parameters(backward) != expected) {
+	bu_log("Reversing a section lost a close pair of cuts\n");
+	return 1;
+    }
+
+    // Independent evaluations of one isolated vertex differ slightly.
+    // Its two trims must use exactly the same model parameter.
+    BooleanSectionPartition isolated;
+    isolated.Add(0, ON_Interval(half_gap, first));
+    isolated.Add(1, ON_Interval(1.0, second));
+    isolated.Resolve(model, tolerance, fraction);
+    const auto left = isolated.Parameters(ON_Interval(half_gap, first));
+    const auto right = isolated.Parameters(ON_Interval(1.0, second));
+    if (left.size() != 2 || right.size() != 2 || !ZERO(left.front()) ||
+	!EQUAL(left.back(), right.back()) || left.back() < first || left.back() > second)
+    {
+	bu_log("Opposite faces disagree on a shared section vertex\n");
+	return 1;
+    }
+    BooleanSectionPartition partial;
+    partial.Add(0, forward);
+    partial.Add(1, ON_Interval(first, second));
+    partial.Resolve(model, tolerance, fraction);
+    if (partial.Parameters(forward).size() != 2) {
+	bu_log("Partial coverage produced unmatched section edges\n");
+	return 1;
+    }
+    return 0;
+}
+
+
 int
 main(int, char *argv[])
 {
@@ -265,5 +317,6 @@ main(int, char *argv[])
     failures += check_shared_edge_contact("fully shared edge", FIRST_MINIMUM);
     failures += check_skewed_shared_edge_contact();
     failures += check_partitioned_coplanar_contact();
+    failures += check_section_partition();
     return failures;
 }
