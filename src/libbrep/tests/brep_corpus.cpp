@@ -768,6 +768,10 @@ prepare_object(struct db_i *dbip, const char *name, double ray_tolerance)
     struct rt_i *rtip = rt_i_create(dbip);
     if (!rtip)
 	return NULL;
+    /* Conversion includes the geometry of air regions.  Retain it in
+     * the reference too, even when the entire component is air. */
+    rtip->useair = 1;
+
     /* Set this before prep so primitive hit filtering and partition
      * processing use the same distance.  The conversion and acceptance
      * thresholds remain independent of this diagnostic setting. */
