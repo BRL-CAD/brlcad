@@ -598,6 +598,28 @@ brlcad_add_test(
 )
 set_tests_properties(brep_corpus_m35_r21_repaired_arb PROPERTIES TIMEOUT 45)
 
+# A face stitched to itself along its only edge can pass both IsSolid
+# and the ray comparison.  Count faces to catch these extra shells.
+# r700 also has real two-trim faces and a curved seam that must survive.
+function(add_m35_seam_test component faces)
+  set(test_name brep_corpus_m35_${component}_collapsed_seam)
+  brlcad_add_test(
+    NAME ${test_name}
+    COMMAND test_brep_corpus
+      --database ${CMAKE_BINARY_DIR}/share/db/m35.g
+      --component ${component}
+      --output ${CMAKE_CURRENT_BINARY_DIR}/${test_name}.csv
+      --rays 16384
+      --timeout-ms 30000
+      --require-semantic-pass
+      --require-fidelity exact
+      --require-faces ${faces}
+  )
+  set_tests_properties(${test_name} PROPERTIES TIMEOUT 45)
+endfunction()
+add_m35_seam_test(r206 8)
+add_m35_seam_test(r700 24)
+
 # The distant final subtractor cannot affect the minuend, even after its
 # nonplanar ARB has been repaired in the validation input.
 brlcad_add_test(
