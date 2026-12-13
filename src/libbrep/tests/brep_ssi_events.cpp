@@ -1518,6 +1518,56 @@ check_disjoint_cylinder_sections(double height, double clearance, bool closed)
 
 
 static int
+check_parallel_cylinder_sections()
+{
+    // Place both seams away from the two close vertical lines. The
+    // shorter cylinder limits both ends of each intersection.
+    const double radius = 5.0;
+    const double half_height = 6.0;
+    const double spacing = 2.0 * radius - 0.02;
+    const double x = 0.5 * spacing;
+    const double y = std::sqrt(radius * radius - x * x);
+    const ON_Plane base(ON_3dPoint(0, 0, -2.0 * half_height),
+	ON_3dVector::YAxis, -ON_3dVector::XAxis);
+    const ON_Plane offset(ON_3dPoint(spacing, 0, -half_height),
+	ON_3dVector::YAxis, -ON_3dVector::XAxis);
+    const ON_Cylinder tall(ON_Circle(base, radius), 4.0 * half_height);
+    const ON_Cylinder short_cylinder(ON_Circle(offset, radius), 2.0 * half_height);
+    ON_NurbsSurface a, b;
+    if (!normalized_cylinders(tall, short_cylinder, a, b))
+	return 1;
+
+    for (int order = 0; order < 2; ++order) {
+	ON_ClassArray<ON_SSX_EVENT> events;
+	if (!cylinder_sections(order ? &b : &a, order ? &a : &b, 2, false, events))
+	    return 1;
+	int positive = 0;
+	for (int i = 0; i < events.Count(); ++i) {
+	    const ON_Curve &line = *events[i].m_curve3d;
+	    ON_3dPoint low = line.PointAtStart(), high = line.PointAtEnd();
+	    if (low.z > high.z)
+		std::swap(low, high);
+	    const double side = low.y > 0.0 ? y : -y;
+	    if (!line.IsLinear(SSI_INTERSECTION_TOLERANCE) ||
+		low.DistanceTo(ON_3dPoint(x, side, -half_height)) > SSI_INTERSECTION_TOLERANCE ||
+		high.DistanceTo(ON_3dPoint(x, side, half_height)) > SSI_INTERSECTION_TOLERANCE)
+	    {
+		bu_log("Incorrect parallel cylinder section in order %d\n", order);
+		return 1;
+	    }
+	    if (side > 0.0)
+		++positive;
+	}
+	if (positive != 1) {
+	    bu_log("Duplicate parallel cylinder section\n");
+	    return 1;
+	}
+    }
+    return 0;
+}
+
+
+static int
 check_coincident_cylinder_events()
 {
     const ON_Cylinder first_cylinder(
@@ -1946,6 +1996,7 @@ main(int, char *argv[])
 	check_truncated_cylinder_section(0.0) +
 	check_disjoint_cylinder_sections(200.0, 0.2, true) +
 	check_disjoint_cylinder_sections(24.0, 0.005, false) +
+	check_parallel_cylinder_sections() +
 	check_coincident_cylinder_events() +
 	check_grazing_cylinder_hits() +
 	check_closed_curve_surface_overlap() + check_periodic_cylinder_budget() +

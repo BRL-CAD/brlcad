@@ -3292,6 +3292,56 @@ struct SSIPolylineSample {
 };
 
 
+// A linear ruling with equal weights and a common translation at
+// every control pair is an extrusion over the entire profile.
+static bool
+ssi_extrusion_vector(const ON_Surface &surface, double roundoff,
+    ON_3dVector &translation)
+{
+    const ON_NurbsSurface *nurbs = ON_NurbsSurface::Cast(&surface);
+    if (!nurbs)
+	return false;
+    const int ruling = nurbs->Degree(0) == 1 ? 0 : 1;
+    if (nurbs->Degree(ruling) != 1 || nurbs->CVCount(ruling) != 2)
+	return false;
+
+    for (int i = 0; i < nurbs->CVCount(1 - ruling); ++i) {
+	const int u = ruling ? i : 0;
+	const int v = ruling ? 0 : i;
+	const int end_u = ruling ? i : 1;
+	const int end_v = ruling ? 1 : i;
+	ON_3dPoint a, b;
+	if (!nurbs->GetCV(u, v, a) || !nurbs->GetCV(end_u, end_v, b) ||
+	    !EQUAL(nurbs->Weight(u, v), nurbs->Weight(end_u, end_v)))
+	    return false;
+	if (!i)
+	    translation = b - a;
+	else if ((b - a - translation).Length() > roundoff)
+	    return false;
+    }
+    return translation.Length() > roundoff;
+}
+
+
+// Away from overlaps, two parallel extrusions intersect only along
+// their common ruling direction. A failed midpoint solve across these
+// lines must not leave a chord joining distinct branches.
+static bool
+ssi_crosses_rulings(const ON_Surface &a, const ON_Surface &b,
+    const ON_3dVector &step, double tolerance)
+{
+    const double roundoff = std::min(tolerance, ON_ZERO_TOLERANCE);
+    ON_3dVector first, second;
+    if (!ssi_extrusion_vector(a, roundoff, first) ||
+	!ssi_extrusion_vector(b, roundoff, second))
+	return false;
+    if (first.Length() > second.Length())
+	std::swap(first, second);
+    return first.Unitize() && ON_CrossProduct(first, second).Length() <= roundoff &&
+	ON_CrossProduct(first, step).Length() > tolerance;
+}
+
+
 // Signed rates of departure from the peer tangent plane per unit of
 // model distance along each parameter direction.
 static bool
@@ -3562,7 +3612,8 @@ append_ssi_segment(const SSIPolylineSample &start, const SSIPolylineSample &end,
 	    }
 	}
 	if (depth == 0 && disagree &&
-	    (ssi_exits_patch(*first.m_surf, start.a, end.a, *second.m_surf, start.b, end.b) ||
+	    (ssi_crosses_rulings(*first.m_surf, *second.m_surf, end.point - start.point, tolerance) ||
+	     ssi_exits_patch(*first.m_surf, start.a, end.a, *second.m_surf, start.b, end.b) ||
 	     ssi_exits_patch(*second.m_surf, start.b, end.b, *first.m_surf, start.a, end.a)))
 	    return false;
     }
