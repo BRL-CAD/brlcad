@@ -13,6 +13,7 @@ changes made.  See document footer for additional details.
 --- 202X-XX-XX  Release 7.48.0                                     ---
 ----------------------------------------------------------------------
 
+* fixed point normals at CSG exits across solids - Cliff Yapp
 * fixed false ray hits near the axis of tilted ETOs - Cliff Yapp
 * fixed incorrect distances in batched TGC ray tracing - Cliff Yapp
 * fixed missed ray hits at repeated polynomial roots - Cliff Yapp

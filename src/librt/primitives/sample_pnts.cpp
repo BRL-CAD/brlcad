@@ -230,111 +230,56 @@ pnthickness_free(struct pnt_normal_thickness *p, int free_pnt) {
     BU_PUT(p, struct pnt_normal_thickness);
 }
 
+/* A Boolean partition may start and end on different primitives.  Each
+ * surface number and flip flag belongs to its own endpoint's solid. */
 static void
-_tgc_hack_fix(struct partition *part, struct soltab *stp) {
-    /* hack fix for bad tgc surfaces - avoids a logging crash, which is probably something else altogether... */
-    if (bu_strncmp("rec", stp->st_meth->ft_label, 3) == 0 || bu_strncmp("tgc", stp->st_meth->ft_label, 3) == 0) {
-
-	/* correct invalid surface number */
-	if (part->pt_inhit->hit_surfno < 1 || part->pt_inhit->hit_surfno > 3) {
-	    part->pt_inhit->hit_surfno = 2;
-	}
-	if (part->pt_outhit->hit_surfno < 1 || part->pt_outhit->hit_surfno > 3) {
-	    part->pt_outhit->hit_surfno = 2;
-	}
-    }
-}
-
-static int
-outer_pnts_hit(struct application *ap, struct partition *PartHeadp, struct seg *UNUSED(segs))
+sample_interval(struct application *ap, const struct partition *first,
+		const struct partition *last, bool outer_only)
 {
-    double thickness = 0.0;
-    struct pnt_normal_thickness *in_pt, *out_pt;
-    struct partition *in_part = PartHeadp->pt_forw;
-    struct partition *out_part = PartHeadp->pt_back;
-    struct soltab *stp = in_part->pt_inseg->seg_stp;
-    struct soltab *ostp = out_part->pt_inseg->seg_stp;
-    struct rt_gen_worker_vars *s = (struct rt_gen_worker_vars *)(ap->a_uptr);
-    struct bu_ptbl *pnset = (struct bu_ptbl *)(s->ptr);
-
-    RT_CK_APPLICATION(ap);
-
-    _tgc_hack_fix(in_part, stp);
-    _tgc_hack_fix(out_part, ostp);
-
-    in_pt = pnthickness_create();
-    VJOIN1(in_pt->pt->v, ap->a_ray.r_pt, in_part->pt_inhit->hit_dist, ap->a_ray.r_dir);
-    RT_HIT_NORMAL(in_pt->pt->n, in_part->pt_inhit, stp, &(ap->a_ray), in_part->pt_inflip);
+    struct rt_gen_worker_vars *s = (struct rt_gen_worker_vars *)ap->a_uptr;
+    struct bu_ptbl *pnset = (struct bu_ptbl *)s->ptr;
+    struct pnt_normal_thickness *in_pt = pnthickness_create();
+    VJOIN1(in_pt->pt->v, ap->a_ray.r_pt, first->pt_inhit->hit_dist, ap->a_ray.r_dir);
+    RT_HIT_NORMAL(in_pt->pt->n, first->pt_inhit, first->pt_inseg->seg_stp,
+		  &ap->a_ray, first->pt_inflip);
+    if (!outer_only && VNEAR_ZERO(in_pt->pt->n, VUNITIZE_TOL)) {
+	pnthickness_free(in_pt, 1);
+	return;
+    }
     in_pt->thickness = 0.0;
     bu_ptbl_ins(pnset, (long *)in_pt);
 
-    /* add "out" hit point info (unless half-space) */
-    if (bu_strncmp("half", ostp->st_meth->ft_label, 4) != 0) {
-	out_pt = pnthickness_create();
-	VJOIN1(out_pt->pt->v, ap->a_ray.r_pt, out_part->pt_outhit->hit_dist, ap->a_ray.r_dir);
-	RT_HIT_NORMAL(out_pt->pt->n, out_part->pt_outhit, ostp, &(ap->a_ray), out_part->pt_outflip);
-	// If we don't have a viable normal, we don't want the point
-	if (!VNEAR_ZERO(out_pt->pt->n, VUNITIZE_TOL)) {
-	    bu_ptbl_ins(pnset, (long *)out_pt);
-	    thickness = DIST_PNT_PNT(in_pt->pt->v, out_pt->pt->v) * 0.5;
-	    in_pt->thickness = thickness;
-	    out_pt->thickness = thickness;
-	} else {
-	    pnthickness_free(out_pt, 1);
-	}
-    }
+    struct soltab *exit_solid = last->pt_outseg->seg_stp;
+    if (exit_solid->st_id == ID_HALF)
+	return;
 
+    struct pnt_normal_thickness *out_pt = pnthickness_create();
+    VJOIN1(out_pt->pt->v, ap->a_ray.r_pt, last->pt_outhit->hit_dist, ap->a_ray.r_dir);
+    RT_HIT_NORMAL(out_pt->pt->n, last->pt_outhit, exit_solid,
+		  &ap->a_ray, last->pt_outflip);
+    if (VNEAR_ZERO(out_pt->pt->n, VUNITIZE_TOL)) {
+	pnthickness_free(out_pt, 1);
+	return;
+    }
+    bu_ptbl_ins(pnset, (long *)out_pt);
+    in_pt->thickness = DIST_PNT_PNT(in_pt->pt->v, out_pt->pt->v) * 0.5;
+    out_pt->thickness = in_pt->thickness;
+}
+
+static int
+outer_pnts_hit(struct application *ap, struct partition *head, struct seg *UNUSED(segs))
+{
+    RT_CK_APPLICATION(ap);
+    sample_interval(ap, head->pt_forw, head->pt_back, true);
     return 0;
 }
 
 static int
-all_pnts_hit(struct application *app, struct partition *partH, struct seg *UNUSED(segs))
+all_pnts_hit(struct application *ap, struct partition *head, struct seg *UNUSED(segs))
 {
-    double thickness = 0.0;
-    struct pnt_normal_thickness *in_pt, *out_pt;
-    struct partition *pp;
-    struct soltab *stp;
-    struct rt_gen_worker_vars *s = (struct rt_gen_worker_vars *)(app->a_uptr);
-    struct bu_ptbl *pnset = (struct bu_ptbl *)(s->ptr);
-
-    RT_CK_APPLICATION(app);
-
-    /* add all hit points */
-    for (pp = partH->pt_forw; pp != partH; pp = pp->pt_forw) {
-
-	/* always add in hit */
-	stp = pp->pt_inseg->seg_stp;
-	_tgc_hack_fix(pp, stp);
-	in_pt = pnthickness_create();
-	VJOIN1(in_pt->pt->v, app->a_ray.r_pt, pp->pt_inhit->hit_dist, app->a_ray.r_dir);
-	RT_HIT_NORMAL(in_pt->pt->n, pp->pt_inhit, stp, &(app->a_ray), pp->pt_inflip);
-	in_pt->thickness = 0.0;
-	// If we don't have a viable normal, we don't want the point
-	if (!VNEAR_ZERO(in_pt->pt->n, VUNITIZE_TOL)) {
-	    bu_ptbl_ins(pnset, (long *)in_pt);
-	} else {
-	    pnthickness_free(in_pt, 1);
-	    continue;
-	}
-
-	/* add "out" hit point unless it's a half-space */
-	if (bu_strncmp("half", stp->st_meth->ft_label, 4) != 0) {
-	    out_pt = pnthickness_create();
-	    VJOIN1(out_pt->pt->v, app->a_ray.r_pt, pp->pt_outhit->hit_dist, app->a_ray.r_dir);
-	    RT_HIT_NORMAL(out_pt->pt->n, pp->pt_outhit, stp, &(app->a_ray), pp->pt_outflip);
-	    // If we don't have a viable normal, we don't want the point
-	    if (!VNEAR_ZERO(out_pt->pt->n, VUNITIZE_TOL)) {
-		bu_ptbl_ins(pnset, (long *)out_pt);
-	    } else {
-		pnthickness_free(out_pt, 1);
-		continue;
-	    }
-	    thickness = DIST_PNT_PNT(in_pt->pt->v, out_pt->pt->v) * 0.5;
-	    in_pt->thickness = thickness;
-	    out_pt->thickness = thickness;
-	}
-    }
-
+    RT_CK_APPLICATION(ap);
+    for (struct partition *pp = head->pt_forw; pp != head; pp = pp->pt_forw)
+	sample_interval(ap, pp, pp, false);
     return 0;
 }
 

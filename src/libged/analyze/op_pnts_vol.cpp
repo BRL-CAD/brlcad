@@ -46,22 +46,6 @@ struct ray_result {
     int flag;
 };
 
-static void
-_tgc_hack_fix(struct partition *part, struct soltab *stp) {
-    /* hack fix for bad tgc surfaces - avoids a logging crash, which is probably something else altogether... */
-    if (bu_strncmp("rec", stp->st_meth->ft_label, 3) == 0 || bu_strncmp("tgc", stp->st_meth->ft_label, 3) == 0) {
-
-	/* correct invalid surface number */
-	if (part->pt_inhit->hit_surfno < 1 || part->pt_inhit->hit_surfno > 3) {
-	    part->pt_inhit->hit_surfno = 2;
-	}
-	if (part->pt_outhit->hit_surfno < 1 || part->pt_outhit->hit_surfno > 3) {
-	    part->pt_outhit->hit_surfno = 2;
-	}
-    }
-}
-
-
 static int
 in_out_hit(struct application *ap, struct partition *partH, struct seg *UNUSED(segs))
 {
@@ -75,7 +59,6 @@ in_out_hit(struct application *ap, struct partition *partH, struct seg *UNUSED(s
     // or at the test point.  If we find such a partition, set the flag.
     struct partition *pp;
     for (pp = partH->pt_forw; pp != partH; pp = pp->pt_forw) {
-	_tgc_hack_fix(pp, pp->pt_inseg->seg_stp);
 	bool t1 = ((pp->pt_inhit->hit_dist < r->dist_test_pt) || NEAR_EQUAL(pp->pt_inhit->hit_dist, r->dist_test_pt, VUNITIZE_TOL));
 	bool t2 = ((pp->pt_outhit->hit_dist > r->dist_test_pt) || NEAR_EQUAL(pp->pt_outhit->hit_dist, r->dist_test_pt, VUNITIZE_TOL));
 	if (t1 && t2) {
