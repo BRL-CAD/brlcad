@@ -621,12 +621,12 @@ brlcad_add_test(
 )
 set_tests_properties(brep_corpus_m35_r21_repaired_arb PROPERTIES TIMEOUT 45)
 
-function(add_m35_exact_test component case_name faces rays)
-  set(test_name brep_corpus_m35_${component}_${case_name})
+function(add_exact_corpus_test database component case_name faces rays)
+  set(test_name brep_corpus_${database}_${component}_${case_name})
   brlcad_add_test(
     NAME ${test_name}
     COMMAND test_brep_corpus
-      --database ${CMAKE_BINARY_DIR}/share/db/m35.g
+      --database ${CMAKE_BINARY_DIR}/share/db/${database}.g
       --component ${component}
       --output ${CMAKE_CURRENT_BINARY_DIR}/${test_name}.csv
       --rays ${rays}
@@ -635,48 +635,53 @@ function(add_m35_exact_test component case_name faces rays)
       --require-material-match
       --require-fidelity exact
       --require-faces ${faces}
+      ${ARGN}
   )
   set_tests_properties(${test_name} PROPERTIES TIMEOUT 45)
 endfunction()
 
+# Parallel oblique caps are separated by 0.0000758 mm.  At the default
+# ray tolerance the lost gap can pass aggregate semantic validation.
+add_exact_corpus_test(havoc r.rot453 oblique_gap 7 65536 --ray-tolerance 0.000005)
+
 # A face stitched to itself along its only edge can pass both IsSolid
 # and the ray comparison.  Count faces to catch these extra shells.
 # r700 also has real two-trim faces and a curved seam that must survive.
-add_m35_exact_test(r206 collapsed_seam 8 16384)
-add_m35_exact_test(r700 collapsed_seam 24 16384)
+add_exact_corpus_test(m35 r206 collapsed_seam 8 16384)
+add_exact_corpus_test(m35 r700 collapsed_seam 24 16384)
 
 # Two samples at the same corner used to produce an invalid closed
 # polyline, blocking the first cut before trim assembly.
-add_m35_exact_test(r906 corner_contact 10 16384)
+add_exact_corpus_test(m35 r906 corner_contact 10 16384)
 
 # A planar cut enters and leaves the side of a tapered strip across
 # its seam.  The second case includes a nearly grazing closed section.
-add_m35_exact_test(r491 partial_taper 9 16384)
-add_m35_exact_test(r647 partial_cylinder 20 16384)
+add_exact_corpus_test(m35 r491 partial_taper 9 16384)
+add_exact_corpus_test(m35 r647 partial_cylinder 20 16384)
 
 # Flattening the oblique cut into an isocurve loses a material interval
 # on ray 52577 while still passing the aggregate comparison.
-add_m35_exact_test(r17 oblique_seam 16 65536)
-add_m35_exact_test(r28 oblique_seam 15 65536)
+add_exact_corpus_test(m35 r17 oblique_seam 16 65536)
+add_exact_corpus_test(m35 r28 oblique_seam 15 65536)
 
 # Distinct cuts on the cylinder can lie closer in UV than the numerical
 # value of the model tolerance.  Merging them drops a material boundary.
-add_m35_exact_test(r573 close_cylinder_cuts 13 65536)
+add_exact_corpus_test(m35 r573 close_cylinder_cuts 13 65536)
 
 # The last subtraction has two separate closed sections.  Bridging
 # them introduces a chord that cannot be projected onto either cylinder.
-add_m35_exact_test(r130 disjoint_sections 8 65536)
+add_exact_corpus_test(m35 r130 disjoint_sections 8 65536)
 
 # A plane cuts a complete ruling on a previously trimmed cylinder.
 # The final subtraction crosses less than two intersection tolerances
 # between corners on the cap.  Exercise both crossing directions.
-add_m35_exact_test(r1065 corner_crossing 6 65536)
-add_m35_exact_test(r1078 corner_crossing 6 65536)
+add_exact_corpus_test(m35 r1065 corner_crossing 6 65536)
+add_exact_corpus_test(m35 r1078 corner_crossing 6 65536)
 
 # A box cuts two slots through a narrow band of a spheroid.  Before
 # preserving the meridian, the result passed aggregate validation but
 # kept material inside the box on four of these rays.
-add_m35_exact_test(r417 spheroid_slots 27 65536)
+add_exact_corpus_test(m35 r417 spheroid_slots 27 65536)
 
 # The distant final subtractor cannot affect the minuend, even after its
 # nonplanar ARB has been repaired in the validation input.

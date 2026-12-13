@@ -19628,6 +19628,74 @@ boolean_component_bounds_are_separated(
 }
 
 
+// Use the full supporting surfaces.  Trimming can only shrink the set
+// enclosed by a planar rectangle or a positive-weight NURBS control hull.
+// Testing just the vertices or the trim curves could miss an interior bulge.
+static bool
+boolean_hulls_in_halfspace(const ON_Brep &brep, const ON_3dPoint &origin,
+    const ON_3dVector &normal, double limit)
+{
+    const auto inside = [&](const ON_3dPoint &point) {
+	return point.IsValid() && (point - origin) * normal <= limit;
+    };
+    for (int i = 0; i < brep.m_F.Count(); ++i) {
+	const ON_Surface *surface = brep.m_F[i].SurfaceOf();
+	if (const ON_PlaneSurface *plane = ON_PlaneSurface::Cast(surface)) {
+	    const ON_Interval u = plane->Domain(0);
+	    const ON_Interval v = plane->Domain(1);
+	    for (int j = 0; j < 2; ++j) {
+		for (int k = 0; k < 2; ++k) {
+		    if (!inside(plane->PointAt(u[j], v[k])))
+			return false;
+		}
+	    }
+	    continue;
+	}
+	const ON_NurbsSurface *nurbs = ON_NurbsSurface::Cast(surface);
+	if (!nurbs || nurbs->CVCount(0) < 1 || nurbs->CVCount(1) < 1)
+	    return false;
+	for (int j = 0; j < nurbs->CVCount(0); ++j) {
+	    for (int k = 0; k < nurbs->CVCount(1); ++k) {
+		ON_3dPoint point;
+		if (!(nurbs->Weight(j, k) > 0.0) ||
+		    !nurbs->GetCV(j, k, point) || !inside(point))
+		    return false;
+	    }
+	}
+    }
+    return true;
+}
+
+
+// Oblique caps can enclose a real gap smaller than INTERSECTION_TOL
+// even when the axis-aligned bounds overlap.  Allow roundoff on the
+// supporting plane and require a further margin for both projections.
+// The tangent plane only proposes an axis.  Both hulls must pass even
+// when the face looks planar at its center.
+static bool
+boolean_face_plane_separates(const ON_Brep &first, const ON_Brep &second,
+    double roundoff)
+{
+    const double clearance = roundoff + 2.0 * roundoff;
+    for (int i = 0; i < first.m_F.Count(); ++i) {
+	const ON_BrepFace &face = first.m_F[i];
+	const ON_Surface *surface = face.SurfaceOf();
+	ON_3dPoint origin;
+	ON_3dVector normal;
+	if (!surface || !surface->EvNormal(surface->Domain(0).Mid(),
+		surface->Domain(1).Mid(), origin, normal))
+	    continue;
+	if (face.m_bRev)
+	    normal.Reverse();
+	if (origin.IsValid() && normal.IsUnitVector() &&
+	    boolean_hulls_in_halfspace(second, origin, -normal, -clearance) &&
+	    boolean_hulls_in_halfspace(first, origin, normal, roundoff))
+	    return true;
+    }
+    return false;
+}
+
+
 static double
 bounding_interval_roundoff(
     double first_min,
@@ -34992,6 +35060,14 @@ evaluate_boolean(ON_Brep *evaluated_brep, const ON_Brep *brep1,
 		    boolean_component_bounds_are_separated(brep1_component_bboxes,
 			brep2_component_bboxes);
 	    }
+	}
+	if (!component_bounds_are_separated) {
+	    ON_BoundingBox bounds(brep1_bbox);
+	    bounds.Union(brep2_bbox);
+	    const double roundoff = boolean_coordinate_roundoff_tolerance(bounds);
+	    component_bounds_are_separated = roundoff > 0.0 &&
+		(boolean_face_plane_separates(*brep1, *brep2, roundoff) ||
+		 boolean_face_plane_separates(*brep2, *brep1, roundoff));
 	}
 	if (component_bounds_are_separated) {
 	    switch (operation) {
