@@ -1196,12 +1196,12 @@ check_sphere_cylinder_events()
 
 static bool
 normalized_cylinders(const ON_Cylinder &vertical, const ON_Cylinder &horizontal,
-    ON_NurbsSurface &small, ON_NurbsSurface &large)
+    ON_NurbsSurface &upright, ON_NurbsSurface &cross)
 {
-    if (!vertical.GetNurbForm(small) || !horizontal.GetNurbForm(large))
+    if (!vertical.GetNurbForm(upright) || !horizontal.GetNurbForm(cross))
 	return false;
     for (int dir = 0; dir < 2; ++dir) {
-	if (!small.SetDomain(dir, 0, 1) || !large.SetDomain(dir, 0, 1))
+	if (!upright.SetDomain(dir, 0, 1) || !cross.SetDomain(dir, 0, 1))
 	    return false;
     }
     return true;
@@ -1230,6 +1230,73 @@ cylinder_sections(const ON_Surface *first, const ON_Surface *second,
 	    return false;
     }
     return true;
+}
+
+
+// Both arcs meet at the seam and reach opposite sides of the rim.
+static int
+check_cylinder_arc_ends(const ON_ClassArray<ON_SSX_EVENT> &events,
+    const ON_3dPoint &seam, const ON_3dPoint &rim)
+{
+    int positive = 0;
+    for (int i = 0; i < events.Count(); ++i) {
+	const ON_SSX_EVENT &event = events[i];
+	ON_3dPoint a = event.m_curve3d->PointAtStart();
+	ON_3dPoint b = event.m_curve3d->PointAtEnd();
+	if (b.DistanceTo(seam) < a.DistanceTo(seam))
+	    std::swap(a, b);
+	const ON_3dPoint end(rim.x, b.y > 0.0 ? rim.y : -rim.y, rim.z);
+	if (a.DistanceTo(seam) > SSI_INTERSECTION_TOLERANCE ||
+	    b.DistanceTo(end) > SSI_INTERSECTION_TOLERANCE)
+	{
+	    bu_log("Cylinder section missed its seam or end boundary\n");
+	    return 1;
+	}
+	if (b.y > 0.0)
+	    ++positive;
+    }
+    if (positive != 1) {
+	bu_log("Both arcs reached the same side of the cylinder end\n");
+	return 1;
+    }
+    return 0;
+}
+
+
+static int
+check_cylinder_seam_to_end()
+{
+    // Only the positive X branch is inside the horizontal cylinder's
+    // extent.  Its seam splits the section just before the upper rim
+    // of the vertical cylinder, leaving a short, curved open arc.
+    const double radius = 2.0;
+    const double outer = 2.0 * radius;
+    const double top = 0.125;
+    const ON_Plane bottom(ON_3dPoint(0, 0, -outer),
+	-ON_3dVector::XAxis, -ON_3dVector::YAxis);
+    const ON_Plane base(ON_3dPoint(radius, 0, 0),
+	ON_3dVector::YAxis, ON_3dVector::ZAxis);
+    const ON_Cylinder vertical(ON_Circle(bottom, outer), outer + top);
+    const ON_Cylinder horizontal(ON_Circle(base, radius), outer);
+    ON_NurbsSurface upright, cross;
+    if (!normalized_cylinders(vertical, horizontal, upright, cross))
+	return 1;
+
+    const ON_3dPoint seam(std::sqrt(outer * outer - radius * radius), radius, 0);
+    const double y = std::sqrt(radius * radius - top * top);
+    const double x = std::sqrt(outer * outer - y * y);
+    for (int order = 0; order < 2; ++order) {
+	const ON_Surface *first = order ? &cross : &upright;
+	const ON_Surface *second = order ? &upright : &cross;
+	ON_ClassArray<ON_SSX_EVENT> events;
+	if (!cylinder_sections(first, second, 2, false, events)) {
+	    bu_log("Cylinder seam-to-end section failed in order %d\n", order);
+	    return 1;
+	}
+	if (check_cylinder_arc_ends(events, seam, ON_3dPoint(x, y, top)))
+	    return 1;
+    }
+    return 0;
 }
 
 
@@ -1270,27 +1337,8 @@ check_truncated_cylinder_section(double offset)
 	if (closed)
 	    continue;
 
-	int positive = 0;
-	for (int i = 0; i < events.Count(); ++i) {
-	    const ON_SSX_EVENT &event = events[i];
-	    ON_3dPoint a = event.m_curve3d->PointAtStart();
-	    ON_3dPoint b = event.m_curve3d->PointAtEnd();
-	    if (b.DistanceTo(seam) < a.DistanceTo(seam))
-		std::swap(a, b);
-	    const ON_3dPoint end(x, b.y > 0.0 ? y : -y, z);
-	    if (a.DistanceTo(seam) > SSI_INTERSECTION_TOLERANCE ||
-		b.DistanceTo(end) > SSI_INTERSECTION_TOLERANCE)
-	    {
-		bu_log("Cylinder section missed its seam or end boundary\n");
-		return 1;
-	    }
-	    if (b.y > 0.0)
-		++positive;
-	}
-	if (positive != 1) {
-	    bu_log("Both arcs reached the same side of the cylinder end\n");
+	if (check_cylinder_arc_ends(events, seam, ON_3dPoint(x, y, z)))
 	    return 1;
-	}
     }
     return 0;
 }
@@ -1658,6 +1706,7 @@ main(int, char *argv[])
 	check_coaxial_elliptical_revolution_events(false) +
 	check_coaxial_elliptical_revolution_events(true) +
 	check_sphere_cylinder_events() +
+	check_cylinder_seam_to_end() +
 	check_truncated_cylinder_section(end_offset) +
 	check_truncated_cylinder_section(-end_offset) +
 	check_truncated_cylinder_section(0.0) +
