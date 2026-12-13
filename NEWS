@@ -13,6 +13,7 @@ changes made.  See document footer for additional details.
 --- 202X-XX-XX  Release 7.48.0                                     ---
 ----------------------------------------------------------------------
 
+* preserved thin overlaps in convex B-Rep unions - Cliff Yapp
 * aligned convex ARB8 B-Rep corners with raytraced planes - Cliff Yapp
 * recovered shallow B-Rep cuts at boundary endpoints - Cliff Yapp
 * fixed B-Rep plane cuts across both ends of a taper - Cliff Yapp

@@ -24,6 +24,11 @@ bool brep_boolean_partial_ruled_sections(const ON_Surface *first,
 // A pole-to-pole profile is needed by the analytic intersection routines.
 bool brep_boolean_complete_spheroid(const ON_Surface *surface);
 
+// Build a candidate only for thin, positive-volume convex polyhedral
+// overlaps.  Discard the partial result if the construction fails.
+bool brep_boolean_thin_convex_union(ON_Brep &out, const ON_Brep &a,
+    const ON_Brep &b, double tol);
+
 
 struct AffinePlanarSurface {
     ON_Interval m_u_domain;

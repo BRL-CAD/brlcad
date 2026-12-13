@@ -35296,6 +35296,21 @@ evaluate_boolean(ON_Brep *evaluated_brep, const ON_Brep *brep1,
 	return BREP_BOOLEAN_INTERNAL_ERROR;
     }
 
+    if (operation == BOOLEAN_UNION) {
+	ON_BoundingBox bounds(brep1_bbox);
+	bounds.Union(brep2_bbox);
+	const double tol = boolean_loop_closure_tolerance(
+	    boolean_coordinate_roundoff_tolerance(bounds));
+	ON_Brep candidate;
+	if (brep_boolean_thin_convex_union(candidate, *brep1, *brep2, tol)) {
+	    BooleanEvaluationScope trial(NULL);
+	    if (finalize_boolean_output(&candidate) == BREP_BOOLEAN_SUCCESS) {
+		evaluated_brep->Append(candidate);
+		return BREP_BOOLEAN_SUCCESS;
+	    }
+	}
+    }
+
     // Keep ownership through assembly.  With return value elision a cleanup
     // guard in get_evaluated_faces could empty the caller's face array.
     struct TrimmedFaceOwner {
