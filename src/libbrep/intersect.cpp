@@ -3232,6 +3232,45 @@ struct SSIPolylineSample {
 };
 
 
+// Signed rates of departure from the peer tangent plane per unit of
+// model distance along each parameter direction.
+static bool
+ssi_normal_rates(const ON_Surface &patch, const ON_2dPoint &uv,
+    const ON_Surface &peer, const ON_2dPoint &other, ON_2dVector &rates)
+{
+    ON_3dPoint point;
+    ON_3dVector du, dv, normal;
+    if (!patch.Ev1Der(uv.x, uv.y, point, du, dv) ||
+	!peer.EvNormal(other.x, other.y, normal) ||
+	!du.Unitize() || !dv.Unitize())
+	return false;
+
+    rates.Set(du * normal, dv * normal);
+    return true;
+}
+
+
+// If the side of the parameter rectangle crosses the peer surface,
+// the intersection must end here in this UV chart, even at a periodic
+// seam.  A tangential touch can still be part of a closed loop.
+static bool
+ssi_crosses_boundary(const ON_Surface &patch, const ON_2dPoint &uv,
+    const ON_Surface &peer, const ON_2dPoint &other)
+{
+    for (int fixed = 0; fixed < 2; ++fixed) {
+	const double t = patch.Domain(fixed).NormalizedParameterAt(uv[fixed]);
+	if (!ON_NearZero(t) && !ON_NearZero(1.0 - t))
+	    continue;
+
+	ON_2dVector rates;
+	if (ssi_normal_rates(patch, uv, peer, other, rates) &&
+	    !ON_NearZero(rates[1 - fixed]))
+	    return true;
+    }
+    return false;
+}
+
+
 // Two nearby samples on the same patch boundary can be the ends of
 // different arcs.  Check the intersection tangent at both ends before
 // spanning the gap.  A periodic seam is not an exterior boundary.
@@ -3252,17 +3291,14 @@ ssi_exits_patch(const ON_Surface &patch, const ON_2dPoint &from,
 	const int along = 1 - fixed;
 	const auto exits = [&](const ON_2dPoint &uv, const ON_2dPoint &other,
 		double step) {
-	    ON_3dPoint point;
-	    ON_3dVector d[2], normal;
-	    if (!patch.Ev1Der(uv.x, uv.y, point, d[0], d[1]) ||
-		!peer.EvNormal(other.x, other.y, normal) ||
-		!d[fixed].Unitize() || !d[along].Unitize())
+	    ON_2dVector rates;
+	    if (!ssi_normal_rates(patch, uv, peer, other, rates))
 		return false;
 
 	    // The tangent is perpendicular to the peer normal.  Its
 	    // cross-boundary component has the sign of -step * a / b.
-	    const double a = d[along] * normal;
-	    const double b = d[fixed] * normal;
+	    const double a = rates[along];
+	    const double b = rates[fixed];
 	    if (ON_NearZero(a) || ON_NearZero(b))
 		return false;
 	    return lower ? step * a * b > 0.0 : step * a * b < 0.0;
@@ -13256,15 +13292,23 @@ ON_Intersect(const ON_Surface *surfA,
 	    end = next;
 	}
 
+	const auto crosses_boundary = [&](const SSIPolylineSample &pt) {
+	    return ssi_crosses_boundary(*rootA->m_surf, pt.a, *rootB->m_surf, pt.b) ||
+		ssi_crosses_boundary(*rootB->m_surf, pt.b, *rootA->m_surf, pt.a);
+	};
 	// Decide closure on the original samples.  Appending the first UV
 	// point again on an already closed section changes its parameterization.
-	// Two samples and retraced chords do not establish a loop.
-	if (!is_seam && endpoint_distance > ON_ZERO_TOLERANCE &&
+	// Refining a closing chord between distinct boundary crossings
+	// can simply trace the same curved arc in reverse.
+	if (!is_seam && polyline.Count() > 2 &&
+	    endpoint_distance > ON_ZERO_TOLERANCE &&
 	    endpoint_distance < max_dist &&
 	    fabs(start.a.x - end.a.x) < max_dist_uA &&
 	    fabs(start.a.y - end.a.y) < max_dist_vA &&
 	    fabs(start.b.x - end.b.x) < max_dist_uB &&
-	    fabs(start.b.y - end.b.y) < max_dist_vB)
+	    fabs(start.b.y - end.b.y) < max_dist_vB &&
+	    (endpoint_distance <= isect_tol ||
+		(!crosses_boundary(start) && !crosses_boundary(end))))
 	{
 	    const ON_Line chord(start.point, end.point);
 	    for (int j = 1; j < polyline.Count() - 1; ++j) {

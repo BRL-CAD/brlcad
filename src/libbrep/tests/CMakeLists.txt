@@ -681,6 +681,10 @@ add_exact_corpus_test(havoc r.rot28 partial_contact 25 131072 --ray-tolerance 0.
 add_exact_corpus_test(m35 r259 intersection_mate 15 65536 --ray-tolerance 0.000005)
 add_exact_corpus_test(m35 r46 split_edge 18 65536 --ray-tolerance 0.000005)
 
+# Refining a closing chord on a short seam-to-rim arc retraced the
+# intersection and left a missing trim in the subtraction.
+add_exact_corpus_test(m35 r128 seam_to_rim 6 65536 --ray-tolerance 0.000005)
+
 # A face stitched to itself along its only edge can pass both IsSolid
 # and the ray comparison.  Count faces to catch these extra shells.
 # r700 also has real two-trim faces and a curved seam that must survive.

@@ -13,6 +13,7 @@ changes made.  See document footer for additional details.
 --- 202X-XX-XX  Release 7.48.0                                     ---
 ----------------------------------------------------------------------
 
+* kept short B-Rep cuts open at cylinder seams and rims - Cliff Yapp
 * fixed B-Rep unions with partially touching faces - Cliff Yapp
 * preserved narrow faces along split B-Rep seams - Cliff Yapp
 * preserved matching B-Rep edges on thin faces - Cliff Yapp
