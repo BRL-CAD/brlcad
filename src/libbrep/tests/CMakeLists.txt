@@ -711,6 +711,12 @@ brlcad_add_test(
 set_tests_properties(brep_corpus_m35_r21_repaired_arb PROPERTIES TIMEOUT 45)
 
 function(add_exact_corpus_test database component case_name faces rays)
+  cmake_parse_arguments(PARSE_ARGV 5 case "" "TIMEOUT" "")
+  if(NOT case_TIMEOUT)
+    set(case_TIMEOUT 30)
+  endif()
+  math(EXPR timeout_ms "${case_TIMEOUT} * 1000")
+  math(EXPR test_timeout "${case_TIMEOUT} + 15")
   set(test_name brep_corpus_${database}_${component}_${case_name})
   brlcad_add_test(
     NAME ${test_name}
@@ -719,14 +725,14 @@ function(add_exact_corpus_test database component case_name faces rays)
       --component ${component}
       --output ${CMAKE_CURRENT_BINARY_DIR}/${test_name}.csv
       --rays ${rays}
-      --timeout-ms 30000
+      --timeout-ms ${timeout_ms}
       --require-semantic-pass
       --require-material-match
       --require-fidelity exact
       --require-faces ${faces}
-      ${ARGN}
+      ${case_UNPARSED_ARGUMENTS}
   )
-  set_tests_properties(${test_name} PROPERTIES TIMEOUT 45)
+  set_tests_properties(${test_name} PROPERTIES TIMEOUT ${test_timeout})
 endfunction()
 
 # The inner rims of the annulus are coincident with sections of the
@@ -744,6 +750,11 @@ add_exact_corpus_test(havoc l_r.lgear6 repeated_cuts 13 16384 --ray-tolerance 0.
 # The clip and the subtractor share a supporting plane. Constructing
 # the cut before clipping introduces a redundant coincident wall.
 add_exact_corpus_test(havoc r.wipe17 adjacent_clip 12 65536 --ray-tolerance 0.000005 --require-trim-closure)
+
+# Two coaxial elliptical cylinders share a pair of generators. Cutting
+# the narrow one first leaves a wall tangent to the second. Both cuts
+# must still run, since the major axes are not precisely parallel.
+add_exact_corpus_test(havoc r.tail38 tangent_cutters 7 65536 TIMEOUT 90 --ray-tolerance 0.000005 --require-trim-closure)
 
 # Parallel oblique caps are separated by 0.0000758 mm.  At the default
 # ray tolerance the lost gap can pass aggregate semantic validation.
