@@ -10,6 +10,50 @@ struct eto_specific {
     double eu, ev, fu, fv;
 };
 
+
+double eto_refine_root(global const struct eto_specific *eto,
+	const double3 ray_origin, const double3 ray_direction, double root)
+{
+    const double rc_sq = eto->eto_rc * eto->eto_rc;
+    const double rd_sq = eto->eto_rd * eto->eto_rd;
+
+    for (int iteration = 0; iteration < 8; ++iteration) {
+	const double3 point = ray_origin + root * ray_direction;
+	const double radial_sq = point.x * point.x + point.y * point.y;
+	if (radial_sq <= SMALL_FASTF)
+	    break;
+
+	const double radial = sqrt(radial_sq);
+	const double radial_offset = radial - eto->eto_r;
+	const double major_coordinate = eto->eu * radial_offset +
+	    eto->ev * point.z;
+	const double minor_coordinate = eto->fu * radial_offset +
+	    eto->fv * point.z;
+	const double value = major_coordinate * major_coordinate / rc_sq +
+	    minor_coordinate * minor_coordinate / rd_sq - 1.0;
+
+	const double radial_derivative =
+	    (point.x * ray_direction.x + point.y * ray_direction.y) / radial;
+	const double major_derivative = eto->eu * radial_derivative +
+	    eto->ev * ray_direction.z;
+	const double minor_derivative = eto->fu * radial_derivative +
+	    eto->fv * ray_direction.z;
+	const double derivative =
+	    2.0 * major_coordinate * major_derivative / rc_sq +
+	    2.0 * minor_coordinate * minor_derivative / rd_sq;
+	if (fabs(derivative) <= SMALL_FASTF)
+	    break;
+
+	const double correction = value / derivative;
+	root -= correction;
+	if (fabs(correction) <= 1.0e-13 * (1.0 + fabs(root)))
+	    break;
+    }
+
+    return root;
+}
+
+
 int eto_shot(RESULT_TYPE *res, const double3 r_pt, const double3 r_dir, const uint idx, global const struct eto_specific *eto)
 {
     double3 dprime;		/* D' */
@@ -126,20 +170,19 @@ int eto_shot(RESULT_TYPE *res, const double3 r_pt, const double3 r_dir, const ui
 	return 0;		/* MISS */
     }
 
-    /* Only real roots indicate an intersection in real space.
-     *
-     * Look at each root returned; if the imaginary part is zero or
-     * sufficiently close, then use the real part as one value of 't'
-     * for the intersections
-     */
+    /* As in eto_hit_distances, reject the negative-radius branch
+     * introduced by squaring before refining any candidate. */
+    const double imaginary_tolerance = 0.0001;
     for (j = 0, i = 0; j < 4; j++) {
-	if (NEAR_ZERO(val[j].im, 0.0001))
-	    k[i++] = val[j].re;
+	if (!NEAR_ZERO(val[j].im, imaginary_tolerance))
+	    continue;
+	const double t = val[j].re;
+	const double p = (A6 * t + A5) * t + A4;
+	const double q = A8 * t + A7;
+	if ((p > 0.0 && q > 0.0) || (p < 0.0 && q < 0.0))
+	    continue;
+	k[i++] = eto_refine_root(eto, cor_pprime, dprime, t) - cor_proj;
     }
-
-    /* reverse above translation by adding distance to all 'k' values. */
-    for (j = 0; j < i; ++j)
-	k[j] -= cor_proj;
 
     /* Here, 'i' is number of points found */
     switch (i) {

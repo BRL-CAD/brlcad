@@ -51,6 +51,7 @@
 #include <cmath>
 #include <cstring>
 #include <random>
+#include <vector>
 
 #include "vmath.h"
 #include "bu/app.h"
@@ -272,6 +273,79 @@ check_tgc_hits(struct rt_i *rtip, struct resource *resp)
 }
 
 
+/* In the z = -3 section the tilted ellipse crosses the rotation axis.
+ * Its signed radial coordinates satisfy 73r^2 - 222r - 148 = 0.  Only
+ * the positive root bounds the solid.  At z = 0 both radii are valid. */
+static int
+check_eto_hits(struct rt_i *rtip, struct resource *resp)
+{
+    struct rt_eto_internal torus = {};
+    torus.eto_magic = RT_ETO_INTERNAL_MAGIC;
+    VSET(torus.eto_N, 0.0, 0.0, 1.0);
+    VSET(torus.eto_C, 3.0, 0.0, 4.0);
+    torus.eto_r = 3.0;
+    torus.eto_rd = 2.5;
+    struct directory entry;
+    struct soltab *stp = prep_solid(rtip, ID_ETO, &torus, &entry, "tilted.s");
+    if (!stp)
+	return 1;
+
+    struct application ap;
+    RT_APPLICATION_INIT(&ap);
+    ap.a_rt_i = rtip;
+    ap.a_resource = resp;
+    const double outer = (111.0 + sqrt(111.0 * 111.0 + 73.0 * 148.0)) / 73.0;
+    const double half_width = 25.0 / sqrt(73.0);
+    const double origin = 2.0 * (torus.eto_r + half_width);
+    int failures = 0;
+    for (double height : {-3.0, 0.0}) {
+	struct xray ray = {};
+	ray.magic = RT_RAY_MAGIC;
+	VSET(ray.r_pt, -origin, 0.0, height);
+	VSET(ray.r_dir, 1.0, 0.0, 0.0);
+
+	struct seg head;
+	BU_LIST_INIT(&head.l);
+	stp->st_meth->ft_shot(stp, &ray, &ap, &head);
+	struct seg *segment;
+	std::vector<double> hits;
+	while (BU_LIST_WHILE(segment, seg, &head.l)) {
+	    hits.push_back(segment->seg_in.hit_dist - origin);
+	    hits.push_back(segment->seg_out.hit_dist - origin);
+	    BU_LIST_DEQUEUE(&segment->l);
+	    RT_FREE_SEG(segment, resp);
+	}
+	std::sort(hits.begin(), hits.end());
+	const std::vector<double> expected = ZERO(height) ?
+	    std::vector<double>{-torus.eto_r - half_width, -torus.eto_r + half_width,
+		torus.eto_r - half_width, torus.eto_r + half_width} :
+	    std::vector<double>{-outer, outer};
+	const double tolerance = rtip->rti_tol.dist;
+	if (hits.size() != expected.size() ||
+	    !std::equal(hits.begin(), hits.end(), expected.begin(),
+		[tolerance](double a, double b) { return NEAR_EQUAL(a, b, tolerance); }))
+	{
+	    bu_log("Unexpected ETO intersections at z=%g (%zu hits, expected %zu)\n",
+		height, hits.size(), expected.size());
+	    ++failures;
+	}
+	struct seg span = {};
+	struct xray *rp = &ray;
+	stp->st_meth->ft_vshot(&stp, &rp, &span, 1, &ap);
+	if (!span.seg_stp ||
+	    !NEAR_EQUAL(span.seg_in.hit_dist - origin, expected.front(), tolerance) ||
+	    !NEAR_EQUAL(span.seg_out.hit_dist - origin, expected.back(), tolerance))
+	{
+	    bu_log("Unexpected ETO batch span at z=%g\n", height);
+	    ++failures;
+	}
+    }
+    stp->st_meth->ft_free(stp);
+    bu_free(stp, "vshot soltab");
+    return failures;
+}
+
+
 int
 main(int argc, char *argv[])
 {
@@ -322,6 +396,9 @@ main(int argc, char *argv[])
 
     rt_init_resource(&rt_uniresource, 0, rtip);
     struct resource *resp = &rt_uniresource;	/* RT_*_SEG macros need a ptr lvalue */
+
+    if (check_eto_hits(rtip, resp))
+	bu_exit(1, "FAIL: ETO scalar/vshot intersection regression\n");
 
     if (check_tgc_hits(rtip, resp))
 	bu_exit(1, "FAIL: TGC scalar/vshot intersection regression\n");

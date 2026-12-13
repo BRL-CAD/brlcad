@@ -172,6 +172,60 @@ struct eto_specific {
 };
 
 
+/* Refine a real root of the squared quartic against the unsquared ETO
+ * equation.  The general polynomial solver is intentionally scale agnostic;
+ * for large, eccentric ETOs its otherwise acceptable relative error can
+ * amount to several thousandths of a model unit.  Working in the translated
+ * ray frame used to form the quartic keeps this Newton correction well
+ * conditioned and also puts the returned point back on the actual (rather
+ * than merely squared) implicit surface. */
+static fastf_t
+eto_refine_root(const struct eto_specific *eto, const vect_t ray_origin,
+	const vect_t ray_direction, fastf_t root)
+{
+    const fastf_t rc_sq = eto->eto_rc * eto->eto_rc;
+    const fastf_t rd_sq = eto->eto_rd * eto->eto_rd;
+
+    for (int iteration = 0; iteration < 8; ++iteration) {
+	point_t point;
+	VJOIN1(point, ray_origin, root, ray_direction);
+	const fastf_t radial_sq = point[X] * point[X] +
+	    point[Y] * point[Y];
+	if (radial_sq <= SMALL_FASTF)
+	    break;
+
+	const fastf_t radial = sqrt(radial_sq);
+	const fastf_t radial_offset = radial - eto->eto_r;
+	const fastf_t major_coordinate = eto->eu * radial_offset +
+	    eto->ev * point[Z];
+	const fastf_t minor_coordinate = eto->fu * radial_offset +
+	    eto->fv * point[Z];
+	const fastf_t value = major_coordinate * major_coordinate / rc_sq +
+	    minor_coordinate * minor_coordinate / rd_sq - 1.0;
+
+	const fastf_t radial_derivative =
+	    (point[X] * ray_direction[X] +
+	     point[Y] * ray_direction[Y]) / radial;
+	const fastf_t major_derivative = eto->eu * radial_derivative +
+	    eto->ev * ray_direction[Z];
+	const fastf_t minor_derivative = eto->fu * radial_derivative +
+	    eto->fv * ray_direction[Z];
+	const fastf_t derivative =
+	    2.0 * major_coordinate * major_derivative / rc_sq +
+	    2.0 * minor_coordinate * minor_derivative / rd_sq;
+	if (NEAR_ZERO(derivative, SMALL_FASTF))
+	    break;
+
+	const fastf_t correction = value / derivative;
+	root -= correction;
+	if (fabs(correction) <= 1.0e-13 * (1.0 + fabs(root)))
+	    break;
+    }
+
+    return root;
+}
+
+
 EXTERNCPP const struct bu_structparse rt_eto_parse[] = {
     { "%f", 3, "V",   bu_offsetofarray(struct rt_eto_internal, eto_V, fastf_t, X), BU_STRUCTPARSE_FUNC_NULL, NULL, NULL },
     { "%f", 3, "N",   bu_offsetofarray(struct rt_eto_internal, eto_N, fastf_t, X), BU_STRUCTPARSE_FUNC_NULL, NULL, NULL },
@@ -369,50 +423,18 @@ rt_eto_print(const struct soltab *stp)
 }
 
 
-/**
- * Intersect a ray with an eto, where all constant terms have been
- * precomputed by rt_eto_prep().  If an intersection occurs, one or
- * two struct seg(s) will be acquired and filled in.
- *
- * NOTE: All lines in this function are represented parametrically by
- * a point, P(x0, y0, z0) and a direction normal, D = ax + by + cz.
- * Any point on a line can be expressed by one variable 't', where
- *
- * X = a*t + x0,	e.g.,  X = Dx*t + Px
- * Y = b*t + y0,
- * Z = c*t + z0.
- *
- * First, convert the line to the coordinate system of a "stan- dard"
- * eto.  This is a eto which lies in the X-Y plane and circles the
- * origin.  The semimajor axis is C.
- *
- * Then find the equation of that line and the standard eto, which
- * turns out to be a quartic equation in 't'.  Solve the equation
- * using a general polynomial root finder.  Use those values of 't' to
- * compute the points of intersection in the original coordinate
- * system.
- *
- * Returns -
- * 0 MISS
- * >0 HIT
- */
-C_DECL int
-rt_eto_shot(struct soltab *stp, struct xray *rp, struct application *ap, struct seg *seghead)
+/* Return the model distances in descending order.  Scalar and batch
+ * shots need identical branch selection before refining the quartic. */
+static int
+eto_hit_distances(struct soltab *stp, const struct xray *rp,
+	vect_t pprime, vect_t dprime, double k[4])
 {
-    struct eto_specific *eto =
-	(struct eto_specific *)stp->st_specific;
-    struct seg *segp;
-    vect_t dprime;		/* D' */
-    vect_t pprime;		/* P' */
-    vect_t work;		/* temporary vector */
-    bn_poly_t C;		/* The final equation */
-    bn_complex_t val[4];	/* The complex roots */
-    double k[4];		/* The real roots */
-    int i;
-    int j;
-    vect_t cor_pprime;	/* new ray origin */
+    const struct eto_specific *eto = (const struct eto_specific *)stp->st_specific;
+    vect_t work, cor_pprime;
     fastf_t cor_proj;
     fastf_t A1, A2, A3, A4, A5, A6, A7, A8, B1, B2, B3, C1, C2, C3, D1, term;
+    bn_poly_t C;
+    bn_complex_t val[4];
 
     /* Convert vector into the space of the unit eto */
     MAT4X3VEC(dprime, eto->eto_R, rp->r_dir);
@@ -509,108 +531,63 @@ rt_eto_shot(struct soltab *stp, struct xray *rp, struct application *ap, struct 
     C.cf[0] = term;					/* t^4 */
     /* NOTE: End of ERIM based code */
 
-    /* It is known that the equation is 4th order.  Therefore, if the
-     * root finder returns other than 4 roots, error.
-     */
-    if ((i = rt_poly_roots(&C, val, stp->st_dp->d_namep)) != 4) {
-	if (i > 0) {
-	    bu_log("eto:  rt_poly_roots() 4!=%d\n", i);
-	    bn_pr_roots(stp->st_name, val, i);
-	} else if (i < 0) {
-	    static int reported = 0;
-	    bu_log("LIBRT: The root solver failed to converge on a solution for %s\n", stp->st_dp->d_namep);
-	    if (!reported) {
-		VPRINT("while shooting from:\t", rp->r_pt);
-		VPRINT("while shooting at:\t", rp->r_dir);
-		bu_log("Additional elliptical torus convergence failure details will be suppressed.\n");
-		reported = 1;
-	    }
-	}
-	return 0;		/* MISS */
+    const int nroots = rt_poly_roots(&C, val, stp->st_name);
+    if (nroots != 4) {
+	bu_log("eto(%s): expected four quartic roots, got %d\n",
+	    stp->st_name, nroots);
+	return 0;
     }
 
-    /* Only real roots indicate an intersection in real space.
-     *
-     * Look at each root returned; if the imaginary part is zero or
-     * sufficiently close, then use the real part as one value of 't'
-     * for the intersections
-     */
-    for (j = 0, i = 0; j < 4; j++) {
-	if (NEAR_ZERO(val[j].im, 0.0001))
-	    k[i++] = val[j].re;
-    }
+    const double imaginary_tolerance = 0.0001;
+    int count = 0;
+    for (int j = 0; j < nroots; ++j) {
+	if (!NEAR_ZERO(val[j].im, imaginary_tolerance))
+	    continue;
 
-    /* reverse above translation by adding distance to all 'k' values. */
-    for (j = 0; j < i; ++j)
-	k[j] -= cor_proj;
+	/* Before squaring we had P(t) + radius * Q(t) = 0.  When
+	 * the ellipse crosses the axis, squaring also admits negative
+	 * radii.  Refining those against the outer surface can move
+	 * them onto another hit, producing duplicate partitions. */
+	const double t = val[j].re;
+	const double p = (A6 * t + A5) * t + A4;
+	const double q = A8 * t + A7;
+	if ((p > 0.0 && q > 0.0) || (p < 0.0 && q < 0.0))
+	    continue;
 
-    /* Here, 'i' is number of points found */
-    switch (i) {
-	case 0:
-	    return 0;		/* No hit */
-
-	default:
-	    bu_log("rt_eto_shot: reduced 4 to %d roots\n", i);
-	    bn_pr_roots(stp->st_name, val, 4);
-	    return 0;		/* No hit */
-
-	case 2: {
-	    /* Sort most distant to least distant. */
-	    fastf_t u;
-	    if ((u=k[0]) < k[1]) {
-		/* bubble larger towards [0] */
-		k[0] = k[1];
-		k[1] = u;
-	    }
+	const double distance = eto_refine_root(eto, cor_pprime, dprime, t) - cor_proj;
+	int position = count++;
+	while (position > 0 && k[position - 1] < distance) {
+	    k[position] = k[position - 1];
+	    --position;
 	}
-	    break;
-	case 4: {
-	    short n;
-	    short lim;
-
-	    /* Inline rt_pnt_sort().  Sorts k[] into descending order. */
-	    for (lim = i-1; lim > 0; lim--) {
-		for (n = 0; n < lim; n++) {
-		    fastf_t u;
-		    if ((u=k[n]) < k[n+1]) {
-			/* bubble larger towards [0] */
-			k[n] = k[n+1];
-			k[n+1] = u;
-		    }
-		}
-	    }
-	}
-	    break;
+	k[position] = distance;
     }
+    return count;
+}
 
-    /* Now, t[0] > t[npts-1] */
-    /* k[1] is entry point, and k[0] is farthest exit point */
-    RT_GET_SEG(segp, ap->a_resource);
-    segp->seg_stp = stp;
-    segp->seg_in.hit_dist = k[1];
-    segp->seg_out.hit_dist = k[0];
-    segp->seg_in.hit_surfno = 0;
-    segp->seg_out.hit_surfno = 0;
-    /* Set aside vector for rt_eto_norm() later */
-    VJOIN1(segp->seg_in.hit_vpriv, pprime, k[1], dprime);
-    VJOIN1(segp->seg_out.hit_vpriv, pprime, k[0], dprime);
-    BU_LIST_INSERT(&(seghead->l), &(segp->l));
 
-    if (i == 2)
-	return 2;			/* HIT */
+C_DECL int
+rt_eto_shot(struct soltab *stp, struct xray *rp, struct application *ap, struct seg *seghead)
+{
+    struct seg *segp;
+    vect_t pprime, dprime;
+    double k[4];
+    const int count = eto_hit_distances(stp, rp, pprime, dprime, k);
+    if (count != 2 && count != 4)
+	return 0;
 
-    /* 4 points */
-    /* k[3] is entry point, and k[2] is exit point */
-    RT_GET_SEG(segp, ap->a_resource);
-    segp->seg_stp = stp;
-    segp->seg_in.hit_dist = k[3];
-    segp->seg_out.hit_dist = k[2];
-    segp->seg_in.hit_surfno = 0;
-    segp->seg_out.hit_surfno = 0;
-    VJOIN1(segp->seg_in.hit_vpriv, pprime, k[3], dprime);
-    VJOIN1(segp->seg_out.hit_vpriv, pprime, k[2], dprime);
-    BU_LIST_INSERT(&(seghead->l), &(segp->l));
-    return 4;			/* HIT */
+    for (int i = 0; i < count; i += 2) {
+	RT_GET_SEG(segp, ap->a_resource);
+	segp->seg_stp = stp;
+	segp->seg_in.hit_dist = k[i+1];
+	segp->seg_out.hit_dist = k[i];
+	segp->seg_in.hit_surfno = 0;
+	segp->seg_out.hit_surfno = 0;
+	VJOIN1(segp->seg_in.hit_vpriv, pprime, k[i+1], dprime);
+	VJOIN1(segp->seg_out.hit_vpriv, pprime, k[i], dprime);
+	BU_LIST_INSERT(&(seghead->l), &(segp->l));
+    }
+    return count;
 }
 
 
@@ -637,97 +614,21 @@ rt_eto_vshot(struct soltab **stp, struct xray **rp, struct seg *segp, int n, str
     if (ap) RT_CK_APPLICATION(ap);
 
     for (idx = 0; idx < n; idx++) {
-	struct eto_specific *eto;
-	vect_t dprime;		/* D' */
-	vect_t pprime;		/* P' */
-	vect_t work;		/* temporary vector */
-	bn_poly_t C;		/* The final equation */
-	bn_complex_t val[4];	/* The complex roots */
-	double k[4];		/* The real roots */
-	int i, j;
-	vect_t cor_pprime;	/* new ray origin */
-	fastf_t cor_proj;
-	fastf_t A1, A2, A3, A4, A5, A6, A7, A8, B1, B2, B3, C1, C2, C3, D1, term;
-
-	if (stp[idx] == 0) continue;			/* skip this ray */
-	segp[idx].seg_stp = (struct soltab *)0;		/* assume MISS */
-
-	eto = (struct eto_specific *)stp[idx]->st_specific;
-
-	/* Convert vector into the space of the unit eto */
-	MAT4X3VEC(dprime, eto->eto_R, rp[idx]->r_dir);
-	VUNITIZE(dprime);
-
-	VSUB2(work, rp[idx]->r_pt, eto->eto_V);
-	MAT4X3VEC(pprime, eto->eto_R, work);
-
-	cor_proj = VDOT(pprime, dprime);
-	VSCALE(cor_pprime, dprime, cor_proj);
-	VSUB2(cor_pprime, pprime, cor_pprime);
-
-	A1 = eto->eto_rd * eto->eu;
-	B1 = eto->eto_rc * eto->fu;
-	C1 = cor_pprime[X] * cor_pprime[X] + cor_pprime[Y] * cor_pprime[Y];
-	C2 = 2 * (dprime[X] * cor_pprime[X] + dprime[Y] * cor_pprime[Y]);
-	C3 = dprime[X] * dprime[X] + dprime[Y] * dprime[Y];
-	A2 = -eto->eto_rd * eto->eto_r * eto->eu + eto->eto_rd * eto->ev * cor_pprime[Z];
-	B2 = -eto->eto_rc * eto->eto_r * eto->fu + eto->eto_rc * eto->fv * cor_pprime[Z];
-	A3 = eto->eto_rd * eto->ev * dprime[Z];
-	B3 = eto->eto_rc * eto->fv * dprime[Z];
-	D1 = eto->eto_rc * eto->eto_rc * eto->eto_rd * eto->eto_rd;
-
-	A4 = A1*A1*C1 + B1*B1*C1 + A2*A2 + B2*B2 - D1;
-	A5 = A1*A1*C2 + B1*B1*C2 + 2*A2*A3 + 2*B2*B3;
-	A6 = A1*A1*C3 + B1*B1*C3 + A3*A3 + B3*B3;
-	A7 = 2*(A1*A2 + B1*B2);
-	A8 = 2*(A1*A3 + B1*B3);
-	term = A6*A6 - A8*A8*C3;
-
-	C.dgr=4;
-	C.cf[4] = (A4*A4 - A7*A7*C1);			/* t^0 */
-	C.cf[3] = (2*A4*A5 - A7*A7*C2 - 2*A7*A8*C1);	/* t^1 */
-	C.cf[2] = (2*A4*A6 + A5*A5 - A7*A7*C3 - 2*A7*A8*C2 - A8*A8*C1);	/* t^2 */
-	C.cf[1] = (2*A5*A6 - 2*A7*A8*C3 - A8*A8*C2);	/* t^3 */
-	C.cf[0] = term;					/* t^4 */
-
-	if ((i = rt_poly_roots(&C, val, stp[idx]->st_dp->d_namep)) != 4) {
-	    /* root finder failed / degenerate; treat as MISS (scalar logs) */
+	vect_t pprime, dprime;
+	double k[4];
+	if (!stp[idx])
 	    continue;
-	}
+	segp[idx].seg_stp = NULL;
+	const int count = eto_hit_distances(stp[idx], rp[idx], pprime, dprime, k);
+	if (count != 2 && count != 4)
+	    continue;
 
-	/* Only real roots indicate an intersection in real space. */
-	for (j = 0, i = 0; j < 4; j++) {
-	    if (NEAR_ZERO(val[j].im, 0.0001))
-		k[i++] = val[j].re;
-	}
-
-	/* reverse above translation by adding distance to all 'k' values. */
-	for (j = 0; j < i; ++j)
-	    k[j] -= cor_proj;
-
-	if (i != 2 && i != 4)
-	    continue;		/* 0 (or reduced) roots -> MISS */
-
-	/* Sort k[] into descending order (k[0] = farthest, k[i-1] = nearest). */
-	{
-	    short lim, m;
-	    for (lim = (short)i - 1; lim > 0; lim--) {
-		for (m = 0; m < lim; m++) {
-		    if (k[m] < k[m+1]) {
-			fastf_t u = k[m];
-			k[m] = k[m+1];
-			k[m+1] = u;
-		    }
-		}
-	    }
-	}
-
-	/* Outer span: nearest entry k[i-1], farthest exit k[0]. */
+	/* Outer span: nearest entry k[count-1], farthest exit k[0]. */
 	segp[idx].seg_stp = stp[idx];
 	segp[idx].seg_in.hit_magic = RT_HIT_MAGIC;
-	segp[idx].seg_in.hit_dist = k[i-1];
+	segp[idx].seg_in.hit_dist = k[count-1];
 	segp[idx].seg_in.hit_surfno = 0;
-	VJOIN1(segp[idx].seg_in.hit_vpriv, pprime, k[i-1], dprime);
+	VJOIN1(segp[idx].seg_in.hit_vpriv, pprime, k[count-1], dprime);
 	segp[idx].seg_out.hit_magic = RT_HIT_MAGIC;
 	segp[idx].seg_out.hit_dist = k[0];
 	segp[idx].seg_out.hit_surfno = 0;
