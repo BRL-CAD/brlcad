@@ -26,6 +26,7 @@ static const double NESTED_MAXIMUM = 1.8;
 static const double NESTED_TOP = 1.6;
 static const double OVERLAP_MINIMUM = 1.0;
 static const double OVERLAP_MAXIMUM = 3.0;
+static const double BOX_ROTATION = ON_PI / 6.0;
 
 
 static ON_Brep *
@@ -54,10 +55,9 @@ make_box(
 static bool
 rotate_boxes(ON_Brep *first, ON_Brep *second)
 {
-    const double angle = ON_PI / 6.0;
     return first && second &&
-	first->Rotate(angle, ON_3dVector::YAxis, ON_3dPoint::Origin) &&
-	second->Rotate(angle, ON_3dVector::YAxis, ON_3dPoint::Origin);
+	first->Rotate(BOX_ROTATION, ON_3dVector::YAxis, ON_3dPoint::Origin) &&
+	second->Rotate(BOX_ROTATION, ON_3dVector::YAxis, ON_3dPoint::Origin);
 }
 
 
@@ -87,28 +87,50 @@ check_oblique_gap(double gap, int expected_shells)
 
 
 static int
-check_oblique_pocket(double floor_thickness)
+check_oblique_pocket(double floor_thickness, bool crosses_edge)
 {
     std::unique_ptr<ON_Brep> stock(make_box(OUTER_MINIMUM, OUTER_MINIMUM,
 	OUTER_MINIMUM, OUTER_MAXIMUM, OUTER_MAXIMUM, OUTER_MAXIMUM));
-    std::unique_ptr<ON_Brep> cutter(make_box(NESTED_MINIMUM, NESTED_MINIMUM,
+    const double bottom_y = crosses_edge ? -NESTED_MINIMUM : NESTED_MINIMUM;
+    std::unique_ptr<ON_Brep> cutter(make_box(NESTED_MINIMUM, bottom_y,
 	OUTER_MINIMUM + floor_thickness, NESTED_MAXIMUM, NESTED_MAXIMUM,
 	OVERLAP_MAXIMUM));
     if (!rotate_boxes(stock.get(), cutter.get()))
 	return 1;
 
-    // Both through and blind cuts produce closed, connected solids.
-    // Each adds four sides, but only a blind cut adds a floor.
-    const int pocket_sides = 4;
-    const int expected_faces = stock->m_F.Count() + pocket_sides +
-	(floor_thickness > 0.0 ? 1 : 0);
+    // A through slot splits the side face where a blind slot has a
+    // floor.  Both have ten faces, so also locate the floor corners.
+    const int rectangle_sides = 4;
+    const bool blind = floor_thickness > 0.0;
+    const char *feature = crosses_edge ? "slot" : "pocket";
+    const int expected_faces = stock->m_F.Count() + rectangle_sides +
+	(blind && !crosses_edge ? 1 : 0);
     ON_Brep result;
     if (ON_Boolean(&result, stock.get(), cutter.get(), BOOLEAN_DIFF) !=
 	    BREP_BOOLEAN_SUCCESS || !result.IsValid() || !result.IsSolid() ||
 	result.LabelConnectedComponents() != 1 || result.m_F.Count() != expected_faces)
     {
-	bu_log("Oblique pocket with floor %g expected %d faces, got %d\n",
-	    floor_thickness, expected_faces, result.m_F.Count());
+	bu_log("Oblique %s with floor %g expected %d faces, got %d\n",
+	    feature, floor_thickness, expected_faces, result.m_F.Count());
+	return 1;
+    }
+    if (!result.Rotate(-BOX_ROTATION, ON_3dVector::YAxis, ON_3dPoint::Origin))
+	return 1;
+    int floor_corners = 0;
+    for (int i = 0; i < result.m_V.Count(); ++i) {
+	const double z = result.m_V[i].point.z;
+	if (NEAR_EQUAL(z, OUTER_MINIMUM, ON_ZERO_TOLERANCE) ||
+	    NEAR_EQUAL(z, OUTER_MAXIMUM, ON_ZERO_TOLERANCE))
+	    continue;
+	if (!blind || !NEAR_EQUAL(z, OUTER_MINIMUM + floor_thickness, ON_ZERO_TOLERANCE)) {
+	    bu_log("Oblique %s has an unexpected vertex at height %g\n", feature, z);
+	    return 1;
+	}
+	++floor_corners;
+    }
+    if (floor_corners != (blind ? rectangle_sides : 0)) {
+	bu_log("Oblique %s with floor %g has %d floor corners\n",
+	    feature, floor_thickness, floor_corners);
 	return 1;
     }
     return 0;
@@ -328,9 +350,11 @@ main(int, char *argv[])
     failures += check_oblique_gap(0.5 * INTERSECTION_TOL, 2);
     failures += check_oblique_gap(0.0, 1);
     failures += check_oblique_gap(-NESTED_MINIMUM, 1);
-    failures += check_oblique_pocket(0.5 * INTERSECTION_TOL);
-    failures += check_oblique_pocket(0.0);
-    failures += check_oblique_pocket(-0.5 * INTERSECTION_TOL);
+    for (bool crosses_edge : {false, true}) {
+	failures += check_oblique_pocket(0.5 * INTERSECTION_TOL, crosses_edge);
+	failures += check_oblique_pocket(0.0, crosses_edge);
+	failures += check_oblique_pocket(-0.5 * INTERSECTION_TOL, crosses_edge);
+    }
     failures += check_overlapping_shared_face_union();
     failures += check_multiple_shared_face_union();
     failures += check_cavity_fill_union();
