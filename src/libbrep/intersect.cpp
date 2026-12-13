@@ -5871,7 +5871,7 @@ sample_planar_ruled_section(const ON_Plane &plane,
     std::unique_ptr<ON_Curve> section_curve(ruled_surface.IsoCurve(
 	curve_direction, ruling_parameter));
     if (!section_curve || !section_curve->IsValid() ||
-	!section_curve->IsClosed() || section_curve->Dimension() != 3)
+	section_curve->Dimension() != 3)
     {
 	return false;
     }
@@ -5898,6 +5898,11 @@ sample_planar_ruled_section(const ON_Plane &plane,
     const double parameter_guard = std::max(
 	8.0 * ruled_parameter_tolerance,
 	4096.0 * ON_EPSILON * std::max(1.0, curve_length));
+    // A periodic section needs extra clearance to keep a root from
+    // switching ends at the seam.  On a trimmed, open section a root
+    // just inside the domain has a unique parameter.
+    const double end_guard = section_curve->IsClosed() ?
+	parameter_guard : ruled_parameter_tolerance;
     std::vector<double> roots;
     for (int event_index = 0; event_index < section_events.Count();
 	 ++event_index)
@@ -5906,14 +5911,10 @@ sample_planar_ruled_section(const ON_Plane &plane,
 	if (section_event.m_type != ON_X_EVENT::csx_point)
 	    return false;
 	const double parameter = section_event.m_a[0];
-	if (!parameter_in_domain(parameter, curve_domain,
-		ruled_parameter_tolerance) ||
-	    parameter <= curve_domain.Min() + parameter_guard ||
-	    parameter >= curve_domain.Max() - parameter_guard)
+	if (!std::isfinite(parameter) ||
+	    parameter <= curve_domain.Min() + end_guard ||
+	    parameter >= curve_domain.Max() - end_guard)
 	{
-	    /* A root at the periodic seam cannot be paired unambiguously
-	     * without splitting the surface parameter curve.  Leave that case
-	     * to the general SSI implementation. */
 	    return false;
 	}
 
@@ -6566,7 +6567,7 @@ append_planar_ruled_ssi_event_ordered(
     }
 
     /* For an oblique plane, the intersection need not contain any complete
-     * ruling.  A closed transverse section of a degree-one ruled surface can
+     * ruling.  A transverse section of a degree-one ruled surface can
      * nevertheless provide two continuously paired roots at every ruling
      * parameter.  Emit those two branches only when the root count, pairing,
      * and synchronized model/UV polylines remain unambiguous under adaptive
@@ -6582,8 +6583,7 @@ append_planar_ruled_ssi_event_ordered(
 	const int curve_direction = 1 - ruling_direction;
 	const ON_Interval full_curve_domain = ruled_surface->Domain(
 	    curve_direction);
-	if (!ruled_surface->IsClosed(curve_direction) ||
-	    std::fabs(ruled_domains[curve_direction].Min() -
+	if (std::fabs(ruled_domains[curve_direction].Min() -
 		full_curve_domain.Min()) > ruled_parameter_tolerance ||
 	    std::fabs(ruled_domains[curve_direction].Max() -
 		full_curve_domain.Max()) > ruled_parameter_tolerance)
