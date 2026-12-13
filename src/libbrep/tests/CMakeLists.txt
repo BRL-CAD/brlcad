@@ -199,6 +199,15 @@ add_brep_boolean_success_fixture(
   brep_boolean_havoc_tangent_lines --require-faces 5 --require-material-match --ray-tolerance 0.000005
 )
 
+# Four edge uses on the thin face left by the second cut share two
+# vertices.  Both orders of the union must retain the source edge pairs.
+foreach(part IN ITEMS forward reverse)
+  add_brep_boolean_success_case(
+    brep_boolean_havoc_thin_face_${part} brep_boolean_havoc_tangent_lines ${part}.r
+    --require-faces 9 --require-material-match --ray-tolerance 0.000005
+  )
+endforeach()
+
 # An offset ARB4 plane cuts a 40-km planetary-scale spheroid shell within a
 # fraction of a millimeter of two trim endpoints.  Model-space tolerances must
 # be converted to each face's UV metric while clipping the SSI curves, and the
