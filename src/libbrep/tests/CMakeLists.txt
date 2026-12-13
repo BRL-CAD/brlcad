@@ -752,8 +752,8 @@ add_exact_corpus_test(havoc r.rot253 shallow_overlap 7 65536 --ray-tolerance 0.0
 
 # The trimmed ends meet at distinct corners about 0.001 mm apart.
 # Each union should retain the two small triangular faces at the joint.
-add_exact_corpus_test(havoc lt_r.ecov8 close_corners 18 65536 --ray-tolerance 0.000005)
-add_exact_corpus_test(havoc rt_r.ecov8 close_corners 18 65536 --ray-tolerance 0.000005)
+add_exact_corpus_test(havoc lt_r.ecov8 close_corners 18 65536 --ray-tolerance 0.000005 --require-trim-closure)
+add_exact_corpus_test(havoc rt_r.ecov8 close_corners 18 65536 --ray-tolerance 0.000005 --require-trim-closure)
 
 # Four plane sections must form a closed loop on the torus in each
 # handedness.  The cylindrical cut also needs the narrow side of a rim.
