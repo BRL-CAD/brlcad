@@ -28,6 +28,7 @@ main(int argc, const char **argv)
     } tests[] = {
 	{"repair_nearest_triangle", cdt_test_repair_nearest_triangle, 70},
 	{"surface_length_estimates", cdt_test_surface_length_estimates, 60},
+	{"surface_seam_samples", cdt_test_surface_seam_samples, 65},
 	{"periodic_edge_normals", cdt_test_periodic_edge_normals, 50},
 	{"edge_singular_pair", cdt_test_edge_singular_pair, 0},
 	{"closed_edge_seed_policy", cdt_test_closed_edge_seed_policy, 5},
