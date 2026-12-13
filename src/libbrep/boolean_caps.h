@@ -22,11 +22,15 @@ struct BrepSpheroid {
     ON_3dVector axis_direction;
     double radial_radius;
     double axial_radius;
+    double profile_tolerance;
 };
 
 // A pole-to-pole profile is needed by the analytic intersection routines.
 bool brep_boolean_complete_spheroid(const ON_Surface *surface,
     BrepSpheroid *dimensions = nullptr);
+
+bool brep_boolean_spheroid_side(const ON_Brep &solid, const ON_3dPoint &point,
+    double tol, bool &inside);
 
 bool brep_boolean_convex_planes(const ON_Brep &solid,
     std::vector<ON_Plane> &planes, double tol);

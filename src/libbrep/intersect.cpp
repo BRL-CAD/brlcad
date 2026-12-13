@@ -7960,6 +7960,7 @@ spheroid_revolution_geometry(const ON_Surface *surface,
     static const int profile_sample_count = 32;
     const double radius_scale = std::max(geometry.radial_radius,
 	geometry.axial_radius);
+    geometry.profile_tolerance = 8.0 * geometry.identity_tolerance;
     for (int sample_index = 0; sample_index <= profile_sample_count;
 	 ++sample_index)
     {
@@ -7986,7 +7987,7 @@ spheroid_revolution_geometry(const ON_Surface *surface,
 		(geometry.axial_radius * geometry.axial_radius));
 	if (!std::isfinite(normalized_radius) ||
 	    std::fabs(normalized_radius - 1.0) * radius_scale >
-		8.0 * geometry.identity_tolerance)
+		geometry.profile_tolerance)
 	{
 	    return false;
 	}
