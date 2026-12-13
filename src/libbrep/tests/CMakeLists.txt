@@ -796,6 +796,10 @@ add_exact_corpus_test(m35 r488 crossing_extrusions 11 65536 TIMEOUT 90 --ray-tol
 # The source and four successive tessellations agree on a miss.
 add_exact_corpus_test(m35 r489 crossing_extrusions 5 16384 TIMEOUT 90 --ray-tolerance 0.000005 --require-trim-closure)
 
+# A geometrically straight quartic section joins two curved turns
+# on the cap. Suppressing its short chord leaves both turns open.
+add_exact_corpus_test(m35 r928 short_secants 9 65536 TIMEOUT 90 --ray-tolerance 0.000005 --require-trim-closure)
+
 # The intersection stops on the end of the ruled surface. Snapping
 # the planar trace to a second trim moved it by 0.0023 mm.
 add_exact_corpus_test(m35 r163 nearby_trim 4 65536 --ray-tolerance 0.000005 --require-trim-closure)

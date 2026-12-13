@@ -2719,10 +2719,14 @@ get_curve_intervals_inside_or_on_face(
 	if (!resolved)
 	    final_intervals.Empty();
     }
+    // A generator of a ruled surface can be represented by a
+    // higher-degree spline. A straight secant can bound a very
+    // short but essential cut between the two curved branches.
     if (clip_partial_edges && !closed_ssi && surface && surface->IsPlanar() &&
 	curve2D->Degree() > 1 && final_intervals.Count() == 1 &&
 	final_intervals[0] != curve2D->Domain() &&
-	unresolved_rim_interval(*curve2D, final_intervals[0], face_loops, isect_tol))
+	unresolved_rim_interval(*curve2D, final_intervals[0], face_loops, isect_tol) &&
+	!curve2D->IsLinear(boolean_coordinate_roundoff_tolerance(curve2D->BoundingBox())))
     {
 	boolean_rim_contact = true;
 	final_intervals.Empty();

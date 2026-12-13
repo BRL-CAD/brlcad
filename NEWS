@@ -13,6 +13,7 @@ changes made.  See document footer for additional details.
 --- 202X-XX-XX  Release 7.48.0                                     ---
 ----------------------------------------------------------------------
 
+* retained short straight cuts on B-Rep rims - Cliff Yapp
 * separated close B-Rep cuts on crossing cylinders - Cliff Yapp
 * corrected circular holes in B-Rep shell caps - Cliff Yapp
 * closed B-Rep torus cuts at narrow cylinder ends - Cliff Yapp
