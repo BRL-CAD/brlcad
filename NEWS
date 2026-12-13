@@ -14,6 +14,7 @@ changes made.  See document footer for additional details.
 ----------------------------------------------------------------------
 
 * fixed ARB repair when reordering and snapping vertices - Cliff Yapp
+* fixed shallow crossings in B-Rep Boolean cuts - Cliff Yapp
 * improved B-Rep Boolean cuts on tapered cones - Cliff Yapp
 * fixed point normals at CSG exits across solids - Cliff Yapp
 * fixed false ray hits near the axis of tilted ETOs - Cliff Yapp

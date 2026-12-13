@@ -453,6 +453,12 @@ main(int, char *argv[])
 	{0.0, 0.0, 1.0}, {1.0, 0.0, 1.0006},
 	{1.0, 1.0, 1.0}, {0.0, 1.0, 1.0}
     };
+    /* A triangular prism in the legacy Havoc slot order, with rounding
+     * that also makes a side face nonplanar. */
+    const point_t legacy_prism[8] = {
+	{0, 0, 0}, {1, 0, 1}, {1, 0, 1}, {0, 0, 1},
+	{0, 10, 0}, {1, 10, 1.01}, {1, 10, 1.01}, {0, 10, 1}
+    };
     const point_t far_nonplanar_arb[8] = {
 	{0.0, 0.0, 0.0}, {1.0, 0.0, 0.0},
 	{1.0, 1.0, 0.0}, {0.0, 1.0, 0.0},
@@ -507,6 +513,7 @@ main(int, char *argv[])
 	    6.0) < 0 ||
 	mk_arb8(writer, "concave.s", &concave_arb[0][X]) < 0 ||
 	mk_arb8(writer, "twisted-concave.s", &twisted_concave_arb[0][X]) < 0 ||
+	mk_arb8(writer, "legacy-prism.s", &legacy_prism[0][X]) < 0 ||
 	mk_arb8(writer, "near-nonplanar.s", &near_nonplanar_arb[0][X]) < 0 ||
 	mk_arb8(writer, "bounded-nonplanar.s", &bounded_nonplanar_arb[0][X]) < 0 ||
 	mk_arb8(writer, "reordered-nonplanar.s",
@@ -759,27 +766,30 @@ main(int, char *argv[])
 	return 20;
     }
 
-    fixture.SetTree(make_leaf("near-nonplanar.s"));
-    ON_Brep *repaired_owner = ON_Brep::New();
-    ON_Brep *repaired_brep = repaired_owner;
-    struct rt_brep_conversion_info repaired_info =
-	RT_BREP_CONVERSION_INFO_INIT;
-    const int repaired_status = rt_comb_brep_status_info(&repaired_brep,
-	&fixture.internal, NULL, dbip, &repaired_info);
-    const bool repaired_valid = repaired_status == BREP_BOOLEAN_SUCCESS &&
-	repaired_brep != NULL && repaired_brep->IsValid() &&
-	repaired_brep->IsSolid() &&
-	repaired_info.fidelity == RT_BREP_CONVERSION_FIDELITY_APPROXIMATE &&
-	(repaired_info.approximation_flags &
-	    RT_BREP_APPROXIMATION_ARB_REPAIR) != 0 &&
-	repaired_info.repaired_arb_count == 1 &&
-	repaired_info.declared_relative_tolerance > 0.0;
-    if (repaired_brep != NULL && repaired_brep != repaired_owner)
-	delete repaired_brep;
-    delete repaired_owner;
-    if (!repaired_valid) {
-	db_close(dbip);
-	return 47;
+    const char *snap_cases[] = {"near-nonplanar.s", "legacy-prism.s"};
+    for (const char *name : snap_cases) {
+	fixture.SetTree(make_leaf(name));
+	ON_Brep *repaired_owner = ON_Brep::New();
+	ON_Brep *repaired_brep = repaired_owner;
+	struct rt_brep_conversion_info repaired_info =
+	    RT_BREP_CONVERSION_INFO_INIT;
+	const int repaired_status = rt_comb_brep_status_info(&repaired_brep,
+	    &fixture.internal, NULL, dbip, &repaired_info);
+	const bool repaired_valid = repaired_status == BREP_BOOLEAN_SUCCESS &&
+	    repaired_brep != NULL && repaired_brep->IsValid() &&
+	    repaired_brep->IsSolid() &&
+	    repaired_info.fidelity == RT_BREP_CONVERSION_FIDELITY_APPROXIMATE &&
+	    (repaired_info.approximation_flags &
+		RT_BREP_APPROXIMATION_ARB_REPAIR) != 0 &&
+	    repaired_info.repaired_arb_count == 1 &&
+	    repaired_info.declared_relative_tolerance > 0.0;
+	if (repaired_brep != NULL && repaired_brep != repaired_owner)
+	    delete repaired_brep;
+	delete repaired_owner;
+	if (!repaired_valid) {
+	    db_close(dbip);
+	    return 47;
+	}
     }
 
     /* Legacy coordinate rounding can require more than one absolute modeling

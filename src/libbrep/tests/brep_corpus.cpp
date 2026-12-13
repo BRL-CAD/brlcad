@@ -61,6 +61,8 @@
 #include "boolean_manifold.h"
 #include "raytrace.h"
 #include "rt/comb.h"
+#include "rt/primitives/arb8.h"
+#include "rt/search.h"
 #include "wdb.h"
 
 
@@ -126,6 +128,7 @@ struct ComponentResult {
     std::string semantic_status = "unavailable";
     struct rt_crofton_comparison comparison = RT_CROFTON_COMPARISON_INIT;
     BooleanManifoldShadowMetrics manifold_metrics;
+    std::string precleaned_arbs;
     std::string detail;
 };
 
@@ -503,6 +506,7 @@ result_csv(const ComponentResult &result)
 	<< metric(result.comparison.chord_error_fraction) << ','
 	<< metric(result.comparison.surface_area_error_fraction) << ','
 	<< metric(result.comparison.volume_error_fraction) << ','
+	<< csv_escape(result.precleaned_arbs) << ','
 	<< csv_escape(result.detail) << '\n';
     return output.str();
 }
@@ -1007,6 +1011,71 @@ run_classification_self_test()
 }
 
 
+/* Each corpus child owns a private directory.  Override only its reachable
+ * ARBs in memory so conversion and reference rays use the same geometry.
+ * A shared instance is repaired once, before applying any path matrices. */
+static bool
+prepare_arb_inputs(struct db_i *dbip, struct directory *root,
+    const struct bn_tol &tol, ComponentResult &result)
+{
+    struct rt_wdb *writer = wdb_dbopen(dbip, RT_WDB_TYPE_DB_INMEM);
+    if (!writer) {
+	result.detail = "unable to prepare private in-memory geometry";
+	return false;
+    }
+    struct bu_ptbl objects = BU_PTBL_INIT_ZERO;
+    const int flags = DB_SEARCH_RETURN_UNIQ_DP | DB_SEARCH_HIDDEN;
+    if (db_search(&objects, flags, "-name *", 1, &root, dbip, NULL, NULL, NULL) < 0) {
+	db_search_free(&objects);
+	result.detail = "unable to enumerate component inputs";
+	return false;
+    }
+
+    for (size_t i = 0; i < BU_PTBL_LEN(&objects); ++i) {
+	struct directory *dp = (struct directory *)BU_PTBL_GET(&objects, i);
+	if (dp->d_major_type != DB5_MAJORTYPE_BRLCAD || dp->d_minor_type != ID_ARB8)
+	    continue;
+
+	struct rt_db_internal internal;
+	RT_DB_INTERNAL_INIT(&internal);
+	if (rt_db_get_internal(&internal, dp, dbip, bn_mat_identity) != ID_ARB8) {
+	    rt_db_free_internal(&internal);
+	    result.detail = std::string("unable to read ARB ") + dp->d_namep;
+	    break;
+	}
+	auto *arb = static_cast<struct rt_arb_internal *>(internal.idb_ptr);
+	const int issues = rt_arb_validate(NULL, arb, &tol, NULL);
+	// Planar concave ARBs have a supported, nonconvex interpretation.
+	if (!(issues & ~RT_ARB_VALIDATE_CONCAVE)) {
+	    rt_db_free_internal(&internal);
+	    continue;
+	}
+
+	struct rt_arb_internal repaired = {};
+	if (rt_arb_repair(&repaired, arb, &tol, RT_ARB_REPAIR_SNAP_VERTICES) < 0 ||
+	    rt_arb_validate(NULL, &repaired, &tol, NULL) != 0)
+	{
+	    rt_db_free_internal(&internal);
+	    result.outcome = "invalid_source_arb";
+	    result.conversion_status = BREP_BOOLEAN_INVALID_INPUT;
+	    result.conversion_description = ON_BooleanStatusDescription(result.conversion_status);
+	    result.detail = std::string("cannot repair ARB ") + dp->d_namep;
+	    break;
+	}
+	*arb = repaired;
+	if (wdb_put_internal(writer, dp->d_namep, &internal, 1.0) < 0) {
+	    result.detail = std::string("unable to store corrected ARB ") + dp->d_namep;
+	    break;
+	}
+	if (!result.precleaned_arbs.empty())
+	    result.precleaned_arbs += " ";
+	result.precleaned_arbs += dp->d_namep;
+    }
+    db_search_free(&objects);
+    return result.detail.empty();
+}
+
+
 static ComponentResult
 evaluate_component(const Options &options)
 {
@@ -1034,6 +1103,14 @@ evaluate_component(const Options &options)
     }
     result.region = (entry->d_flags & RT_DIR_REGION) != 0;
 
+    struct bn_tol tolerance = BN_TOL_INIT_TOL;
+    record_stage(options, "validating source ARBs");
+    if (!prepare_arb_inputs(dbip, entry, tolerance, result)) {
+	result.total_ms = static_cast<double>(bu_gettime() - total_start) / 1000.0;
+	db_close(dbip);
+	return result;
+    }
+
     record_stage(options, "loading combination");
     struct rt_db_internal internal;
     RT_DB_INTERNAL_INIT(&internal);
@@ -1043,7 +1120,6 @@ evaluate_component(const Options &options)
 	return result;
     }
 
-    struct bn_tol tolerance = BN_TOL_INIT_TOL;
     ON_Brep *owner = ON_Brep::New();
     ON_Brep *converted = owner;
     const int64_t conversion_start = bu_gettime();
@@ -1306,7 +1382,8 @@ run_child(const Options &options)
     /* A thin divergence is not a measured semantic pass, but it is an
      * accepted result: both ray paths may legitimately cull tolerance-scale
      * partitions, and the valid B-Rep may preserve the literal CSG volume. */
-    if ((options.require_semantic_pass && !accepted_semantics(result)) ||
+    if (result.outcome == "invalid_source_arb" ||
+	(options.require_semantic_pass && !accepted_semantics(result)) ||
 	(options.required_fidelity != RT_BREP_CONVERSION_FIDELITY_UNKNOWN &&
 	 result.conversion_info.fidelity != options.required_fidelity) ||
 	(!options.required_failure_stage.empty() &&
@@ -1408,7 +1485,7 @@ run_parent(const Options &options)
 	"partition_mismatch_fraction,"
 	"endpoint_error_p95,endpoint_error_p99,endpoint_error_max,"
 	"source_chord,chord_disagreement,chord_error_fraction,"
-	"surface_area_error_fraction,volume_error_fraction,detail\n");
+	"surface_area_error_fraction,volume_error_fraction,precleaned_arbs,detail\n");
 
     const std::string temporary = options.output + ".component.tmp";
     const std::string stage_file = temporary + ".stage";

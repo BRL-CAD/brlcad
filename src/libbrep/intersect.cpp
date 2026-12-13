@@ -293,8 +293,9 @@ XEventProxy::SetACurveParameter(double t)
 void
 XEventProxy::SetBOverlapRange(const ON_Interval &interval)
 {
-    event.m_b[0] = event.m_b[2] = interval.Min();
-    event.m_b[1] = event.m_b[3] = interval.Max();
+    // The second curve may traverse the overlap in reverse.
+    event.m_b[0] = event.m_b[2] = interval[0];
+    event.m_b[1] = event.m_b[3] = interval[1];
 }
 
 
@@ -1221,25 +1222,6 @@ tolerance_2d_from_3d(
 }
 
 
-static double
-minimum_distance(const ON_Line &lineA, const ON_Line &lineB, double isect_tol)
-{
-    double min_dist = lineA.MinimumDistanceTo(lineB);
-
-    if (min_dist >= isect_tol) {
-	// min_dist may not be accurate if endpoints are collinear
-	double d1 = lineA.from.DistanceTo(lineB.from);
-	double d2 = lineA.from.DistanceTo(lineB.to);
-	double d3 = lineA.to.DistanceTo(lineB.from);
-	double d4 = lineA.to.DistanceTo(lineB.to);
-
-	min_dist = std::min(min_dist, std::min(d1, std::min(d2,
-							    std::min(d3, d4))));
-    }
-    return min_dist;
-}
-
-
 static bool
 bounding_box_is_within_chord_tolerance(const ON_BoundingBox &bbox,
 				       const ON_Line &chord,
@@ -1790,50 +1772,56 @@ curve_intervals_equivalence_orientation(
 }
 
 
-// For two lines known to be parallel and within distance tolerance,
-// find the point/overlap intersection parameters.
-//
-// Returns 1 for point intersection, 2 for overlap intersection.
-// For overlaps, parameters are set to be increasing from a1 to a2 and
-// b1 to b2.
-static int
-intersect_overlapping_lines(
-    double &t_a1,
-    double &t_a2,
-    double &t_b1,
-    double &t_b2,
-    const ON_Line &lineA,
-    const ON_Line &lineB,
-    double tol_2d)
+/* An angular parallelism test also admits shallow transverse crossings.
+ * Project the finite segments onto each other and check both paired ends.
+ * The difference of two linear interpolants is affine, so these distances
+ * bound the separation everywhere on the proposed overlap. */
+static bool
+coincident_line_intervals(const ON_Line &lineA, const ON_Line &lineB,
+    double tolerance, ON_Interval &a, ON_Interval &b)
 {
-    // curves lie on the same line, may be single
-    // point intersection or overlap
-    lineA.ClosestPointTo(lineB.from, &t_a1);
-    lineA.ClosestPointTo(lineB.to, &t_a2);
-    lineB.ClosestPointTo(lineA.from, &t_b1);
-    lineB.ClosestPointTo(lineA.to, &t_b2);
+    if (!lineA.Direction().IsParallelTo(lineB.Direction()) ||
+	!lineA.ClosestPointTo(lineB.from, &a[0]) ||
+	!lineA.ClosestPointTo(lineB.to, &a[1]) ||
+	!lineB.ClosestPointTo(lineA.from, &b[0]) ||
+	!lineB.ClosestPointTo(lineA.to, &b[1]))
+	return false;
 
-    // Since ClosestPointTo treats the lines as
-    // infinite, t values aren't necessarily in [0.0, 1.0].
-    CLAMP(t_a1, 0.0, 1.0);
-    CLAMP(t_a2, 0.0, 1.0);
-    CLAMP(t_b1, 0.0, 1.0);
-    CLAMP(t_b2, 0.0, 1.0);
+    // B follows A's orientation and may run backwards.
+    a.MakeIncreasing();
+    for (int end = 0; end < 2; ++end) {
+	CLAMP(a[end], 0.0, 1.0);
+	CLAMP(b[end], 0.0, 1.0);
+	if (lineA.PointAt(a[end]).DistanceTo(lineB.PointAt(b[end])) > tolerance)
+	    return false;
+    }
+    return true;
+}
 
-    // t values may not be increasing if lines have
-    // opposite directions.
-    if (t_a1 > t_a2) {
-	std::swap(t_a1, t_a2);
-    }
-    if (t_b1 > t_b2) {
-	std::swap(t_b1, t_b2);
+
+static bool
+intersect_line_segments(const ON_Line &lineA, const ON_Line &lineB,
+    double tolerance, double &ta, double &tb)
+{
+    const ON_3dVector a = lineA.Direction();
+    const ON_3dVector b = lineB.Direction();
+    if (a.IsParallelTo(b)) {
+	// At a shallow crossing, subtracting squared dot products in the
+	// normal equations can lose the entire determinant.  Project onto
+	// the common perpendicular instead, then check the two 3D points.
+	const ON_3dVector normal = ON_CrossProduct(a, b);
+	const double denominator = normal.LengthSquared();
+	if (denominator > 0.0 && std::isfinite(denominator)) {
+	    const ON_3dVector delta = lineB.from - lineA.from;
+	    ta = ON_DotProduct(ON_CrossProduct(delta, b), normal) / denominator;
+	    tb = ON_DotProduct(ON_CrossProduct(delta, a), normal) / denominator;
+	    if (ta >= 0.0 && ta <= 1.0 && tb >= 0.0 && tb <= 1.0)
+		return lineA.PointAt(ta).DistanceTo(lineB.PointAt(tb)) <= tolerance;
+	}
     }
 
-    if (ON_NearZero(t_a2 - t_a1, tol_2d)) {
-	// point intersection
-	return 1;
-    }
-    return 2;
+    // This also handles closest points constrained to a segment endpoint.
+    return ON_IntersectLineLine(lineA, lineB, &ta, &tb, tolerance, true);
 }
 
 
@@ -1935,15 +1923,12 @@ ON_Intersect(const ON_Curve *curveA,
 	XEventProxy event(ON_X_EVENT::ccx_overlap);
 	event.SetAPoints(curveA->PointAt(equivalence_domainA.Min()),
 	    curveA->PointAt(equivalence_domainA.Max()));
-	if (equivalence_orientation > 0) {
-	    event.SetBPoints(curveB->PointAt(equivalence_domainB.Min()),
-		curveB->PointAt(equivalence_domainB.Max()));
-	} else {
-	    event.SetBPoints(curveB->PointAt(equivalence_domainB.Max()),
-		curveB->PointAt(equivalence_domainB.Min()));
-	}
+	const ON_Interval directedB = equivalence_orientation > 0 ?
+	    equivalence_domainB :
+	    ON_Interval(equivalence_domainB.Max(), equivalence_domainB.Min());
+	event.SetBPoints(curveB->PointAt(directedB[0]), curveB->PointAt(directedB[1]));
 	event.SetAOverlapRange(equivalence_domainA);
-	event.SetBOverlapRange(equivalence_domainB);
+	event.SetBOverlapRange(directedB);
 	x.Append(event.Event());
 	return 1;
     }
@@ -2026,53 +2011,34 @@ ON_Intersect(const ON_Curve *curveA,
     for (NodePairs::iterator i = candidates.begin(); i != candidates.end(); i++) {
 	// special handling for linear curves
 	if (i->first->m_islinear && i->second->m_islinear) {
-	    // if both are linear we use ON_IntersectLineLine
-	    ON_Line lineA(curveA->PointAt(i->first->m_t.Min()), curveA->PointAt(i->first->m_t.Max()));
-	    ON_Line lineB(curveB->PointAt(i->second->m_t.Min()), curveB->PointAt(i->second->m_t.Max()));
-	    if (lineA.Direction().IsParallelTo(lineB.Direction())) {
-		double min_dist = minimum_distance(lineA, lineB, isect_tol);
-
-		if (min_dist < isect_tol) {
-		    double t_a1, t_a2, t_b1, t_b2;
-		    int ret = intersect_overlapping_lines(
-			t_a1, t_a2, t_b1, t_b2, lineA, lineB, t1_tol);
-
-		    if (ret == 1) {
-			// point intersection
-			XEventProxy event(ON_X_EVENT::ccx_point);
-			event.SetAPoint(lineA.PointAt(t_a1));
-			event.SetBPoint(lineB.PointAt(t_b1));
-			event.SetACurveParameter(i->first->m_t.ParameterAt(t_a1));
-			event.SetBCurveParameter(i->second->m_t.ParameterAt(t_b1));
-			tmp_x.Append(event.Event());
-		    } else if (ret == 2) {
-			// overlap intersection
-			XEventProxy event(ON_X_EVENT::ccx_overlap);
-			event.SetAPoints(lineA.PointAt(t_a1), lineA.PointAt(t_a2));
-			event.SetBPoints(lineB.PointAt(t_b1), lineB.PointAt(t_b2));
-			event.SetAOverlapRange(i->first->m_t.ParameterAt(t_a1),
-					       i->first->m_t.ParameterAt(t_a2));
-			event.SetBOverlapRange(i->second->m_t.ParameterAt(t_b1),
-					       i->second->m_t.ParameterAt(t_b2));
-			tmp_x.Append(event.Event());
-		    }
-		}
-	    } else {
-		// not parallel, check intersection point
-		double t_lineA, t_lineB;
-		double t_a, t_b;
-		if (ON_IntersectLineLine(lineA, lineB, &t_lineA, &t_lineB, isect_tol, true)) {
-		    t_a = i->first->m_t.ParameterAt(t_lineA);
-		    t_b = i->second->m_t.ParameterAt(t_lineB);
-
-		    XEventProxy event(ON_X_EVENT::ccx_point);
-		    event.SetAPoint(lineA.PointAt(t_lineA));
-		    event.SetBPoint(lineB.PointAt(t_lineB));
-		    event.SetACurveParameter(t_a);
-		    event.SetBCurveParameter(t_b);
+	    const ON_Interval &domainA = i->first->m_t;
+	    const ON_Interval &domainB = i->second->m_t;
+	    const ON_Line lineA(curveA->PointAt(domainA.Min()), curveA->PointAt(domainA.Max()));
+	    const ON_Line lineB(curveB->PointAt(domainB.Min()), curveB->PointAt(domainB.Max()));
+	    ON_Interval a, b;
+	    double ta, tb;
+	    if (coincident_line_intervals(lineA, lineB, isect_tol, a, b)) {
+		if (lineA.PointAt(a[0]).DistanceTo(lineA.PointAt(a[1])) > isect_tol) {
+		    XEventProxy event(ON_X_EVENT::ccx_overlap);
+		    event.SetAPoints(lineA.PointAt(a[0]), lineA.PointAt(a[1]));
+		    event.SetBPoints(lineB.PointAt(b[0]), lineB.PointAt(b[1]));
+		    event.SetAOverlapRange(domainA.ParameterAt(a[0]), domainA.ParameterAt(a[1]));
+		    event.SetBOverlapRange(domainB.ParameterAt(b[0]), domainB.ParameterAt(b[1]));
 		    tmp_x.Append(event.Event());
+		    continue;
 		}
+		ta = a.Mid();
+		tb = b.Mid();
+	    } else if (!intersect_line_segments(lineA, lineB, isect_tol, ta, tb)) {
+		continue;
 	    }
+
+	    XEventProxy event(ON_X_EVENT::ccx_point);
+	    event.SetAPoint(lineA.PointAt(ta));
+	    event.SetBPoint(lineB.PointAt(tb));
+	    event.SetACurveParameter(domainA.ParameterAt(ta));
+	    event.SetBCurveParameter(domainB.ParameterAt(tb));
+	    tmp_x.Append(event.Event());
 	} else {
 	    // They are not both linear.
 
@@ -2187,41 +2153,32 @@ ON_Intersect(const ON_Curve *curveA,
 	}
     }
 
-    // merge the overlap events that are continuous
-    ON_X_EVENT pending;
+    // Merge only ranges that are continuous on both curves.  Sort along A,
+    // retaining the direction on B so corresponding endpoints stay paired.
     overlap.QuickSort(compare_by_m_a0);
-    if (overlap.Count()) {
-	pending = overlap[0];
-	for (int i = 1; i < overlap.Count(); i++) {
-	    if (pending.m_a[1] < overlap[i].m_a[0] - t1_tol) {
-		// pending[j] and overlap[i] are disjoint. pending[j] was
-		// already merged, and should be removed from the list.
-		// Because the elements in overlap[] are sorted by m_a[0],
-		// the remaining elements won't intersect pending[j].
-		pending.m_A[0] = curveA->PointAt(pending.m_a[0]);
-		pending.m_A[1] = curveA->PointAt(pending.m_a[1]);
-		pending.m_B[0] = curveB->PointAt(pending.m_b[0]);
-		pending.m_B[1] = curveB->PointAt(pending.m_b[1]);
-		x.Append(pending);
-		pending = overlap[i];
-	    } else if (overlap[i].m_a[0] < pending.m_a[1] + t1_tol) {
-		ON_Interval interval_1(overlap[i].m_b[0], overlap[i].m_b[1]);
-		ON_Interval interval_2(pending.m_b[0], pending.m_b[1]);
-		interval_1.MakeIncreasing();
-		interval_1.m_t[0] -= t2_tol;
-		interval_1.m_t[1] += t2_tol;
-		if (interval_1.Intersection(interval_2)) {
-		    // need to merge: pending[j] = union(pending[j], overlap[i])
-		    pending.m_a[1] = std::max(overlap[i].m_a[1], pending.m_a[1]);
-		    pending.m_b[0] = std::min(overlap[i].m_b[0], pending.m_b[0]);
-		    pending.m_b[1] = std::max(overlap[i].m_b[1], pending.m_b[1]);
-		}
-	    }
+    for (int i = 0; i < overlap.Count(); ++i) {
+	ON_X_EVENT pending = overlap[i];
+	ON_Interval rangeB(pending.m_b[0], pending.m_b[1]);
+	const bool reverse = rangeB.IsDecreasing();
+	rangeB.MakeIncreasing();
+	while (i + 1 < overlap.Count()) {
+	    const ON_X_EVENT &next = overlap[i + 1];
+	    const ON_Interval nextB(next.m_b[0], next.m_b[1]);
+	    if (next.m_a[0] > pending.m_a[1] + t1_tol ||
+		nextB.IsDecreasing() != reverse ||
+		nextB.Min() > rangeB.Max() + t2_tol ||
+		nextB.Max() < rangeB.Min() - t2_tol)
+		break;
+
+	    pending.m_a[1] = std::max(pending.m_a[1], next.m_a[1]);
+	    rangeB.Union(nextB);
+	    ++i;
 	}
-	pending.m_A[0] = curveA->PointAt(pending.m_a[0]);
-	pending.m_A[1] = curveA->PointAt(pending.m_a[1]);
-	pending.m_B[0] = curveB->PointAt(pending.m_b[0]);
-	pending.m_B[1] = curveB->PointAt(pending.m_b[1]);
+	for (int end = 0; end < 2; ++end) {
+	    pending.m_b[end] = rangeB[reverse ? 1 - end : end];
+	    pending.m_A[end] = curveA->PointAt(pending.m_a[end]);
+	    pending.m_B[end] = curveB->PointAt(pending.m_b[end]);
+	}
 	x.Append(pending);
     }
 
@@ -2597,39 +2554,22 @@ ON_Intersect(const ON_Curve *curveA,
 			// first, if the line overlaps any of the boundaries
 			// then that is the one and only intersection
 			for (int j = 0; j < 4; j++) {
-			    if (line.Direction().IsParallelTo(boundary[j].Direction())) {
-				double min_dist = minimum_distance(line, boundary[j], isect_tol);
+			    ON_Interval a, b;
+			    if (!coincident_line_intervals(line, boundary[j], isect_tol, a, b) ||
+				line.PointAt(a[0]).DistanceTo(line.PointAt(a[1])) <= isect_tol)
+				continue;
 
-				if (min_dist < isect_tol) {
-				    double t_a1, t_a2, t_b1, t_b2;
-				    int ret = intersect_overlapping_lines(
-					t_a1, t_a2, t_b1, t_b2, line,
-					boundary[j], t_tol);
-
-				    event.m_type = ON_X_EVENT::csx_point;
-				    event.m_A[0] = line.PointAt(t_a1);
-				    event.m_B[0] = boundary[j].PointAt(t_b1);
-
-				    event.m_a[0] = i->first->m_t.ParameterAt(t_a1);
-				    boundary_t_to_uv(event.m_b[0],
-						     event.m_b[1],
-						     i->second, j, t_b1);
-
-				    if (ret == 2) {
-					event.m_type = ON_X_EVENT::csx_overlap;
-					event.m_A[1] = line.PointAt(t_a2);
-					event.m_B[1] = boundary[j].PointAt(t_b2);
-
-					event.m_a[1] = i->first->m_t.ParameterAt(t_a2);
-					boundary_t_to_uv(event.m_b[2],
-							 event.m_b[3],
-							 i->second, j, t_b2);
-				    }
-				    tmp_x.Append(event);
-				    ++intersections;
-				    break;
-				}
+			    event.m_type = ON_X_EVENT::csx_overlap;
+			    for (int end = 0; end < 2; ++end) {
+				event.m_A[end] = line.PointAt(a[end]);
+				event.m_B[end] = boundary[j].PointAt(b[end]);
+				event.m_a[end] = i->first->m_t.ParameterAt(a[end]);
+				boundary_t_to_uv(event.m_b[2 * end], event.m_b[2 * end + 1],
+				    i->second, j, b[end]);
 			    }
+			    tmp_x.Append(event);
+			    ++intersections;
+			    break;
 			}
 
 			if (intersections > 0) {
@@ -2664,7 +2604,7 @@ ON_Intersect(const ON_Curve *curveA,
 			// and the boundaries of the surface (CCI)
 			for (int j = 0; j < 4; j++) {
 			    double t1, t2;
-			    if (ON_IntersectLineLine(line, boundary[j], &t1, &t2, isect_tol, true)) {
+			    if (intersect_line_segments(line, boundary[j], isect_tol, t1, t2)) {
 				int k;
 				for (k = 0; k < line_t.Count(); k++) {
 				    // Check duplication

@@ -1747,7 +1747,10 @@ single_conversion(
 	 * transforms any nonzero symmetric vertex-set displacement must remain
 	 * below an absolute cap and no more than 0.5 percent of the ARB's local
 	 * span.  Twisted or concave inputs are not silently convexified. */
-	if ((validation_result & RT_ARB_VALIDATE_NONCOPLANAR) &&
+	// Validation stops at a nonstandard encoding.  If permutation
+	// alone failed, its faces may also need the bounded planar repair.
+	if ((validation_result & (RT_ARB_VALIDATE_NONCOPLANAR |
+		RT_ARB_VALIDATE_NONSTANDARD)) &&
 	    !(validation_result & (RT_ARB_VALIDATE_CONCAVE |
 		RT_ARB_VALIDATE_TWISTED)) &&
 	    rt_arb_repair(&repaired_arb, arb, effective_tol,
