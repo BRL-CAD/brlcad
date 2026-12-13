@@ -119,22 +119,26 @@ function(add_brep_boolean_fixture fixture)
   add_dependencies(test_brep_corpus ${fixture}_fixture)
 endfunction()
 
-function(add_brep_boolean_success_fixture fixture)
-  add_brep_boolean_fixture(${fixture})
+function(add_brep_boolean_success_case name fixture component)
   set(fixture_db ${CMAKE_CURRENT_BINARY_DIR}/${fixture}.g)
   brlcad_add_test(
-    NAME brep_corpus_${fixture}
+    NAME brep_corpus_${name}
     COMMAND test_brep_corpus
       --database ${fixture_db}
-      --component failure.r
-      --output ${CMAKE_CURRENT_BINARY_DIR}/${fixture}.csv
+      --component ${component}
+      --output ${CMAKE_CURRENT_BINARY_DIR}/${name}.csv
       --rays 16384
       --timeout-ms 30000
       --require-semantic-pass
       --require-fidelity exact
       ${ARGN}
   )
-  set_tests_properties(brep_corpus_${fixture} PROPERTIES TIMEOUT 45)
+  set_tests_properties(brep_corpus_${name} PROPERTIES TIMEOUT 45)
+endfunction()
+
+function(add_brep_boolean_success_fixture fixture)
+  add_brep_boolean_fixture(${fixture})
+  add_brep_boolean_success_case(${fixture} ${fixture} failure.r ${ARGN})
 endfunction()
 
 # Each snapshot isolates a previously failing Boolean node.  Keep the
@@ -151,6 +155,11 @@ add_brep_boolean_success_fixture(brep_boolean_havoc_planar_bounds)
 # The six original faces, end cap and curved strip must all survive.  A
 # seven-face result can pass the ray comparison when the strip is missed.
 add_brep_boolean_success_fixture(brep_boolean_havoc_narrow_strip --require-faces 8)
+# The next plane crosses the strip on two open sections shorter than
+# twice the intersection tolerance.  Both must split the curved face.
+add_brep_boolean_success_case(
+  brep_boolean_havoc_open_section brep_boolean_havoc_narrow_strip section.r --require-faces 11
+)
 
 # An offset ARB4 plane cuts a 40-km planetary-scale spheroid shell within a
 # fraction of a millimeter of two trim endpoints.  Model-space tolerances must

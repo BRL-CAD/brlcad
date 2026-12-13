@@ -10426,6 +10426,53 @@ CurvePoint::PointLoopLocation(
 }
 
 
+// A cut across a narrow strip can be entirely within tolerance of its
+// two sides.  Resolve it only when the endpoints lie on distinct,
+// nonadjacent trims.  Split the distance allowance between the sides
+// so their tolerance bands cannot cover a full-width interior sample.
+static CurvePoint::Location
+short_crossing_location(const ON_3dPoint &start, const ON_2dPoint &midpoint,
+    const ON_3dPoint &end, const ON_SimpleArray<ON_Curve *> &loop,
+    const BooleanLoopTolerance &tolerance)
+{
+    if (!tolerance.surface || !start.IsValid() || !end.IsValid() ||
+	!midpoint.IsValid())
+	return CurvePoint::BOUNDARY;
+
+    const ON_3dPoint first = tolerance.surface->PointAt(start.x, start.y);
+    const ON_3dPoint last = tolerance.surface->PointAt(end.x, end.y);
+    const double span = first.DistanceTo(last);
+    if (!(span > INTERSECTION_TOL &&
+	    span < boolean_loop_closure_tolerance(INTERSECTION_TOL)))
+	return CurvePoint::BOUNDARY;
+
+    const double side_tolerance = 0.5 * tolerance.point;
+    const auto unique_trim = [&](const ON_3dPoint &point) {
+	int trim = -1;
+	for (int i = 0; i < loop.Count(); ++i) {
+	    double t = ON_UNSET_VALUE;
+	    if (!point_3d_to_curve_parameter_with_tolerance(point,
+		    loop[i], side_tolerance, t, false))
+		continue;
+	    if (trim >= 0)
+		return -1;
+	    trim = i;
+	}
+	return trim;
+    };
+    const int from = unique_trim(start);
+    const int to = unique_trim(end);
+    const int gap = std::abs(from - to);
+    if (from < 0 || to < 0 || gap <= 1 || gap == loop.Count() - 1 ||
+	is_point_on_loop(midpoint, loop, side_tolerance))
+	return CurvePoint::BOUNDARY;
+
+    return point_loop_location(midpoint, loop, side_tolerance,
+	tolerance.surface) == INSIDE_OR_ON_LOOP ?
+	CurvePoint::INSIDE : CurvePoint::OUTSIDE;
+}
+
+
 class CurveSegment {
 public:
     ON_SimpleArray<ON_Curve *> orig_loop;
@@ -12102,42 +12149,26 @@ make_segments(
 	    continue;
 	}
 
-	if (from.HasSameTopologyNode(to)) {
-	    // A whole closed curve with no intervening intersection node has a
-	    // uniform relationship to the other loop.  Its coincident seam
-	    // endpoints are a particularly poor classification sample (periodic
-	    // curves commonly place the seam at an extremum), so classify an
-	    // interior curve parameter instead.
-	    ON_Curve *segment_curve = loop1[from.loop_index];
-	    const double end_t = from.loop_index == to.loop_index ?
-		to.curve_t : segment_curve->Domain().Max();
-	    const ON_2dPoint segment_midpoint = segment_curve->PointAt(
-		ON_Interval(from.curve_t, end_t).Mid());
-	    const CurvePoint::Location midpoint_location =
-		CurvePoint::PointLoopLocation(segment_midpoint, loop2, tolerance);
-	    if (midpoint_location == CurvePoint::INSIDE) {
-		new_seg.location = CurveSegment::INSIDE;
-	    } else if (midpoint_location == CurvePoint::OUTSIDE) {
-		new_seg.location = CurveSegment::OUTSIDE;
-	    }
-	} else if (from.location == CurvePoint::BOUNDARY &&
-	    to.location == CurvePoint::BOUNDARY)
+	const bool same_node = from.HasSameTopologyNode(to);
+	if (same_node || (from.location == CurvePoint::BOUNDARY &&
+		to.location == CurvePoint::BOUNDARY))
 	{
-	    ON_Curve *seg_curve = loop1[from.loop_index];
-
-	    double end_t = to.curve_t;
-	    if (from.loop_index != to.loop_index) {
-		end_t = seg_curve->Domain().m_t[1];
-	    }
-	    ON_2dPoint seg_midpt = seg_curve->PointAt(
+	    // Neither a periodic seam nor a pair of boundary hits tells
+	    // us which side contains the interior of the segment.
+	    const ON_Curve *curve = loop1[from.loop_index];
+	    const double end_t = from.loop_index == to.loop_index ?
+		to.curve_t : curve->Domain().Max();
+	    const ON_2dPoint midpoint = curve->PointAt(
 		ON_Interval(from.curve_t, end_t).Mid());
-
-	CurvePoint::Location midpt_location =
-	    CurvePoint::PointLoopLocation(seg_midpt, loop2, tolerance);
-
-	    if (midpt_location == CurvePoint::INSIDE) {
+	    CurvePoint::Location location =
+		CurvePoint::PointLoopLocation(midpoint, loop2, tolerance);
+	    if (!same_node && location == CurvePoint::BOUNDARY) {
+		location = short_crossing_location(curve->PointAt(from.curve_t),
+		    midpoint, curve->PointAt(end_t), loop2, tolerance);
+	    }
+	    if (location == CurvePoint::INSIDE) {
 		new_seg.location = CurveSegment::INSIDE;
-	    } else if (midpt_location == CurvePoint::OUTSIDE) {
+	    } else if (location == CurvePoint::OUTSIDE) {
 		new_seg.location = CurveSegment::OUTSIDE;
 	    }
 	} else if (from.location == CurvePoint::INSIDE ||
@@ -14827,6 +14858,14 @@ linked_curve_interval_locations(
 	    found_inside = found_inside || location == CurvePoint::INSIDE;
 	    found_outside = found_outside || location == CurvePoint::OUTSIDE;
 	}
+    }
+
+    if (sampled && !found_inside && !found_outside) {
+	const CurvePoint::Location location = short_crossing_location(
+	    linked_curve.PointAt(interval.Min()), linked_curve.PointAt(interval.Mid()),
+	    linked_curve.PointAt(interval.Max()), outerloop, tolerance);
+	found_inside = location == CurvePoint::INSIDE;
+	found_outside = location == CurvePoint::OUTSIDE;
     }
 
     return sampled;
