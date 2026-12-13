@@ -5604,7 +5604,8 @@ plane_ruled_isocurve(const ON_Plane &plane,
 	(!linear && (surface.Degree(other) != 1 || surface.CVCount(other) != 2)))
 	return PlaneRuledSection::Unresolved;
 
-    bool above = true, below = true;
+    int first_nonpositive = count, last_nonpositive = -1;
+    int first_nonnegative = count, last_nonnegative = -1;
     bool increasing = true, decreasing = true;
     double largest_change = 0.0;
     double fraction = 0.0;
@@ -5620,8 +5621,14 @@ plane_ruled_isocurve(const ON_Plane &plane,
 	    const double distance = value / control.w;
 	    if (!std::isfinite(distance))
 		return PlaneRuledSection::Unresolved;
-	    above = above && distance > identity_tolerance;
-	    below = below && distance < -identity_tolerance;
+	    if (distance <= identity_tolerance) {
+		first_nonpositive = std::min(first_nonpositive, i);
+		last_nonpositive = std::max(last_nonpositive, i);
+	    }
+	    if (distance >= -identity_tolerance) {
+		first_nonnegative = std::min(first_nonnegative, i);
+		last_nonnegative = std::max(last_nonnegative, i);
+	    }
 	    if (i) {
 		const double delta = value - previous;
 		if (!std::isfinite(delta))
@@ -5642,10 +5649,20 @@ plane_ruled_isocurve(const ON_Plane &plane,
     }
 
     // The positive-weight control hull separates even very close surfaces.
-    if (above || below)
+    if (first_nonpositive == count || first_nonnegative == count)
 	return PlaneRuledSection::Disjoint;
-    if (!increasing && !decreasing)
-	return PlaneRuledSection::Unresolved;
+    if (!increasing && !decreasing) {
+	// A curved profile can turn before it crosses the plane.  If
+	// both rails change sign once at the same control index, every
+	// intermediate section also has one sign change.  The variation
+	// diminishing property then guarantees a unique crossing.  A
+	// coefficient close to zero belongs to both ranges and prevents
+	// this shortcut.
+	if (linear || (last_nonpositive >= first_nonnegative &&
+		last_nonnegative >= first_nonpositive))
+	    return PlaneRuledSection::Unresolved;
+	increasing = last_nonpositive < first_nonnegative;
+    }
 
     const ON_Interval domain = surface.Domain(direction);
     if (linear) {

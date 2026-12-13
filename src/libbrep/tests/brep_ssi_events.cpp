@@ -500,19 +500,28 @@ check_open_ruled_sections()
 	!strip.IsValid())
 	return 1;
 
-    // Cut on a boundary, through the interior and along a ruling.
-    // A parallel plane just outside the strip must give no contacts.
+    // The oblique plane contains a ruling.  Its signed distances
+    // decrease and then increase along the profile, crossing zero once.
+    const ON_3dVector oblique(tol, -length, 0.0);
     const struct {
 	int direction;
 	double fraction;
-    } sections[] = {{1, 0.0}, {1, 0.5}, {0, 0.25}, {1, -gap / width}};
+	ON_3dVector normal;
+    } sections[] = {
+	{1, 0.0, ON_3dVector::ZAxis},
+	{1, 0.5, ON_3dVector::ZAxis},
+	{0, 0.25, ON_3dVector::XAxis},
+	{0, 0.25, oblique},
+	{1, -gap / width, ON_3dVector::ZAxis}
+    };
     const ON_Interval extent(-SSI_AFFINE_PLANAR_HALF_EXTENT,
 	SSI_AFFINE_PLANAR_HALF_EXTENT);
     for (const auto &section : sections) {
 	const bool across = section.direction == 1;
-	const ON_3dVector normal = across ? ON_3dVector::ZAxis : ON_3dVector::XAxis;
-	const double distance = section.fraction * (across ? width : length);
-	ON_PlaneSurface plane(ON_Plane(ON_3dPoint::Origin + distance * normal, normal));
+	const ON_3dPoint intercept = across ?
+	    ON_3dPoint(0.0, 0.0, section.fraction * width) :
+	    ON_3dPoint(section.fraction * length, 0.0, 0.0);
+	ON_PlaneSurface plane(ON_Plane(intercept, section.normal));
 	if (!plane.SetExtents(0, extent) || !plane.SetExtents(1, extent))
 	    return 1;
 	const ON_Surface *surfaces[] = {&strip, &plane};
