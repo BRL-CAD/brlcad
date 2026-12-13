@@ -19632,51 +19632,108 @@ boolean_component_bounds_are_separated(
 // enclosed by a planar rectangle or a positive-weight NURBS control hull.
 // Testing just the vertices or the trim curves could miss an interior bulge.
 static bool
-boolean_hulls_in_halfspace(const ON_Brep &brep, const ON_3dPoint &origin,
+boolean_surface_in_halfspace(const ON_Surface *surface, const ON_3dPoint &origin,
     const ON_3dVector &normal, double limit)
 {
     const auto inside = [&](const ON_3dPoint &point) {
 	return point.IsValid() && (point - origin) * normal <= limit;
     };
-    for (int i = 0; i < brep.m_F.Count(); ++i) {
-	const ON_Surface *surface = brep.m_F[i].SurfaceOf();
-	if (const ON_PlaneSurface *plane = ON_PlaneSurface::Cast(surface)) {
-	    const ON_Interval u = plane->Domain(0);
-	    const ON_Interval v = plane->Domain(1);
-	    for (int j = 0; j < 2; ++j) {
-		for (int k = 0; k < 2; ++k) {
-		    if (!inside(plane->PointAt(u[j], v[k])))
-			return false;
-		}
-	    }
-	    continue;
-	}
-	const ON_NurbsSurface *nurbs = ON_NurbsSurface::Cast(surface);
-	if (!nurbs || nurbs->CVCount(0) < 1 || nurbs->CVCount(1) < 1)
-	    return false;
-	for (int j = 0; j < nurbs->CVCount(0); ++j) {
-	    for (int k = 0; k < nurbs->CVCount(1); ++k) {
-		ON_3dPoint point;
-		if (!(nurbs->Weight(j, k) > 0.0) ||
-		    !nurbs->GetCV(j, k, point) || !inside(point))
+    if (const ON_PlaneSurface *plane = ON_PlaneSurface::Cast(surface)) {
+	const ON_Interval u = plane->Domain(0);
+	const ON_Interval v = plane->Domain(1);
+	for (int j = 0; j < 2; ++j) {
+	    for (int k = 0; k < 2; ++k) {
+		if (!inside(plane->PointAt(u[j], v[k])))
 		    return false;
 	    }
+	}
+	return true;
+    }
+    const ON_NurbsSurface *nurbs = ON_NurbsSurface::Cast(surface);
+    if (!nurbs || nurbs->CVCount(0) < 1 || nurbs->CVCount(1) < 1)
+	return false;
+    for (int j = 0; j < nurbs->CVCount(0); ++j) {
+	for (int k = 0; k < nurbs->CVCount(1); ++k) {
+	    ON_3dPoint point;
+	    if (!(nurbs->Weight(j, k) > 0.0) ||
+		!nurbs->GetCV(j, k, point) || !inside(point))
+		return false;
 	}
     }
     return true;
 }
 
 
-// Oblique caps can enclose a real gap smaller than INTERSECTION_TOL
-// even when the axis-aligned bounds overlap.  Allow roundoff on the
-// supporting plane and require a further margin for both projections.
+static bool
+boolean_hulls_in_halfspace(const ON_Brep &brep, const ON_3dPoint &origin,
+    const ON_3dVector &normal, double limit)
+{
+    for (int i = 0; i < brep.m_F.Count(); ++i) {
+	if (!boolean_surface_in_halfspace(brep.m_F[i].SurfaceOf(), origin, normal, limit))
+	    return false;
+    }
+    return true;
+}
+
+
+// Allow roundoff on the supporting plane and require a further margin
+// for both projections.  A real gap can be smaller than INTERSECTION_TOL.
+static bool
+boolean_brep_beyond_plane(const ON_Brep &brep, const ON_3dPoint &origin,
+    const ON_3dVector &normal, double roundoff)
+{
+    const double clearance = roundoff + 2.0 * roundoff;
+    return roundoff > 0.0 && origin.IsValid() && normal.IsUnitVector() &&
+	boolean_hulls_in_halfspace(brep, origin, -normal, -clearance);
+}
+
+
+// A cutter can stop just short of a wall while intersecting its
+// neighbors.  Bound the whole cutter away from the supporting plane,
+// and keep the ordinary trim processing if the cut reaches a wall edge.
+static bool
+boolean_interior_pocket(const ON_BrepFace &face, const ON_Brep &other,
+    double roundoff)
+{
+    if (face.LoopCount() != 1)
+	return false;
+    const ON_BrepLoop *loop = face.OuterLoop();
+    const ON_Surface *surface = face.SurfaceOf();
+    ON_Plane plane;
+    if (!loop || loop->TrimCount() < 3 || !surface ||
+	!surface->IsPlanar(&plane, roundoff))
+	return false;
+
+    const ON_3dVector inward = face.m_bRev ? plane.zaxis : -plane.zaxis;
+    if (!boolean_brep_beyond_plane(other, plane.origin, inward, roundoff) ||
+	!boolean_surface_in_halfspace(surface, plane.origin, inward, roundoff))
+	return false;
+
+    // Outer trims run counterclockwise in surface coordinates.  Their
+    // right-hand sides bound the projection independently of face reversal.
+    for (int i = 0; i < loop->TrimCount(); ++i) {
+	const ON_BrepTrim *trim = loop->Trim(i);
+	const ON_BrepEdge *edge = trim ? trim->Edge() : NULL;
+	if (!edge || !edge->IsLinear(roundoff))
+	    return false;
+	const ON_3dPoint start = edge->PointAtStart();
+	ON_3dVector side = ON_CrossProduct(edge->PointAtEnd() - start, plane.zaxis);
+	if (trim->m_bRev3d)
+	    side.Reverse();
+	if (!side.Unitize() ||
+	    !boolean_hulls_in_halfspace(other, start, side, -INTERSECTION_TOL))
+	    return false;
+    }
+    return true;
+}
+
+
 // The tangent plane only proposes an axis.  Both hulls must pass even
 // when the face looks planar at its center.
 static bool
 boolean_face_plane_separates(const ON_Brep &first, const ON_Brep &second,
     double roundoff)
 {
-    const double clearance = roundoff + 2.0 * roundoff;
     for (int i = 0; i < first.m_F.Count(); ++i) {
 	const ON_BrepFace &face = first.m_F[i];
 	const ON_Surface *surface = face.SurfaceOf();
@@ -19687,8 +19744,7 @@ boolean_face_plane_separates(const ON_Brep &first, const ON_Brep &second,
 	    continue;
 	if (face.m_bRev)
 	    normal.Reverse();
-	if (origin.IsValid() && normal.IsUnitVector() &&
-	    boolean_hulls_in_halfspace(second, origin, -normal, -clearance) &&
+	if (boolean_brep_beyond_plane(second, origin, normal, roundoff) &&
 	    boolean_hulls_in_halfspace(first, origin, normal, roundoff))
 	    return true;
     }
@@ -19833,9 +19889,9 @@ static int
 point_brep_surface_location(const ON_3dPoint &pt, const ON_Brep *brep,
 			    ON_SimpleArray<Subsurface *> &surf_tree,
 			    const ON_BoundingBox &brep_bbox,
-			    const ON_Surface *&interior_surface)
+			    const ON_BrepFace *&interior_face)
 {
-    interior_surface = NULL;
+    interior_face = NULL;
     if (brep == NULL || pt.IsUnset() || surf_tree.Count() != brep->m_S.Count()) {
 	return INDETERMINATE_BREP;
     }
@@ -19895,7 +19951,7 @@ point_brep_surface_location(const ON_3dPoint &pt, const ON_Brep *brep,
 	    }
 	    if (location == INSIDE_FACE || location == ON_FACE_BOUNDARY) {
 		if (location == INSIDE_FACE)
-		    interior_surface = surface;
+		    interior_face = &face;
 		return ON_BREP_SURFACE;
 	    }
 	    if (location == OUTSIDE_FACE &&
@@ -19918,7 +19974,7 @@ static int
 point_brep_ray_location(const ON_3dPoint &pt, const ON_Brep *brep,
 			ON_SimpleArray<Subsurface *> &surf_tree,
 			const ON_BoundingBox &bbox,
-			const ON_3dVector &ray_direction)
+			const ON_3dVector &ray_direction, double tolerance)
 {
     const auto indeterminate = [&](const char *reason) {
 	if (DEBUG_BREP_BOOLEAN) {
@@ -19930,14 +19986,14 @@ point_brep_ray_location(const ON_3dPoint &pt, const ON_Brep *brep,
     };
     const double ray_length =
 	bbox.Diagonal().Length() * POINT_CONTAINMENT_RAY_LENGTH_MULTIPLIER;
-    if (ray_length <= INTERSECTION_TOL) {
+    if (ray_length <= tolerance) {
 	return indeterminate("ray is shorter than the intersection tolerance");
     }
 
     ON_LineCurve line(pt, pt + ray_direction * ray_length);
     ON_Interval line_domain = line.Domain();
     const double parameter_tolerance =
-	INTERSECTION_TOL * line_domain.Length() / ray_length;
+	tolerance * line_domain.Length() / ray_length;
     if (parameter_tolerance * POINT_CONTAINMENT_RAY_LENGTH_MULTIPLIER >=
 	line_domain.Length())
     {
@@ -19958,13 +20014,13 @@ point_brep_ray_location(const ON_3dPoint &pt, const ON_Brep *brep,
 	}
 
 	ON_SimpleArray<ON_X_EVENT> events;
-	int event_count = ON_Intersect(&line, surface, events, INTERSECTION_TOL,
-		INTERSECTION_TOL, 0, 0, 0, 0, 0, surf_tree[face.m_si]);
+	int event_count = ON_Intersect(&line, surface, events, tolerance,
+		tolerance, 0, 0, 0, 0, 0, surf_tree[face.m_si]);
 	if (event_count == BREP_CSI_BUDGET_EXCEEDED) {
 	    record_boolean_failure(
 		BREP_BOOLEAN_FAILURE_STAGE_SURFACE_INTERSECTION,
 		BREP_BOOLEAN_FAILURE_REASON_WORK_BUDGET, -1, -1, -1, -1,
-		INTERSECTION_TOL);
+		tolerance);
 	    throw BooleanBudgetExceeded(
 		"Curve-surface intersection work limit exceeded.\n");
 	}
@@ -19980,7 +20036,7 @@ point_brep_ray_location(const ON_3dPoint &pt, const ON_Brep *brep,
 		return indeterminate("curve-surface intersection is not a point");
 	    }
 	    if (!event.m_A[0].IsValid() || !event.m_B[0].IsValid() ||
-		event.m_A[0].DistanceTo(event.m_B[0]) > INTERSECTION_TOL)
+		event.m_A[0].DistanceTo(event.m_B[0]) > tolerance)
 	    {
 		return indeterminate("curve-surface intersection residual is invalid");
 	    }
@@ -20111,7 +20167,7 @@ convex_planar_brep_point_location(const ON_3dPoint &point,
 static int
 point_brep_location(const ON_3dPoint &pt, const ON_Brep *brep,
 		    ON_SimpleArray<Subsurface *> &surf_tree,
-		    const ON_BoundingBox &brep_bbox)
+		    const ON_BoundingBox &brep_bbox, double tolerance = INTERSECTION_TOL)
 {
     if (brep == NULL || pt.IsUnset() || surf_tree.Count() != brep->m_S.Count()) {
 	return INDETERMINATE_BREP;
@@ -20122,14 +20178,14 @@ point_brep_location(const ON_3dPoint &pt, const ON_Brep *brep,
 	return INDETERMINATE_BREP;
     }
 
-    bbox.m_min -= ON_3dVector(INTERSECTION_TOL, INTERSECTION_TOL, INTERSECTION_TOL);
-    bbox.m_max += ON_3dVector(INTERSECTION_TOL, INTERSECTION_TOL, INTERSECTION_TOL);
+    bbox.m_min -= ON_3dVector(tolerance, tolerance, tolerance);
+    bbox.m_max += ON_3dVector(tolerance, tolerance, tolerance);
     if (!bbox.IsPointIn(pt)) {
 	return OUTSIDE_BREP;
     }
 
     const int convex_planar_location = convex_planar_brep_point_location(pt,
-	brep, brep_bbox);
+	brep, brep_bbox, tolerance);
     if (convex_planar_location != INDETERMINATE_BREP) {
 	return convex_planar_location;
     }
@@ -20170,7 +20226,7 @@ point_brep_location(const ON_3dPoint &pt, const ON_Brep *brep,
 	}
 
 	const int ray_location = point_brep_ray_location(pt, brep, surf_tree,
-	    bbox, normalized_direction);
+	    bbox, normalized_direction, tolerance);
 	if (ray_location == INDETERMINATE_RAY) {
 	    return true;
 	}
@@ -21680,15 +21736,32 @@ trimmed_face_point_brep_location(const ON_2dPoint &parameter,
 	return INDETERMINATE_BREP;
     }
 
-    const ON_Surface *interior_surface;
+    const ON_BrepFace *interior_face;
     const int surface_location = point_brep_surface_location(point, brep,
-	surf_tree, brep_bbox, interior_surface);
-    // A sample in a thin wedge can be within the intersection tolerance
-    // of a transverse plane.  Only resolve its side at roundoff precision
-    // when all the peer's oriented halfspaces certify a convex solid.
+	surf_tree, brep_bbox, interior_face);
+    const ON_Surface *interior_surface = interior_face ? interior_face->SurfaceOf() : NULL;
     const ON_Surface *source = tface->m_face->SurfaceOf();
     ON_Plane peer_plane;
     if (interior_surface && source && interior_surface->IsPlanar(&peer_plane)) {
+	// A floor just inside a wall projects onto the wall's interior.
+	// Only narrow this containment query when the entire source solid
+	// is strictly on one side of the wall.  The peer can be nonconvex
+	// after earlier cuts, so the plane alone cannot decide membership.
+	const double half_gap = 0.5 * std::fabs(peer_plane.DistanceTo(point));
+	const double roundoff = boolean_coordinate_roundoff_tolerance(brep_bbox);
+	const ON_Brep *owner = tface->m_face->Brep();
+	ON_Plane source_plane;
+	if (owner && half_gap > roundoff && half_gap < INTERSECTION_TOL &&
+	    source->IsPlanar(&source_plane, roundoff) &&
+	    source_plane.zaxis.IsParallelTo(peer_plane.zaxis, ON_ZERO_TOLERANCE) &&
+	    boolean_interior_pocket(*interior_face, *owner, roundoff))
+	{
+	    return point_brep_location(point, brep, surf_tree, brep_bbox, half_gap);
+	}
+
+	// A sample in a thin wedge can be within the intersection tolerance
+	// of a transverse plane.  Only resolve its side at roundoff precision
+	// when all the peer's oriented halfspaces certify a convex solid.
 	ON_3dVector normal;
 	const bool transverse = source->IsPlanar() ?
 	    !planar_surfaces_are_coplanar(source, interior_surface) :
@@ -22575,16 +22648,23 @@ get_face_intersection_curves(
 	    operation, classification, preserved_components);
     }
 
+    ON_BoundingBox bounds(brep1_bbox);
+    bounds.Union(brep2_bbox);
+    const double roundoff = boolean_coordinate_roundoff_tolerance(bounds);
     /* Depending on the operation type and the bounding box behaviors, we
      * can sometimes decide immediately whether a face will end up in the
      * final brep or will have no role in the intersections - do that
      * categorization up front */
     for (int i = 0; i < face_count1 + face_count2; i++) {
+	if (!boolean_face_requires_intersection(classification, i))
+	    continue;
 	const ON_BrepFace &face = i < face_count1 ? brep1->m_F[i] : brep2->m_F[i - face_count1];
 	const std::vector<ON_BoundingBox> &other_component_bboxes =
 	    i < face_count1 ? brep2_component_bboxes : brep1_component_bboxes;
 	if (boolean_face_is_disjoint_from_component_bounds(face,
-		other_component_bboxes))
+		other_component_bboxes) ||
+	    boolean_interior_pocket(face,
+		i < face_count1 ? *brep2 : *brep1, roundoff))
 	{
 	    classify_component_disjoint_boolean_face(classification, i,
 		i < face_count1, operation);

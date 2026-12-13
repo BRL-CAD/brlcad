@@ -51,19 +51,26 @@ make_box(
 }
 
 
+static bool
+rotate_boxes(ON_Brep *first, ON_Brep *second)
+{
+    const double angle = ON_PI / 6.0;
+    return first && second &&
+	first->Rotate(angle, ON_3dVector::YAxis, ON_3dPoint::Origin) &&
+	second->Rotate(angle, ON_3dVector::YAxis, ON_3dPoint::Origin);
+}
+
+
 // Rotation makes the axis-aligned boxes overlap in all three cases.
 // Only a positive gap should leave two separate shells in the union.
 static int
 check_oblique_gap(double gap, int expected_shells)
 {
     const double side = OUTER_MAXIMUM - OUTER_MINIMUM;
-    const double angle = ON_PI / 6.0;
     std::unique_ptr<ON_Brep> first(make_box(0, 0, 0, side, side, side));
     std::unique_ptr<ON_Brep> second(make_box(0, 0, side + gap,
 	side, side, 2 * side + gap));
-    if (!first || !second ||
-	!first->Rotate(angle, ON_3dVector::YAxis, ON_3dPoint::Origin) ||
-	!second->Rotate(angle, ON_3dVector::YAxis, ON_3dPoint::Origin))
+    if (!rotate_boxes(first.get(), second.get()))
 	return 1;
 
     ON_Brep result;
@@ -73,6 +80,35 @@ check_oblique_gap(double gap, int expected_shells)
     {
 	bu_log("Oblique box union with gap %g expected %d shells\n",
 	    gap, expected_shells);
+	return 1;
+    }
+    return 0;
+}
+
+
+static int
+check_oblique_pocket(double floor_thickness)
+{
+    std::unique_ptr<ON_Brep> stock(make_box(OUTER_MINIMUM, OUTER_MINIMUM,
+	OUTER_MINIMUM, OUTER_MAXIMUM, OUTER_MAXIMUM, OUTER_MAXIMUM));
+    std::unique_ptr<ON_Brep> cutter(make_box(NESTED_MINIMUM, NESTED_MINIMUM,
+	OUTER_MINIMUM + floor_thickness, NESTED_MAXIMUM, NESTED_MAXIMUM,
+	OVERLAP_MAXIMUM));
+    if (!rotate_boxes(stock.get(), cutter.get()))
+	return 1;
+
+    // Both through and blind cuts produce closed, connected solids.
+    // Each adds four sides, but only a blind cut adds a floor.
+    const int pocket_sides = 4;
+    const int expected_faces = stock->m_F.Count() + pocket_sides +
+	(floor_thickness > 0.0 ? 1 : 0);
+    ON_Brep result;
+    if (ON_Boolean(&result, stock.get(), cutter.get(), BOOLEAN_DIFF) !=
+	    BREP_BOOLEAN_SUCCESS || !result.IsValid() || !result.IsSolid() ||
+	result.LabelConnectedComponents() != 1 || result.m_F.Count() != expected_faces)
+    {
+	bu_log("Oblique pocket with floor %g expected %d faces, got %d\n",
+	    floor_thickness, expected_faces, result.m_F.Count());
 	return 1;
     }
     return 0;
@@ -292,6 +328,9 @@ main(int, char *argv[])
     failures += check_oblique_gap(0.5 * INTERSECTION_TOL, 2);
     failures += check_oblique_gap(0.0, 1);
     failures += check_oblique_gap(-NESTED_MINIMUM, 1);
+    failures += check_oblique_pocket(0.5 * INTERSECTION_TOL);
+    failures += check_oblique_pocket(0.0);
+    failures += check_oblique_pocket(-0.5 * INTERSECTION_TOL);
     failures += check_overlapping_shared_face_union();
     failures += check_multiple_shared_face_union();
     failures += check_cavity_fill_union();

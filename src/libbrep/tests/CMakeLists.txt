@@ -684,6 +684,14 @@ add_exact_corpus_test(m35 r130 disjoint_sections 8 65536)
 add_exact_corpus_test(m35 r1065 corner_crossing 6 65536)
 add_exact_corpus_test(m35 r1078 corner_crossing 6 65536)
 
+# The first cutter stops 0.0000305 mm short of the exterior.  Losing
+# the pocket floor produces a valid solid with 585 missing intervals.
+add_exact_corpus_test(m35 r413 thin_wall 20 65536 --ray-tolerance 0.000005)
+
+# The cutter in r914 crosses an outer edge of the wall.  Treating that
+# slot as an interior pocket leaves a cut without its matching edge.
+add_exact_corpus_test(m35 r914 edge_slot 12 65536 --ray-tolerance 0.000005)
+
 # A box cuts two slots through a narrow band of a spheroid.  Before
 # preserving the meridian, the result passed aggregate validation but
 # kept material inside the box on four of these rays.
