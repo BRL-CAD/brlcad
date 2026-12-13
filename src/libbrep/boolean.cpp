@@ -35810,7 +35810,7 @@ boolean_adjusted_endpoint(const ON_Curve &curve, bool end, const ON_3dPoint &tar
 static bool
 boolean_project_corner(ON_Brep &brep, ON_BrepTrim &trim, bool end,
     const ON_3dPoint &vertex, const ON_Brep &a, const ON_Brep &b,
-    brlcad::PullbackContext &context)
+    double max_motion, brlcad::PullbackContext &context)
 {
     ON_BrepFace &face = *trim.Face();
     const ON_Surface *surface = face.SurfaceOf();
@@ -35821,7 +35821,7 @@ boolean_project_corner(ON_Brep &brep, ON_BrepTrim &trim, bool end,
 	return true;
 
     const int index = face.m_face_user.i - FACE_SOURCE_TAG_OFFSET;
-    if (gap > BREP_EDGE_MISS_TOLERANCE || index < 0 ||
+    if (gap > max_motion || index < 0 ||
 	index >= a.m_F.Count() + b.m_F.Count())
 	return false;
     const ON_BrepFace &source = index < a.m_F.Count() ?
@@ -35866,7 +35866,8 @@ boolean_project_corner(ON_Brep &brep, ON_BrepTrim &trim, bool end,
 // vertex.  Neither proximity alone nor a successful stitch proves that
 // moving a vertex or bridging a gap between different surfaces is safe.
 static bool
-boolean_align_stitched_corners(ON_Brep &brep, const ON_Brep &a, const ON_Brep &b)
+boolean_align_stitched_corners(ON_Brep &brep, const ON_Brep &a,
+    const ON_Brep &b, double max_motion)
 {
     brlcad::PullbackContext context;
     for (int i = 0; i < brep.m_V.Count(); ++i) {
@@ -35882,8 +35883,8 @@ boolean_align_stitched_corners(ON_Brep &brep, const ON_Brep &a, const ON_Brep &b
 	    const double gap = corner.DistanceTo(point);
 	    if (gap <= BN_TOL_DIST)
 		continue;
-	    if (section >= 0 || gap > BREP_EDGE_MISS_TOLERANCE ||
-		!ON_PolylineCurve::Cast(edge.EdgeCurveOf()))
+	    // Subdivision can store a polyline as a degree-one NURBS.
+	    if (section >= 0 || gap > max_motion || edge.Degree() != 1)
 		return false;
 	    section = edge.m_edge_index;
 	}
@@ -35903,7 +35904,7 @@ boolean_align_stitched_corners(ON_Brep &brep, const ON_Brep &a, const ON_Brep &b
 	    for (int k = 0; k < edge.TrimCount(); ++k) {
 		ON_BrepTrim &trim = *edge.Trim(k);
 		const bool end = (edge.m_vi[1] == i) != trim.m_bRev3d;
-		if (!boolean_project_corner(brep, trim, end, point, a, b, context))
+		if (!boolean_project_corner(brep, trim, end, point, a, b, max_motion, context))
 		    return false;
 	    }
 	}
@@ -35914,7 +35915,8 @@ boolean_align_stitched_corners(ON_Brep &brep, const ON_Brep &a, const ON_Brep &b
 
 static int
 evaluate_boolean(ON_Brep *evaluated_brep, const ON_Brep *brep1,
-    const ON_Brep *brep2, op_type operation)
+    const ON_Brep *brep2, op_type operation,
+    double max_corner_motion = BREP_EDGE_MISS_TOLERANCE)
 {
     static int calls = 0;
     ++calls;
@@ -36410,10 +36412,10 @@ evaluate_boolean(ON_Brep *evaluated_brep, const ON_Brep *brep1,
     // been checked. Discard the entire trial if any corner fails.
     if (evaluated_brep->IsSolid()) {
 	const double gap = boolean_maximum_trim_gap(*evaluated_brep);
-	if (gap > BN_TOL_DIST && gap <= BREP_EDGE_MISS_TOLERANCE) {
+	if (gap > BN_TOL_DIST && gap <= max_corner_motion) {
 	    ON_Brep candidate(*evaluated_brep);
 	    BooleanEvaluationScope trial(NULL);
-	    if (boolean_align_stitched_corners(candidate, *brep1, *brep2) &&
+	    if (boolean_align_stitched_corners(candidate, *brep1, *brep2, max_corner_motion) &&
 		candidate.Compact() && finalize_boolean_output(&candidate) == BREP_BOOLEAN_SUCCESS)
 		*evaluated_brep = candidate;
 	}
@@ -36538,7 +36540,10 @@ evaluate_scaled_boolean(ON_Brep *result, const ON_Brep &first,
 	    !left.IsValid() || !right.IsValid())
 	throw GeometryGenerationError("Unable to scale Boolean operands.\n");
 
-    const int status = evaluate_boolean(result, &left, &right, operation);
+    // Keep the physical displacement limit fixed. Projection and final
+    // closure still use the finer precision of the enlarged operands.
+    const int status = evaluate_boolean(result, &left, &right, operation,
+	BREP_EDGE_MISS_TOLERANCE * BOOLEAN_PROJECTION_REFINEMENT);
     if (status != BREP_BOOLEAN_SUCCESS)
 	return status;
 
