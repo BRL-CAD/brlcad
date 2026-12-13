@@ -432,6 +432,77 @@ make_tapered_surface(ON_NurbsSurface &ruled_surface, double seam_fraction)
 }
 
 
+// A trimmed strip from a previous subtraction can be scarcely wider
+// than the intersection tolerance.  In this size range, subdivision
+// used to exhaust the candidate budget even for an exact isocurve.
+static int
+check_open_ruled_sections()
+{
+    const double tol = SSI_INTERSECTION_TOLERANCE;
+    const double length = 12.0 * tol;
+    const double width = 1.3 * tol;
+    const double gap = tol / 1000.0;
+    ON_NurbsSurface strip(3, 0, 3, 2, 3, 2);
+    for (int i = 0; i < strip.CVCount(0); ++i) {
+	for (int j = 0; j < strip.CVCount(1); ++j) {
+	    const ON_3dPoint point(i * length / 2.0, i == 1 ? tol : 0.0, j * width);
+	    if (!strip.SetCV(i, j, point))
+		return 1;
+	}
+    }
+    if (!strip.SetKnot(0, 0, 0.0) || !strip.SetKnot(0, 1, 0.0) ||
+	!strip.SetKnot(0, 2, 1.0) || !strip.SetKnot(0, 3, 1.0) ||
+	!strip.SetKnot(1, 0, 0.0) || !strip.SetKnot(1, 1, 1.0) ||
+	!strip.IsValid())
+	return 1;
+
+    // Cut on a boundary, through the interior and along a ruling.
+    // A parallel plane just outside the strip must give no contacts.
+    const struct {
+	int direction;
+	double fraction;
+    } sections[] = {{1, 0.0}, {1, 0.5}, {0, 0.25}, {1, -gap / width}};
+    const ON_Interval extent(-SSI_AFFINE_PLANAR_HALF_EXTENT,
+	SSI_AFFINE_PLANAR_HALF_EXTENT);
+    for (const auto &section : sections) {
+	const bool across = section.direction == 1;
+	const ON_3dVector normal = across ? ON_3dVector::ZAxis : ON_3dVector::XAxis;
+	const double distance = section.fraction * (across ? width : length);
+	ON_PlaneSurface plane(ON_Plane(ON_3dPoint::Origin + distance * normal, normal));
+	if (!plane.SetExtents(0, extent) || !plane.SetExtents(1, extent))
+	    return 1;
+	const ON_Surface *surfaces[] = {&strip, &plane};
+	for (int order = 0; order < 2; ++order) {
+	    const ON_Surface *a = surfaces[order];
+	    const ON_Surface *b = surfaces[1 - order];
+	    ON_ClassArray<ON_SSX_EVENT> events;
+	    const int expected = section.fraction < 0.0 ? 0 : 1;
+	    const int count = ON_Intersect(a, b, events, tol,
+		SSI_OVERLAP_TOLERANCE, SSI_FITTING_TOLERANCE);
+	    if (count != expected || events.Count() != expected) {
+		bu_log("open ruled section %d at %g, order %d: expected %d, got %d\n",
+		    section.direction, section.fraction, order, expected, count);
+		return 1;
+	    }
+	    if (!expected)
+		continue;
+	    const ON_SSX_EVENT &event = events[0];
+	    if (!valid_ssi_curve("open section", event.m_curve3d) ||
+		!valid_ssi_curve("first trim", event.m_curveA) ||
+		!valid_ssi_curve("second trim", event.m_curveB) ||
+		!coherent_ssi_event(event, a, b, ON_ZERO_TOLERANCE))
+		return 1;
+	    const ON_Curve *uv = order ? event.m_curveB : event.m_curveA;
+	    const int varying = 1 - section.direction;
+	    if (!ON_NearZero(uv->PointAtStart()[varying], ON_ZERO_TOLERANCE) ||
+		!ON_NearZero(uv->PointAtEnd()[varying] - 1.0, ON_ZERO_TOLERANCE))
+		return 1;
+	}
+    }
+    return 0;
+}
+
+
 static int
 check_transverse_ruled_section()
 {
@@ -1378,6 +1449,7 @@ main(int, char *argv[])
     bu_setprogname(argv[0]);
     return check_affine_planar_events() + check_planar_ruled_events() +
 	check_planar_parallel_ruled_events() +
+	check_open_ruled_sections() +
 	check_transverse_ruled_section() +
 	check_planar_oblique_tapered_ruled_events() +
 	check_planar_revolution_events() +
