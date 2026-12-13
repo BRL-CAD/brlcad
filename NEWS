@@ -13,6 +13,7 @@ changes made.  See document footer for additional details.
 --- 202X-XX-XX  Release 7.48.0                                     ---
 ----------------------------------------------------------------------
 
+* preserved B-Rep cuts wrapping across surface seams - Cliff Yapp
 * recognized shared portions of trimmed B-Rep curves - Cliff Yapp
 * preserved B-Rep curve crossings beside overlaps - Cliff Yapp
 * improved B-Rep conversion of joined hollow cylinders - Cliff Yapp

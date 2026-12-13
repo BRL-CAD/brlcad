@@ -19954,6 +19954,20 @@ add_elements(
 		    boolean_loop_closure_tolerance(INTERSECTION_TOL) &&
 		breploop.m_ti.Count() > 0)
 	    {
+		// The two ends of a cut can meet across a periodic seam.
+		// Collapsing a whole circuit here would drag the preceding
+		// seam trim across the face. Require a short connector in
+		// both the parameter chart and the model.
+		if (!brep_curve_locus_within_ball(*loop[k], loop[k]->PointAtStart(),
+			output_closure_tolerance) ||
+		    !brep_curve_locus_within_ball(*c3d, start_vertex_point,
+			boolean_loop_closure_tolerance(INTERSECTION_TOL)))
+		{
+		    delete c3d;
+		    record_boolean_failure(BREP_BOOLEAN_FAILURE_STAGE_OUTPUT_ASSEMBLY,
+			BREP_BOOLEAN_FAILURE_REASON_ARRANGEMENT_OPEN_LOOP, source_face_index);
+		    return false;
+		}
 		const int previous_trim_index = *breploop.m_ti.Last();
 		ON_BrepTrim &previous_trim = brep->m_T[previous_trim_index];
 		ON_Curve *previous_parameter_curve = previous_trim.m_c2i >= 0 &&
@@ -37138,10 +37152,16 @@ ON_Boolean(ON_Brep *evaluated_brep, const ON_Brep *brep1,
 		"input B-Rep is invalid");
 	}
 
-	int status;
+	int status = BREP_BOOLEAN_INDETERMINATE;
+	double section_tolerance = BOOLEAN_REFINED_SSI_TOL;
+	double side_tolerance = BOOLEAN_TRIM_REFINEMENT * section_tolerance;
+	bool refine_section = false;
 	try {
 	    status = evaluate_boolean(evaluated_brep, brep1, brep2, operation,
 		BREP_EDGE_MISS_TOLERANCE, prefer_planar);
+	    refine_section = status == BREP_BOOLEAN_INDETERMINATE &&
+		failure->stage == BREP_BOOLEAN_FAILURE_STAGE_OUTPUT_ASSEMBLY &&
+		failure->reason == BREP_BOOLEAN_FAILURE_REASON_ARRANGEMENT_OPEN_LOOP;
 	} catch (const GeometryGenerationError &) {
 	    if (failure->reason == BREP_BOOLEAN_FAILURE_REASON_FACE_CLASSIFICATION) {
 		ON_BoundingBox bounds(brep1->BoundingBox());
@@ -37153,8 +37173,6 @@ ON_Boolean(ON_Brep *evaluated_brep, const ON_Brep *brep1,
 		status = evaluate_scaled_boolean(evaluated_brep, *brep1, *brep2,
 		    operation);
 	    } else {
-		double section_tolerance = BOOLEAN_REFINED_SSI_TOL;
-		double side_tolerance = BOOLEAN_TRIM_REFINEMENT * section_tolerance;
 		if (failure->reason == BREP_BOOLEAN_FAILURE_REASON_CURVE_PROJECTION) {
 		    // Closed sections can cross two seams and a rim in a very
 		    // short interval.  Resolve the projections on both surfaces
@@ -37173,12 +37191,15 @@ ON_Boolean(ON_Brep *evaluated_brep, const ON_Brep *brep1,
 			   failure->reason != BREP_BOOLEAN_FAILURE_REASON_ARRANGEMENT_EXCESS_OUTGOING) {
 		    throw;
 		}
-		// A near-coincident rim can consume just one side of a trim.
-		// Recompute the section and the arrangement together, once, on
-		// the original surfaces.  Keep the caller's work limits in force.
-		BooleanEvaluationScope refinement(failure, section_tolerance, side_tolerance);
-		status = evaluate_boolean(evaluated_brep, brep1, brep2, operation);
+		refine_section = true;
 	    }
+	}
+	// A near-coincident rim can consume just one side of a trim.
+	// Recompute the section and the arrangement together, once, on
+	// the original surfaces. Keep the caller's work limits in force.
+	if (refine_section) {
+	    BooleanEvaluationScope refinement(failure, section_tolerance, side_tolerance);
+	    status = evaluate_boolean(evaluated_brep, brep1, brep2, operation);
 	}
 	if (status == BREP_BOOLEAN_INDETERMINATE &&
 	    failure->reason == BREP_BOOLEAN_FAILURE_REASON_CLOSED_SSI_MISSING_MATE)
