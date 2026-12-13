@@ -580,6 +580,47 @@ check_pipe(void)
 
 
 static int
+check_arb_face_planes()
+{
+    // The first vertex is the fourth point checked on the bottom
+    // face.  Ray prep uses the other three to define the plane z=0.
+    struct bn_tol tol = BN_TOL_INIT_TOL;
+    const double offset = tol.dist / 2.0;
+    struct rt_arb_internal arb = {};
+    arb.magic = RT_ARB_INTERNAL_MAGIC;
+    VSET(arb.pt[0], 0, 0, offset);
+    VSET(arb.pt[1], 1, 0, 0);
+    VSET(arb.pt[2], 1, 1, 0);
+    VSET(arb.pt[3], 0, 1, 0);
+    VSET(arb.pt[4], 0, 0, 1);
+    VSET(arb.pt[5], 1, 0, 1);
+    VSET(arb.pt[6], 1, 1, 1);
+    VSET(arb.pt[7], 0, 1, 1);
+
+    struct rt_db_internal intern;
+    RT_DB_INTERNAL_INIT(&intern);
+    intern.idb_major_type = DB5_MAJORTYPE_BRLCAD;
+    intern.idb_minor_type = ID_ARB8;
+    intern.idb_ptr = &arb;
+    intern.idb_meth = &OBJ[ID_ARB8];
+    ON_Brep *brep = ON_Brep::New();
+    intern.idb_meth->ft_brep(&brep, &intern, &tol);
+    bool origin = false;
+    if (brep && brep->IsValid() && brep->IsSolid()) {
+	for (int i = 0; i < brep->m_V.Count(); ++i)
+	    if (brep->m_V[i].point.DistanceTo(ON_3dPoint::Origin) <= ON_ZERO_TOLERANCE)
+		origin = true;
+    }
+    delete brep;
+    if (!origin || !EQUAL(arb.pt[0][Z], offset)) {
+	bu_log("ERROR: ARB conversion must intersect the ray planes without changing the input\n");
+	return 1;
+    }
+    return 0;
+}
+
+
+static int
 check_perturbed_thin_arb()
 {
     struct rt_arb_internal arb = {};
@@ -800,6 +841,7 @@ main(int argc, char **argv)
     result |= check_ars();
     result |= check_bot();
     result |= check_vol();
+    result |= check_arb_face_planes();
     result |= check_perturbed_thin_arb();
     result |= check_perturbed_arb6();
     result |= check_concave_arb();
