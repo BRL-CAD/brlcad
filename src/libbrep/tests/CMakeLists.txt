@@ -120,6 +120,12 @@ function(add_brep_boolean_fixture fixture)
 endfunction()
 
 function(add_brep_boolean_success_case name fixture component)
+  cmake_parse_arguments(CASE "" "TIMEOUT_SECONDS" "" ${ARGN})
+  if(NOT CASE_TIMEOUT_SECONDS)
+    set(CASE_TIMEOUT_SECONDS 30)
+  endif()
+  math(EXPR timeout_ms "${CASE_TIMEOUT_SECONDS} * 1000")
+  math(EXPR test_timeout "${CASE_TIMEOUT_SECONDS} + 15")
   set(fixture_db ${CMAKE_CURRENT_BINARY_DIR}/${fixture}.g)
   brlcad_add_test(
     NAME brep_corpus_${name}
@@ -128,12 +134,12 @@ function(add_brep_boolean_success_case name fixture component)
       --component ${component}
       --output ${CMAKE_CURRENT_BINARY_DIR}/${name}.csv
       --rays 16384
-      --timeout-ms 30000
+      --timeout-ms ${timeout_ms}
       --require-semantic-pass
       --require-fidelity exact
-      ${ARGN}
+      ${CASE_UNPARSED_ARGUMENTS}
   )
-  set_tests_properties(brep_corpus_${name} PROPERTIES TIMEOUT 45)
+  set_tests_properties(brep_corpus_${name} PROPERTIES TIMEOUT ${test_timeout})
 endfunction()
 
 function(add_brep_boolean_success_fixture fixture)
@@ -171,10 +177,12 @@ add_brep_boolean_success_fixture(
 # A cut just inside the rim leaves a narrow crescent on the cap.  A
 # four-face solid missing that crescent can still pass the ray comparison.
 add_brep_boolean_fixture(brep_boolean_havoc_crescent)
-foreach(component IN ITEMS r.rot147 r.rot447)
+# Resolving the crossings by both seams can require a second intersection
+# and a split of the resulting long edge into matching trim intervals.
+foreach(component IN ITEMS r.rot147 r.rot447 r.rot247 r.rot347)
   add_brep_boolean_success_case(
     brep_boolean_havoc_crescent_${component} brep_boolean_havoc_crescent ${component}
-    --require-faces 5 --require-material-match --ray-tolerance 0.000005
+    TIMEOUT_SECONDS 120 --require-faces 5 --require-material-match --ray-tolerance 0.000005
   )
 endforeach()
 
