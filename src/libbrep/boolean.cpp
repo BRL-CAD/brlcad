@@ -35936,6 +35936,53 @@ boolean_thin_overlap(const ON_Brep &first, const ON_Brep &second)
 }
 
 
+// A missed mate can be local to the trims even when the full supporting
+// surfaces overlap widely.  At a pair of distinct corners closer than the
+// combined modeling allowance, stitching can attach a section to either
+// corner.  Use proximity only to request a finer evaluation, never to
+// merge vertices or certify the result.
+static bool
+boolean_close_section_corners(const ON_Brep &first, const ON_Brep &second,
+    const brep_boolean_failure_info &failure)
+{
+    if (failure.reason != BREP_BOOLEAN_FAILURE_REASON_OPEN_SSI_MISSING_MATE ||
+	!failure.ambiguous_edge_matches)
+	return false;
+
+    const ON_Brep *source, *other;
+    int face_index, peer_index;
+    if (!boolean_global_face_reference(&first, &second, failure.face_index,
+	    source, face_index) ||
+	!boolean_global_face_reference(&first, &second, failure.peer_face_index,
+	    other, peer_index) ||
+	source == other)
+	return false;
+    const ON_BrepFace &face = source->m_F[face_index];
+    const ON_BrepFace &peer = other->m_F[peer_index];
+    const ON_BrepLoop *left = face.OuterLoop();
+    const ON_BrepLoop *right = peer.OuterLoop();
+    if (!left || !right || !face.IsPlanar() || !peer.IsPlanar())
+	return false;
+
+    ON_BoundingBox bounds(face.BoundingBox());
+    bounds.Union(peer.BoundingBox());
+    const double roundoff = boolean_coordinate_roundoff_tolerance(bounds);
+    const double allowance = boolean_loop_closure_tolerance(BN_TOL_DIST);
+    if (!(roundoff > 0.0) || roundoff >= allowance)
+	return false;
+    for (int i = 0; i < left->TrimCount(); ++i) {
+	const ON_3dPoint p = left->Trim(i)->Vertex(0)->Point();
+	for (int j = 0; j < right->TrimCount(); ++j) {
+	    const ON_3dPoint q = right->Trim(j)->Vertex(0)->Point();
+	    const double gap = p.DistanceTo(q);
+	    if (gap > roundoff && gap <= allowance)
+		return true;
+	}
+    }
+    return false;
+}
+
+
 // Section, clipping and closure errors can consume a small face or the
 // strip between two nearly touching solids.  Changing only the section
 // precision leaves the other errors in place.
@@ -36067,15 +36114,19 @@ ON_Boolean(ON_Brep *evaluated_brep, const ON_Brep *brep1,
 	}
 	if (status == BREP_BOOLEAN_INDETERMINATE && operation == BOOLEAN_UNION &&
 	    (failure->reason == BREP_BOOLEAN_FAILURE_REASON_UNMATCHED_EDGE ||
-	     failure->reason == BREP_BOOLEAN_FAILURE_REASON_OPEN_SSI_MISSING_MATE) &&
-	    boolean_thin_overlap(*brep1, *brep2))
+	     failure->reason == BREP_BOOLEAN_FAILURE_REASON_OPEN_SSI_MISSING_MATE))
 	{
-	    // Resolve the two sections and the narrow strip between them
-	    // together.  Increasing the stitch tolerance can erase the strip.
-	    BooleanEvaluationScope refinement(failure, BOOLEAN_REFINED_SSI_TOL,
-		BOOLEAN_TRIM_REFINEMENT * BOOLEAN_REFINED_SSI_TOL);
-	    status = evaluate_scaled_boolean(evaluated_brep, *brep1, *brep2,
-		operation);
+	    const bool thin = boolean_thin_overlap(*brep1, *brep2);
+	    if (thin || boolean_close_section_corners(*brep1, *brep2, *failure)) {
+		// Keep section and side tests at the same finer scale for
+		// corners.  Only a proven thin overlap needs the additional
+		// precision to distinguish the two sides of the strip.
+		BooleanEvaluationScope refinement(failure,
+		    thin ? BOOLEAN_REFINED_SSI_TOL : INTERSECTION_TOL,
+		    thin ? BOOLEAN_TRIM_REFINEMENT * BOOLEAN_REFINED_SSI_TOL : INTERSECTION_TOL);
+		status = evaluate_scaled_boolean(evaluated_brep, *brep1, *brep2,
+		    operation);
+	    }
 	}
 	if (status < BREP_BOOLEAN_SUCCESS) {
 	    if (status == BREP_BOOLEAN_BUDGET_EXCEEDED) {
