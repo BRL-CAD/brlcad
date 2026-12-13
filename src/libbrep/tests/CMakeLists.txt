@@ -205,6 +205,18 @@ add_brep_boolean_success_fixture(
   --ray-tolerance 0.000005
 )
 
+# The oval is lifted onto nonparallel caps. In the controls the
+# side of the clip cuts into the cylinder, or the clips differ.
+add_brep_boolean_fixture(brep_boolean_clipped_section)
+set(section_components oval side mixed)
+set(section_faces 6 8 12)
+foreach(component faces IN ZIP_LISTS section_components section_faces)
+  add_brep_boolean_success_case(
+    brep_boolean_clipped_section_${component} brep_boolean_clipped_section ${component}.r
+    --require-faces ${faces} --require-trim-closure --require-material-match --ray-tolerance 0.000005
+  )
+endforeach()
+
 # A cut just inside the rim leaves a narrow crescent on the cap.  A
 # four-face solid missing that crescent can still pass the ray comparison.
 add_brep_boolean_fixture(brep_boolean_havoc_crescent)
@@ -805,6 +817,15 @@ add_exact_corpus_test(havoc r.rot338 narrow_planar_strip 24 65536 --ray-toleranc
 # The second connector extends beyond a cap away from the bore.
 add_exact_corpus_test(havoc r.trot46 joined_sleeves 9 65536 --ray-tolerance 0.000005 --require-trim-closure)
 add_exact_corpus_test(havoc r.trot49 joined_sleeves 9 65536 --ray-tolerance 0.000005 --require-trim-closure)
+
+# Each cap must retain the same line and arc partition. The first
+# pair has a small three-edge hole that sparse rays alone can miss.
+foreach(component IN ITEMS r.glass5 r.glass6)
+  add_exact_corpus_test(havoc ${component} clipped_section 24 65536 --ray-tolerance 0.000005 --require-trim-closure)
+endforeach()
+foreach(component IN ITEMS r.glass7 r.glass8)
+  add_exact_corpus_test(havoc ${component} clipped_section 22 65536 --ray-tolerance 0.000005 --require-trim-closure)
+endforeach()
 
 # The projected radii of two crossing extrusions differ by less
 # than four millionths of a millimeter. Joining by proximity swaps
@@ -1552,6 +1573,7 @@ cmakefiles(
   brep_boolean_sphere_seam.asc
   brep_boolean_hole_cycle.asc
   brep_boolean_torus_rim.asc
+  brep_boolean_clipped_section.asc
   brep_boolean_havoc_crescent.asc
   brep_boolean_havoc_taper_cut.asc
   brep_boolean_havoc_thin_union.asc

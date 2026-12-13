@@ -96,6 +96,13 @@ struct rt_resource_internal {
 #define RT_METABALL_BREP_RELATIVE_TOLERANCE 0.0025
 
 #ifdef __cplusplus
+/* Common transverse section of parallel solid extrusions clipped by
+ * two faces of a convex ARB. The inputs must already be validated. */
+bool _rt_brep_clipped_union(ON_Brep &result, const plane_t planes[6],
+	const struct rt_tgc_internal *cylinders, size_t cylinder_count,
+	const struct rt_arb_internal *prisms, size_t prism_count,
+	double distance_tolerance);
+
 /* Convert an ELL while reporting the maximum radial displacement when two
  * machine-equal axes are represented by one spheroid radius. */
 void _rt_ell_brep_with_info(ON_Brep **brep,
@@ -109,6 +116,12 @@ void _rt_pipe_brep_with_info(ON_Brep **brep,
 	const struct rt_db_internal *internal, const struct bn_tol *tol,
 	fastf_t *maximum_approximation);
 #endif
+
+/* Reuse ray prep's outward planes, including its choice of three
+ * corners on slightly warped faces. Require six full quadrilaterals. */
+struct rt_arb_internal;
+int _rt_arb8_brep_planes(plane_t planes[6], struct rt_arb_internal *arb,
+	const struct bn_tol *tol);
 
 /* A B-Rep needs the vertices of the ray halfspaces even when a stored
  * ARB corner is slightly off a face.  Keep ordinary tessellation intact. */

@@ -2358,11 +2358,8 @@ untransformed_primitive(struct rt_db_internal &internal, const union tree *leaf,
 }
 
 
-// Use vertex extrema only for validated ARBs in the same frame. A
-// repair can move a vertex and a general primitive bounding routine
-// need not be accurate enough to certify exact contact.
 static bool
-validated_arb_bounds(ON_BoundingBox &bounds, const union tree *leaf,
+read_validated_arb(rt_arb_internal &shape, const union tree *leaf,
     const struct db_i *dbip, const struct bn_tol *tol)
 {
     struct rt_db_internal internal;
@@ -2371,12 +2368,26 @@ validated_arb_bounds(ON_BoundingBox &bounds, const union tree *leaf,
     const auto *arb = static_cast<const rt_arb_internal *>(internal.idb_ptr);
     const bool valid = internal.idb_type == ID_ARB8 && arb &&
 	arb->magic == RT_ARB_INTERNAL_MAGIC && !rt_arb_validate(NULL, arb, tol, NULL);
-    if (valid) {
-	for (const auto &vertex : arb->pt)
-	    bounds.Set(ON_3dPoint(vertex), true);
-    }
+    if (valid)
+	shape = *arb;
     rt_db_free_internal(&internal);
-    return valid && finite_bounding_box(bounds);
+    return valid;
+}
+
+
+// Use vertex extrema only for validated ARBs in the same frame. A
+// repair can move a vertex and a general primitive bounding routine
+// need not be accurate enough to certify exact contact.
+static bool
+validated_arb_bounds(ON_BoundingBox &bounds, const union tree *leaf,
+    const struct db_i *dbip, const struct bn_tol *tol)
+{
+    rt_arb_internal arb;
+    if (!read_validated_arb(arb, leaf, dbip, tol))
+	return false;
+    for (const auto &vertex : arb.pt)
+	bounds.Set(ON_3dPoint(vertex), true);
+    return finite_bounding_box(bounds);
 }
 
 
@@ -2409,18 +2420,100 @@ cut_outside_intersection(const union tree *cut, const union tree *clip,
 
 
 static bool
-read_tgc_cutter(struct rt_tgc_internal &shape, const union tree *leaf,
-    const struct db_i *dbip)
+read_tgc(struct rt_tgc_internal &shape, const union tree *leaf,
+    const struct db_i *dbip, const bn_tol *tol = nullptr)
 {
     struct rt_db_internal internal;
     if (!untransformed_primitive(internal, leaf, dbip, DB5_MINORTYPE_BRLCAD_TGC))
 	return false;
     const auto *tgc = static_cast<const rt_tgc_internal *>(internal.idb_ptr);
-    const bool valid = internal.idb_type == ID_TGC && tgc && tgc->magic == RT_TGC_INTERNAL_MAGIC;
+    bool valid = internal.idb_type == ID_TGC && tgc && tgc->magic == RT_TGC_INTERNAL_MAGIC;
+    if (valid && tol) {
+	struct bu_vls diagnostic = BU_VLS_INIT_ZERO;
+	valid = internal.idb_meth && internal.idb_meth->ft_validate &&
+	    !internal.idb_meth->ft_validate(&diagnostic, &internal, tol);
+	bu_vls_free(&diagnostic);
+    }
     if (valid)
 	shape = *tgc;
     rt_db_free_internal(&internal);
     return valid;
+}
+
+
+// The section arrangement tests every pair of input edges. Limit this
+// optimization to small sets before doing any database I/O.
+static constexpr size_t BREP_SECTION_MAX_PROFILES = 64;
+
+
+static bool
+collect_clipped_leaves(const union tree *node, const union tree *clip,
+    std::vector<const union tree *> &leaves)
+{
+    if (!node || leaves.size() >= BREP_SECTION_MAX_PROFILES)
+	return false;
+    if (node->tr_op == OP_UNION)
+	return collect_clipped_leaves(node->tr_b.tb_left, clip, leaves) &&
+	    collect_clipped_leaves(node->tr_b.tb_right, clip, leaves);
+    if (node->tr_op != OP_INTERSECT)
+	return false;
+    const union tree *a = node->tr_b.tb_left, *b = node->tr_b.tb_right;
+    if (!a || !b || a->tr_op != OP_DB_LEAF || b->tr_op != OP_DB_LEAF)
+	return false;
+    if (trees_identical(b, clip))
+	leaves.push_back(a);
+    else if (trees_identical(a, clip))
+	leaves.push_back(b);
+    else
+	return false;
+    return true;
+}
+
+
+// (A & C) | (B & C) = (A | B) & C. Retain the shared clip as a
+// pair of planes only when they cut through every generator in the
+// section. All other trees go through the ordinary binary evaluator.
+static bool
+clipped_union(ON_Brep &result, const union tree *node, const db_i *dbip,
+    const bn_tol *tol, double model_expansion)
+{
+    const union tree *first = node;
+    for (size_t depth = 0; first && first->tr_op == OP_UNION; ++depth) {
+	if (depth >= BREP_SECTION_MAX_PROFILES)
+	    return false;
+	first = first->tr_b.tb_left;
+    }
+    if (!first || first->tr_op != OP_INTERSECT || !first->tr_b.tb_left ||
+	!first->tr_b.tb_right || first->tr_b.tb_left->tr_op != OP_DB_LEAF ||
+	first->tr_b.tb_right->tr_op != OP_DB_LEAF)
+	return false;
+    const union tree *clip = first->tr_b.tb_right;
+    std::vector<const union tree *> leaves;
+    if (!collect_clipped_leaves(node, clip, leaves)) {
+	clip = first->tr_b.tb_left;
+	leaves.clear();
+	if (!collect_clipped_leaves(node, clip, leaves))
+	    return false;
+    }
+
+    rt_arb_internal arb;
+    plane_t planes[6];
+    if (!read_validated_arb(arb, clip, dbip, tol) ||
+	!_rt_arb8_brep_planes(planes, &arb, tol))
+	return false;
+    std::vector<rt_tgc_internal> cylinders;
+    std::vector<rt_arb_internal> prisms;
+    for (const auto *leaf : leaves) {
+	rt_tgc_internal tgc;
+	if (read_tgc(tgc, leaf, dbip, tol))
+	    cylinders.push_back(tgc);
+	else if (read_validated_arb(arb, leaf, dbip, tol))
+	    prisms.push_back(arb);
+	else
+	    return false;
+    }
+    return _rt_brep_clipped_union(result, planes, cylinders.data(), cylinders.size(),
+	prisms.data(), prisms.size(), tol->dist / std::max(1.0, model_expansion));
 }
 
 
@@ -2435,7 +2528,7 @@ struct ExtrusionBounds {
     bool read(const union tree *leaf, const db_i *dbip, double distance)
     {
 	rt_tgc_internal tgc;
-	if (!read_tgc_cutter(tgc, leaf, dbip))
+	if (!read_tgc(tgc, leaf, dbip))
 	    return false;
 	v = ON_3dVector(tgc.v);
 	h = ON_3dVector(tgc.h);
@@ -2620,7 +2713,7 @@ wider_cut_first(const union tree *first, const union tree *second,
 	return false;
     const union tree *previous = first->tr_b.tb_right;
     struct rt_tgc_internal a, b;
-    if (!read_tgc_cutter(a, previous, dbip) || !read_tgc_cutter(b, second, dbip) ||
+    if (!read_tgc(a, previous, dbip) || !read_tgc(b, second, dbip) ||
 	!VEQUAL(a.v, b.v) || !VEQUAL(a.h, b.h))
 	return false;
     const bool wider_a = VEQUAL(a.b, b.b) && VEQUAL(a.d, b.d) &&
@@ -2773,6 +2866,10 @@ conv_tree(
 		}
 		return operand_status;
 	    }
+	    if (t->tr_op == OP_UNION && !regularization && tol &&
+		clipped_union(**b, t, dbip, tol, model_expansion))
+		return BREP_BOOLEAN_SUCCESS;
+
 	    /* Absorb a repeated subtractor before constructing the intermediate
 	     * difference.  Besides avoiding unnecessary work, this preserves the
 	     * exact regularized-set identity
