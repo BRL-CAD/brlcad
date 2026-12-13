@@ -42,7 +42,7 @@ static const bn_poly_t bn_Zero_poly = { BN_POLY_MAGIC, 0, {0.0} };
  * the function value and derivatives needed for the iterations can be
  * computed by synthetic division using the formulas
  *
- * p(Z) = bn,    p'(Z) = c(n-1),    p''(Z) = d(n-2),
+ * p(Z) = bn,    p'(Z) = c(n-1),    p''(Z) = 2*d(n-2),
  *
  * where
  *
@@ -75,6 +75,9 @@ rt_poly_eval_w_2derivatives(register bn_complex_t *cZ, register bn_poly_t *eqn, 
 	    bn_cx_add(d, c);
 	}
     }
+    /* The second synthetic division gives the quadratic Taylor
+     * coefficient, p''(Z) / 2!, in the shifted polynomial. */
+    bn_cx_scal(d, 2.0);
 }
 
 
@@ -110,6 +113,11 @@ rt_poly_findroot(register bn_poly_t *eqn, /* polynomial */
     for (i=0; i < 100; i++) {
 	cZ = *nxZ;
 	rt_poly_eval_w_2derivatives(&cZ, eqn, &p0, &p1, &p2);
+
+	/* At a repeated root the corrected step can land exactly on
+	 * p = p' = 0.  The next Laguerre quotient would be 0/0. */
+	if (ZERO(p0.re) && ZERO(p0.im))
+	    return i;
 
 	/* Compute H for Laguerre's method. */
 	n = eqn->dgr-1;

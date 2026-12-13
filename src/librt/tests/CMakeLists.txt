@@ -199,6 +199,9 @@ brlcad_add_test(NAME rt_ars_inside COMMAND rt_ars_inside)
 brlcad_addexec(rt_pnts_bounds pnts_bounds.c "${RT_TEST_LIBS}" TEST)
 brlcad_add_test(NAME rt_pnts_bounds COMMAND rt_pnts_bounds)
 
+brlcad_addexec(rt_poly_roots_test poly_roots.c "librt;libbu;${M_LIBRARY}" TEST)
+brlcad_add_test(NAME rt_poly_roots COMMAND rt_poly_roots_test)
+
 # boolweave testing
 brlcad_addexec(rt_boolweave rt_boolweave.c "${RT_TEST_LIBS}" TEST)
 brlcad_add_test(NAME rt_boolweave COMMAND rt_boolweave)
@@ -285,6 +288,7 @@ set(
   metaball_adjust.c
   nurbs_surfaces.g
   pnts_bounds.c
+  poly_roots.c
   prim_tess.c
   primitive_brep.cpp
   reprep_prune.c

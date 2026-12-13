@@ -13,6 +13,7 @@ changes made.  See document footer for additional details.
 --- 202X-XX-XX  Release 7.48.0                                     ---
 ----------------------------------------------------------------------
 
+* fixed missed ray hits at repeated polynomial roots - Cliff Yapp
 * fixed inaccurate ray hits on tapered cones - Cliff Yapp
 * made MGED mode flags independent of terminal input - Cliff Yapp
 * fixed MGED nirt queries with explicitly named objects - Cliff Yapp
