@@ -13,6 +13,7 @@ changes made.  See document footer for additional details.
 --- 202X-XX-XX  Release 7.48.0                                     ---
 ----------------------------------------------------------------------
 
+* fixed B-Rep unions along coincident circular rims - Cliff Yapp
 * fixed B-Rep unions with thin crescent faces - Cliff Yapp
 * preserved thin cuts in small B-Rep solids - Cliff Yapp
 * sped up B-Rep evaluation and raytracing of revolved surfaces - Cliff Yapp
