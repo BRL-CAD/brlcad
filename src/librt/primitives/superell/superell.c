@@ -303,7 +303,7 @@ rt_superell_prep(struct soltab *stp, struct rt_db_internal *ip, struct rt_i *rti
      * exactly an ellipsoid.  Use the ellipsoid implementation for this case
      * so shot distances and the associated norm/curve/uv/free methods all
      * have the mature ellipsoid semantics. */
-    if (eip->n == 1.0 && eip->e == 1.0) {
+    if (EQUAL(eip->n, 1.0) && EQUAL(eip->e, 1.0)) {
 	struct rt_ell_internal ell = {0};
 	struct rt_db_internal internal;
 

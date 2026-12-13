@@ -87,6 +87,7 @@ struct Options {
     std::string output = "brep_corpus.csv";
     std::string result_file;
     size_t rays = DEFAULT_SEMANTIC_RAYS;
+    double ray_tolerance = 0.0;
     size_t max_rays = 0;
     size_t max_components = 0;
     int timeout_ms = DEFAULT_COMPONENT_TIMEOUT_MS;
@@ -188,6 +189,8 @@ usage(const char *program)
 	"Options:\n"
 	"  --output file.csv          report path (default brep_corpus.csv)\n"
 	"  --rays count               deterministic semantic rays per component\n"
+	"  --ray-tolerance mm         override both ray tracers' distance tolerance\n"
+	"                             for diagnosis (default: use librt settings)\n"
 	"  --max-rays count           retry borderline endpoint percentiles up to\n"
 	"                             this many rays (default: no retry)\n"
 	"  --timeout-ms milliseconds  child timeout per component\n"
@@ -265,6 +268,16 @@ parse_options(int argc, char **argv, Options &options)
 	} else if (argument == "--rays") {
 	    if (i + 1 >= argc || !parse_size(argv[++i], options.rays))
 		return false;
+	} else if (argument == "--ray-tolerance") {
+	    if (++i >= argc)
+		return false;
+	    char *end = NULL;
+	    errno = 0;
+	    const double distance = std::strtod(argv[i], &end);
+	    if (errno || !end || *end || !(distance > 0.0) ||
+		!std::isnormal(distance * distance))
+		return false;
+	    options.ray_tolerance = distance;
 	} else if (argument == "--max-rays") {
 	    if (i + 1 >= argc || !parse_size(argv[++i], options.max_rays))
 		return false;
@@ -728,11 +741,18 @@ enumerate_components(const std::string &database,
 
 
 static struct rt_i *
-prepare_object(struct db_i *dbip, const char *name)
+prepare_object(struct db_i *dbip, const char *name, double ray_tolerance)
 {
     struct rt_i *rtip = rt_i_create(dbip);
     if (!rtip)
 	return NULL;
+    /* Set this before prep so primitive hit filtering and partition
+     * processing use the same distance.  The conversion and acceptance
+     * thresholds remain independent of this diagnostic setting. */
+    if (ray_tolerance > 0.0) {
+	rtip->rti_tol.dist = ray_tolerance;
+	rtip->rti_tol.dist_sq = ray_tolerance * ray_tolerance;
+    }
     if (rt_gettree(rtip, name) != 0) {
 	rt_i_destroy(rtip);
 	return NULL;
@@ -1070,7 +1090,8 @@ evaluate_component(const Options &options)
     }
 
     record_stage(options, "preparing source CSG for semantic comparison");
-    struct rt_i *source = prepare_object(dbip, options.component.c_str());
+    struct rt_i *source = prepare_object(dbip, options.component.c_str(),
+	options.ray_tolerance);
     if (!source) {
 	result.outcome = "semantic_unavailable";
 	result.detail = "source CSG is not raytraceable as a region hierarchy";
@@ -1099,7 +1120,8 @@ evaluate_component(const Options &options)
     }
     db_update_nref(candidate_db);
     record_stage(options, "preparing candidate B-Rep for semantic comparison");
-    struct rt_i *candidate = prepare_object(candidate_db, CANDIDATE_OBJECT);
+    struct rt_i *candidate = prepare_object(candidate_db, CANDIDATE_OBJECT,
+	options.ray_tolerance);
     if (!candidate) {
 	result.outcome = "semantic_unavailable";
 	result.detail = "serialized candidate B-Rep is not raytraceable";
@@ -1229,6 +1251,11 @@ evaluate_component(const Options &options)
 	if (!result.detail.empty())
 	    result.detail += "; ";
 	result.detail += adaptive_detail;
+    }
+    if (options.ray_tolerance > 0.0) {
+	if (!result.detail.empty())
+	    result.detail += "; ";
+	result.detail += "ray tolerance (mm)=" + metric(options.ray_tolerance);
     }
     if (result.conversion_info.repaired_arb_count) {
 	if (!result.detail.empty())
@@ -1430,12 +1457,17 @@ run_parent(const Options &options)
 
 	    const std::string rays = std::to_string(options.rays);
 	    const std::string max_rays = std::to_string(options.max_rays);
+	    const std::string ray_tolerance = metric(options.ray_tolerance);
 	    std::vector<const char *> child_arguments = {
 		options.executable.c_str(), "--child", "--database",
 		database.c_str(), "--component", component.name.c_str(),
 		"--result-file", temporary.c_str(), "--rays", rays.c_str(),
 		"--max-rays", max_rays.c_str()
 	    };
+	    if (options.ray_tolerance > 0.0) {
+		child_arguments.push_back("--ray-tolerance");
+		child_arguments.push_back(ray_tolerance.c_str());
+	    }
 	    if (options.require_semantic_pass)
 		child_arguments.push_back("--require-semantic-pass");
 	    if (options.manifold_shadow)

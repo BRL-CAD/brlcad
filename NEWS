@@ -13,6 +13,10 @@ changes made.  See document footer for additional details.
 --- 202X-XX-XX  Release 7.48.0                                     ---
 ----------------------------------------------------------------------
 
+* fixed ARB repair when reordering and snapping vertices - Cliff Yapp
+* improved B-Rep Boolean cuts on tapered cones - Cliff Yapp
+* fixed false ray hits near the axis of tilted ETOs - Cliff Yapp
+* fixed incorrect distances in batched TGC ray tracing - Cliff Yapp
 * added REVOLVE primitive tessellation support- Cliff Yapp
 * improved REVOLVE primitive raytracing support - Cliff Yapp
 * gqa reports overlaps by estimated volume - Sean Morrison
@@ -29,7 +33,6 @@ changes made.  See document footer for additional details.
 * fixed sampled normals at CSG exits across solids - Cliff Yapp
 * fixed missed ray hits at repeated polynomial roots - Cliff Yapp
 * fixed inaccurate ray hits on tapered cones - Cliff Yapp
-* fixed ARB repair when reordering and snapping vertices - Cliff Yapp
 * fixed mged mode selection with redirected input - Cliff Yapp
 * fixed mged nirt queries with explicitly named objects - Cliff Yapp
 * fixed Windows terminal interactivity detection - Cliff Yapp

@@ -53,7 +53,7 @@ static bool
 valid_ssi_curve(const char *curve_name, const ON_Curve *curve)
 {
     if (curve == NULL) {
-	bu_log("sphere-cylinder SSI returned a missing %s curve\n", curve_name);
+	bu_log("SSI returned a missing %s curve\n", curve_name);
 	return false;
     }
 
@@ -64,7 +64,7 @@ valid_ssi_curve(const char *curve_name, const ON_Curve *curve)
     }
 
     ON_String message(messages);
-    bu_log("sphere-cylinder SSI returned an invalid %s curve: %s\n",
+    bu_log("SSI returned an invalid %s curve: %s\n",
 	   curve_name, message.Array());
     return false;
 }
@@ -73,12 +73,13 @@ valid_ssi_curve(const char *curve_name, const ON_Curve *curve)
 static bool
 coherent_ssi_event(const ON_SSX_EVENT &event,
 		   const ON_Surface *surfaceA,
-		   const ON_Surface *surfaceB)
+		   const ON_Surface *surfaceB,
+		   double tolerance = SSI_FITTING_TOLERANCE)
 {
     const ON_Interval domain = event.m_curve3d->Domain();
     if (event.m_curveA->Domain() != domain ||
 	event.m_curveB->Domain() != domain) {
-	bu_log("sphere-cylinder SSI returned inconsistent curve domains\n");
+	bu_log("SSI returned inconsistent curve domains\n");
 	return false;
     }
 
@@ -94,9 +95,8 @@ coherent_ssi_event(const ON_SSX_EVENT &event,
 	    surfaceA->PointAt(pointA.x, pointA.y).DistanceTo(point3d);
 	const double residualB =
 	    surfaceB->PointAt(pointB.x, pointB.y).DistanceTo(point3d);
-	if (residualA > SSI_FITTING_TOLERANCE ||
-	    residualB > SSI_FITTING_TOLERANCE) {
-	    bu_log("sphere-cylinder SSI sample residuals exceed tolerance: "
+	if (residualA > tolerance || residualB > tolerance) {
+	    bu_log("SSI sample residuals exceed tolerance: "
 		   "A=%g B=%g\n", residualA, residualB);
 	    return false;
 	}
@@ -406,8 +406,8 @@ check_planar_parallel_ruled_events()
 }
 
 
-static int
-check_planar_oblique_tapered_ruled_events()
+static bool
+make_tapered_surface(ON_NurbsSurface &ruled_surface, double seam_fraction)
 {
     const ON_Plane base_plane(ON_3dPoint(3.0, -2.0, 0.0),
 	ON_3dVector::XAxis, ON_3dVector::YAxis);
@@ -416,17 +416,80 @@ check_planar_oblique_tapered_ruled_events()
     ON_Ellipse base_ellipse(base_plane, 6.0, 4.0);
     ON_Ellipse top_ellipse(top_plane, 3.5, 2.5);
     ON_NurbsCurve base_curve, top_curve;
-    ON_NurbsSurface ruled_surface;
     if (base_ellipse.GetNurbForm(base_curve) == 0 ||
 	top_ellipse.GetNurbForm(top_curve) == 0 ||
 	!base_curve.SetDomain(0.0, 1.0) ||
 	!top_curve.SetDomain(0.0, 1.0) ||
+	!base_curve.ChangeClosedCurveSeam(seam_fraction) ||
+	!top_curve.ChangeClosedCurveSeam(seam_fraction) ||
 	!ruled_surface.CreateRuledSurface(base_curve, top_curve) ||
 	!ruled_surface.IsValid() || !ruled_surface.IsClosed(0) ||
 	ruled_surface.Degree(1) != 1 || ruled_surface.CVCount(1) != 2)
     {
-	return 1;
+	return false;
     }
+    return true;
+}
+
+
+static int
+check_transverse_ruled_section()
+{
+    const ON_Plane section(ON_3dPoint(3.0, -2.0, 6.0),
+	ON_3dVector(0.25, 0.125, 1.0));
+    ON_PlaneSurface plane(section);
+    const ON_Interval extent(-32.0, 32.0);
+    if (!plane.SetExtents(0, extent) || !plane.SetExtents(1, extent))
+	return 1;
+
+    /* The section must traverse the entire profile even when the seam
+     * lies inside a Bezier span.  Neither UV domain is normalized. */
+    const ON_Interval profile(-3.0, 5.0);
+    const ON_Interval ruling(2.0, 7.0);
+    for (double seam : {0.0, 0.125}) {
+	ON_NurbsSurface strip;
+	if (!make_tapered_surface(strip, seam) ||
+	    !strip.SetDomain(0, profile.Min(), profile.Max()) ||
+	    !strip.SetDomain(1, ruling.Min(), ruling.Max()))
+	    return 1;
+	for (int axis = 0; axis < 2; ++axis) {
+	    if (axis && !strip.Transpose())
+		return 1;
+	    const ON_Surface *surfaces[] = {&strip, &plane};
+	    for (int order = 0; order < 2; ++order) {
+		const ON_Surface *a = surfaces[order];
+		const ON_Surface *b = surfaces[1 - order];
+		ON_ClassArray<ON_SSX_EVENT> events;
+		if (ON_Intersect(a, b, events, SSI_INTERSECTION_TOLERANCE,
+			SSI_OVERLAP_TOLERANCE, SSI_FITTING_TOLERANCE) != 1 ||
+		    events.Count() != 1)
+		    return 1;
+		const ON_SSX_EVENT &event = events[0];
+		const ON_Curve *uv = order ? event.m_curveB : event.m_curveA;
+		if (event.m_type != ON_SSX_EVENT::ssx_transverse ||
+		    !valid_ssi_curve("section", event.m_curve3d) ||
+		    !valid_ssi_curve("plane", order ? event.m_curveA : event.m_curveB) ||
+		    !valid_ssi_curve("strip", uv) || !event.m_curve3d->IsClosed() ||
+		    !coherent_ssi_event(event, a, b, ON_ZERO_TOLERANCE))
+		    return 1;
+		ON_Interval covered(uv->PointAtStart()[axis], uv->PointAtEnd()[axis]);
+		covered.MakeIncreasing();
+		if (!ON_NearZero(covered.Min() - profile.Min(), ON_ZERO_TOLERANCE) ||
+		    !ON_NearZero(covered.Max() - profile.Max(), ON_ZERO_TOLERANCE))
+		    return 1;
+	    }
+	}
+    }
+    return 0;
+}
+
+
+static int
+check_planar_oblique_tapered_ruled_events()
+{
+    ON_NurbsSurface ruled_surface;
+    if (!make_tapered_surface(ruled_surface, 0.0))
+	return 1;
 
     /* y = -0.5 + z/12 cuts every elliptical transverse section twice, but
      * neither branch is a constant transverse parameter or a complete
@@ -1315,6 +1378,7 @@ main(int, char *argv[])
     bu_setprogname(argv[0]);
     return check_affine_planar_events() + check_planar_ruled_events() +
 	check_planar_parallel_ruled_events() +
+	check_transverse_ruled_section() +
 	check_planar_oblique_tapered_ruled_events() +
 	check_planar_revolution_events() +
 	check_planar_elliptical_revolution_events() +

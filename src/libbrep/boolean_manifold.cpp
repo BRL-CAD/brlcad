@@ -35,7 +35,7 @@
 #include <manifold/manifold.h>
 
 #include "bu/malloc.h"
-#include "brep/cdt.h"
+#include "cdt/cdt.h"
 #include "boolean_manifold.h"
 
 
@@ -519,17 +519,9 @@ make_cdt_proxy_mesh(const ON_Brep &brep, uint32_t original_id,
 	return false;
     }
 
-    const int source_count = ON_Brep_CDT_Mesh_Face_Indices(NULL, 0,
-	state.get());
-    if (source_count != arrays.face_count) {
+    const std::vector<int> &source_faces = state->bot_face_to_brep_face;
+    if (source_faces.size() != (size_t)arrays.face_count) {
 	detail = "certified CDT proxy has incomplete face provenance";
-	return false;
-    }
-    std::vector<int> source_faces((size_t)source_count);
-    if (ON_Brep_CDT_Mesh_Face_Indices(source_faces.data(), source_count,
-	    state.get()) != source_count)
-    {
-	detail = "unable to retrieve certified CDT face provenance";
 	return false;
     }
 
@@ -693,7 +685,7 @@ classify_regions(const std::vector<RegionMeasure> &input,
 	    AREA_RELATIVE_TOLERANCE * decision.input_area);
 	/* Only a complete absence of provenance certifies discard.  A tiny
 	 * nonzero remnant may be a real thin region hidden by proxy error. */
-	if (decision.output_area == 0.0 && !output[region].saw_forward &&
+	if (ZERO(decision.output_area) && !output[region].saw_forward &&
 	    !output[region].saw_reverse)
 	{
 	    decision.selection = BOOLEAN_MANIFOLD_DISCARD;

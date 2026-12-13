@@ -1186,7 +1186,7 @@ drain_stderr(WorkerState &worker)
     char buffer[4096];
     const int descriptor = bu_process_fileno(worker.process,
 	BU_PROCESS_STDERR);
-    while (descriptor >= 0 && bu_process_pending(descriptor)) {
+    while (descriptor >= 0 && bu_fd_read_ready(descriptor, 0) > 0) {
 	const int count = bu_process_read_n(worker.process, BU_PROCESS_STDERR,
 	    static_cast<int>(sizeof(buffer)), buffer);
 	if (count <= 0)
@@ -1240,7 +1240,7 @@ drain_stdout(WorkerState &worker)
     char buffer[4096];
     const int descriptor = bu_process_fileno(worker.process,
 	BU_PROCESS_STDOUT);
-    while (descriptor >= 0 && bu_process_pending(descriptor)) {
+    while (descriptor >= 0 && bu_fd_read_ready(descriptor, 0) > 0) {
 	const int count = bu_process_read_n(worker.process, BU_PROCESS_STDOUT,
 	    static_cast<int>(sizeof(buffer)), buffer);
 	if (count <= 0)

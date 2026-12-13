@@ -29,31 +29,25 @@ make_sphere(const ON_3dPoint &center, double radius)
 static bool
 has_measured_tolerances(const ON_Brep &brep)
 {
+    const auto measured = [](double tolerance) {
+	return tolerance >= 0.0 && std::isfinite(tolerance) &&
+	    !EQUAL(tolerance, MAX_FASTF);
+    };
     for (int vertex_index = 0; vertex_index < brep.m_V.Count(); ++vertex_index) {
-	const double tolerance = brep.m_V[vertex_index].m_tolerance;
-	if (!(tolerance >= 0.0) || !std::isfinite(tolerance) ||
-	    tolerance == MAX_FASTF) {
+	if (!measured(brep.m_V[vertex_index].m_tolerance)) {
 	    return false;
 	}
     }
 
     for (int edge_index = 0; edge_index < brep.m_E.Count(); ++edge_index) {
-	const double tolerance = brep.m_E[edge_index].m_tolerance;
-	if (!(tolerance >= 0.0) || !std::isfinite(tolerance) ||
-	    tolerance == MAX_FASTF) {
+	if (!measured(brep.m_E[edge_index].m_tolerance)) {
 	    return false;
 	}
     }
 
     for (int trim_index = 0; trim_index < brep.m_T.Count(); ++trim_index) {
 	const ON_BrepTrim &trim = brep.m_T[trim_index];
-	if (!(trim.m_tolerance[0] >= 0.0) ||
-	    !(trim.m_tolerance[1] >= 0.0) ||
-	    !std::isfinite(trim.m_tolerance[0]) ||
-	    !std::isfinite(trim.m_tolerance[1]) ||
-	    trim.m_tolerance[0] == MAX_FASTF ||
-	    trim.m_tolerance[1] == MAX_FASTF)
-	{
+	if (!measured(trim.m_tolerance[0]) || !measured(trim.m_tolerance[1])) {
 	    return false;
 	}
     }

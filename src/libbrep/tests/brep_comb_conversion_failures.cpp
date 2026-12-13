@@ -208,8 +208,8 @@ failure_snapshot_replays(CombinationFixture &fixture, struct db_i *dbip)
     const char *old_environment = getenv(environment_name);
     const bool had_environment = old_environment != NULL;
     const std::string old_value = had_environment ? old_environment : "";
-    const std::string directory = std::string(
-	bu_temp_file_name("brep_failure_snapshot", 0)) + "_dir";
+    const std::string directory = std::string(bu_temp_file_name(NULL, 0)) +
+	"_brep_failure_snapshot";
     bu_mkdir(directory.c_str());
     if (!bu_file_directory(directory.c_str()))
 	return false;
