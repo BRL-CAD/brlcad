@@ -809,7 +809,7 @@ add_exact_corpus_test(m35 r318 cap_intervals 11 65536 --ray-tolerance 0.000005 -
 add_exact_corpus_test(m35 r830 rim_partition 8 65536 --ray-tolerance 0.000005 --require-trim-closure)
 
 # The two cylinders meet at the common center of their end caps.
-add_exact_corpus_test(m35 r1029 tangent_caps 12 65536 --ray-tolerance 0.000005)
+add_exact_corpus_test(m35 r1029 tangent_caps 12 65536 --ray-tolerance 0.000005 --require-trim-closure)
 
 # The first cut leaves a narrow wedge at the cylinder seam.  Closing
 # across it instead of keeping its curved face breaks the next cut.
