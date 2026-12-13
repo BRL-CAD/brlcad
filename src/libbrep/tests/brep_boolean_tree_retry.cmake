@@ -51,13 +51,15 @@ endfunction()
 
 # The thin Havoc union and its difference now succeed directly.  Exercise
 # their retry paths with near-coplanar boxes instead.  The union extends
-# through the high X face, while the cutter leaves three thin walls.
+# through the high X face. The cutter extends far enough past that
+# face that the centers of its near-coplanar sides lie outside the
+# base. A contained cutter now succeeds directly with thin walls.
 execute_brep_command("units mm")
 set(INSET 0.00005)
 set(INSET_MAX 9.99995)
 execute_brep_command("in retry-base.s rpp 0 10 0 10 0 10")
 execute_brep_command("in retry-extension.s rpp 2 12 ${INSET} ${INSET_MAX} ${INSET} 10")
-execute_brep_command("in retry-cutter.s rpp 2 ${INSET_MAX} 2 ${INSET_MAX} 2 ${INSET_MAX}")
+execute_brep_command("in retry-cutter.s rpp 2 20 ${INSET} ${INSET_MAX} ${INSET} 10")
 execute_brep_command(
   "put retry_union comb region yes tree {u {l retry-base.s} {l retry-extension.s}}")
 check_retry_solid(retry_union 2)
