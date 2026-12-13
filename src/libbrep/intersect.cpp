@@ -13410,6 +13410,14 @@ ON_Intersect(const ON_Surface *surfA,
 	    curvept[line[0]].DistanceTo(curvept[line[line.Count() - 1]]) <=
 		ON_ZERO_TOLERANCE;
     };
+    const auto transverse = [&](int index) {
+	const ON_2dPoint &a = curve_uvA[index];
+	const ON_2dPoint &b = curve_uvB[index];
+	ON_3dVector normalA, normalB;
+	return surfA->EvNormal(a.x, a.y, normalA) &&
+	    surfB->EvNormal(b.x, b.y, normalB) &&
+	    !normalA.IsParallelTo(normalB, ANGLE_TOL);
+    };
     size_t num_curves = polylines.size();
     for (size_t i = 0; i < num_curves; i++) {
 	if (!polylines[i]) {
@@ -13476,6 +13484,12 @@ ON_Intersect(const ON_Surface *surfA,
 		if (!join_continuous_ppair_to_polyline(polylines[i], pair) &&
 		    !join_continuous_ppair_to_polyline(polylines[j], pair))
 		{
+		    // Both samples are interior. At a transverse crossing
+		    // the intersection has one local branch, so each sample
+		    // already has both neighbors. Adding a chord would give
+		    // each of them a spurious third edge.
+		    if (transverse(pair.indexA) && transverse(pair.indexB))
+			continue;
 		    ON_SimpleArray<int> *seam = new ON_SimpleArray<int>;
 		    seam->Append(pair.indexA);
 		    seam->Append(pair.indexB);

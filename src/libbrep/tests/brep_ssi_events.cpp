@@ -1479,15 +1479,14 @@ check_truncated_cylinder_section(double offset)
 
 
 static int
-check_disjoint_cylinder_sections()
+check_disjoint_cylinder_sections(double height, double clearance, bool closed)
 {
-    // The vertical cylinder passes through the horizontal one.  Offset
-    // the axes so the two sections come close but never meet.  Each
-    // section crosses the seam of the smaller cylinder exactly once.
-    const double height = 200.0;
+    // Offset the axes so the two sections come close but never meet.
+    // The long cylinder crosses the seam once on each closed section.
+    // The short one clips off the seam, leaving two open arcs with
+    // their nearest points in the interiors, about one unit apart.
     const double small_radius = 5.0;
     const double large_radius = 25.0;
-    const double clearance = 0.2;
     const double offset = large_radius - small_radius - clearance;
     const ON_Plane base(ON_3dPoint(-0.5 * height, 0, 0),
 	ON_3dVector(0, -1, 0), ON_3dVector(0, 0, -1));
@@ -1502,8 +1501,9 @@ check_disjoint_cylinder_sections()
 	const ON_Surface *first = order ? &large : &small;
 	const ON_Surface *second = order ? &small : &large;
 	ON_ClassArray<ON_SSX_EVENT> events;
-	if (!cylinder_sections(first, second, 2, true, events)) {
-	    bu_log("Disjoint cylinder sections failed in order %d\n", order);
+	if (!cylinder_sections(first, second, 2, closed, events)) {
+	    bu_log("Disjoint %s cylinder sections failed in order %d\n",
+		closed ? "closed" : "open", order);
 	    return 1;
 	}
 	if (events[0].m_curve3d->PointAtStart().z *
@@ -1944,7 +1944,8 @@ main(int, char *argv[])
 	check_truncated_cylinder_section(end_offset) +
 	check_truncated_cylinder_section(-end_offset) +
 	check_truncated_cylinder_section(0.0) +
-	check_disjoint_cylinder_sections() +
+	check_disjoint_cylinder_sections(200.0, 0.2, true) +
+	check_disjoint_cylinder_sections(24.0, 0.005, false) +
 	check_coincident_cylinder_events() +
 	check_grazing_cylinder_hits() +
 	check_closed_curve_surface_overlap() + check_periodic_cylinder_budget() +

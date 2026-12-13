@@ -13,6 +13,7 @@ changes made.  See document footer for additional details.
 --- 202X-XX-XX  Release 7.48.0                                     ---
 ----------------------------------------------------------------------
 
+* removed false connections between nearby B-Rep cuts - Cliff Yapp
 * preserved narrow faces at oblique B-Rep cuts - Cliff Yapp
 * retained shallow planar cuts on B-Rep spheroids - Cliff Yapp
 * fixed order-dependent B-Rep cuts through steps - Cliff Yapp
