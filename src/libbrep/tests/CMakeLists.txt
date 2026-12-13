@@ -170,6 +170,14 @@ add_brep_boolean_success_fixture(
   --require-material-match --ray-tolerance 0.000005 TIMEOUT_SECONDS 90
 )
 
+# The notch turns at two cutter edges. Its three sections form a
+# directed cycle from the outer rim through both holes and back.
+add_brep_boolean_success_case(
+  brep_boolean_notch_cycle brep_boolean_hole_cycle notch.r
+  --require-faces 14 --require-trim-closure --require-material-match
+  --ray-tolerance 0.000005
+)
+
 # A radial cylinder ends inside the torus. Its narrow planar cap
 # clips two arcs out of the oval on the supporting plane.
 add_brep_boolean_success_fixture(
@@ -809,6 +817,9 @@ add_exact_corpus_test(m35 r121 crescent_parity 11 65536 TIMEOUT 90 --ray-toleran
 add_exact_corpus_test(havoc r.rot38 curved_trim_parity 23 65536 --ray-tolerance 0.000005 --require-trim-closure)
 add_exact_corpus_test(havoc r.rot138 curved_trim_parity 23 65536 --ray-tolerance 0.000005 --require-trim-closure)
 add_exact_corpus_test(havoc r.rot438 curved_trim_parity 22 65536 --ray-tolerance 0.000005 --require-trim-closure)
+# One of two cuts from rim to hole turns around the cutter's edge.
+# At 0.000005 mm the comparison filters thin intervals on this model.
+add_exact_corpus_test(havoc r.rot238 annular_turn 23 65536 --ray-tolerance 0.0000005 --require-trim-closure)
 # The section runs within 0.000025 mm of an edge on one operand.
 # The adjoining faces have no common corner to guide refinement.
 add_exact_corpus_test(havoc r.rot338 narrow_planar_strip 24 65536 --ray-tolerance 0.000005 --require-trim-closure)
