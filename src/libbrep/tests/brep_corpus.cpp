@@ -97,6 +97,7 @@ struct Options {
     bool classification_self_test = false;
     bool manifold_shadow = false;
     bool require_semantic_pass = false;
+    bool require_material_match = false;
     size_t required_faces = 0;
     std::string required_failure_stage;
     std::string required_failure_reason;
@@ -201,6 +202,8 @@ usage(const char *program)
 	"  --max-components count     stop after this many components\n"
 	"  --require-semantic-pass    return failure if any selected component\n"
 	"                             does not produce an accepted valid B-Rep\n"
+	"  --require-material-match   require a source hit and no material\n"
+	"                             partition mismatches\n"
 	"  --require-fidelity value   require exact or approximate conversion\n"
 	"  --require-faces count      require this many output faces\n"
 	"  --require-failure-stage s require the detailed Boolean failure stage\n"
@@ -303,6 +306,8 @@ parse_options(int argc, char **argv, Options &options)
 	    options.manifold_shadow = true;
 	} else if (argument == "--require-semantic-pass") {
 	    options.require_semantic_pass = true;
+	} else if (argument == "--require-material-match") {
+	    options.require_material_match = true;
 	} else if (argument == "--require-faces") {
 	    if (i + 1 >= argc || !parse_size(argv[++i], options.required_faces))
 		return false;
@@ -1389,6 +1394,8 @@ run_child(const Options &options)
      * partitions, and the valid B-Rep may preserve the literal CSG volume. */
     if (result.outcome == "invalid_source_arb" ||
 	(options.require_semantic_pass && !accepted_semantics(result)) ||
+	(options.require_material_match && (!result.comparison.source_hit_rays ||
+	    result.comparison.material_partition_mismatch_rays)) ||
 	(options.required_faces && static_cast<size_t>(result.faces) != options.required_faces) ||
 	(options.required_fidelity != RT_BREP_CONVERSION_FIDELITY_UNKNOWN &&
 	 result.conversion_info.fidelity != options.required_fidelity) ||
@@ -1554,6 +1561,8 @@ run_parent(const Options &options)
 	    }
 	    if (options.require_semantic_pass)
 		child_arguments.push_back("--require-semantic-pass");
+	    if (options.require_material_match)
+		child_arguments.push_back("--require-material-match");
 	    if (options.required_faces) {
 		child_arguments.push_back("--require-faces");
 		child_arguments.push_back(required_faces.c_str());

@@ -6812,11 +6812,13 @@ periodic_parameter_shift(
 }
 
 
+// Coincident seam endpoints do not imply a constant parameter between
+// them.  Compare the lifted curves at intersection tolerance.  The larger
+// model repair allowance can flatten a genuine oblique cut on a cylinder.
 static void
 normalize_periodic_ssi_parameter_curves(
     ON_ClassArray<SSICurve> &curves,
-    const ON_Surface *surface,
-    const ON_BoundingBox &model_bounds)
+    const ON_Surface *surface)
 {
     if (surface == NULL) {
 	return;
@@ -6844,11 +6846,8 @@ normalize_periodic_ssi_parameter_curves(
 	double curve_parameter_tolerance = ON_ZERO_TOLERANCE;
 	get_face_boundary_curve_tolerances(surface, curve, point_tolerance,
 	    curve_parameter_tolerance);
-	const double model_tolerance =
-	    boolean_model_repair_tolerance(model_bounds);
 	ON_BoundingBox parameter_bounds;
-	if (model_tolerance > 0.0 && std::isfinite(model_tolerance) &&
-	    curve->GetTightBoundingBox(parameter_bounds) &&
+	if (curve->GetTightBoundingBox(parameter_bounds) &&
 	    parameter_bounds.IsValid())
 	{
 	    const ON_3dPoint start = curve->PointAtStart();
@@ -6882,7 +6881,7 @@ normalize_periodic_ssi_parameter_curves(
 		bool reversed = false;
 		if (!original_lifted || !normalized_lifted ||
 		    !brep_curves_coincident(*original_lifted, *normalized_lifted,
-			model_tolerance, &reversed) || reversed)
+			INTERSECTION_TOL, &reversed) || reversed)
 		{
 		    continue;
 		}
@@ -6918,8 +6917,7 @@ normalize_periodic_ssi_parameter_curves(
 static bool
 normalize_periodic_isoparametric_linked_curve(
     LinkedCurve &linked_curve,
-    const ON_Surface *surface,
-    const ON_BoundingBox &model_bounds)
+    const ON_Surface *surface)
 {
     if (surface == NULL || linked_curve.IsClosed() ||
 	linked_curve.m_ssi_curves.Count() < 2)
@@ -6930,11 +6928,8 @@ normalize_periodic_isoparametric_linked_curve(
     const ON_Curve *curve = linked_curve.Curve();
     double point_tolerance = 0.0;
     double curve_parameter_tolerance = 0.0;
-    const double model_tolerance =
-	boolean_model_repair_tolerance(model_bounds);
     if (!curve || !get_face_boundary_curve_tolerances(surface, curve,
-	    point_tolerance, curve_parameter_tolerance) ||
-	!(model_tolerance > 0.0) || !std::isfinite(model_tolerance))
+	    point_tolerance, curve_parameter_tolerance))
     {
 	return false;
     }
@@ -6982,12 +6977,12 @@ normalize_periodic_isoparametric_linked_curve(
 	bool reversed = false;
 	bool coincident = original_lifted && normalized_lifted &&
 	    brep_curves_coincident(*original_lifted, *normalized_lifted,
-		model_tolerance, &reversed);
+		INTERSECTION_TOL, &reversed);
 	if (!coincident && original_lifted && normalized_lifted &&
 	    original_lifted->PointAtStart().DistanceTo(
-		normalized_lifted->PointAtStart()) <= model_tolerance &&
+		normalized_lifted->PointAtStart()) <= INTERSECTION_TOL &&
 	    original_lifted->PointAtEnd().DistanceTo(
-		normalized_lifted->PointAtEnd()) <= model_tolerance)
+		normalized_lifted->PointAtEnd()) <= INTERSECTION_TOL)
 	{
 	    ON_NurbsCurve original_nurbs;
 	    ON_NurbsCurve normalized_nurbs;
@@ -6998,14 +6993,14 @@ normalize_periodic_isoparametric_linked_curve(
 		    &normalized_nurbs, maximum_distance) &&
 		measure_curve_to_nurbs_distance(normalized_lifted.get(),
 		    &original_nurbs, maximum_distance) &&
-		maximum_distance <= model_tolerance;
+		maximum_distance <= INTERSECTION_TOL;
 	}
 	if (DEBUG_BREP_BOOLEAN) {
 	    bu_log("Periodic linked SSI normalization direction %d, constant "
 		"%.17g, endpoints %.17g/%.17g, tolerance %.17g, "
 		"lifted/coincident/reversed %d/%d/%d.\n", varying_direction,
 		constant, start[constant_direction], end[constant_direction],
-		model_tolerance, original_lifted && normalized_lifted,
+		INTERSECTION_TOL, original_lifted && normalized_lifted,
 		coincident, reversed);
 	}
 	if (!coincident || reversed)
@@ -9898,8 +9893,7 @@ link_curves(
 
     for (int curve_index = 0; curve_index < tmp.Count(); ++curve_index) {
 	normalize_periodic_isoparametric_linked_curve(tmp[curve_index],
-	    face && face->m_face ? face->m_face->SurfaceOf() : NULL,
-	    model_bounds);
+	    face && face->m_face ? face->m_face->SurfaceOf() : NULL);
     }
 
     while (close_one_certified_lifted_endpoint_loop_pair(tmp, face,
@@ -24912,7 +24906,7 @@ get_evaluated_faces(
 		curves_array[i].Count());
 	}
 	normalize_periodic_ssi_parameter_curves(curves_array[i],
-	    first->m_face ? first->m_face->SurfaceOf() : NULL, model_bounds);
+	    first->m_face ? first->m_face->SurfaceOf() : NULL);
 	ON_ClassArray<LinkedCurve> linked_curves = link_curves(curves_array[i],
 	    first, i, brep1, brep2, model_bounds);
 	if (DEBUG_BREP_BOOLEAN && (i == 13 || i == 20)) {
