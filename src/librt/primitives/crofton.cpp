@@ -1175,7 +1175,7 @@ crofton_interval_disagreement(const std::vector<CroftonInterval> &source,
 	const size_t group_begin = event_index;
 	double current_incidence = 0.0;
 	while (event_index < events.size() &&
-	    events[event_index].distance == current)
+	    EQUAL(events[event_index].distance, current))
 	{
 	    const fastf_t *normal = events[event_index].normal;
 	    const double magnitude = normal ? MAGNITUDE(normal) : 0.0;

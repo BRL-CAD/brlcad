@@ -489,7 +489,7 @@ main(int argc, char **argv)
 	return 1;
     }
 
-    const char *temporary = bu_temp_file_name("brep_worker", 0);
+    const char *temporary = bu_temp_file_name(NULL, 0);
     const std::string database = std::string(temporary) + ".g";
     const std::string claim = std::string(temporary) + ".fault";
     if (!create_database(database)) {

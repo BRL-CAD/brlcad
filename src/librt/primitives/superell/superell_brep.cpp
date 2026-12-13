@@ -61,7 +61,7 @@ rt_superell_brep(ON_Brep **b, const struct rt_db_internal *ip, const struct bn_t
      * exactly an ellipsoid.  Preserve the exact rational NURBS produced by
      * the ellipsoid converter instead of approximating it by replacing its
      * control-point weights. */
-    if (sip->e == 1.0 && sip->n == 1.0) {
+    if (EQUAL(sip->e, 1.0) && EQUAL(sip->n, 1.0)) {
 	rt_ell_brep(b, &tmp_internal, tol);
 	return;
     }

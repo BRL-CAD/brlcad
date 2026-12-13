@@ -4379,7 +4379,7 @@ subdivide_subsurface_direction(Subsurface *sub, int direction,
 	    const double second_axis = ON_DotProduct(
 		second_point - revolution->m_axis.from, axis_direction);
 	    if (std::isfinite(first_axis) && std::isfinite(second_axis) &&
-		first_axis != second_axis)
+		!EQUAL(first_axis, second_axis))
 	    {
 		const double target_axis = 0.5 * (first_axis + second_axis);
 		double lower_parameter = domain.Min();
@@ -4398,7 +4398,7 @@ subdivide_subsurface_direction(Subsurface *sub, int direction,
 		    if (!std::isfinite(middle_value))
 			break;
 		    split_parameter = middle_parameter;
-		    if (middle_value == 0.0)
+		    if (ZERO(middle_value))
 			break;
 		    if ((lower_value < 0.0 && middle_value > 0.0) ||
 			(lower_value > 0.0 && middle_value < 0.0))
@@ -5045,7 +5045,7 @@ refine_first_ssi_surface(const SSIRefinementCandidate &candidate,
 
     const double spanA = subsurface_physical_span(candidate.surfaceA);
     const double spanB = subsurface_physical_span(candidate.surfaceB);
-    if (spanA != spanB)
+    if (!EQUAL(spanA, spanB))
 	return spanA > spanB;
 
     /* Keep equal-sized patches at comparable refinement depths. */
@@ -6241,6 +6241,110 @@ append_general_planar_ruled_ssi_events(
 }
 
 
+/* Intersect a plane with every ruling of a closed NURBS strip.  In
+ * homogeneous coordinates the two rails A(t), B(t) have signed plane
+ * values a(t), b(t).  The section is aB - bA and its ruling fraction is
+ * a/(a-b).  Construct both curves on the same Bezier spans so the model
+ * and parameter curves agree even across the surface seam.  Strictly
+ * opposite control hulls prove that every ruling has exactly one cut. */
+static bool
+planar_ruled_section(const ON_NurbsSurface &surface, int ruling,
+    const ON_Plane &plane, double tolerance,
+    ON_NurbsCurve &model, ON_NurbsCurve &parameters)
+{
+    const int profile = 1 - ruling;
+    const int degree = surface.Degree(profile);
+    const int spans = surface.SpanCount(profile);
+    // ON_BinomialCoefficient is exact and nonrecursive through degree 52.
+    constexpr int max_product_degree = 52;
+    if (surface.Degree(ruling) != 1 || surface.CVCount(ruling) != 2 ||
+	!surface.IsClosed(profile) || degree < 1 ||
+	degree > max_product_degree / 2 || spans < 1)
+	return false;
+
+    const int product_degree = 2 * degree;
+    if (spans >= std::numeric_limits<int>::max() / product_degree - 1)
+	return false;
+    const int count = spans * product_degree + 1;
+    if (!model.Create(3, true, product_degree + 1, count) ||
+	!parameters.Create(2, true, product_degree + 1, count))
+	return false;
+
+    const ON_Interval domain = surface.Domain(ruling);
+    int offset = 0;
+    for (int span = 0; span < surface.CVCount(profile) - degree; ++span) {
+	const ON_Interval interval(surface.Knot(profile, span + degree - 1),
+	    surface.Knot(profile, span + degree));
+	if (!interval.IsIncreasing())
+	    continue;
+
+	ON_BezierSurface patch;
+	if (!surface.ConvertSpanToBezier(profile == 0 ? span : 0,
+		profile == 1 ? span : 0, patch))
+	    return false;
+
+	struct RailPair {
+	    ON_4dPoint start, end;
+	    double start_distance, end_distance;
+	};
+	std::vector<RailPair> rails(degree + 1);
+	for (int i = 0; i <= degree; ++i) {
+	    RailPair &pair = rails[i];
+	    if (!patch.GetCV(profile == 0 ? i : 0, profile == 1 ? i : 0, pair.start) ||
+		!patch.GetCV(profile == 0 ? i : 1, profile == 1 ? i : 1, pair.end) ||
+		!(pair.start.w > 0.0) || !(pair.end.w > 0.0))
+		return false;
+	    const double a = homogeneous_plane_value(plane, pair.start);
+	    const double b = homogeneous_plane_value(plane, pair.end);
+	    if ((a > 0.0) == (b > 0.0) ||
+		std::fabs(a) <= tolerance * pair.start.w ||
+		std::fabs(b) <= tolerance * pair.end.w ||
+		(i > 0 && (a > 0.0) != (rails[0].start_distance > 0.0)))
+		return false;
+	    pair.start_distance = a;
+	    pair.end_distance = b;
+	}
+
+	// Products of Bernstein polynomials share one coefficient per i+j.
+	// The profile parameter is the degree-elevated linear function t.
+	for (int k = 0; k <= product_degree; ++k) {
+	    if (offset && !k)
+		continue;
+	    ON_4dPoint point(0.0, 0.0, 0.0, 0.0);
+	    ON_4dPoint uv(0.0, 0.0, 0.0, 0.0);
+	    const double divisor = ON_BinomialCoefficient(k, product_degree - k);
+	    for (int i = std::max(0, k - degree); i <= std::min(k, degree); ++i) {
+		const int j = k - i;
+		const double coefficient = ON_BinomialCoefficient(i, degree - i) *
+		    ON_BinomialCoefficient(j, degree - j) / divisor;
+		const double a = coefficient * std::fabs(rails[i].start_distance);
+		const double b = coefficient * std::fabs(rails[i].end_distance);
+		for (int c = 0; c < 4; ++c)
+		    point[c] += a * rails[j].end[c] + b * rails[j].start[c];
+		uv[profile] += (a + b) * interval.ParameterAt(double(j) / degree);
+		uv[ruling] += a * domain.Max() + b * domain.Min();
+		uv.w += a + b;
+	    }
+	    if (!model.SetCV(offset + k, point) || !parameters.SetCV(offset + k, uv))
+		return false;
+	}
+	for (int i = 0; i < product_degree; ++i) {
+	    if (!model.SetKnot(offset + i, interval.Min()) ||
+		!parameters.SetKnot(offset + i, interval.Min()))
+		return false;
+	}
+	offset += product_degree;
+    }
+    for (int i = offset; i < model.KnotCount(); ++i) {
+	if (!model.SetKnot(i, surface.Domain(profile).Max()) ||
+	    !parameters.SetKnot(i, surface.Domain(profile).Max()))
+	    return false;
+    }
+    return offset == count - 1 && model.IsValid() && model.IsClosed() &&
+	parameters.IsValid();
+}
+
+
 static bool
 append_planar_ruled_ssi_event_ordered(
 	const ON_Surface *plane_surface, const ON_Surface *ruled_surface,
@@ -6356,6 +6460,29 @@ append_planar_ruled_ssi_event_ordered(
 	event.m_curve3d = NULL;
 	event.m_curveA = NULL;
 	event.m_curveB = NULL;
+	return true;
+    }
+
+    for (int ruling = 0; ruling < 2; ++ruling) {
+	if (ruled_domains[0] != ruled->Domain(0) ||
+	    ruled_domains[1] != ruled->Domain(1))
+	    break;
+	std::unique_ptr<ON_NurbsCurve> section(ON_NurbsCurve::New());
+	std::unique_ptr<ON_NurbsCurve> uv(ON_NurbsCurve::New());
+	if (!planar_ruled_section(*ruled, ruling, plane, identity_tolerance,
+		*section, *uv))
+	    continue;
+	std::unique_ptr<ON_Curve> planar(affine_planar_parameter_curve(*section,
+	    plane, plane_mapping, identity_tolerance));
+	if (!planar || !planar_ruled_event_is_coherent(*section, *planar, *uv,
+		*plane_surface, *ruled_surface, isect_tol))
+	    continue;
+	ON_SSX_EVENT &event = events.AppendNew();
+	set_ssx_event_from_curves(event, section.release(),
+	    plane_is_surfaceA ? planar.release() : uv.release(),
+	    plane_is_surfaceA ? uv.release() : planar.release(),
+	    plane_is_surfaceA ? plane_surface : ruled_surface,
+	    plane_is_surfaceA ? ruled_surface : plane_surface);
 	return true;
     }
 
@@ -6477,11 +6604,11 @@ append_planar_ruled_ssi_event_ordered(
 	    ON_Interval model_domain = model_curve->Domain();
 	    model_domain.MakeIncreasing();
 	    if (!model_domain.IsIncreasing() ||
-		(std::fabs(model_domain.Min() - ruling_domain.Min()) >
+		((std::fabs(model_domain.Min() - ruling_domain.Min()) >
 		    ruled_parameter_tolerance ||
 		 std::fabs(model_domain.Max() - ruling_domain.Max()) >
 		    ruled_parameter_tolerance) &&
-		!model_curve->Trim(ruling_domain))
+		!model_curve->Trim(ruling_domain)))
 	    {
 		continue;
 	    }

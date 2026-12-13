@@ -124,7 +124,7 @@ rt_ehy_brep(ON_Brep **b, const struct rt_db_internal *ip, const struct bn_tol *t
      * refinement problem.  An elliptical EHY still needs the nonuniformly
      * transformed NURBS representation below. */
     ON_Surface *side_surface = NULL;
-    if (eip->ehy_r1 == eip->ehy_r2) {
+    if (EQUAL(eip->ehy_r1, eip->ehy_r2)) {
 	side_surface = hyp_surf;
     } else {
 	ON_NurbsSurface *ehycurvedsurf = ON_NurbsSurface::New();

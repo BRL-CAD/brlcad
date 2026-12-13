@@ -539,20 +539,6 @@ struct SharedSSICurve {
 	m_parameter_curve[0] = m_parameter_curve[1] = NULL;
     }
 
-    SharedSSICurve(
-	int first_face,
-	int second_face,
-	ON_Curve *curve,
-	ON_Curve *first_parameter_curve,
-	ON_Curve *second_parameter_curve)
-	: m_curve(curve)
-    {
-	m_face_index[0] = first_face;
-	m_face_index[1] = second_face;
-	m_parameter_curve[0] = first_parameter_curve;
-	m_parameter_curve[1] = second_parameter_curve;
-    }
-
     SharedSSICurve(const SharedSSICurve &other)
 	: m_curve(other.m_curve ? other.m_curve->Duplicate() : NULL)
     {
@@ -2142,9 +2128,12 @@ parameter_isocurve_is_covered_by_boundary_curves(
 	return false;
     }
 
-    const double coordinate_change[2] = {
-	fabs(end.x - start.x), fabs(end.y - start.y)
-    };
+    /* A retrace has identical endpoints in both coordinates.  Only
+     * the range of the whole trace identifies its constant direction. */
+    const ON_BoundingBox bounds = curve.BoundingBox();
+    if (!bounds.IsValid())
+	return false;
+    const ON_3dVector coordinate_change = bounds.Diagonal();
     const int constant_direction = coordinate_change[0] <= tolerance ? 0 :
 	(coordinate_change[1] <= tolerance ? 1 : -1);
     if (constant_direction < 0) {
@@ -2236,6 +2225,20 @@ certified_boundary_curve_covers_ssi_interval(
     bool allow_complete_boundary_locus = false);
 
 
+static std::vector<const ON_Curve *>
+loop_boundary_curves(const ON_ClassArray<ON_SimpleArray<ON_Curve *> > &loops)
+{
+    std::vector<const ON_Curve *> curves;
+    for (int i = 0; i < loops.Count(); ++i) {
+	for (int j = 0; j < loops[i].Count(); ++j) {
+	    if (loops[i][j])
+		curves.push_back(loops[i][j]);
+	}
+    }
+    return curves;
+}
+
+
 static ON_SimpleArray<ON_Interval>
 get_curve_intervals_inside_or_on_face(
     ON_Curve *curve2D,
@@ -2249,19 +2252,8 @@ get_curve_intervals_inside_or_on_face(
      * Intersecting those nearly identical representations can manufacture
      * many alternating inside/outside fragments. */
     if (curve2D != NULL && curve2D->IsClosed() && surface != NULL) {
-	std::vector<const ON_Curve *> boundary_curves;
-	for (int loop_index = 0; loop_index < face_loops.Count(); ++loop_index) {
-	    for (int curve_index = 0;
-		 curve_index < face_loops[loop_index].Count(); ++curve_index)
-	    {
-		if (face_loops[loop_index][curve_index] != NULL) {
-		    boundary_curves.push_back(
-			face_loops[loop_index][curve_index]);
-		}
-	    }
-	}
 	if (parameter_curve_is_covered_by_boundary_curves(*curve2D,
-		boundary_curves, *surface))
+		loop_boundary_curves(face_loops), *surface))
 	{
 	    ON_SimpleArray<ON_Interval> complete;
 	    complete.Append(curve2D->Domain());
@@ -2744,17 +2736,6 @@ curve_parameter_matches_point_with_tolerance(
     const ON_3dPoint curve_point = curve->PointAt(curve_parameter);
     return curve_point.IsValid() &&
 	curve_point.DistanceTo(point) <= point_tolerance;
-}
-
-
-static bool
-curve_parameter_matches_point(
-    const ON_Curve *curve,
-    double curve_parameter,
-    const ON_3dPoint &point)
-{
-    return curve_parameter_matches_point_with_tolerance(curve,
-	curve_parameter, point, INTERSECTION_TOL);
 }
 
 
@@ -3721,6 +3702,32 @@ parameter_curve_lifts_to_model_curve(
 	return false;
     }
 
+    /* A synchronized triplet has a known seam.  Test it directly before
+     * fitting a pushup, which can move an exact endpoint off the seam. */
+    const int sample_count = std::max(64, 2 * parameter_curve->SpanCount());
+    for (int direction = 0; direction < 2; ++direction) {
+	bool matches = true;
+	for (int sample = 0; sample <= sample_count; ++sample) {
+	    const double fraction = static_cast<double>(sample) / sample_count;
+	    const ON_3dPoint uv = parameter_curve->PointAt(
+		parameter_domain.ParameterAt(fraction));
+	    const ON_3dPoint lifted = boolean_surface_point_at(surface, uv);
+	    const ON_3dPoint model = model_curve->PointAt(
+		model_domain.ParameterAt(direction ? 1.0 - fraction : fraction));
+	    if (!uv.IsValid() || !lifted.IsValid() || !model.IsValid() ||
+		lifted.DistanceTo(model) > tolerance)
+	    {
+		matches = false;
+		break;
+	    }
+	}
+	if (matches) {
+	    if (orientation != NULL)
+		*orientation = direction;
+	    return true;
+	}
+    }
+
     /* Closed SSI curves have no distinguished seam.  openNURBS may return
      * the model curve and either parameter curve with different seam phases,
      * so comparing equal normalized parameters can report a large error even
@@ -3789,30 +3796,6 @@ parameter_curve_lifts_to_model_curve(
 	if (orientation != NULL)
 	    *orientation = tangent_dot < 0.0 ? 1 : 0;
 	return true;
-    }
-
-    const int sample_count = std::max(64, 2 * parameter_curve->SpanCount());
-    for (int direction = 0; direction < 2; ++direction) {
-	bool matches = true;
-	for (int sample = 0; sample <= sample_count; ++sample) {
-	    const double fraction = static_cast<double>(sample) / sample_count;
-	    const ON_3dPoint uv = parameter_curve->PointAt(
-		parameter_domain.ParameterAt(fraction));
-	    const ON_3dPoint lifted = boolean_surface_point_at(surface, uv);
-	    const ON_3dPoint model = model_curve->PointAt(
-		model_domain.ParameterAt(direction ? 1.0 - fraction : fraction));
-	    if (!uv.IsValid() || !lifted.IsValid() || !model.IsValid() ||
-		lifted.DistanceTo(model) > tolerance)
-	    {
-		matches = false;
-		break;
-	    }
-	}
-	if (matches) {
-	    if (orientation != NULL)
-		*orientation = direction;
-	    return true;
-	}
     }
 
     /* A pullback polyline keeps the source-curve order but need not keep its
@@ -5553,41 +5536,107 @@ repair_mismatched_closed_ssi_as_face_bounded_open_curve(
 
 
 static void
+unresolved_ssi_interval()
+{
+    record_boolean_failure(BREP_BOOLEAN_FAILURE_STAGE_SSI_PROCESSING,
+	BREP_BOOLEAN_FAILURE_REASON_CURVE_PROJECTION, -1, -1, -1, -1,
+	INTERSECTION_TOL);
+    throw GeometryGenerationError("Cannot represent a clipped intersection "
+	"on both source faces.\n");
+}
+
+
+/* The model interval and both parameter curves are one topological cut.
+ * Neither face may acquire an interval that the other face lost. */
+static void
+append_shared_ssi(ON_ClassArray<SharedSSICurve> &cuts, int first, int second,
+    std::unique_ptr<ON_Curve> model, std::unique_ptr<ON_Curve> a,
+    std::unique_ptr<ON_Curve> b)
+{
+    if (!model || !a || !b || !model->IsValid() || !a->IsValid() ||
+	!b->IsValid() || model->Dimension() != 3 ||
+	a->Dimension() != 2 || b->Dimension() != 2)
+	unresolved_ssi_interval();
+
+    SharedSSICurve &cut = cuts.AppendNew();
+    cut.m_face_index[0] = first;
+    cut.m_face_index[1] = second;
+    cut.m_curve = model.release();
+    cut.m_parameter_curve[0] = a.release();
+    cut.m_parameter_curve[1] = b.release();
+}
+
+
+/* Some SSI producers encode UV curves in the z=0 plane.  Preserve
+ * their parameterization before clipping or lift validation can
+ * replace a good trace with an independent pullback. */
+static void
+normalize_ssi_parameter_curve(ON_Curve *&curve)
+{
+    if (curve->Dimension() == 2)
+	return;
+    ON_Curve *uv = boolean_surface_parameter_curve(*curve);
+    if (!uv)
+	unresolved_ssi_interval();
+    delete curve;
+    curve = uv;
+}
+
+
+/* The general tracer may return samples along an already represented
+ * surface boundary.  A chord between successive samples can miss a
+ * curved surface by much more than the intersection tolerance.  Check
+ * the actual vertices and coverage in UV, before fitting those chords. */
+static bool
+ssi_samples_on_isocurve(const ON_Curve *samples, const ON_Curve *model,
+    const ON_Curve *isocurve, const ON_Surface *surface)
+{
+    if (!isocurve || !isocurve->IsLinear() || !ON_PolylineCurve::Cast(samples))
+	return false;
+
+    double uv_tolerance, parameter_tolerance;
+    SSIPolylineCorrespondence correspondence;
+    return get_face_boundary_curve_tolerances(surface, samples, uv_tolerance,
+	    parameter_tolerance) &&
+	parameter_isocurve_is_covered_by_boundary_curves(*samples, {isocurve},
+	    *surface, uv_tolerance) &&
+	certify_ssi_polyline_correspondence(samples, model, surface, correspondence);
+}
+
+
+static void
 get_subcurves_inside_faces(
-    ON_SimpleArray<ON_Curve *> &subcurves_3d,
-    ON_SimpleArray<ON_Curve *> &subcurves_on1,
-    ON_SimpleArray<ON_Curve *> &subcurves_on2,
+    ON_ClassArray<SharedSSICurve> &cuts,
     const ON_Brep *brep1,
     const ON_Brep *brep2,
     int face_i1,
     int face_i2,
-    ON_SSX_EVENT *event,
-    bool &curve_covers_face1,
-    bool &curve_covers_face2)
+    ON_SSX_EVENT *event)
 {
-    // The ON_SSX_EVENT from SSI is the intersection of two whole surfaces.
-    // We need to get the part that lies inside both trimmed patches.
-    // (brep1's face[face_i1] and brep2's face[face_i2])
-    curve_covers_face1 = false;
-    curve_covers_face2 = false;
-    if (event == NULL) {
-	return;
+    const int peer = brep1->m_F.Count() + face_i2;
+    ON_ClassArray<ON_SimpleArray<ON_Curve *> > face1_loops, face2_loops;
+    if (!event->m_curve3d || !event->m_curveA || !event->m_curveB ||
+	!face_trim_loops(brep1, face_i1, face1_loops) ||
+	!face_trim_loops(brep2, face_i2, face2_loops))
+    {
+	throw GeometryGenerationError("Incomplete face or intersection data.\n");
     }
 
-    if (event->m_curve3d == NULL || event->m_curveA == NULL || event->m_curveB == NULL) {
-	return;
-    }
+    normalize_ssi_parameter_curve(event->m_curveA);
+    normalize_ssi_parameter_curve(event->m_curveB);
 
-    ON_ClassArray<ON_SimpleArray<ON_Curve *> > face1_loops;
-    if (!face_trim_loops(brep1, face_i1, face1_loops)) {
-	bu_log("get_subcurves_inside_faces(): invalid face_i1 (%d).\n", face_i1);
-	return;
-    }
-
-    ON_ClassArray<ON_SimpleArray<ON_Curve *> > face2_loops;
-    if (!face_trim_loops(brep2, face_i2, face2_loops)) {
-	bu_log("get_subcurves_inside_faces(): invalid face_i2 (%d).\n", face_i2);
-	return;
+    /* A seam may also be emitted as an invalid out-and-back polyline
+     * after its proper open intersection has already been recorded. */
+    if (!event->m_curve3d->IsValid()) {
+	for (int i = 0; i < cuts.Count(); ++i) {
+	    const SharedSSICurve &other = cuts[i];
+	    if (other.m_face_index[0] == face_i1 && other.m_face_index[1] == peer &&
+		(ssi_samples_on_isocurve(event->m_curveA, event->m_curve3d,
+		    other.m_parameter_curve[0], brep1->m_F[face_i1].SurfaceOf()) ||
+		ssi_samples_on_isocurve(event->m_curveB, event->m_curve3d,
+		    other.m_parameter_curve[1], brep2->m_F[face_i2].SurfaceOf())))
+		return;
+	}
     }
 
     double completed_ssi_perturbation = 0.0;
@@ -5613,6 +5662,17 @@ get_subcurves_inside_faces(
     get_face_boundary_curve_tolerances(
 	brep2->m_F[face_i2].SurfaceOf(), event->m_curveB,
 	second_point_tolerance, second_curve_parameter_tolerance);
+
+    /* Boundary traces shared by both trims do not partition either
+     * face.  Recognize these before a retraced model polyline is
+     * mistaken for a failed transverse cut. */
+    if (parameter_isocurve_is_covered_by_boundary_curves(*event->m_curveA,
+	    loop_boundary_curves(face1_loops), *brep1->m_F[face_i1].SurfaceOf(),
+	    first_point_tolerance) &&
+	parameter_isocurve_is_covered_by_boundary_curves(*event->m_curveB,
+	    loop_boundary_curves(face2_loops), *brep2->m_F[face_i2].SurfaceOf(),
+	    second_point_tolerance))
+	return;
 
     // find the intervals of the curves that are inside/on each face
     ON_SimpleArray<ON_Interval> intervals1, intervals2;
@@ -5675,9 +5735,9 @@ get_subcurves_inside_faces(
 	}
     }
 
-    curve_covers_face1 = curve_intervals_cover_domain(intervals1,
+    const bool curve_covers_face1 = curve_intervals_cover_domain(intervals1,
 	event->m_curveA->Domain(), first_curve_parameter_tolerance);
-    curve_covers_face2 = curve_intervals_cover_domain(intervals2,
+    const bool curve_covers_face2 = curve_intervals_cover_domain(intervals2,
 	event->m_curveB->Domain(), second_curve_parameter_tolerance);
 
     /* Keep the certified completion as two open SSI segments.  The ordinary
@@ -5701,12 +5761,10 @@ get_subcurves_inside_faces(
 	    split_completed_curve_at_final_connector(*event->m_curveB,
 		second_core, second_connector))
 	{
-	    subcurves_3d.Append(model_core.release());
-	    subcurves_on1.Append(first_core.release());
-	    subcurves_on2.Append(second_core.release());
-	    subcurves_3d.Append(model_connector.release());
-	    subcurves_on1.Append(first_connector.release());
-	    subcurves_on2.Append(second_connector.release());
+	    append_shared_ssi(cuts, face_i1, peer, std::move(model_core),
+		std::move(first_core), std::move(second_core));
+	    append_shared_ssi(cuts, face_i1, peer, std::move(model_connector),
+		std::move(first_connector), std::move(second_connector));
 	    return;
 	}
     }
@@ -5842,20 +5900,15 @@ get_subcurves_inside_faces(
      * different seam on either surface and turn a valid closed split into an
      * open parameter curve.  Only regenerate parameter curves after actual
      * clipping; otherwise retain the original SSI triplet. */
-    const bool preserve_full_closed_event = event->m_curve3d->IsClosed() &&
-	curve_covers_face1 && curve_covers_face2 &&
+    const bool full_event = curve_covers_face1 && curve_covers_face2 &&
 	merged_common_intervals.size() == 1 &&
 	fabs(merged_common_intervals[0].Min() - curve3d_domain.Min()) <=
 	    parameter_tolerance &&
 	fabs(merged_common_intervals[0].Max() - curve3d_domain.Max()) <=
 	    parameter_tolerance;
-    const bool full_synchronized_event =
-	first_synchronized && second_synchronized && curve_covers_face1 &&
-	curve_covers_face2 && merged_common_intervals.size() == 1 &&
-	fabs(merged_common_intervals[0].Min() - curve3d_domain.Min()) <=
-	    parameter_tolerance &&
-	fabs(merged_common_intervals[0].Max() - curve3d_domain.Max()) <=
-	    parameter_tolerance;
+    const bool preserve_full_closed_event = full_event && event->m_curve3d->IsClosed();
+    const bool full_synchronized_event = full_event && first_synchronized &&
+	second_synchronized;
     const bool preserve_first_synchronized_curve = full_synchronized_event &&
 	open_curve_traverses_periodic_surface_domain(
 	    brep1->m_F[face_i1].SurfaceOf(), event->m_curveA);
@@ -5886,7 +5939,7 @@ get_subcurves_inside_faces(
 		event->m_curveB, event->m_curve3d, &brep2->m_F[face_i2]);
 	}
 	if (!interval_on1.IsValid() || !interval_on2.IsValid()) {
-	    continue;
+	    unresolved_ssi_interval();
 	}
 
 	ON_Curve *subcurve_on1 = NULL;
@@ -5918,7 +5971,7 @@ get_subcurves_inside_faces(
 	    delete subcurve_3d;
 	    delete subcurve_on1;
 	    delete subcurve_on2;
-	    continue;
+	    unresolved_ssi_interval();
 	}
 	if (subcurve_3d->Dimension() != 3 || !subcurve_3d->IsValid() ||
 	    !subcurve_3d->Domain().IsIncreasing())
@@ -5930,7 +5983,7 @@ get_subcurves_inside_faces(
 	    delete subcurve_3d;
 	    delete subcurve_on1;
 	    delete subcurve_on2;
-	    continue;
+	    unresolved_ssi_interval();
 	}
 
 	const ON_Surface *first_surface = brep1->m_F[face_i1].SurfaceOf();
@@ -6035,7 +6088,7 @@ get_subcurves_inside_faces(
 			bu_log("Replaced a defective closed SSI model subcurve "
 			    "from its certified parameter-curve pair.\n");
 		    }
-	} else if (repair_closed_ssi_parameter_curves(
+		} else if (repair_closed_ssi_parameter_curves(
 			brep1->m_F[face_i1].SurfaceOf(),
 			brep2->m_F[face_i2].SurfaceOf(), subcurve_on1,
 			subcurve_on2, *subcurve_3d, repair_tolerance,
@@ -6074,7 +6127,7 @@ get_subcurves_inside_faces(
 	    delete subcurve_3d;
 	    delete subcurve_on1;
 	    delete subcurve_on2;
-	    continue;
+	    unresolved_ssi_interval();
 	}
 	repair_open_ssi_endpoints_to_face_boundaries(first_surface,
 	    second_surface, face1_loops, face2_loops, subcurve_3d,
@@ -6100,9 +6153,10 @@ get_subcurves_inside_faces(
 		first_reverse_error, second_direct_error, second_reverse_error);
 	}
 
-	subcurves_3d.Append(subcurve_3d);
-	subcurves_on1.Append(subcurve_on1);
-	subcurves_on2.Append(subcurve_on2);
+	append_shared_ssi(cuts, face_i1, peer,
+	    std::unique_ptr<ON_Curve>(subcurve_3d),
+	    std::unique_ptr<ON_Curve>(subcurve_on1),
+	    std::unique_ptr<ON_Curve>(subcurve_on2));
     }
     return;
 }
@@ -6125,22 +6179,6 @@ bbox_diagonal_length(ON_Curve *curve)
 
 
 static const int FACE_SOURCE_TAG_OFFSET = 1;
-
-
-static bool
-is_full_closed_ssi_event(
-    const ON_SSX_EVENT &event,
-    bool curve_covers_face1,
-    bool curve_covers_face2)
-{
-    if (event.m_curve3d == NULL || event.m_curveA == NULL ||
-	event.m_curveB == NULL || !event.m_curve3d->IsClosed() ||
-	bbox_diagonal_length(event.m_curve3d) <= ON_ZERO_TOLERANCE)
-    {
-	return false;
-    }
-    return curve_covers_face1 && curve_covers_face2;
-}
 
 
 static bool
@@ -10136,8 +10174,8 @@ public:
 	ON_2dPoint p,
 	CurvePoint::Location l,
 	const BooleanLoopTolerance &loop_tolerance)
-	: source_loop(loop), loop_index(li), curve_t(t), pt(p), location(l),
-	  tolerance(loop_tolerance), node_id(UNSET_NODE)
+	: source_loop(loop), loop_index(li), curve_t(t), pt(p),
+	  tolerance(loop_tolerance), node_id(UNSET_NODE), location(l)
     {
     }
 
@@ -10863,7 +10901,7 @@ arrangement_segment_coincidence_orientation(const CurveSegment &first,
 
 class BooleanArrangement {
 public:
-    static const size_t UNSET_EDGE = std::numeric_limits<size_t>::max();
+    static constexpr size_t UNSET_EDGE = std::numeric_limits<size_t>::max();
 
     struct Edge {
 	enum SelectionBasis {
@@ -12168,19 +12206,6 @@ overlap_spans_curve_domain(
 
 
 static bool
-overlap_spans_curve_domain(
-    double first_parameter,
-    double second_parameter,
-    ON_Interval domain)
-{
-    const double parameter_tolerance = ON_ZERO_TOLERANCE * std::max(1.0,
-	fabs(domain.Length()));
-    return overlap_spans_curve_domain(first_parameter, second_parameter,
-	domain, parameter_tolerance);
-}
-
-
-static bool
 overlap_event_covers_curve_domains(const ON_X_EVENT &event,
 				   const ON_Curve *first_curve,
 				   const ON_Curve *second_curve,
@@ -12197,211 +12222,6 @@ overlap_event_covers_curve_domains(const ON_X_EVENT &event,
 	first_curve->Domain(), first_parameter_tolerance) &&
 	overlap_spans_curve_domain(event.m_b[0], event.m_b[1],
 	second_curve->Domain(), second_parameter_tolerance);
-}
-
-
-static bool
-segments_are_reverse_equivalent(const CurveSegment &first,
-				const CurveSegment &second)
-{
-    std::unique_ptr<ON_Curve> first_curve;
-    std::unique_ptr<ON_Curve> second_curve;
-    try {
-	first_curve.reset(first.Curve());
-	second_curve.reset(second.Curve());
-    } catch (InvalidInterval &) {
-	return false;
-    }
-
-    if (!first_curve || !second_curve) {
-	return false;
-    }
-    if (ON_CurvesAreEquivalent(first_curve.get(), second_curve.get(),
-	first.tolerance.point, true))
-    {
-	return true;
-    }
-
-    ON_SimpleArray<ON_X_EVENT> events;
-    intersect_boolean_curves(first_curve.get(), second_curve.get(), events,
-	first.tolerance.point);
-    return events.Count() == 1 && overlap_event_covers_curve_domains(events[0],
-	first_curve.get(), second_curve.get(),
-	first.tolerance.curve_parameter,
-	second.tolerance.curve_parameter);
-}
-
-
-void
-set_append_segment(
-    std::multiset<CurveSegment> &out,
-    const CurveSegment &seg)
-{
-    std::multiset<CurveSegment>::iterator i;
-    for (i = out.begin(); i != out.end(); ++i) {
-	if (i->from.HasSameTopologyNode(seg.to) &&
-	    i->to.HasSameTopologyNode(seg.from))
-	{
-	    if (segments_are_reverse_equivalent(*i, seg)) {
-		out.erase(i);
-		return;
-	    }
-	}
-    }
-    out.insert(seg);
-}
-
-
-void
-set_append_segments_at_location(
-    std::multiset<CurveSegment> &out,
-    std::multiset<CurveSegment> &in,
-    CurveSegment::Location location,
-    bool reversed_segs_cancel)
-{
-    std::multiset<CurveSegment>::iterator i;
-    if (reversed_segs_cancel) {
-	for (i = in.begin(); i != in.end(); ++i) {
-	    if (i->location == location) {
-		set_append_segment(out, *i);
-	    }
-	}
-    } else {
-	for (i = in.begin(); i != in.end(); ++i) {
-	    if (i->location == location) {
-		out.insert(*i);
-	    }
-	}
-    }
-}
-
-
-std::multiset<CurveSegment>
-find_similar_segments(
-    std::multiset<CurveSegment> &set,
-    const CurveSegment &seg)
-{
-    std::multiset<CurveSegment> out;
-
-    const bool have_node_identity = seg.from.node_id != CurvePoint::UNSET_NODE &&
-	seg.to.node_id != CurvePoint::UNSET_NODE;
-
-    std::multiset<CurveSegment>::iterator i;
-    for (i = set.begin(); i != set.end(); ++i) {
-	const bool matching_nodes = have_node_identity &&
-	    i->from.node_id != CurvePoint::UNSET_NODE &&
-	    i->to.node_id != CurvePoint::UNSET_NODE &&
-	    ((i->from.node_id == seg.from.node_id &&
-	      i->to.node_id == seg.to.node_id) ||
-	     (i->from.node_id == seg.to.node_id &&
-	      i->to.node_id == seg.from.node_id));
-	const bool matching_geometry = !have_node_identity &&
-	    (((i->from == seg.from) && (i->to == seg.to)) ||
-	     ((i->from == seg.to) && (i->to == seg.from)));
-	if (matching_nodes || matching_geometry)
-	{
-	    out.insert(*i);
-	}
-    }
-    return out;
-}
-
-
-static std::multiset<CurveSegment>
-get_op_segments(
-    std::multiset<CurveSegment> &curve1_segments,
-    std::multiset<CurveSegment> &curve2_segments,
-    op_type op)
-{
-    std::multiset<CurveSegment> out;
-
-    std::multiset<CurveSegment> c1_boundary_segs;
-    set_append_segments_at_location(c1_boundary_segs, curve1_segments,
-				    CurveSegment::BOUNDARY, false);
-
-    std::multiset<CurveSegment> c2_boundary_segs;
-    set_append_segments_at_location(c2_boundary_segs, curve2_segments,
-				    CurveSegment::BOUNDARY, false);
-
-    if (op == BOOLEAN_INTERSECT) {
-	set_append_segments_at_location(out, curve1_segments,
-					CurveSegment::INSIDE, true);
-
-	set_append_segments_at_location(out, curve2_segments,
-					CurveSegment::INSIDE, true);
-
-	std::multiset<CurveSegment>::iterator i;
-	for (i = c1_boundary_segs.begin(); i != c1_boundary_segs.end(); ++i) {
-	    std::multiset<CurveSegment> curve1_matches =
-		find_similar_segments(c1_boundary_segs, *i);
-
-	    std::multiset<CurveSegment> curve2_matches =
-		find_similar_segments(c2_boundary_segs, *i);
-
-	    if (curve1_matches.size() != 1 || curve2_matches.size() != 1) {
-		continue;
-	    }
-	    if (curve1_matches.begin()->from == curve2_matches.begin()->from) {
-		out.insert(*i);
-	    }
-	}
-    } else if (op == BOOLEAN_DIFF) {
-	set_append_segments_at_location(out, curve1_segments,
-					CurveSegment::OUTSIDE, true);
-
-	set_append_segments_at_location(out, curve2_segments,
-					CurveSegment::INSIDE, true);
-
-	std::multiset<CurveSegment>::iterator i;
-	for (i = c1_boundary_segs.begin(); i != c1_boundary_segs.end(); ++i) {
-	    std::multiset<CurveSegment> curve1_matches =
-		find_similar_segments(c1_boundary_segs, *i);
-
-	    std::multiset<CurveSegment> curve2_matches =
-		find_similar_segments(c2_boundary_segs, *i);
-
-	    if (curve1_matches.size() > 1) {
-		continue;
-	    }
-	    if (curve1_matches.begin()->from == curve2_matches.begin()->from ||
-		curve2_matches.size() > 1)
-	    {
-		out.insert(*i);
-	    }
-	}
-    } else if (op == BOOLEAN_UNION) {
-	set_append_segments_at_location(out, curve1_segments,
-					CurveSegment::OUTSIDE, true);
-
-	set_append_segments_at_location(out, curve2_segments,
-					CurveSegment::OUTSIDE, true);
-
-	std::multiset<CurveSegment>::iterator i;
-	for (i = c1_boundary_segs.begin(); i != c1_boundary_segs.end(); ++i) {
-	    std::multiset<CurveSegment> curve1_matches =
-		find_similar_segments(c1_boundary_segs, *i);
-
-	    std::multiset<CurveSegment> curve2_matches =
-		find_similar_segments(c2_boundary_segs, *i);
-
-	    if (curve1_matches.size() > 1 && curve2_matches.size() > 1) {
-		continue;
-	    }
-
-	    std::multiset<CurveSegment>::iterator a, b;
-	    for (a = curve1_matches.begin(); a != curve1_matches.end(); ++a) {
-
-		b = curve2_matches.begin();
-		for (; b != curve2_matches.end(); ++b) {
-		    if (a->from == b->from) {
-			out.insert(*i);
-		    }
-		}
-	    }
-	}
-    }
-
-    return out;
 }
 
 
@@ -12577,24 +12397,6 @@ arrangement_segment_transition(
 	return true;
     }
     return false;
-}
-
-
-static void
-append_owned_arrangement_segment(std::multiset<CurveSegment> &selected,
-    const CurveSegment &candidate)
-{
-    for (std::multiset<CurveSegment>::const_iterator segment =
-	 selected.begin(); segment != selected.end(); ++segment)
-    {
-	if (segment->from.HasSameTopologyNode(candidate.from) &&
-	    segment->to.HasSameTopologyNode(candidate.to) &&
-	    segments_are_reverse_equivalent(*segment, candidate))
-	{
-	    return;
-	}
-    }
-    selected.insert(candidate);
 }
 
 
@@ -14375,153 +14177,6 @@ free_constructed_boolean_loops(
 	free_constructed_boolean_loop(*loop);
     }
     loops.clear();
-}
-
-
-static bool
-arrangement_segment_follows(const CurveSegment &previous,
-    const CurveSegment &candidate)
-{
-    if (previous.from.source_loop != candidate.from.source_loop ||
-	previous.orig_loop.Count() <= 0)
-    {
-	return false;
-    }
-
-    int expected_curve = previous.to.loop_index;
-    const ON_Interval domain = previous.orig_loop[expected_curve]->Domain();
-    if (!previous.reversed && ON_NearZero(previous.to.curve_t - domain.Max(),
-	previous.tolerance.curve_parameter))
-    {
-	expected_curve = (expected_curve + 1) % previous.orig_loop.Count();
-    } else if (previous.reversed && ON_NearZero(
-	previous.to.curve_t - domain.Min(), previous.tolerance.curve_parameter))
-    {
-	expected_curve = (expected_curve + previous.orig_loop.Count() - 1) %
-	    previous.orig_loop.Count();
-    }
-
-    return candidate.from.loop_index == expected_curve;
-}
-
-
-static std::multiset<CurveSegment>::iterator
-arrangement_successor(const CurveSegment &previous,
-    std::multiset<CurveSegment> &segments)
-{
-    std::multiset<CurveSegment>::iterator candidate = segments.end();
-    std::multiset<CurveSegment>::iterator continuation = segments.end();
-    for (std::multiset<CurveSegment>::iterator segment = segments.begin();
-	 segment != segments.end(); ++segment)
-    {
-	if (!segment->from.HasSameTopologyNode(previous.to)) {
-	    continue;
-	}
-	if (candidate != segments.end()) {
-	    candidate = segments.end();
-	}
-	else {
-	    candidate = segment;
-	}
-	if (arrangement_segment_follows(previous, *segment)) {
-	    if (continuation != segments.end()) {
-		return segments.end();
-	    }
-	    continuation = segment;
-	}
-    }
-    return continuation != segments.end() ? continuation : candidate;
-}
-
-
-static bool
-construct_loops_from_segments(
-    std::multiset<CurveSegment> &segments,
-    std::list<ON_SimpleArray<ON_Curve *> > &out)
-{
-    while (!segments.empty()) {
-	std::vector<std::multiset<CurveSegment>::iterator> loop_segs;
-	std::vector<CurvePoint> visited_points;
-
-	std::multiset<CurveSegment>::iterator curr_seg, prev_seg;
-	curr_seg = segments.begin();
-
-	loop_segs.push_back(curr_seg);
-	visited_points.push_back(curr_seg->from);
-	visited_points.push_back(curr_seg->to);
-
-	bool closed_curve = curr_seg->from.HasSameTopologyNode(curr_seg->to);
-	while (!closed_curve) {
-	    // look for a segment that connects to the previous
-	    prev_seg = curr_seg;
-	    curr_seg = arrangement_successor(*prev_seg, segments);
-
-	    if (curr_seg == segments.end()) {
-		// no segment connects to the prev one
-		break;
-	    } else {
-		// Extend our loop with the joining segment.
-		// If we've visited its endpoint before, then the loop
-		// is now closed.
-		loop_segs.push_back(curr_seg);
-		visited_points.push_back(curr_seg->to);
-		closed_curve = false;
-		for (std::vector<CurvePoint>::const_iterator point =
-		     visited_points.begin(); point != visited_points.end() - 1;
-		     ++point)
-		{
-		    if (point->HasSameTopologyNode(curr_seg->to)) {
-			closed_curve = true;
-			break;
-		    }
-		}
-	    }
-	}
-
-	if (closed_curve) {
-	    // find the segment the closing segment connected to (it
-	    // may not be the first segment)
-	    size_t i;
-	    for (i = 0; i < loop_segs.size(); ++i) {
-		if (loop_segs[i]->from.HasSameTopologyNode(
-			loop_segs.back()->to))
-		{
-		    break;
-		}
-	    }
-	    if (i == loop_segs.size()) {
-		free_constructed_boolean_loops(out);
-		return false;
-	    }
-	    // Form a curve from the closed chain of segments.
-	    // Remove the used segments from the available set.
-	    ON_SimpleArray<ON_Curve *> loop;
-	    for (; i < loop_segs.size(); ++i) {
-		try {
-		    ON_Curve *curve = loop_segs[i]->Curve();
-		    if (curve == NULL) {
-			free_constructed_boolean_loop(loop);
-			free_constructed_boolean_loops(out);
-			return false;
-		    }
-		    loop.Append(curve);
-		} catch (InvalidInterval &e) {
-		    bu_log("%s", e.what());
-		    free_constructed_boolean_loop(loop);
-		    free_constructed_boolean_loops(out);
-		    return false;
-		}
-		segments.erase(loop_segs[i]);
-	    }
-	    out.push_back(loop);
-	} else {
-	    free_constructed_boolean_loops(out);
-	    return false;
-	}
-	loop_segs.clear();
-	visited_points.clear();
-    }
-    return true;
 }
 
 
@@ -17716,8 +17371,8 @@ brep_loops_have_matching_boundaries(
     const ON_BrepLoop &second_loop)
 {
     if (first_loop.m_type != second_loop.m_type ||
-	first_loop.m_type != ON_BrepLoop::outer &&
-	first_loop.m_type != ON_BrepLoop::inner ||
+	(first_loop.m_type != ON_BrepLoop::outer &&
+	 first_loop.m_type != ON_BrepLoop::inner) ||
 	first_loop.TrimCount() != second_loop.TrimCount())
     {
 	return false;
@@ -18043,72 +17698,6 @@ pushup_boolean_curve(const ON_Surface *surface, const ON_Curve &curve)
 	}
     }
     return NULL;
-}
-
-
-static bool
-append_shared_open_ssi_curve(
-    ON_ClassArray<SharedSSICurve> &shared_curves,
-    int first_source_face,
-    int second_source_face,
-    const ON_BrepFace &first_face,
-    const ON_BrepFace &second_face,
-    const ON_Curve &model_subcurve,
-    const ON_Curve &first_subcurve,
-    const ON_Curve &second_subcurve)
-{
-    if (first_source_face < 0 || second_source_face < 0 ||
-	first_source_face == second_source_face)
-    {
-	bu_log("Unable to record shared open SSI for invalid faces %d/%d.\n",
-	    first_source_face, second_source_face);
-	return false;
-    }
-
-    const ON_Surface *first_surface = first_face.SurfaceOf();
-    const ON_Surface *second_surface = second_face.SurfaceOf();
-    if (first_surface == NULL || second_surface == NULL) {
-	bu_log("Unable to record shared open SSI faces %d/%d: missing "
-	    "surface.\n", first_source_face, second_source_face);
-	return false;
-    }
-
-    std::unique_ptr<ON_Curve> model_curve(model_subcurve.Duplicate());
-    if (!model_curve || model_curve->Dimension() != 3 ||
-	model_curve->IsClosed() || !model_curve->Domain().IsIncreasing() ||
-	!model_curve->IsValid())
-    {
-	bu_log("Unable to record shared open SSI faces %d/%d: invalid model "
-	    "subcurve.\n", first_source_face, second_source_face);
-	return false;
-    }
-
-    std::unique_ptr<ON_Curve> first_parameter_curve(
-	boolean_surface_parameter_curve(first_subcurve));
-    std::unique_ptr<ON_Curve> second_parameter_curve(
-	boolean_surface_parameter_curve(second_subcurve));
-    if (!first_parameter_curve || !second_parameter_curve) {
-	bu_log("Unable to record shared open SSI faces %d/%d: invalid "
-	    "parameter curve.\n", first_source_face, second_source_face);
-	return false;
-    }
-
-    shared_curves.Append(SharedSSICurve(first_source_face,
-	second_source_face, model_curve.release(),
-	first_parameter_curve.release(), second_parameter_curve.release()));
-    const SharedSSICurve &recorded = *shared_curves.Last();
-    const ON_3dPoint first_start = recorded.m_parameter_curve[0]->PointAtStart();
-    const ON_3dPoint first_end = recorded.m_parameter_curve[0]->PointAtEnd();
-    const ON_3dPoint second_start = recorded.m_parameter_curve[1]->PointAtStart();
-    const ON_3dPoint second_end = recorded.m_parameter_curve[1]->PointAtEnd();
-    if (DEBUG_BREP_BOOLEAN) {
-	bu_log("Recorded shared open SSI %d for faces %d/%d, UV0 %.17g "
-		"%.17g -> %.17g %.17g, UV1 %.17g %.17g -> %.17g %.17g.\n",
-		shared_curves.Count() - 1, first_source_face, second_source_face,
-		first_start.x, first_start.y, first_end.x, first_end.y,
-		second_start.x, second_start.y, second_end.x, second_end.y);
-    }
-    return true;
 }
 
 
@@ -20898,7 +20487,7 @@ boolean_interior_loop_polygon(
 	return false;
     }
     maximum_error = std::max(maximum_error, closure_gap);
-    if (closure_gap == 0.0) {
+    if (ZERO(closure_gap)) {
 	polygon.pop_back();
     }
 
@@ -22281,7 +21870,7 @@ ssi_event_triplet_lift_error(
 
 
 static std::vector<bool>
-duplicate_closed_ssi_events(
+redundant_ssi_events(
     const ON_ClassArray<ON_SSX_EVENT> &events,
     const ON_Surface *first_surface,
     const ON_Surface *second_surface)
@@ -22345,6 +21934,28 @@ duplicate_closed_ssi_events(
 		break;
 	    }
 	    duplicate[second_index] = true;
+	}
+    }
+    for (int i = 0; i < events.Count(); ++i) {
+	const ON_SSX_EVENT &sample = events[i];
+	if (duplicate[i] || !is_boolean_ssi_curve_event(sample) ||
+	    !ON_PolylineCurve::Cast(sample.m_curve3d))
+	    continue;
+	for (int j = 0; j < events.Count(); ++j) {
+	    const ON_SSX_EVENT &other = events[j];
+	    if (i == j || duplicate[j] || other.m_type != sample.m_type ||
+		!other.m_curve3d || ON_PolylineCurve::Cast(other.m_curve3d))
+		continue;
+	    if ((ssi_samples_on_isocurve(sample.m_curveA, sample.m_curve3d,
+		    other.m_curveA, first_surface) ||
+		ssi_samples_on_isocurve(sample.m_curveB, sample.m_curve3d,
+		    other.m_curveB, second_surface)) &&
+		ssi_event_triplet_lift_error(other, first_surface, second_surface)
+		    <= INTERSECTION_TOL)
+	    {
+		duplicate[i] = true;
+		break;
+	    }
 	}
     }
     return duplicate;
@@ -22514,13 +22125,13 @@ append_exact_sphere_sphere_ssi_event(
 		    parameter_curve->m_pline[point_index - 1][direction];
 		const double second =
 		    parameter_curve->m_pline[point_index][direction];
-		const double first_parameter =
+		const double segment_start =
 		    parameter_curve->m_t[point_index - 1];
-		const double second_parameter = parameter_curve->m_t[point_index];
+		const double segment_end = parameter_curve->m_t[point_index];
 		if (!std::isfinite(first) || !std::isfinite(second) ||
-		    !std::isfinite(first_parameter) ||
-		    !std::isfinite(second_parameter) ||
-		    !(second_parameter > first_parameter))
+		    !std::isfinite(segment_start) ||
+		    !std::isfinite(segment_end) ||
+		    !(segment_end > segment_start))
 		{
 		    return false;
 		}
@@ -22554,7 +22165,7 @@ append_exact_sphere_sphere_ssi_event(
 		    if (fraction < 0.0 || fraction > 1.0)
 			continue;
 		    const double parameter = (1.0 - fraction) *
-			first_parameter + fraction * second_parameter;
+			segment_start + fraction * segment_end;
 		    if (parameter > model_domain.Min() +
 			    model_parameter_tolerance &&
 			parameter < model_domain.Max() -
@@ -22683,7 +22294,7 @@ append_exact_sphere_sphere_ssi_event(
 }
 
 
-static ON_ClassArray<ON_ClassArray<SSICurve> >
+static void
 get_face_intersection_curves(
     ON_SimpleArray<Subsurface *> &surf_tree1,
     ON_SimpleArray<Subsurface *> &surf_tree2,
@@ -22697,20 +22308,12 @@ get_face_intersection_curves(
     ON_ClassArray<SharedSSICurve> &shared_curves,
     ON_ClassArray<CoplanarFacePair> &coplanar_pairs)
 {
-    std::vector<Subsurface *> st1, st2;
-    ON_ClassArray<ON_ClassArray<SSICurve> > curves_array;
-    int face_count1 = brep1->m_F.Count();
-    int face_count2 = brep2->m_F.Count();
-    int surf_count1 = brep1->m_S.Count();
-    int surf_count2 = brep2->m_S.Count();
-
-    // We're not well set up currently to handle a situation where
-    // one of the breps has no faces - don't try.  Also make sure
-    // we don't have too many faces.
-    if (!face_count1 || !face_count2 || ((face_count1 + face_count2) < 0))
-	return curves_array;
-    if (!surf_count1 || !surf_count2 || ((surf_count1 + surf_count2) < 0))
-	return curves_array;
+    const int face_count1 = brep1->m_F.Count();
+    const int face_count2 = brep2->m_F.Count();
+    const int surf_count1 = brep1->m_S.Count();
+    const int surf_count2 = brep2->m_S.Count();
+    if (!surf_count1 || !surf_count2)
+	throw GeometryGenerationError("Boolean operand has no surfaces.\n");
 
     std::vector<ON_BoundingBox> brep1_component_bboxes;
     std::vector<ON_BoundingBox> brep2_component_bboxes;
@@ -22809,23 +22412,15 @@ get_face_intersection_curves(
 	}
     }
 
-    for (int i = 0; i < surf_count1; i++) {
-	Subsurface *ss = new Subsurface(brep1->m_S[i]->Duplicate());
-	st1.push_back(ss);
-    }
-    for (int i = 0; i < surf_count2; i++) {
-	Subsurface *ss = new Subsurface(brep2->m_S[i]->Duplicate());
-	st2.push_back(ss);
-    }
-
-    curves_array.SetCapacity(face_count1 + face_count2);
-
-    curves_array.SetCount(curves_array.Capacity());
+    for (int i = 0; i < surf_count1; ++i)
+	surf_tree1.Append(new Subsurface(brep1->m_S[i]->Duplicate()));
+    for (int i = 0; i < surf_count2; ++i)
+	surf_tree2.Append(new Subsurface(brep2->m_S[i]->Duplicate()));
 
     // calculate intersection curves
     for (int i = 0; i < face_count1; i++) {
 
-	if ((int)st1.size() < brep1->m_F[i].m_si + 1)
+	if (surf_tree1.Count() < brep1->m_F[i].m_si + 1)
 	    continue;
 
 	for (int j = 0; j < face_count2; j++) {
@@ -22873,7 +22468,7 @@ get_face_intersection_curves(
 		if (same_surface) {
 		    continue;
 		}
-		if ((int)st2.size() < brep2->m_F[j].m_si + 1)
+		if (surf_tree2.Count() < brep2->m_F[j].m_si + 1)
 		    continue;
 
 		// Possible enhancement: Some faces may share the same surface.
@@ -22893,42 +22488,32 @@ get_face_intersection_curves(
 				   NULL,
 				   NULL,
 				   NULL,
-				   st1[brep1->m_F[i].m_si],
-				   st2[brep2->m_F[j].m_si]);
+				   surf_tree1[brep1->m_F[i].m_si],
+				   surf_tree2[brep2->m_F[j].m_si]);
 		}
-	if (results == BREP_SSI_BUDGET_EXCEEDED) {
-	    record_boolean_failure(
-		BREP_BOOLEAN_FAILURE_STAGE_SURFACE_INTERSECTION,
-		BREP_BOOLEAN_FAILURE_REASON_WORK_BUDGET, i,
-		face_count1 + j, -1, -1, INTERSECTION_TOL);
-	    const ON_ClassId *first_class = surf1->ClassId();
-	    const ON_ClassId *second_class = surf2->ClassId();
-	    const ON_BoundingBox first_face_bounds =
-		brep1->m_F[i].BoundingBox();
-	    const ON_BoundingBox second_face_bounds =
-		brep2->m_F[j].BoundingBox();
-	    bu_log("Boolean surface intersection work limit exceeded for "
-		"faces %d/%d (%s/%s); bounds "
-		"{%g %g %g}-{%g %g %g} / {%g %g %g}-{%g %g %g}.\n",
-		i, face_count1 + j,
-		first_class ? first_class->ClassName() : "unknown",
-		second_class ? second_class->ClassName() : "unknown",
-		first_face_bounds.m_min.x, first_face_bounds.m_min.y,
-		first_face_bounds.m_min.z, first_face_bounds.m_max.x,
-		first_face_bounds.m_max.y, first_face_bounds.m_max.z,
-		second_face_bounds.m_min.x, second_face_bounds.m_min.y,
-		second_face_bounds.m_min.z, second_face_bounds.m_max.x,
-		second_face_bounds.m_max.y, second_face_bounds.m_max.z);
-	    for (size_t surface_index = 0;
-			 surface_index < st1.size(); ++surface_index)
-		    {
-			delete st1[surface_index];
-		    }
-		    for (size_t surface_index = 0;
-			 surface_index < st2.size(); ++surface_index)
-		    {
-			delete st2[surface_index];
-		    }
+		if (results == BREP_SSI_BUDGET_EXCEEDED) {
+		    record_boolean_failure(
+			BREP_BOOLEAN_FAILURE_STAGE_SURFACE_INTERSECTION,
+			BREP_BOOLEAN_FAILURE_REASON_WORK_BUDGET, i,
+			face_count1 + j, -1, -1, INTERSECTION_TOL);
+		    const ON_ClassId *first_class = surf1->ClassId();
+		    const ON_ClassId *second_class = surf2->ClassId();
+		    const ON_BoundingBox first_face_bounds =
+			brep1->m_F[i].BoundingBox();
+		    const ON_BoundingBox second_face_bounds =
+			brep2->m_F[j].BoundingBox();
+		    bu_log("Boolean surface intersection work limit exceeded for "
+			"faces %d/%d (%s/%s); bounds "
+			"{%g %g %g}-{%g %g %g} / {%g %g %g}-{%g %g %g}.\n",
+			i, face_count1 + j,
+			first_class ? first_class->ClassName() : "unknown",
+			second_class ? second_class->ClassName() : "unknown",
+			first_face_bounds.m_min.x, first_face_bounds.m_min.y,
+			first_face_bounds.m_min.z, first_face_bounds.m_max.x,
+			first_face_bounds.m_max.y, first_face_bounds.m_max.z,
+			second_face_bounds.m_min.x, second_face_bounds.m_min.y,
+			second_face_bounds.m_min.z, second_face_bounds.m_max.x,
+			second_face_bounds.m_max.y, second_face_bounds.m_max.z);
 		    throw BooleanBudgetExceeded(
 			"Surface intersection work limit exceeded.\n");
 		}
@@ -22936,8 +22521,8 @@ get_face_intersection_curves(
 		    continue;
 		}
 		record_boolean_intersection_events(static_cast<size_t>(results));
-		const std::vector<bool> duplicate_closed_events =
-		    duplicate_closed_ssi_events(events, surf1, surf2);
+		const std::vector<bool> redundant_events =
+		    redundant_ssi_events(events, surf1, surf2);
 		classification.m_nonpreservable_faces.insert(i);
 		classification.m_nonpreservable_faces.insert(face_count1 + j);
 
@@ -22945,77 +22530,16 @@ get_face_intersection_curves(
 		//dplot->WriteLog();
 
 		for (int k = 0; k < events.Count(); k++) {
-		    if (duplicate_closed_events[k]) {
+		    if (redundant_events[k]) {
 			if (DEBUG_BREP_BOOLEAN) {
-			    bu_log("Discarded duplicate closed SSI event %d for "
+			    bu_log("Discarded redundant SSI event %d for "
 				"faces %d/%d.\n", k, i, face_count1 + j);
 			}
 			continue;
 		    }
-		    if (is_boolean_ssi_curve_event(events[k]))
-		    {
-			ON_SimpleArray<ON_Curve *> subcurves_3d, subcurves_on1;
-			ON_SimpleArray<ON_Curve *> subcurves_on2;
-
-			bool curve_covers_face1 = false;
-			bool curve_covers_face2 = false;
-			get_subcurves_inside_faces(subcurves_3d, subcurves_on1,
-					   subcurves_on2, brep1, brep2, i, j, &events[k],
-					   curve_covers_face1, curve_covers_face2);
-			if (DEBUG_BREP_BOOLEAN) {
-			    bu_log("Boolean SSI faces %d/%d event %d type %d closed %d "
-				"coverage %d/%d subcurves %d/%d/%d.\n", i,
-				face_count1 + j, k, events[k].m_type,
-				events[k].m_curve3d != NULL &&
-				events[k].m_curve3d->IsClosed(), curve_covers_face1,
-				curve_covers_face2, subcurves_3d.Count(),
-				subcurves_on1.Count(),
-				subcurves_on2.Count());
-			}
-			const bool full_closed_event = is_full_closed_ssi_event(
-			    events[k], curve_covers_face1, curve_covers_face2) &&
-			    subcurves_3d.Count() == 1 && subcurves_on1.Count() == 1 &&
-			    subcurves_on2.Count() == 1 && subcurves_3d[0] != NULL &&
-			    subcurves_3d[0]->IsClosed() &&
-			    subcurves_on1[0] != NULL && subcurves_on2[0] != NULL;
-			if (full_closed_event) {
-			    shared_curves.Append(SharedSSICurve(i, face_count1 + j,
-					subcurves_3d[0]->Duplicate(),
-					boolean_surface_parameter_curve(*subcurves_on1[0]),
-					boolean_surface_parameter_curve(*subcurves_on2[0])));
-			} else if (subcurves_3d.Count() == subcurves_on1.Count() &&
-			    subcurves_on1.Count() == subcurves_on2.Count()) {
-                // Each pair was clipped from the same 3D SSI interval.
-                for (int subcurve_index = 0;
-                     subcurve_index < subcurves_on1.Count();
-                     ++subcurve_index)
-                {
-                    if (subcurves_on1[subcurve_index] == NULL ||
-                        subcurves_on2[subcurve_index] == NULL)
-                    {
-                        continue;
-                    }
-				    append_shared_open_ssi_curve(shared_curves, i,
-					face_count1 + j, brep1->m_F[i], brep2->m_F[j],
-					*subcurves_3d[subcurve_index],
-					*subcurves_on1[subcurve_index],
-                        *subcurves_on2[subcurve_index]);
-                }
-            }
-
-			for (int l = 0; l < subcurves_on1.Count(); ++l) {
-			    SSICurve &curve = curves_array[i].AppendNew();
-			    curve.Reset(subcurves_on1[l]);
-			    curve.SetProvenance(i, face_count1 + j);
-			}
-			for (int l = 0; l < subcurves_on2.Count(); ++l) {
-			    SSICurve &curve = curves_array[face_count1 + j].AppendNew();
-			    curve.Reset(subcurves_on2[l]);
-			    curve.SetProvenance(face_count1 + j, i);
-			}
-			for (int l = 0; l < subcurves_3d.Count(); ++l) {
-			    delete subcurves_3d[l];
-			}
+		    if (is_boolean_ssi_curve_event(events[k])) {
+			get_subcurves_inside_faces(shared_curves, brep1, brep2,
+			    i, j, &events[k]);
 		    }
 		}
 
@@ -23029,20 +22553,9 @@ get_face_intersection_curves(
 			}
 		    }
 		}
-
 	    }
 	}
     }
-
-    for (size_t i = 0; i < st1.size(); i++) {
-	surf_tree1.Append(st1[i]);
-    }
-
-    for (size_t i = 0; i < st2.size(); i++) {
-	surf_tree2.Append(st2[i]);
-    }
-
-    return curves_array;
 }
 
 
@@ -23059,10 +22572,9 @@ static ON_SimpleArray<ON_Curve *>get_face_trim_loop(const ON_Brep *brep, int fac
 }
 
 
-static ON_SimpleArray<TrimmedFace *>
-get_trimmed_faces(const ON_Brep *brep)
+static void
+append_trimmed_faces(const ON_Brep *brep, ON_SimpleArray<TrimmedFace *> &faces)
 {
-    std::vector<TrimmedFace *> trimmed_faces;
     int face_count = brep->m_F.Count();
     for (int i = 0; i < face_count; i++) {
 	const ON_BrepFace &face = brep->m_F[i];
@@ -23071,7 +22583,7 @@ get_trimmed_faces(const ON_Brep *brep)
 	    continue;
 	}
 
-	TrimmedFace *trimmed_face = new TrimmedFace();
+	std::unique_ptr<TrimmedFace> trimmed_face(new TrimmedFace());
 	trimmed_face->m_face = &face;
 	ON_SimpleArray<ON_Curve *> index_loop = get_face_trim_loop(brep, loop_index[0]);
 	trimmed_face->m_outerloop = index_loop;
@@ -23079,13 +22591,9 @@ get_trimmed_faces(const ON_Brep *brep)
 	    index_loop = get_face_trim_loop(brep, loop_index[j]);
 	    trimmed_face->m_innerloop.push_back(index_loop);
 	}
-	trimmed_faces.push_back(trimmed_face);
+	faces.Append(trimmed_face.get());
+	trimmed_face.release();
     }
-    ON_SimpleArray<TrimmedFace *> tf;
-    for (size_t i = 0; i < trimmed_faces.size(); i++) {
-	tf.Append(trimmed_faces[i]);
-    }
-    return tf;
 }
 
 
@@ -25272,8 +24780,9 @@ report_boolean_manifold_shadow(
 }
 
 
-static ON_ClassArray<ON_SimpleArray<TrimmedFace *> >
+static void
 get_evaluated_faces(
+    ON_ClassArray<ON_SimpleArray<TrimmedFace *> > &trimmed_faces,
     const ON_Brep *brep1,
     const ON_Brep *brep2,
     const ON_BoundingBox &brep1_bbox,
@@ -25282,20 +24791,26 @@ get_evaluated_faces(
     ON_ClassArray<SharedSSICurve> &shared_curves,
     std::vector<BooleanPreservedComponent> &preserved_components)
 {
-    ON_SimpleArray<Subsurface *> surf_tree1, surf_tree2;
+    struct SurfaceTrees {
+	ON_SimpleArray<Subsurface *> trees[2];
+	~SurfaceTrees()
+	{
+	    for (auto &tree : trees) {
+		for (int i = 0; i < tree.Count(); ++i)
+		    delete tree[i];
+	    }
+	}
+    } surfaces;
+    auto &surf_tree1 = surfaces.trees[0];
+    auto &surf_tree2 = surfaces.trees[1];
 
     int face_count1 = brep1->m_F.Count();
     int face_count2 = brep2->m_F.Count();
 
-    // check for face counts high enough to cause overflow
-    if ((face_count1 + face_count2) < 0)
-	return ON_ClassArray<ON_SimpleArray<TrimmedFace *> > ();
-
     ON_ClassArray<CoplanarFacePair> coplanar_pairs;
     BooleanFaceClassification classification;
-    ON_ClassArray<ON_ClassArray<SSICurve> > curves_array;
     try {
-	curves_array = get_face_intersection_curves(surf_tree1, surf_tree2,
+	get_face_intersection_curves(surf_tree1, surf_tree2,
 	    brep1, brep2, brep1_bbox, brep2_bbox, operation,
 	    classification, preserved_components, shared_curves,
 	    coplanar_pairs);
@@ -25305,14 +24820,13 @@ get_evaluated_faces(
 	throw;
     }
 
-    ON_SimpleArray<TrimmedFace *> brep1_faces, brep2_faces;
-    brep1_faces = get_trimmed_faces(brep1);
-    brep2_faces = get_trimmed_faces(brep2);
-
-    ON_SimpleArray<TrimmedFace *> original_faces = brep1_faces;
-    for (int i = 0; i < brep2_faces.Count(); ++i) {
-	original_faces.Append(brep2_faces[i]);
-    }
+    struct OriginalFaces {
+	ON_SimpleArray<TrimmedFace *> faces;
+	~OriginalFaces() { clear_boolean_trimmed_faces(faces); }
+    } originals;
+    auto &original_faces = originals.faces;
+    append_trimmed_faces(brep1, original_faces);
+    append_trimmed_faces(brep2, original_faces);
 
     if (original_faces.Count() != face_count1 + face_count2) {
 	record_boolean_failure(BREP_BOOLEAN_FAILURE_STAGE_FACE_SPLITTING,
@@ -25322,21 +24836,21 @@ get_evaluated_faces(
     }
 
     remove_shared_face_boundary_ssi_curves(shared_curves, original_faces);
+    std::vector<ON_ClassArray<SSICurve> > curves_array(original_faces.Count());
+    for (int index = 0; index < shared_curves.Count(); ++index) {
+	const SharedSSICurve &cut = shared_curves[index];
+	for (int side = 0; side < 2; ++side) {
+	    const int source = cut.m_face_index[side];
+	    SSICurve &segment = curves_array[source].AppendNew();
+	    segment.Reset(cut.m_parameter_curve[side]->Duplicate());
+	    segment.SetProvenance(source, cut.m_face_index[1 - side]);
+	}
+    }
 
     ON_BoundingBox model_bounds = brep1_bbox;
     model_bounds.Union(brep2_bbox);
 
     // split the surfaces with the intersection curves
-    ON_ClassArray<ON_SimpleArray<TrimmedFace *> > trimmed_faces;
-    struct TrimmedFaceCleanup {
-	ON_ClassArray<ON_SimpleArray<TrimmedFace *> > &faces;
-	~TrimmedFaceCleanup()
-	{
-	    for (int face_index = 0; face_index < faces.Count(); ++face_index) {
-		clear_boolean_trimmed_faces(faces[face_index]);
-	    }
-	}
-    } trimmed_face_cleanup = {trimmed_faces};
     for (int i = 0; i < original_faces.Count(); i++) {
 	BooleanFailureFaceScope failure_face_scope(i);
 	TrimmedFace *first = original_faces[i];
@@ -25369,7 +24883,6 @@ get_evaluated_faces(
 	    throw;
 	}
 	trimmed_faces.Append(splitted);
-
     }
 
     if (DEBUG_BREP_BOOLEAN) {
@@ -25415,10 +24928,7 @@ get_evaluated_faces(
 	    BREP_BOOLEAN_FAILURE_REASON_FACE_CLASSIFICATION);
 	throw GeometryGenerationError("Unable to apply Boolean face classification.\n");
     }
-    for (int i = 0; i < original_faces.Count(); i++) {
-	delete original_faces[i];
-	original_faces[i] = NULL;
-    }
+    clear_boolean_trimmed_faces(original_faces);
 
     try {
 	categorize_trimmed_faces(trimmed_faces, brep1, brep2, brep1_bbox,
@@ -25455,15 +24965,7 @@ get_evaluated_faces(
     //dplot->SplitFaces(trimmed_faces);
     //dplot->WriteLog();
 
-    for (int i = 0; i < surf_tree1.Count(); i++) {
-	delete surf_tree1[i];
-    }
 
-    for (int i = 0; i < surf_tree2.Count(); i++) {
-	delete surf_tree2[i];
-    }
-
-    return trimmed_faces;
 }
 
 
@@ -26053,8 +25555,8 @@ prepare_reseamed_closed_trim_curve(
 
     const ON_Curve *trim_curve = trim.TrimCurveOf();
     const ON_Surface *surface = trim.SurfaceOf();
-    if (trim_curve == NULL || surface == NULL || seam_parameter ==
-	trim_curve->Domain().Min())
+    if (trim_curve == NULL || surface == NULL ||
+	EQUAL(seam_parameter, trim_curve->Domain().Min()))
     {
 	return trim_curve != NULL && surface != NULL;
     }
@@ -27158,7 +26660,7 @@ project_boolean_edge_to_source_edge(
 	edge.ProxyCurve(), source_edge.ProxyCurve(), tolerance,
 	underlying_reversed);
     if (exact_polyline_match && (!result_is_closed || source_edge.IsClosed())) {
-	const bool reversed = underlying_reversed != edge.ProxyCurveIsReversed() !=
+	const bool reversed = (underlying_reversed != edge.ProxyCurveIsReversed()) !=
 	    source_edge.ProxyCurveIsReversed();
 	projected_use.m_edge_index = edge_index;
 	projected_use.m_trim_index = edge.m_ti[0];
@@ -28946,7 +28448,6 @@ repair_boolean_source_edge_pair(
     const ON_BrepEdge &second_edge = brep->m_E[second_use.m_edge_index];
     bool second_reverses_first = false;
     bool curves_certified = false;
-    bool polyline_certified = false;
     const bool first_effective_reversal = first_trim.m_bRev3d !=
 	brep->m_F[first_face_index].m_bRev;
     const bool second_effective_reversal = second_trim.m_bRev3d !=
@@ -28967,11 +28468,10 @@ repair_boolean_source_edge_pair(
 	if (boolean_polyline_curves_are_coincident(first_edge.ProxyCurve(),
 		second_edge.ProxyCurve(), match_tolerance, underlying_reversed))
 	{
-	    second_reverses_first = underlying_reversed !=
-		first_edge.ProxyCurveIsReversed() !=
+	    second_reverses_first = (underlying_reversed !=
+		first_edge.ProxyCurveIsReversed()) !=
 		second_edge.ProxyCurveIsReversed();
 	    curves_certified = second_reverses_first == expected_reversal;
-	    polyline_certified = curves_certified;
 	}
 	if (!curves_certified && first_polyline != NULL &&
 	    second_polyline != NULL &&
@@ -29753,8 +29253,8 @@ repair_boolean_source_edge_full_partition(
     std::set<int> trim_indices;
     edge_indices.insert(single_use.m_edge_index);
     trim_indices.insert(single_use.m_trim_index);
-    double chain_direction = 0.0;
-    double chain_effective_direction = 0.0;
+    int chain_direction = 0;
+    int chain_effective_direction = 0;
     for (const BooleanSourceEdgeUse &use : chain_uses) {
 	if (!is_active_boolean_naked_edge(brep, use.m_edge_index) ||
 	    use.m_trim_index < 0 || use.m_trim_index >= brep->m_T.Count() ||
@@ -29782,15 +29282,15 @@ repair_boolean_source_edge_full_partition(
 	{
 	    return skipped("a chain source interval is degenerate");
 	}
-	const double direction = end > start ? 1.0 : -1.0;
-	const double effective_direction = brep->m_F[face_index].m_bRev ?
+	const int direction = end > start ? 1 : -1;
+	const int effective_direction = brep->m_F[face_index].m_bRev ?
 	    -direction : direction;
-	if (chain_direction == 0.0) {
+	if (chain_direction == 0) {
 	    chain_direction = direction;
 	} else if (direction != chain_direction) {
 	    return skipped("chain source intervals have inconsistent directions");
 	}
-	if (chain_effective_direction == 0.0) {
+	if (chain_effective_direction == 0) {
 	    chain_effective_direction = effective_direction;
 	} else if (effective_direction != chain_effective_direction) {
 	    return skipped("chain faces have inconsistent effective directions");
@@ -29845,8 +29345,8 @@ repair_boolean_source_edge_full_partition(
     {
 	return skipped("single source interval is degenerate");
     }
-    const double single_direction = single_progress > 0.0 ? 1.0 : -1.0;
-    const double single_effective_direction =
+    const int single_direction = single_progress > 0.0 ? 1 : -1;
+    const int single_effective_direction =
 	brep->m_F[single_face_index].m_bRev ?
 	-single_direction : single_direction;
     if (single_effective_direction != -chain_effective_direction) {
@@ -29920,8 +29420,6 @@ repair_boolean_source_edge_full_partition(
 	    normalized.m_T[chain.back()->m_trim_index];
 	const int normalized_chain_start = same_traversal ?
 	    normalized_first.m_vi[0] : normalized_last.m_vi[1];
-	const int normalized_chain_end = same_traversal ?
-	    normalized_last.m_vi[1] : normalized_first.m_vi[0];
 	if (!single_is_closed && normalized_single.m_vi[0] !=
 		normalized_chain_start)
 	{
@@ -30706,8 +30204,8 @@ repair_boolean_naked_edge_partitions(
 	    single_use.m_source_start = 0.0;
 	    single_use.m_source_end = 1.0;
 	    std::vector<BooleanSourceEdgeUse> single_uses(1, single_use);
-	    const double single_direction = single_trim.m_bRev3d ? -1.0 : 1.0;
-	    const double single_effective_direction =
+	    const int single_direction = single_trim.m_bRev3d ? -1 : 1;
+	    const int single_effective_direction =
 		brep->m_F[single_face_index].m_bRev ?
 		-single_direction : single_direction;
 
@@ -30777,13 +30275,13 @@ repair_boolean_naked_edge_partitions(
 			candidate.m_source_start : candidate.m_source_end;
 		    if (!std::isfinite(candidate_start) ||
 			!std::isfinite(candidate_end) ||
-			candidate_start == candidate_end)
+			EQUAL(candidate_start, candidate_end))
 		    {
 			continue;
 		    }
-		    const double candidate_direction = candidate_end >
-			candidate_start ? 1.0 : -1.0;
-		    const double candidate_effective_direction =
+		    const int candidate_direction = candidate_end >
+			candidate_start ? 1 : -1;
+		    const int candidate_effective_direction =
 			brep->m_F[candidate_face_index].m_bRev ?
 			-candidate_direction : candidate_direction;
 		    if (candidate_effective_direction !=
@@ -31516,8 +31014,8 @@ boolean_degenerate_pair_has_surface_lift_witness(
     /* A trim runs opposite its edge when m_bRev3d is set.  Compose those two
      * reversals with the endpoint-defined relation between the edges to get
      * the only admissible relation between the two parameter curves. */
-    const bool parameter_curves_reversed = first_trim.m_bRev3d !=
-	edge_orientation_reversed != second_trim.m_bRev3d;
+    const bool parameter_curves_reversed = (first_trim.m_bRev3d !=
+	edge_orientation_reversed) != second_trim.m_bRev3d;
     const double expected_error = parameter_curve_pair_lift_maximum_error(
 	first_trim.SurfaceOf(), &first_trim, second_trim.SurfaceOf(),
 	&second_trim, parameter_curves_reversed);
@@ -35273,7 +34771,6 @@ evaluate_boolean(ON_Brep *evaluated_brep, const ON_Brep *brep1,
     //dplot->Surfaces(brep1, brep2);
     //dplot->WriteLog();
 
-    ON_ClassArray<ON_SimpleArray<TrimmedFace *> > trimmed_faces;
     ON_ClassArray<SharedSSICurve> shared_curves;
     std::vector<BooleanPreservedComponent> preserved_components;
 	const bool brep1_empty = brep1->m_F.Count() == 0;
@@ -35368,29 +34865,40 @@ evaluate_boolean(ON_Brep *evaluated_brep, const ON_Brep *brep1,
 	    //dplot->WriteLog();
 	    return finalize_boolean_output(evaluated_brep);
 	}
-	try {
-	    trimmed_faces = get_evaluated_faces(brep1, brep2, brep1_bbox,
-		brep2_bbox, operation, shared_curves, preserved_components);
-	} catch (...) {
-	    record_boolean_failure(BREP_BOOLEAN_FAILURE_STAGE_SSI_PROCESSING,
-		BREP_BOOLEAN_FAILURE_REASON_SSI_PROCESSING);
-	    throw;
-	}
 
-    int face_count1 = brep1->m_F.Count();
-    int face_count2 = brep2->m_F.Count();
-
-    // check for face counts high enough to cause overflow
-    if ((face_count1 + face_count2) < 0) {
+    const int face_count1 = brep1->m_F.Count();
+    const int face_count2 = brep2->m_F.Count();
+    if (face_count1 > std::numeric_limits<int>::max() - face_count2) {
 	record_boolean_failure(BREP_BOOLEAN_FAILURE_STAGE_INTERNAL,
 	    BREP_BOOLEAN_FAILURE_REASON_INTERNAL_ERROR);
 	return BREP_BOOLEAN_INTERNAL_ERROR;
     }
 
+    // Keep ownership through assembly.  With return value elision a cleanup
+    // guard in get_evaluated_faces could empty the caller's face array.
+    struct TrimmedFaceOwner {
+	ON_ClassArray<ON_SimpleArray<TrimmedFace *> > faces;
+	void Clear()
+	{
+	    for (int i = 0; i < faces.Count(); ++i)
+		clear_boolean_trimmed_faces(faces[i]);
+	    faces.Empty();
+	}
+	~TrimmedFaceOwner() { Clear(); }
+    } trimmed;
+    try {
+	get_evaluated_faces(trimmed.faces, brep1, brep2, brep1_bbox,
+	    brep2_bbox, operation, shared_curves, preserved_components);
+    } catch (...) {
+	record_boolean_failure(BREP_BOOLEAN_FAILURE_STAGE_SSI_PROCESSING,
+	    BREP_BOOLEAN_FAILURE_REASON_SSI_PROCESSING);
+	throw;
+    }
+
     BooleanSharedTopology shared_topology(shared_curves);
     bool assembled = true;
-    for (int i = 0; i < trimmed_faces.Count() && assembled; i++) {
-	const ON_SimpleArray<TrimmedFace *> &splitted = trimmed_faces[i];
+    for (int i = 0; i < trimmed.faces.Count() && assembled; i++) {
+	const ON_SimpleArray<TrimmedFace *> &splitted = trimmed.faces[i];
 	const ON_Surface *surf = splitted.Count() ? splitted[0]->m_face->SurfaceOf() : NULL;
 	bool added = false;
 	for (int j = 0; j < splitted.Count() && assembled; j++) {
@@ -35459,14 +34967,7 @@ evaluate_boolean(ON_Brep *evaluated_brep, const ON_Brep *brep1,
 	}
     }
 
-    for (int i = 0; i < face_count1 + face_count2; i++) {
-	for (int j = 0; j < trimmed_faces[i].Count(); j++) {
-	    if (trimmed_faces[i][j]) {
-		delete trimmed_faces[i][j];
-		trimmed_faces[i][j] = NULL;
-	    }
-	}
-    }
+    trimmed.Clear();
 
     if (!assembled) {
 	record_boolean_output_topology(evaluated_brep);

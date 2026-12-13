@@ -539,6 +539,23 @@ brlcad_add_test(
 )
 set_tests_properties(brep_corpus_havoc_bri5_tgc_orientation PROPERTIES TIMEOUT 30)
 
+# Oblique plane sections of closed ruled surfaces.  The thin subtraction
+# has relatively few hits even at the larger sample count.
+foreach(component ant4 fuse8a)
+  brlcad_add_test(
+    NAME brep_corpus_havoc_${component}_ruled_section
+    COMMAND test_brep_corpus
+      --database ${CMAKE_BINARY_DIR}/share/db/havoc.g
+      --component r.${component}
+      --output ${CMAKE_CURRENT_BINARY_DIR}/brep_corpus_havoc_${component}_ruled_section.csv
+      --rays 65536
+      --timeout-ms 30000
+      --require-semantic-pass
+      --require-fidelity exact
+  )
+  set_tests_properties(brep_corpus_havoc_${component}_ruled_section PROPERTIES TIMEOUT 45)
+endforeach()
+
 # General ellipsoids may use a left-handed A/B/C frame.  Its affine reflection
 # reverses the NURBS sphere face and must be reflected in the B-Rep topology.
 # This scene mixes both handednesses in disconnected unions, where the former

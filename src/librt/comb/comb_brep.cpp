@@ -271,7 +271,7 @@ brlcad_mat_to_bounded_opennurbs_affine(ON_Xform &xform,
     {
 	return false;
     }
-    if (denominator_variation == 0.0) {
+    if (ZERO(denominator_variation)) {
 	return true;
     }
 
@@ -1195,7 +1195,7 @@ tree_transform_is_identity(const matp_t transform)
 	return true;
     for (size_t index = 0; index < 16; ++index) {
 	const fastf_t expected = index % 5 == 0 ? 1.0 : 0.0;
-	if (transform[index] != expected)
+	if (!EQUAL(transform[index], expected))
 	    return false;
     }
     return true;
@@ -1212,7 +1212,7 @@ tree_transforms_identical(const matp_t first, const matp_t second)
     if (second == NULL)
 	return tree_transform_is_identity(first);
     for (size_t index = 0; index < 16; ++index)
-	if (first[index] != second[index])
+	if (!EQUAL(first[index], second[index]))
 	    return false;
     return true;
 }

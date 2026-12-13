@@ -36,23 +36,27 @@ run_mged("in slab-outer.s rpp 0 10 12 22 0 10")
 run_mged("in slab-inner.s rpp 0 10 12.00045 22 0 10")
 run_mged("put thin-partition.r comb region yes tree {u {l main.s} {- {l slab-outer.s} {l slab-inner.s}}}")
 
-execute_process(
-  COMMAND "${BREP_CORPUS}"
-    --database "${TEST_DB}"
-    --component thin-partition.r
-    --output "${REPORT}"
-    --rays 4096
-    --timeout-ms 30000
-    --require-semantic-pass
-  RESULT_VARIABLE CORPUS_RESULT
-  OUTPUT_VARIABLE CORPUS_STDOUT
-  ERROR_VARIABLE CORPUS_STDERR)
-if(NOT CORPUS_RESULT EQUAL 0)
-  message(FATAL_ERROR
-    "thin-partition corpus run failed with ${CORPUS_RESULT}: "
-    "${CORPUS_STDOUT}${CORPUS_STDERR}")
-endif()
+function(compare_partition output)
+  execute_process(
+    COMMAND "${BREP_CORPUS}"
+      --database "${TEST_DB}"
+      --component thin-partition.r
+      --output "${output}"
+      --rays 4096
+      --timeout-ms 30000
+      --require-semantic-pass
+      ${ARGN}
+    RESULT_VARIABLE CORPUS_RESULT
+    OUTPUT_VARIABLE CORPUS_STDOUT
+    ERROR_VARIABLE CORPUS_STDERR)
+  if(NOT CORPUS_RESULT EQUAL 0)
+    message(FATAL_ERROR
+      "thin-partition corpus run failed with ${CORPUS_RESULT}: "
+      "${CORPUS_STDOUT}${CORPUS_STDERR}")
+  endif()
+endfunction()
 
+compare_partition("${REPORT}")
 file(READ "${REPORT}" REPORT_TEXT)
 # Exact agreement is a stronger outcome and can become possible as Boolean
 # topology improves.  Otherwise the valid solid must be retained with the
@@ -63,4 +67,17 @@ if(NOT REPORT_TEXT MATCHES
    ",thin_partition_divergence,0,[^\n]*,1,1,retained_with_note,")
   message(FATAL_ERROR
     "thin-partition result was neither a semantic pass nor retained with a note:\n${REPORT_TEXT}")
+endif()
+
+# Set both ray tracers well below the slab thickness.  Require the override
+# to reach the child process and the two traces to agree on segment counts.
+set(TIGHT_REPORT "${TEST_DIR}/thin-tight.csv")
+compare_partition("${TIGHT_REPORT}" --ray-tolerance 0.000005)
+file(READ "${TIGHT_REPORT}" TIGHT_TEXT)
+if(NOT TIGHT_TEXT MATCHES "ray tolerance" OR
+   NOT TIGHT_TEXT MATCHES ",pass,[0-9]+,([1-9][0-9]*),([1-9][0-9]*),0,0,0,0,0,")
+  message(FATAL_ERROR "Tight tolerance did not resolve the thin partitions.\n${TIGHT_TEXT}")
+endif()
+if(NOT CMAKE_MATCH_1 EQUAL CMAKE_MATCH_2)
+  message(FATAL_ERROR "Thin partition counts differ at tight tolerance.\n${TIGHT_TEXT}")
 endif()

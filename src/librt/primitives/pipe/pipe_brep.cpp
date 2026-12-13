@@ -325,7 +325,6 @@ _rt_pipe_brep_with_info(ON_Brep **b, const struct rt_db_internal *ip,
     struct wdb_pipe_pnt *prevp;
     struct wdb_pipe_pnt *curp;
     struct wdb_pipe_pnt *nextp;
-    point_t current_point;
     vect_t x_dir, y_dir, pipe_dir;
 
     ON_SimpleArray<ON_Curve*> startoutercurves;
@@ -382,8 +381,6 @@ _rt_pipe_brep_with_info(ON_Brep **b, const struct rt_db_internal *ip,
     curp = BU_LIST_NEXT(wdb_pipe_pnt, &prevp->l);
     nextp = BU_LIST_NEXT(wdb_pipe_pnt, &curp->l);
     if (BU_LIST_IS_HEAD(&curp->l, &pip->pipe_segs_head)) return;
-
-    VMOVE(current_point, prevp->pp_coord);
 
     VSUB2(pipe_dir, prevp->pp_coord, curp->pp_coord);
     bn_vec_ortho(x_dir, pipe_dir);
@@ -502,11 +499,9 @@ _rt_pipe_brep_with_info(ON_Brep **b, const struct rt_db_internal *ip,
 		    (*b)->Destroy();
 		    return;
 		}
-		VMOVE(current_point, curp->pp_coord);
 	    } else {
 		point_t bend_center;
 		point_t bend_start;
-		point_t bend_end;
 		vect_t v1;
 
 		VUNITIZE(norm);
@@ -530,7 +525,6 @@ _rt_pipe_brep_with_info(ON_Brep **b, const struct rt_db_internal *ip,
 		}
 
 		// Now do curved section
-		VJOIN1(bend_end, curp->pp_coord, dist_to_bend, n2);
 		VCROSS(v1, n1, norm);
 		VJOIN1(bend_center, bend_start, -curp->pp_bendradius, v1);
 		if (!make_curved_surfaces(b, &startoutercurves,
@@ -539,8 +533,6 @@ _rt_pipe_brep_with_info(ON_Brep **b, const struct rt_db_internal *ip,
 		    (*b)->Destroy();
 		    return;
 		}
-
-		VMOVE(current_point, bend_end);
 	    }
 	}
 	prevp = curp;
