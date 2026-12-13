@@ -13,6 +13,7 @@
 #include "common.h"
 
 #include <cmath>
+#include <vector>
 
 #include "brep.h"
 
@@ -21,8 +22,22 @@
 bool brep_boolean_partial_ruled_sections(const ON_Surface *first,
     const ON_Surface *second, ON_ClassArray<ON_SSX_EVENT> &events);
 
+struct BrepSpheroid {
+    ON_3dPoint center;
+    ON_3dVector axis_direction;
+    double radial_radius;
+    double axial_radius;
+};
+
 // A pole-to-pole profile is needed by the analytic intersection routines.
-bool brep_boolean_complete_spheroid(const ON_Surface *surface);
+bool brep_boolean_complete_spheroid(const ON_Surface *surface,
+    BrepSpheroid *dimensions = nullptr);
+
+bool brep_boolean_convex_planes(const ON_Brep &solid,
+    std::vector<ON_Plane> &planes, double tol);
+
+bool brep_boolean_clip_spheroid(ON_Brep &out, const ON_Brep &body,
+    const ON_Brep &cutter, bool keep_inside, double tol);
 
 // Build a candidate only for thin, positive-volume convex polyhedral
 // overlaps.  Discard the partial result if the construction fails.

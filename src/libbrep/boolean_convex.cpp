@@ -309,6 +309,20 @@ assemble(ON_Brep &out, const std::vector<Face> &faces, const Vertices &points,
 
 
 bool
+brep_boolean_convex_planes(const ON_Brep &solid,
+    std::vector<ON_Plane> &planes, double tol)
+{
+    std::vector<convex_union::Face> faces;
+    convex_union::Vertices points;
+    if (!convex_union::read_faces(faces, points, solid, tol))
+	return false;
+    for (const auto &face : faces)
+	planes.emplace_back(face.map.m_southwest, face.normal);
+    return true;
+}
+
+
+bool
 brep_boolean_thin_convex_union(ON_Brep &out, const ON_Brep &a, const ON_Brep &b,
     double tol)
 {
