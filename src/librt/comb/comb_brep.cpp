@@ -2306,6 +2306,57 @@ factor_common_cut(const union tree *first, const union tree *second,
 }
 
 
+// Use vertex extrema only for validated ARBs in the same frame. A
+// repair can move a vertex and a general primitive bounding routine
+// need not be accurate enough to certify exact contact.
+static bool
+validated_arb_bounds(ON_BoundingBox &bounds, const union tree *leaf,
+    const struct db_i *dbip, const struct bn_tol *tol)
+{
+    if (!leaf || leaf->tr_op != OP_DB_LEAF || !leaf->tr_l.tl_name ||
+	!tree_transform_is_identity(leaf->tr_l.tl_mat))
+	return false;
+    const struct directory *dp = db_lookup(dbip, leaf->tr_l.tl_name, LOOKUP_QUIET);
+    if (!dp || dp->d_major_type != DB5_MAJORTYPE_BRLCAD ||
+	dp->d_minor_type != DB5_MINORTYPE_BRLCAD_ARB8)
+	return false;
+    struct rt_db_internal internal;
+    RT_DB_INTERNAL_INIT(&internal);
+    if (rt_db_get_internal(&internal, dp, dbip, bn_mat_identity) < 0)
+	return false;
+    const auto *arb = static_cast<const rt_arb_internal *>(internal.idb_ptr);
+    const bool valid = internal.idb_type == ID_ARB8 && arb &&
+	arb->magic == RT_ARB_INTERNAL_MAGIC && !rt_arb_validate(NULL, arb, tol, NULL);
+    if (valid) {
+	for (const auto &vertex : arb->pt)
+	    bounds.Set(ON_3dPoint(vertex), true);
+    }
+    rt_db_free_internal(&internal);
+    return valid && finite_bounding_box(bounds);
+}
+
+
+// (A - B) intersect C = A intersect C when B and C have disjoint
+// interiors. A common supporting plane has no volume in regularized
+// CSG. Do not pad either side or discard a small positive overlap.
+static bool
+cut_outside_intersection(const union tree *cut, const union tree *clip,
+    const struct db_i *dbip, const struct bn_tol *tol)
+{
+    if (cut->tr_op != OP_SUBTRACT || !cut->tr_b.tb_left || clip->tr_op != OP_DB_LEAF)
+	return false;
+    ON_BoundingBox b, c;
+    if (!validated_arb_bounds(b, cut->tr_b.tb_right, dbip, tol) ||
+	!validated_arb_bounds(c, clip, dbip, tol))
+	return false;
+    for (int axis = X; axis <= Z; ++axis) {
+	if (b.m_max[axis] <= c.m_min[axis] || c.m_max[axis] <= b.m_min[axis])
+	    return true;
+    }
+    return false;
+}
+
+
 // Each subtraction can only shrink its left operand. Removing that
 // original instance at the end makes the whole chain empty. Restrict
 // this proof to leaves, including their transforms, so an intervening
@@ -2515,6 +2566,20 @@ conv_tree(
 		break;
 	    }
 	    if (t->tr_op == OP_INTERSECT) {
+		if (!regularization) {
+		    const union tree *first = t->tr_b.tb_left;
+		    const union tree *second = t->tr_b.tb_right;
+		    const bool cut_first = first->tr_op == OP_SUBTRACT;
+		    if (cut_outside_intersection(cut_first ? first : second,
+			    cut_first ? second : first, dbip, tol)) {
+			union tree clipped;
+			borrow_binary_operands(clipped, OP_INTERSECT,
+			    cut_first ? first->tr_b.tb_left : first,
+			    cut_first ? second : second->tr_b.tb_left);
+			return conv_tree(b, &clipped, dbip, tol, NULL, bound,
+			    finite_context, tree_path + ".S", model_expansion, state);
+		    }
+		}
 		ret = evaluate_intersection_tree(*b, t, dbip, tol,
 		    regularization, bound, finite_context, &retry_eligible,
 		    tree_path, model_expansion, state);
