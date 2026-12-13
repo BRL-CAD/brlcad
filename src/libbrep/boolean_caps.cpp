@@ -195,33 +195,27 @@ clip_boundary(ON_Brep &out, const Boundary &shape, const ON_Plane &plane,
 }
 
 
-// The inner meridian already owns the exact circular edge.  Pull its
-// rational control points back to the cap instead of fitting a second
-// model-space curve and hoping that edge stitching will find the pair.
+// Use the exact rim on both sides. Mapping the Euclidean control
+// points alone drops the rational weights and enlarges the hole
+// between the quadrant endpoints.
 static bool
 close_annulus(ON_Brep &out, double tol)
 {
     ON_BrepFace &cap = out.m_F[1];
+    ON_Plane plane;
     AffinePlanarSurface map;
-    if (!affine_planar_surface_mapping(cap.SurfaceOf(), map, tol))
+    if (!cap.IsPlanar(&plane, tol) ||
+	!affine_planar_surface_mapping(cap.SurfaceOf(), map, tol))
 	return false;
     for (int i = 0; i < out.m_E.Count(); ++i) {
 	ON_BrepEdge &rim = out.m_E[i];
 	if (rim.TrimCount() != 1 || !rim.IsClosed())
 	    continue;
-	std::unique_ptr<ON_NurbsCurve> trim(ON_NurbsCurve::New());
-	if (!rim.GetNurbForm(*trim))
-	    return false;
-	for (int j = 0; j < trim->CVCount(); ++j) {
-	    ON_3dPoint point;
-	    ON_2dPoint uv;
-	    if (!trim->GetCV(j, point) || !map.ParametersAt(point, uv) ||
-		!trim->SetCV(j, ON_3dPoint(uv.x, uv.y, 0.0)))
-		return false;
-	}
+	std::unique_ptr<ON_Curve> trim(affine_planar_parameter_curve(
+	    rim, plane, map, tol));
 	const ON_BrepTrim &side = *rim.Trim(0);
 	const bool reverse = (side.m_bRev3d != side.Face()->m_bRev) == cap.m_bRev;
-	if (!trim->ChangeDimension(2) || (reverse && !trim->Reverse()))
+	if (!trim || (reverse && !trim->Reverse()))
 	    return false;
 	ON_BrepLoop &loop = out.NewLoop(ON_BrepLoop::inner, cap);
 	out.NewTrim(rim, reverse, loop, out.AddTrimCurve(trim.release()));

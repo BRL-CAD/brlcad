@@ -778,6 +778,10 @@ add_exact_corpus_test(m35 r523 thin_end_wall 40 65536 --ray-tolerance 0.000005 -
 # lies 0.000080 mm inside the surface, within the section tolerance.
 add_exact_corpus_test(m35 r403 shallow_spheroid_cap 3 65536 --ray-tolerance 0.000005 --require-trim-closure)
 
+# The inner circular trim must agree with the rim between quadrant
+# endpoints. Unit weights enlarged the hole and lost 76 intervals.
+add_exact_corpus_test(m35 r266 spherical_shell_rim 3 16384 --ray-tolerance 0.000005 --require-trim-closure)
+
 # The end planes cut shallow ovals across a torus seam. The old
 # projection spanned the oval with a chord outside the tube.
 add_exact_corpus_test(m35 r484 shallow_torus_cut 6 65536 --ray-tolerance 0.000005 --require-trim-closure)
