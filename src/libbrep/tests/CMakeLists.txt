@@ -776,6 +776,10 @@ add_exact_corpus_test(m35 r403 shallow_spheroid_cap 3 65536 --ray-tolerance 0.00
 add_exact_corpus_test(m35 r484 shallow_torus_cut 6 65536 --ray-tolerance 0.000005 --require-trim-closure)
 add_exact_corpus_test(m35 r485 shallow_torus_cut 5 65536 --ray-tolerance 0.000005 --require-trim-closure)
 
+# The intersection stops on the end of the ruled surface. Snapping
+# the planar trace to a second trim moved it by 0.0023 mm.
+add_exact_corpus_test(m35 r163 nearby_trim 4 65536 --ray-tolerance 0.000005 --require-trim-closure)
+
 # Two transverse planes meet near the tip of a narrow crescent. Dropping
 # it leaves a closed approximation that misses 13 of 287 ray intervals.
 add_exact_corpus_test(m35 r147 transverse_crescent 10 16384 TIMEOUT 90 --ray-tolerance 0.000005 --require-trim-closure)

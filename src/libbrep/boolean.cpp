@@ -4723,8 +4723,11 @@ repair_open_ssi_endpoints_to_face_boundaries(
 	return false;
     }
 
-    const double tolerance = boolean_model_repair_tolerance(
-	model_curve->BoundingBox());
+    const ON_BoundingBox bounds = model_curve->BoundingBox();
+    const double tolerance = boolean_model_repair_tolerance(bounds);
+    const double roundoff = std::min(INTERSECTION_TOL,
+	boolean_coordinate_roundoff_tolerance(bounds));
+    const bool planar_pair = first_surface->IsPlanar() && second_surface->IsPlanar();
     std::unique_ptr<ON_Curve> repaired_model(model_curve->DuplicateCurve());
     std::unique_ptr<ON_Curve> repaired_first(
 	first_parameter_curve->DuplicateCurve());
@@ -4738,7 +4741,7 @@ repair_open_ssi_endpoints_to_face_boundaries(
     brlcad::PullbackContext context;
     ON_3dPoint boundary_parameters[2][2];
     ON_3dPoint boundary_models[2][2];
-    bool on_trim[2] = {false, false};
+    bool preserve[2] = {false, false};
     bool boundary_found[2][2] = {{false, false}, {false, false}};
     for (int endpoint = 0; endpoint < 2; ++endpoint) {
 	const bool at_end = endpoint != 0;
@@ -4758,9 +4761,19 @@ repair_open_ssi_endpoints_to_face_boundaries(
 		model_point, tolerance, boundary_parameters[side][endpoint],
 		boundary_models[side][endpoint]);
 	    if (boundary_found[side][endpoint] &&
-		boundary_models[side][endpoint].DistanceTo(model_point) <= INTERSECTION_TOL)
-	    {
-		on_trim[endpoint] = true;
+		boundary_models[side][endpoint].DistanceTo(model_point) <=
+		    (planar_pair ? INTERSECTION_TOL : roundoff))
+		preserve[endpoint] = true;
+	}
+	// A cut may end on either face. For fitted curves require both
+	// lifts and one trim to agree to roundoff before skipping repair.
+	// Snapping to a second nearby trim can open an exact joint.
+	if (preserve[endpoint] && !planar_pair) {
+	    for (int side = 0; side < 2; ++side) {
+		const ON_3dPoint lift = boolean_surface_point_at(surfaces[side],
+		    parameter_points[side]);
+		if (!lift.IsValid() || lift.DistanceTo(model_point) > roundoff)
+		    preserve[endpoint] = false;
 	    }
 	}
     }
@@ -4770,12 +4783,8 @@ repair_open_ssi_endpoints_to_face_boundaries(
 	return false;
     }
 
-    const bool planar_pair = first_surface->IsPlanar() && second_surface->IsPlanar();
     for (int endpoint = 0; endpoint < 2; ++endpoint) {
-	// A plane-plane cut terminates on either face's trim.  Pulling such
-	// an endpoint to the other face can displace an entire shallow cut.
-	// Fitted curves still need their endpoint alignment checked below.
-	if (planar_pair && on_trim[endpoint])
+	if (preserve[endpoint])
 	    continue;
 
 	const bool at_end = endpoint != 0;
