@@ -18,6 +18,7 @@
 
 #include "bn/tol.h"
 #include "affine_surface.h"
+#include "boolean_caps.h"
 
 
 /* For two convex polyhedra the common volume is itself convex.  Its

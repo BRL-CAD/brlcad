@@ -13,6 +13,7 @@ changes made.  See document footer for additional details.
 --- 202X-XX-XX  Release 7.48.0                                     ---
 ----------------------------------------------------------------------
 
+* fixed B-Rep unions at overlapping ellipsoid rims - Cliff Yapp
 * fixed B-Rep cuts and joins on hollow spherical ends - Cliff Yapp
 * resolved missing curved faces in B-Rep subtractions - Cliff Yapp
 * fixed B-Rep meshes cutting across cylindrical bores - Cliff Yapp
