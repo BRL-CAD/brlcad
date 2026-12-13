@@ -22455,8 +22455,10 @@ static int
 trimmed_face_point_brep_location(const ON_2dPoint &parameter,
     const TrimmedFace *tface, const ON_Brep *brep,
     ON_SimpleArray<Subsurface *> &surf_tree,
-    const ON_BoundingBox &brep_bbox, bool *on_curved_surface = NULL)
+    const ON_BoundingBox &brep_bbox, bool *probe_strip = NULL)
 {
+    if (probe_strip)
+	*probe_strip = false;
     if (!parameter.IsValid() || tface == NULL || tface->m_face == NULL) {
 	return INDETERMINATE_BREP;
     }
@@ -22469,8 +22471,6 @@ trimmed_face_point_brep_location(const ON_2dPoint &parameter,
     const ON_Surface *interior_surface;
     const int surface_location = point_brep_surface_location(point, brep,
 	surf_tree, brep_bbox, interior_surface);
-    if (on_curved_surface)
-	*on_curved_surface = interior_surface && !interior_surface->IsPlanar();
     const ON_Surface *source = tface->m_face->SurfaceOf();
     ON_Plane peer_plane;
     if (interior_surface && source && interior_surface->IsPlanar(&peer_plane)) {
@@ -22478,7 +22478,8 @@ trimmed_face_point_brep_location(const ON_2dPoint &parameter,
 	// of a transverse plane.  Only resolve its side at roundoff precision
 	// when all the peer's oriented halfspaces certify a convex solid.
 	ON_3dVector normal;
-	const bool transverse = source->IsPlanar() ?
+	const bool planar_source = source->IsPlanar();
+	const bool transverse = planar_source ?
 	    !planar_surfaces_are_coplanar(source, interior_surface) :
 	    source->EvNormal(parameter.x, parameter.y, normal) &&
 	    !normal.IsParallelTo(peer_plane.Normal());
@@ -22487,13 +22488,19 @@ trimmed_face_point_brep_location(const ON_2dPoint &parameter,
 		brep_bbox, 0.0);
 	    if (side != INDETERMINATE_BREP)
 		return side;
+	    if (probe_strip && planar_source)
+		*probe_strip = true;
 	}
-    } else if (interior_surface && source && source->IsPlanar()) {
+    } else if (interior_surface && source) {
+	const bool planar_source = source->IsPlanar();
 	// A shallow cap can lie entirely within the section tolerance.
 	// A complete spheroid can still certify which side contains it.
 	bool inside;
-	if (brep_boolean_spheroid_side(*brep, point, BOOLEAN_REFINED_SSI_TOL, inside))
+	if (planar_source && brep_boolean_spheroid_side(*brep, point,
+		BOOLEAN_REFINED_SSI_TOL, inside))
 	    return inside ? INSIDE_BREP : OUTSIDE_BREP;
+	if (probe_strip)
+	    *probe_strip = !planar_source || boolean_ssi_tolerance < INTERSECTION_TOL;
     }
     if (surface_location != OUTSIDE_BREP) {
 	return surface_location;
@@ -22679,13 +22686,12 @@ face_brep_location(const TrimmedFace *tface, const ON_Brep *brep,
 	bu_log("valid test point: (%g, %g, %g)\n", test_pt3d.x, test_pt3d.y, test_pt3d.z);
     }
 
-    // Between two curved faces a sample near a pointed end can be on
-    // the peer within tolerance even when most of the patch is inside.
-    const bool probe_strip = boolean_ssi_tolerance < INTERSECTION_TOL || !bface->IsPlanar();
-    bool on_curved_surface = false;
+    // Near a pointed end even a transverse cut can look coincident.
+    // Leave genuinely coplanar faces to the overlap classifier.
+    bool probe_strip;
     int location = trimmed_face_point_brep_location(test_pt2d, tface,
-	brep, surf_tree, brep_bbox, probe_strip ? &on_curved_surface : NULL);
-    if (location == ON_BREP_SURFACE && on_curved_surface) {
+	brep, surf_tree, brep_bbox, &probe_strip);
+    if (location == ON_BREP_SURFACE && probe_strip) {
 	location = classify_between_trims(tface, brep, surf_tree, brep_bbox, test_pt2d);
     }
     if (location != INDETERMINATE_BREP) {
