@@ -14603,10 +14603,13 @@ loop_boolean_impl(
 	    "loop_boolean: unable to construct closed result loops.\n");
     }
 
-    std::list<ON_SimpleArray<ON_Curve *> >::iterator li;
-    for (li = new_loops.begin(); li != new_loops.end(); ++li) {
-	close_small_gaps(*li,
-	    boolean_loop_closure_tolerance(tolerance.point));
+    // At a shared node on an anisotropic face, the gap along the shorter
+    // axis can exceed the scalar UV limit.  Check it on the surface before
+    // the result loops are validated for coplanar replacement.
+    const double closure_tolerance =
+	boolean_loop_closure_tolerance(tolerance.point);
+    for (auto &loop : new_loops) {
+	close_small_gaps(loop, closure_tolerance, tolerance.surface);
     }
 
     out = make_result_from_loops(new_loops);
