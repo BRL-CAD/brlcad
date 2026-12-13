@@ -1825,6 +1825,13 @@ intersect_line_segments(const ON_Line &lineA, const ON_Line &lineB,
 }
 
 
+static double
+default_overlap_tolerance(double intersection_tolerance)
+{
+    return 2.0 * intersection_tolerance;
+}
+
+
 int
 ON_Intersect(const ON_Curve *curveA,
 	     const ON_Curve *curveB,
@@ -1851,7 +1858,7 @@ ON_Intersect(const ON_Curve *curveA,
 	isect_tol = CCI_DEFAULT_TOLERANCE;
     }
     if (overlap_tol < isect_tol) {
-	overlap_tol = 2.0 * isect_tol;
+	overlap_tol = default_overlap_tolerance(isect_tol);
     }
     double t1_tol = isect_tol;
     double t2_tol = isect_tol;
@@ -2408,7 +2415,7 @@ ON_Intersect(const ON_Curve *curveA,
 	isect_tol = CSI_DEFAULT_TOLERANCE;
     }
     if (overlap_tol < isect_tol) {
-	overlap_tol = 2.0 * isect_tol;
+	overlap_tol = default_overlap_tolerance(isect_tol);
     }
 
     check_domain(curveA_domain, curveA->Domain(), "curveA_domain");
@@ -6540,10 +6547,37 @@ append_planar_ruled_ssi_event_ordered(
 	PlaneExtent extent = PlaneExtent::Patch);
 
 
-// With one rail strictly on one side of the plane, only crossings of
-// the other rail can change the number of cuts on a ruling.  Work on
-// the supporting plane here.  The Boolean caller clips the three curves
-// together to both trimmed faces, including holes and the plane extent.
+// With matching weights the signed offset between the rails is a
+// convex combination of the offsets between corresponding controls.
+// A constant nonzero offset rules out a coincident ruling even for
+// an extrusion almost parallel to the cutting plane.
+static bool
+constant_rail_offset(const ON_NurbsSurface &strip, int profile,
+    const ON_Plane &plane, double tolerance)
+{
+    double minimum = DBL_MAX, maximum = -DBL_MAX;
+    for (int i = 0; i < strip.CVCount(profile); ++i) {
+	ON_4dPoint a, b;
+	if (!surface_control_vertex(strip, profile ? 0 : i, profile ? i : 0, a) ||
+	    !surface_control_vertex(strip, profile ? 1 : i, profile ? i : 1, b) ||
+	    !EQUAL(a.w, b.w))
+	    return false;
+	const double offset = homogeneous_plane_value(plane, a) / a.w -
+	    homogeneous_plane_value(plane, b) / b.w;
+	if (!std::isfinite(offset))
+	    return false;
+	minimum = std::min(minimum, offset);
+	maximum = std::max(maximum, offset);
+    }
+    return maximum - minimum <= tolerance &&
+	(minimum > tolerance || maximum < -tolerance);
+}
+
+
+// A ruling intersects the plane when its endpoints are on opposite
+// sides.  The sign on either rail can change only at a plane crossing.
+// Work on the supporting plane here.  The Boolean caller clips all
+// three curves to both trimmed faces, including holes and plane extent.
 bool
 brep_boolean_partial_ruled_sections(const ON_Surface *first,
     const ON_Surface *second, ON_ClassArray<ON_SSX_EVENT> &events)
@@ -6575,53 +6609,46 @@ brep_boolean_partial_ruled_sections(const ON_Surface *first,
 
     const double tolerance = ruled_identity_tolerance(
 	ruled_coordinate_scale(*strip), INTERSECTION_TOL);
-    int crossing_rail = -1;
-    bool positive = false;
+    std::vector<double> cuts, extrema;
     for (int rail = 0; rail < 2; ++rail) {
-	bool above = true, below = true;
-	for (int i = 0; i < strip->CVCount(profile); ++i) {
-	    ON_4dPoint cv;
-	    if (!surface_control_vertex(*strip, profile ? rail : i,
-		    profile ? i : rail, cv))
-		return false;
-	    const double value = homogeneous_plane_value(plane, cv);
-	    above = above && value > tolerance * cv.w;
-	    below = below && value < -tolerance * cv.w;
-	}
-	if (above || below) {
-	    positive = above;
-	} else {
-	    if (crossing_rail >= 0)
-		return false;
-	    crossing_rail = rail;
-	}
+	if (!quadratic_rail_breaks(*strip, profile, rail, plane,
+		tolerance, cuts, extrema))
+	    return false;
     }
-    if (crossing_rail < 0)
+    // The full section solver handles profiles that need no splits.
+    if (cuts.empty() && extrema.empty())
 	return false;
-
-    const ON_Interval domain = strip->Domain(profile);
-    std::vector<double> cuts = {domain.Min(), domain.Max()};
-    std::vector<double> extrema;
-    if (!quadratic_rail_breaks(*strip, profile, crossing_rail, plane,
-	    tolerance, cuts, extrema))
-	return false;
+    cuts.push_back(strip->Domain(profile).Min());
+    cuts.push_back(strip->Domain(profile).Max());
     std::sort(cuts.begin(), cuts.end());
 
     // Stage all branches before committing any.  An unresolved branch
     // must leave the caller free to intersect the original surface pair.
     ON_ClassArray<ON_SSX_EVENT> sections;
-    const double rail_parameter = strip->Domain(ruling)[crossing_rail];
+    const ON_Interval ruling_domain = strip->Domain(ruling);
+    const double overlap_tolerance = default_overlap_tolerance(INTERSECTION_TOL);
     for (size_t i = 1; i < cuts.size(); ++i) {
 	const ON_Interval interval(cuts[i - 1], cuts[i]);
 	if (!interval.IsIncreasing())
 	    return false;
-	const ON_3dPoint sample = strip->PointAt(profile ? rail_parameter : interval.Mid(),
-	    profile ? interval.Mid() : rail_parameter);
-	const double distance = plane.DistanceTo(sample);
-	if (!sample.IsValid() || std::fabs(distance) <= tolerance)
-	    return false;
-	if ((distance > 0.0) == positive)
+	double distance[2];
+	for (int rail = 0; rail < 2; ++rail) {
+	    const double t = ruling_domain[rail];
+	    const ON_3dPoint sample = strip->PointAt(profile ? t : interval.Mid(),
+		profile ? interval.Mid() : t);
+	    distance[rail] = plane.DistanceTo(sample);
+	    if (!sample.IsValid() || std::fabs(distance[rail]) <= tolerance)
+		return false;
+	}
+	if ((distance[0] > 0.0) == (distance[1] > 0.0))
 	    continue;
+
+	// If the entire ruling is within the overlap band and the
+	// offset varies, defer possible shared boundaries to general SSI.
+	if (std::fabs(distance[0]) <= overlap_tolerance &&
+	    std::fabs(distance[1]) <= overlap_tolerance &&
+	    !constant_rail_offset(*strip, profile, plane, tolerance))
+	    return false;
 
 	ON_NurbsSurface piece(*strip);
 	if (!piece.Trim(profile, interval))
@@ -12241,7 +12268,7 @@ ON_Intersect(const ON_Surface *surfA,
 	isect_tol = SSI_DEFAULT_TOLERANCE;
     }
     if (overlap_tol < isect_tol) {
-	overlap_tol = 2.0 * isect_tol;
+	overlap_tol = default_overlap_tolerance(isect_tol);
     }
     V_MAX(fitting_tol, isect_tol);
 
