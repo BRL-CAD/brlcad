@@ -1061,10 +1061,8 @@ DbiState::update_dp(struct directory *dp, int reset)
 	if (!color_val)
 	    color_val = bu_avs_get(&c_avs, "rgb");
 	// An unparseable color leaves cval unset rather than black.
-	if (color_val && bu_opt_color(NULL, 1, &color_val, (void *)&c) == 1) {
+	if (color_val && bu_opt_color(NULL, 1, &color_val, (void *)&c) == 1)
 	    cval = color_int(&c);
-	    bu_log("have color: %u\n", cval);
-	}
 
 	cache_value(CACHE_COLOR, &cval, sizeof(cval));
     }
@@ -1086,10 +1084,8 @@ DbiState::update_dp(struct directory *dp, int reset)
 	rgb[hash] = cval;
 
     // Done with attributes
-    if (loaded_avs) {
-	bu_log("Had to load avs\n");
+    if (loaded_avs)
 	bu_avs_free(&c_avs);
-    }
     return hash;
 }
 
