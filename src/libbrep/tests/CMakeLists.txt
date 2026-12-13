@@ -637,6 +637,10 @@ add_m35_exact_test(r647 partial_cylinder 20 16384)
 add_m35_exact_test(r17 oblique_seam 16 65536)
 add_m35_exact_test(r28 oblique_seam 15 65536)
 
+# Distinct cuts on the cylinder can lie closer in UV than the numerical
+# value of the model tolerance.  Merging them drops a material boundary.
+add_m35_exact_test(r573 close_cylinder_cuts 13 65536)
+
 # The distant final subtractor cannot affect the minuend, even after its
 # nonplanar ARB has been repaired in the validation input.
 brlcad_add_test(
