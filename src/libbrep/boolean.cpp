@@ -107,6 +107,7 @@ static thread_local double boolean_classification_tolerance = INTERSECTION_TOL;
 static thread_local double boolean_ssi_tolerance = INTERSECTION_TOL;
 static thread_local double boolean_repair_limit = BOOLEAN_MODEL_REPAIR_LIMIT;
 static thread_local bool boolean_rim_contact = false;
+static thread_local bool boolean_displaced_trim = false;
 static thread_local BooleanManifoldShadowMetrics boolean_manifold_metrics;
 static thread_local struct brep_boolean_failure_info *boolean_failure_info =
     NULL;
@@ -135,11 +136,13 @@ public:
 	  m_previous_section_tolerance(boolean_ssi_tolerance),
 	  m_previous_repair_limit(boolean_repair_limit),
 	  m_previous_contact(boolean_rim_contact),
+	  m_previous_displacement(boolean_displaced_trim),
 	  m_previous_failure(boolean_failure_info),
 	  m_previous_face(boolean_failure_face_index),
 	  m_previous_peer_face(boolean_failure_peer_face_index)
     {
 	initialize_boolean_failure_info(failure);
+	boolean_displaced_trim = false;
 	boolean_rim_contact = false;
 	boolean_repair_limit = repair_limit;
 	boolean_ssi_tolerance = section_tolerance;
@@ -153,6 +156,7 @@ public:
     {
 	boolean_classification_tolerance = m_previous_tolerance;
 	boolean_rim_contact = m_previous_contact;
+	boolean_displaced_trim = m_previous_displacement;
 	boolean_repair_limit = m_previous_repair_limit;
 	boolean_ssi_tolerance = m_previous_section_tolerance;
 	boolean_failure_info = m_previous_failure;
@@ -165,6 +169,7 @@ private:
     double m_previous_section_tolerance;
     double m_previous_repair_limit;
     bool m_previous_contact;
+    bool m_previous_displacement;
     struct brep_boolean_failure_info *m_previous_failure;
     int m_previous_face;
     int m_previous_peer_face;
@@ -4738,10 +4743,11 @@ repair_open_ssi_endpoints_to_face_boundaries(
     }
 
     bool changed = false;
+    bool displaced_trim = false;
     brlcad::PullbackContext context;
     ON_3dPoint boundary_parameters[2][2];
     ON_3dPoint boundary_models[2][2];
-    bool preserve[2] = {false, false};
+    bool on_trim[2] = {false, false};
     bool boundary_found[2][2] = {{false, false}, {false, false}};
     for (int endpoint = 0; endpoint < 2; ++endpoint) {
 	const bool at_end = endpoint != 0;
@@ -4763,18 +4769,7 @@ repair_open_ssi_endpoints_to_face_boundaries(
 	    if (boundary_found[side][endpoint] &&
 		boundary_models[side][endpoint].DistanceTo(model_point) <=
 		    (planar_pair ? INTERSECTION_TOL : roundoff))
-		preserve[endpoint] = true;
-	}
-	// A cut may end on either face. For fitted curves require both
-	// lifts and one trim to agree to roundoff before skipping repair.
-	// Snapping to a second nearby trim can open an exact joint.
-	if (preserve[endpoint] && !planar_pair) {
-	    for (int side = 0; side < 2; ++side) {
-		const ON_3dPoint lift = boolean_surface_point_at(surfaces[side],
-		    parameter_points[side]);
-		if (!lift.IsValid() || lift.DistanceTo(model_point) > roundoff)
-		    preserve[endpoint] = false;
-	    }
+		on_trim[endpoint] = true;
 	}
     }
     const bool first_bounded = boundary_found[0][0] && boundary_found[0][1];
@@ -4784,7 +4779,8 @@ repair_open_ssi_endpoints_to_face_boundaries(
     }
 
     for (int endpoint = 0; endpoint < 2; ++endpoint) {
-	if (preserve[endpoint])
+	// A plane-plane section can terminate on either boundary.
+	if (planar_pair && on_trim[endpoint])
 	    continue;
 
 	const bool at_end = endpoint != 0;
@@ -4848,6 +4844,23 @@ repair_open_ssi_endpoints_to_face_boundaries(
 	if (!endpoints_set) {
 	    return false;
 	}
+	// Adjacent fitted sections can need alignment even if one end
+	// already lies on a trim. Remember a displacement of either
+	// trace when both lifts originally agreed with the model point.
+	if (on_trim[endpoint] && !displaced_trim && !boolean_displaced_trim &&
+	    ((first_bounded &&
+		 boundary_models[0][endpoint].DistanceTo(model_point) > roundoff) ||
+	     (second_bounded &&
+		 boundary_models[1][endpoint].DistanceTo(model_point) > roundoff)))
+	{
+	    displaced_trim = true;
+	    for (int side = 0; side < 2; ++side) {
+		const ON_3dPoint lift = boolean_surface_point_at(surfaces[side],
+		    original_parameters[side]);
+		if (!lift.IsValid() || lift.DistanceTo(model_point) > roundoff)
+		    displaced_trim = false;
+	    }
+	}
 	changed = true;
     }
 
@@ -4866,6 +4879,8 @@ repair_open_ssi_endpoints_to_face_boundaries(
 	return false;
     }
 
+    if (displaced_trim)
+	boolean_displaced_trim = true;
     delete model_curve;
     delete first_parameter_curve;
     delete second_parameter_curve;
@@ -36942,6 +36957,11 @@ boolean_section_needs_refinement(const ON_Brep &first, const ON_Brep &second,
 {
     if (failure.reason != BREP_BOOLEAN_FAILURE_REASON_OPEN_SSI_MISSING_MATE)
 	return false;
+
+    // A snap to the opposite face may have opened an exact endpoint.
+    // Recompute the clipped section if the result is open.
+    if (operation == BOOLEAN_DIFF && boolean_displaced_trim)
+	return true;
 
     const ON_Brep *source, *other;
     int face_index, peer_index;
