@@ -5531,113 +5531,111 @@ homogeneous_plane_value(const ON_Plane &plane,
 }
 
 
-/* A surface produced by CreateRuledSurface has one degree-one direction with
- * two control vertices.  If one common parameter in that direction makes
- * every homogeneous control vertex satisfy the plane equation, the
- * corresponding isocurve is the complete plane/surface intersection. */
-static bool
-plane_ruled_isocurve_parameter(const ON_Plane &plane,
-	const ON_NurbsSurface &surface, int ruling_direction,
-	double identity_tolerance, double &ruling_parameter)
+enum class PlaneRuledSection { Unresolved, Disjoint, Isocurve };
+
+
+/* A plane can cut across the rulings or contain an entire ruling.  In
+ * either case the plane equation restricted to the surface is a scalar
+ * spline in homogeneous coordinates.  Strictly ordered coefficients
+ * along one direction make its root unique for each parameter in the
+ * other direction.  Check the whole candidate isocurve before using it. */
+static PlaneRuledSection
+plane_ruled_isocurve(const ON_Plane &plane,
+	const ON_NurbsSurface &surface, int direction,
+	double identity_tolerance, double &parameter,
+	std::unique_ptr<ON_Curve> &curve)
 {
-    if (ruling_direction < 0 || ruling_direction > 1 ||
-	surface.Degree(ruling_direction) != 1 ||
-	surface.CVCount(ruling_direction) != 2)
-    {
-	return false;
-    }
+    const int other = 1 - direction;
+    const int count = surface.CVCount(direction);
+    const bool linear = surface.Degree(direction) == 1 && count == 2;
+    if (surface.IsClosed(direction) ||
+	(!linear && (surface.Degree(other) != 1 || surface.CVCount(other) != 2)))
+	return PlaneRuledSection::Unresolved;
 
-    const int curve_direction = 1 - ruling_direction;
-    if (!surface.IsClosed(curve_direction))
-	return false;
-
-    bool have_candidate = false;
-    double candidate_fraction = 0.0;
-    double largest_distance_change = 0.0;
-    for (int curve_index = 0;
-	 curve_index < surface.CVCount(curve_direction); ++curve_index)
-    {
-	const int first_u = ruling_direction == 0 ? 0 : curve_index;
-	const int first_v = ruling_direction == 0 ? curve_index : 0;
-	const int second_u = ruling_direction == 0 ? 1 : curve_index;
-	const int second_v = ruling_direction == 0 ? curve_index : 1;
-	ON_4dPoint first_control, second_control;
-	if (!surface_control_vertex(surface, first_u, first_v,
-		first_control) ||
-	    !surface_control_vertex(surface, second_u, second_v,
-		second_control))
-	{
-	    return false;
-	}
-
-	const double first_value = homogeneous_plane_value(plane,
-	    first_control);
-	const double second_value = homogeneous_plane_value(plane,
-	    second_control);
-	const double denominator = second_value - first_value;
-	const double distance_change = std::fabs(
-	    second_value / second_control.w -
-	    first_value / first_control.w);
-	if (std::isfinite(denominator) && std::isfinite(distance_change) &&
-	    std::fabs(denominator) > ON_ZERO_TOLERANCE &&
-	    distance_change > largest_distance_change)
-	{
-	    const double fraction = -first_value / denominator;
-	    if (!std::isfinite(fraction))
-		return false;
-	    candidate_fraction = fraction;
-	    largest_distance_change = distance_change;
-	    have_candidate = true;
+    bool above = true, below = true;
+    bool increasing = true, decreasing = true;
+    double largest_change = 0.0;
+    double fraction = 0.0;
+    for (int j = 0; j < surface.CVCount(other); ++j) {
+	double previous = 0.0;
+	double previous_weight = 0.0;
+	for (int i = 0; i < count; ++i) {
+	    ON_4dPoint control;
+	    if (!surface_control_vertex(surface, direction ? j : i,
+		    direction ? i : j, control))
+		return PlaneRuledSection::Unresolved;
+	    const double value = homogeneous_plane_value(plane, control);
+	    const double distance = value / control.w;
+	    if (!std::isfinite(distance))
+		return PlaneRuledSection::Unresolved;
+	    above = above && distance > identity_tolerance;
+	    below = below && distance < -identity_tolerance;
+	    if (i) {
+		const double delta = value - previous;
+		if (!std::isfinite(delta))
+		    return PlaneRuledSection::Unresolved;
+		const double guard = identity_tolerance *
+		    std::max(control.w, previous_weight);
+		increasing = increasing && delta > guard;
+		decreasing = decreasing && delta < -guard;
+		const double change = std::fabs(distance - previous / previous_weight);
+		if (linear && std::fabs(delta) > guard && change > largest_change) {
+		    fraction = -previous / delta;
+		    largest_change = change;
+		}
+	    }
+	    previous = value;
+	    previous_weight = control.w;
 	}
     }
 
-    if (!have_candidate || largest_distance_change <= identity_tolerance)
-	return false;
+    // The positive-weight control hull separates even very close surfaces.
+    if (above || below)
+	return PlaneRuledSection::Disjoint;
+    if (!increasing && !decreasing)
+	return PlaneRuledSection::Unresolved;
 
-    const double fraction_tolerance = std::max(64.0 * ON_EPSILON,
-	identity_tolerance / largest_distance_change);
-    if (candidate_fraction < -fraction_tolerance ||
-	candidate_fraction > 1.0 + fraction_tolerance)
-    {
-	return false;
-    }
-    candidate_fraction = std::max(0.0,
-	std::min(1.0, candidate_fraction));
-
-    /* This is the certificate which distinguishes a genuine constant-
-     * parameter intersection from a merely similar-looking sampled curve. */
-    for (int curve_index = 0;
-	 curve_index < surface.CVCount(curve_direction); ++curve_index)
-    {
-	const int first_u = ruling_direction == 0 ? 0 : curve_index;
-	const int first_v = ruling_direction == 0 ? curve_index : 0;
-	const int second_u = ruling_direction == 0 ? 1 : curve_index;
-	const int second_v = ruling_direction == 0 ? curve_index : 1;
-	ON_4dPoint first_control, second_control;
-	if (!surface_control_vertex(surface, first_u, first_v,
-		first_control) ||
-	    !surface_control_vertex(surface, second_u, second_v,
-		second_control))
-	{
-	    return false;
-	}
-	const double weight = (1.0 - candidate_fraction) * first_control.w +
-	    candidate_fraction * second_control.w;
-	const double plane_value = (1.0 - candidate_fraction) *
-	    homogeneous_plane_value(plane, first_control) +
-	    candidate_fraction * homogeneous_plane_value(plane,
-		second_control);
-	if (!std::isfinite(weight) || !std::isfinite(plane_value) ||
-	    weight <= ON_ZERO_TOLERANCE ||
-	    std::fabs(plane_value / weight) > identity_tolerance)
-	{
-	    return false;
+    const ON_Interval domain = surface.Domain(direction);
+    if (linear) {
+	if (largest_change <= identity_tolerance || !std::isfinite(fraction))
+	    return PlaneRuledSection::Unresolved;
+	parameter = domain.ParameterAt(std::max(0.0, std::min(1.0, fraction)));
+    } else {
+	// A curved profile needs only one bracketed root.  Bisect a middle
+	// section, then verify the resulting ruling at both ends below.
+	const double middle = surface.Domain(other).Mid();
+	ON_Interval bracket = domain;
+	for (;;) {
+	    parameter = bracket.Mid();
+	    if (!bracket.Includes(parameter, true))
+		return PlaneRuledSection::Unresolved;
+	    const ON_3dPoint point = direction ? surface.PointAt(middle, parameter) :
+		surface.PointAt(parameter, middle);
+	    const double distance = plane.DistanceTo(point);
+	    if (!point.IsValid() || !std::isfinite(distance))
+		return PlaneRuledSection::Unresolved;
+	    if (std::fabs(distance) <= 0.5 * identity_tolerance)
+		break;
+	    if ((distance < 0.0) == increasing)
+		bracket.Set(parameter, bracket.Max());
+	    else
+		bracket.Set(bracket.Min(), parameter);
 	}
     }
 
-    const ON_Interval ruling_domain = surface.Domain(ruling_direction);
-    ruling_parameter = ruling_domain.ParameterAt(candidate_fraction);
-    return std::isfinite(ruling_parameter);
+    if (!std::isfinite(parameter))
+	return PlaneRuledSection::Unresolved;
+    curve.reset(surface.IsoCurve(other, parameter));
+    const ON_NurbsCurve *nurbs = ON_NurbsCurve::Cast(curve.get());
+    if (!nurbs || nurbs->Dimension() != 3 || !nurbs->IsValid())
+	return PlaneRuledSection::Unresolved;
+    for (int i = 0; i < nurbs->CVCount(); ++i) {
+	ON_4dPoint cv;
+	if (!nurbs->GetCV(i, cv) || !(cv.w > ON_ZERO_TOLERANCE) ||
+	    !(std::fabs(homogeneous_plane_value(plane, cv)) <= identity_tolerance * cv.w))
+	    return PlaneRuledSection::Unresolved;
+    }
+    return PlaneRuledSection::Isocurve;
 }
 
 
@@ -6259,7 +6257,8 @@ append_planar_ruled_ssi_event_ordered(
 	const ON_Surface *plane_surface, const ON_Surface *ruled_surface,
 	bool plane_is_surfaceA, ON_ClassArray<ON_SSX_EVENT> &events,
 	double isect_tol, double ruled_parameter_tolerance,
-	const ON_Interval *ruled_udomain, const ON_Interval *ruled_vdomain)
+	const ON_Interval *ruled_udomain, const ON_Interval *ruled_vdomain,
+	const ON_Interval *plane_udomain, const ON_Interval *plane_vdomain)
 {
     ON_Plane plane;
     AffinePlanarSurface plane_mapping;
@@ -6314,26 +6313,35 @@ append_planar_ruled_ssi_event_ordered(
 	}
 
 	double ruling_parameter = 0.0;
-	if (!plane_ruled_isocurve_parameter(plane, *ruled,
-		ruling_direction, identity_tolerance, ruling_parameter) ||
-	    !parameter_in_domain(ruling_parameter,
-		ruled_domains[ruling_direction], ruled_parameter_tolerance))
+	std::unique_ptr<ON_Curve> model_curve;
+	const PlaneRuledSection section = plane_ruled_isocurve(plane, *ruled,
+	    ruling_direction, identity_tolerance, ruling_parameter, model_curve);
+	if (section == PlaneRuledSection::Disjoint)
+	    return true;
+	if (section != PlaneRuledSection::Isocurve ||
+	    !ruled_domains[ruling_direction].Includes(ruling_parameter))
 	{
 	    continue;
 	}
 
-	std::unique_ptr<ON_Curve> model_curve(
-	    ruled_surface->IsoCurve(curve_direction, ruling_parameter));
-	if (!model_curve || !model_curve->IsValid() ||
-	    !model_curve->IsClosed() || model_curve->Dimension() != 3)
-	{
-	    continue;
-	}
+	const bool closed = model_curve->IsClosed();
 	std::unique_ptr<ON_Curve> plane_curve(
 	    affine_planar_parameter_curve(*model_curve, plane, plane_mapping,
-		identity_tolerance));
+		identity_tolerance, closed));
 	if (!plane_curve)
 	    continue;
+
+	// A partial open section needs clipping by the general solver.
+	if (!closed) {
+	    const ON_Interval &u = plane_udomain ?
+		*plane_udomain : plane_mapping.m_u_domain;
+	    const ON_Interval &v = plane_vdomain ?
+		*plane_vdomain : plane_mapping.m_v_domain;
+	    const ON_BoundingBox uv = plane_curve->BoundingBox();
+	    if (!uv.IsValid() || !u.Includes(uv.Min().x) || !u.Includes(uv.Max().x) ||
+		!v.Includes(uv.Min().y) || !v.Includes(uv.Max().y))
+		continue;
+	}
 
 	const ON_3dPoint ruled_start = curve_direction == 0 ?
 	    ON_3dPoint(full_curve_domain.Min(), ruling_parameter, 0.0) :
@@ -6621,10 +6629,10 @@ append_planar_ruled_ssi_event(
 {
     return append_planar_ruled_ssi_event_ordered(surfA, surfB, true,
 	events, isect_tol, isect_tolB, surfaceB_udomain,
-	surfaceB_vdomain) ||
+	surfaceB_vdomain, surfaceA_udomain, surfaceA_vdomain) ||
 	append_planar_ruled_ssi_event_ordered(surfB, surfA, false,
 	    events, isect_tol, isect_tolA, surfaceA_udomain,
-	    surfaceA_vdomain);
+	    surfaceA_vdomain, surfaceB_udomain, surfaceB_vdomain);
 }
 
 
