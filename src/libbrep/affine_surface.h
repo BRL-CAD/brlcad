@@ -17,8 +17,8 @@
 #include "brep.h"
 
 
-// Sections on the supporting plane still need clipping to both face trims.
-bool brep_boolean_supporting_plane_sections(const ON_Surface *first,
+// Sections of the supporting surfaces still need clipping to both face trims.
+bool brep_boolean_supporting_sections(const ON_Surface *first,
     const ON_Surface *second, ON_ClassArray<ON_SSX_EVENT> &events,
     double tolerance);
 
