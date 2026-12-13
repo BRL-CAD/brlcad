@@ -17,6 +17,24 @@
 #include "brep/intersect.h"
 
 
+static void
+standardize_loop_orientations(ON_Brep &brep)
+{
+    for (int i = 0; i < brep.m_L.Count(); ++i) {
+	ON_BrepLoop &loop = brep.m_L[i];
+	const int direction = brep.LoopDirection(loop);
+	if ((loop.m_type == ON_BrepLoop::outer && direction < 0) ||
+	    (loop.m_type == ON_BrepLoop::inner && direction > 0))
+	{
+	    // Reverse the trims in place.  Duplicating a model edge here
+	    // disconnects adjacent faces or leaves the old edge unused.
+	    brep.FlipLoop(loop);
+	}
+    }
+    brep.SetTrimBoundingBoxes(false);
+}
+
+
 static bool
 append_boolean_loop_curve_to_polycurve(ON_Curve *curve,
 	ON_PolyCurve &polycurve)

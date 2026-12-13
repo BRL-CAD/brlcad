@@ -13,6 +13,7 @@ changes made.  See document footer for additional details.
 --- 202X-XX-XX  Release 7.48.0                                     ---
 ----------------------------------------------------------------------
 
+* preserved edge connections when reversing B-Rep loops - Cliff Yapp
 * removed zero-volume planar shells from B-Rep Booleans - Cliff Yapp
 * fixed AP242 tetrahedron import and export - Cliff Yapp
 * sped up B-Rep Boolean edge projection - Cliff Yapp
