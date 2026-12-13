@@ -35781,6 +35781,137 @@ shrink_boolean_surfaces(ON_Brep &brep)
 }
 
 
+// Move only the end of a straight span.  A fitted arc or a reversal
+// through the next vertex would require recomputing the section.
+static ON_Curve *
+boolean_adjusted_endpoint(const ON_Curve &curve, bool end, const ON_3dPoint &target)
+{
+    const int count = curve.SpanCount();
+    if (curve.Degree() != 1 || curve.IsClosed() || count < 1)
+	return nullptr;
+    std::vector<double> spans(count + 1);
+    if (!curve.GetSpanVector(spans.data()))
+	return nullptr;
+    const ON_3dPoint neighbor = curve.PointAt(spans[end ? count - 1 : 1]);
+    const ON_3dPoint old = end ? curve.PointAtEnd() : curve.PointAtStart();
+    if ((old - neighbor) * (target - neighbor) <= 0.0)
+	return nullptr;
+    std::unique_ptr<ON_Curve> copy(curve.DuplicateCurve());
+    if (!copy || !(end ? copy->SetEndPoint(target) : copy->SetStartPoint(target)) ||
+	!copy->IsValid())
+	return nullptr;
+    return copy.release();
+}
+
+
+// Surface shrinking precedes edge stitching.  A newly shared vertex
+// may be just outside the reduced rectangle, so solve on the original
+// surface using the existing trim as the seed for the correct seam side.
+static bool
+boolean_project_corner(ON_Brep &brep, ON_BrepTrim &trim, bool end,
+    const ON_3dPoint &vertex, const ON_Brep &a, const ON_Brep &b,
+    brlcad::PullbackContext &context)
+{
+    ON_BrepFace &face = *trim.Face();
+    const ON_Surface *surface = face.SurfaceOf();
+    const ON_3dPoint uv = end ? trim.PointAtEnd() : trim.PointAtStart();
+    const ON_3dPoint point = surface->PointAt(uv.x, uv.y);
+    const double gap = point.DistanceTo(vertex);
+    if (gap <= BN_TOL_DIST)
+	return true;
+
+    const int index = face.m_face_user.i - FACE_SOURCE_TAG_OFFSET;
+    if (gap > BREP_EDGE_MISS_TOLERANCE || index < 0 ||
+	index >= a.m_F.Count() + b.m_F.Count())
+	return false;
+    const ON_BrepFace &source = index < a.m_F.Count() ?
+	a.m_F[index] : b.m_F[index - a.m_F.Count()];
+    const ON_Surface *support = source.SurfaceOf();
+    if (!support ||
+	support->PointAt(uv.x, uv.y).DistanceTo(point) > BOOLEAN_REFINED_SSI_TOL)
+	return false;
+
+    const bool closed[2] = {support->IsClosed(0), support->IsClosed(1)};
+    const ON_Interval domains[2] = {support->Domain(0), support->Domain(1)};
+    const ON_2dPoint seed(uv.x, uv.y);
+    ON_2dPoint target;
+    if (!synchronized_surface_parameter_at(context, support, vertex, &seed,
+	    closed, domains, BOOLEAN_REFINED_SSI_TOL, target) ||
+	!domains[0].Includes(target.x) || !domains[1].Includes(target.y))
+	return false;
+
+    if (!surface->Domain(0).Includes(target.x) || !surface->Domain(1).Includes(target.y)) {
+	std::unique_ptr<ON_Surface> enlarged(support->DuplicateSurface());
+	if (!enlarged)
+	    return false;
+	for (int direction = 0; direction < 2; ++direction) {
+	    ON_Interval range = surface->Domain(direction);
+	    if (!range.Union(target[direction]) || !enlarged->Trim(direction, range))
+		return false;
+	}
+	const int replacement = brep.AddSurface(enlarged.get());
+	if (replacement < 0)
+	    return false;
+	face.m_si = replacement;
+	face.SetProxySurface(enlarged.release());
+    }
+    const ON_3dPoint parameter(target.x, target.y, 0.0);
+    ON_Curve *curve = boolean_adjusted_endpoint(trim, end, parameter);
+    return curve && trim.ChangeTrimCurve(brep.AddTrimCurve(curve));
+}
+
+
+// A polyline section may have stopped short of an existing corner.
+// Require at least two independently incident edges to agree with the
+// vertex.  Neither proximity alone nor a successful stitch proves that
+// moving a vertex or bridging a gap between different surfaces is safe.
+static bool
+boolean_align_stitched_corners(ON_Brep &brep, const ON_Brep &a, const ON_Brep &b)
+{
+    brlcad::PullbackContext context;
+    for (int i = 0; i < brep.m_V.Count(); ++i) {
+	const ON_BrepVertex &v = brep.m_V[i];
+	if (v.EdgeCount() < 3)
+	    continue;
+	const ON_3dPoint point = v.Point();
+	int section = -1;
+	for (int j = 0; j < v.EdgeCount(); ++j) {
+	    const ON_BrepEdge &edge = brep.m_E[v.m_ei[j]];
+	    const ON_3dPoint corner = edge.m_vi[1] == i ?
+		edge.PointAtEnd() : edge.PointAtStart();
+	    const double gap = corner.DistanceTo(point);
+	    if (gap <= BN_TOL_DIST)
+		continue;
+	    if (section >= 0 || gap > BREP_EDGE_MISS_TOLERANCE ||
+		!ON_PolylineCurve::Cast(edge.EdgeCurveOf()))
+		return false;
+	    section = edge.m_edge_index;
+	}
+	if (section < 0)
+	    continue;
+	ON_BrepEdge &polyline = brep.m_E[section];
+	ON_Curve *curve = boolean_adjusted_endpoint(polyline,
+	    polyline.m_vi[1] == i, point);
+	if (!curve || !polyline.ChangeEdgeCurve(brep.AddEdgeCurve(curve)))
+	    return false;
+	for (int j = 0; j < v.EdgeCount(); ++j) {
+	    ON_BrepEdge &edge = brep.m_E[v.m_ei[j]];
+	    if (edge.TrimCount() != 2 || edge.IsClosed())
+		return false;
+	    if (edge.m_edge_user.i == BOOLEAN_CERTIFIED_EDGE_TOLERANCE_TAG)
+		edge.m_edge_user.i = 0;
+	    for (int k = 0; k < edge.TrimCount(); ++k) {
+		ON_BrepTrim &trim = *edge.Trim(k);
+		const bool end = (edge.m_vi[1] == i) != trim.m_bRev3d;
+		if (!boolean_project_corner(brep, trim, end, point, a, b, context))
+		    return false;
+	    }
+	}
+    }
+    return boolean_maximum_trim_gap(brep) <= BN_TOL_DIST;
+}
+
+
 static int
 evaluate_boolean(ON_Brep *evaluated_brep, const ON_Brep *brep1,
     const ON_Brep *brep2, op_type operation)
@@ -36274,6 +36405,20 @@ evaluate_boolean(ON_Brep *evaluated_brep, const ON_Brep *brep1,
 		unresolved_partition.tolerance);
 	}
     }
+
+    // Keep the face-to-source mapping until the final vertices have
+    // been checked. Discard the entire trial if any corner fails.
+    if (evaluated_brep->IsSolid()) {
+	const double gap = boolean_maximum_trim_gap(*evaluated_brep);
+	if (gap > BN_TOL_DIST && gap <= BREP_EDGE_MISS_TOLERANCE) {
+	    ON_Brep candidate(*evaluated_brep);
+	    BooleanEvaluationScope trial(NULL);
+	    if (boolean_align_stitched_corners(candidate, *brep1, *brep2) &&
+		candidate.Compact() && finalize_boolean_output(&candidate) == BREP_BOOLEAN_SUCCESS)
+		*evaluated_brep = candidate;
+	}
+    }
+
     for (int face_index = 0; face_index < evaluated_brep->m_F.Count();
 	 ++face_index)
     {
