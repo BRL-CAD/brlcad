@@ -419,6 +419,60 @@ check_overlap_and_crossing()
 }
 
 
+// Two independent trims of one rational semicircle retain a shared
+// interior arc even though neither is the complete source curve.
+static int
+check_trimmed_arc_overlap(const ON_NurbsCurve &semicircle)
+{
+    ON_NurbsCurve first(semicircle), second(semicircle);
+    const ON_Interval domain = first.Domain();
+    const ON_Interval shared(domain.ParameterAt(0.25), domain.ParameterAt(0.75));
+    if (!first.Trim(ON_Interval(domain.Min(), shared.Max())) ||
+	!second.Trim(ON_Interval(shared.Min(), domain.Max())))
+	return 1;
+
+    for (int reverse = 0; reverse < 2; ++reverse) {
+	if (reverse && !second.Reverse())
+	    return 1;
+	ON_SimpleArray<ON_X_EVENT> events;
+	if (ON_Intersect(&first, &second, events, INTERSECTION_TOL) != 1 ||
+	    events.Count() != 1 || events[0].m_type != ON_X_EVENT::ccx_overlap) {
+	    bu_log("Trimmed arcs produced %d events instead of one overlap\n", events.Count());
+	    return 1;
+	}
+	const ON_X_EVENT &event = events[0];
+	for (int i = 0; i < 2; ++i) {
+	    const double paired = reverse ? -shared[i] : shared[i];
+	    if (!NEAR_EQUAL(event.m_a[i], shared[i], ON_ZERO_TOLERANCE) ||
+		!NEAR_EQUAL(event.m_b[i], paired, ON_ZERO_TOLERANCE) ||
+		event.m_A[i].DistanceTo(event.m_B[i]) > ON_ZERO_TOLERANCE)
+		return 1;
+	}
+    }
+    // Scaling just one homogeneous control preserves all Euclidean
+    // controls and both endpoints but moves the interior of the arc.
+    ON_NurbsCurve changed(semicircle);
+    const ON_Interval quarter(domain.Min(), domain.Mid());
+    ON_4dPoint control;
+    if (!changed.Trim(quarter) || !changed.GetCV(1, control) ||
+	!changed.SetCV(1, control * 2.0) ||
+	changed.PointAt(quarter.Mid()).DistanceTo(semicircle.PointAt(quarter.Mid())) <= INTERSECTION_TOL)
+	return 1;
+    ON_SimpleArray<ON_X_EVENT> contacts;
+    if (ON_Intersect(&semicircle, &changed, contacts, INTERSECTION_TOL) < 0)
+	return 1;
+    for (int i = 0; i < contacts.Count(); ++i) {
+	const ON_X_EVENT &event = contacts[i];
+	if (event.m_type == ON_X_EVENT::ccx_overlap &&
+	    ON_Interval(event.m_a[0], event.m_a[1]).Includes(quarter.Mid())) {
+	    bu_log("Unequal rational weights produced a false arc overlap\n");
+	    return 1;
+	}
+    }
+    return 0;
+}
+
+
 static int
 check_curved_curve_overlap()
 {
@@ -441,7 +495,7 @@ check_curved_curve_overlap()
 	return 1;
     }
 
-    return 0;
+    return check_trimmed_arc_overlap(nurbs_curve);
 }
 
 

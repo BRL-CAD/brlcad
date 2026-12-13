@@ -1821,6 +1821,77 @@ point_in_curve_overlap(const ON_X_EVENT &point, const ON_X_EVENT &overlap,
 }
 
 
+// Trimming preserves the knot coordinate. Reversal changes its sign.
+// If two restrictions still have the same basis, their rational weights
+// need only agree up to a common scale. Bound the remaining discrepancy
+// across the whole interval, including between intersection samples.
+static bool
+coincident_nurbs_interval(const ON_NurbsCurve &first, const ON_NurbsCurve &second,
+    double tolerance)
+{
+    if (!first.IsValid() || !second.IsValid() || first.Order() != second.Order() ||
+	first.KnotCount() != second.KnotCount())
+	return false;
+    for (int i = 0; i < first.KnotCount(); ++i) {
+	if (!EQUAL(first.Knot(i), second.Knot(i)))
+	    return false;
+    }
+
+    ON_BoundingBox bounds;
+    double gap = 0.0, low = DBL_MAX, high = 0.0;
+    for (int i = 0; i < first.CVCount(); ++i) {
+	ON_3dPoint p, q;
+	if (!(first.Weight(i) > 0.0) || !(second.Weight(i) > 0.0) ||
+	    !first.GetCV(i, p) || !second.GetCV(i, q) || !p.IsValid() || !q.IsValid())
+	    return false;
+	const double ratio = second.Weight(i) / first.Weight(i);
+	if (!(ratio > 0.0) || !std::isfinite(ratio))
+	    return false;
+	low = std::min(low, ratio);
+	high = std::max(high, ratio);
+	gap = std::max(gap, p.DistanceTo(q));
+	bounds.Set(q, i > 0);
+    }
+    // Moving the controls costs at most gap. Reweighting their convex
+    // combination scales each coefficient by its ratio divided by the
+    // weighted mean ratio, which lies in [low, high].
+    const double diameter = bounds.Diagonal().Length();
+    return gap + diameter * ((high - low) / low) <= tolerance;
+}
+
+
+static bool
+shared_parameter_overlap(const ON_NurbsCurve &first, const ON_Interval &domainA,
+    const ON_NurbsCurve &second, const ON_Interval &domainB, bool reverse,
+    double tolerance, ON_X_EVENT &overlap)
+{
+    const ON_Interval oriented = reverse ? ON_Interval(-domainB.Max(), -domainB.Min()) : domainB;
+    ON_Interval a;
+    if (!a.Intersection(domainA, oriented) || !a.IsIncreasing())
+	return false;
+    const ON_Interval b = reverse ? ON_Interval(-a.Min(), -a.Max()) : a;
+    const ON_3dPoint start = first.PointAt(a.Min()), end = first.PointAt(a.Max());
+    const ON_3dPoint other_start = second.PointAt(b[0]), other_end = second.PointAt(b[1]);
+    const double roundoff = std::min(tolerance, ON_ZERO_TOLERANCE);
+    if (start.DistanceTo(end) <= tolerance || start.DistanceTo(other_start) > roundoff ||
+	end.DistanceTo(other_end) > roundoff)
+	return false;
+
+    ON_NurbsCurve left(first), right(second);
+    if ((reverse && !right.Reverse()) || !left.Trim(a) || !right.Trim(a) ||
+	left.Domain() != a || right.Domain() != a || !coincident_nurbs_interval(left, right, roundoff))
+	return false;
+
+    XEventProxy event(ON_X_EVENT::ccx_overlap);
+    event.SetAPoints(start, end);
+    event.SetBPoints(other_start, other_end);
+    event.SetAOverlapRange(a);
+    event.SetBOverlapRange(b);
+    overlap = event.Event();
+    return true;
+}
+
+
 static double
 default_overlap_tolerance(double intersection_tolerance)
 {
@@ -2133,8 +2204,22 @@ ON_Intersect(const ON_Curve *curveA,
 	}
     }
 
+    // Retain contacts outside the common range. A shared interval need
+    // not cover either complete curve, so keep the subdivision results.
+    const ON_NurbsCurve *first = ON_NurbsCurve::Cast(curveA);
+    const ON_NurbsCurve *second = ON_NurbsCurve::Cast(curveB);
+    ON_X_EVENT common;
+    const bool shared = first && second && first->Degree() > 1 &&
+	first->Degree() == second->Degree() &&
+	(shared_parameter_overlap(*first, equivalence_domainA, *second,
+		equivalence_domainB, false, isect_tol, common) ||
+	    shared_parameter_overlap(*first, equivalence_domainA, *second,
+		equivalence_domainB, true, isect_tol, common));
+
     // use an O(n^2) naive approach to eliminate duplications
     ON_SimpleArray<ON_X_EVENT> points, overlap;
+    if (shared)
+	overlap.Append(common);
     for (int i = 0; i < tmp_x.Count(); i++) {
 	int j;
 	if (tmp_x[i].m_type == ON_X_EVENT::ccx_overlap) {
@@ -2142,7 +2227,10 @@ ON_Intersect(const ON_Curve *curveA,
 	    overlap.Append(tmp_x[i]);
 	    continue;
 	}
-	// ccx_point
+	// Hundreds of Newton iterates can converge onto the common
+	// arc. Exclude them before the pairwise duplicate search.
+	if (shared && point_in_curve_overlap(tmp_x[i], common, t1_tol, t2_tol))
+	    continue;
 	for (j = 0; j < points.Count(); j++) {
 	    if (tmp_x[i].m_A[0].DistanceTo(points[j].m_A[0]) < isect_tol
 		&& tmp_x[i].m_A[1].DistanceTo(points[j].m_A[1]) < isect_tol
