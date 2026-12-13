@@ -6564,9 +6564,21 @@ struct LinkedCurveX {
 
 
 static ON_ClassArray<LinkedCurve>
-get_joinable_ssi_curves(const ON_ClassArray<SSICurve> &in)
+get_joinable_ssi_curves(const ON_ClassArray<SSICurve> &in,
+    const ON_Surface *surface)
 {
     ON_ClassArray<SSICurve> curves = in;
+
+    // Two cuts on a long cylinder can be close in UV while enclosing
+    // real material.  Use the tighter surface scale for each pair, both
+    // for detecting overlaps and for deciding if endpoints already meet.
+    std::vector<double> point_tolerances(in.Count(), INTERSECTION_TOL);
+    for (int i = 0; i < in.Count(); ++i) {
+	double point_tolerance, parameter_tolerance;
+	if (get_face_boundary_curve_tolerances(surface, in[i].m_curve,
+		point_tolerance, parameter_tolerance))
+	    point_tolerances[i] = std::min(INTERSECTION_TOL, point_tolerance);
+    }
 
     for (int i = 0; i < curves.Count(); ++i) {
 	if (curves[i].m_curve == NULL || curves[i].m_curve->IsClosed()) {
@@ -6582,9 +6594,9 @@ get_joinable_ssi_curves(const ON_ClassArray<SSICurve> &in)
 	    ON_Curve *icurve = curves[i].m_curve;
 	    ON_Curve *jcurve = curves[j].m_curve;
 
+	    const double tolerance = std::min(point_tolerances[i], point_tolerances[j]);
 	    ON_SimpleArray<ON_X_EVENT> events;
-	    intersect_boolean_curves(icurve, jcurve, events,
-		INTERSECTION_TOL);
+	    intersect_boolean_curves(icurve, jcurve, events, tolerance);
 	    if (events.Count() != 1) {
 		continue;
 	    }
@@ -6666,7 +6678,7 @@ get_joinable_ssi_curves(const ON_ClassArray<SSICurve> &in)
 			    jcurve->PointAtStart()),
 			icurve->PointAtEnd().DistanceTo(
 			    jcurve->PointAtEnd())));
-		if (endpoint_distance <= INTERSECTION_TOL) {
+		if (endpoint_distance <= tolerance) {
 		    continue;
 		}
 
@@ -9829,7 +9841,8 @@ link_curves(
     // 1) They are from intersections with two different surfaces.
     // 2) They are not continuous in the other surface's UV domain.
 
-	ON_ClassArray<LinkedCurve> tmp = get_joinable_ssi_curves(in);
+    const ON_Surface *surface = face && face->m_face ? face->m_face->SurfaceOf() : NULL;
+    ON_ClassArray<LinkedCurve> tmp = get_joinable_ssi_curves(in, surface);
 
     // As usual, we use a greedy approach.
     for (int i = 0; i < tmp.Count(); i++) {
@@ -9892,8 +9905,7 @@ link_curves(
     }
 
     for (int curve_index = 0; curve_index < tmp.Count(); ++curve_index) {
-	normalize_periodic_isoparametric_linked_curve(tmp[curve_index],
-	    face && face->m_face ? face->m_face->SurfaceOf() : NULL);
+	normalize_periodic_isoparametric_linked_curve(tmp[curve_index], surface);
     }
 
     while (close_one_certified_lifted_endpoint_loop_pair(tmp, face,
