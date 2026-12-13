@@ -13,6 +13,7 @@ changes made.  See document footer for additional details.
 --- 202X-XX-XX  Release 7.48.0                                     ---
 ----------------------------------------------------------------------
 
+* sped up B-Rep cuts with long trim loops - Cliff Yapp
 * fixed B-Rep cuts joining separate arcs at cylinder seams - Cliff Yapp
 * preserved thin walls and holes in planar B-Rep Booleans - Cliff Yapp
 * closed curved B-Rep rims on thin planar faces - Cliff Yapp
