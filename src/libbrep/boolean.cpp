@@ -9684,7 +9684,9 @@ static bool
 close_one_certified_inner_loop_chain(
     ON_ClassArray<LinkedCurve> &curves,
     const TrimmedFace *face,
-    int source_face_index)
+    int source_face_index,
+    const ON_Brep *brep1,
+    const ON_Brep *brep2)
 {
     if (face == NULL || face->m_face == NULL || face->m_innerloop.empty()) {
 	return false;
@@ -9743,12 +9745,34 @@ close_one_certified_inner_loop_chain(
 	    const SSICurve &segment = curve.m_ssi_curves[segment_index];
 	    if (segment.m_curve == NULL ||
 		segment.m_source_face_index != source_face_index ||
-		segment.m_peer_face_index < 0 ||
-		(peer_face_index >= 0 &&
-		 segment.m_peer_face_index != peer_face_index))
+		segment.m_peer_face_index < 0)
 	    {
 		provenance_is_consistent = false;
 		break;
+	    }
+	    // A slot can turn around an edge of the cutter.  At a face
+	    // change require both ends of the join to meet at the same
+	    // point on a unique edge shared by the two cutter faces.
+	    if (peer_face_index >= 0 && segment.m_peer_face_index != peer_face_index) {
+		int edge_index;
+		const ON_BrepEdge *edge = boolean_unique_shared_source_edge(
+		    brep1, brep2, peer_face_index, segment.m_peer_face_index,
+		    edge_index);
+		const ON_3dPoint end =
+		    curve.m_ssi_curves[segment_index - 1].m_curve->PointAtEnd();
+		const ON_3dPoint start = segment.m_curve->PointAtStart();
+		double t = ON_UNSET_VALUE;
+		if (!edge || !loop_gap_is_surface_small(end, start, point_tolerance,
+			surface, INTERSECTION_TOL) ||
+		    !point_3d_to_curve_parameter_with_tolerance(
+			surface->PointAt(start.x, start.y), edge, INTERSECTION_TOL,
+			t, false) ||
+		    surface->PointAt(end.x, end.y).DistanceTo(edge->PointAt(t)) >
+			INTERSECTION_TOL)
+		{
+		    provenance_is_consistent = false;
+		    break;
+		}
 	    }
 	    peer_face_index = segment.m_peer_face_index;
 	}
@@ -9928,7 +9952,7 @@ link_curves(
     }
 
     while (close_one_certified_inner_loop_chain(tmp, face,
-	source_face_index))
+	source_face_index, brep1, brep2))
     {
 	/* Recompute after every closure because closed chains are no longer
 	 * candidates for attachment to an existing inner loop. */
