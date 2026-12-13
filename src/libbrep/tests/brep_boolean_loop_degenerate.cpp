@@ -122,6 +122,29 @@ check_asymmetric_segmented_retrace()
 
 
 static int
+check_segmented_corner_retrace()
+{
+    // The reverse arc covers the whole polyline, but neither line alone
+    // covers it.  Its midpoint falls on the boundary of both boxes.
+    const ON_3dPoint corner(LOOP_LENGTH, 0.0, 0.0);
+    const ON_3dPoint end(LOOP_LENGTH, LOOP_LENGTH, 0.0);
+    ON_3dPointArray points;
+    points.Append(ON_3dPoint::Origin);
+    points.Append(corner);
+    points.Append(end);
+
+    ON_SimpleArray<ON_Curve *> loop;
+    loop.Append(new ON_PolylineCurve(points));
+    if (!append_line(loop, end, corner, 0.0, 1.0) ||
+	!append_line(loop, corner, ON_3dPoint::Origin, 1.0, 2.0)) {
+	free_loop(loop);
+	return 1;
+    }
+    return check_loop("segmented corner retrace", loop, true);
+}
+
+
+static int
 check_curved_retrace()
 {
     ON_NurbsCurve *forward = new ON_NurbsCurve(3, false, 3, 3);
@@ -346,6 +369,7 @@ main(int, char *argv[])
 	check_crescent_direction() +
 	check_loop_reversal_preserves_edges() +
 	check_asymmetric_segmented_retrace() +
+	check_segmented_corner_retrace() +
 	check_curved_retrace() +
 	check_rectangle_is_retained() +
 	check_single_circle_is_retained() +

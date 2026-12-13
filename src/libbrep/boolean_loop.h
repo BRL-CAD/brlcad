@@ -304,6 +304,43 @@ boolean_loop_is_collinear(const ON_SimpleArray<ON_Curve *> &loop)
 }
 
 
+// Every split below assigns each whole curve to just one of the two
+// arcs.  On a retrace, every point of that curve must also occur on a
+// different curve.  One point outside all the other bounds rules out
+// every split, before duplicating and comparing potentially long arcs.
+// Overlapping bounds prove nothing.  Keep the full test in that case.
+static bool
+boolean_loop_has_unmatched_point(const ON_SimpleArray<ON_Curve *> &loop)
+{
+    std::vector<ON_BoundingBox> bounds(loop.Count());
+    double scale = 1.0;
+    for (int i = 0; i < loop.Count(); ++i) {
+	ON_BoundingBox &box = bounds[i];
+	if (!loop[i]->GetBoundingBox(box) || !box.IsValid())
+	    return false;
+	scale = std::max(scale, std::max(box.m_min.MaximumCoordinate(),
+	    box.m_max.MaximumCoordinate()));
+    }
+
+    const double tolerance = std::max(ON_ZERO_TOLERANCE, ON_SQRT_EPSILON * scale);
+    for (int i = 0; i < loop.Count(); ++i) {
+	const ON_3dPoint point = loop[i]->PointAt(loop[i]->Domain().Mid());
+	if (!point.IsValid())
+	    continue;
+	bool covered = false;
+	for (int j = 0; j < loop.Count(); ++j) {
+	    if (i != j && bounds[j].MinimumDistanceTo(point) <= tolerance) {
+		covered = true;
+		break;
+	    }
+	}
+	if (!covered)
+	    return true;
+    }
+    return false;
+}
+
+
 static bool
 loop_is_degenerate(const ON_SimpleArray<ON_Curve *> &loop)
 {
@@ -321,6 +358,8 @@ loop_is_degenerate(const ON_SimpleArray<ON_Curve *> &loop)
 	return loop[0]->GetTightBoundingBox(bbox) &&
 	    bbox.Diagonal().Length() <= ON_ZERO_TOLERANCE;
     }
+    if (boolean_loop_has_unmatched_point(loop))
+	return false;
 
     for (int first_start = 0; first_start < loop.Count(); ++first_start) {
 	for (int first_curve_count = 1;
