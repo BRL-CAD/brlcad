@@ -49,18 +49,26 @@ function(check_retry_solid COMBINATION OPERATION)
   require_output("brep ${RESULT} solid" "brep is solid")
 endfunction()
 
-# This pair still requires regularization after the exact Boolean path.  Keep
-# the fixture tied to that behavior: older m35/r614 geometry now succeeds
-# exactly and therefore no longer exercises the retry machinery.
-check_retry_solid(3_r.wipe1 2)
+# The thin Havoc union and its difference now succeed directly.  Exercise
+# their retry paths with near-coplanar boxes instead.  The union extends
+# through the high X face, while the cutter leaves three thin walls.
+execute_brep_command("units mm")
+set(INSET 0.00005)
+set(INSET_MAX 9.99995)
+execute_brep_command("in retry-base.s rpp 0 10 0 10 0 10")
+execute_brep_command("in retry-extension.s rpp 2 12 ${INSET} ${INSET_MAX} ${INSET} 10")
+execute_brep_command("in retry-cutter.s rpp 2 ${INSET_MAX} 2 ${INSET_MAX} 2 ${INSET_MAX}")
+execute_brep_command(
+  "put retry_union comb region yes tree {u {l retry-base.s} {l retry-extension.s}}")
+check_retry_solid(retry_union 2)
 
 set(TRANSLATION_MATRIX "1 0 0 100 0 1 0 0 0 0 1 0 0 0 0 1")
 execute_brep_command(
-  "put retry_transformed comb region yes tree {u {l 3_s.wipe1 {${TRANSLATION_MATRIX}}} {l 3_s.wipe2 {${TRANSLATION_MATRIX}}}}")
+  "put retry_transformed comb region yes tree {u {l retry-base.s {${TRANSLATION_MATRIX}}} {l retry-extension.s {${TRANSLATION_MATRIX}}}}")
 check_retry_solid(retry_transformed 2)
 
 execute_brep_command(
-  "put retry_difference comb region yes tree {- {l 3_s.wipe1} {l 3_s.wipe2}}")
+  "put retry_difference comb region yes tree {- {l retry-base.s} {l retry-cutter.s}}")
 check_retry_solid(retry_difference 4)
 
 execute_brep_command(
@@ -90,7 +98,7 @@ check_retry_solid(retry_xor_transformed 5)
 # displacement must remain below the modeling tolerance.
 set(SCALE_MATRIX "1.5 0 0 0 0 1.5 0 0 0 0 1.5 0 0 0 0 1")
 execute_brep_command(
-  "put retry_scaled_nested comb region yes tree {l 3_r.wipe1 {${SCALE_MATRIX}}}")
+  "put retry_scaled_nested comb region yes tree {l retry_union {${SCALE_MATRIX}}}")
 check_retry_solid(retry_scaled_nested 2)
 
 execute_process(
@@ -101,6 +109,7 @@ execute_process(
     --rays 16384
     --timeout-ms 30000
     --require-semantic-pass
+    --require-material-match
     --require-fidelity approximate
   RESULT_VARIABLE SCALED_RESULT
   OUTPUT_VARIABLE SCALED_STDOUT
