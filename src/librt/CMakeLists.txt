@@ -124,6 +124,7 @@ set(
   cyclic.c
   db_glob.c
   comb/brep_boolean_worker.cpp
+  comb/brep_section.cpp
   comb/comb.c
   comb/comb_brep.cpp
   comb/comb_mirror.c

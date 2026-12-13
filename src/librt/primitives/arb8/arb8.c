@@ -3459,6 +3459,33 @@ arb_face_cycles_volume6(const struct rt_arb_internal *aip,
 }
 
 
+static int
+arb8_planes_from_prep(plane_t planes[6], const struct prep_arb *pa)
+{
+    if (pa->pa_faces != 6)
+	return 0;
+
+    for (int i = 0; i < 6; ++i) {
+	if (pa->pa_npts[i] != 4)
+	    return 0;
+	HMOVE(planes[i], pa->pa_face[i].peqn);
+    }
+    return 1;
+}
+
+
+int
+_rt_arb8_brep_planes(plane_t planes[6], struct rt_arb_internal *arb,
+	const struct bn_tol *tol)
+{
+    struct prep_arb pa;
+    pa.pa_doopt = 0;
+    pa.pa_tol_sq = tol->dist_sq;
+    return rt_arb_mk_planes(&pa, arb, "(brep)") >= 0 &&
+	arb8_planes_from_prep(planes, &pa);
+}
+
+
 /* For an ARB8 the six planes in prep order have the same incidence
  * table as rt_arb_3face_intersect.  A fourth corner slightly off a
  * plane is accepted by ray prep, but fitting a rectangle through all
@@ -3468,15 +3495,9 @@ arb8_brep_corners(struct rt_arb_internal *result,
 	const struct rt_arb_internal *arb, const struct prep_arb *pa,
 	const struct bn_tol *tol)
 {
-    if (pa->pa_faces != 6)
-	return 0;
-
     plane_t planes[6];
-    for (int i = 0; i < 6; ++i) {
-	if (pa->pa_npts[i] != 4)
-	    return 0;
-	HMOVE(planes[i], pa->pa_face[i].peqn);
-    }
+    if (!arb8_planes_from_prep(planes, pa))
+	return 0;
 
     /* Leave planar inputs untouched.  Allow for rounding in the
      * normalized cross product and the plane distance calculation. */
