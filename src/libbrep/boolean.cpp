@@ -35433,6 +35433,13 @@ set_boolean_edge_tolerance(ON_BrepEdge &edge, double proof_tolerance)
 		INTERSECTION_TOL))
 	{
 	    certified_tolerance = INTERSECTION_TOL;
+	} else if (proof_tolerance > BN_TOL_DIST &&
+	    brep_curves_coincident(*edge_curve, *trim_curve,
+		BOOLEAN_SSI_COMPLETION_TOLERANCE))
+	{
+	    // Subsequent cuts remeasure inherited edges. Keep a tight
+	    // bound when a sampled rim already follows its model curve.
+	    certified_tolerance = BOOLEAN_SSI_COMPLETION_TOLERANCE;
 	} else if (proof_tolerance > INTERSECTION_TOL &&
 	    brep_curves_coincident(*edge_curve, *trim_curve,
 		proof_tolerance))
@@ -35468,6 +35475,14 @@ set_boolean_edge_tolerance(ON_BrepEdge &edge, double proof_tolerance)
 }
 
 
+// Both incident faces can contribute their own repair error.
+static double
+boolean_edge_proof_tolerance(const ON_Brep &brep)
+{
+    return 2.0 * boolean_model_repair_tolerance(brep.BoundingBox());
+}
+
+
 static bool
 set_boolean_edge_tolerances(ON_Brep *brep)
 {
@@ -35475,8 +35490,7 @@ set_boolean_edge_tolerances(ON_Brep *brep)
 	return false;
     }
 
-    const double proof_tolerance = 2.0 * boolean_model_repair_tolerance(
-	brep->BoundingBox());
+    const double proof_tolerance = boolean_edge_proof_tolerance(*brep);
     if (!(proof_tolerance > 0.0) || !std::isfinite(proof_tolerance)) {
 	return false;
     }
@@ -35835,7 +35849,8 @@ boolean_adjusted_endpoint(const ON_Curve &curve, bool end, const ON_3dPoint &tar
 static bool
 boolean_project_corner(ON_Brep &brep, ON_BrepTrim &trim, bool end,
     const ON_3dPoint &vertex, const ON_Brep &a, const ON_Brep &b,
-    double max_motion, brlcad::PullbackContext &context)
+    double max_motion, brlcad::PullbackContext &context,
+    double tolerance = BOOLEAN_REFINED_SSI_TOL)
 {
     ON_BrepFace &face = *trim.Face();
     const ON_Surface *surface = face.SurfaceOf();
@@ -35861,7 +35876,7 @@ boolean_project_corner(ON_Brep &brep, ON_BrepTrim &trim, bool end,
     const ON_2dPoint seed(uv.x, uv.y);
     ON_2dPoint target;
     if (!synchronized_surface_parameter_at(context, support, vertex, &seed,
-	    closed, domains, BOOLEAN_REFINED_SSI_TOL, target) ||
+	    closed, domains, tolerance, target) ||
 	!domains[0].Includes(target.x) || !domains[1].Includes(target.y))
 	return false;
 
@@ -36028,6 +36043,125 @@ boolean_align_stitched_corners(ON_Brep &brep, const ON_Brep &a,
 	}
     }
     return boolean_maximum_trim_gap(brep) <= BN_TOL_DIST;
+}
+
+
+// Two curved edges can define distinct nearby corners. Neither can
+// be used to choose the endpoint of the other.
+static const ON_BrepEdge *
+boolean_displaced_rim(const ON_Brep &brep, const ON_BrepVertex &vertex)
+{
+    bool gap = false;
+    const ON_BrepEdge *rim = nullptr;
+    for (int j = 0; j < vertex.EdgeCount(); ++j) {
+	const ON_BrepEdge &edge = brep.m_E[vertex.m_ei[j]];
+	const bool end = edge.m_vi[1] == vertex.m_vertex_index;
+	if (edge.PointAt(edge.Domain()[end]).DistanceTo(vertex.Point()) > BN_TOL_DIST)
+	    gap = true;
+	if (edge.Degree() > 1) {
+	    if (rim)
+		return nullptr;
+	    rim = &edge;
+	}
+    }
+    return gap ? rim : nullptr;
+}
+
+
+// Stitching can keep both ends of a planar cut at an old corner
+// after a curved rim has already split its adjacent faces.  Recover
+// the rim vertex only if every incident edge has a trim there and the
+// only conflicting trims meet one another on a single affine face.
+// The caller discards the trial solid on any failure.
+static bool
+boolean_align_rim_corners(ON_Brep &brep, const ON_Brep &a, const ON_Brep &b)
+{
+    brlcad::PullbackContext context;
+    std::set<int> changed;
+    const double limit = boolean_edge_proof_tolerance(brep);
+    for (int i = 0; i < brep.m_V.Count(); ++i) {
+	ON_BrepVertex &vertex = brep.m_V[i];
+	if (vertex.EdgeCount() < 3)
+	    continue;
+	const ON_BrepEdge *rim = boolean_displaced_rim(brep, vertex);
+	if (!rim)
+	    continue;
+	const bool rim_end = rim->m_vi[1] == i;
+	const ON_3dPoint point = rim_end ? rim->PointAtEnd() : rim->PointAtStart();
+	if (!point.IsValid() || point.DistanceTo(vertex.Point()) > limit)
+	    return false;
+
+	ON_BrepTrim *ends[2] = {nullptr, nullptr};
+	ON_3dPoint old_corner;
+	for (int j = 0; j < vertex.EdgeCount(); ++j) {
+	    ON_BrepEdge &edge = brep.m_E[vertex.m_ei[j]];
+	    if (edge.TrimCount() != 2 || edge.IsClosed())
+		return false;
+	    const bool end = edge.m_vi[1] == i;
+	    const ON_3dPoint corner = edge.PointAt(edge.Domain()[end]);
+	    bool displaced = false;
+	    for (int k = 0; k < edge.TrimCount(); ++k) {
+		ON_BrepTrim &trim = *edge.Trim(k);
+		const bool last = end != trim.m_bRev3d;
+		const ON_3dPoint uv = trim.PointAt(trim.Domain()[last]);
+		const ON_3dPoint lifted = trim.SurfaceOf()->PointAt(uv.x, uv.y);
+		if (!lifted.IsValid())
+		    return false;
+		const double distance = lifted.DistanceTo(point);
+		if (distance <= INTERSECTION_TOL)
+		    continue;
+		// Each edge needs an independent witness on the other face.
+		if (displaced || ends[last] || distance > limit ||
+		    ((ends[0] || ends[1]) && lifted.DistanceTo(old_corner) > INTERSECTION_TOL))
+		    return false;
+		displaced = true;
+		ends[last] = &trim;
+		old_corner = lifted;
+		changed.insert(edge.m_edge_index);
+	    }
+	    if (corner.DistanceTo(point) <= INTERSECTION_TOL)
+		continue;
+	    if (!displaced || corner.DistanceTo(old_corner) > INTERSECTION_TOL ||
+		edge.SpanCount() != 1)
+		return false;
+	    ON_Curve *curve = boolean_adjusted_endpoint(edge, end, point);
+	    if (!curve || !edge.ChangeEdgeCurve(brep.AddEdgeCurve(curve)))
+		return false;
+	}
+
+	if (!ends[0] || !ends[1] ||
+	    (vertex.Point().DistanceTo(point) > INTERSECTION_TOL &&
+	     vertex.Point().DistanceTo(old_corner) > INTERSECTION_TOL) ||
+	    brep.NextTrim(ends[1]->m_trim_index) != ends[0]->m_trim_index)
+	    return false;
+	AffinePlanarSurface map;
+	if (!affine_planar_surface_mapping(ends[0]->SurfaceOf(), map) ||
+	    !vertex.SetPoint(point))
+	    return false;
+	for (int end = 0; end < 2; ++end) {
+	    if (!boolean_project_corner(brep, *ends[end], end, point, a, b,
+		    limit, context, INTERSECTION_TOL))
+		return false;
+	}
+    }
+
+    // The other end may have moved as well. Check the complete edge
+    // against both lifted trims before accepting either endpoint.
+    for (int index : changed) {
+	ON_BrepEdge &edge = brep.m_E[index];
+	for (int k = 0; k < edge.TrimCount(); ++k) {
+	    const ON_BrepTrim &trim = *edge.Trim(k);
+	    std::unique_ptr<ON_Curve> lifted(pushup_boolean_trim_curve(trim.SurfaceOf(), trim));
+	    bool reverse = false;
+	    if (!lifted || !brep_curves_coincident(edge, *lifted,
+		    BOOLEAN_SSI_COMPLETION_TOLERANCE, &reverse) ||
+		reverse != trim.m_bRev3d)
+		return false;
+	}
+	edge.m_tolerance = BOOLEAN_SSI_COMPLETION_TOLERANCE;
+	edge.m_edge_user.i = BOOLEAN_CERTIFIED_EDGE_TOLERANCE_TAG;
+    }
+    return !changed.empty() && boolean_maximum_trim_gap(brep) <= BN_TOL_DIST;
 }
 
 
@@ -36549,8 +36683,13 @@ evaluate_boolean(ON_Brep *evaluated_brep, const ON_Brep *brep1,
     if (evaluated_brep->IsSolid() && boolean_maximum_trim_gap(*evaluated_brep) > BN_TOL_DIST) {
 	ON_Brep candidate(*evaluated_brep);
 	BooleanEvaluationScope trial(NULL);
-	if (boolean_align_stitched_corners(candidate, *brep1, *brep2, max_corner_motion) &&
-	    candidate.Compact() && finalize_boolean_output(&candidate) == BREP_BOOLEAN_SUCCESS)
+	bool aligned = boolean_align_stitched_corners(candidate, *brep1,
+	    *brep2, max_corner_motion);
+	if (!aligned) {
+	    candidate = *evaluated_brep;
+	    aligned = boolean_align_rim_corners(candidate, *brep1, *brep2);
+	}
+	if (aligned && candidate.Compact() && finalize_boolean_output(&candidate) == BREP_BOOLEAN_SUCCESS)
 	    *evaluated_brep = candidate;
     }
 

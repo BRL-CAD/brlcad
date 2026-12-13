@@ -835,7 +835,8 @@ add_exact_corpus_test(havoc rt_r.ecov6 tangent_lip 6 65536 --ray-tolerance 0.000
 
 # Opposing faces overlap on only part of a cut.  The longer ray sequence
 # also samples a narrow end strip lost by premature edge stitching.
-add_exact_corpus_test(havoc r.rot28 partial_contact 25 131072 --ray-tolerance 0.000005)
+# Ray agreement alone missed a planar corner 0.08865 mm off the rim.
+add_exact_corpus_test(havoc r.rot28 partial_contact 25 131072 --ray-tolerance 0.000005 --require-trim-closure)
 
 # Check all four subtractions in each tree.  The first cut in r259 lost
 # a matching intersection trim.  The second cut in r46 left an edge
