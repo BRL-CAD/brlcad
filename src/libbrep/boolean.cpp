@@ -36962,6 +36962,33 @@ evaluate_scaled_boolean(ON_Brep *result, const ON_Brep &first,
 
 
 static int
+retry_sphere_section(ON_Brep *result, const ON_Brep *first, const ON_Brep *second,
+    op_type operation, brep_boolean_failure_info *failure)
+{
+    const ON_Brep *body, *peer;
+    int body_face, peer_face;
+    if (!boolean_global_face_reference(first, second, failure->face_index,
+	    body, body_face) ||
+	!boolean_global_face_reference(first, second, failure->peer_face_index,
+	    peer, peer_face) || body == peer)
+	return BREP_BOOLEAN_INDETERMINATE;
+    if (body->m_F.Count() != 1) {
+	std::swap(body, peer);
+	peer_face = body_face;
+    }
+
+    ON_Brep sphere;
+    if (!brep_boolean_reorient_sphere(sphere, *body, peer->m_F[peer_face],
+	    boolean_coordinate_roundoff_tolerance(body->BoundingBox())))
+	return BREP_BOOLEAN_INDETERMINATE;
+
+    BooleanEvaluationScope retry(failure);
+    return evaluate_boolean(result, body == first ? &sphere : first,
+	body == second ? &sphere : second, operation);
+}
+
+
+static int
 boolean_failure(ON_Brep *evaluated_brep, int status, const char *detail)
 {
     if (evaluated_brep != NULL) {
@@ -37058,6 +37085,11 @@ ON_Boolean(ON_Brep *evaluated_brep, const ON_Brep *brep1,
 		BooleanEvaluationScope refinement(failure, section_tolerance, side_tolerance);
 		status = evaluate_boolean(evaluated_brep, brep1, brep2, operation);
 	    }
+	}
+	if (status == BREP_BOOLEAN_INDETERMINATE &&
+	    failure->reason == BREP_BOOLEAN_FAILURE_REASON_CLOSED_SSI_MISSING_MATE)
+	{
+	    status = retry_sphere_section(evaluated_brep, brep1, brep2, operation, failure);
 	}
 	// A model-wide repair can merge the two ends of a short partition.
 	// Recompute the cuts and bound repairs throughout assembly.  Limiting
