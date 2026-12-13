@@ -137,31 +137,13 @@ rt_poly_findroot(register bn_poly_t *eqn, /* polynomial */
 	    bn_cx_sub(nxZ, &p0);
 	}
 
-	/* Use proportional convergence test to allow very small roots
-	 * and avoid wasting time on large roots.  The original
-	 * version used bn_cx_ampl(), which requires a square root.
-	 * Using bn_cx_amplsq() saves lots of cycles, but changes loop
-	 * termination conditions somewhat.
-	 *
-	 * diff is |p0|**2.  nxZ = Z - p0.
-	 */
+	/* Both magnitudes are squared.  Using a linear tolerance here
+	 * accepts relative steps as large as sqrt(RT_ROOT_TOL) before
+	 * deflation, which can displace the remaining roots as well. */
 	b = bn_cx_amplsq(nxZ);
 	diff = bn_cx_amplsq(&p0);
-
-	if (b < diff)
-	    continue;
-
-	if (ZERO(diff))
-	    return i; /* OK -- can't do better */
-
-	/* FIXME: figure out why SMALL_FASTF is too sensitive, why
-	 * anything smaller than 1.0e-5 is too sensitive and causes
-	 * eto off-by-many differences.
-	 */
-	if (diff > (b - diff) * RT_ROOT_TOL)
-	    continue;
-
-	return i;			/* OK */
+	if (ZERO(diff) || diff <= b * (RT_ROOT_TOL * RT_ROOT_TOL))
+	    return i;
     }
 
     /* If the thing hasn't converged yet, it probably won't. */

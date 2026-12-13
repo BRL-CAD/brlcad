@@ -1,6 +1,9 @@
 #include "common.cl"
 
 
+#define RT_ROOT_TOL 1.0e-5
+
+
 #define bn_cx_add(ap, bp)	{ (ap)->re += (bp)->re; (ap)->im += (bp)->im;}
 #define bn_cx_ampl(cp)		hypot((cp)->re, (cp)->im)
 #define bn_cx_amplsq(cp)	((cp)->re * (cp)->re + (cp)->im * (cp)->im)
@@ -343,7 +346,7 @@ rt_poly_checkroots(double *eqn, uint dgr, bn_complex_t *roots, int nroots)
 	    er = tr;
 	    ei = ti;
 	}
-	if (fabs(er) > 1.0e-5 || fabs(ei) > 1.0e-5)
+	if (fabs(er) > RT_ROOT_TOL || fabs(ei) > RT_ROOT_TOL)
 	    return 1;	/* FAIL */
     }
     /* Evaluating polynomial for all Z values gives zero */
@@ -455,31 +458,13 @@ rt_poly_findroot(double *eqn, /* polynomial */
 	    bn_cx_sub(nxZ, &p0);
 	}
 
-	/* Use proportional convergence test to allow very small roots
-	 * and avoid wasting time on large roots.  The original
-	 * version used bn_cx_ampl(), which requires a square root.
-	 * Using bn_cx_amplsq() saves lots of cycles, but changes loop
-	 * termination conditions somewhat.
-	 *
-	 * diff is |p0|**2.  nxZ = Z - p0.
-	 */
+	/* Both magnitudes are squared.  Using a linear tolerance here
+	 * accepts relative steps as large as sqrt(RT_ROOT_TOL) before
+	 * deflation, which can displace the remaining roots as well. */
 	b = bn_cx_amplsq(nxZ);
 	diff = bn_cx_amplsq(&p0);
-
-	if (b < diff)
-	    continue;
-
-	if (ZERO(diff))
-	    return i; /* OK -- can't do better */
-
-	/* FIXME: figure out why SMALL_FASTF is too sensitive, why
-	 * anything smaller than 1.0e-5 is too sensitive and causes
-	 * eto off-by-many differences.
-	 */
-	if (diff > (b - diff) * 1.0e-5)
-	    continue;
-
-	return i;			/* OK */
+	if (ZERO(diff) || diff <= b * (RT_ROOT_TOL * RT_ROOT_TOL))
+	    return i;
     }
 
     /* If the thing hasn't converged yet, it probably won't. */
@@ -619,7 +604,7 @@ bn_complex_t *roots)		/* space to put roots found */
 	if ((rt_poly_findroot(eqn, dgr, &roots[n])) < 0)
 	    return n;	/* return those we found, anyways */
 
-	if (fabs(roots[n].im) > 1.0e-5* fabs(roots[n].re)) {
+	if (fabs(roots[n].im) > RT_ROOT_TOL* fabs(roots[n].re)) {
 	    /* If root is complex, its complex conjugate is
 	     * also a root since complex roots come in con-
 	     * jugate pairs when all coefficients are real.

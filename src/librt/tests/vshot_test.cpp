@@ -40,11 +40,13 @@
 
 #include "common.h"
 
+#include <algorithm>
 #include <cstdio>
 #include <cstdlib>
 #include <cstdint>
 #include <cinttypes>
 #include <cmath>
+#include <cstring>
 #include <random>
 
 #include "vmath.h"
@@ -59,6 +61,121 @@
 
 
 #define MAXN 256
+
+
+static struct soltab *
+prep_solid(struct rt_i *rtip, int type, void *geometry,
+	struct directory *entry, const char *name)
+{
+    struct rt_db_internal internal;
+    RT_DB_INTERNAL_INIT(&internal);
+    internal.idb_major_type = DB5_MAJORTYPE_BRLCAD;
+    internal.idb_type = type;
+    internal.idb_meth = &OBJ[type];
+    internal.idb_ptr = geometry;
+
+    std::memset(entry, 0, sizeof(*entry));
+    entry->d_magic = RT_DIR_MAGIC;
+    entry->d_namep = const_cast<char *>(name);
+
+    struct soltab *stp = static_cast<struct soltab *>(
+	bu_calloc(1, sizeof(struct soltab), "vshot soltab"));
+    stp->l.magic = RT_SOLTAB_MAGIC;
+    stp->l2.magic = RT_SOLTAB2_MAGIC;
+    stp->st_rtip = rtip;
+    stp->st_dp = entry;
+    stp->st_id = type;
+    stp->st_meth = &OBJ[type];
+    if (OBJ[type].ft_prep(stp, &internal, rtip)) {
+	bu_free(stp, "vshot soltab");
+	return NULL;
+    }
+    return stp;
+}
+
+
+static bool
+scalar_outer_span(const struct rt_functab *ft, struct soltab *stp,
+	struct xray *ray, struct application *ap, struct resource *resp,
+	double &entry, double &exit)
+{
+    struct seg head;
+    BU_LIST_INIT(&head.l);
+    const int shot_status = ft->ft_shot(stp, ray, ap, &head);
+    bool hit = shot_status > 0 && !BU_LIST_IS_EMPTY(&head.l);
+    entry = INFINITY;
+    exit = -INFINITY;
+    struct seg *segment;
+    for (BU_LIST_FOR(segment, seg, &head.l)) {
+	entry = std::min(entry,
+	    static_cast<double>(segment->seg_in.hit_dist));
+	exit = std::max(exit,
+	    static_cast<double>(segment->seg_out.hit_dist));
+    }
+    while (BU_LIST_WHILE(segment, seg, &head.l)) {
+	BU_LIST_DEQUEUE(&segment->l);
+	RT_FREE_SEG(segment, resp);
+    }
+    return hit;
+}
+
+
+/* An oblique ray through a strongly tapered TGC requires the quartic
+ * solver.  Check the actual cross sections so errors common to both
+ * shooting paths cannot pass by agreement. */
+static int
+check_tgc_hits(struct rt_i *rtip, struct resource *resp)
+{
+    struct rt_tgc_internal cone = {};
+    cone.magic = RT_TGC_INTERNAL_MAGIC;
+    VSET(cone.h, 0.0, 0.0, 6140.0);
+    VSET(cone.a, 240.0, 0.0, 0.0);
+    VSET(cone.b, 0.0, 1.0, 0.0);
+    VSET(cone.c, 520.0, 0.0, 0.0);
+    VSET(cone.d, 0.0, 520.0, 0.0);
+
+    struct directory entry;
+    struct soltab *stp = prep_solid(rtip, ID_TGC, &cone, &entry, "taper.s");
+    if (!stp)
+	return 1;
+
+    struct application ap;
+    RT_APPLICATION_INIT(&ap);
+    ap.a_rt_i = rtip;
+    ap.a_resource = resp;
+    struct xray ray = {};
+    ray.magic = RT_RAY_MAGIC;
+    VSET(ray.r_pt, -3905.0, 403.0, 0.0);
+    VSET(ray.r_dir, 0.71, 0.002, 1.0);
+    VUNITIZE(ray.r_dir);
+
+    double in, out;
+    const bool hit = scalar_outer_span(stp->st_meth, stp, &ray, &ap, resp,
+	in, out);
+    stp->st_meth->ft_free(stp);
+    bu_free(stp, "vshot soltab");
+    if (!hit || !(in < out))
+	return 1;
+
+    for (double distance : {in, out}) {
+	point_t point;
+	VJOIN1(point, ray.r_pt, distance, ray.r_dir);
+	const double t = point[Z] / cone.h[Z];
+	const double a = cone.a[X] + t * (cone.c[X] - cone.a[X]);
+	const double b = cone.b[Y] + t * (cone.d[Y] - cone.b[Y]);
+	const double x = point[X] / a;
+	const double y = point[Y] / b;
+	const double radius = sqrt(x*x + y*y);
+	if (!(t > 0.0 && t < 1.0) ||
+	    !NEAR_EQUAL(radius, 1.0, rtip->rti_tol.dist / std::max(a, b)))
+	{
+	    bu_log("TGC body hit at height %g has normalized radius %.17g\n",
+		t, radius);
+	    return 1;
+	}
+    }
+    return 0;
+}
 
 
 int
@@ -111,6 +228,9 @@ main(int argc, char *argv[])
 
     rt_init_resource(&rt_uniresource, 0, rtip);
     struct resource *resp = &rt_uniresource;	/* RT_*_SEG macros need a ptr lvalue */
+
+    if (check_tgc_hits(rtip, resp))
+	bu_exit(1, "FAIL: TGC body intersection regression\n");
 
     /* ------------------------------------------------------------------
      * Hand-build and prep one soltab via the exported functab.
