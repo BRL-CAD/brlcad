@@ -105,6 +105,7 @@ cmakefiles(
   cdt/test_api.h
   debug_plot.h
   pullback_seam_endpoint.h
+  ssi_point_pair.h
   quality.cpp
   shape_recognition/shape_recognition.h
   shape_recognition/torus.cpp
