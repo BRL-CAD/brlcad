@@ -771,6 +771,11 @@ add_exact_corpus_test(m35 r523 thin_end_wall 40 65536 --ray-tolerance 0.000005 -
 # lies 0.000080 mm inside the surface, within the section tolerance.
 add_exact_corpus_test(m35 r403 shallow_spheroid_cap 3 65536 --ray-tolerance 0.000005 --require-trim-closure)
 
+# The end planes cut shallow ovals across a torus seam. The old
+# projection spanned the oval with a chord outside the tube.
+add_exact_corpus_test(m35 r484 shallow_torus_cut 6 65536 --ray-tolerance 0.000005 --require-trim-closure)
+add_exact_corpus_test(m35 r485 shallow_torus_cut 5 65536 --ray-tolerance 0.000005 --require-trim-closure)
+
 # Two transverse planes meet near the tip of a narrow crescent. Dropping
 # it leaves a closed approximation that misses 13 of 287 ray intervals.
 add_exact_corpus_test(m35 r147 transverse_crescent 10 16384 TIMEOUT 90 --ray-tolerance 0.000005 --require-trim-closure)
