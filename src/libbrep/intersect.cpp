@@ -3452,7 +3452,8 @@ ssi_step_exits_patch(const ON_Surface &patch, const ON_2dPoint &uv,
 
 // Two nearby samples on the same patch boundary can be the ends of
 // different arcs.  Check the intersection tangent at both ends before
-// spanning the gap.  A periodic seam is not an exterior boundary.
+// spanning the gap.  Even on a periodic surface the continuation past
+// a seam belongs on the opposite side of the parameter rectangle.
 static bool
 ssi_exits_patch(const ON_Surface &patch, const ON_2dPoint &from,
     const ON_2dPoint &to, const ON_Surface &peer, const ON_2dPoint &peer_from,
@@ -3464,7 +3465,7 @@ ssi_exits_patch(const ON_Surface &patch, const ON_2dPoint &from,
 	const double end = domain.NormalizedParameterAt(to[fixed]);
 	const bool lower = ON_NearZero(start) && ON_NearZero(end);
 	const bool upper = ON_NearZero(1.0 - start) && ON_NearZero(1.0 - end);
-	if ((!lower && !upper) || patch.IsClosed(fixed))
+	if (!lower && !upper)
 	    continue;
 
 	const int along = 1 - fixed;

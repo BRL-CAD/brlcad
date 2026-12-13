@@ -739,6 +739,9 @@ endfunction()
 # comparison.  Default ray prep used to discard the CSG reference.
 add_exact_corpus_test(m35 r11 air 6 16384 --require-trim-closure)
 
+# The long cylinder's seam crosses two disjoint branches of the cut.
+add_exact_corpus_test(m35 r86 separate_branches 6 65536 --ray-tolerance 0.000005 --require-trim-closure)
+
 # Thin disconnected wall sections must retain both sides of the cut,
 # including a rim shorter than the standard raytracing distance tolerance.
 add_exact_corpus_test(havoc r.wind5 planar_sections 18 65536 --ray-tolerance 0.000005 --require-trim-closure)
@@ -1127,7 +1130,8 @@ set_tests_properties(brep_boolean_coplanar_sliver PROPERTIES TIMEOUT 30)
 
 brlcad_addexec(test_brep_ssi_events brep_ssi_events.cpp "libbrep;libbu" TEST)
 brlcad_add_test(NAME brep_ssi_events COMMAND test_brep_ssi_events)
-set_tests_properties(brep_ssi_events PROPERTIES TIMEOUT 30)
+# Includes four cylinder intersections with both operand orders and rim heights.
+set_tests_properties(brep_ssi_events PROPERTIES TIMEOUT 45)
 
 brlcad_addexec(test_brep_intersection_resource_limit brep_intersection_resource_limit.cpp "libbrep;libbu" TEST)
 brlcad_add_test(NAME brep_intersection_resource_limit COMMAND test_brep_intersection_resource_limit)
