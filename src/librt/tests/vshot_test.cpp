@@ -36,6 +36,9 @@
  *
  * Both callbacks are exercised over batches of 1, 2, 4, 8, 16, 32, 64,
  * 128 and 256 random rays, single threaded.
+ *
+ * A separate TGC regression checks mixed batches against scalar shots
+ * and analytic cross sections, including a ray with two intervals.
  */
 
 #include "common.h"
@@ -95,28 +98,47 @@ prep_solid(struct rt_i *rtip, int type, void *geometry,
 
 
 static bool
-scalar_outer_span(const struct rt_functab *ft, struct soltab *stp,
-	struct xray *ray, struct application *ap, struct resource *resp,
-	double &entry, double &exit)
+same_tgc_hit(struct soltab *stp, struct xray *ray, struct hit *scalar,
+	     struct hit *batch, const struct bn_tol *tol)
+{
+    if (batch->hit_magic != RT_HIT_MAGIC ||
+	batch->hit_surfno != scalar->hit_surfno ||
+	!NEAR_EQUAL(batch->hit_dist, scalar->hit_dist, tol->dist))
+	return false;
+
+    /* Body normals depend on the hit in the cone's local frame. */
+    stp->st_meth->ft_norm(scalar, stp, ray);
+    stp->st_meth->ft_norm(batch, stp, ray);
+    return VNEAR_EQUAL(scalar->hit_normal, batch->hit_normal, tol->perp);
+}
+
+
+static bool
+check_tgc_span(struct soltab *stp, struct xray *ray, struct application *ap,
+	       struct seg *span, int expected_segments)
 {
     struct seg head;
     BU_LIST_INIT(&head.l);
-    const int shot_status = ft->ft_shot(stp, ray, ap, &head);
-    bool hit = shot_status > 0 && !BU_LIST_IS_EMPTY(&head.l);
-    entry = INFINITY;
-    exit = -INFINITY;
+    const int count = stp->st_meth->ft_shot(stp, ray, ap, &head);
+    struct hit *entry = NULL;
+    struct hit *exit_hit = NULL;
     struct seg *segment;
     for (BU_LIST_FOR(segment, seg, &head.l)) {
-	entry = std::min(entry,
-	    static_cast<double>(segment->seg_in.hit_dist));
-	exit = std::max(exit,
-	    static_cast<double>(segment->seg_out.hit_dist));
+	if (!entry || segment->seg_in.hit_dist < entry->hit_dist)
+	    entry = &segment->seg_in;
+	if (!exit_hit || segment->seg_out.hit_dist > exit_hit->hit_dist)
+	    exit_hit = &segment->seg_out;
     }
+    const struct bn_tol *tol = &ap->a_rt_i->rti_tol;
+    const bool match = count == expected_segments && entry && exit_hit &&
+	span->seg_stp == stp &&
+	same_tgc_hit(stp, ray, entry, &span->seg_in, tol) &&
+	same_tgc_hit(stp, ray, exit_hit, &span->seg_out, tol);
     while (BU_LIST_WHILE(segment, seg, &head.l)) {
 	BU_LIST_DEQUEUE(&segment->l);
-	RT_FREE_SEG(segment, resp);
+	RT_FREE_SEG(segment, ap->a_resource);
     }
-    return hit;
+    return match;
 }
 
 
@@ -149,14 +171,86 @@ check_tgc_hits(struct rt_i *rtip, struct resource *resp)
     VSET(ray.r_dir, 0.71, 0.002, 1.0);
     VUNITIZE(ray.r_dir);
 
-    double in, out;
-    const bool hit = scalar_outer_span(stp->st_meth, stp, &ray, &ap, resp,
-	in, out);
-    stp->st_meth->ft_free(stp);
-    bu_free(stp, "vshot soltab");
-    if (!hit || !(in < out))
+    struct xray across = {};
+    across.magic = RT_RAY_MAGIC;
+    VSET(across.r_pt, -cone.c[X], 0.0, cone.h[Z] * 0.5);
+    VSET(across.r_dir, 1.0, 0.0, 0.0);
+
+    /* The end ellipses exchange their long and short axes.  The line
+     * joins interior points (9,0) and (0,9) on the caps but passes
+     * outside the circular middle section, producing two segments. */
+    struct rt_tgc_internal split = {};
+    split.magic = RT_TGC_INTERNAL_MAGIC;
+    VSET(split.h, 0.0, 0.0, 10.0);
+    VSET(split.a, 10.0, 0.0, 0.0);
+    VSET(split.b, 0.0, 1.0, 0.0);
+    VSET(split.c, 1.0, 0.0, 0.0);
+    VSET(split.d, 0.0, 10.0, 0.0);
+    split.v[Z] = across.r_pt[Z] - split.h[Z] * 0.5;
+    struct directory split_entry;
+    struct soltab *other = prep_solid(rtip, ID_TGC, &split, &split_entry, "split.s");
+    if (!other) {
+	stp->st_meth->ft_free(stp);
+	bu_free(stp, "vshot soltab");
+	return 1;
+    }
+
+    struct xray diagonal = {};
+    diagonal.magic = RT_RAY_MAGIC;
+    VSET(diagonal.r_dir, -9.0, 9.0, split.h[Z]);
+    VSET(diagonal.r_pt, 9.0, 0.0, split.v[Z]);
+    VSUB2(diagonal.r_pt, diagonal.r_pt, diagonal.r_dir);
+    VUNITIZE(diagonal.r_dir);
+    struct xray miss = across;
+    miss.r_pt[Y] = 2.0 * cone.d[Y];
+
+    /* Exercise both many rays on one cone and one ray on many cones. */
+    enum { oblique, transverse, shared, two_intervals, missed, skipped, count };
+    struct xray *rays[count] = {&ray, &across, &across, &diagonal, &miss, NULL};
+    struct soltab *solids[count] = {stp, stp, other, other, stp, NULL};
+    struct application *applications[] = {&ap, NULL};
+    struct seg segments[count];
+    int failures = 0;
+    for (auto *app : applications) {
+	/* A miss must clear a stale hit.  A skipped slot stays untouched. */
+	std::fill_n(segments, count, seg{});
+	segments[missed].seg_stp = stp;
+	segments[skipped].seg_stp = other;
+	const long gets = resp->re_segget;
+	const long frees = resp->re_segfree;
+	stp->st_meth->ft_vshot(solids, rays, segments, count, app);
+	if (gets != resp->re_segget || frees != resp->re_segfree) {
+	    bu_log("TGC batch borrowed temporary segments\n");
+	    ++failures;
+	}
+	if (segments[missed].seg_stp || segments[skipped].seg_stp != other) {
+	    bu_log("TGC batch mishandled a miss or skipped slot\n");
+	    ++failures;
+	}
+	for (int i : {oblique, transverse, shared, two_intervals}) {
+	    const int expected = i == two_intervals ? 2 : 1;
+	    if (!check_tgc_span(solids[i], rays[i], &ap, &segments[i], expected)) {
+		bu_log("TGC batch ray %d disagrees with scalar span or normals\n", i);
+		++failures;
+	    }
+	}
+    }
+    for (auto *solid : {stp, other}) {
+	solid->st_meth->ft_free(solid);
+	bu_free(solid, "vshot soltab");
+    }
+    if (failures)
+	return failures;
+
+    const double mid_radius = (cone.a[X] + cone.c[X]) * 0.5;
+    if (!NEAR_EQUAL(segments[transverse].seg_in.hit_dist, cone.c[X] - mid_radius, rtip->rti_tol.dist) ||
+	!NEAR_EQUAL(segments[transverse].seg_out.hit_dist, cone.c[X] + mid_radius, rtip->rti_tol.dist))
 	return 1;
 
+    const double in = segments[oblique].seg_in.hit_dist;
+    const double out = segments[oblique].seg_out.hit_dist;
+    if (!(in < out))
+	return 1;
     for (double distance : {in, out}) {
 	point_t point;
 	VJOIN1(point, ray.r_pt, distance, ray.r_dir);
@@ -230,7 +324,7 @@ main(int argc, char *argv[])
     struct resource *resp = &rt_uniresource;	/* RT_*_SEG macros need a ptr lvalue */
 
     if (check_tgc_hits(rtip, resp))
-	bu_exit(1, "FAIL: TGC body intersection regression\n");
+	bu_exit(1, "FAIL: TGC scalar/vshot intersection regression\n");
 
     /* ------------------------------------------------------------------
      * Hand-build and prep one soltab via the exported functab.

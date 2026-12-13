@@ -97,6 +97,31 @@ init_internal(struct rt_db_internal *ip, int type, void *ptr)
 
 
 static void
+build_tgc(struct rt_db_internal *ip)
+{
+    struct rt_tgc_internal *cone;
+    BU_ALLOC(cone, struct rt_tgc_internal);
+    cone->magic = RT_TGC_INTERNAL_MAGIC;
+    VSET(cone->h, 0.0, 0.0, 100.0);
+    VSET(cone->a, 60.0, 0.0, 0.0);
+    VSET(cone->b, 0.0, 40.0, 0.0);
+    VSET(cone->c, 30.0, 0.0, 0.0);
+    VSET(cone->d, 0.0, 32.0, 0.0);
+    init_internal(ip, ID_TGC, cone);
+}
+
+
+static void
+build_tec(struct rt_db_internal *ip)
+{
+    build_tgc(ip);
+    auto *cone = static_cast<struct rt_tgc_internal *>(ip->idb_ptr);
+    /* Proportional end ellipses select the quadratic TGC solver. */
+    cone->d[Y] = cone->b[Y] * cone->c[X] / cone->a[X];
+}
+
+
+static void
 build_epa(struct rt_db_internal *ip)
 {
     struct rt_epa_internal *epa;
@@ -338,6 +363,8 @@ static const struct prim_case prim_cases[] = {
     { "arbn",     ID_ARBN,     build_arbn },
     { "hyp",      ID_HYP,      build_hyp },
     { "eto",      ID_ETO,      build_eto },
+    { "tgc",      ID_TGC,      build_tgc },
+    { "tec",      ID_TGC,      build_tec },
     { "superell", ID_SUPERELL, build_superell },
 };
 static const int num_prim_cases = (int)(sizeof(prim_cases) / sizeof(prim_cases[0]));
@@ -438,27 +465,25 @@ gen_incoherent(struct xray rays[MAXN], const point_t center, double bradius,
  * Returns number of hits; sets *mismatch and *maxdiff.
  * ------------------------------------------------------------------ */
 static int
-check_agreement(const struct rt_functab *ft, struct soltab *stp,
-		struct xray rays[MAXN], struct application *ap,
+check_agreement(const struct rt_functab *ft, struct soltab *solids[MAXN],
+		struct xray *rays[MAXN], struct application *ap,
 		struct resource *resp, int *mismatch, double *maxdiff)
 {
     int hits = 0;
     *mismatch = 0;
     *maxdiff = 0.0;
 
+    /* A single-pair call cannot expose state shared between rays. */
+    struct seg segments[MAXN] = {};
+    ft->ft_vshot(solids, rays, segments, MAXN, ap);
+
     for (int i = 0; i < MAXN; i++) {
 	struct seg shead;
 	BU_LIST_INIT(&shead.l);
-	int nh = ft->ft_shot(stp, &rays[i], ap, &shead);
-
-	struct soltab *one_stp[1] = { stp };
-	struct xray *one_rp[1] = { &rays[i] };
-	struct seg one_seg[1];
-	one_seg[0].seg_stp = (struct soltab *)0;
-	ft->ft_vshot(one_stp, one_rp, one_seg, 1, ap);
+	int nh = ft->ft_shot(solids[i], rays[i], ap, &shead);
 
 	int shot_hit = (nh > 0);
-	int vshot_hit = (one_seg[0].seg_stp != (struct soltab *)0);
+	int vshot_hit = (segments[i].seg_stp != NULL);
 	if (shot_hit != vshot_hit) {
 	    (*mismatch)++;
 	} else if (shot_hit) {
@@ -473,8 +498,8 @@ check_agreement(const struct rt_functab *ft, struct soltab *stp,
 		if (s->seg_in.hit_dist < smin) smin = s->seg_in.hit_dist;
 		if (s->seg_out.hit_dist > smax) smax = s->seg_out.hit_dist;
 	    }
-	    double din = fabs(smin - one_seg[0].seg_in.hit_dist);
-	    double dout = fabs(smax - one_seg[0].seg_out.hit_dist);
+	    double din = fabs(smin - segments[i].seg_in.hit_dist);
+	    double dout = fabs(smax - segments[i].seg_out.hit_dist);
 	    if (din > *maxdiff) *maxdiff = din;
 	    if (dout > *maxdiff) *maxdiff = dout;
 	    hits++;
@@ -638,13 +663,19 @@ run_primitive(const struct prim_case *pc, struct rt_i *rtip,
     gen_coherent(rays_c, stp->st_center, stp->st_bradius, rng);
     gen_incoherent(rays_i, stp->st_center, stp->st_bradius, rng);
 
-    /* correctness on both populations */
+    /* Check the same batches that will be timed below. */
+    struct soltab *stparr[MAXN];
+    struct xray *rparr[2][MAXN];
+    for (int i = 0; i < MAXN; i++) {
+	stparr[i] = stp;
+	rparr[0][i] = &rays_c[i];
+	rparr[1][i] = &rays_i[i];
+    }
     const double match_tol = 1.0e-6;
     for (int mode = 0; mode < 2; mode++) {
-	struct xray *rays = mode ? rays_i : rays_c;
 	int mismatch;
 	double maxdiff;
-	int hits = check_agreement(ft, stp, rays, &ap, resp, &mismatch, &maxdiff);
+	int hits = check_agreement(ft, stparr, rparr[mode], &ap, resp, &mismatch, &maxdiff);
 	printf("#   correctness[%-10s]: %d/%d hit, %d mismatch, max|dist diff|=%.3e\n",
 	       mode ? "incoherent" : "coherent", hits, MAXN, mismatch, maxdiff);
 	if (mismatch) {
@@ -675,13 +706,7 @@ run_primitive(const struct prim_case *pc, struct rt_i *rtip,
 	struct xray *rays = mode ? rays_i : rays_c;
 	const char *cname = mode ? "incoherent" : "coherent";
 
-	struct soltab *stparr[MAXN];
-	struct xray *rparr[MAXN];
 	struct seg segarr[MAXN];
-	for (int i = 0; i < MAXN; i++) {
-	    stparr[i] = stp;
-	    rparr[i] = &rays[i];
-	}
 
 	for (int k = 0; k < nNs; k++) {
 	    const int N = Ns[k];
@@ -697,10 +722,10 @@ run_primitive(const struct prim_case *pc, struct rt_i *rtip,
 		    RT_FREE_SEG(s, resp);
 		}
 	    }
-	    ft->ft_vshot(stparr, rparr, segarr, N, &ap);
+	    ft->ft_vshot(stparr, rparr[mode], segarr, N, &ap);
 
 	    struct timing st = time_shot(ft, stp, rays, N, &ap, resp, min_us, &sink);
-	    struct timing vt = time_vshot(ft, stparr, rparr, segarr, N, &ap, min_us, &sink);
+	    struct timing vt = time_vshot(ft, stparr, rparr[mode], segarr, N, &ap, min_us, &sink);
 	    total_wall += st.wall_s + vt.wall_s;
 
 	    double speedup = (vt.ns_per_ray > 0.0) ? st.ns_per_ray / vt.ns_per_ray : 0.0;
