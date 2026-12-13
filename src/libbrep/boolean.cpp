@@ -10251,6 +10251,23 @@ close_inner_loop_cycle(ON_ClassArray<LinkedCurve> &curves,
 }
 
 
+static bool
+ssi_meets_on_peer_edge(const ON_Brep *brep1, const ON_Brep *brep2,
+    int first, int second, const ON_Surface *surface,
+    const ON_3dPoint &end, const ON_3dPoint &start, double point_tolerance)
+{
+    int edge_index;
+    const ON_BrepEdge *edge = boolean_unique_shared_source_edge(
+	brep1, brep2, first, second, edge_index);
+    double t = ON_UNSET_VALUE;
+    return edge && loop_gap_is_surface_small(end, start, point_tolerance,
+	surface, INTERSECTION_TOL) &&
+	point_3d_to_curve_parameter_with_tolerance(
+	    surface->PointAt(start.x, start.y), edge, INTERSECTION_TOL, t, false) &&
+	surface->PointAt(end.x, end.y).DistanceTo(edge->PointAt(t)) <= INTERSECTION_TOL;
+}
+
+
 /* A later Boolean can cut across a hole created by an earlier operation.  In
  * that case one open SSI chain can have both endpoints in the interior of the
  * same existing inner loop.  The outer-loop splitter cannot close that chain,
@@ -10336,21 +10353,11 @@ close_one_certified_inner_loop_chain(
 	    // change require both ends of the join to meet at the same
 	    // point on a unique edge shared by the two cutter faces.
 	    if (peer_face_index >= 0 && segment.m_peer_face_index != peer_face_index) {
-		int edge_index;
-		const ON_BrepEdge *edge = boolean_unique_shared_source_edge(
-		    brep1, brep2, peer_face_index, segment.m_peer_face_index,
-		    edge_index);
 		const ON_3dPoint end =
 		    curve.m_ssi_curves[segment_index - 1].m_curve->PointAtEnd();
-		const ON_3dPoint start = segment.m_curve->PointAtStart();
-		double t = ON_UNSET_VALUE;
-		if (!edge || !loop_gap_is_surface_small(end, start, point_tolerance,
-			surface, INTERSECTION_TOL) ||
-		    !point_3d_to_curve_parameter_with_tolerance(
-			surface->PointAt(start.x, start.y), edge, INTERSECTION_TOL,
-			t, false) ||
-		    surface->PointAt(end.x, end.y).DistanceTo(edge->PointAt(t)) >
-			INTERSECTION_TOL)
+		if (!ssi_meets_on_peer_edge(brep1, brep2, peer_face_index,
+			segment.m_peer_face_index, surface, end,
+			segment.m_curve->PointAtStart(), point_tolerance))
 		{
 		    provenance_is_consistent = false;
 		    break;
@@ -10390,13 +10397,13 @@ close_one_certified_inner_loop_chain(
 }
 
 
-// Growing a chain can expose a joint with a chain that was already
-// considered. Join only mutually unique ends that agree to roundoff
-// both in the parameter rectangle and on the surface. Leave branches
-// and genuine gaps to the topology checks below.
+// Growing a chain can expose a joint with a chain already considered.
+// Require mutually unique ends. Beyond roundoff, both ends must meet
+// at the same point on the unique common edge of the two peer faces.
 static bool
-link_one_coincident_pair(ON_ClassArray<LinkedCurve> &curves,
-    const ON_Surface *surface, double roundoff)
+link_one_unique_pair(ON_ClassArray<LinkedCurve> &curves,
+    const ON_Surface *surface, double roundoff,
+    const ON_Brep *brep1, const ON_Brep *brep2)
 {
     if (!surface || curves.Count() < 2 || !(roundoff > 0.0))
 	return false;
@@ -10432,15 +10439,28 @@ link_one_coincident_pair(ON_ClassArray<LinkedCurve> &curves,
 	    continue;
 	const auto &a = ends[i];
 	const auto &b = ends[j];
-	if (a.m_curve_index == b.m_curve_index ||
-	    a.m_parameter_point.DistanceTo(b.m_parameter_point) >= ON_ZERO_TOLERANCE ||
-	    !loop_gap_is_surface_small(a.m_parameter_point, b.m_parameter_point,
-		ON_ZERO_TOLERANCE, surface, roundoff) || unique_neighbor(j) != i)
+	if (a.m_curve_index == b.m_curve_index || unique_neighbor(j) != i)
 	    continue;
+
+	const ON_3dPoint &p = a.m_parameter_point;
+	const ON_3dPoint &q = b.m_parameter_point;
+	const bool bridge = p.DistanceTo(q) > ON_ZERO_TOLERANCE;
+	if (bridge) {
+	    if (a.m_source_face_index < 0 ||
+		a.m_source_face_index != b.m_source_face_index ||
+		!ssi_meets_on_peer_edge(brep1, brep2, a.m_peer_face_index,
+		    b.m_peer_face_index, surface, p, q, INTERSECTION_TOL))
+		continue;
+	} else if (!loop_gap_is_surface_small(p, q, ON_ZERO_TOLERANCE,
+		surface, roundoff)) {
+	    continue;
+	}
 
 	LinkedCurve first(curves[a.m_curve_index]), second(curves[b.m_curve_index]);
 	if ((a.m_at_start && !first.Reverse()) || (!b.m_at_start && !second.Reverse()))
 	    continue;
+	if (bridge)
+	    first.Append(SSICurve(new ON_LineCurve(p, q)));
 	first.Append(second);
 	if (!first.IsValid())
 	    continue;
@@ -10523,7 +10543,7 @@ link_curves(
     }
 
     const double roundoff = boolean_coordinate_roundoff_tolerance(model_bounds);
-    while (link_one_coincident_pair(tmp, surface, roundoff)) {
+    while (link_one_unique_pair(tmp, surface, roundoff, brep1, brep2)) {
 	// Each join removes one chain and can expose another junction.
     }
 
@@ -23637,7 +23657,8 @@ get_face_intersection_curves(
 		// Possible enhancement: Some faces may share the same surface.
 		// We can store the result of SSI to avoid re-computation.
 		if (append_exact_sphere_sphere_ssi_event(surf1, surf2, events) ||
-		    brep_boolean_partial_ruled_sections(surf1, surf2, events))
+		    brep_boolean_supporting_plane_sections(surf1, surf2, events,
+			boolean_ssi_tolerance))
 		{
 		    results = events.Count();
 		} else {

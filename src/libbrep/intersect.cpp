@@ -6788,8 +6788,8 @@ constant_rail_offset(const ON_NurbsSurface &strip, int profile,
 // sides.  The sign on either rail can change only at a plane crossing.
 // Work on the supporting plane here.  The Boolean caller clips all
 // three curves to both trimmed faces, including holes and plane extent.
-bool
-brep_boolean_partial_ruled_sections(const ON_Surface *first,
+static bool
+partial_ruled_sections(const ON_Surface *first,
     const ON_Surface *second, ON_ClassArray<ON_SSX_EVENT> &events)
 {
     const bool plane_first = first->Degree(0) == 1 && first->Degree(1) == 1;
@@ -7734,7 +7734,8 @@ append_planar_torus_ssi_events_ordered(
 	double isect_tol, double revolution_parameter_tolerance,
 	const ON_Interval *plane_udomain, const ON_Interval *plane_vdomain,
 	const ON_Interval *revolution_udomain,
-	const ON_Interval *revolution_vdomain);
+	const ON_Interval *revolution_vdomain,
+	PlaneExtent extent = PlaneExtent::Patch);
 
 
 static bool
@@ -9642,7 +9643,8 @@ append_planar_torus_ssi_events_ordered(
 	double isect_tol, double revolution_parameter_tolerance,
 	const ON_Interval *plane_udomain, const ON_Interval *plane_vdomain,
 	const ON_Interval *revolution_udomain,
-	const ON_Interval *revolution_vdomain)
+	const ON_Interval *revolution_vdomain,
+	PlaneExtent extent)
 {
     ParallelPlanarTorusGeometry geometry;
     geometry.plane_surface = plane_surface;
@@ -9786,7 +9788,8 @@ append_planar_torus_ssi_events_ordered(
 	std::fabs(geometry.plane_distance) > geometry.identity_tolerance &&
 	std::fabs(geometry.plane_distance) < minimum_radius - geometry.identity_tolerance)
     {
-	if (!torus_profile_spans(geometry, profile_domain, branches[0]))
+	if (extent == PlaneExtent::SupportingPlane ||
+	    !torus_profile_spans(geometry, profile_domain, branches[0]))
 	    return false;
 	branches[1] = branches[0];
     } else if (!prepare_torus_oval(geometry, profile_arc, major_radius, branches)) {
@@ -9834,9 +9837,9 @@ append_planar_torus_ssi_events_ordered(
 		return false;
 	    }
 
-	    // A narrow planar patch may carry only short arcs of the oval.
-	    // Defer those to the bounded solver before publishing any span.
-	    if (geometry.oval.depth > 0.0) {
+	    // Public SSI must respect the supplied patch. Boolean clipping
+	    // needs the whole oval to find every entry into a narrow face.
+	    if (geometry.oval.depth > 0.0 && extent == PlaneExtent::Patch) {
 		const ON_Interval &u = plane_udomain ? *plane_udomain :
 		    geometry.plane_mapping.m_u_domain;
 		const ON_Interval &v = plane_vdomain ? *plane_vdomain :
@@ -9878,6 +9881,22 @@ append_planar_torus_ssi_events_ordered(
 	    generated_events.Count());
     }
     return generated_events.Count() > 0;
+}
+
+
+bool
+brep_boolean_supporting_plane_sections(const ON_Surface *first,
+    const ON_Surface *second, ON_ClassArray<ON_SSX_EVENT> &events,
+    double tolerance)
+{
+    const bool plane_first = ON_RevSurface::Cast(second) != NULL;
+    const ON_Surface *other = plane_first ? second : first;
+    if (!plane_first && !ON_RevSurface::Cast(first))
+	return partial_ruled_sections(first, second, events);
+
+    return append_planar_torus_ssi_events_ordered(plane_first ? first : second,
+	other, plane_first, events, tolerance, 0.0, NULL, NULL, NULL, NULL,
+	PlaneExtent::SupportingPlane);
 }
 
 

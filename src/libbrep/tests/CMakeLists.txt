@@ -170,6 +170,13 @@ add_brep_boolean_success_fixture(
   --require-material-match --ray-tolerance 0.000005 TIMEOUT_SECONDS 90
 )
 
+# A radial cylinder ends inside the torus. Its narrow planar cap
+# clips two arcs out of the oval on the supporting plane.
+add_brep_boolean_success_fixture(
+  brep_boolean_torus_rim --require-faces 7 --require-trim-closure
+  --require-material-match --ray-tolerance 0.000005
+)
+
 # The second subtraction in r1078 crosses an open cylindrical profile.
 # A partial cut can leave a valid solid missing a substantial interval.
 add_brep_boolean_success_fixture(
@@ -1502,6 +1509,7 @@ cmakefiles(
   brep_boolean_annular_joins.asc
   brep_boolean_sphere_seam.asc
   brep_boolean_hole_cycle.asc
+  brep_boolean_torus_rim.asc
   brep_boolean_havoc_crescent.asc
   brep_boolean_havoc_taper_cut.asc
   brep_boolean_havoc_thin_union.asc
