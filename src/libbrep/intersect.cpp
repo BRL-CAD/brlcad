@@ -3309,6 +3309,51 @@ ssi_normal_rates(const ON_Surface &patch, const ON_2dPoint &uv,
 }
 
 
+// At grazing incidence a small distance between two patches can
+// correspond to a large displacement on the patch.  An unconverged
+// boundary sample there can create an extra branch.  Try solving on the
+// rim before discarding such a sample.  Leave overlaps and singular
+// parameterizations to their respective classifiers.
+static bool
+ssi_unresolved_rim_sample(const ON_Surface &patch, const ON_2dPoint &uv,
+    const ON_Surface &peer, const ON_2dPoint &other, double tolerance)
+{
+    for (int fixed = 0; fixed < 2; ++fixed) {
+	const double t = patch.Domain(fixed).NormalizedParameterAt(uv[fixed]);
+	if ((!ON_NearZero(t) && !ON_NearZero(1.0 - t)) || patch.IsClosed(fixed))
+	    continue;
+
+	const ON_3dPoint point = patch.PointAt(uv.x, uv.y);
+	const ON_3dVector offset = point - peer.PointAt(other.x, other.y);
+	if (offset.Length() <= ON_ZERO_TOLERANCE)
+	    continue;
+
+	ON_3dVector normal, other_normal;
+	if (!patch.EvNormal(uv.x, uv.y, normal) ||
+	    !peer.EvNormal(other.x, other.y, other_normal))
+	    continue;
+
+	// The projection of the peer normal into this tangent plane
+	// has length sin(angle).  Use both tangent directions, since a
+	// real crossing may lie just inside the patch instead of on its rim.
+	const double slope = ON_CrossProduct(normal, other_normal).Length();
+	if (ON_NearZero(slope) || std::fabs(offset * other_normal) <=
+	    std::max(ON_ZERO_TOLERANCE, tolerance * slope))
+	    continue;
+
+	const int along = 1 - fixed;
+	std::unique_ptr<ON_Curve> edge(patch.IsoCurve(along, uv[fixed]));
+	double s = uv[along], u = other.x, v = other.y;
+	if (edge && edge->PointAt(s).DistanceTo(point) <= tolerance &&
+	    (!refine_csi(s, u, v, edge.get(), &peer, tolerance) ||
+	    edge->PointAt(s).DistanceTo(peer.PointAt(u, v)) > ON_ZERO_TOLERANCE ||
+	    edge->PointAt(s).DistanceTo(point) > tolerance))
+	    return true;
+    }
+    return false;
+}
+
+
 // Subdivision leaves affine planes intact.  A short transverse section
 // can therefore span a whole parameter direction in only a few samples.
 // Identify branches by the sign of the peer normal along the other axis.
@@ -13153,6 +13198,11 @@ ON_Intersect(const ON_Surface *surfA,
 
     // get just the unique, non-overlap intersection points
     for (int i = 0; i < tmp_curvept.Count(); i++) {
+	if (ssi_unresolved_rim_sample(*surfA, tmp_curve_uvA[i],
+		*surfB, tmp_curve_uvB[i], isect_tol) ||
+	    ssi_unresolved_rim_sample(*surfB, tmp_curve_uvB[i],
+		*surfA, tmp_curve_uvA[i], isect_tol))
+	    continue;
 	bool unique_pt = true;
 	for (int j = 0; j < curvept.Count(); j++) {
 	    if (tmp_curvept[i].DistanceTo(curvept[j]) < isect_tol &&

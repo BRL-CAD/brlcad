@@ -1318,6 +1318,53 @@ check_cylinder_arc_ends(const ON_ClassArray<ON_SSX_EVENT> &events,
 
 
 static int
+check_cylinder_rim(const ON_Cylinder &vertical, const ON_Cylinder &horizontal,
+    const ON_3dPoint &seam, const ON_3dPoint &rim)
+{
+    ON_NurbsSurface upright, cross;
+    if (!normalized_cylinders(vertical, horizontal, upright, cross))
+	return 1;
+
+    for (int order = 0; order < 2; ++order) {
+	const ON_Surface *first = order ? &cross : &upright;
+	const ON_Surface *second = order ? &upright : &cross;
+	ON_ClassArray<ON_SSX_EVENT> events;
+	if (!cylinder_sections(first, second, 2, false, events)) {
+	    bu_log("Cylinder seam-to-end section failed in order %d\n", order);
+	    return 1;
+	}
+	if (check_cylinder_arc_ends(events, seam, rim))
+	    return 1;
+    }
+    return 0;
+}
+
+
+// The horizontal cylinder stops short of the vertical axis.  Its end
+// circle approaches the other wall within tolerance but never meets it.
+// Both branches must reach the base of the vertical cylinder.  A long
+// horizontal span puts the two possible endpoints close in UV space.
+static int
+check_grazing_cylinder_rim()
+{
+    const double radius = 2.0;
+    const double outer = radius + 3.0e-7;
+    const double height = 256.0;
+    const double length = 2048.0;
+    const double setback = 2.5 * SSI_INTERSECTION_TOLERANCE;
+    const ON_Plane bottom(ON_3dPoint::Origin,
+	-ON_3dVector::XAxis, -ON_3dVector::YAxis);
+    const ON_Plane base(ON_3dPoint(-length, 0, 0),
+	-ON_3dVector::ZAxis, ON_3dVector::YAxis);
+    const ON_Cylinder vertical(ON_Circle(bottom, outer), height);
+    const ON_Cylinder horizontal(ON_Circle(base, radius), length - setback);
+    const ON_3dPoint seam(-outer, 0, radius);
+    const ON_3dPoint rim(-std::sqrt(outer * outer - radius * radius), radius, 0);
+    return check_cylinder_rim(vertical, horizontal, seam, rim);
+}
+
+
+static int
 check_cylinder_seam_to_end()
 {
     // Only the positive X branch is inside the horizontal cylinder's
@@ -1332,25 +1379,10 @@ check_cylinder_seam_to_end()
 	ON_3dVector::YAxis, ON_3dVector::ZAxis);
     const ON_Cylinder vertical(ON_Circle(bottom, outer), outer + top);
     const ON_Cylinder horizontal(ON_Circle(base, radius), outer);
-    ON_NurbsSurface upright, cross;
-    if (!normalized_cylinders(vertical, horizontal, upright, cross))
-	return 1;
-
     const ON_3dPoint seam(std::sqrt(outer * outer - radius * radius), radius, 0);
     const double y = std::sqrt(radius * radius - top * top);
     const double x = std::sqrt(outer * outer - y * y);
-    for (int order = 0; order < 2; ++order) {
-	const ON_Surface *first = order ? &cross : &upright;
-	const ON_Surface *second = order ? &upright : &cross;
-	ON_ClassArray<ON_SSX_EVENT> events;
-	if (!cylinder_sections(first, second, 2, false, events)) {
-	    bu_log("Cylinder seam-to-end section failed in order %d\n", order);
-	    return 1;
-	}
-	if (check_cylinder_arc_ends(events, seam, ON_3dPoint(x, y, top)))
-	    return 1;
-    }
-    return 0;
+    return check_cylinder_rim(vertical, horizontal, seam, ON_3dPoint(x, y, top));
 }
 
 
@@ -1859,6 +1891,7 @@ main(int, char *argv[])
 	check_coaxial_elliptical_revolution_events(true) +
 	check_sphere_cylinder_events() +
 	check_cylinder_seam_to_end() +
+	check_grazing_cylinder_rim() +
 	check_truncated_cylinder_section(end_offset) +
 	check_truncated_cylinder_section(-end_offset) +
 	check_truncated_cylinder_section(0.0) +
