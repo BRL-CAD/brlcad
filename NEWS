@@ -13,6 +13,7 @@ changes made.  See document footer for additional details.
 --- 202X-XX-XX  Release 7.48.0                                     ---
 ----------------------------------------------------------------------
 
+* fixed B-Rep cuts with tangent elliptical cylinders - Cliff Yapp
 * closed B-Rep corner gaps during scaled refinement - Cliff Yapp
 * avoided redundant B-Rep cuts at touching ARB faces - Cliff Yapp
 * resolved B-Rep unions with a shared subtractor - Cliff Yapp

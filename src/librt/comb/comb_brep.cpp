@@ -31,9 +31,9 @@
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
-#include <deque>
 #include <exception>
 #include <limits>
+#include <list>
 #include <set>
 #include <string>
 #include <vector>
@@ -2261,7 +2261,7 @@ borrow_binary_operands(union tree &node, int op, const union tree *left,
 // of another difference would change which material the cut removes.
 static const union tree *
 without_common_cut(const union tree *node, const union tree *cutter,
-    std::deque<union tree> &path)
+    std::list<union tree> &path)
 {
     if (!node)
 	return NULL;
@@ -2286,11 +2286,11 @@ without_common_cut(const union tree *node, const union tree *cutter,
 
 
 // (A - C) union (B - C) = (A union B) - C. Cutting once avoids
-// intersecting two copies of the same wall. The deque keeps all
+// intersecting two copies of the same wall. The list keeps all
 // borrowed child pointers stable until the conversion finishes.
 static bool
 factor_common_cut(const union tree *first, const union tree *second,
-    union tree &joined, union tree &difference, std::deque<union tree> &path)
+    union tree &joined, union tree &difference, std::list<union tree> &path)
 {
     const union tree *cut = first->tr_op == OP_SUBTRACT ? first : second;
     if (cut->tr_op != OP_SUBTRACT || !cut->tr_b.tb_left || !cut->tr_b.tb_right)
@@ -2311,6 +2311,22 @@ factor_common_cut(const union tree *first, const union tree *second,
 }
 
 
+static bool
+untransformed_primitive(struct rt_db_internal &internal, const union tree *leaf,
+    const struct db_i *dbip, int minor_type)
+{
+    if (!leaf || leaf->tr_op != OP_DB_LEAF || !leaf->tr_l.tl_name ||
+	!tree_transform_is_identity(leaf->tr_l.tl_mat))
+	return false;
+    const struct directory *dp = db_lookup(dbip, leaf->tr_l.tl_name, LOOKUP_QUIET);
+    if (!dp || dp->d_major_type != DB5_MAJORTYPE_BRLCAD ||
+	dp->d_minor_type != minor_type)
+	return false;
+    RT_DB_INTERNAL_INIT(&internal);
+    return rt_db_get_internal(&internal, dp, dbip, bn_mat_identity) >= 0;
+}
+
+
 // Use vertex extrema only for validated ARBs in the same frame. A
 // repair can move a vertex and a general primitive bounding routine
 // need not be accurate enough to certify exact contact.
@@ -2318,16 +2334,8 @@ static bool
 validated_arb_bounds(ON_BoundingBox &bounds, const union tree *leaf,
     const struct db_i *dbip, const struct bn_tol *tol)
 {
-    if (!leaf || leaf->tr_op != OP_DB_LEAF || !leaf->tr_l.tl_name ||
-	!tree_transform_is_identity(leaf->tr_l.tl_mat))
-	return false;
-    const struct directory *dp = db_lookup(dbip, leaf->tr_l.tl_name, LOOKUP_QUIET);
-    if (!dp || dp->d_major_type != DB5_MAJORTYPE_BRLCAD ||
-	dp->d_minor_type != DB5_MINORTYPE_BRLCAD_ARB8)
-	return false;
     struct rt_db_internal internal;
-    RT_DB_INTERNAL_INIT(&internal);
-    if (rt_db_get_internal(&internal, dp, dbip, bn_mat_identity) < 0)
+    if (!untransformed_primitive(internal, leaf, dbip, DB5_MINORTYPE_BRLCAD_ARB8))
 	return false;
     const auto *arb = static_cast<const rt_arb_internal *>(internal.idb_ptr);
     const bool valid = internal.idb_type == ID_ARB8 && arb &&
@@ -2359,6 +2367,50 @@ cut_outside_intersection(const union tree *cut, const union tree *clip,
 	    return true;
     }
     return false;
+}
+
+
+static bool
+read_tgc_cutter(struct rt_tgc_internal &shape, const union tree *leaf,
+    const struct db_i *dbip)
+{
+    struct rt_db_internal internal;
+    if (!untransformed_primitive(internal, leaf, dbip, DB5_MINORTYPE_BRLCAD_TGC))
+	return false;
+    const auto *tgc = static_cast<const rt_tgc_internal *>(internal.idb_ptr);
+    const bool valid = internal.idb_type == ID_TGC && tgc && tgc->magic == RT_TGC_INTERNAL_MAGIC;
+    if (valid)
+	shape = *tgc;
+    rt_db_free_internal(&internal);
+    return valid;
+}
+
+
+// Coaxial elliptical cutters can share two tangent generators. Cutting
+// the wider profile first avoids constructing a narrow wall that the
+// next cut retraces. Width selects an order only. Even a tiny change
+// of axis direction can invalidate containment, so retain both cuts.
+static bool
+wider_cut_first(const union tree *first, const union tree *second,
+    const struct db_i *dbip, union tree &inner, union tree &difference)
+{
+    if (first->tr_op != OP_SUBTRACT || !first->tr_b.tb_left ||
+	second->tr_op != OP_DB_LEAF)
+	return false;
+    const union tree *previous = first->tr_b.tb_right;
+    struct rt_tgc_internal a, b;
+    if (!read_tgc_cutter(a, previous, dbip) || !read_tgc_cutter(b, second, dbip) ||
+	!VEQUAL(a.v, b.v) || !VEQUAL(a.h, b.h))
+	return false;
+    const bool wider_a = VEQUAL(a.b, b.b) && VEQUAL(a.d, b.d) &&
+	MAGSQ(a.a) < MAGSQ(b.a) && MAGSQ(a.c) < MAGSQ(b.c);
+    const bool wider_b = VEQUAL(a.a, b.a) && VEQUAL(a.c, b.c) &&
+	MAGSQ(a.b) < MAGSQ(b.b) && MAGSQ(a.d) < MAGSQ(b.d);
+    if (!wider_a && !wider_b)
+	return false;
+    borrow_binary_operands(inner, OP_SUBTRACT, first->tr_b.tb_left, second);
+    borrow_binary_operands(difference, OP_SUBTRACT, &inner, previous);
+    return true;
 }
 
 
@@ -2540,11 +2592,17 @@ conv_tree(
 			bound, finite_context, tree_path + ".S", model_expansion,
 			state);
 		}
-
-		std::deque<union tree> path;
-		union tree joined, difference;
-		if (factor_common_cut(first, second, joined, difference, path)) {
-		    // The uncut union can be harder than the original.
+	    }
+	    if (!regularization && (t->tr_op == OP_UNION || t->tr_op == OP_SUBTRACT)) {
+		std::list<union tree> path;
+		union tree inner, difference;
+		const union tree *first = t->tr_b.tb_left;
+		const union tree *second = t->tr_b.tb_right;
+		const bool reordered = t->tr_op == OP_UNION ?
+		    factor_common_cut(first, second, inner, difference, path) :
+		    wider_cut_first(first, second, dbip, inner, difference);
+		if (reordered) {
+		    // A reordered operation can be harder than the original.
 		    // Keep the original tree as a fallback, within the
 		    // same intersection work budget.
 		    BooleanConversionState trial(state);
