@@ -35905,14 +35905,45 @@ evaluate_boolean(ON_Brep *evaluated_brep, const ON_Brep *brep1,
 }
 
 
-// Once the model repair tolerance reaches its absolute floor, the
-// section, clipping and closure errors can consume a thin face together.
-// Changing only the section precision leaves the other errors in place.
+// A single support plane can bound the thickness of the intersection.
+// Test the entire control hull on each side.  A coincident face by itself
+// does not justify recomputing the union.
+static bool
+boolean_thin_overlap(const ON_Brep &first, const ON_Brep &second)
+{
+    ON_BoundingBox bounds(first.BoundingBox());
+    bounds.Union(second.BoundingBox());
+    const double roundoff = boolean_coordinate_roundoff_tolerance(bounds);
+    if (!(roundoff > 0.0) || roundoff >= BN_TOL_DIST)
+	return false;
+
+    const auto crosses_cap = [&](const ON_Brep &solid, const ON_Brep &other) {
+	for (int i = 0; i < solid.m_F.Count(); ++i) {
+	    const ON_BrepFace &face = solid.m_F[i];
+	    const ON_Surface *surface = face.SurfaceOf();
+	    ON_Plane plane;
+	    if (!surface || !surface->IsPlanar(&plane, roundoff))
+		continue;
+	    const ON_3dVector outward = face.m_bRev ? -plane.zaxis : plane.zaxis;
+	    if (boolean_hulls_in_halfspace(other, plane.origin, -outward, BN_TOL_DIST) &&
+		!boolean_hulls_in_halfspace(other, plane.origin, -outward, roundoff) &&
+		boolean_hulls_in_halfspace(solid, plane.origin, outward, roundoff))
+		return true;
+	}
+	return false;
+    };
+    return crosses_cap(first, second) || crosses_cap(second, first);
+}
+
+
+// Section, clipping and closure errors can consume a small face or the
+// strip between two nearly touching solids.  Changing only the section
+// precision leaves the other errors in place.
 // A common power-of-two scale gives all three the finer accuracy used for
 // projected curves, without changing the operands' relative positions.
 static int
-evaluate_small_boolean(ON_Brep *result, const ON_Brep &first,
-    const ON_Brep &second, op_type operation, brep_boolean_failure_info *failure)
+evaluate_scaled_boolean(ON_Brep *result, const ON_Brep &first,
+    const ON_Brep &second, op_type operation)
 {
     ON_Xform enlarge, restore;
     enlarge.Scale(ON_3dPoint::Origin, BOOLEAN_PROJECTION_REFINEMENT);
@@ -35922,7 +35953,6 @@ evaluate_small_boolean(ON_Brep *result, const ON_Brep &first,
 	    !left.IsValid() || !right.IsValid())
 	throw GeometryGenerationError("Unable to scale Boolean operands.\n");
 
-    BooleanEvaluationScope refinement(failure);
     const int status = evaluate_boolean(result, &left, &right, operation);
     if (status != BREP_BOOLEAN_SUCCESS)
 	return status;
@@ -36004,8 +36034,9 @@ ON_Boolean(ON_Brep *evaluated_brep, const ON_Brep *brep1,
 		if (!bounds.IsValid() ||
 			boolean_model_repair_tolerance(bounds) > INTERSECTION_TOL)
 		    throw;
-		status = evaluate_small_boolean(evaluated_brep, *brep1, *brep2,
-		    operation, failure);
+		BooleanEvaluationScope refinement(failure);
+		status = evaluate_scaled_boolean(evaluated_brep, *brep1, *brep2,
+		    operation);
 	    } else {
 		double section_tolerance = BOOLEAN_REFINED_SSI_TOL;
 		double side_tolerance = BOOLEAN_TRIM_REFINEMENT * section_tolerance;
@@ -36033,6 +36064,18 @@ ON_Boolean(ON_Brep *evaluated_brep, const ON_Brep *brep1,
 		BooleanEvaluationScope refinement(failure, section_tolerance, side_tolerance);
 		status = evaluate_boolean(evaluated_brep, brep1, brep2, operation);
 	    }
+	}
+	if (status == BREP_BOOLEAN_INDETERMINATE && operation == BOOLEAN_UNION &&
+	    (failure->reason == BREP_BOOLEAN_FAILURE_REASON_UNMATCHED_EDGE ||
+	     failure->reason == BREP_BOOLEAN_FAILURE_REASON_OPEN_SSI_MISSING_MATE) &&
+	    boolean_thin_overlap(*brep1, *brep2))
+	{
+	    // Resolve the two sections and the narrow strip between them
+	    // together.  Increasing the stitch tolerance can erase the strip.
+	    BooleanEvaluationScope refinement(failure, BOOLEAN_REFINED_SSI_TOL,
+		BOOLEAN_TRIM_REFINEMENT * BOOLEAN_REFINED_SSI_TOL);
+	    status = evaluate_scaled_boolean(evaluated_brep, *brep1, *brep2,
+		operation);
 	}
 	if (status < BREP_BOOLEAN_SUCCESS) {
 	    if (status == BREP_BOOLEAN_BUDGET_EXCEEDED) {

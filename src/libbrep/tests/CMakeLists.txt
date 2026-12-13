@@ -737,6 +737,11 @@ add_exact_corpus_test(havoc r.rot118 coincident_rims 7 65536 --ray-tolerance 0.0
 # ray tolerance the lost gap can pass aggregate semantic validation.
 add_exact_corpus_test(havoc r.rot453 oblique_gap 7 65536 --ray-tolerance 0.000005)
 
+# The opposite configuration has a shallow penetration.  Losing the
+# shared strip leaves an unmatched edge or a section without its mate.
+add_exact_corpus_test(havoc r.rot153 shallow_overlap 7 65536 --ray-tolerance 0.000005)
+add_exact_corpus_test(havoc r.rot253 shallow_overlap 7 65536 --ray-tolerance 0.000005)
+
 # Opposing faces overlap on only part of a cut.  The longer ray sequence
 # also samples a narrow end strip lost by premature edge stitching.
 add_exact_corpus_test(havoc r.rot28 partial_contact 25 131072 --ray-tolerance 0.000005)
