@@ -729,6 +729,10 @@ function(add_exact_corpus_test database component case_name faces rays)
   set_tests_properties(${test_name} PROPERTIES TIMEOUT 45)
 endfunction()
 
+# The inner rims of the annulus are coincident with sections of the
+# cylinder.  Fragmenting either circle leaves an unmatched edge.
+add_exact_corpus_test(havoc r.rot118 coincident_rims 7 65536 --ray-tolerance 0.000005)
+
 # Parallel oblique caps are separated by 0.0000758 mm.  At the default
 # ray tolerance the lost gap can pass aggregate semantic validation.
 add_exact_corpus_test(havoc r.rot453 oblique_gap 7 65536 --ray-tolerance 0.000005)

@@ -2299,7 +2299,8 @@ get_curve_intervals_inside_or_on_face(
      * the same locus as a boundary loop assembled from several open arcs.
      * Intersecting those nearly identical representations can manufacture
      * many alternating inside/outside fragments. */
-    if (curve2D != NULL && curve2D->IsClosed() && surface != NULL) {
+    const bool closed_ssi = curve2D && curve2D->IsClosed() && surface;
+    if (closed_ssi) {
 	if (parameter_curve_is_covered_by_boundary_curves(*curve2D,
 		loop_boundary_curves(face_loops), *surface))
 	{
@@ -2317,20 +2318,26 @@ get_curve_intervals_inside_or_on_face(
     ON_SimpleArray<double> isect_curve_t;
     ON_SimpleArray<ON_X_EVENT> ccx_events;
     std::vector<const ON_Curve *> fragmented_boundary_curves;
+    // The count only triggers a coincidence check.  It never establishes
+    // that the interval between two intersections belongs to the face.
+    const int fragmentation_threshold = 16;
 
     for (int i = 0; i < face_loops.Count(); ++i) {
 	for (int j = 0; j < face_loops[i].Count(); ++j) {
 	    const int event_start = ccx_events.Count();
 	    intersect_boolean_curves(curve2D, face_loops[i][j], ccx_events,
 		isect_tol);
-	    if (DEBUG_BREP_BOOLEAN && curve2D != NULL && curve2D->IsClosed()) {
-		const int added_events = ccx_events.Count() - event_start;
-		if (added_events > 16 && face_loops[i][j] != NULL) {
-		    fragmented_boundary_curves.push_back(face_loops[i][j]);
-		}
+	    if (!closed_ssi)
+		continue;
+	    const int added_events = ccx_events.Count() - event_start;
+	    const bool fragmented = added_events > fragmentation_threshold &&
+		face_loops[i][j] != NULL;
+	    if (fragmented)
+		fragmented_boundary_curves.push_back(face_loops[i][j]);
+	    if (DEBUG_BREP_BOOLEAN) {
 		bu_log("Boolean closed SSI boundary intersection loop %d curve %d "
 		    "added %d events.\n", i, j, added_events);
-		if (added_events > 16) {
+		if (fragmented) {
 		    int point_events = 0;
 		    int overlap_events = 0;
 		    ON_Interval first_event_range(ON_DBL_MAX, -ON_DBL_MAX);
@@ -2441,9 +2448,7 @@ get_curve_intervals_inside_or_on_face(
      * included intervals is bounded by the face's transverse boundaries.  It
      * is safe to replace those fragments only when an individual trim curve
      * is certified equivalent to that complete SSI interval. */
-    if (curve2D != NULL && curve2D->IsClosed() && surface != NULL &&
-	included_intervals.Count() > 1 && !fragmented_boundary_curves.empty())
-    {
+    if (included_intervals.Count() > 1 && !fragmented_boundary_curves.empty()) {
 	ON_Interval candidate(included_intervals[0].Min(),
 	    included_intervals[included_intervals.Count() - 1].Max());
 	for (size_t curve_index = 0;
@@ -23511,14 +23516,17 @@ closed_ssi_matches_face_boundary_curve(
     std::unique_ptr<ON_Curve> boundary_parameter_curve(
 	boolean_surface_parameter_curve(boundary_curve));
     if (!boundary_parameter_curve || !ssi_curve.IsClosed() ||
-	!boundary_parameter_curve->IsClosed() ||
-	!curves_match_shared_parameter_curve(&ssi_curve,
-	boundary_parameter_curve.get(), parameter_space_tolerance))
+	!boundary_parameter_curve->IsClosed())
     {
 	return false;
     }
-
-    return true;
+    // A trim and a section can describe the same circle with different
+    // degrees and knots.  Certify the whole locus before curve intersection
+    // turns one shared boundary into thousands of isolated point events.
+    return curves_match_shared_parameter_curve(&ssi_curve,
+	boundary_parameter_curve.get(), parameter_space_tolerance) ||
+	brep_curves_coincident(ssi_curve, *boundary_parameter_curve,
+	    parameter_space_tolerance);
 }
 
 
