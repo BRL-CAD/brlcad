@@ -3232,11 +3232,54 @@ struct SSIPolylineSample {
 };
 
 
+// Two nearby samples on the same patch boundary can be the ends of
+// different arcs.  Check the intersection tangent at both ends before
+// spanning the gap.  A periodic seam is not an exterior boundary.
+static bool
+ssi_exits_patch(const ON_Surface &patch, const ON_2dPoint &from,
+    const ON_2dPoint &to, const ON_Surface &peer, const ON_2dPoint &peer_from,
+    const ON_2dPoint &peer_to)
+{
+    for (int fixed = 0; fixed < 2; ++fixed) {
+	const ON_Interval domain = patch.Domain(fixed);
+	const double start = domain.NormalizedParameterAt(from[fixed]);
+	const double end = domain.NormalizedParameterAt(to[fixed]);
+	const bool lower = ON_NearZero(start) && ON_NearZero(end);
+	const bool upper = ON_NearZero(1.0 - start) && ON_NearZero(1.0 - end);
+	if ((!lower && !upper) || patch.IsClosed(fixed))
+	    continue;
+
+	const int along = 1 - fixed;
+	const auto exits = [&](const ON_2dPoint &uv, const ON_2dPoint &other,
+		double step) {
+	    ON_3dPoint point;
+	    ON_3dVector d[2], normal;
+	    if (!patch.Ev1Der(uv.x, uv.y, point, d[0], d[1]) ||
+		!peer.EvNormal(other.x, other.y, normal) ||
+		!d[fixed].Unitize() || !d[along].Unitize())
+		return false;
+
+	    // The tangent is perpendicular to the peer normal.  Its
+	    // cross-boundary component has the sign of -step * a / b.
+	    const double a = d[along] * normal;
+	    const double b = d[fixed] * normal;
+	    if (ON_NearZero(a) || ON_NearZero(b))
+		return false;
+	    return lower ? step * a * b > 0.0 : step * a * b < 0.0;
+	};
+	const double step = to[along] - from[along];
+	if (exits(from, peer_from, step) && exits(to, peer_to, -step))
+	    return true;
+    }
+    return false;
+}
+
+
 // The lifts can disagree between two good samples.  Subdivide only
 // those chords and insert the same intersection sample in all three
-// curves.  A failed correction leaves the original chord for the
-// caller's normal validation.
-static void
+// curves.  Reject an unsupported join across a patch boundary before
+// emitting any samples for that segment.
+static bool
 append_ssi_segment(const SSIPolylineSample &start, const SSIPolylineSample &end,
     const Subsurface &first, const Subsurface &second, double tolerance,
     IntersectionBudgetScope &budget, int depth,
@@ -3252,9 +3295,10 @@ append_ssi_segment(const SSIPolylineSample &start, const SSIPolylineSample &end,
 	const ON_3dPoint b = second.m_surf->PointAt(mid.b.x, mid.b.y);
 	// Reserve most of the distance allowance for chord error.
 	const double solve_tolerance = 0.25 * tolerance;
-	if (a.IsValid() && b.IsValid() &&
-	    (a.DistanceTo(chord) > tolerance || b.DistanceTo(chord) > tolerance ||
-	     a.DistanceTo(b) > tolerance) && budget.ConsumeCandidatePair() &&
+	const bool valid = a.IsValid() && b.IsValid();
+	const bool disagree = valid && a.DistanceTo(b) > tolerance;
+	if (valid && (disagree || a.DistanceTo(chord) > tolerance ||
+		b.DistanceTo(chord) > tolerance) && budget.ConsumeCandidatePair() &&
 	    newton_ssi(mid.a.x, mid.a.y, mid.b.x, mid.b.y,
 		first.m_surf, second.m_surf, solve_tolerance))
 	{
@@ -3266,14 +3310,19 @@ append_ssi_segment(const SSIPolylineSample &start, const SSIPolylineSample &end,
 		    depth + 1, model, uvA, uvB);
 		append_ssi_segment(mid, end, first, second, tolerance, budget,
 		    depth + 1, model, uvA, uvB);
-		return;
+		return true;
 	    }
 	}
+	if (depth == 0 && disagree &&
+	    (ssi_exits_patch(*first.m_surf, start.a, end.a, *second.m_surf, start.b, end.b) ||
+	     ssi_exits_patch(*second.m_surf, start.b, end.b, *first.m_surf, start.a, end.a)))
+	    return false;
     }
 
     model.Append(end.point);
     uvA.Append(end.a);
     uvB.Append(end.b);
+    return true;
 }
 
 
@@ -13175,13 +13224,35 @@ ON_Intersect(const ON_Surface *surfA,
 	SSIPolylineSample end = start;
 	ON_3dPointArray points3d(polyline.Count()), pointsA(polyline.Count()),
 	    pointsB(polyline.Count());
-	points3d.Append(start.point);
-	pointsA.Append(start.a);
-	pointsB.Append(start.b);
+	const auto emit = [&](int last) {
+	    if (points3d.Count() == 1) {
+		single_pts.Append(last);
+		return;
+	    }
+	    intersect3d.push_back(new ON_PolylineCurve(points3d));
+	    ON_PolylineCurve *curveA = new ON_PolylineCurve(pointsA);
+	    curveA->ChangeDimension(2);
+	    intersect_uvA.push_back(curveA);
+	    ON_PolylineCurve *curveB = new ON_PolylineCurve(pointsB);
+	    curveB->ChangeDimension(2);
+	    intersect_uvB.push_back(curveB);
+	};
+	const auto begin_piece = [&](const SSIPolylineSample &first) {
+	    points3d.SetCount(0);
+	    pointsA.SetCount(0);
+	    pointsB.SetCount(0);
+	    points3d.Append(first.point);
+	    pointsA.Append(first.a);
+	    pointsB.Append(first.b);
+	};
+	begin_piece(start);
 	for (int j = 1; j < polyline.Count(); ++j) {
 	    const SSIPolylineSample next = sample(polyline[j]);
-	    append_ssi_segment(end, next, *rootA, *rootB, isect_tol, budget_scope,
-		0, points3d, pointsA, pointsB);
+	    if (!append_ssi_segment(end, next, *rootA, *rootB, isect_tol,
+		    budget_scope, 0, points3d, pointsA, pointsB)) {
+		emit(polyline[j - 1]);
+		begin_piece(next);
+	    }
 	    end = next;
 	}
 
@@ -13206,13 +13277,7 @@ ON_Intersect(const ON_Surface *surfA,
 	    }
 	}
 
-	intersect3d.push_back(new ON_PolylineCurve(points3d));
-	ON_PolylineCurve *curveA = new ON_PolylineCurve(pointsA);
-	curveA->ChangeDimension(2);
-	intersect_uvA.push_back(curveA);
-	ON_PolylineCurve *curveB = new ON_PolylineCurve(pointsB);
-	curveB->ChangeDimension(2);
-	intersect_uvB.push_back(curveB);
+	emit(endpoint);
 
 	delete polylines[i];
     }
