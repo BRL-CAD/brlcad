@@ -5614,6 +5614,22 @@ ssi_samples_on_isocurve(const ON_Curve *samples, const ON_Curve *model,
 }
 
 
+static bool
+line_misses_planar_patch(const ON_Curve *curve, const ON_Surface *surface)
+{
+    if (!ON_LineCurve::Cast(curve) || !surface || !surface->IsPlanar())
+	return false;
+    const ON_Interval u = surface->Domain(0);
+    const ON_Interval v = surface->Domain(1);
+    const ON_BoundingBox patch(ON_3dPoint(u.Min(), v.Min(), 0.0),
+	ON_3dPoint(u.Max(), v.Max(), 0.0));
+    const ON_BoundingBox line = curve->BoundingBox();
+    const double roundoff = boolean_coordinate_roundoff_tolerance(patch);
+    return roundoff > 0.0 && line.IsValid() &&
+	line.MinimumDistanceTo(patch) > roundoff;
+}
+
+
 static void
 get_subcurves_inside_faces(
     ON_ClassArray<SharedSSICurve> &cuts,
@@ -5634,6 +5650,15 @@ get_subcurves_inside_faces(
 
     normalize_ssi_parameter_curve(event->m_curveA);
     normalize_ssi_parameter_curve(event->m_curveB);
+
+    // A tangent on a supporting plane can lie entirely outside the
+    // patch but within the trim tolerance along one edge.  It cannot
+    // split the face.  Transverse events near a corner still need the
+    // ordinary clipping and endpoint reconciliation on adjacent faces.
+    if (event->m_type == ON_SSX_EVENT::ssx_tangent &&
+	(line_misses_planar_patch(event->m_curveA, brep1->m_F[face_i1].SurfaceOf()) ||
+	 line_misses_planar_patch(event->m_curveB, brep2->m_F[face_i2].SurfaceOf())))
+	return;
 
     /* A seam may also be emitted as an invalid out-and-back polyline
      * after its proper open intersection has already been recorded. */

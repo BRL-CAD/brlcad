@@ -13,6 +13,7 @@ changes made.  See document footer for additional details.
 --- 202X-XX-XX  Release 7.48.0                                     ---
 ----------------------------------------------------------------------
 
+* fixed false B-Rep cuts beyond planar face limits - Cliff Yapp
 * preserved thin walls behind B-Rep pockets - Cliff Yapp
 * avoided duplicate B-Rep cuts in different orders - Cliff Yapp
 * fixed B-Rep combinations with empty subexpressions - Cliff Yapp

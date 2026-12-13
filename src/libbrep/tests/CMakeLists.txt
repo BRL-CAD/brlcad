@@ -193,6 +193,12 @@ add_brep_boolean_success_case(
   --require-faces 11 --require-material-match
 )
 
+# Two tangent lines on the extended side planes of the r.rot28 cutter
+# lie outside the actual faces.  Retaining them reverses two edge uses.
+add_brep_boolean_success_fixture(
+  brep_boolean_havoc_tangent_lines --require-faces 5 --require-material-match --ray-tolerance 0.000005
+)
+
 # An offset ARB4 plane cuts a 40-km planetary-scale spheroid shell within a
 # fraction of a millimeter of two trim endpoints.  Model-space tolerances must
 # be converted to each face's UV metric while clipping the SSI curves, and the
@@ -1221,6 +1227,7 @@ cmakefiles(
   brep_boolean_box_cut.cpp
   brep_boolean_armor2.asc
   brep_boolean_havoc_planar_bounds.asc
+  brep_boolean_havoc_tangent_lines.asc
   brep_boolean_havoc_narrow_strip.asc
   brep_boolean_m35_open_profile.asc
   brep_boolean_annular_slot.asc
