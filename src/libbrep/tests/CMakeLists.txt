@@ -748,6 +748,10 @@ add_exact_corpus_test(m35 r46 split_edge 18 65536 --ray-tolerance 0.000005)
 add_exact_corpus_test(m35 r397 hole_corners 18 65536 --ray-tolerance 0.000005)
 add_exact_corpus_test(m35 r406 hole_corners 17 65536 --ray-tolerance 0.000005)
 
+# After a section retry, a fragmented cap on the rejected side of the
+# first subtraction must still have a closed loop for classification.
+add_exact_corpus_test(m35 r1106 refined_cap 7 262144 --ray-tolerance 0.000005)
+
 # Refining a closing chord on a short seam-to-rim arc retraced the
 # intersection and left a missing trim in the subtraction.
 add_exact_corpus_test(m35 r128 seam_to_rim 6 65536 --ray-tolerance 0.000005)
