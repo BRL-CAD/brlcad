@@ -13,6 +13,7 @@ changes made.  See document footer for additional details.
 --- 202X-XX-XX  Release 7.48.0                                     ---
 ----------------------------------------------------------------------
 
+* preserved split intersection edges in B-Rep Booleans - Cliff Yapp
 * resolved ambiguous joints at close B-Rep corners - Cliff Yapp
 * recovered B-Rep intersections across narrow planar faces - Cliff Yapp
 * fixed folded meshes on curved B-Rep caps - Cliff Yapp

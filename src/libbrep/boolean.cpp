@@ -61,6 +61,7 @@
 #include "affine_surface.h"
 #include "boolean_endpoint_pair.h"
 #include "boolean_loop.h"
+#include "boolean_section.h"
 #include "boolean_manifold.h"
 
 //DebugPlot *dplot = NULL;
@@ -489,6 +490,108 @@ struct IntersectPoint {
 };
 
 
+// A working trim can pass through several copies and loop reversals before
+// assembly.  Store the directed, normalized interval on the curve itself:
+// an address table would silently lose the association on Duplicate().
+// OpenNURBS copies this data but never archives it.  Strip it before
+// handing a curve to the output B-Rep.
+class BooleanSectionData : public ON_UserData {
+    ON_OBJECT_DECLARE(BooleanSectionData);
+public:
+    int index = -1;
+    ON_Interval span;
+
+    BooleanSectionData()
+    {
+	m_userdata_uuid = ON_CLASS_ID(BooleanSectionData);
+	m_userdata_copycount = 1;
+    }
+
+    static BooleanSectionData *Get(const ON_Curve &curve)
+    {
+	return Cast(curve.GetUserData(ON_CLASS_ID(BooleanSectionData)));
+    }
+
+    static void Copy(const ON_Curve &source, ON_Curve &destination)
+    {
+	if (const BooleanSectionData *data = Get(source))
+	    Set(destination, data->index, data->span);
+    }
+
+    static void Set(ON_Curve &curve, int id, const ON_Interval &range)
+    {
+	BooleanSectionData *data = Get(curve);
+	if (!data) {
+	    std::unique_ptr<BooleanSectionData> added(new BooleanSectionData);
+	    if (!curve.AttachUserData(added.get()))
+		throw GeometryGenerationError("Cannot identify an intersection trim.\n");
+	    data = added.release();
+	}
+	data->index = id;
+	data->span = range;
+
+	// Linking flattens nested polycurves.  Preserve the parent interval
+	// on each constituent even if its own parameter domain differs.
+	ON_PolyCurve *poly = ON_PolyCurve::Cast(&curve);
+	if (poly) {
+	    for (int i = 0; i < poly->Count(); ++i) {
+		ON_Interval part = poly->Domain().NormalizedParameterAt(poly->SegmentDomain(i));
+		Set(*poly->SegmentCurve(i), id, range.ParameterAt(part));
+	    }
+	}
+    }
+
+    static void Clear(ON_Curve &curve)
+    {
+	delete Get(curve);
+	ON_PolyCurve *poly = ON_PolyCurve::Cast(&curve);
+	if (poly) {
+	    for (int i = 0; i < poly->Count(); ++i)
+		Clear(*poly->SegmentCurve(i));
+	}
+    }
+
+    static void ReverseSpan(ON_Curve &curve)
+    {
+	if (BooleanSectionData *data = Get(curve))
+	    data->span.Swap();
+	ON_PolyCurve *poly = ON_PolyCurve::Cast(&curve);
+	if (poly) {
+	    for (int i = 0; i < poly->Count(); ++i)
+		ReverseSpan(*poly->SegmentCurve(i));
+	}
+    }
+};
+
+
+ON_OBJECT_IMPLEMENT(BooleanSectionData, ON_UserData, "6d741d39-a417-496a-a3f4-b55211f9e133");
+
+
+static bool
+reverse_boolean_trim(ON_Curve &curve)
+{
+    if (!curve.Reverse())
+	return false;
+    BooleanSectionData::ReverseSpan(curve);
+    return true;
+}
+
+
+// Split() does not consistently copy user data across curve types.
+// Use the actual retained domain, since a split may snap to a knot.
+static ON_Curve *
+boolean_trim_interval(const ON_Curve *curve, double start, double end)
+{
+    std::unique_ptr<ON_Curve> piece(sub_curve(curve, start, end));
+    const BooleanSectionData *data = BooleanSectionData::Get(*curve);
+    if (piece && data) {
+	const ON_Interval part = curve->Domain().NormalizedParameterAt(piece->Domain());
+	BooleanSectionData::Set(*piece, data->index, data->span.ParameterAt(part));
+    }
+    return piece.release();
+}
+
+
 // A structure to represent the curve segments generated from surface-surface
 // intersections, including some information needed by the connectivity graph
 struct SSICurve {
@@ -762,7 +865,7 @@ public:
 	int count = reversed_curves.Count();
 	for (int i = 0; i < count; i++) {
 	    if (reversed_curves[i].m_curve == NULL ||
-		!reversed_curves[i].m_curve->Reverse())
+		!reverse_boolean_trim(*reversed_curves[i].m_curve))
 	    {
 		return false;
 	    }
@@ -870,7 +973,7 @@ public:
 	const ON_PolyCurve *polycurve = ON_PolyCurve::Cast(curve);
 	if (polycurve == NULL || polycurve->Count() < 1) {
 	    try {
-		ON_Curve *piece = sub_curve(curve, requested_domain.Min(),
+		ON_Curve *piece = boolean_trim_interval(curve, requested_domain.Min(),
 		    requested_domain.Max());
 		if (piece == NULL) {
 		    return false;
@@ -916,7 +1019,7 @@ public:
 		}
 
 		try {
-		    ON_Curve *piece = sub_curve(segment, segment_start,
+		    ON_Curve *piece = boolean_trim_interval(segment, segment_start,
 			segment_end);
 		    if (piece == NULL) {
 			discard_pieces();
@@ -1012,7 +1115,7 @@ public:
 
 	    ON_Curve *piece = NULL;
 	    try {
-		piece = sub_curve(source_segment.m_curve, segment_start,
+		piece = boolean_trim_interval(source_segment.m_curve, segment_start,
 		    segment_end);
 	    } catch (InvalidInterval &) {
 		return false;
@@ -4330,7 +4433,8 @@ parameter_curve_lift_maximum_error(
     const ON_Surface *surface,
     const ON_Curve *parameter_curve,
     const ON_Curve *model_curve,
-    bool reversed);
+    bool reversed,
+    const ON_Interval &span = ON_Interval(0.0, 1.0));
 
 
 static ON_Curve *
@@ -4821,14 +4925,15 @@ parameter_curve_lift_maximum_error(
     const ON_Surface *surface,
     const ON_Curve *parameter_curve,
     const ON_Curve *model_curve,
-    bool reversed)
+    bool reversed,
+    const ON_Interval &span)
 {
     if (surface == NULL || parameter_curve == NULL || model_curve == NULL) {
 	return std::numeric_limits<double>::infinity();
     }
 
     ON_Interval parameter_domain = parameter_curve->Domain();
-    ON_Interval model_domain = model_curve->Domain();
+    ON_Interval model_domain = model_curve->Domain().ParameterAt(span);
     parameter_domain.MakeIncreasing();
     model_domain.MakeIncreasing();
     if (!parameter_domain.IsIncreasing() || !model_domain.IsIncreasing()) {
@@ -6639,12 +6744,12 @@ static void
 split_curve(ON_Curve *&left, ON_Curve *&right, const ON_Curve *in, double t)
 {
     try {
-	left = sub_curve(in, in->Domain().m_t[0], t);
+	left = boolean_trim_interval(in, in->Domain().m_t[0], t);
     } catch (InvalidInterval &) {
 	left = NULL;
     }
     try {
-	right = sub_curve(in, t, in->Domain().m_t[1]);
+	right = boolean_trim_interval(in, t, in->Domain().m_t[1]);
     } catch (InvalidInterval &) {
 	right = NULL;
     }
@@ -6788,7 +6893,7 @@ get_joinable_ssi_curves(const ON_ClassArray<SSICurve> &in,
 			start = range[0].m_t[1];
 			end = dom[0].m_t[1];
 		    }
-		    ON_Curve *isub = sub_curve(icurve, start, end);
+		    ON_Curve *isub = boolean_trim_interval(icurve, start, end);
 
 		    if (isub) {
 			curves[i].Reset(isub);
@@ -7030,6 +7135,7 @@ normalize_periodic_ssi_parameter_curves(
 		{
 		    continue;
 		}
+		BooleanSectionData::Copy(*curve, normalized_parameter);
 		curves[curve_index].Reset(normalized_parameter.DuplicateCurve());
 		curve = curves[curve_index].m_curve;
 		break;
@@ -7164,6 +7270,11 @@ normalize_periodic_isoparametric_linked_curve(
 	    {
 		return false;
 	    }
+	}
+	if (linked_curve.m_ssi_curves.Count() == 1) {
+	    const ON_Curve *original = linked_curve.m_ssi_curves[0].m_curve;
+	    if (original)
+		BooleanSectionData::Copy(*original, *normalized);
 	}
 	LinkedCurve replacement;
 	replacement.Append(SSICurve(normalized.release(), source_face, peer_face));
@@ -9491,7 +9602,7 @@ boolean_append_loop_path(
 	    piece.reset(curve->DuplicateCurve());
 	} else {
 	    try {
-		piece.reset(sub_curve(curve, first, second));
+		piece.reset(boolean_trim_interval(curve, first, second));
 	    } catch (InvalidInterval &) {
 		return false;
 	    }
@@ -10796,7 +10907,7 @@ public:
 	    std::swap(forward.from, forward.to);
 	    forward.reversed = false;
 	    ON_Curve *curve = forward.Curve();
-	    if (curve == NULL || !curve->Reverse()) {
+	    if (curve == NULL || !reverse_boolean_trim(*curve)) {
 		delete curve;
 		return NULL;
 	    }
@@ -10811,7 +10922,7 @@ public:
 	// if endpoints are on the same curve, just get the part between them
 	if (from.loop_index == to.loop_index) {
 	    ON_Curve *seg_curve =
-		sub_curve(from_curve, from.curve_t, to.curve_t);
+		boolean_trim_interval(from_curve, from.curve_t, to.curve_t);
 	    return seg_curve;
 	}
 	// if endpoints are on different curves, we may need a subcurve of
@@ -10819,21 +10930,21 @@ public:
 	if (ON_NearZero(from.curve_t - from_dom.m_t[1],
 		tolerance.curve_parameter)) {
 	    // starting at end of 'from' same as starting at start of 'to'
-	    ON_Curve *seg_curve = sub_curve(to_curve, to_dom.m_t[0],
+	    ON_Curve *seg_curve = boolean_trim_interval(to_curve, to_dom.m_t[0],
 					    to.curve_t);
 	    return seg_curve;
 	}
 	if (ON_NearZero(to.curve_t - to_dom.m_t[0],
 		tolerance.curve_parameter)) {
 	    // ending at start of 'to' same as ending at end of 'from'
-	    ON_Curve *seg_curve = sub_curve(from_curve, from.curve_t,
+	    ON_Curve *seg_curve = boolean_trim_interval(from_curve, from.curve_t,
 					    from_dom.m_t[1]);
 	    return seg_curve;
 	}
 	ON_PolyCurve *pcurve = new ON_PolyCurve();
-	append_to_polycurve(sub_curve(from_curve, from.curve_t,
+	append_to_polycurve(boolean_trim_interval(from_curve, from.curve_t,
 				      from_dom.m_t[1]), *pcurve);
-	append_to_polycurve(sub_curve(to_curve, to_dom.m_t[0], to.curve_t),
+	append_to_polycurve(boolean_trim_interval(to_curve, to_dom.m_t[0], to.curve_t),
 			    *pcurve);
 	return pcurve;
     }
@@ -12316,7 +12427,7 @@ set_loop_direction(ON_SimpleArray<ON_Curve *> &loop, int dir)
     if (curr_dir != dir) {
 	// need reverse
 	for (int i = 0; i < loop.Count(); ++i) {
-	    if (!loop[i]->Reverse()) {
+	    if (!reverse_boolean_trim(*loop[i])) {
 		return false;
 	    }
 	}
@@ -16847,10 +16958,19 @@ split_face_into_loops(
 		    portion_before_ipt = remainder;
 		    remainder = NULL;
 		} else if (!ON_NearZero(ipt.m_seg_t - start_t)) {
+		    const BooleanSectionData *data = BooleanSectionData::Get(*remainder);
+		    const int section = data ? data->index : -1;
+		    const ON_Interval span = data ? data->span : ON_Interval();
 		    if (!remainder->Split(ipt.m_seg_t, portion_before_ipt, remainder)) {
 			bu_log("Split failed.\n");
 			bu_log("Domain: [%f, %f]\n", end_t, start_t);
 			bu_log("m_seg_t: %f\n", ipt.m_seg_t);
+		    } else if (section >= 0) {
+			const ON_Interval domain(start_t, end_t);
+			for (ON_Curve *part : {portion_before_ipt, remainder}) {
+			    BooleanSectionData::Set(*part, section,
+				span.ParameterAt(domain.NormalizedParameterAt(part->Domain())));
+			}
 		    }
 		}
 	    }
@@ -16975,7 +17095,7 @@ split_face_into_loops(
 	    for (int segment_index = 0;
 		 segment_index < segments_on_SSI.Count(); ++segment_index)
 	    {
-		if (!segments_on_SSI[segment_index]->Reverse()) {
+		if (!reverse_boolean_trim(*segments_on_SSI[segment_index])) {
 		    reversed = false;
 		    break;
 		}
@@ -16999,7 +17119,7 @@ split_face_into_loops(
 	{
 	    ON_Curve *reverse_segment =
 		segments_on_SSI[segment_index]->Duplicate();
-	    if (reverse_segment == NULL || !reverse_segment->Reverse()) {
+	    if (reverse_segment == NULL || !reverse_boolean_trim(*reverse_segment)) {
 		delete reverse_segment;
 		reverse_segments_valid = false;
 		break;
@@ -18033,6 +18153,8 @@ pushup_boolean_curve(const ON_Surface *surface, const ON_Curve &curve)
 struct SharedSSICurveMatch {
     int m_curve_index;
     bool m_reversed;
+    ON_Interval m_span = ON_Interval(0.0, 1.0);
+    bool m_identified = false;
 
     SharedSSICurveMatch()
 	: m_curve_index(-1),
@@ -18061,15 +18183,15 @@ struct SharedSSIEndpointVertex {
 
 
 struct SharedSSIOutputEdge {
-    int m_curve_index;
+    SharedSSICurveMatch m_match;
     int m_source_face_index;
     int m_edge_index;
 
     SharedSSIOutputEdge(
-	int curve_index,
+	const SharedSSICurveMatch &match,
 	int source_face_index,
 	int edge_index)
-	: m_curve_index(curve_index),
+	: m_match(match),
 	  m_source_face_index(source_face_index),
 	  m_edge_index(edge_index)
 	{}
@@ -18092,6 +18214,87 @@ public:
 		0));
 	    m_endpoint_vertices.push_back(SharedSSIEndpointVertex(curve_index,
 		1));
+	}
+    }
+
+    // Collect before changing any loop.  Work backwards so inserting
+    // additional pieces cannot change a pending trim's index.
+    void
+    PartitionSections(const ON_ClassArray<ON_SimpleArray<TrimmedFace *> > &faces) const
+    {
+	struct Trim {
+	    ON_SimpleArray<ON_Curve *> *loop;
+	    int index;
+	    const ON_Surface *surface;
+	};
+	std::vector<Trim> trims;
+	std::map<int, BooleanSectionPartition> partitions;
+	for (int source = 0; source < faces.Count(); ++source) {
+	    for (int split = 0; split < faces[source].Count(); ++split) {
+		TrimmedFace *face = faces[source][split];
+		if (face->m_belong_to_final != TrimmedFace::BELONG)
+		    continue;
+		const ON_Surface *surface = face->m_face->SurfaceOf();
+		auto collect = [&](ON_SimpleArray<ON_Curve *> &loop) {
+		    for (int i = 0; i < loop.Count(); ++i) {
+			const BooleanSectionData *data = loop[i] ?
+			    BooleanSectionData::Get(*loop[i]) : NULL;
+			if (!data || !ValidSection(*data, source, surface, *loop[i]))
+			    continue;
+			const SharedSSICurve &shared = m_shared_curves[data->index];
+			const int side = shared.m_face_index[0] == source ? 0 : 1;
+			partitions[data->index].Add(side, data->span);
+			trims.push_back({&loop, i, surface});
+		    }
+		};
+		collect(face->m_outerloop);
+		for (auto &inner : face->m_innerloop)
+		    collect(inner);
+	    }
+	}
+	for (auto &entry : partitions) {
+	    entry.second.Resolve(*m_shared_curves[entry.first].m_curve,
+		INTERSECTION_TOL, BOOLEAN_TRIM_REFINEMENT);
+	}
+
+	for (auto it = trims.rbegin(); it != trims.rend(); ++it) {
+	    ON_Curve *curve = (*it->loop)[it->index];
+	    const BooleanSectionData &data = *BooleanSectionData::Get(*curve);
+	    const auto cuts = partitions.at(data.index).Parameters(data.span);
+	    if (cuts.size() < 2)
+		continue;
+	    const ON_Interval range(cuts.front(), cuts.back());
+	    if (cuts.size() == 2) {
+		if (range != data.span && MatchesSection(it->surface, *curve, data.index, range))
+		    BooleanSectionData::Set(*curve, data.index, range);
+		continue;
+	    }
+
+	    // Keep the original trim intact if a split snaps to a knot or
+	    // cannot represent the same model interval on this surface.
+	    std::vector<std::unique_ptr<ON_Curve> > pieces;
+	    const ON_Interval domain = curve->Domain();
+	    for (size_t i = 1; i < cuts.size(); ++i) {
+		const ON_Interval span(cuts[i - 1], cuts[i]);
+		const ON_Interval part = domain.ParameterAt(range.NormalizedParameterAt(span));
+		std::unique_ptr<ON_Curve> piece;
+		try {
+		    piece.reset(sub_curve(curve, part[0], part[1]));
+		} catch (InvalidInterval &) {
+		    break;
+		}
+		if (!piece || piece->Domain() != part ||
+		    !MatchesSection(it->surface, *piece, data.index, span))
+		    break;
+		BooleanSectionData::Set(*piece, data.index, span);
+		pieces.push_back(std::move(piece));
+	    }
+	    if (pieces.size() + 1 == cuts.size()) {
+		delete curve;
+		(*it->loop)[it->index] = pieces[0].release();
+		for (size_t i = 1; i < pieces.size(); ++i)
+		    it->loop->Insert(it->index + (int)i, pieces[i].release());
+	    }
 	}
     }
 
@@ -18118,6 +18321,19 @@ public:
 	    return false;
 	}
 
+	// A tag identifies the source but is not a geometric certificate.
+	// A trim may have been moved to close a loop, or reparameterized.
+	// Check the lift against the retained model interval before reuse.
+	const BooleanSectionData *origin = BooleanSectionData::Get(curve);
+	if (origin && ValidSection(*origin, source_face_index, surface, curve)) {
+	    match.m_curve_index = origin->index;
+	    match.m_reversed = origin->span.IsDecreasing();
+	    match.m_span = origin->span;
+	    match.m_span.MakeIncreasing();
+	    match.m_identified = true;
+	    return true;
+	}
+
 	double parameter_tolerance = 0.0;
 	double curve_parameter_tolerance = 0.0;
 	if (!get_face_boundary_curve_tolerances(surface, &curve,
@@ -18132,6 +18348,8 @@ public:
 	for (int curve_index = 0; curve_index < m_shared_curves.Count();
 	     ++curve_index)
 	{
+	    if (origin && origin->index != curve_index)
+		continue;
 	    const SharedSSICurve &shared_curve = m_shared_curves[curve_index];
 	    if (shared_curve.m_curve == NULL || shared_curve.m_curve->IsClosed()) {
 		continue;
@@ -18188,15 +18406,18 @@ public:
 	}
 	const SharedSSICurve &shared_curve =
 	    m_shared_curves[match.m_curve_index];
-	if (shared_curve.m_curve == NULL || shared_curve.m_curve->IsClosed() ||
+	if (shared_curve.m_curve == NULL ||
 	    shared_curve.m_curve->Dimension() != 3 ||
 	    !shared_curve.m_curve->Domain().IsIncreasing())
 	{
 	    return NULL;
 	}
 
+	const ON_Interval domain = shared_curve.m_curve->Domain();
+	const ON_Interval retained = domain.ParameterAt(match.m_span);
 	ON_Curve *curve = shared_curve.m_curve->Duplicate();
-	if (curve == NULL || (match.m_reversed && !curve->Reverse()) ||
+	if (curve == NULL || (domain != retained && !curve->Trim(retained)) ||
+	    (match.m_reversed && !curve->Reverse()) ||
 	    !curve->IsValid())
 	{
 	    delete curve;
@@ -18464,7 +18685,7 @@ public:
 	{
 	    const SharedSSIOutputEdge &output_edge =
 		m_output_edges[output_edge_index];
-	    if (output_edge.m_curve_index != match.m_curve_index ||
+	    if (output_edge.m_match.m_curve_index != match.m_curve_index ||
 		output_edge.m_source_face_index == source_face_index ||
 		output_edge.m_edge_index < 0 ||
 		output_edge.m_edge_index >= brep->m_E.Count())
@@ -18483,7 +18704,12 @@ public:
 	    }
 
 	    bool curve_reversed = false;
-	    if (!open_curve_orientation_from_shared_ssi(edge_curve,
+	    const SharedSSICurveMatch &previous = output_edge.m_match;
+	    if (match.m_identified && previous.m_identified) {
+		if (match.m_span != previous.m_span)
+		    continue;
+		curve_reversed = match.m_reversed != previous.m_reversed;
+	    } else if (!open_curve_orientation_from_shared_ssi(edge_curve,
 		brep->m_C3[existing_edge.m_c3i], curve_reversed))
 	    {
 		continue;
@@ -18562,7 +18788,7 @@ public:
 	int edge_index)
     {
 	if (match.IsSet() && source_face_index >= 0 && edge_index >= 0) {
-	    m_output_edges.push_back(SharedSSIOutputEdge(match.m_curve_index,
+	    m_output_edges.push_back(SharedSSIOutputEdge(match,
 		source_face_index, edge_index));
 	}
     }
@@ -18589,29 +18815,30 @@ public:
 		 output_index < m_output_edges.size(); ++output_index)
 	    {
 		const SharedSSIOutputEdge &output = m_output_edges[output_index];
-		if (output.m_curve_index != curve_index)
+		if (output.m_match.m_curve_index != curve_index)
 		    continue;
 		curve_used = true;
 		if (shared_curve.m_curve == NULL ||
-		    shared_curve.m_curve->IsClosed() ||
 		    output.m_edge_index < 0 ||
 		    output.m_edge_index >= brep->m_E.Count())
 		{
-		    detail = "shared-boundary proxy has an invalid open SSI edge";
+		    detail = "shared-boundary proxy has an invalid SSI edge";
 		    return false;
 		}
 
 		ON_BrepEdge &edge = brep->m_E[output.m_edge_index];
 		if (edge.m_vi[0] < 0 || edge.m_vi[0] >= brep->m_V.Count() ||
 		    edge.m_vi[1] < 0 || edge.m_vi[1] >= brep->m_V.Count() ||
-		    edge.m_vi[0] == edge.m_vi[1])
+		    (edge.m_vi[0] == edge.m_vi[1] && !edge.IsClosed()))
 		{
 		    detail = "shared-boundary proxy has an invalid SSI endpoint";
 		    return false;
 		}
 
-		const ON_3dPoint shared_start = shared_curve.m_curve->PointAtStart();
-		const ON_3dPoint shared_end = shared_curve.m_curve->PointAtEnd();
+		const ON_Interval range = shared_curve.m_curve->Domain().ParameterAt(
+		    output.m_match.m_span);
+		const ON_3dPoint shared_start = shared_curve.m_curve->PointAt(range.Min());
+		const ON_3dPoint shared_end = shared_curve.m_curve->PointAt(range.Max());
 		const ON_3dPoint edge_start = brep->m_V[edge.m_vi[0]].Point();
 		const ON_3dPoint edge_end = brep->m_V[edge.m_vi[1]].Point();
 		const double tolerance = boolean_model_repair_tolerance(
@@ -18624,18 +18851,22 @@ public:
 		    direct_end <= tolerance;
 		const bool reverse = reverse_start <= tolerance &&
 		    reverse_end <= tolerance;
+		const bool reversed = output.m_match.m_identified ?
+		    output.m_match.m_reversed != edge.ProxyCurveIsReversed() : reverse;
+		const bool oriented = output.m_match.m_identified ?
+		    (reversed ? reverse : direct) : direct != reverse;
 		if (!shared_start.IsValid() || !shared_end.IsValid() ||
 		    !edge_start.IsValid() || !edge_end.IsValid() ||
 		    !(tolerance > 0.0) || !std::isfinite(tolerance) ||
-		    direct == reverse)
+		    !oriented)
 		{
 		    detail = "shared-boundary proxy cannot orient an SSI edge uniquely";
 		    return false;
 		}
 
 		const ON_3dPoint canonical[2] = {
-		    direct ? shared_start : shared_end,
-		    direct ? shared_end : shared_start
+		    reversed ? shared_end : shared_start,
+		    reversed ? shared_start : shared_end
 		};
 		for (int endpoint = 0; endpoint < 2; ++endpoint) {
 		    const int vertex_index = edge.m_vi[endpoint];
@@ -18680,6 +18911,28 @@ public:
     }
 
 private:
+    bool
+    MatchesSection(const ON_Surface *surface, const ON_Curve &trim,
+	int index, ON_Interval span) const
+    {
+	const bool reversed = span.IsDecreasing();
+	span.MakeIncreasing();
+	return span.IsIncreasing() && span.Min() >= 0.0 && span.Max() <= 1.0 &&
+	    parameter_curve_lift_maximum_error(surface, &trim,
+		m_shared_curves[index].m_curve, reversed, span) <= INTERSECTION_TOL;
+    }
+
+    bool
+    ValidSection(const BooleanSectionData &data, int source,
+	const ON_Surface *surface, const ON_Curve &trim) const
+    {
+	if (data.index < 0 || data.index >= m_shared_curves.Count())
+	    return false;
+	const SharedSSICurve &shared = m_shared_curves[data.index];
+	return (shared.m_face_index[0] == source || shared.m_face_index[1] == source) &&
+	    MatchesSection(surface, trim, data.index, data.span);
+    }
+
     const ON_ClassArray<SharedSSICurve> &m_shared_curves;
     std::vector<SharedSSIEndpointVertex> m_endpoint_vertices;
     std::vector<SharedSSIOutputEdge> m_output_edges;
@@ -18759,6 +19012,7 @@ normalize_boolean_polyline(ON_Curve *&curve)
 	return false;
     }
 
+    BooleanSectionData::Copy(*curve, *normalized);
     delete curve;
     curve = normalized;
     return true;
@@ -19140,6 +19394,7 @@ add_elements(
 	if (loop[k] != NULL) {
 	    shared_topology.FindSharedParameterCurve(face, source_face_index,
 		*loop[k], shared_curve_match);
+	    BooleanSectionData::Clear(*loop[k]);
 	}
 	bool bClosed[2];
 	bClosed[0] = srf->IsClosed(0);
@@ -19278,6 +19533,7 @@ add_elements(
 	ON_Curve *c3d =
 	    shared_topology.DuplicateSharedModelCurve(shared_curve_match);
 	if (c3d == NULL) {
+	    shared_curve_match = SharedSSICurveMatch();
 	    c3d = pushup_boolean_curve(face.SurfaceOf(), *(loop[k]));
 	}
 	if (c3d == NULL) {
@@ -19383,7 +19639,7 @@ add_elements(
 	}
 
 	SharedSSICurveMatch topology_curve_match;
-	if (start_is_shared && end_is_shared) {
+	if ((start_is_shared && end_is_shared) || shared_curve_match.m_identified) {
 	    topology_curve_match = shared_curve_match;
 	}
 	if (DEBUG_BREP_BOOLEAN) {
@@ -23810,7 +24066,7 @@ append_nonboundary_ssi_subcurves(
 	}
 	ON_Curve *subcurve = NULL;
 	try {
-	    subcurve = sub_curve(&curve, start, end);
+	    subcurve = boolean_trim_interval(&curve, start, end);
 	} catch (InvalidInterval &) {
 	    return false;
 	}
@@ -25491,6 +25747,9 @@ get_evaluated_faces(
 	    const int source = cut.m_face_index[side];
 	    SSICurve &segment = curves_array[source].AppendNew();
 	    segment.Reset(cut.m_parameter_curve[side]->Duplicate());
+	    if (!segment.m_curve)
+		unresolved_ssi_interval();
+	    BooleanSectionData::Set(*segment.m_curve, index, ON_Interval(0.0, 1.0));
 	    segment.SetProvenance(source, cut.m_face_index[1 - side]);
 	}
     }
@@ -35583,6 +35842,7 @@ evaluate_boolean(ON_Brep *evaluated_brep, const ON_Brep *brep1,
     }
 
     BooleanSharedTopology shared_topology(shared_curves);
+    shared_topology.PartitionSections(trimmed.faces);
     bool assembled = true;
     for (int i = 0; i < trimmed.faces.Count() && assembled; i++) {
 	const ON_SimpleArray<TrimmedFace *> &splitted = trimmed.faces[i];

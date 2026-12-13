@@ -84,6 +84,7 @@ cmakefiles(
   PullbackCurve.h
   boolean_endpoint_pair.h
   boolean_loop.h
+  boolean_section.h
   boolean_manifold.h
   brep_defines.h
   brep_except.h
