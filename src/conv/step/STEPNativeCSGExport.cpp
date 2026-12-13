@@ -423,9 +423,9 @@ private:
 	}
     }
 
-    CsgNode native_arb8(struct directory *dp, const struct rt_arb_internal *arb,
-	int arb_type)
+    CsgNode native_arb8(struct directory *dp, const struct rt_db_internal *internal)
     {
+	const auto *arb = static_cast<const struct rt_arb_internal *>(internal->idb_ptr);
 	double origin[3], x[3], y[3], z[3];
 	const std::string label = step_label(dp->d_namep);
 	if (block_parameters(arb, origin, x, y, z)) {
@@ -455,13 +455,17 @@ private:
 	}
 
 #ifdef AP242
-	struct bn_tol tolerance;
-	tolerance.magic = BN_TOL_MAGIC;
-	tolerance.dist = BN_TOL_DIST;
-	tolerance.dist_sq = tolerance.dist * tolerance.dist;
+	struct bn_tol tolerance = BN_TOL_INIT_TOL;
 	tolerance.perp = SMALL_FASTF;
 	tolerance.para = 1.0 - tolerance.perp;
-	if (rt_arb_validate(NULL, arb, &tolerance, NULL) != 0) return CsgNode();
+
+	// Older ARBs can repeat a different vertex than the standard order
+	// requires.  Permit reordering only, without snapping or hull repair.
+	struct rt_arb_internal canonical;
+	const int repaired = rt_arb_repair(&canonical, arb, &tolerance, 0);
+	if (repaired < 0) return CsgNode();
+	const int arb_type = repaired ? repaired : rt_arb_std_type(internal, &tolerance);
+	arb = &canonical;
 
 	/* AP242's pyramid has a rectangular base starting at position.location
 	 * and an apex directly above its centre. */
@@ -495,7 +499,6 @@ private:
 	}
 	return primitive(faceted);
 #else
-	(void)arb_type;
 	return CsgNode();
 #endif
     }
@@ -550,17 +553,8 @@ private:
 	    case DB5_MINORTYPE_BRLCAD_TGC:
 		return native_tgc(dp,
 		    static_cast<const struct rt_tgc_internal *>(internal->idb_ptr));
-	    case DB5_MINORTYPE_BRLCAD_ARB8: {
-		struct bn_tol tolerance;
-		tolerance.magic = BN_TOL_MAGIC;
-		tolerance.dist = BN_TOL_DIST;
-		tolerance.dist_sq = tolerance.dist * tolerance.dist;
-		tolerance.perp = SMALL_FASTF;
-		tolerance.para = 1.0 - tolerance.perp;
-		const int arb_type = rt_arb_std_type(internal, &tolerance);
-		return native_arb8(dp,
-		    static_cast<const struct rt_arb_internal *>(internal->idb_ptr), arb_type);
-	    }
+	    case DB5_MINORTYPE_BRLCAD_ARB8:
+		return native_arb8(dp, internal);
 	    case DB5_MINORTYPE_BRLCAD_TOR:
 		return native_torus(dp,
 		    static_cast<const struct rt_tor_internal *>(internal->idb_ptr));
