@@ -435,6 +435,11 @@ main(int, char *argv[])
     const point_t budget_first_base = {0.0, 0.0, -6.0};
     const point_t budget_second_base = {0.0, 0.0, -3.0};
     const vect_t budget_height = {0.0, 0.0, 12.0};
+    const point_t clip_min = VINIT_ZERO;
+    const point_t clip_max = {1.0, 1.0, 1.0};
+    const point_t adjacent_min = {1.0, 0.0, 0.0};
+    const point_t overlap_min = {1.0 - BN_TOL_DIST / 2, 0.0, 0.0};
+    const point_t adjacent_max = {2.0, 1.0, 1.0};
     const point_t concave_arb[8] = {
 	{0.0, 0.0, 0.0}, {1.0, 0.0, 0.0},
 	{1.0, 1.0, 0.0}, {0.6, 0.4, 0.0},
@@ -511,6 +516,9 @@ main(int, char *argv[])
 	    6.0) < 0 ||
 	mk_rcc(writer, "budget-second.s", budget_second_base, budget_height,
 	    6.0) < 0 ||
+	mk_rpp(writer, "clip.s", clip_min, clip_max) < 0 ||
+	mk_rpp(writer, "adjacent.s", adjacent_min, adjacent_max) < 0 ||
+	mk_rpp(writer, "overlap.s", overlap_min, adjacent_max) < 0 ||
 	mk_arb8(writer, "concave.s", &concave_arb[0][X]) < 0 ||
 	mk_arb8(writer, "twisted-concave.s", &twisted_concave_arb[0][X]) < 0 ||
 	mk_arb8(writer, "legacy-prism.s", &legacy_prism[0][X]) < 0 ||
@@ -906,6 +914,27 @@ main(int, char *argv[])
     if (!conversion_has_status(&fixture.internal, dbip, BREP_BOOLEAN_SUCCESS)) {
 	db_close(dbip);
 	return 63;
+    }
+
+    // The clipping box rules out the entire cutter, even at contact.
+    fixture.SetTree(make_binary(OP_INTERSECT, make_leaf("clip.s"),
+	make_binary(OP_SUBTRACT, make_leaf("clip.s"), make_leaf("adjacent.s"))));
+    brlcad::SetIntersectionWorkBudget(brlcad::CreateIntersectionWorkBudget(1));
+    const bool contact = conversion_has_status(&fixture.internal, dbip, BREP_BOOLEAN_SUCCESS);
+    brlcad::ClearIntersectionWorkBudget();
+    if (!contact) {
+	db_close(dbip);
+	return 66;
+    }
+
+    // A positive overlap narrower than modeling tolerance must not
+    // be treated as contact. Removing the source leaves nothing.
+    fixture.SetTree(make_binary(OP_INTERSECT,
+	make_binary(OP_SUBTRACT, make_leaf("clip.s"), make_leaf("clip.s")),
+	make_leaf("overlap.s")));
+    if (!conversion_has_status(&fixture.internal, dbip, BREP_BOOLEAN_EMPTY)) {
+	db_close(dbip);
+	return 67;
     }
 
     // Equal cutter names with different transforms do not factor.
