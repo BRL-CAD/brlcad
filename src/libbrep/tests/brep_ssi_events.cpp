@@ -1444,6 +1444,52 @@ check_coincident_cylinder_events()
 
 
 static int
+check_grazing_cylinder_hits()
+{
+    const double radius = 2.0;
+    const double half_span = 0.5 * radius;
+    const ON_Cylinder cylinder(ON_Circle(ON_3dPoint(0, 0, -half_span), radius),
+	2.0 * half_span);
+    ON_NurbsSurface wall;
+    if (!cylinder.GetNurbForm(wall))
+	return 1;
+
+    // At this depth the midpoint is clear of the overlap tolerance,
+    // but several subdivision seeds near each root are within it.
+    const double depth = SSI_OVERLAP_TOLERANCE + SSI_INTERSECTION_TOLERANCE;
+    for (double y : {radius - depth, radius}) {
+	const ON_LineCurve line(ON_3dPoint(-half_span, y, 0),
+	    ON_3dPoint(half_span, y, 0));
+	ON_SimpleArray<ON_X_EVENT> events;
+	const double x = std::sqrt(radius * radius - y * y);
+	const int expected = ZERO(x) ? 1 : 2;
+	if (ON_Intersect(&line, &wall, events, SSI_INTERSECTION_TOLERANCE,
+		SSI_OVERLAP_TOLERANCE) != expected || events.Count() != expected)
+	{
+	    bu_log("Expected %d cylinder contacts at y=%g, got %d\n",
+		expected, y, events.Count());
+	    return 1;
+	}
+	// Newton seeds can converge to the roots in either order.
+	if (expected == 2 && events[0].m_A[0].x > events[1].m_A[0].x)
+	    std::swap(events[0], events[1]);
+	for (int i = 0; i < expected; ++i) {
+	    const ON_3dPoint root(i ? x : -x, y, 0);
+	    const ON_X_EVENT &hit = events[i];
+	    if (hit.m_type != ON_X_EVENT::csx_point ||
+		root.DistanceTo(line.PointAt(hit.m_a[0])) > SSI_INTERSECTION_TOLERANCE ||
+		root.DistanceTo(wall.PointAt(hit.m_b[0], hit.m_b[1])) > SSI_INTERSECTION_TOLERANCE)
+	    {
+		bu_log("Missing isolated cylinder contact at (%g, %g, 0)\n", root.x, y);
+		return 1;
+	    }
+	}
+    }
+    return 0;
+}
+
+
+static int
 check_closed_curve_surface_overlap()
 {
     const ON_Cylinder cylinder(
@@ -1712,6 +1758,7 @@ main(int, char *argv[])
 	check_truncated_cylinder_section(0.0) +
 	check_disjoint_cylinder_sections() +
 	check_coincident_cylinder_events() +
+	check_grazing_cylinder_hits() +
 	check_closed_curve_surface_overlap() + check_periodic_cylinder_budget() +
 	check_nested_overlap_events() + check_offset_gap_overlap_events();
 }

@@ -685,6 +685,10 @@ add_exact_corpus_test(m35 r46 split_edge 18 65536 --ray-tolerance 0.000005)
 # intersection and left a missing trim in the subtraction.
 add_exact_corpus_test(m35 r128 seam_to_rim 6 65536 --ray-tolerance 0.000005)
 
+# Multiple near-tangent projections at the cylinder ends used to
+# produce spurious overlap intervals and a missing intersection trim.
+add_exact_corpus_test(m35 r1111 grazing_rim 7 65536 --ray-tolerance 0.000005)
+
 # A face stitched to itself along its only edge can pass both IsSolid
 # and the ray comparison.  Count faces to catch these extra shells.
 # r700 also has real two-trim faces and a curved seam that must survive.
