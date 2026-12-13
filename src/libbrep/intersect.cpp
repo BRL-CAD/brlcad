@@ -3309,6 +3309,63 @@ ssi_normal_rates(const ON_Surface &patch, const ON_2dPoint &uv,
 }
 
 
+// Subdivision leaves affine planes intact.  A short transverse section
+// can therefore span a whole parameter direction in only a few samples.
+// Identify branches by the sign of the peer normal along the other axis.
+// Only trust that sign when each branch has one crossing on each opposite
+// side of the strip and interior support.  Multiple crossings of the same
+// sign are ambiguous.
+static std::vector<int>
+ssi_planar_crossings(const ON_Surface &plane, const ON_2dPointArray &uv,
+    const ON_Surface &peer, const ON_2dPointArray &other, int direction,
+    double transverse_limit)
+{
+    if (uv.Count() < 3)
+	return {};
+    const int transverse = 1 - direction;
+    double low = uv[0][transverse];
+    double high = low;
+    for (int i = 1; i < uv.Count(); ++i) {
+	low = std::min(low, uv[i][transverse]);
+	high = std::max(high, uv[i][transverse]);
+	if (high - low >= transverse_limit)
+	    return {};
+    }
+
+    struct Crossing {
+	int starts = 0;
+	int ends = 0;
+	int interior = 0;
+    } crossings[2];
+    std::vector<int> branches;
+    branches.reserve(uv.Count());
+    const ON_Interval domain = plane.Domain(direction);
+    for (int i = 0; i < uv.Count(); ++i) {
+	ON_2dVector rates;
+	if (!ssi_normal_rates(plane, uv[i], peer, other[i], rates) ||
+	    ON_NearZero(rates[transverse]))
+	    return {};
+	const int branch = rates[transverse] > 0.0 ? 1 : 0;
+	branches.push_back(branch);
+	Crossing &crossing = crossings[branch];
+	const double t = domain.NormalizedParameterAt(uv[i][direction]);
+	if (ON_NearZero(t))
+	    ++crossing.starts;
+	else if (ON_NearZero(1.0 - t))
+	    ++crossing.ends;
+	else
+	    ++crossing.interior;
+    }
+    for (const Crossing &crossing : crossings) {
+	if (!crossing.starts && !crossing.ends && !crossing.interior)
+	    continue;
+	if (crossing.starts != 1 || crossing.ends != 1 || !crossing.interior)
+	    return {};
+    }
+    return branches;
+}
+
+
 // If the side of the parameter rectangle crosses the peer surface,
 // the intersection must end here in this UV chart, even at a periodic
 // seam.  A tangential touch can still be part of a closed loop.
@@ -13155,6 +13212,18 @@ ON_Intersect(const ON_Surface *surfA,
 	bu_log("max_dist_vB: %f\n", max_dist_vB);
     }
 
+    // Relax only the spanning coordinate during initial linking.  Keep
+    // the model and peer UV bounds, and the original seam and loop tests.
+    std::vector<int> span_uA, span_vA, span_uB, span_vB;
+    if (affine_planar_A) {
+	span_uA = ssi_planar_crossings(*surfA, curve_uvA, *surfB, curve_uvB, 0, max_dist_vA);
+	span_vA = ssi_planar_crossings(*surfA, curve_uvA, *surfB, curve_uvB, 1, max_dist_uA);
+    }
+    if (affine_planar_B) {
+	span_uB = ssi_planar_crossings(*surfB, curve_uvB, *surfA, curve_uvA, 0, max_dist_vB);
+	span_vB = ssi_planar_crossings(*surfB, curve_uvB, *surfA, curve_uvA, 1, max_dist_uB);
+    }
+
     // identify the neighbors of each point
     std::vector<PointPair> ptpairs;
     for (int i = 0; i < curvept.Count(); i++) {
@@ -13166,7 +13235,14 @@ ON_Intersect(const ON_Surface *surfA,
 	    ppair.dist_uB = fabs(curve_uvB[i].x - curve_uvB[j].x);
 	    ppair.dist_vB = fabs(curve_uvB[i].y - curve_uvB[j].y);
 	    ppair.tol = isect_tol;
-	    if (ppair.dist_uA < max_dist_uA && ppair.dist_vA < max_dist_vA && ppair.dist_uB < max_dist_uB && ppair.dist_vB < max_dist_vB && ppair.distance3d < max_dist) {
+	    const auto neighbors = [i, j](double gap, double limit, const std::vector<int> &span) {
+		return span.empty() ? gap < limit : span[i] == span[j];
+	    };
+	    if (ppair.distance3d < max_dist &&
+		neighbors(ppair.dist_uA, max_dist_uA, span_uA) &&
+		neighbors(ppair.dist_vA, max_dist_vA, span_vA) &&
+		neighbors(ppair.dist_uB, max_dist_uB, span_uB) &&
+		neighbors(ppair.dist_vB, max_dist_vB, span_vB)) {
 		ppair.indexA = i;
 		ppair.indexB = j;
 		ptpairs.push_back(ppair);

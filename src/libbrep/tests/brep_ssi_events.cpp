@@ -877,6 +877,60 @@ check_planar_elliptical_revolution_events()
 
 
 static int
+check_narrow_planar_section(double offset, const ON_Interval &heights, int expected)
+{
+    const double major_radius = 315.5;
+    const double minor_radius = 115.0;
+    const double half_width = 3.0;
+    ON_Torus torus(ON_Plane(ON_3dPoint::Origin, ON_3dVector::ZAxis),
+	major_radius, minor_radius);
+    std::unique_ptr<ON_RevSurface> revolution(torus.RevSurfaceForm());
+    const ON_Plane frame(ON_3dPoint(0.0, offset, 0.0),
+	ON_3dVector::XAxis, ON_3dVector::ZAxis);
+    ON_PlaneSurface strip(frame);
+    if (!revolution || !revolution->IsValid() ||
+	!strip.SetExtents(0, ON_Interval(-half_width, half_width)) ||
+	!strip.SetExtents(1, heights))
+	return 1;
+
+    const ON_Surface *surfaces[] = {&strip, revolution.get()};
+    for (int order = 0; order < 2; ++order) {
+	const ON_Surface *a = surfaces[order];
+	const ON_Surface *b = surfaces[1 - order];
+	ON_ClassArray<ON_SSX_EVENT> events;
+	const int count = ON_Intersect(a, b, events, SSI_INTERSECTION_TOLERANCE,
+	    SSI_OVERLAP_TOLERANCE, SSI_FITTING_TOLERANCE);
+	if (count != expected || events.Count() != expected) {
+	    bu_log("expected %d transverse strip sections, got %d in order %d\n",
+		expected, count, order);
+	    return 1;
+	}
+	int upper = 0;
+	for (int i = 0; i < count; ++i) {
+	    const ON_SSX_EVENT &event = events[i];
+	    const ON_Curve *curve = event.m_curve3d;
+	    if (event.m_type != ON_SSX_EVENT::ssx_transverse ||
+		!curve || !event.m_curveA || !event.m_curveB ||
+		!coherent_ssi_event(event, a, b))
+		return 1;
+	    const ON_3dPoint start = curve->PointAtStart();
+	    const ON_3dPoint end = curve->PointAtEnd();
+	    if (!NEAR_EQUAL(std::fabs(end.x - start.x), 2.0 * half_width,
+		    SSI_INTERSECTION_TOLERANCE) || start.z * end.z <= 0.0) {
+		bu_log("strip section missed a rim or switched branches in order %d\n", order);
+		return 1;
+	    }
+	    if (start.z > 0.0)
+		++upper;
+	}
+	if (upper != 1)
+	    return 1;
+    }
+    return 0;
+}
+
+
+static int
 check_parallel_planar_torus_events()
 {
     static const double major_radius = 0.5;
@@ -1797,6 +1851,10 @@ main(int, char *argv[])
 	check_planar_revolution_events() +
 	check_planar_elliptical_revolution_events() +
 	check_parallel_planar_torus_events() +
+	// The first strip covers the upper tube.  Moving close to the
+	// outer radius puts both branches in the same narrow UV band.
+	check_narrow_planar_section(381.0, ON_Interval(40.0, 96.0), 1) +
+	check_narrow_planar_section(430.45, ON_Interval(-80.0, 80.0), 2) +
 	check_coaxial_elliptical_revolution_events(false) +
 	check_coaxial_elliptical_revolution_events(true) +
 	check_sphere_cylinder_events() +
