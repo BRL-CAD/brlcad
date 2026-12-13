@@ -354,14 +354,13 @@ exercise_coincident_seams()
 }
 
 static bool
-exercise_truncated_sphere()
+exercise_truncated_sphere(double lower_latitude)
 {
     const ON_Sphere sphere(ON_3dPoint::Origin, 25.0);
     ON_RevSurface *surface = sphere.RevSurfaceForm(false);
     if (!surface)
 	return false;
-    const double south_clearance = ON_PI / 50.0;
-    const ON_Interval latitude(-0.5 * ON_PI + south_clearance, 0.5 * ON_PI);
+    const ON_Interval latitude(lower_latitude, 0.5 * ON_PI);
     if (!surface->Trim(1, latitude)) {
 	delete surface;
 	return false;
@@ -387,7 +386,8 @@ exercise_truncated_sphere()
     if (mesh.m_face_charts.size() != 1 ||
 	    mesh.m_face_charts.front().type() != CDT_FACE_CHART_POLAR ||
 	    !mesh.m_face_charts.front().constraints.empty()) {
-	std::cerr << "truncated sphere forced rays across the equator" << std::endl;
+	std::cerr << "unexpected pole constraints on a truncated sphere at latitude "
+	    << lower_latitude << std::endl;
 	return false;
     }
     return true;
@@ -854,7 +854,12 @@ main(int, const char **argv)
 	!exercise_sphere(ON_3dPoint(4.0, -3.0, 2.0), 2.5, tilted_axis,
 	    sphere_fixture::nurbs_fallback))
 	return 10;
-    if (!exercise_truncated_sphere())
+    // A short cap used to force chords from the pole to every rim sample
+    // even though its interior had already been sampled for curvature.
+    const double south_clearance = ON_PI / 50.0;
+    const double north_cap_latitude = ON_PI / 6.0;
+    if (!exercise_truncated_sphere(-0.5 * ON_PI + south_clearance) ||
+	    !exercise_truncated_sphere(north_cap_latitude))
 	return 11;
     if (!exercise_trimmed_sphere())
 	return 12;
