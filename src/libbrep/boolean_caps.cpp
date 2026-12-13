@@ -233,6 +233,33 @@ close_annulus(ON_Brep &out, double tol)
 } // namespace spheroid_clip
 
 
+// Normalizing a spheroid to the unit sphere can stretch distances by
+// at most the reciprocal of its shortest radius. Convert the radial
+// clearance back to a lower bound in model units, allowing for the
+// error admitted when recognizing the meridian.
+bool
+brep_boolean_spheroid_side(const ON_Brep &solid, const ON_3dPoint &point,
+    double tol, bool &inside)
+{
+    spheroid_clip::Boundary shape, inner;
+    if (solid.m_F.Count() != 1 ||
+	!spheroid_clip::boundaries(solid, shape, inner, tol))
+	return false;
+
+    const ON_3dVector offset = point - shape.center;
+    const double axial = (offset * shape.axis_direction) / shape.axial_radius;
+    const double radial = ON_CrossProduct(offset, shape.axis_direction).Length()
+	/ shape.radial_radius;
+    const double radius = std::hypot(axial, radial);
+    const double clearance = fabs(radius - 1.0) *
+	std::min(shape.radial_radius, shape.axial_radius);
+    if (!std::isfinite(clearance) || clearance <= tol + shape.profile_tolerance)
+	return false;
+    inside = radius < 1.0;
+    return true;
+}
+
+
 bool
 brep_boolean_clip_spheroid(ON_Brep &out, const ON_Brep &body,
     const ON_Brep &cutter, bool keep_inside, double tol)

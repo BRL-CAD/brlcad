@@ -22488,6 +22488,12 @@ trimmed_face_point_brep_location(const ON_2dPoint &parameter,
 	    if (side != INDETERMINATE_BREP)
 		return side;
 	}
+    } else if (interior_surface && source && source->IsPlanar()) {
+	// A shallow cap can lie entirely within the section tolerance.
+	// A complete spheroid can still certify which side contains it.
+	bool inside;
+	if (brep_boolean_spheroid_side(*brep, point, BOOLEAN_REFINED_SSI_TOL, inside))
+	    return inside ? INSIDE_BREP : OUTSIDE_BREP;
     }
     if (surface_location != OUTSIDE_BREP) {
 	return surface_location;
