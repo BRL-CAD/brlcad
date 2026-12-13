@@ -13,6 +13,7 @@ changes made.  See document footer for additional details.
 --- 202X-XX-XX  Release 7.48.0                                     ---
 ----------------------------------------------------------------------
 
+* avoided duplicate B-Rep cuts in different orders - Cliff Yapp
 * fixed B-Rep combinations with empty subexpressions - Cliff Yapp
 * preserved thin gaps between oblique B-Rep solids - Cliff Yapp
 * fixed false ray hits inside curved B-Rep holes - Cliff Yapp

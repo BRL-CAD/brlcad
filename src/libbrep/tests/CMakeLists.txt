@@ -186,6 +186,12 @@ add_brep_boolean_success_case(
 add_brep_boolean_success_case(
   brep_boolean_havoc_repeat_cut brep_boolean_havoc_narrow_strip repeat.r --require-faces 11
 )
+# Reversing the two cuts in the second operand must not force the
+# completed section to be intersected with its own boundaries.
+add_brep_boolean_success_case(
+  brep_boolean_havoc_reordered_cuts brep_boolean_havoc_narrow_strip reordered.r
+  --require-faces 11 --require-material-match
+)
 
 # An offset ARB4 plane cuts a 40-km planetary-scale spheroid shell within a
 # fraction of a millimeter of two trim endpoints.  Model-space tolerances must

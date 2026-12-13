@@ -1260,6 +1260,39 @@ trees_identical(const union tree *first, const union tree *second)
 }
 
 
+/* (A - B) - C and (A - C) - B both remove the union of B and C.
+ * Follow only the left spine.  A right subtree such as (B - C) is
+ * one cutter, and matching it includes all its leaf transforms. */
+static bool
+reordered_subtractions(const union tree *first, const union tree *second)
+{
+    std::vector<const union tree *> unmatched;
+    const union tree *base = second;
+    while (first && base && first->tr_op == OP_SUBTRACT &&
+	base->tr_op == OP_SUBTRACT)
+    {
+	unmatched.push_back(first->tr_b.tb_right);
+	first = first->tr_b.tb_left;
+	base = base->tr_b.tb_left;
+    }
+    if (unmatched.size() < 2 || !trees_identical(first, base))
+	return false;
+
+    while (!unmatched.empty()) {
+	const union tree *cutter = second->tr_b.tb_right;
+	auto match = std::find_if(unmatched.begin(), unmatched.end(),
+	    [cutter](const union tree *other) { return trees_identical(cutter, other); });
+	if (match == unmatched.end())
+	    return false;
+	// A repeated cutter must consume a separate occurrence each time.
+	*match = unmatched.back();
+	unmatched.pop_back();
+	second = second->tr_b.tb_left;
+    }
+    return true;
+}
+
+
 enum LooseSubtreeBoundsStatus {
     LOOSE_SUBTREE_BOUNDS_INVALID = -1,
     LOOSE_SUBTREE_BOUNDS_UNAVAILABLE = 0,
@@ -2261,7 +2294,12 @@ conv_tree(
 		    regularization, bound, finite_context, tree_path + ".L",
 		    model_expansion, state);
 	    }
-	    if (trees_identical(t->tr_b.tb_left, t->tr_b.tb_right)) {
+	    // Perturbation retries can assign different offsets to occurrences
+	    // of the same leaf.  Only compare reordered cuts in the original tree.
+	    if (trees_identical(t->tr_b.tb_left, t->tr_b.tb_right) ||
+		(!regularization && reordered_subtractions(t->tr_b.tb_left,
+		    t->tr_b.tb_right)))
+	    {
 		if (t->tr_op == OP_UNION || t->tr_op == OP_INTERSECT) {
 		    return conv_tree(b, t->tr_b.tb_left, dbip, tol,
 			regularization, bound, finite_context, tree_path + ".L",

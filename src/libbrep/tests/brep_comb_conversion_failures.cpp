@@ -872,11 +872,29 @@ main(int, char *argv[])
 	return 38;
     }
 
+    mat_t disjoint_transform = MAT_INIT_IDN;
+    disjoint_transform[MDX] = 100.0;
+
+    /* The first chain removes the whole box.  The second only subtracts
+     * the distant copy twice, so their union still contains the box. */
+    fixture.SetTree(make_binary(OP_UNION,
+	make_binary(OP_SUBTRACT,
+	    make_binary(OP_SUBTRACT, make_leaf("box.brep"), make_leaf("box.brep")),
+	    make_transformed_leaf("box.brep", disjoint_transform)),
+	make_binary(OP_SUBTRACT,
+	    make_binary(OP_SUBTRACT, make_leaf("box.brep"),
+		make_transformed_leaf("box.brep", disjoint_transform)),
+	    make_transformed_leaf("box.brep", disjoint_transform))));
+    if (!conversion_has_status(&fixture.internal, dbip,
+	    BREP_BOOLEAN_SUCCESS))
+    {
+	db_close(dbip);
+	return 57;
+    }
+
     /* Invalid geometry that is provably outside the converted minuend cannot
      * affect a subtraction.  Its primitive box is still usable for this
      * proof even though direct B-Rep conversion rejects it. */
-    mat_t disjoint_transform = MAT_INIT_IDN;
-    disjoint_transform[MDX] = 100.0;
     fixture.SetTree(make_binary(OP_SUBTRACT, make_leaf("box.brep"),
 	make_transformed_leaf("twisted-concave.s", disjoint_transform)));
     if (!conversion_has_status(&fixture.internal, dbip,
