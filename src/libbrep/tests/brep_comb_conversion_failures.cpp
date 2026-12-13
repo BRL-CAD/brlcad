@@ -974,6 +974,31 @@ main(int, char *argv[])
 	return 28;
     }
 
+    // Exercise empty subtrees on both sides without identical operands
+    // at the root.  Only the empty child lacks a B-Rep.
+    auto empty_box = []() {
+	return make_binary(OP_SUBTRACT, make_leaf("box.brep"), make_leaf("box.brep"));
+    };
+    for (int op : {OP_UNION, OP_XOR, OP_SUBTRACT}) {
+	fixture.SetTree(make_binary(op, make_leaf("box.brep"), empty_box()));
+	if (!conversion_has_status(&fixture.internal, dbip, BREP_BOOLEAN_SUCCESS)) {
+	    db_close(dbip);
+	    return 58;
+	}
+	fixture.SetTree(make_binary(op, empty_box(), make_leaf("box.brep")));
+	const int expected = op == OP_SUBTRACT ? BREP_BOOLEAN_EMPTY : BREP_BOOLEAN_SUCCESS;
+	if (!conversion_has_status(&fixture.internal, dbip, expected)) {
+	    db_close(dbip);
+	    return 59;
+	}
+    }
+    fixture.SetTree(make_binary(OP_UNION, empty_box(),
+	make_binary(OP_XOR, make_leaf("box.brep"), make_leaf("box.brep"))));
+    if (!conversion_has_status(&fixture.internal, dbip, BREP_BOOLEAN_EMPTY)) {
+	db_close(dbip);
+	return 60;
+    }
+
     fixture.SetTree(make_binary(OP_SUBTRACT, make_leaf("missing-object"),
 	make_leaf("missing-object")));
     if (!conversion_has_status(&fixture.internal, dbip,

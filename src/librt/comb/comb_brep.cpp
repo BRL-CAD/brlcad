@@ -2351,6 +2351,7 @@ conv_tree(
 		    break;
 		}
 		if (ret == BREP_BOOLEAN_EMPTY) {
+		    (*b)->Destroy();
 		    delete left;
 		    break;
 		}
@@ -2388,6 +2389,12 @@ conv_tree(
 		    delete left;
 		    break;
 		}
+		if (ret == BREP_BOOLEAN_EMPTY) {
+		    **b = *left;
+		    delete left;
+		    delete right;
+		    return BREP_BOOLEAN_SUCCESS;
+		}
 	    } else {
 		old = right = ON_Brep::New();
 		ret = conv_tree(&right, t->tr_b.tb_right, dbip, tol,
@@ -2397,12 +2404,27 @@ conv_tree(
 		    delete old;
 		    break;
 		}
+		const bool right_empty = ret == BREP_BOOLEAN_EMPTY;
 		old = left = ON_Brep::New();
 		ret = conv_tree(&left, t->tr_b.tb_left, dbip, tol,
 		    regularization, bound, finite_context, tree_path + ".L",
 		    model_expansion, state);
 		if (ret < BREP_BOOLEAN_SUCCESS) {
 		    delete old;
+		    delete right;
+		    break;
+		}
+		/* Union and XOR both have the empty set as their identity.
+		 * Validate both children before propagating an empty result.
+		 * A successful empty conversion has no surface to intersect. */
+		if (right_empty || ret == BREP_BOOLEAN_EMPTY) {
+		    if (right_empty && ret == BREP_BOOLEAN_EMPTY) {
+			(*b)->Destroy();
+		    } else {
+			**b = right_empty ? *left : *right;
+			ret = BREP_BOOLEAN_SUCCESS;
+		    }
+		    delete left;
 		    delete right;
 		    break;
 		}
