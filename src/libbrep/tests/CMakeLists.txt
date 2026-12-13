@@ -939,19 +939,22 @@ brlcad_add_test(
 )
 set_tests_properties(brep_corpus_die_shallow_sphere_union PROPERTIES TIMEOUT 45)
 
-# The final xypanel subtraction leaves a mixed SSI/source-edge cycle on a
-# nonplanar NURBS face.  Closing it requires the retained SSI parameter curves;
-# a fresh geometric pullback alone is outside the Boolean repair tolerance.
+# Regularizing the 0.01 mm plate lost about a tenth of its occupied
+# length even when the ray interval counts agreed.  The scaled retry must
+# preserve the original thickness and the nonplanar cap.
 brlcad_add_test(
   NAME brep_corpus_aet_xypanel_nonplanar_cap
   COMMAND test_brep_corpus
     --database ${CMAKE_BINARY_DIR}/share/db/aet.g
     --component xypanel.r
     --output ${CMAKE_CURRENT_BINARY_DIR}/brep_corpus_aet_xypanel.csv
-    --rays 4096
+    --rays 65536
+    --ray-tolerance 0.000005
     --timeout-ms 90000
     --require-semantic-pass
-    --require-fidelity approximate
+    --require-material-match
+    --require-faces 8
+    --require-fidelity exact
 )
 set_tests_properties(brep_corpus_aet_xypanel_nonplanar_cap PROPERTIES TIMEOUT 120)
 

@@ -84,7 +84,8 @@ static const double BOOLEAN_TRIM_REFINEMENT = 0.1;
 static const double BOOLEAN_REFINED_SSI_TOL = BOOLEAN_TRIM_REFINEMENT * INTERSECTION_TOL;
 // Two further bisections of a smooth section reduce the chord error
 // by a factor of about sixteen.  Require both lifts to resolve that scale.
-static const double BOOLEAN_PROJECTED_SSI_TOL = INTERSECTION_TOL / 16.0;
+static const double BOOLEAN_PROJECTION_REFINEMENT = 16.0;
+static const double BOOLEAN_PROJECTED_SSI_TOL = INTERSECTION_TOL / BOOLEAN_PROJECTION_REFINEMENT;
 static const unsigned int BOOLEAN_INTERIOR_POLYGON_MAXIMUM_DEPTH = 48;
 static const size_t BOOLEAN_INTERIOR_POLYGON_MAXIMUM_SUBDIVISIONS = 65536;
 /*
@@ -35911,6 +35912,39 @@ evaluate_boolean(ON_Brep *evaluated_brep, const ON_Brep *brep1,
 }
 
 
+// Once the model repair tolerance reaches its absolute floor, the
+// section, clipping and closure errors can consume a thin face together.
+// Changing only the section precision leaves the other errors in place.
+// A common power-of-two scale gives all three the finer accuracy used for
+// projected curves, without changing the operands' relative positions.
+static int
+evaluate_small_boolean(ON_Brep *result, const ON_Brep &first,
+    const ON_Brep &second, op_type operation, brep_boolean_failure_info *failure)
+{
+    ON_Xform enlarge, restore;
+    enlarge.Scale(ON_3dPoint::Origin, BOOLEAN_PROJECTION_REFINEMENT);
+    restore.Scale(ON_3dPoint::Origin, 1.0 / BOOLEAN_PROJECTION_REFINEMENT);
+    ON_Brep left(first), right(second);
+    if (!left.Transform(enlarge) || !right.Transform(enlarge) ||
+	    !left.IsValid() || !right.IsValid())
+	throw GeometryGenerationError("Unable to scale Boolean operands.\n");
+
+    BooleanEvaluationScope refinement(failure);
+    const int status = evaluate_boolean(result, &left, &right, operation);
+    if (status != BREP_BOOLEAN_SUCCESS)
+	return status;
+
+    const bool valid = result->Transform(restore) && result->IsValid();
+    if (!valid || !result->IsSolid()) {
+	record_boolean_failure(BREP_BOOLEAN_FAILURE_STAGE_OUTPUT_VALIDATION,
+	    valid ? BREP_BOOLEAN_FAILURE_REASON_OUTPUT_NOT_SOLID :
+	    BREP_BOOLEAN_FAILURE_REASON_OUTPUT_INVALID);
+	throw GeometryGenerationError("Invalid Boolean result in original units.\n");
+    }
+    return status;
+}
+
+
 static int
 boolean_failure(ON_Brep *evaluated_brep, int status, const char *detail)
 {
@@ -35971,31 +36005,41 @@ ON_Boolean(ON_Brep *evaluated_brep, const ON_Brep *brep1,
 	try {
 	    status = evaluate_boolean(evaluated_brep, brep1, brep2, operation);
 	} catch (const GeometryGenerationError &) {
-	    double section_tolerance = BOOLEAN_REFINED_SSI_TOL;
-	    double side_tolerance = BOOLEAN_TRIM_REFINEMENT * section_tolerance;
-	    if (failure->reason == BREP_BOOLEAN_FAILURE_REASON_CURVE_PROJECTION) {
-		// Closed sections can cross two seams and a rim in a very
-		// short interval.  Resolve the projections on both surfaces
-		// before treating that interval as a separate trim.
-		const auto closed_face = [](const ON_Brep &brep, int index) {
-		    if (index < 0 || index >= brep.m_F.Count())
-			return false;
-		    const ON_Surface *surface = brep.m_F[index].SurfaceOf();
-		    return surface && (surface->IsClosed(0) || surface->IsClosed(1));
-		};
-		if (!closed_face(*brep1, failure->face_index) ||
-		    !closed_face(*brep2, failure->peer_face_index - brep1->m_F.Count()))
+	    if (failure->reason == BREP_BOOLEAN_FAILURE_REASON_FACE_CLASSIFICATION) {
+		ON_BoundingBox bounds(brep1->BoundingBox());
+		bounds.Union(brep2->BoundingBox());
+		if (!bounds.IsValid() ||
+			boolean_model_repair_tolerance(bounds) > INTERSECTION_TOL)
 		    throw;
-		section_tolerance = side_tolerance = BOOLEAN_PROJECTED_SSI_TOL;
-	    } else if (failure->reason != BREP_BOOLEAN_FAILURE_REASON_ARRANGEMENT_EXCESS_INCOMING &&
-		       failure->reason != BREP_BOOLEAN_FAILURE_REASON_ARRANGEMENT_EXCESS_OUTGOING) {
-		throw;
+		status = evaluate_small_boolean(evaluated_brep, *brep1, *brep2,
+		    operation, failure);
+	    } else {
+		double section_tolerance = BOOLEAN_REFINED_SSI_TOL;
+		double side_tolerance = BOOLEAN_TRIM_REFINEMENT * section_tolerance;
+		if (failure->reason == BREP_BOOLEAN_FAILURE_REASON_CURVE_PROJECTION) {
+		    // Closed sections can cross two seams and a rim in a very
+		    // short interval.  Resolve the projections on both surfaces
+		    // before treating that interval as a separate trim.
+		    const auto closed_face = [](const ON_Brep &brep, int index) {
+			if (index < 0 || index >= brep.m_F.Count())
+			    return false;
+			const ON_Surface *surface = brep.m_F[index].SurfaceOf();
+			return surface && (surface->IsClosed(0) || surface->IsClosed(1));
+		    };
+		    if (!closed_face(*brep1, failure->face_index) ||
+			!closed_face(*brep2, failure->peer_face_index - brep1->m_F.Count()))
+			throw;
+		    section_tolerance = side_tolerance = BOOLEAN_PROJECTED_SSI_TOL;
+		} else if (failure->reason != BREP_BOOLEAN_FAILURE_REASON_ARRANGEMENT_EXCESS_INCOMING &&
+			   failure->reason != BREP_BOOLEAN_FAILURE_REASON_ARRANGEMENT_EXCESS_OUTGOING) {
+		    throw;
+		}
+		// A near-coincident rim can consume just one side of a trim.
+		// Recompute the section and the arrangement together, once, on
+		// the original surfaces.  Keep the caller's work limits in force.
+		BooleanEvaluationScope refinement(failure, section_tolerance, side_tolerance);
+		status = evaluate_boolean(evaluated_brep, brep1, brep2, operation);
 	    }
-	    // A near-coincident rim can consume just one side of a trim.
-	    // Recompute the section and the arrangement together, once, on
-	    // the original surfaces.  Keep the caller's work limits in force.
-	    BooleanEvaluationScope refinement(failure, section_tolerance, side_tolerance);
-	    status = evaluate_boolean(evaluated_brep, brep1, brep2, operation);
 	}
 	if (status < BREP_BOOLEAN_SUCCESS) {
 	    if (status == BREP_BOOLEAN_BUDGET_EXCEEDED) {
