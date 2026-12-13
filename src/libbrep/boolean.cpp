@@ -36165,6 +36165,56 @@ boolean_align_rim_corners(ON_Brep &brep, const ON_Brep &a, const ON_Brep &b)
 }
 
 
+// A subtractor seated just inside a supporting plane leaves real
+// material even when the two faces are closer than the SSI tolerance.
+// Verify that the whole cutter facet lies in that slab and that its
+// center projects into the interior of the supporting polygon.
+static bool
+boolean_thin_wall(const ON_Brep &body, const ON_Brep &cutter, double roundoff)
+{
+    if (roundoff >= INTERSECTION_TOL || body.m_L.Count() != body.m_F.Count() ||
+	cutter.m_L.Count() != cutter.m_F.Count())
+	return false;
+    for (const ON_Brep *operand : {&body, &cutter}) {
+	for (int i = 0; i < operand->m_E.Count(); ++i)
+	    if (operand->m_E[i].Degree() != 1)
+		return false;
+    }
+    // Each input must have one polygon per supporting plane.
+    std::vector<ON_Plane> outer, inner;
+    if (!brep_boolean_convex_planes(body, outer, roundoff) ||
+	!brep_boolean_convex_planes(cutter, inner, roundoff))
+	return false;
+
+    for (int i = 0; i < cutter.m_F.Count(); ++i) {
+	const ON_BrepLoop &loop = *cutter.m_F[i].OuterLoop();
+	for (const ON_Plane &plane : outer) {
+	    if (plane.Normal() * inner[i].Normal() <= 0.0)
+		continue;
+	    ON_3dPoint center = ON_3dPoint::Origin;
+	    int j = 0;
+	    for (; j < loop.TrimCount(); ++j) {
+		const ON_3dPoint point = loop.Trim(j)->Vertex(0)->Point();
+		const double depth = -plane.DistanceTo(point);
+		if (depth <= roundoff || depth > INTERSECTION_TOL)
+		    break;
+		center += point;
+	    }
+	    if (j != loop.TrimCount())
+		continue;
+	    center /= loop.TrimCount();
+	    const ON_3dPoint projected = plane.ClosestPointTo(center);
+	    if (std::all_of(outer.begin(), outer.end(), [&](const ON_Plane &side) {
+		    return &side == &plane || (side.DistanceTo(center) < -roundoff &&
+			side.DistanceTo(projected) < -roundoff);
+		}))
+		return true;
+	}
+    }
+    return false;
+}
+
+
 static int
 evaluate_boolean(ON_Brep *evaluated_brep, const ON_Brep *brep1,
     const ON_Brep *brep2, op_type operation,
@@ -36319,7 +36369,7 @@ evaluate_boolean(ON_Brep *evaluated_brep, const ON_Brep *brep1,
 	}
     }
 
-    if (operation == BOOLEAN_UNION || prefer_planar) {
+    if (operation == BOOLEAN_UNION || operation == BOOLEAN_DIFF || prefer_planar) {
 	ON_BoundingBox bounds(brep1_bbox);
 	bounds.Union(brep2_bbox);
 	const double tol = boolean_loop_closure_tolerance(
@@ -36338,6 +36388,8 @@ evaluate_boolean(ON_Brep *evaluated_brep, const ON_Brep *brep1,
 	// resolution of a thin local feature. Require closure at roundoff
 	// precision on both incident planes of every constructed edge.
 	ON_Brep planar;
+	if (!prefer_planar && operation == BOOLEAN_DIFF)
+	    prefer_planar = boolean_thin_wall(*brep1, *brep2, tol);
 	if (prefer_planar && brep_boolean_planar(planar, *brep1, *brep2,
 		operation, bounds.Center(), tol)) {
 	    if (!planar.m_F.Count())
