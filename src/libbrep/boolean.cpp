@@ -12293,26 +12293,16 @@ get_loop_curve(const ON_SimpleArray<ON_Curve *> &loop)
 std::list<ON_SimpleArray<ON_Curve *> >::iterator
 find_innerloop(std::list<ON_SimpleArray<ON_Curve *> > &loops)
 {
-    std::list<ON_SimpleArray<ON_Curve *> >::iterator k;
-    for (k = loops.begin(); k != loops.end(); ++k) {
-	ON_Curve *loop_curve = get_loop_curve(*k);
-
-	if (ON_ClosedCurveOrientation(*loop_curve, NULL) == LOOP_DIRECTION_CW) {
-	    delete loop_curve;
-	    return k;
-	}
-	delete loop_curve;
-    }
-    return loops.end();
+    return std::find_if(loops.begin(), loops.end(), [](const auto &loop) {
+	return boolean_loop_direction(loop) == LOOP_DIRECTION_CW;
+    });
 }
 
 
 bool
 set_loop_direction(ON_SimpleArray<ON_Curve *> &loop, int dir)
 {
-    ON_Curve *curve = get_loop_curve(loop);
-    int curr_dir = ON_ClosedCurveOrientation(*curve, NULL);
-    delete curve;
+    const int curr_dir = boolean_loop_direction(loop);
 
     if (curr_dir == LOOP_DIRECTION_NONE) {
 	// can't set the correct direction
@@ -14592,18 +14582,13 @@ make_result_from_loops(const std::list<ON_SimpleArray<ON_Curve *> > &loops)
 {
     LoopBooleanResult out;
 
-    std::list<ON_SimpleArray<ON_Curve *> >::const_iterator li;
-    for (li = loops.begin(); li != loops.end(); ++li) {
-	ON_Curve *loop_curve = get_loop_curve(*li);
-
-	int dir = ON_ClosedCurveOrientation(*loop_curve, NULL);
-
+    for (const auto &loop : loops) {
+	const int dir = boolean_loop_direction(loop);
 	if (dir == LOOP_DIRECTION_CCW) {
-	    out.outerloops.push_back(*li);
+	    out.outerloops.push_back(loop);
 	} else if (dir == LOOP_DIRECTION_CW) {
-	    out.innerloops.push_back(*li);
+	    out.innerloops.push_back(loop);
 	}
-	delete loop_curve;
     }
 
     return out;
@@ -33552,7 +33537,7 @@ add_boolean_cap_loop_reusing_edges(
 	    ON_BrepTrim::mated;
     }
 
-    const int direction = brep.LoopDirection(loop);
+    const int direction = boolean_loop_direction(loop);
     if (DEBUG_BREP_BOOLEAN) {
 	bu_log("Boolean cap loop direction before normalization %d.\n",
 	    direction);
@@ -33606,7 +33591,7 @@ add_boolean_cap_loop_reusing_edges(
     if (direction < 0) {
 	brep.FlipLoop(loop);
     }
-    return brep.LoopDirection(loop) == 1;
+    return boolean_loop_direction(loop) == LOOP_DIRECTION_CCW;
 }
 
 

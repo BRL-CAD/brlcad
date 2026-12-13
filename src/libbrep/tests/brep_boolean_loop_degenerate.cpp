@@ -262,6 +262,45 @@ check_repeated_crossing_is_retained()
 
 
 static int
+check_crescent_direction()
+{
+    // The upper parabola runs right to left.  Its control point is
+    // slightly higher, so the signed area between the arcs is positive
+    // regardless of how many knots are inserted on the return path.
+    const double height_difference = 1.0 / 2048.0;
+    const int inner_spans = 64;
+    ON_NurbsCurve upper(2, false, 3, 3);
+    if (!upper.SetCV(0, ON_3dPoint(1.0, 0.0, 0.0)) ||
+	!upper.SetCV(1, ON_3dPoint(0.5, 1.0, 0.0)) ||
+	!upper.SetCV(2, ON_3dPoint::Origin) ||
+	!upper.MakeClampedUniformKnotVector())
+	return 1;
+    ON_NurbsCurve lower(upper);
+    if (!lower.SetCV(1, ON_3dPoint(0.5, 1.0 - height_difference, 0.0)) ||
+	!lower.Reverse())
+	return 1;
+
+    ON_SimpleArray<ON_Curve *> loop;
+    loop.Append(&upper);
+    loop.Append(&lower);
+    if (boolean_loop_direction(loop) != 1)
+	return 1;
+    for (int i = 1; i < inner_spans; ++i) {
+	const double t = lower.Domain().ParameterAt(double(i) / inner_spans);
+	if (!lower.InsertKnot(t, 1))
+	    return 1;
+    }
+    if (boolean_loop_direction(loop) != 1 || !upper.Reverse() ||
+	!lower.Reverse() || boolean_loop_direction(loop) != -1)
+    {
+	bu_log("Uneven knot spacing reversed a thin Boolean loop\n");
+	return 1;
+    }
+    return 0;
+}
+
+
+static int
 check_loop_reversal_preserves_edges()
 {
     const ON_3dPoint corners[] = {
@@ -304,6 +343,7 @@ main(int, char *argv[])
 
     ON_SimpleArray<ON_Curve *> empty_loop;
     return check_loop("empty loop", empty_loop, true) +
+	check_crescent_direction() +
 	check_loop_reversal_preserves_edges() +
 	check_asymmetric_segmented_retrace() +
 	check_curved_retrace() +

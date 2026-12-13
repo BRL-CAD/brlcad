@@ -12,9 +12,121 @@
 
 #include <algorithm>
 #include <cmath>
+#include <vector>
 
 #include "brep.h"
 #include "brep/intersect.h"
+
+
+// The two sides of a thin crescent can have very different span counts.
+// Replacing them with inscribed polygons can lose more area on the outer
+// arc than the entire crescent contains, reversing the material side.
+// Integrate x dy - y dx in local UV coordinates on each smooth span.
+struct BooleanLoopArea {
+    long double sum = 0.0;
+    long double magnitude = 0.0;
+
+    void add(double term)
+    {
+	sum += term;
+	magnitude += std::fabs(term);
+    }
+
+    bool integrate(const ON_Curve &curve, const ON_3dPoint &origin,
+	double start, double end, int parts)
+    {
+	// Four-point Gauss-Legendre integrates polynomial spans through
+	// degree four exactly.  The nodes and weights come in symmetric pairs.
+	static const double node[] = {0.3399810435848563, 0.8611363115940526};
+	static const double weight[] = {0.6521451548625461, 0.3478548451374539};
+	const double step = (end - start) / parts;
+	for (int k = 0; k < parts; ++k) {
+	    const double mid = start + (k + 0.5) * step;
+	    for (int q = 0; q < 2; ++q) {
+		for (int side : {-1, 1}) {
+		    const double t = mid + side * node[q] * step * 0.5;
+		    ON_3dPoint p;
+		    ON_3dVector derivative;
+		    if (!curve.Ev1Der(t, p, derivative))
+			return false;
+		    add(ON_CrossProduct(p - origin, derivative).z *
+			weight[q] * step * 0.5);
+		}
+	    }
+	}
+	return true;
+    }
+};
+
+
+template <typename CurveAt>
+static int
+boolean_loop_direction(int count, CurveAt curve_at)
+{
+    if (count < 1 || !curve_at(0))
+	return 0;
+
+    // Check convergence for rational curves and higher degrees.  Leave
+    // the direction unresolved if refinement cannot separate the sign
+    // from roundoff and the change in area on the last pass.
+    const int max_subdivisions = 16;
+    const ON_3dPoint origin = curve_at(0)->PointAtStart();
+    std::vector<double> knots;
+    long double previous = 0.0;
+    for (int parts = 1; parts <= max_subdivisions; parts *= 2) {
+	BooleanLoopArea area;
+	ON_3dVector last = ON_3dVector::ZeroVector;
+	bool curved = false;
+	for (int i = 0; i < count; ++i) {
+	    const ON_Curve *curve = curve_at(i);
+	    const int spans = curve ? curve->SpanCount() : 0;
+	    if (spans < 1)
+		return 0;
+	    knots.resize(spans + 1);
+	    if (!curve->GetSpanVector(knots.data()))
+		return 0;
+
+	    // Include the chord across any residual gap between trims.
+	    const bool linear = curve->Degree() == 1;
+	    const int last_chord = linear ? spans : 0;
+	    for (int j = 0; j <= last_chord; ++j) {
+		const ON_3dVector next = curve->PointAt(knots[j]) - origin;
+		area.add(ON_CrossProduct(last, next).z);
+		last = next;
+	    }
+	    if (linear)
+		continue;
+
+	    curved = true;
+	    for (int j = 0; j < spans; ++j) {
+		if (!area.integrate(*curve, origin, knots[j], knots[j + 1], parts))
+		    return 0;
+	    }
+	    last = curve->PointAtEnd() - origin;
+	}
+
+	const long double noise = ON_EPSILON * area.magnitude;
+	if (!curved || (parts > 1 &&
+		std::fabs(area.sum) > std::fabs(area.sum - previous) + noise))
+	    return area.sum > noise ? 1 : (area.sum < -noise ? -1 : 0);
+	previous = area.sum;
+    }
+    return 0;
+}
+
+
+static int
+boolean_loop_direction(const ON_SimpleArray<ON_Curve *> &loop)
+{
+    return boolean_loop_direction(loop.Count(), [&](int i) { return loop[i]; });
+}
+
+
+static int
+boolean_loop_direction(const ON_BrepLoop &loop)
+{
+    return boolean_loop_direction(loop.TrimCount(), [&](int i) { return loop.Trim(i); });
+}
 
 
 static void
@@ -22,7 +134,7 @@ standardize_loop_orientations(ON_Brep &brep)
 {
     for (int i = 0; i < brep.m_L.Count(); ++i) {
 	ON_BrepLoop &loop = brep.m_L[i];
-	const int direction = brep.LoopDirection(loop);
+	const int direction = boolean_loop_direction(loop);
 	if ((loop.m_type == ON_BrepLoop::outer && direction < 0) ||
 	    (loop.m_type == ON_BrepLoop::inner && direction > 0))
 	{
