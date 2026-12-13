@@ -360,6 +360,52 @@ exercise_singular_endpoint_pullback()
 }
 
 static bool
+contains(const ON_BoundingBox &box, const ON_3dPoint &point)
+{
+    const double tolerance = 1.0e-10 * std::max(1.0,
+	box.Diagonal().Length());
+    return point.x >= box.Min().x - tolerance &&
+	point.x <= box.Max().x + tolerance &&
+	point.y >= box.Min().y - tolerance &&
+	point.y <= box.Max().y + tolerance &&
+	point.z >= box.Min().z - tolerance &&
+	point.z <= box.Max().z + tolerance;
+}
+
+
+static bool
+exercise_revolution_bounding_boxes()
+{
+    const ON_Sphere sphere(ON_3dPoint::Origin, 1.0);
+    std::unique_ptr<ON_RevSurface> surface(sphere.RevSurfaceForm(false, NULL));
+    if (!surface)
+	return false;
+
+    // A quarter turn across the seam, restricted to the middle half of
+    // the meridian, excludes the axis and both poles.  A whole-sphere box
+    // would force every ray crossing the sphere to visit every patch.
+    const ON_Interval angle = surface->Domain(0);
+    const ON_Interval profile = surface->Domain(1);
+    const double half_width = angle.Length() / 8.0;
+    const ON_Interval turn(angle.Max() - half_width, angle.Max() + half_width);
+    const ON_Interval band(profile.ParameterAt(0.25), profile.ParameterAt(0.75));
+    ON_BoundingBox box;
+    if (!surface_GetBoundingBox(surface.get(), turn, band, box, false) ||
+	    !box.IsValid() || box.Min().x <= 0.0 ||
+	    box.Min().z <= -sphere.radius || box.Max().z >= sphere.radius)
+	return false;
+
+    for (double u : {turn.Min(), angle.Max(), angle.Min() + half_width}) {
+	for (double v : {band.Min(), band.Mid(), band.Max()}) {
+	    if (!contains(box, surface->PointAt(u, v)))
+		return false;
+	}
+    }
+    return true;
+}
+
+
+static bool
 exercise_nurbs_span_bounding_boxes()
 {
     ON_NurbsSurface surface(3, true, 4, 4, 8, 7);
@@ -385,18 +431,6 @@ exercise_nurbs_span_bounding_boxes()
 	if (!surface.GetSpanVector(direction, spans[direction].data()))
 	    return false;
     }
-
-    const auto contains = [](const ON_BoundingBox &box,
-	    const ON_3dPoint &point) {
-	const double tolerance = 1.0e-10 * std::max(1.0,
-	    box.Diagonal().Length());
-	return point.x >= box.Min().x - tolerance &&
-	    point.x <= box.Max().x + tolerance &&
-	    point.y >= box.Min().y - tolerance &&
-	    point.y <= box.Max().y + tolerance &&
-	    point.z >= box.Min().z - tolerance &&
-	    point.z <= box.Max().z + tolerance;
-    };
 
     for (size_t u = 1; u < spans[0].size(); ++u) {
 	for (size_t v = 1; v < spans[1].size(); ++v) {
@@ -770,6 +804,10 @@ main(int, const char **argv)
      * the complete surface for each prepared span. */
     if (!exercise_nurbs_span_bounding_boxes())
 	std::cerr << "NURBS span bounding-box check failed" << std::endl,
+	valid.store(false);
+
+    if (!exercise_revolution_bounding_boxes())
+	std::cerr << "revolution patch bounding-box check failed" << std::endl,
 	valid.store(false);
 
     /* Degenerate but valid imported faces can have a collapsed trim-domain
