@@ -5688,6 +5688,27 @@ ssi_samples_on_isocurve(const ON_Curve *samples, const ON_Curve *model,
 
 
 static bool
+plane_supports_cylinder(const ON_Surface *flat, const ON_Surface *round)
+{
+    if (!flat || !round)
+	return false;
+    const ON_BoundingBox bounds = round->BoundingBox();
+    const double tolerance = boolean_coordinate_roundoff_tolerance(bounds);
+    ON_Plane plane;
+    ON_Cylinder cylinder;
+    if (!(tolerance > 0.0) || !flat->IsPlanar(&plane, tolerance) ||
+	!round->IsCylinder(&cylinder, tolerance) || !cylinder.IsValid())
+	return false;
+
+    // Check the separation and bound its drift over the full cylinder.
+    // An almost tangent secant can enclose a real, narrow strip.
+    const double distance = fabs(plane.DistanceTo(cylinder.Center()));
+    const double drift = fabs(plane.Normal() * cylinder.Axis()) * bounds.Diagonal().Length();
+    return fabs(distance - cylinder.circle.radius) + drift <= tolerance;
+}
+
+
+static bool
 line_misses_planar_patch(const ON_Curve *curve, const ON_Surface *surface)
 {
     if (!ON_LineCurve::Cast(curve) || !surface || !surface->IsPlanar())
@@ -5728,10 +5749,16 @@ get_subcurves_inside_faces(
     // patch but within the trim tolerance along one edge.  It cannot
     // split the face.  Transverse events near a corner still need the
     // ordinary clipping and endpoint reconciliation on adjacent faces.
-    if (event->m_type == ON_SSX_EVENT::ssx_tangent &&
-	(line_misses_planar_patch(event->m_curveA, brep1->m_F[face_i1].SurfaceOf()) ||
-	 line_misses_planar_patch(event->m_curveB, brep2->m_F[face_i2].SurfaceOf())))
-	return;
+    if (event->m_type == ON_SSX_EVENT::ssx_tangent) {
+	const ON_Surface *a = brep1->m_F[face_i1].SurfaceOf();
+	const ON_Surface *b = brep2->m_F[face_i2].SurfaceOf();
+	// A supporting plane touches a cylinder along a generator.  Linking
+	// that generator to a transverse cut diverts the cut at the contact.
+	if (line_misses_planar_patch(event->m_curveA, a) ||
+	    line_misses_planar_patch(event->m_curveB, b) ||
+	    plane_supports_cylinder(a, b) || plane_supports_cylinder(b, a))
+	    return;
+    }
 
     /* A seam may also be emitted as an invalid out-and-back polyline
      * after its proper open intersection has already been recorded. */
@@ -9527,6 +9554,22 @@ struct BooleanOuterInnerLoopPair {
 
 
 static bool
+annular_cut_endpoints(LinkedCurve &curve, const TrimmedFace *face,
+    double tolerance, BooleanInnerLoopEndpoint &outer, BooleanInnerLoopEndpoint &inner)
+{
+    if (!boolean_find_inner_loop_endpoint(curve, true, face, tolerance,
+	    outer, false, true) ||
+	!boolean_find_inner_loop_endpoint(curve, false, face, tolerance,
+	    inner, false, true) ||
+	outer.m_on_outer_loop == inner.m_on_outer_loop)
+	return false;
+    if (inner.m_on_outer_loop)
+	std::swap(inner, outer);
+    return inner.m_inner_loop_index >= 0;
+}
+
+
+static bool
 boolean_certify_outer_inner_loop_pair(
     ON_ClassArray<LinkedCurve> &curves,
     int first_curve_index,
@@ -9565,42 +9608,13 @@ boolean_certify_outer_inner_loop_pair(
     const double parameter_tolerance = std::max(first_point_tolerance,
 	second_point_tolerance);
 
-    BooleanInnerLoopEndpoint first_endpoints[2];
-    BooleanInnerLoopEndpoint second_endpoints[2];
-    if (!boolean_find_inner_loop_endpoint(curves[first_curve_index],
-	    true, face, parameter_tolerance, first_endpoints[0], false, true) ||
-	!boolean_find_inner_loop_endpoint(curves[first_curve_index],
-	    false, face, parameter_tolerance, first_endpoints[1], false, true) ||
-	!boolean_find_inner_loop_endpoint(curves[second_curve_index],
-	    true, face, parameter_tolerance, second_endpoints[0], false, true) ||
-	!boolean_find_inner_loop_endpoint(curves[second_curve_index],
-	    false, face, parameter_tolerance, second_endpoints[1], false, true))
-    {
-	return false;
-    }
-
-    int first_outer_index = first_endpoints[0].m_on_outer_loop ? 0 : 1;
-    int second_outer_index = second_endpoints[0].m_on_outer_loop ? 0 : 1;
-    if (first_endpoints[0].m_on_outer_loop ==
-	    first_endpoints[1].m_on_outer_loop ||
-	second_endpoints[0].m_on_outer_loop ==
-	    second_endpoints[1].m_on_outer_loop)
-    {
-	return false;
-    }
-    const BooleanInnerLoopEndpoint &first_outer =
-	first_endpoints[first_outer_index];
-    const BooleanInnerLoopEndpoint &first_inner =
-	first_endpoints[1 - first_outer_index];
-    const BooleanInnerLoopEndpoint &second_outer =
-	second_endpoints[second_outer_index];
-    const BooleanInnerLoopEndpoint &second_inner =
-	second_endpoints[1 - second_outer_index];
-    if (first_inner.m_inner_loop_index < 0 ||
+    BooleanInnerLoopEndpoint first_outer, first_inner, second_outer, second_inner;
+    if (!annular_cut_endpoints(curves[first_curve_index], face,
+	    parameter_tolerance, first_outer, first_inner) ||
+	!annular_cut_endpoints(curves[second_curve_index], face,
+	    parameter_tolerance, second_outer, second_inner) ||
 	first_inner.m_inner_loop_index != second_inner.m_inner_loop_index)
-    {
 	return false;
-    }
 
     BooleanLinkedCurveEndpoint first_outer_provenance;
     BooleanLinkedCurveEndpoint first_inner_provenance;
@@ -9677,30 +9691,14 @@ boolean_certify_outer_inner_loop_pair(
 	    first_model.DistanceTo(second_model) <= model_tolerance;
     }
 
-    bool planar_pair = false;
-    ON_Plane plane;
-    /* Two unique outer-to-inner arcs partition an annular face whether they
-     * came from one peer face or two.  Provenance consistency is established
-     * per arc above; requiring different peers incorrectly rejects a single
-     * periodic cutter crossing the annulus twice. */
-    if (!periodic_pair &&
-	face->m_innerloop.size() == 1 &&
+    // One periodic cutter can cross an annulus more than once.  Require
+    // consistent provenance per arc, without requiring different peers.
+    const bool planar_pair = face->m_innerloop.size() == 1 &&
 	curves[first_curve_index].m_ssi_curves.Count() == 1 &&
 	curves[second_curve_index].m_ssi_curves.Count() == 1 &&
-	surface->IsPlanar(&plane) && separated_inner_endpoints &&
+	surface->IsPlanar() && separated_inner_endpoints &&
 	first_outer.m_hit.m_point.DistanceTo(second_outer.m_hit.m_point) >
-	    parameter_tolerance)
-    {
-	int open_curve_count = 0;
-	for (int curve_index = 0; curve_index < curves.Count(); ++curve_index) {
-	    if (curves[curve_index].m_ssi_curves.Count() > 0 &&
-		!curves[curve_index].IsClosed())
-	    {
-		++open_curve_count;
-	    }
-	}
-	planar_pair = open_curve_count == 2;
-    }
+	    parameter_tolerance;
     if (!periodic_pair && !planar_pair) {
 	return false;
     }
@@ -9716,43 +9714,116 @@ boolean_certify_outer_inner_loop_pair(
 }
 
 
+// Disjoint cuts across an annulus must visit the two oriented rims in
+// opposite cyclic order.  Closing every other sector then uses each cut
+// once, and the intervening sectors are left for the face splitter.
 static bool
-close_one_certified_outer_inner_loop_pair(
+order_annular_cuts(ON_ClassArray<LinkedCurve> &curves,
+    const TrimmedFace *face, std::vector<int> &order)
+{
+    using Position = std::pair<int, double>;
+    const auto position = [](const BooleanInnerLoopEndpoint &endpoint) {
+	return Position(endpoint.m_hit.m_boundary_curve_index,
+	    endpoint.m_hit.m_boundary_parameter);
+    };
+    std::vector<Position> inner(curves.Count()), outer(curves.Count());
+    std::vector<ON_Line> chords;
+    const ON_Surface *surface = face->m_face->SurfaceOf();
+    for (int index : order) {
+	LinkedCurve &cut = curves[index];
+	double tolerance, curve_tolerance;
+	BooleanInnerLoopEndpoint outside, inside;
+	if (cut.m_ssi_curves.Count() != 1 || !cut.Curve() ||
+	    !cut.Curve()->IsLinear(ON_ZERO_TOLERANCE) ||
+	    !get_face_boundary_curve_tolerances(surface, cut.Curve(),
+		tolerance, curve_tolerance) ||
+	    !annular_cut_endpoints(cut, face, tolerance, outside, inside))
+	    return false;
+
+	// Check the boundary hits so coincident endpoints are rejected
+	// even when the original curves stop just short of a rim.
+	const ON_Line chord(inside.m_hit.m_point, outside.m_hit.m_point);
+	for (const auto &other : chords) {
+	    if (!(chord.MinimumDistanceTo(other) > tolerance))
+		return false;
+	}
+	chords.push_back(chord);
+	inner[index] = position(inside);
+	outer[index] = position(outside);
+    }
+    std::sort(order.begin(), order.end(), [&inner](int a, int b) {
+	return inner[a] < inner[b];
+    });
+
+    // The two loop seams can differ, so allow one wrap around the outer rim.
+    int wraps = 0;
+    int previous = order.back();
+    for (int index : order) {
+	if (outer[previous] < outer[index])
+	    ++wraps;
+	previous = index;
+    }
+    return wraps == 1;
+}
+
+
+static bool
+close_certified_outer_inner_loop_pairs(
     ON_ClassArray<LinkedCurve> &curves,
     const TrimmedFace *face,
     int source_face_index,
     const ON_BoundingBox &model_bounds)
 {
+    if (!face || !face->m_face || face->m_innerloop.empty())
+	return false;
+    std::vector<int> open;
+    for (int i = 0; i < curves.Count(); ++i) {
+	if (curves[i].m_ssi_curves.Count() && !curves[i].IsClosed())
+	    open.push_back(i);
+    }
+    if (open.size() < 2)
+	return false;
+
     std::vector<BooleanOuterInnerLoopPair> candidates;
-    std::vector<int> candidate_counts(curves.Count(), 0);
-    for (int first_curve = 0; first_curve < curves.Count(); ++first_curve) {
-	for (int second_curve = first_curve + 1;
-	     second_curve < curves.Count(); ++second_curve)
-	{
-	    BooleanOuterInnerLoopPair candidate;
-	    if (!boolean_certify_outer_inner_loop_pair(curves, first_curve,
-		    second_curve, face, source_face_index, model_bounds,
-		    candidate))
-	    {
-		continue;
-	    }
-	    candidates.push_back(candidate);
-	    candidate_counts[first_curve]++;
-	    candidate_counts[second_curve]++;
+    if (face->m_face->IsPlanar()) {
+	if (face->m_innerloop.size() != 1 || open.size() % 2 ||
+	    (open.size() > 2 && !order_annular_cuts(curves, face, open)))
+	    return false;
+	for (size_t i = 0; i < open.size(); i += 2) {
+	    BooleanOuterInnerLoopPair pair;
+	    if (!boolean_certify_outer_inner_loop_pair(curves, open[i],
+		    open[i + 1], face, source_face_index, model_bounds, pair))
+		return false;
+	    candidates.push_back(pair);
 	}
+    } else {
+	// A periodic seam requires a single unambiguous partner.
+	std::vector<int> counts(curves.Count(), 0);
+	for (size_t i = 0; i < open.size(); ++i) {
+	    for (size_t j = i + 1; j < open.size(); ++j) {
+		BooleanOuterInnerLoopPair pair;
+		if (!boolean_certify_outer_inner_loop_pair(curves, open[i],
+			open[j], face, source_face_index, model_bounds, pair))
+		    continue;
+		candidates.push_back(pair);
+		++counts[open[i]];
+		++counts[open[j]];
+	    }
+	}
+	auto unique = std::find_if(candidates.begin(), candidates.end(),
+	    [&counts](const BooleanOuterInnerLoopPair &pair) {
+		return counts[pair.m_first_curve] == 1 &&
+		    counts[pair.m_second_curve] == 1;
+	    });
+	if (unique == candidates.end())
+	    return false;
+	candidates.front() = *unique;
+	candidates.resize(1);
     }
 
-    for (size_t candidate_index = 0; candidate_index < candidates.size();
-	 ++candidate_index)
-    {
-	const BooleanOuterInnerLoopPair &candidate =
-	    candidates[candidate_index];
-	if (candidate_counts[candidate.m_first_curve] != 1 ||
-	    candidate_counts[candidate.m_second_curve] != 1)
-	{
-	    continue;
-	}
-
+    std::vector<LinkedCurve> closures;
+    closures.reserve(candidates.size());
+    for (const auto &candidate : candidates) {
 	LinkedCurve first = curves[candidate.m_first_curve];
 	LinkedCurve second = curves[candidate.m_second_curve];
 	if (!candidate.m_first_outer.m_at_start && !first.Reverse()) {
@@ -9816,11 +9887,15 @@ close_one_certified_outer_inner_loop_pair(
 		source_face_index,
 		candidate.m_first_inner.m_inner_loop_index);
 	}
-	curves[candidate.m_first_curve] = closed;
-	curves[candidate.m_second_curve].Empty();
-	return true;
+	closures.push_back(closed);
     }
-    return false;
+
+    // Install a complete partition only after all its loops validate.
+    for (size_t i = 0; i < candidates.size(); ++i) {
+	curves[candidates[i].m_first_curve] = closures[i];
+	curves[candidates[i].m_second_curve].Empty();
+    }
+    return true;
 }
 
 
@@ -10100,7 +10175,7 @@ link_curves(
 	/* Recompute uniqueness after every model-space-certified closure. */
     }
 
-    while (close_one_certified_outer_inner_loop_pair(tmp, face,
+    while (close_certified_outer_inner_loop_pairs(tmp, face,
 	source_face_index, model_bounds))
     {
 	/* Recompute pair uniqueness after every closed annular partition. */

@@ -212,6 +212,14 @@ add_brep_boolean_success_fixture(
   brep_boolean_annular_slot --require-faces 8 --require-material-match
 )
 
+# Two passes across the rim of an annulus produce four disjoint cuts.
+# Linking a tangent generator to one of them used to produce a retraced
+# tenth face that passed the solid check but lost material on test rays.
+add_brep_boolean_success_fixture(
+  brep_boolean_havoc_annular_rim --require-faces 9 --require-material-match
+  --ray-tolerance 0.000005
+)
+
 # Reduced CSG subtractions from r.bld208 and r.bld308.  The first needs
 # unpadded plane intersections.  The second needs both roots of a ruled
 # section and a trim strip just wider than the intersection tolerance.
@@ -1328,6 +1336,7 @@ cmakefiles(
   brep_boolean_m35_open_profile.asc
   brep_boolean_m35_partial_cap.asc
   brep_boolean_annular_slot.asc
+  brep_boolean_havoc_annular_rim.asc
   brep_boolean_periodic_inner_loop.asc
   brep_boolean_periodic_chain.asc
   brep_boolean_coplanar_overlap.cpp
