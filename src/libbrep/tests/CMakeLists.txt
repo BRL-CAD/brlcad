@@ -146,6 +146,11 @@ endfunction()
 add_brep_boolean_success_fixture(brep_boolean_m35_open_ssi_missing_mate)
 add_brep_boolean_success_fixture(brep_boolean_m35_naked_edge_partition)
 add_brep_boolean_success_fixture(brep_boolean_m35_arrangement_excess_outgoing)
+# The second subtraction in r1078 crosses an open cylindrical profile.
+# A partial cut can leave a valid solid missing a substantial interval.
+add_brep_boolean_success_fixture(
+  brep_boolean_m35_open_profile --require-faces 9 --require-material-match
+)
 add_brep_boolean_success_fixture(brep_boolean_havoc_inner_loop_open_ssi)
 
 # Reduced CSG subtractions from r.bld208 and r.bld308.  The first needs
@@ -1169,6 +1174,7 @@ cmakefiles(
   brep_boolean_armor2.asc
   brep_boolean_havoc_planar_bounds.asc
   brep_boolean_havoc_narrow_strip.asc
+  brep_boolean_m35_open_profile.asc
   brep_boolean_periodic_inner_loop.asc
   brep_boolean_periodic_chain.asc
   brep_boolean_coplanar_overlap.cpp
