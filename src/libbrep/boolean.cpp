@@ -10003,6 +10003,18 @@ order_annular_cuts(ON_ClassArray<LinkedCurve> &curves,
 
 
 static bool
+valid_partition_loop(const LinkedCurve &path)
+{
+    if (!path.IsValid() || !path.IsClosed())
+	return false;
+    ON_SimpleArray<ON_Curve *> segments;
+    for (int i = 0; i < path.m_ssi_curves.Count(); ++i)
+	segments.Append(path.m_ssi_curves[i].m_curve);
+    return is_loop_valid(segments, ON_ZERO_TOLERANCE) && !loop_is_degenerate(segments);
+}
+
+
+static bool
 close_certified_outer_inner_loop_pairs(
     ON_ClassArray<LinkedCurve> &curves,
     const TrimmedFace *face,
@@ -10097,22 +10109,8 @@ close_certified_outer_inner_loop_pairs(
 	if (!boolean_append_loop_path(closed, face->m_outerloop,
 		candidate.m_second_outer.m_hit,
 		candidate.m_first_outer.m_hit, parameter_tolerance) ||
-	    !closed.IsValid() || !closed.IsClosed())
-	{
+	    !valid_partition_loop(closed))
 	    return false;
-	}
-
-	ON_SimpleArray<ON_Curve *> loop_segments;
-	for (int segment_index = 0;
-	     segment_index < closed.m_ssi_curves.Count(); ++segment_index)
-	{
-	    loop_segments.Append(closed.m_ssi_curves[segment_index].m_curve);
-	}
-	if (!is_loop_valid(loop_segments, ON_ZERO_TOLERANCE) ||
-	    loop_is_degenerate(loop_segments))
-	{
-	    return false;
-	}
 
 	if (DEBUG_BREP_BOOLEAN) {
 	    bu_log("Closed %s Boolean SSI fragments %d/%d on source face %d "
@@ -10131,6 +10129,101 @@ close_certified_outer_inner_loop_pairs(
 	curves[candidates[i].m_second_curve].Empty();
     }
     return true;
+}
+
+
+static bool
+append_cut_between_hits(LinkedCurve &path, const LinkedCurve &cut,
+    const BooleanBoundaryEndpointHit &start, const BooleanBoundaryEndpointHit &end)
+{
+    const int count = cut.m_ssi_curves.Count();
+    for (int i = 0; i < count; ++i) {
+	SSICurve part(cut.m_ssi_curves[i]);
+	if (!part.m_curve || (!i && !part.m_curve->SetStartPoint(start.m_point)) ||
+	    (i + 1 == count && !part.m_curve->SetEndPoint(end.m_point)) ||
+	    !part.m_curve->IsValid())
+	    return false;
+	path.Append(part);
+    }
+    return count > 0;
+}
+
+
+// Each cut goes from one hole to another. If all cuts describe one
+// directed cycle, following each intervening trim in loop order gives
+// the new boundary. Leave branches and incomplete cycles untouched.
+static void
+close_inner_loop_cycle(ON_ClassArray<LinkedCurve> &curves,
+    const TrimmedFace *face, int source_face_index)
+{
+    if (!face || !face->m_face || face->m_innerloop.size() < 2 ||
+	!face->m_face->IsPlanar())
+	return;
+
+    struct Cut {
+	int index;
+	BooleanInnerLoopEndpoint start;
+	BooleanInnerLoopEndpoint end;
+    };
+    const ON_Surface *surface = face->m_face->SurfaceOf();
+    std::map<int, Cut> outgoing;
+    int peer = -1;
+    double tolerance = 0.0;
+    for (int i = 0; i < curves.Count(); ++i) {
+	LinkedCurve &curve = curves[i];
+	if (!curve.m_ssi_curves.Count() || curve.IsClosed())
+	    continue;
+
+	// A seam may divide one cut into several pieces. Require the
+	// same pair of intersecting faces throughout the cycle.
+	for (int j = 0; j < curve.m_ssi_curves.Count(); ++j) {
+	    const SSICurve &part = curve.m_ssi_curves[j];
+	    if (!part.m_curve || part.m_source_face_index != source_face_index ||
+		part.m_peer_face_index < 0 ||
+		(peer >= 0 && peer != part.m_peer_face_index))
+		return;
+	    peer = part.m_peer_face_index;
+	}
+
+	double point_tol, curve_tol;
+	Cut cut;
+	cut.index = i;
+	if (!get_face_boundary_curve_tolerances(surface, curve.Curve(),
+		point_tol, curve_tol) ||
+	    !boolean_find_inner_loop_endpoint(curve, true, face, point_tol, cut.start, true) ||
+	    !boolean_find_inner_loop_endpoint(curve, false, face, point_tol, cut.end, true))
+	    return;
+	const int from = cut.start.m_inner_loop_index;
+	const int to = cut.end.m_inner_loop_index;
+	if (from < 0 || to < 0 || from == to || !outgoing.emplace(from, cut).second)
+	    return;
+	tolerance = std::max(tolerance, point_tol);
+    }
+    if (outgoing.size() < 2)
+	return;
+
+    LinkedCurve path;
+    auto current = outgoing.begin();
+    for (size_t i = 0; i < outgoing.size(); ++i) {
+	const Cut &cut = current->second;
+	const int hole = cut.end.m_inner_loop_index;
+	current = outgoing.find(hole);
+	if (current == outgoing.end() ||
+	    (current == outgoing.begin() && i + 1 < outgoing.size()))
+	    return;
+	const auto &next_hit = current->second.start.m_hit;
+	if (cut.end.m_hit.m_point.DistanceTo(next_hit.m_point) <= tolerance ||
+	    !append_cut_between_hits(path, curves[cut.index], cut.start.m_hit, cut.end.m_hit) ||
+	    !boolean_append_loop_path(path, face->m_innerloop[hole],
+		cut.end.m_hit, next_hit, tolerance))
+	    return;
+    }
+    if (current != outgoing.begin() || !valid_partition_loop(path))
+	return;
+
+    for (const auto &entry : outgoing)
+	curves[entry.second.index].Empty();
+    curves[current->second.index] = path;
 }
 
 
@@ -10251,58 +10344,14 @@ close_one_certified_inner_loop_chain(
 	}
 
 	LinkedCurve closed;
-	for (int segment_index = 0;
-	     segment_index < curve.m_ssi_curves.Count(); ++segment_index)
-	{
-	    const SSICurve &source_segment = curve.m_ssi_curves[segment_index];
-	    std::unique_ptr<ON_Curve> snapped(
-		source_segment.m_curve->DuplicateCurve());
-	    const bool snap_start = segment_index == 0;
-	    const bool snap_end =
-		segment_index == curve.m_ssi_curves.Count() - 1;
-	    if (!snapped ||
-		(snap_start &&
-		 !snapped->SetStartPoint(endpoints[0].m_hit.m_point)) ||
-		(snap_end && !snapped->SetEndPoint(endpoints[1].m_hit.m_point)) ||
-		!snapped->IsValid())
-	    {
-		closed.Empty();
-		break;
-	    }
-	    closed.Append(SSICurve(snapped.release(),
-		source_segment.m_source_face_index,
-		source_segment.m_peer_face_index));
-	}
-	if (!closed.IsValid()) {
+	if (!append_cut_between_hits(closed, curve, endpoints[0].m_hit, endpoints[1].m_hit))
 	    continue;
-	}
 	const ON_SimpleArray<ON_Curve *> &inner_loop =
 	    face->m_innerloop[endpoints[0].m_inner_loop_index];
 	const bool appended = boolean_append_loop_path(closed, inner_loop,
 	    endpoints[1].m_hit, endpoints[0].m_hit, point_tolerance);
-	const bool valid = appended && closed.IsValid();
-	const bool is_closed = valid && closed.IsClosed();
-	if (!appended || !valid || !is_closed)
-	{
-	    if (DEBUG_BREP_BOOLEAN) {
-		bu_log("Inner-loop SSI candidate %d on source face %d could not "
-		    "close: appended %d, valid %d, closed %d.\n", curve_index,
-		    source_face_index, appended, valid, is_closed);
-	    }
+	if (!appended || !valid_partition_loop(closed))
 	    continue;
-	}
-
-	ON_SimpleArray<ON_Curve *> loop_segments;
-	for (int segment_index = 0;
-	     segment_index < closed.m_ssi_curves.Count(); ++segment_index)
-	{
-	    loop_segments.Append(closed.m_ssi_curves[segment_index].m_curve);
-	}
-	if (!is_loop_valid(loop_segments, ON_ZERO_TOLERANCE) ||
-	    loop_is_degenerate(loop_segments))
-	{
-	    continue;
-	}
 
 	if (DEBUG_BREP_BOOLEAN) {
 	    bu_log("Closed Boolean SSI chain %d on source face %d through "
@@ -10482,6 +10531,8 @@ link_curves(
     {
 	/* Recompute pair uniqueness after every closed annular partition. */
     }
+
+    close_inner_loop_cycle(tmp, face, source_face_index);
 
     while (close_one_certified_inner_loop_chain(tmp, face,
 	source_face_index, brep1, brep2))
