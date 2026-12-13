@@ -625,6 +625,7 @@ struct BooleanConversionState {
     bool capture_failure_snapshot = false;
     bool evaluated_boolean = false;
     bool prefer_planar = false;
+    bool grouping_cuts = false;
 };
 
 
@@ -2379,6 +2380,17 @@ validated_arb_bounds(ON_BoundingBox &bounds, const union tree *leaf,
 }
 
 
+static bool
+bounds_overlap_in_volume(const ON_BoundingBox &b, const ON_BoundingBox &c)
+{
+    for (int axis = X; axis <= Z; ++axis) {
+	if (b.m_max[axis] <= c.m_min[axis] || c.m_max[axis] <= b.m_min[axis])
+	    return false;
+    }
+    return true;
+}
+
+
 // (A - B) intersect C = A intersect C when B and C have disjoint
 // interiors. A common supporting plane has no volume in regularized
 // CSG. Do not pad either side or discard a small positive overlap.
@@ -2392,11 +2404,7 @@ cut_outside_intersection(const union tree *cut, const union tree *clip,
     if (!validated_arb_bounds(b, cut->tr_b.tb_right, dbip, tol) ||
 	!validated_arb_bounds(c, clip, dbip, tol))
 	return false;
-    for (int axis = X; axis <= Z; ++axis) {
-	if (b.m_max[axis] <= c.m_min[axis] || c.m_max[axis] <= b.m_min[axis])
-	    return true;
-    }
-    return false;
+    return !bounds_overlap_in_volume(b, c);
 }
 
 
@@ -2413,6 +2421,47 @@ read_tgc_cutter(struct rt_tgc_internal &shape, const union tree *leaf,
 	shape = *tgc;
     rt_db_free_internal(&internal);
     return valid;
+}
+
+
+// (A - B) - C = A - (B union C). When overlapping ARBs span
+// the same interval on one axis, cutting twice can intersect a
+// curved trim with a second approximation of itself. Eliminate
+// the common part on the polyhedra before touching the curve.
+// Bounds choose an evaluation order only. The union still uses
+// both complete solids.
+static bool
+group_overlapping_cuts(const union tree *first, const union tree *second,
+    const struct db_i *dbip, const struct bn_tol *tol,
+    union tree &joined, union tree &difference)
+{
+    if (first->tr_op != OP_SUBTRACT || second->tr_op != OP_DB_LEAF)
+	return false;
+    const union tree *previous = first->tr_b.tb_right;
+    ON_BoundingBox b, c;
+    if (!validated_arb_bounds(b, previous, dbip, tol) ||
+	!validated_arb_bounds(c, second, dbip, tol) || !bounds_overlap_in_volume(b, c))
+	return false;
+    // A shared extent only matters when one of its end planes
+    // reaches the object being cut. Two tools spanning an entire
+    // thin plate can share both ends without sharing a cut on it.
+    const union tree *base = first->tr_b.tb_left;
+    ON_BoundingBox bounds;
+    std::set<const struct directory *> active;
+    if (polyhedral_expression(base, dbip) ||
+	loose_subtree_bounds(bounds, base, dbip, tol, active) != LOOSE_SUBTREE_BOUNDS_AVAILABLE)
+	return false;
+    for (int axis = X; axis <= Z; ++axis) {
+	if (!EQUAL(b.m_min[axis], c.m_min[axis]) || !EQUAL(b.m_max[axis], c.m_max[axis]))
+	    continue;
+	const ON_Interval extent(bounds.m_min[axis], bounds.m_max[axis]);
+	if (!extent.Includes(b.m_min[axis], true) && !extent.Includes(b.m_max[axis], true))
+	    continue;
+	borrow_binary_operands(joined, OP_UNION, previous, second);
+	borrow_binary_operands(difference, OP_SUBTRACT, base, &joined);
+	return true;
+    }
+    return false;
 }
 
 
@@ -2628,14 +2677,19 @@ conv_tree(
 		union tree inner, difference;
 		const union tree *first = t->tr_b.tb_left;
 		const union tree *second = t->tr_b.tb_right;
+		const bool grouped = t->tr_op == OP_SUBTRACT && !state.grouping_cuts &&
+		    group_overlapping_cuts(first, second, dbip, tol, inner, difference);
 		const bool reordered = t->tr_op == OP_UNION ?
 		    factor_common_cut(first, second, inner, difference, path) :
-		    wider_cut_first(first, second, dbip, inner, difference);
+		    grouped || wider_cut_first(first, second, dbip, inner, difference);
 		if (reordered) {
 		    // A reordered operation can be harder than the original.
 		    // Keep the original tree as a fallback, within the
 		    // same intersection work budget.
 		    BooleanConversionState trial(state);
+		    // Nested grouping retries in a chain of overlapping
+		    // cutters would replay the same prefix exponentially.
+		    trial.grouping_cuts = state.grouping_cuts || grouped;
 		    trial.capture_failure_snapshot = false;
 		    if (t == state.root_tree)
 			trial.root_tree = &difference;
@@ -2644,6 +2698,7 @@ conv_tree(
 			NULL, bound, finite_context, tree_path + ".S", model_expansion, trial);
 		    if (status >= BREP_BOOLEAN_SUCCESS || status == BREP_BOOLEAN_BUDGET_EXCEEDED) {
 			trial.root_tree = state.root_tree;
+			trial.grouping_cuts = state.grouping_cuts;
 			trial.capture_failure_snapshot = state.capture_failure_snapshot;
 			state = trial;
 			*b = candidate;

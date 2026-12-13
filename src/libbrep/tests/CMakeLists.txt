@@ -942,6 +942,12 @@ add_exact_corpus_test(m35 r995 curved_wedge 9 262144 --ray-tolerance 0.000005 --
 # Near-tangent sections of the two end caps follow their circular rims.
 add_exact_corpus_test(m35 r1094 cap_rims 6 65536 --ray-tolerance 0.000005 --require-trim-closure)
 
+# Cutting twice on a coplanar face generated thousands of near
+# crossings. The last case also has curved cuts before and after.
+add_exact_corpus_test(m35 r1097 overlapping_cutters 4 65536 --ray-tolerance 0.000005 --require-trim-closure)
+add_exact_corpus_test(m35 r1101 overlapping_cutters 4 65536 --ray-tolerance 0.000005 --require-trim-closure)
+add_exact_corpus_test(m35 r1117 overlapping_cutters 6 65536 --ray-tolerance 0.000005 --require-trim-closure)
+
 # After a section retry, a fragmented cap on the rejected side of the
 # first subtraction must still have a closed loop for classification.
 add_exact_corpus_test(m35 r1106 refined_cap 7 262144 --ray-tolerance 0.000005 --require-trim-closure)
