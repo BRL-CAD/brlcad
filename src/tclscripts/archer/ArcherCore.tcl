@@ -1461,7 +1461,7 @@ namespace delete ::ArcherCoreBootstrap
 	    -cmd_history_callback [::itcl::code $this addHistory]
     } {}
 
-    $itk_component(cmd) component text configure -background white
+    $itk_component(cmd) component text configure -background white -foreground black -insertbackground black
 
     itk_component add history {
 	::iwidgets::scrolledtext $itk_component(advancedTabs).history \
