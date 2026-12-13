@@ -675,6 +675,12 @@ add_exact_corpus_test(havoc r.rot453 oblique_gap 7 65536 --ray-tolerance 0.00000
 # also samples a narrow end strip lost by premature edge stitching.
 add_exact_corpus_test(havoc r.rot28 partial_contact 25 131072 --ray-tolerance 0.000005)
 
+# Check all four subtractions in each tree.  The first cut in r259 lost
+# a matching intersection trim.  The second cut in r46 left an edge
+# split on only one side of a seam.
+add_exact_corpus_test(m35 r259 intersection_mate 15 65536 --ray-tolerance 0.000005)
+add_exact_corpus_test(m35 r46 split_edge 18 65536 --ray-tolerance 0.000005)
+
 # A face stitched to itself along its only edge can pass both IsSolid
 # and the ray comparison.  Count faces to catch these extra shells.
 # r700 also has real two-trim faces and a curved seam that must survive.
