@@ -168,6 +168,16 @@ add_brep_boolean_success_fixture(
   --ray-tolerance 0.000005
 )
 
+# A cut just inside the rim leaves a narrow crescent on the cap.  A
+# four-face solid missing that crescent can still pass the ray comparison.
+add_brep_boolean_fixture(brep_boolean_havoc_crescent)
+foreach(component IN ITEMS r.rot147 r.rot447)
+  add_brep_boolean_success_case(
+    brep_boolean_havoc_crescent_${component} brep_boolean_havoc_crescent ${component}
+    --require-faces 5 --require-material-match --ray-tolerance 0.000005
+  )
+endforeach()
+
 # Both unions previously produced valid but displaced solids on retry.
 # The first overlap tapers to zero and the second consumes a whole face.
 add_brep_boolean_fixture(brep_boolean_havoc_thin_union)
@@ -1293,6 +1303,7 @@ cmakefiles(
   brep_boolean_havoc_tangent_lines.asc
   brep_boolean_havoc_narrow_strip.asc
   brep_boolean_havoc_parallel_cut.asc
+  brep_boolean_havoc_crescent.asc
   brep_boolean_havoc_taper_cut.asc
   brep_boolean_havoc_thin_union.asc
   brep_boolean_m35_open_profile.asc
