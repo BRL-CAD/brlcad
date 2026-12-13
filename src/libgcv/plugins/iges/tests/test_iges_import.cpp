@@ -211,6 +211,16 @@ read_datum(struct db_i *dbip, const char *name, struct rt_db_internal &intern)
 }
 
 bool
+read_attributes(struct db_i *dbip, const char *name,
+    struct bu_attribute_value_set &attributes)
+{
+    bu_avs_init_empty(&attributes);
+    struct directory *directory = db_lookup(dbip, name, LOOKUP_QUIET);
+    return directory != RT_DIR_NULL &&
+	db5_get_attributes(dbip, &attributes, directory) >= 0;
+}
+
+bool
 test_semantic_annotations()
 {
     const brlcad::iges::Document document =
@@ -314,33 +324,23 @@ test_semantic_annotations()
     rt_db_free_internal(&datum_internal);
 
     struct bu_attribute_value_set attributes;
-    bu_avs_init_empty(&attributes);
-    struct directory *group = db_lookup(wdbp->dbip, "DIM.annot_group",
-	LOOKUP_QUIET);
-    if (group != RT_DIR_NULL)
-	db5_get_attributes(wdbp->dbip, &attributes, group);
+    bool readable = read_attributes(wdbp->dbip, "DIM.annot_group", attributes);
     const char *semantic = bu_avs_get(&attributes, "iges.semantic");
-    passed = expect(semantic && BU_STR_EQUAL(semantic, "general_label"),
+    passed = expect(readable && semantic && BU_STR_EQUAL(semantic, "general_label"),
 	"dimension semantic attribute is missing") && passed;
     bu_avs_free(&attributes);
 
-    bu_avs_init_empty(&attributes);
-    group = db_lookup(wdbp->dbip, "wire.annot_def", LOOKUP_QUIET);
-    if (group != RT_DIR_NULL)
-	db5_get_attributes(wdbp->dbip, &attributes, group);
+    readable = read_attributes(wdbp->dbip, "wire.annot_def", attributes);
     const char *original_name = bu_avs_get(&attributes, "iges.name");
-    passed = expect(original_name && BU_STR_EQUAL(original_name, "wire"),
+    passed = expect(readable && original_name && BU_STR_EQUAL(original_name, "wire"),
 	"subfigure source name was not preserved") && passed;
     bu_avs_free(&attributes);
 
-    bu_avs_init_empty(&attributes);
-    group = db_lookup(wdbp->dbip, "wire_instance_D17.annot_instance",
-	LOOKUP_QUIET);
-    if (group != RT_DIR_NULL)
-	db5_get_attributes(wdbp->dbip, &attributes, group);
+    readable = read_attributes(wdbp->dbip, "wire_instance_D17.annot_instance",
+	attributes);
     semantic = bu_avs_get(&attributes, "iges.semantic");
     const char *definition = bu_avs_get(&attributes, "iges.definition");
-    passed = expect(semantic && BU_STR_EQUAL(semantic, "subfigure_instance") &&
+    passed = expect(readable && semantic && BU_STR_EQUAL(semantic, "subfigure_instance") &&
 	    definition && BU_STR_EQUAL(definition, "15"),
 	"subfigure instance metadata is missing") && passed;
     bu_avs_free(&attributes);
@@ -444,8 +444,8 @@ read_surface(struct rt_wdb *wdbp, ImportedFace &face,
 	    }
 	    rt_db_free_internal(&internal);
 	}
-	if (attributes)
-	    db5_get_attributes(wdbp->dbip, attributes, directory);
+	if (attributes && db5_get_attributes(wdbp->dbip, attributes, directory) < 0)
+	    return false;
     }
     return true;
 }

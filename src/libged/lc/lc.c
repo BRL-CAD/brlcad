@@ -338,7 +338,9 @@ ged_lc_core(struct ged *gedp, int argc, const char *argv[])
 	regions[j].ignore = 0;
 
 	bu_avs_init_empty(&avs);
-	db5_get_attributes(gedp->dbip, &avs, dp_curr_dir);
+	/* Still list the region, with "--" for each unreadable attribute. */
+	if (db5_get_attributes(gedp->dbip, &avs, dp_curr_dir) < 0)
+	    bu_log("lc: cannot read attributes of %s\n", dp_curr_dir->d_namep);
 
 	regions[j].region_id = get_attr(&avs, "region_id");
 	V_MAX(region_id_len_max, strlen(regions[j].region_id));
