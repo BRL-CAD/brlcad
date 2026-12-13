@@ -2229,7 +2229,8 @@ ON_Intersect(const ON_Curve *curveA,
 #define CSI_OVERLAP_TEST_POINTS 2
 
 static bool
-newton_csi(double &t, double &u, double &v, const ON_Curve *curveA, const ON_Surface *surfB, double isect_tol, Subsurface *tree)
+refine_csi(double &t, double &u, double &v, const ON_Curve *curveA,
+    const ON_Surface *surfB, double residual_limit = DBL_MAX)
 {
     // Equations:
     //   C_x(t) - S_x(u, v) = 0
@@ -2237,21 +2238,6 @@ newton_csi(double &t, double &u, double &v, const ON_Curve *curveA, const ON_Sur
     //   C_z(t) - S_z(u, v) = 0
     // We use Newton-Raphson iterations to solve these equations.
     double last_t = DBL_MAX / 3, last_u = DBL_MAX / 3, last_v = DBL_MAX / 3;
-    ON_3dPoint pointA = curveA->PointAt(t);
-    ON_3dPoint pointB = surfB->PointAt(u, v);
-    if (pointA.DistanceTo(pointB) < isect_tol) {
-	return true;
-    }
-
-    // If curveA(t) is already on surfB... Newton iterations may not succeed
-    // with this case. Use point-surface intersections.
-    ON_ClassArray<ON_PX_EVENT> px_event;
-    if (ON_Intersect(pointA, *surfB, px_event, isect_tol, 0, 0, tree)) {
-	u = px_event[0].m_b.x;
-	v = px_event[0].m_b.y;
-	return std::isfinite(u) && std::isfinite(v);
-    }
-
     int iteration = 0;
     while (fabs(last_t - t) + fabs(last_u - u) + fabs(last_v - v) > ON_ZERO_TOLERANCE
 	   && iteration++ < CSI_MAX_ITERATIONS) {
@@ -2262,9 +2248,14 @@ newton_csi(double &t, double &u, double &v, const ON_Curve *curveA, const ON_Sur
 	// J[i][0] = dF[i]/dt = C'(t)
 	// J[i][1] = dF[i]/du = -dS(u, v)/du
 	// J[i][2] = dF[i]/dv = -dS(u, v)/dv
+	ON_3dPoint pointA, pointB;
 	ON_3dVector derivA, derivBu, derivBv;
 	if (!curveA->Ev1Der(t, pointA, derivA) ||
 	    !surfB->Ev1Der(u, v, pointB, derivBu, derivBv))
+	    return false;
+	// A refinement of an existing contact must stay within its
+	// tolerance.  An unconstrained solve can find a different root.
+	if (residual_limit < DBL_MAX && pointA.DistanceTo(pointB) > residual_limit)
 	    return false;
 	ON_Matrix j(3, 3), f(3, 1);
 	for (int i = 0; i < 3; i++) {
@@ -2292,6 +2283,42 @@ newton_csi(double &t, double &u, double &v, const ON_Curve *curveA, const ON_Sur
     u = std::max(u, surfB->Domain(0).Min());
     v = std::min(v, surfB->Domain(1).Max());
     v = std::max(v, surfB->Domain(1).Min());
+    return true;
+}
+
+
+static bool
+newton_csi(double &t, double &u, double &v, const ON_Curve *curveA,
+    const ON_Surface *surfB, double isect_tol, Subsurface *tree)
+{
+    const ON_3dPoint seed = curveA->PointAt(t);
+    double residual = seed.DistanceTo(surfB->PointAt(u, v));
+    if (residual >= isect_tol) {
+	ON_ClassArray<ON_PX_EVENT> projections;
+	if (!ON_Intersect(seed, *surfB, projections, isect_tol, 0, 0, tree))
+	    return refine_csi(t, u, v, curveA, surfB);
+	u = projections[0].m_b.x;
+	v = projections[0].m_b.y;
+	if (!std::isfinite(u) || !std::isfinite(v))
+	    return false;
+	residual = seed.DistanceTo(surfB->PointAt(u, v));
+    }
+
+    // Near a grazing intersection many distinct seeds project within
+    // tolerance.  Returning them as roots creates a false overlap.
+    // Keep the projection for genuine overlaps and singular contacts
+    // unless Newton finds a root to numerical precision.
+    const double precision = std::min(isect_tol, ON_ZERO_TOLERANCE);
+    if (residual > precision) {
+	double root_t = t, root_u = u, root_v = v;
+	if (refine_csi(root_t, root_u, root_v, curveA, surfB, isect_tol) &&
+	    curveA->PointAt(root_t).DistanceTo(surfB->PointAt(root_u, root_v)) <= precision)
+	{
+	    t = root_t;
+	    u = root_u;
+	    v = root_v;
+	}
+    }
     return true;
 }
 
