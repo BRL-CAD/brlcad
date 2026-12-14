@@ -212,11 +212,10 @@ static const struct bu_arg_operand nirt_cli_operands[] = {
     BU_ARG_OPERAND_NULL
 };
 
-static const struct bu_arg_schema nirt_cli_schema = {
+static const struct bu_arg_schema nirt_cli_schema = BU_ARG_SCHEMA(
     "nirt", "Interactively ray trace geometry", nirt_cli_options,
     nirt_cli_operands, BU_ARG_PARSE_INTERSPERSED,
-    BU_ARG_SCHEMA_META_HELP(NULL, NULL, NULL, NULL, NULL)
-};
+    BU_ARG_SCHEMA_META_HELP(NULL, NULL, NULL, NULL, NULL));
 
 const struct bu_arg_schema *
 nirt_cli_arg_schema(void)

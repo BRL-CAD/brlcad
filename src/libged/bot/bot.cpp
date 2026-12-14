@@ -2061,7 +2061,7 @@ _bot_cmd_vertex(void *bs, int argc, const char **argv)
 }
 
 
-static const char * const bot_info_kinds[] = {"F", "V", NULL};
+static const char * const bot_info_kinds[] = {"E", "F", "V", NULL};
 
 
 static void
@@ -2084,13 +2084,15 @@ static void
 bot_info_kind_result(struct bu_arg_validate_result *result, const char *kind,
 	size_t token)
 {
-    int exact = kind && (BU_STR_EQUAL(kind, "F") || BU_STR_EQUAL(kind, "V"));
-    int prefix = kind && (BU_STR_EQUAL(kind, "F") || BU_STR_EQUAL(kind, "V") ||
+    int exact = kind && (BU_STR_EQUAL(kind, "E") || BU_STR_EQUAL(kind, "F") ||
+	BU_STR_EQUAL(kind, "V"));
+    int prefix = kind && (BU_STR_EQUAL(kind, "E") || BU_STR_EQUAL(kind, "F") ||
+	BU_STR_EQUAL(kind, "V") ||
 	BU_STR_EQUAL(kind, ""));
 
     bot_info_validation_result(result, exact ? BU_ARG_VALIDATE_VALID :
 	(prefix ? BU_ARG_VALIDATE_INCOMPLETE : BU_ARG_VALIDATE_INVALID), token,
-	BU_ARG_VALUE_KEYWORD, "face (F) or vertex (V) information", NULL);
+	BU_ARG_VALUE_KEYWORD, "edge (E), face (F), or vertex (V) information", NULL);
     bu_arg_keyword_candidates(result, bot_info_kinds, kind ? kind : "");
 }
 
@@ -2148,7 +2150,8 @@ bot_info_schema_validate(const struct bu_arg_schema *schema, size_t argc,
 	    bot_info_kind_result(result, current, cursor_arg);
 	    return 0;
 	}
-	if (!BU_STR_EQUAL(operands[1], "F") && !BU_STR_EQUAL(operands[1], "V")) {
+	if (!BU_STR_EQUAL(operands[1], "E") && !BU_STR_EQUAL(operands[1], "F") &&
+	    !BU_STR_EQUAL(operands[1], "V")) {
 	    bot_info_kind_result(result, operands[1], 1);
 	    return 0;
 	}
@@ -2167,11 +2170,13 @@ bot_info_schema_validate(const struct bu_arg_schema *schema, size_t argc,
     }
 	if (operands.size() == 1) {
 	bot_info_validation_result(result, BU_ARG_VALIDATE_VALID, cursor_arg,
-	    BU_ARG_VALUE_KEYWORD, "optional face (F) or vertex (V) information", NULL);
+	    BU_ARG_VALUE_KEYWORD,
+	    "optional edge (E), face (F), or vertex (V) information", NULL);
 	bu_arg_keyword_candidates(result, bot_info_kinds, "");
 	return 0;
     }
-	if (!BU_STR_EQUAL(operands[1], "F") && !BU_STR_EQUAL(operands[1], "V")) {
+	if (!BU_STR_EQUAL(operands[1], "E") && !BU_STR_EQUAL(operands[1], "F") &&
+	    !BU_STR_EQUAL(operands[1], "V")) {
 	bot_info_kind_result(result, operands[1], 1);
 	return 0;
     }
@@ -2192,8 +2197,9 @@ bot_info_schema_validate(const struct bu_arg_schema *schema, size_t argc,
 static const struct bu_arg_operand bot_info_operands[] = {
     BU_ARG_OPERAND("bot", BU_ARG_VALUE_DB_OBJECT, 1, 1,
 	"BoT object", "ged.db_object"),
-    BU_ARG_OPERAND_KEYWORDS("kind", BU_ARG_VALUE_STRING, 0, 1,
-	"Optional face (F) or vertex (V) information", NULL, bot_info_kinds),
+    BU_ARG_OPERAND_KEYWORDS("kind", BU_ARG_VALUE_KEYWORD, 0, 1,
+	"Optional edge (E), face (F), or vertex (V) information", NULL,
+	bot_info_kinds),
     BU_ARG_OPERAND("index", BU_ARG_VALUE_RAW, 0, BU_ARG_COUNT_UNLIMITED,
 	"Optional integer index, range, or index list", "bot.index_list"),
     BU_ARG_OPERAND_NULL
@@ -2214,7 +2220,7 @@ bot_info_usage(struct bu_vls *result)
 	bu_free(help, "bot info help");
     bu_vls_strcat(result,
 	"\nNotes:\n"
-	"With no F or V selector, report BoT summary counts.  Indexes may be\n"
+	"With no E, F, or V selector, report BoT summary counts.  Indexes may be\n"
 	"integers, ranges (first-last or first:last), or separated lists.\n");
 }
 

@@ -64,15 +64,14 @@ static const struct bu_arg_option unpush_options[] = {
     BU_ARG_OPTION_NULL
 };
 static const struct bu_arg_operand unpush_operands[] = {
-    GED_CMD_OPERAND_DB_OBJECTS("object", 1, BU_ARG_COUNT_UNLIMITED,
+    GED_CMD_OPERAND_DB_OBJECT("object", 1, BU_ARG_COUNT_UNLIMITED,
 	"Root objects to reconstruct"),
     BU_ARG_OPERAND_NULL
 };
-extern "C" const struct bu_arg_schema ged_unpush_schema = {
+extern "C" const struct bu_arg_schema ged_unpush_schema = BU_ARG_SCHEMA(
     "unpush", "Restore shared definitions from pushed geometry",
     unpush_options, unpush_operands, BU_ARG_PARSE_INTERSPERSED,
-    BU_ARG_SCHEMA_CONSTRAINTS(NULL, NULL)
-};
+    BU_ARG_SCHEMA_META(NULL, NULL, NULL, NULL));
 
 
 namespace {

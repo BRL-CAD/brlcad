@@ -346,28 +346,29 @@ static const struct bu_arg_operand constraint_help_operands[] = {
 	"Command to describe", NULL, constraint_help_keywords),
     BU_ARG_OPERAND_NULL
 };
-GED_DEFINE_NO_ARG_SCHEMA_NAMED(constraint_root_schema, "constraint",
-    "Manage object constraints", BU_ARG_PARSE_OPTIONS_FIRST);
-static const struct bu_arg_schema constraint_set_schema = {
+static const struct bu_arg_schema constraint_root_schema = BU_ARG_SCHEMA(
+    "constraint", "Manage object constraints", NULL, NULL,
+    BU_ARG_PARSE_OPTIONS_FIRST, BU_ARG_SCHEMA_META(NULL, NULL, NULL, NULL));
+static const struct bu_arg_schema constraint_set_schema = BU_ARG_SCHEMA(
     "set", "Set a constraint expression", NULL, constraint_set_operands,
-    BU_ARG_PARSE_STOP_AT_FIRST_OPERAND, BU_ARG_SCHEMA_CONSTRAINTS(NULL, NULL)
-};
-static const struct bu_arg_schema constraint_get_schema = {
+    BU_ARG_PARSE_STOP_AT_FIRST_OPERAND,
+    BU_ARG_SCHEMA_META(NULL, NULL, NULL, NULL));
+static const struct bu_arg_schema constraint_get_schema = BU_ARG_SCHEMA(
     "get", "Get constraint attributes", NULL, constraint_objects_operands,
-    BU_ARG_PARSE_STOP_AT_FIRST_OPERAND, BU_ARG_SCHEMA_CONSTRAINTS(NULL, NULL)
-};
-static const struct bu_arg_schema constraint_show_schema = {
+    BU_ARG_PARSE_STOP_AT_FIRST_OPERAND,
+    BU_ARG_SCHEMA_META(NULL, NULL, NULL, NULL));
+static const struct bu_arg_schema constraint_show_schema = BU_ARG_SCHEMA(
     "show", "Show constraint attributes", NULL, constraint_objects_operands,
-    BU_ARG_PARSE_STOP_AT_FIRST_OPERAND, BU_ARG_SCHEMA_CONSTRAINTS(NULL, NULL)
-};
-static const struct bu_arg_schema constraint_eval_schema = {
+    BU_ARG_PARSE_STOP_AT_FIRST_OPERAND,
+    BU_ARG_SCHEMA_META(NULL, NULL, NULL, NULL));
+static const struct bu_arg_schema constraint_eval_schema = BU_ARG_SCHEMA(
     "eval", "Evaluate constraints", NULL, constraint_objects_operands,
-    BU_ARG_PARSE_STOP_AT_FIRST_OPERAND, BU_ARG_SCHEMA_CONSTRAINTS(NULL, NULL)
-};
-static const struct bu_arg_schema constraint_help_schema = {
+    BU_ARG_PARSE_STOP_AT_FIRST_OPERAND,
+    BU_ARG_SCHEMA_META(NULL, NULL, NULL, NULL));
+static const struct bu_arg_schema constraint_help_schema = BU_ARG_SCHEMA(
     "help", "Show constraint help", NULL, constraint_help_operands,
-    BU_ARG_PARSE_STOP_AT_FIRST_OPERAND, BU_ARG_SCHEMA_CONSTRAINTS(NULL, NULL)
-};
+    BU_ARG_PARSE_STOP_AT_FIRST_OPERAND,
+    BU_ARG_SCHEMA_META(NULL, NULL, NULL, NULL));
 
 #define CONSTRAINT_TREE_EXEC(_name, _schema, _func) \
     static int constraint_tree_##_name(void *data, int argc, const char *argv[]) \

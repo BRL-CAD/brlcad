@@ -179,7 +179,8 @@ rect_color(struct ged *gedp, int color[3], const char *name, int argc, const cha
 	return BRLCAD_OK;
     }
     struct bu_color parsed;
-    int consumed = bu_opt_color(NULL, argc, argv, &parsed);
+    int consumed = bu_arg_color_from_argv(&parsed, (size_t)argc,
+	(const char * const *)argv);
     if ((consumed != 1 && consumed != 3) || consumed != argc) {
 	bu_vls_printf(gedp->ged_result_str, "invalid %s color\n", name);
 	return BRLCAD_ERROR;
@@ -249,35 +250,70 @@ static const struct bu_arg_operand rect_rt_operands[] = {
     BU_ARG_OPERAND_NULL
 };
 
-#define RECT_SCHEMA(_id, _name, _help, _operands) \
-    static const struct bu_arg_schema _id##_schema = { \
-	_name, _help, NULL, _operands, BU_ARG_PARSE_STOP_AT_FIRST_OPERAND, \
-	BU_ARG_SCHEMA_CONSTRAINTS(NULL, NULL) \
+static int
+rect_integer_pair_validate(const struct bu_arg_schema *UNUSED(schema), size_t argc,
+    const char **argv, size_t cursor_arg, struct bu_arg_validate_result *result)
+{
+    return bu_arg_integer_pair_optional_validate(argc, argv, cursor_arg, result);
+}
+
+static int
+rect_positive_pair_validate(const struct bu_arg_schema *schema, size_t argc,
+    const char **argv, size_t cursor_arg, struct bu_arg_validate_result *result)
+{
+    int ret = rect_integer_pair_validate(schema, argc, argv, cursor_arg, result);
+
+    if (ret || result->state == BU_ARG_VALIDATE_INVALID)
+	return ret;
+    for (size_t i = 0; i < argc; i++) {
+	if (bu_arg_positive_integer_validate(NULL, argv[i]) != 0) {
+	    bu_arg_validate_result_clear(result);
+	    result->state = BU_ARG_VALIDATE_INVALID;
+	    result->token_start = i;
+	    result->token_end = i;
+	    result->expected = BU_ARG_EXPECT_OPERAND;
+	    result->completion_type = BU_ARG_VALUE_INTEGER;
+	    result->hint = "canvas dimensions must be positive integers";
+	    break;
+	}
     }
-RECT_SCHEMA(rect_active, "active", "Query or set active drag state", rect_bool_operands);
-RECT_SCHEMA(rect_draw, "draw", "Query or set rectangle visibility", rect_bool_operands);
-RECT_SCHEMA(rect_pos, "pos", "Query or set pixel position", rect_integer_pair_operands);
-RECT_SCHEMA(rect_dim, "dim", "Query or set pixel dimensions", rect_integer_pair_operands);
-RECT_SCHEMA(rect_x, "x", "Query or set normalized X position", rect_number_operands);
-RECT_SCHEMA(rect_y, "y", "Query or set normalized Y position", rect_number_operands);
-RECT_SCHEMA(rect_width, "width", "Query or set normalized width", rect_number_operands);
-RECT_SCHEMA(rect_height, "height", "Query or set normalized height", rect_number_operands);
-RECT_SCHEMA(rect_canvas, "canvas", "Query or set canvas dimensions", rect_positive_pair_operands);
-RECT_SCHEMA(rect_color, "color", "Query or set line color", rect_color_operands);
-RECT_SCHEMA(rect_background, "background", "Query or set background color", rect_color_operands);
-RECT_SCHEMA(rect_line_width, "line_width", "Query or set line width", rect_integer_operands);
-RECT_SCHEMA(rect_line_style, "line_style", "Query or set line style", rect_style_operands);
-RECT_SCHEMA(rect_zoom, "zoom", "Zoom the view to the rectangle", NULL);
-RECT_SCHEMA(rect_clear, "clear", "Clear rectangle position and state", NULL);
-RECT_SCHEMA(rect_get, "get", "Report all rectangle state", NULL);
-RECT_SCHEMA(rect_rt, "rt", "Raytrace the selected rectangle", rect_rt_operands);
-RECT_SCHEMA(rect_fb, "fb", "Query or set rectangular framebuffer refresh", rect_bool_operands);
+    return 0;
+}
+
+static int
+rect_color_validate(const struct bu_arg_schema *UNUSED(schema), size_t argc,
+    const char **argv, size_t cursor_arg, struct bu_arg_validate_result *result)
+{
+    return bu_arg_color_optional_validate(argc, argv, cursor_arg, result);
+}
+
+#define RECT_SCHEMA(_id, _name, _help, _operands, _validator) \
+    static const struct bu_arg_schema _id##_schema = BU_ARG_SCHEMA( \
+	_name, _help, NULL, _operands, BU_ARG_PARSE_STOP_AT_FIRST_OPERAND, \
+	BU_ARG_SCHEMA_META(NULL, NULL, _validator, NULL))
+RECT_SCHEMA(rect_active, "active", "Query or set active drag state", rect_bool_operands, NULL);
+RECT_SCHEMA(rect_draw, "draw", "Query or set rectangle visibility", rect_bool_operands, NULL);
+RECT_SCHEMA(rect_pos, "pos", "Query or set pixel position", rect_integer_pair_operands, rect_integer_pair_validate);
+RECT_SCHEMA(rect_dim, "dim", "Query or set pixel dimensions", rect_integer_pair_operands, rect_integer_pair_validate);
+RECT_SCHEMA(rect_x, "x", "Query or set normalized X position", rect_number_operands, NULL);
+RECT_SCHEMA(rect_y, "y", "Query or set normalized Y position", rect_number_operands, NULL);
+RECT_SCHEMA(rect_width, "width", "Query or set normalized width", rect_number_operands, NULL);
+RECT_SCHEMA(rect_height, "height", "Query or set normalized height", rect_number_operands, NULL);
+RECT_SCHEMA(rect_canvas, "canvas", "Query or set canvas dimensions", rect_positive_pair_operands, rect_positive_pair_validate);
+RECT_SCHEMA(rect_color, "color", "Query or set line color", rect_color_operands, rect_color_validate);
+RECT_SCHEMA(rect_background, "background", "Query or set background color", rect_color_operands, rect_color_validate);
+RECT_SCHEMA(rect_line_width, "line_width", "Query or set line width", rect_integer_operands, NULL);
+RECT_SCHEMA(rect_line_style, "line_style", "Query or set line style", rect_style_operands, NULL);
+RECT_SCHEMA(rect_zoom, "zoom", "Zoom the view to the rectangle", NULL, NULL);
+RECT_SCHEMA(rect_clear, "clear", "Clear rectangle position and state", NULL, NULL);
+RECT_SCHEMA(rect_get, "get", "Report all rectangle state", NULL, NULL);
+RECT_SCHEMA(rect_rt, "rt", "Raytrace the selected rectangle", rect_rt_operands, NULL);
+RECT_SCHEMA(rect_fb, "fb", "Query or set rectangular framebuffer refresh", rect_bool_operands, NULL);
 #undef RECT_SCHEMA
 
-GED_EXPORT const struct bu_arg_schema ged_rect_native_schema = {
+GED_EXPORT const struct bu_arg_schema ged_rect_native_schema = BU_ARG_SCHEMA(
     "rect", "Query or configure the current view rectangle", NULL, NULL,
-    BU_ARG_PARSE_OPTIONS_FIRST, BU_ARG_SCHEMA_CONSTRAINTS(NULL, NULL)
-};
+    BU_ARG_PARSE_OPTIONS_FIRST, BU_ARG_SCHEMA_META(NULL, NULL, NULL, NULL));
 
 static const char * const rect_canvas_aliases[] = {"cdim", NULL};
 static const char * const rect_background_aliases[] = {"bg", NULL};

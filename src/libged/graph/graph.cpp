@@ -129,8 +129,19 @@ graph_layout_option_parse(struct bu_vls *msg, const char *arg, void *storage)
     return 0;
 }
 
-static const char * const graph_layout_values[] = {"hierarchy", "cola", "hola", NULL};
-static const char * const graph_format_values[] = {"svg", "json", "ascii", "plain", NULL};
+static const struct bu_arg_value_keyword graph_layout_values[] = {
+    {"hierarchy", NULL, "Hierarchical tree layout"},
+    {"cola", NULL, "Constraint-based layout"},
+    {"hola", NULL, "Human-like orthogonal layout"},
+    {NULL, NULL, NULL}
+};
+static const struct bu_arg_value_keyword graph_format_values[] = {
+    {"svg", NULL, "Scalable Vector Graphics"},
+    {"json", NULL, "Structured JSON"},
+    {"ascii", NULL, "ASCII tree"},
+    {"plain", NULL, "Plain text"},
+    {NULL, NULL, NULL}
+};
 static const struct bu_arg_option graph_options[] = {
     BU_ARG_FLAG("h", "help", struct graph_args, print_help,
 	"Show help and exit"),

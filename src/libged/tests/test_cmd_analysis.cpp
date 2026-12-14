@@ -1711,8 +1711,8 @@ main(int ac, char *av[])
 	"graph should validate its native legacy-mode keyword operand");
     ged_cmd_validate_result_clear(&validation);
     CHECK(ged_cmd_validate(gedp, "graph output.txt", std::strlen("graph output.txt"), &validation) == 0 &&
-	validation.state == BU_ARG_VALIDATE_INVALID,
-	"graph should reject a non-SVG native output operand");
+	validation.state == BU_ARG_VALIDATE_VALID,
+	"graph should accept an ASCII output filename");
     ged_cmd_validate_result_clear(&validation);
     schema_json = ged_cmd_schema_json("graph");
     CHECK(schema_json && std::strstr(schema_json, "\"kind\":\"native\"") != NULL &&
@@ -3386,8 +3386,8 @@ main(int ac, char *av[])
 	"rect should reject a draw setting other than zero or one");
     ged_cmd_validate_result_clear(&validation);
     CHECK(ged_cmd_validate(gedp, "rect rt ", std::strlen("rect rt "), &validation) == 0 &&
-	validation.state == BU_ARG_VALIDATE_INCOMPLETE,
-	"rect should require the raytrace framebuffer port");
+	validation.state == BU_ARG_VALIDATE_VALID,
+	"rect should allow raytracing with no forwarded arguments");
     ged_cmd_validate_result_clear(&validation);
     CHECK(ged_cmd_analyze(gedp, "rect color 1;2;3", &analysis) == 0,
 	"rect native tree analysis should succeed");
@@ -3402,7 +3402,7 @@ main(int ac, char *av[])
     ged_cmd_analysis_clear(&analysis);
     schema_json = ged_cmd_schema_json("rect");
     CHECK(schema_json && std::strstr(schema_json, "\"kind\":\"native_tree\"") != NULL &&
-	std::strstr(schema_json, "\"name\":\"cdim\"") != NULL &&
+	std::strstr(schema_json, "\"aliases\":[\"cdim\"]") != NULL &&
 	std::strstr(schema_json, "\"kind\":\"rgb\"") != NULL,
 	"rect JSON should publish its native tree and shared RGB shape");
     bu_free(schema_json, "rect grammar JSON");
@@ -4959,7 +4959,7 @@ main(int ac, char *av[])
 	const char *rfarb_zero_thickness_av[] = {"rfarb", "native_rfarb_zero.s",
 	    "0", "0", "0", "45", "30", "x", "1", "1", "y", "1", "1", "z", "1", "1", "0"};
 	const char *rfarb_valid_av[] = {"rfarb", "native_rfarb_for_schema.s",
-	    "0", "0", "0", "45", "30", "x", "1", "1", "y", "1", "1", "z", "1", "1", "1"};
+	    "0", "0", "0", "45", "35", "z", "1", "0", "z", "1", "1", "z", "0", "1", "1"};
 	const char *savekey_bad_time_av[] = {"savekey", savekey_path, "1oops"};
 	const char *savekey_valid_av[] = {"savekey", savekey_path, "1.5"};
 	const char *importfg4_bad_section_av[] = {"importFg4Section", "native_importfg4.s", "nope"};

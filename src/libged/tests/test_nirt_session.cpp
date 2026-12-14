@@ -243,7 +243,7 @@ check_invalid_commands(struct ged *gedp)
 {
     check_error(gedp, nirt_exec(gedp, "backout 2"), "backout must be set",
 	"invalid backout value fails");
-    check_error(gedp, nirt_exec(gedp, "useair invalid"), "value read failure",
+    check_error(gedp, nirt_exec(gedp, "useair invalid"), "Error reading useair value",
 	"invalid useair value fails");
     check_error(gedp, nirt_exec(gedp, "units not_a_unit"), "Invalid unit specification",
 	"invalid units fail");

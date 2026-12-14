@@ -49,13 +49,6 @@
 #define HELPFLAG "--print-help"
 #define PURPOSEFLAG "--print-purpose"
 
-struct _ged_fp_info {
-    struct ged *gedp;
-    long verbosity;
-    const struct bu_cmdtab *cmds;
-    void *gopts;
-};
-
 struct fp_root_args {
     int help;
     long verbosity;
@@ -925,7 +918,6 @@ ged_faceplate_core(struct ged *gedp, int argc, const char *argv[])
     struct _ged_fp_info gd;
     gd.gedp = gedp;
     gd.cmds = _fp_cmds;
-    gd.gopts = NULL;
     gd.verbosity = 0;
 
     // Sanity

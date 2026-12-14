@@ -673,8 +673,18 @@ main(int argc, const char **argv)
     if (argc == 0 || !argv)
 	return -1;
 
+    bu_setprogname(argv[0]);
+
+    const struct bu_arg_grammar grammar = {schema, NULL, NULL};
+    int introspection = bu_arg_introspect(&msg, &grammar, argc - 1,
+	argv + 1);
+    if (introspection != 0) {
+	bu_flog(introspection > 0 ? stdout : stderr, "%s", bu_vls_cstr(&msg));
+	bu_vls_free(&msg);
+	return introspection > 0 ? EXIT_SUCCESS : EXIT_FAILURE;
+    }
+
     if (argc == 3 && BU_STR_EQUAL(argv[1], "--ged-server")) {
-	bu_setprogname(argv[0]);
 	return nirt_server(argv[2]);
     }
 

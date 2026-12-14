@@ -110,12 +110,24 @@ struct ged_nirt_args {
     int request_timeout_ms;
 };
 
+static int
+ged_nirt_timeout_validate(struct bu_vls *msg, const char *arg)
+{
+    int timeout_ms;
+
+    if (bu_arg_integer_from_str(NULL, &timeout_ms, arg, 0) && timeout_ms > 0)
+	return 0;
+    if (msg)
+	bu_vls_strcat(msg, "--timeout-ms must be positive");
+    return -1;
+}
+
 static const struct bu_arg_option ged_nirt_options[] = {
     BU_ARG_FLAG(NULL, "reset", struct ged_nirt_args, reset_session,
 	"Reset persistent state before this request"),
     BU_ARG_VALUE_VALIDATE(NULL, "timeout-ms", struct ged_nirt_args,
 	request_timeout_ms, BU_ARG_VALUE_INTEGER,
-	bu_arg_positive_integer_validate, "milliseconds",
+	ged_nirt_timeout_validate, "milliseconds",
 	"Set the maximum GED request duration"),
     BU_ARG_OPTION_NULL
 };

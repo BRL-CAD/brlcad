@@ -79,7 +79,7 @@ ged_arb_mkrotf_core(struct ged *gedp, int argc, const char *argv[])
     bu_vls_trunc(gedp->ged_result_str, 0);
 
     if (argc > 17) {
-	bu_vls_printf(gedp->ged_result_str, "Usage: %s %s", argv[0], usage);
+	ged_cmd_help_append(gedp->ged_result_str, argv[0], argv[0]);
 	return BRLCAD_ERROR;
     }
 
@@ -319,16 +319,14 @@ static const struct bu_arg_operand rfarb_schema_operands[] = {
 	rfarb_thickness_validate, "Nonzero ARB thickness", NULL),
     BU_ARG_OPERAND_NULL
 };
-const struct bu_arg_schema ged_arb_mkrotf_schema = {
+const struct bu_arg_schema ged_arb_mkrotf_schema = BU_ARG_SCHEMA(
     "mkrotf", "Create an ARB from a point and plane angles", NULL,
     rfarb_schema_operands, BU_ARG_PARSE_STOP_AT_FIRST_OPERAND,
-    BU_ARG_SCHEMA_CONSTRAINTS(NULL, NULL)
-};
-const struct bu_arg_schema ged_rfarb_schema = {
+    BU_ARG_SCHEMA_META(NULL, NULL, NULL, NULL));
+const struct bu_arg_schema ged_rfarb_schema = BU_ARG_SCHEMA(
     "rfarb", "Create an ARB from a point and plane angles", NULL,
     rfarb_schema_operands, BU_ARG_PARSE_STOP_AT_FIRST_OPERAND,
-    BU_ARG_SCHEMA_CONSTRAINTS(NULL, NULL)
-};
+    BU_ARG_SCHEMA_META(NULL, NULL, NULL, NULL));
 
 /*
  * Local Variables:
