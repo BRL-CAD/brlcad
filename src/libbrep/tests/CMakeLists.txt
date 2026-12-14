@@ -325,7 +325,10 @@ unset(notch_faces)
 # The cap provides the meridian at tangency. A smaller extrusion
 # crosses the curved face and must retain its own section.
 add_brep_boolean_fixture(brep_boolean_meridian_cap)
-foreach(part join reverse inside crossed clipped angled opposite)
+# The crown overhangs the barrel by 0.0000004 mm. Its section is
+# about 0.00115 mm below the end plane. The wider cap tests a displaced
+# equator and puts the spheroid first.
+foreach(part join reverse inside crossed clipped angled opposite crown wide)
   if(part STREQUAL "inside")
     set(meridian_faces 2)
   elseif(part STREQUAL "join" OR part STREQUAL "reverse")
@@ -1140,6 +1143,12 @@ add_exact_corpus_test(havoc r.rot348 crossing_caps 22 16384 --ray-tolerance 0.00
 # A closed section uses one vertex at both ends. The bore also
 # leaves a narrow annular strip across the torus seam.
 add_exact_corpus_test(m35 r828 closed_seam 7 16384 TIMEOUT 90 --ray-tolerance 0.000005 --require-trim-closure)
+
+# The opposite rim of the cylinder is already attached to a shoulder.
+# Later unions intersect both the shortened wall and the spheroid.
+foreach(side l r)
+  add_exact_corpus_test(havoc ${side}_r.lgear9 coaxial_cap 16 16384 TIMEOUT 120 --ray-tolerance 0.000005 --require-trim-closure)
+endforeach()
 
 # Repeated cuts reuse parts of the same torus and sphere with
 # different profile intervals. The last union needs whole circular

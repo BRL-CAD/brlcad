@@ -137,10 +137,13 @@ cylinder_planes(const ON_Brep &cutter, const Boundary &body,
 }
 
 
+enum class BoundaryType { Capped, Outer, Inner };
+
 static bool
 clip_boundary(ON_Brep &out, const Boundary &shape, const ON_Plane &plane,
-    bool cap, double tol)
+    BoundaryType type, double tol)
 {
+    const bool cap = type == BoundaryType::Capped;
     std::unique_ptr<ON_RevSurface> surface;
     if (shape.axial(plane.zaxis, tol)) {
 	surface.reset(ON_RevSurface::New(*shape.surface));
@@ -188,7 +191,8 @@ clip_boundary(ON_Brep &out, const Boundary &shape, const ON_Plane &plane,
     const double sense = (side->PointAt(u, v) - shape.center) * side->NormalAt(u, v);
     if (!(fabs(sense) > tol))
 	return false;
-    if (((sense > 0.0) != part.m_F[0].m_bRev) != cap)
+    const bool outward = (sense > 0.0) != part.m_F[0].m_bRev;
+    if (outward == (type == BoundaryType::Inner))
 	part.Flip();
     out.Append(part);
     return true;
@@ -319,10 +323,11 @@ brep_boolean_clip_spheroid(ON_Brep &out, const ON_Brep &body,
     // Keep the positive side of the section plane.
     if (keep_inside)
 	section->Flip();
-    if (!clip_boundary(out, outer, *section, true, tol))
+    if (!clip_boundary(out, outer, *section, BoundaryType::Capped, tol))
 	return false;
     return !inner.surface ||
-	(clip_boundary(out, inner, *section, false, tol) && close_annulus(out, tol));
+	(clip_boundary(out, inner, *section, BoundaryType::Inner, tol) &&
+	    close_annulus(out, tol));
 }
 
 
@@ -357,7 +362,7 @@ boolean_circular_cap(const ON_BrepFace &face, BooleanCircularCap &cap, double to
 
 
 static bool
-boolean_supporting_cap(const BooleanCircularCap &cap, double tol)
+boolean_supporting_cap(const BooleanCircularCap &cap, double tol, double clearance = 0.0)
 {
     const ON_BrepFace &face = *cap.face;
     const ON_Brep &solid = *face.Brep();
@@ -380,7 +385,7 @@ boolean_supporting_cap(const BooleanCircularCap &cap, double tol)
 	}
 	if ((wall && surface->IsPlanar(nullptr, tol)) ||
 	    !boolean_surface_in_halfspace(surface, cap.plane.origin,
-		cap.plane.zaxis, wall ? tol : -tol))
+		cap.plane.zaxis, wall ? tol : -clearance - tol))
 	    return false;
     }
     return true;
@@ -431,35 +436,50 @@ wall(const ON_BrepFace &cap, int loop)
 }
 
 
-// Require a natural right cylinder terminated by a whole disk at
-// the far end.  A bore running through the back needs different topology.
-static bool
-tube_depth(const ON_BrepFace &side, const ON_Plane &section, double radius,
-    double tol, double &depth)
+// A natural cylinder must have a full circle at the other end,
+// concentric with the section. A seam cannot supply that circle.
+static const ON_BrepEdge *
+opposite_rim(const ON_BrepFace &side, int front, const ON_Plane &section,
+    double radius, double tol, double &depth)
 {
     ON_Cylinder cylinder;
     if (!side.IsCylinder(&cylinder, tol) ||
 	fabs(cylinder.circle.radius - radius) > tol ||
 	ON_CrossProduct(cylinder.Axis(), section.zaxis).Length() * radius > tol)
-	return false;
+	return nullptr;
     const ON_BrepLoop &boundary = *side.OuterLoop();
     for (int i = 0; i < boundary.TrimCount(); ++i) {
 	const ON_BrepEdge *edge = boundary.Trim(i)->Edge();
-	if (!edge || !edge->IsClosed() || edge->TrimCount() != 2)
+	if (!edge || edge->m_edge_index == front || !edge->IsClosed() ||
+	    edge->TrimCount() != 2)
 	    continue;
-	const ON_BrepFace *end = edge->Trim(0)->Face();
-	if (end == &side)
-	    end = edge->Trim(1)->Face();
-	BooleanCircularCap disk;
-	if (!end || end->LoopCount() != 1 || !boolean_circular_cap(*end, disk, tol))
-	    continue;
-	const ON_Arc &circle = disk.circles[0];
+	ON_Arc circle;
+	if (!edge->IsArc(nullptr, &circle, tol) || !circle.IsCircle() ||
+	    fabs(circle.Radius() - radius) > tol ||
+	    ON_CrossProduct(circle.plane.Normal(), section.zaxis).Length() * radius > tol)
+	    return nullptr;
 	depth = -section.DistanceTo(circle.Center());
-	return depth > tol && fabs(circle.Radius() - radius) <= tol &&
-	    (section.origin - depth * section.zaxis).DistanceTo(circle.Center()) <= tol &&
-	    ON_CrossProduct(disk.plane.zaxis, section.zaxis).Length() * radius <= tol;
+	if (depth > tol &&
+	    (section.origin - depth * section.zaxis).DistanceTo(circle.Center()) <= tol)
+	    return edge;
     }
-    return false;
+    return nullptr;
+}
+
+
+// A bore running through the back needs different topology.
+static bool
+tube_depth(const ON_BrepFace &side, int front, const ON_Plane &section,
+    double radius, double tol, double &depth)
+{
+    const ON_BrepEdge *edge = opposite_rim(side, front, section, radius, tol, depth);
+    if (!edge)
+	return false;
+    const ON_BrepFace *end = edge->Trim(0)->Face();
+    if (end == &side)
+	end = edge->Trim(1)->Face();
+    BooleanCircularCap disk;
+    return end && end->LoopCount() == 1 && boolean_circular_cap(*end, disk, tol);
 }
 
 
@@ -560,7 +580,7 @@ join(ON_Brep &out, const BooleanCircularCap &first, const BooleanCircularCap &se
 	ON_Brep end;
 	if (!cylinder || !profile || second.circles[i].Center().DistanceTo(lip) > tol ||
 	    fabs(radius - second.circles[i].Radius()) > radial_tol ||
-	    !tube_depth(*cylinder, section, radius, tol, depth) ||
+	    !tube_depth(*cylinder, first.edges[i], section, radius, tol, depth) ||
 	    depth <= overlap + tol || (inner && depth >= outer_depth - tol) ||
 	    !dome_wall(end, *profile, section, radius, overlap, inner, tol, radial_tol))
 	    return false;
@@ -596,6 +616,94 @@ join(ON_Brep &out, const BooleanCircularCap &first, const BooleanCircularCap &se
     return out.Compact();
 }
 
+
+// A disk covered by a coaxial spheroid leaves just one exposed ring,
+// on the side toward the base. Near tangency, a tiny radial difference
+// moves the ring much farther along the axis. Solve for its station
+// before trimming either surface.
+static bool
+join_spheroid(ON_Brep &out, const ON_Brep &body, const ON_Brep &dome, double tol)
+{
+    using namespace spheroid_clip;
+    Boundary shape, inner;
+    if (body.m_F.Count() < 3 || !boundaries(dome, shape, inner, tol) || !body.IsSolid())
+	return false;
+
+    for (int i = 0; i < body.m_F.Count(); ++i) {
+	const ON_BrepFace &cap = body.m_F[i];
+	BooleanCircularCap disk;
+	if (cap.LoopCount() != 1 || !boolean_circular_cap(cap, disk, tol))
+	    continue;
+	const double radius = disk.circles[0].Radius();
+	const ON_3dVector axis = disk.plane.zaxis;
+	const double offset = disk.plane.DistanceTo(shape.center);
+	const double delta = shape.radial_radius - radius;
+	if (delta < -tol || !shape.axial(axis, tol) ||
+	    (shape.center - offset * axis).DistanceTo(disk.circles[0].Center()) > tol)
+	    continue;
+	const double cut = shape.axial_radius * std::sqrt(std::max(0.0, delta) *
+	    (shape.radial_radius + radius)) / shape.radial_radius;
+	if (fabs(offset) > cut + tol)
+	    continue;
+
+	// Require an uncut wall and keep every other face behind the
+	// far pole. Otherwise a bore or side cut may also meet the dome.
+	const ON_BrepFace *side = wall(cap, 0);
+	ON_Plane section(disk.plane);
+	section.SetOrigin(shape.center);
+	double depth;
+	const ON_BrepEdge *base = side ? opposite_rim(*side, disk.edges[0],
+		section, radius, tol, depth) : nullptr;
+	if (!base || depth <= shape.axial_radius + tol ||
+	    !boolean_supporting_cap(disk, tol, shape.axial_radius - offset))
+	    continue;
+
+	section.SetOrigin(shape.center - cut * axis);
+	ON_Brep end;
+	if (!clip_boundary(end, shape, section, BoundaryType::Outer, tol))
+	    return false;
+	const int rim = open_rim(end);
+	if (rim < 0)
+	    return false;
+
+	// The existing base vertex fixes the longitude of both new
+	// seams. Only the two surfaces of revolution may be rotated.
+	const ON_3dPoint center = shape.center - depth * axis;
+	ON_3dVector seam = base->PointAtStart() - center;
+	ON_3dVector radial = end.m_E[rim].PointAtStart() - section.origin;
+	if (!seam.Unitize() || !radial.Unitize() ||
+	    !end.Rotate(ON_CrossProduct(radial, seam) * axis, radial * seam,
+		axis, section.origin))
+	    return false;
+	const ON_Plane plane(center, seam, ON_CrossProduct(axis, seam));
+	ON_Brep barrel;
+	if (!ON_BrepCylinder(ON_Cylinder(ON_Circle(plane, radius), depth - cut),
+		false, false, &barrel))
+	    return false;
+
+	out.Append(body);
+	// Retire the old seam and cap ring with their last trim. The
+	// base ring is still incident on the rest of the body.
+	out.DeleteFace(out.m_F[i], true);
+	out.DeleteFace(out.m_F[side->m_face_index], true);
+	const int first = out.m_E.Count();
+	out.Append(barrel);
+	const int last = out.m_E.Count();
+	out.Append(end);
+	for (int j = first; j < last; ++j) {
+	    ON_BrepEdge &edge = out.m_E[j];
+	    if (edge.TrimCount() != 1)
+		continue;
+	    const int peer = section.DistanceTo(edge.PointAtStart()) < -tol ?
+		base->m_edge_index : last + rim;
+	    if (!boolean_join_rims(out, out.m_E[peer], edge, tol))
+		return false;
+	}
+	return out.Compact();
+    }
+    return false;
+}
+
 } // namespace tangent_caps
 
 
@@ -604,6 +712,11 @@ brep_boolean_join_caps(ON_Brep &out, const ON_Brep &a, const ON_Brep &b,
     double tol, double radial_tol, double &gap_limit)
 {
     gap_limit = tol;
+    if (a.m_F.Count() == 1)
+	return tangent_caps::join_spheroid(out, b, a, tol);
+    if (b.m_F.Count() == 1)
+	return tangent_caps::join_spheroid(out, a, b, tol);
+
     for (int i = 0; i < a.m_F.Count(); ++i) {
 	const ON_BrepFace &left = a.m_F[i];
 	BooleanCircularCap first;
