@@ -621,6 +621,22 @@ add_brep_boolean_success_fixture(
   --ray-tolerance 0.000005
 )
 
+# The wall has different parameter limits on the two clips. The
+# shared strip is an area, and the union spans both end planes.
+add_brep_boolean_fixture(brep_boolean_ruled_overlap)
+add_brep_boolean_success_case(
+  brep_boolean_ruled_overlap_join brep_boolean_ruled_overlap join.r
+  --require-faces 11 --require-trim-closure --require-material-match
+  --ray-tolerance 0.000005 --require-interval 2,1.5,0,0,0,1,1,11
+)
+# Covering a missed cut with an inverted patch used to give a closed
+# eight-face shell. Only the ledge at x < 1.5 reaches z = 7.
+add_brep_boolean_success_case(
+  brep_boolean_ruled_overlap_cut brep_boolean_ruled_overlap cut.r
+  --require-faces 7 --require-trim-closure --require-material-match
+  --ray-tolerance 0.000005 --require-interval 2,1,0,0,0,1,1,5
+)
+
 # The oval is lifted onto nonparallel caps. In the controls the
 # side of the clip cuts into the cylinder, or the clips differ.
 add_brep_boolean_fixture(brep_boolean_clipped_section)
@@ -2248,6 +2264,7 @@ cmakefiles(
   brep_boolean_tangent_bore.asc
   brep_boolean_torus_rim.asc
   brep_boolean_clipped_section.asc
+  brep_boolean_ruled_overlap.asc
   brep_boolean_havoc_crescent.asc
   brep_boolean_havoc_taper_cut.asc
   brep_boolean_havoc_thin_union.asc
