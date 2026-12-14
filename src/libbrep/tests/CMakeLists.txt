@@ -951,6 +951,12 @@ add_exact_corpus_test(m35 r70 continued_rim 12 16384 TIMEOUT 240 --ray-tolerance
 add_exact_corpus_test(m35 r452 clipped_tire 10 16384 TIMEOUT 120 --ray-tolerance 0.000005 --require-trim-closure)
 add_exact_corpus_test(m35 r463 clipped_tire 13 16384 TIMEOUT 120 --ray-tolerance 0.000005 --require-trim-closure)
 
+# Several edges belong to the same pair of faces. Only one can
+# join the two sections on each side of the cylindrical wall.
+foreach(region r68 r74)
+  add_exact_corpus_test(m35 ${region} shared_rim 12 16384 TIMEOUT 240 --ray-tolerance 0.000005 --require-trim-closure)
+endforeach()
+
 # A coarser section leaves the endpoints of the bend 0.0374 mm apart.
 add_exact_corpus_test(m35 r1008 trim_gap 6 16384 TIMEOUT 90 --ray-tolerance 0.000005 --require-trim-closure)
 
