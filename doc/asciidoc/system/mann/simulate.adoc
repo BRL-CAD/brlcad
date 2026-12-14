@@ -45,6 +45,20 @@ Draw all of Bullet's collision contact points during the simulation.
 _ray_::
 Draw all of the rays fired by the internal collision detection algorithm.
 
+*-o* _FILE_, *--output* _FILE_::
+Render each simulation step and write an animation. The filename extension
+selects the format: `.png` and `.apng` produce APNG, `.avi` and `.mjpg`
+produce MJPEG, and `.gif` produces animated GIF.
+
+*--width* _W_::
+Set the animation frame width in pixels. The default is 1280.
+
+*--height* _H_::
+Set the animation frame height in pixels. The default is 720.
+
+*--fps* _N_::
+Set the animation playback rate in frames per second. The default is 24.
+
 
 
 

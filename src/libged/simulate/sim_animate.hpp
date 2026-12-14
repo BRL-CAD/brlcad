@@ -21,7 +21,7 @@
  *
  * Animation generation support for the simulate GED command.
  * Renders a frame after each simulation step and assembles the
- * result into an MJPEG AVI file.
+ * result into an animation using libicv.
  */
 
 #ifndef SIMULATE_SIM_ANIMATE_H
@@ -30,9 +30,8 @@
 #include "common.h"
 
 #include <string>
-#include <vector>
-
 #include "ged.h"
+#include "icv/anim.h"
 
 
 namespace simulate
@@ -43,12 +42,12 @@ namespace simulate
  * Options controlling animation rendering and encoding.
  */
 struct SimAnimOptions {
-    std::string output_file;   /**< @brief Output .avi file path (empty = no animation) */
+    std::string output_file;   /**< @brief Output animation path (empty = no animation) */
+    icv_anim_format_t format;  /**< @brief Output animation format */
 
     int width;                 /**< @brief Frame width in pixels */
     int height;                /**< @brief Frame height in pixels */
-    int fps;                   /**< @brief Frames per second in output video */
-    int jpeg_quality;          /**< @brief JPEG quality 1-100 for MJPEG encoding */
+    int fps;                   /**< @brief Frames per second in output animation */
 
     /* Fixed camera view (mutually exclusive with chase camera) */
     bool has_view_quat;        /**< @brief Use explicit quaternion orientation */
@@ -70,6 +69,10 @@ struct SimAnimOptions {
 };
 
 
+/** Determine an animation format from a filename extension. */
+icv_anim_format_t animationFormat(const std::string &path);
+
+
 /**
  * Manages per-simulation-run animation state: temporary frame files,
  * camera tracking, and final video assembly.
@@ -85,8 +88,8 @@ public:
     /** Render the current database state as frame @p frame_num (1-based). */
     int renderFrame(int frame_num);
 
-    /** Encode all rendered frames into the output AVI file. */
-    int encodeVideo();
+    /** Encode all rendered frames into the requested animation file. */
+    int encodeAnimation();
 
 private:
     SimAnimOptions m_opts;
@@ -102,11 +105,6 @@ private:
 			    double eye_out[3],
 			    double quat_out[4]) const;
 
-    /* AVI MJPEG encoding helpers */
-    int readPixToJpeg(const std::string &pix_path,
-		      std::vector<unsigned char> &jpeg_data) const;
-    int writeMjpegAvi(const std::vector<std::string> &frame_paths,
-		      const std::string &out_path) const;
 };
 
 

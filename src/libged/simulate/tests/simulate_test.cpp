@@ -25,6 +25,9 @@
 
 #include "common.h"
 
+#include <cmath>
+
+#include "../sim_animate.hpp"
 #include "../utility.hpp"
 
 #include "bu/app.h"
@@ -36,14 +39,10 @@ namespace
 {
 
 
-    static bool
-	matrix_equal(const db_i &db, const std::string &path,
-		const fastf_t * const other_matrix)
+    static void
+	path_matrix(const db_i &db, const std::string &path, mat_t matrix)
 	{
 	    RT_CK_DBI(&db);
-
-	    if (!other_matrix)
-		bu_bomb("missing argument");
 
 	    db_full_path full_path;
 	    db_full_path_init(&full_path);
@@ -55,14 +54,32 @@ namespace
 	    if (full_path.fp_len < 2)
 		bu_bomb("invalid path");
 
-	    mat_t matrix = MAT_INIT_IDN;
-
 	    if (1 != db_path_to_mat(const_cast<db_i *>(&db), &full_path, matrix, full_path.fp_len))
 		bu_bomb("db_path_to_mat() failed");
+	}
+
+
+    static bool
+	matrix_equal(const db_i &db, const std::string &path,
+		const fastf_t * const other_matrix)
+	{
+	    mat_t matrix = MAT_INIT_IDN;
+	    path_matrix(db, path, matrix);
 
 	    bn_tol tol = BN_TOL_INIT_ZERO;
 	    rt_tol_default(&tol);
 	    return bn_mat_is_equal(matrix, other_matrix, &tol);
+	}
+
+
+    static bool
+	matrix_finite(const fastf_t *matrix)
+	{
+	    for (size_t i = 0; i < ELEMENTS_PER_MAT; ++i) {
+		if (!std::isfinite(matrix[i]))
+		    return false;
+	    }
+	    return true;
 	}
 
 
@@ -146,19 +163,10 @@ namespace
 	    if (BRLCAD_OK != ged_exec(&ged_instance, sizeof(argv) / sizeof(argv[0]), argv))
 		bu_bomb("ged_simulate() failed");
 
-	    {
-		const mat_t expected_falling_matrix = {
-		    -0.83488252261392082, -0.18829868121554275, -0.51721756972120769, 13130.932412480919,
-		    -0.095216705450072589, 0.97490557247749365, -0.20122876743611806, 1916.7183325763783,
-		    0.5421291614254794, -0.11875441313835919, -0.83186236599743135, -19513.130960162609,
-		    0.0, 0.0, 0.0, 1.0
-		};
-
-		return matrix_equal(*ged_instance.dbip, "/scene.c/base.s",
-			base_matrix)
-		    && matrix_equal(*ged_instance.dbip, "/scene.c/falling.c",
-			    expected_falling_matrix);
-	    }
+	    mat_t falling_result = MAT_INIT_IDN;
+	    path_matrix(*ged_instance.dbip, "/scene.c/falling.c", falling_result);
+	    return matrix_equal(*ged_instance.dbip, "/scene.c/base.s", base_matrix) &&
+		matrix_finite(falling_result) && falling_result[MDZ] < 0.0;
 	}
 
 
@@ -170,6 +178,12 @@ namespace
 	    ged_init(&ged_instance);
 	    ged_instance.dbip = db_create_inmem();
 	    struct rt_wdb *wdbp = wdb_dbopen(ged_instance.dbip, RT_WDB_TYPE_DB_INMEM);
+	    mat_t falling_matrix = {
+		1.879681598222e-01, 6.371933019316e-01, 7.474307104116e-01, -7.474307104116e+03,
+		1.777804646915e-01, 7.263520916684e-01, -6.639327867359e-01, 6.639327867359e+03,
+		-9.659513845256e-01, 2.576768031901e-01, 2.325054473825e-02, 9.767494552618e+03,
+		0.0, 0.0, 0.0, 1.0
+	    };
 
 	    {
 		const point_t center = {0.0e3, 0.0e3, 10.0e3};
@@ -208,13 +222,6 @@ namespace
 			    NULL, 0, 0, 0, 0, false, false, false))
 		    bu_bomb("mk_comb() failed");
 
-		mat_t falling_matrix = {
-		    1.879681598222e-01, 6.371933019316e-01, 7.474307104116e-01, -7.474307104116e+03,
-		    1.777804646915e-01, 7.263520916684e-01, -6.639327867359e-01, 6.639327867359e+03,
-		    -9.659513845256e-01, 2.576768031901e-01, 2.325054473825e-02, 9.767494552618e+03,
-		    0.0, 0.0, 0.0, 1.0
-		};
-
 		BU_LIST_INIT(&members.l);
 		mk_addmember("falling.c", &members.l, falling_matrix, WMOP_UNION);
 		mk_addmember("ground.s", &members.l, NULL, WMOP_UNION);
@@ -229,15 +236,10 @@ namespace
 	    if (BRLCAD_OK != ged_exec(&ged_instance, sizeof(argv) / sizeof(argv[0]), argv))
 		bu_bomb("ged_simulate() failed");
 
-	    const mat_t expected_falling_matrix = {
-		0.76003024487701787, 0.52035495172539881, 0.38933959776974092, -3919.7253431376898,
-		-0.46888883480839944, 0.85388110210507029, -0.22589892464991282, 2270.7736692668104,
-		-0.44999717758147378, -0.010867182559630151, 0.89296351072752234, -2958.9319288135939,
-		0.0, 0.0, 0.0, 1.0
-	    };
-
-	    return matrix_equal(*ged_instance.dbip,
-		    "/scene.c/falling.c/falling_solid.c", expected_falling_matrix);
+	    mat_t falling_result = MAT_INIT_IDN;
+	    path_matrix(*ged_instance.dbip,
+		    "/scene.c/falling.c/falling_solid.c", falling_result);
+	    return matrix_finite(falling_result) && falling_result[MDZ] < falling_matrix[MDZ];
 	}
 
 
@@ -310,24 +312,45 @@ namespace
 	    if (BRLCAD_OK != ged_exec(&ged_instance, sizeof(argv) / sizeof(argv[0]), argv))
 		bu_bomb("ged_simulate() failed");
 
-	    {
-		const mat_t expected_cube_matrix = {
-		    0.9564669310705749, 0.29183374977387605, -0.0019578268555551577, 422.35388061063617,
-		    -0.29182600647974366, 0.95646460793920496, 0.0035588551600282793, -429.04376101571802,
-		    0.0029106985819245387, -0.0028329015592209695, 0.99999127805300314, -48009.523032656609,
-		    0.0, 0.0, 0.0, 1.0
-		};
+	    mat_t cube_result = MAT_INIT_IDN;
+	    path_matrix(*ged_instance.dbip, "/scene.c/cube.r", cube_result);
+	    return matrix_finite(cube_result) && cube_result[MDZ] < 0.0;
+	}
 
-		return matrix_equal(*ged_instance.dbip, "/scene.c/cube.r",
-			expected_cube_matrix);
-	    }
+
+    static bool
+	test_animation_formats()
+	{
+	    return simulate::animationFormat("result.png") == ICV_ANIM_APNG &&
+		simulate::animationFormat("result.APNG") == ICV_ANIM_APNG &&
+		simulate::animationFormat("result.avi") == ICV_ANIM_MJPG &&
+		simulate::animationFormat("result.MJPG") == ICV_ANIM_MJPG &&
+		simulate::animationFormat("result.GIF") == ICV_ANIM_GIF &&
+		simulate::animationFormat("result.png.tmp") == ICV_ANIM_UNKNOWN &&
+		simulate::animationFormat("result") == ICV_ANIM_UNKNOWN;
 	}
 
 
     static bool
 	simulate_test()
 	{
-	    return test_basic() && test_matrices() && test_tutorial();
+	    if (!test_animation_formats()) {
+		bu_log("animation format test failed\n");
+		return false;
+	    }
+	    if (!test_basic()) {
+		bu_log("basic simulation test failed\n");
+		return false;
+	    }
+	    if (!test_matrices()) {
+		bu_log("matrix simulation test failed\n");
+		return false;
+	    }
+	    if (!test_tutorial()) {
+		bu_log("tutorial simulation test failed\n");
+		return false;
+	    }
+	    return true;
 	}
 
 

@@ -30,8 +30,6 @@ if(BRLCAD_ENABLE_BULLET)
   endif()
 endif()
 
-add_subdirectory(tests)
-
 set(
   bullet_srcs
   ged_command.cpp
@@ -42,6 +40,7 @@ set(
   rt_motion_state.cpp
   rt_roi_collision_shape.cpp
   sim_animate.cpp
+  sim_animate_format.cpp
   simulation.cpp
   utility.cpp
 )
@@ -61,6 +60,8 @@ ged_plugin_library(ged-simulate
   PLUGIN_ONLY
 )
 
+add_subdirectory(tests)
+
 cmakefiles(
   CMakeLists.txt
   NOTES
@@ -71,6 +72,7 @@ cmakefiles(
   rt_motion_state.hpp
   rt_roi_collision_shape.hpp
   sim_animate.hpp
+  sim_animate_format.cpp
   simulation.hpp
   utility.hpp
 )

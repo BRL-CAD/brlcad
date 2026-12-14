@@ -58,6 +58,7 @@ ged_simulate_core(ged * const gedp, const int argc, const char ** const argv)
 #include "ged.h"
 
 #include <iomanip>
+#include <memory>
 #include <sstream>
 
 
@@ -157,7 +158,7 @@ ged_simulate_core(ged * const gedp, const int argc, const char ** const argv)
 
 	/* Animation output */
 	{"o", "output",  "FILE",   bu_opt_str,        &output_file_string,
-	 "write animation to FILE (MJPEG AVI; e.g. sim.avi)"},
+	 "write APNG, MJPEG, or GIF animation based on FILE extension"},
 	{NULL, "width",  "W",      bu_opt_int,        &anim_width,
 	 "frame width in pixels (default 1280)"},
 	{NULL, "height", "H",      bu_opt_int,        &anim_height,
@@ -194,8 +195,15 @@ ged_simulate_core(ged * const gedp, const int argc, const char ** const argv)
     /* ---------------------------------------------------------------- */
     simulate::SimAnimOptions anim_opts;
 
-    if (*output_file_string)
+    if (*output_file_string) {
 	anim_opts.output_file = std::string(output_file_string);
+	anim_opts.format = simulate::animationFormat(anim_opts.output_file);
+	if (anim_opts.format == ICV_ANIM_UNKNOWN) {
+	    bu_vls_sprintf(gedp->ged_result_str,
+		    "simulate: animation output must use .png, .apng, .avi, .mjpg, or .gif\n");
+	    return BRLCAD_ERROR;
+	}
+    }
 
     if (anim_width > 0)  anim_opts.width  = anim_width;
     if (anim_height > 0) anim_opts.height = anim_height;
@@ -280,10 +288,10 @@ ged_simulate_core(ged * const gedp, const int argc, const char ** const argv)
 	    throw simulate::InvalidSimulationError("invalid path");
 
 	/* Set up animation state if an output file was requested */
-	simulate::SimAnimState *anim_state = NULL;
+	std::unique_ptr<simulate::SimAnimState> anim_state;
 	if (!anim_opts.output_file.empty()) {
-	    anim_state = new simulate::SimAnimState(anim_opts, gedp,
-						   std::string(argv[1]));
+	    anim_state.reset(new simulate::SimAnimState(anim_opts, gedp,
+					       std::string(argv[1])));
 	}
 
 	simulate::Simulation simulation(*gedp->dbip, path, resume_flag != 0);
@@ -303,15 +311,21 @@ ged_simulate_core(ged * const gedp, const int argc, const char ** const argv)
 	    }
 
 	    if (anim_state) {
-		if (anim_state->renderFrame(i + 1) != BRLCAD_OK)
-		    bu_log("simulate: frame %d render failed\n", i + 1);
+		if (anim_state->renderFrame(i + 1) != BRLCAD_OK) {
+		    bu_vls_sprintf(gedp->ged_result_str,
+			    "simulate: frame %d render failed\n", i + 1);
+		    return BRLCAD_ERROR;
+		}
 	    }
 	}
 
 	if (anim_state) {
-	    anim_state->encodeVideo();
-	    delete anim_state;
-	    anim_state = NULL;
+	    if (anim_state->encodeAnimation() != BRLCAD_OK) {
+		bu_vls_sprintf(gedp->ged_result_str,
+			"simulate: failed to encode animation '%s'\n",
+			anim_opts.output_file.c_str());
+		return BRLCAD_ERROR;
+	    }
 	}
 
     } catch (const simulate::InvalidSimulationError &exception) {

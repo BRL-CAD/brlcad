@@ -22,25 +22,17 @@
  * Animation generation for the simulate GED command.  After each
  * simulation step the caller invokes SimAnimState::renderFrame() to
  * raytrace the current database state into a temporary PIX file.
- * When the simulation finishes, SimAnimState::encodeVideo() reads
- * the frames back through libicv, JPEG-encodes them, and writes a
- * standard MJPEG AVI file.
- *
- * If libjpeg was not available at build time the encoder falls back
- * to writing a sequence of numbered PNG files next to the output
- * path, printing a diagnostic that explains how to assemble the
- * video manually.
+ * When the simulation finishes, SimAnimState::encodeAnimation()
+ * reads the frames back through libicv and writes the requested
+ * animation format.
  */
 
 #include "common.h"
 
 #include <cmath>
 #include <cstdint>
-#include <cstdio>
-#include <cstring>
 #include <iomanip>
 #include <sstream>
-#include <stdexcept>
 #include <string>
 #include <vector>
 
@@ -50,7 +42,6 @@
 #include "bu/datetime.h"
 #include "bu/file.h"
 #include "bu/log.h"
-#include "bu/malloc.h"
 #include "bu/process.h"
 #include "bu/snooze.h"
 #include "bu/str.h"
@@ -232,7 +223,7 @@ namespace simulate
 
 
 SimAnimOptions::SimAnimOptions()
-    : width(1280), height(720), fps(24), jpeg_quality(85),
+    : format(ICV_ANIM_UNKNOWN), width(1280), height(720), fps(24),
       has_view_quat(false), has_view_ae(false),
       has_view_eye(false), has_view_center(false),
       has_view_size(false), view_size(15000.0)
@@ -520,77 +511,13 @@ SimAnimState::renderFrame(int frame_num)
 
 
 int
-SimAnimState::readPixToJpeg(const std::string &pix_path,
-			    std::vector<unsigned char> &jpeg_data) const
-{
-#ifdef HAVE_JPEGLIB_H
-    /* Read the PIX file into an icv_image */
-    icv_image_t *img = icv_read(pix_path.c_str(), BU_MIME_IMAGE_PIX,
-				(size_t)m_opts.width, (size_t)m_opts.height);
-    if (!img) {
-	bu_log("simulate: failed to read PIX frame '%s'\n", pix_path.c_str());
-	return BRLCAD_ERROR;
-    }
-
-    /* Write JPEG to a named temporary file, then read the bytes back */
-    char tmp_jpg[MAXPATHLEN];
-    bu_dir(tmp_jpg, MAXPATHLEN, BU_DIR_TEMP, NULL);
-    std::ostringstream tss;
-    tss << std::string(tmp_jpg) << "/sim_jpgtmp_" << (long)bu_pid() << ".jpg";
-    std::string tmp_jpg_path = tss.str();
-
-    if (icv_write(img, tmp_jpg_path.c_str(), BU_MIME_IMAGE_JPEG) != BRLCAD_OK) {
-	icv_destroy(img);
-	return BRLCAD_ERROR;
-    }
-    icv_destroy(img);
-
-    FILE *rfp = fopen(tmp_jpg_path.c_str(), "rb");
-    if (!rfp) {
-	bu_file_delete(tmp_jpg_path.c_str());
-	return BRLCAD_ERROR;
-    }
-    fseek(rfp, 0, SEEK_END);
-    long jsize = ftell(rfp);
-    fseek(rfp, 0, SEEK_SET);
-    if (jsize > 0) {
-	jpeg_data.resize((size_t)jsize);
-	size_t nr = fread(jpeg_data.data(), 1, (size_t)jsize, rfp);
-	if ((long)nr != jsize)
-	    jpeg_data.clear();
-    }
-    fclose(rfp);
-    bu_file_delete(tmp_jpg_path.c_str());
-
-    return jpeg_data.empty() ? BRLCAD_ERROR : BRLCAD_OK;
-
-#else
-    (void)pix_path;
-    jpeg_data.clear();
-    return BRLCAD_ERROR;
-#endif
-}
-
-
-int
-SimAnimState::encodeVideo()
+SimAnimState::encodeAnimation()
 {
     if (m_opts.output_file.empty() || m_frame_count == 0)
         return BRLCAD_OK;
 
-    icv_anim_format_t fmt = ICV_ANIM_UNKNOWN;
-    if (m_opts.output_file.find(".apng") != std::string::npos ||
-        m_opts.output_file.find(".png") != std::string::npos) {
-        fmt = ICV_ANIM_APNG;
-    } else if (m_opts.output_file.find(".avi") != std::string::npos ||
-               m_opts.output_file.find(".mjpg") != std::string::npos) {
-        fmt = ICV_ANIM_MJPG;
-    } else {
-        bu_log("simulate: output file extension not recognized for animation, defaulting to AVI\n");
-        fmt = ICV_ANIM_MJPG;
-    }
-
-    icv_anim_t *anim = icv_anim_create(fmt, m_opts.width, m_opts.height, m_opts.fps);
+    icv_anim_t *anim = icv_anim_create(m_opts.format, m_opts.width,
+	    m_opts.height, m_opts.fps);
     if (!anim) {
         bu_log("simulate: failed to create animation context\n");
         return BRLCAD_ERROR;
@@ -612,7 +539,12 @@ SimAnimState::encodeVideo()
             continue;
         }
 
-        icv_anim_add_frame(anim, img);
+        if (icv_anim_add_frame(anim, img) != 0) {
+	    bu_log("simulate: could not add frame '%s' to animation\n", ppath.c_str());
+	    icv_destroy(img);
+	    icv_anim_destroy(anim);
+	    return BRLCAD_ERROR;
+	}
         icv_destroy(img);
         written++;
     }
