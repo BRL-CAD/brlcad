@@ -6769,6 +6769,9 @@ quadratic_rail_breaks(const ON_NurbsSurface &surface, int profile, int rail,
     const ON_Plane &plane, double tolerance, std::vector<double> &roots,
     std::vector<double> &extrema)
 {
+    // At a knot require both incident Bezier spans to leave the
+    // plane on opposite sides, including across the closed seam.
+    int seam_side = 0, incoming_side = 0;
     for (int span = 0; span < surface.CVCount(profile) - 2; ++span) {
 	const ON_Interval domain(surface.Knot(profile, span + 1),
 	    surface.Knot(profile, span + 2));
@@ -6789,9 +6792,34 @@ quadratic_rail_breaks(const ON_NurbsSurface &surface, int profile, int rail,
 	    max_weight = std::max(max_weight, point.w);
 	}
 
-	// Leave contacts at knots and unresolved tangencies to general SSI.
 	const double guard = max_weight * tolerance;
-	if (std::fabs(values[0]) <= guard || std::fabs(values[2]) <= guard)
+	const bool at_start = std::fabs(values[0]) <= guard;
+	const bool at_end = std::fabs(values[2]) <= guard;
+	if (at_start || at_end) {
+	    // The other two controls must strictly bound the open
+	    // span on one side. Leave tangencies and further crossings
+	    // within this span to general surface intersection.
+	    const int side = values[1] > guard ? 1 : -1;
+	    if (side * values[1] <= guard ||
+		side * values[at_start ? 2 : 0] <= guard)
+		return false;
+	    if (at_start) {
+		if (span == 0) {
+		    seam_side = side;
+		} else {
+		    if (incoming_side != -side)
+			return false;
+		    roots.push_back(domain.Min());
+		}
+		incoming_side = 0;
+	    } else {
+		if (incoming_side)
+		    return false;
+		incoming_side = side;
+	    }
+	    continue;
+	}
+	if (incoming_side)
 	    return false;
 	if ((values[0] > guard && values[1] > guard && values[2] > guard) ||
 	    (values[0] < -guard && values[1] < -guard && values[2] < -guard))
@@ -6821,7 +6849,7 @@ quadratic_rail_breaks(const ON_NurbsSurface &surface, int profile, int rail,
 	if (status == 0 && second > 0.0 && second < 1.0)
 	    roots.push_back(domain.ParameterAt(second));
     }
-    return true;
+    return incoming_side == -seam_side;
 }
 
 

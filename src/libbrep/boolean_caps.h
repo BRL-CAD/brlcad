@@ -41,6 +41,15 @@ bool brep_boolean_convex_planes(const ON_Brep &solid,
 bool brep_boolean_clip_spheroid(ON_Brep &out, const ON_Brep &body,
     const ON_Brep &cutter, bool keep_inside, double tol);
 
+struct BooleanCircularCap {
+    const ON_BrepFace *face;
+    ON_Plane plane;
+    ON_Arc circles[2];
+    int edges[2];
+};
+
+bool boolean_circular_cap(const ON_BrepFace &face, BooleanCircularCap &cap, double tol);
+
 bool brep_boolean_join_caps(ON_Brep &out, const ON_Brep &a,
     const ON_Brep &b, double tol, double radial_tol, double &gap_limit);
 

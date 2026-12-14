@@ -329,15 +329,7 @@ brep_boolean_clip_spheroid(ON_Brep &out, const ON_Brep &body,
 // Whole circular caps are an interface only if the solids stay on
 // opposite sides of their plane.  Coincident trims alone do not imply
 // this, e.g. when a second lobe overlaps behind the cap.
-struct BooleanCircularCap {
-    const ON_BrepFace *face;
-    ON_Plane plane;
-    ON_Arc circles[2];
-    int edges[2];
-};
-
-
-static bool
+bool
 boolean_circular_cap(const ON_BrepFace &face, BooleanCircularCap &cap, double tol)
 {
     if (face.LoopCount() < 1 || face.LoopCount() > 2)

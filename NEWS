@@ -13,6 +13,7 @@ changes made.  See document footer for additional details.
 --- 202X-XX-XX  Release 7.48.0                                     ---
 ----------------------------------------------------------------------
 
+* preserved narrow gaps between tilted B-Rep end caps - Cliff Yapp
 * improved B-Rep cuts near edges and narrow rims - Cliff Yapp
 * fixed B-Rep cuts crossing an edge on faces with holes - Cliff Yapp
 * improved B-Rep unions of clipped parallel extrusions - Cliff Yapp
