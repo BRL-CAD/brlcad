@@ -1115,6 +1115,14 @@ add_exact_corpus_test(havoc r.wind5 planar_sections 18 65536 --ray-tolerance 0.0
 # Sample densely since few lines meet these narrow sections.
 add_exact_corpus_test(havoc r.wind12 shared_cut 79 262144 TIMEOUT 240 --ray-tolerance 0.000005 --require-trim-closure)
 
+# A cut turns onto a rim at a joint. Once that face splits, a fitted
+# pair of planar trims still misses the common vertex by 0.000759 mm.
+add_exact_corpus_test(havoc r.wind12i4 planar_corner 37 16384 TIMEOUT 240 --ray-tolerance 0.000005 --require-trim-closure)
+
+# Coincident vertices belong to separate loops. A later cut hits a
+# joint on a curved trim and leaves a two-edge corner on a plane.
+add_exact_corpus_test(havoc r.wind13 fitted_corner 60 262144 TIMEOUT 480 --ray-tolerance 0.000005 --require-trim-closure)
+
 # Successive cuts can split a single source face into several polygons.
 # The last cuts must use the remaining contours, including their holes.
 add_exact_corpus_test(m35 r669 planar_partition 39 65536 --require-trim-closure)

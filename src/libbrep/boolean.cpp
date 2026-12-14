@@ -985,7 +985,8 @@ public:
 	return c->Domain();
     }
 
-    bool SubCurves(double t1, double t2, ON_SimpleArray<ON_Curve *> &out)
+    bool SubCurves(double t1, double t2, ON_SimpleArray<ON_Curve *> &out,
+	const ON_3dPoint *boundary_hits = nullptr, double point_tolerance = ON_ZERO_TOLERANCE)
     {
 	const ON_Curve *curve = Curve();
 	if (curve == NULL) {
@@ -1072,11 +1073,13 @@ public:
 		    const ON_Interval part(segment_start, segment_end);
 		    if (requested_domain.Min() > polycurve_segment_domain.Min() &&
 			requested_domain.Max() > polycurve_segment_domain.Max() &&
-			boolean_section_at_joint(*segment, part, segment->PointAtEnd()))
+			boolean_section_at_joint(*segment, part, segment->PointAtEnd(),
+			    boundary_hits, point_tolerance))
 			continue;
 		    if (requested_domain.Max() < polycurve_segment_domain.Max() &&
 			requested_domain.Min() < polycurve_segment_domain.Min() &&
-			boolean_section_at_joint(*segment, part, segment->PointAtStart()))
+			boolean_section_at_joint(*segment, part, segment->PointAtStart(),
+			    boundary_hits ? boundary_hits + 1 : nullptr, point_tolerance))
 			continue;
 		    bu_log("%s", e.what());
 		    discard_pieces();
@@ -17553,7 +17556,9 @@ split_face_into_loops(
 	    need_reverse = false;
 	}
 	ON_SimpleArray<ON_Curve *> segments_on_SSI;
-	if (!linked_curve.SubCurves(t1, t2, segments_on_SSI)) {
+	const ON_3dPoint hits[2] = {need_reverse ? p.m_pt : q.m_pt,
+	    need_reverse ? q.m_pt : p.m_pt};
+	if (!linked_curve.SubCurves(t1, t2, segments_on_SSI, hits, split_tolerance.point)) {
 	    bu_log("sub_curve() failed.\n");
 	    continue;
 	}
@@ -19108,7 +19113,11 @@ public:
 		    continue;
 		}
 		if (vertex_index >= 0 && vertex_index != candidate_index) {
-		    return false;
+		    // Equal coordinates cannot choose between separate
+		    // loops. Give this unbound endpoint its own vertex
+		    // and let matching edges establish connectivity.
+		    vertex_index = -1;
+		    break;
 		}
 		vertex_index = candidate_index;
 	    }
@@ -37178,9 +37187,82 @@ boolean_displaced_rim(const ON_Brep &brep, const ON_BrepVertex &vertex)
 }
 
 
-// Stitching can keep both ends of a planar cut at an old corner
-// after a curved rim has already split its adjacent faces.  Recover
-// the rim vertex only if every incident edge has a trim there and the
+// The model edges can already agree on a vertex while one
+// planar loop still uses the corner from before stitching.
+static bool
+boolean_anchored_corner(const ON_Brep &brep, const ON_BrepVertex &vertex)
+{
+    bool gap = false;
+    for (int i = 0; i < vertex.EdgeCount(); ++i) {
+	const ON_BrepEdge &edge = brep.m_E[vertex.m_ei[i]];
+	const bool end = edge.m_vi[1] == vertex.m_vertex_index;
+	if (edge.SpanCount() != 1 || edge.IsClosed() ||
+	    edge.TrimCount() != 2 ||
+	    edge.PointAt(edge.Domain()[end]).DistanceTo(vertex.Point()) > INTERSECTION_TOL)
+	    return false;
+	for (int j = 0; j < edge.TrimCount(); ++j) {
+	    const ON_BrepTrim &trim = *edge.Trim(j);
+	    const ON_3dPoint uv = trim.PointAt(trim.Domain()[end != trim.m_bRev3d]);
+	    if (trim.SurfaceOf()->PointAt(uv.x, uv.y).DistanceTo(vertex.Point()) > BN_TOL_DIST)
+		gap = true;
+	}
+    }
+    return gap;
+}
+
+
+// Preserve the unaffected endpoint. On an affine plane the inverse
+// image of a line is a line, even when the original trim was fitted.
+// A curved edge requires agreement over the full rational span.
+static bool
+boolean_rebuild_planar_trim(ON_Brep &brep, ON_BrepTrim &trim, int end,
+    const ON_2dPoint &target)
+{
+    std::unique_ptr<ON_Curve> old(pushup_boolean_trim_curve(trim.SurfaceOf(), trim));
+    if (!old || old->IsClosed() || !trim.Edge())
+	return false;
+    const ON_3dPoint fixed = old->PointAt(old->Domain()[1 - end]);
+    const ON_3dPoint moved = trim.SurfaceOf()->PointAt(target.x, target.y);
+    const ON_3dPoint corner = old->PointAt(old->Domain()[end]);
+    // The move must be local to this end of the edge.
+    const double motion = moved.DistanceTo(corner);
+    if (motion >= fixed.DistanceTo(corner) || motion >= fixed.DistanceTo(moved))
+	return false;
+
+    if (trim.Edge()->Degree() > 1) {
+	// Only the clamped end control needs to move. Bound the
+	// entire lift after matching orientation and knot domain.
+	std::unique_ptr<ON_Curve> curve(trim.DuplicateCurve());
+	if (!curve || !(end ? curve->SetEndPoint(target) : curve->SetStartPoint(target)) ||
+	    !curve->IsValid())
+	    return false;
+	std::unique_ptr<ON_Curve> lifted(pushup_affine_boolean_curve(trim.SurfaceOf(), *curve));
+	ON_NurbsCurve model, projected;
+	if (!lifted || trim.Edge()->GetNurbForm(model) != 1 ||
+	    lifted->GetNurbForm(projected) != 1 ||
+	    (trim.m_bRev3d && !projected.Reverse()) ||
+	    !projected.SetDomain(model.Domain().Min(), model.Domain().Max()) ||
+	    !coincident_nurbs_interval(model, projected, BOOLEAN_SSI_COMPLETION_TOLERANCE))
+	    return false;
+	return trim.ChangeTrimCurve(brep.AddTrimCurve(curve.release()));
+    }
+
+    if (!brep_curves_coincident(*old, ON_LineCurve(old->PointAtStart(),
+	    old->PointAtEnd()), INTERSECTION_TOL))
+	return false;
+    ON_2dPoint uv[2] = {trim.PointAtStart(), trim.PointAtEnd()};
+    uv[end] = target;
+    std::unique_ptr<ON_LineCurve> line(new ON_LineCurve(uv[0], uv[1]));
+    if (!line->IsValid() || !line->SetDomain(trim.Domain().Min(), trim.Domain().Max()) ||
+	!boolean_planar_spans_agree(trim, *line))
+	return false;
+    return trim.ChangeTrimCurve(brep.AddTrimCurve(line.release()));
+}
+
+
+// Stitching can leave a planar loop at an old corner after the
+// adjacent faces have been split. Use the model vertex or a single
+// curved rim only if each incident edge has a trim there and the
 // only conflicting trims meet one another on a single affine face.
 // The caller discards the trial solid on any failure.
 static bool
@@ -37191,13 +37273,14 @@ boolean_align_rim_corners(ON_Brep &brep, const ON_Brep &a, const ON_Brep &b)
     const double limit = boolean_edge_proof_tolerance(brep);
     for (int i = 0; i < brep.m_V.Count(); ++i) {
 	ON_BrepVertex &vertex = brep.m_V[i];
-	if (vertex.EdgeCount() < 3)
+	if (vertex.EdgeCount() < 2)
 	    continue;
-	const ON_BrepEdge *rim = boolean_displaced_rim(brep, vertex);
-	if (!rim)
+	const ON_BrepEdge *rim = vertex.EdgeCount() >= 3 ?
+	    boolean_displaced_rim(brep, vertex) : nullptr;
+	if (!rim && !boolean_anchored_corner(brep, vertex))
 	    continue;
-	const bool rim_end = rim->m_vi[1] == i;
-	const ON_3dPoint point = rim_end ? rim->PointAtEnd() : rim->PointAtStart();
+	const ON_3dPoint point = rim ?
+	    rim->PointAt(rim->Domain()[rim->m_vi[1] == i]) : vertex.Point();
 	if (!point.IsValid() || point.DistanceTo(vertex.Point()) > limit)
 	    return false;
 
@@ -37248,6 +37331,15 @@ boolean_align_rim_corners(ON_Brep &brep, const ON_Brep &a, const ON_Brep &b)
 	if (!affine_planar_surface_mapping(ends[0]->SurfaceOf(), map) ||
 	    !vertex.SetPoint(point))
 	    return false;
+	if (!rim) {
+	    ON_2dPoint uv;
+	    if (!map.ParametersAt(point, uv) ||
+		!map.m_u_domain.Includes(uv.x) || !map.m_v_domain.Includes(uv.y) ||
+		!boolean_rebuild_planar_trim(brep, *ends[0], 0, uv) ||
+		!boolean_rebuild_planar_trim(brep, *ends[1], 1, uv))
+		return false;
+	    continue;
+	}
 	for (int end = 0; end < 2; ++end) {
 	    if (!boolean_project_corner(brep, *ends[end], end, point, a, b,
 		    limit, context, INTERSECTION_TOL))
