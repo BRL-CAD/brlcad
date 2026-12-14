@@ -226,6 +226,23 @@ add_brep_boolean_success_fixture(
   --require-material-match --ray-tolerance 0.000005
 )
 
+# The disk extends just beyond the center plane of the torus.
+# Treating the thin strip inside the fillet as coincident leaves
+# an annular face with no matching edge.
+add_brep_boolean_fixture(brep_boolean_shallow_fillet)
+add_brep_boolean_success_case(
+  brep_boolean_shallow_fillet brep_boolean_shallow_fillet failure.r
+  --require-faces 5 --require-trim-closure --require-material-match --ray-tolerance 0.000005
+)
+
+# Away from the seam a nearly coincident arc closes the hole at
+# the offset extension. Removing it loses a material interval.
+add_brep_boolean_success_case(
+  brep_boolean_shallow_extension brep_boolean_shallow_fillet joined.r
+  --require-faces 11 --require-trim-closure --require-material-match --ray-tolerance 0.000005
+  TIMEOUT_SECONDS 90
+)
+
 # The rounded rim and bore floor meet tangentially. One trim
 # spans the whole circle, while two trimmed arcs cover its mate.
 add_brep_boolean_fixture(brep_boolean_tangent_bore)
@@ -904,6 +921,7 @@ add_exact_corpus_test(havoc t_r.lgear12 wheel_rim 26 16384 TIMEOUT 90 --ray-tole
 # earlier cuts. The same splines occur in both orientations.
 add_exact_corpus_test(havoc l_r.lgear14 repeated_sections 40 16384 TIMEOUT 180 --ray-tolerance 0.000005 --require-trim-closure)
 add_exact_corpus_test(havoc r_r.lgear14 repeated_sections 41 16384 TIMEOUT 180 --ray-tolerance 0.000005 --require-trim-closure)
+add_exact_corpus_test(havoc t_r.lgear14 repeated_sections 45 16384 TIMEOUT 180 --ray-tolerance 0.000005 --require-trim-closure)
 
 # The clipped cylinder and its parallel cutter meet along two
 # straight rulings. Surface subdivision exhausted its work limit.
@@ -1699,6 +1717,7 @@ cmakefiles(
   brep_boolean_opposing_bores.asc
   brep_boolean_crossing_caps.asc
   brep_boolean_hole_cycle.asc
+  brep_boolean_shallow_fillet.asc
   brep_boolean_tangent_bore.asc
   brep_boolean_torus_rim.asc
   brep_boolean_clipped_section.asc
