@@ -10273,35 +10273,22 @@ struct Profile {
 };
 
 
-struct Section {
-    Profile first, second;
-    ON_3dVector normal;
-    double cross_length;
-    ON_Interval range;
-    double fit_tolerance;
+// Synchronize the space curve and both parameter curves. Each
+// section supplies an analytic sample at a common parameter value.
+struct Sample {
+    ON_3dPoint model, uv1, uv2;
+};
 
-    // The cosine flattens the square root at either end of the range.
-    double height(double angle) const
-    {
-	return range.ParameterAt(0.5 * (1.0 - std::cos(angle)));
-    }
+struct SectionFit {
+    const ON_Surface &first, &second;
+    double tolerance;
 
-    struct Sample {
-	ON_3dPoint model, uv1, uv2;
-    };
+    // Leave most of the tolerance for subsequent trim operations.
+    SectionFit(const ON_Surface &a, const ON_Surface &b, double limit)
+	: first(a), second(b), tolerance(limit / 20.0) {}
 
-    Sample sample(double angle) const
-    {
-	double u, v;
-	const double h = height(angle);
-	const ON_3dPoint p = first.generator(h, u);
-	const ON_3dPoint q = second.generator(h, v);
-	const double s = ON_CrossProduct(q - p, second.ruling) * normal / cross_length;
-	const double t = ON_CrossProduct(q - p, first.ruling) * normal / cross_length;
-	return {p + s * first.ruling, first.parameter(u, s), second.parameter(v, t)};
-    }
-
-    bool fit(const ON_Interval &span, int depth,
+    template <typename Evaluate>
+    bool fit(const Evaluate &sample, const ON_Interval &span, int depth,
 	std::vector<SectionCurveSegment> &segments) const
     {
 	// Bound subdivision as for the other analytic sections. No
@@ -10330,18 +10317,55 @@ struct Section {
 	    const ON_3dPoint p = piece.model_curve->PointAt(t);
 	    const ON_3dPoint u = piece.first_curve->PointAt(t);
 	    const ON_3dPoint v = piece.second_curve->PointAt(t);
-	    if (p.DistanceTo(sample(t).model) <= fit_tolerance &&
-		p.DistanceTo(first.surface->PointAt(u.x, u.y)) <= fit_tolerance &&
-		p.DistanceTo(second.surface->PointAt(v.x, v.y)) <= fit_tolerance)
+	    if (p.DistanceTo(sample(t).model) <= tolerance &&
+		p.DistanceTo(first.PointAt(u.x, u.y)) <= tolerance &&
+		p.DistanceTo(second.PointAt(v.x, v.y)) <= tolerance)
 		continue;
-	    return fit(ON_Interval(span.Min(), span.Mid()), depth + 1, segments) &&
-		fit(ON_Interval(span.Mid(), span.Max()), depth + 1, segments);
+	    return fit(sample, ON_Interval(span.Min(), span.Mid()), depth + 1, segments) &&
+		fit(sample, ON_Interval(span.Mid(), span.Max()), depth + 1, segments);
 	}
 	segments.push_back(std::move(piece));
 	return true;
     }
 
-    bool branch(ON_ClassArray<ON_SSX_EVENT> &events)
+    template <typename Evaluate>
+    bool append(ON_ClassArray<ON_SSX_EVENT> &events, const ON_Interval &span,
+	const Evaluate &sample) const
+    {
+	std::vector<SectionCurveSegment> segments;
+	std::unique_ptr<ON_Curve> model, uv1, uv2;
+	return fit(sample, span, 0, segments) &&
+	    join_section_segments(segments, model, uv1, uv2) &&
+	    !set_ssx_event_from_curves(events.AppendNew(), model.release(),
+		uv1.release(), uv2.release(), &first, &second, true);
+    }
+};
+
+
+struct Section {
+    Profile first, second;
+    ON_3dVector normal;
+    double cross_length;
+    ON_Interval range;
+
+    // The cosine flattens the square root at either end of the range.
+    double height(double angle) const
+    {
+	return range.ParameterAt(0.5 * (1.0 - std::cos(angle)));
+    }
+
+    Sample sample(double angle) const
+    {
+	double u, v;
+	const double h = height(angle);
+	const ON_3dPoint p = first.generator(h, u);
+	const ON_3dPoint q = second.generator(h, v);
+	const double s = ON_CrossProduct(q - p, second.ruling) * normal / cross_length;
+	const double t = ON_CrossProduct(q - p, first.ruling) * normal / cross_length;
+	return {p + s * first.ruling, first.parameter(u, s), second.parameter(v, t)};
+    }
+
+    bool branch(ON_ClassArray<ON_SSX_EVENT> &events, const SectionFit &fit)
     {
 	std::vector<double> cuts = {0.0, ON_PI};
 	for (const Profile *p : {&first, &second}) {
@@ -10356,12 +10380,7 @@ struct Section {
 		continue;
 	    first.generator(height(span.Mid()), first.reference);
 	    second.generator(height(span.Mid()), second.reference);
-	    std::vector<SectionCurveSegment> segments;
-	    std::unique_ptr<ON_Curve> model, uv1, uv2;
-	    if (!fit(span, 0, segments) ||
-		!join_section_segments(segments, model, uv1, uv2) ||
-		set_ssx_event_from_curves(events.AppendNew(), model.release(),
-		    uv1.release(), uv2.release(), first.surface, second.surface, true))
+	    if (!fit.append(events, span, [&](double t) { return sample(t); }))
 		return false;
 	}
 	return true;
@@ -10385,9 +10404,8 @@ intersect(const ON_Surface *a, const ON_Surface *b,
     cut.normal = ON_CrossProduct(cut.first.ruling, cut.second.ruling);
     cut.cross_length = cut.normal.Length();
     // The line intersection amplifies roundoff by 1 / sin(angle).
-    // Allocate five percent of the section tolerance to the fit.
-    cut.fit_tolerance = tolerance / 20.0;
-    if (!cut.normal.Unitize() || cut.cross_length * cut.fit_tolerance <=
+    const SectionFit fit(*a, *b, tolerance);
+    if (!cut.normal.Unitize() || cut.cross_length * fit.tolerance <=
 	    roundoff * cut.first.ruling.Length() * cut.second.ruling.Length())
 	return false;
     cut.first.project(cut.normal, cut.first.center);
@@ -10418,11 +10436,116 @@ intersect(const ON_Surface *a, const ON_Surface *b,
 	cut.first.side = i;
 	for (int j : {-1, 1}) {
 	    cut.second.side = j;
-	    if (!cut.branch(pending))
+	    if (!cut.branch(pending, fit))
 		return false;
 	}
     }
     return append_section_events(events, pending);
+}
+
+
+// A circular extrusion enclosing the axis of a ring torus has a
+// monotone azimuth. At each ruling the meridian equation gives two
+// heights. Use complete branches only. A turn, end contact or partial
+// branch needs the bounded surface solver.
+static bool
+parallel_torus(const ON_Surface *a, const ON_Surface *b,
+    ON_ClassArray<ON_SSX_EVENT> &events, double tolerance, double clearance)
+{
+    const bool reverse = !ON_RevSurface::Cast(a);
+    const ON_Surface *other = reverse ? a : b;
+    if (!ON_RevSurface::Cast(reverse ? b : a) || !ON_NurbsSurface::Cast(other) ||
+	other->Degree(0) != 2 || other->Degree(1) != 1)
+	return false;
+
+    const double scale = std::max(ruled_coordinate_scale(*a), ruled_coordinate_scale(*b));
+    const double roundoff = ruled_identity_tolerance(scale, tolerance);
+    torus_sections::Ring ring;
+    Profile wall;
+    if (!ring.load(reverse ? b : a, roundoff) || !wall.load(other, roundoff))
+	return false;
+    const double radius = wall.a.Length();
+    const double height = wall.ruling * ring.axis;
+    const double start = (wall.center - ring.center) * ring.axis;
+    const ON_3dPoint origin = ring.center + start * ring.axis;
+    const double offset = wall.center.DistanceTo(origin);
+    if (offset <= roundoff || radius <= offset + tolerance ||
+	std::fabs(height) <= tolerance ||
+	ON_CrossProduct(wall.ruling, ring.axis).Length() > roundoff ||
+	std::fabs(wall.a * ring.axis) > roundoff || std::fabs(wall.b * ring.axis) > roundoff ||
+	std::fabs(radius - wall.b.Length()) > roundoff ||
+	std::fabs(wall.a * wall.b) > radius * roundoff)
+	return false;
+
+    // Bound the height over the complete base circle, including the
+    // extremum where the cylinder crosses the torus center circle.
+    const double minimum = radius - offset - ring.major;
+    const double maximum = radius + offset - ring.major;
+    const double farthest = std::max(std::fabs(minimum), std::fabs(maximum));
+    const double nearest = std::max({0.0, minimum, -maximum});
+    if (nearest > ring.minor + clearance)
+	return true;
+    if (farthest >= ring.minor - clearance)
+	return false;
+    const auto rise = [&](double dr) {
+	return std::sqrt((ring.minor - dr) * (ring.minor + dr));
+    };
+
+    // The positive half of the seam plane hits exactly one generator.
+    const ON_3dVector seam = ring.seam();
+    wall.project(ON_CrossProduct(ring.axis, seam), origin);
+    double split = 0.0;
+    for (int side : {-1, 1}) {
+	wall.side = side;
+	double t;
+	const ON_3dPoint p = wall.generator(0.0, t);
+	if ((p - origin) * seam > 0.0 && t > ON_ZERO_TOLERANCE && t < 1.0 - ON_ZERO_TOLERANCE)
+	    split = t;
+    }
+    const bool forward = ON_CrossProduct(wall.a, wall.b) * ring.axis > 0.0;
+    const ON_Interval levels(start, start + height);
+    const ON_Interval angles = ring.arc->Domain();
+    const SectionFit fit(*a, *b, tolerance);
+    ON_ClassArray<ON_SSX_EVENT> pending;
+    for (int side : {-1, 1}) {
+	const ON_Interval branch(side * rise(farthest), side * rise(nearest));
+	if (branch.Max() < levels.Min() - clearance || branch.Min() > levels.Max() + clearance)
+	    continue;
+	if (branch.Max() > levels.Max() - clearance || branch.Min() < levels.Min() + clearance)
+	    return false;
+
+	// The signed meridian angle varies monotonically with radius on
+	// either half. Both ends must stay on the same unwrapped arc.
+	const auto angle = [&](double dr) { return ring.profile_angle(dr, side * rise(dr)); };
+	const double anchor = torus_sections::angle_near(angle(radius - ring.major), angles.Mid());
+	if (!angles.Includes(torus_sections::angle_near(angle(minimum), anchor)) ||
+	    !angles.Includes(torus_sections::angle_near(angle(maximum), anchor)))
+	    return false;
+
+	for (const ON_Interval &span : {ON_Interval(0.0, split), ON_Interval(split, 1.0)}) {
+	    if (!span.IsIncreasing())
+		continue;
+	    const auto sample = [&](double t) -> Sample {
+		const double u = other->Domain(0).ParameterAt(t);
+		const ON_3dPoint base = other->PointAt(u, other->Domain(1).Min());
+		const ON_3dVector radial = base - origin;
+		const double dr = radial.Length() - ring.major;
+		const double h = side * rise(dr);
+		const double f = levels.NormalizedParameterAt(h);
+		double turn = ring.turn(radial);
+		if ((EQUAL(t, span.Min()) || EQUAL(t, span.Max())) &&
+		    (turn <= ON_ZERO_TOLERANCE || turn >= 1.0 - ON_ZERO_TOLERANCE))
+		    turn = (t < span.Mid()) == forward ? 0.0 : 1.0;
+		const double alpha = torus_sections::angle_near(ring.profile_angle(dr, h), anchor);
+		const ON_3dPoint uv(ring.uv(turn, alpha));
+		const ON_3dPoint st(u, other->Domain(1).ParameterAt(f), 0.0);
+		return {base + f * wall.ruling, reverse ? st : uv, reverse ? uv : st};
+	    };
+	    if (!fit.append(pending, span, sample))
+		return false;
+	}
+    }
+    return !pending.Count() || append_section_events(events, pending);
 }
 
 } // namespace crossed_extrusions
@@ -13305,7 +13428,8 @@ ON_Intersect(const ON_Surface *surfA,
     const bool full_domains = !surfaceA_udomain && !surfaceA_vdomain &&
 	!surfaceB_udomain && !surfaceB_vdomain;
     if ((full_domains && (parallel_extrusion_sections(surfA, surfB, x, isect_tol) ||
-		torus_sections::coaxial(surfA, surfB, x, overlap_tol))) ||
+		torus_sections::coaxial(surfA, surfB, x, overlap_tol) ||
+		crossed_extrusions::parallel_torus(surfA, surfB, x, isect_tol, overlap_tol))) ||
 	append_affine_planar_ssi_event(surfA, surfB, x, isect_tol,
 	    isect_tolA, isect_tolB))
     {

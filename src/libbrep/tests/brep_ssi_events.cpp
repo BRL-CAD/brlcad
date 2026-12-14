@@ -1699,6 +1699,52 @@ check_coaxial_tori(bool split)
 }
 
 
+// The offset cylinder encloses the axis. The top ring changes
+// height and crosses each surface seam at a different point.
+static int
+check_offset_torus()
+{
+    const double major = 10.0, minor = 3.0;
+    const double offset = 0.5, radius = major - offset;
+    const ON_Plane frame(ON_3dPoint::Origin, ON_3dVector::XAxis, ON_3dVector::YAxis);
+    std::unique_ptr<ON_RevSurface> torus(ON_Torus(frame, major, minor).RevSurfaceForm());
+    const ON_Plane base(ON_3dPoint(offset, 0.0, 0.0), frame.yaxis, -frame.xaxis);
+    const ON_Cylinder wall(ON_Circle(base, radius), 2.0 * minor);
+    ON_NurbsSurface cylinder;
+    if (!torus || !torus->Transpose() || !wall.GetNurbForm(cylinder))
+	return 1;
+    const double dr = std::hypot(offset, radius) - major;
+    const ON_3dPoint seam(major, 0.0, minor);
+    const ON_3dPoint rim(offset, radius, std::sqrt(minor * minor - dr * dr));
+    const ON_Surface *surfaces[] = {torus.get(), &cylinder};
+    for (int i = 0; i < 2; ++i) {
+	ON_ClassArray<ON_SSX_EVENT> events;
+	if (!transverse_sections(surfaces[i], surfaces[1 - i], 2, false, events, 1))
+	    return 1;
+	for (int j = 0; j < events.Count(); ++j) {
+	    const ON_Curve &curve = *events[j].m_curve3d;
+	    ON_3dPoint p = curve.PointAtStart(), q = curve.PointAtEnd();
+	    if (p.DistanceTo(seam) > q.DistanceTo(seam))
+		std::swap(p, q);
+	    if (p.DistanceTo(seam) > SSI_FITTING_TOLERANCE ||
+		q.DistanceTo(rim) > SSI_FITTING_TOLERANCE)
+		return 1;
+	}
+    }
+    // Extending the cylinder through the lower half gives two distinct
+    // closed curves when both surfaces start on the same meridian.
+    const ON_Plane aligned(ON_3dPoint(offset, 0.0, -2.0 * minor), frame.xaxis, frame.yaxis);
+    const ON_Cylinder full(ON_Circle(aligned, radius), 4.0 * minor);
+    ON_ClassArray<ON_SSX_EVENT> both;
+    if (!full.GetNurbForm(cylinder) ||
+	!transverse_sections(&cylinder, torus.get(), 2, true, both, 1))
+	return 1;
+    const double z0 = both[0].m_curve3d->PointAtStart().z;
+    const double z1 = both[1].m_curve3d->PointAtStart().z;
+    return std::fabs(std::fabs(z1 - z0) - 2.0 * minor) <= SSI_FITTING_TOLERANCE ? 0 : 1;
+}
+
+
 static int
 check_parallel_cylinder_sections(bool clipped)
 {
@@ -2172,7 +2218,7 @@ main(int, char *argv[])
 	check_planar_revolution_events() +
 	check_planar_elliptical_revolution_events() +
 	check_nested_tori() + check_torus_sections() + check_finite_cylinder_torus() +
-	check_coaxial_tori(false) + check_coaxial_tori(true) +
+	check_offset_torus() + check_coaxial_tori(false) + check_coaxial_tori(true) +
 	// The first strip covers the upper tube.  Moving close to the
 	// outer radius puts both branches in the same narrow UV band.
 	check_narrow_planar_section(381.0, ON_Interval(40.0, 96.0), 1) +

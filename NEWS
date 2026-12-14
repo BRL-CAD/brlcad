@@ -13,6 +13,7 @@ changes made.  See document footer for additional details.
 --- 202X-XX-XX  Release 7.48.0                                     ---
 ----------------------------------------------------------------------
 
+* improved B-Rep cuts by offset cylinders on tori - Cliff Yapp
 * constructed exact circular cuts on coaxial B-Rep tori - Cliff Yapp
 * fixed B-Rep cuts at finite cylinder ends - Cliff Yapp
 * improved B-Rep cuts on parallel extruded surfaces - Cliff Yapp
