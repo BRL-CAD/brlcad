@@ -22583,6 +22583,33 @@ get_point_inside_trimmed_face(const TrimmedFace *tface)
 }
 
 
+// A shallow annulus cut into a plane may be entirely within the
+// classification tolerance. The distance to the center circle of
+// a complete ring torus distinguishes its two sides in model units.
+static bool
+ring_torus_side(const ON_Brep &solid, const ON_3dPoint &point, bool &inside)
+{
+    if (solid.m_F.Count() != 1 || !solid.IsSurface() || !solid.IsSolid())
+	return false;
+    const ON_RevSurface *surface = ON_RevSurface::Cast(solid.m_F[0].SurfaceOf());
+    ON_Torus ring;
+    if (!surface || !ON_ArcCurve::Cast(surface->m_curve) ||
+	!surface->IsTorus(&ring) || !ring.IsValid() ||
+	ring.MajorRadius() <= ring.MinorRadius())
+	return false;
+
+    const ON_3dVector offset = point - ring.Center();
+    const double axial = offset * ring.Axis();
+    const double radial = ON_CrossProduct(offset, ring.Axis()).Length();
+    const double distance = std::hypot(axial, radial - ring.MajorRadius()) - ring.MinorRadius();
+    const double roundoff = boolean_coordinate_roundoff_tolerance(solid.BoundingBox());
+    if (!std::isfinite(distance) || std::fabs(distance) <= BOOLEAN_REFINED_SSI_TOL + roundoff)
+	return false;
+    inside = distance < 0.0;
+    return true;
+}
+
+
 // Returns the location of the face with respect to the brep.
 //
 // Throws InvalidGeometry if given invalid arguments.
@@ -22631,10 +22658,10 @@ trimmed_face_point_brep_location(const ON_2dPoint &parameter,
     } else if (interior_surface && source) {
 	const bool planar_source = source->IsPlanar();
 	// A shallow cap can lie entirely within the section tolerance.
-	// A complete spheroid can still certify which side contains it.
+	// A complete spheroid or ring torus can still resolve the side.
 	bool inside;
-	if (planar_source && brep_boolean_spheroid_side(*brep, point,
-		BOOLEAN_REFINED_SSI_TOL, inside))
+	if (planar_source && (brep_boolean_spheroid_side(*brep, point,
+		BOOLEAN_REFINED_SSI_TOL, inside) || ring_torus_side(*brep, point, inside)))
 	    return inside ? INSIDE_BREP : OUTSIDE_BREP;
 	if (probe_strip)
 	    *probe_strip = !planar_source || boolean_ssi_tolerance < INTERSECTION_TOL;
@@ -24045,10 +24072,11 @@ certified_boundary_curve_covers_ssi_interval(
 	return false;
     }
 
-    // An arc can cross the seam of a complete circle. Comparing
-    // the interval between projected endpoints may then pick the
-    // complementary arc. In the same UV plane the two circles give
-    // a bound on the distance along the entire arc, in either sense.
+    // At the seam of a complete circle, projecting the endpoints
+    // can select the complementary arc. Resolve just that ambiguity
+    // by comparing the two supporting circles. Away from the seam
+    // keep the interval test below. A near-coincident arc may still
+    // be required to close the cut chain on the adjoining face.
     const ON_ArcCurve *circle = ON_ArcCurve::Cast(boundary_parameter_curve.get());
     const ON_ArcCurve *arc = ON_ArcCurve::Cast(&ssi_curve);
     if (circle && arc && circle->m_arc.IsCircle() && !arc->IsClosed() &&
@@ -24056,7 +24084,10 @@ certified_boundary_curve_covers_ssi_interval(
     {
 	const double bound = circle->m_arc.Center().DistanceTo(arc->m_arc.Center()) +
 	    std::fabs(circle->m_arc.Radius() - arc->m_arc.Radius());
-	if (bound <= std::min(equivalence_tolerance, ON_ZERO_TOLERANCE))
+	const double roundoff = std::min(equivalence_tolerance, ON_ZERO_TOLERANCE);
+	const ON_3dPoint seam = circle->PointAtStart();
+	if (bound <= roundoff &&
+	    seam.DistanceTo(arc->m_arc.ClosestPointTo(seam)) <= roundoff)
 	    return true;
     }
 
