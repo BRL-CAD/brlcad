@@ -23074,6 +23074,11 @@ trimmed_face_point_brep_location(const ON_2dPoint &parameter,
 	    return inside ? INSIDE_BREP : OUTSIDE_BREP;
 	if (probe_strip)
 	    *probe_strip = !planar_source || boolean_ssi_tolerance < INTERSECTION_TOL;
+    } else if (probe_strip && surface_location == ON_BREP_SURFACE && !interior_surface) {
+	// A sample near a peer trim can hit its boundary without lying
+	// on the face interior. Seek a definite side between the trims
+	// before treating the entire fragment as coincident.
+	*probe_strip = true;
     }
     if (surface_location != OUTSIDE_BREP) {
 	return surface_location;

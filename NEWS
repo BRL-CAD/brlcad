@@ -13,6 +13,7 @@ changes made.  See document footer for additional details.
 --- 202X-XX-XX  Release 7.48.0                                     ---
 ----------------------------------------------------------------------
 
+* preserved thin B-Rep walls near shared boundaries - Cliff Yapp
 * resolved nearly parallel elliptical B-Rep cuts - Cliff Yapp
 * preserved B-Rep cuts near the ends of line segments - Cliff Yapp
 * fixed B-Rep unions of cylinders with spheroidal caps - Cliff Yapp
