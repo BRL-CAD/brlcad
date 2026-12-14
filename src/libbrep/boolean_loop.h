@@ -156,6 +156,18 @@ boolean_add_span_bounds(const ON_BezierCurve &span, ON_BoundingBox &bounds)
 }
 
 
+// Bound the segment itself. Growing an initial box at the origin
+// makes even a collapsed curved segment look long after translation.
+static bool
+boolean_short_segment(const ON_Curve &curve, double tolerance)
+{
+    if (curve.IsLinear(tolerance))
+	return curve.PointAtStart().DistanceTo(curve.PointAtEnd()) < tolerance;
+    const ON_BoundingBox bounds = curve.BoundingBox();
+    return bounds.IsValid() && bounds.Diagonal().Length() < tolerance;
+}
+
+
 // A shared corner can leave only a point of an intersection after
 // clipping. Close endpoints alone do not exclude a curved loop. Bound
 // all contributing spans in model space before splitting the UV curves.
