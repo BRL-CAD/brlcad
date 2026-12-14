@@ -45,6 +45,43 @@ boolean_section_interval(const ON_Curve *curve, double start, double end)
 }
 
 
+// Split can reject a fragment ending just across a polycurve joint.
+// A short chord alone does not rule out a loop. Bound the entire
+// retained span in the same ball used to join adjacent UV pieces.
+inline bool
+boolean_section_at_joint(const ON_Curve &curve, const ON_Interval &part,
+	const ON_3dPoint &joint)
+{
+    if (!part.IsIncreasing() || !curve.Domain().Includes(part) || !joint.IsValid())
+	return false;
+    if (ON_LineCurve::Cast(&curve))
+	return curve.PointAt(part.Min()).DistanceTo(joint) < ON_ZERO_TOLERANCE &&
+	    curve.PointAt(part.Max()).DistanceTo(joint) < ON_ZERO_TOLERANCE;
+
+    const ON_NurbsCurve *nurbs = ON_NurbsCurve::Cast(&curve);
+    if (!nurbs || !nurbs->IsValid())
+	return false;
+    // A single nonempty knot span suffices at the end of a trim.
+    for (int i = 0; i <= nurbs->CVCount() - nurbs->Order(); ++i) {
+	const int k = i + nurbs->Order() - 2;
+	const ON_Interval span(nurbs->Knot(k), nurbs->Knot(k + 1));
+	if (!span.IsIncreasing() || !span.Includes(part))
+	    continue;
+	ON_BezierCurve arc;
+	if (!nurbs->ConvertSpanToBezier(i, arc) || !arc.Trim(span.NormalizedParameterAt(part)))
+	    return false;
+	for (int j = 0; j < arc.CVCount(); ++j) {
+	    ON_3dPoint point;
+	    if (!(arc.Weight(j) > 0.0) || !arc.GetCV(j, point) ||
+		!point.IsValid() || point.DistanceTo(joint) >= ON_ZERO_TOLERANCE)
+		return false;
+	}
+	return true;
+    }
+    return false;
+}
+
+
 // IsValid accepts the tolerances recorded by the builder.  Measure the
 // physical gap independently on valid solids, including reversed trims.
 inline double

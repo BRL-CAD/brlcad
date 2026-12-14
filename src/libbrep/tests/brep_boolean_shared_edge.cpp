@@ -413,6 +413,32 @@ check_short_line_remainder()
 
 
 static int
+check_section_joint()
+{
+    // Both ends lie at the joint. Only the short end intervals are
+    // confined there. The positive weight at the middle control also
+    // exercises subdivision in homogeneous coordinates.
+    const ON_3dPoint joint(0.0, 0.0, 0.0);
+    ON_NurbsCurve bend(2, true, 3, 3);
+    if (!bend.MakeClampedUniformKnotVector(1.0) ||
+	!bend.SetCV(0, joint) ||
+	!bend.SetCV(1, ON_4dPoint(1.0, 0.0, 0.0, 2.0)) ||
+	!bend.SetCV(2, joint))
+	return 1;
+
+    const double end = ON_ZERO_TOLERANCE / 4.0;
+    if (!boolean_section_at_joint(bend, ON_Interval(0.0, end), joint) ||
+	!boolean_section_at_joint(bend, ON_Interval(1.0 - end, 1.0), joint) ||
+	boolean_section_at_joint(bend, bend.Domain(), joint))
+    {
+	bu_log("Incorrect bound on the end of a curved section.\n");
+	return 1;
+    }
+    return 0;
+}
+
+
+static int
 check_section_partition()
 {
     // The two faces traverse a line in opposite directions.  One has a
@@ -487,6 +513,7 @@ main(int, char *argv[])
     failures += check_skewed_shared_edge_contact();
     failures += check_partitioned_coplanar_contact();
     failures += check_short_line_remainder();
+    failures += check_section_joint();
     failures += check_section_partition();
     failures += check_trim_projection();
     failures += check_trim_overlap();

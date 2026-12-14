@@ -13,6 +13,7 @@ changes made.  See document footer for additional details.
 --- 202X-XX-XX  Release 7.48.0                                     ---
 ----------------------------------------------------------------------
 
+* kept B-Rep cuts ending just beyond a trim joint - Cliff Yapp
 * paired short B-Rep cuts with adjoining cap rims - Cliff Yapp
 * preserved straight B-Rep cuts across narrow faces - Cliff Yapp
 * separated B-Rep cylinder cuts within overlap tolerance - Cliff Yapp
