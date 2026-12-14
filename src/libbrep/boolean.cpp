@@ -9747,12 +9747,16 @@ boolean_find_inner_loop_endpoint(
 	if (boolean_find_exact_boundary_endpoint_hit(geometry,
 		curve_parameter, boundary, parameter_tolerance, boundary_hit, allow_turn))
 	    return true;
-	if (cut == LoopCut::Annulus)
-	    return boolean_find_closed_boundary_seam_endpoint_hit(geometry,
+	// A chain turning around a cutter edge can meet the same seam
+	// vertex as a single cut across an annulus.
+	if (cut != LoopCut::SameHole &&
+	    boolean_find_closed_boundary_seam_endpoint_hit(geometry,
 		curve_parameter, boundary, face->m_face->SurfaceOf(),
-		parameter_tolerance, boundary_hit);
-	return boolean_find_near_boundary_endpoint_hit(geometry, curve_parameter,
-	    boundary, face->m_face->SurfaceOf(), parameter_tolerance, boundary_hit);
+		parameter_tolerance, boundary_hit))
+	    return true;
+	return cut != LoopCut::Annulus &&
+	    boolean_find_near_boundary_endpoint_hit(geometry, curve_parameter,
+		boundary, face->m_face->SurfaceOf(), parameter_tolerance, boundary_hit);
     };
     if (find_hit(face->m_outerloop, hit))
     {
