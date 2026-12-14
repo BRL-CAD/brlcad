@@ -957,6 +957,11 @@ foreach(region r68 r72 r74)
   add_exact_corpus_test(m35 ${region} shared_rim 12 16384 TIMEOUT 240 --ray-tolerance 0.000005 --require-trim-closure)
 endforeach()
 
+# The cutter end plane crosses the center of the cap. Both the through
+# bore and the short flared cut used to lose the surrounding face.
+add_exact_corpus_test(m35 r481 tilted_bore 5 65536 --ray-tolerance 0.000005 --require-trim-closure)
+add_exact_corpus_test(m35 r1010 tilted_flare 7 65536 --ray-tolerance 0.000005 --require-trim-closure)
+
 # A coarser section leaves the endpoints of the bend 0.0374 mm apart.
 add_exact_corpus_test(m35 r1008 trim_gap 6 16384 TIMEOUT 90 --ray-tolerance 0.000005 --require-trim-closure)
 
