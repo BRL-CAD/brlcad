@@ -122,6 +122,30 @@ check_asymmetric_segmented_retrace()
 
 
 static int
+check_oblique_loop_bounds()
+{
+    // Both midpoints are inside the other polyline's bounding box.
+    // Each lies outside all the other curve's individual spans.
+    const ON_3dPoint end(LOOP_LENGTH, LOOP_LENGTH, 0.0);
+    ON_3dPointArray points;
+    points.Append(ON_3dPoint::Origin);
+    points.Append(ON_3dPoint(FIRST_SUBDIVISION, SECOND_SUBDIVISION, 0.0));
+    points.Append(end);
+    ON_SimpleArray<ON_Curve *> loop;
+    loop.Append(new ON_PolylineCurve(points));
+    points.Reverse();
+    points[1] = ON_3dPoint(SECOND_SUBDIVISION, FIRST_SUBDIVISION, 0.0);
+    loop.Append(new ON_PolylineCurve(points));
+    if (!boolean_loop_has_unmatched_point(loop)) {
+	bu_log("Span bounds did not rule out an oblique retrace\n");
+	free_loop(loop);
+	return 1;
+    }
+    return check_loop("oblique polyline loop", loop, false);
+}
+
+
+static int
 check_segmented_corner_retrace()
 {
     // The reverse arc covers the whole polyline, but neither line alone
@@ -514,6 +538,7 @@ main(int, char *argv[])
 	check_crescent_direction() +
 	check_loop_reversal_preserves_edges() +
 	check_asymmetric_segmented_retrace() +
+	check_oblique_loop_bounds() +
 	check_segmented_corner_retrace() +
 	check_curved_retrace() +
 	check_rectangle_is_retained() +
