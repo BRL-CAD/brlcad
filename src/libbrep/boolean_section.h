@@ -42,6 +42,52 @@ boolean_maximum_trim_gap(const ON_Brep &solid)
 }
 
 
+// The overlap of two copies of a polyline trim has only two ends.
+// Intersecting the individual segments introduces a split at every knot,
+// so a run of short segments can disappear during loop simplification.
+// Verify both sets of knots since closing a loop may have moved a point.
+inline bool
+boolean_polyline_trim_overlap(const ON_PolylineCurve &a, const ON_Interval &first,
+    const ON_PolylineCurve &b, const ON_Interval &second, double tolerance,
+    ON_X_EVENT &event)
+{
+    const ON_Interval overlap(std::max(first.Min(), second.Min()),
+	std::min(first.Max(), second.Max()));
+    if (!overlap.IsIncreasing())
+	return false;
+
+    const ON_Interval da = a.Domain();
+    const ON_Interval db = b.Domain();
+    // Between consecutive knots both maps are affine. The maximum
+    // deviation on each interval occurs at one of its endpoints.
+    const auto agrees = [&](const ON_PolylineCurve &curve, const ON_Interval &span) {
+	const ON_Interval domain = curve.Domain();
+	for (int i = 0; i < curve.m_t.Count(); ++i) {
+	    const double t = span.ParameterAt(domain.NormalizedParameterAt(curve.m_t[i]));
+	    if (!overlap.Includes(t))
+		continue;
+	    const ON_3dPoint p = a.PointAt(da.ParameterAt(first.NormalizedParameterAt(t)));
+	    const ON_3dPoint q = b.PointAt(db.ParameterAt(second.NormalizedParameterAt(t)));
+	    if (!p.IsValid() || !q.IsValid() || p.DistanceTo(q) > tolerance)
+		return false;
+	}
+	return true;
+    };
+    if (!agrees(a, first) || !agrees(b, second))
+	return false;
+
+    event.m_type = ON_X_EVENT::ccx_overlap;
+    for (int end = 0; end < 2; ++end) {
+	const double t = overlap[first.IsIncreasing() ? end : 1 - end];
+	event.m_a[end] = da.ParameterAt(first.NormalizedParameterAt(t));
+	event.m_b[end] = db.ParameterAt(second.NormalizedParameterAt(t));
+	event.m_A[end] = a.PointAt(event.m_a[end]);
+	event.m_B[end] = b.PointAt(event.m_b[end]);
+    }
+    return true;
+}
+
+
 // Each face can introduce additional vertices when it clips a section.
 // Agree on their order in the original model curve's normalized domain
 // before either face creates output edges.
