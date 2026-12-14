@@ -11083,16 +11083,16 @@ crossed_extrusions(const ON_Surface *a, const ON_Surface *b,
     cut.second.project(cut.normal, cut.first.center);
 
     // Compare the two lower supports and the two upper supports
-    // along the common normal. Even one closely spaced pair can make
-    // a proximity walk switch branches. Use the same construction
-    // on a tighter retry. Leave simultaneous contact at both ends
-    // to the bounded solver.
+    // along the common normal. The bounded solver tests for overlap
+    // beyond the point tolerance and can join separate branches there.
+    // Keep the same construction on a tighter retry, but fit to the
+    // requested accuracy. Leave double contact to the bounded solver.
     const double delta = std::fabs(cut.first.radius - cut.second.radius);
     const double offset = std::fabs(cut.second.offset);
     const double near_gap = std::fabs(delta - offset);
     const double far_gap = delta + offset;
     const double turn_tolerance = std::max(INTERSECTION_TOL, tolerance);
-    if (near_gap > turn_tolerance ||
+    if (near_gap > default_overlap_tolerance(turn_tolerance) ||
 	(far_gap <= turn_tolerance && near_gap <= 2.0 * roundoff))
 	return false;
     // With two rims at the same station the finite ends determine
