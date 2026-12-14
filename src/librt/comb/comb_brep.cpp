@@ -2481,6 +2481,36 @@ without_common_cut(const union tree *node, const union tree *cutter,
 }
 
 
+// (A - B) union (C - A) = (A union C) - (A intersect B).
+// Joining first avoids intersecting A with a copy of its own wall
+// on C - A. Restrict B to A so an overhang on C survives the cut.
+static bool
+join_at_shared_cut(const union tree *first, const union tree *second,
+    const struct db_i *dbip, union tree &joined, union tree &difference,
+    std::list<union tree> &path)
+{
+    if (first->tr_op != OP_SUBTRACT || second->tr_op != OP_SUBTRACT)
+	return false;
+    if (!trees_identical(first->tr_b.tb_left, second->tr_b.tb_right)) {
+	std::swap(first, second);
+	if (!trees_identical(first->tr_b.tb_left, second->tr_b.tb_right))
+	    return false;
+    }
+    // Joining two curved bodies can introduce a harder intersection
+    // than the original cut and bypass the simpler sleeve operation.
+    const union tree *base = first->tr_b.tb_left;
+    if (!first->tr_b.tb_right || !polyhedral_expression(second->tr_b.tb_left, dbip) ||
+	polyhedral_expression(base, dbip))
+	return false;
+
+    borrow_binary_operands(joined, OP_UNION, base, second->tr_b.tb_left);
+    path.emplace_back();
+    borrow_binary_operands(path.back(), OP_INTERSECT, base, first->tr_b.tb_right);
+    borrow_binary_operands(difference, OP_SUBTRACT, &joined, &path.back());
+    return true;
+}
+
+
 // (A - C) union (B - C) = (A union B) - C. Cutting once avoids
 // intersecting two copies of the same wall. The list keeps all
 // borrowed child pointers stable until the conversion finishes.
@@ -3271,8 +3301,9 @@ conv_tree(
 		const bool grouped = t->tr_op == OP_SUBTRACT && !planar &&
 		    !state.grouping_cuts &&
 		    group_overlapping_cuts(first, second, dbip, tol, inner, difference);
-		const bool clipped = t->tr_op == OP_UNION && chain_op != OP_UNION &&
-		    factor_clipped_union(t, difference, path);
+		const bool clipped = t->tr_op == OP_UNION &&
+		    ((chain_op != OP_UNION && factor_clipped_union(t, difference, path)) ||
+		     join_at_shared_cut(first, second, dbip, inner, difference, path));
 		const bool reordered = t->tr_op == OP_UNION ?
 		    clipped || factor_common_cut(first, second, inner, difference, path) ||
 		    join_before_boring(first, second, dbip, tol, difference, path) :
@@ -3349,6 +3380,7 @@ conv_tree(
 		    delete left;
 		    break;
 		}
+		const ON_Brep *cut_context = left;
 		/* A spatially disjoint subtractor cannot change the converted
 		 * minuend.  Prove that before converting the right subtree so an
 		 * irrelevant unsupported or geometrically invalid primitive does
@@ -3361,6 +3393,12 @@ conv_tree(
 		    const int right_bounds_status = loose_subtree_bounds(
 			right_bounds, t->tr_b.tb_right, dbip, tol,
 			active_combinations);
+		    // A bounded intersection supplies its own finite operand.
+		    // Starting with the minuend would clip the cutter to it
+		    // and intersect the same boundaries again on subtraction.
+		    if (right_bounds_status == LOOSE_SUBTREE_BOUNDS_AVAILABLE &&
+			t->tr_b.tb_right->tr_op == OP_INTERSECT)
+			cut_context = nullptr;
 		    const fastf_t distance_tolerance = tol != NULL ?
 			boolean_regularization_tolerance(*tol) : BN_TOL_DIST;
 		    if (right_bounds_status == LOOSE_SUBTREE_BOUNDS_AVAILABLE &&
@@ -3376,7 +3414,7 @@ conv_tree(
 		old = right = ON_Brep::New();
 		right_bound = opposite_regularization_bound(bound);
 		ret = conv_tree(&right, t->tr_b.tb_right, dbip, tol,
-		    regularization, right_bound, left, tree_path + ".R",
+		    regularization, right_bound, cut_context, tree_path + ".R",
 		    model_expansion, state);
 		if (ret < BREP_BOOLEAN_SUCCESS) {
 		    delete old;

@@ -348,6 +348,17 @@ foreach(part grow shrink tilt)
 endforeach()
 unset(nested_faces)
 
+# The bore belongs to the cylinder only. The top millimeter of the
+# block must survive above it in both orders and with an explicit clip.
+add_brep_boolean_fixture(brep_boolean_overhang)
+foreach(part body_first block_first clipped)
+  add_brep_boolean_success_case(
+    brep_boolean_overhang_${part} brep_boolean_overhang ${part}.r
+    --require-faces 11 --require-trim-closure --require-material-match
+    --ray-tolerance 0.000005 --require-interval -3,1,-1,0,0,1,11,12
+  )
+endforeach()
+
 # The end of the blind cut and the cylinder cap must stay distinct on
 # both copies of the seam. Only the thin end wall intersects this ray.
 add_brep_boolean_fixture(brep_boolean_blind_seam)
@@ -1382,8 +1393,11 @@ add_exact_corpus_test(m35 r671 planar_partition 42 65536 --require-trim-closure)
 add_exact_corpus_test(m35 r655 planar_partition 21 65536 --require-trim-closure)
 
 # The inner rims of the annulus are coincident with sections of the
-# cylinder.  Fragmenting either circle leaves an unmatched edge.
-add_exact_corpus_test(havoc r.rot118 coincident_rims 7 65536 --ray-tolerance 0.000005)
+# cylinder. Fragmenting either circle leaves an unmatched edge.
+# Joining the two curved bodies first can exhaust the section budget.
+foreach(component r.rot118 r.rot218)
+  add_exact_corpus_test(havoc ${component} coincident_rims 7 65536 --ray-tolerance 0.000005 --require-trim-closure)
+endforeach()
 
 # Both branches subtract the same solid. One cut is nested inside
 # an intersection. Joining independently cut walls exhausts SSI work.
@@ -2232,6 +2246,7 @@ cmakefiles(
   brep_boolean_wall_contact.asc
   brep_boolean_finite_cap.asc
   brep_boolean_nested_cuts.asc
+  brep_boolean_overhang.asc
   brep_boolean_blind_seam.asc
   brep_boolean_stepped_notch.asc
   brep_boolean_split_caps.asc
