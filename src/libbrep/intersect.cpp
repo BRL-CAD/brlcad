@@ -5755,7 +5755,8 @@ set_ssx_event_from_curves(
     ON_Curve *uvB,
     const ON_Surface *surfA,
     const ON_Surface *surfB,
-    bool known_transverse = false)
+    bool known_transverse = false,
+    double orientation_fraction = 0.0)
 {
     int status = 0;
 
@@ -5788,13 +5789,11 @@ set_ssx_event_from_curves(
     if (is_tangent || known_transverse) {
 	// Keep analytic sections oriented along normal B cross normal A,
 	// even where the generic angular test sees parallel normals.
-	ON_3dVector direction = event.m_curve3d->TangentAt(0);
-	ON_3dVector SurfaceNormalA = surfA->NormalAt(
-	    event.m_curveA->PointAtStart().x,
-	    event.m_curveA->PointAtStart().y);
-	ON_3dVector SurfaceNormalB = surfB->NormalAt(
-	    event.m_curveB->PointAtStart().x,
-	    event.m_curveB->PointAtStart().y);
+	const ON_3dVector direction = event.m_curve3d->TangentAt(orientation_fraction);
+	const ON_3dPoint uv_a = event.m_curveA->PointAt(orientation_fraction);
+	const ON_3dPoint uv_b = event.m_curveB->PointAt(orientation_fraction);
+	const ON_3dVector SurfaceNormalA = surfA->NormalAt(uv_a.x, uv_a.y);
+	const ON_3dVector SurfaceNormalB = surfB->NormalAt(uv_b.x, uv_b.y);
 	if (ON_DotProduct(direction, ON_CrossProduct(SurfaceNormalB, SurfaceNormalA)) < 0) {
 	    if (!(event.m_curve3d->Reverse() &&
 		  event.m_curveA->Reverse() &&
@@ -10331,62 +10330,170 @@ brep_boolean_same_torus(const ON_Surface *a, const ON_Surface *b)
 }
 
 
+namespace elliptical_sections {
+
+// Match the four rational quadratic quadrants used for elliptical rails.
+// The control points alone do not certify the parameterization.
+static const ON_NurbsSurface *
+elliptical_strip(const ON_Surface *input)
+{
+    const ON_NurbsSurface *surface = ON_NurbsSurface::Cast(input);
+    if (!surface || surface->Degree(0) != 2 || surface->Degree(1) != 1 ||
+	surface->CVCount(0) != 9 || surface->CVCount(1) != 2 ||
+	!surface->IsClosed(0))
+	return nullptr;
+
+    const ON_Interval domain = surface->Domain(0);
+    for (int i = 0; i < surface->KnotCount(0); ++i) {
+	const double knot = domain.ParameterAt(0.25 * (i / 2));
+	if (!EQUAL(surface->Knot(0, i), knot))
+	    return nullptr;
+    }
+    return surface;
+}
+
+
+struct Rail {
+    ON_3dPoint center;
+    ON_3dVector a, b;
+
+    bool matches(const ON_NurbsSurface &surface, int rail,
+	const ON_3dPoint &origin, double tolerance) const
+    {
+	const ON_3dVector axes[4] = {a, b, -a, -b};
+	for (int i = 0; i < surface.CVCount(0); ++i) {
+	    const int quadrant = i / 2;
+	    ON_3dPoint cv = origin + axes[quadrant % 4];
+	    if (i % 2)
+		cv += axes[(quadrant + 1) % 4];
+	    const double weight = i % 2 ? std::sqrt(0.5) : 1.0;
+	    ON_3dPoint actual;
+	    if (!surface.GetCV(i, rail, actual) || !actual.IsValid() ||
+		actual.DistanceTo(cv) > tolerance ||
+		std::fabs(surface.Weight(i, rail) - weight) > ON_EPSILON)
+		return false;
+	}
+	return true;
+    }
+
+    bool load(const ON_NurbsSurface &surface, int rail, double tolerance)
+    {
+	ON_3dPoint p, q, r;
+	if (!surface.GetCV(0, rail, p) || !surface.GetCV(2, rail, q) ||
+	    !surface.GetCV(4, rail, r))
+	    return false;
+	center = 0.5 * (p + r);
+	a = p - center;
+	b = q - center;
+	return matches(surface, rail, center, tolerance);
+    }
+};
+
+
+// Two ruled walls fan out from a common ellipse to translated copies
+// of another ellipse. At a given height the profiles differ only by a
+// translation along their second axis. Equating the first coordinates
+// gives equal or opposite angles. Equal angles give only the common rim.
+// Opposite angles give a section in the plane of reflection, including
+// both contacts with that rim where the surface normals coincide.
+static bool
+mirrored(const ON_Surface *first, const ON_Surface *second,
+    ON_ClassArray<ON_SSX_EVENT> &events, double tolerance)
+{
+    const ON_NurbsSurface *a = elliptical_strip(first);
+    const ON_NurbsSurface *b = elliptical_strip(second);
+    if (!a || !b || a->Domain(0) != b->Domain(0) || a->Domain(1) != b->Domain(1))
+	return false;
+
+    const double scale = std::max(ruled_coordinate_scale(*a), ruled_coordinate_scale(*b));
+    const double roundoff = ruled_identity_tolerance(scale, tolerance);
+    ON_3dPoint p, q;
+    if (!a->GetCV(0, 0, p) || !b->GetCV(0, 0, q))
+	return false;
+    const int common = p.DistanceTo(q) <= roundoff ? 0 : 1;
+    const int separate = 1 - common;
+    Rail rim, base;
+    if (!rim.load(*a, common, roundoff) || !rim.matches(*b, common, rim.center, roundoff) ||
+	!base.load(*a, separate, roundoff) || !b->GetCV(0, separate, q) ||
+	!base.matches(*b, separate, q - base.a, roundoff))
+	return false;
+
+    const ON_3dPoint middle = 0.5 * (base.center + (q - base.a));
+    ON_3dVector axis = base.center - middle;
+    if (axis.Length() <= base.b.Length() + tolerance || !axis.Unitize())
+	return false;
+
+    // Parallel, nondegenerate profile planes make height a one-to-one
+    // ruling parameter. Neither interpolated axis may collapse or turn.
+    ON_3dVector normal = ON_CrossProduct(axis, base.a);
+    const ON_3dVector height = rim.center - middle;
+    if (!normal.Unitize() || std::fabs(height * normal) <= tolerance ||
+	std::fabs(height * axis) > roundoff || std::fabs(rim.a * normal) > roundoff ||
+	std::fabs(base.a * axis) > roundoff || std::fabs(rim.a * axis) > roundoff ||
+	ON_CrossProduct(axis, base.b).Length() > roundoff ||
+	ON_CrossProduct(axis, rim.b).Length() > roundoff ||
+	base.a * rim.a <= 0.0 || base.b * rim.b <= 0.0 ||
+	std::min({base.a.Length(), base.b.Length(), rim.a.Length(), rim.b.Length()}) <= tolerance)
+	return false;
+
+    const ON_Interval u = a->Domain(0);
+    const double v = a->Domain(1)[common];
+    const ON_Interval halves[] = {ON_Interval(u.Min(), u.Mid()), ON_Interval(u.Mid(), u.Max())};
+    const ON_Interval &half = halves[base.b * axis < 0.0 ? 0 : 1];
+    ON_NurbsSurface strip(*a);
+    ON_NurbsCurve model, uv;
+    if (!strip.Trim(0, half) ||
+	!planar_ruled_section(strip, 1, ON_Plane(middle, axis), roundoff, model, uv))
+	return false;
+
+    ON_NurbsCurve reflected(uv);
+    ON_Xform mirror(1.0);
+    mirror[0][0] = -1.0;
+    mirror[0][3] = u.Min() + u.Max();
+    if (!reflected.Transform(mirror))
+	return false;
+
+    // The cross product of the normals reverses across each contact.
+    // Split the rim there and orient all three arcs in their interiors.
+    constexpr double interior = 0.5;
+    ON_ClassArray<ON_SSX_EVENT> pending;
+    for (const ON_Interval &arc : halves) {
+	std::unique_ptr<ON_Curve> edge(a->IsoCurve(0, v));
+	if (!edge || !edge->Trim(arc))
+	    return false;
+	const ON_LineCurve line(ON_2dPoint(arc.Min(), v), ON_2dPoint(arc.Max(), v));
+	if (set_ssx_event_from_curves(pending.AppendNew(), edge.release(),
+		line.DuplicateCurve(), line.DuplicateCurve(), a, b, true, interior))
+	    return false;
+    }
+    if (set_ssx_event_from_curves(pending.AppendNew(), model.DuplicateCurve(),
+	    uv.DuplicateCurve(), reflected.DuplicateCurve(), a, b, true, interior))
+	return false;
+    return append_section_events(events, pending);
+}
+
+
 // Slice parallel to both ruling directions. Each extruded ellipse
 // supplies two straight lines in a slice. Intersect all four pairs
 // independently. When the projected radii are nearly equal a walk
 // based on proximity can switch pairs at a turn, even though the
 // intersection curves never meet.
-namespace crossed_extrusions {
-
-struct Profile {
+struct Profile : Rail {
     const ON_NurbsSurface *surface;
-    ON_3dPoint center;
-    ON_3dVector a, b, ruling;
+    ON_3dVector ruling;
     double offset, x, y, radius;
     int side;
     double reference;
 
-    // Match the four rational quadratic quadrants used by TGCs. Both
-    // rails must have the same parameterization up to translation.
     bool load(const ON_Surface *input, double tolerance)
     {
-	surface = ON_NurbsSurface::Cast(input);
-	if (!surface || surface->Degree(0) != 2 || surface->Degree(1) != 1 ||
-	    surface->CVCount(0) != 9 || surface->CVCount(1) != 2 ||
-	    !surface->IsClosed(0))
+	surface = elliptical_strip(input);
+	ON_3dPoint p, top;
+	if (!surface || !Rail::load(*surface, 0, tolerance) ||
+	    !surface->GetCV(0, 0, p) || !surface->GetCV(0, 1, top))
 	    return false;
-
-	const ON_Interval domain = surface->Domain(0);
-	for (int i = 0; i < surface->KnotCount(0); ++i) {
-	    const double knot = domain.ParameterAt(0.25 * (i / 2));
-	    if (!EQUAL(surface->Knot(0, i), knot))
-		return false;
-	}
-
-	ON_3dPoint p, q, r, top;
-	if (!surface->GetCV(0, 0, p) || !surface->GetCV(2, 0, q) ||
-	    !surface->GetCV(4, 0, r) || !surface->GetCV(0, 1, top))
-	    return false;
-	center = 0.5 * (p + r);
-	a = p - center;
-	b = q - center;
 	ruling = top - p;
-	const ON_3dVector axes[4] = {a, b, -a, -b};
-	for (int i = 0; i < surface->CVCount(0); ++i) {
-	    const int quadrant = i / 2;
-	    ON_3dPoint cv = center + axes[quadrant % 4];
-	    if (i % 2)
-		cv += axes[(quadrant + 1) % 4];
-	    const double weight = i % 2 ? std::sqrt(0.5) : 1.0;
-	    for (int rail = 0; rail < 2; ++rail) {
-		ON_3dPoint actual;
-		if (!surface->GetCV(i, rail, actual) || !actual.IsValid() ||
-		    actual.DistanceTo(rail ? cv + ruling : cv) > tolerance ||
-		    std::fabs(surface->Weight(i, rail) - weight) > ON_EPSILON)
-		    return false;
-	    }
-	}
-	return true;
+	return matches(*surface, 1, center + ruling, tolerance);
     }
 
     void project(const ON_3dVector &normal, const ON_3dPoint &origin)
@@ -10544,7 +10651,7 @@ struct Section {
 
 
 static bool
-intersect(const ON_Surface *a, const ON_Surface *b,
+crossed_extrusions(const ON_Surface *a, const ON_Surface *b,
     ON_ClassArray<ON_SSX_EVENT> &events, double tolerance)
 {
     if (!ON_NurbsSurface::Cast(a) || !ON_NurbsSurface::Cast(b) ||
@@ -10703,14 +10810,14 @@ parallel_torus(const ON_Surface *a, const ON_Surface *b,
     return !pending.Count() || append_section_events(events, pending);
 }
 
-} // namespace crossed_extrusions
+} // namespace elliptical_sections
 
 bool
 brep_boolean_supporting_sections(const ON_Surface *first,
     const ON_Surface *second, ON_ClassArray<ON_SSX_EVENT> &events,
     double tolerance)
 {
-    if (crossed_extrusions::intersect(first, second, events, tolerance))
+    if (elliptical_sections::crossed_extrusions(first, second, events, tolerance))
 	return true;
     const bool plane_first = ON_RevSurface::Cast(second) != NULL;
     const ON_Surface *other = plane_first ? second : first;
@@ -13562,9 +13669,10 @@ ON_Intersect(const ON_Surface *surfA,
     const bool full_domains = !surfaceA_udomain && !surfaceA_vdomain &&
 	!surfaceB_udomain && !surfaceB_vdomain;
     if ((full_domains && (parallel_extrusion_sections(surfA, surfB, x, isect_tol) ||
+		elliptical_sections::mirrored(surfA, surfB, x, isect_tol) ||
 		torus_sections::coaxial(surfA, surfB, x, overlap_tol) ||
 		torus_sections::centered_sphere(surfA, surfB, x, isect_tol, overlap_tol) ||
-		crossed_extrusions::parallel_torus(surfA, surfB, x, isect_tol, overlap_tol))) ||
+		elliptical_sections::parallel_torus(surfA, surfB, x, isect_tol, overlap_tol))) ||
 	append_affine_planar_ssi_event(surfA, surfB, x, isect_tol,
 	    isect_tolA, isect_tolB))
     {
