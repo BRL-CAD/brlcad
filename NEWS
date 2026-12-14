@@ -25,10 +25,8 @@ changes made.  See document footer for additional details.
 * fixed MGED -a display attachment with piped input - Cliff Yapp
 * added bot_* operations to bot command as subcommands -  Cliff Yapp
 * fixed MGED HYP parameter edits to set absolute values - Cliff Yapp
-* added renderer-neutral libged database change events - Cliff Yapp
-* generalized librt and libged editing APIs and sessions - Cliff Yapp
 * switched MGED to using a built-in HTML manual viewer - Cliff Yapp
-* added namespaced Tcl interfaces for MGED and core components - Cliff Yapp
+
 
 ----------------------------------------------------------------------
 --- 2026-11-03  Release 7.46.0                                     ---
