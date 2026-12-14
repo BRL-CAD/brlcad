@@ -23,7 +23,7 @@
 #include "nurbs_overlap.h"
 
 
-// A linked section already has two boundary hits. Preserve Split's
+// A section with two known boundary hits should preserve Split's
 // endpoint snapping, but if it cannot construct the discarded end of
 // a line, trim just the retained interval. Loop classification also
 // probes tiny intervals and must not acquire additional edges here.
