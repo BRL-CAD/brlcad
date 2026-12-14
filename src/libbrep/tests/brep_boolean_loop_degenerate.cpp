@@ -193,6 +193,41 @@ check_rectangle_is_retained()
 }
 
 
+// Use an ellipse so that the tangent contact is a rational knot.
+// Both a short secant and a near miss must go to the general solver.
+static int
+check_tangent_knot()
+{
+    ON_NurbsCurve rim;
+    const ON_Ellipse ellipse(ON_Plane::World_xy, LOOP_LENGTH, FIRST_SUBDIVISION);
+    if (!ellipse.GetNurbForm(rim) || !rim.ChangeDimension(2))
+	return 1;
+    for (int orientation : {0, 1}) {
+	if (orientation && !rim.Reverse())
+	    return 1;
+	const double offset = 0.5 * INTERSECTION_TOL;
+	for (double delta : {0.0, offset, -offset}) {
+	    const double y = FIRST_SUBDIVISION + delta;
+	    ON_LineCurve line(ON_2dPoint(-LOOP_LENGTH, y), ON_2dPoint(LOOP_LENGTH, y));
+	    ON_PolyCurve linked;
+	    if (!linked.Append(line.DuplicateCurve()))
+		return 1;
+	    double t, knot;
+	    const bool found = boolean_supporting_knot(linked, rim, INTERSECTION_TOL, t, knot);
+	    if (found != ZERO(delta))
+		return 1;
+	    if (found) {
+		const ON_3dPoint top(0.0, y, 0.0);
+		if (rim.PointAt(knot).DistanceTo(top) > ON_ZERO_TOLERANCE ||
+		    linked.PointAt(t).DistanceTo(top) > ON_ZERO_TOLERANCE)
+		    return 1;
+	    }
+	}
+    }
+    return 0;
+}
+
+
 static int
 check_circle_parity()
 {
@@ -408,6 +443,7 @@ main(int, char *argv[])
 	check_rectangle_is_retained() +
 	check_single_circle_is_retained() +
 	check_circle_parity() +
+	check_tangent_knot() +
 	check_single_collinear_retrace() +
 	check_thin_rectangle_is_retained() +
 	check_repeated_crossing_is_retained();

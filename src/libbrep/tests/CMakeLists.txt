@@ -1111,6 +1111,18 @@ add_exact_corpus_test(havoc r.tgear1 curved_rim 7 65536 --ray-tolerance 0.000005
 # Successive unions reuse partial meridians and a previously split rim.
 add_exact_corpus_test(havoc lt_r.mis51 split_caps 12 16384 TIMEOUT 90 --ray-tolerance 0.000005 --require-trim-closure)
 
+# A spurious split left two opposing internal caps. The result was
+# closed and valid, yet this line lost a 30 mm interval.
+add_exact_corpus_test(
+  havoc rt_r.mis33 tangent_knot 12 65536 TIMEOUT 90 --ray-tolerance 0.000005 --require-trim-closure
+  --require-interval 11545.25,-2800,430,-1,1,0,31.676491,61.629998
+)
+# The two charts used different points on the same tangent ruling.
+add_exact_corpus_test(havoc r.s_box1 tangent_knot 12 65536 TIMEOUT 90 --ray-tolerance 0.000005 --require-trim-closure)
+# Three shared cuts meet at a pole. Merging the first pair can
+# retire the vertex at the end of the current loop.
+add_exact_corpus_test(havoc rt_r.mis51 tangent_knot 12 16384 TIMEOUT 90 --ray-tolerance 0.000005 --require-trim-closure)
+
 # Require two natural spherical walls to join the matching cylinder
 # rims.  The native B-Rep trace of r.rad1 misses a grazing interval even
 # on the analytic hemisphere.  Keep the semantic and topology checks.

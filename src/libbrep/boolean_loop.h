@@ -18,6 +18,75 @@
 #include "brep/intersect.h"
 
 
+// In a trim chart a straight cut can meet a spline tangentially
+// at a knot. Iterating near this double root may report a cloud of
+// crossings. Require the knot to interpolate its control point, both
+// tangent controls to lie on the line, and every other control to
+// lie strictly on the same side. With positive weights this excludes
+// any other contact, including overlap of a whole span.
+static bool
+boolean_supporting_knot(const ON_Curve &cut, const ON_Curve &boundary,
+    double tolerance, double &cut_parameter, double &knot)
+{
+    const ON_NurbsCurve *curve = ON_NurbsCurve::Cast(&boundary);
+    if (!curve || curve->Degree() < 2 || curve->CVCount() < 2 * curve->Degree() + 1 ||
+	cut.Degree() != 1 || cut.SpanCount() != 1 || !curve->IsClamped())
+	return false;
+
+    // Linked cuts can wrap a line in a polycurve. Its parameter
+    // must still be affine in the endpoints.
+    if (!ON_LineCurve::Cast(&cut)) {
+	ON_NurbsCurve segment;
+	if (cut.GetNurbForm(segment) != 1 || segment.IsRational() || segment.CVCount() != 2)
+	    return false;
+    }
+
+    const ON_Line line(cut.PointAtStart(), cut.PointAtEnd());
+    ON_3dVector normal(-line.Direction().y, line.Direction().x, 0.0);
+    if (!normal.Unitize())
+	return false;
+    const double scale = std::max({1.0, line.from.MaximumCoordinate(),
+	line.to.MaximumCoordinate()});
+    // Allow for roundoff from transforming the cut into this chart.
+    // The ordinary intersection band can contain two distinct roots.
+    constexpr double transform_roundoff = 256.0 * ON_EPSILON;
+    const double roundoff = std::min(tolerance, transform_roundoff * scale);
+    int first = -1, count = 0, side = 0;
+    for (int i = 0; i < curve->CVCount(); ++i) {
+	ON_3dPoint p;
+	if (!(curve->Weight(i) > ON_ZERO_TOLERANCE) || !curve->GetCV(i, p) || !p.IsValid())
+	    return false;
+	const double d = normal * (p - line.from);
+	if (std::fabs(d) <= roundoff) {
+	    if (!count)
+		first = i;
+	    if (i != first + count)
+		return false;
+	    ++count;
+	} else {
+	    const int sign = d > 0.0 ? 1 : -1;
+	    if (side && side != sign)
+		return false;
+	    side = sign;
+	}
+    }
+
+    constexpr int tangent_controls = 3; // Contact and one neighbour on each side.
+    if (count != tangent_controls || first <= 0 || first + count >= curve->CVCount())
+	return false;
+    const int center = first + 1;
+    knot = curve->Knot(center);
+    if (!EQUAL(knot, curve->Knot(center + curve->Degree() - 1)))
+	return false;
+    const ON_3dPoint touch = curve->PointAt(knot);
+    double fraction;
+    if (!line.ClosestPointTo(touch, &fraction))
+	return false;
+    cut_parameter = cut.Domain().ParameterAt(std::clamp(fraction, 0.0, 1.0));
+    return cut.PointAt(cut_parameter).DistanceTo(touch) <= roundoff;
+}
+
+
 template <typename Visitor>
 static bool
 for_each_boolean_bezier_span(const ON_NurbsCurve &curve, Visitor visit)
