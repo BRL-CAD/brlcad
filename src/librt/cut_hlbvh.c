@@ -97,7 +97,7 @@ init_interior(struct bvh_build_node *node, uint8_t axis, struct bvh_build_node *
 }
 
 struct bu_pool *
-hlbvh_init_pool(size_t n_primatives) {
+hlbvh_init_pool(size_t n_primitives) {
     /*
      * This pool must have enough size to fit the whole tree or the
      * algorithm will fail. It stores pointers to itself and a
@@ -107,7 +107,7 @@ hlbvh_init_pool(size_t n_primatives) {
      *  treelets_size < 2*n_primitives
      *  upper_sah_size < 2*2^popcnt(0x3ffc0000)   i.e. 2*4096
      */
-    return bu_pool_create(sizeof(struct bvh_build_node)*(2*n_primatives+2*4096));
+    return bu_pool_create(sizeof(struct bvh_build_node)*(2*n_primitives+2*4096));
 }
 
 /* utility functions */
@@ -880,7 +880,7 @@ clt_linear_bvh_create(long n_primitives, struct clt_linear_bvh_node **nodes_p,
 	long nodes_created = 0;
 	struct bvh_build_node *root;
 
-	pool = hlbvh_init_pool(n_primatives);
+	pool = hlbvh_init_pool(n_primitives);
 	root = hlbvh_create(4, pool, centroids_prims, bounds_prims, &nodes_created,
 		n_primitives, ordered_prims);
 

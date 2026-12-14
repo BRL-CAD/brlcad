@@ -37,7 +37,7 @@ struct bvh_flat_node {
 #ifndef HLBVH_IMPLEMENTATION
 
 extern struct bu_pool *
-hlbvh_init_pool(size_t n_primatives);
+hlbvh_init_pool(size_t n_primitives);
 
 extern struct bvh_build_node *
 hlbvh_create(long max_prims_in_node, struct bu_pool *pool, const fastf_t *centroids_prims,
