@@ -17,6 +17,9 @@
 #include "brep.h"
 
 
+// Finite patches of one torus can have different generating arcs.
+bool brep_boolean_same_torus(const ON_Surface *a, const ON_Surface *b);
+
 // Sections of the supporting surfaces still need clipping to both face trims.
 bool brep_boolean_supporting_sections(const ON_Surface *first,
     const ON_Surface *second, ON_ClassArray<ON_SSX_EVENT> &events,

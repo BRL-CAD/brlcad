@@ -10260,7 +10260,37 @@ centered_sphere(const ON_Surface *a, const ON_Surface *b,
     return !pending.Count() || append_section_events(events, pending);
 }
 
+// Pair points on the center circles by the shorter rotation of
+// their axes. The chord of that rotation bounds the displacement
+// at the smaller radius, even if one axis was reversed.
+static double
+center_circle_bound(const ON_3dVector &offset, const ON_3dVector &a,
+    const ON_3dVector &b, double r, double s)
+{
+    const double chord = std::min((a - b).Length(), (a + b).Length());
+    return offset.Length() + std::fabs(r - s) + std::min(r, s) * chord;
+}
+
 } // namespace torus_sections
+
+
+bool
+brep_boolean_same_torus(const ON_Surface *a, const ON_Surface *b)
+{
+    if (!ON_RevSurface::Cast(a) || !ON_RevSurface::Cast(b))
+	return false;
+    const double scale = std::max(ruled_coordinate_scale(*a), ruled_coordinate_scale(*b));
+    const double roundoff = ruled_identity_tolerance(scale, INTERSECTION_TOL);
+    torus_sections::Ring first, second;
+    if (!first.load(a, roundoff) || !second.load(b, roundoff))
+	return false;
+
+    // Bound differences of the entire rings, independently of the
+    // profile intervals, seam locations and choice of axis sign.
+    const double bound = torus_sections::center_circle_bound(first.center - second.center,
+	first.axis, second.axis, first.major, second.major);
+    return bound + std::fabs(first.minor - second.minor) <= roundoff;
+}
 
 
 // Slice parallel to both ruling directions. Each extruded ellipse
@@ -13345,11 +13375,8 @@ separated_torus_surfaces(const ON_Surface *a, const ON_Surface *b, double tolera
 	first.MajorRadius() <= first.MinorRadius() ||
 	second.MajorRadius() <= second.MinorRadius())
 	return false;
-    const double chord = std::min((first.Axis() - second.Axis()).Length(),
-	(first.Axis() + second.Axis()).Length());
-    const double bound = first.Center().DistanceTo(second.Center()) +
-	std::fabs(first.MajorRadius() - second.MajorRadius()) +
-	std::min(first.MajorRadius(), second.MajorRadius()) * chord;
+    const double bound = torus_sections::center_circle_bound(first.Center() - second.Center(),
+	first.Axis(), second.Axis(), first.MajorRadius(), second.MajorRadius());
     // Reserve uncertainty for both torus recognitions. Fall back
     // for close approaches, including near the scale of roundoff.
     const double scale = std::max(ruled_coordinate_scale(*a), ruled_coordinate_scale(*b));
