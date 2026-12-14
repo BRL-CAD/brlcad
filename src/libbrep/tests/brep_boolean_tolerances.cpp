@@ -10,11 +10,13 @@
 #include "common.h"
 
 #include <cmath>
+#include <vector>
 
 #include "bu/app.h"
 #include "bu/log.h"
 
 #include "vmath.h"
+#include "bn/tol.h"
 #include "brep.h"
 #include "brep/boolean.h"
 
@@ -80,6 +82,63 @@ check_boolean(
 }
 
 
+// Hollowing a clipped torus leaves the outer rim of the cut intact.
+// Both endpoints of a chord can lie on the rim while its interior
+// misses the surface, so check the middle of each span as well.
+static int
+check_retained_rim()
+{
+    const double major = 30.0;
+    const ON_Torus outer(ON_xy_plane, major, 10.0);
+    const ON_Torus inner(ON_xy_plane, major, 7.5);
+    const double cut = 25.0;
+    const double extent = 50.0;
+    const ON_3dPoint corners[8] = {
+	ON_3dPoint(cut, -extent, -extent), ON_3dPoint(extent, -extent, -extent),
+	ON_3dPoint(extent, extent, -extent), ON_3dPoint(cut, extent, -extent),
+	ON_3dPoint(cut, -extent, extent), ON_3dPoint(extent, -extent, extent),
+	ON_3dPoint(extent, extent, extent), ON_3dPoint(cut, extent, extent)
+    };
+    ON_Brep tube, bore, box, clipped, result;
+    if (!ON_BrepBox(corners, &box) ||
+	!ON_BrepTorus(outer, &tube) || !ON_BrepTorus(inner, &bore) ||
+	ON_Boolean(&clipped, &tube, &box, BOOLEAN_INTERSECT) != BREP_BOOLEAN_SUCCESS ||
+	ON_Boolean(&result, &clipped, &bore, BOOLEAN_DIFF) != BREP_BOOLEAN_SUCCESS ||
+	!result.IsValid() || !result.IsSolid() || !has_measured_tolerances(result))
+    {
+	bu_log("Could not construct the hollow torus section\n");
+	return 1;
+    }
+
+    bool found_outer = false;
+    bool found_inner = false;
+    for (int i = 0; i < result.m_E.Count(); ++i) {
+	const ON_BrepEdge &edge = result.m_E[i];
+	std::vector<double> knots(edge.SpanCount() + 1);
+	if (knots.size() < 2 || !edge.GetSpanVector(knots.data())) {
+	    bu_log("Could not read spans of edge %d\n", i);
+	    return 1;
+	}
+	for (size_t j = 1; j < knots.size(); ++j) {
+	    const ON_3dPoint p = edge.PointAt(0.5 * (knots[j - 1] + knots[j]));
+	    if (p.DistanceTo(outer.ClosestPointTo(p)) <= BN_TOL_DIST) {
+		found_outer = true;
+	    } else if (p.DistanceTo(inner.ClosestPointTo(p)) <= BN_TOL_DIST) {
+		found_inner = true;
+	    } else {
+		bu_log("Edge %d span %zu leaves both torus surfaces\n", i, j);
+		return 1;
+	    }
+	}
+    }
+    if (!found_outer || !found_inner) {
+	bu_log("Expected edges on both sides of the hollow torus\n");
+	return 1;
+    }
+    return 0;
+}
+
+
 int
 main(int, char *argv[])
 {
@@ -93,7 +152,7 @@ main(int, char *argv[])
 	return 1;
     }
 
-    int failures = 0;
+    int failures = check_retained_rim();
     failures += check_boolean(first, disjoint, BOOLEAN_UNION,
 	"disjoint union");
     failures += check_boolean(first, disjoint, BOOLEAN_DIFF,

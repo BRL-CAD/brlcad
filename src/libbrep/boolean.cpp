@@ -19951,6 +19951,15 @@ unchanged_source_trim(const ON_BrepFace &source, const ON_Curve &result)
 
 
 static bool
+boolean_parameter_curve_follows_edge(
+    const ON_Surface *surface,
+    const ON_Curve *parameter_curve,
+    const ON_BrepEdge &edge,
+    bool reversed,
+    double tolerance);
+
+
+static bool
 add_elements(
 	ON_Brep *brep,
 	ON_BrepFace &face,
@@ -20230,14 +20239,21 @@ add_elements(
 	    std::unique_ptr<ON_Curve> lifted(pushup_boolean_curve(srf, *loop[k]));
 	    // An almost isoparametric trim on a long surface can lose a
 	    // substantial part of its extent when one coordinate is fixed.
-	    // If the two vertices no longer agree, recover the original
-	    // edge of an unchanged trim before resorting to chords.
+	    // If the lift fails or misses a vertex, try the original edge
+	    // of an unchanged trim before resorting to chords.
 	    if (lifted && connects_vertices(*lifted)) {
 		c3d = lifted.release();
-	    } else if (lifted || loop[k]->IsClosed()) {
+	    } else {
 		const ON_BrepTrim *source = unchanged_source_trim(source_face, *loop[k]);
 		const ON_BrepEdge *edge = source ? source->Edge() : nullptr;
-		if (edge && edge->IsClosed() == loop[k]->IsClosed()) {
+		// An open trim with no lift may have inherited a coarse
+		// model edge from a previous cut. Check its interior and
+		// direction before carrying that approximation forward.
+		if (edge && edge->IsClosed() == loop[k]->IsClosed() &&
+		    (lifted || edge->IsClosed() ||
+		     boolean_parameter_curve_follows_edge(srf, loop[k],
+			 *edge, source->m_bRev3d, INTERSECTION_TOL)))
+		{
 		    std::unique_ptr<ON_Curve> original(edge->DuplicateCurve());
 		    if (original && original->IsValid() &&
 			(!source->m_bRev3d || original->Reverse()) &&
