@@ -11227,20 +11227,19 @@ public:
 	return pcurve;
     }
 
-    bool
-    IsDegenerate(bool *certified_tolerance_scale = NULL)
+    enum class Extent { Missing, Negligible, Keep };
+
+    Extent
+    Measure() const
     {
-	if (certified_tolerance_scale != NULL) {
-	    *certified_tolerance_scale = false;
-	}
 	std::unique_ptr<ON_Curve> segment_curve;
 	try {
 	    segment_curve.reset(Curve());
 	} catch (InvalidInterval &) {
-	    return true;
+	    return Extent::Missing;
 	}
 	if (!segment_curve) {
-	    return true;
+	    return Extent::Missing;
 	}
 
 	const ON_Curve *metric_curve = segment_curve.get();
@@ -11252,7 +11251,7 @@ public:
 	    lifted_curve.reset(pushup_boolean_curve(tolerance.surface,
 		*segment_curve));
 	    if (!lifted_curve) {
-		return false;
+		return Extent::Keep;
 	    }
 	    metric_curve = lifted_curve.get();
 	    metric_tolerance = INTERSECTION_TOL;
@@ -11267,15 +11266,11 @@ public:
 	    double max[3] = {0.0, 0.0, 0.0};
 
 	    if (!metric_curve->GetBBox(min, max, true)) {
-		return false;
+		return Extent::Keep;
 	    }
 	    extent = DIST_PNT_PNT(min, max);
 	}
-	const bool is_tolerance_scale = extent < metric_tolerance;
-	if (certified_tolerance_scale != NULL) {
-	    *certified_tolerance_scale = is_tolerance_scale;
-	}
-	return is_tolerance_scale;
+	return extent < metric_tolerance ? Extent::Negligible : Extent::Keep;
     }
 
     bool
@@ -12764,7 +12759,7 @@ canonicalize_arrangement_nodes(
 }
 
 
-/* Join endpoints only for arcs that make_segments will actually drop.
+/* Only short arcs are eligible for collapse in make_segments.
  * The larger loop-closure allowance accounts for error at two endpoints,
  * but applying it to an intact edge turns a narrow strip into a self-loop.
  * Failed curve extraction is not evidence of coincidence. */
@@ -12782,8 +12777,7 @@ join_tolerance_scale_arrangement_nodes(
     ++next;
     for (; next != points.end(); ++current, ++next) {
 	CurveSegment segment(loop, *current, *next, CurveSegment::BOUNDARY);
-	bool certified = false;
-	if (segment.IsDegenerate(&certified) && certified) {
+	if (segment.Measure() == CurveSegment::Extent::Negligible) {
 	    (void)nodes.JoinWithinTolerance(current->node_id, next->node_id,
 		BOOLEAN_LOOP_CLOSURE_TOLERANCE_MULTIPLIER);
 	}
@@ -12809,11 +12803,14 @@ make_segments(
 	CurvePoint to = *next;
 	CurveSegment new_seg(loop1, from, to, CurveSegment::BOUNDARY);
 
-	if (new_seg.IsDegenerate()) {
-	    continue;
-	}
-
+	// A short lift only proposes a collapse. If the endpoint clusters
+	// could not be joined, removing this arc would open the loop.
 	const bool same_node = from.HasSameTopologyNode(to);
+	const CurveSegment::Extent extent = new_seg.Measure();
+	if (extent == CurveSegment::Extent::Missing ||
+	    (same_node && extent == CurveSegment::Extent::Negligible))
+	    continue;
+
 	if (same_node || (from.location == CurvePoint::BOUNDARY &&
 		to.location == CurvePoint::BOUNDARY))
 	{
@@ -19876,6 +19873,14 @@ add_elements(
 	    }
 	}
 
+	const ON_2dPoint start = loop[k]->PointAtStart(), end = loop[k]->PointAtEnd();
+	const ON_3dPoint start_vertex_point = srf->PointAt(start.x, start.y);
+	const ON_3dPoint end_vertex_point = srf->PointAt(end.x, end.y);
+	const auto connects_vertices = [&](const ON_Curve &model) {
+	    return model.PointAtStart().DistanceTo(start_vertex_point) <= INTERSECTION_TOL &&
+		model.PointAtEnd().DistanceTo(end_vertex_point) <= INTERSECTION_TOL;
+	};
+
 	/* A shared SSI record already owns the certified model-space curve.
 	 * Re-pushing its parameter curve can fit the endpoints accurately while
 	 * moving the interior far off the intersection locus on large or strongly
@@ -19885,19 +19890,25 @@ add_elements(
 	    shared_topology.DuplicateSharedModelCurve(shared_curve_match);
 	if (c3d == NULL) {
 	    shared_curve_match = SharedSSICurveMatch();
-	    c3d = pushup_boolean_curve(face.SurfaceOf(), *(loop[k]));
-	}
-	if (!c3d && loop[k]->IsClosed()) {
-	    // A previous Boolean may already have an exact edge for this
-	    // complete trim. Preserve its orientation and interior instead
-	    // of replacing a failed pushup with straight chords.
-	    const ON_BrepTrim *source = unchanged_source_trim(source_face, *loop[k]);
-	    const ON_BrepEdge *edge = source ? source->Edge() : nullptr;
-	    if (edge && edge->IsClosed()) {
-		std::unique_ptr<ON_Curve> original(edge->DuplicateCurve());
-		if (original && original->IsValid() &&
-		    (!source->m_bRev3d || original->Reverse()))
-		    c3d = original.release();
+	    std::unique_ptr<ON_Curve> lifted(pushup_boolean_curve(srf, *loop[k]));
+	    // An almost isoparametric trim on a long surface can lose a
+	    // substantial part of its extent when one coordinate is fixed.
+	    // If the two vertices no longer agree, recover the original
+	    // edge of an unchanged trim before resorting to chords.
+	    if (lifted && connects_vertices(*lifted)) {
+		c3d = lifted.release();
+	    } else if (lifted || loop[k]->IsClosed()) {
+		const ON_BrepTrim *source = unchanged_source_trim(source_face, *loop[k]);
+		const ON_BrepEdge *edge = source ? source->Edge() : nullptr;
+		if (edge && edge->IsClosed() == loop[k]->IsClosed()) {
+		    std::unique_ptr<ON_Curve> original(edge->DuplicateCurve());
+		    if (original && original->IsValid() &&
+			(!source->m_bRev3d || original->Reverse()) &&
+			connects_vertices(*original))
+		    {
+			c3d = original.release();
+		    }
+		}
 	    }
 	}
 	if (c3d == NULL) {
@@ -19935,9 +19946,6 @@ add_elements(
 	    continue;
 	}
 
-	ON_2dPoint start = loop[k]->PointAtStart(), end = loop[k]->PointAtEnd();
-	const ON_3dPoint start_vertex_point = srf->PointAt(start.x, start.y);
-	const ON_3dPoint end_vertex_point = srf->PointAt(end.x, end.y);
 	// Shared endpoint matching is performed in model space.  A UV tolerance
 	// can be much larger on a strongly scaled surface and would collapse
 	// distinct, nearby sliver vertices into one invalid nonclosed edge.
