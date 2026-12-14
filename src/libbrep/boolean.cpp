@@ -17786,40 +17786,16 @@ cones_have_same_locus(const ON_Surface *first_surface,
 static bool
 is_same_surface(const ON_Surface *surf1, const ON_Surface *surf2)
 {
-    // Approach: Get their NURBS forms, and compare their CVs.
-    // If their CVs are all the same (location and weight), they are
-    // regarded as the same surface.
-
-    if (surf1 == NULL || surf2 == NULL) {
+    if (!surf1 || !surf2)
 	return false;
-    }
-    /* NURBS control nets include the finite parameter domains.  Cylinders
-     * with the same infinite locus but different trimmed heights therefore
-     * need an analytic comparison; sending them to general SSI causes an
-     * unbounded refinement of their two-dimensional overlap. */
-    if (cylinders_have_same_locus(surf1, surf2, INTERSECTION_TOL) ||
+
+    // Clipping changes the control net of a finite patch. Sending
+    // overlapping patches of the same surface to a curve solver
+    // makes it refine an area instead of an isolated intersection.
+    if (brep_boolean_same_torus(surf1, surf2) ||
+	cylinders_have_same_locus(surf1, surf2, INTERSECTION_TOL) ||
 	cones_have_same_locus(surf1, surf2, INTERSECTION_TOL))
-    {
 	return true;
-    }
-    /*
-    // Deal with two planes, if that's what we have - in that case
-    // the determination can be more general than the CV comparison
-    ON_Plane surf1_plane, surf2_plane;
-    if (surf1->IsPlanar(&surf1_plane) && surf2->IsPlanar(&surf2_plane)) {
-    ON_3dVector surf1_normal = surf1_plane.Normal();
-    ON_3dVector surf2_normal = surf2_plane.Normal();
-    if (surf1_normal.IsParallelTo(surf2_normal) == 1) {
-    if (surf1_plane.DistanceTo(surf2_plane.Origin()) < ON_ZERO_TOLERANCE) {
-    return true;
-    } else {
-    return false;
-    }
-    } else {
-    return false;
-    }
-    }
-    */
 
     ON_NurbsSurface nurbs_surf1, nurbs_surf2;
     if (!surf1->GetNurbForm(nurbs_surf1) || !surf2->GetNurbForm(nurbs_surf2)) {
@@ -19566,6 +19542,37 @@ boolean_loop_is_model_point(
 }
 
 
+// A thin face may have two edges with the same endpoints.  Preserve
+// their original incidence only for complete, unchanged trims.  Parameter
+// direction matters, and a duplicate on the same face is ambiguous.
+static const ON_BrepTrim *
+unchanged_source_trim(const ON_BrepFace &source, const ON_Curve &result)
+{
+    ON_NurbsCurve curve;
+    if (result.GetNurbForm(curve) != 1)
+	return NULL;
+
+    const ON_BrepTrim *match = NULL;
+    for (int i = 0; i < source.LoopCount(); ++i) {
+	const ON_BrepLoop *loop = source.Loop(i);
+	if (!loop)
+	    return NULL;
+	for (int j = 0; j < loop->TrimCount(); ++j) {
+	    const ON_BrepTrim *trim = loop->Trim(j);
+	    ON_NurbsCurve original;
+	    if (!trim || trim->Domain() != result.Domain() ||
+		trim->GetNurbForm(original) != 1 ||
+		!curve.IsDuplicate(original, false, 0.0))
+		continue;
+	    if (match)
+		return NULL;
+	    match = trim;
+	}
+    }
+    return match;
+}
+
+
 static bool
 add_elements(
 	ON_Brep *brep,
@@ -19573,7 +19580,8 @@ add_elements(
 	ON_SimpleArray<ON_Curve *> &loop,
 	ON_BrepLoop::TYPE loop_type,
 	BooleanSharedTopology &shared_topology,
-	int source_face_index)
+	int source_face_index,
+	const ON_BrepFace &source_face)
 {
     const ON_Surface *srf = face.SurfaceOf();
     if (brep == NULL || srf == NULL) {
@@ -19697,7 +19705,7 @@ add_elements(
 	}
 
 	const bool added = copied && add_elements(brep, face, expanded_loop,
-	    loop_type, shared_topology, source_face_index);
+	    loop_type, shared_topology, source_face_index, source_face);
 	for (int k = 0; k < expanded_loop.Count(); ++k) {
 	    if (expanded_loop[k] != NULL) {
 		delete expanded_loop[k];
@@ -19833,6 +19841,19 @@ add_elements(
 	if (c3d == NULL) {
 	    shared_curve_match = SharedSSICurveMatch();
 	    c3d = pushup_boolean_curve(face.SurfaceOf(), *(loop[k]));
+	}
+	if (!c3d && loop[k]->IsClosed()) {
+	    // A previous Boolean may already have an exact edge for this
+	    // complete trim. Preserve its orientation and interior instead
+	    // of replacing a failed pushup with straight chords.
+	    const ON_BrepTrim *source = unchanged_source_trim(source_face, *loop[k]);
+	    const ON_BrepEdge *edge = source ? source->Edge() : nullptr;
+	    if (edge && edge->IsClosed()) {
+		std::unique_ptr<ON_Curve> original(edge->DuplicateCurve());
+		if (original && original->IsValid() &&
+		    (!source->m_bRev3d || original->Reverse()))
+		    c3d = original.release();
+	    }
 	}
 	if (c3d == NULL) {
 	    ON_3dPointArray ptarray(101);
@@ -25724,7 +25745,7 @@ append_boolean_proxy_operand(
 
 	    ON_BrepFace &face = proxy.NewFace(surface_index);
 	    if (!add_elements(&proxy, face, copy->m_outerloop,
-		    ON_BrepLoop::outer, shared_topology, source_face_index))
+		    ON_BrepLoop::outer, shared_topology, source_face_index, *source->m_face))
 	    {
 		return fail("unable to assemble a split proxy outer loop");
 	    }
@@ -25737,7 +25758,7 @@ append_boolean_proxy_operand(
 		    continue;
 		}
 		if (!add_elements(&proxy, face, copy->m_innerloop[loop_index],
-			ON_BrepLoop::inner, shared_topology, source_face_index))
+			ON_BrepLoop::inner, shared_topology, source_face_index, *source->m_face))
 		{
 		    return fail("unable to assemble a split proxy inner loop");
 		}
@@ -32685,37 +32706,6 @@ boolean_degenerate_source_edge_pair_candidate(
 }
 
 
-// A thin face may have two edges with the same endpoints.  Preserve
-// their original incidence only for complete, unchanged trims.  Parameter
-// direction matters, and a duplicate on the same face is ambiguous.
-static const ON_BrepTrim *
-unchanged_source_trim(const ON_BrepFace &source, const ON_BrepTrim &result)
-{
-    ON_NurbsCurve curve;
-    if (result.GetNurbForm(curve) != 1)
-	return NULL;
-
-    const ON_BrepTrim *match = NULL;
-    for (int i = 0; i < source.LoopCount(); ++i) {
-	const ON_BrepLoop *loop = source.Loop(i);
-	if (!loop)
-	    return NULL;
-	for (int j = 0; j < loop->TrimCount(); ++j) {
-	    const ON_BrepTrim *trim = loop->Trim(j);
-	    ON_NurbsCurve original;
-	    if (!trim || trim->Domain() != result.Domain() ||
-		trim->GetNurbForm(original) != 1 ||
-		!curve.IsDuplicate(original, false, 0.0))
-		continue;
-	    if (match)
-		return NULL;
-	    match = trim;
-	}
-    }
-    return match;
-}
-
-
 static bool
 preserves_source_edge(const ON_Brep &result, const ON_Brep &first,
     const ON_Brep &second, BooleanDegenerateSourceEdgePair &pair)
@@ -36867,7 +36857,7 @@ evaluate_boolean(ON_Brep *evaluated_brep, const ON_Brep *brep1,
 		new_face.m_face_user.i = i + FACE_SOURCE_TAG_OFFSET;
 
 		if (!add_elements(evaluated_brep, new_face, t_face->m_outerloop,
-			ON_BrepLoop::outer, shared_topology, i)) {
+			ON_BrepLoop::outer, shared_topology, i, *t_face->m_face)) {
 		    assembled = false;
 		    break;
 		}
@@ -36885,7 +36875,7 @@ evaluate_boolean(ON_Brep *evaluated_brep, const ON_Brep *brep1,
 		    }
 		    if (!add_elements(evaluated_brep, new_face,
 			    t_face->m_innerloop[k], ON_BrepLoop::inner,
-			    shared_topology, i)) {
+			    shared_topology, i, *t_face->m_face)) {
 			assembled = false;
 		    }
 		}

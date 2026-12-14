@@ -877,6 +877,14 @@ add_exact_corpus_test(havoc r.rot348 crossing_caps 22 16384 --ray-tolerance 0.00
 # leaves a narrow annular strip across the torus seam.
 add_exact_corpus_test(m35 r828 closed_seam 7 16384 TIMEOUT 90 --ray-tolerance 0.000005 --require-trim-closure)
 
+# Repeated cuts reuse parts of the same torus and sphere with
+# different profile intervals. The last union needs whole circular
+# edges from the existing faces as well as the new intersections.
+foreach(side l r)
+  add_exact_corpus_test(havoc ${side}_r.lgear12 wheel_rim 14 16384 TIMEOUT 90 --ray-tolerance 0.000005 --require-trim-closure)
+endforeach()
+add_exact_corpus_test(havoc t_r.lgear12 wheel_rim 26 16384 TIMEOUT 90 --ray-tolerance 0.000005 --require-trim-closure)
+
 # The clipped cylinder and its parallel cutter meet along two
 # straight rulings. Surface subdivision exhausted its work limit.
 add_exact_corpus_test(m35 r1074 parallel_rulings 7 16384 --ray-tolerance 0.000005 --require-trim-closure)
