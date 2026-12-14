@@ -13,6 +13,7 @@ changes made.  See document footer for additional details.
 --- 202X-XX-XX  Release 7.48.0                                     ---
 ----------------------------------------------------------------------
 
+* preserved planar B-Rep faces in STEP exports - Cliff Yapp
 * sped up B-Rep conversion of repeated planar cuts - Cliff Yapp
 * improved B-Rep conversion of successive curved cuts - Cliff Yapp
 * fixed B-Rep overlap curves at tapered surface seams - Cliff Yapp
