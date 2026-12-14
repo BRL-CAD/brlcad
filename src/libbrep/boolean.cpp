@@ -511,6 +511,9 @@ struct IntersectPoint {
 class BooleanSectionData : public ON_UserData {
     ON_OBJECT_DECLARE(BooleanSectionData);
 public:
+    // Source trims live on the immutable operands for the duration
+    // of the operation. The two sides of a seam are distinct trims.
+    const ON_BrepTrim *source = nullptr;
     int index = -1;
     ON_Interval span;
 
@@ -528,10 +531,11 @@ public:
     static void Copy(const ON_Curve &source, ON_Curve &destination)
     {
 	if (const BooleanSectionData *data = Get(source))
-	    Set(destination, data->index, data->span);
+	    Set(destination, data->index, data->span, data->source);
     }
 
-    static void Set(ON_Curve &curve, int id, const ON_Interval &range)
+    static void Set(ON_Curve &curve, int id, const ON_Interval &range,
+	const ON_BrepTrim *source = nullptr)
     {
 	BooleanSectionData *data = Get(curve);
 	if (!data) {
@@ -540,6 +544,7 @@ public:
 		throw GeometryGenerationError("Cannot identify an intersection trim.\n");
 	    data = added.release();
 	}
+	data->source = source;
 	data->index = id;
 	data->span = range;
 
@@ -549,7 +554,7 @@ public:
 	if (poly) {
 	    for (int i = 0; i < poly->Count(); ++i) {
 		ON_Interval part = poly->Domain().NormalizedParameterAt(poly->SegmentDomain(i));
-		Set(*poly->SegmentCurve(i), id, range.ParameterAt(part));
+		Set(*poly->SegmentCurve(i), id, range.ParameterAt(part), source);
 	    }
 	}
     }
@@ -599,7 +604,8 @@ boolean_trim_interval(const ON_Curve *curve, double start, double end)
     const BooleanSectionData *data = BooleanSectionData::Get(*curve);
     if (piece && data) {
 	const ON_Interval part = curve->Domain().NormalizedParameterAt(piece->Domain());
-	BooleanSectionData::Set(*piece, data->index, data->span.ParameterAt(part));
+	BooleanSectionData::Set(*piece, data->index,
+	    data->span.ParameterAt(part), data->source);
     }
     return piece.release();
 }
@@ -15005,6 +15011,28 @@ static void
 discard_retraced_intersection_paths(BooleanArrangement &arrangement);
 
 
+// Only two parts of the very same input trim have a common parameter
+// space. In particular, the two trims of a seam are not interchangeable.
+static bool
+original_trim_overlap(const ON_Curve &a, const ON_Curve &b,
+    const BooleanLoopTolerance &tol, ON_SimpleArray<ON_X_EVENT> &events)
+{
+    const BooleanSectionData *first = BooleanSectionData::Get(a);
+    const BooleanSectionData *second = BooleanSectionData::Get(b);
+    if (!first || !second || !first->source || first->source != second->source)
+	return false;
+
+    const auto *x = ON_PolylineCurve::Cast(&a);
+    const auto *y = ON_PolylineCurve::Cast(&b);
+    ON_X_EVENT event;
+    if (!x || !y || !boolean_polyline_trim_overlap(*x, first->span, *y,
+	    second->span, std::min(tol.point, ON_ZERO_TOLERANCE), event))
+	return false;
+    events.Append(event);
+    return true;
+}
+
+
 // Get the result of a boolean combination of two loops. Based on the
 // algorithm from this paper:
 //
@@ -15090,8 +15118,8 @@ loop_boolean_impl(
     for (int i = 0; i < loop1.Count(); ++i) {
 	for (int j = 0; j < loop2.Count(); ++j) {
 	    ON_SimpleArray<ON_X_EVENT> x_events;
-	    intersect_boolean_curves(loop1[i], loop2[j], x_events,
-		tolerance.point);
+	    if (!original_trim_overlap(*loop1[i], *loop2[j], tolerance, x_events))
+		intersect_boolean_curves(loop1[i], loop2[j], x_events, tolerance.point);
 
 	for (int k = 0; k < x_events.Count(); ++k) {
 		if (x_events[k].m_type == ON_X_EVENT::ccx_overlap) {
@@ -17226,16 +17254,17 @@ split_face_into_loops(
 		} else if (!ON_NearZero(ipt.m_seg_t - start_t)) {
 		    const BooleanSectionData *data = BooleanSectionData::Get(*remainder);
 		    const int section = data ? data->index : -1;
+		    const ON_BrepTrim *source = data ? data->source : nullptr;
 		    const ON_Interval span = data ? data->span : ON_Interval();
 		    if (!remainder->Split(ipt.m_seg_t, portion_before_ipt, remainder)) {
 			bu_log("Split failed.\n");
 			bu_log("Domain: [%f, %f]\n", end_t, start_t);
 			bu_log("m_seg_t: %f\n", ipt.m_seg_t);
-		    } else if (section >= 0) {
+		    } else if (section >= 0 || source) {
 			const ON_Interval domain(start_t, end_t);
 			for (ON_Curve *part : {portion_before_ipt, remainder}) {
-			    BooleanSectionData::Set(*part, section,
-				span.ParameterAt(domain.NormalizedParameterAt(part->Domain())));
+			    const auto range = domain.NormalizedParameterAt(part->Domain());
+			    BooleanSectionData::Set(*part, section, span.ParameterAt(range), source);
 			}
 		    }
 		}
@@ -18590,7 +18619,7 @@ public:
 	for (int curve_index = 0; curve_index < m_shared_curves.Count();
 	     ++curve_index)
 	{
-	    if (origin && origin->index != curve_index)
+	    if (origin && !origin->source && origin->index != curve_index)
 		continue;
 	    const SharedSSICurve &shared_curve = m_shared_curves[curve_index];
 	    if (shared_curve.m_curve == NULL || shared_curve.m_curve->IsClosed()) {
@@ -23837,16 +23866,22 @@ get_face_intersection_curves(
 }
 
 
-static ON_SimpleArray<ON_Curve *>get_face_trim_loop(const ON_Brep *brep, int face_loop_index)
+static void
+get_face_trim_loop(const ON_Brep *brep, int face_loop_index,
+    ON_SimpleArray<ON_Curve *> &face_trim_loop)
 {
     const ON_BrepLoop &loop = brep->m_L[face_loop_index];
     const ON_SimpleArray<int> &trim_index = loop.m_ti;
-    ON_SimpleArray<ON_Curve *> face_trim_loop;
+    face_trim_loop.Reserve(trim_index.Count());
     for (int i = 0; i < trim_index.Count(); ++i) {
-	ON_Curve *curve2d = brep->m_C2[brep->m_T[trim_index[i]].m_c2i];
-	face_trim_loop.Append(curve2d->Duplicate());
+	const ON_BrepTrim &trim = brep->m_T[trim_index[i]];
+	ON_Curve *curve = brep->m_C2[trim.m_c2i]->Duplicate();
+	if (!curve)
+	    unresolved_ssi_interval();
+	face_trim_loop.Append(curve);
+	if (ON_PolylineCurve::Cast(curve))
+	    BooleanSectionData::Set(*curve, -1, ON_Interval(0.0, 1.0), &trim);
     }
-    return face_trim_loop;
 }
 
 
@@ -23863,11 +23898,10 @@ append_trimmed_faces(const ON_Brep *brep, ON_SimpleArray<TrimmedFace *> &faces)
 
 	std::unique_ptr<TrimmedFace> trimmed_face(new TrimmedFace());
 	trimmed_face->m_face = &face;
-	ON_SimpleArray<ON_Curve *> index_loop = get_face_trim_loop(brep, loop_index[0]);
-	trimmed_face->m_outerloop = index_loop;
+	get_face_trim_loop(brep, loop_index[0], trimmed_face->m_outerloop);
 	for (int j = 1; j < loop_index.Count(); j++) {
-	    index_loop = get_face_trim_loop(brep, loop_index[j]);
-	    trimmed_face->m_innerloop.push_back(index_loop);
+	    trimmed_face->m_innerloop.emplace_back();
+	    get_face_trim_loop(brep, loop_index[j], trimmed_face->m_innerloop.back());
 	}
 	faces.Append(trimmed_face.get());
 	trimmed_face.release();

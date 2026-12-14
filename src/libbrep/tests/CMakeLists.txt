@@ -953,7 +953,7 @@ add_exact_corpus_test(m35 r463 clipped_tire 13 16384 TIMEOUT 120 --ray-tolerance
 
 # Several edges belong to the same pair of faces. Only one can
 # join the two sections on each side of the cylindrical wall.
-foreach(region r68 r74)
+foreach(region r68 r72 r74)
   add_exact_corpus_test(m35 ${region} shared_rim 12 16384 TIMEOUT 240 --ray-tolerance 0.000005 --require-trim-closure)
 endforeach()
 

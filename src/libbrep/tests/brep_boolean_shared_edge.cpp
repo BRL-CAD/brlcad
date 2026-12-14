@@ -258,6 +258,47 @@ check_partitioned_coplanar_contact()
 
 
 static int
+check_trim_overlap()
+{
+    // An internal run of sub-tolerance segments is longer than the
+    // tolerance as a whole. Its knots are not Boolean vertices.
+    const double tolerance = 1.0e-4;
+    const double step = 0.75 * tolerance;
+    ON_3dPointArray points;
+    ON_SimpleArray<double> knots;
+    for (double x : {0.0, 1.0, 1.0 + step, 1.0 + 2.0 * step, 2.0}) {
+	points.Append(ON_3dPoint(x, 0.0, 0.0));
+	knots.Append(x);
+    }
+    const ON_PolylineCurve whole(points, knots);
+    ON_PolylineCurve part(whole);
+    const ON_Interval retained(0.5, 1.5);
+    if (!part.Trim(retained) || !part.Reverse() || !part.SetDomain(2.0, 3.0))
+	return 1;
+
+    const ON_Interval forward(0.0, 1.0);
+    const ON_Interval backward(0.75, 0.25);
+    ON_X_EVENT event;
+    if (!boolean_polyline_trim_overlap(whole, forward, part, backward,
+	    ON_ZERO_TOLERANCE, event) || event.m_type != ON_X_EVENT::ccx_overlap ||
+	!EQUAL(event.m_a[0], retained.Min()) || !EQUAL(event.m_a[1], retained.Max()) ||
+	!EQUAL(event.m_b[0], part.Domain().Max()) || !EQUAL(event.m_b[1], part.Domain().Min()))
+    {
+	bu_log("Lost the directed overlap of a split polyline trim\n");
+	return 1;
+    }
+    part.m_pline[2].y += tolerance;
+    if (boolean_polyline_trim_overlap(whole, forward, part, backward,
+	    ON_ZERO_TOLERANCE, event))
+    {
+	bu_log("Accepted a displaced trim with matching ends\n");
+	return 1;
+    }
+    return 0;
+}
+
+
+static int
 check_section_partition()
 {
     // The two faces traverse a line in opposite directions.  One has a
@@ -318,5 +359,6 @@ main(int, char *argv[])
     failures += check_skewed_shared_edge_contact();
     failures += check_partitioned_coplanar_contact();
     failures += check_section_partition();
+    failures += check_trim_overlap();
     return failures;
 }
