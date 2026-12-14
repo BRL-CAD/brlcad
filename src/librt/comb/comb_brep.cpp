@@ -2363,6 +2363,63 @@ collect_union_terms(const union tree *node, std::vector<const union tree *> &ter
 }
 
 
+// Intersections and left-hand differences distribute over union.
+// Combine (A & X) and (A & Y) as A & (X | Y) even when both pieces
+// undergo the same later cuts. A differing subtractor is never a mask.
+static const union tree *
+merge_clipped_terms(const union tree *a, const union tree *b, std::list<union tree> &path)
+{
+    if (!a || !b || a->tr_op != b->tr_op ||
+	(a->tr_op != OP_INTERSECT && a->tr_op != OP_SUBTRACT))
+	return NULL;
+
+    const union tree *left = a->tr_b.tb_left;
+    const union tree *right = a->tr_b.tb_right;
+    if (!left || !right || !b->tr_b.tb_left || !b->tr_b.tb_right)
+	return NULL;
+    if (trees_identical(right, b->tr_b.tb_right)) {
+	left = merge_clipped_terms(left, b->tr_b.tb_left, path);
+	if (!left)
+	    return NULL;
+    } else {
+	// Only regroup clips of a constructed solid. Combining large
+	// masks first can cost more than clipping a simple primitive.
+	if (a->tr_op != OP_INTERSECT || left->tr_op == OP_DB_LEAF ||
+	    !trees_identical(left, b->tr_b.tb_left))
+	    return NULL;
+	path.emplace_back();
+	borrow_binary_operands(path.back(), OP_UNION, right, b->tr_b.tb_right);
+	right = &path.back();
+    }
+    path.emplace_back();
+    borrow_binary_operands(path.back(), a->tr_op, left, right);
+    return &path.back();
+}
+
+
+static bool
+factor_clipped_union(const union tree *root, union tree &result, std::list<union tree> &path)
+{
+    std::vector<const union tree *> terms;
+    if (!collect_union_terms(root, terms))
+	return false;
+    // Fold only adjacent terms and keep each mask in source order.
+    size_t count = 0;
+    for (const auto *term : terms) {
+	const union tree *merged = count ? merge_clipped_terms(terms[count - 1], term, path) : NULL;
+	if (merged)
+	    terms[count - 1] = merged;
+	else
+	    terms[count++] = term;
+    }
+    if (count == terms.size())
+	return false;
+    terms.resize(count);
+    result = *join_union_terms(terms, path);
+    return true;
+}
+
+
 static const union tree *
 factored_union(const union tree *root, std::list<union tree> &path)
 {
@@ -3214,8 +3271,10 @@ conv_tree(
 		const bool grouped = t->tr_op == OP_SUBTRACT && !planar &&
 		    !state.grouping_cuts &&
 		    group_overlapping_cuts(first, second, dbip, tol, inner, difference);
+		const bool clipped = t->tr_op == OP_UNION && chain_op != OP_UNION &&
+		    factor_clipped_union(t, difference, path);
 		const bool reordered = t->tr_op == OP_UNION ?
-		    factor_common_cut(first, second, inner, difference, path) ||
+		    clipped || factor_common_cut(first, second, inner, difference, path) ||
 		    join_before_boring(first, second, dbip, tol, difference, path) :
 		    planar || grouped || paired_tgc_cuts(first, second, dbip, tol, inner, difference);
 		if (reordered) {
@@ -3228,10 +3287,9 @@ conv_tree(
 		    trial.grouping_cuts = state.grouping_cuts || grouped;
 		    // A failed reordered cut must fall back to the source
 		    // tree before a local retry can perturb any operand.
-		    if (planar) {
-			trial.prefer_planar = true;
+		    trial.prefer_planar = state.prefer_planar || planar;
+		    if (planar || clipped)
 			trial.retrying_exact = true;
-		    }
 		    trial.capture_failure_snapshot = false;
 		    if (t == state.root_tree)
 			trial.root_tree = &difference;
