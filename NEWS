@@ -13,6 +13,7 @@ changes made.  See document footer for additional details.
 --- 202X-XX-XX  Release 7.48.0                                     ---
 ----------------------------------------------------------------------
 
+* kept short B-Rep intersections at trim connectors - Cliff Yapp
 * avoided redundant cuts in B-Rep unions before retries - Cliff Yapp
 * recovered B-Rep cuts that turn onto a face boundary - Cliff Yapp
 * preserved short B-Rep edges shared by unchanged trims - Cliff Yapp
