@@ -1617,7 +1617,7 @@ check_disjoint_cylinder_sections(double height, double clearance, bool closed)
 
 
 static int
-check_parallel_cylinder_sections()
+check_parallel_cylinder_sections(bool clipped)
 {
     // Place both seams away from the two close vertical lines. The
     // shorter cylinder limits both ends of each intersection.
@@ -1636,19 +1636,28 @@ check_parallel_cylinder_sections()
     if (!normalized_cylinders(tall, short_cylinder, a, b))
 	return 1;
 
+    // The crossings are near three quarters of a turn. Keep the
+    // half profile around them and reverse the other ruling axis.
+    if (clipped && (!a.Trim(0, ON_Interval(0.5, 1.0)) ||
+	    !b.Reverse(1) || !b.Transpose()))
+	return 1;
+
     for (int order = 0; order < 2; ++order) {
 	ON_ClassArray<ON_SSX_EVENT> events;
 	if (!cylinder_sections(order ? &b : &a, order ? &a : &b, 2, false, events))
 	    return 1;
 	int positive = 0;
 	for (int i = 0; i < events.Count(); ++i) {
+	    if (!ON_LineCurve::Cast(events[i].m_curve3d) ||
+		!ON_LineCurve::Cast(events[i].m_curveA) ||
+		!ON_LineCurve::Cast(events[i].m_curveB))
+		return 1;
 	    const ON_Curve &line = *events[i].m_curve3d;
 	    ON_3dPoint low = line.PointAtStart(), high = line.PointAtEnd();
 	    if (low.z > high.z)
 		std::swap(low, high);
 	    const double side = low.y > 0.0 ? y : -y;
-	    if (!line.IsLinear(SSI_INTERSECTION_TOLERANCE) ||
-		low.DistanceTo(ON_3dPoint(x, side, -half_height)) > SSI_INTERSECTION_TOLERANCE ||
+	    if (low.DistanceTo(ON_3dPoint(x, side, -half_height)) > SSI_INTERSECTION_TOLERANCE ||
 		high.DistanceTo(ON_3dPoint(x, side, half_height)) > SSI_INTERSECTION_TOLERANCE)
 	    {
 		bu_log("Incorrect parallel cylinder section in order %d\n", order);
@@ -2095,7 +2104,7 @@ main(int, char *argv[])
 	check_truncated_cylinder_section(0.0) +
 	check_disjoint_cylinder_sections(200.0, 0.2, true) +
 	check_disjoint_cylinder_sections(24.0, 0.005, false) +
-	check_parallel_cylinder_sections() +
+	check_parallel_cylinder_sections(false) + check_parallel_cylinder_sections(true) +
 	check_coincident_cylinder_events() +
 	check_grazing_cylinder_hits() +
 	check_closed_curve_surface_overlap() + check_periodic_cylinder_budget() +

@@ -13,6 +13,7 @@ changes made.  See document footer for additional details.
 --- 202X-XX-XX  Release 7.48.0                                     ---
 ----------------------------------------------------------------------
 
+* improved B-Rep cuts on parallel extruded surfaces - Cliff Yapp
 * avoided B-Rep intersection failures on nested tori - Cliff Yapp
 * closed gaps where curved B-Rep rims meet planar cuts - Cliff Yapp
 * preserved short seams and closed B-Rep cuts - Cliff Yapp

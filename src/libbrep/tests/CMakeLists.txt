@@ -877,6 +877,11 @@ add_exact_corpus_test(havoc r.rot348 crossing_caps 22 16384 --ray-tolerance 0.00
 # leaves a narrow annular strip across the torus seam.
 add_exact_corpus_test(m35 r828 closed_seam 7 16384 TIMEOUT 90 --ray-tolerance 0.000005 --require-trim-closure)
 
+# The clipped cylinder and its parallel cutter meet along two
+# straight rulings. Surface subdivision exhausted its work limit.
+add_exact_corpus_test(m35 r1074 parallel_rulings 7 16384 --ray-tolerance 0.000005 --require-trim-closure)
+add_exact_corpus_test(m35 r1087 parallel_rulings 8 16384 --ray-tolerance 0.000005 --require-trim-closure)
+
 # Nested, slightly offset tori previously exhausted the surface
 # intersection budget after the outer wall was clipped.
 add_exact_corpus_test(m35 r79 nested_tori 7 16384 --ray-tolerance 0.000005 --require-trim-closure)
