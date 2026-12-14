@@ -13,6 +13,7 @@ changes made.  See document footer for additional details.
 --- 202X-XX-XX  Release 7.48.0                                     ---
 ----------------------------------------------------------------------
 
+* kept B-Rep cuts ending at the seam of a bore - Cliff Yapp
 * fixed incomplete plane cuts on B-Rep cylinders - Cliff Yapp
 * resolved B-Rep gaps across trimmed surfaces - Cliff Yapp
 * improved B-Rep unions with repeated sequences of cuts - Cliff Yapp
