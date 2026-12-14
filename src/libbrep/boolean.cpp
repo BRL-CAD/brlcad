@@ -25044,10 +25044,10 @@ replace_partial_coplanar_difference_pair(
 	!coplanar_faces_have_expected_orientation(*first, *second, subtract))
 	return;
 
-    // When both faces split, the cutter can extend into the solid beyond
-    // the common patch.  Classify those pieces individually.  Replacing
-    // the pair by a single planar difference would discard the extension.
-    if (trimmed_faces[a].Count() > 1 && trimmed_faces[b].Count() > 1)
+    // A split cutter can extend into the solid beyond the shared patch
+    // even when the original face is entirely covered. Classify its
+    // pieces separately so a shoulder between opposing bores survives.
+    if ((subtract || trimmed_faces[a].Count() > 1) && trimmed_faces[b].Count() > 1)
 	return;
 
     // An offset projection can shift a shallow crossing far along its trim.
