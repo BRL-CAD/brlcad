@@ -46,6 +46,30 @@ boolean_section_interval(const ON_Curve *curve, double start, double end)
 }
 
 
+// A boundary overlap can stand in for the second hit only when it
+// extends away from the segment. An overlap across its interior may
+// be part of the trim itself.
+inline int
+boolean_section_overlap_end(const ON_Interval &part, double hit,
+    const std::vector<ON_Interval> &overlaps, double tolerance)
+{
+    const bool start = std::fabs(hit - part.Min()) <= tolerance;
+    const bool end = std::fabs(hit - part.Max()) <= tolerance;
+    if (!part.IsIncreasing() || start == end)
+	return -1;
+    bool adjacent = false;
+    for (const auto &span : overlaps) {
+	if (span.Min() < part.Max() - tolerance &&
+	    span.Max() > part.Min() + tolerance)
+	    return -1;
+	const double gap = start ? span.Min() - part.Max() : part.Min() - span.Max();
+	if (std::fabs(gap) <= tolerance)
+	    adjacent = true;
+    }
+    return adjacent ? (start ? 1 : 0) : -1;
+}
+
+
 // Split can reject a fragment ending just across a polycurve joint.
 // A short chord alone does not rule out a loop. Bound the entire
 // retained span in the same ball used to join adjacent UV pieces.
