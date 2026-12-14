@@ -2421,12 +2421,66 @@ merge_clipped_terms(const union tree *a, const union tree *b, std::list<union tr
 }
 
 
+static const union tree *
+cut_joined_terms(const std::vector<const union tree *> &terms,
+    const std::vector<const union tree *> &tools, std::list<union tree> &path)
+{
+    const union tree *joined = join_union_terms(terms, path);
+    // The walk down the left branches encountered the last cut first.
+    for (auto it = tools.rbegin(); it != tools.rend(); ++it) {
+	path.emplace_back();
+	borrow_binary_operands(path.back(), OP_SUBTRACT, joined, *it);
+	joined = &path.back();
+    }
+    return joined;
+}
+
+
+// Repeating a sequence of cuts on every leaf can split the same
+// narrow strip into several nearly coincident walls. Cut the complete
+// union once. Leave single cuts and partially shared sequences to the
+// existing planner so a prefix cannot change a later shared boundary.
+static const union tree *
+factor_repeated_cuts(const std::vector<const union tree *> &terms,
+    std::list<union tree> &path)
+{
+    std::vector<const union tree *> tools;
+    for (auto node = terms.front(); node && node->tr_op == OP_SUBTRACT;
+	 node = node->tr_b.tb_left) {
+	const union tree *tool = node->tr_b.tb_right;
+	if (!tool || tool->tr_op != OP_DB_LEAF)
+	    return nullptr;
+	tools.push_back(tool);
+    }
+    if (tools.size() < 2)
+	return nullptr;
+
+    std::vector<const union tree *> bases;
+    for (auto term : terms) {
+	for (const auto *tool : tools) {
+	    if (!term || term->tr_op != OP_SUBTRACT ||
+		!trees_identical(term->tr_b.tb_right, tool))
+		return nullptr;
+	    term = term->tr_b.tb_left;
+	}
+	if (!term || term->tr_op != OP_DB_LEAF)
+	    return nullptr;
+	bases.push_back(term);
+    }
+    return cut_joined_terms(bases, tools, path);
+}
+
+
 static bool
 factor_clipped_union(const union tree *root, union tree &result, std::list<union tree> &path)
 {
     std::vector<const union tree *> terms;
     if (!collect_union_terms(root, terms))
 	return false;
+    if (const auto *factored = factor_repeated_cuts(terms, path)) {
+	result = *factored;
+	return true;
+    }
     // Fold only adjacent terms and keep each mask in source order.
     size_t count = 0;
     for (const auto *term : terms) {
@@ -2510,10 +2564,7 @@ factor_planar_terms(const std::vector<const union tree *> &terms,
     if (groups.size() == terms.size())
 	return nullptr;
 
-    auto joined = join_union_terms(groups, path);
-    for (auto it = tools.rbegin(); it != tools.rend(); ++it)
-	joined = append(OP_SUBTRACT, joined, *it);
-    return joined;
+    return cut_joined_terms(groups, tools, path);
 }
 
 
