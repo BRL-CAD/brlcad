@@ -873,6 +873,10 @@ endforeach()
 add_exact_corpus_test(havoc r.rot248 crossing_caps 24 16384 --ray-tolerance 0.000005 --require-trim-closure)
 add_exact_corpus_test(havoc r.rot348 crossing_caps 22 16384 --ray-tolerance 0.000005 --require-trim-closure)
 
+# A closed section uses one vertex at both ends. The bore also
+# leaves a narrow annular strip across the torus seam.
+add_exact_corpus_test(m35 r828 closed_seam 7 16384 TIMEOUT 90 --ray-tolerance 0.000005 --require-trim-closure)
+
 # A coarser section leaves the endpoints of the bend 0.0374 mm apart.
 add_exact_corpus_test(m35 r1008 trim_gap 6 16384 TIMEOUT 90 --ray-tolerance 0.000005 --require-trim-closure)
 
@@ -1456,25 +1460,25 @@ brlcad_add_test(
     -P ${CMAKE_CURRENT_SOURCE_DIR}/brep_boolean.cmake)
 set_tests_properties(brep_boolean_full_shared_face_subtraction PROPERTIES TIMEOUT 30)
 
-brlcad_add_test(
-  NAME brep_boolean_m35_r614
-  COMMAND ${CMAKE_COMMAND}
-    -DMGED=$<TARGET_FILE:mged>
-    -DSOURCE_DB=${CMAKE_BINARY_DIR}/share/db/m35.g
-    -DTEST_DB=${CMAKE_CURRENT_BINARY_DIR}/brep_boolean_m35_r614/m35.g
-    -DCOMBINATION:STRING=r614
-    -P ${CMAKE_CURRENT_SOURCE_DIR}/brep_boolean.cmake)
-set_tests_properties(brep_boolean_m35_r614 PROPERTIES TIMEOUT 30)
+function(add_m35_boolean_test component)
+  set(test_name brep_boolean_m35_${component})
+  brlcad_add_test(
+    NAME ${test_name}
+    COMMAND ${CMAKE_COMMAND}
+      -DMGED=$<TARGET_FILE:mged>
+      -DSOURCE_DB=${CMAKE_BINARY_DIR}/share/db/m35.g
+      -DTEST_DB=${CMAKE_CURRENT_BINARY_DIR}/${test_name}/m35.g
+      -DCOMBINATION:STRING=${component}
+      ${ARGN}
+      -P ${CMAKE_CURRENT_SOURCE_DIR}/brep_boolean.cmake)
+  set_tests_properties(${test_name} PROPERTIES TIMEOUT 30)
+endfunction()
 
-brlcad_add_test(
-  NAME brep_boolean_m35_r854
-  COMMAND ${CMAKE_COMMAND}
-    -DMGED=$<TARGET_FILE:mged>
-    -DSOURCE_DB=${CMAKE_BINARY_DIR}/share/db/m35.g
-    -DTEST_DB=${CMAKE_CURRENT_BINARY_DIR}/brep_boolean_m35_r854/m35.g
-    -DCOMBINATION:STRING=r854
-    -P ${CMAKE_CURRENT_SOURCE_DIR}/brep_boolean.cmake)
-set_tests_properties(brep_boolean_m35_r854 PROPERTIES TIMEOUT 30)
+add_m35_boolean_test(r614)
+# A collapsed torus seam can pass IsSolid while its two diagonal
+# trims occupy the same chart coordinates and prevent triangulation.
+add_m35_boolean_test(r828 -DMESH_REL=0.01)
+add_m35_boolean_test(r854)
 
 brlcad_add_test(
   NAME brep_boolean_tree_retries
