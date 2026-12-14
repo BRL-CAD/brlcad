@@ -363,16 +363,6 @@ sub_curve(const ON_Curve *in, double a, double b)
 	throw InvalidInterval("sub_curve() interval outside curve domain\n");
     }
 
-    // Split also has to construct the discarded end of a line.
-    // A valid cut across a narrow face can leave a remainder too
-    // short for that operation. Construct just the requested span.
-    if (ON_LineCurve::Cast(in) && b > a) {
-	std::unique_ptr<ON_Curve> segment(in->Duplicate());
-	if (!segment || !segment->Trim(ON_Interval(a, b)) || !segment->IsValid())
-	    throw InvalidInterval("sub_curve() degenerate line interval\n");
-	return segment.release();
-    }
-
     // Note that ON_SQRT_EPSILON is the tolerance used inside
     // ON_PolylineCurve::Split() to determine if the split parameter
     // should snap to an end of the domain.

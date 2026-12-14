@@ -598,9 +598,9 @@ reverse_boolean_trim(ON_Curve &curve)
 // Split() does not consistently copy user data across curve types.
 // Use the actual retained domain, since a split may snap to a knot.
 static ON_Curve *
-boolean_trim_interval(const ON_Curve *curve, double start, double end)
+boolean_trim_with_provenance(const ON_Curve *curve, ON_Curve *interval)
 {
-    std::unique_ptr<ON_Curve> piece(sub_curve(curve, start, end));
+    std::unique_ptr<ON_Curve> piece(interval);
     const BooleanSectionData *data = BooleanSectionData::Get(*curve);
     if (piece && data) {
 	const ON_Interval part = curve->Domain().NormalizedParameterAt(piece->Domain());
@@ -608,6 +608,13 @@ boolean_trim_interval(const ON_Curve *curve, double start, double end)
 	    data->span.ParameterAt(part), data->source);
     }
     return piece.release();
+}
+
+
+static ON_Curve *
+boolean_trim_interval(const ON_Curve *curve, double start, double end)
+{
+    return boolean_trim_with_provenance(curve, sub_curve(curve, start, end));
 }
 
 
@@ -1038,8 +1045,8 @@ public:
 		}
 
 		try {
-		    ON_Curve *piece = boolean_trim_interval(segment, segment_start,
-			segment_end);
+		    ON_Curve *piece = boolean_trim_with_provenance(segment,
+			boolean_section_interval(segment, segment_start, segment_end));
 		    if (piece == NULL) {
 			discard_pieces();
 			return false;

@@ -10,7 +10,6 @@
 #include "common.h"
 
 #include <cmath>
-#include <memory>
 
 #include "bu/app.h"
 #include "bu/log.h"
@@ -19,7 +18,6 @@
 #include "brep/intersect.h"
 
 #include "../brep_defines.h"
-#include "../brep_except.h"
 
 
 static const int EXPECTED_OVERLAP_COUNT = 2;
@@ -39,38 +37,6 @@ static const int CCI_FALSE_OVERLAP_SEGMENTS_PER_SAMPLE = 2;
 static const double CCI_FALSE_OVERLAP_HEIGHT = 1.0;
 static const double CURVED_OVERLAP_RADIUS = 1.0;
 static const double NEAR_LINEAR_CURVE_HEIGHT = INTERSECTION_TOL * 0.25;
-
-
-// A 0.0001-wide UV cut leaves an unused piece of length 5e-11,
-// too short for ON_LineCurve::Split to construct.
-static int
-check_short_line_remainder()
-{
-    const double width = 1.0e-4;
-    const double tail = 5.0e-7;
-    const ON_Interval domain(0.0, 1.0);
-    ON_LineCurve line(ON_2dPoint(0.0, 0.0), ON_2dPoint(width, 0.0));
-    if (!line.SetDomain(domain.Min(), domain.Max()))
-	return 1;
-    const ON_Interval spans[] = {
-	ON_Interval(tail, domain.Max()), ON_Interval(domain.Min(), 1.0 - tail)
-    };
-    for (const auto &span : spans) {
-	try {
-	    std::unique_ptr<ON_Curve> part(sub_curve(&line, span.Max(), span.Min()));
-	    if (part && part->IsValid() && part->Dimension() == line.Dimension() &&
-		part->Domain() == span &&
-		part->PointAtStart().DistanceTo(line.PointAt(span.Min())) <= ON_ZERO_TOLERANCE &&
-		part->PointAtEnd().DistanceTo(line.PointAt(span.Max())) <= ON_ZERO_TOLERANCE)
-		continue;
-	} catch (const InvalidInterval &error) {
-	    bu_log("%s", error.what());
-	}
-	bu_log("Unable to retain the specified line interval.\n");
-	return 1;
-    }
-    return 0;
-}
 
 
 static bool
@@ -588,8 +554,7 @@ main(int, char *argv[])
     // line-line normal equations lose precision or become singular.
     const double long_edge = 10000.0;
     const double nearly_parallel_edge = 100000.0;
-    return check_short_line_remainder() +
-	check_line_overlap_endpoints() +
+    return check_line_overlap_endpoints() +
 	check_shallow_crossings(1.0) +
 	check_shallow_crossings(long_edge) +
 	check_shallow_crossings(nearly_parallel_edge) +
