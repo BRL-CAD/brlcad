@@ -1648,6 +1648,19 @@ intersect_boolean_curves(
     if (first_curve == NULL || second_curve == NULL) {
 	throw InvalidGeometry("Curve intersection given a null curve.\n");
     }
+    double a, b;
+    if (boolean_supporting_knot(*first_curve, *second_curve, tolerance, a, b) ||
+	boolean_supporting_knot(*second_curve, *first_curve, tolerance, b, a))
+    {
+	ON_X_EVENT &event = events.AppendNew();
+	event.m_type = ON_X_EVENT::ccx_point;
+	event.m_a[0] = event.m_a[1] = a;
+	event.m_b[0] = event.m_b[1] = b;
+	event.m_A[0] = event.m_A[1] = first_curve->PointAt(a);
+	event.m_B[0] = event.m_B[1] = second_curve->PointAt(b);
+	return events.Count();
+    }
+
     ON_SimpleArray<ON_X_EVENT> candidates;
     const int event_count = ON_Intersect(first_curve, second_curve, candidates,
 	tolerance);
@@ -18900,11 +18913,15 @@ public:
 	    }
 	    if (shared_vertex_index < 0) {
 		shared_vertex_index = endpoint_vertex_index;
-	    } else if (shared_vertex_index != endpoint_vertex_index &&
-		!MergeVertices(brep, shared_vertex_index, endpoint_vertex_index,
-		    continuity_tolerance))
-	    {
-		return false;
+	    } else if (shared_vertex_index != endpoint_vertex_index) {
+		if (!MergeVertices(brep, shared_vertex_index, endpoint_vertex_index,
+			continuity_tolerance))
+		    return false;
+		// This loop may already end at the vertex just removed.
+		// Its trim has been redirected, but the index passed by
+		// value still names the old vertex.
+		if (continuity_vertex_index == endpoint_vertex_index)
+		    continuity_vertex_index = shared_vertex_index;
 	    }
 	}
 	vertex_index = shared_vertex_index;
