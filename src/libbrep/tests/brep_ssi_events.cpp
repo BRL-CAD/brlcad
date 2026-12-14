@@ -21,6 +21,7 @@
 #include "brep.h"
 #include "brep/intersect.h"
 #include "../brep_defines.h"
+#include "../nurbs_overlap.h"
 #include "../ssi_point_pair.h"
 
 
@@ -506,6 +507,49 @@ make_tapered_surface(ON_NurbsSurface &ruled_surface, double seam_fraction, doubl
 	return false;
     }
     return true;
+}
+
+
+static int
+check_ruled_patch_overlap()
+{
+    ON_NurbsSurface wall;
+    if (!make_tapered_surface(wall, 0.0))
+	return 1;
+
+    // The second patch extends across the first quadrant knot. Its
+    // last span has no influence on the common rectangle.
+    ON_NurbsSurface a(wall), b(wall);
+    if (!a.Trim(0, ON_Interval(0.0625, 0.25)) || !a.Trim(1, ON_Interval(0.25, 1.0)) ||
+	!b.Trim(0, ON_Interval(0.125, 0.375)) || !b.Trim(1, ON_Interval(0.0, 0.75)) ||
+	!coincident_ruled_patches(a, b, ON_ZERO_TOLERANCE) ||
+	!coincident_ruled_patches(b, a, ON_ZERO_TOLERANCE)) {
+	bu_log("Missed the shared wall of two clipped tapered patches\n");
+	return 1;
+    }
+
+    // The corners still match after moving an interior control.
+    ON_NurbsSurface displaced(b);
+    ON_3dPoint cv;
+    if (!displaced.GetCV(1, 0, cv) ||
+	!displaced.SetCV(1, 0, cv + SSI_INTERSECTION_TOLERANCE * ON_3dVector::XAxis) ||
+	coincident_ruled_patches(a, displaced, ON_ZERO_TOLERANCE)) {
+	bu_log("Different tapered profiles were treated as one wall\n");
+	return 1;
+    }
+
+    // Double the free end back to the opposite edge of the first
+    // patch. The shared area alone cannot rule out another crossing.
+    for (int end : {0, 1}) {
+	const ON_3dPoint p = wall.PointAt(a.Domain(0).Min(), b.Domain(1)[end]);
+	if (!b.SetCV(b.CVCount(0) - 1, end, p))
+	    return 1;
+    }
+    if (coincident_ruled_patches(a, b, ON_ZERO_TOLERANCE)) {
+	bu_log("Missed a returning branch outside the shared rectangle\n");
+	return 1;
+    }
+    return 0;
 }
 
 
@@ -2650,7 +2694,7 @@ main(int, char *argv[])
     return check_sample_order() + check_short_open_section() +
 	check_affine_planar_events() + check_planar_ruled_events() +
 	check_planar_parallel_ruled_events() +
-	check_open_ruled_sections() +
+	check_ruled_patch_overlap() + check_open_ruled_sections() +
 	check_transverse_ruled_section() +
 	check_mirrored_ruled_sections() +
 	check_planar_oblique_tapered_ruled_events() +

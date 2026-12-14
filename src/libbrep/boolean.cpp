@@ -59,6 +59,7 @@
 #include "brep_except.h"
 #include "brep_defines.h"
 #include "affine_surface.h"
+#include "nurbs_overlap.h"
 #include "boolean_caps.h"
 #include "boolean_endpoint_pair.h"
 #include "boolean_loop.h"
@@ -18114,6 +18115,11 @@ is_same_surface(const ON_Surface *surf1, const ON_Surface *surf2)
 	cones_have_same_locus(surf1, surf2, INTERSECTION_TOL))
 	return true;
 
+    const ON_NurbsSurface *a = ON_NurbsSurface::Cast(surf1);
+    const ON_NurbsSurface *b = ON_NurbsSurface::Cast(surf2);
+    if (a && b && coincident_ruled_patches(*a, *b, ON_ZERO_TOLERANCE))
+	return true;
+
     ON_NurbsSurface nurbs_surf1, nurbs_surf2;
     if (!surf1->GetNurbForm(nurbs_surf1) || !surf2->GetNurbForm(nurbs_surf2)) {
 	return false;
@@ -36083,19 +36089,28 @@ repair_boolean_missing_subtraction_cap(ON_Brep *brep,
     if (boolean_active_naked_edge_count(&repaired) != 0) {
 	return failed("the cap did not mate every boundary edge");
     }
-    if (DEBUG_BREP_BOOLEAN) {
-	for (size_t position = 0; position < ordered_edges.size(); ++position) {
-	    const int edge_index = ordered_edges[position];
-	    const ON_BrepEdge &edge = repaired.m_E[edge_index];
-	    if (edge.m_ti.Count() != 2) {
-		bu_log("Boolean cap orientation edge %d has %d trims.\n",
-		    edge_index, edge.m_ti.Count());
-		continue;
-	    }
-	    const ON_BrepTrim &first_trim = repaired.m_T[edge.m_ti[0]];
-	    const ON_BrepTrim &second_trim = repaired.m_T[edge.m_ti[1]];
-	    const int first_face = first_trim.FaceIndexOf();
-	    const int second_face = second_trim.FaceIndexOf();
+    for (size_t position = 0; position < ordered_edges.size(); ++position) {
+	const int edge_index = ordered_edges[position];
+	const ON_BrepEdge &edge = repaired.m_E[edge_index];
+	if (edge.m_ti.Count() != 2)
+	    return failed("a cap edge does not have two trims");
+	const ON_BrepTrim &first_trim = repaired.m_T[edge.m_ti[0]];
+	const ON_BrepTrim &second_trim = repaired.m_T[edge.m_ti[1]];
+	const int first_face = first_trim.FaceIndexOf();
+	const int second_face = second_trim.FaceIndexOf();
+	if (first_face < 0 || second_face < 0 ||
+	    first_face >= repaired.m_F.Count() || second_face >= repaired.m_F.Count())
+	    return failed("a cap edge has no incident face");
+
+	// A nonplanar cap reuses the original surface coordinates. Two
+	// normalized loops on that same source must traverse their shared
+	// edge in opposite directions. Flipping a face to force closure
+	// would put a second sheet over material that still needs a cut.
+	if (selected_nonplanar && first_trim.m_bRev3d == second_trim.m_bRev3d &&
+	    repaired.m_F[first_face].m_face_user.i == repaired.m_F[second_face].m_face_user.i)
+	    return skipped("the cap retraces a retained part of its source face");
+
+	if (DEBUG_BREP_BOOLEAN) {
 	    const int first_sense = first_trim.m_bRev3d ^
 		repaired.m_F[first_face].m_bRev;
 	    const int second_sense = second_trim.m_bRev3d ^

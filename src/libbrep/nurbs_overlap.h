@@ -13,6 +13,7 @@
 #include <algorithm>
 #include <cfloat>
 #include <cmath>
+#include <memory>
 
 #include "brep.h"
 
@@ -57,6 +58,81 @@ coincident_nurbs_interval(const ON_NurbsCurve &first, const ON_NurbsCurve &secon
     const double diameter = bounds.Diagonal().Length();
     const double reweighting = 0.25 * diameter * ((high - low) / low);
     return gap + reweighting <= tolerance;
+}
+
+
+// Boolean trims can leave different rectangles of one ruled wall.
+// Certify its shared area and exclude additional, transverse crossings
+// outside that rectangle before treating the two supports as one.
+inline bool
+coincident_ruled_patches(const ON_NurbsSurface &a, const ON_NurbsSurface &b,
+    double roundoff)
+{
+    if (a.Degree(0) < 2 || a.Degree(0) != b.Degree(0) ||
+	a.Degree(1) != 1 || b.Degree(1) != 1 || a.CVCount(1) != 2 || b.CVCount(1) != 2)
+	return false;
+
+    ON_Interval u, v;
+    if (!u.Intersection(a.Domain(0), b.Domain(0)) || !u.IsIncreasing() ||
+	!v.Intersection(a.Domain(1), b.Domain(1)) || !v.IsIncreasing() ||
+	a.PointAt(u.Min(), v.Min()).DistanceTo(b.PointAt(u.Min(), v.Min())) > roundoff)
+	return false;
+
+    // Equal ruling weights give linear interpolation between the two
+    // end sections. Compare the entire rational curves at both ends.
+    ON_Plane plane;
+    for (int end : {0, 1}) {
+	std::unique_ptr<ON_Curve> first(a.IsoCurve(0, v[end]));
+	std::unique_ptr<ON_Curve> second(b.IsoCurve(0, v[end]));
+	ON_NurbsCurve *left = ON_NurbsCurve::Cast(first.get());
+	ON_NurbsCurve *right = ON_NurbsCurve::Cast(second.get());
+	if (!left || !right)
+	    return false;
+	// The wider untrimmed section gives a better conditioned plane.
+	const ON_Curve *wide = a.Domain(0).Length() > b.Domain(0).Length() ? left : right;
+	if ((!end && !wide->IsPlanar(&plane, roundoff)) ||
+	    !left->Trim(u) || !right->Trim(u) ||
+	    left->Domain() != u || right->Domain() != u ||
+	    !coincident_nurbs_interval(*left, *right, roundoff))
+	    return false;
+    }
+
+    // Parallel section planes make height select a unique ruling
+    // parameter. A strictly increasing projection of both control
+    // rows keeps the rational profiles ordered at every height.
+    const ON_NurbsSurface &start = a.Domain(0).Min() < b.Domain(0).Min() ? a : b;
+    const ON_NurbsSurface &finish = a.Domain(0).Max() > b.Domain(0).Max() ? a : b;
+    ON_3dVector along = finish.PointAt(finish.Domain(0).Max(), v.Min()) -
+	start.PointAt(start.Domain(0).Min(), v.Min());
+    if (!along.Unitize())
+	return false;
+
+    for (const ON_NurbsSurface *s : {&a, &b}) {
+	ON_3dPoint previous[2];
+	double height[2] = {};
+	for (int i = 0; i < s->CVCount(0); ++i) {
+	    const double weight = s->Weight(i, 0);
+	    if (!(weight > 0.0) || !NEAR_EQUAL(weight, s->Weight(i, 1), ON_EPSILON * weight))
+		return false;
+	    for (int end : {0, 1}) {
+		ON_3dPoint p;
+		if (!s->GetCV(i, end, p) || !p.IsValid())
+		    return false;
+		const double h = plane.DistanceTo(p);
+		if (!i)
+		    height[end] = h;
+		else if (std::fabs(h - height[end]) > roundoff ||
+		    (p - previous[end]) * along <= roundoff)
+		    return false;
+		previous[end] = p;
+	    }
+	}
+	// Each end of the common interval has its own error bound.
+	const double rise = std::fabs(height[1] - height[0]) * v.Length() / s->Domain(1).Length();
+	if (rise <= 2.0 * roundoff)
+	    return false;
+    }
+    return true;
 }
 
 
