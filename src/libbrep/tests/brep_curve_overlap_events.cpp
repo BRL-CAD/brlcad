@@ -419,6 +419,53 @@ check_overlap_and_crossing()
 }
 
 
+// One span of the half ellipse is an independently parameterized
+// trim. The shared interval must follow the correct knot range on
+// each curve, including when the shorter arc runs backwards.
+static int
+check_reparameterized_span()
+{
+    const ON_Ellipse ellipse(ON_Plane::World_xy, 120.0, 25.0);
+    ON_NurbsCurve path;
+    if (!ellipse.GetNurbForm(path) || !path.SetDomain(0.0, 1.0) ||
+	!path.Trim(ON_Interval(0.25, 0.75)))
+	return 1;
+    const ON_Interval span(path.Domain().Mid(), path.Domain().Max());
+    ON_NurbsCurve arc(path);
+    if (!arc.Trim(span) || !arc.SetDomain(2.0, 5.0))
+	return 1;
+
+    // Comparing the two initial curves must suffice. Subdivision can
+    // generate thousands of duplicate contacts along a common span.
+    constexpr size_t initial_pair = 1;
+    for (bool reverse : {false, true}) {
+	if (reverse && !arc.Reverse())
+	    return 1;
+	const ON_Curve *curves[] = {&arc, &path};
+	for (int order : {0, 1}) {
+	    ON_SimpleArray<ON_X_EVENT> events;
+	    brlcad::SetIntersectionWorkBudget(brlcad::CreateIntersectionWorkBudget(initial_pair));
+	    const int count = ON_Intersect(curves[order], curves[1 - order],
+		events, INTERSECTION_TOL);
+	    brlcad::ClearIntersectionWorkBudget();
+	    if (count != 1 || events.Count() != 1 || events[0].m_type != ON_X_EVENT::ccx_overlap) {
+		bu_log("Expected one shared span without subdivision, got %d\n", count);
+		return 1;
+	    }
+	    const ON_X_EVENT &event = events[0];
+	    const ON_Interval ranges[] = {arc.Domain(), span};
+	    for (int i = 0; i < 2; ++i) {
+		if (!NEAR_EQUAL(event.m_a[i], ranges[order][i], ON_ZERO_TOLERANCE) ||
+		    !NEAR_EQUAL(event.m_b[i], ranges[1 - order][reverse ? 1 - i : i], ON_ZERO_TOLERANCE) ||
+		    event.m_A[i].DistanceTo(event.m_B[i]) > ON_ZERO_TOLERANCE)
+		    return 1;
+	    }
+	}
+    }
+    return 0;
+}
+
+
 // Two independent trims of one rational semicircle retain a shared
 // interior arc even though neither is the complete source curve.
 static int
@@ -517,5 +564,6 @@ main(int, char *argv[])
 	check_curve_samples_do_not_prove_overlap() +
 	check_near_linear_curve_overlap() +
 	check_overlap_and_crossing() +
+	check_reparameterized_span() +
 	check_curved_curve_overlap();
 }
