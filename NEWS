@@ -13,6 +13,7 @@ changes made.  See document footer for additional details.
 --- 202X-XX-XX  Release 7.48.0                                     ---
 ----------------------------------------------------------------------
 
+* completed plane cuts on trimmed B-Rep extrusions - Cliff Yapp
 * fixed B-Rep trim intersections at tangent knots - Cliff Yapp
 * preserved independent cuts in coplanar B-Rep unions - Cliff Yapp
 * matched tangent ellipsoid and extrusion rims - Cliff Yapp

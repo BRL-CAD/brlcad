@@ -977,6 +977,12 @@ add_exact_corpus_test(m35 r70 continued_rim 12 16384 TIMEOUT 240 --ray-tolerance
 add_exact_corpus_test(m35 r452 clipped_tire 10 16384 TIMEOUT 120 --ray-tolerance 0.000005 --require-trim-closure)
 add_exact_corpus_test(m35 r463 clipped_tire 13 16384 TIMEOUT 120 --ray-tolerance 0.000005 --require-trim-closure)
 
+# An earlier cut removed part of the profile. Intersect the remaining
+# strip obliquely, then exercise a separate case with one full ruling
+# at the new boundary and another inside the strip.
+add_exact_corpus_test(m35 r468 oblique_strip 7 65536 --ray-tolerance 0.000005 --require-trim-closure)
+add_exact_corpus_test(m35 r1070 boundary_ruling 12 65536 --ray-tolerance 0.000005 --require-trim-closure)
+
 # Several edges belong to the same pair of faces. Only one can
 # join the two sections on each side of the cylindrical wall.
 foreach(region r68 r72 r74)
@@ -992,8 +998,9 @@ add_exact_corpus_test(m35 r1010 tilted_flare 7 65536 --ray-tolerance 0.000005 --
 add_exact_corpus_test(m35 r1008 trim_gap 6 16384 TIMEOUT 90 --ray-tolerance 0.000005 --require-trim-closure)
 
 # These solids passed the interval comparison with endpoint gaps
-# of 0.00134 and 0.00489 mm respectively.
-add_exact_corpus_test(havoc r.rot228 trim_gap 28 16384 TIMEOUT 90 --ray-tolerance 0.000005 --require-trim-closure)
+# of 0.00134 and 0.00489 mm respectively. The complete plane cut
+# on r.rot228 joins two coplanar pieces along their common edge.
+add_exact_corpus_test(havoc r.rot228 trim_gap 27 16384 TIMEOUT 90 --ray-tolerance 0.000005 --require-trim-closure)
 add_exact_corpus_test(havoc rt_r.pyl5 trim_gap 12 16384 TIMEOUT 120 --ray-tolerance 0.000005 --require-trim-closure)
 
 # Join the common wall only once before boring the two end sleeves.
