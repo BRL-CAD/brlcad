@@ -1817,6 +1817,7 @@ cmakefiles(
   brep_boolean_annular_slot.asc
   brep_boolean_havoc_annular_rim.asc
   brep_boolean_polar_rim.asc
+  brep_boolean_split_caps.asc
   brep_boolean_periodic_inner_loop.asc
   brep_boolean_periodic_chain.asc
   brep_boolean_coplanar_overlap.cpp
