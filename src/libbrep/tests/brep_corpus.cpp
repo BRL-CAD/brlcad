@@ -104,6 +104,17 @@ struct RequiredInterval {
 	    distances.IsIncreasing() && distances.Min() >= 0.0;
     }
 
+    static bool matches_distances(const ON_Interval &range, double entry,
+	    double exit_dist, double ray_tolerance)
+    {
+	// Keep the two endpoint windows disjoint even when the expected
+	// wall is thinner than the model tolerance. A grazing hit can
+	// otherwise satisfy both ends of the required material interval.
+	const double tolerance = std::min({BN_TOL_DIST, ray_tolerance, 0.5 * range.Length()});
+	return exit_dist > entry && NEAR_EQUAL(entry, range.Min(), tolerance) &&
+	    NEAR_EQUAL(exit_dist, range.Max(), tolerance);
+    }
+
     bool matches(struct rt_i *rtip) const
     {
 	struct application ap;
@@ -118,8 +129,8 @@ struct RequiredInterval {
 	    const ON_Interval &range = *static_cast<const ON_Interval *>(app->a_uptr);
 	    const struct partition *p = head->pt_forw;
 	    return p != head && p->pt_forw == head &&
-		NEAR_EQUAL(p->pt_inhit->hit_dist, range.Min(), BN_TOL_DIST) &&
-		NEAR_EQUAL(p->pt_outhit->hit_dist, range.Max(), BN_TOL_DIST) ? 1 : 0;
+		matches_distances(range, p->pt_inhit->hit_dist, p->pt_outhit->hit_dist,
+			app->a_rt_i->rti_tol.dist) ? 1 : 0;
 	};
 	return rt_shootray(&ap) == 1;
     }
@@ -262,7 +273,7 @@ usage(const char *program)
 	"  --require-failure-stage s require the detailed Boolean failure stage\n"
 	"  --require-failure-reason r require the detailed Boolean failure reason\n"
 	"  --manifold-shadow          collect Manifold shadow-oracle metrics\n"
-	"  --classification-self-test test result-retention policy only\n",
+	"  --classification-self-test test interval and result-retention checks\n",
 	program, program);
 }
 
@@ -1006,6 +1017,17 @@ accepted_semantics(const ComponentResult &result)
 static int
 run_classification_self_test()
 {
+    const ON_Interval wall(1.0, 1.0 + 0.25 * BN_TOL_DIST);
+    const double tight = 0.1 * wall.Length();
+    if (!RequiredInterval::matches_distances(wall, wall.Min(), wall.Max(), tight) ||
+	RequiredInterval::matches_distances(wall, wall.Min(), wall.Min(), BN_TOL_DIST) ||
+	RequiredInterval::matches_distances(wall, wall.Max(), wall.Min(), BN_TOL_DIST) ||
+	RequiredInterval::matches_distances(wall, wall.Min(), wall.ParameterAt(0.25), BN_TOL_DIST) ||
+	RequiredInterval::matches_distances(wall, wall.Min(), wall.ParameterAt(0.75), tight)) {
+	std::fprintf(stderr, "incorrect thin material interval comparison\n");
+	return 1;
+    }
+
     struct rt_crofton_comparison comparison = RT_CROFTON_COMPARISON_INIT;
     comparison.ray_count = 4096;
     comparison.partition_mismatch_rays = 64;
