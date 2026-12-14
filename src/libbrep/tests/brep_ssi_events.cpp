@@ -484,9 +484,9 @@ check_planar_parallel_ruled_events()
 
 
 static bool
-make_tapered_surface(ON_NurbsSurface &ruled_surface, double seam_fraction)
+make_tapered_surface(ON_NurbsSurface &ruled_surface, double seam_fraction, double base_y = -2.0)
 {
-    const ON_Plane base_plane(ON_3dPoint(3.0, -2.0, 0.0),
+    const ON_Plane base_plane(ON_3dPoint(3.0, base_y, 0.0),
 	ON_3dVector::XAxis, ON_3dVector::YAxis);
     const ON_Plane top_plane(ON_3dPoint(4.5, -1.5, 12.0),
 	ON_3dVector::XAxis, ON_3dVector::YAxis);
@@ -582,6 +582,84 @@ check_open_ruled_sections()
 	    const int varying = 1 - section.direction;
 	    if (!ON_NearZero(uv->PointAtStart()[varying], ON_ZERO_TOLERANCE) ||
 		!ON_NearZero(uv->PointAtEnd()[varying] - 1.0, ON_ZERO_TOLERANCE))
+		return 1;
+	}
+    }
+    return 0;
+}
+
+
+// The two contacts of the section with the common rim are tangent.
+// Each arc must include both contacts and have a consistent orientation.
+static int
+check_mirrored_ruled_sections()
+{
+    const double y = -1.5; // center of the common rim
+    const double offset = 6.0;
+    ON_NurbsSurface first, second;
+    if (!make_tapered_surface(first, 0.0, y + offset) ||
+	!make_tapered_surface(second, 0.0, y - offset))
+	return 1;
+    for (auto *wall : {&first, &second}) {
+	if (!wall->SetDomain(0, -3.0, 5.0) || !wall->SetDomain(1, 2.0, 7.0))
+	    return 1;
+    }
+
+    // The lowest point of the section solves 6(1-t) = 4(1-t) + 2.5t
+    // on a ruling of height 12. The other midpoints bisect the rim.
+    const double height = 12.0;
+    const double base_radius = 4.0;
+    const double rim_radius = 2.5;
+    const double fraction = (offset - base_radius) / (offset - base_radius + rim_radius);
+    const ON_3dPoint midpoints[] = {
+	ON_3dPoint(4.5, y - rim_radius, height),
+	ON_3dPoint(4.5, y + rim_radius, height),
+	ON_3dPoint(3.0 + 1.5 * fraction, y, height * fraction)
+    };
+    constexpr int arcs = sizeof(midpoints) / sizeof(midpoints[0]);
+    const ON_3dPoint left(1.0, y, height), right(8.0, y, height);
+    for (bool reverse : {false, true}) {
+	if (reverse && !(first.Reverse(1) && second.Reverse(1)))
+	    return 1;
+	for (bool swap : {false, true}) {
+	    const ON_Surface *a = swap ? &second : &first;
+	    const ON_Surface *b = swap ? &first : &second;
+	    ON_ClassArray<ON_SSX_EVENT> events;
+	    if (ON_Intersect(a, b, events, SSI_INTERSECTION_TOLERANCE,
+		    SSI_OVERLAP_TOLERANCE, SSI_FITTING_TOLERANCE) != arcs ||
+		events.Count() != arcs)
+		return 1;
+
+	    bool found[arcs] = {};
+	    for (int i = 0; i < arcs; ++i) {
+		const ON_SSX_EVENT &event = events[i];
+		const ON_Curve *curve = event.m_curve3d;
+		if (event.m_type != ON_SSX_EVENT::ssx_transverse ||
+		    !valid_ssi_curve("model", curve) ||
+		    !valid_ssi_curve("first wall", event.m_curveA) ||
+		    !valid_ssi_curve("second wall", event.m_curveB) ||
+		    !coherent_ssi_event(event, a, b, ON_ZERO_TOLERANCE))
+		    return 1;
+
+		ON_3dPoint start = curve->PointAtStart();
+		ON_3dPoint finish = curve->PointAtEnd();
+		if (start.x > finish.x)
+		    std::swap(start, finish);
+		const double t = curve->Domain().Mid();
+		const ON_3dPoint uv = event.m_curveA->PointAt(t);
+		const ON_3dPoint st = event.m_curveB->PointAt(t);
+		const ON_3dVector direction = ON_CrossProduct(
+		    b->NormalAt(st.x, st.y), a->NormalAt(uv.x, uv.y));
+		if (start.DistanceTo(left) > ON_ZERO_TOLERANCE ||
+		    finish.DistanceTo(right) > ON_ZERO_TOLERANCE ||
+		    curve->TangentAt(t) * direction <= 0.0)
+		    return 1;
+		const ON_3dPoint mid = curve->PointAt(t);
+		for (int j = 0; j < arcs; ++j)
+		    if (mid.DistanceTo(midpoints[j]) <= ON_ZERO_TOLERANCE)
+			found[j] = true;
+	    }
+	    if (std::find(std::begin(found), std::end(found), false) != std::end(found))
 		return 1;
 	}
     }
@@ -2407,6 +2485,7 @@ main(int, char *argv[])
 	check_planar_parallel_ruled_events() +
 	check_open_ruled_sections() +
 	check_transverse_ruled_section() +
+	check_mirrored_ruled_sections() +
 	check_planar_oblique_tapered_ruled_events() +
 	check_planar_revolution_events() +
 	check_planar_elliptical_revolution_events() +
