@@ -22900,10 +22900,12 @@ face_brep_location(const TrimmedFace *tface, const ON_Brep *brep,
     bool probe_strip;
     int location = trimmed_face_point_brep_location(test_pt2d, tface,
 	brep, surf_tree, brep_bbox, &probe_strip);
-    // An interior sample near a hole may also lie within the numerical
-    // band of the cut. Verify apparent coincidence away from the hole.
+    // A transverse cut can pass through the center of a planar cap.
+    // The first interior sample may then lie within tolerance of the
+    // hole. Verify its side away from the cut even at ordinary precision.
     if (location == ON_BREP_SURFACE && !tface->m_innerloop.empty() &&
-	boolean_classification_tolerance < INTERSECTION_TOL && bface->IsPlanar()) {
+	(probe_strip || boolean_classification_tolerance < INTERSECTION_TOL) &&
+	bface->IsPlanar()) {
 	const int side = fallback_trimmed_face_brep_location(tface, brep,
 	    surf_tree, brep_bbox, polycurve.BoundingBox(), classification_parameter);
 	if (side == INSIDE_BREP || side == OUTSIDE_BREP)
