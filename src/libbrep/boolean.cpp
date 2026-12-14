@@ -20403,49 +20403,37 @@ add_elements(
 	    continue;
 	}
 	if (!c3d->IsClosed() && start_idx == end_idx) {
-	    if (start_vertex_point.DistanceTo(end_vertex_point) <=
-		    boolean_loop_closure_tolerance(INTERSECTION_TOL) &&
-		breploop.m_ti.Count() > 0)
-	    {
-		// The two ends of a cut can meet across a periodic seam.
-		// Collapsing a whole circuit here would drag the preceding
-		// seam trim across the face. Require a short connector in
-		// both the parameter chart and the model.
-		if (!brep_curve_locus_within_ball(*loop[k], loop[k]->PointAtStart(),
-			output_closure_tolerance) ||
-		    !brep_curve_locus_within_ball(*c3d, start_vertex_point,
-			boolean_loop_closure_tolerance(INTERSECTION_TOL)))
-		{
-		    delete c3d;
-		    record_boolean_failure(BREP_BOOLEAN_FAILURE_STAGE_OUTPUT_ASSEMBLY,
-			BREP_BOOLEAN_FAILURE_REASON_ARRANGEMENT_OPEN_LOOP, source_face_index);
-		    return false;
-		}
-		const int previous_trim_index = *breploop.m_ti.Last();
-		ON_BrepTrim &previous_trim = brep->m_T[previous_trim_index];
-		ON_Curve *previous_parameter_curve = previous_trim.m_c2i >= 0 &&
-		    previous_trim.m_c2i < brep->m_C2.Count() ?
-		    brep->m_C2[previous_trim.m_c2i] : NULL;
-		const ON_3dPoint replacement_endpoint = loop[k]->PointAtEnd();
-		if (previous_parameter_curve == NULL ||
-		    !replacement_endpoint.IsValid() ||
-		    !previous_parameter_curve->SetEndPoint(
-			replacement_endpoint) ||
-		    !previous_parameter_curve->IsValid())
-		{
-		    delete c3d;
-		    return false;
-		}
-		delete c3d;
-		delete loop[k];
-		loop[k] = NULL;
-		continue;
+	    // The ends of a cut can meet across a periodic seam. Only
+	    // absorb a short connector into an existing preceding trim.
+	    // Otherwise refine the cut before creating an open edge with
+	    // a single vertex, even when this is the first trim.
+	    const double limit = boolean_loop_closure_tolerance(INTERSECTION_TOL);
+	    const bool connector = breploop.m_ti.Count() > 0 &&
+		start_vertex_point.DistanceTo(end_vertex_point) <= limit &&
+		brep_curve_locus_within_ball(*loop[k], loop[k]->PointAtStart(),
+		    output_closure_tolerance) &&
+		brep_curve_locus_within_ball(*c3d, start_vertex_point, limit);
+	    delete c3d;
+	    if (!connector) {
+		record_boolean_failure(BREP_BOOLEAN_FAILURE_STAGE_OUTPUT_ASSEMBLY,
+		    BREP_BOOLEAN_FAILURE_REASON_ARRANGEMENT_OPEN_LOOP, source_face_index);
+		return false;
 	    }
-	    bu_log("Boolean trim %d on source face %d maps a nonclosed edge "
-		"to vertex %d (endpoint distance %.17g, shared endpoints %d/%d).\n",
-		k, source_face_index, start_idx,
-		start_vertex_point.DistanceTo(end_vertex_point),
-		start_is_shared, end_is_shared);
+	    const int previous_trim_index = *breploop.m_ti.Last();
+	    const ON_BrepTrim &previous_trim = brep->m_T[previous_trim_index];
+	    ON_Curve *previous_parameter_curve = previous_trim.m_c2i >= 0 &&
+		previous_trim.m_c2i < brep->m_C2.Count() ?
+		brep->m_C2[previous_trim.m_c2i] : NULL;
+	    const ON_3dPoint replacement_endpoint = loop[k]->PointAtEnd();
+	    if (!previous_parameter_curve || !replacement_endpoint.IsValid() ||
+		!previous_parameter_curve->SetEndPoint(replacement_endpoint) ||
+		!previous_parameter_curve->IsValid())
+	    {
+		return false;
+	    }
+	    delete loop[k];
+	    loop[k] = NULL;
+	    continue;
 	}
 
 	brep->AddEdgeCurve(c3d);
@@ -38651,17 +38639,21 @@ ON_Boolean(ON_Brep *evaluated_brep, const ON_Brep *brep1,
 	// once, retaining the original work budget and edge joining limit.
 	// For straight-edged planar operands the common subdivision avoids
 	// independently clipping the same section on each incident face.
-	if (status == BREP_BOOLEAN_INDETERMINATE &&
-	    (operation == BOOLEAN_DIFF || operation == BOOLEAN_INTERSECT) &&
-	    (failure->reason == BREP_BOOLEAN_FAILURE_REASON_OPEN_SSI_MISSING_MATE ||
-	     failure->reason == BREP_BOOLEAN_FAILURE_REASON_CLOSED_SSI_MISSING_MATE ||
-	     failure->reason == BREP_BOOLEAN_FAILURE_REASON_AMBIGUOUS_EDGE_MATCH ||
-	     failure->reason == BREP_BOOLEAN_FAILURE_REASON_UNMATCHED_EDGE)) {
-	    const bool ambiguous =
-		failure->reason == BREP_BOOLEAN_FAILURE_REASON_AMBIGUOUS_EDGE_MATCH;
+	const bool missing_mate =
+	    failure->reason == BREP_BOOLEAN_FAILURE_REASON_OPEN_SSI_MISSING_MATE ||
+	    failure->reason == BREP_BOOLEAN_FAILURE_REASON_CLOSED_SSI_MISSING_MATE;
+	const bool ambiguous = failure->reason == BREP_BOOLEAN_FAILURE_REASON_AMBIGUOUS_EDGE_MATCH;
+	const bool unmatched = failure->reason == BREP_BOOLEAN_FAILURE_REASON_UNMATCHED_EDGE;
+	const bool refine_cut = (operation == BOOLEAN_DIFF || operation == BOOLEAN_INTERSECT) &&
+	    (missing_mate || ambiguous || unmatched);
+	// Two remaining edges can come from different rims across a
+	// real gap. Resolve short arcs before deciding which faces meet.
+	const bool unmatched_pair = operation == BOOLEAN_UNION && unmatched &&
+	    failure->output_naked_edges == 2;
+	if (status == BREP_BOOLEAN_INDETERMINATE && (refine_cut || unmatched_pair)) {
 	    BooleanEvaluationScope refinement(failure, BOOLEAN_REFINED_TRIM_TOL,
 		BOOLEAN_REFINED_TRIM_TOL);
-	    if (ambiguous)
+	    if (ambiguous || unmatched_pair)
 		boolean_arc_tolerance = BOOLEAN_REFINED_TRIM_TOL;
 	    status = evaluate_boolean(evaluated_brep, brep1, brep2, operation,
 		BREP_EDGE_MISS_TOLERANCE, true);
