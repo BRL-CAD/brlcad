@@ -180,6 +180,23 @@ foreach(part forward reverse half cut)
 endforeach()
 unset(polar_faces)
 
+# A short arc can follow the rim or turn onto the cutter cap.
+# The wider crossing must still partition the pipe end.
+add_brep_boolean_fixture(brep_boolean_pipe_rim)
+foreach(part near turn cross)
+  if(part STREQUAL "near")
+    set(pipe_faces 9)
+  else()
+    set(pipe_faces 7)
+  endif()
+  add_brep_boolean_success_case(
+    brep_boolean_pipe_rim_${part} brep_boolean_pipe_rim ${part}.r
+    --require-faces ${pipe_faces} --require-trim-closure --require-material-match
+    --ray-tolerance 0.000005
+  )
+endforeach()
+unset(pipe_faces)
+
 # The cap provides the meridian at tangency. A smaller extrusion
 # crosses the curved face and must retain its own section.
 add_brep_boolean_fixture(brep_boolean_meridian_cap)
@@ -1289,6 +1306,12 @@ add_exact_corpus_test(m35 r318 cap_intervals 11 65536 --ray-tolerance 0.000005 -
 # A coarse cut can partition just one side of a shared rim.
 add_exact_corpus_test(m35 r830 rim_partition 8 65536 --ray-tolerance 0.000005 --require-trim-closure)
 
+# A boundary arc linked to an interior cut can leave the annular
+# end unsplit. The two pipes put their parameter seams on opposite
+# sides of the cut.
+add_exact_corpus_test(m35 r967 pipe_rim 11 262144 TIMEOUT 90 --ray-tolerance 0.000005 --require-trim-closure)
+add_exact_corpus_test(m35 r969 pipe_rim 13 262144 TIMEOUT 90 --ray-tolerance 0.000005 --require-trim-closure)
+
 # The two cylinders meet at the common center of their end caps.
 add_exact_corpus_test(m35 r1029 tangent_caps 12 65536 --ray-tolerance 0.000005 --require-trim-closure)
 
@@ -1918,6 +1941,7 @@ cmakefiles(
   brep_boolean_havoc_annular_rim.asc
   brep_boolean_polar_rim.asc
   brep_boolean_meridian_cap.asc
+  brep_boolean_pipe_rim.asc
   brep_boolean_split_caps.asc
   brep_boolean_common_support.asc
   brep_boolean_crossed_cylinders.asc

@@ -9649,6 +9649,9 @@ boolean_find_inner_corner(
 }
 
 
+enum class LoopCut { Annulus, BoundaryCycle, SameHole };
+
+
 static bool
 boolean_find_inner_loop_endpoint(
     LinkedCurve &curve,
@@ -9656,8 +9659,7 @@ boolean_find_inner_loop_endpoint(
     const TrimmedFace *face,
     double parameter_tolerance,
     BooleanInnerLoopEndpoint &endpoint,
-    bool allow_near_hit = false,
-    bool allow_closed_loop_seam = false)
+    LoopCut cut)
 {
     const ON_Curve *geometry = curve.Curve();
     if (geometry == NULL || face == NULL || face->m_face == NULL ||
@@ -9677,26 +9679,27 @@ boolean_find_inner_loop_endpoint(
     BooleanInnerLoopEndpoint candidate;
     candidate.m_at_start = at_start;
     BooleanBoundaryEndpointHit hit;
+
+    // A cut can turn from one face of the cutter onto another at a
+    // shallow angle to the rim. An exact hit suffices for the cycle
+    // walk, which checks each turn against the shared cutter edge.
+    const auto &parts = curve.m_ssi_curves;
+    const bool allow_turn = cut == LoopCut::BoundaryCycle && parts.Count() > 1 &&
+	parts[0].m_peer_face_index != parts[parts.Count() - 1].m_peer_face_index;
     const auto find_hit = [geometry, curve_parameter, face,
-	parameter_tolerance, allow_near_hit, allow_closed_loop_seam](
+	parameter_tolerance, cut, allow_turn](
 	    const ON_SimpleArray<ON_Curve *> &boundary,
 	    BooleanBoundaryEndpointHit &boundary_hit) -> bool
     {
 	if (boolean_find_exact_boundary_endpoint_hit(geometry,
-		curve_parameter, boundary, parameter_tolerance, boundary_hit))
-	{
+		curve_parameter, boundary, parameter_tolerance, boundary_hit, allow_turn))
 	    return true;
-	}
-	if (allow_near_hit && boolean_find_near_boundary_endpoint_hit(
-		geometry, curve_parameter, boundary, face->m_face->SurfaceOf(),
-		parameter_tolerance, boundary_hit))
-	{
-	    return true;
-	}
-	return allow_closed_loop_seam &&
-	    boolean_find_closed_boundary_seam_endpoint_hit(geometry,
+	if (cut == LoopCut::Annulus)
+	    return boolean_find_closed_boundary_seam_endpoint_hit(geometry,
 		curve_parameter, boundary, face->m_face->SurfaceOf(),
 		parameter_tolerance, boundary_hit);
+	return boolean_find_near_boundary_endpoint_hit(geometry, curve_parameter,
+	    boundary, face->m_face->SurfaceOf(), parameter_tolerance, boundary_hit);
     };
     if (find_hit(face->m_outerloop, hit))
     {
@@ -9709,7 +9712,7 @@ boolean_find_inner_loop_endpoint(
     {
 	const auto &loop = face->m_innerloop[loop_index];
 	if (!find_hit(loop, hit) &&
-	    !(allow_near_hit && boolean_find_inner_corner(*geometry, at_start,
+	    !(cut != LoopCut::Annulus && boolean_find_inner_corner(*geometry, at_start,
 		loop, face->m_face->SurfaceOf(), parameter_tolerance, hit)))
 	{
 	    continue;
@@ -9843,9 +9846,9 @@ annular_cut_endpoints(LinkedCurve &curve, const TrimmedFace *face,
     double tolerance, BooleanInnerLoopEndpoint &outer, BooleanInnerLoopEndpoint &inner)
 {
     if (!boolean_find_inner_loop_endpoint(curve, true, face, tolerance,
-	    outer, false, true) ||
+	    outer, LoopCut::Annulus) ||
 	!boolean_find_inner_loop_endpoint(curve, false, face, tolerance,
-	    inner, false, true) ||
+	    inner, LoopCut::Annulus) ||
 	outer.m_on_outer_loop == inner.m_on_outer_loop)
 	return false;
     if (inner.m_on_outer_loop)
@@ -10280,6 +10283,53 @@ certify_cut_chain(const LinkedCurve &cut, int source, const ON_Surface *surface,
 }
 
 
+static std::vector<const ON_Curve *> face_boundary_curves(const TrimmedFace &face);
+
+
+// A cut can follow a closed rim before turning into the face. Use the
+// original trim for that span when walking the cycle. Keep the complete
+// chain available to other splitters if this partition does not close.
+static std::unique_ptr<LinkedCurve>
+cycle_cut_interior(const LinkedCurve &cut,
+    const std::vector<const ON_Curve *> &rims, double tolerance)
+{
+    const auto &parts = cut.m_ssi_curves;
+    if (parts.Count() < 2)
+	return nullptr;
+
+    auto follows_rim = [&](int index) {
+	ON_Interval span;
+	for (const ON_Curve *rim : rims) {
+	    if (rim->IsClosed() &&
+		matching_rim_span(*parts[index].m_curve, *rim, tolerance, span))
+		return true;
+	}
+	return false;
+    };
+
+    int first = 0, last = parts.Count() - 1;
+    // certify_cut_chain verified any connector at the turn. It belongs
+    // to the removed span, since the next hit is taken on the rim.
+    if (follows_rim(first)) {
+	++first;
+	if (parts[first].m_peer_face_index < 0)
+	    ++first;
+    }
+    if (follows_rim(last)) {
+	--last;
+	if (parts[last].m_peer_face_index < 0)
+	    --last;
+    }
+    if (!first && last == parts.Count() - 1)
+	return nullptr;
+
+    std::unique_ptr<LinkedCurve> interior(new LinkedCurve);
+    for (int i = first; i <= last; ++i)
+	interior->Append(parts[i]);
+    return interior;
+}
+
+
 // Regard the outer rim and each hole as vertices, with the directed
 // cuts between them as edges. A single cycle determines a partition by
 // walking the existing trims between consecutive cuts. Cuts returning
@@ -10297,8 +10347,15 @@ close_boundary_cycle(ON_ClassArray<LinkedCurve> &curves,
 	int index;
 	BooleanInnerLoopEndpoint start;
 	BooleanInnerLoopEndpoint end;
+	std::unique_ptr<LinkedCurve> interior;
+
+	LinkedCurve &path(ON_ClassArray<LinkedCurve> &chains) const
+	{
+	    return interior ? *interior : chains[index];
+	}
     };
     const ON_Surface *surface = face->m_face->SurfaceOf();
+    const auto rims = face_boundary_curves(*face);
     std::map<int, Cut> outgoing;
     double tolerance = 0.0;
     for (int i = 0; i < curves.Count(); ++i) {
@@ -10310,16 +10367,24 @@ close_boundary_cycle(ON_ClassArray<LinkedCurve> &curves,
 	Cut cut;
 	cut.index = i;
 	if (!get_face_boundary_curve_tolerances(surface, curve.Curve(),
-		point_tol, curve_tol) ||
-	    !boolean_find_inner_loop_endpoint(curve, true, face, point_tol, cut.start, true) ||
-	    !boolean_find_inner_loop_endpoint(curve, false, face, point_tol, cut.end, true))
+		point_tol, curve_tol))
+	    return;
+	const bool certified = certify_cut_chain(curve, source_face_index,
+	    surface, brep1, brep2, point_tol);
+	if (certified)
+	    cut.interior = cycle_cut_interior(curve, rims, point_tol);
+	LinkedCurve &path = cut.path(curves);
+	if (!path.m_ssi_curves.Count() ||
+	    !boolean_find_inner_loop_endpoint(path, true, face, point_tol,
+		cut.start, LoopCut::BoundaryCycle) ||
+	    !boolean_find_inner_loop_endpoint(path, false, face, point_tol,
+		cut.end, LoopCut::BoundaryCycle))
 	    return;
 	const int from = cut.start.m_inner_loop_index;
 	const int to = cut.end.m_inner_loop_index;
 	if (from == to)
 	    continue;
-	if (!certify_cut_chain(curve, source_face_index, surface, brep1, brep2, point_tol) ||
-	    !outgoing.emplace(from, cut).second)
+	if (!certified || !outgoing.emplace(from, std::move(cut)).second)
 	    return;
 	tolerance = std::max(tolerance, point_tol);
     }
@@ -10339,7 +10404,7 @@ close_boundary_cycle(ON_ClassArray<LinkedCurve> &curves,
 	    face->m_outerloop : face->m_innerloop[target];
 	const auto &next_hit = current->second.start.m_hit;
 	if (cut.end.m_hit.m_point.DistanceTo(next_hit.m_point) <= tolerance ||
-	    !append_cut_between_hits(path, curves[cut.index], cut.start.m_hit, cut.end.m_hit) ||
+	    !append_cut_between_hits(path, cut.path(curves), cut.start.m_hit, cut.end.m_hit) ||
 	    !boolean_append_loop_path(path, boundary, cut.end.m_hit, next_hit, tolerance))
 	    return;
     }
@@ -10396,9 +10461,9 @@ close_one_certified_inner_loop_chain(
 
 	BooleanInnerLoopEndpoint endpoints[2];
 	const bool found_start = boolean_find_inner_loop_endpoint(
-	    curve, true, face, point_tolerance, endpoints[0], true);
+	    curve, true, face, point_tolerance, endpoints[0], LoopCut::SameHole);
 	const bool found_end = boolean_find_inner_loop_endpoint(
-	    curve, false, face, point_tolerance, endpoints[1], true);
+	    curve, false, face, point_tolerance, endpoints[1], LoopCut::SameHole);
 	if (DEBUG_BREP_BOOLEAN) {
 	    bu_log("Inner-loop SSI candidate %d on source face %d: endpoints "
 		"found %d/%d, outer %d/%d, loops %d/%d, tolerance %.17g.\n",
