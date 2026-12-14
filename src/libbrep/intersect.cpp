@@ -8482,14 +8482,18 @@ spheroid_parameter_curve(const SpheroidRevolutionGeometry &geometry,
     ON_2dPoint second;
     const double initial_rotation =
 	geometry.full_domains[geometry.rotation_direction].Mid();
+    // A closed circle contained in one chart must return to its
+    // starting longitude. Extrapolating across a wide excursion
+    // can instead choose the adjacent period for the last point.
     if (!spheroid_surface_parameter(geometry, model_curve.PointAtStart(),
 	    initial_rotation, tolerance, first) ||
 	!spheroid_surface_parameter(geometry,
 	    model_curve.PointAt(domain.Mid()),
 	    first[geometry.rotation_direction], tolerance, middle) ||
 	!spheroid_surface_parameter(geometry, model_curve.PointAtEnd(),
-	    2.0 * middle[geometry.rotation_direction] -
-		first[geometry.rotation_direction], tolerance, second))
+	    model_curve.IsClosed() ? first[geometry.rotation_direction] :
+		2.0 * middle[geometry.rotation_direction] -
+		    first[geometry.rotation_direction], tolerance, second))
     {
 	return NULL;
     }
@@ -10008,6 +10012,10 @@ append_planar_torus_ssi_events_ordered(
 }
 
 
+// Reserve most of the tolerance for subsequent trim operations.
+static constexpr double section_fit_fraction = 0.05;
+
+
 namespace torus_sections {
 
 static double
@@ -10068,6 +10076,18 @@ struct Ring {
     {
 	const ON_3dVector v = dr * x + h * axis;
 	return std::atan2(v * arc->plane.yaxis, v * arc->plane.xaxis);
+    }
+
+    // Recomputing a cut on the shortened arc can land one roundoff
+    // step past its end. A larger overshoot must remain distinguishable
+    // from a real contact.
+    double meridian(double dr, double h, double roundoff) const
+    {
+	const ON_Interval domain = arc->Domain();
+	const double angle = angle_near(profile_angle(dr, h), domain.Mid());
+	if (outside(angle, roundoff))
+	    return angle;
+	return std::min(domain.Max(), std::max(domain.Min(), angle));
     }
 
     bool outside(double angle, double tolerance) const
@@ -10133,9 +10153,8 @@ coaxial(const ON_Surface *a, const ON_Surface *b,
     for (int side : {-1, 1}) {
 	const double r = (along * dr - side * across * dz) / distance;
 	const double h = (along * dz + side * across * dr) / distance;
-	const double alpha = angle_near(first.profile_angle(r, h), first.arc->Domain().Mid());
-	const double beta = angle_near(second.profile_angle(r - dr, sense * (h - dz)),
-	    second.arc->Domain().Mid());
+	const double alpha = first.meridian(r, h, roundoff);
+	const double beta = second.meridian(r - dr, sense * (h - dz), roundoff);
 
 	if (!first.arc->Domain().Includes(alpha) || !second.arc->Domain().Includes(beta)) {
 	    // Leave contacts at an arc end to the bounded surface solver.
@@ -10169,6 +10188,75 @@ coaxial(const ON_Surface *a, const ON_Surface *b,
 	}
     }
 
+    return !pending.Count() || append_section_events(events, pending);
+}
+
+
+// Subtract the sphere and tube equations in the common meridian.
+// This fixes the distance to the axis and leaves at most two circles.
+// Only the trace on the sphere requires fitting.
+static bool
+centered_sphere(const ON_Surface *a, const ON_Surface *b,
+    ON_ClassArray<ON_SSX_EVENT> &events, double tolerance, double clearance)
+{
+    if (!ON_RevSurface::Cast(a) || !ON_RevSurface::Cast(b))
+	return false;
+    const double scale = std::max(ruled_coordinate_scale(*a), ruled_coordinate_scale(*b));
+    const double roundoff = ruled_identity_tolerance(scale, tolerance);
+    Ring ring;
+    const bool reverse = !ring.load(a, roundoff);
+    if (reverse && !ring.load(b, roundoff))
+	return false;
+    const ON_Surface *other = reverse ? a : b;
+    SpheroidRevolutionGeometry sphere;
+    if (!spheroid_revolution_geometry(other, tolerance, ON_ZERO_TOLERANCE,
+	    nullptr, nullptr, sphere) ||
+	std::fabs(sphere.radial_radius - sphere.axial_radius) > roundoff ||
+	sphere.center.DistanceTo(ring.center) > roundoff)
+	return false;
+
+    const double radius = sphere.radial_radius;
+    if (std::fabs(radius - ring.major) > ring.minor + clearance)
+	return true;
+    const double dr = ((radius - ring.major) * (radius + ring.major) -
+	ring.minor * ring.minor) / (2.0 * ring.major);
+    if (std::fabs(dr) >= ring.minor - clearance)
+	return false;
+    const double height = std::sqrt((ring.minor - dr) * (ring.minor + dr));
+
+    // A circle wholly on one side of the sphere's seam plane avoids
+    // both poles and has a single closed trace in the chart.
+    const double angle = sphere.angle_domain.Min();
+    const ON_3dVector normal = std::cos(angle) * sphere.azimuthal_direction -
+	std::sin(angle) * sphere.radial_direction;
+    const double extent = (ring.major + dr) * ON_CrossProduct(normal, ring.axis).Length();
+    if (height * std::fabs(normal * ring.axis) <= extent + clearance)
+	return false;
+
+    ON_ClassArray<ON_SSX_EVENT> pending;
+    for (int side : {-1, 1}) {
+	const double alpha = ring.meridian(dr, side * height, roundoff);
+	if (ring.outside(alpha, clearance))
+	    continue;
+	if (!ring.arc->Domain().Includes(alpha))
+	    return false;
+	const ON_2dPoint start = ring.uv(0.0, alpha), end = ring.uv(1.0, alpha);
+	std::unique_ptr<ON_Curve> circle(
+	    ring.surface->IsoCurve(ring.rotation, start[1 - ring.rotation]));
+	if (!circle || !circle->IsClosed() || !ON_ArcCurve::Cast(circle.get()))
+	    return false;
+	std::unique_ptr<ON_Curve> trace(
+	    spheroid_parameter_curve(sphere, *circle, section_fit_fraction * tolerance));
+	std::unique_ptr<ON_Curve> line(new ON_LineCurve(start, end));
+	if (!trace || !line->SetDomain(circle->Domain()) ||
+	    !planar_ruled_event_is_coherent(*circle, *line, *trace, *ring.surface, *other, tolerance))
+	    return false;
+	if (reverse)
+	    std::swap(line, trace);
+	if (set_ssx_event_from_curves(pending.AppendNew(), circle.release(),
+		line.release(), trace.release(), a, b, true))
+	    return false;
+    }
     return !pending.Count() || append_section_events(events, pending);
 }
 
@@ -10283,9 +10371,8 @@ struct SectionFit {
     const ON_Surface &first, &second;
     double tolerance;
 
-    // Leave most of the tolerance for subsequent trim operations.
     SectionFit(const ON_Surface &a, const ON_Surface &b, double limit)
-	: first(a), second(b), tolerance(limit / 20.0) {}
+	: first(a), second(b), tolerance(section_fit_fraction * limit) {}
 
     template <typename Evaluate>
     bool fit(const Evaluate &sample, const ON_Interval &span, int depth,
@@ -13429,6 +13516,7 @@ ON_Intersect(const ON_Surface *surfA,
 	!surfaceB_udomain && !surfaceB_vdomain;
     if ((full_domains && (parallel_extrusion_sections(surfA, surfB, x, isect_tol) ||
 		torus_sections::coaxial(surfA, surfB, x, overlap_tol) ||
+		torus_sections::centered_sphere(surfA, surfB, x, isect_tol, overlap_tol) ||
 		crossed_extrusions::parallel_torus(surfA, surfB, x, isect_tol, overlap_tol))) ||
 	append_affine_planar_ssi_event(surfA, surfB, x, isect_tol,
 	    isect_tolA, isect_tolB))
