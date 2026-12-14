@@ -495,6 +495,8 @@ void mged_start_log_drain_timer(struct mged_state *s);
 void mged_stop_log_drain_timer(struct mged_state *s);
 void mged_output_cleanup(void);
 int mged_ged_exec_async(struct mged_state *s, int argc, const char *argv[]);
+int mged_ged_exec_with_events(struct mged_state *s, int argc, const char *argv[]);
+int mged_nirt_wait(int, const char **, void *, void *);
 __BEGIN_DECLS
 int mged_register_ged_cmd_namespace(Tcl_Interp *interp, Tcl_CmdProc *func,
 	ClientData client_data);

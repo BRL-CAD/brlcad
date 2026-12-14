@@ -354,6 +354,25 @@ work:
  * Invoke nirt with the current view & stuff
  */
 int
+mged_nirt_wait(int argc, const char **argv,
+	void *UNUSED(request), void *data)
+{
+    struct mged_state *s = (struct mged_state *)data;
+    int owner_thread = s->startup.ui == MGED_UI_GUI &&
+	Tcl_GetCurrentThread() == s->gui_thread_id;
+    if (argc == 1 && BU_STR_EQUAL(argv[0], "io-handlers"))
+	return owner_thread;
+    /* Search -exec may call GED on a worker.  Only the Tcl owner can
+     * service GUI events; classic mode must leave scripted stdin alone. */
+    if (owner_thread) {
+	Tcl_DoOneEvent(TCL_ALL_EVENTS | TCL_DONT_WAIT);
+	mged_pr_output(s->interp);
+    }
+    return mged_command_interrupted(s) ? BRLCAD_ERROR : BRLCAD_OK;
+}
+
+
+int
 f_nirt(ClientData clientData, Tcl_Interp *interp, int argc, const char *argv[])
 {
     struct cmdtab *ctp = (struct cmdtab *)clientData;
@@ -382,10 +401,10 @@ f_nirt(ClientData clientData, Tcl_Interp *interp, int argc, const char *argv[])
 	insertArgv[2] = (char *)0;
 	newArgv = bu_argv_dupinsert(1, insertArgc, (const char **)insertArgv, argc, (const char **)argv);
 	newArgc = argc + insertArgc;
-	ret = ged_exec(s->gedp, newArgc, (const char **)newArgv);
+	ret = mged_ged_exec_with_events(s, newArgc, (const char **)newArgv);
 	bu_argv_free(newArgc, newArgv);
     } else {
-	ret = ged_exec(s->gedp, argc, (const char **)argv);
+	ret = mged_ged_exec_with_events(s, argc, (const char **)argv);
     }
 
     Tcl_DStringAppend(&ds, bu_vls_addr(s->gedp->ged_result_str), -1);
@@ -416,7 +435,7 @@ f_vnirt(ClientData clientData, Tcl_Interp *interp, int argc, const char *argv[])
 
     Tcl_DStringInit(&ds);
 
-    ret = ged_exec(s->gedp, argc, (const char **)argv);
+    ret = mged_ged_exec_with_events(s, argc, (const char **)argv);
 
     Tcl_DStringAppend(&ds, bu_vls_addr(s->gedp->ged_result_str), -1);
     Tcl_DStringResult(interp, &ds);

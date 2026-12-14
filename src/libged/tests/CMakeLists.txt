@@ -276,6 +276,7 @@ cmakefiles(
   test_arb_create.c
   test_bo.c
   test_nirt_session.cpp
+  test_nirt_io.cpp
   test_db_index.cpp
   test_dbi_cache.cpp
   test_scene.cpp

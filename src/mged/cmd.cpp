@@ -38,7 +38,6 @@
 #include <math.h>
 #include <time.h>
 #include <string.h>
-#include <signal.h>
 #ifdef HAVE_SYS_TIME_H
 #  include <sys/time.h>
 #endif
@@ -52,6 +51,7 @@
 
 #include "vmath.h"
 #include "bu/getopt.h"
+#include "bu/interrupt.h"
 #include "bu/path.h"
 #include "bu/datetime.h"
 #include "bu/snooze.h"
@@ -119,6 +119,21 @@ namespace {
 struct WakeEvent {
     Tcl_Event event;
 };
+
+/* Commands with owned worker or subprocess state must translate SIGINT into
+ * cooperative cancellation rather than longjmp past their cleanup. */
+static volatile sig_atomic_t command_signal_interrupt = 0;
+
+enum class command_interrupt_mode {
+    legacy,
+    cooperative
+};
+
+static void
+command_interrupt(int UNUSED(signal_number))
+{
+    command_signal_interrupt = 1;
+}
 
 struct AsyncCommandState {
     std::atomic<bool> interrupt_requested{false};
@@ -303,9 +318,15 @@ mged_terminal_columns(struct mged_state *s)
  * execute in order without interference from channel handlers.
  *
  * In both cases the caller's stack frame remains valid for the entire call.
+ * Commands which service their own events can disable worker dispatch to
+ * retain toolkit thread ownership while using the same command-state guard.
+ * Cooperative mode translates terminal SIGINT into that command state rather
+ * than allowing MGED's legacy signal handlers to bypass command cleanup.
  */
 static int
-run_ged_async(struct mged_state *s, std::function<int()> func)
+run_ged_async(struct mged_state *s, std::function<int()> func,
+	command_interrupt_mode interrupt_mode = command_interrupt_mode::legacy,
+	bool use_worker = true)
 {
     /* In classic / non-interactive mode there is no GUI to keep responsive,
      * and stdin may be a script file.  Pumping the Tcl event loop while a
@@ -324,11 +345,36 @@ run_ged_async(struct mged_state *s, std::function<int()> func)
     s->command_state = &command_state;
     s->cmd_running = 1;
 
-    if (s->startup.ui != MGED_UI_GUI) {
+    if (!use_worker || s->startup.ui != MGED_UI_GUI) {
+	void (*previous_sigint)(int) = SIG_DFL;
+	if (interrupt_mode == command_interrupt_mode::cooperative) {
+	    command_signal_interrupt = 0;
+	    previous_sigint = signal(SIGINT, command_interrupt);
+	    if (previous_sigint == SIG_ERR) {
+		bu_log("Unable to install the command interrupt handler.\n");
+		s->command_state = NULL;
+		s->cmd_running = 0;
+		return BRLCAD_ERROR;
+	    }
+	}
 	int command_result = func();
+	bool interrupted = command_state.interrupt_requested.load(std::memory_order_acquire) ||
+	    (interrupt_mode == command_interrupt_mode::cooperative &&
+	    command_signal_interrupt);
+	if (interrupt_mode == command_interrupt_mode::cooperative &&
+		signal(SIGINT, previous_sigint) == SIG_ERR) {
+	    bu_log("Unable to restore the command interrupt handler.\n");
+	    command_result = BRLCAD_ERROR;
+	}
+	if (interrupt_mode == command_interrupt_mode::cooperative)
+	    command_signal_interrupt = 0;
 	delete_search_interp(&command_state);
 	s->command_state = NULL;
 	s->cmd_running = 0;
+	if (interrupted) {
+	    bu_vls_strcpy(s->gedp->ged_result_str, "Command interrupted.");
+	    return BRLCAD_ERROR;
+	}
 	return command_result;
     }
 
@@ -414,7 +460,8 @@ mged_command_interrupted(struct mged_state *s)
 	return 0;
 
     AsyncCommandState *command_state = active_command_state(s);
-    return command_state->interrupt_requested.load(std::memory_order_acquire) ? 1 : 0;
+    return command_signal_interrupt ||
+	command_state->interrupt_requested.load(std::memory_order_acquire) ? 1 : 0;
 }
 
 
@@ -588,6 +635,17 @@ mged_ged_exec_async(struct mged_state *s, int argc, const char *argv[])
     return run_ged_async(s, [&]() -> int {
 	return ged_exec(s->gedp, argc, argv);
     });
+}
+
+
+int
+mged_ged_exec_with_events(struct mged_state *s, int argc, const char *argv[])
+{
+    /* NIRT's I/O callbacks must remain on the Tcl owner thread.  Its
+     * during-command callback services events while the request is pending. */
+    return run_ged_async(s, [&]() -> int {
+	return ged_exec(s->gedp, argc, argv);
+    }, command_interrupt_mode::cooperative, false);
 }
 
 
@@ -2940,7 +2998,9 @@ cmd_search(ClientData clientData, Tcl_Interp *interpreter, int argc, const char 
     if (_search_may_exec(argc, argv) && _capture_search_snapshot(s) != TCL_OK)
 	bu_log("search interp: failed to capture the main Tcl interpreter state\n");
 
-    ret = run_ged_async(s, [&]() -> int { return ged_exec(s->gedp, argc, (const char **)argv); });
+    ret = run_ged_async(s, [&]() -> int {
+	return ged_exec(s->gedp, argc, (const char **)argv);
+    }, command_interrupt_mode::cooperative);
     _clear_search_snapshot(s);
     GED_OUTPUT;
 
