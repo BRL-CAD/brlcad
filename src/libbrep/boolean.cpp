@@ -1053,6 +1053,17 @@ public:
 		    }
 		    pieces.Append(piece);
 		} catch (InvalidInterval &e) {
+		    // Only an end fragment touching another retained piece
+		    // can disappear into its joint. Never drop a whole cut.
+		    const ON_Interval part(segment_start, segment_end);
+		    if (requested_domain.Min() > polycurve_segment_domain.Min() &&
+			requested_domain.Max() > polycurve_segment_domain.Max() &&
+			boolean_section_at_joint(*segment, part, segment->PointAtEnd()))
+			continue;
+		    if (requested_domain.Max() < polycurve_segment_domain.Max() &&
+			requested_domain.Min() < polycurve_segment_domain.Min() &&
+			boolean_section_at_joint(*segment, part, segment->PointAtStart()))
+			continue;
 		    bu_log("%s", e.what());
 		    discard_pieces();
 		    return false;
