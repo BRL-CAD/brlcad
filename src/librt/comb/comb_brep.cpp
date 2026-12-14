@@ -2444,8 +2444,81 @@ factor_clipped_union(const union tree *root, union tree &result, std::list<union
 }
 
 
+// A cut distributes over a union and can move past a mask or another
+// cut on the same solid. Look only down the left side of each term.
+// Lifting a tool out of the right side of a difference would instead
+// remove material that the original expression kept.
 static const union tree *
-factored_union(const union tree *root, std::list<union tree> &path)
+factor_planar_terms(const std::vector<const union tree *> &terms,
+    const db_i *dbip, std::list<union tree> &path)
+{
+    const auto chain = [](const union tree *node) {
+	return node && (node->tr_op == OP_SUBTRACT || node->tr_op == OP_INTERSECT);
+    };
+    std::vector<const union tree *> tools;
+    const auto shared = [&tools](const union tree *node) {
+	return node->tr_op == OP_SUBTRACT &&
+	    std::any_of(tools.begin(), tools.end(), [node](const union tree *tool) {
+		return trees_identical(node->tr_b.tb_right, tool);
+	    });
+    };
+    for (auto node = terms.front(); chain(node); node = node->tr_b.tb_left) {
+	if (node->tr_op != OP_SUBTRACT || shared(node))
+	    continue;
+	const union tree *tool = node->tr_b.tb_right;
+	const auto removes_tool = [&](const union tree *term) {
+	    for (; chain(term); term = term->tr_b.tb_left)
+		if (term->tr_op == OP_SUBTRACT && trees_identical(term->tr_b.tb_right, tool))
+		    return true;
+	    return false;
+	};
+	if (std::all_of(terms.begin() + 1, terms.end(), removes_tool))
+	    tools.push_back(tool);
+    }
+    if (tools.empty())
+	return nullptr;
+
+    const auto append = [&path](int op, const union tree *left, const union tree *right) {
+	path.emplace_back();
+	borrow_binary_operands(path.back(), op, left, right);
+	return &path.back();
+    };
+    // Join adjacent polyhedra before intersecting a curved wall.
+    // Keep the remaining operations in their original order, including
+    // the transforms on each mask and on each shared cutter.
+    std::vector<const union tree *> groups;
+    bool last_planar = false;
+    for (auto term : terms) {
+	std::vector<const union tree *> keep;
+	for (; chain(term); term = term->tr_b.tb_left) {
+	    if (!term->tr_b.tb_right)
+		return nullptr;
+	    if (!shared(term))
+		keep.push_back(term);
+	}
+	if (!term)
+	    return nullptr;
+	for (auto it = keep.rbegin(); it != keep.rend(); ++it)
+	    term = append((*it)->tr_op, term, (*it)->tr_b.tb_right);
+	const bool planar = polyhedral_expression(term, dbip);
+	if (planar && last_planar)
+	    groups.back() = append(OP_UNION, groups.back(), term);
+	else
+	    groups.push_back(term);
+	last_planar = planar;
+    }
+    if (groups.size() == terms.size())
+	return nullptr;
+
+    auto joined = join_union_terms(groups, path);
+    for (auto it = tools.rbegin(); it != tools.rend(); ++it)
+	joined = append(OP_SUBTRACT, joined, *it);
+    return joined;
+}
+
+
+static const union tree *
+factored_union(const union tree *root, const db_i *dbip, std::list<union tree> &path)
 {
     std::vector<const union tree *> terms;
     if (!collect_union_terms(root, terms))
@@ -2490,7 +2563,7 @@ factored_union(const union tree *root, std::list<union tree> &path)
 	begin = end;
     }
     if (result.size() == terms.size())
-	return NULL;
+	return factor_planar_terms(terms, dbip, path);
     return join_union_terms(result, path);
 }
 
@@ -3795,7 +3868,7 @@ conv_tree(
     // Try the exact expression before that retry can change its geometry.
     if (chain_trial && boolean_status_retryable(ret)) {
 	std::list<union tree> path;
-	const union tree *alternate = t->tr_op == OP_UNION ? factored_union(t, path) :
+	const union tree *alternate = t->tr_op == OP_UNION ? factored_union(t, dbip, path) :
 	    ordered_subtractions(t, dbip, tol, CutOrder::LargestOverlap, path);
 	if (alternate) {
 	    BooleanConversionState &trial = *chain_trial;
