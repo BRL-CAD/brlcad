@@ -10433,23 +10433,31 @@ brep_boolean_same_torus(const ON_Surface *a, const ON_Surface *b)
 
 namespace elliptical_sections {
 
-// Match the four rational quadratic quadrants used for elliptical rails.
-// The control points alone do not certify the parameterization.
+// An ellipse has four rational quadratic quadrants. A meridian
+// through both poles has two. Check every knot as well as every
+// control point and weight before pairing their parameters.
+static bool
+quadratic_quadrants(const ON_NurbsSurface &surface, int direction, int count)
+{
+    if (surface.Degree(direction) != 2 || surface.CVCount(direction) != 2 * count + 1)
+	return false;
+    const ON_Interval domain = surface.Domain(direction);
+    for (int i = 0; i < surface.KnotCount(direction); ++i) {
+	const double knot = domain.ParameterAt(double(i / 2) / count);
+	if (!EQUAL(surface.Knot(direction, i), knot))
+	    return false;
+    }
+    return true;
+}
+
+
 static const ON_NurbsSurface *
 elliptical_strip(const ON_Surface *input)
 {
     const ON_NurbsSurface *surface = ON_NurbsSurface::Cast(input);
-    if (!surface || surface->Degree(0) != 2 || surface->Degree(1) != 1 ||
-	surface->CVCount(0) != 9 || surface->CVCount(1) != 2 ||
-	!surface->IsClosed(0))
+    if (!surface || surface->Degree(1) != 1 || surface->CVCount(1) != 2 ||
+	!quadratic_quadrants(*surface, 0, 4) || !surface->IsClosed(0))
 	return nullptr;
-
-    const ON_Interval domain = surface->Domain(0);
-    for (int i = 0; i < surface->KnotCount(0); ++i) {
-	const double knot = domain.ParameterAt(0.25 * (i / 2));
-	if (!EQUAL(surface->Knot(0, i), knot))
-	    return nullptr;
-    }
     return surface;
 }
 
@@ -10459,7 +10467,7 @@ struct Rail {
     ON_3dVector a, b;
 
     bool matches(const ON_NurbsSurface &surface, int rail,
-	const ON_3dPoint &origin, double tolerance) const
+	const ON_3dPoint &origin, double tolerance, double scale = 1.0) const
     {
 	const ON_3dVector axes[4] = {a, b, -a, -b};
 	for (int i = 0; i < surface.CVCount(0); ++i) {
@@ -10471,7 +10479,7 @@ struct Rail {
 	    ON_3dPoint actual;
 	    if (!surface.GetCV(i, rail, actual) || !actual.IsValid() ||
 		actual.DistanceTo(cv) > tolerance ||
-		std::fabs(surface.Weight(i, rail) - weight) > ON_EPSILON)
+		std::fabs(surface.Weight(i, rail) - scale * weight) > ON_EPSILON)
 		return false;
 	}
 	return true;
@@ -10489,6 +10497,108 @@ struct Rail {
 	return matches(surface, rail, center, tolerance);
     }
 };
+
+
+// In affine unit-sphere coordinates a cylinder extruded along an
+// equatorial axis has equation y^2 + z^2 = 1. Subtracting this from
+// the sphere equation leaves x^2 = 0. The entire contact consists
+// of two meridians, with no transverse crossings between them.
+static bool
+tangent_meridians(const ON_Surface *first, const ON_Surface *second,
+    ON_ClassArray<ON_SSX_EVENT> &events, double tolerance)
+{
+    const bool wall_first = first->Degree(1) == 1;
+    const ON_NurbsSurface *wall = ON_NurbsSurface::Cast(wall_first ? first : second);
+    const ON_NurbsSurface *shell = ON_NurbsSurface::Cast(wall_first ? second : first);
+    if (!wall || !shell || wall->Degree(1) != 1 || wall->CVCount(1) != 2 ||
+	wall->CVCount(0) > 9 || !quadratic_quadrants(*wall, 0, wall->CVCount(0) / 2) ||
+	!quadratic_quadrants(*shell, 0, 4) ||
+	!quadratic_quadrants(*shell, 1, 2) || !shell->IsClosed(0))
+	return false;
+
+    const double scale = std::max(ruled_coordinate_scale(*wall),
+	ruled_coordinate_scale(*shell));
+    const double roundoff = ruled_identity_tolerance(scale, tolerance);
+    Rail equator;
+    ON_3dPoint north;
+    if (!equator.load(*shell, 2, roundoff) || !shell->GetCV(0, 4, north))
+	return false;
+    const ON_3dVector pole = north - equator.center;
+    const Rail tip{equator.center, ON_3dVector::ZeroVector, ON_3dVector::ZeroVector};
+    for (int end : {0, 1}) {
+	const ON_3dPoint point = equator.center + (end ? pole : -pole);
+	if (!tip.matches(*shell, end ? 4 : 0, point, roundoff) ||
+	    !equator.matches(*shell, end ? 3 : 1, point, roundoff, std::sqrt(0.5)))
+	    return false;
+    }
+
+    // The first quadratic span's middle control completes a
+    // parallelogram with the two ends and the ellipse center.
+    // This also recovers the center of a partially trimmed wall.
+    ON_3dPoint p0, p1, p2, q0;
+    if (!wall->GetCV(0, 0, p0) || !wall->GetCV(1, 0, p1) ||
+	!wall->GetCV(2, 0, p2) || !wall->GetCV(0, 1, q0))
+	return false;
+    const ON_3dPoint center = p0 + (p2 - p1);
+    const Rail rim{center, p0 - center, p2 - center};
+    const ON_3dPoint far = q0 - rim.a;
+    ON_3dVector axis = far - center;
+    const int end = center.DistanceTo(equator.center) <= roundoff ? 0 : 1;
+    if ((end && far.DistanceTo(equator.center) > roundoff) ||
+	!rim.matches(*wall, 0, center, roundoff) ||
+	!rim.matches(*wall, 1, far, roundoff) ||
+	axis.Length() <= tolerance || !axis.Unitize())
+	return false;
+
+    const bool along_a = ON_CrossProduct(axis, equator.a).Length() <= roundoff;
+    const ON_3dVector other = along_a ? equator.b : equator.a;
+    const ON_3dVector ruling = along_a ? equator.a : equator.b;
+    ON_3dVector normal = ON_CrossProduct(other, pole);
+    if (std::min(other.Length(), pole.Length()) <= tolerance ||
+	ON_CrossProduct(axis, ruling).Length() > roundoff ||
+	!normal.Unitize() || std::fabs(normal * ruling) <= tolerance)
+	return false;
+
+    // Split at the two pole vertices and at the wall's quadrant
+    // boundaries. The rational parameters agree within each span.
+    const double rim_t = wall->Domain(1)[end];
+    std::unique_ptr<ON_Curve> profile(wall->IsoCurve(0, rim_t));
+    if (!profile)
+	return false;
+    const ON_Interval u = shell->Domain(0), v = shell->Domain(1);
+    ON_ClassArray<ON_SSX_EVENT> pending;
+    for (int i = 0; i < wall->CVCount(0) / 2; ++i) {
+	const ON_Interval span(wall->Knot(0, 2 * i), wall->Knot(0, 2 * i + 2));
+	std::unique_ptr<ON_Curve> arc(profile->DuplicateCurve());
+	if (!arc || !arc->Trim(span))
+	    return false;
+	const ON_3dPoint p = arc->PointAtStart(), q = arc->PointAtEnd();
+	const bool first_pole = p.DistanceTo(north) <= roundoff ||
+	    p.DistanceTo(equator.center - pole) <= roundoff;
+	const ON_3dPoint &vertex = first_pole ? p : q;
+	const ON_3dPoint &mid = first_pole ? q : p;
+	const bool positive = mid.DistanceTo(equator.center + other) <= roundoff;
+	const bool upper = vertex.DistanceTo(north) <= roundoff;
+	if ((!positive && mid.DistanceTo(equator.center - other) > roundoff) ||
+	    (!upper && vertex.DistanceTo(equator.center - pole) > roundoff))
+	    return false;
+
+	const double meridian = u.ParameterAt((along_a ? 0.25 : 0.0) + (positive ? 0.0 : 0.5));
+	const ON_2dPoint a(meridian, v[upper ? 1 : 0]), b(meridian, v.Mid());
+	ON_LineCurve polar(first_pole ? a : b, first_pole ? b : a);
+	ON_LineCurve rail(ON_2dPoint(span.Min(), rim_t), ON_2dPoint(span.Max(), rim_t));
+	if (!polar.SetDomain(span.Min(), span.Max()) || !rail.SetDomain(span.Min(), span.Max()) ||
+	    !planar_ruled_event_is_coherent(*arc, rail, polar, *wall, *shell, roundoff))
+	    return false;
+	ON_SSX_EVENT &event = pending.AppendNew();
+	if (set_ssx_event_from_curves(event, arc.release(),
+		wall_first ? rail.DuplicateCurve() : polar.DuplicateCurve(),
+		wall_first ? polar.DuplicateCurve() : rail.DuplicateCurve(), first, second))
+	    return false;
+	event.m_type = ON_SSX_EVENT::ssx_tangent;
+    }
+    return append_section_events(events, pending);
+}
 
 
 // Two ruled walls fan out from a common ellipse to translated copies
@@ -13772,6 +13882,7 @@ ON_Intersect(const ON_Surface *surfA,
     const bool full_domains = !surfaceA_udomain && !surfaceA_vdomain &&
 	!surfaceB_udomain && !surfaceB_vdomain;
     if ((full_domains && (parallel_extrusion_sections(surfA, surfB, x, isect_tol) ||
+		elliptical_sections::tangent_meridians(surfA, surfB, x, isect_tol) ||
 		elliptical_sections::mirrored(surfA, surfB, x, isect_tol) ||
 		torus_sections::coaxial(surfA, surfB, x, overlap_tol) ||
 		torus_sections::centered_sphere(surfA, surfB, x, isect_tol, overlap_tol) ||

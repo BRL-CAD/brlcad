@@ -11144,6 +11144,19 @@ short_crossing_location(const ON_3dPoint &start, const ON_2dPoint &midpoint,
 }
 
 
+static bool
+singular_boundary(const ON_Surface &surface, const ON_Curve &curve)
+{
+    switch (surface.IsIsoparametric(curve)) {
+	case ON_Surface::S_iso: return surface.IsSingular(0);
+	case ON_Surface::E_iso: return surface.IsSingular(1);
+	case ON_Surface::N_iso: return surface.IsSingular(2);
+	case ON_Surface::W_iso: return surface.IsSingular(3);
+	default: return false;
+    }
+}
+
+
 class CurveSegment {
 public:
     ON_SimpleArray<ON_Curve *> orig_loop;
@@ -11270,7 +11283,15 @@ public:
 	    }
 	    extent = DIST_PNT_PNT(min, max);
 	}
-	return extent < metric_tolerance ? Extent::Negligible : Extent::Keep;
+	// A pole is one model vertex but a whole parameter boundary.
+	// Its trim must close the loop between distinct meridians.
+	if (!(extent < metric_tolerance))
+	    return Extent::Keep;
+	if (tolerance.surface && segment_curve->PointAtStart().DistanceTo(
+		segment_curve->PointAtEnd()) > tolerance.point &&
+	    singular_boundary(*tolerance.surface, *segment_curve))
+	    return Extent::Keep;
+	return Extent::Negligible;
     }
 
     bool
@@ -19427,33 +19448,22 @@ collapse_boolean_output_tolerance_edges(
 		continue;
 	    }
 
-	std::unique_ptr<ON_Curve> model_curve(
-	    pushup_boolean_curve(surface, *curve));
-	ON_Surface::ISO iso = ON_Surface::not_iso;
-	if (model_curve && is_singular_boolean_trim_curve(*surface, *curve,
-		*model_curve, iso))
-	{
-	    continue;
-	}
-	/* Pushup fitting can fail on a short curve crossing the parameter seam
-	 * of a closed surface.  Direct surface evaluation is still sufficient to
-	 * prove that its complete model-space locus is a removable tolerance
-	 * connector.  Do not apply that fallback to an actual singular surface
-	 * side, which must remain as a singular trim. */
-	if (!model_curve) {
-	    iso = surface->IsIsoparametric(*curve);
-	    int singular_side = -1;
-	    switch (iso) {
-		case ON_Surface::S_iso: singular_side = 0; break;
-		case ON_Surface::E_iso: singular_side = 1; break;
-		case ON_Surface::N_iso: singular_side = 2; break;
-		case ON_Surface::W_iso: singular_side = 3; break;
-		default: break;
-	    }
-	    if (singular_side >= 0 && surface->IsSingular(singular_side)) {
+	    std::unique_ptr<ON_Curve> model_curve(
+		pushup_boolean_curve(surface, *curve));
+	    ON_Surface::ISO iso = ON_Surface::not_iso;
+	    if (model_curve && is_singular_boolean_trim_curve(*surface, *curve,
+		    *model_curve, iso))
+	    {
 		continue;
 	    }
-	}
+	    /* Pushup fitting can fail on a short curve crossing the parameter seam
+	     * of a closed surface.  Direct surface evaluation is still sufficient to
+	     * prove that its complete model-space locus is a removable tolerance
+	     * connector.  Do not apply that fallback to an actual singular surface
+	     * side, which must remain as a singular trim. */
+	    if (!model_curve && singular_boundary(*surface, *curve))
+		continue;
+
 	    const ON_Interval parameter_domain = curve->Domain();
 	    const ON_3dPoint parameter_start = curve->PointAtStart();
 	    const ON_3dPoint model_start = surface->PointAt(parameter_start.x,
@@ -26426,6 +26436,66 @@ resolve_section_crossings(ON_ClassArray<SharedSSICurve> &sections,
 }
 
 
+// At a shared rim the incident cap and wall can supply the same
+// isocurve, but one may split it at a seam. Keep those vertices.
+// Linking both copies would make a zero-area out-and-back loop.
+static void
+prefer_subdivided_sections(ON_ClassArray<SSICurve> &curves,
+    const ON_Brep *a, const ON_Brep *b)
+{
+    if (curves.Count() < 3)
+	return;
+    for (int i = curves.Count() - 1; i >= 0; --i) {
+	const SSICurve &section = curves[i];
+	const ON_LineCurve *line = ON_LineCurve::Cast(section.m_curve);
+	if (!line)
+	    continue;
+	const ON_3dPoint start = line->PointAtStart(), end = line->PointAtEnd();
+	const int fixed = EQUAL(start.x, end.x) ? 0 : 1;
+	const int along = 1 - fixed;
+	if (!EQUAL(start[fixed], end[fixed]))
+	    continue;
+
+	ON_Interval range(start[along], end[along]);
+	range.MakeIncreasing();
+	std::map<int, std::vector<ON_Interval>> parts;
+	for (int j = 0; j < curves.Count(); ++j) {
+	    const int peer = curves[j].m_peer_face_index;
+	    if (peer == section.m_peer_face_index || !ON_LineCurve::Cast(curves[j].m_curve))
+		continue;
+	    const ON_3dPoint p = curves[j].m_curve->PointAtStart();
+	    const ON_3dPoint q = curves[j].m_curve->PointAtEnd();
+	    if (!EQUAL(start[fixed], p[fixed]) || !EQUAL(start[fixed], q[fixed]))
+		continue;
+	    ON_Interval sub(p[along], q[along]);
+	    sub.MakeIncreasing();
+	    if (sub.IsIncreasing() && range.Includes(sub) && sub.Length() < range.Length())
+		parts[peer].push_back(sub);
+	}
+	for (auto &entry : parts) {
+	    auto &chain = entry.second;
+	    if (chain.size() < 2)
+		continue;
+	    std::sort(chain.begin(), chain.end(), [](const ON_Interval &x, const ON_Interval &y) {
+		return x.Min() < y.Min();
+	    });
+	    if (!EQUAL(chain.front().Min(), range.Min()) ||
+		!EQUAL(chain.back().Max(), range.Max()))
+		continue;
+	    const auto discontinuous = [](const ON_Interval &x, const ON_Interval &y) {
+		return !EQUAL(x.Max(), y.Min());
+	    };
+	    int index;
+	    if (std::adjacent_find(chain.begin(), chain.end(), discontinuous) == chain.end() &&
+		boolean_unique_shared_source_edge(a, b, section.m_peer_face_index, entry.first, index)) {
+		curves.Remove(i);
+		break;
+	    }
+	}
+    }
+}
+
+
 static void
 get_evaluated_faces(
     ON_ClassArray<ON_SimpleArray<TrimmedFace *> > &trimmed_faces,
@@ -26518,6 +26588,7 @@ get_evaluated_faces(
 	}
 	normalize_periodic_ssi_parameter_curves(curves_array[i],
 	    first->m_face ? first->m_face->SurfaceOf() : NULL);
+	prefer_subdivided_sections(curves_array[i], brep1, brep2);
 	ON_ClassArray<LinkedCurve> linked_curves = link_curves(curves_array[i],
 	    first, i, brep1, brep2, model_bounds);
 	if (DEBUG_BREP_BOOLEAN && (i == 13 || i == 20)) {
