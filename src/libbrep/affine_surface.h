@@ -20,9 +20,10 @@
 // Finite patches of one torus can have different generating arcs.
 bool brep_boolean_same_torus(const ON_Surface *a, const ON_Surface *b);
 
-// Sections of the supporting surfaces still need clipping to both face trims.
-bool brep_boolean_supporting_sections(const ON_Surface *first,
-    const ON_Surface *second, ON_ClassArray<ON_SSX_EVENT> &events,
+// Clip the returned sections to both face trims. At a tangent rim
+// the cap supplies the section, so the wall can return an empty set.
+bool brep_boolean_supporting_sections(const ON_BrepFace &face_a,
+    const ON_BrepFace &face_b, ON_ClassArray<ON_SSX_EVENT> &events,
     double tolerance);
 
 // Build a candidate only for thin, positive-volume convex polyhedral

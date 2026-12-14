@@ -8190,7 +8190,8 @@ append_parallel_planar_spheroid_ssi_events_ordered(
 	bool plane_is_surfaceA, ON_ClassArray<ON_SSX_EVENT> &events,
 	double isect_tol, double revolution_parameter_tolerance,
 	const ON_Interval *revolution_udomain,
-	const ON_Interval *revolution_vdomain);
+	const ON_Interval *revolution_vdomain,
+	PlaneExtent extent = PlaneExtent::Patch);
 
 
 static bool
@@ -8317,6 +8318,7 @@ revolution_meridian_frame(const ON_RevSurface &revolution,
 
 
 struct SpheroidRevolutionGeometry : BrepSpheroid {
+    int pole_side = 0; // Signed axial direction for a half. Zero includes both poles.
     const ON_RevSurface *revolution;
     const ON_Curve *profile;
     ON_NurbsCurve profile_nurbs;
@@ -8333,7 +8335,7 @@ struct SpheroidRevolutionGeometry : BrepSpheroid {
 
 
 static bool
-spheroid_revolution_geometry(const ON_Surface *surface,
+spheroid_revolution_frame(const ON_Surface *surface,
 	double intersection_tolerance, double parameter_tolerance,
 	const ON_Interval *udomain, const ON_Interval *vdomain,
 	SpheroidRevolutionGeometry &geometry)
@@ -8417,6 +8419,95 @@ spheroid_revolution_geometry(const ON_Surface *surface,
 	return false;
     }
 
+    geometry.profile_nurbs_form = profile->GetNurbForm(
+	geometry.profile_nurbs);
+    return (geometry.profile_nurbs_form == 1 ||
+	geometry.profile_nurbs_form == 2) &&
+	geometry.profile_nurbs.IsValid();
+}
+
+
+// A clipped spheroid can have just one pole. Require each
+// pole-to-equator arc to be a rational quadratic quadrant.
+// The middle control is the intersection of the two endpoint
+// tangents and its relative weight determines the conic.
+static bool
+spheroid_quadrants(const ON_Surface *surface, double tolerance,
+    SpheroidRevolutionGeometry &geometry)
+{
+    const ON_RevSurface *rev = ON_RevSurface::Cast(surface);
+    if (!rev || !rev->m_curve || rev->m_curve->Degree() != 2 ||
+	rev->m_curve->SpanCount() > 2 ||
+	!spheroid_revolution_frame(surface, tolerance, ON_ZERO_TOLERANCE,
+	    nullptr, nullptr, geometry))
+	return false;
+
+    const ON_NurbsCurve &profile = geometry.profile_nurbs;
+    const int count = profile.SpanCount();
+    if (profile.Degree() != 2 || (count != 1 && count != 2) ||
+	profile.CVCount() != 2 * count + 1 || !profile.IsClamped())
+	return false;
+
+    const double tol = geometry.identity_tolerance;
+    const ON_Line &axis = rev->m_axis;
+    // A single quadrant can run in either direction. On a complete
+    // meridian the two quadrants share the equatorial control.
+    const int mid = count == 2 || axis.DistanceTo(profile.PointAtStart()) <= tol ? 2 : 0;
+    ON_3dPoint equator;
+    if (!profile.GetCV(mid, equator))
+	return false;
+    geometry.center = axis.ClosestPointTo(equator);
+    const ON_3dVector radial = equator - geometry.center;
+    geometry.radial_radius = radial.Length();
+    geometry.profile_tolerance = tol;
+    if (!(geometry.radial_radius > tol))
+	return false;
+
+    double first_height = 0.0;
+    for (int i = 0; i < count; ++i) {
+	const int corner = 2 * i + 1;
+	const int pole = 2 * corner - mid;
+	ON_3dPoint tip, control;
+	if (!profile.GetCV(pole, tip) || !profile.GetCV(corner, control) ||
+	    !(axis.DistanceTo(tip) <= tol) ||
+	    !(control.DistanceTo(tip + radial) <= tol))
+	    return false;
+
+	const double height = (tip - geometry.center) * geometry.axis_direction;
+	if (!(std::fabs(height) > tol))
+	    return false;
+	if (!i)
+	    first_height = height;
+	else if (std::fabs(height + first_height) > tol)
+	    return false;
+
+	const double a = profile.Weight(mid);
+	const double b = profile.Weight(corner);
+	const double c = profile.Weight(pole);
+	const double scale = std::max(geometry.radial_radius, std::fabs(height));
+	if (!(a > 0.0 && b > 0.0 && c > 0.0) ||
+	    !(std::fabs(b / std::sqrt(a * c) - std::sqrt(0.5)) * scale <= tol))
+	    return false;
+    }
+    geometry.axial_radius = std::fabs(first_height);
+    if (count == 1)
+	geometry.pole_side = first_height > 0.0 ? 1 : -1;
+    return true;
+}
+
+
+static bool
+spheroid_revolution_geometry(const ON_Surface *surface,
+	double intersection_tolerance, double parameter_tolerance,
+	const ON_Interval *udomain, const ON_Interval *vdomain,
+	SpheroidRevolutionGeometry &geometry)
+{
+    if (!spheroid_revolution_frame(surface, intersection_tolerance,
+	    parameter_tolerance, udomain, vdomain, geometry))
+	return false;
+    const ON_RevSurface *revolution = geometry.revolution;
+    const ON_Curve *profile = geometry.profile;
+    const ON_Interval profile_domain = profile->Domain();
     const ON_3dPoint first = profile->PointAt(profile_domain.Min());
     const ON_3dPoint middle = profile->PointAt(profile_domain.Mid());
     const ON_3dPoint last = profile->PointAt(profile_domain.Max());
@@ -8493,11 +8584,7 @@ spheroid_revolution_geometry(const ON_Surface *surface,
 	}
     }
 
-    geometry.profile_nurbs_form = profile->GetNurbForm(
-	geometry.profile_nurbs);
-    return (geometry.profile_nurbs_form == 1 ||
-	geometry.profile_nurbs_form == 2) &&
-	geometry.profile_nurbs.IsValid();
+    return true;
 }
 
 
@@ -10586,7 +10673,8 @@ struct Rail {
     ON_3dVector a, b;
 
     bool matches(const ON_NurbsSurface &surface, int rail,
-	const ON_3dPoint &origin, double tolerance, double scale = 1.0) const
+	const ON_3dPoint &origin, double tolerance, double scale = 1.0,
+	double weight_tolerance = ON_EPSILON) const
     {
 	const ON_3dVector axes[4] = {a, b, -a, -b};
 	for (int i = 0; i < surface.CVCount(0); ++i) {
@@ -10598,7 +10686,7 @@ struct Rail {
 	    ON_3dPoint actual;
 	    if (!surface.GetCV(i, rail, actual) || !actual.IsValid() ||
 		actual.DistanceTo(cv) > tolerance ||
-		std::fabs(surface.Weight(i, rail) - scale * weight) > ON_EPSILON)
+		std::fabs(surface.Weight(i, rail) - scale * weight) > weight_tolerance)
 		return false;
 	}
 	return true;
@@ -10809,6 +10897,17 @@ mirrored(const ON_Surface *first, const ON_Surface *second,
 }
 
 
+static double
+quadrant_fraction(double angle)
+{
+    // Invert a rational quadratic quadrant by the half-angle formula.
+    const int quadrant = std::min(3, static_cast<int>(angle / M_PI_2));
+    const double half = 0.5 * (angle - quadrant * M_PI_2);
+    const double t = std::sin(half) / (std::sin(half) + std::sin(M_PI_4 - half));
+    return 0.25 * (quadrant + t);
+}
+
+
 // Slice parallel to both ruling directions. Each extruded ellipse
 // supplies two straight lines in a slice. Intersect all four pairs
 // independently. When the projected radii are nearly equal a walk
@@ -10852,11 +10951,7 @@ struct Profile : Rail {
 	if (angle < 0.0)
 	    angle += 2.0 * ON_PI;
 
-	// Invert a rational quadratic quadrant by the half-angle formula.
-	const int quadrant = std::min(3, static_cast<int>(angle / M_PI_2));
-	const double half = 0.5 * (angle - quadrant * M_PI_2);
-	const double t = std::sin(half) / (std::sin(half) + std::sin(M_PI_4 - half));
-	fraction = 0.25 * (quadrant + t);
+	fraction = quadrant_fraction(angle);
 	return center + cosine * a + sine * b;
     }
 
@@ -11155,23 +11250,116 @@ parallel_torus(const ON_Surface *a, const ON_Surface *b,
     return !pending.Count() || append_section_events(events, pending);
 }
 
+// Contact at an extrusion's rim is already represented by the
+// adjacent cap. Require that one planar neighbor shares the entire
+// isocurve, so omitting the wall cannot drop any part of the cut.
+static bool
+has_meridian_cap(const ON_BrepFace &face, int end, const ON_3dPoint &center,
+    const ON_3dVector &axis, double tolerance)
+{
+    const ON_BrepLoop *loop = face.OuterLoop();
+    if (!loop)
+	return false;
+    const ON_Interval domain = face.Domain(0);
+    const double v = face.Domain(1)[end];
+    for (int i = 0; i < loop->TrimCount(); ++i) {
+	const ON_BrepTrim *trim = loop->Trim(i);
+	if (!trim || trim->m_iso != (end ? ON_Surface::N_iso : ON_Surface::S_iso))
+	    continue;
+	// Shrinking a surface can move a parameter by one rounding
+	// step. Check the extent on the model, including closed rims.
+	const ON_BrepEdge *edge = trim->Edge();
+	ON_Interval span(trim->PointAtStart().x, trim->PointAtEnd().x);
+	span.MakeIncreasing();
+	if (!edge || edge->TrimCount() != 2 || !span.Includes(domain.Mid()) ||
+	    !(face.PointAt(span.Min(), v).DistanceTo(face.PointAt(domain.Min(), v)) <= tolerance) ||
+	    !(face.PointAt(span.Max(), v).DistanceTo(face.PointAt(domain.Max(), v)) <= tolerance))
+	    continue;
+	const ON_BrepTrim *mate = edge->Trim(edge->Trim(0) == trim ? 1 : 0);
+	const ON_BrepFace *cap = mate ? mate->Face() : nullptr;
+	ON_Plane plane;
+	if (cap && cap != &face && cap->IsPlanar(&plane, tolerance) &&
+	    std::fabs(plane.DistanceTo(center)) <= tolerance &&
+	    ON_CrossProduct(plane.Normal(), axis).Length() <= tolerance)
+	    return true;
+    }
+    return false;
+}
+
+
+// In unit spheroid coordinates the wall is x^2 + y^2 = 1.
+// A ruling normal to this meridian plane meets the spheroid
+// only at z = 0, where the planar cap supplies the section.
+static bool
+tangent_cap(const ON_BrepFace &face, const ON_Surface *other, double tolerance)
+{
+    const ON_NurbsSurface *wall = ON_NurbsSurface::Cast(face.SurfaceOf());
+    SpheroidRevolutionGeometry shape;
+    if (!wall || wall->Degree(1) != 1 || wall->CVCount(1) != 2 ||
+	wall->Degree(0) != 2 || wall->CVCount(0) > 9 || !wall->IsClamped(0) ||
+	wall->CVCount(0) != 2 * wall->SpanCount(0) + 1 ||
+	!spheroid_quadrants(other, tolerance, shape))
+	return false;
+
+    const double tol = shape.identity_tolerance;
+    ON_3dVector axis;
+    if (!ssi_extrusion_vector(*wall, tol, axis) || axis.Length() <= tolerance)
+	return false;
+
+    const ON_3dVector pole = shape.axial_radius * shape.axis_direction;
+    const auto at_pole = [&](const ON_3dVector &v) {
+	return (v - pole).Length() <= tol || (v + pole).Length() <= tol;
+    };
+    // Bound weight drift from knot insertion at the scale of the rim.
+    const double weight_tol = tol / std::max(shape.radial_radius, shape.axial_radius);
+    for (int end : {0, 1}) {
+	ON_3dPoint a, b;
+	if (!wall->GetCV(0, end, a) || !wall->GetCV(2, end, b))
+	    return false;
+	const Rail rim{shape.center, a - shape.center, b - shape.center};
+	if (!rim.matches(*wall, end, shape.center, tol, 1.0, weight_tol))
+	    continue;
+	// One radius must reach a pole, the other the equator.
+	const bool first_pole = at_pole(rim.a);
+	const ON_3dVector radial = first_pole ? rim.b : rim.a;
+	ON_3dVector normal = ON_CrossProduct(shape.axis_direction, radial);
+	if ((!first_pole && !at_pole(rim.b)) ||
+	    std::fabs(radial * shape.axis_direction) > tol ||
+	    std::fabs(radial.Length() - shape.radial_radius) > tol ||
+	    !normal.Unitize() || ON_CrossProduct(normal, axis).Length() > tol)
+	    continue;
+	return has_meridian_cap(face, end, shape.center, axis, tol);
+    }
+    return false;
+}
+
+
 } // namespace elliptical_sections
 
 bool
-brep_boolean_supporting_sections(const ON_Surface *first,
-    const ON_Surface *second, ON_ClassArray<ON_SSX_EVENT> &events,
+brep_boolean_supporting_sections(const ON_BrepFace &face_a,
+    const ON_BrepFace &face_b, ON_ClassArray<ON_SSX_EVENT> &events,
     double tolerance)
 {
+    const ON_Surface *first = face_a.SurfaceOf();
+    const ON_Surface *second = face_b.SurfaceOf();
     if (elliptical_sections::crossed_extrusions(first, second, events, tolerance))
 	return true;
-    const bool plane_first = ON_RevSurface::Cast(second) != NULL;
-    const ON_Surface *other = plane_first ? second : first;
-    if (!plane_first && !ON_RevSurface::Cast(first))
+    const bool rev_second = ON_RevSurface::Cast(second) != nullptr;
+    const ON_RevSurface *rev = ON_RevSurface::Cast(rev_second ? second : first);
+    if (!rev)
 	return supporting_plane_sections(first, second, events, tolerance);
 
-    return append_planar_torus_ssi_events_ordered(plane_first ? first : second,
-	other, plane_first, events, tolerance, 0.0, NULL, NULL, NULL, NULL,
-	PlaneExtent::SupportingPlane);
+    const ON_BrepFace &peer = rev_second ? face_a : face_b;
+    const ON_Surface *surface = peer.SurfaceOf();
+    if (elliptical_sections::tangent_cap(peer, rev, tolerance))
+	return true;
+    if (rev->m_curve && rev->m_curve->SpanCount() == 1 &&
+	append_parallel_planar_spheroid_ssi_events_ordered(surface, rev, rev_second,
+	    events, tolerance, ON_ZERO_TOLERANCE, nullptr, nullptr, PlaneExtent::SupportingPlane))
+	return true;
+    return append_planar_torus_ssi_events_ordered(surface, rev, rev_second,
+	events, tolerance, 0.0, NULL, NULL, NULL, NULL, PlaneExtent::SupportingPlane);
 }
 
 
@@ -11622,6 +11810,37 @@ append_parallel_spheroid_revolution_ssi_events(
 }
 
 
+// The plane meets the rotation seam at most once on a half spheroid.
+// Split there so each trim stays in one UV chart. The equator and
+// the axial extremum are already knots of the section ellipse.
+static bool
+split_spheroid_section_at_seam(const SpheroidRevolutionGeometry &geometry,
+    const ON_Ellipse &section, const ON_3dVector &normal, double center_distance,
+    const ON_Interval &domain, std::vector<double> &parameters)
+{
+    const double start = geometry.angle_domain.Min();
+    const ON_3dVector seam = std::cos(start) * geometry.radial_direction +
+	std::sin(start) * geometry.azimuthal_direction;
+    const double projection = seam * normal;
+    if (projection * center_distance >= 0.0 ||
+	std::fabs(projection) * geometry.radial_radius <=
+	    std::fabs(center_distance) + geometry.identity_tolerance)
+	return true;
+
+    const double x = -center_distance * (seam * section.plane.xaxis) / projection;
+    if (std::fabs(x) <= geometry.identity_tolerance)
+	return true;
+    if (!(std::fabs(x) < section.radius[0]))
+	return false;
+    double angle = std::acos(x / section.radius[0]);
+    if (geometry.pole_side < 0)
+	angle = 2.0 * ON_PI - angle;
+    const double t = domain.ParameterAt(elliptical_sections::quadrant_fraction(angle));
+    parameters.insert(std::lower_bound(parameters.begin(), parameters.end(), t), t);
+    return true;
+}
+
+
 /* A plane parallel to, but offset from, the axis of a spheroid intersects it
  * in an exact ellipse.  At large model coordinates generic surface/surface
  * refinement can return a plausible plane curve paired with a parameter
@@ -11634,18 +11853,25 @@ append_parallel_planar_spheroid_ssi_events_ordered(
 	bool plane_is_surfaceA, ON_ClassArray<ON_SSX_EVENT> &events,
 	double isect_tol, double revolution_parameter_tolerance,
 	const ON_Interval *revolution_udomain,
-	const ON_Interval *revolution_vdomain)
+	const ON_Interval *revolution_vdomain,
+	PlaneExtent extent)
 {
     ON_Plane plane;
     AffinePlanarSurface plane_mapping;
     SpheroidRevolutionGeometry geometry;
     if (plane_surface == NULL || revolution_surface == NULL ||
 	!plane_surface->IsPlanar(&plane) || !plane.IsValid() ||
-	!affine_planar_surface_mapping(plane_surface, plane_mapping) ||
-	!spheroid_revolution_geometry(revolution_surface, isect_tol,
+	!affine_planar_surface_mapping(plane_surface, plane_mapping))
+	return false;
+
+    if (extent == PlaneExtent::SupportingPlane) {
+	// The Boolean caller clips the two quadrants to the cap.
+	if (!spheroid_quadrants(revolution_surface, isect_tol, geometry) ||
+	    !geometry.pole_side)
+	    return false;
+    } else if (!spheroid_revolution_geometry(revolution_surface, isect_tol,
 	    revolution_parameter_tolerance, revolution_udomain,
-	    revolution_vdomain, geometry))
-    {
+	    revolution_vdomain, geometry)) {
 	return false;
     }
 
@@ -11703,10 +11929,19 @@ append_parallel_planar_spheroid_ssi_events_ordered(
     if (!complete_model_curve.GetSpanVector(span_parameters.data()))
 	return false;
 
+    if (geometry.pole_side &&
+	!split_spheroid_section_at_seam(geometry, section_ellipse, normal,
+	    center_distance, complete_model_curve.Domain(), span_parameters))
+	return false;
+
     ON_ClassArray<ON_SSX_EVENT> generated_events;
-    for (int span_index = 0; span_index < span_count; ++span_index) {
+    for (size_t span_index = 0; span_index + 1 < span_parameters.size(); ++span_index) {
 	const ON_Interval span_domain(span_parameters[span_index],
 	    span_parameters[span_index + 1]);
+	// Ellipse knots split at the equator and both axial extrema.
+	const ON_3dPoint mid = complete_model_curve.PointAt(span_domain.Mid());
+	if (geometry.pole_side * ((mid - geometry.center) * geometry.axis_direction) < 0.0)
+	    continue;
 	std::unique_ptr<ON_Curve> model_curve(
 	    complete_model_curve.DuplicateCurve());
 	if (!span_domain.IsIncreasing() || !model_curve ||
@@ -11733,39 +11968,23 @@ append_parallel_planar_spheroid_ssi_events_ordered(
 	    const ON_3dPoint uv_middle = revolution_curve->PointAt(
 		revolution_curve->Domain().Mid());
 	    const ON_3dPoint uv_end = revolution_curve->PointAtEnd();
-	    bu_log("parallel-plane spheroid SSI span %d UV %.17g %.17g -> "
+	    bu_log("parallel-plane spheroid SSI span %zu UV %.17g %.17g -> "
 		"%.17g %.17g -> %.17g %.17g\n", span_index,
 		uv_start.x, uv_start.y, uv_middle.x, uv_middle.y,
 		uv_end.x, uv_end.y);
 	}
 
-	ON_SSX_EVENT event;
 	ON_Curve *curveA = plane_is_surfaceA ? plane_curve.release() :
 	    revolution_curve.release();
 	ON_Curve *curveB = plane_is_surfaceA ? revolution_curve.release() :
 	    plane_curve.release();
-	set_ssx_event_from_curves(event, model_curve.release(), curveA, curveB,
-	    plane_is_surfaceA ? plane_surface : revolution_surface,
-	    plane_is_surfaceA ? revolution_surface : plane_surface);
-	generated_events.Append(event);
-	event.m_curve3d = NULL;
-	event.m_curveA = NULL;
-	event.m_curveB = NULL;
+	if (set_ssx_event_from_curves(generated_events.AppendNew(),
+		model_curve.release(), curveA, curveB,
+		plane_is_surfaceA ? plane_surface : revolution_surface,
+		plane_is_surfaceA ? revolution_surface : plane_surface))
+	    return false;
     }
-
-    for (int event_index = 0; event_index < generated_events.Count();
-	 ++event_index)
-    {
-	events.Append(generated_events[event_index]);
-	generated_events[event_index].m_curve3d = NULL;
-	generated_events[event_index].m_curveA = NULL;
-	generated_events[event_index].m_curveB = NULL;
-    }
-    if (DEBUG_BREP_INTERSECT) {
-	bu_log("parallel-plane spheroid SSI generated %d ellipse arcs\n",
-	    generated_events.Count());
-    }
-    return generated_events.Count() > 0;
+    return append_section_events(events, generated_events);
 }
 
 
