@@ -117,6 +117,9 @@ class Ged_Internal {
 	std::stack<std::string> exec_stack;
 	size_t terminal_columns = 0;
 
+	void *nirt_process = nullptr;
+	void (*nirt_process_destroy)(void *) = nullptr;
+
 	std::map<std::string, void *> dm_map;
 
 	/* Normalized paths represented by the legacy display-list chain.  The

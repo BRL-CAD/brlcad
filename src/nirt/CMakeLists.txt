@@ -52,6 +52,21 @@ target_include_directories(
 )
 set_property(TARGET nirt APPEND PROPERTY COMPILE_DEFINITIONS "LINENOISE_DLL_IMPORTS")
 
+brlcad_addexec(ged_test_nirt_session ../libged/tests/test_nirt_session.cpp "nirt-core;libged;libwdb" TEST)
+if(TARGET ged_test_nirt_session)
+  add_dependencies(ged_test_nirt_session ged_plugins nirt)
+endif()
+brlcad_add_test(NAME ged_nirt_session COMMAND ged_test_nirt_session)
+if(TARGET ged_test_nirt_session)
+  file(MAKE_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/nirt_cache")
+  distclean("${CMAKE_CURRENT_BINARY_DIR}/nirt_cache")
+  set_property(TEST ged_nirt_session APPEND PROPERTY
+    ENVIRONMENT
+      BRLCAD_ROOT=${CMAKE_BINARY_DIR}
+      BU_DIR_CACHE=${CMAKE_CURRENT_BINARY_DIR}/nirt_cache
+      LIBRT_CACHE=${CMAKE_CURRENT_BINARY_DIR}/nirt_cache)
+endif()
+
 brlcad_addexec(showshot showshot.c "libbn;${M_LIBRARY}")
 
 cmakefiles(
