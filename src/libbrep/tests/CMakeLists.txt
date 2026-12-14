@@ -999,6 +999,10 @@ add_exact_corpus_test(m35 r463 clipped_tire 13 16384 TIMEOUT 120 --ray-tolerance
 add_exact_corpus_test(m35 r468 oblique_strip 7 65536 --ray-tolerance 0.000005 --require-trim-closure)
 add_exact_corpus_test(m35 r1070 boundary_ruling 12 65536 --ray-tolerance 0.000005 --require-trim-closure)
 
+# An oblique section touches the rail at the join of two arcs.
+# Following the original trim loop at the contact preserves the hole.
+add_exact_corpus_test(havoc 3_r.trot1 tangent_rail 22 16384 TIMEOUT 180 --ray-tolerance 0.000005 --require-trim-closure)
+
 # Several edges belong to the same pair of faces. Only one can
 # join the two sections on each side of the cylindrical wall.
 foreach(region r68 r72 r74)

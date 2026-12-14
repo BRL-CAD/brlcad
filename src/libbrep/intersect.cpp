@@ -6697,7 +6697,8 @@ planar_ruled_section(const ON_NurbsSurface &surface, int ruling,
 	    const bool on_start = std::fabs(a) <= tolerance * pair.start.w;
 	    const bool on_end = std::fabs(b) <= tolerance * pair.end.w;
 	    if (on_start || on_end) {
-		if (closed || !(at_start || at_end) || (on_start && on_end))
+		const bool tangent_control = degree == 2 && i == 1;
+		if (closed || !(at_start || at_end || tangent_control) || (on_start && on_end))
 		    return false;
 		if (on_start)
 		    a = 0.0;
@@ -6710,6 +6711,17 @@ planar_ruled_section(const ON_NurbsSurface &surface, int ruling,
 		return false;
 	    pair.start_distance = a;
 	    pair.end_distance = b;
+	}
+
+	// A quadratic tangent to the plane at an end has two zero
+	// coefficients there. The other endpoint must lie strictly
+	// off the plane so the open span stays on one side.
+	if (degree == 2) {
+	    for (auto distance : {&RailPair::start_distance, &RailPair::end_distance}) {
+		if (ZERO(rails[1].*distance) &&
+		    ZERO(rails[0].*distance) == ZERO(rails[2].*distance))
+		    return false;
+	    }
 	}
 
 	// Products of Bernstein polynomials share one coefficient per i+j.
@@ -6777,11 +6789,12 @@ ruled_identity_tolerance(double coordinate_scale, double intersection_tolerance)
 static bool
 quadratic_rail_breaks(const ON_NurbsSurface &surface, int profile, int rail,
     const ON_Plane &plane, double tolerance, std::vector<double> &roots,
-    std::vector<double> &extrema)
+    std::vector<double> &extrema, bool allow_tangent_knots = false)
 {
-    // At a knot require both incident Bezier spans to leave the
-    // plane on opposite sides, including across the closed seam.
+    // Only a section across the rulings can use an interior tangent
+    // knot. For a plane running along the rulings we need crossings.
     int seam_side = 0, incoming_side = 0;
+    bool incoming_tangent = false;
     for (int span = 0; span < surface.CVCount(profile) - 2; ++span) {
 	const ON_Interval domain(surface.Knot(profile, span + 1),
 	    surface.Knot(profile, span + 2));
@@ -6806,26 +6819,32 @@ quadratic_rail_breaks(const ON_NurbsSurface &surface, int profile, int rail,
 	const bool at_start = std::fabs(values[0]) <= guard;
 	const bool at_end = std::fabs(values[2]) <= guard;
 	if (at_start || at_end) {
-	    // The other two controls must strictly bound the open
-	    // span on one side. Leave tangencies and further crossings
-	    // within this span to general surface intersection.
-	    const int side = values[1] > guard ? 1 : -1;
-	    if (side * values[1] <= guard ||
-		side * values[at_start ? 2 : 0] <= guard)
+	    // A double root has its adjacent control on the plane.
+	    // The far control still bounds the entire open span on
+	    // one side. Require agreement across an interior knot.
+	    const double far_value = values[at_start ? 2 : 0];
+	    const int side = far_value > guard ? 1 : -1;
+	    const bool tangent = allow_tangent_knots && std::fabs(values[1]) <= guard;
+	    if (side * far_value <= guard || (!tangent && side * values[1] <= guard))
 		return false;
 	    if (at_start) {
 		if (span == 0) {
+		    if (tangent)
+			return false;
 		    seam_side = side;
 		} else {
-		    if (incoming_side != -side)
+		    if (tangent != incoming_tangent ||
+			incoming_side != (tangent ? side : -side))
 			return false;
 		    roots.push_back(domain.Min());
 		}
 		incoming_side = 0;
+		incoming_tangent = false;
 	    } else {
 		if (incoming_side)
 		    return false;
 		incoming_side = side;
+		incoming_tangent = tangent;
 	    }
 	    continue;
 	}
@@ -6859,6 +6878,8 @@ quadratic_rail_breaks(const ON_NurbsSurface &surface, int profile, int rail,
 	if (status == 0 && second > 0.0 && second < 1.0)
 	    roots.push_back(domain.ParameterAt(second));
     }
+    if (incoming_tangent)
+	return false;
     if (surface.IsClosed(profile))
 	return incoming_side == -seam_side;
 
@@ -7094,7 +7115,7 @@ supporting_plane_sections(const ON_Surface *first,
     std::vector<double> cuts, extrema;
     for (int rail = 0; rail < 2; ++rail) {
 	if (!quadratic_rail_breaks(*strip, profile, rail, plane,
-		tolerance, cuts, extrema))
+		tolerance, cuts, extrema, true))
 	    return false;
     }
     // The full section solver handles unsplit closed profiles.

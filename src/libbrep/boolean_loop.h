@@ -28,9 +28,22 @@ static bool
 boolean_supporting_knot(const ON_Curve &cut, const ON_Curve &boundary,
     double tolerance, double &cut_parameter, double &knot)
 {
+    if (cut.Degree() != 1 || cut.SpanCount() != 1)
+	return false;
+
+    // Joining adjacent sections can leave the contact at a polycurve
+    // joint. Only a parameter-preserving conversion maps the knot
+    // back to the same point on the original boundary.
+    ON_NurbsCurve joined;
     const ON_NurbsCurve *curve = ON_NurbsCurve::Cast(&boundary);
-    if (!curve || curve->Degree() < 2 || curve->CVCount() < 2 * curve->Degree() + 1 ||
-	cut.Degree() != 1 || cut.SpanCount() != 1 || !curve->IsClamped())
+    if (!curve) {
+	const ON_PolyCurve *poly = ON_PolyCurve::Cast(&boundary);
+	if (!poly || poly->Count() < 2 || poly->GetNurbForm(joined) != 1)
+	    return false;
+	curve = &joined;
+    }
+    if (curve->Degree() < 2 || curve->CVCount() < 2 * curve->Degree() + 1 ||
+	!curve->IsClamped())
 	return false;
 
     // Linked cuts can wrap a line in a polycurve. Its parameter
@@ -83,25 +96,60 @@ boolean_supporting_knot(const ON_Curve &cut, const ON_Curve &boundary,
     if (!line.ClosestPointTo(touch, &fraction))
 	return false;
     cut_parameter = cut.Domain().ParameterAt(std::clamp(fraction, 0.0, 1.0));
-    return cut.PointAt(cut_parameter).DistanceTo(touch) <= roundoff;
+    return cut.PointAt(cut_parameter).DistanceTo(touch) <= roundoff &&
+	(curve != &joined || boundary.PointAt(knot).DistanceTo(touch) <= roundoff);
 }
 
 
 template <typename Visitor>
 static bool
-for_each_boolean_bezier_span(const ON_NurbsCurve &curve, Visitor visit)
+for_each_boolean_bezier_span(const ON_NurbsCurve &curve, Visitor visit,
+    const ON_Interval *clip = nullptr)
 {
     bool found = false;
     for (int span = 0; span <= curve.CVCount() - curve.Order(); ++span) {
 	const int knot = span + curve.Order() - 2;
-	if (!(curve.Knot(knot) < curve.Knot(knot + 1)))
+	const ON_Interval domain(curve.Knot(knot), curve.Knot(knot + 1));
+	ON_Interval part;
+	if (!domain.IsIncreasing() ||
+	    (clip && (!part.Intersection(domain, *clip) || !part.IsIncreasing())))
 	    continue;
 	ON_BezierCurve bezier;
-	if (!curve.ConvertSpanToBezier(span, bezier) || !visit(bezier))
+	if (!curve.ConvertSpanToBezier(span, bezier) ||
+	    (clip && part != domain && !bezier.Trim(domain.NormalizedParameterAt(part))) ||
+	    !visit(bezier))
 	    return false;
 	found = true;
     }
     return found;
+}
+
+
+// A shared corner can leave only a point of an intersection after
+// clipping. Close endpoints alone do not exclude a curved loop. Bound
+// all contributing spans in model space before splitting the UV curves.
+static bool
+boolean_point_contact(const ON_Curve &curve, const ON_Interval &clip)
+{
+    if (!curve.Domain().Includes(clip) ||
+	curve.PointAt(clip.Min()).DistanceTo(curve.PointAt(clip.Max())) >= INTERSECTION_TOL)
+	return false;
+    if (ON_LineCurve::Cast(&curve))
+	return true;
+    const ON_NurbsCurve *nurbs = ON_NurbsCurve::Cast(&curve);
+    if (!nurbs || !clip.IsIncreasing() || clip == curve.Domain())
+	return false;
+
+    ON_BoundingBox bounds;
+    return for_each_boolean_bezier_span(*nurbs, [&](const ON_BezierCurve &span) {
+	for (int i = 0; i < span.CVCount(); ++i) {
+	    ON_3dPoint point;
+	    if (!(span.Weight(i) > 0.0) || !span.GetCV(i, point) ||
+		!point.IsValid() || !bounds.Set(point, bounds.IsValid()))
+		return false;
+	}
+	return bounds.IsValid() && bounds.Diagonal().Length() < INTERSECTION_TOL;
+    }, &clip);
 }
 
 

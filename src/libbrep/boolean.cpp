@@ -6283,13 +6283,8 @@ get_subcurves_inside_faces(
 	 interval_index < merged_common_intervals.size(); ++interval_index)
     {
 	const ON_Interval &common_interval = merged_common_intervals[interval_index];
-	// A straight intersection can clip to a point at a shared corner.
-	// Decide this on the model line before splitting either UV curve.
-	// Curved events can have close endpoints and still enclose a loop.
-	if (first_synchronized && second_synchronized &&
-	    ON_LineCurve::Cast(event->m_curve3d) &&
-	    event->m_curve3d->PointAt(common_interval.Min()).DistanceTo(
-		event->m_curve3d->PointAt(common_interval.Max())) < INTERSECTION_TOL)
+	if (first_synchronized && second_synchronized && event->m_curve3d &&
+	    boolean_point_contact(*event->m_curve3d, common_interval))
 	    continue;
 
 	ON_Interval interval_on1;
@@ -11859,6 +11854,39 @@ arrangement_sector_state(const ON_2dPoint &node_point,
     bool &contains);
 
 
+// At a tangent contact an arbitrarily small circular probe can miss
+// the material between two touching loops. If both open segments were
+// independently classified on the same side, their consecutive source
+// parameters identify the continuation, including a reversed hole.
+static bool
+contiguous_source_segments(const BooleanArrangement::Edge &incoming,
+    const BooleanArrangement::Edge &outgoing)
+{
+    const CurveSegment &a = incoming.segment;
+    const CurveSegment &b = outgoing.segment;
+    if (incoming.selection_basis != BooleanArrangement::Edge::CLASSIFIED_NONCOINCIDENT ||
+	outgoing.selection_basis != BooleanArrangement::Edge::CLASSIFIED_NONCOINCIDENT ||
+	a.reversed != b.reversed || a.location != b.location ||
+	a.to.source_loop != b.from.source_loop || !a.to.HasSameTopologyNode(b.from))
+	return false;
+    if (a.to.HasSameCurveParameter(b.from))
+	return true;
+
+    const CurvePoint &end = a.reversed ? b.from : a.to;
+    const CurvePoint &start = a.reversed ? a.to : b.from;
+    const auto &loop = a.orig_loop;
+    if (end.loop_index < 0 || end.loop_index >= loop.Count() ||
+	start.loop_index < 0 || start.loop_index >= loop.Count() ||
+	!loop[end.loop_index] || !loop[start.loop_index] || end != start)
+	return false;
+    return (end.loop_index + 1) % loop.Count() == start.loop_index &&
+	ON_NearZero(end.curve_t - loop[end.loop_index]->Domain().Max(),
+	    end.tolerance.curve_parameter) &&
+	ON_NearZero(start.curve_t - loop[start.loop_index]->Domain().Min(),
+	    start.tolerance.curve_parameter);
+}
+
+
 static bool
 arrangement_material_transition(
     const BooleanArrangement::Edge &incoming,
@@ -11883,6 +11911,9 @@ arrangement_material_transition(
 	return false;
     }
     continuation_score = incoming_tangent * outgoing_tangent;
+
+    if (contiguous_source_segments(incoming, outgoing))
+	return true;
 
     bool sector_contains = false;
     return arrangement_sector_state(node_point,
