@@ -19,7 +19,7 @@ changes made.  See document footer for additional details.
 * fixed incorrect distances in batched TGC ray tracing - Cliff Yapp
 * fixed missed ray hits at repeated polynomial roots - Cliff Yapp
 * fixed inaccurate ray hits on tapered cones - Cliff Yapp
-* made mged mode flags independent of terminal input - Cliff Yapp
+* fixed mged mode selection with redirected input - Cliff Yapp
 * fixed mged nirt queries with explicitly named objects - Cliff Yapp
 * fixed Windows terminal interactivity detection - Cliff Yapp
 * fixed mged -a display attachment with piped input - Cliff Yapp
