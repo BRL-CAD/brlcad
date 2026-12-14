@@ -636,6 +636,18 @@ add_brep_boolean_success_case(
   --require-faces 7 --require-trim-closure --require-material-match
   --ray-tolerance 0.000005 --require-interval 2,1,0,0,0,1,1,5
 )
+# Both clips use the same wall. The translated occurrence of lower.s
+# in moved.r still limits the bottom of the intersection to z = 3.
+add_brep_boolean_success_case(
+  brep_boolean_ruled_overlap_clip brep_boolean_ruled_overlap clip.r
+  --require-faces 5 --require-trim-closure --require-material-match
+  --ray-tolerance 0.000005 --require-interval 2,1.5,0,0,0,1,5,7
+)
+add_brep_boolean_success_case(
+  brep_boolean_ruled_overlap_moved brep_boolean_ruled_overlap moved.r
+  --require-faces 5 --require-trim-closure --require-material-match
+  --ray-tolerance 0.000005 --require-interval 2,1.5,0,0,0,1,3,7
+)
 
 # The oval is lifted onto nonparallel caps. In the controls the
 # side of the clip cuts into the cylinder, or the clips differ.
