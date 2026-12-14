@@ -1457,18 +1457,32 @@ loop_gap_is_surface_small(
     const double parameter_gap = first_parameter.DistanceTo(second_parameter);
     const double guarded_parameter_tolerance =
 	BOOLEAN_AMBIGUOUS_BRIDGE_TOLERANCE_MULTIPLIER * parameter_tolerance;
-    if (!std::isfinite(parameter_gap) ||
-	parameter_gap > guarded_parameter_tolerance)
-    {
+    if (!std::isfinite(parameter_gap))
 	return false;
-    }
 
     const ON_3dPoint first_point = surface->PointAt(first_parameter.x,
 	first_parameter.y);
     const ON_3dPoint second_point = surface->PointAt(second_parameter.x,
 	second_parameter.y);
-    return first_point.IsValid() && second_point.IsValid() &&
-	first_point.DistanceTo(second_point) <= surface_tolerance;
+    if (!first_point.IsValid() || !second_point.IsValid() ||
+	first_point.DistanceTo(second_point) > surface_tolerance)
+	return false;
+    if (parameter_gap <= guarded_parameter_tolerance)
+	return true;
+
+    // Endpoints can be close on opposite sides of a seam. Bound the
+    // whole intervening patch before accepting a larger parameter gap.
+    ON_BoundingBox uv(first_parameter, first_parameter), patch;
+    uv.Set(second_parameter, true);
+    for (int d = 0; d < 2; ++d) {
+	const ON_Interval dom = surface->Domain(d);
+	if (uv.m_min[d] < dom.Min() || uv.m_max[d] > dom.Max() ||
+	    (uv.m_max[d] - uv.m_min[d] > dom.Length() * 0.5 && surface->IsClosed(d)))
+	    return false;
+    }
+    return surface_GetBoundingBox(surface,
+	ON_Interval(uv.m_min.x, uv.m_max.x), ON_Interval(uv.m_min.y, uv.m_max.y),
+	patch, false) && patch.IsValid() && patch.Diagonal().Length() <= surface_tolerance;
 }
 
 
@@ -37337,25 +37351,46 @@ boolean_align_stitched_corners(ON_Brep &brep, const ON_Brep &a,
 }
 
 
-// Two curved edges can define distinct nearby corners. Neither can
-// be used to choose the endpoint of the other.
+// Two curved edges can define distinct nearby corners. Only consider
+// continuing a second rim if exactly one curve misses the vertex. The
+// two incident trim loops must independently confirm its endpoint.
 static const ON_BrepEdge *
-boolean_displaced_rim(const ON_Brep &brep, const ON_BrepVertex &vertex)
+boolean_displaced_rim(ON_Brep &brep, const ON_BrepVertex &vertex,
+    ON_BrepEdge *&continuation)
 {
     bool gap = false;
-    const ON_BrepEdge *rim = nullptr;
+    ON_BrepEdge *rim = nullptr, *other = nullptr;
     for (int j = 0; j < vertex.EdgeCount(); ++j) {
-	const ON_BrepEdge &edge = brep.m_E[vertex.m_ei[j]];
+	ON_BrepEdge &edge = brep.m_E[vertex.m_ei[j]];
 	const bool end = edge.m_vi[1] == vertex.m_vertex_index;
-	if (edge.PointAt(edge.Domain()[end]).DistanceTo(vertex.Point()) > BN_TOL_DIST)
-	    gap = true;
-	if (edge.Degree() > 1) {
-	    if (rim)
-		return nullptr;
-	    rim = &edge;
-	}
+	const ON_3dPoint corner = edge.PointAt(edge.Domain()[end]);
+	const bool displaced = corner.DistanceTo(vertex.Point()) > BN_TOL_DIST;
+	gap = gap || displaced;
+	if (edge.Degree() <= 1)
+	    continue;
+	ON_BrepEdge *&slot = displaced ? rim : other;
+	if (slot)
+	    return nullptr;
+	slot = &edge;
     }
-    return gap ? rim : nullptr;
+    if (!gap)
+	return nullptr;
+    if (!rim)
+	return other;
+    if (other) {
+	if (vertex.EdgeCount() != 3 || other->TrimCount() != 2 || other->IsClosed())
+	    return nullptr;
+	continuation = other;
+    }
+    return rim;
+}
+
+
+static ON_3dPoint
+boolean_lifted_trim_endpoint(const ON_BrepTrim &trim, bool last)
+{
+    const ON_3dPoint uv = trim.PointAt(trim.Domain()[last]);
+    return trim.SurfaceOf()->PointAt(uv.x, uv.y);
 }
 
 
@@ -37374,8 +37409,8 @@ boolean_anchored_corner(const ON_Brep &brep, const ON_BrepVertex &vertex)
 	    return false;
 	for (int j = 0; j < edge.TrimCount(); ++j) {
 	    const ON_BrepTrim &trim = *edge.Trim(j);
-	    const ON_3dPoint uv = trim.PointAt(trim.Domain()[end != trim.m_bRev3d]);
-	    if (trim.SurfaceOf()->PointAt(uv.x, uv.y).DistanceTo(vertex.Point()) > BN_TOL_DIST)
+	    const ON_3dPoint p = boolean_lifted_trim_endpoint(trim, end != trim.m_bRev3d);
+	    if (p.DistanceTo(vertex.Point()) > BN_TOL_DIST)
 		gap = true;
 	}
     }
@@ -37447,12 +37482,31 @@ boolean_align_rim_corners(ON_Brep &brep, const ON_Brep &a, const ON_Brep &b)
 	ON_BrepVertex &vertex = brep.m_V[i];
 	if (vertex.EdgeCount() < 2)
 	    continue;
+	ON_BrepEdge *continuation = nullptr;
 	const ON_BrepEdge *rim = vertex.EdgeCount() >= 3 ?
-	    boolean_displaced_rim(brep, vertex) : nullptr;
+	    boolean_displaced_rim(brep, vertex, continuation) : nullptr;
 	if (!rim && !boolean_anchored_corner(brep, vertex))
 	    continue;
-	const ON_3dPoint point = rim ?
+	ON_3dPoint point = rim ?
 	    rim->PointAt(rim->Domain()[rim->m_vi[1] == i]) : vertex.Point();
+	if (continuation) {
+	    // The wall trim fixes the target of a continuation more
+	    // precisely than the independently fitted section.
+	    const bool end = continuation->m_vi[1] == i;
+	    ON_3dPoint target;
+	    int matches = 0;
+	    for (int k = 0; k < 2; ++k) {
+		const ON_BrepTrim &trim = *continuation->Trim(k);
+		const ON_3dPoint p = boolean_lifted_trim_endpoint(trim, end != trim.m_bRev3d);
+		if (p.IsValid() && p.DistanceTo(point) <= BOOLEAN_REFINED_SSI_TOL) {
+		    ++matches;
+		    target = p;
+		}
+	    }
+	    if (matches != 1)
+		return false;
+	    point = target;
+	}
 	if (!point.IsValid() || point.DistanceTo(vertex.Point()) > limit)
 	    return false;
 
@@ -37468,8 +37522,7 @@ boolean_align_rim_corners(ON_Brep &brep, const ON_Brep &a, const ON_Brep &b)
 	    for (int k = 0; k < edge.TrimCount(); ++k) {
 		ON_BrepTrim &trim = *edge.Trim(k);
 		const bool last = end != trim.m_bRev3d;
-		const ON_3dPoint uv = trim.PointAt(trim.Domain()[last]);
-		const ON_3dPoint lifted = trim.SurfaceOf()->PointAt(uv.x, uv.y);
+		const ON_3dPoint lifted = boolean_lifted_trim_endpoint(trim, last);
 		if (!lifted.IsValid())
 		    return false;
 		const double distance = lifted.DistanceTo(point);
@@ -37486,8 +37539,11 @@ boolean_align_rim_corners(ON_Brep &brep, const ON_Brep &a, const ON_Brep &b)
 	    }
 	    if (corner.DistanceTo(point) <= INTERSECTION_TOL)
 		continue;
-	    if (!displaced || corner.DistanceTo(old_corner) > INTERSECTION_TOL ||
-		edge.SpanCount() != 1)
+	    if (!displaced || corner.DistanceTo(old_corner) > INTERSECTION_TOL)
+		return false;
+	    if (&edge == continuation)
+		continue;
+	    if (edge.SpanCount() != 1)
 		return false;
 	    ON_Curve *curve = boolean_adjusted_endpoint(edge, end, point);
 	    if (!curve || !edge.ChangeEdgeCurve(brep.AddEdgeCurve(curve)))
@@ -37503,6 +37559,11 @@ boolean_align_rim_corners(ON_Brep &brep, const ON_Brep &a, const ON_Brep &b)
 	if (!affine_planar_surface_mapping(ends[0]->SurfaceOf(), map) ||
 	    !vertex.SetPoint(point))
 	    return false;
+	if (continuation) {
+	    if (!boolean_continue_rim(brep, *continuation, continuation->m_vi[1] == i, limit))
+		return false;
+	    continue;
+	}
 	if (!rim) {
 	    ON_2dPoint uv;
 	    if (!map.ParametersAt(point, uv) ||
