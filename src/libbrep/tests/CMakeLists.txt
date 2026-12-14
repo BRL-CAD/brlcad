@@ -628,11 +628,12 @@ add_brep_boolean_success_fixture(
 # unpadded plane intersections.  The second needs both roots of a ruled
 # section and a trim strip just wider than the intersection tolerance.
 add_brep_boolean_success_fixture(brep_boolean_havoc_planar_bounds)
-# Continue through the intersection with the repaired ARB6.  A retraced
-# trim and two short edges at the end of a partition must be reconciled.
+# Continue through the intersection with the repaired ARB6. Resolve
+# the short seam without keeping a two-edge sliver between the planes.
 add_brep_boolean_success_case(
   brep_boolean_havoc_short_seam brep_boolean_havoc_planar_bounds intersection.r
-  --require-faces 9 --require-material-match
+  --require-faces 8 --require-trim-closure --require-material-match
+  --ray-tolerance 0.000005
 )
 # The other operand of r.bld208 needs the return trim to be checked
 # against the complete interval of a subdivided shared boundary.
@@ -1334,9 +1335,9 @@ add_exact_corpus_test(havoc r.wind5 planar_sections 18 65536 --ray-tolerance 0.0
 # Sample densely since few lines meet these narrow sections.
 add_exact_corpus_test(havoc r.wind12 shared_cut 79 262144 TIMEOUT 240 --ray-tolerance 0.000005 --require-trim-closure)
 
-# A cut turns onto a rim at a joint. Once that face splits, a fitted
-# pair of planar trims still misses the common vertex by 0.000759 mm.
-add_exact_corpus_test(havoc r.wind12i4 planar_corner 37 16384 TIMEOUT 240 --ray-tolerance 0.000005 --require-trim-closure)
+# A cut turns onto a rim at a joint. Retain the small coplanar
+# triangle at the corner and check the fitted trims at the vertex.
+add_exact_corpus_test(havoc r.wind12i4 planar_corner 38 16384 TIMEOUT 240 --ray-tolerance 0.000005 --require-trim-closure)
 
 # Coincident vertices belong to separate loops. A later cut hits a
 # joint on a curved trim and leaves a two-edge corner on a plane.
