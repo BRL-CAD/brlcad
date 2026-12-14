@@ -226,6 +226,21 @@ add_brep_boolean_success_fixture(
   --require-material-match --ray-tolerance 0.000005
 )
 
+# The rounded rim and bore floor meet tangentially. One trim
+# spans the whole circle, while two trimmed arcs cover its mate.
+add_brep_boolean_fixture(brep_boolean_tangent_bore)
+add_brep_boolean_success_case(
+  brep_boolean_tangent_bore brep_boolean_tangent_bore floor.r
+  --require-faces 5 --require-trim-closure --require-material-match --ray-tolerance 0.000005
+)
+
+# Part of the torus trim follows the circular hole in the end cap.
+# Treating that arc as another cut loses an exposed crescent.
+add_brep_boolean_success_case(
+  brep_boolean_offset_rim brep_boolean_tangent_bore joined.r
+  --require-faces 12 --require-trim-closure --require-material-match --ray-tolerance 0.000005
+)
+
 # The second subtraction in r1078 crosses an open cylindrical profile.
 # A partial cut can leave a valid solid missing a substantial interval.
 add_brep_boolean_success_fixture(
@@ -884,6 +899,11 @@ foreach(side l r)
   add_exact_corpus_test(havoc ${side}_r.lgear12 wheel_rim 14 16384 TIMEOUT 90 --ray-tolerance 0.000005 --require-trim-closure)
 endforeach()
 add_exact_corpus_test(havoc t_r.lgear12 wheel_rim 26 16384 TIMEOUT 90 --ray-tolerance 0.000005 --require-trim-closure)
+
+# The final union rediscovers four offset torus sections from
+# earlier cuts. The same splines occur in both orientations.
+add_exact_corpus_test(havoc l_r.lgear14 repeated_sections 40 16384 TIMEOUT 180 --ray-tolerance 0.000005 --require-trim-closure)
+add_exact_corpus_test(havoc r_r.lgear14 repeated_sections 41 16384 TIMEOUT 180 --ray-tolerance 0.000005 --require-trim-closure)
 
 # The clipped cylinder and its parallel cutter meet along two
 # straight rulings. Surface subdivision exhausted its work limit.
@@ -1679,6 +1699,7 @@ cmakefiles(
   brep_boolean_opposing_bores.asc
   brep_boolean_crossing_caps.asc
   brep_boolean_hole_cycle.asc
+  brep_boolean_tangent_bore.asc
   brep_boolean_torus_rim.asc
   brep_boolean_clipped_section.asc
   brep_boolean_havoc_crescent.asc
