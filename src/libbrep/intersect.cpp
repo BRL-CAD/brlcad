@@ -10919,12 +10919,51 @@ struct Rail {
 };
 
 
-// In affine unit-sphere coordinates a cylinder extruded along an
-// equatorial axis has equation y^2 + z^2 = 1. Subtracting this from
-// the sphere equation leaves x^2 = 0. The entire contact consists
-// of two meridians, with no transverse crossings between them.
+// Express both rails in the axes of the one through the shell center.
+// Corresponding controls and weights must describe the same angular
+// parameter at both ends. A twist invalidates the ruling equation.
+struct MeridianWall {
+    Rail rim;
+    int end;
+    ON_3dVector axis;
+    double loss_a, loss_b;
+
+    bool load(const ON_NurbsSurface &wall, const ON_3dPoint &center,
+	double tol, double weight_tol = ON_EPSILON)
+    {
+	Rail rails[2];
+	for (int i : {0, 1}) {
+	    // The first quadratic span completes a parallelogram even
+	    // when a previous cut retained only one quadrant.
+	    ON_3dPoint p, q, r;
+	    if (!wall.GetCV(0, i, p) || !wall.GetCV(1, i, q) || !wall.GetCV(2, i, r))
+		return false;
+	    const ON_3dPoint origin = p + (r - q);
+	    rails[i] = Rail{origin, p - origin, r - origin};
+	    if (!rails[i].matches(wall, i, origin, tol, 1.0, weight_tol))
+		return false;
+	}
+	end = rails[0].center.DistanceTo(center) <= tol ? 0 : 1;
+	rim = rails[end];
+	const Rail &far = rails[1 - end];
+	axis = far.center - rim.center;
+	const auto loss = [tol](const ON_3dVector &a, const ON_3dVector &b, double &value) {
+	    if (std::min(a.Length(), b.Length()) <= tol || a * b <= 0.0)
+		return false;
+	    value = (a - b).Length() <= tol ? 0.0 : ((a - b) * a) / (a * a);
+	    return ((1.0 - value) * a - b).Length() <= tol;
+	};
+	return rim.center.DistanceTo(center) <= tol &&
+	    loss(rim.a, far.a, loss_a) && loss(rim.b, far.b, loss_b);
+    }
+};
+
+
+// In affine unit-sphere coordinates a meridian has y^2 + z^2 = 1.
+// If neither wall radius decreases, every point away from the rim
+// has x^2 + y^2 + z^2 > 1. Only the original meridians intersect.
 static bool
-tangent_meridians(const ON_Surface *first, const ON_Surface *second,
+outward_meridians(const ON_Surface *first, const ON_Surface *second,
     ON_ClassArray<ON_SSX_EVENT> &events, double tolerance)
 {
     const bool wall_first = first->Degree(1) == 1;
@@ -10953,24 +10992,12 @@ tangent_meridians(const ON_Surface *first, const ON_Surface *second,
 	    return false;
     }
 
-    // The first quadratic span's middle control completes a
-    // parallelogram with the two ends and the ellipse center.
-    // This also recovers the center of a partially trimmed wall.
-    ON_3dPoint p0, p1, p2, q0;
-    if (!wall->GetCV(0, 0, p0) || !wall->GetCV(1, 0, p1) ||
-	!wall->GetCV(2, 0, p2) || !wall->GetCV(0, 1, q0))
+    MeridianWall strip;
+    if (!strip.load(*wall, equator.center, roundoff) ||
+	strip.loss_a > 0.0 || strip.loss_b > 0.0 ||
+	strip.axis.Length() <= tolerance || !strip.axis.Unitize())
 	return false;
-    const ON_3dPoint center = p0 + (p2 - p1);
-    const Rail rim{center, p0 - center, p2 - center};
-    const ON_3dPoint far = q0 - rim.a;
-    ON_3dVector axis = far - center;
-    const int end = center.DistanceTo(equator.center) <= roundoff ? 0 : 1;
-    if ((end && far.DistanceTo(equator.center) > roundoff) ||
-	!rim.matches(*wall, 0, center, roundoff) ||
-	!rim.matches(*wall, 1, far, roundoff) ||
-	axis.Length() <= tolerance || !axis.Unitize())
-	return false;
-
+    const ON_3dVector &axis = strip.axis;
     const bool along_a = ON_CrossProduct(axis, equator.a).Length() <= roundoff;
     const ON_3dVector other = along_a ? equator.b : equator.a;
     const ON_3dVector ruling = along_a ? equator.a : equator.b;
@@ -10982,7 +11009,7 @@ tangent_meridians(const ON_Surface *first, const ON_Surface *second,
 
     // Split at the two pole vertices and at the wall's quadrant
     // boundaries. The rational parameters agree within each span.
-    const double rim_t = wall->Domain(1)[end];
+    const double rim_t = wall->Domain(1)[strip.end];
     std::unique_ptr<ON_Curve> profile(wall->IsoCurve(0, rim_t));
     if (!profile)
 	return false;
@@ -11021,7 +11048,8 @@ tangent_meridians(const ON_Surface *first, const ON_Surface *second,
 		wall_first ? rail.DuplicateCurve() : polar.DuplicateCurve(),
 		wall_first ? polar.DuplicateCurve() : rail.DuplicateCurve(), first, second))
 	    return false;
-	event.m_type = ON_SSX_EVENT::ssx_tangent;
+	if (ZERO(strip.loss_a) && ZERO(strip.loss_b))
+	    event.m_type = ON_SSX_EVENT::ssx_tangent;
     }
     return append_section_events(events, pending);
 }
@@ -11216,6 +11244,8 @@ struct SectionFit {
 	const Sample b = sample(span.ParameterAt(1.0 / 3.0));
 	const Sample c = sample(span.ParameterAt(2.0 / 3.0));
 	const Sample d = sample(span.Max());
+	if (!a.model.IsValid() || !b.model.IsValid() || !c.model.IsValid() || !d.model.IsValid())
+	    return false;
 	SectionCurveSegment piece;
 	piece.model_curve.reset(section_cubic_curve(
 	    a.model, b.model, c.model, d.model, span, 3));
@@ -11588,11 +11618,12 @@ has_meridian_cap(const ON_BrepFace &face, int end, const ON_3dPoint &center,
 }
 
 
-// In unit spheroid coordinates the wall is x^2 + y^2 = 1.
-// A ruling normal to this meridian plane meets the spheroid
-// only at z = 0, where the planar cap supplies the section.
+// In unit spheroid coordinates a ruling starts at (a,b,0) and
+// moves by (-da*a,-db*b,h). One root is the rim, already supplied
+// by the adjacent cap. Factoring it out leaves a linear equation.
 static bool
-tangent_cap(const ON_BrepFace &face, const ON_Surface *other, double tolerance)
+meridian_cap_sections(const ON_BrepFace &face, const ON_Surface *other,
+    bool wall_first, ON_ClassArray<ON_SSX_EVENT> &events, double tolerance)
 {
     const ON_NurbsSurface *wall = ON_NurbsSurface::Cast(face.SurfaceOf());
     SpheroidRevolutionGeometry shape;
@@ -11603,35 +11634,64 @@ tangent_cap(const ON_BrepFace &face, const ON_Surface *other, double tolerance)
 	return false;
 
     const double tol = shape.identity_tolerance;
-    ON_3dVector axis;
-    if (!ssi_extrusion_vector(*wall, tol, axis) || axis.Length() <= tolerance)
+    const double weight_tol = tol / std::max(shape.radial_radius, shape.axial_radius);
+    MeridianWall strip;
+    if (!strip.load(*wall, shape.center, tol, weight_tol) || strip.axis.Length() <= tolerance)
 	return false;
 
     const ON_3dVector pole = shape.axial_radius * shape.axis_direction;
     const auto at_pole = [&](const ON_3dVector &v) {
 	return (v - pole).Length() <= tol || (v + pole).Length() <= tol;
     };
-    // Bound weight drift from knot insertion at the scale of the rim.
-    const double weight_tol = tol / std::max(shape.radial_radius, shape.axial_radius);
-    for (int end : {0, 1}) {
-	ON_3dPoint a, b;
-	if (!wall->GetCV(0, end, a) || !wall->GetCV(2, end, b))
-	    return false;
-	const Rail rim{shape.center, a - shape.center, b - shape.center};
-	if (!rim.matches(*wall, end, shape.center, tol, 1.0, weight_tol))
-	    continue;
-	// One radius must reach a pole, the other the equator.
-	const bool first_pole = at_pole(rim.a);
-	const ON_3dVector radial = first_pole ? rim.b : rim.a;
-	ON_3dVector normal = ON_CrossProduct(shape.axis_direction, radial);
-	if ((!first_pole && !at_pole(rim.b)) ||
-	    std::fabs(radial * shape.axis_direction) > tol ||
-	    std::fabs(radial.Length() - shape.radial_radius) > tol ||
-	    !normal.Unitize() || ON_CrossProduct(normal, axis).Length() > tol)
-	    continue;
-	return has_meridian_cap(face, end, shape.center, axis, tol);
-    }
-    return false;
+    const Rail &rim = strip.rim;
+    const bool first_pole = at_pole(rim.a);
+    const ON_3dVector radial = first_pole ? rim.b : rim.a;
+    ON_3dVector normal = ON_CrossProduct(shape.axis_direction, radial);
+    if ((!first_pole && !at_pole(rim.b)) ||
+	std::fabs(radial * shape.axis_direction) > tol ||
+	std::fabs(radial.Length() - shape.radial_radius) > tol ||
+	!normal.Unitize() || ON_CrossProduct(normal, strip.axis).Length() > tol ||
+	!has_meridian_cap(face, strip.end, shape.center, strip.axis, tol))
+	return false;
+
+    const double da = strip.loss_a, db = strip.loss_b;
+    if (std::max(da, db) <= 0.0)
+	return true;
+
+    // Since a^2 + b^2 = 1 the second root is bounded by the
+    // two principal-axis roots. Only fit a complete crossing away
+    // from both ends, the poles and the revolution seam.
+    const double length = strip.axis.Length();
+    const double h = length / shape.radial_radius;
+    const auto depth = [h, length](double loss) {
+	return length * 2.0 * loss / (h*h + loss*loss);
+    };
+    const ON_3dVector seam = std::cos(shape.angle_domain.Min()) * shape.radial_direction +
+	std::sin(shape.angle_domain.Min()) * shape.azimuthal_direction;
+    if (shape.pole_side || strip.axis * seam >= -tol ||
+	!quadratic_quadrants(*wall, 0, 4) || !wall->IsClosed(0) ||
+	std::min(depth(da), depth(db)) <= tolerance ||
+	std::max(depth(da), depth(db)) >= length - tolerance)
+	return false;
+
+    const ON_Interval v = wall->Domain(1);
+    const double seed = shape.full_domains[shape.rotation_direction].Mid();
+    const auto sample = [&](double u) -> Sample {
+	const ON_3dVector p = wall->PointAt(u, v[strip.end]) - rim.center;
+	const double a = (p * rim.a) / (rim.a * rim.a);
+	const double b = (p * rim.b) / (rim.b * rim.b);
+	const double t = 2.0 * (da*a*a + db*b*b) / (h*h + da*da*a*a + db*db*b*b);
+	const ON_3dPoint uv(u, v.ParameterAt(strip.end ? 1.0 - t : t), 0.0);
+	const ON_3dPoint point = wall->PointAt(uv.x, uv.y);
+	ON_2dPoint parameter;
+	if (!spheroid_surface_parameter(shape, point, seed, tolerance, parameter))
+	    return {ON_3dPoint::UnsetPoint, uv, uv};
+	const ON_3dPoint st(parameter);
+	return {point, wall_first ? uv : st, wall_first ? st : uv};
+    };
+    const SectionFit fit(wall_first ? *wall : *other, wall_first ? *other : *wall, tolerance);
+    ON_ClassArray<ON_SSX_EVENT> pending;
+    return fit.append(pending, wall->Domain(0), sample) && append_section_events(events, pending);
 }
 
 
@@ -11715,7 +11775,7 @@ brep_boolean_supporting_sections(const ON_BrepFace &face_a,
 
     const ON_BrepFace &peer = rev_second ? face_a : face_b;
     const ON_Surface *surface = peer.SurfaceOf();
-    if (elliptical_sections::tangent_cap(peer, rev, tolerance))
+    if (elliptical_sections::meridian_cap_sections(peer, rev, rev_second, events, tolerance))
 	return true;
     if (rev->m_curve && rev->m_curve->SpanCount() == 1 &&
 	append_parallel_planar_spheroid_ssi_events_ordered(surface, rev, rev_second,
@@ -14597,7 +14657,7 @@ ON_Intersect(const ON_Surface *surfA,
 	!surfaceB_udomain && !surfaceB_vdomain;
     if ((full_domains && (parallel_extrusion_sections(surfA, surfB, x, isect_tol) ||
 		elliptical_sections::translated_profiles(surfA, surfB, x, isect_tol) ||
-		elliptical_sections::tangent_meridians(surfA, surfB, x, isect_tol) ||
+		elliptical_sections::outward_meridians(surfA, surfB, x, isect_tol) ||
 		elliptical_sections::mirrored(surfA, surfB, x, isect_tol) ||
 		torus_sections::coaxial(surfA, surfB, x, overlap_tol) ||
 		torus_sections::centered_sphere(surfA, surfB, x, isect_tol, overlap_tol) ||
