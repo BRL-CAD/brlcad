@@ -148,7 +148,8 @@ boolean_add_span_bounds(const ON_BezierCurve &span, ON_BoundingBox &bounds)
 {
     for (int i = 0; i < span.CVCount(); ++i) {
 	ON_3dPoint point;
-	if (!(span.Weight(i) > 0.0) || !span.GetCV(i, point) ||
+	const double weight = span.Weight(i);
+	if (!(weight > 0.0) || !std::isfinite(weight) || !span.GetCV(i, point) ||
 	    !point.IsValid() || !bounds.Set(point, bounds.IsValid()))
 	    return false;
     }
@@ -201,10 +202,11 @@ static const size_t BOOLEAN_LOOP_MAXIMUM_SUBDIVISIONS = 65536;
 // controls. A span wholly to the right of the query contributes an
 // odd number of crossings precisely when its endpoint sides differ.
 // This counts tangencies and shared vertices without finding roots.
-// Subdivide only hulls that could contain the query. Leave boundary
-// cases to the full surface and intersection tests.
+// For a rectangle, the same ray classifies the entire rectangle once
+// all hulls miss it. Leave boundary cases to the full intersection tests.
 class BooleanLoopParity {
-    const ON_2dPoint &point;
+    const ON_2dPoint lower, upper;
+    const double ray_y;
     const double margin;
     ON_3dPoint previous;
     bool inside = false;
@@ -215,47 +217,109 @@ class BooleanLoopParity {
 	// Include the join in the exclusion test so the same half-open
 	// rule applies on both sides of a roundoff-sized gap.
 	bounds.Set(previous, true);
-	const bool right = bounds.m_min.x > point.x + margin;
-	if (!right && bounds.m_max.x >= point.x - margin &&
-	    bounds.m_min.y <= point.y + margin && bounds.m_max.y >= point.y - margin)
+	const bool right = bounds.m_min.x > upper.x;
+	if (!right && bounds.m_max.x >= lower.x &&
+	    bounds.m_min.y <= upper.y && bounds.m_max.y >= lower.y)
 	    return false;
-	if (right && (previous.y > point.y) != (end.y > point.y))
+	if (right && (previous.y > ray_y) != (end.y > ray_y))
 	    inside = !inside;
 	previous = end;
 	return true;
     }
 
+    bool contains(const ON_3dPoint &p) const
+    {
+	return p.x >= lower.x && p.x <= upper.x && p.y >= lower.y && p.y <= upper.y;
+    }
+
     bool span(const ON_BezierCurve &curve, unsigned int depth)
     {
-	if (++subdivisions > BOOLEAN_LOOP_MAXIMUM_SUBDIVISIONS)
-	    return false;
 	ON_BoundingBox bounds;
-	ON_3dPoint control;
-	for (int i = 0; i < curve.CVCount(); ++i) {
-	    const double weight = curve.Weight(i);
-	    if (!(weight > 0.0) || !std::isfinite(weight) ||
-		!curve.GetCV(i, control) || !control.IsValid() ||
-		(!i && previous.DistanceTo(control) > margin))
-		return false;
-	    bounds.Set(control, i > 0);
-	}
-	if (excluded(bounds, control))
+	ON_3dPoint start, end;
+	if (++subdivisions > BOOLEAN_LOOP_MAXIMUM_SUBDIVISIONS ||
+	    !boolean_add_span_bounds(curve, bounds) ||
+	    !curve.GetCV(0, start) || !curve.GetCV(curve.CVCount() - 1, end) ||
+	    previous.DistanceTo(start) > margin)
+	    return false;
+	if (excluded(bounds, end))
 	    return true;
-	if (depth >= BOOLEAN_LOOP_MAXIMUM_DEPTH ||
-	    previous.DistanceTo(ON_3dPoint(point)) <= margin ||
-	    control.DistanceTo(ON_3dPoint(point)) <= margin)
+	if (depth >= BOOLEAN_LOOP_MAXIMUM_DEPTH || contains(previous) || contains(end))
 	    return false;
 	ON_BezierCurve left, right;
 	return curve.Split(0.5, left, right) &&
 	    span(left, depth + 1) && span(right, depth + 1);
     }
 
-    BooleanLoopParity(const ON_2dPoint &p, double distance, const ON_3dPoint &start)
-	: point(p), margin(distance), previous(start)
+    BooleanLoopParity(const ON_Interval &u, const ON_Interval &v,
+	double distance, const ON_3dPoint &start)
+	: lower(u.Min() - distance, v.Min() - distance),
+	  upper(u.Max() + distance, v.Max() + distance),
+	  ray_y(v.Mid()), margin(distance), previous(start)
     {
     }
 
 public:
+    // A rectangle disjoint from the entire loop has constant parity.
+    // Cache the control hulls when testing many tiles of the same face.
+    class OuterLoop {
+	struct Arc {
+	    ON_BezierCurve curve;
+	    ON_BoundingBox bounds;
+	    ON_3dPoint end;
+	};
+	std::vector<Arc> arcs;
+	double margin = 0.0;
+
+    public:
+	bool prepare(const ON_BrepFace &face)
+	{
+	    const ON_BrepLoop *loop = face.OuterLoop();
+	    if (!loop || !loop->TrimCount())
+		return false;
+	    const ON_Interval u = face.Domain(0), v = face.Domain(1);
+	    const double scale = std::max({1.0, fabs(u.Min()), fabs(u.Max()),
+		    fabs(v.Min()), fabs(v.Max())});
+	    margin = ON_SQRT_EPSILON * scale;
+	    arcs.clear();
+	    for (int i = 0; i < loop->TrimCount(); ++i) {
+		const ON_BrepTrim *trim = loop->Trim(i);
+		ON_NurbsCurve curve;
+		if (!trim || trim->GetNurbForm(curve) <= 0 || !curve.IsValid() ||
+		    !for_each_boolean_bezier_span(curve, [&](const ON_BezierCurve &piece) {
+			if (arcs.size() >= BOOLEAN_LOOP_MAXIMUM_SUBDIVISIONS)
+			    return false;
+			arcs.push_back({piece, ON_BoundingBox(), piece.PointAt(1.0)});
+			return boolean_add_span_bounds(piece, arcs.back().bounds);
+		    }))
+		    return false;
+	    }
+	    if (arcs.empty())
+		return false;
+	    ON_3dPoint previous_end = arcs.back().end;
+	    for (const auto &arc : arcs) {
+		if (previous_end.DistanceTo(arc.curve.PointAt(0.0)) > margin)
+		    return false;
+		previous_end = arc.end;
+	    }
+	    return true;
+	}
+
+	bool outside(const ON_Interval &u, const ON_Interval &v, size_t &remaining) const
+	{
+	    if (arcs.empty() || arcs.size() > remaining) {
+		remaining = 0;
+		return false;
+	    }
+	    remaining -= arcs.size();
+	    BooleanLoopParity test(u, v, margin, arcs.back().end);
+	    for (const auto &arc : arcs) {
+		if (!test.excluded(arc.bounds, arc.end) && !test.span(arc.curve, 0))
+		    return false;
+	    }
+	    return !test.inside;
+	}
+    };
+
     // The caller has already validated the loop and normalized its seams.
     static bool classify(const ON_SimpleArray<ON_Curve *> &loop,
 	const ON_2dPoint &point, double margin, bool &inside)
@@ -263,7 +327,8 @@ public:
 	if (!loop.Count() || !point.IsValid() || !(margin > 0.0) || !std::isfinite(margin))
 	    return false;
 	const ON_3dPoint start = loop[0]->PointAtStart();
-	BooleanLoopParity test(point, margin, start);
+	BooleanLoopParity test(ON_Interval(point.x, point.x), ON_Interval(point.y, point.y),
+	    margin, start);
 	for (int i = 0; i < loop.Count(); ++i) {
 	    ON_NurbsCurve converted;
 	    const ON_NurbsCurve *curve = ON_NurbsCurve::Cast(loop[i]);

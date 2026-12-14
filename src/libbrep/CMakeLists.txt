@@ -88,6 +88,7 @@ cmakefiles(
   boolean_endpoint_pair.h
   boolean_loop.h
   boolean_section.h
+  boolean_separation.h
   boolean_manifold.h
   boolean_planar.h
   brep_defines.h
