@@ -3486,19 +3486,15 @@ _rt_arb8_brep_planes(plane_t planes[6], struct rt_arb_internal *arb,
 }
 
 
-/* For an ARB8 the six planes in prep order have the same incidence
- * table as rt_arb_3face_intersect.  A fourth corner slightly off a
- * plane is accepted by ray prep, but fitting a rectangle through all
- * four corners would tilt that face during B-Rep conversion. */
+/* Ray prep accepts a fourth corner slightly off the plane defined by
+ * the other three.  Keep the B-Rep vertex on the actual ray planes.
+ * Prep collapses repeated vertices and skips degenerate faces, so its
+ * face order need not match the tables for rt_arb_3face_intersect. */
 static int
-arb8_brep_corners(struct rt_arb_internal *result,
+arb_brep_corners(struct rt_arb_internal *result,
 	const struct rt_arb_internal *arb, const struct prep_arb *pa,
 	const struct bn_tol *tol)
 {
-    plane_t planes[6];
-    if (!arb8_planes_from_prep(planes, pa))
-	return 0;
-
     /* Leave planar inputs untouched.  Allow for rounding in the
      * normalized cross product and the plane distance calculation. */
     const double roundoff_factor = 64.0 * DBL_EPSILON;
@@ -3506,28 +3502,49 @@ arb8_brep_corners(struct rt_arb_internal *result,
     for (int i = 0; i < 8; ++i)
 	V_MAX(scale, MAGNITUDE(arb->pt[i]));
     const double roundoff = scale * roundoff_factor;
+    int incident[8][6] = {{0}};
     int warped = 0;
-    for (int i = 0; i < 6; ++i) {
-	const int fourth = pa->pa_pindex[3][i];
-	if (fabs(DIST_PNT_PLANE(arb->pt[fourth], planes[i])) > roundoff)
-	    warped = 1;
+    for (int j = 0; j < pa->pa_faces; ++j) {
+	for (int k = 0; k < pa->pa_npts[j]; ++k) {
+	    const int i = pa->pa_pindex[k][j];
+	    incident[i][j] = 1;
+	    if (fabs(DIST_PNT_PLANE(arb->pt[i], pa->pa_face[j].peqn)) > roundoff)
+		warped = 1;
+	}
     }
     if (!warped)
 	return 0;
 
+    int equiv[8];
+    arb_build_equiv_pts(arb, pa->pa_tol_sq, equiv);
+    int type = 0;
     *result = *arb;
-    if (arb_calc_points_quiet(result, ARB8, (const plane_t *)planes, tol) < 0)
-	return 0;
     for (int i = 0; i < 8; ++i) {
+	if (equiv[i] != i) {
+	    VMOVE(result->pt[i], result->pt[equiv[i]]);
+	    continue;
+	}
+	++type;
+	const fastf_t *planes[3];
+	int n = 0;
+	for (int j = 0; j < pa->pa_faces && n < 3; ++j)
+	    if (incident[i][j])
+		planes[n++] = pa->pa_face[j].peqn;
+	if (n < 3 || bg_make_pnt_3planes(result->pt[i], planes[0], planes[1], planes[2]) < 0)
+	    return 0;
+
 	/* Nearly dependent planes can move an intersection far from
-	 * its corner or beyond a nonincident face. */
+	 * its corner or beyond a nonincident face.  At an apex all
+	 * incident planes must agree, including any fourth plane. */
 	if (!(DIST_PNT_PNT(result->pt[i], arb->pt[i]) <= tol->dist))
 	    return 0;
-	for (int j = 0; j < 6; ++j)
-	    if (DIST_PNT_PLANE(result->pt[i], planes[j]) > roundoff)
+	for (int j = 0; j < pa->pa_faces; ++j) {
+	    const double dist = DIST_PNT_PLANE(result->pt[i], pa->pa_face[j].peqn);
+	    if (dist > roundoff || (incident[i][j] && dist < -roundoff))
 		return 0;
+	}
     }
-    return 1;
+    return rt_arb_check_points(result, type, tol) >= 0;
 }
 
 
@@ -3677,7 +3694,7 @@ _rt_arb_tess(struct nmgregion **r, struct model *m, struct rt_db_internal *ip, c
     }
 
     struct rt_arb_internal reconstructed;
-    if (for_brep && !concave && arb8_brep_corners(&reconstructed, aip, &pa, tol))
+    if (for_brep && !concave && arb_brep_corners(&reconstructed, aip, &pa, tol))
 	aip = &reconstructed;
 
     /* Associate vertex geometry */

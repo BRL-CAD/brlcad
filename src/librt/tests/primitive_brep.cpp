@@ -21,6 +21,7 @@
 #include "bu/app.h"
 #include "bu/log.h"
 #include "raytrace.h"
+#include "rt/db4.h"
 #include "rt/geom.h"
 #include "rt/primitives/pipe.h"
 #include "brep.h"
@@ -580,7 +581,7 @@ check_pipe(void)
 
 
 static int
-check_arb_face_planes()
+check_arb_face_planes(int type)
 {
     // The first vertex is the fourth point checked on the bottom
     // face.  Ray prep uses the other three to define the plane z=0.
@@ -597,6 +598,27 @@ check_arb_face_planes()
     VSET(arb.pt[6], 1, 1, 1);
     VSET(arb.pt[7], 0, 1, 1);
 
+    // Collapse the top into a point, a ridge or a triangular roof.
+    // Each shape keeps the same three supporting planes at the origin.
+    if (type == ARB5) {
+	for (int i = 5; i < 8; ++i)
+	    VMOVE(arb.pt[i], arb.pt[4]);
+    } else if (type == ARB6) {
+	VMOVE(arb.pt[5], arb.pt[4]);
+	VMOVE(arb.pt[6], arb.pt[7]);
+    } else if (type == ARB7) {
+	VSET(arb.pt[5], 1, 0, 0.5);
+	VSET(arb.pt[6], 1, 0.5, 0.5);
+	VMOVE(arb.pt[7], arb.pt[4]);
+    }
+
+    int issues = 0;
+    (void)rt_arb_validate(NULL, &arb, &tol, &issues);
+    if (issues) {
+	bu_log("ERROR: invalid ARB%d plane test input (issues=%d)\n", type, issues);
+	return 1;
+    }
+
     struct rt_db_internal intern;
     RT_DB_INTERNAL_INIT(&intern);
     intern.idb_major_type = DB5_MAJORTYPE_BRLCAD;
@@ -606,14 +628,14 @@ check_arb_face_planes()
     ON_Brep *brep = ON_Brep::New();
     intern.idb_meth->ft_brep(&brep, &intern, &tol);
     bool origin = false;
-    if (brep && brep->IsValid() && brep->IsSolid()) {
+    if (brep && brep->IsValid() && brep->IsSolid() && brep->m_V.Count() == type) {
 	for (int i = 0; i < brep->m_V.Count(); ++i)
 	    if (brep->m_V[i].point.DistanceTo(ON_3dPoint::Origin) <= ON_ZERO_TOLERANCE)
 		origin = true;
     }
     delete brep;
     if (!origin || !EQUAL(arb.pt[0][Z], offset)) {
-	bu_log("ERROR: ARB conversion must intersect the ray planes without changing the input\n");
+	bu_log("ERROR: ARB%d conversion must intersect the ray planes without changing the input\n", type);
 	return 1;
     }
     return 0;
@@ -841,7 +863,8 @@ main(int argc, char **argv)
     result |= check_ars();
     result |= check_bot();
     result |= check_vol();
-    result |= check_arb_face_planes();
+    for (int type = ARB5; type <= ARB8; ++type)
+	result |= check_arb_face_planes(type);
     result |= check_perturbed_thin_arb();
     result |= check_perturbed_arb6();
     result |= check_concave_arb();
