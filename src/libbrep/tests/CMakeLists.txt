@@ -1215,7 +1215,11 @@ brlcad_add_test(
 set_tests_properties(brep_corpus_m35_r21_repaired_arb PROPERTIES TIMEOUT 45)
 
 function(add_exact_corpus_test database component case_name faces rays)
-  cmake_parse_arguments(PARSE_ARGV 5 case "" "TIMEOUT" "")
+  cmake_parse_arguments(PARSE_ARGV 5 case "AGGREGATE_RAY_CHECK" "TIMEOUT" "")
+  set(material_check --require-material-match)
+  if(case_AGGREGATE_RAY_CHECK)
+    set(material_check "")
+  endif()
   if(NOT case_TIMEOUT)
     set(case_TIMEOUT 30)
   endif()
@@ -1231,7 +1235,7 @@ function(add_exact_corpus_test database component case_name faces rays)
       --rays ${rays}
       --timeout-ms ${timeout_ms}
       --require-semantic-pass
-      --require-material-match
+      ${material_check}
       --require-fidelity exact
       --require-faces ${faces}
       ${case_UNPARSED_ARGUMENTS}
@@ -1434,21 +1438,14 @@ add_exact_corpus_test(havoc r.wind5 planar_sections 18 65536 --ray-tolerance 0.0
 # more tightly than the width of that opening. Two extra B-Rep ray
 # intervals remain, with both midpoints outside the independent STEP
 # solid, so check aggregate ray agreement here.
-brlcad_add_test(
-  NAME brep_corpus_havoc_r.wind10_split_seam
-  COMMAND test_brep_corpus
-    --database ${CMAKE_BINARY_DIR}/share/db/havoc.g
-    --component r.wind10
-    --output ${CMAKE_CURRENT_BINARY_DIR}/brep_corpus_havoc_r.wind10_split_seam.csv
-    --rays 1048576
-    --ray-tolerance 0.000005
-    --timeout-ms 240000
-    --require-semantic-pass
-    --require-fidelity exact
-    --require-faces 54
-    --max-trim-gap 0.00005
-)
-set_tests_properties(brep_corpus_havoc_r.wind10_split_seam PROPERTIES TIMEOUT 255)
+add_exact_corpus_test(havoc r.wind10 split_seam 54 1048576 TIMEOUT 240 AGGREGATE_RAY_CHECK --ray-tolerance 0.000005 --max-trim-gap 0.00005)
+
+# Two cuts occur on every term, including one below an intersection.
+# Join the adjacent polyhedra before cutting the curved body. The rotated
+# case has one missing B-Rep ray interval. Independent STEP point checks
+# agree with CSG along that interval and on either side of its endpoints.
+add_exact_corpus_test(havoc r.bld8 shared_cutters 13 1048576 TIMEOUT 180 --ray-tolerance 0.000005 --max-trim-gap 0.00005)
+add_exact_corpus_test(havoc r.bld408 shared_cutters 17 1048576 TIMEOUT 180 AGGREGATE_RAY_CHECK --ray-tolerance 0.000005 --max-trim-gap 0.0002)
 
 # Independent trims share only part of a curved boundary. Subdividing
 # the common arc and disjoint diagonal cuts leaves too little of the
