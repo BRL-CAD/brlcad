@@ -18,15 +18,13 @@
 #include "brep/intersect.h"
 
 
-// In a trim chart a straight cut can meet a spline tangentially
-// at a knot. Iterating near this double root may report a cloud of
-// crossings. Require the knot to interpolate its control point, both
-// tangent controls to lie on the line, and every other control to
-// lie strictly on the same side. With positive weights this excludes
-// any other contact, including overlap of a whole span.
+// A straight cut can support a spline at a clamped endpoint or
+// an interpolated interior knot. Iteration near such contacts can
+// report many crossings. With positive weights, controls strictly
+// on one side away from the contact rule out any further roots.
 static bool
-boolean_supporting_knot(const ON_Curve &cut, const ON_Curve &boundary,
-    double tolerance, double &cut_parameter, double &knot)
+boolean_supporting_contact(const ON_Curve &cut, const ON_Curve &boundary,
+    double tolerance, double &cut_parameter, double &knot, bool recover_endpoints = false)
 {
     if (cut.Degree() != 1 || cut.SpanCount() != 1)
 	return false;
@@ -42,15 +40,22 @@ boolean_supporting_knot(const ON_Curve &cut, const ON_Curve &boundary,
 	    return false;
 	curve = &joined;
     }
-    if (curve->Degree() < 2 || curve->CVCount() < 2 * curve->Degree() + 1 ||
-	!curve->IsClamped())
+    const int knot_controls = 2 * curve->Degree() + 1;
+    if (curve->Degree() < 2 || !curve->IsClamped() ||
+	(!recover_endpoints && curve->CVCount() < knot_controls))
 	return false;
 
-    // Linked cuts can wrap a line in a polycurve. Its parameter
-    // must still be affine in the endpoints.
+    // A degree-one rational segment is straight, but its
+    // parameter need not be the fraction along the chord.
+    double start_weight = 1.0, end_weight = 1.0;
     if (!ON_LineCurve::Cast(&cut)) {
 	ON_NurbsCurve segment;
-	if (cut.GetNurbForm(segment) != 1 || segment.IsRational() || segment.CVCount() != 2)
+	if (cut.GetNurbForm(segment) != 1 || segment.CVCount() != 2 ||
+	    (!recover_endpoints && segment.IsRational()))
+	    return false;
+	start_weight = segment.Weight(0);
+	end_weight = segment.Weight(1);
+	if (!(start_weight > ON_ZERO_TOLERANCE) || !(end_weight > ON_ZERO_TOLERANCE))
 	    return false;
     }
 
@@ -60,10 +65,11 @@ boolean_supporting_knot(const ON_Curve &cut, const ON_Curve &boundary,
 	return false;
     const double scale = std::max({1.0, line.from.MaximumCoordinate(),
 	line.to.MaximumCoordinate()});
-    // Allow for roundoff from transforming the cut into this chart.
-    // The ordinary intersection band can contain two distinct roots.
+    // Each trim can have been transformed into this chart
+    // independently. The intersection band can contain two roots.
     constexpr double transform_roundoff = 256.0 * ON_EPSILON;
-    const double roundoff = std::min(tolerance, transform_roundoff * scale);
+    const double transforms = recover_endpoints ? 2.0 : 1.0;
+    const double roundoff = std::min(tolerance, transforms * transform_roundoff * scale);
     int first = -1, count = 0, side = 0;
     for (int i = 0; i < curve->CVCount(); ++i) {
 	ON_3dPoint p;
@@ -84,18 +90,30 @@ boolean_supporting_knot(const ON_Curve &cut, const ON_Curve &boundary,
 	}
     }
 
-    constexpr int tangent_controls = 3; // Contact and one neighbour on each side.
-    if (count != tangent_controls || first <= 0 || first + count >= curve->CVCount())
+    if (!count)
 	return false;
-    const int center = first + 1;
-    knot = curve->Knot(center);
-    if (!EQUAL(knot, curve->Knot(center + curve->Degree() - 1)))
-	return false;
+    if (first == 0 || first + count == curve->CVCount()) {
+	// A whole span of controls on the line would allow overlap.
+	if (!recover_endpoints || count > curve->Degree())
+	    return false;
+	knot = first == 0 ? curve->Domain().Min() : curve->Domain().Max();
+    } else {
+	constexpr int tangent_controls = 3; // Contact and one neighbour on each side.
+	if (count != tangent_controls || curve->CVCount() < knot_controls)
+	    return false;
+	const int center = first + 1;
+	knot = curve->Knot(center);
+	if (!EQUAL(knot, curve->Knot(center + curve->Degree() - 1)))
+	    return false;
+    }
     const ON_3dPoint touch = curve->PointAt(knot);
     double fraction;
     if (!line.ClosestPointTo(touch, &fraction))
 	return false;
-    cut_parameter = cut.Domain().ParameterAt(std::clamp(fraction, 0.0, 1.0));
+    fraction = std::clamp(fraction, 0.0, 1.0);
+    const double numerator = fraction * start_weight;
+    cut_parameter = cut.Domain().ParameterAt(numerator /
+	(numerator + (1.0 - fraction) * end_weight));
     return cut.PointAt(cut_parameter).DistanceTo(touch) <= roundoff &&
 	(curve != &joined || boundary.PointAt(knot).DistanceTo(touch) <= roundoff);
 }

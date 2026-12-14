@@ -1643,14 +1643,16 @@ intersect_boolean_curves(
     const ON_Curve *first_curve,
     const ON_Curve *second_curve,
     ON_SimpleArray<ON_X_EVENT> &events,
-    double tolerance)
+    double tolerance, bool recover_endpoints = false)
 {
     if (first_curve == NULL || second_curve == NULL) {
 	throw InvalidGeometry("Curve intersection given a null curve.\n");
     }
     double a, b;
-    if (boolean_supporting_knot(*first_curve, *second_curve, tolerance, a, b) ||
-	boolean_supporting_knot(*second_curve, *first_curve, tolerance, b, a))
+    if (boolean_supporting_contact(*first_curve, *second_curve, tolerance, a, b,
+	    recover_endpoints) ||
+	boolean_supporting_contact(*second_curve, *first_curve, tolerance, b, a,
+	    recover_endpoints))
     {
 	ON_X_EVENT &event = events.AppendNew();
 	event.m_type = ON_X_EVENT::ccx_point;
@@ -15186,8 +15188,12 @@ loop_boolean_impl(
     for (int i = 0; i < loop1.Count(); ++i) {
 	for (int j = 0; j < loop2.Count(); ++j) {
 	    ON_SimpleArray<ON_X_EVENT> x_events;
+	    // Recover supporting endpoints only on the retry. On the
+	    // first pass the two source loops may already close with
+	    // their original endpoint incidences.
 	    if (!original_trim_overlap(*loop1[i], *loop2[j], tolerance, x_events))
-		intersect_boolean_curves(loop1[i], loop2[j], x_events, tolerance.point);
+		intersect_boolean_curves(loop1[i], loop2[j], x_events,
+		    tolerance.point, recover_missing_boundary_endpoints);
 
 	for (int k = 0; k < x_events.Count(); ++k) {
 		if (x_events[k].m_type == ON_X_EVENT::ccx_overlap) {

@@ -227,7 +227,7 @@ check_tangent_knot()
 		return 1;
 	    for (const ON_Curve *boundary : boundaries) {
 		double t, knot;
-		const bool found = boolean_supporting_knot(linked, *boundary,
+		const bool found = boolean_supporting_contact(linked, *boundary,
 		    INTERSECTION_TOL, t, knot);
 		if (found != ZERO(delta))
 		    return 1;
@@ -238,6 +238,43 @@ check_tangent_knot()
 			return 1;
 		}
 	    }
+	}
+    }
+    return 0;
+}
+
+
+// The endpoint of this quarter ellipse touches the middle of
+// a straight segment. Unequal weights move the parameter of that
+// midpoint. A secant or near miss must go to ordinary intersection.
+static int
+check_supporting_endpoint()
+{
+    ON_NurbsCurve arc;
+    const ON_Ellipse ellipse(ON_Plane::World_xy, LOOP_LENGTH, FIRST_SUBDIVISION);
+    if (!ellipse.GetNurbForm(arc) || !arc.ChangeDimension(2) ||
+	!arc.Trim(ON_Interval(arc.Domain().Min(), arc.Domain().ParameterAt(0.25))))
+	return 1;
+    const double weight = 2.0;
+    const double offset = 0.5 * INTERSECTION_TOL;
+    for (bool reverse : {false, true}) {
+	if (reverse && !arc.Reverse())
+	    return 1;
+	for (double delta : {0.0, offset, -offset}) {
+	    const double y = FIRST_SUBDIVISION + delta;
+	    ON_NurbsCurve cut(2, true, 2, 2);
+	    if (!cut.SetCV(0, ON_4dPoint(-LOOP_LENGTH * weight, y * weight, 0.0, weight)) ||
+		!cut.SetCV(1, ON_3dPoint(LOOP_LENGTH, y, 0.0)) ||
+		!cut.MakeClampedUniformKnotVector())
+		return 1;
+	    double t, knot;
+	    const bool found = boolean_supporting_contact(cut, arc,
+		INTERSECTION_TOL, t, knot, true);
+	    if (found != ZERO(delta))
+		return 1;
+	    if (found && (arc.PointAt(knot).DistanceTo(cut.PointAt(t)) > ON_ZERO_TOLERANCE ||
+		!ON_NearZero(t - weight / (weight + 1.0), ON_ZERO_TOLERANCE)))
+		return 1;
 	}
     }
     return 0;
@@ -479,7 +516,7 @@ main(int, char *argv[])
 	check_rectangle_is_retained() +
 	check_single_circle_is_retained() +
 	check_circle_parity() +
-	check_tangent_knot() + check_point_contact() +
+	check_tangent_knot() + check_supporting_endpoint() + check_point_contact() +
 	check_single_collinear_retrace() +
 	check_thin_rectangle_is_retained() +
 	check_repeated_crossing_is_retained();
