@@ -227,6 +227,31 @@ foreach(part straight tilted annular)
 endforeach()
 unset(pocket_ray)
 
+# The end of the blind cut and the cylinder cap must stay distinct on
+# both copies of the seam. Only the thin end wall intersects this ray.
+add_brep_boolean_fixture(brep_boolean_blind_seam)
+add_brep_boolean_success_case(
+  brep_boolean_blind_seam brep_boolean_blind_seam pocket.r
+  --require-faces 6 --max-trim-gap 0.000001 --require-material-match
+  --ray-tolerance 0.000005 --require-interval 81,0,-2,-1,0,-1,1.41421356237,1.41428427305
+)
+
+# The upper caps leave a short step. The lower cut extends beyond the
+# original notch. Exercise both boundaries with and without a hole.
+add_brep_boolean_fixture(brep_boolean_stepped_notch)
+foreach(part end ring)
+  set(notch_faces 8)
+  if(part STREQUAL "ring")
+    set(notch_faces 10)
+  endif()
+  add_brep_boolean_success_case(
+    brep_boolean_stepped_notch_${part} brep_boolean_stepped_notch ${part}.r
+    --require-faces ${notch_faces} --max-trim-gap 0.000001 --require-material-match
+    --ray-tolerance 0.000005 --require-interval -7,5.9,4.999975,1,0,0,1,13
+  )
+endforeach()
+unset(notch_faces)
+
 # The cap provides the meridian at tangency. A smaller extrusion
 # crosses the curved face and must retain its own section.
 add_brep_boolean_fixture(brep_boolean_meridian_cap)
@@ -1401,6 +1426,14 @@ add_exact_corpus_test(
 )
 add_exact_corpus_test(m35 r700 collapsed_seam 21 262144 --ray-tolerance 0.000005 --max-trim-gap 0.000001)
 
+# A ray between the cap planes in r176 must enter on the remaining
+# cylindrical strip. A 15-face result lost it but still closed.
+add_exact_corpus_test(
+  m35 r176 cap_step 16 262144 TIMEOUT 60 --ray-tolerance 0.000005 --max-trim-gap 0.000001
+  --require-interval 1840,280,777.874977,1,0,0,27.163771312,82.602294922
+)
+add_exact_corpus_test(m35 r496 blind_seam 12 262144 TIMEOUT 90 --ray-tolerance 0.000005 --require-trim-closure)
+
 # Two cuts join the outer rim to a hole on a trimmed spherical face.
 add_exact_corpus_test(m35 r415 curved_cycle 59 262144 TIMEOUT 90 --ray-tolerance 0.000005 --require-trim-closure)
 
@@ -1999,6 +2032,8 @@ cmakefiles(
   brep_boolean_pipe_rim.asc
   brep_boolean_pipe_notch.asc
   brep_boolean_plate_pockets.asc
+  brep_boolean_blind_seam.asc
+  brep_boolean_stepped_notch.asc
   brep_boolean_split_caps.asc
   brep_boolean_common_support.asc
   brep_boolean_crossed_cylinders.asc

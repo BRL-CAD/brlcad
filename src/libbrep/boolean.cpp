@@ -9770,8 +9770,7 @@ boolean_append_loop_path(
     LinkedCurve &path,
     const ON_SimpleArray<ON_Curve *> &loop,
     const BooleanBoundaryEndpointHit &from,
-    const BooleanBoundaryEndpointHit &to,
-    double parameter_tolerance)
+    const BooleanBoundaryEndpointHit &to)
 {
     if (loop.Count() < 1 || from.m_boundary_curve_index < 0 ||
 	from.m_boundary_curve_index >= loop.Count() ||
@@ -9781,17 +9780,16 @@ boolean_append_loop_path(
 	return false;
     }
 
-    const auto append_piece = [&path, parameter_tolerance](
-	const ON_Curve *curve, double first, double second) -> bool
+    // The hits have already been located in the surface chart. Curve
+    // parameters have independent units. Even a very small parameter
+    // interval can span the entire wall between two cuts.
+    const auto append_piece = [&path](const ON_Curve *curve, double first, double second) -> bool
     {
-	if (curve == NULL || !std::isfinite(first) ||
-	    !std::isfinite(second) || second < first)
-	{
+	const ON_Interval span(first, second);
+	if (!curve || !span.IsValid() || span.IsDecreasing())
 	    return false;
-	}
-	if (second - first <= parameter_tolerance) {
+	if (span.IsSingleton())
 	    return true;
-	}
 
 	std::unique_ptr<ON_Curve> piece;
 	ON_Interval domain = curve->Domain();
@@ -9801,9 +9799,7 @@ boolean_append_loop_path(
 	{
 	    return false;
 	}
-	if (fabs(first - domain.Min()) <= parameter_tolerance &&
-	    fabs(second - domain.Max()) <= parameter_tolerance)
-	{
+	if (first <= domain.Min() && second >= domain.Max()) {
 	    piece.reset(curve->DuplicateCurve());
 	} else {
 	    try {
@@ -9821,7 +9817,6 @@ boolean_append_loop_path(
 
     int curve_index = from.m_boundary_curve_index;
     double curve_parameter = from.m_boundary_parameter;
-    bool wrapped = false;
     for (int step = 0; step <= loop.Count(); ++step) {
 	const ON_Curve *curve = loop[curve_index];
 	if (curve == NULL) {
@@ -9833,11 +9828,9 @@ boolean_append_loop_path(
 	    return false;
 	}
 
-	const bool at_destination = curve_index ==
-	    to.m_boundary_curve_index &&
-	    (wrapped || curve_index != from.m_boundary_curve_index ||
-	     to.m_boundary_parameter > curve_parameter + parameter_tolerance);
-	if (at_destination) {
+	// A destination earlier on the starting trim requires a full wrap.
+	if (curve_index == to.m_boundary_curve_index &&
+	    (step > 0 || to.m_boundary_parameter > curve_parameter)) {
 	    return append_piece(curve, curve_parameter,
 		to.m_boundary_parameter);
 	}
@@ -9850,11 +9843,6 @@ boolean_append_loop_path(
 	    return false;
 	}
 	curve_parameter = loop[curve_index]->Domain().Min();
-	wrapped = true;
-	if (curve_index == to.m_boundary_curve_index) {
-	    return append_piece(loop[curve_index], curve_parameter,
-		to.m_boundary_parameter);
-	}
     }
     return false;
 }
@@ -10191,35 +10179,20 @@ close_certified_outer_inner_loop_pairs(
 	    return false;
 	}
 
-	const ON_Surface *surface = face->m_face->SurfaceOf();
-	double first_point_tolerance = 0.0;
-	double first_curve_tolerance = 0.0;
-	double second_point_tolerance = 0.0;
-	double second_curve_tolerance = 0.0;
-	if (!get_face_boundary_curve_tolerances(surface, first.Curve(),
-		first_point_tolerance, first_curve_tolerance) ||
-	    !get_face_boundary_curve_tolerances(surface, second.Curve(),
-		second_point_tolerance, second_curve_tolerance))
-	{
-	    return false;
-	}
-	const double parameter_tolerance = std::max(first_point_tolerance,
-	    second_point_tolerance);
-
 	LinkedCurve closed;
 	closed.Append(first);
 	const ON_SimpleArray<ON_Curve *> &inner_loop = face->m_innerloop[
 	    candidate.m_first_inner.m_inner_loop_index];
 	if (!boolean_append_loop_path(closed, inner_loop,
 		candidate.m_first_inner.m_hit,
-		candidate.m_second_inner.m_hit, parameter_tolerance))
+		candidate.m_second_inner.m_hit))
 	{
 	    return false;
 	}
 	closed.Append(second);
 	if (!boolean_append_loop_path(closed, face->m_outerloop,
 		candidate.m_second_outer.m_hit,
-		candidate.m_first_outer.m_hit, parameter_tolerance) ||
+		candidate.m_first_outer.m_hit) ||
 	    !valid_partition_loop(closed))
 	    return false;
 
@@ -10449,7 +10422,7 @@ close_boundary_cycle(ON_ClassArray<LinkedCurve> &curves,
 	const auto &next_hit = current->second.start.m_hit;
 	if (cut.end.m_hit.m_point.DistanceTo(next_hit.m_point) <= tolerance ||
 	    !append_cut_between_hits(path, cut.path(curves), cut.start.m_hit, cut.end.m_hit) ||
-	    !boolean_append_loop_path(path, boundary, cut.end.m_hit, next_hit, tolerance))
+	    !boolean_append_loop_path(path, boundary, cut.end.m_hit, next_hit))
 	    return;
     }
     if (current != outgoing.begin() || !valid_partition_loop(path))
@@ -10538,7 +10511,7 @@ close_one_certified_inner_loop_chain(
 	const ON_SimpleArray<ON_Curve *> &inner_loop =
 	    face->m_innerloop[endpoints[0].m_inner_loop_index];
 	const bool appended = boolean_append_loop_path(closed, inner_loop,
-	    endpoints[1].m_hit, endpoints[0].m_hit, point_tolerance);
+	    endpoints[1].m_hit, endpoints[0].m_hit);
 	if (!appended || !valid_partition_loop(closed))
 	    continue;
 
@@ -18178,7 +18151,7 @@ static bool
 planar_surfaces_are_coplanar(
     const ON_Surface *first_surface,
     const ON_Surface *second_surface,
-    double tolerance = INTERSECTION_TOL)
+    double tolerance = boolean_ssi_tolerance)
 {
     if (first_surface == NULL || second_surface == NULL) {
 	return false;
@@ -20311,10 +20284,10 @@ add_elements(
 	    continue;
 	}
 
-	// Shared endpoint matching is performed in model space.  A UV tolerance
-	// can be much larger on a strongly scaled surface and would collapse
-	// distinct, nearby sliver vertices into one invalid nonclosed edge.
-	const double shared_vertex_tolerance = INTERSECTION_TOL +
+	// Match in model space at the precision of the cut. Reverting to
+	// the default after refinement can bind both ends of a short seam
+	// to the same intersection vertex.
+	const double shared_vertex_tolerance = boolean_ssi_tolerance +
 	    ON_ZERO_TOLERANCE;
 
 	int start_idx = -1;
@@ -38097,9 +38070,10 @@ evaluate_boolean(ON_Brep *evaluated_brep, const ON_Brep *brep1,
 }
 
 
-// A single support plane can bound the thickness of the intersection.
-// Require a crossing beyond the working resolution. A coincident
-// face alone does not establish a thin overlap.
+// A supporting plane can bound a thin intersection. On a recessed face
+// the other operand can also stop just outside the plane while cutting
+// a neighbor, leaving a short step. Refine either case only when the
+// separation exceeds the working resolution.
 static bool
 boolean_thin_overlap(const ON_Brep &first, const ON_Brep &second, double resolution)
 {
@@ -38118,10 +38092,15 @@ boolean_thin_overlap(const ON_Brep &first, const ON_Brep &second, double resolut
 	    if (!surface || !surface->IsPlanar(&plane, roundoff))
 		continue;
 	    const ON_3dVector outward = face.m_bRev ? -plane.zaxis : plane.zaxis;
-	    if (boolean_hulls_in_halfspace(other, plane.origin, -outward, BN_TOL_DIST) &&
-		!boolean_hulls_in_halfspace(other, plane.origin, -outward, clearance) &&
-		boolean_hulls_in_halfspace(solid, plane.origin, outward, clearance))
+	    if (!boolean_hulls_in_halfspace(other, plane.origin, -outward, BN_TOL_DIST))
+		continue;
+	    if (!boolean_hulls_in_halfspace(other, plane.origin, -outward, clearance)) {
+		if (boolean_hulls_in_halfspace(solid, plane.origin, outward, clearance))
+		    return true;
+	    } else if (boolean_hulls_in_halfspace(other, plane.origin, -outward, -clearance) &&
+		!boolean_hulls_in_halfspace(other, plane.origin, -outward, -INTERSECTION_TOL)) {
 		return true;
+	    }
 	}
 	return false;
     };
