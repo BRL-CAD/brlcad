@@ -127,7 +127,15 @@ function(check_intervals COMBINATION FIDELITY)
 endfunction()
 
 check_intervals(retry_scaled_nested approximate)
-check_intervals(thin_intersection exact --require-faces 7 --require-trim-closure --ray-tolerance 0.00000005)
+
+# The two end planes agree within the closure tolerance on the clipped
+# wedge but diverge on the original facets. Losing one of the seven
+# faces can still pass the ray comparison in either operand order.
+execute_brep_command(
+  "put thin_reverse comb region yes tree {+ {l 3_s.wipe2} {l 3_s.wipe1}}")
+foreach(wedge IN ITEMS thin_intersection thin_reverse)
+  check_intervals(${wedge} exact --require-faces 7 --max-trim-gap 0.00000001 --ray-tolerance 0.00000005)
+endforeach()
 
 # The isolated worker wraps the named combination in a database leaf.
 # Both entry points must find the absorption inside the union. A

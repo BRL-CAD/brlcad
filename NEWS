@@ -14,7 +14,7 @@ changes made.  See document footer for additional details.
 ----------------------------------------------------------------------
 
 * improved B-Rep unions with shared cuts and planar parts - Cliff Yapp
-* preserved narrow faces in convex B-Rep intersections - Cliff Yapp
+* preserved narrow faces and wedges in convex B-Rep cuts - Cliff Yapp
 * preserved sharp tips on planar B-Rep faces in STEP - Cliff Yapp
 * fixed B-Rep unions with split seams and narrow gaps - Cliff Yapp
 * reduced B-Rep intersection work for diagonal lines - Cliff Yapp

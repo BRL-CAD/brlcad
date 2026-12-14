@@ -44,6 +44,13 @@ struct Face {
     {
 	return ON_DotProduct(normal, p - map.m_southwest);
     }
+
+    bool on_plane(const Loop &loop, const Vertices &points, double tol) const
+    {
+	return std::all_of(loop.begin(), loop.end(), [&](int id) {
+	    return fabs(distance(points[id])) <= tol;
+	});
+    }
 };
 
 
@@ -319,14 +326,28 @@ brep_boolean_convex(ON_Brep &out, const ON_Brep &a, const ON_Brep &b,
     bool thin = false;
     for (const Face &f : faces) {
 	double depth = 0.0;
+	bool touches = false;
 	for (int k : common) {
 	    double d = f.distance(points[k]);
 	    if (d > tol)
 		return false;
+	    touches |= d >= -tol;
 	    depth = std::max(depth, -d);
 	}
 	if (depth <= tol)
 	    return false;
+
+	// A redundant plane may touch an edge or vertex. If it contains
+	// a whole clipped facet, check both uncut facets for coincidence.
+	// Distinct planes can agree over a narrow wedge and hide a face.
+	if (operation == BOOLEAN_INTERSECT && f.cut.empty() && touches) {
+	    for (const Face &other : faces) {
+		if (other.cut.empty() || !f.on_plane(other.cut, points, tol))
+		    continue;
+		if (!f.on_plane(other.outer, points, tol) || !other.on_plane(f.outer, points, tol))
+		    return false;
+	    }
+	}
 	if (!f.cut.empty() && depth <= BN_TOL_DIST)
 	    thin = true;
     }
