@@ -16,6 +16,8 @@ changes made.  See document footer for additional details.
 * preserved fine cuts across ruled B-Rep surfaces - Cliff Yapp
 * kept short B-Rep intersections at trim connectors - Cliff Yapp
 * avoided redundant cuts in B-Rep unions before retries - Cliff Yapp
+* preserved B-Rep cuts at coincident vertices and joints - Cliff Yapp
+* aligned planar trims at shared B-Rep corners - Cliff Yapp
 * recovered B-Rep cuts that turn onto a face boundary - Cliff Yapp
 * preserved short B-Rep edges shared by unchanged trims - Cliff Yapp
 * kept straight B-Rep edges between distinct cut points - Cliff Yapp

@@ -553,6 +553,19 @@ check_section_joint()
 	bu_log("Incorrect bound on the end of a curved section.\n");
 	return 1;
     }
+    // A hit on the joint itself identifies the end of the retained
+    // piece. A distinct boundary point in the same UV ball cannot.
+    const double tolerance = ON_SQRT_EPSILON;
+    const ON_Interval tail(0.0, tolerance / 4.0);
+    const ON_3dPoint nearby = bend.PointAt(tail.Max());
+    if (boolean_section_at_joint(bend, tail, joint) ||
+	boolean_section_at_joint(bend, tail, joint, &nearby, tolerance) ||
+	!boolean_section_at_joint(bend, tail, joint, &joint, tolerance) ||
+	boolean_section_at_joint(bend, bend.Domain(), joint, &joint, tolerance))
+    {
+	bu_log("Incorrect boundary hit classification at a curved joint.\n");
+	return 1;
+    }
     return 0;
 }
 

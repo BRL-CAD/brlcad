@@ -75,13 +75,19 @@ boolean_section_overlap_end(const ON_Interval &part, double hit,
 // retained span in the same ball used to join adjacent UV pieces.
 inline bool
 boolean_section_at_joint(const ON_Curve &curve, const ON_Interval &part,
-	const ON_3dPoint &joint)
+	const ON_3dPoint &joint, const ON_3dPoint *hit = nullptr,
+	double tolerance = ON_ZERO_TOLERANCE)
 {
     if (!part.IsIncreasing() || !curve.Domain().Includes(part) || !joint.IsValid())
 	return false;
+    // Only a boundary point at the joint can certify that the hit
+    // parameter wandered onto its neighbor. Classification probes
+    // and nearby but distinct hits still need roundoff agreement.
+    if (!hit || !hit->IsValid() || hit->DistanceTo(joint) > ON_ZERO_TOLERANCE)
+	tolerance = ON_ZERO_TOLERANCE;
     if (ON_LineCurve::Cast(&curve))
-	return curve.PointAt(part.Min()).DistanceTo(joint) < ON_ZERO_TOLERANCE &&
-	    curve.PointAt(part.Max()).DistanceTo(joint) < ON_ZERO_TOLERANCE;
+	return curve.PointAt(part.Min()).DistanceTo(joint) < tolerance &&
+	    curve.PointAt(part.Max()).DistanceTo(joint) < tolerance;
 
     const ON_NurbsCurve *nurbs = ON_NurbsCurve::Cast(&curve);
     if (!nurbs || !nurbs->IsValid())
@@ -98,7 +104,7 @@ boolean_section_at_joint(const ON_Curve &curve, const ON_Interval &part,
 	for (int j = 0; j < arc.CVCount(); ++j) {
 	    ON_3dPoint point;
 	    if (!(arc.Weight(j) > 0.0) || !arc.GetCV(j, point) ||
-		!point.IsValid() || point.DistanceTo(joint) >= ON_ZERO_TOLERANCE)
+		!point.IsValid() || point.DistanceTo(joint) >= tolerance)
 		return false;
 	}
 	return true;
