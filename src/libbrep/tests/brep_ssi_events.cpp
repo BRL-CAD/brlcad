@@ -1362,14 +1362,18 @@ normalized_cylinders(const ON_Cylinder &vertical, const ON_Cylinder &horizontal,
 
 
 static bool
-cylinder_sections(const ON_Surface *first, const ON_Surface *second,
-    int expected, bool closed, ON_ClassArray<ON_SSX_EVENT> &events)
+transverse_sections(const ON_Surface *first, const ON_Surface *second,
+    int expected, bool closed, ON_ClassArray<ON_SSX_EVENT> &events, size_t budget = 0)
 {
-    if (ON_Intersect(first, second, events, SSI_INTERSECTION_TOLERANCE,
-	    SSI_OVERLAP_TOLERANCE, SSI_FITTING_TOLERANCE) != expected ||
-	events.Count() != expected)
-    {
-	bu_log("Expected %d cylinder sections, got %d\n", expected, events.Count());
+    if (budget)
+	brlcad::SetIntersectionWorkBudget(brlcad::CreateIntersectionWorkBudget(budget));
+    const int count = ON_Intersect(first, second, events, SSI_INTERSECTION_TOLERANCE,
+	SSI_OVERLAP_TOLERANCE, SSI_FITTING_TOLERANCE);
+    if (budget)
+	brlcad::ClearIntersectionWorkBudget();
+    if (count != expected || events.Count() != expected) {
+	bu_log("Expected %d transverse sections, got %d (%d events)\n",
+	    expected, count, events.Count());
 	return false;
     }
     for (int i = 0; i < events.Count(); ++i) {
@@ -1428,7 +1432,7 @@ check_cylinder_rim(const ON_Cylinder &vertical, const ON_Cylinder &horizontal,
 	const ON_Surface *first = order ? &cross : &upright;
 	const ON_Surface *second = order ? &upright : &cross;
 	ON_ClassArray<ON_SSX_EVENT> events;
-	if (!cylinder_sections(first, second, 2, false, events)) {
+	if (!transverse_sections(first, second, 2, false, events)) {
 	    bu_log("Cylinder seam-to-end section failed in order %d\n", order);
 	    return 1;
 	}
@@ -1488,7 +1492,7 @@ check_cylinder_seam_branches()
 	    const ON_Surface *first = order ? &cross : &upright;
 	    const ON_Surface *second = order ? &upright : &cross;
 	    ON_ClassArray<ON_SSX_EVENT> events;
-	    if (!cylinder_sections(first, second, 2 * per_branch, false, events))
+	    if (!transverse_sections(first, second, 2 * per_branch, false, events))
 		return 1;
 	    int positive = 0;
 	    for (int i = 0; i < events.Count(); ++i) {
@@ -1563,7 +1567,7 @@ check_truncated_cylinder_section(double offset)
 	const ON_Surface *first = order ? &large : &small;
 	const ON_Surface *second = order ? &small : &large;
 	ON_ClassArray<ON_SSX_EVENT> events;
-	if (!cylinder_sections(first, second, expected, closed, events)) {
+	if (!transverse_sections(first, second, expected, closed, events)) {
 	    bu_log("Cylinder end offset %g failed in order %d\n", offset, order);
 	    return 1;
 	}
@@ -1600,7 +1604,7 @@ check_disjoint_cylinder_sections(double height, double clearance, bool closed)
 	const ON_Surface *first = order ? &large : &small;
 	const ON_Surface *second = order ? &small : &large;
 	ON_ClassArray<ON_SSX_EVENT> events;
-	if (!cylinder_sections(first, second, 2, closed, events)) {
+	if (!transverse_sections(first, second, 2, closed, events)) {
 	    bu_log("Disjoint %s cylinder sections failed in order %d\n",
 		closed ? "closed" : "open", order);
 	    return 1;
@@ -1634,16 +1638,64 @@ check_finite_cylinder_torus()
     const ON_Surface *surfaces[] = {torus.get(), &cylinder};
     for (int i = 0; i < 2; ++i) {
 	ON_ClassArray<ON_SSX_EVENT> events;
-	brlcad::SetIntersectionWorkBudget(brlcad::CreateIntersectionWorkBudget(profile_budget));
-	const bool ok = cylinder_sections(surfaces[i], surfaces[1 - i], 1, true, events);
-	brlcad::ClearIntersectionWorkBudget();
-	if (!ok)
+	if (!transverse_sections(surfaces[i], surfaces[1 - i], 1, true, events, profile_budget))
 	    return 1;
 	const ON_3dPoint start = events[0].m_curve3d->PointAtStart();
 	if (std::fabs(start.z - minor) > SSI_FITTING_TOLERANCE)
 	    return 1;
     }
     return 0;
+}
+
+
+// Equal meridian circles separated axially by twice half_gap meet at
+// z = 0 and at radii major +/- sqrt(minor^2 - half_gap^2).
+static int
+check_coaxial_tori(bool split)
+{
+    const double major = 10.0, minor = 5.0, half_gap = 3.0;
+    const double span = std::sqrt(minor * minor - half_gap * half_gap);
+    const ON_Plane first(ON_3dPoint(0.0, 0.0, -half_gap), ON_3dVector::ZAxis);
+    const ON_Plane second(ON_3dPoint(0.0, 0.0, half_gap),
+	split ? first.yaxis : first.xaxis, split ? first.xaxis : first.yaxis);
+    std::unique_ptr<ON_RevSurface> a(ON_Torus(first, major, minor).RevSurfaceForm());
+    std::unique_ptr<ON_RevSurface> b(ON_Torus(second, major, minor).RevSurfaceForm());
+    if (!a || !b || !b->Transpose())
+	return 1;
+
+    const int per_circle = split ? 2 : 1;
+    ON_Interval profiles;
+    for (bool reverse : {true, false}) {
+	ON_ClassArray<ON_SSX_EVENT> events;
+	if (!transverse_sections(reverse ? a.get() : b.get(),
+		reverse ? b.get() : a.get(), 2 * per_circle, !split, events, 1))
+	    return 1;
+	double sweep[2] = {0.0, 0.0};
+	for (int i = 0; i < events.Count(); ++i) {
+	    const ON_SSX_EVENT &event = events[i];
+	    const ON_ArcCurve *circle = ON_ArcCurve::Cast(event.m_curve3d);
+	    if (!circle || !ON_LineCurve::Cast(event.m_curveA) ||
+		!ON_LineCurve::Cast(event.m_curveB))
+		return 1;
+	    const int outer = circle->m_arc.Radius() > major;
+	    const double radius = outer ? major + span : major - span;
+	    if (std::fabs(circle->m_arc.Radius() - radius) > ON_ZERO_TOLERANCE ||
+		circle->m_arc.Center().DistanceTo(ON_3dPoint::Origin) > ON_ZERO_TOLERANCE)
+		return 1;
+	    sweep[outer] += circle->m_arc.AngleRadians();
+	    const ON_Curve *trim = reverse ? event.m_curveA : event.m_curveB;
+	    profiles[outer] = trim->PointAtStart().y;
+	}
+	for (double angle : sweep) {
+	    if (std::fabs(angle - 2.0 * ON_PI) > ON_ZERO_TOLERANCE)
+		return 1;
+	}
+    }
+    // Retain just one of the two crossings, as after a previous cut.
+    if (!a->Trim(1, ON_Interval(a->Domain(1).Min(), profiles.Mid())))
+	return 1;
+    ON_ClassArray<ON_SSX_EVENT> clipped;
+    return transverse_sections(a.get(), b.get(), per_circle, !split, clipped, 1) ? 0 : 1;
 }
 
 
@@ -1675,7 +1727,7 @@ check_parallel_cylinder_sections(bool clipped)
 
     for (int order = 0; order < 2; ++order) {
 	ON_ClassArray<ON_SSX_EVENT> events;
-	if (!cylinder_sections(order ? &b : &a, order ? &a : &b, 2, false, events))
+	if (!transverse_sections(order ? &b : &a, order ? &a : &b, 2, false, events))
 	    return 1;
 	int positive = 0;
 	for (int i = 0; i < events.Count(); ++i) {
@@ -2120,6 +2172,7 @@ main(int, char *argv[])
 	check_planar_revolution_events() +
 	check_planar_elliptical_revolution_events() +
 	check_nested_tori() + check_torus_sections() + check_finite_cylinder_torus() +
+	check_coaxial_tori(false) + check_coaxial_tori(true) +
 	// The first strip covers the upper tube.  Moving close to the
 	// outer radius puts both branches in the same narrow UV band.
 	check_narrow_planar_section(381.0, ON_Interval(40.0, 96.0), 1) +
