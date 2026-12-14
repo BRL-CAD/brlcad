@@ -13,6 +13,7 @@ changes made.  See document footer for additional details.
 --- 202X-XX-XX  Release 7.48.0                                     ---
 ----------------------------------------------------------------------
 
+* resolved B-Rep gaps across trimmed surfaces - Cliff Yapp
 * improved B-Rep unions with repeated sequences of cuts - Cliff Yapp
 * preserved thin B-Rep cuts on faces with a pole - Cliff Yapp
 * fixed oblique plane cuts across B-Rep half ellipsoids - Cliff Yapp

@@ -88,9 +88,68 @@ check_periodic_overlap_failure()
 }
 
 
+// Both sphere vertices are on the far side of the cutting plane. A
+// vertex-only separation test would lose the entire spherical cap.
+// After clipping, the opposite caps have overlapping supporting surfaces
+// and bounding boxes, but their trims leave a genuine gap.
+static int
+check_trimmed_gap()
+{
+    const double radius = 10.0;
+    const double cut = 1.0;
+    const double extent = 2.0 * radius;
+    const ON_3dPoint corners[8] = {
+	ON_3dPoint(cut, -extent, -extent), ON_3dPoint(extent, -extent, -extent),
+	ON_3dPoint(extent, extent, -extent), ON_3dPoint(cut, extent, -extent),
+	ON_3dPoint(cut, -extent, extent), ON_3dPoint(extent, -extent, extent),
+	ON_3dPoint(extent, extent, extent), ON_3dPoint(cut, extent, extent)
+    };
+    ON_Brep sphere, box, cap;
+    if (!ON_BrepSphere(ON_Sphere(ON_3dPoint::Origin, radius), &sphere) ||
+	!ON_BrepBox(corners, &box) ||
+	ON_Boolean(&cap, &sphere, &box, BOOLEAN_INTERSECT) != BREP_BOOLEAN_SUCCESS ||
+	!cap.IsValid() || !cap.IsSolid() ||
+	!ON_BrepPointInside(ON_3dPoint(0.5 * radius, 0.0, 0.0), &cap)) {
+	bu_log("Lost the curved overlap beyond the sphere vertices\n");
+	return 1;
+    }
+
+    // Tilt the cut relative to the sphere's parameter lines so neither
+    // supporting rectangle ends at the rim.
+    const double tilt = ON_PI / 6.0;
+    ON_Brep first;
+    if (!box.Rotate(tilt, ON_3dVector::YAxis, ON_3dPoint::Origin) ||
+	ON_Boolean(&first, &sphere, &box, BOOLEAN_INTERSECT) != BREP_BOOLEAN_SUCCESS ||
+	!first.IsValid() || !first.IsSolid()) {
+	bu_log("Could not clip a sphere on an oblique plane\n");
+	return 1;
+    }
+    ON_Brep second(first);
+    if (!second.Rotate(ON_PI, ON_3dVector::YAxis, ON_3dPoint::Origin) ||
+	first.BoundingBox().IsDisjoint(second.BoundingBox())) {
+	bu_log("Expected opposite caps with overlapping bounds\n");
+	return 1;
+    }
+
+    const auto budget = brlcad::CreateIntersectionWorkBudget(1);
+    if (!budget)
+	return 1;
+    brlcad::SetIntersectionWorkBudget(budget);
+    ON_Brep result;
+    const int status = ON_Boolean(&result, &first, &second, BOOLEAN_INTERSECT);
+    const bool exhausted = brlcad::IntersectionWorkBudgetExceeded();
+    brlcad::ClearIntersectionWorkBudget();
+    if (status != BREP_BOOLEAN_EMPTY || result.m_F.Count() || exhausted) {
+	bu_log("Trimmed gap was not resolved before surface intersection, status %d\n", status);
+	return 1;
+    }
+    return 0;
+}
+
+
 int
 main(int, char *argv[])
 {
     bu_setprogname(argv[0]);
-    return check_periodic_overlap_failure();
+    return check_periodic_overlap_failure() || check_trimmed_gap();
 }

@@ -385,6 +385,41 @@ check_circle_parity()
 }
 
 
+// The square in the corner misses a circular cap. The larger square
+// also has its center outside, but its inner corner cuts into the disk.
+static int
+check_trim_rectangles()
+{
+    const ON_Cylinder cylinder(ON_Circle(ON_3dPoint::Origin, LOOP_LENGTH), LOOP_LENGTH);
+    ON_Brep solid;
+    if (!ON_BrepCylinder(cylinder, true, true, &solid))
+	return 1;
+    for (int i = 0; i < solid.m_F.Count(); ++i) {
+	const ON_BrepFace &face = solid.m_F[i];
+	if (!face.IsPlanar())
+	    continue;
+	BooleanLoopParity::OuterLoop loop;
+	size_t remaining = BOOLEAN_LOOP_MAXIMUM_SUBDIVISIONS;
+	const ON_Interval corner(SECOND_SUBDIVISION, LOOP_LENGTH);
+	const ON_Interval crossing(0.5 * LOOP_LENGTH, LOOP_LENGTH);
+	const ON_Interval middle(-FIRST_SUBDIVISION, FIRST_SUBDIVISION);
+	if (!loop.prepare(face) || !loop.outside(corner, corner, remaining) ||
+	    loop.outside(crossing, crossing, remaining) ||
+	    loop.outside(middle, middle, remaining)) {
+	    bu_log("Incorrect exclusion of a tile on a circular cap\n");
+	    return 1;
+	}
+	remaining = 0;
+	if (loop.outside(corner, corner, remaining)) {
+	    bu_log("Excluded a tile without checking the trims\n");
+	    return 1;
+	}
+	return 0;
+    }
+    return 1;
+}
+
+
 static int
 check_single_circle_is_retained()
 {
@@ -567,6 +602,7 @@ main(int, char *argv[])
 	check_rectangle_is_retained() +
 	check_single_circle_is_retained() +
 	check_circle_parity() +
+	check_trim_rectangles() +
 	check_translated_segment() +
 	check_tangent_knot() + check_supporting_endpoint() + check_point_contact() +
 	check_single_collinear_retrace() +

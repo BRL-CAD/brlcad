@@ -64,6 +64,7 @@
 #include "boolean_endpoint_pair.h"
 #include "boolean_loop.h"
 #include "boolean_section.h"
+#include "boolean_separation.h"
 #include "boolean_manifold.h"
 #include "boolean_planar.h"
 
@@ -20996,7 +20997,7 @@ boolean_wall_tolerance(const ON_BrepFace &face, const ON_Brep &other,
 // when the face looks planar at its center.
 static bool
 boolean_face_plane_separates(const ON_Brep &first, const ON_Brep &second,
-    double roundoff)
+    double roundoff, BooleanTrimSeparation &candidate, bool reversed)
 {
     for (int i = 0; i < first.m_F.Count(); ++i) {
 	const ON_BrepFace &face = first.m_F[i];
@@ -21011,6 +21012,7 @@ boolean_face_plane_separates(const ON_Brep &first, const ON_Brep &second,
 	if (boolean_brep_beyond_plane(second, origin, normal, roundoff) &&
 	    boolean_hulls_in_halfspace(first, origin, normal, roundoff))
 	    return true;
+	candidate.consider(first, second, *surface, origin, normal, roundoff, reversed);
     }
     return false;
 }
@@ -37889,9 +37891,11 @@ evaluate_boolean(ON_Brep *evaluated_brep, const ON_Brep *brep1,
 	    ON_BoundingBox bounds(brep1_bbox);
 	    bounds.Union(brep2_bbox);
 	    const double roundoff = boolean_coordinate_roundoff_tolerance(bounds);
+	    BooleanTrimSeparation candidate;
 	    component_bounds_are_separated = roundoff > 0.0 &&
-		(boolean_face_plane_separates(*brep1, *brep2, roundoff) ||
-		 boolean_face_plane_separates(*brep2, *brep1, roundoff));
+		(boolean_face_plane_separates(*brep1, *brep2, roundoff, candidate, false) ||
+		 boolean_face_plane_separates(*brep2, *brep1, roundoff, candidate, true) ||
+		 candidate.separated(*brep1, *brep2, roundoff));
 	}
 	if (component_bounds_are_separated) {
 	    switch (operation) {
