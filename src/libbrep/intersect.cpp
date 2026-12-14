@@ -10673,12 +10673,14 @@ crossed_extrusions(const ON_Surface *a, const ON_Surface *b,
     cut.first.project(cut.normal, cut.first.center);
     cut.second.project(cut.normal, cut.first.center);
 
-    // Resolve pairs whose projected turns are within one section
-    // tolerance. Coincident turns can be true tangencies and need
-    // the general solver's contact handling.
+    // Refinement tightens the fit, but the same nearby turns still
+    // need distinct branches. Switching back to a proximity walk can
+    // reconnect them on the retry. Leave true tangencies to the general
+    // solver's contact handling.
     const double delta = std::fabs(cut.first.radius - cut.second.radius);
     const double offset = std::fabs(cut.second.offset);
-    if (delta + offset > tolerance || std::fabs(delta - offset) <= 2.0 * roundoff)
+    const double turn_tolerance = std::max(INTERSECTION_TOL, tolerance);
+    if (delta + offset > turn_tolerance || std::fabs(delta - offset) <= 2.0 * roundoff)
 	return false;
     // With two rims at the same station the finite ends determine
     // which branches meet. Intersect the bounded patches directly.
