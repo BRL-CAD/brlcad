@@ -37964,16 +37964,19 @@ evaluate_boolean(ON_Brep *evaluated_brep, const ON_Brep *brep1,
 	}
     }
 
+    // Preserve the parameterization of intermediate faces in mixed
+    // expressions. Use convex intersection for polyhedral trees and
+    // for an explicit planar retry.
     if (operation == BOOLEAN_UNION || operation == BOOLEAN_DIFF || prefer_planar) {
 	ON_BoundingBox bounds(brep1_bbox);
 	bounds.Union(brep2_bbox);
 	const double tol = boolean_loop_closure_tolerance(
 	    boolean_coordinate_roundoff_tolerance(bounds));
 	ON_Brep candidate;
-	if (operation == BOOLEAN_UNION &&
-	    brep_boolean_thin_convex_union(candidate, *brep1, *brep2, tol)) {
+	if (brep_boolean_convex(candidate, *brep1, *brep2, operation, tol)) {
 	    BooleanEvaluationScope trial(NULL);
-	    if (finalize_boolean_output(&candidate) == BREP_BOOLEAN_SUCCESS) {
+	    if (finalize_boolean_output(&candidate) == BREP_BOOLEAN_SUCCESS &&
+		(operation == BOOLEAN_UNION || boolean_maximum_trim_gap(candidate) <= tol)) {
 		evaluated_brep->Append(candidate);
 		return BREP_BOOLEAN_SUCCESS;
 	    }
