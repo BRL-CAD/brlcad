@@ -1745,6 +1745,51 @@ check_offset_torus()
 }
 
 
+// A shared sphere and torus center gives a constant radius on the
+// meridian. Keep the complete circle strictly to one side of the
+// sphere seam so its trace closes on the same parameter chart.
+static int
+check_centered_sphere_torus()
+{
+    const double major = 10.0, minor = 5.0, height = 4.0;
+    const double radius = major + std::sqrt(minor * minor - height * height);
+    const ON_Sphere ball(ON_3dPoint::Origin, std::hypot(radius, height));
+    const ON_Plane frame(ON_3dPoint::Origin, ON_3dVector::XAxis, -ON_3dVector::ZAxis);
+    std::unique_ptr<ON_RevSurface> torus(ON_Torus(frame, major, minor).RevSurfaceForm());
+    std::unique_ptr<ON_RevSurface> sphere(ball.RevSurfaceForm());
+    if (!torus || !sphere || !sphere->m_curve)
+	return 1;
+    // ELL conversion represents the meridian as a rational curve.
+    std::unique_ptr<ON_NurbsCurve> profile(ON_NurbsCurve::New());
+    if (!profile || !sphere->m_curve->GetNurbForm(*profile))
+	return 1;
+    delete sphere->m_curve;
+    sphere->m_curve = profile.release();
+    const ON_Surface *surfaces[] = {torus.get(), sphere.get()};
+    for (int i = 0; i < 2; ++i) {
+	ON_ClassArray<ON_SSX_EVENT> events;
+	if (!transverse_sections(surfaces[i], surfaces[1 - i], 2, true, events, 1))
+	    return 1;
+	int positive = 0;
+	for (int j = 0; j < events.Count(); ++j) {
+	    const ON_ArcCurve *curve = ON_ArcCurve::Cast(events[j].m_curve3d);
+	    if (!curve || std::fabs(curve->m_arc.Radius() - radius) > ON_ZERO_TOLERANCE)
+		return 1;
+	    const ON_3dPoint center = curve->m_arc.Center();
+	    const bool upper = center.y > 0.0;
+	    if (center.DistanceTo(ON_3dPoint(0.0, upper ? height : -height, 0.0)) >
+		    ON_ZERO_TOLERANCE)
+		return 1;
+	    if (upper)
+		++positive;
+	}
+	if (positive != 1)
+	    return 1;
+    }
+    return 0;
+}
+
+
 static int
 check_parallel_cylinder_sections(bool clipped)
 {
@@ -2218,7 +2263,8 @@ main(int, char *argv[])
 	check_planar_revolution_events() +
 	check_planar_elliptical_revolution_events() +
 	check_nested_tori() + check_torus_sections() + check_finite_cylinder_torus() +
-	check_offset_torus() + check_coaxial_tori(false) + check_coaxial_tori(true) +
+	check_coaxial_tori(false) + check_coaxial_tori(true) +
+	check_offset_torus() + check_centered_sphere_torus() +
 	// The first strip covers the upper tube.  Moving close to the
 	// outer radius puts both branches in the same narrow UV band.
 	check_narrow_planar_section(381.0, ON_Interval(40.0, 96.0), 1) +
