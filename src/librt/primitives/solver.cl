@@ -1,9 +1,6 @@
 #include "common.cl"
 
 
-#define RT_ROOT_TOL 1.0e-5
-
-
 #define bn_cx_add(ap, bp)	{ (ap)->re += (bp)->re; (ap)->im += (bp)->im;}
 #define bn_cx_ampl(cp)		hypot((cp)->re, (cp)->im)
 #define bn_cx_amplsq(cp)	((cp)->re * (cp)->re + (cp)->im * (cp)->im)
@@ -346,7 +343,7 @@ rt_poly_checkroots(double *eqn, uint dgr, bn_complex_t *roots, int nroots)
 	    er = tr;
 	    ei = ti;
 	}
-	if (fabs(er) > RT_ROOT_TOL || fabs(ei) > RT_ROOT_TOL)
+	if (fabs(er) > 1.0e-5 || fabs(ei) > 1.0e-5)
 	    return 1;	/* FAIL */
     }
     /* Evaluating polynomial for all Z values gives zero */
@@ -362,7 +359,7 @@ rt_poly_checkroots(double *eqn, uint dgr, bn_complex_t *roots, int nroots)
  * the function value and derivatives needed for the iterations can be
  * computed by synthetic division using the formulas
  *
- * p(Z) = bn,    p'(Z) = c(n-1),    p''(Z) = 2*d(n-2),
+ * p(Z) = bn,    p'(Z) = c(n-1),    p''(Z) = d(n-2),
  *
  * where
  *
@@ -395,9 +392,6 @@ rt_poly_eval_w_2derivatives(bn_complex_t *cZ, double *eqn, uint dgr, bn_complex_
 	    bn_cx_add(d, c);
 	}
     }
-    /* The second synthetic division gives the quadratic Taylor
-     * coefficient, p''(Z) / 2!, in the shifted polynomial. */
-    bn_cx_scal(d, 2.0);
 }
 
 /**
@@ -435,11 +429,6 @@ rt_poly_findroot(double *eqn, /* polynomial */
 	cZ = *nxZ;
 	rt_poly_eval_w_2derivatives(&cZ, eqn, dgr, &p0, &p1, &p2);
 
-	/* At a repeated root the corrected step can land exactly on
-	 * p = p' = 0.  The next Laguerre quotient would be 0/0. */
-	if (ZERO(p0.re) && ZERO(p0.im))
-	    return i;
-
 	/* Compute H for Laguerre's method. */
 	n = dgr-1;
 	bn_cx_mul2(&cH, &p1, &p1);
@@ -466,13 +455,31 @@ rt_poly_findroot(double *eqn, /* polynomial */
 	    bn_cx_sub(nxZ, &p0);
 	}
 
-	/* Both magnitudes are squared.  Using a linear tolerance here
-	 * accepts relative steps as large as sqrt(RT_ROOT_TOL) before
-	 * deflation, which can displace the remaining roots as well. */
+	/* Use proportional convergence test to allow very small roots
+	 * and avoid wasting time on large roots.  The original
+	 * version used bn_cx_ampl(), which requires a square root.
+	 * Using bn_cx_amplsq() saves lots of cycles, but changes loop
+	 * termination conditions somewhat.
+	 *
+	 * diff is |p0|**2.  nxZ = Z - p0.
+	 */
 	b = bn_cx_amplsq(nxZ);
 	diff = bn_cx_amplsq(&p0);
-	if (ZERO(diff) || diff <= b * (RT_ROOT_TOL * RT_ROOT_TOL))
-	    return i;
+
+	if (b < diff)
+	    continue;
+
+	if (ZERO(diff))
+	    return i; /* OK -- can't do better */
+
+	/* FIXME: figure out why SMALL_FASTF is too sensitive, why
+	 * anything smaller than 1.0e-5 is too sensitive and causes
+	 * eto off-by-many differences.
+	 */
+	if (diff > (b - diff) * 1.0e-5)
+	    continue;
+
+	return i;			/* OK */
     }
 
     /* If the thing hasn't converged yet, it probably won't. */
@@ -617,7 +624,7 @@ bn_complex_t *roots)		/* space to put roots found */
 	 * a pair while deflating by one linear factor would report more
 	 * roots than the polynomial's degree and overrun roots[].
 	 */
-	if (!ZERO(roots[n].im) && fabs(roots[n].im) > RT_ROOT_TOL * fabs(roots[n].re)) {
+	if (!ZERO(roots[n].im) && fabs(roots[n].im) > 1.0e-5 * fabs(roots[n].re)) {
 	    /* If root is complex, its complex conjugate is
 	     * also a root since complex roots come in con-
 	     * jugate pairs when all coefficients are real.

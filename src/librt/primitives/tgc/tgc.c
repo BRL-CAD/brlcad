@@ -36,10 +36,6 @@
 #include <math.h>
 #include "bio.h"
 
-#ifdef TGC_AVX
-#  include <immintrin.h>
-#endif
-
 #include "bu/cv.h"
 #include "vmath.h"
 #include "rt/db4.h"

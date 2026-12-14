@@ -42,7 +42,7 @@ static const bn_poly_t bn_Zero_poly = { BN_POLY_MAGIC, 0, {0.0} };
  * the function value and derivatives needed for the iterations can be
  * computed by synthetic division using the formulas
  *
- * p(Z) = bn,    p'(Z) = c(n-1),    p''(Z) = 2*d(n-2),
+ * p(Z) = bn,    p'(Z) = c(n-1),    p''(Z) = d(n-2),
  *
  * where
  *
@@ -75,9 +75,6 @@ rt_poly_eval_w_2derivatives(register bn_complex_t *cZ, register bn_poly_t *eqn, 
 	    bn_cx_add(d, c);
 	}
     }
-    /* The second synthetic division gives the quadratic Taylor
-     * coefficient, p''(Z) / 2!, in the shifted polynomial. */
-    bn_cx_scal(d, 2.0);
 }
 
 
@@ -114,11 +111,6 @@ rt_poly_findroot(register bn_poly_t *eqn, /* polynomial */
 	cZ = *nxZ;
 	rt_poly_eval_w_2derivatives(&cZ, eqn, &p0, &p1, &p2);
 
-	/* At a repeated root the corrected step can land exactly on
-	 * p = p' = 0.  The next Laguerre quotient would be 0/0. */
-	if (ZERO(p0.re) && ZERO(p0.im))
-	    return i;
-
 	/* Compute H for Laguerre's method. */
 	n = eqn->dgr-1;
 	bn_cx_mul2(&cH, &p1, &p1);
@@ -145,13 +137,31 @@ rt_poly_findroot(register bn_poly_t *eqn, /* polynomial */
 	    bn_cx_sub(nxZ, &p0);
 	}
 
-	/* Both magnitudes are squared.  Using a linear tolerance here
-	 * accepts relative steps as large as sqrt(RT_ROOT_TOL) before
-	 * deflation, which can displace the remaining roots as well. */
+	/* Use proportional convergence test to allow very small roots
+	 * and avoid wasting time on large roots.  The original
+	 * version used bn_cx_ampl(), which requires a square root.
+	 * Using bn_cx_amplsq() saves lots of cycles, but changes loop
+	 * termination conditions somewhat.
+	 *
+	 * diff is |p0|**2.  nxZ = Z - p0.
+	 */
 	b = bn_cx_amplsq(nxZ);
 	diff = bn_cx_amplsq(&p0);
-	if (ZERO(diff) || diff <= b * (RT_ROOT_TOL * RT_ROOT_TOL))
-	    return i;
+
+	if (b < diff)
+	    continue;
+
+	if (ZERO(diff))
+	    return i; /* OK -- can't do better */
+
+	/* FIXME: figure out why SMALL_FASTF is too sensitive, why
+	 * anything smaller than 1.0e-5 is too sensitive and causes
+	 * eto off-by-many differences.
+	 */
+	if (diff > (b - diff) * RT_ROOT_TOL)
+	    continue;
+
+	return i;			/* OK */
     }
 
     /* If the thing hasn't converged yet, it probably won't. */
