@@ -1892,6 +1892,58 @@ shared_parameter_overlap(const ON_NurbsCurve &first, const ON_Interval &domainA,
 }
 
 
+// A single Bezier arc can be an entire span of another trim even
+// when their knot coordinates differ. Certify that the other spans
+// cannot return to the arc before replacing subdivision by one event.
+// Project each positive-weight hull onto the chord of the whole path.
+// Ordered span endpoints and disjoint open ranges exclude crossings.
+static bool
+coincident_bezier_span(const ON_NurbsCurve &arc, const ON_NurbsCurve &path,
+    double tolerance, ON_Interval &range)
+{
+    const int degree = arc.Degree();
+    if (degree < 2 || degree != path.Degree() || arc.CVCount() != arc.Order() ||
+	path.CVCount() <= path.Order() || !arc.IsClamped() || !path.IsClamped())
+	return false;
+
+    ON_3dVector axis = path.PointAtEnd() - path.PointAtStart();
+    if (!axis.Unitize())
+	return false;
+    const ON_3dPoint a = arc.PointAtStart(), b = arc.PointAtEnd();
+    const double roundoff = std::min(tolerance, ON_ZERO_TOLERANCE);
+    ON_Interval match = ON_Interval::EmptyInterval;
+    for (int i = 0; i + degree < path.CVCount(); ++i) {
+	const ON_Interval d(path.Knot(i + degree - 1), path.Knot(i + degree));
+	if (!d.IsIncreasing())
+	    continue;
+	const ON_3dPoint start = path.PointAt(d.Min()), end = path.PointAt(d.Max());
+	if ((end - start) * axis <= tolerance)
+	    return false;
+	for (int j = i; j <= i + degree; ++j) {
+	    ON_3dPoint p;
+	    if (!(path.Weight(j) > 0.0) || !path.GetCV(j, p) || !p.IsValid() ||
+		(p - start) * axis < -roundoff || (p - end) * axis > roundoff)
+		return false;
+	}
+
+	const bool forward = start.DistanceTo(a) <= roundoff && end.DistanceTo(b) <= roundoff;
+	const bool reverse = start.DistanceTo(b) <= roundoff && end.DistanceTo(a) <= roundoff;
+	if (!forward && !reverse)
+	    continue;
+	ON_NurbsCurve piece(path);
+	if (match.IsValid() || !piece.Trim(d) || (reverse && !piece.Reverse()) ||
+	    !piece.SetDomain(arc.Domain().Min(), arc.Domain().Max()) ||
+	    !coincident_nurbs_interval(arc, piece, roundoff))
+	    return false;
+	match = forward ? d : ON_Interval(d.Max(), d.Min());
+    }
+    if (!match.IsValid())
+	return false;
+    range = match;
+    return true;
+}
+
+
 static double
 default_overlap_tolerance(double intersection_tolerance)
 {
@@ -1993,16 +2045,27 @@ ON_Intersect(const ON_Curve *curveA,
     const int equivalence_orientation =
 	curve_intervals_equivalence_orientation(curveA, equivalence_domainA,
 	    curveB, equivalence_domainB, overlap_tol);
-    if (equivalence_orientation != 0) {
+    ON_Interval overlapA = equivalence_domainA;
+    ON_Interval overlapB = equivalence_orientation < 0 ?
+	ON_Interval(equivalence_domainB.Max(), equivalence_domainB.Min()) : equivalence_domainB;
+    bool equivalent = equivalence_orientation != 0;
+    const ON_NurbsCurve *first = ON_NurbsCurve::Cast(curveA);
+    const ON_NurbsCurve *second = ON_NurbsCurve::Cast(curveB);
+    if (!equivalent && first && second && overlapA == first->Domain() &&
+	overlapB == second->Domain()) {
+	equivalent = coincident_bezier_span(*first, *second, isect_tol, overlapB) ||
+	    coincident_bezier_span(*second, *first, isect_tol, overlapA);
+	if (overlapA.IsDecreasing()) {
+	    overlapA.Swap();
+	    overlapB.Swap();
+	}
+    }
+    if (equivalent) {
 	XEventProxy event(ON_X_EVENT::ccx_overlap);
-	event.SetAPoints(curveA->PointAt(equivalence_domainA.Min()),
-	    curveA->PointAt(equivalence_domainA.Max()));
-	const ON_Interval directedB = equivalence_orientation > 0 ?
-	    equivalence_domainB :
-	    ON_Interval(equivalence_domainB.Max(), equivalence_domainB.Min());
-	event.SetBPoints(curveB->PointAt(directedB[0]), curveB->PointAt(directedB[1]));
-	event.SetAOverlapRange(equivalence_domainA);
-	event.SetBOverlapRange(directedB);
+	event.SetAPoints(curveA->PointAt(overlapA[0]), curveA->PointAt(overlapA[1]));
+	event.SetBPoints(curveB->PointAt(overlapB[0]), curveB->PointAt(overlapB[1]));
+	event.SetAOverlapRange(overlapA);
+	event.SetBOverlapRange(overlapB);
 	x.Append(event.Event());
 	return 1;
     }
@@ -2206,8 +2269,6 @@ ON_Intersect(const ON_Curve *curveA,
 
     // Retain contacts outside the common range. A shared interval need
     // not cover either complete curve, so keep the subdivision results.
-    const ON_NurbsCurve *first = ON_NurbsCurve::Cast(curveA);
-    const ON_NurbsCurve *second = ON_NurbsCurve::Cast(curveB);
     ON_X_EVENT common;
     const bool shared = first && second && first->Degree() > 1 &&
 	first->Degree() == second->Degree() &&
