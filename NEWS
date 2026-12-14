@@ -66,7 +66,6 @@ dependencies also receive substantial updates.
 * fixed writes to fileless geometry databases - Cliff Yapp
 * fixed nastran-g handling of large property IDs - Rupesh, Cliff Yapp
 * fixed dxf-g invalid polyface idx crash - Meghna45-code, Cliff Yapp
-* fixed TclCAD framebuffer listing and deletion - Cliff Yapp
 * fixed mged Build Pattern progress updates - Cliff Yapp
 * fixed mged search -exec reentry and Ctrl-C crashes - Cliff Yapp
 * fixed mged asynchronous commands and clone progress - Cliff Yapp
