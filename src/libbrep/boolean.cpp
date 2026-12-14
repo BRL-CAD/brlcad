@@ -22765,6 +22765,15 @@ face_brep_location(const TrimmedFace *tface, const ON_Brep *brep,
     bool probe_strip;
     int location = trimmed_face_point_brep_location(test_pt2d, tface,
 	brep, surf_tree, brep_bbox, &probe_strip);
+    // An interior sample near a hole may also lie within the numerical
+    // band of the cut. Verify apparent coincidence away from the hole.
+    if (location == ON_BREP_SURFACE && !tface->m_innerloop.empty() &&
+	boolean_classification_tolerance < INTERSECTION_TOL && bface->IsPlanar()) {
+	const int side = fallback_trimmed_face_brep_location(tface, brep,
+	    surf_tree, brep_bbox, polycurve.BoundingBox(), classification_parameter);
+	if (side == INSIDE_BREP || side == OUTSIDE_BREP)
+	    return side;
+    }
     if (location == ON_BREP_SURFACE && probe_strip) {
 	location = classify_between_trims(tface, brep, surf_tree, brep_bbox, test_pt2d);
     }
@@ -25961,6 +25970,121 @@ report_boolean_manifold_shadow(
 }
 
 
+// Nearly parallel caps can cross inside their overlap. Solving the
+// plane equations directly magnifies roundoff by the reciprocal sine
+// of the angle. Instead use the endpoints already found by intersecting
+// the larger cap with the wall of the smaller one.
+static bool
+split_crossing_caps(const CoplanarFacePair &pair,
+    const ON_SimpleArray<TrimmedFace *> &faces,
+    ON_ClassArray<SharedSSICurve> &sections)
+{
+    const TrimmedFace *caps[2] = {
+	faces[pair.m_face_index[0]], faces[pair.m_face_index[1]]
+    };
+    if (!coplanar_faces_have_expected_orientation(*caps[0], *caps[1], false))
+	return false;
+
+    const ON_PlaneSurface *flat[2];
+    ON_Arc circle[2];
+    for (int i = 0; i < 2; ++i) {
+	const ON_BrepFace &face = *caps[i]->m_face;
+	flat[i] = ON_PlaneSurface::Cast(face.SurfaceOf());
+	BooleanCircularCap disk;
+	if (!flat[i] || face.LoopCount() != 1 ||
+	    !boolean_circular_cap(face, disk, INTERSECTION_TOL))
+	    return false;
+	circle[i] = disk.circles[0];
+    }
+    // The circle fits establish clearance only. Neither fit supplies
+    // vertices or replaces the true trim of either cap.
+    const int inner = circle[0].Radius() < circle[1].Radius() ? 0 : 1;
+    const int outer = 1 - inner;
+    const double clearance = circle[outer].Radius() - circle[inner].Radius() -
+	circle[0].Center().DistanceTo(circle[1].Center());
+    const double roundoff = boolean_coordinate_roundoff_tolerance(flat[outer]->BoundingBox());
+    if (!(clearance > 2.0 * INTERSECTION_TOL) || !(roundoff > 0.0))
+	return false;
+
+    // Require a real change of side, even if both supporting
+    // surfaces fit in the ordinary intersection band.
+    const ON_BrepEdge *rim = caps[inner]->m_face->OuterLoop()->Trim(0)->Edge();
+    const ON_Interval domain = rim->Domain();
+    bool above = false, below = false;
+    for (double fraction : {0.0, 0.25, 0.5, 0.75}) {
+	const ON_3dPoint p = rim->PointAt(domain.ParameterAt(fraction));
+	const double distance = flat[outer]->m_plane.DistanceTo(p);
+	above |= distance > roundoff;
+	below |= distance < -roundoff;
+    }
+    if (!above || !below)
+	return false;
+
+    const ON_BrepFace *wall = rim->Trim(0)->Face();
+    if (wall == caps[inner]->m_face)
+	wall = rim->Trim(1)->Face();
+    if (!wall || wall == caps[inner]->m_face)
+	return false;
+
+    // The wall section can straddle its parameter seam. Cancel the
+    // two copies of that endpoint in model space.
+    struct End {
+	ON_3dPoint point;
+	ON_2dPoint uv;
+    };
+    std::vector<End> ends;
+    const int max_spans = 2; // A single arc may be cut once by the seam.
+    int spans = 0;
+    for (int i = 0; i < sections.Count(); ++i) {
+	const SharedSSICurve &section = sections[i];
+	if (section.m_face_index[inner] == pair.m_face_index[inner])
+	    return false;
+	if (section.m_face_index[outer] != pair.m_face_index[outer])
+	    continue;
+	if (faces[section.m_face_index[inner]]->m_face != wall || ++spans > max_spans)
+	    return false;
+	const ON_Curve &curve = *section.m_parameter_curve[outer];
+	for (const ON_3dPoint &uv : {curve.PointAtStart(), curve.PointAtEnd()}) {
+	    const ON_3dPoint p = flat[outer]->PointAt(uv.x, uv.y);
+	    auto match = std::find_if(ends.begin(), ends.end(), [&](const End &e) {
+		return p.DistanceTo(e.point) <= roundoff;
+	    });
+	    if (match == ends.end())
+		ends.push_back({p, ON_2dPoint(uv)});
+	    else
+		ends.erase(match);
+	}
+    }
+    const double minimum_diameter = 2.0 * (circle[inner].Radius() - INTERSECTION_TOL);
+    if (ends.size() != 2 || ends[0].point.DistanceTo(ends[1].point) < minimum_diameter)
+	return false;
+
+    // Both lifted line segments must agree to coordinate precision,
+    // and their ends must lie on the original inner rim.
+    ON_Xform map;
+    if (!planar_surface_parameter_transform(flat[outer], flat[inner], map))
+	return false;
+    ON_2dPoint uv[2];
+    for (int i = 0; i < 2; ++i) {
+	uv[i] = map * ends[i].uv;
+	double t;
+	if (flat[inner]->PointAt(uv[i].x, uv[i].y).DistanceTo(ends[i].point) > roundoff ||
+	    !point_3d_to_curve_parameter_with_tolerance(ends[i].point, rim, roundoff, t, false))
+	    return false;
+    }
+
+    SharedSSICurve &chord = sections.AppendNew();
+    chord.m_face_index[0] = pair.m_face_index[0];
+    chord.m_face_index[1] = pair.m_face_index[1];
+    chord.m_curve = new ON_LineCurve(ends[0].point, ends[1].point);
+    chord.m_parameter_curve[outer] = new ON_LineCurve(ends[0].uv, ends[1].uv);
+    chord.m_parameter_curve[inner] = new ON_LineCurve(uv[0], uv[1]);
+    // The original classification band encloses both exposed wedges.
+    boolean_classification_tolerance = std::min(boolean_classification_tolerance, roundoff);
+    return true;
+}
+
+
 static void
 get_evaluated_faces(
     ON_ClassArray<ON_SimpleArray<TrimmedFace *> > &trimmed_faces,
@@ -26014,6 +26138,12 @@ get_evaluated_faces(
     }
 
     remove_shared_face_boundary_ssi_curves(shared_curves, original_faces);
+    if (operation == BOOLEAN_UNION) {
+	for (int i = coplanar_pairs.Count() - 1; i >= 0; --i) {
+	    if (split_crossing_caps(coplanar_pairs[i], original_faces, shared_curves))
+		coplanar_pairs.Remove(i);
+	}
+    }
     std::vector<ON_ClassArray<SSICurve> > curves_array(original_faces.Count());
     for (int index = 0; index < shared_curves.Count(); ++index) {
 	const SharedSSICurve &cut = shared_curves[index];

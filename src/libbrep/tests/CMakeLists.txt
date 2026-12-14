@@ -178,6 +178,25 @@ add_brep_boolean_success_case(
   --ray-tolerance 0.000005
 )
 
+# The tilted cylinder crosses the larger cap at a knot and at
+# the periodic seam. A closed section loses one exposed half-disk.
+add_brep_boolean_fixture(brep_boolean_crossing_caps)
+foreach(order large small)
+  add_brep_boolean_success_case(
+    brep_boolean_crossing_caps_${order} brep_boolean_crossing_caps ${order}.r
+    --require-faces 6 --require-trim-closure --require-material-match
+    --ray-tolerance 0.000001
+  )
+endforeach()
+add_brep_boolean_success_case(
+  brep_boolean_crossing_caps_flat brep_boolean_crossing_caps flat.r
+  --require-faces 5 --require-trim-closure --require-material-match --ray-tolerance 0.000001
+)
+add_brep_boolean_success_case(
+  brep_boolean_crossing_caps_gap brep_boolean_crossing_caps gap.r
+  --require-faces 6 --require-trim-closure --require-material-match --ray-tolerance 0.000001
+)
+
 # Both bores miss the rim. Depending on the clearance, the spurious
 # overlap left either naked edges or an unpaired closed section.
 add_brep_boolean_fixture(brep_boolean_bore_clearance)
@@ -834,6 +853,14 @@ add_exact_corpus_test(havoc r.rot238 annular_turn 23 65536 --ray-tolerance 0.000
 # The section runs within 0.000025 mm of an edge on one operand.
 # The adjoining faces have no common corner to guide refinement.
 add_exact_corpus_test(havoc r.rot338 narrow_planar_strip 24 65536 --ray-tolerance 0.000005 --require-trim-closure)
+
+# The shared circular section is open on the wall. The corresponding
+# plane-plane cut has to close the exposed half of each cap.
+foreach(component IN ITEMS r.rot148 r.rot448)
+  add_exact_corpus_test(havoc ${component} crossing_caps 21 16384 --ray-tolerance 0.000005 --require-trim-closure)
+endforeach()
+add_exact_corpus_test(havoc r.rot248 crossing_caps 24 16384 --ray-tolerance 0.000005 --require-trim-closure)
+add_exact_corpus_test(havoc r.rot348 crossing_caps 22 16384 --ray-tolerance 0.000005 --require-trim-closure)
 
 # Join the common wall only once before boring the two end sleeves.
 # The second connector extends beyond a cap away from the bore.
@@ -1603,6 +1630,7 @@ cmakefiles(
   brep_boolean_annular_joins.asc
   brep_boolean_sphere_seam.asc
   brep_boolean_bore_clearance.asc
+  brep_boolean_crossing_caps.asc
   brep_boolean_hole_cycle.asc
   brep_boolean_torus_rim.asc
   brep_boolean_clipped_section.asc
