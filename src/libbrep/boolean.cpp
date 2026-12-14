@@ -11428,23 +11428,10 @@ public:
 	    metric_tolerance = boolean_arc_tolerance;
 	}
 
-	double extent = 0.0;
-	if (metric_curve->IsLinear(metric_tolerance)) {
-	    extent = metric_curve->PointAtStart().DistanceTo(
-		metric_curve->PointAtEnd());
-	} else {
-	    double min[3] = {0.0, 0.0, 0.0};
-	    double max[3] = {0.0, 0.0, 0.0};
-
-	    if (!metric_curve->GetBBox(min, max, true)) {
-		return Extent::Keep;
-	    }
-	    extent = DIST_PNT_PNT(min, max);
-	}
+	if (!boolean_short_segment(*metric_curve, metric_tolerance))
+	    return Extent::Keep;
 	// A pole is one model vertex but a whole parameter boundary.
 	// Its trim must close the loop between distinct meridians.
-	if (!(extent < metric_tolerance))
-	    return Extent::Keep;
 	if (tolerance.surface && segment_curve->PointAtStart().DistanceTo(
 		segment_curve->PointAtEnd()) > tolerance.point &&
 	    singular_boundary(*tolerance.surface, *segment_curve))
@@ -17736,7 +17723,7 @@ split_face_into_loops(
 		    end.DistanceTo(next_start));
 	    }
 	}
-	close_small_gaps(newloop, split_tolerance.point);
+	close_small_gaps(newloop, split_tolerance.point, split_tolerance.surface);
 
 	// Replace the outer-loop path with the same SSI pieces in the opposite
 	// direction.  Keeping each piece distinct preserves shared topology for
@@ -17785,7 +17772,7 @@ split_face_into_loops(
 
     if (!out.empty()) {
 	// The remaining part after splitting some parts out.
-	close_small_gaps(outerloop_segs, split_tolerance.point);
+	close_small_gaps(outerloop_segs, split_tolerance.point, split_tolerance.surface);
 	if (is_loop_valid(outerloop_segs, ON_ZERO_TOLERANCE)) {
 	    ON_SimpleArray<ON_Curve *> loop;
 	    loop.Append(outerloop_segs.Count(), outerloop_segs.Array());

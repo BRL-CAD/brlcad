@@ -308,6 +308,28 @@ check_supporting_endpoint()
 // A short corner and a nearly complete loop can both have
 // endpoints closer together than the model tolerance.
 static int
+check_translated_segment()
+{
+    // A full circle has coincident endpoints at either scale. Only
+    // the smaller circle fits inside the tolerance in every direction.
+    const double small_radius = INTERSECTION_TOL / 4.0;
+    const ON_3dVector offset(LOOP_LENGTH, -LOOP_LENGTH, LOOP_LENGTH);
+    for (double radius : {small_radius, LOOP_LENGTH}) {
+	ON_NurbsCurve curve;
+	const bool small = radius < INTERSECTION_TOL;
+	if (!ON_Circle(ON_3dPoint::Origin, radius).GetNurbForm(curve) ||
+	    boolean_short_segment(curve, INTERSECTION_TOL) != small ||
+	    !curve.Translate(offset) ||
+	    boolean_short_segment(curve, INTERSECTION_TOL) != small) {
+	    bu_log("Incorrect extent for a circular segment of radius %g\n", radius);
+	    return 1;
+	}
+    }
+    return 0;
+}
+
+
+static int
 check_point_contact()
 {
     const ON_Circle circle(ON_3dPoint::Origin, LOOP_LENGTH);
@@ -544,6 +566,7 @@ main(int, char *argv[])
 	check_rectangle_is_retained() +
 	check_single_circle_is_retained() +
 	check_circle_parity() +
+	check_translated_segment() +
 	check_tangent_knot() + check_supporting_endpoint() + check_point_contact() +
 	check_single_collinear_retrace() +
 	check_thin_rectangle_is_retained() +
