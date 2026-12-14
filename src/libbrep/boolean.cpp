@@ -6398,17 +6398,20 @@ get_subcurves_inside_faces(
 		subcurve_on1 = event->m_curveA->DuplicateCurve();
 		subcurve_on2 = event->m_curveB->DuplicateCurve();
 	    } else {
+		// The common interval is already clipped on both faces.
+		// A discarded end of a line may be unrepresentable in UV
+		// even when the retained section has substantial length.
 		subcurve_3d = preserve_full_synchronized_event ?
 		    event->m_curve3d->DuplicateCurve() :
-		    sub_curve(event->m_curve3d, common_interval.Min(),
+		    boolean_section_interval(event->m_curve3d, common_interval.Min(),
 			common_interval.Max());
 		subcurve_on1 = preserve_first_synchronized_curve ?
 		    event->m_curveA->DuplicateCurve() :
-		    sub_curve(event->m_curveA, interval_on1.Min(),
+		    boolean_section_interval(event->m_curveA, interval_on1.Min(),
 			interval_on1.Max());
 		subcurve_on2 = preserve_second_synchronized_curve ?
 		    event->m_curveB->DuplicateCurve() :
-		    sub_curve(event->m_curveB, interval_on2.Min(),
+		    boolean_section_interval(event->m_curveB, interval_on2.Min(),
 			interval_on2.Max());
 	    }
 	} catch (InvalidInterval &e) {
