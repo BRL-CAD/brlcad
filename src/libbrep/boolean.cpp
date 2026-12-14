@@ -32991,6 +32991,11 @@ boolean_degenerate_pair_has_surface_lift_witness(
 
 
 static bool
+preserves_source_edge(const ON_Brep &result, const ON_Brep &first,
+    const ON_Brep &second, BooleanDegenerateSourceEdgePair &pair);
+
+
+static bool
 boolean_degenerate_source_edge_pair_candidate(
     const ON_Brep *brep,
     int first_edge_index,
@@ -33125,9 +33130,18 @@ boolean_degenerate_source_edge_pair_candidate(
 	return true;
     }
 
-    /* Require unique source provenance.  Exactly one output face must be an
-     * original boundary face adjacent to the source edge, and both candidate
-     * edges must cover the same interval of that source edge. */
+    // Both lifts can come from the two unchanged trims of one input
+    // edge. Its original incidence and accuracy are stronger evidence
+    // than projecting a short fragment at the model repair tolerance.
+    candidate.m_canonical_edge_index = first_edge_index;
+    candidate.m_duplicate_edge_index = second_edge_index;
+    candidate.m_reversed = edge_orientation_reversed;
+    candidate.m_tolerance = curve_tolerance;
+    if (preserves_source_edge(*brep, *brep1, *brep2, candidate))
+	return true;
+
+    // For a partial interval require one original boundary use and
+    // a unique source edge covered by both projections.
     const int first_source_face = first_face.m_face_user.i -
 	FACE_SOURCE_TAG_OFFSET;
     const int second_source_face = second_face.m_face_user.i -

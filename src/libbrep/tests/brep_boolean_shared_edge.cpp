@@ -133,6 +133,41 @@ check_shared_edge_contact(const char *case_name, double second_minimum_x)
 
 
 static int
+check_unchanged_short_edges()
+{
+    // A notch on one side of a thin sheet leaves the other side's
+    // trims unchanged. The two lifts of each short edge agree within
+    // its input tolerance but differ by more than 1% of its length.
+    const double thickness = 0.001;
+    const double offset = 0.00006;
+    const double edge_tolerance = 0.00007;
+    std::unique_ptr<ON_Brep> sheet(make_box(0.0, 0.0, 0.0, 20.0, 20.0, thickness));
+    std::unique_ptr<ON_Brep> cutter(make_box(15.0, 8.0, -1.0, 21.0, 15.0, 1.0));
+    if (!sheet || !cutter)
+	return 1;
+    ON_BrepFace &side = sheet->m_F[3]; // x = 0
+    if (!sheet->m_S[side.m_si]->Translate(ON_3dVector(0.0, 0.0, offset)))
+	return 1;
+    sheet->DestroyRuntimeCache();
+    ON_BrepLoop *loop = side.OuterLoop();
+    for (int i = 0; i < loop->TrimCount(); ++i)
+	loop->Trim(i)->Edge()->m_tolerance = edge_tolerance;
+    if (!sheet->IsValid() || !sheet->IsSolid())
+	return 1;
+
+    ON_Brep result;
+    if (ON_Boolean(&result, sheet.get(), cutter.get(), BOOLEAN_DIFF) != BREP_BOOLEAN_SUCCESS ||
+	!result.IsValid() || !result.IsSolid() || !result.IsValidTolerancesAndFlags() ||
+	result.m_F.Count() != 10)
+    {
+	bu_log("Lost an unchanged short edge while cutting a notch.\n");
+	return 1;
+    }
+    return 0;
+}
+
+
+static int
 check_skewed_shared_edge_contact()
 {
     const ON_3dPoint first_inside(1.0, 3.0, 3.3);
@@ -571,6 +606,7 @@ main(int, char *argv[])
     int failures = check_shared_edge_contact("partially shared edge",
 	PARTIAL_SECOND_MINIMUM);
     failures += check_shared_edge_contact("fully shared edge", FIRST_MINIMUM);
+    failures += check_unchanged_short_edges();
     failures += check_skewed_shared_edge_contact();
     failures += check_partitioned_coplanar_contact();
     failures += check_short_line_remainder();
