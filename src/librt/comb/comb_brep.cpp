@@ -2232,11 +2232,21 @@ evaluate_intersection_tree(
 	if (processed[operand_index]) {
 	    continue;
 	}
+	// A clipped result already lies inside each earlier operand.
+	// Intersecting it with the same operand again makes the solver
+	// retrace its own trims. Keep the original indices for diagnostics
+	// and retain every occurrence when a retry can perturb it.
+	const IntersectionOperand &operand = operands[operand_index];
+	if (!regularization && std::any_of(operands.begin(), operands.begin() + operand_index,
+		[&operand](const IntersectionOperand &earlier) {
+		    return trees_identical(earlier.subtree, operand.subtree);
+		}))
+	    continue;
+
 	ON_Brep *candidate_owner = ON_Brep::New();
 	ON_Brep *candidate = candidate_owner;
-	int status = conv_tree(&candidate, operands[operand_index].subtree, dbip,
-	    tol, regularization, bound, accumulator,
-	    operands[operand_index].path, model_expansion, state);
+	int status = conv_tree(&candidate, operand.subtree, dbip,
+	    tol, regularization, bound, accumulator, operand.path, model_expansion, state);
 	if (status < BREP_BOOLEAN_SUCCESS) {
 	    delete_tree_conversion(candidate, candidate_owner);
 	    delete_tree_conversion(accumulator, accumulator_owner);
