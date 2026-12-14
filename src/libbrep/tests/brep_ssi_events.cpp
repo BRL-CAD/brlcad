@@ -1648,6 +1648,66 @@ check_finite_cylinder_torus()
 }
 
 
+// A plane through the top of the tube touches a single circle.
+// Moving it inward by less than the modeling tolerance produces two
+// distinct circles, even on a patch left by an earlier Boolean.
+static int
+check_torus_latitudes(bool clipped)
+{
+    const double major = 134.0, minor = 8.0;
+    const ON_Plane frame(ON_3dPoint::Origin, ON_3dVector::ZAxis);
+    std::unique_ptr<ON_RevSurface> torus(ON_Torus(frame, major, minor).RevSurfaceForm());
+    if (!torus)
+	return 1;
+    const ON_Interval rotation = torus->Domain(0);
+    if (clipped && (!torus->Trim(0, ON_Interval(rotation.Min(), rotation.Mid())) ||
+	    !torus->Transpose()))
+	return 1;
+
+    const double extent = major + minor;
+    for (bool tangent : {true, false}) {
+	const double height = tangent ? minor : minor - 0.1 * SSI_INTERSECTION_TOLERANCE;
+	const double span = std::sqrt((minor - height) * (minor + height));
+	const ON_Plane plane(ON_3dPoint(0.0, 0.0, height), frame.zaxis);
+	ON_PlaneSurface cap(plane);
+	for (int dir = 0; dir < 2; ++dir)
+	    if (!cap.SetExtents(dir, ON_Interval(-extent, extent), true))
+		return 1;
+
+	const ON_Surface *surfaces[] = {&cap, torus.get()};
+	const int expected = tangent ? 1 : 2;
+	const auto type = tangent ? ON_SSX_EVENT::ssx_tangent : ON_SSX_EVENT::ssx_transverse;
+	for (int order = 0; order < 2; ++order) {
+	    const ON_Surface *a = surfaces[order], *b = surfaces[1 - order];
+	    ON_ClassArray<ON_SSX_EVENT> events;
+	    brlcad::SetIntersectionWorkBudget(brlcad::CreateIntersectionWorkBudget(1));
+	    const int count = ON_Intersect(a, b, events, SSI_INTERSECTION_TOLERANCE,
+		SSI_OVERLAP_TOLERANCE, SSI_FITTING_TOLERANCE);
+	    brlcad::ClearIntersectionWorkBudget();
+	    if (count != expected || events.Count() != expected)
+		return 1;
+	    double sum = 0.0;
+	    for (int i = 0; i < count; ++i) {
+		const ON_SSX_EVENT &event = events[i];
+		const ON_ArcCurve *arc = ON_ArcCurve::Cast(event.m_curve3d);
+		if (event.m_type != type || !arc || arc->IsClosed() == clipped ||
+		    !ON_ArcCurve::Cast(order ? event.m_curveB : event.m_curveA) ||
+		    !ON_LineCurve::Cast(order ? event.m_curveA : event.m_curveB) ||
+		    !coherent_ssi_event(event, a, b, ON_ZERO_TOLERANCE))
+		    return 1;
+		const double offset = arc->m_arc.Radius() - major;
+		if (std::fabs(std::fabs(offset) - span) > ON_ZERO_TOLERANCE)
+		    return 1;
+		sum += offset;
+	    }
+	    if (std::fabs(sum) > ON_ZERO_TOLERANCE)
+		return 1;
+	}
+    }
+    return 0;
+}
+
+
 // Equal meridian circles separated axially by twice half_gap meet at
 // z = 0 and at radii major +/- sqrt(minor^2 - half_gap^2).
 static int
@@ -2263,6 +2323,7 @@ main(int, char *argv[])
 	check_planar_revolution_events() +
 	check_planar_elliptical_revolution_events() +
 	check_nested_tori() + check_torus_sections() + check_finite_cylinder_torus() +
+	check_torus_latitudes(false) + check_torus_latitudes(true) +
 	check_coaxial_tori(false) + check_coaxial_tori(true) +
 	check_offset_torus() + check_centered_sphere_torus() +
 	// The first strip covers the upper tube.  Moving close to the
