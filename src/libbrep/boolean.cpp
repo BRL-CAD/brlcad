@@ -32743,6 +32743,21 @@ struct BooleanDegenerateSourceEdgePair {
 };
 
 
+// Return the section side used by the first edge only when the other
+// edge comes from the opposite source face of the same intersection.
+static int
+shared_ssi_first_side(const ON_Brep &brep, int first, int second,
+    const SharedSSICurve &section)
+{
+    for (int side = 0; side < 2; ++side) {
+	if (is_shared_ssi_edge_candidate(&brep, first, section.m_face_index[side]) &&
+	    is_shared_ssi_edge_candidate(&brep, second, section.m_face_index[1 - side]))
+	    return side;
+    }
+    return -1;
+}
+
+
 /* A tolerance-scale connector can replace one side of a very short SSI.  It
  * has no source-edge trim provenance, but the other side still retains the
  * complete original SSI curve.  Accept that relationship only when exactly
@@ -32777,17 +32792,7 @@ boolean_degenerate_pair_has_unique_ssi_witness(
 	    continue;
 	}
 
-	const bool first_on_first = is_shared_ssi_edge_candidate(brep,
-	    first_edge_index, shared_curve.m_face_index[0]);
-	const bool first_on_second = is_shared_ssi_edge_candidate(brep,
-	    first_edge_index, shared_curve.m_face_index[1]);
-	const bool second_on_first = is_shared_ssi_edge_candidate(brep,
-	    second_edge_index, shared_curve.m_face_index[0]);
-	const bool second_on_second = is_shared_ssi_edge_candidate(brep,
-	    second_edge_index, shared_curve.m_face_index[1]);
-	if (!((first_on_first && second_on_second) ||
-		(first_on_second && second_on_first)))
-	{
+	if (shared_ssi_first_side(*brep, first_edge_index, second_edge_index, shared_curve) < 0) {
 	    continue;
 	}
 
@@ -32982,24 +32987,9 @@ boolean_degenerate_pair_has_surface_lift_witness(
 	    continue;
 	}
 
-	int first_side = -1;
-	int second_side = -1;
-	if (is_shared_ssi_edge_candidate(brep, first_edge_index,
-		shared_curve.m_face_index[0]) &&
-	    is_shared_ssi_edge_candidate(brep, second_edge_index,
-		shared_curve.m_face_index[1]))
-	{
-	    first_side = 0;
-	    second_side = 1;
-	} else if (is_shared_ssi_edge_candidate(brep, first_edge_index,
-		shared_curve.m_face_index[1]) &&
-	    is_shared_ssi_edge_candidate(brep, second_edge_index,
-		shared_curve.m_face_index[0]))
-	{
-	    first_side = 1;
-	    second_side = 0;
-	}
-	if (first_side < 0 || second_side < 0) {
+	const int first_side = shared_ssi_first_side(*brep, first_edge_index,
+	    second_edge_index, shared_curve);
+	if (first_side < 0) {
 	    continue;
 	}
 
@@ -33042,6 +33032,67 @@ boolean_degenerate_pair_has_surface_lift_witness(
 static bool
 preserves_source_edge(const ON_Brep &result, const ON_Brep &first,
     const ON_Brep &second, BooleanDegenerateSourceEdgePair &pair);
+
+
+// When a connector is shorter than the model resolution, comparing
+// endpoint distances can prefer the wrong direction. The two distinct
+// shared vertices and opposing trim senses already determine traversal.
+// Keep only the unique recorded intersection of these faces, with both
+// full edges and the surface patches under both trims in one small box.
+static bool
+bounded_ssi_connector(const ON_Brep &brep, const ON_BrepEdge &first,
+    const ON_BrepEdge &second, const ON_ClassArray<SharedSSICurve> &sections,
+    double limit, BooleanDegenerateSourceEdgePair &candidate)
+{
+    ON_BoundingBox box = first.BoundingBox();
+    box.Union(second.BoundingBox());
+    if (!(box.Diagonal().Length() <= limit) || boolean_active_naked_edge_count(&brep) != 2)
+	return false;
+
+    for (const ON_BrepEdge *edge : {&first, &second}) {
+	const ON_BrepTrim &trim = brep.m_T[edge->m_ti[0]];
+	const ON_BoundingBox uv = trim.BoundingBox();
+	ON_BoundingBox patch;
+	if (!uv.IsValid() || !trim.SurfaceOf() ||
+	    !surface_GetBoundingBox(trim.SurfaceOf(),
+		ON_Interval(uv.m_min.x, uv.m_max.x),
+		ON_Interval(uv.m_min.y, uv.m_max.y), patch, false) ||
+	    !patch.IsValid())
+	    return false;
+	box.Union(patch);
+    }
+    const double diameter = box.Diagonal().Length();
+    const double roundoff = boolean_coordinate_roundoff_tolerance(box);
+    if (!(diameter <= limit && diameter > roundoff))
+	return false;
+
+    const ON_BrepEdge *keep = NULL;
+    for (int i = 0; i < sections.Count(); ++i) {
+	const auto &section = sections[i];
+	if (!section.m_curve || section.m_curve->IsClosed() ||
+	    shared_ssi_first_side(brep, first.m_edge_index, second.m_edge_index, section) < 0)
+	    continue;
+	const bool matches_first = brep_curves_coincident(first, *section.m_curve, roundoff);
+	const bool matches_second = brep_curves_coincident(second, *section.m_curve, roundoff);
+	if (!matches_first && !matches_second)
+	    continue;
+	if (keep || (matches_first && matches_second))
+	    return false;
+	keep = matches_first ? &first : &second;
+    }
+    if (!keep || keep->PointAtStart().DistanceTo(keep->PointAtEnd()) <= roundoff)
+	return false;
+    for (int end = 0; end < 2; ++end) {
+	const ON_3dPoint vertex = brep.m_V[keep->m_vi[end]].Point();
+	if (!(vertex.DistanceTo(keep->PointAt(keep->Domain()[end])) <= roundoff))
+	    return false;
+    }
+    candidate.m_canonical_edge_index = keep->m_edge_index;
+    candidate.m_duplicate_edge_index = keep == &first ? second.m_edge_index : first.m_edge_index;
+    candidate.m_reversed = first.m_vi[0] == second.m_vi[1];
+    candidate.m_tolerance = diameter;
+    return true;
+}
 
 
 static bool
@@ -33168,6 +33219,9 @@ boolean_degenerate_source_edge_pair_candidate(
 		first_edge_index, second_edge_index, shared_curves, tolerance,
 		edge_orientation_reversed, true, ssi_edge_index))
 	{
+	    if (bounded_ssi_connector(*brep, first_edge, second_edge, shared_curves,
+		    std::min(tolerance, BOOLEAN_SSI_COMPLETION_TOLERANCE), candidate))
+		return true;
 	    return rejected("curve loci disagree and no unique surface-lift SSI witness exists");
 	}
 	candidate.m_canonical_edge_index = ssi_edge_index;
