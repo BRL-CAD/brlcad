@@ -13,6 +13,7 @@
 #include <algorithm>
 #include <cmath>
 #include <iterator>
+#include <limits>
 #include <map>
 #include <vector>
 
@@ -40,6 +41,82 @@ boolean_maximum_trim_gap(const ON_Brep &solid)
     }
     return worst;
 }
+
+
+// The same immutable trim is queried at every edge sample. A previous
+// closest point gives an upper bound even when the next sample crosses a
+// seam or jumps to a different branch. Keep the exact segment projection.
+class BooleanTrimPolyline {
+    const ON_Polyline &m_points;
+    ON_RTree m_tree;
+    ON_SimpleArray<int> m_segments;
+    ON_3dPoint m_hint = ON_3dPoint::UnsetPoint;
+    double m_scale = 1.0;
+
+public:
+    explicit BooleanTrimPolyline(const ON_Polyline &points) : m_points(points)
+    {
+	if (points.Count() < 2 || !points[0].IsValid())
+	    return;
+	m_scale = std::max(m_scale, points[0].MaximumCoordinate());
+	for (int i = 1; i < points.Count(); ++i) {
+	    if (!points[i].IsValid() ||
+		!std::isfinite((points[i] - points[i - 1]).LengthSquared()))
+		return;
+	    m_scale = std::max(m_scale, points[i].MaximumCoordinate());
+	    // A tree with a single leaf node cannot prune any subtrees.
+	    if (points.Count() - 1 <= ON_RTree_MAX_NODE_COUNT) {
+		m_segments.Append(i);
+		continue;
+	    }
+	    ON_BoundingBox box(points[i - 1], points[i - 1]);
+	    box.Set(points[i], true);
+	    if (!m_tree.Insert(box.m_min, box.m_max, i))
+		return;
+	}
+	m_hint = points[0];
+    }
+
+    bool ClosestPoint(const ON_3dPoint &point, ON_3dPoint &closest)
+    {
+	if (!m_hint.IsValid() || !point.IsValid())
+	    return false;
+	if (m_points.Count() - 1 > ON_RTree_MAX_NODE_COUNT) {
+	    // Expand only the search box for roundoff. Preserve the first
+	    // segment in trim order when several points tie for closest.
+	    const double pad = ON_SQRT_EPSILON * std::max(m_scale, point.MaximumCoordinate());
+	    const double radius = point.DistanceTo(m_hint) + pad;
+	    const ON_3dVector half(radius, radius, radius);
+	    m_segments.SetCount(0);
+	    if (!std::isfinite(radius) ||
+		!m_tree.Search(point - half, point + half, m_segments) || !m_segments.Count())
+		return false;
+	    std::sort(m_segments.Array(), m_segments.Array() + m_segments.Count());
+	}
+
+	double best = std::numeric_limits<double>::max();
+	closest = ON_3dPoint::UnsetPoint;
+	for (int j = 0; j < m_segments.Count(); ++j) {
+	    const int i = m_segments[j];
+	    const ON_3dPoint &start = m_points[i - 1];
+	    const ON_3dVector segment = m_points[i] - start;
+	    const double length_squared = segment * segment;
+	    const double fraction = length_squared > 0.0 ?
+		std::clamp(((point - start) * segment) / length_squared, 0.0, 1.0) : 0.0;
+	    const ON_3dPoint candidate = start + fraction * segment;
+	    const ON_3dVector separation = point - candidate;
+	    const double distance_squared = separation * separation;
+	    if (!candidate.IsValid() || !std::isfinite(distance_squared))
+		return false;
+	    if (distance_squared < best) {
+		best = distance_squared;
+		closest = candidate;
+	    }
+	}
+	m_hint = closest;
+	return closest.IsValid();
+    }
+};
 
 
 // Refine a transverse edge/surface crossing locally. Two endpoints near

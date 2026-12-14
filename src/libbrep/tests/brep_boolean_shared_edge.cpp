@@ -302,6 +302,37 @@ check_section_crossings()
 
 
 static int
+check_trim_projection()
+{
+    // Force more than one tree node, then jump between the two parallel
+    // sides. A tie must resolve to the first side even after a query on
+    // the return leg.
+    const int length = ON_RTree_MAX_NODE_COUNT + 1;
+    ON_Polyline points;
+    for (int x = 0; x <= length; ++x)
+	points.Append(ON_3dPoint(x, 0.0, 0.0));
+    for (int x = length; x >= 0; --x)
+	points.Append(ON_3dPoint(x, 2.0, 0.0));
+    BooleanTrimPolyline search(points);
+    for (double x : {0.5, double(length), -1.0, length + 1.0}) {
+	for (double y : {0.25, 1.75, 1.0, 2.0, 0.0}) {
+	    const ON_3dPoint target(x, y, 0.0);
+	    ON_3dPoint hit;
+	    if (!search.ClosestPoint(target, hit) ||
+		!NEAR_EQUAL(target.DistanceTo(hit),
+		    target.DistanceTo(points.ClosestPointTo(target)), ON_ZERO_TOLERANCE) ||
+		(EQUAL(y, 1.0) && x < length - 1 && !ZERO(hit.y)))
+	    {
+		bu_log("Incorrect trim projection at (%g, %g)\n", x, y);
+		return 1;
+	    }
+	}
+    }
+    return 0;
+}
+
+
+static int
 check_trim_overlap()
 {
     // An internal run of sub-tolerance segments is longer than the
@@ -403,6 +434,7 @@ main(int, char *argv[])
     failures += check_skewed_shared_edge_contact();
     failures += check_partitioned_coplanar_contact();
     failures += check_section_partition();
+    failures += check_trim_projection();
     failures += check_trim_overlap();
     failures += check_section_crossings();
     return failures;
