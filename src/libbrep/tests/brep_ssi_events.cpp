@@ -1515,6 +1515,20 @@ check_polar_sections()
 	if (!shell.Transpose())
 	    return 1;
     }
+
+    // A previous operation may leave only half the shell. The first
+    // plane then meets both open ends, the second a single meridian.
+    const ON_Interval u = shell.Domain(0);
+    if (!shell.Trim(0, ON_Interval(u.Min(), u.Mid())))
+	return 1;
+    for (int i : {0, 1}) {
+	ON_NurbsSurface plane;
+	ON_ClassArray<ON_SSX_EVENT> events;
+	if (!make_affine_planar_surface(plane, center - axes[i] - pole,
+		2.0 * axes[i], 2.0 * pole) ||
+	    !transverse_sections(&shell, &plane, i ? 1 : 2, false, events, 1))
+	    return 1;
+    }
     return 0;
 }
 

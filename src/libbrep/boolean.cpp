@@ -18771,6 +18771,13 @@ public:
 	    }
 	    return false;
 	}
+	// A singular trim has no edge. Combining vertex edge lists
+	// cannot redirect it when an adjacent shared cut takes the pole.
+	for (int ti = 0; ti < brep->m_T.Count(); ++ti) {
+	    ON_BrepTrim &trim = brep->m_T[ti];
+	    if (trim.m_type == ON_BrepTrim::singular && trim.m_vi[0] == remove_vertex)
+		trim.m_vi[0] = trim.m_vi[1] = keep_vertex;
+	}
 	for (size_t endpoint_index = 0;
 	     endpoint_index < m_endpoint_vertices.size(); ++endpoint_index)
 	{
@@ -19937,7 +19944,8 @@ add_elements(
 	    int i;
 	    ON_3dPoint vtx = c3d->PointAtStart();
 	    for (i = brep->m_V.Count() - 1; i >= 0; i--) {
-		if (brep->m_V[i].Point().DistanceTo(vtx) < ON_ZERO_TOLERANCE) {
+		if (brep->m_V[i].m_vertex_index == i &&
+		    brep->m_V[i].Point().DistanceTo(vtx) < ON_ZERO_TOLERANCE) {
 		    break;
 		}
 	    }
@@ -22955,6 +22963,7 @@ struct BooleanFaceClassification {
     std::set<int> m_discarded_faces;
     std::set<int> m_preserved_faces;
     std::set<int> m_nonpreservable_faces;
+    std::set<int> m_independent_cuts;
 };
 
 
@@ -23889,6 +23898,37 @@ get_face_intersection_curves(
 	    }
 	}
     }
+    // A planar union uses the original loops. It cannot account for
+    // cuts from a disconnected shell with no coplanar face in the
+    // union. Keep these cuts for ordinary piecewise classification.
+    if (operation != BOOLEAN_UNION || !coplanar_pairs.Count() ||
+	!have_brep1_components || !have_brep2_components ||
+	(brep1_component_faces.size() <= 1 && brep2_component_faces.size() <= 1))
+	return;
+
+    std::vector<int> shell(face_count1 + face_count2);
+    auto index_shells = [&](const std::vector<std::vector<int>> &components, int offset) {
+	for (const auto &faces : components)
+	    for (int face : faces)
+		shell[offset + face] = offset + faces.front();
+    };
+    index_shells(brep1_component_faces, 0);
+    index_shells(brep2_component_faces, face_count1);
+
+    std::map<int, std::set<int>> coplanar_shells;
+    for (int i = 0; i < coplanar_pairs.Count(); ++i) {
+	const int *pair = coplanar_pairs[i].m_face_index;
+	for (int side : {0, 1})
+	    coplanar_shells[pair[side]].insert(shell[pair[1 - side]]);
+    }
+    for (int i = 0; i < shared_curves.Count(); ++i) {
+	const int *pair = shared_curves[i].m_face_index;
+	for (int side : {0, 1}) {
+	    const auto peers = coplanar_shells.find(pair[side]);
+	    if (peers != coplanar_shells.end() && !peers->second.count(shell[pair[1 - side]]))
+		classification.m_independent_cuts.insert(pair[side]);
+	}
+    }
 }
 
 
@@ -24341,6 +24381,10 @@ parameter_curve_is_covered_by_boundary_curves(
     }
 
     std::sort(split_parameters.begin(), split_parameters.end());
+    // A rational section can span several existing edges. Prove
+    // coincidence with each whole edge even when their rational
+    // weights or parameter speeds differ after trimming.
+    const bool rational = cut && cut->IsRational();
     bool has_covered_interval = false;
     for (size_t parameter_index = 1;
 	 parameter_index < split_parameters.size(); ++parameter_index)
@@ -24360,7 +24404,7 @@ parameter_curve_is_covered_by_boundary_curves(
 	{
 	    if (certified_boundary_curve_covers_ssi_interval(*parameter_curve,
 		interval, *boundary_curves[curve_index], surface,
-		parameter_space_tolerance))
+		parameter_space_tolerance, rational))
 	    {
 		interval_is_covered = true;
 		break;
@@ -25150,6 +25194,7 @@ replace_partial_coplanar_union_faces(
     ON_ClassArray<ON_SimpleArray<TrimmedFace *> > &trimmed_faces,
     const ON_SimpleArray<TrimmedFace *> &original_faces,
     const ON_ClassArray<CoplanarFacePair> &coplanar_pairs,
+    const std::set<int> &independent_cuts,
     op_type operation)
 {
     if (operation != BOOLEAN_UNION) {
@@ -25167,20 +25212,12 @@ replace_partial_coplanar_union_faces(
 	    continue;
 	}
 
-	bool processed = false;
-	for (size_t face_offset = 0; face_offset < face_indices.size();
-	     ++face_offset)
-	{
-	    if (processed_faces.find(face_indices[face_offset]) !=
-		processed_faces.end())
-	    {
-		processed = true;
-		break;
-	    }
-	}
-	if (processed) {
+	const auto keep_splits = [&](int face) {
+	    return processed_faces.count(face) ||
+		(independent_cuts.count(face) && trimmed_faces[face].Count() > 1);
+	};
+	if (std::any_of(face_indices.begin(), face_indices.end(), keep_splits))
 	    continue;
-	}
 
 	replace_partial_coplanar_union_component(trimmed_faces, original_faces,
 	    face_indices);
@@ -26634,7 +26671,7 @@ get_evaluated_faces(
 	    shared_curves, coplanar_pairs, operation);
 
     replace_partial_coplanar_union_faces(trimmed_faces, original_faces,
-	coplanar_pairs, operation);
+	coplanar_pairs, classification.m_independent_cuts, operation);
     replace_partial_coplanar_difference_faces(trimmed_faces, original_faces,
 	coplanar_pairs, operation);
 

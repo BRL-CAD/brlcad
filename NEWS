@@ -13,6 +13,7 @@ changes made.  See document footer for additional details.
 --- 202X-XX-XX  Release 7.48.0                                     ---
 ----------------------------------------------------------------------
 
+* preserved independent cuts in coplanar B-Rep unions - Cliff Yapp
 * matched tangent ellipsoid and extrusion rims - Cliff Yapp
 * fixed planar B-Rep cuts through spline poles - Cliff Yapp
 * kept short B-Rep edges between distinct vertices - Cliff Yapp

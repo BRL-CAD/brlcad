@@ -7030,19 +7030,32 @@ parallel_extrusion_sections(const ON_Surface *a, const ON_Surface *b,
 }
 
 
-// A ruling intersects the plane when its endpoints are on opposite
-// sides.  The sign on either rail can change only at a plane crossing.
+static bool
+planar_knot_sections(const ON_Surface *flat, const ON_NurbsSurface &surface,
+    const ON_Plane &plane, const AffinePlanarSurface &mapping, bool plane_first,
+    ON_ClassArray<ON_SSX_EVENT> &events, double roundoff, double tolerance,
+    PlaneExtent extent);
+
+
 // Work on the supporting plane here.  The Boolean caller clips all
 // three curves to both trimmed faces, including holes and plane extent.
 static bool
-partial_ruled_sections(const ON_Surface *first,
-    const ON_Surface *second, ON_ClassArray<ON_SSX_EVENT> &events)
+supporting_plane_sections(const ON_Surface *first,
+    const ON_Surface *second, ON_ClassArray<ON_SSX_EVENT> &events,
+    double isect_tol)
 {
     const bool plane_first = first->Degree(0) == 1 && first->Degree(1) == 1;
     const ON_Surface *flat = plane_first ? first : second;
     const ON_NurbsSurface *strip = ON_NurbsSurface::Cast(plane_first ? second : first);
     if (!strip)
 	return false;
+    if (strip->Degree(0) > 1 && strip->Degree(1) > 1 &&
+	flat->Degree(0) == 1 && flat->Degree(1) == 1)
+	return append_planar_ruled_ssi_event_ordered(flat, strip, plane_first,
+	    events, isect_tol, 0.0, NULL, NULL, NULL, NULL, PlaneExtent::SupportingPlane);
+
+    // A ruling crosses the plane when its endpoints are on opposite
+    // sides. The sign on either rail changes only at a plane crossing.
     const int profile = strip->Degree(0) == 2 ? 0 : 1;
     const int ruling = 1 - profile;
     if (strip->Degree(profile) != 2 || strip->Degree(ruling) != 1 ||
@@ -7064,7 +7077,10 @@ partial_ruled_sections(const ON_Surface *first,
 	return false;
 
     const double tolerance = ruled_identity_tolerance(
-	ruled_coordinate_scale(*strip), INTERSECTION_TOL);
+	ruled_coordinate_scale(*strip), isect_tol);
+    if (planar_knot_sections(flat, *strip, plane, mapping, plane_first, events,
+	    tolerance, isect_tol, PlaneExtent::SupportingPlane))
+	return true;
     std::vector<double> cuts, extrema;
     for (int rail = 0; rail < 2; ++rail) {
 	if (!quadratic_rail_breaks(*strip, profile, rail, plane,
@@ -7131,21 +7147,69 @@ partial_ruled_sections(const ON_Surface *first,
 }
 
 
-// A plane through both poles can cut a closed spline along entire
-// knot lines. Away from the poles, positive weights and strict signs
-// of the intervening control rows exclude any further branches.
+// A point contact at a collapsed side does not partition either face.
+// With a clamped basis, controls at least one degree in from the pole
+// have positive total influence everywhere except the pole itself.
 static bool
-polar_plane_sections(const ON_Surface *flat, const ON_NurbsSurface &surface,
-    const ON_Plane &plane, const AffinePlanarSurface &mapping, bool plane_first,
-    ON_ClassArray<ON_SSX_EVENT> &events, double roundoff, double tolerance)
+isolated_pole_contact(const ON_NurbsSurface &surface, const ON_Plane &plane,
+    int around, bool high, double roundoff)
 {
+    const int along = 1 - around;
+    const int last = surface.CVCount(along) - 1;
+    int side = 0;
+    for (int i = 0; i < surface.CVCount(around); ++i) {
+	for (int k = 0; k <= last; ++k) {
+	    const int j = high ? last - k : k;
+	    ON_4dPoint p;
+	    if (!surface_control_vertex(surface, around ? j : i, around ? i : j, p))
+		return false;
+	    const double d = homogeneous_plane_value(plane, p) / p.w;
+	    if (!std::isfinite(d))
+		return false;
+	    if (std::fabs(d) <= roundoff) {
+		if (k >= surface.Degree(along))
+		    return false;
+	    } else {
+		const int sign = d > 0.0 ? 1 : -1;
+		if (k == 0 || (side && side != sign))
+		    return false;
+		side = sign;
+	    }
+	}
+    }
+    return side != 0;
+}
+
+
+// Entire knot lines may lie on a plane. Away from the poles,
+// positive weights and strict signs of the intervening control rows
+// exclude further branches. Boolean callers clip to the face later.
+static bool
+planar_knot_sections(const ON_Surface *flat, const ON_NurbsSurface &surface,
+    const ON_Plane &plane, const AffinePlanarSurface &mapping, bool plane_first,
+    ON_ClassArray<ON_SSX_EVENT> &events, double roundoff, double tolerance,
+    PlaneExtent extent)
+{
+    const bool polar = surface.Degree(0) > 1 && surface.Degree(1) > 1;
     // South and north collapse when u runs around the poles.
     // On a transposed surface east and west collapse instead.
-    const int around = surface.IsSingular(0) ? 0 : 1;
+    const bool profile_u = polar ? surface.IsSingular(0) : surface.Degree(0) == 2;
+    const int around = profile_u ? 0 : 1;
     const int along = 1 - around;
-    if (!surface.IsClosed(around) || !surface.IsClamped(around) ||
-	!surface.IsClamped(along) || !surface.IsSingular(around) ||
-	!surface.IsSingular(around + 2) || surface.CVCount(along) < 3)
+    const bool closed = surface.IsClosed(around);
+    if (!surface.IsClamped(around) || !surface.IsClamped(along))
+	return false;
+    if (polar) {
+	if (!surface.IsSingular(around) || !surface.IsSingular(around + 2) ||
+	    surface.CVCount(along) < 3)
+	    return false;
+	if (extent == PlaneExtent::SupportingPlane &&
+	    (isolated_pole_contact(surface, plane, around, false, roundoff) ||
+		isolated_pole_contact(surface, plane, around, true, roundoff)))
+	    return true;
+    } else if (extent != PlaneExtent::SupportingPlane || !surface.IsRational() ||
+	surface.Degree(around) != 2 || surface.Degree(along) != 1 ||
+	surface.CVCount(along) != 2)
 	return false;
 
     const int last = surface.CVCount(around) - 1;
@@ -7159,11 +7223,13 @@ polar_plane_sections(const ON_Surface *flat, const ON_NurbsSurface &surface,
 	    if (!surface_control_vertex(surface, around ? j : i, around ? i : j, p))
 		return false;
 	    const double offset = homogeneous_plane_value(plane, p) / p.w;
+	    if (!std::isfinite(offset))
+		return false;
 	    const int sign = std::fabs(offset) <= roundoff ? 0 : (offset > 0.0 ? 1 : -1);
-	    if (j == 0 || j == top) {
+	    if (polar && (j == 0 || j == top)) {
 		if (sign)
 		    return false;
-	    } else if (j == 1) {
+	    } else if (j == (polar ? 1 : 0)) {
 		side = sign;
 	    } else if (sign != side) {
 		return false;
@@ -7171,22 +7237,44 @@ polar_plane_sections(const ON_Surface *flat, const ON_NurbsSurface &surface,
 	}
 	sides.push_back(side);
     }
-    if (sides.front() != sides.back())
+    if (closed && sides.front() != sides.back())
 	return false;
 
+    // A one-sided closed strip can touch the supporting plane at a
+    // ruling. Exclude a coincident patch by checking that every open
+    // knot span has at least one strictly off-plane control row.
+    if (!polar && closed) {
+	const auto limits = std::minmax_element(sides.begin(), sides.end());
+	if (*limits.first * *limits.second == 0) {
+	    const int degree = surface.Degree(around);
+	    for (int i = degree; i <= last; ++i) {
+		if (surface.Knot(around, i - 1) < surface.Knot(around, i) &&
+		    std::all_of(sides.begin() + i - degree, sides.begin() + i + 1,
+			[](int side) { return !side; }))
+		    return false;
+	    }
+	    return true;
+	}
+    }
+
     ON_ClassArray<ON_SSX_EVENT> pending;
-    for (int i = 0; i < last; ++i) {
+    const int rows = closed ? last : last + 1;
+    for (int i = 0; i < rows; ++i) {
 	if (sides[i]) {
-	    if (sides[i] * sides[i + 1] < 0)
+	    if (i < last && sides[i] * sides[i + 1] < 0)
 		return false;
 	    continue;
 	}
-	// Each cut must be interpolated and cross the plane, even at
-	// the periodic seam. Mixed spans and contacts need general SSI.
+	// Interior cuts must cross the plane, including at a periodic
+	// seam. An open end has only one neighbouring row.
+	if (!closed && (i == 0 || i == last)) {
+	    if (!sides[i ? last - 1 : 1])
+		return false;
+	} else if (sides[i ? i - 1 : last - 1] * sides[i + 1] != -1) {
+	    return false;
+	}
 	const double t = surface.Knot(around, i);
-	const int last_knot = i + surface.Degree(around) - 1;
-	if (sides[i ? i - 1 : last - 1] * sides[i + 1] != -1 ||
-	    !EQUAL(t, surface.Knot(around, last_knot)))
+	if (!EQUAL(t, surface.Knot(around, i + surface.Degree(around) - 1)))
 	    return false;
 	std::unique_ptr<ON_Curve> model(surface.IsoCurve(along, t));
 	if (!model || !model->IsValid() || model->IsClosed())
@@ -7195,17 +7283,19 @@ polar_plane_sections(const ON_Surface *flat, const ON_NurbsSurface &surface,
 	    plane, mapping, roundoff, false));
 	if (!planar)
 	    return false;
-	const ON_BoundingBox bounds = planar->BoundingBox();
-	const auto inside = [&](int dir, const ON_Interval &domain,
-		const ON_3dVector &axis) {
-	    const double margin = roundoff * domain.Length() / axis.Length();
-	    return bounds.Min()[dir] >= domain.Min() - margin &&
-		bounds.Max()[dir] <= domain.Max() + margin;
-	};
-	if (!bounds.IsValid() ||
-	    !inside(0, mapping.m_u_domain, mapping.m_u_direction) ||
-	    !inside(1, mapping.m_v_domain, mapping.m_v_direction))
-	    return false;
+	if (extent == PlaneExtent::Patch) {
+	    const ON_BoundingBox bounds = planar->BoundingBox();
+	    const auto inside = [&](int dir, const ON_Interval &domain,
+		    const ON_3dVector &axis) {
+		const double margin = roundoff * domain.Length() / axis.Length();
+		return bounds.Min()[dir] >= domain.Min() - margin &&
+		    bounds.Max()[dir] <= domain.Max() + margin;
+	    };
+	    if (!bounds.IsValid() ||
+		!inside(0, mapping.m_u_domain, mapping.m_u_direction) ||
+		!inside(1, mapping.m_v_domain, mapping.m_v_direction))
+		return false;
+	}
 	ON_2dPoint a, b;
 	a[around] = b[around] = t;
 	a[along] = surface.Domain(along).Min();
@@ -7254,8 +7344,8 @@ append_planar_ruled_ssi_event_ordered(
 
     if (!ruled_udomain && !ruled_vdomain && !plane_udomain && !plane_vdomain &&
 	ruled->Degree(0) > 1 && ruled->Degree(1) > 1 &&
-	polar_plane_sections(plane_surface, *ruled, plane, plane_mapping,
-	    plane_is_surfaceA, events, identity_tolerance, isect_tol))
+	planar_knot_sections(plane_surface, *ruled, plane, plane_mapping,
+	    plane_is_surfaceA, events, identity_tolerance, isect_tol, extent))
 	return true;
 
     const ON_Interval ruled_domains[2] = {
@@ -10512,8 +10602,9 @@ tangent_meridians(const ON_Surface *first, const ON_Surface *second,
     const ON_NurbsSurface *shell = ON_NurbsSurface::Cast(wall_first ? second : first);
     if (!wall || !shell || wall->Degree(1) != 1 || wall->CVCount(1) != 2 ||
 	wall->CVCount(0) > 9 || !quadratic_quadrants(*wall, 0, wall->CVCount(0) / 2) ||
-	!quadratic_quadrants(*shell, 0, 4) ||
-	!quadratic_quadrants(*shell, 1, 2) || !shell->IsClosed(0))
+	!(quadratic_quadrants(*shell, 0, 2) ||
+	    (quadratic_quadrants(*shell, 0, 4) && shell->IsClosed(0))) ||
+	!quadratic_quadrants(*shell, 1, 2))
 	return false;
 
     const double scale = std::max(ruled_coordinate_scale(*wall),
@@ -10565,7 +10656,7 @@ tangent_meridians(const ON_Surface *first, const ON_Surface *second,
     std::unique_ptr<ON_Curve> profile(wall->IsoCurve(0, rim_t));
     if (!profile)
 	return false;
-    const ON_Interval u = shell->Domain(0), v = shell->Domain(1);
+    const ON_Interval v = shell->Domain(1);
     ON_ClassArray<ON_SSX_EVENT> pending;
     for (int i = 0; i < wall->CVCount(0) / 2; ++i) {
 	const ON_Interval span(wall->Knot(0, 2 * i), wall->Knot(0, 2 * i + 2));
@@ -10583,7 +10674,12 @@ tangent_meridians(const ON_Surface *first, const ON_Surface *second,
 	    (!upper && vertex.DistanceTo(equator.center - pole) > roundoff))
 	    return false;
 
-	const double meridian = u.ParameterAt((along_a ? 0.25 : 0.0) + (positive ? 0.0 : 0.5));
+	// A shell shortened by a previous cut can end at the
+	// opposite equatorial vertex. Only emit retained meridians.
+	const int quadrant = (along_a ? 1 : 0) + (positive ? 0 : 2);
+	if (2 * quadrant >= shell->CVCount(0))
+	    continue;
+	const double meridian = shell->Knot(0, 2 * quadrant);
 	const ON_2dPoint a(meridian, v[upper ? 1 : 0]), b(meridian, v.Mid());
 	ON_LineCurve polar(first_pole ? a : b, first_pole ? b : a);
 	ON_LineCurve rail(ON_2dPoint(span.Min(), rim_t), ON_2dPoint(span.Max(), rim_t));
@@ -11035,7 +11131,7 @@ brep_boolean_supporting_sections(const ON_Surface *first,
     const bool plane_first = ON_RevSurface::Cast(second) != NULL;
     const ON_Surface *other = plane_first ? second : first;
     if (!plane_first && !ON_RevSurface::Cast(first))
-	return partial_ruled_sections(first, second, events);
+	return supporting_plane_sections(first, second, events, tolerance);
 
     return append_planar_torus_ssi_events_ordered(plane_first ? first : second,
 	other, plane_first, events, tolerance, 0.0, NULL, NULL, NULL, NULL,
