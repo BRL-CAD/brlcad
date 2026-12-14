@@ -2433,6 +2433,27 @@ boolean_closest_curve_parameter(const ON_Curve &, const ON_3dPoint &,
     double &, ON_3dPoint &);
 
 
+static bool
+matching_rim_span(const ON_Curve &section, const ON_Curve &rim,
+    double tolerance, ON_Interval &span)
+{
+    const ON_3dPoint start = section.PointAtStart();
+    const ON_3dPoint end = section.PointAtEnd();
+    ON_3dPoint a, b;
+    if (!boolean_closest_curve_parameter(rim, start, span[0], a) ||
+	a.DistanceTo(start) > tolerance ||
+	!boolean_closest_curve_parameter(rim, end, span[1], b) ||
+	b.DistanceTo(end) > tolerance || span.IsSingleton())
+	return false;
+    try {
+	std::unique_ptr<ON_Curve> piece(sub_curve(&rim, span.Min(), span.Max()));
+	return piece && brep_curves_coincident(section, *piece, tolerance);
+    } catch (InvalidInterval &) {
+	return false;
+    }
+}
+
+
 // Near a tangency, neighboring events may bound a short arc that
 // cannot be distinguished from the rim.  Require the actual clipped
 // curves to coincide.  Comparing their endpoints alone would also
@@ -2450,23 +2471,9 @@ unresolved_rim_interval(const ON_Curve &curve, const ON_Interval &span,
     if (!section || section->Domain() != span || !section->IsLinear(tolerance))
 	return false;
 
-    const ON_3dPoint start = section->PointAtStart();
-    const ON_3dPoint end = section->PointAtEnd();
+    ON_Interval match;
     for (const ON_Curve *rim : loop_boundary_curves(loops)) {
-	ON_3dPoint a, b;
-	double u, v;
-	if (!boolean_closest_curve_parameter(*rim, start, u, a) ||
-	    a.DistanceTo(start) > tolerance ||
-	    !boolean_closest_curve_parameter(*rim, end, v, b) ||
-	    b.DistanceTo(end) > tolerance)
-	    continue;
-	std::unique_ptr<ON_Curve> piece;
-	try {
-	    piece.reset(sub_curve(rim, u, v));
-	} catch (InvalidInterval &) {
-	    continue;
-	}
-	if (piece && brep_curves_coincident(*section, *piece, tolerance))
+	if (matching_rim_span(*section, *rim, tolerance, match))
 	    return true;
     }
     return false;
@@ -2748,7 +2755,11 @@ get_curve_intervals_inside_or_on_face(
 	!curve2D->IsLinear(boolean_coordinate_roundoff_tolerance(curve2D->BoundingBox())))
     {
 	boolean_rim_contact = true;
-	final_intervals.Empty();
+	// On a refined evaluation keep the section available until
+	// both faces have been classified. An intact rim can supply
+	// a missing mate without creating a narrow sliver face.
+	if (boolean_ssi_tolerance >= INTERSECTION_TOL)
+	    final_intervals.Empty();
     }
     return final_intervals;
 }
@@ -18641,6 +18652,25 @@ public:
 		    it->loop->Insert(it->index + (int)i, pieces[i].release());
 	    }
 	}
+
+	if (!boolean_rim_contact || boolean_ssi_tolerance >= INTERSECTION_TOL)
+	    return;
+	for (const auto &entry : partitions) {
+	    const int side = entry.second.MissingSide();
+	    if (side < 0)
+		continue;
+	    const SharedSSICurve &shared = m_shared_curves[entry.first];
+	    const ON_Curve &cut = *shared.m_parameter_curve[side];
+	    if (cut.Degree() <= 1 || cut.IsClosed())
+		continue;
+	    const auto &splits = faces[shared.m_face_index[side]];
+	    for (int i = 0; i < splits.Count(); ++i) {
+		TrimmedFace *face = splits[i];
+		if (face->m_belong_to_final == TrimmedFace::BELONG &&
+		    RestoreRim(*face, cut, entry.first))
+		    break;
+	    }
+	}
     }
 
     bool
@@ -19272,6 +19302,56 @@ public:
     }
 
 private:
+    // Coincidence with a rim removes a partition on the plane, but
+    // the adjacent face can still end on that section. Preserve both
+    // corners and give the common interval the same section identity.
+    bool
+    RestoreRim(TrimmedFace &face, const ON_Curve &cut, int index) const
+    {
+	const ON_Surface *surface = face.m_face->SurfaceOf();
+	double distance, parameter;
+	const ON_Interval full(0.0, 1.0);
+	if (!surface || !surface->IsPlanar() ||
+	    !get_face_boundary_curve_tolerances(surface, &cut, distance, parameter) ||
+	    cut.Domain().Length() <= parameter || !cut.IsLinear(distance) ||
+	    !MatchesSection(surface, cut, index, full))
+	    return false;
+
+	auto &loop = face.m_outerloop;
+	for (int i = 0; i < loop.Count(); ++i) {
+	    ON_Curve *rim = loop[i];
+	    const BooleanSectionData *data = BooleanSectionData::Get(*rim);
+	    const ON_Interval domain = rim->Domain();
+	    ON_Interval span;
+	    if ((data && data->index >= 0) ||
+		!matching_rim_span(cut, *rim, distance, span) ||
+		!domain.Includes(span.Min(), true) || !domain.Includes(span.Max(), true))
+		continue;
+
+	    std::unique_ptr<ON_Curve> before, after, middle(cut.Duplicate());
+	    try {
+		before.reset(boolean_trim_interval(rim, domain.Min(), span.Min()));
+		after.reset(boolean_trim_interval(rim, span.Max(), domain.Max()));
+	    } catch (InvalidInterval &) {
+		continue;
+	    }
+	    if (!before || !after || !middle ||
+		before->Domain() != ON_Interval(domain.Min(), span.Min()) ||
+		after->Domain() != ON_Interval(span.Max(), domain.Max()))
+		continue;
+	    BooleanSectionData::Set(*middle, index, full);
+	    if (span.IsDecreasing() && !reverse_boolean_trim(*middle))
+		continue;
+	    loop.Reserve(loop.Count() + 2);
+	    delete rim;
+	    loop[i] = before.release();
+	    loop.Insert(i + 1, middle.release());
+	    loop.Insert(i + 2, after.release());
+	    return true;
+	}
+	return false;
+    }
+
     bool
     MatchesSection(const ON_Surface *surface, const ON_Curve &trim,
 	int index, ON_Interval span) const

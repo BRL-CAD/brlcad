@@ -412,11 +412,25 @@ check_section_partition()
 	bu_log("Opposite faces disagree on a shared section vertex\n");
 	return 1;
     }
+    BooleanSectionPartition rim;
+    rim.Add(1, backward);
+    rim.Resolve(model, tolerance, fraction);
+    if (rim.MissingSide() != 0) {
+	bu_log("No mate requested for a complete unpaired section\n");
+	return 1;
+    }
+    rim.Add(0, forward);
+    rim.Resolve(model, tolerance, fraction);
+    if (rim.MissingSide() >= 0) {
+	bu_log("A paired section cannot replace a rim\n");
+	return 1;
+    }
+
     BooleanSectionPartition partial;
     partial.Add(0, forward);
     partial.Add(1, ON_Interval(first, second));
     partial.Resolve(model, tolerance, fraction);
-    if (partial.Parameters(forward).size() != 2) {
+    if (partial.MissingSide() >= 0 || partial.Parameters(forward).size() != 2) {
 	bu_log("Partial coverage produced unmatched section edges\n");
 	return 1;
     }

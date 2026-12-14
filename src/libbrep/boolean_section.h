@@ -261,6 +261,23 @@ public:
 	}
     }
 
+    // Only a whole, unsplit section retained on exactly one face can
+    // replace an interval of the opposite face's original boundary.
+    int MissingSide() const
+    {
+	if (m_breaks.size() != 2)
+	    return -1;
+	const Break &a = m_breaks.begin()->second;
+	const Break &b = m_breaks.rbegin()->second;
+	if (!ZERO(a.parameter) || !EQUAL(b.parameter, 1.0) || a.starts != b.ends)
+	    return -1;
+	for (int side : {0, 1}) {
+	    if (a.starts == (1u << side))
+		return 1 - side;
+	}
+	return -1;
+    }
+
     std::vector<double> Parameters(const ON_Interval &span) const
     {
 	std::vector<double> cuts;

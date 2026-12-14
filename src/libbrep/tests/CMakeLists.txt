@@ -1246,6 +1246,9 @@ add_exact_corpus_test(m35 r128 seam_to_rim 6 65536 --ray-tolerance 0.000005)
 # Multiple near-tangent projections at the cylinder ends used to
 # leave a seventh face with two trims retracing the same half circle.
 add_exact_corpus_test(m35 r1111 grazing_rim 6 65536 --ray-tolerance 0.000005 --require-trim-closure)
+# The cap keeps its rim where two short arcs meet it. Each arc
+# must also have a mate on the outside of the hollow cylinder.
+add_exact_corpus_test(m35 r139 grazing_rim 11 65536 TIMEOUT 90 --ray-tolerance 0.000005 --require-trim-closure)
 
 # A face stitched to itself along its only edge can pass both IsSolid
 # and the ray comparison.  Count faces to catch these extra shells.
