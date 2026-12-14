@@ -348,6 +348,14 @@ foreach(part grow shrink tilt)
 endforeach()
 unset(nested_faces)
 
+# The deeper pocket has the larger bounding box but tapers in plan.
+# Only the shallow pocket cuts the block down to z = 8 at this point.
+add_brep_boolean_success_case(
+  brep_boolean_nested_cuts_pockets brep_boolean_nested_cuts pockets.r
+  --require-trim-closure --require-material-match --ray-tolerance 0.000005
+  --require-interval 7,2.5,-11,0,0,1,1,19
+)
+
 # The bore belongs to the cylinder only. The top millimeter of the
 # block must survive above it in both orders and with an explicit clip.
 add_brep_boolean_fixture(brep_boolean_overhang)
@@ -1410,6 +1418,10 @@ add_exact_corpus_test(havoc r.rot15 shared_wall 22 131072 TIMEOUT 90 --ray-toler
 # The original cut order leaves unmatched trims where two oblique
 # cutters meet. Forming the shell first preserves the thin wall.
 add_exact_corpus_test(havoc r.sgt2 broad_cuts 19 262144 TIMEOUT 240 --ray-tolerance 0.000005 --require-trim-closure)
+
+# Shallow cuts and their deeper counterparts share side planes.
+# Recutting the thin shell in source order exceeded five minutes.
+add_exact_corpus_test(havoc r.tur1 deeper_cuts 11 262144 TIMEOUT 120 --ray-tolerance 0.000005 --require-trim-closure)
 
 # Factoring the first two of three directly cut bodies produces a
 # closed intermediate whose rim no longer joins the third body.
