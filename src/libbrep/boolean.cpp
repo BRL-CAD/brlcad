@@ -28643,6 +28643,11 @@ boolean_parameter_curve_follows_edge(
 	return false;
     }
 
+    // Reuse the same subdivision for every sample on this immutable
+    // edge. The tree must not survive the subsequent topology edits.
+    Subcurve edge_tree(edge.DuplicateCurve());
+    if (!edge_tree.m_curve)
+	return false;
     std::vector<double> projected_parameters;
     if (!for_each_boolean_curve_sample(*parameter_curve,
 	[&](const ON_3dPoint &uv) {
@@ -28650,7 +28655,7 @@ boolean_parameter_curve_follows_edge(
 	    double edge_parameter = ON_UNSET_VALUE;
 	    if (!lifted.IsValid() ||
 		!point_3d_to_curve_parameter_with_tolerance(lifted, &edge,
-		    tolerance, edge_parameter))
+		    tolerance, edge_parameter, true, &edge_tree))
 	    {
 		return false;
 	    }
@@ -35734,14 +35739,30 @@ set_boolean_trim_tolerance(
 
 	const double projection_tolerance = std::max(edge->m_tolerance,
 	    BREP_EDGE_MISS_TOLERANCE);
+	// Adjacent edge samples usually project to the same surface patch.
+	// A seed is only a shortcut for a same-point hit in the native
+	// domain. Keep the full search across seams and for offset edges.
+	ON_2dPoint previous = ON_2dPoint::UnsetPoint;
+	const bool closed[2] = {surface->IsClosed(0), surface->IsClosed(1)};
+	const ON_Interval domains[2] = {surface->Domain(0), surface->Domain(1)};
 	if (!for_each_boolean_curve_sample(*edge_curve,
 	    [&](const ON_3dPoint &edge_point) {
 		ON_2dPoint surface_parameter = ON_2dPoint::UnsetPoint;
-		if (!project_boolean_point_to_surface(context, surface, edge_point,
-			projection_tolerance, surface_parameter))
+		ON_3dPoint lift;
+		double distance = 0.0;
+		const bool seeded = previous.IsValid() &&
+		    context.SurfaceClosestPointFromSeed(surface, edge_point,
+			previous, surface_parameter, lift, distance,
+			BREP_SAME_POINT_TOLERANCE, closed, domains) &&
+		    lift.IsValid() && distance <= BREP_SAME_POINT_TOLERANCE &&
+		    domains[0].Includes(surface_parameter.x) &&
+		    domains[1].Includes(surface_parameter.y);
+		if (!seeded && !project_boolean_point_to_surface(context, surface,
+			edge_point, projection_tolerance, surface_parameter))
 		{
 		    return false;
 		}
+		previous = surface_parameter;
 
 		const ON_3dPoint target(surface_parameter.x, surface_parameter.y,
 		    0.0);
