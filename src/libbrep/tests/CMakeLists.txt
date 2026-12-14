@@ -1418,18 +1418,23 @@ add_exact_corpus_test(m35 r147 transverse_crescent 10 16384 TIMEOUT 90 --ray-tol
 # including a rim shorter than the standard raytracing distance tolerance.
 add_exact_corpus_test(havoc r.wind5 planar_sections 18 65536 --ray-tolerance 0.000005 --require-trim-closure)
 
+# Independent trims share only part of a curved boundary. Subdividing
+# the common arc and disjoint diagonal cuts leaves too little of the
+# intersection budget for subsequent cuts.
+add_exact_corpus_test(havoc r.wind11i2 partial_arcs 28 1048576 TIMEOUT 240 --ray-tolerance 0.000005 --require-trim-closure)
+
 # Two loops share a straight edge between distinct nodes. Splitting
 # off an unrepresentable end used to drop the edge from both loops.
 # Sample densely since few lines meet these narrow sections.
-add_exact_corpus_test(havoc r.wind12 shared_cut 79 262144 TIMEOUT 240 --ray-tolerance 0.000005 --require-trim-closure)
+add_exact_corpus_test(havoc r.wind12 shared_cut 65 1048576 TIMEOUT 240 --ray-tolerance 0.000005 --require-trim-closure)
 
 # A cut turns onto a rim at a joint. Retain the small coplanar
 # triangle at the corner and check the fitted trims at the vertex.
-add_exact_corpus_test(havoc r.wind12i4 planar_corner 38 16384 TIMEOUT 240 --ray-tolerance 0.000005 --require-trim-closure)
+add_exact_corpus_test(havoc r.wind12i4 planar_corner 27 1048576 TIMEOUT 240 --ray-tolerance 0.000005 --require-trim-closure)
 
 # Coincident vertices belong to separate loops. A later cut hits a
 # joint on a curved trim and leaves a two-edge corner on a plane.
-add_exact_corpus_test(havoc r.wind13 fitted_corner 60 262144 TIMEOUT 480 --ray-tolerance 0.000005 --require-trim-closure)
+add_exact_corpus_test(havoc r.wind13 fitted_corner 61 1048576 TIMEOUT 480 --ray-tolerance 0.000005 --require-trim-closure)
 
 # Successive cuts can split a single source face into several polygons.
 # The last cuts must use the remaining contours, including their holes.

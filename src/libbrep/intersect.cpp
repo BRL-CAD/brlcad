@@ -1874,6 +1874,116 @@ coincident_bezier_span(const ON_NurbsCurve &arc, const ON_NurbsCurve &path,
 }
 
 
+// Trims of a common arc may have unrelated parameters and different
+// knots. Strictly ordered controls with positive weights make projection
+// onto the chord one-to-one on each curve. Thus any intersection must
+// lie in the common projected range. Use projection only to pair spans,
+// then bound their separation over each entire rational Bezier piece.
+static bool
+coincident_ordered_arcs(const ON_NurbsCurve &first, const ON_NurbsCurve &second,
+    double tolerance, ON_Interval &rangeA, ON_Interval &rangeB)
+{
+    if (first.Degree() < 2 || first.Degree() != second.Degree())
+	return false;
+    const ON_3dPoint origin = first.PointAtStart();
+    ON_3dVector axis = first.PointAtEnd() - origin;
+    if (!axis.Unitize())
+	return false;
+    const double roundoff = std::min(tolerance, ON_ZERO_TOLERANCE);
+    const auto project = [&](const ON_3dPoint &pt) { return (pt - origin) * axis; };
+    const ON_Interval other(project(second.PointAtStart()), project(second.PointAtEnd()));
+    ON_Interval common;
+    if (!common.Intersection(ON_Interval(0.0, project(first.PointAtEnd())),
+	    ON_Interval(other.Min(), other.Max())) ||
+	common.Length() <= tolerance)
+	return false;
+
+    const bool reverse = other.IsDecreasing();
+    ON_NurbsCurve reversed;
+    if (reverse) {
+	reversed = second;
+	if (!reversed.Reverse())
+	    return false;
+    }
+    const ON_NurbsCurve *curves[] = {&first, reverse ? &reversed : &second};
+    for (const ON_NurbsCurve *curve : curves) {
+	ON_3dPoint previous;
+	for (int i = 0; i < curve->CVCount(); ++i) {
+	    ON_3dPoint p;
+	    if (!(curve->Weight(i) > 0.0) || !curve->GetCV(i, p) || !p.IsValid() ||
+		(i && (p - previous) * axis <= roundoff))
+		return false;
+	    previous = p;
+	}
+    }
+
+    // Invert the monotone projection down to adjacent representable
+    // parameters. Keep knot values exact at shared span boundaries.
+    const auto parameter = [&](const ON_NurbsCurve &curve, ON_Interval d, double target) {
+	if (std::fabs(project(curve.PointAt(d.Min())) - target) <= roundoff)
+	    return d.Min();
+	if (std::fabs(project(curve.PointAt(d.Max())) - target) <= roundoff)
+	    return d.Max();
+	for (;;) {
+	    const double mid = d.Mid();
+	    if (!(mid > d.Min() && mid < d.Max()))
+		return mid;
+	    d[project(curve.PointAt(mid)) < target ? 0 : 1] = mid;
+	}
+    };
+
+    ON_Interval ranges[2];
+    for (int end : {0, 1}) {
+	for (int i : {0, 1})
+	    ranges[i][end] = parameter(*curves[i], curves[i]->Domain(), common[end]);
+	if (first.PointAt(ranges[0][end]).DistanceTo(curves[1]->PointAt(ranges[1][end])) > roundoff)
+	    return false;
+    }
+
+    if (!ranges[0].IsIncreasing() || !ranges[1].IsIncreasing())
+	return false;
+
+    // Advance to the next knot on either curve. Each step compares
+    // restrictions of just two spans in the same unit parameter.
+    double t[] = {ranges[0].Min(), ranges[1].Min()};
+    while (t[0] < ranges[0].Max() && t[1] < ranges[1].Max()) {
+	int index[2];
+	ON_Interval span[2];
+	double limit = common.Max();
+	for (int i : {0, 1}) {
+	    const ON_NurbsCurve &c = *curves[i];
+	    index[i] = ON_NurbsSpanIndex(c.Order(), c.CVCount(), c.Knot(), t[i], 1, 0);
+	    const int k = index[i] + c.Degree();
+	    span[i].Set(c.Knot(k - 1), c.Knot(k));
+	    limit = std::min(limit, project(c.PointAt(span[i].Max())));
+	}
+
+	ON_NurbsCurve pieces[2];
+	for (int i : {0, 1}) {
+	    const ON_NurbsCurve &c = *curves[i];
+	    const double next = common.Max() - limit <= roundoff ? ranges[i].Max() :
+		parameter(c, span[i], limit);
+	    ON_BezierCurve piece;
+	    if (!(next > t[i] && next <= span[i].Max()) ||
+		!c.ConvertSpanToBezier(index[i], piece) ||
+		!piece.Trim(ON_Interval(span[i].NormalizedParameterAt(t[i]),
+		    span[i].NormalizedParameterAt(next))) || !piece.GetNurbForm(pieces[i]))
+		return false;
+	    t[i] = next;
+	}
+	if (!coincident_nurbs_interval(pieces[0], pieces[1], roundoff))
+	    return false;
+    }
+    if (t[0] < ranges[0].Max() || t[1] < ranges[1].Max())
+	return false;
+    rangeA = ranges[0];
+    rangeB = ranges[1];
+    if (reverse)
+	rangeB.Set(-rangeB[0], -rangeB[1]);
+    return true;
+}
+
+
 static double
 default_overlap_tolerance(double intersection_tolerance)
 {
@@ -1984,7 +2094,8 @@ ON_Intersect(const ON_Curve *curveA,
     if (!equivalent && first && second && overlapA == first->Domain() &&
 	overlapB == second->Domain()) {
 	equivalent = coincident_bezier_span(*first, *second, isect_tol, overlapB) ||
-	    coincident_bezier_span(*second, *first, isect_tol, overlapA);
+	    coincident_bezier_span(*second, *first, isect_tol, overlapA) ||
+	    coincident_ordered_arcs(*first, *second, isect_tol, overlapA, overlapB);
 	if (overlapA.IsDecreasing()) {
 	    overlapA.Swap();
 	    overlapB.Swap();
@@ -2023,9 +2134,26 @@ ON_Intersect(const ON_Curve *curveA,
     t2_tol = tolerance_2d_from_3d(isect_tol, rootB, curveB,
 				  curveB_domain);
 
+    // A diagonal line can have a large box containing every descendant
+    // of a disjoint curve. Test its support against the expanded boxes.
+    // Only use exact lines here. A nearly linear chord can miss a hit.
+    const ON_LineCurve *straightA = ON_LineCurve::Cast(curveA);
+    const ON_LineCurve *straightB = ON_LineCurve::Cast(curveB);
+    const auto line_intersects_box = [isect_tol](const ON_LineCurve *line, Subcurve *part) {
+	if (!line)
+	    return true;
+	ON_3dPoint lo, hi;
+	part->GetBBox(lo, hi);
+	return ON_Intersect(ON_BoundingBox(lo, hi), line->m_line, isect_tol, NULL);
+    };
+    const auto candidate = [&](Subcurve *a, Subcurve *b) {
+	return a->Intersect(*b, isect_tol) &&
+	    line_intersects_box(straightA, b) && line_intersects_box(straightB, a);
+    };
+
     typedef std::vector<std::pair<Subcurve *, Subcurve *> > NodePairs;
     NodePairs candidates, next_candidates;
-    if (rootA->Intersect(*rootB, isect_tol)) {
+    if (candidate(rootA, rootB)) {
 	candidates.push_back(std::make_pair(rootA, rootB));
     }
     size_t candidate_pair_count = candidates.size();
@@ -2053,7 +2181,7 @@ ON_Intersect(const ON_Curve *curveA,
 	    // intersected children go to the next step
 	    for (size_t j = 0; j < splittedA.size(); j++)
 		for (size_t k = 0; k < splittedB.size(); k++)
-		    if (splittedA[j]->Intersect(*splittedB[k], isect_tol)) {
+		    if (candidate(splittedA[j], splittedB[k])) {
 			if (candidate_pair_count >= MAX_CCI_CANDIDATE_PAIRS ||
 			    !budget_scope.ConsumeCandidatePair()) {
 			    x.SetCount(original_count);
