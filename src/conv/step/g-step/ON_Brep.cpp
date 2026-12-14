@@ -75,6 +75,33 @@
 
 namespace {
 
+// At a cusp the two outgoing tangents are nearly parallel. Rebuilding
+// the trims on an unbounded STEP plane can then introduce a crossing
+// at the common vertex. Keep the exact finite patch for these loops.
+bool
+needs_bounded_plane(const ON_BrepLoop &loop)
+{
+    const auto outgoing = [](const ON_BrepEdge &edge, bool at_start) {
+	const ON_3dVector tangent = edge.TangentAt(edge.Domain()[at_start ? 0 : 1]);
+	return at_start ? tangent : -tangent;
+    };
+    const int count = loop.TrimCount();
+    for (int i = 0; i < count; ++i) {
+	const ON_BrepTrim &a = *loop.Trim(i);
+	const ON_BrepTrim &b = *loop.Trim((i + 1) % count);
+	const ON_BrepEdge *first = a.Edge();
+	const ON_BrepEdge *second = b.Edge();
+	if (!first || !second || first == second)
+	    continue;
+	const ON_3dVector back = outgoing(*first, a.m_bRev3d);
+	const ON_3dVector ahead = outgoing(*second, !b.m_bRev3d);
+	if (back.IsParallelTo(ahead) == 1)
+	    return true;
+    }
+    return false;
+}
+
+
 struct BrepShellPlan {
     bool solid = false;
     int outer_component = -1; // Only set for a solid with voids.
@@ -493,8 +520,13 @@ ON_BRep_to_STEP(struct directory *dp, ON_Brep *brep, AP203_Contents *sc,
     // given loop, we need to iterate over the trims, for each trim
     // get the index of its corresponding edge, and add that edge to
     // the _edge_list for the loop.
+    std::set<int> bounded_planes;
     for (int i = 0; i < brep->m_L.Count(); ++i) {
 	ON_BrepLoop *loop= &(brep->m_L[i]);
+	const ON_BrepFace *face = loop->Face();
+	if (face && ON_PlaneSurface::Cast(face->SurfaceOf()) &&
+	    needs_bounded_plane(*loop))
+	    bounded_planes.insert(face->m_si);
 	info->edge_loops.at(i) = info->registry->ObjCreate("EDGE_LOOP");
 	brlcad::step::SetString(info->edge_loops.at(i), "name", "");
 	for (int l = 0; l < loop->TrimCount(); ++l) {
@@ -522,7 +554,7 @@ ON_BRep_to_STEP(struct directory *dp, ON_Brep *brep, AP203_Contents *sc,
 	    surface_converted = ON_NurbsSurface_to_STEP(&o_nurb, info, i);
 	}
 
-	if (p_surface && !surface_converted) {
+	if (p_surface && !surface_converted && !bounded_planes.count(i)) {
 	    // Readers reconstruct trims from the 3D edges. On a spline
 	    // patch that projection can distort even a circular rim.
 	    // Preserve the plane's frame. ADVANCED_FACE carries reversal.
@@ -585,9 +617,15 @@ ON_BRep_to_STEP(struct directory *dp, ON_Brep *brep, AP203_Contents *sc,
 
 	if (!surface_converted) {
 	    ON_NurbsSurface nurb_surf_form;
-	    surface->GetNurbForm(nurb_surf_form);
-	    surface_converted = ON_NurbsSurface_to_STEP(&nurb_surf_form, info, i);
-	    if (!surface_converted) std::cout << "Failed to convert surface!\n";
+	    if (!surface->GetNurbForm(nurb_surf_form) ||
+		!ON_NurbsSurface_to_STEP(&nurb_surf_form, info, i) ||
+		!info->surfaces.at(i)) {
+		if (diagnostic) *diagnostic = "could not export STEP spline surface";
+		delete info;
+		return false;
+	    }
+	    if (p_surface)
+		brlcad::step::SetEnum(info->surfaces.at(i), "surface_form", "PLANE_SURF");
 	}
 
 

@@ -80,6 +80,20 @@ require_entity_count("${pair_text}" "MANIFOLD_SOLID_BREP" 2 "disjoint solids")
 require_entity_count("${pair_text}" "BREP_WITH_VOIDS" 0 "disjoint solids")
 require_entity_count("${pair_text}" "STYLED_ITEM" 2 "disjoint presentation")
 
+# The offset bore leaves two crescent caps. At each tip the curved
+# edges turn back along nearly the same tangent. Keep those faces as
+# bounded planar patches when the reader reconstructs the trim loops.
+execute_process(
+  COMMAND "${MGED}" -c "${input}"
+    "in disk.s rcc 0 0 0 0 0 20 100; in bore.s rcc 0.5 0 -1 0 0 22 100; comb crescent.c u disk.s - bore.s; brep crescent.c brep crescent.b"
+  RESULT_VARIABLE crescent_result
+  OUTPUT_VARIABLE crescent_output
+  ERROR_VARIABLE crescent_error
+)
+if(NOT crescent_result EQUAL 0)
+  message(FATAL_ERROR "could not create crescent\n${crescent_output}${crescent_error}")
+endif()
+
 # These BReps exercise singular sphere poles, closed periodic cylinder/cone
 # seams, both periodic directions of a torus, and shared planar box topology.
 set(topology_checks
@@ -88,7 +102,9 @@ set(topology_checks
   "cone|3|3|3|2"
   "torus|1|1|2|1"
   "box|6|6|12|8"
+  "crescent|5|5|9|6"
 )
+list(LENGTH topology_checks product_count)
 foreach(schema ap203 ap203e2 ap214 ap242)
   set(step "${OUTPUT_DIR}/g_step_brep_matrix_${schema}.stp")
   set(export_report "${OUTPUT_DIR}/g_step_brep_matrix_${schema}_export.json")
@@ -97,7 +113,7 @@ foreach(schema ap203 ap203e2 ap214 ap242)
   file(REMOVE "${step}" "${export_report}" "${roundtrip}" "${import_report}")
   execute_process(
     COMMAND "${G_STEP}" --schema "${schema}" --strict --report "${export_report}"
-      -o "${step}" "${input}" sphere.b cylinder.b cone.b torus.b box.b
+      -o "${step}" "${input}" sphere.b cylinder.b cone.b torus.b box.b crescent.b
     RESULT_VARIABLE export_result
     OUTPUT_VARIABLE export_output
     ERROR_VARIABLE export_error
@@ -116,21 +132,27 @@ foreach(schema ap203 ap203e2 ap214 ap242)
       "\"name\":\"cone.b\""
       "\"name\":\"torus.b\""
       "\"name\":\"box.b\""
+      "\"name\":\"crescent.b\""
       "BRep/product representation emitted")
     require_text("${export_report_text}" "${expected}"
       "${schema} BRep matrix export report")
   endforeach()
   file(READ "${step}" step_text)
-  require_entity_count("${step_text}" "PRODUCT" 5
+  require_entity_count("${step_text}" "PRODUCT" ${product_count}
     "${schema} BRep matrix products")
-  require_entity_count("${step_text}" "ADVANCED_BREP_SHAPE_REPRESENTATION" 5
+  require_entity_count("${step_text}" "ADVANCED_BREP_SHAPE_REPRESENTATION" ${product_count}
     "${schema} BRep matrix representations")
-  require_entity_count("${step_text}" "MANIFOLD_SOLID_BREP" 5
+  require_entity_count("${step_text}" "MANIFOLD_SOLID_BREP" ${product_count}
     "${schema} BRep matrix solids")
   # Preserve the two analytic caps of both the cylinder and the cone.
   # Projecting their circular rims onto spline patches can distort trims.
   require_entity_count("${step_text}" "PLANE" 4
     "${schema} BRep matrix planar caps")
+  string(REGEX MATCHALL "[.]PLANE_SURF[.]" bounded_caps "${step_text}")
+  list(LENGTH bounded_caps bounded_count)
+  if(NOT bounded_count EQUAL 2)
+    message(FATAL_ERROR "${schema} expected two bounded crescent caps, found ${bounded_count}")
+  endif()
   if(step_text MATCHES "#[+]?[0]+=")
     message(FATAL_ERROR "${schema} BRep matrix emitted invalid instance #0")
   endif()
@@ -149,8 +171,8 @@ foreach(schema ap203 ap203e2 ap214 ap242)
   endif()
   file(READ "${import_report}" import_report_text)
   foreach(expected
-      "\"products\":5"
-      "\"geometry_attempted\":5,\"geometry_written\":5,\"geometry_skipped\":0,\"outcome\":\"complete\""
+      "\"products\":${product_count}"
+      "\"geometry_attempted\":${product_count},\"geometry_written\":${product_count},\"geometry_skipped\":0,\"outcome\":\"complete\""
       "\"invalid_breps\":0")
     require_text("${import_report_text}" "${expected}"
       "${schema} BRep matrix import report")
