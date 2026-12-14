@@ -6859,7 +6859,16 @@ quadratic_rail_breaks(const ON_NurbsSurface &surface, int profile, int rail,
 	if (status == 0 && second > 0.0 && second < 1.0)
 	    roots.push_back(domain.ParameterAt(second));
     }
-    return incoming_side == -seam_side;
+    if (surface.IsClosed(profile))
+	return incoming_side == -seam_side;
+
+    // An open profile has two distinct ends. Either may lie in
+    // the plane with just one incident span to certify the root.
+    if (seam_side)
+	roots.push_back(surface.Domain(profile).Min());
+    if (incoming_side)
+	roots.push_back(surface.Domain(profile).Max());
+    return true;
 }
 
 
@@ -7062,13 +7071,14 @@ supporting_plane_sections(const ON_Surface *first,
 	strip->CVCount(ruling) != 2)
 	return false;
 
-    // A previous cut can leave just part of the profile.  Preserve an
-    // exact isocurve even if it extends past the planar face.  The full
-    // ruled domain needs no allowance at its parameter endpoints.
-    if (!strip->IsClosed(profile))
-	return append_planar_ruled_ssi_event_ordered(flat, strip, plane_first,
-	    events, INTERSECTION_TOL, 0.0, NULL, NULL, NULL, NULL,
-	    PlaneExtent::SupportingPlane);
+    // A previous Boolean may have removed the seam. Try isocurves
+    // and complete rulings first. An oblique plane can still cut
+    // the remaining strip along a rational section of the rails.
+    const bool closed = strip->IsClosed(profile);
+    if (!closed && append_planar_ruled_ssi_event_ordered(flat, strip, plane_first,
+	    events, isect_tol, 0.0, NULL, NULL, NULL, NULL,
+	    PlaneExtent::SupportingPlane))
+	return true;
 
     ON_Plane plane;
     AffinePlanarSurface mapping;
@@ -7087,12 +7097,15 @@ supporting_plane_sections(const ON_Surface *first,
 		tolerance, cuts, extrema))
 	    return false;
     }
-    // The full section solver handles profiles that need no splits.
-    if (cuts.empty() && extrema.empty())
+    // The full section solver handles unsplit closed profiles.
+    if (closed && cuts.empty() && extrema.empty())
 	return false;
-    cuts.push_back(strip->Domain(profile).Min());
-    cuts.push_back(strip->Domain(profile).Max());
     std::sort(cuts.begin(), cuts.end());
+    const ON_Interval range = strip->Domain(profile);
+    if (cuts.empty() || cuts.front() > range.Min())
+	cuts.insert(cuts.begin(), range.Min());
+    if (cuts.back() < range.Max())
+	cuts.push_back(range.Max());
 
     // Stage all branches before committing any.  An unresolved branch
     // must leave the caller free to intersect the original surface pair.
@@ -7435,9 +7448,6 @@ append_planar_ruled_ssi_event_ordered(
 	return true;
     }
 
-    if (extent == PlaneExtent::SupportingPlane)
-	return false;
-
     for (int ruling = 0; ruling < 2; ++ruling) {
 	if (ruled_domains[0] != ruled->Domain(0) ||
 	    ruled_domains[1] != ruled->Domain(1))
@@ -7478,9 +7488,9 @@ append_planar_ruled_ssi_event_ordered(
 	    continue;
 	}
 	const int curve_direction = 1 - ruling_direction;
-	if (!ruled_surface->IsClosed(curve_direction)) {
+	const bool closed = ruled_surface->IsClosed(curve_direction);
+	if (!closed && extent == PlaneExtent::Patch)
 	    continue;
-	}
 
 	ON_Interval ruling_domain = ruled_domains[ruling_direction];
 	ON_Interval curve_domain = ruled_domains[curve_direction];
@@ -7500,11 +7510,15 @@ append_planar_ruled_ssi_event_ordered(
 	    curve_domain == ruled->Domain(curve_direction) &&
 	    ssi_extrusion_vector(*ruled, identity_tolerance, translation) &&
 	    std::fabs(translation * plane.Normal()) <= identity_tolerance &&
-	    std::fabs(plane.DistanceTo(ruled->PointAt(ruled->Domain(0).Min(),
-		ruled->Domain(1).Min()))) > identity_tolerance &&
+	    (!closed || std::fabs(plane.DistanceTo(ruled->PointAt(
+		ruled->Domain(0).Min(), ruled->Domain(1).Min()))) > identity_tolerance) &&
 	    quadratic_rail_breaks(*ruled, curve_direction, 0, plane,
 		identity_tolerance, roots, extrema);
 	if (!analytic) {
+	    // Extending beyond the face requires a complete set of
+	    // roots. Leave uncertain contacts to the bounded solver.
+	    if (extent == PlaneExtent::SupportingPlane)
+		return false;
 	    roots.clear();
 	    std::unique_ptr<ON_Curve> section(ruled_surface->IsoCurve(
 		curve_direction, ruling_domain.Mid()));
@@ -7617,6 +7631,9 @@ append_planar_ruled_ssi_event_ordered(
 	if (roots.empty() || append_section_events(events, pending))
 	    return true;
     }
+
+    if (extent == PlaneExtent::SupportingPlane)
+	return false;
 
     /* For an oblique plane, the intersection need not contain any complete
      * ruling.  A transverse section of a degree-one ruled surface can
