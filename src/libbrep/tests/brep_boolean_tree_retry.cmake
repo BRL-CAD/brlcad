@@ -130,10 +130,16 @@ check_intervals(retry_scaled_nested approximate)
 check_intervals(thin_intersection exact --require-faces 7 --require-trim-closure --ray-tolerance 0.00000005)
 
 # The isolated worker wraps the named combination in a database leaf.
-# Both entry points must find the absorption inside the union. The
-# original perturbation retry returned 37 faces with extra material.
+# Both entry points must find the absorption inside the union. A
+# whole-tree retry added material to r.rot428 and a local retry did
+# the same to r.rot128 before it could try the exact expression.
 check_intervals(r.rot428 exact --require-faces 26 --require-trim-closure --ray-tolerance 0.000005)
-require_output("brep r.rot428 brep" "r.rot428.brep is made")
-require_output("brep r.rot428.brep info" "faces: +26")
-require_output("brep r.rot428.brep valid" "brep is valid")
-require_output("brep r.rot428.brep solid" "brep is solid")
+foreach(region IN ITEMS r.rot428 r.rot128)
+  require_output("brep ${region} brep" "${region}.brep is made")
+  if(BREP_COMMAND_OUTPUT MATCHES "Retrying .*regularized")
+    message(FATAL_ERROR "${region} used perturbed operands")
+  endif()
+  require_output("brep ${region}.brep info" "faces: +26[\r\n]")
+  require_output("brep ${region}.brep valid" "brep is valid")
+  require_output("brep ${region}.brep solid" "brep is solid")
+endforeach()

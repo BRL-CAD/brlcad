@@ -34,6 +34,7 @@
 #include <exception>
 #include <limits>
 #include <list>
+#include <memory>
 #include <set>
 #include <string>
 #include <vector>
@@ -2911,39 +2912,11 @@ conv_tree(
 	return BREP_BOOLEAN_INVALID_INPUT;
     }
 
-    // Retry the complete union, including one reached through a
-    // combination leaf. Replaying successive prefixes of a union would
-    // miss later absorbing terms and repeatedly evaluate the same cuts.
-    if (t->tr_op == OP_UNION && !union_term && !regularization && !state.factoring_union) {
-	BooleanConversionState trial(state);
-	ON_Brep *candidate = *b;
-	const int primary = conv_tree(b, t, dbip, tol, NULL, bound, finite_context,
-	    tree_path, model_expansion, state, true);
-	if (!boolean_status_retryable(primary))
-	    return primary;
-
-	std::list<union tree> path;
-	const union tree *alternate = factored_union(t, path);
-	if (!alternate)
-	    return primary;
-
-	// The original owner survives a failed conversion. Use a clean
-	// result and the state from before this union, so discarded cuts
-	// cannot contribute repairs or displacements to the new result.
-	candidate->Destroy();
-	trial.factoring_union = true;
-	trial.capture_failure_snapshot = false;
-	const int status = conv_tree(&candidate, alternate, dbip, tol, NULL,
-	    bound, finite_context, tree_path + ".S", model_expansion, trial);
-	if (status < BREP_BOOLEAN_SUCCESS && status != BREP_BOOLEAN_BUDGET_EXCEEDED)
-	    return primary;
-	trial.factoring_union = false;
-	trial.capture_failure_snapshot = state.capture_failure_snapshot;
-	trial.regularization_attempts = state.regularization_attempts;
-	state = trial;
-	*b = candidate;
-	return status;
-    }
+    // Save the state at the enclosing union. Retrying successive
+    // prefixes would miss later absorbing terms and repeat prior cuts.
+    std::unique_ptr<BooleanConversionState> union_trial;
+    if (t->tr_op == OP_UNION && !union_term && !regularization && !state.factoring_union)
+	union_trial.reset(new BooleanConversionState(state));
 
     ON_Brep *left = NULL, *right = NULL, *old = NULL;
     int ret = 0;
@@ -3386,6 +3359,31 @@ conv_tree(
     }
     if (regularization != NULL && !regularization->IsSupported()) {
 	ret = BREP_BOOLEAN_UNSUPPORTED;
+    }
+    // A named combination inside a database leaf is eligible for local
+    // regularization even when it is the only object in the request.
+    // Try the exact expression before that retry can change its geometry.
+    if (union_trial && boolean_status_retryable(ret)) {
+	std::list<union tree> path;
+	const union tree *alternate = factored_union(t, path);
+	if (alternate) {
+	    BooleanConversionState &trial = *union_trial;
+	    trial.factoring_union = true;
+	    trial.capture_failure_snapshot = false;
+	    ON_Brep *candidate = *b;
+	    candidate->Destroy();
+	    const int status = conv_tree(&candidate, alternate, dbip, tol, NULL,
+		bound, finite_context, tree_path + ".S", model_expansion, trial);
+	    if (status >= BREP_BOOLEAN_SUCCESS || status == BREP_BOOLEAN_BUDGET_EXCEEDED) {
+		trial.factoring_union = false;
+		trial.capture_failure_snapshot = state.capture_failure_snapshot;
+		trial.regularization_attempts = state.regularization_attempts;
+		state = trial;
+		*b = candidate;
+		return status;
+	    }
+	    (*b)->Destroy();
+	}
     }
     if (boolean_status_retryable(ret) && regularization == NULL &&
 	!state.factoring_union && retry_eligible && t != state.root_tree)
