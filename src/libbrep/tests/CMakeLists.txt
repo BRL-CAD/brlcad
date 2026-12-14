@@ -197,6 +197,17 @@ add_brep_boolean_success_case(
   --require-faces 6 --require-trim-closure --require-material-match --ray-tolerance 0.000001
 )
 
+# Reversing the order of two concentric bores that meet inside
+# the stock must leave the same annulus between their walls.
+add_brep_boolean_fixture(brep_boolean_opposing_bores)
+foreach(order forward reverse)
+  add_brep_boolean_success_case(
+    brep_boolean_opposing_bores_${order} brep_boolean_opposing_bores ${order}.r
+    --require-faces 6 --require-trim-closure --require-material-match
+    --ray-tolerance 0.000005
+  )
+endforeach()
+
 # Both bores miss the rim. Depending on the clearance, the spurious
 # overlap left either naked edges or an unpaired closed section.
 add_brep_boolean_fixture(brep_boolean_bore_clearance)
@@ -893,6 +904,8 @@ add_exact_corpus_test(m35 r928 short_secants 9 65536 TIMEOUT 90 --ray-tolerance 
 add_exact_corpus_test(m35 r1012 refined_subtraction 7 65536 --ray-tolerance 0.000005 --require-trim-closure)
 add_exact_corpus_test(m35 r271 refined_subtraction 19 65536 --ray-tolerance 0.000005 --require-trim-closure)
 add_exact_corpus_test(m35 r306 refined_subtraction 20 65536 --ray-tolerance 0.000005 --require-trim-closure)
+
+add_exact_corpus_test(m35 r444 opposing_bores 6 65536 --ray-tolerance 0.000005 --require-trim-closure)
 
 # The approximate result of an intermediate intersection added
 # 55 extraneous intervals on the standard 16,384-ray sample.
@@ -1630,6 +1643,7 @@ cmakefiles(
   brep_boolean_annular_joins.asc
   brep_boolean_sphere_seam.asc
   brep_boolean_bore_clearance.asc
+  brep_boolean_opposing_bores.asc
   brep_boolean_crossing_caps.asc
   brep_boolean_hole_cycle.asc
   brep_boolean_torus_rim.asc
