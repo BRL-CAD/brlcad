@@ -1,10 +1,66 @@
-brlcad_addexec(nirt main.cpp "libanalyze;librt;libbu;${LINENOISE_LIBRARIES};${M_LIBRARY}")
-target_include_directories(nirt BEFORE PRIVATE ${CMAKE_CURRENT_SOURCE_DIR} ${CMAKE_CURRENT_SOURCE_DIR}/../libtermio)
+set(
+  NIRT_DBG_HDRS
+  ${BRLCAD_SOURCE_DIR}/include/bu/debug.h
+  ${BRLCAD_SOURCE_DIR}/include/nmg/debug.h
+  ${BRLCAD_SOURCE_DIR}/include/rt/debug.h
+  ${CMAKE_CURRENT_SOURCE_DIR}/debug.h
+)
+set(DEBUG_CMD_CPP "${CMAKE_CURRENT_BINARY_DIR}/debug_cmd.cpp")
+set(DEBUG_CMD_HDRS "${CMAKE_CURRENT_BINARY_DIR}/nirt_dbg_hdrs.cmake")
+
+file(REMOVE "${DEBUG_CMD_HDRS}")
+foreach(hdr ${NIRT_DBG_HDRS})
+  file(APPEND "${DEBUG_CMD_HDRS}" "${hdr}\n")
+endforeach()
+
+add_custom_command(
+  OUTPUT ${DEBUG_CMD_CPP}
+  COMMAND ${BRLCAD_SANITIZER_BUILD_TOOL_LAUNCHER}
+    $<TARGET_FILE:debug2c> ${DEBUG_CMD_HDRS} ${DEBUG_CMD_CPP}
+  DEPENDS debug2c
+  COMMENT "[DEBUG2C] Scanning for NIRT debugging variables"
+)
+add_custom_target(nirt_debug_cmd DEPENDS ${DEBUG_CMD_CPP})
+set_source_files_properties(core.cpp PROPERTIES OBJECT_DEPENDS ${DEBUG_CMD_CPP})
+distclean(${DEBUG_CMD_CPP})
+distclean(${DEBUG_CMD_HDRS})
+
+set(
+  NIRT_CORE_SOURCES
+  core.cpp
+  diff.cpp
+)
+add_library(nirt-core OBJECT ${NIRT_CORE_SOURCES})
+target_compile_definitions(nirt-core PRIVATE BRLCADBUILD HAVE_CONFIG_H)
+target_link_libraries(nirt-core PRIVATE librt libbu ${M_LIBRARY})
+target_include_directories(
+  nirt-core BEFORE PRIVATE
+  ${CMAKE_CURRENT_SOURCE_DIR}
+  ${CMAKE_CURRENT_BINARY_DIR}
+)
+add_dependencies(nirt-core nirt_debug_cmd)
+
+brlcad_addexec(nirt "main.cpp;options.cpp" "nirt-core;librt;libbu;${LINENOISE_LIBRARIES};${M_LIBRARY}")
+if(TARGET nirt)
+  add_dependencies(nirt nirt_debug_cmd)
+endif()
+target_include_directories(
+  nirt BEFORE PRIVATE
+  ${CMAKE_CURRENT_SOURCE_DIR}
+  ${CMAKE_CURRENT_BINARY_DIR}
+  ${CMAKE_CURRENT_SOURCE_DIR}/../libtermio
+)
 set_property(TARGET nirt APPEND PROPERTY COMPILE_DEFINITIONS "LINENOISE_DLL_IMPORTS")
 
 brlcad_addexec(showshot showshot.c "libbn;${M_LIBRARY}")
 
-cmakefiles(CMakeLists.txt)
+cmakefiles(
+  CMakeLists.txt
+  ${NIRT_CORE_SOURCES}
+  debug.h
+  nirt_impl.h
+  nirt_private.h
+)
 
 # Local Variables:
 # tab-width: 8

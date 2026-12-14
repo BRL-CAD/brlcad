@@ -29,6 +29,7 @@
 #include <ctype.h>
 #include <string.h>
 
+#include "analyze/debug.h"
 #include "bu/debug.h"
 #include "rt/debug.h"
 #include "nmg/debug.h"
