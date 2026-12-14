@@ -375,6 +375,67 @@ check_trim_overlap()
 }
 
 
+static int
+check_nurbs_trim_overlap()
+{
+    // The pieces have a common knot coordinate even across reversal.
+    // Changing an interior weight keeps the endpoints fixed but moves
+    // the arc away from the original trim.
+    ON_NurbsCurve whole(2, true, 3, 3);
+    if (!whole.MakeClampedUniformKnotVector(1.0) ||
+	!whole.SetCV(0, ON_3dPoint(0.0, 0.0, 0.0)) ||
+	!whole.SetCV(1, ON_4dPoint(1.0, 1.0, 0.0, 2.0)) ||
+	!whole.SetCV(2, ON_3dPoint(1.0, 0.0, 0.0)))
+	return 1;
+
+    const ON_Interval span(0.25, 0.75);
+    ON_NurbsCurve part(whole);
+    if (!part.Trim(span))
+	return 1;
+    const ON_Interval forward = whole.Domain();
+    ON_Interval source = span;
+    ON_X_EVENT event;
+    for (int direction : {1, -1}) {
+	if (direction < 0) {
+	    if (!part.Reverse())
+		return 1;
+	    source.Swap();
+	}
+	for (bool swap : {false, true}) {
+	    const auto &a = swap ? part : whole;
+	    const auto &b = swap ? whole : part;
+	    if (!boolean_nurbs_trim_overlap(a, swap ? source : forward, b,
+		    swap ? forward : source, ON_ZERO_TOLERANCE, event) ||
+		event.m_type != ON_X_EVENT::ccx_overlap)
+		return 1;
+	    for (int end = 0; end < 2; ++end) {
+		const int original = swap && direction < 0 ? 1 - end : end;
+		const double t = span[original];
+		if (!EQUAL(event.m_a[end], swap ? direction * t : t) ||
+		    !EQUAL(event.m_b[end], swap ? t : direction * t) ||
+		    whole.PointAt(t).DistanceTo(event.m_A[end]) > ON_ZERO_TOLERANCE ||
+		    event.m_A[end].DistanceTo(event.m_B[end]) > ON_ZERO_TOLERANCE)
+		    return 1;
+	    }
+	}
+    }
+
+    ON_NurbsCurve partial(whole);
+    const ON_Interval left(0.0, span.Mid());
+    if (!partial.Trim(left) || boolean_nurbs_trim_overlap(partial, left, part,
+	    source, ON_ZERO_TOLERANCE, event))
+	return 1;
+    if (!part.SetWeight(1, part.Weight(1) * 2.0) ||
+	boolean_nurbs_trim_overlap(whole, forward, part, source,
+	    ON_ZERO_TOLERANCE, event))
+    {
+	bu_log("Accepted a modified spline as an unchanged source trim.\n");
+	return 1;
+    }
+    return 0;
+}
+
+
 // A 0.0001-wide UV cut leaves an unused piece of length 5e-11,
 // too short for ON_LineCurve::Split to construct.
 static int
@@ -517,6 +578,7 @@ main(int, char *argv[])
     failures += check_section_partition();
     failures += check_trim_projection();
     failures += check_trim_overlap();
+    failures += check_nurbs_trim_overlap();
     failures += check_section_crossings();
     return failures;
 }

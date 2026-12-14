@@ -15121,12 +15121,20 @@ original_trim_overlap(const ON_Curve &a, const ON_Curve &b,
     if (!first || !second || !first->source || first->source != second->source)
 	return false;
 
-    const auto *x = ON_PolylineCurve::Cast(&a);
-    const auto *y = ON_PolylineCurve::Cast(&b);
+    const double roundoff = std::min(tol.point, ON_ZERO_TOLERANCE);
     ON_X_EVENT event;
-    if (!x || !y || !boolean_polyline_trim_overlap(*x, first->span, *y,
-	    second->span, std::min(tol.point, ON_ZERO_TOLERANCE), event))
-	return false;
+    if (const auto *x = ON_NurbsCurve::Cast(&a)) {
+	const auto *y = ON_NurbsCurve::Cast(&b);
+	if (!y || !boolean_nurbs_trim_overlap(*x, first->span, *y,
+		second->span, roundoff, event))
+	    return false;
+    } else {
+	const auto *line = ON_PolylineCurve::Cast(&a);
+	const auto *other = ON_PolylineCurve::Cast(&b);
+	if (!line || !other || !boolean_polyline_trim_overlap(*line, first->span,
+		*other, second->span, roundoff, event))
+	    return false;
+    }
     events.Append(event);
     return true;
 }
@@ -24097,7 +24105,7 @@ get_face_trim_loop(const ON_Brep *brep, int face_loop_index,
 	if (!curve)
 	    unresolved_ssi_interval();
 	face_trim_loop.Append(curve);
-	if (ON_PolylineCurve::Cast(curve))
+	if (ON_PolylineCurve::Cast(curve) || ON_NurbsCurve::Cast(curve))
 	    BooleanSectionData::Set(*curve, -1, ON_Interval(0.0, 1.0), &trim);
     }
 }

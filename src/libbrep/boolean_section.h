@@ -20,6 +20,7 @@
 
 #include "brep.h"
 #include "brep_except.h"
+#include "nurbs_overlap.h"
 
 
 // A linked section already has two boundary hits. Preserve Split's
@@ -211,6 +212,29 @@ boolean_edge_crossing(const ON_Curve &edge, const ON_Surface &surface,
 	uv.y += v;
     }
     return false;
+}
+
+
+// Use only on restrictions of the same source trim. Splitting
+// preserves knot coordinates and reversing negates them. Require one
+// entire restriction to match so a crossing outside a partial overlap
+// still goes through the general intersection routine.
+inline bool
+boolean_nurbs_trim_overlap(const ON_NurbsCurve &a, const ON_Interval &first,
+    const ON_NurbsCurve &b, const ON_Interval &second, double tolerance,
+    ON_X_EVENT &event)
+{
+    if ((!first.Includes(second) && !second.Includes(first)) ||
+	!first.IsInterval() || !second.IsInterval())
+	return false;
+    const bool reverse = first.IsIncreasing() != second.IsIncreasing();
+    const ON_Interval da = a.Domain();
+    const ON_Interval db = b.Domain();
+    const ON_Interval oriented = reverse ? ON_Interval(-db.Max(), -db.Min()) : db;
+    if (!da.Includes(oriented) && !oriented.Includes(da))
+	return false;
+
+    return shared_parameter_overlap(a, da, b, db, reverse, tolerance, event);
 }
 
 
