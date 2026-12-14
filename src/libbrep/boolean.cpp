@@ -6026,7 +6026,7 @@ restore_planar_section(const ON_Surface *surface, ON_Curve *&trace,
 {
     ON_Plane plane;
     AffinePlanarSurface mapping;
-    if (trace->Degree() != 1 || !trace->IsClosed() ||
+    if (trace->Degree() != 1 || trace->IsClosed() != model.IsClosed() ||
 	!surface->IsPlanar(&plane) || !affine_planar_surface_mapping(surface, mapping))
 	return;
 
@@ -6035,7 +6035,7 @@ restore_planar_section(const ON_Surface *surface, ON_Curve *&trace,
 	    boolean_ssi_tolerance, &orientation) || orientation != 0)
 	return;
     std::unique_ptr<ON_Curve> projected(affine_planar_parameter_curve(
-	model, plane, mapping, boolean_ssi_tolerance));
+	model, plane, mapping, boolean_ssi_tolerance, model.IsClosed()));
     if (!projected || !parameter_curve_lifts_to_model_curve(surface,
 	    projected.get(), &model, boolean_ssi_tolerance))
 	return;
@@ -6094,7 +6094,7 @@ get_subcurves_inside_faces(
 	}
     }
 
-    if (event->m_curve3d->IsClosed() && event->m_curve3d->Degree() > 1) {
+    if (event->m_curve3d->Degree() > 1) {
 	const ON_Surface *a = brep1->m_F[face_i1].SurfaceOf();
 	const ON_Surface *b = brep2->m_F[face_i2].SurfaceOf();
 	restore_planar_section(a, event->m_curveA, b, *event->m_curveB, *event->m_curve3d);
