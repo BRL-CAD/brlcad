@@ -95,7 +95,8 @@ sets (see ADDITIONAL OPTIONS and OCCLUSION CHECKING).
 
 *-V* _#[:#]_::
   View aspect ratio, width over height, as a fraction or colon ratio
-  (e.g. *-V1.33* or *-V4:3*).
+  (e.g. *-V1.33* or *-V4:3*).  Defaults to the image width/height
+  (square pixels).
 
 *-M*::
   Read the model2view matrix and any animation script from standard input.

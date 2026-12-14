@@ -259,7 +259,7 @@ sets the Boolean variable __use_air__ to the given value. The default is 0, whic
 
 
 *-V  #[:#]*, *--view-aspect #[:#]*::
-sets the view aspect. This is the ratio of width over height and can be specified as either a fraction or a colon-separated ratio. For example, the NTSC aspect ratio can be specified by either *-V1.33* or *-V4:3* .
+sets the view aspect. This is the ratio of width over height and can be specified as either a fraction or a colon-separated ratio. For example, the NTSC aspect ratio can be specified by either *-V1.33* or *-V4:3* . Without *-V*, the aspect is the image width over height, which makes the pixels square.
 
 
 *-W*, *--white-background*::

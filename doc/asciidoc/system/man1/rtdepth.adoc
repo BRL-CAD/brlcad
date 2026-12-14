@@ -79,6 +79,7 @@ also honored; see that manual page for the complete list.
 
 *-V* _#[:#]_::
   Set the view aspect ratio width/height (e.g. 1.33 or 4:3).
+  Defaults to the image width/height (square pixels).
 
 *-o* _file_::
   Write the depth image to _file_ instead of a framebuffer.  The format follows the extension (e.g. *.pix*, *.png*, or *.bw* for grayscale).

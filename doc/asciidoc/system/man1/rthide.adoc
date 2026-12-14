@@ -81,6 +81,7 @@ described first below.
 
 *-V* _#[:#]_::
   View aspect ratio, width/height (e.g. 1.33 or 4:3).
+  Defaults to the image width/height (square pixels).
 
 *-p* _deg_::
   Perspective angle in degrees (0 <= deg < 180; 0 means orthographic).

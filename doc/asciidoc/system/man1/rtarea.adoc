@@ -108,6 +108,7 @@ WARNING: The terminology and output format of *rtarea* may change in future rele
 
 *-V* _#[:#]_::
   Set the view aspect ratio width/height (e.g. 1.33 or 4:3).
+  Defaults to the image width/height (square pixels).
 
 *-u* _units_::
   Report areas in the named units (default mm).  Use *-u model* for the database's local units.

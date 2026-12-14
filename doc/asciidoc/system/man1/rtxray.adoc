@@ -94,6 +94,7 @@ also honored; see that manual page for the complete list.
 
 *-V* _#[:#]_::
   Set the view aspect ratio width/height (e.g. 1.33 or 4:3).
+  Defaults to the image width/height (square pixels).
 
 *-l* _#_::
   Select the lighting (output) model: *-l 0* (default) writes a line-buffered grayscale image; *-l 1* writes raw double-precision solid path lengths (requires *-o*).

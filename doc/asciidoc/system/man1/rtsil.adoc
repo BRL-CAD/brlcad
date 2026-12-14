@@ -70,6 +70,7 @@ page for the complete list.
 
 *-V* _#[:#]_::
   Set the view aspect ratio width/height (e.g. 1.33 or 4:3).
+  Defaults to the image width/height (square pixels).
 
 *-g* _mm_::
   Set the grid cell width in millimeters.
