@@ -8,6 +8,7 @@ set(
   grid.h
   heal.h
   info.h
+  interior.h
   nirt.h
   pnts.h
   polygonize.h

@@ -33,6 +33,7 @@ set(
   density.cpp
   globals.c
   inside.c
+  interior.cpp
   mass.c
   moments.c
   nirt/nirt.cpp

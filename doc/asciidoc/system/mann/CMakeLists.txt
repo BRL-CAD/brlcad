@@ -168,6 +168,7 @@ set(
   in.adoc
   inside.adoc
   instance.adoc
+  interior.adoc
   isize.adoc
   item.adoc
   joint.adoc

@@ -1,0 +1,197 @@
+= INTERIOR(nged)
+:doctype: manpage
+:mansource: BRL-CAD
+:manmanual: BRL-CAD User Commands
+
+== NAME
+interior - Create a BoT solid from the enclosed empty space of an object
+around a point.
+
+== SYNOPSIS
+
+[source]
+----
+interior [options] {object} {x y z} {output}
+----
+
+
+[[description]]
+== DESCRIPTION
+
+*interior* finds the empty space within _object_ that encloses the point
+(_x_, _y_, _z_), such as the air inside a vehicle compartment, and writes
+it as a new BoT solid named _output_.  The space grows around corners,
+through doorways and other passages, and stops at windows and other
+openings without escaping the object.  The resulting BoT does not overlap
+_object_.  The point and all lengths are in the current local units.
+
+The point should lie in the open part of the space rather than in a
+narrow gap or right beside a window.  _object_ may be any primitive or
+combination; air regions are treated as empty space unless *-a* is given.
+
+=== Method
+
+*Sampling*::
+  Rays along the three axes sample _object_ onto a grid of cubic voxels.
+  Any voxel in which a ray finds material is solid.
+
+*Enclosed core*::
+  Starting at the point, the space grows through voxels wider than the
+  gap size from which few of the rays cast in every direction escape
+  _object_: by default, no more than a quarter of them.  About half of the
+  rays escape in the plane of a window, so this core stops short of
+  windows and other wide openings.
+
+*Capping*::
+  The remaining empty space is divided between the core and the space
+  outside _object_ at the narrowest cross-section of each opening between
+  them, which caps windows, holes, and seams there.  Where an opening is
+  uniformly narrow, as through a wall's thickness, the cap lies at its
+  inner end.  Space wider than the gap size that can be reached only
+  through a narrower gap counts as outside, which closes such gaps.
+
+*Overlap avoidance*::
+  Voxels beside both the space and material are sampled again with twice
+  as many rays per voxel edge, catching thin parts that cross a voxel
+  between its first rays.  The mesh keeps half of that denser ray spacing
+  clear of every voxel known to contain material.
+
+*Meshing*::
+  The boundary of the space's voxels becomes a closed, consistently
+  oriented triangle mesh, which is then smoothed without approaching
+  material.
+
+When it succeeds, the command reports the volume of _output_, its
+triangle count, the voxel size, and the width and location of the widest
+opening it capped.  It fails without creating _output_ when the point lies
+within material (naming the region), outside the bounds of _object_, or
+in space that is not enclosed, and reports the fraction of rays that
+escape from the point in that case.
+
+
+[[options]]
+== OPTIONS
+
+*-g*, *--gap* _size_::
+  Width of the widest gap, hole, or seam to close.  The space does not
+  grow through such an opening into wider space beyond it, and caps it
+  where it is narrowest.  Raise it to keep the space
+  from flowing through small holes into neighboring compartments.
+  Openings wider than the gap size, such as windows, are capped by the
+  escape limit instead.
++
+  Default and minimum: two voxels, the narrowest opening that sampling
+  can tell apart from a leak where thin walls meet.
+
+*-e*, *--escape* _fraction_::
+  Largest fraction, between 0 and 1, of the rays cast in every direction
+  from a point that may escape _object_ for the point to belong to the
+  enclosed core.  Lower values keep the core further from openings; higher
+  values let it grow toward and through them.
++
+  Default: *0.25*.
+
+*-s*, *--voxel-size* _size_::
+  Edge length of the cubic voxels.  Smaller voxels follow walls more
+  closely and resolve narrower spaces at the cost of time and memory.
++
+  Default: the smallest size that keeps the grid within the voxel limit.
+
+*-n*, *--max-voxels* _count_::
+  Largest number of voxels in the grid, which bounds memory use.
++
+  Default: *16777216*.
+
+*-S*, *--samples* _n_::
+  Rays per voxel edge along each axis, so each voxel is sampled by
+  _n_ x _n_ rays in each direction.  More rays catch thinner parts.
++
+  Default: *2*.
+
+*-m*, *--smooth* _passes_::
+  Smoothing passes applied to the mesh.  Zero keeps the voxel faces.
++
+  Default: *10*.
+
+*-a*, *--air*::
+  Treat air regions within _object_ as obstacles rather than empty space.
+
+*-v*, *--verbose*::
+  Report the grid, the escape fraction at the point, and progress.
+
+*-h*, *--help*::
+  Print command help and exit.
+
+
+[[examples]]
+== EXAMPLES
+
+.Fill a hollow box
+====
+[source,console]
+----
+mged> in outer.s rpp -60 60 -60 60 -60 60
+mged> in inner.s rpp -50 50 -50 50 -50 50
+mged> r box.r u outer.s - inner.s
+mged> interior box.r 0 0 0 box_air
+----
+
+Creates the BoT _box_air_ filling the cavity of _box.r_.
+
+====
+
+.Air in a truck cab
+====
+[source,console]
+----
+mged> opendb m35.g
+mged> units mm
+mged> interior component 2700 0 1800 cab_air
+mged> r cab_air.r u cab_air
+mged> attr set cab_air.r aircode 1
+----
+
+Fills the cab of the M35 truck from a point above its seat, capping the
+windshield and side windows, and makes the result an air region.
+
+====
+
+.Keep the space out of neighboring compartments
+====
+[source,console]
+----
+mged> interior -g 75 component 2700 0 1800 cab_air
+----
+
+Closes holes up to 75 mm wide, such as pedal and wiring holes, so the
+space stays within the cab.
+
+====
+
+
+[[limitations]]
+== LIMITATIONS
+
+Parts thinner than the denser ray spacing (the voxel size divided by twice
+the samples) can be missed where they lie entirely between rays; a
+smaller voxel size or more samples finds them.  Caps lie within about a
+voxel of an opening's narrowest cross-section.
+
+
+[[see_also]]
+== SEE ALSO
+
+*bot*(nged), *gqa*(nged), *rtcheck*(1), *voxelize*(nged)
+
+
+[[author]]
+== AUTHOR
+
+BRL-CAD Team
+
+
+[[bug_reports]]
+== BUG REPORTS
+
+Reports of bugs or problems should be submitted via electronic mail to
+devs@brlcad.org

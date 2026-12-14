@@ -234,6 +234,7 @@ static struct cmdtab mged_cmdtab[] = {
     {MGED_CMD_MAGIC, "interrupt", cmd_interrupt, GED_FUNC_PTR_NULL, NULL},
     {MGED_CMD_MAGIC, "inside", cmd_ged_inside, ged_exec_inside, NULL},
     {MGED_CMD_MAGIC, "instance", cmd_ged_plain_wrapper, ged_exec_instance, NULL},
+    {MGED_CMD_MAGIC, "interior", cmd_ged_plain_wrapper, ged_exec_interior, NULL},
     {MGED_CMD_MAGIC, "isize", cmd_ged_plain_wrapper, ged_exec_isize, NULL},
     {MGED_CMD_MAGIC, "item", cmd_ged_plain_wrapper, ged_exec_item, NULL},
     {MGED_CMD_MAGIC, "joint", cmd_ged_plain_wrapper, ged_exec_joint, NULL},
