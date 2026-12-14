@@ -1468,6 +1468,57 @@ transverse_sections(const ON_Surface *first, const ON_Surface *second,
 }
 
 
+// The entire side of the parameter rectangle maps to a pole. Each
+// meridian must end at the pole, without an extra curve along that side.
+static int
+check_polar_sections()
+{
+    const ON_3dPoint center(32768.0, -8192.0, 256.0);
+    const double x = 7.0, y = 5.0, z = 3.0;
+    ON_NurbsSurface shell;
+    const ON_Sphere unit(center, 1.0);
+    if (!unit.GetNurbForm(shell) ||
+	!shell.Transform(ON_Xform::ScaleTransformation(unit.plane, x, y, z)))
+	return 1;
+
+    const ON_3dVector pole = z * ON_3dVector::ZAxis;
+    const ON_3dVector axes[] = {x * ON_3dVector::XAxis, y * ON_3dVector::YAxis};
+    for (const auto &axis : axes) {
+	ON_NurbsSurface plane;
+	if (!make_affine_planar_surface(plane, center - axis - pole, 2.0 * axis, 2.0 * pole))
+	    return 1;
+	for (int order = 0; order < 2; ++order) {
+	    const ON_Surface *a = order ? &plane : &shell;
+	    const ON_Surface *b = order ? &shell : &plane;
+	    ON_ClassArray<ON_SSX_EVENT> events;
+	    if (!transverse_sections(a, b, 2, false, events, 1))
+		return 1;
+	    int positive = 0;
+	    for (int i = 0; i < events.Count(); ++i) {
+		const ON_Curve &curve = *events[i].m_curve3d;
+		ON_3dPoint start = curve.PointAtStart(), end = curve.PointAtEnd();
+		if (start.z > end.z)
+		    std::swap(start, end);
+		const ON_3dPoint mid = curve.PointAt(curve.Domain().Mid());
+		const bool plus = (mid - center) * axis > 0.0;
+		if (start.DistanceTo(center - pole) > ON_ZERO_TOLERANCE ||
+		    end.DistanceTo(center + pole) > ON_ZERO_TOLERANCE ||
+		    mid.DistanceTo(plus ? center + axis : center - axis) > ON_ZERO_TOLERANCE ||
+		    !coherent_ssi_event(events[i], a, b, ON_ZERO_TOLERANCE))
+		    return 1;
+		if (plus)
+		    ++positive;
+	    }
+	    if (positive != 1)
+		return 1;
+	}
+	if (!shell.Transpose())
+	    return 1;
+    }
+    return 0;
+}
+
+
 // Both arcs meet at the seam and reach opposite sides of the rim.
 static int
 check_cylinder_arc_ends(const ON_ClassArray<ON_SSX_EVENT> &events,
@@ -2489,6 +2540,7 @@ main(int, char *argv[])
 	check_planar_oblique_tapered_ruled_events() +
 	check_planar_revolution_events() +
 	check_planar_elliptical_revolution_events() +
+	check_polar_sections() +
 	check_nested_tori() + check_torus_sections() + check_finite_cylinder_torus() +
 	check_shallow_cylinder_torus() + check_clipped_torus_sections() +
 	check_torus_latitudes(false) + check_torus_latitudes(true) +
