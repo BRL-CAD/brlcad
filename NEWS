@@ -13,6 +13,7 @@ changes made.  See document footer for additional details.
 --- 202X-XX-XX  Release 7.48.0                                     ---
 ----------------------------------------------------------------------
 
+* closed B-Rep cuts around holes on curved faces - Cliff Yapp
 * preserved thin walls in B-Rep cuts on drilled plates - Cliff Yapp
 * preserved narrow B-Rep cuts at planar caps - Cliff Yapp
 * fixed B-Rep cuts across annular end faces - Cliff Yapp
