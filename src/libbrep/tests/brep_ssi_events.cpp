@@ -1482,7 +1482,14 @@ check_polar_sections()
 	return 1;
 
     const ON_3dVector pole = z * ON_3dVector::ZAxis;
-    const ON_3dVector axes[] = {x * ON_3dVector::XAxis, y * ON_3dVector::YAxis};
+    // Exercise both a cut inside a quadrant and one just off the
+    // periodic seam, with the shell transposed on alternate passes.
+    const double near_seam = 1.0e-6;
+    const ON_3dVector axes[] = {
+	x * ON_3dVector::XAxis, y * ON_3dVector::YAxis,
+	ON_3dVector(0.8 * x, 0.6 * y, 0.0),
+	ON_3dVector(x * std::cos(near_seam), y * std::sin(near_seam), 0.0)
+    };
     for (const auto &axis : axes) {
 	ON_NurbsSurface plane;
 	if (!make_affine_planar_surface(plane, center - axis - pole, 2.0 * axis, 2.0 * pole))
