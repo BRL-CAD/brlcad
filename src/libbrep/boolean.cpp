@@ -10373,9 +10373,19 @@ close_boundary_cycle(ON_ClassArray<LinkedCurve> &curves,
     const TrimmedFace *face, int source_face_index,
     const ON_Brep *brep1, const ON_Brep *brep2)
 {
-    if (!face || !face->m_face || face->m_innerloop.empty() ||
-	!face->m_face->IsPlanar())
+    if (!face || !face->m_face || face->m_innerloop.empty())
 	return;
+
+    // A curved patch admits the same walk in its parameter chart.
+    // Leave identified sides and collapsed poles to the seam handlers.
+    for (int i = 0; i < face->m_face->LoopCount(); ++i) {
+	const ON_BrepLoop *loop = face->m_face->Loop(i);
+	for (int j = 0; j < loop->TrimCount(); ++j) {
+	    const ON_BrepTrim::TYPE type = loop->Trim(j)->m_type;
+	    if (type == ON_BrepTrim::seam || type == ON_BrepTrim::singular)
+		return;
+	}
+    }
 
     struct Cut {
 	int index;

@@ -1401,6 +1401,9 @@ add_exact_corpus_test(
 )
 add_exact_corpus_test(m35 r700 collapsed_seam 21 262144 --ray-tolerance 0.000005 --max-trim-gap 0.000001)
 
+# Two cuts join the outer rim to a hole on a trimmed spherical face.
+add_exact_corpus_test(m35 r415 curved_cycle 59 262144 TIMEOUT 90 --ray-tolerance 0.000005 --require-trim-closure)
+
 # Two samples at the same corner used to produce an invalid closed
 # polyline, blocking the first cut before trim assembly.
 add_exact_corpus_test(m35 r906 corner_contact 10 16384)
