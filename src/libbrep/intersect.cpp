@@ -10008,6 +10008,173 @@ append_planar_torus_ssi_events_ordered(
 }
 
 
+namespace torus_sections {
+
+static double
+angle_near(double angle, double reference)
+{
+    const double period = 2.0 * ON_PI;
+    return angle + period * std::round((reference - angle) / period);
+}
+
+
+// The generating arc can be shortened after an earlier cut. Recover
+// the frame directly from the profile so a trim still has the correct
+// angular parameterization on that patch.
+struct Ring {
+    const ON_RevSurface *surface;
+    const ON_Arc *arc;
+    int rotation;
+    ON_3dPoint center;
+    ON_3dVector axis, x, y;
+    double major, minor;
+
+    bool load(const ON_Surface *input, double roundoff)
+    {
+	surface = ON_RevSurface::Cast(input);
+	const ON_ArcCurve *profile = surface ? ON_ArcCurve::Cast(surface->m_curve) : nullptr;
+	if (!profile || profile->Dimension() != 3 || !profile->IsValid())
+	    return false;
+	rotation = surface->m_bTransposed ? 1 : 0;
+	if (!surface->IsClosed(rotation) || !surface->m_t.IsIncreasing() ||
+	    std::fabs(surface->m_angle.Length() - 2.0 * ON_PI) > ON_ZERO_TOLERANCE)
+	    return false;
+	arc = &profile->m_arc;
+	axis = surface->m_axis.Direction();
+	if (!axis.Unitize())
+	    return false;
+	center = surface->m_axis.ClosestPointTo(arc->Center());
+	x = arc->Center() - center;
+	major = x.Length();
+	minor = arc->Radius();
+	if (major <= minor + roundoff || !x.Unitize())
+	    return false;
+	y = ON_CrossProduct(axis, x);
+	return ON_CrossProduct(arc->plane.zaxis, y).Length() * minor <= roundoff;
+    }
+
+    ON_3dVector seam() const
+    {
+	return std::cos(surface->m_angle.Min()) * x + std::sin(surface->m_angle.Min()) * y;
+    }
+
+    double turn(const ON_3dVector &radial) const
+    {
+	const double a = std::atan2(radial * y, radial * x);
+	return surface->m_angle.NormalizedParameterAt(angle_near(a, surface->m_angle.Mid()));
+    }
+
+    double profile_angle(double dr, double h) const
+    {
+	const ON_3dVector v = dr * x + h * axis;
+	return std::atan2(v * arc->plane.yaxis, v * arc->plane.xaxis);
+    }
+
+    bool outside(double angle, double tolerance) const
+    {
+	const ON_Interval domain = arc->Domain();
+	return angle < domain.Min() - tolerance / minor ||
+	    angle > domain.Max() + tolerance / minor;
+    }
+
+    ON_2dPoint uv(double fraction, double angle) const
+    {
+	ON_2dPoint p;
+	p[rotation] = surface->m_t.ParameterAt(fraction);
+	p[1 - rotation] = surface->Domain(1 - rotation).ParameterAt(
+	    arc->Domain().NormalizedParameterAt(angle));
+	return p;
+    }
+};
+
+
+static bool
+coaxial(const ON_Surface *a, const ON_Surface *b,
+    ON_ClassArray<ON_SSX_EVENT> &events, double tolerance)
+{
+    if (!ON_RevSurface::Cast(a) || !ON_RevSurface::Cast(b))
+	return false;
+    const double scale = std::max(ruled_coordinate_scale(*a), ruled_coordinate_scale(*b));
+    const double roundoff = ruled_identity_tolerance(scale, tolerance);
+    Ring first, second;
+    if (!first.load(a, roundoff) || !second.load(b, roundoff))
+	return false;
+    const ON_3dVector delta = second.center - first.center;
+    if (ON_CrossProduct(first.axis, second.axis).Length() * scale > roundoff ||
+	ON_CrossProduct(first.axis, delta).Length() > roundoff)
+	return false;
+
+    // In a meridian half-plane the two profiles are circles. A
+    // transverse crossing sweeps out a complete circle in space.
+    const double dr = second.major - first.major;
+    const double dz = delta * first.axis;
+    const double distance = std::hypot(dr, dz);
+    const double sum = first.minor + second.minor;
+    const double diff = first.minor - second.minor;
+    if (distance > sum + tolerance || distance < std::fabs(diff) - tolerance)
+	return true;
+    if (distance >= sum - tolerance || distance <= std::fabs(diff) + tolerance)
+	return false;
+    const double along = 0.5 * (distance + diff * sum / distance);
+    const double across = std::sqrt((first.minor - along) * (first.minor + along));
+    if (!std::isfinite(across) || across <= tolerance)
+	return false;
+
+    // Splitting at the second seam keeps both angular trims linear.
+    // Reversing the second axis reverses the traversal of its chart.
+    const double sense = first.axis * second.axis < 0.0 ? -1.0 : 1.0;
+    double split = first.turn(second.seam());
+    if ((first.seam() - second.seam()).Length() * scale <= roundoff)
+	split = 0.0;
+
+    if (!(split >= 0.0 && split < 1.0))
+	return false;
+    ON_ClassArray<ON_SSX_EVENT> pending;
+    for (int side : {-1, 1}) {
+	const double r = (along * dr - side * across * dz) / distance;
+	const double h = (along * dz + side * across * dr) / distance;
+	const double alpha = angle_near(first.profile_angle(r, h), first.arc->Domain().Mid());
+	const double beta = angle_near(second.profile_angle(r - dr, sense * (h - dz)),
+	    second.arc->Domain().Mid());
+
+	if (!first.arc->Domain().Includes(alpha) || !second.arc->Domain().Includes(beta)) {
+	    // Leave contacts at an arc end to the bounded surface solver.
+	    if (first.outside(alpha, tolerance) || second.outside(beta, tolerance))
+		continue;
+	    return false;
+	}
+
+	for (const ON_Interval &span : {ON_Interval(0.0, split), ON_Interval(split, 1.0)}) {
+	    if (!span.IsIncreasing())
+		continue;
+	    const double offset = span.Min() < split ? 1.0 - split : -split;
+	    const auto parameter = [&](double t) {
+		return sense > 0.0 ? t + offset : 1.0 - (t + offset);
+	    };
+	    const ON_2dPoint a0 = first.uv(span.Min(), alpha);
+	    const ON_2dPoint a1 = first.uv(span.Max(), alpha);
+	    const ON_2dPoint b0 = second.uv(parameter(span.Min()), beta);
+	    const ON_2dPoint b1 = second.uv(parameter(span.Max()), beta);
+	    std::unique_ptr<ON_Curve> circle(
+		a->IsoCurve(first.rotation, a0[1 - first.rotation]));
+	    if (!circle || !ON_ArcCurve::Cast(circle.get()) ||
+		!circle->Trim(ON_Interval(a0[first.rotation], a1[first.rotation])) ||
+		!circle->IsValid() ||
+		circle->PointAtStart().DistanceTo(b->PointAt(b0.x, b0.y)) > roundoff ||
+		circle->PointAtEnd().DistanceTo(b->PointAt(b1.x, b1.y)) > roundoff)
+		return false;
+	    if (set_ssx_event_from_curves(pending.AppendNew(), circle.release(),
+		    new ON_LineCurve(a0, a1), new ON_LineCurve(b0, b1), a, b, true))
+		return false;
+	}
+    }
+
+    return !pending.Count() || append_section_events(events, pending);
+}
+
+} // namespace torus_sections
+
+
 // Slice parallel to both ruling directions. Each extruded ellipse
 // supplies two straight lines in a slice. Intersect all four pairs
 // independently. When the projected radii are nearly equal a walk
@@ -13135,8 +13302,10 @@ ON_Intersect(const ON_Surface *surfA,
     double fitting_tolB = tolerance_2d_from_3d(fitting_tol,
 					       rootB, surfB, surfaceB_udomain, surfaceB_vdomain);
 
-    if ((!surfaceA_udomain && !surfaceA_vdomain && !surfaceB_udomain &&
-	    !surfaceB_vdomain && parallel_extrusion_sections(surfA, surfB, x, isect_tol)) ||
+    const bool full_domains = !surfaceA_udomain && !surfaceA_vdomain &&
+	!surfaceB_udomain && !surfaceB_vdomain;
+    if ((full_domains && (parallel_extrusion_sections(surfA, surfB, x, isect_tol) ||
+		torus_sections::coaxial(surfA, surfB, x, overlap_tol))) ||
 	append_affine_planar_ssi_event(surfA, surfB, x, isect_tol,
 	    isect_tolA, isect_tolB))
     {
