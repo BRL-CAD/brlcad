@@ -946,6 +946,11 @@ add_exact_corpus_test(m35 r79 nested_tori 7 16384 --ray-tolerance 0.000005 --req
 # side trims and adjoining sections. The largest gap is 0.0186 mm.
 add_exact_corpus_test(m35 r70 continued_rim 12 16384 TIMEOUT 240 --ray-tolerance 0.000005 --require-trim-closure)
 
+# A grazing plane crosses the short cylinder wall twice. Continue
+# both lines onto the shortened torus profiles on either side.
+add_exact_corpus_test(m35 r452 clipped_tire 10 16384 TIMEOUT 120 --ray-tolerance 0.000005 --require-trim-closure)
+add_exact_corpus_test(m35 r463 clipped_tire 13 16384 TIMEOUT 120 --ray-tolerance 0.000005 --require-trim-closure)
+
 # A coarser section leaves the endpoints of the bend 0.0374 mm apart.
 add_exact_corpus_test(m35 r1008 trim_gap 6 16384 TIMEOUT 90 --ray-tolerance 0.000005 --require-trim-closure)
 

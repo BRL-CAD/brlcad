@@ -3356,7 +3356,8 @@ struct SSIPolylineSample {
 
 
 // A linear ruling with equal weights and a common translation at
-// every control pair is an extrusion over the entire profile.
+// every control pair is an extrusion over the entire profile. Trimming
+// can round the two copies of a rational weight one step apart.
 static bool
 ssi_extrusion_vector(const ON_Surface &surface, double roundoff,
     ON_3dVector &translation)
@@ -3375,7 +3376,8 @@ ssi_extrusion_vector(const ON_Surface &surface, double roundoff,
 	const int end_v = ruling ? 1 : i;
 	ON_3dPoint a, b;
 	if (!nurbs->GetCV(u, v, a) || !nurbs->GetCV(end_u, end_v, b) ||
-	    !EQUAL(nurbs->Weight(u, v), nurbs->Weight(end_u, end_v)))
+	    !NEAR_EQUAL(nurbs->Weight(u, v), nurbs->Weight(end_u, end_v),
+		ON_EPSILON * std::fabs(nurbs->Weight(u, v))))
 	    return false;
 	if (!i)
 	    translation = b - a;
@@ -6862,6 +6864,31 @@ quadratic_rail_breaks(const ON_NurbsSurface &surface, int profile, int rail,
 }
 
 
+// Extend the support plane across the profile. The finite face may
+// miss this section even when it crosses the surface elsewhere.
+static bool
+section_plane_roots(const ON_Curve *profile, const ON_Plane &plane,
+    const ON_Interval &range, double scale, double tolerance,
+    std::vector<double> &parameters)
+{
+    ON_PlaneSurface support(plane);
+    const ON_Interval extent(-2.0 * scale, 2.0 * scale);
+    if (!support.SetExtents(0, extent) || !support.SetExtents(1, extent))
+	return false;
+    ON_SimpleArray<ON_X_EVENT> events;
+    if (ON_Intersect(profile, &support, events, tolerance, 2.0 * tolerance,
+	    &range, NULL, NULL) < 0)
+	return false;
+
+    for (int i = 0; i < events.Count(); ++i) {
+	if (events[i].m_type != ON_X_EVENT::csx_point)
+	    return false;
+	parameters.push_back(events[i].m_a[0]);
+    }
+    return true;
+}
+
+
 enum class PlaneExtent { Patch, SupportingPlane };
 
 static bool
@@ -7273,46 +7300,33 @@ append_planar_ruled_ssi_event_ordered(
 	    continue;
 	}
 
-	std::unique_ptr<ON_Curve> section_curve(ruled_surface->IsoCurve(
-	    curve_direction, ruling_domain.Mid()));
-	if (!section_curve || !section_curve->IsValid()) {
-	    continue;
-	}
-	/* The finite planar face can occupy only a short interval of a long
-	 * ruling.  Its parameter domain may therefore exclude the transverse
-	 * section at the ruling midpoint even though the underlying plane cuts
-	 * the ruled surface.  Find roots on a temporary, sufficiently broad copy
-	 * of that geometric plane; the caller will clip the resulting complete
-	 * ruling curves against both trimmed faces. */
-	ON_PlaneSurface section_plane_surface(plane);
-	const double section_plane_extent = 2.0 * coordinate_scale;
-	if (!section_plane_surface.SetExtents(0, ON_Interval(
-		-section_plane_extent, section_plane_extent)) ||
-	    !section_plane_surface.SetExtents(1, ON_Interval(
-		-section_plane_extent, section_plane_extent)))
-	{
-	    continue;
-	}
-
-	ON_SimpleArray<ON_X_EVENT> section_events;
-	const int section_count = ON_Intersect(section_curve.get(),
-	    &section_plane_surface,
-	    section_events, isect_tol, 2.0 * isect_tol, &curve_domain,
-	    NULL, NULL);
-	if (section_count <= 0) {
-	    continue;
+	// A near-tangent plane may cross one quadratic span twice.
+	// Solve on a rail before the curve-plane tolerance merges the
+	// crossings. The rail splitter treats the seam as an implicit
+	// endpoint, so leave a cut through it to the section solver.
+	std::vector<double> roots, extrema;
+	ON_3dVector translation;
+	const bool analytic = ruled->Degree(curve_direction) == 2 &&
+	    curve_domain == ruled->Domain(curve_direction) &&
+	    ssi_extrusion_vector(*ruled, identity_tolerance, translation) &&
+	    std::fabs(translation * plane.Normal()) <= identity_tolerance &&
+	    std::fabs(plane.DistanceTo(ruled->PointAt(ruled->Domain(0).Min(),
+		ruled->Domain(1).Min()))) > identity_tolerance &&
+	    quadratic_rail_breaks(*ruled, curve_direction, 0, plane,
+		identity_tolerance, roots, extrema);
+	if (!analytic) {
+	    roots.clear();
+	    std::unique_ptr<ON_Curve> section(ruled_surface->IsoCurve(
+		curve_direction, ruling_domain.Mid()));
+	    if (!section || !section->IsValid() ||
+		!section_plane_roots(section.get(), plane, curve_domain,
+		    coordinate_scale, isect_tol, roots) || roots.empty())
+		continue;
 	}
 
 	std::vector<ON_3dPoint> accepted_points;
-	const int original_event_count = events.Count();
-	for (int section_index = 0; section_index < section_events.Count();
-	     ++section_index)
-	{
-	    const ON_X_EVENT &section_event = section_events[section_index];
-	    if (section_event.m_type != ON_X_EVENT::csx_point) {
-		continue;
-	    }
-	    double curve_parameter = section_event.m_a[0];
+	ON_ClassArray<ON_SSX_EVENT> pending;
+	for (double curve_parameter : roots) {
 	    if (!parameter_in_domain(curve_parameter, curve_domain,
 		    ruled_parameter_tolerance))
 	    {
@@ -7398,23 +7412,20 @@ append_planar_ruled_ssi_event_ordered(
 		continue;
 	    }
 
-	    ON_SSX_EVENT event;
 	    ON_Curve *curveA = plane_is_surfaceA ? plane_curve.release() :
 		ruled_curve.release();
 	    ON_Curve *curveB = plane_is_surfaceA ? ruled_curve.release() :
 		plane_curve.release();
-	    set_ssx_event_from_curves(event, model_curve.release(), curveA,
-		curveB, plane_is_surfaceA ? plane_surface : ruled_surface,
-		plane_is_surfaceA ? ruled_surface : plane_surface);
-	    events.Append(event);
-	    event.m_curve3d = NULL;
-	    event.m_curveA = NULL;
-	    event.m_curveB = NULL;
+	    if (set_ssx_event_from_curves(pending.AppendNew(), model_curve.release(),
+		    curveA, curveB, plane_is_surfaceA ? plane_surface : ruled_surface,
+		    plane_is_surfaceA ? ruled_surface : plane_surface, analytic))
+		return false;
 	    accepted_points.push_back(model_start);
 	}
-	if (events.Count() > original_event_count) {
+	if (analytic && accepted_points.size() != roots.size())
+	    return false;
+	if (roots.empty() || append_section_events(events, pending))
 	    return true;
-	}
     }
 
     /* For an oblique plane, the intersection need not contain any complete
@@ -7693,31 +7704,6 @@ arc_section_parameters(const ON_ArcCurve &profile, const ON_Plane &plane,
 	parameters.push_back(domain.ParameterAt(t));
 	if (ZERO(half_chord))
 	    break;
-    }
-    return true;
-}
-
-
-// Extend the support plane across the profile. Trimming the swept
-// circles against the faces comes after isolating the profile roots.
-static bool
-section_plane_roots(const ON_Curve *profile, const ON_Plane &plane,
-    const ON_Interval &range, double scale, double tolerance,
-    std::vector<double> &parameters)
-{
-    ON_PlaneSurface support(plane);
-    const ON_Interval extent(-2.0 * scale, 2.0 * scale);
-    if (!support.SetExtents(0, extent) || !support.SetExtents(1, extent))
-	return false;
-    ON_SimpleArray<ON_X_EVENT> events;
-    if (ON_Intersect(profile, &support, events, tolerance, 2.0 * tolerance,
-	    &range, NULL, NULL) < 0)
-	return false;
-
-    for (int i = 0; i < events.Count(); ++i) {
-	if (events[i].m_type != ON_X_EVENT::csx_point)
-	    return false;
-	parameters.push_back(events[i].m_a[0]);
     }
     return true;
 }
@@ -9394,6 +9380,7 @@ join_section_segments(std::vector<SectionCurveSegment> &segments,
 // One closed section of a ring torus, split into two branches by
 // the meridian nearest the cutting plane.
 struct TorusOval {
+    double profile_turns = 1.0;
     ON_3dPoint center;
     ON_3dVector radial;
     ON_3dVector lateral;
@@ -9508,6 +9495,12 @@ prepare_torus_oval(ParallelPlanarTorusGeometry &g, const ON_Arc &profile,
     };
     branches[0] = {-half_pi, half_pi};
     split(branches[0], oval.profile_start);
+    // A previous cut can leave an arc. Both ends bound the
+    // surviving spans, whose parameters cover only part of a turn.
+    if (!profile.IsCircle()) {
+	oval.profile_turns = profile.AngleRadians() / (2.0 * ON_PI);
+	split(branches[0], oval.profile_start + oval.profile_sign * profile.AngleRadians());
+    }
     branches[1] = branches[0];
     const double side = -std::sin(oval.rotation_start);
     const double projection = oval.transverse * std::cos(oval.rotation_start);
@@ -9620,7 +9613,9 @@ parallel_planar_torus_sample(const ParallelPlanarTorusGeometry &geometry,
 	if (!turns.IsValid())
 	    return false;
 	for (int dir = 0; dir < 2; ++dir) {
-	    const double t = turns[dir] - std::floor(geometry.oval.midpoint_turns[dir]);
+	    double t = turns[dir] - std::floor(geometry.oval.midpoint_turns[dir]);
+	    if (dir == geometry.profile_direction)
+		t /= geometry.oval.profile_turns;
 	    if (t < -ON_ZERO_TOLERANCE || t > 1.0 + ON_ZERO_TOLERANCE)
 		return false;
 	    revolution_parameter[dir] = geometry.full_domains[dir].ParameterAt(
@@ -9835,7 +9830,7 @@ append_planar_torus_ssi_events_ordered(
     geometry.profile = geometry.revolution ? geometry.revolution->m_curve :
 	NULL;
     if (plane_surface == NULL || geometry.revolution == NULL ||
-	geometry.profile == NULL || !geometry.profile->IsClosed() ||
+	geometry.profile == NULL ||
 	!plane_surface->IsPlanar(&geometry.plane) ||
 	!affine_planar_surface_mapping(plane_surface, geometry.plane_mapping))
     {
@@ -9919,7 +9914,7 @@ append_planar_torus_ssi_events_ordered(
     ON_3dVector profile_normal;
     if (!(profile_scale > ON_ZERO_TOLERANCE) ||
 	!geometry.profile->IsArc(NULL, &profile_arc,
-	    geometry.identity_tolerance) || !profile_arc.IsCircle() ||
+	    geometry.identity_tolerance) ||
 	!profile_arc.plane.IsValid() ||
 	!(profile_arc.Radius() > geometry.identity_tolerance))
     {
@@ -9970,7 +9965,8 @@ append_planar_torus_ssi_events_ordered(
 	std::fabs(geometry.plane_distance) > geometry.identity_tolerance &&
 	std::fabs(geometry.plane_distance) < minimum_radius - geometry.identity_tolerance)
     {
-	if (extent == PlaneExtent::SupportingPlane ||
+	if (!profile_arc.IsCircle() || !geometry.profile->IsClosed() ||
+	    extent == PlaneExtent::SupportingPlane ||
 	    !torus_profile_spans(geometry, profile_domain, branches[0]))
 	    return false;
 	branches[1] = branches[0];
@@ -9988,6 +9984,9 @@ append_planar_torus_ssi_events_ordered(
 		ON_3dPoint middle;
 		geometry.oval.midpoint_turns = torus_oval_point(geometry,
 		    branch, span_domain.Mid(), middle);
+		const double t = geometry.oval.midpoint_turns[geometry.profile_direction];
+		if (t - std::floor(t) > geometry.oval.profile_turns)
+		    continue;
 	    }
 	    ParallelPlanarTorusSample first;
 	    ParallelPlanarTorusSample second;
@@ -10054,7 +10053,8 @@ append_planar_torus_ssi_events_ordered(
 	bu_log("plane-torus SSI generated %d span events\n",
 	    generated_events.Count());
     }
-    return append_section_events(events, generated_events);
+    // All spans can lie outside the surviving profile arc.
+    return !generated_events.Count() || append_section_events(events, generated_events);
 }
 
 
