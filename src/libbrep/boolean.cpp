@@ -25388,6 +25388,92 @@ coplanar_face_component(
 }
 
 
+// A planar union would erase the common edge when two caps touch
+// along a line. Keep the original face pairs if the adjacent walls
+// diverge into the solid side of the cap plane.
+static bool
+boolean_diverging_walls(const ON_BrepFace &a, const ON_BrepFace &b)
+{
+    const ON_BrepLoop *first = a.OuterLoop(), *second = b.OuterLoop();
+    ON_BoundingBox bounds = a.BoundingBox();
+    bounds.Union(b.BoundingBox());
+    const double tol = boolean_coordinate_roundoff_tolerance(bounds);
+    ON_Plane plane;
+    if (!first || !second || !a.IsPlanar(&plane, tol) ||
+	!planar_surfaces_are_coplanar(a.SurfaceOf(), b.SurfaceOf(), tol))
+	return false;
+    const ON_3dVector normal = a.m_bRev ? -plane.zaxis : plane.zaxis;
+
+    const auto wall_normal = [tol](const ON_BrepTrim &trim, ON_3dVector &out) {
+	const ON_BrepEdge *edge = trim.Edge();
+	if (!edge || edge->TrimCount() != 2 || !edge->IsLinear(tol))
+	    return false;
+	const ON_BrepTrim *peer = edge->Trim(edge->Trim(0) == &trim ? 1 : 0);
+	const ON_BrepFace *face = peer->Face();
+	ON_Plane wall;
+	if (!face || face == trim.Face() || !face->IsPlanar(&wall, tol))
+	    return false;
+	out = face->m_bRev ? -wall.zaxis : wall.zaxis;
+	return true;
+    };
+
+    // A concave outline might overlap the other cap away from the
+    // shared edge. Certify the entire polygon on its side of the line.
+    const auto inside = [tol](const ON_BrepLoop &loop, const ON_3dPoint &p,
+	    const ON_3dVector &side) {
+	for (int i = 0; i < loop.TrimCount(); ++i) {
+	    const ON_BrepEdge *edge = loop.Trim(i)->Edge();
+	    if (!edge || !edge->IsLinear(tol) ||
+		(edge->PointAtStart() - p) * side > tol ||
+		(edge->PointAtEnd() - p) * side > tol)
+		return false;
+	}
+	return true;
+    };
+
+    for (int i = 0; i < first->TrimCount(); ++i) {
+	const ON_BrepTrim &trim = *first->Trim(i);
+	ON_3dVector na;
+	if (!wall_normal(trim, na))
+	    continue;
+	const ON_3dPoint p = trim.Edge()->PointAtStart();
+	ON_3dVector axis = trim.Edge()->PointAtEnd() - p;
+	const double length = axis.Length();
+	if (!axis.Unitize())
+	    continue;
+	ON_3dVector side = ON_CrossProduct(axis, normal);
+	if (side * na < 0.0)
+	    side = -side;
+	if (side * na <= ON_ZERO_TOLERANCE)
+	    continue;
+	for (int j = 0; j < second->TrimCount(); ++j) {
+	    const ON_BrepTrim &other = *second->Trim(j);
+	    if (!other.Edge())
+		continue;
+	    const ON_3dVector u = other.Edge()->PointAtStart() - p;
+	    const ON_3dVector v = other.Edge()->PointAtEnd() - p;
+	    if (ON_CrossProduct(u, axis).Length() > tol ||
+		ON_CrossProduct(v, axis).Length() > tol)
+		continue;
+	    const double start = std::max(0.0, std::min(u * axis, v * axis));
+	    const double end = std::min(length, std::max(u * axis, v * axis));
+	    if (end - start <= tol)
+		continue;
+
+	    // With opposing lateral components the sum of the outward
+	    // unit normals bisects the angle between the walls. A zero
+	    // sum means the walls abut and the caps should still merge.
+	    ON_3dVector nb;
+	    if (wall_normal(other, nb) && side * nb < -ON_ZERO_TOLERANCE &&
+		(na + nb) * normal < -ON_ZERO_TOLERANCE &&
+		inside(*first, p, side) && inside(*second, p, -side))
+		return true;
+	}
+    }
+    return false;
+}
+
+
 static bool
 replace_partial_coplanar_union_component(
     ON_ClassArray<ON_SimpleArray<TrimmedFace *> > &trimmed_faces,
@@ -25431,6 +25517,14 @@ replace_partial_coplanar_union_component(
 	{
 	    free_boolean_loop(union_loop);
 	    return false;
+	}
+
+	for (size_t i = 0; i < face_offset; ++i) {
+	    const ON_BrepFace *previous = original_faces[face_indices[i]]->m_face;
+	    if (boolean_diverging_walls(*previous, *face->m_face)) {
+		free_boolean_loop(union_loop);
+		return false;
+	    }
 	}
 
 	ON_Xform face_to_reference;

@@ -263,6 +263,24 @@ foreach(part cavity cross cut tool common)
 endforeach()
 unset(shell_faces)
 
+# The bore keeps the union on the surface intersection path. Only
+# the diverging walls should retain both faces along the shared edge.
+add_brep_boolean_fixture(brep_boolean_wall_contact)
+foreach(part touch reverse abut overlap)
+  set(wall_faces 13)
+  if(part STREQUAL "abut")
+    set(wall_faces 12)
+  elseif(part STREQUAL "overlap")
+    set(wall_faces 14)
+  endif()
+  add_brep_boolean_success_case(
+    brep_boolean_wall_contact_${part} brep_boolean_wall_contact ${part}.r
+    --require-faces ${wall_faces} --require-trim-closure --require-material-match
+    --ray-tolerance 0.000005
+  )
+endforeach()
+unset(wall_faces)
+
 # An interior sample on the taper can land within tolerance of the
 # cutter's rim. The subtraction used to discard part of the outer wall.
 add_brep_boolean_fixture(brep_boolean_tapered_wall)
@@ -2179,6 +2197,7 @@ cmakefiles(
   brep_boolean_isolated_shells.asc
   brep_boolean_short_remainder.asc
   brep_boolean_tapered_wall.asc
+  brep_boolean_wall_contact.asc
   brep_boolean_finite_cap.asc
   brep_boolean_nested_cuts.asc
   brep_boolean_blind_seam.asc
