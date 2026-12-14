@@ -1049,6 +1049,9 @@ add_exact_corpus_test(m35 r488 crossing_extrusions 11 65536 TIMEOUT 90 --ray-tol
 # 43868 reports two native B-Rep hits outside the cutter face trim.
 # The source and four successive tessellations agree on a miss.
 add_exact_corpus_test(m35 r489 crossing_extrusions 5 16384 TIMEOUT 90 --ray-tolerance 0.000005 --require-trim-closure)
+# The projected turns are 0.000116 mm apart, within the overlap
+# tolerance even though a point on one does not lie on the other.
+add_exact_corpus_test(m35 r1022 crossing_extrusions 15 65536 TIMEOUT 90 --ray-tolerance 0.000005 --require-trim-closure)
 # The projected turns are about 0.000029 mm apart. Refinement used
 # to switch solvers and leave two edges without compatible mates.
 add_exact_corpus_test(m35 r927 refined_extrusions 14 65536 TIMEOUT 90 --ray-tolerance 0.000005 --require-trim-closure)
