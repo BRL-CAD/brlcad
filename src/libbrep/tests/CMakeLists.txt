@@ -206,6 +206,25 @@ add_brep_boolean_success_case(
   --require-interval 939.999975,-800,3710,0,0,1,10,90
 )
 
+# Equal radii put both turns close to a common support. At 0.00015 mm
+# offset the branches are distinct but the overlap search can join them.
+add_brep_boolean_fixture(brep_boolean_crossed_cylinders)
+foreach(part union intersection)
+  add_brep_boolean_success_case(
+    brep_boolean_crossed_cylinders_${part} brep_boolean_crossed_cylinders ${part}.r
+    --require-trim-closure --require-material-match --ray-tolerance 0.000005
+  )
+endforeach()
+# Probe the full height through the thin wall. Repeat with the cutter
+# offset by 0.00025 mm, just beyond the overlap tolerance.
+foreach(part difference outside)
+  add_brep_boolean_success_case(
+    brep_boolean_crossed_cylinders_${part} brep_boolean_crossed_cylinders ${part}.r
+    --require-trim-closure --require-material-match --ray-tolerance 0.000005
+    --require-interval -11.99994,0,-45,0,0,1,5,85
+  )
+endforeach()
+
 # The two arcs of the last cut must be joined along different holes.
 add_brep_boolean_success_fixture(
   brep_boolean_hole_cycle --require-faces 11 --require-trim-closure
@@ -1849,6 +1868,7 @@ cmakefiles(
   brep_boolean_polar_rim.asc
   brep_boolean_split_caps.asc
   brep_boolean_common_support.asc
+  brep_boolean_crossed_cylinders.asc
   brep_boolean_periodic_inner_loop.asc
   brep_boolean_periodic_chain.asc
   brep_boolean_coplanar_overlap.cpp
