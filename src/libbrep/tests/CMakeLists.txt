@@ -179,6 +179,15 @@ foreach(part forward reverse half cut)
   )
 endforeach()
 unset(polar_faces)
+# The inclined planes contain the polar axis between knot lines. A
+# spurious curve along the collapsed pole used to block both cuts.
+foreach(part notch wedge)
+  add_brep_boolean_success_case(
+    brep_boolean_polar_rim_${part} brep_boolean_polar_rim ${part}.r
+    --require-faces 4 --require-trim-closure --require-material-match
+    --ray-tolerance 0.000005
+  )
+endforeach()
 
 # A short arc can follow the rim or turn onto the cutter cap.
 # The wider crossing must still partition the pipe end.

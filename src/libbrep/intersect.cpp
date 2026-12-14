@@ -7052,7 +7052,7 @@ parallel_extrusion_sections(const ON_Surface *a, const ON_Surface *b,
 
 
 static bool
-planar_knot_sections(const ON_Surface *flat, const ON_NurbsSurface &surface,
+planar_iso_sections(const ON_Surface *flat, const ON_NurbsSurface &surface,
     const ON_Plane &plane, const AffinePlanarSurface &mapping, bool plane_first,
     ON_ClassArray<ON_SSX_EVENT> &events, double roundoff, double tolerance,
     PlaneExtent extent);
@@ -7100,7 +7100,7 @@ supporting_plane_sections(const ON_Surface *first,
 
     const double tolerance = ruled_identity_tolerance(
 	ruled_coordinate_scale(*strip), isect_tol);
-    if (planar_knot_sections(flat, *strip, plane, mapping, plane_first, events,
+    if (planar_iso_sections(flat, *strip, plane, mapping, plane_first, events,
 	    tolerance, isect_tol, PlaneExtent::SupportingPlane))
 	return true;
     std::vector<double> cuts, extrema;
@@ -7206,11 +7206,10 @@ isolated_pole_contact(const ON_NurbsSurface &surface, const ON_Plane &plane,
 }
 
 
-// Entire knot lines may lie on a plane. Away from the poles,
-// positive weights and strict signs of the intervening control rows
-// exclude further branches. Boolean callers clip to the face later.
+// A plane can contain whole knot lines or pass through both poles
+// between knots. Boolean callers clip the sections to the face later.
 static bool
-planar_knot_sections(const ON_Surface *flat, const ON_NurbsSurface &surface,
+planar_iso_sections(const ON_Surface *flat, const ON_NurbsSurface &surface,
     const ON_Plane &plane, const AffinePlanarSurface &mapping, bool plane_first,
     ON_ClassArray<ON_SSX_EVENT> &events, double roundoff, double tolerance,
     PlaneExtent extent)
@@ -7282,12 +7281,13 @@ planar_knot_sections(const ON_Surface *flat, const ON_NurbsSurface &surface,
 	}
     }
 
-    ON_ClassArray<ON_SSX_EVENT> pending;
+    std::vector<double> parameters;
+    size_t changes = 0;
     const int rows = closed ? last : last + 1;
     for (int i = 0; i < rows; ++i) {
 	if (sides[i]) {
 	    if (i < last && sides[i] * sides[i + 1] < 0)
-		return false;
+		++changes;
 	    continue;
 	}
 	// Interior cuts must cross the plane, including at a periodic
@@ -7301,9 +7301,38 @@ planar_knot_sections(const ON_Surface *flat, const ON_NurbsSurface &surface,
 	const double t = surface.Knot(around, i);
 	if (!EQUAL(t, surface.Knot(around, i + surface.Degree(around) - 1)))
 	    return false;
+	parameters.push_back(t);
+    }
+
+    if (changes) {
+	// Each latitude between the poles has the same control point
+	// signs. The variation diminishing property bounds its crossings
+	// by the number of sign changes. Solve on the first interior
+	// rail and require that many complete meridians in the plane.
+	if (!polar || surface.Degree(around) != 2 || !parameters.empty())
+	    return false;
+	std::vector<double> extrema;
+	if (!quadratic_rail_breaks(surface, around, 1, plane, roundoff, parameters, extrema) ||
+	    parameters.size() != changes)
+	    return false;
+    }
+
+    ON_ClassArray<ON_SSX_EVENT> pending;
+    for (double t : parameters) {
 	std::unique_ptr<ON_Curve> model(surface.IsoCurve(along, t));
 	if (!model || !model->IsValid() || model->IsClosed())
 	    return false;
+	if (changes) {
+	    const ON_NurbsCurve *meridian = ON_NurbsCurve::Cast(model.get());
+	    if (!meridian)
+		return false;
+	    for (int cv = 0; cv < meridian->CVCount(); ++cv) {
+		ON_3dPoint p;
+		if (!meridian->GetCV(cv, p) || !p.IsValid() ||
+		    std::fabs(plane.DistanceTo(p)) > roundoff)
+		    return false;
+	    }
+	}
 	std::unique_ptr<ON_Curve> planar(affine_planar_parameter_curve(*model,
 	    plane, mapping, roundoff, false));
 	if (!planar)
@@ -7369,7 +7398,7 @@ append_planar_ruled_ssi_event_ordered(
 
     if (!ruled_udomain && !ruled_vdomain && !plane_udomain && !plane_vdomain &&
 	ruled->Degree(0) > 1 && ruled->Degree(1) > 1 &&
-	planar_knot_sections(plane_surface, *ruled, plane, plane_mapping,
+	planar_iso_sections(plane_surface, *ruled, plane, plane_mapping,
 	    plane_is_surfaceA, events, identity_tolerance, isect_tol, extent))
 	return true;
 
