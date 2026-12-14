@@ -227,6 +227,33 @@ foreach(part straight tilted annular)
 endforeach()
 unset(pocket_ray)
 
+# The two orientations of the same nearly tangent wall must expose
+# the same hemisphere. A narrow or sufficiently oblique wall still cuts it.
+add_brep_boolean_fixture(brep_boolean_finite_cap)
+foreach(part near back)
+  add_brep_boolean_success_case(
+    brep_boolean_finite_cap_${part} brep_boolean_finite_cap ${part}.r
+    --require-faces 2 --max-trim-gap 0.000001 --require-material-match
+    --ray-tolerance 0.000005 --require-interval 6,0,-12,0,0,1,4,12
+  )
+endforeach()
+add_brep_boolean_success_case(
+  brep_boolean_finite_cap_narrow brep_boolean_finite_cap narrow.r
+  --require-faces 3 --max-trim-gap 0.000001 --require-material-match --ray-tolerance 0.000005
+)
+add_brep_boolean_success_case(
+  brep_boolean_finite_cap_lean brep_boolean_finite_cap lean.r
+  --require-faces 4 --require-trim-closure --require-material-match
+  --ray-tolerance 0.000005 --require-interval -11,0,5,1,0,0,2.33974596216,3
+)
+# The native B-Rep tracer misses a grazing chord on the upper sphere.
+# Check the second cap by requiring the material beyond it directly.
+add_brep_boolean_success_case(
+  brep_boolean_finite_cap_short brep_boolean_finite_cap short.r
+  --require-faces 4 --max-trim-gap 0.000001
+  --ray-tolerance 0.000005 --require-interval -11,0,9,1,0,0,6.64110105646,15.3588989435
+)
+
 # The same end planes and rulings let the outer tool absorb the inner
 # one in either order. A tilted end can still cut beyond that tool.
 add_brep_boolean_fixture(brep_boolean_nested_cuts)
@@ -1442,6 +1469,10 @@ add_exact_corpus_test(
 )
 add_exact_corpus_test(m35 r700 collapsed_seam 21 262144 --ray-tolerance 0.000005 --max-trim-gap 0.000001)
 
+# A previous cone cut leaves a partial shell. The final extrusion
+# still covers the entire original sphere up to its end plane.
+add_exact_corpus_test(m35 r52 finite_cap 5 262144 TIMEOUT 60 --ray-tolerance 0.000005 --require-trim-closure)
+
 # Two successive bores have identical end planes. Only the larger
 # one can contribute to the final boundary.
 add_exact_corpus_test(m35 r107 nested_cuts 12 262144 TIMEOUT 90 --ray-tolerance 0.000005 --require-trim-closure)
@@ -2052,6 +2083,7 @@ cmakefiles(
   brep_boolean_pipe_rim.asc
   brep_boolean_pipe_notch.asc
   brep_boolean_plate_pockets.asc
+  brep_boolean_finite_cap.asc
   brep_boolean_nested_cuts.asc
   brep_boolean_blind_seam.asc
   brep_boolean_stepped_notch.asc

@@ -2883,6 +2883,88 @@ struct ExtrusionRadii {
 };
 
 
+// Differences and intersections stay inside the left operand. Bound an
+// ellipsoid by the largest absolute row sum of its axis Gram matrix,
+// which bounds the squared distance from the center in every direction.
+static bool
+ellipsoid_envelope(const union tree *node, const db_i *dbip,
+    ON_3dPoint &center, double &radius)
+{
+    while (node && (node->tr_op == OP_SUBTRACT || node->tr_op == OP_INTERSECT))
+	node = node->tr_b.tb_left;
+    rt_db_internal internal;
+    if (!untransformed_primitive(internal, node, dbip, DB5_MINORTYPE_BRLCAD_ELL) &&
+	!untransformed_primitive(internal, node, dbip, DB5_MINORTYPE_BRLCAD_SPH))
+	return false;
+    const auto *ell = static_cast<const rt_ell_internal *>(internal.idb_ptr);
+    if (!ell || ell->magic != RT_ELL_INTERNAL_MAGIC) {
+	rt_db_free_internal(&internal);
+	return false;
+    }
+    center = ON_3dPoint(ell->v);
+    const ON_3dVector axes[] = {ON_3dVector(ell->a), ON_3dVector(ell->b), ON_3dVector(ell->c)};
+    rt_db_free_internal(&internal);
+
+    double bound = 0.0;
+    for (const auto &axis : axes) {
+	const double row = std::fabs(axis * axes[0]) + std::fabs(axis * axes[1]) +
+	    std::fabs(axis * axes[2]);
+	if (!std::isfinite(row))
+	    return false;
+	bound = std::max(bound, row);
+    }
+    radius = std::sqrt(bound);
+    return center.IsValid() && radius > 0.0;
+}
+
+
+// Project along the rulings onto their normal plane. Even an oblique
+// extrusion covers a disk of radius r cos(tilt) in this projection.
+// If it covers the entire envelope and only one cap cuts the envelope,
+// that cap's half-space removes exactly the same part of the solid.
+// Require a strict gap at coordinate precision. A modeling tolerance
+// here could erase a genuine narrow band around the opening.
+static bool
+extrusion_cut_plane(rt_half_internal &plane, const union tree *tree,
+    const db_i *dbip)
+{
+    ON_3dPoint center;
+    double radius;
+    rt_tgc_internal tgc;
+    ExtrusionRadii rim;
+    if (!ellipsoid_envelope(tree->tr_b.tb_left, dbip, center, radius) ||
+	!read_tgc(tgc, tree->tr_b.tb_right, dbip) || !rim.read(tgc))
+	return false;
+
+    const ON_3dPoint start(tgc.v);
+    const ON_3dVector h(tgc.h);
+    ON_3dVector axis(h);
+    if (!axis.Unitize())
+	return false;
+    const double scale = std::max({1.0, center.MaximumCoordinate(), start.MaximumCoordinate(),
+	h.Length(), rim.maximum, radius});
+    // Use the same allowance for source coordinate roundoff as the
+    // ruled surface identity checks in the intersection kernel.
+    const double guard = std::max(ON_ZERO_TOLERANCE, 1024.0 * ON_EPSILON * scale);
+    const double offset = ON_CrossProduct(center - start, axis).Length();
+    if (!(offset + radius + guard < rim.minimum * std::fabs(axis * rim.normal)))
+	return false;
+
+    ON_3dVector normal = (h * rim.normal > 0.0) ? rim.normal : -rim.normal;
+    const double low = (center - start) * normal;
+    const double high = (start + h - center) * normal;
+    if (!(std::max(low, high) > radius + guard &&
+	std::fabs(std::min(low, high)) < radius - guard))
+	return false;
+    if (low < high)
+	normal = -normal;
+    plane.magic = RT_HALF_INTERNAL_MAGIC;
+    VMOVE(plane.eqn, normal);
+    plane.eqn[W] = normal * (low < high ? start : start + h);
+    return true;
+}
+
+
 // Consecutive differences remove the union of their cutters. With
 // identical end planes and translations, strict containment of the
 // profiles proves containment at every station. Validate both leaves
@@ -3248,6 +3330,33 @@ conv_tree(
 		    delete left;
 		    delete right;
 		    return BREP_BOOLEAN_SUCCESS;
+		}
+		rt_half_internal plane;
+		if (!regularization && tol && ZERO(state.maximum_regularization) &&
+		    right->m_F.Count() == 3 && t->tr_b.tb_right->tr_op == OP_DB_LEAF &&
+		    extrusion_cut_plane(plane, t, dbip))
+		{
+		    // The primitive conversion above validates the original
+		    // cutter. Fall back to it if the planar trial fails.
+		    ON_Brep cut;
+		    ON_Brep *proxy = &cut;
+		    if (bounded_halfspace_brep(&proxy, &plane, nullptr, left, *tol,
+			    nullptr, right_bound, tree_path, model_expansion))
+		    {
+			ON_Brep candidate;
+			BooleanConversionState trial(state);
+			trial.capture_failure_snapshot = false;
+			const int status = evaluate_tree_boolean(&candidate, left, proxy,
+			    BOOLEAN_DIFF, tree_path, tol, nullptr, trial);
+			if (status >= BREP_BOOLEAN_SUCCESS || status == BREP_BOOLEAN_BUDGET_EXCEEDED) {
+			    trial.capture_failure_snapshot = state.capture_failure_snapshot;
+			    state = trial;
+			    **b = candidate;
+			    delete left;
+			    delete right;
+			    return status;
+			}
+		    }
 		}
 	    } else {
 		old = right = ON_Brep::New();
