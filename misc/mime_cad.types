@@ -22,6 +22,7 @@ image/alias					alias
 image/bw					bw
 image/ci					ci
 image/dpix					dpix
+image/exr					exr
 image/pix					pix
 image/ppm					ppm
 image/ps					ps
