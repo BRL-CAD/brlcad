@@ -2854,52 +2854,83 @@ join_before_boring(const union tree *shells, const union tree *link,
 }
 
 
+enum class CutOrder { GroupPlanes, LargestOverlap };
+
+
 // In a chain of differences the union of the cutters determines
-// the removed volume. If a curved cut interrupts a run of planar
-// cuts, finish the polyhedron first so the later planes can use the
-// original incidence. Leave consecutive planar cuts alone. Moving
-// an intact group can change the trims at a subsequent union.
+// the removed volume. Finish planar cuts before crossing curved trims.
 // Only flatten the left spine so every cutter keeps its complete
 // expression and leaf transforms.
-static bool
-planar_cuts_first(const union tree *node, const struct db_i *dbip,
-    union tree &result, std::list<union tree> &path)
+static const union tree *
+ordered_subtractions(const union tree *node, const struct db_i *dbip,
+    const struct bn_tol *tol, CutOrder order, std::list<union tree> &path)
 {
-    std::vector<const union tree *> planar, other;
+    struct Cut {
+	const union tree *operand;
+	double overlap;
+    };
+    std::vector<Cut> planar, other;
     bool last_planar = false;
     bool split_planar = false;
     while (node && node->tr_op == OP_SUBTRACT) {
 	const union tree *cut = node->tr_b.tb_right;
-	if (!cut)
-	    return false;
+	if (!cut || (order == CutOrder::LargestOverlap && cut->tr_op != OP_DB_LEAF))
+	    return nullptr;
 	const bool is_planar = polyhedral_expression(cut, dbip);
 	if (is_planar) {
 	    if (!last_planar && !planar.empty())
 		split_planar = true;
-	    planar.push_back(cut);
+	    planar.push_back({cut, 0.0});
 	} else {
-	    other.push_back(cut);
+	    other.push_back({cut, 0.0});
 	}
 	last_planar = is_planar;
 	node = node->tr_b.tb_left;
     }
-    // A composite base already has a trim arrangement. Repartitioning
-    // it can change which boundaries meet at a later join. Start only
-    // from a primitive whose planes and incidence are supplied directly.
-    if (!split_planar || !node || node->tr_op != OP_DB_LEAF ||
-	!polyhedral_expression(node, dbip))
-	return false;
+    if (!node || node->tr_op != OP_DB_LEAF)
+	return nullptr;
 
-    // Preserve the original evaluation order within each group.
+    if (order == CutOrder::GroupPlanes) {
+	// Only change the initial plan when a curved cut interrupts the
+	// original polyhedron's planar cuts. Moving an intact group can
+	// change the trims at a subsequent union.
+	if (!split_planar || !polyhedral_expression(node, dbip))
+	    return nullptr;
+    } else {
+	// After a failed cut, try forming broad features such as a shell
+	// before cutting details into them. A bounding box estimates how
+	// much of the base a cutter can remove. It never replaces a solid.
+	if (other.size() < 2)
+	    return nullptr;
+	std::set<const struct directory *> active;
+	ON_BoundingBox base;
+	if (loose_subtree_bounds(base, node, dbip, tol, active) != LOOSE_SUBTREE_BOUNDS_AVAILABLE)
+	    return nullptr;
+	for (auto &cut : other) {
+	    ON_BoundingBox bounds, overlap;
+	    if (loose_subtree_bounds(bounds, cut.operand, dbip, tol, active) != LOOSE_SUBTREE_BOUNDS_AVAILABLE)
+		return nullptr;
+	    if (overlap.Intersection(base, bounds))
+		cut.overlap = overlap.Volume();
+	    if (!std::isfinite(cut.overlap))
+		return nullptr;
+	}
+	const auto larger = [](const Cut &a, const Cut &b) { return a.overlap > b.overlap; };
+	if (std::is_sorted(other.rbegin(), other.rend(), larger))
+	    return nullptr;
+	std::stable_sort(other.rbegin(), other.rend(), larger);
+    }
+
+    // The left spine visits the last cutter first. Keep source order
+    // for planar cuts and for equal overlap estimates.
     for (const auto *group : {&planar, &other}) {
 	for (auto it = group->rbegin(); it != group->rend(); ++it) {
 	    path.emplace_back();
-	    borrow_binary_operands(path.back(), OP_SUBTRACT, node, *it);
+	    borrow_binary_operands(path.back(), OP_SUBTRACT, node, it->operand);
 	    node = &path.back();
 	}
     }
-    result = *node;
-    return true;
+    return node;
 }
 
 
@@ -3173,12 +3204,13 @@ conv_tree(
 	return BREP_BOOLEAN_INVALID_INPUT;
     }
 
-    // Save the state at the enclosing union. Retrying successive
-    // prefixes would miss later absorbing terms and repeat prior cuts.
-    std::unique_ptr<BooleanConversionState> union_trial;
-    if (t->tr_op == OP_UNION && chain_op != OP_UNION &&
-	!regularization && !state.retrying_exact)
-	union_trial.reset(new BooleanConversionState(state));
+    // Retry only at the enclosing operation. Retrying successive
+    // prefixes would miss later operands and repeat prior cuts.
+    std::unique_ptr<BooleanConversionState> chain_trial;
+    if (!regularization && !state.retrying_exact && chain_op != t->tr_op &&
+	(t->tr_op == OP_UNION || (t->tr_op == OP_SUBTRACT && !state.prefer_planar &&
+	    t->tr_b.tb_left && t->tr_b.tb_left->tr_op == OP_SUBTRACT)))
+	chain_trial.reset(new BooleanConversionState(state));
 
     ON_Brep *left = NULL, *right = NULL, *old = NULL;
     int ret = 0;
@@ -3295,9 +3327,11 @@ conv_tree(
 		const union tree *second = t->tr_b.tb_right;
 		// Plan the entire chain once. Retrying each prefix after
 		// a failure would repeat the same cuts.
-		const bool planar = t->tr_op == OP_SUBTRACT && chain_op != OP_SUBTRACT &&
-		    !state.prefer_planar && first->tr_op == OP_SUBTRACT &&
-		    planar_cuts_first(t, dbip, difference, path);
+		const union tree *planar = t->tr_op == OP_SUBTRACT && chain_op != OP_SUBTRACT &&
+		    !state.prefer_planar && first->tr_op == OP_SUBTRACT ?
+		    ordered_subtractions(t, dbip, tol, CutOrder::GroupPlanes, path) : nullptr;
+		if (planar)
+		    difference = *planar;
 		const bool grouped = t->tr_op == OP_SUBTRACT && !planar &&
 		    !state.grouping_cuts &&
 		    group_overlapping_cuts(first, second, dbip, tol, inner, difference);
@@ -3675,11 +3709,12 @@ conv_tree(
     // A named combination inside a database leaf is eligible for local
     // regularization even when it is the only object in the request.
     // Try the exact expression before that retry can change its geometry.
-    if (union_trial && boolean_status_retryable(ret)) {
+    if (chain_trial && boolean_status_retryable(ret)) {
 	std::list<union tree> path;
-	const union tree *alternate = factored_union(t, path);
+	const union tree *alternate = t->tr_op == OP_UNION ? factored_union(t, path) :
+	    ordered_subtractions(t, dbip, tol, CutOrder::LargestOverlap, path);
 	if (alternate) {
-	    BooleanConversionState &trial = *union_trial;
+	    BooleanConversionState &trial = *chain_trial;
 	    trial.retrying_exact = true;
 	    trial.capture_failure_snapshot = false;
 	    ON_Brep *candidate = *b;
