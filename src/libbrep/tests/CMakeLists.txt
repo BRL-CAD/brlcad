@@ -873,6 +873,14 @@ endforeach()
 add_exact_corpus_test(havoc r.rot248 crossing_caps 24 16384 --ray-tolerance 0.000005 --require-trim-closure)
 add_exact_corpus_test(havoc r.rot348 crossing_caps 22 16384 --ray-tolerance 0.000005 --require-trim-closure)
 
+# A coarser section leaves the endpoints of the bend 0.0374 mm apart.
+add_exact_corpus_test(m35 r1008 trim_gap 6 16384 TIMEOUT 90 --ray-tolerance 0.000005 --require-trim-closure)
+
+# These solids passed the interval comparison with endpoint gaps
+# of 0.00134 and 0.00489 mm respectively.
+add_exact_corpus_test(havoc r.rot228 trim_gap 28 16384 TIMEOUT 90 --ray-tolerance 0.000005 --require-trim-closure)
+add_exact_corpus_test(havoc rt_r.pyl5 trim_gap 12 16384 TIMEOUT 120 --ray-tolerance 0.000005 --require-trim-closure)
+
 # Join the common wall only once before boring the two end sleeves.
 # The second connector extends beyond a cap away from the bore.
 add_exact_corpus_test(havoc r.trot46 joined_sleeves 9 65536 --ray-tolerance 0.000005 --require-trim-closure)

@@ -37303,27 +37303,6 @@ ON_Boolean(ON_Brep *evaluated_brep, const ON_Brep *brep1,
 	    status = evaluate_boolean(evaluated_brep, brep1, brep2, operation);
 	}
 
-	// Suppressing an unresolved rim can leave a valid solid with an
-	// inaccurate endpoint.  Keep a finer solution only if it improves
-	// the worst physical gap without opening the solid.
-	if (status == BREP_BOOLEAN_SUCCESS && boolean_rim_contact) {
-	    const double error = boolean_maximum_trim_gap(*evaluated_brep);
-	    if (error > INTERSECTION_TOL) {
-		ON_Brep candidate;
-		brep_boolean_failure_info diagnostic;
-		BooleanEvaluationScope refinement(&diagnostic, BOOLEAN_REFINED_SSI_TOL,
-		    BOOLEAN_REFINED_SSI_TOL);
-		try {
-		    const int refined = evaluate_boolean(&candidate, brep1, brep2, operation);
-		    if (refined == BREP_BOOLEAN_SUCCESS && boolean_maximum_trim_gap(candidate) < error)
-			*evaluated_brep = candidate;
-		    else if (refined == BREP_BOOLEAN_INTERNAL_ERROR || refined == BREP_BOOLEAN_BUDGET_EXCEEDED)
-			status = refined;
-		} catch (const GeometryGenerationError &) {
-		    // The coarser result is still valid.
-		}
-	    }
-	}
 	// A missing mate means that the two sides of a cut disagree.
 	// An endpoint snap, a shallow crossing and a false overlap near a
 	// closed section can all cause this. Resolve both sides together
@@ -37354,6 +37333,32 @@ ON_Boolean(ON_Brep *evaluated_brep, const ON_Brep *brep1,
 		    thin ? BOOLEAN_REFINED_TRIM_TOL : INTERSECTION_TOL);
 		status = evaluate_scaled_boolean(evaluated_brep, *brep1, *brep2,
 		    operation);
+	    }
+	}
+	// A successful stitch can still put a trim endpoint off its
+	// edge. Check the physical gap after every recovery path. Keep
+	// the tighter threshold for a suppressed rim and accept the
+	// finer section only if it improves the worst gap on the solid.
+	if (status == BREP_BOOLEAN_SUCCESS) {
+	    const double error = boolean_maximum_trim_gap(*evaluated_brep);
+	    const double limit = boolean_rim_contact ? INTERSECTION_TOL : BN_TOL_DIST;
+	    if (error > limit) {
+		ON_Brep candidate;
+		brep_boolean_failure_info diagnostic;
+		// Beyond the edge miss allowance, the clipped endpoints
+		// themselves need the tighter trim precision.
+		const double tolerance = error > BREP_EDGE_MISS_TOLERANCE ?
+		    BOOLEAN_REFINED_TRIM_TOL : BOOLEAN_REFINED_SSI_TOL;
+		BooleanEvaluationScope refinement(&diagnostic, tolerance, tolerance);
+		try {
+		    const int refined = evaluate_boolean(&candidate, brep1, brep2, operation);
+		    if (refined == BREP_BOOLEAN_SUCCESS && boolean_maximum_trim_gap(candidate) < error)
+			*evaluated_brep = candidate;
+		    else if (refined == BREP_BOOLEAN_INTERNAL_ERROR || refined == BREP_BOOLEAN_BUDGET_EXCEEDED)
+			status = refined;
+		} catch (const GeometryGenerationError &) {
+		    // The coarser result is still valid.
+		}
 	    }
 	}
 	if (status < BREP_BOOLEAN_SUCCESS) {

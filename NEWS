@@ -13,6 +13,7 @@ changes made.  See document footer for additional details.
 --- 202X-XX-XX  Release 7.48.0                                     ---
 ----------------------------------------------------------------------
 
+* reduced trim gaps after B-Rep edge stitching - Cliff Yapp
 * fixed missing B-Rep faces between opposing bores - Cliff Yapp
 * preserved narrow gaps between tilted B-Rep end caps - Cliff Yapp
 * improved B-Rep cuts near edges and narrow rims - Cliff Yapp
