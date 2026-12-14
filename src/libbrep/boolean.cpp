@@ -9887,18 +9887,17 @@ struct BooleanOuterInnerLoopPair {
 
 
 static bool
-annular_cut_endpoints(LinkedCurve &curve, const TrimmedFace *face,
-    double tolerance, BooleanInnerLoopEndpoint &outer, BooleanInnerLoopEndpoint &inner)
+outer_cut_endpoints(LinkedCurve &curve, const TrimmedFace *face,
+    double tolerance, BooleanInnerLoopEndpoint &outer, BooleanInnerLoopEndpoint &other)
 {
     if (!boolean_find_inner_loop_endpoint(curve, true, face, tolerance,
 	    outer, LoopCut::Annulus) ||
 	!boolean_find_inner_loop_endpoint(curve, false, face, tolerance,
-	    inner, LoopCut::Annulus) ||
-	outer.m_on_outer_loop == inner.m_on_outer_loop)
+	    other, LoopCut::Annulus))
 	return false;
-    if (inner.m_on_outer_loop)
-	std::swap(inner, outer);
-    return inner.m_inner_loop_index >= 0;
+    if (!outer.m_on_outer_loop)
+	std::swap(other, outer);
+    return outer.m_on_outer_loop;
 }
 
 
@@ -9942,10 +9941,11 @@ boolean_certify_outer_inner_loop_pair(
 	second_point_tolerance);
 
     BooleanInnerLoopEndpoint first_outer, first_inner, second_outer, second_inner;
-    if (!annular_cut_endpoints(curves[first_curve_index], face,
+    if (!outer_cut_endpoints(curves[first_curve_index], face,
 	    parameter_tolerance, first_outer, first_inner) ||
-	!annular_cut_endpoints(curves[second_curve_index], face,
+	!outer_cut_endpoints(curves[second_curve_index], face,
 	    parameter_tolerance, second_outer, second_inner) ||
+	first_inner.m_inner_loop_index < 0 ||
 	first_inner.m_inner_loop_index != second_inner.m_inner_loop_index)
 	return false;
 
@@ -10071,23 +10071,24 @@ order_annular_cuts(ON_ClassArray<LinkedCurve> &curves,
 	double radius;
     };
     std::vector<CutBound> bounds;
+    std::vector<int> crossing;
     const ON_Surface *surface = face->m_face->SurfaceOf();
     for (int index : order) {
 	LinkedCurve &cut = curves[index];
 	const ON_Curve *curve = cut.Curve();
 	double tolerance, curve_tolerance;
-	BooleanInnerLoopEndpoint outside, inside;
+	BooleanInnerLoopEndpoint outside, endpoint;
 	if (cut.m_ssi_curves.Count() != 1 || !curve ||
 	    !get_face_boundary_curve_tolerances(surface, curve,
 		tolerance, curve_tolerance) ||
-	    !annular_cut_endpoints(cut, face, tolerance, outside, inside))
+	    !outer_cut_endpoints(cut, face, tolerance, outside, endpoint))
 	    return false;
 
 	// Include the rim hits even if a trim stops just short.  For a
 	// curved cut, require monotone projection and bound the whole arc
 	// by the positive-weight Bezier control hulls.  The chord is only
 	// a separation test.  Keep the original curve for the split.
-	CutBound bound = {ON_Line(inside.m_hit.m_point, outside.m_hit.m_point), 0.0};
+	CutBound bound = {ON_Line(endpoint.m_hit.m_point, outside.m_hit.m_point), 0.0};
 	if (!curve->IsLinear(ON_ZERO_TOLERANCE)) {
 	    ON_NurbsCurve nurbs;
 	    std::vector<ON_2dPoint> controls;
@@ -10105,9 +10106,17 @@ order_annular_cuts(ON_ClassArray<LinkedCurve> &curves,
 		return false;
 	}
 	bounds.push_back(bound);
-	inner[index] = position(inside);
+	// A cut returning to the outer rim still has to clear every
+	// other cut. Leave it for the single-loop splitter.
+	if (endpoint.m_on_outer_loop)
+	    continue;
+	crossing.push_back(index);
+	inner[index] = position(endpoint);
 	outer[index] = position(outside);
     }
+    if (crossing.size() < 2 || crossing.size() % 2)
+	return false;
+    order.swap(crossing);
     std::sort(order.begin(), order.end(), [&inner](int a, int b) {
 	return inner[a] < inner[b];
     });
@@ -10155,7 +10164,7 @@ close_certified_outer_inner_loop_pairs(
 
     std::vector<BooleanOuterInnerLoopPair> candidates;
     if (face->m_face->IsPlanar()) {
-	if (face->m_innerloop.size() != 1 || open.size() % 2 ||
+	if (face->m_innerloop.size() != 1 ||
 	    (open.size() > 2 && !order_annular_cuts(curves, face, open)))
 	    return false;
 	for (size_t i = 0; i < open.size(); i += 2) {
