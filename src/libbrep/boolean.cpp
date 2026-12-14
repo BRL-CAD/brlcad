@@ -26265,6 +26265,151 @@ split_crossing_caps(const CoplanarFacePair &pair,
 }
 
 
+// Only change a straight end span. Moving a NURBS end control point
+// can move the curve far from the junction. The opposite trace may
+// already lie within the intersection error of the refined endpoint.
+static bool
+set_section_end(SharedSSICurve &cut, int end, int side, const ON_3dPoint &point,
+    const ON_3dPoint &uv, const ON_SimpleArray<TrimmedFace *> &faces)
+{
+    const auto move = [end](ON_Curve &curve, const ON_3dPoint &target) {
+	const double t = curve.Domain()[end];
+	if (curve.PointAt(t).DistanceTo(target) <= ON_ZERO_TOLERANCE)
+	    return true;
+	if (!ON_PolylineCurve::Cast(&curve) && !ON_LineCurve::Cast(&curve))
+	    return false;
+	const ON_3dVector tangent = curve.TangentAt(t);
+	return (end ? curve.SetEndPoint(target) : curve.SetStartPoint(target)) &&
+	    curve.IsValid() && tangent * curve.TangentAt(t) > 0.0;
+    };
+    if (!move(*cut.m_curve, point) || cut.m_curve->IsClosed() ||
+	!move(*cut.m_parameter_curve[side], uv))
+	return false;
+
+    for (int s = 0; s < 2; ++s) {
+	const ON_Surface *surface = faces[cut.m_face_index[s]]->m_face->SurfaceOf();
+	ON_Curve &trace = *cut.m_parameter_curve[s];
+	const ON_2dPoint seed = trace.PointAt(trace.Domain()[end]);
+	if (s != side && surface->PointAt(seed.x, seed.y).DistanceTo(point) > INTERSECTION_TOL) {
+	    const bool closed[2] = {surface->IsClosed(0), surface->IsClosed(1)};
+	    const ON_Interval domains[2] = {surface->Domain(0), surface->Domain(1)};
+	    brlcad::PullbackContext context;
+	    ON_2dPoint target;
+	    if (!synchronized_surface_parameter_at(context, surface, point, &seed,
+		    closed, domains, BOOLEAN_REFINED_TRIM_TOL, target) ||
+		!domains[0].Includes(target.x) || !domains[1].Includes(target.y) ||
+		!move(trace, target))
+		return false;
+	}
+	if (parameter_curve_lift_maximum_error(surface, &trace, cut.m_curve,
+		false) > INTERSECTION_TOL)
+	    return false;
+    }
+    return true;
+}
+
+
+// Agree on the crossing while both UV representations and the original
+// edge are available. Shared endpoint vertices in output assembly use
+// the same model point. A seam, ambiguous junction or failed refinement
+// leaves the original sections intact for ordinary clipping.
+static void
+resolve_section_crossings(ON_ClassArray<SharedSSICurve> &sections,
+    const ON_SimpleArray<TrimmedFace *> &faces, const ON_Brep *a, const ON_Brep *b,
+    const ON_BoundingBox &bounds)
+{
+    // Both traces can contribute error. The repair distance only bounds
+    // the search. Accept a pair only on convergence to the same root.
+    const double limit = boolean_loop_closure_tolerance(
+	boolean_model_repair_tolerance(bounds));
+    const double roundoff = boolean_coordinate_roundoff_tolerance(bounds);
+    struct End {
+	int section;
+	int end;
+	ON_3dPoint point;
+	size_t neighbor = 0;
+	size_t neighbors = 0;
+    };
+    std::vector<End> ends;
+    for (int i = 0; i < sections.Count(); ++i) {
+	const ON_Curve *curve = sections[i].m_curve;
+	if (curve && !curve->IsClosed()) {
+	    ends.push_back({i, 0, curve->PointAtStart()});
+	    ends.push_back({i, 1, curve->PointAtEnd()});
+	}
+    }
+    std::sort(ends.begin(), ends.end(), [](const End &p, const End &q) {
+	return p.point.x < q.point.x;
+    });
+    for (size_t i = 0; i < ends.size(); ++i) {
+	for (size_t j = i + 1; j < ends.size(); ++j) {
+	    if (ends[j].point.x - ends[i].point.x > limit)
+		break;
+	    if (ends[i].point.DistanceTo(ends[j].point) > limit)
+		continue;
+	    ++ends[i].neighbors;
+	    ++ends[j].neighbors;
+	    ends[i].neighbor = j;
+	    ends[j].neighbor = i;
+	}
+    }
+
+    for (size_t i = 0; i < ends.size(); ++i) {
+	const End &p = ends[i];
+	if (p.neighbors != 1 || p.neighbor <= i)
+	    continue;
+	const End &q = ends[p.neighbor];
+	if (q.neighbors != 1 || q.section == p.section ||
+	    p.point.DistanceTo(q.point) <= roundoff)
+	    continue;
+	SharedSSICurve &first = sections[p.section];
+	SharedSSICurve &second = sections[q.section];
+	const int side = first.m_face_index[0] == second.m_face_index[0] ? 0 : 1;
+	const int common = first.m_face_index[side];
+	const int left = first.m_face_index[1 - side];
+	const int right = second.m_face_index[1 - side];
+	if (common != second.m_face_index[side] || left == right)
+	    continue;
+
+	int index;
+	const ON_Line gap(p.point, q.point);
+	const ON_BrepEdge *edge = boolean_unique_shared_source_edge(a, b, left,
+	    right, index, &gap, INTERSECTION_TOL);
+	if (!edge)
+	    continue;
+	const ON_Surface *surface = faces[common]->m_face->SurfaceOf();
+	const auto crossing = [&](const End &end, double &t, ON_3dPoint &uv) {
+	    const ON_Curve *curve = sections[end.section].m_parameter_curve[side];
+	    const ON_3dPoint seed = curve->PointAt(curve->Domain()[end.end]);
+	    uv = seed;
+	    return !boolean_parameter_point_is_on_closed_surface_seam(surface,
+		    seed, ON_ZERO_TOLERANCE) &&
+		point_3d_to_curve_parameter_with_tolerance(end.point, edge,
+		    INTERSECTION_TOL, t, false) &&
+		boolean_edge_crossing(*edge, *surface, t, uv, roundoff) &&
+		end.point.DistanceTo(edge->PointAt(t)) <= limit;
+	};
+	double t, other;
+	ON_3dPoint uv, peer;
+	if (!crossing(p, t, uv) || !crossing(q, other, peer) ||
+	    uv.DistanceTo(peer) > ON_SQRT_EPSILON ||
+	    edge->PointAt(t).DistanceTo(edge->PointAt(other)) >
+		boolean_loop_closure_tolerance(roundoff))
+	    continue;
+
+	const ON_3dPoint point = edge->PointAt(t);
+	SharedSSICurve x(first), y(second);
+	if (set_section_end(x, p.end, side, point, uv, faces) &&
+	    set_section_end(y, q.end, side, point, uv, faces)) {
+	    std::swap(first.m_curve, x.m_curve);
+	    std::swap(second.m_curve, y.m_curve);
+	    std::swap(first.m_parameter_curve, x.m_parameter_curve);
+	    std::swap(second.m_parameter_curve, y.m_parameter_curve);
+	}
+    }
+}
+
+
 static void
 get_evaluated_faces(
     ON_ClassArray<ON_SimpleArray<TrimmedFace *> > &trimmed_faces,
@@ -26324,6 +26469,10 @@ get_evaluated_faces(
 		coplanar_pairs.Remove(i);
 	}
     }
+    ON_BoundingBox model_bounds = brep1_bbox;
+    model_bounds.Union(brep2_bbox);
+    resolve_section_crossings(shared_curves, original_faces, brep1, brep2,
+	model_bounds);
     std::vector<ON_ClassArray<SSICurve> > curves_array(original_faces.Count());
     for (int index = 0; index < shared_curves.Count(); ++index) {
 	const SharedSSICurve &cut = shared_curves[index];
@@ -26337,9 +26486,6 @@ get_evaluated_faces(
 	    segment.SetProvenance(source, cut.m_face_index[1 - side]);
 	}
     }
-
-    ON_BoundingBox model_bounds = brep1_bbox;
-    model_bounds.Union(brep2_bbox);
 
     // split the surfaces with the intersection curves
     for (int i = 0; i < original_faces.Count(); i++) {
