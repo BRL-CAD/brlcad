@@ -50,7 +50,7 @@ dependencies also receive substantial updates.
 
 * updated mged who cmd output to provide sorted output - Cliff Yapp
 * fixed nirt plotting in mged with overlaps - Cliff Yapp
-* corrected Archer logic for saving window size - Cliff Yapp
+* corrected archer logic for saving window size - Cliff Yapp
 * fixed inside BoT rays, DSP surface normals, PNTS bounds - Cliff Yapp
 * improved mged fallback HTML manual viewer - Cliff Yapp
 * fixed gqa undefined densities and exit status - Chris McGregor
@@ -62,7 +62,7 @@ dependencies also receive substantial updates.
 * improved pixscale & bwscale scaling and image piping - Sean Morrison
 * restored pixdiff behavior on .pix, added -b for .bw - Sean Morrison
 * improved facetize fallback methods and reliability - Cliff Yapp
-* updated mged and Archer for Tcl 8.6.18 and Itcl/Itk 4 - Cliff Yapp
+* updated mged and archer for Tcl 8.6.18 and Itcl/Itk 4 - Cliff Yapp
 * fixed writes to fileless geometry databases - Cliff Yapp
 * fixed nastran-g handling of large property IDs - Rupesh, Cliff Yapp
 * fixed dxf-g invalid polyface idx crash - Meghna45-code, Cliff Yapp
@@ -74,13 +74,13 @@ dependencies also receive substantial updates.
 * fixed ARB7 inside solid construction - Cliff Yapp
 * fixed direct ARB face and edge-direction editing - Cliff Yapp
 * fixed rtwizard startup with framebuffer contention - Cliff Yapp
-* fixed Archer annotation line display updates - Cliff Yapp
-* fixed Archer sketch scale drift in non-mm databases - Cliff Yapp
+* fixed archer annotation line display updates - Cliff Yapp
+* fixed archer sketch scale drift in non-mm databases - Cliff Yapp
 * fixed toggle arrow callbacks during setup - Cliff Yapp
 * fixed Tcl dialogs with multi-word titles and msgs - Cliff Yapp
-* fixed Archer Tank Wizard gun generation - Cliff Yapp
-* fixed mged and Archer sketch arc tangency editing - Cliff Yapp
-* fixed Archer ARB4 point 3 editing - Cliff Yapp
+* fixed archer Tank Wizard gun generation - Cliff Yapp
+* fixed mged and archer sketch arc tangency editing - Cliff Yapp
+* fixed archer ARB4 point 3 editing - Cliff Yapp
 * fixed ARB4 storage from make and mk_arb4 - Cliff Yapp
 * fixed ARB4 and ARB6 center point calculations - Cliff Yapp
 * fixed concurrent mged and rtwizard framebuffer use - Cliff Yapp
@@ -92,20 +92,20 @@ dependencies also receive substantial updates.
 * fixed mged Overlap Tool multi-object result handling - Cliff Yapp
 * eliminated 16-fold redundant gchecker grid analysis - Cliff Yapp
 * fixed submodel transforms & relative database paths - Sean Morrison
-* fixed Archer tree handling for names with spaces - Cliff Yapp
+* fixed archer tree handling for names with spaces - Cliff Yapp
 * fixed RtWizard multi-object edge occlusion handling - Cliff Yapp
 * fixed RtWizard title, About, and preference handling - Cliff Yapp
 * fixed mged startup file false legacy-syntax warnings - Cliff Yapp
 * fixed mged saved-view deletion and collaboration sync - Cliff Yapp
 * fixed mged font preferences apply and persistence - Cliff Yapp
-* fixed Archer combination edits changing Boolean trees - Cliff Yapp
-* fixed Archer command-line help startup crash - Cliff Yapp
+* fixed archer combination edits changing Boolean trees - Cliff Yapp
+* fixed archer command-line help startup crash - Cliff Yapp
 * fixed mged Geometry Browser menu and close behavior - Cliff Yapp
 * fixed mged collaboration view unshare crash - Cliff Yapp
-* added override for Archer's preference file location - Cliff Yapp
-* fixed embedded Archer display and mode menus - Cliff Yapp
-* added Archer -h and --help command-line options - Cliff Yapp
-* fixed Archer Help opening the documentation menu - Sean Morrison
+* added override for archer's preference file location - Cliff Yapp
+* fixed embedded archer display and mode menus - Cliff Yapp
+* added archer -h and --help command-line options - Cliff Yapp
+* fixed archer Help opening the documentation menu - Sean Morrison
 * added arrange nest command for packing db objects - Sean Morrison
 * added mkbuilding for parametric/OSM/CityJSON models - Sean Morrison
 * cross-platform BINUNIF and DSP byte-order handling - Sean Morrison
@@ -447,7 +447,7 @@ existing qray settings manually.
 * added manual page for pixcmp, bwish, btclsh - Sean Morrison
 * fixed "ted" text edit and "make_pnts" GED commands - Cliff Yapp
 * renamed mged x command to solid_report for clarity - Sean Morrison
-* fixed Archer "Center View" button and vslew GED command - Cliff Yapp
+* fixed archer "Center View" button and vslew GED command - Cliff Yapp
 * added support for console text editing on Windows - Cliff Yapp
 * added bb '-m' option for outputting midpoint - Chris McGregor
 * fixed sed crash when editing a brep object in mged - Cliff Yapp
@@ -791,7 +791,7 @@ the stage for the aforementioned major feature developments.
 * added -S structural diff option to mged gdiff command - Cliff Yapp
 * added -v verbosity option to mged tree command - Cliff Yapp
 * added -? option to mged which command - Cliff Yapp
-* mged, Archer, rtwizard graphically launch with pwd=HOME - Cliff Yapp
+* mged, archer, rtwizard graphically launch with pwd=HOME - Cliff Yapp
 * fixed reporting of mged "vars" command - Cliff Yapp
 * updated mged to not open non-.g-files as databases - Cliff Yapp
 * fixed mged I/O when running GED subcommands - Cliff Yapp
@@ -855,9 +855,9 @@ infrastructure with BRL-CAD's imminent migration to Git.
 * added help options support (-h,-?) to asc2dsp and g2asc - Cliff Yapp
 * fixed crash when drawing a VOL with missing data - Cliff Yapp
 * facetall.sh script is replaced by mged facetize command - Cliff Yapp
-* dynamic LIBGED command loading in mged & Archer - Cliff Yapp
+* dynamic LIBGED command loading in mged & archer - Cliff Yapp
 * removed mged "Display Manager" switching menu options - Cliff Yapp
-* dynamic LIBDM display manager loading in mged & Archer - Cliff Yapp
+* dynamic LIBDM display manager loading in mged & archer - Cliff Yapp
 * fixed 'idents' crash when running in a read-only dir - Sean Morrison
 * fixed fb tools w/ redirected files and cv on Windows - Sean Morrison
 * expanded 'bo' command docs with a DSP input example - Sean Morrison
@@ -868,7 +868,7 @@ infrastructure with BRL-CAD's imminent migration to Git.
 * improved Combination Editor button behaviors in mged - Sean Morrison
 * added 'asc' geometry import and export support to gcv  - Cliff Yapp
 * consistent usage taxonomy for ident-related commands - Sean Morrison
-* added units label to the Archer in-scene scale graphic - Cliff Yapp
+* added units label to the archer in-scene scale graphic - Cliff Yapp
 * added framebuffer capture option to screengrab command - Cliff Yapp
 * added framebuffer writing option to overlay command - Cliff Yapp
 * added tree search option to 'whichid' and 'whichair' - Cliff Yapp
@@ -1068,7 +1068,7 @@ methodologies and usability enhancements.
 	- Sean Morrison, Nick Reed, Saran Narayan
 * fixed gqa printing wrong grid size on no overlaps - Saran Narayan
 * fixed pix-png creating corrupt PNG files on Windows - Sean Morrison
-* added "check overlaps" menu option to Archer - Saran Narayan
+* added "check overlaps" menu option to archer - Saran Narayan
 * improved 'idents' command portability - Daniel Ramirez, Cliff Yapp
 * changed remrt/rtsrv to no longer report overlaps - Sean Morrison
 * improved GUI of mged's Overlap Tool - Saran Narayan
@@ -1131,7 +1131,7 @@ and address portability issues.
 * added -S option to ls command for size based sorting - Cliff Yapp
 * improved 'loadview' command view script handling - Sean Morrison
 * fixed TIE raytracing for zero thickness BoTs - Cliff Yapp
-* added Wavefront OBJ File->Open GUI support in Archer - Cliff Yapp
+* added Wavefront OBJ File->Open GUI support in archer - Cliff Yapp
 * fixed attr show error printing large attribute values - Cliff Yapp
 * fixed rt support for lights created prior to rel 6.0 - Sean Morrison
 * fixed infinite loop bug in when using shadow lights - Sean Morrison
@@ -1324,7 +1324,7 @@ performance ray tracing pipeline.
 * fixed submodel primitive crash - Cliff Yapp, Sean Morrison
 * added fbclear command to archer - Bob Parker
 * improved rtwizard command-line mode manual page docs - Cliff Yapp
-* support non-.g file import in Archer's file open dialog - Cliff Yapp
+* support non-.g file import in archer's file open dialog - Cliff Yapp
 * added brep support to g2asc and asc2g - Cliff Yapp
 * fixed a CPU affinity locking bug on Linux platforms - Sean Morrison
 * renamed g_diff/g_lint/g_qa/g_transfer sans underscore - Cliff Yapp
@@ -2055,8 +2055,8 @@ Spanish.  Cliff Yapp continues to work extensively with both to get
 their efforts integrated so that HTML and PDF documentation are
 cleanly generated.
 
-* added dbot_dump to Archer for dumping displayed BoTs - Bob Parker
-* added support to Archer for exporting view in OBJ format - Bob Parker
+* added dbot_dump to archer for dumping displayed BoTs - Bob Parker
+* added support to archer for exporting view in OBJ format - Bob Parker
 * new mvall command -f filename option for bulk renaming - Bob Parker
 * fixed invocation of external editor for mged commands - Cliff Yapp
 * fixed BoT raytracing solidity failure on grazed edges - Keith Bowman
@@ -2145,7 +2145,7 @@ undo support and graphical editing, are expanded upon.
 * initial obj-g geometry importer - Erik Greenwald
 * Pro/E export plugin creates a 'Proe_Name' attribute - Bob Parker
 * enhanced rtedge with antialias and both side options - Sean Morrison
-* search command now works in Archer - Cliff Yapp
+* search command now works in archer - Cliff Yapp
 * make_bb now handles empty combinations correctly - Bob Parker
 * no more rtweight crashing when PWD or HOME are unset - Sean Morrison
 * fixed "Invalid NMG" empty output bug in g-stl - Sean Morrison
@@ -2156,11 +2156,11 @@ undo support and graphical editing, are expanded upon.
 * fixed compilation support for Mac OS X 10.5 - Sean Morrison
 * new bb command creates & computes object bounding boxes - Cliff Yapp
 * added -n "no-action" reporting option to edcodes & mvall - Bob Parker
-* reordering of and additions to Archer button menu - Cliff Yapp
+* reordering of and additions to archer button menu - Cliff Yapp
 * extensive NURBS raytracing improvements - Keith Bowman, Cliff Yapp
 * fixed mged bug when raytracing subpath context objects - Bob Parker
 * added make_pnts for importing pnts data from file - Richard Weiss
-* initial undo support for Archer - Bob Parker
+* initial undo support for archer - Bob Parker
 * raytracers respect secondary ray overlap reporting - Sean Morrison
 * add dynamic sampling for NURBS wireframe drawing - Cliff Yapp
 * changed mged 'help' output formatting - Sean Morrison
@@ -2802,7 +2802,7 @@ assist with the assignment of region and material identifiers.
 * remat mged command, recursively assign a material ID - Sean Morrison
 * get_regions mged command, list assembly regions - Sean Morrison
 * extensive Windows build support enhancements - Bob Parker
-* new Archer modeling and visualization tool - Bob Parker, Doug Howard
+* new archer modeling and visualization tool - Bob Parker, Doug Howard
 * raytracers use image size for default aspect ratio - Sean Morrison
 * fixed benchmark sqrt of negative numbers error - Sean Morrison
 * raytracer performance enhancements - Sean Morrison
