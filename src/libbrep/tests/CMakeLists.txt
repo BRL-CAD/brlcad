@@ -1106,7 +1106,13 @@ add_exact_corpus_test(havoc r.rot28 partial_contact 25 131072 --ray-tolerance 0.
 # a matching intersection trim.  The second cut in r46 left an edge
 # split on only one side of a seam.
 add_exact_corpus_test(m35 r259 intersection_mate 15 65536 --ray-tolerance 0.000005 --require-trim-closure)
-add_exact_corpus_test(m35 r46 split_edge 18 65536 --ray-tolerance 0.000005)
+# The cutter extends 0.0000135 mm beyond the outer plane. The
+# 0.047 mm opening splits the cylindrical face in two. An unsplit
+# face passed the broad sample but missed the interval on this ray.
+add_exact_corpus_test(
+  m35 r46 split_edge 19 65536 --ray-tolerance 0.000005 --require-trim-closure
+  --require-interval 4122.5,-100,1590.8923,0,-1,0,85.420012,202.260010
+)
 
 # Both caps of the second cutter run along edges of an existing hole.
 # A single chord through the hole used to lose the smaller cap fragment.

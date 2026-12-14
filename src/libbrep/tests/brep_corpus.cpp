@@ -82,6 +82,50 @@ constexpr size_t SEMANTIC_RETRY_MULTIPLIER = 4;
 const char *CANDIDATE_OBJECT = "brep_corpus_candidate";
 
 
+// A broad sample can miss an opening narrower than the ray spacing.
+// Keep explicit intervals separate from the Crofton statistics.
+struct RequiredInterval {
+    std::string specification;
+    ON_3dPoint origin;
+    ON_3dVector direction;
+    ON_Interval distances;
+
+    bool parse()
+    {
+	std::string values = specification;
+	std::replace(values.begin(), values.end(), ',', ' ');
+	std::istringstream input(values);
+	if (!(input >> origin.x >> origin.y >> origin.z >>
+		direction.x >> direction.y >> direction.z >>
+		distances[0] >> distances[1]))
+	    return false;
+	input >> std::ws;
+	return input.eof() && origin.IsValid() && direction.Unitize() &&
+	    distances.IsIncreasing() && distances.Min() >= 0.0;
+    }
+
+    bool matches(struct rt_i *rtip) const
+    {
+	struct application ap;
+	RT_APPLICATION_INIT(&ap);
+	ap.a_rt_i = rtip;
+	VMOVE(ap.a_ray.r_pt, origin);
+	VMOVE(ap.a_ray.r_dir, direction);
+	ON_Interval expected = distances;
+	ap.a_uptr = &expected;
+	ap.a_miss = [](struct application *) { return 0; };
+	ap.a_hit = [](struct application *app, struct partition *head, struct seg *) {
+	    const ON_Interval &range = *static_cast<const ON_Interval *>(app->a_uptr);
+	    const struct partition *p = head->pt_forw;
+	    return p != head && p->pt_forw == head &&
+		NEAR_EQUAL(p->pt_inhit->hit_dist, range.Min(), BN_TOL_DIST) &&
+		NEAR_EQUAL(p->pt_outhit->hit_dist, range.Max(), BN_TOL_DIST) ? 1 : 0;
+	};
+	return rt_shootray(&ap) == 1;
+    }
+};
+
+
 struct Options {
     std::string executable;
     std::string database;
@@ -100,6 +144,7 @@ struct Options {
     bool require_semantic_pass = false;
     bool require_material_match = false;
     bool require_trim_closure = false;
+    RequiredInterval interval;
     size_t required_faces = 0;
     std::string required_failure_stage;
     std::string required_failure_reason;
@@ -207,6 +252,8 @@ usage(const char *program)
 	"                             does not produce an accepted valid B-Rep\n"
 	"  --require-material-match   require a source hit and no material\n"
 	"                             partition mismatches\n"
+	"  --require-interval values  check one interval on both objects using\n"
+	"                             x,y,z,dx,dy,dz,entry_mm,exit_mm\n"
 	"  --require-trim-closure     require trim and edge endpoints to agree\n"
 	"                             within BN_TOL_DIST in model space\n"
 	"  --require-fidelity value   require exact or approximate conversion\n"
@@ -313,6 +360,11 @@ parse_options(int argc, char **argv, Options &options)
 	    options.require_semantic_pass = true;
 	} else if (argument == "--require-material-match") {
 	    options.require_material_match = true;
+	} else if (argument == "--require-interval") {
+	    if (!options.interval.specification.empty() ||
+		!value(options.interval.specification) || !options.interval.parse())
+		return false;
+	    options.require_semantic_pass = true;
 	} else if (argument == "--require-trim-closure") {
 	    options.require_trim_closure = true;
 	} else if (argument == "--require-faces") {
@@ -1332,6 +1384,9 @@ evaluate_component(const Options &options)
 	result.comparison = retry_comparison;
 	++adaptive_retry_count;
     }
+    const bool check_interval = !options.interval.specification.empty();
+    const bool source_matches = !check_interval || options.interval.matches(source);
+    const bool candidate_matches = !check_interval || options.interval.matches(candidate);
     rt_i_destroy(candidate);
     db_close(candidate_db);
     rt_i_destroy(source);
@@ -1340,6 +1395,12 @@ evaluate_component(const Options &options)
     if (semantic_result < 0) {
 	result.outcome = "semantic_unavailable";
 	result.detail = "deterministic Crofton comparison failed";
+    } else if (!source_matches || !candidate_matches) {
+	result.outcome = "semantic_mismatch";
+	result.semantic_status = "fail";
+	result.detail = std::string("required interval ") + options.interval.specification +
+	    (source_matches ? " CSG matched" : " CSG differed") +
+	    (candidate_matches ? " B-Rep matched" : " B-Rep differed");
     } else if (semantic_passes(result.comparison, endpoint_tolerance)) {
 	result.outcome = result.conversion_info.fidelity ==
 	    RT_BREP_CONVERSION_FIDELITY_APPROXIMATE ?
@@ -1604,6 +1665,10 @@ run_parent(const Options &options)
 		child_arguments.push_back("--require-semantic-pass");
 	    if (options.require_material_match)
 		child_arguments.push_back("--require-material-match");
+	    if (!options.interval.specification.empty()) {
+		child_arguments.push_back("--require-interval");
+		child_arguments.push_back(options.interval.specification.c_str());
+	    }
 	    if (options.require_trim_closure)
 		child_arguments.push_back("--require-trim-closure");
 	    if (options.required_faces) {
