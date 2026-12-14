@@ -147,10 +147,10 @@ for_each_boolean_bezier_span(const ON_NurbsCurve &curve, Visitor visit,
 // clipping. Close endpoints alone do not exclude a curved loop. Bound
 // all contributing spans in model space before splitting the UV curves.
 static bool
-boolean_point_contact(const ON_Curve &curve, const ON_Interval &clip)
+boolean_point_contact(const ON_Curve &curve, const ON_Interval &clip, double tolerance)
 {
     if (!curve.Domain().Includes(clip) ||
-	curve.PointAt(clip.Min()).DistanceTo(curve.PointAt(clip.Max())) >= INTERSECTION_TOL)
+	curve.PointAt(clip.Min()).DistanceTo(curve.PointAt(clip.Max())) >= tolerance)
 	return false;
     if (ON_LineCurve::Cast(&curve))
 	return true;
@@ -166,7 +166,7 @@ boolean_point_contact(const ON_Curve &curve, const ON_Interval &clip)
 		!point.IsValid() || !bounds.Set(point, bounds.IsValid()))
 		return false;
 	}
-	return bounds.IsValid() && bounds.Diagonal().Length() < INTERSECTION_TOL;
+	return bounds.IsValid() && bounds.Diagonal().Length() < tolerance;
     }, &clip);
 }
 

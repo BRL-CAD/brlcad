@@ -103,6 +103,10 @@ static const int BOOLEAN_CERTIFIED_EDGE_TOLERANCE_TAG =
 // clearance.  Scope it to this evaluation, including nested Booleans.
 static thread_local double boolean_classification_tolerance = INTERSECTION_TOL;
 static thread_local double boolean_ssi_tolerance = INTERSECTION_TOL;
+// Refining a surface intersection should not by itself preserve every
+// small overlap fragment in the arrangement. Resolve short arcs only
+// when the original collapse lost a boundary.
+static thread_local double boolean_arc_tolerance = INTERSECTION_TOL;
 static thread_local double boolean_repair_limit = BOOLEAN_MODEL_REPAIR_LIMIT;
 static thread_local bool boolean_rim_contact = false;
 static thread_local BooleanManifoldShadowMetrics boolean_manifold_metrics;
@@ -131,6 +135,7 @@ public:
 	double repair_limit = BOOLEAN_MODEL_REPAIR_LIMIT)
 	: m_previous_tolerance(boolean_classification_tolerance),
 	  m_previous_section_tolerance(boolean_ssi_tolerance),
+	  m_previous_arc_tolerance(boolean_arc_tolerance),
 	  m_previous_repair_limit(boolean_repair_limit),
 	  m_previous_contact(boolean_rim_contact),
 	  m_previous_failure(boolean_failure_info),
@@ -141,6 +146,7 @@ public:
 	boolean_rim_contact = false;
 	boolean_repair_limit = repair_limit;
 	boolean_ssi_tolerance = section_tolerance;
+	boolean_arc_tolerance = INTERSECTION_TOL;
 	boolean_classification_tolerance = classification_tolerance;
 	boolean_failure_info = failure;
 	boolean_failure_face_index = -1;
@@ -153,6 +159,7 @@ public:
 	boolean_rim_contact = m_previous_contact;
 	boolean_repair_limit = m_previous_repair_limit;
 	boolean_ssi_tolerance = m_previous_section_tolerance;
+	boolean_arc_tolerance = m_previous_arc_tolerance;
 	boolean_failure_info = m_previous_failure;
 	boolean_failure_face_index = m_previous_face;
 	boolean_failure_peer_face_index = m_previous_peer_face;
@@ -161,6 +168,7 @@ public:
 private:
     double m_previous_tolerance;
     double m_previous_section_tolerance;
+    double m_previous_arc_tolerance;
     double m_previous_repair_limit;
     bool m_previous_contact;
     struct brep_boolean_failure_info *m_previous_failure;
@@ -6321,7 +6329,7 @@ get_subcurves_inside_faces(
     {
 	const ON_Interval &common_interval = merged_common_intervals[interval_index];
 	if (first_synchronized && second_synchronized && event->m_curve3d &&
-	    boolean_point_contact(*event->m_curve3d, common_interval))
+	    boolean_point_contact(*event->m_curve3d, common_interval, boolean_arc_tolerance))
 	    continue;
 
 	ON_Interval interval_on1;
@@ -11315,7 +11323,7 @@ public:
 		return Extent::Keep;
 	    }
 	    metric_curve = lifted_curve.get();
-	    metric_tolerance = INTERSECTION_TOL;
+	    metric_tolerance = boolean_arc_tolerance;
 	}
 
 	double extent = 0.0;
@@ -36784,6 +36792,56 @@ boolean_adjusted_endpoint(const ON_Curve &curve, bool end, const ON_3dPoint &tar
 }
 
 
+// A fitted trim on a ruled surface may still end at the old corner.
+// For a straight model edge, bound the entire UV rectangle spanned
+// by the proposed line. With positive weights and two rows, each
+// ruling connects points in the two endpoint balls of that edge.
+static ON_Curve *
+boolean_straight_trim_at_corner(const ON_BrepTrim &trim, bool end,
+    const ON_3dPoint &target)
+{
+    const ON_BrepEdge *edge = trim.Edge();
+    const ON_NurbsSurface *surface = ON_NurbsSurface::Cast(trim.SurfaceOf());
+    if (!surface || !edge || edge->Degree() != 1 || edge->SpanCount() != 1 ||
+	edge->IsClosed() || trim.Degree() <= 1 || trim.SpanCount() != 1 ||
+	trim.IsClosed())
+	return nullptr;
+
+    const ON_2dPoint start(end ? trim.PointAtStart() : target);
+    const ON_2dPoint finish(end ? target : trim.PointAtEnd());
+    ON_NurbsSurface patch(*surface);
+    for (int axis = 0; axis < 2; ++axis) {
+	ON_Interval range(start[axis], finish[axis]);
+	range.MakeIncreasing();
+	if (!range.IsIncreasing() || !patch.Domain(axis).Includes(range) ||
+	    !patch.Trim(axis, range))
+	    return nullptr;
+    }
+    for (int axis = 0; axis < 2; ++axis) {
+	if (patch.CVCount(axis) != 2)
+	    continue;
+	const bool reverse = (start[axis] > finish[axis]) != trim.m_bRev3d;
+	bool bounded = true;
+	for (int row = 0; bounded && row < 2; ++row) {
+	    const ON_3dPoint corner = edge->PointAt(edge->Domain()[reverse ? 1 - row : row]);
+	    for (int col = 0; col < patch.CVCount(1 - axis); ++col) {
+		const int u = axis ? col : row;
+		const int v = axis ? row : col;
+		ON_3dPoint point;
+		if (!(patch.Weight(u, v) > 0.0) || !patch.GetCV(u, v, point) ||
+		    !(point.DistanceTo(corner) <= BOOLEAN_REFINED_SSI_TOL)) {
+		    bounded = false;
+		    break;
+		}
+	    }
+	}
+	if (bounded)
+	    return new ON_LineCurve(start, finish);
+    }
+    return nullptr;
+}
+
+
 // Surface shrinking precedes edge stitching.  A newly shared vertex
 // may be just outside the reduced rectangle, so solve on the original
 // surface using the existing trim as the seed for the correct seam side.
@@ -36838,6 +36896,8 @@ boolean_project_corner(ON_Brep &brep, ON_BrepTrim &trim, bool end,
     }
     const ON_3dPoint parameter(target.x, target.y, 0.0);
     ON_Curve *curve = boolean_adjusted_endpoint(trim, end, parameter);
+    if (!curve)
+	curve = boolean_straight_trim_at_corner(trim, end, parameter);
     return curve && trim.ChangeTrimCurve(brep.AddTrimCurve(curve));
 }
 
@@ -38134,11 +38194,21 @@ ON_Boolean(ON_Brep *evaluated_brep, const ON_Brep *brep1,
 	    }
 	}
 	// A near-coincident rim can consume just one side of a trim.
-	// Recompute the section and the arrangement together, once, on
+	// Recompute the section and the arrangement together on
 	// the original surfaces. Keep the caller's work limits in force.
 	if (refine_section) {
 	    BooleanEvaluationScope refinement(failure, section_tolerance, side_tolerance);
-	    status = evaluate_boolean(evaluated_brep, brep1, brep2, operation);
+	    try {
+		status = evaluate_boolean(evaluated_brep, brep1, brep2, operation);
+	    } catch (const InvalidGeometry &) {
+		if (failure->reason != BREP_BOOLEAN_FAILURE_REASON_FACE_SPLIT)
+		    throw;
+		// A split can resolve two hits but still lose the short
+		// arc between them. Rebuild at the section's resolution.
+		BooleanEvaluationScope retry(failure, section_tolerance, side_tolerance);
+		boolean_arc_tolerance = section_tolerance;
+		status = evaluate_boolean(evaluated_brep, brep1, brep2, operation);
+	    }
 	}
 	if (status == BREP_BOOLEAN_INDETERMINATE &&
 	    failure->reason == BREP_BOOLEAN_FAILURE_REASON_CLOSED_SSI_MISSING_MATE)
@@ -38165,9 +38235,14 @@ ON_Boolean(ON_Brep *evaluated_brep, const ON_Brep *brep1,
 	    (operation == BOOLEAN_DIFF || operation == BOOLEAN_INTERSECT) &&
 	    (failure->reason == BREP_BOOLEAN_FAILURE_REASON_OPEN_SSI_MISSING_MATE ||
 	     failure->reason == BREP_BOOLEAN_FAILURE_REASON_CLOSED_SSI_MISSING_MATE ||
+	     failure->reason == BREP_BOOLEAN_FAILURE_REASON_AMBIGUOUS_EDGE_MATCH ||
 	     failure->reason == BREP_BOOLEAN_FAILURE_REASON_UNMATCHED_EDGE)) {
+	    const bool ambiguous =
+		failure->reason == BREP_BOOLEAN_FAILURE_REASON_AMBIGUOUS_EDGE_MATCH;
 	    BooleanEvaluationScope refinement(failure, BOOLEAN_REFINED_TRIM_TOL,
 		BOOLEAN_REFINED_TRIM_TOL);
+	    if (ambiguous)
+		boolean_arc_tolerance = BOOLEAN_REFINED_TRIM_TOL;
 	    status = evaluate_boolean(evaluated_brep, brep1, brep2, operation,
 		BREP_EDGE_MISS_TOLERANCE, true);
 	}

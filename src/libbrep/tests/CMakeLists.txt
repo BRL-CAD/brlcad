@@ -1227,6 +1227,11 @@ add_exact_corpus_test(havoc r.trot28 chained_absorption 21 65536 TIMEOUT 180 --r
 # endpoint distances alone would reverse the wrong curve.
 add_exact_corpus_test(havoc r.rot128 short_connector 26 131072 TIMEOUT 90 --ray-tolerance 0.000005 --require-trim-closure)
 
+# Two short cuts across a ruled strip must survive refinement. The
+# final union also has a fitted trim ending at the old corner. Resolve
+# the separate cap gap of about 0.000005 mm on both ray paths.
+add_exact_corpus_test(havoc r.rot328 ruled_strip 27 131072 TIMEOUT 90 --ray-tolerance 0.0000005 --require-trim-closure)
+
 # Check all four subtractions in each tree.  The first cut in r259 lost
 # a matching intersection trim.  The second cut in r46 left an edge
 # split on only one side of a seam.
