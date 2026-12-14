@@ -402,12 +402,15 @@ add_brep_boolean_fixture(brep_boolean_meridian_cap)
 # larger cap also crosses the wall on a closed curve inside the rim.
 # The slanted plane connects the outer and inner rims of the curved
 # face twice. Both sides of the cut must survive the partition.
-foreach(part join reverse inside crossed clipped angled opposite crown wide growing shrinking tapered annular)
+# The bulb and stem leave a half ellipsoid. Keep opposite sides of
+# an oblique section, with the plane in each operand position.
+foreach(part join reverse inside crossed clipped angled opposite crown wide
+    growing shrinking tapered annular sliced retained)
   if(part STREQUAL "inside")
     set(meridian_faces 2)
   elseif(part STREQUAL "annular")
     set(meridian_faces 6)
-  elseif(part STREQUAL "shrinking" OR part STREQUAL "tapered")
+  elseif(part MATCHES "^(shrinking|tapered|sliced|retained)$")
     set(meridian_faces 5)
   elseif(part STREQUAL "join" OR part STREQUAL "reverse")
     set(meridian_faces 4)

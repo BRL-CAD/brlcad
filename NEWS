@@ -13,6 +13,7 @@ changes made.  See document footer for additional details.
 --- 202X-XX-XX  Release 7.48.0                                     ---
 ----------------------------------------------------------------------
 
+* fixed oblique plane cuts across B-Rep half ellipsoids - Cliff Yapp
 * fixed paired cuts across curved B-Rep faces with holes - Cliff Yapp
 * fixed B-Rep unions of elliptical tapers and ellipsoids - Cliff Yapp
 * fixed planar Boolean conversion in MGED's brep command - Cliff Yapp

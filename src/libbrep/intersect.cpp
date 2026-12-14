@@ -10919,6 +10919,28 @@ struct Rail {
 };
 
 
+// The equator and the two collapsed pole rows fix the affine image
+// of the unit sphere. Check both intermediate rows and their weights
+// as well, since the parameter inversion depends on the entire net.
+static bool
+ellipsoid_frame(const ON_NurbsSurface &shell, double roundoff,
+    Rail &equator, ON_3dVector &pole)
+{
+    ON_3dPoint north;
+    if (!equator.load(shell, 2, roundoff) || !shell.GetCV(0, 4, north))
+	return false;
+    pole = north - equator.center;
+    const Rail tip{equator.center, ON_3dVector::ZeroVector, ON_3dVector::ZeroVector};
+    for (int end : {0, 1}) {
+	const ON_3dPoint point = equator.center + (end ? pole : -pole);
+	if (!tip.matches(shell, end ? 4 : 0, point, roundoff) ||
+	    !equator.matches(shell, end ? 3 : 1, point, roundoff, std::sqrt(0.5)))
+	    return false;
+    }
+    return true;
+}
+
+
 // Express both rails in the axes of the one through the shell center.
 // Corresponding controls and weights must describe the same angular
 // parameter at both ends. A twist invalidates the ruling equation.
@@ -10980,17 +11002,10 @@ outward_meridians(const ON_Surface *first, const ON_Surface *second,
 	ruled_coordinate_scale(*shell));
     const double roundoff = ruled_identity_tolerance(scale, tolerance);
     Rail equator;
-    ON_3dPoint north;
-    if (!equator.load(*shell, 2, roundoff) || !shell->GetCV(0, 4, north))
+    ON_3dVector pole;
+    if (!ellipsoid_frame(*shell, roundoff, equator, pole))
 	return false;
-    const ON_3dVector pole = north - equator.center;
-    const Rail tip{equator.center, ON_3dVector::ZeroVector, ON_3dVector::ZeroVector};
-    for (int end : {0, 1}) {
-	const ON_3dPoint point = equator.center + (end ? pole : -pole);
-	if (!tip.matches(*shell, end ? 4 : 0, point, roundoff) ||
-	    !equator.matches(*shell, end ? 3 : 1, point, roundoff, std::sqrt(0.5)))
-	    return false;
-    }
+    const ON_3dPoint north = equator.center + pole;
 
     MeridianWall strip;
     if (!strip.load(*wall, equator.center, roundoff) ||
@@ -11695,6 +11710,74 @@ meridian_cap_sections(const ON_BrepFace &face, const ON_Surface *other,
 }
 
 
+// After a cut along a meridian the retained hemisphere has y >= 0
+// in unit-sphere coordinates. Intersect its supporting sphere with the
+// plane and take the single arc between the two hits on y = 0. This
+// fixes both endpoints before fitting either parameter curve.
+static bool
+plane_half_ellipsoid(const ON_Surface *first, const ON_Surface *second,
+    ON_ClassArray<ON_SSX_EVENT> &events, double tolerance)
+{
+    const bool plane_first = first->Degree(0) == 1 && first->Degree(1) == 1;
+    const ON_Surface *flat = plane_first ? first : second;
+    const ON_NurbsSurface *shell = ON_NurbsSurface::Cast(plane_first ? second : first);
+    if (!shell || flat->Degree(0) != 1 || flat->Degree(1) != 1 ||
+	!quadratic_quadrants(*shell, 0, 2) || !quadratic_quadrants(*shell, 1, 2))
+	return false;
+
+    const double roundoff = ruled_identity_tolerance(ruled_coordinate_scale(*shell), tolerance);
+    Rail equator;
+    ON_3dVector pole;
+    AffinePlanarSurface mapping;
+    ON_Plane plane;
+    if (!ellipsoid_frame(*shell, roundoff, equator, pole) ||
+	!affine_planar_surface_mapping(flat, mapping) || !flat->IsPlanar(&plane))
+	return false;
+    ON_3dVector rim_normal = ON_CrossProduct(equator.a, pole);
+    if (!rim_normal.Unitize() || std::fabs(rim_normal * equator.b) <= tolerance)
+	return false;
+
+    // Pull the plane back by the transpose of the frame. The range
+    // on the rim excludes tangencies. Longitude is undefined at a pole.
+    const ON_3dVector n = plane.Normal();
+    ON_3dVector normal(n * equator.a, n * equator.b, n * pole);
+    const double offset = -plane.DistanceTo(equator.center);
+    if (std::fabs(offset) + tolerance >= std::hypot(normal.x, normal.z) ||
+	std::fabs(offset - normal.z) <= tolerance || std::fabs(offset + normal.z) <= tolerance)
+	return false;
+    const double distance = offset / normal.Length();
+    if (!normal.Unitize())
+	return false;
+    const ON_3dVector center = distance * normal;
+    const double radius = std::sqrt((1.0 - distance) * (1.0 + distance));
+    ON_3dVector across = ON_CrossProduct(normal, ON_3dVector::YAxis);
+    if (!across.Unitize())
+	return false;
+    const ON_3dVector x = radius * ON_CrossProduct(across, normal);
+    const ON_3dVector y = radius * across;
+    if (!(x.y > std::fabs(center.y)))
+	return false;
+    const double angle = std::acos(-center.y / x.y);
+    const auto sample = [&](double t) -> Sample {
+	const ON_3dVector w = center + std::cos(t) * x + std::sin(t) * y;
+	const ON_3dPoint point = equator.center + w.x * equator.a + w.y * equator.b + w.z * pole;
+	ON_2dPoint uv;
+	if (!mapping.ParametersAt(point, uv))
+	    return {ON_3dPoint::UnsetPoint, {}, {}};
+	// Both angular domains contain two rational quadrants.
+	const double u = 2.0 * quadrant_fraction(std::atan2(std::fabs(w.y), w.x));
+	const double v = 2.0 * quadrant_fraction(std::atan2(std::hypot(w.x, w.y), -w.z));
+	const ON_3dPoint st(shell->Domain(0).ParameterAt(u), shell->Domain(1).ParameterAt(v), 0.0);
+	const ON_3dPoint ab(uv);
+	return {point, plane_first ? ab : st, plane_first ? st : ab};
+    };
+    const SectionFit fit(*first, *second, tolerance);
+    ON_ClassArray<ON_SSX_EVENT> pending;
+    return fit.append(pending, ON_Interval(-angle, angle), sample) &&
+	append_section_events(events, pending);
+}
+
+
 } // namespace elliptical_sections
 
 // A supporting strip may run past the rim of its face. Restrict the
@@ -11771,7 +11854,8 @@ brep_boolean_supporting_sections(const ON_BrepFace &face_a,
     const bool rev_second = ON_RevSurface::Cast(second) != nullptr;
     const ON_RevSurface *rev = ON_RevSurface::Cast(rev_second ? second : first);
     if (!rev)
-	return supporting_plane_sections(first, second, events, tolerance);
+	return supporting_plane_sections(first, second, events, tolerance) ||
+	    elliptical_sections::plane_half_ellipsoid(first, second, events, tolerance);
 
     const ON_BrepFace &peer = rev_second ? face_a : face_b;
     const ON_Surface *surface = peer.SurfaceOf();
