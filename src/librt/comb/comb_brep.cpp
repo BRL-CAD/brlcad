@@ -627,7 +627,7 @@ struct BooleanConversionState {
     bool evaluated_boolean = false;
     bool prefer_planar = false;
     bool grouping_cuts = false;
-    bool factoring_union = false;
+    bool retrying_exact = false;
 };
 
 
@@ -1549,7 +1549,7 @@ conv_tree(
     const std::string &tree_path,
     fastf_t model_expansion,
     BooleanConversionState &state,
-    bool union_term = false);
+    int chain_op = OP_NOP);
 
 
 /* A snapped ARB may also be reordered into its canonical storage.  Compare
@@ -2767,6 +2767,55 @@ join_before_boring(const union tree *shells, const union tree *link,
 }
 
 
+// In a chain of differences the union of the cutters determines
+// the removed volume. If a curved cut interrupts a run of planar
+// cuts, finish the polyhedron first so the later planes can use the
+// original incidence. Leave consecutive planar cuts alone. Moving
+// an intact group can change the trims at a subsequent union.
+// Only flatten the left spine so every cutter keeps its complete
+// expression and leaf transforms.
+static bool
+planar_cuts_first(const union tree *node, const struct db_i *dbip,
+    union tree &result, std::list<union tree> &path)
+{
+    std::vector<const union tree *> planar, other;
+    bool last_planar = false;
+    bool split_planar = false;
+    while (node && node->tr_op == OP_SUBTRACT) {
+	const union tree *cut = node->tr_b.tb_right;
+	if (!cut)
+	    return false;
+	const bool is_planar = polyhedral_expression(cut, dbip);
+	if (is_planar) {
+	    if (!last_planar && !planar.empty())
+		split_planar = true;
+	    planar.push_back(cut);
+	} else {
+	    other.push_back(cut);
+	}
+	last_planar = is_planar;
+	node = node->tr_b.tb_left;
+    }
+    // A composite base already has a trim arrangement. Repartitioning
+    // it can change which boundaries meet at a later join. Start only
+    // from a primitive whose planes and incidence are supplied directly.
+    if (!split_planar || !node || node->tr_op != OP_DB_LEAF ||
+	!polyhedral_expression(node, dbip))
+	return false;
+
+    // Preserve the original evaluation order within each group.
+    for (const auto *group : {&planar, &other}) {
+	for (auto it = group->rbegin(); it != group->rend(); ++it) {
+	    path.emplace_back();
+	    borrow_binary_operands(path.back(), OP_SUBTRACT, node, *it);
+	    node = &path.back();
+	}
+    }
+    result = *node;
+    return true;
+}
+
+
 // (A - B) - C = A - (B union C). When overlapping ARBs span
 // the same interval on one axis, cutting twice can intersect a
 // curved trim with a second approximation of itself. Eliminate
@@ -2901,7 +2950,7 @@ conv_tree(
     const std::string &tree_path,
     fastf_t model_expansion,
     BooleanConversionState &state,
-    bool union_term)
+    int chain_op)
 {
     if (b == NULL || *b == NULL || t == NULL || dbip == NULL) {
 	record_tree_failure(state, RT_BREP_FAILURE_STAGE_TREE_STRUCTURE,
@@ -2915,7 +2964,8 @@ conv_tree(
     // Save the state at the enclosing union. Retrying successive
     // prefixes would miss later absorbing terms and repeat prior cuts.
     std::unique_ptr<BooleanConversionState> union_trial;
-    if (t->tr_op == OP_UNION && !union_term && !regularization && !state.factoring_union)
+    if (t->tr_op == OP_UNION && chain_op != OP_UNION &&
+	!regularization && !state.retrying_exact)
 	union_trial.reset(new BooleanConversionState(state));
 
     ON_Brep *left = NULL, *right = NULL, *old = NULL;
@@ -3031,12 +3081,18 @@ conv_tree(
 		union tree inner, difference;
 		const union tree *first = t->tr_b.tb_left;
 		const union tree *second = t->tr_b.tb_right;
-		const bool grouped = t->tr_op == OP_SUBTRACT && !state.grouping_cuts &&
+		// Plan the entire chain once. Retrying each prefix after
+		// a failure would repeat the same cuts.
+		const bool planar = t->tr_op == OP_SUBTRACT && chain_op != OP_SUBTRACT &&
+		    !state.prefer_planar && first->tr_op == OP_SUBTRACT &&
+		    planar_cuts_first(t, dbip, difference, path);
+		const bool grouped = t->tr_op == OP_SUBTRACT && !planar &&
+		    !state.grouping_cuts &&
 		    group_overlapping_cuts(first, second, dbip, tol, inner, difference);
 		const bool reordered = t->tr_op == OP_UNION ?
 		    factor_common_cut(first, second, inner, difference, path) ||
 		    join_before_boring(first, second, dbip, tol, difference, path) :
-		    grouped || wider_cut_first(first, second, dbip, inner, difference);
+		    planar || grouped || wider_cut_first(first, second, dbip, inner, difference);
 		if (reordered) {
 		    // A reordered operation can be harder than the original.
 		    // Keep the original tree as a fallback, within the
@@ -3045,6 +3101,12 @@ conv_tree(
 		    // Nested grouping retries in a chain of overlapping
 		    // cutters would replay the same prefix exponentially.
 		    trial.grouping_cuts = state.grouping_cuts || grouped;
+		    // A failed reordered cut must fall back to the source
+		    // tree before a local retry can perturb any operand.
+		    if (planar) {
+			trial.prefer_planar = true;
+			trial.retrying_exact = true;
+		    }
 		    trial.capture_failure_snapshot = false;
 		    if (t == state.root_tree)
 			trial.root_tree = &difference;
@@ -3054,6 +3116,8 @@ conv_tree(
 		    if (status >= BREP_BOOLEAN_SUCCESS || status == BREP_BOOLEAN_BUDGET_EXCEEDED) {
 			trial.root_tree = state.root_tree;
 			trial.grouping_cuts = state.grouping_cuts;
+			trial.prefer_planar = state.prefer_planar;
+			trial.retrying_exact = state.retrying_exact;
 			trial.capture_failure_snapshot = state.capture_failure_snapshot;
 			state = trial;
 			*b = candidate;
@@ -3092,7 +3156,7 @@ conv_tree(
 		old = left = ON_Brep::New();
 		ret = conv_tree(&left, t->tr_b.tb_left, dbip, tol,
 		    regularization, bound, finite_context, tree_path + ".L",
-		    model_expansion, state);
+		    model_expansion, state, OP_SUBTRACT);
 		if (ret < BREP_BOOLEAN_SUCCESS) {
 		    delete old;
 		    break;
@@ -3146,7 +3210,7 @@ conv_tree(
 		old = right = ON_Brep::New();
 		ret = conv_tree(&right, t->tr_b.tb_right, dbip, tol,
 		    regularization, bound, finite_context, tree_path + ".R",
-		    model_expansion, state, t->tr_op == OP_UNION);
+		    model_expansion, state, t->tr_op);
 		if (ret < BREP_BOOLEAN_SUCCESS) {
 		    delete old;
 		    break;
@@ -3155,7 +3219,7 @@ conv_tree(
 		old = left = ON_Brep::New();
 		ret = conv_tree(&left, t->tr_b.tb_left, dbip, tol,
 		    regularization, bound, finite_context, tree_path + ".L",
-		    model_expansion, state, t->tr_op == OP_UNION);
+		    model_expansion, state, t->tr_op);
 		if (ret < BREP_BOOLEAN_SUCCESS) {
 		    delete old;
 		    delete right;
@@ -3368,14 +3432,14 @@ conv_tree(
 	const union tree *alternate = factored_union(t, path);
 	if (alternate) {
 	    BooleanConversionState &trial = *union_trial;
-	    trial.factoring_union = true;
+	    trial.retrying_exact = true;
 	    trial.capture_failure_snapshot = false;
 	    ON_Brep *candidate = *b;
 	    candidate->Destroy();
 	    const int status = conv_tree(&candidate, alternate, dbip, tol, NULL,
 		bound, finite_context, tree_path + ".S", model_expansion, trial);
 	    if (status >= BREP_BOOLEAN_SUCCESS || status == BREP_BOOLEAN_BUDGET_EXCEEDED) {
-		trial.factoring_union = false;
+		trial.retrying_exact = false;
 		trial.capture_failure_snapshot = state.capture_failure_snapshot;
 		trial.regularization_attempts = state.regularization_attempts;
 		state = trial;
@@ -3386,7 +3450,7 @@ conv_tree(
 	}
     }
     if (boolean_status_retryable(ret) && regularization == NULL &&
-	!state.factoring_union && retry_eligible && t != state.root_tree)
+	!state.retrying_exact && retry_eligible && t != state.root_tree)
     {
 	for (fastf_t scale : BREP_BOOLEAN_REGULARIZATION_SCALES) {
 	    state.regularization_attempts++;

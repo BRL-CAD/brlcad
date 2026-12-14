@@ -209,6 +209,24 @@ foreach(part coaxial tilted wide)
   )
 endforeach()
 
+# The middle pocket leaves a wall only 0.00006 mm thick. Check it
+# directly, then check that a difference used as a cutter still
+# preserves the material inside its bore.
+add_brep_boolean_fixture(brep_boolean_plate_pockets)
+foreach(part straight tilted annular)
+  if(part STREQUAL "annular")
+    set(pocket_ray -2,16,10,1,0,0,2,3)
+  else()
+    set(pocket_ray -1,0,39.5,1,0,0,1,1.00006)
+  endif()
+  add_brep_boolean_success_case(
+    brep_boolean_plate_pockets_${part} brep_boolean_plate_pockets ${part}.r
+    --max-trim-gap 0.000001 --require-material-match --ray-tolerance 0.000005
+    --require-interval ${pocket_ray}
+  )
+endforeach()
+unset(pocket_ray)
+
 # The cap provides the meridian at tangency. A smaller extrusion
 # crosses the curved face and must retain its own section.
 add_brep_boolean_fixture(brep_boolean_meridian_cap)
@@ -1222,6 +1240,14 @@ add_exact_corpus_test(havoc lt_r.ecov10 torus_loop 13 65536 --ray-tolerance 0.00
 add_exact_corpus_test(havoc rt_r.ecov10 torus_loop 13 65536 --ray-tolerance 0.000005 --require-trim-closure)
 add_exact_corpus_test(havoc r.tgear1 curved_rim 7 65536 --ray-tolerance 0.000005 --require-trim-closure)
 
+# Both assemblies mix planar and curved cuts inside each union term.
+foreach(side lt rt)
+  add_exact_corpus_test(
+    havoc ${side}_r.mis30 mixed_cuts 56 262144 TIMEOUT 90
+    --ray-tolerance 0.000005 --max-trim-gap 0.00001
+  )
+endforeach()
+
 # Successive unions reuse partial meridians and a previously split rim.
 add_exact_corpus_test(havoc lt_r.mis51 split_caps 12 16384 TIMEOUT 90 --ray-tolerance 0.000005 --require-trim-closure)
 
@@ -1364,9 +1390,16 @@ add_exact_corpus_test(m35 r139 grazing_rim 11 65536 TIMEOUT 90 --ray-tolerance 0
 
 # A face stitched to itself along its only edge can pass both IsSolid
 # and the ray comparison.  Count faces to catch these extra shells.
-# r700 also has real two-trim faces and a curved seam that must survive.
 add_exact_corpus_test(m35 r206 collapsed_seam 8 16384)
-add_exact_corpus_test(m35 r700 collapsed_seam 24 16384)
+
+# Recutting the pocket ends after boring lost a thin wall in r698.
+# In r700 the former 24-face result included three planar faces
+# whose two straight trims retraced each other. Keep the curved seam.
+add_exact_corpus_test(
+  m35 r698 mixed_cuts 42 262144 --ray-tolerance 0.000005 --max-trim-gap 0.000001
+  --require-interval 3230,200,1818.4,1,0,0,0.879824638617,0.879882813
+)
+add_exact_corpus_test(m35 r700 collapsed_seam 21 262144 --ray-tolerance 0.000005 --max-trim-gap 0.000001)
 
 # Two samples at the same corner used to produce an invalid closed
 # polyline, blocking the first cut before trim assembly.
@@ -1962,6 +1995,7 @@ cmakefiles(
   brep_boolean_meridian_cap.asc
   brep_boolean_pipe_rim.asc
   brep_boolean_pipe_notch.asc
+  brep_boolean_plate_pockets.asc
   brep_boolean_split_caps.asc
   brep_boolean_common_support.asc
   brep_boolean_crossed_cylinders.asc
