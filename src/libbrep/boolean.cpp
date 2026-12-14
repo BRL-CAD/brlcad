@@ -19009,10 +19009,15 @@ public:
 	{
 	    return true;
 	}
+	// A closed section has a single seam vertex. Merging it
+	// invalidates the old index at both ends of the trim.
+	const bool closed = shared_start_vertex == shared_end_vertex;
+	if (closed != (start_vertex_index == end_vertex_index))
+	    return true;
 	if (!MergeVertices(brep, shared_start_vertex, start_vertex_index,
 		vertex_tolerance) ||
-	    !MergeVertices(brep, shared_end_vertex, end_vertex_index,
-		vertex_tolerance))
+	    (!closed && !MergeVertices(brep, shared_end_vertex, end_vertex_index,
+		vertex_tolerance)))
 	{
 	    return false;
 	}
@@ -19307,6 +19312,73 @@ boolean_output_loop_is_valid(
 }
 
 
+static ON_Surface::ISO
+opposite_boolean_seam(const ON_Surface &surface, ON_Surface::ISO side)
+{
+    if ((side == ON_Surface::W_iso || side == ON_Surface::E_iso) && surface.IsClosed(0))
+	return side == ON_Surface::W_iso ? ON_Surface::E_iso : ON_Surface::W_iso;
+    if ((side == ON_Surface::S_iso || side == ON_Surface::N_iso) && surface.IsClosed(1))
+	return side == ON_Surface::S_iso ? ON_Surface::N_iso : ON_Surface::S_iso;
+    return ON_Surface::not_iso;
+}
+
+
+static int
+boolean_seam_parameter_axis(ON_Surface::ISO side)
+{
+    return (side == ON_Surface::E_iso || side == ON_Surface::W_iso) ? 1 : 0;
+}
+
+
+// Compare positions as fractions of the seam segment. Absolute UV
+// differences depend on the choice of surface parameterization.
+static const double BOOLEAN_SEAM_FRACTION_TOL = 1.0e-4;
+
+
+static bool
+boolean_seam_span_matches(const ON_Interval &span, int axis, const ON_Curve &other)
+{
+    if (!span.IsIncreasing() && !span.IsDecreasing())
+	return false;
+    const double start = span.NormalizedParameterAt(other.PointAtStart()[axis]);
+    const double end = span.NormalizedParameterAt(other.PointAtEnd()[axis]);
+    return fabs(start - 1.0) <= BOOLEAN_SEAM_FRACTION_TOL &&
+	fabs(end) <= BOOLEAN_SEAM_FRACTION_TOL;
+}
+
+
+// A paired seam bounds a strip even when it is shorter than the
+// intersection tolerance. Collapsing both copies turns the adjacent
+// closed rims into diagonals across the parameter domain.
+static bool
+boolean_is_paired_seam(const ON_Surface &surface,
+    const ON_SimpleArray<ON_Curve *> &loop, int index)
+{
+    const ON_Curve &curve = *loop[index];
+    const ON_Surface::ISO side = surface.IsIsoparametric(curve);
+    const ON_Surface::ISO mate = opposite_boolean_seam(surface, side);
+    if (mate == ON_Surface::not_iso)
+	return false;
+
+    // A short connector along a longer seam can double back at
+    // a cut. Only protect a seam between two transverse trims.
+    const int count = loop.Count();
+    for (int i : {(index + count - 1) % count, (index + 1) % count}) {
+	if (!loop[i] || surface.IsIsoparametric(*loop[i]) == side)
+	    return false;
+    }
+    const int axis = boolean_seam_parameter_axis(mate);
+    const ON_Interval span(curve.PointAtStart()[axis], curve.PointAtEnd()[axis]);
+    for (int i = 0; i < loop.Count(); ++i) {
+	const ON_Curve *other = loop[i];
+	if (other && other != &curve && surface.IsIsoparametric(*other) == mate &&
+	    boolean_seam_span_matches(span, axis, *other))
+	    return true;
+    }
+    return false;
+}
+
+
 static bool
 collapse_boolean_output_tolerance_edges(
     ON_SimpleArray<ON_Curve *> &loop,
@@ -19380,7 +19452,7 @@ collapse_boolean_output_tolerance_edges(
 		    model_point.IsValid() && model_point.DistanceTo(model_start) <
 		    INTERSECTION_TOL;
 	    }
-	    if (!within_tolerance) {
+	    if (!within_tolerance || boolean_is_paired_seam(*surface, loop, curve_index)) {
 		continue;
 	    }
 
@@ -19393,12 +19465,7 @@ collapse_boolean_output_tolerance_edges(
 	    // Moving a seam endpoint into the interior prevents OpenNURBS
 	    // from recognizing the opposite trim when the seam is split.
 	    const ON_Surface::ISO previous_iso = surface->IsIsoparametric(*previous);
-	    const bool on_seam =
-		((previous_iso == ON_Surface::W_iso || previous_iso == ON_Surface::E_iso) &&
-		    surface->IsClosed(0)) ||
-		((previous_iso == ON_Surface::S_iso || previous_iso == ON_Surface::N_iso) &&
-		    surface->IsClosed(1));
-	    if (on_seam) {
+	    if (opposite_boolean_seam(*surface, previous_iso) != ON_Surface::not_iso) {
 		ON_Curve *next = loop[(curve_index + 1) % loop.Count()];
 		if (!next || !next->SetStartPoint(parameter_start) || !next->IsValid())
 		    return false;
@@ -19652,30 +19719,13 @@ add_elements(
 		*loop[k], shared_curve_match);
 	    BooleanSectionData::Clear(*loop[k]);
 	}
-	bool bClosed[2];
-	bClosed[0] = srf->IsClosed(0);
-	bClosed[1] = srf->IsClosed(1);
-	if (bClosed[0] || bClosed[1]) {
-	    ON_Surface::ISO iso1, iso2, iso_type;
-	    int endpt_index = -1;
-	    iso1 = srf->IsIsoparametric(*loop[k]);
-	    if (ON_Surface::E_iso == iso1 && bClosed[0]) {
-		iso_type = ON_Surface::W_iso;
-		endpt_index = 1;
-	    } else if (ON_Surface::W_iso == iso1 && bClosed[0]) {
-		iso_type = ON_Surface::E_iso;
-		endpt_index = 1;
-	    } else if (ON_Surface::S_iso == iso1 && bClosed[1]) {
-		iso_type = ON_Surface::N_iso;
-		endpt_index = 0;
-	    } else if (ON_Surface::N_iso == iso1 && bClosed[1]) {
-		iso_type = ON_Surface::S_iso;
-		endpt_index = 0;
-	    }
-	    if (endpt_index != -1) {
+	if (srf->IsClosed(0) || srf->IsClosed(1)) {
+	    const ON_Surface::ISO iso_type = opposite_boolean_seam(*srf,
+		srf->IsIsoparametric(*loop[k]));
+	    if (iso_type != ON_Surface::not_iso) {
+		const int endpt_index = boolean_seam_parameter_axis(iso_type);
 		ON_Interval side_interval;
-		const double side_tol = 1.0e-4;
-		double s0, s1;
+		const double side_tol = BOOLEAN_SEAM_FRACTION_TOL;
 		bool seamed = false;
 		side_interval.Set(loop[k]->PointAtStart()[endpt_index], loop[k]->PointAtEnd()[endpt_index]);
 		if (((ON_Surface::N_iso == iso_type || ON_Surface::W_iso == iso_type) && side_interval.IsIncreasing())
@@ -19685,18 +19735,11 @@ add_elements(
 			if (ON_BrepTrim::boundary != trim.m_type) {
 			    continue;
 			}
-			iso2 = srf->IsIsoparametric(trim);
-			if (iso2 != iso_type) {
+			if (srf->IsIsoparametric(trim) != iso_type) {
 			    continue;
 			}
-			s1 = side_interval.NormalizedParameterAt(trim.PointAtStart()[endpt_index]);
-			if (fabs(s1 - 1.0) > side_tol) {
+			if (!boolean_seam_span_matches(side_interval, endpt_index, trim))
 			    continue;
-			}
-			s0 = side_interval.NormalizedParameterAt(trim.PointAtEnd()[endpt_index]);
-			if (fabs(s0) > side_tol) {
-			    continue;
-			}
 
 			// Certify the periodic identification in model space.  SSI
 			// pullbacks can put the two UV endpoints at slightly different
@@ -19734,7 +19777,6 @@ add_elements(
 				brep->m_E[shared_edge_index], seam_trim_reversed,
 				breploop, ti);
 			    const int new_trim_index = newtrim.m_trim_index;
-			    // newtrim.m_type = ON_BrepTrim::seam;
 			    newtrim.m_tolerance[0] = newtrim.m_tolerance[1] = MAX_FASTF;
 
 			    /* The paired parameter curves prove the periodic
@@ -30439,13 +30481,8 @@ opposite_boolean_seam_trims(const ON_BrepTrim &first, const ON_BrepTrim &second)
     if (!surface || first.m_li != second.m_li)
 	return false;
 
-    if ((first.m_iso == ON_Surface::W_iso && second.m_iso == ON_Surface::E_iso) ||
-	(first.m_iso == ON_Surface::E_iso && second.m_iso == ON_Surface::W_iso))
-	return surface->IsClosed(0);
-    if ((first.m_iso == ON_Surface::S_iso && second.m_iso == ON_Surface::N_iso) ||
-	(first.m_iso == ON_Surface::N_iso && second.m_iso == ON_Surface::S_iso))
-	return surface->IsClosed(1);
-    return false;
+    return second.m_iso != ON_Surface::not_iso &&
+	opposite_boolean_seam(*surface, first.m_iso) == second.m_iso;
 }
 
 
