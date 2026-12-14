@@ -26,6 +26,12 @@
 
 #include "AP_Common.h"
 
+STEPentity *
+Create_AXIS2_PLACEMENT_3D(fastf_t pt_x, fastf_t pt_y, fastf_t pt_z,
+    fastf_t d1_x, fastf_t d1_y, fastf_t d1_z,
+    fastf_t d2_x, fastf_t d2_y, fastf_t d2_z,
+    Registry *registry, InstMgr *instance_list);
+
 /** Emit the union-only assembly occurrences represented by dp's exact
  * combination tree.  Returns false if the tree cannot be represented without
  * changing its semantics or if any occurrence could not be emitted. */

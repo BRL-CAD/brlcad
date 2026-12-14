@@ -127,6 +127,10 @@ foreach(schema ap203 ap203e2 ap214 ap242)
     "${schema} BRep matrix representations")
   require_entity_count("${step_text}" "MANIFOLD_SOLID_BREP" 5
     "${schema} BRep matrix solids")
+  # Preserve the two analytic caps of both the cylinder and the cone.
+  # Projecting their circular rims onto spline patches can distort trims.
+  require_entity_count("${step_text}" "PLANE" 4
+    "${schema} BRep matrix planar caps")
   if(step_text MATCHES "#[+]?[0]+=")
     message(FATAL_ERROR "${schema} BRep matrix emitted invalid instance #0")
   endif()

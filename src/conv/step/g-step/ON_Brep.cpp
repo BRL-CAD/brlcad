@@ -38,7 +38,7 @@
 // faces-> closed_shell
 //         advanced_face
 //
-// surface-> bspline_surface_with_knots
+// surface-> plane or bspline_surface_with_knots
 //           cartesian_point
 //
 // outer 3d trim loop ->  face_outer_bound    ->    SdaiFace_outer_bound -> SdaiFace_bound
@@ -61,6 +61,7 @@
 // SDAI_Application_instance... see src/clstepcore/sdai.h line 220
 //
 #include "AP_Common.h"
+#include "Assembly_Product.h"
 #include "ON_Brep.h"
 #include "STEPGeneratedAPI.h"
 #include "Shape_Definition_Representation.h"
@@ -522,12 +523,22 @@ ON_BRep_to_STEP(struct directory *dp, ON_Brep *brep, AP203_Contents *sc,
 	}
 
 	if (p_surface && !surface_converted) {
-	    ON_NurbsSurface p_nurb;
-	    p_surface->GetNurbForm(p_nurb);
-	    surface_converted = ON_NurbsSurface_to_STEP(&p_nurb, info, i);
-	    if (!p_nurb.IsRational()) {
-		brlcad::step::SetEnum(info->surfaces.at(i), "surface_form", "PLANE_SURF");
+	    // Readers reconstruct trims from the 3D edges. On a spline
+	    // patch that projection can distort even a circular rim.
+	    // Preserve the plane's frame. ADVANCED_FACE carries reversal.
+	    const ON_Plane &frame = p_surface->m_plane;
+	    STEPentity *position = Create_AXIS2_PLACEMENT_3D(V3ARGS(frame.origin),
+		V3ARGS(frame.zaxis), V3ARGS(frame.xaxis), info->registry, info->instance_list);
+	    STEPentity *plane = info->registry->ObjCreate("PLANE");
+	    if (!position || !plane || isNilSTEPentity(plane) ||
+		!brlcad::step::SetString(plane, "name", "") ||
+		!brlcad::step::SetEntity(plane, "position", position)) {
+		if (diagnostic) *diagnostic = "could not assign STEP plane placement";
+		delete info;
+		return false;
 	    }
+	    info->surfaces.at(i) = plane;
+	    surface_converted = true;
 	}
 
 	if (pc_surface && !surface_converted) {
