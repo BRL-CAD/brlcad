@@ -1418,6 +1418,27 @@ add_exact_corpus_test(m35 r147 transverse_crescent 10 16384 TIMEOUT 90 --ray-tol
 # including a rim shorter than the standard raytracing distance tolerance.
 add_exact_corpus_test(havoc r.wind5 planar_sections 18 65536 --ray-tolerance 0.000005 --require-trim-closure)
 
+# The last union splits both sides of a seam at different points and
+# leaves a narrow triangular opening. Check the fitted trim endpoints
+# more tightly than the width of that opening. Two extra B-Rep ray
+# intervals remain, with both midpoints outside the independent STEP
+# solid, so check aggregate ray agreement here.
+brlcad_add_test(
+  NAME brep_corpus_havoc_r.wind10_split_seam
+  COMMAND test_brep_corpus
+    --database ${CMAKE_BINARY_DIR}/share/db/havoc.g
+    --component r.wind10
+    --output ${CMAKE_CURRENT_BINARY_DIR}/brep_corpus_havoc_r.wind10_split_seam.csv
+    --rays 1048576
+    --ray-tolerance 0.000005
+    --timeout-ms 240000
+    --require-semantic-pass
+    --require-fidelity exact
+    --require-faces 54
+    --max-trim-gap 0.00005
+)
+set_tests_properties(brep_corpus_havoc_r.wind10_split_seam PROPERTIES TIMEOUT 255)
+
 # Independent trims share only part of a curved boundary. Subdividing
 # the common arc and disjoint diagonal cuts leaves too little of the
 # intersection budget for subsequent cuts.

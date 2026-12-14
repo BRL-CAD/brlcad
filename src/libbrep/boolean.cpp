@@ -32559,6 +32559,86 @@ repair_boolean_naked_edge_partitions(
 }
 
 
+// Different cuts on the two incident faces can subdivide the same
+// source edge at unrelated parameters.  Follow the original loop even
+// as the trial B-Rep replaces its trims.  A split used by any third
+// edge is a real junction and must survive.
+static int
+join_boolean_source_edge_chain(const ON_Brep &original, ON_Brep &trial,
+    const std::vector<BooleanSourceEdgeUse> &uses)
+{
+    std::set<int> trims;
+    for (const auto &use : uses) {
+	if (!is_active_boolean_naked_edge(&original, use.m_edge_index))
+	    return -1;
+	trims.insert(use.m_trim_index);
+    }
+
+    int start = -1;
+    for (int ti : trims) {
+	if (!trims.count(original.PrevTrim(ti))) {
+	    if (start >= 0)
+		return -1;
+	    start = ti;
+	}
+    }
+    if (start < 0)
+	return -1;
+
+    int edge = original.m_T[start].m_ei;
+    int ti = start;
+    for (size_t i = 1; i < trims.size(); ++i) {
+	ti = original.NextTrim(ti);
+	if (!trims.count(ti))
+	    return -1;
+	const ON_BrepTrim &next = original.m_T[ti];
+	const int vi = next.m_vi[0];
+	if (vi < 0 || vi >= original.m_V.Count() ||
+	    original.m_V[vi].EdgeCount() != 2)
+	    return -1;
+	const ON_BrepEdge *joined = trial.CombineContiguousEdges(edge, next.m_ei);
+	if (!joined)
+	    return -1;
+	edge = joined->m_edge_index;
+    }
+    return edge;
+}
+
+
+static SharedSSIEdgeRepairResult
+repair_boolean_source_edge_chains(ON_Brep *brep, const ON_BrepEdge &source,
+    const std::vector<BooleanSourceEdgeUse> &first,
+    const std::vector<BooleanSourceEdgeUse> &second, double tolerance)
+{
+    ON_Brep trial(*brep);
+    const int a = join_boolean_source_edge_chain(*brep, trial, first);
+    if (a < 0)
+	return SHARED_SSI_EDGE_REPAIR_SKIPPED;
+    const int b = join_boolean_source_edge_chain(*brep, trial, second);
+    if (b < 0)
+	return SHARED_SSI_EDGE_REPAIR_SKIPPED;
+
+    // Do not infer new vertex identifications from neighboring fragments.
+    // Require the same endpoints, then certify the complete curves and
+    // opposite traversals just as for a pair of unsplit edges.
+    const auto &left = trial.m_E[a].m_vi;
+    const auto &right = trial.m_E[b].m_vi;
+    if (std::minmax(left[0], left[1]) != std::minmax(right[0], right[1]))
+	return SHARED_SSI_EDGE_REPAIR_SKIPPED;
+
+    const double limit = std::min(tolerance, INTERSECTION_TOL);
+    BooleanSourceEdgeUse u, v;
+    if (!project_boolean_edge_to_source_edge(&trial, a, source, limit, u) ||
+	!project_boolean_edge_to_source_edge(&trial, b, source, limit, v) ||
+	repair_boolean_source_edge_pair(&trial, source, {u}, {v}, limit,
+	    NULL, true) != SHARED_SSI_EDGE_REPAIR_COMPLETE)
+	return SHARED_SSI_EDGE_REPAIR_SKIPPED;
+
+    *brep = trial;
+    return SHARED_SSI_EDGE_REPAIR_COMPLETE;
+}
+
+
 static bool
 repair_boolean_source_edge_partitions(
     ON_Brep *brep,
@@ -32780,6 +32860,9 @@ repair_boolean_source_edge_partitions(
 		} else if (first_uses.size() > 2 && second_uses.size() == 1) {
 		    attempt = repair_boolean_source_edge_full_partition(brep,
 			source_edge, second_uses, first_uses, attempt_tolerance);
+		} else if (first_uses.size() > 1 && second_uses.size() > 1) {
+		    attempt = repair_boolean_source_edge_chains(brep,
+			source_edge, first_uses, second_uses, attempt_tolerance);
 		}
 		return attempt;
 	    };
@@ -35513,6 +35596,7 @@ boolean_source_face_contains_nonplanar_cap(
 
     std::vector<std::unique_ptr<ON_Curve> > candidate_boundary;
     candidate_boundary.reserve(model_boundary.size());
+    std::set<int> used_sections;
     for (size_t edge = 0; edge < model_boundary.size(); ++edge) {
 	if (!model_boundary[edge] || model_boundary[edge]->Dimension() != 3 ||
 	    !model_boundary[edge]->IsValid())
@@ -35525,6 +35609,10 @@ boolean_source_face_contains_nonplanar_cap(
 	const bool used_shared = boolean_shared_cap_parameter_curve(surface,
 	    combined_source_face_index, *model_boundary[edge], shared_curves,
 	    repair_tolerance, parameter, shared_curve_index);
+	// A whole intersection curve cannot bound two different sides
+	// of a simple cycle, even when both lifts fit the tolerance.
+	if (used_shared && !used_sections.insert(shared_curve_index).second)
+	    return rejected("two boundary edges use the same SSI curve");
 	if (!used_shared) {
 	    if (shared_curve_index == -2) {
 		return rejected("a boundary edge has ambiguous SSI provenance");
@@ -35760,12 +35848,9 @@ repair_boolean_missing_subtraction_cap(ON_Brep *brep,
 	perimeter += first.DistanceTo(second);
 	twice_area += ON_CrossProduct(first - center, second - center);
     }
-    const double loop_tolerance = std::min(INTERSECTION_TOL,
-	boolean_model_repair_tolerance(brep->BoundingBox()));
     const double area_magnitude = twice_area.Length();
     const double numeric_area = 256.0 *
 	std::numeric_limits<double>::epsilon() * perimeter * perimeter;
-    const double tolerance_area = 2.0 * loop_tolerance * perimeter;
     if (!(perimeter > 0.0) || !std::isfinite(perimeter) ||
 	!std::isfinite(area_magnitude) ||
 	area_magnitude <= numeric_area ||
@@ -35773,17 +35858,16 @@ repair_boolean_missing_subtraction_cap(ON_Brep *brep,
     {
 	return skipped("the cycle has no numerically resolvable area");
     }
-    if (DEBUG_BREP_BOOLEAN && area_magnitude <= tolerance_area) {
-	bu_log("Boolean missing subtraction cap retained resolvable thin area "
-	    "%.17g below modeling threshold %.17g.\n", area_magnitude,
-	    tolerance_area);
-    }
 
-    /* The topological cycle vertices and each incident fitted edge endpoint
-     * may independently carry the model repair error.  Use the same bounded
-     * two-sided allowance as edge stitching; the cap is still required to
-     * pass planar-locus, source-face containment, topology, and full B-Rep
-     * validation before it is committed. */
+    // Resolve both sides of a thin projected loop. Twice the area
+    // divided by the perimeter is the inradius for a triangle and a
+    // transverse scale for other loops. Use at most half that scale.
+    const double loop_tolerance = std::min(INTERSECTION_TOL,
+	area_magnitude / (2.0 * perimeter));
+
+    // Keep the two-sided fitting allowance for source-face searches.
+    // A smaller search could hide a competing surface and turn an
+    // ambiguous cap into a seemingly unique match.
     const double repair_tolerance = 2.0 * boolean_model_repair_tolerance(
 	brep->BoundingBox());
     if (!(repair_tolerance > 0.0) || !std::isfinite(repair_tolerance)) {
