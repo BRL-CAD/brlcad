@@ -6906,6 +6906,95 @@ append_section_events(ON_ClassArray<ON_SSX_EVENT> &events,
 }
 
 
+// Parallel extrusions intersect along their common ruling direction.
+// One transverse section gives all the profile crossings, including
+// on shortened or reversed rails. At a transverse crossing only the
+// shared portion of the two finite generators belongs to the result.
+static bool
+parallel_extrusion_sections(const ON_Surface *a, const ON_Surface *b,
+    ON_ClassArray<ON_SSX_EVENT> &events, double tolerance)
+{
+    const int u = a->Degree(0) == 2 ? 0 : 1;
+    const int v = b->Degree(0) == 2 ? 0 : 1;
+    if (a->Degree(u) != 2 || b->Degree(v) != 2 ||
+	a->Degree(1 - u) != 1 || b->Degree(1 - v) != 1 ||
+	!ON_NurbsSurface::Cast(a) || !ON_NurbsSurface::Cast(b))
+	return false;
+    const double scale = std::max(ruled_coordinate_scale(*a), ruled_coordinate_scale(*b));
+    const double roundoff = ruled_identity_tolerance(scale, tolerance);
+    ON_3dVector first, second;
+    if (!ssi_extrusion_vector(*a, roundoff, first) ||
+	!ssi_extrusion_vector(*b, roundoff, second))
+	return false;
+    ON_3dVector axis = first.Length() < second.Length() ? first : second;
+    if (!axis.Unitize() || ON_CrossProduct(axis, first).Length() > roundoff ||
+	ON_CrossProduct(axis, second).Length() > roundoff)
+	return false;
+
+    const ON_Interval height_a = a->Domain(1 - u), height_b = b->Domain(1 - v);
+    std::unique_ptr<ON_Curve> rail_a(a->IsoCurve(u, height_a.Min()));
+    std::unique_ptr<ON_Curve> rail_b(b->IsoCurve(v, height_b.Min()));
+    if (!rail_a || !rail_b)
+	return false;
+    ON_Xform project;
+    project.PlanarProjection(ON_Plane(rail_a->PointAtStart(), axis));
+    if (!rail_a->Transform(project) || !rail_b->Transform(project))
+	return false;
+    ON_SimpleArray<ON_X_EVENT> crossings;
+    const int count = ON_Intersect(rail_a.get(), rail_b.get(), crossings, tolerance);
+    if (count <= 0 || count != crossings.Count())
+	return false;
+
+    ON_ClassArray<ON_SSX_EVENT> pending;
+    for (int i = 0; i < count; ++i) {
+	const ON_X_EVENT &hit = crossings[i];
+	if (hit.m_type != ON_X_EVENT::ccx_point ||
+	    !a->Domain(u).Includes(hit.m_a[0]) || !b->Domain(v).Includes(hit.m_b[0]))
+	    return false;
+	ON_2dPoint uv_a[2], uv_b[2];
+	uv_a[0][u] = uv_a[1][u] = hit.m_a[0];
+	uv_b[0][v] = uv_b[1][v] = hit.m_b[0];
+	uv_a[0][1 - u] = height_a.Min();
+	uv_b[0][1 - v] = height_b.Min();
+	ON_3dVector na, nb;
+	if (!a->EvNormal(uv_a[0].x, uv_a[0].y, na) ||
+	    !b->EvNormal(uv_b[0].x, uv_b[0].y, nb) ||
+	    na.IsParallelTo(nb))
+	    return false;
+
+	const ON_3dPoint p = a->PointAt(uv_a[0].x, uv_a[0].y);
+	const ON_3dPoint q = b->PointAt(uv_b[0].x, uv_b[0].y);
+	const double offset = axis * (q - p);
+	const ON_Interval range_a(0.0, first * axis);
+	const ON_Interval range_b(offset, offset + second * axis);
+	const ON_Interval range(std::max(range_a.Min(), range_b.Min()),
+	    std::min(range_a.Max(), range_b.Max()));
+	if (range.Length() < -tolerance)
+	    continue;
+	if (range.Length() <= tolerance)
+	    return false;
+
+	// A line on each chart lifts linearly. Endpoint agreement
+	// therefore bounds the residual over the complete section.
+	ON_3dPoint points[2];
+	for (int end = 0; end < 2; ++end) {
+	    uv_a[end][1 - u] = height_a.ParameterAt(range_a.NormalizedParameterAt(range[end]));
+	    uv_b[end][1 - v] = height_b.ParameterAt(range_b.NormalizedParameterAt(range[end]));
+	    const ON_3dPoint pa = a->PointAt(uv_a[end].x, uv_a[end].y);
+	    const ON_3dPoint pb = b->PointAt(uv_b[end].x, uv_b[end].y);
+	    if (!pa.IsValid() || !pb.IsValid() || pa.DistanceTo(pb) > roundoff)
+		return false;
+	    points[end] = 0.5 * (pa + pb);
+	}
+	if (set_ssx_event_from_curves(pending.AppendNew(),
+		new ON_LineCurve(points[0], points[1]), new ON_LineCurve(uv_a[0], uv_a[1]),
+		new ON_LineCurve(uv_b[0], uv_b[1]), a, b, true))
+	    return false;
+    }
+    return append_section_events(events, pending);
+}
+
+
 // A ruling intersects the plane when its endpoints are on opposite
 // sides.  The sign on either rail can change only at a plane crossing.
 // Work on the supporting plane here.  The Boolean caller clips all
@@ -13048,7 +13137,9 @@ ON_Intersect(const ON_Surface *surfA,
     double fitting_tolB = tolerance_2d_from_3d(fitting_tol,
 					       rootB, surfB, surfaceB_udomain, surfaceB_vdomain);
 
-    if (append_affine_planar_ssi_event(surfA, surfB, x, isect_tol,
+    if ((!surfaceA_udomain && !surfaceA_vdomain && !surfaceB_udomain &&
+	    !surfaceB_vdomain && parallel_extrusion_sections(surfA, surfB, x, isect_tol)) ||
+	append_affine_planar_ssi_event(surfA, surfB, x, isect_tol,
 	    isect_tolA, isect_tolB))
     {
 	if (treeA == NULL) {
