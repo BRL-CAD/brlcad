@@ -2190,6 +2190,52 @@ check_parallel_cylinder_sections(bool clipped)
 
 
 static int
+check_sheared_cylinder_sections()
+{
+    // Offset perpendicular to the seam. The profiles cross on either
+    // side of the axis, with one crossing very close to the seam.
+    const double radius = SSI_CYLINDER_RADIUS;
+    const double height = SSI_CYLINDER_HEIGHT;
+    const double offset = 0.0015;
+    const double slope = 5.0e-8;
+    const ON_Cylinder tall(ON_Circle(ON_3dPoint(0, 0, -height), radius), 2.0 * height);
+    const ON_Cylinder short_cylinder(
+	ON_Circle(ON_3dPoint(0, offset, -0.5 * height), radius), height);
+    ON_Xform shear(1.0);
+    shear[1][2] = slope;
+    ON_NurbsSurface a, b;
+    if (!normalized_cylinders(tall, short_cylinder, a, b) || !b.Transform(shear))
+	return 1;
+
+    for (int order = 0; order < 2; ++order) {
+	ON_ClassArray<ON_SSX_EVENT> events;
+	if (!transverse_sections(order ? &b : &a, order ? &a : &b, 2, false, events, 1))
+	    return 1;
+	int positive = 0;
+	for (int i = 0; i < events.Count(); ++i) {
+	    const ON_Curve &curve = *events[i].m_curve3d;
+	    ON_3dPoint ends[] = {curve.PointAtStart(), curve.PointAtEnd()};
+	    if (ends[0].z > ends[1].z)
+		std::swap(ends[0], ends[1]);
+	    const int side = ends[0].x > 0.0 ? 1 : -1;
+	    if (side > 0)
+		++positive;
+	    for (int end = 0; end < 2; ++end) {
+		const double z = (end - 0.5) * height;
+		const double y = 0.5 * (offset + slope * z);
+		const double x = side * std::sqrt(radius * radius - y * y);
+		if (ends[end].DistanceTo(ON_3dPoint(x, y, z)) > SSI_INTERSECTION_TOLERANCE)
+		    return 1;
+	    }
+	}
+	if (positive != 1)
+	    return 1;
+    }
+    return 0;
+}
+
+
+static int
 check_coincident_cylinder_events()
 {
     const ON_Cylinder first_cylinder(
@@ -2625,6 +2671,7 @@ main(int, char *argv[])
 	check_disjoint_cylinder_sections(200.0, 0.2, true) +
 	check_disjoint_cylinder_sections(24.0, 0.005, false) +
 	check_parallel_cylinder_sections(false) + check_parallel_cylinder_sections(true) +
+	check_sheared_cylinder_sections() +
 	check_coincident_cylinder_events() +
 	check_grazing_cylinder_hits() +
 	check_closed_curve_surface_overlap() + check_periodic_cylinder_budget() +

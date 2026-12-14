@@ -399,6 +399,22 @@ foreach(part difference outside)
   )
 endforeach()
 
+# Equal elliptical profiles with a small relative shear used to exhaust
+# the intersection budget. Probe the thin wall, common core and outer span.
+set(shear_parts web shared both)
+set(shear_faces 7 5 6)
+set(shear_rays 29.99935,0.01,-100,0,0,1,5,195 0,0,-100,0,0,1,15,185 -40,0,0,1,0,0,9.998701,70)
+foreach(part faces ray IN ZIP_LISTS shear_parts shear_faces shear_rays)
+  add_brep_boolean_success_case(
+    brep_boolean_crossed_cylinders_${part} brep_boolean_crossed_cylinders ${part}.r
+    --require-faces ${faces} --require-trim-closure --require-material-match
+    --ray-tolerance 0.000005 --require-interval ${ray}
+  )
+endforeach()
+unset(shear_parts)
+unset(shear_faces)
+unset(shear_rays)
+
 # The two arcs of the last cut must be joined along different holes.
 add_brep_boolean_success_fixture(
   brep_boolean_hole_cycle --require-faces 11 --require-trim-closure

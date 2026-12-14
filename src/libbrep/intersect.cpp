@@ -10908,6 +10908,14 @@ quadrant_fraction(double angle)
 }
 
 
+static double
+quadrant_fraction(double cosine, double sine)
+{
+    const double angle = std::atan2(sine, cosine);
+    return quadrant_fraction(angle < 0.0 ? angle + 2.0 * ON_PI : angle);
+}
+
+
 // Slice parallel to both ruling directions. Each extruded ellipse
 // supplies two straight lines in a slice. Intersect all four pairs
 // independently. When the projected radii are nearly equal a walk
@@ -10947,11 +10955,7 @@ struct Profile : Rail {
 	const double across = side * std::sqrt((1.0 - along) * (1.0 + along));
 	const double cosine = (along * x - across * y) / radius;
 	const double sine = (along * y + across * x) / radius;
-	double angle = std::atan2(sine, cosine);
-	if (angle < 0.0)
-	    angle += 2.0 * ON_PI;
-
-	fraction = quadrant_fraction(angle);
+	fraction = quadrant_fraction(cosine, sine);
 	return center + cosine * a + sine * b;
     }
 
@@ -10961,6 +10965,11 @@ struct Profile : Rail {
 	// that shares a parameter rectangle with the interior sample.
 	if (std::fabs(fraction - reference) > 0.5)
 	    fraction = reference < 0.5 ? 0.0 : 1.0;
+	return uv(fraction, height);
+    }
+
+    ON_3dPoint uv(double fraction, double height) const
+    {
 	return ON_3dPoint(surface->Domain(0).ParameterAt(fraction),
 	    surface->Domain(1).ParameterAt(height), 0.0);
     }
@@ -11033,6 +11042,85 @@ struct SectionFit {
 		uv1.release(), uv2.release(), &first, &second, true, orientation_fraction);
     }
 };
+
+
+// Extrusions of the same ellipse can have slightly different ruling
+// directions. In the plane of a rail, normalize the two ellipses to
+// unit circles. Their center displacement varies linearly with height,
+// so neither branch needs a solve along nearly parallel rulings.
+static bool
+translated_profiles(const ON_Surface *first, const ON_Surface *second,
+    ON_ClassArray<ON_SSX_EVENT> &events, double tolerance)
+{
+    if (first->Degree(0) != 2 || second->Degree(0) != 2 ||
+	first->Degree(1) != 1 || second->Degree(1) != 1)
+	return false;
+    const double scale = std::max(ruled_coordinate_scale(*first), ruled_coordinate_scale(*second));
+    const double roundoff = ruled_identity_tolerance(scale, tolerance);
+    Profile a, b;
+    if (!a.load(first, roundoff) || !b.load(second, roundoff) ||
+	(a.a - b.a).Length() > roundoff || (a.b - b.b).Length() > roundoff)
+	return false;
+
+    ON_3dVector normal = ON_CrossProduct(a.a, a.b);
+    const double area = normal.Length();
+    if (!normal.Unitize())
+	return false;
+    const double ha = normal * a.ruling;
+    const double hb = normal * b.ruling;
+    const ON_3dVector base = b.center - a.center;
+    const double start = normal * base;
+    ON_Interval span;
+    if (std::fabs(ha) <= roundoff || std::fabs(hb) <= roundoff ||
+	!span.Intersection(ON_Interval(std::min(0.0, ha), std::max(0.0, ha)),
+	    ON_Interval(std::min(start, start + hb), std::max(start, start + hb))) ||
+	span.Length() <= roundoff)
+	return false;
+
+    // Use the dual basis so a skew pair of axes also maps to a circle.
+    const ON_3dVector dx = ON_CrossProduct(a.b, normal) / area;
+    const ON_3dVector dy = ON_CrossProduct(normal, a.a) / area;
+    const auto offset = [&](double h) {
+	const ON_3dVector d = base + ((h - start) / hb) * b.ruling - (h / ha) * a.ruling;
+	return ON_2dVector(d * dx, d * dy);
+    };
+    const ON_2dVector lo = offset(span.Min()), hi = offset(span.Max());
+    const double margin = roundoff * (dx.Length() + dy.Length());
+    const double reach = std::max(lo.Length(), hi.Length());
+    // Both crossings must persist without switching seam copies.
+    // The +X seam of either rail lies on its peer if |d|^2 +/- 2d.x
+    // vanishes. The three Bernstein coefficients of each quadratic
+    // bound its sign over the entire interval, including the interior.
+    if (reach >= 2.0 - margin)
+	return false;
+    for (int sign : {-1, 1}) {
+	const double p = lo * lo + sign * 2.0 * lo.x;
+	const double q = lo * hi + sign * (lo.x + hi.x);
+	const double r = hi * hi + sign * 2.0 * hi.x;
+	if (std::min({p, q, r}) <= margin && std::max({p, q, r}) >= -margin)
+	    return false;
+    }
+
+    const SectionFit fit(*first, *second, tolerance);
+    ON_ClassArray<ON_SSX_EVENT> pending;
+    for (int side : {-1, 1}) {
+	const auto sample = [&](double h) -> Sample {
+	    const ON_2dVector d = offset(h);
+	    const double r = d.Length();
+	    // The perpendicular bisector labels both branches even if
+	    // their section points are close to a quadrant boundary.
+	    const double across = side * std::sqrt(1.0 - 0.25 * r * r) / r;
+	    const double x = 0.5 * d.x - across * d.y;
+	    const double y = 0.5 * d.y + across * d.x;
+	    return {a.center + (h / ha) * a.ruling + x * a.a + y * a.b,
+		a.uv(quadrant_fraction(x, y), h / ha),
+		b.uv(quadrant_fraction(x - d.x, y - d.y), (h - start) / hb)};
+	};
+	if (!fit.append(pending, span, sample, 0.5))
+	    return false;
+    }
+    return append_section_events(events, pending);
+}
 
 
 struct Section {
@@ -14233,6 +14321,7 @@ ON_Intersect(const ON_Surface *surfA,
     const bool full_domains = !surfaceA_udomain && !surfaceA_vdomain &&
 	!surfaceB_udomain && !surfaceB_vdomain;
     if ((full_domains && (parallel_extrusion_sections(surfA, surfB, x, isect_tol) ||
+		elliptical_sections::translated_profiles(surfA, surfB, x, isect_tol) ||
 		elliptical_sections::tangent_meridians(surfA, surfB, x, isect_tol) ||
 		elliptical_sections::mirrored(surfA, surfB, x, isect_tol) ||
 		torus_sections::coaxial(surfA, surfB, x, overlap_tol) ||
