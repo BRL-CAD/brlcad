@@ -1003,6 +1003,10 @@ add_exact_corpus_test(m35 r1070 boundary_ruling 12 65536 --ray-tolerance 0.00000
 # Following the original trim loop at the contact preserves the hole.
 add_exact_corpus_test(havoc 3_r.trot1 tangent_rail 22 16384 TIMEOUT 180 --ray-tolerance 0.000005 --require-trim-closure)
 
+# An unbalanced subtraction needs a single endpoint contact where
+# iteration along the supporting line reports many short overlaps.
+add_exact_corpus_test(havoc 1_r.trot1 trim_endpoint 21 16384 TIMEOUT 180 --ray-tolerance 0.000005 --require-trim-closure)
+
 # Several edges belong to the same pair of faces. Only one can
 # join the two sections on each side of the cylindrical wall.
 foreach(region r68 r72 r74)

@@ -13,6 +13,7 @@ changes made.  See document footer for additional details.
 --- 202X-XX-XX  Release 7.48.0                                     ---
 ----------------------------------------------------------------------
 
+* recovered B-Rep cuts at tangent trim endpoints - Cliff Yapp
 * preserved tangent B-Rep sections across joined trims - Cliff Yapp
 * fixed B-Rep cuts where crossed cylinders touch - Cliff Yapp
 * completed plane cuts on trimmed B-Rep extrusions - Cliff Yapp
