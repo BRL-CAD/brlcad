@@ -3,7 +3,7 @@
 #
 # BRL-CAD local variant:
 # - Based on the modern CMake FindZLIB module structure.
-# - Preserves BRL-CAD's custom zlib library names, including z_brl.
+# - Preserves BRL-CAD's custom zlib library names, including zlib_brl.
 # - Honors ZLIB_ROOT and ENV{ZLIB_ROOT} as installation-root hints.
 # - Keeps the traditional ZLIB::ZLIB target.
 # - Adds optional variant targets when they can be found:
@@ -86,7 +86,7 @@ Hints
 ``ZLIB_STATIC_NAMES`` and ``ZLIB_STATIC_NAMES_DEBUG``
   Optional project override for static-library search names.
 
-The default name lists include BRL-CAD's custom ``z_brl`` name.
+The default name lists include BRL-CAD's custom ``zlib_brl`` name.
 #]=======================================================================]
 
 cmake_policy(PUSH)
@@ -117,10 +117,11 @@ set(_ZLIB_SEARCH_NORMAL
 unset(_ZLIB_x86)
 list(APPEND _ZLIB_SEARCHES _ZLIB_SEARCH_NORMAL)
 
-# BRL-CAD uses z_brl for its bundled zlib.  Keep that name first so an
+# BRL-CAD uses zlib_brl for its bundled zlib.  Keep that name first so an
 # explicitly supplied root or local prefix finds the BRL-CAD build before a
 # generic system zlib.
 set(_ZLIB_DEFAULT_SHARED_NAMES
+  zlib_brl
   z_brl
   z
   zlib
@@ -132,6 +133,7 @@ set(_ZLIB_DEFAULT_SHARED_NAMES
   zlibstat
 )
 set(_ZLIB_DEFAULT_SHARED_NAMES_DEBUG
+  zlib_brld
   z_brld
   zd
   zlibd
@@ -147,9 +149,11 @@ set(_ZLIB_DEFAULT_SHARED_NAMES_DEBUG
 set(_ZLIB_DEFAULT_STATIC_NAMES
   # On Windows the import library for the shared zlib and the static library
   # share the .lib suffix, so the static name must come first and be distinct
-  # from the shared import lib (z_brl.lib) or find_library would pick the import
-  # lib and keep the z_brl.dll runtime dependency.  BRL-CAD's static zlib is
-  # z_brl-static.lib.
+  # from the shared import lib (zlib_brl.lib) or find_library would pick the
+  # import lib and keep the zlib_brl.dll runtime dependency.  BRL-CAD's static
+  # zlib is zlib_brl-static.lib.
+  zlib_brl-static
+  zlib_brl
   z_brl-static
   z_brl
   z_brl_static
@@ -161,6 +165,8 @@ set(_ZLIB_DEFAULT_STATIC_NAMES
   z
 )
 set(_ZLIB_DEFAULT_STATIC_NAMES_DEBUG
+  zlib_brld-static
+  zlib_brld
   z_brld
   z_brld_static
   z_brldstatic
