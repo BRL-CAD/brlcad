@@ -10,6 +10,7 @@
 #include "common.h"
 
 #include <cmath>
+#include <memory>
 
 #include "bu/app.h"
 #include "bu/log.h"
@@ -316,6 +317,51 @@ check_degenerate_curve_surface_overlap_mapping()
 
 
 static int
+check_closed_surface_overlap(bool transposed, bool reverse, double start)
+{
+    const ON_Cylinder cylinder(ON_Circle(ON_Plane::World_xy, 8.0), 12.0);
+    ON_NurbsSurface surface;
+    if (!cylinder.GetNurbForm(surface) || !surface.SetDomain(0, 0.0, 1.0) ||
+	!surface.SetDomain(1, 0.0, 1.0) || (transposed && !surface.Transpose()))
+	return 1;
+
+    const int around = transposed ? 1 : 0;
+    const ON_Interval arc(start, 1.0);
+    std::unique_ptr<ON_Curve> curve(surface.IsoCurve(around, 0.5));
+    if (!curve || !curve->Trim(arc) || (reverse && !curve->Reverse()))
+	return 1;
+
+    ON_SimpleArray<ON_X_EVENT> events;
+    ON_CurveArray traces;
+    if (ON_Intersect(curve.get(), &surface, events, INTERSECTION_TOL,
+	    2.0 * INTERSECTION_TOL, NULL, NULL, NULL, &traces) != 1 ||
+	events.Count() != 1 || events[0].m_type != ON_X_EVENT::csx_overlap ||
+	traces.Count() != 1 || !traces[0] || traces[0]->Dimension() != 2)
+	return 1;
+
+    // Both seam images lift to the same endpoint. Check which one
+    // the overlap actually reaches and follow the intervening arc.
+    const ON_X_EVENT &event = events[0];
+    if (!NEAR_EQUAL(event.m_b[around], arc[reverse ? 1 : 0], ON_ZERO_TOLERANCE) ||
+	!NEAR_EQUAL(event.m_b[around + 2], arc[reverse ? 0 : 1], ON_ZERO_TOLERANCE)) {
+	bu_log("Overlap used the wrong seam endpoint on axis %d\n", around);
+	return 1;
+    }
+    const int samples = 2 * curve->SpanCount();
+    for (int i = 0; i <= samples; ++i) {
+	const double fraction = (double)i / samples;
+	const ON_3dPoint uv = traces[0]->PointAt(traces[0]->Domain().ParameterAt(fraction));
+	const ON_3dPoint p = curve->PointAt(curve->Domain().ParameterAt(fraction));
+	if (!(p.DistanceTo(surface.PointAt(uv.x, uv.y)) <= INTERSECTION_TOL)) {
+	    bu_log("Overlap left the source arc at fraction %g\n", fraction);
+	    return 1;
+	}
+    }
+    return 0;
+}
+
+
+static int
 check_curve_samples_do_not_prove_overlap()
 {
     // Every former probe lands at a zero-height vertex.  Interleaved vertices
@@ -561,6 +607,9 @@ main(int, char *argv[])
 	check_disconnected_curve_overlaps() +
 	check_disconnected_curve_surface_overlaps() +
 	check_degenerate_curve_surface_overlap_mapping() +
+	check_closed_surface_overlap(false, false, 0.75) +
+	check_closed_surface_overlap(true, true, 0.25) +
+	check_closed_surface_overlap(false, true, 0.0) +
 	check_curve_samples_do_not_prove_overlap() +
 	check_near_linear_curve_overlap() +
 	check_overlap_and_crossing() +
