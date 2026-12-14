@@ -1621,6 +1621,13 @@ add_brep_boolean_success_case(
   --require-faces 7 --require-material-match --require-trim-closure --ray-tolerance 0.000005
 )
 
+# The cylinder wall crosses the cap four times. Its end adds a fifth
+# cut with both ends on the outer rim.
+add_brep_boolean_success_case(
+  annular_crossings brep_boolean_annular_cuts offset.r
+  --require-faces 9 --require-material-match --require-trim-closure --ray-tolerance 0.000005
+)
+
 # The equator and the start of the bore differ by 1/1024 mm.  Keep
 # both stations even though the radial difference is much smaller.
 add_exact_corpus_test(havoc lt_r.ecov6 tangent_lip 6 65536 --ray-tolerance 0.000005 --require-trim-closure)
