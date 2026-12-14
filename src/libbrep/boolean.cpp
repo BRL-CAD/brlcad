@@ -35761,56 +35761,6 @@ measure_boolean_trim_endpoint_tolerance(
 
 
 static bool
-boolean_closest_polyline_point(
-    const ON_PolylineCurve &polyline,
-    const ON_3dPoint &point,
-    ON_3dPoint &closest)
-{
-    if (!point.IsValid() || polyline.m_pline.Count() < 2) {
-	return false;
-    }
-
-    /* A polyline has an exact piecewise-linear closest-point calculation.
-     * Avoid converting it to a many-span NURBS and invoking a global solver
-     * once for every tolerance sample. */
-    double closest_distance_squared = std::numeric_limits<double>::max();
-    closest = ON_3dPoint::UnsetPoint;
-    for (int point_index = 1;
-	 point_index < polyline.m_pline.Count(); ++point_index)
-    {
-	const ON_3dPoint start = polyline.m_pline[point_index - 1];
-	const ON_3dPoint end = polyline.m_pline[point_index];
-	if (!start.IsValid() || !end.IsValid()) {
-	    return false;
-	}
-
-	const ON_3dVector segment = end - start;
-	const double length_squared = segment * segment;
-	if (!std::isfinite(length_squared)) {
-	    return false;
-	}
-	double fraction = 0.0;
-	if (length_squared > 0.0) {
-	    fraction = ((point - start) * segment) / length_squared;
-	    fraction = std::max(0.0, std::min(1.0, fraction));
-	}
-	const ON_3dPoint candidate = start + fraction * segment;
-	const ON_3dVector separation = point - candidate;
-	const double distance_squared = separation * separation;
-	if (!candidate.IsValid() || !std::isfinite(distance_squared)) {
-	    return false;
-	}
-	if (distance_squared < closest_distance_squared) {
-	    closest_distance_squared = distance_squared;
-	    closest = candidate;
-	}
-    }
-
-    return closest.IsValid();
-}
-
-
-static bool
 set_boolean_trim_tolerance(
     ON_BrepTrim &trim,
     brlcad::PullbackContext &context)
@@ -35877,11 +35827,12 @@ set_boolean_trim_tolerance(
 	}
 
 	ON_NurbsCurve trim_nurbs;
-	if (trim_curve->GetNurbForm(trim_nurbs) <= 0) {
+	std::unique_ptr<BooleanTrimPolyline> segments;
+	if (const auto *polyline = ON_PolylineCurve::Cast(trim_curve)) {
+	    segments.reset(new BooleanTrimPolyline(polyline->m_pline));
+	} else if (trim_curve->GetNurbForm(trim_nurbs) <= 0) {
 	    return false;
 	}
-	const ON_PolylineCurve *trim_polyline =
-	    ON_PolylineCurve::Cast(trim_curve);
 
 	const double projection_tolerance = std::max(edge->m_tolerance,
 	    BREP_EDGE_MISS_TOLERANCE);
@@ -35913,12 +35864,9 @@ set_boolean_trim_tolerance(
 		const ON_3dPoint target(surface_parameter.x, surface_parameter.y,
 		    0.0);
 		ON_3dPoint closest_trim_parameter = ON_3dPoint::UnsetPoint;
-		if (trim_polyline != NULL) {
-		    if (!boolean_closest_polyline_point(*trim_polyline, target,
-			    closest_trim_parameter))
-		    {
+		if (segments) {
+		    if (!segments->ClosestPoint(target, closest_trim_parameter))
 			return false;
-		    }
 		} else {
 		    double trim_curve_parameter = 0.0;
 		    if (!ON_NurbsCurve_GetClosestPoint(&trim_curve_parameter,
