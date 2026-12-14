@@ -11509,6 +11509,67 @@ tangent_cap(const ON_BrepFace &face, const ON_Surface *other, double tolerance)
 
 } // namespace elliptical_sections
 
+// A supporting strip may run past the rim of its face. Restrict the
+// ruling parameter to the outer loop before testing for an end contact.
+static bool
+ruled_face_range(const ON_BrepFace &face, const ON_NurbsSurface &surface,
+    int ruling, const ON_Plane &plane, double roundoff, ON_Interval &range)
+{
+    const ON_BrepLoop *loop = face.OuterLoop();
+    if (!loop || !loop->m_pbox.IsValid())
+	return false;
+    const ON_Interval active(loop->m_pbox.m_min[ruling], loop->m_pbox.m_max[ruling]);
+    ON_NurbsSurface strip(surface);
+    if (!active.IsIncreasing() || !surface.Domain(ruling).Includes(active) ||
+	!strip.Trim(ruling, active))
+	return false;
+
+    // Positive weights bound each rail by its controls. Strictly
+    // separated rails put every interior station strictly inside
+    // the projected range, even when weights vary along a ruling.
+    ON_Interval rails[2];
+    for (int end : {0, 1}) {
+	for (int i = 0; i < strip.CVCount(1 - ruling); ++i) {
+	    const int u = ruling ? i : end;
+	    const int v = ruling ? end : i;
+	    ON_3dPoint p;
+	    if (!(strip.Weight(u, v) > 0.0) || !strip.GetCV(u, v, p) || !p.IsValid())
+		return false;
+	    if (!rails[end].Union(plane.DistanceTo(p)))
+		return false;
+	}
+    }
+    if (rails[0].Min() > rails[1].Min())
+	std::swap(rails[0], rails[1]);
+    range.Set(rails[0].Min(), rails[1].Max());
+    return rails[0].Max() + roundoff < rails[1].Min();
+}
+
+
+static bool
+separated_ruled_faces(const ON_BrepFace &a, const ON_BrepFace &b, double tolerance)
+{
+    const ON_NurbsSurface *first = ON_NurbsSurface::Cast(a.SurfaceOf());
+    const ON_NurbsSurface *second = ON_NurbsSurface::Cast(b.SurfaceOf());
+    if (!first || !second)
+	return false;
+    const int ra = first->Degree(0) == 1 ? 0 : 1;
+    const int rb = second->Degree(0) == 1 ? 0 : 1;
+    if (first->CVCount(ra) != 2 || second->CVCount(rb) != 2 ||
+	first->Degree(1 - ra) < 2 || second->Degree(1 - rb) < 2)
+	return false;
+    const double scale = std::max(ruled_coordinate_scale(*first), ruled_coordinate_scale(*second));
+    const double roundoff = ruled_identity_tolerance(scale, tolerance);
+    const std::unique_ptr<ON_Curve> rail(first->IsoCurve(1 - ra, first->Domain(ra).Min()));
+    ON_Plane plane;
+    ON_Interval x, y;
+    return rail && rail->IsPlanar(&plane, roundoff) &&
+	ruled_face_range(a, *first, ra, plane, roundoff, x) &&
+	ruled_face_range(b, *second, rb, plane, roundoff, y) &&
+	(x.Max() <= y.Min() + roundoff || y.Max() <= x.Min() + roundoff);
+}
+
+
 bool
 brep_boolean_supporting_sections(const ON_BrepFace &face_a,
     const ON_BrepFace &face_b, ON_ClassArray<ON_SSX_EVENT> &events,
@@ -11516,7 +11577,8 @@ brep_boolean_supporting_sections(const ON_BrepFace &face_a,
 {
     const ON_Surface *first = face_a.SurfaceOf();
     const ON_Surface *second = face_b.SurfaceOf();
-    if (elliptical_sections::crossed_extrusions(first, second, events, tolerance))
+    if (separated_ruled_faces(face_a, face_b, tolerance) ||
+	elliptical_sections::crossed_extrusions(first, second, events, tolerance))
 	return true;
     const bool rev_second = ON_RevSurface::Cast(second) != nullptr;
     const ON_RevSurface *rev = ON_RevSurface::Cast(rev_second ? second : first);
