@@ -406,13 +406,15 @@ add_brep_boolean_fixture(brep_boolean_meridian_cap)
 # an oblique section, with the plane in each operand position.
 # The two oblique cutters in layer.r differ by 0.0002 mm along Y.
 # The narrow remnant adds three faces to the two of the larger piece.
+# Only shared.r can lift both cuts. Moving the second floor in
+# distinct.r changes the material while preserving the face count.
 foreach(part join reverse inside crossed clipped angled opposite crown wide
-    growing shrinking tapered annular sliced retained layer)
+    growing shrinking tapered annular sliced retained layer shared distinct)
   if(part STREQUAL "inside")
     set(meridian_faces 2)
-  elseif(part STREQUAL "annular")
+  elseif(part STREQUAL "annular" OR part STREQUAL "distinct")
     set(meridian_faces 6)
-  elseif(part MATCHES "^(shrinking|tapered|sliced|retained|layer)$")
+  elseif(part MATCHES "^(shrinking|tapered|sliced|retained|layer|shared)$")
     set(meridian_faces 5)
   elseif(part STREQUAL "join" OR part STREQUAL "reverse")
     set(meridian_faces 4)
@@ -1459,6 +1461,10 @@ add_exact_corpus_test(havoc r.wind10 split_seam 54 1048576 TIMEOUT 240 AGGREGATE
 # agree with CSG along that interval and on either side of its endpoints.
 add_exact_corpus_test(havoc r.bld8 shared_cutters 13 1048576 TIMEOUT 180 --ray-tolerance 0.000005 --max-trim-gap 0.00005)
 add_exact_corpus_test(havoc r.bld408 shared_cutters 17 1048576 TIMEOUT 180 AGGREGATE_RAY_CHECK --ray-tolerance 0.000005 --max-trim-gap 0.0002)
+
+# Applying the same two cuts separately to each term fragments a
+# thin second shell at both joins between the tapered wall and caps.
+add_exact_corpus_test(havoc r.bum1 repeated_cuts 15 65536 TIMEOUT 180 --ray-tolerance 0.000005 --require-trim-closure)
 
 # Independent trims share only part of a curved boundary. Subdividing
 # the common arc and disjoint diagonal cuts leaves too little of the
