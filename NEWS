@@ -13,6 +13,7 @@ changes made.  See document footer for additional details.
 --- 202X-XX-XX  Release 7.48.0                                     ---
 ----------------------------------------------------------------------
 
+* restored missing B-Rep faces at split boundaries - Cliff Yapp
 * fixed grazing plane cuts across trimmed B-Rep tori - Cliff Yapp
 * preserved narrow B-Rep cuts on coaxial cylinders - Cliff Yapp
 * classified shallow B-Rep cuts on ring tori - Cliff Yapp

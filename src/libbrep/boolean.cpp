@@ -7489,7 +7489,7 @@ boolean_unique_shared_source_edge(
     const ON_Brep *brep2,
     int first_global_face,
     int second_global_face,
-    int &edge_index)
+    int &edge_index, const ON_Line *gap = nullptr, double tolerance = 0.0)
 {
     edge_index = -1;
     const ON_Brep *first_brep = NULL;
@@ -7518,6 +7518,15 @@ boolean_unique_shared_source_edge(
     {
 	if (second_edges.find(*it) == second_edges.end()) {
 	    continue;
+	}
+	// A seam or a previous cut can divide the common boundary.
+	// Exclude only edges whose bounds cannot reach both endpoints.
+	// The remaining edge still has to pass the full connector test.
+	if (gap) {
+	    const ON_BoundingBox box = first_brep->m_E[*it].BoundingBox();
+	    if (box.IsValid() && (box.MinimumDistanceTo(gap->from) > tolerance ||
+		    box.MinimumDistanceTo(gap->to) > tolerance))
+		continue;
 	}
 	if (edge_index >= 0) {
 	    edge_index = -1;
@@ -7814,9 +7823,10 @@ boolean_certify_source_edge_connector(
 	return rejected("the model-space endpoint gap is unresolved");
     }
 
+    const ON_Line gap(first_model, second_model);
     const ON_BrepEdge *source_edge = boolean_unique_shared_source_edge(brep1,
 	brep2, first.m_peer_face_index, second.m_peer_face_index,
-	source_edge_index);
+	source_edge_index, self_connector ? nullptr : &gap, connector_tolerance);
     ON_Interval edge_domain = source_edge ? source_edge->Domain() :
 	ON_Interval::EmptyInterval;
     edge_domain.MakeIncreasing();
