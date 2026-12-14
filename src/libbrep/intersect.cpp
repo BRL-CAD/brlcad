@@ -7131,6 +7131,101 @@ partial_ruled_sections(const ON_Surface *first,
 }
 
 
+// A plane through both poles can cut a closed spline along entire
+// knot lines. Away from the poles, positive weights and strict signs
+// of the intervening control rows exclude any further branches.
+static bool
+polar_plane_sections(const ON_Surface *flat, const ON_NurbsSurface &surface,
+    const ON_Plane &plane, const AffinePlanarSurface &mapping, bool plane_first,
+    ON_ClassArray<ON_SSX_EVENT> &events, double roundoff, double tolerance)
+{
+    // South and north collapse when u runs around the poles.
+    // On a transposed surface east and west collapse instead.
+    const int around = surface.IsSingular(0) ? 0 : 1;
+    const int along = 1 - around;
+    if (!surface.IsClosed(around) || !surface.IsClamped(around) ||
+	!surface.IsClamped(along) || !surface.IsSingular(around) ||
+	!surface.IsSingular(around + 2) || surface.CVCount(along) < 3)
+	return false;
+
+    const int last = surface.CVCount(around) - 1;
+    const int top = surface.CVCount(along) - 1;
+    std::vector<int> sides;
+    sides.reserve(last + 1);
+    for (int i = 0; i <= last; ++i) {
+	int side = 0;
+	for (int j = 0; j <= top; ++j) {
+	    ON_4dPoint p;
+	    if (!surface_control_vertex(surface, around ? j : i, around ? i : j, p))
+		return false;
+	    const double offset = homogeneous_plane_value(plane, p) / p.w;
+	    const int sign = std::fabs(offset) <= roundoff ? 0 : (offset > 0.0 ? 1 : -1);
+	    if (j == 0 || j == top) {
+		if (sign)
+		    return false;
+	    } else if (j == 1) {
+		side = sign;
+	    } else if (sign != side) {
+		return false;
+	    }
+	}
+	sides.push_back(side);
+    }
+    if (sides.front() != sides.back())
+	return false;
+
+    ON_ClassArray<ON_SSX_EVENT> pending;
+    for (int i = 0; i < last; ++i) {
+	if (sides[i]) {
+	    if (sides[i] * sides[i + 1] < 0)
+		return false;
+	    continue;
+	}
+	// Each cut must be interpolated and cross the plane, even at
+	// the periodic seam. Mixed spans and contacts need general SSI.
+	const double t = surface.Knot(around, i);
+	const int last_knot = i + surface.Degree(around) - 1;
+	if (sides[i ? i - 1 : last - 1] * sides[i + 1] != -1 ||
+	    !EQUAL(t, surface.Knot(around, last_knot)))
+	    return false;
+	std::unique_ptr<ON_Curve> model(surface.IsoCurve(along, t));
+	if (!model || !model->IsValid() || model->IsClosed())
+	    return false;
+	std::unique_ptr<ON_Curve> planar(affine_planar_parameter_curve(*model,
+	    plane, mapping, roundoff, false));
+	if (!planar)
+	    return false;
+	const ON_BoundingBox bounds = planar->BoundingBox();
+	const auto inside = [&](int dir, const ON_Interval &domain,
+		const ON_3dVector &axis) {
+	    const double margin = roundoff * domain.Length() / axis.Length();
+	    return bounds.Min()[dir] >= domain.Min() - margin &&
+		bounds.Max()[dir] <= domain.Max() + margin;
+	};
+	if (!bounds.IsValid() ||
+	    !inside(0, mapping.m_u_domain, mapping.m_u_direction) ||
+	    !inside(1, mapping.m_v_domain, mapping.m_v_direction))
+	    return false;
+	ON_2dPoint a, b;
+	a[around] = b[around] = t;
+	a[along] = surface.Domain(along).Min();
+	b[along] = surface.Domain(along).Max();
+	std::unique_ptr<ON_LineCurve> uv(new ON_LineCurve(a, b));
+	if (!uv->SetDomain(model->Domain().Min(), model->Domain().Max()) ||
+	    !planar_ruled_event_is_coherent(*model, *planar, *uv,
+		*flat, surface, tolerance))
+	    return false;
+	constexpr double interior = 0.5;
+	if (set_ssx_event_from_curves(pending.AppendNew(), model.release(),
+		plane_first ? planar.release() : uv.release(),
+		plane_first ? uv.release() : planar.release(),
+		plane_first ? flat : &surface, plane_first ? &surface : flat, true, interior))
+	    return false;
+    }
+    return append_section_events(events, pending);
+}
+
+
 static bool
 append_planar_ruled_ssi_event_ordered(
 	const ON_Surface *plane_surface, const ON_Surface *ruled_surface,
@@ -7156,6 +7251,12 @@ append_planar_ruled_ssi_event_ordered(
     const double coordinate_scale = ruled_coordinate_scale(*ruled);
     const double identity_tolerance = ruled_identity_tolerance(coordinate_scale,
 	isect_tol);
+
+    if (!ruled_udomain && !ruled_vdomain && !plane_udomain && !plane_vdomain &&
+	ruled->Degree(0) > 1 && ruled->Degree(1) > 1 &&
+	polar_plane_sections(plane_surface, *ruled, plane, plane_mapping,
+	    plane_is_surfaceA, events, identity_tolerance, isect_tol))
+	return true;
 
     const ON_Interval ruled_domains[2] = {
 	ruled_udomain ? *ruled_udomain : ruled_surface->Domain(0),
