@@ -9,6 +9,8 @@
 
 #include "common.h"
 
+#include <memory>
+
 #include "bu/app.h"
 #include "bu/log.h"
 
@@ -373,6 +375,43 @@ check_trim_overlap()
 }
 
 
+// A 0.0001-wide UV cut leaves an unused piece of length 5e-11,
+// too short for ON_LineCurve::Split to construct.
+static int
+check_short_line_remainder()
+{
+    const double width = 1.0e-4;
+    const double tail = 5.0e-7;
+    const ON_Interval domain(0.0, 1.0);
+    ON_LineCurve line(ON_2dPoint(0.0, 0.0), ON_2dPoint(width, 0.0));
+    if (!line.SetDomain(domain.Min(), domain.Max()))
+	return 1;
+    // Cuts already snapped to a knot must retain the exact endpoint
+    // used by adjoining trims. Only a failed split needs recovery.
+    const double near_start = ON_SQRT_EPSILON / 2.0;
+    const ON_Interval spans[] = {
+	ON_Interval(tail, domain.Max()), ON_Interval(domain.Min(), 1.0 - tail),
+	ON_Interval(near_start, domain.Max())
+    };
+    for (const auto &span : spans) {
+	try {
+	    std::unique_ptr<ON_Curve> part(boolean_section_interval(&line, span.Min(), span.Max()));
+	    const ON_Interval expected = EQUAL(span.Min(), near_start) ? domain : span;
+	    if (part && part->IsValid() && part->Dimension() == line.Dimension() &&
+		part->Domain() == expected &&
+		part->PointAtStart().DistanceTo(line.PointAt(expected.Min())) <= ON_ZERO_TOLERANCE &&
+		part->PointAtEnd().DistanceTo(line.PointAt(expected.Max())) <= ON_ZERO_TOLERANCE)
+		continue;
+	} catch (const InvalidInterval &error) {
+	    bu_log("%s", error.what());
+	}
+	bu_log("Unable to retain the specified line interval.\n");
+	return 1;
+    }
+    return 0;
+}
+
+
 static int
 check_section_partition()
 {
@@ -447,6 +486,7 @@ main(int, char *argv[])
     failures += check_shared_edge_contact("fully shared edge", FIRST_MINIMUM);
     failures += check_skewed_shared_edge_contact();
     failures += check_partitioned_coplanar_contact();
+    failures += check_short_line_remainder();
     failures += check_section_partition();
     failures += check_trim_projection();
     failures += check_trim_overlap();

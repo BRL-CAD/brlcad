@@ -15,9 +15,34 @@
 #include <iterator>
 #include <limits>
 #include <map>
+#include <memory>
 #include <vector>
 
 #include "brep.h"
+#include "brep_except.h"
+
+
+// A linked section already has two boundary hits. Preserve Split's
+// endpoint snapping, but if it cannot construct the discarded end of
+// a line, trim just the retained interval. Loop classification also
+// probes tiny intervals and must not acquire additional edges here.
+inline ON_Curve *
+boolean_section_interval(const ON_Curve *curve, double start, double end)
+{
+    try {
+	return sub_curve(curve, start, end);
+    } catch (InvalidInterval &) {
+	const ON_Interval span(start, end);
+	if (!ON_LineCurve::Cast(curve) || !span.IsIncreasing() ||
+	    !curve->Domain().Includes(span))
+	    throw;
+	std::unique_ptr<ON_Curve> line(curve->Duplicate());
+	if (!line || !line->Trim(span) || !line->IsValid() ||
+	    line->PointAtStart().DistanceTo(line->PointAtEnd()) <= ON_ZERO_TOLERANCE)
+	    throw;
+	return line.release();
+    }
+}
 
 
 // IsValid accepts the tolerances recorded by the builder.  Measure the
