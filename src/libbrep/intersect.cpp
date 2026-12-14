@@ -10916,14 +10916,14 @@ struct SectionFit {
 
     template <typename Evaluate>
     bool append(ON_ClassArray<ON_SSX_EVENT> &events, const ON_Interval &span,
-	const Evaluate &sample) const
+	const Evaluate &sample, double orientation_fraction = 0.0) const
     {
 	std::vector<SectionCurveSegment> segments;
 	std::unique_ptr<ON_Curve> model, uv1, uv2;
 	return fit(sample, span, 0, segments) &&
 	    join_section_segments(segments, model, uv1, uv2) &&
 	    !set_ssx_event_from_curves(events.AppendNew(), model.release(),
-		uv1.release(), uv2.release(), &first, &second, true);
+		uv1.release(), uv2.release(), &first, &second, true, orientation_fraction);
     }
 };
 
@@ -10966,7 +10966,10 @@ struct Section {
 		continue;
 	    first.generator(height(span.Mid()), first.reference);
 	    second.generator(height(span.Mid()), second.reference);
-	    if (!fit.append(events, span, [&](double t) { return sample(t); }))
+	    // At a common support plane the surface normals are parallel.
+	    // The orientation is determined in the open branch.
+	    constexpr double interior = 0.5;
+	    if (!fit.append(events, span, [&](double t) { return sample(t); }, interior))
 		return false;
 	}
 	return true;
@@ -10997,14 +11000,18 @@ crossed_extrusions(const ON_Surface *a, const ON_Surface *b,
     cut.first.project(cut.normal, cut.first.center);
     cut.second.project(cut.normal, cut.first.center);
 
-    // Refinement tightens the fit, but the same nearby turns still
-    // need distinct branches. Switching back to a proximity walk can
-    // reconnect them on the retry. Leave true tangencies to the general
-    // solver's contact handling.
+    // Compare the two lower supports and the two upper supports
+    // along the common normal. Even one closely spaced pair can make
+    // a proximity walk switch branches. Use the same construction
+    // on a tighter retry. Leave simultaneous contact at both ends
+    // to the bounded solver.
     const double delta = std::fabs(cut.first.radius - cut.second.radius);
     const double offset = std::fabs(cut.second.offset);
+    const double near_gap = std::fabs(delta - offset);
+    const double far_gap = delta + offset;
     const double turn_tolerance = std::max(INTERSECTION_TOL, tolerance);
-    if (delta + offset > turn_tolerance || std::fabs(delta - offset) <= 2.0 * roundoff)
+    if (near_gap > turn_tolerance ||
+	(far_gap <= turn_tolerance && near_gap <= 2.0 * roundoff))
 	return false;
     // With two rims at the same station the finite ends determine
     // which branches meet. Intersect the bounded patches directly.
