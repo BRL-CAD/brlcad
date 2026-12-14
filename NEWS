@@ -16,7 +16,6 @@ changes made.  See document footer for additional details.
 * fixed ARB repair when reordering and snapping vertices - Cliff Yapp
 * fixed point normals at CSG exits across solids - Cliff Yapp
 * fixed false ray hits near the axis of tilted ETOs - Cliff Yapp
-* fixed incorrect distances in batched TGC ray tracing - Cliff Yapp
 * fixed missed ray hits at repeated polynomial roots - Cliff Yapp
 * fixed inaccurate ray hits on tapered cones - Cliff Yapp
 * fixed mged mode selection with redirected input - Cliff Yapp
