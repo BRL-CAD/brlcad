@@ -197,6 +197,18 @@ foreach(part near turn cross)
 endforeach()
 unset(pipe_faces)
 
+# A shallow notch can disappear without opening the solid. A ray
+# through the notch should meet only the opposite wall of the pipe.
+add_brep_boolean_fixture(brep_boolean_pipe_notch)
+foreach(part coaxial tilted wide)
+  add_brep_boolean_success_case(
+    brep_boolean_pipe_notch_${part} brep_boolean_pipe_notch ${part}.r
+    --require-faces 6 --max-trim-gap 0.000001 --require-material-match
+    --ray-tolerance 0.000005
+    --require-interval -0.00004,-20,0.00002,0,1,0,10,13
+  )
+endforeach()
+
 # The cap provides the meridian at tangency. A smaller extrusion
 # crosses the curved face and must retain its own section.
 add_brep_boolean_fixture(brep_boolean_meridian_cap)
@@ -1306,6 +1318,13 @@ add_exact_corpus_test(m35 r318 cap_intervals 11 65536 --ray-tolerance 0.000005 -
 # A coarse cut can partition just one side of a shared rim.
 add_exact_corpus_test(m35 r830 rim_partition 8 65536 --ray-tolerance 0.000005 --require-trim-closure)
 
+# The second subtraction cuts a notch narrower than the original
+# intersection tolerance through a pipe with a slightly tilted bore.
+add_exact_corpus_test(
+  m35 r832 pipe_notch 6 262144 --ray-tolerance 0.000005 --max-trim-gap 0.000001
+  --require-interval 2738.120079041,160.339996338,1362.710551262,0,1,0,7.3,10.602
+)
+
 # A boundary arc linked to an interior cut can leave the annular
 # end unsplit. The two pipes put their parameter seams on opposite
 # sides of the cut.
@@ -1942,6 +1961,7 @@ cmakefiles(
   brep_boolean_polar_rim.asc
   brep_boolean_meridian_cap.asc
   brep_boolean_pipe_rim.asc
+  brep_boolean_pipe_notch.asc
   brep_boolean_split_caps.asc
   brep_boolean_common_support.asc
   brep_boolean_crossed_cylinders.asc
