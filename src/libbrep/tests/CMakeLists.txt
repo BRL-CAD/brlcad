@@ -180,6 +180,16 @@ foreach(part forward reverse half cut)
 endforeach()
 unset(polar_faces)
 
+# One end piece shares a plane with the block. The other cuts across
+# that plane. Either operand order must preserve both modifications.
+add_brep_boolean_fixture(brep_boolean_split_caps)
+foreach(part side caps swap)
+  add_brep_boolean_success_case(
+    brep_boolean_split_caps_${part} brep_boolean_split_caps ${part}.r
+    --require-trim-closure --require-material-match --ray-tolerance 0.000005
+  )
+endforeach()
+
 # The two arcs of the last cut must be joined along different holes.
 add_brep_boolean_success_fixture(
   brep_boolean_hole_cycle --require-faces 11 --require-trim-closure
@@ -1097,6 +1107,9 @@ add_exact_corpus_test(havoc lt_r.ecov15 crescent_ends 6 16384 TIMEOUT 90 --ray-t
 add_exact_corpus_test(havoc lt_r.ecov10 torus_loop 13 65536 --ray-tolerance 0.000005 --require-trim-closure)
 add_exact_corpus_test(havoc rt_r.ecov10 torus_loop 13 65536 --ray-tolerance 0.000005 --require-trim-closure)
 add_exact_corpus_test(havoc r.tgear1 curved_rim 7 65536 --ray-tolerance 0.000005 --require-trim-closure)
+
+# Successive unions reuse partial meridians and a previously split rim.
+add_exact_corpus_test(havoc lt_r.mis51 split_caps 12 16384 TIMEOUT 90 --ray-tolerance 0.000005 --require-trim-closure)
 
 # Require two natural spherical walls to join the matching cylinder
 # rims.  The native B-Rep trace of r.rad1 misses a grazing interval even
