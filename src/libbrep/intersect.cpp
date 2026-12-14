@@ -2480,6 +2480,60 @@ boundary_t_to_uv(
 }
 
 
+// Both ends of a closed surface domain lift to the same seam. An
+// independently projected endpoint can therefore send a trim the long
+// way round or collapse a full turn. Only change its image if the whole
+// restricted isocurve agrees with the source, including its direction.
+static bool
+align_overlap_at_seam(ON_X_EVENT &event, const ON_Curve &curve,
+    const ON_Surface &surface, double u_tol, double v_tol, double tolerance)
+{
+    const ON_Interval model(event.m_a[0], event.m_a[1]);
+    if (!model.IsIncreasing())
+	return false;
+    const double uv_tol[] = {u_tol, v_tol};
+    for (int dir = 0; dir < 2; ++dir) {
+	const int fixed = 1 - dir;
+	if (std::fabs(event.m_b[fixed] - event.m_b[fixed + 2]) > uv_tol[fixed] ||
+	    !surface.IsClosed(dir))
+	    continue;
+
+	const ON_Interval range = surface.Domain(dir);
+	const double c = 0.5 * (event.m_b[fixed] + event.m_b[fixed + 2]);
+	for (int end = 0; end < 2; ++end) {
+	    double ends[] = {event.m_b[dir], event.m_b[dir + 2]};
+	    if (NEAR_EQUAL(ends[end], range.Min(), uv_tol[dir]))
+		ends[end] = range.Max();
+	    else if (NEAR_EQUAL(ends[end], range.Max(), uv_tol[dir]))
+		ends[end] = range.Min();
+	    else
+		continue;
+
+	    ON_Interval part(ends[0], ends[1]);
+	    part.MakeIncreasing();
+	    if (!part.IsIncreasing() || !range.Includes(part))
+		continue;
+	    std::unique_ptr<ON_Curve> rail(surface.IsoCurve(dir, c));
+	    ON_NurbsCurve source, section;
+	    if (!rail || curve.GetNurbForm(source, 0.0, &model) != 1 ||
+		rail->GetNurbForm(section, 0.0, &part) != 1 ||
+		(ends[0] > ends[1] && !section.Reverse()) ||
+		!section.SetDomain(model.Min(), model.Max()) ||
+		!coincident_nurbs_interval(source, section, tolerance))
+		continue;
+	    for (int i = 0; i < 2; ++i) {
+		double *uv = event.m_b + 2 * i;
+		uv[dir] = ends[i];
+		uv[fixed] = c;
+		event.m_B[i] = surface.PointAt(uv[0], uv[1]);
+	    }
+	    return true;
+	}
+    }
+    return false;
+}
+
+
 int
 ON_Intersect(const ON_Curve *curveA,
 	     const ON_Surface *surfaceB,
@@ -2920,25 +2974,33 @@ ON_Intersect(const ON_Curve *curveA,
     // merge the overlap events that are continuous
     ON_X_EVENT pending;
     ON_3dPointArray ptarrayB;
+    const auto emit_overlap = [&]() {
+	const bool aligned = !surfaceB_udomain && !surfaceB_vdomain &&
+	    align_overlap_at_seam(pending, *curveA, *surfaceB, u_tol, v_tol, isect_tol);
+	x.Append(pending);
+	if (overlap2d) {
+	    if (aligned) {
+		// The sampled trace may contain both images of the seam.
+		ptarrayB.Empty();
+		ptarrayB.Append(ON_3dPoint(pending.m_b[0], pending.m_b[1], 0.0));
+	    }
+	    ptarrayB.Append(ON_3dPoint(pending.m_b[2], pending.m_b[3], 0.0));
+	    ON_PolylineCurve *polyline = new ON_PolylineCurve(ptarrayB);
+	    polyline->ChangeDimension(2);
+	    ovlp2d.push_back(curve_fitting(polyline));
+	    ptarrayB.Empty();
+	}
+    };
     overlap.QuickSort(compare_by_m_a0);
     if (overlap.Count()) {
 	pending = overlap[0];
 	ptarrayB.Append(ON_3dPoint(pending.m_b[0], pending.m_b[1], 0.0));
 	for (int i = 1; i < overlap.Count(); i++) {
 	    if (pending.m_a[1] < overlap[i].m_a[0] - t_tol) {
-		// pending[j] and overlap[i] are disjoint. pending[j] was
-		// already merged, and should be removed from the list.
-		// Because the elements in overlap[] are sorted by m_a[0],
-		// the remaining elements won't intersect pending[j].
-		x.Append(pending);
-		if (overlap2d) {
-		    ptarrayB.Append(ON_3dPoint(pending.m_b[2], pending.m_b[3], 0.0));
-		    ON_PolylineCurve *polyline = new ON_PolylineCurve(ptarrayB);
-		    polyline->ChangeDimension(2);
-		    ovlp2d.push_back(curve_fitting(polyline));
-		    ptarrayB.Empty();
+		// Sorted starts exclude any later extension of this overlap.
+		emit_overlap();
+		if (overlap2d)
 		    ptarrayB.Append(ON_3dPoint(overlap[i].m_b[0], overlap[i].m_b[1], 0.0));
-		}
 		pending = overlap[i];
 	    } else if (overlap[i].m_a[0] < pending.m_a[1] + t_tol) {
 		if (overlap2d) {
@@ -2967,13 +3029,7 @@ ON_Intersect(const ON_Curve *curveA,
 		}
 	    }
 	}
-	x.Append(pending);
-	if (overlap2d) {
-	    ptarrayB.Append(ON_3dPoint(pending.m_b[2], pending.m_b[3], 0.0));
-	    ON_PolylineCurve *polyline = new ON_PolylineCurve(ptarrayB);
-	    polyline->ChangeDimension(2);
-	    ovlp2d.push_back(curve_fitting(polyline));
-	}
+	emit_overlap();
     }
 
     // The intersection points shouldn't be inside the overlapped parts.
