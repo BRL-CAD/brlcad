@@ -5424,25 +5424,25 @@ refine_first_ssi_surface(const SSIRefinementCandidate &candidate,
 
 
 static bool
-subsurface_control_hull_projection(
-    const Subsurface *subsurface,
+surface_control_hull_projection(
+    const ON_Surface *surface,
     const ON_3dVector &direction,
     double &minimum_projection,
     double &maximum_projection)
 {
-    if (subsurface == NULL || subsurface->m_surf == NULL) {
+    if (!surface) {
 	return false;
     }
 
     ON_NurbsSurface nurbs_form;
-    const ON_NurbsSurface *nurbs = ON_NurbsSurface::Cast(subsurface->m_surf);
+    const ON_NurbsSurface *nurbs = ON_NurbsSurface::Cast(surface);
     if (nurbs == NULL) {
 	/* Directional refinement deliberately preserves analytic surface
 	 * classes such as ON_RevSurface.  Their boxes can remain much looser
 	 * than the exact rational control hull, especially while one parameter
 	 * direction is still unsplit.  Use an exact NURBS form for the separating
 	 * projection test without replacing the surface used by Newton solving. */
-	if (subsurface->m_surf->GetNurbForm(nurbs_form, 0.0) <= 0 ||
+	if (surface->GetNurbForm(nurbs_form, 0.0) <= 0 ||
 	    !nurbs_form.IsValid())
 	{
 	    return false;
@@ -5492,6 +5492,15 @@ subsurface_control_hull_projection(
     }
 
     return have_projection;
+}
+
+
+static bool
+subsurface_control_hull_projection(const Subsurface *subsurface,
+    const ON_3dVector &direction, double &minimum_projection, double &maximum_projection)
+{
+    return subsurface && surface_control_hull_projection(subsurface->m_surf,
+	direction, minimum_projection, maximum_projection);
 }
 
 
@@ -11565,8 +11574,19 @@ append_coaxial_cylinder_revolution_ssi_events_ordered(
     }
     if (roots.empty())
 	return false;
+    // A profile on the infinite cylinder can have rings beyond
+    // either cap of the actual surface. Every point of one ring has
+    // the same projection on the revolution axis. Discard it only
+    // when that plane misses the entire cylinder control hull.
+    double low, high;
+    if (!surface_control_hull_projection(cylinder_surface, meridian_axis, low, high))
+	return false;
     ON_ClassArray<ON_SSX_EVENT> generated_events;
     for (const ProfileRoot &root : roots) {
+	const ON_3dPoint p = revolution->m_curve->PointAt(root.parameter);
+	const double level = ON_DotProduct(meridian_axis, p - ON_3dPoint::Origin);
+	if (level < low - isect_tol || level > high + isect_tol)
+	    continue;
 	std::unique_ptr<ON_Curve> model_curve(
 	    revolution_surface->IsoCurve(revolution_rotation_direction,
 		root.parameter));
@@ -11646,7 +11666,6 @@ append_coaxial_cylinder_revolution_ssi_events_ordered(
 	}
 	split_fractions.push_back(1.0);
 
-	ON_ClassArray<ON_SSX_EVENT> root_events;
 	for (size_t split_index = 1;
 	     split_index < split_fractions.size(); ++split_index)
 	{
@@ -11747,40 +11766,19 @@ append_coaxial_cylinder_revolution_ssi_events_ordered(
 		return false;
 	    }
 
-	    ON_SSX_EVENT event;
 	    ON_Curve *curveA = cylinder_is_surfaceA ?
 		synchronized_cylinder.release() : revolution_segment.release();
 	    ON_Curve *curveB = cylinder_is_surfaceA ?
 		revolution_segment.release() : synchronized_cylinder.release();
-	    set_ssx_event_from_curves(event, model_segment.release(), curveA,
-		curveB, cylinder_is_surfaceA ? cylinder_surface :
-		revolution_surface, cylinder_is_surfaceA ?
-		revolution_surface : cylinder_surface);
-	    root_events.Append(event);
-	    event.m_curve3d = NULL;
-	    event.m_curveA = NULL;
-	    event.m_curveB = NULL;
-	}
-
-	for (int event_index = 0; event_index < root_events.Count();
-	     ++event_index)
-	{
-	    generated_events.Append(root_events[event_index]);
-	    root_events[event_index].m_curve3d = NULL;
-	    root_events[event_index].m_curveA = NULL;
-	    root_events[event_index].m_curveB = NULL;
+	    if (set_ssx_event_from_curves(generated_events.AppendNew(),
+		    model_segment.release(), curveA, curveB,
+		    cylinder_is_surfaceA ? cylinder_surface : revolution_surface,
+		    cylinder_is_surfaceA ? revolution_surface : cylinder_surface))
+		return false;
 	}
     }
-
-    for (int event_index = 0; event_index < generated_events.Count();
-	 ++event_index)
-    {
-	events.Append(generated_events[event_index]);
-	generated_events[event_index].m_curve3d = NULL;
-	generated_events[event_index].m_curveA = NULL;
-	generated_events[event_index].m_curveB = NULL;
-    }
-    return generated_events.Count() > 0;
+    // All profile roots may be outside the bounded cylinder.
+    return !generated_events.Count() || append_section_events(events, generated_events);
 }
 
 
