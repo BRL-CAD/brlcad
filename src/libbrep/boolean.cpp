@@ -105,7 +105,7 @@ static thread_local double boolean_classification_tolerance = INTERSECTION_TOL;
 static thread_local double boolean_ssi_tolerance = INTERSECTION_TOL;
 // Refining a surface intersection should not by itself preserve every
 // small overlap fragment in the arrangement. Resolve short arcs only
-// when the original collapse lost a boundary.
+// when a collapse lost a boundary or a support plane bounds a thin cut.
 static thread_local double boolean_arc_tolerance = INTERSECTION_TOL;
 static thread_local double boolean_repair_limit = BOOLEAN_MODEL_REPAIR_LIMIT;
 static thread_local bool boolean_rim_contact = false;
@@ -4972,7 +4972,7 @@ repair_open_ssi_model_subcurve_from_parameter_pair(
 
     bool pair_reversed = false;
     if (!brep_curves_coincident(*first_lifted, *second_lifted,
-	    INTERSECTION_TOL, &pair_reversed))
+	    boolean_arc_tolerance, &pair_reversed))
     {
 	return false;
     }
@@ -6003,6 +6003,33 @@ line_misses_planar_patch(const ON_Curve *curve, const ON_Surface *surface)
 }
 
 
+// A fitted polygon can miss a curved rim between its vertices. When
+// the other surface confirms the model curve, map that curve to the
+// plane before clipping so subsequent cuts see the same boundary.
+static void
+restore_planar_section(const ON_Surface *surface, ON_Curve *&trace,
+    const ON_Surface *peer, const ON_Curve &peer_trace, const ON_Curve &model)
+{
+    ON_Plane plane;
+    AffinePlanarSurface mapping;
+    if (trace->Degree() != 1 || !trace->IsClosed() ||
+	!surface->IsPlanar(&plane) || !affine_planar_surface_mapping(surface, mapping))
+	return;
+
+    int orientation = -1;
+    if (!parameter_curve_lifts_to_model_curve(peer, &peer_trace, &model,
+	    boolean_ssi_tolerance, &orientation) || orientation != 0)
+	return;
+    std::unique_ptr<ON_Curve> projected(affine_planar_parameter_curve(
+	model, plane, mapping, boolean_ssi_tolerance));
+    if (!projected || !parameter_curve_lifts_to_model_curve(surface,
+	    projected.get(), &model, boolean_ssi_tolerance))
+	return;
+    delete trace;
+    trace = projected.release();
+}
+
+
 static void
 get_subcurves_inside_faces(
     ON_ClassArray<SharedSSICurve> &cuts,
@@ -6051,6 +6078,13 @@ get_subcurves_inside_faces(
 		    other.m_parameter_curve[1], brep2->m_F[face_i2].SurfaceOf())))
 		return;
 	}
+    }
+
+    if (event->m_curve3d->IsClosed() && event->m_curve3d->Degree() > 1) {
+	const ON_Surface *a = brep1->m_F[face_i1].SurfaceOf();
+	const ON_Surface *b = brep2->m_F[face_i2].SurfaceOf();
+	restore_planar_section(a, event->m_curveA, b, *event->m_curveB, *event->m_curve3d);
+	restore_planar_section(b, event->m_curveB, a, *event->m_curveA, *event->m_curve3d);
     }
 
     double completed_ssi_perturbation = 0.0;
@@ -18916,7 +18950,7 @@ public:
 		pushup_boolean_curve(surface, curve));
 	    bool model_reversed = false;
 	    const bool model_match = lifted_curve && brep_curves_coincident(
-		*lifted_curve, *shared_curve.m_curve, INTERSECTION_TOL,
+		*lifted_curve, *shared_curve.m_curve, boolean_arc_tolerance,
 		&model_reversed);
 	    if (!parameter_match && !model_match) {
 		continue;
@@ -19728,7 +19762,7 @@ boolean_is_paired_seam(const ON_Surface &surface,
 static bool
 collapse_boolean_output_tolerance_edges(
     ON_SimpleArray<ON_Curve *> &loop,
-    const ON_Surface *surface)
+    const ON_Surface *surface, double edge_tolerance)
 {
     if (surface == NULL) {
 	return false;
@@ -19742,8 +19776,9 @@ collapse_boolean_output_tolerance_edges(
 	return boolean_output_loop_is_valid(loop, surface);
     }
 
-    // Match the degeneracy threshold in CurveSegment.  A connector
-    // wider than this can bound an actual face on both operands.
+    // A short connector may be left over from curve fitting. In a
+    // thin overlap the same length can bound an actual face, so use
+    // the resolution established for this pair of solids.
     bool changed = true;
     while (changed && loop.Count() >= 3) {
 	changed = false;
@@ -19785,7 +19820,7 @@ collapse_boolean_output_tolerance_edges(
 		    parameter_point.y);
 		within_tolerance = parameter_point.IsValid() &&
 		    model_point.IsValid() && model_point.DistanceTo(model_start) <
-		    INTERSECTION_TOL;
+		    edge_tolerance;
 	    }
 	    if (!within_tolerance || boolean_is_paired_seam(*surface, loop, curve_index)) {
 		continue;
@@ -19940,7 +19975,8 @@ add_elements(
 	ON_BrepLoop::TYPE loop_type,
 	BooleanSharedTopology &shared_topology,
 	int source_face_index,
-	const ON_BrepFace &source_face)
+	const ON_BrepFace &source_face,
+	double edge_tolerance = INTERSECTION_TOL)
 {
     const ON_Surface *srf = face.SurfaceOf();
     if (brep == NULL || srf == NULL) {
@@ -19972,7 +20008,7 @@ add_elements(
 	    output_model_tolerance);
     }
 
-    if (!collapse_boolean_output_tolerance_edges(loop, srf)) {
+    if (!collapse_boolean_output_tolerance_edges(loop, srf, edge_tolerance)) {
 	return false;
     }
 
@@ -20064,7 +20100,8 @@ add_elements(
 	}
 
 	const bool added = copied && add_elements(brep, face, expanded_loop,
-	    loop_type, shared_topology, source_face_index, source_face);
+	    loop_type, shared_topology, source_face_index, source_face,
+	    edge_tolerance);
 	for (int k = 0; k < expanded_loop.Count(); ++k) {
 	    if (expanded_loop[k] != NULL) {
 		delete expanded_loop[k];
@@ -37482,6 +37519,10 @@ boolean_thin_wall(const ON_Brep &body, const ON_Brep &cutter, double roundoff)
 }
 
 
+static bool
+boolean_thin_overlap(const ON_Brep &first, const ON_Brep &second, double resolution);
+
+
 static int
 evaluate_boolean(ON_Brep *evaluated_brep, const ON_Brep *brep1,
     const ON_Brep *brep2, op_type operation,
@@ -37670,6 +37711,20 @@ evaluate_boolean(ON_Brep *evaluated_brep, const ON_Brep *brep1,
 	}
     }
 
+    // A narrow cut can disappear altogether and still leave a closed
+    // solid. Resolve it before clipping, and keep the same resolution
+    // for matching and collapsing edges during assembly.
+    double edge_tolerance = INTERSECTION_TOL;
+    if ((operation == BOOLEAN_DIFF || operation == BOOLEAN_INTERSECT) &&
+	boolean_ssi_tolerance >= INTERSECTION_TOL &&
+	boolean_thin_overlap(*brep1, *brep2, BOOLEAN_REFINED_TRIM_TOL))
+    {
+	edge_tolerance = BOOLEAN_REFINED_TRIM_TOL;
+	boolean_ssi_tolerance = BOOLEAN_REFINED_TRIM_TOL;
+	boolean_classification_tolerance = BOOLEAN_REFINED_TRIM_TOL;
+	boolean_arc_tolerance = BOOLEAN_REFINED_TRIM_TOL;
+    }
+
     // Keep ownership through assembly.  With return value elision a cleanup
     // guard in get_evaluated_faces could empty the caller's face array.
     struct TrimmedFaceOwner {
@@ -37729,7 +37784,8 @@ evaluate_boolean(ON_Brep *evaluated_brep, const ON_Brep *brep1,
 		new_face.m_face_user.i = i + FACE_SOURCE_TAG_OFFSET;
 
 		if (!add_elements(evaluated_brep, new_face, t_face->m_outerloop,
-			ON_BrepLoop::outer, shared_topology, i, *t_face->m_face)) {
+			ON_BrepLoop::outer, shared_topology, i, *t_face->m_face,
+			edge_tolerance)) {
 		    assembled = false;
 		    break;
 		}
@@ -37747,7 +37803,7 @@ evaluate_boolean(ON_Brep *evaluated_brep, const ON_Brep *brep1,
 		    }
 		    if (!add_elements(evaluated_brep, new_face,
 			    t_face->m_innerloop[k], ON_BrepLoop::inner,
-			    shared_topology, i, *t_face->m_face)) {
+			    shared_topology, i, *t_face->m_face, edge_tolerance)) {
 			assembled = false;
 		    }
 		}
@@ -38032,10 +38088,10 @@ evaluate_boolean(ON_Brep *evaluated_brep, const ON_Brep *brep1,
 
 
 // A single support plane can bound the thickness of the intersection.
-// Test the entire control hull on each side.  A coincident face by itself
-// does not justify recomputing the union.
+// Require a crossing beyond the working resolution. A coincident
+// face alone does not establish a thin overlap.
 static bool
-boolean_thin_overlap(const ON_Brep &first, const ON_Brep &second)
+boolean_thin_overlap(const ON_Brep &first, const ON_Brep &second, double resolution)
 {
     ON_BoundingBox bounds(first.BoundingBox());
     bounds.Union(second.BoundingBox());
@@ -38043,6 +38099,7 @@ boolean_thin_overlap(const ON_Brep &first, const ON_Brep &second)
     if (!(roundoff > 0.0) || roundoff >= BN_TOL_DIST)
 	return false;
 
+    const double clearance = std::max(resolution, roundoff);
     const auto crosses_cap = [&](const ON_Brep &solid, const ON_Brep &other) {
 	for (int i = 0; i < solid.m_F.Count(); ++i) {
 	    const ON_BrepFace &face = solid.m_F[i];
@@ -38052,8 +38109,8 @@ boolean_thin_overlap(const ON_Brep &first, const ON_Brep &second)
 		continue;
 	    const ON_3dVector outward = face.m_bRev ? -plane.zaxis : plane.zaxis;
 	    if (boolean_hulls_in_halfspace(other, plane.origin, -outward, BN_TOL_DIST) &&
-		!boolean_hulls_in_halfspace(other, plane.origin, -outward, roundoff) &&
-		boolean_hulls_in_halfspace(solid, plane.origin, outward, roundoff))
+		!boolean_hulls_in_halfspace(other, plane.origin, -outward, clearance) &&
+		boolean_hulls_in_halfspace(solid, plane.origin, outward, clearance))
 		return true;
 	}
 	return false;
@@ -38407,7 +38464,7 @@ ON_Boolean(ON_Brep *evaluated_brep, const ON_Brep *brep1,
 	    (failure->reason == BREP_BOOLEAN_FAILURE_REASON_UNMATCHED_EDGE ||
 	     failure->reason == BREP_BOOLEAN_FAILURE_REASON_OPEN_SSI_MISSING_MATE))
 	{
-	    const bool thin = boolean_thin_overlap(*brep1, *brep2);
+	    const bool thin = boolean_thin_overlap(*brep1, *brep2, 0.0);
 	    if (thin || boolean_union_needs_refinement(*brep1, *brep2, *failure)) {
 		// Keep section and side tests at the same finer scale for
 		// corners.  Only a proven thin overlap needs the additional

@@ -135,6 +135,7 @@ struct Options {
     std::string result_file;
     size_t rays = DEFAULT_SEMANTIC_RAYS;
     double ray_tolerance = 0.0;
+    double max_trim_gap = 0.0;
     size_t max_rays = 0;
     size_t max_components = 0;
     int timeout_ms = DEFAULT_COMPONENT_TIMEOUT_MS;
@@ -143,7 +144,6 @@ struct Options {
     bool manifold_shadow = false;
     bool require_semantic_pass = false;
     bool require_material_match = false;
-    bool require_trim_closure = false;
     RequiredInterval interval;
     size_t required_faces = 0;
     std::string required_failure_stage;
@@ -256,6 +256,7 @@ usage(const char *program)
 	"                             x,y,z,dx,dy,dz,entry_mm,exit_mm\n"
 	"  --require-trim-closure     require trim and edge endpoints to agree\n"
 	"                             within BN_TOL_DIST in model space\n"
+	"  --max-trim-gap mm          bound the trim and edge endpoint distance\n"
 	"  --require-fidelity value   require exact or approximate conversion\n"
 	"  --require-faces count      require this many output faces\n"
 	"  --require-failure-stage s require the detailed Boolean failure stage\n"
@@ -328,7 +329,7 @@ parse_options(int argc, char **argv, Options &options)
 	} else if (argument == "--rays") {
 	    if (i + 1 >= argc || !parse_size(argv[++i], options.rays))
 		return false;
-	} else if (argument == "--ray-tolerance") {
+	} else if (argument == "--ray-tolerance" || argument == "--max-trim-gap") {
 	    if (++i >= argc)
 		return false;
 	    char *end = NULL;
@@ -337,7 +338,10 @@ parse_options(int argc, char **argv, Options &options)
 	    if (errno || !end || *end || !(distance > 0.0) ||
 		!std::isnormal(distance * distance))
 		return false;
-	    options.ray_tolerance = distance;
+	    if (argument == "--ray-tolerance")
+		options.ray_tolerance = distance;
+	    else
+		options.max_trim_gap = distance;
 	} else if (argument == "--max-rays") {
 	    if (i + 1 >= argc || !parse_size(argv[++i], options.max_rays))
 		return false;
@@ -366,7 +370,8 @@ parse_options(int argc, char **argv, Options &options)
 		return false;
 	    options.require_semantic_pass = true;
 	} else if (argument == "--require-trim-closure") {
-	    options.require_trim_closure = true;
+	    if (!(options.max_trim_gap > 0.0))
+		options.max_trim_gap = BN_TOL_DIST;
 	} else if (argument == "--require-faces") {
 	    if (i + 1 >= argc || !parse_size(argv[++i], options.required_faces))
 		return false;
@@ -1257,11 +1262,12 @@ evaluate_component(const Options &options)
     // can then measure both errors on the same conversion.
     if (result.solid)
 	result.trim_endpoint_gap = boolean_maximum_trim_gap(*converted);
-    if (!result.solid || (options.require_trim_closure && result.trim_endpoint_gap > BN_TOL_DIST)) {
+    if (!result.solid || (options.max_trim_gap > 0.0 &&
+	    !(result.trim_endpoint_gap <= options.max_trim_gap))) {
 	result.outcome = result.solid ? "trim_gap" : "invalid_brep";
 	if (result.solid)
 	    result.detail = "Maximum trim endpoint gap in mm = " +
-		std::to_string(result.trim_endpoint_gap);
+		metric(result.trim_endpoint_gap);
 	result.semantic_status = "not_run";
 	delete_conversion(converted, owner);
 	result.total_ms = static_cast<double>(bu_gettime() - total_start) / 1000.0;
@@ -1493,7 +1499,7 @@ run_child(const Options &options)
      * accepted result: both ray paths may legitimately cull tolerance-scale
      * partitions, and the valid B-Rep may preserve the literal CSG volume. */
     if (result.outcome == "invalid_source_arb" ||
-	(options.require_trim_closure && (!result.solid || result.outcome == "trim_gap")) ||
+	(options.max_trim_gap > 0.0 && (!result.solid || result.outcome == "trim_gap")) ||
 	(options.require_semantic_pass && !accepted_semantics(result)) ||
 	(options.require_material_match && (!result.comparison.source_hit_rays ||
 	    result.comparison.material_partition_mismatch_rays)) ||
@@ -1669,8 +1675,11 @@ run_parent(const Options &options)
 		child_arguments.push_back("--require-interval");
 		child_arguments.push_back(options.interval.specification.c_str());
 	    }
-	    if (options.require_trim_closure)
-		child_arguments.push_back("--require-trim-closure");
+	    const std::string max_trim_gap = metric(options.max_trim_gap);
+	    if (options.max_trim_gap > 0.0) {
+		child_arguments.push_back("--max-trim-gap");
+		child_arguments.push_back(max_trim_gap.c_str());
+	    }
 	    if (options.required_faces) {
 		child_arguments.push_back("--require-faces");
 		child_arguments.push_back(required_faces.c_str());
