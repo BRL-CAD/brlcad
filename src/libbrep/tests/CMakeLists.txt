@@ -254,6 +254,16 @@ foreach(part cavity cross cut tool common)
 endforeach()
 unset(shell_faces)
 
+# The remote sphere keeps the mixed tree on the surface intersection
+# path.  Clipping at the narrow rim discards a tiny prefix of a line.
+# Requiring a valid prefix used to force a perturbed 11-face result.
+add_brep_boolean_fixture(brep_boolean_short_remainder)
+add_brep_boolean_success_case(
+  brep_boolean_short_remainder brep_boolean_short_remainder tray.r
+  --require-faces 15 --require-trim-closure --require-material-match
+  --ray-tolerance 0.000005
+)
+
 # The two orientations of the same nearly tangent wall must expose
 # the same hemisphere. A narrow or sufficiently oblique wall still cuts it.
 add_brep_boolean_fixture(brep_boolean_finite_cap)
@@ -2127,6 +2137,7 @@ cmakefiles(
   brep_boolean_pipe_notch.asc
   brep_boolean_plate_pockets.asc
   brep_boolean_isolated_shells.asc
+  brep_boolean_short_remainder.asc
   brep_boolean_finite_cap.asc
   brep_boolean_nested_cuts.asc
   brep_boolean_blind_seam.asc
