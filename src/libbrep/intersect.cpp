@@ -7698,6 +7698,31 @@ arc_section_parameters(const ON_ArcCurve &profile, const ON_Plane &plane,
 }
 
 
+// Extend the support plane across the profile. Trimming the swept
+// circles against the faces comes after isolating the profile roots.
+static bool
+section_plane_roots(const ON_Curve *profile, const ON_Plane &plane,
+    const ON_Interval &range, double scale, double tolerance,
+    std::vector<double> &parameters)
+{
+    ON_PlaneSurface support(plane);
+    const ON_Interval extent(-2.0 * scale, 2.0 * scale);
+    if (!support.SetExtents(0, extent) || !support.SetExtents(1, extent))
+	return false;
+    ON_SimpleArray<ON_X_EVENT> events;
+    if (ON_Intersect(profile, &support, events, tolerance, 2.0 * tolerance,
+	    &range, NULL, NULL) < 0)
+	return false;
+
+    for (int i = 0; i < events.Count(); ++i) {
+	if (events[i].m_type != ON_X_EVENT::csx_point)
+	    return false;
+	parameters.push_back(events[i].m_a[0]);
+    }
+    return true;
+}
+
+
 /* A non-linear revolution profile can cross a plane normal to the revolution
  * axis more than once.  Each profile/plane point intersection sweeps out one
  * rotation isocurve, possibly shortened by an earlier cut.  This
@@ -7798,45 +7823,10 @@ append_general_planar_revolution_ssi_events_ordered(
     const ON_ArcCurve *arc = ON_ArcCurve::Cast(profile);
     const bool circular = arc && arc_section_parameters(*arc, plane,
 	revolution_domains[profile_direction], roots);
-    if (!circular) {
-	if (!closed)
-	    return false;
-
-	/* Use a broad temporary plane so profile roots are not lost merely
-	 * because the finite planar face occupies a different part of the same
-	 * support plane.  Face trimming later clips the complete SSI circles. */
-	ON_PlaneSurface section_plane_surface(plane);
-	const double section_plane_extent = 2.0 * coordinate_scale;
-	if (!section_plane_surface.SetExtents(0, ON_Interval(
-		-section_plane_extent, section_plane_extent)) ||
-	    !section_plane_surface.SetExtents(1, ON_Interval(
-		-section_plane_extent, section_plane_extent)))
-	{
-	    return false;
-	}
-
-	ON_SimpleArray<ON_X_EVENT> section_events;
-	const int section_count = ON_Intersect(profile, &section_plane_surface,
-	    section_events, isect_tol, 2.0 * isect_tol,
-	    &revolution_domains[profile_direction], NULL, NULL);
-	if (section_count <= 0) {
-	    bu_log("transverse-plane revolution SSI found %d profile roots\n",
-		section_count);
-	    return false;
-	}
-
-	for (int event_index = 0; event_index < section_events.Count();
-	     ++event_index)
-	{
-	    const ON_X_EVENT &event = section_events[event_index];
-	    if (event.m_type != ON_X_EVENT::csx_point) {
-		bu_log("transverse-plane revolution SSI rejected root type %d\n",
-		    (int)event.m_type);
-		return false;
-	    }
-	    roots.push_back(event.m_a[0]);
-	}
-    }
+    if (!circular && (!closed || !section_plane_roots(profile, plane,
+	    revolution_domains[profile_direction], coordinate_scale, isect_tol, roots) ||
+	    roots.empty()))
+	return false;
 
     // Two distinct roots are crossings even when their normals
     // are within the generic angular tolerance for tangency.
@@ -11955,49 +11945,29 @@ append_coaxial_cylinder_revolution_ssi_events_ordered(
 	double parameter;
 	double radius;
 	double axis_parameter;
+	bool transverse;
     };
     std::vector<ProfileRoot> roots;
-    const double plane_extent = 2.0 * coordinate_scale;
+    const ON_ArcCurve *arc = ON_ArcCurve::Cast(revolution->m_curve);
+    const ON_Interval &range = revolution_domains[revolution_profile_direction];
     for (int side = -1; side <= 1; side += 2) {
 	const ON_3dPoint plane_origin = revolution->m_axis.from +
 	    (side * cylinder_radius) * radial_direction;
 	const ON_Plane radial_plane(plane_origin, radial_direction);
 	if (!radial_plane.IsValid())
 	    return false;
-	ON_PlaneSurface radial_plane_surface(radial_plane);
-	if (!radial_plane_surface.SetExtents(0,
-		ON_Interval(-plane_extent, plane_extent)) ||
-	    !radial_plane_surface.SetExtents(1,
-		ON_Interval(-plane_extent, plane_extent)))
-	{
+	// Near the outer equator the radial plane can cut a circular
+	// profile twice within the tolerance band of a single tangency.
+	std::vector<double> parameters;
+	const bool circular = arc && arc_section_parameters(*arc, radial_plane, range, parameters);
+	if (!circular && !section_plane_roots(revolution->m_curve, radial_plane,
+		range, coordinate_scale, isect_tol, parameters))
 	    return false;
-	}
 
-	ON_SimpleArray<ON_X_EVENT> profile_events;
-	const int event_count = ON_Intersect(revolution->m_curve,
-	    &radial_plane_surface, profile_events, isect_tol,
-	    2.0 * isect_tol,
-	    &revolution_domains[revolution_profile_direction], NULL, NULL);
-	if (event_count < 0)
-	    return false;
-	for (int event_index = 0; event_index < profile_events.Count();
-	     ++event_index)
-	{
-	    const ON_X_EVENT &profile_event = profile_events[event_index];
-	    if (profile_event.m_type != ON_X_EVENT::csx_point)
-		return false;
-	    double parameter = profile_event.m_a[0];
-	    if (!parameter_in_domain(parameter,
-		    revolution_domains[revolution_profile_direction],
-		    revolution_parameter_tolerance))
-	    {
+	for (double parameter : parameters) {
+	    if (!parameter_in_domain(parameter, range, revolution_parameter_tolerance))
 		continue;
-	    }
-	    parameter = std::max(
-		revolution_domains[revolution_profile_direction].Min(),
-		std::min(
-		    revolution_domains[revolution_profile_direction].Max(),
-		    parameter));
+	    parameter = std::clamp(parameter, range.Min(), range.Max());
 	    const ON_3dPoint point = revolution->m_curve->PointAt(parameter);
 	    if (!point.IsValid())
 		return false;
@@ -12024,7 +11994,8 @@ append_coaxial_cylinder_revolution_ssi_events_ordered(
 		}
 	    }
 	    if (!duplicate)
-		roots.push_back({parameter, radius, axis_parameter});
+		roots.push_back({parameter, radius, axis_parameter,
+		    circular && parameters.size() == 2});
 	}
     }
     if (roots.empty())
@@ -12228,7 +12199,8 @@ append_coaxial_cylinder_revolution_ssi_events_ordered(
 	    if (set_ssx_event_from_curves(generated_events.AppendNew(),
 		    model_segment.release(), curveA, curveB,
 		    cylinder_is_surfaceA ? cylinder_surface : revolution_surface,
-		    cylinder_is_surfaceA ? revolution_surface : cylinder_surface))
+		    cylinder_is_surfaceA ? revolution_surface : cylinder_surface,
+		    root.transverse))
 		return false;
 	}
     }

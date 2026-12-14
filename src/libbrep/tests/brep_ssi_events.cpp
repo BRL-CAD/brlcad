@@ -1648,6 +1648,38 @@ check_finite_cylinder_torus()
 }
 
 
+// A radial plane just inside the outer equator cuts two circles.
+// Their axial separation is much larger than the radial clearance.
+static int
+check_shallow_cylinder_torus()
+{
+    const double major = 10.0, minor = 2.0;
+    const double depth = 0.25 * SSI_INTERSECTION_TOLERANCE;
+    const double height = std::sqrt(depth * (2.0 * minor - depth));
+    const ON_Plane frame(ON_3dPoint::Origin, ON_3dVector::ZAxis);
+    std::unique_ptr<ON_RevSurface> torus(ON_Torus(frame, major, minor).RevSurfaceForm());
+    ON_Cylinder wall(ON_Circle(frame, major + minor - depth), 2.0 * minor);
+    wall.height[0] = -minor;
+    wall.height[1] = minor;
+    ON_NurbsSurface cylinder;
+    if (!torus || !wall.GetNurbForm(cylinder))
+	return 1;
+
+    const ON_Surface *surfaces[] = {torus.get(), &cylinder};
+    for (int i = 0; i < 2; ++i) {
+	ON_ClassArray<ON_SSX_EVENT> events;
+	if (!transverse_sections(surfaces[i], surfaces[1 - i], 2, true, events))
+	    return 1;
+	const double a = events[0].m_curve3d->PointAtStart().z;
+	const double b = events[1].m_curve3d->PointAtStart().z;
+	if (std::fabs(std::min(a, b) + height) > SSI_FITTING_TOLERANCE ||
+	    std::fabs(std::max(a, b) - height) > SSI_FITTING_TOLERANCE)
+	    return 1;
+    }
+    return 0;
+}
+
+
 // A plane through the top of the tube touches a single circle.
 // Moving it inward by less than the modeling tolerance produces two
 // distinct circles, even on a patch left by an earlier Boolean.
@@ -2323,6 +2355,7 @@ main(int, char *argv[])
 	check_planar_revolution_events() +
 	check_planar_elliptical_revolution_events() +
 	check_nested_tori() + check_torus_sections() + check_finite_cylinder_torus() +
+	check_shallow_cylinder_torus() +
 	check_torus_latitudes(false) + check_torus_latitudes(true) +
 	check_coaxial_tori(false) + check_coaxial_tori(true) +
 	check_offset_torus() + check_centered_sphere_torus() +

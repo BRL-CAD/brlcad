@@ -226,6 +226,16 @@ add_brep_boolean_success_fixture(
   --require-material-match --ray-tolerance 0.000005
 )
 
+# The cylinder's seam differs from the torus seam. Both orders
+# must retain the narrow cylindrical wall between the two sections.
+add_brep_boolean_fixture(brep_boolean_shallow_tire)
+foreach(order forward reverse)
+  add_brep_boolean_success_case(
+    brep_boolean_shallow_tire_${order} brep_boolean_shallow_tire ${order}.r
+    --require-faces 6 --require-trim-closure --require-material-match --ray-tolerance 0.000005
+  )
+endforeach()
+
 # The disk extends just beyond the center plane of the torus.
 # Treating the thin strip inside the fillet as coincident leaves
 # an annular face with no matching edge.
@@ -1718,6 +1728,7 @@ cmakefiles(
   brep_boolean_crossing_caps.asc
   brep_boolean_hole_cycle.asc
   brep_boolean_shallow_fillet.asc
+  brep_boolean_shallow_tire.asc
   brep_boolean_tangent_bore.asc
   brep_boolean_torus_rim.asc
   brep_boolean_clipped_section.asc
