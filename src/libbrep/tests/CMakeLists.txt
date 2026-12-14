@@ -400,9 +400,13 @@ add_brep_boolean_fixture(brep_boolean_meridian_cap)
 # equator and puts the spheroid first.
 # At the smaller end a tapered wall only meets the meridian. The
 # larger cap also crosses the wall on a closed curve inside the rim.
-foreach(part join reverse inside crossed clipped angled opposite crown wide growing shrinking tapered)
+# The slanted plane connects the outer and inner rims of the curved
+# face twice. Both sides of the cut must survive the partition.
+foreach(part join reverse inside crossed clipped angled opposite crown wide growing shrinking tapered annular)
   if(part STREQUAL "inside")
     set(meridian_faces 2)
+  elseif(part STREQUAL "annular")
+    set(meridian_faces 6)
   elseif(part STREQUAL "shrinking" OR part STREQUAL "tapered")
     set(meridian_faces 5)
   elseif(part STREQUAL "join" OR part STREQUAL "reverse")
