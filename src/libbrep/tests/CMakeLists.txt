@@ -684,6 +684,17 @@ foreach(component IN ITEMS r.rot147 r.rot447 r.rot247 r.rot347)
   )
 endforeach()
 
+# Nearly coincident corners on the two end planes used to give an
+# approximate seven-face intersection or eleven faces in reverse order.
+add_brep_boolean_fixture(brep_boolean_oblique_prism)
+foreach(order IN ITEMS forward reverse)
+  add_brep_boolean_success_case(
+    brep_boolean_oblique_prism_${order} brep_boolean_oblique_prism ${order}.r
+    --require-faces 10 --max-trim-gap 0.00000001 --require-material-match
+    --ray-tolerance 0.000005
+  )
+endforeach()
+
 # Both unions previously produced valid but displaced solids on retry.
 # The first overlap tapers to zero and the second consumes a whole face.
 add_brep_boolean_fixture(brep_boolean_havoc_thin_union)
@@ -2315,6 +2326,7 @@ cmakefiles(
   brep_boolean_havoc_crescent.asc
   brep_boolean_havoc_taper_cut.asc
   brep_boolean_havoc_thin_union.asc
+  brep_boolean_oblique_prism.asc
   brep_boolean_m35_open_profile.asc
   brep_boolean_m35_partial_cap.asc
   brep_boolean_annular_slot.asc

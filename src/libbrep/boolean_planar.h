@@ -40,7 +40,12 @@ private:
 };
 
 
-// On failure discard the candidate and continue with surface intersections.
+// Both constructors can leave a partial candidate on failure. Convex
+// clipping handles positive-volume intersections and thin overlaps in
+// unions. The planar subdivision also handles nonconvex operands.
+bool brep_boolean_convex(ON_Brep &out, const ON_Brep &a, const ON_Brep &b,
+    op_type operation, double tol);
+
 bool brep_boolean_planar(ON_Brep &out, const ON_Brep &a, const ON_Brep &b,
     op_type operation, const ON_3dPoint &origin, double tol);
 

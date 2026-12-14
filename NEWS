@@ -13,6 +13,7 @@ changes made.  See document footer for additional details.
 --- 202X-XX-XX  Release 7.48.0                                     ---
 ----------------------------------------------------------------------
 
+* preserved narrow faces in convex B-Rep intersections - Cliff Yapp
 * preserved sharp tips on planar B-Rep faces in STEP - Cliff Yapp
 * fixed B-Rep unions with split seams and narrow gaps - Cliff Yapp
 * reduced B-Rep intersection work for diagonal lines - Cliff Yapp

@@ -25,7 +25,7 @@
  * the corresponding source face gives the boundary of the union.  Work
  * in model space with shared vertices: two ends of a real edge may be
  * indistinguishable at the usual surface intersection tolerance. */
-namespace convex_union {
+namespace convex_boolean {
 
 using Vertices = std::vector<ON_3dPoint>;
 using Loop = std::vector<int>;
@@ -250,12 +250,14 @@ remaining_loop(Loop &loop, const Face &face, const Vertices &points,
 
 static bool
 assemble(ON_Brep &out, const std::vector<Face> &faces, const Vertices &points,
-    const std::set<int> &common, double tol)
+    const std::set<int> &common, op_type operation, double tol)
 {
     PlanarBooleanBuilder builder(out, points);
     for (const Face &f : faces) {
 	Loop loop;
-	if (!remaining_loop(loop, f, points, common, tol))
+	if (operation == BOOLEAN_INTERSECT)
+	    loop = f.cut;
+	else if (!remaining_loop(loop, f, points, common, tol))
 	    return false;
 	if (loop.empty())
 	    continue;
@@ -268,16 +270,16 @@ assemble(ON_Brep &out, const std::vector<Face> &faces, const Vertices &points,
     return out.m_F.Count() > 0 && out.IsSolid();
 }
 
-} // namespace convex_union
+} // namespace convex_boolean
 
 
 bool
 brep_boolean_convex_planes(const ON_Brep &solid,
     std::vector<ON_Plane> &planes, double tol)
 {
-    std::vector<convex_union::Face> faces;
-    convex_union::Vertices points;
-    if (!convex_union::read_faces(faces, points, solid, tol))
+    std::vector<convex_boolean::Face> faces;
+    convex_boolean::Vertices points;
+    if (!convex_boolean::read_faces(faces, points, solid, tol))
 	return false;
     for (const auto &face : faces)
 	planes.emplace_back(face.map.m_southwest, face.normal);
@@ -286,10 +288,13 @@ brep_boolean_convex_planes(const ON_Brep &solid,
 
 
 bool
-brep_boolean_thin_convex_union(ON_Brep &out, const ON_Brep &a, const ON_Brep &b,
-    double tol)
+brep_boolean_convex(ON_Brep &out, const ON_Brep &a, const ON_Brep &b,
+    op_type operation, double tol)
 {
-    using namespace convex_union;
+    using namespace convex_boolean;
+    if (operation != BOOLEAN_INTERSECT && operation != BOOLEAN_UNION)
+	return false;
+
     Vertices points;
     std::vector<Face> faces;
     if (!(tol > 0.0) || !read_faces(faces, points, a, tol) ||
@@ -309,8 +314,8 @@ brep_boolean_thin_convex_union(ON_Brep &out, const ON_Brep &a, const ON_Brep &b,
     if (common.size() < 4)
 	return false;
 
-    // The volume must lie inside every supporting plane and fit in
-    // a modeling-tolerance slab along at least one of its facets.
+    // An intersection uses the common shell directly. Only a union
+    // needs the thin-overlap test before subtracting it from each face.
     bool thin = false;
     for (const Face &f : faces) {
 	double depth = 0.0;
@@ -325,7 +330,8 @@ brep_boolean_thin_convex_union(ON_Brep &out, const ON_Brep &a, const ON_Brep &b,
 	if (!f.cut.empty() && depth <= BN_TOL_DIST)
 	    thin = true;
     }
-    return thin && assemble(out, faces, points, common, tol);
+    return (operation == BOOLEAN_INTERSECT || thin) &&
+	assemble(out, faces, points, common, operation, tol);
 }
 
 
