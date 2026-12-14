@@ -10723,11 +10723,17 @@ is_point_on_loop_on_surface(
 	intersection_tolerance, INTERSECTION_TOL);
     const auto point_on_curves = [&](const ON_SimpleArray<ON_Curve *> &curves) {
 	for (int curve_index = 0; curve_index < curves.Count(); ++curve_index) {
-	if (curves[curve_index] == NULL) {
-	    continue;
-	}
+	    const ON_Curve *curve = curves[curve_index];
+	    if (!curve)
+		continue;
+	    // Both the intersection and the fallback projection must be
+	    // within this UV tolerance before testing the lifted point.
+	    const ON_BoundingBox bounds = curve->BoundingBox();
+	    if (bounds.IsValid() && bounds.MinimumDistanceTo(point3d) >
+		    candidate_parameter_tolerance + boolean_coordinate_roundoff_tolerance(bounds))
+		continue;
 	    ON_ClassArray<ON_PX_EVENT> events;
-	    if (ON_Intersect(point3d, *curves[curve_index], events,
+	    if (ON_Intersect(point3d, *curve, events,
 		    candidate_parameter_tolerance))
 	    {
 		for (int event_index = 0; event_index < events.Count();
@@ -10750,10 +10756,10 @@ is_point_on_loop_on_surface(
 	     * recovery path, after the substantially cheaper ordinary query. */
 	    double closest_parameter = ON_UNSET_VALUE;
 	    if (point_3d_to_curve_parameter_with_tolerance(point3d,
-		    curves[curve_index], candidate_parameter_tolerance,
+		    curve, candidate_parameter_tolerance,
 		    closest_parameter, false))
 	    {
-		const ON_3dPoint curve_point = curves[curve_index]->PointAt(
+		const ON_3dPoint curve_point = curve->PointAt(
 		    closest_parameter);
 		const ON_3dPoint lifted_curve_point = surface->PointAt(
 		    curve_point.x, curve_point.y);
@@ -10806,7 +10812,7 @@ is_point_on_loop_on_surface(
 	}
 	throw InvalidGeometry("is_point_on_loop() given invalid loop\n");
     }
-    return point_on_curves(classification_loop);
+    return &classification_loop != &loop && point_on_curves(classification_loop);
 }
 
 
