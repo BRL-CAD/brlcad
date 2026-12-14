@@ -440,6 +440,64 @@ scalar_outer_span(const struct rt_functab *ft, struct soltab *stp,
 }
 
 
+// A shallow lean can move a long cylinder's far end, or tilt the cap
+// of a broad one, by much more than the distance tolerance. Compare
+// both shot paths with the sections of the original solid.
+static int
+check_skew_cylinders(struct rt_i *rtip, struct resource *resp)
+{
+    struct application ap;
+    RT_APPLICATION_INIT(&ap);
+    ap.a_rt_i = rtip;
+    ap.a_resource = resp;
+    const double slope = 0.5 * RT_DOT_TOL;
+    const double tol = rtip->rti_tol.dist;
+    for (bool tall : {true, false}) {
+	const double height = tall ? 100.0 : 1.0;
+	const double radius = tall ? 1.0 : 100.0;
+	struct rt_tgc_internal cylinder = {};
+	cylinder.magic = RT_TGC_INTERNAL_MAGIC;
+	VSET(cylinder.h, slope * height, 0.0, height);
+	VSET(cylinder.a, radius, 0.0, 0.0);
+	VSET(cylinder.b, 0.0, radius, 0.0);
+	VMOVE(cylinder.c, cylinder.a);
+	VMOVE(cylinder.d, cylinder.b);
+	struct directory entry;
+	struct soltab *stp = prep_solid(rtip, ID_TGC, &cylinder, &entry, "skew.s");
+	if (!stp)
+	    return 1;
+
+	struct xray ray = {};
+	ray.magic = RT_RAY_MAGIC;
+	if (tall) {
+	    VSET(ray.r_pt, 0.5 * cylinder.h[X] - 2.0 * radius, 0.0, 0.5 * height);
+	    VSET(ray.r_dir, 1.0, 0.0, 0.0);
+	} else {
+	    VSET(ray.r_pt, 0.5 * radius, 0.0, -height);
+	    VSET(ray.r_dir, 0.0, 0.0, 1.0);
+	}
+	double start, end;
+	struct seg span = {};
+	struct xray *rp = &ray;
+	stp->st_meth->ft_vshot(&stp, &rp, &span, 1, &ap);
+	const double expected = tall ? radius : height;
+	const double last = tall ? 3.0 * radius : 2.0 * height;
+	const bool valid = scalar_outer_span(stp->st_meth, stp, &ray, &ap, resp, start, end) &&
+	    NEAR_EQUAL(start, expected, tol) && NEAR_EQUAL(end, last, tol) &&
+	    span.seg_stp && NEAR_EQUAL(span.seg_in.hit_dist, expected, tol) &&
+	    NEAR_EQUAL(span.seg_out.hit_dist, last, tol);
+	stp->st_meth->ft_free(stp);
+	bu_free(stp, "vshot soltab");
+	if (!valid) {
+	    bu_log("Skew cylinder %s distances %.12g to %.12g, expected %g to %g\n",
+		tall ? "wall" : "cap", start, end, expected, last);
+	    return 1;
+	}
+    }
+    return 0;
+}
+
+
 static int
 check_hrt_vshot(struct rt_i *rtip, struct resource *resp)
 {
@@ -627,6 +685,9 @@ main(int argc, char *argv[])
 
     if (check_tgc_hits(rtip, resp))
 	bu_exit(1, "FAIL: TGC scalar/vshot intersection regression\n");
+
+    if (check_skew_cylinders(rtip, resp))
+	bu_exit(1, "FAIL: skew cylinder intersection regression\n");
 
     if (check_hrt_vshot(rtip, resp))
 	bu_exit(1, "FAIL: HRT scalar/vshot compatibility regression\n");
