@@ -3804,6 +3804,14 @@ conv_tree(
 			failure_stage = RT_BREP_FAILURE_STAGE_TREE_STRUCTURE;
 			failure_reason = RT_BREP_FAILURE_REASON_INVALID_TREE;
 		    } else {
+			// The isolated worker wraps each named object in a single
+			// leaf. Only at the root can we classify the enclosed tree
+			// without changing how a later curved cut is evaluated.
+			if (t == state.root_tree && intern.idb_type == ID_COMBINATION &&
+			    intern.idb_ptr) {
+			    const auto *comb = static_cast<const rt_comb_internal *>(intern.idb_ptr);
+			    state.prefer_planar = polyhedral_expression(comb->tree, dbip);
+			}
 			ret = single_conversion(&intern, b, dbip, tol,
 			    regularization, bound, finite_context,
 			    tree_path, leaf_model_expansion, state);

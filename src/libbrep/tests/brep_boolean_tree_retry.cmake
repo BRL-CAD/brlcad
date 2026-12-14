@@ -34,6 +34,8 @@ function(require_output COMMAND_TEXT EXPECTED_OUTPUT)
   if(NOT OUTPUT MATCHES "${EXPECTED_OUTPUT}")
     message(FATAL_ERROR "${COMMAND_TEXT} produced unexpected output: ${OUTPUT}")
   endif()
+  # Callers also check the conversion log for primitive regularization.
+  set(BREP_COMMAND_OUTPUT "${OUTPUT}" PARENT_SCOPE)
 endfunction()
 
 function(check_retry_solid COMBINATION OPERATION)
@@ -49,28 +51,41 @@ function(check_retry_solid COMBINATION OPERATION)
   require_output("brep ${RESULT} solid" "brep is solid")
 endfunction()
 
+function(check_exact_solid COMBINATION FACES)
+  set(RESULT "${COMBINATION}.brep")
+  require_output("brep ${COMBINATION} brep" "${RESULT} is made")
+  if(BREP_COMMAND_OUTPUT MATCHES "Retrying .*regularized")
+    message(FATAL_ERROR "${COMBINATION} used perturbed operands: ${BREP_COMMAND_OUTPUT}")
+  endif()
+  require_output("brep ${RESULT} info" "faces: +${FACES}[\r\n]")
+  require_output("brep ${RESULT} valid" "brep is valid")
+  require_output("brep ${RESULT} solid" "brep is solid")
+endfunction()
+
 # The thin Havoc union and its difference now succeed directly.  Exercise
 # their retry paths with near-coplanar boxes instead.  The union extends
 # through the high X face. The cutter extends far enough past that
 # face that the centers of its near-coplanar sides lie outside the
-# base. A contained cutter now succeeds directly with thin walls.
+# base. A direct pair of boxes now takes the planar path in the worker.
+# Nest one operand to keep exercising the general evaluator's retries.
 execute_brep_command("units mm")
 set(INSET 0.00005)
 set(INSET_MAX 9.99995)
 execute_brep_command("in retry-base.s rpp 0 10 0 10 0 10")
+execute_brep_command("put retry-base.c comb region no tree {l retry-base.s}")
 execute_brep_command("in retry-extension.s rpp 2 12 ${INSET} ${INSET_MAX} ${INSET} 10")
 execute_brep_command("in retry-cutter.s rpp 2 20 ${INSET} ${INSET_MAX} ${INSET} 10")
 execute_brep_command(
-  "put retry_union comb region yes tree {u {l retry-base.s} {l retry-extension.s}}")
+  "put retry_union comb region yes tree {u {l retry-base.c} {l retry-extension.s}}")
 check_retry_solid(retry_union 2)
 
 set(TRANSLATION_MATRIX "1 0 0 100 0 1 0 0 0 0 1 0 0 0 0 1")
 execute_brep_command(
-  "put retry_transformed comb region yes tree {u {l retry-base.s {${TRANSLATION_MATRIX}}} {l retry-extension.s {${TRANSLATION_MATRIX}}}}")
+  "put retry_transformed comb region yes tree {u {l retry-base.c {${TRANSLATION_MATRIX}}} {l retry-extension.s {${TRANSLATION_MATRIX}}}}")
 check_retry_solid(retry_transformed 2)
 
 execute_brep_command(
-  "put retry_difference comb region yes tree {- {l retry-base.s} {l retry-cutter.s}}")
+  "put retry_difference comb region yes tree {- {l retry-base.c} {l retry-cutter.s}}")
 check_retry_solid(retry_difference 4)
 
 # The two near-coplanar ends cross. Regularizing these operands used
@@ -78,12 +93,8 @@ check_retry_solid(retry_difference 4)
 # the stored solid and its intervals at a scale below the overlap.
 execute_brep_command(
   "put thin_intersection comb region yes tree {+ {l 3_s.wipe1} {l 3_s.wipe2}}")
-require_output("brep thin_intersection brep" "thin_intersection.brep is made")
-if(BREP_COMMAND_OUTPUT MATCHES "Retrying Boolean operation")
-  message(FATAL_ERROR "thin intersection needed primitive regularization: ${BREP_COMMAND_OUTPUT}")
-endif()
-require_output("brep thin_intersection.brep valid" "brep is valid")
-require_output("brep thin_intersection.brep solid" "brep is solid")
+execute_brep_command(
+  "put thin_reverse comb region yes tree {+ {l 3_s.wipe2} {l 3_s.wipe1}}")
 
 execute_brep_command(
   "put retry_xor comb region yes tree {^ {l 3_s.wipe1} {l 3_s.wipe2}}")
@@ -131,9 +142,8 @@ check_intervals(retry_scaled_nested approximate)
 # The two end planes agree within the closure tolerance on the clipped
 # wedge but diverge on the original facets. Losing one of the seven
 # faces can still pass the ray comparison in either operand order.
-execute_brep_command(
-  "put thin_reverse comb region yes tree {+ {l 3_s.wipe2} {l 3_s.wipe1}}")
 foreach(wedge IN ITEMS thin_intersection thin_reverse)
+  check_exact_solid(${wedge} 7)
   check_intervals(${wedge} exact --require-faces 7 --max-trim-gap 0.00000001 --ray-tolerance 0.00000005)
 endforeach()
 
@@ -143,11 +153,5 @@ endforeach()
 # the same to r.rot128 before it could try the exact expression.
 check_intervals(r.rot428 exact --require-faces 26 --require-trim-closure --ray-tolerance 0.000005)
 foreach(region IN ITEMS r.rot428 r.rot128)
-  require_output("brep ${region} brep" "${region}.brep is made")
-  if(BREP_COMMAND_OUTPUT MATCHES "Retrying .*regularized")
-    message(FATAL_ERROR "${region} used perturbed operands")
-  endif()
-  require_output("brep ${region}.brep info" "faces: +26[\r\n]")
-  require_output("brep ${region}.brep valid" "brep is valid")
-  require_output("brep ${region}.brep solid" "brep is solid")
+  check_exact_solid(${region} 26)
 endforeach()
