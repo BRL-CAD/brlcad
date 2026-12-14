@@ -513,6 +513,77 @@ check_overlap_and_crossing()
 }
 
 
+// Comparing the initial curves must suffice. Subdivision can generate
+// thousands of duplicate contacts along a common span.
+static int
+intersect_initial_pair(const ON_Curve *first, const ON_Curve *second, ON_SimpleArray<ON_X_EVENT> &events)
+{
+    constexpr size_t initial_pair = 1;
+    brlcad::SetIntersectionWorkBudget(brlcad::CreateIntersectionWorkBudget(initial_pair));
+    const int count = ON_Intersect(first, second, events, INTERSECTION_TOL);
+    brlcad::ClearIntersectionWorkBudget();
+    return count;
+}
+
+
+// The whole quadratic lies inside the diagonal's bounding box and
+// entirely on one side of the line. No descendant pair can meet.
+static int
+check_disjoint_line()
+{
+    ON_LineCurve diagonal(ON_3dPoint::Origin, ON_3dPoint(8.0, 8.0, 0.0));
+    ON_NurbsCurve arc(3, false, 3, 3);
+    if (!arc.MakeClampedUniformKnotVector() ||
+	!arc.SetCV(0, ON_3dPoint(0.0, 6.0, 0.0)) ||
+	!arc.SetCV(1, ON_3dPoint(1.0, 8.0, 0.0)) ||
+	!arc.SetCV(2, ON_3dPoint(2.0, 6.0, 0.0)))
+	return 1;
+
+    const ON_Curve *curves[] = {&diagonal, &arc};
+    for (int order : {0, 1}) {
+	ON_SimpleArray<ON_X_EVENT> events;
+	const int count = intersect_initial_pair(curves[order], curves[1 - order], events);
+	if (count != 0 || events.Count()) {
+	    bu_log("Unnecessary subdivision for a disjoint line and arc\n");
+	    return 1;
+	}
+    }
+    return 0;
+}
+
+
+static int
+check_shared_arc(ON_NurbsCurve arc, ON_Interval part,
+    const ON_NurbsCurve &path, const ON_Interval &span)
+{
+    for (bool reverse : {false, true}) {
+	if (reverse) {
+	    if (!arc.Reverse())
+		return 1;
+	    part.Reverse();
+	}
+	const ON_Curve *curves[] = {&arc, &path};
+	for (int order : {0, 1}) {
+	    ON_SimpleArray<ON_X_EVENT> events;
+	    const int count = intersect_initial_pair(curves[order], curves[1 - order], events);
+	    if (count != 1 || events.Count() != 1 || events[0].m_type != ON_X_EVENT::ccx_overlap) {
+		bu_log("Expected one shared span without subdivision, got %d\n", count);
+		return 1;
+	    }
+	    const ON_X_EVENT &event = events[0];
+	    const ON_Interval ranges[] = {part, span};
+	    for (int i = 0; i < 2; ++i) {
+		if (!NEAR_EQUAL(event.m_a[i], ranges[order][i], ON_ZERO_TOLERANCE) ||
+		    !NEAR_EQUAL(event.m_b[i], ranges[1 - order][reverse ? 1 - i : i], ON_ZERO_TOLERANCE) ||
+		    event.m_A[i].DistanceTo(event.m_B[i]) > ON_ZERO_TOLERANCE)
+		    return 1;
+	    }
+	}
+    }
+    return 0;
+}
+
+
 // One span of the half ellipse is an independently parameterized
 // trim. The shared interval must follow the correct knot range on
 // each curve, including when the shorter arc runs backwards.
@@ -529,34 +600,65 @@ check_reparameterized_span()
     if (!arc.Trim(span) || !arc.SetDomain(2.0, 5.0))
 	return 1;
 
-    // Comparing the two initial curves must suffice. Subdivision can
-    // generate thousands of duplicate contacts along a common span.
-    constexpr size_t initial_pair = 1;
-    for (bool reverse : {false, true}) {
-	if (reverse && !arc.Reverse())
+    return check_shared_arc(arc, arc.Domain(), path, span);
+}
+
+
+// Scaling one homogeneous control preserves every Euclidean control
+// and both endpoints but moves the interior of the first span.
+static int
+check_changed_weight(const ON_NurbsCurve &first, ON_NurbsCurve changed, double t)
+{
+    const ON_3dPoint before = changed.PointAt(t);
+    ON_4dPoint control;
+    if (!changed.GetCV(1, control) ||
+	!changed.SetCV(1, control * 2.0) ||
+	changed.PointAt(t).DistanceTo(before) <= INTERSECTION_TOL)
+	return 1;
+    ON_SimpleArray<ON_X_EVENT> contacts;
+    if (ON_Intersect(&first, &changed, contacts, INTERSECTION_TOL) < 0)
+	return 1;
+    for (int i = 0; i < contacts.Count(); ++i) {
+	const ON_X_EVENT &event = contacts[i];
+	if (event.m_type == ON_X_EVENT::ccx_overlap &&
+	    ON_Interval(event.m_b[0], event.m_b[1]).Includes(t)) {
+	    bu_log("Unequal rational weights produced a false arc overlap\n");
 	    return 1;
-	const ON_Curve *curves[] = {&arc, &path};
-	for (int order : {0, 1}) {
-	    ON_SimpleArray<ON_X_EVENT> events;
-	    brlcad::SetIntersectionWorkBudget(brlcad::CreateIntersectionWorkBudget(initial_pair));
-	    const int count = ON_Intersect(curves[order], curves[1 - order],
-		events, INTERSECTION_TOL);
-	    brlcad::ClearIntersectionWorkBudget();
-	    if (count != 1 || events.Count() != 1 || events[0].m_type != ON_X_EVENT::ccx_overlap) {
-		bu_log("Expected one shared span without subdivision, got %d\n", count);
-		return 1;
-	    }
-	    const ON_X_EVENT &event = events[0];
-	    const ON_Interval ranges[] = {arc.Domain(), span};
-	    for (int i = 0; i < 2; ++i) {
-		if (!NEAR_EQUAL(event.m_a[i], ranges[order][i], ON_ZERO_TOLERANCE) ||
-		    !NEAR_EQUAL(event.m_b[i], ranges[1 - order][reverse ? 1 - i : i], ON_ZERO_TOLERANCE) ||
-		    event.m_A[i].DistanceTo(event.m_B[i]) > ON_ZERO_TOLERANCE)
-		    return 1;
-	    }
 	}
     }
     return 0;
+}
+
+
+// Neither trim contains the other. Split one inside the common arc
+// and assign unrelated parameter domains before intersecting them.
+static int
+check_partial_spans()
+{
+    ON_NurbsCurve first;
+    if (!ON_Ellipse(ON_Plane::World_xy, 8.0, 3.0).GetNurbForm(first) ||
+	!first.SetDomain(0.0, 4.0) || !first.Trim(ON_Interval(0.0, 1.0)))
+	return 1;
+    ON_NurbsCurve second(first);
+    if (!first.Trim(ON_Interval(0.0, 0.75)) ||
+	!second.Trim(ON_Interval(0.25, 1.0)) || !second.InsertKnot(0.5, 1) ||
+	!first.SetDomain(2.0, 5.0) || !second.SetDomain(10.0, 16.0))
+	return 1;
+    const ON_Interval part(3.0, 5.0);
+    int failures = check_shared_arc(first, part, second, ON_Interval(10.0, 14.0));
+
+    // Make the middle knot fully multiple, then move it from 12 to
+    // 11. Only the second piece now runs from 11 to 16, so its midpoint
+    // is 13.5. A single affine map would still report 14.
+    const int degree = second.Degree();
+    if (!second.InsertKnot(12.0, degree))
+	return 1;
+    for (int i = degree; i < 2 * degree; ++i) {
+	if (!second.SetKnot(i, 11.0))
+	    return 1;
+    }
+    failures += check_shared_arc(first, part, second, ON_Interval(10.0, 13.5));
+    return failures + check_changed_weight(first, second, 10.5);
 }
 
 
@@ -590,27 +692,10 @@ check_trimmed_arc_overlap(const ON_NurbsCurve &semicircle)
 		return 1;
 	}
     }
-    // Scaling just one homogeneous control preserves all Euclidean
-    // controls and both endpoints but moves the interior of the arc.
-    ON_NurbsCurve changed(semicircle);
-    const ON_Interval quarter(domain.Min(), domain.Mid());
-    ON_4dPoint control;
-    if (!changed.Trim(quarter) || !changed.GetCV(1, control) ||
-	!changed.SetCV(1, control * 2.0) ||
-	changed.PointAt(quarter.Mid()).DistanceTo(semicircle.PointAt(quarter.Mid())) <= INTERSECTION_TOL)
+    ON_NurbsCurve quarter(semicircle);
+    if (!quarter.Trim(ON_Interval(domain.Min(), domain.Mid())))
 	return 1;
-    ON_SimpleArray<ON_X_EVENT> contacts;
-    if (ON_Intersect(&semicircle, &changed, contacts, INTERSECTION_TOL) < 0)
-	return 1;
-    for (int i = 0; i < contacts.Count(); ++i) {
-	const ON_X_EVENT &event = contacts[i];
-	if (event.m_type == ON_X_EVENT::ccx_overlap &&
-	    ON_Interval(event.m_a[0], event.m_a[1]).Includes(quarter.Mid())) {
-	    bu_log("Unequal rational weights produced a false arc overlap\n");
-	    return 1;
-	}
-    }
-    return 0;
+    return check_changed_weight(semicircle, quarter, quarter.Domain().Mid());
 }
 
 
@@ -663,5 +748,7 @@ main(int, char *argv[])
 	check_near_linear_curve_overlap() +
 	check_overlap_and_crossing() +
 	check_reparameterized_span() +
+	check_partial_spans() +
+	check_disjoint_line() +
 	check_curved_curve_overlap();
 }
