@@ -996,6 +996,10 @@ add_exact_corpus_test(m35 r489 crossing_extrusions 5 16384 TIMEOUT 90 --ray-tole
 # to switch solvers and leave two edges without compatible mates.
 add_exact_corpus_test(m35 r927 refined_extrusions 14 65536 TIMEOUT 90 --ray-tolerance 0.000005 --require-trim-closure)
 
+# A nearly isoparametric lift shortens two connectors by a factor
+# of ten. Both vertices must survive this cut and the following one.
+add_exact_corpus_test(m35 r939 short_connectors 11 65536 TIMEOUT 90 --ray-tolerance 0.000005 --require-trim-closure)
+
 # A geometrically straight quartic section joins two curved turns
 # on the cap. Suppressing its short chord leaves both turns open.
 add_exact_corpus_test(m35 r928 short_secants 9 65536 TIMEOUT 90 --ray-tolerance 0.000005 --require-trim-closure)
