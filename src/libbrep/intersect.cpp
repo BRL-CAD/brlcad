@@ -7658,11 +7658,51 @@ append_planar_revolution_ssi_event_ordered(
 }
 
 
+static double
+angle_near(double angle, double reference)
+{
+    const double period = 2.0 * ON_PI;
+    return angle + period * std::round((reference - angle) / period);
+}
+
+
+// In the generating plane the height above the section plane is
+// d + r cos(angle - phase).  A double root must give one precise
+// radius, even when a transverse cut reaches the same circle.
+static bool
+arc_section_parameters(const ON_ArcCurve &profile, const ON_Plane &plane,
+    const ON_Interval &range, std::vector<double> &parameters)
+{
+    const ON_Arc &arc = profile.m_arc;
+    const ON_3dVector normal = plane.Normal();
+    const double x = normal * arc.plane.xaxis;
+    const double y = normal * arc.plane.yaxis;
+    const double r = arc.Radius() * std::hypot(x, y);
+    const double d = plane.DistanceTo(arc.Center());
+    if (!(r > ON_ZERO_TOLERANCE) || !(std::fabs(d) <= r))
+	return false;
+
+    const double phase = std::atan2(y, x);
+    const double half_chord = std::sqrt((r - d) * (r + d));
+    const double offset = std::atan2(half_chord, -d);
+    const ON_Interval angles = arc.Domain();
+    const ON_Interval domain = profile.Domain();
+    const double middle = angles.ParameterAt(domain.NormalizedParameterAt(range.Mid()));
+    for (double angle : {phase - offset, phase + offset}) {
+	const double t = angles.NormalizedParameterAt(angle_near(angle, middle));
+	parameters.push_back(domain.ParameterAt(t));
+	if (ZERO(half_chord))
+	    break;
+    }
+    return true;
+}
+
+
 /* A non-linear revolution profile can cross a plane normal to the revolution
  * axis more than once.  Each profile/plane point intersection sweeps out one
- * complete rotation isocurve.  Construct those curves directly instead of
- * asking general SSI to refine the plane against a two-dimensional tangent
- * neighborhood of every resulting circle. */
+ * rotation isocurve, possibly shortened by an earlier cut.  This
+ * avoids subdividing a two-dimensional tangent neighborhood around
+ * the entire circle. */
 static bool
 append_general_planar_revolution_ssi_events_ordered(
 	const ON_Surface *plane_surface, const ON_Surface *revolution_surface,
@@ -7686,8 +7726,7 @@ append_general_planar_revolution_ssi_events_ordered(
 
     const int profile_direction = revolution->m_bTransposed ? 0 : 1;
     const int rotation_direction = 1 - profile_direction;
-    if (!revolution_surface->IsClosed(rotation_direction))
-	return false;
+    const bool closed = revolution_surface->IsClosed(rotation_direction);
 
     ON_3dVector axis_direction = revolution->m_axis.Direction();
     ON_3dVector plane_normal = plane.Normal();
@@ -7755,41 +7794,56 @@ append_general_planar_revolution_ssi_events_ordered(
 	return false;
     }
 
-    /* Use a broad temporary plane so profile roots are not lost merely
-     * because the finite planar face occupies a different part of the same
-     * support plane.  Face trimming later clips the complete SSI circles. */
-    ON_PlaneSurface section_plane_surface(plane);
-    const double section_plane_extent = 2.0 * coordinate_scale;
-    if (!section_plane_surface.SetExtents(0, ON_Interval(
-	    -section_plane_extent, section_plane_extent)) ||
-	!section_plane_surface.SetExtents(1, ON_Interval(
-	    -section_plane_extent, section_plane_extent)))
-    {
-	return false;
-    }
+    std::vector<double> roots;
+    const ON_ArcCurve *arc = ON_ArcCurve::Cast(profile);
+    const bool circular = arc && arc_section_parameters(*arc, plane,
+	revolution_domains[profile_direction], roots);
+    if (!circular) {
+	if (!closed)
+	    return false;
 
-    ON_SimpleArray<ON_X_EVENT> section_events;
-    const int section_count = ON_Intersect(profile, &section_plane_surface,
-	section_events, isect_tol, 2.0 * isect_tol,
-	&revolution_domains[profile_direction], NULL, NULL);
-    if (section_count <= 0) {
-	bu_log("transverse-plane revolution SSI found %d profile roots\n",
-	    section_count);
-	return false;
-    }
-
-    std::vector<double> profile_parameters;
-    std::vector<ON_3dPoint> profile_points;
-    for (int event_index = 0; event_index < section_events.Count();
-	 ++event_index)
-    {
-	const ON_X_EVENT &event = section_events[event_index];
-	if (event.m_type != ON_X_EVENT::csx_point) {
-	    bu_log("transverse-plane revolution SSI rejected root type %d\n",
-		(int)event.m_type);
+	/* Use a broad temporary plane so profile roots are not lost merely
+	 * because the finite planar face occupies a different part of the same
+	 * support plane.  Face trimming later clips the complete SSI circles. */
+	ON_PlaneSurface section_plane_surface(plane);
+	const double section_plane_extent = 2.0 * coordinate_scale;
+	if (!section_plane_surface.SetExtents(0, ON_Interval(
+		-section_plane_extent, section_plane_extent)) ||
+	    !section_plane_surface.SetExtents(1, ON_Interval(
+		-section_plane_extent, section_plane_extent)))
+	{
 	    return false;
 	}
-	double parameter = event.m_a[0];
+
+	ON_SimpleArray<ON_X_EVENT> section_events;
+	const int section_count = ON_Intersect(profile, &section_plane_surface,
+	    section_events, isect_tol, 2.0 * isect_tol,
+	    &revolution_domains[profile_direction], NULL, NULL);
+	if (section_count <= 0) {
+	    bu_log("transverse-plane revolution SSI found %d profile roots\n",
+		section_count);
+	    return false;
+	}
+
+	for (int event_index = 0; event_index < section_events.Count();
+	     ++event_index)
+	{
+	    const ON_X_EVENT &event = section_events[event_index];
+	    if (event.m_type != ON_X_EVENT::csx_point) {
+		bu_log("transverse-plane revolution SSI rejected root type %d\n",
+		    (int)event.m_type);
+		return false;
+	    }
+	    roots.push_back(event.m_a[0]);
+	}
+    }
+
+    // Two distinct roots are crossings even when their normals
+    // are within the generic angular tolerance for tangency.
+    const bool transverse = circular && roots.size() == 2;
+    std::vector<double> profile_parameters;
+    std::vector<ON_3dPoint> profile_points;
+    for (double parameter : roots) {
 	if (!parameter_in_domain(parameter,
 		revolution_domains[profile_direction],
 		revolution_parameter_tolerance))
@@ -7834,7 +7888,7 @@ append_general_planar_revolution_ssi_events_ordered(
 	std::unique_ptr<ON_Curve> model_curve(revolution_surface->IsoCurve(
 	    rotation_direction, profile_parameter));
 	if (!model_curve || !model_curve->IsValid() ||
-	    !model_curve->IsClosed() || model_curve->Dimension() != 3)
+	    model_curve->IsClosed() != closed || model_curve->Dimension() != 3)
 	{
 	    bu_log("transverse-plane revolution SSI rejected model curve\n");
 	    return false;
@@ -7859,9 +7913,11 @@ append_general_planar_revolution_ssi_events_ordered(
 
 	std::unique_ptr<ON_Curve> plane_curve(
 	    affine_planar_parameter_curve(*model_curve, plane, plane_mapping,
-		identity_tolerance));
-	if (!plane_curve)
-	{
+		identity_tolerance, closed));
+	// An affine map can turn the arc into a rational conic
+	// with a different parameterization.  Only take the new
+	// open-arc path when both traces keep the sweep angle.
+	if (!plane_curve || (!closed && !ON_ArcCurve::Cast(plane_curve.get()))) {
 	    bu_log("transverse-plane revolution SSI rejected plane curve\n");
 	    return false;
 	}
@@ -7903,7 +7959,7 @@ append_general_planar_revolution_ssi_events_ordered(
 	    plane_curve.release();
 	set_ssx_event_from_curves(event, model_curve.release(), curveA, curveB,
 	    plane_is_surfaceA ? plane_surface : revolution_surface,
-	    plane_is_surfaceA ? revolution_surface : plane_surface);
+	    plane_is_surfaceA ? revolution_surface : plane_surface, transverse);
 	generated_events.Append(event);
 	event.m_curve3d = NULL;
 	event.m_curveA = NULL;
@@ -7918,8 +7974,8 @@ append_general_planar_revolution_ssi_events_ordered(
 	generated_events[event_index].m_curveA = NULL;
 	generated_events[event_index].m_curveB = NULL;
     }
-    bu_log("transverse-plane revolution SSI generated %d circles\n",
-	generated_events.Count());
+    if (DEBUG_BREP_INTERSECT)
+	bu_log("Plane-revolution SSI generated %d sections.\n", generated_events.Count());
     return generated_events.Count() > 0;
 }
 
@@ -10018,14 +10074,6 @@ static constexpr double section_fit_fraction = 0.05;
 
 namespace torus_sections {
 
-static double
-angle_near(double angle, double reference)
-{
-    const double period = 2.0 * ON_PI;
-    return angle + period * std::round((reference - angle) / period);
-}
-
-
 // The generating arc can be shortened after an earlier cut. Recover
 // the frame directly from the profile so a trim still has the correct
 // angular parameterization on that patch.
@@ -10634,9 +10682,9 @@ parallel_torus(const ON_Surface *a, const ON_Surface *b,
 	// The signed meridian angle varies monotonically with radius on
 	// either half. Both ends must stay on the same unwrapped arc.
 	const auto angle = [&](double dr) { return ring.profile_angle(dr, side * rise(dr)); };
-	const double anchor = torus_sections::angle_near(angle(radius - ring.major), angles.Mid());
-	if (!angles.Includes(torus_sections::angle_near(angle(minimum), anchor)) ||
-	    !angles.Includes(torus_sections::angle_near(angle(maximum), anchor)))
+	const double anchor = angle_near(angle(radius - ring.major), angles.Mid());
+	if (!angles.Includes(angle_near(angle(minimum), anchor)) ||
+	    !angles.Includes(angle_near(angle(maximum), anchor)))
 	    return false;
 
 	for (const ON_Interval &span : {ON_Interval(0.0, split), ON_Interval(split, 1.0)}) {
@@ -10653,7 +10701,7 @@ parallel_torus(const ON_Surface *a, const ON_Surface *b,
 		if ((EQUAL(t, span.Min()) || EQUAL(t, span.Max())) &&
 		    (turn <= ON_ZERO_TOLERANCE || turn >= 1.0 - ON_ZERO_TOLERANCE))
 		    turn = (t < span.Mid()) == forward ? 0.0 : 1.0;
-		const double alpha = torus_sections::angle_near(ring.profile_angle(dr, h), anchor);
+		const double alpha = angle_near(ring.profile_angle(dr, h), anchor);
 		const ON_3dPoint uv(ring.uv(turn, alpha));
 		const ON_3dPoint st(u, other->Domain(1).ParameterAt(f), 0.0);
 		return {base + f * wall.ruling, reverse ? st : uv, reverse ? uv : st};
