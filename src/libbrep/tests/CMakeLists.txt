@@ -227,6 +227,22 @@ foreach(part straight tilted annular)
 endforeach()
 unset(pocket_ray)
 
+# The same end planes and rulings let the outer tool absorb the inner
+# one in either order. A tilted end can still cut beyond that tool.
+add_brep_boolean_fixture(brep_boolean_nested_cuts)
+foreach(part grow shrink tilt)
+  set(nested_faces 9)
+  if(part STREQUAL "tilt")
+    set(nested_faces 14)
+  endif()
+  add_brep_boolean_success_case(
+    brep_boolean_nested_cuts_${part} brep_boolean_nested_cuts ${part}.r
+    --require-faces ${nested_faces} --max-trim-gap 0.000001 --require-material-match
+    --ray-tolerance 0.000005
+  )
+endforeach()
+unset(nested_faces)
+
 # The end of the blind cut and the cylinder cap must stay distinct on
 # both copies of the seam. Only the thin end wall intersects this ray.
 add_brep_boolean_fixture(brep_boolean_blind_seam)
@@ -1426,6 +1442,10 @@ add_exact_corpus_test(
 )
 add_exact_corpus_test(m35 r700 collapsed_seam 21 262144 --ray-tolerance 0.000005 --max-trim-gap 0.000001)
 
+# Two successive bores have identical end planes. Only the larger
+# one can contribute to the final boundary.
+add_exact_corpus_test(m35 r107 nested_cuts 12 262144 TIMEOUT 90 --ray-tolerance 0.000005 --require-trim-closure)
+
 # A ray between the cap planes in r176 must enter on the remaining
 # cylindrical strip. A 15-face result lost it but still closed.
 add_exact_corpus_test(
@@ -2032,6 +2052,7 @@ cmakefiles(
   brep_boolean_pipe_rim.asc
   brep_boolean_pipe_notch.asc
   brep_boolean_plate_pockets.asc
+  brep_boolean_nested_cuts.asc
   brep_boolean_blind_seam.asc
   brep_boolean_stepped_notch.asc
   brep_boolean_split_caps.asc

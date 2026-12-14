@@ -2857,22 +2857,65 @@ group_overlapping_cuts(const union tree *first, const union tree *second,
 }
 
 
-// Coaxial elliptical cutters can share two tangent generators. Cutting
-// the wider profile first avoids constructing a narrow wall that the
-// next cut retraces. Width selects an order only. Even a tiny change
-// of axis direction can invalidate containment, so retain both cuts.
+// A straight elliptical extrusion lies between two circular ones.
+// Bound the squared radius in every direction using
+// 2 |cos(t) sin(t)| <= 1. Include any loss of orthogonality in the
+// source axes as well as the orthogonal frame used for the B-Rep.
+struct ExtrusionRadii {
+    ON_3dVector normal;
+    double minimum = 0.0;
+    double maximum = 0.0;
+
+    bool read(const rt_tgc_internal &shape)
+    {
+	if (!VEQUAL(shape.a, shape.c) || !VEQUAL(shape.b, shape.d))
+	    return false;
+	const ON_3dVector a(shape.a), b(shape.b);
+	normal = ON_CrossProduct(a, b);
+	const double cross_term = std::fabs(a * b);
+	const double lower = std::min(a * a, b * b) - cross_term;
+	if (!(lower > 0.0) || !normal.Unitize())
+	    return false;
+	minimum = std::sqrt(lower);
+	maximum = std::sqrt(std::max(a * a, b * b) + cross_term);
+	return std::isfinite(maximum);
+    }
+};
+
+
+// Consecutive differences remove the union of their cutters. With
+// identical end planes and translations, strict containment of the
+// profiles proves containment at every station. Validate both leaves
+// before eliding either one.
 static bool
-wider_cut_first(const union tree *first, const union tree *second,
-    const struct db_i *dbip, union tree &inner, union tree &difference)
+paired_tgc_cuts(const union tree *first, const union tree *second,
+    const struct db_i *dbip, const bn_tol *tol,
+    union tree &inner, union tree &difference)
 {
     if (first->tr_op != OP_SUBTRACT || !first->tr_b.tb_left ||
 	second->tr_op != OP_DB_LEAF)
 	return false;
     const union tree *previous = first->tr_b.tb_right;
     struct rt_tgc_internal a, b;
-    if (!read_tgc(a, previous, dbip) || !read_tgc(b, second, dbip) ||
+    if (!read_tgc(a, previous, dbip, tol) || !read_tgc(b, second, dbip, tol) ||
 	!VEQUAL(a.v, b.v) || !VEQUAL(a.h, b.h))
 	return false;
+    ExtrusionRadii left, right;
+    if (tol && tol->dist > 0.0 && left.read(a) && right.read(b) &&
+	ZERO(ON_CrossProduct(left.normal, right.normal).Length())) {
+	const union tree *outer = nullptr;
+	if (left.maximum + tol->dist < right.minimum)
+	    outer = second;
+	else if (right.maximum + tol->dist < left.minimum)
+	    outer = previous;
+	if (outer) {
+	    borrow_binary_operands(difference, OP_SUBTRACT, first->tr_b.tb_left, outer);
+	    return true;
+	}
+    }
+
+    // Tangent generators can also make a second cut retrace the
+    // first. Width alone selects an order. Keep both operands here.
     const bool wider_a = VEQUAL(a.b, b.b) && VEQUAL(a.d, b.d) &&
 	MAGSQ(a.a) < MAGSQ(b.a) && MAGSQ(a.c) < MAGSQ(b.c);
     const bool wider_b = VEQUAL(a.a, b.a) && VEQUAL(a.c, b.c) &&
@@ -3092,7 +3135,7 @@ conv_tree(
 		const bool reordered = t->tr_op == OP_UNION ?
 		    factor_common_cut(first, second, inner, difference, path) ||
 		    join_before_boring(first, second, dbip, tol, difference, path) :
-		    planar || grouped || wider_cut_first(first, second, dbip, inner, difference);
+		    planar || grouped || paired_tgc_cuts(first, second, dbip, tol, inner, difference);
 		if (reordered) {
 		    // A reordered operation can be harder than the original.
 		    // Keep the original tree as a fallback, within the

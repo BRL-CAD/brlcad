@@ -13,6 +13,7 @@ changes made.  See document footer for additional details.
 --- 202X-XX-XX  Release 7.48.0                                     ---
 ----------------------------------------------------------------------
 
+* skipped redundant nested bores in B-Rep conversion - Cliff Yapp
 * fixed ray hits on slightly oblique elliptical cylinders - Cliff Yapp
 * preserved short B-Rep edges at seams and stepped cuts - Cliff Yapp
 * closed B-Rep cuts around holes on curved faces - Cliff Yapp
