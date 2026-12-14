@@ -2636,16 +2636,16 @@ read_tgc(struct rt_tgc_internal &shape, const union tree *leaf,
 }
 
 
-// The section arrangement tests every pair of input edges. Limit this
-// optimization to small sets before doing any database I/O.
-static constexpr size_t BREP_SECTION_MAX_PROFILES = 64;
+// Both section arrangement and comparing cutter extents require
+// pairwise tests. Limit the input size before doing any database I/O.
+static constexpr size_t BREP_MAX_PAIRWISE_PROFILES = 64;
 
 
 static bool
 collect_clipped_leaves(const union tree *node, const union tree *clip,
     std::vector<const union tree *> &leaves)
 {
-    if (!node || leaves.size() >= BREP_SECTION_MAX_PROFILES)
+    if (!node || leaves.size() >= BREP_MAX_PAIRWISE_PROFILES)
 	return false;
     if (node->tr_op == OP_UNION)
 	return collect_clipped_leaves(node->tr_b.tb_left, clip, leaves) &&
@@ -2674,7 +2674,7 @@ clipped_union(ON_Brep &result, const union tree *node, const db_i *dbip,
 {
     const union tree *first = node;
     for (size_t depth = 0; first && first->tr_op == OP_UNION; ++depth) {
-	if (depth >= BREP_SECTION_MAX_PROFILES)
+	if (depth >= BREP_MAX_PAIRWISE_PROFILES)
 	    return false;
 	first = first->tr_b.tb_left;
     }
@@ -2857,6 +2857,49 @@ join_before_boring(const union tree *shells, const union tree *link,
 enum class CutOrder { GroupPlanes, LargestOverlap };
 
 
+struct SubtractionCut {
+    const union tree *operand;
+    double overlap;
+};
+
+
+// A shallow cut followed by a deeper one can force the same side
+// planes to intersect a thin wall twice. Exchange the two cuts when
+// their bounds differ at just one end. Matching bounds do not prove
+// containment of the solids, so both cuts must still be evaluated.
+static bool
+deeper_cuts_first(std::vector<SubtractionCut> &planar, const struct db_i *dbip,
+    const struct bn_tol *tol)
+{
+    if (planar.size() < 2 || planar.size() > BREP_MAX_PAIRWISE_PROFILES)
+	return false;
+    std::vector<ON_BoundingBox> bounds(planar.size());
+    bool changed = false;
+    for (size_t i = 0; i < planar.size(); ++i) {
+	if (!validated_arb_bounds(bounds[i], planar[i].operand, dbip, tol))
+	    return false;
+	// The left spine stores the later cutters at lower indices.
+	for (size_t j = 0; j < i; ++j) {
+	    if (!bounds[j].Includes(bounds[i], true))
+		continue;
+	    int differences = 0;
+	    for (int axis = X; axis <= Z; ++axis) {
+		if (!EQUAL(bounds[i].m_min[axis], bounds[j].m_min[axis]))
+		    ++differences;
+		if (!EQUAL(bounds[i].m_max[axis], bounds[j].m_max[axis]))
+		    ++differences;
+	    }
+	    if (differences == 1) {
+		std::swap(planar[i], planar[j]);
+		std::swap(bounds[i], bounds[j]);
+		changed = true;
+	    }
+	}
+    }
+    return changed;
+}
+
+
 // In a chain of differences the union of the cutters determines
 // the removed volume. Finish planar cuts before crossing curved trims.
 // Only flatten the left spine so every cutter keeps its complete
@@ -2865,11 +2908,7 @@ static const union tree *
 ordered_subtractions(const union tree *node, const struct db_i *dbip,
     const struct bn_tol *tol, CutOrder order, std::list<union tree> &path)
 {
-    struct Cut {
-	const union tree *operand;
-	double overlap;
-    };
-    std::vector<Cut> planar, other;
+    std::vector<SubtractionCut> planar, other;
     bool last_planar = false;
     bool split_planar = false;
     while (node && node->tr_op == OP_SUBTRACT) {
@@ -2891,10 +2930,11 @@ ordered_subtractions(const union tree *node, const struct db_i *dbip,
 	return nullptr;
 
     if (order == CutOrder::GroupPlanes) {
-	// Only change the initial plan when a curved cut interrupts the
-	// original polyhedron's planar cuts. Moving an intact group can
-	// change the trims at a subsequent union.
-	if (!split_planar || !polyhedral_expression(node, dbip))
+	// Preserve the planes of the original polyhedron when a curved
+	// cut interrupts them. Leave intact groups in place unless a
+	// later cut extends an earlier one.
+	const bool interrupted = split_planar && polyhedral_expression(node, dbip);
+	if (!interrupted && (other.empty() || !deeper_cuts_first(planar, dbip, tol)))
 	    return nullptr;
     } else {
 	// After a failed cut, try forming broad features such as a shell
@@ -2915,14 +2955,15 @@ ordered_subtractions(const union tree *node, const struct db_i *dbip,
 	    if (!std::isfinite(cut.overlap))
 		return nullptr;
 	}
-	const auto larger = [](const Cut &a, const Cut &b) { return a.overlap > b.overlap; };
+	const auto larger = [](const SubtractionCut &a, const SubtractionCut &b) {
+	    return a.overlap > b.overlap;
+	};
 	if (std::is_sorted(other.rbegin(), other.rend(), larger))
 	    return nullptr;
 	std::stable_sort(other.rbegin(), other.rend(), larger);
     }
 
-    // The left spine visits the last cutter first. Keep source order
-    // for planar cuts and for equal overlap estimates.
+    // The left spine visits the last cutter first.
     for (const auto *group : {&planar, &other}) {
 	for (auto it = group->rbegin(); it != group->rend(); ++it) {
 	    path.emplace_back();
