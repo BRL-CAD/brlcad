@@ -197,7 +197,7 @@ ged_simulate_core(ged * const gedp, const int argc, const char ** const argv)
 
     if (*output_file_string) {
 	anim_opts.output_file = std::string(output_file_string);
-	anim_opts.format = simulate::animationFormat(anim_opts.output_file);
+	anim_opts.format = icv_anim_format_from_path(anim_opts.output_file.c_str());
 	if (anim_opts.format == ICV_ANIM_UNKNOWN) {
 	    bu_vls_sprintf(gedp->ged_result_str,
 		    "simulate: animation output must use .png, .apng, .avi, .mjpg, or .gif\n");

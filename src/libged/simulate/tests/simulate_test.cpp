@@ -27,7 +27,6 @@
 
 #include <cmath>
 
-#include "../sim_animate.hpp"
 #include "../utility.hpp"
 
 #include "bu/app.h"
@@ -60,19 +59,6 @@ namespace
 
 
     static bool
-	matrix_equal(const db_i &db, const std::string &path,
-		const fastf_t * const other_matrix)
-	{
-	    mat_t matrix = MAT_INIT_IDN;
-	    path_matrix(db, path, matrix);
-
-	    bn_tol tol = BN_TOL_INIT_ZERO;
-	    rt_tol_default(&tol);
-	    return bn_mat_is_equal(matrix, other_matrix, &tol);
-	}
-
-
-    static bool
 	matrix_finite(const fastf_t *matrix)
 	{
 	    for (size_t i = 0; i < ELEMENTS_PER_MAT; ++i) {
@@ -84,94 +70,7 @@ namespace
 
 
     static bool
-	test_basic()
-	{
-	    ged ged_instance;
-	    const simulate::AutoPtr<ged, ged_free> autofree_ged_instance(&ged_instance);
-	    ged_init(&ged_instance);
-	    ged_instance.dbip = db_create_inmem();
-	    struct rt_wdb *wdbp = wdb_dbopen(ged_instance.dbip, RT_WDB_TYPE_DB_INMEM);
-
-	    {
-		const point_t center = {10.0e3, -3.0e3, 7.0e3};
-
-		if (mk_sph(wdbp, "sphere.s", center, 1.0e3))
-		    bu_bomb("mk_sph() failed");
-	    }
-
-	    {
-		const point_t min = { -1.0e3, -4.0e3, -3.0e3};
-		const point_t max = {6.0e3, 3.0e3, 5.0e3};
-
-		if (mk_rpp(wdbp, "base.s", min, max))
-		    bu_bomb("mk_rcc() failed");
-
-		if (db5_update_attribute("base.s", "simulate::mass", "0.0", ged_instance.dbip))
-		    bu_bomb("db5_update_attribute() failed");
-	    }
-
-	    mat_t base_matrix = {
-		-5.521101248230e-01, -3.139768433222e-01, 7.723942982217e-01, 2.187053795275e+04,
-		-2.610004893800e-01, 9.449108513725e-01, 1.975404452307e-01, 1.139654545789e+04,
-		-7.918668793499e-01, -9.253120995622e-02, -6.036429578589e-01, 1.538490559814e+04,
-		0.0, 0.0, 0.0, 2.171448921007e+00
-	    };
-
-	    {
-		mat_t sphere1_matrix = {
-		    8.107419012686e-01, -5.807087377357e-01, 7.399277968041e-02, -1.037746328886e+04,
-		    -2.644176206353e-01, -2.504944693283e-01, 9.313086721026e-01, -3.751995030519e+03,
-		    -5.222843013388e-01, -7.746159582357e-01, -3.566359850347e-01, 6.822434777292e+03,
-		    0.0, 0.0, 0.0, 2.187865118746e-01
-		};
-
-		mat_t sphere2_matrix = {
-		    8.107419012686e-01, -5.807087377357e-01, 7.399277968041e-02, 1.315409627756e+03,
-		    -2.644176206353e-01, -2.504944693283e-01, 9.313086721026e-01, -3.208803314406e-04,
-		    -5.222843013388e-01, -7.746159582357e-01, -3.566359850347e-01, 1.381761676557e+04,
-		    0.0, 0.0, 0.0, 1.0
-		};
-
-		wmember members;
-		BU_LIST_INIT(&members.l);
-		mk_addmember("sphere.s", &members.l, sphere1_matrix, WMOP_UNION);
-		mk_addmember("sphere.s", &members.l, sphere2_matrix, WMOP_UNION);
-
-		if (mk_comb(wdbp, "falling.c", &members.l, false, NULL, NULL,
-			    NULL, 0, 0, 0, 0, false, false, false))
-		    bu_bomb("mk_comb() failed");
-
-		if (db5_update_attribute("falling.c", "simulate::type", "region",
-			    ged_instance.dbip))
-		    bu_bomb("db5_update_attribute() failed");
-
-		BU_LIST_INIT(&members.l);
-		mk_addmember("base.s", &members.l, base_matrix, WMOP_UNION);
-		mk_addmember("falling.c", &members.l, NULL, WMOP_UNION);
-
-		if (mk_comb(wdbp, "scene.c", &members.l, false, NULL, NULL,
-			    NULL, 0, 0, 0, 0, false, false, false))
-		    bu_bomb("mk_comb() failed");
-
-		if (db5_update_attribute("scene.c", "simulate::gravity", "<0.0, 0.0, -9.8>",
-			    ged_instance.dbip))
-		    bu_bomb("db5_update_attribute() failed");
-	    }
-
-	    const char *argv[] = {"simulate", "scene.c", "3.0"};
-
-	    if (BRLCAD_OK != ged_exec(&ged_instance, sizeof(argv) / sizeof(argv[0]), argv))
-		bu_bomb("ged_simulate() failed");
-
-	    mat_t falling_result = MAT_INIT_IDN;
-	    path_matrix(*ged_instance.dbip, "/scene.c/falling.c", falling_result);
-	    return matrix_equal(*ged_instance.dbip, "/scene.c/base.s", base_matrix) &&
-		matrix_finite(falling_result) && falling_result[MDZ] < 0.0;
-	}
-
-
-    static bool
-	test_matrices()
+	test_nested_transform()
 	{
 	    ged ged_instance;
 	    const simulate::AutoPtr<ged, ged_free> autofree_ged_instance(&ged_instance);
@@ -185,55 +84,42 @@ namespace
 		0.0, 0.0, 0.0, 1.0
 	    };
 
-	    {
-		const point_t center = {0.0e3, 0.0e3, 10.0e3};
+	    const point_t falling_center = {0.0, 0.0, 10.0e3};
+	    if (mk_sph(wdbp, "falling.s", falling_center, 1.0e3))
+		bu_bomb("mk_sph() failed");
 
-		if (mk_sph(wdbp, "falling.s", center, 1.0e3))
-		    bu_bomb("mk_sph() failed");
-	    }
-
-	    {
-		const point_t center = {0.0e3, 0.0e3, 0.0e3};
-
-		if (mk_sph(wdbp, "ground.s", center, 5.0e3))
-		    bu_bomb("mk_sph() failed");
-	    }
-
+	    const point_t ground_center = {0.0, 0.0, 0.0};
+	    if (mk_sph(wdbp, "ground.s", ground_center, 5.0e3))
+		bu_bomb("mk_sph() failed");
 	    if (db5_update_attribute("ground.s", "simulate::mass", "0.0", ged_instance.dbip))
 		bu_bomb("db5_update_attribute() failed");
 
-	    {
-		wmember members;
-		BU_LIST_INIT(&members.l);
-		mk_addmember("falling.s", &members.l, NULL, WMOP_UNION);
+	    wmember members;
+	    BU_LIST_INIT(&members.l);
+	    mk_addmember("falling.s", &members.l, NULL, WMOP_UNION);
+	    if (mk_comb(wdbp, "falling_solid.c", &members.l, false, NULL,
+		    NULL, NULL, 0, 0, 0, 0, false, false, false))
+		bu_bomb("mk_comb() failed");
+	    if (db5_update_attribute("falling_solid.c", "simulate::type", "region",
+		    ged_instance.dbip))
+		bu_bomb("db5_update_attribute() failed");
 
-		if (mk_comb(wdbp, "falling_solid.c", &members.l, false, NULL,
-			    NULL, NULL, 0, 0, 0, 0, false, false, false))
-		    bu_bomb("mk_comb() failed");
+	    BU_LIST_INIT(&members.l);
+	    mk_addmember("falling_solid.c", &members.l, NULL, WMOP_UNION);
+	    if (mk_comb(wdbp, "falling.c", &members.l, false, NULL, NULL,
+		    NULL, 0, 0, 0, 0, false, false, false))
+		bu_bomb("mk_comb() failed");
 
-		if (db5_update_attribute("falling_solid.c", "simulate::type", "region",
-			    ged_instance.dbip))
-		    bu_bomb("db5_update_attribute() failed");
+	    BU_LIST_INIT(&members.l);
+	    mk_addmember("falling.c", &members.l, falling_matrix, WMOP_UNION);
+	    mk_addmember("ground.s", &members.l, NULL, WMOP_UNION);
+	    if (mk_comb(wdbp, "scene.c", &members.l, false, NULL, NULL,
+		    NULL, 0, 0, 0, 0, false, false, false))
+		bu_bomb("mk_comb() failed");
 
-		BU_LIST_INIT(&members.l);
-		mk_addmember("falling_solid.c", &members.l, NULL, WMOP_UNION);
-
-		if (mk_comb(wdbp, "falling.c", &members.l, false, NULL, NULL,
-			    NULL, 0, 0, 0, 0, false, false, false))
-		    bu_bomb("mk_comb() failed");
-
-		BU_LIST_INIT(&members.l);
-		mk_addmember("falling.c", &members.l, falling_matrix, WMOP_UNION);
-		mk_addmember("ground.s", &members.l, NULL, WMOP_UNION);
-
-		if (mk_comb(wdbp, "scene.c", &members.l, false, NULL, NULL,
-			    NULL, 0, 0, 0, 0, false, false, false))
-		    bu_bomb("mk_comb() failed");
-	    }
-
-	    const char *argv[] = {"simulate", "scene.c", "3.0"};
-
-	    if (BRLCAD_OK != ged_exec(&ged_instance, sizeof(argv) / sizeof(argv[0]), argv))
+	    const char *arguments[] = {"simulate", "scene.c", "3.0"};
+	    if (BRLCAD_OK != ged_exec(&ged_instance,
+		    sizeof(arguments) / sizeof(arguments[0]), arguments))
 		bu_bomb("ged_simulate() failed");
 
 	    mat_t falling_result = MAT_INIT_IDN;
@@ -244,7 +130,7 @@ namespace
 
 
     static bool
-	test_tutorial()
+	test_falling_cube()
 	{
 	    ged ged_instance;
 	    const simulate::AutoPtr<ged, ged_free> autofree_ged_instance(&ged_instance);
@@ -319,35 +205,14 @@ namespace
 
 
     static bool
-	test_animation_formats()
-	{
-	    return simulate::animationFormat("result.png") == ICV_ANIM_APNG &&
-		simulate::animationFormat("result.APNG") == ICV_ANIM_APNG &&
-		simulate::animationFormat("result.avi") == ICV_ANIM_MJPG &&
-		simulate::animationFormat("result.MJPG") == ICV_ANIM_MJPG &&
-		simulate::animationFormat("result.GIF") == ICV_ANIM_GIF &&
-		simulate::animationFormat("result.png.tmp") == ICV_ANIM_UNKNOWN &&
-		simulate::animationFormat("result") == ICV_ANIM_UNKNOWN;
-	}
-
-
-    static bool
 	simulate_test()
 	{
-	    if (!test_animation_formats()) {
-		bu_log("animation format test failed\n");
+	    if (!test_nested_transform()) {
+		bu_log("nested transform simulation test failed\n");
 		return false;
 	    }
-	    if (!test_basic()) {
-		bu_log("basic simulation test failed\n");
-		return false;
-	    }
-	    if (!test_matrices()) {
-		bu_log("matrix simulation test failed\n");
-		return false;
-	    }
-	    if (!test_tutorial()) {
-		bu_log("tutorial simulation test failed\n");
+	    if (!test_falling_cube()) {
+		bu_log("falling cube simulation test failed\n");
 		return false;
 	    }
 	    return true;

@@ -313,19 +313,6 @@ cmd_diff(int ac, const char **av)
 
 /* ---- icv anim subcommand ---------------------------------------------- */
 
-static icv_anim_format_t
-anim_format_from_path(const char *path)
-{
-    const char *extension = path ? strrchr(path, '.') : NULL;
-    if (!extension) return ICV_ANIM_UNKNOWN;
-    if (BU_STR_EQUIV(extension, ".apng") || BU_STR_EQUIV(extension, ".png"))
-	return ICV_ANIM_APNG;
-    if (BU_STR_EQUIV(extension, ".avi") || BU_STR_EQUIV(extension, ".mjpg"))
-	return ICV_ANIM_MJPG;
-    if (BU_STR_EQUIV(extension, ".gif")) return ICV_ANIM_GIF;
-    return ICV_ANIM_UNKNOWN;
-}
-
 static bool
 explicit_animation_path(const char *path)
 {
@@ -370,7 +357,7 @@ cmd_anim(int ac, const char **av)
 
 	icv_anim_t *anim = icv_anim_read(anim_file);
 	if (!anim) {
-	    icv_anim_format_t fmt = anim_format_from_path(anim_file);
+	    icv_anim_format_t fmt = icv_anim_format_from_path(anim_file);
 	    if (fmt == ICV_ANIM_UNKNOWN) {
 		bu_log("Unknown animation format for '%s'.\n", anim_file);
 		return 1;
@@ -396,7 +383,7 @@ cmd_anim(int ac, const char **av)
 	} else if (BU_STR_EQUAL(action, "convert")) {
 	if (ac < 3) return 1;
 	const char *output_file = av[2];
-	icv_anim_format_t format = anim_format_from_path(output_file);
+	icv_anim_format_t format = icv_anim_format_from_path(output_file);
 	if (format == ICV_ANIM_UNKNOWN) {
 	    bu_log("Unknown output animation format for '%s'.\n", output_file);
 	    return 1;
@@ -661,9 +648,9 @@ main(int ac, const char **av)
      * containers even when they happen to contain a single frame. */
     if (!ret && bu_vls_strlen(&in_path) && bu_vls_strlen(&out_path)) {
 	const icv_anim_format_t input_anim_format =
-	    anim_format_from_path(bu_vls_addr(&in_path));
+	    icv_anim_format_from_path(bu_vls_addr(&in_path));
 	const icv_anim_format_t output_anim_format =
-	    anim_format_from_path(bu_vls_addr(&out_path));
+	    icv_anim_format_from_path(bu_vls_addr(&out_path));
 	if (input_anim_format != ICV_ANIM_UNKNOWN &&
 		output_anim_format != ICV_ANIM_UNKNOWN) {
 	    icv_anim_t *anim = icv_anim_read(bu_vls_addr(&in_path));

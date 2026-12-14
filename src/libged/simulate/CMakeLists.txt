@@ -40,7 +40,6 @@ set(
   rt_motion_state.cpp
   rt_roi_collision_shape.cpp
   sim_animate.cpp
-  sim_animate_format.cpp
   simulation.cpp
   utility.cpp
 )
@@ -72,7 +71,6 @@ cmakefiles(
   rt_motion_state.hpp
   rt_roi_collision_shape.hpp
   sim_animate.hpp
-  sim_animate_format.cpp
   simulation.hpp
   utility.hpp
 )

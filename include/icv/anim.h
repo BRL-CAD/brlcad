@@ -49,6 +49,17 @@ typedef struct icv_anim icv_anim_t;
 typedef struct icv_anim_writer icv_anim_writer_t;
 
 /**
+ * Determine an animation format from a path's filename extension.
+ *
+ * Extension matching is case-insensitive.  PNG and APNG extensions select
+ * APNG, AVI and MJPG extensions select MJPG, and GIF selects GIF.
+ *
+ * @param path The input or output path.
+ * @return The selected format, or ICV_ANIM_UNKNOWN for an unsupported path.
+ */
+ICV_EXPORT extern icv_anim_format_t icv_anim_format_from_path(const char *path);
+
+/**
  * Create a new empty animation object.
  *
  * @param format The output format.

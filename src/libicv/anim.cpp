@@ -41,6 +41,7 @@
 #include "bu/str.h"
 #include "bu/process.h"
 #include "bu/app.h"
+#include "bu/vls.h"
 
 #include "icv_private.h"
 #include "icv/anim.h"
@@ -655,6 +656,27 @@ extern "C" {
 }
 
 extern "C" {
+    icv_anim_format_t
+    icv_anim_format_from_path(const char *path)
+    {
+	struct bu_vls extension = BU_VLS_INIT_ZERO;
+	icv_anim_format_t format = ICV_ANIM_UNKNOWN;
+
+	if (path && bu_path_component(&extension, path, BU_PATH_EXT)) {
+	    const char *ext = bu_vls_cstr(&extension);
+	    if (BU_STR_EQUIV(ext, "png") || BU_STR_EQUIV(ext, "apng"))
+		format = ICV_ANIM_APNG;
+	    else if (BU_STR_EQUIV(ext, "avi") || BU_STR_EQUIV(ext, "mjpg"))
+		format = ICV_ANIM_MJPG;
+	    else if (BU_STR_EQUIV(ext, "gif"))
+		format = ICV_ANIM_GIF;
+	}
+
+	bu_vls_free(&extension);
+	return format;
+    }
+
+
     static icv_anim_format_t
     detect_anim_format(const char *filename)
     {
@@ -682,14 +704,7 @@ extern "C" {
 	    }
 	}
 
-	if (strstr(filename, ".apng") != NULL || strstr(filename, ".png") != NULL) {
-	    return ICV_ANIM_APNG;
-	} else if (strstr(filename, ".avi") != NULL || strstr(filename, ".mjpg") != NULL) {
-	    return ICV_ANIM_MJPG;
-	} else if (strstr(filename, ".gif") != NULL) {
-	    return ICV_ANIM_GIF;
-	}
-	return ICV_ANIM_UNKNOWN;
+	return icv_anim_format_from_path(filename);
     }
 
     static uint32_t avi_read_u32(FILE *fp)

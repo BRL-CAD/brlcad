@@ -175,6 +175,14 @@ int
 main(int argc, char **argv)
 {
     bu_setprogname(argv[0]);
+    bool valid = icv_anim_format_from_path("result.png") == ICV_ANIM_APNG &&
+	icv_anim_format_from_path("result.APNG") == ICV_ANIM_APNG &&
+	icv_anim_format_from_path("result.avi") == ICV_ANIM_MJPG &&
+	icv_anim_format_from_path("result.MJPG") == ICV_ANIM_MJPG &&
+	icv_anim_format_from_path("result.GIF") == ICV_ANIM_GIF &&
+	icv_anim_format_from_path("result.png.tmp") == ICV_ANIM_UNKNOWN &&
+	icv_anim_format_from_path("result") == ICV_ANIM_UNKNOWN &&
+	icv_anim_format_from_path(NULL) == ICV_ANIM_UNKNOWN;
     const char *apng = "icv_anim.apng";
     const char *gif = "icv_anim.gif";
     const char *mjpg = "icv_anim.avi";
@@ -184,7 +192,7 @@ main(int argc, char **argv)
     if (!red || !blue) return 1;
 
     icv_anim_t *anim = icv_anim_create(ICV_ANIM_APNG, 4, 3, 10);
-    bool valid = anim && icv_anim_add_frame(anim, red) == 0 &&
+    valid = valid && anim && icv_anim_add_frame(anim, red) == 0 &&
 	icv_anim_add_frame(anim, blue) == 0 &&
 	icv_anim_set_frame_delay(anim, 0, 50000) == 0 &&
 	icv_anim_set_frame_delay(anim, 1, 120000) == 0 &&

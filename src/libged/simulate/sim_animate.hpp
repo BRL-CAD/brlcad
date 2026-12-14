@@ -69,10 +69,6 @@ struct SimAnimOptions {
 };
 
 
-/** Determine an animation format from a filename extension. */
-icv_anim_format_t animationFormat(const std::string &path);
-
-
 /**
  * Manages per-simulation-run animation state: temporary frame files,
  * camera tracking, and final video assembly.

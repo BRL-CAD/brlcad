@@ -729,9 +729,6 @@ void print_rtwizard_state(struct rtwizard_settings *s) {
 }
 
 
-static icv_anim_format_t rtwizard_anim_format(const char *path);
-
-
 int rtwizard_imgformat_supported(int fmt) {
     if (fmt == BU_MIME_IMAGE_DPIX)
 	return 1;
@@ -750,7 +747,7 @@ int rtwizard_imgformat_supported(int fmt) {
 static int
 rtwizard_anim_path_supported(const char *path)
 {
-    return (rtwizard_anim_format(path) != ICV_ANIM_UNKNOWN);
+    return (icv_anim_format_from_path(path) != ICV_ANIM_UNKNOWN);
 }
 
 
@@ -807,24 +804,6 @@ rtwizard_set_state_ptbl(Tcl_Interp *interp, const char *key, struct bu_ptbl *ptb
     Tcl_DecrRefCount(obj);
 }
 #endif
-
-
-static icv_anim_format_t
-rtwizard_anim_format(const char *path)
-{
-    const char *ext = strrchr(path, '.');
-
-    if (!ext)
-	return ICV_ANIM_UNKNOWN;
-    if (BU_STR_EQUIV(ext, ".apng") || BU_STR_EQUIV(ext, ".png"))
-	return ICV_ANIM_APNG;
-    if (BU_STR_EQUIV(ext, ".avi") || BU_STR_EQUIV(ext, ".mjpg"))
-	return ICV_ANIM_MJPG;
-    if (BU_STR_EQUIV(ext, ".gif"))
-	return ICV_ANIM_GIF;
-
-    return ICV_ANIM_UNKNOWN;
-}
 
 
 #if RTWIZARD_HAVE_TCL

@@ -1,8 +1,8 @@
 if(BRLCAD_ENABLE_BULLET)
   brlcad_addexec(
     simulate_test
-    "simulate_test.cpp;../sim_animate_format.cpp"
-    "libged;libicv;${BULLET_LIBRARIES}"
+    simulate_test.cpp
+    "libged;${BULLET_LIBRARIES}"
     TEST
   )
   target_include_directories(simulate_test SYSTEM PRIVATE ${BULLET_INCLUDE_DIRS})

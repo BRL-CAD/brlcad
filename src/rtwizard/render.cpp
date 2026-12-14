@@ -1085,17 +1085,6 @@ write_text(const fs::path &path, const std::string &text)
     if (!output) throw std::runtime_error("unable to write '" + path.string() + "'");
 }
 
-static icv_anim_format_t
-animation_format(const char *path)
-{
-    const char *extension = strrchr(path, '.');
-    if (!extension) return ICV_ANIM_UNKNOWN;
-    if (BU_STR_EQUIV(extension, ".png") || BU_STR_EQUIV(extension, ".apng")) return ICV_ANIM_APNG;
-    if (BU_STR_EQUIV(extension, ".avi") || BU_STR_EQUIV(extension, ".mjpg")) return ICV_ANIM_MJPG;
-    if (BU_STR_EQUIV(extension, ".gif")) return ICV_ANIM_GIF;
-    return ICV_ANIM_UNKNOWN;
-}
-
 static void
 object_bounds(db_i *dbip, const std::vector<std::string> &objects, const mat_t transform,
     point_t minimum, point_t maximum)
@@ -1322,7 +1311,7 @@ render_animation(JobContext &job, const rtwizard_settings *s, const ViewState &v
 	throw std::runtime_error("frame range exceeds the animation's " + std::to_string(plan.frames.size()) + " frames");
     std::unique_ptr<icv_anim_t, decltype(&icv_anim_destroy)> animation(nullptr, &icv_anim_destroy);
     if (!ranged && !output.empty()) {
-	const icv_anim_format_t format = animation_format(bu_vls_addr(s->output_file));
+	const icv_anim_format_t format = icv_anim_format_from_path(bu_vls_addr(s->output_file));
 	if (format == ICV_ANIM_UNKNOWN)
 	    throw std::runtime_error("animation output must use .png, .apng, .avi, .mjpg, or .gif");
 	animation.reset(icv_anim_create(format, static_cast<uint32_t>(width),
@@ -1597,7 +1586,7 @@ rtwizard_preview_save(rtwizard_preview *preview, const char *filename, char **er
 		    publish(staged);
 		    return std::string();
 		}
-		const icv_anim_format_t format = animation_format(output_name.c_str());
+		const icv_anim_format_t format = icv_anim_format_from_path(output_name.c_str());
 		if (format == ICV_ANIM_UNKNOWN)
 		    throw std::runtime_error("animation output must use .png, .apng, .avi, .mjpg, or .gif");
 
