@@ -2373,6 +2373,22 @@ collect_union_terms(const union tree *node, std::vector<const union tree *> &ter
 }
 
 
+static const union tree *
+clip_by_union(const union tree *solid, const union tree *a, const union tree *b,
+    std::list<union tree> &path)
+{
+    if (!solid || !a || !b)
+	return NULL;
+
+    path.emplace_back();
+    borrow_binary_operands(path.back(), OP_UNION, a, b);
+    const union tree *mask = &path.back();
+    path.emplace_back();
+    borrow_binary_operands(path.back(), OP_INTERSECT, solid, mask);
+    return &path.back();
+}
+
+
 // Intersections and left-hand differences distribute over union.
 // Combine (A & X) and (A & Y) as A & (X | Y) even when both pieces
 // undergo the same later cuts. A differing subtractor is never a mask.
@@ -2397,9 +2413,7 @@ merge_clipped_terms(const union tree *a, const union tree *b, std::list<union tr
 	if (a->tr_op != OP_INTERSECT || left->tr_op == OP_DB_LEAF ||
 	    !trees_identical(left, b->tr_b.tb_left))
 	    return NULL;
-	path.emplace_back();
-	borrow_binary_operands(path.back(), OP_UNION, right, b->tr_b.tb_right);
-	right = &path.back();
+	return clip_by_union(left, right, b->tr_b.tb_right, path);
     }
     path.emplace_back();
     borrow_binary_operands(path.back(), a->tr_op, left, right);
@@ -2436,6 +2450,25 @@ factored_union(const union tree *root, std::list<union tree> &path)
     std::vector<const union tree *> terms;
     if (!collect_union_terms(root, terms))
 	return NULL;
+
+    // Clipping one leaf twice can leave coincident walls with different
+    // limits. Only pay for the union of its masks after the original
+    // pair has failed. The shared leaf can occur on either side.
+    if (terms.size() == 2 && terms[0]->tr_op == OP_INTERSECT &&
+	terms[1]->tr_op == OP_INTERSECT) {
+	const auto &a = terms[0]->tr_b;
+	const auto &b = terms[1]->tr_b;
+	for (const union tree *solid : {a.tb_left, a.tb_right}) {
+	    if (!solid || solid->tr_op != OP_DB_LEAF)
+		continue;
+	    const union tree *mask = solid == a.tb_left ? a.tb_right : a.tb_left;
+	    if (trees_identical(solid, b.tb_left))
+		return clip_by_union(solid, mask, b.tb_right, path);
+	    if (trees_identical(solid, b.tb_right))
+		return clip_by_union(solid, mask, b.tb_left, path);
+	}
+	return NULL;
+    }
 
     // Keep unrelated operands in source order. Each run must remove
     // the same complete subtree, including its leaf transforms.
