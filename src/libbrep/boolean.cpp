@@ -10784,6 +10784,19 @@ public:
 
 
 static bool
+singular_boundary(const ON_Surface &surface, const ON_Curve &curve)
+{
+    switch (surface.IsIsoparametric(curve)) {
+	case ON_Surface::S_iso: return surface.IsSingular(0);
+	case ON_Surface::E_iso: return surface.IsSingular(1);
+	case ON_Surface::N_iso: return surface.IsSingular(2);
+	case ON_Surface::W_iso: return surface.IsSingular(3);
+	default: return false;
+    }
+}
+
+
+static bool
 update_boolean_loop_tolerance(
     const ON_Surface *surface,
     const ON_SimpleArray<ON_Curve *> &loop,
@@ -10799,6 +10812,10 @@ update_boolean_loop_tolerance(
 	if (!get_face_boundary_curve_tolerances(surface, loop[curve_index],
 		point_tolerance, curve_parameter_tolerance))
 	{
+	    // A singular trim lifts to a point. It gives no bound on
+	    // parameter speed, but the other trims still constrain it.
+	    if (loop[curve_index] && singular_boundary(*surface, *loop[curve_index]))
+		continue;
 	    return false;
 	}
 	tolerance.point = std::min(tolerance.point, point_tolerance);
@@ -11304,19 +11321,6 @@ short_crossing_location(const ON_3dPoint &start, const ON_2dPoint &midpoint,
     return point_loop_location(midpoint, loop, side_tolerance,
 	tolerance.surface) == INSIDE_OR_ON_LOOP ?
 	CurvePoint::INSIDE : CurvePoint::OUTSIDE;
-}
-
-
-static bool
-singular_boundary(const ON_Surface &surface, const ON_Curve &curve)
-{
-    switch (surface.IsIsoparametric(curve)) {
-	case ON_Surface::S_iso: return surface.IsSingular(0);
-	case ON_Surface::E_iso: return surface.IsSingular(1);
-	case ON_Surface::N_iso: return surface.IsSingular(2);
-	case ON_Surface::W_iso: return surface.IsSingular(3);
-	default: return false;
-    }
 }
 
 
