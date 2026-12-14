@@ -512,6 +512,27 @@ check_process_session(struct ged *gedp)
     check(process_list(gedp) == first_process,
 	"changing objects unnecessarily restarted the NIRT server");
 
+    const char *set_units[] = {"nirt", "-e", "units cm;units", "left.r"};
+    check_contains(gedp, ged_exec(gedp, 4, set_units), "units = 'cm'",
+	"persistent NIRT setting was not applied");
+    const char *get_units[] = {"nirt", "-e", "units", "left.r"};
+    check_contains(gedp, ged_exec(gedp, 4, get_units), "units = 'cm'",
+	"NIRT setting did not persist between requests");
+    check(process_list(gedp) == first_process,
+	"persistent setting restarted the NIRT server");
+
+    const char *reset_units[] = {"nirt", "--reset", "-e", "units", "left.r"};
+    check_contains(gedp, ged_exec(gedp, 5, reset_units), "units = 'mm'",
+	"NIRT reset did not restore fresh invocation state");
+    std::string reset_process = process_list(gedp);
+    check(reset_process != first_process,
+	"NIRT reset did not replace the persistent server");
+    first_process = reset_process;
+    check_contains(gedp, nirt_process_shot(gedp, "left.r"), "left.r\n",
+	"query after NIRT reset failed");
+    check(process_list(gedp) == first_process,
+	"reset NIRT server was not reused");
+
     check_process_plot(gedp, "xyz 0 0 0;dir -1 0 0;s", {0.0});
     check_process_plot(gedp, "xyz 0 0.5 0;dir -1 0 0;s", {0.5});
     check_process_plot(gedp, "xyz 0 2 0;dir -1 0 0;s", {});

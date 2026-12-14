@@ -183,6 +183,23 @@ nirt_process_destroy(void *data)
     BU_PUT(session, struct ged_nirt_process);
 }
 
+static int
+nirt_process_reset(struct ged *gedp)
+{
+    Ged_Internal *internal = gedp->i->i;
+    struct ged_nirt_process *session =
+	(struct ged_nirt_process *)internal->nirt_process;
+    if (!session)
+	return BRLCAD_OK;
+    if (session->request) {
+	bu_vls_printf(gedp->ged_result_str,
+		"A NIRT request is already running.\n");
+	return BRLCAD_ERROR;
+    }
+    nirt_process_destroy(session);
+    return BRLCAD_OK;
+}
+
 static void
 nirt_process_database_changed(struct db_i *, struct directory *entry, int, void *data)
 {
@@ -657,7 +674,9 @@ ged_nirt_core(struct ged *gedp, int argc, const char *argv[])
 	nirt_cmd_print(gedp, &np);
 	if (!BU_STR_EQUAL(info_arg, "-L"))
 	    bu_vls_printf(gedp->ged_result_str,
-		    "GED option: --timeout-ms milliseconds (default %d)\n",
+		    "GED options:\n"
+		    "  --reset reset persistent state before this request\n"
+		    "  --timeout-ms milliseconds (default %d)\n",
 		    NIRT_REQUEST_TIMEOUT_MS);
 
 	int retcode = bu_process_wait_n(&np.p, 0);
@@ -742,6 +761,7 @@ ged_nirt_core(struct ged *gedp, int argc, const char *argv[])
     bu_color_from_rgb_chars(&nv.color_ovlp, rgbc);
 
     int request_timeout_ms = NIRT_REQUEST_TIMEOUT_MS;
+    int reset_session = 0;
 
     /* Do a nirt option parse to set nv values based on command line args. */
     if (argc > 0) {
@@ -749,10 +769,12 @@ ged_nirt_core(struct ged *gedp, int argc, const char *argv[])
 	size_t count = 0;
 	while (d[count].shortopt || d[count].longopt)
 	    count++;
-	d = (struct bu_opt_desc *)bu_realloc(d, (count + 2) * sizeof(*d), "nirt options");
-	BU_OPT(d[count], "", "timeout-ms", "milliseconds", bu_opt_int,
+	d = (struct bu_opt_desc *)bu_realloc(d, (count + 3) * sizeof(*d), "nirt options");
+	BU_OPT(d[count], "", "reset", NULL, NULL, &reset_session,
+		"reset persistent state before this request");
+	BU_OPT(d[count + 1], "", "timeout-ms", "milliseconds", bu_opt_int,
 		&request_timeout_ms, "maximum GED request duration (default 300000 ms)");
-	BU_OPT_NULL(d[count + 1]);
+	BU_OPT_NULL(d[count + 2]);
 	struct bu_vls optparse_msg = BU_VLS_INIT_ZERO;
 	int ac = bu_opt_parse(&optparse_msg, argc, (const char **)argv, d);
 	if (request_timeout_ms <= 0)
@@ -847,6 +869,12 @@ ged_nirt_core(struct ged *gedp, int argc, const char *argv[])
 	nirt_cli_opt_vals_free(&nv);
 	return BRLCAD_ERROR;
 
+    }
+
+    if (reset_session && nirt_process_reset(gedp) != BRLCAD_OK) {
+	bu_free(nirt, "nirt exec");
+	nirt_cli_opt_vals_free(&nv);
+	return BRLCAD_ERROR;
     }
 
     struct ged_nirt_process *process = nirt_process_get(gedp, nirt);

@@ -31,6 +31,13 @@ Additional arguments may be supplied on the command line. See the *nirt(1)* man 
 
 See the _nirt(1)_ man page for options documentation.
 
+*--reset*::
+Discard the cached NIRT subprocess before running this query. The new process
+starts with the same defaults as a fresh invocation, after which the current
+query's objects, options, formats, and scripts are applied. Resetting also
+discards prepared geometry. Without this option, successful queries preserve
+their NIRT state and reuse prepared geometry.
+
 *--timeout-ms* _milliseconds_::
 Limit the duration of a GED query, including sending its request and receiving
 the complete response. The default is 300000 milliseconds (five minutes), and
