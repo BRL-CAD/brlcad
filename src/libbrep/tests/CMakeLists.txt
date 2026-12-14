@@ -1513,6 +1513,11 @@ add_exact_corpus_test(havoc r.rot128 short_connector 26 131072 TIMEOUT 90 --ray-
 # the separate cap gap of about 0.000005 mm on both ray paths.
 add_exact_corpus_test(havoc r.rot328 ruled_strip 27 131072 TIMEOUT 90 --ray-tolerance 0.0000005 --require-trim-closure)
 
+# The first trim of a cylindrical face spans the seam. A later union
+# must preserve the gap between two rims about 0.00008 mm apart.
+# Joining the two unmatched edges loses 226 intervals in 65536 rays.
+add_exact_corpus_test(havoc r.rot340 separated_rims 58 131072 TIMEOUT 180 --ray-tolerance 0.000005 --require-trim-closure)
+
 # The long wall has a short model gap on a compressed parameter span.
 # Four corners need the curved rim continued to a neighboring trim.
 # The final union touches along two edges without joining the shells.
