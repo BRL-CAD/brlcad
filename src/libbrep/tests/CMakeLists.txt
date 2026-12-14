@@ -227,6 +227,33 @@ foreach(part straight tilted annular)
 endforeach()
 unset(pocket_ray)
 
+# The blocks have a gap that widens from 0.00002 to 0.00012 mm.
+# A separate sphere must not change the joint in any operand order.
+add_brep_boolean_fixture(brep_boolean_isolated_shells)
+foreach(part gap reverse late)
+  add_brep_boolean_success_case(
+    brep_boolean_isolated_shells_${part} brep_boolean_isolated_shells ${part}.r
+    --require-faces 13 --max-trim-gap 0.000001 --require-material-match
+    --ray-tolerance 0.000005 --require-interval 0.00001,1,2,1,0,0,0.00002,9.99999
+  )
+endforeach()
+# Keep a nested cavity, retain or discard the remote sphere according
+# to the operation, and exercise an empty local subtraction.
+foreach(part cavity cross cut tool common)
+  set(shell_faces 6)
+  if(part STREQUAL "cavity" OR part STREQUAL "cross")
+    set(shell_faces 12)
+  elseif(part STREQUAL "cut")
+    set(shell_faces 1)
+  endif()
+  add_brep_boolean_success_case(
+    brep_boolean_isolated_shells_${part} brep_boolean_isolated_shells ${part}.r
+    --require-faces ${shell_faces} --max-trim-gap 0.000001 --require-material-match
+    --ray-tolerance 0.000005
+  )
+endforeach()
+unset(shell_faces)
+
 # The two orientations of the same nearly tangent wall must expose
 # the same hemisphere. A narrow or sufficiently oblique wall still cuts it.
 add_brep_boolean_fixture(brep_boolean_finite_cap)
@@ -1337,6 +1364,13 @@ add_exact_corpus_test(havoc lt_r.plite1 half_sphere 6 16384 TIMEOUT 90 --ray-tol
 add_exact_corpus_test(havoc rt_r.plite2 half_spheroid 5 16384 TIMEOUT 90 --ray-tolerance 0.000005 --require-trim-closure)
 add_exact_corpus_test(havoc r.wipe3 tangent_cap 35 16384 TIMEOUT 90 --ray-tolerance 0.000005 --require-trim-closure)
 
+# Start inside the gap between the angled end and the annular sector.
+# Fusing these faces gave a closed result with a hit behind the origin.
+add_exact_corpus_test(
+  havoc r.wipe9 isolated_shells 27 262144 --max-trim-gap 0.000001 --ray-tolerance 0.000005
+  --require-interval 16092,115,214.09683,0,0,1,0.00005603565,10.4844939273
+)
+
 # Require two natural spherical walls to join the matching cylinder
 # rims.  The native B-Rep trace of r.rad1 misses a grazing interval even
 # on the analytic hemisphere.  Keep the semantic and topology checks.
@@ -2083,6 +2117,7 @@ cmakefiles(
   brep_boolean_pipe_rim.asc
   brep_boolean_pipe_notch.asc
   brep_boolean_plate_pockets.asc
+  brep_boolean_isolated_shells.asc
   brep_boolean_finite_cap.asc
   brep_boolean_nested_cuts.asc
   brep_boolean_blind_seam.asc

@@ -20846,31 +20846,24 @@ boolean_face_is_disjoint_from_component_bounds(
 
 
 static bool
-boolean_component_bounds_are_separated(
-    const std::vector<ON_BoundingBox> &first_component_bboxes,
-    const std::vector<ON_BoundingBox> &second_component_bboxes)
+boolean_component_is_disjoint_from_bounds(const ON_BoundingBox &box,
+    const std::vector<ON_BoundingBox> &others, double tolerance)
 {
-    if (first_component_bboxes.empty() || second_component_bboxes.empty()) {
-	return false;
-    }
+    return !others.empty() && std::all_of(others.begin(), others.end(),
+	[&](const ON_BoundingBox &other) {
+	    return box.MinimumDistanceTo(other) > tolerance;
+	});
+}
 
-    for (size_t first_index = 0;
-	 first_index < first_component_bboxes.size();
-	 ++first_index)
-    {
-	for (size_t second_index = 0;
-	     second_index < second_component_bboxes.size();
-	     ++second_index)
-	{
-	    if (first_component_bboxes[first_index].MinimumDistanceTo(
-		second_component_bboxes[second_index]) <= ON_ZERO_TOLERANCE)
-	    {
-		return false;
-	    }
-	}
-    }
 
-    return true;
+static bool
+boolean_component_bounds_are_separated(const std::vector<ON_BoundingBox> &first,
+    const std::vector<ON_BoundingBox> &second)
+{
+    return !first.empty() && std::all_of(first.begin(), first.end(),
+	[&](const ON_BoundingBox &box) {
+	    return boolean_component_is_disjoint_from_bounds(box, second, ON_ZERO_TOLERANCE);
+	});
 }
 
 
@@ -23342,30 +23335,6 @@ boolean_face_requires_intersection(
 
 
 static bool
-boolean_component_is_disjoint_from_bounds(
-    const ON_BoundingBox &component_bbox,
-    const std::vector<ON_BoundingBox> &other_component_bboxes)
-{
-    if (other_component_bboxes.empty()) {
-	return false;
-    }
-
-    for (size_t component_index = 0;
-	 component_index < other_component_bboxes.size();
-	 ++component_index)
-    {
-	if (component_bbox.MinimumDistanceTo(
-		other_component_bboxes[component_index]) <= INTERSECTION_TOL)
-	{
-	    return false;
-	}
-    }
-
-    return true;
-}
-
-
-static bool
 boolean_disjoint_component_is_preserved(
     bool first_operand,
     op_type operation)
@@ -23398,7 +23367,7 @@ classify_disjoint_boolean_components(
 	 ++component_index)
     {
 	if (!boolean_component_is_disjoint_from_bounds(
-		component_bboxes[component_index], other_component_bboxes))
+		component_bboxes[component_index], other_component_bboxes, INTERSECTION_TOL))
 	{
 	    continue;
 	}
@@ -37506,6 +37475,50 @@ static bool
 boolean_thin_overlap(const ON_Brep &first, const ON_Brep &second, double resolution);
 
 
+// A remote shell can defeat an otherwise conclusive convex side test
+// or change the repair distance at a narrow joint. Limit the complete
+// operation to the interacting shells, including their edge repairs.
+// Keep possible cavities with their enclosing shells. Separation from
+// the peer alone does not establish independence within an operand.
+static std::unique_ptr<ON_Brep>
+interacting_shells(const ON_Brep &body, const std::vector<ON_BoundingBox> &boxes,
+    const std::vector<std::vector<int>> &faces, const std::vector<ON_BoundingBox> &peer,
+    bool keep_separate, std::vector<BooleanPreservedComponent> &preserved)
+{
+    if (boxes.size() < 2)
+	return nullptr;
+
+    std::vector<int> active;
+    std::vector<size_t> separate;
+    for (size_t i = 0; i < boxes.size(); ++i) {
+	if (boolean_component_is_disjoint_from_bounds(boxes[i], peer, ON_ZERO_TOLERANCE))
+	    separate.push_back(i);
+	else
+	    active.insert(active.end(), faces[i].begin(), faces[i].end());
+    }
+    if (separate.empty() || active.empty())
+	return nullptr;
+
+    // Preserve face order. The component walk visits neighbors first.
+    std::sort(active.begin(), active.end());
+    std::unique_ptr<ON_Brep> part(body.DuplicateFaces(
+	static_cast<int>(active.size()), active.data(), false));
+    ON_BoundingBox bounds;
+    if (!part || !part->IsValid() || !part->IsSolid() ||
+	!boolean_brep_bounding_box(part.get(), bounds))
+	return nullptr;
+    for (size_t i : separate) {
+	if (!(bounds.MinimumDistanceTo(boxes[i]) > ON_ZERO_TOLERANCE))
+	    return nullptr;
+    }
+    if (keep_separate) {
+	for (size_t i : separate)
+	    preserved.emplace_back(&body, faces[i]);
+    }
+    return part;
+}
+
+
 static int
 evaluate_boolean(ON_Brep *evaluated_brep, const ON_Brep *brep1,
     const ON_Brep *brep2, op_type operation,
@@ -37579,20 +37592,24 @@ evaluate_boolean(ON_Brep *evaluated_brep, const ON_Brep *brep1,
 	    }
 	}
 
-	/* Deal with the trivial cases up front */
+	std::unique_ptr<ON_Brep> left, right;
 	bool component_bounds_are_separated =
 	    brep1_bbox.MinimumDistanceTo(brep2_bbox) > ON_ZERO_TOLERANCE;
 	if (!component_bounds_are_separated) {
-	    std::vector<ON_BoundingBox> brep1_component_bboxes;
-	    std::vector<ON_BoundingBox> brep2_component_bboxes;
-	    if (boolean_brep_component_bounding_boxes(brep1,
-		brep1_component_bboxes) &&
-		boolean_brep_component_bounding_boxes(brep2,
-		    brep2_component_bboxes))
+	    std::vector<ON_BoundingBox> boxes1, boxes2;
+	    std::vector<std::vector<int>> faces1, faces2;
+	    if (boolean_brep_component_bounding_boxes(brep1, boxes1, &faces1) &&
+		boolean_brep_component_bounding_boxes(brep2, boxes2, &faces2))
 	    {
-		component_bounds_are_separated =
-		    boolean_component_bounds_are_separated(brep1_component_bboxes,
-			brep2_component_bboxes);
+		component_bounds_are_separated = boolean_component_bounds_are_separated(boxes1, boxes2);
+		if (!component_bounds_are_separated && boolean_ssi_tolerance >= INTERSECTION_TOL &&
+		    boolean_classification_tolerance >= INTERSECTION_TOL &&
+		    max_corner_motion >= BREP_EDGE_MISS_TOLERANCE) {
+		    left = interacting_shells(*brep1, boxes1, faces1, boxes2,
+			boolean_disjoint_component_is_preserved(true, operation), preserved_components);
+		    right = interacting_shells(*brep2, boxes2, faces2, boxes1,
+			boolean_disjoint_component_is_preserved(false, operation), preserved_components);
+		}
 	    }
 	}
 	if (!component_bounds_are_separated) {
@@ -37623,6 +37640,30 @@ evaluate_boolean(ON_Brep *evaluated_brep, const ON_Brep *brep1,
 	    //dplot->WriteLog();
 	    return finalize_boolean_output(evaluated_brep);
 	}
+
+    if (left || right) {
+	// Each trial drops at least one whole shell. Run the usual
+	// refinement sequence on the smaller operands under the same
+	// work budget. On failure retry with the original face indices.
+	ON_Brep result;
+	brep_boolean_failure_info trial;
+	const int status = ON_Boolean(&result, left ? left.get() : brep1,
+	    right ? right.get() : brep2, operation, &trial, prefer_planar);
+	record_boolean_intersection_candidates(trial.intersection_candidates);
+	record_boolean_intersection_events(trial.intersection_events);
+	if (status == BREP_BOOLEAN_BUDGET_EXCEEDED || status == BREP_BOOLEAN_INTERNAL_ERROR)
+	    return status;
+	if (status >= BREP_BOOLEAN_SUCCESS &&
+	    append_boolean_preserved_components(&result, preserved_components)) {
+	    if (!result.m_F.Count())
+		return BREP_BOOLEAN_EMPTY;
+	    if (result.IsValid() && result.IsSolid()) {
+		evaluated_brep->Append(result);
+		return BREP_BOOLEAN_SUCCESS;
+	    }
+	}
+	preserved_components.clear();
+    }
 
     const int face_count1 = brep1->m_F.Count();
     const int face_count2 = brep2->m_F.Count();
