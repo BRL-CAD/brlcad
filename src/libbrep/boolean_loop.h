@@ -143,6 +143,19 @@ for_each_boolean_bezier_span(const ON_NurbsCurve &curve, Visitor visit,
 }
 
 
+static bool
+boolean_add_span_bounds(const ON_BezierCurve &span, ON_BoundingBox &bounds)
+{
+    for (int i = 0; i < span.CVCount(); ++i) {
+	ON_3dPoint point;
+	if (!(span.Weight(i) > 0.0) || !span.GetCV(i, point) ||
+	    !point.IsValid() || !bounds.Set(point, bounds.IsValid()))
+	    return false;
+    }
+    return bounds.IsValid();
+}
+
+
 // A shared corner can leave only a point of an intersection after
 // clipping. Close endpoints alone do not exclude a curved loop. Bound
 // all contributing spans in model space before splitting the UV curves.
@@ -160,13 +173,7 @@ boolean_point_contact(const ON_Curve &curve, const ON_Interval &clip, double tol
 
     ON_BoundingBox bounds;
     return for_each_boolean_bezier_span(*nurbs, [&](const ON_BezierCurve &span) {
-	for (int i = 0; i < span.CVCount(); ++i) {
-	    ON_3dPoint point;
-	    if (!(span.Weight(i) > 0.0) || !span.GetCV(i, point) ||
-		!point.IsValid() || !bounds.Set(point, bounds.IsValid()))
-		return false;
-	}
-	return bounds.IsValid() && bounds.Diagonal().Length() < tolerance;
+	return boolean_add_span_bounds(span, bounds) && bounds.Diagonal().Length() < tolerance;
     }, &clip);
 }
 
@@ -549,11 +556,34 @@ boolean_loop_is_collinear(const ON_SimpleArray<ON_Curve *> &loop)
 }
 
 
+// A long oblique edge can enclose the whole loop in its bounding
+// box. A witness outside every positive-weight span rules out a
+// retrace without constructing and comparing all pairs of arcs.
+static bool
+boolean_point_off_curve(const ON_3dPoint &point, const ON_Curve &curve,
+    double tolerance)
+{
+    ON_NurbsCurve nurbs;
+    if (!curve.GetNurbForm(nurbs))
+	return false;
+    return for_each_boolean_bezier_span(nurbs, [&](const ON_BezierCurve &span) {
+	ON_BoundingBox bounds;
+	if (!boolean_add_span_bounds(span, bounds))
+	    return false;
+	if (bounds.MinimumDistanceTo(point) > tolerance)
+	    return true;
+	if (span.Degree() != 1)
+	    return false;
+	const ON_Line line(span.PointAt(0.0), span.PointAt(1.0));
+	return line.IsValid() && line.MinimumDistanceTo(point) > tolerance;
+    });
+}
+
+
 // Every split below assigns each whole curve to just one of the two
 // arcs.  On a retrace, every point of that curve must also occur on a
-// different curve.  One point outside all the other bounds rules out
-// every split, before duplicating and comparing potentially long arcs.
-// Overlapping bounds prove nothing.  Keep the full test in that case.
+// different curve. Check the whole-curve boxes first. If every probe
+// could still lie on another curve, keep the full equivalence test.
 static bool
 boolean_loop_has_unmatched_point(const ON_SimpleArray<ON_Curve *> &loop)
 {
@@ -574,7 +604,8 @@ boolean_loop_has_unmatched_point(const ON_SimpleArray<ON_Curve *> &loop)
 	    continue;
 	bool covered = false;
 	for (int j = 0; j < loop.Count(); ++j) {
-	    if (i != j && bounds[j].MinimumDistanceTo(point) <= tolerance) {
+	    if (i != j && bounds[j].MinimumDistanceTo(point) <= tolerance &&
+		!boolean_point_off_curve(point, *loop[j], tolerance)) {
 		covered = true;
 		break;
 	    }

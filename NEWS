@@ -13,6 +13,7 @@ changes made.  See document footer for additional details.
 --- 202X-XX-XX  Release 7.48.0                                     ---
 ----------------------------------------------------------------------
 
+* sped up retrace checks on long B-Rep loops - Cliff Yapp
 * closed B-Rep trim gaps at curved wall corners - Cliff Yapp
 * preserved edge contacts in coplanar B-Rep unions - Cliff Yapp
 * fixed B-Rep overlap curves ending at closed seams - Cliff Yapp
