@@ -626,6 +626,7 @@ struct BooleanConversionState {
     bool evaluated_boolean = false;
     bool prefer_planar = false;
     bool grouping_cuts = false;
+    bool factoring_union = false;
 };
 
 
@@ -1546,7 +1547,8 @@ conv_tree(
     const ON_Brep *finite_context,
     const std::string &tree_path,
     fastf_t model_expansion,
-    BooleanConversionState &state);
+    BooleanConversionState &state,
+    bool union_term = false);
 
 
 /* A snapped ARB may also be reordered into its canonical storage.  Compare
@@ -2287,6 +2289,111 @@ borrow_binary_operands(union tree &node, int op, const union tree *left,
 }
 
 
+static const union tree *
+join_union_terms(const std::vector<const union tree *> &terms, std::list<union tree> &path)
+{
+    const union tree *joined = terms.front();
+    for (size_t i = 1; i < terms.size(); ++i) {
+	path.emplace_back();
+	borrow_binary_operands(path.back(), OP_UNION, joined, terms[i]);
+	joined = &path.back();
+    }
+    return joined;
+}
+
+
+// A cut repeated on every term distributes over their union. Moving it
+// outside exposes terms that can absorb other cuts, for example
+// ((A - B) - D) union ((B - C) - D) union (C - D) = (C union (A union B)) - D.
+// Start with the uncut terms. Only discard a subtractor once its entire
+// transformed operand is present, so (A - B) union (B - A) cannot cancel.
+static const union tree *
+absorb_shared_cuts(const std::vector<const union tree *> &terms,
+    size_t begin, size_t end, std::list<union tree> &path)
+{
+    std::vector<const union tree *> included;
+    std::vector<const union tree *> pieces;
+    for (size_t i = begin; i < end; ++i) {
+	const union tree *base = terms[i]->tr_b.tb_left;
+	if (!base)
+	    return NULL;
+	if (base->tr_op == OP_SUBTRACT)
+	    pieces.push_back(base);
+	else
+	    included.push_back(base);
+    }
+    const size_t uncut = included.size();
+    for (size_t i = 0; i < included.size(); ++i) {
+	for (const union tree *&piece : pieces) {
+	    if (piece->tr_op != OP_SUBTRACT || !piece->tr_b.tb_left ||
+		!trees_identical(piece->tr_b.tb_right, included[i]))
+		continue;
+	    piece = piece->tr_b.tb_left;
+	    included.push_back(piece);
+	}
+    }
+    // Factoring alone can make an intersection much more expensive.
+    // Require an actual absorption before replaying the combination.
+    if (included.size() == uncut)
+	return NULL;
+
+    // Join the pieces in source order before attaching them to their
+    // common support. Repeatedly cutting the support can split the same
+    // short edge at each attachment.
+    included.resize(uncut);
+    included.push_back(join_union_terms(pieces, path));
+    const union tree *joined = join_union_terms(included, path);
+    path.emplace_back();
+    borrow_binary_operands(path.back(), OP_SUBTRACT, joined, terms[begin]->tr_b.tb_right);
+    return &path.back();
+}
+
+
+static bool
+collect_union_terms(const union tree *node, std::vector<const union tree *> &terms)
+{
+    if (!node)
+	return false;
+    if (node->tr_op == OP_UNION)
+	return collect_union_terms(node->tr_b.tb_left, terms) &&
+	    collect_union_terms(node->tr_b.tb_right, terms);
+    terms.push_back(node);
+    return true;
+}
+
+
+static const union tree *
+factored_union(const union tree *root, std::list<union tree> &path)
+{
+    std::vector<const union tree *> terms;
+    if (!collect_union_terms(root, terms))
+	return NULL;
+
+    // Keep unrelated operands in source order. Each run must remove
+    // the same complete subtree, including its leaf transforms.
+    std::vector<const union tree *> result;
+    for (size_t begin = 0; begin < terms.size();) {
+	size_t end = begin + 1;
+	const union tree *term = terms[begin];
+	if (term->tr_op == OP_SUBTRACT) {
+	    while (end < terms.size() && terms[end]->tr_op == OP_SUBTRACT &&
+		trees_identical(terms[end]->tr_b.tb_right, term->tr_b.tb_right))
+		++end;
+	}
+	const union tree *group = end > begin + 1 ?
+	    absorb_shared_cuts(terms, begin, end, path) : NULL;
+	if (group)
+	    result.push_back(group);
+	else
+	    result.insert(result.end(), terms.begin() + begin, terms.begin() + end);
+	begin = end;
+    }
+    if (result.size() == terms.size())
+	return NULL;
+    return join_union_terms(result, path);
+}
+
+
 // ((A - C) intersect B) = ((A intersect B) - C). Rebuild only the
 // path to a matching difference. Crossing a union or the right side
 // of another difference would change which material the cut removes.
@@ -2792,7 +2899,8 @@ conv_tree(
     const ON_Brep *finite_context,
     const std::string &tree_path,
     fastf_t model_expansion,
-    BooleanConversionState &state)
+    BooleanConversionState &state,
+    bool union_term)
 {
     if (b == NULL || *b == NULL || t == NULL || dbip == NULL) {
 	record_tree_failure(state, RT_BREP_FAILURE_STAGE_TREE_STRUCTURE,
@@ -2801,6 +2909,40 @@ conv_tree(
 	if (b != NULL)
 	    *b = NULL;
 	return BREP_BOOLEAN_INVALID_INPUT;
+    }
+
+    // Retry the complete union, including one reached through a
+    // combination leaf. Replaying successive prefixes of a union would
+    // miss later absorbing terms and repeatedly evaluate the same cuts.
+    if (t->tr_op == OP_UNION && !union_term && !regularization && !state.factoring_union) {
+	BooleanConversionState trial(state);
+	ON_Brep *candidate = *b;
+	const int primary = conv_tree(b, t, dbip, tol, NULL, bound, finite_context,
+	    tree_path, model_expansion, state, true);
+	if (!boolean_status_retryable(primary))
+	    return primary;
+
+	std::list<union tree> path;
+	const union tree *alternate = factored_union(t, path);
+	if (!alternate)
+	    return primary;
+
+	// The original owner survives a failed conversion. Use a clean
+	// result and the state from before this union, so discarded cuts
+	// cannot contribute repairs or displacements to the new result.
+	candidate->Destroy();
+	trial.factoring_union = true;
+	trial.capture_failure_snapshot = false;
+	const int status = conv_tree(&candidate, alternate, dbip, tol, NULL,
+	    bound, finite_context, tree_path + ".S", model_expansion, trial);
+	if (status < BREP_BOOLEAN_SUCCESS && status != BREP_BOOLEAN_BUDGET_EXCEEDED)
+	    return primary;
+	trial.factoring_union = false;
+	trial.capture_failure_snapshot = state.capture_failure_snapshot;
+	trial.regularization_attempts = state.regularization_attempts;
+	state = trial;
+	*b = candidate;
+	return status;
     }
 
     ON_Brep *left = NULL, *right = NULL, *old = NULL;
@@ -3031,7 +3173,7 @@ conv_tree(
 		old = right = ON_Brep::New();
 		ret = conv_tree(&right, t->tr_b.tb_right, dbip, tol,
 		    regularization, bound, finite_context, tree_path + ".R",
-		    model_expansion, state);
+		    model_expansion, state, t->tr_op == OP_UNION);
 		if (ret < BREP_BOOLEAN_SUCCESS) {
 		    delete old;
 		    break;
@@ -3040,7 +3182,7 @@ conv_tree(
 		old = left = ON_Brep::New();
 		ret = conv_tree(&left, t->tr_b.tb_left, dbip, tol,
 		    regularization, bound, finite_context, tree_path + ".L",
-		    model_expansion, state);
+		    model_expansion, state, t->tr_op == OP_UNION);
 		if (ret < BREP_BOOLEAN_SUCCESS) {
 		    delete old;
 		    delete right;
@@ -3246,7 +3388,7 @@ conv_tree(
 	ret = BREP_BOOLEAN_UNSUPPORTED;
     }
     if (boolean_status_retryable(ret) && regularization == NULL &&
-	retry_eligible && t != state.root_tree)
+	!state.factoring_union && retry_eligible && t != state.root_tree)
     {
 	for (fastf_t scale : BREP_BOOLEAN_REGULARIZATION_SCALES) {
 	    state.regularization_attempts++;

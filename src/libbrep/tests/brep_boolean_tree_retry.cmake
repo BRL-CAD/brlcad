@@ -128,3 +128,12 @@ endfunction()
 
 check_intervals(retry_scaled_nested approximate)
 check_intervals(thin_intersection exact --require-faces 7 --require-trim-closure --ray-tolerance 0.00000005)
+
+# The isolated worker wraps the named combination in a database leaf.
+# Both entry points must find the absorption inside the union. The
+# original perturbation retry returned 37 faces with extra material.
+check_intervals(r.rot428 exact --require-faces 26 --require-trim-closure --ray-tolerance 0.000005)
+require_output("brep r.rot428 brep" "r.rot428.brep is made")
+require_output("brep r.rot428.brep info" "faces: +26")
+require_output("brep r.rot428.brep valid" "brep is valid")
+require_output("brep r.rot428.brep solid" "brep is solid")
