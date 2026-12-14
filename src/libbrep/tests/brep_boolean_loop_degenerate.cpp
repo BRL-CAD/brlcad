@@ -293,9 +293,12 @@ check_point_contact()
     const double step = INTERSECTION_TOL / (4.0 * circle.Circumference());
     const ON_Interval corner(0.5 - step, 0.5 + step);
     const ON_Interval loop(step, 1.0 - step);
-    if (!boolean_point_contact(rim, corner) ||
+    // A second pass resolves this corner into two distinct endpoints.
+    const double refined = 0.5 * rim.PointAt(corner.Min()).DistanceTo(rim.PointAt(corner.Max()));
+    if (!boolean_point_contact(rim, corner, INTERSECTION_TOL) ||
+	boolean_point_contact(rim, corner, refined) ||
 	rim.PointAt(loop.Min()).DistanceTo(rim.PointAt(loop.Max())) >= INTERSECTION_TOL ||
-	boolean_point_contact(rim, loop))
+	boolean_point_contact(rim, loop, INTERSECTION_TOL))
 	return 1;
     return 0;
 }
