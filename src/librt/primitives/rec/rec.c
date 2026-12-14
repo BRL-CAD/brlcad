@@ -431,14 +431,18 @@ rt_rec_prep(struct soltab *stp, struct rt_db_internal *ip, struct rt_i *rtip)
     if (! NEAR_ZERO(f, RT_DOT_TOL)) {
 	return 1;		/* BAD */
     }
-    f = VDOT(tip->h, tip->a) / (mag_h * mag_a);
-    if (! NEAR_ZERO(f, RT_DOT_TOL)) {
-	return 1;		/* BAD */
-    }
-    f = VDOT(tip->h, tip->b) / (mag_h * mag_b);
-    if (! NEAR_ZERO(f, RT_DOT_TOL)) {
-	return 1;		/* BAD */
-    }
+    const fastf_t ha = VDOT(tip->h, tip->a) / (mag_h * mag_a);
+    const fastf_t hb = VDOT(tip->h, tip->b) / (mag_h * mag_b);
+    if (!NEAR_ZERO(ha, RT_DOT_TOL) || !NEAR_ZERO(hb, RT_DOT_TOL))
+	return 1;
+
+    /* The REC transform treats H as perpendicular to the end planes.
+     * Bound both the lateral shift of the far end and the excursion
+     * of a rim along H. Leave larger shears to the TGC transform. */
+    const fastf_t dist = rtip ? rtip->rti_tol.dist : RT_LEN_TOL;
+    if (magsq_h * (ha * ha + hb * hb) > dist * dist ||
+	magsq_a * ha * ha + magsq_b * hb * hb > dist * dist)
+	return 1;
 
     /*
      * This TGC is really an REC
