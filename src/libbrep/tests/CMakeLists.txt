@@ -398,9 +398,13 @@ add_brep_boolean_fixture(brep_boolean_meridian_cap)
 # The crown overhangs the barrel by 0.0000004 mm. Its section is
 # about 0.00115 mm below the end plane. The wider cap tests a displaced
 # equator and puts the spheroid first.
-foreach(part join reverse inside crossed clipped angled opposite crown wide)
+# At the smaller end a tapered wall only meets the meridian. The
+# larger cap also crosses the wall on a closed curve inside the rim.
+foreach(part join reverse inside crossed clipped angled opposite crown wide growing shrinking tapered)
   if(part STREQUAL "inside")
     set(meridian_faces 2)
+  elseif(part STREQUAL "shrinking" OR part STREQUAL "tapered")
+    set(meridian_faces 5)
   elseif(part STREQUAL "join" OR part STREQUAL "reverse")
     set(meridian_faces 4)
   else()
