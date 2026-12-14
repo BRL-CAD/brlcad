@@ -470,6 +470,20 @@ add_brep_boolean_success_case(
   --ray-tolerance 0.000005
 )
 
+# Two cuts run from the opening to the outer loop of a cylinder.
+# The axial probe through the remaining wall sees only the lid if
+# the cut crosses the seam, and the full height if it stops short.
+add_brep_boolean_success_case(
+  brep_boolean_cycle_across_seam brep_boolean_hole_cycle across.r
+  --require-faces 8 --require-trim-closure --require-material-match
+  --ray-tolerance 0.000005 --require-interval 9.5,0,-6,0,0,1,10,11
+)
+add_brep_boolean_success_case(
+  brep_boolean_cycle_before_seam brep_boolean_hole_cycle short.r
+  --require-faces 9 --require-trim-closure --require-material-match
+  --ray-tolerance 0.000005 --require-interval 9.5,0,-6,0,0,1,1,11
+)
+
 # The tilted cylinder crosses the larger cap at a knot and at
 # the periodic seam. A closed section loses one exposed half-disk.
 add_brep_boolean_fixture(brep_boolean_crossing_caps)

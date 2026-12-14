@@ -13,6 +13,7 @@ changes made.  See document footer for additional details.
 --- 202X-XX-XX  Release 7.48.0                                     ---
 ----------------------------------------------------------------------
 
+* fixed B-Rep cuts across openings in cylindrical walls - Cliff Yapp
 * preserved distinct nearby cuts in B-Rep loop splits - Cliff Yapp
 * improved B-Rep unions of repeated clipped solids - Cliff Yapp
 * avoided excess B-Rep intersections at trimmed rims - Cliff Yapp
