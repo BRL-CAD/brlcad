@@ -318,9 +318,10 @@ check_translated_segment()
 	ON_NurbsCurve curve;
 	const bool small = radius < INTERSECTION_TOL;
 	if (!ON_Circle(ON_3dPoint::Origin, radius).GetNurbForm(curve) ||
-	    boolean_short_segment(curve, INTERSECTION_TOL) != small ||
+	    boolean_collapsible_segment(curve, INTERSECTION_TOL, true) != small ||
 	    !curve.Translate(offset) ||
-	    boolean_short_segment(curve, INTERSECTION_TOL) != small) {
+	    boolean_collapsible_segment(curve, INTERSECTION_TOL, true) != small ||
+	    boolean_collapsible_segment(curve, INTERSECTION_TOL, false)) {
 	    bu_log("Incorrect extent for a circular segment of radius %g\n", radius);
 	    return 1;
 	}
