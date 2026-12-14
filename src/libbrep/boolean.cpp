@@ -10019,15 +10019,15 @@ boolean_certify_outer_inner_loop_pair(
 	    first_model.DistanceTo(second_model) <= model_tolerance;
     }
 
-    // One periodic cutter can cross an annulus more than once.  Require
-    // consistent provenance per arc, without requiring different peers.
-    const bool planar_pair = face->m_innerloop.size() == 1 &&
+    // On a curved face only pair two branches of the same intersection.
+    // A planar annulus can also be divided by different cutter faces.
+    const bool annular_pair = face->m_innerloop.size() == 1 &&
 	curves[first_curve_index].m_ssi_curves.Count() == 1 &&
 	curves[second_curve_index].m_ssi_curves.Count() == 1 &&
-	surface->IsPlanar() && separated_inner_endpoints &&
+	(first_peer == second_peer || surface->IsPlanar()) && separated_inner_endpoints &&
 	first_outer.m_hit.m_point.DistanceTo(second_outer.m_hit.m_point) >
 	    parameter_tolerance;
-    if (!periodic_pair && !planar_pair) {
+    if (!periodic_pair && !annular_pair) {
 	return false;
     }
 
@@ -10169,6 +10169,8 @@ close_certified_outer_inner_loop_pairs(
 		if (!boolean_certify_outer_inner_loop_pair(curves, open[i],
 			open[j], face, source_face_index, model_bounds, pair))
 		    continue;
+		if (!pair.m_periodic && open.size() != 2)
+		    continue;
 		candidates.push_back(pair);
 		++counts[open[i]];
 		++counts[open[j]];
@@ -10180,6 +10182,10 @@ close_certified_outer_inner_loop_pairs(
 		    counts[pair.m_second_curve] == 1;
 	    });
 	if (unique == candidates.end())
+	    return false;
+	// Distinct endpoints alone do not rule out a crossing in the
+	// interior. Bound both arcs in the common parameter chart.
+	if (!unique->m_periodic && !order_annular_cuts(curves, face, open))
 	    return false;
 	candidates.front() = *unique;
 	candidates.resize(1);
@@ -10217,7 +10223,7 @@ close_certified_outer_inner_loop_pairs(
 	if (DEBUG_BREP_BOOLEAN) {
 	    bu_log("Closed %s Boolean SSI fragments %d/%d on source face %d "
 		"through inner loop %d.\n",
-		candidate.m_periodic ? "periodic" : "planar annular",
+		candidate.m_periodic ? "periodic" : "annular",
 		candidate.m_first_curve, candidate.m_second_curve,
 		source_face_index,
 		candidate.m_first_inner.m_inner_loop_index);
