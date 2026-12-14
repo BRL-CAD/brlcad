@@ -254,6 +254,20 @@ foreach(part cavity cross cut tool common)
 endforeach()
 unset(shell_faces)
 
+# An interior sample on the taper can land within tolerance of the
+# cutter's rim. The subtraction used to discard part of the outer wall.
+add_brep_boolean_fixture(brep_boolean_tapered_wall)
+add_brep_boolean_success_case(
+  brep_boolean_tapered_wall_trim brep_boolean_tapered_wall trim.r
+  --require-faces 8 --require-trim-closure --require-material-match
+  --ray-tolerance 0.000005
+)
+add_brep_boolean_success_case(
+  brep_boolean_tapered_wall_common brep_boolean_tapered_wall common.r
+  --require-faces 7 --require-trim-closure --require-material-match
+  --ray-tolerance 0.000005
+)
+
 # The remote sphere keeps the mixed tree on the surface intersection
 # path.  Clipping at the narrow rim discards a tiny prefix of a line.
 # Requiring a valid prefix used to force a perturbed 11-face result.
@@ -2154,6 +2168,7 @@ cmakefiles(
   brep_boolean_plate_pockets.asc
   brep_boolean_isolated_shells.asc
   brep_boolean_short_remainder.asc
+  brep_boolean_tapered_wall.asc
   brep_boolean_finite_cap.asc
   brep_boolean_nested_cuts.asc
   brep_boolean_blind_seam.asc
