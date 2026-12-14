@@ -13,6 +13,7 @@ changes made.  See document footer for additional details.
 --- 202X-XX-XX  Release 7.48.0                                     ---
 ----------------------------------------------------------------------
 
+* recovered B-Rep cuts that turn onto a face boundary - Cliff Yapp
 * preserved short B-Rep edges shared by unchanged trims - Cliff Yapp
 * kept straight B-Rep edges between distinct cut points - Cliff Yapp
 * matched split B-Rep spline trims on shared boundaries - Cliff Yapp

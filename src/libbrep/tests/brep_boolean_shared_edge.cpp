@@ -509,6 +509,29 @@ check_short_line_remainder()
 
 
 static int
+check_section_overlap_end()
+{
+    // The same partition can be traversed in either direction. An
+    // overlap beyond one joint is evidence only for that joint.
+    const ON_Interval part(1.0, 2.0);
+    const double tolerance = ON_SQRT_EPSILON;
+    const ON_Interval before(0.0, part.Min() - tolerance / 2.0);
+    const ON_Interval after(part.Max() + tolerance / 2.0, 3.0);
+    const ON_Interval crossing(part.Mid(), after.Max());
+    if (boolean_section_overlap_end(part, part.Min(), {after}, tolerance) != 1 ||
+	boolean_section_overlap_end(part, part.Max(), {before}, tolerance) != 0 ||
+	boolean_section_overlap_end(part, part.Min(), {before}, tolerance) >= 0 ||
+	boolean_section_overlap_end(part, part.Mid(), {after}, tolerance) >= 0 ||
+	boolean_section_overlap_end(part, part.Min(), {after, crossing}, tolerance) >= 0)
+    {
+	bu_log("Incorrect boundary incidence at a section joint.\n");
+	return 1;
+    }
+    return 0;
+}
+
+
+static int
 check_section_joint()
 {
     // Both ends lie at the joint. Only the short end intervals are
@@ -610,6 +633,7 @@ main(int, char *argv[])
     failures += check_skewed_shared_edge_contact();
     failures += check_partitioned_coplanar_contact();
     failures += check_short_line_remainder();
+    failures += check_section_overlap_end();
     failures += check_section_joint();
     failures += check_section_partition();
     failures += check_trim_projection();

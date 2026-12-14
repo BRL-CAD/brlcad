@@ -16942,6 +16942,51 @@ boolean_terminal_ssi_overlap_is_pointlike(
 }
 
 
+// An intersection chain can turn along the rim at a joint. CCI may
+// then report an overlap instead of a point at that end of the cut.
+// Require one complete interior segment with two independently
+// verified boundary hits, exactly one of which was reported.
+static bool
+recover_section_joint_hit(const TrimmedFace *face, const ON_Curve *linked,
+    const std::vector<ON_Interval> &overlaps, const BooleanLoopTolerance &tol,
+    ON_SimpleArray<IntersectPoint> &hits)
+{
+    const ON_PolyCurve *chain = ON_PolyCurve::Cast(linked);
+    if (!chain || chain->Count() < 2 || overlaps.empty() || hits.Count() != 1)
+	return false;
+
+    IntersectPoint missing;
+    bool found = false;
+    for (int i = 0; i < chain->Count(); ++i) {
+	const ON_Interval part = chain->SegmentDomain(i);
+	const int end = boolean_section_overlap_end(part, hits[0].m_curve_t,
+	    overlaps, tol.curve_parameter);
+	if (end < 0 || i + end == 0 || i + end == chain->Count())
+	    continue;
+	const ON_Curve *segment = chain->SegmentCurve(i);
+	ON_SimpleArray<IntersectPoint> pair;
+	if (!segment || !ON_LineCurve::Cast(segment) ||
+	    !append_certified_open_curve_endpoint_hits(face, segment, pair) ||
+	    pair.Count() != 2)
+	    continue;
+
+	const IntersectPoint &known = pair[1 - end];
+	if (known.m_loop_seg != hits[0].m_loop_seg ||
+	    known.m_pt.DistanceTo(hits[0].m_pt) > tol.point ||
+	    pair[end].m_pt.DistanceTo(chain->PointAt(part[end])) > tol.point)
+	    continue;
+	if (found)
+	    return false;
+	missing = pair[end];
+	missing.m_curve_t = part[end];
+	found = true;
+    }
+    if (found)
+	hits.Append(missing);
+    return found;
+}
+
+
 /* Turn an open curve into a closed curve by using segments from the
  * face outerloop to connect its endpoints.
  *
@@ -17251,6 +17296,10 @@ split_face_into_loops(
 	    intersects_outerloop = true;
 	}
     }
+
+    if (has_outerloop_overlap)
+	has_certified_endpoint_pair = recover_section_joint_hit(orig_face,
+	    linked_geometry, outerloop_overlap_intervals, split_tolerance, clx_points);
 
     for (int i = 0; i < clx_points.Count(); ++i) {
 	canonicalize_outerloop_vertex_hit(orig_face->m_outerloop, clx_points[i]);
