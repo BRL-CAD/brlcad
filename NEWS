@@ -13,6 +13,7 @@ changes made.  See document footer for additional details.
 --- 202X-XX-XX  Release 7.48.0                                     ---
 ----------------------------------------------------------------------
 
+* fixed B-Rep cuts and tangent joins on spheroids - Cliff Yapp
 * preserved fine cuts across ruled B-Rep surfaces - Cliff Yapp
 * kept short B-Rep intersections at trim connectors - Cliff Yapp
 * avoided redundant cuts in B-Rep unions before retries - Cliff Yapp

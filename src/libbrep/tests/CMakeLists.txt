@@ -180,6 +180,25 @@ foreach(part forward reverse half cut)
 endforeach()
 unset(polar_faces)
 
+# The cap provides the meridian at tangency. A smaller extrusion
+# crosses the curved face and must retain its own section.
+add_brep_boolean_fixture(brep_boolean_meridian_cap)
+foreach(part join reverse inside crossed clipped angled opposite)
+  if(part STREQUAL "inside")
+    set(meridian_faces 2)
+  elseif(part STREQUAL "join" OR part STREQUAL "reverse")
+    set(meridian_faces 4)
+  else()
+    set(meridian_faces 3)
+  endif()
+  add_brep_boolean_success_case(
+    brep_boolean_meridian_cap_${part} brep_boolean_meridian_cap ${part}.r
+    --require-faces ${meridian_faces} --require-trim-closure --require-material-match
+    --ray-tolerance 0.000005
+  )
+endforeach()
+unset(meridian_faces)
+
 # One end piece shares a plane with the block. The other cuts across
 # that plane. Either operand order must preserve both modifications.
 add_brep_boolean_fixture(brep_boolean_split_caps)
@@ -1189,6 +1208,12 @@ add_exact_corpus_test(havoc r.s_box1 tangent_knot 12 65536 TIMEOUT 90 --ray-tole
 # retire the vertex at the end of the current loop.
 add_exact_corpus_test(havoc rt_r.mis51 tangent_knot 12 16384 TIMEOUT 90 --ray-tolerance 0.000005 --require-trim-closure)
 
+# The plane cuts a half-spheroid before the extrusion meets its
+# meridian. Exercise both pole directions and a full spherical end.
+add_exact_corpus_test(havoc lt_r.plite1 half_sphere 6 16384 TIMEOUT 90 --ray-tolerance 0.000005 --require-trim-closure)
+add_exact_corpus_test(havoc rt_r.plite2 half_spheroid 5 16384 TIMEOUT 90 --ray-tolerance 0.000005 --require-trim-closure)
+add_exact_corpus_test(havoc r.wipe3 tangent_cap 35 16384 TIMEOUT 90 --ray-tolerance 0.000005 --require-trim-closure)
+
 # Require two natural spherical walls to join the matching cylinder
 # rims.  The native B-Rep trace of r.rad1 misses a grazing interval even
 # on the analytic hemisphere.  Keep the semantic and topology checks.
@@ -1892,6 +1917,7 @@ cmakefiles(
   brep_boolean_annular_slot.asc
   brep_boolean_havoc_annular_rim.asc
   brep_boolean_polar_rim.asc
+  brep_boolean_meridian_cap.asc
   brep_boolean_split_caps.asc
   brep_boolean_common_support.asc
   brep_boolean_crossed_cylinders.asc
