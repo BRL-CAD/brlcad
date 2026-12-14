@@ -19,13 +19,13 @@ changes made.  See document footer for additional details.
 * fixed incorrect distances in batched TGC ray tracing - Cliff Yapp
 * fixed missed ray hits at repeated polynomial roots - Cliff Yapp
 * fixed inaccurate ray hits on tapered cones - Cliff Yapp
-* made MGED mode flags independent of terminal input - Cliff Yapp
-* fixed MGED nirt queries with explicitly named objects - Cliff Yapp
+* made mged mode flags independent of terminal input - Cliff Yapp
+* fixed mged nirt queries with explicitly named objects - Cliff Yapp
 * fixed Windows terminal interactivity detection - Cliff Yapp
-* fixed MGED -a display attachment with piped input - Cliff Yapp
+* fixed mged -a display attachment with piped input - Cliff Yapp
 * added bot_* operations to bot command as subcommands -  Cliff Yapp
-* fixed MGED HYP parameter edits to set absolute values - Cliff Yapp
-* switched MGED to using a built-in HTML manual viewer - Cliff Yapp
+* fixed mged HYP parameter edits to set absolute values - Cliff Yapp
+* switched mged to using a built-in HTML manual viewer - Cliff Yapp
 
 
 ----------------------------------------------------------------------
@@ -48,8 +48,8 @@ with mkbuilding, annotation editing, and primitive repair.  Geometry
 analysis, image utilities, Windows support, documentation, and bundled
 dependencies also receive substantial updates.
 
-* updated MGED who cmd output to provide sorted output - Cliff Yapp
-* fixed nirt plotting in MGED with overlaps - Cliff Yapp
+* updated mged who cmd output to provide sorted output - Cliff Yapp
+* fixed nirt plotting in mged with overlaps - Cliff Yapp
 * corrected Archer logic for saving window size - Cliff Yapp
 * fixed inside BoT rays, DSP surface normals, PNTS bounds - Cliff Yapp
 * improved mged fallback HTML manual viewer - Cliff Yapp
@@ -310,7 +310,7 @@ and extensively improving existing docs.
 * fixed bug in rtweight material object lookup - Cliff Yapp
 * added support for writing out .jpg files to libicv/rt - Cliff Yapp
 * converted DocBook documentation files to AsciiDoc - Cliff Yapp
-* added MGED Pattern GUI patterns to clone command - Cliff Yapp
+* added mged Pattern GUI patterns to clone command - Cliff Yapp
 * improved performance of search cmd's -above option - Cliff Yapp
 * added -d depth limit to npush cmd, improved robustness - Cliff Yapp
 * address race condition with bu_nsemaphores in libbu - Cliff Yapp
@@ -434,24 +434,24 @@ existing qray settings manually.
 * clarified material_name not found warning in rtweight - Cliff Yapp
 * fixed stat command crash with invalid path specifiers - Cliff Yapp
 * improved search std attr table in man page - Cliff Yapp
-* updated MGED nirt man page to reference cmdline version - Cliff Yapp
+* updated mged nirt man page to reference cmdline version - Cliff Yapp
 * fixed raytracing crash with empty BoT solid in tree - Cliff Yapp
 * cleaned up nirt -L format listing output - Cliff Yapp
-* fixed MGED nirt command's use of .mgedrc qray formats - Cliff Yapp
-* improved MGED nirt cmd handling for large object lists - Cliff Yapp
+* fixed mged nirt command's use of .mgedrc qray formats - Cliff Yapp
+* improved mged nirt cmd handling for large object lists - Cliff Yapp
 * removed requirement to launch nirt with objects listed - Cliff Yapp
 * improved k-g LS-DYNA keyword file geometry importer - Ali Haydar
 * added bot support for plate mode thickness get/set cmds - Cliff Yapp
 * fixed dbconcat treatment of a '/' prefix character - Cliff Yapp
-* fixed bb '-o' oriented bounding box option in MGED - Chris McGregor
+* fixed bb '-o' oriented bounding box option in mged - Chris McGregor
 * added manual page for pixcmp, bwish, btclsh - Sean Morrison
 * fixed "ted" text edit and "make_pnts" GED commands - Cliff Yapp
-* renamed MGED x command to solid_report for clarity - Sean Morrison
+* renamed mged x command to solid_report for clarity - Sean Morrison
 * fixed Archer "Center View" button and vslew GED command - Cliff Yapp
 * added support for console text editing on Windows - Cliff Yapp
 * added bb '-m' option for outputting midpoint - Chris McGregor
-* fixed sed crash when editing a brep object in MGED - Cliff Yapp
-* fixed primitive & matrix edit GUIs in MGED ("x -1") - Sean Morrison
+* fixed sed crash when editing a brep object in mged - Cliff Yapp
+* fixed primitive & matrix edit GUIs in mged ("x -1") - Sean Morrison
 * added (align, dir and print) subcommands to 'view' - Chris McGregor
 * added (autoview, lookat, saveview) to 'view' - Chris McGregor
 * fixed mged 'process' command on read-only databases - Sean Morrison
@@ -548,7 +548,7 @@ for more information.
 * updated GDAL library to version 3.9.0 - Cliff Yapp
 * improved 3dm-g error message when file does not exist - Cliff Yapp
 * added new BoT raytracing validity checks to lint cmd - Cliff Yapp
-* removed upper limit on MGED pnts cmd point count - Cliff Yapp
+* removed upper limit on mged pnts cmd point count - Cliff Yapp
 * added a -t option to bot flip to check BoT orientation - Cliff Yapp
 * fixed shaded drawing of CW BoT solids - Cliff Yapp
 * added reair man page - Josh Baker
@@ -578,7 +578,7 @@ for more information.
 * improved ambient occlusion rt during -k cut planes - Sean Morrison
 * changed rt ambient occlusion randomization default - Sean Morrison
 * added ambient occlusion example to rt manual pages - Sean Morrison
-* fixed rtweight output display inside MGED - Chris McGregor
+* fixed rtweight output display inside mged - Chris McGregor
 * added shipping container example geometry model - Josh Baker
 * added traffic light example geometry model - Chris McGregor
 * improved rtwizard command-line option reporting - Sean Morrison
@@ -586,7 +586,7 @@ for more information.
 * fixed rt crash rendering to -F/dev/null - Sean Morrison
 * added mater man page density table example - Chris McGregor
 * adjusted default ghosting intensity in rtwizard - Josh Baker
-* fixed MGED command line handling of objects named 'y' - Cliff Yapp
+* fixed mged command line handling of objects named 'y' - Cliff Yapp
 * fix double printing of last 'search -exec' result - Chris McGregor
 * improve 'search -v' to support multiple levels - Chris McGregor
 * update 'search -v' to report # of objects found - Chris McGregor
@@ -614,7 +614,7 @@ processing high level assemblies in BRL-CAD's example geometry files:
 % success, new: 98.9%  (277 of 280) Time elapsed:  1044 seconds
 
 * add 'brep dump' subcommand to write out brep objects - Cliff Yapp
-* improve 'x' default behavior in MGED - Chris McGregor
+* improve 'x' default behavior in mged - Chris McGregor
 * fixed 'edcolor' and 'color -e' on Windows - Chris McGregor
 * ported fbcolor, fblabel, fbpoint, fbzoom to Windows - Sean Morrison
 * new 'gist' tool for generating 1-page geometry info summary reports
@@ -624,15 +624,15 @@ processing high level assemblies in BRL-CAD's example geometry files:
 * improved 'lc' -d and -m interactions with aircodes - Chris McGregor
 * fixed 'make bot' inverted face normals - Chris McGregor
 * fixed 'l' evaluation for pathed objects - Chris McGregor
-* improved MGED faceplate params control, added font_size - Cliff Yapp
-* fix MGED 'brep' command crashing without database open - Cliff Yapp
-* fix MGED 'pnts read' and 'make_pnts' commands - Chris McGregor
+* improved mged faceplate params control, added font_size - Cliff Yapp
+* fix mged 'brep' command crashing without database open - Cliff Yapp
+* fix mged 'pnts read' and 'make_pnts' commands - Chris McGregor
 * improved NURBS editing functionality - Gregory Li
-* fix MGED 'listval' crashing with max path lengths - Chris McGregor
-* fixed garbage_collect MGED command on Windows - Cliff Yapp
+* fix mged 'listval' crashing with max path lengths - Chris McGregor
+* fixed garbage_collect mged command on Windows - Cliff Yapp
 * fixed archer crashing with 'make' command - Cliff Yapp
 * improved and restructured rtwizard's manual page - Sean Morrison
-* fixed E command in MGED - Cliff Yapp
+* fixed E command in mged - Cliff Yapp
 * made improvements to a variety of manual pages - Josh Baker
 * remove bundled burst tool (DEPRECATED 7.32) - Cliff Yapp
 
@@ -690,12 +690,12 @@ Lastly, the "smooth" command will smooth the BoT's topology.
 * add support to nirt non-drawn objects - Chris McGregor
 * reduced 'l' cmd verbosity for bot/brep primitives - Chris McGregor
 * fixed man page scrolling on Windows - Chris McGregor
-* fixed MGED file creation not applying extension - Chris McGregor
+* fixed mged file creation not applying extension - Chris McGregor
 * create 'reair' to quickly set aircode (like remat) - Chris McGregor
 * fixed 'search' of attribute equal to 0 - Chris McGregor
-* improve nirt output printing within MGED - Chris McGregor
-* fixed nirt -A (attribute) to work within MGED - Chris McGregor
-* fixed nirt -f (fmt) to work within MGED - Chris McGregor
+* improve nirt output printing within mged - Chris McGregor
+* fixed nirt -A (attribute) to work within mged - Chris McGregor
+* fixed nirt -f (fmt) to work within mged - Chris McGregor
 * fixed nirt of objects with hyphens in name - Chris McGregor
 * correct facetall.sh to automatically restart on failure - Cliff Yapp
 * updated nirt to backout of geometry by default - Chris McGregor
@@ -721,14 +721,14 @@ the stage for the aforementioned major feature developments.
 * removed 'nburst' rewrite with burst now deprecated - Cliff Yapp
 * fixed bot_merge with oriented plate mode bots - Sean Morrison
 * bot_dump infers output type from filename extension - Sean Morrison
-* re-added MGED viewring, sweep, collab, & rateknob menus - Cliff Yapp
+* re-added mged viewring, sweep, collab, & rateknob menus - Cliff Yapp
 * fixed a crash when shaded NURBS brep drawing fails - Cliff Yapp
 * added new man pages for brep, process, and ps commands - Cliff Yapp
 * added new man page for 3dm-g Rhino3D importer - Cliff Yapp
 * improved bot_dump default command help - Chris McGregor
 * improved suffix handling for 3dm-g converted primitives - Cliff Yapp
 * added -N view obj name option to overlay command - Cliff Yapp
-* added man page for MGED Overlaps Tool - Chris McGregor
+* added man page for mged Overlaps Tool - Chris McGregor
 * major STEPcode updates, using unmodified upstream 0.8.1 - Cliff Yapp
 * added aircode reporting support to the lc command - Sean Morrison
 * 3dm-g now converts as encountered, not alphabetized - Chris McGregor
@@ -770,13 +770,13 @@ the stage for the aforementioned major feature developments.
 ----------------------------------------------------------------------
 
 * Added -matrix search filter for finding comb matrices - Cliff Yapp
-* fixed MGED handling of long running subprocesses in script mode
+* fixed mged handling of long running subprocesses in script mode
         - Cliff Yapp, Sean Morrison
 * improve documentation for bot modes in bot and search - Cliff Yapp
 * added -o output option to GED stat command - Cliff Yapp
 * fixed overlay support for drawing multiple files - Cliff Yapp
 * fixed file creation for tire command - Cliff Yapp
-* fixed mixing object and full path searches in MGED - Cliff Yapp
+* fixed mixing object and full path searches in mged - Cliff Yapp
 * fixed launching of ISST graphical viewer - Cliff Yapp
 
 
@@ -785,30 +785,30 @@ the stage for the aforementioned major feature developments.
 ----------------------------------------------------------------------
 
 * updated Creo export plugin to work with latest Creo - Bill Chambers
-* fixed memory leak in MGED's gdiff command - Cliff Yapp
+* fixed memory leak in mged's gdiff command - Cliff Yapp
 * fixed OSX g-iges crash due to improper memory freeing - Cliff Yapp
 * fixed GQA multithreaded plotting file corruption - Cliff Yapp
-* added -S structural diff option to MGED gdiff command - Cliff Yapp
-* added -v verbosity option to MGED tree command - Cliff Yapp
-* added -? option to MGED which command - Cliff Yapp
-* MGED, Archer, rtwizard graphically launch with pwd=HOME - Cliff Yapp
-* fixed reporting of MGED "vars" command - Cliff Yapp
-* updated MGED to not open non-.g-files as databases - Cliff Yapp
-* fixed MGED I/O when running GED subcommands - Cliff Yapp
+* added -S structural diff option to mged gdiff command - Cliff Yapp
+* added -v verbosity option to mged tree command - Cliff Yapp
+* added -? option to mged which command - Cliff Yapp
+* mged, Archer, rtwizard graphically launch with pwd=HOME - Cliff Yapp
+* fixed reporting of mged "vars" command - Cliff Yapp
+* updated mged to not open non-.g-files as databases - Cliff Yapp
+* fixed mged I/O when running GED subcommands - Cliff Yapp
 * added decimation control examples to facetize man page - Cliff Yapp
 * changed gcv converter to append to existing .g files - Cliff Yapp
-* removed MGED collaboration and rateknob features - Cliff Yapp
-* removed MGED ViewRing menu and sweep rectangle features - Cliff Yapp
+* removed mged collaboration and rateknob features - Cliff Yapp
+* removed mged ViewRing menu and sweep rectangle features - Cliff Yapp
 * fixed crash when trying to shade invalid breps - Cliff Yapp
 * improved librt CPU timer behavior - Cliff Yapp
 * fixed example in saveview manual page - Sean Morrison
 * added support for in-database vol primitive data - Sumagna Das
 * changed 'mvall' to rename all refs even w/ no object - Sean Morrison
-* updated MGED Overlap GUI to run reliably on Windows - Cliff Yapp
-* fixed MGED search command crash on empty database - Sean Morrison
+* updated mged Overlap GUI to run reliably on Windows - Cliff Yapp
+* fixed mged search command crash on empty database - Sean Morrison
 * improved performance calculating BoT bounding boxes - Vikram Atreya
-* fixed MGED crash closing multiple rt views on Windows - Cliff Yapp
-* fixed 'n' key binding override with MGED key forwarding - Cliff Yapp
+* fixed mged crash closing multiple rt views on Windows - Cliff Yapp
+* fixed 'n' key binding override with mged key forwarding - Cliff Yapp
 * fixed mged crash when there are no display managers - Sean Morrison
 * added pixcmp -n length flag for subset comparisons - Sean Morrison
 * added pixcmp -s same and -d different printing flags - Sean Morrison
@@ -816,9 +816,9 @@ the stage for the aforementioned major feature developments.
 * added volume type to search -type filters - Cliff Yapp
 * applied shorter default title in fast4-g conversions - Cliff Yapp
 * improved pixcmp support for subset image comparisons - Sean Morrison
-* MGED analyze subtract, intersect, summarize subcommands - Cliff Yapp
-* added quiet (-q) flag to MGED kill command - Cliff Yapp
-* added MGED stat command for reporting of object info - Cliff Yapp
+* mged analyze subtract, intersect, summarize subcommands - Cliff Yapp
+* added quiet (-q) flag to mged kill command - Cliff Yapp
+* added mged stat command for reporting of object info - Cliff Yapp
 * corrected examples in gdiff man page - Cliff Yapp
 * fixed help message for -F option on gdiff command - Cliff Yapp
 * fixed mged -c bomb attaching to graphical displays - Sean Morrison
@@ -837,13 +837,13 @@ BRL-CAD's command-line utilities so they work properly on Windows.
 This is likely the last major release of BRL-CAD on Subversion
 infrastructure with BRL-CAD's imminent migration to Git.
 
-* added additional pre-defined MGED view key bindings - Cliff Yapp
+* added additional pre-defined mged view key bindings - Cliff Yapp
 * added basic example to remrt man page - Cliff Yapp, Sean Morrison
 * added new 'nburst' version of classic burst tool - Cliff Yapp
 * added 'bot set' command for low level BoT manipulation - Cliff Yapp
 * report semantic strings for 'bot get' mode/orientation - Cliff Yapp
 * added new manual page for the libicv library - Sumagna Das
-* added -size filter to MGED search command - Cliff Yapp
+* added -size filter to mged search command - Cliff Yapp
 * upgraded Tcl/Tk from 8.5.19 to 8.6.10 - Cliff Yapp
 * bundled zlib & libpng use API prefix and library suffix - Cliff Yapp
 * extensive improvements to OpenCL ray trace pipeline - Rishabh Suthar
@@ -854,10 +854,10 @@ infrastructure with BRL-CAD's imminent migration to Git.
 * added line reporting TCP listening port to remrt output - Cliff Yapp
 * added help options support (-h,-?) to asc2dsp and g2asc - Cliff Yapp
 * fixed crash when drawing a VOL with missing data - Cliff Yapp
-* facetall.sh script is replaced by MGED facetize command - Cliff Yapp
-* dynamic LIBGED command loading in MGED & Archer - Cliff Yapp
-* removed MGED "Display Manager" switching menu options - Cliff Yapp
-* dynamic LIBDM display manager loading in MGED & Archer - Cliff Yapp
+* facetall.sh script is replaced by mged facetize command - Cliff Yapp
+* dynamic LIBGED command loading in mged & Archer - Cliff Yapp
+* removed mged "Display Manager" switching menu options - Cliff Yapp
+* dynamic LIBDM display manager loading in mged & Archer - Cliff Yapp
 * fixed 'idents' crash when running in a read-only dir - Sean Morrison
 * fixed fb tools w/ redirected files and cv on Windows - Sean Morrison
 * expanded 'bo' command docs with a DSP input example - Sean Morrison
@@ -865,7 +865,7 @@ infrastructure with BRL-CAD's imminent migration to Git.
 * Creo converter always writes out CREO_NAME attribute - Sean Morrison
 * improved gdiff -F filtering option behavior - Cliff Yapp
 * improved gdiff command verbosity reporting options - Cliff Yapp
-* improved Combination Editor button behaviors in MGED - Sean Morrison
+* improved Combination Editor button behaviors in mged - Sean Morrison
 * added 'asc' geometry import and export support to gcv  - Cliff Yapp
 * consistent usage taxonomy for ident-related commands - Sean Morrison
 * added units label to the Archer in-scene scale graphic - Cliff Yapp
@@ -878,9 +878,9 @@ infrastructure with BRL-CAD's imminent migration to Git.
 * added "bot extrude" command for making ARB6s from bots - Cliff Yapp
 * added 3dm-g failure message about supported versions - Cliff Yapp
 * fixed bw-png writing corrupted png files on Windows - Sean Morrison
-* added MGED 'dm type' subcommand for reporting DM type - Cliff Yapp
+* added mged 'dm type' subcommand for reporting DM type - Cliff Yapp
 * improved vdeck input support for Windows text files - Sean Morrison
-* fixed MGED 'plot' & 'brep plot' commands on Windows - Sean Morrison
+* fixed mged 'plot' & 'brep plot' commands on Windows - Sean Morrison
 * fixed numerous image utilities reading binary input files on Windows
 	- Sean Morrison, Cliff Yapp
 
@@ -890,7 +890,7 @@ infrastructure with BRL-CAD's imminent migration to Git.
 ----------------------------------------------------------------------
 
 * added 3dm-g failure message about supported versions - Cliff Yapp
-* fixed MGED "in" command support for datums - Sean Morrison
+* fixed mged "in" command support for datums - Sean Morrison
 * fixed bw-png writing corrupted png files on Windows - Sean Morrison
 
 
@@ -898,13 +898,13 @@ infrastructure with BRL-CAD's imminent migration to Git.
 --- 2020-05-08  Release 7.30.8                                     ---
 ----------------------------------------------------------------------
 
-* added gchecker tool to generate MGED overlap inputs - Cliff Yapp
-* improved behavior of MGED overlap checker GUI - Nick Reed
+* added gchecker tool to generate mged overlap inputs - Cliff Yapp
+* improved behavior of mged overlap checker GUI - Nick Reed
 * fixed startup dimensions of overlap checker window - Nick Reed
 * fixed rtedge line drawing color when using -W flag - Cliff Yapp
 * added -F option to lint cmd to test specific solid types - Cliff Yapp
-* added support to MGED for zooming with mouse wheel - Cliff Yapp
-* fixed solid editing wireframe drawing in MGED - Nick Reed
+* added support to mged for zooming with mouse wheel - Cliff Yapp
+* fixed solid editing wireframe drawing in mged - Nick Reed
 * added .r suffixes to region names in 3dm-g conversion - Cliff Yapp
 
 
@@ -913,9 +913,9 @@ infrastructure with BRL-CAD's imminent migration to Git.
 ----------------------------------------------------------------------
 
 * fixed comgeom-g GIFT combination conversion - Daniel Roßberg
-* fixed transparent drawing in MGED - Nick Reed
+* fixed transparent drawing in mged - Nick Reed
 * fixed solid NURBS brep intersection testing - Cliff Yapp
-* removed extra blank line after commands in MGED GUI - Sean Morrison
+* removed extra blank line after commands in mged GUI - Sean Morrison
 * minor improvement to NURBS ray tracing performance - Sean Morrison
 * added "plate" object type filter to search command - Cliff Yapp
 * fixed latent logging bug during facetize on Windows - Bob Parker
@@ -956,17 +956,17 @@ infrastructure with BRL-CAD's imminent migration to Git.
 * fixed memory leak during obj-g and gcv import - Bojian Wu
 * added new manual page for the clone command - Sean Morrison
 * fixed crash calculating dsp bounding boxes - Sean Morrison
-* fixed Windows temporary file removal for MGED commands (red, etc.)
+* fixed Windows temporary file removal for mged commands (red, etc.)
 	- Cliff Yapp
 * fixed librt NURBS cache issues under high load conditions
 	- Sean Morrison, Cliff Yapp
-* added a copy subcommand to MGED's attr command - Cliff Yapp
-* fixed a locking condition in MGED's rtcheck command - Cliff Yapp
+* added a copy subcommand to mged's attr command - Cliff Yapp
+* fixed a locking condition in mged's rtcheck command - Cliff Yapp
 * added support for >=< prefixes for mater -d get options - Cliff Yapp
 * fixed brlman lookup location of html manual pages - Cliff Yapp
 * fixed rtweight infinite loop bug on invalid .density - Cliff Yapp
 * fixed rt -t top-to-bottom parallel rendering option - Sean Morrison
-* added a 'flip' normals command to MGED's brep command - Cliff Yapp
+* added a 'flip' normals command to mged's brep command - Cliff Yapp
 * added rtweight support for in-.g density information - Cliff Yapp
 * improved usability of vol primitives w/ missing data - Sean Morrison
 
@@ -995,11 +995,11 @@ specific to MUVES.
 * added rtweight -d option for specifying density file - Cliff Yapp
 * added material density management to "mater" command - Cliff Yapp
 * use full paths for OBJ objects in "bot dump" command - Cliff Yapp
-* added -v high precision option to MGED 'center' command - Cliff Yapp
-* fixed crash when using dbconcat and dup together in MGED
+* added -v high precision option to mged 'center' command - Cliff Yapp
+* fixed crash when using dbconcat and dup together in mged
         - Cliff Yapp, Sean Morrison
-* renamed MGED "ps" command to "postscript" - Cliff Yapp
-* removed MGED commands em, e_muves, l_muves, lm, read_muves, t_muves
+* renamed mged "ps" command to "postscript" - Cliff Yapp
+* removed mged commands em, e_muves, l_muves, lm, read_muves, t_muves
 	- Cliff Yapp
 * removed deprecated irprep tools - Cliff Yapp
 * removed deprecated fbed and pp-fb framebuffer tools - Cliff Yapp
@@ -1050,10 +1050,10 @@ BRL-CAD objects has received significant attention, including the
 incorporation of a "per-region" conversion mode, new conversion
 methodologies and usability enhancements.
 
-* fixed crash mixing flat and full path MGED searches - Cliff Yapp
-* improved MGED ls command's help message - Cliff Yapp
-* added -exec option to MGED's search command - Peter Pronai
-* added new MGED 'lint' command for finding bad geometry - Cliff Yapp
+* fixed crash mixing flat and full path mged searches - Cliff Yapp
+* improved mged ls command's help message - Cliff Yapp
+* added -exec option to mged's search command - Peter Pronai
+* added new mged 'lint' command for finding bad geometry - Cliff Yapp
 * improved lingering framebuffer CPU utilization  - Sean Morrison
 * updated 'draw -S' option to work with shaded objects - Bob Parker
 * fixed numerous fb* command bugs w/ X11 framebuffers - Sean Morrison
@@ -1071,7 +1071,7 @@ methodologies and usability enhancements.
 * added "check overlaps" menu option to Archer - Saran Narayan
 * improved 'idents' command portability - Daniel Ramirez, Cliff Yapp
 * changed remrt/rtsrv to no longer report overlaps - Sean Morrison
-* improved GUI of MGED's Overlap Tool - Saran Narayan
+* improved GUI of mged's Overlap Tool - Saran Narayan
 * fixed geometry directory building bug in remrt/rtsrv - Sean Morrison
 * fixed gcv problem with full paths on Windows - Cliff Yapp
 * removed precision limitation in NIRT input parsing - Cliff Yapp
@@ -1081,8 +1081,8 @@ methodologies and usability enhancements.
 	- Nick Reed, Cliff Yapp, Jon Engbert
 * fixed graphical mode initial page loading in brlman - Cliff Yapp
 * added gcv import support for 20+ terrain formats - Cliff Yapp
-* added 'bot_dump' command to MGED - Nick Reed
-* ported MGED 'screengrab' command to Windows - Nick Reed
+* added 'bot_dump' command to mged - Nick Reed
+* ported mged 'screengrab' command to Windows - Nick Reed
 * removed spectral tracing: libmultispectral & rttherm - Cliff Yapp
 * sped up raytracing by 10% - Cezar Elnazli
 
@@ -1095,7 +1095,7 @@ This is a patch release, primary focused on updates to the build
 system logic.
 
 * upgraded libgdiam to version 1.0.3 - Cliff Yapp
-* fixed MGED bindings behavior for c, A, P, and S chars - Bob Parker
+* fixed mged bindings behavior for c, A, P, and S chars - Bob Parker
 * fixed gdiff usage statement - Sean Morrison
 * removed anim.txt, sun.txt, tube.txt and movie.txt - Cliff Yapp
 
@@ -1118,7 +1118,7 @@ upgraded, including Tcl/Tk, in order to patch security vulnerabilities
 and address portability issues.
 
 * upgraded Tcl/Tk from 8.5.9 to 8.5.19 - Sean Morrison
-* fixed background color setting in MGED - Cliff Yapp
+* fixed background color setting in mged - Cliff Yapp
 * upgraded libpng to version 1.6.29 - Cliff Yapp
 * upgraded zlib to version 1.2.11 - Cliff Yapp
 * reduced 'shade_inputs' flipped normal reporting - Sean Morrison
@@ -1136,14 +1136,14 @@ and address portability issues.
 * fixed rt support for lights created prior to rel 6.0 - Sean Morrison
 * fixed infinite loop bug in when using shadow lights - Sean Morrison
 * removed man pages: erase_all, export_body, vrmgr, dall - Cliff Yapp
-* fixed MGED 'c' command crash when run with bad arguments - Nick Reed
+* fixed mged 'c' command crash when run with bad arguments - Nick Reed
 * added manual pages for the 'brlman' and 'man' commands - Cliff Yapp
 * improved gdiff default grid spacing and tolerancing - Cliff Yapp
 * updated brlman to support browsing all page categories - Cliff Yapp
 * added support for .rtwizardrc configuration file - Cliff Yapp
-* renamed MGED gdiff grid spacing -t option to -g - Cliff Yapp
-* updated MGED gdiff default drawing options to -l -r - Cliff Yapp
-* removed MGED gdiff -R option, now default behavior - Cliff Yapp
+* renamed mged gdiff grid spacing -t option to -g - Cliff Yapp
+* updated mged gdiff default drawing options to -l -r - Cliff Yapp
+* removed mged gdiff -R option, now default behavior - Cliff Yapp
 * replaced obsolete 'g_diff' manual page with 'gdiff' - Cliff Yapp
 * improved 'keep' error message when file is not created - Cliff Yapp
 * improved rtwizard window sizing and "RtWizard" titling - Cliff Yapp
@@ -1153,7 +1153,7 @@ and address portability issues.
 * fix rtedge foreground/background color options - Jon Engbert
 * support rt -C colors specified as 0-255 or 0.0-1.0 - Jon Engbert
 * fixed xpush bug leaving stray top-level objects - Nick Reed
-* removed MGED wrapper 'mged.bat' batch script on Windows - Cliff Yapp
+* removed mged wrapper 'mged.bat' batch script on Windows - Cliff Yapp
 * fixed png-pix redirected output on Windows - Bob Parker
 
 
@@ -1221,10 +1221,10 @@ performance ray tracing pipeline.
 * removed cadbug.sh - use sourceforge tracker - Sean Morrison
 * removed any-png.sh - use pix tools - Sean Morrison
 * removed librtserver interface - Cliff Yapp
-* removed MGED per_line command - Sean Morrison
-* updated MGED tops command: default to -g -u behavior - Sean Morrison
-* removed MGED -n option; use -c instead - Sean Morrison
-* removed MGED commands pl, pov and polybinout - Sean Morrison
+* removed mged per_line command - Sean Morrison
+* updated mged tops command: default to -g -u behavior - Sean Morrison
+* removed mged -n option; use -c instead - Sean Morrison
+* removed mged commands pl, pov and polybinout - Sean Morrison
 * removed UtahRLE image tools - Cliff Yapp
 * improved rcodes command feedback in the no changes case - Cliff Yapp
 * added brlman -S option to specify man page section  - Cliff Yapp
@@ -1265,7 +1265,7 @@ performance ray tracing pipeline.
 * preliminary OpenCL-accelerated coherent ray tracing pipeline
 	- Jon Engbert, Vasco Costa
 * improved point cloud plot visualization - Sean Morrison
-* fixed program freezing bug in MGED grouper command - Bob Parker
+* fixed program freezing bug in mged grouper command - Bob Parker
 * added 'rhc' reporting to analyze command - Kalpit Thakkar
 * improved command option and manual page consistency - Carl Moore
 * added prefatory FASTGEN4 geometry export support - Jon Engbert
@@ -1299,7 +1299,7 @@ performance ray tracing pipeline.
 * added 'bot chull' for creating convex hull envelopes - Cliff Yapp
 * new manual page for the g-voxel exporter - Mandarj
 * improved performance of lc command - Peter Amidon
-* updated manual page for MGED's brep command - Peter Amidon
+* updated manual page for mged's brep command - Peter Amidon
 * new manual page for the g-dot exporter - Shardul Chiplunkar
 * added sketch centroid support the analyze command - Peter Amidon
 * new Think. Invent. Create. splash screen for archer - Marc Tannous
@@ -1942,7 +1942,7 @@ converted and work continues on the technical side to develop
 stylesheets for publishing corresponding PDF documents on the BRL-CAD
 website.
 
-* fixed nirt output formatting in MGED - Cliff Yapp
+* fixed nirt output formatting in mged - Cliff Yapp
 * rt can now output directly to PNG, among others - Erik Greenwald
 * fixed crash-on-exit bug with iges-g importer - Richard Weiss
 * fixed framebuffer shutdown and memory management bugs - Bob Parker
@@ -2019,16 +2019,16 @@ alpha release status as BRL-CAD's next generation geometry editor.
 * fixed partition selection bug in rt -k cut plane - John Anderson
 * added NURBS support for transformation matrices - Keith Bowman
 * remap_mater mged command to change material codes - Paul Tanenbaum
-* MGED help menu lists all commands with documentation - Cliff Yapp
+* mged help menu lists all commands with documentation - Cliff Yapp
 * fixed mged units bug supporting decameter (Dm) units - Bob Parker
 * improved robustness of NURBS trimming during raytrace - Keith Bowman
 * Improved put_comb command usage and added documentation - Cliff Yapp
 * mged finds g/pl asc tools, dbupgrade, and rt on Windows - Bob Parker
 * Improve behavior of editor invocation in classic mode - Cliff Yapp
 * reorganization of archer buttons, panels, & preferences - Bob Parker
-* fix invocation of fbclear from MGED on Windows - Bob Parker
+* fix invocation of fbclear from mged on Windows - Bob Parker
 * fixed obj-g crash when importing multiple objects - Sean Morrison
-* continued work on MGED Docbook man page conversions - Janine Gettier
+* continued work on mged Docbook man page conversions - Janine Gettier
 * integration of mged authorship dedication into archer - Bob Parker
 * improved behavior of mged initialization options - Bob Parker
 * 3dm-g importer improvements for hierarchical layering - Keith Bowman
@@ -2058,11 +2058,11 @@ cleanly generated.
 * added dbot_dump to Archer for dumping displayed BoTs - Bob Parker
 * added support to Archer for exporting view in OBJ format - Bob Parker
 * new mvall command -f filename option for bulk renaming - Bob Parker
-* fixed invocation of external editor for MGED commands - Cliff Yapp
+* fixed invocation of external editor for mged commands - Cliff Yapp
 * fixed BoT raytracing solidity failure on grazed edges - Keith Bowman
 * increased 'rcodes' and 'edcodes' maximum line length - Sean Morrison
 * increased maximum path depth supported by 'wcodes' - Sean Morrison
-* extensive work on MGED Docbook man page conversions - Janine Gettier
+* extensive work on mged Docbook man page conversions - Janine Gettier
 * fixed unoriented BoT badmagic raytrace failure - Sean Morrison
 * translation of mged tutorials 3 and 6 to Spanish - Jesica Giudice
 
@@ -2187,7 +2187,7 @@ undo support and graphical editing, are expanded upon.
 * major overhaul of archer's appearance and layout - Bob Parker
 * removal of archer's separate experience modes - Bob Parker
 * add a left handed winding flag to the coil tool - Cliff Yapp
-* add a clear command to MGED's command line - Cliff Yapp, Bob Parker
+* add a clear command to mged's command line - Cliff Yapp, Bob Parker
 * initial implementation of a new 'pnts' primitive for point clouds
 	- Nicholas Reed, Sean Morrison
 
