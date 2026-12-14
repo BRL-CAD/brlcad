@@ -13,6 +13,7 @@ changes made.  See document footer for additional details.
 --- 202X-XX-XX  Release 7.48.0                                     ---
 ----------------------------------------------------------------------
 
+* kept straight B-Rep edges between distinct cut points - Cliff Yapp
 * matched split B-Rep spline trims on shared boundaries - Cliff Yapp
 * kept B-Rep cuts ending just beyond a trim joint - Cliff Yapp
 * paired short B-Rep cuts with adjoining cap rims - Cliff Yapp

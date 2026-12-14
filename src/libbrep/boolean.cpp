@@ -618,6 +618,13 @@ boolean_trim_interval(const ON_Curve *curve, double start, double end)
 }
 
 
+static ON_Curve *
+boolean_trim_section(const ON_Curve *curve, double start, double end)
+{
+    return boolean_trim_with_provenance(curve, boolean_section_interval(curve, start, end));
+}
+
+
 // A structure to represent the curve segments generated from surface-surface
 // intersections, including some information needed by the connectivity graph
 struct SSICurve {
@@ -1045,8 +1052,7 @@ public:
 		}
 
 		try {
-		    ON_Curve *piece = boolean_trim_with_provenance(segment,
-			boolean_section_interval(segment, segment_start, segment_end));
+		    ON_Curve *piece = boolean_trim_section(segment, segment_start, segment_end);
 		    if (piece == NULL) {
 			discard_pieces();
 			return false;
@@ -11249,11 +11255,14 @@ public:
 	ON_Interval from_dom = from_curve->Domain();
 	ON_Interval to_dom = to_curve->Domain();
 
-	// if endpoints are on the same curve, just get the part between them
 	if (from.loop_index == to.loop_index) {
-	    ON_Curve *seg_curve =
-		boolean_trim_interval(from_curve, from.curve_t, to.curve_t);
-	    return seg_curve;
+	    // Dropping the interval between distinct arrangement nodes
+	    // opens the boundary. A probe without node IDs has no such
+	    // topological evidence for retaining a failed split.
+	    if (from.node_id != CurvePoint::UNSET_NODE &&
+		to.node_id != CurvePoint::UNSET_NODE && from.node_id != to.node_id)
+		return boolean_trim_section(from_curve, from.curve_t, to.curve_t);
+	    return boolean_trim_interval(from_curve, from.curve_t, to.curve_t);
 	}
 	// if endpoints are on different curves, we may need a subcurve of
 	// just the 'from' curve, just the 'to' curve, or both

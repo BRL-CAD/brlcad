@@ -1110,6 +1110,11 @@ add_exact_corpus_test(m35 r147 transverse_crescent 10 16384 TIMEOUT 90 --ray-tol
 # including a rim shorter than the standard raytracing distance tolerance.
 add_exact_corpus_test(havoc r.wind5 planar_sections 18 65536 --ray-tolerance 0.000005 --require-trim-closure)
 
+# Two loops share a straight edge between distinct nodes. Splitting
+# off an unrepresentable end used to drop the edge from both loops.
+# Sample densely since few lines meet these narrow sections.
+add_exact_corpus_test(havoc r.wind12 shared_cut 79 262144 TIMEOUT 240 --ray-tolerance 0.000005 --require-trim-closure)
+
 # Successive cuts can split a single source face into several polygons.
 # The last cuts must use the remaining contours, including their holes.
 add_exact_corpus_test(m35 r669 planar_partition 39 65536 --require-trim-closure)
