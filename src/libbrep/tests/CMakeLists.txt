@@ -1499,6 +1499,11 @@ add_exact_corpus_test(havoc r.rot128 short_connector 26 131072 TIMEOUT 90 --ray-
 # the separate cap gap of about 0.000005 mm on both ray paths.
 add_exact_corpus_test(havoc r.rot328 ruled_strip 27 131072 TIMEOUT 90 --ray-tolerance 0.0000005 --require-trim-closure)
 
+# The long wall has a short model gap on a compressed parameter span.
+# Four corners need the curved rim continued to a neighboring trim.
+# The final union touches along two edges without joining the shells.
+add_exact_corpus_test(havoc r.tail1 curved_wall_corners 36 131072 TIMEOUT 180 --ray-tolerance 0.000005 --require-trim-closure)
+
 # Check all four subtractions in each tree.  The first cut in r259 lost
 # a matching intersection trim.  The second cut in r46 left an edge
 # split on only one side of a seam.
