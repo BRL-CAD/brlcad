@@ -278,6 +278,20 @@ dm_get_height(struct dm *dmp)
     return dmp->i->dm_height;
 }
 
+int
+dm_get_pixel_width(struct dm *dmp)
+{
+    if (UNLIKELY(!dmp)) return 0;
+    return dmp->i->dm_pixel_width > 0 ? dmp->i->dm_pixel_width : dmp->i->dm_width;
+}
+
+int
+dm_get_pixel_height(struct dm *dmp)
+{
+    if (UNLIKELY(!dmp)) return 0;
+    return dmp->i->dm_pixel_height > 0 ? dmp->i->dm_pixel_height : dmp->i->dm_height;
+}
+
 void
 dm_set_width(struct dm *dmp, int width)
 {
@@ -1018,6 +1032,8 @@ dm_hash(struct dm *dmp)
     bu_data_hash_update(state, &dmp->i->dm_stereo, sizeof(int));
     bu_data_hash_update(state, &dmp->i->dm_width, sizeof(int));
     bu_data_hash_update(state, &dmp->i->dm_height, sizeof(int));
+    bu_data_hash_update(state, &dmp->i->dm_pixel_width, sizeof(int));
+    bu_data_hash_update(state, &dmp->i->dm_pixel_height, sizeof(int));
     bu_data_hash_update(state, &dmp->i->dm_lineWidth, sizeof(int));
     bu_data_hash_update(state, &dmp->i->dm_lineStyle, sizeof(int));
     bu_data_hash_update(state, &dmp->i->dm_aspect, sizeof(fastf_t));

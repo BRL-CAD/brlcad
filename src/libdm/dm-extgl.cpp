@@ -79,6 +79,17 @@ dm_gl_configure(struct dm *dmp, int UNUSED(force))
     /* Hosts may already have updated dm_width/height; configure the actual
      * viewport and attached framebuffer independently of those fields. */
     int result = gl_reshape(dmp, width, height);
+
+    /* Mouse events and view layout use the toolkit's units, which on a
+     * high-DPI display are larger than the framebuffer's pixels. */
+    int window_width = 0;
+    int window_height = 0;
+    if (result == BRLCAD_OK && vars->host.get_window_size &&
+	vars->host.get_window_size(vars->host.data, &window_width,
+	    &window_height) == 0 && window_width > 0 && window_height > 0) {
+	dmp->i->dm_width = window_width;
+	dmp->i->dm_height = window_height;
+    }
     if (result == BRLCAD_OK && dmp->i->fbp &&
 	(fb_getwidth(dmp->i->fbp) != width ||
 	 fb_getheight(dmp->i->fbp) != height)) {
@@ -131,8 +142,8 @@ extgl_refresh_fb(void *data, const unsigned char *pixels,
 	xzoom <= 0 || yzoom <= 0 || extgl_make_current(dmp) != BRLCAD_OK)
 	return BRLCAD_ERROR;
 
-    const int viewport_width = dm_get_width(dmp);
-    const int viewport_height = dm_get_height(dmp);
+    const int viewport_width = dm_get_pixel_width(dmp);
+    const int viewport_height = dm_get_pixel_height(dmp);
     const struct extgl_fb_axis columns = extgl_clip_axis(x, width, image_width,
 	    viewport_width, xcenter, xzoom);
     const struct extgl_fb_axis rows = extgl_clip_axis(y, height, image_height,
@@ -180,8 +191,8 @@ extgl_open_fb(struct dm *dmp)
 
     struct fb_mem_platform_data presentation = {dmp, extgl_refresh_fb};
     fbps->data = &presentation;
-    dmp->i->fbp = fb_open_existing("mem", dm_get_width(dmp),
-	dm_get_height(dmp), fbps);
+    dmp->i->fbp = fb_open_existing("mem", dm_get_pixel_width(dmp),
+	dm_get_pixel_height(dmp), fbps);
     fb_put_platform_specific(fbps);
     if (!dmp->i->fbp)
 	return BRLCAD_ERROR;
@@ -240,7 +251,7 @@ extgl_string_2d_bbox(struct dm *dmp, vect2d_t *bmin, vect2d_t *bmax,
 	(struct extgl_vars *)dmp->i->dm_vars.priv_vars;
     double width = 0.0;
     double height = 0.0;
-    if (!vars || !vars->host.string_bbox || !text)
+    if (!vars || !vars->host.string_bbox || !text || dm_get_width(dmp) <= 0)
 	return BRLCAD_ERROR;
 
     const int font_size = dm_get_fontsize(dmp);
@@ -248,6 +259,12 @@ extgl_string_2d_bbox(struct dm *dmp, vect2d_t *bmin, vect2d_t *bmax,
 	    &height) != 0)
 	return BRLCAD_ERROR;
 
+    /* The host measures in framebuffer pixels; callers lay text out in
+     * window units. */
+    const fastf_t pixels_per_unit =
+	(fastf_t)dm_get_pixel_width(dmp) / (fastf_t)dm_get_width(dmp);
+    width /= pixels_per_unit;
+    height /= pixels_per_unit;
     fastf_t adjusted_y = use_aspect ? y * dmp->i->dm_aspect : y;
     fastf_t screen_x = (x + 1.0) * 0.5 * dm_get_width(dmp);
     fastf_t screen_y = (1.0 - adjusted_y) * 0.5 * dm_get_height(dmp);
@@ -593,6 +610,8 @@ struct dm_impl dm_extgl_impl = {
     "extgl",
     "External OpenGL context",
     1,
+    0,
+    0,
     0,
     0,
     0,

@@ -74,8 +74,8 @@ gl_text_raster_pos(struct dm *dmp, fastf_t x, fastf_t y, int use_aspect)
     if (!valid)
 	return 0;
     if (left || below)
-	glBitmap(0, 0, 0, 0, left ? -dmp->i->dm_width : 0,
-	    below ? -dmp->i->dm_height : 0, NULL);
+	glBitmap(0, 0, 0, 0, left ? -dm_get_pixel_width(dmp) : 0,
+	    below ? -dm_get_pixel_height(dmp) : 0, NULL);
     return 1;
 }
 
@@ -178,14 +178,26 @@ gl_gradient_bg(struct gl_vars *mvars)
 }
 
 
+/* Device pixels per window system unit, for sizes given in window units. */
+static GLfloat
+gl_pixel_scale(struct dm *dmp)
+{
+    const int pixel_width = dm_get_pixel_width(dmp);
+    if (dmp->i->dm_width <= 0)
+	return 1;
+    return (GLfloat)pixel_width / (GLfloat)dmp->i->dm_width;
+}
+
+/* The drawable size.  Callers whose window system reports a different size
+ * for events replace dm_width/dm_height afterwards. */
 int gl_reshape(struct dm *dmp, int width, int height)
 {
     GLint mm;
 
     struct gl_vars *mvars = (struct gl_vars *)dmp->i->m_vars;
 
-    dmp->i->dm_height = height;
-    dmp->i->dm_width = width;
+    dmp->i->dm_height = dmp->i->dm_pixel_height = height;
+    dmp->i->dm_width = dmp->i->dm_pixel_width = width;
     dmp->i->dm_aspect = (fastf_t)dmp->i->dm_width / (fastf_t)dmp->i->dm_height;
 
     gl_debug_print(dmp, "gl_reshape", dmp->i->dm_debugLevel);
@@ -196,7 +208,7 @@ int gl_reshape(struct dm *dmp, int width, int height)
 	bu_vls_free(&msg);
     }
 
-    glViewport(0, 0, dmp->i->dm_width, dmp->i->dm_height);
+    glViewport(0, 0, width, height);
 
     if (dmp->i->dm_bg1[0] == dmp->i->dm_bg2[0] && dmp->i->dm_bg1[1] == dmp->i->dm_bg2[1] && dmp->i->dm_bg1[2] == dmp->i->dm_bg2[2]) {
 	glClearColor(mvars->i.r1, mvars->i.g1, mvars->i.b1, 0.0);
@@ -894,7 +906,7 @@ int gl_drawVList_gl(struct dm *dmp, struct bv_vlist *vp)
 		    glEnable(GL_POINT_SMOOTH);
 #endif
 		    if (pointSize > 0.0) {
-			glPointSize(pointSize);
+			glPointSize(pointSize * gl_pixel_scale(dmp));
 		    }
 		    glBegin(GL_POINTS);
 		    glVertex3dv(dpt);
@@ -903,7 +915,7 @@ int gl_drawVList_gl(struct dm *dmp, struct bv_vlist *vp)
 		    {
 		    GLfloat lineWidth = (GLfloat)(*pt)[0];
 		    if (lineWidth > 0.0) {
-			glLineWidth(lineWidth);
+			glLineWidth(lineWidth * gl_pixel_scale(dmp));
 		    }
 		    break;
 		}
@@ -911,7 +923,7 @@ int gl_drawVList_gl(struct dm *dmp, struct bv_vlist *vp)
 		    {
 		    pointSize = (GLfloat)(*pt)[0];
 		    if (pointSize > 0.0) {
-			glPointSize(pointSize);
+			glPointSize(pointSize * gl_pixel_scale(dmp));
 		    }
 		    break;
 		}
@@ -1278,7 +1290,7 @@ int gl_setLineAttr(struct dm *dmp, int width, int style)
 
     gl_debug_print(dmp, "gl_setLineAttr", dmp->i->dm_debugLevel);
 
-    glLineWidth((GLfloat) width);
+    glLineWidth((GLfloat) width * gl_pixel_scale(dmp));
 
     if (style == DM_DASHED_LINE)
 	glEnable(GL_LINE_STIPPLE);
@@ -1652,9 +1664,9 @@ int gl_draw_data_axes(struct dm *dmp,
         if (mvars->lighting_on)
             glDisable(GL_LIGHTING);
 
-        glPointSize(bndasp->size);
+        glPointSize(bndasp->size * gl_pixel_scale(dmp));
         dm_draw_points_3d(dmp, bndasp->num_points, bndasp->points);
-        glPointSize(1);
+        glPointSize(gl_pixel_scale(dmp));
 
         if (mvars->lighting_on)
             glEnable(GL_LIGHTING);
@@ -1776,8 +1788,8 @@ int gl_draw_display_list(struct dm *dmp, struct display_list *obj)
 int
 gl_capture_buffer(struct dm *dmp, unsigned char **image, int flip, int alpha, GLenum buffer)
 {
-    const int width = dmp->i->dm_width;
-    const int height = dmp->i->dm_height;
+    const int width = dm_get_pixel_width(dmp);
+    const int height = dm_get_pixel_height(dmp);
     const size_t channels = alpha ? 4 : 3;
     *image = NULL;
     if (buffer == GL_NONE || width <= 0 || height <= 0 ||
@@ -1819,13 +1831,14 @@ gl_write_image(struct bu_vls *messages, FILE *file, struct dm *dmp)
     icv_image_t *output = NULL;
     int result = BRLCAD_ERROR;
 
-    if (!file || !dmp || dm_get_width(dmp) <= 0 || dm_get_height(dmp) <= 0)
+    if (!file || !dmp || dm_get_pixel_width(dmp) <= 0 ||
+	dm_get_pixel_height(dmp) <= 0)
 	goto cleanup;
     if (dm_get_display_image(dmp, &pixels, 1, 0) != BRLCAD_OK || !pixels)
 	goto cleanup;
 
-    output = icv_create((size_t)dm_get_width(dmp),
-	    (size_t)dm_get_height(dmp), ICV_COLOR_SPACE_RGB);
+    output = icv_create((size_t)dm_get_pixel_width(dmp),
+	    (size_t)dm_get_pixel_height(dmp), ICV_COLOR_SPACE_RGB);
     if (!output)
 	goto cleanup;
 

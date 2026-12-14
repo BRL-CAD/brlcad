@@ -114,6 +114,15 @@ qtgl_framebuffer_size(void *data, int *width, int *height)
     return BRLCAD_OK;
 }
 
+static int
+qtgl_window_size(void *data, int *width, int *height)
+{
+    auto *vars = static_cast<struct qtgl_vars *>(data);
+    *width = vars->qw->width();
+    *height = vars->qw->height();
+    return BRLCAD_OK;
+}
+
 static void
 qtgl_release(void *data)
 {
@@ -150,7 +159,7 @@ qtgl_draw_string(void *data, const char *text, int size)
     if (!valid)
 	return BRLCAD_OK;
     glGetFloatv(GL_CURRENT_RASTER_POSITION, raster);
-    const GLfloat origin[2] = {raster[0], dm_get_height(vars->dmp) - raster[1]};
+    const GLfloat origin[2] = {raster[0], dm_get_pixel_height(vars->dmp) - raster[1]};
     return dm_gl_draw_text_at(vars->dmp, vars->fs, vars->fontNormal,
 	qRound(size * vars->qw->devicePixelRatioF()), text, origin);
 }
@@ -183,7 +192,8 @@ qtgl_open(void *context, void *UNUSED(interp), int argc, const char **argv)
     vars->fontNormal = FONS_INVALID;
     const struct dm_extgl_context host = {
 	DM_EXTGL_API, vars, qtgl_make_current, qtgl_framebuffer_size,
-	NULL, qtgl_capture, qtgl_draw_string, qtgl_string_bounds
+	NULL, qtgl_capture, qtgl_draw_string, qtgl_string_bounds,
+	qtgl_window_size
     };
     struct dm *dmp = dm_gl_open(&dm_qtgl, &host, qtgl_release, argc, argv);
     if (!dmp)

@@ -142,8 +142,10 @@ struct dm_impl {
     const char *dm_name;		/**< @brief short name of device */
     const char *dm_lname;		/**< @brief long name of device */
     int dm_top;                   /**< @brief !0 means toplevel window */
-    int dm_width;
+    int dm_width;		/**< @brief size in window system event coordinates */
     int dm_height;
+    int dm_pixel_width;		/**< @brief drawable size in device pixels, 0 if equal to dm_width */
+    int dm_pixel_height;
     int dm_dirty;
     int dm_bytes_per_pixel;
     int dm_bits_per_channel;  /* bits per color channel */

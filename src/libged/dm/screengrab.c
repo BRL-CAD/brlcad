@@ -145,21 +145,25 @@ ged_screen_grab_core(struct ged *gedp, int argc, const char *argv[])
     if (!grab_fb) {
 
 	bytes_per_pixel = 3;
-	bytes_per_line = dm_get_width(dmp) * bytes_per_pixel;
+	/* The display image has the drawable's pixels, which on high-DPI
+	 * displays outnumber the window units dm_get_width reports. */
+	const int image_width = dm_get_pixel_width(dmp);
+	const int image_height = dm_get_pixel_height(dmp);
+	bytes_per_line = image_width * bytes_per_pixel;
 
 	dm_get_display_image(dmp, &idata, 1, 0);
 	if (!idata) {
 	    bu_vls_printf(gedp->ged_result_str, "%s: display manager did not return image data.", argv[1]);
 	    return BRLCAD_ERROR;
 	}
-	bif = icv_create(dm_get_width(dmp), dm_get_height(dmp), ICV_COLOR_SPACE_RGB);
+	bif = icv_create(image_width, image_height, ICV_COLOR_SPACE_RGB);
 	if (bif == NULL) {
 	    bu_vls_printf(gedp->ged_result_str, ": could not create icv_image write structure.");
 	    return BRLCAD_ERROR;
 	}
-	rows = (unsigned char **)bu_calloc(dm_get_height(dmp), sizeof(unsigned char *), "rows");
-	for (i = 0; i < dm_get_height(dmp); ++i) {
-	    rows[i] = (unsigned char *)(idata + ((dm_get_height(dmp)-i-1)*bytes_per_line));
+	rows = (unsigned char **)bu_calloc(image_height, sizeof(unsigned char *), "rows");
+	for (i = 0; i < image_height; ++i) {
+	    rows[i] = (unsigned char *)(idata + ((image_height-i-1)*bytes_per_line));
 	    /* TODO : Add double type data to maintain resolution */
 	    icv_writeline(bif, i, rows[i], ICV_DATA_UCHAR);
 	}

@@ -44,7 +44,7 @@ go_refresh_fb(struct bview *gdvp)
     struct fb *fbp = dm_get_fb(dmp);
     if (!fbp)
 	return BRLCAD_ERROR;
-    return fb_refresh(fbp, 0, 0, dm_get_width(dmp), dm_get_height(dmp));
+    return fb_refresh(fbp, 0, 0, dm_get_pixel_width(dmp), dm_get_pixel_height(dmp));
 }
 
 void

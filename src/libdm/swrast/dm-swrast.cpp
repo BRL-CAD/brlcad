@@ -144,7 +144,7 @@ swrast_draw_string(void *data, const char *text, int size)
     auto *vars = static_cast<struct swrast_vars *>(data);
     GLfloat raster[4];
     glGetFloatv(GL_CURRENT_RASTER_POSITION, raster);
-    const GLfloat origin[2] = {raster[0], dm_get_height(vars->dmp) - raster[1]};
+    const GLfloat origin[2] = {raster[0], dm_get_pixel_height(vars->dmp) - raster[1]};
     return dm_gl_draw_text_at(vars->dmp, vars->fs, vars->fontNormal, size, text, origin);
 }
 
@@ -177,7 +177,7 @@ swrast_open(void *context, void *UNUSED(interp), int argc, const char **argv)
     vars->v = view;
     const struct dm_extgl_context host = {
 	DM_EXTGL_API, vars, swrast_make_current, swrast_framebuffer_size,
-	NULL, swrast_capture, swrast_draw_string, swrast_string_bounds
+	NULL, swrast_capture, swrast_draw_string, swrast_string_bounds, NULL
     };
     struct dm *dmp = dm_gl_create(&dm_swrast, &host, swrast_release, argc, argv, NULL);
     if (!dmp)

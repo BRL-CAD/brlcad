@@ -232,8 +232,14 @@ DM_EXPORT extern const char *dm_resolve_type(const char *type);
 DM_EXPORT extern const char *dm_get_dm_name(const struct dm *dmp);
 DM_EXPORT extern const char *dm_get_dm_lname(struct dm *dmp);
 DM_EXPORT extern const char *dm_get_graphics_system(const struct dm *dmp);
+/* Size in the window system's event coordinates, which mouse handling and
+ * view layout use.  On high-DPI displays the drawable has more pixels than
+ * that; dm_get_pixel_width/height report the drawable's own size, for
+ * reading back images and sizing framebuffers. */
 DM_EXPORT extern int dm_get_width(struct dm *dmp);
 DM_EXPORT extern int dm_get_height(struct dm *dmp);
+DM_EXPORT extern int dm_get_pixel_width(struct dm *dmp);
+DM_EXPORT extern int dm_get_pixel_height(struct dm *dmp);
 DM_EXPORT extern void dm_set_width(struct dm *dmp, int width);
 DM_EXPORT extern void dm_set_height(struct dm *dmp, int height);
 DM_EXPORT extern void dm_geometry_request(struct dm *dmp, int width, int height);

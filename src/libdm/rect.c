@@ -89,7 +89,17 @@ dm_refresh_rect(struct dm *dmp, const struct bv_interactive_rect_state *rect)
 	height = -height;
     }
 
-    return fb_refresh(dm_get_fb(dmp), x, y, width, height);
+    /* The rectangle is in window units; the framebuffer is in pixels. */
+    const int window_width = dm_get_width(dmp);
+    const int window_height = dm_get_height(dmp);
+    if (window_width <= 0 || window_height <= 0)
+	return BRLCAD_ERROR;
+    const int pixel_width = dm_get_pixel_width(dmp);
+    const int pixel_height = dm_get_pixel_height(dmp);
+    const fastf_t xscale = (fastf_t)pixel_width / window_width;
+    const fastf_t yscale = (fastf_t)pixel_height / window_height;
+    return fb_refresh(dm_get_fb(dmp), (int)(x * xscale), (int)(y * yscale),
+	(int)(width * xscale), (int)(height * yscale));
 }
 
 

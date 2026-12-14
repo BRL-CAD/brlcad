@@ -112,7 +112,8 @@ host_test()
 	return display_unavailable;
     host_context context = {&widget};
     struct dm_extgl_context host = {
-	DM_EXTGL_API, &context, make_current, physical_size, present, NULL, draw_string, NULL
+	DM_EXTGL_API, &context, make_current, physical_size, present, NULL, draw_string, NULL,
+	NULL
     };
     auto invalid = host;
     invalid.api_version = 0;
@@ -176,7 +177,8 @@ providers_test()
 	return display_unavailable;
     host_context native = {&widget};
     struct dm_extgl_context host = {
-	DM_EXTGL_API, &native, make_current, physical_size, present, NULL, NULL, NULL
+	DM_EXTGL_API, &native, make_current, physical_size, present, NULL, NULL, NULL,
+	NULL
     };
     struct bview view;
     bv_init(&view, NULL);
