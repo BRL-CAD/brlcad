@@ -7095,6 +7095,16 @@ section_plane_roots(const ON_Curve *profile, const ON_Plane &plane,
 
 enum class PlaneExtent { Patch, SupportingPlane };
 
+
+static bool
+parameter_curve_in_patch(const ON_Curve &curve, const ON_Interval &u, const ON_Interval &v)
+{
+    const ON_BoundingBox box = curve.BoundingBox();
+    return box.IsValid() && u.Includes(box.Min().x) && u.Includes(box.Max().x) &&
+	v.Includes(box.Min().y) && v.Includes(box.Max().y);
+}
+
+
 static bool
 append_planar_ruled_ssi_event_ordered(
 	const ON_Surface *plane_surface, const ON_Surface *ruled_surface,
@@ -7630,9 +7640,7 @@ append_planar_ruled_ssi_event_ordered(
 		*plane_udomain : plane_mapping.m_u_domain;
 	    const ON_Interval &v = plane_vdomain ?
 		*plane_vdomain : plane_mapping.m_v_domain;
-	    const ON_BoundingBox uv = plane_curve->BoundingBox();
-	    if (!uv.IsValid() || !u.Includes(uv.Min().x) || !u.Includes(uv.Max().x) ||
-		!v.Includes(uv.Min().y) || !v.Includes(uv.Max().y))
+	    if (!parameter_curve_in_patch(*plane_curve, u, v))
 		continue;
 	}
 
@@ -8530,8 +8538,8 @@ revolution_meridian_frame(const ON_RevSurface &revolution,
 }
 
 
-struct SpheroidRevolutionGeometry : BrepSpheroid {
-    int pole_side = 0; // Signed axial direction for a half. Zero includes both poles.
+struct RevolutionFrame {
+    ON_3dVector axis_direction;
     const ON_RevSurface *revolution;
     const ON_Curve *profile;
     ON_NurbsCurve profile_nurbs;
@@ -8547,11 +8555,20 @@ struct SpheroidRevolutionGeometry : BrepSpheroid {
 };
 
 
+struct SpheroidRevolutionGeometry : RevolutionFrame {
+    ON_3dPoint center;
+    double radial_radius;
+    double axial_radius;
+    double profile_tolerance;
+    int pole_side = 0; // Signed axial direction for a half. Zero includes both poles.
+};
+
+
 static bool
-spheroid_revolution_frame(const ON_Surface *surface,
+complete_revolution_frame(const ON_Surface *surface,
 	double intersection_tolerance, double parameter_tolerance,
 	const ON_Interval *udomain, const ON_Interval *vdomain,
-	SpheroidRevolutionGeometry &geometry)
+	RevolutionFrame &geometry)
 {
     const ON_RevSurface *revolution = ON_RevSurface::Cast(surface);
     const ON_Curve *profile = revolution ? revolution->m_curve : NULL;
@@ -8651,7 +8668,7 @@ spheroid_quadrants(const ON_Surface *surface, double tolerance,
     const ON_RevSurface *rev = ON_RevSurface::Cast(surface);
     if (!rev || !rev->m_curve || rev->m_curve->Degree() != 2 ||
 	rev->m_curve->SpanCount() > 2 ||
-	!spheroid_revolution_frame(surface, tolerance, ON_ZERO_TOLERANCE,
+	!complete_revolution_frame(surface, tolerance, ON_ZERO_TOLERANCE,
 	    nullptr, nullptr, geometry))
 	return false;
 
@@ -8715,7 +8732,7 @@ spheroid_revolution_geometry(const ON_Surface *surface,
 	const ON_Interval *udomain, const ON_Interval *vdomain,
 	SpheroidRevolutionGeometry &geometry)
 {
-    if (!spheroid_revolution_frame(surface, intersection_tolerance,
+    if (!complete_revolution_frame(surface, intersection_tolerance,
 	    parameter_tolerance, udomain, vdomain, geometry))
 	return false;
     const ON_RevSurface *revolution = geometry.revolution;
@@ -8811,13 +8828,14 @@ brep_boolean_complete_spheroid(const ON_Surface *surface, BrepSpheroid *dimensio
 	ON_ZERO_TOLERANCE, NULL, NULL, geometry))
 	return false;
     if (dimensions)
-	*dimensions = geometry;
+	*dimensions = {geometry.center, geometry.axis_direction, geometry.radial_radius,
+	    geometry.axial_radius, geometry.profile_tolerance};
     return true;
 }
 
 
 static bool
-spheroid_surface_parameter(const SpheroidRevolutionGeometry &geometry,
+meridian_surface_parameter(const RevolutionFrame &geometry,
 	const ON_3dPoint &model_point, double rotation_seed,
 	double tolerance, ON_2dPoint &parameter)
 {
@@ -8892,8 +8910,8 @@ spheroid_surface_parameter(const SpheroidRevolutionGeometry &geometry,
 
 
 static bool
-append_spheroid_parameter_beziers(
-	const SpheroidRevolutionGeometry &geometry,
+append_meridian_parameter_beziers(
+	const RevolutionFrame &geometry,
 	const ON_Curve &model_curve, double first_parameter,
 	double second_parameter, const ON_2dPoint &first_surface_parameter,
 	const ON_2dPoint &second_surface_parameter, double tolerance,
@@ -8920,10 +8938,10 @@ append_spheroid_parameter_beziers(
     const double rotation_two_thirds = (1.0 / 3.0) *
 	first_surface_parameter[geometry.rotation_direction] + (2.0 / 3.0) *
 	second_surface_parameter[geometry.rotation_direction];
-    if (!spheroid_surface_parameter(geometry,
+    if (!meridian_surface_parameter(geometry,
 	    model_curve.PointAt(one_third_parameter), rotation_one_third,
 	    tolerance, one_third_surface_parameter) ||
-	!spheroid_surface_parameter(geometry,
+	!meridian_surface_parameter(geometry,
 	    model_curve.PointAt(two_thirds_parameter), rotation_two_thirds,
 	    tolerance, two_thirds_surface_parameter))
     {
@@ -9002,17 +9020,17 @@ append_spheroid_parameter_beziers(
 	(first_surface_parameter[geometry.rotation_direction] +
 	 second_surface_parameter[geometry.rotation_direction]);
     ON_2dPoint middle_surface_parameter;
-    if (!spheroid_surface_parameter(geometry,
+    if (!meridian_surface_parameter(geometry,
 	    model_curve.PointAt(middle_parameter), middle_rotation, tolerance,
 	    middle_surface_parameter))
     {
 	return false;
     }
-    return append_spheroid_parameter_beziers(geometry, model_curve,
+    return append_meridian_parameter_beziers(geometry, model_curve,
 	first_parameter, middle_parameter, first_surface_parameter,
 	middle_surface_parameter, tolerance, depth + 1, segment_count,
 	segments) &&
-	append_spheroid_parameter_beziers(geometry, model_curve,
+	append_meridian_parameter_beziers(geometry, model_curve,
 	    middle_parameter, second_parameter, middle_surface_parameter,
 	    second_surface_parameter, tolerance, depth + 1, segment_count,
 	    segments);
@@ -9020,7 +9038,7 @@ append_spheroid_parameter_beziers(
 
 
 static ON_Curve *
-spheroid_parameter_curve(const SpheroidRevolutionGeometry &geometry,
+meridian_parameter_curve(const RevolutionFrame &geometry,
 	const ON_Curve &model_curve, double tolerance)
 {
     ON_Interval domain = model_curve.Domain();
@@ -9036,12 +9054,12 @@ spheroid_parameter_curve(const SpheroidRevolutionGeometry &geometry,
     // A closed circle contained in one chart must return to its
     // starting longitude. Extrapolating across a wide excursion
     // can instead choose the adjacent period for the last point.
-    if (!spheroid_surface_parameter(geometry, model_curve.PointAtStart(),
+    if (!meridian_surface_parameter(geometry, model_curve.PointAtStart(),
 	    initial_rotation, tolerance, first) ||
-	!spheroid_surface_parameter(geometry,
+	!meridian_surface_parameter(geometry,
 	    model_curve.PointAt(domain.Mid()),
 	    first[geometry.rotation_direction], tolerance, middle) ||
-	!spheroid_surface_parameter(geometry, model_curve.PointAtEnd(),
+	!meridian_surface_parameter(geometry, model_curve.PointAtEnd(),
 	    model_curve.IsClosed() ? first[geometry.rotation_direction] :
 		2.0 * middle[geometry.rotation_direction] -
 		    first[geometry.rotation_direction], tolerance, second))
@@ -9060,7 +9078,7 @@ spheroid_parameter_curve(const SpheroidRevolutionGeometry &geometry,
 
     std::vector<std::unique_ptr<ON_Curve> > segments;
     size_t segment_count = 0;
-    if (!append_spheroid_parameter_beziers(geometry, model_curve,
+    if (!append_meridian_parameter_beziers(geometry, model_curve,
 	    domain.Min(), domain.Max(), first, second, tolerance, 0,
 	    segment_count, segments) || segments.empty())
     {
@@ -9413,7 +9431,7 @@ parallel_revolution_sample(
 
     ON_2dPoint spheroid_parameter;
     ON_2dPoint revolution_parameter;
-    if (!spheroid_surface_parameter(spheroid, model_point,
+    if (!meridian_surface_parameter(spheroid, model_point,
 	    spheroid_rotation_seed, tolerance, spheroid_parameter) ||
 	!parallel_revolution_profile_parameter(profile_geometry, model_point,
 	    profile_parameter, profile_rotation_seed, revolution_parameter))
@@ -10544,9 +10562,7 @@ append_planar_torus_ssi_events_ordered(
 		    geometry.plane_mapping.m_u_domain;
 		const ON_Interval &v = plane_vdomain ? *plane_vdomain :
 		    geometry.plane_mapping.m_v_domain;
-		const ON_BoundingBox box = plane_curve->BoundingBox();
-		if (!box.IsValid() || !u.Includes(box.m_min.x) || !u.Includes(box.m_max.x) ||
-		    !v.Includes(box.m_min.y) || !v.Includes(box.m_max.y))
+		if (!parameter_curve_in_patch(*plane_curve, u, v))
 		    return false;
 	    }
 
@@ -10803,7 +10819,7 @@ centered_sphere(const ON_Surface *a, const ON_Surface *b,
 	if (!circle || !circle->IsClosed() || !ON_ArcCurve::Cast(circle.get()))
 	    return false;
 	std::unique_ptr<ON_Curve> trace(
-	    spheroid_parameter_curve(sphere, *circle, section_fit_fraction * tolerance));
+	    meridian_parameter_curve(sphere, *circle, section_fit_fraction * tolerance));
 	std::unique_ptr<ON_Curve> line(new ON_LineCurve(start, end));
 	if (!trace || !line->SetDomain(circle->Domain()) ||
 	    !planar_ruled_event_is_coherent(*circle, *line, *trace, *ring.surface, *other, tolerance))
@@ -11699,7 +11715,7 @@ meridian_cap_sections(const ON_BrepFace &face, const ON_Surface *other,
 	const ON_3dPoint uv(u, v.ParameterAt(strip.end ? 1.0 - t : t), 0.0);
 	const ON_3dPoint point = wall->PointAt(uv.x, uv.y);
 	ON_2dPoint parameter;
-	if (!spheroid_surface_parameter(shape, point, seed, tolerance, parameter))
+	if (!meridian_surface_parameter(shape, point, seed, tolerance, parameter))
 	    return {ON_3dPoint::UnsetPoint, uv, uv};
 	const ON_3dPoint st(parameter);
 	return {point, wall_first ? uv : st, wall_first ? st : uv};
@@ -11841,6 +11857,80 @@ separated_ruled_faces(const ON_BrepFace &a, const ON_BrepFace &b, double toleran
 }
 
 
+// A cylinder cut parallel to its axis has two generators. Tilting the
+// plane can turn them into two arcs running between the end circles.
+// Solve on the rational rails, then recover the original longitude on
+// the revolution surface. Its NURBS form has a different angular speed.
+static bool
+cylinder_plane_sections(const ON_Surface *first, const ON_Surface *second,
+    ON_ClassArray<ON_SSX_EVENT> &events, double tolerance, PlaneExtent extent)
+{
+    const bool plane_first = ON_RevSurface::Cast(second) != nullptr;
+    const ON_Surface *flat = plane_first ? first : second;
+    const ON_RevSurface *rev = ON_RevSurface::Cast(plane_first ? second : first);
+    if (!rev || !ON_LineCurve::Cast(rev->m_curve) ||
+	flat->Degree(0) != 1 || flat->Degree(1) != 1)
+	return false;
+
+    ON_Plane plane;
+    RevolutionFrame frame;
+    if (!flat->IsPlanar(&plane) ||
+	!complete_revolution_frame(rev, tolerance, ON_ZERO_TOLERANCE,
+	    nullptr, nullptr, frame))
+	return false;
+    const ON_3dPoint start = frame.profile->PointAtStart(), end = frame.profile->PointAtEnd();
+    const ON_3dVector side = end - start;
+    if (ON_CrossProduct(side, frame.axis_direction).Length() > frame.identity_tolerance)
+	return false;
+
+    // A strict crossing of each end circle gives two distinct roots
+    // on every intermediate circle. Exclude tangent and closed sections.
+    const double projection = ON_CrossProduct(plane.Normal(), frame.axis_direction).Length();
+    for (const ON_3dPoint &p : {start, end}) {
+	const ON_3dPoint center = rev->m_axis.ClosestPointTo(p);
+	const double reach = p.DistanceTo(center) * projection;
+	if (!(reach > fabs(plane.DistanceTo(center)) + frame.identity_tolerance))
+	    return false;
+    }
+    ON_NurbsSurface strip;
+    if (rev->GetNurbForm(strip) <= 0)
+	return false;
+    ON_ClassArray<ON_SSX_EVENT> pending;
+    if (fabs(side * plane.Normal()) <= frame.identity_tolerance) {
+	if (!append_planar_ruled_ssi_event_ordered(flat, &strip, plane_first, pending,
+		tolerance, 0.0, nullptr, nullptr, nullptr, nullptr, PlaneExtent::SupportingPlane))
+	    return false;
+    } else if (!supporting_plane_sections(plane_first ? flat : &strip,
+	    plane_first ? &strip : flat, pending, tolerance)) {
+	return false;
+    }
+
+    // A seam can split a branch into two pieces. Keep the original
+    // evaluator in charge if either branch needs more than one chart.
+    if (pending.Count() != 2)
+	return false;
+    for (int i = 0; i < pending.Count(); ++i) {
+	ON_SSX_EVENT &event = pending[i];
+	const ON_Curve *planar = plane_first ? event.m_curveA : event.m_curveB;
+	if (extent == PlaneExtent::Patch &&
+	    !parameter_curve_in_patch(*planar, flat->Domain(0), flat->Domain(1)))
+	    return false;
+	std::unique_ptr<ON_Curve> mapped(meridian_parameter_curve(frame,
+		*event.m_curve3d, tolerance));
+	if (!mapped || !planar_ruled_event_is_coherent(*event.m_curve3d, *planar,
+		*mapped, *flat, *rev, tolerance))
+	    return false;
+	ON_Curve *&uv = plane_first ? event.m_curveB : event.m_curveA;
+	delete uv;
+	uv = mapped.release();
+	if (set_ssx_event_from_curves(event, event.m_curve3d, event.m_curveA,
+		event.m_curveB, first, second, true))
+	    return false;
+    }
+    return append_section_events(events, pending);
+}
+
+
 bool
 brep_boolean_supporting_sections(const ON_BrepFace &face_a,
     const ON_BrepFace &face_b, ON_ClassArray<ON_SSX_EVENT> &events,
@@ -11859,7 +11949,8 @@ brep_boolean_supporting_sections(const ON_BrepFace &face_a,
 
     const ON_BrepFace &peer = rev_second ? face_a : face_b;
     const ON_Surface *surface = peer.SurfaceOf();
-    if (elliptical_sections::meridian_cap_sections(peer, rev, rev_second, events, tolerance))
+    if (cylinder_plane_sections(first, second, events, tolerance, PlaneExtent::SupportingPlane) ||
+	elliptical_sections::meridian_cap_sections(peer, rev, rev_second, events, tolerance))
 	return true;
     if (rev->m_curve && rev->m_curve->SpanCount() == 1 &&
 	append_parallel_planar_spheroid_ssi_events_ordered(surface, rev, rev_second,
@@ -12462,7 +12553,7 @@ append_parallel_planar_spheroid_ssi_events_ordered(
 	    affine_planar_parameter_curve(*model_curve, plane,
 		plane_mapping, geometry.identity_tolerance, false));
 	std::unique_ptr<ON_Curve> revolution_curve(
-	    spheroid_parameter_curve(geometry, *model_curve, isect_tol));
+	    meridian_parameter_curve(geometry, *model_curve, isect_tol));
 	if (!plane_curve || !revolution_curve ||
 	    !planar_ruled_event_is_coherent(*model_curve, *plane_curve,
 		*revolution_curve, *plane_surface, *revolution_surface,
@@ -14739,7 +14830,8 @@ ON_Intersect(const ON_Surface *surfA,
 
     const bool full_domains = !surfaceA_udomain && !surfaceA_vdomain &&
 	!surfaceB_udomain && !surfaceB_vdomain;
-    if ((full_domains && (parallel_extrusion_sections(surfA, surfB, x, isect_tol) ||
+    if ((full_domains && (cylinder_plane_sections(surfA, surfB, x, isect_tol, PlaneExtent::Patch) ||
+		parallel_extrusion_sections(surfA, surfB, x, isect_tol) ||
 		elliptical_sections::translated_profiles(surfA, surfB, x, isect_tol) ||
 		elliptical_sections::outward_meridians(surfA, surfB, x, isect_tol) ||
 		elliptical_sections::mirrored(surfA, surfB, x, isect_tol) ||

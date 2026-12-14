@@ -140,6 +140,18 @@ coherent_ssi_event(const ON_SSX_EVENT &event,
 
 
 static bool
+oriented_ssi_event(const ON_SSX_EVENT &event, const ON_Surface *a,
+    const ON_Surface *b, double t)
+{
+    const ON_3dPoint uv = event.m_curveA->PointAt(t);
+    const ON_3dPoint st = event.m_curveB->PointAt(t);
+    const ON_3dVector direction = ON_CrossProduct(
+	b->NormalAt(st.x, st.y), a->NormalAt(uv.x, uv.y));
+    return event.m_curve3d->TangentAt(t) * direction > 0.0;
+}
+
+
+static bool
 make_affine_planar_surface(
     ON_NurbsSurface &surface,
     const ON_3dPoint &southwest,
@@ -690,13 +702,9 @@ check_mirrored_ruled_sections()
 		if (start.x > finish.x)
 		    std::swap(start, finish);
 		const double t = curve->Domain().Mid();
-		const ON_3dPoint uv = event.m_curveA->PointAt(t);
-		const ON_3dPoint st = event.m_curveB->PointAt(t);
-		const ON_3dVector direction = ON_CrossProduct(
-		    b->NormalAt(st.x, st.y), a->NormalAt(uv.x, uv.y));
 		if (start.DistanceTo(left) > ON_ZERO_TOLERANCE ||
 		    finish.DistanceTo(right) > ON_ZERO_TOLERANCE ||
-		    curve->TangentAt(t) * direction <= 0.0)
+		    !oriented_ssi_event(event, a, b, t))
 		    return 1;
 		const ON_3dPoint mid = curve->PointAt(t);
 		for (int j = 0; j < arcs; ++j)
@@ -845,6 +853,79 @@ check_planar_oblique_tapered_ruled_events()
 	}
     }
     return failures;
+}
+
+
+// Cutting a cylinder off axis used to lose part of one generator or
+// leave a gap between fragments of an oblique section. Each branch
+// must reach both rims in 3D and in the original revolution chart.
+static int
+check_cylinder_sections()
+{
+    const double half_height = 10.0;
+    const double radius = 10.0;
+    const double offset = 1.0;
+    const double tilt = ON_PI / 9.0;
+    const ON_3dPoint base(0.0, 0.0, -half_height);
+    const ON_Cylinder cylinder(ON_Circle(base, radius), 2.0 * half_height);
+    std::unique_ptr<ON_RevSurface> wall(cylinder.RevSurfaceForm());
+    if (!wall || !wall->SetDomain(0, 0.0, 2.0 * ON_PI * radius))
+	return 1;
+    const ON_Interval broad(-2.0 * radius, 2.0 * radius);
+    const ON_Interval narrow(-offset, offset);
+    for (double angle : {tilt, 0.0}) {
+	// Also exercise the opposite order of profile and rotation domains.
+	if (ZERO(angle) && !wall->Transpose())
+	    return 1;
+	ON_PlaneSurface plane(ON_Plane(ON_3dPoint(offset, 0.0, 0.0), ON_3dVector::XAxis));
+	if (!plane.Rotate(angle, ON_3dVector::YAxis, ON_3dPoint::Origin) ||
+	    !plane.SetExtents(0, broad) || !plane.SetExtents(1, broad))
+	    return 1;
+
+	for (bool swap : {false, true}) {
+	    const ON_Surface *a = wall.get(), *b = &plane;
+	    if (swap)
+		std::swap(a, b);
+	    ON_ClassArray<ON_SSX_EVENT> events;
+	    if (ON_Intersect(a, b, events, SSI_INTERSECTION_TOLERANCE,
+		    SSI_OVERLAP_TOLERANCE, SSI_FITTING_TOLERANCE) != 2 ||
+		events.Count() != 2) {
+		bu_log("Expected two cylinder sections at angle %g, got %d\n", angle, events.Count());
+		return 1;
+	    }
+	    bool positive = false, negative = false;
+	    for (int i = 0; i < events.Count(); ++i) {
+		const ON_SSX_EVENT &event = events[i];
+		const ON_Curve *curve = event.m_curve3d;
+		if (event.m_type != ON_SSX_EVENT::ssx_transverse ||
+		    !valid_ssi_curve("model", curve) ||
+		    !valid_ssi_curve("first", event.m_curveA) ||
+		    !valid_ssi_curve("second", event.m_curveB) ||
+		    !coherent_ssi_event(event, a, b))
+		    return 1;
+		const double span = fabs(curve->PointAtEnd().z - curve->PointAtStart().z);
+		if (fabs(span - 2.0 * half_height) > ON_ZERO_TOLERANCE)
+		    return 1;
+		const double t = curve->Domain().Mid();
+		if (!oriented_ssi_event(event, a, b, t)) {
+		    bu_log("Reversed cylinder section at angle %g\n", angle);
+		    return 1;
+		}
+		const double y = curve->PointAt(t).y;
+		positive = positive || y > 0.0;
+		negative = negative || y < 0.0;
+	    }
+	    if (!positive || !negative)
+		return 1;
+	}
+	// A bounded patch near the axis cannot reach the cylinder wall.
+	ON_ClassArray<ON_SSX_EVENT> miss;
+	if (!plane.SetExtents(0, narrow) || !plane.SetExtents(1, narrow) ||
+	    ON_Intersect(&plane, wall.get(), miss, SSI_INTERSECTION_TOLERANCE) != 0 ||
+	    miss.Count())
+	    return 1;
+    }
+    return 0;
 }
 
 
@@ -1135,12 +1216,7 @@ check_planar_torus_events(const ON_RevSurface &torus, ON_3dVector plane_normal,
 		continue;
 	    }
 
-	    const ON_3dPoint a = event.m_curveA->PointAtStart();
-	    const ON_3dPoint b = event.m_curveB->PointAtStart();
-	    const ON_3dVector direction = ON_CrossProduct(
-		surfaceB->NormalAt(b.x, b.y), surfaceA->NormalAt(a.x, a.y));
-	    const ON_Curve &model = *event.m_curve3d;
-	    if (ON_DotProduct(direction, model.TangentAt(model.Domain().Min())) <= 0.0) {
+	    if (!oriented_ssi_event(event, surfaceA, surfaceB, event.m_curve3d->Domain().Min())) {
 		bu_log("Reversed plane-torus section %d in order %d\n", event_index, reverse_order);
 		failures++;
 	    }
@@ -2698,6 +2774,7 @@ main(int, char *argv[])
 	check_transverse_ruled_section() +
 	check_mirrored_ruled_sections() +
 	check_planar_oblique_tapered_ruled_events() +
+	check_cylinder_sections() +
 	check_planar_revolution_events() +
 	check_planar_elliptical_revolution_events() +
 	check_polar_sections() + check_tangent_meridians() +
