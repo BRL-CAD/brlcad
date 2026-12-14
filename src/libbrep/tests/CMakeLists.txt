@@ -1403,6 +1403,10 @@ endforeach()
 # an intersection. Joining independently cut walls exhausts SSI work.
 add_exact_corpus_test(havoc r.rot34 common_cut 21 65536 --ray-tolerance 0.000005 --require-trim-closure)
 
+# The repeated wall exhausts the section budget. After joining the
+# bodies, the bore needs an accurate open arc on the planar face.
+add_exact_corpus_test(havoc r.rot15 shared_wall 22 131072 TIMEOUT 90 --ray-tolerance 0.000005 --require-trim-closure)
+
 # Factoring the first two of three directly cut bodies produces a
 # closed intermediate whose rim no longer joins the third body.
 add_exact_corpus_test(havoc l_r.lgear6 repeated_cuts 13 16384 --ray-tolerance 0.000005 --require-trim-closure)
