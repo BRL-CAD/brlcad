@@ -17,6 +17,15 @@ endif()
 brlcad_addexec(rt_v4_region_test v4_region.c "${RT_TEST_LIBS}" TEST)
 brlcad_add_test(NAME rt_v4_region COMMAND rt_v4_region_test)
 
+brlcad_addexec(rt_animation_lifetime animation_lifetime.cpp "librt;libwdb;libbu" TEST)
+brlcad_add_test(NAME rt_animation_lifetime COMMAND rt_animation_lifetime)
+
+brlcad_addexec(rt_bot_plate_volume bot_plate_volume.cpp "librt;libbg;libbu" TEST)
+brlcad_add_test(NAME rt_bot_plate_volume COMMAND rt_bot_plate_volume)
+
+brlcad_addexec(rt_instance_paths instance_paths.cpp "librt;libwdb;libbu" TEST)
+brlcad_add_test(NAME rt_instance_paths COMMAND rt_instance_paths)
+
 if(TARGET librt-static)
   brlcad_addexec(rt_static_init static_init.cpp "librt-static;${M_LIBRARY}" TEST)
   brlcad_add_test(NAME rt_static_init COMMAND rt_static_init)
@@ -266,10 +275,12 @@ brlcad_add_test(NAME rt_eto_wireframe COMMAND rt_eto_wireframe)
 set(
   distcheck_files
   CMakeLists.txt
+  animation_lifetime.cpp
   arb_intersect.g
   ars_inside.c
   binary_attribute.c
   binunif.c
+  bot_plate_volume.cpp
   bound_internal.c
   brep_boolean_tests.g
   brep_import.c
@@ -286,6 +297,7 @@ set(
   dsp_sa_vol_check.c
   extreme_ssi_test.g
   invalid_inmem.c
+  instance_paths.cpp
   lcomb_large.c
   matrix_tests.g
   metaball_adjust.c
