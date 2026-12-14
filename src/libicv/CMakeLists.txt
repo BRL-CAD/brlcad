@@ -1,6 +1,7 @@
 brlcad_find_package(NETPBM REQUIRED)
 brlcad_find_package(PNG REQUIRED)
 brlcad_find_package(JPEG REQUIRED)
+brlcad_find_package(STRUETYPE REQUIRED)
 cmake_push_check_state()
 set(CMAKE_REQUIRED_INCLUDES ${JPEG_INCLUDE_DIRS} ${JPEG_INCLUDE_DIR})
 brlcad_include_file("stddef.h;stdio.h;jpeglib.h" HAVE_JPEGLIB_H)
@@ -57,7 +58,8 @@ set(
 
 
 # Note - libicv_deps is defined by ${BRLCAD_SOURCE_DIR}/src/source_dirs.cmake
-set(ICV_LIBS ${libicv_deps} PNG::PNG NETPBM::NETPBM JPEG::JPEG)
+set(ICV_LIBS ${libicv_deps} PNG::PNG NETPBM::NETPBM JPEG::JPEG
+  STRUETYPE::STRUETYPE)
 set(LOCAL_ICV_INCLUDE_DIRS
   ${PNG_INCLUDE_DIRS}
   ${NETPBM_INCLUDE_DIR}
