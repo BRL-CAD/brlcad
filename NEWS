@@ -13,6 +13,7 @@ changes made.  See document footer for additional details.
 --- 202X-XX-XX  Release 7.48.0                                     ---
 ----------------------------------------------------------------------
 
+* preserved rational surface weight precision in STEP - Cliff Yapp
 * preserved narrow gaps in multi-solid B-Rep Booleans - Cliff Yapp
 * preserved end cuts on nearly tangent ellipsoids - Cliff Yapp
 * skipped redundant nested bores in B-Rep conversion - Cliff Yapp

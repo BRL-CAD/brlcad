@@ -161,7 +161,8 @@ Create_Rational_Surface_Aggregate(ON_NurbsSurface *nsurface, ON_Brep_Info_AP203 
 
     brlcad::step::SetEnum(stepcomplex, "knot_spec", "UNSPECIFIED");
 
-    /* Set weights */
+    /* The nested aggregate holds text.  Use the same STEP real writer
+     * as the boundary curves so stream rounding doesn't move the surface. */
     stepcomplex = complex_entity->EntityPart("rational_b_spline_surface");
     GenericAggregate *weights = dynamic_cast<GenericAggregate *>(
 	brlcad::step::Aggregate(stepcomplex, "weights_data"));
@@ -174,7 +175,7 @@ Create_Rational_Surface_Aggregate(ON_NurbsSurface *nsurface, ON_Brep_Info_AP203 
 	ss << "(";
 	for (int j = 0; j < nsurface->CVCount(1); j++) {
 	    if (j != 0) ss << ", ";
-	    ss << nsurface->Weight(i,j);
+	    RealNode(nsurface->Weight(i, j)).STEPwrite(ss);
 	}
 	ss << ")";
 	weights->AddNode(new GenericAggrNode(ss.str().c_str()));

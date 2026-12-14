@@ -342,6 +342,10 @@ foreach(schema ap203 ap203e2 ap214 ap242)
     "${schema} rational surfaces")
   require_token_count("${rational_step_text}" "RATIONAL_B_SPLINE_CURVE" 24
     "${schema} rational boundary curves")
+  # The Cobb patches and their boundary curves share the corner weight
+  # 4 * (3 - sqrt(3)).  Allow rounding in the last few printed digits.
+  require_text("${rational_step_text}" "RATIONAL_B_SPLINE_SURFACE(((5.071796769724"
+    "${schema} rational surface weight precision")
 
   execute_process(
     COMMAND "${STEP_G}" --strict -O "${rational_roundtrip}"
