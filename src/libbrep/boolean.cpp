@@ -24045,6 +24045,21 @@ certified_boundary_curve_covers_ssi_interval(
 	return false;
     }
 
+    // An arc can cross the seam of a complete circle. Comparing
+    // the interval between projected endpoints may then pick the
+    // complementary arc. In the same UV plane the two circles give
+    // a bound on the distance along the entire arc, in either sense.
+    const ON_ArcCurve *circle = ON_ArcCurve::Cast(boundary_parameter_curve.get());
+    const ON_ArcCurve *arc = ON_ArcCurve::Cast(&ssi_curve);
+    if (circle && arc && circle->m_arc.IsCircle() && !arc->IsClosed() &&
+	arc->Dimension() == 2 && circle->Dimension() == 2)
+    {
+	const double bound = circle->m_arc.Center().DistanceTo(arc->m_arc.Center()) +
+	    std::fabs(circle->m_arc.Radius() - arc->m_arc.Radius());
+	if (bound <= std::min(equivalence_tolerance, ON_ZERO_TOLERANCE))
+	    return true;
+    }
+
     std::unique_ptr<ON_Curve> ssi_subcurve;
     try {
 	ssi_subcurve.reset(sub_curve(&ssi_curve, ssi_interval.Min(),
@@ -24160,6 +24175,27 @@ parameter_curve_is_covered_by_boundary_curves(
 	parameter_space_tolerance, curve_parameter_tolerance))
     {
 	return false;
+    }
+
+    // A later cut can reconstruct an entire spline from the same
+    // analytic section. Subdivision of the two coincident curves
+    // otherwise produces thousands of spurious point intersections.
+    const ON_NurbsCurve *cut = ON_NurbsCurve::Cast(parameter_curve.get());
+    if (cut && !cut->IsRational()) {
+	const double roundoff = std::min(ON_ZERO_TOLERANCE, parameter_space_tolerance);
+	for (const ON_Curve *rim : boundary_curves) {
+	    const ON_NurbsCurve *edge = ON_NurbsCurve::Cast(rim);
+	    if (!edge || edge->CVCount() != cut->CVCount() ||
+		edge->Order() != cut->Order() || edge->IsRational())
+		continue;
+	    if (cut->IsDuplicate(*edge, false, roundoff))
+		return true;
+	    if (cut->PointAtStart().DistanceTo(edge->PointAtEnd()) <= roundoff) {
+		ON_NurbsCurve reversed(*edge);
+		if (reversed.Reverse() && cut->IsDuplicate(reversed, false, roundoff))
+		    return true;
+	    }
+	}
     }
 
     if (parameter_isocurve_is_covered_by_boundary_curves(*parameter_curve,
@@ -30663,6 +30699,7 @@ repair_boolean_source_edge_full_partition(
 	chain_topology_matches = false;
 
     if (!chain_topology_matches && allow_connector_collapse) {
+	const double join_tolerance = std::min(tolerance, INTERSECTION_TOL);
 	ON_Brep normalized(*brep);
 	bool collapsed = false;
 	const auto join = [&](int previous, int current, double merge_tolerance) {
@@ -30684,11 +30721,22 @@ repair_boolean_source_edge_full_partition(
 	// at intersection precision, even on a looser repair pass.
 	for (size_t i = 1; i < chain.size(); ++i) {
 	    if (!join(chain[i - 1].Vertex(normalized, 1),
-		    chain[i].Vertex(normalized, 0), std::min(tolerance, INTERSECTION_TOL)))
+		    chain[i].Vertex(normalized, 0), join_tolerance))
 		return skipped("chain vertex gap cannot be certified and merged");
 	}
 
-	if (!single_is_closed) {
+	// Two closed loops may own distinct vertices at the same seam.
+	// Merge that pair once, then require the entire partition to
+	// agree at intersection precision, including all interior joins.
+	if (single_is_closed) {
+	    if (chain_start_vertex != chain_end_vertex)
+		return skipped("partition chain is open");
+	    const auto status = merge_boolean_partition_endpoint_vertices(normalized,
+		single_trim.m_vi[0], chain_start_vertex, join_tolerance);
+	    if (status != SHARED_SSI_EDGE_REPAIR_COMPLETE)
+		return skipped("closed partition seams cannot be merged");
+	    collapsed = true;
+	} else {
 	    if (!join(normalized.m_T[single_use.m_trim_index].m_vi[0],
 		    chain.front().Vertex(normalized, 0), tolerance))
 		return skipped("partition start gap cannot be certified and merged");
@@ -30699,7 +30747,8 @@ repair_boolean_source_edge_full_partition(
 	if (collapsed) {
 	    const SharedSSIEdgeRepairResult normalized_result =
 		repair_boolean_source_edge_full_partition(&normalized,
-		    source_edge, single_uses, chain_uses, tolerance, false);
+		    source_edge, single_uses, chain_uses,
+		    single_is_closed ? join_tolerance : tolerance, false);
 	    if (normalized_result == SHARED_SSI_EDGE_REPAIR_COMPLETE) {
 		*brep = normalized;
 	    }

@@ -13,6 +13,7 @@ changes made.  See document footer for additional details.
 --- 202X-XX-XX  Release 7.48.0                                     ---
 ----------------------------------------------------------------------
 
+* closed gaps at circular B-Rep counterbores - Cliff Yapp
 * resolved tangent and trimmed B-Rep torus sections - Cliff Yapp
 * kept shared B-Rep rings intact across repeated cuts - Cliff Yapp
 * preserved circular B-Rep cuts on tori and spheres - Cliff Yapp
