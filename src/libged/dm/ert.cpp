@@ -178,8 +178,18 @@ ged_ert_core(struct ged *gedp, int argc, const char *argv[])
     }
     args.push_back(std::string("-M"));
 
-    int width = dm_get_width(dmp);
-    int height = dm_get_height(dmp);
+    /* Render at the drawable's resolution; the view rectangle is in window
+     * units, which differ from pixels on high-DPI displays. */
+    int width = dm_get_pixel_width(dmp);
+    int height = dm_get_pixel_height(dmp);
+    if (use_rect && dm_get_width(dmp) > 0 && dm_get_height(dmp) > 0) {
+	const double xscale = (double)width / dm_get_width(dmp);
+	const double yscale = (double)height / dm_get_height(dmp);
+	rect_min_x = (int)(rect_min_x * xscale);
+	rect_max_x = (int)(rect_max_x * xscale);
+	rect_min_y = (int)(rect_min_y * yscale);
+	rect_max_y = (int)(rect_max_y * yscale);
+    }
 
     args.push_back(std::string("-w"));
     args.push_back(std::to_string(width));

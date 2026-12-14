@@ -2228,6 +2228,8 @@ struct dm_impl dm_X_impl = {
     1, /* top */
     0, /* width */
     0, /* height */
+    0, /* pixel width */
+    0, /* pixel height */
     0, /* dirty */
     0, /* bytes per pixel */
     0, /* bits per channel */

@@ -515,7 +515,7 @@ ogl_open(void *UNUSED(ctx), void *vinterp, int argc, const char **argv)
     privvars->pub = pubvars;
     struct dm_extgl_context host = {
 	DM_EXTGL_API, privvars, ogl_make_current, ogl_framebuffer_size,
-	ogl_present, ogl_capture, ogl_draw_string, NULL
+	ogl_present, ogl_capture, ogl_draw_string, NULL, NULL
     };
     dmp = dm_gl_create(&dm_ogl, &host, ogl_release, argc, argv, &init_proc_vls);
     if (!dmp)

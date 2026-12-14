@@ -465,7 +465,7 @@ wgl_open(void *UNUSED(ctx), void *vinterp, int argc, const char *argv[])
     privars->pub = pubvars;
     const struct dm_extgl_context host = {
 	DM_EXTGL_API, privars, wgl_make_current, wgl_framebuffer_size,
-	wgl_present, wgl_capture, wgl_draw_string, NULL
+	wgl_present, wgl_capture, wgl_draw_string, NULL, NULL
     };
     dmp = dm_gl_create(&dm_wgl, &host, wgl_release, argc, argv, &init_proc_vls);
     if (!dmp)

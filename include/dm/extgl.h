@@ -33,7 +33,7 @@
 
 __BEGIN_DECLS
 
-#define DM_EXTGL_API 1
+#define DM_EXTGL_API 2
 
 /**
  * Description of an OpenGL context owned by an application or GUI toolkit.
@@ -74,6 +74,14 @@ struct dm_extgl_context {
     /** Report text dimensions in physical pixels.  May be NULL. */
     int (*string_bbox)(void *data, const char *text, int size,
                        double *width, double *height);
+
+    /**
+     * Report the size in the toolkit's event coordinates (Tk or Qt logical
+     * units), which libdm uses for mouse mapping and view layout.  May be
+     * NULL when that size equals the framebuffer size.  Return zero on
+     * success.
+     */
+    int (*get_window_size)(void *data, int *width, int *height);
 };
 
 __END_DECLS

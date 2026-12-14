@@ -37,7 +37,7 @@ dm_gl_text_position(struct dm *dmp, fastf_t x, fastf_t y, int use_aspect, GLfloa
 	return false;
 
     origin[0] = raster[0];
-    origin[1] = dm_get_height(dmp) - raster[1];
+    origin[1] = dm_get_pixel_height(dmp) - raster[1];
     return true;
 }
 
@@ -55,7 +55,7 @@ dm_gl_draw_text_at(struct dm *dmp, FONScontext *fs, int font, int font_size,
 
     glMatrixMode(GL_PROJECTION);
     glLoadIdentity();
-    glOrtho(0, dm_get_width(dmp), dm_get_height(dmp), 0, -1, 1);
+    glOrtho(0, dm_get_pixel_width(dmp), dm_get_pixel_height(dmp), 0, -1, 1);
     glMatrixMode(GL_MODELVIEW);
     glLoadIdentity();
     glEnable(GL_BLEND);

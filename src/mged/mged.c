@@ -2099,7 +2099,7 @@ refresh(struct mged_state *s)
 		    /* do framebuffer underlay */
 		    if (mged_variables->mv_fb && !mged_variables->mv_fb_overlay) {
 			if (mged_variables->mv_fb_all)
-			    fb_refresh(fbp, 0, 0, dm_get_width(DMP), dm_get_height(DMP));
+			    fb_refresh(fbp, 0, 0, dm_get_pixel_width(DMP), dm_get_pixel_height(DMP));
 			else if (mged_variables->mv_mouse_behavior != 'z')
 			    paint_rect_area(s);
 		    }
@@ -2108,7 +2108,7 @@ refresh(struct mged_state *s)
 		    if (mged_variables->mv_fb &&
 			    mged_variables->mv_fb_overlay &&
 			    mged_variables->mv_fb_all) {
-			fb_refresh(fbp, 0, 0, dm_get_width(DMP), dm_get_height(DMP));
+			fb_refresh(fbp, 0, 0, dm_get_pixel_width(DMP), dm_get_pixel_height(DMP));
 
 			if (restore_zbuffer)
 			    dm_set_zbuffer(DMP, 1);

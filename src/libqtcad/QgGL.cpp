@@ -110,7 +110,7 @@ void QgGL::paintGL()
 	    if (ifp) {
 		struct fb_platform_specific *fbps = fb_get_platform_specific(FB_QTGL_MAGIC);
 		fbps->data = (void *)dmp;
-		fb_setup_existing(ifp, dm_get_width(dmp), dm_get_height(dmp), fbps);
+		fb_setup_existing(ifp, dm_get_pixel_width(dmp), dm_get_pixel_height(dmp), fbps);
 		fb_put_platform_specific(fbps);
 	    }
 
@@ -167,7 +167,7 @@ void QgGL::resizeGL(int, int)
     v->gv_width = width();
     v->gv_height = height();
     if (ifp) {
-	fb_configure_window(ifp, dm_get_width(dmp), dm_get_height(dmp));
+	fb_configure_window(ifp, dm_get_pixel_width(dmp), dm_get_pixel_height(dmp));
     }
     if (dmp)
 	dm_set_dirty(dmp, 1);

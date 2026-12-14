@@ -869,7 +869,7 @@ dm_draw_objs(struct bview *v, void (*dm_draw_custom)(struct bview *, void *), vo
 	if (dm_get_fb_refresh_rect(dmp)) {
 	    dm_refresh_rect(dmp, &v->gv_s->gv_rect);
 	} else {
-	    fb_refresh(dm_get_fb(dmp), 0, 0, dm_get_width(dmp), dm_get_height(dmp));
+	    fb_refresh(dm_get_fb(dmp), 0, 0, dm_get_pixel_width(dmp), dm_get_pixel_height(dmp));
 	}
 	if (zbuff_restore)
 	    dm_set_zbuffer(dmp, 1);
