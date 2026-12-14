@@ -1616,6 +1616,37 @@ check_disjoint_cylinder_sections(double height, double clearance, bool closed)
 }
 
 
+// The cylinder starts at the torus midplane. Its extension meets
+// the lower half as well, but only the upper circle is on the patch.
+static int
+check_finite_cylinder_torus()
+{
+    const double major = 10.0, minor = 2.0;
+    const ON_Plane frame(ON_3dPoint::Origin, ON_3dVector::ZAxis);
+    const ON_Torus tube(frame, major, minor);
+    std::unique_ptr<ON_RevSurface> torus(tube.RevSurfaceForm());
+    const ON_Cylinder wall(ON_Circle(frame, major), 2.0 * minor);
+    ON_NurbsSurface cylinder;
+    if (!torus || !wall.GetNurbForm(cylinder))
+	return 1;
+    // Allow the two profile intersections, but not a full subdivision.
+    constexpr size_t profile_budget = 1024;
+    const ON_Surface *surfaces[] = {torus.get(), &cylinder};
+    for (int i = 0; i < 2; ++i) {
+	ON_ClassArray<ON_SSX_EVENT> events;
+	brlcad::SetIntersectionWorkBudget(brlcad::CreateIntersectionWorkBudget(profile_budget));
+	const bool ok = cylinder_sections(surfaces[i], surfaces[1 - i], 1, true, events);
+	brlcad::ClearIntersectionWorkBudget();
+	if (!ok)
+	    return 1;
+	const ON_3dPoint start = events[0].m_curve3d->PointAtStart();
+	if (std::fabs(start.z - minor) > SSI_FITTING_TOLERANCE)
+	    return 1;
+    }
+    return 0;
+}
+
+
 static int
 check_parallel_cylinder_sections(bool clipped)
 {
@@ -2088,7 +2119,7 @@ main(int, char *argv[])
 	check_planar_oblique_tapered_ruled_events() +
 	check_planar_revolution_events() +
 	check_planar_elliptical_revolution_events() +
-	check_nested_tori() + check_torus_sections() +
+	check_nested_tori() + check_torus_sections() + check_finite_cylinder_torus() +
 	// The first strip covers the upper tube.  Moving close to the
 	// outer radius puts both branches in the same narrow UV band.
 	check_narrow_planar_section(381.0, ON_Interval(40.0, 96.0), 1) +
