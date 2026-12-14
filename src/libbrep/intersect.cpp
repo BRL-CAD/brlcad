@@ -12863,6 +12863,38 @@ find_overlap_boundary_curves(
 }
 
 
+// A ring torus is a level set of distance to its center circle.
+// Pair points on the circles by rotating one axis to the other.
+// Translation, change of radius and the chord of that rotation
+// bound the difference of the two distance functions everywhere,
+// including on trimmed patches.
+static bool
+separated_torus_surfaces(const ON_Surface *a, const ON_Surface *b, double tolerance)
+{
+    const ON_RevSurface *ra = ON_RevSurface::Cast(a);
+    const ON_RevSurface *rb = ON_RevSurface::Cast(b);
+    if (!ra || !rb || !ON_ArcCurve::Cast(ra->m_curve) || !ON_ArcCurve::Cast(rb->m_curve))
+	return false;
+    ON_Torus first, second;
+    if (!ra->IsTorus(&first) || !rb->IsTorus(&second) ||
+	!first.IsValid() || !second.IsValid() ||
+	first.MajorRadius() <= first.MinorRadius() ||
+	second.MajorRadius() <= second.MinorRadius())
+	return false;
+    const double chord = std::min((first.Axis() - second.Axis()).Length(),
+	(first.Axis() + second.Axis()).Length());
+    const double bound = first.Center().DistanceTo(second.Center()) +
+	std::fabs(first.MajorRadius() - second.MajorRadius()) +
+	std::min(first.MajorRadius(), second.MajorRadius()) * chord;
+    // Reserve uncertainty for both torus recognitions. Fall back
+    // for close approaches, including near the scale of roundoff.
+    const double scale = std::max(ruled_coordinate_scale(*a), ruled_coordinate_scale(*b));
+    const double uncertainty = std::max(ON_ZERO_TOLERANCE, ON_SQRT_EPSILON * scale);
+    return std::fabs(first.MinorRadius() - second.MinorRadius()) >
+	bound + tolerance + 2.0 * uncertainty;
+}
+
+
 // Algorithm Overview
 //
 // 1) Find overlap intersections (regions where the two surfaces are
@@ -12991,7 +13023,8 @@ ON_Intersect(const ON_Surface *surfA,
 	return 0;
     }
 
-    if (!rootA->Intersect(*rootB, isect_tol)) {
+    if (!rootA->Intersect(*rootB, isect_tol) ||
+	separated_torus_surfaces(surfA, surfB, overlap_tol)) {
 	if (treeA == NULL) {
 	    delete rootA;
 	}

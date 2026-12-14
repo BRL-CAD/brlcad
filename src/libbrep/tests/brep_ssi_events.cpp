@@ -1068,6 +1068,47 @@ check_planar_torus_events(const ON_RevSurface &torus, ON_3dVector plane_normal,
 }
 
 
+// A bounded displacement of the center circles leaves positive
+// clearance even with opposite axis orientations. Moving one center
+// beyond that clearance must still let the general solver run.
+static int
+check_nested_tori()
+{
+    const double major = 10.0;
+    const double outer_radius = 9.0, inner_radius = 8.0;
+    const double clearance = outer_radius - inner_radius;
+    const ON_Plane frame(ON_3dPoint::Origin, ON_3dVector::ZAxis);
+    const ON_Torus outer(frame, major, outer_radius);
+    std::unique_ptr<ON_RevSurface> a(outer.RevSurfaceForm());
+    if (!a || !a->IsValid())
+	return 1;
+    for (bool nested : {true, false}) {
+	const double offset = nested ? 0.5 * clearance : 2.0 * clearance;
+	const ON_Plane shifted(ON_3dPoint(offset, 0.0, 0.0), -ON_3dVector::ZAxis);
+	const ON_Torus inner(shifted, major, inner_radius);
+	std::unique_ptr<ON_RevSurface> b(inner.RevSurfaceForm());
+	if (!b || !b->IsValid() || !b->Transpose())
+	    return 1;
+	for (bool reverse : {true, false}) {
+	    // One candidate suffices to test exclusion. Intersecting
+	    // tubes can legitimately need subdivision beyond this limit.
+	    brlcad::SetIntersectionWorkBudget(brlcad::CreateIntersectionWorkBudget(1));
+	    ON_ClassArray<ON_SSX_EVENT> events;
+	    const int count = ON_Intersect(reverse ? a.get() : b.get(),
+		reverse ? b.get() : a.get(), events, SSI_INTERSECTION_TOLERANCE);
+	    brlcad::ClearIntersectionWorkBudget();
+	    const bool separated = count == 0 && events.Count() == 0;
+	    if (nested != separated || (count < 0 && count != BREP_SSI_BUDGET_EXCEEDED)) {
+		bu_log("Unexpected torus intersection result %d (nested %d)\n",
+		    count, nested);
+		return 1;
+	    }
+	}
+    }
+    return 0;
+}
+
+
 static int
 check_torus_sections()
 {
@@ -2038,7 +2079,7 @@ main(int, char *argv[])
 	check_planar_oblique_tapered_ruled_events() +
 	check_planar_revolution_events() +
 	check_planar_elliptical_revolution_events() +
-	check_torus_sections() +
+	check_nested_tori() + check_torus_sections() +
 	// The first strip covers the upper tube.  Moving close to the
 	// outer radius puts both branches in the same narrow UV band.
 	check_narrow_planar_section(381.0, ON_Interval(40.0, 96.0), 1) +

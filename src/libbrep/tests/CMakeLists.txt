@@ -877,6 +877,10 @@ add_exact_corpus_test(havoc r.rot348 crossing_caps 22 16384 --ray-tolerance 0.00
 # leaves a narrow annular strip across the torus seam.
 add_exact_corpus_test(m35 r828 closed_seam 7 16384 TIMEOUT 90 --ray-tolerance 0.000005 --require-trim-closure)
 
+# Nested, slightly offset tori previously exhausted the surface
+# intersection budget after the outer wall was clipped.
+add_exact_corpus_test(m35 r79 nested_tori 7 16384 --ray-tolerance 0.000005 --require-trim-closure)
+
 # Three curved rims stop short of corners already located by the
 # side trims and adjoining sections. The largest gap is 0.0186 mm.
 add_exact_corpus_test(m35 r70 continued_rim 12 16384 TIMEOUT 240 --ray-tolerance 0.000005 --require-trim-closure)
