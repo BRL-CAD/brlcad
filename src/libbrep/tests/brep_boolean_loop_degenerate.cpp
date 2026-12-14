@@ -202,8 +202,21 @@ check_tangent_knot()
     const ON_Ellipse ellipse(ON_Plane::World_xy, LOOP_LENGTH, FIRST_SUBDIVISION);
     if (!ellipse.GetNurbForm(rim) || !rim.ChangeDimension(2))
 	return 1;
+    // The top of the ellipse is the first quarter point. An
+    // intersection assembled from two arcs puts a join here.
+    ON_PolyCurve arcs;
+    const ON_Interval domain = rim.Domain();
+    const double top_knot = domain.ParameterAt(0.25);
+    for (const auto &part : {ON_Interval(domain.Min(), top_knot),
+	    ON_Interval(top_knot, domain.Max())}) {
+	std::unique_ptr<ON_Curve> arc(rim.DuplicateCurve());
+	if (!arc || !arc->Trim(part) || !arcs.Append(arc.get()))
+	    return 1;
+	arc.release();
+    }
+    const ON_Curve *boundaries[] = {&rim, &arcs};
     for (int orientation : {0, 1}) {
-	if (orientation && !rim.Reverse())
+	if (orientation && (!rim.Reverse() || !arcs.Reverse()))
 	    return 1;
 	const double offset = 0.5 * INTERSECTION_TOL;
 	for (double delta : {0.0, offset, -offset}) {
@@ -212,18 +225,41 @@ check_tangent_knot()
 	    ON_PolyCurve linked;
 	    if (!linked.Append(line.DuplicateCurve()))
 		return 1;
-	    double t, knot;
-	    const bool found = boolean_supporting_knot(linked, rim, INTERSECTION_TOL, t, knot);
-	    if (found != ZERO(delta))
-		return 1;
-	    if (found) {
-		const ON_3dPoint top(0.0, y, 0.0);
-		if (rim.PointAt(knot).DistanceTo(top) > ON_ZERO_TOLERANCE ||
-		    linked.PointAt(t).DistanceTo(top) > ON_ZERO_TOLERANCE)
+	    for (const ON_Curve *boundary : boundaries) {
+		double t, knot;
+		const bool found = boolean_supporting_knot(linked, *boundary,
+		    INTERSECTION_TOL, t, knot);
+		if (found != ZERO(delta))
 		    return 1;
+		if (found) {
+		    const ON_3dPoint top(0.0, y, 0.0);
+		    if (boundary->PointAt(knot).DistanceTo(top) > ON_ZERO_TOLERANCE ||
+			linked.PointAt(t).DistanceTo(top) > ON_ZERO_TOLERANCE)
+			return 1;
+		}
 	    }
 	}
     }
+    return 0;
+}
+
+
+// A short corner and a nearly complete loop can both have
+// endpoints closer together than the model tolerance.
+static int
+check_point_contact()
+{
+    const ON_Circle circle(ON_3dPoint::Origin, LOOP_LENGTH);
+    ON_NurbsCurve rim;
+    if (!circle.GetNurbForm(rim) || !rim.SetDomain(0.0, 1.0))
+	return 1;
+    const double step = INTERSECTION_TOL / (4.0 * circle.Circumference());
+    const ON_Interval corner(0.5 - step, 0.5 + step);
+    const ON_Interval loop(step, 1.0 - step);
+    if (!boolean_point_contact(rim, corner) ||
+	rim.PointAt(loop.Min()).DistanceTo(rim.PointAt(loop.Max())) >= INTERSECTION_TOL ||
+	boolean_point_contact(rim, loop))
+	return 1;
     return 0;
 }
 
@@ -443,7 +479,7 @@ main(int, char *argv[])
 	check_rectangle_is_retained() +
 	check_single_circle_is_retained() +
 	check_circle_parity() +
-	check_tangent_knot() +
+	check_tangent_knot() + check_point_contact() +
 	check_single_collinear_retrace() +
 	check_thin_rectangle_is_retained() +
 	check_repeated_crossing_is_retained();
