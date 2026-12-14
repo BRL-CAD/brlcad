@@ -1680,6 +1680,62 @@ check_shallow_cylinder_torus()
 }
 
 
+// A plane close to the outside of the ring cuts the cylinder
+// twice in one quadratic span. The upper part of the oval has
+// to meet both lines, even with a shortened generating arc.
+static int
+check_clipped_torus_sections()
+{
+    const double major = 10.0, minor = 2.0;
+    const double radius = major + minor;
+    const double depth = 0.5 * SSI_INTERSECTION_TOLERANCE;
+    const ON_3dVector radial(0.6, 0.8, 0.0);
+    const ON_3dVector lateral = ON_CrossProduct(ON_3dVector::ZAxis, radial);
+    const ON_3dPoint center = ON_3dPoint::Origin + (radius - depth) * radial;
+    ON_PlaneSurface plane(ON_Plane(center, radial));
+    for (int dir = 0; dir < 2; ++dir)
+	if (!plane.SetExtents(dir, ON_Interval(-radius, radius), true))
+	    return 1;
+
+    const ON_Plane frame(ON_3dPoint::Origin, ON_3dVector::ZAxis);
+    ON_NurbsSurface cylinder;
+    std::unique_ptr<ON_RevSurface> torus(ON_Torus(frame, major, minor).RevSurfaceForm());
+    if (!torus || !ON_Cylinder(ON_Circle(frame, radius), -minor).GetNurbForm(cylinder))
+	return 1;
+    const ON_Interval profile = torus->Domain(1);
+    if (!torus->Trim(1, ON_Interval(profile.Min(), profile.ParameterAt(0.25))))
+	return 1;
+
+    const double width = std::sqrt(depth * (2.0 * radius - depth));
+    const ON_Surface *surfaces[] = {&cylinder, torus.get()};
+    for (const ON_Surface *surface : surfaces) {
+	for (bool reverse : {false, true}) {
+	    ON_ClassArray<ON_SSX_EVENT> events;
+	    if (!transverse_sections(reverse ? surface : &plane,
+		    reverse ? &plane : surface, 2, false, events))
+		return 1;
+	    for (double offset : {-width, width}) {
+		const ON_3dPoint end = center + offset * lateral;
+		int hits = 0;
+		for (int i = 0; i < events.Count(); ++i) {
+		    const ON_Curve &cut = *events[i].m_curve3d;
+		    if (end.DistanceTo(cut.PointAtStart()) < SSI_FITTING_TOLERANCE ||
+			end.DistanceTo(cut.PointAtEnd()) < SSI_FITTING_TOLERANCE)
+			++hits;
+		}
+		if (hits != 1)
+		    return 1;
+	    }
+	}
+    }
+    // The remaining eighth of the profile is clear of the plane.
+    if (!torus->Trim(1, ON_Interval(profile.ParameterAt(0.125), profile.ParameterAt(0.25))))
+	return 1;
+    ON_ClassArray<ON_SSX_EVENT> events;
+    return transverse_sections(&plane, torus.get(), 0, false, events) ? 0 : 1;
+}
+
+
 // A plane through the top of the tube touches a single circle.
 // Moving it inward by less than the modeling tolerance produces two
 // distinct circles, even on a patch left by an earlier Boolean.
@@ -2355,7 +2411,7 @@ main(int, char *argv[])
 	check_planar_revolution_events() +
 	check_planar_elliptical_revolution_events() +
 	check_nested_tori() + check_torus_sections() + check_finite_cylinder_torus() +
-	check_shallow_cylinder_torus() +
+	check_shallow_cylinder_torus() + check_clipped_torus_sections() +
 	check_torus_latitudes(false) + check_torus_latitudes(true) +
 	check_coaxial_tori(false) + check_coaxial_tori(true) +
 	check_offset_torus() + check_centered_sphere_torus() +
