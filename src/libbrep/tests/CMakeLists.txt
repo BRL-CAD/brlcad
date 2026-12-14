@@ -164,6 +164,22 @@ foreach(order forward reverse)
   )
 endforeach()
 
+# The cap and the extrusion give different subdivisions of the same
+# meridian. Keep the pole trims and the vertices on the elliptical rim.
+add_brep_boolean_fixture(brep_boolean_polar_rim)
+foreach(part forward reverse half cut)
+  set(polar_faces 3)
+  if(part STREQUAL "cut")
+    set(polar_faces 2)
+  endif()
+  add_brep_boolean_success_case(
+    brep_boolean_polar_rim_${part} brep_boolean_polar_rim ${part}.r
+    --require-faces ${polar_faces} --require-trim-closure --require-material-match
+    --ray-tolerance 0.000005
+  )
+endforeach()
+unset(polar_faces)
+
 # The two arcs of the last cut must be joined along different holes.
 add_brep_boolean_success_fixture(
   brep_boolean_hole_cycle --require-faces 11 --require-trim-closure
@@ -1768,6 +1784,7 @@ cmakefiles(
   brep_boolean_m35_partial_cap.asc
   brep_boolean_annular_slot.asc
   brep_boolean_havoc_annular_rim.asc
+  brep_boolean_polar_rim.asc
   brep_boolean_periodic_inner_loop.asc
   brep_boolean_periodic_chain.asc
   brep_boolean_coplanar_overlap.cpp

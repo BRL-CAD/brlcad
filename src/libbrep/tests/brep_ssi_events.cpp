@@ -1519,6 +1519,55 @@ check_polar_sections()
 }
 
 
+// Rotate the rim so one meridian lies on the seam, and shorten
+// the wall to one quadrant as a previous cut would do.
+static int
+check_tangent_meridians()
+{
+    const ON_3dPoint center(-12.0, 17.0, 4.0);
+    const double x = 2.0, y = 3.0, z = 5.0;
+    const ON_Sphere unit(center, 1.0);
+    ON_NurbsSurface shell, wall;
+    ON_NurbsCurve rim, far;
+    const ON_Plane frame(center, ON_3dVector::XAxis, ON_3dVector::ZAxis);
+    if (!unit.GetNurbForm(shell) ||
+	!shell.Transform(ON_Xform::ScaleTransformation(unit.plane, x, y, z)) ||
+	!ON_Ellipse(frame, x, z).GetNurbForm(rim))
+	return 1;
+    far = rim;
+    if (!far.Translate(y * ON_3dVector::YAxis) || !wall.CreateRuledSurface(rim, far))
+	return 1;
+
+    const ON_Interval u = wall.Domain(0);
+    if (!wall.Trim(0, ON_Interval(u.Min(), u.ParameterAt(0.25))))
+	return 1;
+    for (int order = 0; order < 2; ++order) {
+	const ON_Surface *a = order ? &wall : &shell;
+	const ON_Surface *b = order ? &shell : &wall;
+	ON_ClassArray<ON_SSX_EVENT> events;
+	brlcad::SetIntersectionWorkBudget(brlcad::CreateIntersectionWorkBudget(1));
+	const int count = ON_Intersect(a, b, events, SSI_INTERSECTION_TOLERANCE);
+	brlcad::ClearIntersectionWorkBudget();
+	if (count != 1 || events.Count() != 1 || events[0].m_type != ON_SSX_EVENT::ssx_tangent ||
+	    !valid_ssi_curve("model", events[0].m_curve3d) ||
+	    !valid_ssi_curve("first", events[0].m_curveA) ||
+	    !valid_ssi_curve("second", events[0].m_curveB) ||
+	    !coherent_ssi_event(events[0], a, b, ON_ZERO_TOLERANCE))
+	    return 1;
+    }
+
+    // A displaced wall no longer contains the contact, even if its
+    // displacement is smaller than the general intersection tolerance.
+    if (!wall.Translate(0.5 * SSI_INTERSECTION_TOLERANCE * ON_3dVector::YAxis))
+	return 1;
+    ON_ClassArray<ON_SSX_EVENT> events;
+    brlcad::SetIntersectionWorkBudget(brlcad::CreateIntersectionWorkBudget(1));
+    const int count = ON_Intersect(&wall, &shell, events, SSI_INTERSECTION_TOLERANCE);
+    brlcad::ClearIntersectionWorkBudget();
+    return count == 0 || count == BREP_SSI_BUDGET_EXCEEDED ? 0 : 1;
+}
+
+
 // Both arcs meet at the seam and reach opposite sides of the rim.
 static int
 check_cylinder_arc_ends(const ON_ClassArray<ON_SSX_EVENT> &events,
@@ -2540,7 +2589,7 @@ main(int, char *argv[])
 	check_planar_oblique_tapered_ruled_events() +
 	check_planar_revolution_events() +
 	check_planar_elliptical_revolution_events() +
-	check_polar_sections() +
+	check_polar_sections() + check_tangent_meridians() +
 	check_nested_tori() + check_torus_sections() + check_finite_cylinder_torus() +
 	check_shallow_cylinder_torus() + check_clipped_torus_sections() +
 	check_torus_latitudes(false) + check_torus_latitudes(true) +
