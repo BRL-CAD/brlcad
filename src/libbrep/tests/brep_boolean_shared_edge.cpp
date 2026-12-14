@@ -258,6 +258,50 @@ check_partitioned_coplanar_contact()
 
 
 static int
+check_section_crossings()
+{
+    ON_PlaneSurface plane(ON_xy_plane);
+    for (int i = 0; i < 2; ++i) {
+	if (!plane.SetExtents(i, ON_Interval(-1.0, 1.0), true))
+	    return 1;
+    }
+
+    // Quadratic with roots at 1/4 and 3/4, separated in model space
+    // by half an intersection tolerance. Two estimates on the left
+    // must agree without consuming the crossing on the right.
+    const double width = 1.0e-4;
+    ON_NurbsCurve edge(3, false, 3, 3);
+    if (!edge.MakeClampedUniformKnotVector(1.0) ||
+	!edge.SetCV(0, ON_3dPoint(0.0, 0.0, 0.75 * width)) ||
+	!edge.SetCV(1, ON_3dPoint(0.5 * width, 0.0, -1.25 * width)) ||
+	!edge.SetCV(2, ON_3dPoint(width, 0.0, 0.75 * width)))
+	return 1;
+
+    for (double seed : {0.2, 0.3, 0.8}) {
+	double t = seed;
+	ON_3dPoint uv(width * seed, 0.0, 0.0);
+	const double root = seed < 0.5 ? 0.25 : 0.75;
+	if (!boolean_edge_crossing(edge, plane, t, uv, ON_ZERO_TOLERANCE) ||
+	    edge.PointAt(root).DistanceTo(plane.PointAt(uv.x, uv.y)) > ON_ZERO_TOLERANCE)
+	{
+	    bu_log("Lost a nearby edge crossing from parameter %g\n", seed);
+	    return 1;
+	}
+    }
+
+    // At the minimum of the quadratic the tangent is parallel to
+    // the plane. It provides no evidence for choosing either root.
+    double t = 0.5;
+    ON_3dPoint uv(t * width, 0.0, 0.0);
+    if (boolean_edge_crossing(edge, plane, t, uv, ON_ZERO_TOLERANCE)) {
+	bu_log("Accepted an ambiguous edge crossing\n");
+	return 1;
+    }
+    return 0;
+}
+
+
+static int
 check_trim_overlap()
 {
     // An internal run of sub-tolerance segments is longer than the
@@ -360,5 +404,6 @@ main(int, char *argv[])
     failures += check_partitioned_coplanar_contact();
     failures += check_section_partition();
     failures += check_trim_overlap();
+    failures += check_section_crossings();
     return failures;
 }

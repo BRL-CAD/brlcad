@@ -42,6 +42,39 @@ boolean_maximum_trim_gap(const ON_Brep &solid)
 }
 
 
+// Refine a transverse edge/surface crossing locally. Two endpoints near
+// the same edge can represent distinct crossings. Each must converge
+// independently to the same root before the sections can share it.
+inline bool
+boolean_edge_crossing(const ON_Curve &edge, const ON_Surface &surface,
+    double &t, ON_3dPoint &uv, double roundoff)
+{
+    const int max_steps = 8; // Seeds are already within intersection tolerance.
+    for (int i = 0; i < max_steps; ++i) {
+	ON_3dPoint a, b;
+	ON_3dVector tangent, du, dv;
+	if (!std::isfinite(t) || !uv.IsValid() || !edge.Domain().Includes(t) ||
+	    !surface.Domain(0).Includes(uv.x) || !surface.Domain(1).Includes(uv.y) ||
+	    !edge.Ev1Der(t, a, tangent) || !surface.Ev1Der(uv.x, uv.y, b, du, dv))
+	    return false;
+	const ON_3dVector delta = b - a;
+	const double x[] = {tangent.x, -du.x, -dv.x};
+	const double y[] = {tangent.y, -du.y, -dv.y};
+	const double z[] = {tangent.z, -du.z, -dv.z};
+	double dt, u, v, ratio;
+	if (ON_Solve3x3(x, y, z, delta.x, delta.y, delta.z, &dt, &u, &v, &ratio) != 3 ||
+	    !(ratio > ON_SQRT_EPSILON))
+	    return false;
+	if (delta.Length() <= roundoff && fabs(dt) * tangent.Length() <= roundoff)
+	    return true;
+	t += dt;
+	uv.x += u;
+	uv.y += v;
+    }
+    return false;
+}
+
+
 // The overlap of two copies of a polyline trim has only two ends.
 // Intersecting the individual segments introduces a split at every knot,
 // so a run of short segments can disappear during loop simplification.
