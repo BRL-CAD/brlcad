@@ -317,6 +317,24 @@ check_degenerate_curve_surface_overlap_mapping()
 
 
 static int
+check_overlap_trace(const ON_Curve &curve, const ON_Interval &overlap,
+    const ON_Surface &surface, const ON_Curve &trace, double tolerance)
+{
+    const int samples = 2 * curve.SpanCount();
+    for (int i = 0; i <= samples; ++i) {
+	const double fraction = (double)i / samples;
+	const ON_3dPoint uv = trace.PointAt(trace.Domain().ParameterAt(fraction));
+	const ON_3dPoint p = curve.PointAt(overlap.ParameterAt(fraction));
+	if (!(p.DistanceTo(surface.PointAt(uv.x, uv.y)) <= tolerance)) {
+	    bu_log("Overlap left the source arc at fraction %g\n", fraction);
+	    return 1;
+	}
+    }
+    return 0;
+}
+
+
+static int
 check_closed_surface_overlap(bool transposed, bool reverse, double start)
 {
     const ON_Cylinder cylinder(ON_Circle(ON_Plane::World_xy, 8.0), 12.0);
@@ -347,17 +365,47 @@ check_closed_surface_overlap(bool transposed, bool reverse, double start)
 	bu_log("Overlap used the wrong seam endpoint on axis %d\n", around);
 	return 1;
     }
-    const int samples = 2 * curve->SpanCount();
-    for (int i = 0; i <= samples; ++i) {
-	const double fraction = (double)i / samples;
-	const ON_3dPoint uv = traces[0]->PointAt(traces[0]->Domain().ParameterAt(fraction));
-	const ON_3dPoint p = curve->PointAt(curve->Domain().ParameterAt(fraction));
-	if (!(p.DistanceTo(surface.PointAt(uv.x, uv.y)) <= INTERSECTION_TOL)) {
-	    bu_log("Overlap left the source arc at fraction %g\n", fraction);
-	    return 1;
-	}
+    return check_overlap_trace(*curve, curve->Domain(), surface, *traces[0], INTERSECTION_TOL);
+}
+
+
+static int
+check_tapered_surface_overlap()
+{
+    // The arc lies just inside the end of a tapered elliptical wall.
+    // Changing its major radius shifts the parameter at the start of
+    // the overlap and hence the weights after trimming. The end is
+    // still on the high side of the seam.
+    const ON_Plane plane(ON_3dPoint(100.0, 0.0, 0.0),
+	ON_3dVector::ZAxis, ON_3dVector::YAxis);
+    const double minor = 1.5;
+    ON_NurbsCurve base, top;
+    ON_NurbsSurface wall;
+    if (!ON_Ellipse(plane, minor, 600.0).GetNurbForm(base) ||
+	!ON_Ellipse(plane, minor, 700.0).GetNurbForm(top) ||
+	!top.Translate(-400.0 * ON_3dVector::XAxis) ||
+	!wall.CreateRuledSurface(base, top) ||
+	!wall.SetDomain(0, 0.0, 1.0) || !wall.SetDomain(1, 0.0, 1.0))
+	return 1;
+
+    ON_NurbsCurve arc(base);
+    if (!arc.SetDomain(0.0, 1.0) || !arc.Translate(-0.001 * ON_3dVector::XAxis) ||
+	!arc.Trim(ON_Interval(0.93, 1.0)))
+	return 1;
+
+    const double tolerance = INTERSECTION_TOL / 10.0;
+    ON_SimpleArray<ON_X_EVENT> events;
+    ON_CurveArray traces;
+    if (ON_Intersect(&arc, &wall, events, tolerance, 2.0 * tolerance,
+	    NULL, NULL, NULL, &traces) != 1 || events.Count() != 1 ||
+	events[0].m_type != ON_X_EVENT::csx_overlap ||
+	traces.Count() != 1 || !traces[0] || traces[0]->Dimension() != 2 ||
+	!NEAR_EQUAL(events[0].m_b[2], wall.Domain(0).Max(), ON_ZERO_TOLERANCE)) {
+	bu_log("Tapered wall overlap missed the upper seam endpoint\n");
+	return 1;
     }
-    return 0;
+    const ON_Interval overlap(events[0].m_a[0], events[0].m_a[1]);
+    return check_overlap_trace(arc, overlap, wall, *traces[0], tolerance);
 }
 
 
@@ -610,6 +658,7 @@ main(int, char *argv[])
 	check_closed_surface_overlap(false, false, 0.75) +
 	check_closed_surface_overlap(true, true, 0.25) +
 	check_closed_surface_overlap(false, true, 0.0) +
+	check_tapered_surface_overlap() +
 	check_curve_samples_do_not_prove_overlap() +
 	check_near_linear_curve_overlap() +
 	check_overlap_and_crossing() +

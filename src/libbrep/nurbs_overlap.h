@@ -48,11 +48,15 @@ coincident_nurbs_interval(const ON_NurbsCurve &first, const ON_NurbsCurve &secon
 	gap = std::max(gap, p.DistanceTo(q));
 	bounds.Set(q, i > 0);
     }
-    // Moving the controls costs at most gap. Reweighting their convex
-    // combination scales each coefficient by its ratio divided by the
-    // weighted mean ratio, which lies in [low, high].
+    // Moving the controls costs at most gap. With the first curve's
+    // normalized basis as probabilities, reweighting shifts the mean
+    // by covariance(point, ratio) / mean(ratio). Project onto the
+    // shift direction. Each standard deviation is at most half its
+    // range, so Cauchy-Schwarz bounds the covariance by one quarter
+    // of the product of the ranges.
     const double diameter = bounds.Diagonal().Length();
-    return gap + diameter * ((high - low) / low) <= tolerance;
+    const double reweighting = 0.25 * diameter * ((high - low) / low);
+    return gap + reweighting <= tolerance;
 }
 
 
