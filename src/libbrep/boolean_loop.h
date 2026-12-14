@@ -156,13 +156,16 @@ boolean_add_span_bounds(const ON_BezierCurve &span, ON_BoundingBox &bounds)
 }
 
 
-// Bound the segment itself. Growing an initial box at the origin
-// makes even a collapsed curved segment look long after translation.
+// A short curved arc may separate distinct cuts. Bound it only after
+// topology identifies its endpoints. Including the origin in that box
+// makes even a collapsed segment look long after translation.
 static bool
-boolean_short_segment(const ON_Curve &curve, double tolerance)
+boolean_collapsible_segment(const ON_Curve &curve, double tolerance, bool same_node)
 {
     if (curve.IsLinear(tolerance))
 	return curve.PointAtStart().DistanceTo(curve.PointAtEnd()) < tolerance;
+    if (!same_node)
+	return false;
     const ON_BoundingBox bounds = curve.BoundingBox();
     return bounds.IsValid() && bounds.Diagonal().Length() < tolerance;
 }
@@ -445,7 +448,7 @@ append_boolean_loop_curve_to_polycurve(ON_Curve *curve,
 
 static bool
 boolean_loop_is_continuous_and_closed(
-    const ON_SimpleArray<ON_Curve *> &loop)
+    const ON_SimpleArray<ON_Curve *> &loop, double tolerance = ON_ZERO_TOLERANCE)
 {
     if (loop.Count() < 1) {
 	return false;
@@ -464,7 +467,7 @@ boolean_loop_is_continuous_and_closed(
 	const ON_3dPoint curve_end = curve->PointAtEnd();
 	const ON_3dPoint next_start = next_curve->PointAtStart();
 	if (!curve_end.IsValid() || !next_start.IsValid() ||
-	    curve_end.DistanceTo(next_start) > ON_ZERO_TOLERANCE)
+	    curve_end.DistanceTo(next_start) > tolerance)
 	{
 	    return false;
 	}

@@ -11428,7 +11428,7 @@ public:
 	    metric_tolerance = boolean_arc_tolerance;
 	}
 
-	if (!boolean_short_segment(*metric_curve, metric_tolerance))
+	if (!boolean_collapsible_segment(*metric_curve, metric_tolerance, from.HasSameTopologyNode(to)))
 	    return Extent::Keep;
 	// A pole is one model vertex but a whole parameter boundary.
 	// Its trim must close the loop between distinct meridians.
@@ -17589,6 +17589,15 @@ split_face_into_loops(
 	}
     }
 
+    // Each side of a split can contribute one endpoint error. A small
+    // model gap alone may connect different cuts on a compressed patch.
+    const auto close_split_loop = [&split_tolerance](ON_SimpleArray<ON_Curve *> &loop) {
+	const double max_gap = BOOLEAN_LOOP_CLOSURE_TOLERANCE_MULTIPLIER * split_tolerance.point;
+	if (boolean_loop_is_continuous_and_closed(loop, max_gap))
+	    close_small_gaps(loop, split_tolerance.point, split_tolerance.surface,
+		boolean_classification_tolerance);
+    };
+
     std::stack<int> s;
     for (int i = 0; i < clx_points.Count(); i++) {
 	if (clx_points[i].m_dir == IntersectPoint::UNSET) {
@@ -17723,7 +17732,7 @@ split_face_into_loops(
 		    end.DistanceTo(next_start));
 	    }
 	}
-	close_small_gaps(newloop, split_tolerance.point, split_tolerance.surface);
+	close_split_loop(newloop);
 
 	// Replace the outer-loop path with the same SSI pieces in the opposite
 	// direction.  Keeping each piece distinct preserves shared topology for
@@ -17772,7 +17781,7 @@ split_face_into_loops(
 
     if (!out.empty()) {
 	// The remaining part after splitting some parts out.
-	close_small_gaps(outerloop_segs, split_tolerance.point, split_tolerance.surface);
+	close_split_loop(outerloop_segs);
 	if (is_loop_valid(outerloop_segs, ON_ZERO_TOLERANCE)) {
 	    ON_SimpleArray<ON_Curve *> loop;
 	    loop.Append(outerloop_segs.Count(), outerloop_segs.Array());
