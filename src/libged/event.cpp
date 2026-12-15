@@ -340,6 +340,8 @@ ged_event_librt_changed(struct db_i *UNUSED(dbip), struct directory *dp,
     struct ged *gedp = static_cast<struct ged *>(client_data);
     if (!gedp || !dp || !dp->d_namep)
 	return;
+    if (mode != DB_CB_MODIFIED && mode != DB_CB_ADDED && mode != DB_CB_REMOVED)
+	return;
 
     struct ged_event event;
     ged_event_init(&event);

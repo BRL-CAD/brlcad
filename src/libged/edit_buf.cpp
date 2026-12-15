@@ -273,7 +273,8 @@ _edit_database_changed(struct db_i *dbip, struct directory *dp, int mode,
 {
     Ged_Internal *internal = static_cast<Ged_Internal *>(client_data);
     if (!internal || !internal->gedp || internal->edit_dbip != dbip || !dp ||
-	mode == DB_CB_ADDED || internal->edit_buf.empty())
+	(mode != DB_CB_MODIFIED && mode != DB_CB_REMOVED) ||
+	internal->edit_buf.empty())
 	return;
 
     std::vector<edit_invalidation> invalidations;
