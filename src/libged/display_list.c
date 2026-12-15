@@ -673,6 +673,66 @@ _dl_freeDisplayListItem (struct ged *gedp, struct display_list *gdlp)
 }
 
 
+/*
+ * Erase display list entries and scene objects referencing dp by
+ * directory pointer.
+ * Returns 1 if any display state was erased, 0 otherwise.
+ */
+int
+dl_eraseDirFromDisplay(struct ged *gedp, const struct directory *dp)
+{
+    struct bu_list *hdlp;
+    struct display_list *gdlp;
+    int erased = 0;
+
+    if (!gedp || !dp || !gedp->i || !gedp->i->ged_gdp ||
+	!gedp->i->ged_gdp->gd_headDisplay)
+	return 0;
+
+    _ged_dl_path_sync(gedp);
+
+    hdlp = gedp->i->ged_gdp->gd_headDisplay;
+    gdlp = BU_LIST_NEXT(display_list, hdlp);
+    while (BU_LIST_NOT_HEAD(gdlp, hdlp)) {
+	struct display_list *next_gdlp = BU_LIST_PNEXT(display_list, gdlp);
+	struct bv_scene_obj *sp;
+	int gdlp_erased = 0;
+
+	if (gdlp->dl_dp == (const void *)dp) {
+	    _dl_freeDisplayListItem(gedp, gdlp);
+	    erased = 1;
+	    gdlp = next_gdlp;
+	    continue;
+	}
+
+	sp = BU_LIST_NEXT(bv_scene_obj, &gdlp->dl_head_scene_obj);
+	while (BU_LIST_NOT_HEAD(sp, &gdlp->dl_head_scene_obj)) {
+	    struct bv_scene_obj *nsp = BU_LIST_PNEXT(bv_scene_obj, sp);
+	    const struct ged_bv_data *bdata =
+		(const struct ged_bv_data *)sp->s_u_data;
+
+	    if (bdata && bdata->s_fullpath.fp_len > 0 &&
+		db_full_path_search(&bdata->s_fullpath, dp)) {
+		if (!gdlp_erased)
+		    _ged_dl_scene_path_invalidate(gedp, gdlp);
+		erase_scene_obj(gedp, gdlp, sp);
+		gdlp_erased = 1;
+		erased = 1;
+	    }
+
+	    sp = nsp;
+	}
+
+	if (gdlp_erased && BU_LIST_IS_EMPTY(&gdlp->dl_head_scene_obj))
+	    _dl_freeDisplayListItem(gedp, gdlp);
+
+	gdlp = next_gdlp;
+    }
+
+    return erased;
+}
+
+
 static int
 scene_obj_is_annotation(const struct bv_scene_obj *sp)
 {

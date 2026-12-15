@@ -17,6 +17,8 @@
 
 #include "bu/app.h"
 #include "bu/file.h"
+#include "bu/str.h"
+#include "bu/vls.h"
 #include "ged.h"
 #include "ged/scene.h"
 #include "wdb.h"
@@ -64,6 +66,84 @@ create_fixture(const char *path)
     const int ret = mk_sph(wdbp, "sphere.s", center, 1.0);
     db_close(wdbp->dbip);
     return ret == 0;
+}
+
+static void
+erase_removed_clbk(struct db_i *UNUSED(dbip), struct directory *dp,
+	int mode, void *u_data)
+{
+    if (mode == DB_CB_REMOVED)
+	(void)dl_eraseDirFromDisplay(static_cast<struct ged *>(u_data), dp);
+}
+
+static void
+test_dir_erase(const char *path)
+{
+    struct ged *gedp = ged_open("db", path, 1);
+    CHECK(gedp != NULL, "display fixture opens");
+    if (!gedp)
+	return;
+
+    const char *make_kept[] = {"make", "kept.s", "sph"};
+    const char *make_other[] = {"make", "other.s", "sph"};
+    const char *group_comb[] = {"g", "comb.c", "kept.s"};
+    const char *draw_comb[] = {"draw", "comb.c"};
+    const char *who[] = {"who"};
+    const char *who_solids[] = {"who", "solids"};
+    const char *zap[] = {"Z"};
+
+    CHECK(dl_eraseDirFromDisplay(NULL, NULL) == 0 &&
+	dl_eraseDirFromDisplay(gedp, NULL) == 0,
+	"dl_eraseDirFromDisplay handles NULL inputs");
+    CHECK(ged_exec(gedp, 3, make_kept) == BRLCAD_OK &&
+	ged_exec(gedp, 3, make_other) == BRLCAD_OK &&
+	ged_exec(gedp, 3, group_comb) == BRLCAD_OK &&
+	ged_exec(gedp, 2, draw_comb) == BRLCAD_OK,
+	"display comb is drawn");
+
+    struct directory *other_dp = db_lookup(gedp->dbip, "other.s", LOOKUP_QUIET);
+    CHECK(other_dp != RT_DIR_NULL && dl_eraseDirFromDisplay(gedp, other_dp) == 0,
+	"undrawn directory entry is not erased");
+
+    struct directory *kept_dp = db_lookup(gedp->dbip, "kept.s", LOOKUP_QUIET);
+    CHECK(kept_dp != RT_DIR_NULL && dl_eraseDirFromDisplay(gedp, kept_dp) == 1 &&
+	ged_exec(gedp, 1, who) == BRLCAD_OK &&
+	bu_vls_strlen(gedp->ged_result_str) == 0,
+	"erasing the last displayed member purges its parent display list");
+
+    const char *make_temp[] = {"make", "temp.s", "sph"};
+    const char *draw_temp[] = {"draw", "temp.s"};
+    const char *add_temp[] = {"g", "comb.c", "temp.s"};
+    CHECK(db_checkpoint(gedp->dbip) == BRLCAD_OK &&
+	ged_exec(gedp, 3, make_temp) == BRLCAD_OK &&
+	ged_exec(gedp, 2, draw_temp) == BRLCAD_OK &&
+	ged_exec(gedp, 3, add_temp) == BRLCAD_OK &&
+	ged_exec(gedp, 2, draw_comb) == BRLCAD_OK,
+	"checkpointed top-level and nested additions are drawn");
+
+    int add_cb_ret = db_add_changed_clbk(gedp->dbip, &erase_removed_clbk, gedp);
+    int revert_ret = db_checkpoint_revert(gedp->dbip);
+    int rm_cb_ret = db_rm_changed_clbk(gedp->dbip, &erase_removed_clbk, gedp);
+    db_checkpoint_clear(gedp->dbip);
+    CHECK(add_cb_ret == 0 && revert_ret == BRLCAD_OK && rm_cb_ret == 1,
+	"checkpoint revert runs with DB_CB_REMOVED display callback");
+
+    CHECK(ged_exec(gedp, 1, who) == BRLCAD_OK, "who succeeds after revert");
+    bu_vls_trimspace(gedp->ged_result_str);
+    CHECK(BU_STR_EQUAL(bu_vls_cstr(gedp->ged_result_str), "comb.c"),
+	"revert purges top-level temp.s and retains comb.c");
+
+    CHECK(ged_exec(gedp, 2, who_solids) == BRLCAD_OK, "who solids succeeds");
+    bu_vls_trimspace(gedp->ged_result_str);
+    CHECK(BU_STR_EQUAL(bu_vls_cstr(gedp->ged_result_str), "/comb.c/kept.s"),
+	"DB_CB_REMOVED erases reverted nested solid while preserving kept path");
+
+    CHECK(ged_exec(gedp, 1, zap) == BRLCAD_OK &&
+	ged_exec(gedp, 1, who) == BRLCAD_OK &&
+	bu_vls_strlen(gedp->ged_result_str) == 0,
+	"Z clears remaining display list cleanly");
+
+    ged_close(gedp);
 }
 
 int
@@ -184,6 +264,8 @@ main(int argc, char **argv)
 	gedp->dbi_state = NULL;
 	ged_close(gedp);
     }
+
+    test_dir_erase(path);
 
     bu_file_delete(path);
     return failures ? 1 : 0;
