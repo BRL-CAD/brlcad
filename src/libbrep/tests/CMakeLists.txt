@@ -370,6 +370,13 @@ foreach(part grow shrink tilt)
 endforeach()
 unset(nested_faces)
 
+# The common cutter contains the island. Moving it past the uncut
+# term would silently remove that entire component.
+add_brep_boolean_success_case(
+  brep_boolean_nested_cuts_island brep_boolean_nested_cuts island.r
+  --require-trim-closure --require-material-match --ray-tolerance 0.000005
+)
+
 # The deeper pocket has the larger bounding box but tapers in plan.
 # Only the shallow pocket cuts the block down to z = 8 at this point.
 add_brep_boolean_success_case(
@@ -1944,6 +1951,17 @@ foreach(side lt rt)
   add_exact_corpus_test(
     havoc ${side}_r.mis30 mixed_cuts 56 262144 TIMEOUT 90
     --ray-tolerance 0.000005 --max-trim-gap 0.00001
+  )
+endforeach()
+
+# The shared cutters miss the lower shell. The planar joins leave
+# small triangular faces which must survive the final curved cut.
+add_exact_corpus_test(havoc lt_r.lnch1 shared_tools 63 262144 TIMEOUT 90 --ray-tolerance 0.000005 --require-trim-closure)
+add_exact_corpus_test(havoc lt_r.lnch7 shared_tools 66 262144 TIMEOUT 90 --ray-tolerance 0.000005 --require-trim-closure)
+foreach(part 1 7)
+  add_exact_corpus_test(
+    havoc rt_r.lnch${part} shared_tools 57 262144 TIMEOUT 90
+    --ray-tolerance 0.000005 --require-trim-closure
   )
 endforeach()
 

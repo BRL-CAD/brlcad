@@ -2525,11 +2525,9 @@ factor_repeated_cuts(const std::vector<const union tree *> &terms,
 
 
 static bool
-factor_clipped_union(const union tree *root, union tree &result, std::list<union tree> &path)
+factor_clipped_union(std::vector<const union tree *> &terms,
+    union tree &result, std::list<union tree> &path)
 {
-    std::vector<const union tree *> terms;
-    if (!collect_union_terms(root, terms))
-	return false;
     if (const auto *factored = factor_repeated_cuts(terms, path)) {
 	result = *factored;
 	return true;
@@ -2861,6 +2859,73 @@ read_tgc(struct rt_tgc_internal &shape, const union tree *leaf,
 // Both section arrangement and comparing cutter extents require
 // pairwise tests. Limit the input size before doing any database I/O.
 static constexpr size_t BREP_MAX_PAIRWISE_PROFILES = 64;
+
+
+// If a repeated set of cutters misses every uncut term, the cuts can
+// follow the whole union. This keeps the common planar subdivision
+// available until all the pieces have been joined.
+static const union tree *
+factor_disjoint_cuts(std::vector<const union tree *> terms, const db_i *dbip,
+    const bn_tol *tol, std::list<union tree> &path)
+{
+    if (!tol || terms.size() > BREP_MAX_PAIRWISE_PROFILES)
+	return nullptr;
+
+    std::vector<const union tree *> tools, uncut;
+    for (auto &term : terms) {
+	if (polyhedral_expression(term, dbip)) {
+	    uncut.push_back(term);
+	    continue;
+	}
+	if (tools.empty()) {
+	    // Peel only the left spine, stopping as soon as the base is
+	    // planar. Each piece can have its own earlier planar cuts.
+	    while (term && term->tr_op == OP_SUBTRACT && !polyhedral_expression(term, dbip)) {
+		tools.push_back(term->tr_b.tb_right);
+		term = term->tr_b.tb_left;
+	    }
+	} else {
+	    for (const auto *tool : tools) {
+		if (!term || term->tr_op != OP_SUBTRACT ||
+		    !trees_identical(term->tr_b.tb_right, tool))
+		    return nullptr;
+		term = term->tr_b.tb_left;
+	    }
+	}
+	if (!polyhedral_expression(term, dbip))
+	    return nullptr;
+    }
+    if (uncut.empty() || terms.size() - uncut.size() < 2)
+	return nullptr;
+
+    // The left operand bounds a difference or intersection. Reject
+    // instances requiring repair or a change of coordinate system
+    // before relying on their vertex extrema.
+    ON_BoundingBox untouched;
+    for (auto term : uncut) {
+	while (term && (term->tr_op == OP_SUBTRACT || term->tr_op == OP_INTERSECT))
+	    term = term->tr_b.tb_left;
+	ON_BoundingBox bounds;
+	if (!validated_arb_bounds(bounds, term, dbip, tol))
+	    return nullptr;
+	untouched.Union(bounds);
+    }
+    for (auto tool : tools) {
+	ON_BoundingBox bounds;
+	rt_tgc_internal tgc;
+	if (!validated_arb_bounds(bounds, tool, dbip, tol) &&
+	    !read_tgc(tgc, tool, dbip, tol, &bounds))
+	    return nullptr;
+	if (!bounding_boxes_separated(bounds, untouched, boolean_regularization_tolerance(*tol)))
+	    return nullptr;
+    }
+    // cut_joined_terms applies the tools in reverse. Preserve the
+    // relative order of the planar cuts and finish with curved cuts.
+    std::stable_partition(tools.begin(), tools.end(), [dbip](const union tree *tool) {
+	return !polyhedral_expression(tool, dbip);
+    });
+    return cut_joined_terms(terms, tools, path);
+}
 
 
 static bool
@@ -3828,8 +3893,15 @@ conv_tree(
 		const bool grouped = t->tr_op == OP_SUBTRACT && !ordered &&
 		    !state.grouping_cuts &&
 		    group_coplanar_cuts(first, second, dbip, tol, inner, difference);
+		std::vector<const union tree *> terms;
+		const bool whole_union = t->tr_op == OP_UNION && chain_op != OP_UNION &&
+		    collect_union_terms(t, terms);
+		const auto *shared = whole_union && chain_trial && !state.prefer_planar ?
+		    factor_disjoint_cuts(terms, dbip, tol, path) : nullptr;
+		if (shared)
+		    difference = *shared;
 		const bool clipped = t->tr_op == OP_UNION &&
-		    ((chain_op != OP_UNION && factor_clipped_union(t, difference, path)) ||
+		    (shared || (whole_union && factor_clipped_union(terms, difference, path)) ||
 		     join_at_shared_cut(first, second, dbip, inner, difference, path));
 		const bool reordered = t->tr_op == OP_UNION ?
 		    clipped || factor_common_cut(first, second, inner, difference, path) ||
@@ -3845,7 +3917,7 @@ conv_tree(
 		    trial.grouping_cuts = state.grouping_cuts || grouped;
 		    // A failed reordered cut must fall back to the source
 		    // tree before a local retry can perturb any operand.
-		    trial.prefer_planar = state.prefer_planar || planar;
+		    trial.prefer_planar = state.prefer_planar || planar || shared;
 		    // The first node built on the left spine is the shell.
 		    // Limit the profile convention to its two direct leaves.
 		    if (ordered && !planar)
