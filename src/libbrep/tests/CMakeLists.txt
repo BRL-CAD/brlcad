@@ -2077,6 +2077,10 @@ add_exact_corpus_test(havoc r.rot328 ruled_strip 27 131072 TIMEOUT 90 --ray-tole
 # Joining the two unmatched edges loses 226 intervals in 65536 rays.
 add_exact_corpus_test(havoc r.rot340 separated_rims 58 131072 TIMEOUT 180 --ray-tolerance 0.000005 --require-trim-closure)
 
+# Six unmatched edges form a single cycle in an intermediate union.
+# Recomputing the section at finer precision recovers the missing face.
+add_exact_corpus_test(havoc r.trot36 open_cycle 62 65536 TIMEOUT 300 --ray-tolerance 0.000005 --require-trim-closure)
+
 # The long wall has a short model gap on a compressed parameter span.
 # Four corners need the curved rim continued to a neighboring trim.
 # The final union touches along two edges without joining the shells.

@@ -37650,6 +37650,7 @@ collapsed_boolean_seam(const ON_BrepFace &face)
 struct BooleanUnionEvidence {
     bool second_spans_shells = false;
     bool displaced_trim = false;
+    bool naked_cycle = false;
 };
 
 
@@ -37711,8 +37712,15 @@ finalize_boolean_output(ON_Brep *brep, BooleanUnionEvidence *evidence = nullptr)
 	if (valid && !solid) {
 	    // Measure before discarding the open shell. A missing mate
 	    // alone does not imply that a section endpoint moved.
-	    if (evidence)
+	    if (evidence) {
 		evidence->displaced_trim = boolean_maximum_trim_gap(*brep) > INTERSECTION_TOL;
+		if (reason == BREP_BOOLEAN_FAILURE_REASON_UNMATCHED_EDGE) {
+		    std::vector<int> edges, vertices;
+		    std::vector<bool> reversed;
+		    evidence->naked_cycle = collect_boolean_naked_edge_cycle(brep,
+			edges, vertices, reversed);
+		}
+	    }
 	    static const int maximum_reported_naked_edges = 32;
 	    int reported_naked_edges = 0;
 	    int naked_edge_count = 0;
@@ -39827,7 +39835,11 @@ ON_Boolean(ON_Brep *evaluated_brep, const ON_Brep *brep1,
 	     failure->reason == BREP_BOOLEAN_FAILURE_REASON_OPEN_SSI_MISSING_MATE))
 	{
 	    const bool thin = boolean_thin_overlap(*brep1, *brep2, 0.0);
-	    if (thin || boolean_union_needs_refinement(*brep1, *brep2, *failure)) {
+	    // A single cycle can bound a patch lost in clipping. Resolve
+	    // the cuts and the assembly together on the original operands.
+	    // The cycle alone cannot tell us which surface belongs there.
+	    if (thin || (unmatched && evidence.naked_cycle) ||
+		boolean_union_needs_refinement(*brep1, *brep2, *failure)) {
 		// Keep section and side tests at the same finer scale for
 		// corners.  Only a proven thin overlap needs the additional
 		// precision to distinguish the two sides of the strip.
