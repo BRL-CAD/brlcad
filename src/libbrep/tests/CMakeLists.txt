@@ -705,6 +705,18 @@ foreach(order forward reverse)
   )
 endforeach()
 
+# A short part of a curved section follows the rim of a tapered
+# shell. Losing the cut on one side used to force an approximation
+# that added material even though the resulting shell was closed.
+add_brep_boolean_fixture(brep_boolean_rim_section)
+foreach(order forward reverse)
+  add_brep_boolean_success_case(
+    brep_boolean_rim_section_${order} brep_boolean_rim_section ${order}.r
+    --require-faces 16 --require-trim-closure --require-material-match
+    --ray-tolerance 0.000005 TIMEOUT_SECONDS 90
+  )
+endforeach()
+
 # Merging the nearly coplanar sides moved the outer face through
 # the inner face of the second panel. Both solids still passed the
 # validity and trim checks, so also check material at high precision.
@@ -2626,6 +2638,7 @@ cmakefiles(
   brep_boolean_conic_strips.asc
   brep_boolean_tapered_panels.asc
   brep_boolean_rail_clearance.asc
+  brep_boolean_rim_section.asc
   brep_boolean_wedge_corners.asc
   brep_boolean_trim_ends.asc
   brep_boolean_arb_contact.asc
