@@ -503,6 +503,7 @@ init_context(struct bool_test_context *ctx)
     ctx->rtip->rti_tol.perp = 1.0e-6;
     ctx->rtip->rti_tol.para = 1.0 - 1.0e-6;
     ctx->rtip->stats.nsolids = 2;
+    ctx->rtip->stats.nregions = 1;
 
     rt_init_resource(&rt_uniresource, 0, ctx->rtip);
     ctx->resp = &rt_uniresource;
