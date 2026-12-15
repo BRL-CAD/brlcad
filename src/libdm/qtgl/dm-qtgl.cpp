@@ -159,12 +159,17 @@ static int
 qtgl_string_bounds(void *data, const char *text, int size, double *width, double *height)
 {
     auto *vars = static_cast<struct qtgl_vars *>(data);
+    if (!vars || !vars->fs || vars->fontNormal == FONS_INVALID || !text) {
+	if (width) *width = 0.0;
+	if (height) *height = 0.0;
+	return BRLCAD_ERROR;
+    }
     fonsSetFont(vars->fs, vars->fontNormal);
     fonsSetSize(vars->fs, qRound(size * vars->qw->devicePixelRatioF()));
-    float bounds[4];
+    float bounds[4] = {0.0f, 0.0f, 0.0f, 0.0f};
     fonsTextBounds(vars->fs, 0, 0, text, NULL, bounds);
-    *width = bounds[2] - bounds[0];
-    *height = bounds[3] - bounds[1];
+    if (width) *width = bounds[2] - bounds[0];
+    if (height) *height = bounds[3] - bounds[1];
     return BRLCAD_OK;
 }
 
