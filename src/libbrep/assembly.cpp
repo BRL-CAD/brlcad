@@ -503,20 +503,6 @@ join_planar_fold(ON_Brep &brep, const edge_match &match,
     if (tip != out->m_vi[0] || start == finish || start == tip || finish == tip)
 	return FoldResult::ABSENT;
 
-    ON_BrepEdge *link = nullptr;
-    const ON_BrepVertex &vertex = brep.m_V[start];
-    for (int i = 0; i < vertex.EdgeCount(); ++i) {
-	ON_BrepEdge &edge = brep.m_E[vertex.m_ei[i]];
-	if (edge.m_vi[0] != finish && edge.m_vi[1] != finish)
-	    continue;
-	if (link || edge.TrimCount() != 1 || selected_edges[edge.m_edge_index] ||
-	    edge.Trim(0)->FaceIndexOf() == in->FaceIndexOf())
-	    return FoldResult::ABSENT;
-	link = &edge;
-    }
-    if (!link)
-	return FoldResult::ABSENT;
-
     int outer = in->m_li, inner = out->m_li;
     const bool splice = outer != inner;
     if (splice) {
@@ -528,6 +514,38 @@ join_planar_fold(ON_Brep &brep, const edge_match &match,
     } else if (brep.NextTrim(in->m_trim_index) != out->m_trim_index) {
 	return FoldResult::ABSENT;
     }
+
+    const auto open_peer = [&](const ON_BrepEdge &edge) {
+	return edge.TrimCount() == 1 && !selected_edges[edge.m_edge_index] &&
+	    edge.Trim(0)->FaceIndexOf() != in->FaceIndexOf();
+    };
+    ON_BrepEdge *link = nullptr;
+    const ON_BrepVertex &vertex = brep.m_V[start];
+    for (int i = 0; i < vertex.EdgeCount(); ++i) {
+	ON_BrepEdge &edge = brep.m_E[vertex.m_ei[i]];
+	if (edge.m_vi[0] != finish && edge.m_vi[1] != finish)
+	    continue;
+	if (link || !open_peer(edge))
+	    return FoldResult::ABSENT;
+	link = &edge;
+    }
+    if (!link && !splice) {
+	// Another open boundary turning at this vertex may need both
+	// sides of the apparent fold. Preserve the corner until the
+	// neighboring edges have been partitioned at the same vertex.
+	const ON_BrepVertex &joint = brep.m_V[tip];
+	for (int i = 0; i < joint.EdgeCount(); ++i) {
+	    const ON_BrepEdge &edge = brep.m_E[joint.m_ei[i]];
+	    if (!open_peer(edge) || edge.Trim(0)->m_vi[1] != tip)
+		continue;
+	    const int next = brep.NextTrim(edge.m_ti[0]);
+	    const ON_BrepEdge *other = next >= 0 ? brep.m_T[next].Edge() : nullptr;
+	    if (other && other != &edge && open_peer(*other))
+		return FoldResult::DISTINCT;
+	}
+    }
+    if (!link)
+	return FoldResult::ABSENT;
 
     // A narrow triangular hole also has three edges. Prove that the
     // two long sides overlap along a line and that a straight trim
