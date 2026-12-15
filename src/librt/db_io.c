@@ -276,6 +276,7 @@ db_put(struct db_i *dbip, const struct directory *dp, union record *where, b_off
     }
 
     if (dp->d_flags & RT_DIR_INMEM) {
+	db_notify_changed(dbip, (struct directory *)dp, DB_CB_PRE_WRITE);
 	memcpy(((char *)dp->d_un.ptr) + offset * sizeof(union record),
 	       (char *)where,
 	       len * sizeof(union record));
@@ -287,6 +288,8 @@ db_put(struct db_i *dbip, const struct directory *dp, union record *where, b_off
 	       dbip->dbi_filename);
 	return -1;
     }
+
+    db_notify_changed(dbip, (struct directory *)dp, DB_CB_PRE_WRITE);
 
     if (db_write(dbip, (char *)where, len * sizeof(union record),
 		 dp->d_addr + offset * sizeof(union record)) < 0) {
@@ -351,6 +354,8 @@ db_put_external(struct bu_external *ep, struct directory *dp, struct db_i *dbip)
 
     if (db_version(dbip) < 5) {
 	size_t ngran;
+
+	db_notify_changed(dbip, dp, DB_CB_PRE_WRITE);
 
 	ngran = (ep->ext_nbytes+sizeof(union record)-1)/sizeof(union record);
 	if (ngran != dp->d_len) {

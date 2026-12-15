@@ -336,6 +336,8 @@ db_dirdelete(struct db_i *dbip, struct directory *dp)
     if (!*link)
 	return -1;
 
+    db_notify_changed(dbip, dp, DB_CB_PRE_DELETE);
+
     /* Observers must see the updated directory while the removed entry is
      * still available to identify the change. */
     *link = dp->d_forw;
@@ -378,6 +380,8 @@ db_rename(struct db_i *dbip, struct directory *dp, const char *newname)
     }
 
 out:
+    db_notify_changed(dbip, dp, DB_CB_PRE_DELETE);
+
     /* Present the old name as a detached entry once the new name is live. */
     old_entry = *dp;
     notify = BU_PTBL_IS_INITIALIZED(&dbip->i->dbi_changed_clbks) &&
@@ -396,9 +400,9 @@ out:
 
     if (notify) {
 	db_notify_changed(dbip, &old_entry, DB_CB_REMOVED);
-	db_notify_changed(dbip, dp, DB_CB_ADDED);
 	RT_DIR_FREE_NAMEP(&old_entry);
     }
+    db_notify_changed(dbip, dp, DB_CB_ADDED);
     return 0;
 }
 

@@ -139,8 +139,9 @@ db_delete(struct db_i *dbip, struct directory *dp)
     if (RT_G_DEBUG&RT_DEBUG_DB) bu_log("db_delete(%s) %p, %p\n",
 				    dp->d_namep, (void *)dbip, (void *)dp);
 
+    db_notify_changed(dbip, dp, DB_CB_PRE_DELETE);
+
     if (dp->d_flags & RT_DIR_INMEM) {
-	db_timestamp_cache_invalidate(dbip, dp);
 	bu_free(dp->d_un.ptr, "db_delete d_un.ptr");
 	dp->d_un.ptr = NULL;
 	dp->d_len = 0;
