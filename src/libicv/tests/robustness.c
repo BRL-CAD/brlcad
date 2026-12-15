@@ -231,31 +231,40 @@ test_data_conversion_and_size_guessing(void)
     size_t h = 0;
 
     CHECK(dbl != NULL, "icv_uchar2double allocates output");
-    CHECK(near_equal(dbl[0], 0.0), "icv_uchar2double converts 0");
-    CHECK(near_equal(dbl[1], 127.0 / 255.0), "icv_uchar2double converts 127");
-    CHECK(near_equal(dbl[3], 1.0), "icv_uchar2double converts 255");
+    if (dbl) {
+	CHECK(near_equal(dbl[0], 0.0), "icv_uchar2double converts 0");
+	CHECK(near_equal(dbl[1], 127.0 / 255.0), "icv_uchar2double converts 127");
+	CHECK(near_equal(dbl[3], 1.0), "icv_uchar2double converts 255");
+    }
     CHECK(icv_uchar2double(src, 0) == NULL, "icv_uchar2double rejects zero size");
 
-    img->data[0] = -1.0;
-    img->data[1] = 0.5;
-    img->data[2] = 2.0;
-    img->data[3] = 1.0;
-    uch = icv_data2uchar(img);
-    CHECK(uch != NULL, "icv_data2uchar allocates output");
-    CHECK(uch[0] == 0, "icv_data2uchar clamps negative values");
-    CHECK(uch[1] == 128, "icv_data2uchar rounds mid-range values");
-    CHECK(uch[2] == 255, "icv_data2uchar clamps high values");
-    CHECK(uch[3] == 255, "icv_data2uchar preserves one");
-    bu_free(uch, "uchar data");
+    CHECK(img != NULL && img->data != NULL, "icv_create allocates gray test image");
+    if (img && img->data) {
+	img->data[0] = -1.0;
+	img->data[1] = 0.5;
+	img->data[2] = 2.0;
+	img->data[3] = 1.0;
+	uch = icv_data2uchar(img);
+	CHECK(uch != NULL, "icv_data2uchar allocates output");
+	if (uch) {
+	    CHECK(uch[0] == 0, "icv_data2uchar clamps negative values");
+	    CHECK(uch[1] == 128, "icv_data2uchar rounds mid-range values");
+	    CHECK(uch[2] == 255, "icv_data2uchar clamps high values");
+	    CHECK(uch[3] == 255, "icv_data2uchar preserves one");
+	    bu_free(uch, "uchar data");
+	}
 
-    img->gamma_corr = 2.0;
-    uch = icv_data2uchar(img);
-    CHECK(uch != NULL, "icv_data2uchar handles gamma correction");
-    CHECK(uch[0] <= 1, "gamma-corrected conversion clamps negative values");
-    CHECK(uch[1] >= 180 && uch[1] <= 182, "gamma-corrected conversion applies exponent");
-    CHECK(uch[2] == 255, "gamma-corrected conversion clamps high values");
-    CHECK(uch[3] == 255, "gamma-corrected conversion preserves one");
-    bu_free(uch, "gamma uchar data");
+	img->gamma_corr = 2.0;
+	uch = icv_data2uchar(img);
+	CHECK(uch != NULL, "icv_data2uchar handles gamma correction");
+	if (uch) {
+	    CHECK(uch[0] <= 1, "gamma-corrected conversion clamps negative values");
+	    CHECK(uch[1] >= 180 && uch[1] <= 182, "gamma-corrected conversion applies exponent");
+	    CHECK(uch[2] == 255, "gamma-corrected conversion clamps high values");
+	    CHECK(uch[3] == 255, "gamma-corrected conversion preserves one");
+	    bu_free(uch, "gamma uchar data");
+	}
+    }
 
     CHECK(icv_data2uchar(NULL) == NULL, "icv_data2uchar rejects null image");
     CHECK(icv_image_size(NULL, 0, 12, BU_MIME_IMAGE_PIX, &w, &h) == 1 && w == 2 && h == 2,
