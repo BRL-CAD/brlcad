@@ -916,7 +916,7 @@ class_eu_vs_s(struct edgeuse *eu, struct shell *s, char **classlist, struct bu_l
     struct edgeuse *eup;
     point_t pt;
     pointp_t eupt, matept;
-    char *reason = "Unknown";
+    const char *reason;
     int nmg_class;
     vect_t e_min_pt;
     vect_t e_max_pt;
@@ -1513,7 +1513,7 @@ class_lu_vs_s(struct loopuse *lu, struct shell *s, char **classlist, struct bu_l
     struct loopuse *q_lu;
     struct vertexuse *vu;
     uint32_t magic1;
-    char *reason = "Unknown";
+    const char *reason;
     int seen_error = 0;
     int status = 0;
 

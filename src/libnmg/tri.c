@@ -1338,12 +1338,6 @@ join_mapped_loops(struct bu_list *tbl2d, struct pt2d *p1, struct pt2d *p2, const
 
     NMG_CK_EDGEUSE(vu2->up.eu_p);
 
-    /* need to save this so we can use it later to get
-     * the new "next" edge/vertexuse
-     */
-    eu = BU_LIST_PPREV_CIRC(edgeuse, vu2->up.eu_p);
-
-
     if (nmg_debug & NMG_DEBUG_TRI) {
 	struct edgeuse *pr1_eu;
 	struct edgeuse *pr2_eu;
