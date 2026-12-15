@@ -73,7 +73,9 @@ brep_curve_locus_within_ball(const ON_Curve &curve,
 /**
  * Merge unambiguous pairs of coincident naked edges in place.
  *
- * Each retained edge acquires the trims from its duplicate.  Short boundaries
+ * Each retained edge acquires the trims from its duplicate.  When planar
+ * trims retrace an interval, a neighboring edge joining their distinct
+ * ends can supply the surviving boundary.  Short boundaries
  * collapsed by the resulting vertex unification are removed, and affected
  * face pcurves are closed.  Repair is transactional and may compact the B-Rep.
  * Returns the number of merged edges, or -1 on an OpenNURBS topology error.
