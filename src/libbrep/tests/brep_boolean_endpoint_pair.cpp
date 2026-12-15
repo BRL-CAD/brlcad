@@ -9,6 +9,8 @@
 
 #include "common.h"
 
+#include <memory>
+
 #include "bu/app.h"
 #include "bu/log.h"
 
@@ -176,12 +178,63 @@ check_tangent_same_boundary_opt_in()
 }
 
 
+static int
+check_boundary_joint(ON_SimpleArray<ON_Curve *> &boundary, double lift,
+	bool along_rim, bool expected)
+{
+    ON_PolyCurve chain;
+    const auto append = [&](const ON_3dPoint &a, const ON_3dPoint &b) {
+	std::unique_ptr<ON_LineCurve> line(new ON_LineCurve(a, b));
+	if (!chain.Append(line.get()))
+	    return false;
+	line.release();
+	return true;
+    };
+    const ON_3dPoint first(2.0, lift, 0.0);
+    const ON_3dPoint last = along_rim ? ON_3dPoint(2.5, lift, 0.0) : first;
+    if (!append(ON_3dPoint(1.0, 1.0, 0.0), first) ||
+	(along_rim && !append(first, last)) ||
+	!append(last, ON_3dPoint(3.0, 1.0, 0.0)))
+	return 1;
+
+    // Both reported hits can fall just short of the actual contact.
+    const double joint = chain.SegmentDomain(1).Min();
+    const ON_Interval overlap = along_rim ? chain.SegmentDomain(1) :
+	ON_Interval(joint - ENDPOINT_TOLERANCE, joint - ENDPOINT_TOLERANCE * 0.5);
+    BooleanBoundaryEndpointHit hit;
+    const bool found = boolean_isolated_boundary_joint(&chain, boundary, overlap,
+	chain.Domain(), ENDPOINT_TOLERANCE, hit);
+    if (found != expected || (found && (hit.m_boundary_curve_index != 0 ||
+	    !EQUAL(hit.m_curve_parameter, joint) || hit.m_point.DistanceTo(first) > ON_ZERO_TOLERANCE))) {
+	bu_log("Unexpected boundary joint at offset %g, along rim %d\n", lift, along_rim);
+	return 1;
+    }
+    return 0;
+}
+
+
+static int
+check_boundary_joints()
+{
+    ON_SimpleArray<ON_Curve *> boundary;
+    int errors = 1;
+    if (make_square_boundary(boundary)) {
+	errors = check_boundary_joint(boundary, 0.0, false, true) +
+	    check_boundary_joint(boundary, ENDPOINT_TOLERANCE * 0.5, false, false) +
+	    check_boundary_joint(boundary, 0.0, true, false);
+    }
+    free_boundary(boundary);
+    return errors;
+}
+
+
 int
 main(int, char *argv[])
 {
     bu_setprogname(argv[0]);
 
-    return check_valid_transverse_pair() +
+    return check_boundary_joints() +
+	check_valid_transverse_pair() +
 	check_endpoint_pair("near endpoint pair",
 	    ON_3dPoint(1.0, ENDPOINT_TOLERANCE * 0.5, 0.0),
 	    ON_3dPoint(1.0, 4.0 - ENDPOINT_TOLERANCE * 0.5, 0.0), false) +

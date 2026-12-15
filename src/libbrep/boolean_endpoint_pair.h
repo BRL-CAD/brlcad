@@ -164,6 +164,58 @@ boolean_find_exact_boundary_endpoint_hit(
 }
 
 
+// An apparent overlap between two interior runs may be a single
+// contact at a joint of the section. Require both incident curves
+// to meet the same trim there. Two joints can bound a real run along
+// the boundary, even if they are closer than the search tolerance.
+static bool
+boolean_isolated_boundary_joint(
+    const ON_Curve *linked,
+    const ON_SimpleArray<ON_Curve *> &boundary,
+    const ON_Interval &overlap,
+    const ON_Interval &neighbors,
+    double tolerance,
+    BooleanBoundaryEndpointHit &hit)
+{
+    const ON_PolyCurve *chain = ON_PolyCurve::Cast(linked);
+    if (!chain || chain->Count() < 2)
+	return false;
+
+    const ON_3dPoint start = chain->PointAt(overlap.Min());
+    const ON_3dPoint end = chain->PointAt(overlap.Max());
+    int joint = -1;
+    for (int i = 1; i < chain->Count(); ++i) {
+	const double t = chain->SegmentDomain(i).Min();
+	if (!neighbors.Includes(t, true))
+	    continue;
+	const ON_3dPoint point = chain->PointAt(t);
+	if (point.DistanceTo(start) > tolerance && point.DistanceTo(end) > tolerance &&
+	    !overlap.Includes(t))
+	    continue;
+	if (joint >= 0)
+	    return false;
+	joint = i;
+    }
+    if (joint < 0)
+	return false;
+
+    const ON_Curve *left = chain->SegmentCurve(joint - 1);
+    const ON_Curve *right = chain->SegmentCurve(joint);
+    BooleanBoundaryEndpointHit other;
+    if (!left || !right ||
+	!boolean_find_exact_boundary_endpoint_hit(left, left->Domain().Max(),
+	    boundary, tolerance, hit, true) ||
+	!boolean_find_exact_boundary_endpoint_hit(right, right->Domain().Min(),
+	    boundary, tolerance, other, true) ||
+	hit.m_boundary_curve_index != other.m_boundary_curve_index ||
+	hit.m_point.DistanceTo(other.m_point) > ON_ZERO_TOLERANCE)
+	return false;
+
+    hit.m_curve_parameter = chain->SegmentDomain(joint).Min();
+    return true;
+}
+
+
 static bool
 boolean_find_certified_open_curve_endpoint_pair(
     const ON_Curve *curve,
