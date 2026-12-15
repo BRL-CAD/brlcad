@@ -4771,9 +4771,8 @@ pullback_samples_from_closed_surface(PBCData* data,
 	    if ((j == samplesperknotinterval) && (i < istop - 1))
 		continue;
 
-	    double curr_t = knots[i]+j*delta;
 	    if (sample_index >= sample_parameters.size()) continue;
-	    curr_t = sample_parameters[sample_index];
+	    double curr_t = sample_parameters[sample_index];
 	    if (curr_t < (s-t)/2.0) {
 		offset = PBC_FROM_OFFSET;
 	    } else {

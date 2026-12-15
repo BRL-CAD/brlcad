@@ -631,7 +631,6 @@ get_trim_midpt(fastf_t *t, struct ON_Brep_CDT_State *s_cdt,
 	    const double refined_distance =
 		distance_squared(refined_parameter);
 	    if (refined_distance < best_distance_squared) {
-		best_distance_squared = refined_distance;
 		best_parameter = refined_parameter;
 	    }
 	}
