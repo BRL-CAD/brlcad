@@ -430,7 +430,8 @@ manifold_to_bot(const manifold::MeshGL64 &mesh)
 	"repaired BOT faces");
     std::copy(mesh.vertProperties.begin(), mesh.vertProperties.end(),
 	nbot->vertices);
-    std::copy(mesh.triVerts.begin(), mesh.triVerts.end(), nbot->faces);
+    std::transform(mesh.triVerts.begin(), mesh.triVerts.end(), nbot->faces,
+	[](auto vertex) { return static_cast<int>(vertex); });
 
     return nbot;
 }

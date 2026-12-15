@@ -289,7 +289,9 @@ certified_part(const manifold::Manifold &solid)
 	    mesh.NumVert() > std::numeric_limits<int>::max())
 	return nullptr;
 
-    std::vector<int> faces(mesh.triVerts.begin(), mesh.triVerts.end());
+    std::vector<int> faces(mesh.triVerts.size());
+    std::transform(mesh.triVerts.begin(), mesh.triVerts.end(), faces.begin(),
+	[](auto vertex) { return static_cast<int>(vertex); });
     const auto *vertices = reinterpret_cast<const point_t *>(mesh.vertProperties.data());
     if (bg_trimesh_self_isect(faces.data(), mesh.NumTri(), vertices, mesh.NumVert()))
 	return nullptr;

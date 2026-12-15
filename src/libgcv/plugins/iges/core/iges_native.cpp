@@ -161,14 +161,15 @@ public:
 	    struct nurb_seg *segment;
 	    BU_ALLOC(segment, struct nurb_seg);
 	    sketch->curve.segment[sketch->curve.count++] = segment;
+	    const bool rational = curve->IsRational();
 	    segment->magic = CURVE_NURB_MAGIC;
 	    segment->order = curve->Order();
 	    segment->c_size = curve->CVCount();
-	    segment->pt_type = RT_NURB_MAKE_PT_TYPE(curve->IsRational() ? 3 : 2,
-		RT_NURB_PT_XY, curve->IsRational());
+	    segment->pt_type = RT_NURB_MAKE_PT_TYPE(rational ? 3 : 2,
+		RT_NURB_PT_XY, static_cast<int>(rational));
 	    segment->ctl_points = static_cast<int *>(bu_calloc(segment->c_size,
 		sizeof(int), "IGES sketch control points"));
-	    if (curve->IsRational())
+	    if (rational)
 		segment->weights = static_cast<fastf_t *>(bu_calloc(segment->c_size,
 		    sizeof(fastf_t), "IGES sketch weights"));
 	    for (int cv = 0; cv < segment->c_size; ++cv) {
