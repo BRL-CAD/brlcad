@@ -127,11 +127,14 @@ struct db_i_internal {
 
     struct directory *dbi_directory_hd;         /**< @brief directory entry freelist */
     struct bu_ptbl   dbi_directory_blocks;      /**< @brief Table of malloc'ed blocks */
+
+    struct db_i *dbi_delta;                     /**< @brief in-memory pre-image delta */
 };
 
 struct db_i_internal * db_i_internal_create(void);
 void db_i_internal_destroy(struct db_i_internal *i);
 void db_notify_changed(struct db_i *dbip, struct directory *dp, int mode);
+void db_delta_notify(struct db_i *dbip, struct directory *dp, int mode);
 int db5_update_mtime(struct bu_external *ep, struct db_i *dbip);
 void db_timestamp_cache_invalidate(struct db_i *dbip, const struct directory *dp);
 void db_timestamp_cache_destroy(struct db_i_internal *i);

@@ -398,6 +398,8 @@ db_notify_changed(struct db_i *dbip, struct directory *dp, int mode)
 	return;
 
     db_timestamp_cache_invalidate(dbip, dp);
+    if (dbip->i->dbi_delta)
+	db_delta_notify(dbip, dp, mode);
     callbacks = &dbip->i->dbi_changed_clbks;
     if (!BU_PTBL_IS_INITIALIZED(callbacks))
 	return;

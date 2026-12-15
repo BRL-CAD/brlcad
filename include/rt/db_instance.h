@@ -242,6 +242,35 @@ RT_EXPORT extern void db_close(struct db_i *dbip);
 
 
 /**
+ * Arm a lazy copy-on-write checkpoint for @p dbip. Mutated objects are
+ * captured on demand in-memory.
+ * Use db_checkpoint_clear() to disarm.
+ *
+ * Returns BRLCAD_OK on success, BRLCAD_ERROR on failure.
+ */
+RT_EXPORT extern int db_checkpoint(struct db_i *dbip);
+
+/**
+ * Return 1 if the database has been mutated since db_checkpoint()
+ * was armed, 0 if unchanged, and -1 if no checkpoint is active / error
+ */
+RT_EXPORT extern int db_checkpoint_is_dirty(const struct db_i *dbip);
+
+/**
+ * Revert to the last db_checkpoint state (restoring any mutations).
+ * Leaves the checkpoint active until db_checkpoint_clear().
+ *
+ * Returns BRLCAD_OK on success, BRLCAD_ERROR on failure.
+ */
+RT_EXPORT extern int db_checkpoint_revert(struct db_i *dbip);
+
+/**
+ * Disarm any active checkpoint on @p dbip and release captured pre-image data.
+ */
+RT_EXPORT extern void db_checkpoint_clear(struct db_i *dbip);
+
+
+/**
  * Return the i-th directory hash list head for the given database instance.
  * Used by FOR_ALL_DIRECTORY_START and other iteration code.
  */

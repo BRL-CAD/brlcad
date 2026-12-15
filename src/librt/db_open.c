@@ -616,6 +616,7 @@ db_i_internal_create(void)
     i->material_head = MATER_NULL;
     i->dbi_directory_hd = NULL;
     bu_ptbl_init(&i->dbi_directory_blocks, 8, "dbi_directory_blocks");
+    i->dbi_delta = DBI_NULL;
 
     return i;
 }
@@ -625,6 +626,11 @@ db_i_internal_destroy(struct db_i_internal *i)
 {
     if (!i)
 	return;
+
+    if (i->dbi_delta) {
+	db_close(i->dbi_delta);
+	i->dbi_delta = DBI_NULL;
+    }
 
     if (i->mesh_c)
 	bv_mesh_lod_context_destroy(i->mesh_c);

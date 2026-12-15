@@ -90,6 +90,23 @@ brlcad_add_test(NAME rt_bound_internal COMMAND rt_bound_internal)
 brlcad_addexec(rt_inmem_write inmem_write.c "librt;libwdb;libbu;${M_LIBRARY}" TEST)
 brlcad_add_test(NAME rt_inmem_write COMMAND rt_inmem_write)
 
+brlcad_addexec(rt_db_checkpoint db_checkpoint.c "librt;libwdb;libbu;${M_LIBRARY}" TEST)
+foreach(
+  chk_group
+  lifecycle
+  operations
+  naming
+  metadata
+  hierarchy
+  storage
+  resilience
+)
+  brlcad_add_test(NAME rt_db_checkpoint_${chk_group} COMMAND rt_db_checkpoint ${chk_group})
+  if(BUILD_TESTING AND TARGET rt_db_checkpoint)
+    set_tests_properties(rt_db_checkpoint_${chk_group} PROPERTIES TIMEOUT 60)
+  endif()
+endforeach()
+
 brlcad_addexec(rt_binunif binunif.c "librt;libwdb;libbu;${M_LIBRARY}" TEST)
 brlcad_add_test(NAME rt_binunif COMMAND rt_binunif)
 
@@ -279,6 +296,7 @@ set(
   cyclic_tests.g
   datum_annot_semantics.c
   db_anim.c
+  db_checkpoint.c
   db_name.c
   db_timestamp.c
   default_object.c
