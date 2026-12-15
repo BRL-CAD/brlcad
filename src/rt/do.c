@@ -44,6 +44,7 @@
 #include "bu/debug.h"
 #include "bu/getopt.h"
 #include "bu/mime.h"
+#include "bu/path.h"
 #include "bu/vls.h"
 #include "vmath.h"
 #include "raytrace.h"
@@ -959,6 +960,29 @@ validate_raytrace(struct rt_i *rtip)
 }
 
 
+#if defined(HAVE_SYS_STAT_H) && !defined(RT_RAW_OUTPUT)
+/**
+ * Returns non-zero if libicv will write 'name' as raw pix, the only
+ * output a restarted frame can resume.  Every other format is encoded
+ * when the frame completes, so an existing file of that name is a
+ * finished image rather than partial scanlines.
+ */
+static int
+output_is_pix(const char *name)
+{
+    struct bu_vls ext = BU_VLS_INIT_ZERO;
+    int mime = BU_MIME_IMAGE_UNKNOWN;
+
+    if (bu_path_component(&ext, name, BU_PATH_EXT))
+	mime = bu_file_mime(bu_vls_cstr(&ext), BU_MIME_IMAGE);
+    bu_vls_free(&ext);
+
+    /* libicv writes names without a known image extension as pix */
+    return mime == BU_MIME_IMAGE_UNKNOWN || mime == BU_MIME_IMAGE_PIX;
+}
+#endif
+
+
 /**
  * Do all the actual work to run a frame.
  *
@@ -1138,7 +1162,7 @@ do_frame(int framenumber)
 	    int ret;
 	    struct stat sb;
 
-	    if (bu_file_exists(framename, NULL)) {
+	    if (output_is_pix(framename) && bu_file_exists(framename, NULL)) {
 		/* File exists, maybe with partial results */
 		outfp = NULL;
 		fd = open(framename, O_RDWR);
