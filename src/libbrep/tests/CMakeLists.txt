@@ -723,6 +723,28 @@ add_brep_boolean_success_case(
   --ray-tolerance 0.000005 --require-interval -15,0,10,1,0,0,10,21
 )
 
+# The cutter touches the original ARB on a sloping plane. After the
+# earlier cuts it used to add faces spanning the opening of the shell.
+# Keep the distant first cutter to reproduce the original evaluation order.
+add_brep_boolean_fixture(brep_boolean_arb_contact)
+add_brep_boolean_success_case(
+  brep_boolean_arb_contact brep_boolean_arb_contact contact.r
+  --require-faces 5 --require-trim-closure --require-material-match
+  --ray-tolerance 0.000005
+)
+add_brep_boolean_success_case(
+  brep_boolean_arb_shell_contact brep_boolean_arb_contact shell.r
+  --require-faces 12 --require-trim-closure --require-material-match
+  --ray-tolerance 0.000005 TIMEOUT_SECONDS 90
+)
+# The same cutter removes just over a micron on this vertical ray.
+add_brep_boolean_success_case(
+  brep_boolean_arb_shallow_overlap brep_boolean_arb_contact overlap.r
+  --require-faces 10 --require-trim-closure --require-material-match
+  --ray-tolerance 0.000005
+  --require-interval 12693.8193359375,0,1000,0,0,1,310.000091681477,1029.99952208118
+)
+
 # On the rational section in r.tail40, snapping the last 6e-12 of
 # the parameter interval moves the endpoint almost 0.0005 mm.
 add_brep_boolean_fixture(brep_boolean_oblique_wall)
@@ -2488,6 +2510,7 @@ cmakefiles(
   brep_boolean_shallow_taper.asc
   brep_boolean_wedge_corners.asc
   brep_boolean_trim_ends.asc
+  brep_boolean_arb_contact.asc
   brep_boolean_havoc_thin_union.asc
   brep_boolean_oblique_prism.asc
   brep_boolean_m35_open_profile.asc
