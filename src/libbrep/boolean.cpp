@@ -1696,16 +1696,14 @@ intersect_boolean_curves(
     const ON_Curve *first_curve,
     const ON_Curve *second_curve,
     ON_SimpleArray<ON_X_EVENT> &events,
-    double tolerance, bool recover_endpoints = false)
+    double tolerance, BooleanEndpointMode endpoints = BooleanEndpointMode::Ignore)
 {
     if (first_curve == NULL || second_curve == NULL) {
 	throw InvalidGeometry("Curve intersection given a null curve.\n");
     }
     double a, b;
-    if (boolean_supporting_contact(*first_curve, *second_curve, tolerance, a, b,
-	    recover_endpoints) ||
-	boolean_supporting_contact(*second_curve, *first_curve, tolerance, b, a,
-	    recover_endpoints))
+    if (boolean_supporting_contact(*first_curve, *second_curve, tolerance, a, b, endpoints) ||
+	boolean_supporting_contact(*second_curve, *first_curve, tolerance, b, a, endpoints))
     {
 	ON_X_EVENT &event = events.AppendNew();
 	event.m_type = ON_X_EVENT::ccx_point;
@@ -15467,15 +15465,16 @@ loop_boolean_impl(
 	    tolerance, nodes, loop1_points);
     }
 
+    // The first pass may use existing vertices, but only the retry
+    // can add a projected vertex inside a boundary segment.
+    const auto endpoints = recover_missing_boundary_endpoints ?
+	BooleanEndpointMode::Project : BooleanEndpointMode::Shared;
     for (int i = 0; i < loop1.Count(); ++i) {
 	for (int j = 0; j < loop2.Count(); ++j) {
 	    ON_SimpleArray<ON_X_EVENT> x_events;
-	    // Recover supporting endpoints only on the retry. On the
-	    // first pass the two source loops may already close with
-	    // their original endpoint incidences.
 	    if (!intersect_original_trims(*loop1[i], *loop2[j], tolerance, x_events))
 		intersect_boolean_curves(loop1[i], loop2[j], x_events,
-		    tolerance.point, recover_missing_boundary_endpoints);
+		    tolerance.point, endpoints);
 
 	for (int k = 0; k < x_events.Count(); ++k) {
 		if (x_events[k].m_type == ON_X_EVENT::ccx_overlap) {

@@ -284,6 +284,24 @@ check_supporting_endpoint()
     for (bool reverse : {false, true}) {
 	if (reverse && !arc.Reverse())
 	    return 1;
+	// At a shared vertex, use the original endpoint on the first
+	// pass. A slight downward tilt gives a second intersection
+	// near the vertex and must still go to the general solver.
+	for (double drop : {0.0, offset}) {
+	    ON_LineCurve edge(ON_2dPoint(0.0, FIRST_SUBDIVISION),
+		ON_2dPoint(LOOP_LENGTH, FIRST_SUBDIVISION - drop));
+	    if (reverse && !edge.Reverse())
+		return 1;
+	    double t, knot;
+	    if (boolean_supporting_contact(edge, arc, INTERSECTION_TOL, t, knot))
+		return 1;
+	    const bool found = boolean_supporting_contact(edge, arc,
+		INTERSECTION_TOL, t, knot, BooleanEndpointMode::Shared);
+	    if (found != ZERO(drop) || (found &&
+		(!EQUAL(t, edge.Domain()[reverse ? 1 : 0]) ||
+		 !EQUAL(knot, arc.Domain()[reverse ? 0 : 1]))))
+		return 1;
+	}
 	for (double delta : {0.0, offset, -offset}) {
 	    const double y = FIRST_SUBDIVISION + delta;
 	    ON_NurbsCurve cut(2, true, 2, 2);
@@ -293,7 +311,7 @@ check_supporting_endpoint()
 		return 1;
 	    double t, knot;
 	    const bool found = boolean_supporting_contact(cut, arc,
-		INTERSECTION_TOL, t, knot, true);
+		INTERSECTION_TOL, t, knot, BooleanEndpointMode::Project);
 	    if (found != ZERO(delta))
 		return 1;
 	    if (found && (arc.PointAt(knot).DistanceTo(cut.PointAt(t)) > ON_ZERO_TOLERANCE ||
