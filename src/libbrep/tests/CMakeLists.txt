@@ -1932,6 +1932,12 @@ add_exact_corpus_test(
   --require-interval 16092,115,214.09683,0,0,1,0.00005603565,10.4844939273
 )
 
+# The two tilted caps leave real strips along the side. Merging
+# each arc with its chord required perturbing the original cutter.
+add_exact_corpus_test(havoc 2_r.wipe9 crossing_rims 27 65536
+  --ray-tolerance 0.000005 --require-trim-closure
+)
+
 # Require two natural spherical walls to join the matching cylinder
 # rims.  The native B-Rep trace of r.rad1 misses a grazing interval even
 # on the analytic hemisphere.  Keep the semantic and topology checks.

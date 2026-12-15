@@ -11728,6 +11728,17 @@ arrangement_segments_share_overlap_span(const CurveSegment &first,
 }
 
 
+// A cap crossing resolved to coordinate precision leaves a bowed
+// section and a rim with shared endpoints. Preserve the clearance
+// between them in both the model and parameter space comparisons.
+static double
+arrangement_coincidence_tolerance()
+{
+    return boolean_classification_tolerance < BOOLEAN_REFINED_TRIM_TOL ?
+	BOOLEAN_REFINED_TRIM_TOL : INTERSECTION_TOL;
+}
+
+
 static bool
 arrangement_curves_have_certified_model_coincidence(
     const CurveSegment &first,
@@ -11750,21 +11761,22 @@ arrangement_curves_have_certified_model_coincidence(
 	return false;
     }
 
+    const double tolerance = arrangement_coincidence_tolerance();
     const ON_BoundingBox first_bounds = first_lifted->BoundingBox();
     const ON_BoundingBox second_bounds = second_lifted->BoundingBox();
     if (!first_bounds.IsValid() || !second_bounds.IsValid() ||
 	fabs(first_bounds.m_min.x - second_bounds.m_min.x) >
-	    INTERSECTION_TOL ||
+	    tolerance ||
 	fabs(first_bounds.m_min.y - second_bounds.m_min.y) >
-	    INTERSECTION_TOL ||
+	    tolerance ||
 	fabs(first_bounds.m_min.z - second_bounds.m_min.z) >
-	    INTERSECTION_TOL ||
+	    tolerance ||
 	fabs(first_bounds.m_max.x - second_bounds.m_max.x) >
-	    INTERSECTION_TOL ||
+	    tolerance ||
 	fabs(first_bounds.m_max.y - second_bounds.m_max.y) >
-	    INTERSECTION_TOL ||
+	    tolerance ||
 	fabs(first_bounds.m_max.z - second_bounds.m_max.z) >
-	    INTERSECTION_TOL)
+	    tolerance)
     {
 	return false;
     }
@@ -11783,7 +11795,7 @@ arrangement_curves_have_certified_model_coincidence(
      * certificate here. */
     bool reversed = false;
     return brep_curves_coincident(*first_lifted,
-	*second_lifted, INTERSECTION_TOL, &reversed) &&
+	*second_lifted, tolerance, &reversed) &&
 	reversed == (node_orientation < 0);
 }
 
@@ -11817,7 +11829,8 @@ arrangement_segment_coincidence_orientation(const CurveSegment &first,
     // During refinement use the clearances converted by the surface metric
     // and curve speeds.  A model-space distance used directly as a minimum
     // UV separation can identify distinct arcs on a large surface.
-    const double minimum = boolean_ssi_tolerance < INTERSECTION_TOL ?
+    const double minimum = boolean_ssi_tolerance < INTERSECTION_TOL ||
+	arrangement_coincidence_tolerance() < INTERSECTION_TOL ?
 	ON_ZERO_TOLERANCE : INTERSECTION_TOL;
     const double tolerance = std::max(minimum,
 	std::max(first.tolerance.point, second.tolerance.point));
