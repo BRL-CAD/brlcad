@@ -220,6 +220,53 @@ check_tgc_hits(struct rt_i *rtip, struct resource *resp)
 	}
     }
 
+    struct rt_tgc_internal regular = {};
+    regular.magic = RT_TGC_INTERNAL_MAGIC;
+    VSET(regular.h, 0.0, 0.0, 10.0);
+    VSET(regular.a, 10.0, 0.0, 0.0);
+    VSET(regular.b, 0.0, 1.0, 0.0);
+    VSCALE(regular.c, regular.a, 0.5);
+    VSCALE(regular.d, regular.b, 0.5);
+    struct directory regular_entry;
+    struct soltab *regular_stp = prep_solid(rtip, ID_TGC, &regular,
+	&regular_entry, "regular.s");
+    if (!regular_stp) {
+	stp->st_meth->ft_free(stp);
+	bu_free(stp, "vshot soltab");
+	return 1;
+    }
+
+    struct xray generator = {};
+    generator.magic = RT_RAY_MAGIC;
+    VSET(generator.r_dir, regular.c[X] - regular.a[X], 0.0,
+	regular.h[Z]);
+    VSET(generator.r_pt, regular.a[X] * 0.25, 0.0, -regular.h[Z]);
+    VUNITIZE(generator.r_dir);
+    double generator_in, generator_out;
+    const bool generator_hit = scalar_outer_span(regular_stp->st_meth,
+	regular_stp, &generator, &ap, resp, generator_in, generator_out);
+    struct seg generator_segment = {};
+    struct xray *generator_ray = &generator;
+    regular_stp->st_meth->ft_vshot(&regular_stp, &generator_ray,
+	&generator_segment, 1, &ap);
+    if (!generator_hit || !generator_segment.seg_stp ||
+	!NEAR_EQUAL(generator_segment.seg_in.hit_dist,
+	    generator_in, rtip->rti_tol.dist) ||
+	!NEAR_EQUAL(generator_segment.seg_out.hit_dist,
+	    generator_out, rtip->rti_tol.dist))
+    {
+	bu_log("TGC generator-parallel scalar span [%g, %g], batch span [%g, %g]\n",
+	    generator_in, generator_out, generator_segment.seg_in.hit_dist,
+	    generator_segment.seg_out.hit_dist);
+	regular_stp->st_meth->ft_free(regular_stp);
+	bu_free(regular_stp, "vshot soltab");
+	stp->st_meth->ft_free(stp);
+	bu_free(stp, "vshot soltab");
+	return 1;
+    }
+    regular_stp->st_meth->ft_free(regular_stp);
+    bu_free(regular_stp, "vshot soltab");
+
     stp->st_meth->ft_free(stp);
     bu_free(stp, "vshot soltab");
     return 0;

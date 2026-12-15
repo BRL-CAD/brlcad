@@ -1148,12 +1148,22 @@ rt_tgc_vshot(struct soltab **stp, register struct xray **rp, struct seg *segp, i
 	 * form.  Otherwise it is a (gah!) quartic equation.
 	 */
 	if (tgc->tgc_AD_CB) {
+	    const fastf_t quadratic = Xsqr.cf[0] + Ysqr.cf[0] - Rsqr.cf[0];
+	    const fastf_t linear = Xsqr.cf[1] + Ysqr.cf[1] - Rsqr.cf[1];
+	    const fastf_t constant = Xsqr.cf[2] + Ysqr.cf[2] - Rsqr.cf[2];
+
 	    /* (void) bn_poly_add(&sum, &Xsqr, &Ysqr); and */
 	    /* (void) bn_poly_sub(&C, &sum, &Rsqr); manual expansion: */
-	    C[ix].dgr = 2;
-	    C[ix].cf[0] = Xsqr.cf[0] + Ysqr.cf[0] - Rsqr.cf[0];
-	    C[ix].cf[1] = Xsqr.cf[1] + Ysqr.cf[1] - Rsqr.cf[1];
-	    C[ix].cf[2] = Xsqr.cf[2] + Ysqr.cf[2] - Rsqr.cf[2];
+	    if (NEAR_ZERO(quadratic, RT_PCOEF_TOL)) {
+		C[ix].dgr = 1;
+		C[ix].cf[0] = linear;
+		C[ix].cf[1] = constant;
+	    } else {
+		C[ix].dgr = 2;
+		C[ix].cf[0] = quadratic;
+		C[ix].cf[1] = linear;
+		C[ix].cf[2] = constant;
+	    }
 	} else {
 	    bn_poly_t Q, Qsqr;
 
@@ -1212,7 +1222,14 @@ rt_tgc_vshot(struct soltab **stp, register struct xray **rp, struct seg *segp, i
 	if (segp[ix].seg_stp == 0) continue; /* == 0 signals skip ray */
 
 	/* Again, check for the equal eccentricities case. */
-	if (C[ix].dgr == 2) {
+	if (C[ix].dgr == 1) {
+	    if (NEAR_ZERO(C[ix].cf[0], RT_PCOEF_TOL)) {
+		npts = 0;
+	    } else {
+		k[0] = -C[ix].cf[1] / C[ix].cf[0];
+		npts = 1;
+	    }
+	} else if (C[ix].dgr == 2) {
 	    fastf_t roots;
 
 	    /* Find the real roots the easy way. */
@@ -1268,8 +1285,8 @@ rt_tgc_vshot(struct soltab **stp, register struct xray **rp, struct seg *segp, i
 	for (i = 0; i < npts; ++i)
 	    k[i] -= cor_projs[ix];
 
-	if (npts != 0 && npts != 2 && npts != 4) {
-	    bu_log("tgc(%s):  %d intersects != {0, 2, 4}\n",
+	if (npts != 0 && npts != 1 && npts != 2 && npts != 4) {
+	    bu_log("tgc(%s):  %d intersects != {0, 1, 2, 4}\n",
 		   stp[ix]->st_name, npts);
 	    RT_TGC_SEG_MISS(segp[ix]);		/* No hit */
 	    continue;
