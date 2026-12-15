@@ -608,6 +608,8 @@ tkswrast_open(void *ctx, void *vinterp, int argc, const char **argv)
 	}
 	if (tv->top)
 	    tv->xtkwin = Tk_CreateWindow(interp, tv->top, cp, (char *)NULL);
+	else
+	    tv->xtkwin = NULL;
     }
 
     if (tkswrast_debug()) {
