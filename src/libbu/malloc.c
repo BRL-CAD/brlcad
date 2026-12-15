@@ -34,7 +34,6 @@
 
 #include "bu/debug.h"
 #include "bu/malloc.h"
-#include "bu/parallel.h"
 #include "bu/exit.h"
 #include "bu/log.h"
 
@@ -42,19 +41,6 @@
 #ifndef HAVE_DECL_POSIX_MEMALIGN
 extern int posix_memalign(void **, size_t, size_t);
 #endif
-
-int BU_SEM_MALLOC = BU_SEM_ID_MALLOC;
-
-
-/**
- * this controls whether to semaphore protect malloc calls
- *
- * FIXME: we really don't need to do this any more, especially if
- * compiling against glibc+pthreads.  Windows, however, needs might
- * need some build flag encouragement.
- */
-#define MALLOC_NOT_MP_SAFE 1
-
 
 /**
  * used by the memory allocation routines going through alloc() to
@@ -66,7 +52,27 @@ typedef enum {
 } alloc_t;
 
 
-extern int bu_bomb_failsafe_init(void);
+/**
+ * Count one call in a bu_n_* statistic.
+ *
+ * The system allocators are thread-safe, so allocation takes no lock;
+ * one global lock around every call serialized all threads that
+ * allocate.  The counters stay plain size_t for API compatibility and
+ * are bumped with relaxed atomic adds so parallel counts are not lost.
+ */
+static void
+count_call(size_t *counter)
+{
+#if defined(_WIN32) && !defined(__CYGWIN__)
+#  ifdef _WIN64
+    (void)InterlockedIncrement64((volatile LONG64 *)counter);
+#  else
+    (void)InterlockedIncrement((volatile LONG *)counter);
+#  endif
+#else
+    (void)__atomic_fetch_add(counter, 1, __ATOMIC_RELAXED);
+#endif
+}
 
 
 /**
@@ -87,8 +93,6 @@ alloc(alloc_t type, size_t cnt, size_t sz, const char *str)
     register size_t size = sz;
     const size_t MINSIZE = sizeof(uint32_t) > sizeof(intptr_t) ? sizeof(uint32_t) : sizeof(intptr_t);
 
-    static int failsafe_init = 0;
-
     const char *nul = "(null)";
     if (!str)
 	str = nul;
@@ -105,20 +109,6 @@ alloc(alloc_t type, size_t cnt, size_t sz, const char *str)
      */
     if (UNLIKELY(size < MINSIZE)) {
 	size = MINSIZE;
-    }
-
-#if defined(MALLOC_NOT_MP_SAFE)
-    bu_semaphore_acquire(BU_SEM_MALLOC);
-#endif
-
-    /*
-     * The failsafe uses raw malloc(), so initialize it while holding the
-     * same lock that already protects the allocation and accounting below.
-     * Keeping both the test and update under this lock avoids adding another
-     * synchronization operation to the allocation fast path.
-     */
-    if (UNLIKELY(!failsafe_init)) {
-	failsafe_init = bu_bomb_failsafe_init();
     }
 
 /* align allocations to what address multiple */
@@ -147,11 +137,7 @@ alloc(alloc_t type, size_t cnt, size_t sz, const char *str)
 	    bu_bomb("ERROR: alloc with unknown type\n");
     }
 
-    bu_n_malloc++;
-
-#if defined(MALLOC_NOT_MP_SAFE)
-    bu_semaphore_release(BU_SEM_MALLOC);
-#endif
+    count_call(&bu_n_malloc);
 
     if (UNLIKELY(ptr==(char *)0)) {
 	fprintf(stderr, "bu_malloc: Insufficient memory available\n");
@@ -194,10 +180,6 @@ bu_free(void *ptr, const char *str)
 	return;
     }
 
-#if defined(MALLOC_NOT_MP_SAFE)
-    bu_semaphore_acquire(BU_SEM_MALLOC);
-#endif
-
     /* Here we intentionally wipe out the first four bytes before the
      * actual free() as a basic memory safeguard.  While we're not
      * guaranteed anything after free(), some implementations leave
@@ -206,11 +188,7 @@ bu_free(void *ptr, const char *str)
     *((uint32_t *)ptr) = 0xFFFFFFFF;	/* zappo! */
 
     free(ptr);
-    bu_n_free++;
-
-#if defined(MALLOC_NOT_MP_SAFE)
-    bu_semaphore_release(BU_SEM_MALLOC);
-#endif
+    count_call(&bu_n_free);
 }
 
 
@@ -254,16 +232,8 @@ bu_realloc(register void *ptr, size_t siz, const char *str)
 	siz = MINSIZE;
     }
 
-#if defined(MALLOC_NOT_MP_SAFE)
-    bu_semaphore_acquire(BU_SEM_MALLOC);
-#endif
-
     ptr = realloc(ptr, siz);
-    bu_n_realloc++;
-
-#if defined(MALLOC_NOT_MP_SAFE)
-    bu_semaphore_release(BU_SEM_MALLOC);
-#endif
+    count_call(&bu_n_realloc);
 
     /* If realloc returns NULL then it failed to allocate the
      * requested memory and we need to bomb.
