@@ -88,6 +88,55 @@ check_periodic_overlap_failure()
 }
 
 
+static int
+check_gap_before_intersection(const ON_Brep &first, const ON_Brep &second)
+{
+    const auto budget = brlcad::CreateIntersectionWorkBudget(1);
+    if (!budget)
+	return 1;
+    brlcad::SetIntersectionWorkBudget(budget);
+    ON_Brep result;
+    const int status = ON_Boolean(&result, &first, &second, BOOLEAN_INTERSECT);
+    const bool exhausted = brlcad::IntersectionWorkBudgetExceeded();
+    brlcad::ClearIntersectionWorkBudget();
+    if (status != BREP_BOOLEAN_EMPTY || result.m_F.Count() || exhausted) {
+	bu_log("Gap was not resolved before surface intersection, status %d\n", status);
+	return 1;
+    }
+    return 0;
+}
+
+
+// No planar face supplies the diagonal separating direction. The
+// distance between the centers exceeds two radii even though the
+// coordinate ranges overlap in all three directions.
+static int
+check_curved_gap()
+{
+    const double radius = 10.0;
+    const double offset = 1.6 * radius;
+    // Stretch the poles to bypass the analytic sphere pair shortcut.
+    ON_Xform stretch = ON_Xform::IdentityTransformation;
+    stretch[2][2] = 2.0;
+    ON_Brep first;
+    ON_NurbsSurface *surface = new ON_NurbsSurface;
+    if (!ON_Sphere(ON_3dPoint::Origin, radius).GetNurbForm(*surface) ||
+	!surface->Transform(stretch) || !first.Create(surface)) {
+	delete surface;
+	return 1;
+    }
+    // Place the seams along the diagonal facing one another.
+    if (!first.Rotate(ON_PI / 4.0, ON_3dVector::ZAxis, ON_3dPoint::Origin))
+	return 1;
+    ON_Brep second(first);
+    if (!first.IsSolid() || !second.Rotate(ON_PI, ON_3dVector::ZAxis, ON_3dPoint::Origin) ||
+	!second.Translate(ON_3dVector(offset, offset, 0.0)) ||
+	first.BoundingBox().IsDisjoint(second.BoundingBox()))
+	return 1;
+    return check_gap_before_intersection(first, second);
+}
+
+
 // Both sphere vertices are on the far side of the cutting plane. A
 // vertex-only separation test would lose the entire spherical cap.
 // After clipping, the opposite caps have overlapping supporting surfaces
@@ -131,19 +180,7 @@ check_trimmed_gap()
 	return 1;
     }
 
-    const auto budget = brlcad::CreateIntersectionWorkBudget(1);
-    if (!budget)
-	return 1;
-    brlcad::SetIntersectionWorkBudget(budget);
-    ON_Brep result;
-    const int status = ON_Boolean(&result, &first, &second, BOOLEAN_INTERSECT);
-    const bool exhausted = brlcad::IntersectionWorkBudgetExceeded();
-    brlcad::ClearIntersectionWorkBudget();
-    if (status != BREP_BOOLEAN_EMPTY || result.m_F.Count() || exhausted) {
-	bu_log("Trimmed gap was not resolved before surface intersection, status %d\n", status);
-	return 1;
-    }
-    return 0;
+    return check_gap_before_intersection(first, second);
 }
 
 
@@ -151,5 +188,5 @@ int
 main(int, char *argv[])
 {
     bu_setprogname(argv[0]);
-    return check_periodic_overlap_failure() || check_trimmed_gap();
+    return check_periodic_overlap_failure() || check_trimmed_gap() || check_curved_gap();
 }

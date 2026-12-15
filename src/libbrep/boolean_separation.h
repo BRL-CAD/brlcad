@@ -10,15 +10,17 @@
 #ifndef LIBBREP_BOOLEAN_SEPARATION_H
 #define LIBBREP_BOOLEAN_SEPARATION_H
 
+#include <algorithm>
 #include <memory>
+#include <vector>
 
 #include "boolean_caps.h"
 #include "boolean_loop.h"
 
 
 // A planar cut may leave much of a supporting surface on the other
-// side of the cut. Try just the widest gap suggested by planar faces
-// and vertices. Only bounds on the actual faces can prove a gap.
+// side of the cut. Vertices and edges can suggest a separating plane,
+// but only bounds on the actual faces can prove a gap.
 class BooleanTrimSeparation {
     ON_3dPoint origin;
     ON_3dVector normal;
@@ -86,6 +88,71 @@ class BooleanTrimSeparation {
 	return true;
     }
 
+    // Include edge midpoints so a long arc with nearby endpoints does
+    // not suggest a plane through its bulge. These are hints only.
+    static bool samples(const ON_Brep &solid, std::vector<ON_3dPoint> &points,
+	ON_BoundingBox &bounds)
+    {
+	points.reserve(solid.m_V.Count() + solid.m_E.Count());
+	for (int i = 0; i < solid.m_V.Count(); ++i)
+	    points.push_back(solid.m_V[i].Point());
+	for (int i = 0; i < solid.m_E.Count(); ++i) {
+	    const ON_BrepEdge &edge = solid.m_E[i];
+	    points.push_back(edge.PointAt(edge.Domain().Mid()));
+	}
+	for (const auto &point : points) {
+	    if (!point.IsValid() || !bounds.Set(point, true))
+		return false;
+	}
+	return bounds.IsValid();
+    }
+
+    // A short Gilbert iteration on the sampled convex hulls can find
+    // a gap even when no planar face points across it. Stop at the
+    // first candidate. Failure falls through to ordinary intersection.
+    bool propose(const ON_Brep &first, const ON_Brep &second, double roundoff)
+    {
+	std::vector<ON_3dPoint> a, b;
+	ON_BoundingBox box_a, box_b;
+	if (!samples(first, a, box_a) || !samples(second, b, box_b))
+	    return false;
+
+	ON_3dVector closest = box_b.Center() - box_a.Center();
+	constexpr int maximum_iterations = 8;
+	for (int step = 0; step < maximum_iterations; ++step) {
+	    normal = closest;
+	    if (!normal.Unitize()) return false;
+	    const auto before = [&](const ON_3dPoint &p, const ON_3dPoint &q) {
+		return (p - q) * normal < 0.0;
+	    };
+	    const ON_3dPoint &left = *std::max_element(a.begin(), a.end(), before);
+	    const ON_3dPoint &right = *std::min_element(b.begin(), b.end(), before);
+	    const ON_3dVector support = right - left;
+	    gap = support * normal;
+	    if (gap > roundoff) {
+		origin = left + 0.5 * support;
+		return true;
+	    }
+
+	    // Move to the closest point on the segment joining the
+	    // previous difference to the new support difference.
+	    const ON_3dVector delta = closest - support;
+	    const double squared = delta * delta;
+	    if (!(squared > roundoff * roundoff)) return false;
+	    closest -= std::min(1.0, (closest * delta) / squared) * delta;
+	}
+	return false;
+    }
+
+    bool verify(const ON_Brep &first, const ON_Brep &second, double roundoff)
+    {
+	// Reserve the central quarter of the proposed gap as empty,
+	// leaving the rest for curvature and loose control hulls.
+	const double half_width = gap / 8.0;
+	return half_width > roundoff && origin.IsValid() &&
+	    bounded(first, normal, -half_width) && bounded(second, -normal, -half_width);
+    }
+
 public:
     void consider(const ON_Brep &first, const ON_Brep &second,
 	const ON_Surface &surface, const ON_3dPoint &point, const ON_3dVector &axis,
@@ -114,12 +181,9 @@ public:
 
     bool separated(const ON_Brep &first, const ON_Brep &second, double roundoff)
     {
-	// Reserve the central quarter of the proposed gap as empty,
-	// leaving the rest for curvature and loose control hulls.
-	const double half_width = gap / 8.0;
-	return half_width > roundoff && origin.IsValid() &&
-	    first.IsSolid() && second.IsSolid() &&
-	    bounded(first, normal, -half_width) && bounded(second, -normal, -half_width);
+	return first.IsSolid() && second.IsSolid() &&
+	    (verify(first, second, roundoff) ||
+	     (propose(first, second, roundoff) && verify(first, second, roundoff)));
     }
 };
 
