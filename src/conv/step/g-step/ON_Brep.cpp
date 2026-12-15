@@ -273,6 +273,19 @@ build_shell_plan(const ON_Brep &brep, BrepShellPlan &plan,
     return true;
 }
 
+STEPentity *
+placed_geometry(ON_Brep_Info_AP203 *info, const char *type, const ON_Plane &frame)
+{
+    STEPentity *position = Create_AXIS2_PLACEMENT_3D(V3ARGS(frame.origin),
+	V3ARGS(frame.zaxis), V3ARGS(frame.xaxis), info->registry, info->instance_list);
+    STEPentity *geometry = info->registry->ObjCreate(type);
+    if (!position || !geometry || isNilSTEPentity(geometry) ||
+	!brlcad::step::SetString(geometry, "name", "") ||
+	!brlcad::step::SetEntity(geometry, "position", position))
+	return nullptr;
+    return geometry;
+}
+
 } // namespace
 
 void
@@ -469,6 +482,24 @@ ON_BRep_to_STEP(struct directory *dp, ON_Brep *brep, AP203_Contents *sc,
 	ON_NurbsCurve *n_curve = ON_NurbsCurve::Cast(curve);
 	ON_PolyCurve *p_curve = ON_PolyCurve::Cast(curve);
 
+	// Reconstructing a circular trim from spline samples can make
+	// two distinct rims of a thin annulus cross. Keep complete
+	// circles analytic. The edge vertices specify the seam.
+	// Partial arcs still need their finite spline domains.
+	ON_Arc arc;
+	if ((a_curve || (n_curve && n_curve->IsRational() && n_curve->Degree() == 2)) &&
+		curve->IsClosed() && curve->IsArc(nullptr, &arc, ON_ZERO_TOLERANCE) &&
+		arc.IsCircle()) {
+	    STEPentity *circle = placed_geometry(info, "CIRCLE", arc.Plane());
+	    if (!circle || !brlcad::step::SetReal(circle, "radius", arc.Radius())) {
+		if (diagnostic) *diagnostic = "could not construct a STEP circle";
+		delete info;
+		return false;
+	    }
+	    info->three_dimensional_curves.at(i) = circle;
+	    curve_converted = true;
+	}
+
 	if (a_curve && !curve_converted) {
 	    ON_NurbsCurve arc_nurb;
 	    a_curve->GetNurbForm(arc_nurb);
@@ -593,13 +624,8 @@ ON_BRep_to_STEP(struct directory *dp, ON_Brep *brep, AP203_Contents *sc,
 	    // Readers reconstruct trims from the 3D edges. On a spline
 	    // patch that projection can distort even a circular rim.
 	    // Preserve the plane's frame. ADVANCED_FACE carries reversal.
-	    const ON_Plane &frame = p_surface->m_plane;
-	    STEPentity *position = Create_AXIS2_PLACEMENT_3D(V3ARGS(frame.origin),
-		V3ARGS(frame.zaxis), V3ARGS(frame.xaxis), info->registry, info->instance_list);
-	    STEPentity *plane = info->registry->ObjCreate("PLANE");
-	    if (!position || !plane || isNilSTEPentity(plane) ||
-		!brlcad::step::SetString(plane, "name", "") ||
-		!brlcad::step::SetEntity(plane, "position", position)) {
+	    STEPentity *plane = placed_geometry(info, "PLANE", p_surface->m_plane);
+	    if (!plane) {
 		if (diagnostic) *diagnostic = "could not assign STEP plane placement";
 		delete info;
 		return false;
