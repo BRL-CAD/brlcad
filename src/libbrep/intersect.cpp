@@ -7129,6 +7129,147 @@ append_section_events(ON_ClassArray<ON_SSX_EVENT> &events,
 }
 
 
+// A clamped profile ends on a straight ruling. Equal weights at
+// its ends make the model and parameter lines run at the same rate.
+struct BoundaryRuling {
+    const ON_NurbsSurface &surface;
+    int along;
+    int side;
+
+    ON_2dPoint uv(int end) const
+    {
+	ON_2dPoint p;
+	p[along] = surface.Domain(along)[end];
+	p[1 - along] = surface.Domain(1 - along)[side];
+	return p;
+    }
+
+    ON_3dPoint point(int end) const
+    {
+	const ON_2dPoint p = uv(end);
+	return surface.PointAt(p.x, p.y);
+    }
+
+    ON_3dVector normal(double fraction) const
+    {
+	ON_2dPoint p = uv(0);
+	p[along] = surface.Domain(along).ParameterAt(fraction);
+	return surface.NormalAt(p.x, p.y);
+    }
+
+    bool offsets(const ON_3dPoint &origin, bool reflect,
+	std::vector<ON_3dVector> &directions) const
+    {
+	const int count = surface.CVCount(1 - along);
+	const int edge = side * (count - 1);
+	if (!EQUAL(surface.Weight(along ? edge : 0, along ? 0 : edge),
+		surface.Weight(along ? edge : 1, along ? 1 : edge)))
+	    return false;
+	for (int i = 0; i < count; ++i) {
+	    for (int end = 0; end < 2; ++end) {
+		const int u = along ? i : end;
+		const int v = along ? end : i;
+		ON_3dPoint cv;
+		if (!(surface.Weight(u, v) > 0.0) || !surface.GetCV(u, v, cv) || !cv.IsValid())
+		    return false;
+		if (i != edge)
+		    directions.push_back(reflect ? origin - cv : cv - origin);
+	    }
+	}
+	return true;
+    }
+};
+
+
+// A plane through the common ruling must strictly separate all other
+// control vertices. Reflect the second hull through the ruling in a
+// normal section. If the projected directions fit in an open semicircle,
+// its bisector supplies a normal. Verify it against the full hulls.
+static bool
+separated_at_ruling(const BoundaryRuling &a, const BoundaryRuling &b,
+    const ON_3dPoint &origin, ON_3dVector axis, double tolerance)
+{
+    std::vector<ON_3dVector> directions;
+    if (axis.Length() <= tolerance || !axis.Unitize() ||
+	!a.offsets(origin, false, directions) || !b.offsets(origin, true, directions))
+	return false;
+
+    ON_3dVector y = ON_CrossProduct(axis, directions.front());
+    if (!y.Unitize())
+	return false;
+    const ON_3dVector x = ON_CrossProduct(y, axis);
+    double lo = 0.0, hi = 0.0;
+    for (const auto &d : directions) {
+	const double angle = std::atan2(y * d, x * d);
+	lo = std::min(lo, angle);
+	hi = std::max(hi, angle);
+    }
+    const double mid = 0.5 * (lo + hi);
+    const ON_3dVector normal = std::cos(mid) * x + std::sin(mid) * y;
+    const double roundoff = ruled_identity_tolerance(std::max(
+	ruled_coordinate_scale(a.surface), ruled_coordinate_scale(b.surface)), tolerance);
+    for (const auto &d : directions) {
+	if (!(normal * d > roundoff))
+	    return false;
+    }
+    return true;
+}
+
+
+// Marching a shared tangent edge can retrace the exact isocurve with
+// hundreds of samples and zero-length segments. Use its endpoints
+// only when the hulls exclude every other branch.
+static bool
+shared_ruling_section(const ON_Surface *a, const ON_Surface *b,
+    ON_ClassArray<ON_SSX_EVENT> &events, double tolerance)
+{
+    const auto *first = ON_NurbsSurface::Cast(a);
+    const auto *second = ON_NurbsSurface::Cast(b);
+    if (!first || !second)
+	return false;
+    const auto ruling = [](const ON_NurbsSurface &s) {
+	const int along = s.Degree(0) == 1 ? 0 : 1;
+	return s.CVCount(along) == 2 && s.Degree(1 - along) > 1 &&
+	    s.IsClamped(1 - along) ? along : -1;
+    };
+    const int u = ruling(*first), v = ruling(*second);
+    if (u < 0 || v < 0)
+	return false;
+
+    for (int i = 0; i < 2; ++i) {
+	const BoundaryRuling left{*first, u, i};
+	const ON_3dPoint p = left.point(0), q = left.point(1);
+	for (int j = 0; j < 2; ++j) {
+	    const BoundaryRuling right{*second, v, j};
+	    const int start = right.point(0) == p ? 0 : 1;
+	    if (right.point(start) != p || right.point(1 - start) != q)
+		continue;
+	    if (!separated_at_ruling(left, right, p, q - p, tolerance))
+		return false;
+	    // A transverse event needs an orientation even when the
+	    // surface normals happen to be parallel at an endpoint.
+	    double orientation = 0.5;
+	    bool transverse = false;
+	    for (double t : {0.5, 0.0, 1.0}) {
+		if (!left.normal(t).IsParallelTo(right.normal(start ? 1.0 - t : t))) {
+		    orientation = t;
+		    transverse = true;
+		    break;
+		}
+	    }
+	    ON_ClassArray<ON_SSX_EVENT> pending;
+	    if (set_ssx_event_from_curves(pending.AppendNew(), new ON_LineCurve(p, q),
+		    new ON_LineCurve(left.uv(0), left.uv(1)),
+		    new ON_LineCurve(right.uv(start), right.uv(1 - start)),
+		    a, b, transverse, orientation))
+		return false;
+	    return append_section_events(events, pending);
+	}
+    }
+    return false;
+}
+
+
 // Parallel extrusions intersect along their common ruling direction.
 // One transverse section gives all the profile crossings, including
 // on shortened or reversed rails. At a transverse crossing only the
@@ -14801,6 +14942,7 @@ ON_Intersect(const ON_Surface *surfA,
 	!surfaceB_udomain && !surfaceB_vdomain;
     if ((full_domains && (cylinder_plane_sections(surfA, surfB, x, isect_tol, PlaneExtent::Patch) ||
 		parallel_extrusion_sections(surfA, surfB, x, isect_tol) ||
+		shared_ruling_section(surfA, surfB, x, isect_tol) ||
 		elliptical_sections::translated_profiles(surfA, surfB, x, isect_tol) ||
 		elliptical_sections::outward_meridians(surfA, surfB, x, isect_tol) ||
 		elliptical_sections::mirrored(surfA, surfB, x, isect_tol) ||
