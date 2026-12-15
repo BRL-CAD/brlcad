@@ -7408,8 +7408,22 @@ supporting_plane_sections(const ON_Surface *first,
     if (!affine_planar_surface_mapping(flat, mapping) || !flat->IsPlanar(&plane))
 	return false;
 
-    const double tolerance = ruled_identity_tolerance(
-	ruled_coordinate_scale(*strip), isect_tol);
+    // A rail can miss the plane by less than the isocurve tolerance.
+    // Bound both control hulls, even when the nominally flat surface is
+    // slightly warped. Allow 32 rounding units for dehomogenization,
+    // translation and projection on each hull. Leave one further unit
+    // of projection error between their worst-case positions.
+    const double strip_scale = ruled_coordinate_scale(*strip);
+    const double projection_error = 32.0 * ON_EPSILON *
+	std::max(ruled_coordinate_scale(*flat), strip_scale);
+    const double clearance = 4.0 * projection_error;
+    for (const auto &normal : {plane.zaxis, -plane.zaxis}) {
+	if (boolean_surface_in_halfspace(strip, plane.origin, normal, -clearance) &&
+	    boolean_surface_in_halfspace(flat, plane.origin, -normal, projection_error))
+	    return true;
+    }
+
+    const double tolerance = ruled_identity_tolerance(strip_scale, isect_tol);
     if (planar_iso_sections(flat, *strip, plane, mapping, plane_first, events,
 	    tolerance, isect_tol, PlaneExtent::SupportingPlane))
 	return true;

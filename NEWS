@@ -13,6 +13,7 @@ changes made.  See document footer for additional details.
 --- 202X-XX-XX  Release 7.48.0                                     ---
 ----------------------------------------------------------------------
 
+* avoided B-Rep timeouts at closely spaced walls - Cliff Yapp
 * kept thin walls intact when joining planar panels - Cliff Yapp
 * avoided false B-Rep intersections at curved panel ends - Cliff Yapp
 * preserved tapered walls at coplanar B-Rep joins - Cliff Yapp
