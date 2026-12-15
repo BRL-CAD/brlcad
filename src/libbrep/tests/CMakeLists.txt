@@ -671,6 +671,17 @@ add_brep_boolean_success_fixture(
   --require-material-match --ray-tolerance 0.000005
 )
 
+# The adjoining panel tapers to a shared edge. Both caps were split,
+# but joining the apparent fold on one of them left a 0.073 mm gap
+# in an otherwise closed solid. Check both orders of the union.
+foreach(order forward reverse)
+  add_brep_boolean_success_case(
+    brep_boolean_wedge_corners_${order} brep_boolean_wedge_corners ${order}.r
+    --require-faces 18 --max-trim-gap 0.000005 --require-material-match
+    --ray-tolerance 0.000005
+  )
+endforeach()
+
 # Two cuts in r.fuse8 leave less than one span of each of two long
 # polylines. The faces must retain both pairs of boundary uses.
 add_brep_boolean_success_fixture(

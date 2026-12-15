@@ -26125,12 +26125,91 @@ append_coplanar_difference(
 }
 
 
+// A section can split both caps and still miss a second cut across
+// one of the pieces. Look for a clipped rim on the opposite cap whose
+// ends land inside two different sides of the same piece. This only
+// triggers a planar difference. The loop arrangement decides which
+// portions of the rim actually lie inside.
+static bool
+coplanar_rim_crosses_piece(
+    const ON_SimpleArray<TrimmedFace *> &pieces,
+    const ON_SimpleArray<TrimmedFace *> &opposite,
+    double roundoff)
+{
+    const ON_3dVector pad(roundoff, roundoff, roundoff);
+    for (int i = 0; i < pieces.Count(); ++i) {
+	const TrimmedFace *piece = pieces[i];
+	if (!piece || !piece->m_face)
+	    continue;
+	const ON_Surface *surface = piece->m_face->SurfaceOf();
+	std::vector<ON_Line> sides;
+	ON_RTree tree;
+	for (int j = 0; j < piece->m_outerloop.Count(); ++j) {
+	    const ON_Curve *curve = piece->m_outerloop[j];
+	    const auto *data = curve ? BooleanSectionData::Get(*curve) : nullptr;
+	    const auto *edge = data && data->source ? data->source->Edge() : nullptr;
+	    if (!edge || edge->Degree() != 1 || edge->SpanCount() != 1 ||
+		curve->Degree() != 1 || curve->SpanCount() != 1)
+		continue;
+	    const ON_Line side(boolean_surface_point_at(surface, curve->PointAtStart()),
+		boolean_surface_point_at(surface, curve->PointAtEnd()));
+	    if (!side.IsValid())
+		continue;
+	    const ON_BoundingBox box = side.BoundingBox();
+	    if (!tree.Insert(box.m_min, box.m_max, static_cast<int>(sides.size())))
+		return false;
+	    sides.push_back(side);
+	}
+	if (sides.size() < 2)
+	    continue;
+
+	const auto interior_side = [&](const ON_3dPoint &p) {
+	    ON_SimpleArray<int> hits;
+	    if (!p.IsValid() || !tree.Search(p - pad, p + pad, hits))
+		return -1;
+	    int found = -1;
+	    for (int j = 0; j < hits.Count(); ++j) {
+		const int index = hits[j];
+		const ON_Line &side = sides[index];
+		if (side.MinimumDistanceTo(p) > roundoff)
+		    continue;
+		if (found >= 0 || p.DistanceTo(side.from) <= roundoff ||
+		    p.DistanceTo(side.to) <= roundoff)
+		    return -1;
+		found = index;
+	    }
+	    return found;
+	};
+	for (int j = 0; j < opposite.Count(); ++j) {
+	    const TrimmedFace *peer = opposite[j];
+	    if (!peer || !peer->m_face)
+		continue;
+	    const ON_Surface *plane = peer->m_face->SurfaceOf();
+	    for (int k = 0; k < peer->m_outerloop.Count(); ++k) {
+		const ON_Curve *rim = peer->m_outerloop[k];
+		const auto *data = rim ? BooleanSectionData::Get(*rim) : nullptr;
+		if (!data || !data->source || !data->span.IsValid() ||
+		    (data->span.Min() <= 0.0 && data->span.Max() >= 1.0))
+		    continue;
+		const int a = interior_side(boolean_surface_point_at(plane, rim->PointAtStart()));
+		if (a < 0)
+		    continue;
+		const int b = interior_side(boolean_surface_point_at(plane, rim->PointAtEnd()));
+		if (b >= 0 && a != b)
+		    return true;
+	    }
+	}
+    }
+    return false;
+}
+
+
 static void
 replace_partial_coplanar_difference_pair(
     ON_ClassArray<ON_SimpleArray<TrimmedFace *> > &trimmed_faces,
     const ON_SimpleArray<TrimmedFace *> &original_faces,
     const CoplanarFacePair &pair,
-    op_type operation)
+    op_type operation, bool unique_pair)
 {
     const int a = pair.m_face_index[0];
     const int b = pair.m_face_index[1];
@@ -26138,6 +26217,9 @@ replace_partial_coplanar_difference_pair(
 	a >= trimmed_faces.Count() || b >= trimmed_faces.Count())
 	return;
 
+    const bool both_split = trimmed_faces[a].Count() > 1 && trimmed_faces[b].Count() > 1;
+    if (!unique_pair && !(operation == BOOLEAN_UNION && both_split))
+	return;
     const TrimmedFace *first = original_faces[a];
     const TrimmedFace *second = original_faces[b];
     const bool subtract = operation == BOOLEAN_DIFF;
@@ -26149,15 +26231,19 @@ replace_partial_coplanar_difference_pair(
     // A split cutter can extend into the solid beyond the shared patch
     // even when the original face is entirely covered. Classify its
     // pieces separately so a shoulder between opposing bores survives.
-    if ((subtract || trimmed_faces[a].Count() > 1) && trimmed_faces[b].Count() > 1)
+    if (subtract && trimmed_faces[b].Count() > 1)
 	return;
 
     // An offset projection can shift a shallow crossing far along its trim.
     // Keep the paired cuts unless the planes coincide to coordinate roundoff.
+    const double roundoff = boolean_coordinate_roundoff_tolerance(first->m_face->BoundingBox());
     if ((!subtract || trimmed_faces[a].Count() > 1) &&
 	!planar_surfaces_are_coplanar(first->m_face->SurfaceOf(),
-	    second->m_face->SurfaceOf(),
-	    boolean_coordinate_roundoff_tolerance(first->m_face->BoundingBox())))
+	    second->m_face->SurfaceOf(), roundoff))
+	return;
+    if (both_split &&
+	!coplanar_rim_crosses_piece(trimmed_faces[a], trimmed_faces[b], roundoff) &&
+	!coplanar_rim_crosses_piece(trimmed_faces[b], trimmed_faces[a], roundoff))
 	return;
 
     BooleanFaceList replacement[2];
@@ -26211,10 +26297,10 @@ replace_partial_coplanar_difference_faces(
 
     for (int i = 0; i < coplanar_pairs.Count(); ++i) {
 	const CoplanarFacePair &pair = coplanar_pairs[i];
-	if (coplanar_face_peer_count(pair.m_face_index[0], coplanar_pairs) == 1 &&
-	    coplanar_face_peer_count(pair.m_face_index[1], coplanar_pairs) == 1)
-	    replace_partial_coplanar_difference_pair(trimmed_faces,
-		original_faces, pair, operation);
+	const bool unique_pair = coplanar_face_peer_count(pair.m_face_index[0], coplanar_pairs) == 1 &&
+	    coplanar_face_peer_count(pair.m_face_index[1], coplanar_pairs) == 1;
+	replace_partial_coplanar_difference_pair(trimmed_faces,
+	    original_faces, pair, operation, unique_pair);
     }
 }
 
@@ -38180,13 +38266,17 @@ boolean_thin_wall(const ON_Brep &body, const ON_Brep &cutter, double roundoff)
 	    for (; j < loop.TrimCount(); ++j) {
 		const ON_3dPoint point = loop.Trim(j)->Vertex(0)->Point();
 		const double depth = -plane.DistanceTo(point);
-		if (depth <= roundoff || depth > INTERSECTION_TOL)
+		if (depth < -roundoff || depth > INTERSECTION_TOL)
 		    break;
 		center += point;
 	    }
 	    if (j != loop.TrimCount())
 		continue;
 	    center /= loop.TrimCount();
+	    // The wall may taper to a shared edge. Require material at
+	    // the center so a flush cutter still follows the usual path.
+	    if (plane.DistanceTo(center) >= -roundoff)
+		continue;
 	    const ON_3dPoint projected = plane.ClosestPointTo(center);
 	    if (std::all_of(outer.begin(), outer.end(), [&](const ON_Plane &side) {
 		    return &side == &plane || (side.DistanceTo(center) < -roundoff &&

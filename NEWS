@@ -13,6 +13,7 @@ changes made.  See document footer for additional details.
 --- 202X-XX-XX  Release 7.48.0                                     ---
 ----------------------------------------------------------------------
 
+* preserved tapered walls at coplanar B-Rep joins - Cliff Yapp
 * preserved tangent vertices where B-Rep trims meet - Cliff Yapp
 * fixed ray distances on strongly tapered TGCs - Cliff Yapp
 * preserved flush ARB openings in B-Rep conversion - Cliff Yapp
