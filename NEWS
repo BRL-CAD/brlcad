@@ -13,6 +13,8 @@ changes made.  See document footer for additional details.
 --- 202X-XX-XX  Release 7.48.0                                     ---
 ----------------------------------------------------------------------
 
+* prevented displaced trims at tapered B-Rep corners - Cliff Yapp
+* avoided spurious cuts between curved B-Rep trims - Cliff Yapp
 * preserved short cuts at curved B-Rep joins - Cliff Yapp
 * avoided B-Rep timeouts at closely spaced walls - Cliff Yapp
 * kept thin walls intact when joining planar panels - Cliff Yapp

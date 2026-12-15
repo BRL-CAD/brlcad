@@ -5682,30 +5682,23 @@ subsurface_control_hull_projection(const Subsurface *subsurface,
 
 
 static bool
-subsurface_control_hulls_may_intersect(
-    const Subsurface *subsurface_a,
-    const Subsurface *subsurface_b,
+surface_control_hulls_may_intersect(const ON_Surface *a, const ON_Surface *b,
     double tolerance)
 {
-    const Subsurface *subsurfaces[2] = {subsurface_a, subsurface_b};
     const double separation_tolerance = std::max(0.0, tolerance);
-    for (int subsurface_index = 0; subsurface_index < 2;
-	 ++subsurface_index)
-    {
-	const Subsurface *subsurface = subsurfaces[subsurface_index];
-	if (subsurface == NULL || subsurface->m_surf == NULL) {
+    for (const ON_Surface *surface : {a, b}) {
+	if (!surface)
 	    continue;
-	}
 
-	ON_Interval u_domain = subsurface->m_surf->Domain(0);
-	ON_Interval v_domain = subsurface->m_surf->Domain(1);
+	ON_Interval u_domain = surface->Domain(0);
+	ON_Interval v_domain = surface->Domain(1);
 	u_domain.MakeIncreasing();
 	v_domain.MakeIncreasing();
 	if (!u_domain.IsIncreasing() || !v_domain.IsIncreasing()) {
 	    continue;
 	}
 
-	ON_3dVector normal = subsurface->m_surf->NormalAt(u_domain.Mid(),
+	ON_3dVector normal = surface->NormalAt(u_domain.Mid(),
 	    v_domain.Mid());
 	if (!normal.Unitize()) {
 	    continue;
@@ -5715,9 +5708,9 @@ subsurface_control_hulls_may_intersect(
 	double maximum_a = 0.0;
 	double minimum_b = 0.0;
 	double maximum_b = 0.0;
-	if (!subsurface_control_hull_projection(subsurface_a, normal, minimum_a,
+	if (!surface_control_hull_projection(a, normal, minimum_a,
 		maximum_a) ||
-	    !subsurface_control_hull_projection(subsurface_b, normal, minimum_b,
+	    !surface_control_hull_projection(b, normal, minimum_b,
 		maximum_b))
 	{
 	    continue;
@@ -12162,6 +12155,11 @@ separated_ruled_faces(const ON_BrepFace &a, const ON_BrepFace &b, double toleran
 	return false;
     const double scale = std::max(ruled_coordinate_scale(*first), ruled_coordinate_scale(*second));
     const double roundoff = ruled_identity_tolerance(scale, tolerance);
+    // A trimmed rail can clear a neighboring wall by less than the
+    // section tolerance. Use the normals only to propose directions.
+    // Both complete positive-weight hulls must prove the separation.
+    if (!surface_control_hulls_may_intersect(first, second, roundoff))
+	return true;
     const std::unique_ptr<ON_Curve> rail(first->IsoCurve(1 - ra, first->Domain(ra).Min()));
     ON_Plane plane;
     ON_Interval x, y;
@@ -15761,8 +15759,7 @@ ON_Intersect(const ON_Surface *surfA,
 	    (!staged_parallel_revolution_refinement ||
 	     parallel_revolution_subsurface_profiles_may_intersect(partA,
 		 partB, parallel_axis_A, parallel_axis_B, isect_tol)) &&
-	    subsurface_control_hulls_may_intersect(partA, partB,
-		isect_tol))
+	    surface_control_hulls_may_intersect(partA->m_surf, partB->m_surf, isect_tol))
 		{
 		    if (candidate_pair_count >= MAX_SSI_CANDIDATE_PAIRS ||
 			!budget_scope.ConsumeCandidatePair())

@@ -717,6 +717,18 @@ foreach(order forward reverse)
   )
 endforeach()
 
+# One end of a long section falls on a trim about 0.027 mm from
+# the other face's rim. Snapping to both left a closed shell with
+# a gap the length of the short return.
+add_brep_boolean_fixture(brep_boolean_trim_clearance)
+foreach(order forward reverse)
+  add_brep_boolean_success_case(
+    brep_boolean_trim_clearance_${order} brep_boolean_trim_clearance ${order}.r
+    --require-trim-closure --require-material-match --ray-tolerance 0.000005
+    TIMEOUT_SECONDS 90
+  )
+endforeach()
+
 # Merging the nearly coplanar sides moved the outer face through
 # the inner face of the second panel. Both solids still passed the
 # validity and trim checks, so also check material at high precision.
@@ -2639,6 +2651,7 @@ cmakefiles(
   brep_boolean_tapered_panels.asc
   brep_boolean_rail_clearance.asc
   brep_boolean_rim_section.asc
+  brep_boolean_trim_clearance.asc
   brep_boolean_wedge_corners.asc
   brep_boolean_trim_ends.asc
   brep_boolean_arb_contact.asc
