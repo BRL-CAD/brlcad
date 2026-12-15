@@ -201,15 +201,17 @@ FacetedBrep::LoadONBrep(ON_Brep *brep)
 	for (std::vector<size_t>::const_iterator index = order.begin();
 		index != order.end(); ++index) {
 	    PolygonBoundary &polygon = polygons[*index];
-	    ON_SimpleArray<ON_Curve *> curves;
-	    for (size_t i = 0; i < polygon.points.size(); ++i)
-		curves.Append(new ON_LineCurve(polygon.points[i],
-		    polygon.points[(i + 1) % polygon.points.size()]));
+	    std::vector<ON_LineCurve> line_curves;
+	    line_curves.reserve(polygon.points.size());
+	    ON_SimpleArray<ON_Curve *> curves(static_cast<int>(polygon.points.size()));
+	    for (size_t i = 0; i < polygon.points.size(); ++i) {
+		line_curves.emplace_back(polygon.points[i],
+		    polygon.points[(i + 1) % polygon.points.size()]);
+		curves.Append(&line_curves.back());
+	    }
 	    const bool created = brep->NewPlanarFaceLoop(face.m_face_index,
 		polygon.outer ? ON_BrepLoop::outer : ON_BrepLoop::inner,
 		curves, true);
-	    for (int i = 0; i < curves.Count(); ++i)
-		delete curves[i];
 	    if (!created)
 		return false;
 	    ON_BrepLoop *created_loop = brep->m_L.Last();
