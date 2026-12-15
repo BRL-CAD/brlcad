@@ -567,7 +567,7 @@ vtk_emit_pnts(struct vtk_state *s, const char *name, fastf_t *pts, size_t count,
     si = vtk_pick(scalars, nscalars, s->opts->scalar_array);
     vi = vtk_pick(vectors, nvectors, s->opts->vector_array);
 
-    if (si >= 0 && scalars[si].ntuple >= count) {
+    if (scalars && si >= 0 && scalars[si].ntuple >= count) {
 	double min = scalars[si].v[0], max = scalars[si].v[0];
 	have_sca = 1;
 	scales = (fastf_t *)bu_malloc(sizeof(fastf_t) * count, "pnt scales");
@@ -586,7 +586,7 @@ vtk_emit_pnts(struct vtk_state *s, const char *name, fastf_t *pts, size_t count,
 	bu_log("vtk_read: per-point scale/color from SCALARS '%s'\n", scalars[si].name);
     }
 
-    if (vi >= 0 && vectors[vi].ntuple >= count) {
+    if (vectors && vi >= 0 && vectors[vi].ntuple >= count) {
 	have_nrm = 1;
 	normals = (fastf_t *)bu_malloc(sizeof(fastf_t) * count * 3, "pnt normals");
 	for (i = 0; i < count * 3; i++)
@@ -1743,7 +1743,7 @@ vtk_do_rectilinear(struct vtk_state *s)
 	    vtk_read_data_arrays(s, nt, &cs, &ncs, &cv, &ncv);
 	    if (is_cell && !have_cellscalar) {
 		int si = vtk_pick(cs, ncs, s->opts->scalar_array);
-		if (si >= 0 && cs[si].ntuple > 0) {
+		if (cs && si >= 0 && cs[si].ntuple > 0) {
 		    size_t k;
 		    ncellscalar = cs[si].ntuple;
 		    cellscalar = (fastf_t *)bu_malloc(sizeof(fastf_t) * ncellscalar, "rg cell scalar");
@@ -1960,7 +1960,7 @@ vtk_do_structured_grid(struct vtk_state *s)
 	    vtk_read_data_arrays(s, nt, &cs, &ncs, &cv, &ncv);
 	    if (is_cell && !have_cellscalar) {
 		int si = vtk_pick(cs, ncs, s->opts->scalar_array);
-		if (si >= 0 && cs[si].ntuple > 0) {
+		if (cs && si >= 0 && cs[si].ntuple > 0) {
 		    size_t k;
 		    ncellscalar = cs[si].ntuple;
 		    cellscalar = (fastf_t *)bu_malloc(sizeof(fastf_t) * ncellscalar, "sg cell scalar");
