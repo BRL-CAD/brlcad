@@ -3240,24 +3240,32 @@ ordered_subtractions(const union tree *node, const struct db_i *dbip,
 }
 
 
-// (A - B) - C = A - (B union C). When overlapping ARBs span
-// the same interval on one axis, cutting twice can intersect a
-// curved trim with a second approximation of itself. Eliminate
-// the common part on the polyhedra before touching the curve.
+// (A - B) - C = A - (B union C). ARBs with a shared end plane
+// can cut the same curve twice, even if they approach it from
+// opposite sides. Resolve their common boundary on the polyhedra.
 // Bounds choose an evaluation order only. The union still uses
 // both complete solids.
 static bool
-group_overlapping_cuts(const union tree *first, const union tree *second,
+group_coplanar_cuts(const union tree *first, const union tree *second,
     const struct db_i *dbip, const struct bn_tol *tol,
     union tree &joined, union tree &difference)
 {
     if (first->tr_op != OP_SUBTRACT || second->tr_op != OP_DB_LEAF)
 	return false;
     const union tree *previous = first->tr_b.tb_right;
-    ON_BoundingBox b, c;
+    ON_BoundingBox b, c, overlap;
     if (!validated_arb_bounds(b, previous, dbip, tol) ||
-	!validated_arb_bounds(c, second, dbip, tol) || !bounds_overlap_in_volume(b, c))
+	!validated_arb_bounds(c, second, dbip, tol) || !overlap.Intersection(b, c))
 	return false;
+    // A contact along an edge or at a point has no shared face.
+    int contact = -1;
+    for (int axis = X; axis <= Z; ++axis) {
+	if (overlap.m_max[axis] > overlap.m_min[axis])
+	    continue;
+	if (contact >= 0)
+	    return false;
+	contact = axis;
+    }
     // A shared extent only matters when one of its end planes
     // reaches the object being cut. Two tools spanning an entire
     // thin plate can share both ends without sharing a cut on it.
@@ -3268,11 +3276,15 @@ group_overlapping_cuts(const union tree *first, const union tree *second,
 	loose_subtree_bounds(bounds, base, dbip, tol, active) != LOOSE_SUBTREE_BOUNDS_AVAILABLE)
 	return false;
     for (int axis = X; axis <= Z; ++axis) {
-	if (!EQUAL(b.m_min[axis], c.m_min[axis]) || !EQUAL(b.m_max[axis], c.m_max[axis]))
-	    continue;
 	const ON_Interval extent(bounds.m_min[axis], bounds.m_max[axis]);
-	if (!extent.Includes(b.m_min[axis], true) && !extent.Includes(b.m_max[axis], true))
+	if (contact >= 0) {
+	    if (axis != contact || !extent.Includes(overlap.m_min[axis], true))
+		continue;
+	} else if (!EQUAL(b.m_min[axis], c.m_min[axis]) ||
+	    !EQUAL(b.m_max[axis], c.m_max[axis]) ||
+	    (!extent.Includes(b.m_min[axis], true) && !extent.Includes(b.m_max[axis], true))) {
 	    continue;
+	}
 	borrow_binary_operands(joined, OP_UNION, previous, second);
 	borrow_binary_operands(difference, OP_SUBTRACT, base, &joined);
 	return true;
@@ -3794,7 +3806,7 @@ conv_tree(
 		    difference = *ordered;
 		const bool grouped = t->tr_op == OP_SUBTRACT && !ordered &&
 		    !state.grouping_cuts &&
-		    group_overlapping_cuts(first, second, dbip, tol, inner, difference);
+		    group_coplanar_cuts(first, second, dbip, tol, inner, difference);
 		const bool clipped = t->tr_op == OP_UNION &&
 		    ((chain_op != OP_UNION && factor_clipped_union(t, difference, path)) ||
 		     join_at_shared_cut(first, second, dbip, inner, difference, path));

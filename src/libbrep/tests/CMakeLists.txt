@@ -2007,6 +2007,12 @@ add_exact_corpus_test(m35 r1097 overlapping_cutters 4 65536 --ray-tolerance 0.00
 add_exact_corpus_test(m35 r1101 overlapping_cutters 4 65536 --ray-tolerance 0.000005 --require-trim-closure)
 add_exact_corpus_test(m35 r1117 overlapping_cutters 6 65536 --ray-tolerance 0.000005 --require-trim-closure)
 
+# Adjacent prisms cut the curved wall from opposite sides of one
+# plane. Cutting separately required regularization and lost a short
+# interval that the smaller sample missed.
+add_exact_corpus_test(m35 r1030 adjacent_cutters 10 1048576 TIMEOUT 300
+  --ray-tolerance 0.000005 --require-trim-closure)
+
 # After a section retry, a fragmented cap on the rejected side of the
 # first subtraction must still have a closed loop for classification.
 add_exact_corpus_test(m35 r1106 refined_cap 7 262144 --ray-tolerance 0.000005 --require-trim-closure)
