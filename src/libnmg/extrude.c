@@ -538,37 +538,37 @@ nmg_fix_overlapping_loops(struct shell *s, struct bu_list *vlfree, const struct 
 
 		    if (dist[0]>0.0 && dist[0]<1.0 &&
 			dist[1]>=0.0 && dist[1]<=1.0) {
-			point_t pt;
+			point_t pt = VINIT_ZERO;
 
 			if (ZERO(dist[1]))
 			    v = eu2->vu_p->v_p;
 			else if (EQUAL(dist[1], 1.0)) /* i.e., == 1.0 */
 			    v = eu2->eumate_p->vu_p->v_p;
-			else {
+			else
 			    VJOIN1(pt, eu1->vu_p->v_p->vg_p->coord, dist[0], v1);
-			    new_eu = nmg_esplit(v, eu1, 0);
-			    v = new_eu->vu_p->v_p;
-			    if (!v->vg_p)
-				nmg_vertex_gv(v, pt);
-			}
+
+			new_eu = nmg_esplit(v, eu1, 0);
+			v = new_eu->vu_p->v_p;
+			if (!v->vg_p)
+			    nmg_vertex_gv(v, pt);
 
 			VSUB2(v1, eu1->eumate_p->vu_p->v_p->vg_p->coord ,
 			      eu1->vu_p->v_p->vg_p->coord);
 		    }
 		    if (dist[1]>0.0 && dist[1]<1.0 && dist[0]>=0.0 && dist[0]<=1.0) {
-			point_t pt;
+			point_t pt = VINIT_ZERO;
 
 			if (ZERO(dist[0]))
 			    v = eu1->vu_p->v_p;
 			else if (EQUAL(dist[0], 1.0)) /* i.e., == 1.0 */
-			    v = eu2->eumate_p->vu_p->v_p;
-			else {
+			    v = eu1->eumate_p->vu_p->v_p;
+			else
 			    VJOIN1(pt, eu2->vu_p->v_p->vg_p->coord, dist[1], v2);
-			    new_eu = nmg_esplit(v, eu2, 0);
-			    v = new_eu->vu_p->v_p;
-			    if (!v->vg_p)
-				nmg_vertex_gv(v, pt);
-			}
+
+			new_eu = nmg_esplit(v, eu2, 0);
+			v = new_eu->vu_p->v_p;
+			if (!v->vg_p)
+			    nmg_vertex_gv(v, pt);
 
 			VSUB2(v2, eu2->eumate_p->vu_p->v_p->vg_p->coord ,
 			      eu2->vu_p->v_p->vg_p->coord);
