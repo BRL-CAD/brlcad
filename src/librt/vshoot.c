@@ -205,7 +205,7 @@ rt_vshootray(struct application *ap)
     struct bu_ptbl *regionbits;		/* bits for all involved regions */
     struct resource *resp;
     struct rt_i *rtip;
-    const char *status = "";
+    const char *status;
     vect_t inv_dir;			/* inverses of ap->a_ray.r_dir */
     int id, i;
     struct soltab **ary_stp = NULL;	/* scratch: solids of one type */

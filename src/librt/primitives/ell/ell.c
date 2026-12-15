@@ -2444,7 +2444,6 @@ rt_ell_functab_validate(struct bu_vls *error_msg, const struct rt_db_internal *i
         f = VDOT(eip->a, eip->c) / (mag_a * mag_c);
         if (!NEAR_ZERO(f, tol->perp)) {
             bu_vls_printf(error_msg, "%s{\"problem_type\":\"a_not_perp_c\"}", comma);
-            comma = ",";
             issues++;
         }
     }

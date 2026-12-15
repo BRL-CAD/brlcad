@@ -2521,7 +2521,6 @@ rt_eto_functab_validate(struct bu_vls *error_msg, const struct rt_db_internal *i
         fastf_t f = VDOT(eto->eto_N, eto->eto_C) / MAGNITUDE(eto->eto_C);
         if (!NEAR_ZERO(f, tol->perp)) {
             bu_vls_printf(error_msg, "%s{\"problem_type\":\"n_not_perp_c\"}", comma);
-            comma = ",";
             issues++;
         }
     }

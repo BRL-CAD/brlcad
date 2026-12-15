@@ -2211,7 +2211,6 @@ rt_rpc_functab_validate(struct bu_vls *error_msg, const struct rt_db_internal *i
         f = VDOT(rpc->rpc_B, rpc->rpc_H) / (mag_b * mag_h);
         if (!NEAR_ZERO(f, tol->perp)) {
             bu_vls_printf(error_msg, "%s{\"problem_type\":\"b_not_perp_h\"}", comma);
-            comma = ",";
             issues++;
         }
     }
