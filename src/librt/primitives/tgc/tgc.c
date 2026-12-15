@@ -1041,6 +1041,8 @@ rt_tgc_vshot(struct soltab **stp, register struct xray **rp, struct seg *segp, i
     fastf_t cor_proj = 0;	/* corrected projected dist */
     int i;
     bn_poly_t *C;	/* final equation */
+    fastf_t *cor_projs;
+    fastf_t *t_scales;
     bn_poly_t Xsqr, Ysqr;
     bn_poly_t R, Rsqr;
 
@@ -1051,6 +1053,8 @@ rt_tgc_vshot(struct soltab **stp, register struct xray **rp, struct seg *segp, i
 
     /* Allocate space for polys and roots */
     C = (bn_poly_t *)bu_malloc(n * sizeof(bn_poly_t), "tor bn_poly_t");
+    cor_projs = (fastf_t *)bu_malloc(n * sizeof(fastf_t), "tgc ray projections");
+    t_scales = (fastf_t *)bu_malloc(n * sizeof(fastf_t), "tgc ray scales");
 
     /* Initialize seg_stp to assume hit (zero will then flag miss) */
     for (ix = 0; ix < n; ix++) segp[ix].seg_stp = stp[ix];
@@ -1070,6 +1074,7 @@ rt_tgc_vshot(struct soltab **stp, register struct xray **rp, struct seg *segp, i
 	 * proper length after hit points are found.
 	 */
 	t_scale = 1/MAGNITUDE(dprime);
+	t_scales[ix] = t_scale;
 	VSCALE(dprime, dprime, t_scale);	/* VUNITIZE(dprime); */
 
 	if (NEAR_ZERO(dprime[Z], RT_PCOEF_TOL))
@@ -1089,6 +1094,7 @@ rt_tgc_vshot(struct soltab **stp, register struct xray **rp, struct seg *segp, i
 	 * is 'cor_pprime'.
 	 */
 	cor_proj = VDOT(pprime, dprime);
+	cor_projs[ix] = cor_proj;
 	VSCALE(cor_pprime, dprime, cor_proj);
 	VSUB2(cor_pprime, pprime, cor_pprime);
 
@@ -1260,7 +1266,7 @@ rt_tgc_vshot(struct soltab **stp, register struct xray **rp, struct seg *segp, i
 	 * Reverse above translation by adding distance to all 'k' values.
 	 */
 	for (i = 0; i < npts; ++i)
-	    k[i] -= cor_proj;
+	    k[i] -= cor_projs[ix];
 
 	if (npts != 0 && npts != 2 && npts != 4) {
 	    bu_log("tgc(%s):  %d intersects != {0, 2, 4}\n",
@@ -1311,6 +1317,7 @@ rt_tgc_vshot(struct soltab **stp, register struct xray **rp, struct seg *segp, i
 	intersect = C[ix].dgr;
 	pt[T_OUT] = C[ix].cf[T_OUT];
 	pt[T_IN]  = C[ix].cf[T_IN];
+	t_scale = t_scales[ix];
 	/* segp[ix].seg_out.hit_normal holds pprime */
 	VMOVE(pprime, segp[ix].seg_out.hit_normal);
 	/* segp[ix].seg_in.hit_normal holds dprime */
@@ -1448,6 +1455,8 @@ rt_tgc_vshot(struct soltab **stp, register struct xray **rp, struct seg *segp, i
 	    }
 	}
     } /* end for each ray/cone pair */
+    bu_free((char *)cor_projs, "tgc ray projections");
+    bu_free((char *)t_scales, "tgc ray scales");
     bu_free((char *)C, "tor bn_poly_t");
 }
 

@@ -152,10 +152,11 @@ check_tgc_hits(struct rt_i *rtip, struct resource *resp)
     double in, out;
     const bool hit = scalar_outer_span(stp->st_meth, stp, &ray, &ap, resp,
 	in, out);
-    stp->st_meth->ft_free(stp);
-    bu_free(stp, "vshot soltab");
-    if (!hit || !(in < out))
+    if (!hit || !(in < out)) {
+	stp->st_meth->ft_free(stp);
+	bu_free(stp, "vshot soltab");
 	return 1;
+    }
 
     for (double distance : {in, out}) {
 	point_t point;
@@ -171,9 +172,55 @@ check_tgc_hits(struct rt_i *rtip, struct resource *resp)
 	{
 	    bu_log("TGC body hit at height %g has normalized radius %.17g\n",
 		t, radius);
+	    stp->st_meth->ft_free(stp);
+	    bu_free(stp, "vshot soltab");
 	    return 1;
 	}
     }
+
+    struct xray transverse = {};
+    transverse.magic = RT_RAY_MAGIC;
+    VSET(transverse.r_pt, -cone.c[X], 0.0, cone.h[Z] * 0.5);
+    VSET(transverse.r_dir, 1.0, 0.0, 0.0);
+
+    struct xray lateral = {};
+    lateral.magic = RT_RAY_MAGIC;
+    VSET(lateral.r_pt, 0.0, -cone.d[Y], cone.h[Z] * 0.5);
+    VSET(lateral.r_dir, 0.0, 1.0, 0.0);
+
+    struct xray *rays[2] = {&transverse, &lateral};
+    struct soltab *solids[2] = {stp, stp};
+    struct seg segments[2] = {};
+    double expected_in[2], expected_out[2];
+    for (size_t i = 0; i < 2; i++) {
+	if (!scalar_outer_span(stp->st_meth, stp, rays[i], &ap, resp,
+		expected_in[i], expected_out[i]))
+	{
+	    stp->st_meth->ft_free(stp);
+	    bu_free(stp, "vshot soltab");
+	    return 1;
+	}
+    }
+
+    stp->st_meth->ft_vshot(solids, rays, segments, 2, &ap);
+    for (size_t i = 0; i < 2; i++) {
+	if (!segments[i].seg_stp ||
+	    !NEAR_EQUAL(segments[i].seg_in.hit_dist,
+		expected_in[i], rtip->rti_tol.dist) ||
+	    !NEAR_EQUAL(segments[i].seg_out.hit_dist,
+		expected_out[i], rtip->rti_tol.dist))
+	{
+	    bu_log("TGC ray %zu scalar span [%g, %g], batch span [%g, %g]\n",
+		i, expected_in[i], expected_out[i],
+		segments[i].seg_in.hit_dist, segments[i].seg_out.hit_dist);
+	    stp->st_meth->ft_free(stp);
+	    bu_free(stp, "vshot soltab");
+	    return 1;
+	}
+    }
+
+    stp->st_meth->ft_free(stp);
+    bu_free(stp, "vshot soltab");
     return 0;
 }
 
