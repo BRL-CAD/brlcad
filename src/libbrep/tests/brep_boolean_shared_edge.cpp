@@ -436,6 +436,9 @@ check_nurbs_trim_overlap()
 		return 1;
 	    source.Swap();
 	}
+	if (!boolean_trim_follows_source(part, whole, source, ON_ZERO_TOLERANCE) ||
+	    boolean_trim_follows_source(whole, part, forward, ON_ZERO_TOLERANCE))
+	    return 1;
 	for (bool swap : {false, true}) {
 	    const auto &a = swap ? part : whole;
 	    const auto &b = swap ? whole : part;
@@ -461,6 +464,7 @@ check_nurbs_trim_overlap()
 	    source, ON_ZERO_TOLERANCE, event))
 	return 1;
     if (!part.SetWeight(1, part.Weight(1) * 2.0) ||
+	boolean_trim_follows_source(part, whole, source, ON_ZERO_TOLERANCE) ||
 	boolean_nurbs_trim_overlap(whole, forward, part, source,
 	    ON_ZERO_TOLERANCE, event))
     {

@@ -113,6 +113,7 @@ static thread_local double boolean_ssi_tolerance = INTERSECTION_TOL;
 static thread_local double boolean_arc_tolerance = INTERSECTION_TOL;
 static thread_local double boolean_repair_limit = BOOLEAN_MODEL_REPAIR_LIMIT;
 static thread_local bool boolean_rim_contact = false;
+static thread_local bool boolean_preserve_trim_clearance = false;
 static thread_local BooleanManifoldShadowMetrics boolean_manifold_metrics;
 static thread_local struct brep_boolean_failure_info *boolean_failure_info =
     NULL;
@@ -142,12 +143,14 @@ public:
 	  m_previous_arc_tolerance(boolean_arc_tolerance),
 	  m_previous_repair_limit(boolean_repair_limit),
 	  m_previous_contact(boolean_rim_contact),
+	  m_previous_clearance(boolean_preserve_trim_clearance),
 	  m_previous_failure(boolean_failure_info),
 	  m_previous_face(boolean_failure_face_index),
 	  m_previous_peer_face(boolean_failure_peer_face_index)
     {
 	initialize_boolean_failure_info(failure);
 	boolean_rim_contact = false;
+	boolean_preserve_trim_clearance = false;
 	boolean_repair_limit = repair_limit;
 	boolean_ssi_tolerance = section_tolerance;
 	boolean_arc_tolerance = INTERSECTION_TOL;
@@ -161,6 +164,7 @@ public:
     {
 	boolean_classification_tolerance = m_previous_tolerance;
 	boolean_rim_contact = m_previous_contact;
+	boolean_preserve_trim_clearance = m_previous_clearance;
 	boolean_repair_limit = m_previous_repair_limit;
 	boolean_ssi_tolerance = m_previous_section_tolerance;
 	boolean_arc_tolerance = m_previous_arc_tolerance;
@@ -175,6 +179,7 @@ private:
     double m_previous_arc_tolerance;
     double m_previous_repair_limit;
     bool m_previous_contact;
+    bool m_previous_clearance;
     struct brep_boolean_failure_info *m_previous_failure;
     int m_previous_face;
     int m_previous_peer_face;
@@ -4924,9 +4929,13 @@ repair_open_ssi_endpoints_to_face_boundaries(
 	    repaired_first->PointAtStart();
 	const ON_3dPoint second_point = at_end ? repaired_second->PointAtEnd() :
 	    repaired_second->PointAtStart();
+	// The search radius grows with section length. Across a short
+	// return, the nearest rims can be two distinct boundaries.
+	const double clearance = boolean_preserve_trim_clearance ?
+	    std::min(tolerance, BN_TOL_DIST) : tolerance;
 	if (first_bounded && second_bounded &&
 	    boundary_models[0][endpoint].DistanceTo(
-		boundary_models[1][endpoint]) > tolerance)
+		boundary_models[1][endpoint]) > clearance)
 	{
 	    return false;
 	}
@@ -15323,27 +15332,6 @@ discard_retraced_intersection_paths(BooleanArrangement &arrangement);
 
 
 static bool
-unchanged_straight_trim(const ON_Curve &curve, const BooleanSectionData &data,
-    double roundoff)
-{
-    const ON_Curve *original = data.source->TrimCurveOf();
-    if (!original || original->Degree() != 1 || original->SpanCount() != 1 ||
-	curve.Degree() != 1 || curve.SpanCount() != 1 ||
-	data.span.Min() < 0.0 || data.span.Max() > 1.0)
-	return false;
-
-    // A transformed or adjusted copy need no longer follow its source.
-    for (int end : {0, 1}) {
-	const double t = original->Domain().ParameterAt(data.span[end]);
-	const ON_3dPoint point = curve.PointAt(curve.Domain()[end]);
-	if (!(point.DistanceTo(original->PointAt(t)) <= roundoff))
-	    return false;
-    }
-    return true;
-}
-
-
-static bool
 intersect_original_trims(const ON_Curve &a, const ON_Curve &b,
     const BooleanLoopTolerance &tol, ON_SimpleArray<ON_X_EVENT> &events)
 {
@@ -15358,9 +15346,11 @@ intersect_original_trims(const ON_Curve &a, const ON_Curve &b,
 	// already inserted by get_loop_points. A tolerance-based overlap
 	// between them can erase the return side of a narrow corner.
 	const ON_BrepLoop *loop = first->source->Loop();
-	return loop && loop == second->source->Loop() &&
-	    unchanged_straight_trim(a, *first, roundoff) &&
-	    unchanged_straight_trim(b, *second, roundoff);
+	const ON_Curve *x = first->source->TrimCurveOf();
+	const ON_Curve *y = second->source->TrimCurveOf();
+	return loop && loop == second->source->Loop() && x && y &&
+	    boolean_trim_follows_source(a, *x, first->span, roundoff) &&
+	    boolean_trim_follows_source(b, *y, second->span, roundoff);
     }
 
     // Only parts of the same trim share a parameter space. In particular,
@@ -38769,14 +38759,16 @@ evaluate_boolean(ON_Brep *evaluated_brep, const ON_Brep *brep1,
 	evaluated_brep->Destroy();
 	return BREP_BOOLEAN_INDETERMINATE;
     }
-    const auto merge_failure = merge_boolean_naked_edges(evaluated_brep);
-    if (merge_failure != BREP_BOOLEAN_FAILURE_REASON_NONE) {
-	record_boolean_edge_repair_failure(merge_failure, evaluated_brep);
+    const auto merge_edges = [evaluated_brep]() {
+	const auto reason = merge_boolean_naked_edges(evaluated_brep);
+	if (reason == BREP_BOOLEAN_FAILURE_REASON_NONE)
+	    return compact_boolean_output(evaluated_brep);
+	record_boolean_edge_repair_failure(reason, evaluated_brep);
 	bu_log("Unable to merge matching Boolean output edges.\n");
 	evaluated_brep->Destroy();
-	return BREP_BOOLEAN_INDETERMINATE;
-    }
-    if (!compact_boolean_output(evaluated_brep))
+	return false;
+    };
+    if (!merge_edges())
 	return BREP_BOOLEAN_INDETERMINATE;
     if (!repair_shared_open_ssi_edges(evaluated_brep, shared_curves)) {
 	record_boolean_edge_repair_failure(
@@ -38936,6 +38928,13 @@ evaluate_boolean(ON_Brep *evaluated_brep, const ON_Brep *brep1,
 	    return BREP_BOOLEAN_INDETERMINATE;
 	}
     }
+    // When revisiting a displaced corner, partition repair can give
+    // the last two fragments common vertices. Recheck their overlap
+    // and trim senses here. In a first pass, nearby but distinct
+    // rims also leave two edges and need a finer section instead.
+    if (boolean_preserve_trim_clearance && !evaluated_brep->IsSolid() &&
+	boolean_naked_edge_count(evaluated_brep) == 2 && !merge_edges())
+	return BREP_BOOLEAN_INDETERMINATE;
     if (!evaluated_brep->IsSolid()) {
 	/* Source-face tags and shared SSI triplets are still available here.
 	 * Preserve the first provable edge-ledger distinction before finalization
@@ -39444,38 +39443,55 @@ ON_Boolean(ON_Brep *evaluated_brep, const ON_Brep *brep1,
 	// the tighter threshold for a suppressed rim and accept the
 	// finer section only if it improves the worst gap on the solid.
 	if (status == BREP_BOOLEAN_SUCCESS) {
-	    const double error = boolean_maximum_trim_gap(*evaluated_brep);
+	    double error = boolean_maximum_trim_gap(*evaluated_brep);
 	    const double limit = boolean_rim_contact ? INTERSECTION_TOL : BN_TOL_DIST;
 	    if (error > limit) {
-		// Beyond the edge miss allowance, the clipped endpoints
-		// themselves need the tighter trim precision.
-		const bool displaced = error > BREP_EDGE_MISS_TOLERANCE;
-		const double tolerance = displaced ?
-		    BOOLEAN_REFINED_TRIM_TOL : BOOLEAN_REFINED_SSI_TOL;
-		for (bool refine_arcs : {false, true}) {
+		enum class Trial { SECTION, ARCS, RIMS };
+		auto refine = [&](double tolerance, Trial trial) {
 		    ON_Brep candidate;
 		    brep_boolean_failure_info diagnostic;
 		    BooleanEvaluationScope refinement(&diagnostic, tolerance, tolerance);
-		    if (refine_arcs)
+		    boolean_preserve_trim_clearance = trial == Trial::RIMS;
+		    if (trial == Trial::ARCS)
 			boolean_arc_tolerance = tolerance;
 		    try {
 			const int refined = evaluate_boolean(&candidate, brep1, brep2, operation);
-			// A short arc on one side of a refined cut may
-			// still be classified as a point on the other.
-			// Only revisit arc matching if the cut is open.
-			if (refined == BREP_BOOLEAN_INDETERMINATE && displaced &&
-			    operation == BOOLEAN_UNION &&
-			    (diagnostic.reason == BREP_BOOLEAN_FAILURE_REASON_OPEN_SSI_MISSING_MATE ||
-			     diagnostic.reason == BREP_BOOLEAN_FAILURE_REASON_UNMATCHED_EDGE))
-			    continue;
-			if (refined == BREP_BOOLEAN_SUCCESS && boolean_maximum_trim_gap(candidate) < error)
-			    *evaluated_brep = candidate;
-			else if (refined == BREP_BOOLEAN_INTERNAL_ERROR || refined == BREP_BOOLEAN_BUDGET_EXCEEDED)
+			if (refined == BREP_BOOLEAN_SUCCESS) {
+			    const double gap = boolean_maximum_trim_gap(candidate);
+			    if (gap < error) {
+				*evaluated_brep = candidate;
+				error = gap;
+			    }
+			} else if (refined == BREP_BOOLEAN_INTERNAL_ERROR || refined == BREP_BOOLEAN_BUDGET_EXCEEDED) {
 			    status = refined;
+			} else if (refined == BREP_BOOLEAN_INDETERMINATE) {
+			    return diagnostic.reason;
+			}
 		    } catch (const GeometryGenerationError &) {
-			// Keep the original solid if refinement fails.
+			// Keep the best solid if refinement fails.
 		    }
-		    break;
+		    return BREP_BOOLEAN_FAILURE_REASON_NONE;
+		};
+
+		const bool displaced = error > BREP_EDGE_MISS_TOLERANCE;
+		const double tolerance = displaced ?
+		    BOOLEAN_REFINED_TRIM_TOL : BOOLEAN_REFINED_SSI_TOL;
+		const auto reason = refine(tolerance, Trial::SECTION);
+		// A short arc on one side of a refined cut may
+		// still be classified as a point on the other.
+		if (displaced && operation == BOOLEAN_UNION &&
+		    (reason == BREP_BOOLEAN_FAILURE_REASON_OPEN_SSI_MISSING_MATE ||
+		     reason == BREP_BOOLEAN_FAILURE_REASON_UNMATCHED_EDGE))
+		    refine(tolerance, Trial::ARCS);
+
+		// If resolving the cut left a large gap at a suppressed
+		// rim, revisit the endpoint snaps at the original section
+		// resolution. A short return can then need a finer cut.
+		if (status == BREP_BOOLEAN_SUCCESS && boolean_rim_contact &&
+		    operation == BOOLEAN_UNION && error > BREP_EDGE_MISS_TOLERANCE) {
+		    refine(INTERSECTION_TOL, Trial::RIMS);
+		    if (status == BREP_BOOLEAN_SUCCESS && error > BN_TOL_DIST)
+			refine(BOOLEAN_REFINED_SSI_TOL, Trial::RIMS);
 		}
 	    }
 	}
