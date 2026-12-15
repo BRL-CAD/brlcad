@@ -11945,6 +11945,30 @@ ruled_face_range(const ON_BrepFace &face, const ON_NurbsSurface &surface,
 }
 
 
+template <typename Separated>
+static bool
+ruled_spans_separated(const ON_Interval &span, const Separated &separated)
+{
+    std::vector<ON_Interval> pending{span};
+    // Spend at most the split count along one ordinary two-surface
+    // refinement path. A single unresolved piece requires full SSI.
+    int splits_left = 2 * (MAX_SSI_DEPTH + 1);
+    while (!pending.empty()) {
+	const ON_Interval interval = pending.back();
+	pending.pop_back();
+	if (separated(interval))
+	    continue;
+	const double mid = interval.Mid();
+	if (!splits_left || !interval.Includes(mid, true))
+	    return false;
+	--splits_left;
+	pending.emplace_back(interval.Min(), mid);
+	pending.emplace_back(mid, interval.Max());
+    }
+    return true;
+}
+
+
 // A long, thin strip can lie inside the other wall's bounding box
 // and still miss the entire profile. Bound both patches normal to
 // the strip and across its rulings. Split only the curved profile
@@ -11968,36 +11992,145 @@ ruled_profile_separated(const ON_NurbsSurface &strip, int along,
 	if (!surface_control_hull_projection(&strip, axes[i], low[i], high[i]))
 	    return false;
     }
-    std::vector<ON_Interval> pending{wall.Domain(profile)};
-    // Spend at most the split count along one ordinary two-surface
-    // refinement path. A single unresolved piece requires full SSI.
-    int splits_left = 2 * (MAX_SSI_DEPTH + 1);
-    while (!pending.empty()) {
-	const ON_Interval interval = pending.back();
-	pending.pop_back();
+    return ruled_spans_separated(wall.Domain(profile), [&](const ON_Interval &interval) {
 	ON_NurbsSurface piece(wall);
 	if (!piece.Trim(profile, interval))
 	    return false;
-	bool disjoint = false;
 	for (int i = 0; i < 2; ++i) {
 	    double a, b;
 	    if (!surface_control_hull_projection(&piece, axes[i], a, b))
 		return false;
-	    if (a > high[i] + roundoff || b < low[i] - roundoff) {
-		disjoint = true;
-		break;
+	    if (a > high[i] + roundoff || b < low[i] - roundoff)
+		return true;
+	}
+	return false;
+    });
+}
+
+
+// A pair of close quadratic strips may stay strictly apart across
+// their entire common axial range. In a plane normal to the axis,
+// the control triangle of one rail defines a conic. In barycentric
+// coordinates divided by the corresponding weights the equation is
+// y^2 - 4xz = 0. Bound this same quadratic form on BOTH patches, so
+// neither strip needs to follow the reference conic exactly.
+struct ConicStrip {
+    ON_3dPoint cv[2][3];
+    double weight[3];
+    ON_Interval height;
+
+    bool load(const ON_NurbsSurface &surface, int ruling,
+	const ON_Plane &plane, double roundoff, ON_BoundingBox &bounds)
+    {
+	if (surface.CVCount(1 - ruling) != 3 || surface.Degree(1 - ruling) != 2)
+	    return false;
+	for (int end : {0, 1}) {
+	    for (int i = 0; i < 3; ++i) {
+		const int u = ruling ? i : end;
+		const int v = ruling ? end : i;
+		ON_3dPoint &p = cv[end][i];
+		if (!surface.GetCV(u, v, p) || !p.IsValid() || !bounds.Set(p, true))
+		    return false;
+		const double w = surface.Weight(u, v);
+		if (!(w > 0.0) || !std::isfinite(w) || (end && !EQUAL(w, weight[i])))
+		    return false;
+		weight[i] = w;
+		const double h = plane.DistanceTo(p);
+		if (!i)
+		    height[end] = h;
+		else if (std::fabs(h - height[end]) > roundoff)
+		    return false;
 	    }
 	}
-	if (disjoint)
-	    continue;
-	const double mid = interval.Mid();
-	if (!splits_left || !interval.Includes(mid, true))
-	    return false;
-	--splits_left;
-	pending.emplace_back(interval.Min(), mid);
-	pending.emplace_back(mid, interval.Max());
+	// A common scale cancels from the rational basis. Bound
+	// products away from overflow and underflow.
+	const double scale = std::max({weight[0], weight[1], weight[2]});
+	for (double &w : weight) {
+	    w /= scale;
+	    if (w < ON_EPSILON)
+		return false;
+	}
+	return std::fabs(height.Length()) > roundoff;
     }
-    return true;
+
+    ON_3dPoint point(int i, double h) const
+    {
+	const double t = std::max(0.0, std::min(1.0, height.NormalizedParameterAt(h)));
+	return cv[0][i] + t * (cv[1][i] - cv[0][i]);
+    }
+};
+
+
+static bool
+separated_conic_strips(const ON_NurbsSurface &first, int ra,
+    const ON_NurbsSurface &second, int rb, const ON_Plane &plane,
+    double roundoff)
+{
+    ConicStrip a, b;
+    ON_BoundingBox bounds;
+    if (!a.load(first, ra, plane, roundoff, bounds) ||
+	!b.load(second, rb, plane, roundoff, bounds))
+	return false;
+
+    // With equal weights along each ruling the axial coordinate is
+    // linear to within the maximum rail deviation. Enlarge each slab
+    // to include that deviation and coordinate arithmetic.
+    const double pad = 2.0 * roundoff;
+    const ON_Interval span(std::max(a.height.Min(), b.height.Min()) - pad,
+	std::min(a.height.Max(), b.height.Max()) + pad);
+    if (!span.IsIncreasing())
+	return false;
+    ON_3dPoint rim[3];
+    for (int i = 0; i < 3; ++i)
+	rim[i] = a.point(i, span.Mid());
+    const double length = bounds.Diagonal().Length();
+    if (!(length > pad))
+	return false;
+    // Bound every normalized triangle area by one. The common
+    // weight scale preserves that bound after the division.
+    const double w = std::min({a.weight[0], a.weight[1], a.weight[2]});
+    const auto range = [&](const ConicStrip &strip, const ON_Interval &slab) {
+	ON_3dVector bary[2][3];
+	const double basis[3] = {strip.weight[0], 2.0 * strip.weight[1], strip.weight[2]};
+	for (int end : {0, 1}) {
+	    for (int i = 0; i < 3; ++i) {
+		const ON_3dPoint p = strip.point(i, slab[end] + (end ? pad : -pad));
+		for (int j = 0; j < 3; ++j) {
+		    const ON_3dVector u = (rim[(j + 1) % 3] - p) / length;
+		    const ON_3dVector v = (rim[(j + 2) % 3] - p) / length;
+		    bary[end][i][j] = (ON_CrossProduct(u, v) * plane.zaxis) * (w / a.weight[j]);
+		}
+	    }
+	}
+	// Products of two quadratic Bernstein bases have degree four.
+	// Divide by the corresponding positive denominator coefficient
+	// to enclose the rational form, including the mixed station term.
+	ON_Interval result;
+	for (int s : {0, 1}) {
+	    for (int t = s; t <= 1; ++t) {
+		double num[5] = {}, den[5] = {};
+		for (int i = 0; i < 3; ++i) {
+		    for (int j = 0; j < 3; ++j) {
+			const auto &p = bary[s][i], &q = bary[t][j];
+			const double factor = basis[i] * basis[j];
+			num[i + j] += factor * (p.y * q.y - 2.0 * (p.x * q.z + p.z * q.x));
+			den[i + j] += factor;
+		    }
+		}
+		for (int i = 0; i < 5; ++i)
+		    if (!result.Union(num[i] / den[i]))
+			return ON_Interval::EmptyInterval;
+	    }
+	}
+	return result;
+    };
+
+    const double margin = roundoff / length;
+    return ruled_spans_separated(span, [&](const ON_Interval &slab) {
+	const ON_Interval x = range(a, slab), y = range(b, slab);
+	return x.IsValid() && y.IsValid() &&
+	    (x.Min() > y.Max() + margin || y.Min() > x.Max() + margin);
+    });
 }
 
 
@@ -12021,7 +12154,8 @@ separated_ruled_faces(const ON_BrepFace &a, const ON_BrepFace &b, double toleran
     if (rail && rail->IsPlanar(&plane, roundoff) &&
 	ruled_face_range(a, *first, ra, plane, roundoff, x) &&
 	ruled_face_range(b, *second, rb, plane, roundoff, y) &&
-	(x.Max() <= y.Min() + roundoff || y.Max() <= x.Min() + roundoff))
+	(x.Max() <= y.Min() + roundoff || y.Max() <= x.Min() + roundoff ||
+	    separated_conic_strips(*first, ra, *second, rb, plane, roundoff)))
 	return true;
     return ruled_profile_separated(*first, ra, *second, 1 - rb, roundoff) ||
 	ruled_profile_separated(*second, rb, *first, 1 - ra, roundoff);

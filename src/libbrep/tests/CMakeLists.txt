@@ -682,6 +682,18 @@ foreach(order forward reverse)
   )
 endforeach()
 
+# The axial ranges of these two shells overlap by 0.00046 mm. A
+# spurious intersection along the outer walls forced an approximate
+# union, which lost material even when the total hit counts agreed.
+add_brep_boolean_fixture(brep_boolean_conic_strips)
+foreach(order forward reverse)
+  add_brep_boolean_success_case(
+    brep_boolean_conic_strips_${order} brep_boolean_conic_strips ${order}.r
+    --require-faces 18 --require-trim-closure --require-material-match
+    --ray-tolerance 0.000005
+  )
+endforeach()
+
 # Two cuts in r.fuse8 leave less than one span of each of two long
 # polylines. The faces must retain both pairs of boundary uses.
 add_brep_boolean_success_fixture(
@@ -2588,6 +2600,7 @@ cmakefiles(
   brep_boolean_havoc_taper_cut.asc
   brep_boolean_oblique_wall.asc
   brep_boolean_shallow_taper.asc
+  brep_boolean_conic_strips.asc
   brep_boolean_wedge_corners.asc
   brep_boolean_trim_ends.asc
   brep_boolean_arb_contact.asc
