@@ -1304,11 +1304,11 @@ vdsNode *vdsFindNode(vdsNodeId id, vdsNode *root)
     vdsNode *tmp = root;
     int tmpdepth = 0;
 
-    while (tmpdepth < id.depth) {
+    while (tmp && tmpdepth < id.depth) {
 	register int whichchild = PATH_BRANCH(id.path, tmpdepth);
 
 	tmp = tmp->children;
-	while (whichchild > 0) {
+	while (tmp && whichchild > 0) {
 	    tmp = tmp->sibling;
 	    --whichchild;
 	}

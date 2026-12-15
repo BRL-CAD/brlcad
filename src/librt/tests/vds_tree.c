@@ -177,6 +177,26 @@ main(int argc, char **argv)
 	failures++;
     }
 
+    {
+	vdsNodeId bad_id;
+	bad_id.depth = 3;
+	bad_id.path = 0;
+	if (vdsFindNode(bad_id, NULL) != NULL) {
+	    bu_log("vdsFindNode(NULL) did not return NULL\n");
+	    failures++;
+	}
+	if (vdsFindNode(bad_id, root) != NULL) {
+	    bu_log("vdsFindNode(excess depth) did not return NULL\n");
+	    failures++;
+	}
+	bad_id.depth = 1;
+	bad_id.path = 7;
+	if (vdsFindNode(bad_id, root) != NULL) {
+	    bu_log("vdsFindNode(out-of-range sibling) did not return NULL\n");
+	    failures++;
+	}
+    }
+
     vdsFreeTree(root);
     return failures ? 1 : 0;
 }
