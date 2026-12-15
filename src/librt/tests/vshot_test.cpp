@@ -97,6 +97,58 @@ prep_solid(struct rt_i *rtip, int type, void *geometry,
 
 
 static bool
+same_tgc_hit(struct soltab *stp, struct xray *ray, struct hit *scalar,
+	struct hit *batch, const struct bn_tol *tol)
+{
+    if (batch->hit_surfno != scalar->hit_surfno ||
+	!NEAR_EQUAL(batch->hit_dist, scalar->hit_dist, tol->dist))
+	return false;
+
+    stp->st_meth->ft_norm(scalar, stp, ray);
+    stp->st_meth->ft_norm(batch, stp, ray);
+    return VNEAR_EQUAL(scalar->hit_normal, batch->hit_normal, tol->perp);
+}
+
+
+static bool
+check_tgc_span(struct soltab *stp, struct xray *ray, struct application *ap,
+	struct seg *span, int expected_segments)
+{
+    struct seg head;
+    BU_LIST_INIT(&head.l);
+    const int count = stp->st_meth->ft_shot(stp, ray, ap, &head);
+    struct hit *entry = NULL;
+    struct hit *exit_hit = NULL;
+    struct seg *segment;
+    for (BU_LIST_FOR(segment, seg, &head.l)) {
+	if (!entry || segment->seg_in.hit_dist < entry->hit_dist)
+	    entry = &segment->seg_in;
+	if (!exit_hit || segment->seg_out.hit_dist > exit_hit->hit_dist)
+	    exit_hit = &segment->seg_out;
+    }
+    const struct bn_tol *tol = &ap->a_rt_i->rti_tol;
+    const bool match = count == expected_segments && entry && exit_hit &&
+	span->seg_stp == stp &&
+	same_tgc_hit(stp, ray, entry, &span->seg_in, tol) &&
+	same_tgc_hit(stp, ray, exit_hit, &span->seg_out, tol);
+    if (!match) {
+	bu_log("TGC span: %d segments expected %d, scalar [%g/%d, %g/%d], batch [%g/%d, %g/%d]\n",
+	    count, expected_segments,
+	    entry ? entry->hit_dist : 0.0, entry ? entry->hit_surfno : -1,
+	    exit_hit ? exit_hit->hit_dist : 0.0,
+	    exit_hit ? exit_hit->hit_surfno : -1,
+	    span->seg_in.hit_dist, span->seg_in.hit_surfno,
+	    span->seg_out.hit_dist, span->seg_out.hit_surfno);
+    }
+    while (BU_LIST_WHILE(segment, seg, &head.l)) {
+	BU_LIST_DEQUEUE(&segment->l);
+	RT_FREE_SEG(segment, ap->a_resource);
+    }
+    return match;
+}
+
+
+static bool
 scalar_outer_span(const struct rt_functab *ft, struct soltab *stp,
 	struct xray *ray, struct application *ap, struct resource *resp,
 	double &entry, double &exit)
@@ -206,7 +258,7 @@ check_tgc_hits(struct rt_i *rtip, struct resource *resp)
 
     stp->st_meth->ft_vshot(solids, rays, segments, 2, &ap);
     for (size_t i = 0; i < 2; i++) {
-	if (!segments[i].seg_stp ||
+	if (!check_tgc_span(stp, rays[i], &ap, &segments[i], 1) ||
 	    !NEAR_EQUAL(segments[i].seg_in.hit_dist,
 		expected_in[i], rtip->rti_tol.dist) ||
 	    !NEAR_EQUAL(segments[i].seg_out.hit_dist,
@@ -250,7 +302,9 @@ check_tgc_hits(struct rt_i *rtip, struct resource *resp)
     struct xray *generator_ray = &generator;
     regular_stp->st_meth->ft_vshot(&regular_stp, &generator_ray,
 	&generator_segment, 1, &ap);
-    if (!generator_hit || !generator_segment.seg_stp ||
+    if (!generator_hit ||
+	!check_tgc_span(regular_stp, &generator, &ap,
+	    &generator_segment, 1) ||
 	!NEAR_EQUAL(generator_segment.seg_in.hit_dist,
 	    generator_in, rtip->rti_tol.dist) ||
 	!NEAR_EQUAL(generator_segment.seg_out.hit_dist,
@@ -285,7 +339,8 @@ check_tgc_hits(struct rt_i *rtip, struct resource *resp)
 	regular_stp->st_meth->ft_vshot(&regular_stp, &cap_ray,
 	    &cap_segment, 1, &ap);
 	const double expected_in = cap_offset / cap_ray->r_dir[X];
-	if (!cap_hit || !cap_segment.seg_stp ||
+	if (!cap_hit ||
+	    !check_tgc_span(regular_stp, cap_ray, &ap, &cap_segment, 1) ||
 	    !NEAR_EQUAL(cap_in, expected_in, rtip->rti_tol.dist) ||
 	    !NEAR_EQUAL(cap_segment.seg_in.hit_dist,
 		expected_in, rtip->rti_tol.dist) ||
@@ -330,6 +385,47 @@ check_tgc_hits(struct rt_i *rtip, struct resource *resp)
 	    return 1;
 	}
     }
+
+    struct rt_tgc_internal split = {};
+    split.magic = RT_TGC_INTERNAL_MAGIC;
+    VSET(split.h, 0.0, 0.0, 10.0);
+    VSET(split.a, 10.0, 0.0, 0.0);
+    VSET(split.b, 0.0, 1.0, 0.0);
+    VSET(split.c, 1.0, 0.0, 0.0);
+    VSET(split.d, 0.0, 10.0, 0.0);
+    struct directory split_entry;
+    struct soltab *split_stp = prep_solid(rtip, ID_TGC, &split,
+	&split_entry, "split.s");
+    if (!split_stp) {
+	regular_stp->st_meth->ft_free(regular_stp);
+	bu_free(regular_stp, "vshot soltab");
+	stp->st_meth->ft_free(stp);
+	bu_free(stp, "vshot soltab");
+	return 1;
+    }
+
+    struct xray diagonal = {};
+    diagonal.magic = RT_RAY_MAGIC;
+    VSET(diagonal.r_dir, -9.0, 9.0, split.h[Z]);
+    VSET(diagonal.r_pt, 9.0, 0.0, 0.0);
+    VSUB2(diagonal.r_pt, diagonal.r_pt, diagonal.r_dir);
+    VUNITIZE(diagonal.r_dir);
+    struct seg split_segment = {};
+    struct xray *diagonal_ray = &diagonal;
+    split_stp->st_meth->ft_vshot(&split_stp, &diagonal_ray,
+	&split_segment, 1, &ap);
+    if (!check_tgc_span(split_stp, &diagonal, &ap, &split_segment, 2)) {
+	bu_log("TGC batch did not preserve a two-interval outer span\n");
+	split_stp->st_meth->ft_free(split_stp);
+	bu_free(split_stp, "vshot soltab");
+	regular_stp->st_meth->ft_free(regular_stp);
+	bu_free(regular_stp, "vshot soltab");
+	stp->st_meth->ft_free(stp);
+	bu_free(stp, "vshot soltab");
+	return 1;
+    }
+    split_stp->st_meth->ft_free(split_stp);
+    bu_free(split_stp, "vshot soltab");
     regular_stp->st_meth->ft_free(regular_stp);
     bu_free(regular_stp, "vshot soltab");
 

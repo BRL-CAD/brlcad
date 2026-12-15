@@ -1345,16 +1345,54 @@ rt_tgc_vshot(struct soltab **stp, register struct xray **rp, struct seg *segp, i
 	VMOVE(dprime, segp[ix].seg_in.hit_normal);
 
 	if (intersect == 2) {
+	    int in_surfno = TGC_NORM_BODY;
+	    int out_surfno = TGC_NORM_BODY;
+
 	    /* If two between-plane intersections exist, they are
-	     * the hit points for the ray.
+	     * body hit points.  Valid cap hits may still bound a wider
+	     * outer span when a changing ellipse produces two intervals.
 	     */
+	    if (!ZERO(dprime[Z])) {
+		b = (-pprime[Z])/dprime[Z];
+		t = (1.0 - pprime[Z])/dprime[Z];
+
+		VJOIN1(work, pprime, b, dprime);
+		alf1 = work[X]*work[X] + work[Y]*work[Y];
+		if (alf1 <= 1.0) {
+		    if (b < pt[T_IN]) {
+			pt[T_IN] = b;
+			in_surfno = TGC_NORM_BOT;
+		    }
+		    if (b > pt[T_OUT]) {
+			pt[T_OUT] = b;
+			out_surfno = TGC_NORM_BOT;
+		    }
+		}
+
+		VJOIN1(work, pprime, t, dprime);
+		alf2 = ALPHA(work[X], work[Y],
+		    tgc->tgc_AAdCC, tgc->tgc_BBdDD);
+		if (alf2 <= 1.0) {
+		    if (t < pt[T_IN]) {
+			pt[T_IN] = t;
+			in_surfno = TGC_NORM_TOP;
+		    }
+		    if (t > pt[T_OUT]) {
+			pt[T_OUT] = t;
+			out_surfno = TGC_NORM_TOP;
+		    }
+		}
+	    }
+
 	    segp[ix].seg_in.hit_dist = pt[T_IN] * t_scale;
-	    segp[ix].seg_in.hit_surfno = TGC_NORM_BODY;	/* compute N */
-	    VJOIN1(segp[ix].seg_in.hit_vpriv, pprime, pt[T_IN], dprime);
+	    segp[ix].seg_in.hit_surfno = in_surfno;
+	    if (in_surfno == TGC_NORM_BODY)
+		VJOIN1(segp[ix].seg_in.hit_vpriv, pprime, pt[T_IN], dprime);
 
 	    segp[ix].seg_out.hit_dist = pt[T_OUT] * t_scale;
-	    segp[ix].seg_out.hit_surfno = TGC_NORM_BODY;	/* compute N */
-	    VJOIN1(segp[ix].seg_out.hit_vpriv, pprime, pt[T_OUT], dprime);
+	    segp[ix].seg_out.hit_surfno = out_surfno;
+	    if (out_surfno == TGC_NORM_BODY)
+		VJOIN1(segp[ix].seg_out.hit_vpriv, pprime, pt[T_OUT], dprime);
 	} else if (intersect == 1) {
 	    int nflag;
 	    /*
