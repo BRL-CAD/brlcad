@@ -48,7 +48,7 @@
 #include <gp_Quaternion.hxx>
 #include <gp_Trsf.hxx>
 
-#include "opennurbs.h"
+#include "brep/defines.h"
 
 #include "bn/mat.h"
 #include "bg/trimesh.h"

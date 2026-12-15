@@ -10,7 +10,7 @@
 #include "vmath.h"
 
 // ---- openNURBS ----
-#include "opennurbs.h"
+#include "brep/defines.h"
 
 // ---- OCCT topology ----
 #include <BRep_Builder.hxx>
