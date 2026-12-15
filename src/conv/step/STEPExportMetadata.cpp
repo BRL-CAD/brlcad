@@ -22,7 +22,6 @@
 #include "raytrace.h"
 
 #include <algorithm>
-#include <iomanip>
 #include <map>
 #include <set>
 #include <sstream>
@@ -200,24 +199,20 @@ emit_surface_style(const ExportObjectPlan &object, STEPentity *target,
     if (!colour) return false;
     const std::string colour_name = brlcad::step::encode_string(
 	metadata.style_name.empty() ? object.name + " colour" : metadata.style_name);
-    std::ostringstream red, green, blue;
-    red << std::setprecision(17) << metadata.rgb[0];
-    green << std::setprecision(17) << metadata.rgb[1];
-    blue << std::setprecision(17) << metadata.rgb[2];
+    // Channel endpoints must remain STEP reals. String conversion
+    // can spell them as integers and cause the style to be rejected.
     if (!set_attribute(colour, "name", colour_name, contents->instance_list) ||
-	!set_attribute(colour, "red", red.str(), contents->instance_list) ||
-	!set_attribute(colour, "green", green.str(), contents->instance_list) ||
-	!set_attribute(colour, "blue", blue.str(), contents->instance_list))
+	!brlcad::step::SetReal(colour, "red", metadata.rgb[0]) ||
+	!brlcad::step::SetReal(colour, "green", metadata.rgb[1]) ||
+	!brlcad::step::SetReal(colour, "blue", metadata.rgb[2]))
 	return false;
     append_entity(contents, colour);
 
     STEPentity *transparent = NULL;
     if (metadata.has_transparency) {
 	transparent = create_entity(contents, "SURFACE_STYLE_TRANSPARENT");
-	std::ostringstream value;
-	value << std::setprecision(17) << metadata.transparency;
-	if (!transparent || !set_attribute(transparent, "transparency", value.str(),
-		contents->instance_list)) return false;
+	if (!transparent || !brlcad::step::SetReal(transparent,
+		"transparency", metadata.transparency)) return false;
 	append_entity(contents, transparent);
     }
 

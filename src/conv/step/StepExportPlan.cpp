@@ -262,7 +262,13 @@ static bool
 parse_rgb(const std::map<std::string, std::string> &attributes,
     brlcad::step::ExportMetadataPlan &metadata)
 {
+    // Native combinations written by libwdb can store the RGB bytes
+    // under "rgb". An explicit "color" attribute takes precedence.
     const std::string *value = attribute(attributes, "color");
+    if (!value) value = attribute(attributes, "rgb");
+    const std::string *normalized = attribute(attributes, "step:color_rgb");
+    if (!value && !normalized) return true;
+    metadata.presentation_requested = true;
     double rgb[3] = {0.0, 0.0, 0.0};
     if (value && parse_numbers(*value, rgb, 3)) {
 	for (size_t i = 0; i < 3; ++i) {
@@ -272,8 +278,7 @@ parse_rgb(const std::map<std::string, std::string> &attributes,
 	metadata.has_rgb = true;
 	return true;
     }
-    value = attribute(attributes, "step:color_rgb");
-    if (!value || !parse_numbers(*value, rgb, 3)) return false;
+    if (!normalized || !parse_numbers(*normalized, rgb, 3)) return false;
     for (size_t i = 0; i < 3; ++i) {
 	if (rgb[i] < 0.0 || rgb[i] > 1.0) return false;
 	metadata.rgb[i] = rgb[i];
@@ -655,10 +660,7 @@ resolve_metadata(ExportObjectPlan &object)
 	metadata.property_requested);
     if (metadata.property_requested) metadata.has_step_provenance = true;
 
-    const bool rgb_requested = attribute(object.attributes, "color") ||
-	attribute(object.attributes, "step:color_rgb");
-    metadata.presentation_requested = rgb_requested;
-    if (rgb_requested && !parse_rgb(object.attributes, metadata)) {
+    if (!parse_rgb(object.attributes, metadata)) {
 	metadata.presentation_malformed = true;
 	metadata.presentation_error = "RGB colour is not three values in its legal range";
     }
