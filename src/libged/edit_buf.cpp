@@ -221,12 +221,6 @@ _edit_find_ref(Ged_Internal *internal, ged_edit_session_ref ref)
     return internal->edit_buf.end();
 }
 
-enum edit_database_change {
-    EDIT_DATABASE_MODIFIED = 0,
-    EDIT_DATABASE_ADDED = 1,
-    EDIT_DATABASE_REMOVED = 2
-};
-
 static std::string
 _edit_renamed_path(const Ged_Internal::ged_edit_buf_entry &entry,
 	size_t renamed_index, const char *new_name)
@@ -279,7 +273,7 @@ _edit_database_changed(struct db_i *dbip, struct directory *dp, int mode,
 {
     Ged_Internal *internal = static_cast<Ged_Internal *>(client_data);
     if (!internal || !internal->gedp || internal->edit_dbip != dbip || !dp ||
-	mode == EDIT_DATABASE_ADDED || internal->edit_buf.empty())
+	mode == DB_CB_ADDED || internal->edit_buf.empty())
 	return;
 
     std::vector<edit_invalidation> invalidations;
@@ -301,7 +295,7 @@ _edit_database_changed(struct db_i *dbip, struct directory *dp, int mode,
 	edit_invalidation invalidation;
 	invalidation.key = session.first;
 	const bool terminal = changed_index + 1 == entry.dfp.fp_len;
-	if (mode == EDIT_DATABASE_REMOVED) {
+	if (mode == DB_CB_REMOVED) {
 	    invalidation.reason = terminal ?
 		GED_EDIT_INVALIDATION_SOURCE_REMOVED :
 		GED_EDIT_INVALIDATION_PATH_REMOVED;

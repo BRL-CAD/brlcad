@@ -346,12 +346,12 @@ ged_event_librt_changed(struct db_i *UNUSED(dbip), struct directory *dp,
     event.name = dp->d_namep;
     if (BU_STR_EQUAL(event.name, DB5_GLOBAL_OBJECT_NAME)) {
 	event.kind = GED_EVENT_DATABASE_METADATA_CHANGED;
-    } else if (mode == 0) {
+    } else if (mode == DB_CB_MODIFIED) {
 	event.kind = (dp->d_flags & RT_DIR_COMB) ?
 	    GED_EVENT_COMB_TREE_CHANGED : GED_EVENT_OBJECT_MODIFIED;
-    } else if (mode == 1) {
+    } else if (mode == DB_CB_ADDED) {
 	event.kind = GED_EVENT_OBJECT_ADDED;
-    } else if (mode == 2) {
+    } else if (mode == DB_CB_REMOVED) {
 	event.kind = GED_EVENT_OBJECT_REMOVED;
     } else {
 	return;
