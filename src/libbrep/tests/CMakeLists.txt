@@ -1682,6 +1682,11 @@ add_exact_corpus_test(havoc r.rot340 separated_rims 58 131072 TIMEOUT 180 --ray-
 # The final union touches along two edges without joining the shells.
 add_exact_corpus_test(havoc r.tail1 curved_wall_corners 36 131072 TIMEOUT 180 --ray-tolerance 0.000005 --require-trim-closure)
 
+# Two narrow patches are exact restrictions of their neighbor. The
+# spatial edges cross a rim even though both pairs of UV trims agree.
+add_exact_corpus_test(havoc lt_4_r.mis1 redundant_cuts 99 65536 TIMEOUT 300
+  --ray-tolerance 0.000005 --require-trim-closure)
+
 # The ruled faces meet only at their trimmed ends. Three overlapping
 # clips of the same solid must preserve the common cut on both sides.
 foreach(component r.side1b r.side5b)

@@ -13,6 +13,7 @@ changes made.  See document footer for additional details.
 --- 202X-XX-XX  Release 7.48.0                                     ---
 ----------------------------------------------------------------------
 
+* removed redundant cuts on matching B-Rep patches - Cliff Yapp
 * kept circular B-Rep rims analytic in STEP export - Cliff Yapp
 * fixed STEP cavity detection next to thin walls - Cliff Yapp
 * detected gaps between curved B-Rep solids - Cliff Yapp
