@@ -652,6 +652,14 @@ add_brep_boolean_success_fixture(
   --require-material-match --ray-tolerance 0.000005
 )
 
+# Reduced from r.fuse8. Two corners of the outer loop are less than
+# 0.00009 mm apart. Projecting one onto the opposite side of the wedge
+# after refinement leaves an outgoing edge with no return path.
+add_brep_boolean_success_fixture(
+  brep_boolean_wedge_corners --require-faces 11 --max-trim-gap 0.000005
+  --require-material-match --ray-tolerance 0.000005
+)
+
 # On the rational section in r.tail40, snapping the last 6e-12 of
 # the parameter interval moves the endpoint almost 0.0005 mm.
 add_brep_boolean_fixture(brep_boolean_oblique_wall)
@@ -2407,6 +2415,7 @@ cmakefiles(
   brep_boolean_havoc_taper_cut.asc
   brep_boolean_oblique_wall.asc
   brep_boolean_shallow_taper.asc
+  brep_boolean_wedge_corners.asc
   brep_boolean_havoc_thin_union.asc
   brep_boolean_oblique_prism.asc
   brep_boolean_m35_open_profile.asc
