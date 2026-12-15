@@ -24,21 +24,67 @@
 /* Include after the backend's GL and Fontstash headers so these helpers
  * use the same GL entry points as the backend, including OSMesa's. */
 
-static inline bool
-dm_gl_text_position(struct dm *dmp, fastf_t x, fastf_t y, int use_aspect, GLfloat origin[2])
+#include "bu/app.h"
+
+#define DM_GL_FONT_ATLAS_SIZE 512
+
+/* Create the Fontstash context and load the display font.  The backend's
+ * GL context must be current, since the atlas is a texture in it. */
+static inline int
+dm_gl_font_create(FONScontext **fs, int *font)
 {
+    *fs = glfonsCreate(DM_GL_FONT_ATLAS_SIZE, DM_GL_FONT_ATLAS_SIZE, FONS_ZERO_TOPLEFT);
+    if (!*fs)
+	return BRLCAD_ERROR;
+    *font = fonsAddFont(*fs, "sans",
+	bu_dir(NULL, 0, BU_DIR_DATA, "fonts", "ProFont.ttf", NULL));
+    if (*font != FONS_INVALID)
+	return BRLCAD_OK;
+    glfonsDelete(*fs);
+    *fs = NULL;
+    return BRLCAD_ERROR;
+}
+
+
+/* Without the GL context that owns the atlas texture, free only the CPU
+ * side: deleting the texture would act on whatever context is current. */
+static inline void
+dm_gl_font_destroy(FONScontext **fs, bool have_context)
+{
+    if (!*fs)
+	return;
+    if (!have_context)
+	((GLFONScontext *)(*fs)->params.userPtr)->tex = 0;
+    glfonsDelete(*fs);
+    *fs = NULL;
+}
+
+
+/* Convert the current raster position to a Fontstash origin, whose y axis
+ * points down from the top of the framebuffer. */
+static inline bool
+dm_gl_raster_text_origin(struct dm *dmp, GLfloat origin[2])
+{
+    GLboolean valid;
     GLfloat raster[4];
-    glPushAttrib(GL_CURRENT_BIT);
-    const bool valid = gl_text_raster_pos(dmp, x, y, use_aspect) != 0;
-    if (valid)
-	glGetFloatv(GL_CURRENT_RASTER_POSITION, raster);
-    glPopAttrib();
+    glGetBooleanv(GL_CURRENT_RASTER_POSITION_VALID, &valid);
     if (!valid)
 	return false;
-
+    glGetFloatv(GL_CURRENT_RASTER_POSITION, raster);
     origin[0] = raster[0];
     origin[1] = dm_get_pixel_height(dmp) - raster[1];
     return true;
+}
+
+
+static inline bool
+dm_gl_text_position(struct dm *dmp, fastf_t x, fastf_t y, int use_aspect, GLfloat origin[2])
+{
+    glPushAttrib(GL_CURRENT_BIT);
+    const bool valid = gl_text_raster_pos(dmp, x, y, use_aspect) &&
+	dm_gl_raster_text_origin(dmp, origin);
+    glPopAttrib();
+    return valid;
 }
 
 
@@ -83,6 +129,36 @@ dm_gl_draw_text(struct dm *dmp, FONScontext *fs, int font, int font_size,
     if (font == FONS_INVALID || !dm_gl_text_position(dmp, x, y, use_aspect, origin))
 	return BRLCAD_OK;
     return dm_gl_draw_text_at(dmp, fs, font, font_size, text, origin);
+}
+
+
+/* Draw at the raster position the caller has already set. */
+static inline int
+dm_gl_draw_raster_text(struct dm *dmp, FONScontext *fs, int font, int font_size,
+    const char *text)
+{
+    GLfloat origin[2];
+    if (!fs || font == FONS_INVALID || !dm_gl_raster_text_origin(dmp, origin))
+	return BRLCAD_OK;
+    return dm_gl_draw_text_at(dmp, fs, font, font_size, text, origin);
+}
+
+
+static inline int
+dm_gl_text_size(FONScontext *fs, int font, int font_size, const char *text,
+    double *width, double *height)
+{
+    if (width) *width = 0.0;
+    if (height) *height = 0.0;
+    if (!fs || font == FONS_INVALID || !text)
+	return BRLCAD_ERROR;
+    float bounds[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+    fonsSetFont(fs, font);
+    fonsSetSize(fs, font_size);
+    fonsTextBounds(fs, 0, 0, text, NULL, bounds);
+    if (width) *width = bounds[2] - bounds[0];
+    if (height) *height = bounds[3] - bounds[1];
+    return BRLCAD_OK;
 }
 
 
