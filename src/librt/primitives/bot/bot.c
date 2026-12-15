@@ -1579,7 +1579,12 @@ rt_bot_unoriented_segs(struct hit *hits,
     int removed = 0;
     static const int IN_SEG = 0;
     static const int OUT_SEG = 1;
-    const fastf_t toldist = (ap && ap->a_rt_i)?ap->a_rt_i->rti_tol.dist:BN_TOL_DIST;
+    fastf_t toldist;
+
+    if (UNLIKELY(!ap))
+	return 0;
+
+    toldist = (ap->a_rt_i) ? ap->a_rt_i->rti_tol.dist : BN_TOL_DIST;
 
     if (nhits == 1) {
 	triangle_s *trip = (triangle_s *)hits[0].hit_private;
@@ -1675,7 +1680,12 @@ rt_bot_oriented_segs(hit_da *hits_da, struct soltab *stp, struct application *ap
      * r44239 as a bug in another project was segfaulting. */
     ssize_t snhits = (ssize_t)hits_da->count;
     struct hit *hits = hits_da->items;
-    const fastf_t toldist = (ap && ap->a_rt_i)?ap->a_rt_i->rti_tol.dist:BN_TOL_DIST;
+    fastf_t toldist;
+
+    if (UNLIKELY(!ap))
+	return 0;
+
+    toldist = (ap->a_rt_i) ? ap->a_rt_i->rti_tol.dist : BN_TOL_DIST;
 
     /* Remove duplicate hits */
     {
