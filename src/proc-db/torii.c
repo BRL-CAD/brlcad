@@ -77,7 +77,7 @@ main(int ac, char *av[])
     struct rt_wdb *db_fp;
     struct wmember all_hd;
 
-    const char *fileName = "torii.g";
+    const char *fileName;
 
     /* tunable parameters -- all optional, every one has a default that
      * produces a clean, non-self-intersecting chain-mail weave.

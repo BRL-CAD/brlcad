@@ -770,7 +770,7 @@ main(int ac, char *av[])
     GDALRasterBandH band;
     double mm[2];
     int bmin_ok = 0, bmax_ok = 0;
-    double raw_min, raw_max, raw_range;
+    double raw_min, raw_max;
     unsigned int dim = DEFAULT_DIM;
     unsigned int tex_dim = 0;
     double exag = DEFAULT_EXAG;
@@ -887,8 +887,6 @@ main(int ac, char *av[])
 
     raw_min   = mm[0];
     raw_max   = mm[1];
-    raw_range = raw_max - raw_min;
-    if (raw_range < 1.0) raw_range = 1.0;
 
     bu_log("gaia: elevation %.1f .. %.1f m   (x%.0f)\n",
 	   raw_min, raw_max, exag);
