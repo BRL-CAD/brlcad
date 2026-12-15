@@ -17307,6 +17307,31 @@ restore_split_trims(ON_SimpleArray<ON_Curve *> &loop)
 }
 
 
+// NURBS splitting may reject a parameter close to an end knot. Even
+// a tiny fraction of a long ruling can separate two cuts on the wall.
+// A single nonrational linear span is affine in its original parameter.
+static bool
+split_linear_trim(double t, ON_Curve *&first, ON_Curve *&last)
+{
+    const ON_NurbsCurve *line = ON_NurbsCurve::Cast(last);
+    if (first || !line || line->Dimension() != 2 || line->Degree() != 1 ||
+	line->SpanCount() != 1 || line->IsRational() || !line->Domain().Includes(t, true))
+	return false;
+
+    const ON_2dPoint middle(line->PointAt(t));
+    std::unique_ptr<ON_LineCurve> a(new ON_LineCurve(ON_2dPoint(line->PointAtStart()), middle));
+    std::unique_ptr<ON_LineCurve> b(new ON_LineCurve(middle, ON_2dPoint(line->PointAtEnd())));
+    if (!a->SetDomain(line->Domain().Min(), t) || !b->SetDomain(t, line->Domain().Max()) ||
+	!a->IsValid() || !b->IsValid())
+	return false;
+
+    delete last;
+    first = a.release();
+    last = b.release();
+    return true;
+}
+
+
 // Close an open section along the face's outer loop.
 std::vector<ON_SimpleArray<ON_Curve *> >
 split_face_into_loops(
@@ -17750,7 +17775,8 @@ split_face_into_loops(
 		    const int section = data ? data->index : -1;
 		    const ON_BrepTrim *source = data ? data->source : nullptr;
 		    const ON_Interval span = data ? data->span : ON_Interval();
-		    if (!remainder->Split(ipt.m_seg_t, portion_before_ipt, remainder)) {
+		    if (!remainder->Split(ipt.m_seg_t, portion_before_ipt, remainder) &&
+			!split_linear_trim(ipt.m_seg_t, portion_before_ipt, remainder)) {
 			bu_log("Split failed.\n");
 			bu_log("Domain: [%f, %f]\n", end_t, start_t);
 			bu_log("m_seg_t: %f\n", ipt.m_seg_t);
@@ -27252,6 +27278,11 @@ report_boolean_manifold_shadow(
 }
 
 
+static bool
+boolean_curve_locus_within_plane(const ON_Curve &curve,
+    const ON_Plane &plane, double tolerance);
+
+
 // Nearly parallel caps can cross inside their overlap. Solving the
 // plane equations directly magnifies roundoff by the reciprocal sine
 // of the angle. Instead use the endpoints already found by intersecting
@@ -27259,12 +27290,15 @@ report_boolean_manifold_shadow(
 static bool
 split_crossing_caps(const CoplanarFacePair &pair,
     const ON_SimpleArray<TrimmedFace *> &faces,
-    ON_ClassArray<SharedSSICurve> &sections)
+    ON_ClassArray<SharedSSICurve> &sections, op_type operation)
 {
     const TrimmedFace *caps[2] = {
 	faces[pair.m_face_index[0]], faces[pair.m_face_index[1]]
     };
-    if (!coplanar_faces_have_expected_orientation(*caps[0], *caps[1], false))
+    // A difference reverses the cutter's exposed face, so the two
+    // input normals must agree before the reversal.
+    if (!coplanar_faces_have_expected_orientation(*caps[0], *caps[1],
+	    operation == BOOLEAN_DIFF))
 	return false;
 
     const ON_PlaneSurface *flat[2];
@@ -27300,6 +27334,13 @@ split_crossing_caps(const CoplanarFacePair &pair,
 	below |= distance < -roundoff;
     }
     if (!above || !below)
+	return false;
+
+    // Subtraction leaves opposing faces across the thickness of the
+    // wedge. Keep the coplanar treatment if the entire inner disk
+    // lies inside the refined trim band, including between samples.
+    if (operation == BOOLEAN_DIFF && boolean_curve_locus_within_plane(*rim,
+	    flat[outer]->m_plane, BOOLEAN_REFINED_TRIM_TOL))
 	return false;
 
     const ON_BrepFace *wall = rim->Trim(0)->Face();
@@ -27625,9 +27666,9 @@ get_evaluated_faces(
     }
 
     remove_shared_face_boundary_ssi_curves(shared_curves, original_faces);
-    if (operation == BOOLEAN_UNION) {
+    if (operation == BOOLEAN_UNION || operation == BOOLEAN_DIFF) {
 	for (int i = coplanar_pairs.Count() - 1; i >= 0; --i) {
-	    if (split_crossing_caps(coplanar_pairs[i], original_faces, shared_curves))
+	    if (split_crossing_caps(coplanar_pairs[i], original_faces, shared_curves, operation))
 		coplanar_pairs.Remove(i);
 	}
     }

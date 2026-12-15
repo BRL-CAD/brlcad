@@ -555,6 +555,17 @@ add_brep_boolean_success_case(
   brep_boolean_crossing_caps_gap brep_boolean_crossing_caps gap.r
   --require-faces 6 --require-trim-closure --require-material-match --ray-tolerance 0.000001
 )
+# The tilted bore leaves a half disk at each end. At x = 40 the
+# lower one is 40/45 of the 0.000006 mm tilt at the seam.
+add_brep_boolean_success_case(
+  brep_boolean_crossing_caps_bore brep_boolean_crossing_caps bore.r
+  --require-faces 6 --require-trim-closure --require-material-match --ray-tolerance 0.000005
+  --require-interval 40,0,-1,0,0,1,1,1.000005333333
+)
+add_brep_boolean_success_case(
+  brep_boolean_crossing_caps_through brep_boolean_crossing_caps through.r
+  --require-faces 4 --require-trim-closure --require-material-match --ray-tolerance 0.000005
+)
 
 # Reversing the order of two concentric bores that meet inside
 # the stock must leave the same annulus between their walls.
@@ -1582,6 +1593,12 @@ foreach(component IN ITEMS r.rot148 r.rot448)
 endforeach()
 add_exact_corpus_test(havoc r.rot248 crossing_caps 24 16384 --ray-tolerance 0.000005 --require-trim-closure)
 add_exact_corpus_test(havoc r.rot348 crossing_caps 22 16384 --ray-tolerance 0.000005 --require-trim-closure)
+
+# The seam on the inner wall is cut within a few billionths of
+# its end parameter. Both caps must survive the subsequent cut.
+foreach(component IN ITEMS l_r.lgear1 r_r.lgear1)
+  add_exact_corpus_test(havoc ${component} crossing_caps 8 262144 --ray-tolerance 0.000005 --require-trim-closure)
+endforeach()
 
 # A closed section uses one vertex at both ends. The bore also
 # leaves a narrow annular strip across the torus seam.
