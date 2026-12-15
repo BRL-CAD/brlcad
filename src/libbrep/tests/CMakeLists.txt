@@ -725,6 +725,13 @@ add_brep_boolean_success_case(
   --require-faces 24 --require-trim-closure --require-material-match
   --ray-tolerance 0.000005 TIMEOUT_SECONDS 120
 )
+# A narrow corner of the panel cuts across the ledge. Merging the
+# original coplanar outlines would erase that cut on both sides.
+add_brep_boolean_success_case(
+  brep_boolean_ledge_join brep_boolean_trim_ends ledge_join.r
+  --require-faces 116 --require-trim-closure --require-material-match
+  --ray-tolerance 0.000005 --max-trim-gap 0.00025 TIMEOUT_SECONDS 480
+)
 # Both ends of the clip touch the outer wall along a ruling. Either
 # operand order must preserve the thin shell without displacing it.
 foreach(order tangent tangent_flip)
