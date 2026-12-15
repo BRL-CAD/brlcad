@@ -171,8 +171,7 @@ db_dir_to_inmem(struct directory *dp, struct bu_external *ext, int flags, struct
 	bu_free(dp->d_un.ptr, "db_inmem() ext ptr");
     dp->d_un.ptr = ext->ext_buf;
     if (db_version(dbip) < 5) {
-	/* DB_MINREC granule size */
-	dp->d_len = ext->ext_nbytes / 128;
+	dp->d_len = ext->ext_nbytes / DB_MINREC;
     } else {
 	dp->d_len = ext->ext_nbytes;
     }
