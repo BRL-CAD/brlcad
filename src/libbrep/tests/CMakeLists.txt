@@ -680,6 +680,13 @@ add_brep_boolean_success_case(
   --require-faces 38 --require-trim-closure --require-material-match
   --ray-tolerance 0.000005 TIMEOUT_SECONDS 300
 )
+# Clipping the shell leaves two short connectors. Joining the
+# vertices at either end of one would collapse a real boundary.
+add_brep_boolean_success_case(
+  brep_boolean_shell_connectors brep_boolean_trim_ends section.r
+  --require-faces 20 --require-trim-closure --require-material-match
+  --ray-tolerance 0.000005 TIMEOUT_SECONDS 360
+)
 
 # On the rational section in r.tail40, snapping the last 6e-12 of
 # the parameter interval moves the endpoint almost 0.0005 mm.
