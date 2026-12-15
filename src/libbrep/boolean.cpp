@@ -30704,6 +30704,17 @@ repair_boolean_source_edge_pair(
 	return skipped("curves are not certified coincident and opposite");
     }
 
+    // A short connector can separate two nearly identical uses of a
+    // source edge. Check both ends before an in-place merge changes
+    // either vertex. An incompatible pair can still be left for the
+    // partition and short-edge repairs.
+    for (int end = 0; end < 2; ++end) {
+	const int a = first_edge.m_vi[end];
+	const int b = second_edge.m_vi[second_reverses_first ? 1 - end : end];
+	if (a != b && boolean_vertex_pair_has_other_edge(brep, a, b, -1))
+	    return skipped("merging the endpoints would collapse a connecting edge");
+    }
+
     const int naked_before = boolean_active_naked_edge_count(brep);
     const int edge_count_before = brep->m_E.Count();
     const int trim_count_before = brep->m_T.Count();
@@ -30726,8 +30737,9 @@ repair_boolean_source_edge_pair(
 	if (first_vertex == second_vertex) {
 	    continue;
 	}
-	if (boolean_vertex_pair_has_other_edge(&repaired, first_vertex,
-		second_vertex, -1) ||
+	// The first merge can change incidence at the other end.
+	if ((merged_vertices && boolean_vertex_pair_has_other_edge(&repaired,
+		first_vertex, second_vertex, -1)) ||
 	    !combine_boolean_vertices(repaired, first_vertex, second_vertex,
 		match_tolerance))
 	{

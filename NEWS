@@ -13,6 +13,7 @@ changes made.  See document footer for additional details.
 --- 202X-XX-XX  Release 7.48.0                                     ---
 ----------------------------------------------------------------------
 
+* preserved short connecting edges in B-Rep intersections - Cliff Yapp
 * improved B-Rep conversion of hollow tapered solids - Cliff Yapp
 * respected face orientation when joining B-Rep cuts - Cliff Yapp
 * joined short B-Rep cuts at shared edge ends - Cliff Yapp
