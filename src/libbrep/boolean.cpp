@@ -18923,6 +18923,71 @@ struct SharedSSIOutputEdge {
 
 
 class BooleanSharedTopology {
+    // Two straight edges can overlap along part of their length. If the
+    // faces on one side are clipped, their mates still span the full
+    // edges. Preserve the two ends of the common interval on those
+    // mates before stitching can identify the wrong pair of vertices.
+    struct RimEnd {
+	const ON_BrepTrim *mate;
+	double parameter;
+	ON_3dPoint cut;
+	ON_3dPoint corner;
+    };
+
+    using RimCuts = std::map<const ON_BrepTrim *, std::set<double>>;
+
+    static RimCuts
+    MatchRimEnds(const std::vector<RimEnd> &ends)
+    {
+	RimCuts cuts;
+	if (ends.size() < 2)
+	    return cuts;
+
+	// Index the missing corners. Each cut must reach the other
+	// operand's corner in both directions. A single nearby endpoint
+	// can also occur on an unrelated face or at an ordinary T joint.
+	ON_RTree neighbors;
+	const ON_3dVector pad(INTERSECTION_TOL, INTERSECTION_TOL, INTERSECTION_TOL);
+	for (size_t i = 0; i < ends.size(); ++i) {
+	    const RimEnd &a = ends[i];
+	    ON_SimpleArray<int> candidates;
+	    neighbors.Search(a.cut - pad, a.cut + pad, candidates);
+	    for (int k = 0; k < candidates.Count(); ++k) {
+		const RimEnd &b = ends[candidates[k]];
+		if (a.mate->Brep() == b.mate->Brep() ||
+		    a.cut.DistanceTo(b.corner) > INTERSECTION_TOL ||
+		    b.cut.DistanceTo(a.corner) > INTERSECTION_TOL)
+		    continue;
+		cuts[a.mate].insert(a.parameter);
+		cuts[b.mate].insert(b.parameter);
+	    }
+	    if (!neighbors.Insert(a.corner, a.corner, (int)i))
+		return RimCuts();
+	}
+	return cuts;
+    }
+
+    static void
+    CollectRimEnd(std::vector<RimEnd> &ends, const ON_Surface *surface,
+	const ON_Curve &curve, const ON_BrepEdge &edge, const BooleanSectionData &data)
+    {
+	// Exactly one original corner must survive on the clipped trim.
+	const bool missing_start = data.span.Min() > 0.0;
+	if (missing_start == (data.span.Max() < 1.0))
+	    return;
+	const ON_BrepTrim &rim = *data.source;
+	const ON_BrepTrim *mate = edge.Trim(edge.Trim(0) == &rim ? 1 : 0);
+	if (!mate || !MatchesRim(surface, curve, rim, data.span))
+	    return;
+	const double t = missing_start ? data.span.Min() : data.span.Max();
+	const double u = rim.m_bRev3d ? 1.0 - t : t;
+	const ON_3dPoint cut = edge.PointAt(edge.Domain().ParameterAt(u));
+	const ON_3dPoint corner = missing_start != rim.m_bRev3d ?
+	    edge.PointAtStart() : edge.PointAtEnd();
+	if (cut.DistanceTo(corner) > INTERSECTION_TOL)
+	    ends.push_back({mate, mate->m_bRev3d ? 1.0 - u : u, cut, corner});
+    }
+
 public:
     BooleanSharedTopology(const ON_ClassArray<SharedSSICurve> &shared_curves)
 	: m_shared_curves(shared_curves)
@@ -18950,9 +19015,11 @@ public:
 	    ON_SimpleArray<ON_Curve *> *loop;
 	    int index;
 	    const ON_Surface *surface;
+	    const ON_BrepEdge *edge;
 	};
 	std::vector<Trim> trims;
 	std::map<int, BooleanSectionPartition> partitions;
+	std::vector<RimEnd> ends;
 	for (int source = 0; source < faces.Count(); ++source) {
 	    for (int split = 0; split < faces[source].Count(); ++split) {
 		TrimmedFace *face = faces[source][split];
@@ -18963,12 +19030,21 @@ public:
 		    for (int i = 0; i < loop.Count(); ++i) {
 			const BooleanSectionData *data = loop[i] ?
 			    BooleanSectionData::Get(*loop[i]) : NULL;
+			const ON_BrepTrim *rim = data ? data->source : nullptr;
+			const ON_BrepEdge *edge = rim ? rim->Edge() : nullptr;
+			if (edge && edge->TrimCount() == 2 && edge->Degree() == 1 &&
+			    edge->SpanCount() == 1 && loop[i]->Degree() == 1 &&
+			    loop[i]->SpanCount() == 1) {
+			    trims.push_back({&loop, i, surface, edge});
+			    CollectRimEnd(ends, surface, *loop[i], *edge, *data);
+			    continue;
+			}
 			if (!data || !ValidSection(*data, source, surface, *loop[i]))
 			    continue;
 			const SharedSSICurve &shared = m_shared_curves[data->index];
 			const int side = shared.m_face_index[0] == source ? 0 : 1;
 			partitions[data->index].Add(side, data->span);
-			trims.push_back({&loop, i, surface});
+			trims.push_back({&loop, i, surface, nullptr});
 		    }
 		};
 		collect(face->m_outerloop);
@@ -18981,10 +19057,29 @@ public:
 		INTERSECTION_TOL, BOOLEAN_TRIM_REFINEMENT);
 	}
 
+	const RimCuts rim_cuts = MatchRimEnds(ends);
 	for (auto it = trims.rbegin(); it != trims.rend(); ++it) {
 	    ON_Curve *curve = (*it->loop)[it->index];
 	    const BooleanSectionData &data = *BooleanSectionData::Get(*curve);
-	    const auto cuts = partitions.at(data.index).Parameters(data.span);
+	    std::vector<double> cuts;
+	    if (it->edge) {
+		const auto found = rim_cuts.find(data.source);
+		if (found == rim_cuts.end())
+		    continue;
+		const double length = it->edge->PointAtStart().DistanceTo(it->edge->PointAtEnd());
+		cuts.push_back(data.span.Min());
+		for (double t : found->second) {
+		    if (std::min(t - cuts.back(), data.span.Max() - t) * length > INTERSECTION_TOL)
+			cuts.push_back(t);
+		}
+		if (cuts.size() == 1)
+		    continue;
+		cuts.push_back(data.span.Max());
+		if (data.span.IsDecreasing())
+		    std::reverse(cuts.begin(), cuts.end());
+	    } else {
+		cuts = partitions.at(data.index).Parameters(data.span);
+	    }
 	    if (cuts.size() < 2)
 		continue;
 	    const ON_Interval range(cuts.front(), cuts.back());
@@ -19007,10 +19102,14 @@ public:
 		} catch (InvalidInterval &) {
 		    break;
 		}
-		if (!piece || piece->Domain() != part ||
-		    !MatchesSection(it->surface, *piece, data.index, span))
+		if (!piece || piece->Domain() != part)
 		    break;
-		BooleanSectionData::Set(*piece, data.index, span);
+		const bool matches = it->edge ?
+		    MatchesRim(it->surface, *piece, *data.source, span) :
+		    MatchesSection(it->surface, *piece, data.index, span);
+		if (!matches)
+		    break;
+		BooleanSectionData::Set(*piece, data.index, span, data.source);
 		pieces.push_back(std::move(piece));
 	    }
 	    if (pieces.size() + 1 == cuts.size()) {
@@ -19724,15 +19823,33 @@ private:
 	return false;
     }
 
+    // A straight edge and its two trims need not have the same
+    // parameter speed. Check the lifted interval before using the
+    // normalized parameter as a common coordinate.
+    static bool
+    MatchesRim(const ON_Surface *surface, const ON_Curve &curve,
+	const ON_BrepTrim &rim, ON_Interval span)
+    {
+	if (rim.m_bRev3d)
+	    span.Set(1.0 - span[0], 1.0 - span[1]);
+	return MatchesInterval(surface, curve, rim.Edge(), span);
+    }
+
     bool
     MatchesSection(const ON_Surface *surface, const ON_Curve &trim,
 	int index, ON_Interval span) const
     {
+	return MatchesInterval(surface, trim, m_shared_curves[index].m_curve, span);
+    }
+
+    static bool
+    MatchesInterval(const ON_Surface *surface, const ON_Curve &trim,
+	const ON_Curve *model, ON_Interval span)
+    {
 	const bool reversed = span.IsDecreasing();
 	span.MakeIncreasing();
 	return span.IsIncreasing() && span.Min() >= 0.0 && span.Max() <= 1.0 &&
-	    parameter_curve_lift_maximum_error(surface, &trim,
-		m_shared_curves[index].m_curve, reversed, span) <= INTERSECTION_TOL;
+	    parameter_curve_lift_maximum_error(surface, &trim, model, reversed, span) <= INTERSECTION_TOL;
     }
 
     bool

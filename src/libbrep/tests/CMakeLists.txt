@@ -446,6 +446,17 @@ foreach(part side caps swap)
     --require-trim-closure --require-material-match --ray-tolerance 0.000005
   )
 endforeach()
+# The sloping bar and clipped ellipse meet along part of each bottom
+# edge. Mating the unequal edges directly loses a 0.04727 mm segment.
+# Probe just inside that segment on the elliptical side.
+foreach(part staggered reversed)
+  add_brep_boolean_success_case(
+    brep_boolean_split_caps_${part} brep_boolean_split_caps ${part}.r
+    --require-faces 11 --require-trim-closure --max-trim-gap 0.000001
+    --require-material-match --ray-tolerance 0.000005
+    --require-interval -1,0.04,-1,0,0,1,1,5.331815180029821
+  )
+endforeach()
 
 # The projected profiles share just one supporting plane. Move the
 # smaller cylinder to either side by half the intersection tolerance.
