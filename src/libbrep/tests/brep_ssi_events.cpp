@@ -584,6 +584,81 @@ make_tapered_surface(ON_NurbsSurface &ruled_surface, double seam_fraction, doubl
 }
 
 
+// Adjacent portions of a tapered ellipse meet along one generator.
+// With two half ellipses the far ends meet too, so recognizing the
+// first common end must not stop the search for a second section.
+static int
+check_shared_ruling()
+{
+    ON_NurbsSurface wall;
+    if (!make_tapered_surface(wall, 0.0))
+	return 1;
+    const double seam = 0.5;
+    ON_NurbsSurface first(wall);
+    if (!first.Trim(0, ON_Interval(0.0, seam)))
+	return 1;
+    enum Contact { Tangent, Transverse, BothEnds };
+    for (Contact contact : {Tangent, Transverse, BothEnds}) {
+	const bool two_edges = contact == BothEnds;
+	ON_NurbsSurface second(wall);
+	if (!second.Trim(0, ON_Interval(seam, two_edges ? 1.0 : 0.75)))
+	    return 1;
+	if (contact == Transverse) {
+	    // Change the tangent at one end while keeping the ruling.
+	    ON_3dPoint cv;
+	    if (!second.GetCV(1, 1, cv) || !second.SetCV(1, 1, cv + ON_3dVector::XAxis))
+		return 1;
+	}
+	if (!second.Reverse(1) || !second.Transpose())
+	    return 1;
+	const ON_Surface *surfaces[] = {&first, &second};
+	for (int order = 0; order < 2; ++order) {
+	    const ON_Surface *a = surfaces[order];
+	    const ON_Surface *b = surfaces[1 - order];
+	    ON_ClassArray<ON_SSX_EVENT> events;
+	    const int count = ON_Intersect(a, b, events, SSI_INTERSECTION_TOLERANCE,
+		SSI_OVERLAP_TOLERANCE, SSI_FITTING_TOLERANCE);
+	    if (count != events.Count() || (!two_edges && count != 1)) {
+		bu_log("Unexpected shared ruling count %d in order %d\n", count, order);
+		return 1;
+	    }
+	    bool common = false, far = false;
+	    for (int k = 0; k < count; ++k) {
+		const ON_SSX_EVENT &event = events[k];
+		const auto expected = contact == Transverse ?
+		    ON_SSX_EVENT::ssx_transverse : ON_SSX_EVENT::ssx_tangent;
+		if (!event.m_curve3d || event.m_type != expected ||
+		    !event.m_curve3d->IsLinear())
+		    continue;
+		if (!two_edges && (!valid_ssi_curve("shared ruling", event.m_curve3d) ||
+			!valid_ssi_curve("first ruling", event.m_curveA) ||
+			!valid_ssi_curve("second ruling", event.m_curveB) ||
+			!coherent_ssi_event(event, a, b) ||
+			(contact == Transverse && !oriented_ssi_event(event, a, b,
+			    event.m_curve3d->Domain().Mid()))))
+		    return 1;
+		const auto spans = [&](double t) {
+		    const ON_3dPoint p = wall.PointAt(t, 0.0), q = wall.PointAt(t, 1.0);
+		    const ON_3dPoint start = event.m_curve3d->PointAtStart();
+		    const ON_3dPoint end = event.m_curve3d->PointAtEnd();
+		    return (start.DistanceTo(p) <= ON_ZERO_TOLERANCE &&
+			end.DistanceTo(q) <= ON_ZERO_TOLERANCE) ||
+			(start.DistanceTo(q) <= ON_ZERO_TOLERANCE &&
+			end.DistanceTo(p) <= ON_ZERO_TOLERANCE);
+		};
+		common |= spans(seam);
+		far |= spans(0.0);
+	    }
+	    if (!common || far != two_edges) {
+		bu_log("Missing or extra shared ruling in order %d\n", order);
+		return 1;
+	    }
+	}
+    }
+    return 0;
+}
+
+
 static int
 check_ruled_patch_overlap()
 {
@@ -2832,7 +2907,7 @@ main(int, char *argv[])
     return check_sample_order() + check_sampled_section() + check_short_open_section() +
 	check_affine_planar_events() + check_planar_ruled_events() +
 	check_planar_parallel_ruled_events() +
-	check_ruled_patch_overlap() + check_open_ruled_sections() +
+	check_shared_ruling() + check_ruled_patch_overlap() + check_open_ruled_sections() +
 	check_transverse_ruled_section() +
 	check_mirrored_ruled_sections() +
 	check_planar_oblique_tapered_ruled_events() +
