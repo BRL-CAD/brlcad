@@ -236,9 +236,17 @@ foreach(part straight tilted annular)
 endforeach()
 unset(pocket_ray)
 
+add_brep_boolean_fixture(brep_boolean_isolated_shells)
+# The peg crosses only the second cylinder. Both bounding boxes reach
+# across the 0.00004 mm gap between the oblique cylinder ends.
+foreach(part oblique swapped)
+  add_brep_boolean_success_case(
+    brep_boolean_isolated_shells_${part} brep_boolean_isolated_shells ${part}.r
+    --require-faces 8 --require-trim-closure --require-material-match --ray-tolerance 0.000005
+  )
+endforeach()
 # The blocks have a gap that widens from 0.00002 to 0.00012 mm.
 # A separate sphere must not change the joint in any operand order.
-add_brep_boolean_fixture(brep_boolean_isolated_shells)
 foreach(part gap reverse late)
   add_brep_boolean_success_case(
     brep_boolean_isolated_shells_${part} brep_boolean_isolated_shells ${part}.r
