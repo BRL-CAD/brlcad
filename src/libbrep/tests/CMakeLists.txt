@@ -1747,6 +1747,13 @@ add_exact_corpus_test(havoc r.wind10 split_seam 54 1048576 TIMEOUT 240 AGGREGATE
 add_exact_corpus_test(havoc r.bld8 shared_cutters 13 1048576 TIMEOUT 180 --ray-tolerance 0.000005 --max-trim-gap 0.00005)
 add_exact_corpus_test(havoc r.bld408 shared_cutters 17 1048576 TIMEOUT 180 AGGREGATE_RAY_CHECK --ray-tolerance 0.000005 --max-trim-gap 0.0002)
 
+# A mask diverges from the panel at a shared edge by less than
+# 0.000030 mm. Treating the faces as coincident fills a wedge and
+# produces a closed shell with missing material intervals.
+add_exact_corpus_test(havoc r.bld108 tapered_gap 19 1048576 TIMEOUT 180
+  --ray-tolerance 0.000005 --require-trim-closure
+)
+
 # Applying the same two cuts separately to each term fragments a
 # thin second shell at both joins between the tapered wall and caps.
 add_exact_corpus_test(havoc r.bum1 repeated_cuts 15 65536 TIMEOUT 180 --ray-tolerance 0.000005 --require-trim-closure)

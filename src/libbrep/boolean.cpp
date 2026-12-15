@@ -38349,6 +38349,25 @@ boolean_align_rim_corners(ON_Brep &brep, const ON_Brep &a, const ON_Brep &b)
 }
 
 
+// Require one polygon per supporting plane. Check the edges first
+// so a curved operand need not go through convexity testing.
+static bool
+boolean_convex_pair(const ON_Brep &a, const ON_Brep &b, double roundoff,
+    std::vector<ON_Plane> &first, std::vector<ON_Plane> &second)
+{
+    if (roundoff >= INTERSECTION_TOL || a.m_L.Count() != a.m_F.Count() ||
+	b.m_L.Count() != b.m_F.Count())
+	return false;
+    for (const ON_Brep *operand : {&a, &b}) {
+	for (int i = 0; i < operand->m_E.Count(); ++i)
+	    if (operand->m_E[i].Degree() != 1)
+		return false;
+    }
+    return brep_boolean_convex_planes(a, first, roundoff) &&
+	brep_boolean_convex_planes(b, second, roundoff);
+}
+
+
 // A subtractor seated just inside a supporting plane leaves real
 // material even when the two faces are closer than the SSI tolerance.
 // Verify that the whole cutter facet lies in that slab and that its
@@ -38356,18 +38375,8 @@ boolean_align_rim_corners(ON_Brep &brep, const ON_Brep &a, const ON_Brep &b)
 static bool
 boolean_thin_wall(const ON_Brep &body, const ON_Brep &cutter, double roundoff)
 {
-    if (roundoff >= INTERSECTION_TOL || body.m_L.Count() != body.m_F.Count() ||
-	cutter.m_L.Count() != cutter.m_F.Count())
-	return false;
-    for (const ON_Brep *operand : {&body, &cutter}) {
-	for (int i = 0; i < operand->m_E.Count(); ++i)
-	    if (operand->m_E[i].Degree() != 1)
-		return false;
-    }
-    // Each input must have one polygon per supporting plane.
     std::vector<ON_Plane> outer, inner;
-    if (!brep_boolean_convex_planes(body, outer, roundoff) ||
-	!brep_boolean_convex_planes(cutter, inner, roundoff))
+    if (!boolean_convex_pair(body, cutter, roundoff, outer, inner))
 	return false;
 
     for (int i = 0; i < cutter.m_F.Count(); ++i) {
@@ -39117,6 +39126,49 @@ boolean_thin_overlap(const ON_Brep &first, const ON_Brep &second, double resolut
 }
 
 
+// A narrow wedge can disappear on both sides of a Boolean, leaving
+// a closed solid without the intended material. Look for supporting
+// faces that SSI would treat as coincident only at coarse resolution.
+static bool
+boolean_convex_contact_needs_refinement(const ON_Brep &a, const ON_Brep &b,
+    op_type operation)
+{
+    if (operation != BOOLEAN_UNION && operation != BOOLEAN_INTERSECT)
+	return false;
+
+    ON_BoundingBox bounds(a.BoundingBox());
+    const ON_BoundingBox other(b.BoundingBox());
+    if (bounds.MinimumDistanceTo(other) > INTERSECTION_TOL)
+	return false;
+    bounds.Union(other);
+    const double roundoff = boolean_loop_closure_tolerance(
+	boolean_coordinate_roundoff_tolerance(bounds));
+    std::vector<ON_Plane> first, second;
+    if (!boolean_convex_pair(a, b, roundoff, first, second))
+	return false;
+
+    // A union can fill a gap between opposing walls. An intersection
+    // can discard one of two cuts with nearly equal outward normals.
+    for (int i = 0; i < a.m_F.Count(); ++i) {
+	const ON_BrepFace &left = a.m_F[i];
+	const ON_BoundingBox box = left.BoundingBox();
+	for (int j = 0; j < b.m_F.Count(); ++j) {
+	    const ON_BrepFace &right = b.m_F[j];
+	    const bool opposed = first[i].Normal() * second[j].Normal() < 0.0;
+	    if (opposed != (operation == BOOLEAN_UNION) ||
+		box.MinimumDistanceTo(right.BoundingBox()) > INTERSECTION_TOL)
+		continue;
+	    const ON_Surface *s = left.SurfaceOf();
+	    const ON_Surface *t = right.SurfaceOf();
+	    if (planar_surfaces_are_coplanar(s, t, INTERSECTION_TOL) &&
+		!planar_surfaces_are_coplanar(s, t, BOOLEAN_PROJECTED_SSI_TOL))
+		return true;
+	}
+    }
+    return false;
+}
+
+
 // A section represented on only one operand can reflect a local error in
 // the trim arrangement even when the supporting surfaces overlap widely.
 static bool
@@ -39369,9 +39421,18 @@ ON_Boolean(ON_Brep *evaluated_brep, const ON_Brep *brep1,
 	bool refine_section = false;
 	BooleanUnionEvidence evidence;
 	try {
-	    status = evaluate_boolean(evaluated_brep, brep1, brep2, operation,
-		BREP_EDGE_MISS_TOLERANCE, prefer_planar,
-		operation == BOOLEAN_UNION ? &evidence : nullptr);
+	    // A planar subtree inside a curved expression normally keeps
+	    // its original parameterization. Resolve distinct supporting
+	    // planes before accepting a seemingly coincident boundary.
+	    const bool refine = !prefer_planar &&
+		boolean_convex_contact_needs_refinement(*brep1, *brep2, operation);
+	    if (refine && operation == BOOLEAN_UNION) {
+		status = evaluate_scaled_boolean(evaluated_brep, *brep1, *brep2, operation);
+	    } else {
+		status = evaluate_boolean(evaluated_brep, brep1, brep2, operation,
+		    BREP_EDGE_MISS_TOLERANCE, prefer_planar || refine,
+		    operation == BOOLEAN_UNION ? &evidence : nullptr);
+	    }
 	    refine_section = status == BREP_BOOLEAN_INDETERMINATE &&
 		failure->stage == BREP_BOOLEAN_FAILURE_STAGE_OUTPUT_ASSEMBLY &&
 		failure->reason == BREP_BOOLEAN_FAILURE_REASON_ARRANGEMENT_OPEN_LOOP;
