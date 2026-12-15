@@ -216,7 +216,7 @@ check_uv_fit(struct bview *view)
     auto *local = local_object(view, "left.r/seam.s");
     auto *lod = local ? (struct bv_mesh_lod *)local->draw_data : NULL;
     const point2d_t *uvs = bv_mesh_lod_snapped_uvs(lod);
-    if (!uvs)
+    if (!lod || !uvs)
 	return false;
 
     // For both coplanar panels, V is a linear function of Y. Equal
