@@ -3333,6 +3333,27 @@ extrusion_cut_plane(rt_half_internal &plane, const union tree *tree,
 }
 
 
+// Cutting the wider extrusion first can leave just a thin step for
+// the narrower cutter. Compare the cap centers in the same direction
+// even when the extrusions were defined from opposite ends.
+static bool
+shallow_cap_step(const rt_tgc_internal &wide, const rt_tgc_internal &narrow,
+    const ON_3dVector &normal, double distance)
+{
+    const auto axis = [&normal](const rt_tgc_internal &shape) {
+	const ON_3dPoint start(shape.v);
+	const ON_3dVector h(shape.h);
+	return h * normal > 0.0 ? ON_Line(start, start + h) : ON_Line(start + h, start);
+    };
+    const ON_Line outer = axis(wide);
+    const ON_Line inner = axis(narrow);
+    const ON_3dVector low = inner.from - outer.from;
+    const ON_3dVector high = inner.to - outer.to;
+    return low.Length() <= distance && high.Length() <= distance &&
+	(low * normal < 0.0 || high * normal > 0.0);
+}
+
+
 // Consecutive differences remove the union of their cutters. With
 // identical end planes and translations, strict containment of the
 // profiles proves containment at every station. Validate both leaves
@@ -3347,21 +3368,22 @@ paired_tgc_cuts(const union tree *first, const union tree *second,
 	return false;
     const union tree *previous = first->tr_b.tb_right;
     struct rt_tgc_internal a, b;
-    if (!read_tgc(a, previous, dbip, tol) || !read_tgc(b, second, dbip, tol) ||
-	!VEQUAL(a.v, b.v) || !VEQUAL(a.h, b.h))
+    if (!read_tgc(a, previous, dbip, tol) || !read_tgc(b, second, dbip, tol))
 	return false;
+    const bool same_span = VEQUAL(a.v, b.v) && VEQUAL(a.h, b.h);
+    bool narrow_first = false;
     ExtrusionRadii left, right;
     if (tol && tol->dist > 0.0 && left.read(a) && right.read(b) &&
 	ZERO(ON_CrossProduct(left.normal, right.normal).Length())) {
-	const union tree *outer = nullptr;
-	if (left.maximum + tol->dist < right.minimum)
-	    outer = second;
-	else if (right.maximum + tol->dist < left.minimum)
-	    outer = previous;
-	if (outer) {
+	const bool wider_first = right.maximum + tol->dist < left.minimum;
+	if (same_span && (wider_first || left.maximum + tol->dist < right.minimum)) {
+	    const union tree *outer = wider_first ? previous : second;
 	    borrow_binary_operands(difference, OP_SUBTRACT, first->tr_b.tb_left, outer);
 	    return true;
 	}
+	// Nearby caps only suggest an order. The smaller extrusion can
+	// still remove material beyond the end of the larger one.
+	narrow_first = wider_first && shallow_cap_step(a, b, left.normal, tol->dist);
     }
 
     // Tangent generators can also make a second cut retrace the
@@ -3370,7 +3392,7 @@ paired_tgc_cuts(const union tree *first, const union tree *second,
 	MAGSQ(a.a) < MAGSQ(b.a) && MAGSQ(a.c) < MAGSQ(b.c);
     const bool wider_b = VEQUAL(a.a, b.a) && VEQUAL(a.c, b.c) &&
 	MAGSQ(a.b) < MAGSQ(b.b) && MAGSQ(a.d) < MAGSQ(b.d);
-    if (!wider_a && !wider_b)
+    if (!narrow_first && !(same_span && (wider_a || wider_b)))
 	return false;
     borrow_binary_operands(inner, OP_SUBTRACT, first->tr_b.tb_left, second);
     borrow_binary_operands(difference, OP_SUBTRACT, &inner, previous);
