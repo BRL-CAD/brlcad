@@ -80,6 +80,41 @@ require_entity_count("${pair_text}" "MANIFOLD_SOLID_BREP" 2 "disjoint solids")
 require_entity_count("${pair_text}" "BREP_WITH_VOIDS" 0 "disjoint solids")
 require_entity_count("${pair_text}" "STYLED_ITEM" 2 "disjoint presentation")
 
+# A hollow box encloses a second hollow box within its cavity. A
+# third solid is separate. Each void must belong to its immediate
+# enclosing solid even if traversal visits an inner shell first.
+set(mixed_step "${OUTPUT_DIR}/g_step_brep_mixed.stp")
+file(REMOVE "${mixed_step}")
+execute_process(
+  COMMAND "${MGED}" -c "${input}"
+    "in lone.s rpp -8 -3 -1 1 -1 1; in outer.s rpp 0 20 0 20 0 20; in inner.s rpp 2 18 2 18 2 18; in island.s rpp 5 12 5 12 5 12; in pocket.s rpp 7 10 7 10 7 10; comb hollow.c u outer.s - inner.s; comb island.c u island.s - pocket.s; comb mixed.c u lone.s u hollow.c u island.c; brep mixed.c brep mixed.b; attr set mixed.b color 255/0/0"
+  RESULT_VARIABLE mixed_result
+  OUTPUT_VARIABLE mixed_output
+  ERROR_VARIABLE mixed_error
+)
+if(NOT mixed_result EQUAL 0)
+  message(FATAL_ERROR "could not create nested solids\n${mixed_output}${mixed_error}")
+endif()
+execute_process(
+  COMMAND "${G_STEP}" --schema ap214 --strict -o "${mixed_step}" "${input}" mixed.b
+  RESULT_VARIABLE mixed_result
+  OUTPUT_VARIABLE mixed_output
+  ERROR_VARIABLE mixed_error
+)
+if(NOT mixed_result EQUAL 0 OR NOT EXISTS "${mixed_step}")
+  message(FATAL_ERROR "nested solid export failed\n${mixed_output}${mixed_error}")
+endif()
+file(READ "${mixed_step}" mixed_text)
+require_entity_count("${mixed_text}" "MANIFOLD_SOLID_BREP" 1 "separate solid")
+require_entity_count("${mixed_text}" "BREP_WITH_VOIDS" 2 "nested solids")
+require_entity_count("${mixed_text}" "ORIENTED_CLOSED_SHELL" 2 "nested cavities")
+require_entity_count("${mixed_text}" "STYLED_ITEM" 3 "nested presentation")
+string(REGEX MATCHALL "BREP_WITH_VOIDS\\('',#[0-9]+,\\(#[0-9]+\\)\\)" hollow_solids "${mixed_text}")
+list(LENGTH hollow_solids hollow_count)
+if(NOT hollow_count EQUAL 2)
+  message(FATAL_ERROR "each hollow solid should reference exactly one cavity")
+endif()
+
 # A region may supply a color for every solid in its child BRep. Both
 # endpoints of the RGB range must survive strict export as STEP reals.
 # Only the region without explicit RGB should use the region ID table.

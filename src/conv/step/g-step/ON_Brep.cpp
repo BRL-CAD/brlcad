@@ -72,6 +72,7 @@
 #include <memory>
 #include <queue>
 #include <set>
+#include <utility>
 
 namespace {
 
@@ -104,7 +105,11 @@ needs_bounded_plane(const ON_BrepLoop &loop)
 
 struct BrepShellPlan {
     bool solid = false;
-    int outer_component = -1; // Only set for a solid with voids.
+    struct Volume {
+	size_t outer;
+	std::vector<size_t> voids;
+    };
+    std::vector<Volume> volumes;
     std::vector<std::vector<int> > components;
     std::vector<bool> component_closed;
 };
@@ -186,54 +191,78 @@ build_shell_plan(const ON_Brep &brep, BrepShellPlan &plan,
 	plan.component_closed.push_back(copy->IsSolid());
 	component_breps.push_back(std::unique_ptr<ON_Brep>(copy));
     }
-    if (!plan.solid || plan.components.size() == 1) return true;
+    if (!plan.solid) return true;
 
-    // A BREP_WITH_VOIDS needs a unique outer shell enclosing all the others.
-    std::vector<int> outer_candidates;
-    for (size_t candidate = 0; candidate < component_breps.size(); ++candidate) {
-	bool contains_all = plan.component_closed[candidate];
-	const ON_BoundingBox candidate_bounds = component_breps[candidate]->BoundingBox();
-	for (size_t other = 0; other < component_breps.size() && contains_all; ++other) {
-	    if (other == candidate) continue;
-	    if (!plan.component_closed[other] ||
-		    component_breps[other]->m_V.Count() == 0) {
-		contains_all = false;
-		break;
-	    }
-	    if (!candidate_bounds.Includes(component_breps[other]->BoundingBox(), true) ||
-		    !ON_BrepPointInside(component_breps[other]->m_V[0].Point(),
-			component_breps[candidate].get()))
-		contains_all = false;
-	}
-	if (contains_all) outer_candidates.push_back(static_cast<int>(candidate));
-    }
-    if (outer_candidates.size() == 1) {
-	plan.outer_component = outer_candidates.front();
-	return true;
-    }
-
-    // Independent material volumes belong in separate representation
-    // items.  Trimmed surfaces can have overlapping bounding boxes even
-    // when the solids are disjoint.  Require an empty common volume for
-    // every such pair, including pairs that might be nested.
-    for (size_t i = 0; i < component_breps.size(); ++i) {
+    // Nesting is local to a material volume. A cavity can contain an
+    // island, and a different volume can have its own set of cavities.
+    const size_t count = component_breps.size();
+    std::vector<ON_BoundingBox> bounds;
+    for (size_t i = 0; i < count; ++i) {
 	if (!plan.component_closed[i]) {
 	    diagnostic = "a solid BRep contains an open component";
 	    return false;
 	}
-	const ON_Brep *first = component_breps[i].get();
-	const ON_BoundingBox bounds = first->BoundingBox();
+	bounds.push_back(component_breps[i]->BoundingBox());
+    }
+
+    std::vector<std::vector<size_t> > containers(count);
+    for (size_t i = 0; i < count; ++i) {
+	const ON_Brep *inner = component_breps[i].get();
+	for (size_t j = 0; j < count; ++j) {
+	    if (i == j || !bounds[j].Includes(bounds[i], true) ||
+		    !inner->m_V.Count() ||
+		    !ON_BrepPointInside(inner->m_V[0].Point(), component_breps[j].get()))
+		continue;
+	    // A single interior vertex does not rule out a crossing shell.
+	    ON_Brep remainder;
+	    if (ON_Boolean(&remainder, inner, component_breps[j].get(),
+		    BOOLEAN_DIFF) != BREP_BOOLEAN_EMPTY) {
+		diagnostic = "could not verify containment of a nested BRep shell";
+		return false;
+	    }
+	    containers[i].push_back(j);
+	}
+    }
+
+    // Direct children of the same shell must have disjoint interiors.
+    // Overlapping support boxes alone cannot decide this for trimmed faces.
+    std::vector<size_t> parent(count, count);
+    for (size_t i = 0; i < count; ++i) {
+	const size_t depth = containers[i].size();
+	for (size_t j : containers[i]) {
+	    if (containers[j].size() + 1 != depth) continue;
+	    // Both lists are in component order. Removing the immediate
+	    // parent must leave exactly that parent's own ancestors.
+	    if (std::includes(containers[i].begin(), containers[i].end(),
+		    containers[j].begin(), containers[j].end())) {
+		parent[i] = j;
+		break;
+	    }
+	}
+	if (depth && parent[i] == count) {
+	    diagnostic = "BRep shell containment is inconsistent";
+	    return false;
+	}
 	for (size_t j = 0; j < i; ++j) {
-	    const ON_Brep *second = component_breps[j].get();
-	    if (bounds.IsDisjoint(second->BoundingBox()))
+	    if (parent[i] != parent[j] || bounds[i].IsDisjoint(bounds[j]))
 		continue;
 	    ON_Brep common;
-	    if (ON_Boolean(&common, second, first, BOOLEAN_INTERSECT) !=
-		    BREP_BOOLEAN_EMPTY) {
-		diagnostic = "closed BRep shells are neither proven separate solids nor one solid with voids";
+	    if (ON_Boolean(&common, component_breps[j].get(), component_breps[i].get(),
+		    BOOLEAN_INTERSECT) != BREP_BOOLEAN_EMPTY) {
+		diagnostic = "could not verify separation of sibling BRep shells";
 		return false;
 	    }
 	}
+    }
+
+    for (size_t i = 0; i < count; ++i) {
+	if (containers[i].size() % 2) continue;
+	BrepShellPlan::Volume volume = {i, {}};
+	for (size_t j = 0; j < count; ++j) {
+	    if (parent[j] == i)
+		volume.voids.push_back(j);
+	}
+	plan.volumes.push_back(std::move(volume));
     }
     return true;
 }
@@ -638,13 +667,10 @@ ON_BRep_to_STEP(struct directory *dp, ON_Brep *brep, AP203_Contents *sc,
      * the false-oriented wrapper then reconstructs the source face direction
      * exactly rather than reversing the cavity twice. */
     std::vector<bool> reverse_void_base_face(brep->m_F.Count(), false);
-    if (shell_plan.outer_component >= 0) {
-	for (size_t component = 0; component < shell_plan.components.size(); ++component) {
-	    if (static_cast<int>(component) == shell_plan.outer_component) continue;
-	    for (std::vector<int>::const_iterator face =
-		    shell_plan.components[component].begin();
-		    face != shell_plan.components[component].end(); ++face)
-		reverse_void_base_face[*face] = true;
+    for (const auto &volume : shell_plan.volumes) {
+	for (size_t component : volume.voids) {
+	    for (int face : shell_plan.components[component])
+		reverse_void_base_face[face] = true;
 	}
     }
 
@@ -715,35 +741,30 @@ ON_BRep_to_STEP(struct directory *dp, ON_Brep *brep, AP203_Contents *sc,
 
     const char *representation_type = NULL;
     if (shell_plan.solid) {
-	const bool has_voids = shell_plan.outer_component >= 0;
-	for (size_t i = 0; i < info->shells.size(); ++i) {
-	    if (has_voids && static_cast<int>(i) != shell_plan.outer_component)
-		continue;
+	for (const auto &volume : shell_plan.volumes) {
 	    STEPentity *solid = info->registry->ObjCreate(
-		has_voids ? "BREP_WITH_VOIDS" : "MANIFOLD_SOLID_BREP");
-	    if (!solid || !brlcad::step::SetEntity(solid, "outer", info->shells[i])) {
+		volume.voids.empty() ? "MANIFOLD_SOLID_BREP" : "BREP_WITH_VOIDS");
+	    if (!solid || !brlcad::step::SetEntity(solid, "outer", info->shells[volume.outer])) {
 		if (diagnostic) *diagnostic = "could not construct a STEP manifold BRep";
 		delete info;
 		return false;
 	    }
 	    brlcad::step::SetString(solid, "name", "");
 	    info->items.push_back(solid);
-	}
-	for (size_t component = 0; has_voids && component < info->shells.size(); ++component) {
-	    if (static_cast<int>(component) == shell_plan.outer_component) continue;
-	    STEPentity *oriented = info->registry->ObjCreate("ORIENTED_CLOSED_SHELL");
-	    if (!oriented ||
-		    !brlcad::step::SetEntity(oriented, "closed_shell_element",
-			info->shells[component]) ||
-		    !brlcad::step::AddEntity(info->items.front(), "voids",
-			oriented)) {
-		if (diagnostic) *diagnostic = "could not construct a STEP oriented void shell";
-		delete info;
-		return false;
+	    for (size_t component : volume.voids) {
+		STEPentity *oriented = info->registry->ObjCreate("ORIENTED_CLOSED_SHELL");
+		if (!oriented ||
+			!brlcad::step::SetEntity(oriented, "closed_shell_element",
+			    info->shells[component]) ||
+			!brlcad::step::AddEntity(solid, "voids", oriented)) {
+		    if (diagnostic) *diagnostic = "could not construct a STEP oriented void shell";
+		    delete info;
+		    return false;
+		}
+		brlcad::step::SetString(oriented, "name", "");
+		brlcad::step::SetBoolean(oriented, "orientation", BFalse);
+		info->oriented_shells.push_back(oriented);
 	    }
-	    brlcad::step::SetString(oriented, "name", "");
-	    brlcad::step::SetBoolean(oriented, "orientation", BFalse);
-	    info->oriented_shells.push_back(oriented);
 	}
 	representation_type = "ADVANCED_BREP_SHAPE_REPRESENTATION";
     } else {
