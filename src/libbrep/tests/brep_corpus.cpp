@@ -157,6 +157,7 @@ struct Options {
     bool require_material_match = false;
     RequiredInterval interval;
     size_t required_faces = 0;
+    size_t max_edge_spans = 0;
     std::string required_failure_stage;
     std::string required_failure_reason;
     enum rt_brep_conversion_fidelity required_fidelity =
@@ -270,6 +271,7 @@ usage(const char *program)
 	"  --max-trim-gap mm          bound the trim and edge endpoint distance\n"
 	"  --require-fidelity value   require exact or approximate conversion\n"
 	"  --require-faces count      require this many output faces\n"
+	"  --max-edge-spans count     bound the span count of each output edge\n"
 	"  --require-failure-stage s require the detailed Boolean failure stage\n"
 	"  --require-failure-reason r require the detailed Boolean failure reason\n"
 	"  --manifold-shadow          collect Manifold shadow-oracle metrics\n"
@@ -385,6 +387,9 @@ parse_options(int argc, char **argv, Options &options)
 		options.max_trim_gap = BN_TOL_DIST;
 	} else if (argument == "--require-faces") {
 	    if (i + 1 >= argc || !parse_size(argv[++i], options.required_faces))
+		return false;
+	} else if (argument == "--max-edge-spans") {
+	    if (i + 1 >= argc || !parse_size(argv[++i], options.max_edge_spans))
 		return false;
 	} else if (argument == "--require-fidelity") {
 	    std::string fidelity;
@@ -1284,12 +1289,25 @@ evaluate_component(const Options &options)
     // can then measure both errors on the same conversion.
     if (result.solid)
 	result.trim_endpoint_gap = boolean_maximum_trim_gap(*converted);
-    if (!result.solid || (options.max_trim_gap > 0.0 &&
+    size_t max_spans = 0;
+    if (result.solid && options.max_edge_spans) {
+	for (int i = 0; i < converted->m_E.Count(); ++i)
+	    max_spans = std::max(max_spans,
+		static_cast<size_t>(converted->m_E[i].SpanCount()));
+    }
+    const bool excessive_spans = max_spans > options.max_edge_spans;
+    if (!result.solid || excessive_spans || (options.max_trim_gap > 0.0 &&
 	    !(result.trim_endpoint_gap <= options.max_trim_gap))) {
-	result.outcome = result.solid ? "trim_gap" : "invalid_brep";
-	if (result.solid)
+	if (excessive_spans) {
+	    result.outcome = "edge_span_limit";
+	    result.detail = "Maximum edge span count = " + std::to_string(max_spans);
+	} else if (result.solid) {
+	    result.outcome = "trim_gap";
 	    result.detail = "Maximum trim endpoint gap in mm = " +
 		metric(result.trim_endpoint_gap);
+	} else {
+	    result.outcome = "invalid_brep";
+	}
 	result.semantic_status = "not_run";
 	delete_conversion(converted, owner);
 	result.total_ms = static_cast<double>(bu_gettime() - total_start) / 1000.0;
@@ -1526,6 +1544,7 @@ run_child(const Options &options)
 	(options.require_material_match && (!result.comparison.source_hit_rays ||
 	    result.comparison.material_partition_mismatch_rays)) ||
 	(options.required_faces && static_cast<size_t>(result.faces) != options.required_faces) ||
+	(options.max_edge_spans && (!result.solid || result.outcome == "edge_span_limit")) ||
 	(options.required_fidelity != RT_BREP_CONVERSION_FIDELITY_UNKNOWN &&
 	 result.conversion_info.fidelity != options.required_fidelity) ||
 	(!options.required_failure_stage.empty() &&
@@ -1678,6 +1697,7 @@ run_parent(const Options &options)
 	    const std::string rays = std::to_string(options.rays);
 	    const std::string max_rays = std::to_string(options.max_rays);
 	    const std::string required_faces = std::to_string(options.required_faces);
+	    const std::string max_edge_spans = std::to_string(options.max_edge_spans);
 	    const std::string ray_tolerance = metric(options.ray_tolerance);
 	    std::vector<const char *> child_arguments = {
 		options.executable.c_str(), "--child", "--database",
@@ -1705,6 +1725,10 @@ run_parent(const Options &options)
 	    if (options.required_faces) {
 		child_arguments.push_back("--require-faces");
 		child_arguments.push_back(required_faces.c_str());
+	    }
+	    if (options.max_edge_spans) {
+		child_arguments.push_back("--max-edge-spans");
+		child_arguments.push_back(max_edge_spans.c_str());
 	    }
 	    if (options.manifold_shadow)
 		child_arguments.push_back("--manifold-shadow");

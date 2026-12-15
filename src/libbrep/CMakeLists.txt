@@ -107,6 +107,7 @@ cmakefiles(
   debug_plot.h
   nurbs_overlap.h
   pullback_seam_endpoint.h
+  ssi_fit.h
   ssi_point_pair.h
   quality.cpp
   shape_recognition/shape_recognition.h

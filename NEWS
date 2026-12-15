@@ -13,6 +13,7 @@ changes made.  See document footer for additional details.
 --- 202X-XX-XX  Release 7.48.0                                     ---
 ----------------------------------------------------------------------
 
+* simplified dense B-Rep cuts with cubic splines - Cliff Yapp
 * used region ID colors in STEP exports - Cliff Yapp
 * fixed STEP export of colors with zero or full intensity - Cliff Yapp
 * sped up B-Rep unions with redundant subtractions - Cliff Yapp
