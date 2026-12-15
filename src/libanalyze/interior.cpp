@@ -1043,9 +1043,9 @@ static std::vector<uint8_t>
 within_one_cell(const Grid &grid, const std::vector<uint8_t> &cells,
 	uint8_t state)
 {
-    std::vector<uint8_t> near(cells.size());
+    std::vector<uint8_t> nearby(cells.size());
     for (size_t i = 0; i < cells.size(); i++)
-	near[i] = cells[i] == state;
+	nearby[i] = cells[i] == state;
     std::vector<uint8_t> pass(cells.size());
     for (size_t axis = 0; axis < 3; axis++) {
 	const size_t stride = grid.stride(axis);
@@ -1054,14 +1054,14 @@ within_one_cell(const Grid &grid, const std::vector<uint8_t> &cells,
 	    const size_t start = grid.line_start(axis, line);
 	    for (size_t i = 0; i < n; i++) {
 		const size_t cell = start + i * stride;
-		pass[cell] = near[cell] ||
-		    (i > 0 && near[cell - stride]) ||
-		    (i + 1 < n && near[cell + stride]);
+		pass[cell] = nearby[cell] ||
+		    (i > 0 && nearby[cell - stride]) ||
+		    (i + 1 < n && nearby[cell + stride]);
 	    }
 	}
-	near.swap(pass);
+	nearby.swap(pass);
     }
-    return near;
+    return nearby;
 }
 
 /* Probe again, with RESAMPLE_FACTOR times the rays per cell edge, the cells

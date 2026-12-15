@@ -39,21 +39,21 @@ namespace
 
 
     static void
-	path_matrix(const db_i &db, const std::string &path, mat_t matrix)
+	path_matrix(db_i *dbip, const std::string &path, mat_t matrix)
 	{
-	    RT_CK_DBI(&db);
+	    RT_CK_DBI(dbip);
 
 	    db_full_path full_path;
 	    db_full_path_init(&full_path);
 	    const simulate::AutoPtr<db_full_path, db_free_full_path> autofree_full_path(&full_path);
 
-	    if (db_string_to_path(&full_path, &db, path.c_str()))
+	    if (db_string_to_path(&full_path, dbip, path.c_str()))
 		bu_bomb("db_string_to_path() failed");
 
 	    if (full_path.fp_len < 2)
 		bu_bomb("invalid path");
 
-	    if (1 != db_path_to_mat(const_cast<db_i *>(&db), &full_path, matrix, full_path.fp_len))
+	    if (1 != db_path_to_mat(dbip, &full_path, matrix, full_path.fp_len))
 		bu_bomb("db_path_to_mat() failed");
 	}
 
@@ -123,7 +123,7 @@ namespace
 		bu_bomb("ged_simulate() failed");
 
 	    mat_t falling_result = MAT_INIT_IDN;
-	    path_matrix(*ged_instance.dbip,
+	    path_matrix(ged_instance.dbip,
 		    "/scene.c/falling.c/falling_solid.c", falling_result);
 	    return matrix_finite(falling_result) && falling_result[MDZ] < falling_matrix[MDZ];
 	}
@@ -199,7 +199,7 @@ namespace
 		bu_bomb("ged_simulate() failed");
 
 	    mat_t cube_result = MAT_INIT_IDN;
-	    path_matrix(*ged_instance.dbip, "/scene.c/cube.r", cube_result);
+	    path_matrix(ged_instance.dbip, "/scene.c/cube.r", cube_result);
 	    return matrix_finite(cube_result) && cube_result[MDZ] < 0.0;
 	}
 
