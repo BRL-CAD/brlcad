@@ -97,7 +97,7 @@ prep_solid(struct rt_i *rtip, int type, void *geometry,
 
 
 static bool
-same_tgc_hit(struct soltab *stp, struct xray *ray, struct hit *scalar,
+same_batch_hit(struct soltab *stp, struct xray *ray, struct hit *scalar,
 	struct hit *batch, const struct bn_tol *tol)
 {
     if (batch->hit_magic != RT_HIT_MAGIC ||
@@ -112,29 +112,32 @@ same_tgc_hit(struct soltab *stp, struct xray *ray, struct hit *scalar,
 
 
 static bool
-check_tgc_span(struct soltab *stp, struct xray *ray, struct application *ap,
+check_batch_span(struct soltab *stp, struct xray *ray, struct application *ap,
 	struct seg *span, int expected_segments)
 {
     struct seg head;
     BU_LIST_INIT(&head.l);
-    const int count = stp->st_meth->ft_shot(stp, ray, ap, &head);
+    stp->st_meth->ft_shot(stp, ray, ap, &head);
     struct hit *entry = NULL;
     struct hit *exit_hit = NULL;
+    int segment_count = 0;
     struct seg *segment;
     for (BU_LIST_FOR(segment, seg, &head.l)) {
+	segment_count++;
 	if (!entry || segment->seg_in.hit_dist < entry->hit_dist)
 	    entry = &segment->seg_in;
 	if (!exit_hit || segment->seg_out.hit_dist > exit_hit->hit_dist)
 	    exit_hit = &segment->seg_out;
     }
     const struct bn_tol *tol = &ap->a_rt_i->rti_tol;
-    const bool match = count == expected_segments && entry && exit_hit &&
+
+    const bool match = segment_count == expected_segments && entry && exit_hit &&
 	span->seg_stp == stp &&
-	same_tgc_hit(stp, ray, entry, &span->seg_in, tol) &&
-	same_tgc_hit(stp, ray, exit_hit, &span->seg_out, tol);
+	same_batch_hit(stp, ray, entry, &span->seg_in, tol) &&
+	same_batch_hit(stp, ray, exit_hit, &span->seg_out, tol);
     if (!match) {
-	bu_log("TGC span: %d segments expected %d, scalar [%g/%d, %g/%d], batch [%g/%d, %g/%d]\n",
-	    count, expected_segments,
+	bu_log("Batch span: %d segments expected %d, scalar [%g/%d, %g/%d], batch [%g/%d, %g/%d]\n",
+	    segment_count, expected_segments,
 	    entry ? entry->hit_dist : 0.0, entry ? entry->hit_surfno : -1,
 	    exit_hit ? exit_hit->hit_dist : 0.0,
 	    exit_hit ? exit_hit->hit_surfno : -1,
@@ -259,7 +262,7 @@ check_tgc_hits(struct rt_i *rtip, struct resource *resp)
 
     stp->st_meth->ft_vshot(solids, rays, segments, 2, &ap);
     for (size_t i = 0; i < 2; i++) {
-	if (!check_tgc_span(stp, rays[i], &ap, &segments[i], 1) ||
+	if (!check_batch_span(stp, rays[i], &ap, &segments[i], 1) ||
 	    !NEAR_EQUAL(segments[i].seg_in.hit_dist,
 		expected_in[i], rtip->rti_tol.dist) ||
 	    !NEAR_EQUAL(segments[i].seg_out.hit_dist,
@@ -304,7 +307,7 @@ check_tgc_hits(struct rt_i *rtip, struct resource *resp)
     regular_stp->st_meth->ft_vshot(&regular_stp, &generator_ray,
 	&generator_segment, 1, &ap);
     if (!generator_hit ||
-	!check_tgc_span(regular_stp, &generator, &ap,
+	!check_batch_span(regular_stp, &generator, &ap,
 	    &generator_segment, 1) ||
 	!NEAR_EQUAL(generator_segment.seg_in.hit_dist,
 	    generator_in, rtip->rti_tol.dist) ||
@@ -341,7 +344,7 @@ check_tgc_hits(struct rt_i *rtip, struct resource *resp)
 	    &cap_segment, 1, &ap);
 	const double expected_in = cap_offset / cap_ray->r_dir[X];
 	if (!cap_hit ||
-	    !check_tgc_span(regular_stp, cap_ray, &ap, &cap_segment, 1) ||
+	    !check_batch_span(regular_stp, cap_ray, &ap, &cap_segment, 1) ||
 	    !NEAR_EQUAL(cap_in, expected_in, rtip->rti_tol.dist) ||
 	    !NEAR_EQUAL(cap_segment.seg_in.hit_dist,
 		expected_in, rtip->rti_tol.dist) ||
@@ -361,24 +364,30 @@ check_tgc_hits(struct rt_i *rtip, struct resource *resp)
 
     struct xray missed = generator;
     missed.r_pt[Y] = 2.0 * regular.a[X];
-    struct soltab *contract_solids[3] = {regular_stp, regular_stp, NULL};
-    struct xray *contract_rays[3] = {&generator, &missed, NULL};
+    struct soltab *contract_solids[4] = {
+	regular_stp, stp, regular_stp, NULL
+    };
+    struct xray *contract_rays[4] = {&generator, &ray, &missed, NULL};
     struct application *batch_apps[] = {&ap, NULL};
     for (struct application *batch_ap : batch_apps) {
-	struct seg contract_segments[3] = {};
-	contract_segments[1].seg_stp = stp;
+	struct seg contract_segments[4] = {};
 	contract_segments[2].seg_stp = stp;
+	contract_segments[3].seg_stp = stp;
+	const long segment_gets = resp->re_segget;
+	const long segment_frees = resp->re_segfree;
 	regular_stp->st_meth->ft_vshot(contract_solids, contract_rays,
-	    contract_segments, 3, batch_ap);
-	if (contract_segments[0].seg_stp != regular_stp ||
-	    !NEAR_EQUAL(contract_segments[0].seg_in.hit_dist,
-		generator_in, rtip->rti_tol.dist) ||
-	    !NEAR_EQUAL(contract_segments[0].seg_out.hit_dist,
-		generator_out, rtip->rti_tol.dist) ||
-	    contract_segments[1].seg_stp != NULL ||
-	    contract_segments[2].seg_stp != stp)
+	    contract_segments, 4, batch_ap);
+	const bool contract_ok =
+	    segment_gets == resp->re_segget &&
+	    segment_frees == resp->re_segfree &&
+	    contract_segments[2].seg_stp == NULL &&
+	    contract_segments[3].seg_stp == stp &&
+	    check_batch_span(regular_stp, &generator, &ap,
+		&contract_segments[0], 1) &&
+	    check_batch_span(stp, &ray, &ap, &contract_segments[1], 1);
+	if (!contract_ok)
 	{
-	    bu_log("TGC batch mishandled hit, miss, or skipped slots\n");
+	    bu_log("TGC batch violated mixed hit, miss, skip, or allocation contracts\n");
 	    regular_stp->st_meth->ft_free(regular_stp);
 	    bu_free(regular_stp, "vshot soltab");
 	    stp->st_meth->ft_free(stp);
@@ -415,7 +424,7 @@ check_tgc_hits(struct rt_i *rtip, struct resource *resp)
     struct xray *diagonal_ray = &diagonal;
     split_stp->st_meth->ft_vshot(&split_stp, &diagonal_ray,
 	&split_segment, 1, &ap);
-    if (!check_tgc_span(split_stp, &diagonal, &ap, &split_segment, 2)) {
+    if (!check_batch_span(split_stp, &diagonal, &ap, &split_segment, 2)) {
 	bu_log("TGC batch did not preserve a two-interval outer span\n");
 	split_stp->st_meth->ft_free(split_stp);
 	bu_free(split_stp, "vshot soltab");
@@ -499,13 +508,40 @@ check_eto_hits(struct rt_i *rtip, struct resource *resp)
 	struct seg span = {};
 	struct xray *rayp = &ray;
 	stp->st_meth->ft_vshot(&stp, &rayp, &span, 1, &ap);
-	if (!span.seg_stp ||
-	    !NEAR_EQUAL(span.seg_in.hit_dist - origin,
-		expected.front(), tolerance) ||
-	    !NEAR_EQUAL(span.seg_out.hit_dist - origin,
-		expected.back(), tolerance))
+	if (!check_batch_span(stp, &ray, &ap, &span,
+		static_cast<int>(expected.size() / 2)))
 	{
 	    bu_log("Unexpected ETO batch span at z=%g\n", height);
+	    ++failures;
+	}
+    }
+
+    struct xray contract_hit = {};
+    contract_hit.magic = RT_RAY_MAGIC;
+    VSET(contract_hit.r_pt, -origin, 0.0, -3.0);
+    VSET(contract_hit.r_dir, 1.0, 0.0, 0.0);
+    struct xray missed = contract_hit;
+    missed.r_pt[Y] = 2.0 * (torus.eto_r + half_width);
+    struct soltab *contract_solids[3] = {stp, stp, NULL};
+    struct xray *contract_rays[3] = {&contract_hit, &missed, NULL};
+    struct application *batch_apps[] = {&ap, NULL};
+    for (struct application *batch_ap : batch_apps) {
+	struct seg contract_segments[3] = {};
+	contract_segments[1].seg_stp = stp;
+	contract_segments[2].seg_stp = stp;
+	const long segment_gets = resp->re_segget;
+	const long segment_frees = resp->re_segfree;
+	stp->st_meth->ft_vshot(contract_solids, contract_rays,
+	    contract_segments, 3, batch_ap);
+	const bool contract_ok =
+	    segment_gets == resp->re_segget &&
+	    segment_frees == resp->re_segfree &&
+	    contract_segments[1].seg_stp == NULL &&
+	    contract_segments[2].seg_stp == stp &&
+	    check_batch_span(stp, &contract_hit, &ap,
+		&contract_segments[0], 1);
+	if (!contract_ok) {
+	    bu_log("ETO batch violated hit, miss, skip, or allocation contracts\n");
 	    ++failures;
 	}
     }
