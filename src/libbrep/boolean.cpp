@@ -18402,17 +18402,33 @@ cones_have_same_locus(const ON_Surface *first_surface,
     ON_Cone second;
     if (!first_surface->IsCone(&first, tolerance) ||
 	!second_surface->IsCone(&second, tolerance) ||
-	!first.IsValid() || !second.IsValid() ||
-	first.ApexPoint().DistanceTo(second.ApexPoint()) > tolerance ||
-	fabs(first.AngleInRadians() - second.AngleInRadians()) > ANGLE_TOL)
+	!first.IsValid() || !second.IsValid())
     {
 	return false;
     }
 
     ON_3dVector first_axis = first.Axis();
     ON_3dVector second_axis = second.Axis();
-    return first_axis.Unitize() && second_axis.Unitize() &&
-	first_axis.IsParallelTo(second_axis, ANGLE_TOL) != 0;
+    if (!first_axis.Unitize() || !second_axis.Unitize())
+	return false;
+
+    // Reversing a section's winding reverses the cone axis and the
+    // sign of its height. Compare both slopes along the same axis.
+    const int direction = first_axis.IsParallelTo(second_axis, ANGLE_TOL);
+    if (!direction)
+	return false;
+    const double angle_gap = fabs(first.AngleInRadians() - direction * second.AngleInRadians());
+    if (angle_gap > ANGLE_TOL)
+	return false;
+
+    // At the far rim even a small angular difference can separate
+    // two walls. Bound the motion from tilting the axis and changing
+    // the opening angle at the longer of the two slant heights.
+    const double reach = std::max(std::hypot(first.height, first.radius),
+	std::hypot(second.height, second.radius));
+    const double axis_gap = (first_axis - direction * second_axis).Length();
+    return first.ApexPoint().DistanceTo(second.ApexPoint()) +
+	reach * (axis_gap + angle_gap) <= tolerance;
 }
 
 

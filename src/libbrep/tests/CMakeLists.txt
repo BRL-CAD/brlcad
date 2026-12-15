@@ -733,6 +733,17 @@ foreach(order forward reverse)
   )
 endforeach()
 
+# The bore and plug share a conical surface with opposite winding.
+# Subdividing their whole contact area exhausted the intersection budget.
+add_brep_boolean_fixture(brep_boolean_cone_axis)
+foreach(order forward reverse)
+  add_brep_boolean_success_case(
+    brep_boolean_cone_axis_${order} brep_boolean_cone_axis ${order}.r
+    --require-faces 7 --require-trim-closure --require-material-match
+    --ray-tolerance 0.000005
+  )
+endforeach()
+
 # The narrow end of a curved wall clears the adjacent plane by less
 # than the section tolerance. Subdivision exhausted the work budget.
 add_brep_boolean_fixture(brep_boolean_rail_clearance)
@@ -2806,6 +2817,7 @@ cmakefiles(
   brep_boolean_havoc_taper_cut.asc
   brep_boolean_oblique_wall.asc
   brep_boolean_shallow_taper.asc
+  brep_boolean_cone_axis.asc
   brep_boolean_conic_strips.asc
   brep_boolean_tapered_panels.asc
   brep_boolean_rail_clearance.asc
