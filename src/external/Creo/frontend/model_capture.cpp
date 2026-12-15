@@ -196,6 +196,9 @@ collect_model_parameter_array(ProMdl model,
 {
     ProModelitem model_item;
 
+    if (count)
+        *count = 0;
+
     if (!collected_parameters || !count ||
         ProMdlToModelitem(model, &model_item) != PRO_TK_NO_ERROR ||
         collect_model_parameters(&model_item, collected_parameters) != PRO_TK_NO_ERROR)
@@ -204,6 +207,7 @@ collect_model_parameter_array(ProMdl model,
     if (ProArraySizeGet((ProArray)*collected_parameters, count) != PRO_TK_NO_ERROR) {
         (void)ProArrayFree((ProArray *)collected_parameters);
         *collected_parameters = NULL;
+        *count = 0;
         return 0;
     }
 
@@ -244,14 +248,16 @@ capture_rename_parameters(ProMdl model,
          selector_index < selectors.size(); ++selector_index)
         has_pattern = has_pattern || selectors[selector_index].has_pattern();
 
-    if (has_pattern)
-        (void)collect_model_parameter_array(model, &collected_parameters,
-                                            &parameter_count);
+    if (has_pattern &&
+        !collect_model_parameter_array(model, &collected_parameters,
+                                       &parameter_count))
+        parameter_count = 0;
 
     /* Regex selection depends on Toolkit visitation order.  Capture the
      * relevant candidates in that order so replay can make the same choice. */
     for (int parameter_index = 0;
-         parameter_index < parameter_count; ++parameter_index) {
+         collected_parameters && parameter_index < parameter_count;
+         ++parameter_index) {
         char parameter_name[CREO_NAME_MAX] = {'\0'};
         int should_capture = 0;
 
