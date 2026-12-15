@@ -2496,12 +2496,34 @@ matching_rim_span(const ON_Curve &section, const ON_Curve &rim,
 	!boolean_closest_curve_parameter(rim, end, span[1], b) ||
 	b.DistanceTo(end) > tolerance || span.IsSingleton())
 	return false;
-    try {
-	std::unique_ptr<ON_Curve> piece(sub_curve(&rim, span.Min(), span.Max()));
-	return piece && brep_curves_coincident(section, *piece, tolerance);
-    } catch (InvalidInterval &) {
+    const auto matches = [&](const ON_Interval &interval) {
+	try {
+	    std::unique_ptr<ON_Curve> piece(sub_curve(&rim, interval.Min(), interval.Max()));
+	    return piece && brep_curves_coincident(section, *piece, tolerance);
+	} catch (InvalidInterval &) {
+	    return false;
+	}
+    };
+    if (matches(span))
+	return true;
+
+    // Projection at a closed trim seam can select the complementary
+    // arc. Try the other end of the domain at that vertex only, and
+    // still require coincidence along the entire trimmed arc.
+    if (!rim.IsClosed())
 	return false;
+    const ON_Interval domain = rim.Domain();
+    for (int i = 0; i < 2; ++i) {
+	if ((i ? end : start).DistanceTo(rim.PointAtStart()) > tolerance)
+	    continue;
+	ON_Interval other = span;
+	other[i] = span[i] < domain.Mid() ? domain.Max() : domain.Min();
+	if (!other.IsSingleton() && matches(other)) {
+	    span = other;
+	    return true;
+	}
     }
+    return false;
 }
 
 
@@ -10339,9 +10361,6 @@ cycle_cut_interior(const LinkedCurve &cut,
     const std::vector<const ON_Curve *> &rims, double tolerance)
 {
     const auto &parts = cut.m_ssi_curves;
-    if (parts.Count() < 2)
-	return nullptr;
-
     auto follows_rim = [&](int index) {
 	ON_Interval span;
 	for (const ON_Curve *rim : rims) {
@@ -10355,12 +10374,12 @@ cycle_cut_interior(const LinkedCurve &cut,
     int first = 0, last = parts.Count() - 1;
     // certify_cut_chain verified any connector at the turn. It belongs
     // to the removed span, since the next hit is taken on the rim.
-    if (follows_rim(first)) {
+    while (first <= last && follows_rim(first)) {
 	++first;
-	if (parts[first].m_peer_face_index < 0)
+	if (first <= last && parts[first].m_peer_face_index < 0)
 	    ++first;
     }
-    if (follows_rim(last)) {
+    while (last > first && follows_rim(last)) {
 	--last;
 	if (parts[last].m_peer_face_index < 0)
 	    --last;
@@ -10413,6 +10432,7 @@ close_boundary_cycle(ON_ClassArray<LinkedCurve> &curves,
     const ON_Surface *surface = face->m_face->SurfaceOf();
     const auto rims = face_boundary_curves(*face);
     std::map<int, Cut> outgoing;
+    std::vector<int> covered;
     double tolerance = 0.0;
     for (int i = 0; i < curves.Count(); ++i) {
 	LinkedCurve &curve = curves[i];
@@ -10430,8 +10450,13 @@ close_boundary_cycle(ON_ClassArray<LinkedCurve> &curves,
 	if (certified)
 	    cut.interior = cycle_cut_interior(curve, rims, point_tol);
 	LinkedCurve &path = cut.path(curves);
-	if (!path.m_ssi_curves.Count() ||
-	    !boolean_find_inner_loop_endpoint(path, true, face, point_tol,
+	// A whole chain on the rim contributes no interior cut. Keep
+	// it available until the remaining cuts form a valid cycle.
+	if (!path.m_ssi_curves.Count()) {
+	    covered.push_back(i);
+	    continue;
+	}
+	if (!boolean_find_inner_loop_endpoint(path, true, face, point_tol,
 		cut.start, LoopCut::BoundaryCycle) ||
 	    !boolean_find_inner_loop_endpoint(path, false, face, point_tol,
 		cut.end, LoopCut::BoundaryCycle))
@@ -10469,6 +10494,8 @@ close_boundary_cycle(ON_ClassArray<LinkedCurve> &curves,
 
     if (DEBUG_BREP_BOOLEAN)
 	bu_log("Closed a cycle of %zu cuts on source face %d.\n", outgoing.size(), source_face_index);
+    for (int index : covered)
+	curves[index].Empty();
     for (const auto &entry : outgoing)
 	curves[entry.second.index].Empty();
     curves[current->second.index] = path;

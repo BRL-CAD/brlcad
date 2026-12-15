@@ -1636,6 +1636,14 @@ add_brep_boolean_success_case(
   --require-faces 9 --require-material-match --require-trim-closure --ray-tolerance 0.000005
 )
 
+# The shared bore spans consecutive arcs, one ending at the seam.
+add_brep_boolean_success_case(
+  annular_shared_bore brep_boolean_annular_cuts joined.r
+  --require-faces 14 --require-trim-closure --require-material-match --ray-tolerance 0.000005
+)
+# Later unions must preserve the two narrow gaps at the oblique ends.
+add_exact_corpus_test(havoc r.tgear4 shared_bore 60 262144 TIMEOUT 90 --ray-tolerance 0.000005 --require-trim-closure)
+
 # The equator and the start of the bore differ by 1/1024 mm.  Keep
 # both stations even though the radial difference is much smaller.
 add_exact_corpus_test(havoc lt_r.ecov6 tangent_lip 6 65536 --ray-tolerance 0.000005 --require-trim-closure)
