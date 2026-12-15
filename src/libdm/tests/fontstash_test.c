@@ -165,7 +165,8 @@ test_atlas_error(void *ptr, int error, int value)
     if (!(_expr)) { \
 	fprintf(stderr, "fontstash check failed at line %d: %s\n", \
 		__LINE__, #_expr); \
-	return 1; \
+	ret = 1; \
+	goto cleanup; \
     } \
 } while (0)
 
@@ -177,8 +178,9 @@ main(int argc, char **argv)
     struct test_stats create_fail_stats;
     struct test_stats small_stats;
     struct expansion_handler expansion;
-    FONScontext *stash;
-    FONScontext *small_stash;
+    FONScontext *stash = NULL;
+    FONScontext *small_stash = NULL;
+    int ret = 0;
     FONStextIter iter;
     FONSquad quad;
     const unsigned char *texture;
@@ -224,6 +226,7 @@ main(int argc, char **argv)
     fonsGetAtlasSize(small_stash, &width, &height);
     CHECK(expansion.calls > 0 && width > 32 && height > 32);
     fonsDeleteInternal(small_stash);
+    small_stash = NULL;
     CHECK(small_stats.deletes == 1);
 
     stash = test_context(&stats, 256, 256);
@@ -295,6 +298,13 @@ main(int argc, char **argv)
     CHECK(!stats.bad_callback);
 
     fonsDeleteInternal(stash);
+    stash = NULL;
     CHECK(stats.deletes == 1);
-    return 0;
+
+cleanup:
+    if (small_stash)
+	fonsDeleteInternal(small_stash);
+    if (stash)
+	fonsDeleteInternal(stash);
+    return ret;
 }
