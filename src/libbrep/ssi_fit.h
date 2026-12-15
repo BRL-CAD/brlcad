@@ -14,6 +14,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <iterator>
 #include <memory>
 #include <vector>
 
@@ -21,6 +22,30 @@
 
 
 namespace ssi_fit {
+
+// A smooth model curve can cross a surface knot where its pullback
+// changes derivatives. Keep the actual crossing sample, never a nearby
+// point or a point on a trace running along the knot.
+static void
+mark_crossings(const ON_Surface &surface, const ON_3dPointArray &uv,
+    std::vector<bool> &crossing)
+{
+    for (int dir = 0; dir < 2; ++dir) {
+	const int count = surface.SpanCount(dir);
+	if (count < 2)
+	    continue;
+	std::vector<double> spans(count + 1);
+	if (!surface.GetSpanVector(dir, spans.data()))
+	    continue;
+	for (int j = 1; j + 1 < uv.Count(); ++j) {
+	    const double value = uv[j][dir];
+	    if (std::binary_search(spans.begin() + 1, spans.end() - 1, value) &&
+		    (uv[j - 1][dir] - value) * (uv[j + 1][dir] - value) < 0.0)
+		crossing[j] = true;
+	}
+    }
+}
+
 
 // Use a single chord parameter and the same subset of samples for the
 // spatial curve and both pullbacks.  A cubic through the selected points
@@ -53,24 +78,32 @@ interpolant(const ON_3dPointArray &p, int dimension,
 	    return nullptr;
     }
 
-    // At each simple interior knot only three cubic basis functions
-    // contribute. Solve for the interior controls including the two
-    // prescribed by the end derivatives.
+    // At each simple interior knot only three basis functions contribute.
+    // A triple knot separates two clamped cubics. Fix their shared point
+    // and use one-sided derivatives for the two neighboring controls.
     std::vector<double> lower(n - 1), diag(n), upper(n - 1);
     std::vector<ON_3dPoint> rhs(n), controls(n);
-    diag.front() = diag.back() = 1.0;
     const int last = keep.back();
-    rhs.front() = p[0] + end_derivative(p, t, 0, 1) * (t[keep[1]] / 3.0);
-    rhs.back() = p[last] - end_derivative(p, t, last, -1) *
-	((t[last] - t[keep[n - 2]]) / 3.0);
-    for (int j = 1; j < n - 1; ++j) {
+    for (int j = 0; j < n; ++j) {
+	const int i = keep[j];
+	rhs[j] = p[i];
+	const bool start = j == 0 || keep[j - 1] == i;
+	const bool end = j == n - 1 || keep[j + 1] == i;
+	if (start || end) {
+	    diag[j] = 1.0;
+	    if (start != end) {
+		const int step = start ? 1 : -1;
+		const double interval = t[keep[j + step]] - t[i];
+		rhs[j] += end_derivative(p, t, i, step) * (interval / 3.0);
+	    }
+	    continue;
+	}
 	double basis[order * order];
-	if (!ON_EvaluateNurbsBasis(order, curve->Knot() + j, t[keep[j]], basis))
+	if (!ON_EvaluateNurbsBasis(order, curve->Knot() + j, t[i], basis))
 	    return nullptr;
 	lower[j - 1] = basis[0];
 	diag[j] = basis[1];
 	upper[j] = basis[2];
-	rhs[j] = p[keep[j]];
     }
     if (ON_SolveTriDiagonal(3, n, lower.data(), diag.data(), upper.data(),
 	    &rhs.front().x, &controls.front().x) < 0)
@@ -106,7 +139,7 @@ static bool
 follows_samples(const ON_3dPointArray &points, const std::vector<double> &t,
     const ON_NurbsCurve &model, const ON_NurbsCurve &first,
     const ON_NurbsCurve &second, const ON_Surface &a, const ON_Surface &b,
-    double tolerance)
+    const std::vector<bool> &crossing, double chord_tolerance, double tolerance)
 {
     if (!inside_patch(first, a) || !inside_patch(second, b))
 	return false;
@@ -121,26 +154,31 @@ follows_samples(const ON_3dPointArray &points, const std::vector<double> &t,
     // difference from the chord is a single cubic. Bound it everywhere
     // by its four Bezier controls and require forward travel along the
     // chord. Each of the two curves may be one tolerance off the cut.
-    const double bound = 2.0 * tolerance;
+    const double bound = 2.0 * chord_tolerance;
+    // The original samples have a quarter-tolerance allowance in
+    // append_ssi_segment. On coarse sections also require the finer fit.
+    const double sample_tolerance = std::min(0.25 * chord_tolerance, tolerance);
     ON_3dPoint previous;
     ON_3dVector velocity;
     for (int j = 0; j < points.Count(); ++j) {
 	ON_3dPoint p;
 	ON_3dVector derivative;
-	// Match the quarter-tolerance sample allowance in append_ssi_segment.
 	if (!model.Ev1Der(t[j], p, derivative) ||
-		!(p.DistanceTo(points[j]) <= 0.25 * tolerance) || !coherent(t[j], p))
+		!(p.DistanceTo(points[j]) <= sample_tolerance) || !coherent(t[j], p))
 	    return false;
 	if (j > 0) {
 	    const double third = (t[j] - t[j - 1]) / 3.0;
 	    const ON_3dVector chord = points[j] - points[j - 1];
 	    const ON_3dPoint left = previous + third * velocity;
-	    const ON_3dPoint right = p - third * derivative;
+	    ON_3dVector incoming = derivative;
+	    if (crossing[j] && !model.Ev1Der(t[j], p, incoming, -1))
+		return false;
+	    const ON_3dPoint right = p - third * incoming;
 	    if (!(left.DistanceTo(points[j - 1] + chord / 3.0) <= bound &&
 		    right.DistanceTo(points[j] - chord / 3.0) <= bound &&
 		    ON_DotProduct(velocity, chord) > 0.0 &&
 		    ON_DotProduct(right - left, chord) > 0.0 &&
-		    ON_DotProduct(derivative, chord) > 0.0))
+		    ON_DotProduct(incoming, chord) > 0.0))
 		return false;
 	    const double mid = 0.5 * (t[j - 1] + t[j]);
 	    if (!coherent(mid, model.PointAt(mid)))
@@ -156,7 +194,8 @@ follows_samples(const ON_3dPointArray &points, const std::vector<double> &t,
 // Replace all three curves together, or leave the sampled event intact.
 // The original points remain the error controls even on later attempts.
 static bool
-fit(ON_SSX_EVENT &event, const ON_Surface &a, const ON_Surface &b, double tolerance)
+fit(ON_SSX_EVENT &event, const ON_Surface &a, const ON_Surface &b,
+    double chord_tolerance, double tolerance)
 {
     if (event.m_type != ON_SSX_EVENT::ssx_transverse)
 	return false;
@@ -175,6 +214,25 @@ fit(ON_SSX_EVENT &event, const ON_Surface &a, const ON_Surface &b, double tolera
 	    count != st->m_pline.Count())
 	return false;
 
+    std::vector<bool> crossing(count);
+    mark_crossings(a, uv->m_pline, crossing);
+    mark_crossings(b, st->m_pline, crossing);
+    std::vector<int> breaks;
+    int previous = 0;
+    for (int j = 1; j < count - 1; ++j) {
+	if (!crossing[j])
+	    continue;
+	// Each one-sided derivative needs two samples on its own span.
+	if (j - previous < 2 || count - 1 - j < 2)
+	    return false;
+	breaks.insert(breaks.end(), 3, j);
+	previous = j;
+    }
+    // Keep ordinary coarse sections intact. Moving a grazing cut can
+    // displace a clipped endpoint beyond the trim closure tolerance.
+    if (chord_tolerance > tolerance && breaks.empty())
+	return false;
+
     const auto &points = line->m_pline;
     std::vector<double> t(count);
     for (int j = 1; j < count; ++j) {
@@ -188,14 +246,19 @@ fit(ON_SSX_EVENT &event, const ON_Surface &a, const ON_Surface &b, double tolera
     // linearly with the size of the last trial.
     constexpr int initial_spans = 8;
     for (int spans = initial_spans; spans < count / minimum_reduction; spans *= 2) {
-	std::vector<int> keep{0};
+	std::vector<int> grid{0};
 	for (int j = 1; j < spans; ++j) {
 	    const int k = std::lower_bound(t.begin(), t.end(),
 		    t.back() * (static_cast<double>(j) / spans)) - t.begin();
-	    if (k > keep.back() && k < count - 1)
-		keep.push_back(k);
+	    if (k > grid.back() && k < count - 1)
+		grid.push_back(k);
 	}
-	keep.push_back(count - 1);
+	grid.push_back(count - 1);
+	std::vector<int> keep;
+	std::set_union(grid.begin(), grid.end(), breaks.begin(), breaks.end(),
+	    std::back_inserter(keep));
+	if (keep.size() > static_cast<size_t>(count / minimum_reduction))
+	    return false;
 	if (keep.size() < 4)
 	    continue;
 
@@ -204,7 +267,8 @@ fit(ON_SSX_EVENT &event, const ON_Surface &a, const ON_Surface &b, double tolera
 	auto second = interpolant(st->m_pline, 2, t, keep);
 	if (!model || !first || !second)
 	    return false;
-	if (!follows_samples(points, t, *model, *first, *second, a, b, tolerance))
+	if (!follows_samples(points, t, *model, *first, *second, a, b,
+		crossing, chord_tolerance, tolerance))
 	    continue;
 	for (auto *curve : {model.get(), first.get(), second.get()}) {
 	    if (!curve->SetDomain(domain.Min(), domain.Max()) || !curve->IsValid())

@@ -695,10 +695,12 @@ add_brep_boolean_success_case(
   --ray-tolerance 0.000005 TIMEOUT_SECONDS 300
 )
 # Reversing a cylindrical shell as well lost the matching edge
-# where the last clipping plane cuts the outer wall.
+# where the last clipping plane cuts the outer wall. A fitted section
+# should survive clipping as a spline. Chord reconstruction gives 100
+# spans and the original sampled sections exceed 300 spans.
 add_brep_boolean_success_case(
   brep_boolean_cylindrical_shell brep_boolean_trim_ends cylinder.r
-  --require-faces 24 --require-trim-closure --require-material-match
+  --require-faces 24 --max-trim-gap 0.000001 --max-edge-spans 32 --require-material-match
   --ray-tolerance 0.000005 TIMEOUT_SECONDS 180
 )
 # The adjacent cylindrical faces share a support. Discarding the rim
