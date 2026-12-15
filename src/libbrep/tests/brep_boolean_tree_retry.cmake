@@ -62,31 +62,34 @@ function(check_exact_solid COMBINATION FACES)
   require_output("brep ${RESULT} solid" "brep is solid")
 endfunction()
 
-# The thin Havoc union and its difference now succeed directly.  Exercise
-# their retry paths with near-coplanar boxes instead.  The union extends
-# through the high X face. The cutter extends far enough past that
-# face that the centers of its near-coplanar sides lie outside the
-# base. A direct pair of boxes now takes the planar path in the worker.
-# Nest one operand to keep exercising the general evaluator's retries.
+# Nest the base to keep the worker on the general evaluator. The
+# extension and the cutter both cross its high X face. The cutter is
+# long enough to put the centers of its side faces outside the base.
 execute_brep_command("units mm")
-set(INSET 0.00005)
-set(INSET_MAX 9.99995)
 execute_brep_command("in retry-base.s rpp 0 10 0 10 0 10")
 execute_brep_command("put retry-base.c comb region no tree {l retry-base.s}")
-execute_brep_command("in retry-extension.s rpp 2 12 ${INSET} ${INSET_MAX} ${INSET} 10")
-execute_brep_command("in retry-cutter.s rpp 2 20 ${INSET} ${INSET_MAX} ${INSET} 10")
-execute_brep_command(
-  "put retry_union comb region yes tree {u {l retry-base.c} {l retry-extension.s}}")
+function(make_inset_boxes NAME INSET INSET_MAX)
+  execute_brep_command("in ${NAME}-extension.s rpp 2 12 ${INSET} ${INSET_MAX} ${INSET} 10")
+  execute_brep_command("in ${NAME}-cutter.s rpp 2 20 ${INSET} ${INSET_MAX} ${INSET} 10")
+  execute_brep_command(
+    "put ${NAME}_union comb region yes tree {u {l retry-base.c} {l ${NAME}-extension.s}}")
+  execute_brep_command(
+    "put ${NAME}_difference comb region yes tree {- {l retry-base.c} {l ${NAME}-cutter.s}}")
+endfunction()
+
+# The original inset is resolved by refining the shared vertices.
+# Keep testing primitive regularization below that resolution.
+make_inset_boxes(inset 0.00005 9.99995)
+check_exact_solid(inset_union 10)
+check_exact_solid(inset_difference 10)
+make_inset_boxes(retry 0.000005 9.999995)
 check_retry_solid(retry_union 2)
+check_retry_solid(retry_difference 4)
 
 set(TRANSLATION_MATRIX "1 0 0 100 0 1 0 0 0 0 1 0 0 0 0 1")
 execute_brep_command(
   "put retry_transformed comb region yes tree {u {l retry-base.c {${TRANSLATION_MATRIX}}} {l retry-extension.s {${TRANSLATION_MATRIX}}}}")
 check_retry_solid(retry_transformed 2)
-
-execute_brep_command(
-  "put retry_difference comb region yes tree {- {l retry-base.c} {l retry-cutter.s}}")
-check_retry_solid(retry_difference 4)
 
 # The two near-coplanar ends cross. Regularizing these operands used
 # to erase the thin wedge, leaving an empty intersection. Check both
@@ -137,6 +140,9 @@ function(check_intervals COMBINATION FIDELITY)
   endif()
 endfunction()
 
+foreach(inset IN ITEMS inset_union inset_difference)
+  check_intervals(${inset} exact --require-faces 10 --require-trim-closure --ray-tolerance 0.000005)
+endforeach()
 check_intervals(retry_scaled_nested approximate)
 
 # The two end planes agree within the closure tolerance on the clipped

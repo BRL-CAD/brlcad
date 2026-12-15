@@ -26819,7 +26819,7 @@ struct BooleanManifoldShadow {
 };
 
 
-static bool merge_boolean_naked_edges(ON_Brep *brep);
+static brep_boolean_failure_reason merge_boolean_naked_edges(ON_Brep *brep);
 
 
 static bool
@@ -26935,7 +26935,7 @@ append_boolean_proxy_operand(
 	}
 	return false;
     }
-    if (!merge_boolean_naked_edges(&proxy)) {
+    if (merge_boolean_naked_edges(&proxy) != BREP_BOOLEAN_FAILURE_REASON_NONE) {
 	return fail("unable to merge coincident split proxy edges");
     }
     proxy.Compact();
@@ -27766,26 +27766,23 @@ boolean_naked_edges_overlap(
 	return false;
     }
 
-    const bool directly_aligned =
-	first_edge.m_vi[0] == second_edge.m_vi[0] &&
-	first_edge.m_vi[1] == second_edge.m_vi[1];
-    const bool oppositely_aligned =
-	first_edge.m_vi[0] == second_edge.m_vi[1] &&
-	first_edge.m_vi[1] == second_edge.m_vi[0];
-    if (!directly_aligned && !oppositely_aligned) {
+    // A short arc and its chord may pass both geometric tests. The
+    // faces must traverse the shared edge in opposite directions.
+    const bool reverse = !boolean_opposite_trim_senses(first_trim, second_trim, false);
+    if (first_edge.m_vi[0] != second_edge.m_vi[reverse ? 1 : 0] ||
+	first_edge.m_vi[1] != second_edge.m_vi[reverse ? 0 : 1])
 	return false;
-    }
 
     // Change topology only when the full curve overlap is independently
     // certified instead of relying on an intersection event.
     if (!ON_CurvesAreEquivalent(&first_edge, &second_edge,
-	INTERSECTION_TOL, oppositely_aligned) &&
+	INTERSECTION_TOL, reverse) &&
 	!curves_have_matching_full_overlap(&first_edge, &second_edge))
     {
 	return false;
     }
 
-    reversed = oppositely_aligned;
+    reversed = reverse;
     return true;
 }
 
@@ -27851,11 +27848,11 @@ merge_shared_open_ssi_edge_vertices(
 }
 
 
-static bool
+static brep_boolean_failure_reason
 merge_boolean_naked_edges(ON_Brep *brep)
 {
     if (brep == NULL) {
-	return false;
+	return BREP_BOOLEAN_FAILURE_REASON_EDGE_MERGE;
     }
 
     typedef std::pair<int, int> VertexPair;
@@ -27873,6 +27870,19 @@ merge_boolean_naked_edges(ON_Brep *brep)
 
     for (std::map<VertexPair, std::vector<int> >::iterator group =
 	edges_by_vertices.begin(); group != edges_by_vertices.end(); ++group) {
+	// An arc and its chord can bound a face, but two straight
+	// sides of a loop cannot use the same pair of vertices. If
+	// another face can attach here, resolve the lost partition
+	// before stitching closes a shell through the pinched loop.
+	if (group->second.size() > 2) {
+	    std::set<int> loops;
+	    for (int index : group->second) {
+		const ON_BrepEdge &edge = brep->m_E[index];
+		if (edge.Degree() == 1 && edge.SpanCount() == 1 &&
+		    !loops.insert(edge.Trim(0)->m_li).second)
+		    return BREP_BOOLEAN_FAILURE_REASON_NAKED_EDGE_PARTITION;
+	    }
+	}
 	bool merged = true;
 	while (merged) {
 	    merged = false;
@@ -27900,7 +27910,7 @@ merge_boolean_naked_edges(ON_Brep *brep)
 		    if (!second_trim.RemoveFromEdge(false, false) ||
 			!second_trim.AttachToEdge(first_edge_index,
 			    second_trim_reversed)) {
-			return false;
+			return BREP_BOOLEAN_FAILURE_REASON_EDGE_MERGE;
 		    }
 		    first_trim.m_type = ON_BrepTrim::mated;
 		    second_trim.m_type = ON_BrepTrim::mated;
@@ -27912,7 +27922,7 @@ merge_boolean_naked_edges(ON_Brep *brep)
 	}
     }
 
-    return true;
+    return BREP_BOOLEAN_FAILURE_REASON_NONE;
 }
 
 
@@ -37393,8 +37403,14 @@ collapsed_boolean_seam(const ON_BrepFace &face)
 }
 
 
+struct BooleanUnionEvidence {
+    bool second_spans_shells = false;
+    bool displaced_trim = false;
+};
+
+
 static int
-finalize_boolean_output(ON_Brep *brep)
+finalize_boolean_output(ON_Brep *brep, BooleanUnionEvidence *evidence = nullptr)
 {
     if (brep == NULL) {
 	return BREP_BOOLEAN_INVALID_INPUT;
@@ -37449,6 +37465,10 @@ finalize_boolean_output(ON_Brep *brep)
 	bu_log("Boolean output finalization failed: valid %d, solid %d.\n",
 	    valid, solid);
 	if (valid && !solid) {
+	    // Measure before discarding the open shell. A missing mate
+	    // alone does not imply that a section endpoint moved.
+	    if (evidence)
+		evidence->displaced_trim = boolean_maximum_trim_gap(*brep) > INTERSECTION_TOL;
 	    static const int maximum_reported_naked_edges = 32;
 	    int reported_naked_edges = 0;
 	    int naked_edge_count = 0;
@@ -38382,7 +38402,7 @@ static int
 evaluate_boolean(ON_Brep *evaluated_brep, const ON_Brep *brep1,
     const ON_Brep *brep2, op_type operation,
     double max_corner_motion = BREP_EDGE_MISS_TOLERANCE,
-    bool prefer_planar = false, bool *second_spans_shells = nullptr)
+    bool prefer_planar = false, BooleanUnionEvidence *evidence = nullptr)
 {
     static int calls = 0;
     ++calls;
@@ -38622,8 +38642,8 @@ evaluate_boolean(ON_Brep *evaluated_brep, const ON_Brep *brep1,
 	BooleanFaceClassification classification;
 	get_evaluated_faces(trimmed.faces, brep1, brep2, brep1_bbox,
 	    brep2_bbox, operation, shared_curves, preserved_components, classification);
-	if (second_spans_shells)
-	    *second_spans_shells = classification.m_second_spans_shells;
+	if (evidence)
+	    evidence->second_spans_shells = classification.m_second_spans_shells;
     } catch (...) {
 	record_boolean_failure(BREP_BOOLEAN_FAILURE_STAGE_SSI_PROCESSING,
 	    BREP_BOOLEAN_FAILURE_REASON_SSI_PROCESSING);
@@ -38749,9 +38769,9 @@ evaluate_boolean(ON_Brep *evaluated_brep, const ON_Brep *brep1,
 	evaluated_brep->Destroy();
 	return BREP_BOOLEAN_INDETERMINATE;
     }
-    if (!merge_boolean_naked_edges(evaluated_brep)) {
-	record_boolean_edge_repair_failure(
-	    BREP_BOOLEAN_FAILURE_REASON_EDGE_MERGE, evaluated_brep);
+    const auto merge_failure = merge_boolean_naked_edges(evaluated_brep);
+    if (merge_failure != BREP_BOOLEAN_FAILURE_REASON_NONE) {
+	record_boolean_edge_repair_failure(merge_failure, evaluated_brep);
 	bu_log("Unable to merge matching Boolean output edges.\n");
 	evaluated_brep->Destroy();
 	return BREP_BOOLEAN_INDETERMINATE;
@@ -38967,7 +38987,7 @@ evaluate_boolean(ON_Brep *evaluated_brep, const ON_Brep *brep1,
 	return BREP_BOOLEAN_INDETERMINATE;
     }
 
-    return finalize_boolean_output(evaluated_brep);
+    return finalize_boolean_output(evaluated_brep, evidence);
 }
 
 
@@ -39259,10 +39279,11 @@ ON_Boolean(ON_Brep *evaluated_brep, const ON_Brep *brep1,
 	double section_tolerance = BOOLEAN_REFINED_SSI_TOL;
 	double side_tolerance = BOOLEAN_TRIM_REFINEMENT * section_tolerance;
 	bool refine_section = false;
-	bool second_spans_shells = false;
+	BooleanUnionEvidence evidence;
 	try {
 	    status = evaluate_boolean(evaluated_brep, brep1, brep2, operation,
-		BREP_EDGE_MISS_TOLERANCE, prefer_planar, &second_spans_shells);
+		BREP_EDGE_MISS_TOLERANCE, prefer_planar,
+		operation == BOOLEAN_UNION ? &evidence : nullptr);
 	    refine_section = status == BREP_BOOLEAN_INDETERMINATE &&
 		failure->stage == BREP_BOOLEAN_FAILURE_STAGE_OUTPUT_ASSEMBLY &&
 		failure->reason == BREP_BOOLEAN_FAILURE_REASON_ARRANGEMENT_OPEN_LOOP;
@@ -39371,30 +39392,42 @@ ON_Boolean(ON_Brep *evaluated_brep, const ON_Brep *brep1,
 		    operation);
 	    }
 	}
-	// Coincident union faces normally belong to the first operand.
-	// When separate shells leave an unmatched cut, give the spanning
-	// face ownership and resolve the short sections on both sides.
-	// Keep the original face indices for diagnostics if this fails.
-	if (status == BREP_BOOLEAN_INDETERMINATE && operation == BOOLEAN_UNION &&
-	    second_spans_shells && failure->reason == BREP_BOOLEAN_FAILURE_REASON_OPEN_SSI_MISSING_MATE)
-	{
+	// A short section may have been absorbed into the rim on just
+	// one operand. Recompute both sides at the same finer resolution.
+	// If the second operand spans shells, it can also own a coincident
+	// face. Try that order only if the original ownership fails.
+	for (bool swap_operands : {false, true}) {
+	    if (status != BREP_BOOLEAN_INDETERMINATE || operation != BOOLEAN_UNION ||
+		failure->reason != BREP_BOOLEAN_FAILURE_REASON_OPEN_SSI_MISSING_MATE)
+		break;
+	    const bool retry = swap_operands ? evidence.second_spans_shells : evidence.displaced_trim;
+	    if (!retry)
+		continue;
+
 	    brep_boolean_failure_info diagnostic;
-	    BooleanEvaluationScope trial(&diagnostic, BOOLEAN_REFINED_TRIM_TOL,
-		BOOLEAN_REFINED_TRIM_TOL);
-	    boolean_arc_tolerance = BOOLEAN_REFINED_TRIM_TOL;
+	    const double tolerance = swap_operands ? BOOLEAN_REFINED_TRIM_TOL : BOOLEAN_REFINED_SSI_TOL;
+	    BooleanEvaluationScope trial(&diagnostic, tolerance, tolerance);
+	    if (swap_operands)
+		boolean_arc_tolerance = tolerance;
 	    int refined;
 	    try {
-		refined = evaluate_boolean(evaluated_brep, brep2, brep1, operation);
+		refined = evaluate_boolean(evaluated_brep, swap_operands ? brep2 : brep1,
+		    swap_operands ? brep1 : brep2, operation);
 	    } catch (const BooleanBudgetExceeded &) {
 		// Report the exhausted operation in the caller's face order.
-		for (int *index : {&diagnostic.face_index, &diagnostic.peer_face_index}) {
-		    if (*index >= brep2->m_F.Count())
-			*index -= brep2->m_F.Count();
-		    else if (*index >= 0)
-			*index += brep1->m_F.Count();
+		if (swap_operands) {
+		    for (int *index : {&diagnostic.face_index, &diagnostic.peer_face_index}) {
+			if (*index >= brep2->m_F.Count())
+			    *index -= brep2->m_F.Count();
+			else if (*index >= 0)
+			    *index += brep1->m_F.Count();
+		    }
 		}
 		*failure = diagnostic;
 		throw;
+	    } catch (const GeometryGenerationError &) {
+		// Keep the original open section and its face indices.
+		continue;
 	    }
 	    const double limit = boolean_rim_contact ? INTERSECTION_TOL : BN_TOL_DIST;
 	    if (refined == BREP_BOOLEAN_SUCCESS && boolean_maximum_trim_gap(*evaluated_brep) <= limit) {
