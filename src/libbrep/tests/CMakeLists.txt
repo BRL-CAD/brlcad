@@ -2040,6 +2040,10 @@ brlcad_add_test(
 )
 set_tests_properties(brep_corpus_m35_r1047_disjoint_invalid_subtractor PROPERTIES TIMEOUT 30)
 
+# The oversized subtractor makes every initial ray miss the cylinder.
+# A strict material comparison must still observe matching intervals.
+add_exact_corpus_test(m35 r1018 empty_sample_retry 3 4096 --ray-tolerance 0.000005)
+
 # At 16K deterministic rays this exact cylinder has one endpoint sample just
 # above the p99 threshold; the percentile settles well inside the unchanged
 # threshold at 64K.  Exercise the bounded sampling retry independently of the

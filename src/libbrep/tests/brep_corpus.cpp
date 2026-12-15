@@ -880,12 +880,36 @@ prepared_bounds(point_t minimum, point_t maximum, struct rt_i *rtip)
 }
 
 
+// A cutter may dwarf the entire region. Bound the prepared trees as
+// well as the individual solids so we can retry an empty comparison
+// without assuming that the converted shape contains the source.
+static ON_BoundingBox
+prepared_region_bounds(struct rt_i *rtip)
+{
+    ON_BoundingBox bounds;
+    struct region *regp;
+    for (BU_LIST_FOR(regp, region, &rtip->HeadRegion)) {
+	point_t lo, hi;
+	VSETALL(lo, INFINITY);
+	VSETALL(hi, -INFINITY);
+	if (!regp->reg_treetop || rt_bound_tree(regp->reg_treetop, lo, hi) < 0)
+	    return ON_BoundingBox();
+	const ON_BoundingBox box{ON_3dPoint(lo), ON_3dPoint(hi)};
+	if (!box.IsValid())
+	    return ON_BoundingBox();
+	bounds.Union(box);
+    }
+    return bounds;
+}
+
+
 // Prep can pad solid bounds by the tracing tolerance.  Keep the default
 // bounds for both the sampling sphere and the endpoint error threshold,
 // so changing the diagnostic tolerance replays exactly the same rays.
 static struct rt_i *
 prepare_comparison_object(struct db_i *dbip, const char *name,
-    double ray_tolerance, point_t minimum, point_t maximum)
+    double ray_tolerance, point_t minimum, point_t maximum,
+    ON_BoundingBox *region_bounds = nullptr)
 {
     struct rt_i *rtip = prepare_object(dbip, name, 0.0);
     if (!rtip)
@@ -894,6 +918,8 @@ prepare_comparison_object(struct db_i *dbip, const char *name,
 	rt_i_destroy(rtip);
 	return NULL;
     }
+    if (region_bounds)
+	*region_bounds = prepared_region_bounds(rtip);
     if (!(ray_tolerance > 0.0))
 	return rtip;
 
@@ -1317,8 +1343,10 @@ evaluate_component(const Options &options)
 
     record_stage(options, "preparing source CSG for semantic comparison");
     point_t common_min, common_max;
+    ON_BoundingBox region_bounds;
     struct rt_i *source = prepare_comparison_object(dbip, options.component.c_str(),
-	options.ray_tolerance, common_min, common_max);
+	options.ray_tolerance, common_min, common_max,
+	options.require_material_match ? &region_bounds : nullptr);
     if (!source) {
 	result.outcome = "semantic_unavailable";
 	result.detail = "source CSG is not raytraceable as a region hierarchy";
@@ -1380,6 +1408,22 @@ evaluate_component(const Options &options)
     record_stage(options, "comparing source and candidate semantics");
     int semantic_result = rt_crofton_compare(&result.comparison,
 	source, candidate, &parameters, 0, common_min, common_max);
+    bool retried_bounds = false;
+    if (semantic_result >= 0 && !result.comparison.source_hit_rays &&
+	!result.comparison.candidate_hit_rays && region_bounds.IsValid())
+    {
+	// Keep the entire candidate in view, including any extra material.
+	// Never replace evidence of a hit on either side.
+	region_bounds.Union(ON_BoundingBox(ON_3dPoint(candidate_min), ON_3dPoint(candidate_max)));
+	if (region_bounds.Diagonal().Length() < DIST_PNT_PNT(common_min, common_max)) {
+	    VMOVE(common_min, region_bounds.m_min);
+	    VMOVE(common_max, region_bounds.m_max);
+	    record_stage(options, "retrying empty sample with region bounds");
+	    semantic_result = rt_crofton_compare(&result.comparison,
+		source, candidate, &parameters, 0, common_min, common_max);
+	    retried_bounds = true;
+	}
+    }
     int64_t comparison_end = bu_gettime();
     double last_comparison_ms = static_cast<double>(comparison_end -
 	semantic_start) / 1000.0;
@@ -1478,6 +1522,11 @@ evaluate_component(const Options &options)
 	if (!adaptive_detail.empty())
 	    note << "; " << adaptive_detail;
 	adaptive_detail = note.str();
+    }
+    if (retried_bounds) {
+	if (!result.detail.empty())
+	    result.detail += "; ";
+	result.detail += "both samples empty with solid bounds, retried with region bounds";
     }
     if (!adaptive_detail.empty()) {
 	if (!result.detail.empty())
