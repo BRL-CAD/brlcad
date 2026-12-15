@@ -520,7 +520,7 @@ main(int argc, char **argv)
 {
     struct rt_wdb *db_fp;
     struct wmember all_hd;
-    const char *fname = "seashell.g";
+    const char *fname;
     const char *mode = "collection";
     double turns_ov = 0.0, expand_ov = 0.0;
     int res_ov = 0;

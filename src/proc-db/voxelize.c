@@ -76,8 +76,6 @@ sample_field(int field, fastf_t u, fastf_t v, fastf_t w)
     fastf_t x, y, z;
     fastf_t val;
 
-    val = 0.0;
-
     switch (field) {
 	case FIELD_GYROID:
 	    /* A triply-periodic minimal surface.  Scale the unit cube
@@ -142,7 +140,6 @@ sample_field(int field, fastf_t u, fastf_t v, fastf_t w)
 	    zy = cy;
 	    zz = cz;
 	    iter = 0;
-	    r = 0.0;
 	    while (iter < maxiter) {
 		r = sqrt(zx * zx + zy * zy + zz * zz);
 		if (r > 2.0)
