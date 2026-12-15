@@ -1462,7 +1462,7 @@ test_p1_occurrence_command(struct ged *gedp)
 	"translate", "-r", "5", "0", "0", NULL
     };
     ged_edit_session_ref intermediate_session = GED_EDIT_SESSION_REF_NULL;
-    mat_t matrix;
+    mat_t matrix = MAT_INIT_IDN;
     CHECK(ged_exec(gedp, 9, intermediate) == BRLCAD_OK &&
 	find_occurrence_session(gedp, "duplicates.c/tor.s@1",
 	    &intermediate_session) == GED_EDIT_OK &&
@@ -1552,6 +1552,7 @@ test_p1_occurrence_command(struct ged *gedp)
 	"edit", "--occurrence", "duplicates.c/tor.s", "cancel", NULL
     };
     ged_edit_session_ref lifecycle_session = GED_EDIT_SESSION_REF_NULL;
+    mat_t lifecycle_matrix = MAT_INIT_IDN;
     point_t lifecycle_origin = VINIT_ZERO;
     CHECK(ged_exec(gedp, 9, tentative) == BRLCAD_OK &&
 	ged_exec(gedp, 4, checkpoint) == BRLCAD_OK &&
@@ -1560,9 +1561,9 @@ test_p1_occurrence_command(struct ged *gedp)
 	find_occurrence_session(gedp, "duplicates.c/tor.s",
 	    &lifecycle_session) == GED_EDIT_OK &&
 	ged_edit_session_occurrence_matrix_get(gedp, lifecycle_session,
-	    matrix) == GED_EDIT_OK,
+	    lifecycle_matrix) == GED_EDIT_OK,
 	"occurrence lifecycle restores its checkpoint and remains active");
-    MAT4X3PNT(lifecycle_origin, matrix, origin);
+    MAT4X3PNT(lifecycle_origin, lifecycle_matrix, origin);
     CHECK(NEAR_EQUAL(lifecycle_origin[X], 11.0, NEAR_ENOUGH) &&
 	ged_exec(gedp, 4, cancel) == BRLCAD_OK &&
 	NEAR_EQUAL(path_x_translation(gedp, "duplicates.c/tor.s"), 10.0,
@@ -4223,7 +4224,10 @@ static void
 test_p5_arb8_move_face(struct ged *gedp)
 {
     struct rt_arb_internal before;
-    read_arb8(gedp, "arb8.s", &before);
+    if (read_arb8(gedp, "arb8.s", &before) != BRLCAD_OK) {
+        CHECK(0, "arb8.s: read arb8 before move_face");
+        return;
+    }
 
     /* Move face 0 through point (0, 0, -7) */
     const char *av[] = { "edit", "arb8.s", "move_face",
