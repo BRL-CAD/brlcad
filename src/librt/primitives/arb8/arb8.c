@@ -3533,6 +3533,17 @@ arb_brep_corners(struct rt_arb_internal *result,
 	if (n < 3 || bg_make_pnt_3planes(result->pt[i], planes[0], planes[1], planes[2]) < 0)
 	    return 0;
 
+	/* Keep coordinates fixed by an incident plane. A determinant
+	 * quotient can offset even an axis-aligned face by a few ulps
+	 * and leave a thin sheet over a flush opening. */
+	for (int j = 0; j < n; ++j) {
+	    for (int axis = X; axis <= Z; ++axis) {
+		if (ZERO(planes[j][(axis + 1) % 3]) && ZERO(planes[j][(axis + 2) % 3]) &&
+		    ZERO(DIST_PNT_PLANE(arb->pt[i], planes[j])))
+		    result->pt[i][axis] = arb->pt[i][axis];
+	    }
+	}
+
 	/* Nearly dependent planes can move an intersection far from
 	 * its corner or beyond a nonincident face.  At an apex all
 	 * incident planes must agree, including any fourth plane. */
