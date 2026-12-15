@@ -52,6 +52,20 @@ struct ged_rtcheck {
     int draw_read_failed;
 };
 
+static int
+rtcheck_abort_clbk(int UNUSED(ac), const char **UNUSED(av), void *u1, void *u2)
+{
+    int aborted = u1 ? *(int *)u1 : 0;
+    struct ged_rtcheck *rtcp = (struct ged_rtcheck *)u2;
+    if (!aborted || !rtcp)
+	return BRLCAD_OK;
+
+    if (rtcp->vbp)
+	bv_vlblock_free(rtcp->vbp);
+    BU_PUT(rtcp, struct ged_rtcheck);
+    return BRLCAD_OK;
+}
+
 static void
 rtcheck_handler_cleanup(struct ged_rtcheck *rtcp)
 {
@@ -299,6 +313,8 @@ ged_rtcheck2_core(struct ged *gedp, int argc, const char *argv[])
     rtcp->rrtp->stdin_active = 0;
     rtcp->rrtp->stdout_active = 0;
     rtcp->rrtp->stderr_active = 0;
+    rtcp->rrtp->end_clbk = &rtcheck_abort_clbk;
+    rtcp->rrtp->end_clbk_data = (void *)rtcp;
     bu_ptbl_ins(&gedp->ged_subp, (long *)rtcp->rrtp);
 
     if (gedp->ged_create_io_handler) {
