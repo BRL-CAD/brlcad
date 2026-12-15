@@ -706,9 +706,11 @@ add_brep_boolean_success_case(
 # The adjacent cylindrical faces share a support. Discarding the rim
 # cuts leaves 34 unmatched edges. Keep the short connecting edges in
 # the refined result to close the gap within 0.0002 mm.
+# Three flush openings each had an extra face across the end of the
+# panel. Reconstructing the ARB corners on the end plane removes them.
 add_brep_boolean_success_case(
   brep_boolean_clipped_corner brep_boolean_trim_ends corners.r
-  --require-faces 67 --require-trim-closure --require-material-match
+  --require-faces 64 --require-trim-closure --require-material-match
   --ray-tolerance 0.000005 --max-trim-gap 0.0002 TIMEOUT_SECONDS 240
 )
 # The same flange meets one wall along most of its width and the
@@ -765,6 +767,14 @@ add_brep_boolean_success_case(
   --require-faces 10 --require-trim-closure --require-material-match
   --ray-tolerance 0.000005
   --require-interval 12693.8193359375,0,1000,0,0,1,310.000091681477,1029.99952208118
+)
+# Both ends of the channel are flush with the cutter. Rounding the
+# reconstructed ARB corners used to leave two extra faces across the
+# opening even when all material intervals matched.
+add_brep_boolean_success_case(
+  brep_boolean_arb_flush_ends brep_boolean_arb_contact channel.r
+  --require-faces 10 --require-trim-closure --require-material-match
+  --ray-tolerance 0.000005 --require-interval 10050,0,-1,0,0,1,615,616
 )
 # One face of the shell spans coplanar patches on two disconnected
 # pieces of its neighbour. The union must close in either order.
