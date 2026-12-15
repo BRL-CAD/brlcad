@@ -351,7 +351,7 @@ static std::vector<double>
 x3d_parse_doubles(const char *text)
 {
     std::vector<double> ret;
-    if (BU_STR_EMPTY(text))
+    if (!text || BU_STR_EMPTY(text))
 	return ret;
 
     std::string clean(text);
