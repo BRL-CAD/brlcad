@@ -666,6 +666,13 @@ add_brep_boolean_success_fixture(
   brep_boolean_trim_ends --require-faces 14 --require-trim-closure
   --require-material-match --ray-tolerance 0.000005 TIMEOUT_SECONDS 90
 )
+# One more cut brings four edge uses close enough for geometric
+# stitching to close the shell with inconsistent face orientations.
+add_brep_boolean_success_case(
+  brep_boolean_oriented_edges brep_boolean_trim_ends oriented.r
+  --require-faces 21 --require-trim-closure --require-material-match
+  --ray-tolerance 0.000005 TIMEOUT_SECONDS 180
+)
 
 # On the rational section in r.tail40, snapping the last 6e-12 of
 # the parameter interval moves the endpoint almost 0.0005 mm.
