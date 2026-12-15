@@ -355,7 +355,7 @@ db_dirdelete(struct db_i *dbip, struct directory *dp)
 int
 db_rename(struct db_i *dbip, struct directory *dp, const char *newname)
 {
-    struct directory *findp;
+    struct directory **link;
     struct directory **headp;
     struct directory old_entry;
     int notify;
@@ -363,23 +363,12 @@ db_rename(struct db_i *dbip, struct directory *dp, const char *newname)
     RT_CK_DBI(dbip);
     RT_CK_DIR(dp);
 
-    /* Remove from linked list */
-    headp = &(dbip->i->dbi_Head[db_dirhash(dp->d_namep)]);
-    if (*headp == dp) {
-	/* Was first on list, dequeue */
-	*headp = dp->d_forw;
-    } else {
-	for (findp = *headp; findp != RT_DIR_NULL; findp = findp->d_forw) {
-	    if (findp->d_forw != dp)
-		continue;
-	    /* Dequeue */
-	    findp->d_forw = dp->d_forw;
-	    goto out;
-	}
+    link = &dbip->i->dbi_Head[db_dirhash(dp->d_namep)];
+    while (*link && *link != dp)
+	link = &(*link)->d_forw;
+    if (!*link)
 	return -1;		/* ERROR: can't find */
-    }
 
-out:
     db_notify_changed(dbip, dp, DB_CB_PRE_DELETE);
 
     /* Present the old name as a detached entry once the new name is live. */
@@ -389,7 +378,8 @@ out:
     if (notify)
 	RT_DIR_SET_NAMEP(&old_entry, dp->d_namep);
 
-    /* Effect new name */
+    /* Remove from linked list and effect new name */
+    *link = dp->d_forw;
     RT_DIR_FREE_NAMEP(dp);			/* frees d_namep */
     RT_DIR_SET_NAMEP(dp, newname);	/* sets d_namep */
 
