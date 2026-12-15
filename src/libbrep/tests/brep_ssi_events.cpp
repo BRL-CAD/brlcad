@@ -218,10 +218,11 @@ check_sampled_section()
     const auto *first = event.m_curveA;
     const auto *second = event.m_curveB;
     if (!offset.Translate(ON_3dVector::YAxis) ||
-	ssi_fit::fit(event, plane, offset, tolerance) ||
+	ssi_fit::fit(event, plane, offset, tolerance, tolerance) ||
+	ssi_fit::fit(event, plane, extrusion, SSI_INTERSECTION_TOLERANCE, tolerance) ||
 	model != event.m_curve3d || first != event.m_curveA || second != event.m_curveB)
 	return 1;
-    if (!ssi_fit::fit(event, plane, extrusion, tolerance) ||
+    if (!ssi_fit::fit(event, plane, extrusion, tolerance, tolerance) ||
 	!coherent_ssi_event(event, &plane, &extrusion, tolerance) ||
 	event.m_curve3d->PointAtStart().DistanceTo(points[0]) > ON_ZERO_TOLERANCE ||
 	event.m_curve3d->PointAtEnd().DistanceTo(*points.Last()) > ON_ZERO_TOLERANCE)
@@ -231,6 +232,58 @@ check_sampled_section()
 		curve->SpanCount() != event.m_curve3d->SpanCount())
 	    return 1;
     }
+    return 0;
+}
+
+
+// Two planes intersect in a line. The wall covers three eighths of
+// its width in the first half of its parameter domain. Smoothing the
+// change of speed across the knot moves the pullback off the line's
+// corresponding model point, even with a knot at the crossing.
+static int
+check_section_knot()
+{
+    ON_NurbsSurface plane, wall(3, false, 2, 2, 3, 2);
+    if (!make_affine_planar_surface(plane, ON_3dPoint::Origin,
+	    ON_3dVector::XAxis, ON_3dVector::YAxis))
+	return 1;
+    constexpr double join = 3.0 / 8.0;
+    const double widths[] = {0.0, join, 1.0};
+    for (int i = 0; i < 3; ++i) {
+	wall.SetKnot(0, i, 0.5 * i);
+	wall.SetCV(i, 0, ON_3dPoint(widths[i], 0.5, -1.0));
+	wall.SetCV(i, 1, ON_3dPoint(widths[i], 0.5, 1.0));
+    }
+    wall.SetKnot(1, 0, 0.0);
+    wall.SetKnot(1, 1, 1.0);
+    if (!wall.IsValid())
+	return 1;
+
+    constexpr int spans = 2048;
+    constexpr double tolerance = 1.0e-6;
+    ON_3dPointArray points, parameters;
+    for (int i = 0; i <= spans; ++i) {
+	const double x = double(i) / spans;
+	const double u = x <= join ? x / join : 1.0 + (x - join) / (1.0 - join);
+	points.Append(ON_3dPoint(x, 0.5, 0));
+	parameters.Append(ON_3dPoint(0.5 * u, 0.5, 0));
+    }
+    ON_SSX_EVENT event;
+    event.m_type = ON_SSX_EVENT::ssx_transverse;
+    event.m_curve3d = new ON_PolylineCurve(points);
+    event.m_curveA = new ON_PolylineCurve(parameters);
+    event.m_curveB = new ON_PolylineCurve(points);
+    if (!event.m_curveA->ChangeDimension(2) || !event.m_curveB->ChangeDimension(2) ||
+	    !ssi_fit::fit(event, wall, plane, SSI_INTERSECTION_TOLERANCE, tolerance) ||
+	    !coherent_ssi_event(event, &wall, &plane, tolerance))
+	return 1;
+    const double knot = event.m_curveA->Domain().ParameterAt(join);
+    ON_3dPoint p;
+    ON_3dVector left, right;
+    if (!event.m_curveA->Ev1Der(knot, p, left, -1) ||
+	    !event.m_curveA->Ev1Der(knot, p, right, 1) ||
+	    !ON_NearZero(p.x - 0.5) || !ON_NearZero(join * left.x - (1.0 - join) * right.x))
+	return 1;
     return 0;
 }
 
@@ -2904,7 +2957,8 @@ main(int, char *argv[])
     bu_setprogname(argv[0]);
     // The gap is resolvable but smaller than the SSI sample spacing.
     const double end_offset = 0.005;
-    return check_sample_order() + check_sampled_section() + check_short_open_section() +
+    return check_sample_order() + check_sampled_section() + check_section_knot() +
+	check_short_open_section() +
 	check_affine_planar_events() + check_planar_ruled_events() +
 	check_planar_parallel_ruled_events() +
 	check_shared_ruling() + check_ruled_patch_overlap() + check_open_ruled_sections() +

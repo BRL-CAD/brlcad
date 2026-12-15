@@ -20039,11 +20039,12 @@ boolean_loop_is_model_point(
 
 
 // A thin face may have two edges with the same endpoints. Require
-// the original directed trim, including its parameterization. Only
-// callers checking both sides of an edge can use a retained end.
+// the original directed trim, including its parameterization. For a
+// topology match, require a surviving endpoint. A synchronized spline
+// can also supply the geometry of an interior subcurve.
 static const ON_BrepTrim *
 matching_source_trim(const ON_BrepFace &source, const ON_Curve &result,
-    int *retained_end = nullptr)
+    int *retained_end = nullptr, bool allow_subcurve = false)
 {
     ON_NurbsCurve curve;
     if (result.GetNurbForm(curve) != 1)
@@ -20061,23 +20062,29 @@ matching_source_trim(const ON_BrepFace &source, const ON_Curve &result,
 		continue;
 	    int end = -1;
 	    double tolerance = 0.0;
-	    if (trim->Domain() != domain) {
-		if (!retained_end || !trim->Domain().Includes(domain))
-		    continue;
-		if (EQUAL(trim->Domain().Min(), domain.Min()))
-		    end = 0;
-		else if (EQUAL(trim->Domain().Max(), domain.Max()))
-		    end = 1;
-		else
+	    const bool clipped = trim->Domain() != domain;
+	    if (clipped) {
+		if ((!retained_end && !allow_subcurve) || !trim->Domain().Includes(domain))
 		    continue;
 		// Splitting and then restricting the original curve can
 		// round the interpolated control in different directions.
-		tolerance = ON_EPSILON * std::max({1.0,
-		    curve.PointAtStart().MaximumCoordinate(),
-		    curve.PointAtEnd().MaximumCoordinate()});
+		if (retained_end) {
+		    if (EQUAL(trim->Domain().Min(), domain.Min()))
+			end = 0;
+		    else if (EQUAL(trim->Domain().Max(), domain.Max()))
+			end = 1;
+		    else
+			continue;
+		    tolerance = ON_EPSILON * std::max({1.0,
+			curve.PointAtStart().MaximumCoordinate(),
+			curve.PointAtEnd().MaximumCoordinate()});
+		} else {
+		    // The caller also checks the lift on every span.
+		    tolerance = ON_ZERO_TOLERANCE;
+		}
 	    }
 	    ON_NurbsCurve original;
-	    if (trim->GetNurbForm(original, 0.0, end >= 0 ? &domain : nullptr) != 1 ||
+	    if (trim->GetNurbForm(original, 0.0, clipped ? &domain : nullptr) != 1 ||
 		!curve.IsDuplicate(original, false, tolerance))
 		continue;
 	    if (match)
@@ -20088,6 +20095,52 @@ matching_source_trim(const ON_BrepFace &source, const ON_Curve &result,
 	}
     }
     return match;
+}
+
+
+// A later cut can shorten a fitted SSI trim at either end. Use the
+// corresponding interval of the original spline only when the directed
+// trim and model edge still share a parameterization. Otherwise a trim
+// interval need not correspond to the same part of the edge.
+static ON_Curve *
+clipped_source_spline(const ON_BrepTrim &source, const ON_Surface &surface,
+    const ON_Curve &trim)
+{
+    const ON_BrepEdge *edge = source.Edge();
+    if (!edge || edge->Degree() != trim.Degree())
+	return nullptr;
+    std::unique_ptr<ON_Curve> curve(edge->DuplicateCurve());
+    const ON_Interval domain = source.Domain();
+    const int count = trim.SpanCount();
+    if (!curve || (source.m_bRev3d && !curve->Reverse()) ||
+	    !curve->SetDomain(domain.Min(), domain.Max()) ||
+	    !curve->Trim(trim.Domain()) || !curve->IsValid() ||
+	    count < 1 || curve->SpanCount() != count)
+	return nullptr;
+
+    // Uniform sampling over the whole domain can miss a short span on
+    // either side of a surface knot. Check the common grid directly.
+    std::vector<double> model(count + 1), parameter(count + 1);
+    if (!curve->GetSpanVector(model.data()) || !trim.GetSpanVector(parameter.data()))
+	return nullptr;
+    const auto agrees = [&](double t) {
+	const ON_3dPoint uv = trim.PointAt(t);
+	const ON_3dPoint p = boolean_surface_point_at(&surface, uv);
+	return uv.IsValid() && p.IsValid() &&
+	    p.DistanceTo(curve->PointAt(t)) <= BOOLEAN_REFINED_TRIM_TOL;
+    };
+    for (int i = 0; i <= count; ++i) {
+	if (!ON_NearZero(model[i] - parameter[i]) || !agrees(parameter[i]))
+	    return nullptr;
+	if (i > 0) {
+	    const ON_Interval span(parameter[i - 1], parameter[i]);
+	    for (double fraction : {0.25, 0.5, 0.75}) {
+		if (!agrees(span.ParameterAt(fraction)))
+		    return nullptr;
+	    }
+	}
+    }
+    return curve.release();
 }
 
 
@@ -20385,12 +20438,17 @@ add_elements(
 	    if (lifted && connects_vertices(*lifted)) {
 		c3d = lifted.release();
 	    } else {
-		const ON_BrepTrim *source = matching_source_trim(source_face, *loop[k]);
+		const bool fitted = !lifted && loop[k]->Degree() == 3;
+		const ON_BrepTrim *source = matching_source_trim(source_face, *loop[k],
+		    nullptr, fitted);
 		const ON_BrepEdge *edge = source ? source->Edge() : nullptr;
+		if (source && fitted)
+		    c3d = clipped_source_spline(*source, *srf, *loop[k]);
 		// An open trim with no lift may have inherited a coarse
 		// model edge from a previous cut. Check its interior and
 		// direction before carrying that approximation forward.
-		if (edge && edge->IsClosed() == loop[k]->IsClosed() &&
+		if (!c3d && edge && source->Domain() == loop[k]->Domain() &&
+		    edge->IsClosed() == loop[k]->IsClosed() &&
 		    (lifted || edge->IsClosed() ||
 		     boolean_parameter_curve_follows_edge(srf, loop[k],
 			 *edge, source->m_bRev3d, INTERSECTION_TOL)))
@@ -24324,11 +24382,8 @@ get_face_intersection_curves(
 			continue;
 		    }
 		    if (is_boolean_ssi_curve_event(events[k])) {
-			// Only fit on the finest pass. At coarser precision
-			// the change in a grazing cut can move a clipped
-			// endpoint beyond the model's trim closure tolerance.
-			if (boolean_ssi_tolerance <= BOOLEAN_REFINED_TRIM_TOL)
-			    ssi_fit::fit(events[k], *surf1, *surf2, boolean_ssi_tolerance);
+			ssi_fit::fit(events[k], *surf1, *surf2, boolean_ssi_tolerance,
+			    std::min(boolean_ssi_tolerance, BOOLEAN_REFINED_TRIM_TOL));
 			get_subcurves_inside_faces(shared_curves, brep1, brep2,
 			    i, j, &events[k]);
 		    }

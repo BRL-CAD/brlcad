@@ -13,6 +13,7 @@ changes made.  See document footer for additional details.
 --- 202X-XX-XX  Release 7.48.0                                     ---
 ----------------------------------------------------------------------
 
+* preserved fitted B-Rep cuts across surface knots - Cliff Yapp
 * kept B-Rep cuts along shared curved walls - Cliff Yapp
 * preserved short B-Rep edges at overlapping trims - Cliff Yapp
 * joined B-Rep shells across a common planar face - Cliff Yapp
