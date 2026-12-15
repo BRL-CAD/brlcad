@@ -569,9 +569,10 @@ wgl_choose_visual(struct fb *ifp)
 static int
 wgl_open(struct fb *ifp, const char *file, int width, int height)
 {
+    static const char window_class[] = "Win OpenGL";
     static char title[128];
     int mode;
-    WNDCLASS wndclass;
+    WNDCLASSA wndclass;
     int gotvisual;
 
     FB_CK_FB(ifp->i);
@@ -682,19 +683,19 @@ wgl_open(struct fb *ifp, const char *file, int width, int height)
     wndclass.cbClsExtra    = 0;
     wndclass.cbWndExtra    = 0;
     wndclass.hInstance     = Tk_GetHINSTANCE();
-    wndclass.hIcon         = LoadIcon (Tk_GetHINSTANCE(), "Win OpenGL");
-    wndclass.hCursor       = LoadCursor (NULL, IDC_ARROW);
+    wndclass.hIcon         = LoadIconA(Tk_GetHINSTANCE(), window_class);
+    wndclass.hCursor       = LoadCursorW(NULL, IDC_ARROW);
     wndclass.hbrBackground = (HBRUSH)(COLOR_WINDOW+1);
-    wndclass.lpszMenuName  = "Win OpenGL";
-    wndclass.lpszClassName = "Win OpenGL";
+    wndclass.lpszMenuName  = window_class;
+    wndclass.lpszClassName = window_class;
 
-    RegisterClass(&wndclass);
+    RegisterClassA(&wndclass);
 
     titleBarHeight = GetSystemMetrics(SM_CYCAPTION);
     borderWidth = GetSystemMetrics(SM_CYFRAME);
 
-    WGL(ifp)->hwnd =  CreateWindow(
-	"Win OpenGL",  /* pointer to registered class name */
+    WGL(ifp)->hwnd =  CreateWindowA(
+	window_class,  /* pointer to registered class name */
 	title, /* pointer to window name */
 	WS_OVERLAPPEDWINDOW | WS_CLIPSIBLINGS | WS_CLIPCHILDREN, /* window style */
 	CW_USEDEFAULT, /* horizontal position of window */
