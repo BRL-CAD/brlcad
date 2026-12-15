@@ -209,9 +209,15 @@ build_shell_plan(const ON_Brep &brep, BrepShellPlan &plan,
     for (size_t i = 0; i < count; ++i) {
 	const ON_Brep *inner = component_breps[i].get();
 	for (size_t j = 0; j < count; ++j) {
-	    if (i == j || !bounds[j].Includes(bounds[i], true) ||
-		    !inner->m_V.Count() ||
-		    !ON_BrepPointInside(inner->m_V[0].Point(), component_breps[j].get()))
+	    if (i == j || !bounds[j].Includes(bounds[i], true))
+		continue;
+	    // A vertex within the boundary tolerance of a thin wall may
+	    // not classify as interior. Shell ordering is arbitrary.
+	    int vertex = 0;
+	    while (vertex < inner->m_V.Count() &&
+		    !ON_BrepPointInside(inner->m_V[vertex].Point(), component_breps[j].get()))
+		++vertex;
+	    if (vertex == inner->m_V.Count())
 		continue;
 	    // A single interior vertex does not rule out a crossing shell.
 	    ON_Brep remainder;

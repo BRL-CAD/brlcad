@@ -83,11 +83,13 @@ require_entity_count("${pair_text}" "STYLED_ITEM" 2 "disjoint presentation")
 # A hollow box encloses a second hollow box within its cavity. A
 # third solid is separate. Each void must belong to its immediate
 # enclosing solid even if traversal visits an inner shell first.
+# The first cavity vertex is within the point classifier's boundary
+# tolerance of the 0.00005 mm bottom wall. Other vertices are clear.
 set(mixed_step "${OUTPUT_DIR}/g_step_brep_mixed.stp")
 file(REMOVE "${mixed_step}")
 execute_process(
   COMMAND "${MGED}" -c "${input}"
-    "in lone.s rpp -8 -3 -1 1 -1 1; in outer.s rpp 0 20 0 20 0 20; in inner.s rpp 2 18 2 18 2 18; in island.s rpp 5 12 5 12 5 12; in pocket.s rpp 7 10 7 10 7 10; comb hollow.c u outer.s - inner.s; comb island.c u island.s - pocket.s; comb mixed.c u lone.s u hollow.c u island.c; brep mixed.c brep mixed.b; attr set mixed.b color 255/0/0"
+    "in lone.s rpp -8 -3 -1 1 -1 1; in outer.s rpp 0 20 0 20 0 20; in inner.s rpp 2 18 2 18 0.00005 18; in island.s rpp 5 12 5 12 5 12; in pocket.s rpp 7 10 7 10 7 10; comb hollow.c u outer.s - inner.s; comb island.c u island.s - pocket.s; comb mixed.c u lone.s u hollow.c u island.c; brep mixed.c brep mixed.b; attr set mixed.b color 255/0/0"
   RESULT_VARIABLE mixed_result
   OUTPUT_VARIABLE mixed_output
   ERROR_VARIABLE mixed_error
