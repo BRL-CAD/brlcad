@@ -17336,9 +17336,11 @@ split_linear_trim(double t, ON_Curve *&first, ON_Curve *&last)
 std::vector<ON_SimpleArray<ON_Curve *> >
 split_face_into_loops(
     const TrimmedFace *orig_face,
-    LinkedCurve &linked_curve)
+    LinkedCurve &linked_curve,
+    bool &chord)
 {
     std::vector<ON_SimpleArray<ON_Curve *> > out;
+    chord = false;
 
     if (linked_curve.IsClosed()) {
 	ON_SimpleArray<ON_Curve *> loop;
@@ -17746,6 +17748,15 @@ split_face_into_loops(
 	}
     }
 
+    // One straight span entering and leaving a disk once divides
+    // its boundary into complementary paths. Exclude tangencies and
+    // overlaps, which can run along the rim instead of splitting it.
+    chord = orig_face->m_innerloop.empty() && !has_outerloop_overlap &&
+	clx_points.Count() == 2 && linked_geometry->Degree() == 1 &&
+	linked_geometry->SpanCount() == 1 &&
+	clx_points[0].m_dir == IntersectPoint::IN_HIT &&
+	clx_points[1].m_dir == IntersectPoint::OUT_HIT;
+
     clx_points.Append(new_pts.Count(), new_pts.Array());
     clx_points.QuickSort(loop_t_compare);
 
@@ -17777,6 +17788,7 @@ split_face_into_loops(
 		    const ON_Interval span = data ? data->span : ON_Interval();
 		    if (!remainder->Split(ipt.m_seg_t, portion_before_ipt, remainder) &&
 			!split_linear_trim(ipt.m_seg_t, portion_before_ipt, remainder)) {
+			chord = false;
 			bu_log("Split failed.\n");
 			bu_log("Domain: [%f, %f]\n", end_t, start_t);
 			bu_log("m_seg_t: %f\n", ipt.m_seg_t);
@@ -18178,12 +18190,13 @@ split_trimmed_face(
 	}
 
 	// get current ssx curve as closed loops
+	bool chord = false;
 	if (ssx_curves[i].IsClosed()) {
 	    ON_SimpleArray<ON_Curve *> loop;
 	    ssx_curves[i].AppendCurvesToArray(loop);
 	    ssx_loops.push_back(loop);
 	} else {
-	    ssx_loops = split_face_into_loops(orig_face, ssx_curves[i]);
+	    ssx_loops = split_face_into_loops(orig_face, ssx_curves[i], chord);
 	}
 
 	// combine each intersection loop with the original face (or
@@ -18233,7 +18246,25 @@ split_trimmed_face(
 		intersect_loops.ClearInnerloops();
 	    }
 	}
-	free_loops(ssx_loops);
+	// A chord through a disk gives two complementary closed loops.
+	// Clipping them against the same rim again can detach a short
+	// arc as a spurious face. In that case keep the original split.
+	// Later cuts must still intersect the pieces from earlier ones.
+	const auto open_arc = [](const TrimmedFace *face) {
+	    const auto &loop = face->m_outerloop;
+	    return loop.Count() == 1 && !loop[0]->IsClosed();
+	};
+	if (i == 0 && chord && ssx_loops.size() == 2 && next_out.Count() > 2 &&
+	    std::any_of(next_out.Array(), next_out.Array() + next_out.Count(), open_arc) &&
+	    !loop_is_degenerate(ssx_loops[0]) && !loop_is_degenerate(ssx_loops[1])) {
+	    for (int j = 0; j < next_out.Count(); ++j)
+		delete next_out[j];
+	    next_out.Empty();
+	    for (auto &loop : ssx_loops)
+		next_out.Append(make_face_from_loops(orig_face, loop, {}));
+	} else {
+	    free_loops(ssx_loops);
+	}
 
 	if (next_out.Count() > 0) {
 	    // replace previous faces with the new ones
@@ -38490,20 +38521,27 @@ boolean_align_rim_corners(ON_Brep &brep, const ON_Brep &a, const ON_Brep &b)
 }
 
 
+static bool
+boolean_polygonal_boundary(const ON_Brep &solid)
+{
+    if (solid.m_L.Count() != solid.m_F.Count())
+	return false;
+    for (int i = 0; i < solid.m_E.Count(); ++i)
+	if (solid.m_E[i].Degree() != 1)
+	    return false;
+    return true;
+}
+
+
 // Require one polygon per supporting plane. Check the edges first
 // so a curved operand need not go through convexity testing.
 static bool
 boolean_convex_pair(const ON_Brep &a, const ON_Brep &b, double roundoff,
     std::vector<ON_Plane> &first, std::vector<ON_Plane> &second)
 {
-    if (roundoff >= INTERSECTION_TOL || a.m_L.Count() != a.m_F.Count() ||
-	b.m_L.Count() != b.m_F.Count())
+    if (roundoff >= INTERSECTION_TOL ||
+	!boolean_polygonal_boundary(a) || !boolean_polygonal_boundary(b))
 	return false;
-    for (const ON_Brep *operand : {&a, &b}) {
-	for (int i = 0; i < operand->m_E.Count(); ++i)
-	    if (operand->m_E[i].Degree() != 1)
-		return false;
-    }
     return brep_boolean_convex_planes(a, first, roundoff) &&
 	brep_boolean_convex_planes(b, second, roundoff);
 }
@@ -39271,10 +39309,11 @@ boolean_thin_overlap(const ON_Brep &first, const ON_Brep &second, double resolut
 // a closed solid without the intended material. Look for supporting
 // faces that SSI would treat as coincident only at coarse resolution.
 static bool
-boolean_convex_contact_needs_refinement(const ON_Brep &a, const ON_Brep &b,
+boolean_planar_contact_needs_refinement(const ON_Brep &a, const ON_Brep &b,
     op_type operation)
 {
-    if (operation != BOOLEAN_UNION && operation != BOOLEAN_INTERSECT)
+    if (operation != BOOLEAN_UNION && operation != BOOLEAN_INTERSECT &&
+	operation != BOOLEAN_DIFF)
 	return false;
 
     ON_BoundingBox bounds(a.BoundingBox());
@@ -39285,17 +39324,41 @@ boolean_convex_contact_needs_refinement(const ON_Brep &a, const ON_Brep &b,
     const double roundoff = boolean_loop_closure_tolerance(
 	boolean_coordinate_roundoff_tolerance(bounds));
     std::vector<ON_Plane> first, second;
-    if (!boolean_convex_pair(a, b, roundoff, first, second))
+    if (operation == BOOLEAN_DIFF) {
+	// The planar solver handles polygonal operands. A prior curved
+	// cut can leave part of the same supporting wall in a mixed
+	// shell. Only the cutter needs to be convex in this case.
+	if (roundoff >= INTERSECTION_TOL || !boolean_polygonal_boundary(b) ||
+	    boolean_polygonal_boundary(a) || !brep_boolean_convex_planes(b, second, roundoff))
+	    return false;
+    } else if (!boolean_convex_pair(a, b, roundoff, first, second))
 	return false;
 
     // A union can fill a gap between opposing walls. An intersection
     // can discard one of two cuts with nearly equal outward normals.
     for (int i = 0; i < a.m_F.Count(); ++i) {
 	const ON_BrepFace &left = a.m_F[i];
+	ON_3dVector normal;
+	if (operation == BOOLEAN_DIFF) {
+	    ON_Plane plane;
+	    if (!left.SurfaceOf()->IsPlanar(&plane, roundoff))
+		continue;
+	    normal = left.m_bRev ? -plane.zaxis : plane.zaxis;
+	    // A cutter extending through the plane leaves no floor.
+	    // For a convex polyhedron the vertices bound its entire
+	    // extent, including where untrimmed supports extend past it.
+	    const auto inside = [&](const ON_BrepVertex &v) {
+		return (v.point - plane.origin) * normal < -roundoff;
+	    };
+	    if (!std::all_of(b.m_V.Array(), b.m_V.Array() + b.m_V.Count(), inside))
+		continue;
+	} else {
+	    normal = first[i].Normal();
+	}
 	const ON_BoundingBox box = left.BoundingBox();
 	for (int j = 0; j < b.m_F.Count(); ++j) {
 	    const ON_BrepFace &right = b.m_F[j];
-	    const bool opposed = first[i].Normal() * second[j].Normal() < 0.0;
+	    const bool opposed = normal * second[j].Normal() < 0.0;
 	    if (opposed != (operation == BOOLEAN_UNION) ||
 		box.MinimumDistanceTo(right.BoundingBox()) > INTERSECTION_TOL)
 		continue;
@@ -39566,8 +39629,8 @@ ON_Boolean(ON_Brep *evaluated_brep, const ON_Brep *brep1,
 	    // its original parameterization. Resolve distinct supporting
 	    // planes before accepting a seemingly coincident boundary.
 	    const bool refine = !prefer_planar &&
-		boolean_convex_contact_needs_refinement(*brep1, *brep2, operation);
-	    if (refine && operation == BOOLEAN_UNION) {
+		boolean_planar_contact_needs_refinement(*brep1, *brep2, operation);
+	    if (refine && (operation == BOOLEAN_UNION || operation == BOOLEAN_DIFF)) {
 		status = evaluate_scaled_boolean(evaluated_brep, *brep1, *brep2, operation);
 	    } else {
 		status = evaluate_boolean(evaluated_brep, brep1, brep2, operation,

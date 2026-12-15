@@ -289,6 +289,20 @@ foreach(part touch reverse abut overlap)
 endforeach()
 unset(wall_faces)
 
+# At y = -8 the circular ends of the 0.00005 mm floor lie at
+# x = +/-sqrt(12^2 - 8^2). A ray along the floor checks both ends.
+add_brep_boolean_fixture(brep_boolean_recessed_wall)
+add_brep_boolean_success_case(
+  brep_boolean_recessed_wall_floor brep_boolean_recessed_wall floor.r
+  --require-faces 12 --require-trim-closure --require-material-match
+  --ray-tolerance 0.000005 --require-interval -20,-8,0.000025,1,0,0,11.05572809,28.94427191
+)
+add_brep_boolean_success_case(
+  brep_boolean_recessed_wall_flush brep_boolean_recessed_wall flush.r
+  --require-faces 8 --require-trim-closure --require-material-match
+  --ray-tolerance 0.000005 --require-interval -20,8,0.000025,1,0,0,11.05572809,28.94427191
+)
+
 # An interior sample on the taper can land within tolerance of the
 # cutter's rim. The subtraction used to discard part of the outer wall.
 add_brep_boolean_fixture(brep_boolean_tapered_wall)
@@ -1968,6 +1982,13 @@ add_brep_boolean_success_case(
 # Later unions must preserve the two narrow gaps at the oblique ends.
 add_exact_corpus_test(havoc r.tgear4 shared_bore 60 262144 TIMEOUT 90 --ray-tolerance 0.000005 --require-trim-closure)
 
+# A curved cut precedes a recessed planar cutter. Intersecting the
+# first split with its parent again loses one side of the thin wall.
+add_exact_corpus_test(havoc rt_r.pyl1_atch recessed_wall 33 65536 TIMEOUT 420
+  --ray-tolerance 0.000005 --require-trim-closure
+  --require-interval 11627,-1345,1600,0,0,-1,81.376187123,81.376231203
+)
+
 # The equator and the start of the bore differ by 1/1024 mm.  Keep
 # both stations even though the radial difference is much smaller.
 add_exact_corpus_test(havoc lt_r.ecov6 tangent_lip 6 65536 --ray-tolerance 0.000005 --require-trim-closure)
@@ -2743,6 +2764,7 @@ cmakefiles(
   brep_boolean_short_remainder.asc
   brep_boolean_tapered_wall.asc
   brep_boolean_wall_contact.asc
+  brep_boolean_recessed_wall.asc
   brep_boolean_finite_cap.asc
   brep_boolean_nested_cuts.asc
   brep_boolean_overhang.asc
