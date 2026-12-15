@@ -367,10 +367,12 @@ int main(int argc, char *argv[])
 	}
     }
 
-    /* If user didn't provide an aspect ratio, use the image
-     * dimensions if they've been set as a default.
+    /* Without -V, make the pixels square.  The grid spans viewsize
+     * across and viewsize/aspect down, so the 1.0 default would
+     * stretch every non-square image.  -g/-G grids have no image size
+     * yet and keep square cells through the default.
      */
-    if (width > 0.0 && height > 0.0 && aspect <= 0.0) {
+    if (!aspect_given && width > 0 && height > 0) {
 	aspect = (fastf_t)width / (fastf_t)height;
     }
 

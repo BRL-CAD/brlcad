@@ -91,6 +91,7 @@ unsigned int jitter = 0;                /* ray jitter control variable */
 int deterministic_jitter = 0;           /* seed cell jitter by pixel instead of worker */
 fastf_t rt_perspective = (fastf_t)0.0;  /* presp (degrees X) 0 => ortho */
 fastf_t aspect = (fastf_t)1.0;          /* view aspect ratio X/Y (needs to be 1.0 for g/G options) */
+int aspect_given = 0;                   /* !0 once -V has set aspect */
 vect_t dx_model;                        /* view delta-X as model-space vect */
 vect_t dy_model;                        /* view delta-Y as model-space vect */
 vect_t dx_unit;                         /* view delta-X as unit-len vect */
@@ -902,6 +903,7 @@ rt_opt_view_aspect(struct bu_vls *msg, size_t argc, const char **argv, void *UNU
 	fprintf(stderr, "Bogus aspect %g, using 1.0\n", aspect);
 	aspect = 1.0;
     }
+    aspect_given = 1;
     return 1;
 }
 

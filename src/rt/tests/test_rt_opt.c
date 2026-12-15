@@ -117,6 +117,7 @@ reset_globals(void)
     extern unsigned int jitter;
     extern fastf_t rt_perspective;
     extern fastf_t aspect;
+    extern int aspect_given;
     extern fastf_t cell_width, cell_height;
     extern int cell_newsize;
     extern fastf_t eye_backoff;
@@ -175,6 +176,7 @@ reset_globals(void)
     jitter            = 0;
     rt_perspective    = (fastf_t)0.0;
     aspect            = (fastf_t)1.0;
+    aspect_given      = 0;
     cell_width        = (fastf_t)0.0;
     cell_height       = (fastf_t)0.0;
     cell_newsize      = 0;
@@ -506,11 +508,20 @@ static void
 test_opt_view_aspect(void)
 {
     extern fastf_t aspect;
+    extern int aspect_given;
+
+    /* Unset: main() derives square pixels from the image size */
+    reset_globals();
+    MAKE_ARGV(av0, "rt", "-w", "320", "-n", "200");
+    CALL_GET_ARGS(av0, 1);
+    CHECK_INT("no -V (aspect_given)", 0, aspect_given);
+
     /* Plain fraction */
     reset_globals();
     MAKE_ARGV(av, "rt", "-V", "1.5");
     CALL_GET_ARGS(av, 1);
     CHECK_DBL("-V 1.5", 1.5, aspect);
+    CHECK_INT("-V 1.5 (aspect_given)", 1, aspect_given);
 
     /* Ratio form 4:3 */
     reset_globals();

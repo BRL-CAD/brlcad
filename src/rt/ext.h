@@ -115,6 +115,7 @@ extern int embed_icv_metadata;		/* !0 = embed render metadata in output PNG */
 /***** variables shared with worker() ******/
 extern unsigned char *scanbuf;		/* pixels for REMRT */
 extern fastf_t aspect;			/* view aspect ratio X/Y */
+extern int aspect_given;		/* !0 once -V has set aspect */
 extern fastf_t cell_height;		/* model space grid cell height */
 extern fastf_t cell_width;		/* model space grid cell width */
 extern fastf_t eye_backoff;		/* dist from eye to center */
