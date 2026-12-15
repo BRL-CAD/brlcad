@@ -1100,7 +1100,6 @@ pnts_data_from_str(struct bu_vls *logstr, struct rt_pnts_internal *pnts, const c
 	}
 	if (pnts->type & RT_PNT_TYPE_NRM) {
 	    VSET(nrm, vals[idx], vals[idx+1], vals[idx+2]);
-	    idx += 3;
 	}
 
 	/* next node */

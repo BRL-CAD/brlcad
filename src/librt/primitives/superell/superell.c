@@ -650,7 +650,7 @@ rt_superell_vshot(struct soltab **stp, struct xray **rp, struct seg *segp, int n
 	equation.cf[1] = 2 * newShotDir[X] * newShotPoint[X] * superell->superell_invmsAu + 2 * newShotDir[Y] * newShotPoint[Y] * superell->superell_invmsBu + 2 * newShotDir[Z] * newShotPoint[Z] * superell->superell_invmsCu;
 	equation.cf[2] = newShotDir[X] * newShotDir[X] * superell->superell_invmsAu + newShotDir[Y] * newShotDir[Y] * superell->superell_invmsBu + newShotDir[Z] * newShotDir[Z] * superell->superell_invmsCu;
 
-	if ((i = rt_poly_roots(&equation, complexRoot, stp[idx]->st_dp->d_namep)) != 2)
+	if (rt_poly_roots(&equation, complexRoot, stp[idx]->st_dp->d_namep) != 2)
 	    continue;		/* MISS */
 
 	/* Only real roots indicate an intersection in real space. */

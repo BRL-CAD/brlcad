@@ -341,7 +341,7 @@ test_plan_semantics(struct db_i *dbip)
         cnt = db_search(&results, DB_SEARCH_TREE,
                         "-above -name prim_special.s",
                         1, &root_dp, dbip, NULL, NULL, NULL);
-        CHECK(ptbl_has_path(&results, "/upper_a"),
+        CHECK(cnt >= 1 && ptbl_has_path(&results, "/upper_a"),
               "a hidden first child must not corrupt a visible sibling path");
         db_search_free(&results);
         hidden_dp->d_flags = saved_flags;
@@ -483,7 +483,7 @@ test_name_search(struct db_i *dbip)
     db_search_free(&results);
 
     /* Unique dp check: 1 unique directory pointer for prim_target.s */
-    cnt = db_search(&results,
+    (void)db_search(&results,
                     DB_SEARCH_TREE | DB_SEARCH_RETURN_UNIQ_DP,
                     "-name prim_target.s",
                     0, NULL, dbip, NULL, NULL, NULL);
@@ -498,7 +498,7 @@ test_name_search(struct db_i *dbip)
     db_search_free(&results);
 
     /* Unique dp check: 3 unique shape objects */
-    cnt = db_search(&results,
+    (void)db_search(&results,
                     DB_SEARCH_TREE | DB_SEARCH_RETURN_UNIQ_DP,
                     "-type shape",
                     0, NULL, dbip, NULL, NULL, NULL);
@@ -513,7 +513,7 @@ test_name_search(struct db_i *dbip)
     db_search_free(&results);
 
     /* Unique dp check: 10 unique comb objects */
-    cnt = db_search(&results,
+    (void)db_search(&results,
                     DB_SEARCH_TREE | DB_SEARCH_RETURN_UNIQ_DP,
                     "-type comb",
                     0, NULL, dbip, NULL, NULL, NULL);
@@ -521,7 +521,6 @@ test_name_search(struct db_i *dbip)
           "-type comb unique-dp ptbl len == 10");
     db_search_free(&results);
 
-    (void)cnt;
     return failures;
 }
 

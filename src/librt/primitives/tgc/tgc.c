@@ -4605,7 +4605,6 @@ rt_tgc_functab_validate(struct bu_vls *error_msg, const struct rt_db_internal *i
         f = 1.0 - VDOT(tip->b, tip->d) / (mag_b * mag_d);
         if (!NEAR_ZERO(f, tol->perp)) {
             bu_vls_printf(error_msg, "%s{\"problem_type\":\"b_not_parallel_d\"}", comma);
-            comma = ",";
             issues++;
         }
     }
