@@ -1261,14 +1261,14 @@ static FONSglyph* fons__getGlyph(FONScontext* stash, FONSfont* font,
 	return glyph;
 }
 
-static void fons__getQuad(FONScontext* stash, FONSfont* prevFont,
+static int fons__getQuad(FONScontext* stash, FONSfont* prevFont,
 						   int prevGlyphIndex, FONSglyph* glyph,
 						   float spacing, float* x, float* y, FONSquad* q)
 {
 	float rx,ry,xoff,yoff,x0,y0,x1,y1;
 
 	if (!stash || !glyph || !glyph->renderFont || !x || !y || !q)
-		return;
+		return 0;
 	if (prevGlyphIndex != -1 && prevFont == glyph->renderFont) {
 		float adv = fons__tt_getGlyphKernAdvance(
 			&prevFont->font, prevGlyphIndex, glyph->index)*glyph->scale;
@@ -1314,6 +1314,7 @@ static void fons__getQuad(FONScontext* stash, FONSfont* prevFont,
 	}
 
 	*x += (int)(glyph->xadv / 10.0f + 0.5f);
+	return 1;
 }
 
 static void fons__flush(FONScontext* stash)
@@ -1418,10 +1419,9 @@ FONS_DEF float fonsDrawText(FONScontext* stash,
 
 	while (fons__nextCodepoint(&str, end, &utf8state, &codepoint)) {
 		glyph = fons__getGlyph(stash, font, codepoint, isize, iblur);
-		if (glyph != NULL) {
-			fons__getQuad(stash, prevFont, prevGlyphIndex, glyph,
-				      state->spacing, &x, &y, &q);
-
+		if (glyph != NULL &&
+		    fons__getQuad(stash, prevFont, prevGlyphIndex, glyph,
+				  state->spacing, &x, &y, &q)) {
 			if (stash->nverts+6 > FONS_VERTEX_COUNT)
 				fons__flush(stash);
 
@@ -1602,9 +1602,9 @@ FONS_DEF float fonsTextBounds(FONScontext* stash,
 
 	while (fons__nextCodepoint(&str, end, &utf8state, &codepoint)) {
 		glyph = fons__getGlyph(stash, font, codepoint, isize, iblur);
-		if (glyph != NULL) {
-			fons__getQuad(stash, prevFont, prevGlyphIndex, glyph,
-				      state->spacing, &x, &y, &q);
+		if (glyph != NULL &&
+		    fons__getQuad(stash, prevFont, prevGlyphIndex, glyph,
+				  state->spacing, &x, &y, &q)) {
 			if (q.x0 < minx) minx = q.x0;
 			if (q.x1 > maxx) maxx = q.x1;
 			if (stash->params.flags & FONS_ZERO_TOPLEFT) {
