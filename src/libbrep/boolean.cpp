@@ -6364,11 +6364,26 @@ get_subcurves_inside_faces(
 		common_interval.Max()));
 	}
     }
-    if (curve_covers_face1 && curve_covers_face2) {
-	/* Boundary intersection arithmetic can clip a certified SSI a few
-	 * model-space tolerance units short of a face seam.  If both parameter
-	 * curves cover their complete domains at their metric-derived parameter
-	 * tolerances, retain the complete synchronized triplet. */
+    // A rational curve can travel a significant distance in the last
+    // few bits of its domain. Check the displacement before either
+    // restoring the full section or letting sub_curve snap to an end.
+    // All three curves must use the same decision, even when the UV
+    // displacement on one surface is negligible.
+    const auto preserve_clip = [&](const ON_Interval &part) {
+	if (!first_synchronized || !second_synchronized || event->m_curve3d->IsClosed())
+	    return false;
+	for (int end = 0; end < 2; ++end) {
+	    const double gap = fabs(part[end] - curve3d_domain[end]);
+	    if (gap > 0.0 && gap <= ON_SQRT_EPSILON &&
+		event->m_curve3d->PointAt(part[end]).DistanceTo(
+		    event->m_curve3d->PointAt(curve3d_domain[end])) > boolean_ssi_tolerance)
+		return true;
+	}
+	return false;
+    };
+    const bool full_event = curve_covers_face1 && curve_covers_face2 &&
+	std::none_of(merged_common_intervals.begin(), merged_common_intervals.end(), preserve_clip);
+    if (full_event) {
 	merged_common_intervals.clear();
 	merged_common_intervals.push_back(curve3d_domain);
     }
@@ -6382,12 +6397,6 @@ get_subcurves_inside_faces(
      * different seam on either surface and turn a valid closed split into an
      * open parameter curve.  Only regenerate parameter curves after actual
      * clipping; otherwise retain the original SSI triplet. */
-    const bool full_event = curve_covers_face1 && curve_covers_face2 &&
-	merged_common_intervals.size() == 1 &&
-	fabs(merged_common_intervals[0].Min() - curve3d_domain.Min()) <=
-	    parameter_tolerance &&
-	fabs(merged_common_intervals[0].Max() - curve3d_domain.Max()) <=
-	    parameter_tolerance;
     const bool preserve_full_closed_event = full_event && event->m_curve3d->IsClosed();
     const bool full_synchronized_event = full_event && first_synchronized &&
 	second_synchronized;
@@ -6428,6 +6437,13 @@ get_subcurves_inside_faces(
 	    unresolved_ssi_interval();
 	}
 
+	const bool keep_interval = !full_event && preserve_clip(common_interval);
+	const auto section = [keep_interval](const ON_Curve *curve, const ON_Interval &part) {
+	    if (!keep_interval)
+		return boolean_section_interval(curve, part.Min(), part.Max());
+	    std::unique_ptr<ON_Curve> cut(curve->DuplicateCurve());
+	    return cut && cut->Trim(part) ? cut.release() : nullptr;
+	};
 	ON_Curve *subcurve_on1 = NULL;
 	ON_Curve *subcurve_on2 = NULL;
 	ON_Curve *subcurve_3d = NULL;
@@ -6442,16 +6458,13 @@ get_subcurves_inside_faces(
 		// even when the retained section has substantial length.
 		subcurve_3d = preserve_full_synchronized_event ?
 		    event->m_curve3d->DuplicateCurve() :
-		    boolean_section_interval(event->m_curve3d, common_interval.Min(),
-			common_interval.Max());
+		    section(event->m_curve3d, common_interval);
 		subcurve_on1 = preserve_first_synchronized_curve ?
 		    event->m_curveA->DuplicateCurve() :
-		    boolean_section_interval(event->m_curveA, interval_on1.Min(),
-			interval_on1.Max());
+		    section(event->m_curveA, interval_on1);
 		subcurve_on2 = preserve_second_synchronized_curve ?
 		    event->m_curveB->DuplicateCurve() :
-		    boolean_section_interval(event->m_curveB, interval_on2.Min(),
-			interval_on2.Max());
+		    section(event->m_curveB, interval_on2);
 	    }
 	} catch (InvalidInterval &e) {
 	    bu_log("%s", e.what());
@@ -6622,7 +6635,7 @@ get_subcurves_inside_faces(
 	// strip at the end of a ruled surface.  On refinement keep the paired
 	// endpoints even on open sections when both lifts agree with the cut.
 	const bool preserve_ends = first_synchronized && second_synchronized &&
-	    (event->m_curve3d->IsClosed() || boolean_ssi_tolerance < INTERSECTION_TOL);
+	    (keep_interval || event->m_curve3d->IsClosed() || boolean_ssi_tolerance < INTERSECTION_TOL);
 	if (!preserve_ends) {
 	    repair_open_ssi_endpoints_to_face_boundaries(first_surface,
 		second_surface, face1_loops, face2_loops, subcurve_3d,
@@ -23130,8 +23143,11 @@ trimmed_face_point_brep_location(const ON_2dPoint &parameter,
 	if (planar_source && (brep_boolean_spheroid_side(*brep, point,
 		BOOLEAN_REFINED_SSI_TOL, inside) || ring_torus_side(*brep, point, inside)))
 	    return inside ? INSIDE_BREP : OUTSIDE_BREP;
+	// A plane can cross a curved wall at the pointed end of a
+	// fragment. One sample within tolerance there cannot establish
+	// coincidence. Seek a definite side between the actual trims.
 	if (probe_strip)
-	    *probe_strip = !planar_source || boolean_ssi_tolerance < INTERSECTION_TOL;
+	    *probe_strip = true;
     } else if (probe_strip && surface_location == ON_BREP_SURFACE && !interior_surface) {
 	// A sample near a peer trim can hit its boundary without lying
 	// on the face interior. Seek a definite side between the trims
