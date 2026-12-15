@@ -18,7 +18,9 @@
 #include <vector>
 
 #include "brep.h"
+#include "affine_surface.h"
 #include "boolean_assembly.h"
+#include "brep_defines.h"
 
 
 namespace {
@@ -477,6 +479,139 @@ stitch_match_tolerance(const ON_BrepEdge &first, const ON_BrepEdge &second,
 	std::min(first_extent, second_extent);
     return std::min(requested_tolerance,
 	relative_limit + roundoff_allowance);
+}
+
+
+// An outer boundary and a hole can retrace the same interval. The
+// same fold can also occur within one loop. If an adjacent face has
+// an open edge between the two distinct ends, that edge is the part
+// of the boundary left after cancelling the retraced interval.
+enum class FoldResult { ABSENT, DISTINCT, JOINED, FAILED };
+
+
+FoldResult
+join_planar_fold(ON_Brep &brep, const edge_match &match,
+    const std::vector<bool> &selected_edges)
+{
+    const ON_BrepTrim *in = brep.m_E[match.first].Trim(0);
+    const ON_BrepTrim *out = brep.m_E[match.second].Trim(0);
+    if (in->m_vi[1] != out->m_vi[0])
+	std::swap(in, out);
+    const int tip = in->m_vi[1];
+    const int start = in->m_vi[0];
+    const int finish = out->m_vi[1];
+    if (tip != out->m_vi[0] || start == finish || start == tip || finish == tip)
+	return FoldResult::ABSENT;
+
+    ON_BrepEdge *link = nullptr;
+    const ON_BrepVertex &vertex = brep.m_V[start];
+    for (int i = 0; i < vertex.EdgeCount(); ++i) {
+	ON_BrepEdge &edge = brep.m_E[vertex.m_ei[i]];
+	if (edge.m_vi[0] != finish && edge.m_vi[1] != finish)
+	    continue;
+	if (link || edge.TrimCount() != 1 || selected_edges[edge.m_edge_index] ||
+	    edge.Trim(0)->FaceIndexOf() == in->FaceIndexOf())
+	    return FoldResult::ABSENT;
+	link = &edge;
+    }
+    if (!link)
+	return FoldResult::ABSENT;
+
+    int outer = in->m_li, inner = out->m_li;
+    const bool splice = outer != inner;
+    if (splice) {
+	if (brep.m_L[outer].m_type == ON_BrepLoop::inner)
+	    std::swap(outer, inner);
+	if (brep.m_L[outer].m_type != ON_BrepLoop::outer ||
+	    brep.m_L[inner].m_type != ON_BrepLoop::inner)
+	    return FoldResult::ABSENT;
+    } else if (brep.NextTrim(in->m_trim_index) != out->m_trim_index) {
+	return FoldResult::ABSENT;
+    }
+
+    // A narrow triangular hole also has three edges. Prove that the
+    // two long sides overlap along a line and that a straight trim
+    // on this plane follows the full connector at section accuracy.
+    const double tol = std::min(match.tolerance, INTERSECTION_TOL);
+    AffinePlanarSurface map;
+    const ON_Surface *surface = in->SurfaceOf();
+    if (!in->IsLinear() || !out->IsLinear() ||
+	!affine_planar_surface_mapping(surface, map))
+	return FoldResult::ABSENT;
+    const ON_3dPoint p = vertex.Point();
+    const ON_3dPoint q = brep.m_V[finish].Point();
+    const ON_3dPoint apex = brep.m_V[tip].Point();
+    const ON_Line a(apex, p), b(apex, q);
+    const double length = p.DistanceTo(q);
+    // The endpoint tolerance balls must be disjoint. Once the link
+    // is resolved, an unsuccessful proof must leave it intact.
+    if (length <= 2.0 * tol)
+	return FoldResult::ABSENT;
+    if (length >= std::min(a.Length(), b.Length()) ||
+	(a.Length() > b.Length() ? a.MinimumDistanceTo(q) : b.MinimumDistanceTo(p)) > tol ||
+	!brep_curves_coincident(*in->Edge(), ON_LineCurve(a), tol) ||
+	!brep_curves_coincident(*out->Edge(), ON_LineCurve(b), tol))
+	return FoldResult::DISTINCT;
+
+    const ON_2dPoint from(in->PointAtStart()), to(out->PointAtEnd());
+    const ON_LineCurve lifted(surface->PointAt(from.x, from.y),
+	surface->PointAt(to.x, to.y));
+    const bool reversed = link->m_vi[0] == finish;
+    const ON_BrepTrim *peer = link->Trim(0);
+    const bool peer_sense = peer->m_bRev3d != peer->Face()->m_bRev;
+    bool reversed_lift = false;
+    if ((reversed != in->Face()->m_bRev) == peer_sense ||
+	!brep_curves_coincident(*link, lifted, tol, &reversed_lift) || reversed_lift != reversed)
+	return FoldResult::DISTINCT;
+
+    // Traverse the remainder of the outgoing loop, switching at the
+    // common vertex to the incoming loop if the cut opens a hole.
+    std::vector<int> path;
+    const auto append = [&](int first, int stop) {
+	for (int t = brep.NextTrim(first); t != stop; t = brep.NextTrim(t)) {
+	    if (t < 0 || t == first)
+		return false;
+	    path.push_back(t);
+	}
+	return true;
+    };
+    const int first = in->m_trim_index, second = out->m_trim_index;
+    if (!append(second, splice ? second : first) || path.empty())
+	return FoldResult::FAILED;
+    const size_t turn = path.size();
+    if (splice && (!append(first, first) || path.size() == turn))
+	return FoldResult::FAILED;
+
+    // The caller owns a transactional copy. Keep indices stable for
+    // the remaining matches until the entire pass is compacted.
+    for (int t : {first, second}) {
+	const int ei = brep.m_T[t].m_ei;
+	brep.DeleteTrim(brep.m_T[t], false);
+	brep.DeleteEdge(brep.m_E[ei], false);
+    }
+    if (!brep.m_V[tip].EdgeCount())
+	brep.DeleteVertex(brep.m_V[tip]);
+    if (splice) {
+	brep.m_L[inner].m_ti.SetCount(0);
+	brep.DeleteLoop(brep.m_L[inner], false);
+    }
+    ON_BrepLoop &loop = brep.m_L[outer];
+    loop.m_ti.SetCount(0);
+    for (int t : path) {
+	brep.m_T[t].m_li = outer;
+	loop.m_ti.Append(t);
+    }
+    const int curve = brep.AddTrimCurve(new ON_LineCurve(from, to));
+    if (curve < 0)
+	return FoldResult::FAILED;
+    ON_BrepTrim &created = brep.NewTrim(*link, reversed, loop, curve);
+    if (created.m_trim_index < 0)
+	return FoldResult::FAILED;
+    created.m_type = link->Trim(0)->m_type = ON_BrepTrim::mated;
+    created.m_tolerance[0] = created.m_tolerance[1] = ON_ZERO_TOLERANCE;
+    if (!brep.SetTrimIsoFlags(created))
+	return FoldResult::FAILED;
+    return FoldResult::JOINED;
 }
 
 
@@ -1018,14 +1153,46 @@ stitch_naked_edges(ON_Brep &brep, double tolerance,
 	    edge.m_vi[0] >= 0 && edge.m_vi[1] >= 0 &&
 	    edge.m_vi[0] != edge.m_vi[1];
     }
-    for (size_t match_index = 0; match_index < matches.size(); ++match_index) {
-	if (!selected_matches[match_index])
-	    continue;
-	const edge_match &match = matches[match_index];
+    // Join adjacent faces before folding a boundary back on itself.
+    // Only then can we identify the ends of a short connector by vertex.
+    std::vector<size_t> folds;
+    const auto merge = [&](const edge_match &match) {
 	if (!merge_edge_pair(stitched, match.first, match.second, match.reversed,
 		&report.error))
-	    return -1;
+	    return false;
 	++report.merged_edges;
+	return true;
+    };
+    for (size_t i = 0; i < matches.size(); ++i) {
+	if (!selected_matches[i])
+	    continue;
+	const edge_match &match = matches[i];
+	const auto *a = brep.m_E[match.first].Trim(0);
+	const auto *b = brep.m_E[match.second].Trim(0);
+	if (a && b && a->FaceIndexOf() == b->FaceIndexOf() &&
+	    match.endpoint_deviation > INTERSECTION_TOL &&
+	    boolean_opposite_trim_senses(*a, *b, match.reversed))
+	    folds.push_back(i);
+	else if (!merge(match))
+	    return -1;
+    }
+    bool joined_fold = false;
+    for (size_t i : folds) {
+	switch (join_planar_fold(stitched, matches[i], selected_edges)) {
+	    case FoldResult::ABSENT:
+		if (!merge(matches[i]))
+		    return -1;
+		break;
+	    case FoldResult::DISTINCT:
+		break;
+	    case FoldResult::JOINED:
+		++report.merged_edges;
+		joined_fold = true;
+		break;
+	    case FoldResult::FAILED:
+		report.error = BREP_ASSEMBLY_TRIM_GAP_FAILED;
+		return -1;
+	}
     }
 
     int collapsed_edges = 0;
@@ -1046,6 +1213,10 @@ stitch_naked_edges(ON_Brep &brep, double tolerance,
 	if (report.merged_edges > 0 &&
 		!close_stitch_trim_gaps(stitched, tolerance)) {
 	report.error = BREP_ASSEMBLY_TRIM_GAP_FAILED;
+	return -1;
+    }
+    if (joined_fold && (!stitched.SetTrimTypeFlags(false) || !stitched.IsValidTopology())) {
+	report.error = BREP_ASSEMBLY_VALIDATION_FAILED;
 	return -1;
     }
     if (report.merged_edges > 0)

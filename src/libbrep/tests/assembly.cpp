@@ -11,6 +11,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <initializer_list>
 #include <memory>
 
 #include "bu/app.h"
@@ -230,6 +231,82 @@ test_stitch_relative_limit_roundoff()
 }
 
 
+// The long edges overlap, but a shorter edge on the second face
+// already connects their distinct ends. Its length lies inside the
+// stitching tolerance. Preserve that edge in both loop arrangements.
+enum class BoundaryCase { FOLD, HOLE, WEDGE };
+
+
+bool
+test_folded_boundary(BoundaryCase shape)
+{
+    ON_Brep brep;
+    // For the wedge, lift the returning side off the common line
+    // while keeping both long edges within the stitching tolerance.
+    const double lift = shape == BoundaryCase::WEDGE ? 0.25 * FALSE_MATCH_OFFSET : 0.0;
+    const ON_2dPoint tip(0, 0), a(4, lift), b(a.x + FALSE_MATCH_OFFSET, 0);
+    const ON_2dPoint points[] = {
+	tip, a, b, ON_2dPoint(6, 2), ON_2dPoint(-2, 2),
+	ON_2dPoint(2, 1), ON_2dPoint(2, -1), ON_2dPoint(6, -1)
+    };
+    for (const auto &p : points)
+	brep.NewVertex(ON_3dPoint(p), 0.0);
+
+    ON_PlaneSurface plane(ON_xy_plane);
+    for (int i = 0; i < 2; ++i) {
+	const ON_Interval domain(-2, 6);
+	if (!plane.SetDomain(i, domain.Min(), domain.Max()) ||
+	    !plane.SetExtents(i, domain))
+	    return false;
+    }
+    const int si = brep.AddSurface(plane.DuplicateSurface());
+    const auto polygon = [&](ON_BrepFace &face, ON_BrepLoop::TYPE type,
+	    std::initializer_list<int> indices) {
+	ON_BrepLoop &loop = brep.NewLoop(type, face);
+	int u = *(indices.end() - 1);
+	for (int v : indices) {
+	    const int c3 = brep.AddEdgeCurve(new ON_LineCurve(brep.m_V[u].Point(),
+		brep.m_V[v].Point()));
+	    ON_BrepEdge &edge = brep.NewEdge(brep.m_V[u], brep.m_V[v], c3, nullptr, 0.0);
+	    const int c2 = brep.AddTrimCurve(new ON_LineCurve(points[u], points[v]));
+	    ON_BrepTrim &trim = brep.NewTrim(edge, false, loop, c2);
+	    trim.m_type = ON_BrepTrim::boundary;
+	    trim.m_tolerance[0] = trim.m_tolerance[1] = 0.0;
+	    u = v;
+	}
+    };
+    ON_BrepFace &face = brep.NewFace(si);
+    if (shape == BoundaryCase::HOLE) {
+	polygon(face, ON_BrepLoop::outer, {0, 2, 3, 4});
+	polygon(face, ON_BrepLoop::inner, {1, 0, 5});
+    } else {
+	polygon(face, ON_BrepLoop::outer, {1, 0, 2, 3, 4});
+    }
+    polygon(brep.NewFace(si), ON_BrepLoop::outer, {2, 1, 6, 7});
+    brep.SetTrimIsoFlags();
+    brep.SetTrimBoundingBoxes(false);
+    if (!brep.IsValid())
+	return false;
+    const int before = brep.m_E.Count();
+    brep_assembly_result result;
+    const int merged = brep_stitch_naked_edges(brep, AMBIGUOUS_STITCH_TOLERANCE, &result);
+    if (shape == BoundaryCase::WEDGE)
+	return merged == 0 && brep.IsValid() && result.remaining_naked_edges == before;
+    if (merged != 1 || !brep.IsValid() || brep.m_E.Count() != before - 2 ||
+	brep.m_F.Count() != 2 || brep.m_L.Count() != 2 ||
+	result.remaining_naked_edges != before - 3)
+	return false;
+    for (int i = 0; i < brep.m_E.Count(); ++i) {
+	const ON_BrepEdge &edge = brep.m_E[i];
+	if (edge.TrimCount() == 2)
+	    return edge.Trim(0)->FaceIndexOf() != edge.Trim(1)->FaceIndexOf() &&
+		edge.PointAtStart().DistanceTo(ON_3dPoint(b)) < ASSEMBLY_TOLERANCE &&
+		edge.PointAtEnd().DistanceTo(ON_3dPoint(a)) < ASSEMBLY_TOLERANCE;
+    }
+    return false;
+}
+
+
 bool
 test_stitch_uniquely_superior_match()
 {
@@ -285,6 +362,12 @@ int
 main(int UNUSED(argc), char **argv)
 {
     bu_setprogname(argv[0]);
+    if (!test_folded_boundary(BoundaryCase::FOLD))
+	return 20;
+    if (!test_folded_boundary(BoundaryCase::HOLE))
+	return 21;
+    if (!test_folded_boundary(BoundaryCase::WEDGE))
+	return 22;
     if (!test_curve_matching())
 	return 15;
     if (!test_curve_ball_certificate())
