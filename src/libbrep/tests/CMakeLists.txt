@@ -644,6 +644,25 @@ add_brep_boolean_success_fixture(
   --ray-tolerance 0.000005
 )
 
+# Reduced from r.bld108. Both rails cross the plane within the
+# overlap tolerance. Losing the thin planar fragment can still
+# leave a closed shell, so check its face count and trim endpoints.
+add_brep_boolean_success_fixture(
+  brep_boolean_shallow_taper --require-faces 12 --require-trim-closure
+  --require-material-match --ray-tolerance 0.000005
+)
+
+# On the rational section in r.tail40, snapping the last 6e-12 of
+# the parameter interval moves the endpoint almost 0.0005 mm.
+add_brep_boolean_fixture(brep_boolean_oblique_wall)
+foreach(order failure swapped)
+  add_brep_boolean_success_case(
+    brep_boolean_oblique_wall_${order} brep_boolean_oblique_wall ${order}.r
+    --require-faces 8 --max-trim-gap 0.000005 --require-material-match
+    --ray-tolerance 0.000005
+  )
+endforeach()
+
 # The wall has different parameter limits on the two clips. The
 # shared strip is an area, and the union spans both end planes.
 add_brep_boolean_fixture(brep_boolean_ruled_overlap)
@@ -2382,6 +2401,8 @@ cmakefiles(
   brep_boolean_ruled_overlap.asc
   brep_boolean_havoc_crescent.asc
   brep_boolean_havoc_taper_cut.asc
+  brep_boolean_oblique_wall.asc
+  brep_boolean_shallow_taper.asc
   brep_boolean_havoc_thin_union.asc
   brep_boolean_oblique_prism.asc
   brep_boolean_m35_open_profile.asc

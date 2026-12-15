@@ -7115,33 +7115,6 @@ append_planar_ruled_ssi_event_ordered(
 	PlaneExtent extent = PlaneExtent::Patch);
 
 
-// With matching weights the signed offset between the rails is a
-// convex combination of the offsets between corresponding controls.
-// A constant nonzero offset rules out a coincident ruling even for
-// an extrusion almost parallel to the cutting plane.
-static bool
-constant_rail_offset(const ON_NurbsSurface &strip, int profile,
-    const ON_Plane &plane, double tolerance)
-{
-    double minimum = DBL_MAX, maximum = -DBL_MAX;
-    for (int i = 0; i < strip.CVCount(profile); ++i) {
-	ON_4dPoint a, b;
-	if (!surface_control_vertex(strip, profile ? 0 : i, profile ? i : 0, a) ||
-	    !surface_control_vertex(strip, profile ? 1 : i, profile ? i : 1, b) ||
-	    !EQUAL(a.w, b.w))
-	    return false;
-	const double offset = homogeneous_plane_value(plane, a) / a.w -
-	    homogeneous_plane_value(plane, b) / b.w;
-	if (!std::isfinite(offset))
-	    return false;
-	minimum = std::min(minimum, offset);
-	maximum = std::max(maximum, offset);
-    }
-    return maximum - minimum <= tolerance &&
-	(minimum > tolerance || maximum < -tolerance);
-}
-
-
 // Keep incomplete branch sets private so a fallback can start cleanly.
 static bool
 append_section_events(ON_ClassArray<ON_SSX_EVENT> &events,
@@ -7317,7 +7290,6 @@ supporting_plane_sections(const ON_Surface *first,
     // must leave the caller free to intersect the original surface pair.
     ON_ClassArray<ON_SSX_EVENT> sections;
     const ON_Interval ruling_domain = strip->Domain(ruling);
-    const double overlap_tolerance = default_overlap_tolerance(INTERSECTION_TOL);
     for (size_t i = 1; i < cuts.size(); ++i) {
 	const ON_Interval interval(cuts[i - 1], cuts[i]);
 	if (!interval.IsIncreasing())
@@ -7334,13 +7306,10 @@ supporting_plane_sections(const ON_Surface *first,
 	if ((distance[0] > 0.0) == (distance[1] > 0.0))
 	    continue;
 
-	// If the entire ruling is within the overlap band and the
-	// offset varies, defer possible shared boundaries to general SSI.
-	if (std::fabs(distance[0]) <= overlap_tolerance &&
-	    std::fabs(distance[1]) <= overlap_tolerance &&
-	    !constant_rail_offset(*strip, profile, plane, tolerance))
-	    return false;
-
+	// Even a complete ruling inside the overlap tolerance can cross
+	// the plane. Certify the signs on this interval's Bezier hulls
+	// in planar_ruled_section. A coincident ruling would make both
+	// rail values vanish and cannot pass that test.
 	ON_NurbsSurface piece(*strip);
 	if (!piece.Trim(profile, interval))
 	    return false;
@@ -7355,7 +7324,7 @@ supporting_plane_sections(const ON_Surface *first,
 	std::unique_ptr<ON_Curve> planar(affine_planar_parameter_curve(*model,
 	    plane, mapping, tolerance, false));
 	if (!planar || !planar_ruled_event_is_coherent(*model, *planar, *uv,
-		*flat, *strip, INTERSECTION_TOL))
+		*flat, *strip, isect_tol))
 	    return false;
 	if (set_ssx_event_from_curves(sections.AppendNew(), model.release(),
 		plane_first ? planar.release() : uv.release(),
