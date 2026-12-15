@@ -5072,11 +5072,6 @@ Path::LoadONTrimmingCurves(ON_Brep *brep, int loop_index,
 	    ON_2dPointArray *samples = (*si);
 	    nsamples = (*nsi);
 
-	    int trimCurve = brep->m_C2.Count();
-	    //TODO: remove debugging code
-	    if ((false) && (trimCurve == 68)) {
-		std::cerr << "Debug:LoadONTrimmingCurves for Path:" << trimCurve << std::endl;
-	    }
 	    ON_Curve *c2d = NULL;
 	    bool used_polyline_fallback = false;
 	    /* Periodic recovery may deliberately sample a collapsed UV branch at
@@ -6321,7 +6316,7 @@ Path::LoadONTrimmingCurves(ON_Brep *brep, int loop_index,
 		trim_construction_failed = true;
 		break;
 	    }
-	    trimCurve = brep->m_C2.Count();
+	    int trimCurve = brep->m_C2.Count();
 	    brep->m_C2.Append(c2d);
 
 	    ON_BrepEdge *trim_edge = const_cast<ON_BrepEdge *>(data->edge);

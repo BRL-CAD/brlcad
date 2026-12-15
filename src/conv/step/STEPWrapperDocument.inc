@@ -2066,7 +2066,6 @@ retry_detached_brep_with_curve_inference(DetachedBrepJob &job,
 	     * normal invalid-BREP preservation and report its own provisional
 	     * explanation in verbose mode. */
 	    transaction = whole_item_transaction;
-	    inferred = whole_item_inferred;
 	    inference_diagnostic_count = whole_item_diagnostic_count;
 	    inference_error_count = whole_item_error_count;
 	    inferred_curve_count = whole_item_curve_count;
