@@ -10,6 +10,23 @@ struct eto_specific {
     double eu, ev, fu, fv;
 };
 
+static int eto_root_is_valid(double root, double A4, double A5, double A6,
+	double A7, double A8)
+{
+    const double p = (A6 * root + A5) * root + A4;
+    const double q = A8 * root + A7;
+    const double p_tol = RT_PCOEF_TOL *
+	(fabs(A6 * root * root) + fabs(A5 * root) + fabs(A4));
+    const double q_tol = RT_PCOEF_TOL *
+	(fabs(A8 * root) + fabs(A7));
+
+    /* Squaring the ETO equation also admits p and q with the same sign.
+     * Keep roots whose signs are ambiguous under roundoff. */
+    return !((p > p_tol && q > q_tol) ||
+	(p < -p_tol && q < -q_tol));
+}
+
+
 int eto_shot(RESULT_TYPE *res, const double3 r_pt, const double3 r_dir, const uint idx, global const struct eto_specific *eto)
 {
     double3 dprime;		/* D' */
@@ -133,8 +150,12 @@ int eto_shot(RESULT_TYPE *res, const double3 r_pt, const double3 r_dir, const ui
      * for the intersections
      */
     for (j = 0, i = 0; j < 4; j++) {
-	if (NEAR_ZERO(val[j].im, 0.0001))
-	    k[i++] = val[j].re;
+	if (NEAR_ZERO(val[j].im, 0.0001)) {
+	    const double root = val[j].re;
+	    if (!eto_root_is_valid(root, A4, A5, A6, A7, A8))
+		continue;
+	    k[i++] = root;
+	}
     }
 
     /* reverse above translation by adding distance to all 'k' values. */

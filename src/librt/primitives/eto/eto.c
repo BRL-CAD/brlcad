@@ -220,6 +220,24 @@ clt_eto_pack(struct bu_pool *pool, struct soltab *stp)
 #endif /* USE_OPENCL */
 
 
+static int
+eto_root_is_valid(fastf_t root, fastf_t A4, fastf_t A5, fastf_t A6,
+	fastf_t A7, fastf_t A8)
+{
+    const fastf_t p = (A6 * root + A5) * root + A4;
+    const fastf_t q = A8 * root + A7;
+    const fastf_t p_tol = RT_PCOEF_TOL *
+	(fabs(A6 * root * root) + fabs(A5 * root) + fabs(A4));
+    const fastf_t q_tol = RT_PCOEF_TOL *
+	(fabs(A8 * root) + fabs(A7));
+
+    /* Squaring the ETO equation also admits p and q with the same sign.
+     * Keep roots whose signs are ambiguous under roundoff. */
+    return !((p > p_tol && q > q_tol) ||
+	(p < -p_tol && q < -q_tol));
+}
+
+
 /**
  * Calculate bounding RPP of elliptical torus
  */
@@ -536,8 +554,12 @@ rt_eto_shot(struct soltab *stp, struct xray *rp, struct application *ap, struct 
      * for the intersections
      */
     for (j = 0, i = 0; j < 4; j++) {
-	if (NEAR_ZERO(val[j].im, 0.0001))
-	    k[i++] = val[j].re;
+	if (NEAR_ZERO(val[j].im, 0.0001)) {
+	    const fastf_t root = val[j].re;
+	    if (!eto_root_is_valid(root, A4, A5, A6, A7, A8))
+		continue;
+	    k[i++] = root;
+	}
     }
 
     /* reverse above translation by adding distance to all 'k' values. */
@@ -697,8 +719,12 @@ rt_eto_vshot(struct soltab **stp, struct xray **rp, struct seg *segp, int n, str
 
 	/* Only real roots indicate an intersection in real space. */
 	for (j = 0, i = 0; j < 4; j++) {
-	    if (NEAR_ZERO(val[j].im, 0.0001))
-		k[i++] = val[j].re;
+	    if (NEAR_ZERO(val[j].im, 0.0001)) {
+		const fastf_t root = val[j].re;
+		if (!eto_root_is_valid(root, A4, A5, A6, A7, A8))
+		    continue;
+		k[i++] = root;
+	    }
 	}
 
 	/* reverse above translation by adding distance to all 'k' values. */
