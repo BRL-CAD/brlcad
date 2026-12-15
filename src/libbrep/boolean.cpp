@@ -23401,6 +23401,7 @@ struct BooleanFaceClassification {
     std::set<int> m_preserved_faces;
     std::set<int> m_nonpreservable_faces;
     std::set<int> m_independent_cuts;
+    bool m_second_spans_shells = false;
 };
 
 
@@ -24339,6 +24340,12 @@ get_face_intersection_curves(
 	for (int side : {0, 1})
 	    coplanar_shells[pair[side]].insert(shell[pair[1 - side]]);
     }
+    // A face of the second operand may provide a single plane across
+    // several disconnected pieces of the first. Keep this distinction
+    // for the union retry even when a different section fails first.
+    classification.m_second_spans_shells = std::any_of(
+	coplanar_shells.lower_bound(face_count1), coplanar_shells.end(),
+	[](const auto &entry) { return entry.second.size() > 1; });
     for (int i = 0; i < shared_curves.Count(); ++i) {
 	const int *pair = shared_curves[i].m_face_index;
 	for (int side : {0, 1}) {
@@ -27054,7 +27061,8 @@ get_evaluated_faces(
     const ON_BoundingBox &brep2_bbox,
     op_type operation,
     ON_ClassArray<SharedSSICurve> &shared_curves,
-    std::vector<BooleanPreservedComponent> &preserved_components)
+    std::vector<BooleanPreservedComponent> &preserved_components,
+    BooleanFaceClassification &classification)
 {
     struct SurfaceTrees {
 	ON_SimpleArray<Subsurface *> trees[2];
@@ -27073,7 +27081,6 @@ get_evaluated_faces(
     int face_count2 = brep2->m_F.Count();
 
     ON_ClassArray<CoplanarFacePair> coplanar_pairs;
-    BooleanFaceClassification classification;
     try {
 	get_face_intersection_curves(surf_tree1, surf_tree2,
 	    brep1, brep2, brep1_bbox, brep2_bbox, operation,
@@ -37930,7 +37937,7 @@ static int
 evaluate_boolean(ON_Brep *evaluated_brep, const ON_Brep *brep1,
     const ON_Brep *brep2, op_type operation,
     double max_corner_motion = BREP_EDGE_MISS_TOLERANCE,
-    bool prefer_planar = false)
+    bool prefer_planar = false, bool *second_spans_shells = nullptr)
 {
     static int calls = 0;
     ++calls;
@@ -38167,8 +38174,11 @@ evaluate_boolean(ON_Brep *evaluated_brep, const ON_Brep *brep1,
 	~TrimmedFaceOwner() { Clear(); }
     } trimmed;
     try {
+	BooleanFaceClassification classification;
 	get_evaluated_faces(trimmed.faces, brep1, brep2, brep1_bbox,
-	    brep2_bbox, operation, shared_curves, preserved_components);
+	    brep2_bbox, operation, shared_curves, preserved_components, classification);
+	if (second_spans_shells)
+	    *second_spans_shells = classification.m_second_spans_shells;
     } catch (...) {
 	record_boolean_failure(BREP_BOOLEAN_FAILURE_STAGE_SSI_PROCESSING,
 	    BREP_BOOLEAN_FAILURE_REASON_SSI_PROCESSING);
@@ -38804,9 +38814,10 @@ ON_Boolean(ON_Brep *evaluated_brep, const ON_Brep *brep1,
 	double section_tolerance = BOOLEAN_REFINED_SSI_TOL;
 	double side_tolerance = BOOLEAN_TRIM_REFINEMENT * section_tolerance;
 	bool refine_section = false;
+	bool second_spans_shells = false;
 	try {
 	    status = evaluate_boolean(evaluated_brep, brep1, brep2, operation,
-		BREP_EDGE_MISS_TOLERANCE, prefer_planar);
+		BREP_EDGE_MISS_TOLERANCE, prefer_planar, &second_spans_shells);
 	    refine_section = status == BREP_BOOLEAN_INDETERMINATE &&
 		failure->stage == BREP_BOOLEAN_FAILURE_STAGE_OUTPUT_ASSEMBLY &&
 		failure->reason == BREP_BOOLEAN_FAILURE_REASON_ARRANGEMENT_OPEN_LOOP;
@@ -38913,6 +38924,41 @@ ON_Boolean(ON_Brep *evaluated_brep, const ON_Brep *brep1,
 		    thin ? BOOLEAN_REFINED_TRIM_TOL : INTERSECTION_TOL);
 		status = evaluate_scaled_boolean(evaluated_brep, *brep1, *brep2,
 		    operation);
+	    }
+	}
+	// Coincident union faces normally belong to the first operand.
+	// When separate shells leave an unmatched cut, give the spanning
+	// face ownership and resolve the short sections on both sides.
+	// Keep the original face indices for diagnostics if this fails.
+	if (status == BREP_BOOLEAN_INDETERMINATE && operation == BOOLEAN_UNION &&
+	    second_spans_shells && failure->reason == BREP_BOOLEAN_FAILURE_REASON_OPEN_SSI_MISSING_MATE)
+	{
+	    brep_boolean_failure_info diagnostic;
+	    BooleanEvaluationScope trial(&diagnostic, BOOLEAN_REFINED_TRIM_TOL,
+		BOOLEAN_REFINED_TRIM_TOL);
+	    boolean_arc_tolerance = BOOLEAN_REFINED_TRIM_TOL;
+	    int refined;
+	    try {
+		refined = evaluate_boolean(evaluated_brep, brep2, brep1, operation);
+	    } catch (const BooleanBudgetExceeded &) {
+		// Report the exhausted operation in the caller's face order.
+		for (int *index : {&diagnostic.face_index, &diagnostic.peer_face_index}) {
+		    if (*index >= brep2->m_F.Count())
+			*index -= brep2->m_F.Count();
+		    else if (*index >= 0)
+			*index += brep1->m_F.Count();
+		}
+		*failure = diagnostic;
+		throw;
+	    }
+	    const double limit = boolean_rim_contact ? INTERSECTION_TOL : BN_TOL_DIST;
+	    if (refined == BREP_BOOLEAN_SUCCESS && boolean_maximum_trim_gap(*evaluated_brep) <= limit) {
+		*failure = diagnostic;
+		return refined;
+	    }
+	    if (refined == BREP_BOOLEAN_INTERNAL_ERROR || refined == BREP_BOOLEAN_BUDGET_EXCEEDED) {
+		initialize_boolean_failure_info(failure);
+		status = refined;
 	    }
 	}
 	// A successful stitch can still put a trim endpoint off its

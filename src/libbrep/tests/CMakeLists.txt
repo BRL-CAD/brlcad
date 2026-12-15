@@ -744,6 +744,15 @@ add_brep_boolean_success_case(
   --ray-tolerance 0.000005
   --require-interval 12693.8193359375,0,1000,0,0,1,310.000091681477,1029.99952208118
 )
+# One face of the shell spans coplanar patches on two disconnected
+# pieces of its neighbour. The union must close in either order.
+foreach(order joined reversed)
+  add_brep_boolean_success_case(
+    brep_boolean_spanning_face_${order} brep_boolean_arb_contact ${order}.r
+    --require-faces 34 --require-trim-closure --require-material-match
+    --ray-tolerance 0.000005 TIMEOUT_SECONDS 90
+  )
+endforeach()
 
 # On the rational section in r.tail40, snapping the last 6e-12 of
 # the parameter interval moves the endpoint almost 0.0005 mm.
