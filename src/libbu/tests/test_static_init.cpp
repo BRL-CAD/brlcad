@@ -44,7 +44,6 @@
 
 extern "C" {
 extern int BU_SEM_THREAD;
-extern int BU_SEM_MALLOC;
 extern int BU_SEM_DATETIME;
 extern int BU_SEM_DIR;
 extern int BU_SEM_LOG_HOOK;
@@ -71,7 +70,6 @@ struct early_libbu_client {
 	    || BU_SEM_SYSCALL != BU_SEM_ID_SYSCALL
 	    || BU_SEM_MAPPEDFILE != BU_SEM_ID_MAPPEDFILE
 	    || BU_SEM_THREAD != BU_SEM_ID_THREAD
-	    || BU_SEM_MALLOC != BU_SEM_ID_MALLOC
 	    || BU_SEM_DATETIME != BU_SEM_ID_DATETIME
 	    || BU_SEM_DIR != BU_SEM_ID_DIR
 	    || BU_SEM_LOG_HOOK != BU_SEM_ID_LOG_HOOK)
