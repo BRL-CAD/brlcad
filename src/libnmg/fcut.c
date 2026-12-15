@@ -294,7 +294,7 @@ ptbl_vsort(struct bu_ptbl *b, fastf_t *pt, fastf_t *dir, fastf_t *mag, fastf_t d
 	}
     }
 
-    for (i = 0; i < b->end - 1; ++i) {
+    for (i = 0; i + 1 < b->end; ++i) {
 	for (j = i+1; j < b->end; ++j) {
 
 	    if (mag[i] < mag[j]) continue;
