@@ -48,8 +48,9 @@ int BU_SEM_MAPPEDFILE = BU_SEM_ID_MAPPEDFILE;
 extern "C" int BU_SEM_DATETIME;
 extern "C" int BU_SEM_DIR;
 extern "C" int BU_SEM_LOG_HOOK;
-extern "C" int BU_SEM_MALLOC;
 extern "C" int BU_SEM_THREAD;
+
+extern "C" int bu_bomb_failsafe_init(void);
 
 
 static void
@@ -58,6 +59,12 @@ libbu_init(void)
     char iwd[MAXPATHLEN] = {0};
 
     bu_getiwd(iwd, MAXPATHLEN);
+
+    /* Reserve the memory bu_bomb() releases to report an allocation
+     * failure.  Doing it once here keeps bu_malloc() free of a
+     * first-call check that would need its own lock.
+     */
+    (void)bu_bomb_failsafe_init();
 }
 
 
