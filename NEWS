@@ -13,6 +13,7 @@ changes made.  See document footer for additional details.
 --- 202X-XX-XX  Release 7.48.0                                     ---
 ----------------------------------------------------------------------
 
+* preserved short edges at clipped B-Rep corners - Cliff Yapp
 * fixed B-Rep cuts through the center of a planar cap - Cliff Yapp
 * kept narrow ledges where B-Rep solids meet on a plane - Cliff Yapp
 * resolved nearly tangent parallel cylinders in B-Rep Booleans - Cliff Yapp

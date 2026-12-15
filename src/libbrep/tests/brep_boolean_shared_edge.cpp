@@ -486,8 +486,9 @@ check_short_line_remainder()
     ON_LineCurve line(ON_2dPoint(0.0, 0.0), ON_2dPoint(width, 0.0));
     if (!line.SetDomain(domain.Min(), domain.Max()))
 	return 1;
-    // Cuts already snapped to a knot must retain the exact endpoint
-    // used by adjoining trims. Only a failed split needs recovery.
+    // Snapping this short line to the knot moves it by less than
+    // the point tolerance. The same parameter on a longer line
+    // is a distinct hit at the same resolution.
     const double near_start = ON_SQRT_EPSILON / 2.0;
     const ON_Interval spans[] = {
 	ON_Interval(tail, domain.Max()), ON_Interval(domain.Min(), 1.0 - tail),
@@ -495,7 +496,8 @@ check_short_line_remainder()
     };
     for (const auto &span : spans) {
 	try {
-	    std::unique_ptr<ON_Curve> part(boolean_section_interval(&line, span.Min(), span.Max()));
+	    std::unique_ptr<ON_Curve> part(boolean_section_interval(&line, span.Min(), span.Max(),
+		ON_ZERO_TOLERANCE));
 	    const ON_Interval expected = EQUAL(span.Min(), near_start) ? domain : span;
 	    if (part && part->IsValid() && part->Dimension() == line.Dimension() &&
 		part->Domain() == expected &&
@@ -506,6 +508,17 @@ check_short_line_remainder()
 	    bu_log("%s", error.what());
 	}
 	bu_log("Unable to retain the specified line interval.\n");
+	return 1;
+    }
+    const ON_LineCurve edge(ON_2dPoint(0, 0), ON_2dPoint(1, 0));
+    const ON_Interval interior(near_start, 1.0 - near_start);
+    std::unique_ptr<ON_Curve> part(boolean_section_interval(&edge, interior.Min(),
+	interior.Max(), ON_ZERO_TOLERANCE));
+    if (!part || part->Domain() != interior ||
+	part->PointAtStart().DistanceTo(edge.PointAt(interior.Min())) > ON_ZERO_TOLERANCE ||
+	part->PointAtEnd().DistanceTo(edge.PointAt(interior.Max())) > ON_ZERO_TOLERANCE)
+    {
+	bu_log("A line section snapped past distinct boundary hits.\n");
 	return 1;
     }
     return 0;

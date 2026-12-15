@@ -23,26 +23,31 @@
 #include "nurbs_overlap.h"
 
 
-// A section with two known boundary hits should preserve Split's
-// endpoint snapping, but if it cannot construct the discarded end of
-// a line, trim just the retained interval. Loop classification also
-// probes tiny intervals and must not acquire additional edges here.
+// A small parameter shift at an end knot can move a boundary hit
+// outside its UV tolerance. A line can be trimmed to the requested
+// span even when Split cannot construct the discarded remainder.
 inline ON_Curve *
-boolean_section_interval(const ON_Curve *curve, double start, double end)
+boolean_section_interval(const ON_Curve *curve, double start, double end,
+    double point_tolerance = ON_DBL_MAX)
 {
+    const ON_Interval span(start, end);
+    std::unique_ptr<ON_Curve> piece;
     try {
-	return sub_curve(curve, start, end);
+	piece.reset(sub_curve(curve, start, end));
+	if (!ON_LineCurve::Cast(curve) || piece->Domain() == span ||
+	    (piece->PointAtStart().DistanceTo(curve->PointAt(start)) <= point_tolerance &&
+	     piece->PointAtEnd().DistanceTo(curve->PointAt(end)) <= point_tolerance))
+	    return piece.release();
     } catch (InvalidInterval &) {
-	const ON_Interval span(start, end);
 	if (!ON_LineCurve::Cast(curve) || !span.IsIncreasing() ||
 	    !curve->Domain().Includes(span))
 	    throw;
-	std::unique_ptr<ON_Curve> line(curve->Duplicate());
-	if (!line || !line->Trim(span) || !line->IsValid() ||
-	    line->PointAtStart().DistanceTo(line->PointAtEnd()) <= ON_ZERO_TOLERANCE)
-	    throw;
-	return line.release();
     }
+    piece.reset(curve->Duplicate());
+    if (!piece || !piece->Trim(span) || !piece->IsValid() ||
+	piece->PointAtStart().DistanceTo(piece->PointAtEnd()) <= ON_ZERO_TOLERANCE)
+	throw InvalidInterval("Unable to retain a straight section between boundary hits.\n");
+    return piece.release();
 }
 
 

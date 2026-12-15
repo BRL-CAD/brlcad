@@ -636,9 +636,11 @@ boolean_trim_interval(const ON_Curve *curve, double start, double end)
 
 
 static ON_Curve *
-boolean_trim_section(const ON_Curve *curve, double start, double end)
+boolean_trim_section(const ON_Curve *curve, double start, double end,
+    double point_tolerance = ON_DBL_MAX)
 {
-    return boolean_trim_with_provenance(curve, boolean_section_interval(curve, start, end));
+    return boolean_trim_with_provenance(curve,
+	boolean_section_interval(curve, start, end, point_tolerance));
 }
 
 
@@ -1070,7 +1072,14 @@ public:
 		}
 
 		try {
-		    ON_Curve *piece = boolean_trim_section(segment, segment_start, segment_end);
+		    // Resolve distinct hits only when the section itself has
+		    // been refined. A finer side test alone cannot locate a
+		    // new endpoint. Keep connectors snapped to their joints.
+		    const bool refine = boundary_hits &&
+			boolean_ssi_tolerance <= BOOLEAN_REFINED_TRIM_TOL;
+		    const auto *section = refine ? BooleanSectionData::Get(*segment) : nullptr;
+		    ON_Curve *piece = boolean_trim_section(segment, segment_start, segment_end,
+			section && section->index >= 0 ? point_tolerance : ON_DBL_MAX);
 		    if (piece == NULL) {
 			discard_pieces();
 			return false;
@@ -11303,6 +11312,15 @@ public:
 		double maximum_distance = tolerance_multiplier * std::max(
 		    first.tolerance.point, second.tolerance.point);
 		if (first.tolerance.surface != NULL) {
+		    // A collapse can leave the adjacent trims at either
+		    // endpoint. Only merge a wider UV gap if close_small_gap
+		    // can bridge it on this surface.
+		    if (distance > maximum_distance) {
+			if (!loop_gap_is_surface_small(first.pt, second.pt, maximum_distance,
+				first.tolerance.surface, INTERSECTION_TOL))
+			    return false;
+			continue;
+		    }
 		    const ON_3dPoint first_model = first.tolerance.surface->PointAt(
 			first.pt.x, first.pt.y);
 		    const ON_3dPoint second_model = second.tolerance.surface->PointAt(

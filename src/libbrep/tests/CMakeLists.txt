@@ -754,6 +754,13 @@ foreach(corner flush tilted)
     --ray-tolerance 0.000005
   )
 endforeach()
+# Two cuts of the sloping end meet a short side of the clip. Dropping
+# that side opens the loop used to classify the second cut.
+add_brep_boolean_success_case(
+  brep_boolean_cap_corner_connector brep_boolean_cap_corner connector.r
+  --require-faces 10 --require-trim-closure --require-material-match
+  --ray-tolerance 0.000005
+)
 
 # Near tangency, a cut can appear to follow the elliptical cap rim.
 # Both crossings and the thin fragment between them must survive
