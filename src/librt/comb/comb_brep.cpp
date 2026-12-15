@@ -41,6 +41,7 @@
 #include <vector>
 
 #include "raytrace.h"
+#include "bg/plane.h"
 #include "bg/trimesh.h"
 #include "bn/mat.h"
 #include "bu/app.h"
@@ -3316,6 +3317,66 @@ enclosing_operand(const union tree *node)
 }
 
 
+// Return a strict side only if every projected vertex is on that
+// side or on the line. A degenerate line has no strict witness.
+static int
+arb_projected_side(const rt_arb_internal &arb, int u, int v,
+    const point2d_t start, const point2d_t end)
+{
+    int side = 0;
+    for (const auto &vertex : arb.pt) {
+	const point2d_t point = {vertex[u], vertex[v]};
+	const int sign = bg_orient2d(start, end, point);
+	if (!sign)
+	    continue;
+	if (side && sign != side)
+	    return 0;
+	side = sign;
+    }
+    return side;
+}
+
+
+static bool
+arb_has_vertex(const rt_arb_internal &arb, const point_t point)
+{
+    return std::any_of(std::begin(arb.pt), std::end(arb.pt),
+	[&](const point_t &vertex) { return VEQUAL(point, vertex); });
+}
+
+
+// Only bypass a cut along an existing boundary. A partial contact
+// without shared corners can introduce splits used by a later union.
+// A line through two shared vertices separating the projected hulls
+// proves their interiors are disjoint in 3D.
+static bool
+separated_arb_cut(const union tree *cut, const db_i *dbip, const bn_tol *tol)
+{
+    rt_arb_internal body, cutter;
+    if (!read_validated_arb(cutter, cut->tr_b.tb_right, dbip, tol) ||
+	!read_validated_arb(body, enclosing_operand(cut->tr_b.tb_left), dbip, tol))
+	return false;
+    for (const auto &a : body.pt) {
+	if (!arb_has_vertex(cutter, a))
+	    continue;
+	for (const auto &b : cutter.pt) {
+	    if (VEQUAL(a, b) || !arb_has_vertex(body, b))
+		continue;
+	    for (int axis = X; axis <= Z; ++axis) {
+		const int u = (axis + 1) % 3;
+		const int v = (axis + 2) % 3;
+		const point2d_t start = {a[u], a[v]};
+		const point2d_t end = {b[u], b[v]};
+		const int side = arb_projected_side(body, u, v, start, end);
+		if (side && arb_projected_side(cutter, u, v, start, end) == -side)
+		    return true;
+	    }
+	}
+    }
+    return false;
+}
+
+
 // A convex ARB is an extrusion along this axis if its vertices occur
 // in identical pairs on the two end planes. Moving the planes apart
 // then preserves every side plane, including oblique ones.
@@ -3328,8 +3389,7 @@ prism_along_axis(const rt_arb_internal &arb, int axis, double low, double high)
 	point_t opposite;
 	VMOVE(opposite, vertex);
 	opposite[axis] = EQUAL(vertex[axis], low) ? high : low;
-	if (std::none_of(std::begin(arb.pt), std::end(arb.pt),
-		[&](const point_t &other) { return VEQUAL(opposite, other); }))
+	if (!arb_has_vertex(arb, opposite))
 	    return false;
     }
     return true;
@@ -3840,10 +3900,11 @@ conv_tree(
 			cut_context = nullptr;
 		    const fastf_t distance_tolerance = tol != NULL ?
 			boolean_regularization_tolerance(*tol) : BN_TOL_DIST;
-		    if (right_bounds_status == LOOSE_SUBTREE_BOUNDS_AVAILABLE &&
+		    const bool boxes_disjoint = right_bounds_status == LOOSE_SUBTREE_BOUNDS_AVAILABLE &&
 			brep_GetTrimmedBoundingBox(*left, left_bounds, false) &&
-			bounding_boxes_separated(left_bounds, right_bounds,
-			    distance_tolerance))
+			bounding_boxes_separated(left_bounds, right_bounds, distance_tolerance);
+		    if (boxes_disjoint || (tol && ZERO(state.maximum_regularization) &&
+			    separated_arb_cut(t, dbip, tol)))
 		    {
 			**b = *left;
 			delete left;
