@@ -1514,6 +1514,8 @@ rt_tgc_vshot(struct soltab **stp, register struct xray **rp, struct seg *segp, i
 		segp[ix].seg_out.hit_surfno = TGC_NORM_BOT;	/* reverse normal */
 	    }
 	}
+	segp[ix].seg_in.hit_magic = RT_HIT_MAGIC;
+	segp[ix].seg_out.hit_magic = RT_HIT_MAGIC;
     } /* end for each ray/cone pair */
     bu_free((char *)cor_projs, "tgc ray projections");
     bu_free((char *)t_scales, "tgc ray scales");

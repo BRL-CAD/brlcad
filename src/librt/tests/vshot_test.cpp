@@ -100,7 +100,8 @@ static bool
 same_tgc_hit(struct soltab *stp, struct xray *ray, struct hit *scalar,
 	struct hit *batch, const struct bn_tol *tol)
 {
-    if (batch->hit_surfno != scalar->hit_surfno ||
+    if (batch->hit_magic != RT_HIT_MAGIC ||
+	batch->hit_surfno != scalar->hit_surfno ||
 	!NEAR_EQUAL(batch->hit_dist, scalar->hit_dist, tol->dist))
 	return false;
 
