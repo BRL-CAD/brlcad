@@ -1192,9 +1192,10 @@ do_frame(int framenumber)
 		return -1;			/* Bad */
 	    }
 #else
-	    const char *output_mode = "w";
 #  ifdef RT_RAW_OUTPUT
-	    output_mode = "wb";
+	    const char *output_mode = "wb";
+#  else
+	    const char *output_mode = "w";
 #  endif
 	    outfp = fopen(framename, output_mode);
 	    if (outfp == NULL) {
