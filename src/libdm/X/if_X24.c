@@ -898,12 +898,11 @@ x24_setup(struct fb *ifp, int width, int height)
     XFlush(xi->xi_dpy);
 
     /* Allocate image buffer, and make our X11 Image */
-    unsigned int sratio = sizeof(unsigned int)/sizeof(unsigned char);
-
     switch (xi->xi_flags & FLG_VMASK) {
 	case FLG_VD24:
-	case FLG_VT24:
-	    if ((xi->xi_pix = (unsigned char *) calloc(sratio*width*height, sizeof(uint32_t))) == NULL) {
+	case FLG_VT24: {
+	    size_t nbytes = (size_t)width * (size_t)height * sizeof(uint32_t);
+	    if ((xi->xi_pix = (unsigned char *)calloc(nbytes, sizeof(unsigned char))) == NULL) {
 		fb_log("X24_open: pix24 malloc failed\n");
 		return -1;
 	    }
@@ -913,10 +912,12 @@ x24_setup(struct fb *ifp, int width, int height)
 					(char *) xi->xi_pix, width, height,
 					sizeof(unsigned int) * 8, 0);
 	    break;
+	}
 
 	case FLG_VD16:
-	case FLG_VT16:
-	    if ((xi->xi_pix = (unsigned char *) calloc(width*height, sizeof(uint16_t))) == NULL) {
+	case FLG_VT16: {
+	    size_t nbytes = (size_t)width * (size_t)height * sizeof(uint16_t);
+	    if ((xi->xi_pix = (unsigned char *)calloc(nbytes, sizeof(unsigned char))) == NULL) {
 		fb_log("X24_open: pix16 malloc failed\n");
 		return -1;
 	    }
@@ -926,6 +927,7 @@ x24_setup(struct fb *ifp, int width, int height)
 					(char *) xi->xi_pix, width, height,
 					16, 0);
 	    break;
+	}
 
 	case FLG_VP8:
 	case FLG_VS8:
@@ -2605,16 +2607,15 @@ X24_configureWindow(struct fb *ifp, int width, int height)
 
     X24_updstate(ifp);
 
-    unsigned int sratio = sizeof(unsigned int)/sizeof(unsigned char);
-
     switch (xi->xi_flags & FLG_VMASK) {
 	case FLG_VD24:
-	case FLG_VT24:
+	case FLG_VT24: {
+	    size_t nbytes = (size_t)xi->xi_xwidth * (size_t)xi->xi_xheight * sizeof(uint32_t);
 	    /* Destroy old image struct and image buffer */
 	    XDestroyImage(xi->xi_image);
 
 	    /* Make new buffer and new image */
-	    if ((xi->xi_pix = (unsigned char *)calloc(sratio*xi->xi_xwidth*xi->xi_xheight, sizeof(uint32_t))) == NULL) {
+	    if ((xi->xi_pix = (unsigned char *)calloc(nbytes, sizeof(unsigned char))) == NULL) {
 		fb_log("X24: pix24 malloc failed in resize!\n");
 		return 1;
 	    }
@@ -2625,13 +2626,15 @@ X24_configureWindow(struct fb *ifp, int width, int height)
 					sizeof (unsigned int) * 8, 0);
 
 	    break;
+	}
 	case FLG_VD16:
-	case FLG_VT16:
+	case FLG_VT16: {
+	    size_t nbytes = (size_t)xi->xi_xwidth * (size_t)xi->xi_xheight * sizeof(uint16_t);
 	    /* Destroy old image struct and image buffer */
 	    XDestroyImage(xi->xi_image);
 
 	    /* Make new buffer and new image */
-	    if ((xi->xi_pix = (unsigned char *)calloc(xi->xi_xwidth*xi->xi_xheight, sizeof(uint16_t))) == NULL) {
+	    if ((xi->xi_pix = (unsigned char *)calloc(nbytes, sizeof(unsigned char))) == NULL) {
 		fb_log("X24: pix16 malloc failed in resize!\n");
 		return 1;
 	    }
@@ -2642,6 +2645,7 @@ X24_configureWindow(struct fb *ifp, int width, int height)
 					16, 0);
 
 	    break;
+	}
 	case FLG_VP8:
 	case FLG_VS8:
 	case FLG_VG8:
