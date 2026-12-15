@@ -18,10 +18,6 @@ tasks as they are completed.
 THESE TASKS SHOULD HAPPEN BEFORE THE NEXT RELEASE
 -------------------------------------------------
 
-* revisit/refix the ETO and TGC shot failures addressed in
-  22bd0c5c5fa078ef0fdf0eee0afa7e4d70874f8c and
-  2c520aaa1b8f4e40a987c472416e039638824dec
-
 
 THESE TASKS SHOULD HAPPEN WITHIN TWO RELEASE ITERATIONS
 -------------------------------------------------------
