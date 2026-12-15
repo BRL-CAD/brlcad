@@ -13,6 +13,7 @@ changes made.  See document footer for additional details.
 --- 202X-XX-XX  Release 7.48.0                                     ---
 ----------------------------------------------------------------------
 
+* resolved B-Rep cuts between mirrored curved walls - Cliff Yapp
 * fixed B-Rep unions of oppositely wound conical walls - Cliff Yapp
 * recovered missing faces in B-Rep unions with open edges - Cliff Yapp
 * preserved short edges at clipped B-Rep corners - Cliff Yapp

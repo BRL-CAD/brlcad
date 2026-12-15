@@ -61,6 +61,87 @@ coincident_nurbs_interval(const ON_NurbsCurve &first, const ON_NurbsCurve &secon
 }
 
 
+// A reflected pair may have additional crossings away from the
+// reflection plane. Exclude these by showing that the projection
+// of the shared parameterization onto that plane is one-to-one.
+inline bool
+reflected_strip_plane(const ON_NurbsSurface &a, const ON_NurbsSurface &b,
+    double roundoff, ON_Plane &plane)
+{
+    // A single quadratic span on each rail has the same basis after
+    // an affine change of domain. Equal weights along each ruling
+    // make interpolation between the two rails linear.
+    for (const auto *wall : {&a, &b}) {
+	if (wall->Degree(0) != 2 || wall->CVCount(0) != 3 ||
+	    wall->Degree(1) != 1 || wall->CVCount(1) != 2)
+	    return false;
+	for (int i = 0; i < 3; ++i) {
+	    const double w = wall->Weight(i, 0);
+	    if (!(w > 0.0) || !NEAR_EQUAL(w, wall->Weight(i, 1), ON_EPSILON * w))
+		return false;
+	}
+    }
+
+    // Use the most widely separated pair to condition the normal.
+    using Rails = ON_3dPoint[2][3];
+    Rails first, second;
+    double separation = roundoff;
+    for (int j = 0; j < 2; ++j) {
+	for (int i = 0; i < 3; ++i) {
+	    ON_3dPoint &p = first[j][i], &q = second[j][i];
+	    if (!a.GetCV(i, j, p) || !b.GetCV(i, j, q))
+		return false;
+	    const double distance = p.DistanceTo(q);
+	    if (distance > separation) {
+		separation = distance;
+		plane = ON_Plane(0.5 * (p + q), p - q);
+	    }
+	}
+    }
+    if (separation <= roundoff || !plane.IsValid())
+	return false;
+
+    // Parallel rail planes make height determine a unique ruling
+    // parameter. The control polygon in each of those planes must
+    // project in the same direction, allowing a stationary endpoint.
+    const auto ordered_projection = [&](const Rails &rails) {
+	const ON_3dVector normal = plane.Normal();
+	ON_3dVector height = ON_CrossProduct(normal, rails[0][2] - rails[0][0]);
+	if (!height.Unitize() || std::fabs((rails[1][0] - rails[0][0]) * height) <= roundoff)
+	    return false;
+	const ON_3dVector along = ON_CrossProduct(height, normal);
+	for (const auto &row : rails) {
+	    if ((row[2] - row[0]) * along <= roundoff)
+		return false;
+	    for (int i = 1; i < 3; ++i) {
+		if (std::fabs((row[i] - row[0]) * height) > roundoff ||
+		    (row[i] - row[i - 1]) * along < 0.0)
+		    return false;
+	    }
+	}
+	return true;
+    };
+    if (!ordered_projection(first) && !ordered_projection(second))
+	return false;
+
+    // A trim can change the rational weights. Bound the discrepancy
+    // of the complete reflected curves, including between controls.
+    ON_Xform mirror;
+    mirror.Mirror(plane.origin, plane.Normal());
+    for (int end = 0; end < 2; ++end) {
+	std::unique_ptr<ON_Curve> first_rail(a.IsoCurve(0, a.Domain(1)[end]));
+	std::unique_ptr<ON_Curve> second_rail(b.IsoCurve(0, b.Domain(1)[end]));
+	ON_NurbsCurve *left = ON_NurbsCurve::Cast(first_rail.get());
+	ON_NurbsCurve *right = ON_NurbsCurve::Cast(second_rail.get());
+	if (!left || !right || !left->Transform(mirror) ||
+	    !right->SetDomain(left->Domain().Min(), left->Domain().Max()) ||
+	    !coincident_nurbs_interval(*left, *right, roundoff))
+	    return false;
+    }
+    return true;
+}
+
+
 // Boolean trims can leave different rectangles of one ruled wall.
 // Certify its shared area and exclude additional, transverse crossings
 // outside that rectangle before treating the two supports as one.

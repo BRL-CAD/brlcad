@@ -835,6 +835,66 @@ check_open_ruled_sections()
 }
 
 
+// The first wall has x = 2u - u^2, y = 4u + 4v - 2 and z = 6v.
+// The reflected wall runs over different parameter intervals.
+static int
+check_reflected_strips()
+{
+    ON_NurbsSurface first(3, false, 3, 2, 3, 2);
+    if (!first.MakeClampedUniformKnotVector(0) || !first.MakeClampedUniformKnotVector(1))
+	return 1;
+    for (int j = 0; j < 2; ++j) {
+	for (int i = 0; i < 3; ++i) {
+	    if (!first.SetCV(i, j, ON_3dPoint(i ? 1 : 0, 2 * i + 4 * j - 2, 6 * j)))
+		return 1;
+	}
+    }
+    ON_Xform mirror;
+    mirror.Mirror(ON_3dPoint::Origin, ON_3dVector::YAxis);
+    ON_NurbsSurface second(first);
+    if (!second.Transform(mirror) || !second.SetDomain(0, -3.0, 5.0) ||
+	!second.SetDomain(1, 2.0, 7.0))
+	return 1;
+
+    ON_Plane plane;
+    if (!reflected_strip_plane(first, second, ON_ZERO_TOLERANCE, plane))
+	return 1;
+    for (bool swap : {false, true}) {
+	const ON_Surface *a = swap ? &second : &first;
+	const ON_Surface *b = swap ? &first : &second;
+	ON_ClassArray<ON_SSX_EVENT> events;
+	if (ON_Intersect(a, b, events, SSI_INTERSECTION_TOLERANCE,
+		SSI_OVERLAP_TOLERANCE, SSI_FITTING_TOLERANCE) != 1 ||
+	    events.Count() != 1 || events[0].m_type != ON_SSX_EVENT::ssx_transverse ||
+	    !valid_ssi_curve("reflected section", events[0].m_curve3d) ||
+	    !valid_ssi_curve("first strip", events[0].m_curveA) ||
+	    !valid_ssi_curve("second strip", events[0].m_curveB) ||
+	    !coherent_ssi_event(events[0], a, b, ON_ZERO_TOLERANCE))
+	    return 1;
+	const ON_Curve &curve = *events[0].m_curve3d;
+	ON_3dPoint start = curve.PointAtStart(), end = curve.PointAtEnd();
+	if (start.x > end.x)
+	    std::swap(start, end);
+	if (start.DistanceTo(ON_3dPoint(0, 0, 3)) > ON_ZERO_TOLERANCE ||
+	    end.DistanceTo(ON_3dPoint(0.75, 0, 0)) > ON_ZERO_TOLERANCE ||
+	    !oriented_ssi_event(events[0], a, b, curve.Domain().Mid()))
+	    return 1;
+    }
+
+    // Fold the projection back on itself. The whole lower rail now
+    // coincides in reverse order, including points outside the plane.
+    for (int j = 0; j < 2; ++j) {
+	if (!first.SetCV(2, j, ON_3dPoint(0, 4 * j + 2, 6 * j)))
+	    return 1;
+    }
+    second = first;
+    if (!second.Transform(mirror) ||
+	reflected_strip_plane(first, second, ON_ZERO_TOLERANCE, plane))
+	return 1;
+    return 0;
+}
+
+
 // The two contacts of the section with the common rim are tangent.
 // Each arc must include both contacts and have a consistent orientation.
 static int
@@ -2965,6 +3025,7 @@ main(int, char *argv[])
 	check_planar_parallel_ruled_events() +
 	check_shared_ruling() + check_ruled_patch_overlap() + check_open_ruled_sections() +
 	check_transverse_ruled_section() +
+	check_reflected_strips() +
 	check_mirrored_ruled_sections() +
 	check_planar_oblique_tapered_ruled_events() +
 	check_cylinder_sections() +

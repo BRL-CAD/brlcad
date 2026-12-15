@@ -7502,6 +7502,57 @@ supporting_plane_sections(const ON_Surface *first,
 }
 
 
+// After trimming, two reflected strips can meet very close to a
+// tangency. Once the reflection plane is known to contain every
+// crossing, its section supplies both parameter curves.
+static bool
+reflected_strip_section(const ON_Surface *first, const ON_Surface *second,
+    ON_ClassArray<ON_SSX_EVENT> &events, double tolerance)
+{
+    const auto *a = ON_NurbsSurface::Cast(first);
+    const auto *b = ON_NurbsSurface::Cast(second);
+    if (!a || !b)
+	return false;
+
+    ON_Plane plane;
+    if (!reflected_strip_plane(*a, *b, std::min(tolerance, ON_ZERO_TOLERANCE), plane))
+	return false;
+
+    ON_PlaneSurface support(plane);
+    const double radius = a->BoundingBox().MaximumDistanceTo(plane.origin);
+    const ON_Interval extent(-radius, radius);
+    ON_ClassArray<ON_SSX_EVENT> cuts;
+    if (!support.SetExtents(0, extent, true) || !support.SetExtents(1, extent, true) ||
+	!supporting_plane_sections(a, &support, cuts, tolerance) || !cuts.Count())
+	return false;
+
+    // Clipping can leave the two strips on different knot intervals.
+    ON_Xform u, v;
+    if (!u.IntervalChange(0, a->Domain(0), b->Domain(0)) ||
+	!v.IntervalChange(1, a->Domain(1), b->Domain(1)))
+	return false;
+
+    const ON_Xform remap = u * v;
+    constexpr double interior = 0.5;
+    ON_ClassArray<ON_SSX_EVENT> pending;
+    for (int i = 0; i < cuts.Count(); ++i) {
+	ON_SSX_EVENT &cut = cuts[i];
+	if (cut.m_type != ON_SSX_EVENT::ssx_transverse || !cut.m_curve3d || !cut.m_curveA)
+	    return false;
+	std::unique_ptr<ON_Curve> other(cut.m_curveA->DuplicateCurve());
+	if (!other || !other->Transform(remap))
+	    return false;
+
+	ON_Curve *model = cut.m_curve3d, *uv = cut.m_curveA;
+	cut.m_curve3d = cut.m_curveA = nullptr;
+	if (set_ssx_event_from_curves(pending.AppendNew(), model, uv,
+		other.release(), a, b, true, interior))
+	    return false;
+    }
+    return append_section_events(events, pending);
+}
+
+
 // A point contact at a collapsed side does not partition either face.
 // With a clamped basis, controls at least one degree in from the pole
 // have positive total influence everywhere except the pole itself.
@@ -15214,6 +15265,7 @@ ON_Intersect(const ON_Surface *surfA,
     if ((full_domains && (cylinder_plane_sections(surfA, surfB, x, isect_tol, PlaneExtent::Patch) ||
 		parallel_extrusion_sections(surfA, surfB, x, isect_tol) ||
 		shared_ruling_section(surfA, surfB, x, isect_tol) ||
+		reflected_strip_section(surfA, surfB, x, isect_tol) ||
 		elliptical_sections::translated_profiles(surfA, surfB, x, isect_tol) ||
 		elliptical_sections::outward_meridians(surfA, surfB, x, isect_tol) ||
 		elliptical_sections::mirrored(surfA, surfB, x, isect_tol) ||
