@@ -18,6 +18,7 @@
 #include <vector>
 
 #include "brep.h"
+#include "boolean_assembly.h"
 
 
 namespace {
@@ -856,9 +857,9 @@ brep_set_edge_endpoint_tolerances(ON_Brep &brep,
 }
 
 
-int
-brep_stitch_naked_edges(ON_Brep &brep, double tolerance,
-	brep_assembly_result *result)
+static int
+stitch_naked_edges(ON_Brep &brep, double tolerance,
+	brep_assembly_result *result, bool preserve_orientation)
 {
     brep_assembly_result local;
     brep_assembly_result &report = result ? *result : local;
@@ -908,6 +909,15 @@ brep_stitch_naked_edges(ON_Brep &brep, double tolerance,
 	    if (!brep_curves_coincident(brep.m_E[first], brep.m_E[second],
 		    match_tolerance, &reversed))
 		continue;
+	    // Boolean classification has already oriented each face. Exclude
+	    // impossible neighbors before ranking coincident candidates so
+	    // they cannot displace a compatible pair across a thin feature.
+	    if (preserve_orientation) {
+		const ON_BrepTrim *a = brep.m_E[first].Trim(0);
+		const ON_BrepTrim *b = brep.m_E[second].Trim(0);
+		if (!a || !b || !boolean_opposite_trim_senses(*a, *b, reversed))
+		    continue;
+	    }
 	    const double endpoint_deviation = edge_match_endpoint_deviation(
 		brep.m_E[first], brep.m_E[second], reversed);
 	    if (!std::isfinite(endpoint_deviation))
@@ -981,7 +991,8 @@ brep_stitch_naked_edges(ON_Brep &brep, double tolerance,
 	if (!(certification_tolerance > 0.0) ||
 		!brep_curves_coincident(brep.m_E[match.first],
 		    brep.m_E[match.second], certification_tolerance,
-		    &certified_reversed))
+		    &certified_reversed) ||
+		(preserve_orientation && certified_reversed != match.reversed))
 	{
 	    continue;
 	}
@@ -1042,6 +1053,22 @@ brep_stitch_naked_edges(ON_Brep &brep, double tolerance,
     report.remaining_naked_edges = naked_edge_count(brep);
     report.nonmanifold_edges = nonmanifold_edge_count(brep);
     return report.merged_edges;
+}
+
+
+int
+brep_stitch_naked_edges(ON_Brep &brep, double tolerance,
+	brep_assembly_result *result)
+{
+    return stitch_naked_edges(brep, tolerance, result, false);
+}
+
+
+int
+brep_stitch_oriented_edges(ON_Brep &brep, double tolerance,
+	brep_assembly_result *result)
+{
+    return stitch_naked_edges(brep, tolerance, result, true);
 }
 
 

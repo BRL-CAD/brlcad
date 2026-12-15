@@ -83,6 +83,7 @@ add_subdirectory(tests)
 cmakefiles(
   CMakeLists.txt
   affine_surface.h
+  boolean_assembly.h
   boolean_caps.h
   PullbackCurve.h
   boolean_endpoint_pair.h

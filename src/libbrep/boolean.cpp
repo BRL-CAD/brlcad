@@ -60,6 +60,7 @@
 #include "brep_defines.h"
 #include "affine_surface.h"
 #include "nurbs_overlap.h"
+#include "boolean_assembly.h"
 #include "boolean_caps.h"
 #include "boolean_endpoint_pair.h"
 #include "boolean_loop.h"
@@ -33546,11 +33547,7 @@ boolean_degenerate_source_edge_pair_candidate(
 
     const ON_BrepFace &first_face = brep->m_F[first_face_index];
     const ON_BrepFace &second_face = brep->m_F[second_face_index];
-    const bool first_sense = first_trim.m_bRev3d != first_face.m_bRev;
-    const bool attached_second_reversed = second_trim.m_bRev3d !=
-	edge_orientation_reversed;
-    const bool second_sense = attached_second_reversed != second_face.m_bRev;
-    if (first_sense == second_sense) {
+    if (!boolean_opposite_trim_senses(first_trim, second_trim, edge_orientation_reversed)) {
 	return rejected("face-relative trim senses agree");
     }
 
@@ -37079,7 +37076,7 @@ stitch_boolean_output_edges(ON_Brep *brep, double tolerance,
     for (int face_index = 0; face_index < brep->m_F.Count(); ++face_index)
 	source_tags.push_back(brep->m_F[face_index].m_face_user.i);
 
-    const int status = brep_stitch_naked_edges(*brep, tolerance, report);
+    const int status = brep_stitch_oriented_edges(*brep, tolerance, report);
     if (status < 0)
 	return status;
     if (brep->m_F.Count() != static_cast<int>(source_tags.size()))
