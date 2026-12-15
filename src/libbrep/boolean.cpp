@@ -15317,18 +15317,49 @@ static void
 discard_retraced_intersection_paths(BooleanArrangement &arrangement);
 
 
-// Only two parts of the very same input trim have a common parameter
-// space. In particular, the two trims of a seam are not interchangeable.
 static bool
-original_trim_overlap(const ON_Curve &a, const ON_Curve &b,
+unchanged_straight_trim(const ON_Curve &curve, const BooleanSectionData &data,
+    double roundoff)
+{
+    const ON_Curve *original = data.source->TrimCurveOf();
+    if (!original || original->Degree() != 1 || original->SpanCount() != 1 ||
+	curve.Degree() != 1 || curve.SpanCount() != 1 ||
+	data.span.Min() < 0.0 || data.span.Max() > 1.0)
+	return false;
+
+    // A transformed or adjusted copy need no longer follow its source.
+    for (int end : {0, 1}) {
+	const double t = original->Domain().ParameterAt(data.span[end]);
+	const ON_3dPoint point = curve.PointAt(curve.Domain()[end]);
+	if (!(point.DistanceTo(original->PointAt(t)) <= roundoff))
+	    return false;
+    }
+    return true;
+}
+
+
+static bool
+intersect_original_trims(const ON_Curve &a, const ON_Curve &b,
     const BooleanLoopTolerance &tol, ON_SimpleArray<ON_X_EVENT> &events)
 {
     const BooleanSectionData *first = BooleanSectionData::Get(a);
     const BooleanSectionData *second = BooleanSectionData::Get(b);
-    if (!first || !second || !first->source || first->source != second->source)
+    if (!first || !second || !first->source || !second->source)
 	return false;
 
     const double roundoff = std::min(tol.point, ON_ZERO_TOLERANCE);
+    if (first->source != second->source) {
+	// Distinct sides of a simple input loop can meet only at vertices
+	// already inserted by get_loop_points. A tolerance-based overlap
+	// between them can erase the return side of a narrow corner.
+	const ON_BrepLoop *loop = first->source->Loop();
+	return loop && loop == second->source->Loop() &&
+	    unchanged_straight_trim(a, *first, roundoff) &&
+	    unchanged_straight_trim(b, *second, roundoff);
+    }
+
+    // Only parts of the same trim share a parameter space. In particular,
+    // the two trims of a seam are not interchangeable.
     ON_X_EVENT event;
     if (const auto *x = ON_NurbsCurve::Cast(&a)) {
 	const auto *y = ON_NurbsCurve::Cast(&b);
@@ -15435,7 +15466,7 @@ loop_boolean_impl(
 	    // Recover supporting endpoints only on the retry. On the
 	    // first pass the two source loops may already close with
 	    // their original endpoint incidences.
-	    if (!original_trim_overlap(*loop1[i], *loop2[j], tolerance, x_events))
+	    if (!intersect_original_trims(*loop1[i], *loop2[j], tolerance, x_events))
 		intersect_boolean_curves(loop1[i], loop2[j], x_events,
 		    tolerance.point, recover_missing_boundary_endpoints);
 
@@ -17185,11 +17216,49 @@ recover_section_joint_hit(const TrimmedFace *face, const ON_Curve *linked,
 }
 
 
-/* Turn an open curve into a closed curve by using segments from the
- * face outerloop to connect its endpoints.
- *
- * Returns false on failure, true otherwise.
- */
+// A section that follows a rim can introduce many candidate vertices.
+// Once a path has been selected, consecutive pieces of one input trim
+// with no intervening cut are a single restriction of the original.
+// Recover it before gap closing moves any of the split endpoints.
+static void
+restore_split_trims(ON_SimpleArray<ON_Curve *> &loop)
+{
+    const auto source_trim = [&](int i) -> const ON_BrepTrim * {
+	const auto *data = loop[i] ? BooleanSectionData::Get(*loop[i]) : nullptr;
+	return data && data->span.IsIncreasing() ? data->source : nullptr;
+    };
+    int kept = 0;
+    for (int start = 0; start < loop.Count(); ) {
+	const ON_BrepTrim *trim = source_trim(start);
+	int end = start + 1;
+	while (trim && end < loop.Count() && source_trim(end) == trim &&
+		EQUAL(loop[end - 1]->Domain().Max(), loop[end]->Domain().Min()))
+	    ++end;
+
+	if (end > start + 1) {
+	    const ON_Curve *source = trim->TrimCurveOf();
+	    const ON_Interval span(loop[start]->Domain().Min(), loop[end - 1]->Domain().Max());
+	    std::unique_ptr<ON_Curve> arc(source ? source->Duplicate() : nullptr);
+	    if (arc && arc->Trim(span) && arc->Domain() == span &&
+		arc->PointAtStart().DistanceTo(loop[start]->PointAtStart()) <= ON_ZERO_TOLERANCE &&
+		arc->PointAtEnd().DistanceTo(loop[end - 1]->PointAtEnd()) <= ON_ZERO_TOLERANCE)
+	    {
+		BooleanSectionData::Set(*arc, -1, source->Domain().NormalizedParameterAt(span), trim);
+		for (int i = start; i < end; ++i)
+		    delete loop[i];
+		loop[kept++] = arc.release();
+		start = end;
+		continue;
+	    }
+	}
+	while (start < end)
+	    loop[kept++] = loop[start++];
+    }
+    loop.SetCount(kept);
+}
+
+
+// Close an open section along the face's outer loop.
 std::vector<ON_SimpleArray<ON_Curve *> >
 split_face_into_loops(
     const TrimmedFace *orig_face,
@@ -17693,6 +17762,7 @@ split_face_into_loops(
     // Each side of a split can contribute one endpoint error. A small
     // model gap alone may connect different cuts on a compressed patch.
     const auto close_split_loop = [&split_tolerance](ON_SimpleArray<ON_Curve *> &loop) {
+	restore_split_trims(loop);
 	const double max_gap = BOOLEAN_LOOP_CLOSURE_TOLERANCE_MULTIPLIER * split_tolerance.point;
 	if (boolean_loop_is_continuous_and_closed(loop, max_gap))
 	    close_small_gaps(loop, split_tolerance.point, split_tolerance.surface,
@@ -24455,7 +24525,8 @@ get_face_trim_loop(const ON_Brep *brep, int face_loop_index,
 	if (!curve)
 	    unresolved_ssi_interval();
 	face_trim_loop.Append(curve);
-	if (ON_PolylineCurve::Cast(curve) || ON_NurbsCurve::Cast(curve))
+	if (ON_LineCurve::Cast(curve) || ON_PolylineCurve::Cast(curve) ||
+	    ON_NurbsCurve::Cast(curve))
 	    BooleanSectionData::Set(*curve, -1, ON_Interval(0.0, 1.0), &trim);
     }
 }
@@ -25677,41 +25748,15 @@ replace_partial_coplanar_union_component(
     const ON_SimpleArray<TrimmedFace *> &original_faces,
     const std::vector<int> &face_indices)
 {
-    if (face_indices.size() < 2) {
-	return false;
-    }
-
-    const int reference_index = face_indices[0];
-    if (reference_index < 0 || reference_index >= original_faces.Count() ||
-	reference_index >= trimmed_faces.Count())
-    {
-	return false;
-    }
-
+    const int reference_index = face_indices.front();
     const TrimmedFace *reference = original_faces[reference_index];
-    if (reference == NULL || reference->m_face == NULL ||
-	!reference->m_innerloop.empty())
-    {
-	return false;
-    }
-
     ON_SimpleArray<ON_Curve *> union_loop;
     bool have_union_loop = false;
     for (size_t face_offset = 1; face_offset < face_indices.size();
 	 ++face_offset)
     {
-	const int face_index = face_indices[face_offset];
-	if (face_index < 0 || face_index >= original_faces.Count() ||
-	    face_index >= trimmed_faces.Count())
-	{
-	    free_boolean_loop(union_loop);
-	    return false;
-	}
-
-	const TrimmedFace *face = original_faces[face_index];
-	if (face == NULL || face->m_face == NULL || !face->m_innerloop.empty() ||
-	    !coplanar_faces_have_expected_orientation(*reference, *face, true))
-	{
+	const TrimmedFace *face = original_faces[face_indices[face_offset]];
+	if (!coplanar_faces_have_expected_orientation(*reference, *face, true)) {
 	    free_boolean_loop(union_loop);
 	    return false;
 	}
@@ -25793,18 +25838,80 @@ replace_partial_coplanar_union_component(
 }
 
 
+// A planar union built from the original outlines loses any through cut
+// on a connected shell. Require two incident pieces on each face over
+// the same section interval. Merely finding a section on both surfaces
+// is insufficient: linking can discard it or leave it on a rim.
+static std::set<int>
+interior_cut_faces(
+    const ON_ClassArray<ON_SimpleArray<TrimmedFace *> > &faces,
+    const ON_ClassArray<SharedSSICurve> &sections)
+{
+    struct Incidence {
+	int side[2] = {};
+    };
+    std::map<int, std::map<double, Incidence>> changes;
+    for (int source = 0; source < faces.Count(); ++source) {
+	if (faces[source].Count() < 2)
+	    continue;
+	const auto collect = [&](const ON_SimpleArray<ON_Curve *> &loop) {
+	    for (int i = 0; i < loop.Count(); ++i) {
+		const auto *data = loop[i] ? BooleanSectionData::Get(*loop[i]) : nullptr;
+		if (!data || data->index < 0 || data->index >= sections.Count() ||
+		    !data->span.IsValid())
+		    continue;
+		const int *pair = sections[data->index].m_face_index;
+		const int side = pair[0] == source ? 0 : 1;
+		const int peer = pair[1 - side];
+		if (pair[side] != source || peer < 0 || peer >= faces.Count() ||
+		    faces[peer].Count() < 2)
+		    continue;
+		auto &events = changes[data->index];
+		++events[data->span.Min()].side[side];
+		--events[data->span.Max()].side[side];
+	    }
+	};
+	for (int i = 0; i < faces[source].Count(); ++i) {
+	    const TrimmedFace &piece = *faces[source][i];
+	    collect(piece.m_outerloop);
+	    for (const auto &inner : piece.m_innerloop)
+		collect(inner);
+	}
+    }
+    // Apply starts and ends together so a shared endpoint alone never
+    // counts as an interval, even with different splits on either side.
+    std::set<int> cuts;
+    for (const auto &section : changes) {
+	Incidence active;
+	for (const auto &event : section.second) {
+	    for (int side : {0, 1})
+		active.side[side] += event.second.side[side];
+	    if (active.side[0] == 2 && active.side[1] == 2) {
+		const int *pair = sections[section.first].m_face_index;
+		cuts.insert(pair[0]);
+		cuts.insert(pair[1]);
+		break;
+	    }
+	}
+    }
+    return cuts;
+}
+
+
 static void
 replace_partial_coplanar_union_faces(
     ON_ClassArray<ON_SimpleArray<TrimmedFace *> > &trimmed_faces,
     const ON_SimpleArray<TrimmedFace *> &original_faces,
     const ON_ClassArray<CoplanarFacePair> &coplanar_pairs,
+    const ON_ClassArray<SharedSSICurve> &sections,
     const std::set<int> &independent_cuts,
     op_type operation)
 {
-    if (operation != BOOLEAN_UNION) {
+    if (operation != BOOLEAN_UNION || !coplanar_pairs.Count()) {
 	return;
     }
 
+    const auto crossed = interior_cut_faces(trimmed_faces, sections);
     std::set<int> processed_faces;
     for (int pair_index = 0; pair_index < coplanar_pairs.Count();
 	 ++pair_index)
@@ -25817,10 +25924,27 @@ replace_partial_coplanar_union_faces(
 	}
 
 	const auto keep_splits = [&](int face) {
-	    return processed_faces.count(face) ||
+	    return processed_faces.count(face) || face < 0 || face >= original_faces.Count() ||
+		face >= trimmed_faces.Count() || !original_faces[face] ||
+		!original_faces[face]->m_face || !original_faces[face]->m_innerloop.empty() ||
 		(independent_cuts.count(face) && trimmed_faces[face].Count() > 1);
 	};
 	if (std::any_of(face_indices.begin(), face_indices.end(), keep_splits))
+	    continue;
+
+	// Nearby supports can bound a real strip that the initial split
+	// failed to resolve. Trust the partition only on a common plane.
+	const ON_BrepFace &reference = *original_faces[face_indices.front()]->m_face;
+	const auto shared_plane = [&](int index) {
+	    const ON_BrepFace &face = *original_faces[index]->m_face;
+	    ON_BoundingBox bounds = reference.BoundingBox();
+	    bounds.Union(face.BoundingBox());
+	    return planar_surfaces_are_coplanar(reference.SurfaceOf(), face.SurfaceOf(),
+		boolean_coordinate_roundoff_tolerance(bounds));
+	};
+	if (std::any_of(face_indices.begin(), face_indices.end(),
+		[&](int index) { return crossed.count(index); }) &&
+	    std::all_of(face_indices.begin() + 1, face_indices.end(), shared_plane))
 	    continue;
 
 	replace_partial_coplanar_union_component(trimmed_faces, original_faces,
@@ -27275,7 +27399,7 @@ get_evaluated_faces(
 	    shared_curves, coplanar_pairs, operation);
 
     replace_partial_coplanar_union_faces(trimmed_faces, original_faces,
-	coplanar_pairs, classification.m_independent_cuts, operation);
+	coplanar_pairs, shared_curves, classification.m_independent_cuts, operation);
     replace_partial_coplanar_difference_faces(trimmed_faces, original_faces,
 	coplanar_pairs, operation);
 
