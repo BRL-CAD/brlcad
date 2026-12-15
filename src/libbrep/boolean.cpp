@@ -20007,16 +20007,18 @@ boolean_loop_is_model_point(
 }
 
 
-// A thin face may have two edges with the same endpoints.  Preserve
-// their original incidence only for complete, unchanged trims.  Parameter
-// direction matters, and a duplicate on the same face is ambiguous.
+// A thin face may have two edges with the same endpoints. Require
+// the original directed trim, including its parameterization. Only
+// callers checking both sides of an edge can use a retained end.
 static const ON_BrepTrim *
-unchanged_source_trim(const ON_BrepFace &source, const ON_Curve &result)
+matching_source_trim(const ON_BrepFace &source, const ON_Curve &result,
+    int *retained_end = nullptr)
 {
     ON_NurbsCurve curve;
     if (result.GetNurbForm(curve) != 1)
 	return NULL;
 
+    const ON_Interval domain = result.Domain();
     const ON_BrepTrim *match = NULL;
     for (int i = 0; i < source.LoopCount(); ++i) {
 	const ON_BrepLoop *loop = source.Loop(i);
@@ -20024,14 +20026,34 @@ unchanged_source_trim(const ON_BrepFace &source, const ON_Curve &result)
 	    return NULL;
 	for (int j = 0; j < loop->TrimCount(); ++j) {
 	    const ON_BrepTrim *trim = loop->Trim(j);
+	    if (!trim)
+		continue;
+	    int end = -1;
+	    double tolerance = 0.0;
+	    if (trim->Domain() != domain) {
+		if (!retained_end || !trim->Domain().Includes(domain))
+		    continue;
+		if (EQUAL(trim->Domain().Min(), domain.Min()))
+		    end = 0;
+		else if (EQUAL(trim->Domain().Max(), domain.Max()))
+		    end = 1;
+		else
+		    continue;
+		// Splitting and then restricting the original curve can
+		// round the interpolated control in different directions.
+		tolerance = ON_EPSILON * std::max({1.0,
+		    curve.PointAtStart().MaximumCoordinate(),
+		    curve.PointAtEnd().MaximumCoordinate()});
+	    }
 	    ON_NurbsCurve original;
-	    if (!trim || trim->Domain() != result.Domain() ||
-		trim->GetNurbForm(original) != 1 ||
-		!curve.IsDuplicate(original, false, 0.0))
+	    if (trim->GetNurbForm(original, 0.0, end >= 0 ? &domain : nullptr) != 1 ||
+		!curve.IsDuplicate(original, false, tolerance))
 		continue;
 	    if (match)
 		return NULL;
 	    match = trim;
+	    if (retained_end)
+		*retained_end = end;
 	}
     }
     return match;
@@ -20332,7 +20354,7 @@ add_elements(
 	    if (lifted && connects_vertices(*lifted)) {
 		c3d = lifted.release();
 	    } else {
-		const ON_BrepTrim *source = unchanged_source_trim(source_face, *loop[k]);
+		const ON_BrepTrim *source = matching_source_trim(source_face, *loop[k]);
 		const ON_BrepEdge *edge = source ? source->Edge() : nullptr;
 		// An open trim with no lift may have inherited a coarse
 		// model edge from a previous cut. Check its interior and
@@ -33587,9 +33609,9 @@ boolean_degenerate_source_edge_pair_candidate(
 	return true;
     }
 
-    // Both lifts can come from the two unchanged trims of one input
-    // edge. Its original incidence and accuracy are stronger evidence
-    // than projecting a short fragment at the model repair tolerance.
+    // Both lifts can come from one input edge or one end of it.
+    // Its original incidence and accuracy are stronger evidence than
+    // projecting a short fragment at the model repair tolerance.
     candidate.m_canonical_edge_index = first_edge_index;
     candidate.m_duplicate_edge_index = second_edge_index;
     candidate.m_reversed = edge_orientation_reversed;
@@ -33776,21 +33798,31 @@ preserves_source_edge(const ON_Brep &result, const ON_Brep &first,
     const ON_BrepFace *fb = source.Face(index_b - offset);
     if (!fa || !fb)
 	return false;
-    const ON_BrepTrim *original_a = unchanged_source_trim(*fa, *ta);
-    const ON_BrepTrim *original_b = unchanged_source_trim(*fb, *tb);
+    int end_a = -1, end_b = -1;
+    const ON_BrepTrim *original_a = matching_source_trim(*fa, *ta, &end_a);
+    const ON_BrepTrim *original_b = matching_source_trim(*fb, *tb, &end_b);
     const ON_BrepEdge *edge = original_a ? original_a->Edge() : NULL;
     if (!edge || !original_b || original_b->Edge() != edge || edge->TrimCount() != 2)
 	return false;
 
     // Never use a broad stitching tolerance to override source geometry.
-    const double limit = std::min(pair.m_tolerance,
-	std::max(INTERSECTION_TOL, edge->m_tolerance));
-    bool rev_a = false, rev_b = false, reversed = false;
-    if (!brep_curves_coincident(a, *edge, limit, &rev_a) ||
-	!brep_curves_coincident(b, *edge, limit, &rev_b) ||
-	rev_a != (ta->m_bRev3d != original_a->m_bRev3d) ||
-	rev_b != (tb->m_bRev3d != original_b->m_bRev3d) ||
-	(rev_a != rev_b) != pair.m_reversed ||
+    double limit = std::min(pair.m_tolerance, std::max(INTERSECTION_TOL, edge->m_tolerance));
+    const bool rev_a = ta->m_bRev3d != original_a->m_bRev3d;
+    const bool rev_b = tb->m_bRev3d != original_b->m_bRev3d;
+    bool reversed = false;
+    if (end_a >= 0 || end_b >= 0) {
+	// The two faces can clip the same edge at slightly different
+	// parameters. Require the same surviving corner in both the
+	// input and the result, then compare the complete short edges.
+	if (end_a < 0 || end_b < 0 || edge->IsClosed() ||
+	    original_a->m_vi[end_a] != original_b->m_vi[end_b] ||
+	    ta->m_vi[end_a] != tb->m_vi[end_b])
+	    return false;
+	limit = std::min(limit, INTERSECTION_TOL);
+    } else if (!brep_curves_coincident(a, *edge, limit, &reversed) || reversed != rev_a ||
+	!brep_curves_coincident(b, *edge, limit, &reversed) || reversed != rev_b)
+	return false;
+    if ((rev_a != rev_b) != pair.m_reversed ||
 	!brep_curves_coincident(a, b, limit, &reversed) ||
 	reversed != pair.m_reversed)
 	return false;

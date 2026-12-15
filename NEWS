@@ -13,6 +13,7 @@ changes made.  See document footer for additional details.
 --- 202X-XX-XX  Release 7.48.0                                     ---
 ----------------------------------------------------------------------
 
+* joined short B-Rep cuts at shared edge ends - Cliff Yapp
 * preserved close corners in refined B-Rep cuts - Cliff Yapp
 * fixed short surface domains in STEP export - Cliff Yapp
 * bounded B-Rep intersection work near thin strips - Cliff Yapp
