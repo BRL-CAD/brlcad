@@ -82,9 +82,10 @@ require_entity_count("${pair_text}" "STYLED_ITEM" 2 "disjoint presentation")
 
 # A region may supply a color for every solid in its child BRep. Both
 # endpoints of the RGB range must survive strict export as STEP reals.
+# Only the region without explicit RGB should use the region ID table.
 execute_process(
   COMMAND "${MGED}" -c "${input}"
-    "r painted.r u pair.b; attr set painted.r color 255/51/0; r native.r u box.b; attr set native.r rgb 0/255/51; g painted.g painted.r native.r"
+    "r painted.r u pair.b; attr set painted.r color 255/51/0; r native.r u box.b; attr set native.r region_id 2200 rgb 0/255/51; r table.r u cylinder.b; attr set table.r region_id 2200; color 2200 2200 51 0 255; g painted.g painted.r native.r table.r"
   COMMAND_ERROR_IS_FATAL ANY
 )
 set(painted_step "${OUTPUT_DIR}/g_step_painted.stp")
@@ -94,10 +95,11 @@ execute_process(
   COMMAND_ERROR_IS_FATAL ANY
 )
 file(READ "${painted_step}" painted_text)
-require_entity_count("${painted_text}" "NEXT_ASSEMBLY_USAGE_OCCURRENCE" 2 "painted assembly")
-require_entity_count("${painted_text}" "STYLED_ITEM" 3 "painted solids")
+require_entity_count("${painted_text}" "NEXT_ASSEMBLY_USAGE_OCCURRENCE" 3 "painted assembly")
+require_entity_count("${painted_text}" "STYLED_ITEM" 4 "painted solids")
 require_text("${painted_text}" "COLOUR_RGB('painted.r colour',1.,0.2,0.)" "region color")
 require_text("${painted_text}" "COLOUR_RGB('native.r colour',0.,1.,0.2)" "native RGB")
+require_text("${painted_text}" "COLOUR_RGB('table.r colour',0.2,0.,1.)" "region ID color")
 
 # The offset bore leaves two crescent caps. At each tip the curved
 # edges turn back along nearly the same tangent. Keep those faces as
