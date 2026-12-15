@@ -1273,10 +1273,12 @@ _ged_drawtrees(struct ged *gedp, int argc, const char *argv[], int kind, struct 
 		}
 		int eret = ged_exec_E(gedp, argc+1, eav);
 		bu_free(eav, "eav");
+		--drawtrees_depth;
 		return eret;
 	    } else {
 		struct bu_ptbl changed_dlists = BU_PTBL_INIT_ZERO;
 		struct bu_ptbl new_scene_objs = BU_PTBL_INIT_ZERO;
+		int walk_ret = 0;
 
 		bu_ptbl_init(&changed_dlists, argc, "changed display lists");
 		bu_ptbl_init(&new_scene_objs, argc, "new draw scene objects");
@@ -1284,6 +1286,7 @@ _ged_drawtrees(struct ged *gedp, int argc, const char *argv[], int kind, struct 
 		/* create solids */
 		for (i = 0; i < argc; ++i) {
 		    struct ged_solid_data bv_data;
+		    int wret;
 		    bv_data.gedp = gedp;
 		    bv_data.new_scene_objs = &new_scene_objs;
 		    bv_data.draw_solid_lines_only = dgcdp.vs.draw_solid_lines_only;
@@ -1304,15 +1307,17 @@ _ged_drawtrees(struct ged *gedp, int argc, const char *argv[], int kind, struct 
 		    bu_ptbl_ins_unique(&changed_dlists,
 			(long *)dgcdp.gdlp);
 		    av[0] = (char *)argv[i];
-		    ret = db_walk_tree(gedp->dbip,
-				       ac,
-				       (const char **)av,
-				       ncpu,
-				       &wdbp->wdb_initial_tree_state,
-				       NULL,
-				       wireframe_region_end,
-				       append_solid_to_display_list,
-				       (void *)&bv_data);
+		    wret = db_walk_tree(gedp->dbip,
+					ac,
+					(const char **)av,
+					ncpu,
+					&wdbp->wdb_initial_tree_state,
+					NULL,
+					wireframe_region_end,
+					append_solid_to_display_list,
+					(void *)&bv_data);
+		    if (wret < 0)
+			walk_ret = wret;
 		}
 
 		/* We need to know the view size in order to choose
@@ -1342,7 +1347,8 @@ _ged_drawtrees(struct ged *gedp, int argc, const char *argv[], int kind, struct 
 		if (ret < 0) {
 		    bu_vls_printf(gedp->ged_result_str,
 			"wireframe redraw failure\n");
-		    return BRLCAD_ERROR;
+		} else if (walk_ret < 0) {
+		    ret = walk_ret;
 		}
 	    }
 	    break;
