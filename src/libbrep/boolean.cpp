@@ -15219,8 +15219,11 @@ add_missing_boundary_endpoint_projections(
 	    const ON_3dPoint projected_model_point = tolerance.surface != NULL ?
 		tolerance.surface->PointAt(projected_point.x,
 		    projected_point.y) : projected_point;
+	    // Keep the broad UV search on stretched faces, but respect the
+	    // current section precision when joining nodes. Otherwise a
+	    // refined cut can merge the two sides of a narrow wedge again.
 	    if (!projected_model_point.IsValid() ||
-		model_point.DistanceTo(projected_model_point) > INTERSECTION_TOL)
+		model_point.DistanceTo(projected_model_point) > boolean_ssi_tolerance)
 	    {
 		continue;
 	    }
