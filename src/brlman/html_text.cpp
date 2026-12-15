@@ -26,10 +26,14 @@
 #include <stdexcept>
 #include <wchar.h>
 
-#pragma clang diagnostic push
-#pragma clang diagnostic ignored "-Wdocumentation"
+#if defined(__clang__)
+#  pragma clang diagnostic push
+#  pragma clang diagnostic ignored "-Wdocumentation"
+#endif
 #include <gumbo.h>
-#pragma clang diagnostic pop
+#if defined(__clang__)
+#  pragma clang diagnostic pop
+#endif
 
 #ifdef HAVE_WINDOWS_H
 #  include "bio.h"
