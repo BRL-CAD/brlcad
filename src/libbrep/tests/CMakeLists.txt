@@ -2096,6 +2096,12 @@ add_exact_corpus_test(havoc r.nos1 reflected_strips 25 65536 TIMEOUT 240 --ray-t
 # Recomputing the section at finer precision recovers the missing face.
 add_exact_corpus_test(havoc r.trot36 open_cycle 62 65536 TIMEOUT 300 --ray-tolerance 0.000005 --require-trim-closure)
 
+# A planar cutter loses its matching edge on a curved shell far from
+# the origin. On three rays the native B-Rep tracer misses a crossing
+# or an interval. Direct surface intersections agree with the CSG.
+add_exact_corpus_test(havoc r.bum4 centered_cut 15 1048576 TIMEOUT 300
+  AGGREGATE_RAY_CHECK --ray-tolerance 0.000005 --max-trim-gap 0.000001)
+
 # The long wall has a short model gap on a compressed parameter span.
 # Four corners need the curved rim continued to a neighboring trim.
 # The final union touches along two edges without joining the shells.

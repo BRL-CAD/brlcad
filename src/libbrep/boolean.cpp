@@ -39592,6 +39592,45 @@ evaluate_scaled_boolean(ON_Brep *result, const ON_Brep &first,
 }
 
 
+// A cut near a curved rim can lose its matching edge even at finer
+// section precision. Recompute both sides relative to a common origin
+// to reduce cancellation without changing any physical tolerances.
+static int
+retry_centered_subtraction(ON_Brep *result, const ON_Brep &body,
+    const ON_Brep &cutter, brep_boolean_failure_info *failure)
+{
+    ON_BoundingBox bounds(body.BoundingBox());
+    bounds.Union(cutter.BoundingBox());
+    const ON_3dVector shift = ON_3dPoint::Origin - bounds.Center();
+    if (shift.IsZero())
+	return BREP_BOOLEAN_INDETERMINATE;
+
+    ON_Brep left(body), right(cutter);
+    if (!left.Translate(shift) || !right.Translate(shift) || !left.IsValid() || !right.IsValid())
+	return BREP_BOOLEAN_INDETERMINATE;
+
+    const auto original = *failure;
+    BooleanEvaluationScope trial(failure);
+    try {
+	ON_Brep candidate;
+	const int status = evaluate_boolean(&candidate, &left, &right, BOOLEAN_DIFF);
+	if (status == BREP_BOOLEAN_BUDGET_EXCEEDED || status == BREP_BOOLEAN_INTERNAL_ERROR)
+	    return status;
+	const double limit = boolean_rim_contact ? INTERSECTION_TOL : BN_TOL_DIST;
+	if (status == BREP_BOOLEAN_SUCCESS && candidate.Translate(-shift) &&
+	    candidate.IsValid() && candidate.IsSolid() && boolean_maximum_trim_gap(candidate) <= limit)
+	{
+	    *result = candidate;
+	    return status;
+	}
+    } catch (const GeometryGenerationError &) {
+	// A failed local construction must not hide the original open cut.
+    }
+    *failure = original;
+    return BREP_BOOLEAN_INDETERMINATE;
+}
+
+
 // Near an equator the cylinder and torus stay within the intersection
 // tolerance between two distinct circles. Independent seams split both
 // circles at different vertices. Only a complete ring can be rotated
@@ -39845,6 +39884,12 @@ ON_Boolean(ON_Brep *evaluated_brep, const ON_Brep *brep1,
 		boolean_arc_tolerance = BOOLEAN_REFINED_TRIM_TOL;
 	    status = evaluate_boolean(evaluated_brep, brep1, brep2, operation,
 		BREP_EDGE_MISS_TOLERANCE, true);
+	}
+	if (status == BREP_BOOLEAN_INDETERMINATE && refine_cut && operation == BOOLEAN_DIFF &&
+	    failure->reason == BREP_BOOLEAN_FAILURE_REASON_OPEN_SSI_MISSING_MATE &&
+	    boolean_polygonal_boundary(*brep2) && !boolean_polygonal_boundary(*brep1))
+	{
+	    status = retry_centered_subtraction(evaluated_brep, *brep1, *brep2, failure);
 	}
 	if (status == BREP_BOOLEAN_INDETERMINATE && operation == BOOLEAN_UNION &&
 	    (failure->reason == BREP_BOOLEAN_FAILURE_REASON_UNMATCHED_EDGE ||
