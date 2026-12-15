@@ -424,10 +424,22 @@ db_close(register struct db_i *dbip)
     dbip->i->dbi_inmem = NULL;		/* sanity */
 
     bu_ptbl_free(&dbip->i->dbi_clients);
-    if (BU_PTBL_IS_INITIALIZED(&dbip->i->dbi_changed_clbks))
+    if (BU_PTBL_IS_INITIALIZED(&dbip->i->dbi_changed_clbks)) {
+	for (size_t j = 0; j < BU_PTBL_LEN(&dbip->i->dbi_changed_clbks); j++) {
+	    struct dbi_changed_clbk *cb =
+		(struct dbi_changed_clbk *)BU_PTBL_GET(&dbip->i->dbi_changed_clbks, j);
+	    BU_PUT(cb, struct dbi_changed_clbk);
+	}
 	bu_ptbl_free(&dbip->i->dbi_changed_clbks);
-    if (BU_PTBL_IS_INITIALIZED(&dbip->i->dbi_update_nref_clbks))
+    }
+    if (BU_PTBL_IS_INITIALIZED(&dbip->i->dbi_update_nref_clbks)) {
+	for (size_t j = 0; j < BU_PTBL_LEN(&dbip->i->dbi_update_nref_clbks); j++) {
+	    struct dbi_update_nref_clbk *cb =
+		(struct dbi_update_nref_clbk *)BU_PTBL_GET(&dbip->i->dbi_update_nref_clbks, j);
+	    BU_PUT(cb, struct dbi_update_nref_clbk);
+	}
 	bu_ptbl_free(&dbip->i->dbi_update_nref_clbks);
+    }
 
     /* Free all directory entries */
     for (i = 0; i < RT_DBNHASH; i++) {
