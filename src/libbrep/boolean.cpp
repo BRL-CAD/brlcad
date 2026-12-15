@@ -67,6 +67,7 @@
 #include "boolean_separation.h"
 #include "boolean_manifold.h"
 #include "boolean_planar.h"
+#include "ssi_fit.h"
 
 //DebugPlot *dplot = NULL;
 
@@ -24250,6 +24251,11 @@ get_face_intersection_curves(
 			continue;
 		    }
 		    if (is_boolean_ssi_curve_event(events[k])) {
+			// Only fit on the finest pass. At coarser precision
+			// the change in a grazing cut can move a clipped
+			// endpoint beyond the model's trim closure tolerance.
+			if (boolean_ssi_tolerance <= BOOLEAN_REFINED_TRIM_TOL)
+			    ssi_fit::fit(events[k], *surf1, *surf2, boolean_ssi_tolerance);
 			get_subcurves_inside_faces(shared_curves, brep1, brep2,
 			    i, j, &events[k]);
 		    }

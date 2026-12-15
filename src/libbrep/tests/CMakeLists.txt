@@ -1374,9 +1374,13 @@ add_exact_corpus_test(havoc 1_r.trot1 trim_endpoint 21 16384 TIMEOUT 180 --ray-t
 
 # Several edges belong to the same pair of faces. Only one can
 # join the two sections on each side of the cylindrical wall.
-foreach(region r68 r72 r74)
+foreach(region r68 r72)
   add_exact_corpus_test(m35 ${region} shared_rim 12 16384 TIMEOUT 240 --ray-tolerance 0.000005 --require-trim-closure)
 endforeach()
+# Refinement used to leave 5,520 chords on one edge. Readers checking
+# every span against the rest of the wire spent minutes on this solid.
+add_exact_corpus_test(m35 r74 shared_rim 12 16384 TIMEOUT 240
+  --ray-tolerance 0.000005 --require-trim-closure --max-edge-spans 1024)
 
 # The cutter end plane crosses the center of the cap. Both the through
 # bore and the short flared cut used to lose the surrounding face.

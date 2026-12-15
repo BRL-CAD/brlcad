@@ -22,6 +22,7 @@
 #include "brep/intersect.h"
 #include "../brep_defines.h"
 #include "../nurbs_overlap.h"
+#include "../ssi_fit.h"
 #include "../ssi_point_pair.h"
 
 
@@ -170,6 +171,67 @@ make_affine_planar_surface(
     }
     surface = candidate;
     return surface.IsValid();
+}
+
+
+// The plane z=0 cuts the extrusion y=x^2 in a parabola. The two
+// surfaces have different parameterizations of the same section.
+static int
+check_sampled_section()
+{
+    ON_NurbsSurface plane;
+    ON_NurbsSurface extrusion(3, false, 3, 2, 3, 2);
+    if (!make_affine_planar_surface(plane, ON_3dPoint::Origin,
+	    ON_3dVector::XAxis, ON_3dVector::YAxis))
+	return 1;
+    for (int i = 0; i < 2; ++i) {
+	extrusion.SetKnot(0, i, 0.0);
+	extrusion.SetKnot(0, i + 2, 1.0);
+	extrusion.SetKnot(1, i, double(i));
+	const double z = i ? 1.0 : -1.0;
+	extrusion.SetCV(0, i, ON_3dPoint(0, 0, z));
+	extrusion.SetCV(1, i, ON_3dPoint(0.5, 0, z));
+	extrusion.SetCV(2, i, ON_3dPoint(1, 1, z));
+    }
+    if (!extrusion.IsValid())
+	return 1;
+
+    constexpr int spans = 2048;
+    constexpr double tolerance = 1.0e-6;
+    ON_3dPointArray points, parameters;
+    for (int i = 0; i <= spans; ++i) {
+	const double x = double(i) / spans;
+	points.Append(ON_3dPoint(x, x * x, 0));
+	parameters.Append(ON_3dPoint(x, 0.5, 0));
+    }
+    ON_SSX_EVENT event;
+    event.m_type = ON_SSX_EVENT::ssx_transverse;
+    event.m_curve3d = new ON_PolylineCurve(points);
+    event.m_curveA = new ON_PolylineCurve(points);
+    event.m_curveB = new ON_PolylineCurve(parameters);
+    if (!event.m_curveA->ChangeDimension(2) || !event.m_curveB->ChangeDimension(2))
+	return 1;
+
+    // A misplaced surface must leave all three original curves intact.
+    ON_NurbsSurface offset(extrusion);
+    const auto *model = event.m_curve3d;
+    const auto *first = event.m_curveA;
+    const auto *second = event.m_curveB;
+    if (!offset.Translate(ON_3dVector::YAxis) ||
+	ssi_fit::fit(event, plane, offset, tolerance) ||
+	model != event.m_curve3d || first != event.m_curveA || second != event.m_curveB)
+	return 1;
+    if (!ssi_fit::fit(event, plane, extrusion, tolerance) ||
+	!coherent_ssi_event(event, &plane, &extrusion, tolerance) ||
+	event.m_curve3d->PointAtStart().DistanceTo(points[0]) > ON_ZERO_TOLERANCE ||
+	event.m_curve3d->PointAtEnd().DistanceTo(*points.Last()) > ON_ZERO_TOLERANCE)
+	return 1;
+    for (const auto *curve : {event.m_curve3d, event.m_curveA, event.m_curveB}) {
+	if (curve->Degree() != 3 || curve->SpanCount() >= spans / 4 ||
+		curve->SpanCount() != event.m_curve3d->SpanCount())
+	    return 1;
+    }
+    return 0;
 }
 
 
@@ -2767,7 +2829,7 @@ main(int, char *argv[])
     bu_setprogname(argv[0]);
     // The gap is resolvable but smaller than the SSI sample spacing.
     const double end_offset = 0.005;
-    return check_sample_order() + check_short_open_section() +
+    return check_sample_order() + check_sampled_section() + check_short_open_section() +
 	check_affine_planar_events() + check_planar_ruled_events() +
 	check_planar_parallel_ruled_events() +
 	check_ruled_patch_overlap() + check_open_ruled_sections() +
