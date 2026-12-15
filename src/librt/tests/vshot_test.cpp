@@ -302,6 +302,34 @@ check_tgc_hits(struct rt_i *rtip, struct resource *resp)
 	    return 1;
 	}
     }
+
+    struct xray missed = generator;
+    missed.r_pt[Y] = 2.0 * regular.a[X];
+    struct soltab *contract_solids[3] = {regular_stp, regular_stp, NULL};
+    struct xray *contract_rays[3] = {&generator, &missed, NULL};
+    struct application *batch_apps[] = {&ap, NULL};
+    for (struct application *batch_ap : batch_apps) {
+	struct seg contract_segments[3] = {};
+	contract_segments[1].seg_stp = stp;
+	contract_segments[2].seg_stp = stp;
+	regular_stp->st_meth->ft_vshot(contract_solids, contract_rays,
+	    contract_segments, 3, batch_ap);
+	if (contract_segments[0].seg_stp != regular_stp ||
+	    !NEAR_EQUAL(contract_segments[0].seg_in.hit_dist,
+		generator_in, rtip->rti_tol.dist) ||
+	    !NEAR_EQUAL(contract_segments[0].seg_out.hit_dist,
+		generator_out, rtip->rti_tol.dist) ||
+	    contract_segments[1].seg_stp != NULL ||
+	    contract_segments[2].seg_stp != stp)
+	{
+	    bu_log("TGC batch mishandled hit, miss, or skipped slots\n");
+	    regular_stp->st_meth->ft_free(regular_stp);
+	    bu_free(regular_stp, "vshot soltab");
+	    stp->st_meth->ft_free(stp);
+	    bu_free(stp, "vshot soltab");
+	    return 1;
+	}
+    }
     regular_stp->st_meth->ft_free(regular_stp);
     bu_free(regular_stp, "vshot soltab");
 

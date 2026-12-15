@@ -1058,12 +1058,14 @@ rt_tgc_vshot(struct soltab **stp, register struct xray **rp, struct seg *segp, i
     cor_projs = (fastf_t *)bu_malloc(n * sizeof(fastf_t), "tgc ray projections");
     t_scales = (fastf_t *)bu_malloc(n * sizeof(fastf_t), "tgc ray scales");
 
-    /* Initialize seg_stp to assume hit (zero will then flag miss) */
-    for (ix = 0; ix < n; ix++) segp[ix].seg_stp = stp[ix];
+    /* Initialize evaluated slots to assume hit; null solids leave their
+     * skipped output slots untouched. */
+    for (ix = 0; ix < n; ix++)
+	if (stp[ix]) segp[ix].seg_stp = stp[ix];
 
     /* for each ray/cone pair */
     for (ix = 0; ix < n; ix++) {
-	if (segp[ix].seg_stp == 0) continue; /* == 0 signals skip ray */
+	if (stp[ix] == 0) continue; /* == 0 signals skip ray */
 
 	tgc = (struct tgc_specific *)stp[ix]->st_specific;
 
@@ -1221,7 +1223,7 @@ rt_tgc_vshot(struct soltab **stp, register struct xray **rp, struct seg *segp, i
 
     /* It seems impractical to try to vectorize finding and sorting roots. */
     for (ix = 0; ix < n; ix++) {
-	if (segp[ix].seg_stp == 0) continue; /* == 0 signals skip ray */
+	if (stp[ix] == 0) continue; /* == 0 signals skip ray */
 
 	/* Again, check for the equal eccentricities case. */
 	if (C[ix].dgr == 1) {
@@ -1330,7 +1332,7 @@ rt_tgc_vshot(struct soltab **stp, register struct xray **rp, struct seg *segp, i
 
     /* for each ray/cone pair */
     for (ix = 0; ix < n; ix++) {
-	if (segp[ix].seg_stp == 0) continue; /* Skip */
+	if (stp[ix] == 0) continue; /* Skip */
 
 	tgc = (struct tgc_specific *)stp[ix]->st_specific;
 	intersect = C[ix].dgr;
