@@ -153,7 +153,6 @@ test_log_nonblocking(void)
     int saved_stderr = -1;
     int flags;
     int ret = BRLCAD_ERROR;
-    bool reader_started = false;
     const size_t msg_len = 128 * 1024;
     std::string message(msg_len, 'x');
     std::string received;
@@ -185,17 +184,15 @@ test_log_nonblocking(void)
 	    received.append(buffer, (size_t)count);
 	}
     });
-    reader_started = true;
 
     bu_log("%s", message.c_str());
     reader.join();
-    reader_started = false;
 
     if (received == message)
 	ret = BRLCAD_OK;
 
 cleanup:
-    if (reader_started && reader.joinable())
+    if (reader.joinable())
 	reader.join();
     if (saved_stderr >= 0) {
 	(void)dup2(saved_stderr, fileno(stderr));
