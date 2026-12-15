@@ -13,6 +13,7 @@ changes made.  See document footer for additional details.
 --- 202X-XX-XX  Release 7.48.0                                     ---
 ----------------------------------------------------------------------
 
+* fixed STEP cavity detection next to thin walls - Cliff Yapp
 * detected gaps between curved B-Rep solids - Cliff Yapp
 * preserved separate solids with cavities in STEP export - Cliff Yapp
 * simplified dense B-Rep cuts with cubic splines - Cliff Yapp
