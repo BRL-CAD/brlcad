@@ -200,15 +200,35 @@ check_tgc_hits(struct rt_i *rtip, struct resource *resp)
     VSCALE(regular.d, regular.b, 0.5);
     struct directory regular_entry;
     struct soltab *tec = prep_solid(rtip, ID_TGC, &regular, &regular_entry, "regular.s");
-    const auto release_cones = [stp, other, tec]() {
-	for (auto *solid : {stp, other, tec}) {
+
+    /* At z = 900 the radii are 550 and 180.1.  Aim at the (3/5, 4/5)
+     * point of that ellipse.  In units of the narrow base the closest
+     * point on this line lies far outside the finite cone. */
+    struct rt_tgc_internal flare = {};
+    flare.magic = RT_TGC_INTERNAL_MAGIC;
+    VSET(flare.h, 0.0, 0.0, 1000.0);
+    VSET(flare.a, 1000.0, 0.0, 0.0);
+    VSET(flare.b, 0.0, 0.1, 0.0);
+    VSET(flare.c, 500.0, 0.0, 0.0);
+    VSET(flare.d, 0.0, 200.1, 0.0);
+    struct directory flare_entry;
+    struct soltab *flared = prep_solid(rtip, ID_TGC, &flare, &flare_entry, "flare.s");
+    struct xray shallow = {};
+    shallow.magic = RT_RAY_MAGIC;
+    const point_t target = {330.0, 144.08, 900.0};
+    VSET(shallow.r_dir, 1.0, 0.0001, 0.5);
+    VJOIN1(shallow.r_pt, target, -flare.h[Z], shallow.r_dir);
+    VUNITIZE(shallow.r_dir);
+
+    const auto release_cones = [stp, other, tec, flared]() {
+	for (auto *solid : {stp, other, tec, flared}) {
 	    if (solid) {
 		solid->st_meth->ft_free(solid);
 		bu_free(solid, "vshot soltab");
 	    }
 	}
     };
-    if (!other || !tec) {
+    if (!other || !tec || !flared) {
 	release_cones();
 	return 1;
     }
@@ -258,7 +278,7 @@ check_tgc_hits(struct rt_i *rtip, struct resource *resp)
 	{tec, &across, 1}, {tec, &axial, 1}, {tec, &across, 1}, {tec, &axial, 1},
 	{tec, &bottom, 1}, {tec, &top, 1}, {other, &bottom, 1}, {other, &top, 1},
 	{tec, &across, 1}, {NULL, NULL, 0},
-	{tec, &across, 1}, {tec, &miss, 0}, {tec, &along, 1}, {stp, &ray, 1},
+	{tec, &across, 1}, {tec, &miss, 0}, {tec, &along, 1}, {flared, &shallow, 1},
 	{other, &across, 1}
     };
     constexpr int count = sizeof(cases) / sizeof(cases[0]);
@@ -293,6 +313,12 @@ check_tgc_hits(struct rt_i *rtip, struct resource *resp)
 	    } else if (!check_tgc_span(solids[i], rays[i], &ap, &segments[i], cases[i].intervals)) {
 		bu_log("TGC batch ray %d disagrees with scalar span or normals\n", i);
 		++failures;
+	    } else if (rays[i] == &shallow) {
+		const double expected = DIST_PNT_PNT(shallow.r_pt, target);
+		if (!NEAR_EQUAL(segments[i].seg_out.hit_dist, expected, rtip->rti_tol.dist)) {
+		    bu_log("TGC exit at %.17g, expected %.17g\n", segments[i].seg_out.hit_dist, expected);
+		    ++failures;
+		}
 	    } else if (rays[i] == &bottom || rays[i] == &top) {
 		const struct hit &entry_hit = segments[i].seg_in;
 		const double normal_z = rays[i] == &top ? 1.0 : -1.0;

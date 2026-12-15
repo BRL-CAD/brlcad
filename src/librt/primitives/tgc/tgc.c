@@ -67,6 +67,7 @@ struct tgc_specific {
     vect_t tgc_N;		/* normal at 'top' of cone */
     mat_t tgc_ScShR;		/* Scale(Shear(Rot(vect))) */
     mat_t tgc_invRtShSc;	/* invRot(trnShear(Scale(vect))) */
+    fastf_t tgc_wx, tgc_wy;	/* squared weights for the ray projection */
     char tgc_AD_CB;		/* boolean:  A*D == C*B */
 };
 
@@ -346,6 +347,10 @@ rt_tgc_prep(struct soltab *stp, struct rt_db_internal *ip, struct rt_i *rtip)
      * Otherwise it is a (gah!) quartic equation.
      */
     tgc->tgc_AD_CB = NEAR_EQUAL((tgc->tgc_A*tgc->tgc_D), (tgc->tgc_C*tgc->tgc_B), 0.0001);		/* A*D == C*B */
+    /* Use unit weights for the quadratic path, including its lanes
+     * in packets shared with more general cones. */
+    tgc->tgc_wx = tgc->tgc_AD_CB ? 1.0 : FMIN(1.0, tgc->tgc_AAdCC);
+    tgc->tgc_wy = tgc->tgc_AD_CB ? 1.0 : FMIN(1.0, tgc->tgc_BBdDD);
     rt_tgc_rotate(tip->a, tip->b, tip->h, Rot, iRot, tgc);
     MAT4X3VEC(nH, Rot, tip->h);
     tgc->tgc_sH = nH[Z];
@@ -739,6 +744,24 @@ tgc_clip(const struct soltab *stp, const struct xray *rp,
 }
 
 
+/* The cone transform makes the base a unit circle.  If a radius
+ * grows, that axis can dominate the ray projection and put the
+ * polynomial origin far beyond both caps.  Measure length and
+ * closest approach in units of the larger radius on each axis.
+ * Keep the original coordinates for the body and cap equations. */
+#define TGC_DOT(a, b, wx, wy) \
+    ((a)[X]*(b)[X]*(wx) + (a)[Y]*(b)[Y]*(wy) + (a)[Z]*(b)[Z])
+
+
+static inline fastf_t
+tgc_ray_dot(const struct tgc_specific *tgc, const vect_t a, const vect_t b)
+{
+    if (tgc->tgc_AD_CB)
+	return VDOT(a, b);
+    return TGC_DOT(a, b, tgc->tgc_wx, tgc->tgc_wy);
+}
+
+
 /* Solve in unit cone space.  Keep the transform with this pair's
  * sorted hits so either caller can recover model distances and the
  * local body points needed by rt_tgc_norm. */
@@ -754,7 +777,7 @@ tgc_intersect(const struct soltab *stp, const struct xray *rp,
     MAT4X3VEC(dprime, tgc->tgc_ScShR, rp->r_dir);
 
     /* Undo the change in ray length when converting hits to model space. */
-    const fastf_t t_scale = MAGNITUDE(dprime);
+    const fastf_t t_scale = sqrt(tgc_ray_dot(tgc, dprime, dprime));
     if (ZERO(t_scale)) {
 	bu_log("tgc(%s) dprime=(%g, %g, %g), t_scale=%e, miss.\n", stp->st_dp->d_namep,
 	       V3ARGS(dprime), t_scale);
@@ -772,7 +795,7 @@ tgc_intersect(const struct soltab *stp, const struct xray *rp,
 
     /* Shift to the closest point on the ray to the cone origin to
      * reduce cancellation in the polynomial coefficients. */
-    const fastf_t cor_proj = -VDOT(pprime, dprime);
+    const fastf_t cor_proj = -tgc_ray_dot(tgc, pprime, dprime);
     VJOIN1(cor_pprime, pprime, cor_proj, dprime);
 
     /* Suppress roundoff in unit coordinates before squaring. */
@@ -894,14 +917,16 @@ tgc_packet(struct soltab **stp, struct xray **rp, struct seg *out,
 	d[axis] = VDOT(row, dir);
     }
 
-    const __m256d length = _mm256_sqrt_pd(MAGSQ(d));
+    const __m256d wx = TGC_PACK(cone, tgc_wx);
+    const __m256d wy = TGC_PACK(cone, tgc_wy);
+    const __m256d length = _mm256_sqrt_pd(TGC_DOT(d, d, wx, wy));
     if (_mm256_movemask_pd(tgc_small(length, SMALL_FASTF)))
 	return 0;
 
     const __m256d scale = 1.0 / length;
     VSCALE(d, d, scale);
     d[Z] = _mm256_andnot_pd(tgc_small(d[Z], RT_PCOEF_TOL), d[Z]);
-    const __m256d projection = -VDOT(p, d);
+    const __m256d projection = -TGC_DOT(p, d, wx, wy);
     VJOIN1(shifted, p, projection, d);
     /* As in tgc_intersect, only Z is rounded before the projection. */
     for (int axis = X; axis < Z; axis++)
@@ -968,6 +993,7 @@ tgc_packet(struct soltab **stp, struct xray **rp, struct seg *out,
 }
 #undef TGC_PACK
 #endif
+#undef TGC_DOT
 #undef TGC_QUARTIC
 #undef TGC_SQUARE
 
