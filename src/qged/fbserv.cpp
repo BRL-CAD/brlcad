@@ -117,6 +117,7 @@ qdm_open_ipc_client_handler(struct fbserv_obj *fbsp, int client_id,
 	void *UNUSED(data))
 {
     QgFbIpcClient *client = new QgFbIpcClient(fbsp, client_id);
+    fbsp->fbs_clients[client_id].fbsc_chan = (void *)client;
     QgGL *widget = (QgGL *)dm_get_ctx(fb_get_dm(fbsp->fbs_fbp));
     if (widget) {
 	QObject::connect(client, &QgFbIpcClient::updated,
@@ -130,6 +131,7 @@ qdm_open_ipc_sw_client_handler(struct fbserv_obj *fbsp, int client_id,
 	void *UNUSED(data))
 {
     QgFbIpcClient *client = new QgFbIpcClient(fbsp, client_id);
+    fbsp->fbs_clients[client_id].fbsc_chan = (void *)client;
     QgSW *widget = (QgSW *)dm_get_udata(fb_get_dm(fbsp->fbs_fbp));
     if (widget) {
 	QObject::connect(client, &QgFbIpcClient::updated,
