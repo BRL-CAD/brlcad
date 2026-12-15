@@ -3396,6 +3396,18 @@ open_curve_traverses_periodic_surface_domain(
 }
 
 
+static IntersectPoint
+boolean_boundary_intersection(const BooleanBoundaryEndpointHit &hit)
+{
+    IntersectPoint point = {};
+    point.m_pt = hit.m_point;
+    point.m_seg_t = hit.m_boundary_parameter;
+    point.m_curve_t = hit.m_curve_parameter;
+    point.m_loop_seg = hit.m_boundary_curve_index;
+    return point;
+}
+
+
 static bool
 append_certified_open_curve_endpoint_hits(
     const TrimmedFace *orig_face,
@@ -3553,12 +3565,7 @@ append_certified_open_curve_endpoint_hits(
 	    continue;
 	}
 
-	IntersectPoint endpoint;
-	endpoint.m_pt = endpoints[endpoint_index].m_point;
-	endpoint.m_seg_t = endpoints[endpoint_index].m_boundary_parameter;
-	endpoint.m_curve_t = endpoints[endpoint_index].m_curve_parameter;
-	endpoint.m_loop_seg = endpoints[endpoint_index].m_boundary_curve_index;
-	intersection_points.Append(endpoint);
+	intersection_points.Append(boolean_boundary_intersection(endpoints[endpoint_index]));
 	appended_endpoint = true;
     }
 
@@ -17456,6 +17463,7 @@ split_face_into_loops(
 
 	const ON_Interval linked_domain = linked_curve.Domain();
 	std::vector<ON_Interval> collapsible_overlaps;
+	ON_SimpleArray<IntersectPoint> contacts;
 	for (size_t overlap_index = 0; overlap_index < merged_overlaps.size();
 	     ++overlap_index)
 	{
@@ -17504,6 +17512,11 @@ split_face_into_loops(
 		    next_location == CurvePoint::INSIDE)
 		{
 		    collapsible_overlaps.push_back(overlap);
+		    BooleanBoundaryEndpointHit hit;
+		    if (boolean_isolated_boundary_joint(linked_geometry, orig_face->m_outerloop,
+			    overlap, ON_Interval(previous_parameter, next_parameter),
+			    split_tolerance.point, hit))
+			contacts.Append(boolean_boundary_intersection(hit));
 		}
 	    } catch (InvalidGeometry &) {
 		continue;
@@ -17529,6 +17542,8 @@ split_face_into_loops(
 		}
 	    }
 	}
+	// Restore point contacts only after removing the overlap hits.
+	clx_points.Append(contacts.Count(), contacts.Array());
     }
 
     bool has_certified_endpoint_pair = false;
