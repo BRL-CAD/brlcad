@@ -5075,12 +5075,10 @@ split_periodic_pullback_at_native_seams(PBCData *data, double tolerance,
 	    if (is_crossed_seam(previous_seam)) {
 		from = to = previous;
 		SwapUVSeamPoint(data->surf, to, seam_hint);
-		seam_parameter = previous_parameter;
 		found_crossing = true;
 	    } else if (is_crossed_seam(native_seam)) {
 		from = to = native;
 		SwapUVSeamPoint(data->surf, from, seam_hint);
-		seam_parameter = native_parameter;
 		found_crossing = true;
 	    } else {
 		found_crossing = Find3DCurveSeamCrossing(*data,

@@ -4171,12 +4171,10 @@ relocate_closed_surface_loop_seam(ON_Brep *brep, int loop_index,
 			    if (candidate_parameter <
 				    candidate_domain.Min() - guard && first) {
 				(*first)[direction] = candidate_domain.Max();
-				previous_parameter = candidate_domain.Max();
 				candidate_parameter += period;
 			    } else if (candidate_parameter >
 				    candidate_domain.Max() + guard && first) {
 				(*first)[direction] = candidate_domain.Min();
-				previous_parameter = candidate_domain.Min();
 				candidate_parameter -= period;
 			    }
 			}
