@@ -1716,6 +1716,8 @@ add_exact_corpus_test(m35 r147 transverse_crescent 10 16384 TIMEOUT 90 --ray-tol
 # including a rim shorter than the standard raytracing distance tolerance.
 add_exact_corpus_test(havoc r.wind5 planar_sections 18 65536 --ray-tolerance 0.000005 --require-trim-closure)
 
+# The cutters s.wind1 and s.wind2 meet at Z = 1470 without sharing
+# vertices. Grouping them by bounds alone exhausts the Boolean budget.
 # The last union splits both sides of a seam at different points and
 # leaves a narrow triangular opening. Check the fitted trim endpoints
 # more tightly than the width of that opening. Two extra B-Rep ray

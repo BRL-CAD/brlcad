@@ -13,6 +13,7 @@ changes made.  See document footer for additional details.
 --- 202X-XX-XX  Release 7.48.0                                     ---
 ----------------------------------------------------------------------
 
+* kept B-Rep cuts separate at nearly coincident ARB corners - Cliff Yapp
 * preserved curved B-Rep walls at adjacent planar cuts - Cliff Yapp
 * prevented displaced trims at tapered B-Rep corners - Cliff Yapp
 * avoided spurious cuts between curved B-Rep trims - Cliff Yapp

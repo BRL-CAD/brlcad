@@ -3240,6 +3240,32 @@ ordered_subtractions(const union tree *node, const struct db_i *dbip,
 }
 
 
+static bool
+arb_has_vertex(const rt_arb_internal &arb, const point_t point)
+{
+    return std::any_of(std::begin(arb.pt), std::end(arb.pt),
+	[&](const point_t &vertex) { return VEQUAL(point, vertex); });
+}
+
+
+// Adjacent bounds alone can hide two almost coincident outlines.
+// Combining the cutters there introduces sliver faces before we
+// reach the solid. Require a common segment between actual vertices.
+static bool
+arb_share_segment(const rt_arb_internal &a, const rt_arb_internal &b)
+{
+    const fastf_t *first = nullptr;
+    for (const auto &vertex : a.pt) {
+	if (!arb_has_vertex(b, vertex))
+	    continue;
+	if (first && !VEQUAL(first, vertex))
+	    return true;
+	first = vertex;
+    }
+    return false;
+}
+
+
 // (A - B) - C = A - (B union C). ARBs with a shared end plane
 // can cut the same curve twice, even if they approach it from
 // opposite sides. Resolve their common boundary on the polyhedra.
@@ -3254,8 +3280,9 @@ group_coplanar_cuts(const union tree *first, const union tree *second,
 	return false;
     const union tree *previous = first->tr_b.tb_right;
     ON_BoundingBox b, c, overlap;
-    if (!validated_arb_bounds(b, previous, dbip, tol) ||
-	!validated_arb_bounds(c, second, dbip, tol) || !overlap.Intersection(b, c))
+    rt_arb_internal left, right;
+    if (!validated_arb_bounds(b, previous, dbip, tol, &left) ||
+	!validated_arb_bounds(c, second, dbip, tol, &right) || !overlap.Intersection(b, c))
 	return false;
     // A contact along an edge or at a point has no shared face.
     int contact = -1;
@@ -3266,6 +3293,8 @@ group_coplanar_cuts(const union tree *first, const union tree *second,
 	    return false;
 	contact = axis;
     }
+    if (contact >= 0 && !arb_share_segment(left, right))
+	return false;
     // A shared extent only matters when one of its end planes
     // reaches the object being cut. Two tools spanning an entire
     // thin plate can share both ends without sharing a cut on it.
@@ -3346,14 +3375,6 @@ arb_projected_side(const rt_arb_internal &arb, int u, int v,
 	side = sign;
     }
     return side;
-}
-
-
-static bool
-arb_has_vertex(const rt_arb_internal &arb, const point_t point)
-{
-    return std::any_of(std::begin(arb.pt), std::end(arb.pt),
-	[&](const point_t &vertex) { return VEQUAL(point, vertex); });
 }
 
 
