@@ -37763,6 +37763,20 @@ static bool
 boolean_thin_overlap(const ON_Brep &first, const ON_Brep &second, double resolution);
 
 
+static bool
+separated_by_plane(const ON_Brep &first, const ON_Brep &second,
+    ON_BoundingBox bounds, const ON_BoundingBox &other_bounds)
+{
+    bounds.Union(other_bounds);
+    const double roundoff = boolean_coordinate_roundoff_tolerance(bounds);
+    BooleanTrimSeparation candidate;
+    return roundoff > 0.0 &&
+	(boolean_face_plane_separates(first, second, roundoff, candidate, false) ||
+	 boolean_face_plane_separates(second, first, roundoff, candidate, true) ||
+	 candidate.separated(first, second, roundoff));
+}
+
+
 // A remote shell can defeat an otherwise conclusive convex side test
 // or change the repair distance at a narrow joint. Limit the complete
 // operation to the interacting shells, including their edge repairs.
@@ -37770,16 +37784,27 @@ boolean_thin_overlap(const ON_Brep &first, const ON_Brep &second, double resolut
 // the peer alone does not establish independence within an operand.
 static std::unique_ptr<ON_Brep>
 interacting_shells(const ON_Brep &body, const std::vector<ON_BoundingBox> &boxes,
-    const std::vector<std::vector<int>> &faces, const std::vector<ON_BoundingBox> &peer,
+    const std::vector<std::vector<int>> &faces, const ON_Brep &peer,
+    const std::vector<ON_BoundingBox> &peer_boxes,
     bool keep_separate, std::vector<BooleanPreservedComponent> &preserved)
 {
     if (boxes.size() < 2)
 	return nullptr;
 
+    // An oblique gap can be smaller than the edge repair tolerance.
+    // Test the shell alone when a neighbor straddles its support plane.
+    const auto separated = [&](size_t i, const ON_Brep &other, const ON_BoundingBox &bounds) {
+	std::unique_ptr<ON_Brep> shell(body.DuplicateFaces(
+	    static_cast<int>(faces[i].size()), faces[i].data(), false));
+	return shell && shell->IsValid() && shell->IsSolid() &&
+	    separated_by_plane(*shell, other, boxes[i], bounds);
+    };
+    const ON_BoundingBox peer_bounds = peer.BoundingBox();
     std::vector<int> active;
     std::vector<size_t> separate;
     for (size_t i = 0; i < boxes.size(); ++i) {
-	if (boolean_component_is_disjoint_from_bounds(boxes[i], peer, ON_ZERO_TOLERANCE))
+	if (boolean_component_is_disjoint_from_bounds(boxes[i], peer_boxes, ON_ZERO_TOLERANCE) ||
+	    separated(i, peer, peer_bounds))
 	    separate.push_back(i);
 	else
 	    active.insert(active.end(), faces[i].begin(), faces[i].end());
@@ -37796,7 +37821,8 @@ interacting_shells(const ON_Brep &body, const std::vector<ON_BoundingBox> &boxes
 	!boolean_brep_bounding_box(part.get(), bounds))
 	return nullptr;
     for (size_t i : separate) {
-	if (!(bounds.MinimumDistanceTo(boxes[i]) > ON_ZERO_TOLERANCE))
+	if (!(bounds.MinimumDistanceTo(boxes[i]) > ON_ZERO_TOLERANCE) &&
+	    !separated(i, *part, bounds))
 	    return nullptr;
     }
     if (keep_separate) {
@@ -37893,23 +37919,16 @@ evaluate_boolean(ON_Brep *evaluated_brep, const ON_Brep *brep1,
 		if (!component_bounds_are_separated && boolean_ssi_tolerance >= INTERSECTION_TOL &&
 		    boolean_classification_tolerance >= INTERSECTION_TOL &&
 		    max_corner_motion >= BREP_EDGE_MISS_TOLERANCE) {
-		    left = interacting_shells(*brep1, boxes1, faces1, boxes2,
+		    left = interacting_shells(*brep1, boxes1, faces1, *brep2, boxes2,
 			boolean_disjoint_component_is_preserved(true, operation), preserved_components);
-		    right = interacting_shells(*brep2, boxes2, faces2, boxes1,
+		    right = interacting_shells(*brep2, boxes2, faces2, *brep1, boxes1,
 			boolean_disjoint_component_is_preserved(false, operation), preserved_components);
 		}
 	    }
 	}
-	if (!component_bounds_are_separated) {
-	    ON_BoundingBox bounds(brep1_bbox);
-	    bounds.Union(brep2_bbox);
-	    const double roundoff = boolean_coordinate_roundoff_tolerance(bounds);
-	    BooleanTrimSeparation candidate;
-	    component_bounds_are_separated = roundoff > 0.0 &&
-		(boolean_face_plane_separates(*brep1, *brep2, roundoff, candidate, false) ||
-		 boolean_face_plane_separates(*brep2, *brep1, roundoff, candidate, true) ||
-		 candidate.separated(*brep1, *brep2, roundoff));
-	}
+	if (!component_bounds_are_separated)
+	    component_bounds_are_separated = separated_by_plane(*brep1, *brep2,
+		brep1_bbox, brep2_bbox);
 	if (component_bounds_are_separated) {
 	    switch (operation) {
 		case BOOLEAN_UNION:
