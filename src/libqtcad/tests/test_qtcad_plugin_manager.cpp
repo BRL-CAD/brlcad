@@ -198,6 +198,8 @@ QgPluginManagerTest::managesToolPalettes()
 	}
     }
     QVERIFY(activateButton != nullptr);
+    if (!activateButton)
+	return;
     QCOMPARE(activateButton->minimumWidth(), 41);
     QCOMPARE(activateButton->maximumWidth(), 41);
     QCOMPARE(activateButton->minimumHeight(), 37);
