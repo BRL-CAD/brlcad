@@ -1481,6 +1481,7 @@ rt_ebm_sort_edges(struct ebm_edge *edges)
     int loop_length;
 
     /* create another list to hold the edges as they are sorted */
+    memset(&loops, 0, sizeof(loops));
     BU_LIST_INIT(&loops.l);
 
     while (BU_LIST_NON_EMPTY(&edges->l)) {
