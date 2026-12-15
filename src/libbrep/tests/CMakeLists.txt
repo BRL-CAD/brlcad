@@ -1754,6 +1754,15 @@ add_exact_corpus_test(havoc r.bld108 tapered_gap 19 1048576 TIMEOUT 180
   --ray-tolerance 0.000005 --require-trim-closure
 )
 
+# A straight edge still ends at the previous corner after the wall
+# trims agree on the new one. Check the wall close to that corner.
+# On ray 23946 the native B-Rep tracer reports one extra interval.
+# Direct intersections with the trimmed surfaces agree with CSG.
+add_exact_corpus_test(havoc r.armor1 corner_lifts 31 65536 TIMEOUT 120
+  AGGREGATE_RAY_CHECK --ray-tolerance 0.000005 --require-trim-closure
+  --require-interval 12696,580.53,1200,0,0,1,110.000474,828.931851
+)
+
 # Applying the same two cuts separately to each term fragments a
 # thin second shell at both joins between the tapered wall and caps.
 add_exact_corpus_test(havoc r.bum1 repeated_cuts 15 65536 TIMEOUT 180 --ray-tolerance 0.000005 --require-trim-closure)

@@ -38216,6 +38216,86 @@ boolean_rebuild_planar_trim(ON_Brep &brep, ON_BrepTrim &trim, int end,
 }
 
 
+// Positive NURBS weights bound a trim by its control polygon, and
+// each corresponding surface patch by its control net. The points
+// within tolerance of the model segment form a convex set.
+static bool
+boolean_trim_inside_segment(const ON_BezierCurve &trim, const ON_NurbsSurface &surface,
+    const ON_Line &line, double tolerance, unsigned int depth, size_t &subdivisions)
+{
+    if (++subdivisions > BOOLEAN_LOOP_MAXIMUM_SUBDIVISIONS)
+	return false;
+
+    ON_BoundingBox uv;
+    for (int i = 0; i < trim.CVCount(); ++i) {
+	ON_3dPoint p;
+	if (!(trim.Weight(i) > 0.0) || !std::isfinite(trim.Weight(i)) ||
+	    !trim.GetCV(i, p) || !p.IsValid() || !uv.Set(p, true))
+	    return false;
+    }
+    ON_NurbsSurface patch(surface);
+    for (int axis = 0; axis < 2; ++axis) {
+	const ON_Interval range(uv.m_min[axis], uv.m_max[axis]);
+	if (!range.IsIncreasing() || !surface.Domain(axis).Includes(range) ||
+	    !patch.Trim(axis, range))
+	    return false;
+    }
+
+    bool inside = true;
+    for (int i = 0; i < patch.CVCount(0); ++i) {
+	for (int j = 0; j < patch.CVCount(1); ++j) {
+	    ON_3dPoint p;
+	    double t;
+	    if (!(patch.Weight(i, j) > 0.0) || !std::isfinite(patch.Weight(i, j)) ||
+		!patch.GetCV(i, j, p) || !p.IsValid() || !line.ClosestPointTo(p, &t))
+		return false;
+	    const ON_3dPoint closest = line.PointAt(std::max(0.0, std::min(t, 1.0)));
+	    if (!(closest.DistanceTo(p) <= tolerance))
+		inside = false;
+	}
+    }
+    if (inside)
+	return true;
+    if (depth >= BOOLEAN_LOOP_MAXIMUM_DEPTH)
+	return false;
+    ON_BezierCurve left, right;
+    return trim.Split(0.5, left, right) &&
+	boolean_trim_inside_segment(left, surface, line, tolerance, depth + 1, subdivisions) &&
+	boolean_trim_inside_segment(right, surface, line, tolerance, depth + 1, subdivisions);
+}
+
+
+// A polyline lift reserves part of the tolerance for approximation.
+// On a straight edge we can instead bound the original trim directly.
+// Matching the endpoints in trim order also proves coverage of the
+// segment by continuity of the projection onto the line.
+static bool
+boolean_trim_follows_segment(const ON_BrepTrim &trim, const ON_BrepEdge &edge,
+    double tolerance, size_t &subdivisions)
+{
+    if (edge.Degree() != 1 || edge.SpanCount() != 1 || trim.SpanCount() != 1)
+	return false;
+    const ON_NurbsSurface *surface = ON_NurbsSurface::Cast(trim.SurfaceOf());
+    if (!surface)
+	return false;
+
+    const ON_Line line(edge.PointAtStart(), edge.PointAtEnd());
+    if (!(line.Length() > 2.0 * tolerance))
+	return false;
+    for (bool last : {false, true}) {
+	const ON_3dPoint p = boolean_lifted_trim_endpoint(trim, last != trim.m_bRev3d);
+	if (!p.IsValid() || p.DistanceTo(last ? line.to : line.from) > tolerance)
+	    return false;
+    }
+
+    ON_NurbsCurve curve;
+    ON_BezierCurve span;
+    return trim.GetNurbForm(curve) == 1 && curve.SpanCount() == 1 &&
+	curve.ConvertSpanToBezier(0, span) &&
+	boolean_trim_inside_segment(span, *surface, line, tolerance, 0, subdivisions);
+}
+
+
 // Stitching can leave a planar loop at an old corner after the
 // adjacent faces have been split. Use the model vertex or a single
 // curved rim only if each incident edge has a trim there and the
@@ -38261,6 +38341,7 @@ boolean_align_rim_corners(ON_Brep &brep, const ON_Brep &a, const ON_Brep &b)
 
 	ON_BrepTrim *ends[2] = {nullptr, nullptr};
 	ON_3dPoint old_corner;
+	bool model_only = false;
 	for (int j = 0; j < vertex.EdgeCount(); ++j) {
 	    ON_BrepEdge &edge = brep.m_E[vertex.m_ei[j]];
 	    if (edge.TrimCount() != 2 || edge.IsClosed())
@@ -38288,7 +38369,15 @@ boolean_align_rim_corners(ON_Brep &brep, const ON_Brep &a, const ON_Brep &b)
 	    }
 	    if (corner.DistanceTo(point) <= INTERSECTION_TOL)
 		continue;
-	    if (!displaced || corner.DistanceTo(old_corner) > INTERSECTION_TOL)
+	    if (!displaced) {
+		// Both lifts already agree with the rim. Only one
+		// straight model edge may remain at the old vertex.
+		if (!rim || model_only || continuation || edge.Degree() != 1 ||
+		    corner.DistanceTo(vertex.Point()) > INTERSECTION_TOL)
+		    return false;
+		model_only = true;
+		changed.insert(edge.m_edge_index);
+	    } else if (corner.DistanceTo(old_corner) > INTERSECTION_TOL)
 		return false;
 	    if (&edge == continuation)
 		continue;
@@ -38299,6 +38388,11 @@ boolean_align_rim_corners(ON_Brep &brep, const ON_Brep &a, const ON_Brep &b)
 		return false;
 	}
 
+	if (model_only) {
+	    if (ends[0] || ends[1] || !vertex.SetPoint(point))
+		return false;
+	    continue;
+	}
 	if (!ends[0] || !ends[1] ||
 	    (vertex.Point().DistanceTo(point) > INTERSECTION_TOL &&
 	     vertex.Point().DistanceTo(old_corner) > INTERSECTION_TOL) ||
@@ -38313,7 +38407,10 @@ boolean_align_rim_corners(ON_Brep &brep, const ON_Brep &a, const ON_Brep &b)
 		return false;
 	    continue;
 	}
-	if (!rim) {
+	// A fitted trim cannot be shortened as a straight span.
+	// Rebuild it on the plane and verify the full lifted curve.
+	if (!rim || (ends[0]->Degree() > 1 && ends[0]->Edge()->Degree() > 1) ||
+	    (ends[1]->Degree() > 1 && ends[1]->Edge()->Degree() > 1)) {
 	    ON_2dPoint uv;
 	    if (!map.ParametersAt(point, uv) ||
 		!map.m_u_domain.Includes(uv.x) || !map.m_v_domain.Includes(uv.y) ||
@@ -38331,15 +38428,18 @@ boolean_align_rim_corners(ON_Brep &brep, const ON_Brep &a, const ON_Brep &b)
 
     // The other end may have moved as well. Check the complete edge
     // against both lifted trims before accepting either endpoint.
+    size_t subdivisions = 0;
     for (int index : changed) {
 	ON_BrepEdge &edge = brep.m_E[index];
 	for (int k = 0; k < edge.TrimCount(); ++k) {
 	    const ON_BrepTrim &trim = *edge.Trim(k);
 	    std::unique_ptr<ON_Curve> lifted(pushup_boolean_trim_curve(trim.SurfaceOf(), trim));
 	    bool reverse = false;
-	    if (!lifted || !brep_curves_coincident(edge, *lifted,
-		    BOOLEAN_SSI_COMPLETION_TOLERANCE, &reverse) ||
-		reverse != trim.m_bRev3d)
+	    if (lifted && brep_curves_coincident(edge, *lifted,
+		    BOOLEAN_SSI_COMPLETION_TOLERANCE, &reverse) && reverse == trim.m_bRev3d)
+		continue;
+	    if (!boolean_trim_follows_segment(trim, edge,
+		    BOOLEAN_SSI_COMPLETION_TOLERANCE, subdivisions))
 		return false;
 	}
 	edge.m_tolerance = BOOLEAN_SSI_COMPLETION_TOLERANCE;
