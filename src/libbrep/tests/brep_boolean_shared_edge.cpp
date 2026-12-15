@@ -168,6 +168,52 @@ check_unchanged_short_edges()
 
 
 static int
+check_tapered_notch()
+{
+    // The two end edges at x = 0 are shorter than the intersection
+    // tolerance. A notch at the thick end must leave both in place.
+    const double tip = 0.00005;
+    const double width = 20.0;
+    const double height = 10.0;
+    const ON_3dPoint corners[8] = {
+	ON_3dPoint(0, 0, 0), ON_3dPoint(width, 0, 0),
+	ON_3dPoint(width, width, 0), ON_3dPoint(0, width, 0),
+	ON_3dPoint(0, 0, tip), ON_3dPoint(width, 0, height),
+	ON_3dPoint(width, width, height), ON_3dPoint(0, width, tip)
+    };
+    std::unique_ptr<ON_Brep> wedge(ON_BrepBox(corners));
+    std::unique_ptr<ON_Brep> cutter(make_box(15.0, 8.0, -1.0, width + 1.0, 15.0, height + 1.0));
+    ON_Brep result;
+    if (!wedge || !cutter ||
+	ON_Boolean(&result, wedge.get(), cutter.get(), BOOLEAN_DIFF) != BREP_BOOLEAN_SUCCESS ||
+	!result.IsSolid() || !result.IsValid())
+    {
+	bu_log("Cutting a notch at the thick end of a tapered sheet failed.\n");
+	return 1;
+    }
+    for (int i : {0, 3}) {
+	bool found = false;
+	for (int j = 0; j < result.m_E.Count(); ++j) {
+	    const ON_BrepEdge &edge = result.m_E[j];
+	    const auto matches = [&](int start, int end) {
+		return edge.PointAtStart().DistanceTo(corners[start]) <= ON_ZERO_TOLERANCE &&
+		    edge.PointAtEnd().DistanceTo(corners[end]) <= ON_ZERO_TOLERANCE;
+	    };
+	    if (matches(i, i + 4) || matches(i + 4, i)) {
+		found = true;
+		break;
+	    }
+	}
+	if (!found) {
+	    bu_log("Lost a short edge at the thin end of a tapered sheet.\n");
+	    return 1;
+	}
+    }
+    return 0;
+}
+
+
+static int
 check_skewed_shared_edge_contact()
 {
     const ON_3dPoint first_inside(1.0, 3.0, 3.3);
@@ -660,6 +706,7 @@ main(int, char *argv[])
 	PARTIAL_SECOND_MINIMUM);
     failures += check_shared_edge_contact("fully shared edge", FIRST_MINIMUM);
     failures += check_unchanged_short_edges();
+    failures += check_tapered_notch();
     failures += check_skewed_shared_edge_contact();
     failures += check_partitioned_coplanar_contact();
     failures += check_short_line_remainder();

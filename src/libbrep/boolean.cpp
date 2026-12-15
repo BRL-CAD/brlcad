@@ -20242,7 +20242,7 @@ boolean_opposite_cap(const ON_BrepVertex &vertex, const ON_BrepFace &cap)
 // Its two original endpoints still identify the straight trim even
 // when the curve domain and section metadata have changed.
 static bool
-boolean_cap_crossing_side(const ON_BrepFace &face, const ON_Curve &curve)
+boolean_preserved_source_side(const ON_BrepFace &face, const ON_Curve &curve)
 {
     if (curve.Degree() != 1 || curve.SpanCount() != 1)
 	return false;
@@ -20256,6 +20256,14 @@ boolean_cap_crossing_side(const ON_BrepFace &face, const ON_Curve &curve)
 	if (!edge || edge->TrimCount() != 2 || edge->m_vi[0] == edge->m_vi[1] ||
 	    edge->PointAtStart().DistanceTo(edge->PointAtEnd()) <= BOOLEAN_REFINED_TRIM_TOL)
 	    return false;
+	// A complete straight side between two planes is already part
+	// of the input solid. Collapsing it can reduce an uncut triangle
+	// to two coincident edges far from the new section.
+	if (edge->Degree() == 1 && edge->SpanCount() == 1 &&
+	    edge->Trim(0)->Face()->SurfaceOf()->IsPlanar() &&
+	    edge->Trim(1)->Face()->SurfaceOf()->IsPlanar())
+	    return true;
+
 	// Protect the wall trim as well as the cap trim. Losing either
 	// endpoint would remove the common boundary during stitching.
 	for (int end = 0; end < 2; ++end) {
@@ -20334,7 +20342,7 @@ collapse_boolean_output_tolerance_edges(
 		    edge_tolerance;
 	    }
 	    if (!within_tolerance || boolean_is_paired_seam(*surface, loop, curve_index) ||
-		boolean_cap_crossing_side(source, *curve)) {
+		boolean_preserved_source_side(source, *curve)) {
 		continue;
 	    }
 
