@@ -20176,10 +20176,70 @@ boolean_is_paired_seam(const ON_Surface &surface,
 }
 
 
+// Each rim passes through the crossing vertex, so it has at least
+// four incident edges. The exposed parts of the two caps have
+// opposite normals and share a plane to coordinate precision.
+static bool
+boolean_opposite_cap(const ON_BrepVertex &vertex, const ON_BrepFace &cap)
+{
+    ON_Plane plane;
+    if (vertex.EdgeCount() < 4 || !cap.SurfaceOf()->IsPlanar(&plane))
+	return false;
+
+    const ON_3dVector normal = cap.m_bRev ? -plane.zaxis : plane.zaxis;
+    const double tol = boolean_coordinate_roundoff_tolerance(cap.BoundingBox());
+    const ON_Brep &solid = *cap.Brep();
+    for (int i = 0; i < vertex.EdgeCount(); ++i) {
+	const ON_BrepEdge &edge = solid.m_E[vertex.m_ei[i]];
+	for (int j = 0; j < edge.TrimCount(); ++j) {
+	    const ON_BrepFace &peer = *edge.Trim(j)->Face();
+	    ON_Plane opposite;
+	    if (&cap != &peer && peer.SurfaceOf()->IsPlanar(&opposite) &&
+		normal * (peer.m_bRev ? -opposite.zaxis : opposite.zaxis) < 0.0 &&
+		planar_surfaces_are_coplanar(cap.SurfaceOf(), peer.SurfaceOf(), tol))
+		return true;
+	}
+    }
+    return false;
+}
+
+
+// A later cut can reparameterize an uncut side of an earlier split.
+// Its two original endpoints still identify the straight trim even
+// when the curve domain and section metadata have changed.
+static bool
+boolean_cap_crossing_side(const ON_BrepFace &face, const ON_Curve &curve)
+{
+    if (curve.Degree() != 1 || curve.SpanCount() != 1)
+	return false;
+    const ON_BrepLoop *outer = face.OuterLoop();
+    for (int i = 0; outer && i < outer->TrimCount(); ++i) {
+	const ON_BrepTrim &trim = *outer->Trim(i);
+	if (trim.Degree() != 1 || trim.SpanCount() != 1 ||
+	    trim.PointAtStart() != curve.PointAtStart() || trim.PointAtEnd() != curve.PointAtEnd())
+	    continue;
+	const ON_BrepEdge *edge = trim.Edge();
+	if (!edge || edge->TrimCount() != 2 || edge->m_vi[0] == edge->m_vi[1] ||
+	    edge->PointAtStart().DistanceTo(edge->PointAtEnd()) <= BOOLEAN_REFINED_TRIM_TOL)
+	    return false;
+	// Protect the wall trim as well as the cap trim. Losing either
+	// endpoint would remove the common boundary during stitching.
+	for (int end = 0; end < 2; ++end) {
+	    for (int side = 0; side < 2; ++side) {
+		if (boolean_opposite_cap(*edge->Vertex(end), *edge->Trim(side)->Face()))
+		    return true;
+	    }
+	}
+	return false;
+    }
+    return false;
+}
+
+
 static bool
 collapse_boolean_output_tolerance_edges(
     ON_SimpleArray<ON_Curve *> &loop,
-    const ON_Surface *surface, double edge_tolerance)
+    const ON_Surface *surface, double edge_tolerance, const ON_BrepFace &source)
 {
     if (surface == NULL) {
 	return false;
@@ -20239,7 +20299,8 @@ collapse_boolean_output_tolerance_edges(
 		    model_point.IsValid() && model_point.DistanceTo(model_start) <
 		    edge_tolerance;
 	    }
-	    if (!within_tolerance || boolean_is_paired_seam(*surface, loop, curve_index)) {
+	    if (!within_tolerance || boolean_is_paired_seam(*surface, loop, curve_index) ||
+		boolean_cap_crossing_side(source, *curve)) {
 		continue;
 	    }
 
@@ -20509,7 +20570,7 @@ add_elements(
 	    output_model_tolerance);
     }
 
-    if (!collapse_boolean_output_tolerance_edges(loop, srf, edge_tolerance)) {
+    if (!collapse_boolean_output_tolerance_edges(loop, srf, edge_tolerance, source_face)) {
 	return false;
     }
 

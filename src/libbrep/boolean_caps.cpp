@@ -11,11 +11,15 @@
 
 #include <algorithm>
 #include <cmath>
+#include <map>
 #include <memory>
+#include <set>
+#include <utility>
 #include <vector>
 
 #include "affine_surface.h"
 #include "boolean_caps.h"
+#include "boolean_section.h"
 
 
 /* When all but one of the cutter's constraints contain the spheroid,
@@ -707,6 +711,333 @@ join_spheroid(ON_Brep &out, const ON_Brep &body, const ON_Brep &dome, double tol
 } // namespace tangent_caps
 
 
+// When two supporting polygons meet, the union retains the parts of
+// each cap outside the other. With two transverse crossings these are
+// two simple loops. Split the existing edges at the shared vertices
+// and exchange the interior chains, keeping every adjacent wall.
+namespace polygon_contact {
+
+struct Crossing {
+    int side[2];
+    double fraction[2];
+    bool entering[2];
+    ON_3dPoint point;
+    int vertex;
+};
+
+
+// A supporting surface can extend through the other solid. Bound the
+// whole trimmed face by the control hull over its outer UV rectangle.
+// An edge or vertex test alone would miss a curved face bulging past it.
+static bool
+behind(const ON_BrepFace &face, const ON_Plane &plane, double limit)
+{
+    const ON_Surface *surface = face.SurfaceOf();
+    if (boolean_surface_in_halfspace(surface, plane.origin, plane.zaxis, limit))
+	return true;
+
+    ON_NurbsSurface patch;
+    const ON_BrepLoop *loop = face.OuterLoop();
+    if (!loop || surface->GetNurbForm(patch) != 1)
+	return false;
+    ON_BoundingBox bounds;
+    for (int i = 0; i < loop->TrimCount(); ++i) {
+	if (!loop->Trim(i)->GetBoundingBox(bounds, true))
+	    return false;
+    }
+    for (int axis = 0; axis < 2; ++axis) {
+	const ON_Interval span(bounds.m_min[axis], bounds.m_max[axis]);
+	if (!span.IsIncreasing() || !patch.Trim(axis, span))
+	    return false;
+    }
+    return boolean_surface_in_halfspace(&patch, plane.origin, plane.zaxis, limit);
+}
+
+
+static bool
+supporting(const ON_BrepFace &cap, const ON_Plane &plane, double tol)
+{
+    const ON_Brep &solid = *cap.Brep();
+    const ON_BrepLoop &rim = *cap.OuterLoop();
+    std::set<int> incident;
+    for (int i = 0; i < rim.TrimCount(); ++i) {
+	const ON_BrepTrim &trim = *rim.Trim(i);
+	const ON_BrepEdge &edge = *trim.Edge();
+	const ON_BrepTrim *mate = edge.Trim(edge.Trim(0) == &trim ? 1 : 0);
+	if (!mate || mate->Face() == &cap)
+	    return false;
+	incident.insert(mate->FaceIndexOf());
+    }
+    ON_Plane opposite(plane);
+    opposite.Flip();
+    for (int i = 0; i < solid.m_F.Count(); ++i) {
+	if (i == cap.m_face_index)
+	    continue;
+	const ON_BrepFace &face = solid.m_F[i];
+	const bool wall = incident.count(i);
+	if (!behind(face, plane, wall ? tol : -tol) ||
+	    (wall && behind(face, opposite, tol)))
+	    return false;
+    }
+    return true;
+}
+
+
+struct Polygon {
+    int face;
+    AffinePlanarSurface map;
+    ON_Plane plane;
+    std::vector<ON_3dPoint> points;
+
+    bool load(const ON_BrepFace &cap, double tol)
+    {
+	const ON_BrepLoop *rim = cap.OuterLoop();
+	if (!rim || cap.LoopCount() != 1 || rim->TrimCount() < 3 ||
+	    cap.Degree(0) != 1 || cap.Degree(1) != 1 ||
+	    !affine_planar_surface_mapping(cap.SurfaceOf(), map, tol))
+	    return false;
+	face = cap.m_face_index;
+	plane = ON_Plane(map.m_southwest, map.m_u_direction, map.m_v_direction);
+	if (!plane.IsValid())
+	    return false;
+	if (cap.m_bRev)
+	    plane.Flip();
+	for (int i = 0; i < rim->TrimCount(); ++i) {
+	    const ON_BrepTrim &trim = *rim->Trim(i);
+	    const ON_BrepEdge *edge = trim.Edge();
+	    if (!edge || edge->TrimCount() != 2 || edge->Degree() != 1 ||
+		edge->SpanCount() != 1 || trim.Degree() != 1 || trim.SpanCount() != 1)
+		return false;
+	    points.push_back(trim.Vertex(0)->Point());
+	}
+	return true;
+    }
+
+    // Both contours have to describe the same plane at coordinate
+    // precision. In particular a very shallow wedge is not a contact.
+    bool on_plane(const ON_Plane &support, double tol) const
+    {
+	for (const auto &p : points) {
+	    if (fabs(plane.DistanceTo(p)) > tol || fabs(support.DistanceTo(p)) > tol)
+		return false;
+	}
+	return true;
+    }
+};
+
+
+static bool
+crossings(const Polygon &a, const Polygon &b, Crossing (&hits)[2], double tol)
+{
+    int count = 0;
+    bool narrow = false;
+    for (size_t i = 0; i < a.points.size(); ++i) {
+	const ON_Line left(a.points[i], a.points[(i + 1) % a.points.size()]);
+	const ON_3dVector u = left.Direction();
+	const ON_BoundingBox bounds = left.BoundingBox();
+	for (size_t j = 0; j < b.points.size(); ++j) {
+	    const ON_Line right(b.points[j], b.points[(j + 1) % b.points.size()]);
+	    if (bounds.MinimumDistanceTo(right.BoundingBox()) > tol)
+		continue;
+	    // The two crossing chains are ambiguous at a vertex or a
+	    // shared run. Leave those to the general arrangement.
+	    const double end_gap = std::min({left.MinimumDistanceTo(right.from),
+		left.MinimumDistanceTo(right.to), right.MinimumDistanceTo(left.from),
+		right.MinimumDistanceTo(left.to)});
+	    if (end_gap <= tol)
+		return false;
+	    const ON_3dVector v = right.Direction();
+	    const ON_3dVector n = ON_CrossProduct(u, v);
+	    const double det = n * a.plane.zaxis;
+	    if (fabs(det) <= tol * std::max(u.Length(), v.Length()))
+		continue;
+	    const ON_3dVector d = right.from - left.from;
+	    const double s = ON_CrossProduct(d, v) * a.plane.zaxis / det;
+	    const double t = ON_CrossProduct(d, u) * a.plane.zaxis / det;
+	    if (s <= 0.0 || s >= 1.0 || t <= 0.0 || t >= 1.0)
+		continue;
+	    if (count >= 2 || left.PointAt(s).DistanceTo(right.PointAt(t)) > tol)
+		return false;
+	    narrow |= end_gap < BN_TOL_DIST;
+	    Crossing &hit = hits[count++];
+	    hit.side[0] = static_cast<int>(i);
+	    hit.side[1] = static_cast<int>(j);
+	    hit.fraction[0] = s;
+	    hit.fraction[1] = t;
+	    hit.point = left.PointAt(s);
+	    hit.entering[0] = n * ON_CrossProduct(b.map.m_u_direction, b.map.m_v_direction) < 0.0;
+	    hit.entering[1] = n * ON_CrossProduct(a.map.m_u_direction, a.map.m_v_direction) > 0.0;
+	}
+    }
+    if (!narrow || count != 2)
+	return false;
+    for (int side = 0; side < 2; ++side) {
+	if (hits[0].side[side] == hits[1].side[side] ||
+	    hits[0].entering[side] == hits[1].entering[side])
+	    return false;
+    }
+    return true;
+}
+
+
+// The cap loop has been removed. Subdivide the remaining wall trim
+// at the same fraction, in its own direction, and retain its place
+// in the loop. NewTrim can invalidate all references into m_T.
+static bool
+split_wall(ON_Brep &out, int edge_index, int start, double fraction, int vertex,
+    int &before, int &after)
+{
+    const ON_BrepEdge &edge = out.m_E[edge_index];
+    if (edge.TrimCount() != 1)
+	return false;
+    ON_BrepTrim &mate = *edge.Trim(0);
+    ON_BrepLoop &loop = *mate.Loop();
+    const int pos = loop.m_ti.Search(mate.m_trim_index);
+    ON_NurbsCurve wall;
+    if (pos < 0 || mate.GetNurbForm(wall) != 1 || wall.Degree() != 1 ||
+	wall.SpanCount() != 1 || wall.IsRational())
+	return false;
+    const bool reverse = mate.m_vi[0] != start;
+    const int v[] = {mate.m_vi[0], vertex, mate.m_vi[1]};
+    const double t = mate.Domain().ParameterAt(reverse ? 1.0 - fraction : fraction);
+    const ON_2dPoint uv[] = {mate.PointAtStart(), mate.PointAt(t), mate.PointAtEnd()};
+    out.DeleteTrim(mate, false);
+    out.DeleteEdge(out.m_E[edge_index], false);
+    int pieces[2];
+    for (int i = 0; i < 2; ++i) {
+	ON_BrepVertex &a = out.m_V[v[i]];
+	ON_BrepVertex &b = out.m_V[v[i+1]];
+	const int c3 = out.AddEdgeCurve(new ON_LineCurve(a.Point(), b.Point()));
+	ON_BrepEdge &piece = out.NewEdge(a, b, c3);
+	const int c2 = out.AddTrimCurve(new ON_LineCurve(uv[i], uv[i+1]));
+	ON_BrepTrim &trim = out.NewTrim(piece, false, loop, c2);
+	trim.m_type = ON_BrepTrim::mated;
+	loop.m_ti.Remove();
+	loop.m_ti.Insert(pos + i, trim.m_trim_index);
+	pieces[i] = piece.m_edge_index;
+    }
+    before = pieces[reverse ? 1 : 0];
+    after = pieces[reverse ? 0 : 1];
+    return true;
+}
+
+
+using Chain = std::map<int, int>;
+
+static bool
+exchange(ON_Brep &out, const Polygon &cap, int side, const Crossing (&hits)[2],
+    bool reverse, Chain (&loops)[2])
+{
+    ON_BrepLoop &rim = *out.m_F[cap.face].OuterLoop();
+    std::vector<std::pair<int, int>> boundary;
+    for (int i = 0; i < rim.TrimCount(); ++i)
+	boundary.emplace_back(rim.Trim(i)->m_vi[0], rim.Trim(i)->m_ei);
+    out.DeleteLoop(rim, false);
+
+    // Follow the cap's own parameter-space traversal. The chain inside
+    // the other polygon bounds its exposed patch, with reversed sense
+    // if the two surface parameterizations have the same orientation.
+    bool inside = !hits[0].entering[side];
+    const auto add = [&](int from, int to, int edge) {
+	const int start = inside && reverse ? to : from;
+	return loops[inside ? 1 - side : side].emplace(start, edge).second;
+    };
+    const int count = static_cast<int>(boundary.size());
+    for (int k = 0; k < count; ++k) {
+	const int i = (hits[0].side[side] + k) % count;
+	int from = boundary[i].first;
+	int edge = boundary[i].second;
+	for (const auto &hit : hits) {
+	    if (hit.side[side] != i)
+		continue;
+	    int before, after;
+	    if (!split_wall(out, edge, from, hit.fraction[side], hit.vertex, before, after) ||
+		!add(from, hit.vertex, before))
+		return false;
+	    inside = !inside;
+	    from = hit.vertex;
+	    edge = after;
+	}
+	if (!add(from, boundary[(i + 1) % count].first, edge))
+	    return false;
+    }
+    return true;
+}
+
+
+static bool
+install(ON_Brep &out, const Polygon &cap, Chain &chain)
+{
+    if (chain.empty())
+	return false;
+    ON_BrepLoop &loop = out.NewLoop(ON_BrepLoop::outer, out.m_F[cap.face]);
+    const int start = chain.begin()->first;
+    int current = start;
+    while (!chain.empty()) {
+	auto it = chain.find(current);
+	if (it == chain.end())
+	    return false;
+	ON_BrepEdge &edge = out.m_E[it->second];
+	const bool reverse = edge.m_vi[0] != current;
+	const int next = edge.m_vi[reverse ? 0 : 1];
+	ON_2dPoint p, q;
+	if (edge.TrimCount() != 1 || (reverse && edge.m_vi[1] != current) ||
+	    !cap.map.ParametersAt(out.m_V[current].Point(), p) ||
+	    !cap.map.ParametersAt(out.m_V[next].Point(), q))
+	    return false;
+	const int c2 = out.AddTrimCurve(new ON_LineCurve(p, q));
+	out.NewTrim(edge, reverse, loop, c2).m_type = ON_BrepTrim::mated;
+	current = next;
+	chain.erase(it);
+    }
+    return current == start;
+}
+
+
+static bool
+join(ON_Brep &out, const ON_Brep &a, const ON_Brep &b, double tol, double &gap_limit)
+{
+    for (int i = 0; i < a.m_F.Count(); ++i) {
+	const ON_BrepFace &left = a.m_F[i];
+	Polygon first;
+	if (!first.load(left, tol))
+	    continue;
+	const ON_BoundingBox bounds = left.BoundingBox();
+	for (int j = 0; j < b.m_F.Count(); ++j) {
+	    const ON_BrepFace &right = b.m_F[j];
+	    Polygon second;
+	    Crossing hits[2];
+	    if (bounds.MinimumDistanceTo(right.BoundingBox()) > tol ||
+		!second.load(right, tol) || first.plane.zaxis * second.plane.zaxis >= 0.0 ||
+		!first.on_plane(second.plane, tol) || !second.on_plane(first.plane, tol) ||
+		!crossings(first, second, hits, tol) || !a.IsSolid() || !b.IsSolid() ||
+		!supporting(left, first.plane, tol) || !supporting(right, second.plane, tol))
+		continue;
+
+	    // The join may inherit a gap from an earlier cut, but must
+	    // not introduce one larger than the original error bound.
+	    gap_limit = std::max(boolean_maximum_trim_gap(a), boolean_maximum_trim_gap(b)) + tol;
+	    if (gap_limit > BN_TOL_DIST)
+		return false;
+	    out.Append(a);
+	    second.face += out.m_F.Count();
+	    out.Append(b);
+	    for (auto &hit : hits)
+		hit.vertex = out.NewVertex(hit.point, 0.0).m_vertex_index;
+	    Chain loops[2];
+	    const bool reverse = left.m_bRev != right.m_bRev;
+	    return exchange(out, first, 0, hits, reverse, loops) &&
+		exchange(out, second, 1, hits, reverse, loops) &&
+		install(out, first, loops[0]) && install(out, second, loops[1]) &&
+		out.Compact();
+	}
+    }
+    return false;
+}
+
+} // namespace polygon_contact
+
+
 bool
 brep_boolean_join_caps(ON_Brep &out, const ON_Brep &a, const ON_Brep &b,
     double tol, double radial_tol, double &gap_limit)
@@ -773,5 +1104,5 @@ brep_boolean_join_caps(ON_Brep &out, const ON_Brep &a, const ON_Brep &b,
 	    return out.Compact();
 	}
     }
-    return false;
+    return polygon_contact::join(out, a, b, tol, gap_limit);
 }

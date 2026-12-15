@@ -1999,8 +1999,30 @@ add_brep_boolean_success_case(
   annular_shared_bore brep_boolean_annular_cuts joined.r
   --require-faces 14 --require-trim-closure --require-material-match --ray-tolerance 0.000005
 )
-# Later unions must preserve the two narrow gaps at the oblique ends.
-add_exact_corpus_test(havoc r.tgear4 shared_bore 60 262144 TIMEOUT 90 --ray-tolerance 0.000005 --require-trim-closure)
+
+# The two flat contacts leave narrow ledges. A later transverse cut
+# must preserve the short sides of both ledges, in either operand order.
+add_brep_boolean_fixture(brep_boolean_offset_caps)
+foreach(order forward reverse)
+  add_brep_boolean_success_case(
+    offset_caps_${order} brep_boolean_offset_caps ${order}.r
+    --require-faces 21 --require-material-match --require-trim-closure
+    --ray-tolerance 0.000005 --require-interval 8,0.00008,-10,0,0,1,7,13
+  )
+endforeach()
+
+# The 160 mm interval runs along a ledge less than 0.00016 mm wide.
+# The ordinary ray set misses it even at a quarter million samples.
+add_exact_corpus_test(havoc r.tgear4 shared_bore 65 262144 TIMEOUT 90
+  --ray-tolerance 0.000005 --require-trim-closure
+  --require-interval 1867.73574,-240,428.94218,0,1,0,160,320
+)
+
+# A short connector on a succession of subtractions does not have
+# the opposing faces of a cap crossing. Keeping it leaves an open edge.
+add_exact_corpus_test(havoc r.wind3 short_connector 46 65536 TIMEOUT 120
+  --ray-tolerance 0.000005 --require-trim-closure
+)
 
 # A curved cut precedes a recessed planar cutter. Intersecting the
 # first split with its parent again loses one side of the thin wall.
@@ -2745,6 +2767,7 @@ cmakefiles(
   brep_boolean_havoc_narrow_strip.asc
   brep_boolean_havoc_parallel_cut.asc
   brep_boolean_annular_cuts.asc
+  brep_boolean_offset_caps.asc
   brep_boolean_annular_joins.asc
   brep_boolean_sphere_seam.asc
   brep_boolean_bore_clearance.asc
