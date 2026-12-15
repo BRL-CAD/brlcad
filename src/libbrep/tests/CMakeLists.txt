@@ -660,6 +660,13 @@ add_brep_boolean_success_fixture(
   --require-material-match --ray-tolerance 0.000005
 )
 
+# Two cuts in r.fuse8 leave less than one span of each of two long
+# polylines. The faces must retain both pairs of boundary uses.
+add_brep_boolean_success_fixture(
+  brep_boolean_trim_ends --require-faces 14 --require-trim-closure
+  --require-material-match --ray-tolerance 0.000005 TIMEOUT_SECONDS 90
+)
+
 # On the rational section in r.tail40, snapping the last 6e-12 of
 # the parameter interval moves the endpoint almost 0.0005 mm.
 add_brep_boolean_fixture(brep_boolean_oblique_wall)
@@ -2416,6 +2423,7 @@ cmakefiles(
   brep_boolean_oblique_wall.asc
   brep_boolean_shallow_taper.asc
   brep_boolean_wedge_corners.asc
+  brep_boolean_trim_ends.asc
   brep_boolean_havoc_thin_union.asc
   brep_boolean_oblique_prism.asc
   brep_boolean_m35_open_profile.asc
