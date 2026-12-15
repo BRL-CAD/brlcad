@@ -2150,7 +2150,8 @@ refresh_brep_flags_preserving_singular_isos(ON_Brep *brep,
 	ON_Surface::ISO recovered = ON_Surface::not_iso;
 	int recovered_fixed_direction = -1;
 	double recovered_boundary = 0.0;
-	for (int fixed_direction = 0; fixed_direction < 2; ++fixed_direction) {
+	bool exact_ambiguous = false;
+	for (int fixed_direction = 0; fixed_direction < 2 && !exact_ambiguous; ++fixed_direction) {
 	    const ON_Interval fixed_domain = surface->Domain(fixed_direction);
 	    const ON_Interval varying_domain = surface->Domain(1 - fixed_direction);
 	    if (!fixed_domain.IsIncreasing() || !varying_domain.IsIncreasing())
@@ -2187,7 +2188,7 @@ refresh_brep_flags_preserving_singular_isos(ON_Brep *brep,
 		    (side == 0 ? ON_Surface::S_iso : ON_Surface::N_iso);
 		if (recovered != ON_Surface::not_iso && recovered != candidate) {
 		    recovered = ON_Surface::not_iso;
-		    exact_boundary = false;
+		    exact_ambiguous = true;
 		    break;
 		}
 		recovered = candidate;
