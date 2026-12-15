@@ -1331,7 +1331,6 @@ tess_run(struct _ged_facetize_state *s, const char *process_executable,
 			facetize_log(s, 1,
 				"FACETIZE: resubmitted staged tessellation for %s after the database writer exited before acknowledging write start\n",
 				object_name);
-			made_progress = true;
 			continue;
 		    }
 		}

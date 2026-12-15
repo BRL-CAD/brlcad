@@ -113,9 +113,8 @@ ged_repair(struct ged *gedp, int argc, const char *argv[])
 
     if (ret == 0) {
         struct directory *out_dp = dp;
-        const char *rname = objname;
         if (!in_place_repair) {
-            rname = bu_vls_cstr(&out_name);
+            const char *rname = bu_vls_cstr(&out_name);
             out_dp = db_diradd(gedp->dbip, rname, RT_DIR_PHONY_ADDR, 0, RT_DIR_SOLID, (void *)&intern.idb_type);
             if (out_dp == RT_DIR_NULL) {
                 bu_vls_printf(gedp->ged_result_str, "{\"status\":\"error\",\"message\":\"Failed to add new directory entry\"}");
