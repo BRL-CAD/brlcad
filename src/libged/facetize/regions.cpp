@@ -779,7 +779,6 @@ _evaluate_regions_parallel(struct _ged_facetize_state *s,
 		    _region_booleval_writer_reset(writer);
 		    active--;
 		    completed++;
-		    made_progress = true;
 		    continue;
 		}
 		interrupted = true;

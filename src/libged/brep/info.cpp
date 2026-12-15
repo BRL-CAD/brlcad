@@ -310,8 +310,8 @@ _brep_cmd_face_info(void *bs, int argc, const char **argv)
 	    for (lti = 0; lti < loop.m_ti.Count(); lti++) {
 		const int ti = loop.m_ti[lti];
 		const ON_BrepTrim& trim = brep->m_T[ti];
-		const char* sTrimType = "?";
-		const char* sTrimIso = "-?";
+		const char* sTrimType;
+		const char* sTrimIso;
 		const ON_Curve* c2 = trim.TrimCurveOf();
 		ON_NurbsCurve* nc2 = ON_NurbsCurve::New();
 		c2->GetNurbForm(*nc2, 0.0);
