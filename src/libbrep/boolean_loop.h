@@ -18,13 +18,20 @@
 #include "brep/intersect.h"
 
 
+// Only loop arrangements have vertices to identify across the two
+// curves. A section being traced or clipped can still extend past
+// either endpoint, so keep its ordinary intersection events.
+enum class BooleanEndpointMode { Ignore, Shared, Project };
+
+
 // A straight cut can support a spline at a clamped endpoint or
 // an interpolated interior knot. Iteration near such contacts can
 // report many crossings. With positive weights, controls strictly
 // on one side away from the contact rule out any further roots.
 static bool
 boolean_supporting_contact(const ON_Curve &cut, const ON_Curve &boundary,
-    double tolerance, double &cut_parameter, double &knot, bool recover_endpoints = false)
+    double tolerance, double &cut_parameter, double &knot,
+    BooleanEndpointMode endpoints = BooleanEndpointMode::Ignore)
 {
     if (cut.Degree() != 1 || cut.SpanCount() != 1)
 	return false;
@@ -42,11 +49,12 @@ boolean_supporting_contact(const ON_Curve &cut, const ON_Curve &boundary,
     }
     const int knot_controls = 2 * curve->Degree() + 1;
     if (curve->Degree() < 2 || !curve->IsClamped() ||
-	(!recover_endpoints && curve->CVCount() < knot_controls))
+	(endpoints == BooleanEndpointMode::Ignore && curve->CVCount() < knot_controls))
 	return false;
 
     // A degree-one rational segment is straight, but its
     // parameter need not be the fraction along the chord.
+    const bool recover_endpoints = endpoints == BooleanEndpointMode::Project;
     double start_weight = 1.0, end_weight = 1.0;
     if (!ON_LineCurve::Cast(&cut)) {
 	ON_NurbsCurve segment;
@@ -92,9 +100,10 @@ boolean_supporting_contact(const ON_Curve &cut, const ON_Curve &boundary,
 
     if (!count)
 	return false;
-    if (first == 0 || first + count == curve->CVCount()) {
+    const bool endpoint = first == 0 || first + count == curve->CVCount();
+    if (endpoint) {
 	// A whole span of controls on the line would allow overlap.
-	if (!recover_endpoints || count > curve->Degree())
+	if (endpoints == BooleanEndpointMode::Ignore || count > curve->Degree())
 	    return false;
 	knot = first == 0 ? curve->Domain().Min() : curve->Domain().Max();
     } else {
@@ -107,6 +116,24 @@ boolean_supporting_contact(const ON_Curve &cut, const ON_Curve &boundary,
 	    return false;
     }
     const ON_3dPoint touch = curve->PointAt(knot);
+    if (curve == &joined && !(boundary.PointAt(knot).DistanceTo(touch) <= roundoff))
+	return false;
+    if (endpoint) {
+	// The one-sided controls rule out a second crossing. Use the
+	// existing vertex before a proximity test can turn a tangent
+	// into a short overlap. Only the retry may add a new vertex
+	// in the interior of the line.
+	const double vertex_tol = std::min(tolerance, ON_ZERO_TOLERANCE);
+	for (int end : {0, 1}) {
+	    const double t = cut.Domain()[end];
+	    if (touch.DistanceTo(cut.PointAt(t)) <= vertex_tol) {
+		cut_parameter = t;
+		return true;
+	    }
+	}
+	if (!recover_endpoints)
+	    return false;
+    }
     double fraction;
     if (!line.ClosestPointTo(touch, &fraction))
 	return false;
@@ -114,8 +141,7 @@ boolean_supporting_contact(const ON_Curve &cut, const ON_Curve &boundary,
     const double numerator = fraction * start_weight;
     cut_parameter = cut.Domain().ParameterAt(numerator /
 	(numerator + (1.0 - fraction) * end_weight));
-    return cut.PointAt(cut_parameter).DistanceTo(touch) <= roundoff &&
-	(curve != &joined || boundary.PointAt(knot).DistanceTo(touch) <= roundoff);
+    return cut.PointAt(cut_parameter).DistanceTo(touch) <= roundoff;
 }
 
 
