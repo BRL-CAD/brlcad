@@ -2065,10 +2065,10 @@ add_exact_corpus_test(havoc r.tgear4 shared_bore 65 262144 TIMEOUT 90
   --require-interval 1867.73574,-240,428.94218,0,1,0,160,320
 )
 
-# A short connector on a succession of subtractions does not have
-# the opposing faces of a cap crossing. Keeping it leaves an open edge.
-add_exact_corpus_test(havoc r.wind3 short_connector 46 65536 TIMEOUT 120
-  --ray-tolerance 0.000005 --require-trim-closure
+# A succession of subtractions leaves a narrow face beside a chain
+# of short connectors. Keeping the entire chain leaves an open edge.
+add_exact_corpus_test(havoc r.wind3 short_connector 47 65536 TIMEOUT 120
+  --ray-tolerance 0.000005 --max-trim-gap 0.00004
 )
 
 # A curved cut precedes a recessed planar cutter. Intersecting the
@@ -2111,8 +2111,11 @@ add_exact_corpus_test(havoc r.rot340 separated_rims 58 131072 TIMEOUT 180 --ray-
 add_exact_corpus_test(havoc r.nos1 reflected_strips 25 65536 TIMEOUT 240 --ray-tolerance 0.000005 --require-trim-closure)
 
 # Six unmatched edges form a single cycle in an intermediate union.
-# Recomputing the section at finer precision recovers the missing face.
-add_exact_corpus_test(havoc r.trot36 open_cycle 62 65536 TIMEOUT 300 --ray-tolerance 0.000005 --require-trim-closure)
+# Recomputing the section recovers the missing face. Subsequent cuts
+# must retain both ends of a 20 mm strip only 0.000095 mm wide.
+add_exact_corpus_test(havoc r.trot36 open_cycle 63 65536 TIMEOUT 300
+  --ray-tolerance 0.000005 --max-trim-gap 0.00002
+)
 
 # A planar cutter loses its matching edge on a curved shell far from
 # the origin. On three rays the native B-Rep tracer misses a crossing

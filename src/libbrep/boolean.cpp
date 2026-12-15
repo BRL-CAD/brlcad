@@ -20238,11 +20238,33 @@ boolean_opposite_cap(const ON_BrepVertex &vertex, const ON_BrepFace &cap)
 }
 
 
+// Two straight segments cannot enclose a face. Count the sides that
+// would survive collapse on the original polygon. This distinguishes
+// a thin strip or triangle from a redundant connector on a larger loop.
+static bool
+boolean_needs_short_sides(const ON_BrepLoop &loop, double edge_tolerance)
+{
+    if (loop.m_type != ON_BrepLoop::outer)
+	return false;
+    int remaining = 0;
+    for (int i = 0; i < loop.TrimCount(); ++i) {
+	const ON_BrepEdge *edge = loop.Trim(i)->Edge();
+	if (!edge || edge->Degree() != 1 || edge->SpanCount() != 1)
+	    return false;
+	if (edge->PointAtStart().DistanceTo(edge->PointAtEnd()) < edge_tolerance)
+	    continue;
+	if (++remaining >= 3)
+	    return false;
+    }
+    return true;
+}
+
+
 // A later cut can reparameterize an uncut side of an earlier split.
 // Its two original endpoints still identify the straight trim even
 // when the curve domain and section metadata have changed.
 static bool
-boolean_preserved_source_side(const ON_BrepFace &face, const ON_Curve &curve)
+boolean_preserved_source_side(const ON_BrepFace &face, const ON_Curve &curve, double edge_tolerance)
 {
     if (curve.Degree() != 1 || curve.SpanCount() != 1)
 	return false;
@@ -20256,12 +20278,11 @@ boolean_preserved_source_side(const ON_BrepFace &face, const ON_Curve &curve)
 	if (!edge || edge->TrimCount() != 2 || edge->m_vi[0] == edge->m_vi[1] ||
 	    edge->PointAtStart().DistanceTo(edge->PointAtEnd()) <= BOOLEAN_REFINED_TRIM_TOL)
 	    return false;
-	// A complete straight side between two planes is already part
-	// of the input solid. Collapsing it can reduce an uncut triangle
-	// to two coincident edges far from the new section.
-	if (edge->Degree() == 1 && edge->SpanCount() == 1 &&
-	    edge->Trim(0)->Face()->SurfaceOf()->IsPlanar() &&
-	    edge->Trim(1)->Face()->SurfaceOf()->IsPlanar())
+	// Apply the same decision to both incident faces.
+	if (edge->Trim(0)->Face()->SurfaceOf()->IsPlanar() &&
+	    edge->Trim(1)->Face()->SurfaceOf()->IsPlanar() &&
+	    (boolean_needs_short_sides(*edge->Trim(0)->Loop(), edge_tolerance) ||
+	     boolean_needs_short_sides(*edge->Trim(1)->Loop(), edge_tolerance)))
 	    return true;
 
 	// Protect the wall trim as well as the cap trim. Losing either
@@ -20342,7 +20363,7 @@ collapse_boolean_output_tolerance_edges(
 		    edge_tolerance;
 	    }
 	    if (!within_tolerance || boolean_is_paired_seam(*surface, loop, curve_index) ||
-		boolean_preserved_source_side(source, *curve)) {
+		boolean_preserved_source_side(source, *curve, edge_tolerance)) {
 		continue;
 	    }
 
