@@ -59,6 +59,7 @@
 #include "bn/tol.h"
 #include "raytrace.h"
 #include "rt/geom.h"
+#include "rt/tol.h"
 
 
 #define MAXN 256
@@ -263,6 +264,43 @@ check_tgc_hits(struct rt_i *rtip, struct resource *resp)
 	stp->st_meth->ft_free(stp);
 	bu_free(stp, "vshot soltab");
 	return 1;
+    }
+
+    const double shallow_slope = 0.5 * RT_DOT_TOL;
+    const double cap_offset = regular.a[X];
+    struct xray bottom = {}, top = {};
+    bottom.magic = top.magic = RT_RAY_MAGIC;
+    VSET(bottom.r_pt, -cap_offset, 0.0, -cap_offset * shallow_slope);
+    VSET(top.r_pt, -cap_offset, 0.0,
+	regular.h[Z] + cap_offset * shallow_slope);
+    VSET(bottom.r_dir, 1.0, 0.0, shallow_slope);
+    VSET(top.r_dir, 1.0, 0.0, -shallow_slope);
+    VUNITIZE(bottom.r_dir);
+    VUNITIZE(top.r_dir);
+    for (struct xray *cap_ray : {&bottom, &top}) {
+	double cap_in, cap_out;
+	const bool cap_hit = scalar_outer_span(regular_stp->st_meth,
+	    regular_stp, cap_ray, &ap, resp, cap_in, cap_out);
+	struct seg cap_segment = {};
+	regular_stp->st_meth->ft_vshot(&regular_stp, &cap_ray,
+	    &cap_segment, 1, &ap);
+	const double expected_in = cap_offset / cap_ray->r_dir[X];
+	if (!cap_hit || !cap_segment.seg_stp ||
+	    !NEAR_EQUAL(cap_in, expected_in, rtip->rti_tol.dist) ||
+	    !NEAR_EQUAL(cap_segment.seg_in.hit_dist,
+		expected_in, rtip->rti_tol.dist) ||
+	    !(cap_out > cap_in) ||
+	    !(cap_segment.seg_out.hit_dist > cap_segment.seg_in.hit_dist))
+	{
+	    bu_log("TGC shallow-cap scalar span [%g, %g], batch span [%g, %g]\n",
+		cap_in, cap_out, cap_segment.seg_in.hit_dist,
+		cap_segment.seg_out.hit_dist);
+	    regular_stp->st_meth->ft_free(regular_stp);
+	    bu_free(regular_stp, "vshot soltab");
+	    stp->st_meth->ft_free(stp);
+	    bu_free(stp, "vshot soltab");
+	    return 1;
+	}
     }
     regular_stp->st_meth->ft_free(regular_stp);
     bu_free(regular_stp, "vshot soltab");

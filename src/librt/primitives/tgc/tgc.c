@@ -821,8 +821,10 @@ rt_tgc_shot(struct soltab *stp, register struct xray *rp, struct application *ap
     /*
      * Consider intersections with the end ellipses
      */
-    dir = VDOT(tgc->tgc_N, rp->r_dir);
-    if (!ZERO(dprime[Z]) && !NEAR_ZERO(dir, RT_DOT_TOL)) {
+    /* Use the same height change as body clipping.  A model-space angular
+     * cutoff can discard a shallow cap after accepting the adjacent body. */
+    dir = dprime[Z];
+    if (!ZERO(dir)) {
 	fastf_t alf1, alf2, b;
 	b = (-pprime[Z])/dprime[Z];
 	/* Height vector is unitized (tgc->tgc_sH == 1.0) */
@@ -1425,8 +1427,9 @@ rt_tgc_vshot(struct soltab **stp, register struct xray **rp, struct seg *segp, i
 		continue;
 	    }
 
-	    dir = VDOT(tgc->tgc_N, rp[ix]->r_dir);	/* direc */
-	    if (NEAR_ZERO(dir, RT_DOT_TOL)) {
+	    /* Use the same height change as body clipping. */
+	    dir = dprime[Z];
+	    if (ZERO(dir)) {
 		RT_TGC_SEG_MISS(segp[ix]);
 		continue;
 	    }
