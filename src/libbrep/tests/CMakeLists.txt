@@ -673,6 +673,13 @@ add_brep_boolean_success_case(
   --require-faces 21 --require-trim-closure --require-material-match
   --ray-tolerance 0.000005 TIMEOUT_SECONDS 180
 )
+# Cutting the inner wall last forces the section through a face
+# less than 0.0004 mm wide. Keep the input order in this test.
+add_brep_boolean_success_case(
+  brep_boolean_tapered_shell brep_boolean_trim_ends hollow.r
+  --require-faces 38 --require-trim-closure --require-material-match
+  --ray-tolerance 0.000005 TIMEOUT_SECONDS 300
+)
 
 # On the rational section in r.tail40, snapping the last 6e-12 of
 # the parameter interval moves the endpoint almost 0.0005 mm.

@@ -3019,13 +3019,40 @@ join_before_boring(const union tree *shells, const union tree *link,
 }
 
 
-enum class CutOrder { GroupPlanes, LargestOverlap };
+enum class CutOrder { GroupPlanes, ShellFirst, LargestOverlap };
 
 
 struct SubtractionCut {
     const union tree *operand;
     double overlap;
 };
+
+
+// Form a hollow TGC while both rims are still complete. Matching end
+// centers and smaller radii only suggest an order. Retain every cutter
+// and preserve the relative order of the other cuts.
+static bool
+shell_cut_first(std::vector<SubtractionCut> &cuts, const union tree *base,
+    const struct db_i *dbip, const struct bn_tol *tol)
+{
+    rt_tgc_internal body;
+    if (cuts.size() < 2 || !read_tgc(body, base, dbip, tol))
+	return false;
+
+    for (auto it = cuts.rbegin(); it != cuts.rend(); ++it) {
+	rt_tgc_internal tool;
+	if (!read_tgc(tool, it->operand, dbip, tol) ||
+	    !VEQUAL(body.v, tool.v) || !VEQUAL(body.h, tool.h) ||
+	    MAGSQ(tool.a) >= MAGSQ(body.a) || MAGSQ(tool.b) >= MAGSQ(body.b) ||
+	    MAGSQ(tool.c) >= MAGSQ(body.c) || MAGSQ(tool.d) >= MAGSQ(body.d))
+	    continue;
+	if (it == cuts.rbegin())
+	    return false;
+	std::rotate(cuts.rbegin(), it, it + 1);
+	return true;
+    }
+    return false;
+}
 
 
 // A shallow cut followed by a deeper one can force the same side
@@ -3066,7 +3093,7 @@ deeper_cuts_first(std::vector<SubtractionCut> &planar, const struct db_i *dbip,
 
 
 // In a chain of differences the union of the cutters determines
-// the removed volume. Finish planar cuts before crossing curved trims.
+// the removed volume. A shell cut must be free to precede planar cuts.
 // Only flatten the left spine so every cutter keeps its complete
 // expression and leaf transforms.
 static const union tree *
@@ -3080,7 +3107,7 @@ ordered_subtractions(const union tree *node, const struct db_i *dbip,
 	const union tree *cut = node->tr_b.tb_right;
 	if (!cut || (order == CutOrder::LargestOverlap && cut->tr_op != OP_DB_LEAF))
 	    return nullptr;
-	const bool is_planar = polyhedral_expression(cut, dbip);
+	const bool is_planar = order != CutOrder::ShellFirst && polyhedral_expression(cut, dbip);
 	if (is_planar) {
 	    if (!last_planar && !planar.empty())
 		split_planar = true;
@@ -3094,7 +3121,10 @@ ordered_subtractions(const union tree *node, const struct db_i *dbip,
     if (!node || node->tr_op != OP_DB_LEAF)
 	return nullptr;
 
-    if (order == CutOrder::GroupPlanes) {
+    if (order == CutOrder::ShellFirst) {
+	if (!shell_cut_first(other, node, dbip, tol))
+	    return nullptr;
+    } else if (order == CutOrder::GroupPlanes) {
 	// Preserve the planes of the original polyhedron when a curved
 	// cut interrupts them. Leave intact groups in place unless a
 	// later cut extends an earlier one.
@@ -3536,9 +3566,12 @@ conv_tree(
 		const union tree *planar = t->tr_op == OP_SUBTRACT && chain_op != OP_SUBTRACT &&
 		    !state.prefer_planar && first->tr_op == OP_SUBTRACT ?
 		    ordered_subtractions(t, dbip, tol, CutOrder::GroupPlanes, path) : nullptr;
-		if (planar)
-		    difference = *planar;
-		const bool grouped = t->tr_op == OP_SUBTRACT && !planar &&
+		const union tree *ordered = planar;
+		if (!ordered && t->tr_op == OP_SUBTRACT && chain_trial)
+		    ordered = ordered_subtractions(t, dbip, tol, CutOrder::ShellFirst, path);
+		if (ordered)
+		    difference = *ordered;
+		const bool grouped = t->tr_op == OP_SUBTRACT && !ordered &&
 		    !state.grouping_cuts &&
 		    group_overlapping_cuts(first, second, dbip, tol, inner, difference);
 		const bool clipped = t->tr_op == OP_UNION &&
@@ -3547,7 +3580,7 @@ conv_tree(
 		const bool reordered = t->tr_op == OP_UNION ?
 		    clipped || factor_common_cut(first, second, inner, difference, path) ||
 		    join_before_boring(first, second, dbip, tol, difference, path) :
-		    planar || grouped || paired_tgc_cuts(first, second, dbip, tol, inner, difference);
+		    ordered || grouped || paired_tgc_cuts(first, second, dbip, tol, inner, difference);
 		if (reordered) {
 		    // A reordered operation can be harder than the original.
 		    // Keep the original tree as a fallback, within the
@@ -3559,7 +3592,7 @@ conv_tree(
 		    // A failed reordered cut must fall back to the source
 		    // tree before a local retry can perturb any operand.
 		    trial.prefer_planar = state.prefer_planar || planar;
-		    if (planar || clipped)
+		    if (ordered || clipped)
 			trial.retrying_exact = true;
 		    trial.capture_failure_snapshot = false;
 		    if (t == state.root_tree)
