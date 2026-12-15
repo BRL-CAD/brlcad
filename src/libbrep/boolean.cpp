@@ -2533,25 +2533,66 @@ matching_rim_span(const ON_Curve &section, const ON_Curve &rim,
 // cannot be distinguished from the rim.  Require the actual clipped
 // curves to coincide.  Comparing their endpoints alone would also
 // discard resolvable crescents.
-static bool
-unresolved_rim_interval(const ON_Curve &curve, const ON_Interval &span,
-    const ON_ClassArray<ON_SimpleArray<ON_Curve *> > &loops, double tolerance)
+static const ON_BrepTrim *
+matching_rim_trim(const ON_Curve &curve, const ON_Interval &span,
+    const ON_BrepFace &face, double tolerance)
 {
     std::unique_ptr<ON_Curve> section;
     try {
 	section.reset(sub_curve(&curve, span.Min(), span.Max()));
     } catch (InvalidInterval &) {
-	return false;
+	return nullptr;
     }
     if (!section || section->Domain() != span || !section->IsLinear(tolerance))
-	return false;
+	return nullptr;
 
-    ON_Interval match;
-    for (const ON_Curve *rim : loop_boundary_curves(loops)) {
-	if (matching_rim_span(*section, *rim, tolerance, match))
-	    return true;
+    for (int i = 0; i < face.LoopCount(); ++i) {
+	const ON_BrepLoop &loop = *face.Loop(i);
+	for (int j = 0; j < loop.TrimCount(); ++j) {
+	    const ON_BrepTrim *trim = loop.Trim(j);
+	    ON_Interval match;
+	    if (matching_rim_span(*section, *trim->TrimCurveOf(), tolerance, match))
+		return trim;
+	}
     }
-    return false;
+    return nullptr;
+}
+
+
+static bool
+is_same_surface(const ON_Surface *surf1, const ON_Surface *surf2);
+
+
+static void
+filter_rim_contact(ON_SimpleArray<ON_Interval> &intervals, const ON_Curve &curve,
+    const ON_BrepFace &face, const ON_BrepFace &peer, double tolerance)
+{
+    // A generator of a ruled surface can be represented by a
+    // higher-degree spline. A straight secant can bound a very
+    // short but essential cut between the two curved branches.
+    if (intervals.Count() != 1 || curve.IsClosed() || curve.Degree() <= 1 ||
+	intervals[0] == curve.Domain() || !face.IsPlanar())
+	return;
+    const ON_BrepTrim *trim = matching_rim_trim(curve, intervals[0], face, tolerance);
+    if (!trim || curve.IsLinear(boolean_coordinate_roundoff_tolerance(curve.BoundingBox())))
+	return;
+
+    // On a refined evaluation keep the section until both faces
+    // have been classified. An intact rim can supply a missing mate.
+    boolean_rim_contact = true;
+    if (boolean_ssi_tolerance < INTERSECTION_TOL)
+	return;
+
+    // When the neighboring face lies on the peer surface the rim
+    // bounds their contact patch. Even a short part can divide the
+    // peer. Let both faces clip it before filtering shared boundaries.
+    const ON_BrepEdge *edge = trim->Edge();
+    if (edge && edge->TrimCount() == 2) {
+	const ON_BrepTrim *other = edge->Trim(edge->Trim(0) == trim ? 1 : 0);
+	if (other && is_same_surface(other->SurfaceOf(), peer.SurfaceOf()))
+	    return;
+    }
+    intervals.Empty();
 }
 
 
@@ -2818,22 +2859,6 @@ get_curve_intervals_inside_or_on_face(
 	    }
 	}
 	if (!resolved)
-	    final_intervals.Empty();
-    }
-    // A generator of a ruled surface can be represented by a
-    // higher-degree spline. A straight secant can bound a very
-    // short but essential cut between the two curved branches.
-    if (clip_partial_edges && !closed_ssi && surface && surface->IsPlanar() &&
-	curve2D->Degree() > 1 && final_intervals.Count() == 1 &&
-	final_intervals[0] != curve2D->Domain() &&
-	unresolved_rim_interval(*curve2D, final_intervals[0], face_loops, isect_tol) &&
-	!curve2D->IsLinear(boolean_coordinate_roundoff_tolerance(curve2D->BoundingBox())))
-    {
-	boolean_rim_contact = true;
-	// On a refined evaluation keep the section available until
-	// both faces have been classified. An intact rim can supply
-	// a missing mate without creating a narrow sliver face.
-	if (boolean_ssi_tolerance >= INTERSECTION_TOL)
 	    final_intervals.Empty();
     }
     return final_intervals;
@@ -6172,6 +6197,11 @@ get_subcurves_inside_faces(
     intervals2 = get_curve_intervals_inside_or_on_face(event->m_curveB,
 	face2_loops, brep2->m_F[face_i2].SurfaceOf(),
 	second_point_tolerance, second_curve_parameter_tolerance, true);
+
+    filter_rim_contact(intervals1, *event->m_curveA, brep1->m_F[face_i1],
+	brep2->m_F[face_i2], first_point_tolerance);
+    filter_rim_contact(intervals2, *event->m_curveB, brep2->m_F[face_i2],
+	brep1->m_F[face_i1], second_point_tolerance);
 
     if (DEBUG_BREP_BOOLEAN) {
 	bu_log("Boolean SSI clipping faces %d/%d.\n", face_i1, face_i2);
