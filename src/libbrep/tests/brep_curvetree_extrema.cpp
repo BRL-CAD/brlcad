@@ -17,6 +17,33 @@
 #include "brep/curvetree.h"
 
 
+// Two oppositely oriented lines enclose a narrow strip. A change of
+// parameter domain on one line must not reverse the order of the hits.
+static bool
+check_nearby_trims()
+{
+    const double gap = 1.0e-8;
+    const double u = 0.3;
+    const ON_2dPoint sample(u, u + 0.5 * gap);
+    ON_LineCurve lower(ON_2dPoint(0, 0), ON_2dPoint(1, 1));
+    ON_LineCurve upper(ON_2dPoint(1, 1 + gap), ON_2dPoint(0, gap));
+    if (!lower.SetDomain(0.0, gap))
+	return false;
+    const brlcad::BRNode a(&lower, 0, -1, lower.BoundingBox(), nullptr,
+	lower.Domain(), false, true, false);
+    const brlcad::BRNode b(&upper, 1, -1, upper.BoundingBox(), nullptr,
+	upper.Domain(), false, true, false);
+    double below, above;
+    if (a.isTrimmed(sample, below) || b.isTrimmed(sample, above) ||
+	!(below < 0.0 && above > 0.0) ||
+	!NEAR_EQUAL(above - below, gap, ON_ZERO_TOLERANCE)) {
+	bu_log("Trim estimates did not bracket the interior of a narrow strip\n");
+	return false;
+    }
+    return true;
+}
+
+
 static bool
 check_extrema(bool rotate)
 {
@@ -65,7 +92,7 @@ int
 main(int, const char **argv)
 {
     bu_setprogname(argv[0]);
-    return check_extrema(false) && check_extrema(true) ? 0 : 1;
+    return check_extrema(false) && check_extrema(true) && check_nearby_trims() ? 0 : 1;
 }
 
 /*
