@@ -7402,8 +7402,10 @@ supporting_plane_sections(const ON_Surface *first,
 
     ON_Plane plane;
     AffinePlanarSurface mapping;
-    if (!affine_planar_surface_mapping(flat, mapping) || !flat->IsPlanar(&plane) ||
-	strip->IsPlanar())
+    // A narrow strip may be flat to working precision while its UV
+    // mapping is still rational. The rail construction handles that
+    // case too. A coincident strip cannot certify a crossing.
+    if (!affine_planar_surface_mapping(flat, mapping) || !flat->IsPlanar(&plane))
 	return false;
 
     const double tolerance = ruled_identity_tolerance(
@@ -11943,6 +11945,62 @@ ruled_face_range(const ON_BrepFace &face, const ON_NurbsSurface &surface,
 }
 
 
+// A long, thin strip can lie inside the other wall's bounding box
+// and still miss the entire profile. Bound both patches normal to
+// the strip and across its rulings. Split only the curved profile
+// until every positive-weight hull misses on at least one axis.
+static bool
+ruled_profile_separated(const ON_NurbsSurface &strip, int along,
+    const ON_NurbsSurface &wall, int profile, double roundoff)
+{
+    ON_Plane plane;
+    if (!strip.IsPlanar(&plane, roundoff))
+	return false;
+    ON_3dPoint p, q;
+    if (!strip.GetCV(0, 0, p) || !strip.GetCV(1 - along, along, q))
+	return false;
+    ON_3dVector across = ON_CrossProduct(plane.zaxis, q - p);
+    if (!across.Unitize())
+	return false;
+    const ON_3dVector axes[] = {plane.zaxis, across};
+    double low[2], high[2];
+    for (int i = 0; i < 2; ++i) {
+	if (!surface_control_hull_projection(&strip, axes[i], low[i], high[i]))
+	    return false;
+    }
+    std::vector<ON_Interval> pending{wall.Domain(profile)};
+    // Spend at most the split count along one ordinary two-surface
+    // refinement path. A single unresolved piece requires full SSI.
+    int splits_left = 2 * (MAX_SSI_DEPTH + 1);
+    while (!pending.empty()) {
+	const ON_Interval interval = pending.back();
+	pending.pop_back();
+	ON_NurbsSurface piece(wall);
+	if (!piece.Trim(profile, interval))
+	    return false;
+	bool disjoint = false;
+	for (int i = 0; i < 2; ++i) {
+	    double a, b;
+	    if (!surface_control_hull_projection(&piece, axes[i], a, b))
+		return false;
+	    if (a > high[i] + roundoff || b < low[i] - roundoff) {
+		disjoint = true;
+		break;
+	    }
+	}
+	if (disjoint)
+	    continue;
+	const double mid = interval.Mid();
+	if (!splits_left || !interval.Includes(mid, true))
+	    return false;
+	--splits_left;
+	pending.emplace_back(interval.Min(), mid);
+	pending.emplace_back(mid, interval.Max());
+    }
+    return true;
+}
+
+
 static bool
 separated_ruled_faces(const ON_BrepFace &a, const ON_BrepFace &b, double tolerance)
 {
@@ -11960,10 +12018,13 @@ separated_ruled_faces(const ON_BrepFace &a, const ON_BrepFace &b, double toleran
     const std::unique_ptr<ON_Curve> rail(first->IsoCurve(1 - ra, first->Domain(ra).Min()));
     ON_Plane plane;
     ON_Interval x, y;
-    return rail && rail->IsPlanar(&plane, roundoff) &&
+    if (rail && rail->IsPlanar(&plane, roundoff) &&
 	ruled_face_range(a, *first, ra, plane, roundoff, x) &&
 	ruled_face_range(b, *second, rb, plane, roundoff, y) &&
-	(x.Max() <= y.Min() + roundoff || y.Max() <= x.Min() + roundoff);
+	(x.Max() <= y.Min() + roundoff || y.Max() <= x.Min() + roundoff))
+	return true;
+    return ruled_profile_separated(*first, ra, *second, 1 - rb, roundoff) ||
+	ruled_profile_separated(*second, rb, *first, 1 - ra, roundoff);
 }
 
 

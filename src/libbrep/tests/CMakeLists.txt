@@ -1558,6 +1558,10 @@ add_exact_corpus_test(havoc r.wipe17 adjacent_clip 12 65536 --ray-tolerance 0.00
 # must still run, since the major axes are not precisely parallel.
 add_exact_corpus_test(havoc r.tail38 tangent_cutters 7 65536 TIMEOUT 90 --ray-tolerance 0.000005 --require-trim-closure)
 
+# A thin rational remnant misses a curved wall and crosses the next
+# plane. Verify the full union including the closely spaced cap trims.
+add_exact_corpus_test(havoc r.tail40 narrow_ruling 28 262144 TIMEOUT 180 --ray-tolerance 0.000005 --require-trim-closure)
+
 # Parallel oblique caps are separated by 0.0000758 mm.  At the default
 # ray tolerance the lost gap can pass aggregate semantic validation.
 add_exact_corpus_test(havoc r.rot453 oblique_gap 7 65536 --ray-tolerance 0.000005)
