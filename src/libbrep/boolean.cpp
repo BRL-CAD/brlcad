@@ -39399,21 +39399,35 @@ ON_Boolean(ON_Brep *evaluated_brep, const ON_Brep *brep1,
 	    const double error = boolean_maximum_trim_gap(*evaluated_brep);
 	    const double limit = boolean_rim_contact ? INTERSECTION_TOL : BN_TOL_DIST;
 	    if (error > limit) {
-		ON_Brep candidate;
-		brep_boolean_failure_info diagnostic;
 		// Beyond the edge miss allowance, the clipped endpoints
 		// themselves need the tighter trim precision.
-		const double tolerance = error > BREP_EDGE_MISS_TOLERANCE ?
+		const bool displaced = error > BREP_EDGE_MISS_TOLERANCE;
+		const double tolerance = displaced ?
 		    BOOLEAN_REFINED_TRIM_TOL : BOOLEAN_REFINED_SSI_TOL;
-		BooleanEvaluationScope refinement(&diagnostic, tolerance, tolerance);
-		try {
-		    const int refined = evaluate_boolean(&candidate, brep1, brep2, operation);
-		    if (refined == BREP_BOOLEAN_SUCCESS && boolean_maximum_trim_gap(candidate) < error)
-			*evaluated_brep = candidate;
-		    else if (refined == BREP_BOOLEAN_INTERNAL_ERROR || refined == BREP_BOOLEAN_BUDGET_EXCEEDED)
-			status = refined;
-		} catch (const GeometryGenerationError &) {
-		    // The coarser result is still valid.
+		for (bool refine_arcs : {false, true}) {
+		    ON_Brep candidate;
+		    brep_boolean_failure_info diagnostic;
+		    BooleanEvaluationScope refinement(&diagnostic, tolerance, tolerance);
+		    if (refine_arcs)
+			boolean_arc_tolerance = tolerance;
+		    try {
+			const int refined = evaluate_boolean(&candidate, brep1, brep2, operation);
+			// A short arc on one side of a refined cut may
+			// still be classified as a point on the other.
+			// Only revisit arc matching if the cut is open.
+			if (refined == BREP_BOOLEAN_INDETERMINATE && displaced &&
+			    operation == BOOLEAN_UNION &&
+			    (diagnostic.reason == BREP_BOOLEAN_FAILURE_REASON_OPEN_SSI_MISSING_MATE ||
+			     diagnostic.reason == BREP_BOOLEAN_FAILURE_REASON_UNMATCHED_EDGE))
+			    continue;
+			if (refined == BREP_BOOLEAN_SUCCESS && boolean_maximum_trim_gap(candidate) < error)
+			    *evaluated_brep = candidate;
+			else if (refined == BREP_BOOLEAN_INTERNAL_ERROR || refined == BREP_BOOLEAN_BUDGET_EXCEEDED)
+			    status = refined;
+		    } catch (const GeometryGenerationError &) {
+			// Keep the original solid if refinement fails.
+		    }
+		    break;
 		}
 	    }
 	}
