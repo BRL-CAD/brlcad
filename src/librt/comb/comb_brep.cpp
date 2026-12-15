@@ -4128,6 +4128,96 @@ collect_conversion_info(const union tree *subtree, const struct db_i *dbip,
 }
 
 
+// A split can leave two copies of the same support, one shrunk to the
+// surviving patch. Only identify them when the actual NURBS data agree
+// in the original parameterization, including the restricted domain.
+static bool
+restricted_support(const ON_BrepFace &whole, const ON_BrepFace &part)
+{
+    const ON_NurbsSurface *base = ON_NurbsSurface::Cast(whole.SurfaceOf());
+    const ON_NurbsSurface *patch = ON_NurbsSurface::Cast(part.SurfaceOf());
+    if (!base || !patch || !base->Domain(0).Includes(patch->Domain(0)) ||
+	!base->Domain(1).Includes(patch->Domain(1)) ||
+	(base->Domain(0) == patch->Domain(0) && base->Domain(1) == patch->Domain(1)))
+	return false;
+
+    ON_NurbsSurface restricted(*base);
+    for (int axis = 0; axis < 2; ++axis) {
+	if (restricted.Domain(axis) != patch->Domain(axis) &&
+	    !restricted.Trim(axis, patch->Domain(axis)))
+	    return false;
+    }
+    return restricted.IsDuplicate(*patch, false, 0.0);
+}
+
+
+// A periodic seam can share a spatial edge without sharing a UV curve.
+static bool
+opposite_trims(const ON_BrepEdge &edge)
+{
+    if (edge.TrimCount() != 2)
+	return false;
+    const ON_BrepTrim &a = *edge.Trim(0);
+    const ON_BrepTrim &b = *edge.Trim(1);
+    ON_NurbsCurve left, right;
+    return a.m_bRev3d != b.m_bRev3d && a.FaceIndexOf() != b.FaceIndexOf() &&
+	a.GetNurbForm(left) == 1 && b.GetNurbForm(right) == 1 &&
+	right.Reverse() && right.SetDomain(left.Domain().Min(), left.Domain().Max()) &&
+	left.IsDuplicate(right, false, ON_ZERO_TOLERANCE);
+}
+
+
+// A loose 3D intersection edge may cross a nearby boundary even when
+// the two UV trims partition a surface exactly. Remove only redundant
+// internal cuts after the entire tree has been evaluated. Distance
+// selects edges for inspection, never the equivalence of the surfaces.
+static void
+remove_redundant_cuts(ON_Brep &solid, double distance)
+{
+    std::unique_ptr<ON_Brep> trial;
+    for (int i = 0; i < solid.m_E.Count(); ++i) {
+	const ON_BrepEdge &edge = solid.m_E[i];
+	if (!(edge.m_tolerance > distance) || !opposite_trims(edge))
+	    continue;
+	int a = edge.Trim(0)->FaceIndexOf();
+	int b = edge.Trim(1)->FaceIndexOf();
+	const ON_BrepFace &first = solid.m_F[a], &second = solid.m_F[b];
+	if (first.m_si == second.m_si || first.m_bRev != second.m_bRev ||
+	    first.LoopCount() != 1 || second.LoopCount() != 1)
+	    continue;
+	if (!restricted_support(first, second)) {
+	    if (!restricted_support(second, first))
+		continue;
+	    std::swap(a, b);
+	}
+
+	if (!trial)
+	    trial.reset(new ON_Brep(solid));
+	ON_BrepFace &whole = trial->m_F[a], &part = trial->m_F[b];
+	if (whole.m_face_index < 0 || part.m_face_index < 0)
+	    continue;
+	part.m_si = whole.m_si;
+	part.SetProxySurface(whole.SurfaceOf());
+	if (ON_BrepMergeFaces(*trial, a, b) < 0)
+	    return;
+    }
+    if (!trial)
+	return;
+
+    // MergeFaces may remove more than one edge along a common border.
+    // Check every removed pair before compacting away the source indices.
+    for (int i = 0; i < solid.m_E.Count(); ++i) {
+	if (trial->m_E[i].m_edge_index < 0 && !opposite_trims(solid.m_E[i]))
+	    return;
+    }
+    if (!trial->Compact())
+	return;
+    trial->SetTrimIsoFlags();
+    if (trial->IsValid() && trial->IsSolid())
+	solid = *trial;
+}
+
+
 int
 rt_comb_brep_status_info(ON_Brep **b, const struct rt_db_internal *ip,
     const struct bn_tol *tol, const struct db_i *dbip,
@@ -4306,6 +4396,8 @@ rt_comb_brep_status_info(ON_Brep **b, const struct rt_db_internal *ip,
 	}
 	if (status == BREP_BOOLEAN_SUCCESS)
 	    status = converted_brep_status(*b, "Combination");
+	if (status == BREP_BOOLEAN_SUCCESS && state.evaluated_boolean)
+	    remove_redundant_cuts(**b, effective_tol->dist);
 	if (status < BREP_BOOLEAN_SUCCESS) {
 	    record_tree_failure(state, RT_BREP_FAILURE_STAGE_OUTPUT_VALIDATION,
 		brep_failure_reason(*b,
