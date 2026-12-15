@@ -356,7 +356,8 @@ nmg_to_obj(struct conversion_state *pstate, struct nmgregion *r, const struct db
     struct shell *s;
     struct vertex *v;
     struct bu_ptbl verts;
-    struct bu_ptbl norms;
+    struct bu_ptbl norms = BU_PTBL_INIT_ZERO;
+    const int do_normals = pstate->obj_write_options->do_normals;
     char *region_name;
     size_t numverts = 0;		/* Number of vertices to output */
     size_t i;
@@ -379,7 +380,7 @@ nmg_to_obj(struct conversion_state *pstate, struct nmgregion *r, const struct db
     numverts = BU_PTBL_LEN(&verts);
 
     /* get list of vertexuse normals */
-    if (pstate->obj_write_options->do_normals)
+    if (do_normals)
 	nmg_vertexuse_normal_tabulate(&norms, &r->l.magic, vlfree);
 
     /* BEGIN CHECK SECTION */
@@ -460,7 +461,7 @@ nmg_to_obj(struct conversion_state *pstate, struct nmgregion *r, const struct db
     }
 
     /* Write vertexuse normals */
-    if (pstate->obj_write_options->do_normals) {
+    if (do_normals) {
 	for (i=0; i<BU_PTBL_LEN(&norms); i++) {
 	    struct vertexuse_a_plane *va;
 
@@ -497,7 +498,7 @@ nmg_to_obj(struct conversion_state *pstate, struct nmgregion *r, const struct db
 		/* Each vertexuse of the face must have a normal in order
 		 * to use the normals in Wavefront
 		 */
-		if (pstate->obj_write_options->do_normals) {
+		if (do_normals) {
 		    for (BU_LIST_FOR(eu, edgeuse, &lu->down_hd)) {
 			NMG_CK_EDGEUSE(eu);
 
@@ -555,7 +556,7 @@ nmg_to_obj(struct conversion_state *pstate, struct nmgregion *r, const struct db
     }
     pstate->vert_offset += numverts;
     bu_ptbl_free(&verts);
-    if (pstate->obj_write_options->do_normals) {
+    if (do_normals) {
 	pstate->norm_offset += BU_PTBL_LEN(&norms);
 	bu_ptbl_free(&norms);
     }
