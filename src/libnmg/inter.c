@@ -5507,12 +5507,7 @@ nmg_cut_lu_into_coplanar_and_non(struct loopuse *lu, plane_t pl, struct nmg_inte
 			dist = dists[1]*len;
 			for (BU_LIST_FOR(vu, vertexuse, &eu1->eumate_p->vu_p->v_p->vu_hd)) {
 			    if (nmg_find_fu_of_vu(vu) == is->fu1)
-				// Note - this is using len rather than dist for the last
-				// parameter, and the dist calculation is unused??  Use of
-				// len dates back to SVN commit id 11890 by John Anderson
-				// in 1996, but the dist calculation was also added at
-				// that time.
-				nmg_enlist_one_vu(is, vu, len);
+				nmg_enlist_one_vu(is, vu, dist);
 			}
 		    }
 		    continue;
