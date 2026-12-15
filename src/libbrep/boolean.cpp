@@ -15342,6 +15342,12 @@ intersect_original_trims(const ON_Curve &a, const ON_Curve &b,
 
     const double roundoff = std::min(tol.point, ON_ZERO_TOLERANCE);
     if (first->source != second->source) {
+	// A straight side can support a spline at a knot or at a
+	// clipped endpoint. Keep that contact in the arrangement even
+	// when both trims still follow their original curves.
+	if ((a.Degree() == 1) != (b.Degree() == 1))
+	    return false;
+
 	// Distinct sides of a simple input loop can meet only at vertices
 	// already inserted by get_loop_points. A tolerance-based overlap
 	// between them can erase the return side of a narrow corner.
