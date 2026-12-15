@@ -701,6 +701,26 @@ add_brep_boolean_success_case(
   --require-faces 24 --require-trim-closure --require-material-match
   --ray-tolerance 0.000005 TIMEOUT_SECONDS 180
 )
+# The adjacent cylindrical faces share a support. Discarding the rim
+# cuts leaves 34 unmatched edges. Keep the short connecting edges in
+# the refined result to close the gap within 0.0002 mm.
+add_brep_boolean_success_case(
+  brep_boolean_clipped_corner brep_boolean_trim_ends corners.r
+  --require-faces 67 --require-trim-closure --require-material-match
+  --ray-tolerance 0.000005 --max-trim-gap 0.0002 TIMEOUT_SECONDS 240
+)
+# The same flange meets one wall along most of its width and the
+# neighboring wall over only a small part of its end.
+add_brep_boolean_success_case(
+  brep_boolean_rim_join brep_boolean_trim_ends rim_join.r
+  --require-faces 23 --require-trim-closure --require-material-match
+  --ray-tolerance 0.000005 TIMEOUT_SECONDS 120
+)
+add_brep_boolean_success_case(
+  brep_boolean_sliver_join brep_boolean_trim_ends sliver_join.r
+  --require-faces 24 --require-trim-closure --require-material-match
+  --ray-tolerance 0.000005 TIMEOUT_SECONDS 120
+)
 # Both ends of the clip touch the outer wall along a ruling. Either
 # operand order must preserve the thin shell without displacing it.
 foreach(order tangent tangent_flip)
@@ -792,15 +812,21 @@ add_brep_boolean_success_case(
   --require-faces 5 --require-trim-closure --require-material-match
   --ray-tolerance 0.000005 --require-interval 2,1.5,0,0,0,1,3,7
 )
-# Independently clipped tapers leave unmatched edges at the shared
-# rim. Intersecting the taper with the union of the boxes avoids it.
+# The direct union retains three patches of the taper, including the
+# common patch. It used to fail and retry with the boxes joined first.
 foreach(side join right)
   add_brep_boolean_success_case(
     brep_boolean_ruled_overlap_taper_${side} brep_boolean_ruled_overlap taper_${side}.r
-    --require-faces 9 --require-trim-closure --require-material-match
+    --require-faces 11 --require-trim-closure --require-material-match
     --ray-tolerance 0.000005 --require-interval 2,1.5,0,0,0,1,1,11
   )
 endforeach()
+# Joining the boxes first gives the same material with one tapered wall.
+add_brep_boolean_success_case(
+  brep_boolean_ruled_overlap_taper_factored brep_boolean_ruled_overlap taper_factored.r
+  --require-faces 9 --require-trim-closure --require-material-match
+  --ray-tolerance 0.000005 --require-interval 2,1.5,0,0,0,1,1,11
+)
 
 # The oval is lifted onto nonparallel caps. In the controls the
 # side of the clip cuts into the cylinder, or the clips differ.
