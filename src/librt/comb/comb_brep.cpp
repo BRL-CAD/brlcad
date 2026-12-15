@@ -621,6 +621,7 @@ struct BooleanConversionState {
     unsigned int whole_tree_regularization_attempts = 0;
     unsigned int repaired_arb_count = 0;
     const union tree *root_tree = NULL;
+    const union tree *shell_pair = nullptr;
     std::set<const struct directory *> active_combinations;
     struct rt_brep_failure_info failure = RT_BREP_FAILURE_INFO_INIT;
     bool capture_failure_snapshot = false;
@@ -3028,6 +3029,19 @@ struct SubtractionCut {
 };
 
 
+static bool
+reverse_tapered_profile(const rt_tgc_internal &shape)
+{
+    // A translated profile already has parallel rulings. Preserve its
+    // parameterization, particularly at grazing cuts through cylinders.
+    if (VEQUAL(shape.a, shape.c) && VEQUAL(shape.b, shape.d))
+	return false;
+    vect_t normal;
+    VCROSS(normal, shape.a, shape.b);
+    return VDOT(normal, shape.h) > 0.0;
+}
+
+
 // Form a hollow TGC while both rims are still complete. Matching end
 // centers and smaller radii only suggest an order. Retain every cutter
 // and preserve the relative order of the other cuts.
@@ -3047,7 +3061,7 @@ shell_cut_first(std::vector<SubtractionCut> &cuts, const union tree *base,
 	    MAGSQ(tool.c) >= MAGSQ(body.c) || MAGSQ(tool.d) >= MAGSQ(body.d))
 	    continue;
 	if (it == cuts.rbegin())
-	    return false;
+	    return reverse_tapered_profile(body) || reverse_tapered_profile(tool);
 	std::rotate(cuts.rbegin(), it, it + 1);
 	return true;
     }
@@ -3592,6 +3606,10 @@ conv_tree(
 		    // A failed reordered cut must fall back to the source
 		    // tree before a local retry can perturb any operand.
 		    trial.prefer_planar = state.prefer_planar || planar;
+		    // The first node built on the left spine is the shell.
+		    // Limit the profile convention to its two direct leaves.
+		    if (ordered && !planar)
+			trial.shell_pair = &path.front();
 		    if (ordered || clipped)
 			trial.retrying_exact = true;
 		    trial.capture_failure_snapshot = false;
@@ -3602,6 +3620,7 @@ conv_tree(
 			NULL, bound, finite_context, tree_path + ".S", model_expansion, trial);
 		    if (status >= BREP_BOOLEAN_SUCCESS || status == BREP_BOOLEAN_BUDGET_EXCEEDED) {
 			trial.root_tree = state.root_tree;
+			trial.shell_pair = state.shell_pair;
 			trial.grouping_cuts = state.grouping_cuts;
 			trial.prefer_planar = state.prefer_planar;
 			trial.retrying_exact = state.retrying_exact;
@@ -3893,6 +3912,22 @@ conv_tree(
 			    intern.idb_ptr) {
 			    const auto *comb = static_cast<const rt_comb_internal *>(intern.idb_ptr);
 			    state.prefer_planar = polyhedral_expression(comb->tree, dbip);
+			}
+			// Wind tapered profiles outward at the base. A reflected
+			// frame otherwise reverses parameter traversal through
+			// narrow cuts. Negating B and D together maps t to -t
+			// on every section and keeps the seam and rulings fixed.
+			if (state.shell_pair && intern.idb_type == ID_TGC &&
+			    (t == state.shell_pair->tr_b.tb_left ||
+			     t == state.shell_pair->tr_b.tb_right))
+			{
+			    auto *shape = static_cast<rt_tgc_internal *>(intern.idb_ptr);
+			    if (shape && shape->magic == RT_TGC_INTERNAL_MAGIC &&
+				reverse_tapered_profile(*shape))
+			    {
+				VREVERSE(shape->b, shape->b);
+				VREVERSE(shape->d, shape->d);
+			    }
 			}
 			ret = single_conversion(&intern, b, dbip, tol,
 			    regularization, bound, finite_context,

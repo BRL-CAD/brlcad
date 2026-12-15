@@ -687,6 +687,20 @@ add_brep_boolean_success_case(
   --require-faces 20 --require-trim-closure --require-material-match
   --ray-tolerance 0.000005 TIMEOUT_SECONDS 360
 )
+# Reflect the same shell through the XZ plane. Even with the bore
+# first, an inward base frame lost two strips on the last cutter.
+add_brep_boolean_success_case(
+  brep_boolean_reflected_shell brep_boolean_trim_ends reflected.r
+  --require-faces 38 --require-trim-closure --require-material-match
+  --ray-tolerance 0.000005 TIMEOUT_SECONDS 300
+)
+# Reversing a cylindrical shell as well lost the matching edge
+# where the last clipping plane cuts the outer wall.
+add_brep_boolean_success_case(
+  brep_boolean_cylindrical_shell brep_boolean_trim_ends cylinder.r
+  --require-faces 24 --require-trim-closure --require-material-match
+  --ray-tolerance 0.000005 TIMEOUT_SECONDS 180
+)
 
 # On the rational section in r.tail40, snapping the last 6e-12 of
 # the parameter interval moves the endpoint almost 0.0005 mm.
