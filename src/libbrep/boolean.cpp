@@ -25787,19 +25787,17 @@ coplanar_face_component(
 }
 
 
-// A planar union would erase the common edge when two caps touch
-// along a line. Keep the original face pairs if the adjacent walls
-// diverge into the solid side of the cap plane.
+// Combining outlines removes the joint and projects both faces
+// onto one support. Check the incident walls before doing either.
 static bool
-boolean_diverging_walls(const ON_BrepFace &a, const ON_BrepFace &b)
+boolean_union_erases_wall(const ON_BrepFace &a, const ON_BrepFace &b)
 {
     const ON_BrepLoop *first = a.OuterLoop(), *second = b.OuterLoop();
     ON_BoundingBox bounds = a.BoundingBox();
     bounds.Union(b.BoundingBox());
     const double tol = boolean_coordinate_roundoff_tolerance(bounds);
     ON_Plane plane;
-    if (!first || !second || !a.IsPlanar(&plane, tol) ||
-	!planar_surfaces_are_coplanar(a.SurfaceOf(), b.SurfaceOf(), tol))
+    if (!first || !second || !a.IsPlanar(&plane, tol))
 	return false;
     const ON_3dVector normal = a.m_bRev ? -plane.zaxis : plane.zaxis;
 
@@ -25816,6 +25814,23 @@ boolean_diverging_walls(const ON_BrepFace &a, const ON_BrepFace &b)
 	return true;
     };
 
+    if (!planar_surfaces_are_coplanar(a.SurfaceOf(), b.SurfaceOf(), tol)) {
+	// At the tip of a tapered wall the opposite side shares an
+	// edge. Even a sub-tolerance projection can move one side
+	// through the other. Preserve both original support planes.
+	for (const ON_BrepLoop *loop : {first, second}) {
+	    for (int i = 0; i < loop->TrimCount(); ++i) {
+		ON_3dVector wall;
+		if (wall_normal(*loop->Trim(i), wall) &&
+		    normal.IsParallelTo(wall, ANGLE_TOL) < 0)
+		    return true;
+	    }
+	}
+	return false;
+    }
+
+    // On a common plane keep the joint if the adjacent walls
+    // diverge into the solid side of two caps touching along a line.
     // A concave outline might overlap the other cap away from the
     // shared edge. Certify the entire polygon on its side of the line.
     const auto inside = [tol](const ON_BrepLoop &loop, const ON_3dPoint &p,
@@ -25894,7 +25909,7 @@ replace_partial_coplanar_union_component(
 
 	for (size_t i = 0; i < face_offset; ++i) {
 	    const ON_BrepFace *previous = original_faces[face_indices[i]]->m_face;
-	    if (boolean_diverging_walls(*previous, *face->m_face)) {
+	    if (boolean_union_erases_wall(*previous, *face->m_face)) {
 		free_boolean_loop(union_loop);
 		return false;
 	    }
