@@ -493,6 +493,48 @@ check_tgc_hits(struct rt_i *rtip, struct resource *resp)
     shallow_taper_stp->st_meth->ft_free(shallow_taper_stp);
     bu_free(shallow_taper_stp, "vshot soltab");
 
+    /* At z = 900 the radii are 550 and 180.1.  Aim at the (3/5, 4/5)
+     * point of that ellipse.  In units of the narrow base the closest
+     * point on this line lies far outside the finite cone. */
+    struct rt_tgc_internal flare = {};
+    flare.magic = RT_TGC_INTERNAL_MAGIC;
+    VSET(flare.h, 0.0, 0.0, 1000.0);
+    VSET(flare.a, 1000.0, 0.0, 0.0);
+    VSET(flare.b, 0.0, 0.1, 0.0);
+    VSET(flare.c, 500.0, 0.0, 0.0);
+    VSET(flare.d, 0.0, 200.1, 0.0);
+    struct directory flare_entry;
+    struct soltab *flared = prep_solid(rtip, ID_TGC, &flare, &flare_entry, "flare.s");
+    struct xray flare_ray = {};
+    flare_ray.magic = RT_RAY_MAGIC;
+    const point_t target = {330.0, 144.08, 900.0};
+    VSET(flare_ray.r_dir, 1.0, 0.0001, 0.5);
+    VJOIN1(flare_ray.r_pt, target, -flare.h[Z], flare_ray.r_dir);
+    VUNITIZE(flare_ray.r_dir);
+
+    bool flare_ok = false;
+    if (flared) {
+	struct soltab *flare_solids[] = {regular_stp, flared};
+	struct xray *flare_rays[] = {&generator, &flare_ray};
+	struct seg flare_segments[2] = {};
+	flared->st_meth->ft_vshot(flare_solids, flare_rays, flare_segments, 2, &ap);
+	const double expected_exit = DIST_PNT_PNT(flare_ray.r_pt, target);
+	flare_ok = check_batch_span(flared, &flare_ray, &ap, &flare_segments[1], 1) &&
+	    NEAR_EQUAL(flare_segments[1].seg_out.hit_dist, expected_exit, rtip->rti_tol.dist);
+	if (!flare_ok)
+	    bu_log("TGC exit at %.17g, expected %.17g\n",
+		flare_segments[1].seg_out.hit_dist, expected_exit);
+	flared->st_meth->ft_free(flared);
+	bu_free(flared, "vshot soltab");
+    }
+    if (!flare_ok) {
+	regular_stp->st_meth->ft_free(regular_stp);
+	bu_free(regular_stp, "vshot soltab");
+	stp->st_meth->ft_free(stp);
+	bu_free(stp, "vshot soltab");
+	return 1;
+    }
+
     struct xray missed = generator;
     missed.r_pt[Y] = 2.0 * regular.a[X];
     struct soltab *contract_solids[4] = {

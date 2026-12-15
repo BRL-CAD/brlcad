@@ -65,6 +65,7 @@ struct tgc_specific {
     vect_t tgc_N;		/* normal at 'top' of cone */
     mat_t tgc_ScShR;		/* Scale(Shear(Rot(vect))) */
     mat_t tgc_invRtShSc;	/* invRot(trnShear(Scale(vect))) */
+    fastf_t tgc_wx, tgc_wy;	/* squared weights for the ray projection */
     char tgc_AD_CB;		/* boolean:  A*D == C*B */
 };
 
@@ -450,6 +451,8 @@ rt_tgc_prep(struct soltab *stp, struct rt_db_internal *ip, struct rt_i *rtip)
 	tgc->tgc_CdAm1 = c_ratio - 1.0;
 	tgc->tgc_DdBm1 = d_ratio - 1.0;
     }
+    tgc->tgc_wx = FMIN(1.0, tgc->tgc_AAdCC);
+    tgc->tgc_wy = FMIN(1.0, tgc->tgc_BBdDD);
     rt_tgc_rotate(tip->a, tip->b, tip->h, Rot, iRot, tgc);
     MAT4X3VEC(nH, Rot, tip->h);
     tgc->tgc_sH = nH[Z];
@@ -635,6 +638,19 @@ rt_tgc_print(register const struct soltab *stp)
 }
 
 
+/* The base is a unit circle in cone space. If a radius grows, the
+ * closest point can be far beyond both caps. Scale the projection
+ * by the larger radius on each axis for quartics, leaving the body
+ * and cap equations in their original coordinates. */
+static inline fastf_t
+tgc_ray_dot(const struct tgc_specific *tgc, const vect_t a, const vect_t b)
+{
+    if (tgc->tgc_AD_CB)
+	return VDOT(a, b);
+    return a[X]*b[X]*tgc->tgc_wx + a[Y]*b[Y]*tgc->tgc_wy + a[Z]*b[Z];
+}
+
+
 /**
  * Intersect a ray with a truncated general cone, where all constant
  * terms have been computed by rt_tgc_prep().
@@ -688,7 +704,7 @@ rt_tgc_shot(struct soltab *stp, register struct xray *rp, struct application *ap
      * in the special unit-tgc space.  This scale factor will restore
      * proper length after hit points are found.
      */
-    t_scale = MAGNITUDE(dprime);
+    t_scale = sqrt(tgc_ray_dot(tgc, dprime, dprime));
     if (ZERO(t_scale)) {
 	bu_log("tgc(%s) dprime=(%g, %g, %g), t_scale=%e, miss.\n", stp->st_dp->d_namep,
 	       V3ARGS(dprime), t_scale);
@@ -708,7 +724,7 @@ rt_tgc_shot(struct soltab *stp, register struct xray *rp, struct application *ap
      * origin of solids coordinate system, new ray origin is
      * 'cor_pprime'.
      */
-    cor_proj = -VDOT(pprime, dprime);
+    cor_proj = -tgc_ray_dot(tgc, pprime, dprime);
     VJOIN1(cor_pprime, pprime, cor_proj, dprime);
 
     /* The TGC is defined in "unit" space, so the parametric distance
@@ -1183,7 +1199,7 @@ rt_tgc_vshot(struct soltab **stp, register struct xray **rp, struct seg *segp, i
 	 * the special unit-tgc space.  This scale factor will restore
 	 * proper length after hit points are found.
 	 */
-	t_scale = 1/MAGNITUDE(dprime);
+	t_scale = 1/sqrt(tgc_ray_dot(tgc, dprime, dprime));
 	t_scales[ix] = t_scale;
 	VSCALE(dprime, dprime, t_scale);	/* VUNITIZE(dprime); */
 
@@ -1203,7 +1219,7 @@ rt_tgc_vshot(struct soltab **stp, register struct xray **rp, struct seg *segp, i
 	 * pt. to origin of solids coordinate system, new ray origin
 	 * is 'cor_pprime'.
 	 */
-	cor_proj = VDOT(pprime, dprime);
+	cor_proj = tgc_ray_dot(tgc, pprime, dprime);
 	cor_projs[ix] = cor_proj;
 	VSCALE(cor_pprime, dprime, cor_proj);
 	VSUB2(cor_pprime, pprime, cor_pprime);
