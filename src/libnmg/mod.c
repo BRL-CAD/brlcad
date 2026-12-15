@@ -424,14 +424,6 @@ nmg_rm_redundancies(struct shell *s, struct bu_list *vlfree, const struct bn_tol
 		/* lu and lu1 are identical, but with opposite orientations
 		 * kill them both
 		 */
-
-		// TODO - next_lu1 is a dead assign according to clang - are we
-		// supposed to be checking it to break on the same way we're
-		// checking next_lu below, or is there some bug in the nmg_klu
-		// logic below?
-		if (next_lu1 == lu)
-		    next_lu1 = BU_LIST_NEXT(loopuse, &next_lu1->l);
-
 		if (next_lu == lu1)
 		    next_lu = BU_LIST_NEXT(loopuse, &next_lu->l);
 
@@ -2080,7 +2072,6 @@ nmg_join_2loops(struct vertexuse *vu1, struct vertexuse *vu2)
 	vu1 = second_new_eu->vu_p;
     } else {
 	second_new_eu = eu1;
-	first_new_eu = BU_LIST_PPREV_CIRC(edgeuse, second_new_eu);
 	NMG_CK_EDGEUSE(second_new_eu);
     }
     /* second_new_eu is eu that departs from shared vertex */
