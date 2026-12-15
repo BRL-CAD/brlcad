@@ -53,6 +53,11 @@ struct rt_wdb; /* forward declaration */
  * snapshot of the old entry and addition of the live entry, after the
  * new name is linked.  Removal entries expire when the callback returns.
  */
+#define DB_CB_MODIFIED   0	/* run callback when modified */
+#define DB_CB_ADDED      1	/* run callback when added */
+#define DB_CB_REMOVED    2	/* run callback when removed */
+#define DB_CB_PRE_WRITE  3	/* run callback BEFORE write */
+#define DB_CB_PRE_DELETE 4	/* run callback BEFORE delete */
 typedef void (*dbi_changed_t)(struct db_i *, struct directory *, int, void *);
 
 

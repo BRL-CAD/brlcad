@@ -793,7 +793,7 @@ db_put_external5(struct bu_external *ep, struct directory *dp, struct db_i *dbip
 	return -1;
     }
 
-    db_notify_changed(dbip, dp, 0);
+    db_notify_changed(dbip, dp, DB_CB_MODIFIED);
     return 0;
 }
 
@@ -839,7 +839,7 @@ rt_db_put_internal_v5(
 	goto fail;
     }
 
-    db_notify_changed(dbip, dp, 0);
+    db_notify_changed(dbip, dp, DB_CB_MODIFIED);
     bu_free_external(&ext);
     rt_db_free_internal(ip);
     return 0;			/* OK */

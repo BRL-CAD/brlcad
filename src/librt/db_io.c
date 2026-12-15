@@ -379,7 +379,7 @@ db_put_external(struct bu_external *ep, struct directory *dp, struct db_i *dbip)
 	return -1;
     }
 
-    db_notify_changed(dbip, dp, 0);
+    db_notify_changed(dbip, dp, DB_CB_MODIFIED);
     return 0;
 }
 

@@ -318,7 +318,7 @@ db_diradd(struct db_i *dbip, const char *name, b_off_t laddr, size_t len, int fl
 
     bu_vls_free(&local);
 
-    db_notify_changed(dbip, dp, 1);
+    db_notify_changed(dbip, dp, DB_CB_ADDED);
 
     return dp;
 }
@@ -339,7 +339,7 @@ db_dirdelete(struct db_i *dbip, struct directory *dp)
     /* Observers must see the updated directory while the removed entry is
      * still available to identify the change. */
     *link = dp->d_forw;
-    db_notify_changed(dbip, dp, 2);
+    db_notify_changed(dbip, dp, DB_CB_REMOVED);
 
     if ((dp->d_flags & RT_DIR_INMEM) && dp->d_un.ptr)
 	bu_free(dp->d_un.ptr, "db_dirdelete() inmem ptr");
@@ -395,8 +395,8 @@ out:
     *headp = dp;
 
     if (notify) {
-	db_notify_changed(dbip, &old_entry, 2);
-	db_notify_changed(dbip, dp, 1);
+	db_notify_changed(dbip, &old_entry, DB_CB_REMOVED);
+	db_notify_changed(dbip, dp, DB_CB_ADDED);
 	RT_DIR_FREE_NAMEP(&old_entry);
     }
     return 0;

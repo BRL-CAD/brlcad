@@ -228,7 +228,7 @@ db_diradd5(
     dp->d_forw = *headp;
     *headp = dp;
 
-    db_notify_changed(dbip, dp, 1);
+    db_notify_changed(dbip, dp, DB_CB_ADDED);
 
     return dp;
 }
@@ -310,7 +310,7 @@ db5_diradd(struct db_i *dbip,
     dp->d_forw = *headp;
     *headp = dp;
 
-    db_notify_changed(dbip, dp, 1);
+    db_notify_changed(dbip, dp, DB_CB_ADDED);
 
     return dp;
 }
