@@ -392,9 +392,13 @@ db_put_external(struct bu_external *ep, struct directory *dp, struct db_i *dbip)
 void
 db_notify_changed(struct db_i *dbip, struct directory *dp, int mode)
 {
-    struct bu_ptbl *callbacks = &dbip->i->dbi_changed_clbks;
+    struct bu_ptbl *callbacks;
+
+    if (!dbip || !dbip->i || !dp)
+	return;
 
     db_timestamp_cache_invalidate(dbip, dp);
+    callbacks = &dbip->i->dbi_changed_clbks;
     if (!BU_PTBL_IS_INITIALIZED(callbacks))
 	return;
     for (size_t i = 0; i < BU_PTBL_LEN(callbacks); i++) {
