@@ -92,6 +92,8 @@ ged_exec(struct ged *gedp, int argc, const char *argv[])
 	    bu_vls_printf(gedp->ged_result_str, "%s\n", lexec_stack.top().c_str());
 	    lexec_stack.pop();
 	}
+	gedip->cmd_recursion_depth_cnt[cmdname]--;
+	gedip->exec_stack.pop();
 	gedp->ged_results->ret = BRLCAD_ERROR;
 	return gedp->ged_results->ret;
     }
