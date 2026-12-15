@@ -2481,14 +2481,33 @@ factor_clipped_union(const union tree *root, union tree &result, std::list<union
 	result = *factored;
 	return true;
     }
-    // Fold only adjacent terms and keep each mask in source order.
+    // Absorb repeated operands before clipping creates coincident
+    // walls. Only group adjacent terms with identical cuts, including
+    // their transforms. Keep all other masks in source order.
     size_t count = 0;
-    for (const auto *term : terms) {
-	const union tree *merged = count ? merge_clipped_terms(terms[count - 1], term, path) : NULL;
-	if (merged)
-	    terms[count - 1] = merged;
-	else
-	    terms[count++] = term;
+    for (size_t begin = 0; begin < terms.size();) {
+	size_t end = begin + 1;
+	const union tree *term = terms[begin];
+	if (term->tr_op == OP_SUBTRACT) {
+	    while (end < terms.size() && terms[end]->tr_op == OP_SUBTRACT &&
+		trees_identical(terms[end]->tr_b.tb_right, term->tr_b.tb_right))
+		++end;
+	}
+	const union tree *group = end > begin + 1 ?
+	    absorb_shared_cuts(terms, begin, end, path) : NULL;
+	if (group) {
+	    terms[count++] = group;
+	} else {
+	    for (size_t i = begin; i < end; ++i) {
+		const auto *merged = count ?
+		    merge_clipped_terms(terms[count - 1], terms[i], path) : nullptr;
+		if (merged)
+		    terms[count - 1] = merged;
+		else
+		    terms[count++] = terms[i];
+	    }
+	}
+	begin = end;
     }
     if (count == terms.size())
 	return false;
@@ -2594,28 +2613,7 @@ factored_union(const union tree *root, const db_i *dbip, std::list<union tree> &
 	return NULL;
     }
 
-    // Keep unrelated operands in source order. Each run must remove
-    // the same complete subtree, including its leaf transforms.
-    std::vector<const union tree *> result;
-    for (size_t begin = 0; begin < terms.size();) {
-	size_t end = begin + 1;
-	const union tree *term = terms[begin];
-	if (term->tr_op == OP_SUBTRACT) {
-	    while (end < terms.size() && terms[end]->tr_op == OP_SUBTRACT &&
-		trees_identical(terms[end]->tr_b.tb_right, term->tr_b.tb_right))
-		++end;
-	}
-	const union tree *group = end > begin + 1 ?
-	    absorb_shared_cuts(terms, begin, end, path) : NULL;
-	if (group)
-	    result.push_back(group);
-	else
-	    result.insert(result.end(), terms.begin() + begin, terms.begin() + end);
-	begin = end;
-    }
-    if (result.size() == terms.size())
-	return factor_planar_terms(terms, dbip, path);
-    return join_union_terms(result, path);
+    return factor_planar_terms(terms, dbip, path);
 }
 
 

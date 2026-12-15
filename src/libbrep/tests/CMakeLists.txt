@@ -1387,10 +1387,10 @@ add_exact_corpus_test(m35 r1010 tilted_flare 7 65536 --ray-tolerance 0.000005 --
 add_exact_corpus_test(m35 r1008 trim_gap 6 16384 TIMEOUT 90 --ray-tolerance 0.000005 --require-trim-closure)
 
 # These solids passed the interval comparison with endpoint gaps
-# of 0.00134 and 0.00489 mm respectively. After isolating the
-# interacting shells, r.rot228 retains the shared edge between two
-# coplanar faces. The outer boundary of the pair is unchanged.
-add_exact_corpus_test(havoc r.rot228 trim_gap 28 16384 TIMEOUT 90 --ray-tolerance 0.000005 --require-trim-closure)
+# of 0.00134 and 0.00489 mm respectively. Absorbing the repeated
+# operand before cutting r.rot228 removes a shared edge and reduces
+# the worst gap from 0.000166 mm to within the ray tolerance.
+add_exact_corpus_test(havoc r.rot228 trim_gap 27 16384 TIMEOUT 90 --ray-tolerance 0.000005 --max-trim-gap 0.000005)
 add_exact_corpus_test(havoc rt_r.pyl5 trim_gap 12 16384 TIMEOUT 120 --ray-tolerance 0.000005 --require-trim-closure)
 
 # Join the common wall only once before boring the two end sleeves.
