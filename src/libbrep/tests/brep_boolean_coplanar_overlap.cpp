@@ -138,6 +138,54 @@ check_oblique_pocket(double floor_thickness, bool crosses_edge)
 
 
 static int
+check_rotated_slot(double angle, double wall)
+{
+    std::unique_ptr<ON_Brep> stock(make_box(OUTER_MINIMUM, OUTER_MINIMUM,
+	OUTER_MINIMUM, OUTER_MAXIMUM, OUTER_MAXIMUM, OUTER_MAXIMUM));
+    std::unique_ptr<ON_Brep> cutter(make_box(NESTED_MINIMUM, NESTED_MINIMUM,
+	OUTER_MINIMUM, NESTED_MAXIMUM, OUTER_MAXIMUM - wall, OUTER_MAXIMUM));
+    const ON_3dVector &axis = ON_3dVector::ZAxis;
+    if (!stock || !cutter || !stock->Rotate(angle, axis, ON_3dPoint::Origin) ||
+	!cutter->Rotate(angle, axis, ON_3dPoint::Origin))
+	return 1;
+
+    ON_Brep result;
+    if (ON_Boolean(&result, stock.get(), cutter.get(), BOOLEAN_DIFF, nullptr, true) !=
+	    BREP_BOOLEAN_SUCCESS || !result.IsValid() || !result.IsSolid() ||
+	!result.Rotate(-angle, axis, ON_3dPoint::Origin))
+	return 1;
+
+    // Two coincident faces across the opening can pass IsSolid and
+    // even give the expected face count. Inspect the actual side loops.
+    const int rectangle_sides = 4;
+    const int expected = wall > 0.0 ? 1 : 2;
+    int sides = 0;
+    for (int i = 0; i < result.m_F.Count(); ++i) {
+	const ON_BrepLoop &loop = *result.m_F[i].OuterLoop();
+	int j = 0;
+	for (; j < loop.TrimCount(); ++j) {
+	    const double y = result.m_V[loop.Trim(j)->m_vi[0]].point.y;
+	    if (!NEAR_EQUAL(y, OUTER_MAXIMUM, ON_ZERO_TOLERANCE))
+		break;
+	}
+	if (j != loop.TrimCount())
+	    continue;
+	if (loop.TrimCount() != rectangle_sides) {
+	    bu_log("Rotated slot side has %d edges at angle %g\n", loop.TrimCount(), angle);
+	    return 1;
+	}
+	++sides;
+    }
+    if (sides != expected) {
+	bu_log("Rotated slot with wall %g expected %d side faces, got %d\n",
+	    wall, expected, sides);
+	return 1;
+    }
+    return 0;
+}
+
+
+static int
 check_union(
     const char *case_name,
     ON_Brep *first,
@@ -350,6 +398,10 @@ main(int, char *argv[])
     failures += check_oblique_gap(0.5 * INTERSECTION_TOL, 2);
     failures += check_oblique_gap(0.0, 1);
     failures += check_oblique_gap(-NESTED_MINIMUM, 1);
+    for (double angle : {ON_PI / 30.0, BOX_ROTATION}) {
+	failures += check_rotated_slot(angle, 0.0);
+	failures += check_rotated_slot(angle, 0.5 * INTERSECTION_TOL);
+    }
     for (bool crosses_edge : {false, true}) {
 	failures += check_oblique_pocket(0.5 * INTERSECTION_TOL, crosses_edge);
 	failures += check_oblique_pocket(0.0, crosses_edge);

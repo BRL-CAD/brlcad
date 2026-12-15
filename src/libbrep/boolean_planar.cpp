@@ -78,6 +78,16 @@ struct Source {
     const ON_Surface *surface;
     AffinePlanarSurface map;
     bool reversed;
+    ON_BoundingBox bounds;
+    ON_3dVector normal;
+
+    bool
+    ContainsSupport(const Source &other, double tol) const
+    {
+	return fabs(ON_DotProduct(normal, other.map.m_southwest - map.m_southwest)) <= tol &&
+	    fabs(ON_DotProduct(normal, other.map.m_u_direction)) <= tol &&
+	    fabs(ON_DotProduct(normal, other.map.m_v_direction)) <= tol;
+    }
 };
 
 
@@ -102,6 +112,11 @@ operand(Mesh &mesh, std::vector<Source> &sources, const ON_Brep &solid,
 	source.reversed = face.m_bRev != flip;
 	if (!affine_planar_surface_mapping(source.surface, source.map, tol))
 	    return false;
+	source.normal = ON_CrossProduct(source.map.m_u_direction, source.map.m_v_direction);
+	if (!source.normal.Unitize())
+	    return false;
+	if (source.reversed)
+	    source.normal = -source.normal;
 
 	manifold::PolygonsIdx contours;
 	size_t boundary_vertices = 0;
@@ -131,6 +146,7 @@ operand(Mesh &mesh, std::vector<Source> &sources, const ON_Brep &solid,
 			return false;
 		}
 		const ON_3dPoint uv = trim.PointAtStart();
+		source.bounds.Set(solid.m_V[trim.m_vi[0]].point, true);
 		contours.back().push_back({{uv.x, uv.y}, trim.m_vi[0]});
 	    }
 	}
@@ -152,6 +168,104 @@ operand(Mesh &mesh, std::vector<Source> &sources, const ON_Brep &solid,
 	sources.push_back(source);
     }
     return true;
+}
+
+
+// A sign error across a tilted contact can leave two opposite faces
+// spanning an opening, or separate two pieces meeting along a wall.
+// Use signed distance as one coordinate of the polygon computation.
+// A shear keeps the other coordinates (and their flush cuts) intact.
+struct ContactFrame {
+    int axis = -1;
+    const Source *plane = nullptr;
+    ON_3dVector offset = ON_3dVector::ZeroVector;
+
+    void
+    Align(Mesh &mesh, const std::vector<Source> &sources, double tol) const
+    {
+	if (axis < 0)
+	    return;
+	const auto &normal = plane->normal;
+	for (size_t i = 0; i < mesh.NumVert(); ++i) {
+	    double *p = &mesh.vertProperties[3 * i];
+	    p[axis] = ON_DotProduct(normal, ON_3dVector(p) - offset) / normal[axis];
+	}
+	// Only put vertices of coincident faces on the plane. A nearby
+	// vertex of a different wall can bound a real sliver.
+	for (size_t i = 0; i < mesh.NumTri(); ++i) {
+	    const Source &source = sources[mesh.faceID[i]];
+	    if (!plane->ContainsSupport(source, tol))
+		continue;
+	    for (int j = 0; j < 3; ++j) {
+		double &coord = mesh.vertProperties[3 * mesh.triVerts[3 * i + j] + axis];
+		if (fabs(coord) <= tol)
+		    coord = 0.0;
+	    }
+	}
+    }
+
+    void
+    Restore(Mesh &mesh) const
+    {
+	if (axis < 0)
+	    return;
+	const auto &normal = plane->normal;
+	for (size_t i = 0; i < mesh.NumVert(); ++i) {
+	    double *p = &mesh.vertProperties[3 * i];
+	    ON_3dVector point(p);
+	    point[axis] = 0.0;
+	    p[axis] -= ON_DotProduct(normal, point - offset) / normal[axis];
+	}
+    }
+};
+
+
+static ContactFrame
+contact_frame(const std::vector<Source> &sources, int split,
+    const ON_3dPoint &origin, double tol)
+{
+    ON_RTree tree(split);
+    for (int i = 0; i < split; ++i) {
+	const auto &box = sources[i].bounds;
+	if (!tree.Insert(box.m_min, box.m_max, i))
+	    return {};
+    }
+    const ON_3dVector pad(tol, tol, tol);
+    // Reserve axes which already give exact contacts. Of the remaining
+    // planes, the most oblique has the largest cancellation error.
+    bool occupied[3] = {};
+    const Source *tilted = nullptr;
+    for (size_t i = split; i < sources.size(); ++i) {
+	const Source &b = sources[i];
+	ON_SimpleArray<int> candidates;
+	tree.Search(b.bounds.m_min - pad, b.bounds.m_max + pad, candidates);
+	for (int j = 0; j < candidates.Count(); ++j) {
+	    const Source &a = sources[candidates[j]];
+	    if (ON_DotProduct(a.normal, b.normal) >= 0.0 ||
+		!a.ContainsSupport(b, tol) || !b.ContainsSupport(a, tol))
+		continue;
+	    const int axis = a.normal.MaximumCoordinateIndex();
+	    if (fabs(a.normal[axis]) >= 1.0 - ON_EPSILON)
+		occupied[axis] = true;
+	    else if (!tilted || a.normal.MaximumCoordinate() < tilted->normal.MaximumCoordinate())
+		tilted = &a;
+	}
+    }
+    ContactFrame frame;
+    if (!tilted)
+	return frame;
+
+    // Bound amplification of the coordinate error by a factor of two.
+    const double minimum_component = 0.5;
+    const auto &normal = tilted->normal;
+    frame.plane = tilted;
+    frame.offset = tilted->map.m_southwest - origin;
+    for (int i = 0; i < 3; ++i) {
+	if (!occupied[i] && fabs(normal[i]) >= minimum_component &&
+	    (frame.axis < 0 || fabs(normal[i]) > fabs(normal[frame.axis])))
+	    frame.axis = i;
+    }
+    return frame;
 }
 
 
@@ -278,6 +392,9 @@ brep_boolean_planar(ON_Brep &out, const ON_Brep &a, const ON_Brep &b,
 	!operand(right, sources, b, operation == BOOLEAN_DIFF, origin, tol))
 	return false;
 
+    const ContactFrame frame = contact_frame(sources, a.m_F.Count(), origin, tol);
+    frame.Align(left, sources, tol);
+    frame.Align(right, sources, tol);
     const uint32_t id = manifold::Manifold::ReserveIDs(2);
     left.runOriginalID = {id};
     right.runOriginalID = {id + 1};
@@ -308,7 +425,9 @@ brep_boolean_planar(ON_Brep &out, const ON_Brep &a, const ON_Brep &b,
 
     if (result.IsEmpty())
 	return operation != BOOLEAN_UNION;
-    return assemble(out, result.GetMeshGL64(), sources, origin);
+    Mesh mesh = result.GetMeshGL64();
+    frame.Restore(mesh);
+    return assemble(out, mesh, sources, origin);
 }
 
 
