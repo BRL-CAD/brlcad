@@ -32,6 +32,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <exception>
+#include <iterator>
 #include <limits>
 #include <list>
 #include <memory>
@@ -1038,6 +1039,28 @@ evaluate_tree_boolean(ON_Brep *result, const ON_Brep *left,
 }
 
 
+// An equivalent operand can avoid a tangency in the original pair.
+// Only report failures for the original inputs, and never retry a
+// depleted evaluation budget.
+static bool
+try_boolean_proxy(int &status, ON_Brep &result, const ON_Brep *left,
+    const ON_Brep *right, op_type operation, const std::string &tree_path,
+    const bn_tol *tol, BooleanConversionState &state)
+{
+    BooleanConversionState trial(state);
+    trial.capture_failure_snapshot = false;
+    status = evaluate_tree_boolean(&result, left, right, operation,
+	tree_path, tol, nullptr, trial);
+    if (status < BREP_BOOLEAN_SUCCESS && status != BREP_BOOLEAN_BUDGET_EXCEEDED) {
+	result.Destroy();
+	return false;
+    }
+    trial.capture_failure_snapshot = state.capture_failure_snapshot;
+    state = trial;
+    return true;
+}
+
+
 static bool
 bounded_halfspace_brep(
     ON_Brep **brep,
@@ -1349,6 +1372,18 @@ finite_bounding_box(const ON_BoundingBox &bounds)
 
 
 static bool
+primitive_bounds(ON_BoundingBox &bounds, rt_db_internal &internal, const bn_tol *tol)
+{
+    point_t minimum, maximum;
+    if (!internal.idb_ptr || !internal.idb_meth || !internal.idb_meth->ft_bbox ||
+	internal.idb_meth->ft_bbox(&internal, &minimum, &maximum, tol))
+	return false;
+    bounds = ON_BoundingBox(ON_3dPoint(minimum), ON_3dPoint(maximum));
+    return finite_bounding_box(bounds);
+}
+
+
+static bool
 transform_bounding_box(ON_BoundingBox &bounds, const ON_Xform &transform)
 {
     if (!finite_bounding_box(bounds))
@@ -1500,14 +1535,8 @@ loose_subtree_bounds(
 	}
     } else if (internal.idb_meth == NULL) {
 	status = LOOSE_SUBTREE_BOUNDS_INVALID;
-    } else if (internal.idb_meth->ft_bbox != NULL) {
-	point_t minimum;
-	point_t maximum;
-	if (internal.idb_meth->ft_bbox(&internal, &minimum, &maximum, tol) == 0) {
-	    bounds = ON_BoundingBox(ON_3dPoint(minimum), ON_3dPoint(maximum));
-	    if (finite_bounding_box(bounds))
-		status = LOOSE_SUBTREE_BOUNDS_AVAILABLE;
-	}
+    } else if (primitive_bounds(bounds, internal, tol)) {
+	status = LOOSE_SUBTREE_BOUNDS_AVAILABLE;
     }
     rt_db_free_internal(&internal);
 
@@ -2145,6 +2174,11 @@ struct IntersectionOperand {
 
 
 static bool
+extend_tangent_prism(ON_Brep &extended, const ON_Brep &prism,
+    const union tree *clip, const union tree *body, const db_i *dbip, const bn_tol *tol);
+
+
+static bool
 collect_intersection_operands(const union tree *subtree,
     const std::string &tree_path, std::vector<IntersectionOperand> &operands)
 {
@@ -2261,9 +2295,26 @@ evaluate_intersection_tree(
 	}
 
 	ON_Brep *combined = ON_Brep::New();
-	status = evaluate_tree_boolean(combined, accumulator, candidate,
-	    BOOLEAN_INTERSECT, tree_path + ".I" +
-	    std::to_string(operand_index), tol, regularization, state);
+	const std::string path = tree_path + ".I" + std::to_string(operand_index);
+	bool used_proxy = false;
+	if (operands.size() == 2 && operand_index == 1 && !regularization &&
+	    tol && ZERO(state.maximum_regularization)) {
+	    ON_Brep extended;
+	    const union tree *first = operands.front().subtree;
+	    const bool right = extend_tangent_prism(extended, *candidate,
+		operand.subtree, first, dbip, tol);
+	    // With a finite context the accumulator may already be clipped.
+	    // Stretching it could move boundaries unrelated to the prism.
+	    if (right || (!finite_context && extend_tangent_prism(extended,
+		    *accumulator, first, operand.subtree, dbip, tol))) {
+		used_proxy = try_boolean_proxy(status, *combined,
+		    right ? accumulator : &extended, right ? &extended : candidate,
+		    BOOLEAN_INTERSECT, path, tol, state);
+	    }
+	}
+	if (!used_proxy)
+	    status = evaluate_tree_boolean(combined, accumulator, candidate,
+		BOOLEAN_INTERSECT, path, tol, regularization, state);
 	if (boolean_status_retryable(status) && regularization == NULL &&
 	    tol != NULL && retry_eligible != NULL)
 	{
@@ -2741,11 +2792,13 @@ read_validated_arb(rt_arb_internal &shape, const union tree *leaf,
 // need not be accurate enough to certify exact contact.
 static bool
 validated_arb_bounds(ON_BoundingBox &bounds, const union tree *leaf,
-    const struct db_i *dbip, const struct bn_tol *tol)
+    const struct db_i *dbip, const struct bn_tol *tol, rt_arb_internal *shape = nullptr)
 {
     rt_arb_internal arb;
     if (!read_validated_arb(arb, leaf, dbip, tol))
 	return false;
+    if (shape)
+	*shape = arb;
     for (const auto &vertex : arb.pt)
 	bounds.Set(ON_3dPoint(vertex), true);
     return finite_bounding_box(bounds);
@@ -2782,7 +2835,7 @@ cut_outside_intersection(const union tree *cut, const union tree *clip,
 
 static bool
 read_tgc(struct rt_tgc_internal &shape, const union tree *leaf,
-    const struct db_i *dbip, const bn_tol *tol = nullptr)
+    const struct db_i *dbip, const bn_tol *tol = nullptr, ON_BoundingBox *bounds = nullptr)
 {
     struct rt_db_internal internal;
     if (!untransformed_primitive(internal, leaf, dbip, DB5_MINORTYPE_BRLCAD_TGC))
@@ -2795,6 +2848,8 @@ read_tgc(struct rt_tgc_internal &shape, const union tree *leaf,
 	    !internal.idb_meth->ft_validate(&diagnostic, &internal, tol);
 	bu_vls_free(&diagnostic);
     }
+    if (valid && bounds)
+	valid = primitive_bounds(*bounds, internal, tol);
     if (valid)
 	shape = *tgc;
     rt_db_free_internal(&internal);
@@ -3251,15 +3306,85 @@ struct ExtrusionRadii {
 };
 
 
-// Differences and intersections stay inside the left operand. Bound an
-// ellipsoid by the largest absolute row sum of its axis Gram matrix,
-// which bounds the squared distance from the center in every direction.
+// Differences and intersections stay inside the left operand.
+static const union tree *
+enclosing_operand(const union tree *node)
+{
+    while (node && (node->tr_op == OP_SUBTRACT || node->tr_op == OP_INTERSECT))
+	node = node->tr_b.tb_left;
+    return node;
+}
+
+
+// A convex ARB is an extrusion along this axis if its vertices occur
+// in identical pairs on the two end planes. Moving the planes apart
+// then preserves every side plane, including oblique ones.
+static bool
+prism_along_axis(const rt_arb_internal &arb, int axis, double low, double high)
+{
+    for (const auto &vertex : arb.pt) {
+	if (!EQUAL(vertex[axis], low) && !EQUAL(vertex[axis], high))
+	    return false;
+	point_t opposite;
+	VMOVE(opposite, vertex);
+	opposite[axis] = EQUAL(vertex[axis], low) ? high : low;
+	if (std::none_of(std::begin(arb.pt), std::end(arb.pt),
+		[&](const point_t &other) { return VEQUAL(opposite, other); }))
+	    return false;
+    }
+    return true;
+}
+
+
+// Tangent caps can turn a line of contact into an extra intersection
+// branch. The analytic TGC bounds enclose every ruling. Only move caps
+// outside that whole interval, without a tolerance on containment.
+static bool
+extend_tangent_prism(ON_Brep &extended, const ON_Brep &prism,
+    const union tree *clip, const union tree *body, const db_i *dbip, const bn_tol *tol)
+{
+    rt_arb_internal arb;
+    ON_BoundingBox bounds;
+    if (!validated_arb_bounds(bounds, clip, dbip, tol, &arb))
+	return false;
+    rt_tgc_internal tgc;
+    ON_BoundingBox envelope;
+    if (!read_tgc(tgc, enclosing_operand(body), dbip, tol, &envelope))
+	return false;
+
+    for (int axis = X; axis <= Z; ++axis) {
+	// A common nonconstant projection of the two end ellipses puts
+	// the extremum on an entire ruling. Keep coincident end faces
+	// intact so later unions can reuse their original boundaries.
+	if (!ZERO(tgc.h[axis]) || (ZERO(tgc.a[axis]) && ZERO(tgc.b[axis])) ||
+	    !EQUAL(tgc.a[axis], tgc.c[axis]) || !EQUAL(tgc.b[axis], tgc.d[axis]))
+	    continue;
+	const double low = bounds.m_min[axis], high = bounds.m_max[axis];
+	if (low > envelope.m_min[axis] || high < envelope.m_max[axis] ||
+	    (low < envelope.m_min[axis] && high > envelope.m_max[axis]) ||
+	    !prism_along_axis(arb, axis, low, high))
+	    continue;
+	// Double the span about its midpoint to separate the caps
+	// without introducing a distance tied to model units.
+	ON_Xform stretch;
+	stretch.Identity();
+	stretch[axis][axis] = 2.0;
+	stretch[axis][3] = -bounds.Center()[axis];
+	extended = prism;
+	return extended.Transform(stretch) && extended.IsValid() && extended.IsSolid();
+    }
+    return false;
+}
+
+
+// Bound an ellipsoid by the largest absolute row sum of its axis Gram
+// matrix, which bounds the squared distance from the center in every
+// direction.
 static bool
 ellipsoid_envelope(const union tree *node, const db_i *dbip,
     ON_3dPoint &center, double &radius)
 {
-    while (node && (node->tr_op == OP_SUBTRACT || node->tr_op == OP_INTERSECT))
-	node = node->tr_b.tb_left;
+    node = enclosing_operand(node);
     rt_db_internal internal;
     if (!untransformed_primitive(internal, node, dbip, DB5_MINORTYPE_BRLCAD_ELL) &&
 	!untransformed_primitive(internal, node, dbip, DB5_MINORTYPE_BRLCAD_SPH))
@@ -3754,13 +3879,9 @@ conv_tree(
 			    nullptr, right_bound, tree_path, model_expansion))
 		    {
 			ON_Brep candidate;
-			BooleanConversionState trial(state);
-			trial.capture_failure_snapshot = false;
-			const int status = evaluate_tree_boolean(&candidate, left, proxy,
-			    BOOLEAN_DIFF, tree_path, tol, nullptr, trial);
-			if (status >= BREP_BOOLEAN_SUCCESS || status == BREP_BOOLEAN_BUDGET_EXCEEDED) {
-			    trial.capture_failure_snapshot = state.capture_failure_snapshot;
-			    state = trial;
+			int status;
+			if (try_boolean_proxy(status, candidate, left, proxy,
+				BOOLEAN_DIFF, tree_path, tol, state)) {
 			    **b = candidate;
 			    delete left;
 			    delete right;

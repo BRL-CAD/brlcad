@@ -13,6 +13,7 @@ changes made.  See document footer for additional details.
 --- 202X-XX-XX  Release 7.48.0                                     ---
 ----------------------------------------------------------------------
 
+* avoided redundant tangent cuts in B-Rep intersections - Cliff Yapp
 * preserved shallow steps between cylindrical B-Rep cuts - Cliff Yapp
 * fixed reflected tapered shells in B-Rep conversion - Cliff Yapp
 * preserved short connecting edges in B-Rep intersections - Cliff Yapp

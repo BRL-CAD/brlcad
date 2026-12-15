@@ -701,6 +701,27 @@ add_brep_boolean_success_case(
   --require-faces 24 --require-trim-closure --require-material-match
   --ray-tolerance 0.000005 TIMEOUT_SECONDS 180
 )
+# Both ends of the clip touch the outer wall along a ruling. Either
+# operand order must preserve the thin shell without displacing it.
+foreach(order tangent tangent_flip)
+  add_brep_boolean_success_case(
+    brep_boolean_prism_${order} brep_boolean_trim_ends ${order}.r
+    --require-faces 12 --require-trim-closure --require-material-match
+    --ray-tolerance 0.000005
+  )
+endforeach()
+# A real cut 0.00025 mm inside the wall and an oblique side whose
+# slope changes under stretching both rule out extending the clip.
+add_brep_boolean_success_case(
+  brep_boolean_prism_bite brep_boolean_trim_ends bite.r
+  --require-faces 8 --require-trim-closure --require-material-match
+  --ray-tolerance 0.000005 --require-interval 0,-15,10,0,1,0,5,24.99975
+)
+add_brep_boolean_success_case(
+  brep_boolean_prism_oblique brep_boolean_trim_ends oblique.r
+  --require-faces 6 --require-trim-closure --require-material-match
+  --ray-tolerance 0.000005 --require-interval -15,0,10,1,0,0,10,21
+)
 
 # On the rational section in r.tail40, snapping the last 6e-12 of
 # the parameter interval moves the endpoint almost 0.0005 mm.
