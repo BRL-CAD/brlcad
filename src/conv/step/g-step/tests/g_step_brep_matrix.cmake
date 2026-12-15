@@ -49,6 +49,27 @@ if(NOT create_result EQUAL 0)
     "could not create BRep export matrix:\n${create_output}${create_error}")
 endif()
 
+# The oblique cut leaves a rational patch with a U span of 4.16e-8.
+# Keep the distinct end knots resolvable when readers project the
+# 3D edge loop back onto this patch.
+get_filename_component(wall_source
+  "${CMAKE_CURRENT_LIST_DIR}/../../../../libbrep/tests/brep_boolean_oblique_wall.asc" ABSOLUTE)
+set(wall_input "${OUTPUT_DIR}/g_step_narrow_surface.g")
+set(wall_step "${OUTPUT_DIR}/g_step_narrow_surface.stp")
+file(REMOVE "${wall_input}" "${wall_step}")
+execute_process(
+  COMMAND "${MGED}" -c "${wall_input}" "source {${wall_source}}; brep failure.r brep wall.b"
+  COMMAND_ERROR_IS_FATAL ANY
+)
+execute_process(
+  COMMAND "${G_STEP}" --schema ap214 --strict -o "${wall_step}" "${wall_input}" wall.b
+  COMMAND_ERROR_IS_FATAL ANY
+)
+file(READ "${wall_step}" wall_text)
+require_text("${wall_text}" "B_SPLINE_SURFACE_WITH_KNOTS((3,3),(2,2),(0.,1.),("
+  "single-span wall parameter range")
+file(REMOVE "${wall_input}" "${wall_step}")
+
 # The two radius-10 spheres are disjoint but their bounding boxes overlap.
 # Each shell needs its own material volume and presentation item.  A single
 # BREP_WITH_VOIDS would turn one of the spheres into a cavity.

@@ -26,6 +26,7 @@
 #include "AP_Common.h"
 #include "ON_Brep.h"
 #include "STEPGeneratedAPI.h"
+#include "brep/defines.h"
 
 /* Unlike most of the structures we're working with, GenericAggregate seems to require that we manually
  * build its final string with the step file id numbers that identify each control point.  To allow for
@@ -59,47 +60,30 @@ ON_NurbsSurfaceKnots_to_Aggregates(
 	ON_NurbsSurface *insrf)
 {
 
-    /* u knots */
-    int i = 0;
-    while (i < insrf->KnotCount(0)) {
-	int multiplicity_val = insrf->KnotMultiplicity(0, i);
-	/* Add knot */
-	RealNode *knot = new RealNode();
-	knot->value = insrf->Knot(0, i);
-	u_knots->AddNode(knot);
+    // The STEP face is trimmed by 3D edges. Readers project those
+    // edges onto the surface and can collapse a very short knot
+    // interval. For a single clamped span the only distinct knots
+    // are its ends. Mapping them to 0 and 1 preserves the patch.
+    const auto add_knots = [insrf](int dir, IntAggregate *multiplicities, RealAggregate *knots) {
+	const ON_Interval domain = insrf->Domain(dir);
+	const bool unit_span = domain.IsIncreasing() && domain.Length() < BREP_UV_DIST_FUZZ &&
+	    insrf->SpanCount(dir) == 1 && insrf->IsClamped(dir);
+	const int count = insrf->KnotCount(dir);
+	for (int i = 0; i < count;) {
+	    const int repeats = insrf->KnotMultiplicity(dir, i);
+	    RealNode *knot = new RealNode();
+	    knot->value = unit_span ? (i ? 1.0 : 0.0) : insrf->Knot(dir, i);
+	    knots->AddNode(knot);
 
-	/* OpenNURBS and STEP have different notions of end knot
-	 * multiplicity - see:
-	 * http://wiki.mcneel.com/developer/onsuperfluousknot
-	 */
-	if ((i == 0) || (i == (insrf->KnotCount(0) - insrf->KnotMultiplicity(0, 0)))) multiplicity_val++;
-
-	/* Set Multiplicity */
-	IntNode *multiplicity = new IntNode();
-	multiplicity->value = multiplicity_val;
-	u_knot_multiplicities->AddNode(multiplicity);
-	i += insrf->KnotMultiplicity(0, i);
-    }
-
-    /* v knots */
-    i = 0;
-    while (i < insrf->KnotCount(1)) {
-	int multiplicity_val = insrf->KnotMultiplicity(1, i);
-	/* Add knot */
-	RealNode *knot = new RealNode();
-	knot->value = insrf->Knot(1, i);
-	v_knots->AddNode(knot);
-
-	/* OpenNURBS and STEP have different notions of end knot multiplicity -
-	 * see http://wiki.mcneel.com/developer/onsuperfluousknot */
-	if ((i == 0) || (i == (insrf->KnotCount(1) - insrf->KnotMultiplicity(1, 0)))) multiplicity_val++;
-
-	/* Set Multiplicity */
-	IntNode *multiplicity = new IntNode();
-	multiplicity->value = multiplicity_val;
-	v_knot_multiplicities->AddNode(multiplicity);
-	i += insrf->KnotMultiplicity(1, i);
-    }
+	    // OpenNURBS omits one copy of each end knot.
+	    IntNode *multiplicity = new IntNode();
+	    multiplicity->value = repeats + ((i == 0 || i + repeats == count) ? 1 : 0);
+	    multiplicities->AddNode(multiplicity);
+	    i += repeats;
+	}
+    };
+    add_knots(0, u_knot_multiplicities, u_knots);
+    add_knots(1, v_knot_multiplicities, v_knots);
 }
 
 

@@ -13,6 +13,7 @@ changes made.  See document footer for additional details.
 --- 202X-XX-XX  Release 7.48.0                                     ---
 ----------------------------------------------------------------------
 
+* fixed short surface domains in STEP export - Cliff Yapp
 * bounded B-Rep intersection work near thin strips - Cliff Yapp
 * fixed B-Rep ray hits between closely spaced trims - Cliff Yapp
 * stopped tracing shared straight B-Rep edges twice - Cliff Yapp
