@@ -3589,7 +3589,7 @@ static void stt__fill_active_edges_new(float *scanline, float *scanline_fill, in
                   t = x_bottom, x_bottom = x_top, x_top = t;
                   dx = -dx;
                   dy = -dy;
-                  t = x0, x0 = xb, xb = t;
+                  x0 = xb;
                }
                STT_assert(dy >= 0);
                STT_assert(dx >= 0);
