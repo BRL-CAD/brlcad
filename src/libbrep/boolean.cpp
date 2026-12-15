@@ -17173,6 +17173,53 @@ boolean_terminal_ssi_overlap_is_pointlike(
 }
 
 
+// Near tangency, a straight cut and a curved rim can stay within
+// the intersection tolerance for a considerable distance. Recheck
+// a terminal overlap if it would leave just one point on the rim.
+// Require isolated hits at the tip and at the original crossing.
+static void
+refine_terminal_overlap(const ON_Curve *rim, const ON_Curve *section,
+    const BooleanLoopTolerance &tol, ON_SimpleArray<ON_X_EVENT> &events)
+{
+    if (events.Count() != 2 || rim->Degree() < 2)
+	return;
+    const int index = events[0].m_type == ON_X_EVENT::ccx_overlap ? 0 : 1;
+    const ON_X_EVENT &overlap = events[index];
+    if (overlap.m_type != ON_X_EVENT::ccx_overlap ||
+	events[1 - index].m_type != ON_X_EVENT::ccx_point)
+	return;
+
+    const ON_Interval domain = section->Domain();
+    const auto same = [&](double a, double b) {
+	return std::fabs(a - b) <= tol.curve_parameter;
+    };
+    const auto terminal = [&](double t) {
+	return same(t, domain.Min()) || same(t, domain.Max());
+    };
+    if (terminal(overlap.m_b[0]) == terminal(overlap.m_b[1]))
+	return;
+    const int end = terminal(overlap.m_b[0]) ? 0 : 1;
+    const double tip = overlap.m_b[end];
+    const double hit = events[1 - index].m_b[0];
+    if (same(tip, hit))
+	return;
+
+    // Preserve the chart's model-to-parameter scale during refinement.
+    const double refined = tol.point * (BOOLEAN_REFINED_TRIM_TOL / INTERSECTION_TOL);
+    if (overlap.m_A[end].DistanceTo(overlap.m_B[end]) > refined ||
+	overlap.m_A[1 - end].DistanceTo(overlap.m_B[1 - end]) <= refined)
+	return;
+    ON_SimpleArray<ON_X_EVENT> points;
+    intersect_boolean_curves(rim, section, points, refined);
+    const auto matches = [&](int i) {
+	return same(points[i].m_b[0], tip) && same(points[1 - i].m_b[0], hit);
+    };
+    if (points.Count() == 2 && points[0].m_type == ON_X_EVENT::ccx_point &&
+	points[1].m_type == ON_X_EVENT::ccx_point && (matches(0) || matches(1)))
+	events = points;
+}
+
+
 // An intersection chain can turn along the rim at a joint. CCI may
 // then report an overlap instead of a point at that end of the cut.
 // Require one complete interior segment with two independently
@@ -17324,6 +17371,7 @@ split_face_into_loops(
 	ON_SimpleArray<ON_X_EVENT> x_events;
 	intersect_boolean_curves(boundary_curve, linked_geometry,
 		x_events, split_tolerance.point);
+	refine_terminal_overlap(boundary_curve, linked_geometry, split_tolerance, x_events);
 
 	for (int j = 0; j < x_events.Count(); j++) {
 	    if (DEBUG_BREP_BOOLEAN) {
@@ -21516,13 +21564,36 @@ planar_face_boundaries_have_disjoint_interiors(
 }
 
 
+struct BooleanSurfaceContact {
+    const ON_BrepFace *face = NULL;
+    ON_2dPoint uv = ON_2dPoint::UnsetPoint;
+
+    int normal_side(const ON_3dPoint &point, double tolerance) const
+    {
+	ON_3dPoint foot;
+	ON_3dVector normal;
+	if (!face || !surface_EvNormal(face->SurfaceOf(), uv.x, uv.y, foot, normal) ||
+	    !normal.Unitize())
+	    return INDETERMINATE_BREP;
+	if (face->m_bRev)
+	    normal = -normal;
+	const double separation = normal * (point - foot);
+	if (separation > tolerance)
+	    return OUTSIDE_BREP;
+	if (separation < -tolerance)
+	    return INSIDE_BREP;
+	return INDETERMINATE_BREP;
+    }
+};
+
+
 static int
 point_brep_surface_location(const ON_3dPoint &pt, const ON_Brep *brep,
 			    ON_SimpleArray<Subsurface *> &surf_tree,
 			    const ON_BoundingBox &brep_bbox,
-			    const ON_Surface *&interior_surface)
+			    BooleanSurfaceContact &interior)
 {
-    interior_surface = NULL;
+    interior.face = NULL;
     if (brep == NULL || pt.IsUnset() || surf_tree.Count() != brep->m_S.Count()) {
 	return INDETERMINATE_BREP;
     }
@@ -21582,8 +21653,10 @@ point_brep_surface_location(const ON_3dPoint &pt, const ON_Brep *brep,
 		return INDETERMINATE_BREP;
 	    }
 	    if (location == INSIDE_FACE || location == ON_FACE_BOUNDARY) {
-		if (location == INSIDE_FACE)
-		    interior_surface = surface;
+		if (location == INSIDE_FACE) {
+		    interior.face = &face;
+		    interior.uv = uv;
+		}
 		return ON_BREP_SURFACE;
 	    }
 	    if (location == OUTSIDE_FACE &&
@@ -23423,9 +23496,10 @@ trimmed_face_point_brep_location(const ON_2dPoint &parameter,
 	return INDETERMINATE_BREP;
     }
 
-    const ON_Surface *interior_surface;
+    BooleanSurfaceContact interior;
     const int surface_location = point_brep_surface_location(point, brep,
-	surf_tree, brep_bbox, interior_surface);
+	surf_tree, brep_bbox, interior);
+    const ON_Surface *interior_surface = interior.face ? interior.face->SurfaceOf() : NULL;
     const ON_Surface *source = tface->m_face->SurfaceOf();
     ON_Plane peer_plane;
     if (interior_surface && source && interior_surface->IsPlanar(&peer_plane)) {
@@ -23454,6 +23528,15 @@ trimmed_face_point_brep_location(const ON_2dPoint &parameter,
 	if (planar_source && (brep_boolean_spheroid_side(*brep, point,
 		BOOLEAN_REFINED_SSI_TOL, inside) || ring_torus_side(*brep, point, inside)))
 	    return inside ? INSIDE_BREP : OUTSIDE_BREP;
+	// Even samples between trims may all lie within the coarse
+	// contact band. Require the local normal and a finer solid
+	// containment test to agree before resolving a shallow cut.
+	if (!probe_strip && planar_source) {
+	    const int side = interior.normal_side(point, BOOLEAN_REFINED_TRIM_TOL);
+	    if (side != INDETERMINATE_BREP && side == point_brep_location(point,
+		    brep, surf_tree, brep_bbox, BOOLEAN_REFINED_TRIM_TOL))
+		return side;
+	}
 	// A plane can cross a curved wall at the pointed end of a
 	// fragment. One sample within tolerance there cannot establish
 	// coincidence. Seek a definite side between the actual trims.

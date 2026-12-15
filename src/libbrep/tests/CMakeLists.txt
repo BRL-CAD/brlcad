@@ -705,6 +705,18 @@ foreach(order forward reverse)
   )
 endforeach()
 
+# Near tangency, a cut can appear to follow the elliptical cap rim.
+# Both crossings and the thin fragment between them must survive
+# regardless of which operand would own a coincident face.
+add_brep_boolean_fixture(brep_boolean_shallow_cap)
+foreach(order forward reverse)
+  add_brep_boolean_success_case(
+    brep_boolean_shallow_cap_${order} brep_boolean_shallow_cap ${order}.r
+    --require-faces 11 --require-trim-closure --require-material-match
+    --ray-tolerance 0.000005
+  )
+endforeach()
+
 # A short part of a curved section follows the rim of a tapered
 # shell. Losing the cut on one side used to force an approximation
 # that added material even though the resulting shell was closed.
@@ -1617,7 +1629,10 @@ add_exact_corpus_test(m35 r463 clipped_tire 13 16384 TIMEOUT 120 --ray-tolerance
 # strip obliquely, then exercise a separate case with one full ruling
 # at the new boundary and another inside the strip.
 add_exact_corpus_test(m35 r468 oblique_strip 7 65536 --ray-tolerance 0.000005 --require-trim-closure)
-add_exact_corpus_test(m35 r1070 boundary_ruling 12 65536 --ray-tolerance 0.000005 --require-trim-closure)
+add_exact_corpus_test(m35 r1070 boundary_ruling 13 65536
+  --ray-tolerance 0.000005 --require-trim-closure
+  --require-interval -1773.682035,227,904.5,0,-1,0,25.324005,49.940927
+)
 
 # An oblique section touches the rail at the join of two arcs.
 # Following the original trim loop at the contact preserves the hole.
@@ -1741,18 +1756,28 @@ add_exact_corpus_test(havoc r.bum1 repeated_cuts 15 65536 TIMEOUT 180 --ray-tole
 # intersection budget for subsequent cuts.
 add_exact_corpus_test(havoc r.wind11i2 partial_arcs 28 1048576 TIMEOUT 240 --ray-tolerance 0.000005 --require-trim-closure)
 
+# A 0.000033 mm strip lies between a plane and a curved wall. Start
+# inside the gap before it so the ray sees just this interval. Even
+# a million random rays did not detect the missing entry face.
+function(add_window_strip_test component case_name faces y timeout)
+  add_exact_corpus_test(havoc ${component} ${case_name} ${faces} 1048576
+    TIMEOUT ${timeout} --ray-tolerance 0.000005 --require-trim-closure
+    --require-interval 13014.54701096,${y},2408.81658351,0.3503947,0,0.936602132,0.000015,0.00004811
+  )
+endfunction()
+
 # Two loops share a straight edge between distinct nodes. Splitting
 # off an unrepresentable end used to drop the edge from both loops.
 # Sample densely since few lines meet these narrow sections.
-add_exact_corpus_test(havoc r.wind12 shared_cut 65 1048576 TIMEOUT 240 --ray-tolerance 0.000005 --require-trim-closure)
+add_window_strip_test(r.wind12 shared_cut 66 434 240)
 
 # A cut turns onto a rim at a joint. Retain the small coplanar
 # triangle at the corner and check the fitted trims at the vertex.
-add_exact_corpus_test(havoc r.wind12i4 planar_corner 27 1048576 TIMEOUT 240 --ray-tolerance 0.000005 --require-trim-closure)
+add_window_strip_test(r.wind12i4 planar_corner 28 430 240)
 
 # Coincident vertices belong to separate loops. A later cut hits a
 # joint on a curved trim and leaves a two-edge corner on a plane.
-add_exact_corpus_test(havoc r.wind13 fitted_corner 61 1048576 TIMEOUT 480 --ray-tolerance 0.000005 --require-trim-closure)
+add_window_strip_test(r.wind13 fitted_corner 62 -434 480)
 
 # Successive cuts can split a single source face into several polygons.
 # The last cuts must use the remaining contours, including their holes.
@@ -2086,9 +2111,16 @@ add_exact_corpus_test(m35 r130 disjoint_sections 8 65536)
 
 # A plane cuts a complete ruling on a previously trimmed cylinder.
 # The final subtraction crosses less than two intersection tolerances
-# between corners on the cap.  Exercise both crossing directions.
-add_exact_corpus_test(m35 r1065 corner_crossing 6 65536)
-add_exact_corpus_test(m35 r1078 corner_crossing 6 65536)
+# between corners on the cap. Shoot through the narrow part of the
+# cap in both directions. Losing it hides over 24 mm of material.
+add_exact_corpus_test(m35 r1065 corner_crossing 7 65536
+  --ray-tolerance 0.000005 --require-trim-closure
+  --require-interval -1773.682035,373,904.5,0,1,0,25.779984,50.396924
+)
+add_exact_corpus_test(m35 r1078 corner_crossing 7 65536
+  --ray-tolerance 0.000005 --require-trim-closure
+  --require-interval -1773.682035,-373,904.5,0,-1,0,25.780029,50.396926
+)
 
 # The first cutter stops 0.0000305 mm short of the exterior.  Losing
 # the pocket floor produces a valid solid with 585 missing intervals.
