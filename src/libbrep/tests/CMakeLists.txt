@@ -744,6 +744,17 @@ foreach(order forward reverse)
   )
 endforeach()
 
+# The center of a single-rim cap lies on or just outside a corner
+# of the clip. Neither case contributes a disk to the intersection.
+add_brep_boolean_fixture(brep_boolean_cap_corner)
+foreach(corner flush tilted)
+  add_brep_boolean_success_case(
+    brep_boolean_cap_corner_${corner} brep_boolean_cap_corner ${corner}.r
+    --require-faces 9 --require-trim-closure --require-material-match
+    --ray-tolerance 0.000005
+  )
+endforeach()
+
 # Near tangency, a cut can appear to follow the elliptical cap rim.
 # Both crossings and the thin fragment between them must survive
 # regardless of which operand would own a coincident face.
@@ -2787,6 +2798,7 @@ cmakefiles(
   brep_boolean_conic_strips.asc
   brep_boolean_tapered_panels.asc
   brep_boolean_rail_clearance.asc
+  brep_boolean_cap_corner.asc
   brep_boolean_rim_section.asc
   brep_boolean_trim_clearance.asc
   brep_boolean_wedge_corners.asc
