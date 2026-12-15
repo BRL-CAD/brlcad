@@ -121,11 +121,6 @@ include/analyze/nirt.h: ANALYZE_EXPORT void nirt_clear(struct nirt_state *ns, in
 include/analyze/nirt.h: ANALYZE_EXPORT void nirt_log(struct bu_vls *o, struct nirt_state *ns, int output_type);
 include/analyze/nirt.h: ANALYZE_EXPORT int nirt_help(struct bu_vls *h, struct nirt_state *ns, bu_opt_format_t ofmt);
 include/analyze/nirt.h: ANALYZE_EXPORT int nirt_line_segments(struct bv_vlblock **segs, struct nirt_state *ns);
-include/analyze/pnts.h: #define ANALYZE_OBJ_TO_PNTS_SURF  0x1 /**< @brief save only the first and last hit point on a ray */
-include/analyze/pnts.h: #define ANALYZE_OBJ_TO_PNTS_GRID  0x2 /**< @brief sample using an XYZ grid based on the bounding box (default if no method flags are specified) */
-include/analyze/pnts.h: #define ANALYZE_OBJ_TO_PNTS_RAND  0x4 /**< @brief sample using Marsaglia sampling on the bounding sphere with pseudo random numbers */
-include/analyze/pnts.h: #define ANALYZE_OBJ_TO_PNTS_SOBOL 0x8 /**< @brief sample using Marsaglia sampling on the bounding sphere with Sobol' low-discrepancy-sequence generation */
-include/analyze/pnts.h: DEPRECATED ANALYZE_EXPORT int analyze_obj_to_pnts(struct rt_pnts_internal *rpnts, double *avg_thickness, struct db_i *dbip, const char *obj, struct bn_tol *tol, int flags, int max_pnts, int max_time, int verbosity);
 include/analyze/polygonize.h: #define ANALYZE_POLYGONIZE_DEFAULT_MAX_CYCLE_TIME 30
 include/analyze/polygonize.h: #define ANALYZE_POLYGONIZE_DEFAULT_MINIMUM_FREE_MEM 150000000
 include/analyze/polygonize.h: #define ANALYZE_POLYGONIZE_PARAMS_DEFAULT { 0, 0, \

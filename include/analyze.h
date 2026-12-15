@@ -39,7 +39,6 @@
 #include "analyze/heal.h"
 #include "analyze/info.h"
 #include "analyze/interior.h"
-#include "analyze/pnts.h"
 #include "analyze/polygonize.h"
 #include "analyze/nirt.h"
 #include "analyze/worker.h"

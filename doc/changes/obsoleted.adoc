@@ -6,6 +6,12 @@ toc::[]
 The interfaces listed here have completed their deprecation or minimally impacting transition and are now obsolete.
 
 == 7.48.0
+include/analyze/pnts.h libanalyze
+	analyze_obj_to_pnts and its ANALYZE_OBJ_TO_PNTS_* flags removed in
+	favor of rt_gen_obj_pnts and RT_GEN_OBJ_PNTS_* in rt/shoot.h.  The
+	now-empty analyze/pnts.h header was also removed.
+	[deprecated 7.42]
+
 include/gcv/util.h
 	gcv_bottess_region_end and gcv_bottess removed.  The experimental
 	bottess implementation was incomplete, had no active callers, and

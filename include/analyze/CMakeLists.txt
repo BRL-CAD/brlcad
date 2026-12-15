@@ -10,7 +10,6 @@ set(
   info.h
   interior.h
   nirt.h
-  pnts.h
   polygonize.h
   voxelize.h
   worker.h
