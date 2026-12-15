@@ -13,6 +13,7 @@ changes made.  See document footer for additional details.
 --- 202X-XX-XX  Release 7.48.0                                     ---
 ----------------------------------------------------------------------
 
+* resolved nearly tangent parallel cylinders in B-Rep Booleans - Cliff Yapp
 * preserved bowed cuts along shallow B-Rep rims - Cliff Yapp
 * kept recessed walls after curved B-Rep cuts - Cliff Yapp
 * preserved thin walls at tilted ends of B-Rep bores - Cliff Yapp

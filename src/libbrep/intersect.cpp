@@ -7263,6 +7263,12 @@ shared_ruling_section(const ON_Surface *a, const ON_Surface *b,
 }
 
 
+namespace elliptical_sections {
+static bool circular_crossings(const ON_Surface *, const ON_Surface *,
+    const ON_3dVector &, double, ON_2dPointArray &);
+}
+
+
 // Parallel extrusions intersect along their common ruling direction.
 // One transverse section gives all the profile crossings, including
 // on shortened or reversed rails. At a transverse crossing only the
@@ -7289,35 +7295,46 @@ parallel_extrusion_sections(const ON_Surface *a, const ON_Surface *b,
 	return false;
 
     const ON_Interval height_a = a->Domain(1 - u), height_b = b->Domain(1 - v);
-    std::unique_ptr<ON_Curve> rail_a(a->IsoCurve(u, height_a.Min()));
-    std::unique_ptr<ON_Curve> rail_b(b->IsoCurve(v, height_b.Min()));
-    if (!rail_a || !rail_b)
-	return false;
-    ON_Xform project;
-    project.PlanarProjection(ON_Plane(rail_a->PointAtStart(), axis));
-    if (!rail_a->Transform(project) || !rail_b->Transform(project))
-	return false;
-    ON_SimpleArray<ON_X_EVENT> crossings;
-    const int count = ON_Intersect(rail_a.get(), rail_b.get(), crossings, tolerance);
-    if (count <= 0 || count != crossings.Count())
-	return false;
+    ON_2dPointArray parameters;
+    const bool circular = elliptical_sections::circular_crossings(a, b, axis, roundoff, parameters);
+    if (!circular) {
+	std::unique_ptr<ON_Curve> rail_a(a->IsoCurve(u, height_a.Min()));
+	std::unique_ptr<ON_Curve> rail_b(b->IsoCurve(v, height_b.Min()));
+	if (!rail_a || !rail_b)
+	    return false;
+	ON_Xform project;
+	project.PlanarProjection(ON_Plane(rail_a->PointAtStart(), axis));
+	if (!rail_a->Transform(project) || !rail_b->Transform(project))
+	    return false;
+	ON_SimpleArray<ON_X_EVENT> crossings;
+	const int count = ON_Intersect(rail_a.get(), rail_b.get(), crossings, tolerance);
+	if (count <= 0 || count != crossings.Count())
+	    return false;
+	for (int i = 0; i < count; ++i) {
+	    const ON_X_EVENT &hit = crossings[i];
+	    if (hit.m_type != ON_X_EVENT::ccx_point)
+		return false;
+	    parameters.Append(ON_2dPoint(hit.m_a[0], hit.m_b[0]));
+	}
+    }
 
     ON_ClassArray<ON_SSX_EVENT> pending;
-    for (int i = 0; i < count; ++i) {
-	const ON_X_EVENT &hit = crossings[i];
-	if (hit.m_type != ON_X_EVENT::ccx_point ||
-	    !a->Domain(u).Includes(hit.m_a[0]) || !b->Domain(v).Includes(hit.m_b[0]))
+    for (int i = 0; i < parameters.Count(); ++i) {
+	const ON_2dPoint &hit = parameters[i];
+	if (!a->Domain(u).Includes(hit.x) || !b->Domain(v).Includes(hit.y))
 	    return false;
 	ON_2dPoint uv_a[2], uv_b[2];
-	uv_a[0][u] = uv_a[1][u] = hit.m_a[0];
-	uv_b[0][v] = uv_b[1][v] = hit.m_b[0];
+	uv_a[0][u] = uv_a[1][u] = hit.x;
+	uv_b[0][v] = uv_b[1][v] = hit.y;
 	uv_a[0][1 - u] = height_a.Min();
 	uv_b[0][1 - v] = height_b.Min();
-	ON_3dVector na, nb;
-	if (!a->EvNormal(uv_a[0].x, uv_a[0].y, na) ||
-	    !b->EvNormal(uv_b[0].x, uv_b[0].y, nb) ||
-	    na.IsParallelTo(nb))
-	    return false;
+	if (!circular) {
+	    ON_3dVector na, nb;
+	    if (!a->EvNormal(uv_a[0].x, uv_a[0].y, na) ||
+		!b->EvNormal(uv_b[0].x, uv_b[0].y, nb) ||
+		na.IsParallelTo(nb))
+		return false;
+	}
 
 	const ON_3dPoint p = a->PointAt(uv_a[0].x, uv_a[0].y);
 	const ON_3dPoint q = b->PointAt(uv_b[0].x, uv_b[0].y);
@@ -11304,6 +11321,53 @@ quadrant_fraction(double cosine, double sine)
 {
     const double angle = std::atan2(sine, cosine);
     return quadrant_fraction(angle < 0.0 ? angle + 2.0 * ON_PI : angle);
+}
+
+
+// The two intersections of circular rails may be close enough for
+// a curve walk to miss both. Strict triangle inequalities certify
+// two transverse crossings even when the normals appear parallel.
+static bool
+circular_crossings(const ON_Surface *first, const ON_Surface *second,
+    const ON_3dVector &axis, double roundoff, ON_2dPointArray &parameters)
+{
+    const auto circle = [&](const ON_Surface *surface, Rail &rail) {
+	const ON_NurbsSurface *wall = elliptical_strip(surface);
+	if (!wall || !rail.load(*wall, 0, roundoff))
+	    return false;
+	const double radius = rail.a.Length();
+	return radius > roundoff && std::fabs(radius - rail.b.Length()) <= roundoff &&
+	    std::fabs(axis * rail.a) <= roundoff && std::fabs(axis * rail.b) <= roundoff &&
+	    std::fabs(rail.a * rail.b) <= roundoff * radius;
+    };
+    Rail a, b;
+    if (!circle(first, a) || !circle(second, b))
+	return false;
+
+    ON_3dVector along = b.center - a.center;
+    along -= (axis * along) * axis;
+    const double distance = along.Length(), r = a.a.Length(), s = b.a.Length();
+    if (distance >= r + s - roundoff || distance <= std::fabs(r - s) + roundoff ||
+	!along.Unitize())
+	return false;
+
+    // Factor the differences of squares to retain the short chord
+    // near either internal or external tangency.
+    const double t = 0.5 * (distance + (r - s) * (r + s) / distance);
+    if (std::fabs(t) >= r)
+	return false;
+    const double half = std::sqrt((r - t) * (r + t));
+    if (!std::isfinite(half) || half <= roundoff)
+	return false;
+    const ON_3dVector offset = half * ON_CrossProduct(axis, along);
+    for (int sign : {-1, 1}) {
+	const ON_3dVector p = t * along + sign * offset;
+	const ON_3dVector q = p - distance * along;
+	ON_2dPoint &hit = parameters.AppendNew();
+	hit.x = first->Domain(0).ParameterAt(quadrant_fraction(p * a.a, p * a.b));
+	hit.y = second->Domain(0).ParameterAt(quadrant_fraction(q * b.a, q * b.b));
+    }
+    return true;
 }
 
 

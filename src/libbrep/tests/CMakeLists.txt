@@ -488,6 +488,20 @@ add_brep_boolean_success_case(
   --require-interval 939.999975,-800,3710,0,0,1,10,90
 )
 
+# The cutter reaches 0.00025 mm across the outer wall in each
+# direction. A ray through the centers checks where the cut starts.
+add_brep_boolean_fixture(brep_boolean_grazing_cylinders)
+add_brep_boolean_success_case(
+  brep_boolean_grazing_cylinders_outside brep_boolean_grazing_cylinders shallow.r
+  --require-faces 5 --require-trim-closure --require-material-match
+  --ray-tolerance 0.000005 --require-interval -40,0,5,1,0,0,10,69.99975
+)
+add_brep_boolean_success_case(
+  brep_boolean_grazing_cylinders_inside brep_boolean_grazing_cylinders bore.r
+  --require-faces 6 --require-trim-closure --require-material-match
+  --ray-tolerance 0.000005 --require-interval -40,0,5,1,0,0,10,50.00025
+)
+
 # Equal radii put both turns close to a common support. At 0.00015 mm
 # offset the branches are distinct but the overlap search can join them.
 add_brep_boolean_fixture(brep_boolean_crossed_cylinders)
@@ -2778,6 +2792,7 @@ cmakefiles(
   brep_boolean_stepped_notch.asc
   brep_boolean_split_caps.asc
   brep_boolean_common_support.asc
+  brep_boolean_grazing_cylinders.asc
   brep_boolean_crossed_cylinders.asc
   brep_boolean_periodic_inner_loop.asc
   brep_boolean_periodic_chain.asc

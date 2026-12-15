@@ -2448,21 +2448,20 @@ check_centered_sphere_torus()
 
 
 static int
-check_parallel_cylinder_sections(bool clipped)
+check_parallel_cylinder_sections(double radius, double other_radius, double spacing, bool clipped)
 {
     // Place both seams away from the two close vertical lines. The
     // shorter cylinder limits both ends of each intersection.
-    const double radius = 5.0;
     const double half_height = 6.0;
-    const double spacing = 2.0 * radius - 0.02;
-    const double x = 0.5 * spacing;
+    const double x = (spacing * spacing + radius * radius - other_radius * other_radius) /
+	(2.0 * spacing);
     const double y = std::sqrt(radius * radius - x * x);
     const ON_Plane base(ON_3dPoint(0, 0, -2.0 * half_height),
 	ON_3dVector::YAxis, -ON_3dVector::XAxis);
     const ON_Plane offset(ON_3dPoint(spacing, 0, -half_height),
 	ON_3dVector::YAxis, -ON_3dVector::XAxis);
     const ON_Cylinder tall(ON_Circle(base, radius), 4.0 * half_height);
-    const ON_Cylinder short_cylinder(ON_Circle(offset, radius), 2.0 * half_height);
+    const ON_Cylinder short_cylinder(ON_Circle(offset, other_radius), 2.0 * half_height);
     ON_NurbsSurface a, b;
     if (!normalized_cylinders(tall, short_cylinder, a, b))
 	return 1;
@@ -2473,9 +2472,12 @@ check_parallel_cylinder_sections(bool clipped)
 	    !b.Reverse(1) || !b.Transpose()))
 	return 1;
 
+    // Whole circles need no surface subdivision. The clipped rail
+    // still exercises the general profile intersection.
+    const size_t budget = clipped ? 0 : 1;
     for (int order = 0; order < 2; ++order) {
 	ON_ClassArray<ON_SSX_EVENT> events;
-	if (!transverse_sections(order ? &b : &a, order ? &a : &b, 2, false, events))
+	if (!transverse_sections(order ? &b : &a, order ? &a : &b, 2, false, events, budget))
 	    return 1;
 	int positive = 0;
 	for (int i = 0; i < events.Count(); ++i) {
@@ -2989,7 +2991,11 @@ main(int, char *argv[])
 	check_truncated_cylinder_section(0.0) +
 	check_disjoint_cylinder_sections(200.0, 0.2, true) +
 	check_disjoint_cylinder_sections(24.0, 0.005, false) +
-	check_parallel_cylinder_sections(false) + check_parallel_cylinder_sections(true) +
+	check_parallel_cylinder_sections(5.0, 5.0, 9.98, false) +
+	check_parallel_cylinder_sections(5.0, 5.0, 9.98, true) +
+	// Unequal radii, just inside external and internal tangency.
+	check_parallel_cylinder_sections(5.0, 10.0, 14.9999, false) +
+	check_parallel_cylinder_sections(5.0, 10.0, 5.0001, false) +
 	check_sheared_cylinder_sections() +
 	check_coincident_cylinder_events() +
 	check_grazing_cylinder_hits() +
