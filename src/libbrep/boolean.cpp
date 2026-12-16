@@ -38754,7 +38754,7 @@ boolean_align_stitched_corners(ON_Brep &brep, const ON_Brep &a,
 // Two curved edges can define distinct nearby corners. Only consider
 // continuing a second rim if exactly one curve misses the vertex. The
 // two incident trim loops must independently confirm its endpoint.
-static const ON_BrepEdge *
+static ON_BrepEdge *
 boolean_displaced_rim(ON_Brep &brep, const ON_BrepVertex &vertex,
     ON_BrepEdge *&continuation)
 {
@@ -39040,11 +39040,128 @@ boolean_trim_follows_segment(const ON_BrepTrim &trim, const ON_BrepEdge &edge,
 }
 
 
-// Stitching can leave a planar loop at an old corner after the
-// adjacent faces have been split. Use the model vertex or a single
-// curved rim only if each incident edge has a trim there and the
-// only conflicting trims meet one another on a single affine face.
-// The caller discards the trial solid on any failure.
+// A later cut can meet a sampled section at a shallow angle. The
+// polyline and the curved rim then end at one corner on their common
+// face while both opposite trims agree with the third edge. Only the
+// latter corner has independent support from all three faces.
+static bool
+boolean_split_corner(ON_Brep &brep, const ON_BrepVertex &vertex,
+    ON_BrepEdge &rim, double limit, ON_BrepTrim *&arc, ON_BrepTrim *&line,
+    ON_3dPoint &target)
+{
+    if (vertex.EdgeCount() != 3 || rim.TrimCount() != 2 || rim.IsClosed() ||
+	rim.SpanCount() != 1)
+	return false;
+    const int index = vertex.m_vertex_index;
+    const auto endpoint = [index](const ON_BrepEdge &edge) {
+	return edge.PointAt(edge.Domain()[edge.m_vi[1] == index]);
+    };
+    const auto lift = [index](const ON_BrepTrim &trim) {
+	const bool end = trim.Edge()->m_vi[1] == index;
+	return boolean_lifted_trim_endpoint(trim, end != trim.m_bRev3d);
+    };
+    if (endpoint(rim).DistanceTo(vertex.Point()) > INTERSECTION_TOL)
+	return false;
+
+    // Follow the trim that ends at the model vertex to its neighbor.
+    const int side = lift(*rim.Trim(0)).DistanceTo(vertex.Point()) <= INTERSECTION_TOL ? 0 : 1;
+    arc = rim.Trim(side);
+    const ON_BrepTrim &peer = *rim.Trim(1 - side);
+    target = lift(peer);
+    const double gap = target.DistanceTo(vertex.Point());
+    if (!target.IsValid() || !(gap > BN_TOL_DIST && gap <= limit) ||
+	lift(*arc).DistanceTo(vertex.Point()) > INTERSECTION_TOL)
+	return false;
+    const bool end = (rim.m_vi[1] == index) != arc->m_bRev3d;
+    const int neighbor = end ? brep.NextTrim(arc->m_trim_index) :
+	brep.PrevTrim(arc->m_trim_index);
+    if (neighbor < 0)
+	return false;
+    line = &brep.m_T[neighbor];
+    const ON_BrepEdge *section = line->Edge();
+    if (!section || line->m_vi[!end] != index || section->IsClosed() ||
+	section->TrimCount() != 2 ||
+	section->Degree() != 1 || section->SpanCount() < 2 ||
+	endpoint(*section).DistanceTo(vertex.Point()) > INTERSECTION_TOL ||
+	lift(*line).DistanceTo(vertex.Point()) > INTERSECTION_TOL)
+	return false;
+    const ON_BrepTrim *opposite = section->Trim(section->Trim(0) == line ? 1 : 0);
+    if (opposite->Face() == peer.Face() || opposite->Face() == arc->Face() ||
+	peer.Face() == arc->Face() ||
+	!(lift(*opposite).DistanceTo(target) <= BOOLEAN_REFINED_SSI_TOL))
+	return false;
+
+    for (int i = 0; i < vertex.EdgeCount(); ++i) {
+	const ON_BrepEdge &edge = brep.m_E[vertex.m_ei[i]];
+	if (&edge == &rim || &edge == section)
+	    continue;
+	if (edge.IsClosed() || edge.TrimCount() != 2)
+	    return false;
+	const auto *first = edge.Trim(0)->Face();
+	const auto *second = edge.Trim(1)->Face();
+	return ((first == peer.Face() && second == opposite->Face()) ||
+		(first == opposite->Face() && second == peer.Face())) &&
+	    endpoint(edge).DistanceTo(target) <= BOOLEAN_REFINED_SSI_TOL &&
+	    lift(*edge.Trim(0)).DistanceTo(target) <= BOOLEAN_REFINED_SSI_TOL &&
+	    lift(*edge.Trim(1)).DistanceTo(target) <= BOOLEAN_REFINED_SSI_TOL;
+    }
+    return false;
+}
+
+
+// Restrict the rim and its synchronized trim to their original loci.
+// Only the terminal polyline span may change shape. The caller checks
+// the entire length of both edges on both surfaces.
+static bool
+boolean_restrict_corner(ON_Brep &brep, ON_BrepVertex &vertex,
+    ON_BrepTrim &arc, ON_BrepTrim &line, const ON_3dPoint &target)
+{
+    ON_BrepEdge &rim = *arc.Edge();
+    ON_BrepEdge &section = *line.Edge();
+    const bool end = rim.m_vi[1] == vertex.m_vertex_index;
+    const bool last = end != arc.m_bRev3d;
+    double t;
+    if (!point_3d_to_curve_parameter_with_tolerance(target, &rim,
+	    BOOLEAN_REFINED_TRIM_TOL, t, false))
+	return false;
+    ON_Interval model_domain = rim.Domain();
+    ON_Interval parameter_domain = arc.Domain();
+    const double fraction = model_domain.NormalizedParameterAt(t);
+
+    // A second crossing elsewhere on the rim could have the same
+    // endpoint. Bound the entire discarded tail by the corner gap.
+    ON_Interval tail_domain = model_domain;
+    tail_domain[!end] = t;
+    std::unique_ptr<ON_Curve> removed(rim.DuplicateCurve());
+    if (!removed || !tail_domain.IsIncreasing() || !removed->Trim(tail_domain) ||
+	!brep_curve_locus_within_ball(*removed, vertex.Point(),
+	    vertex.Point().DistanceTo(target) + BOOLEAN_REFINED_TRIM_TOL))
+	return false;
+
+    model_domain[end] = t;
+    parameter_domain[last] = parameter_domain.ParameterAt(
+	arc.m_bRev3d ? 1.0 - fraction : fraction);
+    std::unique_ptr<ON_Curve> model(rim.DuplicateCurve());
+    std::unique_ptr<ON_Curve> parameter(arc.DuplicateCurve());
+    if (!model || !parameter || !model_domain.IsIncreasing() || !parameter_domain.IsIncreasing() ||
+	!model->Trim(model_domain) || !parameter->Trim(parameter_domain))
+	return false;
+
+    const ON_3dPoint uv = parameter->PointAt(parameter_domain[last]);
+    if (!(arc.SurfaceOf()->PointAt(uv.x, uv.y).DistanceTo(target) <= BOOLEAN_REFINED_TRIM_TOL))
+	return false;
+    const bool section_end = section.m_vi[1] == vertex.m_vertex_index;
+    std::unique_ptr<ON_Curve> polyline(boolean_adjusted_endpoint(section, section_end, target));
+    std::unique_ptr<ON_Curve> trace(boolean_adjusted_endpoint(line, section_end != line.m_bRev3d, uv));
+    return polyline && trace && section.ChangeEdgeCurve(brep.AddEdgeCurve(polyline.release())) &&
+	boolean_install_rim(brep, rim, arc, line, model, parameter, trace) && vertex.SetPoint(target);
+}
+
+
+// Stitching can leave one loop at an old corner. Check for a cut
+// across a sampled section before using the model vertex or a rim
+// to realign a planar loop. The caller discards the trial solid on
+// any failure.
 static bool
 boolean_align_rim_corners(ON_Brep &brep, const ON_Brep &a, const ON_Brep &b)
 {
@@ -39056,8 +39173,19 @@ boolean_align_rim_corners(ON_Brep &brep, const ON_Brep &a, const ON_Brep &b)
 	if (vertex.EdgeCount() < 2)
 	    continue;
 	ON_BrepEdge *continuation = nullptr;
-	const ON_BrepEdge *rim = vertex.EdgeCount() >= 3 ?
+	ON_BrepEdge *rim = vertex.EdgeCount() >= 3 ?
 	    boolean_displaced_rim(brep, vertex, continuation) : nullptr;
+	if (rim && !continuation) {
+	    ON_BrepTrim *arc = nullptr, *line = nullptr;
+	    ON_3dPoint target;
+	    if (boolean_split_corner(brep, vertex, *rim, limit, arc, line, target)) {
+		if (!boolean_restrict_corner(brep, vertex, *arc, *line, target))
+		    return false;
+		changed.insert(arc->m_ei);
+		changed.insert(line->m_ei);
+		continue;
+	    }
+	}
 	if (!rim && !boolean_anchored_corner(brep, vertex))
 	    continue;
 	ON_3dPoint point = rim ?

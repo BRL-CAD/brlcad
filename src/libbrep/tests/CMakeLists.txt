@@ -946,6 +946,13 @@ add_brep_boolean_success_case(
   --require-faces 24 --max-trim-gap 0.000001 --max-edge-spans 32 --require-material-match
   --ray-tolerance 0.000005 TIMEOUT_SECONDS 180
 )
+# A shallow cut across the sampled cylinder section left one loop
+# 0.000624 mm past the corner shared by the other two faces.
+add_brep_boolean_success_case(
+  brep_boolean_rim_corner brep_boolean_trim_ends rim_corner.r
+  --require-faces 10 --require-trim-closure --require-material-match
+  --ray-tolerance 0.000005
+)
 # The adjacent cylindrical faces share a support. Discarding the rim
 # cuts leaves 34 unmatched edges. Keep the short connecting edges in
 # the refined result to close the gap within 0.0002 mm.
