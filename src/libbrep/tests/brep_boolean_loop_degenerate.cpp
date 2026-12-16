@@ -251,7 +251,7 @@ check_tangent_knot()
 		return 1;
 	    for (const ON_Curve *boundary : boundaries) {
 		double t, knot;
-		const bool found = boolean_supporting_contact(linked, *boundary,
+		const bool found = boolean_isolated_line_hit(linked, *boundary,
 		    INTERSECTION_TOL, t, knot);
 		if (found != ZERO(delta))
 		    return 1;
@@ -271,6 +271,51 @@ check_tangent_knot()
 // The endpoint of this quarter ellipse touches the middle of
 // a straight segment. Unequal weights move the parameter of that
 // midpoint. A secant or near miss must go to ordinary intersection.
+static int
+check_shallow_crossing()
+{
+    // The rational quadratic crosses the line at its midpoint. With
+    // weights 1,2,1 the signed numerator there is (-2 - 8 + 10)/4.
+    const double gap = 2.0 * INTERSECTION_TOL;
+    const double weight = 2.0;
+    const double middle = 0.5 * LOOP_LENGTH;
+    ON_LineCurve cut(ON_2dPoint(0.0, 0.0), ON_2dPoint(LOOP_LENGTH, 0.0));
+    ON_NurbsCurve arc(2, true, 3, 3);
+    if (!arc.MakeClampedUniformKnotVector() ||
+	!arc.SetCV(0, ON_3dPoint(0.0, -gap, 0.0)) ||
+	!arc.SetCV(1, ON_4dPoint(weight * middle, -weight * gap, 0.0, weight)) ||
+	!arc.SetCV(2, ON_3dPoint(LOOP_LENGTH, 5.0 * gap, 0.0)))
+	return 1;
+
+    const ON_3dPoint hit(middle, 0.0, 0.0);
+    double t, u;
+    const auto crossing = [&](const ON_LineCurve &line) {
+	return boolean_isolated_line_hit(line, arc, INTERSECTION_TOL,
+	    t, u, BooleanEndpointMode::Crossing);
+    };
+    // A hit on the infinite extension is outside the finite cut.
+    const ON_LineCurve short_cut(ON_2dPoint(0.0, 0.0), ON_2dPoint(middle * 0.5, 0.0));
+    if (crossing(short_cut))
+	return 1;
+    for (bool reverse : {false, true}) {
+	if ((reverse && !arc.Reverse()) ||
+	    !crossing(cut) ||
+	    arc.PointAt(u).DistanceTo(hit) > ON_ZERO_TOLERANCE ||
+	    cut.PointAt(t).DistanceTo(hit) > ON_ZERO_TOLERANCE)
+	    return 1;
+    }
+    // An endpoint inside the overlap band and two crossings both
+    // require the ordinary intersection events.
+    if (!arc.SetCV(2, ON_3dPoint(0.0, -0.5 * INTERSECTION_TOL, 0.0)) ||
+	crossing(cut) ||
+	!arc.SetCV(2, ON_3dPoint(0.0, gap, 0.0)) ||
+	!arc.SetCV(0, ON_3dPoint(LOOP_LENGTH, gap, 0.0)) ||
+	crossing(cut))
+	return 1;
+    return 0;
+}
+
+
 static int
 check_supporting_endpoint()
 {
@@ -293,9 +338,9 @@ check_supporting_endpoint()
 	    if (reverse && !edge.Reverse())
 		return 1;
 	    double t, knot;
-	    if (boolean_supporting_contact(edge, arc, INTERSECTION_TOL, t, knot))
+	    if (boolean_isolated_line_hit(edge, arc, INTERSECTION_TOL, t, knot))
 		return 1;
-	    const bool found = boolean_supporting_contact(edge, arc,
+	    const bool found = boolean_isolated_line_hit(edge, arc,
 		INTERSECTION_TOL, t, knot, BooleanEndpointMode::Shared);
 	    if (found != ZERO(drop) || (found &&
 		(!EQUAL(t, edge.Domain()[reverse ? 1 : 0]) ||
@@ -310,7 +355,7 @@ check_supporting_endpoint()
 		!cut.MakeClampedUniformKnotVector())
 		return 1;
 	    double t, knot;
-	    const bool found = boolean_supporting_contact(cut, arc,
+	    const bool found = boolean_isolated_line_hit(cut, arc,
 		INTERSECTION_TOL, t, knot, BooleanEndpointMode::Project);
 	    if (found != ZERO(delta))
 		return 1;
@@ -679,6 +724,7 @@ main(int, char *argv[])
 	check_trim_rectangles() +
 	check_translated_segment() +
 	check_tangent_knot() + check_supporting_endpoint() + check_point_contact() +
+	check_shallow_crossing() +
 	check_single_collinear_retrace() +
 	check_thin_rectangle_is_retained() +
 	check_repeated_crossing_is_retained();

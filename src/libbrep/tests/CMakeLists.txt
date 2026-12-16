@@ -953,6 +953,13 @@ add_brep_boolean_success_case(
   --require-faces 10 --require-trim-closure --require-material-match
   --ray-tolerance 0.000005
 )
+# At a shallow crossing, opposite ends of the apparent overlap on
+# the two planar faces put the same corner over 17 mm apart.
+add_brep_boolean_success_case(
+  brep_boolean_shallow_crossing brep_boolean_trim_ends edge_wall.r
+  --require-faces 12 --require-trim-closure --require-material-match
+  --ray-tolerance 0.000005 TIMEOUT_SECONDS 90
+)
 # The adjacent cylindrical faces share a support. Discarding the rim
 # cuts leaves 34 unmatched edges. Keep the short connecting edges in
 # the refined result to close the gap within 0.0002 mm.

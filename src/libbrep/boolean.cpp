@@ -1716,8 +1716,8 @@ intersect_boolean_curves(
 	throw InvalidGeometry("Curve intersection given a null curve.\n");
     }
     double a, b;
-    if (boolean_supporting_contact(*first_curve, *second_curve, tolerance, a, b, endpoints) ||
-	boolean_supporting_contact(*second_curve, *first_curve, tolerance, b, a, endpoints))
+    if (boolean_isolated_line_hit(*first_curve, *second_curve, tolerance, a, b, endpoints) ||
+	boolean_isolated_line_hit(*second_curve, *first_curve, tolerance, b, a, endpoints))
     {
 	ON_X_EVENT &event = events.AppendNew();
 	event.m_type = ON_X_EVENT::ccx_point;
@@ -2619,20 +2619,35 @@ struct BooleanBoundarySection {
     const ON_Curve &model;
     BooleanWallPairs *prefer_second;
 
-    bool match_outer_edge(int index) const
+    const ON_BrepTrim *outer_mate(int index) const
     {
 	const ON_BrepLoop *outer = face.OuterLoop();
 	const ON_BrepTrim *trim = outer ? outer->Trim(index) : nullptr;
 	const ON_BrepEdge *edge = trim ? trim->Edge() : nullptr;
 	if (!edge || edge->TrimCount() != 2)
-	    return false;
+	    return nullptr;
+	const ON_BrepTrim *other = edge->Trim(edge->Trim(0) == trim ? 1 : 0);
+	if (!other || other->Edge() != edge || !other->Face() || other->Face() == &face)
+	    return nullptr;
+	return other;
+    }
 
+    bool shared_planar_edge(int index) const
+    {
+	const ON_BrepTrim *mate = outer_mate(index);
+	return mate && mate->Edge()->Degree() == 1 && face.IsPlanar() &&
+	    mate->Face()->IsPlanar();
+    }
+
+    bool match_outer_edge(int index) const
+    {
 	// Two cuts by the same tool can generate different polylines
 	// along a single edge. Check the adjacent wall against the
 	// other support before comparing the complete model curves.
-	const ON_BrepTrim *other = edge->Trim(edge->Trim(0) == trim ? 1 : 0);
-	if (!other || other->Face() == &face)
+	const ON_BrepTrim *other = outer_mate(index);
+	if (!other)
 	    return false;
+	const ON_BrepEdge *edge = other->Edge();
 	const auto *wall = ON_NurbsSurface::Cast(other->SurfaceOf());
 	const auto *support = ON_NurbsSurface::Cast(peer.SurfaceOf());
 	if (!wall || !support || !coincident_ruled_patches(*wall, *support, ON_ZERO_TOLERANCE))
@@ -2702,7 +2717,14 @@ get_curve_intervals_inside_or_on_face(
 	for (int j = 0; j < face_loops[i].Count(); ++j) {
 	    const int event_start = ccx_events.Count();
 	    const ON_Curve *boundary = face_loops[i][j];
-	    intersect_boolean_curves(curve2D, boundary, ccx_events, isect_tol);
+	    // At a shallow crossing each plane can take a different
+	    // end of a long overlap. On refinement use the isolated
+	    // root on the shared edge when the controls prove one.
+	    const bool crossing = boolean_ssi_tolerance < INTERSECTION_TOL &&
+		section && i == 0 && boundary && boundary->Degree() == 1 &&
+		curve2D && curve2D->Degree() > 1 && section->shared_planar_edge(j);
+	    intersect_boolean_curves(curve2D, boundary, ccx_events, isect_tol,
+		crossing ? BooleanEndpointMode::Crossing : BooleanEndpointMode::Ignore);
 	    // A straight cut can meet a circle at most twice.  A cluster of
 	    // proximity events near tangency can mimic a sequence of cuts.
 	    // Resolve those contacts at the precision of the UV geometry.

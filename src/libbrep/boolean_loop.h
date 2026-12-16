@@ -12,25 +12,47 @@
 
 #include <algorithm>
 #include <cmath>
+#include <limits>
 #include <vector>
 
 #include "brep.h"
 #include "brep/intersect.h"
 
 
-// Only loop arrangements have vertices to identify across the two
-// curves. A section being traced or clipped can still extend past
-// either endpoint, so keep its ordinary intersection events.
-enum class BooleanEndpointMode { Ignore, Shared, Project };
+// Only arrangements can identify shared or projected vertices.
+// During clipping a crossing must lie inside the two curves.
+enum class BooleanEndpointMode { Ignore, Crossing, Shared, Project };
 
 
-// A straight cut can support a spline at a clamped endpoint or
-// an interpolated interior knot. Iteration near such contacts can
-// report many crossings. With positive weights, controls strictly
-// on one side away from the contact rule out any further roots.
+// With positive weights, one sign change of the Bezier controls
+// implies exactly one crossing of the supporting line. A shallow
+// crossing can stay in the overlap band for a long time, so stop
+// on parameter resolution rather than distance to the line.
+static double
+boolean_bracketed_crossing(const ON_NurbsCurve &curve, const ON_Line &line,
+    const ON_3dVector &normal, int last_side)
+{
+    ON_Interval bracket = curve.Domain();
+    for (int i = 0; i < std::numeric_limits<double>::digits; ++i) {
+	const double mid = bracket.Mid();
+	if (!bracket.Includes(mid, true))
+	    break;
+	const double offset = normal * (curve.PointAt(mid) - line.from);
+	if (offset * last_side > 0.0)
+	    bracket[1] = mid;
+	else
+	    bracket[0] = mid;
+    }
+    return bracket.Mid();
+}
+
+
+// A straight cut can also support a spline at a clamped endpoint or
+// an interpolated interior knot. Controls strictly on one side away
+// from the contact rule out any further roots.
 static bool
-boolean_supporting_contact(const ON_Curve &cut, const ON_Curve &boundary,
-    double tolerance, double &cut_parameter, double &knot,
+boolean_isolated_line_hit(const ON_Curve &cut, const ON_Curve &boundary,
+    double tolerance, double &cut_parameter, double &boundary_parameter,
     BooleanEndpointMode endpoints = BooleanEndpointMode::Ignore)
 {
     if (cut.Degree() != 1 || cut.SpanCount() != 1)
@@ -47,6 +69,9 @@ boolean_supporting_contact(const ON_Curve &cut, const ON_Curve &boundary,
 	    return false;
 	curve = &joined;
     }
+    const bool can_cross = endpoints == BooleanEndpointMode::Crossing &&
+	curve != &joined && curve->SpanCount() == 1 &&
+	cut.Dimension() == 2 && boundary.Dimension() == 2;
     const int knot_controls = 2 * curve->Degree() + 1;
     if (curve->Degree() < 2 || !curve->IsClamped() ||
 	(endpoints == BooleanEndpointMode::Ignore && curve->CVCount() < knot_controls))
@@ -79,6 +104,7 @@ boolean_supporting_contact(const ON_Curve &cut, const ON_Curve &boundary,
     const double transforms = recover_endpoints ? 2.0 : 1.0;
     const double roundoff = std::min(tolerance, transforms * transform_roundoff * scale);
     int first = -1, count = 0, side = 0;
+    bool crossing = false;
     for (int i = 0; i < curve->CVCount(); ++i) {
 	ON_3dPoint p;
 	if (!(curve->Weight(i) > ON_ZERO_TOLERANCE) || !curve->GetCV(i, p) || !p.IsValid())
@@ -92,31 +118,42 @@ boolean_supporting_contact(const ON_Curve &cut, const ON_Curve &boundary,
 	    ++count;
 	} else {
 	    const int sign = d > 0.0 ? 1 : -1;
-	    if (side && side != sign)
-		return false;
+	    if (side && side != sign) {
+		if (!can_cross || crossing || count)
+		    return false;
+		crossing = true;
+	    }
 	    side = sign;
 	}
     }
 
-    if (!count)
+    if (!crossing && !count)
 	return false;
-    const bool endpoint = first == 0 || first + count == curve->CVCount();
-    if (endpoint) {
-	// A whole span of controls on the line would allow overlap.
-	if (endpoints == BooleanEndpointMode::Ignore || count > curve->Degree())
+    const bool endpoint = count && (first == 0 || first + count == curve->CVCount());
+    if (crossing) {
+	// Near an existing endpoint the topology can also require a rim
+	// contact. Keep the ordinary events until both ends are resolved.
+	if (count || std::fabs(normal * (curve->PointAtStart() - line.from)) <= tolerance ||
+	    std::fabs(normal * (curve->PointAtEnd() - line.from)) <= tolerance)
 	    return false;
-	knot = first == 0 ? curve->Domain().Min() : curve->Domain().Max();
+	boundary_parameter = boolean_bracketed_crossing(*curve, line, normal, side);
+    } else if (endpoint) {
+	// A whole span of controls on the line would allow overlap.
+	if (endpoints == BooleanEndpointMode::Ignore || endpoints == BooleanEndpointMode::Crossing ||
+	    count > curve->Degree())
+	    return false;
+	boundary_parameter = first == 0 ? curve->Domain().Min() : curve->Domain().Max();
     } else {
 	constexpr int tangent_controls = 3; // Contact and one neighbour on each side.
 	if (count != tangent_controls || curve->CVCount() < knot_controls)
 	    return false;
 	const int center = first + 1;
-	knot = curve->Knot(center);
-	if (!EQUAL(knot, curve->Knot(center + curve->Degree() - 1)))
+	boundary_parameter = curve->Knot(center);
+	if (!EQUAL(boundary_parameter, curve->Knot(center + curve->Degree() - 1)))
 	    return false;
     }
-    const ON_3dPoint touch = curve->PointAt(knot);
-    if (curve == &joined && !(boundary.PointAt(knot).DistanceTo(touch) <= roundoff))
+    const ON_3dPoint touch = curve->PointAt(boundary_parameter);
+    if (curve == &joined && !(boundary.PointAt(boundary_parameter).DistanceTo(touch) <= roundoff))
 	return false;
     if (endpoint) {
 	// The one-sided controls rule out a second crossing. Use the
@@ -136,6 +173,8 @@ boolean_supporting_contact(const ON_Curve &cut, const ON_Curve &boundary,
     }
     double fraction;
     if (!line.ClosestPointTo(touch, &fraction))
+	return false;
+    if (crossing && !(fraction > 0.0 && fraction < 1.0))
 	return false;
     fraction = std::clamp(fraction, 0.0, 1.0);
     const double numerator = fraction * start_weight;
