@@ -20636,28 +20636,6 @@ boolean_opposite_cap(const ON_BrepVertex &vertex, const ON_BrepFace &cap)
 }
 
 
-// Two straight segments cannot enclose a face. Count the sides that
-// would survive collapse on the original polygon. This distinguishes
-// a thin strip or triangle from a redundant connector on a larger loop.
-static bool
-boolean_needs_short_sides(const ON_BrepLoop &loop, double edge_tolerance)
-{
-    if (loop.m_type != ON_BrepLoop::outer)
-	return false;
-    int remaining = 0;
-    for (int i = 0; i < loop.TrimCount(); ++i) {
-	const ON_BrepEdge *edge = loop.Trim(i)->Edge();
-	if (!edge || edge->Degree() != 1 || edge->SpanCount() != 1)
-	    return false;
-	if (edge->PointAtStart().DistanceTo(edge->PointAtEnd()) < edge_tolerance)
-	    continue;
-	if (++remaining >= 3)
-	    return false;
-    }
-    return true;
-}
-
-
 // A later cut can reparameterize an uncut side of an earlier split.
 // Its two original endpoints still identify the straight trim even
 // when the curve domain and section metadata have changed.
@@ -26524,7 +26502,7 @@ struct BooleanFaceList {
 static bool
 collapse_coplanar_union_tolerance_edges(
     ON_SimpleArray<ON_Curve *> &loop,
-    const ON_Surface *surface)
+    const ON_Surface *surface, double clearance)
 {
     if (surface == NULL || loop.Count() < 3) {
 	return false;
@@ -26547,7 +26525,7 @@ collapse_coplanar_union_tolerance_edges(
 	    const ON_3dPoint model_end = surface->PointAt(parameter_end.x,
 		parameter_end.y);
 	    if (!model_start.IsValid() || !model_end.IsValid() ||
-		model_start.DistanceTo(model_end) > INTERSECTION_TOL)
+		model_start.DistanceTo(model_end) > clearance)
 	    {
 		continue;
 	    }
@@ -26730,6 +26708,24 @@ replace_partial_coplanar_union_component(
     const int reference_index = face_indices.front();
     const TrimmedFace *reference = original_faces[reference_index];
     ON_SimpleArray<ON_Curve *> union_loop;
+    // A short input edge can connect two different sides of a wall.
+    // Resolve its endpoints in the face metric and use that same
+    // physical bound when removing artifacts from the merged loop.
+    double clearance = INTERSECTION_TOL;
+    for (int index : face_indices) {
+	const ON_BrepLoop *rim = original_faces[index]->m_face->OuterLoop();
+	if (!rim)
+	    return false;
+	for (int i = 0; i < rim->TrimCount(); ++i) {
+	    const auto *edge = rim->Trim(i)->Edge();
+	    if (!edge || edge->m_vi[0] == edge->m_vi[1])
+		continue;
+	    const double length = edge->PointAtStart().DistanceTo(edge->PointAtEnd());
+	    if (length < INTERSECTION_TOL &&
+		length > boolean_coordinate_roundoff_tolerance(edge->BoundingBox()))
+		clearance = std::min(clearance, BOOLEAN_TRIM_REFINEMENT * length);
+	}
+    }
     bool have_union_loop = false;
     for (size_t face_offset = 1; face_offset < face_indices.size();
 	 ++face_offset)
@@ -26769,10 +26765,15 @@ replace_partial_coplanar_union_component(
 
 	const ON_SimpleArray<ON_Curve *> &current_loop = have_union_loop ?
 	    union_loop : reference->m_outerloop;
-	LoopBooleanResult union_loops = loop_boolean(current_loop,
-	    transformed_loop, BOOLEAN_UNION,
-	    boolean_loop_tolerance_for_surface(
-		reference->m_face->SurfaceOf(), current_loop, transformed_loop));
+	auto tolerance = boolean_loop_tolerance_for_surface(
+	    reference->m_face->SurfaceOf(), current_loop, transformed_loop);
+	if (clearance < boolean_classification_tolerance) {
+	    const double scale = clearance / boolean_classification_tolerance;
+	    tolerance.point *= scale;
+	    tolerance.curve_parameter *= scale;
+	}
+	LoopBooleanResult union_loops = loop_boolean(current_loop, transformed_loop,
+	    BOOLEAN_UNION, tolerance);
 	free_boolean_loop(transformed_loop);
 	if (union_loops.outerloops.size() != 1 ||
 	    !union_loops.innerloops.empty() || !is_loop_valid(
@@ -26794,7 +26795,7 @@ replace_partial_coplanar_union_component(
     }
 
     if (!collapse_coplanar_union_tolerance_edges(union_loop,
-	reference->m_face->SurfaceOf()))
+	reference->m_face->SurfaceOf(), clearance))
     {
 	free_boolean_loop(union_loop);
 	return false;

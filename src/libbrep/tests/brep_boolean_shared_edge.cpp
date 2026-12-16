@@ -278,6 +278,79 @@ check_skewed_shared_edge_contact()
 }
 
 
+// These distances are below the default section tolerance. A solid
+// flag alone misses a collapsed wall or a closed-over slot.
+static int
+check_cap_contacts()
+{
+    constexpr double width = 0.000025;
+    constexpr double roundoff = 1.0e-10;
+    for (bool reverse : {false, true}) {
+	for (bool slot : {false, true}) {
+	    const double depth = slot ? 1.0 : width;
+	    std::unique_ptr<ON_Brep> base(make_box(0.0, 0.0, -depth, 10.0, 5.0, 0.0));
+	    std::unique_ptr<ON_Brep> rib(make_box(1.0, 0.0, 0.0, 2.0, 5.0, 1.0));
+	    if (!base || !rib)
+		return 1;
+	    if (slot) {
+		std::unique_ptr<ON_Brep> next(make_box(2.0 + width, 0.0, 0.0, 7.0, 5.0, 1.0));
+		if (!next)
+		    return 1;
+		rib->Append(*next);
+	    }
+	    ON_Brep result;
+	    const int status = ON_Boolean(&result, reverse ? rib.get() : base.get(),
+		reverse ? base.get() : rib.get(), BOOLEAN_UNION);
+	    if (status != BREP_BOOLEAN_SUCCESS || !result.IsValid() || !result.IsSolid() ||
+		!result.IsValidTolerancesAndFlags() || boolean_maximum_trim_gap(result) > roundoff) {
+		bu_log("Cap contact lost a thin boundary (slot %d, reverse %d)\n", slot, reverse);
+		return 1;
+	    }
+	    // The top of the base must still have the short edge
+	    // spanning the slot. On the thin sheet the end is vertical.
+	    const ON_3dPoint a = slot ? ON_3dPoint(2.0, 0.0, 0.0) : ON_3dPoint(0.0, 0.0, -depth);
+	    const ON_3dPoint b = slot ? ON_3dPoint(2.0 + width, 0.0, 0.0) : ON_3dPoint(0.0, 0.0, 0.0);
+	    bool found = false;
+	    for (int i = 0; i < result.m_E.Count(); ++i) {
+		const auto &edge = result.m_E[i];
+		const auto p = edge.PointAtStart(), q = edge.PointAtEnd();
+		if ((a.DistanceTo(p) < roundoff && b.DistanceTo(q) < roundoff) ||
+		    (a.DistanceTo(q) < roundoff && b.DistanceTo(p) < roundoff))
+		    found = true;
+	    }
+	    if (!found) {
+		bu_log("Missing short edge (slot %d, reverse %d)\n", slot, reverse);
+		return 1;
+	    }
+	}
+    }
+    return 0;
+}
+
+
+static int
+check_cap_overhang()
+{
+    // Both bottom faces have the same support plane. Only one
+    // footprint fits, so dropping both would expose the overhang.
+    std::unique_ptr<ON_Brep> base(make_box(0.0, 0.0, -1.0, 10.0, 5.0, 0.0));
+    std::unique_ptr<ON_Brep> ribs(make_box(1.0, 0.0, 0.0, 2.0, 5.0, 1.0));
+    std::unique_ptr<ON_Brep> overhang(make_box(6.0, -1.0, 0.0, 7.0, 5.0, 1.0));
+    if (!base || !ribs || !overhang)
+	return 1;
+    ribs->Append(*overhang);
+    ON_Brep result;
+    if (ON_Boolean(&result, ribs.get(), base.get(), BOOLEAN_UNION) != BREP_BOOLEAN_SUCCESS ||
+	!result.IsValid() || !result.IsSolid() ||
+	!ON_BrepPointInside(ON_3dPoint(6.5, -0.5, 0.5), &result) ||
+	ON_BrepPointInside(ON_3dPoint(6.5, -0.5, -0.5), &result)) {
+	bu_log("Cap contact lost the underside of an overhanging rib\n");
+	return 1;
+    }
+    return 0;
+}
+
+
 static int
 check_partitioned_coplanar_contact()
 {
@@ -826,6 +899,8 @@ main(int, char *argv[])
     failures += check_tapered_notch(0.00005);
     failures += check_tapered_notch(0.0000005);
     failures += check_skewed_shared_edge_contact();
+    failures += check_cap_contacts();
+    failures += check_cap_overhang();
     failures += check_partitioned_coplanar_contact();
     failures += check_short_line_remainder();
     failures += check_synchronized_lines();

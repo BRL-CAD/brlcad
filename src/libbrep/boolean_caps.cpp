@@ -396,18 +396,12 @@ boolean_supporting_cap(const BooleanCircularCap &cap, double tol, double clearan
 }
 
 
-// A closed edge has the same vertex at either end.  Use its tangent
-// to carry the other trim's sense across the join.
 static bool
-boolean_join_rims(ON_Brep &out, ON_BrepEdge &x, ON_BrepEdge &y, double tol)
+attach_peer(ON_Brep &out, ON_BrepEdge &x, ON_BrepEdge &y, bool reversed)
 {
-    if (x.TrimCount() != 1 || y.TrimCount() != 1 ||
-	!x.IsClosed() || !y.IsClosed() ||
-	!combine_boolean_vertices(out, x.m_vi[0], y.m_vi[0], tol))
+    if (x.TrimCount() != 1 || y.TrimCount() != 1)
 	return false;
     ON_BrepTrim &peer = *y.Trim(0);
-    const bool reversed = x.TangentAt(x.Domain().Min()) *
-	y.TangentAt(y.Domain().Min()) < 0.0;
     const bool reverse_trim = peer.m_bRev3d != reversed;
     // CombineCoincidentEdges can choose either curve as the survivor.
     // Attach the peer explicitly to keep the chosen parameterization.
@@ -418,6 +412,21 @@ boolean_join_rims(ON_Brep &out, ON_BrepEdge &x, ON_BrepEdge &y, double tol)
     x.Trim(0)->m_type = ON_BrepTrim::mated;
     out.DeleteEdge(y, false);
     return true;
+}
+
+
+// A closed edge has the same vertex at either end.  Use its tangent
+// to carry the other trim's sense across the join.
+static bool
+boolean_join_rims(ON_Brep &out, ON_BrepEdge &x, ON_BrepEdge &y, double tol)
+{
+    if (x.TrimCount() != 1 || y.TrimCount() != 1 ||
+	!x.IsClosed() || !y.IsClosed() ||
+	!combine_boolean_vertices(out, x.m_vi[0], y.m_vi[0], tol))
+	return false;
+    const bool reversed = x.TangentAt(x.Domain().Min()) *
+	y.TangentAt(y.Domain().Min()) < 0.0;
+    return attach_peer(out, x, y, reversed);
 }
 
 
@@ -966,14 +975,11 @@ exchange(ON_Brep &out, const Polygon &cap, int side, const Crossing (&hits)[2],
 
 
 static bool
-install(ON_Brep &out, const Polygon &cap, Chain &chain)
+install_loop(ON_Brep &out, const Polygon &cap, Chain &chain, int start)
 {
-    if (chain.empty())
-	return false;
     ON_BrepLoop &loop = out.NewLoop(ON_BrepLoop::outer, out.m_F[cap.face]);
-    const int start = chain.begin()->first;
     int current = start;
-    while (!chain.empty()) {
+    do {
 	auto it = chain.find(current);
 	if (it == chain.end())
 	    return false;
@@ -985,12 +991,28 @@ install(ON_Brep &out, const Polygon &cap, Chain &chain)
 	    !cap.map.ParametersAt(out.m_V[current].Point(), p) ||
 	    !cap.map.ParametersAt(out.m_V[next].Point(), q))
 	    return false;
-	const int c2 = out.AddTrimCurve(new ON_LineCurve(p, q));
+	std::unique_ptr<ON_Curve> trim;
+	if (edge.Degree() == 1 && edge.SpanCount() == 1) {
+	    trim.reset(new ON_LineCurve(p, q));
+	} else {
+	    trim.reset(affine_planar_parameter_curve(edge, cap.plane, cap.map, BN_TOL_DIST, false));
+	    if (!trim || (reverse && !trim->Reverse()) ||
+		!trim->SetStartPoint(p) || !trim->SetEndPoint(q))
+		return false;
+	}
+	const int c2 = out.AddTrimCurve(trim.release());
 	out.NewTrim(edge, reverse, loop, c2).m_type = ON_BrepTrim::mated;
 	current = next;
 	chain.erase(it);
-    }
-    return current == start;
+    } while (current != start);
+    return true;
+}
+
+
+static bool
+install(ON_Brep &out, const Polygon &cap, Chain &chain)
+{
+    return !chain.empty() && install_loop(out, cap, chain, chain.begin()->first) && chain.empty();
 }
 
 
@@ -1033,6 +1055,411 @@ join(ON_Brep &out, const ON_Brep &a, const ON_Brep &b, double tol, double &gap_l
 	}
     }
     return false;
+}
+
+
+// A cap can be covered by several patches with a common supporting
+// plane. Their rims already describe the cuts on both solids. Keep
+// those edges, including fitted sections of curved walls, and split
+// only the straight edges of the receiving polygon.
+struct RimEdge {
+    int from, to, edge;
+};
+
+using Corners = std::map<int, double>;
+
+// The only latitude at a rim vertex is the disagreement already
+// present between that point and its incident surface trims.
+static bool
+rim_corners(const ON_BrepFace &face, Corners &corners)
+{
+    const auto *loop = face.OuterLoop();
+    if (!loop || face.LoopCount() != 1)
+	return false;
+    for (int i = 0; i < loop->TrimCount(); ++i) {
+	const auto *edge = loop->Trim(i)->Edge();
+	if (!edge || edge->TrimCount() != 2 || edge->m_vi[0] == edge->m_vi[1])
+	    return false;
+	for (int j = 0; j < 2; ++j) {
+	    const auto &trim = *edge->Trim(j);
+	    for (int end = 0; end < 2; ++end) {
+		const auto uv = trim.PointAt(trim.Domain()[end]);
+		const auto p = trim.Face()->PointAt(uv.x, uv.y);
+		const double gap = p.DistanceTo(trim.Vertex(end)->Point());
+		if (!p.IsValid() || !(gap <= BN_TOL_DIST))
+		    return false;
+		double &error = corners[trim.m_vi[end]];
+		error = std::max(error, gap);
+	    }
+	}
+    }
+    return true;
+}
+
+
+// Distance along a ruling has its extrema on the trimmed boundary.
+// Check every model edge by its control hull. A rim may inherit
+// the existing trim error of its corners. A general patch can bulge
+// past all of its edges and needs the surface bound instead.
+static bool
+supported(const ON_BrepFace &face, const ON_Plane &plane,
+    const Corners &corners, double tol)
+{
+    if (behind(face, plane, -tol))
+	return true;
+    const auto *surface = ON_NurbsSurface::Cast(face.SurfaceOf());
+    if (!ON_PlaneSurface::Cast(face.SurfaceOf())) {
+	if (!surface || (surface->CVCount(0) != 2 && surface->CVCount(1) != 2))
+	    return false;
+	if (surface->IsRational()) {
+	    for (int i = 0; i < surface->CVCount(0); ++i)
+		for (int j = 0; j < surface->CVCount(1); ++j)
+		    if (!(surface->Weight(i, j) > 0.0))
+			return false;
+	}
+    }
+    for (int k = 0; k < face.LoopCount(); ++k) {
+	const ON_BrepLoop &loop = *face.Loop(k);
+	for (int i = 0; i < loop.TrimCount(); ++i) {
+	    const auto *edge = loop.Trim(i)->Edge();
+	    ON_NurbsCurve curve;
+	    if (!edge || edge->GetNurbForm(curve) <= 0)
+		return false;
+	    const auto a = corners.find(edge->m_vi[0]);
+	    const auto b = corners.find(edge->m_vi[1]);
+	    const double error = a != corners.end() && b != corners.end() ?
+		std::max(a->second, b->second) : 0.0;
+	    for (int j = 0; j < curve.CVCount(); ++j) {
+		ON_3dPoint p;
+		if (!(curve.Weight(j) > 0.0) || !curve.GetCV(j, p) || !p.IsValid())
+		    return false;
+		const double distance = plane.DistanceTo(p);
+		if (!j || j == curve.CVCount() - 1) {
+		    const auto corner = j ? b : a;
+		    if (corner == corners.end() ? distance >= -tol : distance > tol + corner->second)
+			return false;
+		} else if (distance > tol + error) {
+		    return false;
+		}
+	    }
+	}
+    }
+    return true;
+}
+
+
+// All four corners of the actual patch must be on the plane. Testing
+// one point and a normal can mistake a shallow wedge for contact.
+static bool
+opposing(const ON_BrepFace &face, const ON_Plane &plane, double tol)
+{
+    AffinePlanarSurface map;
+    if (face.Degree(0) != 1 || face.Degree(1) != 1 ||
+	!affine_planar_surface_mapping(face.SurfaceOf(), map, tol))
+	return false;
+    ON_3dVector normal = ON_CrossProduct(map.m_u_direction, map.m_v_direction);
+    if (face.m_bRev)
+	normal.Reverse();
+    if (!normal.Unitize() || normal * plane.zaxis >= 0.0)
+	return false;
+    for (int i = 0; i < 2; ++i)
+	for (int j = 0; j < 2; ++j)
+	    if (fabs(plane.DistanceTo(face.PointAt(map.m_u_domain[i], map.m_v_domain[j]))) > tol)
+		return false;
+    return true;
+}
+
+
+// A residual edge must stay inside a possibly concave polygon. For
+// each side, separate its segment from the positive-weight control
+// hull, allowing a common endpoint. If no side can be crossed, one
+// interior point determines membership for the entire open edge.
+static bool
+inside(const ON_BrepEdge &edge, const Polygon &cap, double tol)
+{
+    ON_NurbsCurve curve;
+    if (edge.GetNurbForm(curve) <= 0 || curve.CVCount() < 2)
+	return false;
+    const auto a = edge.Vertex(0)->Point(), b = edge.Vertex(1)->Point();
+    std::vector<ON_3dPoint> points{a, b};
+    for (int i = 1; i + 1 < curve.CVCount(); ++i) {
+	ON_3dPoint p;
+	if (!(curve.Weight(i) > 0.0) || !curve.GetCV(i, p) || !p.IsValid())
+	    return false;
+	points.push_back(p);
+    }
+    if (!curve.SetStartPoint(a) || !curve.SetEndPoint(b))
+	return false;
+    const ON_3dPoint mid = curve.PointAt(curve.Domain().Mid());
+    bool odd = false;
+    ON_3dPoint from = cap.points.back();
+    for (const auto &to : cap.points) {
+	const auto side = to - from;
+	const auto x = (from - mid) * cap.plane.xaxis;
+	const auto y = (from - mid) * cap.plane.yaxis;
+	const auto h = (to - mid) * cap.plane.yaxis;
+	if ((y > 0.0) != (h > 0.0) && x - y * (side * cap.plane.xaxis) / (h - y) > 0.0)
+	    odd = !odd;
+	const auto separated = [&](ON_3dVector axis, bool allow_touch) {
+	    if (!axis.Unitize())
+		return false;
+	    const double limit = std::max(0.0, axis * side);
+	    bool strict = false;
+	    for (size_t i = 0; i < points.size(); ++i) {
+		const double distance = (points[i] - from) * axis - limit;
+		if (distance > tol)
+		    strict = true;
+		else if (!allow_touch || distance < -tol || i >= 2)
+		    return false;
+	    }
+	    return strict;
+	};
+	const ON_3dVector n = ON_CrossProduct(side, cap.plane.zaxis);
+	const ON_3dVector m = ON_CrossProduct(b - a, cap.plane.zaxis);
+	if (!separated(n, true) && !separated(-n, true) && !separated(side, false) &&
+	    !separated(-side, false) && !separated(m, false) && !separated(-m, false))
+	    return false;
+	from = to;
+    }
+    return odd;
+}
+
+
+// Move a corner onto the receiving rim only within its measured error.
+// A moved corner also needs the independent plane check in join_patch.
+// Splitting in increasing order leaves each unprocessed interval intact.
+static bool
+subdivide(ON_Brep &out, const std::vector<RimEdge> &rim, std::vector<RimEdge> &cuts,
+    const Corners &corners, Chain &chain, std::set<int> &moved, double tol)
+{
+    std::map<int, int> aliases;
+    for (const auto &cut : cuts) {
+	for (const auto &side : rim) {
+	    if (out.m_V[cut.from].Point().DistanceTo(out.m_V[side.from].Point()) <= tol &&
+		!aliases.emplace(cut.from, side.from).second)
+		return false;
+	}
+    }
+    for (const auto &entry : aliases)
+	if (!combine_boolean_vertices(out, entry.second, entry.first, tol))
+	    return false;
+    for (auto &cut : cuts) {
+	for (int *v : {&cut.from, &cut.to}) {
+	    auto alias = aliases.find(*v);
+	    if (alias != aliases.end())
+		*v = alias->second;
+	}
+    }
+
+    std::set<int> used;
+    for (auto side : rim) {
+	const ON_Line line(out.m_V[side.from].Point(), out.m_V[side.to].Point());
+	std::map<double, int> positions;
+	for (const auto &cut : cuts) {
+	    const auto corner = corners.find(cut.from);
+	    if (corner == corners.end())
+		continue; // Already a vertex of the receiving polygon.
+	    auto &vertex = out.m_V[cut.from];
+	    double t;
+	    if (!line.ClosestPointTo(vertex.Point(), &t) || t <= 0.0 || t >= 1.0)
+		continue;
+	    const ON_3dPoint target = line.PointAt(t);
+	    const double gap = vertex.Point().DistanceTo(target);
+	    if (gap > tol + corner->second)
+		continue;
+	    if (!used.insert(cut.from).second || !positions.emplace(t, cut.from).second)
+		return false;
+	    if (gap > tol) {
+		if (!vertex.SetPoint(target))
+		    return false;
+		moved.insert(cut.from);
+	    }
+	}
+	double start = 0.0;
+	for (const auto &split : positions) {
+	    int before, after;
+	    const double fraction = (split.first - start) / (1.0 - start);
+	    if (!split_wall(out, side.edge, side.from, fraction, split.second, before, after) ||
+		!chain.emplace(side.from, before).second)
+		return false;
+	    start = split.first;
+	    side.from = split.second;
+	    side.edge = after;
+	}
+	if (!chain.emplace(side.from, side.edge).second)
+	    return false;
+    }
+    return true;
+}
+
+
+// Cancel only opposite traversals of the same straight edge. A fitted
+// corner must be backed by a wall whose plane contains the host edge.
+// Carry all remaining cuts into the exposed parts of the polygon.
+static bool
+join_patch(ON_Brep &out, Polygon cap, const std::set<int> &remove,
+    const Corners &corners, double tol)
+{
+    ON_BrepFace &host = out.m_F[cap.face];
+    ON_BrepLoop &loop = *host.OuterLoop();
+    std::vector<RimEdge> rim, cuts;
+    for (int i = 0; i < loop.TrimCount(); ++i) {
+	const auto &t = *loop.Trim(i);
+	rim.push_back({t.m_vi[0], t.m_vi[1], t.m_ei});
+    }
+    for (int index : remove) {
+	const auto &face = out.m_F[index];
+	const auto &boundary = *face.OuterLoop();
+	const bool reverse = face.m_bRev != host.m_bRev;
+	for (int i = 0; i < boundary.TrimCount(); ++i) {
+	    const auto *t = boundary.Trim(i);
+	    const auto *e = t->Edge();
+	    if (!remove.count(e->Trim(e->Trim(0) == t ? 1 : 0)->FaceIndexOf()))
+		cuts.push_back({t->m_vi[reverse], t->m_vi[!reverse], t->m_ei});
+	}
+    }
+    out.DeleteLoop(loop, false);
+    for (int i : remove)
+	out.DeleteFace(out.m_F[i], true);
+
+    Chain chain, transfer;
+    std::set<int> moved;
+    if (!subdivide(out, rim, cuts, corners, chain, moved, tol))
+	return false;
+    for (const auto &cut : cuts) {
+	auto &edge = out.m_E[cut.edge];
+	if (edge.TrimCount() != 1)
+	    return false;
+	auto side = chain.find(cut.to);
+	if (side == chain.end() || (out.m_E[side->second].m_vi[0] != cut.from &&
+	    out.m_E[side->second].m_vi[1] != cut.from)) {
+	    if (!inside(edge, cap, tol) || !transfer.emplace(cut.from, cut.edge).second)
+		return false;
+	    continue;
+	}
+	auto &keep = out.m_E[side->second];
+	if (edge.Degree() != 1 || edge.SpanCount() != 1)
+	    return false;
+	if (moved.count(cut.from) || moved.count(cut.to)) {
+	    ON_Plane plane;
+	    if (!edge.Trim(0)->Face()->IsPlanar(&plane, tol) ||
+		fabs(plane.DistanceTo(keep.PointAtStart())) > tol ||
+		fabs(plane.DistanceTo(keep.PointAtEnd())) > tol)
+		return false;
+	}
+	if (!attach_peer(out, keep, edge, keep.m_vi[0] != edge.m_vi[0]))
+	    return false;
+	chain.erase(side);
+    }
+
+    // Every result cycle must use the original perimeter. A cycle
+    // formed entirely by transferred edges could instead be a hole.
+    if (chain.empty())
+	return false;
+    for (const auto &entry : transfer)
+	if (!chain.insert(entry).second)
+	    return false;
+    const int original = cap.face;
+    while (!chain.empty()) {
+	const auto start = std::find_if(chain.begin(), chain.end(),
+	    [&](const auto &entry) { return !transfer.count(entry.first); });
+	if (start == chain.end() || !install_loop(out, cap, chain, start->first))
+	    return false;
+	if (!chain.empty()) {
+	    auto *copy = out.m_F[original].SurfaceOf()->DuplicateSurface();
+	    if (!copy)
+		return false;
+	    cap.face = out.NewFace(out.AddSurface(copy)).m_face_index;
+	    out.m_F[cap.face].m_bRev = out.m_F[original].m_bRev;
+	}
+    }
+    return true;
+}
+
+
+// Each connected shell of the guest must lie entirely beyond one
+// supporting face of the host. A second contact plane on the same
+// shell would require a spatial intersection.
+static bool
+patches(ON_Brep &out, const ON_Brep &guest, const ON_Brep &host, double tol, double &limit)
+{
+    std::map<int, std::set<int>> contacts;
+    bool multiple = false;
+    for (int i = 0; i < host.m_F.Count(); ++i) {
+	Polygon cap;
+	if (!cap.load(host.m_F[i], tol) || !cap.on_plane(cap.plane, tol))
+	    continue;
+	for (int j = 0; j < guest.m_F.Count(); ++j) {
+	    if (opposing(guest.m_F[j], cap.plane, tol)) {
+		contacts[i].insert(j);
+		multiple |= contacts[i].size() > 1;
+	    }
+	}
+    }
+    if (contacts.empty() || !guest.IsSolid() || !host.IsSolid())
+	return false;
+
+    // Keep the usual face simplification for an ordinary single
+    // contact. A short wall can lose both endpoints in that path.
+    const auto thin = [](const ON_Brep &solid) {
+	for (int i = 0; i < solid.m_L.Count(); ++i)
+	    if (boolean_needs_short_sides(solid.m_L[i], INTERSECTION_TOL))
+		return true;
+	return false;
+    };
+    if (!multiple && !thin(host) && !thin(guest))
+	return false;
+    limit = std::max(boolean_maximum_trim_gap(guest), boolean_maximum_trim_gap(host)) + tol;
+    if (limit > BN_TOL_DIST)
+	return false;
+
+    out.Append(host);
+    out.Append(guest);
+    const int offset = host.m_F.Count();
+    std::set<int> assigned;
+    for (const auto &contact : contacts) {
+	Polygon cap;
+	Corners corners;
+	const auto &face = host.m_F[contact.first];
+	if (!cap.load(face, tol) || !rim_corners(face, corners))
+	    return false;
+	for (int i = 0; i < host.m_F.Count(); ++i)
+	    if (i != cap.face && !supported(host.m_F[i], cap.plane, corners, tol))
+		return false;
+
+	ON_Plane other(cap.plane);
+	other.Flip();
+	corners.clear();
+	std::set<int> remove;
+	std::vector<int> shell;
+	for (int i : contact.second) {
+	    if (!assigned.insert(i).second || !rim_corners(out.m_F[offset + i], corners))
+		return false;
+	    remove.insert(offset + i);
+	    shell.push_back(i);
+	}
+	for (size_t k = 0; k < shell.size(); ++k) {
+	    const auto &f = guest.m_F[shell[k]];
+	    if (!contact.second.count(shell[k]) &&
+		!supported(out.m_F[offset + shell[k]], other, corners, tol))
+		return false;
+	    for (int i = 0; i < f.LoopCount(); ++i) {
+		const auto &loop = *f.Loop(i);
+		for (int j = 0; j < loop.TrimCount(); ++j) {
+		    const auto *trim = loop.Trim(j);
+		    const auto *edge = trim->Edge();
+		    if (!edge || edge->TrimCount() != 2)
+			return false;
+		    const int peer = edge->Trim(edge->Trim(0) == trim ? 1 : 0)->FaceIndexOf();
+		    if (assigned.insert(peer).second)
+			shell.push_back(peer);
+		}
+	    }
+	}
+	if (!join_patch(out, cap, remove, corners, tol))
+	    return false;
+    }
+    return assigned.size() == static_cast<size_t>(guest.m_F.Count()) && out.Compact();
 }
 
 } // namespace polygon_contact
@@ -1103,6 +1530,12 @@ brep_boolean_join_caps(ON_Brep &out, const ON_Brep &a, const ON_Brep &b,
 	    }
 	    return out.Compact();
 	}
+    }
+
+    for (const ON_Brep *guest : {&a, &b}) {
+	if (polygon_contact::patches(out, *guest, guest == &a ? b : a, tol, gap_limit))
+	    return true;
+	out.Destroy();
     }
     return polygon_contact::join(out, a, b, tol, gap_limit);
 }

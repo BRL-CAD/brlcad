@@ -43,6 +43,28 @@ bool brep_boolean_convex_planes(const ON_Brep &solid,
 bool brep_boolean_clip_spheroid(ON_Brep &out, const ON_Brep &body,
     const ON_Brep &cutter, bool keep_inside, double tol);
 
+// Two straight segments cannot enclose a face. Count the sides that
+// would survive collapse on the original polygon. This distinguishes
+// a thin strip or triangle from a redundant connector on a larger loop.
+inline bool
+boolean_needs_short_sides(const ON_BrepLoop &loop, double edge_tolerance)
+{
+    if (loop.m_type != ON_BrepLoop::outer)
+	return false;
+    int remaining = 0;
+    for (int i = 0; i < loop.TrimCount(); ++i) {
+	const ON_BrepEdge *edge = loop.Trim(i)->Edge();
+	if (!edge || edge->Degree() != 1 || edge->SpanCount() != 1)
+	    return false;
+	if (edge->PointAtStart().DistanceTo(edge->PointAtEnd()) < edge_tolerance)
+	    continue;
+	if (++remaining >= 3)
+	    return false;
+    }
+    return true;
+}
+
+
 struct BooleanCircularCap {
     const ON_BrepFace *face;
     ON_Plane plane;
