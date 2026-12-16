@@ -116,6 +116,45 @@ check_curve_surface_budget()
 
 
 static int
+check_line_patch_separation()
+{
+    // The twisted strip follows the diagonal of the unit square.
+    // A vertical line can cross its box while missing the whole
+    // control hull. A second line crosses the strip itself.
+    constexpr double width = 1.0 / 16.0;
+    ON_NurbsSurface strip(3, false, 2, 2, 2, 2);
+    if (!strip.MakeClampedUniformKnotVector(0) || !strip.MakeClampedUniformKnotVector(1) ||
+	!strip.SetCV(0, 0, ON_3dPoint::Origin) ||
+	!strip.SetCV(1, 0, ON_3dPoint(1.0, 1.0, 0.0)) ||
+	!strip.SetCV(0, 1, ON_3dPoint(0.0, width, width)) ||
+	!strip.SetCV(1, 1, ON_3dPoint(1.0, 1.0 - width, width)) || !strip.IsValid())
+	return 1;
+
+    ON_LineCurve miss(ON_3dPoint(0.125, 0.375, -1.0), ON_3dPoint(0.125, 0.375, 1.0));
+    ON_SimpleArray<ON_X_EVENT> events;
+    constexpr size_t initial_pair = 1;
+    brlcad::SetIntersectionWorkBudget(brlcad::CreateIntersectionWorkBudget(initial_pair));
+    const int count = ON_Intersect(&miss, &strip, events, INTERSECTION_TOL);
+    brlcad::ClearIntersectionWorkBudget();
+    if (count || events.Count()) {
+	bu_log("Unnecessary subdivision for a line clear of a twisted strip\n");
+	return 1;
+    }
+
+    const ON_3dPoint p = strip.PointAt(0.25, 0.5);
+    ON_LineCurve crossing(p - ON_3dVector::ZAxis, p + ON_3dVector::ZAxis);
+    if (ON_Intersect(&crossing, &strip, events, INTERSECTION_TOL) != 1 ||
+	events.Count() != 1 || events[0].m_type != ON_X_EVENT::csx_point ||
+	events[0].m_A[0].DistanceTo(p) > INTERSECTION_TOL ||
+	events[0].m_B[0].DistanceTo(p) > INTERSECTION_TOL) {
+	bu_log("Lost a transverse crossing of a twisted strip\n");
+	return 1;
+    }
+    return 0;
+}
+
+
+static int
 check_operation_budget()
 {
     ON_LineCurve horizontal(ON_3dPoint(-1.0, 0.0, 0.0),
@@ -187,5 +226,5 @@ main(int, char *argv[])
 {
     bu_setprogname(argv[0]);
     return check_curve_curve_budget() + check_curve_surface_budget() +
-	check_operation_budget();
+	check_line_patch_separation() + check_operation_budget();
 }

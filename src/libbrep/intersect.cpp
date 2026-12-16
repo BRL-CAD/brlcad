@@ -2043,6 +2043,21 @@ default_overlap_tolerance(double intersection_tolerance)
 }
 
 
+// A diagonal line's box can contain every descendant of a disjoint
+// curve or surface. Test its support against the expanded boxes.
+// Only use exact lines here. A nearly linear chord can miss a hit.
+template <typename Part>
+static bool
+line_intersects_box(const ON_LineCurve *line, Part *part, double tolerance)
+{
+    if (!line)
+	return true;
+    ON_3dPoint lo, hi;
+    part->GetBBox(lo, hi);
+    return ON_Intersect(ON_BoundingBox(lo, hi), line->m_line, tolerance, NULL);
+}
+
+
 int
 ON_Intersect(const ON_Curve *curveA,
 	     const ON_Curve *curveB,
@@ -2186,21 +2201,12 @@ ON_Intersect(const ON_Curve *curveA,
     t2_tol = tolerance_2d_from_3d(isect_tol, rootB, curveB,
 				  curveB_domain);
 
-    // A diagonal line can have a large box containing every descendant
-    // of a disjoint curve. Test its support against the expanded boxes.
-    // Only use exact lines here. A nearly linear chord can miss a hit.
     const ON_LineCurve *straightA = ON_LineCurve::Cast(curveA);
     const ON_LineCurve *straightB = ON_LineCurve::Cast(curveB);
-    const auto line_intersects_box = [isect_tol](const ON_LineCurve *line, Subcurve *part) {
-	if (!line)
-	    return true;
-	ON_3dPoint lo, hi;
-	part->GetBBox(lo, hi);
-	return ON_Intersect(ON_BoundingBox(lo, hi), line->m_line, isect_tol, NULL);
-    };
     const auto candidate = [&](Subcurve *a, Subcurve *b) {
 	return a->Intersect(*b, isect_tol) &&
-	    line_intersects_box(straightA, b) && line_intersects_box(straightB, a);
+	    line_intersects_box(straightA, b, isect_tol) &&
+	    line_intersects_box(straightB, a, isect_tol);
     };
 
     typedef std::vector<std::pair<Subcurve *, Subcurve *> > NodePairs;
@@ -2753,6 +2759,41 @@ csi_crossing(const ON_Curve &curve, const ON_Surface &surface, const ON_X_EVENT 
 }
 
 
+static bool
+surface_control_hull_projection(const ON_Surface *, const ON_3dVector &, double &, double &);
+
+
+// A line may pass through the boxes of many adjacent spans of a
+// narrow strip. Look for a separating plane parallel to the line and
+// the patch diagonal. Only the full positive-weight hull can reject
+// the pair, even when the diagonal is a poor guide to the strip.
+static bool
+line_may_meet_patch(const ON_Line &line, Subsurface &patch, double tolerance)
+{
+    const ON_NurbsSurface *surface = ON_NurbsSurface::Cast(patch.m_surf);
+    ON_3dPoint a, b;
+    if (!surface || !surface->GetCV(0, 0, a) ||
+	!surface->GetCV(surface->CVCount(0) - 1, surface->CVCount(1) - 1, b))
+	return true;
+
+    ON_3dVector axis = ON_CrossProduct(b - a, line.Direction());
+    double low, high;
+    if (!axis.Unitize() || !surface_control_hull_projection(surface, axis, low, high))
+	return true;
+
+    // Project both ends to include any error in perpendicularity.
+    // Allow 32 rounding units per side for division and projection.
+    ON_3dPoint lo, hi;
+    patch.GetBBox(lo, hi);
+    const double scale = std::max({1.0, lo.MaximumCoordinate(), hi.MaximumCoordinate(),
+	line.from.MaximumCoordinate(), line.to.MaximumCoordinate()});
+    constexpr double projection_units = 32.0;
+    const double margin = tolerance + 2.0 * projection_units * ON_EPSILON * scale;
+    const double start = axis * line.from, end = axis * line.to;
+    return !(high < std::min(start, end) - margin || low > std::max(start, end) + margin);
+}
+
+
 enum class CurveSurfaceUse { Proximity, SurfaceSection };
 
 
@@ -2852,9 +2893,16 @@ intersect_curve_surface(const ON_Curve *curveA, const ON_Surface *surfaceB,
 	v_tol = isect_tol * (diagonal_2d / diagonal_3d);
     }
 
+    const ON_LineCurve *straight = ON_LineCurve::Cast(curveA);
+    const auto candidate = [&](Subcurve *a, Subsurface *b) {
+	return b->Intersect(*a, isect_tol) &&
+	    line_intersects_box(straight, b, isect_tol) &&
+	    (!straight || line_may_meet_patch(straight->m_line, *b, isect_tol));
+    };
+
     typedef std::vector<std::pair<Subcurve *, Subsurface *> > NodePairs;
     NodePairs candidates, next_candidates;
-    if (rootB->Intersect(*rootA, isect_tol)) {
+    if (candidate(rootA, rootB)) {
 	if (!budget_scope.ConsumeCandidatePair()) {
 	    if (treeA == NULL) {
 		delete rootA;
@@ -2897,7 +2945,7 @@ intersect_curve_surface(const ON_Curve *curveA, const ON_Surface *surfaceB,
 	    }
 	    for (size_t j = 0; j < splittedA.size(); j++)
 		for (size_t k = 0; k < splittedB.size(); k++)
-		    if (splittedB[k]->Intersect(*splittedA[j], isect_tol)) {
+		    if (candidate(splittedA[j], splittedB[k])) {
 			if (candidate_pair_count >= MAX_CSI_CANDIDATE_PAIRS ||
 			    !budget_scope.ConsumeCandidatePair()) {
 			    x.SetCount(original_count);
