@@ -320,35 +320,6 @@ boolean_nurbs_trim_overlap(const ON_NurbsCurve &a, const ON_Interval &first,
 }
 
 
-// Distinct trims on a simple loop meet only at its vertices. Before
-// using that fact on a copy, rule out changes made while closing gaps.
-// A curved trim can move between two unchanged endpoints.
-inline bool
-boolean_trim_follows_source(const ON_Curve &curve, const ON_Curve &original,
-    const ON_Interval &span, double roundoff)
-{
-    if (!span.IsInterval() || span.Min() < 0.0 || span.Max() > 1.0)
-	return false;
-    if (original.Degree() != 1 || original.SpanCount() != 1 ||
-	curve.Degree() != 1 || curve.SpanCount() != 1) {
-	const auto *copy = ON_NurbsCurve::Cast(&curve);
-	const auto *source = ON_NurbsCurve::Cast(&original);
-	ON_X_EVENT event;
-	return copy && source &&
-	    boolean_nurbs_trim_overlap(*copy, span, *source, ON_Interval(0.0, 1.0),
-		roundoff, event) && ON_Interval(event.m_a[0], event.m_a[1]) == curve.Domain();
-    }
-
-    for (int end : {0, 1}) {
-	const double t = original.Domain().ParameterAt(span[end]);
-	const ON_3dPoint point = curve.PointAt(curve.Domain()[end]);
-	if (!(point.DistanceTo(original.PointAt(t)) <= roundoff))
-	    return false;
-    }
-    return true;
-}
-
-
 // The overlap of two copies of a polyline trim has only two ends.
 // Intersecting the individual segments introduces a split at every knot,
 // so a run of short segments can disappear during loop simplification.
@@ -390,6 +361,41 @@ boolean_polyline_trim_overlap(const ON_PolylineCurve &a, const ON_Interval &firs
 	event.m_b[end] = db.ParameterAt(second.NormalizedParameterAt(t));
 	event.m_A[end] = a.PointAt(event.m_a[end]);
 	event.m_B[end] = b.PointAt(event.m_b[end]);
+    }
+    return true;
+}
+
+
+// Distinct trims on a simple loop meet only at its vertices. Before
+// using that fact on a copy, rule out changes made while closing gaps.
+// A curved trim can move between two unchanged endpoints.
+inline bool
+boolean_trim_follows_source(const ON_Curve &curve, const ON_Curve &original,
+    const ON_Interval &span, double roundoff)
+{
+    if (!span.IsInterval() || span.Min() < 0.0 || span.Max() > 1.0)
+	return false;
+    if (original.Degree() != 1 || original.SpanCount() != 1 ||
+	curve.Degree() != 1 || curve.SpanCount() != 1) {
+	ON_X_EVENT event;
+	const ON_Interval full(0.0, 1.0);
+	if (const auto *polyline = ON_PolylineCurve::Cast(&curve)) {
+	    const auto *source = ON_PolylineCurve::Cast(&original);
+	    return source && boolean_polyline_trim_overlap(*polyline, span,
+		*source, full, roundoff, event);
+	}
+	const auto *copy = ON_NurbsCurve::Cast(&curve);
+	const auto *source = ON_NurbsCurve::Cast(&original);
+	return copy && source &&
+	    boolean_nurbs_trim_overlap(*copy, span, *source, full,
+		roundoff, event) && ON_Interval(event.m_a[0], event.m_a[1]) == curve.Domain();
+    }
+
+    for (int end : {0, 1}) {
+	const double t = original.Domain().ParameterAt(span[end]);
+	const ON_3dPoint point = curve.PointAt(curve.Domain()[end]);
+	if (!(point.DistanceTo(original.PointAt(t)) <= roundoff))
+	    return false;
     }
     return true;
 }

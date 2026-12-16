@@ -13,6 +13,7 @@ changes made.  See document footer for additional details.
 --- 202X-XX-XX  Release 7.48.0                                     ---
 ----------------------------------------------------------------------
 
+* preserved narrow B-Rep corners beside polyline trims - Cliff Yapp
 * preserved B-Rep crossings inside near-contact intervals - Cliff Yapp
 * fixed false B-Rep overlaps across curve seams - Cliff Yapp
 * prevented false loops at shallow B-Rep rim crossings - Cliff Yapp

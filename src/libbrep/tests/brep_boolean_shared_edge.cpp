@@ -486,7 +486,8 @@ check_trim_overlap()
     const ON_Interval forward(0.0, 1.0);
     const ON_Interval backward(0.75, 0.25);
     ON_X_EVENT event;
-    if (!boolean_polyline_trim_overlap(whole, forward, part, backward,
+    if (!boolean_trim_follows_source(part, whole, backward, ON_ZERO_TOLERANCE) ||
+	!boolean_polyline_trim_overlap(whole, forward, part, backward,
 	    ON_ZERO_TOLERANCE, event) || event.m_type != ON_X_EVENT::ccx_overlap ||
 	!EQUAL(event.m_a[0], retained.Min()) || !EQUAL(event.m_a[1], retained.Max()) ||
 	!EQUAL(event.m_b[0], part.Domain().Max()) || !EQUAL(event.m_b[1], part.Domain().Min()))
@@ -495,7 +496,8 @@ check_trim_overlap()
 	return 1;
     }
     part.m_pline[2].y += tolerance;
-    if (boolean_polyline_trim_overlap(whole, forward, part, backward,
+    if (boolean_trim_follows_source(part, whole, backward, ON_ZERO_TOLERANCE) ||
+	boolean_polyline_trim_overlap(whole, forward, part, backward,
 	    ON_ZERO_TOLERANCE, event))
     {
 	bu_log("Accepted a displaced trim with matching ends\n");
