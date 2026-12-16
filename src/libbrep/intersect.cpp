@@ -11829,6 +11829,16 @@ struct SectionFit {
 };
 
 
+// The latitude of a rational sphere runs from the south pole to
+// the north pole over two quadratic quadrants.
+static ON_2dPoint
+ellipsoid_uv(const ON_NurbsSurface &shell, const ON_3dVector &w, double longitude)
+{
+    const double latitude = 2.0 * quadrant_fraction(std::atan2(std::hypot(w.x, w.y), -w.z));
+    return ON_2dPoint(shell.Domain(0).ParameterAt(longitude), shell.Domain(1).ParameterAt(latitude));
+}
+
+
 // The two sphere hits on a ruling coalesce where its squared half
 // chord vanishes. Isolate those turns, both end rims and the sphere
 // seam before fitting. A walk starting on either rim may otherwise
@@ -11883,6 +11893,9 @@ struct SphereSection {
 
     Profile strip;
     SpheroidRevolutionGeometry sphere;
+    const ON_NurbsSurface *ellipsoid = nullptr;
+    ON_3dPoint origin;
+    ON_3dVector dual_x, dual_y, dual_z;
     ON_3dVector axis, seam, meridian;
     double length, roundoff;
     std::vector<Cut> cuts[2];
@@ -11973,6 +11986,52 @@ struct SphereSection {
 	    !sphere.pole_side && std::fabs(sphere.radial_radius - sphere.axial_radius) <= roundoff;
     }
 
+    ON_3dVector unit_coordinates(const ON_3dVector &p) const
+    {
+	return ON_3dVector(p * dual_x, p * dual_y, p * dual_z);
+    }
+
+    // An affine map preserves both the rail parameters and the
+    // fraction along a ruling. Solve for them on the unit sphere,
+    // then evaluate and fit the original wall in model coordinates.
+    bool load_ellipsoid(const ON_Surface *wall, const ON_Surface *other, double tolerance)
+    {
+	ellipsoid = ON_NurbsSurface::Cast(other);
+	bool whole;
+	if (!ellipsoid || !ellipsoid_quadrants(*ellipsoid, whole) || !whole)
+	    return false;
+	const double scale = std::max(ruled_coordinate_scale(*wall), ruled_coordinate_scale(*other));
+	roundoff = ruled_identity_tolerance(scale, tolerance);
+	Rail equator;
+	ON_3dVector pole;
+	if (!strip.load(wall, roundoff) || !ellipsoid_frame(*ellipsoid, roundoff, equator, pole))
+	    return false;
+
+	// The stored axes need not be exactly perpendicular. Use the
+	// reciprocal basis and bound the resulting coordinate error.
+	origin = equator.center;
+	dual_x = ON_CrossProduct(equator.b, pole);
+	dual_y = ON_CrossProduct(pole, equator.a);
+	dual_z = ON_CrossProduct(equator.a, equator.b);
+	const double determinant = dual_x * equator.a;
+	const double area = std::max({dual_x.Length(), dual_y.Length(), dual_z.Length()});
+	if (!(std::fabs(determinant) > tolerance * area))
+	    return false;
+	dual_x /= determinant;
+	dual_y /= determinant;
+	dual_z /= determinant;
+	roundoff *= area / std::fabs(determinant);
+	strip.center = ON_3dPoint::Origin + unit_coordinates(strip.center - origin);
+	strip.a = unit_coordinates(strip.a);
+	strip.b = unit_coordinates(strip.b);
+	strip.ruling = unit_coordinates(strip.ruling);
+
+	// Behind the plane x = 0 the entire wall misses the longitude
+	// seam and both poles. Test the support of both complete rims.
+	const double support = std::max(0.0, strip.ruling.x) + std::hypot(strip.a.x, strip.b.x);
+	return strip.center.x + support < -roundoff;
+    }
+
     bool initialize()
     {
 	axis = strip.ruling;
@@ -11981,11 +12040,16 @@ struct SphereSection {
 	    std::fabs(ON_CrossProduct(strip.a, strip.b) * axis) <=
 		roundoff * std::max(strip.a.Length(), strip.b.Length()))
 	    return false;
-	const double angle = sphere.angle_domain.Min();
-	meridian = std::cos(angle)*sphere.radial_direction + std::sin(angle)*sphere.azimuthal_direction;
-	seam = ON_CrossProduct(sphere.axis_direction, meridian);
+	if (ellipsoid) {
+	    seam = ON_3dVector::ZeroVector;
+	} else {
+	    const double angle = sphere.angle_domain.Min();
+	    meridian = std::cos(angle)*sphere.radial_direction + std::sin(angle)*sphere.azimuthal_direction;
+	    seam = ON_CrossProduct(sphere.axis_direction, meridian);
+	}
 	const double slope = seam * axis;
-	const double r = sphere.radial_radius;
+	const double r = ellipsoid ? 1.0 : sphere.radial_radius;
+	const ON_3dPoint center = ellipsoid ? ON_3dPoint::Origin : sphere.center;
 	// Each coefficient combines up to three weighted dot products.
 	constexpr double coefficient_roundoff = 64.0 * ON_EPSILON;
 	const double guard = coefficient_roundoff * r*r;
@@ -11995,7 +12059,7 @@ struct SphereSection {
 	    const Quadratic weights = {1.0, std::sqrt(0.5), 1.0};
 	    ON_3dVector projected[3];
 	    for (int i = 0; i < 3; ++i) {
-		ON_3dVector offset = strip.center - sphere.center;
+		ON_3dVector offset = strip.center - center;
 		if (i != 2)
 		    offset += axes[k];
 		if (i != 0)
@@ -12028,6 +12092,8 @@ struct SphereSection {
 	    }
 
 	    for (Boundary boundary : {TURN, BASE, TOP, MERIDIAN}) {
+		if (ellipsoid && boundary == MERIDIAN)
+		    continue;
 		const auto &p = boundary == TURN ? span.chord :
 		    boundary == BASE ? base : boundary == TOP ? top : plane;
 		// A contact at a quadrant joint needs both one-sided tests.
@@ -12049,10 +12115,26 @@ struct SphereSection {
 	return true;
     }
 
-    bool append(ON_ClassArray<ON_SSX_EVENT> &events, const SectionFit &fit, bool reverse)
+    bool parameters(const ON_3dPoint &p, const Cut *end, bool start, double tolerance,
+	ON_2dPoint &uv) const
     {
+	if (ellipsoid) {
+	    const ON_3dVector w = unit_coordinates(p - origin);
+	    uv = ellipsoid_uv(*ellipsoid, w, quadrant_fraction(w.x, w.y));
+	    return uv.IsValid();
+	}
 	const int rotation = sphere.rotation_direction;
 	const ON_Interval domain = sphere.full_domains[rotation];
+	if (!meridian_surface_parameter(sphere, p, domain.Mid(), tolerance, uv))
+	    return false;
+	if (!end || end->boundary != MERIDIAN)
+	    return true;
+	uv[rotation] = end->rising == start ? domain.Min() : domain.Max();
+	return sphere.revolution->PointAt(uv.x, uv.y).DistanceTo(p) <= tolerance;
+    }
+
+    bool append(ON_ClassArray<ON_SSX_EVENT> &events, const SectionFit &fit, bool reverse)
+    {
 	for (int side : {-1, 1}) {
 	    auto &branch = cuts[side > 0];
 	    branch.push_back({0.0, PROFILE_SEAM, false});
@@ -12092,13 +12174,8 @@ struct SphereSection {
 			return invalid;
 		    const ON_3dPoint p = strip.surface->PointAt(uv.x, uv.y);
 		    ON_2dPoint st;
-		    if (!meridian_surface_parameter(sphere, p, domain.Mid(), fit.tolerance, st))
+		    if (!parameters(p, end, end == &a, fit.tolerance, st))
 			return invalid;
-		    if (end && end->boundary == MERIDIAN) {
-			st[rotation] = end->rising == (end == &a) ? domain.Min() : domain.Max();
-			if (sphere.revolution->PointAt(st.x, st.y).DistanceTo(p) > fit.tolerance)
-			    return invalid;
-		    }
 		    return {p, reverse ? ON_3dPoint(st) : uv, reverse ? uv : ON_3dPoint(st)};
 		};
 		if (!fit.append(events, ON_Interval(0.0, 1.0), sample, 0.5))
@@ -12114,9 +12191,14 @@ static bool
 sphere_extrusion(const ON_Surface *a, const ON_Surface *b,
     ON_ClassArray<ON_SSX_EVENT> &events, double tolerance)
 {
-    const bool reverse = ON_RevSurface::Cast(a) != nullptr;
+    const bool revolution = ON_RevSurface::Cast(a) || ON_RevSurface::Cast(b);
+    const bool reverse = revolution ? ON_RevSurface::Cast(a) != nullptr : a->Degree(1) == 2;
+    const ON_Surface *wall = reverse ? b : a;
+    const ON_Surface *shell = reverse ? a : b;
     SphereSection section;
-    if (!section.load(reverse ? b : a, reverse ? a : b, tolerance) || !section.initialize())
+    const bool loaded = revolution ? section.load(wall, shell, tolerance) :
+	section.load_ellipsoid(wall, shell, tolerance);
+    if (!loaded || !section.initialize())
 	return false;
     ON_ClassArray<ON_SSX_EVENT> pending;
     return section.append(pending, SectionFit(*a, *b, tolerance), reverse) &&
@@ -12603,8 +12685,7 @@ plane_ellipsoid(const ON_Surface *first, const ON_Surface *second,
 	    u *= 2.0;
 	else if (negative_y)
 	    u = 1.0 - u;
-	const double v = 2.0 * quadrant_fraction(std::atan2(std::hypot(w.x, w.y), -w.z));
-	const ON_3dPoint st(shell->Domain(0).ParameterAt(u), shell->Domain(1).ParameterAt(v), 0.0);
+	const ON_3dPoint st(ellipsoid_uv(*shell, w, u));
 	const ON_3dPoint ab(uv);
 	return {point, plane_first ? ab : st, plane_first ? st : ab};
     };

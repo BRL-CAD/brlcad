@@ -1118,6 +1118,23 @@ foreach(order direct reverse)
   )
 endforeach()
 
+# A small offset separates the turns of the intersection from the
+# end rim. Probe the ellipsoid half an axial radius from its center
+# on either side of the rim. The union must include the entire dome.
+add_brep_boolean_fixture(brep_boolean_ellipsoid_tip)
+foreach(order forward reverse)
+  add_brep_boolean_success_case(
+    brep_boolean_ellipsoid_tip_${order} brep_boolean_ellipsoid_tip ${order}.r
+    --require-faces 4 --require-trim-closure --require-material-match
+    --ray-tolerance 0.000005 --require-interval 5.8006,-10,0.0008,0,1,0,6.535898384862,13.464101615138
+  )
+endforeach()
+add_brep_boolean_success_case(
+  brep_boolean_ellipsoid_tip_common brep_boolean_ellipsoid_tip common.r
+  --require-faces 3 --require-trim-closure --require-material-match
+  --ray-tolerance 0.000005 --require-interval 2.2006,-10,0.0008,0,1,0,6.535898384862,13.464101615138
+)
+
 # The wall has different parameter limits on the two clips. The
 # shared strip is an area, and the union spans both end planes.
 add_brep_boolean_fixture(brep_boolean_ruled_overlap)
@@ -3035,6 +3052,7 @@ cmakefiles(
   brep_boolean_repeated_envelope.asc
   brep_boolean_ellipsoid_section.asc
   brep_boolean_ellipsoid_band.asc
+  brep_boolean_ellipsoid_tip.asc
   brep_boolean_ruled_overlap.asc
   brep_boolean_havoc_crescent.asc
   brep_boolean_havoc_taper_cut.asc
