@@ -40585,8 +40585,11 @@ ON_Boolean(ON_Brep *evaluated_brep, const ON_Brep *brep1,
 	{
 	    status = retry_centered_subtraction(evaluated_brep, *brep1, *brep2, failure);
 	}
+	// A thin overlap can put both rims within stitching distance.
+	// Resolve the section before choosing between competing mates.
 	if (status == BREP_BOOLEAN_INDETERMINATE && operation == BOOLEAN_UNION &&
-	    (failure->reason == BREP_BOOLEAN_FAILURE_REASON_UNMATCHED_EDGE ||
+	    (failure->reason == BREP_BOOLEAN_FAILURE_REASON_AMBIGUOUS_EDGE_MATCH ||
+	     failure->reason == BREP_BOOLEAN_FAILURE_REASON_UNMATCHED_EDGE ||
 	     failure->reason == BREP_BOOLEAN_FAILURE_REASON_OPEN_SSI_MISSING_MATE))
 	{
 	    const bool thin = boolean_thin_overlap(*brep1, *brep2, 0.0);

@@ -2171,6 +2171,9 @@ add_exact_corpus_test(havoc r.rot453 oblique_gap 7 65536 --ray-tolerance 0.00000
 
 # The opposite configuration has a shallow penetration.  Losing the
 # shared strip leaves an unmatched edge or a section without its mate.
+# In r.rot53 the wall sections cross between rims about 0.000166 mm
+# apart. The approximate fallback also has seven faces but loses material.
+add_exact_corpus_test(havoc r.rot53 shallow_overlap 7 65536 --ray-tolerance 0.000005 --require-trim-closure)
 add_exact_corpus_test(havoc r.rot153 shallow_overlap 7 65536 --ray-tolerance 0.000005)
 add_exact_corpus_test(havoc r.rot253 shallow_overlap 7 65536 --ray-tolerance 0.000005)
 

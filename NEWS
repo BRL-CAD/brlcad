@@ -13,6 +13,7 @@ changes made.  See document footer for additional details.
 --- 202X-XX-XX  Release 7.48.0                                     ---
 ----------------------------------------------------------------------
 
+* fixed ambiguous B-Rep unions at thin overlaps - Cliff Yapp
 * closed gaps where B-Rep cuts meet sampled curves - Cliff Yapp
 * aligned B-Rep trims after their edges met at a vertex - Cliff Yapp
 * recovered B-Rep intersections on narrow surface strips - Cliff Yapp
