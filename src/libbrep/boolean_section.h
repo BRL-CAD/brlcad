@@ -155,6 +155,79 @@ boolean_section_at_joint(const ON_Curve &curve, const ON_Interval &part,
 }
 
 
+// On a closed surface the two ends of the domain lift to the same
+// point. Changing just an endpoint can pull the adjacent span across
+// the entire face. Translate whole trims by periods, then place the
+// seam in the unused part of the domain. Only an untrimmed support
+// can change charts without also remapping its source loops.
+inline bool
+boolean_cap_chart(const ON_BrepFace &face,
+    std::vector<std::unique_ptr<ON_Curve>> &boundary,
+    std::unique_ptr<ON_Brep> &chart)
+{
+    if (boundary.empty())
+	return false;
+    const ON_Surface *surface = face.SurfaceOf();
+    std::unique_ptr<ON_NurbsSurface> copy;
+    for (int dir : {0, 1}) {
+	if (!surface->IsClosed(dir) && !surface->IsPeriodic(dir))
+	    continue;
+	const ON_Interval domain = surface->Domain(dir);
+	if (!domain.IsIncreasing())
+	    return false;
+	const double period = domain.Length();
+	double previous = boundary.back()->PointAtEnd()[dir];
+	bool moved = false;
+	for (auto &curve : boundary) {
+	    const double gap = previous - curve->PointAtStart()[dir];
+	    if (std::fabs(gap) > 0.5 * period) {
+		ON_3dVector shift = ON_3dVector::ZeroVector;
+		shift[dir] = std::round(gap / period) * period;
+		if (!curve->Translate(shift))
+		    return false;
+		moved = true;
+	    }
+	    previous = curve->PointAtEnd()[dir];
+	}
+	if (!moved)
+	    continue;
+
+	ON_BoundingBox box;
+	for (const auto &curve : boundary) {
+	    const ON_BoundingBox bounds = curve->BoundingBox();
+	    if (!bounds.IsValid())
+		return false;
+	    box.Union(bounds);
+	}
+	// A winding cycle cannot be represented by a single loop here.
+	if (box.Diagonal()[dir] >= period ||
+		std::fabs(previous - boundary.front()->PointAtStart()[dir]) > 0.5 * period)
+	    return false;
+	if (!copy) {
+	    const auto *nurbs = ON_NurbsSurface::Cast(surface);
+	    if (!nurbs || !face.Brep()->FaceIsSurface(face.m_face_index))
+		return false;
+	    copy.reset(new ON_NurbsSurface(*nurbs));
+	}
+	const double start = box.Center()[dir] - 0.5 * period;
+	ON_3dVector shift = ON_3dVector::ZeroVector;
+	shift[dir] = -std::floor((start - domain.Min()) / period) * period;
+	if (!copy->ChangeSurfaceSeam(dir, start + shift[dir]) || !copy->IsValid())
+	    return false;
+	for (auto &curve : boundary) {
+	    if (!ZERO(shift[dir]) && !curve->Translate(shift))
+		return false;
+	}
+    }
+    if (copy) {
+	chart.reset(new ON_Brep());
+	if (!chart->NewFace(*copy))
+	    return false;
+    }
+    return true;
+}
+
+
 // IsValid accepts the tolerances recorded by the builder.  Measure the
 // physical gap independently on valid solids, including reversed trims.
 inline double

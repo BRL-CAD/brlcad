@@ -456,6 +456,64 @@ check_section_crossings()
 }
 
 
+// Opposite seam parameters lift to identical endpoints. Check the
+// interiors too, since moving one control point may leave both ends
+// correct while the last span takes a detour around the surface.
+static int
+check_cap_chart()
+{
+    ON_Brep solid;
+    ON_NurbsSurface shell;
+    const ON_Sphere sphere(ON_3dPoint::Origin, 10.0);
+    if (!sphere.GetNurbForm(shell) || !shell.SetDomain(0, -4.0, 4.0) ||
+	!shell.SetDomain(1, -1.0, 1.0) || !solid.NewFace(shell))
+	return 1;
+
+    const ON_BrepFace &face = solid.m_F[0];
+    const ON_Interval u = shell.Domain(0);
+    const double west = u.ParameterAt(0.875), east = u.ParameterAt(0.125);
+    const double low = -0.5, high = 0.5;
+    std::vector<std::unique_ptr<ON_Curve>> boundary;
+    const auto line = [&](double x0, double y0, double x1, double y1) {
+	boundary.emplace_back(new ON_LineCurve(ON_2dPoint(x0, y0), ON_2dPoint(x1, y1)));
+    };
+    line(west, low, u.Max(), low);
+    line(u.Min(), low, east, low);
+    line(east, low, east, high);
+    line(east, high, u.Min(), high);
+    line(u.Max(), high, west, high);
+    line(west, high, west, low);
+    std::vector<std::unique_ptr<ON_Curve>> original;
+    for (const auto &curve : boundary)
+	original.emplace_back(curve->DuplicateCurve());
+    std::unique_ptr<ON_Brep> chart;
+    if (!boolean_cap_chart(face, boundary, chart) || !chart || !chart->IsSolid() ||
+	face.SurfaceOf()->Domain(0) != u)
+	return 1;
+
+    const ON_Surface *shifted = chart->m_F[0].SurfaceOf();
+    for (size_t i = 0; i < boundary.size(); ++i) {
+	const ON_Curve &curve = *boundary[i];
+	const auto &next = boundary[(i + 1) % boundary.size()];
+	if (curve.PointAtEnd().DistanceTo(next->PointAtStart()) > ON_ZERO_TOLERANCE)
+	    return 1;
+	for (double fraction : {0.0, 0.5, 1.0}) {
+	    const double t = curve.Domain().ParameterAt(fraction);
+	    const ON_3dPoint p = original[i]->PointAt(t), q = curve.PointAt(t);
+	    if (!shifted->Domain(0).Includes(q.x) ||
+		    shell.PointAt(p.x, p.y).DistanceTo(shifted->PointAt(q.x, q.y)) > ON_ZERO_TOLERANCE)
+		return 1;
+	}
+    }
+
+    // A full turn has no unused interval in which to place a seam.
+    chart.reset();
+    boundary.clear();
+    line(u.Min(), low, u.Max(), low);
+    return boolean_cap_chart(face, boundary, chart) ? 1 : 0;
+}
+
+
 static int
 check_trim_projection()
 {
@@ -908,6 +966,7 @@ main(int, char *argv[])
     failures += check_section_overlap_end();
     failures += check_section_joint();
     failures += check_section_partition();
+    failures += check_cap_chart();
     failures += check_trim_projection();
     failures += check_model_projection();
     failures += check_trim_overlap();

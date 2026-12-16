@@ -37196,6 +37196,7 @@ boolean_source_face_contains_nonplanar_cap(
 	const ON_ClassArray<SharedSSICurve> &shared_curves,
 	double repair_tolerance,
 	std::vector<std::unique_ptr<ON_Curve> > &parameter_boundary,
+	std::unique_ptr<ON_Brep> &chart,
 	const char **reason)
 {
     const auto rejected = [&](const char *message) {
@@ -37216,8 +37217,7 @@ boolean_source_face_contains_nonplanar_cap(
 	return rejected("invalid nonplanar cap candidate");
     }
 
-    const ON_BrepFace &source_face = source_brep->m_F[source_face_index];
-    const ON_Surface *surface = source_face.SurfaceOf();
+    const ON_Surface *surface = source_brep->m_F[source_face_index].SurfaceOf();
     ON_Plane source_plane;
     if (surface == NULL || surface->IsPlanar(&source_plane)) {
 	return rejected("the cap source surface is missing or planar");
@@ -37298,6 +37298,15 @@ boolean_source_face_contains_nonplanar_cap(
 	candidate_boundary.push_back(std::move(parameter));
     }
 
+    if (!boolean_cap_chart(source_brep->m_F[source_face_index], candidate_boundary, chart))
+	return rejected("the cap cannot be mapped into one surface domain");
+    if (chart) {
+	source_brep = chart.get();
+	source_face_index = 0;
+	surface = source_brep->m_F[0].SurfaceOf();
+    }
+    const ON_BrepFace &source_face = source_brep->m_F[source_face_index];
+
     const ON_Interval surface_domains[2] = {
 	surface->Domain(0), surface->Domain(1)
     };
@@ -37311,9 +37320,7 @@ boolean_source_face_contains_nonplanar_cap(
 	return rejected("the cap source surface has invalid domains");
     }
 
-    /* Make every pair of incident trims use one parameter-space vertex.
-	 * Projecting the already canonical model vertex supplies that value while
-	 * a nearby trim endpoint selects the correct branch of a closed surface. */
+    // Keep the projected vertex on the same branch as both trims.
     brlcad::PullbackContext context;
     for (size_t vertex = 0; vertex < vertices.size(); ++vertex) {
 	const size_t incoming = (vertex + vertices.size() - 1) % vertices.size();
@@ -37323,19 +37330,8 @@ boolean_source_face_contains_nonplanar_cap(
 	    return rejected("a boundary parameter endpoint is invalid");
 	}
 
-	ON_2dPoint aligned_incoming(incoming_end.x, incoming_end.y);
-	const ON_2dPoint outgoing_reference(outgoing_start.x, outgoing_start.y);
-	for (int direction = 0; direction < 2; ++direction) {
-	    if (!surface_closed[direction]) {
-		continue;
-	    }
-	    const double period = surface_domains[direction].Length();
-	    aligned_incoming[direction] += std::round((outgoing_reference[direction] -
-		aligned_incoming[direction]) / period) * period;
-	}
-	const ON_2dPoint reference(0.5 * (aligned_incoming.x +
-		outgoing_reference.x), 0.5 * (aligned_incoming.y +
-		outgoing_reference.y));
+	const ON_2dPoint reference(0.5 * (incoming_end.x + outgoing_start.x),
+	    0.5 * (incoming_end.y + outgoing_start.y));
 	ON_2dPoint common = ON_2dPoint::UnsetPoint;
 	if (!synchronized_surface_parameter_at(context, surface, vertices[vertex],
 		&reference, surface_closed, surface_domains, repair_tolerance,
@@ -37585,6 +37581,7 @@ repair_boolean_missing_subtraction_cap(ON_Brep *brep,
     int selected_face_index = -1;
     int selected_face_offset = -1;
     bool selected_nonplanar = false;
+    std::unique_ptr<ON_Brep> selected_chart;
     ON_Plane selected_plane;
     std::vector<ON_3dPoint> cap_vertices;
     std::vector<std::unique_ptr<ON_Curve> > boundary;
@@ -37606,13 +37603,14 @@ repair_boolean_missing_subtraction_cap(ON_Brep *brep,
 	    }
 	    if (!surface->IsPlanar(&plane)) {
 		std::vector<std::unique_ptr<ON_Curve> > candidate_parameters;
+		std::unique_ptr<ON_Brep> chart;
 		const char *containment_reason = NULL;
 		const int combined_face_index = source_face_offsets[operand] +
 		    face_index;
 		const bool contains = boolean_source_face_contains_nonplanar_cap(
 		    source_brep, face_index, combined_face_index, vertices,
 		    source_boundary, shared_curves, repair_tolerance,
-		    candidate_parameters, &containment_reason);
+		    candidate_parameters, chart, &containment_reason);
 		if (DEBUG_BREP_BOOLEAN) {
 		    const ON_ClassId *surface_class = surface->ClassId();
 		    bu_log("Boolean missing subtraction cap nonplanar candidate "
@@ -37634,6 +37632,7 @@ repair_boolean_missing_subtraction_cap(ON_Brep *brep,
 		selected_face_index = face_index;
 		selected_face_offset = source_face_offsets[operand];
 		selected_nonplanar = true;
+		selected_chart = std::move(chart);
 		parameter_boundary = std::move(candidate_parameters);
 		continue;
 	    }
@@ -37773,6 +37772,8 @@ repair_boolean_missing_subtraction_cap(ON_Brep *brep,
 	}
 	for (int i = 0; i < brep->m_F.Count(); ++i) {
 	    const ON_BrepFace &face = brep->m_F[i];
+	    if (selected_chart && face.m_face_user.i == selected_source_tag)
+		return skipped("the original cap support already has retained pieces");
 	    if (face.m_face_user.i != selected_source_tag ||
 		!boolean_cycle_inside_face(face, box))
 		continue;
@@ -37782,22 +37783,48 @@ repair_boolean_missing_subtraction_cap(ON_Brep *brep,
 	}
     }
 
-    const int naked_before = boolean_active_naked_edge_count(brep);
-    const int surface_count_before = brep->m_S.Count();
-    const int face_count_before = brep->m_F.Count();
-    const int loop_count_before = brep->m_L.Count();
-    const int trim_count_before = brep->m_T.Count();
-    const int edge_count_before = brep->m_E.Count();
-    const int vertex_count_before = brep->m_V.Count();
     ON_Brep repaired(*brep);
 
     const ON_BrepFace &source_face =
 	source_breps[selected_operand]->m_F[selected_face_index];
+    const bool flip_face = source_face.m_bRev ^
+	(operation == BOOLEAN_DIFF && selected_operand == 1);
+    // On a complete closed support either side of the boundary
+    // is a possible cap. Its sense is fixed by the Boolean operation.
+    // If an outer loop would follow the incident trim, retain the
+    // natural boundary instead and cut a hole. The checks below
+    // require the same choice at every edge.
+    if (selected_chart && selected_chart->IsSolid()) {
+	const int direction = boolean_loop_direction(static_cast<int>(parameter_boundary.size()),
+	    [&](int i) { return parameter_boundary[i].get(); });
+	if (!direction)
+	    return skipped("the cap boundary has no resolved orientation");
+	const ON_BrepTrim &trim = *repaired.m_E[ordered_edges.front()].Trim(0);
+	const bool outer_sense = edge_reversed.front() ^ (direction == LOOP_DIRECTION_CW) ^ flip_face;
+	if (outer_sense == (trim.m_bRev3d ^ trim.Face()->m_bRev)) {
+	    ON_BrepFace *face = repaired.NewFace(*selected_chart->m_F[0].SurfaceOf());
+	    if (!face)
+		return failed("the full cap surface could not be added");
+	    cap_face_index = face->m_face_index;
+	    face->m_face_user.i = selected_source_tag;
+	    if (flip_face)
+		repaired.FlipFace(*face);
+	}
+    }
+
+    const int naked_before = boolean_active_naked_edge_count(&repaired);
+    const int surface_count_before = repaired.m_S.Count();
+    const int face_count_before = repaired.m_F.Count();
+    const int loop_count_before = repaired.m_L.Count();
+    const int trim_count_before = repaired.m_T.Count();
+    const int edge_count_before = repaired.m_E.Count();
+    const int vertex_count_before = repaired.m_V.Count();
     const bool add_face = cap_face_index < 0;
     ON_Surface *surface = NULL;
     if (selected_nonplanar) {
 	if (add_face)
-	    surface = source_face.SurfaceOf()->DuplicateSurface();
+	    surface = (selected_chart ? selected_chart->m_F[0] :
+		source_face).SurfaceOf()->DuplicateSurface();
     } else {
 	const double domain_padding = std::max(loop_tolerance,
 	    boolean_coordinate_roundoff_tolerance(brep->BoundingBox()));
@@ -37844,8 +37871,6 @@ repair_boolean_missing_subtraction_cap(ON_Brep *brep,
 	return failed("the cap loop could not reuse its boundary edges");
     }
 
-    const bool flip_face = source_face.m_bRev ^
-	(operation == BOOLEAN_DIFF && selected_operand == 1);
     if (add_face && flip_face)
 	repaired.FlipFace(repaired.m_F[cap_face_index]);
     if (!repaired.SetTrimIsoFlags(repaired.m_F[cap_face_index])) {
@@ -37878,8 +37903,11 @@ repair_boolean_missing_subtraction_cap(ON_Brep *brep,
 
 	const int first_sense = first_trim.m_bRev3d ^ repaired.m_F[first_face].m_bRev;
 	const int second_sense = second_trim.m_bRev3d ^ repaired.m_F[second_face].m_bRev;
-	if (!add_face && first_sense == second_sense)
-	    return skipped("the inner loop conflicts with an incident face");
+	// The operation fixes the side of a curved source even when
+	// the loop fits without moving the seam. Reorienting a patch
+	// to close the shell can retain the interior of a union.
+	if (selected_nonplanar && first_sense == second_sense)
+	    return skipped("the cap loop conflicts with an incident face");
 	if (DEBUG_BREP_BOOLEAN) {
 	    bu_log("Boolean cap orientation edge %d position %zu: trim %d "
 		"face %d reversed %d/%d sense %d; trim %d face %d "
