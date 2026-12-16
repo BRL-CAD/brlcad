@@ -1010,6 +1010,15 @@ add_brep_boolean_success_case(
   --require-faces 21 --require-trim-closure --require-material-match
   --ray-tolerance 0.000005 TIMEOUT_SECONDS 120
 )
+# A wedge penetrates the cylinder by 0.00002 mm. A ray through
+# the overlap must cross one continuous interval in both orders.
+foreach(order shallow reversed)
+  add_brep_boolean_success_case(
+    brep_boolean_rim_${order} brep_boolean_trim_ends ${order}.r
+    --require-faces 8 --require-trim-closure --require-material-match
+    --ray-tolerance 0.000005 --require-interval -20,0,-100,0,0,1,43.99968,180
+  )
+endforeach()
 # Reflect the same shell through the XZ plane. Even with the bore
 # first, an inward base frame lost two strips on the last cutter.
 add_brep_boolean_success_case(

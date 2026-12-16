@@ -40787,6 +40787,62 @@ boolean_union_needs_refinement(const ON_Brep &first, const ON_Brep &second,
 }
 
 
+// A polygon can penetrate a curved rim by much less than the joining
+// distance. Bound the depth by the vertices of the convex operand.
+// Untrimmed supports can extend well beyond them. This is a precision
+// estimate only. The intersection must still establish actual contact.
+static double
+boolean_shallow_rim_scale(const ON_Brep &first, const ON_Brep &second)
+{
+    const bool polygon_first = boolean_polygonal_boundary(first);
+    if (polygon_first == boolean_polygonal_boundary(second))
+	return 1.0;
+
+    const ON_Brep &polygon = polygon_first ? first : second;
+    const ON_Brep &body = polygon_first ? second : first;
+    ON_BoundingBox bounds(first.BoundingBox());
+    bounds.Union(second.BoundingBox());
+    const double roundoff = boolean_coordinate_roundoff_tolerance(bounds);
+    std::vector<ON_Plane> planes;
+    if (!(roundoff > 0.0) || roundoff >= BOOLEAN_REFINED_TRIM_TOL ||
+	!brep_boolean_convex_planes(polygon, planes, boolean_loop_closure_tolerance(roundoff)))
+	return 1.0;
+
+    const ON_BoundingBox box = polygon.BoundingBox();
+    double scale = 1.0;
+    for (int i = 0; i < body.m_F.Count(); ++i) {
+	const ON_BrepFace &face = body.m_F[i];
+	const ON_BrepLoop *rim = face.OuterLoop();
+	ON_Plane plane;
+	if (!rim || box.MinimumDistanceTo(face.BoundingBox()) > BN_TOL_DIST ||
+	    !face.SurfaceOf()->IsPlanar(&plane, roundoff))
+	    continue;
+	if (face.m_bRev)
+	    plane.Flip();
+
+	double inside = 0.0, outside = 0.0;
+	for (int j = 0; j < polygon.m_V.Count(); ++j) {
+	    const double offset = plane.DistanceTo(polygon.m_V[j].Point());
+	    inside = std::max(inside, -offset);
+	    outside = std::max(outside, offset);
+	}
+	if (outside <= roundoff || inside <= BOOLEAN_REFINED_TRIM_TOL || inside > BN_TOL_DIST)
+	    continue;
+	for (int j = 0; j < rim->TrimCount(); ++j) {
+	    const ON_BrepEdge *edge = rim->Trim(j)->Edge();
+	    if (!edge || edge->IsLinear(roundoff))
+		continue;
+	    // Resolve the crossing beyond the edge matching threshold
+	    // without losing the section precision at large coordinates.
+	    while (inside * scale < BREP_EDGE_MISS_TOLERANCE)
+		scale *= 2.0;
+	    break;
+	}
+    }
+    return roundoff * scale < BOOLEAN_REFINED_TRIM_TOL ? scale : 1.0;
+}
+
+
 // Section, clipping and closure errors can consume a small face or the
 // strip between two nearly touching solids.  Changing only the section
 // precision leaves the other errors in place.
@@ -40794,11 +40850,11 @@ boolean_union_needs_refinement(const ON_Brep &first, const ON_Brep &second,
 // projected curves, without changing the operands' relative positions.
 static int
 evaluate_scaled_boolean(ON_Brep *result, const ON_Brep &first,
-    const ON_Brep &second, op_type operation)
+    const ON_Brep &second, op_type operation, double scale = BOOLEAN_PROJECTION_REFINEMENT)
 {
     ON_Xform enlarge, restore;
-    enlarge.Scale(ON_3dPoint::Origin, BOOLEAN_PROJECTION_REFINEMENT);
-    restore.Scale(ON_3dPoint::Origin, 1.0 / BOOLEAN_PROJECTION_REFINEMENT);
+    enlarge.Scale(ON_3dPoint::Origin, scale);
+    restore.Scale(ON_3dPoint::Origin, 1.0 / scale);
     ON_Brep left(first), right(second);
     if (!left.Transform(enlarge) || !right.Transform(enlarge) ||
 	    !left.IsValid() || !right.IsValid())
@@ -40807,7 +40863,7 @@ evaluate_scaled_boolean(ON_Brep *result, const ON_Brep &first,
     // Keep the physical displacement limit fixed. Projection and final
     // closure still use the finer precision of the enlarged operands.
     const int status = evaluate_boolean(result, &left, &right, operation,
-	BREP_EDGE_MISS_TOLERANCE * BOOLEAN_PROJECTION_REFINEMENT);
+	BREP_EDGE_MISS_TOLERANCE * scale);
     if (status != BREP_BOOLEAN_SUCCESS)
 	return status;
 
@@ -41144,11 +41200,13 @@ ON_Boolean(ON_Brep *evaluated_brep, const ON_Brep *brep1,
 	}
 	// A thin overlap can put both rims within stitching distance.
 	// Resolve the section before choosing between competing mates.
-	if (status == BREP_BOOLEAN_INDETERMINATE && operation == BOOLEAN_UNION &&
-	    (failure->reason == BREP_BOOLEAN_FAILURE_REASON_AMBIGUOUS_EDGE_MATCH ||
-	     failure->reason == BREP_BOOLEAN_FAILURE_REASON_UNMATCHED_EDGE ||
-	     failure->reason == BREP_BOOLEAN_FAILURE_REASON_OPEN_SSI_MISSING_MATE))
-	{
+	const auto unresolved_union = [&]() {
+	    return status == BREP_BOOLEAN_INDETERMINATE && operation == BOOLEAN_UNION &&
+		(failure->reason == BREP_BOOLEAN_FAILURE_REASON_AMBIGUOUS_EDGE_MATCH ||
+		 failure->reason == BREP_BOOLEAN_FAILURE_REASON_UNMATCHED_EDGE ||
+		 failure->reason == BREP_BOOLEAN_FAILURE_REASON_OPEN_SSI_MISSING_MATE);
+	};
+	if (unresolved_union()) {
 	    const bool thin = boolean_thin_overlap(*brep1, *brep2, 0.0);
 	    // A single cycle can bound a patch lost in clipping. Resolve
 	    // the cuts and the assembly together on the original operands.
@@ -41221,6 +41279,15 @@ ON_Boolean(ON_Brep *evaluated_brep, const ON_Brep *brep1,
 	    if (refined == BREP_BOOLEAN_INTERNAL_ERROR || refined == BREP_BOOLEAN_BUDGET_EXCEEDED) {
 		initialize_boolean_failure_info(failure);
 		status = refined;
+	    }
+	}
+	if (unresolved_union()) {
+	    const double scale = boolean_shallow_rim_scale(*brep1, *brep2);
+	    if (scale > 1.0) {
+		BooleanEvaluationScope refinement(failure, BOOLEAN_REFINED_TRIM_TOL,
+		    BOOLEAN_REFINED_TRIM_TOL);
+		boolean_arc_tolerance = BOOLEAN_REFINED_TRIM_TOL;
+		status = evaluate_scaled_boolean(evaluated_brep, *brep1, *brep2, operation, scale);
 	    }
 	}
 	// A successful stitch can still put a trim endpoint off its
