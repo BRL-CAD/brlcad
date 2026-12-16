@@ -6146,6 +6146,7 @@ append_affine_planar_ssi_event(
     const ON_Surface *surfB,
     ON_ClassArray<ON_SSX_EVENT> &events,
     double isect_tol,
+    double overlap_tol,
     double isect_tolA,
     double isect_tolB)
 {
@@ -6161,6 +6162,35 @@ append_affine_planar_ssi_event(
     ON_Line line;
     if (!ON_Intersect(planeA, planeB, line)) {
 	return false;
+    }
+
+    // The plane solver adds the cross product of unit normals to a
+    // model point. At a shallow angle the subtraction of those rounded
+    // endpoints can lose the direction long before we reach the rim.
+    // Use a patch-sized baseline for a transverse cut. Leave contacts
+    // inside the overlap band to the existing boundary handling.
+    const auto crosses = [overlap_tol](const AffinePlanarSurface &patch, const ON_Plane &plane) {
+	bool above = false, below = false;
+	for (int i : {0, 1}) {
+	    for (int j : {0, 1}) {
+		const double distance = plane.DistanceTo(patch.m_southwest +
+		    i * patch.m_u_direction + j * patch.m_v_direction);
+		above |= distance > overlap_tol;
+		below |= distance < -overlap_tol;
+	    }
+	}
+	return above && below;
+    };
+    const bool shallow_crossing = planeA.Normal().IsParallelTo(planeB.Normal(), ANGLE_TOL) &&
+	crosses(affineA, planeB) && crosses(affineB, planeA);
+    if (shallow_crossing) {
+	ON_3dVector direction = ON_CrossProduct(planeA.Normal(), planeB.Normal());
+	if (!direction.Unitize())
+	    return false;
+	const double extent = std::max(
+	    affineA.m_u_direction.Length() + affineA.m_v_direction.Length(),
+	    affineB.m_u_direction.Length() + affineB.m_v_direction.Length());
+	line.to = line.from + extent * direction;
     }
 
     bool has_intervalA = false;
@@ -6225,7 +6255,9 @@ append_affine_planar_ssi_event(
     }
 
     ON_SSX_EVENT event;
-    set_ssx_event_from_curves(event, curve3d, curveA, curveB, surfA, surfB);
+    if (set_ssx_event_from_curves(event, curve3d, curveA, curveB, surfA, surfB,
+	    shallow_crossing))
+	return false;
     events.Append(event);
     event.m_curve3d = NULL;
     event.m_curveA = NULL;
@@ -15500,7 +15532,7 @@ ON_Intersect(const ON_Surface *surfA,
 		torus_sections::coaxial(surfA, surfB, x, overlap_tol) ||
 		torus_sections::centered_sphere(surfA, surfB, x, isect_tol, overlap_tol) ||
 		elliptical_sections::parallel_torus(surfA, surfB, x, isect_tol, overlap_tol))) ||
-	append_affine_planar_ssi_event(surfA, surfB, x, isect_tol,
+	append_affine_planar_ssi_event(surfA, surfB, x, isect_tol, overlap_tol,
 	    isect_tolA, isect_tolB))
     {
 	if (treeA == NULL) {

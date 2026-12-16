@@ -25893,6 +25893,15 @@ coplanar_face_peer_count(
 
 
 static bool
+unique_coplanar_pair(const CoplanarFacePair &pair,
+    const ON_ClassArray<CoplanarFacePair> &pairs)
+{
+    return coplanar_face_peer_count(pair.m_face_index[0], pairs) == 1 &&
+	coplanar_face_peer_count(pair.m_face_index[1], pairs) == 1;
+}
+
+
+static bool
 coplanar_faces_have_expected_orientation(
     const TrimmedFace &first,
     const TrimmedFace &second,
@@ -25935,6 +25944,60 @@ coplanar_faces_have_expected_orientation(
     }
     const double dot = ON_DotProduct(first_normal, second_normal);
     return same_direction ? dot > 0.0 : dot < 0.0;
+}
+
+
+// When a shallow wall ends at a coplanar join, its intersection with
+// the opposite cap can reproduce the entire rim edge. The union already
+// partitions the two caps using their original loops. Splitting again
+// with the independently computed line can leave a sliver at the join.
+static void
+remove_coplanar_rim_sections(const CoplanarFacePair &pair,
+    const ON_ClassArray<CoplanarFacePair> &pairs,
+    const ON_SimpleArray<TrimmedFace *> &faces,
+    ON_ClassArray<SharedSSICurve> &sections)
+{
+    const int *cap = pair.m_face_index;
+    const TrimmedFace &first = *faces[cap[0]];
+    const TrimmedFace &second = *faces[cap[1]];
+    if (!sections.Count() || !first.m_innerloop.empty() || !second.m_innerloop.empty() ||
+	!coplanar_faces_have_expected_orientation(first, second, false))
+	return;
+    // Match the conditions for clipping the opposing faces below.
+    const double roundoff = boolean_coordinate_roundoff_tolerance(first.m_face->BoundingBox());
+    if (!planar_surfaces_are_coplanar(first.m_face->SurfaceOf(), second.m_face->SurfaceOf(), roundoff) ||
+	!unique_coplanar_pair(pair, pairs) ||
+	planar_face_boundaries_have_disjoint_interiors(*first.m_face, *second.m_face))
+	return;
+
+    for (int i = sections.Count() - 1; i >= 0; --i) {
+	const SharedSSICurve &section = sections[i];
+	const int *source = section.m_face_index;
+	const int side = source[0] == cap[0] ? 1 : 0;
+	if (source[1 - side] != cap[1 - side] || source[side] == cap[side] ||
+	    source[side] < 0 || source[side] >= faces.Count() || !section.m_curve ||
+	    section.m_curve->Degree() != 1 || section.m_curve->SpanCount() != 1)
+	    continue;
+	const ON_BrepFace *wall = faces[source[side]]->m_face;
+	const ON_BrepFace *adjacent = faces[cap[side]]->m_face;
+	const ON_BrepLoop *rim = adjacent->OuterLoop();
+	ON_Plane a, b;
+	if (!rim || !wall || !wall->IsPlanar(&a) || !adjacent->IsPlanar(&b) ||
+	    !a.Normal().IsParallelTo(b.Normal(), ANGLE_TOL))
+	    continue;
+	for (int j = 0; j < rim->TrimCount(); ++j) {
+	    const ON_BrepTrim *trim = rim->Trim(j);
+	    const ON_BrepEdge *edge = trim->Edge();
+	    if (!edge || edge->TrimCount() != 2 || edge->Degree() != 1 || edge->SpanCount() != 1)
+		continue;
+	    const ON_BrepTrim *other = edge->Trim(edge->Trim(0) == trim ? 1 : 0);
+	    if (other->Face() == wall && brep_curves_coincident(*edge,
+		    *section.m_curve, boolean_ssi_tolerance)) {
+		sections.Remove(i);
+		break;
+	    }
+	}
+    }
 }
 
 
@@ -26699,10 +26762,8 @@ replace_partial_coplanar_difference_faces(
 
     for (int i = 0; i < coplanar_pairs.Count(); ++i) {
 	const CoplanarFacePair &pair = coplanar_pairs[i];
-	const bool unique_pair = coplanar_face_peer_count(pair.m_face_index[0], coplanar_pairs) == 1 &&
-	    coplanar_face_peer_count(pair.m_face_index[1], coplanar_pairs) == 1;
 	replace_partial_coplanar_difference_pair(trimmed_faces,
-	    original_faces, pair, operation, unique_pair);
+	    original_faces, pair, operation, unique_coplanar_pair(pair, coplanar_pairs));
     }
 }
 
@@ -27954,6 +28015,8 @@ get_evaluated_faces(
 	for (int i = coplanar_pairs.Count() - 1; i >= 0; --i) {
 	    if (split_crossing_caps(coplanar_pairs[i], original_faces, shared_curves, operation))
 		coplanar_pairs.Remove(i);
+	    else if (operation == BOOLEAN_UNION)
+		remove_coplanar_rim_sections(coplanar_pairs[i], coplanar_pairs, original_faces, shared_curves);
 	}
     }
     ON_BoundingBox model_bounds = brep1_bbox;

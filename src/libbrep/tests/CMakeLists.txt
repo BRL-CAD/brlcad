@@ -1923,6 +1923,12 @@ add_exact_corpus_test(havoc r.bld108 tapered_gap 19 1048576 TIMEOUT 180
   --ray-tolerance 0.000005 --require-trim-closure
 )
 
+# The long section of a shallow wall is already an edge of a
+# coplanar join. Splitting the cap again can open the union.
+add_exact_corpus_test(havoc r.bld208 coplanar_rim 26 1048576 TIMEOUT 180
+  --ray-tolerance 0.000005 --require-trim-closure
+)
+
 # A straight edge still ends at the previous corner after the wall
 # trims agree on the new one. Check the wall close to that corner.
 # On ray 23946 the native B-Rep tracer reports one extra interval.

@@ -19,6 +19,7 @@
 #include "bu/log.h"
 
 #include "brep.h"
+#include "brep/assembly.h"
 #include "brep/intersect.h"
 #include "../brep_defines.h"
 #include "../nurbs_overlap.h"
@@ -329,6 +330,47 @@ check_short_open_section()
 
     bu_log("Short SSI section did not connect the two patch edges.\n");
     return 1;
+}
+
+
+static int
+check_shallow_plane_section()
+{
+    // The patches share their long midline. A direction recovered
+    // from the rounded endpoints of a short line can drift off both
+    // planes long before it reaches either end of the cut.
+    const ON_3dPoint center(16000, 3100, 3000);
+    const ON_3dVector span(4100, 3072, 0);
+    const ON_3dVector width(4, 0, 80);
+    const ON_3dVector tilted = width + ON_3dVector(0.0003, -0.0004, 0);
+    const ON_3dPoint start = center - 0.5 * span;
+    const ON_3dPoint end = center + 0.5 * span;
+    ON_NurbsSurface a, b;
+    if (!make_affine_planar_surface(a, start - 0.5 * width, span, width) ||
+	!make_affine_planar_surface(b, start - 0.5 * tilted, span, tilted))
+	return 1;
+
+    const ON_LineCurve midline(start, end);
+    const auto check = [&](const ON_Surface *first, const ON_Surface *second, double tolerance) {
+	ON_ClassArray<ON_SSX_EVENT> events;
+	if (ON_Intersect(first, second, events, tolerance) != 1 || events.Count() != 1)
+	    return false;
+	const ON_SSX_EVENT &event = events[0];
+	return event.m_type == ON_SSX_EVENT::ssx_transverse &&
+	    valid_ssi_curve("shallow section", event.m_curve3d) &&
+	    valid_ssi_curve("shallow section A", event.m_curveA) &&
+	    valid_ssi_curve("shallow section B", event.m_curveB) &&
+	    coherent_ssi_event(event, first, second, tolerance) &&
+	    brep_curves_coincident(*event.m_curve3d, midline, tolerance);
+    };
+    const double refined = 1.0e-6;
+    for (double tolerance : {SSI_INTERSECTION_TOLERANCE, refined}) {
+	if (!check(&a, &b, tolerance) || !check(&b, &a, tolerance)) {
+	    bu_log("Shallow planar section missed the common midline at %g.\n", tolerance);
+	    return 1;
+	}
+    }
+    return 0;
 }
 
 
@@ -3133,7 +3175,8 @@ main(int, char *argv[])
     const double refinement_scale = 16.0;
     return check_sample_order() + check_sampled_section() + check_section_knot() +
 	check_short_open_section() +
-	check_affine_planar_events() + check_planar_ruled_events() +
+	check_affine_planar_events() + check_shallow_plane_section() +
+	check_planar_ruled_events() +
 	check_planar_parallel_ruled_events() +
 	check_shared_ruling() + check_ruled_patch_overlap() + check_open_ruled_sections() +
 	check_transverse_ruled_section() +
