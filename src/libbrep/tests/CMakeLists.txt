@@ -970,6 +970,17 @@ add_brep_boolean_success_case(
   --require-faces 12 --require-trim-closure --require-material-match
   --ray-tolerance 0.000005 TIMEOUT_SECONDS 90
 )
+# The opposite clip leaves a 0.00033 mm strip along the seam.
+# Stitching across it gave a closed seven-face shell that matched
+# the sampled rays but came apart when the rim cut crossed the seam.
+add_brep_boolean_success_case(
+  brep_boolean_seam_band brep_boolean_trim_ends seam_band.r
+  --require-faces 8 --max-trim-gap 0.000001 --require-material-match --ray-tolerance 0.000005
+)
+add_brep_boolean_success_case(
+  brep_boolean_seam_cut brep_boolean_trim_ends seam_cut.r
+  --require-faces 12 --require-trim-closure --require-material-match --ray-tolerance 0.000005
+)
 # The adjacent cylindrical faces share a support. Discarding the rim
 # cuts leaves 34 unmatched edges. Keep the short connecting edges in
 # the refined result to close the gap within 0.0002 mm.
@@ -1972,7 +1983,13 @@ add_exact_corpus_test(m35 r1008 trim_gap 6 16384 TIMEOUT 90 --ray-tolerance 0.00
 # operand before cutting r.rot228 removes a shared edge and reduces
 # the worst gap from 0.000166 mm to within the ray tolerance.
 add_exact_corpus_test(havoc r.rot228 trim_gap 27 16384 TIMEOUT 90 --ray-tolerance 0.000005 --max-trim-gap 0.000005)
-add_exact_corpus_test(havoc rt_r.pyl5 trim_gap 12 16384 TIMEOUT 120 --ray-tolerance 0.000005 --require-trim-closure)
+# The clipping planes leave a 0.000216 mm slot. Its end wall was
+# missing in the twelve-face result. Follow the slot to the wall
+# at x = 11721.59375 and exit through the sheet at y = -2437.5.
+add_exact_corpus_test(
+  havoc rt_r.pyl5 trim_gap 13 16384 TIMEOUT 120 --ray-tolerance 0.000005 --max-trim-gap 0.00005
+  --require-interval 11721.84375,-2437,1271.9201,-1,-1,-0.21383955,0.3575723138,0.7151446275
+)
 
 # The two wall planes cross at a shallow angle. The cap must
 # close at the same junction as the walls after the final union.

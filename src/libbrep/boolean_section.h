@@ -158,21 +158,31 @@ boolean_section_at_joint(const ON_Curve &curve, const ON_Interval &part,
 // IsValid accepts the tolerances recorded by the builder.  Measure the
 // physical gap independently on valid solids, including reversed trims.
 inline double
-boolean_maximum_trim_gap(const ON_Brep &solid)
+boolean_maximum_trim_gap(const ON_Brep &solid, bool *offset_side = nullptr)
 {
     double worst = 0.0;
+    if (offset_side)
+	*offset_side = false;
     for (int i = 0; i < solid.m_T.Count(); ++i) {
 	const ON_BrepTrim &trim = solid.m_T[i];
 	const ON_BrepEdge *edge = trim.Edge();
 	if (!edge)
 	    continue; // Singular trims have no corresponding model edge.
 	const ON_Surface *surface = trim.Face()->SurfaceOf();
+	double gap[2];
 	for (int end = 0; end < 2; ++end) {
 	    const ON_3dPoint uv = trim.PointAt(trim.Domain()[end]);
 	    const ON_3dPoint model = surface->PointAt(uv.x, uv.y);
 	    const int edge_end = trim.m_bRev3d ? 1 - end : end;
-	    worst = std::max(worst, model.DistanceTo(edge->PointAt(edge->Domain()[edge_end])));
+	    gap[end] = model.DistanceTo(edge->PointAt(edge->Domain()[edge_end]));
+	    worst = std::max(worst, gap[end]);
 	}
+	// A displaced corner alone can result from fitting. A straight
+	// edge missing the same trim at both vertices can instead be a
+	// seam stitched to a separate, nearly parallel cut.
+	if (offset_side && std::min(gap[0], gap[1]) > INTERSECTION_TOL &&
+	    edge->m_vi[0] != edge->m_vi[1] && edge->Degree() == 1 && edge->SpanCount() == 1)
+	    *offset_side = true;
     }
     return worst;
 }

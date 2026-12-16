@@ -40825,12 +40825,19 @@ ON_Boolean(ON_Brep *evaluated_brep, const ON_Brep *brep1,
 	// the tighter threshold for a suppressed rim.
 	const bool open_split = status == BREP_BOOLEAN_INDETERMINATE && evidence.snapped_hit;
 	if (status == BREP_BOOLEAN_SUCCESS || open_split) {
-	    double error = open_split ? ON_DBL_MAX : boolean_maximum_trim_gap(*evaluated_brep);
+	    bool offset_side = false;
+	    double error = open_split ? ON_DBL_MAX :
+		boolean_maximum_trim_gap(*evaluated_brep, &offset_side);
 	    const double limit = boolean_rim_contact ? INTERSECTION_TOL : BN_TOL_DIST;
 	    const bool projected = !open_split && !evidence.projected_planes.empty() &&
 		error > INTERSECTION_TOL;
-	    const bool snapped = evidence.snapped_hit && error > INTERSECTION_TOL;
-	    if (error > limit || projected || snapped) {
+	    // Even an accepted stitch can hide a strip between a seam
+	    // and a cut. Resolve its short ends before a subsequent cut
+	    // separates the two sides again. Larger gaps already trigger
+	    // section refinement below.
+	    const bool split = (evidence.snapped_hit && error > INTERSECTION_TOL) ||
+		(offset_side && error <= limit);
+	    if (error > limit || projected || split) {
 		enum class Trial { SECTION, ARCS, RIMS, PLANES, SPLIT };
 		auto refine = [&](double tolerance, Trial trial) {
 		    ON_Brep candidate;
@@ -40875,7 +40882,7 @@ ON_Boolean(ON_Brep *evaluated_brep, const ON_Brep *brep1,
 		    refine(INTERSECTION_TOL, Trial::PLANES);
 		// Resolve the hit, its partner and the short connecting
 		// edge at the same precision throughout assembly.
-		if (snapped && (open_split || (status == BREP_BOOLEAN_SUCCESS && error > INTERSECTION_TOL)))
+		if (split && (open_split || (status == BREP_BOOLEAN_SUCCESS && error > INTERSECTION_TOL)))
 		    refine(BOOLEAN_REFINED_TRIM_TOL, Trial::SPLIT);
 		if (status == BREP_BOOLEAN_SUCCESS && error > limit) {
 		    const bool displaced = error > BREP_EDGE_MISS_TOLERANCE;
