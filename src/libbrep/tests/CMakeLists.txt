@@ -717,6 +717,14 @@ add_brep_boolean_success_fixture(
   --require-material-match --ray-tolerance 0.000005
 )
 
+# Two shallow sections join the inner trim to the outer rim in r.bld301.
+# A perturbed retry can give the same ray counts and still move the walls.
+add_brep_boolean_success_fixture(
+  brep_boolean_shallow_cycle TIMEOUT_SECONDS 90
+  --require-faces 9 --require-trim-closure --require-material-match
+  --ray-tolerance 0.000005
+)
+
 # Reduced from r.fuse8. Two corners of the outer loop are less than
 # 0.00009 mm apart. Projecting one onto the opposite side of the wedge
 # after refinement leaves an outgoing edge with no return path.
@@ -2915,6 +2923,7 @@ cmakefiles(
   brep_boolean_havoc_taper_cut.asc
   brep_boolean_oblique_wall.asc
   brep_boolean_shallow_taper.asc
+  brep_boolean_shallow_cycle.asc
   brep_boolean_cone_axis.asc
   brep_boolean_conic_strips.asc
   brep_boolean_tangent_rims.asc

@@ -9653,7 +9653,8 @@ boolean_find_near_boundary_endpoint_hit(
     const ON_SimpleArray<ON_Curve *> &boundary,
     const ON_Surface *surface,
     double parameter_tolerance,
-    BooleanBoundaryEndpointHit &hit)
+    BooleanBoundaryEndpointHit &hit,
+    bool boundary_cycle)
 {
     if (curve == NULL || surface == NULL || boundary.Count() < 1 ||
 	!(parameter_tolerance > 0.0) || !std::isfinite(parameter_tolerance))
@@ -9714,10 +9715,17 @@ boolean_find_near_boundary_endpoint_hit(
 	const ON_3dVector boundary_tangent =
 	    boundary_curve->TangentAt(boundary_parameter);
 	if (curve_tangent.Length() <= ON_ZERO_TOLERANCE ||
-	    boundary_tangent.Length() <= ON_ZERO_TOLERANCE ||
-	    curve_tangent.IsParallelTo(boundary_tangent, ANGLE_TOL) != 0)
-	{
+	    boundary_tangent.Length() <= ON_ZERO_TOLERANCE)
 	    continue;
+	if (curve_tangent.IsParallelTo(boundary_tangent, ANGLE_TOL)) {
+	    // A shallow cut can still complete a cycle between rims.
+	    // The face lies to the left of each oriented trim. Looking
+	    // into the cut from this endpoint, require a resolved turn
+	    // into the face. An extension into the hole is not a cut.
+	    const double turn = ON_CrossProduct(boundary_tangent, curve_tangent).z;
+	    const double inward = curve_parameter < curve_domain.Mid() ? turn : -turn;
+	    if (!boundary_cycle || !(inward > ON_SQRT_EPSILON))
+		continue;
 	}
 
 	if (found) {
@@ -9899,7 +9907,8 @@ boolean_find_inner_loop_endpoint(
 	    return true;
 	return cut != LoopCut::Annulus &&
 	    boolean_find_near_boundary_endpoint_hit(geometry, curve_parameter,
-		boundary, face->m_face->SurfaceOf(), parameter_tolerance, boundary_hit);
+		boundary, face->m_face->SurfaceOf(), parameter_tolerance, boundary_hit,
+		cut == LoopCut::BoundaryCycle);
     };
     if (find_hit(face->m_outerloop, hit))
     {
@@ -16758,6 +16767,14 @@ boolean_find_unique_source_boundary_attachment(
 	    attachment.m_needs_connector = false;
 	    return true;
 	}
+    }
+
+    // A cut ending on a hole is already attached. Extending it to the
+    // outer rim can bridge the thin wall or cross the cut itself.
+    for (const auto &loop : face->m_innerloop) {
+	if (boolean_find_exact_boundary_endpoint_hit(linked_geometry,
+		endpoint_parameter, loop, split_tolerance.point, hit, true))
+	    return false;
     }
 
     std::vector<BooleanSourceBoundaryAttachment> connectors;
