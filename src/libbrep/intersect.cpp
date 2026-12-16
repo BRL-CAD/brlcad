@@ -35,6 +35,7 @@
 #include <cmath>
 #include <limits>
 #include <map>
+#include <optional>
 
 #include "vmath.h"
 
@@ -2595,18 +2596,30 @@ refine_csi(double &t, double &u, double &v, const ON_Curve *curveA,
 }
 
 
+// Neighboring surface patches can supply the same curve endpoint
+// thousands of times. Its projection uses the whole surface tree and
+// is independent of the patch. A miss still needs each patch's own
+// Newton step, since those steps can converge to different crossings.
+using CSISeedProjections = std::map<double, std::optional<ON_2dPoint>>;
+
+
 static bool
 newton_csi(double &t, double &u, double &v, const ON_Curve *curveA,
-    const ON_Surface *surfB, double isect_tol, Subsurface *tree)
+    const ON_Surface *surfB, double isect_tol, Subsurface *tree, CSISeedProjections &seeds)
 {
     const ON_3dPoint seed = curveA->PointAt(t);
     double residual = seed.DistanceTo(surfB->PointAt(u, v));
     if (residual >= isect_tol) {
-	ON_ClassArray<ON_PX_EVENT> projections;
-	if (!ON_Intersect(seed, *surfB, projections, isect_tol, 0, 0, tree))
+	auto [entry, inserted] = seeds.try_emplace(t);
+	if (inserted) {
+	    ON_ClassArray<ON_PX_EVENT> projections;
+	    if (ON_Intersect(seed, *surfB, projections, isect_tol, 0, 0, tree))
+		entry->second = projections[0].m_b;
+	}
+	if (!entry->second)
 	    return refine_csi(t, u, v, curveA, surfB);
-	u = projections[0].m_b.x;
-	v = projections[0].m_b.y;
+	u = entry->second->x;
+	v = entry->second->y;
 	if (!std::isfinite(u) || !std::isfinite(v))
 	    return false;
 	residual = seed.DistanceTo(surfB->PointAt(u, v));
@@ -2991,8 +3004,7 @@ intersect_curve_surface(const ON_Curve *curveA, const ON_Surface *surfaceB,
     };
 
     ON_SimpleArray<ON_X_EVENT> tmp_x;
-    // calculate an accurate intersection point for intersected
-    // bounding boxes
+    CSISeedProjections seeds;
     for (NodePairs::iterator i = candidates.begin(); i != candidates.end(); i++) {
 	if (i->first->m_islinear && i->second->m_isplanar) {
 	    // try optimized approach for line-plane intersections
@@ -3190,7 +3202,7 @@ intersect_curve_surface(const ON_Curve *curveA, const ON_Surface *surfaceB,
 	    hit.t = seed;
 	    hit.u = i->second->m_u.Mid();
 	    hit.v = i->second->m_v.Mid();
-	    if (!newton_csi(hit.t, hit.u, hit.v, curveA, surfaceB, isect_tol, rootB))
+	    if (!newton_csi(hit.t, hit.u, hit.v, curveA, surfaceB, isect_tol, rootB, seeds))
 		continue;
 
 	    hit.curve_point = curveA->PointAt(hit.t);

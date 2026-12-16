@@ -3013,6 +3013,8 @@ brlcad_add_test(
     -P ${CMAKE_CURRENT_SOURCE_DIR}/brep_boolean_halfspace.cmake)
 set_tests_properties(brep_boolean_bounded_halfspace PROPERTIES TIMEOUT 60)
 
+# Even after absorption, the sphere and hyperboloid give thousands of
+# patch pairs for a few dozen distinct points on a classification ray.
 brlcad_add_test(
   NAME brep_corpus_operators_union_absorption
   COMMAND test_brep_corpus
@@ -3021,6 +3023,8 @@ brlcad_add_test(
     --output ${CMAKE_CURRENT_BINARY_DIR}/brep_corpus_operators_union_absorption.csv
     --rays 4096
     --timeout-ms 180000
+    --require-material-match
+    --require-trim-closure
     --require-semantic-pass
     --require-fidelity exact
 )
