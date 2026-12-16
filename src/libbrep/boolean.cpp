@@ -20586,18 +20586,22 @@ boolean_preserved_source_side(const ON_BrepFace &face, const ON_Curve &curve, do
 	    trim.PointAtStart() != curve.PointAtStart() || trim.PointAtEnd() != curve.PointAtEnd())
 	    continue;
 	const ON_BrepEdge *edge = trim.Edge();
-	if (!edge || edge->TrimCount() != 2 || edge->m_vi[0] == edge->m_vi[1] ||
-	    edge->PointAtStart().DistanceTo(edge->PointAtEnd()) <= BOOLEAN_REFINED_TRIM_TOL)
+	if (!edge || edge->TrimCount() != 2 || edge->m_vi[0] == edge->m_vi[1])
 	    return false;
-	// Apply the same decision to both incident faces.
+	// A planar partition can resolve both ends of a side below
+	// the section tolerance. Losing it on either incident face can
+	// collapse an intact polygon far from the new cut.
+	const double length = edge->PointAtStart().DistanceTo(edge->PointAtEnd());
 	if (edge->Trim(0)->Face()->SurfaceOf()->IsPlanar() &&
 	    edge->Trim(1)->Face()->SurfaceOf()->IsPlanar() &&
 	    (boolean_needs_short_sides(*edge->Trim(0)->Loop(), edge_tolerance) ||
 	     boolean_needs_short_sides(*edge->Trim(1)->Loop(), edge_tolerance)))
-	    return true;
+	    return length > boolean_coordinate_roundoff_tolerance(edge->BoundingBox());
 
 	// Protect the wall trim as well as the cap trim. Losing either
 	// endpoint would remove the common boundary during stitching.
+	if (length <= BOOLEAN_REFINED_TRIM_TOL)
+	    return false;
 	for (int end = 0; end < 2; ++end) {
 	    for (int side = 0; side < 2; ++side) {
 		if (boolean_opposite_cap(*edge->Vertex(end), *edge->Trim(side)->Face()))

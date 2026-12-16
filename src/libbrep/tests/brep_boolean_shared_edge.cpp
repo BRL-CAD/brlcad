@@ -168,11 +168,10 @@ check_unchanged_short_edges()
 
 
 static int
-check_tapered_notch()
+check_tapered_notch(double tip)
 {
     // The two end edges at x = 0 are shorter than the intersection
     // tolerance. A notch at the thick end must leave both in place.
-    const double tip = 0.00005;
     const double width = 20.0;
     const double height = 10.0;
     const ON_3dPoint corners[8] = {
@@ -188,7 +187,7 @@ check_tapered_notch()
 	ON_Boolean(&result, wedge.get(), cutter.get(), BOOLEAN_DIFF) != BREP_BOOLEAN_SUCCESS ||
 	!result.IsSolid() || !result.IsValid())
     {
-	bu_log("Cutting a notch at the thick end of a tapered sheet failed.\n");
+	bu_log("Cutting a notch in a sheet tapering to %g mm failed.\n", tip);
 	return 1;
     }
     for (int i : {0, 3}) {
@@ -205,7 +204,7 @@ check_tapered_notch()
 	    }
 	}
 	if (!found) {
-	    bu_log("Lost a short edge at the thin end of a tapered sheet.\n");
+	    bu_log("Lost a %g mm edge at the thin end of a tapered sheet.\n", tip);
 	    return 1;
 	}
     }
@@ -823,7 +822,9 @@ main(int, char *argv[])
 	PARTIAL_SECOND_MINIMUM);
     failures += check_shared_edge_contact("fully shared edge", FIRST_MINIMUM);
     failures += check_unchanged_short_edges();
-    failures += check_tapered_notch();
+    // Exercise sides below both the ordinary and refined section tolerances.
+    failures += check_tapered_notch(0.00005);
+    failures += check_tapered_notch(0.0000005);
     failures += check_skewed_shared_edge_contact();
     failures += check_partitioned_coplanar_contact();
     failures += check_short_line_remainder();
