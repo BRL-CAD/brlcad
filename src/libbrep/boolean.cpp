@@ -36853,6 +36853,17 @@ boolean_source_face_contains_nonplanar_cap(
 	return rejected("the cap source surface is missing or planar");
     }
 
+    // Allow one repair tolerance from the vertex to the model edge
+    // endpoint and another from there to the lifted trim. Use the
+    // full surface bounds to rule out distant faces before projection.
+    const ON_BoundingBox bounds = surface->BoundingBox();
+    if (bounds.IsValid()) {
+	for (const auto &vertex : vertices) {
+	    if (bounds.MinimumDistanceTo(vertex) > 2.0 * repair_tolerance)
+		return rejected("a cycle vertex lies outside the surface bounds");
+	}
+    }
+
     std::vector<std::unique_ptr<ON_Curve> > candidate_boundary;
     candidate_boundary.reserve(model_boundary.size());
     std::set<int> used_sections;

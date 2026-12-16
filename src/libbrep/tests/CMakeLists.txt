@@ -2386,6 +2386,11 @@ add_exact_corpus_test(havoc r.tail1 curved_wall_corners 36 131072 TIMEOUT 180 --
 add_exact_corpus_test(havoc lt_4_r.mis1 redundant_cuts 99 65536 TIMEOUT 300
   --ray-tolerance 0.000005 --require-trim-closure)
 
+# Filling a four-edge hole used to project its boundary onto
+# distant curved faces, exhausting the conversion time limit.
+add_exact_corpus_test(havoc rt_4_r.mis1 distant_cap_surfaces 103 65536 TIMEOUT 300
+  --ray-tolerance 0.000005 --require-trim-closure)
+
 # The ruled faces meet only at their trimmed ends. Three overlapping
 # clips of the same solid must preserve the common cut on both sides.
 foreach(component r.side1b r.side5b)
