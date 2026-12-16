@@ -129,14 +129,14 @@ get_args(int argc, char **argv)
  * Updated version:  the outputs are Y U V values, not R G B.
  */
 static void
-separate(int *rop, int *gop, int *bop, unsigned char *cp, long int num)
+separate(int *rop, int *gop, int *bop, unsigned char *cp, size_t num)
 /* Y */
 /* U */
 /* V */
 
 
 {
-    long int i;
+    size_t i;
     int r, g, b;
 
     r = cp[0];
@@ -151,7 +151,7 @@ separate(int *rop, int *gop, int *bop, unsigned char *cp, long int num)
     gop[-1] = gop[-2] = UCONV(r, g, b);
     bop[-1] = bop[-2] = VCONV(r, g, b);
 
-    for (i = num-1; i >= 0; i--) {
+    for (i = num; i > 0; i--) {
 	r = cp[0];
 	g = cp[1];
 	b = cp[2];
@@ -180,9 +180,9 @@ separate(int *rop, int *gop, int *bop, unsigned char *cp, long int num)
  * RGB byte triples
  */
 static void
-combine(unsigned char *cp, int *rip, int *gip, int *bip, long int num)
+combine(unsigned char *cp, int *rip, int *gip, int *bip, size_t num)
 {
-    long int i;
+    size_t i;
 
 #define RCONV(_y, _u, _v)	(_y + 1.4026 * _v)
 #define GCONV(_y, _u, _v)	(_y - 0.3444 * _u - 0.7144 * _v)
@@ -190,7 +190,7 @@ combine(unsigned char *cp, int *rip, int *gip, int *bip, long int num)
 
 #define CLIP(_v)	(((_v) <= 0) ? 0 : (((_v) >= 255) ? 255 : (_v)))
 
-    for (i = num-1; i >= 0; i--) {
+    for (i = num; i > 0; i--) {
 	int y, u, v;
 	int r, g, b;
 
@@ -234,9 +234,9 @@ ripple(int **array, int num)
  * Code is arranged so as to vectorize, on machines that can.
  */
 static void
-filter5(int *op, int **lines, int num)
+filter5(int *op, int **lines, size_t num)
 {
-    int i;
+    size_t i;
     int *a, *b, *c, *d, *e;
 
     a = lines[0];
@@ -285,9 +285,9 @@ filter5(int *op, int **lines, int num)
  * of the filter with the same center used in filter5().
  */
 static void
-filter3(int *op, int **lines, int num)
+filter3(int *op, int **lines, size_t num)
 {
-    int i;
+    size_t i;
     int *b, *c, *d;
 
     b = lines[1];

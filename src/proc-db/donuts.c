@@ -268,7 +268,7 @@ initializeInfo(params_t *p, char *name, int depth)
 {
     char input[MAX_INPUT_LENGTH] = {0};
     int i = 0;
-    int len = 0;
+    size_t len = 0;
     unsigned int c[3];
 
     if (name == NULL) {
