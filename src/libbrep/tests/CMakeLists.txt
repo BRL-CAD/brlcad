@@ -984,6 +984,13 @@ foreach(layout paired staggered)
     --ray-tolerance 0.000005 TIMEOUT_SECONDS 120
   )
 endforeach()
+# A panel corner lies just off the curved rim. Several nearby edges
+# compete for the same section, leaving an open strip on the panel.
+add_brep_boolean_success_case(
+  brep_boolean_panel_rim brep_boolean_trim_ends panel.r
+  --require-faces 21 --require-trim-closure --require-material-match
+  --ray-tolerance 0.000005 TIMEOUT_SECONDS 120
+)
 # Reflect the same shell through the XZ plane. Even with the bore
 # first, an inward base frame lost two strips on the last cutter.
 add_brep_boolean_success_case(

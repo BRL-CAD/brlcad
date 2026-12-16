@@ -41089,23 +41089,24 @@ ON_Boolean(ON_Brep *evaluated_brep, const ON_Brep *brep1,
 	// once, retaining the original work budget and edge joining limit.
 	// For straight-edged planar operands the common subdivision avoids
 	// independently clipping the same section on each incident face.
-	const bool missing_mate =
-	    failure->reason == BREP_BOOLEAN_FAILURE_REASON_OPEN_SSI_MISSING_MATE ||
+	const bool open_section =
+	    failure->reason == BREP_BOOLEAN_FAILURE_REASON_OPEN_SSI_MISSING_MATE;
+	const bool missing_mate = open_section ||
 	    failure->reason == BREP_BOOLEAN_FAILURE_REASON_CLOSED_SSI_MISSING_MATE;
 	const bool ambiguous = failure->reason == BREP_BOOLEAN_FAILURE_REASON_AMBIGUOUS_EDGE_MATCH;
 	const bool unmatched = failure->reason == BREP_BOOLEAN_FAILURE_REASON_UNMATCHED_EDGE;
 	const bool refine_cut = (operation == BOOLEAN_DIFF || operation == BOOLEAN_INTERSECT) &&
 	    (missing_mate || ambiguous || unmatched);
-	// The last two edges can come from opposite sides of a narrow
-	// rim even when one has a known section. Resolve the short arcs
-	// before deciding which faces meet.
-	const bool unmatched_pair = operation == BOOLEAN_UNION &&
-	    failure->output_naked_edges == 2 && (unmatched ||
-		failure->reason == BREP_BOOLEAN_FAILURE_REASON_OPEN_SSI_MISSING_MATE);
-	if (status == BREP_BOOLEAN_INDETERMINATE && (refine_cut || unmatched_pair)) {
+	// Short arcs can leave the last two edges on opposite rims.
+	// With more edges, look for a displaced trim and competing
+	// matches before resolving both sides of an open section.
+	const bool refine_rims = operation == BOOLEAN_UNION &&
+	    ((failure->output_naked_edges == 2 && (unmatched || open_section)) ||
+	     (open_section && evidence.displaced_trim && failure->ambiguous_edge_matches));
+	if (status == BREP_BOOLEAN_INDETERMINATE && (refine_cut || refine_rims)) {
 	    BooleanEvaluationScope refinement(failure, BOOLEAN_REFINED_TRIM_TOL,
 		BOOLEAN_REFINED_TRIM_TOL);
-	    if (ambiguous || unmatched_pair)
+	    if (ambiguous || refine_rims)
 		boolean_arc_tolerance = BOOLEAN_REFINED_TRIM_TOL;
 	    status = evaluate_boolean(evaluated_brep, brep1, brep2, operation,
 		BREP_EDGE_MISS_TOLERANCE, true);
