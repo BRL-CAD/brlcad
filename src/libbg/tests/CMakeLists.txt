@@ -518,10 +518,25 @@ brlcad_add_test(NAME bg_trimesh_remesh  COMMAND bg_trimesh_remesh)
 
 #  ************ embedded Geogram optimizer tests ***********
 
-brlcad_addexec(bg_geogram_optimizer geogram_optimizer.cpp "${BG_TEST_LIBS}" TEST)
+get_filename_component(_bg_geogram_optimizer_source
+  "../geogram/numerics/optimizer.cpp" ABSOLUTE
+)
+set(_bg_geogram_optimizer_sources
+  geogram_optimizer.cpp
+  "${_bg_geogram_optimizer_source}"
+)
+brlcad_addexec(
+  bg_geogram_optimizer "${_bg_geogram_optimizer_sources}" "libbu;${M_LIBRARY}" TEST
+)
 if(BUILD_TESTING AND TARGET bg_geogram_optimizer)
   target_include_directories(bg_geogram_optimizer PRIVATE "${GEOGRAM_INCLUDE_DIR}")
+  target_include_directories(bg_geogram_optimizer SYSTEM PRIVATE
+    "${EIGEN3_INCLUDE_DIR}"
+    "${GEOGRAM_LBFGSPP_INCLUDE_DIR}"
+  )
 endif()
+unset(_bg_geogram_optimizer_sources)
+unset(_bg_geogram_optimizer_source)
 
 brlcad_add_test(NAME bg_geogram_optimizer COMMAND bg_geogram_optimizer)
 

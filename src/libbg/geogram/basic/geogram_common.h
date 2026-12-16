@@ -78,21 +78,11 @@
 
 #ifdef BRLCAD_GEOGRAM_EMBED
 /*
- * When built as part of libbg, mirror BG_EXPORT.
- * common.h (always the first include in any BRL-CAD translation unit)
- * defines COMPILER_DLLEXPORT and COMPILER_DLLIMPORT before this header
- * is processed.
+ * Geogram is an implementation detail of libbg.  Callers use libbg's public
+ * API rather than linking to these vendored C++ classes directly.
  */
 #  undef GEOBRLCAD_API
-#  if defined(BG_DLL_EXPORTS) && defined(BG_DLL_IMPORTS)
-#    error "Only BG_DLL_EXPORTS or BG_DLL_IMPORTS can be defined, not both."
-#  elif defined(BG_DLL_EXPORTS)
-#    define GEOBRLCAD_API COMPILER_DLLEXPORT
-#  elif defined(BG_DLL_IMPORTS)
-#    define GEOBRLCAD_API COMPILER_DLLIMPORT
-#  else
-#    define GEOBRLCAD_API
-#  endif
+#  define GEOBRLCAD_API
 #else
 #  ifdef geogram_EXPORTS
 #    define GEOBRLCAD_API GEOBRL_EXPORT
