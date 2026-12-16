@@ -51,6 +51,17 @@ BG_EXPORT extern int bg_orient2d(const point2d_t a, const point2d_t b,
 	const point2d_t c);
 
 
+/**
+ * Return the sign of ((b - a) x (c - a)) . (d - a).
+ * The result is +1 on the positive side of the oriented plane through
+ * a, b, c, -1 on the opposite side and 0 for coplanar points. The sign
+ * is exact for the supplied coordinates. Inputs must be finite and
+ * scaled to avoid arithmetic overflow and underflow.
+ */
+BG_EXPORT extern int bg_orient3d(const point_t a, const point_t b,
+	const point_t c, const point_t d);
+
+
 #define MAXPTS 4			/**< All we need are 4 points */
 #define pl_A pl_points[0]		/**< Synonym for A point */
 

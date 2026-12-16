@@ -13,6 +13,7 @@ changes made.  See document footer for additional details.
 --- 202X-XX-XX  Release 7.48.0                                     ---
 ----------------------------------------------------------------------
 
+* added an exact 3D point orientation test to libbg - Cliff Yapp
 * preserved shallow steps in curved B-Rep walls - Cliff Yapp
 * kept short planar edges during nearby B-Rep cuts - Cliff Yapp
 * preserved thin faces when joining B-Rep edges - Cliff Yapp

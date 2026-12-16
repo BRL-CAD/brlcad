@@ -27,6 +27,7 @@
 
 #include "bu.h"
 #include "bn.h"
+#include "bg/plane.h"
 
 
 static int
@@ -304,6 +305,30 @@ test_bg_make_pnt_3planes(void)
 }
 
 
+static int
+test_bg_orient3d(void)
+{
+    // The y differences round independently, but x = z throughout.
+    const point_t a = {0, 1, 0}, b = {1, 0, 1};
+    const point_t c = {1, 0.1, 1}, d = {0, 0.2, 0};
+    if (bg_orient3d(a, b, c, d) || bg_orient3d(b, c, d, a)) {
+	bu_log("Coplanar points have nonzero orientation.\n");
+	return 1;
+    }
+
+    // At 2^27 the products n*n and (n+1)*(n-1) round to the same
+    // double, although the determinant is exactly one in magnitude.
+    const double n = 134217728.0;
+    const point_t origin = VINIT_ZERO;
+    const point_t u = {n + 1, n, 0}, v = {n, n - 1, 0}, w = {0, 0, 1};
+    if (bg_orient3d(origin, u, v, w) != -1 || bg_orient3d(origin, v, u, w) != 1) {
+	bu_log("Lost the orientation of a nearly flat tetrahedron.\n");
+	return 1;
+    }
+    return 0;
+}
+
+
 int
 plane_pt_main(int argc, char *argv[])
 {
@@ -332,6 +357,8 @@ plane_pt_main(int argc, char *argv[])
 	    return test_bg_coplanar_pts(argc, argv);
 	case 8:
 	    return test_bg_make_pnt_3planes();
+	case 9:
+	    return test_bg_orient3d();
 	default:
 	    return 1;
 
