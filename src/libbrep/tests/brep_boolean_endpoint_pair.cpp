@@ -228,12 +228,41 @@ check_boundary_joints()
 }
 
 
+static int
+check_corner_contact()
+{
+    ON_SimpleArray<ON_Curve *> boundary;
+    if (!make_square_boundary(boundary)) {
+	free_boundary(boundary);
+	return 1;
+    }
+    const ON_3dPoint corner = boundary[0]->PointAtStart();
+    const ON_3dPoint opposite = boundary[2]->PointAtStart();
+    const ON_3dPoint point(2.0, opposite.y, 0.0);
+    const ON_3dVector gap(0.0, ENDPOINT_TOLERANCE * 0.5, 0.0);
+    const auto found = [&](const ON_3dPoint &from, const ON_3dPoint &to, double fraction) {
+	const ON_LineCurve curve(from, to);
+	BooleanBoundaryEndpointHit hit;
+	return boolean_endpoint_opposite_vertex(&curve, boundary, 0,
+	    curve.Domain().ParameterAt(fraction), ENDPOINT_TOLERANCE, PARAMETER_TOLERANCE, hit);
+    };
+    const bool valid = found(corner, point, 0.0) && found(point, corner, 1.0) &&
+	!found(corner, point, 0.5) && !found(corner, point - gap, 0.0) &&
+	!found(corner + gap, point, 0.0) && !found(corner, opposite, 0.0) &&
+	!found(corner, ON_3dPoint(point.x, 0.0, 0.0), 0.0);
+    free_boundary(boundary);
+    if (!valid)
+	bu_log("Incorrect contact opposite a section corner\n");
+    return valid ? 0 : 1;
+}
+
+
 int
 main(int, char *argv[])
 {
     bu_setprogname(argv[0]);
 
-    return check_boundary_joints() +
+    return check_boundary_joints() + check_corner_contact() +
 	check_valid_transverse_pair() +
 	check_endpoint_pair("near endpoint pair",
 	    ON_3dPoint(1.0, ENDPOINT_TOLERANCE * 0.5, 0.0),

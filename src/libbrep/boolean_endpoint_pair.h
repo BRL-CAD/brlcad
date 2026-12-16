@@ -10,6 +10,7 @@
 #ifndef LIBBREP_BOOLEAN_ENDPOINT_PAIR_H
 #define LIBBREP_BOOLEAN_ENDPOINT_PAIR_H
 
+#include <algorithm>
 #include <cmath>
 
 #include "brep.h"
@@ -161,6 +162,38 @@ boolean_find_exact_boundary_endpoint_hit(
     }
 
     return found;
+}
+
+
+// The caller has already resolved a corner to the start of its
+// outgoing trim. Only the opposite end needs a unique trim interior.
+static bool
+boolean_endpoint_opposite_vertex(
+    const ON_Curve *curve,
+    const ON_SimpleArray<ON_Curve *> &boundary,
+    int outgoing, double parameter, double point_tolerance,
+    double parameter_tolerance, BooleanBoundaryEndpointHit &hit)
+{
+    if (!curve || outgoing < 0 || outgoing >= boundary.Count() || !boundary[outgoing])
+	return false;
+    const ON_Interval domain = curve->Domain();
+    if (!boolean_curve_parameter_is_endpoint(parameter, domain, parameter_tolerance) ||
+	domain.Length() <= 2.0 * parameter_tolerance)
+	return false;
+
+    const bool start = parameter < domain.Mid();
+    const ON_3dPoint vertex = boundary[outgoing]->PointAtStart();
+    const ON_3dPoint endpoint = start ? curve->PointAtStart() : curve->PointAtEnd();
+    if (!endpoint.IsValid() || !vertex.IsValid() ||
+	endpoint.DistanceTo(vertex) > std::min(point_tolerance, ON_ZERO_TOLERANCE) ||
+	!boolean_find_exact_boundary_endpoint_hit(curve, start ? domain.Max() : domain.Min(),
+	    boundary, point_tolerance, hit, true))
+	return false;
+
+    // A tangency on either incident trim may follow the rim.
+    const int incoming = outgoing ? outgoing - 1 : boundary.Count() - 1;
+    return hit.m_boundary_curve_index != incoming && hit.m_boundary_curve_index != outgoing &&
+	hit.m_point.DistanceTo(vertex) > point_tolerance;
 }
 
 
