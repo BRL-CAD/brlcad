@@ -4896,7 +4896,7 @@ rt_comb_brep_status_info(ON_Brep **b, const struct rt_db_internal *ip,
 	status = BREP_BOOLEAN_UNSUPPORTED;
     }
     if (status == BREP_BOOLEAN_SUCCESS) {
-	// The Boolean kernel keeps complete spheroid profiles for later
+	// The Boolean kernel keeps complete ellipsoids for later
 	// intersections.  Once the whole tree has been evaluated, limit
 	// tracing to the surviving face domains.  ShrinkSurface returns
 	// false when no smaller domain is available.
@@ -4904,7 +4904,10 @@ rt_comb_brep_status_info(ON_Brep **b, const struct rt_db_internal *ip,
 	    bool changed = false;
 	    for (int i = 0; i < (*b)->m_F.Count(); ++i) {
 		ON_BrepFace &face = (*b)->m_F[i];
-		if (ON_RevSurface::Cast(face.SurfaceOf()) && (*b)->ShrinkSurface(face))
+		const ON_Surface *surface = face.SurfaceOf();
+		const bool poles = ON_NurbsSurface::Cast(surface) && surface->IsClosed(0) &&
+		    surface->IsSingular(0) && surface->IsSingular(2);
+		if ((ON_RevSurface::Cast(surface) || poles) && (*b)->ShrinkSurface(face))
 		    changed = true;
 	    }
 	    if (changed && !(*b)->Compact())

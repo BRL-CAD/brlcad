@@ -11341,6 +11341,16 @@ quadratic_quadrants(const ON_NurbsSurface &surface, int direction, int count)
 }
 
 
+static bool
+ellipsoid_quadrants(const ON_NurbsSurface &shell, bool &whole)
+{
+    if (!quadratic_quadrants(shell, 1, 2))
+	return false;
+    whole = quadratic_quadrants(shell, 0, 4) && shell.IsClosed(0);
+    return whole || quadratic_quadrants(shell, 0, 2);
+}
+
+
 static const ON_NurbsSurface *
 elliptical_strip(const ON_Surface *input)
 {
@@ -11462,11 +11472,10 @@ outward_meridians(const ON_Surface *first, const ON_Surface *second,
     const bool wall_first = first->Degree(1) == 1;
     const ON_NurbsSurface *wall = ON_NurbsSurface::Cast(wall_first ? first : second);
     const ON_NurbsSurface *shell = ON_NurbsSurface::Cast(wall_first ? second : first);
+    bool whole;
     if (!wall || !shell || wall->Degree(1) != 1 || wall->CVCount(1) != 2 ||
 	wall->CVCount(0) > 9 || !quadratic_quadrants(*wall, 0, wall->CVCount(0) / 2) ||
-	!(quadratic_quadrants(*shell, 0, 2) ||
-	    (quadratic_quadrants(*shell, 0, 4) && shell->IsClosed(0))) ||
-	!quadratic_quadrants(*shell, 1, 2))
+	!ellipsoid_quadrants(*shell, whole))
 	return false;
 
     const double scale = std::max(ruled_coordinate_scale(*wall),
@@ -12524,9 +12533,9 @@ meridian_cap_sections(const ON_BrepFace &face, const ON_Surface *other,
 
 
 // In unit-sphere coordinates y = 0 contains the longitude seam and
-// both poles. A section clear of that plane has a single continuous
-// parameter curve on the complete ellipsoid. On a half ellipsoid
-// retain the arc between the rim hits on the y >= 0 side.
+// both poles. Split transverse sections at that plane so each arc
+// stays on one branch of longitude, including at its endpoints.
+// A half ellipsoid retains only the arc on the y >= 0 side.
 static bool
 plane_ellipsoid(const ON_Surface *first, const ON_Surface *second,
     ON_ClassArray<ON_SSX_EVENT> &events, double tolerance)
@@ -12534,11 +12543,9 @@ plane_ellipsoid(const ON_Surface *first, const ON_Surface *second,
     const bool plane_first = first->Degree(0) == 1 && first->Degree(1) == 1;
     const ON_Surface *flat = plane_first ? first : second;
     const ON_NurbsSurface *shell = ON_NurbsSurface::Cast(plane_first ? second : first);
+    bool whole;
     if (!shell || flat->Degree(0) != 1 || flat->Degree(1) != 1 ||
-	!quadratic_quadrants(*shell, 1, 2))
-	return false;
-    const bool whole = quadratic_quadrants(*shell, 0, 4) && shell->IsClosed(0);
-    if (!whole && !quadratic_quadrants(*shell, 0, 2))
+	!ellipsoid_quadrants(*shell, whole))
 	return false;
 
     const double roundoff = ruled_identity_tolerance(ruled_coordinate_scale(*shell), tolerance);
@@ -12559,8 +12566,9 @@ plane_ellipsoid(const ON_Surface *first, const ON_Surface *second,
     ON_3dVector normal(n * equator.a, n * equator.b, n * pole);
     const double offset = -plane.DistanceTo(equator.center);
     const double rim = std::hypot(normal.x, normal.z);
-    if (whole) {
-	if (std::fabs(offset) <= rim + tolerance || std::fabs(offset) + tolerance >= normal.Length())
+    const bool ring = whole && std::fabs(offset) > rim + tolerance;
+    if (ring) {
+	if (std::fabs(offset) + tolerance >= normal.Length())
 	    return false;
     } else if (std::fabs(offset) + tolerance >= rim ||
 	std::fabs(offset - normal.z) <= tolerance || std::fabs(offset + normal.z) <= tolerance) {
@@ -12572,7 +12580,7 @@ plane_ellipsoid(const ON_Surface *first, const ON_Surface *second,
     const ON_3dVector center = distance * normal;
     const double radius = std::sqrt((1.0 - distance) * (1.0 + distance));
     ON_3dVector across;
-    if (whole)
+    if (ring)
 	across.PerpendicularTo(normal);
     else
 	across = ON_CrossProduct(normal, ON_3dVector::YAxis);
@@ -12580,17 +12588,21 @@ plane_ellipsoid(const ON_Surface *first, const ON_Surface *second,
 	return false;
     const ON_3dVector x = radius * ON_CrossProduct(across, normal);
     const ON_3dVector y = radius * across;
-    if (!whole && !(x.y > std::fabs(center.y)))
+    if (!ring && !(x.y > std::fabs(center.y)))
 	return false;
-    const double angle = whole ? ON_PI : std::acos(-center.y / x.y);
-    const auto sample = [&](double t) -> Sample {
+    const double angle = ring ? ON_PI : std::acos(-center.y / x.y);
+    const auto sample = [&](double t, bool negative_y) -> Sample {
 	const ON_3dVector w = center + std::cos(t) * x + std::sin(t) * y;
 	const ON_3dPoint point = equator.center + w.x * equator.a + w.y * equator.b + w.z * pole;
 	ON_2dPoint uv;
 	if (!mapping.ParametersAt(point, uv))
 	    return {ON_3dPoint::UnsetPoint, {}, {}};
-	const double u = whole ? quadrant_fraction(w.x, w.y) :
-	    2.0 * quadrant_fraction(std::atan2(std::fabs(w.y), w.x));
+	double u = ring ? quadrant_fraction(w.x, w.y) :
+	    quadrant_fraction(std::atan2(std::fabs(w.y), w.x));
+	if (!whole)
+	    u *= 2.0;
+	else if (negative_y)
+	    u = 1.0 - u;
 	const double v = 2.0 * quadrant_fraction(std::atan2(std::hypot(w.x, w.y), -w.z));
 	const ON_3dPoint st(shell->Domain(0).ParameterAt(u), shell->Domain(1).ParameterAt(v), 0.0);
 	const ON_3dPoint ab(uv);
@@ -12598,12 +12610,32 @@ plane_ellipsoid(const ON_Surface *first, const ON_Surface *second,
     };
     const SectionFit fit(*first, *second, tolerance);
     ON_ClassArray<ON_SSX_EVENT> pending;
-    return fit.append(pending, ON_Interval(-angle, angle), sample) &&
-	append_section_events(events, pending);
+    if (!fit.append(pending, ON_Interval(-angle, angle),
+	    [&](double t) { return sample(t, false); }))
+	return false;
+    if (whole && !ring && !fit.append(pending, ON_Interval(angle, 2.0 * ON_PI - angle),
+	    [&](double t) { return sample(t, true); }))
+	return false;
+    return append_section_events(events, pending);
 }
 
 
 } // namespace elliptical_sections
+
+
+bool
+brep_boolean_complete_ellipsoid(const ON_Surface *surface)
+{
+    const auto *shell = ON_NurbsSurface::Cast(surface);
+    bool whole;
+    if (!shell || !elliptical_sections::ellipsoid_quadrants(*shell, whole) || !whole)
+	return false;
+    elliptical_sections::Rail equator;
+    ON_3dVector pole;
+    const double roundoff = ruled_identity_tolerance(ruled_coordinate_scale(*shell), INTERSECTION_TOL);
+    return elliptical_sections::ellipsoid_frame(*shell, roundoff, equator, pole);
+}
+
 
 // A supporting strip may run past the rim of its face. Restrict the
 // ruling parameter to the outer loop before testing for an end contact.

@@ -13,6 +13,7 @@ changes made.  See document footer for additional details.
 --- 202X-XX-XX  Release 7.48.0                                     ---
 ----------------------------------------------------------------------
 
+* recovered B-Rep plane cuts across ellipsoid seams - Cliff Yapp
 * preserved short polygon edges during triangulation - Cliff Yapp
 * restored missing arcs in B-Rep cuts through ellipsoids - Cliff Yapp
 * skipped redundant B-Rep cuts on clipped shells - Cliff Yapp

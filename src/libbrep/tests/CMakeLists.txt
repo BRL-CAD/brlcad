@@ -1091,6 +1091,16 @@ add_brep_boolean_success_case(
   --ray-tolerance 0.000005 --require-interval 610,-600,10,0,1,0,325.45066202521,859
 )
 
+# The first clip leaves a band of each ellipsoid. The sloping cut
+# crosses the longitude seam of the original surfaces. Probe from
+# the cutting plane to the outside of the wall.
+add_brep_boolean_fixture(brep_boolean_ellipsoid_band)
+add_brep_boolean_success_case(
+  brep_boolean_ellipsoid_band_cut brep_boolean_ellipsoid_band clipped.r
+  --require-faces 7 --require-trim-closure --require-material-match
+  --ray-tolerance 0.000005 --require-interval -100,-101.5,0,0,0,1,58.432203389831,61.368424240812
+)
+
 # The wall has different parameter limits on the two clips. The
 # shared strip is an area, and the union spans both end planes.
 add_brep_boolean_fixture(brep_boolean_ruled_overlap)
@@ -3007,6 +3017,7 @@ cmakefiles(
   brep_boolean_clipped_section.asc
   brep_boolean_repeated_envelope.asc
   brep_boolean_ellipsoid_section.asc
+  brep_boolean_ellipsoid_band.asc
   brep_boolean_ruled_overlap.asc
   brep_boolean_havoc_crescent.asc
   brep_boolean_havoc_taper_cut.asc

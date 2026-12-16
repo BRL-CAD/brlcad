@@ -38276,16 +38276,16 @@ append_boolean_preserved_components(
 }
 
 
-// A narrow band of a spheroid can be an operand of another Boolean.
-// Trimming its meridian to the band loses the poles and equator used
-// to construct complete plane sections.  Leave that surface intact
-// behind its face trims.  Each caller compacts the result afterwards.
+// A narrow band can be an operand of another Boolean. Shrinking the
+// underlying surface loses the poles and equator used to construct
+// complete plane sections. Keep them behind the face trims.
 static void
 shrink_boolean_surfaces(ON_Brep &brep)
 {
     for (int i = 0; i < brep.m_F.Count(); ++i) {
 	ON_BrepFace &face = brep.m_F[i];
-	if (!brep_boolean_complete_spheroid(face.SurfaceOf()))
+	if (!brep_boolean_complete_spheroid(face.SurfaceOf()) &&
+	    !brep_boolean_complete_ellipsoid(face.SurfaceOf()))
 	    brep.ShrinkSurface(face);
     }
 }
