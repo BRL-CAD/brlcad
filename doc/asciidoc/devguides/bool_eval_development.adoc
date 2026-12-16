@@ -829,21 +829,54 @@ In order to inspect the surfaces and indices for a particular stage of the overa
 
 The *dplot* command is used to visualize the results of different stages of the NURBS Boolean evaluation algorithm. This makes it easier to isolate the source of a problem in an evaluation.
 
-Unlike the *brep* command, the *dplot* command is purely a development tool. Its implementation does not honor library boundaries and does not conform to the typical conventions for editor commands, and for this reason is only available as an Archer command in the historical NURBS Boolean evaluation development branch of the source repository.
+To record a trace, point `LIBBREP_DPLOT` at a writable directory before running the conversion.
+The directory must already exist. For example, in a shell with a writable test database and a combination named `part.r`, run
 
-In the development branch, the NURBS Boolean evaluation source code contains additional calls to `DebugPlot` functions (implemented in `debug_plot.cpp`) that create wireframe visualizations of data produced during the evaluations.
+[source,shell]
+----
+mkdir plots
+LIBBREP_DPLOT="$PWD/plots" LIBBREP_DPLOT_CALL=1 mged -c test.g 'brep part.r brep'
+----
 
-For development convenience, these wireframes are not saved as database objects, but rather are written as files in the current directory, with names of the form `bool1_*.plot3`. An additional `bool1.dplot` is written which describes the `.plot3` files that were written in a format understood by the *dplot* command.
+The optional `LIBBREP_DPLOT_CALL` filter selects a single call to `evaluate_boolean()` per process, counting from one while tracing is enabled.
+Omit the filter to record all attempts. A retry may change the operand order or tolerances. Worker processes have independent counters.
+A shortcut that bypasses the evaluator produces no trace.
+Leave `LIBBREP_DPLOT` unset for normal use, particularly for batch conversions and timing comparisons.
 
-One set of files is written for each evaluation. Between evaluations, a static counter increments the numeric suffix that's used in the output filenames. So for a combination consisting of three objects, the `bool1*` files will hold results from the intermediate boolean evaluation between the first two objects in the combination, and the `bool2*` files will hold results from the final evaluation between the intermediate evaluated object and the remaining leaf of the original comb.
+For each selected call, the evaluator writes `bool_<pid>_<call>_<time>.dplot`, the associated `.plot3` wireframes and a `.dplot.loops` file.
+Keep each set together. In the examples below, substitute the generated log path for `bool1.dplot`.
+The loop records are flushed as the evaluation proceeds, so you can inspect completed arrangements even if a later stage fails.
+The surface and face log is written when the attempt exits.
 
-The `DebugPlot` functions always use the same file names and do not check if written files already exist. It is assumed that you will run an evaluation, inspect the generated files using the *dplot* command, and then manually remove (or just move) the generated `.dplot` and `.plot3` files before performing another evaluation with the *brep* command.
+===== Loop decisions
+
+Run *dplot bool1.dplot loops* to list the local operation, available face indices and edge count for each recorded arrangement.
+All indices in *dplot* commands start at zero.
+A `retry` rebuilds the boundary events. An `unbalanced` attempt still has inconsistent incoming and outgoing edges.
+A `covered` difference has a proof that the cutter contains the subject.
+A `sliver` records a certified single-edge intersection degeneracy.
+A `balanced` graph still has to be walked, classified and assembled into faces.
+
+* *dplot bool1.dplot loop 14 model* draws the sampled fragments on their supporting surface.
+* *dplot bool1.dplot loop 14 uv 3* isolates edge 3 in the parameter plane. Omit the edge index for the entire arrangement.
+* *dplot bool1.dplot gap 14 3 7* plots the separation from edge 3 to edge 7.
+
+Each edge has the same index and sampling parameters in both views. Orange indicates selected edges and blue indicates rejected alternatives.
+Arrows show traversal. The text records source loop, endpoint curves and parameters, nodes, coincidence group, paired edge and selection reason.
+When curve extraction fails between distinct nodes, the trace lists the missing fragment after the graph edges without drawing a fictitious connection.
+Clear the previous view with *Z* before switching coordinate systems, then use *autoview* to fit the new plot.
+
+The gap plot uses cumulative sampled model length along the first edge for its horizontal axis.
+For each sample, the vertical ordinate is the minimum distance to the finite segments of the second sampled edge, multiplied by a displayed gain.
+Supply a positive final argument to set the gain manually. The printed maximum is in millimeters before scaling.
+This measurement is directional. Polyline chords and sampling density can affect it, especially on curved edges.
+Inspect the underlying curves and event parameters before drawing a conclusion about coincidence.
 
 ===== The ssx Subcommands
 
 
-* **dplot bool1.dplot ssx** lets you interactively step through the pairs of surfaces whose axis-aligned bounding boxes were found to intersect. The wireframes of the B-Rep objects being intersected are drawn with the current surface pair highlighted. The `ssx_index` assigned to the pair, which can be used as an argument to other dplot commands, is displayed in the command window.
-* **dplot bool1.dplot <ssx_index>** lets you interactively step through the specific surface-surface intersections found between the pair of surfaces identified by an `ssx_index`, excluding isocurve-surface intersections (shown by *dplot bool1.dplot isocsx*).
+* **dplot bool1.dplot ssx** lets you interactively step through the surface pairs with recorded events. The wireframes of the B-Rep objects being intersected are drawn with the current surface pair highlighted. The `ssx_index` assigned to the pair, which can be used as an argument to other dplot commands, is displayed in the command window.
+* **dplot bool1.dplot ssx <ssx_index>** lets you interactively step through the specific surface-surface intersections found between the pair of surfaces identified by an `ssx_index`, excluding isocurve-surface intersections (shown by *dplot bool1.dplot isocsx*).
 +
 To make it easier to check that drawn intersection curves are of the correct type and are open or closed curves as appropriate, intersections are color-coded by type (e.g. transverse intersections are drawn in yellow) and the ends of lines are decorated with arrows to indicate open ends or perpendicular segments to indicate coincident endpoints.
 
@@ -852,7 +885,7 @@ To make it easier to check that drawn intersection curves are of the correct typ
 image::../../devguides/images/compare_endpoint_style.png[]
 
 
-The ssx pairs are recorded in the `find_overlap_boundary_curves()` function in `intersect.cpp`.
+The ssx pairs are recorded in `get_face_intersection_curves()` in `boolean.cpp` after analytic or general surface intersection.
 
 
 ===== The isocsx Subcommands
@@ -903,7 +936,7 @@ The linked curves and the categorized split faces are recorded in `get_evaluated
 
 It's possible to write out custom curves from any part of the evaluation (i.e. those not covered by *dplot*) and view them in MGED/Archer.
 
-You can pass a 3D `ON_Curve` to the `DebugPlot::Plot3DCurve()` function or a 2D `ON_Curve` and an associated `ON_Surface` to the `DebugPlot::Plot3DCurve()` function.
+You can pass a 3D `ON_Curve` to the `DebugPlot::Plot3DCurve()` function or a 2D `ON_Curve` and an associated `ON_Surface` to the `DebugPlot::Plot3DCurveFrom2D()` function.
 
 Both of these functions take an arbitrary filename for a plot3 file the function will write, as well as a color for the curve. The `DebugPlot::Plot3DCurve()` has an optional `vlist` parameter which you should omit (see the full definitions in `debug_plot.cpp`).
 
@@ -912,23 +945,11 @@ Both of these functions take an arbitrary filename for a plot3 file the function
 ====
 
 ----
-
-            
-// somewhere in boolean.cpp
-if (face1_curves.Count() > 0 && face1_curves[0] != NULL) {
-    static int calls = 0;
+if (DebugPlot::current && face1_curves.Count() && face1_curves[0]) {
     unsigned char mycolor[] = {0, 0, 62};
-    std::ostringstream plotname;
-
-    // generate a unique filename
-    plotname << "mycurve" << ++calls << ".plot3";
-
-    // plot using method of global DebugPlot instance 'dplot'
-    dplot->Plot3DCurveFrom2D(surf1, face1_curves[0],
-        plotname.str().c_str(), mycolor);
+    DebugPlot::current->Plot3DCurveFrom2D(surf1, face1_curves[0],
+        "mycurve1.plot3", mycolor);
 }
-            
-	  
 ----
 
 ====
@@ -941,7 +962,7 @@ After running an evaluation that produces a custom plot3 file, you can draw it u
 
 ....
 
-Archer> overlay mycurve1.plot3 1
+Archer> overlay mycurve1.plot3
           
 ....
 
@@ -955,6 +976,11 @@ Archer> overlay mycurve1.plot3 1
 
 After you notice a problem in the output shown by the *dplot* command, you need to locate the source code that created the erroneous geometry so you can start debugging. The following sections provide example procedures you can perform in Archer and a debugger to start investigating some common issues.
 
+For multi-part evaluations set `LIBBREP_DPLOT_CALL` to the desired attempt and condition the breakpoint on `DebugPlot::current != nullptr`.
+In the debugger the current pair index before recording is `DebugPlot::current->intersecting_surfaces.size()`.
+The linked curve count is `DebugPlot::current->linked_curve_count`.
+
+
 
 [discrete]
 === If the ssx subcommand shows that a surface-surface intersection is missing...
@@ -962,11 +988,9 @@ After you notice a problem in the output shown by the *dplot* command, you need 
 
 . Use the *info* and *plot* subcommands of the *brep* command to find the indexes (`<i>` and `<j>`) of the two faces involved in the missing intersection.
 +
-For a multi-part evaluation, you'll need to manually create the appropriate intermediate evaluation, corresponding to the `bool<n>.dplot` showing the error, to run the *brep* command on.
+For a multi-part evaluation, you'll need to manually create the appropriate intermediate evaluation, corresponding to the trace showing the error, to run the *brep* command on.
 
 . Set a breakpoint at the `ON_Intersect()` call in `get_face_intersection_curves()` with the condition `i == <i> && j == <j>`.
-+
-For a multi-part evaluation, you'll need to first skip to the correct invocation of `ON_Boolean()`, either manually, or by conditioning a breakpoint on the value of the static `calls` variable defined at the top of that function.
 
 . Start stepping through the `ON_Intersect()` call.
 
@@ -978,11 +1002,9 @@ For a multi-part evaluation, you'll need to first skip to the correct invocation
 . Note the index `<n>` of the surface-surface intersection used as the argument to the *isocsx* subcommand.
 . Use the *info* and *plot* subcommands of the *brep* command to find the indexes (`<i>` and `<j>`) of the two faces involved in the missing intersection.
 +
-For a multi-part evaluation, you'll need to manually create the appropriate intermediate evaluation, corresponding to the `bool<n>.dplot` showing the error, to run the *brep* command on.
+For a multi-part evaluation, you'll need to manually create the appropriate intermediate evaluation, corresponding to the trace showing the error, to run the *brep* command on.
 
-. Set a breakpoint at the `ON_Intersect()` call in `get_face_intersection_curves()` with the condition `dplot->SurfacePairs() == <n - 1> && i == <i> && j == <j>`.
-+
-For a multi-part evaluation, you'll need to first skip to the correct invocation of `ON_Boolean()`, either manually, or by conditioning a breakpoint on the value of the static `calls` variable defined at the top of that function.
+. Set a breakpoint at the `ON_Intersect()` call in `get_face_intersection_curves()` with the condition `DebugPlot::current->intersecting_surfaces.size() == <n> && i == <i> && j == <j>`.
 
 . When the break is reached, add a breakpoint at `find_overlap_boundary_curves()` and advance to that function.
 . Step through the intersections, printing out the isocurve endpoints and visualize them in the context of the geometry in Archer (e.g. by centering the view at those points, or creating spheres centered on them, etc.) to find the isocurves of interest:
@@ -1004,9 +1026,7 @@ For a multi-part evaluation, you'll need to first skip to the correct invocation
 
 
 . Note the index `<n>` of the surface-surface intersection used as the argument to the *isocsx* subcommand.
-. Set a break after the call to `find_overlap_boundary_curves()` in `intersect.cpp` with the condition `dplot->SurfacePairs() == <n>`.
-+
-For a multi-part evaluation, you'll need to first skip to the correct invocation of `ON_Boolean()`, either manually, or by conditioning a breakpoint on the value of the static `calls` variable defined at the top of that function.
+. Set a break after the call to `find_overlap_boundary_curves()` in `intersect.cpp` with the condition `DebugPlot::current->intersecting_surfaces.size() == <n>`.
 
 . Inspect the `overlaps` array.
 
@@ -1016,9 +1036,7 @@ For a multi-part evaluation, you'll need to first skip to the correct invocation
 
 
 . Note the index `<n>` of the surface-surface intersection used as the argument to the *ssx* subcommand, and the index `<k>` assigned to the incorrect intersection event.
-. Set a breakpoint at the `ON_Intersect()` call in `get_face_intersection_curves()` with the condition `dplot->SurfacePairs() == <n - 1>`.
-+
-For a multi-part evaluation, you'll need to first skip to the correct invocation of `ON_Boolean()`, either manually, or by conditioning a breakpoint on the value of the static `calls` variable defined at the top of that function.
+. Set a breakpoint at the `ON_Intersect()` call in `get_face_intersection_curves()` with the condition `DebugPlot::current->intersecting_surfaces.size() == <n>`.
 
 . Step into `ON_Intersect()` and wait for `x.Count() == <k - 1>`.
 . Investigate the creation of the next intersection event.
@@ -1029,9 +1047,7 @@ For a multi-part evaluation, you'll need to first skip to the correct invocation
 
 
 . Note the index `<n>` of the surface-surface intersection used as the argument to the *ssx* and *fcurves* subcommands, and the index `<k>` assigned by *fcurves* to the incorrect clipped curves.
-. Set a breakpoint at the `get_subcurves_inside_faces()` call inside `get_face_intersection_curves()` with the condition `dplot->SurfacePairs() == <n + 1> && k == <k>`.
-+
-For a multi-part evaluation, you'll need to first skip to the correct invocation of `ON_Boolean()`, either manually, or by conditioning a breakpoint on the value of the static `calls` variable defined at the top of that function.
+. Set a breakpoint at the `get_subcurves_inside_faces()` call inside `get_face_intersection_curves()` with the condition `DebugPlot::current->intersecting_surfaces.size() == <n + 1> && k == <k>`.
 
 . Start stepping through `get_face_intersection_curves()` to investigate how the event intersection curves are being clipped.
 
@@ -1041,9 +1057,7 @@ For a multi-part evaluation, you'll need to first skip to the correct invocation
 
 
 . Note the index `<n>` assigned by *lcurves* to the relevant linked curves.
-. Set a breakpoint at the `split_trimmed_face()` call inside `get_evaluated_faces()` with the condition `dplot->LinkedCurves() >= <n + 1>`.
-+
-For a multi-part evaluation, you'll need to first skip to the correct invocation of `ON_Boolean()`, either manually, or by conditioning a breakpoint on the value of the static `calls` variable defined at the top of that function.
+. Set a breakpoint at the `split_trimmed_face()` call inside `get_evaluated_faces()` with the condition `DebugPlot::current->linked_curve_count >= <n + 1>`.
 
 . Inside `split_trimmed_face()`, check the input face loops and ssx curves:
 +

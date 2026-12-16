@@ -72,6 +72,13 @@ struct dplot_data {
     struct split_face *face;
 };
 
+__BEGIN_DECLS
+struct ged;
+struct bv_vlblock;
+extern void ged_dplot_display(struct ged *gedp, struct bv_vlblock *block, const char *name);
+extern int ged_dplot_loops(struct ged *gedp, int argc, const char *argv[]);
+__END_DECLS
+
 /* lemon prototypes */
 void *ParseAlloc(void *(*mallocProc)(size_t));
 void ParseFree(void *parser, void (*freeProc)(void *));

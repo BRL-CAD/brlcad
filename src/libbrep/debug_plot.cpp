@@ -19,15 +19,22 @@
  */
 /** @file debug_plot.cpp
  *
- * DebugPlot implementation. Currently borrows code from librt to
- * handle the creation of vlists for brep geometry and conversion of
- * those vlists to unix plot files.
+ * Record intermediate B-Rep geometry for the dplot command.
  */
 
-#include <iostream>
+#include "common.h"
+
+#include <atomic>
+#include <cstdlib>
+#include <iomanip>
+#include <limits>
+#include <locale>
 #include <sstream>
 #include <string>
+
+#include "bu/datetime.h"
 #include "bu/log.h"
+#include "bu/process.h"
 #include "bn.h"
 #include "raytrace.h"
 #include "vmath.h"
@@ -50,9 +57,60 @@ static unsigned char unknown_innerloop_color[] = {158, 158, 0};
 static unsigned char rejected_outerloop_color[] = {0, 62, 0};
 static unsigned char rejected_innerloop_color[] = {62, 0, 0};
 
+thread_local DebugPlot *DebugPlot::current = nullptr;
+
+
+BooleanPlotScope::BooleanPlotScope(const ON_Brep *a, const ON_Brep *b, int operation)
+    : previous(DebugPlot::current)
+{
+    DebugPlot::current = nullptr;
+    const char *directory = getenv("LIBBREP_DPLOT");
+    if (!directory || !*directory)
+	return;
+
+    // The directory can be shared by several isolated conversion
+    // workers. Only count evaluations when tracing is enabled.
+    static std::atomic<unsigned long> evaluations{0};
+    const unsigned long call = ++evaluations;
+    const char *filter = getenv("LIBBREP_DPLOT_CALL");
+    if (filter && *filter && std::to_string(call) != filter)
+	return;
+
+    std::ostringstream path;
+    path.imbue(std::locale::classic());
+    path << directory << BU_DIR_SEPARATOR << "bool_" << bu_pid()
+	 << "_" << call << "_" << bu_gettime();
+    const std::string prefix = path.str();
+    plot.reset(new DebugPlot(prefix.c_str()));
+    plot->loops.open(prefix + ".dplot.loops");
+    if (!plot->loops) {
+	bu_log("Cannot write Boolean trace in %s\n", directory);
+	plot.reset();
+	return;
+    }
+    plot->loops.imbue(std::locale::classic());
+    plot->loops << std::setprecision(std::numeric_limits<double>::max_digits10)
+	<< "dplot_loops 1 " << operation << "\n";
+    plot->Surfaces(a, b);
+    DebugPlot::current = plot.get();
+    bu_log("Boolean evaluation %lu trace %s.dplot\n", call, prefix.c_str());
+}
+
+
+BooleanPlotScope::~BooleanPlotScope()
+{
+    DebugPlot::current = previous;
+    if (plot) {
+	plot->loops.close();
+	if (!plot->loops)
+	    bu_log("Error writing Boolean loop trace\n");
+	plot->WriteLog();
+    }
+}
+
+
 DebugPlot::DebugPlot(const char *basename) :
     prefix(basename),
-    have_surfaces(false),
     brep1_surf_count(0),
     brep2_surf_count(0),
     linked_curve_count(0)
@@ -69,72 +127,17 @@ DebugPlot::~DebugPlot()
     }
 }
 
-int
-DebugPlot::SurfacePairs(void)
-{
-    return (int)intersecting_surfaces.size();
-}
-
-int
-DebugPlot::IntersectingIsocurves(int ssx_idx)
-{
-    int max_isocsx_idx = (int)ssx_isocsx_events.size() - 1;
-    if (ssx_idx < 0 || ssx_idx > max_isocsx_idx) {
-	std::cerr << "DebugPlot::IntersectingIsocurves passed invalid ssx index.\n";
-	return 0;
-    }
-    return (int)ssx_isocsx_events[ssx_idx].size();
-}
-
-int
-DebugPlot::LinkedCurves(void)
-{
-    return linked_curve_count;
-}
-
-static void
-rt_vlist_to_uplot(FILE *fp, const struct bu_list *vhead)
-{
-    struct bv_vlist *vp;
-
-    for (BU_LIST_FOR(vp, bv_vlist, vhead)) {
-	 int i;
-	 int nused = vp->nused;
-	 const int *cmd = vp->cmd;
-	 point_t *pt = vp->pt;
-
-	for (i = 0; i < nused; i++, cmd++, pt++) {
-	    switch (*cmd) {
-		case BV_VLIST_POLY_START:
-		case BV_VLIST_TRI_START:
-		    break;
-		case BV_VLIST_POLY_MOVE:
-		case BV_VLIST_LINE_MOVE:
-		case BV_VLIST_TRI_MOVE:
-		    pdv_3move(fp, *pt);
-		    break;
-		case BV_VLIST_POLY_DRAW:
-		case BV_VLIST_POLY_END:
-		case BV_VLIST_LINE_DRAW:
-		case BV_VLIST_TRI_DRAW:
-		case BV_VLIST_TRI_END:
-		    pdv_3cont(fp, *pt);
-		    break;
-		default:
-		    bu_log("rt_vlist_to_uplot: unknown vlist cmd x%x\n",
-			   *cmd);
-	    }
-	}
-    }
-}
-
 static void
 write_plot_to_file(
     const char *filename,
     const struct bu_list *vhead,
     const unsigned char *color)
 {
-    FILE *fp = fopen(filename, "w");
+    FILE *fp = fopen(filename, "wb");
+    if (!fp) {
+	bu_log("Cannot create Boolean plot %s\n", filename);
+	return;
+    }
     const unsigned char *lcolor = color;
     unsigned char clr[] = {255, 0, 0};
 
@@ -144,102 +147,33 @@ write_plot_to_file(
 
     pl_linmod(fp, "solid");
     pl_color(fp, lcolor[0], lcolor[1], lcolor[2]);
-    rt_vlist_to_uplot(fp, vhead);
+    bv_vlist_to_uplot(fp, vhead);
 
-    fclose(fp);
+    if (fclose(fp))
+	bu_log("Error writing Boolean plot %s\n", filename);
 }
 
 void
 DebugPlot::WriteLog()
 {
-    std::ostringstream filename;
-
-    // First write out empty plots of different colors, we use this to
-    // "erase" unwanted overlays when running the dplot command.
-    struct bu_list vhead;
-    BU_LIST_INIT(&vhead);
-    point_t origin = {0.0, 0.0, 0.0};
-    BV_ADD_VLIST(&vlist_free_list, &vhead, origin, BV_VLIST_LINE_MOVE);
-
-    filename << prefix << "_empty0.plot3";
-    write_plot_to_file(filename.str().c_str(), &vhead, tangent_color);
-    filename.str("");
-    filename << prefix << "_empty1.plot3";
-    write_plot_to_file(filename.str().c_str(), &vhead, transverse_color);
-    filename.str("");
-    filename << prefix << "_empty2.plot3";
-    write_plot_to_file(filename.str().c_str(), &vhead, overlap_color);
-    filename.str("");
-    filename << prefix << "_empty3.plot3";
-    write_plot_to_file(filename.str().c_str(), &vhead, surface1_color);
-    filename.str("");
-    filename << prefix << "_empty4.plot3";
-    write_plot_to_file(filename.str().c_str(), &vhead, surface2_color);
-    filename.str("");
-    filename << prefix << "_empty5.plot3";
-    write_plot_to_file(filename.str().c_str(), &vhead, surface1_highlight_color);
-    filename.str("");
-    filename << prefix << "_empty6.plot3";
-    write_plot_to_file(filename.str().c_str(), &vhead, surface2_highlight_color);
-    filename.str("");
-    filename << prefix << "_empty7.plot3";
-    write_plot_to_file(filename.str().c_str(), &vhead, accepted_outerloop_color);
-    filename.str("");
-    filename << prefix << "_empty8.plot3";
-    write_plot_to_file(filename.str().c_str(), &vhead, accepted_innerloop_color);
-    filename.str("");
-    filename << prefix << "_empty9.plot3";
-    write_plot_to_file(filename.str().c_str(), &vhead, unknown_outerloop_color);
-    filename.str("");
-    filename << prefix << "_empty10.plot3";
-    write_plot_to_file(filename.str().c_str(), &vhead, unknown_innerloop_color);
-    filename.str("");
-    filename << prefix << "_empty11.plot3";
-    write_plot_to_file(filename.str().c_str(), &vhead, rejected_outerloop_color);
-    filename.str("");
-    filename << prefix << "_empty12.plot3";
-    write_plot_to_file(filename.str().c_str(), &vhead, rejected_innerloop_color);
-
-    // create dplot log file
-    filename.str("");
-    filename << prefix << ".dplot";
-    FILE *fp = fopen(filename.str().c_str(), "w");
+    const std::string filename = prefix + ".dplot";
+    FILE *fp = fopen(filename.c_str(), "w");
+    if (!fp) {
+	bu_log("Cannot create Boolean plot log %s\n", filename.c_str());
+	return;
+    }
 
     // write out surface-surface intersections
     fprintf(fp, "surfaces %d %d\n", brep1_surf_count, brep2_surf_count);
     for (size_t i = 0; i < intersecting_surfaces.size(); ++i) {
 	std::pair<int, int> intersecting = intersecting_surfaces[i];
 
-	int events, b1_isocurves, intersecting_isocurves, b1_clipped, b2_clipped;
-
-	try {
-	    events = ssx_events.at(i);
-	} catch (std::out_of_range &e) {
-	    events = 0;
-	}
-	try {
-	    std::pair<int, int> ccount = ssx_clipped_curves.at(i);
-	    b1_clipped = ccount.first;
-	    b2_clipped = ccount.second;
-	} catch (std::out_of_range &e) {
-	    b1_clipped = b2_clipped = 0;
-	}
-	try {
-	    b1_isocurves = ssx_isocsx_brep1_curves.at(i);
-	} catch (std::out_of_range &e) {
-	    b1_isocurves = 0;
-	}
-	try {
-	    intersecting_isocurves = (int)ssx_isocsx_events.at(i).size();
-	} catch (std::out_of_range &e) {
-	    intersecting_isocurves = 0;
-	}
-
-	// b1si b2si finalevents b1ccurves b2ccurves b1_isocurve_xs total_isocurve_xs isocsx0_event0 ...
-	fprintf(fp, "ssx %d %d %d %d %d %d %d", intersecting.first,
-		intersecting.second, events, b1_clipped, b2_clipped,
-		b1_isocurves, intersecting_isocurves);
-
+	const auto clipped = i < ssx_clipped_curves.size() ?
+	    ssx_clipped_curves[i] : std::make_pair(0, 0);
+	const int first = i < ssx_isocsx_brep1_curves.size() ? ssx_isocsx_brep1_curves[i] : 0;
+	const size_t total = i < ssx_isocsx_events.size() ? ssx_isocsx_events[i].size() : 0;
+	fprintf(fp, "ssx %d %d %d %d %d %d %zu", intersecting.first,
+	    intersecting.second, ssx_events[i], clipped.first, clipped.second, first, total);
 	if (ssx_isocsx_events.size() > i) {
 	    for (size_t j = 0; j < ssx_isocsx_events[i].size(); ++j) {
 		fprintf(fp, " %d", ssx_isocsx_events[i][j]);
@@ -263,35 +197,14 @@ DebugPlot::WriteLog()
 		split_face_outerloop_curves[i],
 		split_face_innerloop_curves[i]);
     }
-    fclose(fp);
-    BV_FREE_VLIST(&vlist_free_list, &vhead);
+    if (fclose(fp))
+	bu_log("Error writing Boolean plot log %s\n", filename.c_str());
 }
 
-static double
-find_next_t(const ON_Curve* crv, double start_t, double step, double max_dist)
-{
-    ON_Interval dom = crv->Domain();
-    ON_3dPoint prev_pt = crv->PointAt(dom.ParameterAt(start_t));
-    ON_3dPoint next_pt;
-
-    // ensure that (start + step) < 1.0
-    if (start_t + step > 1.0) {
-	step = 1.0 - start_t - BN_TOL_DIST;
-    }
-    
-    // reduce step until next point is within tolerance
-    while (step > BN_TOL_DIST) {
-	next_pt = crv->PointAt(dom.ParameterAt(start_t + step));
-
-	if (prev_pt.DistanceTo(next_pt) <= max_dist) {
-	    return start_t + step;
-	}
-	step /= 2.0;
-    }
-    // if we couldn't find a point within tolerance, give up and jump
-    // to end of domain
-    return 1.0;
-}
+// Keep the sampling cost independent of model units. A distance-limited
+// step in the parameter domain used to skip straight to the end of long
+// curves, drawing closed intersections as a single point.
+static constexpr int plot_intervals = 64;
 
 void
 DebugPlot::Plot3DCurve(
@@ -300,6 +213,8 @@ DebugPlot::Plot3DCurve(
     unsigned char *color,
     struct bu_list *vlist /* = NULL */)
 {
+    if (!crv)
+	return;
     struct bu_list vhead_tmp;
     BU_LIST_INIT(&vhead_tmp);
 
@@ -317,20 +232,8 @@ DebugPlot::Plot3DCurve(
     VMOVE(pt1, p);
     BV_ADD_VLIST(&vlist_free_list, vhead, pt1, BV_VLIST_LINE_MOVE);
 
-    /* Dynamic sampling approach - start with an initial guess
-     * for the next point of one tenth of the domain length
-     * further down the domain from the previous value.  Set a
-     * maximum physical distance between points of 100 times
-     * the model tolerance.  Reduce the increment until the
-     * tolerance is satisfied, then add the point and use it
-     * as the starting point for the next calculation until
-     * the whole domain is finished.  Perhaps it would be more
-     * ideal to base the tolerance on some fraction of the
-     * curve bounding box dimensions?
-     */
-    double t = 0.0;
-    while (t < 1.0) {
-	t = find_next_t(crv, t, 0.1, BN_TOL_DIST * 100);
+    for (int i = 1; i <= plot_intervals; ++i) {
+	const double t = static_cast<double>(i) / plot_intervals;
 	p = crv->PointAt(crv_dom.ParameterAt(t));
 	VMOVE(pt1, p);
 
@@ -351,6 +254,8 @@ DebugPlot::Plot3DCurveFrom2D(
     unsigned char *color,
     bool decorate /* = false */)
 {
+    if (!surf || !crv)
+	return;
     struct bu_list vhead;
     BU_LIST_INIT(&vhead);
 
@@ -362,11 +267,11 @@ DebugPlot::Plot3DCurveFrom2D(
     point_t pt1, first_pt, last_pt, prev_pt;
     ON_3dVector normal;
     uv = crv->PointAt(crv_dom.ParameterAt(0.0));
-    surf->EvNormal(uv.x, uv.y, p, normal);
+    p = surf->PointAt(uv.x, uv.y);
     VMOVE(first_pt, p);
 
     uv = crv->PointAt(crv_dom.ParameterAt(1.0));
-    surf->EvNormal(uv.x, uv.y, p, normal);
+    p = surf->PointAt(uv.x, uv.y);
     VMOVE(last_pt, p);
 
     bool closed = false;
@@ -377,28 +282,17 @@ DebugPlot::Plot3DCurveFrom2D(
     VMOVE(pt1, first_pt);
     BV_ADD_VLIST(&vlist_free_list, &vhead, pt1, BV_VLIST_LINE_MOVE);
 
-    /* Dynamic sampling approach - start with an initial guess
-     * for the next point of one tenth of the domain length
-     * further down the domain from the previous value.  Set a
-     * maximum physical distance between points of 100 times
-     * the model tolerance.  Reduce the increment until the
-     * tolerance is satisfied, then add the point and use it
-     * as the starting point for the next calculation until
-     * the whole domain is finished.  Perhaps it would be more
-     * ideal to base the tolerance on some fraction of the
-     * curve bounding box dimensions?
-     */
-    double t = 0.0;
     bool first = true;
     double min_mag = BN_TOL_DIST * 10.0;
     double mag_tan = min_mag;
     vect_t tangent = {0.0, 0.0, min_mag};
     vect_t perp, barb;
-    while (t < 1.0) {
-	t = find_next_t(crv, t, 0.1, BN_TOL_DIST * 100);
-
+    for (int i = 1; i <= plot_intervals; ++i) {
+	const double t = static_cast<double>(i) / plot_intervals;
 	uv = crv->PointAt(crv_dom.ParameterAt(t));
-	surf->EvNormal(uv.x, uv.y, p, normal);
+	p = surf->PointAt(uv.x, uv.y);
+	if (decorate && (first || i == plot_intervals))
+	    normal = surf->NormalAt(uv.x, uv.y);
 	VMOVE(prev_pt, pt1);
 	VMOVE(pt1, p);
 
@@ -466,10 +360,10 @@ DebugPlot::PlotBoundaryIsocurves(
     int knot_dir)
 {
     int surf_dir = 1 - knot_dir;
-    int knot_count = surf.SpanCount(surf_dir) + 1;
-
-    double *surf_knots = new double[knot_count];
-    surf.GetSpanVector(surf_dir, surf_knots);
+    const int knot_count = surf.SpanCount(surf_dir) + 1;
+    std::vector<double> surf_knots(knot_count);
+    if (knot_count < 2 || !surf.GetSpanVector(surf_dir, surf_knots.data()))
+	return;
 
     // knots that can be boundaries of Bezier patches
     ON_SimpleArray<double> surf_bknots;
@@ -479,7 +373,6 @@ DebugPlot::PlotBoundaryIsocurves(
 	    surf_bknots.Append(surf_knots[i]);
 	}
     }
-    delete[] surf_knots;
 
     if (surf.IsClosed(surf_dir)) {
 	surf_bknots.Remove();
@@ -513,14 +406,14 @@ DebugPlot::PlotSurface(
 void
 DebugPlot::Surfaces(const ON_Brep *brep1, const ON_Brep *brep2)
 {
-    if (!brep1 || !brep2) {
-	std::cerr << "error: dplot_surfaces: NULL args\n";
+    if (!brep1 || !brep2)
 	return;
-    }
 
     brep1_surf_count = brep1->m_S.Count();
     for (int i = 0; i < brep1->m_S.Count(); i++) {
 	ON_Surface *surf = brep1->m_S[i];
+	if (!surf)
+	    continue;
 	std::ostringstream filename;
 	filename << prefix << "_brep1_surface" << i << ".plot3";
 	PlotSurface(*surf, filename.str().c_str(), surface1_color);
@@ -529,14 +422,13 @@ DebugPlot::Surfaces(const ON_Brep *brep1, const ON_Brep *brep2)
     brep2_surf_count = brep2->m_S.Count();
     for (int i = 0; i < brep2->m_S.Count(); i++) {
 	ON_Surface *surf = brep2->m_S[i];
+	if (!surf)
+	    continue;
 	std::ostringstream filename;
 	filename << prefix << "_brep2_surface" << i << ".plot3";
 	PlotSurface(*surf, filename.str().c_str(), surface2_color);
     }
-    have_surfaces = true;
 }
-
-int get_subcurve_inside_faces(const ON_Brep *brep1, const ON_Brep *brep2, int face_i1, int face_i2, ON_SSX_EVENT *event);
 
 void
 DebugPlot::SSX(
@@ -546,6 +438,14 @@ DebugPlot::SSX(
 {
     ON_Surface *surf;
     std::ostringstream filename;
+
+    if (brep1_surf < 0 || brep1_surf >= brep1->m_S.Count() || !brep1->m_S[brep1_surf] ||
+	brep2_surf < 0 || brep2_surf >= brep2->m_S.Count() || !brep2->m_S[brep2_surf])
+	return;
+    size_t ssx_idx = intersecting_surfaces.size();
+    if (!events.Count() &&
+	(ssx_idx >= ssx_isocsx_events.size() || ssx_isocsx_events[ssx_idx].empty()))
+	return;
 
     // create highlighted plot of brep1 surface if it doesn't exist
     filename << prefix << "_highlight_brep1_surface" << brep1_surf << ".plot3";
@@ -564,9 +464,10 @@ DebugPlot::SSX(
 
     // create plot of the intersections between these surfaces
     surf = brep1->m_S[brep1_surf];
-    size_t ssx_idx = intersecting_surfaces.size();
     int plot_count = 0;
     for (int i = 0; i < events.Count(); ++i) {
+	if (!events[i].m_curveA)
+	    continue;
 	filename.str("");
 	filename << prefix << "_ssx" << ssx_idx << "_event" << plot_count <<
 	    ".plot3";
@@ -609,14 +510,17 @@ DebugPlot::IsoCSX(
 	if (events[i].m_type == ON_X_EVENT::csx_overlap) {
 	    std::ostringstream filename;
 	    filename << prefix << "_ssx" << ssx_idx << "_isocsx" << isocsx_idx
-		<< "_event" << plot_count++ << ".plot3";
+		<< "_event" << plot_count << ".plot3";
 
 	    try {
-		ON_Curve *event_curve = sub_curve(isocurve, events[i].m_a[0],
-			events[i].m_a[1]);
-		Plot3DCurve(event_curve, filename.str().c_str(), overlap_color);
-	    } catch (InvalidInterval &e) {
-		std::cerr << "error: IsoCSX event contains degenerate interval\n";
+		std::unique_ptr<ON_Curve> event_curve(sub_curve(isocurve,
+		    events[i].m_a[0], events[i].m_a[1]));
+		if (event_curve) {
+		    Plot3DCurve(event_curve.get(), filename.str().c_str(), overlap_color);
+		    ++plot_count;
+		}
+	    } catch (InvalidInterval &) {
+		bu_log("Cannot plot degenerate isocurve interval\n");
 	    }
 	}
     }
@@ -655,6 +559,8 @@ DebugPlot::ClippedFaceCurves(
     const ON_SimpleArray<ON_Curve *> &face1_curves,
     const ON_SimpleArray<ON_Curve *> &face2_curves)
 {
+    if (intersecting_surfaces.empty() || (!face1_curves.Count() && !face2_curves.Count()))
+	return;
     // plot clipped tangent/transverse/overlap curves
     size_t ssx_idx = intersecting_surfaces.size() - 1;
     for (int i = 0; i < face1_curves.Count(); ++i) {
@@ -677,122 +583,38 @@ DebugPlot::ClippedFaceCurves(
     ssx_clipped_curves[ssx_idx] = counts;
 }
 
-struct TrimmedFace {
-    // curve segments in the face's outer loop
-    ON_SimpleArray<ON_Curve *> m_outerloop;
-    // several inner loops, each has some curves
-    std::vector<ON_SimpleArray<ON_Curve *> > m_innerloop;
-    const ON_BrepFace *m_face;
-    enum {
-	UNKNOWN = -1,
-	NOT_BELONG = 0,
-	BELONG = 1
-    } m_belong_to_final;
-    bool m_rev;
-
-    // Default constructor
-    TrimmedFace()
-    {
-	m_face = NULL;
-	m_belong_to_final = UNKNOWN;
-	m_rev = false;
-    }
-
-    // Destructor
-    ~TrimmedFace()
-    {
-	// Delete the curve segments if it's not belong to the result.
-	if (m_belong_to_final != BELONG) {
-	    for (int i = 0; i < m_outerloop.Count(); i++) {
-		if (m_outerloop[i]) {
-		    delete m_outerloop[i];
-		    m_outerloop[i] = NULL;
-		}
-	    }
-	    for (unsigned int i = 0; i < m_innerloop.size(); i++) {
-		for (int j = 0; j < m_innerloop[i].Count(); j++) {
-		    if (m_innerloop[i][j]) {
-			delete m_innerloop[i][j];
-			m_innerloop[i][j] = NULL;
-		    }
-		}
-	    }
-	}
-    }
-
-    TrimmedFace *Duplicate() const
-    {
-	TrimmedFace *out = new TrimmedFace();
-	out->m_face = m_face;
-	for (int i = 0; i < m_outerloop.Count(); i++) {
-	    if (m_outerloop[i]) {
-		out->m_outerloop.Append(m_outerloop[i]->Duplicate());
-	    }
-	}
-	out->m_innerloop = m_innerloop;
-	for (unsigned int i = 0; i < m_innerloop.size(); i++) {
-	    for (int j = 0; j < m_innerloop[i].Count(); j++) {
-		if (m_innerloop[i][j]) {
-		    out->m_innerloop[i][j] = m_innerloop[i][j]->Duplicate();
-		}
-	    }
-	}
-	return out;
-    }
-};
-
 void
-DebugPlot::SplitFaces(
-    const ON_ClassArray<ON_SimpleArray<TrimmedFace *> > &split_faces)
+DebugPlot::SplitFace(const ON_Surface *surface, int membership,
+    const ON_SimpleArray<ON_Curve *> &outer,
+    const std::vector<ON_SimpleArray<ON_Curve *>> &inner)
 {
-    for (int i = 0; i < split_faces.Count(); ++i) {
-	for (int j = 0; j < split_faces[i].Count(); ++j) {
-	    TrimmedFace *face = split_faces[i][j];
-
-	    unsigned char *outerloop_color = NULL;
-	    unsigned char *innerloop_color = NULL;
-	    switch (face->m_belong_to_final) {
-		case TrimmedFace::NOT_BELONG:
-		    outerloop_color = rejected_outerloop_color;
-		    innerloop_color = rejected_innerloop_color;
-		    break;
-		case TrimmedFace::BELONG:
-		    outerloop_color = accepted_outerloop_color;
-		    innerloop_color = accepted_innerloop_color;
-		    break;
-		default:
-		    outerloop_color = unknown_outerloop_color;
-		    innerloop_color = unknown_innerloop_color;
-	    }
-
-	    int split_face_count = split_face_outerloop_curves.size();
-	    for (int k = 0; k < face->m_outerloop.Count(); ++k) {
-		std::ostringstream filename;
-		filename << prefix << "_split_face" << split_face_count <<
-		    "_outerloop_curve" << k << ".plot3";
-
-		Plot3DCurveFrom2D(face->m_face->SurfaceOf(),
-			face->m_outerloop[k], filename.str().c_str(),
-			outerloop_color);
-	    }
-	    split_face_outerloop_curves.push_back(face->m_outerloop.Count());
-
-	    int innerloop_count = 0;
-	    for (size_t k = 0; k < face->m_innerloop.size(); ++k) {
-		for (int l = 0; l < face->m_innerloop[k].Count(); ++l) {
-		    std::ostringstream filename;
-		    filename << prefix << "_split_face" << split_face_count <<
-			"_innerloop_curve" << innerloop_count++ << ".plot3";
-
-		    Plot3DCurveFrom2D(face->m_face->SurfaceOf(),
-			    face->m_innerloop[k][l], filename.str().c_str(),
-			    innerloop_color);
-		}
-	    }
-	    split_face_innerloop_curves.push_back(innerloop_count);
-	}
+    if (!surface)
+	return;
+    const size_t face = split_face_outerloop_curves.size();
+    auto draw = [&](const ON_Curve *curve, const char *kind, int &count,
+	    unsigned char *color) {
+	if (!curve)
+	    return;
+	std::ostringstream name;
+	name << prefix << "_split_face" << face << kind << count++ << ".plot3";
+	Plot3DCurveFrom2D(surface, curve, name.str().c_str(), color);
+    };
+    unsigned char *outside = unknown_outerloop_color;
+    unsigned char *inside = unknown_innerloop_color;
+    if (membership >= 0) {
+	outside = membership ? accepted_outerloop_color : rejected_outerloop_color;
+	inside = membership ? accepted_innerloop_color : rejected_innerloop_color;
     }
+    int outer_count = 0, inner_count = 0;
+    for (int i = 0; i < outer.Count(); ++i)
+	draw(outer[i], "_outerloop_curve", outer_count, outside);
+    for (const auto &hole : inner)
+	for (int i = 0; i < hole.Count(); ++i)
+	    draw(hole[i], "_innerloop_curve", inner_count, inside);
+    split_face_outerloop_curves.push_back(outer_count);
+    split_face_innerloop_curves.push_back(inner_count);
 }
+
 
 void
 DebugPlot::LinkedCurves(

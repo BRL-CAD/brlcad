@@ -52,6 +52,7 @@ set(
   conversion.cpp
   csg.cpp
   dplot.c
+  dplot_loops.cpp
   geometry.cpp
   info.cpp
   intersect.cpp

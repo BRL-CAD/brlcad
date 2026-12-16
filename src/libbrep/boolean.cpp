@@ -70,7 +70,6 @@
 #include "boolean_planar.h"
 #include "ssi_fit.h"
 
-//DebugPlot *dplot = NULL;
 
 // Whether to output the debug messages about b-rep booleans.
 #define DEBUG_BREP_BOOLEAN 0
@@ -13328,6 +13327,7 @@ make_segments(
     std::multiset<CurvePoint> &curve1_points,
     ON_SimpleArray<ON_Curve *> &loop1,
     ON_SimpleArray<ON_Curve *> &loop2,
+    std::vector<BooleanArrangement::Edge> &omitted,
     const BooleanLoopTolerance &tolerance)
 {
     std::multiset<CurveSegment> out;
@@ -13345,6 +13345,12 @@ make_segments(
 	// could not be joined, removing this arc would open the loop.
 	const bool same_node = from.HasSameTopologyNode(to);
 	const CurveSegment::Extent extent = new_seg.Measure();
+	// Keep gaps between distinct nodes visible in the trace. Never
+	// put a failed extraction back into the working arrangement.
+	if (DebugPlot::current && !same_node && extent == CurveSegment::Extent::Missing) {
+	    omitted.emplace_back(new_seg);
+	    omitted.back().selection_reason = "curve extraction failed between distinct nodes";
+	}
 	if (extent == CurveSegment::Extent::Missing ||
 	    (same_node && extent == CurveSegment::Extent::Negligible))
 	    continue;
@@ -15600,6 +15606,68 @@ intersect_original_trims(const ON_Curve &a, const ON_Curve &b,
 }
 
 
+// Keep the UV and model coordinates of each sample together. Using
+// separate curve tessellations loses the correspondence at a seam.
+static void
+plot_boolean_arrangement(const BooleanArrangement &arrangement,
+    const std::vector<BooleanArrangement::Edge> &omitted,
+    op_type operation, const BooleanLoopTolerance &tolerance, const char *state)
+{
+    DebugPlot *plot = DebugPlot::current;
+    if (!plot || !plot->loops)
+	return;
+    const size_t active = arrangement.edges.size();
+    const size_t total = active + omitted.size();
+    std::ostream &log = plot->loops;
+    log << "loop " << plot->loop_count++ << " " << static_cast<int>(operation)
+	<< " " << state << " " << boolean_failure_face_index << " "
+	<< boolean_failure_peer_face_index << " " << (tolerance.surface != nullptr)
+	<< " " << total << "\n";
+
+    const auto index = [](size_t value) {
+	return value == BooleanArrangement::UNSET_EDGE ? "-" : std::to_string(value);
+    };
+    for (size_t i = 0; i < total; ++i) {
+	const auto &edge = i < active ? arrangement.edges[i] : omitted[i-active];
+	const auto &segment = edge.segment;
+	log << "edge " << i << " " << segment.from.source_loop << " "
+	    << segment.from.loop_index << " " << segment.from.node_id << " "
+	    << segment.to.node_id << " " << edge.selected << " "
+	    << index(edge.coincident_group) << " " << index(edge.paired_edge)
+	    << " " << edge.selection_reason << " (t " << segment.from.curve_t
+	    << " to curve " << segment.to.loop_index << " t " << segment.to.curve_t << ")\n";
+	if (i >= active)
+	    continue;
+	std::unique_ptr<ON_Curve> curve;
+	try {
+	    curve.reset(segment.Curve());
+	} catch (InvalidInterval &) {
+	    // Preserve the decision even when the fragment cannot be plotted.
+	    continue;
+	}
+	if (!curve)
+	    continue;
+	// Cosine spacing resolves short returns at the ends of long
+	// edges. Keep the cost bounded per edge, independent of scale.
+	constexpr int intervals = 64;
+	for (int j = 0; j <= intervals; ++j) {
+	    const double t = 0.5 * (1.0 - std::cos(ON_PI * j / intervals));
+	    const ON_3dPoint uv = curve->PointAt(curve->Domain().ParameterAt(t));
+	    if (!uv.IsValid())
+		break;
+	    const ON_3dPoint p = tolerance.surface ?
+		tolerance.surface->PointAt(uv.x, uv.y) : uv;
+	    if (!p.IsValid())
+		break;
+	    log << "point " << uv.x << " " << uv.y << " " << p.x << " "
+		<< p.y << " " << p.z << "\n";
+	}
+    }
+    log << "end\n";
+    log.flush();
+}
+
+
 // Get the result of a boolean combination of two loops. Based on the
 // algorithm from this paper:
 //
@@ -15761,8 +15829,9 @@ loop_boolean_impl(
 
     // classify segments and determine which belong in the result
     std::multiset<CurveSegment> loop1_segments, loop2_segments;
-    loop1_segments = make_segments(loop1_points, loop1, loop2, tolerance);
-    loop2_segments = make_segments(loop2_points, loop2, loop1, tolerance);
+    std::vector<BooleanArrangement::Edge> omitted;
+    loop1_segments = make_segments(loop1_points, loop1, loop2, omitted, tolerance);
+    loop2_segments = make_segments(loop2_points, loop2, loop1, omitted, tolerance);
     if (op == BOOLEAN_INTERSECT && (arrangement_loop_retraces(loop1_segments) ||
 	    arrangement_loop_retraces(loop2_segments)))
     {
@@ -15773,6 +15842,10 @@ loop_boolean_impl(
     arrangement.Add(loop1_segments);
     arrangement.Add(loop2_segments);
     arrangement.BuildCoincidentEdgeGroups(overlap_spans);
+    const auto trace = [&](const char *state) {
+	if (DebugPlot::current)
+	    plot_boolean_arrangement(arrangement, omitted, op, tolerance, state);
+    };
 
     select_arrangement_edges(arrangement, loop1, loop2, overlap_spans, op);
     resolve_ambiguous_sampled_boundary_conflicts(arrangement, loop1, loop2,
@@ -15780,6 +15853,7 @@ loop_boolean_impl(
     if (recover_missing_boundary_endpoints && op == BOOLEAN_INTERSECT)
 	discard_retraced_intersection_paths(arrangement);
     if (certify_single_edge_affine_intersection_sliver(arrangement, op)) {
+	trace("sliver");
 	return out;
     }
 	if (DEBUG_BREP_BOOLEAN) {
@@ -15819,13 +15893,17 @@ loop_boolean_impl(
 		&unbalanced_balance))
 	{
 	    if (!recover_missing_boundary_endpoints) {
+		trace("retry");
 		return loop_boolean_impl(l1, l2, op, tolerance, true);
 	    }
 	    // Near tangency a short apparent overlap can be the only
 	    // selected edge. Prove the whole difference is empty before
 	    // accepting a result without a closed boundary.
-	    if (op == BOOLEAN_DIFF && boolean_loop_covered_by_polygon(loop1, loop2, tolerance.point))
+	    if (op == BOOLEAN_DIFF && boolean_loop_covered_by_polygon(loop1, loop2, tolerance.point)) {
+		trace("covered");
 		return out;
+	    }
+	    trace("unbalanced");
 	    enum brep_boolean_failure_reason reason =
 		BREP_BOOLEAN_FAILURE_REASON_ARRANGEMENT_UNBALANCED;
 	    if (unbalanced_balance < 0) {
@@ -15838,6 +15916,7 @@ loop_boolean_impl(
 	    throw GeometryGenerationError(
 		"loop_boolean: selected arrangement edges are not node-balanced.\n");
     }
+    trace("balanced");
     arrangement.BuildEndpointIncidences();
     bool transitions_built = false;
     BooleanArrangement closed_path_arrangement(arrangement);
@@ -25086,6 +25165,8 @@ get_face_intersection_curves(
 		{
 		    results = events.Count();
 		} else {
+		    if (DebugPlot::current)
+			DebugPlot::current->collecting_isocurves = true;
 		    results = ON_Intersect(surf1,
 				   surf2,
 				   events,
@@ -25098,7 +25179,12 @@ get_face_intersection_curves(
 				   NULL,
 				   surf_tree1[brep1->m_F[i].m_si],
 				   surf_tree2[brep2->m_F[j].m_si]);
+		    if (DebugPlot::current)
+			DebugPlot::current->collecting_isocurves = false;
 		}
+		if (DebugPlot::current)
+		    DebugPlot::current->SSX(events, brep1, brep1->m_F[i].m_si,
+			brep2, brep2->m_F[j].m_si);
 		if (results == BREP_SSI_BUDGET_EXCEEDED) {
 		    record_boolean_failure(
 			BREP_BOOLEAN_FAILURE_STAGE_SURFACE_INTERSECTION,
@@ -25134,9 +25220,7 @@ get_face_intersection_curves(
 		classification.m_nonpreservable_faces.insert(i);
 		classification.m_nonpreservable_faces.insert(face_count1 + j);
 
-		//dplot->SSX(events, brep1, brep1->m_F[i].m_si, brep2, brep2->m_F[j].m_si);
-		//dplot->WriteLog();
-
+		const int clip_start = shared_curves.Count();
 		for (int k = 0; k < events.Count(); k++) {
 		    if (redundant_events[k]) {
 			if (DEBUG_BREP_BOOLEAN) {
@@ -25151,6 +25235,15 @@ get_face_intersection_curves(
 			get_subcurves_inside_faces(shared_curves, brep1, brep2,
 			    i, j, &events[k], classification.m_prefer_second);
 		    }
+		}
+
+		if (DebugPlot::current) {
+		    ON_SimpleArray<ON_Curve *> first, second;
+		    for (int k = clip_start; k < shared_curves.Count(); ++k) {
+			first.Append(shared_curves[k].m_parameter_curve[0]);
+			second.Append(shared_curves[k].m_parameter_curve[1]);
+		    }
+		    DebugPlot::current->ClippedFaceCurves(surf1, surf2, first, second);
 		}
 
 		if (DEBUG_BREP_BOOLEAN) {
@@ -28289,8 +28382,15 @@ get_evaluated_faces(
 	    bu_log("Boolean source face %d retained %d linked SSI curves.\n",
 		i, linked_curves.Count());
 	}
-	//dplot->LinkedCurves(first->m_face->SurfaceOf(), linked_curves);
-	//dplot->WriteLog();
+	if (DebugPlot::current && first->m_face) {
+	    // Curve() builds a cache. Trace copies so plotting cannot
+	    // influence the linked curves used by the splitter.
+	    ON_ClassArray<LinkedCurve> copies(linked_curves);
+	    ON_SimpleArray<const ON_Curve *> curves;
+	    for (int k = 0; k < copies.Count(); ++k)
+		curves.Append(copies[k].Curve());
+	    DebugPlot::current->LinkedCurves(first->m_face->SurfaceOf(), curves);
+	}
 
 	ON_SimpleArray<TrimmedFace *> splitted;
 	try {
@@ -28381,9 +28481,16 @@ get_evaluated_faces(
     preserve_unchanged_boolean_components(brep2, face_count1, classification,
 	trimmed_faces, preserved_components);
 
-    //dplot->SplitFaces(trimmed_faces);
-    //dplot->WriteLog();
-
+    if (DebugPlot::current) {
+	for (int i = 0; i < trimmed_faces.Count(); ++i) {
+	    for (int j = 0; j < trimmed_faces[i].Count(); ++j) {
+		const TrimmedFace *face = trimmed_faces[i][j];
+		if (face && face->m_face)
+		    DebugPlot::current->SplitFace(face->m_face->SurfaceOf(),
+			face->m_belong_to_final, face->m_outerloop, face->m_innerloop);
+	    }
+	}
+    }
 
 }
 
@@ -39511,14 +39618,8 @@ evaluate_boolean(ON_Brep *evaluated_brep, const ON_Brep *brep1,
     const BooleanWallPairs *resolve_planes = nullptr,
     double edge_tolerance = INTERSECTION_TOL)
 {
-    static int calls = 0;
-    ++calls;
     evaluated_brep->Destroy();
-    std::ostringstream prefix;
-    prefix << "bool" << calls;
-    //dplot = new DebugPlot(prefix.str().c_str());
-    //dplot->Surfaces(brep1, brep2);
-    //dplot->WriteLog();
+    BooleanPlotScope plot(brep1, brep2, static_cast<int>(operation));
 
     ON_ClassArray<SharedSSICurve> shared_curves;
     std::vector<BooleanPreservedComponent> preserved_components;
@@ -39618,7 +39719,6 @@ evaluate_boolean(ON_Brep *evaluated_brep, const ON_Brep *brep1,
 	    }
 	    shrink_boolean_surfaces(*evaluated_brep);
 	    evaluated_brep->Compact();
-	    //dplot->WriteLog();
 	    return finalize_boolean_output(evaluated_brep);
 	}
 

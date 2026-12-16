@@ -46,7 +46,7 @@ main(int argc, char *argv[])
     perplex_t scanner;
     void *parser;
     struct ssx *curr;
-    struct dplot_data data;
+    struct dplot_data data = {0};
 
     if (argc != 2) {
 	bu_exit(1, "usage: %s input\n", argv[0]);

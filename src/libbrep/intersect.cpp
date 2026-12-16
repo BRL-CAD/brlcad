@@ -53,7 +53,6 @@
 #include "ssi_point_pair.h"
 #include "boolean_caps.h"
 
-//extern DebugPlot *dplot;
 
 // Whether to output the debug messages about b-rep intersections.
 static int DEBUG_BREP_INTERSECT = 0;
@@ -16016,8 +16015,8 @@ find_overlap_boundary_curves(
 		overlap_tol, NULL, NULL, NULL, &overlap2d, NULL, NULL,
 		CurveSurfaceUse::SurfaceSection);
 
-	    //dplot->IsoCSX(events, surf1_isocurve, is_surfA_iso);
-	    //dplot->WriteLog();
+	    if (DebugPlot::current && DebugPlot::current->collecting_isocurves && events.Count())
+		DebugPlot::current->IsoCSX(events, surf1_isocurve, is_surfA_iso);
 
 	    append_csx_event_points(isocurve_3d, isocurve2_2d, events);
 

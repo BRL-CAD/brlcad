@@ -909,6 +909,16 @@ add_brep_boolean_success_fixture(
   brep_boolean_trim_ends --require-faces 14 --require-trim-closure
   --require-material-match --ray-tolerance 0.000005 TIMEOUT_SECONDS 90
 )
+brlcad_add_test(
+  NAME brep_boolean_dplot
+  COMMAND ${CMAKE_COMMAND}
+    -DMGED=$<TARGET_FILE:mged>
+    -DBREP_CORPUS=$<TARGET_FILE:test_brep_corpus>
+    -DTEST_DB=${CMAKE_CURRENT_BINARY_DIR}/brep_boolean_trim_ends.g
+    -DTEST_DIR=${CMAKE_CURRENT_BINARY_DIR}/brep_boolean.dplot
+    -P ${CMAKE_CURRENT_SOURCE_DIR}/brep_boolean_dplot.cmake)
+set_tests_properties(brep_boolean_dplot PROPERTIES TIMEOUT 60)
+
 # One more cut brings four edge uses close enough for geometric
 # stitching to close the shell with inconsistent face orientations.
 add_brep_boolean_success_case(
@@ -3160,6 +3170,7 @@ cmakefiles(
   brep_boolean_coplanar_sliver.cpp
   brep_corpus.cpp
   brep_corpus_thin_partition.cmake
+  brep_boolean_dplot.cmake
   brep_boolean_endpoint_pair.cpp
   brep_boolean_failures.cpp
   brep_boolean_loop_degenerate.cpp
