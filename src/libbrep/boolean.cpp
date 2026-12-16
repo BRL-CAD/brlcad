@@ -747,6 +747,12 @@ struct SharedSSICurve {
 	return *this;
     }
 
+    void SwapGeometry(SharedSSICurve &other)
+    {
+	std::swap(m_curve, other.m_curve);
+	std::swap(m_parameter_curve, other.m_parameter_curve);
+    }
+
     ~SharedSSICurve()
     {
 	delete m_curve;
@@ -17660,16 +17666,68 @@ split_linear_trim(double t, ON_Curve *&first, ON_Curve *&last)
 }
 
 
+// A cut can enter a curved wall and return through the same rim. The
+// included piece may be much too narrow for a UV interior sample. Check
+// the two crossing directions and classify the intervening rim against
+// the convex cutter while the original trim is still available.
+static bool
+boolean_step_endpoints(const TrimmedFace &face, const ON_Curve &cut,
+    const std::vector<ON_Plane> &planes, double tolerance,
+    ON_SimpleArray<IntersectPoint> &hits)
+{
+    BooleanBoundaryEndpointHit ends[2];
+    if (!boolean_find_certified_open_curve_endpoint_pair(&cut,
+	    face.m_outerloop, tolerance, ends, true, true) ||
+	ends[0].m_boundary_curve_index != ends[1].m_boundary_curve_index)
+	return false;
+
+    // The two endpoints must delimit the entire cut on this trim.
+    // Keep ordinary splitting for any additional boundary contact.
+    const ON_Interval span(ends[0].m_boundary_parameter, ends[1].m_boundary_parameter);
+    if (!span.IsIncreasing() && !span.IsDecreasing())
+	return false;
+    for (int i = 0; i < hits.Count(); ++i) {
+	if (hits[i].m_loop_seg != ends[0].m_boundary_curve_index ||
+	    (hits[i].m_pt.DistanceTo(ends[0].m_point) > tolerance &&
+	     hits[i].m_pt.DistanceTo(ends[1].m_point) > tolerance))
+	    return false;
+    }
+
+    const ON_Curve &rim = *face.m_outerloop[ends[0].m_boundary_curve_index];
+    const auto direction = [&](const BooleanBoundaryEndpointHit &end) {
+	return ON_CrossProduct(rim.TangentAt(end.m_boundary_parameter),
+	    cut.TangentAt(end.m_curve_parameter)).z;
+    };
+    if (!(direction(ends[0]) > ON_SQRT_EPSILON && direction(ends[1]) < -ON_SQRT_EPSILON))
+	return false;
+
+    const ON_3dPoint uv = rim.PointAt(span.Mid());
+    const ON_3dPoint point = face.m_face->PointAt(uv.x, uv.y);
+    for (const auto &plane : planes)
+	if (!(plane.DistanceTo(point) < -boolean_ssi_tolerance))
+	    return false;
+
+    hits.Empty();
+    for (const auto &end : ends)
+	hits.Append(boolean_boundary_intersection(end));
+    return true;
+}
+
+
+enum class BooleanFaceSplit { General, Chord, Step };
+
+
 // Close an open section along the face's outer loop.
 std::vector<ON_SimpleArray<ON_Curve *> >
 split_face_into_loops(
     const TrimmedFace *orig_face,
     LinkedCurve &linked_curve,
-    bool &chord,
-    bool &snapped_hit)
+    BooleanFaceSplit &split,
+    bool &snapped_hit,
+    const std::vector<ON_Plane> *cutter)
 {
     std::vector<ON_SimpleArray<ON_Curve *> > out;
-    chord = false;
+    split = BooleanFaceSplit::General;
 
     ON_SimpleArray<ON_Curve *> linked_segments;
     for (int segment_index = 0;
@@ -17936,6 +17994,13 @@ split_face_into_loops(
 	clx_points.Append(contacts.Count(), contacts.Array());
     }
 
+    if (cutter && !has_outerloop_overlap && clx_points.Count() <= 2 &&
+	linked_segments.Count() == 2 && orig_face->m_innerloop.empty() &&
+	boolean_step_endpoints(*orig_face, *linked_geometry, *cutter,
+	    split_tolerance.point, clx_points)) {
+	intersects_outerloop = true;
+	split = BooleanFaceSplit::Step;
+    }
     bool has_certified_endpoint_pair = false;
     if (!has_outerloop_overlap && clx_points.Count() < 2) {
 	if (DEBUG_BREP_BOOLEAN) {
@@ -18028,6 +18093,10 @@ split_face_into_loops(
 
 	IntersectPoint *ipt = &clx_points[i];
 	double curve_t = ipt->m_curve_t;
+	if (split == BooleanFaceSplit::Step) {
+	    ipt->m_dir = is_first_ipt ? IntersectPoint::IN_HIT : IntersectPoint::OUT_HIT;
+	    continue;
+	}
 
 	// If the point is on the boundary, we treat it with the same
 	// way as it's outside.
@@ -18082,11 +18151,12 @@ split_face_into_loops(
     // One straight span entering and leaving a disk once divides
     // its boundary into complementary paths. Exclude tangencies and
     // overlaps, which can run along the rim instead of splitting it.
-    chord = orig_face->m_innerloop.empty() && !has_outerloop_overlap &&
-	clx_points.Count() == 2 && linked_geometry->Degree() == 1 &&
+    if (split == BooleanFaceSplit::General && orig_face->m_innerloop.empty() &&
+	!has_outerloop_overlap && clx_points.Count() == 2 && linked_geometry->Degree() == 1 &&
 	linked_geometry->SpanCount() == 1 &&
 	clx_points[0].m_dir == IntersectPoint::IN_HIT &&
-	clx_points[1].m_dir == IntersectPoint::OUT_HIT;
+	clx_points[1].m_dir == IntersectPoint::OUT_HIT)
+	split = BooleanFaceSplit::Chord;
 
     clx_points.Append(new_pts.Count(), new_pts.Array());
     clx_points.QuickSort(loop_t_compare);
@@ -18119,7 +18189,7 @@ split_face_into_loops(
 		    const ON_Interval span = data ? data->span : ON_Interval();
 		    if (!remainder->Split(ipt.m_seg_t, portion_before_ipt, remainder) &&
 			!split_linear_trim(ipt.m_seg_t, portion_before_ipt, remainder)) {
-			chord = false;
+			split = BooleanFaceSplit::General;
 			bu_log("Split failed.\n");
 			bu_log("Domain: [%f, %f]\n", end_t, start_t);
 			bu_log("m_seg_t: %f\n", ipt.m_seg_t);
@@ -18460,7 +18530,8 @@ static ON_SimpleArray<TrimmedFace *>
 split_trimmed_face(
     const TrimmedFace *orig_face,
     ON_ClassArray<LinkedCurve> &ssx_curves,
-    bool &snapped_hit)
+    bool &snapped_hit,
+    const std::vector<ON_Plane> *cutter)
 {
     ON_SimpleArray<TrimmedFace *> out;
     out.Append(orig_face->Duplicate());
@@ -18535,14 +18606,30 @@ split_trimmed_face(
 	}
 
 	// get current ssx curve as closed loops
-	bool chord = false;
+	BooleanFaceSplit split = BooleanFaceSplit::General;
 	if (ssx_curves[i].IsClosed()) {
 	    ON_SimpleArray<ON_Curve *> loop;
 	    ssx_curves[i].AppendCurvesToArray(loop);
 	    ssx_loops.push_back(loop);
 	} else {
-	    ssx_loops = split_face_into_loops(orig_face, ssx_curves[i], chord, snapped_hit);
+	    // Successive steps can return through the same rim. Split
+	    // the remaining piece so an earlier cut stays in its boundary.
+	    ssx_loops = split_face_into_loops(cutter ? out[0] : orig_face,
+		ssx_curves[i], split, snapped_hit, cutter);
+	    if (split == BooleanFaceSplit::Step && ssx_loops.size() == 2 &&
+		ssx_loops.front().Count() == 3 && !loop_is_degenerate(ssx_loops.back())) {
+		// The first loop follows the rim inside the cutter. Keep
+		// its complement without intersecting the same rim again.
+		TrimmedFace *remaining = make_face_from_loops(orig_face, ssx_loops.back(), {});
+		delete out[0];
+		out[0] = remaining;
+		ssx_loops.pop_back(); // The face now owns these curves.
+		free_loops(ssx_loops);
+		continue;
+	    }
 	}
+
+	cutter = nullptr;
 
 	// combine each intersection loop with the original face (or
 	// the previous iteration of split faces) to create new split
@@ -18599,7 +18686,7 @@ split_trimmed_face(
 	    const auto &loop = face->m_outerloop;
 	    return loop.Count() == 1 && !loop[0]->IsClosed();
 	};
-	if (i == 0 && chord && ssx_loops.size() == 2 && next_out.Count() > 2 &&
+	if (i == 0 && split == BooleanFaceSplit::Chord && ssx_loops.size() == 2 && next_out.Count() > 2 &&
 	    std::any_of(next_out.Array(), next_out.Array() + next_out.Count(), open_arc) &&
 	    !loop_is_degenerate(ssx_loops[0]) && !loop_is_degenerate(ssx_loops[1])) {
 	    for (int j = 0; j < next_out.Count(); ++j)
@@ -20896,7 +20983,7 @@ fallback_chords_miss_curve(const ON_Curve &curve)
 // interval need not correspond to the same part of the edge.
 static ON_Curve *
 clipped_source_spline(const ON_BrepTrim &source, const ON_Surface &surface,
-    const ON_Curve &trim)
+    const ON_Curve &trim, double tolerance = BOOLEAN_REFINED_TRIM_TOL)
 {
     const ON_BrepEdge *edge = source.Edge();
     if (!edge || edge->Degree() != trim.Degree())
@@ -20919,7 +21006,7 @@ clipped_source_spline(const ON_BrepTrim &source, const ON_Surface &surface,
 	const ON_3dPoint uv = trim.PointAt(t);
 	const ON_3dPoint p = boolean_surface_point_at(&surface, uv);
 	return uv.IsValid() && p.IsValid() &&
-	    p.DistanceTo(curve->PointAt(t)) <= BOOLEAN_REFINED_TRIM_TOL;
+	    p.DistanceTo(curve->PointAt(t)) <= tolerance;
     };
     // Retain the quarter points for fitted cubics and sample higher
     // degree rational sections at least once per interior control.
@@ -20935,7 +21022,8 @@ clipped_source_spline(const ON_BrepTrim &source, const ON_Surface &surface,
 	    }
 	}
     }
-    if (trim.Degree() != 3 && !fallback_chords_miss_curve(*curve))
+    if (tolerance >= BOOLEAN_REFINED_TRIM_TOL && trim.Degree() != 3 &&
+	!fallback_chords_miss_curve(*curve))
 	return nullptr;
     return curve.release();
 }
@@ -21101,7 +21189,11 @@ add_elements(
     // requirements in ON_Brep::IsValid() (See opennurbs_brep.cpp)
     for (int k = 0; k < loop.Count(); k++) {
 	SharedSSICurveMatch shared_curve_match;
+	const ON_BrepTrim *source_trim = nullptr;
 	if (loop[k] != NULL) {
+	    const auto *data = BooleanSectionData::Get(*loop[k]);
+	    if (data && data->span.IsIncreasing())
+		source_trim = data->source;
 	    shared_topology.FindSharedParameterCurve(face, source_face_index,
 		*loop[k], shared_curve_match);
 	    BooleanSectionData::Clear(*loop[k]);
@@ -21213,9 +21305,9 @@ add_elements(
 	const ON_2dPoint start = loop[k]->PointAtStart(), end = loop[k]->PointAtEnd();
 	const ON_3dPoint start_vertex_point = srf->PointAt(start.x, start.y);
 	const ON_3dPoint end_vertex_point = srf->PointAt(end.x, end.y);
-	const auto connects_vertices = [&](const ON_Curve &model) {
-	    return model.PointAtStart().DistanceTo(start_vertex_point) <= INTERSECTION_TOL &&
-		model.PointAtEnd().DistanceTo(end_vertex_point) <= INTERSECTION_TOL;
+	const auto connects_vertices = [&](const ON_Curve &model, double tolerance = INTERSECTION_TOL) {
+	    return model.PointAtStart().DistanceTo(start_vertex_point) <= tolerance &&
+		model.PointAtEnd().DistanceTo(end_vertex_point) <= tolerance;
 	};
 
 	/* A shared SSI record already owns the certified model-space curve.
@@ -21232,6 +21324,14 @@ add_elements(
 	    // substantial part of its extent when one coordinate is fixed.
 	    // If the lift fails or misses a vertex, try the original edge
 	    // of an unchanged trim before resorting to chords.
+	    if (lifted && source_trim && source_trim->Face() == &source_face &&
+		loop[k]->Degree() > 1 && boolean_ssi_tolerance < BOOLEAN_REFINED_TRIM_TOL &&
+		!connects_vertices(*lifted, boolean_ssi_tolerance)) {
+		// The original span can be much more accurate than an
+		// isoparametric approximation of a shallow cut.
+		if (auto *exact = clipped_source_spline(*source_trim, *srf, *loop[k], boolean_ssi_tolerance))
+		    lifted.reset(exact);
+	    }
 	    if (lifted && connects_vertices(*lifted)) {
 		c3d = lifted.release();
 	    } else {
@@ -24330,6 +24430,9 @@ struct BooleanFaceClassification {
     std::set<int> m_preserved_faces;
     std::set<int> m_nonpreservable_faces;
     std::set<int> m_independent_cuts;
+    BooleanWallPairs m_step_walls;
+    std::set<int> m_exterior_faces;
+    std::vector<ON_Plane> m_step_planes;
     BooleanWallPairs m_prefer_second;
     BooleanWallPairs *m_projected_planes = nullptr;
     const BooleanWallPairs *m_resolve_planes = nullptr;
@@ -28216,10 +28319,8 @@ resolve_section_crossings(ON_ClassArray<SharedSSICurve> &sections,
 	SharedSSICurve x(first), y(second);
 	if (set_section_end(x, p.end, side, point, uv, faces) &&
 	    set_section_end(y, q.end, side, point, uv, faces)) {
-	    std::swap(first.m_curve, x.m_curve);
-	    std::swap(second.m_curve, y.m_curve);
-	    std::swap(first.m_parameter_curve, x.m_parameter_curve);
-	    std::swap(second.m_parameter_curve, y.m_parameter_curve);
+	    first.SwapGeometry(x);
+	    second.SwapGeometry(y);
 	}
     }
 }
@@ -28281,6 +28382,107 @@ prefer_subdivided_sections(ON_ClassArray<SSICurve> &curves,
 		break;
 	    }
 	}
+    }
+}
+
+
+// The cut on a planar wall supplies the crossing on its shared rim.
+// A nearly tangent section on the adjacent curved face can run beyond
+// this crossing. Trim the model and both parameter curves together.
+// Require a transverse crossing in the interior of both the section
+// and the edge. A tangent or ambiguous junction needs ordinary clipping.
+static bool
+boolean_clip_at_rim(SharedSSICurve &clipped, const SharedSSICurve &section,
+    const ON_BrepFace &face, const ON_BrepFace &peer, const ON_BrepEdge &edge,
+    const ON_3dPoint &point, double roundoff)
+{
+    const ON_Curve &curve = *section.m_curve;
+    double t, u;
+    ON_3dPoint rim, model;
+    if (curve.PointAtStart().DistanceTo(point) <= boolean_ssi_tolerance ||
+	curve.PointAtEnd().DistanceTo(point) <= boolean_ssi_tolerance ||
+	!boolean_closest_curve_parameter(edge, point, t, rim) ||
+	rim.DistanceTo(point) > roundoff || !edge.Domain().Includes(t, true) ||
+	!boolean_closest_curve_parameter(curve, point, u, model) ||
+	model.DistanceTo(point) > roundoff || !curve.Domain().Includes(u, true))
+	return false;
+
+    const auto *trim = edge.Trim(0)->Face() == &face ? edge.Trim(0) : edge.Trim(1);
+    if (!trim || trim->Face() != &face)
+	return false;
+    const double fraction = curve.Domain().NormalizedParameterAt(u);
+    ON_3dPoint uv[2];
+    for (int side : {0, 1}) {
+	const ON_Curve *trace = section.m_parameter_curve[side];
+	const ON_Surface *surface = (side ? peer : face).SurfaceOf();
+	if (!trace || !surface)
+	    return false;
+	uv[side] = trace->PointAt(trace->Domain().ParameterAt(fraction));
+	if (boolean_parameter_point_is_on_closed_surface_seam(surface, uv[side], ON_ZERO_TOLERANCE) ||
+	    boolean_surface_point_at(surface, uv[side]).DistanceTo(point) > roundoff)
+	    return false;
+    }
+
+    const ON_3dVector tangent = trim->m_bRev3d ? -edge.TangentAt(t) : edge.TangentAt(t);
+    const double direction = ON_CrossProduct(face.NormalAt(uv[0].x, uv[0].y), tangent) *
+	curve.TangentAt(u);
+    if (!(fabs(direction) > ON_SQRT_EPSILON))
+	return false;
+
+    clipped = section;
+    const int end = direction > 0.0 ? 0 : 1;
+    for (auto *part : {clipped.m_curve, clipped.m_parameter_curve[0], clipped.m_parameter_curve[1]}) {
+	if (!part)
+	    return false;
+	ON_Interval span = part->Domain();
+	span[end] = span.ParameterAt(fraction);
+	if (!part->Trim(span) || !part->IsValid())
+	    return false;
+    }
+    return true;
+}
+
+
+static void
+resolve_step_crossings(ON_ClassArray<SharedSSICurve> &sections,
+    const ON_SimpleArray<TrimmedFace *> &faces, const ON_Brep *body,
+    const ON_Brep *cutter, const BooleanWallPairs &walls,
+    std::set<int> &step_faces, double roundoff)
+{
+    for (int i = 0; i < sections.Count(); ++i) {
+	SharedSSICurve &cut = sections[i];
+	const int adjacent = cut.m_face_index[0];
+	const int peer = cut.m_face_index[1];
+	if (cut.m_curve->Degree() < 2 || cut.m_curve->IsClosed())
+	    continue;
+	const ON_BrepFace &face = *faces[adjacent]->m_face;
+	if (face.IsPlanar())
+	    continue;
+
+	SharedSSICurve candidate;
+	int crossings = 0;
+	for (int j = 0; j < sections.Count(); ++j) {
+	    const SharedSSICurve &wall = sections[j];
+	    const int source = wall.m_face_index[0];
+	    if (wall.m_face_index[1] != peer || !walls.count({source, peer}))
+		continue;
+	    int index;
+	    const ON_BrepEdge *edge = boolean_unique_shared_source_edge(body, cutter,
+		source, adjacent, index);
+	    if (!edge || edge->TrimCount() != 2)
+		continue;
+	    step_faces.insert(adjacent);
+	    for (int end : {0, 1}) {
+		const ON_3dPoint p = wall.m_curve->PointAt(wall.m_curve->Domain()[end]);
+		SharedSSICurve clipped;
+		if (boolean_clip_at_rim(clipped, cut, face, *faces[peer]->m_face, *edge, p, roundoff)) {
+		    candidate.SwapGeometry(clipped);
+		    ++crossings;
+		}
+	    }
+	}
+	if (crossings == 1)
+	    cut.SwapGeometry(candidate);
     }
 }
 
@@ -28350,6 +28552,10 @@ get_evaluated_faces(
     model_bounds.Union(brep2_bbox);
     resolve_section_crossings(shared_curves, original_faces, brep1, brep2,
 	model_bounds);
+    std::set<int> step_faces;
+    if (!classification.m_step_walls.empty())
+	resolve_step_crossings(shared_curves, original_faces, brep1, brep2,
+	    classification.m_step_walls, step_faces, boolean_coordinate_roundoff_tolerance(model_bounds));
     std::vector<ON_ClassArray<SSICurve> > curves_array(original_faces.Count());
     for (int index = 0; index < shared_curves.Count(); ++index) {
 	const SharedSSICurve &cut = shared_curves[index];
@@ -28377,6 +28583,8 @@ get_evaluated_faces(
 		"filter %d/%d.\n", i, curves_before_boundary_filter,
 		curves_array[i].Count());
 	}
+	if (classification.m_exterior_faces.count(i))
+	    curves_array[i].Empty();
 	normalize_periodic_ssi_parameter_curves(curves_array[i],
 	    first->m_face ? first->m_face->SurfaceOf() : NULL);
 	prefer_subdivided_sections(curves_array[i], brep1, brep2);
@@ -28398,7 +28606,8 @@ get_evaluated_faces(
 
 	ON_SimpleArray<TrimmedFace *> splitted;
 	try {
-	    splitted = split_trimmed_face(first, linked_curves, classification.m_snapped_hit);
+	    splitted = split_trimmed_face(first, linked_curves, classification.m_snapped_hit,
+		step_faces.count(i) ? &classification.m_step_planes : nullptr);
 	} catch (...) {
 	    record_boolean_failure(BREP_BOOLEAN_FAILURE_STAGE_FACE_SPLITTING,
 		BREP_BOOLEAN_FAILURE_REASON_FACE_SPLIT);
@@ -39540,6 +39749,68 @@ boolean_thin_wall(const ON_Brep &body, const ON_Brep &cutter, double roundoff)
 }
 
 
+// Find a cutter facet straddling the supporting plane of a wall within
+// the refined trim tolerance. Only the polygon vertices bound the facet.
+// A NURBS surface can extend far outside its outer loop.
+static double
+boolean_step_clearance(const ON_Brep &body, const ON_Brep &cutter,
+    BooleanFaceClassification &classification)
+{
+    ON_BoundingBox bounds(body.BoundingBox());
+    bounds.Union(cutter.BoundingBox());
+    const double roundoff = boolean_coordinate_roundoff_tolerance(bounds);
+    if (!(roundoff > 0.0) || roundoff >= BOOLEAN_REFINED_TRIM_TOL ||
+	!boolean_polygonal_boundary(cutter) || boolean_polygonal_boundary(body) ||
+	!brep_boolean_convex_planes(cutter, classification.m_step_planes,
+	    boolean_loop_closure_tolerance(roundoff)))
+	return 0.0;
+
+    double clearance = BOOLEAN_REFINED_TRIM_TOL;
+    for (int i = 0; i < body.m_F.Count(); ++i) {
+	const ON_BrepFace &face = body.m_F[i];
+	ON_Plane plane;
+	if (!face.SurfaceOf()->IsPlanar(&plane, roundoff))
+	    continue;
+	if (face.m_bRev)
+	    plane.Flip();
+
+	// A convex cutter wholly outside this supporting plane can
+	// touch the face. Splitting it could move an intact corner.
+	const auto exterior = [&](const ON_BrepVertex &v) {
+	    return plane.DistanceTo(v.point) >= -roundoff;
+	};
+	if (std::all_of(cutter.m_V.Array(), cutter.m_V.Array() + cutter.m_V.Count(), exterior)) {
+	    classification.m_exterior_faces.insert(i);
+	    continue;
+	}
+	for (int j = 0; j < cutter.m_F.Count(); ++j) {
+	    const ON_BrepFace &peer = cutter.m_F[j];
+	    if (plane.Normal() * classification.m_step_planes[j].Normal() >= 0.0 ||
+		face.BoundingBox().MinimumDistanceTo(peer.BoundingBox()) > INTERSECTION_TOL)
+		continue;
+	    double inside = 0.0, outside = 0.0;
+	    const ON_BrepLoop &loop = *peer.OuterLoop();
+	    for (int k = 0; k < loop.TrimCount(); ++k) {
+		const double offset = plane.DistanceTo(loop.Trim(k)->Vertex(0)->Point());
+		inside = std::max(inside, -offset);
+		outside = std::max(outside, offset);
+	    }
+	    if (std::min(inside, outside) <= roundoff ||
+		std::max(inside, outside) > BOOLEAN_REFINED_TRIM_TOL)
+		continue;
+	    // The distance into the body bounds the height of the step.
+	    clearance = std::min(clearance, inside);
+	    classification.m_step_walls.emplace(i, body.m_F.Count() + j);
+	}
+    }
+    if (classification.m_step_walls.empty()) {
+	classification.m_exterior_faces.clear();
+	return 0.0;
+    }
+    return std::max(roundoff, BOOLEAN_TRIM_REFINEMENT * clearance);
+}
+
+
 static bool
 boolean_thin_overlap(const ON_Brep &first, const ON_Brep &second, double resolution);
 
@@ -39850,6 +40121,16 @@ evaluate_boolean(ON_Brep *evaluated_brep, const ON_Brep *brep1,
     } trimmed;
     try {
 	BooleanFaceClassification classification;
+	if (prefer_planar && operation == BOOLEAN_DIFF &&
+	    boolean_ssi_tolerance <= BOOLEAN_REFINED_TRIM_TOL) {
+	    const double step = boolean_step_clearance(*brep1, *brep2, classification);
+	    if (step > 0.0) {
+		boolean_ssi_tolerance = step;
+		boolean_classification_tolerance = step;
+		boolean_arc_tolerance = step;
+		edge_tolerance = step;
+	    }
+	}
 	classification.m_projected_planes = evidence ? &evidence->projected_planes : nullptr;
 	classification.m_resolve_planes = resolve_planes;
 	get_evaluated_faces(trimmed.faces, brep1, brep2, brep1_bbox,

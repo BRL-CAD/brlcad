@@ -981,6 +981,18 @@ add_brep_boolean_success_case(
   brep_boolean_seam_cut brep_boolean_trim_ends seam_cut.r
   --require-faces 12 --require-trim-closure --require-material-match --ray-tolerance 0.000005
 )
+# A sloping facet enters the cap by 0.0000001 mm. Losing either
+# short edge can leave a closed solid with a gap as deep as the cut.
+add_brep_boolean_success_case(
+  brep_boolean_step_cap brep_boolean_trim_ends step_cap.r
+  --require-faces 6 --max-trim-gap 0.000000001 --require-material-match --ray-tolerance 0.000005
+)
+# Both walls of the hollow taper meet the same shallow step. The
+# near-tangent sections used to extend past the rim by over 0.27 mm.
+add_brep_boolean_success_case(
+  brep_boolean_step_shell brep_boolean_trim_ends step_shell.r
+  --require-faces 17 --max-trim-gap 0.00002 --require-material-match --ray-tolerance 0.000005
+)
 # The adjacent cylindrical faces share a support. Discarding the rim
 # cuts leaves 34 unmatched edges. Keep the short connecting edges in
 # the refined result to close the gap within 0.0002 mm.
