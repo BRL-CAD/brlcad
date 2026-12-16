@@ -13,6 +13,7 @@ changes made.  See document footer for additional details.
 --- 202X-XX-XX  Release 7.48.0                                     ---
 ----------------------------------------------------------------------
 
+* corrected B-Rep ellipsoids with rounded axis vectors - Cliff Yapp
 * grouped planar B-Rep cuts when clipping curved walls - Cliff Yapp
 * recovered B-Rep plane cuts across ellipsoid seams - Cliff Yapp
 * preserved short polygon edges during triangulation - Cliff Yapp

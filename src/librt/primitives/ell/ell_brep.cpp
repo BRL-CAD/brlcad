@@ -238,35 +238,16 @@ _rt_ell_brep_with_info(ON_Brep **b, const struct rt_db_internal *ip,
     eip = (struct rt_ell_internal *)ip->idb_ptr;
     RT_ELL_CK_MAGIC(eip);
 
-    // For Algorithms used in rotation and translation
-    // Please refer to ell.c
-    // X' = S(R(X - V))
-    // X = invR(invS(X')) + V = invRinvS(X') + V;
-    // where R(X) = (A/(|A|))
-    //              (B/(|B|)) . X
-    //              (C/(|C|))
-    //
-    // and S(X) = (1/|A|   0     0 )
-    //            (0     1/|B|   0 ) . X
-    //            (0      0   1/|C|)
-
-    // Parameters for Rotate and Translate
-    vect_t Au, Bu, Cu;    /* A, B, C with unit length */
-    mat_t R;
-    mat_t Rinv;
-    mat_t Sinv;
-    mat_t invRinvS;
-    fastf_t magsq_a, magsq_b, magsq_c;
-    fastf_t f;
-
-    magsq_a = MAGSQ(eip->a);
-    magsq_b = MAGSQ(eip->b);
-    magsq_c = MAGSQ(eip->c);
-
-    if (magsq_a < tol->dist_sq || magsq_b < tol->dist_sq || magsq_c < tol->dist_sq) {
-    bu_log("rt_ell_brep():  ell zero length A(%g), B(%g), or C(%g) vector\n",
-	   magsq_a, magsq_b, magsq_c);
+    const double magsq_a = MAGSQ(eip->a);
+    const double magsq_b = MAGSQ(eip->b);
+    const double magsq_c = MAGSQ(eip->c);
+    if (!(magsq_a > 0.0 && magsq_b > 0.0 && magsq_c > 0.0) ||
+	!std::isfinite(magsq_a) || !std::isfinite(magsq_b) || !std::isfinite(magsq_c)) {
+	bu_log("rt_ell_brep: invalid ellipsoid axis length\n");
+	return;
     }
+    if (magsq_a < tol->dist_sq || magsq_b < tol->dist_sq || magsq_c < tol->dist_sq)
+	bu_log("rt_ell_brep: ellipsoid axis shorter than the distance tolerance\n");
 
     const double radius_a = std::sqrt(magsq_a);
     const double radius_b = std::sqrt(magsq_b);
@@ -277,29 +258,20 @@ _rt_ell_brep_with_info(ON_Brep **b, const struct rt_db_internal *ip,
 	return;
     }
 
-    f = 1.0/sqrt(magsq_a);
-    VSCALE(Au, eip->a, f);
-    f = 1.0/sqrt(magsq_b);
-    VSCALE(Bu, eip->b, f);
-    f = 1.0/sqrt(magsq_c);
-    VSCALE(Cu, eip->c, f);
+    // Invert the same map to the unit sphere used by rt_ell_prep.
+    // Rounded axes can pass the perpendicularity check while their
+    // transpose still moves the surface appreciably on grazing rays.
+    mat_t to_unit, from_unit;
+    MAT_IDN(to_unit);
+    VSCALE(&to_unit[0], eip->a, 1.0 / magsq_a);
+    VSCALE(&to_unit[4], eip->b, 1.0 / magsq_b);
+    VSCALE(&to_unit[8], eip->c, 1.0 / magsq_c);
+    if (!bn_mat_inverse(from_unit, to_unit)) {
+	bu_log("rt_ell_brep: singular ellipsoid frame\n");
+	return;
+    }
 
-    MAT_IDN(R);
-    VMOVE(&R[0], Au);
-    VMOVE(&R[4], Bu);
-    VMOVE(&R[8], Cu);
-    bn_mat_trn(Rinv, R);
-
-    MAT_IDN(Sinv);
-    Sinv[0] = MAGNITUDE(eip->a);
-    Sinv[5] = MAGNITUDE(eip->b);
-    Sinv[10] = MAGNITUDE(eip->c);
-    bn_mat_mul(invRinvS, Rinv, Sinv);
-
-    point_t origin;
-    VSET(origin, 0, 0, 0);
-    ON_3dPoint oo(origin);
-    ON_Sphere sph(oo, 1);
+    ON_Sphere sph(ON_3dPoint::Origin, 1.0);
 
     // Get the NURBS form of the surface
     ON_NurbsSurface *ellcurvedsurf = ON_NurbsSurface::New();
@@ -311,7 +283,7 @@ _rt_ell_brep_with_info(ON_Brep **b, const struct rt_db_internal *ip,
 	    point_t cvpt;
 	    ON_4dPoint ctrlpt;
 	    ellcurvedsurf->GetCV(i, j, ctrlpt);
-	    MAT3X3VEC(cvpt, invRinvS, ctrlpt);
+	    MAT3X3VEC(cvpt, from_unit, ctrlpt);
 	    point_t scale_v;
 	    VSCALE(scale_v, eip->v, ctrlpt.w);
 	    VADD2(cvpt, scale_v, cvpt);
