@@ -109,23 +109,38 @@ include(FindPackageHandleStandardArgs)
 find_package_handle_standard_args(LEMON DEFAULT_MSG LEMON_EXECUTABLE LEMON_TEMPLATE)
 
 # Define the macro
-#  LEMON_TARGET(<Name> <LemonInput> <LemonSource> <LemonHeader>
-#		[<ArgString>])
+#  LEMON_TARGET(<Name> <LemonInput>
+#               [OUT_SRC_FILE <LemonSource>]
+#               [OUT_HDR_FILE <LemonHeader>]
+#               [WORKING_DIR <dir>]
+#               [EXTRA_ARGS <args>]
+#               [COMPILE_DIRS <dirs>...])
 # which will create a custom rule to generate a parser. <LemonInput> is
-# the path to a lemon file. <LemonSource> is the desired name for the
-# generated source file. <LemonHeader> is the desired name for the
-# generated header which contains the token list. Anything in the optional
-# <ArgString> parameter is appended to the lemon command line.
+# the path to a lemon file. OUT_SRC_FILE and OUT_HDR_FILE name the generated
+# files, WORKING_DIR selects their directory, and EXTRA_ARGS is appended to
+# the lemon command line. COMPILE_DIRS lists any additional source directories
+# which compile the generated source.
 #
 #  ====================================================================
 #  Example:
 #
 #   find_package(LEMON)
-#   LEMON_TARGET(MyParser parser.y parser.c parser.h)
+#   LEMON_TARGET(MyParser parser.y OUT_SRC_FILE parser.c OUT_HDR_FILE parser.h)
 #   add_executable(Foo main.cpp ${LEMON_MyParser_OUTPUTS})
 #  ====================================================================
 
 include(CMakeParseArguments)
+
+function(_lemon_set_msvc_warning_options Name)
+  set(_lemon_compile_dirs ${CMAKE_CURRENT_SOURCE_DIR} ${LEMON_${Name}_COMPILE_DIRS})
+  list(REMOVE_DUPLICATES _lemon_compile_dirs)
+  set_property(
+    SOURCE ${LEMON_${Name}_SRC}
+    DIRECTORY ${_lemon_compile_dirs}
+    APPEND PROPERTY COMPILE_OPTIONS
+      $<$<OR:$<COMPILE_LANG_AND_ID:C,MSVC>,$<COMPILE_LANG_AND_ID:CXX,MSVC>>:/wd4100>
+  )
+endfunction()
 
 if(NOT COMMAND LEMON_TARGET)
   macro(LEMON_TARGET Name Input)
@@ -133,7 +148,7 @@ if(NOT COMMAND LEMON_TARGET)
     set(LVAR_PREFIX ${Name}_${IN_FILE_WE})
 
     if(${ARGC} GREATER 3)
-      cmake_parse_arguments(${LVAR_PREFIX} "" "OUT_SRC_FILE;OUT_HDR_FILE;WORKING_DIR;EXTRA_ARGS" "" ${ARGN})
+      cmake_parse_arguments(${LVAR_PREFIX} "" "OUT_SRC_FILE;OUT_HDR_FILE;WORKING_DIR;EXTRA_ARGS" "COMPILE_DIRS" ${ARGN})
     endif(${ARGC} GREATER 3)
 
     # Need a working directory
@@ -234,6 +249,9 @@ if(NOT COMMAND LEMON_TARGET)
     set(LEMON_${Name}_SRC ${${LVAR_PREFIX}_OUT_SRC_FILE})
     set(LEMON_${Name}_HDR ${${LVAR_PREFIX}_OUT_HDR_FILE})
     set(LEMON_${Name}_INCLUDE_DIR ${${LVAR_PREFIX}_WORKING_DIR})
+
+    set(LEMON_${Name}_COMPILE_DIRS ${${LVAR_PREFIX}_COMPILE_DIRS})
+    cmake_language(EVAL CODE "cmake_language(DEFER CALL _lemon_set_msvc_warning_options ${Name})")
   endmacro(LEMON_TARGET)
 endif(NOT COMMAND LEMON_TARGET)
 

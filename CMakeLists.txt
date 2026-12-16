@@ -618,8 +618,8 @@ set(CMAKE_CXX_FLAGS "${CXX_STANDARD_FLAGS}")
 # check_compiler_flag exactly (validated via misc/CMake/probe_validation/), so
 # the batch is safe - and most valuable - on MSVC.
 if(MSVC)
-  set(_brlcad_msvc_warning_flags w14456 w14457 w14458 w14459 w14996)
-  set(_brlcad_msvc_strict_warning_flags we4456 we4457 we4458 we4459 we4996)
+  set(_brlcad_msvc_warning_flags w14100 w14456 w14457 w14458 w14459 w14996)
+  set(_brlcad_msvc_strict_warning_flags we4100 we4456 we4457 we4458 we4459 we4996)
 endif()
 
 if(BRLCAD_ENABLE_PARALLEL_CONFIG_PROBES)

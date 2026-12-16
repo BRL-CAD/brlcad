@@ -1,3 +1,4 @@
+set(WFOBJ_IS_SUBBUILD TRUE)
 add_subdirectory(wfobj)
 if(TARGET libwfobj)
   settargetfolder(libwfobj "Third Party Libraries")

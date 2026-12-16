@@ -113,6 +113,10 @@ brlcad_addexec(nastran-g nastran-g.c "libwdb;librt;libnmg;libbu;${M_LIBRARY}" FO
 
 brlcad_addexec(shp-g "shp/shp-g.c;shp/shapelib/safileio.c;shp/shapelib/shpopen.c" "libwdb;librt;libbu" FOLDER Conv)
 # disable warnings on shapelib 3rd party sources
+set_property(
+  SOURCE shp/shapelib/safileio.c shp/shapelib/shpopen.c
+  APPEND PROPERTY COMPILE_OPTIONS $<$<C_COMPILER_ID:MSVC>:/wd4100>
+)
 set_source_files_properties(shp/shapelib/safileio.c shp/shapelib/shpopen.c PROPERTIES COMPILE_FLAGS "-w")
   
 brlcad_addexec(g-shell-rect g-shell-rect.c "libwdb;librt;libnmg;libbu;${M_LIBRARY}" FOLDER Conv)

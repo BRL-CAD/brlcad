@@ -354,15 +354,27 @@ typedef ptrdiff_t ssize_t;
 #  warning "UNUSED unexpectedly defined.  Ensure common.h is included first."
 #  undef UNUSED
 #endif
-#if GCC_PREREQ(2, 5)
+#if !defined(__cplusplus) && defined(__has_c_attribute)
+#  if __has_c_attribute(maybe_unused)
+/* Prefer the standard C attribute whenever the compiler supports it. */
+#    define UNUSED(parameter) parameter [[maybe_unused]]
+#  endif
+#endif
+#ifndef UNUSED
+#  if GCC_PREREQ(2, 5)
 /* GCC-style compilers have an attribute */
-#  define UNUSED(parameter) UNUSED_ ## parameter __attribute__((unused))
-#elif defined(__cplusplus)
+#    define UNUSED(parameter) UNUSED_ ## parameter __attribute__((unused))
+#  elif defined(_MSC_VER) && !defined(__cplusplus)
+/* Earlier MSVC C requires a named parameter, so suppress C4100 at its declaration. */
+#    define UNUSED(parameter) \
+       __pragma(warning(push)) __pragma(warning(suppress : 4100)) parameter __pragma(warning(pop))
+#  elif defined(__cplusplus)
 /* C++ allows the name to go away */
-#  define UNUSED(parameter) /* parameter */
-#else
+#    define UNUSED(parameter) /* parameter */
+#  else
 /* some are asserted when !NDEBUG */
-#  define UNUSED(parameter) (parameter)
+#    define UNUSED(parameter) (parameter)
+#  endif
 #endif
 
 /**

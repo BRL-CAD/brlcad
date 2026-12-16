@@ -13,6 +13,7 @@ lemon_target(
   dplot_parser.lemon
   OUT_SRC_FILE dplot_parser.c
   OUT_HDR_FILE dplot_parser.h
+  COMPILE_DIRS ${CMAKE_CURRENT_SOURCE_DIR}/..
 )
 add_perplex_lemon_dependency(dplot_scanner dplot_parser)
 distclean(${CMAKE_CURRENT_BINARY_DIR}/dplot_parser_dplot_parser/dplot_parser.lemon)
