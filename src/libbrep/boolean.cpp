@@ -4305,49 +4305,43 @@ parameter_curve_lifts_to_model_curve(
      * valid reparameterization is not rejected by the synchronized fast path
      * above. */
     if (!parameter_curve->IsClosed() && !model_curve->IsClosed()) {
-	ON_NurbsCurve model_nurbs;
-	if (model_curve->GetNurbForm(model_nurbs) > 0 &&
-	    model_nurbs.IsValid())
-	{
-	    const ON_3dPoint lifted_start = boolean_surface_point_at(surface,
-		parameter_curve->PointAtStart());
-	    const ON_3dPoint lifted_end = boolean_surface_point_at(surface,
-		parameter_curve->PointAtEnd());
-	    const ON_3dPoint model_start = model_curve->PointAtStart();
-	    const ON_3dPoint model_end = model_curve->PointAtEnd();
-	    const bool forward = lifted_start.IsValid() && lifted_end.IsValid() &&
-		model_start.IsValid() && model_end.IsValid() &&
-		lifted_start.DistanceTo(model_start) <= tolerance &&
-		lifted_end.DistanceTo(model_end) <= tolerance;
-	    const bool reverse = lifted_start.IsValid() && lifted_end.IsValid() &&
-		model_start.IsValid() && model_end.IsValid() &&
-		lifted_start.DistanceTo(model_end) <= tolerance &&
-		lifted_end.DistanceTo(model_start) <= tolerance;
-	    if (forward || reverse) {
-		bool matches = true;
-		for (int sample = 0; sample <= sample_count; ++sample) {
-		    const double fraction = static_cast<double>(sample) /
-			sample_count;
-		    const ON_3dPoint uv = parameter_curve->PointAt(
-			parameter_domain.ParameterAt(fraction));
-		    const ON_3dPoint lifted = boolean_surface_point_at(surface,
-			uv);
-		    double nearest = model_nurbs.Domain().ParameterAt(
-			(reverse && !forward) ? 1.0 - fraction : fraction);
-		    if (!uv.IsValid() || !lifted.IsValid() ||
-			!ON_NurbsCurve_GetClosestPoint(&nearest, &model_nurbs,
-			    lifted) ||
-			lifted.DistanceTo(model_nurbs.PointAt(nearest)) > tolerance)
-		    {
-			matches = false;
-			break;
-		    }
+	const ON_3dPoint lifted_start = boolean_surface_point_at(surface,
+	    parameter_curve->PointAtStart());
+	const ON_3dPoint lifted_end = boolean_surface_point_at(surface,
+	    parameter_curve->PointAtEnd());
+	const ON_3dPoint model_start = model_curve->PointAtStart();
+	const ON_3dPoint model_end = model_curve->PointAtEnd();
+	const bool forward = lifted_start.IsValid() && lifted_end.IsValid() &&
+	    model_start.IsValid() && model_end.IsValid() &&
+	    lifted_start.DistanceTo(model_start) <= tolerance &&
+	    lifted_end.DistanceTo(model_end) <= tolerance;
+	const bool reverse = lifted_start.IsValid() && lifted_end.IsValid() &&
+	    model_start.IsValid() && model_end.IsValid() &&
+	    lifted_start.DistanceTo(model_end) <= tolerance &&
+	    lifted_end.DistanceTo(model_start) <= tolerance;
+	if (forward || reverse) {
+	    BooleanCurveProjection projection(*model_curve);
+	    bool matches = true;
+	    for (int sample = 0; sample <= sample_count; ++sample) {
+		const double fraction = static_cast<double>(sample) /
+		    sample_count;
+		const ON_3dPoint uv = parameter_curve->PointAt(
+		    parameter_domain.ParameterAt(fraction));
+		const ON_3dPoint lifted = boolean_surface_point_at(surface,
+		    uv);
+		ON_3dPoint closest;
+		if (!uv.IsValid() || !lifted.IsValid() ||
+		    !projection.ClosestPoint(lifted, closest) ||
+		    lifted.DistanceTo(closest) > tolerance)
+		{
+		    matches = false;
+		    break;
 		}
-		if (matches) {
-		    if (orientation != NULL)
-			*orientation = reverse && !forward ? 1 : 0;
-		    return true;
-		}
+	    }
+	    if (matches) {
+		if (orientation != NULL)
+		    *orientation = reverse && !forward ? 1 : 0;
+		return true;
 	    }
 	}
     }
@@ -37502,14 +37496,7 @@ set_boolean_trim_tolerance(
 	    return true;
 	}
 
-	ON_NurbsCurve trim_nurbs;
-	std::unique_ptr<BooleanTrimPolyline> segments;
-	if (const auto *polyline = ON_PolylineCurve::Cast(trim_curve)) {
-	    segments.reset(new BooleanTrimPolyline(polyline->m_pline));
-	} else if (trim_curve->GetNurbForm(trim_nurbs) <= 0) {
-	    return false;
-	}
-
+	BooleanCurveProjection projection(*trim_curve);
 	const double projection_tolerance = std::max(edge->m_tolerance,
 	    BREP_EDGE_MISS_TOLERANCE);
 	// Adjacent edge samples usually project to the same surface patch.
@@ -37540,19 +37527,8 @@ set_boolean_trim_tolerance(
 		const ON_3dPoint target(surface_parameter.x, surface_parameter.y,
 		    0.0);
 		ON_3dPoint closest_trim_parameter = ON_3dPoint::UnsetPoint;
-		if (segments) {
-		    if (!segments->ClosestPoint(target, closest_trim_parameter))
-			return false;
-		} else {
-		    double trim_curve_parameter = 0.0;
-		    if (!ON_NurbsCurve_GetClosestPoint(&trim_curve_parameter,
-			    &trim_nurbs, target))
-		    {
-			return false;
-		    }
-		    closest_trim_parameter = trim_nurbs.PointAt(
-			trim_curve_parameter);
-		}
+		if (!projection.ClosestPoint(target, closest_trim_parameter))
+		    return false;
 		return measure_boolean_trim_parameter_distance(surface,
 		    surface_parameter, closest_trim_parameter,
 		    maximum_u_distance, maximum_v_distance);

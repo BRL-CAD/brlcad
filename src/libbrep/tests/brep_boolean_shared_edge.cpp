@@ -396,7 +396,8 @@ check_trim_projection()
 	points.Append(ON_3dPoint(x, 0.0, 0.0));
     for (int x = length; x >= 0; --x)
 	points.Append(ON_3dPoint(x, 2.0, 0.0));
-    BooleanTrimPolyline search(points);
+    const ON_PolylineCurve trim(points);
+    BooleanCurveProjection search(trim);
     for (double x : {0.5, double(length), -1.0, length + 1.0}) {
 	for (double y : {0.25, 1.75, 1.0, 2.0, 0.0}) {
 	    const ON_3dPoint target(x, y, 0.0);
@@ -409,6 +410,37 @@ check_trim_projection()
 		bu_log("Incorrect trim projection at (%g, %g)\n", x, y);
 		return 1;
 	    }
+	}
+    }
+    return 0;
+}
+
+
+static int
+check_model_projection()
+{
+    // A short parameter interval can cover an entire 3-D excursion.
+    // A uniform scan of the NURBS form misses both legs and selects
+    // a bracket on the base of the curve instead.
+    ON_3dPointArray points;
+    ON_SimpleArray<double> knots;
+    const auto append = [&](double t, double x, double z) {
+	points.Append(ON_3dPoint(x, 0.0, z));
+	knots.Append(t);
+    };
+    append(0.0, -2.0, 0.0);
+    append(0.1, 0.0, 0.0);
+    append(0.51, 1.0, 0.0);
+    append(0.51001, 0.0, 2.0);
+    append(0.51002, 2.0, 0.0);
+    append(1.0, 3.0, 0.0);
+    const ON_PolylineCurve model(points, knots);
+    BooleanCurveProjection projection(model);
+    for (const ON_3dPoint &p : {points[3], points[1], points[2], points[3]}) {
+	ON_3dPoint hit;
+	if (!projection.ClosestPoint(p, hit) || hit.DistanceTo(p) > ON_ZERO_TOLERANCE) {
+	    bu_log("Missed a short span of the model polyline\n");
+	    return 1;
 	}
     }
     return 0;
@@ -714,6 +746,7 @@ main(int, char *argv[])
     failures += check_section_joint();
     failures += check_section_partition();
     failures += check_trim_projection();
+    failures += check_model_projection();
     failures += check_trim_overlap();
     failures += check_nurbs_trim_overlap();
     failures += check_section_crossings();

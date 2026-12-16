@@ -141,10 +141,10 @@ boolean_maximum_trim_gap(const ON_Brep &solid)
 }
 
 
-// The same immutable trim is queried at every edge sample. A previous
+// The same polyline is queried at every sample. A previous
 // closest point gives an upper bound even when the next sample crosses a
 // seam or jumps to a different branch. Keep the exact segment projection.
-class BooleanTrimPolyline {
+class BooleanPolylineIndex {
     const ON_Polyline &m_points;
     ON_RTree m_tree;
     ON_SimpleArray<int> m_segments;
@@ -152,7 +152,7 @@ class BooleanTrimPolyline {
     double m_scale = 1.0;
 
 public:
-    explicit BooleanTrimPolyline(const ON_Polyline &points) : m_points(points)
+    explicit BooleanPolylineIndex(const ON_Polyline &points) : m_points(points)
     {
 	if (points.Count() < 2 || !points[0].IsValid())
 	    return;
@@ -181,7 +181,7 @@ public:
 	    return false;
 	if (m_points.Count() - 1 > ON_RTree_MAX_NODE_COUNT) {
 	    // Expand only the search box for roundoff. Preserve the first
-	    // segment in trim order when several points tie for closest.
+	    // segment in curve order when several points tie for closest.
 	    const double pad = ON_SQRT_EPSILON * std::max(m_scale, point.MaximumCoordinate());
 	    const double radius = point.DistanceTo(m_hint) + pad;
 	    const ON_3dVector half(radius, radius, radius);
@@ -212,6 +212,41 @@ public:
 	    }
 	}
 	m_hint = closest;
+	return closest.IsValid();
+    }
+};
+
+
+// A sampled intersection can have thousands of unevenly spaced
+// segments. Index the original polyline once for the entire check.
+// Other curve types still use the continuous NURBS search.
+class BooleanCurveProjection {
+    ON_NurbsCurve m_nurbs;
+    std::unique_ptr<BooleanPolylineIndex> m_segments;
+    bool m_valid;
+
+public:
+    explicit BooleanCurveProjection(const ON_Curve &curve)
+    {
+	if (const auto *polyline = ON_PolylineCurve::Cast(&curve)) {
+	    m_valid = polyline->IsValid();
+	    if (m_valid)
+		m_segments.reset(new BooleanPolylineIndex(polyline->m_pline));
+	} else {
+	    m_valid = curve.GetNurbForm(m_nurbs) > 0 && m_nurbs.IsValid();
+	}
+    }
+
+    bool ClosestPoint(const ON_3dPoint &point, ON_3dPoint &closest)
+    {
+	if (!m_valid)
+	    return false;
+	if (m_segments)
+	    return m_segments->ClosestPoint(point, closest);
+	double parameter;
+	if (!ON_NurbsCurve_GetClosestPoint(&parameter, &m_nurbs, point))
+	    return false;
+	closest = m_nurbs.PointAt(parameter);
 	return closest.IsValid();
     }
 };
