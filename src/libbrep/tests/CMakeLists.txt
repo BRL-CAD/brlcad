@@ -1118,6 +1118,20 @@ foreach(order direct reverse)
   )
 endforeach()
 
+# The oblique section of the extrusion is a single rational span.
+# A second clip retains the whole edge, then a subtraction shortens
+# it. Both can pass the ray check even with a coarse polygonal edge.
+add_brep_boolean_success_case(
+  brep_boolean_ellipsoid_band_section brep_boolean_ellipsoid_band section.r
+  --require-faces 5 --max-edge-spans 1 --require-trim-closure --require-material-match
+  --ray-tolerance 0.000005 --require-interval -100,50,0,0,0,1,2,224.953313057522
+)
+add_brep_boolean_success_case(
+  brep_boolean_ellipsoid_band_shorter brep_boolean_ellipsoid_band shorter.r
+  --require-faces 7 --max-edge-spans 1 --require-trim-closure --require-material-match
+  --ray-tolerance 0.000005 --require-interval -100,50,0,0,0,1,58.432203389831,224.953313057522
+)
+
 # A small offset separates the turns of the intersection from the
 # end rim. Probe the ellipsoid half an axial radius from its center
 # on either side of the rim. The union must include the entire dome.

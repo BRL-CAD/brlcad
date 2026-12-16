@@ -20756,7 +20756,31 @@ matching_source_trim(const ON_BrepFace &source, const ON_Curve &result,
 }
 
 
-// A later cut can shorten a fitted SSI trim at either end. Use the
+static constexpr int BOOLEAN_FALLBACK_CHORDS = 100;
+
+
+// A change of parameterization can change how a later cut partitions
+// a short edge. Keep the existing fallback for those edges unless a
+// chord demonstrably misses the source curve at model precision.
+static bool
+fallback_chords_miss_curve(const ON_Curve &curve)
+{
+    const ON_Interval domain = curve.Domain();
+    ON_3dPoint start = curve.PointAtStart();
+    for (int i = 1; i <= BOOLEAN_FALLBACK_CHORDS; ++i) {
+	const ON_3dPoint end = curve.PointAt(domain.ParameterAt(
+	    static_cast<double>(i) / BOOLEAN_FALLBACK_CHORDS));
+	const ON_3dPoint mid = curve.PointAt(domain.ParameterAt(
+	    (i - 0.5) / BOOLEAN_FALLBACK_CHORDS));
+	if (ON_Line(start, end).DistanceTo(mid) > BN_TOL_DIST)
+	    return true;
+	start = end;
+    }
+    return false;
+}
+
+
+// A later cut can shorten an SSI trim at either end. Use the
 // corresponding interval of the original spline only when the directed
 // trim and model edge still share a parameterization. Otherwise a trim
 // interval need not correspond to the same part of the edge.
@@ -20787,17 +20811,22 @@ clipped_source_spline(const ON_BrepTrim &source, const ON_Surface &surface,
 	return uv.IsValid() && p.IsValid() &&
 	    p.DistanceTo(curve->PointAt(t)) <= BOOLEAN_REFINED_TRIM_TOL;
     };
+    // Retain the quarter points for fitted cubics and sample higher
+    // degree rational sections at least once per interior control.
+    const int intervals = trim.Degree() + 1;
     for (int i = 0; i <= count; ++i) {
 	if (!ON_NearZero(model[i] - parameter[i]) || !agrees(parameter[i]))
 	    return nullptr;
 	if (i > 0) {
 	    const ON_Interval span(parameter[i - 1], parameter[i]);
-	    for (double fraction : {0.25, 0.5, 0.75}) {
-		if (!agrees(span.ParameterAt(fraction)))
+	    for (int j = 1; j < intervals; ++j) {
+		if (!agrees(span.ParameterAt(static_cast<double>(j) / intervals)))
 		    return nullptr;
 	    }
 	}
     }
+    if (trim.Degree() != 3 && !fallback_chords_miss_curve(*curve))
+	return nullptr;
     return curve.release();
 }
 
@@ -21096,11 +21125,13 @@ add_elements(
 	    if (lifted && connects_vertices(*lifted)) {
 		c3d = lifted.release();
 	    } else {
-		const bool fitted = !lifted && loop[k]->Degree() == 3;
+		// A synchronized section can be a rational curve from a
+		// plane cut as well as a fitted cubic.
+		const bool spline = !lifted && loop[k]->Degree() > 1;
 		const ON_BrepTrim *source = matching_source_trim(source_face, *loop[k],
-		    nullptr, fitted);
+		    nullptr, spline);
 		const ON_BrepEdge *edge = source ? source->Edge() : nullptr;
-		if (source && fitted)
+		if (source && spline)
 		    c3d = clipped_source_spline(*source, *srf, *loop[k]);
 		// An open trim with no lift may have inherited a coarse
 		// model edge from a previous cut. Check its interior and
@@ -21123,10 +21154,10 @@ add_elements(
 	    }
 	}
 	if (c3d == NULL) {
-	    ON_3dPointArray ptarray(101);
-	    for (int l = 0; l <= 100; l++) {
-		ON_3dPoint pt2d;
-		pt2d = loop[k]->PointAt(loop[k]->Domain().ParameterAt(l / 100.0));
+	    ON_3dPointArray ptarray(BOOLEAN_FALLBACK_CHORDS + 1);
+	    for (int l = 0; l <= BOOLEAN_FALLBACK_CHORDS; l++) {
+		const double fraction = static_cast<double>(l) / BOOLEAN_FALLBACK_CHORDS;
+		const ON_3dPoint pt2d = loop[k]->PointAt(loop[k]->Domain().ParameterAt(fraction));
 		ptarray.Append(face.SurfaceOf()->PointAt(pt2d.x, pt2d.y));
 	    }
 	    c3d = new ON_PolylineCurve(ptarray);
