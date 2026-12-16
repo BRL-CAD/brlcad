@@ -4472,7 +4472,7 @@ synchronized_surface_parameter_at(brlcad::PullbackContext &context,
 	const ON_Surface *surface, const ON_3dPoint &model_point,
 	const ON_2dPoint *reference, const bool surface_closed[2],
 	const ON_Interval surface_domains[2], double tolerance,
-	ON_2dPoint &surface_point)
+	ON_2dPoint &surface_point, double refinement_limit = DBL_MAX)
 {
     ON_3dPoint lifted_point;
     double distance = DBL_MAX;
@@ -4491,7 +4491,7 @@ synchronized_surface_parameter_at(brlcad::PullbackContext &context,
 	projected = context.SurfaceClosestPointFromSeed(surface, model_point,
 	    seed, surface_point, lifted_point, distance, tolerance,
 	    surface_closed, surface_domains,
-	    std::max(ON_ZERO_TOLERANCE, 0.01 * tolerance));
+	    std::max(ON_ZERO_TOLERANCE, std::min(refinement_limit, 0.01 * tolerance)));
     }
     if (!projected || !surface_point.IsValid() || !lifted_point.IsValid() ||
 	!std::isfinite(distance) || distance > tolerance)
@@ -37272,10 +37272,13 @@ boolean_source_face_contains_nonplanar_cap(
 
 	const ON_2dPoint reference(0.5 * (incoming_end.x + outgoing_start.x),
 	    0.5 * (incoming_end.y + outgoing_start.y));
+	// The repair tolerance can span both ends of a short edge.
+	// Use it only to accept the final lift. Stopping at the seed
+	// can send both vertices to the midpoint on this face alone.
 	ON_2dPoint common = ON_2dPoint::UnsetPoint;
 	if (!synchronized_surface_parameter_at(context, surface, vertices[vertex],
 		&reference, surface_closed, surface_domains, repair_tolerance,
-		common))
+		common, ON_ZERO_TOLERANCE))
 	{
 	    return rejected("a cycle vertex could not be projected to the source surface");
 	}

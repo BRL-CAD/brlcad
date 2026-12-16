@@ -13,6 +13,7 @@ changes made.  See document footer for additional details.
 --- 202X-XX-XX  Release 7.48.0                                     ---
 ----------------------------------------------------------------------
 
+* kept short B-Rep cap edges distinct on later cuts - Cliff Yapp
 * split annular B-Rep faces at smooth rim vertices - Cliff Yapp
 * resolved narrow and seamed B-Rep cuts on ellipsoids - Cliff Yapp
 * preserved curved B-Rep caps across surface seams - Cliff Yapp

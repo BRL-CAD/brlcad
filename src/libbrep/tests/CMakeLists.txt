@@ -948,6 +948,21 @@ add_brep_boolean_success_case(
   --require-faces 20 --require-trim-closure --require-material-match
   --ray-tolerance 0.000005 TIMEOUT_SECONDS 360
 )
+# Snapping both ends of a short trim to their common seed on the
+# inner ellipsoid hides the edge until the next intersection. Check
+# closure and interval counts. Keep the endpoint discrepancy visible
+# in the report. Ray 3184 hits the support of face 17 outside its trims.
+brlcad_add_test(
+  NAME brep_corpus_brep_boolean_shell_cap_vertices
+  COMMAND test_brep_corpus
+    --database ${CMAKE_CURRENT_BINARY_DIR}/brep_boolean_trim_ends.g
+    --component shell.r
+    --output ${CMAKE_CURRENT_BINARY_DIR}/brep_boolean_shell_cap_vertices.csv
+    --rays 65536 --ray-tolerance 0.000005 --timeout-ms 420000
+    --require-fidelity exact --require-faces 27
+    --require-trim-closure --require-material-match
+)
+set_tests_properties(brep_corpus_brep_boolean_shell_cap_vertices PROPERTIES TIMEOUT 435)
 # Reflect the same shell through the XZ plane. Even with the bore
 # first, an inward base frame lost two strips on the last cutter.
 add_brep_boolean_success_case(
