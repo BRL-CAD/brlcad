@@ -413,6 +413,14 @@ add_brep_boolean_success_case(
   --ray-tolerance 0.000005 --require-interval 81,0,-2,-1,0,-1,1.41421356237,1.41428427305
 )
 
+# The clip starts at z = 0.000013 + y * 1e-8. Losing the short
+# seam and retrying with perturbed inputs removed the entire floor.
+add_brep_boolean_success_case(
+  brep_boolean_short_seam brep_boolean_blind_seam step.r
+  --require-faces 5 --max-trim-gap 0.000001 --require-material-match
+  --ray-tolerance 0.0000005 --require-interval -12,9,-1,0,0,1,1,1.00001309
+)
+
 # The upper caps leave a short step. The lower cut extends beyond the
 # original notch. Exercise both boundaries with and without a hole.
 add_brep_boolean_fixture(brep_boolean_stepped_notch)

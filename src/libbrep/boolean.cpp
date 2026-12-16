@@ -28762,6 +28762,18 @@ is_active_boolean_closed_naked_edge(const ON_Brep *brep, int edge_index)
 
 
 static bool
+opposite_boolean_seam_trims(const ON_BrepTrim &first, const ON_BrepTrim &second)
+{
+    const ON_Surface *surface = first.SurfaceOf();
+    if (!surface || first.m_li != second.m_li)
+	return false;
+
+    return second.m_iso != ON_Surface::not_iso &&
+	opposite_boolean_seam(*surface, first.m_iso) == second.m_iso;
+}
+
+
+static bool
 boolean_naked_edges_overlap(
     const ON_Brep &brep,
     int first_edge_index,
@@ -28781,9 +28793,6 @@ boolean_naked_edges_overlap(
     const int second_trim_index = second_edge.m_ti[0];
     const ON_BrepTrim &first_trim = brep.m_T[first_trim_index];
     const ON_BrepTrim &second_trim = brep.m_T[second_trim_index];
-    if (first_trim.FaceIndexOf() == second_trim.FaceIndexOf()) {
-	return false;
-    }
 
     // A short arc and its chord may pass both geometric tests. The
     // faces must traverse the shared edge in opposite directions.
@@ -28792,10 +28801,28 @@ boolean_naked_edges_overlap(
 	first_edge.m_vi[1] != second_edge.m_vi[reverse ? 0 : 1])
 	return false;
 
-    // Change topology only when the full curve overlap is independently
-    // certified instead of relying on an intersection event.
-    if (!ON_CurvesAreEquivalent(&first_edge, &second_edge,
-	INTERSECTION_TOL, reverse) &&
+    // Two edges of one face can bound a real strip. Only rejoin
+    // opposite sides of a periodic seam on the same loop. A short
+    // seam can fit inside the intersection tolerance, so check both
+    // lifted trims against the retained edge at trim precision.
+    if (first_trim.FaceIndexOf() == second_trim.FaceIndexOf()) {
+	if (!opposite_boolean_seam_trims(first_trim, second_trim))
+	    return false;
+	const auto matches = [&](const ON_Curve &curve, bool expected_reverse) {
+	    bool backward = false;
+	    return brep_curves_coincident(first_edge, curve, BOOLEAN_REFINED_TRIM_TOL,
+		    &backward) && backward == expected_reverse;
+	};
+	const auto follows = [&](const ON_BrepTrim &trim, bool backward) {
+	    if (!boolean_resolved_seam_span(*trim.SurfaceOf(), trim))
+		return false;
+	    std::unique_ptr<ON_Curve> lift(pushup_boolean_trim_curve(trim.SurfaceOf(), trim));
+	    return lift && matches(*lift, backward);
+	};
+	if (!matches(second_edge, reverse) || !follows(first_trim, first_trim.m_bRev3d) ||
+	    !follows(second_trim, second_trim.m_bRev3d != reverse))
+	    return false;
+    } else if (!ON_CurvesAreEquivalent(&first_edge, &second_edge, INTERSECTION_TOL, reverse) &&
 	!curves_have_matching_full_overlap(&first_edge, &second_edge))
     {
 	return false;
@@ -28931,8 +28958,10 @@ merge_boolean_naked_edges(ON_Brep *brep)
 			    second_trim_reversed)) {
 			return BREP_BOOLEAN_FAILURE_REASON_EDGE_MERGE;
 		    }
-		    first_trim.m_type = ON_BrepTrim::mated;
-		    second_trim.m_type = ON_BrepTrim::mated;
+		    const auto type = first_trim.m_li == second_trim.m_li ?
+			ON_BrepTrim::seam : ON_BrepTrim::mated;
+		    first_trim.m_type = type;
+		    second_trim.m_type = type;
 		    brep->DeleteEdge(second_edge, false);
 		    merged = true;
 		    break;
@@ -32875,18 +32904,6 @@ merge_boolean_partition_endpoint_vertices(
 	    keep_vertex, remove_vertex, separation, tolerance);
     }
     return SHARED_SSI_EDGE_REPAIR_COMPLETE;
-}
-
-
-static bool
-opposite_boolean_seam_trims(const ON_BrepTrim &first, const ON_BrepTrim &second)
-{
-    const ON_Surface *surface = first.SurfaceOf();
-    if (!surface || first.m_li != second.m_li)
-	return false;
-
-    return second.m_iso != ON_Surface::not_iso &&
-	opposite_boolean_seam(*surface, first.m_iso) == second.m_iso;
 }
 
 
