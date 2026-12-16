@@ -545,12 +545,12 @@ edit_com(struct mged_state *s,
 	    bu_log("ERROR: %s\n", bu_vls_addr(s->gedp->ged_result_str));
 	    bu_vls_free(&vls);
 	    bu_free((char *)new_argv, "edit_com new_argv");
-	    return ret;
+	    return TCL_ERROR;
 	} else if (ret & GED_HELP) {
 	    bu_log("%s\n", bu_vls_addr(s->gedp->ged_result_str));
 	    bu_vls_free(&vls);
 	    bu_free((char *)new_argv, "edit_com new_argv");
-	    return ret;
+	    return TCL_OK;
 	}
 
 	bu_vls_free(&vls);
@@ -560,10 +560,10 @@ edit_com(struct mged_state *s,
 
 	ret = mged_ged_exec_async(s, argc, (const char **)argv);
 
-	if (ret == BRLCAD_ERROR) {
+	if (ret & BRLCAD_ERROR) {
 	    bu_log("ERROR: %s\n", bu_vls_addr(s->gedp->ged_result_str));
 	    return TCL_ERROR;
-	} else if (ret == GED_HELP) {
+	} else if (ret & GED_HELP) {
 	    bu_log("%s\n", bu_vls_addr(s->gedp->ged_result_str));
 	    return TCL_OK;
 	}
