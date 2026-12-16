@@ -748,6 +748,23 @@ foreach(order forward reverse)
   )
 endforeach()
 
+# Two clipped elliptical walls clear each other by less than the
+# intersection tolerance near their common tangent plane. Shifting
+# the upper wall by 0.001 mm leaves an additional exposed face.
+add_brep_boolean_fixture(brep_boolean_tangent_rims)
+foreach(order forward reverse)
+  add_brep_boolean_success_case(
+    brep_boolean_tangent_rims_${order} brep_boolean_tangent_rims ${order}.r
+    --require-faces 8 --max-trim-gap 0.000005 --require-material-match
+    --ray-tolerance 0.000005
+  )
+endforeach()
+add_brep_boolean_success_case(
+  brep_boolean_tangent_rims_offset brep_boolean_tangent_rims offset.r
+  --require-faces 9 --require-trim-closure --require-material-match
+  --ray-tolerance 0.000005
+)
+
 # The bore and plug share a conical surface with opposite winding.
 # Subdividing their whole contact area exhausted the intersection budget.
 add_brep_boolean_fixture(brep_boolean_cone_axis)
@@ -2895,6 +2912,7 @@ cmakefiles(
   brep_boolean_shallow_taper.asc
   brep_boolean_cone_axis.asc
   brep_boolean_conic_strips.asc
+  brep_boolean_tangent_rims.asc
   brep_boolean_tapered_panels.asc
   brep_boolean_rail_clearance.asc
   brep_boolean_cap_corner.asc
