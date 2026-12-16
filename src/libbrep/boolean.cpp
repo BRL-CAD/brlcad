@@ -17443,15 +17443,6 @@ split_face_into_loops(
     std::vector<ON_SimpleArray<ON_Curve *> > out;
     chord = false;
 
-    if (linked_curve.IsClosed()) {
-	ON_SimpleArray<ON_Curve *> loop;
-	for (int i = 0; i < orig_face->m_outerloop.Count(); ++i) {
-	    loop.Append(orig_face->m_outerloop[i]->Duplicate());
-	}
-	out.push_back(loop);
-	return out;
-    }
-
     ON_SimpleArray<ON_Curve *> linked_segments;
     for (int segment_index = 0;
 	 segment_index < linked_curve.m_ssi_curves.Count(); ++segment_index)
@@ -17770,17 +17761,12 @@ split_face_into_loops(
 	    intersects_outerloop, has_certified_endpoint_pair);
     }
 
-    // can't close curves that don't partition the face
+    // An empty split leaves the current pieces intact. Intersecting
+    // them with a copy of the original rim can merge distinct sides
+    // of a narrow face even though this section makes no cut.
     if (!intersects_outerloop || clx_points.Count() < 2 ||
 	(has_certified_endpoint_pair && clx_points.Count() != 2))
-    {
-	ON_SimpleArray<ON_Curve *> loop;
-	for (int i = 0; i < orig_face->m_outerloop.Count(); ++i) {
-	    loop.Append(orig_face->m_outerloop[i]->Duplicate());
-	}
-	out.push_back(loop);
 	return out;
-    }
 
     // rank these intersection points
     for (int i = 0; i < clx_points.Count(); i++) {
