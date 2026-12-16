@@ -1862,14 +1862,20 @@ scad_read_file(const char *path)
     char *buf;
     size_t rd;
     if (!fp) return NULL;
-    fseek(fp, 0, SEEK_END);
+    /* An unseekable or short-read file must fail rather than come back
+     * truncated: callers only check for NULL, and would otherwise
+     * evaluate a partial (or empty) file as if it were complete. */
+    if (fseek(fp, 0, SEEK_END)) { fclose(fp); return NULL; }
     sz = ftell(fp);
-    fseek(fp, 0, SEEK_SET);
-    if (sz < 0) { fclose(fp); return NULL; }
+    if (sz < 0 || fseek(fp, 0, SEEK_SET)) { fclose(fp); return NULL; }
     buf = (char *)bu_malloc((size_t)sz + 1, "scad file");
     rd = fread(buf, 1, (size_t)sz, fp);
-    buf[rd] = '\0';
     fclose(fp);
+    if (rd != (size_t)sz) {
+	bu_free(buf, "scad file");
+	return NULL;
+    }
+    buf[rd] = '\0';
     return buf;
 }
 
