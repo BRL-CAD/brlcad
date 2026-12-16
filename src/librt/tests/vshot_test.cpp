@@ -342,12 +342,12 @@ check_tgc_hits(struct rt_i *rtip, struct resource *resp)
 	struct seg cap_segment = {};
 	regular_stp->st_meth->ft_vshot(&regular_stp, &cap_ray,
 	    &cap_segment, 1, &ap);
-	const double expected_in = cap_offset / cap_ray->r_dir[X];
+	const double expected_cap_in = cap_offset / cap_ray->r_dir[X];
 	if (!cap_hit ||
 	    !check_batch_span(regular_stp, cap_ray, &ap, &cap_segment, 1) ||
-	    !NEAR_EQUAL(cap_in, expected_in, rtip->rti_tol.dist) ||
+	    !NEAR_EQUAL(cap_in, expected_cap_in, rtip->rti_tol.dist) ||
 	    !NEAR_EQUAL(cap_segment.seg_in.hit_dist,
-		expected_in, rtip->rti_tol.dist) ||
+		expected_cap_in, rtip->rti_tol.dist) ||
 	    !(cap_out > cap_in) ||
 	    !(cap_segment.seg_out.hit_dist > cap_segment.seg_in.hit_dist))
 	{
