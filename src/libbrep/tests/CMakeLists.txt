@@ -1924,6 +1924,13 @@ add_exact_corpus_test(havoc r.wind10 split_seam 54 1048576 TIMEOUT 240 AGGREGATE
 add_exact_corpus_test(havoc r.bld8 shared_cutters 13 1048576 TIMEOUT 180 --ray-tolerance 0.000005 --max-trim-gap 0.00005)
 add_exact_corpus_test(havoc r.bld408 shared_cutters 17 1048576 TIMEOUT 180 AGGREGATE_RAY_CHECK --ray-tolerance 0.000005 --max-trim-gap 0.0002)
 
+# A clipped section ends beside a second one on a tapered wall.
+# The final union must also retain the opposite closed rim and the
+# narrow planar return beside it.
+add_exact_corpus_test(havoc r.bld1 ruled_return 29 1048576 TIMEOUT 180
+  --ray-tolerance 0.000005 --require-trim-closure
+)
+
 # A mask diverges from the panel at a shared edge by less than
 # 0.000030 mm. Treating the faces as coincident fills a wedge and
 # produces a closed shell with missing material intervals.

@@ -6742,11 +6742,27 @@ get_subcurves_inside_faces(
 	    delete subcurve_on2;
 	    unresolved_ssi_interval();
 	}
+	// Two distinct sections of one intersection can end within the
+	// same boundary search. Moving either end to the other face's rim
+	// can make the next section double back along the intervening cut.
+	const auto nearby_section = [&]() {
+	    if (merged_common_intervals.size() < 2)
+		return false;
+	    const double radius = boolean_model_repair_tolerance(subcurve_3d->BoundingBox());
+	    const auto near = [&](double a, double b) {
+		return event->m_curve3d->PointAt(a).DistanceTo(event->m_curve3d->PointAt(b)) <= radius;
+	    };
+	    return (interval_index > 0 &&
+		near(merged_common_intervals[interval_index - 1].Max(), common_interval.Min())) ||
+		(interval_index + 1 < merged_common_intervals.size() &&
+		near(common_interval.Max(), merged_common_intervals[interval_index + 1].Min()));
+	};
 	// Snapping a clipped section to a second nearby trim can erase the
 	// strip at the end of a ruled surface.  On refinement keep the paired
 	// endpoints even on open sections when both lifts agree with the cut.
 	const bool preserve_ends = first_synchronized && second_synchronized &&
-	    (keep_interval || event->m_curve3d->IsClosed() || boolean_ssi_tolerance < INTERSECTION_TOL);
+	    (keep_interval || event->m_curve3d->IsClosed() ||
+	     boolean_ssi_tolerance < INTERSECTION_TOL || nearby_section());
 	if (!preserve_ends) {
 	    repair_open_ssi_endpoints_to_face_boundaries(first_surface,
 		second_surface, face1_loops, face2_loops, subcurve_3d,
@@ -20441,15 +20457,29 @@ collapse_boolean_output_tolerance_edges(
 	    const int previous_index = curve_index == 0 ? loop.Count() - 1 :
 		curve_index - 1;
 	    ON_Curve *previous = loop[previous_index];
-	    if (!previous)
+	    ON_Curve *next = loop[(curve_index + 1) % loop.Count()];
+	    if (!previous || !next)
 		return false;
+
+	    // Moving the end of a long straight side can invert a thin
+	    // strip. Confine the change to the short return when possible.
+	    const auto short_return = [&]() {
+		if (previous->Degree() != 1 || previous->SpanCount() != 1 ||
+		    next->IsClosed() || !surface->IsPlanar())
+		    return false;
+		const ON_3dPoint start = boolean_surface_point_at(surface, previous->PointAtStart());
+		if (!start.IsValid() || start.DistanceTo(model_start) <= BN_TOL_DIST)
+		    return false;
+		std::unique_ptr<ON_Curve> side(pushup_boolean_curve(surface, *next));
+		return side && brep_curve_locus_within_ball(*side, model_start, BN_TOL_DIST);
+	    };
 
 	    // Moving a seam endpoint into the interior prevents OpenNURBS
 	    // from recognizing the opposite trim when the seam is split.
 	    const ON_Surface::ISO previous_iso = surface->IsIsoparametric(*previous);
-	    if (opposite_boolean_seam(*surface, previous_iso) != ON_Surface::not_iso) {
-		ON_Curve *next = loop[(curve_index + 1) % loop.Count()];
-		if (!next || !next->SetStartPoint(parameter_start) || !next->IsValid())
+	    if (opposite_boolean_seam(*surface, previous_iso) != ON_Surface::not_iso ||
+		short_return()) {
+		if (!next->SetStartPoint(parameter_start) || !next->IsValid())
 		    return false;
 	    } else {
 		const ON_3dPoint end = curve->PointAtEnd();
@@ -20958,7 +20988,6 @@ add_elements(
 		// model edge from a previous cut. Check its interior and
 		// direction before carrying that approximation forward.
 		if (!c3d && edge && source->Domain() == loop[k]->Domain() &&
-		    edge->IsClosed() == loop[k]->IsClosed() &&
 		    (lifted || edge->IsClosed() ||
 		     boolean_parameter_curve_follows_edge(srf, loop[k],
 			 *edge, source->m_bRev3d, INTERSECTION_TOL)))
@@ -20966,7 +20995,9 @@ add_elements(
 		    std::unique_ptr<ON_Curve> original(edge->DuplicateCurve());
 		    if (original && original->IsValid() &&
 			(!source->m_bRev3d || original->Reverse()) &&
-			connects_vertices(*original))
+			(original->IsClosed() == loop[k]->IsClosed() ?
+			    connects_vertices(*original) :
+			    closed_ruled_rim(*srf, *loop[k], *original, BN_TOL_DIST)))
 		    {
 			c3d = original.release();
 		    }

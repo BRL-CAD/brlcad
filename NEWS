@@ -13,6 +13,7 @@ changes made.  See document footer for additional details.
 --- 202X-XX-XX  Release 7.48.0                                     ---
 ----------------------------------------------------------------------
 
+* preserved narrow returns and closed rims in B-Rep unions - Cliff Yapp
 * recognized shared B-Rep rims in reverse traversal - Cliff Yapp
 * retained short sides at B-Rep union boundaries - Cliff Yapp
 * avoided B-Rep projections beyond small planar faces - Cliff Yapp

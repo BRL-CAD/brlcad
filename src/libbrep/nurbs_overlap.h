@@ -61,6 +61,49 @@ coincident_nurbs_interval(const ON_NurbsCurve &first, const ON_NurbsCurve &secon
 }
 
 
+// A straight trim across a closed ruled surface can have a small
+// offset along the seam. At every parameter its lift lies between
+// the two isocurves through its ends. Bound both against the same
+// oriented edge before retaining the closed rim of the source face.
+inline bool
+closed_ruled_rim(const ON_Surface &surface, const ON_Curve &trim,
+    const ON_Curve &edge, double tolerance)
+{
+    const auto *wall = ON_NurbsSurface::Cast(&surface);
+    if (!wall || !edge.IsClosed() || trim.Degree() != 1 || trim.SpanCount() != 1)
+	return false;
+    const int axis = surface.IsClosed(0) ? 0 : 1;
+    const int ruling = 1 - axis;
+    const ON_3dPoint a = trim.PointAtStart(), b = trim.PointAtEnd();
+    ON_Interval span(a[axis], b[axis]);
+    span.MakeIncreasing();
+    if (!surface.IsClosed(axis) || surface.Degree(ruling) != 1 ||
+	surface.SpanCount(ruling) != 1 || span != surface.Domain(axis) ||
+	!surface.Domain(ruling).Includes(a[ruling]) ||
+	!surface.Domain(ruling).Includes(b[ruling]))
+	return false;
+    if (wall->IsRational()) {
+	for (int i = 0; i < wall->CVCount(0); ++i)
+	    for (int j = 0; j < wall->CVCount(1); ++j)
+		if (!(wall->Weight(i, j) > 0.0))
+		    return false;
+    }
+
+    ON_NurbsCurve rim;
+    if (edge.GetNurbForm(rim) != 1 || (a[axis] > b[axis] && !rim.Reverse()) ||
+	!rim.SetDomain(span.Min(), span.Max()))
+	return false;
+    for (double t : {a[ruling], b[ruling]}) {
+	std::unique_ptr<ON_Curve> iso(surface.IsoCurve(axis, t));
+	ON_NurbsCurve rail;
+	if (!iso || iso->GetNurbForm(rail) != 1 ||
+	    !coincident_nurbs_interval(rim, rail, tolerance))
+	    return false;
+    }
+    return true;
+}
+
+
 // A reflected pair may have additional crossings away from the
 // reflection plane. Exclude these by showing that the projection
 // of the shared parameterization onto that plane is one-to-one.

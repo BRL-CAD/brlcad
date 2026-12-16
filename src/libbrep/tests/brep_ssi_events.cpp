@@ -549,6 +549,38 @@ make_closed_ruled_surface(ON_NurbsSurface &surface,
 
 
 static int
+check_closed_ruled_rim()
+{
+    ON_NurbsSurface wall;
+    ON_Plane plane;
+    ON_3dVector height;
+    if (!make_closed_ruled_surface(wall, plane, height))
+	return 1;
+
+    const double tolerance = SSI_INTERSECTION_TOLERANCE;
+    const double offset = 0.5 * tolerance / height.Length();
+    ON_LineCurve trim(ON_2dPoint(0.0, offset), ON_2dPoint(1.0, 0.0));
+    std::unique_ptr<ON_Curve> rim(wall.IsoCurve(0, 0.0));
+    if (!rim || !closed_ruled_rim(wall, trim, *rim, tolerance) ||
+	closed_ruled_rim(wall, trim, *rim, 0.25 * tolerance) ||
+	!trim.Reverse() || closed_ruled_rim(wall, trim, *rim, tolerance) ||
+	!rim->Reverse() || !closed_ruled_rim(wall, trim, *rim, tolerance)) {
+	bu_log("Incorrect orientation or clearance for a closed ruled rim\n");
+	return 1;
+    }
+
+    // Both seam points still agree after the wall bows away from its rim.
+    ON_3dPoint point;
+    if (!wall.GetCV(1, 0, point) || !wall.SetCV(1, 0, point + height) ||
+	closed_ruled_rim(wall, trim, *rim, tolerance)) {
+	bu_log("Accepted a displaced rim between matching seam points\n");
+	return 1;
+    }
+    return 0;
+}
+
+
+static int
 check_planar_ruled_events()
 {
     ON_NurbsSurface ruled_surface;
@@ -3264,6 +3296,7 @@ main(int, char *argv[])
     return check_sample_order() + check_sampled_section() + check_section_knot() +
 	check_short_open_section() + check_curved_common_rim() +
 	check_affine_planar_events() + check_shallow_plane_section() +
+	check_closed_ruled_rim() +
 	check_planar_ruled_events() +
 	check_planar_parallel_ruled_events() +
 	check_shared_ruling() + check_ruled_patch_overlap() + check_section_clearance() +
