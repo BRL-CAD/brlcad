@@ -1763,6 +1763,10 @@ foreach(component IN ITEMS 1_r.trot10 3_r.trot10)
 endforeach()
 add_exact_corpus_test(havoc 2_r.trot10 shared_bores 56 65536 TIMEOUT 300
   --ray-tolerance 0.000005 --require-trim-closure)
+# Four sections retrace sampled edges of the same bore. Clipping
+# each sample separately generated hundreds of apparent crossings.
+add_exact_corpus_test(havoc 4_r.trot10 shared_bores 53 65536 TIMEOUT 300
+  --ray-tolerance 0.000005 --require-trim-closure)
 
 # Several edges belong to the same pair of faces. Only one can
 # join the two sections on each side of the cylindrical wall.

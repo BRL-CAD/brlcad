@@ -2608,6 +2608,59 @@ filter_rim_contact(ON_SimpleArray<ON_Interval> &intervals, const ON_Curve &curve
 }
 
 
+// Union normally keeps a coincident patch from the first operand.
+// Record exceptions by local face index in operand order.
+using BooleanWallPairs = std::set<std::pair<int, int>>;
+
+
+struct BooleanBoundarySection {
+    const ON_BrepFace &face;
+    const ON_BrepFace &peer;
+    const ON_Curve &model;
+    BooleanWallPairs *prefer_second;
+
+    bool match_outer_edge(int index) const
+    {
+	const ON_BrepLoop *outer = face.OuterLoop();
+	const ON_BrepTrim *trim = outer ? outer->Trim(index) : nullptr;
+	const ON_BrepEdge *edge = trim ? trim->Edge() : nullptr;
+	if (!edge || edge->TrimCount() != 2)
+	    return false;
+
+	// Two cuts by the same tool can generate different polylines
+	// along a single edge. Check the adjacent wall against the
+	// other support before comparing the complete model curves.
+	const ON_BrepTrim *other = edge->Trim(edge->Trim(0) == trim ? 1 : 0);
+	if (!other || other->Face() == &face)
+	    return false;
+	const auto *wall = ON_NurbsSurface::Cast(other->SurfaceOf());
+	const auto *support = ON_NurbsSurface::Cast(peer.SurfaceOf());
+	if (!wall || !support || !coincident_ruled_patches(*wall, *support, ON_ZERO_TOLERANCE))
+	    return false;
+
+	if (!brep_curves_coincident(model, *edge, INTERSECTION_TOL)) {
+	    // A coarse section can overshoot a corner. Resolve both
+	    // parameter curves once. If they still differ, keep the
+	    // ordinary clipping result, however many pieces it has.
+	    if (boolean_ssi_tolerance <= BOOLEAN_REFINED_SSI_TOL)
+		return false;
+	    record_boolean_failure(BREP_BOOLEAN_FAILURE_STAGE_SSI_PROCESSING,
+		BREP_BOOLEAN_FAILURE_REASON_SSI_CLIPPING);
+	    throw GeometryGenerationError("Unresolved intersection along a shared wall.\n");
+	}
+
+	// A separate sliver on the first wall can duplicate a strip
+	// of an unbroken face on the second. Prefer the latter only
+	// when its parameter rectangle strictly contains the former.
+	if (prefer_second && support->Domain(0).Includes(wall->Domain(0)) &&
+	    support->Domain(1).Includes(wall->Domain(1)) &&
+	    (support->Domain(0) != wall->Domain(0) || support->Domain(1) != wall->Domain(1)))
+	    prefer_second->emplace(other->FaceIndexOf(), peer.m_face_index);
+	return true;
+    }
+};
+
+
 static ON_SimpleArray<ON_Interval>
 get_curve_intervals_inside_or_on_face(
     ON_Curve *curve2D,
@@ -2615,7 +2668,7 @@ get_curve_intervals_inside_or_on_face(
     const ON_Surface *surface,
     double isect_tol,
     double parameter_tol,
-    bool clip_partial_edges = false)
+    const BooleanBoundarySection *section = nullptr)
 {
     /* Certify boundary coincidence before asking the curve intersection and
      * point-in-loop paths to classify it.  In particular, a closed SSI can be
@@ -2661,11 +2714,17 @@ get_curve_intervals_inside_or_on_face(
 		intersect_boolean_curves(curve2D, boundary, ccx_events,
 		    std::min(isect_tol, scale * ON_SQRT_EPSILON));
 	    }
-	    if (!closed_ssi)
-		continue;
 	    const int added_events = ccx_events.Count() - event_start;
-	    const bool fragmented = added_events > fragmentation_threshold &&
-		face_loops[i][j] != NULL;
+	    const bool fragmented = boundary && added_events > fragmentation_threshold;
+	    if (!closed_ssi) {
+		if (fragmented && section && i == 0 && curve2D->Degree() == 1 &&
+		    boundary->Degree() == 1 && section->match_outer_edge(j)) {
+		    ON_SimpleArray<ON_Interval> complete;
+		    complete.Append(curve2D->Domain());
+		    return complete;
+		}
+		continue;
+	    }
 	    if (fragmented)
 		fragmented_boundary_curves.push_back(face_loops[i][j]);
 	    if (DEBUG_BREP_BOOLEAN) {
@@ -2812,7 +2871,7 @@ get_curve_intervals_inside_or_on_face(
     // When a straight cut follows a trim for only part of its length, clip
     // that part on both faces before linking.  Otherwise a shorter interior
     // branch can be discarded as overshoot on the untrimmed peer.
-    if (clip_partial_edges && planar_line && included_intervals.Count() > 1) {
+    if (section && planar_line && included_intervals.Count() > 1) {
 	ON_SimpleArray<ON_Interval> clipped;
 	for (int first = 0; first < included_intervals.Count();) {
 	    int end = first + 1;
@@ -2861,7 +2920,7 @@ get_curve_intervals_inside_or_on_face(
     // On a closed section, two contacts with a trim can be so close
     // that the endpoint uncertainty regions overlap.  There is no
     // interior sample separated from both clipping vertices.
-    if (closed_ssi && clip_partial_edges && final_intervals.Count() > 1) {
+    if (closed_ssi && section && final_intervals.Count() > 1) {
 	const double separation = 2.0 * boolean_loop_closure_tolerance(parameter_tol);
 	bool resolved = false;
 	for (int i = 0; i < final_intervals.Count(); ++i) {
@@ -6125,7 +6184,8 @@ get_subcurves_inside_faces(
     const ON_Brep *brep2,
     int face_i1,
     int face_i2,
-    ON_SSX_EVENT *event)
+    ON_SSX_EVENT *event,
+    BooleanWallPairs &prefer_second)
 {
     const int peer = brep1->m_F.Count() + face_i2;
     ON_ClassArray<ON_SimpleArray<ON_Curve *> > face1_loops, face2_loops;
@@ -6213,13 +6273,16 @@ get_subcurves_inside_faces(
     // find the intervals of the curves that are inside/on each face
     ON_SimpleArray<ON_Interval> intervals1, intervals2;
 
+    const BooleanBoundarySection side1{brep1->m_F[face_i1], brep2->m_F[face_i2],
+	*event->m_curve3d, &prefer_second};
+    const BooleanBoundarySection side2{side1.peer, side1.face, side1.model, nullptr};
     intervals1 = get_curve_intervals_inside_or_on_face(event->m_curveA,
 	face1_loops, brep1->m_F[face_i1].SurfaceOf(),
-	first_point_tolerance, first_curve_parameter_tolerance, true);
+	first_point_tolerance, first_curve_parameter_tolerance, &side1);
 
     intervals2 = get_curve_intervals_inside_or_on_face(event->m_curveB,
 	face2_loops, brep2->m_F[face_i2].SurfaceOf(),
-	second_point_tolerance, second_curve_parameter_tolerance, true);
+	second_point_tolerance, second_curve_parameter_tolerance, &side2);
 
     filter_rim_contact(intervals1, *event->m_curveA, brep1->m_F[face_i1],
 	brep2->m_F[face_i2], first_point_tolerance);
@@ -23969,6 +24032,7 @@ struct BooleanFaceClassification {
     std::set<int> m_preserved_faces;
     std::set<int> m_nonpreservable_faces;
     std::set<int> m_independent_cuts;
+    BooleanWallPairs m_prefer_second;
     bool m_second_spans_shells = false;
 };
 
@@ -24865,7 +24929,7 @@ get_face_intersection_curves(
 			ssi_fit::fit(events[k], *surf1, *surf2, boolean_ssi_tolerance,
 			    std::min(boolean_ssi_tolerance, BOOLEAN_REFINED_TRIM_TOL));
 			get_subcurves_inside_faces(shared_curves, brep1, brep2,
-			    i, j, &events[k]);
+			    i, j, &events[k], classification.m_prefer_second);
 		    }
 		}
 
@@ -26711,7 +26775,8 @@ categorize_trimmed_faces(
     ON_SimpleArray<Subsurface *> &surf_tree1,
     ON_SimpleArray<Subsurface *> &surf_tree2,
     op_type operation,
-    const ON_ClassArray<CoplanarFacePair> &coplanar_pairs)
+    const ON_ClassArray<CoplanarFacePair> &coplanar_pairs,
+    const BooleanWallPairs &prefer_second)
 {
     int face_count1 = brep1->m_F.Count();
     for (int i = 0; i < trimmed_faces.Count(); i++) {
@@ -26908,18 +26973,19 @@ categorize_trimmed_faces(
 			if (splitted[j]->m_face->m_bRev)
 			    face_norm = -1.0 * face_norm;
 
-			double dot = ON_DotProduct(brep_norm, face_norm);
-			bool same_direction = false;
-			if (dot > 0) {
-			    // normals appear to have same direction
-			    same_direction = true;
+			const bool same_direction = ON_DotProduct(brep_norm, face_norm) > 0.0;
+			const bool first = i < face_count1;
+			bool owner = first;
+			if (operation == BOOLEAN_UNION && same_direction && !prefer_second.empty()) {
+			    const int peer = brep_face->m_face_index;
+			    const auto pair = first ? std::make_pair(i, peer) :
+				std::make_pair(peer, i - face_count1);
+			    if (prefer_second.count(pair))
+				owner = !first;
 			}
-
-			if ((operation == BOOLEAN_UNION && same_direction &&
-				i < face_count1) ||
-			    (operation == BOOLEAN_INTERSECT && same_direction &&
-				i < face_count1) ||
-			    (operation == BOOLEAN_DIFF && !same_direction && i < face_count1))
+			if ((operation == BOOLEAN_UNION && same_direction && owner) ||
+			    (operation == BOOLEAN_INTERSECT && same_direction && first) ||
+			    (operation == BOOLEAN_DIFF && !same_direction && first))
 			{
 			    splitted[j]->m_belong_to_final = TrimmedFace::BELONG;
 			}
@@ -27947,7 +28013,8 @@ get_evaluated_faces(
 
     try {
 	categorize_trimmed_faces(trimmed_faces, brep1, brep2, brep1_bbox,
-	    brep2_bbox, surf_tree1, surf_tree2, operation, coplanar_pairs);
+	    brep2_bbox, surf_tree1, surf_tree2, operation, coplanar_pairs,
+	    classification.m_prefer_second);
     } catch (...) {
 	report_boolean_manifold_shadow(manifold_shadow, trimmed_faces, false);
 	record_boolean_failure(BREP_BOOLEAN_FAILURE_STAGE_FACE_CLASSIFICATION,
@@ -39897,6 +39964,10 @@ ON_Boolean(ON_Brep *evaluated_brep, const ON_Brep *brep1,
 			!closed_face(*brep2, failure->peer_face_index - brep1->m_F.Count()))
 			throw;
 		    section_tolerance = side_tolerance = BOOLEAN_PROJECTED_SSI_TOL;
+		} else if (failure->reason == BREP_BOOLEAN_FAILURE_REASON_SSI_CLIPPING) {
+		    // Classify both traces at the resolution of their
+		    // shared boundary after refining the intersection.
+		    side_tolerance = section_tolerance;
 		} else if (failure->reason != BREP_BOOLEAN_FAILURE_REASON_ARRANGEMENT_EXCESS_INCOMING &&
 			   failure->reason != BREP_BOOLEAN_FAILURE_REASON_ARRANGEMENT_EXCESS_OUTGOING) {
 		    throw;
