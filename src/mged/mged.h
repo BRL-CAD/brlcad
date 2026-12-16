@@ -257,10 +257,11 @@ struct mged_state {
     /* GED command execution state (cmd.cpp).
      * cmd_running is set while a GED command owns the shared state so that
      * re-entrant command dispatch is blocked.  command_state is an
-     * opaque, execution-scoped C++ object used for cooperative interrupts.
+     * opaque, execution-scoped C++ object for per-command worker state.
      * heartbeat_timer is the recurring Tcl timer token used to flush
-     * accumulated bu_log output to the Tcl command prompt.  gui_thread_id
-     * identifies the Tcl thread that owns Tk and the display contexts. */
+     * accumulated bu_log output and service cooperative interrupts.
+     * gui_thread_id identifies the Tcl thread that owns Tk and the
+     * display contexts. */
     int cmd_running;
     void *command_state;
     Tcl_TimerToken heartbeat_timer;
@@ -501,7 +502,6 @@ __BEGIN_DECLS
 int mged_register_ged_cmd_namespace(Tcl_Interp *interp, Tcl_CmdProc *func,
 	ClientData client_data);
 __END_DECLS
-int mged_request_command_interrupt(struct mged_state *s);
 int mged_command_interrupted(struct mged_state *s);
 void mged_run_on_gui_thread(struct mged_state *s, mged_gui_callback_t callback,
 	void *data);

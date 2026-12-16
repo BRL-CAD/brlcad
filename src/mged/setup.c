@@ -515,7 +515,7 @@ mged_cmd_dispatch(ClientData clientData, Tcl_Interp *interp, int argc,
 		Tcl_AppendResult(interp, "Usage: ", argv[0], NULL);
 		return TCL_ERROR;
 	    }
-	    (void)mged_request_command_interrupt(s);
+	    ged_interrupt_request(s->gedp);
 	    mged_request_shutdown(s, 0);
 	    return TCL_OK;
 	}
@@ -835,10 +835,8 @@ mged_setup(struct mged_state *s)
     mged_variable_setup(s);
 
     /* Start the recurring heartbeat timer.  The timer fires every
-     * 50 ms on the Tcl event loop and calls mged_pr_output(), which flushes
-     * any bu_log output accumulated in the thread-safe buffer to the command
-     * prompt.  This enables live streaming of intermediate output during long
-     * GED commands that run in a worker thread. */
+     * 50 ms on the Tcl event loop to flush accumulated bu_log output
+     * and service cooperative interrupts. */
     mged_start_heartbeat(s);
 
     /* Tcl needs to write nulls onto subscripted variable names */

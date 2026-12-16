@@ -122,8 +122,6 @@ struct WakeEvent {
 
 /* Commands with owned worker or subprocess state must translate SIGINT into
  * cooperative cancellation rather than longjmp past their cleanup. */
-static volatile sig_atomic_t command_signal_interrupt = 0;
-
 enum class command_interrupt_mode {
     legacy,
     cooperative
@@ -132,11 +130,12 @@ enum class command_interrupt_mode {
 static void
 command_interrupt(int UNUSED(signal_number))
 {
-    command_signal_interrupt = 1;
+    if (MGED_STATE)
+	ged_interrupt_request(MGED_STATE->gedp);
+    (void)signal(SIGINT, command_interrupt);
 }
 
 struct AsyncCommandState {
-    std::atomic<bool> interrupt_requested{false};
     Tcl_Interp *search_interp = nullptr;
 };
 
@@ -324,6 +323,25 @@ mged_terminal_columns(struct mged_state *s)
  * than allowing MGED's legacy signal handlers to bypass command cleanup.
  */
 static int
+finish_ged_command(struct mged_state *s, int command_result)
+{
+    bool interrupted = (s->gedp && ged_interrupt_pending(s->gedp)) ||
+		       ((command_result & GED_INTERRUPTED) != 0);
+    s->command_state = NULL;
+    s->cmd_running = 0;
+
+    if (interrupted) {
+	if (s->gedp) {
+	    ged_interrupt_clear(s->gedp);
+	    bu_vls_strcpy(s->gedp->ged_result_str, "Command interrupted.");
+	}
+	return (BRLCAD_ERROR | GED_INTERRUPTED);
+    }
+
+    return command_result;
+}
+
+static int
 run_ged_async(struct mged_state *s, std::function<int()> func,
 	command_interrupt_mode interrupt_mode = command_interrupt_mode::legacy,
 	bool use_worker = true)
@@ -342,13 +360,15 @@ run_ged_async(struct mged_state *s, std::function<int()> func,
 
     AsyncCommandState command_state;
 
+    if (s->gedp)
+	ged_interrupt_clear(s->gedp);
+
     s->command_state = &command_state;
     s->cmd_running = 1;
 
     if (!use_worker || s->startup.ui != MGED_UI_GUI) {
 	void (*previous_sigint)(int) = SIG_DFL;
 	if (interrupt_mode == command_interrupt_mode::cooperative) {
-	    command_signal_interrupt = 0;
 	    previous_sigint = signal(SIGINT, command_interrupt);
 	    if (previous_sigint == SIG_ERR) {
 		bu_log("Unable to install the command interrupt handler.\n");
@@ -358,24 +378,13 @@ run_ged_async(struct mged_state *s, std::function<int()> func,
 	    }
 	}
 	int command_result = func();
-	bool interrupted = command_state.interrupt_requested.load(std::memory_order_acquire) ||
-	    (interrupt_mode == command_interrupt_mode::cooperative &&
-	    command_signal_interrupt);
 	if (interrupt_mode == command_interrupt_mode::cooperative &&
 		signal(SIGINT, previous_sigint) == SIG_ERR) {
 	    bu_log("Unable to restore the command interrupt handler.\n");
 	    command_result = BRLCAD_ERROR;
 	}
-	if (interrupt_mode == command_interrupt_mode::cooperative)
-	    command_signal_interrupt = 0;
 	delete_search_interp(&command_state);
-	s->command_state = NULL;
-	s->cmd_running = 0;
-	if (interrupted) {
-	    bu_vls_strcpy(s->gedp->ged_result_str, "Command interrupted.");
-	    return BRLCAD_ERROR;
-	}
-	return command_result;
+	return finish_ged_command(s, command_result);
     }
 
     Tcl_Obj *saved_result = Tcl_GetObjResult(s->interp);
@@ -427,41 +436,18 @@ run_ged_async(struct mged_state *s, std::function<int()> func,
     mged_pr_output(s->interp);
     Tcl_SetObjResult(s->interp, saved_result);
     Tcl_DecrRefCount(saved_result);
-    bool interrupted = command_state.interrupt_requested.load(std::memory_order_acquire);
-    s->command_state = NULL;
-    s->cmd_running = 0;
-
-    if (interrupted) {
-	bu_vls_strcpy(s->gedp->ged_result_str, "Command interrupted.");
-	return BRLCAD_ERROR;
-    }
-
-    return result.load(std::memory_order_acquire);
+    return finish_ged_command(s, result.load(std::memory_order_acquire));
 }
 
 extern "C" {
 
 int
-mged_request_command_interrupt(struct mged_state *s)
-{
-    if (!s || !s->cmd_running || !s->command_state)
-	return 0;
-
-    AsyncCommandState *command_state = active_command_state(s);
-    command_state->interrupt_requested.store(true, std::memory_order_release);
-    return 1;
-}
-
-
-int
 mged_command_interrupted(struct mged_state *s)
 {
-    if (!s || !s->command_state)
+    if (!s || !s->command_state || !s->gedp)
 	return 0;
 
-    AsyncCommandState *command_state = active_command_state(s);
-    return command_signal_interrupt ||
-	command_state->interrupt_requested.load(std::memory_order_acquire) ? 1 : 0;
+    return ged_interrupt_pending(s->gedp);
 }
 
 
@@ -475,7 +461,14 @@ cmd_interrupt(ClientData clientData, Tcl_Interp *interpreter, int argc, const ch
 	Tcl_AppendResult(interpreter, "Usage: ", argv[0], NULL);
 	return TCL_ERROR;
     }
-    Tcl_SetObjResult(interpreter, Tcl_NewBooleanObj(mged_request_command_interrupt(ctp->s)));
+
+    struct mged_state *s = ctp->s;
+    int requested = 0;
+    if (s && s->gedp && s->cmd_running) {
+	ged_interrupt_request(s->gedp);
+	requested = 1;
+    }
+    Tcl_SetObjResult(interpreter, Tcl_NewBooleanObj(requested));
     return TCL_OK;
 }
 
