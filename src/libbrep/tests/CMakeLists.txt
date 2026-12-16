@@ -2041,9 +2041,10 @@ add_exact_corpus_test(m35 r1070 boundary_ruling 12 65536
 # Following the original trim loop at the contact preserves the hole.
 add_exact_corpus_test(havoc 3_r.trot1 tangent_rail 22 16384 TIMEOUT 180 --ray-tolerance 0.000005 --require-trim-closure)
 
-# An unbalanced subtraction needs a single endpoint contact where
-# iteration along the supporting line reports many short overlaps.
-add_exact_corpus_test(havoc 1_r.trot1 trim_endpoint 21 16384 TIMEOUT 180 --ray-tolerance 0.000005 --require-trim-closure)
+# The supporting line must meet the curved trim at one endpoint.
+# Enter through the flat wall and exit on the bore at x = 930.
+add_exact_corpus_test(havoc 1_r.trot1 trim_endpoint 22 16384 TIMEOUT 180
+  --ray-tolerance 0.000005 --require-trim-closure --require-interval 912,-880,3710,9,40,0,41,82)
 
 # Cutting each branch of the joint independently produced hundreds
 # of fragments along the same bore. The tilted joint needs one of
@@ -2476,12 +2477,13 @@ add_exact_corpus_test(havoc r.rot28 partial_contact 25 131072 --ray-tolerance 0.
 add_exact_corpus_test(havoc r.trot28 chained_absorption 21 65536 TIMEOUT 180 --ray-tolerance 0.000005 --require-trim-closure)
 
 # A contained curved outline left one selected edge at tangency.
-# Approximating the failed union changed the result on 1,312 rays.
+# Probe the opposite side of the same bore, entering at y = -840
+# and exiting at x = 950.
 add_exact_corpus_test(havoc 1_r.trot1 covered_outline 22 65536 TIMEOUT 180
-  --ray-tolerance 0.000005 --require-trim-closure)
+  --ray-tolerance 0.000005 --require-trim-closure --require-interval 968,-880,3710,-9,40,0,41,82)
 
-# The last two pieces share a pair of cutters. Attach the adjacent
-# wall outside the cuts before joining the rest of the region.
+# The last two pieces share a pair of cutters. On failure attach
+# the wall outside the cuts before joining the rest of the region.
 add_exact_corpus_test(havoc 2_r.trot1 shared_joint 31 65536 TIMEOUT 180
   --ray-tolerance 0.000005 --require-trim-closure)
 
