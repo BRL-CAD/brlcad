@@ -60,6 +60,8 @@ void print_help_msg(struct bu_vls *str)
 extern "C" int
 ged_garbage_collect_core(struct ged *gedp, int argc, const char *argv[])
 {
+    bool remove_working = false;
+    bool remove_bkup = false;
     const char *av[10] = {NULL};
     fastf_t fs_percent = 0.0;
     int confirmed = 0;
@@ -186,13 +188,13 @@ ged_garbage_collect_core(struct ged *gedp, int argc, const char *argv[])
 	ret = BRLCAD_ERROR;
 	goto gc_cleanup;
     }
+    remove_working = true;
 
     // First order of business, copy global properties not stored in database objects
     if (db_update_ident(gc_wdbp->dbip, old_dbip->dbi_title, old_dbip->dbi_local2base) < 0) {
 	bu_vls_printf(gedp->ged_result_str, "ERROR: db_update_ident() failed on %s, cannot proceed.\n", bu_vls_cstr(&working_file));
 	bu_vls_printf(gedp->ged_result_str, "Aborting garbage collect, database unchanged.");
 	db_close(gc_wdbp->dbip);
-	bu_file_delete(bu_vls_cstr(&working_file));
 	ret = BRLCAD_ERROR;
 	goto gc_cleanup;
     }
@@ -277,13 +279,13 @@ ged_garbage_collect_core(struct ged *gedp, int argc, const char *argv[])
     // old one.  Time to back up the original file
     db_sync(gedp->dbip);
     cfile.open(bu_vls_cstr(&fpath), std::ios::binary);
-    ofile.open(bu_vls_cstr(&bkup_file), std::ios::binary);
     if (!cfile.is_open()) {
 	bu_vls_printf(gedp->ged_result_str, "ERROR: %s could not be backed up.\n", bu_vls_cstr(&fpath));
 	bu_vls_printf(gedp->ged_result_str, "Aborting garbage collect, database unchanged.");
 	ret = BRLCAD_ERROR;
 	goto gc_cleanup;
     }
+    ofile.open(bu_vls_cstr(&bkup_file), std::ios::binary);
     if (!ofile.is_open()) {
 	bu_vls_printf(gedp->ged_result_str, "ERROR: %s could not be created.\n", bu_vls_cstr(&bkup_file));
 	bu_vls_printf(gedp->ged_result_str, "Aborting garbage collect, database unchanged.");
@@ -291,9 +293,16 @@ ged_garbage_collect_core(struct ged *gedp, int argc, const char *argv[])
 	cfile.close();
 	goto gc_cleanup;
     }
+    remove_bkup = true;
     ofile << cfile.rdbuf();
     cfile.close();
     ofile.close();
+    if (cfile.bad() || ofile.fail() || bu_file_size(bu_vls_cstr(&bkup_file)) != bu_file_size(bu_vls_cstr(&fpath))) {
+	bu_vls_printf(gedp->ged_result_str, "ERROR: %s could not be backed up.\n", bu_vls_cstr(&fpath));
+	bu_vls_printf(gedp->ged_result_str, "Aborting garbage collect, database unchanged.");
+	ret = BRLCAD_ERROR;
+	goto gc_cleanup;
+    }
 
     av[0] = "closedb";
     av[1] = NULL;
@@ -304,6 +313,8 @@ ged_garbage_collect_core(struct ged *gedp, int argc, const char *argv[])
     }
 
     // *Gulp* - here we go.  Swap the new file in for the old
+    remove_working = false;
+    remove_bkup = false;
     bu_file_delete(bu_vls_cstr(&fpath));
     if (std::rename(bu_vls_cstr(&working_file), bu_vls_cstr(&fpath))) {
 	bu_vls_printf(gedp->ged_result_str, "ERROR: %s cannot be renamed to %s: %s!\nSomething is very wrong, aborting - user needs to manually restore %s to its original name/location.\n", bu_vls_cstr(&working_file), bu_vls_cstr(&fpath), strerror(errno), bu_vls_cstr(&bkup_file));
@@ -362,6 +373,10 @@ ged_garbage_collect_core(struct ged *gedp, int argc, const char *argv[])
     }
 
 gc_cleanup:
+    if (remove_working)
+	bu_file_delete(bu_vls_cstr(&working_file));
+    if (remove_bkup)
+	bu_file_delete(bu_vls_cstr(&bkup_file));
     bu_vls_free(&bkup_file);
     bu_vls_free(&fdir);
     bu_vls_free(&fname);
