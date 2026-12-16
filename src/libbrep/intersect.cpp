@@ -2433,10 +2433,6 @@ ON_Intersect(const ON_Curve *curveA,
  *   overlap events.
  */
 
-// We can only test a finite number of points to determine overlap.
-// Here we test 2 points uniformly distributed.
-#define CSI_OVERLAP_TEST_POINTS 2
-
 // A local step can cross one seam.  A jump beyond the neighboring
 // interval is no longer a reliable refinement of the original seed.
 static bool
@@ -2828,6 +2824,33 @@ ON_Intersect(const ON_Curve *curveA,
 	candidates = next_candidates;
     }
 
+    auto on_surface = [&](double t) {
+	ON_ClassArray<ON_PX_EVENT> projections;
+	return ON_Intersect(curveA->PointAt(t), *surfaceB, projections,
+	    overlap_tol, 0, 0, rootB) > 0;
+    };
+
+    // Newton can converge on the other side of a seam. A single
+    // midpoint cannot justify an overlap across intervening subcurves.
+    // Check the splits it crosses, reusing checks for coincident arcs
+    // where many seeds converge to the same distant endpoint.
+    std::map<double, bool> split_contacts;
+    auto check_splits = [&](auto &check, const Subcurve &node,
+	    const ON_Interval &range) -> bool {
+	if (!node.m_children[0])
+	    return true;
+	const double t = node.m_children[0]->m_t.Max();
+	if (range.Includes(t, true)) {
+	    auto [contact, inserted] = split_contacts.try_emplace(t, false);
+	    if (inserted)
+		contact->second = on_surface(t);
+	    if (!contact->second)
+		return false;
+	}
+	return (range.Min() >= t || check(check, *node.m_children[0], range)) &&
+	    (range.Max() <= t || check(check, *node.m_children[1], range));
+    };
+
     ON_SimpleArray<ON_X_EVENT> tmp_x;
     // calculate an accurate intersection point for intersected
     // bounding boxes
@@ -3048,14 +3071,10 @@ ON_Intersect(const ON_Curve *curveA,
 	    const Candidate &first = hits[0];
 	    const Candidate &last = hits[1];
 	    const ON_Interval interval(first.t, last.t);
-	    int j;
-	    for (j = 1; j < CSI_OVERLAP_TEST_POINTS; ++j) {
-		const double t = interval.ParameterAt(double(j) / CSI_OVERLAP_TEST_POINTS);
-		ON_ClassArray<ON_PX_EVENT> psi_x;
-		if (!ON_Intersect(curveA->PointAt(t), *surfaceB, psi_x, overlap_tol, 0, 0, treeB))
-		    break;
-	    }
-	    if (j == CSI_OVERLAP_TEST_POINTS) {
+	    if (on_surface(interval.Mid()) &&
+		(i->first->m_t.Includes(interval) ||
+		    check_splits(check_splits, *rootA, interval)))
+	    {
 		XEventProxy event(ON_X_EVENT::csx_overlap);
 		event.SetAPoints(first.curve_point, last.curve_point);
 		event.SetBPoints(first.surface_point, last.surface_point);

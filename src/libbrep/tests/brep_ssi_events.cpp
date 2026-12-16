@@ -2197,19 +2197,19 @@ check_tapered_rim_crossings(const ON_3dVector &shift)
 
 
 static int
-check_shallow_rim_exits()
+check_shallow_rim_exits(double scale)
 {
     // One wall expands in Y and the other contracts in X. They cross
     // over a narrow band in Z. At the shallower exit, points on the
     // tangent extension can satisfy both surface residuals well past
     // the rim and cause the tracer to double back along the same arc.
-    const ON_2dVector rim(1344, 2560);
-    const ON_3dPoint start(0.002368, 0.032448, -0.010288);
+    const ON_2dVector rim = scale * ON_2dVector(84, 160);
+    const ON_3dPoint start = scale * ON_3dPoint(0.000148, 0.002028, -0.000643);
     ON_NurbsSurface a, b;
-    if (!make_elliptical_wall(a, ON_3dPoint(0, 2240, -3840), ON_2dVector(1344, 320),
-	    ON_3dPoint::Origin, rim) ||
-	!make_elliptical_wall(b, start, rim, start + 6400 * ON_3dVector::ZAxis,
-	    ON_2dVector(640, 2560)))
+    if (!make_elliptical_wall(a, scale * ON_3dPoint(0, 140, -240),
+	    scale * ON_2dVector(84, 20), ON_3dPoint::Origin, rim) ||
+	!make_elliptical_wall(b, start, rim, start + (400 * scale) * ON_3dVector::ZAxis,
+	    scale * ON_2dVector(40, 160)))
 	return 1;
 
     for (int order = 0; order < 2; ++order) {
@@ -3136,7 +3136,10 @@ main(int, char *argv[])
 	// The second offset leaves a subdivision sample just past the rim.
 	check_tapered_rim_crossings(ON_3dVector(-0.000105, -0.0008, 0.0002)) +
 	check_tapered_rim_crossings(ON_3dVector(-0.00012, -0.001, 0.0002)) +
-	check_shallow_rim_exits() +
+	// At model scale a root across the seam can suggest a false
+	// overlap. At the Boolean refinement scale the arc can retrace.
+	check_shallow_rim_exits(1.0) +
+	check_shallow_rim_exits(16.0) +
 	check_disjoint_cylinder_sections(200.0, 0.2, true) +
 	check_disjoint_cylinder_sections(24.0, 0.005, false) +
 	check_parallel_cylinder_sections(5.0, 5.0, 9.98, false) +
