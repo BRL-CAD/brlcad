@@ -109,6 +109,7 @@ cmakefiles(
   nurbs_closest.h
   nurbs_overlap.h
   pullback_seam_endpoint.h
+  rim_separator.h
   ssi_fit.h
   ssi_point_pair.h
   quality.cpp

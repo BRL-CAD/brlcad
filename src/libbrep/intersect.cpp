@@ -51,6 +51,7 @@
 #include "brep_defines.h"
 #include "affine_surface.h"
 #include "nurbs_overlap.h"
+#include "rim_separator.h"
 #include "ssi_point_pair.h"
 #include "boolean_caps.h"
 
@@ -8019,14 +8020,25 @@ planar_iso_sections(const ON_Surface *flat, const ON_NurbsSurface &surface,
     }
 
     if (changes) {
-	// Each latitude between the poles has the same control point
-	// signs. The variation diminishing property bounds its crossings
-	// by the number of sign changes. Solve on the first interior
-	// rail and require that many complete meridians in the plane.
-	if (!polar || surface.Degree(around) != 2 || !parameters.empty())
+	// Every transverse profile has the same control point signs.
+	// Variation diminishing bounds its crossings by the sign changes.
+	// Solve on one noncollapsed rail and verify that many complete
+	// meridians or rulings in the plane, even on nearly flat strips.
+	if (surface.Degree(around) != 2 || !parameters.empty())
 	    return false;
+	// The ruled solver leaves apparently planar strips here.
+	// For an extrusion parallel to the plane, a root on one
+	// rail gives a ruling at the same parameter on the other.
+	if (!polar) {
+	    ON_3dVector translation;
+	    if (closed || !surface.IsPlanar() ||
+		!ssi_extrusion_vector(surface, roundoff, translation) ||
+		std::fabs(translation * plane.Normal()) > roundoff)
+		return false;
+	}
 	std::vector<double> extrema;
-	if (!quadratic_rail_breaks(surface, around, 1, plane, roundoff, parameters, extrema) ||
+	if (!quadratic_rail_breaks(surface, around, polar ? 1 : 0, plane, roundoff,
+		parameters, extrema) ||
 	    parameters.size() != changes)
 	    return false;
     }
@@ -13086,133 +13098,6 @@ separated_conic_strips(const ON_NurbsSurface &first, int ra,
 	return x.IsValid() && y.IsValid() &&
 	    (x.Min() > y.Max() + margin || y.Min() > x.Max() + margin);
     });
-}
-
-
-// At a nearly tangent rim, depth from the tangent plane can be much
-// smaller than the uncertainty in a fitted intersection. Look for a
-// parabolic cylinder separating the two complete strips. The first
-// must have y > 0 and y^2 > k*x, the second max(y,0)^2 <= k*x.
-// Here y runs into the first profile and x measures inward depth.
-struct RimSeparator {
-    ON_3dPoint origin;
-    ON_3dVector tangent, inward;
-
-    bool init(const ON_NurbsSurface &surface, int ruling, int end)
-    {
-	const int last = surface.CVCount(1 - ruling) - 1;
-	const auto point = [&](int i, int rail, ON_3dPoint &p) {
-	    const int index = end ? last - i : i;
-	    return surface.GetCV(ruling ? index : rail, ruling ? rail : index, p) && p.IsValid();
-	};
-	ON_3dPoint other, adjacent, far;
-	if (!point(0, 0, origin) || !point(0, 1, other) ||
-	    !point(1, 0, adjacent) || !point(2, 0, far))
-	    return false;
-	const ON_3dVector axis = other - origin;
-	inward = ON_CrossProduct(adjacent - origin, axis);
-	tangent = ON_CrossProduct(axis, inward);
-	if (inward * (far - origin) < 0.0)
-	    inward.Reverse();
-	return tangent.Unitize() && inward.Unitize();
-    }
-
-    // A difference of rounded Cartesian coordinates can lose the
-    // entire depth of a short span. Keep exact zeros and bound the
-    // error in the fused differences, products and sums locally.
-    static double project(const ON_3dVector &d, const ON_3dVector &dir, bool upper)
-    {
-	const double magnitude = std::fabs(d.x * dir.x) + std::fabs(d.y * dir.y) +
-	    std::fabs(d.z * dir.z);
-	// Three differences, three products and two additions.
-	const double error = 8.0 * ON_EPSILON * magnitude;
-	return d * dir + (upper ? error : -error);
-    }
-
-    bool bound(const ON_NurbsSurface &surface, int ruling, bool first, double &limit) const
-    {
-	const int profile = 1 - ruling;
-	// Require Bezier spans with their original controls. Knot
-	// insertion can displace an extremum across the tangent plane.
-	const int last = surface.CVCount(profile) - 1;
-	if (last % 2)
-	    return false;
-	for (int i = 0; i <= last; i += 2)
-	    if (surface.KnotMultiplicity(profile, i) != 2)
-		return false;
-
-	for (int span = 0; span < last; span += 2) {
-	    ON_Interval x[3], y[3], w[3];
-	    for (int i = 0; i < 3; ++i) {
-		// Bound each homogeneous coefficient along its whole
-		// ruling. Only nonnegative products enter the comparison.
-		for (int rail : {0, 1}) {
-		    ON_4dPoint p;
-		    if (!surface.GetCV(ruling ? span + i : rail, ruling ? rail : span + i, p) ||
-			!p.IsValid() || !(p.w >= ON_EPSILON && p.w <= 1.0 / ON_EPSILON))
-			return false;
-		    const ON_3dVector d(std::fma(-origin.x, p.w, p.x),
-			std::fma(-origin.y, p.w, p.y), std::fma(-origin.z, p.w, p.z));
-		    const double depth = project(d, inward, first);
-		    const double along = project(d, tangent, !first);
-		    if (!std::isfinite(depth) || !std::isfinite(along) ||
-			(first ? !(along > 0.0) : depth < 0.0))
-			return false;
-		    const double basis = i == 1 ? 2.0 : 1.0;
-		    if (!x[i].Union(basis * std::max(0.0, depth)) ||
-			!y[i].Union(basis * std::max(0.0, along)) ||
-			!w[i].Union(basis * p.w))
-			return false;
-		}
-	    }
-	    // Common binomial divisors cancel from each degree-four
-	    // coefficient of Y^2 and X*W. A single k must work on
-	    // every span of both strips.
-	    const int numerator = first ? 0 : 1;
-	    const int denominator = 1 - numerator;
-	    double yy[5] = {}, xw[5] = {};
-	    for (int i = 0; i < 3; ++i) {
-		for (int j = 0; j < 3; ++j) {
-		    yy[i + j] += y[i][numerator] * y[j][numerator];
-		    xw[i + j] += x[i][denominator] * w[j][denominator];
-		}
-	    }
-	    for (int i = 0; i < 5; ++i) {
-		if (!std::isfinite(yy[i]) || !std::isfinite(xw[i]) ||
-		    (first && !(yy[i] > 0.0)))
-		    return false;
-		if (xw[i] > 0.0) {
-		    const double ratio = yy[i] / xw[i];
-		    limit = first ? std::min(limit, ratio) : std::max(limit, ratio);
-		} else if (!first && yy[i] > 0.0)
-		    return false;
-	    }
-	}
-	return true;
-    }
-};
-
-
-static bool
-separated_at_rim(const ON_NurbsSurface &a, int ra,
-    const ON_NurbsSurface &b, int rb, double roundoff)
-{
-    if (a.Degree(1 - ra) != 2 || b.Degree(1 - rb) != 2)
-	return false;
-    for (int end : {0, 1}) {
-	RimSeparator rim;
-	if (!rim.init(a, ra, end))
-	    continue;
-	// Put the origin just beyond the first rim so even its
-	// endpoint can satisfy the strict bound. Both strips are
-	// measured in the same translated frame.
-	rim.origin -= 2.0 * roundoff * rim.tangent;
-	double upper = ON_DBL_MAX, lower = 0.0;
-	if (rim.bound(a, ra, true, upper) && rim.bound(b, rb, false, lower) &&
-	    lower * (1.0 + ON_SQRT_EPSILON) < upper)
-	    return true;
-    }
-    return false;
 }
 
 

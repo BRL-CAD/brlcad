@@ -13,6 +13,7 @@ changes made.  See document footer for additional details.
 --- 202X-XX-XX  Release 7.48.0                                     ---
 ----------------------------------------------------------------------
 
+* resolved B-Rep intersections at shared elliptical rims - Cliff Yapp
 * fixed B-Rep unions spanning closely spaced shells - Cliff Yapp
 * preserved narrow gaps between drilled B-Rep walls - Cliff Yapp
 * closed gaps at fitted B-Rep trim corners - Cliff Yapp

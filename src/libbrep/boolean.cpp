@@ -40797,8 +40797,17 @@ boolean_union_pair_needs_refinement(const ON_BrepFace &face, const ON_BrepFace &
 {
     const ON_BrepLoop *left = face.OuterLoop();
     const ON_BrepLoop *right = peer.OuterLoop();
+    if (!left || !right)
+	return false;
     ON_Plane face_plane, peer_plane;
-    if (!left || !right || !face.IsPlanar(&face_plane) || !peer.IsPlanar(&peer_plane))
+    const bool left_plane = face.IsPlanar(&face_plane);
+    const bool right_plane = peer.IsPlanar(&peer_plane);
+    const bool open = failure.reason == BREP_BOOLEAN_FAILURE_REASON_OPEN_SSI_MISSING_MATE;
+    // A missing mate identifies which curved rim meets the plane.
+    // Keep the wider search for an unknown peer on planar pairs.
+    // Close vertices alone tell us little about two curved faces,
+    // where refining the entire section can be very expensive.
+    if (open ? !(left_plane || right_plane) : !(left_plane && right_plane))
 	return false;
 
     ON_BoundingBox bounds(face.BoundingBox());
@@ -40823,7 +40832,7 @@ boolean_union_pair_needs_refinement(const ON_BrepFace &face, const ON_BrepFace &
 	}
 	return false;
     };
-    if (failure.reason == BREP_BOOLEAN_FAILURE_REASON_OPEN_SSI_MISSING_MATE &&
+    if (open && left_plane && right_plane &&
 	(near_edge(*left, peer_plane) || near_edge(*right, face_plane)))
 	return true;
 

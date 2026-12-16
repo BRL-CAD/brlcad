@@ -810,6 +810,16 @@ add_brep_boolean_success_case(
   --ray-tolerance 0.000005
 )
 
+# The two profiles share a ruling. The adjacent plane cuts the
+# narrower profile between its end knots, only 0.00015 mm apart.
+foreach(order shared swapped)
+  add_brep_boolean_success_case(
+    brep_boolean_tangent_rims_${order} brep_boolean_tangent_rims ${order}.r
+    --require-faces 22 --max-trim-gap 0.00001 --require-material-match
+    --ray-tolerance 0.000005
+  )
+endforeach()
+
 # The bore and plug share a conical surface with opposite winding.
 # Subdividing their whole contact area exhausted the intersection budget.
 add_brep_boolean_fixture(brep_boolean_cone_axis)

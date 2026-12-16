@@ -24,6 +24,7 @@
 #include "../affine_surface.h"
 #include "../brep_defines.h"
 #include "../nurbs_overlap.h"
+#include "../rim_separator.h"
 #include "../ssi_fit.h"
 #include "../ssi_point_pair.h"
 
@@ -3004,6 +3005,47 @@ check_sphere_clearance()
 }
 
 
+// x = a*y^2 - b*y, 0 <= y <= 1, extruded along z.
+static bool
+parabolic_strip(ON_NurbsSurface &strip, double a, double b)
+{
+    if (!strip.Create(3, false, 3, 2, 3, 2))
+	return false;
+    for (int i : {0, 1}) {
+	if (!strip.SetKnot(0, i, 0.0) || !strip.SetKnot(0, i + 2, 1.0) ||
+	    !strip.SetKnot(1, i, i) ||
+	    !strip.SetCV(0, i, ON_3dPoint(0.0, 0.0, i)) ||
+	    !strip.SetCV(1, i, ON_3dPoint(-0.5 * b, 0.5, i)) ||
+	    !strip.SetCV(2, i, ON_3dPoint(a - b, 1.0, i)))
+	    return false;
+    }
+    return strip.IsValid();
+}
+
+
+static int
+check_common_ruling()
+{
+    ON_NurbsSurface broad, narrow, crossing;
+    if (!parabolic_strip(broad, 1, 0) || !parabolic_strip(narrow, 2, 0) ||
+	!parabolic_strip(crossing, 2, ON_SQRT_EPSILON))
+	return 1;
+    const auto separated = [&](const ON_NurbsSurface &a, const ON_NurbsSurface &b) {
+	return separated_at_rim(a, 1, b, 1, ON_ZERO_TOLERANCE) ||
+	    separated_at_rim(b, 1, a, 1, ON_ZERO_TOLERANCE);
+    };
+
+    // Tilting the tangent introduces another common ruling at
+    // y = sqrt(epsilon). Even this short arc needs a section.
+    if (!separated(broad, narrow) || separated(broad, crossing) || separated(broad, broad))
+	return 1;
+    if (!narrow.Reverse(0) || !crossing.Reverse(0) || !separated(broad, narrow) ||
+	separated(broad, crossing))
+	return 1;
+    return 0;
+}
+
+
 // A small eccentricity opens a long section just below the end of
 // the strip. Approximating the rim by a circle shifts the deep part
 // of the section even though the change in radius is below tolerance.
@@ -3651,7 +3693,8 @@ main(int, char *argv[])
 	check_torus_latitudes(false) + check_torus_latitudes(true) +
 	check_coaxial_tori(false) + check_coaxial_tori(true) +
 	check_offset_torus() + check_central_section() +
-	check_sphere_clearance() + check_sphere_strip() + check_centered_sphere_torus() +
+	check_common_ruling() + check_sphere_clearance() +
+	check_sphere_strip() + check_centered_sphere_torus() +
 	// The first strip covers the upper tube.  Moving close to the
 	// outer radius puts both branches in the same narrow UV band.
 	check_narrow_planar_section(381.0, ON_Interval(40.0, 96.0), 1) +
