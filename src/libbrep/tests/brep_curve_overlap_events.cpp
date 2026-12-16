@@ -20,6 +20,7 @@
 #include "brep/intersect.h"
 
 #include "../brep_defines.h"
+#include "../nurbs_overlap.h"
 
 
 static const int EXPECTED_OVERLAP_COUNT = 2;
@@ -752,6 +753,53 @@ check_trimmed_arc_overlap(const ON_NurbsCurve &semicircle)
 }
 
 
+// Reconstructing a conic from a surface section can change its
+// homogeneous controls by roundoff and traverse the rim backwards.
+static int
+check_reversed_rim()
+{
+    ON_NurbsCurve rim;
+    if (!ON_Ellipse(ON_Plane::World_xy, 84.0, 20.0).GetNurbForm(rim) ||
+	!rim.ChangeDimension(2) || !rim.SetDomain(0.0, 1.0))
+	return 1;
+
+    ON_NurbsCurve section(rim);
+    ON_4dPoint point;
+    if (!section.GetCV(1, point))
+	return 1;
+    point.x += 0.25 * ON_ZERO_TOLERANCE;
+    if (!section.SetCV(1, point) || !section.Reverse() || !section.SetDomain(0.0, 1.0))
+	return 1;
+
+    for (bool swap : {false, true}) {
+	ON_SimpleArray<ON_X_EVENT> events;
+	const int count = ON_Intersect(swap ? &section : &rim, swap ? &rim : &section,
+	    events, INTERSECTION_TOL);
+	if (count != 1 || events.Count() != 1 || events[0].m_type != ON_X_EVENT::ccx_overlap ||
+	    ON_Interval(events[0].m_a[0], events[0].m_a[1]) != rim.Domain() ||
+	    ON_Interval(events[0].m_b[1], events[0].m_b[0]) != section.Domain()) {
+	    bu_log("Reversed rim returned %d events instead of one complete overlap\n", count);
+	    return 1;
+	}
+    }
+
+    // Clip just past the opposite knot, retaining either seam end.
+    const double overlap = INTERSECTION_TOL * 0.01;
+    for (const auto &part : {ON_Interval(0.0, 0.5 + overlap), ON_Interval(0.5 - overlap, 1.0)}) {
+	ON_NurbsCurve arc(section);
+	if (!arc.Trim(part) || !coincident_rim_arc(arc, rim, true, INTERSECTION_TOL) ||
+	    coincident_rim_arc(arc, rim, false, INTERSECTION_TOL))
+	    return 1;
+	// The same Euclidean controls with a changed weight can bulge
+	// away from the rim even though both endpoints still agree.
+	if (!arc.GetCV(1, point) || !arc.SetCV(1, point * 0.5) ||
+	    coincident_rim_arc(arc, rim, true, INTERSECTION_TOL))
+	    return 1;
+    }
+    return 0;
+}
+
+
 static int
 check_curved_curve_overlap()
 {
@@ -808,5 +856,6 @@ main(int, char *argv[])
 	check_reparameterized_span() +
 	check_partial_spans() +
 	check_disjoint_line() +
+	check_reversed_rim() +
 	check_curved_curve_overlap();
 }

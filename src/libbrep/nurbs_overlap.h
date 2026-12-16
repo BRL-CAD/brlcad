@@ -217,6 +217,44 @@ coincident_ruled_patches(const ON_NurbsSurface &a, const ON_NurbsSurface &b,
 }
 
 
+// A section of a cap can retain the parameter spacing of its
+// generating conic. A seam endpoint fixes the translation, including
+// after a reversal. Use this only to propose the interval, then bound
+// the entire arc against the restricted rim.
+inline bool
+coincident_rim_arc(const ON_NurbsCurve &arc, const ON_NurbsCurve &rim,
+    bool reverse, double tolerance)
+{
+    if (arc.Dimension() != 2 || rim.Dimension() != 2 ||
+	arc.Degree() != 2 || rim.Degree() != 2 || !arc.IsRational() ||
+	!rim.IsRational() || !rim.IsClosed())
+	return false;
+
+    const double roundoff = std::min(ON_ZERO_TOLERANCE, tolerance);
+    const ON_3dPoint seam = rim.PointAtStart();
+    const ON_Interval domain = arc.Domain();
+    ON_Interval full = domain;
+    if (!arc.IsClosed()) {
+	const double length = rim.Domain().Length();
+	if (length <= domain.Length())
+	    return false;
+	if (seam.DistanceTo(arc.PointAtStart()) <= roundoff)
+	    full.Set(domain.Min(), domain.Min() + length);
+	else if (seam.DistanceTo(arc.PointAtEnd()) <= roundoff)
+	    full.Set(domain.Max() - length, domain.Max());
+	else
+	    return false;
+    } else if (seam.DistanceTo(arc.PointAtStart()) > roundoff) {
+	return false;
+    }
+
+    ON_NurbsCurve piece(rim);
+    return (!reverse || piece.Reverse()) && piece.SetDomain(full.Min(), full.Max()) &&
+	(full == domain || piece.Trim(domain)) && piece.Domain() == domain &&
+	coincident_nurbs_interval(arc, piece, roundoff);
+}
+
+
 inline bool
 shared_parameter_overlap(const ON_NurbsCurve &first, const ON_Interval &domainA,
     const ON_NurbsCurve &second, const ON_Interval &domainB, bool reverse,

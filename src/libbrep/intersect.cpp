@@ -1654,6 +1654,12 @@ ON_CurvesAreEquivalent(const ON_Curve *curveA,
 	return true;
     }
 
+    const auto *first = ON_NurbsCurve::Cast(curveA);
+    const auto *second = ON_NurbsCurve::Cast(curveB);
+    if (first && second && first->IsClosed() &&
+	coincident_rim_arc(*first, *second, reverse_second, tolerance))
+	return true;
+
     ON_Curve *oriented_curveB = curveB->Duplicate();
     if (oriented_curveB == NULL) {
 	return false;

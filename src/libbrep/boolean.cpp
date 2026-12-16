@@ -25396,7 +25396,14 @@ parameter_curve_is_covered_by_boundary_curves(
     // analytic section. Subdivision of the two coincident curves
     // otherwise produces thousands of spurious point intersections.
     const ON_NurbsCurve *cut = ON_NurbsCurve::Cast(parameter_curve.get());
-    if (cut && !cut->IsRational()) {
+    if (cut && cut->IsRational() && cut->Degree() == 2) {
+	for (const ON_Curve *boundary : boundary_curves) {
+	    const auto *rim = ON_NurbsCurve::Cast(boundary);
+	    if (rim && (coincident_rim_arc(*cut, *rim, false, parameter_space_tolerance) ||
+		    coincident_rim_arc(*cut, *rim, true, parameter_space_tolerance)))
+		return true;
+	}
+    } else if (cut && !cut->IsRational()) {
 	const double roundoff = std::min(ON_ZERO_TOLERANCE, parameter_space_tolerance);
 	for (const ON_Curve *rim : boundary_curves) {
 	    const ON_NurbsCurve *edge = ON_NurbsCurve::Cast(rim);
