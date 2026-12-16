@@ -1212,6 +1212,24 @@ main(int, char *argv[])
 	return 41;
     }
 
+    // In a longer union, adding the tool back inside the other
+    // box must leave all six cavity faces in the original box.
+    mat_t other_tool;
+    MAT_COPY(other_tool, inner_transform);
+    other_tool[MDX] += disjoint_transform[MDX];
+    for (bool same : {true, false}) {
+	fixture.SetTree(make_binary(OP_UNION,
+	    make_binary(OP_UNION, make_transformed_leaf("box.brep", disjoint_transform),
+		make_binary(OP_SUBTRACT, make_leaf("box.brep"),
+		    make_transformed_leaf("box.brep", inner_transform))),
+	    make_transformed_leaf("box.brep", same ? inner_transform : other_tool)));
+	if (!conversion_has_status(&fixture.internal, dbip,
+		BREP_BOOLEAN_SUCCESS, same ? 12 : 18)) {
+	    db_close(dbip);
+	    return 71;
+	}
+    }
+
     /* Absorption may remove one occurrence of the repeated subtree, but it
      * must still convert and validate the surviving occurrence. */
     fixture.SetTree(make_binary(OP_UNION,

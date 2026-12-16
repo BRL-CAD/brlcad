@@ -2804,31 +2804,32 @@ factored_union(const union tree *root, const db_i *dbip, std::list<union tree> &
 }
 
 
-// ((A - C) intersect B) = ((A intersect B) - C). Rebuild only the
-// path to a matching difference. Crossing a union or the right side
-// of another difference would change which material the cut removes.
+// Rebuild only the path to one matching difference. Lifting a
+// common cut is valid through intersections. Absorbing a tool
+// already present in full is valid through unions. Keep these
+// two identities separate and never descend into another cutter.
 static const union tree *
-without_common_cut(const union tree *node, const union tree *cutter,
+without_matching_cut(const union tree *node, const union tree *cutter, int through,
     std::list<union tree> &path)
 {
     if (!node)
 	return NULL;
     if (node->tr_op == OP_SUBTRACT && trees_identical(node->tr_b.tb_right, cutter))
 	return node->tr_b.tb_left;
-    if (node->tr_op != OP_INTERSECT || !node->tr_b.tb_left || !node->tr_b.tb_right)
+    if (node->tr_op != through || !node->tr_b.tb_left || !node->tr_b.tb_right)
 	return NULL;
     const union tree *left = node->tr_b.tb_left;
     const union tree *right = node->tr_b.tb_right;
-    const union tree *uncut = without_common_cut(left, cutter, path);
+    const union tree *uncut = without_matching_cut(left, cutter, through, path);
     if (uncut) {
 	left = uncut;
     } else {
-	right = without_common_cut(right, cutter, path);
+	right = without_matching_cut(right, cutter, through, path);
 	if (!right)
 	    return NULL;
     }
     path.emplace_back();
-    borrow_binary_operands(path.back(), OP_INTERSECT, left, right);
+    borrow_binary_operands(path.back(), through, left, right);
     return &path.back();
 }
 
@@ -2879,7 +2880,7 @@ factor_common_cut(const union tree *first, const union tree *second,
     const union tree *branch = cut == first ? second : first;
     if (branch->tr_op != OP_INTERSECT || cut->tr_b.tb_left->tr_op == OP_SUBTRACT)
 	return false;
-    const union tree *other = without_common_cut(branch, cut->tr_b.tb_right, path);
+    const union tree *other = without_matching_cut(branch, cut->tr_b.tb_right, OP_INTERSECT, path);
     if (!other)
 	return false;
     borrow_binary_operands(joined, OP_UNION, cut == first ? cut->tr_b.tb_left : other,
@@ -4171,45 +4172,21 @@ conv_tree(
 		clipped_union(**b, t, dbip, tol, model_expansion))
 		return BREP_BOOLEAN_SUCCESS;
 
-	    /* Absorb a repeated subtractor before constructing the intermediate
-	     * difference.  Besides avoiding unnecessary work, this preserves the
-	     * exact regularized-set identity
-	     *
-	     *                 (A - B) union B = A union B.
-	     *
-	     * Evaluating the tree literally manufactures B-derived trim curves on
-	     * A and then immediately intersects those curves with B again.  That is
-	     * both numerically harder and capable of exhausting SSI refinement for
-	     * an operation whose result never depended on the intermediate trims.
-	     * Do not apply the rewrite to a perturbation retry: the inner and outer
-	     * instances of B intentionally differ there. */
-	    if (t->tr_op == OP_UNION && regularization == NULL) {
+	    // (P union (A - B)) union B = (P union A) union B. Intersecting
+	    // the newly cut wall with its own tool can exhaust the section
+	    // budget. On a perturbation retry the two copies of B may differ.
+	    if (t->tr_op == OP_UNION && !regularization) {
 		const union tree *first = t->tr_b.tb_left;
 		const union tree *second = t->tr_b.tb_right;
-		const union tree *simplified_left = NULL;
-		const union tree *simplified_right = NULL;
-		if (first->tr_op == OP_SUBTRACT &&
-		    first->tr_b.tb_left != NULL &&
-		    first->tr_b.tb_right != NULL &&
-		    trees_identical(first->tr_b.tb_right, second))
-		{
-		    simplified_left = first->tr_b.tb_left;
-		    simplified_right = second;
-		} else if (second->tr_op == OP_SUBTRACT &&
-		    second->tr_b.tb_left != NULL &&
-		    second->tr_b.tb_right != NULL &&
-		    trees_identical(second->tr_b.tb_right, first))
-		{
-		    simplified_left = first;
-		    simplified_right = second->tr_b.tb_left;
-		}
-
-		if (simplified_left != NULL && simplified_right != NULL) {
+		const auto *uncut_first = without_matching_cut(first, second, OP_UNION, reduced_path);
+		const auto *uncut_second = uncut_first ? nullptr :
+		    without_matching_cut(second, first, OP_UNION, reduced_path);
+		if (uncut_first || uncut_second) {
 		    union tree simplified;
-		    borrow_binary_operands(simplified, OP_UNION, simplified_left, simplified_right);
+		    borrow_binary_operands(simplified, OP_UNION, uncut_first ? uncut_first : first,
+			uncut_second ? uncut_second : second);
 		    return conv_tree(b, &simplified, dbip, tol, regularization,
-			bound, finite_context, tree_path + ".S", model_expansion,
-			state);
+			bound, finite_context, tree_path + ".S", model_expansion, state);
 		}
 	    }
 	    if (!regularization && (t->tr_op == OP_UNION || t->tr_op == OP_SUBTRACT ||
