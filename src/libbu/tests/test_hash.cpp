@@ -153,9 +153,9 @@ static int
 hash_loremipsum() {
     int i = 0;
     int ret = 0;
-    std::map<std::string, int> cppmap;
-    std::map<std::string, int>::iterator c_it;
-    int lorem_nums[275];
+    std::map<std::string, size_t> cppmap;
+    std::map<std::string, size_t>::iterator c_it;
+    size_t lorem_nums[275];
 
     // Initialize table (will create default 64 bins
     bu_hash_tbl *t = bu_hash_create(0);
@@ -174,7 +174,7 @@ hash_loremipsum() {
     for (i = 0; i < 275; i++) {
 	int r = bu_hash_set(t, (const uint8_t *)lorem_ipsum[i], strlen(lorem_ipsum[i]), (void *)&lorem_nums[i]);
 	if (strlen(lorem_ipsum[i]) == 0 && r != -1) {
-	    bu_log("Error: %s -> %d should have failed to set and didn't!\n", lorem_ipsum[i], lorem_nums[i]);
+	    bu_log("Error: %s -> %zu should have failed to set and didn't!\n", lorem_ipsum[i], lorem_nums[i]);
 	    ret = 1;
 	}
 	if (r >= 0 && strlen(lorem_ipsum[i]) > 0) cppmap[std::string(lorem_ipsum[i])] = lorem_nums[i];
@@ -184,12 +184,12 @@ hash_loremipsum() {
     // stored in the hash table.  All values should match, and all
     // should be present.
     for (c_it = cppmap.begin(); c_it != cppmap.end(); c_it++) {
-	int *val = NULL;
+	size_t *val = NULL;
 	const char *key = ((*c_it).first).c_str();
-	val = (int *)bu_hash_get(t, (const uint8_t *)key, strlen(key));
+	val = (size_t *)bu_hash_get(t, (const uint8_t *)key, strlen(key));
 	//bu_log("%s reports %d in C++ map and %d in hash\n", key, (*c_it).second, *val);
 	if (*val != (*c_it).second) {
-	    bu_log("Error: %s reports %d in C++ map but %d in hash!\n", key, (*c_it).second, *val);
+	    bu_log("Error: %s reports %zu in C++ map but %zu in hash!\n", key, (*c_it).second, *val);
 	    ret = 1;
 	}
     }
@@ -213,8 +213,8 @@ hash_loremipsum() {
 	    bu_log("Error: key %s found in hash table iteration was not found in C++ map.\n", bu_vls_addr(&key_str));
 	    ret = 1;
 	} else {
-	    if (*(int *)val != (*c_it).second) {
-		bu_log("Error: %s reports %d in C++ map but %d in hash!\n", bu_vls_addr(&key_str), (*c_it).second, *(int *)val);
+	    if (*(size_t *)val != (*c_it).second) {
+		bu_log("Error: %s reports %zu in C++ map but %zu in hash!\n", bu_vls_addr(&key_str), (*c_it).second, *(size_t *)val);
 		ret = 1;
 	    }
 	}

@@ -41,11 +41,11 @@
 static int DEFAULT_HOW_MANY = 32;
 
 
-static size_t
+static int
 test_bu_ptbl_init(size_t blen)
 {
     struct bu_ptbl b;
-    size_t result;
+    int result;
 
     bu_ptbl_init(&b, blen, "test_bu_ptbl_init");
 
@@ -63,13 +63,13 @@ test_bu_ptbl_init(size_t blen)
 }
 
 
-static size_t
+static int
 test_bu_ptbl_reset(void)
 {
     struct bu_ptbl b;
     long p;
     intmax_t locate_before, locate_after;
-    size_t result;
+    int result;
     int unallocated_ok;
 
     BU_PTBL_INIT(&b);
@@ -98,12 +98,13 @@ test_bu_ptbl_reset(void)
 }
 
 
-static intmax_t
+static int
 test_bu_ptbl_ins(int uniq)
 {
     struct bu_ptbl b;
     long p;
-    intmax_t locate, result, added = -1;
+    int result;
+    intmax_t locate, added = -1;
 
     bu_ptbl_init(&b, 0, "test_bu_ptbl_ins");
 
@@ -132,14 +133,14 @@ test_bu_ptbl_ins(int uniq)
  * inserted on consecutive positions (i.e., ...A A A...).
  * If `type` is "mix", they are interspersed (i.e., ...A B A C A...).
  */
-static size_t
+static int
 test_bu_ptbl_rm(const char *type)
 {
     struct bu_ptbl b;
     long p, q;
     size_t i;
     size_t how_many = DEFAULT_HOW_MANY;
-    size_t result;
+    int result;
 
     bu_ptbl_init(&b, 0, "test_bu_ptbl_rm");
 
@@ -169,14 +170,14 @@ test_bu_ptbl_rm(const char *type)
  * was done, only one deletion should take place.
  * Otherwise, as many elements as there were in src.
  */
-static size_t
+static int
 test_bu_ptbl_cat(int uniq)
 {
     struct bu_ptbl src, dst;
     long p, q;
     size_t i;
     size_t how_many = DEFAULT_HOW_MANY;
-    size_t result = BRLCAD_OK;
+    int result = BRLCAD_OK;
 
     bu_ptbl_init(&src, 0, "test_bu_ptbl_cat src");
     bu_ptbl_init(&dst, 0, "test_bu_ptbl_cat dst");
@@ -206,12 +207,13 @@ test_bu_ptbl_cat(int uniq)
 }
 
 
-static size_t
+static int
 test_bu_ptbl_trunc(void)
 {
     struct bu_ptbl b;
     long p, q;
-    size_t i, how_many = DEFAULT_HOW_MANY, result;
+    int result;
+    size_t i, how_many = DEFAULT_HOW_MANY;
 
     bu_ptbl_init(&b, 0, "test_bu_ptbl_trunc");
 

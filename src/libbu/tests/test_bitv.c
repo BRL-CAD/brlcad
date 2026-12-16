@@ -473,13 +473,14 @@ void
 dump_bitv(const struct bu_bitv *b)
 {
     const size_t len = b->nbits;
-    size_t x;
+    int x;
     int i, j, k;
-    int bit, ipad = 0, jpad = 0;
+    size_t bit;
+    int ipad = 0, jpad = 0;
     size_t word_count;
     size_t chunksize = 0;
     volatile size_t BVS = sizeof(bitv_t); /* should be 1 byte as defined in bu.h */
-    unsigned bytes;
+    size_t bytes;
     struct bu_vls *v = bu_vls_vlsinit();
 
     bytes = len / BITS_PER_BYTE; /* eight digits per byte */
@@ -510,11 +511,10 @@ dump_bitv(const struct bu_bitv *b)
 
 
     /* print out one set of data per X bits */
-    x = 16; /* X number of bits per line */
-    x = x > len ? len : x;
+    x = len < 16 ? (int)len : 16; /* X number of bits per line */
     /* we want even output lines (lengths in multiples of BITS_PER_BYTE) */
-    if (len % x) {
-	ipad = jpad = x - (len % x);
+    if (len % (size_t)x) {
+	ipad = jpad = x - (int)(len % (size_t)x);
     }
 
     if (ipad > 0)
@@ -537,7 +537,7 @@ NEXT:
 	if (ipad > 0)
 	    bu_log(" %3s", " ");
 	else
-	    bu_log(" %3d", bit--);
+	    bu_log(" %3zu", bit--);
     }
 
     bu_log("\n val ");

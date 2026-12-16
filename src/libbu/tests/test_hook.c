@@ -129,8 +129,8 @@ test_bu_hook_multiadd(void)
 {
     struct bu_hook_list hl;
     int which_hook[NUM_TEST_HOOKS];
-    const size_t removed_hook = NUM_TEST_HOOKS / 2;
-    size_t i;
+    const int removed_hook = NUM_TEST_HOOKS / 2;
+    int i;
 
     bu_hook_list_init(&hl);
 
@@ -188,7 +188,7 @@ test_bu_hook_saverestore(void)
 {
     struct bu_hook_list from_hl, to_hl;
     int which_hook[NUM_TEST_HOOKS];
-    size_t i;
+    int i;
 
     bu_hook_list_init(&from_hl);
     bu_hook_list_init(&to_hl);

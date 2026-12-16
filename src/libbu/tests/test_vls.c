@@ -139,10 +139,10 @@ test_bu_vls_strncpy(int argc, char *argv[])
 {
     char *expected_result_string;
     char *actual_result_string;
-    int actual_result_len;
+    size_t actual_result_len;
     char *string_orig;
     char *string_new;
-    int n;
+    size_t n;
     struct bu_vls vls = BU_VLS_INIT_ZERO;
 
     if (argc != 6) {
@@ -151,7 +151,7 @@ test_bu_vls_strncpy(int argc, char *argv[])
 
     string_orig = argv[2];
     string_new = argv[3];
-    bu_sscanf(argv[4], "%d", &n);
+    bu_sscanf(argv[4], "%zu", &n);
     expected_result_string = argv[5];
 
     bu_vls_strcpy(&vls, string_orig);
@@ -161,7 +161,7 @@ test_bu_vls_strncpy(int argc, char *argv[])
     actual_result_len = bu_vls_strlen(&vls);
 
     printf("Result: %s\n", actual_result_string);
-    printf("Result len: %d\n", actual_result_len);
+    printf("Result len: %zu\n", actual_result_len);
 
     bu_vls_free(&vls);
 
@@ -208,8 +208,8 @@ static int
 test_bu_vls_strlen(int argc, char *argv[])
 {
     char *string;
-    int expected_length;
-    int actual_length;
+    size_t expected_length;
+    size_t actual_length;
     struct bu_vls vls = BU_VLS_INIT_ZERO;
 
     if (argc != 3) {

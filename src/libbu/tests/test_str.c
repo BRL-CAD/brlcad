@@ -52,7 +52,7 @@ test_bu_strlcatm(int argc, char *argv[])
 {
     char *dst;
     const char *expected_result = argv[6];
-    int ret, expected_ret;
+    size_t ret, expected_ret;
     int scanned_size;
     size_t size;
     size_t len;
@@ -78,14 +78,14 @@ test_bu_strlcatm(int argc, char *argv[])
     else
 	size = (size_t)scanned_size;
 
-    sscanf(argv[5], "%d", &expected_ret);
+    sscanf(argv[5], "%zu", &expected_ret);
 
     dst = (char *)bu_malloc(size, "test_bu_strlcatm");
     bu_strlcpym(dst, argv[2], size, "test_bu_strlcatm");
     ret = bu_strlcatm(dst, argv[3], size, "test_bu_strlcatm");
     len = strlen(dst);
 
-    printf("Result: \"%s\" (return value %d)", dst, ret);
+    printf("Result: \"%s\" (return value %zu)", dst, ret);
 
     int eqtest1 = BU_STR_EQUAL(expected_result, dst);
     int eqtest2 = (expected_ret == ret);
@@ -101,7 +101,7 @@ test_bu_strlcpym(int argc, char *argv[])
 {
     char *dst;
     const char *expected_result = argv[5];
-    int ret, expected_ret;
+    size_t ret, expected_ret;
     int scanned_size;
     size_t size;
     size_t len;
@@ -127,13 +127,13 @@ test_bu_strlcpym(int argc, char *argv[])
     else
 	size = (size_t)scanned_size;
 
-    sscanf(argv[4], "%d", &expected_ret);
+    sscanf(argv[4], "%zu", &expected_ret);
 
     dst = (char *)bu_malloc(size, "test_bu_strlcpym");
     ret = bu_strlcpym(dst, argv[2], size, "test_bu_strlcpym");
     len = strlen(dst);
 
-    printf("Result: \"%s\" (return value %d)", dst, ret);
+    printf("Result: \"%s\" (return value %zu)", dst, ret);
 
     int eqtest1 = BU_STR_EQUAL(expected_result, dst);
     int eqtest2 = (expected_ret == ret);

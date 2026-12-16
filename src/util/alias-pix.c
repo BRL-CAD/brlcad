@@ -61,7 +61,8 @@ char *image;
 int
 main(int ac, char **av)
 {
-    int pixcnt, i;
+    int i;
+    size_t buf_idx, pixcnt;
     char *p;
 
     bu_setprogname(av[0]);
@@ -115,12 +116,12 @@ main(int ac, char **av)
     /* read and "unpack" the image */
     p = image;
     while ((pixcnt=fread(buf, sizeof(struct pixel), BUFCNT, stdin)) > 0) {
-	for (i=0; i < pixcnt; ++i)
+	for (buf_idx=0; buf_idx < pixcnt; ++buf_idx)
 	    do {
-		*p++ = buf[i].r;
-		*p++ = buf[i].g;
-		*p++ = buf[i].b;
-	    } while (--buf[i].len > 0);
+		*p++ = buf[buf_idx].r;
+		*p++ = buf[buf_idx].g;
+		*p++ = buf[buf_idx].b;
+	    } while (--buf[buf_idx].len > 0);
     }
 
     /* write out the image scanlines, correcting for different origin */

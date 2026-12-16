@@ -153,15 +153,15 @@ mapped_file_worker(int cpu, void *data)
 
 
 static int
-test_mapped_file_parallel(size_t file_cnt, long int test_num)
+test_mapped_file_parallel(long int file_cnt, long int test_num)
 {
     int ret = 0;
-    int ncpus = bu_avail_cpus();
+    size_t ncpus = bu_avail_cpus();
     struct mapped_file_worker_info *infos;
 
     infos = (struct mapped_file_worker_info *)bu_calloc(ncpus+1, sizeof(struct mapped_file_worker_info), "parallel data");
 
-    for (int i = 0; i < ncpus; i++) {
+    for (size_t i = 0; i < ncpus; i++) {
 	infos[i].file_cnt = file_cnt;
 	infos[i].test_num = test_num;
 	infos[i].value = 0;
@@ -169,7 +169,7 @@ test_mapped_file_parallel(size_t file_cnt, long int test_num)
 
     bu_parallel(mapped_file_worker, ncpus, (void *)infos);
 
-    for (int i = 0; i < ncpus; i++) {
+    for (size_t i = 0; i < ncpus; i++) {
 	if (infos[i].value) {
 	    ret = 1;
 	    break;
@@ -288,15 +288,15 @@ mapped_file_worker_with_free(int cpu, void *data)
 
 
 static int
-test_mapped_file_parallel_with_free(size_t file_cnt, long int test_num)
+test_mapped_file_parallel_with_free(long int file_cnt, long int test_num)
 {
     int ret = 0;
-    int ncpus = bu_avail_cpus();
+    size_t ncpus = bu_avail_cpus();
     struct mapped_file_worker_info *infos;
 
     infos = (struct mapped_file_worker_info *)bu_calloc(ncpus+1, sizeof(struct mapped_file_worker_info), "parallel data");
 
-    for (int i = 0; i < ncpus; i++) {
+    for (size_t i = 0; i < ncpus; i++) {
 	infos[i].file_cnt = file_cnt;
 	infos[i].test_num = test_num;
 	infos[i].value = 0;
@@ -304,7 +304,7 @@ test_mapped_file_parallel_with_free(size_t file_cnt, long int test_num)
 
     bu_parallel(mapped_file_worker_with_free, ncpus, (void *)infos);
 
-    for (int i = 0; i < ncpus; i++) {
+    for (size_t i = 0; i < ncpus; i++) {
 	if (infos[i].value) {
 	    ret = 1;
 	    break;

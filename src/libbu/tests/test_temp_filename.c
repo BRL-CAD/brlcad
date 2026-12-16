@@ -185,7 +185,7 @@ main(int argc, char *argv[])
 		bu_exit(EXIT_FAILURE, "temp_filename failure: %d concurrent temp files not created\n", failures);
 	} else if (!bu_strcmp(curr, "parallel")) {
 	    // test parallel / threaded -
-	    uint8_t threads = bu_avail_cpus();
+	    size_t threads = bu_avail_cpus();
 
 	    /* create names array. passed to each thread to ensure
 	     * each name is created uniquely */
@@ -199,8 +199,8 @@ main(int argc, char *argv[])
 
 	    // check names are all unique, free memory as we go
 	    int failed = 0;
-	    for (int i = 0; i < threads; i++) {
-		for (int j = i + 1; j < threads; j++) {
+	    for (size_t i = 0; i < threads; i++) {
+		for (size_t j = i + 1; j < threads; j++) {
 		    /* keep going even if we've failed to make sure
 		     * memory is released.
 		     */
