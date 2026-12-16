@@ -2000,6 +2000,109 @@ transverse_sections(const ON_Surface *first, const ON_Surface *second,
 }
 
 
+// Trimming an elliptical extrusion inside a quadrant changes all
+// three weights. Both sides of the shell still cross every ruling,
+// even when the width of the strip is only a few tolerances.
+static int
+check_trimmed_ellipsoid_sections()
+{
+    const ON_3dPoint center(8192.0, -4096.0, 2048.0);
+    const double x = 600.0, y = 500.0, z = 400.0;
+    const ON_Sphere unit(center, 1.0);
+    ON_NurbsSurface shell, wall;
+    ON_NurbsCurve rim, far;
+    const ON_Plane frame(center + y * ON_3dVector::YAxis,
+	ON_3dVector::XAxis, ON_3dVector::ZAxis);
+    const double radius = 350.0;
+    if (!unit.GetNurbForm(shell) ||
+	!shell.Transform(ON_Xform::ScaleTransformation(unit.plane, x, y, z)) ||
+	!ON_Ellipse(frame, radius, radius).GetNurbForm(rim))
+	return 1;
+    far = rim;
+    if (!far.Translate(-2.0 * y * ON_3dVector::YAxis) || !wall.CreateRuledSurface(rim, far))
+	return 1;
+
+    const double width = 4.0 * SSI_INTERSECTION_TOLERANCE;
+    const double start = wall.Domain(0).ParameterAt(0.2);
+    if (!wall.Trim(0, ON_Interval(start, start + width / radius)))
+	return 1;
+    const ON_Surface *surfaces[] = {&wall, &shell};
+    for (int order : {0, 1}) {
+	const ON_Surface *a = surfaces[order], *b = surfaces[1 - order];
+	ON_ClassArray<ON_SSX_EVENT> events;
+	if (!transverse_sections(a, b, 2, false, events, 1))
+	    return 1;
+	int positive = 0;
+	for (int i = 0; i < events.Count(); ++i) {
+	    const auto &event = events[i];
+	    const auto &curve = *event.m_curve3d;
+	    const double mid = curve.Domain().Mid();
+	    if (!oriented_ssi_event(event, a, b, mid))
+		return 1;
+	    const bool plus = curve.PointAt(mid).y > center.y;
+	    positive += plus;
+	    for (int end : {0, 1}) {
+		ON_3dPoint p = wall.PointAt(wall.Domain(0)[end], wall.Domain(1).Min());
+		const double u = (p.x - center.x) / x, v = (p.z - center.z) / z;
+		p.y = center.y + (plus ? y : -y) * std::sqrt(1.0 - u*u - v*v);
+		if (std::min(p.DistanceTo(curve.PointAtStart()), p.DistanceTo(curve.PointAtEnd())) >
+			SSI_INTERSECTION_TOLERANCE)
+		    return 1;
+	    }
+	}
+	if (positive != 1)
+	    return 1;
+    }
+    return 0;
+}
+
+
+// An axial extrusion crosses the forward half of the seam plane
+// on both branches. Each crossing needs both seam parameters.
+static int
+check_ellipsoid_seam_sections()
+{
+    const ON_3dPoint center(10.0, -20.0, 30.0);
+    const double x = 7.0, y = 6.0, z = 5.0;
+    const ON_Sphere unit(center, 1.0);
+    ON_NurbsSurface shell, wall;
+    const double radius = 3.0, offset = 1.0;
+    const ON_Plane base(center - z * ON_3dVector::ZAxis - offset * ON_3dVector::YAxis,
+	ON_3dVector::XAxis, ON_3dVector::YAxis);
+    const ON_Cylinder cylinder(ON_Circle(base, radius), 2.0 * z);
+    if (!unit.GetNurbForm(shell) ||
+	!shell.Transform(ON_Xform::ScaleTransformation(unit.plane, x, y, z)) ||
+	!cylinder.GetNurbForm(wall))
+	return 1;
+
+    const ON_Surface *surfaces[] = {&wall, &shell};
+    for (int order : {0, 1}) {
+	const ON_Surface *a = surfaces[order], *b = surfaces[1 - order];
+	ON_ClassArray<ON_SSX_EVENT> events;
+	if (!transverse_sections(a, b, 4, false, events, 1))
+	    return 1;
+	int seams[2][2] = {};
+	for (int i = 0; i < events.Count(); ++i) {
+	    const auto &event = events[i];
+	    const auto &curve = *event.m_curve3d;
+	    if (!oriented_ssi_event(event, a, b, curve.Domain().Mid()))
+		return 1;
+	    const ON_Curve *uv = order ? event.m_curveA : event.m_curveB;
+	    for (auto p : {uv->PointAtStart(), uv->PointAtEnd()}) {
+		for (int end : {0, 1}) {
+		    if (EQUAL(p.x, shell.Domain(0)[end]))
+			++seams[end][p.y > shell.Domain(1).Mid()];
+		}
+	    }
+	}
+	for (const auto &side : seams)
+	    if (side[0] != 1 || side[1] != 1)
+		return 1;
+    }
+    return 0;
+}
+
+
 // The entire side of the parameter rectangle maps to a pole. Each
 // meridian must end at the pole, without an extra curve along that side.
 static int
@@ -3499,6 +3602,7 @@ main(int, char *argv[])
 	check_cylinder_sections() +
 	check_planar_revolution_events() +
 	check_planar_elliptical_revolution_events() +
+	check_trimmed_ellipsoid_sections() + check_ellipsoid_seam_sections() +
 	check_polar_sections() + check_tangent_meridians() +
 	check_nested_tori() + check_torus_sections() + check_finite_cylinder_torus() +
 	check_shallow_cylinder_torus() + check_clipped_torus_sections() +
