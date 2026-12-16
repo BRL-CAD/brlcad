@@ -7661,6 +7661,8 @@ supporting_plane_sections(const ON_Surface *first,
     // Stage all branches before committing any.  An unresolved branch
     // must leave the caller free to intersect the original surface pair.
     ON_ClassArray<ON_SSX_EVENT> sections;
+    const ON_BoundingBox patch = flat->BoundingBox();
+    bool outside = false;
     const ON_Interval ruling_domain = strip->Domain(ruling);
     for (size_t i = 1; i < cuts.size(); ++i) {
 	const ON_Interval interval(cuts[i - 1], cuts[i]);
@@ -7693,6 +7695,12 @@ supporting_plane_sections(const ON_Surface *first,
 	std::unique_ptr<ON_NurbsCurve> uv(ON_NurbsCurve::New());
 	if (!planar_ruled_section(piece, ruling, plane, tolerance, *model, *uv))
 	    return false;
+	// Extrapolating a small bilinear patch can amplify coordinate
+	// roundoff far outside its domain and reject an accurate section.
+	if (planar_section_misses_patch(*model, patch, isect_tol + clearance)) {
+	    outside = true;
+	    continue;
+	}
 	std::unique_ptr<ON_Curve> planar(affine_planar_parameter_curve(*model,
 	    plane, mapping, tolerance, false));
 	if (!planar || !planar_ruled_event_is_coherent(*model, *planar, *uv,
@@ -7703,7 +7711,7 @@ supporting_plane_sections(const ON_Surface *first,
 		plane_first ? uv.release() : planar.release(), first, second))
 	    return false;
     }
-    return append_section_events(events, sections);
+    return append_section_events(events, sections) || outside;
 }
 
 

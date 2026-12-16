@@ -26,6 +26,33 @@ bool brep_boolean_supporting_sections(const ON_BrepFace &face_a,
     const ON_BrepFace &face_b, ON_ClassArray<ON_SSX_EVENT> &events,
     double tolerance);
 
+
+// The section lies on the supporting plane, possibly far beyond the
+// patch. The chord only suggests a separating direction. Verify it
+// against every control of the positive-weight rational curve.
+inline bool
+planar_section_misses_patch(const ON_NurbsCurve &section,
+    const ON_BoundingBox &patch, double clearance)
+{
+    if (!patch.IsValid())
+	return false;
+    const ON_3dPoint center = patch.Center();
+    const double limit = 0.5 * patch.Diagonal().Length() + clearance;
+    const ON_Line chord(section.PointAtStart(), section.PointAtEnd());
+    ON_3dVector normal = chord.ClosestPointTo(center) - center;
+    bool separated = normal.Unitize();
+    ON_BoundingBox hull;
+    for (int i = 0; i < section.CVCount(); ++i) {
+	ON_3dPoint p;
+	if (!(section.Weight(i) > 0.0) || !section.GetCV(i, p) || !p.IsValid())
+	    return false;
+	hull.Set(p, i > 0);
+	separated = separated && (p - center) * normal > limit;
+    }
+    return hull.IsValid() && (separated || hull.MinimumDistanceTo(patch) > clearance);
+}
+
+
 struct AffinePlanarSurface {
     ON_Interval m_u_domain;
     ON_Interval m_v_domain;
@@ -79,7 +106,7 @@ struct AffinePlanarSurface {
 };
 
 
-static bool
+static inline bool
 affine_planar_surface_mapping(
     const ON_Surface *surface,
     AffinePlanarSurface &mapping,

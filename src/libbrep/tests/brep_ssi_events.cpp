@@ -21,6 +21,7 @@
 #include "brep.h"
 #include "brep/assembly.h"
 #include "brep/intersect.h"
+#include "../affine_surface.h"
 #include "../brep_defines.h"
 #include "../nurbs_overlap.h"
 #include "../ssi_fit.h"
@@ -848,6 +849,36 @@ check_ruled_patch_overlap()
     }
     if (coincident_ruled_patches(a, b, ON_ZERO_TOLERANCE)) {
 	bu_log("Missed a returning branch outside the shared rectangle\n");
+	return 1;
+    }
+    return 0;
+}
+
+
+// Both coordinate ranges cover the patch. The diagonal chord
+// separates the first control hull but misses a later crossing.
+static int
+check_section_clearance()
+{
+    const double tol = SSI_INTERSECTION_TOLERANCE;
+    const ON_BoundingBox patch(ON_3dPoint(-tol, -tol, 0.0), ON_3dPoint(tol, tol, 0.0));
+    const double offset = 8.0 * tol;
+    ON_NurbsCurve arc(3, true, 3, 3);
+    if (!arc.MakeClampedUniformKnotVector() ||
+	!arc.SetCV(0, ON_3dPoint(-offset, 3.0 * offset, 0.0)) ||
+	!arc.SetCV(1, ON_4dPoint(offset, offset, 0.0, 0.5)) ||
+	!arc.SetCV(2, ON_3dPoint(3.0 * offset, -offset, 0.0)) ||
+	!planar_section_misses_patch(arc, patch, tol) ||
+	!arc.Reverse() || !planar_section_misses_patch(arc, patch, tol)) {
+	bu_log("Failed to separate an oblique section from a finite patch\n");
+	return 1;
+    }
+    // The middle homogeneous control now cancels both endpoints
+    // at the midpoint. The endpoints and chord haven't moved.
+    if (!arc.SetCV(1, ON_4dPoint(-offset, -offset, 0.0, 0.5)) ||
+	arc.PointAt(arc.Domain().Mid()).DistanceTo(patch.Center()) > ON_ZERO_TOLERANCE ||
+	planar_section_misses_patch(arc, patch, tol)) {
+	bu_log("Discarded a section passing through the patch center\n");
 	return 1;
     }
     return 0;
@@ -3235,7 +3266,8 @@ main(int, char *argv[])
 	check_affine_planar_events() + check_shallow_plane_section() +
 	check_planar_ruled_events() +
 	check_planar_parallel_ruled_events() +
-	check_shared_ruling() + check_ruled_patch_overlap() + check_open_ruled_sections() +
+	check_shared_ruling() + check_ruled_patch_overlap() + check_section_clearance() +
+	check_open_ruled_sections() +
 	check_transverse_ruled_section() +
 	check_reflected_strips() +
 	check_mirrored_ruled_sections() +

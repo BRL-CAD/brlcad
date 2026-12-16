@@ -13,6 +13,7 @@ changes made.  See document footer for additional details.
 --- 202X-XX-XX  Release 7.48.0                                     ---
 ----------------------------------------------------------------------
 
+* avoided B-Rep projections beyond small planar faces - Cliff Yapp
 * removed spurious B-Rep trim crossings near curved rims - Cliff Yapp
 * refined B-Rep intersection curves along curved rims - Cliff Yapp
 * preserved long B-Rep cuts between nearly parallel planes - Cliff Yapp
