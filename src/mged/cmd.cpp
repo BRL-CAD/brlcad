@@ -154,6 +154,14 @@ struct GuiThreadEvent {
     GuiThreadRequest *request;
 };
 
+void
+checkpoint_revert_clbk(struct db_i *UNUSED(dbip), struct directory *dp,
+		       int mode, void *u_data)
+{
+    if (mode == DB_CB_REMOVED)
+	(void)dl_eraseDirFromDisplay(static_cast<struct ged *>(u_data), dp);
+}
+
 }
 
 /* Worker events queued for the GUI thread and not yet run.  On Aqua, Tk's
@@ -313,15 +321,36 @@ finish_ged_command(struct mged_state *s, int command_result)
     s->command_state = NULL;
     s->cmd_running = 0;
 
-    if (interrupted) {
-	if (s->gedp) {
-	    ged_interrupt_clear(s->gedp);
-	    bu_vls_strcpy(s->gedp->ged_result_str, "Command interrupted.");
-	}
+    if (!s->gedp)
+	return interrupted ? (BRLCAD_ERROR | GED_INTERRUPTED) : command_result;
+
+    struct db_i *dbip = s->gedp->dbip;
+    if (!interrupted) {
+	db_checkpoint_clear(dbip);
+	return command_result;
+    }
+
+    ged_interrupt_clear(s->gedp);
+    if (db_checkpoint_is_dirty(dbip) <= 0) {
+	db_checkpoint_clear(dbip);
+	bu_vls_strcpy(s->gedp->ged_result_str, "Command interrupted.");
 	return (BRLCAD_ERROR | GED_INTERRUPTED);
     }
 
-    return command_result;
+    (void)db_add_changed_clbk(dbip, checkpoint_revert_clbk, s->gedp);
+    int rev_ret = db_checkpoint_revert(dbip);
+    (void)db_rm_changed_clbk(dbip, checkpoint_revert_clbk, s->gedp);
+    db_checkpoint_clear(dbip);
+
+    solid_list_callback(s);
+    s->update_views = 1;
+    if (s->mged_curr_dm && DMP)
+	dm_set_dirty(DMP, 1);
+
+    bu_vls_strcpy(s->gedp->ged_result_str, (rev_ret == BRLCAD_OK)
+	? "Command interrupted; database changes reverted."
+	: "Command interrupted; warning: database changes could not be reverted.");
+    return (BRLCAD_ERROR | GED_INTERRUPTED);
 }
 
 static int
@@ -342,8 +371,10 @@ run_ged_async(struct mged_state *s, std::function<int()> func,
 
     AsyncCommandState command_state;
 
-    if (s->gedp)
+    if (s->gedp) {
 	ged_interrupt_clear(s->gedp);
+	(void)db_checkpoint(s->gedp->dbip);
+    }
 
     s->command_state = &command_state;
     s->cmd_running = 1;
