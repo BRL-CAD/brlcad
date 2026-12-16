@@ -2658,18 +2658,37 @@ align_overlap_at_seam(ON_X_EVENT &event, const ON_Curve &curve,
 }
 
 
-int
-ON_Intersect(const ON_Curve *curveA,
-	     const ON_Surface *surfaceB,
-	     ON_SimpleArray<ON_X_EVENT> &x,
-	     double isect_tol,
-	     double overlap_tol,
-	     const ON_Interval *curveA_domain,
-	     const ON_Interval *surfaceB_udomain,
-	     const ON_Interval *surfaceB_vdomain,
-	     ON_CurveArray *overlap2d,
-	     Subcurve *treeA,
-	     Subsurface *treeB)
+// A transverse root can be surrounded by a long interval of near
+// contact. At a knot, check both one-sided tangents so a curve turning
+// back or following the surface on one side still qualifies for overlap.
+static bool
+csi_crossing(const ON_Curve &curve, const ON_Surface &surface, const ON_X_EVENT &point)
+{
+    const double t = point.m_a[0];
+    ON_3dPoint p;
+    ON_3dVector before, after, normal;
+    if (!curve.Domain().Includes(t, true) ||
+	point.m_A[0].DistanceTo(point.m_B[0]) > ON_ZERO_TOLERANCE ||
+	!surface.EvNormal(point.m_b[0], point.m_b[1], normal) ||
+	!curve.EvTangent(t, p, before, -1) || !curve.EvTangent(t, p, after, 1))
+	return false;
+
+    const double incoming = before * normal;
+    const double outgoing = after * normal;
+    return std::fabs(incoming) > ON_SQRT_EPSILON && std::fabs(outgoing) > ON_SQRT_EPSILON &&
+	incoming * outgoing > 0.0;
+}
+
+
+enum class CurveSurfaceUse { Proximity, SurfaceSection };
+
+
+static int
+intersect_curve_surface(const ON_Curve *curveA, const ON_Surface *surfaceB,
+    ON_SimpleArray<ON_X_EVENT> &x, double isect_tol, double overlap_tol,
+    const ON_Interval *curveA_domain, const ON_Interval *surfaceB_udomain,
+    const ON_Interval *surfaceB_vdomain, ON_CurveArray *overlap2d,
+    Subcurve *treeA, Subsurface *treeB, CurveSurfaceUse use)
 {
     IntersectionBudgetScope budget_scope;
     if (budget_scope.IsBudgetExceeded()) {
@@ -3122,6 +3141,20 @@ ON_Intersect(const ON_Curve *curveA,
     ON_X_EVENT pending;
     ON_3dPointArray ptarrayB;
     const auto emit_overlap = [&]() {
+	// The public curve query reports intervals within overlap tolerance.
+	// SSI would promote that interval to a cut and suppress the very
+	// points that show the isocurve crossing the other surface.
+	if (use == CurveSurfaceUse::SurfaceSection) {
+	    for (int i = 0; i < points.Count(); ++i) {
+		const ON_X_EVENT &point = points[i];
+		if (point.m_a[0] >= pending.m_a[0] - t_tol &&
+		    point.m_a[0] <= pending.m_a[1] + t_tol &&
+		    csi_crossing(*curveA, *surfaceB, point)) {
+		    ptarrayB.Empty();
+		    return;
+		}
+	    }
+	}
 	const bool aligned = !surfaceB_udomain && !surfaceB_vdomain &&
 	    align_overlap_at_seam(pending, *curveA, *surfaceB, u_tol, v_tol, isect_tol);
 	x.Append(pending);
@@ -3210,6 +3243,19 @@ ON_Intersect(const ON_Curve *curveA,
 	delete rootB;
     }
     return x.Count() - original_count;
+}
+
+
+int
+ON_Intersect(const ON_Curve *curveA, const ON_Surface *surfaceB,
+    ON_SimpleArray<ON_X_EVENT> &x, double isect_tol, double overlap_tol,
+    const ON_Interval *curveA_domain, const ON_Interval *surfaceB_udomain,
+    const ON_Interval *surfaceB_vdomain, ON_CurveArray *overlap2d,
+    Subcurve *treeA, Subsurface *treeB)
+{
+    return intersect_curve_surface(curveA, surfaceB, x, isect_tol, overlap_tol,
+	curveA_domain, surfaceB_udomain, surfaceB_vdomain, overlap2d,
+	treeA, treeB, CurveSurfaceUse::Proximity);
 }
 
 
@@ -15175,8 +15221,9 @@ find_overlap_boundary_curves(
 
 	    ON_SimpleArray<ON_X_EVENT> events;
 	    ON_CurveArray overlap2d;
-	    ON_Intersect(surf1_isocurve, surf2, events, isect_tol,
-			 overlap_tol, 0, 0, 0, &overlap2d);
+	    intersect_curve_surface(surf1_isocurve, surf2, events, isect_tol,
+		overlap_tol, NULL, NULL, NULL, &overlap2d, NULL, NULL,
+		CurveSurfaceUse::SurfaceSection);
 
 	    //dplot->IsoCSX(events, surf1_isocurve, is_surfA_iso);
 	    //dplot->WriteLog();

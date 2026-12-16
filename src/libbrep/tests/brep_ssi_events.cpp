@@ -3138,6 +3138,9 @@ main(int, char *argv[])
 	// The second offset leaves a subdivision sample just past the rim.
 	check_tapered_rim_crossings(ON_3dVector(-0.000105, -0.0008, 0.0002)) +
 	check_tapered_rim_crossings(ON_3dVector(-0.00012, -0.001, 0.0002)) +
+	// A tolerance overlap on the upper rim contains an isolated
+	// crossing. The overlap itself would add a third section.
+	check_tapered_rim_crossings(ON_3dVector(-0.00016, -0.0005, 0.0005)) +
 	// At model scale a root across the seam can suggest a false
 	// overlap. At the Boolean refinement scale the arc can retrace.
 	check_shallow_rim_exits(1.0, rim_offset) +
