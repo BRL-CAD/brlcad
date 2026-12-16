@@ -13,6 +13,7 @@ changes made.  See document footer for additional details.
 --- 202X-XX-XX  Release 7.48.0                                     ---
 ----------------------------------------------------------------------
 
+* refined B-Rep intersections near tangency - Cliff Yapp
 * recovered grazing B-Rep cuts by clipping first - Cliff Yapp
 * sped up repeated curve searches in B-Rep Booleans - Cliff Yapp
 * kept short B-Rep cap edges distinct on later cuts - Cliff Yapp

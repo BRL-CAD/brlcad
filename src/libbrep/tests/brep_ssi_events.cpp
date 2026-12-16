@@ -2431,6 +2431,48 @@ make_elliptical_wall(ON_NurbsSurface &wall, const ON_3dPoint &base,
 
 
 static int
+check_shallow_section_chords()
+{
+    // Two tapered walls meet along almost coincident elliptical rims.
+    // A tighter intersection search can lose the midpoint solve on
+    // the long arc. Its chords must still fit both surfaces.
+    const ON_2dVector rim(100, 30);
+    const ON_3dPoint start(0.0002, 0, -0.00015);
+    ON_NurbsSurface strip, wall;
+    if (!make_elliptical_wall(strip, ON_3dPoint(0, 0, -1320), ON_2dVector(100, 15),
+	    ON_3dPoint::Origin, rim) || !strip.Trim(0, ON_Interval(0.75, 1)) ||
+	!make_elliptical_wall(wall, start, rim, start + ON_3dVector(100, 0, 280),
+	    ON_2dVector(40, 40)))
+	return 1;
+
+    const double section_tolerance = 0.1 * SSI_INTERSECTION_TOLERANCE;
+    for (int order = 0; order < 2; ++order) {
+	const ON_Surface *a = order ? &wall : &strip;
+	const ON_Surface *b = order ? &strip : &wall;
+	ON_ClassArray<ON_SSX_EVENT> events;
+	if (ON_Intersect(a, b, events, section_tolerance) <= 0)
+	    return 1;
+	bool found_arc = false;
+	for (int i = 0; i < events.Count(); ++i) {
+	    const auto &event = events[i];
+	    if (!valid_ssi_curve("model", event.m_curve3d) ||
+		!valid_ssi_curve("first", event.m_curveA) ||
+		!valid_ssi_curve("second", event.m_curveB) ||
+		!coherent_ssi_event(event, a, b))
+		return 1;
+	    if (!event.m_curve3d->IsLinear(SSI_FITTING_TOLERANCE))
+		found_arc = true;
+	}
+	if (!found_arc) {
+	    bu_log("Missing curved section between the tapered rims in order %d\n", order);
+	    return 1;
+	}
+    }
+    return 0;
+}
+
+
+static int
 check_narrow_strip_sections()
 {
     // The last strip of the taper starts just outside the cylinder,
@@ -3620,6 +3662,7 @@ main(int, char *argv[])
 	check_cylinder_seam_branches() +
 	check_cylinder_seam_to_end() +
 	check_grazing_cylinder_rim() +
+	check_shallow_section_chords() +
 	check_narrow_strip_sections() +
 	check_truncated_cylinder_section(end_offset) +
 	check_truncated_cylinder_section(-end_offset) +

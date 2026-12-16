@@ -4105,28 +4105,38 @@ append_ssi_segment(const SSIPolylineSample &start, const SSIPolylineSample &end,
     // block of bisections for these samples under the same work budget.
     constexpr int max_chord_depth = 2 * MAX_SSI_DEPTH;
     if (depth < max_chord_depth && length > tolerance && !budget.IsBudgetExceeded()) {
-	SSIPolylineSample mid;
-	mid.a = 0.5 * (start.a + end.a);
-	mid.b = 0.5 * (start.b + end.b);
+	const ON_2dPoint first_uv = 0.5 * (start.a + end.a);
+	const ON_2dPoint second_uv = 0.5 * (start.b + end.b);
 	const ON_3dPoint chord = 0.5 * (start.point + end.point);
-	const ON_3dPoint a = first.m_surf->PointAt(mid.a.x, mid.a.y);
-	const ON_3dPoint b = second.m_surf->PointAt(mid.b.x, mid.b.y);
+	const ON_3dPoint a = first.m_surf->PointAt(first_uv.x, first_uv.y);
+	const ON_3dPoint b = second.m_surf->PointAt(second_uv.x, second_uv.y);
 	// Reserve most of the distance allowance for chord error.
 	const double solve_tolerance = 0.25 * tolerance;
 	const bool valid = a.IsValid() && b.IsValid();
 	const double gap = valid ? a.DistanceTo(b) : 0.0;
 	const bool disagree = gap > tolerance;
-	const bool solved = valid && gap < solve_tolerance;
 	if (valid && (disagree || a.DistanceTo(chord) > tolerance ||
 		b.DistanceTo(chord) > tolerance) &&
-	    (solved || depth < MAX_SSI_DEPTH) && budget.ConsumeCandidatePair() &&
-	    (solved || newton_ssi(mid.a.x, mid.a.y, mid.b.x, mid.b.y,
-		first.m_surf, second.m_surf, solve_tolerance)))
+	    (!disagree || depth < MAX_SSI_DEPTH) && budget.ConsumeCandidatePair())
 	{
-	    mid.point = solved ? a : first.m_surf->PointAt(mid.a.x, mid.a.y);
+	    SSIPolylineSample mid{ON_3dPoint::UnsetPoint, first_uv, second_uv};
+	    if (gap < solve_tolerance)
+		mid.point = a;
+	    else if (depth < MAX_SSI_DEPTH && newton_ssi(mid.a.x, mid.a.y,
+		    mid.b.x, mid.b.y, first.m_surf, second.m_surf, solve_tolerance))
+		mid.point = first.m_surf->PointAt(mid.a.x, mid.a.y);
+
 	    // Limit excursions near other branches.  Inside the sphere
 	    // on this chord both child chords are strictly shorter.
-	    if (mid.point.IsValid() && mid.point.DistanceTo(chord) < 0.5 * length) {
+	    const auto local = [&]() {
+		return mid.point.IsValid() && mid.point.DistanceTo(chord) < 0.5 * length;
+	    };
+	    // Near tangency the stricter solve can miss or leave the arc.
+	    // If the original lifts agree, their mean is within half the
+	    // tolerance of each. Keep subdividing the curved section.
+	    if (!local() && !disagree)
+		mid = {0.5 * (a + b), first_uv, second_uv};
+	    if (local()) {
 		append_ssi_segment(start, mid, first, second, tolerance, budget,
 		    depth + 1, model, uvA, uvB);
 		append_ssi_segment(mid, end, first, second, tolerance, budget,
