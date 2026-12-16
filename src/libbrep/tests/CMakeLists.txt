@@ -973,6 +973,13 @@ foreach(side first last)
     --ray-tolerance 0.000005 TIMEOUT_SECONDS 90
   )
 endforeach()
+# Two arcs along an almost coincident cap have the same endpoints.
+# Their first pairing leaves the other two trims with the same sense.
+add_brep_boolean_success_case(
+  brep_boolean_paired_rims brep_boolean_trim_ends paired.r
+  --require-faces 14 --require-trim-closure --require-material-match
+  --ray-tolerance 0.000005 TIMEOUT_SECONDS 120
+)
 # Reflect the same shell through the XZ plane. Even with the bore
 # first, an inward base frame lost two strips on the last cutter.
 add_brep_boolean_success_case(

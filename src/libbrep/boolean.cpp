@@ -41096,10 +41096,12 @@ ON_Boolean(ON_Brep *evaluated_brep, const ON_Brep *brep1,
 	const bool unmatched = failure->reason == BREP_BOOLEAN_FAILURE_REASON_UNMATCHED_EDGE;
 	const bool refine_cut = (operation == BOOLEAN_DIFF || operation == BOOLEAN_INTERSECT) &&
 	    (missing_mate || ambiguous || unmatched);
-	// Two remaining edges can come from different rims across a
-	// real gap. Resolve short arcs before deciding which faces meet.
-	const bool unmatched_pair = operation == BOOLEAN_UNION && unmatched &&
-	    failure->output_naked_edges == 2;
+	// The last two edges can come from opposite sides of a narrow
+	// rim even when one has a known section. Resolve the short arcs
+	// before deciding which faces meet.
+	const bool unmatched_pair = operation == BOOLEAN_UNION &&
+	    failure->output_naked_edges == 2 && (unmatched ||
+		failure->reason == BREP_BOOLEAN_FAILURE_REASON_OPEN_SSI_MISSING_MATE);
 	if (status == BREP_BOOLEAN_INDETERMINATE && (refine_cut || unmatched_pair)) {
 	    BooleanEvaluationScope refinement(failure, BOOLEAN_REFINED_TRIM_TOL,
 		BOOLEAN_REFINED_TRIM_TOL);
