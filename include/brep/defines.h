@@ -47,6 +47,9 @@ extern "C++" {
 #if defined(__clang__)
 #  pragma clang diagnostic push
 #endif
+#if defined(_MSC_VER)
+#  pragma warning(push)
+#endif
 #if defined(__GNUC__) && !defined(__clang__)
 #  if (__GNUC__ < 13)
      // There seems to be a problem with multiple pragma diagnostic
@@ -87,6 +90,9 @@ extern "C++" {
 #endif
 #if defined(__clang__)
 #  pragma clang diagnostic pop
+#endif
+#if defined(_MSC_VER)
+#  pragma warning(pop)
 #endif
 
 }
