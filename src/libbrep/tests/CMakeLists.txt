@@ -1010,6 +1010,20 @@ add_brep_boolean_success_case(
   --require-faces 21 --require-trim-closure --require-material-match
   --ray-tolerance 0.000005 TIMEOUT_SECONDS 120
 )
+# The fitted planar trim ends short at both corners. A notch
+# splits the rim, leaving the model curve short as well.
+foreach(layout fitted parted)
+  if(layout STREQUAL "fitted")
+    set(rim_faces 6)
+  else()
+    set(rim_faces 7)
+  endif()
+  add_brep_boolean_success_case(
+    brep_boolean_${layout}_corner brep_boolean_trim_ends ${layout}.r
+    --require-faces ${rim_faces} --max-trim-gap 0.000005 --require-material-match
+    --ray-tolerance 0.000005 TIMEOUT_SECONDS 120
+  )
+endforeach()
 # A wedge penetrates the cylinder by 0.00002 mm. A ray through
 # the overlap must cross one continuous interval in both orders.
 foreach(order shallow reversed)

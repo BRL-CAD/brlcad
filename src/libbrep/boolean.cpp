@@ -38953,6 +38953,84 @@ boolean_restrict_rim(ON_Brep &brep, ON_BrepEdge &edge)
 }
 
 
+static bool
+boolean_extend_planar_arc(ON_NurbsCurve &model, ON_Curve &plane, const ON_Surface &surface,
+    int end, const ON_3dPoint &point, double limit)
+{
+    const ON_Interval span = model.Domain();
+    if (plane.Domain() != span)
+	return false;
+    const ON_3dPoint base = model.PointAt(span[end]);
+    const double speed = model.DerivativeAt(span[end]).Length();
+    if (!(speed > 0.0))
+	return false;
+    // Use the local speed to bound the parameter search. Prove
+    // that the whole continuation fits inside the stitching budget
+    // even if the speed changes or the curve turns back.
+    ON_Interval range = span;
+    range[end] += (end ? limit : -limit) / speed;
+    double t = span[end];
+    if (!range.IsValid() || !model.Extend(range) ||
+	!ON_NurbsCurve_GetClosestPoint(&t, &model, point) ||
+	span.Includes(t) || !range.Includes(t) ||
+	model.PointAt(t).DistanceTo(point) > BOOLEAN_REFINED_TRIM_TOL)
+	return false;
+
+    range[end] = t;
+    if (!plane.Extend(range) || !model.Trim(range) || !model.IsValid() || !plane.IsValid())
+	return false;
+    ON_Interval added(span[end], t);
+    added.MakeIncreasing();
+    ON_NurbsCurve extension(model);
+    if (!extension.Trim(added) || !brep_curve_locus_within_ball(extension, base, limit))
+	return false;
+    const ON_3dPoint target = plane.PointAt(t);
+    return surface.PointAt(target.x, target.y).DistanceTo(point) <= BOOLEAN_REFINED_TRIM_TOL;
+}
+
+
+// A planar trim may be fitted even when the opposite face supplied
+// a sampled edge. Continue its original spans only where the edge,
+// the opposite trim and the vertex already agree. Check both ends
+// before comparing the complete lift with the model edge.
+static std::unique_ptr<ON_Curve>
+boolean_continue_fitted_trim(const ON_BrepTrim &trim, double limit)
+{
+    const ON_BrepEdge *edge = trim.Edge();
+    if (!edge || edge->TrimCount() != 2 || edge->IsClosed() || trim.Degree() <= 1)
+	return nullptr;
+    const ON_BrepTrim &peer = *edge->Trim(edge->Trim(0) == &trim ? 1 : 0);
+    std::unique_ptr<ON_Curve> adjusted;
+    ON_NurbsCurve model;
+    for (int end = 0; end < 2; ++end) {
+	const int side = trim.m_bRev3d ? 1 - end : end;
+	const ON_3dPoint point = edge->Vertex(side)->Point();
+	const double gap = boolean_lifted_trim_endpoint(trim, end).DistanceTo(point);
+	if (gap <= INTERSECTION_TOL)
+	    continue;
+	if (!(gap <= limit) || edge->PointAt(edge->Domain()[side]).DistanceTo(point) > INTERSECTION_TOL ||
+	    boolean_lifted_trim_endpoint(peer, side != peer.m_bRev3d).DistanceTo(point) > INTERSECTION_TOL)
+	    return nullptr;
+	if (!adjusted) {
+	    adjusted.reset(trim.DuplicateCurve());
+	    std::unique_ptr<ON_Curve> lift(pushup_affine_boolean_curve(trim.SurfaceOf(), trim));
+	    if (!adjusted || !lift || lift->GetNurbForm(model) != 1)
+		return nullptr;
+	}
+	if (!boolean_extend_planar_arc(model, *adjusted, *trim.SurfaceOf(), end, point, limit))
+	    return nullptr;
+    }
+    if (!adjusted)
+	return nullptr;
+    std::unique_ptr<ON_Curve> lift(pushup_affine_boolean_curve(trim.SurfaceOf(), *adjusted));
+    bool reversed = false;
+    if (!lift || !brep_curves_coincident(*lift, *edge, INTERSECTION_TOL, &reversed) ||
+	reversed != trim.m_bRev3d)
+	return nullptr;
+    return adjusted;
+}
+
+
 // The wall may reach the corner before the planar trim and its
 // model curve. Continue their common NURBS span only when the
 // existing wall trim certifies the resulting curve.
@@ -39001,32 +39079,8 @@ boolean_continue_rim(ON_Brep &brep, ON_BrepEdge &edge, int end, double limit)
     ON_NurbsCurve model;
     if (edge.GetNurbForm(model) != 1)
 	return false;
-    const double speed = model.DerivativeAt(span[end]).Length();
-    if (!(speed > 0.0))
-	return false;
-    // Use the local speed to bound the parameter search. Prove
-    // that the whole continuation fits inside the stitching budget
-    // even if the speed changes or the curve turns back.
-    ON_Interval range = span;
-    range[end] += (end ? limit : -limit) / speed;
-    double t = span[end];
-    if (!range.IsValid() || !model.Extend(range) ||
-	!ON_NurbsCurve_GetClosestPoint(&t, &model, point) ||
-	span.Includes(t) || !range.Includes(t) ||
-	model.PointAt(t).DistanceTo(point) > BOOLEAN_REFINED_TRIM_TOL)
-	return false;
-
-    range[end] = t;
     std::unique_ptr<ON_Curve> plane(cap->DuplicateCurve());
-    if (!plane || !plane->Extend(range) || !model.Trim(range) || !model.IsValid() || !plane->IsValid())
-	return false;
-    ON_Interval added(span[end], t);
-    added.MakeIncreasing();
-    ON_NurbsCurve extension(model);
-    if (!extension.Trim(added) || !brep_curve_locus_within_ball(extension, base, limit))
-	return false;
-    const ON_3dPoint target = plane->PointAt(t);
-    if (cap->SurfaceOf()->PointAt(target.x, target.y).DistanceTo(point) > BOOLEAN_REFINED_TRIM_TOL)
+    if (!plane || !boolean_extend_planar_arc(model, *plane, *cap->SurfaceOf(), end, point, limit))
 	return false;
     int orientation = -1;
     if (!parameter_curve_lifts_to_model_curve(cap->SurfaceOf(), plane.get(),
@@ -39040,20 +39094,20 @@ boolean_continue_rim(ON_Brep &brep, ON_BrepEdge &edge, int end, double limit)
     ON_BrepTrim &other = brep.m_T[index];
     if (!other.Edge() || other.Edge() == &edge)
 	return false;
-    std::unique_ptr<ON_Curve> adjusted(boolean_adjusted_endpoint(other, !end, target));
-    if (!adjusted || !boolean_planar_spans_agree(other, *adjusted, BN_TOL_DIST))
-	return false;
+    std::unique_ptr<ON_Curve> adjusted;
+    if (other.Degree() == 1) {
+	const ON_3dPoint target = plane->PointAt(plane->Domain()[end]);
+	adjusted.reset(boolean_adjusted_endpoint(other, !end, target));
+	if (!adjusted || !boolean_planar_spans_agree(other, *adjusted, BN_TOL_DIST))
+	    return false;
+    } else {
+	adjusted = boolean_continue_fitted_trim(other, limit);
+	if (!adjusted)
+	    return false;
+    }
     std::unique_ptr<ON_Curve> replacement(model.DuplicateCurve());
     return replacement && boolean_install_rim(brep, edge, *cap, other,
 	replacement, plane, adjusted);
-}
-
-
-static ON_3dPoint
-boolean_lifted_trim_endpoint(const ON_BrepTrim &trim, bool last)
-{
-    const ON_3dPoint uv = trim.PointAt(trim.Domain()[last]);
-    return trim.SurfaceOf()->PointAt(uv.x, uv.y);
 }
 
 
@@ -39146,6 +39200,23 @@ boolean_align_stitched_corners(ON_Brep &brep, const ON_Brep &a,
 		    return false;
 	    }
 	}
+    }
+
+    // A multi-span edge can already reach the vertex at both ends.
+    // Its planar trim still needs the same continuation as a split rim.
+    for (int i = 0; i < brep.m_T.Count(); ++i) {
+	ON_BrepTrim &trim = brep.m_T[i];
+	ON_BrepEdge *edge = trim.Edge();
+	if (!edge || trim.Degree() <= 1)
+	    continue;
+	if (boolean_trim_endpoint_gap(trim, *edge, 0) <= BN_TOL_DIST &&
+	    boolean_trim_endpoint_gap(trim, *edge, 1) <= BN_TOL_DIST)
+	    continue;
+	auto adjusted = boolean_continue_fitted_trim(trim, stitch_tolerance);
+	if (!adjusted || !trim.ChangeTrimCurve(brep.AddTrimCurve(adjusted.release())))
+	    return false;
+	if (edge->m_edge_user.i == BOOLEAN_CERTIFIED_EDGE_TOLERANCE_TAG)
+	    edge->m_edge_user.i = 0;
     }
     return boolean_maximum_trim_gap(brep) <= BN_TOL_DIST;
 }

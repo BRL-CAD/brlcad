@@ -229,6 +229,22 @@ boolean_cap_chart(const ON_BrepFace &face,
 }
 
 
+inline ON_3dPoint
+boolean_lifted_trim_endpoint(const ON_BrepTrim &trim, bool last)
+{
+    const ON_3dPoint uv = trim.PointAt(trim.Domain()[last]);
+    return trim.SurfaceOf()->PointAt(uv.x, uv.y);
+}
+
+
+inline double
+boolean_trim_endpoint_gap(const ON_BrepTrim &trim, const ON_BrepEdge &edge, int end)
+{
+    const int side = trim.m_bRev3d ? 1 - end : end;
+    return boolean_lifted_trim_endpoint(trim, end).DistanceTo(edge.PointAt(edge.Domain()[side]));
+}
+
+
 // IsValid accepts the tolerances recorded by the builder.  Measure the
 // physical gap independently on valid solids, including reversed trims.
 inline double
@@ -242,13 +258,9 @@ boolean_maximum_trim_gap(const ON_Brep &solid, bool *offset_side = nullptr)
 	const ON_BrepEdge *edge = trim.Edge();
 	if (!edge)
 	    continue; // Singular trims have no corresponding model edge.
-	const ON_Surface *surface = trim.Face()->SurfaceOf();
 	double gap[2];
 	for (int end = 0; end < 2; ++end) {
-	    const ON_3dPoint uv = trim.PointAt(trim.Domain()[end]);
-	    const ON_3dPoint model = surface->PointAt(uv.x, uv.y);
-	    const int edge_end = trim.m_bRev3d ? 1 - end : end;
-	    gap[end] = model.DistanceTo(edge->PointAt(edge->Domain()[edge_end]));
+	    gap[end] = boolean_trim_endpoint_gap(trim, *edge, end);
 	    worst = std::max(worst, gap[end]);
 	}
 	// A displaced corner alone can result from fitting. A straight
