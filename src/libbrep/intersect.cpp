@@ -1874,6 +1874,49 @@ coincident_bezier_span(const ON_NurbsCurve &arc, const ON_NurbsCurve &path,
 }
 
 
+static bool
+ordered_curve_controls(const ON_NurbsCurve &curve, const ON_3dVector &axis, double roundoff)
+{
+    ON_3dPoint previous;
+    for (int i = 0; i < curve.CVCount(); ++i) {
+	ON_3dPoint p;
+	if (!(curve.Weight(i) > 0.0) || !curve.GetCV(i, p) || !p.IsValid() ||
+	    (i && (p - previous) * axis <= roundoff))
+	    return false;
+	previous = p;
+    }
+    return true;
+}
+
+
+namespace {
+struct CurveSpan {
+    const ON_NurbsCurve &curve;
+    const int index;
+    ON_Interval domain;
+
+    CurveSpan(const ON_NurbsCurve &c, double t) : curve(c),
+	index(ON_NurbsSpanIndex(c.Order(), c.CVCount(), c.Knot(), t, 1, 0))
+    {
+	const int k = index + c.Degree();
+	domain.Set(c.Knot(k - 1), c.Knot(k));
+    }
+
+    // Use a common unit domain in traversal order.
+    bool restrict_to(double start, double end, ON_NurbsCurve &result) const
+    {
+	const ON_Interval range(std::min(start, end), std::max(start, end));
+	ON_BezierCurve piece;
+	return range.IsIncreasing() && domain.Includes(range) &&
+	    curve.ConvertSpanToBezier(index, piece) &&
+	    piece.Trim(ON_Interval(domain.NormalizedParameterAt(range.Min()),
+		domain.NormalizedParameterAt(range.Max()))) &&
+	    (start < end || piece.Reverse()) && piece.GetNurbForm(result);
+    }
+};
+}
+
+
 // Trims of a common arc may have unrelated parameters and different
 // knots. Strictly ordered controls with positive weights make projection
 // onto the chord one-to-one on each curve. Thus any intersection must
@@ -1906,16 +1949,9 @@ coincident_ordered_arcs(const ON_NurbsCurve &first, const ON_NurbsCurve &second,
 	    return false;
     }
     const ON_NurbsCurve *curves[] = {&first, reverse ? &reversed : &second};
-    for (const ON_NurbsCurve *curve : curves) {
-	ON_3dPoint previous;
-	for (int i = 0; i < curve->CVCount(); ++i) {
-	    ON_3dPoint p;
-	    if (!(curve->Weight(i) > 0.0) || !curve->GetCV(i, p) || !p.IsValid() ||
-		(i && (p - previous) * axis <= roundoff))
-		return false;
-	    previous = p;
-	}
-    }
+    for (const ON_NurbsCurve *curve : curves)
+	if (!ordered_curve_controls(*curve, axis, roundoff))
+	    return false;
 
     // Invert the monotone projection down to adjacent representable
     // parameters. Keep knot values exact at shared span boundaries.
@@ -1947,27 +1983,16 @@ coincident_ordered_arcs(const ON_NurbsCurve &first, const ON_NurbsCurve &second,
     // restrictions of just two spans in the same unit parameter.
     double t[] = {ranges[0].Min(), ranges[1].Min()};
     while (t[0] < ranges[0].Max() && t[1] < ranges[1].Max()) {
-	int index[2];
-	ON_Interval span[2];
+	const CurveSpan spans[] = {{*curves[0], t[0]}, {*curves[1], t[1]}};
 	double limit = common.Max();
-	for (int i : {0, 1}) {
-	    const ON_NurbsCurve &c = *curves[i];
-	    index[i] = ON_NurbsSpanIndex(c.Order(), c.CVCount(), c.Knot(), t[i], 1, 0);
-	    const int k = index[i] + c.Degree();
-	    span[i].Set(c.Knot(k - 1), c.Knot(k));
-	    limit = std::min(limit, project(c.PointAt(span[i].Max())));
-	}
+	for (const auto &span : spans)
+	    limit = std::min(limit, project(span.curve.PointAt(span.domain.Max())));
 
 	ON_NurbsCurve pieces[2];
 	for (int i : {0, 1}) {
-	    const ON_NurbsCurve &c = *curves[i];
 	    const double next = common.Max() - limit <= roundoff ? ranges[i].Max() :
-		parameter(c, span[i], limit);
-	    ON_BezierCurve piece;
-	    if (!(next > t[i] && next <= span[i].Max()) ||
-		!c.ConvertSpanToBezier(index[i], piece) ||
-		!piece.Trim(ON_Interval(span[i].NormalizedParameterAt(t[i]),
-		    span[i].NormalizedParameterAt(next))) || !piece.GetNurbForm(pieces[i]))
+		parameter(spans[i].curve, spans[i].domain, limit);
+	    if (!(next > t[i]) || !spans[i].restrict_to(t[i], next, pieces[i]))
 		return false;
 	    t[i] = next;
 	}
@@ -1981,6 +2006,27 @@ coincident_ordered_arcs(const ON_NurbsCurve &first, const ON_NurbsCurve &second,
     if (reverse)
 	rangeB.Set(-rangeB[0], -rangeB[1]);
     return true;
+}
+
+
+// At a shallow crossing many subdivision endpoints can already be
+// within tolerance before Newton takes a step. Keep the accurate hit
+// if both arcs run together all the way from the sample to that hit.
+// A knot, reversal or intervening separation defeats this test.
+static bool
+sample_follows_crossing(const ON_NurbsCurve &first, const ON_NurbsCurve &second,
+    const ON_X_EVENT &sample, const ON_X_EVENT &hit, double tolerance)
+{
+    ON_3dVector axis = hit.m_A[0] - sample.m_A[0];
+    const CurveSpan spanA(first, std::min(sample.m_a[0], hit.m_a[0]));
+    const CurveSpan spanB(second, std::min(sample.m_b[0], hit.m_b[0]));
+    ON_NurbsCurve a, b;
+    return axis.Unitize() &&
+	spanA.restrict_to(sample.m_a[0], hit.m_a[0], a) &&
+	spanB.restrict_to(sample.m_b[0], hit.m_b[0], b) &&
+	ordered_curve_controls(a, axis, ON_ZERO_TOLERANCE) &&
+	ordered_curve_controls(b, axis, ON_ZERO_TOLERANCE) &&
+	coincident_nurbs_interval(a, b, tolerance);
 }
 
 
@@ -2392,6 +2438,19 @@ ON_Intersect(const ON_Curve *curveA,
 	x.Append(pending);
     }
 
+    // Only consolidate interior samples of planar conics. Keep every
+    // resolved root and contacts at the ends of either requested range.
+    std::vector<int> roots;
+    if (points.Count() > 1 && first && second && first->Degree() == 2 &&
+	second->Degree() == 2 && first->Dimension() == 2 && second->Dimension() == 2) {
+	for (int i = 0; i < points.Count(); ++i) {
+	    if (points[i].m_A[0].DistanceTo(points[i].m_B[0]) <= ON_ZERO_TOLERANCE &&
+		equivalence_domainA.Includes(points[i].m_a[0]) &&
+		equivalence_domainB.Includes(points[i].m_b[0]))
+		roots.push_back(i);
+	}
+    }
+
     // the intersection points shouldn't be inside the overlapped parts.
     int overlap_events = x.Count();
     for (int i = 0; i < points.Count(); i++) {
@@ -2401,9 +2460,17 @@ ON_Intersect(const ON_Curve *curveA,
 		break;
 	    }
 	}
-	if (j == overlap_events) {
-	    x.Append(points[i]);
-	}
+	if (j < overlap_events)
+	    continue;
+	const ON_X_EVENT &point = points[i];
+	if (!roots.empty() && point.m_A[0].DistanceTo(point.m_B[0]) > ON_ZERO_TOLERANCE &&
+	    equivalence_domainA.Includes(point.m_a[0], true) &&
+	    equivalence_domainB.Includes(point.m_b[0], true) &&
+	    std::any_of(roots.begin(), roots.end(), [&](int root) {
+		return sample_follows_crossing(*first, *second, point, points[root], isect_tol);
+	    }))
+	    continue;
+	x.Append(point);
     }
 
     if (treeA == NULL) {

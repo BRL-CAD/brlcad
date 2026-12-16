@@ -10,6 +10,7 @@
 #include "common.h"
 
 #include <cmath>
+#include <initializer_list>
 #include <memory>
 
 #include "bu/app.h"
@@ -479,6 +480,58 @@ check_near_linear_curve_overlap()
 }
 
 
+// With identical weights and strictly ordered x controls, intersections
+// must have the same parameter. Only the homogeneous y difference matters.
+static int
+check_shallow_conics(double start, double middle, double end,
+    std::initializer_list<double> expected)
+{
+    // Keep subdivision chords measurably curved near the crossings.
+    const double width = 256.0, weight = 0.75;
+    ON_NurbsCurve a(2, true, 3, 3);
+    ON_4dPoint control(weight * width * 0.5, weight * width, 0.0, weight);
+    if (!a.MakeClampedUniformKnotVector() ||
+	!a.SetCV(0, ON_3dPoint::Origin) || !a.SetCV(1, control) ||
+	!a.SetCV(2, ON_3dPoint(width, 0.0, 0.0)))
+	return 1;
+
+    ON_NurbsCurve b(a);
+    control.y += middle * INTERSECTION_TOL;
+    if (!b.SetCV(0, ON_3dPoint(0.0, start * INTERSECTION_TOL, 0.0)) ||
+	!b.SetCV(1, control) ||
+	!b.SetCV(2, ON_3dPoint(width, end * INTERSECTION_TOL, 0.0)))
+	return 1;
+
+    for (bool reverse : {false, true}) {
+	if (reverse && !b.Reverse())
+	    return 1;
+	for (bool swap : {false, true}) {
+	    ON_SimpleArray<ON_X_EVENT> events;
+	    const int count = ON_Intersect(swap ? &b : &a, swap ? &a : &b, events, INTERSECTION_TOL);
+	    if (count != (int)expected.size() || events.Count() != count) {
+		bu_log("Shallow conics returned %d events, expected %zu\n", count, expected.size());
+		return 1;
+	    }
+	    for (double t : expected) {
+		bool found = false;
+		for (int i = 0; i < count; ++i) {
+		    const ON_X_EVENT &e = events[i];
+		    if (e.m_type == ON_X_EVENT::ccx_point &&
+			NEAR_EQUAL(swap ? e.m_b[0] : e.m_a[0], t, ON_ZERO_TOLERANCE) &&
+			NEAR_EQUAL(swap ? e.m_a[0] : e.m_b[0], reverse ? -t : t, ON_ZERO_TOLERANCE))
+			found = true;
+		}
+		if (!found) {
+		    bu_log("Missing conic contact at %g (reverse %d, swap %d)\n", t, reverse, swap);
+		    return 1;
+		}
+	    }
+	}
+    }
+    return 0;
+}
+
+
 // The second span crosses the shared parabola at parameter 1/3 on
 // the first curve and 1 + 2/3 on the second. Testing the first range
 // alone would discard this additional contact.
@@ -746,6 +799,11 @@ main(int, char *argv[])
 	check_tapered_surface_overlap() +
 	check_curve_samples_do_not_prove_overlap() +
 	check_near_linear_curve_overlap() +
+	// A single root, the same root with two near endpoints, and
+	// two distinct roots of 3 - 16 t (1 - t).
+	check_shallow_conics(-4.0, 0.0, 4.0, {0.5}) +
+	check_shallow_conics(-0.75, 0.0, 0.75, {0.0, 0.5, 1.0}) +
+	check_shallow_conics(3.0, -5.0, 3.0, {0.25, 0.75}) +
 	check_overlap_and_crossing() +
 	check_reparameterized_span() +
 	check_partial_spans() +
