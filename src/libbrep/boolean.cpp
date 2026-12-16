@@ -17438,7 +17438,8 @@ std::vector<ON_SimpleArray<ON_Curve *> >
 split_face_into_loops(
     const TrimmedFace *orig_face,
     LinkedCurve &linked_curve,
-    bool &chord)
+    bool &chord,
+    bool &snapped_hit)
 {
     std::vector<ON_SimpleArray<ON_Curve *> > out;
     chord = false;
@@ -18016,6 +18017,19 @@ split_face_into_loops(
 		"SSI curves over %.17g -> %.17g.\n", segments_on_SSI.Count(),
 		linked_curve.m_ssi_curves.Count(), t1, t2);
 	}
+	// Splitting close to a knot can return the original endpoint.
+	// A straight section can recover the requested interval, but
+	// only if the unsplit chain actually reached the boundary hit.
+	for (int end : {0, 1}) {
+	    const ON_Curve *piece = segments_on_SSI[end ? segments_on_SSI.Count() - 1 : 0];
+	    const auto *section = BooleanSectionData::Get(*piece);
+	    if (!section || section->index < 0 || !ON_LineCurve::Cast(piece))
+		continue;
+	    const double gap = piece->PointAt(piece->Domain()[end]).DistanceTo(hits[end]);
+	    if (gap > boolean_loop_closure_tolerance(split_tolerance.point) &&
+		linked_curve.Curve()->PointAt(end ? t2 : t1).DistanceTo(hits[end]) <= split_tolerance.point)
+		snapped_hit = true;
+	}
 	if (need_reverse) {
 	    bool reversed = true;
 	    for (int segment_index = 0;
@@ -18202,7 +18216,8 @@ free_loops(std::vector<ON_SimpleArray<ON_Curve *> > &loops)
 static ON_SimpleArray<TrimmedFace *>
 split_trimmed_face(
     const TrimmedFace *orig_face,
-    ON_ClassArray<LinkedCurve> &ssx_curves)
+    ON_ClassArray<LinkedCurve> &ssx_curves,
+    bool &snapped_hit)
 {
     ON_SimpleArray<TrimmedFace *> out;
     out.Append(orig_face->Duplicate());
@@ -18283,7 +18298,7 @@ split_trimmed_face(
 	    ssx_curves[i].AppendCurvesToArray(loop);
 	    ssx_loops.push_back(loop);
 	} else {
-	    ssx_loops = split_face_into_loops(orig_face, ssx_curves[i], chord);
+	    ssx_loops = split_face_into_loops(orig_face, ssx_curves[i], chord, snapped_hit);
 	}
 
 	// combine each intersection loop with the original face (or
@@ -24029,6 +24044,7 @@ struct BooleanFaceClassification {
     BooleanWallPairs *m_projected_planes = nullptr;
     const BooleanWallPairs *m_resolve_planes = nullptr;
     bool m_second_spans_shells = false;
+    bool m_snapped_hit = false;
 };
 
 
@@ -28064,7 +28080,7 @@ get_evaluated_faces(
 
 	ON_SimpleArray<TrimmedFace *> splitted;
 	try {
-	    splitted = split_trimmed_face(first, linked_curves);
+	    splitted = split_trimmed_face(first, linked_curves, classification.m_snapped_hit);
 	} catch (...) {
 	    record_boolean_failure(BREP_BOOLEAN_FAILURE_STAGE_FACE_SPLITTING,
 		BREP_BOOLEAN_FAILURE_REASON_FACE_SPLIT);
@@ -37881,6 +37897,7 @@ collapsed_boolean_seam(const ON_BrepFace &face)
 struct BooleanUnionEvidence {
     BooleanWallPairs projected_planes;
     bool second_spans_shells = false;
+    bool snapped_hit = false;
     bool displaced_trim = false;
     bool naked_cycle = false;
 };
@@ -39128,7 +39145,8 @@ evaluate_boolean(ON_Brep *evaluated_brep, const ON_Brep *brep1,
     const ON_Brep *brep2, op_type operation,
     double max_corner_motion = BREP_EDGE_MISS_TOLERANCE,
     bool prefer_planar = false, BooleanUnionEvidence *evidence = nullptr,
-    const BooleanWallPairs *resolve_planes = nullptr)
+    const BooleanWallPairs *resolve_planes = nullptr,
+    double edge_tolerance = INTERSECTION_TOL)
 {
     static int calls = 0;
     ++calls;
@@ -39341,7 +39359,6 @@ evaluate_boolean(ON_Brep *evaluated_brep, const ON_Brep *brep1,
     // A narrow cut can disappear altogether and still leave a closed
     // solid. Resolve it before clipping, and keep the same resolution
     // for matching and collapsing edges during assembly.
-    double edge_tolerance = INTERSECTION_TOL;
     if ((operation == BOOLEAN_DIFF || operation == BOOLEAN_INTERSECT) &&
 	boolean_ssi_tolerance >= INTERSECTION_TOL &&
 	boolean_thin_overlap(*brep1, *brep2, BOOLEAN_REFINED_TRIM_TOL))
@@ -39370,8 +39387,10 @@ evaluate_boolean(ON_Brep *evaluated_brep, const ON_Brep *brep1,
 	classification.m_resolve_planes = resolve_planes;
 	get_evaluated_faces(trimmed.faces, brep1, brep2, brep1_bbox,
 	    brep2_bbox, operation, shared_curves, preserved_components, classification);
-	if (evidence)
+	if (evidence) {
 	    evidence->second_spans_shells = classification.m_second_spans_shells;
+	    evidence->snapped_hit = classification.m_snapped_hit;
+	}
     } catch (...) {
 	record_boolean_failure(BREP_BOOLEAN_FAILURE_STAGE_SSI_PROCESSING,
 	    BREP_BOOLEAN_FAILURE_REASON_SSI_PROCESSING);
@@ -40311,28 +40330,37 @@ ON_Boolean(ON_Brep *evaluated_brep, const ON_Brep *brep1,
 	// A successful stitch can still put a trim endpoint off its
 	// edge. Check the physical gap after every recovery path. Keep
 	// the tighter threshold for a suppressed rim.
-	if (status == BREP_BOOLEAN_SUCCESS) {
-	    double error = boolean_maximum_trim_gap(*evaluated_brep);
+	const bool open_split = status == BREP_BOOLEAN_INDETERMINATE && evidence.snapped_hit;
+	if (status == BREP_BOOLEAN_SUCCESS || open_split) {
+	    double error = open_split ? ON_DBL_MAX : boolean_maximum_trim_gap(*evaluated_brep);
 	    const double limit = boolean_rim_contact ? INTERSECTION_TOL : BN_TOL_DIST;
-	    const bool projected = !evidence.projected_planes.empty() && error > INTERSECTION_TOL;
-	    if (error > limit || projected) {
-		enum class Trial { SECTION, ARCS, RIMS, PLANES };
+	    const bool projected = !open_split && !evidence.projected_planes.empty() &&
+		error > INTERSECTION_TOL;
+	    const bool snapped = evidence.snapped_hit && error > INTERSECTION_TOL;
+	    if (error > limit || projected || snapped) {
+		enum class Trial { SECTION, ARCS, RIMS, PLANES, SPLIT };
 		auto refine = [&](double tolerance, Trial trial) {
 		    ON_Brep candidate;
 		    brep_boolean_failure_info diagnostic;
 		    BooleanEvaluationScope refinement(&diagnostic, tolerance, tolerance);
 		    boolean_preserve_trim_clearance = trial == Trial::RIMS;
-		    if (trial == Trial::ARCS)
+		    if (trial == Trial::ARCS || trial == Trial::SPLIT)
 			boolean_arc_tolerance = tolerance;
 		    try {
 			const int refined = evaluate_boolean(&candidate, brep1, brep2, operation,
 			    BREP_EDGE_MISS_TOLERANCE, false, nullptr,
-			    trial == Trial::PLANES ? &evidence.projected_planes : nullptr);
+			    trial == Trial::PLANES ? &evidence.projected_planes : nullptr,
+			    trial == Trial::SPLIT ? tolerance : INTERSECTION_TOL);
 			if (refined == BREP_BOOLEAN_SUCCESS) {
 			    const double gap = boolean_maximum_trim_gap(candidate);
 			    const bool same_accuracy = trial == Trial::PLANES && gap <= limit &&
 				gap <= error + boolean_coordinate_roundoff_tolerance(candidate.BoundingBox());
+			    if (status == BREP_BOOLEAN_INDETERMINATE && gap > limit)
+				return BREP_BOOLEAN_FAILURE_REASON_NONE;
 			    if (gap < error || same_accuracy) {
+				if (status == BREP_BOOLEAN_INDETERMINATE)
+				    *failure = diagnostic;
+				status = refined;
 				*evaluated_brep = candidate;
 				error = gap;
 			    }
@@ -40352,6 +40380,10 @@ ON_Boolean(ON_Brep *evaluated_brep, const ON_Brep *brep1,
 		// unrelated pair at its usual intersection tolerance.
 		if (projected)
 		    refine(INTERSECTION_TOL, Trial::PLANES);
+		// Resolve the hit, its partner and the short connecting
+		// edge at the same precision throughout assembly.
+		if (snapped && (open_split || (status == BREP_BOOLEAN_SUCCESS && error > INTERSECTION_TOL)))
+		    refine(BOOLEAN_REFINED_TRIM_TOL, Trial::SPLIT);
 		if (status == BREP_BOOLEAN_SUCCESS && error > limit) {
 		    const bool displaced = error > BREP_EDGE_MISS_TOLERANCE;
 		    const double tolerance = displaced ?

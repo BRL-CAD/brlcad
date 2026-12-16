@@ -874,6 +874,14 @@ foreach(order forward reverse)
   )
 endforeach()
 
+# Losing the short return on the first union still produced a solid.
+# Adding the opposite rim then required an approximate reconstruction.
+add_brep_boolean_success_case(
+  brep_boolean_trim_clearance_joined brep_boolean_trim_clearance joined.r
+  --require-faces 12 --require-trim-closure --require-material-match
+  --ray-tolerance 0.000005
+)
+
 # Merging the nearly coplanar sides moved the outer face through
 # the inner face of the second panel. Both solids still passed the
 # validity and trim checks, so also check material at high precision.
