@@ -370,6 +370,14 @@ foreach(part grow shrink tilt)
 endforeach()
 unset(nested_faces)
 
+# Two copies of a bore occur in opposite orders. A third placement
+# belongs only to the second block and must still cut its own hole.
+add_brep_boolean_success_case(
+  brep_boolean_nested_cuts_crossed brep_boolean_nested_cuts crossed.r
+  --require-faces 15 --max-trim-gap 0.000001 --require-material-match
+  --ray-tolerance 0.000005
+)
+
 # The common cutter contains the island. Moving it past the uncut
 # term would silently remove that entire component.
 add_brep_boolean_success_case(
@@ -1733,6 +1741,16 @@ add_exact_corpus_test(havoc 3_r.trot1 tangent_rail 22 16384 TIMEOUT 180 --ray-to
 # An unbalanced subtraction needs a single endpoint contact where
 # iteration along the supporting line reports many short overlaps.
 add_exact_corpus_test(havoc 1_r.trot1 trim_endpoint 21 16384 TIMEOUT 180 --ray-tolerance 0.000005 --require-trim-closure)
+
+# Cutting each branch of the joint independently produced hundreds
+# of fragments along the same bore. The tilted joint needs one of
+# the bores left on each branch until the pieces are joined.
+foreach(component IN ITEMS 1_r.trot10 3_r.trot10)
+  add_exact_corpus_test(havoc ${component} shared_bores 42 65536 TIMEOUT 120
+    --ray-tolerance 0.000005 --max-trim-gap 0.000001)
+endforeach()
+add_exact_corpus_test(havoc 2_r.trot10 shared_bores 56 65536 TIMEOUT 300
+  --ray-tolerance 0.000005 --require-trim-closure)
 
 # Several edges belong to the same pair of faces. Only one can
 # join the two sections on each side of the cylindrical wall.

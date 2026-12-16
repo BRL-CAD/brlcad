@@ -1319,6 +1319,21 @@ trees_identical(const union tree *first, const union tree *second)
 }
 
 
+// Each occurrence can be used just once. The order of successive
+// subtractions does not matter, but a different transform does.
+static bool
+take_cutter(std::vector<const union tree *> &tools, const union tree *needle)
+{
+    const auto match = std::find_if(tools.begin(), tools.end(),
+	[needle](const union tree *item) { return trees_identical(item, needle); });
+    if (match == tools.end())
+	return false;
+    *match = tools.back();
+    tools.pop_back();
+    return true;
+}
+
+
 /* (A - B) - C and (A - C) - B both remove the union of B and C.
  * Follow only the left spine.  A right subtree such as (B - C) is
  * one cutter, and matching it includes all its leaf transforms. */
@@ -1338,14 +1353,8 @@ reordered_subtractions(const union tree *first, const union tree *second)
 	return false;
 
     while (!unmatched.empty()) {
-	const union tree *cutter = second->tr_b.tb_right;
-	auto match = std::find_if(unmatched.begin(), unmatched.end(),
-	    [cutter](const union tree *other) { return trees_identical(cutter, other); });
-	if (match == unmatched.end())
+	if (!take_cutter(unmatched, second->tr_b.tb_right))
 	    return false;
-	// A repeated cutter must consume a separate occurrence each time.
-	*match = unmatched.back();
-	unmatched.pop_back();
 	second = second->tr_b.tb_left;
     }
     return true;
@@ -2475,10 +2484,9 @@ merge_clipped_terms(const union tree *a, const union tree *b, std::list<union tr
 
 
 static const union tree *
-cut_joined_terms(const std::vector<const union tree *> &terms,
-    const std::vector<const union tree *> &tools, std::list<union tree> &path)
+apply_cuts(const union tree *joined, const std::vector<const union tree *> &tools,
+    std::list<union tree> &path)
 {
-    const union tree *joined = join_union_terms(terms, path);
     // The walk down the left branches encountered the last cut first.
     for (auto it = tools.rbegin(); it != tools.rend(); ++it) {
 	path.emplace_back();
@@ -2489,46 +2497,127 @@ cut_joined_terms(const std::vector<const union tree *> &terms,
 }
 
 
-// Repeating a sequence of cuts on every leaf can split the same
-// narrow strip into several nearly coincident walls. Cut the complete
-// union once. Leave single cuts and partially shared sequences to the
-// existing planner so a prefix cannot change a later shared boundary.
+static const union tree *
+cut_joined_terms(const std::vector<const union tree *> &terms,
+    const std::vector<const union tree *> &tools, std::list<union tree> &path)
+{
+    return apply_cuts(join_union_terms(terms, path), tools, path);
+}
+
+
+// Only regroup differences of leaves. A compound right operand is
+// one cutter, and an intersection may have its own clipping plan.
+struct LeafDifference {
+    const union tree *base;
+    std::vector<const union tree *> tools;
+
+    explicit LeafDifference(const union tree *term) : base(term)
+    {
+	while (base && base->tr_op == OP_SUBTRACT) {
+	    const auto *tool = base->tr_b.tb_right;
+	    if (!tool || tool->tr_op != OP_DB_LEAF)
+		break;
+	    tools.push_back(tool);
+	    base = base->tr_b.tb_left;
+	}
+	if (!base || base->tr_op != OP_DB_LEAF)
+	    tools.clear();
+    }
+
+    const union tree *without(const std::vector<const union tree *> &shared,
+	    std::list<union tree> &path, bool &reordered) const
+    {
+	if (tools.size() < shared.size())
+	    return nullptr;
+	if (tools.size() == shared.size() &&
+	    std::equal(tools.begin(), tools.end(), shared.begin(), trees_identical))
+	    return base;
+
+	std::vector<const union tree *> remaining(shared), local;
+	bool crossed = false;
+	for (const auto *tool : tools) {
+	    const size_t index = shared.size() - remaining.size();
+	    if (!take_cutter(remaining, tool))
+		local.push_back(tool);
+	    else if (!trees_identical(tool, shared[index]))
+		crossed = true;
+	}
+	if (!remaining.empty())
+	    return nullptr;
+	reordered = reordered || crossed;
+	return apply_cuts(base, local, path);
+    }
+};
+
+
+// Cutting neighboring pieces in different orders creates independent
+// approximations of the same crossing curves. Lift a complete sequence
+// from one piece only if every other piece in the group shares it.
+// Keep all private cuts local, including their original order.
 static const union tree *
 factor_repeated_cuts(const std::vector<const union tree *> &terms,
-    std::list<union tree> &path)
+    std::list<union tree> &path, const union tree *&alternate)
 {
-    std::vector<const union tree *> tools;
-    for (auto node = terms.front(); node && node->tr_op == OP_SUBTRACT;
-	 node = node->tr_b.tb_left) {
-	const union tree *tool = node->tr_b.tb_right;
-	if (!tool || tool->tr_op != OP_DB_LEAF)
-	    return nullptr;
-	tools.push_back(tool);
-    }
-    if (tools.size() < 2)
-	return nullptr;
+    std::vector<LeafDifference> pieces;
+    pieces.reserve(terms.size());
+    for (const auto *term : terms)
+	pieces.emplace_back(term);
 
-    std::vector<const union tree *> bases;
-    for (auto term : terms) {
-	for (const auto *tool : tools) {
-	    if (!term || term->tr_op != OP_SUBTRACT ||
-		!trees_identical(term->tr_b.tb_right, tool))
-		return nullptr;
-	    term = term->tr_b.tb_left;
+    std::vector<const union tree *> groups, staged;
+    for (size_t begin = 0, end = 0; begin < terms.size(); begin = end) {
+	groups.push_back(terms[begin]);
+	staged.push_back(terms[begin]);
+	end = begin + 1;
+	if (end == terms.size())
+	    break;
+
+	const auto &a = pieces[begin].tools;
+	const auto &b = pieces[end].tools;
+	const auto &tools = a.size() <= b.size() ? a : b;
+	if (tools.size() < 2)
+	    continue;
+
+	bool crossed = false;
+	std::vector<const union tree *> bases;
+	for (size_t i = begin; i < pieces.size(); ++i) {
+	    const auto *base = pieces[i].without(tools, path, crossed);
+	    if (!base)
+		break;
+	    bases.push_back(base);
 	}
-	if (!term || term->tr_op != OP_DB_LEAF)
-	    return nullptr;
-	bases.push_back(term);
+	if (bases.size() < 2)
+	    continue;
+
+	end = begin + bases.size();
+	groups.back() = cut_joined_terms(bases, tools, path);
+	if (!crossed) {
+	    staged.back() = groups.back();
+	    continue;
+	}
+
+	// If the joint cannot be cut as a whole, leave the other
+	// bores on their original pieces. Try just one alternate
+	// tree, regardless of how many groups have crossing cuts.
+	const std::vector<const union tree *> first{tools.back()};
+	for (size_t i = 0; i < bases.size(); ++i)
+	    bases[i] = pieces[begin + i].without(first, path, crossed);
+	staged.back() = cut_joined_terms(bases, first, path);
     }
-    return cut_joined_terms(bases, tools, path);
+    // Keep an ordered prefix with its neighbors unless a change of
+    // order requires regrouping or the cuts span the complete union.
+    if (groups != staged)
+	alternate = join_union_terms(staged, path);
+    else if (groups.size() != 1 || terms.size() < 2)
+	return nullptr;
+    return join_union_terms(groups, path);
 }
 
 
 static bool
 factor_clipped_union(std::vector<const union tree *> &terms,
-    union tree &result, std::list<union tree> &path)
+    union tree &result, std::list<union tree> &path, const union tree *&alternate)
 {
-    if (const auto *factored = factor_repeated_cuts(terms, path)) {
+    if (const auto *factored = factor_repeated_cuts(terms, path, alternate)) {
 	result = *factored;
 	return true;
     }
@@ -3900,14 +3989,16 @@ conv_tree(
 		    factor_disjoint_cuts(terms, dbip, tol, path) : nullptr;
 		if (shared)
 		    difference = *shared;
+		const union tree *staged = nullptr;
 		const bool clipped = t->tr_op == OP_UNION &&
-		    (shared || (whole_union && factor_clipped_union(terms, difference, path)) ||
+		    (shared || (whole_union && factor_clipped_union(terms, difference, path, staged)) ||
 		     join_at_shared_cut(first, second, dbip, inner, difference, path));
 		const bool reordered = t->tr_op == OP_UNION ?
 		    clipped || factor_common_cut(first, second, inner, difference, path) ||
 		    join_before_boring(first, second, dbip, tol, difference, path) :
 		    ordered || grouped || paired_tgc_cuts(first, second, dbip, tol, inner, difference);
-		if (reordered) {
+		const union tree *plan = reordered ? &difference : nullptr;
+		while (plan) {
 		    // A reordered operation can be harder than the original.
 		    // Keep the original tree as a fallback, within the
 		    // same intersection work budget.
@@ -3926,9 +4017,9 @@ conv_tree(
 			trial.retrying_exact = true;
 		    trial.capture_failure_snapshot = false;
 		    if (t == state.root_tree)
-			trial.root_tree = &difference;
+			trial.root_tree = plan;
 		    ON_Brep *candidate = *b;
-		    const int status = conv_tree(&candidate, &difference, dbip, tol,
+		    const int status = conv_tree(&candidate, plan, dbip, tol,
 			NULL, bound, finite_context, tree_path + ".S", model_expansion, trial);
 		    if (status >= BREP_BOOLEAN_SUCCESS || status == BREP_BOOLEAN_BUDGET_EXCEEDED) {
 			trial.root_tree = state.root_tree;
@@ -3942,6 +4033,9 @@ conv_tree(
 			return status;
 		    }
 		    (*b)->Destroy();
+		    // Never branch again while replaying a larger expression.
+		    plan = chain_trial && boolean_status_retryable(status) ? staged : nullptr;
+		    staged = nullptr;
 		}
 	    }
 	    if (t->tr_op == OP_XOR && regularization != NULL) {
