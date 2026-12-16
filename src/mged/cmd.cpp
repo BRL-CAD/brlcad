@@ -120,21 +120,6 @@ struct WakeEvent {
     Tcl_Event event;
 };
 
-/* Commands with owned worker or subprocess state must translate SIGINT into
- * cooperative cancellation rather than longjmp past their cleanup. */
-enum class command_interrupt_mode {
-    legacy,
-    cooperative
-};
-
-static void
-command_interrupt(int UNUSED(signal_number))
-{
-    if (MGED_STATE)
-	ged_interrupt_request(MGED_STATE->gedp);
-    (void)signal(SIGINT, command_interrupt);
-}
-
 struct AsyncCommandState {
     Tcl_Interp *search_interp = nullptr;
 };
@@ -319,8 +304,6 @@ mged_terminal_columns(struct mged_state *s)
  * In both cases the caller's stack frame remains valid for the entire call.
  * Commands which service their own events can disable worker dispatch to
  * retain toolkit thread ownership while using the same command-state guard.
- * Cooperative mode translates terminal SIGINT into that command state rather
- * than allowing MGED's legacy signal handlers to bypass command cleanup.
  */
 static int
 finish_ged_command(struct mged_state *s, int command_result)
@@ -343,7 +326,6 @@ finish_ged_command(struct mged_state *s, int command_result)
 
 static int
 run_ged_async(struct mged_state *s, std::function<int()> func,
-	command_interrupt_mode interrupt_mode = command_interrupt_mode::legacy,
 	bool use_worker = true)
 {
     /* In classic / non-interactive mode there is no GUI to keep responsive,
@@ -367,22 +349,10 @@ run_ged_async(struct mged_state *s, std::function<int()> func,
     s->cmd_running = 1;
 
     if (!use_worker || s->startup.ui != MGED_UI_GUI) {
-	void (*previous_sigint)(int) = SIG_DFL;
-	if (interrupt_mode == command_interrupt_mode::cooperative) {
-	    previous_sigint = signal(SIGINT, command_interrupt);
-	    if (previous_sigint == SIG_ERR) {
-		bu_log("Unable to install the command interrupt handler.\n");
-		s->command_state = NULL;
-		s->cmd_running = 0;
-		return BRLCAD_ERROR;
-	    }
-	}
+	void (*prev_sigint)(int) = signal(SIGINT, sig_interrupt);
 	int command_result = func();
-	if (interrupt_mode == command_interrupt_mode::cooperative &&
-		signal(SIGINT, previous_sigint) == SIG_ERR) {
-	    bu_log("Unable to restore the command interrupt handler.\n");
-	    command_result = BRLCAD_ERROR;
-	}
+	if (prev_sigint != SIG_ERR)
+	    (void)signal(SIGINT, prev_sigint);
 	delete_search_interp(&command_state);
 	return finish_ged_command(s, command_result);
     }
@@ -394,12 +364,10 @@ run_ged_async(struct mged_state *s, std::function<int()> func,
     std::atomic<bool> done{false};
     std::atomic<int> result{0};
 
-    /* must suppress SIGINT for the duration of the worker pump. Otherwise,
-     * SIGINT would longjmp to the outer frame, skipping worker.join(). SIG_IGN
-     * is just for this window and is restored after .join().  GUI Control-C
-     * uses the cooperative command-state flag instead of a signal longjmp.
-     */
-    void (*prev_sigint)(int) = signal(SIGINT, SIG_IGN);
+    /* Route SIGINT to sig_interrupt for the duration of the worker pump.
+     * sig_interrupt only raises the interrupt flag (it never longjmps),
+     * so worker.join() is always reached. */
+    void (*prev_sigint)(int) = signal(SIGINT, sig_interrupt);
 
     std::thread worker([&]() {
 	int command_result = func();
@@ -429,7 +397,8 @@ run_ged_async(struct mged_state *s, std::function<int()> func,
     worker.join();
 
     /* Restore the caller's SIGINT */
-    (void)signal(SIGINT, prev_sigint);
+    if (prev_sigint != SIG_ERR)
+	(void)signal(SIGINT, prev_sigint);
 
     /* Join establishes that neither the command nor any worker-side cleanup
      * can append more output before the final drain. */
@@ -638,7 +607,7 @@ mged_ged_exec_with_events(struct mged_state *s, int argc, const char *argv[])
      * during-command callback services events while the request is pending. */
     return run_ged_async(s, [&]() -> int {
 	return ged_exec(s->gedp, argc, argv);
-    }, command_interrupt_mode::cooperative, false);
+    }, false);
 }
 
 
@@ -2997,7 +2966,7 @@ cmd_search(ClientData clientData, Tcl_Interp *interpreter, int argc, const char 
 
     ret = run_ged_async(s, [&]() -> int {
 	return ged_exec(s->gedp, argc, (const char **)argv);
-    }, command_interrupt_mode::cooperative);
+    });
     _clear_search_snapshot(s);
     GED_OUTPUT;
 

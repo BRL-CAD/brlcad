@@ -352,6 +352,7 @@ extern void get_attached(struct mged_state *s);
 extern void (*cur_sigint)(int);	/* Current SIGINT status */
 extern void sig2(int);
 extern void sig3(int);
+extern void sig_interrupt(int);
 
 /* mged.c */
 extern void mged_view_callback(struct bview *gvp, void *clientData);

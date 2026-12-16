@@ -488,6 +488,15 @@ sig3(int UNUSED(sig))
 
 
 void
+sig_interrupt(int UNUSED(sig))
+{
+    if (MGED_STATE)
+	ged_interrupt_request(MGED_STATE->gedp);
+    (void)signal(SIGINT, sig_interrupt);
+}
+
+
+void
 new_edit_mats(struct mged_state *s)
 {
     struct mged_dm *save_dm_list;
@@ -1877,6 +1886,7 @@ stdin_input(ClientData clientData, int UNUSED(mask))
 	    if (curr_cmd_list->cl_tie)
 		set_curr_dm(s, curr_cmd_list->cl_tie);
 
+	    (void)signal(SIGINT, SIG_IGN);
 	    cmd_status = cmdline(s, &s->input_str_prefix, 1);
 	    if (cmd_status == CMD_MORE) {
 		/* Remove newline */
@@ -2220,6 +2230,8 @@ mged_finish(struct mged_state *s, int exitcode)
     char place[64];
     struct cmd_list *c;
     int finalize_tcl = (getenv("TCL_FINALIZE_ON_EXIT") != NULL);
+
+    (void)signal(SIGINT, SIG_IGN);
 
     if (!s)
 	exit(exitcode);
