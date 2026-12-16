@@ -552,6 +552,17 @@ add_brep_boolean_success_case(
   --ray-tolerance 0.000005 --require-interval 7999.999984,0,-6500,0,0,1,500,12500
 )
 
+# Refer to the bore through a combination on one side to prevent
+# factoring it out of the union. The inner trim on the round wall
+# must survive a second encounter with the same cylindrical surface.
+foreach(order common opposite)
+  add_brep_boolean_success_case(
+    brep_boolean_shared_bore_${order} brep_boolean_crossed_cylinders ${order}.r
+    --require-faces 11 --require-trim-closure --require-material-match
+    --ray-tolerance 0.000005
+  )
+endforeach()
+
 # Equal elliptical profiles with a small relative shear used to exhaust
 # the intersection budget. Probe the thin wall, common core and outer span.
 set(shear_parts web shared both)

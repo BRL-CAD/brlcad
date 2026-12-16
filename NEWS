@@ -13,6 +13,7 @@ changes made.  See document footer for additional details.
 --- 202X-XX-XX  Release 7.48.0                                     ---
 ----------------------------------------------------------------------
 
+* reduced redundant B-Rep cuts around shared holes - Cliff Yapp
 * stabilized B-Rep intersections of nearly tangent bores - Cliff Yapp
 * resolved competing B-Rep edges at narrow joints - Cliff Yapp
 * paired B-Rep cuts on opposite sides of a shared mask - Cliff Yapp

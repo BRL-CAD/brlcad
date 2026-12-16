@@ -2624,10 +2624,8 @@ struct BooleanBoundarySection {
     const ON_Curve &model;
     BooleanWallPairs *prefer_second;
 
-    const ON_BrepTrim *outer_mate(int index) const
+    const ON_BrepTrim *opposite_trim(const ON_BrepTrim *trim) const
     {
-	const ON_BrepLoop *outer = face.OuterLoop();
-	const ON_BrepTrim *trim = outer ? outer->Trim(index) : nullptr;
 	const ON_BrepEdge *edge = trim ? trim->Edge() : nullptr;
 	if (!edge || edge->TrimCount() != 2)
 	    return nullptr;
@@ -2635,6 +2633,36 @@ struct BooleanBoundarySection {
 	if (!other || other->Edge() != edge || !other->Face() || other->Face() == &face)
 	    return nullptr;
 	return other;
+    }
+
+    const ON_BrepTrim *outer_mate(int index) const
+    {
+	const ON_BrepLoop *outer = face.OuterLoop();
+	return outer ? opposite_trim(outer->Trim(index)) : nullptr;
+    }
+
+    // When both bodies were bored by the same tool, the section
+    // along a hole can already be an entire boundary edge. Comparing
+    // its two independent UV fits can manufacture thousands of point
+    // events. Require the same adjacent wall and the full model arc.
+    bool matches_inner_edge() const
+    {
+	if (face.LoopCount() < 2)
+	    return false;
+
+	for (int i = 0; i < face.LoopCount(); ++i) {
+	    const auto *loop = face.Loop(i);
+	    if (!loop || loop->m_type != ON_BrepLoop::inner)
+		continue;
+	    for (int j = 0; j < loop->TrimCount(); ++j) {
+		const auto *other = opposite_trim(loop->Trim(j));
+		if (!other || !brep_curves_coincident(model, *other->Edge(), boolean_ssi_tolerance))
+		    continue;
+		if (is_same_surface(other->SurfaceOf(), peer.SurfaceOf()))
+		    return true;
+	    }
+	}
+	return false;
     }
 
     bool shared_planar_edge(int index) const
@@ -2696,18 +2724,15 @@ get_curve_intervals_inside_or_on_face(
      * Intersecting those nearly identical representations can manufacture
      * many alternating inside/outside fragments. */
     const bool closed_ssi = curve2D && curve2D->IsClosed() && surface;
-    if (closed_ssi) {
-	if (parameter_curve_is_covered_by_boundary_curves(*curve2D,
-		loop_boundary_curves(face_loops), *surface))
-	{
-	    ON_SimpleArray<ON_Interval> complete;
-	    complete.Append(curve2D->Domain());
-	    if (DEBUG_BREP_BOOLEAN > 1) {
-		bu_log("Boolean SSI parameter curve is certified on the complete "
-		    "face boundary.\n");
-	    }
-	    return complete;
-        }
+    if ((closed_ssi && parameter_curve_is_covered_by_boundary_curves(
+	    *curve2D, loop_boundary_curves(face_loops), *surface)) ||
+	(!closed_ssi && curve2D && section && section->matches_inner_edge()))
+    {
+	ON_SimpleArray<ON_Interval> complete;
+	complete.Append(curve2D->Domain());
+	if (DEBUG_BREP_BOOLEAN > 1)
+	    bu_log("Boolean SSI curve is certified on the face boundary.\n");
+	return complete;
     }
 
     // get curve-loop intersections
