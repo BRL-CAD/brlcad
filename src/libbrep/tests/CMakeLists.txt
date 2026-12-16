@@ -963,6 +963,16 @@ brlcad_add_test(
     --require-trim-closure --require-material-match
 )
 set_tests_properties(brep_corpus_brep_boolean_shell_cap_vertices PROPERTIES TIMEOUT 435)
+# The cutter stops close to the end of a tapered wall. The first
+# subtraction leaves two different chords on the same cap edge.
+# Both orders of intersection must recover without moving a solid.
+foreach(side first last)
+  add_brep_boolean_success_case(
+    brep_boolean_grazing_clip_${side} brep_boolean_trim_ends grazing_${side}.r
+    --require-faces 4 --require-trim-closure --require-material-match
+    --ray-tolerance 0.000005 TIMEOUT_SECONDS 90
+  )
+endforeach()
 # Reflect the same shell through the XZ plane. Even with the bore
 # first, an inward base frame lost two strips on the last cutter.
 add_brep_boolean_success_case(

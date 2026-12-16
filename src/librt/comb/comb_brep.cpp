@@ -2750,6 +2750,32 @@ factor_planar_terms(const std::vector<const union tree *> &terms,
 }
 
 
+// (A - B) intersect C = (A intersect C) - B. Clipping a periodic
+// wall first can keep a grazing cut away from the seam. Limit this
+// retry to three leaves so it cannot replay a long chain of cuts.
+static const union tree *
+clip_before_cut(const union tree *root, std::list<union tree> &path)
+{
+    const auto *cut = root->tr_b.tb_left;
+    const auto *clip = root->tr_b.tb_right;
+    if (!cut || !clip)
+	return nullptr;
+    if (clip->tr_op == OP_SUBTRACT)
+	std::swap(cut, clip);
+    if (cut->tr_op != OP_SUBTRACT || clip->tr_op != OP_DB_LEAF ||
+	!cut->tr_b.tb_left || cut->tr_b.tb_left->tr_op != OP_DB_LEAF ||
+	!cut->tr_b.tb_right || cut->tr_b.tb_right->tr_op != OP_DB_LEAF)
+	return nullptr;
+
+    path.emplace_back();
+    borrow_binary_operands(path.back(), OP_INTERSECT, cut->tr_b.tb_left, clip);
+    const auto *clipped = &path.back();
+    path.emplace_back();
+    borrow_binary_operands(path.back(), OP_SUBTRACT, clipped, cut->tr_b.tb_right);
+    return &path.back();
+}
+
+
 // In (P union (A - B)) union (C - A), adding P first can split the
 // shared wall on A before it meets its mate on C. On failure join
 // the two sides directly, keeping both cuts and the whole prefix.
@@ -4095,15 +4121,21 @@ conv_tree(
 	}
     }
 
-    // Retry a chain at its enclosing operation. A shared wall needs
-    // only the adjacent pair, before local regularization can move it.
-    const union tree *wall = !regularization && !state.retrying_exact && t->tr_op == OP_UNION ?
-	shared_wall_union(t, reduced_path) : nullptr;
+    // Retry a chain at its enclosing operation. Local identities can
+    // resolve adjacent operands before regularization moves them.
+    const union tree *local_retry = nullptr;
     std::unique_ptr<BooleanConversionState> chain_trial;
-    if (!regularization && !state.retrying_exact && (wall || chain_op != t->tr_op) &&
-	(t->tr_op == OP_UNION || (t->tr_op == OP_SUBTRACT && !state.prefer_planar &&
-	    t->tr_b.tb_left && t->tr_b.tb_left->tr_op == OP_SUBTRACT)))
-	chain_trial.reset(new BooleanConversionState(state));
+    if (!regularization && !state.retrying_exact) {
+	if (t->tr_op == OP_UNION)
+	    local_retry = shared_wall_union(t, reduced_path);
+	else if (t->tr_op == OP_INTERSECT && !finite_context)
+	    local_retry = clip_before_cut(t, reduced_path);
+	const bool chain = t->tr_op == OP_UNION ||
+	    (t->tr_op == OP_SUBTRACT && !state.prefer_planar &&
+	     t->tr_b.tb_left && t->tr_b.tb_left->tr_op == OP_SUBTRACT);
+	if (local_retry || (chain && chain_op != t->tr_op))
+	    chain_trial.reset(new BooleanConversionState(state));
+    }
 
     ON_Brep *left = NULL, *right = NULL, *old = NULL;
     int ret = 0;
@@ -4624,7 +4656,7 @@ conv_tree(
     // Try the exact expression before that retry can change its geometry.
     if (chain_trial && boolean_status_retryable(ret)) {
 	std::list<union tree> path;
-	const union tree *alternate = wall ? wall :
+	const union tree *alternate = local_retry ? local_retry :
 	    (t->tr_op == OP_UNION ? factored_union(t, dbip, path) :
 		ordered_subtractions(t, dbip, tol, CutOrder::Retry, path));
 	if (alternate) {
