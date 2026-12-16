@@ -16,7 +16,7 @@ changes made.  See document footer for additional details.
 * fixed false B-Rep overlaps across curve seams - Cliff Yapp
 * prevented false loops at shallow B-Rep rim crossings - Cliff Yapp
 * fixed missed short spans when checking B-Rep edges - Cliff Yapp
-* stopped B-Rep cuts from extending past surface rims - Cliff Yapp
+* stopped B-Rep cuts from extending past shallow rim crossings - Cliff Yapp
 * sped up B-Rep checks on long intersection polylines - Cliff Yapp
 * closed B-Rep unions at shallow wall intersections - Cliff Yapp
 * avoided false B-Rep cuts between nearly tangent rims - Cliff Yapp

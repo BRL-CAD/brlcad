@@ -3788,10 +3788,9 @@ ssi_exits_patch(const ON_Surface &patch, const ON_2dPoint &from,
 
 
 // At a grazing exit a subdivision sample can still lie within tolerance
-// of both surfaces well past a true rim crossing.  The next sample in
-// the chain must already be that crossing.  Check the direction of exit
-// and independently solve the rim intersection from the suspect sample
-// before discarding it.  Never shorten a section at a periodic seam.
+// of both surfaces well past a true rim crossing. Check the direction
+// of exit and independently solve the rim intersection from the suspect
+// sample before discarding it. Never shorten a section at a periodic seam.
 static bool
 ssi_past_rim(const ON_Surface &patch, const ON_Surface &peer,
     const ON_2dPoint &end, const ON_2dPoint &other_end,
@@ -16351,11 +16350,30 @@ ON_Intersect(const ON_Surface *surfA,
 	if (!line || line->Count() < 3)
 	    continue;
 	ON_SimpleArray<int> &polyline = *line;
-	if (beyond_rim(polyline[0], polyline[1], polyline[2]))
-	    polyline.Remove(0);
-	const int tip = polyline.Count() - 1;
-	if (tip >= 2 && beyond_rim(polyline[tip], polyline[tip - 1], polyline[tip - 2]))
-	    polyline.Remove(tip);
+	const int last = polyline.Count() - 1;
+	const auto trim_end = [&](int tip, int step) {
+	    for (int i = tip + step; i > 0 && i < last; i += step) {
+		const int rim = polyline[i];
+		const int interior = polyline[i + step];
+		if (!beyond_rim(polyline[tip], rim, interior))
+		    continue;
+		// Every intervening sample must independently recover this
+		// crossing. A later one cannot discard this exact rim hit.
+		for (int j = tip + step; j != i; j += step) {
+		    if (!beyond_rim(polyline[j], rim, interior))
+			return tip;
+		}
+		return i;
+	    }
+	    return tip;
+	};
+	const int first = trim_end(0, 1);
+	const int end = trim_end(last, -1);
+	if (first >= end || (first == 0 && end == last))
+	    continue;
+	if (first)
+	    std::copy(polyline.Array() + first, polyline.Array() + end + 1, polyline.Array());
+	polyline.SetCount(end - first + 1);
     }
 
     // Merging assigns each sample to only one polyline.  A second

@@ -2197,14 +2197,14 @@ check_tapered_rim_crossings(const ON_3dVector &shift)
 
 
 static int
-check_shallow_rim_exits(double scale)
+check_shallow_rim_exits(double scale, const ON_3dPoint &offset)
 {
     // One wall expands in Y and the other contracts in X. They cross
     // over a narrow band in Z. At the shallower exit, points on the
     // tangent extension can satisfy both surface residuals well past
     // the rim and cause the tracer to double back along the same arc.
     const ON_2dVector rim = scale * ON_2dVector(84, 160);
-    const ON_3dPoint start = scale * ON_3dPoint(0.000148, 0.002028, -0.000643);
+    const ON_3dPoint start = scale * offset;
     ON_NurbsSurface a, b;
     if (!make_elliptical_wall(a, scale * ON_3dPoint(0, 140, -240),
 	    scale * ON_2dVector(84, 20), ON_3dPoint::Origin, rim) ||
@@ -3102,6 +3102,8 @@ main(int, char *argv[])
     bu_setprogname(argv[0]);
     // The gap is resolvable but smaller than the SSI sample spacing.
     const double end_offset = 0.005;
+    const ON_3dPoint rim_offset(0.000148, 0.002028, -0.000643);
+    const double refinement_scale = 16.0;
     return check_sample_order() + check_sampled_section() + check_section_knot() +
 	check_short_open_section() +
 	check_affine_planar_events() + check_planar_ruled_events() +
@@ -3138,8 +3140,11 @@ main(int, char *argv[])
 	check_tapered_rim_crossings(ON_3dVector(-0.00012, -0.001, 0.0002)) +
 	// At model scale a root across the seam can suggest a false
 	// overlap. At the Boolean refinement scale the arc can retrace.
-	check_shallow_rim_exits(1.0) +
-	check_shallow_rim_exits(16.0) +
+	check_shallow_rim_exits(1.0, rim_offset) +
+	check_shallow_rim_exits(refinement_scale, rim_offset) +
+	// Two samples extend past a crossing at opposite ends of the arcs.
+	check_shallow_rim_exits(refinement_scale, ON_3dPoint(0.00015, 0.002, -0.00060)) +
+	check_shallow_rim_exits(refinement_scale, ON_3dPoint(0.00015, 0.002, -0.00061)) +
 	check_disjoint_cylinder_sections(200.0, 0.2, true) +
 	check_disjoint_cylinder_sections(24.0, 0.005, false) +
 	check_parallel_cylinder_sections(5.0, 5.0, 9.98, false) +
