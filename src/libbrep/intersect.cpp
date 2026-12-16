@@ -3644,8 +3644,13 @@ add_points_to_closed_seams(
 }
 
 
+enum class SSIStepMetric { Native, Normalized };
+
+
 static bool
-newton_ssi(double &uA, double &vA, double &uB, double &vB, const ON_Surface *surfA, const ON_Surface *surfB, double isect_tol)
+newton_ssi(double &uA, double &vA, double &uB, double &vB,
+    const ON_Surface *surfA, const ON_Surface *surfB, double isect_tol,
+    SSIStepMetric metric = SSIStepMetric::Native)
 {
     ON_3dPoint pointA = surfA->PointAt(uA, vA);
     ON_3dPoint pointB = surfB->PointAt(uB, vB);
@@ -3660,21 +3665,26 @@ newton_ssi(double &uA, double &vA, double &uB, double &vB, const ON_Surface *sur
     // It's an under-determined system. We use Moore-Penrose pseudoinverse:
     // pinv(A) = transpose(A) * inv(A * transpose(A)) (A is a 3x4 Jacobian)
     // A * pinv(A) = I_3
-    double last_uA = DBL_MAX / 4, last_vA = DBL_MAX / 4, last_uB = DBL_MAX / 4, last_vB = DBL_MAX / 4;
-
-    int iteration = 0;
-    while (fabs(last_uA - uA) + fabs(last_vA - vA) + fabs(last_uB - uB) + fabs(last_vB - vB) > ON_ZERO_TOLERANCE
-	   && iteration++ < SSI_MAX_ITERATIONS) {
-	last_uA = uA, last_vA = vA, last_uB = uB, last_vB = vB;
+    //
+    // The pseudoinverse minimizes the length of the parameter step.
+    // To measure that step in fractions of the domains, scale the
+    // Jacobian columns and map the correction back to native UV.
+    const bool normalized = metric == SSIStepMetric::Normalized;
+    const double au = normalized ? surfA->Domain(0).Length() : 1.0;
+    const double av = normalized ? surfA->Domain(1).Length() : 1.0;
+    const double bu = normalized ? surfB->Domain(0).Length() : 1.0;
+    const double bv = normalized ? surfB->Domain(1).Length() : 1.0;
+    for (int iteration = 0; iteration < SSI_MAX_ITERATIONS; ++iteration) {
 	ON_3dVector deriv_uA, deriv_vA, deriv_uB, deriv_vB;
-	surfA->Ev1Der(uA, vA, pointA, deriv_uA, deriv_vA);
-	surfB->Ev1Der(uB, vB, pointB, deriv_uB, deriv_vB);
+	if (!surfA->Ev1Der(uA, vA, pointA, deriv_uA, deriv_vA) ||
+	    !surfB->Ev1Der(uB, vB, pointB, deriv_uB, deriv_vB))
+	    return false;
 	ON_Matrix j(3, 4), f(3, 1);
 	for (int i = 0; i < 3; i++) {
-	    j[i][0] = deriv_uA[i];
-	    j[i][1] = deriv_vA[i];
-	    j[i][2] = -deriv_uB[i];
-	    j[i][3] = -deriv_vB[i];
+	    j[i][0] = deriv_uA[i] * au;
+	    j[i][1] = deriv_vA[i] * av;
+	    j[i][2] = -deriv_uB[i] * bu;
+	    j[i][3] = -deriv_vB[i] * bv;
 	    f[i][0] = pointA[i] - pointB[i];
 	}
 	ON_Matrix jtrans = j;
@@ -3688,10 +3698,13 @@ newton_ssi(double &uA, double &vA, double &uB, double &vB, const ON_Surface *sur
 	pinv_j.Multiply(jtrans, j_jtrans);
 	ON_Matrix delta;
 	delta.Multiply(pinv_j, f);
-	uA -= delta[0][0];
-	vA -= delta[1][0];
-	uB -= delta[2][0];
-	vB -= delta[3][0];
+	uA -= delta[0][0] * au;
+	vA -= delta[1][0] * av;
+	uB -= delta[2][0] * bu;
+	vB -= delta[3][0] * bv;
+	if (fabs(delta[0][0]) + fabs(delta[1][0]) +
+	    fabs(delta[2][0]) + fabs(delta[3][0]) <= ON_ZERO_TOLERANCE)
+	    break;
     }
 
     // make sure the solution is inside the domains
@@ -3707,6 +3720,38 @@ newton_ssi(double &uA, double &vA, double &uB, double &vB, const ON_Surface *sur
     pointA = surfA->PointAt(uA, vA);
     pointB = surfB->PointAt(uB, vB);
     return (pointA.DistanceTo(pointB) < isect_tol) && !std::isnan(uA) && !std::isnan(vA) && !std::isnan(uB) && !std::isnan(vB);
+}
+
+
+// On a narrow strip a small native parameter step can leave the
+// entire surface. Keep local solutions, since changing the metric
+// can also move a good sample along the intersection. If the solve
+// fails or travels more than one subdivision cell, try again from
+// the triangle seed and prefer the nearer solution in cell units.
+static bool
+refine_ssi_seed(ON_2dPoint &a, ON_2dPoint &b,
+    const ON_Surface *surfA, const ON_Surface *surfB,
+    const Subsurface &partA, const Subsurface &partB, double tolerance)
+{
+    const ON_2dPoint seedA = a, seedB = b;
+    const auto motion = [&](const ON_2dPoint &uv, const ON_2dPoint &st) {
+	return std::max({fabs(uv.x - seedA.x) / partA.m_u.Length(),
+	    fabs(uv.y - seedA.y) / partA.m_v.Length(),
+	    fabs(st.x - seedB.x) / partB.m_u.Length(),
+	    fabs(st.y - seedB.y) / partB.m_v.Length()});
+    };
+    const bool found = newton_ssi(a.x, a.y, b.x, b.y, surfA, surfB, tolerance);
+    const double distance = found ? motion(a, b) : ON_DBL_MAX;
+    if (distance <= 1.0)
+	return true;
+
+    ON_2dPoint uv = seedA, st = seedB;
+    if (!newton_ssi(uv.x, uv.y, st.x, st.y, surfA, surfB, tolerance,
+	    SSIStepMetric::Normalized) || motion(uv, st) >= distance)
+	return found;
+    a = uv;
+    b = st;
+    return true;
 }
 
 
@@ -16917,7 +16962,8 @@ ON_Intersect(const ON_Surface *surfA,
 	    avg_uvB /= num_intersects;
 	    if (box_intersect.IsPointIn(average)) {
 		// use Newton iterations to get an accurate intersection
-		if (newton_ssi(avg_uvA.x, avg_uvA.y, avg_uvB.x, avg_uvB.y, surfA, surfB, isect_tol)) {
+		if (refine_ssi_seed(avg_uvA, avg_uvB, surfA, surfB,
+			*i->surfaceA, *i->surfaceB, isect_tol)) {
 		    average = surfA->PointAt(avg_uvA.x, avg_uvA.y);
 		    tmp_curvept.Append(average);
 		    tmp_curve_uvA.Append(avg_uvA);

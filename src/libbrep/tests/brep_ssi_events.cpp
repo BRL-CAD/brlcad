@@ -2328,6 +2328,49 @@ make_elliptical_wall(ON_NurbsSurface &wall, const ON_3dPoint &base,
 
 
 static int
+check_narrow_strip_sections()
+{
+    // The last strip of the taper starts just outside the cylinder,
+    // crosses it twice and ends outside again. Both arcs span the
+    // entire strip, regardless of how its short axis is parameterized.
+    const double radius = 640.0;
+    const double clearance = 0.016;
+    const ON_2dVector radii(radius, radius);
+    const ON_3dPoint start(0, -radius - clearance, 0);
+    const ON_Interval last_strip(1.0 - 1.0e-5, 1.0);
+    ON_NurbsSurface cylinder, strip;
+    if (!make_elliptical_wall(cylinder, ON_3dPoint::Origin, radii,
+	    ON_3dPoint(0, 0, 2 * radius), radii) ||
+	!make_elliptical_wall(strip, start, ON_2dVector(370, 250),
+	    start + ON_3dVector(-710, 84, -7), ON_2dVector(452, 332),
+	    ON_3dVector::ZAxis, ON_3dVector::YAxis) ||
+	!strip.Trim(0, last_strip))
+	return 1;
+
+    for (const ON_Interval &domain : {last_strip, ON_Interval(0, 1)}) {
+	if (!strip.SetDomain(0, domain.Min(), domain.Max()))
+	    return 1;
+	for (int order = 0; order < 2; ++order) {
+	    ON_ClassArray<ON_SSX_EVENT> events;
+	    if (!transverse_sections(order ? &cylinder : &strip,
+		    order ? &strip : &cylinder, 2, false, events))
+		return 1;
+	    for (int i = 0; i < events.Count(); ++i) {
+		const ON_Curve &uv = *(order ? events[i].m_curveB : events[i].m_curveA);
+		const double a = domain.NormalizedParameterAt(uv.PointAtStart().x);
+		const double b = domain.NormalizedParameterAt(uv.PointAtEnd().x);
+		if (!ON_NearZero(std::min(a, b)) || !ON_NearZero(1.0 - std::max(a, b))) {
+		    bu_log("Incomplete section across the narrow strip in order %d\n", order);
+		    return 1;
+		}
+	    }
+	}
+    }
+    return 0;
+}
+
+
+static int
 check_opposing_sections()
 {
     // The narrow end of the second wall cuts the first wall in two
@@ -3473,6 +3516,7 @@ main(int, char *argv[])
 	check_cylinder_seam_branches() +
 	check_cylinder_seam_to_end() +
 	check_grazing_cylinder_rim() +
+	check_narrow_strip_sections() +
 	check_truncated_cylinder_section(end_offset) +
 	check_truncated_cylinder_section(-end_offset) +
 	check_truncated_cylinder_section(0.0) +
