@@ -40293,8 +40293,7 @@ evaluate_boolean(ON_Brep *evaluated_brep, const ON_Brep *brep1,
 	return BREP_BOOLEAN_INDETERMINATE;
     }
     const double closure_tolerance = boolean_loop_closure_tolerance(INTERSECTION_TOL);
-    const double model_stitch_tolerance = 2.0 *
-	boolean_model_repair_tolerance(evaluated_brep->BoundingBox());
+    const double model_stitch_tolerance = boolean_edge_proof_tolerance(*evaluated_brep);
     if (!evaluated_brep->IsSolid() &&
 	boolean_has_short_naked_edge(*evaluated_brep, closure_tolerance,
 	    model_stitch_tolerance))
@@ -40727,6 +40726,19 @@ evaluate_scaled_boolean(ON_Brep *result, const ON_Brep &first,
 	    valid ? BREP_BOOLEAN_FAILURE_REASON_OUTPUT_NOT_SOLID :
 	    BREP_BOOLEAN_FAILURE_REASON_OUTPUT_INVALID);
 	throw GeometryGenerationError("Invalid Boolean result in original units.\n");
+    }
+    // At the finer scale an unrelated corner can exceed the closure
+    // tolerance and veto the entire stitch repair. In model units the
+    // incident trims may already agree, leaving just a short section
+    // to extend. Source face tags have been cleared, so an endpoint
+    // that would require reprojection still rejects the trial.
+    if (boolean_maximum_trim_gap(*result) > BN_TOL_DIST) {
+	ON_Brep candidate(*result);
+	BooleanEvaluationScope trial(nullptr);
+	if (boolean_align_stitched_corners(candidate, first, second,
+		BREP_EDGE_MISS_TOLERANCE, boolean_edge_proof_tolerance(candidate)) &&
+	    candidate.Compact() && finalize_boolean_output(&candidate) == BREP_BOOLEAN_SUCCESS)
+	    *result = candidate;
     }
     return status;
 }
