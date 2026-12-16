@@ -8860,10 +8860,11 @@ append_axis_planar_revolution_ssi_events_ordered(
 
 
 static bool
-append_parallel_planar_spheroid_ssi_events_ordered(
+append_planar_spheroid_ssi_events_ordered(
 	const ON_Surface *plane_surface, const ON_Surface *revolution_surface,
 	bool plane_is_surfaceA, ON_ClassArray<ON_SSX_EVENT> &events,
 	double isect_tol, double revolution_parameter_tolerance,
+	const ON_Interval *plane_udomain, const ON_Interval *plane_vdomain,
 	const ON_Interval *revolution_udomain,
 	const ON_Interval *revolution_vdomain,
 	PlaneExtent extent = PlaneExtent::Patch);
@@ -8896,9 +8897,9 @@ append_planar_revolution_ssi_event(
 	append_general_planar_revolution_ssi_events_ordered(surfA, surfB, true,
 	    events, isect_tol, isect_tolB, surfaceB_udomain,
 	    surfaceB_vdomain) ||
-	append_parallel_planar_spheroid_ssi_events_ordered(surfA, surfB,
-	    true, events, isect_tol, isect_tolB, surfaceB_udomain,
-	    surfaceB_vdomain) ||
+	append_planar_spheroid_ssi_events_ordered(surfA, surfB,
+	    true, events, isect_tol, isect_tolB, surfaceA_udomain, surfaceA_vdomain,
+	    surfaceB_udomain, surfaceB_vdomain) ||
 	append_planar_torus_ssi_events_ordered(surfA, surfB, true,
 	    events, isect_tol, isect_tolB, surfaceA_udomain, surfaceA_vdomain,
 	    surfaceB_udomain, surfaceB_vdomain) ||
@@ -8911,9 +8912,9 @@ append_planar_revolution_ssi_event(
 	append_general_planar_revolution_ssi_events_ordered(surfB, surfA,
 	    false, events, isect_tol, isect_tolA, surfaceA_udomain,
 	    surfaceA_vdomain) ||
-	append_parallel_planar_spheroid_ssi_events_ordered(surfB, surfA,
-	    false, events, isect_tol, isect_tolA, surfaceA_udomain,
-	    surfaceA_vdomain) ||
+	append_planar_spheroid_ssi_events_ordered(surfB, surfA,
+	    false, events, isect_tol, isect_tolA, surfaceB_udomain, surfaceB_vdomain,
+	    surfaceA_udomain, surfaceA_vdomain) ||
 	append_planar_torus_ssi_events_ordered(surfB, surfA, false,
 	    events, isect_tol, isect_tolA, surfaceB_udomain, surfaceB_vdomain,
 	    surfaceA_udomain, surfaceA_vdomain) ||
@@ -13073,9 +13074,9 @@ brep_boolean_supporting_sections(const ON_BrepFace &face_a,
     if (cylinder_plane_sections(first, second, events, tolerance, PlaneExtent::SupportingPlane) ||
 	elliptical_sections::meridian_cap_sections(peer, rev, rev_second, events, tolerance))
 	return true;
-    if (rev->m_curve && rev->m_curve->SpanCount() == 1 &&
-	append_parallel_planar_spheroid_ssi_events_ordered(surface, rev, rev_second,
-	    events, tolerance, ON_ZERO_TOLERANCE, nullptr, nullptr, PlaneExtent::SupportingPlane))
+    if (append_planar_spheroid_ssi_events_ordered(surface, rev, rev_second,
+	    events, tolerance, ON_ZERO_TOLERANCE, nullptr, nullptr, nullptr, nullptr,
+	    PlaneExtent::SupportingPlane))
 	return true;
     return append_planar_torus_ssi_events_ordered(surface, rev, rev_second,
 	events, tolerance, 0.0, NULL, NULL, NULL, NULL, PlaneExtent::SupportingPlane);
@@ -13560,17 +13561,16 @@ split_spheroid_section_at_seam(const SpheroidRevolutionGeometry &geometry,
 }
 
 
-/* A plane parallel to, but offset from, the axis of a spheroid intersects it
- * in an exact ellipse.  At large model coordinates generic surface/surface
- * refinement can return a plausible plane curve paired with a parameter
- * curve that is kilometers off the spheroid.  Recognize the certified
- * elliptical meridian, construct the model-space ellipse exactly, and fit
- * only its synchronized revolution parameters. */
+// Both an oblique cut through the center and an offset cut parallel
+// to the axis have an exact ellipse with a horizontal principal axis.
+// Fit only the revolution parameters. A small error in the planar
+// ellipse can create many false crossings with a nearly identical rim.
 static bool
-append_parallel_planar_spheroid_ssi_events_ordered(
+append_planar_spheroid_ssi_events_ordered(
 	const ON_Surface *plane_surface, const ON_Surface *revolution_surface,
 	bool plane_is_surfaceA, ON_ClassArray<ON_SSX_EVENT> &events,
 	double isect_tol, double revolution_parameter_tolerance,
+	const ON_Interval *plane_udomain, const ON_Interval *plane_vdomain,
 	const ON_Interval *revolution_udomain,
 	const ON_Interval *revolution_vdomain,
 	PlaneExtent extent)
@@ -13583,10 +13583,9 @@ append_parallel_planar_spheroid_ssi_events_ordered(
 	!affine_planar_surface_mapping(plane_surface, plane_mapping))
 	return false;
 
-    if (extent == PlaneExtent::SupportingPlane) {
-	// The Boolean caller clips the two quadrants to the cap.
-	if (!spheroid_quadrants(revolution_surface, isect_tol, geometry) ||
-	    !geometry.pole_side)
+    const bool supporting = extent == PlaneExtent::SupportingPlane;
+    if (supporting) {
+	if (!spheroid_quadrants(revolution_surface, isect_tol, geometry))
 	    return false;
     } else if (!spheroid_revolution_geometry(revolution_surface, isect_tol,
 	    revolution_parameter_tolerance, revolution_udomain,
@@ -13597,39 +13596,37 @@ append_parallel_planar_spheroid_ssi_events_ordered(
     ON_3dVector normal = plane.Normal();
     if (!normal.Unitize())
 	return false;
-    const double radius_scale = std::max(geometry.radial_radius,
-	geometry.axial_radius);
-    const double angular_tolerance = std::max(1024.0 * ON_EPSILON,
-	geometry.identity_tolerance / std::max(1.0, radius_scale));
-    const double axis_dot = ON_DotProduct(normal,
-	geometry.axis_direction);
+    const double radius_scale = std::max(geometry.radial_radius, geometry.axial_radius);
+    const double tol = geometry.identity_tolerance;
+    const double angular_tolerance = std::max(1024.0 * ON_EPSILON, tol / std::max(1.0, radius_scale));
+    const double axis_dot = normal * geometry.axis_direction;
     const double center_distance = plane.DistanceTo(geometry.center);
-    if (std::fabs(axis_dot) > angular_tolerance ||
-	std::fabs(center_distance) <= geometry.identity_tolerance ||
-	std::fabs(center_distance) >= geometry.radial_radius -
-	    geometry.identity_tolerance)
-    {
+    const bool central = std::fabs(center_distance) <= tol;
+    if (central) {
+	// A meridian through the poles and a horizontal section have
+	// their own constructions. A half also needs equator clipping.
+	if (geometry.pole_side || std::fabs(axis_dot) <= angular_tolerance)
+	    return false;
+    } else if ((supporting && !geometry.pole_side) ||
+	std::fabs(axis_dot) > angular_tolerance ||
+	std::fabs(center_distance) >= geometry.radial_radius - tol)
 	return false;
-    }
 
-    ON_3dVector horizontal_direction = ON_CrossProduct(
-	geometry.axis_direction, normal);
-    if (!horizontal_direction.Unitize())
+    ON_3dVector horizontal = ON_CrossProduct(geometry.axis_direction, normal);
+    if (horizontal.Length() <= angular_tolerance || !horizontal.Unitize())
 	return false;
-    const double normalized_distance = center_distance /
-	geometry.radial_radius;
-    const double section_fraction_squared = 1.0 -
-	normalized_distance * normalized_distance;
-    if (!(section_fraction_squared > 0.0))
-	return false;
-    const double section_fraction = std::sqrt(section_fraction_squared);
-    const double horizontal_radius = geometry.radial_radius *
-	section_fraction;
-    const double axial_radius = geometry.axial_radius * section_fraction;
-    const ON_3dPoint section_center = geometry.center -
-	center_distance * normal;
-    const ON_Plane section_plane(section_center, horizontal_direction,
-	geometry.axis_direction);
+    const ON_3dVector vertical = ON_CrossProduct(normal, horizontal);
+    const double offset = central ? 0.0 : center_distance;
+    const double fraction = offset / geometry.radial_radius;
+    const double scale = std::sqrt(1.0 - fraction * fraction);
+    const double horizontal_radius = geometry.radial_radius * scale;
+    // In the tilted principal direction the radius is the reciprocal
+    // length of that unit vector in unit-sphere coordinates.
+    const double axial_radius = central ?
+	1.0 / std::hypot(axis_dot / geometry.radial_radius,
+	    (vertical * geometry.axis_direction) / geometry.axial_radius) :
+	geometry.axial_radius * scale;
+    const ON_Plane section_plane(geometry.center - offset * normal, horizontal, vertical);
     const ON_Ellipse section_ellipse(section_plane, horizontal_radius,
 	axial_radius);
     ON_NurbsCurve complete_model_curve;
@@ -13652,6 +13649,25 @@ append_parallel_planar_spheroid_ssi_events_ordered(
 	!split_spheroid_section_at_seam(geometry, section_ellipse, normal,
 	    center_distance, complete_model_curve.Domain(), span_parameters))
 	return false;
+
+    if (central) {
+	// The positive radial half of the seam plane cuts a central
+	// section once. Its direction in the plane fixes the ellipse
+	// parameter even when the seam falls between quadrant knots.
+	const double start = geometry.angle_domain.Min();
+	const ON_3dVector seam = std::cos(start) * geometry.radial_direction +
+	    std::sin(start) * geometry.azimuthal_direction;
+	const ON_3dVector dir = seam - ((seam * normal) / axis_dot) * geometry.axis_direction;
+	const double fraction_at_seam = elliptical_sections::quadrant_fraction(
+	    (dir * horizontal) / horizontal_radius, (dir * vertical) / axial_radius);
+	const double t = complete_model_curve.Domain().ParameterAt(fraction_at_seam);
+	const ON_3dPoint point = complete_model_curve.PointAt(t);
+	const auto at_seam = [&](double knot) {
+	    return complete_model_curve.PointAt(knot).DistanceTo(point) <= tol;
+	};
+	if (std::none_of(span_parameters.begin(), span_parameters.end(), at_seam))
+	    span_parameters.insert(std::lower_bound(span_parameters.begin(), span_parameters.end(), t), t);
+    }
 
     ON_ClassArray<ON_SSX_EVENT> generated_events;
     for (size_t span_index = 0; span_index + 1 < span_parameters.size(); ++span_index) {
@@ -13682,12 +13698,18 @@ append_parallel_planar_spheroid_ssi_events_ordered(
 	{
 	    return false;
 	}
+	if (central && !supporting) {
+	    const ON_Interval &u = plane_udomain ? *plane_udomain : plane_mapping.m_u_domain;
+	    const ON_Interval &v = plane_vdomain ? *plane_vdomain : plane_mapping.m_v_domain;
+	    if (!parameter_curve_in_patch(*plane_curve, u, v))
+		return false;
+	}
 	if (DEBUG_BREP_INTERSECT) {
 	    const ON_3dPoint uv_start = revolution_curve->PointAtStart();
 	    const ON_3dPoint uv_middle = revolution_curve->PointAt(
 		revolution_curve->Domain().Mid());
 	    const ON_3dPoint uv_end = revolution_curve->PointAtEnd();
-	    bu_log("parallel-plane spheroid SSI span %zu UV %.17g %.17g -> "
+	    bu_log("planar spheroid SSI span %zu UV %.17g %.17g -> "
 		"%.17g %.17g -> %.17g %.17g\n", span_index,
 		uv_start.x, uv_start.y, uv_middle.x, uv_middle.y,
 		uv_end.x, uv_end.y);
@@ -13700,7 +13722,7 @@ append_parallel_planar_spheroid_ssi_events_ordered(
 	if (set_ssx_event_from_curves(generated_events.AppendNew(),
 		model_curve.release(), curveA, curveB,
 		plane_is_surfaceA ? plane_surface : revolution_surface,
-		plane_is_surfaceA ? revolution_surface : plane_surface))
+		plane_is_surfaceA ? revolution_surface : plane_surface, central, 0.5))
 	    return false;
     }
     return append_section_events(events, generated_events);

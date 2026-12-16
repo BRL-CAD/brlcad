@@ -2748,6 +2748,46 @@ sphere_with_nurbs_meridian(const ON_Sphere &ball)
 }
 
 
+// The oblique section crosses the rotation seam inside a quadrant.
+// Verify the ellipse in model space independently of the fitted UVs.
+static int
+check_central_section()
+{
+    const double radius = SSI_CYLINDER_RADIUS;
+    const ON_3dPoint origin = ON_3dPoint::Origin;
+    const ON_Interval extent(-2.0 * radius, 2.0 * radius);
+    ON_PlaneSurface plane(ON_Plane(origin, ON_3dVector(1.0, 2.0, 3.0)));
+    if (!plane.SetExtents(0, extent) || !plane.SetExtents(1, extent))
+	return 1;
+    for (double scale : {1.0, 0.5}) {
+	const auto shape = sphere_with_nurbs_meridian(ON_Sphere(origin, radius));
+	ON_Xform stretch(1.0);
+	stretch[2][2] = scale;
+	if (!shape || !shape->m_curve->Transform(stretch))
+	    return 1;
+	const ON_Surface *surfaces[] = {&plane, shape.get()};
+	for (int i = 0; i < 2; ++i) {
+	    ON_ClassArray<ON_SSX_EVENT> events;
+	    const ON_Surface *a = surfaces[i], *b = surfaces[1 - i];
+	    if (!transverse_sections(a, b, SSI_PATCH_COUNT + 1, false, events, 1))
+		return 1;
+	    for (int j = 0; j < events.Count(); ++j) {
+		const ON_Curve &curve = *events[j].m_curve3d;
+		if (!oriented_ssi_event(events[j], a, b, curve.Domain().Mid()))
+		    return 1;
+		for (double t : {curve.Domain().Min(), curve.Domain().Mid(), curve.Domain().Max()}) {
+		    ON_3dVector p = curve.PointAt(t) - origin;
+		    p.z /= scale;
+		    if (std::fabs(p.Length() - radius) > ON_ZERO_TOLERANCE)
+			return 1;
+		}
+	    }
+	}
+    }
+    return 0;
+}
+
+
 // A small eccentricity opens a long section just below the end of
 // the strip. Approximating the rim by a circle shifts the deep part
 // of the section even though the change in radius is below tolerance.
@@ -3393,7 +3433,8 @@ main(int, char *argv[])
 	check_shallow_cylinder_torus() + check_clipped_torus_sections() +
 	check_torus_latitudes(false) + check_torus_latitudes(true) +
 	check_coaxial_tori(false) + check_coaxial_tori(true) +
-	check_offset_torus() + check_sphere_strip() + check_centered_sphere_torus() +
+	check_offset_torus() + check_central_section() +
+	check_sphere_strip() + check_centered_sphere_torus() +
 	// The first strip covers the upper tube.  Moving close to the
 	// outer radius puts both branches in the same narrow UV band.
 	check_narrow_planar_section(381.0, ON_Interval(40.0, 96.0), 1) +

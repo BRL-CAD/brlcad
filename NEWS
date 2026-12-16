@@ -13,6 +13,7 @@ changes made.  See document footer for additional details.
 --- 202X-XX-XX  Release 7.48.0                                     ---
 ----------------------------------------------------------------------
 
+* computed exact oblique center cuts on B-Rep spheroids - Cliff Yapp
 * retained B-Rep cuts ending at trim corners - Cliff Yapp
 * recovered grazing B-Rep sphere and extrusion cuts - Cliff Yapp
 * recovered narrow B-Rep returns beside shared rims - Cliff Yapp
