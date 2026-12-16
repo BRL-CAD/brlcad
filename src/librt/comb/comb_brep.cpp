@@ -1587,7 +1587,7 @@ conv_tree(
     BooleanRegularization *regularization,
     BooleanRegularizationBound bound,
     const ON_Brep *finite_context,
-    const std::string &tree_path,
+    std::string tree_path,
     fastf_t model_expansion,
     BooleanConversionState &state,
     int chain_op = OP_NOP);
@@ -3339,6 +3339,112 @@ deeper_cuts_first(std::vector<SubtractionCut> &planar, const struct db_i *dbip,
 }
 
 
+static bool
+arb8_predicates_supported(rt_arb_internal &arb, const struct bn_tol *tol)
+{
+    // Use the same vertex equivalence as ARB conversion. Distinct stored
+    // coordinates need not produce eight distinct vertices.
+    int type, unique[RT_ARB_EDIT_MAX_VERTICES], duplicates[11]; // rt_arb_get_cgtype layout
+    if (!rt_arb_get_cgtype(&type, &arb, tol, unique, duplicates) || type != ARB8)
+	return false;
+
+    // Leave a quarter of the exponent range for rounding residuals
+    // and carries in the products of three coordinate differences.
+    constexpr int limit = std::numeric_limits<fastf_t>::max_exponent / 4;
+    for (const auto &corner : arb.pt) {
+	for (const auto coordinate : corner) {
+	    int exponent;
+	    std::frexp(coordinate, &exponent);
+	    if (std::abs(exponent) > limit)
+		return false;
+	}
+    }
+    return true;
+}
+
+
+// A model-space tolerance is too large for a containment decision.
+// Each supporting plane of a true ARB8 contains four vertices and has
+// all four other vertices strictly on one side. Reject warped faces
+// on either solid since conversion may reconstruct their corners.
+static bool
+arb8_supports(const rt_arb_internal &arb, const rt_arb_internal *inner = nullptr)
+{
+    static constexpr int faces[][RT_ARB_EDIT_MAX_FACES * RT_ARB_EDIT_MAX_FACE_VERTICES] =
+	rt_arb_faces;
+    const auto &indices = faces[ARB8 - ARB4];
+    for (size_t i = 0; i < std::size(indices); i += RT_ARB_EDIT_MAX_FACE_VERTICES) {
+	const int *face = indices + i;
+	const auto side = [&](const point_t point) {
+	    return bg_orient3d(arb.pt[face[0]], arb.pt[face[1]], arb.pt[face[2]], point);
+	};
+	if (side(arb.pt[face[3]]))
+	    return false;
+	// The four nonincident vertices must give the same nonzero sign.
+	int orientation = 0;
+	for (const auto &corner : arb.pt)
+	    orientation += side(corner);
+	if (std::abs(orientation) != RT_ARB_EDIT_MAX_VERTICES - RT_ARB_EDIT_MAX_FACE_VERTICES)
+	    return false;
+	if (inner) {
+	    for (const auto &corner : inner->pt)
+		if (side(corner) * orientation < 0)
+		    return false;
+	}
+    }
+    return true;
+}
+
+
+// In a chain of differences the union of the cutters determines the
+// material removed. A cut covered by another can introduce narrow
+// faces that have no place in the result. Keep the original order and
+// do not look through a compound cutter or a different operation.
+static const union tree *
+without_covered_cuts(const union tree *node, const struct db_i *dbip,
+    const struct bn_tol *tol, std::list<union tree> &path)
+{
+    struct Cut {
+	const union tree *operand = nullptr;
+	ON_BoundingBox bounds;
+	rt_arb_internal arb;
+    };
+    std::vector<Cut> cuts;
+    while (node && node->tr_op == OP_SUBTRACT) {
+	if (!node->tr_b.tb_right || cuts.size() == BREP_MAX_PAIRWISE_PROFILES)
+	    return nullptr;
+	cuts.emplace_back().operand = node->tr_b.tb_right;
+	node = node->tr_b.tb_left;
+    }
+    if (!node || cuts.size() < 2 || !tol)
+	return nullptr;
+
+    for (auto &cut : cuts)
+	if (!validated_arb_bounds(cut.bounds, cut.operand, dbip, tol, &cut.arb) ||
+	    !arb8_predicates_supported(cut.arb, tol))
+	    cut.bounds.Destroy();
+
+    std::vector<const union tree *> retained;
+    for (auto &cut : cuts) {
+	if (cut.bounds.IsValid()) {
+	    for (const auto &cover : cuts) {
+		if (&cut == &cover || !cover.operand || !cover.bounds.IsValid() ||
+		    !cover.bounds.Includes(cut.bounds))
+		    continue;
+		if (arb8_supports(cover.arb, &cut.arb) && arb8_supports(cut.arb)) {
+		    // Never let equal cutters eliminate each other.
+		    cut.operand = nullptr;
+		    break;
+		}
+	    }
+	}
+	if (cut.operand)
+	    retained.push_back(cut.operand);
+    }
+    return retained.size() < cuts.size() ? apply_cuts(node, retained, path) : nullptr;
+}
+
+
 // In a chain of differences the union of the cutters determines
 // the removed volume. A shell cut must be free to precede planar cuts.
 // Only flatten the left spine so every cutter keeps its complete
@@ -3890,7 +3996,7 @@ conv_tree(
     BooleanRegularization *regularization,
     BooleanRegularizationBound bound,
     const ON_Brep *finite_context,
-    const std::string &tree_path,
+    std::string tree_path,
     fastf_t model_expansion,
     BooleanConversionState &state,
     int chain_op)
@@ -3943,6 +4049,19 @@ conv_tree(
 	trial.regularization_attempts = state.regularization_attempts;
 	state = trial;
 	return status;
+    }
+
+    // Containment also holds in exact plans built for a parent union.
+    // A regularized retry can move individual cutters independently.
+    const union tree *original = t;
+    const bool at_root = t == state.root_tree;
+    std::list<union tree> reduced_path;
+    if (!regularization && t->tr_op == OP_SUBTRACT && chain_op != OP_SUBTRACT &&
+	t->tr_b.tb_left && t->tr_b.tb_left->tr_op == OP_SUBTRACT) {
+	if (const auto *reduced = without_covered_cuts(t, dbip, tol, reduced_path)) {
+	    t = reduced;
+	    tree_path += ".S";
+	}
     }
 
     // Retry only at the enclosing operation. Retrying successive
@@ -4067,11 +4186,12 @@ conv_tree(
 		union tree inner, difference;
 		const union tree *first = t->tr_b.tb_left;
 		const union tree *second = t->tr_b.tb_right;
-		// Plan the entire chain once. Retrying each prefix after
-		// a failure would repeat the same cuts.
+		// The shallow and deep pair can justify cutting the planes
+		// before the shell. Keep that information for ordering. The
+		// exact plan will drop covered cuts when it is evaluated.
 		const union tree *planar = t->tr_op == OP_SUBTRACT && chain_op != OP_SUBTRACT &&
-		    !state.prefer_planar && first->tr_op == OP_SUBTRACT ?
-		    ordered_subtractions(t, dbip, tol, CutOrder::GroupPlanes, path) : nullptr;
+		    !state.prefer_planar && original->tr_b.tb_left->tr_op == OP_SUBTRACT ?
+		    ordered_subtractions(original, dbip, tol, CutOrder::GroupPlanes, path) : nullptr;
 		const union tree *ordered = planar;
 		if (!ordered && t->tr_op == OP_SUBTRACT && chain_trial)
 		    ordered = ordered_subtractions(t, dbip, tol, CutOrder::ShellFirst, path);
@@ -4115,7 +4235,7 @@ conv_tree(
 		    if (ordered || clipped)
 			trial.retrying_exact = true;
 		    trial.capture_failure_snapshot = false;
-		    if (t == state.root_tree)
+		    if (at_root)
 			trial.root_tree = plan;
 		    ON_Brep *candidate = *b;
 		    const int status = conv_tree(&candidate, plan, dbip, tol,
@@ -4410,7 +4530,7 @@ conv_tree(
 			// The isolated worker wraps each named object in a single
 			// leaf. Only at the root can we classify the enclosed tree
 			// without changing how a later curved cut is evaluated.
-			if (t == state.root_tree && intern.idb_type == ID_COMBINATION &&
+			if (at_root && intern.idb_type == ID_COMBINATION &&
 			    intern.idb_ptr) {
 			    const auto *comb = static_cast<const rt_comb_internal *>(intern.idb_ptr);
 			    state.prefer_planar = polyhedral_expression(comb->tree, dbip);
@@ -4517,7 +4637,7 @@ conv_tree(
 	}
     }
     if (boolean_status_retryable(ret) && regularization == NULL &&
-	!state.retrying_exact && retry_eligible && t != state.root_tree)
+	!state.retrying_exact && retry_eligible && !at_root)
     {
 	for (fastf_t scale : BREP_BOOLEAN_REGULARIZATION_SCALES) {
 	    state.regularization_attempts++;

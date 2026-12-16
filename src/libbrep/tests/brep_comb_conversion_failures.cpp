@@ -440,6 +440,13 @@ main(int, char *argv[])
     const point_t budget_first_base = {0.0, 0.0, -6.0};
     const point_t budget_second_base = {0.0, 0.0, -3.0};
     const vect_t budget_height = {0.0, 0.0, 12.0};
+    const point_t cover_min = {-10, -10, -10}, cover_max = {10, 10, 10};
+    const point_t slice_min = {-9, -10, -3}, slice_max = {10, 10, 3};
+    const point_t diamond[8] = {
+	{-4, 0, -2}, {0, -4, -2}, {4, 0, -2}, {0, 4, -2},
+	{-4, 0,  2}, {0, -4,  2}, {4, 0,  2}, {0, 4,  2}
+    };
+    const point_t tip_min = {0, 0, -1}, tip_max = {2, 2.0001, 1};
     const point_t clip_min = VINIT_ZERO;
     const point_t clip_max = {1.0, 1.0, 1.0};
     const point_t adjacent_min = {1.0, 0.0, 0.0};
@@ -523,6 +530,10 @@ main(int, char *argv[])
 	    6.0) < 0 ||
 	mk_rcc(writer, "budget-second.s", budget_second_base, budget_height,
 	    6.0) < 0 ||
+	mk_rpp(writer, "cover.s", cover_min, cover_max) < 0 ||
+	mk_rpp(writer, "slice.s", slice_min, slice_max) < 0 ||
+	mk_arb8(writer, "diamond.s", &diamond[0][0]) < 0 ||
+	mk_rpp(writer, "tip.s", tip_min, tip_max) < 0 ||
 	mk_rpp(writer, "clip.s", clip_min, clip_max) < 0 ||
 	mk_rpp(writer, "adjacent.s", adjacent_min, adjacent_max) < 0 ||
 	mk_rpp(writer, "overlap.s", overlap_min, adjacent_max) < 0 ||
@@ -885,6 +896,31 @@ main(int, char *argv[])
     {
 	db_close(dbip);
 	return 38;
+    }
+
+    // The slice crosses the cylinder but lies entirely inside the last
+    // cutter, including two coplanar sides. Intersecting it would use
+    // up the budget before reaching the empty result.
+    fixture.SetTree(make_binary(OP_SUBTRACT,
+	make_binary(OP_SUBTRACT, make_leaf("budget-first.s"), make_leaf("slice.s")),
+	make_leaf("cover.s")));
+    brlcad::SetIntersectionWorkBudget(brlcad::CreateIntersectionWorkBudget(1));
+    const bool covered = conversion_has_status(&fixture.internal, dbip, BREP_BOOLEAN_EMPTY);
+    brlcad::ClearIntersectionWorkBudget();
+    if (!covered) {
+	db_close(dbip);
+	return 69;
+    }
+
+    // The box fits in the diamond's bounds but exceeds x + y = 4 by
+    // 0.0001 mm. Its tip adds four faces to the nine from the cylinder
+    // and the enclosed diamond.
+    fixture.SetTree(make_binary(OP_SUBTRACT,
+	make_binary(OP_SUBTRACT, make_leaf("budget-first.s"), make_leaf("tip.s")),
+	make_leaf("diamond.s")));
+    if (!conversion_has_status(&fixture.internal, dbip, BREP_BOOLEAN_SUCCESS, 13)) {
+	db_close(dbip);
+	return 70;
     }
 
     mat_t disjoint_transform = MAT_INIT_IDN;

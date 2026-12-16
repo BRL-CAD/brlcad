@@ -1945,7 +1945,7 @@ add_exact_corpus_test(m35 r463 clipped_tire 13 16384 TIMEOUT 120 --ray-tolerance
 # strip obliquely, then exercise a separate case with one full ruling
 # at the new boundary and another inside the strip.
 add_exact_corpus_test(m35 r468 oblique_strip 7 65536 --ray-tolerance 0.000005 --require-trim-closure)
-add_exact_corpus_test(m35 r1070 boundary_ruling 13 65536
+add_exact_corpus_test(m35 r1070 boundary_ruling 12 65536
   --ray-tolerance 0.000005 --require-trim-closure
   --require-interval -1773.682035,227,904.5,0,-1,0,25.324005,49.940927
 )
@@ -2193,6 +2193,10 @@ add_exact_corpus_test(havoc r.sgt2 broad_cuts 19 262144 TIMEOUT 240 --ray-tolera
 # Shallow cuts and their deeper counterparts share side planes.
 # Recutting the thin shell in source order exceeded five minutes.
 add_exact_corpus_test(havoc r.tur1 deeper_cuts 11 262144 TIMEOUT 120 --ray-tolerance 0.000005 --require-trim-closure)
+
+# Two other subtractions separate an enclosing cut from a covered
+# one. Evaluating both leaves four extra faces on the wall.
+add_exact_corpus_test(havoc r.s_box2 covered_cut 21 65536 --ray-tolerance 0.000005 --require-trim-closure)
 
 # Factoring the first two of three directly cut bodies produces a
 # closed intermediate whose rim no longer joins the third body.
@@ -2575,7 +2579,7 @@ add_exact_corpus_test(m35 r130 disjoint_sections 8 65536)
 # The final subtraction crosses less than two intersection tolerances
 # between corners on the cap. Shoot through the narrow part of the
 # cap in both directions. Losing it hides over 24 mm of material.
-add_exact_corpus_test(m35 r1065 corner_crossing 7 65536
+add_exact_corpus_test(m35 r1065 corner_crossing 6 65536
   --ray-tolerance 0.000005 --require-trim-closure
   --require-interval -1773.682035,373,904.5,0,1,0,25.779984,50.396924
 )
