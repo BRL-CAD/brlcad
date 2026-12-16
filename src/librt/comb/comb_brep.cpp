@@ -2750,6 +2750,30 @@ factor_planar_terms(const std::vector<const union tree *> &terms,
 }
 
 
+// In (P union (A - B)) union (C - A), adding P first can split the
+// shared wall on A before it meets its mate on C. On failure join
+// the two sides directly, keeping both cuts and the whole prefix.
+static const union tree *
+shared_wall_union(const union tree *root, std::list<union tree> &path)
+{
+    const auto *left = root->tr_b.tb_left;
+    const auto *last = root->tr_b.tb_right;
+    if (!left || left->tr_op != OP_UNION || !last || last->tr_op != OP_SUBTRACT)
+	return nullptr;
+    const auto *previous = left->tr_b.tb_right;
+    if (!previous || previous->tr_op != OP_SUBTRACT ||
+	!trees_identical(previous->tr_b.tb_left, last->tr_b.tb_right))
+	return nullptr;
+
+    path.emplace_back();
+    borrow_binary_operands(path.back(), OP_UNION, last, previous);
+    const auto *pair = &path.back();
+    path.emplace_back();
+    borrow_binary_operands(path.back(), OP_UNION, left->tr_b.tb_left, pair);
+    return &path.back();
+}
+
+
 static const union tree *
 factored_union(const union tree *root, const db_i *dbip, std::list<union tree> &path)
 {
@@ -3253,7 +3277,7 @@ join_before_boring(const union tree *shells, const union tree *link,
 }
 
 
-enum class CutOrder { GroupPlanes, ShellFirst, LargestOverlap };
+enum class CutOrder { GroupPlanes, ShellFirst, Retry };
 
 
 struct SubtractionCut {
@@ -3458,7 +3482,7 @@ ordered_subtractions(const union tree *node, const struct db_i *dbip,
     bool split_planar = false;
     while (node && node->tr_op == OP_SUBTRACT) {
 	const union tree *cut = node->tr_b.tb_right;
-	if (!cut || (order == CutOrder::LargestOverlap && cut->tr_op != OP_DB_LEAF))
+	if (!cut || (order == CutOrder::Retry && cut->tr_op != OP_DB_LEAF))
 	    return nullptr;
 	const bool is_planar = order != CutOrder::ShellFirst && polyhedral_expression(cut, dbip);
 	if (is_planar) {
@@ -3484,6 +3508,12 @@ ordered_subtractions(const union tree *node, const struct db_i *dbip,
 	const bool interrupted = split_planar && polyhedral_expression(node, dbip);
 	if (!interrupted && (other.empty() || !deeper_cuts_first(planar, dbip, tol)))
 	    return nullptr;
+    } else if (planar.empty() && other.size() == 2) {
+	// There is only one other order. A long cutter can have the
+	// larger bounding box even where a taper removes more material.
+	if (trees_identical(other.front().operand, other.back().operand))
+	    return nullptr;
+	std::swap(other.front(), other.back());
     } else {
 	// After a failed cut, try forming broad features such as a shell
 	// before cutting details into them. A bounding box estimates how
@@ -4064,10 +4094,12 @@ conv_tree(
 	}
     }
 
-    // Retry only at the enclosing operation. Retrying successive
-    // prefixes would miss later operands and repeat prior cuts.
+    // Retry a chain at its enclosing operation. A shared wall needs
+    // only the adjacent pair, before local regularization can move it.
+    const union tree *wall = !regularization && !state.retrying_exact && t->tr_op == OP_UNION ?
+	shared_wall_union(t, reduced_path) : nullptr;
     std::unique_ptr<BooleanConversionState> chain_trial;
-    if (!regularization && !state.retrying_exact && chain_op != t->tr_op &&
+    if (!regularization && !state.retrying_exact && (wall || chain_op != t->tr_op) &&
 	(t->tr_op == OP_UNION || (t->tr_op == OP_SUBTRACT && !state.prefer_planar &&
 	    t->tr_b.tb_left && t->tr_b.tb_left->tr_op == OP_SUBTRACT)))
 	chain_trial.reset(new BooleanConversionState(state));
@@ -4615,8 +4647,9 @@ conv_tree(
     // Try the exact expression before that retry can change its geometry.
     if (chain_trial && boolean_status_retryable(ret)) {
 	std::list<union tree> path;
-	const union tree *alternate = t->tr_op == OP_UNION ? factored_union(t, dbip, path) :
-	    ordered_subtractions(t, dbip, tol, CutOrder::LargestOverlap, path);
+	const union tree *alternate = wall ? wall :
+	    (t->tr_op == OP_UNION ? factored_union(t, dbip, path) :
+		ordered_subtractions(t, dbip, tol, CutOrder::Retry, path));
 	if (alternate) {
 	    BooleanConversionState &trial = *chain_trial;
 	    trial.retrying_exact = true;

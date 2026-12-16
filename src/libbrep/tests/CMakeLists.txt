@@ -2411,6 +2411,10 @@ add_exact_corpus_test(havoc r.rot340 separated_rims 58 131072 TIMEOUT 180 --ray-
 # Preserve the four-sided strip beside it and close both trims.
 add_exact_corpus_test(havoc r.rot140 scaled_corner 59 131072 TIMEOUT 180 --ray-tolerance 0.000005 --require-trim-closure)
 
+# The first failure is in the second of two curved cuts. A later
+# union must join the pieces sharing a wall before adding their neighbor.
+add_exact_corpus_test(havoc r.rot440 shared_wall 54 131072 TIMEOUT 180 --ray-tolerance 0.000005 --require-trim-closure)
+
 # Two reflected inner walls meet near a stationary end of the profile.
 # Marching the two short strips exhausted the intersection budget.
 add_exact_corpus_test(havoc r.nos1 reflected_strips 25 65536 TIMEOUT 240 --ray-tolerance 0.000005 --require-trim-closure)
