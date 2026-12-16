@@ -2776,23 +2776,44 @@ clip_before_cut(const union tree *root, std::list<union tree> &path)
 }
 
 
-// In (P union (A - B)) union (C - A), adding P first can split the
-// shared wall on A before it meets its mate on C. On failure join
-// the two sides directly, keeping both cuts and the whole prefix.
+// Adding the prefix first can split a shared wall before the two
+// adjacent terms meet. Retry with those terms joined first, keeping
+// the prefix and both masks in their original coordinate systems.
 static const union tree *
 shared_wall_union(const union tree *root, std::list<union tree> &path)
 {
     const auto *left = root->tr_b.tb_left;
-    const auto *last = root->tr_b.tb_right;
-    if (!left || left->tr_op != OP_UNION || !last || last->tr_op != OP_SUBTRACT)
+    if (!left || left->tr_op != OP_UNION)
 	return nullptr;
-    const auto *previous = left->tr_b.tb_right;
-    if (!previous || previous->tr_op != OP_SUBTRACT ||
-	!trees_identical(previous->tr_b.tb_left, last->tr_b.tb_right))
+    const auto *first = left->tr_b.tb_right;
+    const auto *second = root->tr_b.tb_right;
+    if (!first || !second)
 	return nullptr;
 
+    if (first->tr_op == OP_INTERSECT)
+	std::swap(first, second);
+    if (first->tr_op != OP_SUBTRACT)
+	return nullptr;
+    if (second->tr_op == OP_SUBTRACT) {
+	// (A - B) union (C - A)
+	if (!trees_identical(first->tr_b.tb_left, second->tr_b.tb_right))
+	    return nullptr;
+	std::swap(first, second);
+    } else if (second->tr_op == OP_INTERSECT) {
+	// (A - M) union (B intersect M). The exact retry cannot
+	// branch again, so clip B first if it has a single cutter.
+	const auto *mask = first->tr_b.tb_right;
+	if (!trees_identical(mask, second->tr_b.tb_left) &&
+	    !trees_identical(mask, second->tr_b.tb_right))
+	    return nullptr;
+	if (const auto *clipped = clip_before_cut(second, path))
+	    second = clipped;
+    } else {
+	return nullptr;
+    }
+
     path.emplace_back();
-    borrow_binary_operands(path.back(), OP_UNION, last, previous);
+    borrow_binary_operands(path.back(), OP_UNION, first, second);
     const auto *pair = &path.back();
     path.emplace_back();
     borrow_binary_operands(path.back(), OP_UNION, left->tr_b.tb_left, pair);
