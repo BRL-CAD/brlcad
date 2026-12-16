@@ -6549,12 +6549,6 @@ get_subcurves_inside_faces(
 	}
 
 	const bool keep_interval = !full_event && preserve_clip(common_interval);
-	const auto section = [keep_interval](const ON_Curve *curve, const ON_Interval &part) {
-	    if (!keep_interval)
-		return boolean_section_interval(curve, part.Min(), part.Max());
-	    std::unique_ptr<ON_Curve> cut(curve->DuplicateCurve());
-	    return cut && cut->Trim(part) ? cut.release() : nullptr;
-	};
 	ON_Curve *subcurve_on1 = NULL;
 	ON_Curve *subcurve_on2 = NULL;
 	ON_Curve *subcurve_3d = NULL;
@@ -6569,13 +6563,13 @@ get_subcurves_inside_faces(
 		// even when the retained section has substantial length.
 		subcurve_3d = preserve_full_synchronized_event ?
 		    event->m_curve3d->DuplicateCurve() :
-		    section(event->m_curve3d, common_interval);
+		    boolean_clipped_ssi_curve(event->m_curve3d, common_interval, keep_interval);
 		subcurve_on1 = preserve_first_synchronized_curve ?
 		    event->m_curveA->DuplicateCurve() :
-		    section(event->m_curveA, interval_on1);
+		    boolean_clipped_ssi_curve(event->m_curveA, interval_on1, keep_interval);
 		subcurve_on2 = preserve_second_synchronized_curve ?
 		    event->m_curveB->DuplicateCurve() :
-		    section(event->m_curveB, interval_on2);
+		    boolean_clipped_ssi_curve(event->m_curveB, interval_on2, keep_interval);
 	    }
 	} catch (InvalidInterval &e) {
 	    bu_log("%s", e.what());

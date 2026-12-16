@@ -51,6 +51,30 @@ boolean_section_interval(const ON_Curve *curve, double start, double end,
 }
 
 
+// Split can snap a short section to the end knot. Only retry a NURBS
+// trim while clipping the shared intersection, where both surface
+// traces must still agree with the model curve. An isolated fragment
+// of a face loop has no such check.
+inline ON_Curve *
+boolean_clipped_ssi_curve(const ON_Curve *curve, const ON_Interval &part,
+    bool preserve_clip)
+{
+    if (!preserve_clip) {
+	try {
+	    return boolean_section_interval(curve, part.Min(), part.Max());
+	} catch (const InvalidInterval &) {
+	    if (!ON_NurbsCurve::Cast(curve) || !part.IsIncreasing() ||
+		!curve->Domain().Includes(part))
+		throw;
+	}
+    }
+    std::unique_ptr<ON_Curve> cut(curve->DuplicateCurve());
+    if (!cut || !cut->Trim(part) || !cut->IsValid() || cut->Domain() != part)
+	return nullptr;
+    return cut.release();
+}
+
+
 // A boundary overlap can stand in for the second hit only when it
 // extends away from the segment. An overlap across its interior may
 // be part of the trim itself.

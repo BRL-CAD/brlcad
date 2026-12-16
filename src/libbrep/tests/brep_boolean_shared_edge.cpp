@@ -623,6 +623,42 @@ check_short_line_remainder()
 
 
 static int
+check_short_nurbs_section()
+{
+    // The model curve and its pullbacks can all have a resolved end
+    // interval shorter than the knot snapping threshold used by Split.
+    const double tail = ON_SQRT_EPSILON / 2.0;
+    const ON_Interval ends[] = {ON_Interval(0.0, tail), ON_Interval(1.0 - tail, 1.0)};
+    const int order = 5;
+    for (int dimension : {2, 3}) {
+	ON_NurbsCurve curve(dimension, false, order, order);
+	if (!curve.MakeClampedUniformKnotVector(1.0))
+	    return 1;
+	for (int i = 0; i < order; ++i) {
+	    if (!curve.SetCV(i, ON_3dPoint(i, i * i, i)))
+		return 1;
+	}
+	for (const ON_Interval &span : ends) {
+	    try {
+		std::unique_ptr<ON_Curve> part(boolean_clipped_ssi_curve(&curve, span, false));
+		if (!part || !part->IsValid() || part->Dimension() != dimension ||
+		    part->Domain() != span)
+		    return 1;
+		for (double t : {span.Min(), span.Mid(), span.Max()}) {
+		    if (part->PointAt(t).DistanceTo(curve.PointAt(t)) > ON_ZERO_TOLERANCE)
+			return 1;
+		}
+	    } catch (const InvalidInterval &error) {
+		bu_log("Unable to retain a short NURBS section: %s", error.what());
+		return 1;
+	    }
+	}
+    }
+    return 0;
+}
+
+
+static int
 check_section_overlap_end()
 {
     // The same partition can be traversed in either direction. An
@@ -761,6 +797,7 @@ main(int, char *argv[])
     failures += check_skewed_shared_edge_contact();
     failures += check_partitioned_coplanar_contact();
     failures += check_short_line_remainder();
+    failures += check_short_nurbs_section();
     failures += check_section_overlap_end();
     failures += check_section_joint();
     failures += check_section_partition();
