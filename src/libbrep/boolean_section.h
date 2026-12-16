@@ -20,6 +20,7 @@
 
 #include "brep.h"
 #include "brep_except.h"
+#include "brep_defines.h"
 #include "nurbs_overlap.h"
 
 
@@ -48,6 +49,18 @@ boolean_section_interval(const ON_Curve *curve, double start, double end,
 	piece->PointAtStart().DistanceTo(piece->PointAtEnd()) <= ON_ZERO_TOLERANCE)
 	throw InvalidInterval("Unable to retain a straight section between boundary hits.\n");
     return piece.release();
+}
+
+
+// Refinement keeps the actual boundary hits of a synchronized cut.
+// Splitting off the unused end of a line may snap one of those hits
+// back to a knot. Trim all three lines directly on the retry.
+inline bool
+boolean_refined_line_section(const ON_Curve *model, const ON_Curve *first,
+    const ON_Curve *second, double tolerance)
+{
+    return tolerance < INTERSECTION_TOL && ON_LineCurve::Cast(model) &&
+	ON_LineCurve::Cast(first) && ON_LineCurve::Cast(second);
 }
 
 

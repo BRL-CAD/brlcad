@@ -623,6 +623,36 @@ check_short_line_remainder()
 
 
 static int
+check_synchronized_lines()
+{
+    // On the shorter UV trace a boundary displacement is below point
+    // tolerance. The other trace still needs the exact trim contact.
+    ON_LineCurve model(ON_3dPoint(0, 0, 0), ON_3dPoint(40, 0, 0));
+    ON_LineCurve first(ON_2dPoint(0, 0), ON_2dPoint(40, 0));
+    ON_LineCurve second(ON_2dPoint(0, 0), ON_2dPoint(0.125, 0));
+    const double gap = ON_ZERO_TOLERANCE / 8.0;
+    const ON_Interval span(gap, 1.0 - gap);
+    const bool refined = boolean_refined_line_section(&model, &first, &second,
+	INTERSECTION_TOL / 10.0);
+    if (!refined || boolean_refined_line_section(&model, &first, &second, INTERSECTION_TOL))
+	return 1;
+    for (auto *line : {&model, &first, &second}) {
+	if (!line->SetDomain(0.0, 1.0))
+	    return 1;
+	std::unique_ptr<ON_Curve> cut(boolean_clipped_ssi_curve(line, span, refined));
+	if (!cut || cut->Domain() != span || cut->Dimension() != line->Dimension() ||
+	    cut->PointAtStart().DistanceTo(line->PointAt(span.Min())) > ON_ZERO_TOLERANCE ||
+	    cut->PointAtEnd().DistanceTo(line->PointAt(span.Max())) > ON_ZERO_TOLERANCE)
+	{
+	    bu_log("A straight surface intersection lost a trim contact.\n");
+	    return 1;
+	}
+    }
+    return 0;
+}
+
+
+static int
 check_short_nurbs_section()
 {
     // The model curve and its pullbacks can all have a resolved end
@@ -797,6 +827,7 @@ main(int, char *argv[])
     failures += check_skewed_shared_edge_contact();
     failures += check_partitioned_coplanar_contact();
     failures += check_short_line_remainder();
+    failures += check_synchronized_lines();
     failures += check_short_nurbs_section();
     failures += check_section_overlap_end();
     failures += check_section_joint();

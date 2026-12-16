@@ -6548,7 +6548,10 @@ get_subcurves_inside_faces(
 	    unresolved_ssi_interval();
 	}
 
-	const bool keep_interval = !full_event && preserve_clip(common_interval);
+	const bool keep_interval = !full_event && (preserve_clip(common_interval) ||
+	    (first_synchronized && second_synchronized &&
+	     boolean_refined_line_section(event->m_curve3d, event->m_curveA,
+		 event->m_curveB, boolean_ssi_tolerance)));
 	ON_Curve *subcurve_on1 = NULL;
 	ON_Curve *subcurve_on2 = NULL;
 	ON_Curve *subcurve_3d = NULL;
@@ -17185,6 +17188,21 @@ attach_open_ssi_to_source_boundaries(
 	original_domain.Min() + split_tolerance.curve_parameter;
     const bool trim_end = endpoints[1].m_curve_parameter <
 	original_domain.Max() - split_tolerance.curve_parameter;
+    // A straight cut can already run from a trim vertex to the
+    // interior of another edge. Extending the vertex end to the
+    // nearest trim can cut a second path along the same boundary.
+    if (!trim_start && !trim_end && linked_curve.m_ssi_curves.Count() == 1 &&
+	endpoints[0].m_needs_connector != endpoints[1].m_needs_connector &&
+	linked_curve.m_ssi_curves[0].m_curve->IsLinear(ON_ZERO_TOLERANCE))
+    {
+	const int end = endpoints[0].m_needs_connector ? 0 : 1;
+	for (int trim = 0; trim < face->m_outerloop.Count(); ++trim) {
+	    if (boolean_endpoint_opposite_vertex(linked_geometry, face->m_outerloop,
+		    trim, original_domain[end], split_tolerance.point,
+		    split_tolerance.curve_parameter, original_hits[0]))
+		return false;
+	}
+    }
     if ((trim_start || trim_end) &&
 	!core.Trim(endpoints[0].m_curve_parameter,
 	    endpoints[1].m_curve_parameter))
