@@ -13,6 +13,7 @@ changes made.  See document footer for additional details.
 --- 202X-XX-XX  Release 7.48.0                                     ---
 ----------------------------------------------------------------------
 
+* recovered narrow B-Rep returns beside shared rims - Cliff Yapp
 * avoided excess subdivision for lines missing B-Rep strips - Cliff Yapp
 * retained short NURBS cuts near B-Rep curve endpoints - Cliff Yapp
 * kept B-Rep walls cut near surface seams - Cliff Yapp

@@ -13923,65 +13923,31 @@ arrangement_segment_relative_side(const CurveSegment &first,
 
 
 static bool
-arrangement_segment_is_tolerance_scale(const CurveSegment &segment)
-{
-    if (!(segment.tolerance.point > 0.0) ||
-	!std::isfinite(segment.tolerance.point))
-    {
-	return false;
-    }
-
-    std::unique_ptr<ON_Curve> curve;
-    try {
-	curve.reset(segment.Curve());
-    } catch (InvalidInterval &) {
-	return false;
-    }
-    if (!curve) {
-	return false;
-    }
-
-    const ON_BoundingBox bounds = curve->BoundingBox();
-    if (!bounds.IsValid()) {
-	return false;
-    }
-    const double maximum_extent =
-	BOOLEAN_AMBIGUOUS_BRIDGE_TOLERANCE_MULTIPLIER *
-	segment.tolerance.point;
-    const double extent = bounds.Diagonal().Length();
-    return std::isfinite(maximum_extent) && std::isfinite(extent) &&
-	extent <= maximum_extent;
-}
-
-
-static bool
-select_tolerance_scale_sampled_boundary_bridge(
+select_sampled_boundary_bridge(
     BooleanArrangement &arrangement, size_t excess_incoming_node,
-    size_t excess_outgoing_node)
+    size_t excess_outgoing_node, const ON_SimpleArray<ON_Curve *> &first_loop,
+    const ON_SimpleArray<ON_Curve *> &second_loop, op_type operation,
+    bool recovered_endpoints)
 {
-    std::vector<size_t> candidates;
-    for (size_t edge_index = 0; edge_index < arrangement.edges.size();
-	 ++edge_index)
-    {
-	const BooleanArrangement::Edge &edge = arrangement.edges[edge_index];
-	if (!edge.selected &&
-	    edge.segment.from.node_id == excess_incoming_node &&
-	    edge.segment.to.node_id == excess_outgoing_node)
-	{
-	    candidates.push_back(edge_index);
-	}
+    // The loops already run with result material on the left. Only
+    // reconsider a unique omitted arc in the missing direction.
+    BooleanArrangement::Edge *bridge = nullptr;
+    for (auto &edge : arrangement.edges) {
+	if (edge.selected || edge.segment.from.node_id != excess_incoming_node ||
+	    edge.segment.to.node_id != excess_outgoing_node)
+	    continue;
+	if (bridge)
+	    return false;
+	bridge = &edge;
     }
-    if (candidates.size() != 1) {
+    if (!bridge || bridge->selection_basis != BooleanArrangement::Edge::SAMPLED_NO_TRANSITION)
 	return false;
-    }
 
-    BooleanArrangement::Edge &candidate = arrangement.edges[candidates[0]];
-    if (candidate.selection_basis !=
-	    BooleanArrangement::Edge::SAMPLED_NO_TRANSITION ||
-	!arrangement_segment_is_tolerance_scale(candidate.segment))
-    {
+    BooleanArrangement::Edge &candidate = *bridge;
+    const CurveSegment &segment = candidate.segment;
+    const int source = segment.from.source_loop;
+    if (source != segment.to.source_loop)
 	return false;
-    }
 
     size_t predecessor = BooleanArrangement::UNSET_EDGE;
     size_t successor = BooleanArrangement::UNSET_EDGE;
@@ -14013,50 +13979,81 @@ select_tolerance_scale_sampled_boundary_bridge(
 	    ++outgoing_at_end;
 	}
     }
-    if (incoming_at_start != 1 || outgoing_at_start != 0 ||
-	incoming_at_end != 0 || outgoing_at_end != 1 ||
-	predecessor == BooleanArrangement::UNSET_EDGE ||
+
+    if (predecessor == BooleanArrangement::UNSET_EDGE ||
 	successor == BooleanArrangement::UNSET_EDGE)
-    {
+	return false;
+
+    // At a simple endpoint the adjacent selected arc must represent
+    // a shared rim, with its unused copy on the candidate's loop.
+    const auto shared_rim = [&](size_t index, size_t node) {
+	const auto &edge = arrangement.edges[index];
+	if (edge.selection_basis != BooleanArrangement::Edge::COINCIDENT_GROUP ||
+	    edge.segment.from.source_loop == source ||
+	    edge.paired_edge >= arrangement.edges.size())
+	    return false;
+	const auto &pair = arrangement.edges[edge.paired_edge];
+	return !pair.selected && pair.segment.from.source_loop == source &&
+	    pair.coincident_group == edge.coincident_group &&
+	    (pair.segment.from.node_id == node || pair.segment.to.node_id == node);
+    };
+    const bool start = incoming_at_start == 1 && outgoing_at_start == 0 &&
+	shared_rim(predecessor, excess_incoming_node);
+    const bool end = incoming_at_end == 0 && outgoing_at_end == 1 &&
+	shared_rim(successor, excess_outgoing_node);
+
+    // Only reconsider a return after projecting missing endpoints.
+    // A local transition alone cannot justify bridging an open chain
+    // or connecting two independently cut edges.
+    const bool junction = recovered_endpoints &&
+	((start && incoming_at_end) || (end && outgoing_at_start));
+    if (!junction && !(start && end))
+	return false;
+
+    const double radius = boolean_loop_closure_tolerance(segment.tolerance.point);
+    if (!(radius > 0.0))
+	return false;
+
+    std::unique_ptr<ON_Curve> curve;
+    try {
+	curve.reset(segment.Curve());
+    } catch (InvalidInterval &) {
 	return false;
     }
-
-    const BooleanArrangement::Edge &previous = arrangement.edges[predecessor];
-    const BooleanArrangement::Edge &next = arrangement.edges[successor];
-    const int candidate_source = candidate.segment.from.source_loop;
-    if (candidate_source != candidate.segment.to.source_loop ||
-	previous.selection_basis != BooleanArrangement::Edge::COINCIDENT_GROUP ||
-	next.selection_basis != BooleanArrangement::Edge::COINCIDENT_GROUP ||
-	previous.segment.from.source_loop == candidate_source ||
-	next.segment.from.source_loop == candidate_source ||
-	previous.segment.from.source_loop != next.segment.from.source_loop ||
-	previous.paired_edge >= arrangement.edges.size() ||
-	next.paired_edge >= arrangement.edges.size())
-    {
+    if (!curve)
 	return false;
-    }
 
-    const BooleanArrangement::Edge &previous_pair =
-	arrangement.edges[previous.paired_edge];
-    const BooleanArrangement::Edge &next_pair =
-	arrangement.edges[next.paired_edge];
-    if (previous_pair.selected || next_pair.selected ||
-	previous_pair.segment.from.source_loop != candidate_source ||
-	next_pair.segment.from.source_loop != candidate_source ||
-	previous_pair.coincident_group != previous.coincident_group ||
-	next_pair.coincident_group != next.coincident_group ||
-	(previous_pair.segment.from.node_id != excess_incoming_node &&
-	 previous_pair.segment.to.node_id != excess_incoming_node) ||
-	(next_pair.segment.from.node_id != excess_outgoing_node &&
-	 next_pair.segment.to.node_id != excess_outgoing_node))
-    {
+    const ON_BoundingBox bounds = curve->BoundingBox();
+    if (!bounds.IsValid())
 	return false;
-    }
 
+    if (junction) {
+	const bool first = source == 1;
+	const auto &owner = first ? first_loop : second_loop;
+	const auto &other = first ? second_loop : first_loop;
+	bool left = false, peer = false;
+	if ((segment.tolerance.surface && singular_boundary(*segment.tolerance.surface, *curve)) ||
+	    !BooleanLoopParity::classify_sides(owner, other, *curve, radius,
+		boolean_coordinate_roundoff_tolerance(bounds), left, peer))
+	    return false;
+	const auto contains = [&](bool inside) {
+	    return first ? boolean_result_contains(operation, inside, peer) :
+		boolean_result_contains(operation, peer, inside);
+	};
+	if (!contains(left) || contains(!left))
+	    return false;
+	candidate.selection_reason = "boundary transition within adjacent trim clearance";
+    } else {
+	const double maximum_extent = BOOLEAN_AMBIGUOUS_BRIDGE_TOLERANCE_MULTIPLIER *
+	    segment.tolerance.point;
+	if (!std::isfinite(maximum_extent) || !(bounds.Diagonal().Length() <= maximum_extent) ||
+	    arrangement.edges[predecessor].segment.from.source_loop !=
+	    arrangement.edges[successor].segment.from.source_loop)
+	    return false;
+	candidate.selection_reason = "sampled boundary closes coincident result chain";
+    }
     candidate.selected = true;
     candidate.selection_basis = BooleanArrangement::Edge::SAMPLED_BOUNDARY;
-    candidate.selection_reason =
-	"sampled boundary closes coincident result chain";
     return true;
 }
 
@@ -14891,7 +14888,7 @@ static bool
 resolve_ambiguous_sampled_boundary_conflicts(BooleanArrangement &arrangement,
     const ON_SimpleArray<ON_Curve *> &first_loop,
     const ON_SimpleArray<ON_Curve *> &second_loop,
-    const BooleanLoopTolerance &tolerance, op_type operation)
+    const BooleanLoopTolerance &tolerance, op_type operation, bool recovered_endpoints)
 {
     std::map<size_t, int> node_balance;
     for (size_t edge_index = 0; edge_index < arrangement.edges.size();
@@ -15064,8 +15061,8 @@ resolve_ambiguous_sampled_boundary_conflicts(BooleanArrangement &arrangement,
 	{
 	    return true;
 	}
-	if (select_tolerance_scale_sampled_boundary_bridge(arrangement,
-		excess_incoming_node, excess_outgoing_node))
+	if (select_sampled_boundary_bridge(arrangement, excess_incoming_node,
+		excess_outgoing_node, first_loop, second_loop, operation, recovered_endpoints))
 	{
 	    return true;
 	}
@@ -15687,7 +15684,7 @@ loop_boolean_impl(
 
     select_arrangement_edges(arrangement, loop1, loop2, overlap_spans, op);
     resolve_ambiguous_sampled_boundary_conflicts(arrangement, loop1, loop2,
-	tolerance, op);
+	tolerance, op, recover_missing_boundary_endpoints);
     if (recover_missing_boundary_endpoints && op == BOOLEAN_INTERSECT)
 	discard_retraced_intersection_paths(arrangement);
     if (certify_single_edge_affine_intersection_sliver(arrangement, op)) {

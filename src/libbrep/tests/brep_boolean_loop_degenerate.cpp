@@ -426,6 +426,38 @@ check_circle_parity()
 }
 
 
+// The nominal offset crosses both rims. A smaller pair of probes
+// fits inside the clearance to the second rim in either traversal.
+static int
+check_narrow_rim_sides()
+{
+    const double width = 0.5 * INTERSECTION_TOL;
+    ON_NurbsCurve rim, outer, crossing;
+    if (!ON_Circle(ON_3dPoint::Origin, LOOP_LENGTH).GetNurbForm(rim) ||
+	!ON_Circle(ON_3dPoint::Origin, LOOP_LENGTH + width).GetNurbForm(outer) ||
+	!ON_Circle(ON_3dPoint(0.0, 2.0 * width, 0.0), LOOP_LENGTH + width).GetNurbForm(crossing))
+	return 1;
+
+    ON_SimpleArray<ON_Curve *> owner, other;
+    owner.Append(&rim);
+    other.Append(&outer);
+    bool left = false, peer = false;
+    const auto classify = [&](ON_Curve &neighbor, double floor) {
+	other[0] = &neighbor;
+	return BooleanLoopParity::classify_sides(owner, other, rim,
+	    INTERSECTION_TOL, floor, left, peer);
+    };
+    if (!classify(outer, ON_ZERO_TOLERANCE) || !left || !peer ||
+	!rim.Reverse() || !classify(outer, ON_ZERO_TOLERANCE) || left || !peer ||
+	classify(outer, width) || classify(rim, ON_ZERO_TOLERANCE) ||
+	classify(crossing, ON_ZERO_TOLERANCE)) {
+	bu_log("Incorrect material side or unresolved rim separation accepted\n");
+	return 1;
+    }
+    return 0;
+}
+
+
 // The square in the corner misses a circular cap. The larger square
 // also has its center outside, but its inner corner cuts into the disk.
 static int
@@ -643,6 +675,7 @@ main(int, char *argv[])
 	check_rectangle_is_retained() +
 	check_single_circle_is_retained() +
 	check_circle_parity() +
+	check_narrow_rim_sides() +
 	check_trim_rectangles() +
 	check_translated_segment() +
 	check_tangent_knot() + check_supporting_endpoint() + check_point_contact() +

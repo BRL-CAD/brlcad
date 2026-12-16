@@ -391,6 +391,47 @@ public:
 	inside = test.inside;
 	return true;
     }
+
+    // A fixed offset can step over a narrow return. First exclude
+    // the other loop from a square about the cut. Both probes and
+    // their clearance bands must fit inside that same square.
+    static bool classify_sides(const ON_SimpleArray<ON_Curve *> &owner,
+	const ON_SimpleArray<ON_Curve *> &other, const ON_Curve &cut,
+	double radius, double roundoff, bool &owner_left, bool &other_inside)
+    {
+	const ON_Interval domain = cut.Domain();
+	if (!domain.IsIncreasing() || !std::isfinite(radius) || !(roundoff > 0.0))
+	    return false;
+
+	// Require agreement along the cut. Near a tapered end a
+	// smaller square may be needed than at the midpoint.
+	bool first = true;
+	for (double fraction : {0.25, 0.5, 0.75}) {
+	    const double t = domain.ParameterAt(fraction);
+	    const ON_2dPoint p = cut.PointAt(t);
+	    const ON_3dVector tangent = cut.TangentAt(t);
+	    ON_2dVector normal(-tangent.y, tangent.x);
+	    if (!p.IsValid() || !tangent.IsValid() || !normal.Unitize())
+		return false;
+
+	    bool left = false, right = false, peer = false;
+	    for (double step = 0.5 * radius; ; step *= 0.5) {
+		const double clearance = 0.5 * step;
+		if (clearance <= roundoff)
+		    return false;
+		if (classify(other, p, 2.0 * step, peer) &&
+		    classify(owner, p + normal * step, clearance, left) &&
+		    classify(owner, p - normal * step, clearance, right))
+		    break;
+	    }
+	    if (left == right || (!first && (owner_left != left || other_inside != peer)))
+		return false;
+	    owner_left = left;
+	    other_inside = peer;
+	    first = false;
+	}
+	return true;
+    }
 };
 
 
