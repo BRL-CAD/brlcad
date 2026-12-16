@@ -414,6 +414,9 @@ proc interrupt_cmd { w } {
 	$w see insert
 	return
     }
+    if {[lsearch -exact [bindtags $w] $::brlcad::mged::text::busy_tag] >= 0} {
+	return
+    }
 
     set id [get_player_id_t $w]
     set mged_gui($id,cmd_prefix) ""
@@ -2206,6 +2209,12 @@ proc set_text_key_bindings { id } {
     bind $busy_tag <Next> {# allow page scroll}
     bind $busy_tag <<Copy>> {# allow copy}
     bind $busy_tag <Control-c> {# allow copy or interrupt}
+    bind $busy_tag <Escape><Escape> {
+	if {![llength [info commands ::execute_cmd_save]]} {
+	    interrupt_cmd %W
+	    break
+	}
+    }
     bind $busy_tag <<Undo>> {::brlcad::mged::text::busy_key %W}
     bind $busy_tag <Key> {::brlcad::mged::text::busy_key %W %K %A}
 }
