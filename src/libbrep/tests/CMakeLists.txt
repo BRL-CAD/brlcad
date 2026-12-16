@@ -2423,6 +2423,10 @@ add_exact_corpus_test(havoc r.rot140 scaled_corner 59 131072 TIMEOUT 180 --ray-t
 # union must join the pieces sharing a wall before adding their neighbor.
 add_exact_corpus_test(havoc r.rot440 shared_wall 54 131072 TIMEOUT 180 --ray-tolerance 0.000005 --require-trim-closure)
 
+# A short triangular face needs all three trims at the same corner.
+# A subsequent union adds back a tool subtracted inside the prefix.
+add_exact_corpus_test(havoc r.rot8 planar_corner 52 131072 TIMEOUT 180 --ray-tolerance 0.000005 --require-trim-closure)
+
 # Two reflected inner walls meet near a stationary end of the profile.
 # Marching the two short strips exhausted the intersection budget.
 add_exact_corpus_test(havoc r.nos1 reflected_strips 25 65536 TIMEOUT 240 --ray-tolerance 0.000005 --require-trim-closure)

@@ -39039,7 +39039,8 @@ boolean_lifted_trim_endpoint(const ON_BrepTrim &trim, bool last)
 // polyline can be adjusted on its terminal span alone. Require
 // a supporting trim at the model vertex on every incident edge.
 static bool
-boolean_anchored_corner(const ON_Brep &brep, const ON_BrepVertex &vertex)
+boolean_anchored_corner(const ON_Brep &brep, const ON_BrepVertex &vertex,
+    double agreement = INTERSECTION_TOL, double clearance = BN_TOL_DIST)
 {
     bool gap = false;
     for (int i = 0; i < vertex.EdgeCount(); ++i) {
@@ -39047,7 +39048,7 @@ boolean_anchored_corner(const ON_Brep &brep, const ON_BrepVertex &vertex)
 	const bool end = edge.m_vi[1] == vertex.m_vertex_index;
 	if ((edge.SpanCount() != 1 && edge.Degree() != 1) || edge.IsClosed() ||
 	    edge.TrimCount() != 2 ||
-	    edge.PointAt(edge.Domain()[end]).DistanceTo(vertex.Point()) > INTERSECTION_TOL)
+	    edge.PointAt(edge.Domain()[end]).DistanceTo(vertex.Point()) > agreement)
 	    return false;
 	bool supported = false;
 	for (int j = 0; j < edge.TrimCount(); ++j) {
@@ -39056,8 +39057,8 @@ boolean_anchored_corner(const ON_Brep &brep, const ON_BrepVertex &vertex)
 	    if (!p.IsValid())
 		return false;
 	    const double distance = p.DistanceTo(vertex.Point());
-	    supported = supported || distance <= INTERSECTION_TOL;
-	    gap = gap || distance > BN_TOL_DIST;
+	    supported = supported || distance <= agreement;
+	    gap = gap || distance > clearance;
 	}
 	if (!supported)
 	    return false;
@@ -39208,6 +39209,56 @@ boolean_rebuild_planar_trim(ON_Brep &brep, ON_BrepTrim &trim, int end,
 	!boolean_planar_spans_agree(trim, *line))
 	return false;
     return trim.ChangeTrimCurve(brep.AddTrimCurve(line.release()));
+}
+
+
+// A previous cut may leave a planar loop inside the original tolerance
+// but outside the precision of the next section. The same vertex then
+// produces two different hits on the adjacent faces. Only move a trim
+// corner when every incident edge and a trim on each agree on the vertex.
+static std::unique_ptr<ON_Brep>
+boolean_refine_planar_corners(const ON_Brep &solid)
+{
+    const double roundoff = boolean_coordinate_roundoff_tolerance(solid.BoundingBox());
+    if (!(roundoff > 0.0 && roundoff < BOOLEAN_REFINED_SSI_TOL))
+	return nullptr;
+    std::unique_ptr<ON_Brep> result;
+    for (int i = 0; i < solid.m_T.Count(); ++i) {
+	const ON_BrepTrim &trim = solid.m_T[i];
+	const ON_BrepVertex *vertex = trim.Vertex(1);
+	if (!vertex || vertex->EdgeCount() < 3 || !trim.Edge() ||
+	    trim.Degree() != 1 || trim.SpanCount() != 1)
+	    continue;
+	const ON_3dPoint point = vertex->Point();
+	const double gap = boolean_lifted_trim_endpoint(trim, true).DistanceTo(point);
+	if (gap <= BOOLEAN_REFINED_SSI_TOL || gap > INTERSECTION_TOL ||
+	    !boolean_anchored_corner(solid, *vertex, roundoff, BOOLEAN_REFINED_SSI_TOL))
+	    continue;
+	const int next = solid.NextTrim(i);
+	if (next < 0 || next == i)
+	    continue;
+	const ON_BrepTrim &other = solid.m_T[next];
+	AffinePlanarSurface map;
+	ON_2dPoint uv;
+	if (!other.Edge() || other.Degree() != 1 || other.SpanCount() != 1 ||
+	    !affine_planar_surface_mapping(trim.SurfaceOf(), map) ||
+	    !map.ParametersAt(point, uv) || !map.m_u_domain.Includes(uv.x) ||
+	    !map.m_v_domain.Includes(uv.y) ||
+	    trim.SurfaceOf()->PointAt(uv.x, uv.y).DistanceTo(point) > roundoff ||
+	    !boolean_planar_spans_agree(trim, trim) || !boolean_planar_spans_agree(other, other))
+	    continue;
+	if (!result)
+	    result.reset(new ON_Brep(solid));
+	if (!boolean_rebuild_planar_trim(*result, result->m_T[i], 1, uv) ||
+	    !boolean_rebuild_planar_trim(*result, result->m_T[next], 0, uv))
+	    return nullptr;
+    }
+    if (result) {
+	BooleanEvaluationScope trial(nullptr);
+	if (!result->Compact() || finalize_boolean_output(result.get()) != BREP_BOOLEAN_SUCCESS)
+	    return nullptr;
+    }
+    return result;
 }
 
 
@@ -41092,12 +41143,14 @@ ON_Boolean(ON_Brep *evaluated_brep, const ON_Brep *brep1,
 	// one operand. Recompute both sides at the same finer resolution.
 	// If the second operand spans shells, it can also own a coincident
 	// face. Try that order only if the original ownership fails.
-	for (bool swap_operands : {false, true}) {
+	enum class Retry { Section, Ownership, Corners };
+	for (Retry retry : {Retry::Section, Retry::Ownership, Retry::Corners}) {
 	    if (status != BREP_BOOLEAN_INDETERMINATE || operation != BOOLEAN_UNION ||
 		failure->reason != BREP_BOOLEAN_FAILURE_REASON_OPEN_SSI_MISSING_MATE)
 		break;
-	    const bool retry = swap_operands ? evidence.second_spans_shells : evidence.displaced_trim;
-	    if (!retry)
+	    const bool swap_operands = retry == Retry::Ownership;
+	    if ((swap_operands && !evidence.second_spans_shells) ||
+		(retry == Retry::Section && !evidence.displaced_trim))
 		continue;
 
 	    brep_boolean_failure_info diagnostic;
@@ -41107,8 +41160,17 @@ ON_Boolean(ON_Brep *evaluated_brep, const ON_Brep *brep1,
 		boolean_arc_tolerance = tolerance;
 	    int refined;
 	    try {
-		refined = evaluate_boolean(evaluated_brep, swap_operands ? brep2 : brep1,
-		    swap_operands ? brep1 : brep2, operation);
+		const ON_Brep *left = swap_operands ? brep2 : brep1;
+		const ON_Brep *right = swap_operands ? brep1 : brep2;
+		std::unique_ptr<ON_Brep> first, second;
+		if (retry == Retry::Corners) {
+		    first = boolean_refine_planar_corners(*left);
+		    second = boolean_refine_planar_corners(*right);
+		    if (!first && !second)
+			continue;
+		}
+		refined = evaluate_boolean(evaluated_brep, first ? first.get() : left,
+		    second ? second.get() : right, operation);
 	    } catch (const BooleanBudgetExceeded &) {
 		// Report the exhausted operation in the caller's face order.
 		if (swap_operands) {

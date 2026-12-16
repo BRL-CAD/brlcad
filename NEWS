@@ -13,6 +13,7 @@ changes made.  See document footer for additional details.
 --- 202X-XX-XX  Release 7.48.0                                     ---
 ----------------------------------------------------------------------
 
+* preserved short trims at planar corners in B-Rep unions - Cliff Yapp
 * skipped redundant cuts in nested B-Rep unions - Cliff Yapp
 * preserved thin end walls across B-Rep seams - Cliff Yapp
 * recovered failed B-Rep cuts and shared wall unions - Cliff Yapp
