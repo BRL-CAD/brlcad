@@ -13,6 +13,7 @@ changes made.  See document footer for additional details.
 --- 202X-XX-XX  Release 7.48.0                                     ---
 ----------------------------------------------------------------------
 
+* fixed B-Rep cuts where a curved outline touches a side - Cliff Yapp
 * sped up B-Rep repairs among curved faces - Cliff Yapp
 * resolved shallow B-Rep crossings at shared edges - Cliff Yapp
 * fixed ambiguous B-Rep unions at thin overlaps - Cliff Yapp

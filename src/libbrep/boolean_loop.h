@@ -24,6 +24,16 @@
 enum class BooleanEndpointMode { Ignore, Crossing, Shared, Project };
 
 
+// Two trims can have been transformed into this chart independently.
+// The full intersection tolerance can hide a resolvable crossing.
+static double
+boolean_uv_roundoff(double scale, double tolerance)
+{
+    constexpr double transform_roundoff = 256.0 * ON_EPSILON;
+    return std::min(tolerance, transform_roundoff * scale);
+}
+
+
 // With positive weights, one sign change of the Bezier controls
 // implies exactly one crossing of the supporting line. A shallow
 // crossing can stay in the overlap band for a long time, so stop
@@ -98,11 +108,8 @@ boolean_isolated_line_hit(const ON_Curve &cut, const ON_Curve &boundary,
 	return false;
     const double scale = std::max({1.0, line.from.MaximumCoordinate(),
 	line.to.MaximumCoordinate()});
-    // Each trim can have been transformed into this chart
-    // independently. The intersection band can contain two roots.
-    constexpr double transform_roundoff = 256.0 * ON_EPSILON;
     const double transforms = recover_endpoints ? 2.0 : 1.0;
-    const double roundoff = std::min(tolerance, transforms * transform_roundoff * scale);
+    const double roundoff = boolean_uv_roundoff(transforms * scale, tolerance);
     int first = -1, count = 0, side = 0;
     bool crossing = false;
     for (int i = 0; i < curve->CVCount(); ++i) {
@@ -662,6 +669,65 @@ boolean_loop_is_continuous_and_closed(
 	}
     }
 
+    return true;
+}
+
+
+static bool
+boolean_loop_covered_by_polygon(const ON_SimpleArray<ON_Curve *> &loop,
+    const ON_SimpleArray<ON_Curve *> &polygon, double tolerance)
+{
+    if (polygon.Count() < 3 || !boolean_loop_is_continuous_and_closed(loop, tolerance))
+	return false;
+
+    // Subtraction orients the cutter clockwise. Only accept a straight,
+    // strictly convex loop, with every other corner inside each side.
+    double scale = 1.0;
+    std::vector<ON_3dPoint> corners;
+    for (int i = 0; i < polygon.Count(); ++i) {
+	const ON_Curve *side = polygon[i];
+	ON_NurbsCurve segment;
+	if (!side || side->Dimension() != 2 || side->Degree() != 1 ||
+	    side->GetNurbForm(segment) <= 0 || segment.CVCount() != 2 ||
+	    !(segment.Weight(0) > 0.0) || !(segment.Weight(1) > 0.0))
+	    return false;
+	const ON_3dPoint corner = side->PointAtStart();
+	scale = std::max(scale, corner.MaximumCoordinate());
+	corners.push_back(corner);
+    }
+    const double roundoff = boolean_uv_roundoff(scale, tolerance);
+    if (!boolean_loop_is_continuous_and_closed(polygon, roundoff))
+	return false;
+    std::vector<ON_3dVector> normals;
+    for (size_t i = 0; i < corners.size(); ++i) {
+	const size_t next = (i + 1) % corners.size();
+	const ON_3dVector side = corners[next] - corners[i];
+	ON_3dVector inward(side.y, -side.x, 0.0);
+	if (side.Length() <= roundoff || !inward.Unitize())
+	    return false;
+	for (size_t j = 0; j < corners.size(); ++j) {
+	    if (j != i && j != next && !(inward * (corners[j] - corners[i]) > roundoff))
+		return false;
+	}
+	normals.push_back(inward);
+    }
+
+    // Positive weights bound the whole curve by its control hull.
+    // An exterior control leaves containment undecided.
+    for (int i = 0; i < loop.Count(); ++i) {
+	ON_NurbsCurve curve;
+	if (loop[i]->Dimension() != 2 || loop[i]->GetNurbForm(curve) <= 0 || !curve.IsValid())
+	    return false;
+	for (int j = 0; j < curve.CVCount(); ++j) {
+	    ON_3dPoint point;
+	    if (!(curve.Weight(j) > 0.0) || !curve.GetCV(j, point) || !point.IsValid())
+		return false;
+	    for (size_t k = 0; k < corners.size(); ++k) {
+		if (!(normals[k] * (point - corners[k]) >= -roundoff))
+		    return false;
+	    }
+	}
+    }
     return true;
 }
 

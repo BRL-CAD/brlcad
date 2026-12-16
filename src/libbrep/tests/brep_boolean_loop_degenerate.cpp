@@ -272,6 +272,52 @@ check_tangent_knot()
 // a straight segment. Unequal weights move the parameter of that
 // midpoint. A secant or near miss must go to ordinary intersection.
 static int
+check_polygon_coverage()
+{
+    const ON_2dPoint a(0, 0), b(0, LOOP_LENGTH), c(LOOP_LENGTH, LOOP_LENGTH), d(LOOP_LENGTH, 0);
+    ON_LineCurve left(a, b), top(b, c), right(c, d), bottom(d, a);
+    ON_SimpleArray<ON_Curve *> cutter, inner;
+    cutter.Append(&left);
+    cutter.Append(&top);
+    cutter.Append(&right);
+    cutter.Append(&bottom);
+
+    ON_LineCurve base(a, d), rise(d, c), fall(b, a);
+    ON_NurbsCurve arc(2, true, 3, 3);
+    const double weight = 2.0;
+    const auto set_height = [&](double height) {
+	return arc.SetCV(1, ON_4dPoint(weight * LOOP_LENGTH / 2.0, weight * height, 0, weight));
+    };
+    const auto covered = [&]() {
+	return boolean_loop_covered_by_polygon(inner, cutter, INTERSECTION_TOL);
+    };
+    if (!arc.MakeClampedUniformKnotVector() ||
+	!arc.SetCV(0, ON_3dPoint(c)) || !arc.SetCV(2, ON_3dPoint(b)))
+	return 1;
+    inner.Append(&base);
+    inner.Append(&rise);
+    inner.Append(&arc);
+    inner.Append(&fall);
+    // Both endpoints remain on the boundary. Even a protrusion
+    // smaller than the intersection tolerance must be preserved.
+    if (!set_height(LOOP_LENGTH / 2.0) || !covered() ||
+	!set_height(LOOP_LENGTH + INTERSECTION_TOL / 2.0) || covered())
+    {
+	bu_log("Incorrect polygon coverage of a tangent rational curve\n");
+	return 1;
+    }
+    // A curved cutter cannot be replaced by its endpoint polygon.
+    if (!set_height(LOOP_LENGTH / 2.0))
+	return 1;
+    ON_NurbsCurve bent(arc);
+    if (!bent.Reverse())
+	return 1;
+    cutter[1] = &bent;
+    return !set_height(LOOP_LENGTH) || covered() ? 1 : 0;
+}
+
+
+static int
 check_shallow_crossing()
 {
     // The rational quadratic crosses the line at its midpoint. With
@@ -724,7 +770,7 @@ main(int, char *argv[])
 	check_trim_rectangles() +
 	check_translated_segment() +
 	check_tangent_knot() + check_supporting_endpoint() + check_point_contact() +
-	check_shallow_crossing() +
+	check_polygon_coverage() + check_shallow_crossing() +
 	check_single_collinear_retrace() +
 	check_thin_rectangle_is_retained() +
 	check_repeated_crossing_is_retained();

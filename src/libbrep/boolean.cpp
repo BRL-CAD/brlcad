@@ -15821,6 +15821,11 @@ loop_boolean_impl(
 	    if (!recover_missing_boundary_endpoints) {
 		return loop_boolean_impl(l1, l2, op, tolerance, true);
 	    }
+	    // Near tangency a short apparent overlap can be the only
+	    // selected edge. Prove the whole difference is empty before
+	    // accepting a result without a closed boundary.
+	    if (op == BOOLEAN_DIFF && boolean_loop_covered_by_polygon(loop1, loop2, tolerance.point))
+		return out;
 	    enum brep_boolean_failure_reason reason =
 		BREP_BOOLEAN_FAILURE_REASON_ARRANGEMENT_UNBALANCED;
 	    if (unbalanced_balance < 0) {
