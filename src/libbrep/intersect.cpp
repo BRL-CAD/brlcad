@@ -3679,25 +3679,39 @@ ssi_unresolved_rim_sample(const ON_Surface &patch, const ON_2dPoint &uv,
 	if ((!ON_NearZero(t) && !ON_NearZero(1.0 - t)) || patch.IsClosed(fixed))
 	    continue;
 
-	const ON_3dPoint point = patch.PointAt(uv.x, uv.y);
-	const ON_3dVector offset = point - peer.PointAt(other.x, other.y);
-	if (offset.Length() <= ON_ZERO_TOLERANCE)
-	    continue;
-
-	ON_3dVector normal, other_normal;
-	if (!patch.EvNormal(uv.x, uv.y, normal) ||
+	ON_3dPoint point;
+	ON_3dVector derivatives[2], other_normal;
+	if (!patch.Ev1Der(uv.x, uv.y, point, derivatives[0], derivatives[1]) ||
 	    !peer.EvNormal(other.x, other.y, other_normal))
 	    continue;
 
-	// The projection of the peer normal into this tangent plane
-	// has length sin(angle).  Use both tangent directions, since a
-	// real crossing may lie just inside the patch instead of on its rim.
-	const double slope = ON_CrossProduct(normal, other_normal).Length();
-	if (ON_NearZero(slope) || std::fabs(offset * other_normal) <=
-	    std::max(ON_ZERO_TOLERANCE, tolerance * slope))
+	const double separation = (point - peer.PointAt(other.x, other.y)) * other_normal;
+	if (std::fabs(separation) <= ON_ZERO_TOLERANCE)
 	    continue;
 
+	// Resolve the peer normal along the rim and perpendicular to it
+	// in the tangent plane. The parameter axes need not be orthogonal.
 	const int along = 1 - fixed;
+	ON_3dVector tangent = derivatives[along];
+	ON_3dVector inward = derivatives[fixed];
+	if (!tangent.Unitize() || !inward.Unitize())
+	    continue;
+	inward -= (inward * tangent) * tangent;
+	if (inward.IsTiny(ON_SQRT_EPSILON) || !inward.Unitize())
+	    continue;
+	if (ON_NearZero(1.0 - t))
+	    inward.Reverse();
+
+	// Allow a crossing just inside the rim. If the fastest approach
+	// points outside the patch, only motion along the rim can close
+	// the gap at first order.
+	const double along_rate = tangent * other_normal;
+	const double inward_rate = inward * other_normal;
+	const double slope = std::hypot(along_rate, inward_rate);
+	const double approach = separation * inward_rate > 0.0 ? std::fabs(along_rate) : slope;
+	if (ON_NearZero(slope) || std::fabs(separation) <= tolerance * approach)
+	    continue;
+
 	std::unique_ptr<ON_Curve> edge(patch.IsoCurve(along, uv[fixed]));
 	double s = uv[along], u = other.x, v = other.y;
 	if (edge && edge->PointAt(s).DistanceTo(point) <= tolerance &&
