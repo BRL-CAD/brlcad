@@ -38548,6 +38548,131 @@ boolean_rebuild_planar_trim(ON_Brep &brep, ON_BrepTrim &trim, int end,
 }
 
 
+// A shallow crossing of two walls can have very different apparent
+// positions on the coplanar outlines of their caps. The wall section
+// fixes the actual junction. Require that both walls meet there and
+// that their common edge is the section ending at this vertex.
+static bool
+boolean_wall_junction(const ON_Brep &brep, const ON_BrepVertex &joint,
+    const ON_BrepEdge &a, const ON_BrepEdge &b,
+    const ON_ClassArray<SharedSSICurve> &sections)
+{
+    if (joint.EdgeCount() != 3)
+	return false;
+    const int first = a.Trim(0)->FaceIndexOf(), second = b.Trim(0)->FaceIndexOf();
+    if (first == second)
+	return false;
+    const auto sources = std::minmax(brep.m_F[first].m_face_user.i,
+	brep.m_F[second].m_face_user.i);
+    for (int i = 0; i < joint.EdgeCount(); ++i) {
+	const ON_BrepEdge &edge = brep.m_E[joint.m_ei[i]];
+	if (&edge == &a || &edge == &b)
+	    continue;
+	const bool end = edge.m_vi[1] == joint.m_vertex_index;
+	if (edge.TrimCount() != 2 || edge.IsClosed() ||
+	    edge.PointAt(edge.Domain()[end]).DistanceTo(joint.Point()) > BOOLEAN_REFINED_SSI_TOL ||
+	    std::minmax(edge.Trim(0)->FaceIndexOf(), edge.Trim(1)->FaceIndexOf()) !=
+	    std::minmax(first, second))
+	    return false;
+	for (int j = 0; j < sections.Count(); ++j) {
+	    const SharedSSICurve &section = sections[j];
+	    const auto faces = std::minmax(section.m_face_index[0], section.m_face_index[1]);
+	    if (!section.m_curve || faces.first + FACE_SOURCE_TAG_OFFSET != sources.first ||
+		faces.second + FACE_SOURCE_TAG_OFFSET != sources.second)
+		continue;
+	    if (brep_curves_coincident(edge, *section.m_curve, BOOLEAN_REFINED_SSI_TOL))
+		return true;
+	}
+    }
+    return false;
+}
+
+
+// A pair of straight cap trims and their two wall mates form a
+// four-edge opening. Only the cap's degree-two vertex can move.
+// Check transverse displacement on both pairs of supporting lines
+// before changing either endpoint on a trial copy.
+static void
+reconcile_boolean_cap_corner(ON_Brep &brep, const ON_ClassArray<SharedSSICurve> &sections)
+{
+    std::vector<int> edges, vertices;
+    std::vector<bool> reversed;
+    constexpr int cycle_size = 4;
+    if (boolean_active_naked_edge_count(&brep) != cycle_size ||
+	!collect_boolean_naked_edge_cycle(&brep, edges, vertices, reversed))
+	return;
+    for (int index : edges) {
+	const ON_BrepEdge &edge = brep.m_E[index];
+	AffinePlanarSurface map;
+	if (edge.Degree() != 1 || edge.SpanCount() != 1 ||
+	    !affine_planar_surface_mapping(edge.Trim(0)->SurfaceOf(), map) ||
+	    !boolean_planar_spans_agree(*edge.Trim(0), *edge.Trim(0)))
+	    return;
+    }
+
+    for (int i = 0; i < cycle_size; ++i) {
+	const int index = vertices[i];
+	const ON_BrepVertex &corner = brep.m_V[index];
+	if (corner.EdgeCount() != 2)
+	    continue;
+	const ON_BrepTrim &left = *brep.m_E[corner.m_ei[0]].Trim(0);
+	const ON_BrepTrim &right = *brep.m_E[corner.m_ei[1]].Trim(0);
+	if (left.Loop() != right.Loop())
+	    continue;
+	const ON_BrepVertex &joint = brep.m_V[vertices[(i + 2) % cycle_size]];
+	const ON_BrepEdge &a = brep.m_E[edges[(i + 1) % cycle_size]];
+	const ON_BrepEdge &b = brep.m_E[edges[(i + 2) % cycle_size]];
+	if (left.Face() == a.Trim(0)->Face() || left.Face() == b.Trim(0)->Face() ||
+	    !boolean_wall_junction(brep, joint, a, b, sections))
+	    continue;
+
+	// Extending a shallow notch through its base reverses
+	// the turn even when all four lines are nearly parallel.
+	const ON_3dPoint target = joint.Point();
+	const auto turn = [&](const ON_3dPoint &p) {
+	    return ON_CrossProduct(brep.m_V[vertices[(i + 1) % cycle_size]].Point() - p,
+		brep.m_V[vertices[(i + 3) % cycle_size]].Point() - p);
+	};
+	if (turn(corner.Point()) * turn(target) <= 0.0)
+	    return;
+	for (int e : edges) {
+	    const ON_BrepEdge &edge = brep.m_E[e];
+	    const ON_Line line(edge.PointAtStart(), edge.PointAtEnd());
+	    const bool wall = &edge == &a || &edge == &b;
+	    if (!(line.DistanceTo(wall ? corner.Point() : target) <= BOOLEAN_REFINED_TRIM_TOL))
+		return;
+	}
+
+	AffinePlanarSurface map;
+	ON_2dPoint uv;
+	if (!affine_planar_surface_mapping(left.SurfaceOf(), map) ||
+	    !map.ParametersAt(target, uv) ||
+	    !map.m_u_domain.Includes(uv.x) || !map.m_v_domain.Includes(uv.y))
+	    return;
+	ON_Brep trial(brep);
+	if (!trial.m_V[index].SetPoint(target))
+	    return;
+	for (int j : {0, 1}) {
+	    ON_BrepEdge &edge = trial.m_E[corner.m_ei[j]];
+	    const bool end = edge.m_vi[1] == index;
+	    ON_BrepTrim &trim = *edge.Trim(0);
+	    ON_Curve *curve = boolean_adjusted_endpoint(edge, end, target);
+	    if (!curve || !edge.ChangeEdgeCurve(trial.AddEdgeCurve(curve)) ||
+		!boolean_rebuild_planar_trim(trial, trim, end != trim.m_bRev3d, uv))
+		return;
+	}
+	// Normal output finalization recomputes trim metadata
+	// and validates the entire solid after stitching.
+	brep_assembly_result report;
+	if (stitch_boolean_output_edges(&trial, INTERSECTION_TOL, &report) == 2 &&
+	    compact_boolean_output(&trial) && trial.m_V.Count() == brep.m_V.Count() - 1 &&
+	    trial.m_E.Count() == brep.m_E.Count() - 2 && trial.IsSolid())
+	    brep = trial;
+	return;
+    }
+}
+
+
 // Positive NURBS weights bound a trim by its control polygon, and
 // each corresponding surface patch by its control net. The points
 // within tolerance of the model segment form a convex set.
@@ -39454,6 +39579,8 @@ evaluate_boolean(ON_Brep *evaluated_brep, const ON_Brep *brep1,
 	evaluated_brep->Destroy();
 	return BREP_BOOLEAN_INDETERMINATE;
     }
+    if (operation == BOOLEAN_UNION && !evaluated_brep->IsSolid())
+	reconcile_boolean_cap_corner(*evaluated_brep, shared_curves);
     if (!evaluated_brep->IsSolid()) {
 	const BooleanMissingCapRepairResult cap_repair =
 	    repair_boolean_missing_subtraction_cap(evaluated_brep, brep1, brep2,

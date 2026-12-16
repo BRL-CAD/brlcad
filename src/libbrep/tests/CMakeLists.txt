@@ -1810,6 +1810,11 @@ add_exact_corpus_test(m35 r1008 trim_gap 6 16384 TIMEOUT 90 --ray-tolerance 0.00
 add_exact_corpus_test(havoc r.rot228 trim_gap 27 16384 TIMEOUT 90 --ray-tolerance 0.000005 --max-trim-gap 0.000005)
 add_exact_corpus_test(havoc rt_r.pyl5 trim_gap 12 16384 TIMEOUT 120 --ray-tolerance 0.000005 --require-trim-closure)
 
+# The two wall planes cross at a shallow angle. The cap must
+# close at the same junction as the walls after the final union.
+add_exact_corpus_test(havoc lt_r.pyl5 wall_junction 12 65536 TIMEOUT 120
+  --ray-tolerance 0.000005 --max-trim-gap 0.00005)
+
 # Join the common wall only once before boring the two end sleeves.
 # The second connector extends beyond a cap away from the bore.
 add_exact_corpus_test(havoc r.trot46 joined_sleeves 9 65536 --ray-tolerance 0.000005 --require-trim-closure)
