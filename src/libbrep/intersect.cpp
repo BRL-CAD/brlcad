@@ -12523,19 +12523,22 @@ meridian_cap_sections(const ON_BrepFace &face, const ON_Surface *other,
 }
 
 
-// After a cut along a meridian the retained hemisphere has y >= 0
-// in unit-sphere coordinates. Intersect its supporting sphere with the
-// plane and take the single arc between the two hits on y = 0. This
-// fixes both endpoints before fitting either parameter curve.
+// In unit-sphere coordinates y = 0 contains the longitude seam and
+// both poles. A section clear of that plane has a single continuous
+// parameter curve on the complete ellipsoid. On a half ellipsoid
+// retain the arc between the rim hits on the y >= 0 side.
 static bool
-plane_half_ellipsoid(const ON_Surface *first, const ON_Surface *second,
+plane_ellipsoid(const ON_Surface *first, const ON_Surface *second,
     ON_ClassArray<ON_SSX_EVENT> &events, double tolerance)
 {
     const bool plane_first = first->Degree(0) == 1 && first->Degree(1) == 1;
     const ON_Surface *flat = plane_first ? first : second;
     const ON_NurbsSurface *shell = ON_NurbsSurface::Cast(plane_first ? second : first);
     if (!shell || flat->Degree(0) != 1 || flat->Degree(1) != 1 ||
-	!quadratic_quadrants(*shell, 0, 2) || !quadratic_quadrants(*shell, 1, 2))
+	!quadratic_quadrants(*shell, 1, 2))
+	return false;
+    const bool whole = quadratic_quadrants(*shell, 0, 4) && shell->IsClosed(0);
+    if (!whole && !quadratic_quadrants(*shell, 0, 2))
 	return false;
 
     const double roundoff = ruled_identity_tolerance(ruled_coordinate_scale(*shell), tolerance);
@@ -12550,35 +12553,44 @@ plane_half_ellipsoid(const ON_Surface *first, const ON_Surface *second,
     if (!rim_normal.Unitize() || std::fabs(rim_normal * equator.b) <= tolerance)
 	return false;
 
-    // Pull the plane back by the transpose of the frame. The range
-    // on the rim excludes tangencies. Longitude is undefined at a pole.
+    // The support of the sphere along the pulled-back normal is its
+    // length. Restricting the same dot product to y = 0 drops one term.
     const ON_3dVector n = plane.Normal();
     ON_3dVector normal(n * equator.a, n * equator.b, n * pole);
     const double offset = -plane.DistanceTo(equator.center);
-    if (std::fabs(offset) + tolerance >= std::hypot(normal.x, normal.z) ||
-	std::fabs(offset - normal.z) <= tolerance || std::fabs(offset + normal.z) <= tolerance)
+    const double rim = std::hypot(normal.x, normal.z);
+    if (whole) {
+	if (std::fabs(offset) <= rim + tolerance || std::fabs(offset) + tolerance >= normal.Length())
+	    return false;
+    } else if (std::fabs(offset) + tolerance >= rim ||
+	std::fabs(offset - normal.z) <= tolerance || std::fabs(offset + normal.z) <= tolerance) {
 	return false;
+    }
     const double distance = offset / normal.Length();
     if (!normal.Unitize())
 	return false;
     const ON_3dVector center = distance * normal;
     const double radius = std::sqrt((1.0 - distance) * (1.0 + distance));
-    ON_3dVector across = ON_CrossProduct(normal, ON_3dVector::YAxis);
+    ON_3dVector across;
+    if (whole)
+	across.PerpendicularTo(normal);
+    else
+	across = ON_CrossProduct(normal, ON_3dVector::YAxis);
     if (!across.Unitize())
 	return false;
     const ON_3dVector x = radius * ON_CrossProduct(across, normal);
     const ON_3dVector y = radius * across;
-    if (!(x.y > std::fabs(center.y)))
+    if (!whole && !(x.y > std::fabs(center.y)))
 	return false;
-    const double angle = std::acos(-center.y / x.y);
+    const double angle = whole ? ON_PI : std::acos(-center.y / x.y);
     const auto sample = [&](double t) -> Sample {
 	const ON_3dVector w = center + std::cos(t) * x + std::sin(t) * y;
 	const ON_3dPoint point = equator.center + w.x * equator.a + w.y * equator.b + w.z * pole;
 	ON_2dPoint uv;
 	if (!mapping.ParametersAt(point, uv))
 	    return {ON_3dPoint::UnsetPoint, {}, {}};
-	// Both angular domains contain two rational quadrants.
-	const double u = 2.0 * quadrant_fraction(std::atan2(std::fabs(w.y), w.x));
+	const double u = whole ? quadrant_fraction(w.x, w.y) :
+	    2.0 * quadrant_fraction(std::atan2(std::fabs(w.y), w.x));
 	const double v = 2.0 * quadrant_fraction(std::atan2(std::hypot(w.x, w.y), -w.z));
 	const ON_3dPoint st(shell->Domain(0).ParameterAt(u), shell->Domain(1).ParameterAt(v), 0.0);
 	const ON_3dPoint ab(uv);
@@ -13069,7 +13081,7 @@ brep_boolean_supporting_sections(const ON_BrepFace &face_a,
     const ON_RevSurface *rev = ON_RevSurface::Cast(rev_second ? second : first);
     if (!rev)
 	return supporting_plane_sections(first, second, events, tolerance) ||
-	    elliptical_sections::plane_half_ellipsoid(first, second, events, tolerance);
+	    elliptical_sections::plane_ellipsoid(first, second, events, tolerance);
 
     const ON_BrepFace &peer = rev_second ? face_a : face_b;
     const ON_Surface *surface = peer.SurfaceOf();

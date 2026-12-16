@@ -1069,6 +1069,28 @@ add_brep_boolean_success_case(
   --ray-tolerance 0.000005 --require-interval 2,0,-1,0,0,1,1,10
 )
 
+# The cylinder cap cuts across the equator of a triaxial ellipsoid.
+# Probe the thin wall beside the cap on each side of the seam plane.
+add_brep_boolean_fixture(brep_boolean_ellipsoid_section)
+foreach(side upper lower)
+  if(side STREQUAL "upper")
+    set(section_direction 1)
+  else()
+    set(section_direction -1)
+  endif()
+  add_brep_boolean_success_case(
+    brep_boolean_ellipsoid_section_${side} brep_boolean_ellipsoid_section ${side}.r
+    --require-faces 4 --require-trim-closure --require-material-match
+    --ray-tolerance 0.000005 --require-interval 623.4,0,10,0,${section_direction},0,259,259.9806638109
+    TIMEOUT_SECONDS 90
+  )
+endforeach()
+add_brep_boolean_success_case(
+  brep_boolean_ellipsoid_section_common brep_boolean_ellipsoid_section common.r
+  --require-faces 4 --require-trim-closure --require-material-match
+  --ray-tolerance 0.000005 --require-interval 610,-600,10,0,1,0,325.45066202521,859
+)
+
 # The wall has different parameter limits on the two clips. The
 # shared strip is an area, and the union spans both end planes.
 add_brep_boolean_fixture(brep_boolean_ruled_overlap)
@@ -2984,6 +3006,7 @@ cmakefiles(
   brep_boolean_torus_rim.asc
   brep_boolean_clipped_section.asc
   brep_boolean_repeated_envelope.asc
+  brep_boolean_ellipsoid_section.asc
   brep_boolean_ruled_overlap.asc
   brep_boolean_havoc_crescent.asc
   brep_boolean_havoc_taper_cut.asc
