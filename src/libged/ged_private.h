@@ -47,6 +47,7 @@
 
 #ifdef __cplusplus
 
+#include <atomic>
 #include <map>
 #include <stack>
 #include <string>
@@ -116,6 +117,12 @@ class Ged_Internal {
 
 	std::stack<std::string> exec_stack;
 	size_t terminal_columns = 0;
+
+	/* Lock-free atomic so interrupt_requested is both thread-safe across
+	 * worker/GUI threads and async-signal-safe when set from a signal
+	 * handler. */
+	static_assert(std::atomic<int>::is_always_lock_free, "std::atomic<int> must be lock-free for signal safety");
+	std::atomic<int> interrupt_requested{0};
 
 	void *nirt_process = nullptr;
 	void (*nirt_process_destroy)(void *) = nullptr;

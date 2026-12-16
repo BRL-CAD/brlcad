@@ -32,6 +32,30 @@
 
 extern "C" void libged_init(void);
 
+extern "C" void
+ged_interrupt_request(struct ged *gedp)
+{
+    if (!gedp || !gedp->i || !gedp->i->i)
+	return;
+    gedp->i->i->interrupt_requested.store(1, std::memory_order_relaxed);
+}
+
+extern "C" int
+ged_interrupt_pending(const struct ged *gedp)
+{
+    if (!gedp || !gedp->i || !gedp->i->i)
+	return 0;
+    return gedp->i->i->interrupt_requested.load(std::memory_order_relaxed) != 0 ? 1 : 0;
+}
+
+extern "C" void
+ged_interrupt_clear(struct ged *gedp)
+{
+    if (!gedp || !gedp->i || !gedp->i->i)
+	return;
+    gedp->i->i->interrupt_requested.store(0, std::memory_order_relaxed);
+}
+
 extern "C" int
 ged_exec(struct ged *gedp, int argc, const char *argv[])
 {
@@ -82,6 +106,7 @@ ged_exec(struct ged *gedp, int argc, const char *argv[])
 
     GED_CK_MAGIC(gedp);
     Ged_Internal *gedip = gedp->i->i;
+    const bool top_level = gedip->exec_stack.empty();
     gedip->exec_stack.push(cmdname);
     gedip->cmd_recursion_depth_cnt[cmdname]++;
 
@@ -95,6 +120,16 @@ ged_exec(struct ged *gedp, int argc, const char *argv[])
 	gedip->cmd_recursion_depth_cnt[cmdname]--;
 	gedip->exec_stack.pop();
 	gedp->ged_results->ret = BRLCAD_ERROR;
+	return gedp->ged_results->ret;
+    }
+
+    /* Only gate top-level command dispatch so internal ged_exec_*()
+     * subcommands used for cleanup or multi-step updates are not
+     * skipped when an interrupt arrives mid-command. */
+    if (top_level && ged_interrupt_pending(gedp)) {
+	gedip->cmd_recursion_depth_cnt[cmdname]--;
+	gedip->exec_stack.pop();
+	gedp->ged_results->ret = (BRLCAD_ERROR | GED_INTERRUPTED);
 	return gedp->ged_results->ret;
     }
 
@@ -130,6 +165,10 @@ ged_exec(struct ged *gedp, int argc, const char *argv[])
 	    bu_log("error running %s post-execution callback\n", cmdname.c_str());
 	    gedp->ged_results->ret = cret;
 	}
+    }
+
+    if (top_level && ged_interrupt_pending(gedp)) {
+	gedp->ged_results->ret |= (BRLCAD_ERROR | GED_INTERRUPTED);
     }
 
     if (tstr)

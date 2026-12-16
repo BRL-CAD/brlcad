@@ -68,6 +68,7 @@
 #define GED_UNKNOWN  0x0010 /**< argv[0] was not a known command */
 #define GED_EXIT     0x0020 /**< command is requesting a clean application shutdown */
 #define GED_OVERRIDE 0x0040 /**< used to indicate settings have been overridden */
+#define GED_INTERRUPTED 0x0080 /**< command execution was interrupted */
 
 /* Check the internal GED magic */
 #define GED_CK_MAGIC(_p) BU_CKMAG(_p->i, GED_MAGIC, "ged")
@@ -405,6 +406,27 @@ GED_EXPORT extern void ged_close(struct ged *gedp);
  * objects; ged_close() also calls it as a final safeguard.
  */
 GED_EXPORT extern void ged_subprocesses_terminate(struct ged *gedp);
+
+/**
+ * Request interrupt on a GED context
+ *
+ * Async-signal-safe.
+ */
+GED_EXPORT extern void ged_interrupt_request(struct ged *gedp);
+
+/**
+ * Check if an interrupt has been requested
+ *
+ * Async-signal-safe.  Returns non-zero if an interrupt is pending.
+ */
+GED_EXPORT extern int ged_interrupt_pending(const struct ged *gedp);
+
+/**
+ * Clear pending interrupt
+ *
+ * Async-signal-safe.
+ */
+GED_EXPORT extern void ged_interrupt_clear(struct ged *gedp);
 
 
 /**
