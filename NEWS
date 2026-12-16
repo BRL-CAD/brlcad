@@ -13,6 +13,7 @@ changes made.  See document footer for additional details.
 --- 202X-XX-XX  Release 7.48.0                                     ---
 ----------------------------------------------------------------------
 
+* rejected ambiguous gaps when closing B-Rep cuts - Cliff Yapp
 * discarded false B-Rep cuts at isolated sphere contacts - Cliff Yapp
 * computed exact oblique center cuts on B-Rep spheroids - Cliff Yapp
 * retained B-Rep cuts ending at trim corners - Cliff Yapp

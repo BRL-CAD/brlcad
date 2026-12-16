@@ -7896,7 +7896,8 @@ boolean_source_edge_parameter_connector(
     }
     if (!model_connector ||
 	(first_edge_parameter > second_edge_parameter &&
-	 !model_connector->Reverse()) || !model_connector->IsValid())
+	 !model_connector->Reverse()) || !model_connector->IsValid() ||
+	!boolean_connector_resolves_gap(*model_connector, first_model, second_model))
     {
 	return false;
     }

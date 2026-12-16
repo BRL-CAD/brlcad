@@ -27,6 +27,20 @@ struct BooleanBoundaryEndpointHit {
 };
 
 
+// A repair allowance can exceed the entire gap in an open chain.
+// Require disjoint endpoint neighborhoods before using a source edge
+// to close it. Otherwise a transverse edge passing near one point can
+// be stretched to span both ends of the chain.
+inline bool
+boolean_connector_resolves_gap(const ON_Curve &connector,
+    const ON_3dPoint &start, const ON_3dPoint &end)
+{
+    const double radius = 0.5 * start.DistanceTo(end);
+    return connector.PointAtStart().DistanceTo(start) < radius &&
+	connector.PointAtEnd().DistanceTo(end) < radius;
+}
+
+
 static bool
 boolean_curve_parameter_is_endpoint(
     double curve_parameter,

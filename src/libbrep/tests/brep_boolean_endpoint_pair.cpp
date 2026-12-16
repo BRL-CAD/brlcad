@@ -214,6 +214,28 @@ check_boundary_joint(ON_SimpleArray<ON_Curve *> &boundary, double lift,
 
 
 static int
+check_source_edge_connector()
+{
+    const ON_3dPoint start(0.0, 0.0, 0.0);
+    const ON_3dPoint end(2.0, 0.0, 0.0);
+    const ON_3dVector offset(0.0, 0.0, 0.25);
+    const ON_LineCurve parallel(start + offset, end + offset);
+    const ON_LineCurve transverse(ON_3dPoint(1.0, 0.0, 0.0) - offset,
+	ON_3dPoint(1.0, 0.0, 0.0) + offset);
+    const ON_LineCurve partial(start, ON_3dPoint(1.0, 0.0, 0.0));
+    if (!boolean_connector_resolves_gap(parallel, start, end) ||
+	boolean_connector_resolves_gap(parallel, end, start) ||
+	boolean_connector_resolves_gap(transverse, start, end) ||
+	boolean_connector_resolves_gap(partial, start, end))
+    {
+	bu_log("Incorrect source edge for an open section gap\n");
+	return 1;
+    }
+    return 0;
+}
+
+
+static int
 check_boundary_joints()
 {
     ON_SimpleArray<ON_Curve *> boundary;
@@ -262,7 +284,8 @@ main(int, char *argv[])
 {
     bu_setprogname(argv[0]);
 
-    return check_boundary_joints() + check_corner_contact() +
+    return check_source_edge_connector() +
+	check_boundary_joints() + check_corner_contact() +
 	check_valid_transverse_pair() +
 	check_endpoint_pair("near endpoint pair",
 	    ON_3dPoint(1.0, ENDPOINT_TOLERANCE * 0.5, 0.0),
