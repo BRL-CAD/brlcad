@@ -2821,7 +2821,8 @@ shared_wall_union(const union tree *root, std::list<union tree> &path)
 
 
 static const union tree *
-factored_union(const union tree *root, const db_i *dbip, std::list<union tree> &path)
+factored_union(const union tree *root, const db_i *dbip, std::list<union tree> &path,
+    const union tree *&separate)
 {
     std::vector<const union tree *> terms;
     if (!collect_union_terms(root, terms))
@@ -2873,6 +2874,22 @@ factored_union(const union tree *root, const db_i *dbip, std::list<union tree> &
     if (prefix->tr_op == OP_UNION) {
 	if (const auto *paired = shared_wall_union(prefix, path))
 	    prefix = paired;
+    }
+
+    // A curved member can bridge a narrow gap between two flat walls.
+    // If the drilled joint fails, join the walls before adding that
+    // bridge. The original terms retain all their own cuts. The wall's
+    // position in the source ensures the group has exactly two members.
+    if (terms.size() >= 3 && terms[terms.size() - 3] == wall &&
+	polyhedral_expression(wall, dbip)) {
+	const auto *a = terms[terms.size() - 2];
+	const auto *b = terms.back();
+	const bool flat_a = polyhedral_expression(LeafDifference(a).base, dbip);
+	const bool flat_b = polyhedral_expression(LeafDifference(b).base, dbip);
+	if (flat_a != flat_b) {
+	    const auto *walls = join_union_terms({flat_a ? a : b, wall}, path);
+	    separate = join_union_terms({prefix, flat_a ? b : a, walls}, path);
+	}
     }
     return join_union_terms({prefix, attached}, path);
 }
@@ -4704,16 +4721,19 @@ conv_tree(
     // Try the exact expression before that retry can change its geometry.
     if (chain_trial && boolean_status_retryable(ret)) {
 	std::list<union tree> path;
+	const union tree *separate = nullptr;
 	const union tree *alternate = local_retry ? local_retry :
-	    (t->tr_op == OP_UNION ? factored_union(t, dbip, path) :
+	    (t->tr_op == OP_UNION ? factored_union(t, dbip, path, separate) :
 		ordered_subtractions(t, dbip, tol, CutOrder::Retry, path));
-	if (alternate) {
-	    BooleanConversionState &trial = *chain_trial;
+	for (const auto *plan : {alternate, separate}) {
+	    if (!plan)
+		break;
+	    BooleanConversionState trial(*chain_trial);
 	    trial.retrying_exact = true;
 	    trial.capture_failure_snapshot = false;
 	    ON_Brep *candidate = *b;
 	    candidate->Destroy();
-	    const int status = conv_tree(&candidate, alternate, dbip, tol, NULL,
+	    const int status = conv_tree(&candidate, plan, dbip, tol, NULL,
 		bound, finite_context, tree_path + ".S", model_expansion, trial);
 	    if (status >= BREP_BOOLEAN_SUCCESS || status == BREP_BOOLEAN_BUDGET_EXCEEDED) {
 		trial.retrying_exact = false;
@@ -4724,6 +4744,8 @@ conv_tree(
 		return status;
 	    }
 	    (*b)->Destroy();
+	    if (!boolean_status_retryable(status))
+		break;
 	}
     }
     if (boolean_status_retryable(ret) && regularization == NULL &&

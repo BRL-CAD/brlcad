@@ -13,6 +13,7 @@ changes made.  See document footer for additional details.
 --- 202X-XX-XX  Release 7.48.0                                     ---
 ----------------------------------------------------------------------
 
+* preserved narrow gaps between drilled B-Rep walls - Cliff Yapp
 * closed gaps at fitted B-Rep trim corners - Cliff Yapp
 * preserved B-Rep wall joints beside shared holes - Cliff Yapp
 * resolved shallow B-Rep unions at curved rims - Cliff Yapp

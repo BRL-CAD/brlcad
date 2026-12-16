@@ -2501,6 +2501,12 @@ add_exact_corpus_test(havoc 1_r.trot1 covered_outline 22 65536 TIMEOUT 180
 add_exact_corpus_test(havoc 2_r.trot1 shared_joint 31 65536 TIMEOUT 180
   --ray-tolerance 0.000005 --require-trim-closure)
 
+# A round end bridges two walls. Start inside the 0.00005865 mm
+# gap so filling it would move the entry behind the ray origin.
+add_exact_corpus_test(havoc 4_r.trot1 separated_walls 30 65536 TIMEOUT 300
+  --ray-tolerance 0.000005 --require-trim-closure
+  --require-interval 639.65646,-632,3200,-1,0,0,0.000026,199.83553656)
+
 # A 0.000105 mm section and a connector share vertices. Comparing
 # endpoint distances alone would reverse the wrong curve.
 add_exact_corpus_test(havoc r.rot128 short_connector 26 131072 TIMEOUT 90 --ray-tolerance 0.000005 --require-trim-closure)
