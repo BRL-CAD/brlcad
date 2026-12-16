@@ -41,6 +41,43 @@ boolean_connector_resolves_gap(const ON_Curve &connector,
 }
 
 
+// A greedy join can leave the end of one chain on an interior
+// joint of another. More than one such contact would require a
+// choice of paths through the graph.
+struct BooleanSectionBranch {
+    int chain;
+    int joint;
+    bool at_start;
+};
+
+
+inline bool
+boolean_unique_section_branch(const ON_PolyCurve &first,
+    const ON_PolyCurve &second, BooleanSectionBranch &branch)
+{
+    const ON_PolyCurve *chains[] = {&first, &second};
+    bool found = false;
+    for (int index : {0, 1}) {
+	const ON_PolyCurve &chain = *chains[index];
+	const ON_PolyCurve &other = *chains[1 - index];
+	for (int joint = 1; joint < chain.Count(); ++joint) {
+	    const ON_3dPoint a = chain.SegmentCurve(joint - 1)->PointAtEnd();
+	    const ON_3dPoint b = chain.SegmentCurve(joint)->PointAtStart();
+	    for (bool start : {false, true}) {
+		const ON_3dPoint p = start ? other.PointAtStart() : other.PointAtEnd();
+		if (a.DistanceTo(p) >= ON_ZERO_TOLERANCE || b.DistanceTo(p) >= ON_ZERO_TOLERANCE)
+		    continue;
+		if (found)
+		    return false;
+		branch = {index, joint, start};
+		found = true;
+	    }
+	}
+    }
+    return found;
+}
+
+
 static bool
 boolean_curve_parameter_is_endpoint(
     double curve_parameter,

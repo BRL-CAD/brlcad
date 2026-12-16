@@ -214,6 +214,44 @@ check_boundary_joint(ON_SimpleArray<ON_Curve *> &boundary, double lift,
 
 
 static int
+check_section_branch()
+{
+    const ON_3dPoint bottom(2.0, 0.0, 0.0);
+    const ON_3dPoint top(2.0, 4.0, 0.0);
+    const ON_3dPoint joint(2.0, 2.0, 0.0);
+    const ON_3dPoint inside(1.0, 2.0, 0.0);
+    const ON_3dVector offset(ENDPOINT_TOLERANCE, 0.0, 0.0);
+    ON_PolyCurve path, incoming, miss;
+    if (!path.Append(new ON_LineCurve(inside, joint)) ||
+	!path.Append(new ON_LineCurve(joint, top)) ||
+	!incoming.Append(new ON_LineCurve(bottom, joint)) ||
+	!miss.Append(new ON_LineCurve(bottom, joint + offset)))
+	return 1;
+    BooleanSectionBranch branch = {};
+    if (!boolean_unique_section_branch(path, incoming, branch) ||
+	branch.chain != 0 || branch.joint != 1 || branch.at_start ||
+	!incoming.Reverse() ||
+	!boolean_unique_section_branch(incoming, path, branch) ||
+	branch.chain != 1 || branch.joint != 1 || !branch.at_start ||
+	boolean_unique_section_branch(path, miss, branch))
+    {
+	bu_log("Incorrect open section branch.\n");
+	return 1;
+    }
+
+    // An arm connecting two interior joints has no unique continuation.
+    if (!path.Append(new ON_LineCurve(top, bottom)) ||
+	!path.Append(new ON_LineCurve(bottom, inside + offset)) ||
+	boolean_unique_section_branch(path, incoming, branch))
+    {
+	bu_log("Ambiguous section branch.\n");
+	return 1;
+    }
+    return 0;
+}
+
+
+static int
 check_source_edge_connector()
 {
     const ON_3dPoint start(0.0, 0.0, 0.0);
@@ -284,7 +322,7 @@ main(int, char *argv[])
 {
     bu_setprogname(argv[0]);
 
-    return check_source_edge_connector() +
+    return check_section_branch() + check_source_edge_connector() +
 	check_boundary_joints() + check_corner_contact() +
 	check_valid_transverse_pair() +
 	check_endpoint_pair("near endpoint pair",

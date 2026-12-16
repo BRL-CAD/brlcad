@@ -10812,6 +10812,71 @@ link_one_unique_pair(ON_ClassArray<LinkedCurve> &curves,
 }
 
 
+// At a three-way junction only the two arms reaching the outer trim
+// can partition the face. Keep the third arm and the source identities
+// of all segments for subsequent classification.
+static void
+recover_branched_section(ON_ClassArray<LinkedCurve> &curves,
+    const TrimmedFace *face, const ON_Surface *surface, double roundoff)
+{
+    if (!face || !surface || curves.Count() != 2 || !face->m_innerloop.empty() ||
+	surface->IsClosed(0) || surface->IsClosed(1) ||
+	curves[0].IsClosed() || curves[1].IsClosed())
+	return;
+
+    const ON_PolyCurve *paths[2];
+    for (int i : {0, 1}) {
+	paths[i] = ON_PolyCurve::Cast(curves[i].Curve());
+	if (!paths[i] || paths[i]->Count() != curves[i].m_ssi_curves.Count())
+	    return;
+    }
+    BooleanSectionBranch branch = {};
+    if (!boolean_unique_section_branch(*paths[0], *paths[1], branch))
+	return;
+
+    LinkedCurve &chain = curves[branch.chain];
+    LinkedCurve &other = curves[1 - branch.chain];
+    const ON_3dPoint junction = branch.at_start ? other.PointAtStart() : other.PointAtEnd();
+    const auto &segments = chain.m_ssi_curves;
+    if (!loop_gap_is_surface_small(junction, segments[branch.joint - 1].m_curve->PointAtEnd(),
+	    ON_ZERO_TOLERANCE, surface, roundoff) ||
+	!loop_gap_is_surface_small(junction, segments[branch.joint].m_curve->PointAtStart(),
+	    ON_ZERO_TOLERANCE, surface, roundoff))
+	return;
+
+    double point_tolerance, parameter_tolerance;
+    if (!get_face_boundary_curve_tolerances(surface, paths[branch.chain],
+	    point_tolerance, parameter_tolerance))
+	return;
+    const auto interior = [&](const ON_3dPoint &point) {
+	return is_point_inside_loop(ON_2dPoint(point), face->m_outerloop, point_tolerance);
+    };
+    bool start_inside;
+    try {
+	start_inside = interior(chain.PointAtStart());
+	if (!interior(junction) || start_inside == interior(chain.PointAtEnd()))
+	    return;
+    } catch (const InvalidGeometry &) {
+	return;
+    }
+
+    LinkedCurve path(other), arm, spur;
+    for (int i = 0; i < segments.Count(); ++i) {
+	const bool before = i < branch.joint;
+	(before == start_inside ? spur : arm).Append(segments[i]);
+    }
+    if ((branch.at_start && !path.Reverse()) || (!start_inside && !arm.Reverse()))
+	return;
+    path.Append(arm);
+    ON_SimpleArray<IntersectPoint> hits;
+    if (!path.IsValid() ||
+	!append_certified_open_curve_endpoint_hits(face, path.Curve(), hits) || hits.Count() != 2)
+	return;
+    chain = path;
+    other = spur;
+}
+
+
 static ON_ClassArray<LinkedCurve>
 link_curves(
     const ON_ClassArray<SSICurve> &in,
@@ -10950,6 +11015,7 @@ link_curves(
 	bu_log("link_curves(): %d curves remaining.\n", out.Count());
     }
 
+    recover_branched_section(out, face, surface, roundoff);
     return out;
 }
 
