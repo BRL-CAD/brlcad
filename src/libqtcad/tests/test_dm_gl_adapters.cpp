@@ -132,7 +132,7 @@ host_test()
 	"Framebuffer capture failed");
     bool green = false;
     bool background = false;
-    const size_t pixel_count = (size_t)dm_get_width(dmp) * dm_get_height(dmp);
+    const size_t pixel_count = (size_t)dm_get_pixel_width(dmp) * dm_get_pixel_height(dmp);
     for (size_t i = 0; i < pixel_count; ++i) {
 	green = green || (pixels[i * 3] == 0 && pixels[i * 3 + 1] == 255 && pixels[i * 3 + 2] == 0);
 	background = background || (pixels[i * 3] == 24 && pixels[i * 3 + 1] == 48 && pixels[i * 3 + 2] == 72);
@@ -152,11 +152,11 @@ host_test()
     widget.resize(image_size * 2, image_size);
     QCoreApplication::processEvents();
     check(dm_configure_win(dmp, 0) == BRLCAD_OK, "Context resize failed");
-    check(fb_getwidth(dm_get_fb(dmp)) == dm_get_width(dmp), "Framebuffer did not follow context resize");
+    check(fb_getwidth(dm_get_fb(dmp)) == dm_get_pixel_width(dmp), "Framebuffer did not follow context resize");
     auto *platform = fb_get_platform_specific(FB_QTGL_MAGIC);
     check(platform != NULL, "Toolkit framebuffer descriptor unavailable");
     platform->data = dmp;
-    struct fb *borrowed = fb_open_existing("qtgl", dm_get_width(dmp), dm_get_height(dmp), platform);
+    struct fb *borrowed = fb_open_existing("qtgl", dm_get_pixel_width(dmp), dm_get_pixel_height(dmp), platform);
     fb_put_platform_specific(platform);
     check(borrowed && dm_get_fb(dmp) == borrowed, "Host framebuffer could not replace the owned framebuffer");
     check(dm_close(dmp) == BRLCAD_OK, "External display close failed");
@@ -299,7 +299,7 @@ recreate_test()
 	unsigned char *pixels = NULL;
 	check(dm_get_display_image(dmp, &pixels, 0, 0) == BRLCAD_OK && pixels, "Recreated capture failed");
 	bool red_pixel = false, green_pixel = false;
-	const size_t count = (size_t)dm_get_width(dmp) * dm_get_height(dmp);
+	const size_t count = (size_t)dm_get_pixel_width(dmp) * dm_get_pixel_height(dmp);
 	for (size_t i = 0; i < count; ++i) {
 	    red_pixel = red_pixel || (pixels[i * 3] == 255 && !pixels[i * 3 + 1] && !pixels[i * 3 + 2]);
 	    green_pixel = green_pixel || (!pixels[i * 3] && pixels[i * 3 + 1] == 255 && !pixels[i * 3 + 2]);
@@ -340,7 +340,7 @@ mixed_test()
 	    unsigned char *pixels = NULL;
 	    check(dm_get_display_image(display, &pixels, 0, 1) == BRLCAD_OK && pixels,
 		"Mixed display capture failed");
-	    const size_t pixel_count = (size_t)dm_get_width(display) * dm_get_height(display);
+	    const size_t pixel_count = (size_t)dm_get_pixel_width(display) * dm_get_pixel_height(display);
 	    bool expected_color = false;
 	    for (size_t pixel = 0; pixel < pixel_count; ++pixel)
 		expected_color = expected_color || !memcmp(pixels + pixel * 4, colors[i], 3);
