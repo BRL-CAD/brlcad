@@ -629,6 +629,7 @@ struct BooleanConversionState {
     bool capture_failure_snapshot = false;
     bool evaluated_boolean = false;
     bool prefer_planar = false;
+    bool in_planar_union = false;
     bool grouping_cuts = false;
     bool retrying_exact = false;
 };
@@ -3901,6 +3902,47 @@ conv_tree(
 	if (b != NULL)
 	    *b = NULL;
 	return BREP_BOOLEAN_INVALID_INPUT;
+    }
+
+    // Preserve a successful group's parameterization for later curved
+    // cuts. If it failed or required perturbation, retry the entire
+    // polyhedral union. Repartitioning only the final pair cannot
+    // recover a supporting plane lost in an earlier subtraction.
+    if (!regularization && !state.retrying_exact && !state.prefer_planar &&
+	!state.in_planar_union && t->tr_op == OP_UNION && polyhedral_expression(t, dbip)) {
+	BooleanConversionState trial(state);
+	ON_Brep *original = *b;
+	state.in_planar_union = true;
+	const int initial = conv_tree(b, t, dbip, tol, nullptr, bound, finite_context,
+	    tree_path, model_expansion, state, chain_op);
+	state.in_planar_union = false;
+	const bool perturbed = initial >= BREP_BOOLEAN_SUCCESS && state.maximum_regularization > 0.0 &&
+	    state.regularization_attempts > trial.regularization_attempts;
+	if (!perturbed && !boolean_status_retryable(initial))
+	    return initial;
+
+	trial.prefer_planar = true;
+	trial.retrying_exact = true;
+	trial.capture_failure_snapshot = false;
+	ON_Brep *owner = ON_Brep::New();
+	ON_Brep *candidate = owner;
+	const int status = conv_tree(&candidate, t, dbip, tol, nullptr, bound,
+	    finite_context, tree_path, model_expansion, trial, chain_op);
+	if (status >= BREP_BOOLEAN_SUCCESS) {
+	    *original = *candidate;
+	    *b = original;
+	}
+	delete_tree_conversion(candidate, owner);
+	if (status < BREP_BOOLEAN_SUCCESS && status != BREP_BOOLEAN_BUDGET_EXCEEDED)
+	    return initial;
+	if (status == BREP_BOOLEAN_BUDGET_EXCEEDED)
+	    *b = nullptr;
+	trial.prefer_planar = false;
+	trial.retrying_exact = false;
+	trial.capture_failure_snapshot = state.capture_failure_snapshot;
+	trial.regularization_attempts = state.regularization_attempts;
+	state = trial;
+	return status;
     }
 
     // Retry only at the enclosing operation. Retrying successive

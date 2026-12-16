@@ -2021,6 +2021,16 @@ add_exact_corpus_test(havoc r.wind10 split_seam 54 1048576 TIMEOUT 240 AGGREGATE
 add_exact_corpus_test(havoc r.bld8 shared_cutters 13 1048576 TIMEOUT 180 --ray-tolerance 0.000005 --max-trim-gap 0.00005)
 add_exact_corpus_test(havoc r.bld408 shared_cutters 17 1048576 TIMEOUT 180 AGGREGATE_RAY_CHECK --ray-tolerance 0.000005 --max-trim-gap 0.0002)
 
+# The planar wall of the second wiper needs a group retry. The third
+# already resolves in the original order. Keep its face partition when
+# joining the slightly offset ellipsoid to the end of the extrusion.
+add_exact_corpus_test(havoc 2_r.wipe3 planar_group 47 1048576 TIMEOUT 180
+  --ray-tolerance 0.000005 --require-trim-closure
+)
+add_exact_corpus_test(havoc 3_r.wipe3 rounded_end 37 1048576 TIMEOUT 180
+  --ray-tolerance 0.000005 --require-trim-closure
+)
+
 # A clipped section ends beside a second one on a tapered wall.
 # The final union must also retain the opposite closed rim and the
 # narrow planar return beside it.
