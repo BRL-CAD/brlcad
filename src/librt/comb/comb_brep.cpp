@@ -2189,6 +2189,11 @@ extend_tangent_prism(ON_Brep &extended, const ON_Brep &prism,
 
 
 static bool
+redundant_intersection_clip(const union tree *clip, const union tree *body,
+    const db_i *dbip, const bn_tol *tol);
+
+
+static bool
 collect_intersection_operands(const union tree *subtree,
     const std::string &tree_path, std::vector<IntersectionOperand> &operands)
 {
@@ -2235,12 +2240,29 @@ evaluate_intersection_tree(
     ON_Brep *accumulator_owner = NULL;
     ON_Brep *accumulator = NULL;
     std::vector<bool> processed(operands.size(), false);
+    // A difference can already be bounded by a separate operand.
+    // Check before choosing the accumulator so both orders retain the
+    // original cut, including validation and its diagnostic path.
+    if (!regularization) {
+	for (size_t i = 0; i < operands.size(); ++i) {
+	    const union tree *clip = operands[i].subtree;
+	    if (clip->tr_op != OP_DB_LEAF)
+		continue;
+	    processed[i] = std::any_of(operands.begin(), operands.end(),
+		[&](const IntersectionOperand &other) {
+		    return other.subtree->tr_op == OP_SUBTRACT &&
+			redundant_intersection_clip(clip, other.subtree, dbip, tol);
+		});
+	}
+    }
     if (finite_context != NULL) {
 	accumulator_owner = accumulator = ON_Brep::New(*finite_context);
     } else {
 	for (size_t operand_index = 0; operand_index < operands.size();
 	     ++operand_index)
 	{
+	    if (processed[operand_index])
+		continue;
 	    ON_Brep *candidate_owner = ON_Brep::New();
 	    ON_Brep *candidate = candidate_owner;
 	    const int status = conv_tree(&candidate,
@@ -3509,6 +3531,29 @@ enclosing_operand(const union tree *node)
     while (node && (node->tr_op == OP_SUBTRACT || node->tr_op == OP_INTERSECT))
 	node = node->tr_b.tb_left;
     return node;
+}
+
+
+// Recutting a clipped surface with its own support can fragment a
+// single intersection into hundreds of tiny pieces. Different names
+// can denote copies of the same extrusion. Require all six defining
+// vectors of validated, untransformed TGCs to agree in that case.
+static bool
+redundant_intersection_clip(const union tree *clip, const union tree *body,
+    const db_i *dbip, const bn_tol *tol)
+{
+    const union tree *outer = enclosing_operand(body);
+    if (trees_identical(clip, outer))
+	return true;
+
+    if (!tol || !outer || outer->tr_op != OP_DB_LEAF)
+	return false;
+
+    rt_tgc_internal a, b;
+    return read_tgc(a, clip, dbip, tol) && read_tgc(b, outer, dbip, tol) &&
+	VEQUAL(a.v, b.v) && VEQUAL(a.h, b.h) &&
+	VEQUAL(a.a, b.a) && VEQUAL(a.b, b.b) &&
+	VEQUAL(a.c, b.c) && VEQUAL(a.d, b.d);
 }
 
 

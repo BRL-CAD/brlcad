@@ -1047,6 +1047,28 @@ foreach(order failure swapped)
   )
 endforeach()
 
+# A clipped wall is already inside its outer cylinder. Check both
+# orders, a separately named copy and two clips that remove material.
+add_brep_boolean_fixture(brep_boolean_repeated_envelope)
+foreach(order forward reverse)
+  add_brep_boolean_success_case(
+    brep_boolean_repeated_envelope_${order} brep_boolean_repeated_envelope ${order}.r
+    --require-faces 4 --require-trim-closure --require-material-match
+    --ray-tolerance 0.000005 --require-interval 10460,0,1910,0,1,0,1439,1440
+    TIMEOUT_SECONDS 90
+  )
+endforeach()
+add_brep_boolean_success_case(
+  brep_boolean_repeated_envelope_moved brep_boolean_repeated_envelope moved.r
+  --require-faces 4 --require-trim-closure --require-material-match
+  --ray-tolerance 0.000005 --require-interval 2,0,-1,0,0,1,3,13
+)
+add_brep_boolean_success_case(
+  brep_boolean_repeated_envelope_short brep_boolean_repeated_envelope short.r
+  --require-faces 4 --require-trim-closure --require-material-match
+  --ray-tolerance 0.000005 --require-interval 2,0,-1,0,0,1,1,10
+)
+
 # The wall has different parameter limits on the two clips. The
 # shared strip is an area, and the union spans both end planes.
 add_brep_boolean_fixture(brep_boolean_ruled_overlap)
@@ -2961,6 +2983,7 @@ cmakefiles(
   brep_boolean_tangent_bore.asc
   brep_boolean_torus_rim.asc
   brep_boolean_clipped_section.asc
+  brep_boolean_repeated_envelope.asc
   brep_boolean_ruled_overlap.asc
   brep_boolean_havoc_crescent.asc
   brep_boolean_havoc_taper_cut.asc
