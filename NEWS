@@ -13,6 +13,7 @@ changes made.  See document footer for additional details.
 --- 202X-XX-XX  Release 7.48.0                                     ---
 ----------------------------------------------------------------------
 
+* preserved small corner faces in B-Rep unions - Cliff Yapp
 * restored dplot and added B-Rep loop and gap views - Cliff Yapp
 * fixed B-Rep cuts where a curved outline touches a side - Cliff Yapp
 * sped up B-Rep repairs among curved faces - Cliff Yapp

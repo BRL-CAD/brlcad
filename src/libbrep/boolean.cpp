@@ -40318,25 +40318,10 @@ boolean_planar_contact_needs_refinement(const ON_Brep &a, const ON_Brep &b,
 }
 
 
-// A section represented on only one operand can reflect a local error in
-// the trim arrangement even when the supporting surfaces overlap widely.
 static bool
-boolean_union_needs_refinement(const ON_Brep &first, const ON_Brep &second,
+boolean_union_pair_needs_refinement(const ON_BrepFace &face, const ON_BrepFace &peer,
     const brep_boolean_failure_info &failure)
 {
-    if (failure.reason != BREP_BOOLEAN_FAILURE_REASON_OPEN_SSI_MISSING_MATE)
-	return false;
-
-    const ON_Brep *source, *other;
-    int face_index, peer_index;
-    if (!boolean_global_face_reference(&first, &second, failure.face_index,
-	    source, face_index) ||
-	!boolean_global_face_reference(&first, &second, failure.peer_face_index,
-	    other, peer_index) ||
-	source == other)
-	return false;
-    const ON_BrepFace &face = source->m_F[face_index];
-    const ON_BrepFace &peer = other->m_F[peer_index];
     const ON_BrepLoop *left = face.OuterLoop();
     const ON_BrepLoop *right = peer.OuterLoop();
     ON_Plane face_plane, peer_plane;
@@ -40365,7 +40350,8 @@ boolean_union_needs_refinement(const ON_Brep &first, const ON_Brep &second,
 	}
 	return false;
     };
-    if (near_edge(*left, peer_plane) || near_edge(*right, face_plane))
+    if (failure.reason == BREP_BOOLEAN_FAILURE_REASON_OPEN_SSI_MISSING_MATE &&
+	(near_edge(*left, peer_plane) || near_edge(*right, face_plane)))
 	return true;
 
     // Stitching can attach a section to either of two close corners.
@@ -40380,6 +40366,46 @@ boolean_union_needs_refinement(const ON_Brep &first, const ON_Brep &second,
 	    if (gap > roundoff && gap <= allowance)
 		return true;
 	}
+    }
+    return false;
+}
+
+
+static bool
+boolean_union_needs_refinement(const ON_Brep &first, const ON_Brep &second,
+    const brep_boolean_failure_info &failure, int refined_face)
+{
+    const bool ambiguous = failure.reason == BREP_BOOLEAN_FAILURE_REASON_AMBIGUOUS_EDGE_MATCH;
+    if (!ambiguous && failure.reason != BREP_BOOLEAN_FAILURE_REASON_OPEN_SSI_MISSING_MATE)
+	return false;
+
+    const ON_Brep *source;
+    int index;
+    if (!boolean_global_face_reference(&first, &second,
+	    ambiguous ? refined_face : failure.face_index, source, index))
+	return false;
+    const ON_BrepFace &face = source->m_F[index];
+    if (!ambiguous) {
+	// A one-sided section identifies both faces, even when the
+	// supporting surfaces extend far beyond the joint.
+	const ON_Brep *other;
+	int peer;
+	if (!boolean_global_face_reference(&first, &second, failure.peer_face_index,
+		other, peer) || source == other)
+	    return false;
+	return boolean_union_pair_needs_refinement(face, other->m_F[peer], failure);
+    }
+
+    // Assembly ambiguity has no unique peer. Search only near the face
+    // whose loop required refinement, and require distinct close corners.
+    const ON_Brep &other = source == &first ? second : first;
+    const ON_BoundingBox box = face.BoundingBox();
+    const double allowance = boolean_loop_closure_tolerance(BN_TOL_DIST);
+    for (int i = 0; i < other.m_F.Count(); ++i) {
+	const ON_BrepFace &peer = other.m_F[i];
+	if (box.MinimumDistanceTo(peer.BoundingBox()) <= allowance &&
+	    boolean_union_pair_needs_refinement(face, peer, failure))
+	    return true;
     }
     return false;
 }
@@ -40663,6 +40689,7 @@ ON_Boolean(ON_Brep *evaluated_brep, const ON_Brep *brep1,
 	// A near-coincident rim can consume just one side of a trim.
 	// Recompute the section and the arrangement together on
 	// the original surfaces. Keep the caller's work limits in force.
+	const int refined_face = refine_section ? failure->face_index : -1;
 	if (refine_section) {
 	    BooleanEvaluationScope refinement(failure, section_tolerance, side_tolerance);
 	    try {
@@ -40735,7 +40762,7 @@ ON_Boolean(ON_Brep *evaluated_brep, const ON_Brep *brep1,
 	    // the cuts and the assembly together on the original operands.
 	    // The cycle alone cannot tell us which surface belongs there.
 	    if (thin || (unmatched && evidence.naked_cycle) ||
-		boolean_union_needs_refinement(*brep1, *brep2, *failure)) {
+		boolean_union_needs_refinement(*brep1, *brep2, *failure, refined_face)) {
 		// Keep section and side tests at the same finer scale for
 		// corners.  Only a proven thin overlap needs the additional
 		// precision to distinguish the two sides of the strip.
