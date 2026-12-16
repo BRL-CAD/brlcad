@@ -788,6 +788,18 @@ add_brep_boolean_success_case(
   --ray-tolerance 0.000005
 )
 
+# A sloped block fits against the side of an elliptical cylinder.
+# Capping the opening on the block left two closed shells with an
+# internal wall. The cylinder wall needs an inner loop instead.
+add_brep_boolean_fixture(brep_boolean_curved_attachment)
+foreach(order forward reverse)
+  add_brep_boolean_success_case(
+    brep_boolean_curved_attachment_${order} brep_boolean_curved_attachment ${order}.r
+    --require-faces 8 --max-trim-gap 0.000001 --require-material-match
+    --ray-tolerance 0.000005
+  )
+endforeach()
+
 # Near tangency, a cut can appear to follow the elliptical cap rim.
 # Both crossings and the thin fragment between them must survive
 # regardless of which operand would own a coincident face.
@@ -2882,6 +2894,7 @@ cmakefiles(
   brep_boolean_tapered_panels.asc
   brep_boolean_rail_clearance.asc
   brep_boolean_cap_corner.asc
+  brep_boolean_curved_attachment.asc
   brep_boolean_rim_section.asc
   brep_boolean_trim_clearance.asc
   brep_boolean_wedge_corners.asc

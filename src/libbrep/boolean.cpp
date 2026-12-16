@@ -36026,8 +36026,9 @@ add_boolean_cap_loop_reusing_edges(
 	existing_trim_indices[position] = brep.m_E[edge_index].m_ti[0];
     }
 
-    ON_BrepLoop &loop = brep.NewLoop(ON_BrepLoop::outer,
-	brep.m_F[face_index]);
+    ON_BrepFace &face = brep.m_F[face_index];
+    const bool inner = face.LoopCount() > 0;
+    ON_BrepLoop &loop = brep.NewLoop(inner ? ON_BrepLoop::inner : ON_BrepLoop::outer, face);
     if (loop.m_loop_index < 0 || loop.m_loop_index >= brep.m_L.Count()) {
 	return false;
     }
@@ -36101,13 +36102,12 @@ add_boolean_cap_loop_reusing_edges(
 	    }
 	}
     }
-    if (direction == 0) {
+    if (!direction)
 	return false;
-    }
-    if (direction < 0) {
+    const int expected = inner ? LOOP_DIRECTION_CW : LOOP_DIRECTION_CCW;
+    if (direction != expected)
 	brep.FlipLoop(loop);
-    }
-    return boolean_loop_direction(loop) == LOOP_DIRECTION_CCW;
+    return boolean_loop_direction(loop) == expected;
 }
 
 
@@ -36663,6 +36663,28 @@ boolean_source_face_contains_nonplanar_cap(
 }
 
 
+// A nonplanar cycle is already in the parameter space of its source
+// face. If the entire rectangle lies in a retained piece, the cycle
+// opens a hole in that piece. Adding a cap would close two separate
+// shells with coincident walls. Check all trims, including holes.
+static bool
+boolean_cycle_inside_face(const ON_BrepFace &face, const ON_BoundingBox &box)
+{
+    if (!box.IsValid() || !face.OuterLoop())
+	return false;
+    const double roundoff = boolean_coordinate_roundoff_tolerance(box);
+    for (int i = 0; i < face.LoopCount(); ++i) {
+	const ON_BrepLoop &loop = *face.Loop(i);
+	for (int j = 0; j < loop.TrimCount(); ++j) {
+	    const ON_BoundingBox trim = loop.Trim(j)->BoundingBox();
+	    if (!trim.IsValid() || trim.MinimumDistanceTo(box) <= roundoff)
+		return false;
+	}
+    }
+    return point_face_location(ON_2dPoint(box.Center()), face, face.Brep()) == INSIDE_FACE;
+}
+
+
 static BooleanMissingCapRepairResult
 repair_boolean_missing_subtraction_cap(ON_Brep *brep,
 	const ON_Brep *brep1, const ON_Brep *brep2, op_type operation,
@@ -36954,19 +36976,39 @@ repair_boolean_missing_subtraction_cap(ON_Brep *brep,
 	    break;
 	}
     }
+    const int selected_source_tag = selected_face_offset + selected_face_index +
+	FACE_SOURCE_TAG_OFFSET;
     if (!selected_nonplanar && one_existing_cycle_face &&
 	existing_cycle_face >= 0)
     {
 	const ON_BrepFace &cycle_face = brep->m_F[existing_cycle_face];
 	ON_Plane cycle_plane;
 	const ON_Surface *cycle_surface = cycle_face.SurfaceOf();
-	const int selected_source_tag = selected_face_offset +
-	    selected_face_index + FACE_SOURCE_TAG_OFFSET;
 	if (cycle_surface != NULL && cycle_surface->IsPlanar(&cycle_plane) &&
 	    cycle_plane.IsValid() &&
 	    cycle_face.m_face_user.i == selected_source_tag)
 	{
 	    return skipped("the cycle already bounds its planar source face");
+	}
+    }
+
+    int cap_face_index = -1;
+    if (selected_nonplanar) {
+	ON_BoundingBox box;
+	for (const auto &curve : parameter_boundary) {
+	    const ON_BoundingBox bounds = curve->BoundingBox();
+	    if (!bounds.IsValid())
+		return skipped("the projected cycle has no bounds");
+	    box.Union(bounds);
+	}
+	for (int i = 0; i < brep->m_F.Count(); ++i) {
+	    const ON_BrepFace &face = brep->m_F[i];
+	    if (face.m_face_user.i != selected_source_tag ||
+		!boolean_cycle_inside_face(face, box))
+		continue;
+	    if (cap_face_index >= 0)
+		return skipped("multiple retained pieces contain the cycle");
+	    cap_face_index = i;
 	}
     }
 
@@ -36981,10 +37023,11 @@ repair_boolean_missing_subtraction_cap(ON_Brep *brep,
 
     const ON_BrepFace &source_face =
 	source_breps[selected_operand]->m_F[selected_face_index];
+    const bool add_face = cap_face_index < 0;
     ON_Surface *surface = NULL;
     if (selected_nonplanar) {
-	surface = source_face.SurfaceOf() ?
-	    source_face.SurfaceOf()->DuplicateSurface() : NULL;
+	if (add_face)
+	    surface = source_face.SurfaceOf()->DuplicateSurface();
     } else {
 	const double domain_padding = std::max(loop_tolerance,
 	    boolean_coordinate_roundoff_tolerance(brep->BoundingBox()));
@@ -37001,18 +37044,18 @@ repair_boolean_missing_subtraction_cap(ON_Brep *brep,
 	}
 	surface = plane_surface;
     }
-    if (surface == NULL || !surface->IsValid()) {
-	delete surface;
-	return failed("the cap source surface could not be duplicated");
+    if (add_face) {
+	if (!surface || !surface->IsValid()) {
+	    delete surface;
+	    return failed("the cap source surface could not be duplicated");
+	}
+	const int surface_index = repaired.AddSurface(surface);
+	if (surface_index != surface_count_before)
+	    return failed("the cap surface could not be added");
+	ON_BrepFace &new_face = repaired.NewFace(surface_index);
+	cap_face_index = new_face.m_face_index;
+	new_face.m_face_user.i = selected_source_tag;
     }
-    const int surface_index = repaired.AddSurface(surface);
-    if (surface_index != surface_count_before) {
-	return failed("the cap surface could not be added");
-    }
-    ON_BrepFace &new_face = repaired.NewFace(surface_index);
-    const int new_face_index = new_face.m_face_index;
-    new_face.m_face_user.i = selected_face_offset + selected_face_index +
-	FACE_SOURCE_TAG_OFFSET;
 
     ON_SimpleArray<ON_Curve *> projected_loop;
     if (selected_nonplanar) {
@@ -37025,7 +37068,7 @@ repair_boolean_missing_subtraction_cap(ON_Brep *brep,
 	return failed("the cap boundary could not be projected");
     }
     const bool loop_added = add_boolean_cap_loop_reusing_edges(repaired,
-	new_face_index, ordered_edges, edge_reversed, projected_loop);
+	cap_face_index, ordered_edges, edge_reversed, projected_loop);
     free_boolean_loop(projected_loop);
     if (!loop_added) {
 	return failed("the cap loop could not reuse its boundary edges");
@@ -37033,10 +37076,9 @@ repair_boolean_missing_subtraction_cap(ON_Brep *brep,
 
     const bool flip_face = source_face.m_bRev ^
 	(operation == BOOLEAN_DIFF && selected_operand == 1);
-    if (flip_face) {
-	repaired.FlipFace(repaired.m_F[new_face_index]);
-    }
-    if (!repaired.SetTrimIsoFlags(repaired.m_F[new_face_index])) {
+    if (add_face && flip_face)
+	repaired.FlipFace(repaired.m_F[cap_face_index]);
+    if (!repaired.SetTrimIsoFlags(repaired.m_F[cap_face_index])) {
 	return failed("the cap trim isoparametric flags could not be set");
     }
 
@@ -37064,11 +37106,11 @@ repair_boolean_missing_subtraction_cap(ON_Brep *brep,
 	    repaired.m_F[first_face].m_face_user.i == repaired.m_F[second_face].m_face_user.i)
 	    return skipped("the cap retraces a retained part of its source face");
 
+	const int first_sense = first_trim.m_bRev3d ^ repaired.m_F[first_face].m_bRev;
+	const int second_sense = second_trim.m_bRev3d ^ repaired.m_F[second_face].m_bRev;
+	if (!add_face && first_sense == second_sense)
+	    return skipped("the inner loop conflicts with an incident face");
 	if (DEBUG_BREP_BOOLEAN) {
-	    const int first_sense = first_trim.m_bRev3d ^
-		repaired.m_F[first_face].m_bRev;
-	    const int second_sense = second_trim.m_bRev3d ^
-		repaired.m_F[second_face].m_bRev;
 	    bu_log("Boolean cap orientation edge %d position %zu: trim %d "
 		"face %d reversed %d/%d sense %d; trim %d face %d "
 		"reversed %d/%d sense %d; relation %d.\n", edge_index,
@@ -37154,7 +37196,7 @@ repair_boolean_missing_subtraction_cap(ON_Brep *brep,
 		"endpoints %.17g %.17g %.17g -> %.17g %.17g %.17g best "
 		"source %zu endpoint %.17g reversed %d coincident %d/%d curve "
 		"reversed %d.\n", edge_index, face_index,
-		face_index == new_face_index ? " (cap)" : "", trim_index,
+		face_index == cap_face_index ? " (cap)" : "", trim_index,
 		edge.m_vi[0], edge.m_vi[1], edge_start.x, edge_start.y,
 		edge_start.z, edge_end.x, edge_end.y, edge_end.z, best_position,
 		best_endpoint_distance, best_reversed, coincident,
@@ -37162,8 +37204,8 @@ repair_boolean_missing_subtraction_cap(ON_Brep *brep,
 	}
     }
     const bool topology_matches =
-	repaired.m_S.Count() == surface_count_before + 1 &&
-	repaired.m_F.Count() == face_count_before + 1 &&
+	repaired.m_S.Count() == surface_count_before + add_face &&
+	repaired.m_F.Count() == face_count_before + add_face &&
 	repaired.m_L.Count() == loop_count_before + 1 &&
 	repaired.m_T.Count() == trim_count_before +
 	    static_cast<int>(ordered_edges.size()) &&
