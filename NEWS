@@ -13,6 +13,7 @@ changes made.  See document footer for additional details.
 --- 202X-XX-XX  Release 7.48.0                                     ---
 ----------------------------------------------------------------------
 
+* handled point contacts on clipped B-Rep polylines - Cliff Yapp
 * separated nearby branches of B-Rep intersection curves - Cliff Yapp
 * preserved tilted caps in B-Rep unions at shallow angles - Cliff Yapp
 * kept narrow B-Rep faces intact when a cut misses the rim - Cliff Yapp

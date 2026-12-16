@@ -365,6 +365,29 @@ check_point_contact()
 	rim.PointAt(loop.Min()).DistanceTo(rim.PointAt(loop.Max())) >= INTERSECTION_TOL ||
 	boolean_point_contact(rim, loop, INTERSECTION_TOL))
 	return 1;
+
+    // A polyline can reach the same point on both sides of a knot
+    // even when its intervening vertex lies outside the tolerance.
+    const ON_3dPoint base(LOOP_LENGTH, LOOP_LENGTH, 0.0);
+    ON_3dPointArray points;
+    points.Append(base);
+    points.Append(base + LOOP_LENGTH * ON_3dVector::XAxis);
+    points.Append(base);
+    points.Append(base + LOOP_LENGTH * ON_3dVector::YAxis);
+    ON_PolylineCurve path(points);
+    path.m_t[0] = -1.0;
+    path.m_t[1] = -0.75;
+    path.m_t[2] = 0.0;
+    path.m_t[3] = 1.0;
+    const ON_Interval incoming(path.m_t[0], path.m_t[1]);
+    const ON_Interval outgoing(path.m_t[1], path.m_t[2]);
+    const double fraction = 0.5 * INTERSECTION_TOL / LOOP_LENGTH;
+    const ON_Interval tip(incoming.ParameterAt(1.0 - fraction), outgoing.ParameterAt(fraction));
+    const ON_Interval retrace(incoming.Min(), outgoing.Max());
+    if (!path.IsValid() || !boolean_point_contact(path, tip, INTERSECTION_TOL) ||
+	boolean_point_contact(path, tip, 0.25 * INTERSECTION_TOL) ||
+	boolean_point_contact(path, retrace, INTERSECTION_TOL))
+	return 1;
     return 0;
 }
 

@@ -204,16 +204,34 @@ boolean_collapsible_segment(const ON_Curve &curve, double tolerance, bool same_n
 static bool
 boolean_point_contact(const ON_Curve &curve, const ON_Interval &clip, double tolerance)
 {
-    if (!curve.Domain().Includes(clip) ||
-	curve.PointAt(clip.Min()).DistanceTo(curve.PointAt(clip.Max())) >= tolerance)
+    if (!curve.Domain().Includes(clip))
+	return false;
+    const ON_3dPoint start = curve.PointAt(clip.Min());
+    const ON_3dPoint end = curve.PointAt(clip.Max());
+    if (!start.IsValid() || !end.IsValid() || start.DistanceTo(end) >= tolerance)
 	return false;
     if (ON_LineCurve::Cast(&curve))
 	return true;
-    const ON_NurbsCurve *nurbs = ON_NurbsCurve::Cast(&curve);
-    if (!nurbs || !clip.IsIncreasing() || clip == curve.Domain())
+    if (!clip.IsIncreasing() || clip == curve.Domain())
 	return false;
 
     ON_BoundingBox bounds;
+    if (const auto *polyline = ON_PolylineCurve::Cast(&curve)) {
+	// The clipped endpoints and intervening vertices bound every
+	// straight span, even when the curve doubles back on itself.
+	if (polyline->m_t.Count() != polyline->m_pline.Count() ||
+	    !bounds.Set(start) || !bounds.Set(end, true))
+	    return false;
+	for (int i = 0; i < polyline->m_t.Count(); ++i) {
+	    if (clip.Includes(polyline->m_t[i], true) &&
+		!bounds.Set(polyline->m_pline[i], true))
+		return false;
+	}
+	return bounds.Diagonal().Length() < tolerance;
+    }
+    const ON_NurbsCurve *nurbs = ON_NurbsCurve::Cast(&curve);
+    if (!nurbs)
+	return false;
     return for_each_boolean_bezier_span(*nurbs, [&](const ON_BezierCurve &span) {
 	return boolean_add_span_bounds(span, bounds) && bounds.Diagonal().Length() < tolerance;
     }, &clip);
