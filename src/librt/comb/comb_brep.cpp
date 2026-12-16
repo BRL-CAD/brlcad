@@ -3442,16 +3442,21 @@ arb_share_segment(const rt_arb_internal &a, const rt_arb_internal &b)
 }
 
 
-// (A - B) - C = A - (B union C). ARBs with a shared end plane
-// can cut the same curve twice, even if they approach it from
-// opposite sides. Resolve their common boundary on the polyhedra.
-// Bounds choose an evaluation order only. The union still uses
-// both complete solids.
+// ARBs with a shared end plane can cut the same curve twice. Resolve
+// their common boundary on the polyhedra. Bounds choose an evaluation
+// order only. Both operations still use both complete solids.
+// (A - B) - C = A - (B union C)
+// (A - B) intersect C = A intersect (C - B)
 static bool
-group_coplanar_cuts(const union tree *first, const union tree *second,
+group_coplanar_cuts(const union tree *expression,
     const struct db_i *dbip, const struct bn_tol *tol,
-    union tree &joined, union tree &difference)
+    union tree &joined, union tree &result)
 {
+    const bool intersect = expression->tr_op == OP_INTERSECT;
+    const union tree *first = expression->tr_b.tb_left;
+    const union tree *second = expression->tr_b.tb_right;
+    if (intersect && first->tr_op == OP_DB_LEAF)
+	std::swap(first, second);
     if (first->tr_op != OP_SUBTRACT || second->tr_op != OP_DB_LEAF)
 	return false;
     const union tree *previous = first->tr_b.tb_right;
@@ -3469,7 +3474,9 @@ group_coplanar_cuts(const union tree *first, const union tree *second,
 	    return false;
 	contact = axis;
     }
-    if (contact >= 0 && !arb_share_segment(left, right))
+    // A cutter touching only the outside of the clip is redundant
+    // and handled by cut_outside_intersection.
+    if (contact >= 0 && (intersect || !arb_share_segment(left, right)))
 	return false;
     // A shared extent only matters when one of its end planes
     // reaches the object being cut. Two tools spanning an entire
@@ -3490,8 +3497,11 @@ group_coplanar_cuts(const union tree *first, const union tree *second,
 	    (!extent.Includes(b.m_min[axis], true) && !extent.Includes(b.m_max[axis], true))) {
 	    continue;
 	}
-	borrow_binary_operands(joined, OP_UNION, previous, second);
-	borrow_binary_operands(difference, OP_SUBTRACT, base, &joined);
+	if (intersect)
+	    borrow_binary_operands(joined, OP_SUBTRACT, second, previous);
+	else
+	    borrow_binary_operands(joined, OP_UNION, previous, second);
+	borrow_binary_operands(result, expression->tr_op, base, &joined);
 	return true;
     }
     return false;
@@ -4009,7 +4019,8 @@ conv_tree(
 			state);
 		}
 	    }
-	    if (!regularization && (t->tr_op == OP_UNION || t->tr_op == OP_SUBTRACT)) {
+	    if (!regularization && (t->tr_op == OP_UNION || t->tr_op == OP_SUBTRACT ||
+		(t->tr_op == OP_INTERSECT && !state.retrying_exact))) {
 		std::list<union tree> path;
 		union tree inner, difference;
 		const union tree *first = t->tr_b.tb_left;
@@ -4024,9 +4035,9 @@ conv_tree(
 		    ordered = ordered_subtractions(t, dbip, tol, CutOrder::ShellFirst, path);
 		if (ordered)
 		    difference = *ordered;
-		const bool grouped = t->tr_op == OP_SUBTRACT && !ordered &&
+		const bool grouped = t->tr_op != OP_UNION && !ordered &&
 		    !state.grouping_cuts &&
-		    group_coplanar_cuts(first, second, dbip, tol, inner, difference);
+		    group_coplanar_cuts(t, dbip, tol, inner, difference);
 		std::vector<const union tree *> terms;
 		const bool whole_union = t->tr_op == OP_UNION && chain_op != OP_UNION &&
 		    collect_union_terms(t, terms);
@@ -4041,7 +4052,8 @@ conv_tree(
 		const bool reordered = t->tr_op == OP_UNION ?
 		    clipped || factor_common_cut(first, second, inner, difference, path) ||
 		    join_before_boring(first, second, dbip, tol, difference, path) :
-		    ordered || grouped || paired_tgc_cuts(first, second, dbip, tol, inner, difference);
+		    ordered || grouped || (t->tr_op == OP_SUBTRACT &&
+			paired_tgc_cuts(first, second, dbip, tol, inner, difference));
 		const union tree *plan = reordered ? &difference : nullptr;
 		while (plan) {
 		    // A reordered operation can be harder than the original.

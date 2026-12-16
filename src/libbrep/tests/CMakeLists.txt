@@ -1100,6 +1100,15 @@ add_brep_boolean_success_case(
   --require-faces 7 --require-trim-closure --require-material-match
   --ray-tolerance 0.000005 --require-interval -100,-101.5,0,0,0,1,58.432203389831,61.368424240812
 )
+# The wedge and box share four planes. In both operand orders the
+# ray enters at the sloped side of the wedge and exits the ellipsoid.
+foreach(order direct reverse)
+  add_brep_boolean_success_case(
+    brep_boolean_ellipsoid_band_${order} brep_boolean_ellipsoid_band ${order}.r
+    --require-faces 5 --require-trim-closure --require-material-match
+    --ray-tolerance 0.000005 --require-interval -100,150,224.5,0,-1,0,147.91666666667,154.851385438615
+  )
+endforeach()
 
 # The wall has different parameter limits on the two clips. The
 # shared strip is an area, and the union spans both end planes.
