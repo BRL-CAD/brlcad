@@ -1127,6 +1127,14 @@ add_brep_boolean_success_case(
 # The cylinder cap cuts across the equator of a triaxial ellipsoid.
 # Probe the thin wall beside the cap on each side of the seam plane.
 add_brep_boolean_fixture(brep_boolean_ellipsoid_section)
+# The annular face needs a finer polygon before a sample clears both
+# loops. At y = z = 10 the negative X crossings are the two ellipsoids.
+add_brep_boolean_success_case(
+  brep_boolean_ellipsoid_section_rim brep_boolean_ellipsoid_section rim.r
+  --require-faces 4 --require-trim-closure --require-material-match
+  --ray-tolerance 0.000005 --require-interval -1000,10,10,1,0,0,150.3144072606176,151.315253225275
+  TIMEOUT_SECONDS 90
+)
 # A rounded B axis shifts the unit-sphere coordinate by x * 0.0001
 # divided by its squared length. At x = 600 the Y interval has
 # midpoint -0.0003 and half length 0.8 * |B|^2 / 200.

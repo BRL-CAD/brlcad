@@ -23063,6 +23063,7 @@ static bool
 append_boolean_interior_polygon(
     const std::vector<ON_2dPoint> &polygon,
     std::vector<ON_2dPoint> &points,
+    std::vector<int> &successor,
     std::vector<int> &indices)
 {
     const size_t maximum_index =
@@ -23077,8 +23078,9 @@ append_boolean_interior_polygon(
     for (size_t point_index = 0; point_index < polygon.size(); ++point_index) {
 	points.push_back(polygon[point_index]);
 	indices.push_back(first_index + static_cast<int>(point_index));
+	successor.push_back(indices.back() + 1);
     }
-
+    successor.back() = first_index;
     indices.push_back(first_index);
     return true;
 }
@@ -23371,6 +23373,7 @@ triangulated_trimmed_face_interior_point(
 
     for (int attempt = 0; attempt < maximum_attempts; ++attempt) {
 	std::vector<ON_2dPoint> points;
+	std::vector<int> successor;
 	std::vector<ON_2dPoint> outer_polygon;
 	std::vector<int> outer_indices;
 	std::vector<std::vector<ON_2dPoint> > inner_polygons(
@@ -23382,7 +23385,7 @@ triangulated_trimmed_face_interior_point(
 	double loop_error = 0.0;
 	if (!boolean_interior_loop_polygon(*outer_loop, requested_error,
 		subdivisions, outer_polygon, loop_error) ||
-	    !append_boolean_interior_polygon(outer_polygon, points,
+	    !append_boolean_interior_polygon(outer_polygon, points, successor,
 		outer_indices))
 	{
 	    return false;
@@ -23406,7 +23409,7 @@ triangulated_trimmed_face_interior_point(
 	    if (!boolean_interior_loop_polygon(*inner_loop, requested_error,
 		    subdivisions, inner_polygons[loop_index], loop_error) ||
 		!append_boolean_interior_polygon(inner_polygons[loop_index],
-		    points, inner_indices[loop_index]))
+		    points, successor, inner_indices[loop_index]))
 	    {
 		valid_polygons = false;
 		break;
@@ -23463,9 +23466,12 @@ triangulated_trimmed_face_interior_point(
 
 	const double required_clearance = approximation_error +
 	    4.0 * roundoff_tolerance;
-	bool found = false;
-	double best_clearance = 0.0;
-	ON_2dPoint best_point = ON_2dPoint::UnsetPoint;
+	struct Sample {
+	    ON_2dPoint point;
+	    double bound;
+	    size_t order;
+	};
+	std::vector<Sample> samples;
 	for (int triangle_index = 0; triangle_index < triangle_count;
 	     ++triangle_index)
 	{
@@ -23504,26 +23510,47 @@ triangulated_trimmed_face_interior_point(
 		    (a_weight * a.y + b_weight * b.y +
 		    c_weight * c.y) / weight_sum) : candidates[0];
 
-	    for (size_t candidate_index = 0; candidate_index < 2;
-		 ++candidate_index)
-	    {
-		double clearance = 0.0;
-		if (certified_boolean_interior_polygon_point(
-			candidates[candidate_index], outer_polygon,
-			inner_polygons, required_clearance, clearance) &&
-		    (!found || clearance > best_clearance))
-		{
-		    found = true;
-		    best_clearance = clearance;
-		    best_point = candidates[candidate_index];
-		}
+	    // Every triangle vertex belongs to an input loop.  Its outgoing
+	    // boundary edge participates in the full clearance minimum, so
+	    // its distance bounds the result even for a triangle near a hole.
+	    for (const auto &point : candidates) {
+		double bound = std::numeric_limits<double>::infinity();
+		for (int vertex : {first, second, third})
+		    bound = std::min(bound, boolean_interior_point_segment_distance(
+			point, points[vertex], points[successor[vertex]]));
+		if (bound > required_clearance)
+		    samples.push_back({point, bound, samples.size()});
 	    }
 	}
 
 	bu_free(triangles, "Boolean interior triangles");
 	bu_free(triangulation_points,
 	    "Boolean interior triangulation points");
-	if (found) {
+	// Scan every loop only for samples that can still win.  Equal
+	// clearances must keep the original triangulation order.
+	const auto less = [](const Sample &a, const Sample &b) {
+	    return a.bound < b.bound;
+	};
+	std::make_heap(samples.begin(), samples.end(), less);
+	size_t best_order = samples.size();
+	double best_clearance = 0.0;
+	ON_2dPoint best_point = ON_2dPoint::UnsetPoint;
+	while (!samples.empty() && samples.front().bound >= best_clearance) {
+	    const Sample &sample = samples.front();
+	    double clearance = 0.0;
+	    if (certified_boolean_interior_polygon_point(sample.point,
+		    outer_polygon, inner_polygons, required_clearance, clearance) &&
+		(clearance > best_clearance ||
+		    (sample.order < best_order && clearance >= best_clearance)))
+	    {
+		best_order = sample.order;
+		best_clearance = clearance;
+		best_point = sample.point;
+	    }
+	    std::pop_heap(samples.begin(), samples.end(), less);
+	    samples.pop_back();
+	}
+	if (best_clearance > 0.0) {
 	    if (DEBUG_BREP_BOOLEAN) {
 		bu_log("Boolean certified polygon interior point (%.17g, %.17g), "
 		    "clearance %.17g, curve error %.17g.\n", best_point.x,
