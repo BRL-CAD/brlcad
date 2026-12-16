@@ -16304,6 +16304,22 @@ ON_Intersect(const ON_Surface *surfA,
 
     std::vector<ON_SimpleArray<int>*> polylines(curvept.Count());
 
+    // Crossing the two oriented normals gives a consistent direction
+    // along a regular section. Close branches can run in opposite
+    // directions even when their samples are nearest in 3D and UV.
+    std::vector<ON_3dVector> tangents(curvept.Count(), ON_3dVector::ZeroVector);
+    for (int i = 0; i < curvept.Count(); ++i) {
+	const ON_2dPoint &a = curve_uvA[i];
+	const ON_2dPoint &b = curve_uvB[i];
+	ON_3dVector normalA, normalB;
+	if (surfA->EvNormal(a.x, a.y, normalA) &&
+	    surfB->EvNormal(b.x, b.y, normalB) &&
+	    !normalA.IsParallelTo(normalB, ANGLE_TOL)) {
+	    tangents[i] = ON_CrossProduct(normalA, normalB);
+	    tangents[i].Unitize();
+	}
+    }
+
     // polyline_of_terminal[i] = j means curvept[i] is a startpoint/endpoint of polylines[j]
     int *polyline_of_terminal = (int *)bu_malloc(curvept.Count() * sizeof(int), "int");
 
@@ -16321,13 +16337,31 @@ ON_Intersect(const ON_Surface *surfA,
 	endpt[i] = i;
     }
 
+    const auto transverse = [&](int index) {
+	return !tangents[index].IsZero();
+    };
+
+    // At a turn the tangents alone can point apart. Require the
+    // proposed step to advance on one branch and retreat on the
+    // other by more than the positional uncertainty. A tangency
+    // has no reliable orientation and keeps the usual linking rules.
+    const auto opposed = [&](int i, int j) {
+	if (tangents[i] * tangents[j] >= 0.0)
+	    return false;
+	const ON_3dVector step = curvept[j] - curvept[i];
+	const double start = step * tangents[i];
+	const double end = step * tangents[j];
+	return std::min(start, end) < -isect_tol && std::max(start, end) > isect_tol;
+    };
+
     // merge polylines with distance less than max_dist
     for (size_t i = 0; i < ptpairs.size(); i++) {
 	int terminal1 = ptpairs[i].indexA;
 	int terminal2 = ptpairs[i].indexB;
 	int poly1 = polyline_of_terminal[terminal1];
 	int poly2 = polyline_of_terminal[terminal2];
-	if (poly1 == -1 || poly2 == -1) {
+	if (poly1 == -1 || poly2 == -1 || poly1 == poly2 ||
+	    opposed(terminal1, terminal2)) {
 	    continue;
 	}
 	// to merge poly2 into poly1, first start by making start/end points belong to poly1
@@ -16336,7 +16370,7 @@ ON_Intersect(const ON_Surface *surfA,
 
 	ON_SimpleArray<int> *line1 = polylines[poly1];
 	ON_SimpleArray<int> *line2 = polylines[poly2];
-	if (line1 != NULL && line2 != NULL && line1 != line2) {
+	if (line1 != NULL && line2 != NULL) {
 	    // Join the two polylines so that terminal1 and terminal2
 	    // are adjacent in the new unionline, reflecting the
 	    // spatial adjacency of the corresponding curve points.
@@ -16446,14 +16480,6 @@ ON_Intersect(const ON_Surface *surfA,
 	    curvept[line[0]].DistanceTo(curvept[line[line.Count() - 1]]) <=
 		ON_ZERO_TOLERANCE;
     };
-    const auto transverse = [&](int index) {
-	const ON_2dPoint &a = curve_uvA[index];
-	const ON_2dPoint &b = curve_uvB[index];
-	ON_3dVector normalA, normalB;
-	return surfA->EvNormal(a.x, a.y, normalA) &&
-	    surfB->EvNormal(b.x, b.y, normalB) &&
-	    !normalA.IsParallelTo(normalB, ANGLE_TOL);
-    };
     const auto crosses_boundary = [&](int index) {
 	const ON_2dPoint &a = curve_uvA[index];
 	const ON_2dPoint &b = curve_uvB[index];
@@ -16498,7 +16524,8 @@ ON_Intersect(const ON_Surface *surfA,
 		const SSIPointPair &pair = *std::min_element(ptpairs.begin(), last,
 		    SSIPointPair::parameter_order);
 		if (pair.distance3d > isect_tol &&
-		    (terminates(polyline1, pair.indexA) || terminates(polyline2, pair.indexB)))
+		    (terminates(polyline1, pair.indexA) || terminates(polyline2, pair.indexB) ||
+		     opposed(pair.indexA, pair.indexB)))
 		    continue;
 
 		// Generate a seaming curve if there are currently no
@@ -16618,7 +16645,8 @@ ON_Intersect(const ON_Surface *surfA,
 	    fabs(start.b.x - end.b.x) < max_dist_uB &&
 	    fabs(start.b.y - end.b.y) < max_dist_vB &&
 	    (endpoint_distance <= isect_tol ||
-		(!crosses_boundary(startpoint) && !crosses_boundary(endpoint))))
+		(!crosses_boundary(startpoint) && !crosses_boundary(endpoint) &&
+		 !opposed(startpoint, endpoint))))
 	{
 	    const ON_Line chord(start.point, end.point);
 	    for (int j = 1; j < polyline.Count() - 1; ++j) {

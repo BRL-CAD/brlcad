@@ -2152,15 +2152,42 @@ check_truncated_cylinder_section(double offset)
 
 static bool
 make_elliptical_wall(ON_NurbsSurface &wall, const ON_3dPoint &base,
-    const ON_2dVector &bottom_radii, const ON_3dPoint &end, const ON_2dVector &top_radii)
+    const ON_2dVector &bottom_radii, const ON_3dPoint &end, const ON_2dVector &top_radii,
+    const ON_3dVector &x = ON_3dVector::XAxis, const ON_3dVector &y = ON_3dVector::YAxis)
 {
-    const ON_Plane bottom(base, ON_3dVector::XAxis, ON_3dVector::YAxis);
-    const ON_Plane top(end, ON_3dVector::XAxis, ON_3dVector::YAxis);
+    const ON_Plane bottom(base, x, y);
+    const ON_Plane top(end, x, y);
     ON_NurbsCurve a, b;
     return ON_Ellipse(bottom, bottom_radii.x, bottom_radii.y).GetNurbForm(a) &&
 	ON_Ellipse(top, top_radii.x, top_radii.y).GetNurbForm(b) &&
 	a.SetDomain(0.0, 1.0) && b.SetDomain(0.0, 1.0) &&
 	wall.CreateRuledSurface(a, b) && wall.IsValid();
+}
+
+
+static int
+check_opposing_sections()
+{
+    // The narrow end of the second wall cuts the first wall in two
+    // arcs on each side. Linking the nearest points across the gap
+    // gives three curves and a point instead of four open curves.
+    const ON_3dVector major(-740, 0, -477);
+    const ON_2dVector radii(major.Length(), 240);
+    const ON_3dPoint base(0, 0, 0.5);
+    ON_NurbsSurface a, b;
+    if (!make_elliptical_wall(a, ON_3dPoint::Origin, radii,
+	    ON_3dPoint(-1640, 0, 2480), 0.5 * radii, major, -ON_3dVector::YAxis) ||
+	!make_elliptical_wall(b, base, ON_2dVector(radii.y, 1),
+	    base + 6140 * ON_3dVector::XAxis, ON_2dVector(520, 520),
+	    -ON_3dVector::YAxis, -ON_3dVector::ZAxis))
+	return 1;
+
+    for (int order = 0; order < 2; ++order) {
+	ON_ClassArray<ON_SSX_EVENT> events;
+	if (!transverse_sections(order ? &b : &a, order ? &a : &b, 4, false, events))
+	    return 1;
+    }
+    return 0;
 }
 
 
@@ -3135,6 +3162,7 @@ main(int, char *argv[])
 	check_truncated_cylinder_section(end_offset) +
 	check_truncated_cylinder_section(-end_offset) +
 	check_truncated_cylinder_section(0.0) +
+	check_opposing_sections() +
 	// The second offset leaves a subdivision sample just past the rim.
 	check_tapered_rim_crossings(ON_3dVector(-0.000105, -0.0008, 0.0002)) +
 	check_tapered_rim_crossings(ON_3dVector(-0.00012, -0.001, 0.0002)) +
