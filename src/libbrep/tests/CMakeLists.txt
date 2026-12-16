@@ -835,6 +835,19 @@ foreach(order forward reverse)
     --require-faces 11 --require-trim-closure --require-material-match
     --ray-tolerance 0.000005
   )
+  # The block's rim crosses the elliptical cap. Projecting both faces
+  # onto one support leaves nine faces and moves the shared rim.
+  add_brep_boolean_success_case(
+    brep_boolean_shallow_cap_tilt_${order} brep_boolean_shallow_cap tilt_${order}.r
+    --require-faces 10 --require-trim-closure --require-material-match
+    --ray-tolerance 0.000005
+  )
+  # The inset boss already meets the section tolerance in either order.
+  add_brep_boolean_success_case(
+    brep_boolean_shallow_cap_inset_${order} brep_boolean_shallow_cap inset_${order}.r
+    --require-faces 8 --max-trim-gap 0.0001 --require-material-match
+    --ray-tolerance 0.000005
+  )
 endforeach()
 
 # A short part of a curved section follows the rim of a tapered

@@ -13,6 +13,7 @@ changes made.  See document footer for additional details.
 --- 202X-XX-XX  Release 7.48.0                                     ---
 ----------------------------------------------------------------------
 
+* preserved tilted caps in B-Rep unions at shallow angles - Cliff Yapp
 * kept narrow B-Rep faces intact when a cut misses the rim - Cliff Yapp
 * preserved shallow B-Rep cuts between holes and outer rims - Cliff Yapp
 * avoided false B-Rep cuts beyond surface rims - Cliff Yapp

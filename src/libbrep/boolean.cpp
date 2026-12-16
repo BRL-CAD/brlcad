@@ -24026,6 +24026,8 @@ struct BooleanFaceClassification {
     std::set<int> m_nonpreservable_faces;
     std::set<int> m_independent_cuts;
     BooleanWallPairs m_prefer_second;
+    BooleanWallPairs *m_projected_planes = nullptr;
+    const BooleanWallPairs *m_resolve_planes = nullptr;
     bool m_second_spans_shells = false;
 };
 
@@ -24811,7 +24813,9 @@ get_face_intersection_curves(
 		int results = 0;
 		surf1 = brep1->m_S[brep1->m_F[i].m_si];
 		surf2 = brep2->m_S[brep2->m_F[j].m_si];
-		const bool coplanar = planar_surfaces_are_coplanar(surf1, surf2);
+		const bool resolve = classification.m_resolve_planes &&
+		    classification.m_resolve_planes->count({i, face_count1 + j});
+		const bool coplanar = !resolve && planar_surfaces_are_coplanar(surf1, surf2);
 		const bool same_domain = coplanar &&
 		    brep_faces_have_matching_planar_boundaries(brep1->m_F[i],
 			brep2->m_F[j]);
@@ -26380,13 +26384,53 @@ interior_cut_faces(
 }
 
 
+// A trim crossing the other face's interior proves the two supports
+// meet inside the overlap, even if neither ever leaves the tolerance
+// band. Use points on the trim itself since a stitched vertex may
+// already have been moved onto the other plane.
+static bool
+planar_rim_crosses_face(const ON_BrepFace &face, const ON_BrepFace &peer)
+{
+    const ON_BrepLoop *rim = face.OuterLoop();
+    ON_BoundingBox bounds(face.BoundingBox());
+    bounds.Union(peer.BoundingBox());
+    const double roundoff = boolean_coordinate_roundoff_tolerance(bounds);
+    ON_Plane plane;
+    AffinePlanarSurface source, target;
+    if (!rim || !peer.SurfaceOf()->IsPlanar(&plane, roundoff) ||
+	!affine_planar_surface_mapping(face.SurfaceOf(), source) ||
+	!affine_planar_surface_mapping(peer.SurfaceOf(), target))
+	return false;
+
+    for (int i = 0; i < rim->TrimCount(); ++i) {
+	const ON_BrepTrim &trim = *rim->Trim(i);
+	if (trim.Degree() != 1 || trim.SpanCount() != 1)
+	    continue;
+	const ON_3dPoint a = boolean_surface_point_at(face.SurfaceOf(), trim.PointAtStart());
+	const ON_3dPoint b = boolean_surface_point_at(face.SurfaceOf(), trim.PointAtEnd());
+	if (!a.IsValid() || !b.IsValid())
+	    continue;
+	const double from = plane.DistanceTo(a);
+	const double to = plane.DistanceTo(b);
+	if (std::min(from, to) >= -roundoff || std::max(from, to) <= roundoff)
+	    continue;
+	const ON_3dPoint hit = a + (b - a) * (from / (from - to));
+	ON_2dPoint uv;
+	if (target.ParametersAt(hit, uv) &&
+	    point_face_location(uv, peer, peer.Brep()) == INSIDE_FACE)
+	    return true;
+    }
+    return false;
+}
+
+
 static void
 replace_partial_coplanar_union_faces(
     ON_ClassArray<ON_SimpleArray<TrimmedFace *> > &trimmed_faces,
     const ON_SimpleArray<TrimmedFace *> &original_faces,
     const ON_ClassArray<CoplanarFacePair> &coplanar_pairs,
     const ON_ClassArray<SharedSSICurve> &sections,
-    const std::set<int> &independent_cuts,
+    BooleanFaceClassification &classification,
     op_type operation)
 {
     if (operation != BOOLEAN_UNION || !coplanar_pairs.Count()) {
@@ -26409,7 +26453,7 @@ replace_partial_coplanar_union_faces(
 	    return processed_faces.count(face) || face < 0 || face >= original_faces.Count() ||
 		face >= trimmed_faces.Count() || !original_faces[face] ||
 		!original_faces[face]->m_face || !original_faces[face]->m_innerloop.empty() ||
-		(independent_cuts.count(face) && trimmed_faces[face].Count() > 1);
+		(classification.m_independent_cuts.count(face) && trimmed_faces[face].Count() > 1);
 	};
 	if (std::any_of(face_indices.begin(), face_indices.end(), keep_splits))
 	    continue;
@@ -26429,8 +26473,15 @@ replace_partial_coplanar_union_faces(
 	    std::all_of(face_indices.begin() + 1, face_indices.end(), shared_plane))
 	    continue;
 
-	replace_partial_coplanar_union_component(trimmed_faces, original_faces,
-	    face_indices);
+	const bool merged = replace_partial_coplanar_union_component(trimmed_faces,
+	    original_faces, face_indices);
+	// Only a two-face component identifies a unique pair to separate.
+	if (merged && classification.m_projected_planes && face_indices.size() == 2 &&
+	    !shared_plane(face_indices[1])) {
+	    const ON_BrepFace &peer = *original_faces[face_indices[1]]->m_face;
+	    if (planar_rim_crosses_face(reference, peer) || planar_rim_crosses_face(peer, reference))
+		classification.m_projected_planes->emplace(face_indices[0], face_indices[1]);
+	}
 	processed_faces.insert(face_indices.begin(), face_indices.end());
     }
 }
@@ -27984,7 +28035,7 @@ get_evaluated_faces(
 	    shared_curves, coplanar_pairs, operation);
 
     replace_partial_coplanar_union_faces(trimmed_faces, original_faces,
-	coplanar_pairs, shared_curves, classification.m_independent_cuts, operation);
+	coplanar_pairs, shared_curves, classification, operation);
     replace_partial_coplanar_difference_faces(trimmed_faces, original_faces,
 	coplanar_pairs, operation);
 
@@ -37765,6 +37816,7 @@ collapsed_boolean_seam(const ON_BrepFace &face)
 
 
 struct BooleanUnionEvidence {
+    BooleanWallPairs projected_planes;
     bool second_spans_shells = false;
     bool displaced_trim = false;
     bool naked_cycle = false;
@@ -39012,7 +39064,8 @@ static int
 evaluate_boolean(ON_Brep *evaluated_brep, const ON_Brep *brep1,
     const ON_Brep *brep2, op_type operation,
     double max_corner_motion = BREP_EDGE_MISS_TOLERANCE,
-    bool prefer_planar = false, BooleanUnionEvidence *evidence = nullptr)
+    bool prefer_planar = false, BooleanUnionEvidence *evidence = nullptr,
+    const BooleanWallPairs *resolve_planes = nullptr)
 {
     static int calls = 0;
     ++calls;
@@ -39250,6 +39303,8 @@ evaluate_boolean(ON_Brep *evaluated_brep, const ON_Brep *brep1,
     } trimmed;
     try {
 	BooleanFaceClassification classification;
+	classification.m_projected_planes = evidence ? &evidence->projected_planes : nullptr;
+	classification.m_resolve_planes = resolve_planes;
 	get_evaluated_faces(trimmed.faces, brep1, brep2, brep1_bbox,
 	    brep2_bbox, operation, shared_curves, preserved_components, classification);
 	if (evidence)
@@ -40192,13 +40247,13 @@ ON_Boolean(ON_Brep *evaluated_brep, const ON_Brep *brep1,
 	}
 	// A successful stitch can still put a trim endpoint off its
 	// edge. Check the physical gap after every recovery path. Keep
-	// the tighter threshold for a suppressed rim and accept the
-	// finer section only if it improves the worst gap on the solid.
+	// the tighter threshold for a suppressed rim.
 	if (status == BREP_BOOLEAN_SUCCESS) {
 	    double error = boolean_maximum_trim_gap(*evaluated_brep);
 	    const double limit = boolean_rim_contact ? INTERSECTION_TOL : BN_TOL_DIST;
-	    if (error > limit) {
-		enum class Trial { SECTION, ARCS, RIMS };
+	    const bool projected = !evidence.projected_planes.empty() && error > INTERSECTION_TOL;
+	    if (error > limit || projected) {
+		enum class Trial { SECTION, ARCS, RIMS, PLANES };
 		auto refine = [&](double tolerance, Trial trial) {
 		    ON_Brep candidate;
 		    brep_boolean_failure_info diagnostic;
@@ -40207,10 +40262,14 @@ ON_Boolean(ON_Brep *evaluated_brep, const ON_Brep *brep1,
 		    if (trial == Trial::ARCS)
 			boolean_arc_tolerance = tolerance;
 		    try {
-			const int refined = evaluate_boolean(&candidate, brep1, brep2, operation);
+			const int refined = evaluate_boolean(&candidate, brep1, brep2, operation,
+			    BREP_EDGE_MISS_TOLERANCE, false, nullptr,
+			    trial == Trial::PLANES ? &evidence.projected_planes : nullptr);
 			if (refined == BREP_BOOLEAN_SUCCESS) {
 			    const double gap = boolean_maximum_trim_gap(candidate);
-			    if (gap < error) {
+			    const bool same_accuracy = trial == Trial::PLANES && gap <= limit &&
+				gap <= error + boolean_coordinate_roundoff_tolerance(candidate.BoundingBox());
+			    if (gap < error || same_accuracy) {
 				*evaluated_brep = candidate;
 				error = gap;
 			    }
@@ -40225,16 +40284,23 @@ ON_Boolean(ON_Brep *evaluated_brep, const ON_Brep *brep1,
 		    return BREP_BOOLEAN_FAILURE_REASON_NONE;
 		};
 
-		const bool displaced = error > BREP_EDGE_MISS_TOLERANCE;
-		const double tolerance = displaced ?
-		    BOOLEAN_REFINED_TRIM_TOL : BOOLEAN_REFINED_SSI_TOL;
-		const auto reason = refine(tolerance, Trial::SECTION);
-		// A short arc on one side of a refined cut may
-		// still be classified as a point on the other.
-		if (displaced && operation == BOOLEAN_UNION &&
-		    (reason == BREP_BOOLEAN_FAILURE_REASON_OPEN_SSI_MISSING_MATE ||
-		     reason == BREP_BOOLEAN_FAILURE_REASON_UNMATCHED_EDGE))
-		    refine(tolerance, Trial::ARCS);
+		// A projected union can move the rim of a neighboring wall.
+		// Prefer the actual crossing at equal accuracy. Keep every
+		// unrelated pair at its usual intersection tolerance.
+		if (projected)
+		    refine(INTERSECTION_TOL, Trial::PLANES);
+		if (status == BREP_BOOLEAN_SUCCESS && error > limit) {
+		    const bool displaced = error > BREP_EDGE_MISS_TOLERANCE;
+		    const double tolerance = displaced ?
+			BOOLEAN_REFINED_TRIM_TOL : BOOLEAN_REFINED_SSI_TOL;
+		    const auto reason = refine(tolerance, Trial::SECTION);
+		    // A short arc on one side of a refined cut may
+		    // still be classified as a point on the other.
+		    if (displaced && operation == BOOLEAN_UNION &&
+			(reason == BREP_BOOLEAN_FAILURE_REASON_OPEN_SSI_MISSING_MATE ||
+			 reason == BREP_BOOLEAN_FAILURE_REASON_UNMATCHED_EDGE))
+			refine(tolerance, Trial::ARCS);
+		}
 
 		// If resolving the cut left a large gap at a suppressed
 		// rim, revisit the endpoint snaps at the original section
