@@ -2045,6 +2045,12 @@ add_exact_corpus_test(havoc 3_r.wipe3 rounded_end 37 1048576 TIMEOUT 180
   --ray-tolerance 0.000005 --require-trim-closure
 )
 
+# Two ellipsoid shells close the sloped ends of a thin extrusion.
+# Both joins must keep the shared rim and the distinct inner edges.
+add_exact_corpus_test(havoc r.t_bum1 oblique_rims 20 1048576 TIMEOUT 360
+  --ray-tolerance 0.000005 --require-trim-closure
+)
+
 # A clipped section ends beside a second one on a tapered wall.
 # The final union must also retain the opposite closed rim and the
 # narrow planar return beside it.

@@ -13180,6 +13180,117 @@ cylinder_plane_sections(const ON_Surface *first, const ON_Surface *second,
 }
 
 
+// The plane must cut every ruling exactly once, on the existing rim.
+// Compare the two rational Bezier curves in parameter space. Trimming
+// the strip can rescale all weights by a common factor.
+static bool
+complete_ruled_rim(const ON_NurbsSurface &strip, int ruling,
+    const ON_BrepTrim &trim, const ON_BoundingBox &box,
+    const ON_Plane &plane, double roundoff)
+{
+    const int profile = 1 - ruling;
+    ON_Interval span(trim.PointAtStart()[profile], trim.PointAtEnd()[profile]);
+    const bool reverse = span.IsDecreasing();
+    span.MakeIncreasing();
+    const double unit_tol = 1024.0 * ON_EPSILON;
+    const double slack = unit_tol * strip.Domain(profile).Length();
+    if (!span.IsIncreasing() || !strip.Domain(profile).Includes(span) ||
+	span.Min() > box.m_min[profile] + slack ||
+	span.Max() < box.m_max[profile] - slack)
+	return false;
+
+    ON_NurbsSurface band(strip);
+    ON_NurbsCurve model, uv, rim;
+    if (!band.Trim(profile, span) || band.SpanCount(profile) != 1 ||
+	!planar_ruled_section(band, ruling, plane, roundoff, model, uv) ||
+	trim.GetNurbForm(rim) != 1 || (reverse && !rim.Reverse()) ||
+	rim.Degree() != uv.Degree() || rim.CVCount() != uv.CVCount() ||
+	!(rim.Weight(0) > 0.0) || !(uv.Weight(0) > 0.0))
+	return false;
+
+    for (int i = 0; i < uv.CVCount(); ++i) {
+	ON_3dPoint a, b;
+	if (!uv.GetCV(i, a) || !rim.GetCV(i, b) || !a.IsValid() || !b.IsValid() ||
+	    !(uv.Weight(i) > 0.0) || !(rim.Weight(i) > 0.0) ||
+	    !(std::fabs(uv.Weight(i) / uv.Weight(0) - rim.Weight(i) / rim.Weight(0)) <= unit_tol))
+	    return false;
+	for (int axis : {0, 1}) {
+	    if (std::fabs(a[axis] - b[axis]) > unit_tol * strip.Domain(axis).Length())
+		return false;
+	}
+    }
+    return true;
+}
+
+
+// Two curved walls can meet along an oblique cut already supplied by
+// a cap. Intersecting the untrimmed surfaces near this contact can
+// generate hundreds of spurious short sections. A rim spanning the
+// entire profile separates the strip into two connected sides. Only
+// omit the wall pair if the peer's active hull is on the other side.
+static bool
+separated_by_ruled_rim(const ON_BrepFace &face, const ON_BrepFace &other,
+    double tolerance)
+{
+    const auto *strip = ON_NurbsSurface::Cast(face.SurfaceOf());
+    const auto *peer = ON_NurbsSurface::Cast(other.SurfaceOf());
+    if (!strip || !peer || peer->Degree(0) <= 1 || peer->Degree(1) <= 1)
+	return false;
+    const int ruling = strip->Degree(0) == 1 ? 0 : 1;
+    if (strip->Degree(ruling) != 1 || strip->CVCount(ruling) != 2 ||
+	strip->Degree(1 - ruling) != 2)
+	return false;
+    const ON_BrepLoop *loop = face.OuterLoop();
+    const ON_BrepLoop *boundary = other.OuterLoop();
+    if (!loop || !boundary || !loop->m_pbox.IsValid() || !boundary->m_pbox.IsValid())
+	return false;
+
+    const double roundoff = ruled_identity_tolerance(std::max(
+	ruled_coordinate_scale(*strip), ruled_coordinate_scale(*peer)), tolerance);
+    for (int i = 0; i < loop->TrimCount(); ++i) {
+	const ON_BrepTrim *trim = loop->Trim(i);
+	const ON_BrepEdge *edge = trim ? trim->Edge() : nullptr;
+	if (!edge || edge->TrimCount() != 2 || trim->SpanCount() != 1 ||
+	    trim->Degree() != 2 * strip->Degree(1 - ruling))
+	    continue;
+	const ON_BrepTrim *mate = edge->Trim(edge->Trim(0) == trim ? 1 : 0);
+	const ON_BrepFace *cap = mate ? mate->Face() : nullptr;
+	ON_Plane plane;
+	if (!cap || cap == &face || !cap->IsPlanar(&plane, roundoff) ||
+	    !complete_ruled_rim(*strip, ruling, *trim, loop->m_pbox, plane, roundoff))
+	    continue;
+
+	// The rim proves separation. An off-plane vertex identifies
+	// which side the trimmed wall occupies.
+	double side = 0.0;
+	for (int j = 0; j < loop->TrimCount(); ++j) {
+	    const ON_BrepTrim *boundary_trim = loop->Trim(j);
+	    if (!boundary_trim)
+		return false;
+	    const ON_3dPoint st = boundary_trim->PointAtStart();
+	    const double h = plane.DistanceTo(strip->PointAt(st.x, st.y));
+	    if (!std::isfinite(h))
+		return false;
+	    if (std::fabs(h) <= roundoff)
+		continue;
+	    if (side * h < 0.0)
+		return false;
+	    side = h;
+	}
+	if (std::fabs(side) <= roundoff)
+	    continue;
+	const ON_3dVector normal = side > 0.0 ? plane.zaxis : -plane.zaxis;
+	const ON_BoundingBox &box = boundary->m_pbox;
+	ON_NurbsSurface piece(*peer);
+	if (piece.Trim(0, ON_Interval(box.m_min.x, box.m_max.x)) &&
+	    piece.Trim(1, ON_Interval(box.m_min.y, box.m_max.y)) &&
+	    boolean_surface_in_halfspace(&piece, plane.origin, normal, roundoff))
+	    return true;
+    }
+    return false;
+}
+
+
 bool
 brep_boolean_supporting_sections(const ON_BrepFace &face_a,
     const ON_BrepFace &face_b, ON_ClassArray<ON_SSX_EVENT> &events,
@@ -13188,6 +13299,8 @@ brep_boolean_supporting_sections(const ON_BrepFace &face_a,
     const ON_Surface *first = face_a.SurfaceOf();
     const ON_Surface *second = face_b.SurfaceOf();
     if (separated_ruled_faces(face_a, face_b, tolerance) ||
+	separated_by_ruled_rim(face_a, face_b, tolerance) ||
+	separated_by_ruled_rim(face_b, face_a, tolerance) ||
 	elliptical_sections::crossed_extrusions(first, second, events, tolerance))
 	return true;
     const bool rev_second = ON_RevSurface::Cast(second) != nullptr;

@@ -13,6 +13,7 @@ changes made.  See document footer for additional details.
 --- 202X-XX-XX  Release 7.48.0                                     ---
 ----------------------------------------------------------------------
 
+* joined curved B-Rep walls at oblique planar cuts - Cliff Yapp
 * preserved curved B-Rep edges through later cuts - Cliff Yapp
 * recovered failed polyhedral unions in mixed B-Rep trees - Cliff Yapp
 * retained rounded ends in B-Rep unions with extrusions - Cliff Yapp
