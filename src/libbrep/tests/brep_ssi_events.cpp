@@ -2788,6 +2788,34 @@ check_central_section()
 }
 
 
+// A small change in just one semiaxis separates an isolated touch
+// from two crossings or a complete tangent circle.
+static int
+check_sphere_clearance()
+{
+    const double r = SSI_CYLINDER_RADIUS;
+    const double gap = SSI_INTERSECTION_TOLERANCE / 100.0;
+    const ON_3dVector ruling = ON_3dVector::ZAxis;
+    const ON_3dVector x = r * ON_3dVector::XAxis;
+    const ON_3dVector y = r * ON_3dVector::YAxis;
+    const ON_3dVector grow = gap * ON_3dVector::YAxis;
+    const ON_3dVector shift = gap * ON_3dVector::XAxis;
+    const auto enclosed = [&](const ON_3dVector &a, const ON_3dVector &b, const ON_3dVector &offset) {
+	return extrusion_encloses_sphere(a, b, ruling, offset, r, ON_ZERO_TOLERANCE);
+    };
+    // Rotate the profile parameter frame without changing the ellipse.
+    const ON_3dVector a = 0.6 * x + 0.8 * (y + grow);
+    const ON_3dVector b = 0.6 * (y + grow) - 0.8 * x;
+    if (!enclosed(x, y + grow, ruling) || !enclosed(a, b + ruling, ruling) ||
+	enclosed(x, y, ruling) || enclosed(x - shift, y + grow, ruling) ||
+	enclosed(a, b, shift) || enclosed(x, y + ruling, ruling)) {
+	bu_log("Incorrect sphere clearance on an elliptical extrusion\n");
+	return 1;
+    }
+    return 0;
+}
+
+
 // A small eccentricity opens a long section just below the end of
 // the strip. Approximating the rim by a circle shifts the deep part
 // of the section even though the change in radius is below tolerance.
@@ -3434,7 +3462,7 @@ main(int, char *argv[])
 	check_torus_latitudes(false) + check_torus_latitudes(true) +
 	check_coaxial_tori(false) + check_coaxial_tori(true) +
 	check_offset_torus() + check_central_section() +
-	check_sphere_strip() + check_centered_sphere_torus() +
+	check_sphere_clearance() + check_sphere_strip() + check_centered_sphere_torus() +
 	// The first strip covers the upper tube.  Moving close to the
 	// outer radius puts both branches in the same narrow UV band.
 	check_narrow_planar_section(381.0, ON_Interval(40.0, 96.0), 1) +

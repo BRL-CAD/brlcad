@@ -11875,7 +11875,7 @@ struct SphereSection {
     Profile strip;
     SpheroidRevolutionGeometry sphere;
     ON_3dVector axis, seam, meridian;
-    double length;
+    double length, roundoff;
     std::vector<Cut> cuts[2];
 
     struct Span {
@@ -11911,7 +11911,7 @@ struct SphereSection {
 	return {quadratic(span.height), quadratic(span.plane), evaluate(span.chord, t) / (w*w)};
     }
 
-    bool add_cut(double u, Boundary boundary, double slope, double derivative, double roundoff)
+    bool add_cut(double u, Boundary boundary, double slope, double derivative)
     {
 	if (boundary == TURN) {
 	    for (auto &branch : cuts)
@@ -11954,7 +11954,17 @@ struct SphereSection {
 	return true;
     }
 
-    bool initialize(double roundoff)
+    bool load(const ON_Surface *wall, const ON_Surface *other, double tolerance)
+    {
+	if (!ON_RevSurface::Cast(other) || !ON_NurbsSurface::Cast(wall))
+	    return false;
+	const double scale = std::max(ruled_coordinate_scale(*wall), ruled_coordinate_scale(*other));
+	roundoff = ruled_identity_tolerance(scale, tolerance);
+	return strip.load(wall, roundoff) && spheroid_quadrants(other, tolerance, sphere) &&
+	    !sphere.pole_side && std::fabs(sphere.radial_radius - sphere.axial_radius) <= roundoff;
+    }
+
+    bool initialize()
     {
 	axis = strip.ruling;
 	length = axis.Length();
@@ -12022,7 +12032,7 @@ struct SphereSection {
 		    double derivative;
 		    evaluate(p, t, &derivative);
 		    if (u <= 0.25*k || u >= 0.25*(k+1) || std::fabs(derivative) <= guard ||
-			!add_cut(u, boundary, slope, derivative, roundoff))
+			!add_cut(u, boundary, slope, derivative))
 			return false;
 		}
 	    }
@@ -12096,16 +12106,8 @@ sphere_extrusion(const ON_Surface *a, const ON_Surface *b,
     ON_ClassArray<ON_SSX_EVENT> &events, double tolerance)
 {
     const bool reverse = ON_RevSurface::Cast(a) != nullptr;
-    const ON_Surface *other = reverse ? a : b;
-    if (!ON_RevSurface::Cast(other) || !ON_NurbsSurface::Cast(reverse ? b : a))
-	return false;
-    const double scale = std::max(ruled_coordinate_scale(*a), ruled_coordinate_scale(*b));
-    const double roundoff = ruled_identity_tolerance(scale, tolerance);
     SphereSection section;
-    if (!section.strip.load(reverse ? b : a, roundoff) ||
-	!spheroid_quadrants(other, tolerance, section.sphere) || section.sphere.pole_side ||
-	std::fabs(section.sphere.radial_radius - section.sphere.axial_radius) > roundoff ||
-	!section.initialize(roundoff))
+    if (!section.load(reverse ? b : a, reverse ? a : b, tolerance) || !section.initialize())
 	return false;
     ON_ClassArray<ON_SSX_EVENT> pending;
     return section.append(pending, SectionFit(*a, *b, tolerance), reverse) &&
@@ -13071,6 +13073,14 @@ brep_boolean_supporting_sections(const ON_BrepFace &face_a,
 
     const ON_BrepFace &peer = rev_second ? face_a : face_b;
     const ON_Surface *surface = peer.SurfaceOf();
+    // Isolated contacts supply no trimming curves. Keep this check
+    // local to Boolean evaluation so direct SSI can report points.
+    elliptical_sections::SphereSection section;
+    if (section.load(surface, rev, tolerance) &&
+	extrusion_encloses_sphere(section.strip.a, section.strip.b, section.strip.ruling,
+	    section.strip.center - section.sphere.center, section.sphere.radial_radius, section.roundoff))
+	return true;
+
     if (cylinder_plane_sections(first, second, events, tolerance, PlaneExtent::SupportingPlane) ||
 	elliptical_sections::meridian_cap_sections(peer, rev, rev_second, events, tolerance))
 	return true;

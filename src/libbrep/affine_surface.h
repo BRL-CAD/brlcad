@@ -27,6 +27,29 @@ bool brep_boolean_supporting_sections(const ON_BrepFace &face_a,
     double tolerance);
 
 
+// In the plane normal to the rulings a sphere projects to a disk.
+// The singular values of the two projected axes are the semiaxes
+// of the silhouette ellipse. An inscribed circle large enough to
+// cover the disk rules out transverse cuts, even on a sheared wall.
+// Exclude coincident circles, which can supply a shared rim.
+inline bool
+extrusion_encloses_sphere(const ON_3dVector &axis_a, const ON_3dVector &axis_b,
+    ON_3dVector ruling, const ON_3dVector &offset, double radius, double roundoff)
+{
+    if (!ruling.Unitize())
+	return false;
+    const auto project = [&](const ON_3dVector &v) { return v - (v * ruling) * ruling; };
+    const ON_3dVector a = project(axis_a), b = project(axis_b);
+    const double half_trace = 0.5 * (a*a + b*b);
+    const double spread = std::hypot(0.5 * (a*a - b*b), a*b);
+    const double major = std::sqrt(half_trace + spread);
+    if (!(major > radius + roundoff))
+	return false;
+    const double minor = ON_CrossProduct(a, b).Length() / major;
+    return minor >= radius + project(offset).Length() - roundoff;
+}
+
+
 // The section lies on the supporting plane, possibly far beyond the
 // patch. The chord only suggests a separating direction. Verify it
 // against every control of the positive-weight rational curve.
