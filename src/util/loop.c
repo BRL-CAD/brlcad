@@ -164,7 +164,7 @@ main(int argc, char *argv[])
 	char *cp;
 	char fmt_string[50];
 
-	int field_width;
+	size_t field_width;
 
 	int zeros      = 0;  /* leading zeros for output */
 	int zeros_arg1 = 0;  /* leading zeros in arg[1]  */
@@ -205,7 +205,7 @@ main(int argc, char *argv[])
 
 	/* printf format string fmt_string */
 	if (zeros > 0)
-	    snprintf(fmt_string, sizeof(fmt_string), "%%0%dd\n", field_width);
+	    snprintf(fmt_string, sizeof(fmt_string), "%%0%zud\n", field_width);
 	else
 	    bu_strlcpy(fmt_string, "%d\n", sizeof(fmt_string));
 	fmt_string[50-1] = '\0'; /* sanity */

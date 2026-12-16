@@ -37,7 +37,7 @@ main(int argc, char **argv)
 {
 
     unsigned char pix[3], pixin[3], pixout[3];
-    int npixels;
+    size_t npixels;
     size_t ret;
 
     bu_setprogname(argv[0]);
@@ -76,18 +76,18 @@ main(int argc, char **argv)
 	    bu_exit(1, "Unexpected end of input\n");
 	}
 	ret = fwrite(pixout, sizeof(unsigned char), npixels, stdout);
-	if (ret < (size_t)npixels)
+	if (ret < npixels)
 	    perror("fwrite");
     }
 
     while ((npixels=fread(pix, sizeof(unsigned char), 3, stdin)) == 3) {
 	if (pix[0] == pixin[0] && pix[1] == pixin[1] && pix[2] == pixin[2]) {
 	    ret = fwrite(pixout, sizeof(unsigned char), npixels, stdout);
-	    if (ret < (size_t)npixels)
+	    if (ret < npixels)
 		perror("fwrite");
 	} else {
 	    ret = fwrite(pix, sizeof(unsigned char), npixels, stdout);
-	    if (ret < (size_t)npixels)
+	    if (ret < npixels)
 		perror("fwrite");
 	}
     }

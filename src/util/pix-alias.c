@@ -155,7 +155,8 @@ void usage(void)
 int
 main(int ac, char **av)
 {
-    int c, optlen;
+    int c;
+    size_t optlen;
 
     bu_setprogname(av[0]);
     progname = *av;
@@ -168,7 +169,7 @@ main(int ac, char **av)
      */
     optlen = strlen(options);
 
-    for (c=0; c < optlen; optflags[c++] = '\0');
+    for (size_t i = 0; i < optlen; optflags[i++] = '\0');
 
     /* Turn off bu_getopt's error messages */
     bu_opterr = 0;

@@ -223,11 +223,11 @@ main(int argc, char **argv)
 	    unsigned char red[1024], green[1024], blue[1024];
 	    unsigned char *obufp;
 	    int dup_stdout = duplicate_stdout(&out_fname);
-	    int nr, ng, nb, num, i;
+	    size_t nr, ng, nb, num, i;
 	    nr = fread(red, sizeof(char), 1024, rfp);
 	    ng = fread(green, sizeof(char), 1024, gfp);
 	    nb = fread(blue, sizeof(char), 1024, bfp);
-	    if (nr <= 0 && ng <= 0 && nb <= 0)
+	    if (nr == 0 && ng == 0 && nb == 0)
 		break;
 
 	    /* find max */
@@ -246,7 +246,7 @@ main(int argc, char **argv)
 		*obufp++ = green[i];
 		*obufp++ = blue[i];
 	    }
-	    if (!write_output(out_std, obuf, (size_t)num*3, dup_stdout)) {
+	    if (!write_output(out_std, obuf, num*3, dup_stdout)) {
 		break;
 	    }
 	}

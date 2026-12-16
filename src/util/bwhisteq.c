@@ -49,7 +49,7 @@ main(int argc, char **argv)
     double havg = 0.0;
     double hint = 0.0;
     int i = 0;
-    int n = 0;
+    size_t n = 0;
     long r = 0;
     unsigned char *bp = NULL;
 
@@ -84,7 +84,7 @@ main(int argc, char **argv)
     havg = 0.0;
     while ((n = fread(buf, sizeof(*buf), BUFSIZE, fp)) > 0) {
 	bp = &buf[0];
-	for (i = 0; i < n; i++)
+	for (size_t j = 0; j < n; j++)
 	    bin[ *bp++ ]++;
 	havg += n;
     }
@@ -113,8 +113,8 @@ main(int argc, char **argv)
     if (bu_fseek(fp, 0, SEEK_SET) != 0)
 	bu_exit(1, "bwhisteq: error rewinding input\n");
     while ((n = fread(buf, 1, BUFSIZE, fp)) > 0) {
-	for (i = 0; i < n; i++) {
-	    long idx = buf[i];
+	for (size_t j = 0; j < n; j++) {
+	    long idx = buf[j];
 
 	    if (idx < 0)
 		idx = 0;
@@ -122,12 +122,12 @@ main(int argc, char **argv)
 		idx = BINSIZE-1;
 
 	    if (left[idx] == right[idx])
-		obuf[i] = left[idx];
+		obuf[j] = left[idx];
 	    else {
-		obuf[i] = result[idx];
+		obuf[j] = result[idx];
 	    }
 	}
-	if (fwrite(obuf, 1, n, stdout) != (size_t)n)
+	if (fwrite(obuf, 1, n, stdout) != n)
 	    bu_exit(1, "bwhisteq: error writing output\n");
     }
     if (ferror(fp))

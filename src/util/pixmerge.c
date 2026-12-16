@@ -269,7 +269,7 @@ main(int argc, char **argv)
 	unsigned char *cb1, *cb2;	/* current input buf ptrs */
 	unsigned char *cb3; 	/* current output buf ptr */
 	unsigned char *ebuf;		/* end ptr in b1 */
-	int r2, len;
+	size_t r2, len;
 
 	len = fread(b1, width, CHUNK, f1);
 	if (!seen_const) {
@@ -277,7 +277,7 @@ main(int argc, char **argv)
 	    if (r2 < len)
 		len = r2;
 	}
-	if (len <= 0)
+	if (len == 0)
 	    break;
 
 	cb1 = (unsigned char *)b1;
@@ -338,7 +338,7 @@ main(int argc, char **argv)
 	    bg_cnt++;
 	}
 	ret = fwrite(b3, width, len, stdout);
-	if (ret < (size_t)len)
+	if (ret < len)
 	    perror("fwrite");
     }
     fprintf(stderr, "pixmerge: %ld foreground, %ld background\n",

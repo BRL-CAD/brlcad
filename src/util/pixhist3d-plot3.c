@@ -52,7 +52,7 @@ static const char *Usage = "Usage: pixhist3d-plot3 [file.pix] | plot\n";
 int
 main(int argc, char **argv)
 {
-    int n, x;
+    size_t n, x;
     struct pix_element scan[512];
     unsigned char bmask;
 

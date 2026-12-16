@@ -109,14 +109,13 @@ get_args(int argc, char **argv)
 }
 
 
-int numx;
-int numy;
+size_t numx;
 int pixsize = 3;
 
 int
 main(int argc, char **argv)
 {
-    int i, y;
+    size_t i, y;
     char ibuf[1024*3] = {0};
     char name[80] = {0};
     FILE *f[8] = {NULL};
@@ -145,7 +144,6 @@ main(int argc, char **argv)
     }
 
     numx = in_width / out_width;
-    numy = in_height / out_height;
 
     y = 0;
     while (fread(ibuf, pixsize, in_width, stdin) == in_width) {

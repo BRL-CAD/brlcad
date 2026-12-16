@@ -40,7 +40,7 @@
 
 unsigned char *obuf;
 
-int scanlen;			/* length of infile (and buffer) scanlines */
+size_t scanlen;		/* length of infile (and buffer) scanlines */
 
 FILE *buffp;
 static char *file_name;

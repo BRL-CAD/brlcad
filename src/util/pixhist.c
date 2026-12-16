@@ -86,14 +86,15 @@ main(int argc, char **argv)
 	bu_exit(1, "Usage: pixhist [-v] [file.pix]\n");
     }
 
-    while ((i = fread(&ibuf[0], sizeof(*ibuf), sizeof(ibuf), fp)) > 0) {
+    size_t bytes_read;
+    while ((bytes_read = fread(&ibuf[0], sizeof(*ibuf), sizeof(ibuf), fp)) > 0) {
 	unsigned char *bp;
-	int j;
+	size_t pixels;
 
-	if (i % 3)
+	if (bytes_read % 3)
 	    bu_exit(1, "pixhist: input ends with an incomplete pixel\n");
 	bp = &ibuf[0];
-	for (j = i/3; j > 0; j--) {
+	for (pixels = bytes_read/3; pixels > 0; pixels--) {
 	    bin_r[ *bp++ ]++;
 	    bin_g[ *bp++ ]++;
 	    bin_b[ *bp++ ]++;

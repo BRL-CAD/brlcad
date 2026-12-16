@@ -66,7 +66,7 @@ static const char *Usage = "Usage: pixhist3d [file.pix]\n";
 int
 main(int argc, char **argv)
 {
-    int n;
+    size_t n;
 
     bu_setprogname(argv[0]);
 
@@ -98,7 +98,7 @@ main(int argc, char **argv)
 
     while ((n = fread(&ibuf[0], sizeof(*ibuf), sizeof(ibuf), fp)) > 0) {
 	unsigned char *bp;
-	int i;
+	size_t i;
 	long r, g, b;
 
 	CHECK_INDEX(ibuf[RED]);

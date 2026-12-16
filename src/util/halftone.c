@@ -172,7 +172,7 @@ parse_double_arg(const char *arg, double *out_value, const char *label)
  *	endif
  *
  */
-int
+size_t
 sharpen(unsigned char *buf, int size, int num, FILE *file, unsigned char *Map)
 {
     static unsigned char *last, *cur=0, *next;

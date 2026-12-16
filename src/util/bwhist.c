@@ -48,7 +48,8 @@ static const char *Usage = "Usage: bwhist [-v] [file.bw]\n";
 int
 main(int argc, char **argv)
 {
-    size_t i;
+    int i;
+    size_t j;
     size_t n;
     long max;
     static double scale;
@@ -86,12 +87,12 @@ main(int argc, char **argv)
     if (argc > 1 || isatty(fileno(fp)))
 	bu_exit(1, "%s", Usage);
 
-    for (i = 0; i < 3*512; i++)
-	white[i] = 255;
+    for (j = 0; j < 3*512; j++)
+	white[j] = 255;
 
     while ((n = fread(buf, sizeof(*buf), sizeof(buf), fp)) > 0) {
 	bp = &buf[0];
-	for (i = 0; i < n; i++)
+	for (j = 0; j < n; j++)
 	    bin[ *bp++ ]++;
     }
     if (ferror(fp))

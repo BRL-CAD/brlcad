@@ -115,9 +115,9 @@ struct lineseg {
  */
 
 void
-cross_dissolve(unsigned char *morph, unsigned char *wa, unsigned char *wb, int dissolvefrac, long int numpixels)
+cross_dissolve(unsigned char *morph, unsigned char *wa, unsigned char *wb, int dissolvefrac, size_t numpixels)
 {
-    int i;
+    size_t i;
 
     for (i = 0; i < numpixels; i++, morph += 3, wa += 3, wb += 3) {
 	morph[RED] = CBLEND(wa[RED], wb[RED], dissolvefrac);
@@ -395,16 +395,16 @@ get_args(int argc, char **argv, char **picAnamep, char **picBnamep, char **lines
 
 
 size_t
-pix_readpixels(FILE *fp, long int numpix, unsigned char *pixarray)
+pix_readpixels(FILE *fp, size_t numpix, unsigned char *pixarray)
 {
-    return fread(pixarray, 3, (size_t)numpix, fp);
+    return fread(pixarray, 3, numpix, fp);
 }
 
 
-int
-pix_writepixels(long int numpix, unsigned char *pixarray)
+size_t
+pix_writepixels(size_t numpix, unsigned char *pixarray)
 {
-    return fwrite(pixarray, 3, (size_t)numpix, stdout);
+    return fwrite(pixarray, 3, numpix, stdout);
 }
 
 
@@ -414,11 +414,13 @@ main(int argc, char **argv)
     char *picAname, *picBname, *linesfilename;
     FILE *picA, *picB, *linesfile;
     size_t pa_width = 0, pa_height = 0;
+    size_t pixel_count;
     int dissolvefrac;
     double warpfrac;
     unsigned char *pa, *pb, *wa, *wb, *morph;
     double a, b, p;
     long int numlines;
+    long int image_width, image_height;
     struct lineseg *lines;
     long int i;
     long int autosize;
@@ -470,19 +472,26 @@ main(int argc, char **argv)
 		    (unsigned long)pa_width, (long)sb.st_size, (unsigned long)pa_height);
 	} else if (pa_height > 0) pa_width = sb.st_size/(3*pa_height);
 
-	if (pa_width <= 0 || pa_height <= 0) {
-	    fprintf(stderr, "pixmorph: Bogus image dimensions: %lu %lu\n",
-		    (unsigned long)pa_width, (unsigned long)pa_height);
-	    return 1;
-	}
     }
 
+    if (pa_width == 0 || pa_height == 0) {
+	fprintf(stderr, "pixmorph: Bogus image dimensions: %zu %zu\n", pa_width, pa_height);
+	return 1;
+    }
+    if (pa_height > (size_t)INT_MAX / 3 / pa_width) {
+	fprintf(stderr, "pixmorph: image dimensions are too large\n");
+	return 1;
+    }
+    pixel_count = pa_width * pa_height;
+    image_width = (long int)pa_width;
+    image_height = (long int)pa_height;
+
     /* Allocate memory for our bag o' pixels. */
-    pa = (unsigned char *)bu_malloc(pa_width*pa_height*3, "pa");
-    pb = (unsigned char *)bu_malloc(pa_width*pa_height*3, "pb");
-    wa = (unsigned char *)bu_malloc(pa_width*pa_height*3, "wa");
-    wb = (unsigned char *)bu_malloc(pa_width*pa_height*3, "wb");
-    morph = (unsigned char *)bu_malloc(pa_width*pa_height*3, "morph");
+    pa = (unsigned char *)bu_malloc(pixel_count*3, "pa");
+    pb = (unsigned char *)bu_malloc(pixel_count*3, "pb");
+    wa = (unsigned char *)bu_malloc(pixel_count*3, "wa");
+    wb = (unsigned char *)bu_malloc(pixel_count*3, "wb");
+    morph = (unsigned char *)bu_malloc(pixel_count*3, "morph");
 
     /* The following is our memorizing table for weight calculation. */
     for (i = 0; i < MAXLEN; i++)
@@ -490,14 +499,14 @@ main(int argc, char **argv)
 
     fprintf(stderr, "pixmorph: Reading images and lines file.\n");
 
-    if (pix_readpixels(picA, pa_width*pa_height, pa) < pa_width*pa_height) {
+    if (pix_readpixels(picA, pixel_count, pa) < pixel_count) {
 	fprintf(stderr, "Error reading %zu pixels from %s\n",
-		pa_width*pa_height, picAname);
+		pixel_count, picAname);
 	return 1;
     }
-    if (pix_readpixels(picB, pa_width*pa_height, pb) < pa_width*pa_height) {
+    if (pix_readpixels(picB, pixel_count, pb) < pixel_count) {
 	fprintf(stderr, "Error reading %zu pixels from %s\n",
-		pa_width*pa_height,  picBname);
+		pixel_count,  picBname);
 	return 1;
     }
     fclose(picA);
@@ -508,28 +517,28 @@ main(int argc, char **argv)
     lines_headerinfo(linesfile, &a, &b, &p, &numlines);
     lines = (struct lineseg *)bu_malloc(numlines * sizeof(struct lineseg), "lines");
     numlines = lines_read(linesfile, numlines, lines,
-			  pa_width, pa_height, warpfrac, p*b);
+			  image_width, image_height, warpfrac, p*b);
     fprintf(stderr, "pixmorph: %ld line segments read\n", numlines);
 
     /* Warp the images */
 
     fprintf(stderr,
 	    "pixmorph: Warping first image into first intermediate image.\n");
-    warp_image(wa, pa, lines, FIRST, pa_width, pa_height, numlines, a, b);
+    warp_image(wa, pa, lines, FIRST, image_width, image_height, numlines, a, b);
     fprintf(stderr,
 	    "pixmorph: Warping second image into second intermediate image.\n");
-    warp_image(wb, pb, lines, LAST, pa_width, pa_height, numlines, a, b);
+    warp_image(wb, pb, lines, LAST, image_width, image_height, numlines, a, b);
 
     /* Do the dissolve */
 
     fprintf(stderr,
 	    "pixmorph: Performing cross-dissolve between first and second\n");
     fprintf(stderr, "pixmorph: intermediate images.\n");
-    cross_dissolve(morph, wa, wb, dissolvefrac, pa_width*pa_height);
+    cross_dissolve(morph, wa, wb, dissolvefrac, pixel_count);
 
     /* All done.  Write everything out to a file and quit. */
 
-    pix_writepixels(pa_width*pa_height, morph);
+    pix_writepixels(pixel_count, morph);
 
     fprintf(stderr, "pixmorph: Morph complete.\n");
 
