@@ -221,12 +221,14 @@ public:
 // segments. Index the original polyline once for the entire check.
 // Other curve types still use the continuous NURBS search.
 class BooleanCurveProjection {
+    const ON_Curve &m_curve;
     ON_NurbsCurve m_nurbs;
+    std::unique_ptr<ON_Polyline> m_points;
     std::unique_ptr<BooleanPolylineIndex> m_segments;
     bool m_valid;
 
 public:
-    explicit BooleanCurveProjection(const ON_Curve &curve)
+    explicit BooleanCurveProjection(const ON_Curve &curve) : m_curve(curve)
     {
 	if (const auto *polyline = ON_PolylineCurve::Cast(&curve)) {
 	    m_valid = polyline->IsValid();
@@ -234,8 +236,18 @@ public:
 		m_segments.reset(new BooleanPolylineIndex(polyline->m_pline));
 	} else {
 	    m_valid = curve.GetNurbForm(m_nurbs) > 0 && m_nurbs.IsValid();
+	    // Convert the edge itself so trimmed and reversed proxies
+	    // contribute only the segments in their own domain.
+	    if (m_valid && m_nurbs.Degree() == 1) {
+		m_points.reset(new ON_Polyline);
+		if (m_nurbs.IsPolyline(m_points.get()) >= 2)
+		    m_segments.reset(new BooleanPolylineIndex(*m_points));
+	    }
 	}
     }
+
+    bool IsValid() const { return m_valid; }
+    const ON_Curve &Curve() const { return m_curve; }
 
     bool ClosestPoint(const ON_3dPoint &point, ON_3dPoint &closest)
     {

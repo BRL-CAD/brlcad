@@ -435,13 +435,30 @@ check_model_projection()
     append(0.51002, 2.0, 0.0);
     append(1.0, 3.0, 0.0);
     const ON_PolylineCurve model(points, knots);
-    BooleanCurveProjection projection(model);
-    for (const ON_3dPoint &p : {points[3], points[1], points[2], points[3]}) {
-	ON_3dPoint hit;
-	if (!projection.ClosestPoint(p, hit) || hit.DistanceTo(p) > ON_ZERO_TOLERANCE) {
-	    bu_log("Missed a short span of the model polyline\n");
-	    return 1;
+    ON_NurbsCurve nurbs;
+    if (!model.GetNurbForm(nurbs))
+	return 1;
+    ON_CurveProxy part(&nurbs, ON_Interval(knots[1], knots[4]));
+    if (!part.Reverse())
+	return 1;
+    const ON_Curve *curves[] = {&model, &nurbs, &part};
+    for (const ON_Curve *curve : curves) {
+	BooleanCurveProjection projection(*curve);
+	for (const ON_3dPoint &p : {points[3], points[1], points[2], points[3]}) {
+	    ON_3dPoint hit;
+	    if (!projection.ClosestPoint(p, hit) || hit.DistanceTo(p) > ON_ZERO_TOLERANCE) {
+		bu_log("Missed a short span of the model polyline in %s\n",
+		    curve->ClassId()->ClassName());
+		return 1;
+	    }
 	}
+    }
+    // A B-Rep edge can reference only part of a longer model curve.
+    BooleanCurveProjection projection(part);
+    ON_3dPoint hit;
+    if (!projection.ClosestPoint(points[0], hit) || hit.DistanceTo(points[1]) > ON_ZERO_TOLERANCE) {
+	bu_log("Projected beyond the end of a trimmed model polyline\n");
+	return 1;
     }
     return 0;
 }

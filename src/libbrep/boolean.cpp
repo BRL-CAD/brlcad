@@ -3355,8 +3355,8 @@ static ON_Curve *
 pushup_affine_boolean_curve(const ON_Surface *surface, const ON_Curve &curve);
 
 static bool
-measure_curve_to_nurbs_distance(const ON_Curve *curve,
-    const ON_NurbsCurve *nurbs, double &maximum_distance);
+measure_boolean_curve_separation(BooleanCurveProjection &first,
+    BooleanCurveProjection &second, double &maximum_distance);
 
 static double
 boolean_model_repair_tolerance(const ON_BoundingBox &model_bounds);
@@ -7593,15 +7593,11 @@ normalize_periodic_isoparametric_linked_curve(
 	    original_lifted->PointAtEnd().DistanceTo(
 		normalized_lifted->PointAtEnd()) <= INTERSECTION_TOL)
 	{
-	    ON_NurbsCurve original_nurbs;
-	    ON_NurbsCurve normalized_nurbs;
+	    BooleanCurveProjection original_projection(*original_lifted);
+	    BooleanCurveProjection normalized_projection(*normalized_lifted);
 	    double maximum_distance = 0.0;
-	    coincident = original_lifted->GetNurbForm(original_nurbs) > 0 &&
-		normalized_lifted->GetNurbForm(normalized_nurbs) > 0 &&
-		measure_curve_to_nurbs_distance(original_lifted.get(),
-		    &normalized_nurbs, maximum_distance) &&
-		measure_curve_to_nurbs_distance(normalized_lifted.get(),
-		    &original_nurbs, maximum_distance) &&
+	    coincident = measure_boolean_curve_separation(original_projection,
+		normalized_projection, maximum_distance) &&
 		maximum_distance <= INTERSECTION_TOL;
 	}
 	if (DEBUG_BREP_BOOLEAN) {
@@ -29279,30 +29275,21 @@ record_boolean_remaining_ssi_failure(
 
 
 static bool
-measure_curve_to_nurbs_distance(
-    const ON_Curve *curve,
-    const ON_NurbsCurve *nurbs,
+measure_boolean_curve_separation(
+    BooleanCurveProjection &first,
+    BooleanCurveProjection &second,
     double &maximum_distance)
 {
-    if (curve == NULL || nurbs == NULL) {
-	return false;
-    }
-
-    return for_each_boolean_curve_sample(*curve,
-	[&](const ON_3dPoint &point) {
-	    double closest_parameter = 0.0;
-	    if (!ON_NurbsCurve_GetClosestPoint(&closest_parameter, nurbs, point)) {
+    const auto measure = [&](const ON_Curve &curve, BooleanCurveProjection &target) {
+	return for_each_boolean_curve_sample(curve, [&](const ON_3dPoint &point) {
+	    ON_3dPoint closest;
+	    if (!target.ClosestPoint(point, closest))
 		return false;
-	    }
-	    const ON_3dPoint closest_point = nurbs->PointAt(closest_parameter);
-	    if (!closest_point.IsValid()) {
-		return false;
-	    }
-
-	    maximum_distance = std::max(maximum_distance,
-		point.DistanceTo(closest_point));
+	    maximum_distance = std::max(maximum_distance, point.DistanceTo(closest));
 	    return true;
 	});
+    };
+    return measure(first.Curve(), second) && measure(second.Curve(), first);
 }
 
 
@@ -30294,14 +30281,13 @@ boolean_parameter_curve_follows_edge(
 
     std::unique_ptr<ON_Curve> lifted_curve(
 	pushup_boolean_trim_curve(surface, *parameter_curve));
-    ON_NurbsCurve lifted_nurbs;
-    ON_NurbsCurve edge_nurbs;
+    if (!lifted_curve)
+	return false;
+
+    BooleanCurveProjection edge_projection(edge);
+    BooleanCurveProjection lifted_projection(*lifted_curve);
     double maximum_distance = 0.0;
-    if (!lifted_curve || lifted_curve->GetNurbForm(lifted_nurbs) <= 0 ||
-	edge.GetNurbForm(edge_nurbs) <= 0 ||
-	!measure_curve_to_nurbs_distance(lifted_curve.get(), &edge_nurbs,
-	    maximum_distance) ||
-	!measure_curve_to_nurbs_distance(&edge, &lifted_nurbs,
+    if (!measure_boolean_curve_separation(lifted_projection, edge_projection,
 	    maximum_distance))
     {
 	if (DEBUG_BREP_BOOLEAN) {
@@ -37583,9 +37569,9 @@ set_boolean_edge_tolerance(ON_BrepEdge &edge, double proof_tolerance)
 	return false;
     }
 
-    ON_NurbsCurve edge_nurbs;
-    if (edge_curve->GetNurbForm(edge_nurbs) <= 0) {
-	bu_log("Boolean output edge cannot be converted to a NURBS curve.\n");
+    BooleanCurveProjection edge_projection(*edge_curve);
+    if (!edge_projection.IsValid()) {
+	bu_log("Boolean output edge has no valid curve for projection.\n");
 	return false;
     }
 
@@ -37603,14 +37589,13 @@ set_boolean_edge_tolerance(ON_BrepEdge &edge, double proof_tolerance)
 	    return false;
 	}
 
-	ON_Curve *trim_curve = pushup_boolean_trim_curve(surface, *trim);
-	if (trim_curve == NULL) {
+	std::unique_ptr<ON_Curve> trim_curve(pushup_boolean_trim_curve(surface, *trim));
+	if (!trim_curve) {
 	    bu_log("Boolean output edge trim cannot be lifted.\n");
 	    return false;
 	}
 
-	/* First try bounded full-curve proofs.  Dense polyline trims can otherwise
-	 * trigger thousands of unbounded global closest-point solves below. */
+	// Prefer a bound on the complete curves to a sampled distance.
 	double certified_tolerance = 0.0;
 	if (brep_curves_coincident(*edge_curve, *trim_curve,
 		INTERSECTION_TOL))
@@ -37632,18 +37617,12 @@ set_boolean_edge_tolerance(ON_BrepEdge &edge, double proof_tolerance)
 	if (certified_tolerance > 0.0) {
 	    maximum_distance = std::max(maximum_distance,
 		certified_tolerance);
-	    delete trim_curve;
 	    continue;
 	}
 
-	ON_NurbsCurve trim_nurbs;
-	const bool trim_nurbs_set = trim_curve->GetNurbForm(trim_nurbs) > 0;
-	const bool edge_to_trim_measured = trim_nurbs_set &&
-	    measure_curve_to_nurbs_distance(edge_curve, &trim_nurbs, maximum_distance);
-	const bool trim_to_edge_measured = edge_to_trim_measured &&
-	    measure_curve_to_nurbs_distance(trim_curve, &edge_nurbs, maximum_distance);
-	delete trim_curve;
-	if (!trim_to_edge_measured) {
+	BooleanCurveProjection trim_projection(*trim_curve);
+	if (!measure_boolean_curve_separation(edge_projection, trim_projection,
+		maximum_distance)) {
 	    bu_log("Boolean output edge and trim residual cannot be measured.\n");
 	    return false;
 	}
