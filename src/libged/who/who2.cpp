@@ -31,7 +31,7 @@
 #include "bu/str.h"
 #include "ged.h"
 
-#include "../dbi.h"
+#include "ged/scene.h"
 #include "../ged_private.h"
 
 extern "C" int ged_who_solids_core(struct ged *gedp, int argc, const char *argv[]);
@@ -103,12 +103,10 @@ ged_who2_core(struct ged *gedp, int argc, const char *argv[])
 	return BRLCAD_ERROR;
     }
 
-    DbiState *dbis = (DbiState *)gedp->dbi_state;
-    BViewState *bvs = dbis->get_view_state(v);
-    std::vector<std::string> paths = bvs->list_drawn_paths(mode, (bool)!expand);
-    for (size_t i = 0; i < paths.size(); i++) {
-	bu_vls_printf(gedp->ged_result_str, "%s\n", paths[i].c_str());
-    }
+    ged_scene_paths_append(gedp, v,
+	static_cast<enum ged_scene_draw_mode>(mode),
+	expand ? GED_SCENE_PATHS_REALIZED_OCCURRENCES :
+	GED_SCENE_PATHS_DRAW_INTENTS, gedp->ged_result_str);
 
     return BRLCAD_OK;
 }

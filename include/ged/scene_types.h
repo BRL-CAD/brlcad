@@ -48,6 +48,15 @@ enum ged_scene_path_state {
     GED_SCENE_PATH_PARTIALLY_DRAWN
 };
 
+/** Draw intents collapse complete subtrees; occurrences list realized leaves. */
+enum ged_scene_path_listing {
+    GED_SCENE_PATHS_DRAW_INTENTS = 0,
+    GED_SCENE_PATHS_REALIZED_OCCURRENCES
+};
+
+/** Return non-zero to continue visiting; path is borrowed for this call. */
+typedef int (*ged_scene_path_func_t)(const char *path, void *client_data);
+
 enum ged_scene_realization_mode {
     GED_SCENE_REALIZE_AUTO = 0,
     GED_SCENE_REALIZE_EAGER,

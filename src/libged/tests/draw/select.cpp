@@ -33,7 +33,7 @@
 #include <dm.h>
 #include <ged.h>
 
-#include "../../dbi.h"
+#include "ged/scene.h"
 
 #define ADIFF_THRES 0.99
 
@@ -107,10 +107,7 @@ main(int ac, char *av[]) {
     const char *s_av[15] = {NULL};
     gedp = ged_open("db", "moss_select_tmp.g", 1);
 
-    // Set up new cmd data (not yet done by default in ged_open
-    gedp->dbi_state = new DbiState(gedp);
-    DbiState *dbis = (DbiState *)gedp->dbi_state;
-    gedp->new_cmd_forms = 1;
+    ged_scene_initialize(gedp);
     gedp->ged_lod = bv_mesh_lod_context_create(gedp->dbip->dbi_filename);
     bu_setenv("DM_SWRAST", "1", 1);
 
@@ -314,7 +311,7 @@ main(int ac, char *av[]) {
     s_av[3] = "all.bot";
     s_av[4] = NULL;
     ged_exec_facetize(gedp, 4, s_av);
-    dbis->update();
+    ged_db_change_update(gedp);
 
 
     s_av[0] = "view";

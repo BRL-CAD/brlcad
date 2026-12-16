@@ -31,6 +31,7 @@
 #include <iostream>
 #include <memory>
 #include <mutex>
+#include <set>
 #include <thread>
 
 #include "linenoise.hpp"
@@ -49,7 +50,7 @@
 
 #include "ged.h"
 
-#include "../../libged/dbi.h"
+#include "ged/scene.h"
 
 #define DEFAULT_GSH_PROMPT "g> "
 
@@ -178,8 +179,7 @@ DisplayHash::hash(struct ged *gedp, bool dbi_state_check, bool new_cmd_forms)
 
     if (new_cmd_forms && gedp->dbi_state) {
 	if (dbi_state_check) {
-	    DbiState *dbis = (DbiState *)gedp->dbi_state;
-	    unsigned long long updated = dbis->update();
+	    unsigned int updated = ged_db_change_update(gedp);
 	    l = (updated) ? l + 1 : 0;
 	    if (bv->gv_s->gv_cleared) {
 		l = 1;

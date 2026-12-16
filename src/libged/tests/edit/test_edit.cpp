@@ -46,7 +46,7 @@
 #include "ged/selection.h"
 #include "brep/util.h"
 
-#include "../../dbi.h"
+#include "ged/scene.h"
 #include "../../ged_private.h"
 #include "../../edit/uri.hh"
 
@@ -237,8 +237,7 @@ read_conic_semiaxes(struct ged *gedp, const char *name,
 
 
 /* ------------------------------------------------------------------ *
- * Shared helper: open a fixture database with a freshly constructed
- * DbiState.
+ * Shared helper: open a fixture database with semantic scene state.
  * ------------------------------------------------------------------ */
 static struct ged *
 open_fixture(const char *path)
@@ -246,7 +245,7 @@ open_fixture(const char *path)
     struct ged *gedp = ged_open("db", path, 1);
     if (!gedp)
         return NULL;
-    gedp->dbi_state = new DbiState(gedp);
+    ged_scene_initialize(gedp);
     return gedp;
 }
 

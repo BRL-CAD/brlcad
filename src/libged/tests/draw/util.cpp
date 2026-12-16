@@ -35,19 +35,16 @@
 #define DM_WITH_RT
 #include <dm.h>
 #include <ged.h>
-
-#include "../../dbi.h"
+#include "ged/scene.h"
 
 extern "C" void
 dm_refresh(struct ged *gedp)
 {
     struct bview *v= gedp->ged_gvp;
-    DbiState *dbis = (DbiState *)gedp->dbi_state;
-    BViewState *bvs = dbis->get_view_state(v);
-    dbis->update();
-    std::unordered_set<struct bview *> uset;
-    uset.insert(v);
-    bvs->redraw(NULL, uset, 1);
+    struct ged_scene_redraw_request request;
+    ged_scene_redraw_request_init(&request);
+    request.view = v;
+    ged_scene_redraw(gedp, &request, NULL);
 
     struct dm *dmp = (struct dm *)v->dmp;
     unsigned char *dm_bg1;

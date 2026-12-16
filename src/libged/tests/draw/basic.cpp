@@ -32,7 +32,7 @@
 
 #define ADIFF_THRES 0.99
 
-#include "../../dbi.h"
+#include "ged/scene.h"
 
 extern "C" int img_cmp(int id, struct ged *gedp, const char *cdir, bool clear_scene, bool clear_image, int soft_fail, fastf_t approximate_check, const char *clear_root, const char *img_root);
 extern "C" int unpack_apng(const char *src_dir, const char *apng_name, const char *out_dir, const char *prefix);
@@ -256,10 +256,7 @@ main(int ac, char *av[]) {
     const char *s_av[15] = {NULL};
     gedp = ged_open("db", "moss_tmp.g", 1);
 
-    // Set up new cmd data (not yet done by default in ged_open
-    gedp->dbi_state = new DbiState(gedp);
-    DbiState *dbis = (DbiState *)gedp->dbi_state;
-    gedp->new_cmd_forms = 1;
+    ged_scene_initialize(gedp);
     bu_setenv("DM_SWRAST", "1", 1);
 
     /* To generate images that will allow us to check if the drawing
@@ -308,15 +305,14 @@ main(int ac, char *av[]) {
     s_av[2] = NULL;
     ged_exec_draw(gedp, 2, s_av);
 
-    BViewState *view_state = dbis->get_view_state(v);
-    const int wireframe_mode = 0;
-    const int shaded_mode = 1;
-    size_t wireframe_count = view_state->count_drawn_paths(wireframe_mode, true);
-    if (!wireframe_count || wireframe_count != view_state->list_drawn_paths(wireframe_mode, true).size()) {
-	bu_log("Collapsed wireframe path count does not match the drawn paths.\n");
+    size_t wireframe_count = ged_scene_paths_visit(gedp, v,
+	GED_SCENE_DRAW_WIRE, GED_SCENE_PATHS_DRAW_INTENTS, NULL, NULL);
+    if (!wireframe_count) {
+	bu_log("Collapsed wireframe path count should not be zero.\n");
 	ret += BRLCAD_ERROR;
     }
-    if (view_state->count_drawn_paths(shaded_mode, true)) {
+    if (ged_scene_paths_visit(gedp, v, GED_SCENE_DRAW_SHADED_BOTS,
+	    GED_SCENE_PATHS_DRAW_INTENTS, NULL, NULL)) {
 	bu_log("Collapsed path count for the undrawn shaded mode should be zero.\n");
 	ret += BRLCAD_ERROR;
     }
@@ -634,7 +630,7 @@ main(int ac, char *av[]) {
     s_av[3] = "all.bot";
     s_av[4] = NULL;
     ged_exec_facetize(gedp, 4, s_av);
-    dbis->update();
+    ged_db_change_update(gedp);
 
 
     s_av[0] = "draw";

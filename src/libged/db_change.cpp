@@ -42,6 +42,17 @@ ged_db_change_state(struct ged *gedp)
 	static_cast<DbiState *>(gedp->dbi_state) : nullptr;
 }
 
+static unsigned int
+ged_db_change_effects(unsigned long long legacy_effects)
+{
+    unsigned int effects = GED_DB_CHANGE_EFFECT_NONE;
+    if (legacy_effects & GED_DBISTATE_DB_CHANGE)
+	effects |= GED_DB_CHANGE_EFFECT_DATABASE;
+    if (legacy_effects & GED_DBISTATE_VIEW_CHANGE)
+	effects |= GED_DB_CHANGE_EFFECT_VIEW;
+    return effects;
+}
+
 static const std::vector<std::string> *
 ged_db_change_objects(const struct ged_db_change_set *changes,
 	enum ged_db_change_object_kind kind)
@@ -186,13 +197,17 @@ ged_db_change_reconcile(struct ged *gedp)
     if (!state)
 	return GED_DB_CHANGE_EFFECT_NONE;
 
-    const unsigned long long legacy_effects = state->reconcile_changes();
-    unsigned int effects = GED_DB_CHANGE_EFFECT_NONE;
-    if (legacy_effects & GED_DBISTATE_DB_CHANGE)
-	effects |= GED_DB_CHANGE_EFFECT_DATABASE;
-    if (legacy_effects & GED_DBISTATE_VIEW_CHANGE)
-	effects |= GED_DB_CHANGE_EFFECT_VIEW;
-    return effects;
+    return ged_db_change_effects(state->reconcile_changes());
+}
+
+unsigned int
+ged_db_change_update(struct ged *gedp)
+{
+    DbiState *state = ged_db_change_state(gedp);
+    if (!state)
+	return GED_DB_CHANGE_EFFECT_NONE;
+
+    return ged_db_change_effects(state->update());
 }
 
 int

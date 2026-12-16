@@ -55,9 +55,9 @@
 
 #include "ged/defines.h"
 
-class GED_EXPORT DbiState;
+class DbiState;
 
-class GED_EXPORT BSelectState {
+class BSelectState {
     public:
 	BSelectState(DbiState *);
 
@@ -129,7 +129,7 @@ class GED_EXPORT BSelectState {
 };
 
 
-class GED_EXPORT BViewState {
+class BViewState {
     public:
 	BViewState(DbiState *);
 
@@ -285,7 +285,7 @@ class GED_EXPORT BViewState {
 struct ged_draw_cache;
 
 /** Value-owned description of one delivered database-change batch. */
-struct GED_EXPORT DbiStateChange {
+struct DbiStateChange {
     uint64_t revision = 0;
     std::set<std::string> added;
     std::set<std::string> modified;
@@ -297,7 +297,7 @@ struct GED_EXPORT DbiStateChange {
     bool rebuild = false;
 };
 
-class GED_EXPORT DbiState {
+class DbiState {
     public:
 	DbiState(struct ged *);
 	~DbiState();

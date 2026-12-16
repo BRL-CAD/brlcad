@@ -18,10 +18,9 @@
 #include "bu/app.h"
 #include "bu/file.h"
 #include "ged.h"
+#include "ged/db_index.h"
 #include "ged/scene.h"
 #include "wdb.h"
-
-#include "../dbi.h"
 
 static int failures = 0;
 
@@ -86,8 +85,7 @@ main(int argc, char **argv)
     struct ged *gedp = ged_open("db", path, 1);
     CHECK(gedp != NULL, "fixture opens in a GED context");
     if (gedp) {
-	gedp->dbi_state = new DbiState(gedp);
-	gedp->new_cmd_forms = 1;
+	CHECK(ged_scene_initialize(gedp), "semantic scene initializes");
 	CHECK(ged_scene_available(gedp), "semantic scene is available");
 	CHECK(ged_scene_path_state_get(gedp, gedp->ged_gvp, "sphere.s",
 	    GED_SCENE_DRAW_DEFAULT) == GED_SCENE_PATH_NOT_DRAWN,
@@ -121,8 +119,9 @@ main(int argc, char **argv)
 	    observer.revision_after == 1,
 	    "draw publishes one structured delta");
 
-	std::vector<unsigned long long> ids =
-	    static_cast<DbiState *>(gedp->dbi_state)->digest_path("sphere.s");
+	std::vector<ged_db_index_id> ids(
+	    ged_db_index_path_resolve(gedp, "sphere.s", NULL, 0));
+	ged_db_index_path_resolve(gedp, "sphere.s", ids.data(), ids.size());
 	CHECK(ged_scene_path_state_ids(gedp, gedp->ged_gvp, ids.data(),
 	    ids.size(), GED_SCENE_DRAW_DEFAULT) == GED_SCENE_PATH_DRAWN,
 	    "indexed query reports the drawn path");
@@ -165,9 +164,20 @@ main(int argc, char **argv)
 
 	CHECK(ged_scene_observer_remove(gedp, token) == 1,
 	    "scene observer removal succeeds");
+	draw_request.style.draw_mode = GED_SCENE_DRAW_SHADED;
 	CHECK(ged_scene_draw(gedp, &draw_request, result) == GED_SCENE_OK &&
 	    observer.calls == observer_calls_after_redraw + 1,
 	    "removed observer receives no delta");
+	CHECK(ged_scene_path_state_get(gedp, gedp->ged_gvp, "sphere.s",
+	    GED_SCENE_DRAW_SHADED) == GED_SCENE_PATH_DRAWN,
+	    "typed scene draw applies a non-default draw mode");
+	erase_request.draw_mode = GED_SCENE_DRAW_SHADED;
+	CHECK(ged_scene_erase(gedp, &erase_request, result) == GED_SCENE_OK &&
+	    ged_scene_path_state_get(gedp, gedp->ged_gvp, "sphere.s",
+		GED_SCENE_DRAW_SHADED) == GED_SCENE_PATH_NOT_DRAWN,
+	    "typed scene erase applies a non-default draw mode");
+	CHECK(ged_scene_draw(gedp, &draw_request, result) == GED_SCENE_OK,
+	    "non-default scene draw restores the displayed primitive");
 	const char *kill[] = {"kill", "sphere.s"};
 	CHECK(ged_exec(gedp, 2, kill) == BRLCAD_OK,
 	    "delete a displayed primitive");
@@ -180,8 +190,6 @@ main(int argc, char **argv)
 	    "reconciliation removes the deleted primitive from the view");
 	ged_scene_result_destroy(result);
 
-	delete static_cast<DbiState *>(gedp->dbi_state);
-	gedp->dbi_state = NULL;
 	ged_close(gedp);
     }
 

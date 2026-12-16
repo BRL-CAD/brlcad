@@ -222,6 +222,17 @@ void ged_selection_state_destroy(struct ged_selection_state *state);
 void ged_selection_database_reset_private(struct ged *gedp);
 void ged_dbi_state_create_private(struct ged *gedp);
 void ged_dbi_state_destroy_private(struct ged *gedp);
+GED_EXPORT int ged_scene_path_color_private(struct ged *gedp, const char *path,
+	struct bu_color *color);
+GED_EXPORT int ged_scene_draw_backend_private(struct ged *gedp,
+	struct bview *view, struct bv_obj_settings *settings,
+	int argc, const char **argv, int autoview);
+GED_EXPORT int ged_scene_redraw_backend_private(struct ged *gedp,
+	struct bview *view, int argc, const char **argv);
+GED_EXPORT int ged_scene_erase_backend_private(struct ged *gedp,
+	struct bview *view, int mode, int argc, const char **argv);
+GED_EXPORT int ged_scene_clear_backend_private(struct ged *gedp,
+	struct bview *view);
 typedef int (*ged_selection_present_func_t)(struct ged *, void *);
 void ged_selection_presenter_set_private(struct ged *gedp,
 	ged_selection_present_func_t present, void *client_data);

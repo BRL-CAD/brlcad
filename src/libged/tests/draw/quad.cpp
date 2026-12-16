@@ -36,7 +36,7 @@
 #include <dm.h>
 #include <ged.h>
 
-#include "../../dbi.h"
+#include "ged/scene.h"
 
 extern "C" int unpack_apng(const char *src_dir, const char *apng_name, const char *out_dir, const char *prefix);
 
@@ -48,12 +48,10 @@ dm_refresh(struct ged *gedp, int vnum)
     struct bview *v = (struct bview *)BU_PTBL_GET(views, vnum);
     if (!v)
 	return;
-    DbiState *dbis = (DbiState *)gedp->dbi_state;
-    BViewState *bvs = dbis->get_view_state(v);
-    dbis->update();
-    std::unordered_set<struct bview *> uset;
-    uset.insert(v);
-    bvs->redraw(NULL, uset, 1);
+    struct ged_scene_redraw_request request;
+    ged_scene_redraw_request_init(&request);
+    request.view = v;
+    ged_scene_redraw(gedp, &request, NULL);
 
     struct dm *dmp = (struct dm *)v->dmp;
     /* Ensure rendering goes to this view's DM context, not the last-active one.
@@ -410,9 +408,7 @@ main(int ac, char *av[]) {
     const char *s_av[15] = {NULL};
     gedp = ged_open("db", "moss_quad_tmp.g", 1);
 
-    // Set up new cmd data (not yet done by default in ged_open
-    gedp->dbi_state = new DbiState(gedp);
-    gedp->new_cmd_forms = 1;
+    ged_scene_initialize(gedp);
     bu_setenv("DM_SWRAST", "1", 1);
 
     // We don't want the default GED views for this test

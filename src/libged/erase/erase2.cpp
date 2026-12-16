@@ -26,7 +26,6 @@
 #include "common.h"
 
 #include <set>
-#include <unordered_map>
 
 #include <stdlib.h>
 #include <string.h>
@@ -37,7 +36,7 @@
 #include "ged/database.h"
 #include "ged/view.h"
 
-#include "../dbi.h"
+#include "../ged_private.h"
 
 /*
  * Erase objects from the scene.  In many ways this is the most complex
@@ -108,11 +107,7 @@ ged_erase2_core(struct ged *gedp, int argc, const char *argv[])
     if (!gedp->dbi_state)
 	return BRLCAD_OK;
 
-    DbiState *dbis = (DbiState *)gedp->dbi_state;
-    BViewState *bvs = dbis->get_view_state(v);
-    bvs->erase_path(mode, argc, argv);
-
-    return BRLCAD_OK;
+    return ged_scene_erase_backend_private(gedp, v, mode, argc, argv);
 }
 
 // Local Variables:

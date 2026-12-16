@@ -37,9 +37,10 @@
 #include "bu/env.h"
 #include "bu/file.h"
 #include "ged.h"
+#include "ged/scene.h"
 #include "wdb.h"
 
-#include "../dbi.h"
+#include "../ged_private.h"
 
 static int failures = 0;
 
@@ -108,21 +109,21 @@ color_is(const struct bu_color *c, int r, int g, int b)
 	cr == r && cg == g && cb == b;
 }
 
-/* path_color() reports whether a color was set; without one it
+/* ged_scene_path_color_private() reports whether a color was set; without one it
  * supplies the default, red. */
 static void
-check_color(DbiState *dbis, const char *obj, bool set, int r, int g, int b,
+check_color(struct ged *gedp, const char *obj, bool set, int r, int g, int b,
 	const char *pass, const char *message)
 {
     struct bu_color c = BU_COLOR_INIT_ZERO;
-    std::vector<unsigned long long> path = dbis->digest_path(obj);
-    if (dbis->path_color(&c, path) != set || !color_is(&c, r, g, b)) {
+    if ((ged_scene_path_color_private(gedp, obj, &c) != 0) != set ||
+	!color_is(&c, r, g, b)) {
 	bu_log("FAIL (%s): %s\n", pass, message);
 	failures++;
     }
 }
 
-/* Run DbiState over the database, as an editor opening it would, and
+/* Initialize semantic scene state, as an editor opening it would, and
  * check the drawing color it resolves for each fixture object. */
 static bool
 open_and_check_colors(const char *db_path, const char *pass)
@@ -130,14 +131,16 @@ open_and_check_colors(const char *db_path, const char *pass)
     struct ged *gedp = ged_open("db", db_path, 1);
     if (!gedp)
 	return false;
-    DbiState *dbis = new DbiState(gedp);
-    check_color(dbis, GOOD_COLOR_OBJ, true, 0, 255, 0, pass,
+    if (!ged_scene_initialize(gedp)) {
+	ged_close(gedp);
+	return false;
+    }
+    check_color(gedp, GOOD_COLOR_OBJ, true, 0, 255, 0, pass,
 	"a valid color attribute is not used");
-    check_color(dbis, RGB_ONLY_OBJ, true, 0, 0, 255, pass,
+    check_color(gedp, RGB_ONLY_OBJ, true, 0, 0, 255, pass,
 	"an rgb attribute is not used without a color attribute");
-    check_color(dbis, BAD_COLOR_OBJ, false, 255, 0, 0, pass,
+    check_color(gedp, BAD_COLOR_OBJ, false, 255, 0, 0, pass,
 	"an unparseable color attribute does not leave the default");
-    delete dbis;
     ged_close(gedp);
     return true;
 }

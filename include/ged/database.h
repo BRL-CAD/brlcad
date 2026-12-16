@@ -127,6 +127,14 @@ ged_db_change_set_path_at(const struct ged_db_change_set *changes,
 GED_EXPORT extern unsigned int ged_db_change_reconcile(struct ged *gedp);
 
 /**
+ * Reconcile pending changes and acknowledge the applied revisions.  Owned
+ * snapshots remain valid.  Returns the same effect flags as reconciliation.
+ * Application owners use this after consuming pending changes; library helpers
+ * must use ged_db_change_reconcile() so they do not discard their caller's journal.
+ */
+GED_EXPORT extern unsigned int ged_db_change_update(struct ged *gedp);
+
+/**
  * Discard reconciled snapshots through @p revision.
  *
  * Unreconciled revisions are retained.  Returns non-zero when change tracking

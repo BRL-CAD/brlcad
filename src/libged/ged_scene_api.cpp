@@ -85,9 +85,12 @@ ged_scene_request_supported(const struct ged_scene_draw_request *request)
     const struct ged_scene_style *style = &request->style;
     const struct ged_scene_realization_policy *realization =
 	&request->realization;
-    return style->draw_mode == GED_SCENE_DRAW_DEFAULT &&
-	EQUAL(style->opacity, 1.0) && !style->color_override &&
-	style->line_width == 1 && !style->mixed_modes && !style->flags &&
+    const unsigned int supported_flags = GED_SCENE_STYLE_SOLID_LINES_ONLY |
+	GED_SCENE_STYLE_NON_SUBTRACT_ONLY;
+    return style->draw_mode >= GED_SCENE_DRAW_DEFAULT &&
+	style->draw_mode <= GED_SCENE_DRAW_EVALUATED_POINTS &&
+	style->opacity >= 0.0 && style->opacity <= 1.0 &&
+	style->line_width > 0 && !(style->flags & ~supported_flags) &&
 	realization->mode == GED_SCENE_REALIZE_AUTO && !realization->strict;
 }
 
@@ -266,6 +269,162 @@ ged_scene_available(const struct ged *gedp)
     return gedp && gedp->dbi_state;
 }
 
+int
+ged_scene_initialize(struct ged *gedp)
+{
+    if (!gedp || !gedp->dbip)
+	return 0;
+
+    gedp->new_cmd_forms = 1;
+    ged_dbi_state_create_private(gedp);
+    return ged_scene_available(gedp);
+}
+
+size_t
+ged_scene_paths_visit(struct ged *gedp, ged_view_context *view,
+	enum ged_scene_draw_mode mode, enum ged_scene_path_listing listing,
+	ged_scene_path_func_t callback, void *client_data)
+{
+    BViewState *view_state = ged_scene_view_state(gedp, view);
+    if (!view_state || mode < GED_SCENE_DRAW_DEFAULT ||
+	mode > GED_SCENE_DRAW_EVALUATED_POINTS ||
+	(listing != GED_SCENE_PATHS_DRAW_INTENTS &&
+	 listing != GED_SCENE_PATHS_REALIZED_OCCURRENCES))
+	return 0;
+    const bool collapse = listing == GED_SCENE_PATHS_DRAW_INTENTS;
+    if (!callback)
+	return view_state->count_drawn_paths(static_cast<int>(mode), collapse);
+    size_t count = 0;
+    for (const std::string &path :
+	    view_state->list_drawn_paths(static_cast<int>(mode), collapse)) {
+	count++;
+	if (!callback(path.c_str(), client_data))
+	    break;
+    }
+    return count;
+}
+
+static int
+ged_scene_path_append(const char *path, void *data)
+{
+    bu_vls_printf(static_cast<struct bu_vls *>(data), "%s\n", path);
+    return 1;
+}
+
+size_t
+ged_scene_paths_append(struct ged *gedp, ged_view_context *view,
+	enum ged_scene_draw_mode mode, enum ged_scene_path_listing listing,
+	struct bu_vls *result)
+{
+    return result ? ged_scene_paths_visit(gedp, view, mode, listing,
+	ged_scene_path_append, result) : 0;
+}
+
+int
+ged_scene_path_color_private(struct ged *gedp, const char *path,
+	struct bu_color *color)
+{
+    if (!ged_scene_available(gedp) || !path || !path[0] || !color)
+	return 0;
+    DbiState *dbis = static_cast<DbiState *>(gedp->dbi_state);
+    std::vector<unsigned long long> ids = dbis->digest_path(path);
+    return ids.empty() ? 0 : dbis->path_color(color, ids);
+}
+
+int
+ged_scene_clear_backend_private(struct ged *gedp, struct bview *view)
+{
+    BViewState *view_state = ged_scene_view_state(gedp, view);
+    if (!view_state)
+	return 0;
+    view_state->clear();
+    return 1;
+}
+
+static int
+ged_scene_suppress_autoview(struct bview *view, int autoview)
+{
+    if (!autoview)
+	return 1;
+
+    struct bu_ptbl *database_objects = bv_view_objs(view, BV_DB_OBJS);
+    struct bu_ptbl *local_database_objects = bv_view_objs(view,
+	BV_DB_OBJS | BV_LOCAL_OBJS);
+    struct bu_ptbl *view_objects = bv_view_objs(view, BV_VIEW_OBJS);
+    struct bu_ptbl *local_view_objects = bv_view_objs(view,
+	BV_VIEW_OBJS | BV_LOCAL_OBJS);
+    const int empty = (!database_objects || !BU_PTBL_LEN(database_objects)) &&
+	(!local_database_objects || !BU_PTBL_LEN(local_database_objects)) &&
+	(!view_objects || !BU_PTBL_LEN(view_objects)) &&
+	(!local_view_objects || !BU_PTBL_LEN(local_view_objects));
+    return empty ? 0 : 1;
+}
+
+int
+ged_scene_draw_backend_private(struct ged *gedp, struct bview *view,
+	struct bv_obj_settings *settings, int argc, const char **argv,
+	int autoview)
+{
+    if (!ged_scene_available(gedp) || !view || !settings || argc < 0 ||
+	(argc && !argv))
+	return BRLCAD_ERROR;
+
+    DbiState *dbis = static_cast<DbiState *>(gedp->dbi_state);
+    const int suppress_autoview = ged_scene_suppress_autoview(view, autoview);
+    if (view->independent) {
+	BViewState *view_state = dbis->get_view_state(view);
+	if (!view_state)
+	    return BRLCAD_ERROR;
+	for (int i = 0; i < argc; i++)
+	    view_state->add_path(argv[i]);
+	std::unordered_set<struct bview *> views = {view};
+	view_state->redraw(settings, views, suppress_autoview);
+	return BRLCAD_OK;
+    }
+
+    std::unordered_map<BViewState *, std::unordered_set<struct bview *>>
+	view_groups;
+    struct bu_ptbl *views = bv_set_views(&gedp->ged_views);
+    for (size_t i = 0; i < BU_PTBL_LEN(views); i++) {
+	struct bview *candidate = reinterpret_cast<struct bview *>(
+	    BU_PTBL_GET(views, i));
+	if (candidate->independent)
+	    continue;
+	BViewState *view_state = dbis->get_view_state(view);
+	if (view_state)
+	    view_groups[view_state].insert(candidate);
+    }
+    for (auto &view_group : view_groups) {
+	for (int i = 0; i < argc; i++)
+	    view_group.first->add_path(argv[i]);
+	view_group.first->redraw(settings, view_group.second,
+	    suppress_autoview);
+    }
+    return BRLCAD_OK;
+}
+
+int
+ged_scene_redraw_backend_private(struct ged *gedp, struct bview *view,
+	int argc, const char **argv)
+{
+    BViewState *view_state = ged_scene_view_state(gedp, view);
+    if (!view_state)
+	return BRLCAD_ERROR;
+    view_state->refresh(view, argc, argv);
+    return BRLCAD_OK;
+}
+
+int
+ged_scene_erase_backend_private(struct ged *gedp, struct bview *view,
+	int mode, int argc, const char **argv)
+{
+    BViewState *view_state = ged_scene_view_state(gedp, view);
+    if (!view_state)
+	return BRLCAD_ERROR;
+    view_state->erase_path(mode, argc, argv);
+    return BRLCAD_OK;
+}
+
 enum ged_scene_path_state
 ged_scene_path_state_ids(struct ged *gedp, ged_view_context *view,
 	const unsigned long long *ids, size_t count,
@@ -316,12 +475,12 @@ ged_scene_draw(struct ged *gedp, const struct ged_scene_draw_request *request,
     const uint64_t revision_before = ged_scene_revision(gedp);
     if (result)
 	result->revision_before = revision_before;
+    const enum ged_scene_draw_mode draw_mode =
+	request->style.draw_mode == GED_SCENE_DRAW_DEFAULT ?
+	GED_SCENE_DRAW_WIRE : request->style.draw_mode;
     std::vector<enum ged_scene_path_state> before(request->path_count);
-    std::vector<const char *> argv;
-    argv.reserve(request->path_count + 2);
-    argv.push_back("draw");
-    if (!request->autoview)
-	argv.push_back("-R");
+    std::vector<const char *> paths;
+    paths.reserve(request->path_count);
     for (size_t i = 0; i < request->path_count; i++) {
 	if (!request->paths[i] || !request->paths[i][0]) {
 	    ged_scene_result_fail(result, GED_SCENE_INVALID,
@@ -335,15 +494,26 @@ ged_scene_draw(struct ged *gedp, const struct ged_scene_draw_request *request,
 	    return GED_SCENE_NOT_FOUND;
 	}
 	before[i] = ged_scene_path_state_get(gedp, request->view,
-	    request->paths[i], GED_SCENE_DRAW_DEFAULT);
-	argv.push_back(request->paths[i]);
+	    request->paths[i], draw_mode);
+	paths.push_back(request->paths[i]);
     }
 
-    struct bview *active_view = gedp->ged_gvp;
-    gedp->ged_gvp = request->view;
-    const int ret = ged_exec_draw(gedp, static_cast<int>(argv.size()),
-	argv.data());
-    gedp->ged_gvp = active_view;
+    struct bv_obj_settings settings = BV_OBJ_SETTINGS_INIT;
+    settings.s_dmode = static_cast<int>(draw_mode);
+    settings.transparency = request->style.opacity;
+    settings.color_override = request->style.color_override;
+    settings.color[0] = request->style.color[0];
+    settings.color[1] = request->style.color[1];
+    settings.color[2] = request->style.color[2];
+    settings.s_line_width = request->style.line_width;
+    settings.mixed_modes = request->style.mixed_modes;
+    settings.draw_solid_lines_only = (request->style.flags &
+	GED_SCENE_STYLE_SOLID_LINES_ONLY) ? 1 : 0;
+    settings.draw_non_subtract_only = (request->style.flags &
+	GED_SCENE_STYLE_NON_SUBTRACT_ONLY) ? 1 : 0;
+    const int ret = ged_scene_draw_backend_private(gedp, request->view,
+	&settings, static_cast<int>(paths.size()), paths.data(),
+	request->autoview);
     if (ret != BRLCAD_OK) {
 	ged_scene_result_fail(result, GED_SCENE_ERROR, "draw command failed");
 	return GED_SCENE_ERROR;
@@ -352,7 +522,7 @@ ged_scene_draw(struct ged *gedp, const struct ged_scene_draw_request *request,
     std::vector<std::string> changed_paths;
     for (size_t i = 0; i < request->path_count; i++) {
 	if (ged_scene_path_state_get(gedp, request->view, request->paths[i],
-		GED_SCENE_DRAW_DEFAULT) != before[i])
+		draw_mode) != before[i])
 	    changed_paths.emplace_back(request->paths[i]);
     }
     const uint64_t revision_after = changed_paths.empty() ? revision_before :
@@ -376,7 +546,8 @@ ged_scene_erase(struct ged *gedp,
     if (!ged_scene_available(gedp) || !request || !request->view ||
 	!request->path || !request->path[0] ||
 	request->match != GED_SCENE_ERASE_EXACT ||
-	request->draw_mode != GED_SCENE_DRAW_DEFAULT) {
+	request->draw_mode < GED_SCENE_DRAW_DEFAULT ||
+	request->draw_mode > GED_SCENE_DRAW_EVALUATED_POINTS) {
 	ged_scene_result_fail(result, GED_SCENE_INVALID,
 	    "unsupported or invalid erase request");
 	return GED_SCENE_INVALID;
@@ -392,13 +563,11 @@ ged_scene_erase(struct ged *gedp,
     if (result)
 	result->revision_before = revision_before;
     const enum ged_scene_path_state before = ged_scene_path_state_get(gedp,
-	request->view, request->path, GED_SCENE_DRAW_DEFAULT);
+	request->view, request->path, request->draw_mode);
 
-    const char *argv[] = {"erase", request->path};
-    struct bview *active_view = gedp->ged_gvp;
-    gedp->ged_gvp = request->view;
-    const int ret = ged_exec_erase(gedp, 2, argv);
-    gedp->ged_gvp = active_view;
+    const char *paths[] = {request->path};
+    const int ret = ged_scene_erase_backend_private(gedp, request->view,
+	static_cast<int>(request->draw_mode), 1, paths);
     if (ret != BRLCAD_OK) {
 	ged_scene_result_fail(result, GED_SCENE_ERROR, "erase command failed");
 	return GED_SCENE_ERROR;
@@ -406,7 +575,7 @@ ged_scene_erase(struct ged *gedp,
 
     std::vector<std::string> changed_paths;
     if (ged_scene_path_state_get(gedp, request->view, request->path,
-	    GED_SCENE_DRAW_DEFAULT) != before)
+	    request->draw_mode) != before)
 	changed_paths.emplace_back(request->path);
     const uint64_t revision_after = changed_paths.empty() ? revision_before :
 	++gedp->i->i->scene_revision;
@@ -438,6 +607,7 @@ ged_scene_redraw(struct ged *gedp,
     }
 
     DbiState *dbis = static_cast<DbiState *>(gedp->dbi_state);
+    const unsigned long long refresh_effects = dbis->update();
     BViewState *requested_state = request->view ?
 	dbis->get_view_state(request->view) : NULL;
     if (request->view && !requested_state) {
@@ -459,7 +629,7 @@ ged_scene_redraw(struct ged *gedp,
     }
 
     const uint64_t revision_before = ged_scene_revision(gedp);
-    int changed = 0;
+    int changed = (refresh_effects & GED_DBISTATE_VIEW_CHANGE) ? 1 : 0;
     for (auto &view_group : view_groups) {
 	if (view_group.first->redraw(NULL, view_group.second, 1) &
 		GED_DBISTATE_VIEW_CHANGE)
