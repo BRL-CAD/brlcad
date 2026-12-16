@@ -882,6 +882,15 @@ add_brep_boolean_success_case(
   --ray-tolerance 0.000005
 )
 
+# Two hits on the seam of the last taper are only 0.000026 mm
+# apart. Joining their nodes removed the loop around the far end.
+# Collapsing the seam at assembly left a gap larger than the ray tolerance.
+add_brep_boolean_success_case(
+  brep_boolean_trim_clearance_seam brep_boolean_trim_clearance seam.r
+  --require-faces 11 --max-trim-gap 0.000005 --require-material-match
+  --ray-tolerance 0.000005 TIMEOUT_SECONDS 120
+)
+
 # Merging the nearly coplanar sides moved the outer face through
 # the inner face of the second panel. Both solids still passed the
 # validity and trim checks, so also check material at high precision.

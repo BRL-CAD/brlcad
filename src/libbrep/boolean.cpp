@@ -11520,6 +11520,28 @@ short_crossing_location(const ON_3dPoint &start, const ON_2dPoint &midpoint,
 }
 
 
+static ON_Surface::ISO
+opposite_boolean_seam(const ON_Surface &surface, ON_Surface::ISO side)
+{
+    if ((side == ON_Surface::W_iso || side == ON_Surface::E_iso) && surface.IsClosed(0))
+	return side == ON_Surface::W_iso ? ON_Surface::E_iso : ON_Surface::W_iso;
+    if ((side == ON_Surface::S_iso || side == ON_Surface::N_iso) && surface.IsClosed(1))
+	return side == ON_Surface::S_iso ? ON_Surface::N_iso : ON_Surface::S_iso;
+    return ON_Surface::not_iso;
+}
+
+
+// A tilted cap can leave a short retracing connector along a seam.
+// Require distinct model endpoints at the resolution of a refined cut.
+static bool
+boolean_resolved_seam_span(const ON_Surface &surface, const ON_Curve &curve)
+{
+    const ON_3dPoint a = boolean_surface_point_at(&surface, curve.PointAtStart());
+    const ON_3dPoint b = boolean_surface_point_at(&surface, curve.PointAtEnd());
+    return a.IsValid() && b.IsValid() && a.DistanceTo(b) > BOOLEAN_REFINED_TRIM_TOL;
+}
+
+
 class CurveSegment {
 public:
     ON_SimpleArray<ON_Curve *> orig_loop;
@@ -11636,14 +11658,21 @@ public:
 	    metric_tolerance = boolean_arc_tolerance;
 	}
 
-	if (!boolean_collapsible_segment(*metric_curve, metric_tolerance, from.HasSameTopologyNode(to)))
+	const bool same_node = from.HasSameTopologyNode(to);
+	if (!boolean_collapsible_segment(*metric_curve, metric_tolerance, same_node))
 	    return Extent::Keep;
-	// A pole is one model vertex but a whole parameter boundary.
-	// Its trim must close the loop between distinct meridians.
+	// A pole closes the loop between meridians. Two hits along a
+	// seam can also bound different regions on each side. Merging
+	// their nodes before forming the loops can discard a whole wall.
 	if (tolerance.surface && segment_curve->PointAtStart().DistanceTo(
-		segment_curve->PointAtEnd()) > tolerance.point &&
-	    singular_boundary(*tolerance.surface, *segment_curve))
-	    return Extent::Keep;
+		segment_curve->PointAtEnd()) > tolerance.point) {
+	    const ON_Surface &surface = *tolerance.surface;
+	    const ON_Surface::ISO side = surface.IsIsoparametric(*segment_curve);
+	    if (singular_boundary(surface, *segment_curve) ||
+		(!same_node && opposite_boolean_seam(surface, side) != ON_Surface::not_iso &&
+		 boolean_resolved_seam_span(surface, *segment_curve)))
+		return Extent::Keep;
+	}
 	return Extent::Negligible;
     }
 
@@ -20230,17 +20259,6 @@ boolean_output_loop_is_valid(
 }
 
 
-static ON_Surface::ISO
-opposite_boolean_seam(const ON_Surface &surface, ON_Surface::ISO side)
-{
-    if ((side == ON_Surface::W_iso || side == ON_Surface::E_iso) && surface.IsClosed(0))
-	return side == ON_Surface::W_iso ? ON_Surface::E_iso : ON_Surface::W_iso;
-    if ((side == ON_Surface::S_iso || side == ON_Surface::N_iso) && surface.IsClosed(1))
-	return side == ON_Surface::S_iso ? ON_Surface::N_iso : ON_Surface::S_iso;
-    return ON_Surface::not_iso;
-}
-
-
 static int
 boolean_seam_parameter_axis(ON_Surface::ISO side)
 {
@@ -20269,7 +20287,7 @@ boolean_seam_span_matches(const ON_Interval &span, int axis, const ON_Curve &oth
 // intersection tolerance. Collapsing both copies turns the adjacent
 // closed rims into diagonals across the parameter domain.
 static bool
-boolean_is_paired_seam(const ON_Surface &surface,
+boolean_preserve_seam(const ON_Surface &surface,
     const ON_SimpleArray<ON_Curve *> &loop, int index)
 {
     const ON_Curve &curve = *loop[index];
@@ -20285,6 +20303,14 @@ boolean_is_paired_seam(const ON_Surface &surface,
 	if (!loop[i] || surface.IsIsoparametric(*loop[i]) == side)
 	    return false;
     }
+    // The other half of a source seam may now belong to another
+    // retained face. Collapsing this side can pull a rim diagonally
+    // across the entire strip before the two faces are stitched.
+    const BooleanSectionData *data = BooleanSectionData::Get(curve);
+    if (data && data->source && data->source->m_type == ON_BrepTrim::seam &&
+	data->source->m_iso == side && boolean_resolved_seam_span(surface, curve))
+	return true;
+
     const int axis = boolean_seam_parameter_axis(mate);
     const ON_Interval span(curve.PointAtStart()[axis], curve.PointAtEnd()[axis]);
     for (int i = 0; i < loop.Count(); ++i) {
@@ -20449,7 +20475,7 @@ collapse_boolean_output_tolerance_edges(
 		    model_point.IsValid() && model_point.DistanceTo(model_start) <
 		    edge_tolerance;
 	    }
-	    if (!within_tolerance || boolean_is_paired_seam(*surface, loop, curve_index) ||
+	    if (!within_tolerance || boolean_preserve_seam(*surface, loop, curve_index) ||
 		boolean_preserved_source_side(source, *curve, edge_tolerance)) {
 		continue;
 	    }
