@@ -11819,6 +11819,299 @@ struct SectionFit {
 };
 
 
+// The two sphere hits on a ruling coalesce where its squared half
+// chord vanishes. Isolate those turns, both end rims and the sphere
+// seam before fitting. A walk starting on either rim may otherwise
+// miss almost the entire intersection of nearly tangent surfaces.
+struct SphereSection {
+    using Quadratic = std::array<double, 3>;
+    using Quartic = std::array<double, 5>;
+
+    // Sign variations bound the number of roots inside a Bernstein
+    // interval. Leave multiple or unresolved roots to the general SSI.
+    static bool roots(Quartic p, double a, double b, std::vector<double> &out)
+    {
+	int changes = 0, sign = 0;
+	for (double c : p) {
+	    if (!std::isfinite(c))
+		return false;
+	    const int next = (c > 0.0) - (c < 0.0);
+	    if (!next)
+		continue;
+	    if (sign && sign != next)
+		++changes;
+	    sign = next;
+	}
+	if (!changes)
+	    return sign != 0;
+	const double mid = 0.5 * (a + b);
+	if (b - a <= ON_EPSILON) {
+	    if (changes != 1)
+		return false;
+	    out.push_back(mid);
+	    return true;
+	}
+	Quartic left, right;
+	for (int i = 0; i <= 4; ++i) {
+	    left[i] = p[0];
+	    right[4-i] = p[4-i];
+	    for (int j = 0; j < 4-i; ++j)
+		p[j] = 0.5 * (p[j] + p[j+1]);
+	}
+	// A root exactly at subdivision belongs to neither open half.
+	if (ZERO(p[0]))
+	    out.push_back(mid);
+	return roots(left, a, mid, out) && roots(right, mid, b, out);
+    }
+
+    enum Boundary { PROFILE_SEAM, TURN, BASE, TOP, MERIDIAN };
+    struct Cut {
+	double u;
+	Boundary boundary;
+	bool rising; // sign of the seam-plane crossing in increasing u
+    };
+
+    Profile strip;
+    SpheroidRevolutionGeometry sphere;
+    ON_3dVector axis, seam, meridian;
+    double length;
+    std::vector<Cut> cuts[2];
+
+    struct Span {
+	Quartic chord;
+	Quadratic height, plane;
+    } spans[4];
+
+    struct Ruling {
+	double height, plane, chord;
+    };
+
+    // De Casteljau's penultimate row also gives the derivative.
+    static double evaluate(Quartic p, double t, double *derivative = nullptr)
+    {
+	for (int i = 4; i > 1; --i)
+	    for (int j = 0; j < i; ++j)
+		p[j] = (1.0 - t) * p[j] + t * p[j+1];
+	if (derivative)
+	    *derivative = 4.0 * (p[1] - p[0]);
+	return (1.0 - t) * p[0] + t * p[1];
+    }
+
+    Ruling ruling(double u) const
+    {
+	const double s = 4.0 * u;
+	const int index = std::min(3, static_cast<int>(s));
+	const double t = s - index, r = 1.0 - t;
+	const auto &span = spans[index];
+	const double w = r*r + std::sqrt(2.0)*r*t + t*t;
+	const auto quadratic = [&](const Quadratic &p) {
+	    return (r*r*p[0] + 2*r*t*p[1] + t*t*p[2]) / w;
+	};
+	return {quadratic(span.height), quadratic(span.plane), evaluate(span.chord, t) / (w*w)};
+    }
+
+    bool add_cut(double u, Boundary boundary, double slope, double derivative, double roundoff)
+    {
+	if (boundary == TURN) {
+	    for (auto &branch : cuts)
+		branch.push_back({u, TURN, false});
+	    return true;
+	}
+
+	const Ruling line = ruling(u);
+	if (boundary != MERIDIAN) {
+	    const double h = line.height + (boundary == TOP ? length : 0.0);
+	    if (std::fabs(h) <= roundoff || line.chord < 0.0)
+		return false;
+	    cuts[h > 0.0].push_back({u, boundary, false});
+	    return true;
+	}
+
+	// The seam plane contains two meridians. Keep only the forward
+	// half and the branch satisfying the unsquared plane equation.
+	if (line.chord < 0.0)
+	    return ZERO(slope);
+	for (int side : {-1, 1}) {
+	    if (!ZERO(slope) && side * line.plane * slope > 0.0)
+		continue;
+	    const double z = side * std::sqrt(line.chord);
+	    const double height = (z - line.height) / length;
+	    if (height < 0.0 || height > 1.0)
+		continue;
+	    const auto uv = strip.uv(u, height);
+	    const auto p = strip.surface->PointAt(uv.x, uv.y);
+	    const double radial = (p - sphere.center) * meridian;
+	    if (!p.IsValid() || std::fabs(radial) <= roundoff ||
+		std::fabs(line.plane + slope*z) > roundoff)
+		return false;
+	    if (radial < 0.0)
+		continue;
+	    // At the root the other factor equals twice the plane offset.
+	    const bool rising = ZERO(slope) ? derivative > 0.0 : derivative * line.plane > 0.0;
+	    cuts[side > 0].push_back({u, MERIDIAN, rising});
+	}
+	return true;
+    }
+
+    bool initialize(double roundoff)
+    {
+	axis = strip.ruling;
+	length = axis.Length();
+	if (length <= roundoff || !axis.Unitize() ||
+	    std::fabs(ON_CrossProduct(strip.a, strip.b) * axis) <=
+		roundoff * std::max(strip.a.Length(), strip.b.Length()))
+	    return false;
+	const double angle = sphere.angle_domain.Min();
+	meridian = std::cos(angle)*sphere.radial_direction + std::sin(angle)*sphere.azimuthal_direction;
+	seam = ON_CrossProduct(sphere.axis_direction, meridian);
+	const double slope = seam * axis;
+	const double r = sphere.radial_radius;
+	// Each coefficient combines up to three weighted dot products.
+	constexpr double coefficient_roundoff = 64.0 * ON_EPSILON;
+	const double guard = coefficient_roundoff * r*r;
+	const ON_3dVector axes[] = {strip.a, strip.b, -strip.a, -strip.b, strip.a};
+	for (int k = 0; k < 4; ++k) {
+	    Span &span = spans[k];
+	    const Quadratic weights = {1.0, std::sqrt(0.5), 1.0};
+	    ON_3dVector projected[3];
+	    for (int i = 0; i < 3; ++i) {
+		ON_3dVector offset = strip.center - sphere.center;
+		if (i != 2)
+		    offset += axes[k];
+		if (i != 0)
+		    offset += axes[k+1];
+		offset *= weights[i];
+		span.height[i] = offset * axis;
+		projected[i] = offset - span.height[i]*axis;
+		span.plane[i] = projected[i] * seam;
+	    }
+
+	    // With homogeneous offset p perpendicular to the ruling,
+	    // D = r^2 w^2 - p.p. The ends solve D = h^2, and the seam
+	    // solves p.seam = +/- slope sqrt(D). For parallel rulings
+	    // keep the unsquared plane equation to avoid double roots.
+	    Quartic base = {}, top = {}, plane = {};
+	    span.chord.fill(0.0);
+	    for (int i = 0; i < 3; ++i) {
+		for (int j = 0; j < 3; ++j) {
+		    const int m = i+j;
+		    const double factor = ON_BinomialCoefficient(i, 2-i) *
+			ON_BinomialCoefficient(j, 2-j) / ON_BinomialCoefficient(m, 4-m);
+		    const double chord = r*r*weights[i]*weights[j] - projected[i]*projected[j];
+		    const double a = span.height[i], b = span.height[j];
+		    span.chord[m] += factor * chord;
+		    base[m] += factor * (chord - a*b);
+		    top[m] += factor * (chord - (a+length*weights[i])*(b+length*weights[j]));
+		    plane[m] += factor * (ZERO(slope) ? r*span.plane[i]*weights[j] :
+			span.plane[i]*span.plane[j] - slope*slope*chord);
+		}
+	    }
+
+	    for (Boundary boundary : {TURN, BASE, TOP, MERIDIAN}) {
+		const auto &p = boundary == TURN ? span.chord :
+		    boundary == BASE ? base : boundary == TOP ? top : plane;
+		// A contact at a quadrant joint needs both one-sided tests.
+		if (std::fabs(p.front()) <= guard || std::fabs(p.back()) <= guard)
+		    return false;
+		std::vector<double> zeros;
+		if (!roots(p, 0.0, 1.0, zeros))
+		    return false;
+		for (double t : zeros) {
+		    const double u = 0.25 * (k + t);
+		    double derivative;
+		    evaluate(p, t, &derivative);
+		    if (u <= 0.25*k || u >= 0.25*(k+1) || std::fabs(derivative) <= guard ||
+			!add_cut(u, boundary, slope, derivative, roundoff))
+			return false;
+		}
+	    }
+	}
+	return true;
+    }
+
+    bool append(ON_ClassArray<ON_SSX_EVENT> &events, const SectionFit &fit, bool reverse)
+    {
+	const int rotation = sphere.rotation_direction;
+	const ON_Interval domain = sphere.full_domains[rotation];
+	for (int side : {-1, 1}) {
+	    auto &branch = cuts[side > 0];
+	    branch.push_back({0.0, PROFILE_SEAM, false});
+	    branch.push_back({1.0, PROFILE_SEAM, false});
+	    std::sort(branch.begin(), branch.end(), [](Cut a, Cut b) { return a.u < b.u; });
+	    for (size_t i = 1; i < branch.size(); ++i) {
+		const Cut a = branch[i-1], b = branch[i];
+		const ON_Interval part(a.u, b.u);
+		if (!part.IsIncreasing())
+		    return false;
+		const Ruling middle = ruling(part.Mid());
+		if (middle.chord < 0.0)
+		    continue;
+		const double h = side * std::sqrt(middle.chord) - middle.height;
+		if (h < 0.0 || h > length)
+		    continue;
+		const auto sample = [&](double t) -> Sample {
+		    // Quadratic approach cancels the square root singularity
+		    // in the height at a simple turn.
+		    double v = t;
+		    if (a.boundary == TURN && b.boundary == TURN)
+			v = 0.5 * (1.0 - std::cos(ON_PI*t));
+		    else if (a.boundary == TURN)
+			v = t*t;
+		    else if (b.boundary == TURN)
+			v = t*(2.0-t);
+		    const double u = part.ParameterAt(v);
+		    const Ruling line = ruling(u);
+		    const Cut *end = t <= 0.0 ? &a : t >= 1.0 ? &b : nullptr;
+		    const double z = end && end->boundary == TURN ? 0.0 :
+			side * std::sqrt(std::max(0.0, line.chord));
+		    const double height = end && end->boundary == BASE ? 0.0 :
+			end && end->boundary == TOP ? 1.0 : (z - line.height) / length;
+		    const auto uv = strip.uv(u, height);
+		    const Sample invalid = {ON_3dPoint::UnsetPoint, uv, uv};
+		    if (!(height >= 0.0 && height <= 1.0) || (!end && line.chord < 0.0))
+			return invalid;
+		    const ON_3dPoint p = strip.surface->PointAt(uv.x, uv.y);
+		    ON_2dPoint st;
+		    if (!meridian_surface_parameter(sphere, p, domain.Mid(), fit.tolerance, st))
+			return invalid;
+		    if (end && end->boundary == MERIDIAN) {
+			st[rotation] = end->rising == (end == &a) ? domain.Min() : domain.Max();
+			if (sphere.revolution->PointAt(st.x, st.y).DistanceTo(p) > fit.tolerance)
+			    return invalid;
+		    }
+		    return {p, reverse ? ON_3dPoint(st) : uv, reverse ? uv : ON_3dPoint(st)};
+		};
+		if (!fit.append(events, ON_Interval(0.0, 1.0), sample, 0.5))
+		    return false;
+	    }
+	}
+	return true;
+    }
+};
+
+
+static bool
+sphere_extrusion(const ON_Surface *a, const ON_Surface *b,
+    ON_ClassArray<ON_SSX_EVENT> &events, double tolerance)
+{
+    const bool reverse = ON_RevSurface::Cast(a) != nullptr;
+    const ON_Surface *other = reverse ? a : b;
+    if (!ON_RevSurface::Cast(other) || !ON_NurbsSurface::Cast(reverse ? b : a))
+	return false;
+    const double scale = std::max(ruled_coordinate_scale(*a), ruled_coordinate_scale(*b));
+    const double roundoff = ruled_identity_tolerance(scale, tolerance);
+    SphereSection section;
+    if (!section.strip.load(reverse ? b : a, roundoff) ||
+	!spheroid_quadrants(other, tolerance, section.sphere) || section.sphere.pole_side ||
+	std::fabs(section.sphere.radial_radius - section.sphere.axial_radius) > roundoff ||
+	!section.initialize(roundoff))
+	return false;
+    ON_ClassArray<ON_SSX_EVENT> pending;
+    return section.append(pending, SectionFit(*a, *b, tolerance), reverse) &&
+	append_section_events(events, pending);
+}
+
+
 // Extrusions of the same ellipse can have slightly different ruling
 // directions. In the plane of a rail, normalize the two ellipses to
 // unit circles. Their center displacement varies linearly with height,
@@ -15663,6 +15956,7 @@ ON_Intersect(const ON_Surface *surfA,
 		parallel_extrusion_sections(surfA, surfB, x, isect_tol) ||
 		shared_ruling_section(surfA, surfB, x, isect_tol) ||
 		reflected_strip_section(surfA, surfB, x, isect_tol) ||
+		elliptical_sections::sphere_extrusion(surfA, surfB, x, isect_tol) ||
 		elliptical_sections::translated_profiles(surfA, surfB, x, isect_tol) ||
 		elliptical_sections::outward_meridians(surfA, surfB, x, isect_tol) ||
 		elliptical_sections::mirrored(surfA, surfB, x, isect_tol) ||

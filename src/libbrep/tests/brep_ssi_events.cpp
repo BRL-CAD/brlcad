@@ -2734,6 +2734,92 @@ check_offset_torus()
 }
 
 
+// ELL conversion represents the meridian as a rational curve.
+static std::unique_ptr<ON_RevSurface>
+sphere_with_nurbs_meridian(const ON_Sphere &ball)
+{
+    std::unique_ptr<ON_RevSurface> sphere(ball.RevSurfaceForm());
+    std::unique_ptr<ON_NurbsCurve> profile(ON_NurbsCurve::New());
+    if (!sphere || !sphere->m_curve || !profile || !sphere->m_curve->GetNurbForm(*profile))
+	return nullptr;
+    delete sphere->m_curve;
+    sphere->m_curve = profile.release();
+    return sphere;
+}
+
+
+// A small eccentricity opens a long section just below the end of
+// the strip. Approximating the rim by a circle shifts the deep part
+// of the section even though the change in radius is below tolerance.
+static int
+check_sphere_strip()
+{
+    const double radius = SSI_CYLINDER_RADIUS;
+    const double length = 20.0 * radius;
+    const double offset = SSI_INTERSECTION_TOLERANCE;
+    const ON_3dVector axis(0.0, -0.6, 0.8);
+    const ON_3dVector x = -ON_3dVector::XAxis;
+    const ON_3dVector y = ON_CrossProduct(axis, x);
+    const ON_3dPoint rim = ON_3dPoint::Origin + offset * (y + 0.4 * axis);
+    const ON_Plane base(rim - length * axis, x, y);
+    const ON_Cylinder cylinder(ON_Circle(base, radius), length);
+    ON_NurbsSurface strip;
+    const auto sphere = sphere_with_nurbs_meridian(ON_Sphere(ON_3dPoint::Origin, radius));
+    if (!sphere || !cylinder.GetNurbForm(strip) ||
+	!strip.SetDomain(0, 0, 1) || !strip.SetDomain(1, 0, 1))
+	return 1;
+    const ON_3dVector delta = offset * (0.02 * y + 0.002 * axis);
+    ON_Xform shear(1.0);
+    for (int i = 0; i < 3; ++i) {
+	for (int j = 0; j < 3; ++j)
+	    shear[i][j] += delta[i] * y[j] / radius;
+	shear[i][3] = -delta[i] * offset / radius;
+    }
+    if (!strip.Transform(shear))
+	return 1;
+
+    // Independently intersect a ruling well away from the turns.
+    const double u = 0.875;
+    const ON_3dPoint end = strip.PointAt(u, 1.0);
+    const ON_3dVector p = end - ON_3dPoint::Origin;
+    const double h = p * axis;
+    const double depth = h + std::sqrt(radius * radius - (p - h * axis).LengthSquared());
+    const ON_3dPoint witness = end - depth * axis;
+    const ON_Surface *surfaces[] = {&strip, sphere.get()};
+    for (int i = 0; i < 2; ++i) {
+	ON_ClassArray<ON_SSX_EVENT> events;
+	const ON_Surface *a = surfaces[i], *b = surfaces[1 - i];
+	// Two returns at the rim and a long arc split at the sphere seam.
+	if (!transverse_sections(a, b, 4, false, events, 1))
+	    return 1;
+	int hits = 0;
+	for (int j = 0; j < events.Count(); ++j) {
+	    const auto &event = events[j];
+	    const ON_Curve *curve = event.m_curve3d;
+	    if (!oriented_ssi_event(event, a, b, curve->Domain().Mid()))
+		return 1;
+	    ON_ClassArray<ON_PX_EVENT> points;
+	    if (ON_Intersect(witness, *curve, points, SSI_INTERSECTION_TOLERANCE))
+		++hits;
+	}
+	if (hits != 1)
+	    return 1;
+    }
+
+    // Rulings parallel to the sphere seam plane cross it on both
+    // branches at the same profile parameter. Rotate the strip so
+    // this crossing is distinct from its own seam.
+    const ON_Plane parallel(ON_3dPoint(0.0, 0.0, -0.5 * length),
+	ON_3dVector(0.6, 0.8, 0.0), ON_3dVector(-0.8, 0.6, 0.0));
+    const ON_Cylinder upright(ON_Circle(parallel, 0.5 * radius), length);
+    ON_ClassArray<ON_SSX_EVENT> sections;
+    if (!upright.GetNurbForm(strip) ||
+	!transverse_sections(&strip, sphere.get(), 4, false, sections, 1))
+	return 1;
+    return 0;
+}
+
+
 // A shared sphere and torus center gives a constant radius on the
 // meridian. Keep the complete circle strictly to one side of the
 // sphere seam so its trace closes on the same parameter chart.
@@ -2745,15 +2831,9 @@ check_centered_sphere_torus()
     const ON_Sphere ball(ON_3dPoint::Origin, std::hypot(radius, height));
     const ON_Plane frame(ON_3dPoint::Origin, ON_3dVector::XAxis, -ON_3dVector::ZAxis);
     std::unique_ptr<ON_RevSurface> torus(ON_Torus(frame, major, minor).RevSurfaceForm());
-    std::unique_ptr<ON_RevSurface> sphere(ball.RevSurfaceForm());
-    if (!torus || !sphere || !sphere->m_curve)
+    const auto sphere = sphere_with_nurbs_meridian(ball);
+    if (!torus || !sphere)
 	return 1;
-    // ELL conversion represents the meridian as a rational curve.
-    std::unique_ptr<ON_NurbsCurve> profile(ON_NurbsCurve::New());
-    if (!profile || !sphere->m_curve->GetNurbForm(*profile))
-	return 1;
-    delete sphere->m_curve;
-    sphere->m_curve = profile.release();
     const ON_Surface *surfaces[] = {torus.get(), sphere.get()};
     for (int i = 0; i < 2; ++i) {
 	ON_ClassArray<ON_SSX_EVENT> events;
@@ -3313,7 +3393,7 @@ main(int, char *argv[])
 	check_shallow_cylinder_torus() + check_clipped_torus_sections() +
 	check_torus_latitudes(false) + check_torus_latitudes(true) +
 	check_coaxial_tori(false) + check_coaxial_tori(true) +
-	check_offset_torus() + check_centered_sphere_torus() +
+	check_offset_torus() + check_sphere_strip() + check_centered_sphere_torus() +
 	// The first strip covers the upper tube.  Moving close to the
 	// outer radius puts both branches in the same narrow UV band.
 	check_narrow_planar_section(381.0, ON_Interval(40.0, 96.0), 1) +
