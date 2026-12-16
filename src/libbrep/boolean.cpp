@@ -23713,6 +23713,11 @@ trimmed_face_point_brep_location(const ON_2dPoint &parameter,
 		return side;
 	    if (probe_strip && planar_source)
 		*probe_strip = true;
+	} else if (probe_strip && !planar_source) {
+	    // A cylinder can touch an end plane along the middle of
+	    // an otherwise interior patch. Parallel normals there do
+	    // not establish coincidence. Seek a side between the trims.
+	    *probe_strip = true;
 	}
     } else if (interior_surface && source) {
 	const bool planar_source = source->IsPlanar();

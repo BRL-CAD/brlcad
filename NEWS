@@ -13,6 +13,7 @@ changes made.  See document footer for additional details.
 --- 202X-XX-XX  Release 7.48.0                                     ---
 ----------------------------------------------------------------------
 
+* fixed B-Rep unions at tangent plane contacts - Cliff Yapp
 * improved B-Rep conversion of assemblies with shared cuts - Cliff Yapp
 * preserved short planar B-Rep edges during distant cuts - Cliff Yapp
 * kept tilted B-Rep openings clear of overlapping faces - Cliff Yapp

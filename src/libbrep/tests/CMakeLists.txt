@@ -1052,6 +1052,17 @@ foreach(order IN ITEMS forward reverse)
   )
 endforeach()
 
+# The middle of a curved patch touches the flat end of the other solid.
+# Keeping that interior patch left three unmatched edges in one order.
+add_brep_boolean_fixture(brep_boolean_tangent_plane)
+foreach(order IN ITEMS forward reverse)
+  add_brep_boolean_success_case(
+    brep_boolean_tangent_plane_${order} brep_boolean_tangent_plane ${order}.r
+    --require-faces 7 --max-trim-gap 0.00000001 --require-material-match
+    --ray-tolerance 0.000005
+  )
+endforeach()
+
 # Both unions previously produced valid but displaced solids on retry.
 # The first overlap tapers to zero and the second consumes a whole face.
 add_brep_boolean_fixture(brep_boolean_havoc_thin_union)
@@ -2858,6 +2869,7 @@ cmakefiles(
   brep_boolean_wedge_corners.asc
   brep_boolean_trim_ends.asc
   brep_boolean_arb_contact.asc
+  brep_boolean_tangent_plane.asc
   brep_boolean_havoc_thin_union.asc
   brep_boolean_oblique_prism.asc
   brep_boolean_m35_open_profile.asc
