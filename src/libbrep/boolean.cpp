@@ -38650,6 +38650,46 @@ boolean_continue_rim(ON_Brep &brep, ON_BrepEdge &edge, int end, double limit)
 }
 
 
+static ON_3dPoint
+boolean_lifted_trim_endpoint(const ON_BrepTrim &trim, bool last)
+{
+    const ON_3dPoint uv = trim.PointAt(trim.Domain()[last]);
+    return trim.SurfaceOf()->PointAt(uv.x, uv.y);
+}
+
+
+// The model edges can already agree on a vertex while one
+// trim loop still uses the corner from before stitching. A
+// polyline can be adjusted on its terminal span alone. Require
+// a supporting trim at the model vertex on every incident edge.
+static bool
+boolean_anchored_corner(const ON_Brep &brep, const ON_BrepVertex &vertex)
+{
+    bool gap = false;
+    for (int i = 0; i < vertex.EdgeCount(); ++i) {
+	const ON_BrepEdge &edge = brep.m_E[vertex.m_ei[i]];
+	const bool end = edge.m_vi[1] == vertex.m_vertex_index;
+	if ((edge.SpanCount() != 1 && edge.Degree() != 1) || edge.IsClosed() ||
+	    edge.TrimCount() != 2 ||
+	    edge.PointAt(edge.Domain()[end]).DistanceTo(vertex.Point()) > INTERSECTION_TOL)
+	    return false;
+	bool supported = false;
+	for (int j = 0; j < edge.TrimCount(); ++j) {
+	    const ON_BrepTrim &trim = *edge.Trim(j);
+	    const ON_3dPoint p = boolean_lifted_trim_endpoint(trim, end != trim.m_bRev3d);
+	    if (!p.IsValid())
+		return false;
+	    const double distance = p.DistanceTo(vertex.Point());
+	    supported = supported || distance <= INTERSECTION_TOL;
+	    gap = gap || distance > BN_TOL_DIST;
+	}
+	if (!supported)
+	    return false;
+    }
+    return gap;
+}
+
+
 // A polyline section may have stopped short of an existing corner.
 // Require at least two independently incident edges to agree with the
 // vertex.  Neither proximity alone nor a successful stitch proves that
@@ -38684,13 +38724,15 @@ boolean_align_stitched_corners(ON_Brep &brep, const ON_Brep &a,
 		return false;
 	    section = edge.m_edge_index;
 	}
-	if (section < 0)
+	if (section >= 0) {
+	    ON_BrepEdge &polyline = brep.m_E[section];
+	    ON_Curve *curve = boolean_adjusted_endpoint(polyline,
+		polyline.m_vi[1] == i, point);
+	    if (!curve || !polyline.ChangeEdgeCurve(brep.AddEdgeCurve(curve)))
+		return false;
+	} else if (!boolean_anchored_corner(brep, v)) {
 	    continue;
-	ON_BrepEdge &polyline = brep.m_E[section];
-	ON_Curve *curve = boolean_adjusted_endpoint(polyline,
-	    polyline.m_vi[1] == i, point);
-	if (!curve || !polyline.ChangeEdgeCurve(brep.AddEdgeCurve(curve)))
-	    return false;
+	}
 	for (int j = 0; j < v.EdgeCount(); ++j) {
 	    ON_BrepEdge &edge = brep.m_E[v.m_ei[j]];
 	    if (edge.TrimCount() != 2 || edge.IsClosed())
@@ -38741,38 +38783,6 @@ boolean_displaced_rim(ON_Brep &brep, const ON_BrepVertex &vertex,
 	continuation = other;
     }
     return rim;
-}
-
-
-static ON_3dPoint
-boolean_lifted_trim_endpoint(const ON_BrepTrim &trim, bool last)
-{
-    const ON_3dPoint uv = trim.PointAt(trim.Domain()[last]);
-    return trim.SurfaceOf()->PointAt(uv.x, uv.y);
-}
-
-
-// The model edges can already agree on a vertex while one
-// planar loop still uses the corner from before stitching.
-static bool
-boolean_anchored_corner(const ON_Brep &brep, const ON_BrepVertex &vertex)
-{
-    bool gap = false;
-    for (int i = 0; i < vertex.EdgeCount(); ++i) {
-	const ON_BrepEdge &edge = brep.m_E[vertex.m_ei[i]];
-	const bool end = edge.m_vi[1] == vertex.m_vertex_index;
-	if (edge.SpanCount() != 1 || edge.IsClosed() ||
-	    edge.TrimCount() != 2 ||
-	    edge.PointAt(edge.Domain()[end]).DistanceTo(vertex.Point()) > INTERSECTION_TOL)
-	    return false;
-	for (int j = 0; j < edge.TrimCount(); ++j) {
-	    const ON_BrepTrim &trim = *edge.Trim(j);
-	    const ON_3dPoint p = boolean_lifted_trim_endpoint(trim, end != trim.m_bRev3d);
-	    if (p.DistanceTo(vertex.Point()) > BN_TOL_DIST)
-		gap = true;
-	}
-    }
-    return gap;
 }
 
 
