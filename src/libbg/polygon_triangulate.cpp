@@ -348,8 +348,20 @@ detria_condition_points(const std::vector<detria::PointD> &points,
 	max_x = std::max(max_x, point.x);
 	max_y = std::max(max_y, point.y);
     }
-    const long double center_x = ((long double)min_x + max_x) * 0.5L;
-    const long double center_y = ((long double)min_y + max_y) * 0.5L;
+    // Subtracting the midpoint can round distinct vertices near zero
+    // to the same double. Translate only when every coordinate is
+    // within a factor of two of the nearer bound, so the subtraction
+    // is exact by Sterbenz's lemma. Otherwise zero is already within
+    // one span of the interval.
+    const auto origin = [](long double low, long double high) {
+	if (low > 0.0L && high - low <= low)
+	    return low;
+	if (high < 0.0L && high - low <= -high)
+	    return high;
+	return 0.0L;
+    };
+    const long double origin_x = origin(min_x, max_x);
+    const long double origin_y = origin(min_y, max_y);
     const long double span = std::max((long double)max_x - min_x,
 	(long double)max_y - min_y);
     if (!(span > 0.0L) || !std::isfinite(span))
@@ -359,9 +371,9 @@ detria_condition_points(const std::vector<detria::PointD> &points,
     const long double scale = std::ldexp(1.0L, -exponent);
     conditioned.resize(points.size());
     for (size_t i = 0; i < points.size(); ++i) {
-	conditioned[i].x = (double)(((long double)points[i].x - center_x) *
+	conditioned[i].x = (double)(((long double)points[i].x - origin_x) *
 	    scale);
-	conditioned[i].y = (double)(((long double)points[i].y - center_y) *
+	conditioned[i].y = (double)(((long double)points[i].y - origin_y) *
 	    scale);
     }
     return true;

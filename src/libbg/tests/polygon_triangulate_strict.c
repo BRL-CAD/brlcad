@@ -274,6 +274,18 @@ main(int argc, const char **argv)
 	    return 16;
     }
 
+    {
+	/* Subtracting the center of this square from every coordinate
+	 * rounds the two ends of its shortest edge to the same point. */
+	const double step = DBL_EPSILON / 16.0;
+	const point2d_t points[5] = {
+	    {0, 0}, {1, 0}, {1, 1}, {0, 1}, {0, step}
+	};
+	const int outer[5] = {0, 1, 2, 3, 4};
+	if (run_case(points, 5, outer, 5, NULL, NULL, 0, NULL, 0, 1, -1))
+	    return 17;
+    }
+
     return 0;
 }
 
