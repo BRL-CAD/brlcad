@@ -2150,6 +2150,20 @@ check_truncated_cylinder_section(double offset)
 }
 
 
+static bool
+make_elliptical_wall(ON_NurbsSurface &wall, const ON_3dPoint &base,
+    const ON_2dVector &bottom_radii, const ON_3dPoint &end, const ON_2dVector &top_radii)
+{
+    const ON_Plane bottom(base, ON_3dVector::XAxis, ON_3dVector::YAxis);
+    const ON_Plane top(end, ON_3dVector::XAxis, ON_3dVector::YAxis);
+    ON_NurbsCurve a, b;
+    return ON_Ellipse(bottom, bottom_radii.x, bottom_radii.y).GetNurbForm(a) &&
+	ON_Ellipse(top, top_radii.x, top_radii.y).GetNurbForm(b) &&
+	a.SetDomain(0.0, 1.0) && b.SetDomain(0.0, 1.0) &&
+	wall.CreateRuledSurface(a, b) && wall.IsValid();
+}
+
+
 static int
 check_tapered_rim_crossings(const ON_3dVector &shift)
 {
@@ -2158,21 +2172,11 @@ check_tapered_rim_crossings(const ON_3dVector &shift)
     // A link from there to the other arc adds a false cut.
     const double height = 240.0;
     const double offset = 140.0;
-    const auto taper = [](ON_NurbsSurface &wall, const ON_3dPoint &base,
-	    const ON_3dPoint &end) {
-	const ON_Plane bottom(base, ON_3dVector::XAxis, ON_3dVector::YAxis);
-	const ON_Plane top(end, ON_3dVector::XAxis, ON_3dVector::YAxis);
-	const double width = 84.0;
-	ON_NurbsCurve a, b;
-	return ON_Ellipse(bottom, width, 20.0).GetNurbForm(a) &&
-	    ON_Ellipse(top, width, 160.0).GetNurbForm(b) &&
-	    a.SetDomain(0.0, 1.0) && b.SetDomain(0.0, 1.0) &&
-	    wall.CreateRuledSurface(a, b) && wall.IsValid();
-    };
+    const ON_2dVector bottom(84.0, 20.0), top(84.0, 160.0);
     const ON_3dPoint end(0, 0, height);
     ON_NurbsSurface a, b;
-    if (!taper(a, ON_3dPoint(0, -offset, 0), end) ||
-	!taper(b, ON_3dPoint(0, offset, 0) + shift, end + shift))
+    if (!make_elliptical_wall(a, ON_3dPoint(0, -offset, 0), bottom, end, top) ||
+	!make_elliptical_wall(b, ON_3dPoint(0, offset, 0) + shift, bottom, end + shift, top))
 	return 1;
 
     for (int order = 0; order < 2; ++order) {
@@ -2184,6 +2188,43 @@ check_tapered_rim_crossings(const ON_3dVector &shift)
 	    const double z = std::max(arc.PointAtStart().z, arc.PointAtEnd().z);
 	    if (std::fabs(z - height) > SSI_INTERSECTION_TOLERANCE) {
 		bu_log("Tapered section %d missed the upper rim in order %d\n", i, order);
+		return 1;
+	    }
+	}
+    }
+    return 0;
+}
+
+
+static int
+check_shallow_rim_exits()
+{
+    // One wall expands in Y and the other contracts in X. They cross
+    // over a narrow band in Z. At the shallower exit, points on the
+    // tangent extension can satisfy both surface residuals well past
+    // the rim and cause the tracer to double back along the same arc.
+    const ON_2dVector rim(1344, 2560);
+    const ON_3dPoint start(0.002368, 0.032448, -0.010288);
+    ON_NurbsSurface a, b;
+    if (!make_elliptical_wall(a, ON_3dPoint(0, 2240, -3840), ON_2dVector(1344, 320),
+	    ON_3dPoint::Origin, rim) ||
+	!make_elliptical_wall(b, start, rim, start + 6400 * ON_3dVector::ZAxis,
+	    ON_2dVector(640, 2560)))
+	return 1;
+
+    for (int order = 0; order < 2; ++order) {
+	ON_ClassArray<ON_SSX_EVENT> events;
+	if (!transverse_sections(order ? &b : &a, order ? &a : &b, 2, false, events)) {
+	    bu_log("Expected two open arcs across the shallow rims in order %d\n", order);
+	    return 1;
+	}
+	for (int i = 0; i < events.Count(); ++i) {
+	    const ON_Curve &arc = *events[i].m_curve3d;
+	    const double z0 = arc.PointAtStart().z;
+	    const double z1 = arc.PointAtEnd().z;
+	    if (std::fabs(std::min(z0, z1) - start.z) > SSI_INTERSECTION_TOLERANCE ||
+		std::fabs(std::max(z0, z1)) > SSI_INTERSECTION_TOLERANCE) {
+		bu_log("Shallow section %d did not join both rims in order %d\n", i, order);
 		return 1;
 	    }
 	}
@@ -3095,6 +3136,7 @@ main(int, char *argv[])
 	// The second offset leaves a subdivision sample just past the rim.
 	check_tapered_rim_crossings(ON_3dVector(-0.000105, -0.0008, 0.0002)) +
 	check_tapered_rim_crossings(ON_3dVector(-0.00012, -0.001, 0.0002)) +
+	check_shallow_rim_exits() +
 	check_disjoint_cylinder_sections(200.0, 0.2, true) +
 	check_disjoint_cylinder_sections(24.0, 0.005, false) +
 	check_parallel_cylinder_sections(5.0, 5.0, 9.98, false) +

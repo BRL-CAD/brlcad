@@ -3797,14 +3797,34 @@ ssi_past_rim(const ON_Surface &patch, const ON_Surface &peer,
 	    ON_ZERO_TOLERANCE)
 	    continue;
 	const ON_3dPoint tip = patch.PointAt(end.x, end.y);
-	if (tip.DistanceTo(crossing) <= tolerance ||
-	    tip.DistanceTo(peer.PointAt(other_end.x, other_end.y)) <= ON_ZERO_TOLERANCE)
+	const ON_3dPoint other_tip = peer.PointAt(other_end.x, other_end.y);
+	const double residual = tip.DistanceTo(other_tip);
+	if (tip.DistanceTo(crossing) <= tolerance || residual <= ON_ZERO_TOLERANCE)
 	    continue;
 
 	std::unique_ptr<ON_Curve> edge(patch.IsoCurve(along, rim[fixed]));
+	if (!edge)
+	    continue;
 	double t = end[along], u = other_end.x, v = other_end.y;
-	if (edge && edge->PointAt(t).DistanceTo(tip) <= tolerance &&
-	    refine_csi(t, u, v, edge.get(), &peer, tolerance) &&
+	const ON_3dPoint seed = edge->PointAt(t);
+	const double gap = std::max(seed.DistanceTo(tip), seed.DistanceTo(other_tip));
+	// At a shallow crossing the positional uncertainty in the tangent
+	// plane grows as the reciprocal sine of the angle between normals.
+	// Only expand the seed search. The solve must still recover the
+	// same independently known crossing to the original tolerance.
+	double limit = tolerance;
+	if (gap > tolerance) {
+	    ON_3dVector normal, other_normal;
+	    if (residual > tolerance || !patch.EvNormal(rim.x, rim.y, normal) ||
+		!peer.EvNormal(other_rim.x, other_rim.y, other_normal))
+		continue;
+	    const double slope = ON_CrossProduct(normal, other_normal).Length();
+	    if (!(slope > std::sin(ANGLE_TOL)))
+		continue;
+	    limit /= slope;
+	}
+	if (gap <= limit &&
+	    refine_csi(t, u, v, edge.get(), &peer, limit) &&
 	    edge->PointAt(t).DistanceTo(peer.PointAt(u, v)) <= ON_ZERO_TOLERANCE &&
 	    edge->PointAt(t).DistanceTo(crossing) <= tolerance)
 	    return true;
