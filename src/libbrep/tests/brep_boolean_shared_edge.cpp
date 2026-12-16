@@ -595,6 +595,53 @@ check_model_projection()
 
 
 static int
+check_bracket_projection()
+{
+    // Jump across the seam and revisit a tie after using different
+    // hints. Refine on the rational curve even for on-curve targets
+    // that lie between two chord samples.
+    const double radius = 4.0;
+    ON_NurbsCurve circle;
+    if (!ON_Circle(ON_3dPoint::Origin, radius).GetNurbForm(circle) ||
+	!circle.SetDomain(-2.0, 6.0))
+	return 1;
+    const ON_Interval quadrant(-2.0, 0.0);
+    ON_CurveProxy arc(&circle, quadrant);
+    if (!arc.Reverse())
+	return 1;
+    const ON_Curve *curves[] = {&circle, &arc};
+    for (const ON_Curve *curve : curves) {
+	ON_NurbsCurve reference;
+	if (!curve->GetNurbForm(reference))
+	    return 1;
+	BooleanCurveProjection projection(*curve);
+	for (double fraction : {0.99, 0.01, 0.5, 0.0, 0.25, 0.75}) {
+	    const ON_3dPoint p = circle.PointAt(circle.Domain().ParameterAt(fraction));
+	    for (const auto &target : {p, p + ON_3dVector::ZAxis, ON_3dPoint::Origin}) {
+		ON_3dPoint result;
+		double t;
+		if (!ON_NurbsCurve_GetClosestPoint(&t, &reference, target) ||
+		    !projection.ClosestPoint(target, result) || result != reference.PointAt(t))
+		{
+		    bu_log("Indexed and exhaustive curve projections differ\n");
+		    return 1;
+		}
+	    }
+	}
+    }
+
+    // A bounded search must return the closest parameter even when
+    // the distance limit excludes that point.
+    const ON_3dPoint opposite(-radius, 0.0, 0.0);
+    double t = ON_UNSET_VALUE;
+    if (ON_NurbsCurve_GetClosestPoint(&t, &circle, opposite, radius, &quadrant) ||
+	!EQUAL(t, quadrant.Max()))
+	return 1;
+    return 0;
+}
+
+
+static int
 check_trim_overlap()
 {
     // An internal run of sub-tolerance segments is longer than the
@@ -969,6 +1016,7 @@ main(int, char *argv[])
     failures += check_cap_chart();
     failures += check_trim_projection();
     failures += check_model_projection();
+    failures += check_bracket_projection();
     failures += check_trim_overlap();
     failures += check_nurbs_trim_overlap();
     failures += check_section_crossings();

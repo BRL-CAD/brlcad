@@ -21,6 +21,7 @@
 #include "brep.h"
 #include "brep_except.h"
 #include "brep_defines.h"
+#include "nurbs_closest.h"
 #include "nurbs_overlap.h"
 
 
@@ -295,7 +296,8 @@ public:
 	m_hint = points[0];
     }
 
-    bool ClosestPoint(const ON_3dPoint &point, ON_3dPoint &closest)
+private:
+    bool FindSegments(const ON_3dPoint &point)
     {
 	if (!m_hint.IsValid() || !point.IsValid())
 	    return false;
@@ -311,7 +313,28 @@ public:
 		return false;
 	    std::sort(m_segments.Array(), m_segments.Array() + m_segments.Count());
 	}
+	return true;
+    }
 
+public:
+    bool ClosestChord(NurbsCurveBrackets::Nearest &nearest)
+    {
+	if (!FindSegments(nearest.target))
+	    return false;
+	for (int j = 0; j < m_segments.Count(); ++j)
+	    nearest.Consider(m_points, m_segments[j]);
+	if (!nearest.end)
+	    return false;
+	// Only a point on the sampled polyline bounds the next
+	// chord search. The refined point may be off that polyline.
+	m_hint = nearest.point;
+	return true;
+    }
+
+    bool ClosestPoint(const ON_3dPoint &point, ON_3dPoint &closest)
+    {
+	if (!FindSegments(point))
+	    return false;
 	double best = std::numeric_limits<double>::max();
 	closest = ON_3dPoint::UnsetPoint;
 	for (int j = 0; j < m_segments.Count(); ++j) {
@@ -337,17 +360,21 @@ public:
 };
 
 
-// A sampled intersection can have thousands of unevenly spaced
-// segments. Index the original polyline once for the entire check.
-// Other curve types still use the continuous NURBS search.
+// Keep all original polyline segments, even on unevenly spaced
+// intersections. For a higher degree curve index only the chords
+// used to select the bracket for continuous refinement.
 class BooleanCurveProjection {
     const ON_Curve &m_curve;
     ON_NurbsCurve m_nurbs;
     std::unique_ptr<ON_Polyline> m_points;
+    std::unique_ptr<NurbsCurveBrackets> m_brackets;
     std::unique_ptr<BooleanPolylineIndex> m_segments;
     bool m_valid;
 
 public:
+    // The bracket table borrows the NURBS member of this object.
+    BooleanCurveProjection(BooleanCurveProjection &&) = delete;
+
     explicit BooleanCurveProjection(const ON_Curve &curve) : m_curve(curve)
     {
 	if (const auto *polyline = ON_PolylineCurve::Cast(&curve)) {
@@ -362,6 +389,9 @@ public:
 		m_points.reset(new ON_Polyline);
 		if (m_nurbs.IsPolyline(m_points.get()) >= 2)
 		    m_segments.reset(new BooleanPolylineIndex(*m_points));
+	    } else if (m_valid) {
+		m_brackets.reset(new NurbsCurveBrackets(m_nurbs, m_nurbs.Domain()));
+		m_segments.reset(new BooleanPolylineIndex(m_brackets->Points()));
 	    }
 	}
     }
@@ -373,11 +403,16 @@ public:
     {
 	if (!m_valid)
 	    return false;
-	if (m_segments)
+	if (m_segments && !m_brackets)
 	    return m_segments->ClosestPoint(point, closest);
 	double parameter;
-	if (!ON_NurbsCurve_GetClosestPoint(&parameter, &m_nurbs, point))
+	NurbsCurveBrackets::Nearest nearest(point);
+	if (m_brackets && m_segments->ClosestChord(nearest)) {
+	    if (!m_brackets->Refine(nearest, parameter))
+		return false;
+	} else if (!ON_NurbsCurve_GetClosestPoint(&parameter, &m_nurbs, point)) {
 	    return false;
+	}
 	closest = m_nurbs.PointAt(parameter);
 	return closest.IsValid();
     }

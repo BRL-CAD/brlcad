@@ -106,6 +106,7 @@ cmakefiles(
   cdt/owned.h
   cdt/test_api.h
   debug_plot.h
+  nurbs_closest.h
   nurbs_overlap.h
   pullback_seam_endpoint.h
   ssi_fit.h
