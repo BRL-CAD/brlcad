@@ -544,6 +544,14 @@ foreach(part difference outside)
   )
 endforeach()
 
+# A seam close to the turn used to exhaust analytic subdivision.
+# Probe midway through the 0.000032 mm wall left by the offset bore.
+add_brep_boolean_success_case(
+  brep_boolean_crossed_cylinders_turn brep_boolean_crossed_cylinders turn.r
+  --require-faces 4 --require-trim-closure --require-material-match
+  --ray-tolerance 0.000005 --require-interval 7999.999984,0,-6500,0,0,1,500,12500
+)
+
 # Equal elliptical profiles with a small relative shear used to exhaust
 # the intersection budget. Probe the thin wall, common core and outer span.
 set(shear_parts web shared both)

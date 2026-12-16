@@ -11796,12 +11796,12 @@ struct Profile : Rail {
 	radius = std::hypot(x, y);
     }
 
-    // Solve x*cos(angle) + y*sin(angle) = height - offset. The two
-    // choices of the perpendicular component label the two generators.
-    ON_3dPoint generator(double height, double &fraction) const
+    // Resolve the projected component and its perpendicular from
+    // the distances to the lower and upper support planes.
+    ON_3dPoint generator(double below, double above, double &fraction) const
     {
-	const double along = std::max(-1.0, std::min(1.0, (height - offset) / radius));
-	const double across = side * std::sqrt((1.0 - along) * (1.0 + along));
+	const double along = (below - above) / (2.0 * radius);
+	const double across = side * std::sqrt(below * above) / radius;
 	const double cosine = (along * x - across * y) / radius;
 	const double sine = (along * y + across * x) / radius;
 	fraction = quadrant_fraction(cosine, sine);
@@ -12413,18 +12413,34 @@ struct Section {
     double cross_length;
     ON_Interval range;
 
-    // The cosine flattens the square root at either end of the range.
-    double height(double angle) const
+    double lower_margin(const Profile &p) const
     {
-	return range.ParameterAt(0.5 * (1.0 - std::cos(angle)));
+	return range.Min() - (p.offset - p.radius);
+    }
+
+    double upper_margin(const Profile &p) const
+    {
+	return (p.offset + p.radius) - range.Max();
+    }
+
+    // Recovering the distance to a support from 1 +/- cos(angle)
+    // loses the last part of the arc near a turn. Use half angles
+    // for both distances, including when the other profile sets
+    // one end of the common range.
+    ON_3dPoint generator(const Profile &p, double angle, double &fraction) const
+    {
+	const double s = std::sin(0.5 * angle);
+	const double c = std::cos(0.5 * angle);
+	const double below = lower_margin(p) + range.Length() * s * s;
+	const double above = upper_margin(p) + range.Length() * c * c;
+	return p.generator(below, above, fraction);
     }
 
     Sample sample(double angle) const
     {
 	double u, v;
-	const double h = height(angle);
-	const ON_3dPoint p = first.generator(h, u);
-	const ON_3dPoint q = second.generator(h, v);
+	const ON_3dPoint p = generator(first, angle, u);
+	const ON_3dPoint q = generator(second, angle, v);
 	const double s = ON_CrossProduct(q - p, second.ruling) * normal / cross_length;
 	const double t = ON_CrossProduct(q - p, first.ruling) * normal / cross_length;
 	return {p + s * first.ruling, first.parameter(u, s), second.parameter(v, t)};
@@ -12434,17 +12450,24 @@ struct Section {
     {
 	std::vector<double> cuts = {0.0, ON_PI};
 	for (const Profile *p : {&first, &second}) {
-	    const double seam = p->offset + p->x;
-	    if (p->side * p->y < 0.0 && range.Includes(seam, true))
-		cuts.push_back(std::acos(1.0 - 2.0 * range.NormalizedParameterAt(seam)));
+	    if (p->side * p->y >= 0.0)
+		continue;
+	    // At the seam the projected coordinate is x. Evaluate
+	    // radius - |x| without subtracting nearly equal numbers.
+	    const double longer = p->radius + std::fabs(p->x);
+	    const double shorter = p->y * p->y / longer;
+	    const double below = (p->x < 0.0 ? shorter : longer) - lower_margin(*p);
+	    const double above = (p->x < 0.0 ? longer : shorter) - upper_margin(*p);
+	    if (below > 0.0 && above > 0.0)
+		cuts.push_back(2.0 * std::atan2(std::sqrt(below), std::sqrt(above)));
 	}
 	std::sort(cuts.begin(), cuts.end());
 	for (size_t i = 1; i < cuts.size(); ++i) {
 	    const ON_Interval span(cuts[i - 1], cuts[i]);
 	    if (!span.IsIncreasing())
 		continue;
-	    first.generator(height(span.Mid()), first.reference);
-	    second.generator(height(span.Mid()), second.reference);
+	    generator(first, span.Mid(), first.reference);
+	    generator(second, span.Mid(), second.reference);
 	    // At a common support plane the surface normals are parallel.
 	    // The orientation is determined in the open branch.
 	    constexpr double interior = 0.5;
@@ -12572,7 +12595,7 @@ parallel_torus(const ON_Surface *a, const ON_Surface *b,
     for (int side : {-1, 1}) {
 	wall.side = side;
 	double t;
-	const ON_3dPoint p = wall.generator(0.0, t);
+	const ON_3dPoint p = wall.generator(wall.radius - wall.offset, wall.radius + wall.offset, t);
 	if ((p - origin) * seam > 0.0 && t > ON_ZERO_TOLERANCE && t < 1.0 - ON_ZERO_TOLERANCE)
 	    split = t;
     }
