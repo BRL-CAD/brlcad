@@ -1461,22 +1461,28 @@ bool STEPWrapper::convert(BRLCADWrapper *dot_g)
 	step_log.open(summary_log_file);
 	auto write_summary_row = [&](uint64_t source_id, const std::string &entity_name) {
 	    std::string pname;
-	    std::map<int, int>::iterator e_it = entity_status.end();
+	    int load_status = 0;
 	    if (source_id <= static_cast<uint64_t>(INT_MAX)) {
 		const int id = static_cast<int>(source_id);
 		pname = id2name_map[id];
-		e_it = entity_status.find(id);
+		const std::map<int, int>::const_iterator active_status =
+		    entity_status.find(id);
+		load_status = active_status == entity_status.end() ? 0 :
+		    active_status->second;
+#ifdef HAVE_STEPCODE_LAZY
+		if (HasLazyIndex()) load_status = entityLoadStatus(id);
+#endif
 	    }
 	    if (!pname.empty() && pname.compare("''") != 0)
 		step_log << pname << ',';
 	    else
 		step_log << "'',";
 	    step_log << source_id << ',' << entity_name << ',';
-	    if (e_it == entity_status.end())
+	    if (!load_status)
 		step_log << "NOT_PROCESSED\n";
-	    else if (e_it->second == STEP_LOADED)
+	    else if (load_status == STEP_LOADED)
 		step_log << "SUCCESS\n";
-	    else if (e_it->second == STEP_LOAD_ERROR)
+	    else if (load_status == STEP_LOAD_ERROR)
 		step_log << "LOAD_ERROR\n";
 	    else
 		step_log << "UNKNOWN_STATUS\n";

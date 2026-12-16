@@ -1280,6 +1280,17 @@ STEPWrapper::releaseLazyBatches()
 {
     if (!lazy_session) return;
     ClearEntityCache();
+    if (summary_log_file) {
+	for (std::map<int, int>::const_iterator status = entity_status.begin();
+		status != entity_status.end(); ++status) {
+	    std::map<int, int>::iterator prior =
+		lazy_entity_status_history.find(status->first);
+	    if (prior == lazy_entity_status_history.end() ||
+		    status->second == STEP_LOADED)
+		lazy_entity_status_history[status->first] = status->second;
+	}
+    }
+    entity_status.clear();
     lazy_supplemental_batches.clear();
     lazy_batch.reset();
     lazy_iteration_batch_begin = 0;
@@ -1287,6 +1298,18 @@ STEPWrapper::releaseLazyBatches()
     const brlcad::step::STEPLazyStatistics cache = lazy_session->Statistics();
     update_lazy_statistics(statistics, cache);
     synchronizeLazyDiagnostics();
+}
+
+
+int
+STEPWrapper::entityLoadStatus(int id) const
+{
+    std::map<int, int>::const_iterator active = entity_status.find(id);
+    if (active != entity_status.end()) return active->second;
+    std::map<int, int>::const_iterator historical =
+	lazy_entity_status_history.find(id);
+    return historical == lazy_entity_status_history.end() ? 0 :
+	historical->second;
 }
 
 

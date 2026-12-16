@@ -1777,6 +1777,36 @@ detach_brep_job(SolidModel *solid, Representation *representation,
 }
 
 
+static size_t
+preflight_lazy_brep_face_count(STEPWrapper *wrapper, int entity_id)
+{
+    if (!wrapper || !wrapper->HasLazyIndex() || entity_id <= 0)
+	return 0;
+
+    size_t face_count = 0;
+    std::vector<uint64_t> pending(1, static_cast<uint64_t>(entity_id));
+    std::set<uint64_t> visited;
+    while (!pending.empty()) {
+	const uint64_t current = pending.back();
+	pending.pop_back();
+	if (!visited.insert(current).second)
+	    continue;
+	const std::vector<uint64_t> references =
+	    wrapper->LazyForwardReferences(current);
+	for (std::vector<uint64_t>::const_iterator reference = references.begin();
+		reference != references.end(); ++reference) {
+	    if (wrapper->LazyIsSchemaEntity(*reference, "FACE")) {
+		++face_count;
+	    } else if (wrapper->LazyIsSchemaEntity(*reference,
+		    "CONNECTED_FACE_SET")) {
+		pending.push_back(*reference);
+	    }
+	}
+    }
+    return face_count;
+}
+
+
 static void
 materialize_detached_brep_job(DetachedBrepJob &job, STEPWrapper *wrapper)
 {
@@ -1793,6 +1823,13 @@ materialize_detached_brep_job(DetachedBrepJob &job, STEPWrapper *wrapper)
 	std::chrono::steady_clock::now();
     job.work_budget_milliseconds =
 	wrapper->ImportOptions().effective_item_budget_milliseconds;
+    const size_t preflight_face_count =
+	preflight_lazy_brep_face_count(wrapper, job.entity_id);
+    if (preflight_face_count > kComplexExactSolidFaceThreshold) {
+	job.work_budget_milliseconds = complex_item_budget(
+	    wrapper->ImportOptions().effective_item_budget_milliseconds,
+	    preflight_face_count);
+    }
     job.remaining_work_milliseconds = job.work_budget_milliseconds;
     std::chrono::steady_clock::time_point stage_started = started;
     const auto finish_stage = [&job, wrapper, &stage_started](
@@ -1806,8 +1843,12 @@ materialize_detached_brep_job(DetachedBrepJob &job, STEPWrapper *wrapper)
 	    elapsed_us, static_cast<uint64_t>(job.topology_face_count));
 	stage_started = now;
     };
+    const uint64_t materialization_stall_milliseconds =
+	preflight_face_count > kComplexExactSolidFaceThreshold ?
+	job.work_budget_milliseconds :
+	wrapper->ImportOptions().effective_stall_timeout_milliseconds;
     PullbackWorkScope item_work(wrapper, job.work_budget_milliseconds,
-	wrapper->ImportOptions().effective_stall_timeout_milliseconds);
+	materialization_stall_milliseconds);
 
 	/* Keep this phase separate from topology detachment and pullback.  Large
 	 * dependency closures can otherwise make a long materialization look like
@@ -1886,7 +1927,7 @@ materialize_detached_brep_job(DetachedBrepJob &job, STEPWrapper *wrapper)
     if (item_work.DeadlineExpired() || item_work.Stalled()) {
 	job.validation_message = item_work.Stalled() ?
 	    "dependency materialization made no measurable progress for " +
-	    std::to_string((wrapper->ImportOptions().effective_stall_timeout_milliseconds +
+	    std::to_string((materialization_stall_milliseconds +
 		999) / 1000) + " seconds" :
 	    "dependency materialization exceeded the " +
 	    std::to_string((job.work_budget_milliseconds + 999) / 1000) +

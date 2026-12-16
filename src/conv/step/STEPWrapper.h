@@ -171,6 +171,7 @@ private:
     std::vector<uint64_t> lazy_instance_ids;
     std::vector<uint64_t> lazy_unindexed_complex_instance_ids;
     std::vector<uint64_t> lazy_iteration_ids;
+    std::map<int, int> lazy_entity_status_history;
     size_t lazy_iteration_batch_begin = 0;
     size_t lazy_iteration_batch_end = 0;
     bool lazy_filter_active = false;
@@ -188,6 +189,7 @@ private:
     void releaseLazyBatches();
     void recordLazyDiagnostic(const brlcad::step::STEPLazyDiagnostic &source);
     void synchronizeLazyDiagnostics();
+    int entityLoadStatus(int id) const;
 #endif
 
 public:
