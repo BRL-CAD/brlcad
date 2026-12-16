@@ -2480,6 +2480,11 @@ add_exact_corpus_test(havoc r.trot28 chained_absorption 21 65536 TIMEOUT 180 --r
 add_exact_corpus_test(havoc 1_r.trot1 covered_outline 22 65536 TIMEOUT 180
   --ray-tolerance 0.000005 --require-trim-closure)
 
+# The last two pieces share a pair of cutters. Attach the adjacent
+# wall outside the cuts before joining the rest of the region.
+add_exact_corpus_test(havoc 2_r.trot1 shared_joint 31 65536 TIMEOUT 180
+  --ray-tolerance 0.000005 --require-trim-closure)
+
 # A 0.000105 mm section and a connector share vertices. Comparing
 # endpoint distances alone would reverse the wrong curve.
 add_exact_corpus_test(havoc r.rot128 short_connector 26 131072 TIMEOUT 90 --ray-tolerance 0.000005 --require-trim-closure)

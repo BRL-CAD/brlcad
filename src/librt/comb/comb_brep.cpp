@@ -2573,6 +2573,10 @@ struct LeafDifference {
 };
 
 
+static const union tree *
+shared_wall_union(const union tree *root, std::list<union tree> &path);
+
+
 // Cutting neighboring pieces in different orders creates independent
 // approximations of the same crossing curves. Lift a complete sequence
 // from one piece only if every other piece in the group shares it.
@@ -2626,12 +2630,32 @@ factor_repeated_cuts(const std::vector<const union tree *> &terms,
 	    bases[i] = pieces[begin + i].without(first, path, crossed);
 	staged.back() = cut_joined_terms(bases, first, path);
     }
-    // Keep an ordered prefix with its neighbors unless a change of
-    // order requires regrouping or the cuts span the complete union.
-    if (groups != staged)
+    if (groups != staged) {
 	alternate = join_union_terms(staged, path);
-    else if (groups.size() != 1 || terms.size() < 2)
+    } else if (groups.size() > 1 && groups.back() != terms.back() &&
+	groups[groups.size() - 2]->tr_op == OP_DB_LEAF) {
+	// A single wall can meet both pieces of a drilled joint.
+	// Attach it to the joint before the rest of the union splits
+	// the wall. The common cutters must not reach the wall.
+	const auto *joint = groups.back();
+	groups.pop_back();
+	const auto *wall = groups.back();
+	groups.pop_back();
+	const auto *attached = join_union_terms({wall, joint}, path);
+	if (groups.empty())
+	    return attached;
+
+	// Exact plans do not branch again. Keep complementary sides
+	// of a shared mask together in the remaining prefix.
+	const auto *prefix = join_union_terms(groups, path);
+	if (prefix->tr_op == OP_UNION) {
+	    if (const auto *paired = shared_wall_union(prefix, path))
+		prefix = paired;
+	}
+	return join_union_terms({prefix, attached}, path);
+    } else if (groups.size() != 1 || terms.size() < 2) {
 	return nullptr;
+    }
     return join_union_terms(groups, path);
 }
 

@@ -13,6 +13,7 @@ changes made.  See document footer for additional details.
 --- 202X-XX-XX  Release 7.48.0                                     ---
 ----------------------------------------------------------------------
 
+* preserved B-Rep wall joints beside shared holes - Cliff Yapp
 * resolved shallow B-Rep unions at curved rims - Cliff Yapp
 * reduced redundant B-Rep cuts around shared holes - Cliff Yapp
 * stabilized B-Rep intersections of nearly tangent bores - Cliff Yapp
