@@ -7224,9 +7224,23 @@ struct LinkedCurveX {
 };
 
 
+struct BooleanShellOverlaps {
+    std::vector<int> shell;
+    std::set<int> faces;
+
+    void Record(const SSICurve &a, const SSICurve &b)
+    {
+	const size_t first = static_cast<size_t>(a.m_peer_face_index);
+	const size_t second = static_cast<size_t>(b.m_peer_face_index);
+	if (first < shell.size() && second < shell.size() && shell[first] != shell[second])
+	    faces.insert(a.m_source_face_index);
+    }
+};
+
+
 static ON_ClassArray<LinkedCurve>
 get_joinable_ssi_curves(const ON_ClassArray<SSICurve> &in,
-    const ON_Surface *surface)
+    const ON_Surface *surface, BooleanShellOverlaps *overlaps)
 {
     ON_ClassArray<SSICurve> curves = in;
 
@@ -7294,6 +7308,12 @@ get_joinable_ssi_curves(const ON_ClassArray<SSICurve> &in,
 		    // overlap is in the middle of one or both curves
 		    continue;
 		}
+
+		// Two different shells can cut this face on opposite sides
+		// of a real gap. Remember an apparent overlap before trimming
+		// either curve removes the evidence of the second cut.
+		if (overlaps)
+		    overlaps->Record(curves[i], curves[j]);
 
 		// if one curve is completely contained by the other,
 		// keep just the larger curve (or the first curve if
@@ -10876,14 +10896,15 @@ link_curves(
     int source_face_index,
     const ON_Brep *brep1,
     const ON_Brep *brep2,
-    const ON_BoundingBox &model_bounds)
+    const ON_BoundingBox &model_bounds,
+    BooleanShellOverlaps *overlaps)
 {
     // There might be two reasons why we need to link these curves.
     // 1) They are from intersections with two different surfaces.
     // 2) They are not continuous in the other surface's UV domain.
 
     const ON_Surface *surface = face && face->m_face ? face->m_face->SurfaceOf() : NULL;
-    ON_ClassArray<LinkedCurve> tmp = get_joinable_ssi_curves(in, surface);
+    ON_ClassArray<LinkedCurve> tmp = get_joinable_ssi_curves(in, surface, overlaps);
 
     // On a long face a small UV gap can span a substantial part of a cut.
     // Leave those ends for the source-edge and periodic checks below.
@@ -24406,6 +24427,7 @@ struct BooleanFaceClassification {
     BooleanWallPairs m_prefer_second;
     BooleanWallPairs *m_projected_planes = nullptr;
     const BooleanWallPairs *m_resolve_planes = nullptr;
+    BooleanShellOverlaps *m_overlaps = nullptr;
     bool m_second_spans_shells = false;
     bool m_snapped_hit = false;
 };
@@ -25336,10 +25358,7 @@ get_face_intersection_curves(
 	    }
 	}
     }
-    // A planar union uses the original loops. It cannot account for
-    // cuts from a disconnected shell with no coplanar face in the
-    // union. Keep these cuts for ordinary piecewise classification.
-    if (operation != BOOLEAN_UNION || !coplanar_pairs.Count() ||
+    if (operation != BOOLEAN_UNION || (!coplanar_pairs.Count() && !classification.m_overlaps) ||
 	!have_brep1_components || !have_brep2_components ||
 	(brep1_component_faces.size() <= 1 && brep2_component_faces.size() <= 1))
 	return;
@@ -25353,6 +25372,9 @@ get_face_intersection_curves(
     index_shells(brep1_component_faces, 0);
     index_shells(brep2_component_faces, face_count1);
 
+    // A planar union uses the original loops. It cannot account for
+    // cuts from a disconnected shell with no coplanar face in the
+    // union. Keep these cuts for ordinary piecewise classification.
     std::map<int, std::set<int>> coplanar_shells;
     for (int i = 0; i < coplanar_pairs.Count(); ++i) {
 	const int *pair = coplanar_pairs[i].m_face_index;
@@ -25373,6 +25395,8 @@ get_face_intersection_curves(
 		classification.m_independent_cuts.insert(pair[side]);
 	}
     }
+    if (classification.m_overlaps)
+	classification.m_overlaps->shell.swap(shell);
 }
 
 
@@ -28582,7 +28606,7 @@ get_evaluated_faces(
 	    first->m_face ? first->m_face->SurfaceOf() : NULL);
 	prefer_subdivided_sections(curves_array[i], brep1, brep2);
 	ON_ClassArray<LinkedCurve> linked_curves = link_curves(curves_array[i],
-	    first, i, brep1, brep2, model_bounds);
+	    first, i, brep1, brep2, model_bounds, classification.m_overlaps);
 	if (DEBUG_BREP_BOOLEAN && (i == 13 || i == 20)) {
 	    bu_log("Boolean source face %d retained %d linked SSI curves.\n",
 		i, linked_curves.Count());
@@ -38482,6 +38506,7 @@ collapsed_boolean_seam(const ON_BrepFace &face)
 
 struct BooleanUnionEvidence {
     BooleanWallPairs projected_planes;
+    BooleanShellOverlaps overlaps;
     bool second_spans_shells = false;
     bool snapped_hit = false;
     bool displaced_trim = false;
@@ -40294,6 +40319,7 @@ evaluate_boolean(ON_Brep *evaluated_brep, const ON_Brep *brep1,
 		edge_tolerance = step;
 	    }
 	}
+	classification.m_overlaps = evidence ? &evidence->overlaps : nullptr;
 	classification.m_projected_planes = evidence ? &evidence->projected_planes : nullptr;
 	classification.m_resolve_planes = resolve_planes;
 	get_evaluated_faces(trimmed.faces, brep1, brep2, brep1_bbox,
@@ -41279,10 +41305,15 @@ ON_Boolean(ON_Brep *evaluated_brep, const ON_Brep *brep1,
 	};
 	if (unresolved_union()) {
 	    const bool thin = boolean_thin_overlap(*brep1, *brep2, 0.0);
+	    // Resolving only the section still lets stitching attach
+	    // its trim to the opposite wall. Refine assembly as well.
+	    const bool collapsed = failure->reason == BREP_BOOLEAN_FAILURE_REASON_OPEN_SSI_MISSING_MATE &&
+		(evidence.overlaps.faces.count(failure->face_index) ||
+		 evidence.overlaps.faces.count(failure->peer_face_index));
 	    // A single cycle can bound a patch lost in clipping. Resolve
 	    // the cuts and the assembly together on the original operands.
 	    // The cycle alone cannot tell us which surface belongs there.
-	    if (thin || (unmatched && evidence.naked_cycle) ||
+	    if (thin || collapsed || (unmatched && evidence.naked_cycle) ||
 		boolean_union_needs_refinement(*brep1, *brep2, *failure, refined_face)) {
 		// Keep section and side tests at the same finer scale for
 		// corners.  Only a proven thin overlap needs the additional

@@ -237,6 +237,16 @@ endforeach()
 unset(pocket_ray)
 
 add_brep_boolean_fixture(brep_boolean_isolated_shells)
+# A cylinder spans a 0.00005 mm gap between two boxes. The larger
+# cylinder also touches both outer planes. A closed result can still
+# attach a circular trim to the opposite wall, so bound its endpoint gap.
+foreach(part pin pin_rev rod rod_rev)
+  add_brep_boolean_success_case(
+    brep_boolean_isolated_shells_${part} brep_boolean_isolated_shells ${part}.r
+    --require-faces 15 --max-trim-gap 0.000001 --require-material-match
+    --ray-tolerance 0.000005 --require-interval 0.000025,5,2,1,0,0,0.000025,9.999975
+  )
+endforeach()
 # The peg crosses only the second cylinder. Both bounding boxes reach
 # across the 0.00004 mm gap between the oblique cylinder ends.
 foreach(part oblique swapped)
