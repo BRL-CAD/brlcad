@@ -317,13 +317,45 @@ check_corner_contact()
 }
 
 
+// The two semicircles share a transverse hit at each join. A
+// tangent, an offset endpoint and a nonunique vertex are distinct.
+static int
+check_rim_vertex()
+{
+    const double radius = 2.0;
+    const ON_Circle circle(ON_Plane::World_xy, radius);
+    ON_ArcCurve upper(ON_Arc(circle, ON_Interval(0.0, ON_PI)));
+    ON_ArcCurve lower(ON_Arc(circle, ON_Interval(ON_PI, 2.0 * ON_PI)));
+    ON_SimpleArray<ON_Curve *> rim;
+    rim.Append(&upper);
+    rim.Append(&lower);
+    const ON_PlaneSurface plane(ON_Plane::World_xy);
+    const auto accepts = [&](const ON_3dPoint &a, const ON_3dPoint &b, int index) {
+	ON_LineCurve cut(a, b);
+	BooleanBoundaryEndpointHit hit;
+	return boolean_find_rim_vertex_hit(cut, cut.Domain().Min(), rim, plane,
+		ENDPOINT_TOLERANCE, hit) && hit.m_boundary_curve_index == index &&
+	    EQUAL(hit.m_boundary_parameter, rim[index]->Domain().Min());
+    };
+
+    const ON_3dPoint start(radius, 0.0, 0.0), opposite(-radius, 0.0, 0.0);
+    const ON_3dPoint origin = ON_3dPoint::Origin;
+    const ON_3dVector gap = 0.5 * ENDPOINT_TOLERANCE * ON_3dVector::XAxis;
+    if (!accepts(start, origin, 0) || !accepts(opposite, origin, 1) ||
+	    accepts(start, start + ON_3dVector::YAxis, 0) || accepts(start + gap, origin, 0))
+	return 1;
+    rim.Append(&upper);
+    return accepts(start, origin, 0) ? 1 : 0;
+}
+
+
 int
 main(int, char *argv[])
 {
     bu_setprogname(argv[0]);
 
     return check_section_branch() + check_source_edge_connector() +
-	check_boundary_joints() + check_corner_contact() +
+	check_boundary_joints() + check_corner_contact() + check_rim_vertex() +
 	check_valid_transverse_pair() +
 	check_endpoint_pair("near endpoint pair",
 	    ON_3dPoint(1.0, ENDPOINT_TOLERANCE * 0.5, 0.0),

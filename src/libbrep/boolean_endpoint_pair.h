@@ -117,6 +117,74 @@ boolean_curve_hits_are_endpoint_only(
 }
 
 
+// A closed rim may be a single trim or a chain of smooth segments.
+// At a join both trims report the same hit. Give the forward loop
+// walk a unique location by taking the start of the outgoing trim.
+static bool
+boolean_find_rim_vertex_hit(
+    const ON_Curve &curve,
+    double curve_parameter,
+    const ON_SimpleArray<ON_Curve *> &boundary,
+    const ON_Surface &surface,
+    double tolerance,
+    BooleanBoundaryEndpointHit &hit)
+{
+    if (!(tolerance > 0.0) || !std::isfinite(tolerance) ||
+	    !boolean_curve_parameter_is_endpoint(curve_parameter, curve.Domain(), ON_ZERO_TOLERANCE))
+	return false;
+
+    const ON_3dPoint endpoint = curve.PointAt(curve_parameter);
+    const ON_3dVector tangent = curve.TangentAt(curve_parameter);
+    if (!endpoint.IsValid() || !(tangent.Length() > ON_ZERO_TOLERANCE))
+	return false;
+    int index = -1;
+    for (int i = 0; i < boundary.Count(); ++i) {
+	if (!boundary[i])
+	    return false;
+	if (boundary[i]->PointAtStart().DistanceTo(endpoint) <= tolerance) {
+	    if (index >= 0)
+		return false;
+	    index = i;
+	}
+    }
+    if (index < 0)
+	return false;
+
+    const ON_Curve &next = *boundary[index];
+    const ON_3dPoint vertex = next.PointAtStart();
+    const ON_3dVector after = next.TangentAt(next.Domain().Min());
+    const ON_3dPoint model = surface.PointAt(endpoint.x, endpoint.y);
+    const auto coincident = [&](const ON_3dPoint &uv) {
+	const ON_3dPoint p = surface.PointAt(uv.x, uv.y);
+	return p.IsValid() && model.IsValid() && model.DistanceTo(p) <= INTERSECTION_TOL;
+    };
+    if (!vertex.IsValid() || !next.Domain().IsIncreasing() || !coincident(vertex) ||
+	    !(after.Length() > ON_ZERO_TOLERANCE) || tangent.IsParallelTo(after, ANGLE_TOL))
+	return false;
+    if (boundary.Count() == 1) {
+	if (!next.IsClosed())
+	    return false;
+    } else {
+	// Use only existing vertices here. A near hit or a corner
+	// can put the two branches on different sides of the cut.
+	const ON_Curve &prev = *boundary[(index + boundary.Count() - 1) % boundary.Count()];
+	const ON_3dVector before = prev.TangentAt(prev.Domain().Max());
+	const ON_3dPoint end = prev.PointAtEnd();
+	if (vertex.DistanceTo(endpoint) > ON_ZERO_TOLERANCE ||
+		!end.IsValid() || end.DistanceTo(endpoint) > std::min(tolerance, ON_ZERO_TOLERANCE) ||
+		!coincident(end) || before.IsParallelTo(after, ANGLE_TOL) != 1 ||
+		tangent.IsParallelTo(before, ANGLE_TOL))
+	    return false;
+    }
+
+    hit.m_point = vertex;
+    hit.m_boundary_curve_index = index;
+    hit.m_boundary_parameter = next.Domain().Min();
+    hit.m_curve_parameter = curve_parameter;
+    return true;
+}
+
+
 static bool
 boolean_find_exact_boundary_endpoint_hit(
     const ON_Curve *curve,

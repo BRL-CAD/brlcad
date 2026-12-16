@@ -9782,66 +9782,6 @@ boolean_find_near_boundary_endpoint_hit(
 }
 
 
-/* A one-curve closed trim has one topological seam vertex represented by both
- * ends of its parameter domain.  The ordinary endpoint finder deliberately
- * rejects boundary vertices because a multi-curve loop can make their path
- * ownership ambiguous.  For a single closed trim there is only one canonical
- * choice, so represent the seam by the start of that curve. */
-static bool
-boolean_find_closed_boundary_seam_endpoint_hit(
-    const ON_Curve *curve,
-    double curve_parameter,
-    const ON_SimpleArray<ON_Curve *> &boundary,
-    const ON_Surface *surface,
-    double parameter_tolerance,
-    BooleanBoundaryEndpointHit &hit)
-{
-    if (curve == NULL || surface == NULL || boundary.Count() != 1 ||
-	boundary[0] == NULL || !boundary[0]->IsClosed() ||
-	!(parameter_tolerance > 0.0) || !std::isfinite(parameter_tolerance))
-    {
-	return false;
-    }
-
-    ON_Interval curve_domain = curve->Domain();
-    ON_Interval boundary_domain = boundary[0]->Domain();
-    curve_domain.MakeIncreasing();
-    boundary_domain.MakeIncreasing();
-    if (!curve_domain.IsIncreasing() || !boundary_domain.IsIncreasing() ||
-	!boolean_curve_parameter_is_endpoint(curve_parameter, curve_domain,
-	    ON_ZERO_TOLERANCE))
-    {
-	return false;
-    }
-
-    const ON_3dPoint endpoint = curve->PointAt(curve_parameter);
-    const ON_3dPoint seam = boundary[0]->PointAt(boundary_domain.Min());
-    const ON_3dPoint model_endpoint = endpoint.IsValid() ?
-	surface->PointAt(endpoint.x, endpoint.y) : ON_3dPoint::UnsetPoint;
-    const ON_3dPoint model_seam = seam.IsValid() ?
-	surface->PointAt(seam.x, seam.y) : ON_3dPoint::UnsetPoint;
-    const ON_3dVector curve_tangent = curve->TangentAt(curve_parameter);
-    const ON_3dVector boundary_tangent =
-	boundary[0]->TangentAt(boundary_domain.Min());
-    if (!endpoint.IsValid() || !seam.IsValid() ||
-	!model_endpoint.IsValid() || !model_seam.IsValid() ||
-	endpoint.DistanceTo(seam) > parameter_tolerance ||
-	model_endpoint.DistanceTo(model_seam) > INTERSECTION_TOL ||
-	curve_tangent.Length() <= ON_ZERO_TOLERANCE ||
-	boundary_tangent.Length() <= ON_ZERO_TOLERANCE ||
-	curve_tangent.IsParallelTo(boundary_tangent, ANGLE_TOL) != 0)
-    {
-	return false;
-    }
-
-    hit.m_point = seam;
-    hit.m_boundary_curve_index = 0;
-    hit.m_boundary_parameter = boundary_domain.Min();
-    hit.m_curve_parameter = curve_parameter;
-    return true;
-}
-
-
 // A cut extending a straight hole edge meets two trims at one vertex.
 // The forward loop walk has a unique start there: the outgoing trim.
 // Reject a cut that doubles back along either trim or meets two vertices.
@@ -9907,7 +9847,7 @@ boolean_find_inner_loop_endpoint(
     LoopCut cut)
 {
     const ON_Curve *geometry = curve.Curve();
-    if (geometry == NULL || face == NULL || face->m_face == NULL ||
+    if (geometry == NULL || face == NULL || face->m_face == NULL || !face->m_face->SurfaceOf() ||
 	!(parameter_tolerance > 0.0) || !std::isfinite(parameter_tolerance))
     {
 	return false;
@@ -9942,9 +9882,9 @@ boolean_find_inner_loop_endpoint(
 	// A chain turning around a cutter edge can meet the same seam
 	// vertex as a single cut across an annulus.
 	if (cut != LoopCut::SameHole &&
-	    boolean_find_closed_boundary_seam_endpoint_hit(geometry,
-		curve_parameter, boundary, face->m_face->SurfaceOf(),
-		parameter_tolerance, boundary_hit))
+	    (boundary.Count() == 1 || cut == LoopCut::Annulus) &&
+	    boolean_find_rim_vertex_hit(*geometry, curve_parameter, boundary,
+		*face->m_face->SurfaceOf(), parameter_tolerance, boundary_hit))
 	    return true;
 	return cut != LoopCut::Annulus &&
 	    boolean_find_near_boundary_endpoint_hit(geometry, curve_parameter,
