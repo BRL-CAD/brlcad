@@ -3922,7 +3922,12 @@ append_ssi_segment(const SSIPolylineSample &start, const SSIPolylineSample &end,
     ON_3dPointArray &model, ON_3dPointArray &uvA, ON_3dPointArray &uvB)
 {
     const double length = start.point.DistanceTo(end.point);
-    if (depth < MAX_SSI_DEPTH && length > tolerance && !budget.IsBudgetExceeded()) {
+    // Limit the search for intersection samples separately from chord
+    // refinement. Even when both lifts already agree, a curved section
+    // can still miss the chord after the last solve. Allow another
+    // block of bisections for these samples under the same work budget.
+    constexpr int max_chord_depth = 2 * MAX_SSI_DEPTH;
+    if (depth < max_chord_depth && length > tolerance && !budget.IsBudgetExceeded()) {
 	SSIPolylineSample mid;
 	mid.a = 0.5 * (start.a + end.a);
 	mid.b = 0.5 * (start.b + end.b);
@@ -3932,13 +3937,16 @@ append_ssi_segment(const SSIPolylineSample &start, const SSIPolylineSample &end,
 	// Reserve most of the distance allowance for chord error.
 	const double solve_tolerance = 0.25 * tolerance;
 	const bool valid = a.IsValid() && b.IsValid();
-	const bool disagree = valid && a.DistanceTo(b) > tolerance;
+	const double gap = valid ? a.DistanceTo(b) : 0.0;
+	const bool disagree = gap > tolerance;
+	const bool solved = valid && gap < solve_tolerance;
 	if (valid && (disagree || a.DistanceTo(chord) > tolerance ||
-		b.DistanceTo(chord) > tolerance) && budget.ConsumeCandidatePair() &&
-	    newton_ssi(mid.a.x, mid.a.y, mid.b.x, mid.b.y,
-		first.m_surf, second.m_surf, solve_tolerance))
+		b.DistanceTo(chord) > tolerance) &&
+	    (solved || depth < MAX_SSI_DEPTH) && budget.ConsumeCandidatePair() &&
+	    (solved || newton_ssi(mid.a.x, mid.a.y, mid.b.x, mid.b.y,
+		first.m_surf, second.m_surf, solve_tolerance)))
 	{
-	    mid.point = first.m_surf->PointAt(mid.a.x, mid.a.y);
+	    mid.point = solved ? a : first.m_surf->PointAt(mid.a.x, mid.a.y);
 	    // Limit excursions near other branches.  Inside the sphere
 	    // on this chord both child chords are strictly shorter.
 	    if (mid.point.IsValid() && mid.point.DistanceTo(chord) < 0.5 * length) {

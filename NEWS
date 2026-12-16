@@ -13,6 +13,7 @@ changes made.  See document footer for additional details.
 --- 202X-XX-XX  Release 7.48.0                                     ---
 ----------------------------------------------------------------------
 
+* refined B-Rep intersection curves along curved rims - Cliff Yapp
 * preserved long B-Rep cuts between nearly parallel planes - Cliff Yapp
 * handled point contacts on clipped B-Rep polylines - Cliff Yapp
 * separated nearby branches of B-Rep intersection curves - Cliff Yapp

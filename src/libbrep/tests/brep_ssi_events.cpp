@@ -107,6 +107,22 @@ valid_ssi_curve(const char *curve_name, const ON_Curve *curve)
 
 
 static bool
+ssi_sample_agrees(const ON_SSX_EVENT &event, const ON_Surface *surfaceA,
+    const ON_Surface *surfaceB, double parameter, double tolerance)
+{
+    const ON_3dPoint model = event.m_curve3d->PointAt(parameter);
+    const ON_3dPoint uv = event.m_curveA->PointAt(parameter);
+    const ON_3dPoint st = event.m_curveB->PointAt(parameter);
+    const double a = surfaceA->PointAt(uv.x, uv.y).DistanceTo(model);
+    const double b = surfaceB->PointAt(st.x, st.y).DistanceTo(model);
+    if (a <= tolerance && b <= tolerance)
+	return true;
+    bu_log("SSI sample residuals exceed tolerance: A=%g B=%g\n", a, b);
+    return false;
+}
+
+
+static bool
 coherent_ssi_event(const ON_SSX_EVENT &event,
 		   const ON_Surface *surfaceA,
 		   const ON_Surface *surfaceB,
@@ -124,18 +140,8 @@ coherent_ssi_event(const ON_SSX_EVENT &event,
 	 ++sample_index) {
 	const double parameter = domain.ParameterAt(
 	    (double)sample_index / SSI_COHERENCE_SAMPLE_COUNT);
-	const ON_3dPoint point3d = event.m_curve3d->PointAt(parameter);
-	const ON_3dPoint pointA = event.m_curveA->PointAt(parameter);
-	const ON_3dPoint pointB = event.m_curveB->PointAt(parameter);
-	const double residualA =
-	    surfaceA->PointAt(pointA.x, pointA.y).DistanceTo(point3d);
-	const double residualB =
-	    surfaceB->PointAt(pointB.x, pointB.y).DistanceTo(point3d);
-	if (residualA > tolerance || residualB > tolerance) {
-	    bu_log("SSI sample residuals exceed tolerance: "
-		   "A=%g B=%g\n", residualA, residualB);
+	if (!ssi_sample_agrees(event, surfaceA, surfaceB, parameter, tolerance))
 	    return false;
-	}
     }
     return true;
 }
@@ -231,6 +237,57 @@ check_sampled_section()
     for (const auto *curve : {event.m_curve3d, event.m_curveA, event.m_curveB}) {
 	if (curve->Degree() != 3 || curve->SpanCount() >= spans / 4 ||
 		curve->SpanCount() != event.m_curve3d->SpanCount())
+	    return 1;
+    }
+    return 0;
+}
+
+
+// Both extrusions start at the same parabola. Rational weights
+// concentrate the curvature in a small part of its parameter domain.
+// The surface samples agree even when the chords miss the rim.
+static int
+check_curved_common_rim()
+{
+    constexpr double width = 32.0;
+    constexpr double weight = 1.0 / 32.0;
+    constexpr double slope = 0.012;
+    constexpr double tolerance = 1.0e-6;
+    ON_NurbsSurface a(3, true, 3, 2, 3, 2), b(3, true, 3, 2, 3, 2);
+    for (auto *wall : {&a, &b}) {
+	for (int i : {0, 1}) {
+	    const double height = i * width;
+	    const double offset = wall == &a ? 0.0 : slope * height;
+	    if (!wall->SetKnot(0, i, 0.0) || !wall->SetKnot(0, i + 2, 1.0) ||
+		!wall->SetKnot(1, i, i))
+		return 1;
+	    for (int j : {0, 1, 2}) {
+		const double w = j == 0 ? weight * weight : (j == 1 ? weight : 1.0);
+		const double x = 0.5 * j * width;
+		const double y = offset + (j == 1 ? 2.0 * width : 0.0);
+		if (!wall->SetCV(j, i, ON_4dPoint(w * x, w * y, w * height, w)))
+		    return 1;
+	    }
+	}
+	if (!wall->IsValid())
+	    return 1;
+    }
+
+    ON_ClassArray<ON_SSX_EVENT> events;
+    if (ON_Intersect(&a, &b, events, tolerance) != 1 || events.Count() != 1)
+	return 1;
+    const ON_SSX_EVENT &event = events[0];
+    if (!valid_ssi_curve("rim", event.m_curve3d) ||
+	!valid_ssi_curve("rim A", event.m_curveA) || !valid_ssi_curve("rim B", event.m_curveB) ||
+	!coherent_ssi_event(event, &a, &b, tolerance))
+	return 1;
+    const int spans = event.m_curve3d->SpanCount();
+    std::vector<double> knots(spans + 1);
+    if (!event.m_curve3d->GetSpanVector(knots.data()))
+	return 1;
+    for (int i = 0; i < spans; ++i) {
+	const double mid = 0.5 * (knots[i] + knots[i + 1]);
+	if (!ssi_sample_agrees(event, &a, &b, mid, tolerance))
 	    return 1;
     }
     return 0;
@@ -3174,7 +3231,7 @@ main(int, char *argv[])
     const ON_3dPoint rim_offset(0.000148, 0.002028, -0.000643);
     const double refinement_scale = 16.0;
     return check_sample_order() + check_sampled_section() + check_section_knot() +
-	check_short_open_section() +
+	check_short_open_section() + check_curved_common_rim() +
 	check_affine_planar_events() + check_shallow_plane_section() +
 	check_planar_ruled_events() +
 	check_planar_parallel_ruled_events() +
