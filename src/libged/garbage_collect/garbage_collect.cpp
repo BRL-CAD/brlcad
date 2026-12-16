@@ -228,29 +228,28 @@ ged_garbage_collect_core(struct ged *gedp, int argc, const char *argv[])
     FOR_ALL_DIRECTORY_END;
     db_close(gc_wdbp->dbip);
 
+    /* Verify the compacted database via a standalone read-write handle
+     * (avoiding read-only mapped-file caching on Windows) before closing
+     * or modifying the live database. */
+    {
+	struct db_i *check_dbip = db_open(bu_vls_cstr(&working_file), DB_OPEN_READWRITE);
+	if (!check_dbip || db_dirbuild(check_dbip) < 0) {
+	    if (check_dbip)
+		db_close(check_dbip);
+	    bu_vls_printf(gedp->ged_result_str, "ERROR: %s was not opened successfully!  Something is very wrong.  Aborting garbage collect, database unchanged\n", bu_vls_cstr(&working_file));
+	    ret = BRLCAD_ERROR;
+	    goto gc_cleanup;
+	}
 
-    // If we got this far, we need to close the current database, open the new
-    // one, and verify the data
-    av[0] = "closedb";
-    av[1] = NULL;
-    ged_exec_closedb(gedp, 1, (const char **)av);
-    av[0] = "opendb";
-    av[1] = bu_vls_cstr(&working_file);
-    av[2] = NULL;
-    if (ged_exec_opendb(gedp, 2, (const char **)av) != BRLCAD_OK) {
-	bu_vls_printf(gedp->ged_result_str, "ERROR: %s was not opened successfully!  Something is very wrong.  Aborting garbage collect, database unchanged\n", bu_vls_cstr(&working_file));
-	ret = BRLCAD_ERROR;
-	goto gc_cleanup;
+	db_update_nref(check_dbip);
+	path_cnt = db_ls(check_dbip, DB_LS_TOPS, NULL, &paths);
+	for (int i = 0; i < path_cnt; i++) {
+	    new_top_objs.insert(std::string(paths[i]->d_namep));
+	}
+	bu_free(paths, "free db_ls output");
+	paths = NULL;
+	db_close(check_dbip);
     }
-
-    // See what we've got for tops objects in the new file
-    db_update_nref(gedp->dbip);
-    path_cnt = db_ls(gedp->dbip, DB_LS_TOPS, NULL, &paths);
-    for (int i = 0; i < path_cnt; i++) {
-	new_top_objs.insert(std::string(paths[i]->d_namep));
-    }
-    bu_free(paths, "free db_ls output");
-    paths = NULL;
 
     // Validate the current tops set against the original
     std::set_difference(old_top_objs.begin(), old_top_objs.end(), new_top_objs.begin(), new_top_objs.end(), std::inserter(missing_old_top_objs, missing_old_top_objs.end()));
@@ -271,19 +270,12 @@ ged_garbage_collect_core(struct ged *gedp, int argc, const char *argv[])
     }
     if (ret == BRLCAD_ERROR) {
 	bu_vls_printf(gedp->ged_result_str, "ERROR: %s has incorrect data!  Something is very wrong.  Aborting garbage collect, database unchanged\n", bu_vls_cstr(&working_file));
-	av[0] = "closedb";
-	av[1] = NULL;
-	ged_exec_closedb(gedp, 1, (const char **)av);
 	goto gc_cleanup;
     }
 
-    // Done verifying
-    av[0] = "closedb";
-    av[1] = NULL;
-    ged_exec_closedb(gedp, 1, (const char **)av);
-
     // Approaching the moment of truth, where we have to swap the new .g in for the
     // old one.  Time to back up the original file
+    db_sync(gedp->dbip);
     cfile.open(bu_vls_cstr(&fpath), std::ios::binary);
     ofile.open(bu_vls_cstr(&bkup_file), std::ios::binary);
     if (!cfile.is_open()) {
@@ -302,6 +294,14 @@ ged_garbage_collect_core(struct ged *gedp, int argc, const char *argv[])
     ofile << cfile.rdbuf();
     cfile.close();
     ofile.close();
+
+    av[0] = "closedb";
+    av[1] = NULL;
+    if (ged_exec_closedb(gedp, 1, (const char **)av) != BRLCAD_OK || gedp->dbip != DBI_NULL) {
+	bu_vls_printf(gedp->ged_result_str, "ERROR: unable to close %s, database unchanged.\n", bu_vls_cstr(&fpath));
+	ret = BRLCAD_ERROR;
+	goto gc_cleanup;
+    }
 
     // *Gulp* - here we go.  Swap the new file in for the old
     bu_file_delete(bu_vls_cstr(&fpath));
