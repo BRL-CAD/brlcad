@@ -258,12 +258,12 @@ struct mged_state {
      * cmd_running is set while a GED command owns the shared state so that
      * re-entrant command dispatch is blocked.  command_state is an
      * opaque, execution-scoped C++ object used for cooperative interrupts.
-     * log_drain_timer is the recurring Tcl timer token used to flush
+     * heartbeat_timer is the recurring Tcl timer token used to flush
      * accumulated bu_log output to the Tcl command prompt.  gui_thread_id
      * identifies the Tcl thread that owns Tk and the display contexts. */
     int cmd_running;
     void *command_state;
-    Tcl_TimerToken log_drain_timer;
+    Tcl_TimerToken heartbeat_timer;
     Tcl_ThreadId gui_thread_id;
 
     /* Staged shutdown state.  Tcl callbacks request shutdown and return; the
@@ -491,8 +491,8 @@ int mged_get_filename(int, const char **, void *, void*);
 int gui_output(void *clientData, void *str);
 void mged_pr_output(Tcl_Interp *interp);
 void mged_sem_log_init(void);
-void mged_start_log_drain_timer(struct mged_state *s);
-void mged_stop_log_drain_timer(struct mged_state *s);
+void mged_start_heartbeat(struct mged_state *s);
+void mged_stop_heartbeat(struct mged_state *s);
 void mged_output_cleanup(void);
 int mged_ged_exec_async(struct mged_state *s, int argc, const char *argv[]);
 int mged_ged_exec_with_events(struct mged_state *s, int argc, const char *argv[]);

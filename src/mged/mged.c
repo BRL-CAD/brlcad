@@ -194,7 +194,7 @@ mged_quiesce_tcl(struct mged_state *s)
 	(void)Tcl_Eval(s->interp, "catch {foreach id [after info] {after cancel $id}}");
     }
 
-    mged_stop_log_drain_timer(s);
+    mged_stop_heartbeat(s);
 
 #ifdef HAVE_TK
     /* This handler is process-global in Tk and retains s as ClientData.  It
@@ -2631,7 +2631,7 @@ main(int argc, char *argv[])
     s->dpy_string = NULL;
     s->cmd_running = 0;
     s->command_state = NULL;
-    s->log_drain_timer = NULL;
+    s->heartbeat_timer = NULL;
     s->gui_thread_id = NULL;
     s->shutdown_state = MGED_SHUTDOWN_RUNNING;
     s->shutdown_exitcode = 0;

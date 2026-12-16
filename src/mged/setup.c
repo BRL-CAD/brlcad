@@ -834,12 +834,12 @@ mged_setup(struct mged_state *s)
     mged_global_variable_setup(s);
     mged_variable_setup(s);
 
-    /* Start the recurring log-drain timer.  The timer fires every
+    /* Start the recurring heartbeat timer.  The timer fires every
      * 50 ms on the Tcl event loop and calls mged_pr_output(), which flushes
      * any bu_log output accumulated in the thread-safe buffer to the command
      * prompt.  This enables live streaming of intermediate output during long
      * GED commands that run in a worker thread. */
-    mged_start_log_drain_timer(s);
+    mged_start_heartbeat(s);
 
     /* Tcl needs to write nulls onto subscripted variable names */
     bu_vls_printf(&str, "%s(state)", MGED_DISPLAY_VAR);
