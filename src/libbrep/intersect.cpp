@@ -16300,6 +16300,25 @@ ON_Intersect(const ON_Surface *surfA,
 	}
     }
 
+    // A sample beyond a grazing exit can hide the crossing from the
+    // linking pass. Resolve the actual ends before looking for neighbors.
+    const auto beyond_rim = [&](int end, int rim, int interior) {
+	return ssi_past_rim(*surfA, *surfB, curve_uvA[end], curve_uvB[end],
+	    curve_uvA[rim], curve_uvB[rim], curve_uvA[interior], isect_tol) ||
+	    ssi_past_rim(*surfB, *surfA, curve_uvB[end], curve_uvA[end],
+		curve_uvB[rim], curve_uvA[rim], curve_uvB[interior], isect_tol);
+    };
+    for (auto *line : polylines) {
+	if (!line || line->Count() < 3)
+	    continue;
+	ON_SimpleArray<int> &polyline = *line;
+	if (beyond_rim(polyline[0], polyline[1], polyline[2]))
+	    polyline.Remove(0);
+	const int tip = polyline.Count() - 1;
+	if (tip >= 2 && beyond_rim(polyline[tip], polyline[tip - 1], polyline[tip - 2]))
+	    polyline.Remove(tip);
+    }
+
     // Merging assigns each sample to only one polyline.  A second
     // polyline sharing that point may need a connecting segment.  Two
     // complete loops have no loose ends, even when their UV endpoints
@@ -16316,6 +16335,17 @@ ON_Intersect(const ON_Surface *surfA,
 	return surfA->EvNormal(a.x, a.y, normalA) &&
 	    surfB->EvNormal(b.x, b.y, normalB) &&
 	    !normalA.IsParallelTo(normalB, ANGLE_TOL);
+    };
+    const auto crosses_boundary = [&](int index) {
+	const ON_2dPoint &a = curve_uvA[index];
+	const ON_2dPoint &b = curve_uvB[index];
+	return ssi_crosses_boundary(*rootA->m_surf, a, *rootB->m_surf, b) ||
+	    ssi_crosses_boundary(*rootB->m_surf, b, *rootA->m_surf, a);
+    };
+    // A transverse crossing has just one neighbor in this chart.
+    // Once connected, it cannot also extend to a nearby branch.
+    const auto terminates = [&](const ON_SimpleArray<int> &line, int index) {
+	return line.Count() > 1 && crosses_boundary(index) && transverse(index);
     };
     size_t num_curves = polylines.size();
     for (size_t i = 0; i < num_curves; i++) {
@@ -16349,6 +16379,10 @@ ON_Intersect(const ON_Surface *surfA,
 		    });
 		const SSIPointPair &pair = *std::min_element(ptpairs.begin(), last,
 		    SSIPointPair::parameter_order);
+		if (pair.distance3d > isect_tol &&
+		    (terminates(polyline1, pair.indexA) || terminates(polyline2, pair.indexB)))
+		    continue;
+
 		// Generate a seaming curve if there are currently no
 		// intersections.
 		// TODO: These curve-curve intersections are
@@ -16400,19 +16434,6 @@ ON_Intersect(const ON_Surface *surfA,
 	bool is_seam = (i >= num_curves);
 
 	ON_SimpleArray<int> &polyline = *polylines[i];
-	const auto beyond_rim = [&](int end, int rim, int interior) {
-	    return ssi_past_rim(*surfA, *surfB, curve_uvA[end], curve_uvB[end],
-		curve_uvA[rim], curve_uvB[rim], curve_uvA[interior], isect_tol) ||
-		ssi_past_rim(*surfB, *surfA, curve_uvB[end], curve_uvA[end],
-		    curve_uvB[rim], curve_uvA[rim], curve_uvB[interior], isect_tol);
-	};
-	if (!is_seam && polyline.Count() >= 3 &&
-	    beyond_rim(polyline[0], polyline[1], polyline[2]))
-	    polyline.Remove(0);
-	const int tip = polyline.Count() - 1;
-	if (!is_seam && tip >= 2 &&
-	    beyond_rim(polyline[tip], polyline[tip - 1], polyline[tip - 2]))
-	    polyline.Remove(tip);
 	int startpoint = polyline[0];
 	int endpoint = polyline[polyline.Count() - 1];
 
@@ -16467,10 +16488,6 @@ ON_Intersect(const ON_Surface *surfA,
 	    end = next;
 	}
 
-	const auto crosses_boundary = [&](const SSIPolylineSample &pt) {
-	    return ssi_crosses_boundary(*rootA->m_surf, pt.a, *rootB->m_surf, pt.b) ||
-		ssi_crosses_boundary(*rootB->m_surf, pt.b, *rootA->m_surf, pt.a);
-	};
 	// Decide closure on the original samples.  Appending the first UV
 	// point again on an already closed section changes its parameterization.
 	// Refining a closing chord between distinct boundary crossings
@@ -16483,7 +16500,7 @@ ON_Intersect(const ON_Surface *surfA,
 	    fabs(start.b.x - end.b.x) < max_dist_uB &&
 	    fabs(start.b.y - end.b.y) < max_dist_vB &&
 	    (endpoint_distance <= isect_tol ||
-		(!crosses_boundary(start) && !crosses_boundary(end))))
+		(!crosses_boundary(startpoint) && !crosses_boundary(endpoint))))
 	{
 	    const ON_Line chord(start.point, end.point);
 	    for (int j = 1; j < polyline.Count() - 1; ++j) {

@@ -2151,6 +2151,48 @@ check_truncated_cylinder_section(double offset)
 
 
 static int
+check_tapered_rim_crossings(const ON_3dVector &shift)
+{
+    // Two expanding elliptical walls have nearly coincident upper rims.
+    // Both arcs run from the periodic seam to the lower of the two rims.
+    // A link from there to the other arc adds a false cut.
+    const double height = 240.0;
+    const double offset = 140.0;
+    const auto taper = [](ON_NurbsSurface &wall, const ON_3dPoint &base,
+	    const ON_3dPoint &end) {
+	const ON_Plane bottom(base, ON_3dVector::XAxis, ON_3dVector::YAxis);
+	const ON_Plane top(end, ON_3dVector::XAxis, ON_3dVector::YAxis);
+	const double width = 84.0;
+	ON_NurbsCurve a, b;
+	return ON_Ellipse(bottom, width, 20.0).GetNurbForm(a) &&
+	    ON_Ellipse(top, width, 160.0).GetNurbForm(b) &&
+	    a.SetDomain(0.0, 1.0) && b.SetDomain(0.0, 1.0) &&
+	    wall.CreateRuledSurface(a, b) && wall.IsValid();
+    };
+    const ON_3dPoint end(0, 0, height);
+    ON_NurbsSurface a, b;
+    if (!taper(a, ON_3dPoint(0, -offset, 0), end) ||
+	!taper(b, ON_3dPoint(0, offset, 0) + shift, end + shift))
+	return 1;
+
+    for (int order = 0; order < 2; ++order) {
+	ON_ClassArray<ON_SSX_EVENT> events;
+	if (!transverse_sections(order ? &b : &a, order ? &a : &b, 2, false, events))
+	    return 1;
+	for (int i = 0; i < events.Count(); ++i) {
+	    const ON_Curve &arc = *events[i].m_curve3d;
+	    const double z = std::max(arc.PointAtStart().z, arc.PointAtEnd().z);
+	    if (std::fabs(z - height) > SSI_INTERSECTION_TOLERANCE) {
+		bu_log("Tapered section %d missed the upper rim in order %d\n", i, order);
+		return 1;
+	    }
+	}
+    }
+    return 0;
+}
+
+
+static int
 check_disjoint_cylinder_sections(double height, double clearance, bool closed)
 {
     // Offset the axes so the two sections come close but never meet.
@@ -3050,6 +3092,9 @@ main(int, char *argv[])
 	check_truncated_cylinder_section(end_offset) +
 	check_truncated_cylinder_section(-end_offset) +
 	check_truncated_cylinder_section(0.0) +
+	// The second offset leaves a subdivision sample just past the rim.
+	check_tapered_rim_crossings(ON_3dVector(-0.000105, -0.0008, 0.0002)) +
+	check_tapered_rim_crossings(ON_3dVector(-0.00012, -0.001, 0.0002)) +
 	check_disjoint_cylinder_sections(200.0, 0.2, true) +
 	check_disjoint_cylinder_sections(24.0, 0.005, false) +
 	check_parallel_cylinder_sections(5.0, 5.0, 9.98, false) +

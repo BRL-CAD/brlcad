@@ -13,6 +13,7 @@ changes made.  See document footer for additional details.
 --- 202X-XX-XX  Release 7.48.0                                     ---
 ----------------------------------------------------------------------
 
+* stopped B-Rep cuts from extending past surface rims - Cliff Yapp
 * sped up B-Rep checks on long intersection polylines - Cliff Yapp
 * closed B-Rep unions at shallow wall intersections - Cliff Yapp
 * avoided false B-Rep cuts between nearly tangent rims - Cliff Yapp
