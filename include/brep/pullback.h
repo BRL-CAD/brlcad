@@ -232,15 +232,15 @@ namespace brlcad {
      * private; immutable span/bounding-box preparation may be shared explicitly
      * by related jobs and remains bounded by their context lifetimes.
      */
-    class BREP_EXPORT PullbackContext {
+    class PullbackContext {
     public:
-        PullbackContext();
-        ~PullbackContext();
+        BREP_EXPORT PullbackContext();
+        BREP_EXPORT ~PullbackContext();
 
         PullbackContext(const PullbackContext &) = delete;
         PullbackContext &operator=(const PullbackContext &) = delete;
 
-        bool SurfaceClosestPoint(const ON_Surface *surf,
+        BREP_EXPORT bool SurfaceClosestPoint(const ON_Surface *surf,
                                  const ON_3dPoint& point,
                                  ON_2dPoint& surface_point,
                                  ON_3dPoint& lifted_point,
@@ -252,7 +252,7 @@ namespace brlcad {
         /** Refine a closest point from a known adjacent UV.  This is the
          * continuity fast path used between successive samples of one edge;
          * the caller remains responsible for applying its lift tolerance. */
-        bool SurfaceClosestPointFromSeed(const ON_Surface *surf,
+        BREP_EXPORT bool SurfaceClosestPointFromSeed(const ON_Surface *surf,
                                          const ON_3dPoint& point,
                                          const ON_2dPoint& seed,
                                          ON_2dPoint& surface_point,
@@ -263,7 +263,7 @@ namespace brlcad {
                                          const ON_Interval *cached_domains = NULL,
                                          double refinement_tolerance = 0.0);
 
-        PullbackStatistics Statistics() const;
+        BREP_EXPORT PullbackStatistics Statistics() const;
 
         /**
          * Create an independent pullback job which shares only this context's
@@ -271,7 +271,8 @@ namespace brlcad {
          * state and statistics remain private to the returned context, so the
          * jobs may run concurrently on the same read-only surface.
          */
-        std::shared_ptr<PullbackContext> ForkWithSharedSurfaceCache() const;
+        BREP_EXPORT std::shared_ptr<PullbackContext>
+        ForkWithSharedSurfaceCache() const;
 
     private:
         struct Impl;

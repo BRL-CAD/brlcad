@@ -51,9 +51,9 @@ struct cdt_chart_vertex {
 /* A topology-aware planar adapter for one B-Rep face.  Chart coordinates are
  * used only by the constrained triangulator; native UV remains authoritative
  * for evaluating the original surface. */
-class BREP_EXPORT cdt_face_chart {
+class cdt_face_chart {
 public:
-    bool build(const ON_BrepFace &face,
+    BREP_EXPORT bool build(const ON_BrepFace &face,
 	const std::vector<std::pair<double, double>> &native_points,
 	const std::vector<int> &outer,
 	const std::vector<std::vector<int>> &holes,
@@ -62,7 +62,7 @@ public:
 	const std::vector<const ON_3dPoint *> &points_3d,
 	const std::vector<cdt_topo_vertex_id> &topology_vertices,
 	cdt_topo_vertex_id preferred_pole = CDT_TOPOLOGY_ID_NONE);
-    bool build(const ON_BrepFace &face,
+    BREP_EXPORT bool build(const ON_BrepFace &face,
 	const std::vector<std::pair<double, double>> &native_points,
 	const std::vector<int> &outer,
 	const std::vector<std::vector<int>> &holes,
@@ -73,35 +73,36 @@ public:
 	cdt_topo_vertex_id preferred_pole,
 	bool allow_boundary_approximation);
 
-    void index_pullback_seeds();
-    bool native_to_chart(const ON_2dPoint &native_uv,
+    BREP_EXPORT void index_pullback_seeds();
+    BREP_EXPORT bool native_to_chart(const ON_2dPoint &native_uv,
 	ON_2dPoint &chart_uv) const;
-    bool chart_to_native(const ON_2dPoint &chart_uv,
+    BREP_EXPORT bool chart_to_native(const ON_2dPoint &chart_uv,
 	ON_2dPoint &native_uv) const;
-    bool triangle_interior_sample(const int chart_triangle[3],
+    BREP_EXPORT bool triangle_interior_sample(const int chart_triangle[3],
 	ON_2dPoint &native_uv) const;
-    bool triangle_centroid_sample(const int chart_triangle[3],
+    BREP_EXPORT bool triangle_centroid_sample(const int chart_triangle[3],
 	ON_2dPoint &native_uv) const;
-    int triangle_orientation(const int chart_triangle[3]) const;
-    bool edge_midpoint_sample(const int chart_edge[2],
+    BREP_EXPORT int triangle_orientation(const int chart_triangle[3]) const;
+    BREP_EXPORT bool edge_midpoint_sample(const int chart_edge[2],
 	ON_2dPoint &native_uv, ON_2dPoint &chart_uv) const;
-    int add_refinement_point(long native_point,
+    BREP_EXPORT int add_refinement_point(long native_point,
 	const ON_2dPoint &native_uv, const ON_2dPoint &chart_uv,
 	const int chart_edge[2] = NULL);
     /* Separate non-topological edge samples whose trim pullback has stalled
      * at or crossed an endpoint within the edge's modeling tolerance. */
-    size_t repair_toleranced_edge_endpoint_samples(
+    BREP_EXPORT size_t repair_toleranced_edge_endpoint_samples(
 	const std::vector<int> &native_path,
 	const std::vector<const ON_3dPoint *> &points_3d,
 	double tolerance);
 
     /* Empty cap charts are returned only when a complete analytic sphere
      * can be cut through existing samples on both sides of its B-Rep seam. */
-    bool sphere_caps(ON_2dPoint &cut, std::vector<cdt_face_chart> &caps, bool meridian = false) const;
+    BREP_EXPORT bool sphere_caps(ON_2dPoint &cut,
+	std::vector<cdt_face_chart> &caps, bool meridian = false) const;
     double sphere_radius() const { return m_sphere.radius; }
 
-    long native_point(int chart_point) const;
-    bool partition_components(std::vector<cdt_face_chart> &components,
+    BREP_EXPORT long native_point(int chart_point) const;
+    BREP_EXPORT bool partition_components(std::vector<cdt_face_chart> &components,
 	std::string *failure = NULL) const;
     cdt_face_chart_id id() const { return m_id; }
     enum cdt_face_chart_type type() const { return m_type; }
