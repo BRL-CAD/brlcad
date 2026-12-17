@@ -15896,7 +15896,8 @@ make_result_from_loops(const std::list<ON_SimpleArray<ON_Curve *> > &loops)
 // the same cut.  Two arcs between the same nodes can also bound a lens,
 // so require coincidence of the entire lifted curves.
 static bool
-arrangement_segments_retrace(const CurveSegment &a, const CurveSegment &b)
+arrangement_segments_retrace(const CurveSegment &a, const CurveSegment &b,
+    double tolerance = arrangement_coincidence_tolerance())
 {
     if (arrangement_segment_node_orientation(a, b) != -1)
 	return false;
@@ -15904,7 +15905,53 @@ arrangement_segments_retrace(const CurveSegment &a, const CurveSegment &b)
     std::unique_ptr<ON_Curve> first(a.Curve());
     std::unique_ptr<ON_Curve> second(b.Curve());
     return first && second && arrangement_curves_have_certified_model_coincidence(
-	a.tolerance.surface, *first, b.tolerance.surface, *second, -1);
+	a.tolerance.surface, *first, b.tolerance.surface, *second, -1, tolerance);
+}
+
+
+// At a seam a cut can run past a junction and return along the same
+// path. The two edges balance, but the turn encloses no material.
+// Remove it before pairing the other edges at the junction. A narrow
+// lens can have the same incidence, so require agreement to roundoff.
+static bool
+prune_retraced_branches(BooleanArrangement &arrangement)
+{
+    using Edge = BooleanArrangement::Edge;
+    bool pruned = false;
+    for (const auto &node : arrangement.endpoint_incidences) {
+	const auto &tip = node.second;
+	if (tip.size() != 2 || tip[0].outgoing == tip[1].outgoing)
+	    continue;
+	const size_t incoming = tip[0].outgoing ? 1 : 0;
+	Edge &in = arrangement.edges[tip[incoming].edge_index];
+	Edge &out = arrangement.edges[tip[1 - incoming].edge_index];
+	const auto &a = in.segment, &b = out.segment;
+	if (!in.selected || !out.selected ||
+	    in.selection_basis != Edge::CLASSIFIED_NONCOINCIDENT ||
+	    out.selection_basis != Edge::CLASSIFIED_NONCOINCIDENT ||
+	    a.from.source_loop != b.from.source_loop || !a.from.HasSameTopologyNode(b.to) ||
+	    a.from.HasSameTopologyNode(a.to) || !a.tolerance.surface)
+	    continue;
+
+	const auto junction = arrangement.endpoint_incidences.find(a.from.node_id);
+	if (junction == arrangement.endpoint_incidences.end())
+	    continue;
+	BooleanNodeEdges adjacent;
+	if (!adjacent.Collect(arrangement, junction->second) || adjacent.incoming.size() < 2)
+	    continue;
+	const double roundoff = boolean_coordinate_roundoff_tolerance(
+	    a.tolerance.surface->BoundingBox());
+	if (!arrangement_segments_retrace(a, b, roundoff))
+	    continue;
+
+	for (Edge *edge : {&in, &out}) {
+	    edge->selected = false;
+	    edge->selection_basis = Edge::NOT_SELECTED;
+	    edge->selection_reason = "retraced branch";
+	}
+	pruned = true;
+    }
+    return pruned;
 }
 
 
@@ -16443,8 +16490,9 @@ loop_boolean_impl(
     arrangement.BuildEndpointIncidences();
     bool transitions_built = false;
     BooleanArrangement closed_path_arrangement(arrangement);
+    const bool retraced = prune_retraced_branches(closed_path_arrangement);
     if (prune_arrangement_edges_without_closed_material_paths(
-	    closed_path_arrangement, loop1, loop2, tolerance, op))
+	    closed_path_arrangement, loop1, loop2, tolerance, op) || retraced)
     {
 	closed_path_arrangement.BuildEndpointIncidences();
 	if (build_arrangement_transitions(closed_path_arrangement, loop1, loop2,

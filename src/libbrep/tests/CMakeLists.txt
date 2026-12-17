@@ -1356,6 +1356,17 @@ foreach(order IN ITEMS forward reverse)
     --ray-tolerance 0.000005 TIMEOUT_SECONDS 120
   )
 endforeach()
+# A clipped section doubles back along the seam for 0.00015 mm.
+# The two uses enclose no material. Moving the cutter instead changes
+# the exit by more than 0.01 mm on this nearly tangent ray.
+foreach(order forward reverse)
+  add_brep_boolean_success_case(
+    brep_boolean_seam_return_${order} brep_boolean_trim_ends seam_return_${order}.r
+    --require-faces 7 --require-trim-closure --require-material-match
+    --require-interval 8700,0,1550.81086107225,0,-1,0,245.402064675,248.373780792
+    --ray-tolerance 0.000005
+  )
+endforeach()
 # A shallow crossing ends on a long side. The cut must reach the
 # same vertex when the face is split and when each piece is clipped.
 # The return at that vertex separates two material intervals.
