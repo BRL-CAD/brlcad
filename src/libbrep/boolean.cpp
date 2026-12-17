@@ -41001,16 +41001,16 @@ evaluate_scaled_boolean(ON_Brep *result, const ON_Brep &first,
 // section precision. Recompute both sides relative to a common origin
 // to reduce cancellation without changing any physical tolerances.
 static int
-retry_centered_subtraction(ON_Brep *result, const ON_Brep &body,
-    const ON_Brep &cutter, brep_boolean_failure_info *failure)
+retry_centered_cut(ON_Brep *result, const ON_Brep &first,
+    const ON_Brep &second, op_type operation, brep_boolean_failure_info *failure)
 {
-    ON_BoundingBox bounds(body.BoundingBox());
-    bounds.Union(cutter.BoundingBox());
+    ON_BoundingBox bounds(first.BoundingBox());
+    bounds.Union(second.BoundingBox());
     const ON_3dVector shift = ON_3dPoint::Origin - bounds.Center();
     if (shift.IsZero())
 	return BREP_BOOLEAN_INDETERMINATE;
 
-    ON_Brep left(body), right(cutter);
+    ON_Brep left(first), right(second);
     if (!left.Translate(shift) || !right.Translate(shift) || !left.IsValid() || !right.IsValid())
 	return BREP_BOOLEAN_INDETERMINATE;
 
@@ -41018,7 +41018,7 @@ retry_centered_subtraction(ON_Brep *result, const ON_Brep &body,
     BooleanEvaluationScope trial(failure);
     try {
 	ON_Brep candidate;
-	const int status = evaluate_boolean(&candidate, &left, &right, BOOLEAN_DIFF);
+	const int status = evaluate_boolean(&candidate, &left, &right, operation);
 	if (status == BREP_BOOLEAN_BUDGET_EXCEEDED || status == BREP_BOOLEAN_INTERNAL_ERROR)
 	    return status;
 	const double limit = boolean_rim_contact ? INTERSECTION_TOL : BN_TOL_DIST;
@@ -41298,11 +41298,14 @@ ON_Boolean(ON_Brep *evaluated_brep, const ON_Brep *brep1,
 	    status = evaluate_boolean(evaluated_brep, brep1, brep2, operation,
 		BREP_EDGE_MISS_TOLERANCE, true);
 	}
-	if (status == BREP_BOOLEAN_INDETERMINATE && refine_cut && operation == BOOLEAN_DIFF &&
-	    failure->reason == BREP_BOOLEAN_FAILURE_REASON_OPEN_SSI_MISSING_MATE &&
-	    boolean_polygonal_boundary(*brep2) && !boolean_polygonal_boundary(*brep1))
+	if (status == BREP_BOOLEAN_INDETERMINATE && refine_cut &&
+	    failure->reason == BREP_BOOLEAN_FAILURE_REASON_OPEN_SSI_MISSING_MATE)
 	{
-	    status = retry_centered_subtraction(evaluated_brep, *brep1, *brep2, failure);
+	    // Either operand can provide the clip in an intersection.
+	    // Keep the original order so face indices survive the retry.
+	    const bool clip = boolean_polygonal_boundary(*brep2);
+	    if ((clip || operation == BOOLEAN_INTERSECT) && clip != boolean_polygonal_boundary(*brep1))
+		status = retry_centered_cut(evaluated_brep, *brep1, *brep2, operation, failure);
 	}
 	// A thin overlap can put both rims within stitching distance.
 	// Resolve the section before choosing between competing mates.

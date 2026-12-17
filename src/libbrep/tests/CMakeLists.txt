@@ -820,6 +820,16 @@ foreach(order shared swapped)
   )
 endforeach()
 
+# Clipping the hollow extrusion close to its elliptical rim can
+# leave the cut without a matching edge on the planar operand.
+foreach(order clip clip_first)
+  add_brep_boolean_success_case(
+    brep_boolean_tangent_rims_${order} brep_boolean_tangent_rims ${order}.r
+    --require-faces 9 --max-trim-gap 0.0001 --require-material-match
+    --ray-tolerance 0.000005
+  )
+endforeach()
+
 # The bore and plug share a conical surface with opposite winding.
 # Subdividing their whole contact area exhausted the intersection budget.
 add_brep_boolean_fixture(brep_boolean_cone_axis)
