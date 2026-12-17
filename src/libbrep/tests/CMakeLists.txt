@@ -859,6 +859,18 @@ add_brep_boolean_success_case(
   --ray-tolerance 0.000005
 )
 
+# The end of the insert overlaps a chain of three sides. A second
+# junction needs a short edge between two distinct corners. The ray
+# beside that edge passes even with the corners merged, so also check
+# that the model and trim endpoints agree.
+add_brep_boolean_success_case(
+  brep_boolean_tangent_rims_insert brep_boolean_tangent_rims insert.r
+  TIMEOUT_SECONDS 180
+  --require-faces 34 --require-trim-closure --require-material-match
+  --ray-tolerance 0.000005
+  --require-interval 800.175680475,1998.772065868,3436.531009749,-0.086824111,0.087155858,-0.992403865,0.019860006,1.122995132
+)
+
 # The bore and plug share a conical surface with opposite winding.
 # Subdividing their whole contact area exhausted the intersection budget.
 add_brep_boolean_fixture(brep_boolean_cone_axis)
