@@ -10483,8 +10483,13 @@ close_certified_outer_inner_loop_pairs(
 	return false;
 
     std::vector<BooleanOuterInnerLoopPair> candidates;
-    if (face->m_face->IsPlanar() && face->m_innerloop.size() == 1 &&
-	(open.size() == 2 || order_annular_cuts(curves, face, open))) {
+    // On a curved wall the seam pair alone can consume part of the
+    // rim needed by other cuts. Order all the disjoint arcs in the
+    // surface chart before pairing. Each curved pair still needs a
+    // common cutter face.
+    if (face->m_innerloop.size() == 1 &&
+	((open.size() == 2 && face->m_face->IsPlanar()) ||
+	 (open.size() > 2 && order_annular_cuts(curves, face, open)))) {
 	for (size_t i = 0; i < open.size(); i += 2) {
 	    BooleanOuterInnerLoopPair pair;
 	    if (!boolean_certify_outer_inner_loop_pair(curves, open[i],

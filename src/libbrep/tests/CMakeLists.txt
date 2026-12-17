@@ -986,6 +986,14 @@ add_brep_boolean_success_case(
   --require-interval 10650,-2000,2345.367441356112,0,1,0,1284.350472141392,3260
 )
 
+# Six curved sections cross one hole on a periodic surface. Closing
+# only the two sections at the seam leaves two open boundaries.
+add_brep_boolean_success_case(
+  brep_boolean_interrupted_section_annulus brep_boolean_interrupted_section annulus.r
+  --require-faces 35 --require-trim-closure --require-material-match --ray-tolerance 0.000005
+  TIMEOUT_SECONDS 90
+)
+
 # Four chains connect two holes to the outer rim. Check closure and
 # material counts. Ray 13489 has a B-Rep endpoint discrepancy on the
 # far side of the wall. Direct trimmed surface solves agree with CSG.
