@@ -79,6 +79,12 @@ struct extrude_arc {
 };
 
 
+struct extrude_bezier {
+    point2d_t *controls;
+    int degree;
+};
+
+
 struct extrude_specific {
     mat_t rot, irot;	/* rotation and translation to get extrusion vector in +z direction with V at origin */
     vect_t unit_h;	/* unit vector in direction of extrusion vector */
@@ -93,6 +99,8 @@ struct extrude_specific {
     struct rt_curve crv;	/* copy of the referenced curve */
     fastf_t sketch_inv[4]; /* inverse projected sketch basis */
     struct extrude_arc *arcs; /* numerically stable finite arc data */
+    struct extrude_bezier *beziers; /* prepared Bezier segments */
+    point2d_t *bezier_controls; /* contiguous prepared control points */
     int sketch_inv_valid;
 };
 
@@ -108,6 +116,22 @@ static struct bn_tol extr_tol = {
 
 
 #define MAX_HITS 64
+#define EXTRUDE_BEZIER_INLINE_DEGREE 8
+#define EXTRUDE_BEZIER_MAX_DEPTH 64
+#define EXTRUDE_BEZIER_ROOT_ITERATIONS 32
+#define EXTRUDE_BEZIER_ZERO_SCALE 32.0
+
+/* Applying the ray-line implicit L(P) = cross(P - ray_start, ray_direction)
+ * to a Bezier curve produces a scalar Bernstein polynomial whose controls
+ * are L(P_i).  The convex hull of those controls rejects misses, while the
+ * Bernstein variation-diminishing property bounds the number of roots by
+ * their sign changes.  Midpoint de Casteljau subdivision isolates roots;
+ * bracketed Newton iteration then refines each crossing. */
+struct extrude_bezier_node {
+    fastf_t begin;
+    fastf_t end;
+    int depth;
+};
 
 /* defines for surf_no in the hit struct (a negative surf_no indicates an exit point) */
 #define TOP_FACE	1	/* extruded face */
@@ -116,6 +140,404 @@ static struct bn_tol extr_tol = {
 #define CARC_SEG	4
 #define NURB_SEG	5
 #define BEZIER_SEG	6
+
+
+static int
+bezier_opposite_signs(fastf_t first, fastf_t second, fastf_t tolerance)
+{
+    return (first < -tolerance && second > tolerance) ||
+	(first > tolerance && second < -tolerance);
+}
+
+
+static int
+bezier_sign_changes(const fastf_t *values, int degree, fastf_t tolerance)
+{
+    int changes = 0;
+    int previous_sign = 0;
+    int control_index;
+
+    /* Zeros are ignored as in the Bernstein form of Descartes' rule.  A
+     * tolerance prevents roundoff-level controls from creating false roots. */
+    for (control_index = 0; control_index <= degree; control_index++) {
+	int sign = 0;
+
+	if (values[control_index] < -tolerance)
+	    sign = -1;
+	else if (values[control_index] > tolerance)
+	    sign = 1;
+	if (!sign)
+	    continue;
+	if (previous_sign && sign != previous_sign)
+	    changes++;
+	previous_sign = sign;
+    }
+
+    return changes;
+}
+
+
+static void
+bezier_split_scalar(const fastf_t *values, int degree, fastf_t *left,
+	fastf_t *right, fastf_t *work)
+{
+    int level;
+    int control_index;
+
+    /* The two outer edges of the de Casteljau triangle are the Bernstein
+     * controls for the parameter intervals [0, 1/2] and [1/2, 1]. */
+    for (control_index = 0; control_index <= degree; control_index++)
+	work[control_index] = values[control_index];
+    left[0] = work[0];
+    right[degree] = work[degree];
+    for (level = 1; level <= degree; level++) {
+	for (control_index = 0; control_index <= degree - level;
+		control_index++)
+	    work[control_index] = 0.5 *
+		(work[control_index] + work[control_index + 1]);
+	left[level] = work[0];
+	right[degree - level] = work[degree - level];
+    }
+}
+
+
+static fastf_t
+bezier_scalar_eval(const fastf_t *values, int degree, fastf_t parameter,
+	fastf_t *derivative, fastf_t *work)
+{
+    int level;
+    int control_index;
+
+    /* Stop de Casteljau one level early.  The final pair evaluates both the
+     * polynomial and n(P_1 - P_0), its derivative at the same parameter. */
+    for (control_index = 0; control_index <= degree; control_index++)
+	work[control_index] = values[control_index];
+    for (level = 1; level < degree; level++) {
+	for (control_index = 0; control_index <= degree - level;
+		control_index++)
+	    work[control_index] = (1.0 - parameter) * work[control_index] +
+		parameter * work[control_index + 1];
+    }
+    if (degree > 0) {
+	if (derivative)
+	    *derivative = degree * (work[1] - work[0]);
+	return (1.0 - parameter) * work[0] + parameter * work[1];
+    }
+    if (derivative)
+	*derivative = 0.0;
+    return work[0];
+}
+
+
+static void
+bezier_point_tangent(const point2d_t *controls, int degree,
+	fastf_t parameter, point2d_t point, vect2d_t tangent,
+	point2d_t *work)
+{
+    int level;
+    int control_index;
+
+    for (control_index = 0; control_index <= degree; control_index++)
+	V2MOVE(work[control_index], controls[control_index]);
+    for (level = 1; level < degree; level++) {
+	for (control_index = 0; control_index <= degree - level;
+		control_index++) {
+	    work[control_index][X] =
+		(1.0 - parameter) * work[control_index][X] +
+		parameter * work[control_index + 1][X];
+	    work[control_index][Y] =
+		(1.0 - parameter) * work[control_index][Y] +
+		parameter * work[control_index + 1][Y];
+	}
+    }
+    V2SUB2(tangent, work[1], work[0]);
+    point[X] = (1.0 - parameter) * work[0][X] +
+	parameter * work[1][X];
+    point[Y] = (1.0 - parameter) * work[0][Y] +
+	parameter * work[1][Y];
+    V2SCALE(tangent, tangent, degree);
+}
+
+
+static fastf_t
+bezier_refine_root(const fastf_t *values, int degree, fastf_t begin,
+	fastf_t end, fastf_t begin_value, fastf_t end_value,
+	fastf_t zero_tolerance, fastf_t *work)
+{
+    /* Start with a secant estimate.  Every iteration preserves the sign
+     * bracket; a Newton step is accepted only when it remains inside that
+     * bracket, otherwise bisection supplies guaranteed progress. */
+    fastf_t parameter = begin - begin_value * (end - begin) /
+	(end_value - begin_value);
+    int iteration;
+
+    if (!isfinite(parameter) || parameter <= begin || parameter >= end)
+	parameter = 0.5 * (begin + end);
+    for (iteration = 0; iteration < EXTRUDE_BEZIER_ROOT_ITERATIONS;
+	    iteration++) {
+	fastf_t derivative;
+	fastf_t next_parameter;
+	fastf_t value = bezier_scalar_eval(values, degree, parameter,
+	    &derivative, work);
+
+	if (fabs(value) <= zero_tolerance)
+	    return parameter;
+	if (bezier_opposite_signs(begin_value, value, zero_tolerance)) {
+	    end = parameter;
+	    end_value = value;
+	} else {
+	    begin = parameter;
+	    begin_value = value;
+	}
+	if (end - begin <= DBL_EPSILON *
+		(1.0 + fabs(begin) + fabs(end)))
+	    break;
+	if (fabs(derivative) <= DBL_MIN)
+	    next_parameter = 0.5 * (begin + end);
+	else
+	    next_parameter = parameter - value / derivative;
+	if (!isfinite(next_parameter) || next_parameter <= begin ||
+		next_parameter >= end)
+	    next_parameter = 0.5 * (begin + end);
+	parameter = next_parameter;
+    }
+
+    return 0.5 * (begin + end);
+}
+
+
+static int
+bezier_store_root(const struct extrude_bezier *bezier,
+	const fastf_t *scalar_controls, const point2d_t ray_start,
+	const vect2d_t ray_direction, fastf_t direction_magnitude_sq,
+	fastf_t parameter, fastf_t zero_tolerance, fastf_t *distances,
+	point2d_t *normals, fastf_t *parameters, size_t *root_count,
+	fastf_t *scalar_work, point2d_t *point_work)
+{
+    const fastf_t parameter_tolerance = 128.0 * DBL_EPSILON;
+    const fastf_t sample_delta = 1.0e-6;
+    point2d_t point;
+    vect2d_t tangent;
+    fastf_t tangent_length;
+    fastf_t derivative_cross;
+    fastf_t derivative_tolerance;
+    size_t root_index;
+
+    if (parameter < 0.0)
+	parameter = 0.0;
+    else if (parameter > 1.0)
+	parameter = 1.0;
+    for (root_index = 0; root_index < *root_count; root_index++) {
+	if (fabs(parameters[root_index] - parameter) <= parameter_tolerance)
+	    return 0;
+    }
+    if (*root_count >= MAX_HITS)
+	return -1;
+
+    bezier_point_tangent(bezier->controls, bezier->degree, parameter,
+	point, tangent, point_work);
+    tangent_length = sqrt(MAG2SQ(tangent));
+    derivative_cross = tangent[X] * ray_direction[Y] -
+	tangent[Y] * ray_direction[X];
+    derivative_tolerance = EXTRUDE_BEZIER_ZERO_SCALE * DBL_EPSILON *
+	sqrt(direction_magnitude_sq) * FMAX(tangent_length, 1.0);
+    /* Even-multiplicity tangencies do not cross the profile boundary and
+     * must not toggle the Jordan count.  Preserve a higher-order odd root
+     * when samples on either side show that it really crosses. */
+    if (fabs(derivative_cross) <= derivative_tolerance) {
+	fastf_t before = FMAX(0.0, parameter - sample_delta);
+	fastf_t after = FMIN(1.0, parameter + sample_delta);
+	fastf_t before_value;
+	fastf_t after_value;
+	point2d_t before_point;
+	point2d_t after_point;
+	vect2d_t unused_tangent;
+
+	if (before >= parameter || after <= parameter)
+	    return 0;
+	before_value = bezier_scalar_eval(scalar_controls, bezier->degree,
+	    before, NULL, scalar_work);
+	after_value = bezier_scalar_eval(scalar_controls, bezier->degree,
+	    after, NULL, scalar_work);
+	if (!bezier_opposite_signs(before_value, after_value,
+		zero_tolerance))
+	    return 0;
+	bezier_point_tangent(bezier->controls, bezier->degree, before,
+	    before_point, unused_tangent, point_work);
+	bezier_point_tangent(bezier->controls, bezier->degree, after,
+	    after_point, unused_tangent, point_work);
+	V2SUB2(tangent, after_point, before_point);
+	tangent_length = sqrt(MAG2SQ(tangent));
+    }
+    if (!isfinite(tangent_length) || tangent_length <= SMALL_FASTF)
+	return 0;
+
+    parameters[*root_count] = parameter;
+    distances[*root_count] =
+	((point[X] - ray_start[X]) * ray_direction[X] +
+	 (point[Y] - ray_start[Y]) * ray_direction[Y]) /
+	direction_magnitude_sq;
+    normals[*root_count][X] = tangent[Y] / tangent_length;
+    normals[*root_count][Y] = -tangent[X] / tangent_length;
+    (*root_count)++;
+    return 0;
+}
+
+
+static int
+isect_line_bezier(fastf_t *distances, point2d_t *normals,
+	const point2d_t ray_start, const vect2d_t ray_direction,
+	const struct extrude_bezier *bezier)
+{
+    const size_t inline_stride = EXTRUDE_BEZIER_INLINE_DEGREE + 1;
+    const size_t stack_capacity = EXTRUDE_BEZIER_MAX_DEPTH + 1;
+    fastf_t inline_workspace[(EXTRUDE_BEZIER_MAX_DEPTH + 6) *
+	(EXTRUDE_BEZIER_INLINE_DEGREE + 1)];
+    struct extrude_bezier_node nodes[EXTRUDE_BEZIER_MAX_DEPTH + 1];
+    fastf_t parameters[MAX_HITS];
+    fastf_t *workspace = inline_workspace;
+    fastf_t *node_values;
+    fastf_t *scalar_controls;
+    fastf_t *split_work;
+    fastf_t *scalar_work;
+    point2d_t *point_work;
+    fastf_t direction_magnitude_sq = MAG2SQ(ray_direction);
+    fastf_t maximum_value = 0.0;
+    fastf_t zero_tolerance;
+    size_t stride;
+    size_t workspace_count;
+    size_t stack_count = 1;
+    size_t root_count = 0;
+    int control_index;
+    int heap_workspace = 0;
+
+    if (!bezier || bezier->degree < 1 || !bezier->controls ||
+	!isfinite(direction_magnitude_sq) ||
+	direction_magnitude_sq <= SMALL_FASTF)
+	return 0;
+    stride = (size_t)bezier->degree + 1;
+    if (stride > SIZE_MAX / (EXTRUDE_BEZIER_MAX_DEPTH + 6) /
+	    sizeof(fastf_t))
+	return -1;
+    workspace_count = (EXTRUDE_BEZIER_MAX_DEPTH + 6) * stride;
+    /* Cubics and other ordinary sketch curves stay allocation-free.  Retain
+     * exact support for unusual high-degree input with one bounded workspace
+     * allocation rather than imposing an arbitrary degree limit. */
+    if (bezier->degree > EXTRUDE_BEZIER_INLINE_DEGREE) {
+	workspace = (fastf_t *)bu_malloc(workspace_count * sizeof(fastf_t),
+	    "high-degree EXTRUDE Bezier workspace");
+	heap_workspace = 1;
+    } else {
+	stride = inline_stride;
+    }
+    node_values = workspace;
+    scalar_controls = workspace + stack_capacity * stride;
+    split_work = scalar_controls + stride;
+    scalar_work = split_work + stride;
+    point_work = (point2d_t *)(scalar_work + stride);
+    /* Affine evaluation commutes with Bezier evaluation, so these signed
+     * line values are the Bernstein controls of L(B(t)).  Its roots are
+     * exactly the parameters where the profile curve meets the ray line. */
+    for (control_index = 0; control_index <= bezier->degree;
+	    control_index++) {
+	fastf_t value =
+	    (bezier->controls[control_index][X] - ray_start[X]) *
+		ray_direction[Y] -
+	    (bezier->controls[control_index][Y] - ray_start[Y]) *
+		ray_direction[X];
+	node_values[control_index] = value;
+	scalar_controls[control_index] = value;
+	maximum_value = FMAX(maximum_value, fabs(value));
+    }
+    zero_tolerance = EXTRUDE_BEZIER_ZERO_SCALE * DBL_EPSILON *
+	FMAX(maximum_value, 1.0) * ((fastf_t)bezier->degree + 1.0);
+    nodes[0].begin = 0.0;
+    nodes[0].end = 1.0;
+    nodes[0].depth = 0;
+
+    /* Depth-first subdivision keeps storage proportional to maximum depth,
+     * not to the total number of visited intervals. */
+    while (stack_count) {
+	struct extrude_bezier_node node;
+	fastf_t *values;
+	fastf_t minimum;
+	fastf_t maximum;
+	int changes;
+
+	stack_count--;
+	node = nodes[stack_count];
+	values = node_values + stack_count * stride;
+	minimum = maximum = values[0];
+	for (control_index = 1; control_index <= bezier->degree;
+		control_index++) {
+	    minimum = FMIN(minimum, values[control_index]);
+	    maximum = FMAX(maximum, values[control_index]);
+	}
+	/* A Bernstein polynomial lies in the convex hull of its controls. */
+	if (minimum > zero_tolerance || maximum < -zero_tolerance)
+	    continue;
+	if (fabs(values[0]) <= zero_tolerance &&
+		bezier_store_root(bezier, scalar_controls, ray_start,
+		    ray_direction, direction_magnitude_sq, node.begin,
+		    zero_tolerance, distances, normals, parameters,
+		    &root_count, scalar_work, point_work)) {
+	    root_count = MAX_HITS + 1;
+	    break;
+	}
+	/* One sign change and opposite endpoints give one bracketed crossing.
+	 * More changes require subdivision before individual roots are safe to
+	 * refine. */
+	changes = bezier_sign_changes(values, bezier->degree,
+	    zero_tolerance);
+	if (changes == 1 && bezier_opposite_signs(values[0],
+		values[bezier->degree], zero_tolerance)) {
+	    fastf_t parameter = bezier_refine_root(scalar_controls,
+		bezier->degree, node.begin, node.end, values[0],
+		values[bezier->degree], zero_tolerance, scalar_work);
+
+	    if (bezier_store_root(bezier, scalar_controls, ray_start,
+		    ray_direction, direction_magnitude_sq, parameter,
+		    zero_tolerance, distances, normals, parameters,
+		    &root_count, scalar_work, point_work)) {
+		root_count = MAX_HITS + 1;
+		break;
+	    }
+	    continue;
+	}
+	if (!changes || node.depth >= EXTRUDE_BEZIER_MAX_DEPTH)
+	    continue;
+	if (stack_count + 2 > stack_capacity) {
+	    root_count = MAX_HITS + 1;
+	    break;
+	}
+	{
+	    fastf_t midpoint = 0.5 * (node.begin + node.end);
+	    fastf_t *right = node_values + stack_count * stride;
+	    fastf_t *left = right + stride;
+
+	    bezier_split_scalar(values, bezier->degree, left, right,
+		split_work);
+	    nodes[stack_count].begin = midpoint;
+	    nodes[stack_count].end = node.end;
+	    nodes[stack_count].depth = node.depth + 1;
+	    stack_count++;
+	    nodes[stack_count].begin = node.begin;
+	    nodes[stack_count].end = midpoint;
+	    nodes[stack_count].depth = node.depth + 1;
+	    stack_count++;
+	}
+    }
+    if (fabs(scalar_controls[bezier->degree]) <= zero_tolerance &&
+	root_count <= MAX_HITS &&
+	bezier_store_root(bezier, scalar_controls, ray_start, ray_direction,
+	    direction_magnitude_sq, 1.0, zero_tolerance, distances,
+	    normals, parameters, &root_count, scalar_work, point_work))
+	root_count = MAX_HITS + 1;
+    if (heap_workspace)
+	bu_free(workspace, "high-degree EXTRUDE Bezier workspace");
+    return root_count <= MAX_HITS ? (int)root_count : -1;
+}
+
 
 static fastf_t
 positive_angle(fastf_t angle)
@@ -166,6 +588,73 @@ prepare_extrude_arc(struct extrude_arc *arc, const point2d_t start,
 	(center_is_left ? 0.5 : -0.5) / arc->half_chord);
     arc->is_minor = !!orientation != !!center_is_left;
     arc->valid = 1;
+    return 0;
+}
+
+
+static int
+prepare_extrude_beziers(struct extrude_specific *extr,
+	const struct rt_sketch_internal *sketch)
+{
+    size_t control_count = 0;
+    size_t control_offset = 0;
+    size_t segment_index;
+
+    for (segment_index = 0; segment_index < sketch->curve.count;
+	    segment_index++) {
+	const uint32_t *magic =
+	    (const uint32_t *)sketch->curve.segment[segment_index];
+	const struct bezier_seg *segment;
+	size_t segment_control_count;
+
+	if (*magic != CURVE_BEZIER_MAGIC)
+	    continue;
+	segment = (const struct bezier_seg *)magic;
+	if (segment->degree < 1 || !segment->ctl_points)
+	    return -1;
+	segment_control_count = (size_t)segment->degree + 1;
+	if (segment_control_count > SIZE_MAX - control_count)
+	    return -1;
+	for (size_t control_index = 0;
+		control_index < segment_control_count; control_index++) {
+	    int vertex = segment->ctl_points[control_index];
+
+	    if (vertex < 0 || (size_t)vertex >= sketch->vert_count)
+		return -1;
+	}
+	control_count += segment_control_count;
+    }
+    if (!control_count)
+	return 0;
+
+    extr->beziers = (struct extrude_bezier *)bu_calloc(
+	sketch->curve.count, sizeof(struct extrude_bezier),
+	"prepared EXTRUDE Bezier segments");
+    extr->bezier_controls = (point2d_t *)bu_calloc(control_count,
+	sizeof(point2d_t), "prepared EXTRUDE Bezier controls");
+    for (segment_index = 0; segment_index < sketch->curve.count;
+	    segment_index++) {
+	const uint32_t *magic =
+	    (const uint32_t *)sketch->curve.segment[segment_index];
+	const struct bezier_seg *segment;
+	struct extrude_bezier *prepared;
+	int control_index;
+
+	if (*magic != CURVE_BEZIER_MAGIC)
+	    continue;
+	segment = (const struct bezier_seg *)magic;
+	prepared = &extr->beziers[segment_index];
+	prepared->degree = segment->degree;
+	prepared->controls = &extr->bezier_controls[control_offset];
+	for (control_index = 0; control_index <= segment->degree;
+		control_index++) {
+	    int vertex = segment->ctl_points[control_index];
+
+	    V2MOVE(prepared->controls[control_index], extr->verts[vertex]);
+	}
+	control_offset += (size_t)segment->degree + 1;
+    }
+
     return 0;
 }
 
@@ -664,6 +1153,11 @@ rt_extrude_prep(struct soltab *stp, struct rt_db_internal *ip, struct rt_i *rtip
     if (skt->curve.count)
 	extr->arcs = (struct extrude_arc *)bu_calloc(skt->curve.count,
 	    sizeof(struct extrude_arc), "prepared extrusion arcs");
+    if (prepare_extrude_beziers(extr, skt)) {
+	bu_log("ERROR: could not prepare Bezier segments for extrusion (%s)\n",
+	    stp->st_dp->d_namep);
+	return -1;
+    }
 
     VSET(xyz[X], 1, 0, 0);
     VSET(xyz[Y], 0, 1, 0);
@@ -1077,11 +1571,13 @@ rt_extrude_shot(struct soltab *stp, struct xray *rp, struct application *ap, str
     fastf_t dot_pl1, dir_dot_z;
     point_t tmp, tmp2;
     point_t ray_start;			/* 2D */
-    vect_t ray_dir, ray_dir_unit;	/* 2D */
+    vect_t ray_dir;			/* 2D */
     struct rt_curve *crv;
     struct hit hits[MAX_HITS] = {RT_HIT_INIT_ZERO};
     fastf_t dists_before[MAX_HITS] = {0.0};
     fastf_t dists_after[MAX_HITS] = {0.0};
+    fastf_t bezier_dists[MAX_HITS] = {0.0};
+    point2d_t bezier_normals[MAX_HITS] = {{0.0}};
     fastf_t *dists=NULL;
     size_t dist_count = 0;
     size_t hit_count = 0;
@@ -1090,11 +1586,7 @@ rt_extrude_shot(struct soltab *stp, struct xray *rp, struct application *ap, str
     int check_inout = 0;
     int top_face=TOP_FACE, bot_face=BOTTOM_FACE;
     int surfno= -42;
-    int free_dists = 0;
-    point2d_t *verts;
-    point2d_t *intercept;
     point2d_t *normal = NULL;
-    point2d_t ray_perp;
     vect_t ra = VINIT_ZERO; /* 2D */
     vect_t rb = VINIT_ZERO; /* 2D */
 
@@ -1162,10 +1654,8 @@ rt_extrude_shot(struct soltab *stp, struct xray *rp, struct application *ap, str
 	uint32_t *lng=(uint32_t *)crv->segment[i];
 	struct line_seg *lsg;
 	struct carc_seg *csg=NULL;
-	struct bezier_seg *bsg=NULL;
 	fastf_t diff;
 
-	free_dists = 0;
 	switch (*lng) {
 	    case CURVE_LSEG_MAGIC:
 		lsg = (struct line_seg *)lng;
@@ -1236,35 +1726,19 @@ rt_extrude_shot(struct soltab *stp, struct xray *rp, struct application *ap, str
 		break;
 
 	    case CURVE_BEZIER_MAGIC:
-		bsg = (struct bezier_seg *)lng;
-		verts = (point2d_t *)bu_calloc(bsg->degree + 1, sizeof(point2d_t), "Bezier verts");
-		for (j = 0; j <= (size_t)bsg->degree; j++) {
-		    V2MOVE(verts[j], extr->verts[bsg->ctl_points[j]]);
+		code = isect_line_bezier(bezier_dists, bezier_normals,
+		    ray_start, ray_dir, &extr->beziers[i]);
+		if (code < 0) {
+		    bu_log("Too many Bezier intersections on extrusion (%s), limit is %d\n",
+			stp->st_dp->d_namep, MAX_HITS);
+		    bu_bomb("Too many Bezier intersections on extrusion\n");
 		}
-
-		V2MOVE(ray_dir_unit, ray_dir);
-		diff = sqrt(MAG2SQ(ray_dir));
-
-		ray_dir_unit[X] /= diff;
-		ray_dir_unit[Y] /= diff;
-		ray_dir_unit[Z] = 0.0;
-		ray_perp[X] = ray_dir[Y];
-		ray_perp[Y] = -ray_dir[X];
-
-		dist_count = bezier_roots(verts, bsg->degree, &intercept, &normal, ray_start, ray_dir_unit, ray_perp, 0, extr_tol.dist);
-		if (dist_count) {
-		    free_dists = 1;
-		    dists = (fastf_t *)bu_calloc(dist_count, sizeof(fastf_t), "dists (Bezier)");
-		    for (j = 0; j < dist_count; j++) {
-			point2d_t to_pt;
-			V2SUB2(to_pt, intercept[j], ray_start);
-			dists[j] = V2DOT(to_pt, ray_dir_unit) / diff;
-		    }
-		    bu_free((char *)intercept, "Bezier intercept");
-		    surfno = BEZIER_SEG;
-		}
-
-		bu_free((char *)verts, "Bezier verts");
+		if (!code)
+		    continue;
+		dists = bezier_dists;
+		normal = bezier_normals;
+		dist_count = (size_t)code;
+		surfno = BEZIER_SEG;
 		break;
 
 	    case CURVE_NURB_MAGIC:
@@ -1326,8 +1800,11 @@ rt_extrude_shot(struct soltab *stp, struct xray *rp, struct application *ap, str
 		diff = dists[k] - dists_after[j];
 		if (NEAR_ZERO(diff, extr_tol.dist)) {
 		    size_t n;
-		    for (n=k; n<dist_count-1; n++)
+		    for (n=k; n<dist_count-1; n++) {
 			dists[n] = dists[n+1];
+			if (*lng == CURVE_BEZIER_MAGIC)
+			    V2MOVE(normal[n], normal[n+1]);
+		    }
 		    dist_count--;
 		} else {
 		    k++;
@@ -1397,8 +1874,6 @@ rt_extrude_shot(struct soltab *stp, struct xray *rp, struct application *ap, str
 	    }
 	    hit_count++;
 	}
-	if (free_dists)
-	    bu_free((char *)dists, "dists");
     }
 
     if (check_inout) {
@@ -1638,6 +2113,11 @@ rt_extrude_free(struct soltab *stp)
 	bu_free((char *)extrude->verts, "extrude->verts");
     if (extrude->arcs)
 	bu_free((char *)extrude->arcs, "prepared extrusion arcs");
+    if (extrude->beziers)
+	bu_free((char *)extrude->beziers, "prepared EXTRUDE Bezier segments");
+    if (extrude->bezier_controls)
+	bu_free((char *)extrude->bezier_controls,
+	    "prepared EXTRUDE Bezier controls");
     rt_curve_free(&(extrude->crv));
     BU_PUT(extrude, struct extrude_specific);
 }

@@ -14,6 +14,7 @@
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 
 #include "bu/app.h"
 #include "bu/datetime.h"
@@ -24,6 +25,7 @@
 #define BENCH_RAYS 1000000
 #define MARCH_WORK 50000
 #define MIN_MARCH_RAYS 100
+#define BEZIER_REGION "bezier.r"
 #define EXTRUDE_REGION "extrude.r"
 #define INTERSECT_REGION "intersect.r"
 #define SUBTRACT_REGION "subtract.r"
@@ -101,6 +103,59 @@ make_sketch_extrude(struct rt_wdb *wdbp, fastf_t radius,
     if (!mk_addmember("extrude.s", &members.l, NULL, WMOP_UNION))
 	return -1;
     return mk_lcomb(wdbp, EXTRUDE_REGION, &members, 1, NULL, NULL,
+	NULL, 0);
+}
+
+
+static int
+make_bezier_extrude(struct rt_wdb *wdbp, fastf_t radius,
+	fastf_t half_chord, fastf_t height, fastf_t center_distance)
+{
+    point2d_t vertices[4] = {{0.0}};
+    int control_points[4] = {0, 1, 2, 3};
+    struct bezier_seg bezier = {0};
+    struct line_seg chord = {0};
+    void *segments[2] = {&bezier, &chord};
+    int reverse[2] = {0, 0};
+    struct rt_sketch_internal sketch = {0};
+    struct wmember members;
+    point_t base = VINIT_ZERO;
+    vect_t h, u, v;
+    fastf_t half_angle = asin(half_chord / radius);
+    fastf_t tangent_length = 4.0 * radius * tan(0.5 * half_angle) / 3.0;
+    fastf_t tangent_x = center_distance / radius;
+    fastf_t tangent_y = half_chord / radius;
+
+    V2SET(vertices[0], -half_chord, 0.0);
+    V2SET(vertices[1], -half_chord + tangent_length * tangent_x,
+	-tangent_length * tangent_y);
+    V2SET(vertices[2], half_chord - tangent_length * tangent_x,
+	-tangent_length * tangent_y);
+    V2SET(vertices[3], half_chord, 0.0);
+    bezier.magic = CURVE_BEZIER_MAGIC;
+    bezier.degree = 3;
+    bezier.ctl_points = control_points;
+    chord.magic = CURVE_LSEG_MAGIC;
+    chord.start = 3;
+    chord.end = 0;
+    sketch.magic = RT_SKETCH_INTERNAL_MAGIC;
+    sketch.vert_count = 4;
+    sketch.verts = vertices;
+    sketch.curve.count = 2;
+    sketch.curve.reverse = reverse;
+    sketch.curve.segment = segments;
+    VSET(h, 0.0, 0.0, height);
+    VSET(u, 1.0, 0.0, 0.0);
+    VSET(v, 0.0, 1.0, 0.0);
+
+    if (mk_sketch(wdbp, "bezier_cap.sketch", &sketch) ||
+	mk_extrusion(wdbp, "bezier_cap.s", "bezier_cap.sketch", base,
+	    h, u, v, 0))
+	return -1;
+    BU_LIST_INIT(&members.l);
+    if (!mk_addmember("bezier_cap.s", &members.l, NULL, WMOP_UNION))
+	return -1;
+    return mk_lcomb(wdbp, BEZIER_REGION, &members, 1, NULL, NULL,
 	NULL, 0);
 }
 
@@ -372,21 +427,20 @@ main(int argc, char **argv)
     fastf_t sagitta = half_chord * half_chord /
 	(radius + center_distance);
     const char *regions[] = {
-	EXTRUDE_REGION, INTERSECT_REGION, SUBTRACT_REGION
+	BEZIER_REGION, EXTRUDE_REGION, INTERSECT_REGION, SUBTRACT_REGION
     };
     const char *labels[] = {
-	"EXTRUDE", "TGC intersect", "TGC subtract"
+	"Bezier EXTRUDE", "Arc EXTRUDE", "TGC intersect", "TGC subtract"
     };
     const size_t march_counts[] = {8, 32, 128, 512};
     const fastf_t march_spacing = 3000.0;
     char extrude_march[4][64];
     char subtract_march[4][64];
-    struct bench_result results[3] = {{{0}}};
+    struct bench_result results[4] = {{{0}}};
     struct db_i *dbip;
     struct rt_wdb *wdbp;
     size_t i;
 
-    (void)argc;
     bu_setprogname(argv[0]);
     dbip = db_create_inmem();
     if (!dbip)
@@ -397,6 +451,8 @@ main(int argc, char **argv)
 	return 1;
     }
     if (make_sketch_extrude(wdbp, radius, half_chord, height) ||
+	make_bezier_extrude(wdbp, radius, half_chord, height,
+	    center_distance) ||
 	make_tgc_recipes(wdbp, radius, half_chord, height,
 	    center_distance, sagitta)) {
 	wdb_close(wdbp);
@@ -419,7 +475,7 @@ main(int argc, char **argv)
     printf("Circular cap: radius %g, chord %g, sagitta %.17g\n",
 	radius, 2.0 * half_chord, sagitta);
     printf("Each workload shoots %d deterministic rays.\n", BENCH_RAYS);
-    for (i = 0; i < 3; ++i) {
+    for (i = 0; i < 4; ++i) {
 	if (benchmark_region(dbip, regions[i], radius, half_chord,
 		height, center_distance, &results[i])) {
 	    wdb_close(wdbp);
@@ -429,11 +485,17 @@ main(int argc, char **argv)
     }
     if (results[0].local_hits != results[1].local_hits ||
 	results[0].local_hits != results[2].local_hits ||
+	results[0].local_hits != results[3].local_hits ||
 	results[0].broad_hits != results[1].broad_hits ||
-	results[0].broad_hits != results[2].broad_hits) {
+	results[0].broad_hits != results[2].broad_hits ||
+	results[0].broad_hits != results[3].broad_hits) {
 	bu_log("Equivalent recipes produced different hit counts\n");
 	wdb_close(wdbp);
 	return 1;
+    }
+    if (argc > 1 && BU_STR_EQUAL(argv[1], "--caps")) {
+	wdb_close(wdbp);
+	return 0;
     }
 
     printf("\nRing scaling: adaptive local-hit workload\n");
