@@ -38,6 +38,8 @@
  *                                                                              *
  *******************************************************************************/
 
+#include "common.h"
+
 #include "clipper.hpp"
 #include <cmath>
 #include <vector>
@@ -48,18 +50,8 @@
 #include <ostream>
 #include <functional>
 
-/* BRL-CAD warnings cause a problem in this file - turn off a couple so we
- * can build without having to make significant changes. */
-#if defined(__GNUC__) && !defined(__clang__)
-#  pragma GCC diagnostic push /* start new diagnostic pragma */
-#  pragma GCC diagnostic ignored "-Wfloat-equal"
-#  if (__GNUC__ >= 8)
-#    pragma GCC diagnostic ignored "-Wclass-memaccess"
-#  endif
-#elif defined(__clang__)
-#  pragma clang diagnostic push /* start new diagnostic pragma */
-#  pragma clang diagnostic ignored "-Wfloat-equal"
-#endif
+BRLCAD_DIAGNOSTIC_PUSH
+BRLCAD_SUPPRESS_DIAGNOSTICS
 
 namespace ClipperLib {
 
@@ -4648,11 +4640,7 @@ namespace ClipperLib {
 
 } //ClipperLib namespace
 
-#if defined(__GNUC__) && !defined(__clang__)
-#  pragma GCC diagnostic pop /* end ignoring warnings */
-#elif defined(__clang__)
-#  pragma clang diagnostic pop /* end ignoring warnings */
-#endif
+BRLCAD_DIAGNOSTIC_POP
 
 // Local Variables:
 // tab-width: 8

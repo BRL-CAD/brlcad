@@ -52,23 +52,11 @@
 #include "rt/primitives/bot.h"
 #include "raytrace.h"
 
-#if defined(__GNUC__) && !defined(__clang__)
-#  pragma GCC diagnostic push
-#  pragma GCC diagnostic ignored "-Wfloat-equal"
-#  pragma GCC diagnostic ignored "-Wbad-function-cast"
-#endif
-#if defined(__clang__)
-#  pragma clang diagnostic push
-#  pragma clang diagnostic ignored "-Wfloat-equal"
-#endif
+BRLCAD_DIAGNOSTIC_PUSH
+BRLCAD_SUPPRESS_DIAGNOSTICS
 #define STRUETYPE_IMPLEMENTATION
 #include "struetype.h"
-#if defined(__GNUC__) && !defined(__clang__)
-#  pragma GCC diagnostic pop
-#endif
-#if defined(__clang__)
-#  pragma clang diagnostic pop
-#endif
+BRLCAD_DIAGNOSTIC_POP
 
 #include "../../librt_private.h"
 

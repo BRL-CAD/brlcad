@@ -30,18 +30,8 @@
 #if defined(__GNUC__) && (__GNUC__ == 4 && __GNUC_MINOR__ < 6) && !defined(__clang__)
 #  pragma message "Disabling GCC float equality comparison warnings via pragma due to jc_voronoi ..."
 #endif
-#if defined(__GNUC__) && (__GNUC__ > 4 || (__GNUC__ == 4 && __GNUC_MINOR__ >= 6)) && !defined(__clang__)
-#  pragma GCC diagnostic push
-#endif
-#if defined(__clang__)
-#  pragma clang diagnostic push
-#endif
-#if defined(__GNUC__) && (__GNUC__ > 4 || (__GNUC__ == 4 && __GNUC_MINOR__ >= 3)) && !defined(__clang__)
-#  pragma GCC diagnostic ignored "-Wfloat-equal"
-#endif
-#if defined(__clang__)
-#  pragma clang diagnostic ignored "-Wfloat-equal"
-#endif
+BRLCAD_DIAGNOSTIC_PUSH
+BRLCAD_SUPPRESS_DIAGNOSTICS
 
 /* https://github.com/JCash/voronoi */
 
@@ -52,12 +42,7 @@
 #define JCV_ATAN2 atan2
 #include "jc_voronoi.h"
 
-#if defined(__GNUC__) && (__GNUC__ > 4 || (__GNUC__ == 4 && __GNUC_MINOR__ >= 6)) && !defined(__clang__)
-#  pragma GCC diagnostic pop
-#endif
-#if defined(__clang__)
-#  pragma clang diagnostic pop
-#endif
+BRLCAD_DIAGNOSTIC_POP
 
 extern "C" {
 #include "./polygonizer.h"

@@ -88,13 +88,8 @@
 #define M_PI 3.14159265358979323846
 #endif
 
-#if defined(__GNUC__) && !defined(__clang__)
-#  pragma GCC diagnostic push /* start new diagnostic pragma */
-#  pragma GCC diagnostic ignored "-Wfloat-equal"
-#elif defined(__clang__)
-#  pragma clang diagnostic push /* start new diagnostic pragma */
-#  pragma clang diagnostic ignored "-Wfloat-equal"
-#endif
+BRLCAD_DIAGNOSTIC_PUSH
+BRLCAD_SUPPRESS_DIAGNOSTICS
 
 #include "../../../libbg/detria.hpp"
 #include "../../../libbg/RTree.h"
@@ -2206,11 +2201,7 @@ bool TerrainMesh::toNMG(NMGTriangleData& nmg_data) const {
 
 } // namespace TerraScape
 
-#if defined(__GNUC__) && !defined(__clang__)
-#  pragma GCC diagnostic pop /* end ignoring warnings */
-#elif defined(__clang__)
-#  pragma clang diagnostic pop /* end ignoring warnings */
-#endif
+BRLCAD_DIAGNOSTIC_POP
 
 
 // Local Variables:

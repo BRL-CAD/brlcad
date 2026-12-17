@@ -47,27 +47,8 @@
 
 #include "common.h"
 
-#if defined(__GNUC__) && !defined(__clang__)
-#  pragma GCC diagnostic push
-#endif
-#if defined(__clang__)
-#  pragma clang diagnostic push
-#endif
-#if defined(__GNUC__) && !defined(__clang__)
-#  pragma GCC diagnostic ignored "-Wfloat-equal"
-#  pragma GCC diagnostic ignored "-Wunused-parameter"
-#  pragma GCC diagnostic ignored "-Wpedantic"
-#  pragma GCC diagnostic ignored "-Wignored-qualifiers"
-#  if (__GNUC__ >= 8)
-#    pragma GCC diagnostic ignored "-Wclass-memaccess"
-#  endif
-#endif
-#if defined(__clang__)
-#  pragma clang diagnostic ignored "-Wfloat-equal"
-#  pragma clang diagnostic ignored "-Wunused-parameter"
-#  pragma clang diagnostic ignored "-Wpedantic"
-#  pragma clang diagnostic ignored "-Wignored-qualifiers"
-#endif
+BRLCAD_DIAGNOSTIC_PUSH
+BRLCAD_SUPPRESS_DIAGNOSTICS
 
 /* appleseed.renderer headers */
 #include "renderer/api/object.h"
@@ -75,12 +56,7 @@
 /* appleseed.foundation headers */
 #include "foundation/containers/dictionary.h"
 
-#if defined(__GNUC__) && !defined(__clang__)
-#  pragma GCC diagnostic pop
-#endif
-#if defined(__clang__)
-#  pragma clang diagnostic pop
-#endif
+BRLCAD_DIAGNOSTIC_POP
 
 /* brlcad headers */
 

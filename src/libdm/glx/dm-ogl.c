@@ -30,10 +30,8 @@
 #include <limits.h>
 #include <string.h>
 
-#if defined(__clang__)
-#  pragma clang diagnostic push /* start new diagnostic pragma */
-#  pragma clang diagnostic ignored "-Wdocumentation"
-#endif
+BRLCAD_DIAGNOSTIC_PUSH
+BRLCAD_SUPPRESS_DIAGNOSTICS
 
 #ifdef HAVE_X11_XOSDEFS_H
 #  include <X11/Xfuncproto.h>
@@ -44,9 +42,7 @@
 #  include <X11/extensions/XInput.h>
 #endif /* HAVE_X11_XINPUT_H */
 
-#if defined(__clang__)
-#  pragma clang diagnostic pop /* end ignoring warnings */
-#endif
+BRLCAD_DIAGNOSTIC_POP
 
 #undef VMIN		/* is used in vmath.h, too */
 

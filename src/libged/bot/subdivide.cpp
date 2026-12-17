@@ -35,20 +35,10 @@
 #include "rt/geom.h"
 #include "rt/wdb.h"
 
-#if defined(__GNUC__) && !defined(__clang__)
-#  pragma GCC diagnostic push
-#  pragma GCC diagnostic ignored "-Wfloat-equal"
-#  pragma GCC diagnostic ignored "-Wunused-but-set-variable"
-#elif defined(__clang__)
-#  pragma clang diagnostic push
-#  pragma clang diagnostic ignored "-Wfloat-equal"
-#endif
+BRLCAD_DIAGNOSTIC_PUSH
+BRLCAD_SUPPRESS_DIAGNOSTICS
 #include "../../libbg/GTE/Mathematics/BotSubdivide.h"
-#if defined(__GNUC__) && !defined(__clang__)
-#  pragma GCC diagnostic pop
-#elif defined(__clang__)
-#  pragma clang diagnostic pop
-#endif
+BRLCAD_DIAGNOSTIC_POP
 
 #include "ged/commands.h"
 #include "ged/database.h"

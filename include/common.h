@@ -117,6 +117,113 @@ extern int snprintf(char *str, size_t size, const char *format, ...);
 
 #endif  /* BRLCADBUILD & HAVE_CONFIG_H */
 
+/* Diagnostic pragmas cannot be produced by ordinary macro expansion.  Use
+ * the standard _Pragma operator where available and MSVC's __pragma extension
+ * so third-party header warning guards can share one centrally maintained
+ * warning selection. */
+#define BRLCAD_PRAGMA_EXPAND(_pragma) _Pragma(#_pragma)
+#define BRLCAD_PRAGMA(_pragma) BRLCAD_PRAGMA_EXPAND(_pragma)
+
+#if defined(__GNUC__) && !defined(__clang__) && !defined(__INTEL_COMPILER)
+#  define BRLCAD_GCC_DIAGNOSTIC_PUSH BRLCAD_PRAGMA(GCC diagnostic push)
+#  define BRLCAD_GCC_DIAGNOSTIC_POP BRLCAD_PRAGMA(GCC diagnostic pop)
+#  define BRLCAD_GCC_DIAGNOSTIC_IGNORE(_warning) BRLCAD_PRAGMA(GCC diagnostic ignored _warning)
+#else
+#  define BRLCAD_GCC_DIAGNOSTIC_PUSH
+#  define BRLCAD_GCC_DIAGNOSTIC_POP
+#  define BRLCAD_GCC_DIAGNOSTIC_IGNORE(_warning)
+#endif
+
+#if defined(__clang__)
+#  define BRLCAD_CLANG_DIAGNOSTIC_PUSH BRLCAD_PRAGMA(clang diagnostic push)
+#  define BRLCAD_CLANG_DIAGNOSTIC_POP BRLCAD_PRAGMA(clang diagnostic pop)
+#  define BRLCAD_CLANG_DIAGNOSTIC_IGNORE(_warning) BRLCAD_PRAGMA(clang diagnostic ignored _warning)
+#else
+#  define BRLCAD_CLANG_DIAGNOSTIC_PUSH
+#  define BRLCAD_CLANG_DIAGNOSTIC_POP
+#  define BRLCAD_CLANG_DIAGNOSTIC_IGNORE(_warning)
+#endif
+
+#if defined(_MSC_VER)
+#  define BRLCAD_MSVC_DIAGNOSTIC_PUSH __pragma(warning(push, 0))
+#  define BRLCAD_MSVC_DIAGNOSTIC_POP __pragma(warning(pop))
+#else
+#  define BRLCAD_MSVC_DIAGNOSTIC_PUSH
+#  define BRLCAD_MSVC_DIAGNOSTIC_POP
+#endif
+
+/* Clang and MSVC provide scoped ways to suppress all diagnostics.  GCC does
+ * not, and its broad groups do not override more-specific warning options,
+ * so disable its broad families and the known outliers.  Keep language-
+ * specific options out of pragmas expanded by the other language compiler.
+ * -Wclass-memaccess was added in GCC 8. */
+#define BRLCAD_GCC_DIAGNOSTIC_IGNORES \
+    BRLCAD_GCC_DIAGNOSTIC_IGNORE("-Wall") \
+    BRLCAD_GCC_DIAGNOSTIC_IGNORE("-Wextra") \
+    BRLCAD_GCC_DIAGNOSTIC_IGNORE("-Wpedantic") \
+    BRLCAD_GCC_DIAGNOSTIC_IGNORE("-Warray-bounds") \
+    BRLCAD_GCC_DIAGNOSTIC_IGNORE("-Wcomment") \
+    BRLCAD_GCC_DIAGNOSTIC_IGNORE("-Wconversion") \
+    BRLCAD_GCC_DIAGNOSTIC_IGNORE("-Wfloat-equal") \
+    BRLCAD_GCC_DIAGNOSTIC_IGNORE("-Wignored-attributes") \
+    BRLCAD_GCC_DIAGNOSTIC_IGNORE("-Wignored-qualifiers") \
+    BRLCAD_GCC_DIAGNOSTIC_IGNORE("-Wshadow") \
+    BRLCAD_GCC_DIAGNOSTIC_IGNORE("-Wsign-conversion") \
+    BRLCAD_GCC_DIAGNOSTIC_IGNORE("-Wunknown-pragmas") \
+    BRLCAD_GCC_DIAGNOSTIC_IGNORE("-Wunused-but-set-variable") \
+    BRLCAD_GCC_DIAGNOSTIC_IGNORE("-Wunused-function") \
+    BRLCAD_GCC_DIAGNOSTIC_IGNORE("-Wunused-parameter")
+
+#if !defined(__cplusplus)
+#  define BRLCAD_GCC_C_DIAGNOSTIC_IGNORES \
+    BRLCAD_GCC_DIAGNOSTIC_IGNORE("-Wbad-function-cast")
+#else
+#  define BRLCAD_GCC_C_DIAGNOSTIC_IGNORES
+#endif
+
+#if defined(__cplusplus)
+#  define BRLCAD_GCC_CXX_DIAGNOSTIC_IGNORES \
+    BRLCAD_GCC_DIAGNOSTIC_IGNORE("-Woverloaded-virtual")
+#else
+#  define BRLCAD_GCC_CXX_DIAGNOSTIC_IGNORES
+#endif
+
+#if defined(__cplusplus) && defined(__GNUC__) && !defined(__clang__) && \
+    !defined(__INTEL_COMPILER) && (__GNUC__ >= 8)
+#  define BRLCAD_GCC_8_CXX_DIAGNOSTIC_IGNORES \
+    BRLCAD_GCC_DIAGNOSTIC_IGNORE("-Wclass-memaccess")
+#else
+#  define BRLCAD_GCC_8_CXX_DIAGNOSTIC_IGNORES
+#endif
+
+#if defined(__clang__)
+#  if __has_warning("-Weverything")
+#    define BRLCAD_CLANG_DIAGNOSTIC_IGNORES \
+      BRLCAD_CLANG_DIAGNOSTIC_IGNORE("-Weverything")
+#  else
+#    define BRLCAD_CLANG_DIAGNOSTIC_IGNORES
+#  endif
+#else
+#  define BRLCAD_CLANG_DIAGNOSTIC_IGNORES
+#endif
+
+#define BRLCAD_DIAGNOSTIC_PUSH \
+    BRLCAD_GCC_DIAGNOSTIC_PUSH \
+    BRLCAD_CLANG_DIAGNOSTIC_PUSH \
+    BRLCAD_MSVC_DIAGNOSTIC_PUSH
+
+#define BRLCAD_SUPPRESS_DIAGNOSTICS \
+    BRLCAD_GCC_DIAGNOSTIC_IGNORES \
+    BRLCAD_GCC_C_DIAGNOSTIC_IGNORES \
+    BRLCAD_GCC_CXX_DIAGNOSTIC_IGNORES \
+    BRLCAD_GCC_8_CXX_DIAGNOSTIC_IGNORES \
+    BRLCAD_CLANG_DIAGNOSTIC_IGNORES
+
+#define BRLCAD_DIAGNOSTIC_POP \
+    BRLCAD_MSVC_DIAGNOSTIC_POP \
+    BRLCAD_CLANG_DIAGNOSTIC_POP \
+    BRLCAD_GCC_DIAGNOSTIC_POP
+
 /* provide declaration markers for header externals */
 #ifndef __BEGIN_DECLS
 #  ifdef __cplusplus

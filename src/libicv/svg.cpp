@@ -41,23 +41,8 @@
 #include "bu/str.h"
 #include "icv_private.h"
 
-#if defined(__GNUC__)
-#  pragma GCC diagnostic push
-#  pragma GCC diagnostic ignored "-Wfloat-equal"
-#  pragma GCC diagnostic ignored "-Wconversion"
-#  pragma GCC diagnostic ignored "-Wsign-conversion"
-#  pragma GCC diagnostic ignored "-Wunused-function"
-#endif
-#if defined(__clang__)
-#  pragma clang diagnostic push
-#  pragma clang diagnostic ignored "-Wfloat-equal"
-#  pragma clang diagnostic ignored "-Wimplicit-float-conversion"
-#  pragma clang diagnostic ignored "-Wunused-function"
-#endif
-#if defined(_MSC_VER)
-#  pragma warning(push)
-#  pragma warning(disable: 4244 4267 4457 4458 4706)
-#endif
+BRLCAD_DIAGNOSTIC_PUSH
+BRLCAD_SUPPRESS_DIAGNOSTICS
 #define NANOSVG_ALL_COLOR_KEYWORDS
 #define NANOSVG_IMPLEMENTATION
 #include "nanosvg.h"
@@ -71,15 +56,7 @@
 #undef NANOSVGRAST_IMPLEMENTATION
 #undef NANOSVG_IMPLEMENTATION
 #undef NANOSVG_ALL_COLOR_KEYWORDS
-#if defined(_MSC_VER)
-#  pragma warning(pop)
-#endif
-#if defined(__clang__)
-#  pragma clang diagnostic pop
-#endif
-#if defined(__GNUC__)
-#  pragma GCC diagnostic pop
-#endif
+BRLCAD_DIAGNOSTIC_POP
 
 namespace {
 

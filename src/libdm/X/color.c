@@ -26,16 +26,12 @@
 #include <stdio.h>
 #include <string.h>
 
-#if defined(__clang__)
-#  pragma clang diagnostic push
-#  pragma clang diagnostic ignored "-Wdocumentation"
-#endif
+BRLCAD_DIAGNOSTIC_PUSH
+BRLCAD_SUPPRESS_DIAGNOSTICS
 #ifdef HAVE_X11_XLIB_H
 #  include <X11/Xlib.h>
 #endif
-#if defined(__clang__)
-#  pragma clang diagnostic pop
-#endif
+BRLCAD_DIAGNOSTIC_POP
 
 #include "vmath.h"
 

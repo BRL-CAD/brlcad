@@ -28,19 +28,12 @@
 #include "common.h"
 
 /* Suppress warnings from OpenVDB and its transitive headers. */
-#if defined(__GNUC__)
-#  pragma GCC diagnostic push
-#  pragma GCC diagnostic ignored "-Wunused-parameter"
-#  pragma GCC diagnostic ignored "-Wshadow"
-#  pragma GCC diagnostic ignored "-Wpedantic"
-#  pragma GCC diagnostic ignored "-Wignored-attributes"
-#endif
+BRLCAD_DIAGNOSTIC_PUSH
+BRLCAD_SUPPRESS_DIAGNOSTICS
 
 #include <openvdb/openvdb.h>
 
-#if defined(__GNUC__)
-#  pragma GCC diagnostic pop
-#endif
+BRLCAD_DIAGNOSTIC_POP
 
 struct rt_i;
 

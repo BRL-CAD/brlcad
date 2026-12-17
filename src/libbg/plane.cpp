@@ -33,20 +33,10 @@
 #include <stdio.h>
 #include <math.h>
 
-#if defined(__GNUC__) && !defined(__clang__)
-#  pragma GCC diagnostic push /* start new diagnostic pragma */
-#  pragma GCC diagnostic ignored "-Wfloat-equal"
-#elif defined(__clang__)
-#  pragma clang diagnostic push /* start ignoring warnings */
-#  pragma clang diagnostic ignored "-Wdocumentation"
-#  pragma clang diagnostic ignored "-Wfloat-equal"
-#endif
+BRLCAD_DIAGNOSTIC_PUSH
+BRLCAD_SUPPRESS_DIAGNOSTICS
 #include <Eigen/SVD>
-#if defined(__GNUC__) && !defined(__clang__)
-#  pragma GCC diagnostic pop /* end ignoring warnings */
-#elif defined(__clang__)
-#  pragma clang diagnostic pop /* end ignoring warnings */
-#endif
+BRLCAD_DIAGNOSTIC_POP
 
 #include "bu/debug.h"
 #include "bu/log.h"
