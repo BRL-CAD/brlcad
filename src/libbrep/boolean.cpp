@@ -25932,6 +25932,18 @@ get_face_intersection_curves(
     for (int i = 0; i < surf_count2; ++i)
 	surf_tree2.Append(new Subsurface(brep2->m_S[i]->Duplicate()));
 
+    std::map<const ON_BrepFace *, BooleanRevolutionBounds> revolution_bounds;
+    const auto separated = [&](const ON_BrepFace &face, const ON_BrepFace &peer) {
+	const auto *rev = ON_RevSurface::Cast(face.SurfaceOf());
+	if (!rev)
+	    return false;
+	const auto *loop = face.OuterLoop();
+	if (!loop)
+	    return false;
+	const auto entry = revolution_bounds.try_emplace(&face, *rev, *loop);
+	return entry.first->second.separated(peer.BoundingBox());
+    };
+
     // calculate intersection curves
     for (int i = 0; i < face_count1; i++) {
 
@@ -26000,6 +26012,12 @@ get_face_intersection_curves(
 
 		// Possible enhancement: Some faces may share the same surface.
 		// We can store the result of SSI to avoid re-computation.
+		if (separated(brep1->m_F[i], brep2->m_F[j]) ||
+		    separated(brep2->m_F[j], brep1->m_F[i])) {
+		    if (plot)
+			plot->EndPair("separated", 0);
+		    continue;
+		}
 		if (append_exact_sphere_sphere_ssi_event(surf1, surf2, events) ||
 		    brep_boolean_supporting_sections(brep1->m_F[i], brep2->m_F[j],
 			events, boolean_ssi_tolerance))

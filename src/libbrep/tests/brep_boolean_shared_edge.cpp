@@ -1282,6 +1282,53 @@ check_bezier_lift()
 
 
 static int
+check_revolution_bounds()
+{
+    // A sloping strip on a cylinder reaches the upper rim only at
+    // the far end of the sweep. Keep the interior as well as the two
+    // sides, including the span crossing the midpoint.
+    const double height = 10.0;
+    const ON_Cylinder cylinder(ON_Circle(ON_3dPoint::Origin, height), height);
+    for (bool transpose : {false, true}) {
+	ON_Brep brep;
+	ON_RevSurface *wall = cylinder.RevSurfaceForm();
+	if (!wall)
+	    return 1;
+	ON_BrepFace &face = brep.NewFace(brep.AddSurface(wall));
+	if (transpose && !wall->Transpose())
+	    return 1;
+	ON_BrepLoop &loop = brep.NewLoop(ON_BrepLoop::outer, face);
+	const auto uv = [&](double u, double v) {
+	    return transpose ? ON_3dPoint(v, u, 0.0) : ON_3dPoint(u, v, 0.0);
+	};
+	ON_Polyline points;
+	for (double u : {0.0, 0.4, 0.6, 1.0})
+	    points.Append(uv(u * ON_PI, u * height * 0.8));
+	for (double u : {1.0, 0.6, 0.4, 0.0})
+	    points.Append(uv(u * ON_PI, (0.2 + u * 0.8) * height));
+	points.Append(uv(0.0, 0.0));
+	auto *curve = new ON_PolylineCurve(points);
+	curve->ChangeDimension(2);
+	brep.NewTrim(false, loop, brep.AddTrimCurve(curve));
+	if (!brep.SetTrimBoundingBoxes(loop))
+	    return 1;
+	const BooleanRevolutionBounds bounds(*wall, loop);
+	const auto outside = [&](double u, double v) {
+	    const ON_3dPoint p = uv(u * ON_PI, v * height);
+	    const ON_3dPoint point = wall->PointAt(p.x, p.y);
+	    return bounds.separated(ON_BoundingBox(point, point));
+	};
+	if (!outside(0.0, 1.0) || !outside(1.0, 0.0) ||
+	    outside(0.5, 0.5) || outside(0.0, 0.0) || outside(1.0, 1.0)) {
+	    bu_log("Incorrect separation of a sloping revolution strip\n");
+	    return 1;
+	}
+    }
+    return 0;
+}
+
+
+static int
 check_polygonal_rim()
 {
     const double limit = INTERSECTION_TOL;
@@ -1583,6 +1630,7 @@ main(int, char *argv[])
     failures += check_section_partition();
     failures += check_cap_chart();
     failures += check_bezier_lift();
+    failures += check_revolution_bounds();
     failures += check_polygonal_rim();
     failures += check_divided_rim();
     failures += check_boundary_chain();

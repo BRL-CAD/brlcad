@@ -28,6 +28,65 @@
 #include "nurbs_overlap.h"
 
 
+// A single box combines the angular and axial extremes of a winding
+// strip even when they occur far apart. At each angle, the outer trim
+// bounds all meridian parameters of the face. Keep separate boxes for
+// the two halves of the sweep, including straddling spans in both.
+class BooleanRevolutionBounds {
+    ON_BoundingBox m_boxes[2];
+
+public:
+    BooleanRevolutionBounds(const ON_RevSurface &surface, const ON_BrepLoop &loop)
+    {
+	if (!loop.m_pbox.IsValid())
+	    return;
+	const int angle = surface.m_bTransposed ? 1 : 0;
+	const double split = loop.m_pbox.Center()[angle];
+	ON_BoundingBox uv[2];
+	for (int i = 0; i < loop.TrimCount(); ++i) {
+	    const ON_BrepTrim *trim = loop.Trim(i);
+	    ON_NurbsCurve c;
+	    if (!trim || !trim->GetNurbForm(c) || !c.IsValid())
+		return;
+	    // Positive weights enclose each span in its active control hull.
+	    for (int start = 0; start < c.CVCount() - c.Degree(); ++start) {
+		ON_BoundingBox span;
+		for (int j = start; j <= start + c.Degree(); ++j) {
+		    ON_3dPoint p;
+		    if (!(c.Weight(j) > 0.0) || !c.GetCV(j, p) || !p.IsValid())
+			return;
+		    span.Set(p, true);
+		}
+		if (span.m_min[angle] <= split)
+		    uv[0].Union(span);
+		if (span.m_max[angle] >= split)
+		    uv[1].Union(span);
+	    }
+	}
+	for (int half : {0, 1}) {
+	    const ON_BoundingBox &box = uv[half];
+	    if (!box.IsValid())
+		return;
+	    ON_RevSurface patch(surface);
+	    for (int d : {0, 1}) {
+		ON_Interval active;
+		if (!active.Intersection(patch.Domain(d), ON_Interval(box.m_min[d], box.m_max[d])) ||
+		    !active.IsIncreasing() || !patch.Trim(d, active))
+		    return;
+	    }
+	    m_boxes[half] = patch.BoundingBox();
+	}
+    }
+
+    bool separated(const ON_BoundingBox &other) const
+    {
+	return other.IsValid() && m_boxes[0].IsValid() && m_boxes[1].IsValid() &&
+	    m_boxes[0].MinimumDistanceTo(other) > INTERSECTION_TOL &&
+	    m_boxes[1].MinimumDistanceTo(other) > INTERSECTION_TOL;
+    }
+};
+
+
 // A straight side of a coplanar contact can separate two parts of
 // an existing face. If every other side follows its boundary, reuse
 // that run instead of intersecting independent fits of the same rim.
