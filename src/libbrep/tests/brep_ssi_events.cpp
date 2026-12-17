@@ -1770,6 +1770,79 @@ curves_form_closed_pair(const ON_Curve &first, const ON_Curve &second)
 }
 
 
+// A previous cut leaves a quarter cylinder. Its rim is tangent to
+// the spheroid at a meridian knot. A slightly smaller cylinder has
+// two distinct sections despite the small radial separation.
+static int
+check_coaxial_patch(bool split, bool tangent)
+{
+    const double radius = SSI_CYLINDER_RADIUS;
+    const double polar = 2.0 * radius;
+    const double wall_radius = tangent ? radius : radius - SSI_INTERSECTION_TOLERANCE / 2.0;
+    const double height = polar * std::sqrt((radius - wall_radius) * (radius + wall_radius)) / radius;
+    const ON_Plane meridian(ON_3dPoint::Origin, -ON_3dVector::ZAxis, ON_3dVector::XAxis);
+    ON_RevSurface shell;
+    ON_NurbsCurve *profile = ON_NurbsCurve::New();
+    shell.m_curve = profile;
+    shell.m_axis = ON_Line(ON_3dPoint::Origin, ON_3dPoint(0.0, 0.0, 1.0));
+    shell.m_angle = ON_Interval(0.0, 2.0 * ON_PI);
+    shell.m_t = shell.m_angle;
+    if (!ON_Ellipse(meridian, polar, radius).GetNurbForm(*profile) ||
+	!profile->Trim(ON_Interval(0.0, ON_PI)) || !shell.IsValid())
+	return 1;
+
+    const ON_3dPoint base(0.0, 0.0, tangent ? 0.0 : -radius);
+    const ON_Plane frame(base, split ? -ON_3dVector::YAxis : ON_3dVector::XAxis,
+	split ? ON_3dVector::XAxis : ON_3dVector::YAxis);
+    ON_NurbsSurface wall;
+    const ON_Cylinder cylinder(ON_Circle(frame, wall_radius), SSI_CYLINDER_HEIGHT);
+    if (!cylinder.GetNurbForm(wall))
+	return 1;
+    const ON_Interval u = wall.Domain(0);
+    if (!wall.Trim(0, ON_Interval(u.ParameterAt(SSI_CYLINDER_PATCH_START),
+	    u.ParameterAt(SSI_CYLINDER_PATCH_END))) ||
+	(split && (!wall.Reverse(0) || !wall.Transpose() || !shell.Transpose())))
+	return 1;
+
+    const int parts = split ? 2 : 1;
+    const int expected = tangent ? parts : 2 * parts;
+    for (int order : {0, 1}) {
+	const ON_Surface *a = order ? static_cast<const ON_Surface *>(&wall) : &shell;
+	const ON_Surface *b = order ? static_cast<const ON_Surface *>(&shell) : &wall;
+	ON_ClassArray<ON_SSX_EVENT> events;
+	const int count = ON_Intersect(a, b, events, SSI_INTERSECTION_TOLERANCE);
+	if (count != expected || events.Count() != expected) {
+	    bu_log("Cylinder patch returned %d of %d arcs (split %d, tangent %d, order %d)\n",
+		count, expected, split, tangent, order);
+	    return 1;
+	}
+	int above = 0;
+	int positive = 0;
+	for (int i = 0; i < count; ++i) {
+	    const ON_SSX_EVENT &event = events[i];
+	    ON_Arc arc;
+	    if (event.m_type != (tangent ? ON_SSX_EVENT::ssx_tangent : ON_SSX_EVENT::ssx_transverse) ||
+		!valid_ssi_curve("model", event.m_curve3d) ||
+		!valid_ssi_curve("first", event.m_curveA) ||
+		!valid_ssi_curve("second", event.m_curveB) ||
+		!coherent_ssi_event(event, a, b) ||
+		!event.m_curve3d->IsArc(nullptr, &arc, ON_ZERO_TOLERANCE) ||
+		std::fabs(arc.AngleRadians() - ON_PI / (2 * parts)) > ON_ZERO_TOLERANCE ||
+		std::fabs(std::fabs(arc.Center().z) - height) > SSI_INTERSECTION_TOLERANCE) {
+		bu_log("Incorrect cylinder section %d (split %d, tangent %d, order %d)\n",
+		    i, split, tangent, order);
+		return 1;
+	    }
+	    above += arc.Center().z > 0.0;
+	    positive += arc.MidPoint().y > 0.0;
+	}
+	if ((!tangent && above != parts) || (split && positive != expected / 2))
+	    return 1;
+    }
+    return 0;
+}
+
+
 static int
 check_coaxial_elliptical_revolution_events(bool offset_seam)
 {
@@ -3756,6 +3829,8 @@ main(int, char *argv[])
 	// outer radius puts both branches in the same narrow UV band.
 	check_narrow_planar_section(381.0, ON_Interval(40.0, 96.0), 1) +
 	check_narrow_planar_section(430.45, ON_Interval(-80.0, 80.0), 2) +
+	check_coaxial_patch(false, true) + check_coaxial_patch(true, true) +
+	check_coaxial_patch(false, false) + check_coaxial_patch(true, false) +
 	check_coaxial_elliptical_revolution_events(false) +
 	check_coaxial_elliptical_revolution_events(true) +
 	check_sphere_cylinder_events() +

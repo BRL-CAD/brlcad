@@ -13,6 +13,7 @@ changes made.  See document footer for additional details.
 --- 202X-XX-XX  Release 7.48.0                                     ---
 ----------------------------------------------------------------------
 
+* fixed B-Rep cuts at trimmed cylinder tangencies - Cliff Yapp
 * fixed B-Rep unions across nearly coincident walls - Cliff Yapp
 * fixed B-Rep cuts interrupted by holes in walls - Cliff Yapp
 * fixed B-Rep joins at partially clipped curved edges - Cliff Yapp

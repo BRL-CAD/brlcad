@@ -7303,30 +7303,27 @@ ruled_identity_tolerance(double coordinate_scale, double intersection_tolerance)
 // A quadratic rail can enter and leave a plane in the same knot span.
 // Split at stationary values as well as roots so the control hulls on
 // either side certify the sign even near a grazing cut.
+template <typename SpanControls>
 static bool
-quadratic_rail_breaks(const ON_NurbsSurface &surface, int profile, int rail,
+quadratic_plane_breaks(int count, const double *knots, bool closed,
     const ON_Plane &plane, double tolerance, std::vector<double> &roots,
-    std::vector<double> &extrema, bool allow_tangent_knots = false)
+    std::vector<double> &extrema, std::vector<double> *tangent_knots, SpanControls controls)
 {
-    // Only a section across the rulings can use an interior tangent
-    // knot. For a plane running along the rulings we need crossings.
     int seam_side = 0, incoming_side = 0;
     bool incoming_tangent = false;
-    for (int span = 0; span < surface.CVCount(profile) - 2; ++span) {
-	const ON_Interval domain(surface.Knot(profile, span + 1),
-	    surface.Knot(profile, span + 2));
+    for (int span = 0; span < count - 2; ++span) {
+	const ON_Interval domain(knots[span + 1], knots[span + 2]);
 	if (!domain.IsIncreasing())
 	    continue;
 
-	ON_BezierSurface patch;
-	if (!surface.ConvertSpanToBezier(profile ? 0 : span, profile ? span : 0, patch))
+	ON_4dPoint cv[3];
+	if (!controls(span, cv))
 	    return false;
 	double values[3];
 	double max_weight = 0.0;
 	for (int i = 0; i < 3; ++i) {
-	    ON_4dPoint point;
-	    if (!patch.GetCV(profile ? rail : i, profile ? i : rail, point) ||
-		!(point.w > ON_ZERO_TOLERANCE))
+	    const ON_4dPoint &point = cv[i];
+	    if (!(point.w > ON_ZERO_TOLERANCE))
 		return false;
 	    values[i] = homogeneous_plane_value(plane, point);
 	    max_weight = std::max(max_weight, point.w);
@@ -7341,7 +7338,7 @@ quadratic_rail_breaks(const ON_NurbsSurface &surface, int profile, int rail,
 	    // one side. Require agreement across an interior knot.
 	    const double far_value = values[at_start ? 2 : 0];
 	    const int side = far_value > guard ? 1 : -1;
-	    const bool tangent = allow_tangent_knots && std::fabs(values[1]) <= guard;
+	    const bool tangent = tangent_knots && std::fabs(values[1]) <= guard;
 	    if (side * far_value <= guard || (!tangent && side * values[1] <= guard))
 		return false;
 	    if (at_start) {
@@ -7353,7 +7350,7 @@ quadratic_rail_breaks(const ON_NurbsSurface &surface, int profile, int rail,
 		    if (tangent != incoming_tangent ||
 			incoming_side != (tangent ? side : -side))
 			return false;
-		    roots.push_back(domain.Min());
+		    (tangent ? *tangent_knots : roots).push_back(domain.Min());
 		}
 		incoming_side = 0;
 		incoming_tangent = false;
@@ -7397,16 +7394,64 @@ quadratic_rail_breaks(const ON_NurbsSurface &surface, int profile, int rail,
     }
     if (incoming_tangent)
 	return false;
-    if (surface.IsClosed(profile))
+    if (closed)
 	return incoming_side == -seam_side;
 
     // An open profile has two distinct ends. Either may lie in
     // the plane with just one incident span to certify the root.
     if (seam_side)
-	roots.push_back(surface.Domain(profile).Min());
+	roots.push_back(knots[1]);
     if (incoming_side)
-	roots.push_back(surface.Domain(profile).Max());
+	roots.push_back(knots[count - 1]);
     return true;
+}
+
+
+static bool
+quadratic_rail_breaks(const ON_NurbsSurface &surface, int profile, int rail,
+    const ON_Plane &plane, double tolerance, std::vector<double> &roots,
+    std::vector<double> &extrema, bool allow_tangent_knots = false)
+{
+    return quadratic_plane_breaks(surface.CVCount(profile), surface.m_knot[profile],
+	surface.IsClosed(profile), plane, tolerance, roots, extrema,
+	allow_tangent_knots ? &roots : nullptr,
+	[&](int span, ON_4dPoint *cv) {
+	    ON_BezierSurface patch;
+	    if (!surface.ConvertSpanToBezier(profile ? 0 : span, profile ? span : 0, patch))
+		return false;
+	    for (int i = 0; i < 3; ++i) {
+		if (!patch.GetCV(profile ? rail : i, profile ? i : rail, cv[i]))
+		    return false;
+	    }
+	    return true;
+	});
+}
+
+
+// A meridian tangent to the cylinder at a knot can look like a
+// curve/plane overlap. Require the spans on both sides to agree
+// before emitting a single root. The rail solver treats the seam
+// of a closed profile as an implicit cut, so leave those profiles
+// to the full curve/plane intersection.
+static bool
+quadratic_meridian_roots(const ON_Curve &curve, const ON_Plane &plane,
+    double roundoff, std::vector<double> &roots, std::vector<double> &tangencies)
+{
+    const ON_NurbsCurve *profile = ON_NurbsCurve::Cast(&curve);
+    if (!profile || profile->Degree() != 2 || profile->IsClosed())
+	return false;
+    std::vector<double> extrema;
+    return quadratic_plane_breaks(profile->CVCount(), profile->Knot(), false,
+	plane, roundoff, roots, extrema, &tangencies, [&](int span, ON_4dPoint *cv) {
+	    ON_BezierCurve patch;
+	    if (!profile->ConvertSpanToBezier(span, patch))
+		return false;
+	    for (int i = 0; i < 3; ++i) {
+		if (!patch.GetCV(i, cv[i]))
+		    return false;
+	    }
+	    return true;
+	});
 }
 
 
@@ -14725,11 +14770,54 @@ coaxial_synchronized_parameter_curve(const ON_Surface *surface,
 }
 
 
+// Express the cylinder rim in turns of the revolution circle. A cut
+// cylinder has no inverse outside its patch, so determine the extent
+// before attempting to pull back any points. Preserve the orientation
+// in case the two angular coordinates run in opposite directions.
+static bool
+cylinder_section_sweep(const ON_Surface &cylinder, int rotation,
+    const ON_ArcCurve &circle, double roundoff, ON_Interval &sweep)
+{
+    const bool closed = cylinder.IsClosed(rotation);
+    ON_3dVector translation;
+    if (!closed && !ON_RevSurface::Cast(&cylinder) &&
+	!ssi_extrusion_vector(cylinder, roundoff, translation))
+	return false;
+    std::unique_ptr<ON_Curve> rim(cylinder.IsoCurve(rotation,
+	cylinder.Domain(1 - rotation).Mid()));
+    ON_Arc arc;
+    if (!rim || !rim->IsArc(nullptr, &arc, roundoff) || !arc.IsValid() ||
+	(!closed && arc.IsCircle()))
+	return false;
+
+    const ON_3dVector radial = rim->PointAtStart() - arc.Center();
+    ON_3dVector x = circle.PointAtStart() - circle.m_arc.Center();
+    if (!x.Unitize())
+	return false;
+    const ON_3dVector y = circle.TangentAt(circle.Domain().Min());
+    const double period = 2.0 * ON_PI;
+    const double start = std::atan2(radial * y, radial * x) / period;
+    const double sign = arc.Normal() * circle.m_arc.Normal() < 0.0 ? -1.0 : 1.0;
+    sweep.Set(start, start + sign * (closed ? 1.0 : arc.AngleRadians() / period));
+
+    // Snap only roundoff at the seam. A real short arc on either
+    // side still needs its own parameter curve.
+    const double epsilon = roundoff / (period * circle.m_arc.Radius());
+    for (int end : {0, 1}) {
+	const double seam = std::round(sweep[end]);
+	if (std::fabs(sweep[end] - seam) <= epsilon)
+	    sweep[end] = seam;
+    }
+    const double turn = std::floor(sweep.Min());
+    sweep.Set(sweep[0] - turn, sweep[1] - turn);
+    return sweep.IsValid() && sweep.Max() > sweep.Min() && sweep.Max() <= 2.0;
+}
+
+
 /* A cylinder coaxial with a surface of revolution intersects it wherever the
  * revolution profile reaches the cylinder radius.  Each isolated profile
- * point sweeps out one complete circle.  Construct those circles directly;
- * general two-dimensional SSI refinement otherwise tends to fragment a
- * tangent circle into short, mutually disconnected curves. */
+ * point sweeps out a circle. Clip it to the cylinder before projection.
+ * General refinement can fragment tangent arcs into disconnected pieces. */
 static bool
 append_coaxial_cylinder_revolution_ssi_events_ordered(
 	const ON_Surface *cylinder_surface,
@@ -14813,11 +14901,8 @@ append_coaxial_cylinder_revolution_ssi_events_ordered(
 	revolution_geometry.profile_direction;
     const int revolution_rotation_direction =
 	1 - revolution_profile_direction;
-    if (!cylinder_surface->IsClosed(cylinder_rotation_direction) ||
-	!revolution_surface->IsClosed(revolution_rotation_direction))
-    {
+    if (!revolution_surface->IsClosed(revolution_rotation_direction))
 	return false;
-    }
 
     ON_Interval cylinder_domains[2] = {
 	cylinder_udomain ? *cylinder_udomain : cylinder_surface->Domain(0),
@@ -14906,11 +14991,24 @@ append_coaxial_cylinder_revolution_ssi_events_ordered(
 	// profile twice within the tolerance band of a single tangency.
 	std::vector<double> parameters;
 	const bool circular = arc && arc_section_parameters(*arc, radial_plane, range, parameters);
-	if (!circular && !section_plane_roots(revolution->m_curve, radial_plane,
+	std::vector<double> tangencies;
+	const bool quadratic = !circular && quadratic_meridian_roots(*revolution->m_curve,
+	    radial_plane, identity_tolerance, parameters, tangencies);
+	// A shallow pair of simple roots can have nearly parallel
+	// normals. Preserve the crossing decision from the profile.
+	const size_t crossings = quadratic || (circular && parameters.size() == 2) ?
+	    parameters.size() : 0;
+	if (quadratic) {
+	    parameters.insert(parameters.end(), tangencies.begin(), tangencies.end());
+	} else if (!circular) {
+	    parameters.clear();
+	    if (!section_plane_roots(revolution->m_curve, radial_plane,
 		range, coordinate_scale, isect_tol, parameters))
-	    return false;
+		return false;
+	}
 
-	for (double parameter : parameters) {
+	for (size_t index = 0; index < parameters.size(); ++index) {
+	    double parameter = parameters[index];
 	    if (!parameter_in_domain(parameter, range, revolution_parameter_tolerance))
 		continue;
 	    parameter = std::clamp(parameter, range.Min(), range.Max());
@@ -14940,8 +15038,7 @@ append_coaxial_cylinder_revolution_ssi_events_ordered(
 		}
 	    }
 	    if (!duplicate)
-		roots.push_back({parameter, radius, axis_parameter,
-		    circular && parameters.size() == 2});
+		roots.push_back({parameter, radius, axis_parameter, index < crossings});
 	}
     }
     if (roots.empty())
@@ -14977,72 +15074,19 @@ append_coaxial_cylinder_revolution_ssi_events_ordered(
 	    return false;
 	}
 
-	std::string pullback_failure_reason;
-	PullbackFailureReason pullback_failure = PullbackFailureReason::None;
-	std::unique_ptr<ON_Curve> cylinder_curve(brlcad::pullback_curve(
-	    cylinder_surface, model_curve.get(), isect_tol,
-	    std::max(isect_tol, ON_ZERO_TOLERANCE),
-	    &pullback_failure_reason, &pullback_failure));
-	if (!cylinder_curve || cylinder_curve->Dimension() != 2 ||
-	    !cylinder_curve->IsValid() ||
-	    !parameter_curve_profile_is_in_domain(*cylinder_curve,
-		cylinder_profile_direction,
-		cylinder_domains[cylinder_profile_direction],
-		cylinder_parameter_tolerance))
-	{
+	const ON_ArcCurve *circle = ON_ArcCurve::Cast(model_curve.get());
+	ON_Interval sweep;
+	if (!circle || !cylinder_section_sweep(*cylinder_surface, cylinder_rotation_direction,
+		*circle, identity_tolerance, sweep))
 	    return false;
-	}
 
-	const ON_3dPoint projected_start = cylinder_curve->PointAtStart();
-	const ON_3dPoint projected_middle = cylinder_curve->PointAt(
-	    cylinder_curve->Domain().Mid());
-	const ON_3dPoint projected_end = cylinder_curve->PointAtEnd();
-	const double rotation_period = cylinder_rotation_domain.Length();
-	double cylinder_start =
-	    projected_start[cylinder_rotation_direction];
-	while (cylinder_start < cylinder_rotation_domain.Min())
-	    cylinder_start += rotation_period;
-	while (cylinder_start > cylinder_rotation_domain.Max())
-	    cylinder_start -= rotation_period;
-	if (std::fabs(cylinder_start - cylinder_rotation_domain.Min()) <=
-		cylinder_parameter_tolerance)
-	{
-	    cylinder_start = cylinder_rotation_domain.Min();
-	} else if (std::fabs(cylinder_start -
-		cylinder_rotation_domain.Max()) <= cylinder_parameter_tolerance)
-	{
-	    cylinder_start = cylinder_rotation_domain.Max();
-	}
-
-	double rotation_delta =
-	    projected_end[cylinder_rotation_direction] -
-	    projected_start[cylinder_rotation_direction];
-	if (std::fabs(rotation_delta) < 0.5 * rotation_period)
-	    rotation_delta =
-		projected_middle[cylinder_rotation_direction] -
-		projected_start[cylinder_rotation_direction];
-	const double rotation_sign = rotation_delta < 0.0 ? -1.0 : 1.0;
-	std::vector<double> split_fractions;
-	split_fractions.push_back(0.0);
-	const double seam_fraction = rotation_sign > 0.0 ?
-	    (cylinder_rotation_domain.Max() - cylinder_start) /
-		rotation_period :
-	    (cylinder_start - cylinder_rotation_domain.Min()) /
-		rotation_period;
-	const double split_fraction_tolerance = std::max(64.0 * ON_EPSILON,
-	    cylinder_parameter_tolerance / rotation_period);
-	if (seam_fraction > split_fraction_tolerance &&
-	    seam_fraction < 1.0 - split_fraction_tolerance)
-	{
-	    split_fractions.push_back(seam_fraction);
-	}
-	split_fractions.push_back(1.0);
-
-	for (size_t split_index = 1;
-	     split_index < split_fractions.size(); ++split_index)
-	{
-	    const double first_fraction = split_fractions[split_index - 1];
-	    const double second_fraction = split_fractions[split_index];
+	// Each turn of the model circle belongs to one chart. Split
+	// where the cylinder patch crosses the revolution seam.
+	for (int turn = 0; turn <= 1; ++turn) {
+	    const double first_fraction = std::max(0.0, sweep.Min() - turn);
+	    const double second_fraction = std::min(1.0, sweep.Max() - turn);
+	    if (!(second_fraction > first_fraction))
+		continue;
 	    const double first_parameter = model_domain.ParameterAt(
 		first_fraction);
 	    const double second_parameter = model_domain.ParameterAt(
@@ -15058,37 +15102,13 @@ append_coaxial_cylinder_revolution_ssi_events_ordered(
 		return false;
 	    }
 
-	    double cylinder_first = cylinder_start + rotation_sign *
-		rotation_period * first_fraction;
-	    double cylinder_second = cylinder_start + rotation_sign *
-		rotation_period * second_fraction;
-	    double cylinder_middle = 0.5 * (cylinder_first +
-		cylinder_second);
-	    while (cylinder_middle < cylinder_rotation_domain.Min()) {
-		cylinder_first += rotation_period;
-		cylinder_second += rotation_period;
-		cylinder_middle += rotation_period;
-	    }
-	    while (cylinder_middle > cylinder_rotation_domain.Max()) {
-		cylinder_first -= rotation_period;
-		cylinder_second -= rotation_period;
-		cylinder_middle -= rotation_period;
-	    }
-	    if (std::fabs(cylinder_first - cylinder_rotation_domain.Min()) <=
-		    cylinder_parameter_tolerance)
-		cylinder_first = cylinder_rotation_domain.Min();
-	    if (std::fabs(cylinder_first - cylinder_rotation_domain.Max()) <=
-		    cylinder_parameter_tolerance)
-		cylinder_first = cylinder_rotation_domain.Max();
-	    if (std::fabs(cylinder_second - cylinder_rotation_domain.Min()) <=
-		    cylinder_parameter_tolerance)
-		cylinder_second = cylinder_rotation_domain.Min();
-	    if (std::fabs(cylinder_second - cylinder_rotation_domain.Max()) <=
-		    cylinder_parameter_tolerance)
-		cylinder_second = cylinder_rotation_domain.Max();
-
-	    const double cylinder_profile =
-		projected_middle[cylinder_profile_direction];
+	    // Angle need not be linear in a NURBS parameter. These
+	    // values only seed the synchronized projection below.
+	    const double cylinder_first = cylinder_rotation_domain.ParameterAt(
+		sweep.NormalizedParameterAt(first_fraction + turn));
+	    const double cylinder_second = cylinder_rotation_domain.ParameterAt(
+		sweep.NormalizedParameterAt(second_fraction + turn));
+	    const double cylinder_profile = cylinder_domains[cylinder_profile_direction].Mid();
 	    const ON_3dPoint cylinder_uv_start =
 		cylinder_rotation_direction == 0 ?
 		ON_3dPoint(cylinder_first, cylinder_profile, 0.0) :
