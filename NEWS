@@ -13,6 +13,7 @@ changes made.  See document footer for additional details.
 --- 202X-XX-XX  Release 7.48.0                                     ---
 ----------------------------------------------------------------------
 
+* preserved narrow B-Rep cuts with crossed trim tips - Cliff Yapp
 * recovered B-Rep unions with competing boundary edges - Cliff Yapp
 * ordered curved B-Rep cuts around a common opening - Cliff Yapp
 * resolved B-Rep cuts across multiple holes in a wall - Cliff Yapp

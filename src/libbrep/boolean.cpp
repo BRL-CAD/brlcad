@@ -15931,6 +15931,36 @@ plot_boolean_arrangement(const BooleanArrangement &arrangement,
 }
 
 
+static void
+clip_inverted_tip(ON_CurveArray &loop, const BooleanLoopTolerance &tolerance)
+{
+    const auto *surface = ON_NurbsSurface::Cast(tolerance.surface);
+    if (!surface || loop.Count() != 2)
+	return;
+
+    for (int i : {0, 1}) {
+	const auto *a = ON_PolylineCurve::Cast(loop[i]);
+	const auto *b = ON_PolylineCurve::Cast(loop[1 - i]);
+	double ta = 0.0, tb = 0.0;
+	if (!a || !b || !boolean_inverted_tip(*a, *b, *surface, tolerance.point,
+		INTERSECTION_TOL, ta, tb))
+	    continue;
+
+	std::unique_ptr<ON_Curve> first(boolean_trim_interval(a, ta, a->Domain().Max()));
+	std::unique_ptr<ON_Curve> second(boolean_trim_interval(b, b->Domain().Min(), tb));
+	// A split too close to a knot may snap to that knot.
+	if (!first || !second || first->Domain() != ON_Interval(ta, a->Domain().Max()) ||
+	    second->Domain() != ON_Interval(b->Domain().Min(), tb))
+	    return;
+	delete loop[i];
+	delete loop[1 - i];
+	loop[i] = first.release();
+	loop[1 - i] = second.release();
+	return;
+    }
+}
+
+
 // Get the result of a boolean combination of two loops. Based on the
 // algorithm from this paper:
 //
@@ -15991,6 +16021,11 @@ loop_boolean_impl(
     {
 	bu_log("loop_boolean: couldn't standardize curve directions\n");
 	return out;
+    }
+
+    if (recover_missing_boundary_endpoints && op == BOOLEAN_INTERSECT) {
+	clip_inverted_tip(loop1, tolerance);
+	clip_inverted_tip(loop2, tolerance);
     }
 
     // get curve endpoints and intersection points for each loop
@@ -40847,55 +40882,6 @@ reconcile_boolean_cap_corner(ON_Brep &brep, const ON_ClassArray<SharedSSICurve> 
 	    brep = trial;
 	return;
     }
-}
-
-
-// Positive NURBS weights bound a trim by its control polygon, and
-// each corresponding surface patch by its control net. The points
-// within tolerance of the model segment form a convex set.
-static bool
-boolean_trim_inside_segment(const ON_BezierCurve &trim, const ON_NurbsSurface &surface,
-    const ON_Line &line, double tolerance, unsigned int depth, size_t &subdivisions)
-{
-    if (++subdivisions > BOOLEAN_LOOP_MAXIMUM_SUBDIVISIONS)
-	return false;
-
-    ON_BoundingBox uv;
-    for (int i = 0; i < trim.CVCount(); ++i) {
-	ON_3dPoint p;
-	if (!(trim.Weight(i) > 0.0) || !std::isfinite(trim.Weight(i)) ||
-	    !trim.GetCV(i, p) || !p.IsValid() || !uv.Set(p, true))
-	    return false;
-    }
-    ON_NurbsSurface patch(surface);
-    for (int axis = 0; axis < 2; ++axis) {
-	const ON_Interval range(uv.m_min[axis], uv.m_max[axis]);
-	if (!range.IsIncreasing() || !surface.Domain(axis).Includes(range) ||
-	    !patch.Trim(axis, range))
-	    return false;
-    }
-
-    bool inside = true;
-    for (int i = 0; i < patch.CVCount(0); ++i) {
-	for (int j = 0; j < patch.CVCount(1); ++j) {
-	    ON_3dPoint p;
-	    double t;
-	    if (!(patch.Weight(i, j) > 0.0) || !std::isfinite(patch.Weight(i, j)) ||
-		!patch.GetCV(i, j, p) || !p.IsValid() || !line.ClosestPointTo(p, &t))
-		return false;
-	    const ON_3dPoint closest = line.PointAt(std::max(0.0, std::min(t, 1.0)));
-	    if (!(closest.DistanceTo(p) <= tolerance))
-		inside = false;
-	}
-    }
-    if (inside)
-	return true;
-    if (depth >= BOOLEAN_LOOP_MAXIMUM_DEPTH)
-	return false;
-    ON_BezierCurve left, right;
-    return trim.Split(0.5, left, right) &&
-	boolean_trim_inside_segment(left, surface, line, tolerance, depth + 1, subdivisions) &&
-	boolean_trim_inside_segment(right, surface, line, tolerance, depth + 1, subdivisions);
 }
 
 

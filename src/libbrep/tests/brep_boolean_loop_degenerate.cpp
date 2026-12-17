@@ -268,6 +268,59 @@ check_tangent_knot()
 }
 
 
+// Two piecewise linear sides with unequal parameter domains. The
+// inverted end is one quarter as wide as the retained part.
+static int
+check_inverted_tip()
+{
+    const double tolerance = 1.0 / 1024.0;
+    const double offset = tolerance / 4.0;
+    const ON_3dPoint start(0.125, 0.125, 0.0), end(0.875, 0.875, 0.0);
+    ON_3dPointArray points;
+    points.Append(end);
+    points.Append(start);
+    ON_PolylineCurve back(points);
+    if (!back.ChangeDimension(2) || !back.SetDomain(-2.0, -1.0))
+	return 1;
+
+    ON_NurbsSurface plane(3, false, 2, 2, 2, 2);
+    const auto set_scale = [&](double side) {
+	return plane.MakeClampedUniformKnotVector(0) && plane.MakeClampedUniformKnotVector(1) &&
+	    plane.SetCV(0, 0, ON_3dPoint::Origin) &&
+	    plane.SetCV(1, 0, ON_3dPoint(side, 0.0, 0.0)) &&
+	    plane.SetCV(0, 1, ON_3dPoint(0.0, side, 0.0)) &&
+	    plane.SetCV(1, 1, ON_3dPoint(side, side, 0.0)) && plane.IsValid();
+    };
+    const auto check = [&](double tip, double body, bool expected) {
+	points.Empty();
+	points.Append(start);
+	points.Append(ON_3dPoint(0.25 - tip, 0.25 + tip, 0.0));
+	points.Append(ON_3dPoint(0.75 + body, 0.75 - body, 0.0));
+	points.Append(end);
+	ON_PolylineCurve first(points);
+	double ta = 0.0, tb = 0.0;
+	if (!first.ChangeDimension(2) ||
+	    boolean_inverted_tip(first, back, plane, tolerance, tolerance, ta, tb) != expected)
+	    return false;
+	if (!expected)
+	    return true;
+	const double crossing = 0.25 + 0.5 * tip / (tip + body);
+	const ON_3dPoint p(crossing, crossing, 0.0);
+	return first.PointAt(ta).DistanceTo(p) <= ON_ZERO_TOLERANCE &&
+	    back.PointAt(tb).DistanceTo(p) <= ON_ZERO_TOLERANCE;
+    };
+    if (!set_scale(1.0) || !check(offset, tolerance, true) ||
+	!check(-offset, tolerance, false) || !check(tolerance, tolerance, false) ||
+	!check(offset, offset, false) ||
+	!set_scale(LOOP_LENGTH) || !check(offset, tolerance, false))
+    {
+	bu_log("Incorrect crossing of two trims at an inverted tip\n");
+	return 1;
+    }
+    return 0;
+}
+
+
 // The endpoint of this quarter ellipse touches the middle of
 // a straight segment. Unequal weights move the parameter of that
 // midpoint. A secant or near miss must go to ordinary intersection.
@@ -770,7 +823,7 @@ main(int, char *argv[])
 	check_trim_rectangles() +
 	check_translated_segment() +
 	check_tangent_knot() + check_supporting_endpoint() + check_point_contact() +
-	check_polygon_coverage() + check_shallow_crossing() +
+	check_inverted_tip() + check_polygon_coverage() + check_shallow_crossing() +
 	check_single_collinear_retrace() +
 	check_thin_rectangle_is_retained() +
 	check_repeated_crossing_is_retained();

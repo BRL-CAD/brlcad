@@ -673,6 +673,147 @@ boolean_loop_is_continuous_and_closed(
 }
 
 
+// Positive NURBS weights bound a trim by its control polygon, and
+// each corresponding surface patch by its control net. The points
+// within tolerance of the model segment form a convex set.
+static bool
+boolean_trim_inside_segment(const ON_BezierCurve &trim, const ON_NurbsSurface &surface,
+    const ON_Line &line, double tolerance, unsigned int depth, size_t &subdivisions)
+{
+    if (++subdivisions > BOOLEAN_LOOP_MAXIMUM_SUBDIVISIONS)
+	return false;
+
+    ON_BoundingBox uv;
+    for (int i = 0; i < trim.CVCount(); ++i) {
+	ON_3dPoint p;
+	if (!(trim.Weight(i) > 0.0) || !std::isfinite(trim.Weight(i)) ||
+	    !trim.GetCV(i, p) || !p.IsValid() || !uv.Set(p, true))
+	    return false;
+    }
+    ON_NurbsSurface patch(surface);
+    for (int axis = 0; axis < 2; ++axis) {
+	const ON_Interval range(uv.m_min[axis], uv.m_max[axis]);
+	if (!range.IsIncreasing() || !surface.Domain(axis).Includes(range) ||
+	    !patch.Trim(axis, range))
+	    return false;
+    }
+
+    bool inside = true;
+    for (int i = 0; i < patch.CVCount(0); ++i) {
+	for (int j = 0; j < patch.CVCount(1); ++j) {
+	    ON_3dPoint p;
+	    double t;
+	    if (!(patch.Weight(i, j) > 0.0) || !std::isfinite(patch.Weight(i, j)) ||
+		!patch.GetCV(i, j, p) || !p.IsValid() || !line.ClosestPointTo(p, &t))
+		return false;
+	    const ON_3dPoint closest = line.PointAt(std::max(0.0, std::min(t, 1.0)));
+	    if (!(closest.DistanceTo(p) <= tolerance))
+		inside = false;
+	}
+    }
+    if (inside)
+	return true;
+    if (depth >= BOOLEAN_LOOP_MAXIMUM_DEPTH)
+	return false;
+    ON_BezierCurve left, right;
+    return trim.Split(0.5, left, right) &&
+	boolean_trim_inside_segment(left, surface, line, tolerance, depth + 1, subdivisions) &&
+	boolean_trim_inside_segment(right, surface, line, tolerance, depth + 1, subdivisions);
+}
+
+
+// The two sides of a cut can cross just before a common tip. Walk
+// both polylines away from the tip along the chord. Their signed
+// separation is linear between consecutive projected vertices. Only
+// accept one crossing from inverted to positive width in a CCW loop.
+static bool
+boolean_inverted_tip(const ON_PolylineCurve &a, const ON_PolylineCurve &b,
+    const ON_NurbsSurface &surface, double uv_tolerance, double model_tolerance,
+    double &ta, double &tb)
+{
+    if (a.Dimension() != 2 || b.Dimension() != 2 || !a.IsValid() || !b.IsValid())
+	return false;
+    const ON_3dPoint origin = a.PointAtStart();
+    ON_3dVector axis = a.PointAtEnd() - origin;
+    if (!axis.Unitize() || origin.DistanceTo(b.PointAtEnd()) > uv_tolerance ||
+	a.PointAtEnd().DistanceTo(b.PointAtStart()) > uv_tolerance)
+	return false;
+
+    const ON_3dVector normal(-axis.y, axis.x, 0.0);
+    const auto station = [&](const ON_3dPoint &p) { return axis * (p - origin); };
+    const double scale = std::max(1.0, std::max(origin.MaximumCoordinate(),
+	a.PointAtEnd().MaximumCoordinate()));
+    const double roundoff = boolean_uv_roundoff(scale, uv_tolerance);
+    const auto &x = a.m_pline;
+    const auto &y = b.m_pline;
+    int i = 0, j = y.Count() - 1;
+    double previous = 0.0, prev_a = 0.0, prev_b = 0.0;
+    bool resolved = false;
+    for (;;) {
+	const ON_Interval u(station(x[i]), station(x[i + 1]));
+	const ON_Interval v(station(y[j]), station(y[j - 1]));
+	if (!u.IsIncreasing() || !v.IsIncreasing())
+	    return false;
+	if (i + 2 == x.Count() && j == 1)
+	    break;
+	const double next = std::min(u.Max(), v.Max());
+	if (!(next > std::max(u.Min(), v.Min())) ||
+	    (i + 2 == x.Count() && u.Max() <= v.Max()) ||
+	    (j == 1 && v.Max() <= u.Max()))
+	    return false;
+
+	const double s = u.NormalizedParameterAt(next), t = v.NormalizedParameterAt(next);
+	const double pa = ON_Interval(a.m_t[i], a.m_t[i + 1]).ParameterAt(s);
+	const double pb = ON_Interval(b.m_t[j], b.m_t[j - 1]).ParameterAt(t);
+	const ON_3dVector gap = (y[j] - x[i]) +
+	    t * (y[j - 1] - y[j]) - s * (x[i + 1] - x[i]);
+	const double width = normal * gap;
+	if (width < -roundoff) {
+	    if (previous > 0.0 || -width > uv_tolerance)
+		return false;
+	} else if (width > roundoff && !ZERO(previous)) {
+	    if (previous < 0.0) {
+		const double fraction = -previous / (width - previous);
+		ta = ON_Interval(prev_a, pa).ParameterAt(fraction);
+		tb = ON_Interval(prev_b, pb).ParameterAt(fraction);
+	    }
+	    resolved = resolved || width > uv_tolerance;
+	} else {
+	    return false;
+	}
+	previous = width;
+	prev_a = pa;
+	prev_b = pb;
+	if (u.Max() <= v.Max())
+	    ++i;
+	if (v.Max() <= u.Max())
+	    --j;
+    }
+    if (!resolved || !(a.PointAt(ta).DistanceTo(b.PointAt(tb)) <= roundoff))
+	return false;
+
+    // Bound both discarded paths against the same model segment.
+    // A narrow loop in UV can still lift to a substantial feature.
+    const ON_3dPoint end = a.PointAt(ta);
+    const ON_Line line(surface.PointAt(origin.x, origin.y), surface.PointAt(end.x, end.y));
+    size_t subdivisions = 0;
+    const auto follows = [&](const ON_PolylineCurve &path, ON_Interval span) {
+	ON_NurbsCurve curve;
+	if (path.GetNurbForm(curve) != 1 || !curve.Trim(span) || curve.Domain() != span)
+	    return false;
+	for (int k = 0; k < curve.SpanCount(); ++k) {
+	    ON_BezierCurve arc;
+	    if (!curve.ConvertSpanToBezier(k, arc) || !boolean_trim_inside_segment(
+		    arc, surface, line, model_tolerance * 0.5, 0, subdivisions))
+		return false;
+	}
+	return true;
+    };
+    return follows(a, ON_Interval(a.Domain().Min(), ta)) &&
+	follows(b, ON_Interval(tb, b.Domain().Max()));
+}
+
+
 static bool
 boolean_loop_covered_by_polygon(const ON_SimpleArray<ON_Curve *> &loop,
     const ON_SimpleArray<ON_Curve *> &polygon, double tolerance)
