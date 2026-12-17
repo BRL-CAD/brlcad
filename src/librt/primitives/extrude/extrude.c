@@ -103,6 +103,86 @@ static struct bn_tol extr_tol = {
 #define NURB_SEG	5
 #define BEZIER_SEG	6
 
+static fastf_t
+positive_angle(fastf_t angle)
+{
+    angle = fmod(angle, 2.0 * M_PI);
+    return (angle < 0.0) ? angle + 2.0 * M_PI : angle;
+}
+
+
+static int
+arc_center_distance(fastf_t radius, fastf_t half_chord, fastf_t *distance)
+{
+    fastf_t ratio;
+
+    if (!isfinite(radius) || !isfinite(half_chord) || radius <= 0.0 ||
+	half_chord < 0.0 || !distance)
+	return -1;
+    if (half_chord > radius) {
+	if (!NEAR_EQUAL(half_chord, radius, RT_LEN_TOL))
+	    return -1;
+	half_chord = radius;
+    }
+    ratio = half_chord / radius;
+    *distance = radius * sqrt((1.0 - ratio) * (1.0 + ratio));
+    return isfinite(*distance) ? 0 : -1;
+}
+
+
+static void
+include_arc_point(point_t *min, point_t *max, const point_t center,
+	const vect_t x_dir, const vect_t y_dir, fastf_t radius,
+	fastf_t angle, const vect_t height)
+{
+    point_t point;
+
+    VJOIN2(point, center, radius * cos(angle), x_dir,
+	radius * sin(angle), y_dir);
+    VMINMAX((*min), (*max), point);
+    VADD2(point, point, height);
+    VMINMAX((*min), (*max), point);
+}
+
+
+static void
+extrude_arc_bbox(point_t *min, point_t *max, const point_t start,
+	const point_t end, const point_t center, const vect_t normal,
+	const vect_t height, fastf_t radius, int orientation)
+{
+    vect_t x_dir, y_dir, arc_normal, end_dir;
+    fastf_t sweep, angle_tolerance;
+    int axis;
+
+    VSUB2(x_dir, start, center);
+    if (radius <= SMALL_FASTF)
+	return;
+    VSCALE(x_dir, x_dir, 1.0 / radius);
+    if (orientation)
+	VREVERSE(arc_normal, normal);
+    else
+	VMOVE(arc_normal, normal);
+    VCROSS(y_dir, arc_normal, x_dir);
+    VUNITIZE(y_dir);
+
+    VSUB2(end_dir, end, center);
+    sweep = positive_angle(atan2(VDOT(end_dir, y_dir),
+	VDOT(end_dir, x_dir)));
+    angle_tolerance = fmax(SMALL_FASTF, RT_LEN_TOL / radius);
+
+    include_arc_point(min, max, center, x_dir, y_dir, radius, 0.0, height);
+    include_arc_point(min, max, center, x_dir, y_dir, radius, sweep, height);
+
+    for (axis = X; axis <= Z; ++axis) {
+	fastf_t angle = positive_angle(atan2(y_dir[axis], x_dir[axis]));
+	if (angle <= sweep + angle_tolerance)
+	    include_arc_point(min, max, center, x_dir, y_dir, radius, angle, height);
+	angle = positive_angle(angle + M_PI);
+	if (angle <= sweep + angle_tolerance)
+	    include_arc_point(min, max, center, x_dir, y_dir, radius, angle, height);
+    }
+}
+
 /* defines for loop classification */
 #define UNKNOWN		0
 #define A_IN_B		1
@@ -296,20 +376,11 @@ rt_extrude_bbox(struct rt_db_internal *ip, point_t *min, point_t *max, const str
 	    VUNITIZE(bisector);
 	    magsq_s2m = MAGSQ(s_to_m);
 	    csg_extr->radius = csg->radius * extr.uv_scale;
-	    if (magsq_s2m > csg_extr->radius*csg_extr->radius) {
-		fastf_t max_radius;
-
-		max_radius = sqrt(magsq_s2m);
-		if (NEAR_EQUAL(max_radius, csg_extr->radius, RT_LEN_TOL)) {
-		    csg_extr->radius = max_radius;
-		} else {
+	    if (arc_center_distance(csg_extr->radius, sqrt(magsq_s2m), &dist)) {
 		    bu_log("Impossible radius for circular arc in extrusion - is %g, cannot be more than %g!\n",
 			   csg_extr->radius, sqrt(magsq_s2m));
-		    bu_log("Difference is %g\n", max_radius - csg->radius);
 		    return -1;
-		}
 	    }
-	    dist = sqrt(csg_extr->radius*csg_extr->radius - magsq_s2m);
 
 	    /* save arc center */
 	    if (csg->center_is_left) {
@@ -321,18 +392,8 @@ rt_extrude_bbox(struct rt_db_internal *ip, point_t *min, point_t *max, const str
 	    csg_extr->center = curr_vert;
 	    curr_vert++;
 
-	    for (j=X; j<=Z; j++) {
-		tmp_f = csg_extr->radius * ldir[j];
-		VJOIN1(tmp, center, tmp_f, xyz[j]);
-		VMINMAX((*min), (*max), tmp);
-		VADD2(tmp, tmp, eip->h);
-		VMINMAX((*min), (*max), tmp);
-
-		VJOIN1(tmp, center, -tmp_f, xyz[j]);
-		VMINMAX((*min), (*max), tmp);
-		VADD2(tmp, tmp, eip->h);
-		VMINMAX((*min), (*max), tmp);
-	    }
+	    extrude_arc_bbox(min, max, start, end, center, extr.pl1,
+		eip->h, csg_extr->radius, csg->orientation);
 	}
     }
 
@@ -572,20 +633,11 @@ rt_extrude_prep(struct soltab *stp, struct rt_db_internal *ip, struct rt_i *rtip
 	    VUNITIZE(bisector);
 	    magsq_s2m = MAGSQ(s_to_m);
 	    csg_extr->radius = csg->radius * extr->uv_scale;
-	    if (magsq_s2m > csg_extr->radius*csg_extr->radius) {
-		fastf_t max_radius;
-
-		max_radius = sqrt(magsq_s2m);
-		if (NEAR_EQUAL(max_radius, csg_extr->radius, RT_LEN_TOL)) {
-		    csg_extr->radius = max_radius;
-		} else {
+	    if (arc_center_distance(csg_extr->radius, sqrt(magsq_s2m), &dist)) {
 		    bu_log("Impossible radius for circular arc in extrusion (%s), is %g, cannot be more than %g!\n",
 			   stp->st_dp->d_namep, csg_extr->radius, sqrt(magsq_s2m));
-		    bu_log("Difference is %g\n", max_radius - csg->radius);
 		    return -1;
-		}
 	    }
-	    dist = sqrt(csg_extr->radius*csg_extr->radius - magsq_s2m);
 
 	    /* save arc center */
 	    if (csg->center_is_left) {
@@ -597,18 +649,8 @@ rt_extrude_prep(struct soltab *stp, struct rt_db_internal *ip, struct rt_i *rtip
 	    csg_extr->center = curr_vert;
 	    curr_vert++;
 
-	    for (j=X; j<=Z; j++) {
-		tmp_f = csg_extr->radius * ldir[j];
-		VJOIN1(tmp, center, tmp_f, xyz[j]);
-		VMINMAX(stp->st_min, stp->st_max, tmp);
-		VADD2(tmp, tmp, eip->h);
-		VMINMAX(stp->st_min, stp->st_max, tmp);
-
-		VJOIN1(tmp, center, -tmp_f, xyz[j]);
-		VMINMAX(stp->st_min, stp->st_max, tmp);
-		VADD2(tmp, tmp, eip->h);
-		VMINMAX(stp->st_min, stp->st_max, tmp);
-	    }
+	    extrude_arc_bbox(&stp->st_min, &stp->st_max, start, end, center,
+		extr->pl1, eip->h, csg_extr->radius, csg->orientation);
 	}
     }
 

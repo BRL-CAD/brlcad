@@ -87,6 +87,9 @@ brlcad_add_test(NAME rt_db_name COMMAND rt_db_name)
 brlcad_addexec(rt_bound_internal bound_internal.c "librt;libwdb;libbu;${M_LIBRARY}" TEST)
 brlcad_add_test(NAME rt_bound_internal COMMAND rt_bound_internal)
 
+brlcad_addexec(rt_extrude_bbox extrude_bbox.c ${RT_TEST_LIBS} TEST)
+brlcad_add_test(NAME rt_extrude_bbox COMMAND rt_extrude_bbox)
+
 brlcad_addexec(rt_inmem_write inmem_write.c "librt;libwdb;libbu;${M_LIBRARY}" TEST)
 brlcad_add_test(NAME rt_inmem_write COMMAND rt_inmem_write)
 
@@ -284,6 +287,7 @@ set(
   default_object.c
   dsp_raytrace_check.c
   dsp_sa_vol_check.c
+  extrude_bbox.c
   extreme_ssi_test.g
   invalid_inmem.c
   lcomb_large.c
