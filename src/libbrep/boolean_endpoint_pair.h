@@ -316,6 +316,38 @@ boolean_endpoint_opposite_vertex(
 }
 
 
+// A section can start on a trim and cross a different trim before
+// ending outside the face. Keep the measured crossing at its own
+// parameter. Only a unique transverse endpoint can complete the cut.
+static bool
+boolean_endpoint_opposite_crossing(
+    const ON_Curve *curve,
+    const ON_SimpleArray<ON_Curve *> &boundary,
+    int crossed, double parameter, double point_tolerance,
+    double parameter_tolerance, BooleanBoundaryEndpointHit &hit)
+{
+    if (!curve || crossed < 0 || crossed >= boundary.Count() || !boundary[crossed])
+	return false;
+    const ON_Interval domain = curve->Domain();
+    if (!domain.IsIncreasing() || !domain.Includes(parameter, true) ||
+	boolean_curve_parameter_is_endpoint(parameter, domain, parameter_tolerance))
+	return false;
+
+    BooleanBoundaryEndpointHit first, last;
+    const bool start = boolean_find_exact_boundary_endpoint_hit(curve,
+	domain.Min(), boundary, point_tolerance, first);
+    const bool end = boolean_find_exact_boundary_endpoint_hit(curve,
+	domain.Max(), boundary, point_tolerance, last);
+    if (start == end)
+	return false;
+
+    hit = start ? first : last;
+    const ON_3dPoint crossing = curve->PointAt(parameter);
+    return hit.m_boundary_curve_index != crossed && crossing.IsValid() &&
+	hit.m_point.DistanceTo(crossing) > point_tolerance;
+}
+
+
 // An apparent overlap between two interior runs may be a single
 // contact at a joint of the section. Require both incident curves
 // to meet the same trim there. Two joints can bound a real run along

@@ -18521,18 +18521,18 @@ split_face_into_loops(
 	}
     }
 
-    // Two incident trims can report the same section endpoint. Only
-    // after resolving that vertex do we know the other hit is missing.
-    if (!has_outerloop_overlap && clx_points.Count() == 1 &&
-	clx_points[0].m_vertex_location != IntersectPoint::NOT_A_LOOP_VERTEX)
-    {
+    // Resolve duplicate vertex reports before looking for a missing end.
+    if (!has_outerloop_overlap && clx_points.Count() == 1) {
+	const IntersectPoint &known = clx_points[0];
+	const auto locate = known.m_vertex_location == IntersectPoint::NOT_A_LOOP_VERTEX ?
+	    boolean_endpoint_opposite_crossing : boolean_endpoint_opposite_vertex;
 	BooleanBoundaryEndpointHit hit;
-	if (boolean_endpoint_opposite_vertex(linked_geometry, orig_face->m_outerloop,
-		clx_points[0].m_loop_seg, clx_points[0].m_curve_t,
+	if (locate(linked_geometry, orig_face->m_outerloop, known.m_loop_seg, known.m_curve_t,
 		split_tolerance.point, split_tolerance.curve_parameter, hit))
 	{
 	    clx_points.Append(boolean_boundary_intersection(hit));
 	    clx_points.QuickSort(curve_t_compare);
+	    intersects_outerloop = true;
 	    has_certified_endpoint_pair = true;
 	}
     }

@@ -317,6 +317,42 @@ check_corner_contact()
 }
 
 
+static int
+check_crossing_contact()
+{
+    ON_SimpleArray<ON_Curve *> boundary;
+    if (!make_square_boundary(boundary)) {
+	free_boundary(boundary);
+	return 1;
+    }
+    BooleanBoundaryEndpointHit hit;
+    const auto found = [&](const ON_3dPoint &a, const ON_3dPoint &b, int side, double t) {
+	ON_LineCurve cut(a, b);
+	return boolean_endpoint_opposite_crossing(&cut, boundary, side, t,
+	    ENDPOINT_TOLERANCE, PARAMETER_TOLERANCE, hit);
+    };
+
+    // One end lies on the bottom trim. The measured crossing is
+    // slightly inside the section domain, even on the reversed cut.
+    const ON_3dPoint bottom(2.0, 0.0, 0.0), top(2.0, 4.0, 0.0);
+    const ON_3dVector gap = 0.5 * ENDPOINT_TOLERANCE * ON_3dVector::YAxis;
+    const ON_3dPoint beyond = top + gap;
+    const double height = bottom.DistanceTo(top);
+    const bool valid = found(bottom, beyond, 2, height) &&
+	hit.m_boundary_curve_index == 0 && ZERO(hit.m_curve_parameter) &&
+	found(beyond, bottom, 2, gap.Length()) && hit.m_boundary_curve_index == 0 &&
+	EQUAL(hit.m_curve_parameter, bottom.DistanceTo(beyond)) &&
+	!found(bottom + gap, beyond, 2, height - gap.Length()) &&
+	!found(bottom, top, 2, height) && !found(bottom, beyond, 0, height) &&
+	!found(bottom, beyond, 2, 0.0) && !found(bottom, top, 2, height * 0.5) &&
+	!found(bottom, ON_3dPoint(5.0, 0.0, 0.0), 1, 2.0);
+    free_boundary(boundary);
+    if (!valid)
+	bu_log("Incorrect section endpoint opposite a trim crossing\n");
+    return valid ? 0 : 1;
+}
+
+
 // The two semicircles share a transverse hit at each join. A
 // tangent, an offset endpoint and a nonunique vertex are distinct.
 static int
@@ -356,7 +392,7 @@ main(int, char *argv[])
 
     return check_section_branch() + check_source_edge_connector() +
 	check_boundary_joints() + check_corner_contact() + check_rim_vertex() +
-	check_valid_transverse_pair() +
+	check_crossing_contact() + check_valid_transverse_pair() +
 	check_endpoint_pair("near endpoint pair",
 	    ON_3dPoint(1.0, ENDPOINT_TOLERANCE * 0.5, 0.0),
 	    ON_3dPoint(1.0, 4.0 - ENDPOINT_TOLERANCE * 0.5, 0.0), false) +
