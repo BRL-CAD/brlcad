@@ -39134,6 +39134,11 @@ finalize_boolean_output(ON_Brep *brep, BooleanUnionEvidence *evidence = nullptr,
 		    "%.17g %.17g.\n", edge_index, edge.TrimCount(), face_index,
 		    source_face, edge.m_vi[0], edge.m_vi[1], edge.m_tolerance, start.x,
 		    start.y, start.z, end.x, end.y, end.z);
+		if (face_index >= 0) {
+		    const char *origin = brep_boolean_face_source(brep->m_F[face_index]);
+		    if (origin)
+			bu_log("    %s\n", origin);
+		}
 		if (DEBUG_BREP_BOOLEAN && edge.m_ti.Count() == 1) {
 		    const ON_BrepTrim &trim = brep->m_T[edge.m_ti[0]];
 		    const ON_BrepLoop *loop = trim.m_li >= 0 &&
@@ -39235,6 +39240,9 @@ duplicate_boolean_shell(const ON_Brep &source, const std::vector<int> &faces)
 	    const int original = face.m_face_user.i;
 	    if (original >= 0 && original < source.m_F.Count())
 		copy_boolean_face_source(face, source.m_F[original]);
+	    // This zero-based index belongs to DuplicateFaces. A preserved
+	    // shell may be appended directly to a finished Boolean result.
+	    face.m_face_user.i = 0;
 	}
     }
     return shell;
@@ -41910,7 +41918,6 @@ BooleanAssembly::Build(ON_Brep *evaluated_brep, BooleanTrimmedFaces &trimmed,
 	 ++face_index)
     {
 	ON_BrepFace &face = evaluated_brep->m_F[face_index];
-	face.m_face_user.i = 0;
 	if (!remove_collapsed_boolean_face(*evaluated_brep, face)) {
 	    record_boolean_failure(BREP_BOOLEAN_FAILURE_STAGE_OUTPUT_VALIDATION,
 		BREP_BOOLEAN_FAILURE_REASON_OUTPUT_INVALID);
@@ -41925,7 +41932,14 @@ BooleanAssembly::Build(ON_Brep *evaluated_brep, BooleanTrimmedFaces &trimmed,
 	return BREP_BOOLEAN_INDETERMINATE;
     }
 
-    return finalize_boolean_output(evaluated_brep, evidence, recovery);
+    // Keep the input face indices through validation so every open
+    // edge can identify its source. Only publish a clean B-Rep.
+    const int result = finalize_boolean_output(evaluated_brep, evidence, recovery);
+    if (result == BREP_BOOLEAN_SUCCESS) {
+	for (int i = 0; i < evaluated_brep->m_F.Count(); ++i)
+	    evaluated_brep->m_F[i].m_face_user.i = 0;
+    }
+    return result;
 }
 
 

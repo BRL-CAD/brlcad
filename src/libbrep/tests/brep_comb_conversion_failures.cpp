@@ -260,7 +260,8 @@ split_face_sources()
 	for (int i = 0; i < result.m_F.Count(); ++i) {
 	    auto &face = result.m_F[i];
 	    const char *label = brep_boolean_face_source(face);
-	    if (!label)
+	    // The occurrence label survives assembly, the local face index does not.
+	    if (!label || face.m_face_user.i)
 		return false;
 	    labels.insert(label);
 	    brep_boolean_set_face_source(face, nullptr);
