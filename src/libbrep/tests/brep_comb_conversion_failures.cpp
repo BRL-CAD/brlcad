@@ -24,6 +24,7 @@
 #include "bu/bitv.h"
 #include "bu/env.h"
 #include "bu/file.h"
+#include "bu/log.h"
 #include "bu/malloc.h"
 #include "bu/str.h"
 
@@ -295,20 +296,29 @@ failure_snapshot_replays(CombinationFixture &fixture, struct db_i *dbip)
 {
     const char *environment_name = "LIBRT_BREP_BOOLEAN_FAILURE_DIR";
     const char *old_environment = getenv(environment_name);
-    const bool had_environment = old_environment != NULL;
-    const std::string old_value = had_environment ? old_environment : "";
+    const std::string old_value = old_environment ? old_environment : "";
+    const char *trace_name = "LIBRT_BREP_BOOLEAN_TRACE";
+    const char *trace_environment = getenv(trace_name);
+    const std::string old_trace = trace_environment ? trace_environment : "";
     const std::string directory = std::string(bu_temp_file_name(NULL, 0)) +
 	"_brep_failure_snapshot";
     bu_mkdir(directory.c_str());
     if (!bu_file_directory(directory.c_str()))
 	return false;
-    (void)bu_setenv(environment_name, directory.c_str(), 1);
+    const bool configured = !bu_setenv(environment_name, directory.c_str(), 1) &&
+	!bu_setenv(trace_name, "1", 1);
 
     // The same cylinder in two positions must retain two source paths.
     mat_t shifted = MAT_INIT_IDN;
     MAT_DELTAS(shifted, 0.0, 0.0, 3.0);
     fixture.SetTree(make_binary(OP_INTERSECT,
 	make_leaf("budget-first.s"), make_transformed_leaf("budget-first.s", shifted)));
+    std::string trace;
+    const auto capture = [](void *data, void *message) {
+	static_cast<std::string *>(data)->append(static_cast<const char *>(message));
+	return 0;
+    };
+    bu_log_add_hook(capture, &trace);
     const brlcad::IntersectionWorkBudgetHandle first_budget =
 	brlcad::CreateIntersectionWorkBudget(1);
     brlcad::SetIntersectionWorkBudget(first_budget);
@@ -318,13 +328,24 @@ failure_snapshot_replays(CombinationFixture &fixture, struct db_i *dbip)
     const int status = rt_comb_brep_status_info(&converted,
 	&fixture.internal, NULL, dbip, &info);
     brlcad::ClearIntersectionWorkBudget();
+    bu_log_delete_hook(capture, &trace);
     if (converted != NULL && converted != owner)
 	delete converted;
     delete owner;
-    (void)bu_setenv(environment_name,
-	had_environment ? old_value.c_str() : "", 1);
+    const int restore_directory = bu_setenv(environment_name, old_value.c_str(), 1);
+    const int restore_trace = bu_setenv(trace_name, old_trace.c_str(), 1);
 
-    bool valid = status == BREP_BOOLEAN_BUDGET_EXCEEDED &&
+    const size_t begin = trace.find("B-Rep Boolean begin id=");
+    const size_t end = trace.find("B-Rep Boolean end id=");
+    const bool traced = begin < end && end != std::string::npos &&
+	trace.find(" path=r", begin) < end && trace.find(" left_crc=", begin) < end &&
+	trace.find(" right_crc=", begin) < end &&
+	trace.find(" elapsed_us=", end) != std::string::npos &&
+	trace.find(" reason=work_budget", end) != std::string::npos;
+    if (!traced)
+	bu_log("Missing Boolean trace for exhausted work budget\n%s", trace.c_str());
+    bool valid = configured && !restore_directory && !restore_trace && traced &&
+	status == BREP_BOOLEAN_BUDGET_EXCEEDED &&
 	info.failure.stage == RT_BREP_FAILURE_STAGE_BOOLEAN_EVALUATION &&
 	info.failure.reason == RT_BREP_FAILURE_REASON_WORK_BUDGET &&
 	info.failure.operation == BOOLEAN_INTERSECT &&

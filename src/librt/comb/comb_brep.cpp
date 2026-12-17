@@ -49,6 +49,7 @@
 #include "bg/trimesh.h"
 #include "bn/mat.h"
 #include "bu/app.h"
+#include "bu/datetime.h"
 #include "bu/file.h"
 #include "bu/process.h"
 #include "bu/str.h"
@@ -693,6 +694,7 @@ struct BooleanConversionState {
     std::set<const struct directory *> active_combinations;
     struct rt_brep_failure_info failure = RT_BREP_FAILURE_INFO_INIT;
     bool capture_failure_snapshot = false;
+    bool trace_boolean = bu_str_true(getenv("LIBRT_BREP_BOOLEAN_TRACE"));
     const BooleanOccurrences *occurrences = nullptr;
     bool evaluated_boolean = false;
     bool prefer_planar = false;
@@ -1125,7 +1127,31 @@ evaluate_tree_boolean(ON_Brep *result, const ON_Brep *left,
     state.evaluated_boolean = true;
     const auto strategy = state.prefer_planar ? BrepBooleanStrategy::Polyhedral :
 	(planar_contact ? BrepBooleanStrategy::PlanarContact : BrepBooleanStrategy::General);
+    // Emit the inputs before the call so a worker timeout leaves a
+    // useful last record. Retries can reuse a path for different solids.
+    unsigned long long call = 0;
+    int64_t start = 0;
+    if (state.trace_boolean) {
+	static std::atomic<uint64_t> serial(0);
+	call = serial.fetch_add(1, std::memory_order_relaxed) + 1;
+	const char *method = strategy == BrepBooleanStrategy::Polyhedral ? "polyhedral" :
+	    (strategy == BrepBooleanStrategy::PlanarContact ? "planar_contact" : "general");
+	bu_log("B-Rep Boolean begin id=%d/%llu path=%s op=%d method=%s scale=%g "
+	    "left_faces=%d left_crc=%08x right_faces=%d right_crc=%08x\n",
+	    bu_pid(), call, tree_path.c_str(), static_cast<int>(operation), method,
+	    regularization ? regularization->UnitScale() : 0.0,
+	    left->m_F.Count(), static_cast<unsigned>(left->DataCRC(0)),
+	    right->m_F.Count(), static_cast<unsigned>(right->DataCRC(0)));
+	start = bu_gettime();
+    }
     const int status = ON_Boolean(result, left, right, operation, &boolean_failure, strategy);
+    if (state.trace_boolean) {
+	const int64_t elapsed = bu_gettime() - start;
+	bu_log("B-Rep Boolean end id=%d/%llu elapsed_us=%lld status=%d faces=%d "
+	    "stage=%s reason=%s\n", bu_pid(), call, static_cast<long long>(elapsed),
+	    status, result->m_F.Count(), ON_BooleanFailureStageDescription(boolean_failure.stage),
+	    ON_BooleanFailureReasonDescription(boolean_failure.reason));
+    }
     if (status < BREP_BOOLEAN_SUCCESS) {
 	record_tree_failure(state, RT_BREP_FAILURE_STAGE_BOOLEAN_EVALUATION,
 	    RT_BREP_FAILURE_REASON_BOOLEAN_INDETERMINATE, status, tree_path,

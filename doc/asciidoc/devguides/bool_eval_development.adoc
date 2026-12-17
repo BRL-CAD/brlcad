@@ -848,6 +848,25 @@ Keep each set together. In the examples below, substitute the generated log path
 The loop records are flushed as the evaluation proceeds, so you can inspect completed arrangements even if a later stage fails.
 The surface and face log is written when the attempt exits.
 
+===== Finding slow or repeated Boolean operations
+
+Set `LIBRT_BREP_BOOLEAN_TRACE=1` when converting a combination to log each call to the binary Boolean evaluator.
+The trace is off by default.
+The `begin` and `end` messages share a process ID and a call number.
+An unmatched `begin` in a complete log from a timed-out worker identifies the operation that was still running.
+The `end` message includes elapsed microseconds, status, output face count and any reported failure stage and reason.
+
+The path follows the evaluated tree, including reordered operands.
+The operation numbers for union, intersection, subtraction and exclusive or are 0, 1, 2 and 3 respectively.
+The method identifies the evaluation strategy and the scale records the regularization factor, with zero for an unmodified attempt.
+Compare the face counts and OpenNURBS data checksums of both operands across calls.
+Repeated pairs can reveal a costly subtree rebuilt during retries.
+Checksums alone cannot establish geometric equality.
+
+When running `test_brep_corpus` in child mode, inspect the log next to the result file.
+The ordinary corpus driver includes captured diagnostics in the CSV on a worker timeout.
+The capture size is bounded, so a truncated log can also leave unmatched calls.
+
 ===== Tracing a face pair to its source
 
 Set `LIBRT_BREP_BOOLEAN_FAILURE_DIR` when converting the original combination to capture the operands at the first failed Boolean.
