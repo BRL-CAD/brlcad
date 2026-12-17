@@ -1051,6 +1051,36 @@ check_short_line_remainder()
 
 
 static int
+check_strip_crossing()
+{
+    const double width = INTERSECTION_TOL / 2.0;
+    const double tolerance = width / 4.0;
+    std::unique_ptr<ON_Brep> strip(make_box(0, 0, 0, 1, 1, width));
+    if (!strip || strip->m_F.Count() == 0)
+	return 1;
+    const ON_BrepFace &face = strip->m_F[0];
+    const ON_BrepLoop *rim = face.OuterLoop();
+    if (!rim || rim->TrimCount() != 4)
+	return 1;
+    const auto midpoint = [&](int i) {
+	const ON_BrepTrim &side = *rim->Trim(i);
+	return 0.5 * (boolean_lifted_trim_endpoint(side, false) +
+	    boolean_lifted_trim_endpoint(side, true));
+    };
+    const ON_3dPoint a = midpoint(0), b = midpoint(2);
+    const ON_3dPoint vertex = boolean_lifted_trim_endpoint(*rim->Trim(0), false);
+    // The line just inside a corner touches adjacent sides, even
+    // if their indices wrap around the end of the loop.
+    return !NEAR_EQUAL(a.DistanceTo(b), width, ON_ZERO_TOLERANCE) ||
+	!boolean_crosses_strip(face, ON_Line(a, b), tolerance) ||
+	!boolean_crosses_strip(face, ON_Line(b, a), tolerance) ||
+	boolean_crosses_strip(face, ON_Line(a, midpoint(3)), tolerance) ||
+	boolean_crosses_strip(face, ON_Line(vertex, b), tolerance) ||
+	boolean_crosses_strip(face, ON_Line(a, 0.5 * (a + b)), tolerance);
+}
+
+
+static int
 check_synchronized_lines()
 {
     // On the shorter UV trace a boundary displacement is below point
@@ -1782,6 +1812,7 @@ main(int, char *argv[])
     failures += check_shared_rim_cut();
     failures += check_partitioned_coplanar_contact();
     failures += check_short_line_remainder();
+    failures += check_strip_crossing();
     failures += check_synchronized_lines();
     failures += check_section_speed();
     failures += check_short_nurbs_section();

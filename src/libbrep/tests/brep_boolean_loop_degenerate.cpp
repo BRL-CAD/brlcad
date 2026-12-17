@@ -493,6 +493,32 @@ check_polygon_coverage()
 
 
 static int
+check_line_proximity()
+{
+    const double near_gap = INTERSECTION_TOL / 4.0;
+    const double far_gap = 2.0 * INTERSECTION_TOL;
+    ON_LineCurve cut(ON_2dPoint::Origin, ON_2dPoint(LOOP_LENGTH, 0.0));
+    for (double offset : {near_gap, -near_gap}) {
+	ON_LineCurve rim(ON_2dPoint(0.0, far_gap), ON_2dPoint(LOOP_LENGTH, offset));
+	// Both pairs are within tolerance here, but only one rim
+	// actually crosses the cut. Retain the endpoint in either case.
+	ON_X_EVENT hit;
+	hit.m_type = ON_X_EVENT::ccx_point;
+	const double fraction = SECOND_SUBDIVISION / LOOP_LENGTH;
+	hit.m_A[0] = cut.PointAt(cut.Domain().ParameterAt(fraction));
+	hit.m_B[0] = rim.PointAt(rim.Domain().ParameterAt(fraction));
+	if (boolean_spurious_line_hit(cut, rim, hit, INTERSECTION_TOL) != (offset > 0.0))
+	    return 1;
+	hit.m_A[0] = cut.PointAtEnd();
+	hit.m_B[0] = rim.PointAtEnd();
+	if (boolean_spurious_line_hit(cut, rim, hit, INTERSECTION_TOL))
+	    return 1;
+    }
+    return 0;
+}
+
+
+static int
 check_shallow_crossing()
 {
     // The rational quadratic crosses the line at its midpoint. With
@@ -644,6 +670,39 @@ check_translated_segment()
 	    boolean_collapsible_segment(curve, INTERSECTION_TOL, true) != small ||
 	    boolean_collapsible_segment(curve, INTERSECTION_TOL, false)) {
 	    bu_log("Incorrect extent for a circular segment of radius %g\n", radius);
+	    return 1;
+	}
+    }
+    return 0;
+}
+
+
+static int
+check_collapsed_trace()
+{
+    // The same UV excursion fits in the tolerance on a regular span
+    // and covers half a panel on the compressed span. The trace always
+    // returns to its start, so its endpoint chord cannot distinguish them.
+    const double step = INTERSECTION_TOL / (32.0 * LOOP_LENGTH);
+    ON_NurbsSurface wall(3, false, 2, 2, 4, 2);
+    if (!wall.MakeClampedUniformKnotVector(0, 1.0) ||
+	!wall.MakeClampedUniformKnotVector(1, 1.0) ||
+	!wall.SetKnot(0, 1, step))
+	return 1;
+    for (int i = 0; i < wall.CVCount(0); ++i)
+	for (int j : {0, 1})
+	    if (!wall.SetCV(i, j, ON_3dPoint(i * LOOP_LENGTH, j * LOOP_LENGTH, 0.0)))
+		return 1;
+    ON_NurbsCurve trace(2, false, 3, 3);
+    if (!trace.MakeClampedUniformKnotVector())
+	return 1;
+    for (double start : {0.0, FIRST_SUBDIVISION}) {
+	for (int i : {0, 1, 2})
+	    if (!trace.SetCV(i, ON_3dPoint(i == 1 ? start + step : start, 0.5, 0.0)))
+		return 1;
+	if (boolean_collapsed_trace(wall, trace, INTERSECTION_TOL, INTERSECTION_TOL) !=
+		(start > 0.0)) {
+	    bu_log("Incorrect surface displacement bound at u=%g\n", start);
 	    return 1;
 	}
     }
@@ -1047,11 +1106,11 @@ main(int, char *argv[])
 	check_circle_parity() +
 	check_narrow_rim_sides() +
 	check_trim_rectangles() +
-	check_translated_segment() +
+	check_translated_segment() + check_collapsed_trace() +
 	check_tangent_knot() + check_supporting_endpoint() + check_point_contact() + check_corner_clip() +
 	check_inverted_tip() + check_polygon_coverage() + check_revolution_coverage() +
 	check_ruled_coverage() +
-	check_shallow_crossing() +
+	check_shallow_crossing() + check_line_proximity() +
 	check_corner_crossings() + check_single_collinear_retrace() +
 	check_thin_rectangle_is_retained() +
 	check_repeated_crossing_is_retained();

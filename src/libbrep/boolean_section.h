@@ -880,6 +880,40 @@ boolean_lifted_trim_endpoint(const ON_BrepTrim &trim, bool last)
 }
 
 
+// A short cut through a strip and a contact near a corner can have
+// the same length. Require two distinct, nonadjacent sides of one
+// face, each crossed in its interior and clear of the opposite hit.
+inline bool
+boolean_crosses_strip(const ON_BrepFace &face, const ON_Line &section, double tolerance)
+{
+    const ON_BrepLoop *rim = face.OuterLoop();
+    AffinePlanarSurface map;
+    if (!rim || rim->TrimCount() < 4 || !affine_planar_surface_mapping(face.SurfaceOf(), map))
+	return false;
+    int sides[2] = {-1, -1};
+    for (int i = 0; i < rim->TrimCount(); ++i) {
+	const ON_BrepTrim &trim = *rim->Trim(i);
+	if (trim.Degree() != 1 || trim.SpanCount() != 1)
+	    continue;
+	const ON_Line line(boolean_lifted_trim_endpoint(trim, false),
+	    boolean_lifted_trim_endpoint(trim, true));
+	for (int end : {0, 1}) {
+	    const ON_3dPoint point = section.PointAt(end);
+	    double t;
+	    if (!line.ClosestPointTo(point, &t) || !(t > 0.0 && t < 1.0) ||
+		line.PointAt(t).DistanceTo(point) > tolerance ||
+		std::min(point.DistanceTo(line.from), point.DistanceTo(line.to)) <= tolerance)
+		continue;
+	    if (sides[end] >= 0 || line.DistanceTo(section.PointAt(1 - end)) <= tolerance)
+		return false;
+	    sides[end] = i;
+	}
+    }
+    const int separation = std::abs(sides[0] - sides[1]);
+    return sides[0] >= 0 && sides[1] >= 0 && separation > 1 && separation < rim->TrimCount() - 1;
+}
+
+
 // A single input vertex can have two distinct lifts. Only inherit
 // their separation if the reference edge still ends on one lift and
 // the shared vertex of the proposed partition is on the other.

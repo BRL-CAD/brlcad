@@ -1063,6 +1063,25 @@ foreach(order forward reverse)
   )
 endforeach()
 
+# A second panel crosses the narrow ledge. An apparent hit between
+# two diverging lines truncated the cut before the wall corner. A
+# collapsed triangular end left an extra face in one order and two
+# unmatched edges in the other.
+foreach(suffix "" _reverse)
+  add_brep_boolean_success_case(
+    brep_boolean_rail_contact_pair${suffix} brep_boolean_rail_contact pair${suffix}.r
+    TIMEOUT_SECONDS 90 --require-faces 28 --require-trim-closure
+    --require-material-match --ray-tolerance 0.000005
+  )
+  # Extending the walls also leaves a single-node section too short
+  # to lift to a model curve. It must not become a separate loop.
+  add_brep_boolean_success_case(
+    brep_boolean_rail_contact_longer${suffix} brep_boolean_rail_contact longer${suffix}.r
+    TIMEOUT_SECONDS 90 --require-faces 32 --require-trim-closure
+    --require-material-match --ray-tolerance 0.000005
+  )
+endforeach()
+
 # The center of a single-rim cap lies on or just outside a corner
 # of the clip. Neither case contributes a disk to the intersection.
 add_brep_boolean_fixture(brep_boolean_cap_corner)

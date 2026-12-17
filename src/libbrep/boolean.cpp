@@ -2879,6 +2879,9 @@ get_curve_intervals_inside_or_on_face(
 		curve2D && curve2D->Degree() > 1 && section->shared_planar_edge(j);
 	    intersect_boolean_curves(curve2D, boundary, ccx_events, isect_tol,
 		crossing ? BooleanEndpointMode::Crossing : BooleanEndpointMode::Ignore);
+	    if (boolean_ssi_tolerance < INTERSECTION_TOL && ccx_events.Count() == event_start + 1 &&
+		boolean_spurious_line_hit(*curve2D, *boundary, ccx_events[event_start], isect_tol))
+		ccx_events.SetCount(event_start);
 	    // A straight cut can meet a circle at most twice.  A cluster of
 	    // proximity events near tangency can mimic a sequence of cuts.
 	    // Resolve those contacts at the precision of the UV geometry.
@@ -6748,13 +6751,27 @@ get_subcurves_inside_faces(
     const bool preserve_full_synchronized_event =
 	preserve_first_synchronized_curve || preserve_second_synchronized_curve;
 
+    const bool refined_line = first_synchronized && second_synchronized &&
+	boolean_refined_line_section(event->m_curve3d, event->m_curveA,
+	    event->m_curveB, boolean_ssi_tolerance);
+    const double tolerance = std::min(boolean_arc_tolerance, boolean_ssi_tolerance);
     for (size_t interval_index = 0;
 	 interval_index < merged_common_intervals.size(); ++interval_index)
     {
 	const ON_Interval &common_interval = merged_common_intervals[interval_index];
 	if (first_synchronized && second_synchronized && event->m_curve3d &&
-	    boolean_point_contact(*event->m_curve3d, common_interval, boolean_arc_tolerance))
-	    continue;
+	    boolean_point_contact(*event->m_curve3d, common_interval, boolean_arc_tolerance)) {
+	    // Refinement can resolve a whole strip below the ordinary
+	    // arc tolerance. A short chord alone can also graze a rim.
+	    if (!refined_line)
+		continue;
+	    const ON_Line chord(event->m_curve3d->PointAt(common_interval.Min()),
+		event->m_curve3d->PointAt(common_interval.Max()));
+	    if (chord.Length() <= tolerance ||
+		(!boolean_crosses_strip(brep1->m_F[face_i1], chord, tolerance) &&
+		 !boolean_crosses_strip(brep2->m_F[face_i2], chord, tolerance)))
+		continue;
+	}
 
 	ON_Interval interval_on1;
 	ON_Interval interval_on2;
@@ -6779,7 +6796,6 @@ get_subcurves_inside_faces(
 	// A globally unsynchronized trace can still end in a point
 	// shared by both operands. Require independent bounds in both
 	// charts before dropping any of the three clipped curves.
-	const double tolerance = std::min(boolean_arc_tolerance, boolean_ssi_tolerance);
 	BooleanCornerClip first, second;
 	if (!full_event && (!first_synchronized || !second_synchronized) &&
 	    boolean_point_contact(*event->m_curve3d, common_interval, tolerance / 2.0)) {
@@ -6804,10 +6820,7 @@ get_subcurves_inside_faces(
 	if (corner)
 	    continue;
 
-	const bool keep_interval = !full_event && (preserve_clip(common_interval) ||
-	    (first_synchronized && second_synchronized &&
-	     boolean_refined_line_section(event->m_curve3d, event->m_curveA,
-		 event->m_curveB, boolean_ssi_tolerance)));
+	const bool keep_interval = !full_event && (refined_line || preserve_clip(common_interval));
 	ON_Curve *subcurve_on1 = NULL;
 	ON_Curve *subcurve_on2 = NULL;
 	ON_Curve *subcurve_3d = NULL;
@@ -12219,6 +12232,7 @@ public:
 	    return Extent::Missing;
 	}
 
+	const bool same_node = from.HasSameTopologyNode(to);
 	const ON_Curve *metric_curve = segment_curve.get();
 	double metric_tolerance = tolerance.point;
 	std::unique_ptr<ON_Curve> lifted_curve;
@@ -12228,13 +12242,15 @@ public:
 	    lifted_curve.reset(pushup_boolean_curve(tolerance.surface,
 		*segment_curve));
 	    if (!lifted_curve) {
+		if (same_node && boolean_collapsed_trace(*tolerance.surface, *segment_curve,
+			tolerance.point, tolerance.arc))
+		    return Extent::Negligible;
 		return Extent::Keep;
 	    }
 	    metric_curve = lifted_curve.get();
 	    metric_tolerance = tolerance.arc;
 	}
 
-	const bool same_node = from.HasSameTopologyNode(to);
 	if (!boolean_collapsible_segment(*metric_curve, metric_tolerance, same_node))
 	    return Extent::Keep;
 	// A pole closes the loop between meridians. Two hits along a
@@ -42841,12 +42857,18 @@ struct BooleanStripEnd {
 };
 
 
-static std::set<const TrimmedFace *>
-boolean_paired_strip_loops(const BooleanTrimmedFaces &trimmed, double tolerance)
-{
+struct BooleanStripFaces {
     std::set<const TrimmedFace *> paired;
+    std::set<const TrimmedFace *> collapsed;
+};
+
+
+static BooleanStripFaces
+boolean_strip_faces(const BooleanTrimmedFaces &trimmed, double tolerance)
+{
+    BooleanStripFaces result;
     if (tolerance <= BOOLEAN_REFINED_SSI_TOL)
-	return paired;
+	return result;
 
     struct Side {
 	const TrimmedFace *face;
@@ -42856,6 +42878,7 @@ boolean_paired_strip_loops(const BooleanTrimmedFaces &trimmed, double tolerance)
     };
     std::vector<Side> sides;
     std::vector<size_t> strips;
+    std::vector<size_t> tips;
     for (int i = 0; i < trimmed.faces.Count(); ++i) {
 	const auto &pieces = trimmed.faces[i];
 	for (int j = 0; j < pieces.Count(); ++j) {
@@ -42887,10 +42910,17 @@ boolean_paired_strip_loops(const BooleanTrimmedFaces &trimmed, double tolerance)
 	    // long sides and no way to resolve the strip at either end.
 	    if (loop.Count() == 4 && long_sides == 2 && last - first == 2)
 		strips.push_back(start);
+	    if (loop.Count() == 3 && long_sides == 2 && first >= 0 && face->m_innerloop.empty()) {
+		AffinePlanarSurface map;
+		if (affine_planar_surface_mapping(surface, map) &&
+		    std::all_of(loop.Array(), loop.Array() + loop.Count(),
+			[](const ON_Curve *c) { return c->IsLinear(ON_ZERO_TOLERANCE); }))
+		    tips.push_back(start);
+	    }
 	}
     }
-    if (strips.empty())
-	return paired;
+    if (strips.empty() && tips.empty())
+	return result;
 
     ON_RTree tree;
     for (size_t i = 0; i < sides.size(); ++i) {
@@ -42900,36 +42930,51 @@ boolean_paired_strip_loops(const BooleanTrimmedFaces &trimmed, double tolerance)
     }
     const double tol = BOOLEAN_REFINED_TRIM_TOL;
     const ON_3dVector pad(tol, tol, tol);
-    for (size_t index : strips) {
-	for (size_t i : {index, index + 1}) {
-	    Side &side = sides[i];
-	    const ON_3dPoint center = side.ends.Center();
-	    ON_SimpleArray<int> candidates;
-	    tree.Search(center - pad, center + pad, candidates);
-	    for (int k = 0; k < candidates.Count(); ++k) {
-		const Side &peer = sides[candidates[k]];
-		const int sense = side.ends.Orientation(peer.ends);
-		if (!sense || peer.face->m_face == side.face->m_face)
-		    continue;
-		if (!arrangement_curves_have_certified_model_coincidence(
-			side.face->m_face->SurfaceOf(), *side.curve,
-			peer.face->m_face->SurfaceOf(), *peer.curve, sense, tol))
-		    continue;
-		if (side.mate >= 0) {
-		    side.mate = -1;
-		    break;
-		}
-		side.mate = candidates[k];
-	    }
+    const auto find_mate = [&](Side &side) {
+	const ON_3dPoint center = side.ends.Center();
+	ON_SimpleArray<int> candidates;
+	tree.Search(center - pad, center + pad, candidates);
+	for (int k = 0; k < candidates.Count(); ++k) {
+	    const Side &peer = sides[candidates[k]];
+	    const int sense = side.ends.Orientation(peer.ends);
+	    if (!sense || peer.face->m_face == side.face->m_face)
+		continue;
+	    if (!arrangement_curves_have_certified_model_coincidence(
+		    side.face->m_face->SurfaceOf(), *side.curve,
+		    peer.face->m_face->SurfaceOf(), *peer.curve, sense, tol))
+		continue;
+	    if (side.mate >= 0)
+		return false;
+	    side.mate = candidates[k];
 	}
+	return true;
+    };
+    for (size_t index : strips) {
+	if (!find_mate(sides[index]) || !find_mate(sides[index + 1]))
+	    continue;
 	const Side &a = sides[index], &b = sides[index + 1];
 	if (a.mate < 0 || b.mate < 0 || a.mate == b.mate)
 	    continue;
-	paired.insert(a.face);
-	paired.insert(sides[a.mate].face);
-	paired.insert(sides[b.mate].face);
+	result.paired.insert(a.face);
+	result.paired.insert(sides[a.mate].face);
+	result.paired.insert(sides[b.mate].face);
     }
-    return paired;
+    // A triangular strip has only one short end. If it survives on
+    // another face, retain both copies. Otherwise collapsing it would
+    // leave two retracing lines. Moving a single end control of a
+    // higher-degree line can even bend it into a spurious lens.
+    for (size_t index : tips) {
+	Side &side = sides[index];
+	if (!find_mate(side))
+	    continue;
+	if (side.mate >= 0) {
+	    result.paired.insert(side.face);
+	    result.paired.insert(sides[side.mate].face);
+	} else if (!boolean_preserved_source_side(*side.face->m_face, *side.curve, tolerance)) {
+	    result.collapsed.insert(side.face);
+	}
+    }
+    return result;
 }
 
 
@@ -43360,7 +43405,7 @@ BooleanAssembly::Build(ON_Brep *evaluated_brep, BooleanTrimmedFaces &trimmed,
     BooleanRimRecovery *recovery) const
 {
     const int face_count1 = brep1->m_F.Count();
-    const auto paired = boolean_paired_strip_loops(trimmed, edge_tolerance);
+    const auto strips = boolean_strip_faces(trimmed, edge_tolerance);
     bool assembled = true;
     for (int i = 0; i < trimmed.faces.Count() && assembled; i++) {
 	const ON_SimpleArray<TrimmedFace *> &splitted = trimmed.faces[i];
@@ -43369,6 +43414,8 @@ BooleanAssembly::Build(ON_Brep *evaluated_brep, BooleanTrimmedFaces &trimmed,
 	for (int j = 0; j < splitted.Count() && assembled; j++) {
 	    TrimmedFace *t_face = splitted[j];
 	    if (t_face->m_belong_to_final == TrimmedFace::BELONG) {
+		if (strips.collapsed.count(t_face))
+		    continue;
 		if (boolean_loop_is_model_point(surf,
 			t_face->m_outerloop))
 		{
@@ -43400,7 +43447,7 @@ BooleanAssembly::Build(ON_Brep *evaluated_brep, BooleanTrimmedFaces &trimmed,
 		const ON_Brep *peer = i < face_count1 ? brep2 : brep1;
 		if (!add_elements(evaluated_brep, new_face, t_face->m_outerloop,
 			ON_BrepLoop::outer, shared_topology, i, *t_face->m_face,
-			paired.count(t_face) ? BOOLEAN_REFINED_SSI_TOL : edge_tolerance,
+			strips.paired.count(t_face) ? BOOLEAN_REFINED_SSI_TOL : edge_tolerance,
 			operation == BOOLEAN_UNION ? peer : nullptr)) {
 		    assembled = false;
 		    break;

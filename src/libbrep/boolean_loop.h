@@ -36,6 +36,34 @@ boolean_uv_roundoff(double scale, double tolerance)
 }
 
 
+// The tolerance bands of two straight trims can overlap far from the
+// nearest endpoint. A point inside both segments cannot be a crossing
+// if the entire rim stays on one side of the cut. Leave endpoint hits
+// and potential full overlaps to the boundary tests.
+inline bool
+boolean_spurious_line_hit(const ON_Curve &cut, const ON_Curve &rim,
+    const ON_X_EVENT &hit, double tolerance)
+{
+    if (hit.m_type != ON_X_EVENT::ccx_point || cut.Degree() != 1 || rim.Degree() != 1 ||
+	cut.SpanCount() != 1 || rim.SpanCount() != 1 || cut.Dimension() != 2 || rim.Dimension() != 2)
+	return false;
+    const ON_3dPoint a = cut.PointAtStart(), b = cut.PointAtEnd();
+    const ON_3dPoint c = rim.PointAtStart(), d = rim.PointAtEnd();
+    if (hit.m_A[0].DistanceTo(a) <= tolerance || hit.m_A[0].DistanceTo(b) <= tolerance ||
+	hit.m_B[0].DistanceTo(c) <= tolerance || hit.m_B[0].DistanceTo(d) <= tolerance)
+	return false;
+    ON_3dVector normal(a.y - b.y, b.x - a.x, 0.0);
+    if (!normal.Unitize())
+	return false;
+    const double scale = std::max({1.0, a.MaximumCoordinate(), b.MaximumCoordinate(),
+	c.MaximumCoordinate(), d.MaximumCoordinate()});
+    const double roundoff = boolean_uv_roundoff(scale, tolerance);
+    const double first = normal * (c - a), last = normal * (d - a);
+    return (std::min(first, last) > roundoff && std::max(first, last) > tolerance) ||
+	(std::max(first, last) < -roundoff && std::min(first, last) < -tolerance);
+}
+
+
 // With positive weights, one sign change of the Bezier controls
 // implies exactly one crossing of the supporting line. A shallow
 // crossing can stay in the overlap band for a long time, so stop
@@ -302,6 +330,17 @@ boolean_polyline_bounds(const ON_PolylineCurve &path, const ON_Interval &clip,
 }
 
 
+static bool
+boolean_small_spline_bounds(const ON_Curve &curve, double tolerance, ON_BoundingBox &bounds,
+    const ON_Interval *clip = nullptr)
+{
+    const auto *nurbs = ON_NurbsCurve::Cast(&curve);
+    return nurbs && for_each_boolean_bezier_span(*nurbs, [&](const ON_BezierCurve &span) {
+	return boolean_add_span_bounds(span, bounds) && bounds.Diagonal().Length() < tolerance;
+    }, clip);
+}
+
+
 // A shared corner can leave only a point of an intersection after
 // clipping. Close endpoints alone do not exclude a curved loop. Bound
 // all contributing spans in model space before splitting the UV curves.
@@ -332,12 +371,7 @@ boolean_point_contact(const ON_Curve &curve, const ON_Interval &clip, double tol
     if (const auto *path = ON_PolylineCurve::Cast(&curve))
 	return boolean_polyline_bounds(*path, clip, start, end, bounds) &&
 	    bounds.Diagonal().Length() < tolerance;
-    const ON_NurbsCurve *nurbs = ON_NurbsCurve::Cast(&curve);
-    if (!nurbs)
-	return false;
-    return for_each_boolean_bezier_span(*nurbs, [&](const ON_BezierCurve &span) {
-	return boolean_add_span_bounds(span, bounds) && bounds.Diagonal().Length() < tolerance;
-    }, &clip);
+    return boolean_small_spline_bounds(curve, tolerance, bounds, &clip);
 }
 
 
@@ -350,15 +384,20 @@ struct BooleanCornerClip {
 };
 
 
-// Bound the displacement across a UV box on a rational Bezier patch.
-// Differentiating the Bernstein basis gives degree times a difference
-// of two partitions of unity. In the quotient derivative each control
-// contributes its weighted displacement from the surface point, bounded
-// by the control box diagonal times the largest weight. The denominator
-// is at least the smallest positive weight.
+// Bound the displacement across a UV box in one rational spline span.
+// Each difference in the derivative control net has a knot denominator
+// at least as wide as the occupied span. In the quotient derivative
+// each control contributes its weighted displacement from the surface
+// point, bounded by the local control box diagonal times the largest
+// weight. The denominator is at least the smallest positive weight.
 inline bool
 boolean_patch_motion(const ON_Surface *surface, const ON_BoundingBox &uv, double &motion)
 {
+    if (!surface || !uv.IsValid())
+	return false;
+    for (int d : {0, 1})
+	if (!surface->Domain(d).Includes(uv.m_min[d]) || !surface->Domain(d).Includes(uv.m_max[d]))
+	    return false;
     ON_BoundingBox controls;
     double least = std::numeric_limits<double>::max(), greatest = 0.0;
     const auto add = [&](const ON_3dPoint &p, double w) {
@@ -372,13 +411,19 @@ boolean_patch_motion(const ON_Surface *surface, const ON_BoundingBox &uv, double
     double variation = 0.0, sweep = 0.0;
     ON_3dPoint p;
     if (const auto *s = ON_NurbsSurface::Cast(surface)) {
+	int span[2];
 	for (int d : {0, 1}) {
-	    if (s->CVCount(d) != s->Order(d) || !s->IsClamped(d))
+	    span[d] = ON_NurbsSpanIndex(s->Order(d), s->CVCount(d), s->Knot(d), uv.m_min[d], 1, 0);
+	    if (span[d] < 0 || span[d] + s->Order(d) > s->CVCount(d))
 		return false;
-	    variation += s->Degree(d) * extent[d] / s->Domain(d).Length();
+	    const int end = span[d] + s->Degree(d);
+	    const ON_Interval domain(s->Knot(d, end - 1), s->Knot(d, end));
+	    if (!domain.IsIncreasing() || !domain.Includes(uv.m_max[d]))
+		return false;
+	    variation += s->Degree(d) * extent[d] / domain.Length();
 	}
-	for (int i = 0; i < s->CVCount(0); ++i)
-	    for (int j = 0; j < s->CVCount(1); ++j)
+	for (int i = span[0]; i < span[0] + s->Order(0); ++i)
+	    for (int j = span[1]; j < span[1] + s->Order(1); ++j)
 		if (!s->GetCV(i, j, p) || !add(p, s->Weight(i, j)))
 		    return false;
     } else if (const auto *rev = ON_RevSurface::Cast(surface)) {
@@ -403,6 +448,20 @@ boolean_patch_motion(const ON_Surface *surface, const ON_BoundingBox &uv, double
 }
 
 
+// A section can be too short for the 3D fitter to construct a curve.
+// Require the whole parameter trace and its image to fit, even when
+// the endpoints already have the same topological identity.
+inline bool
+boolean_collapsed_trace(const ON_Surface &surface, const ON_Curve &trace,
+    double point_tolerance, double arc_tolerance)
+{
+    ON_BoundingBox uv;
+    double motion;
+    return boolean_small_spline_bounds(trace, point_tolerance, uv) &&
+	boolean_patch_motion(&surface, uv, motion) && motion < arc_tolerance;
+}
+
+
 inline BooleanCornerClip
 boolean_corner_clip(const ON_BrepFace &face, const ON_Curve &curve,
     const ON_Interval &clip, const ON_3dPoint &center, double tolerance)
@@ -414,9 +473,6 @@ boolean_corner_clip(const ON_BrepFace &face, const ON_Curve &curve,
 	!path->IsValid() || !boolean_polyline_bounds(*path, clip, path->PointAt(clip.Min()),
 	    path->PointAt(clip.Max()), uv))
 	return result;
-    for (int d : {0, 1})
-	if (!face.Domain(d).Includes(uv.m_min[d]) || !face.Domain(d).Includes(uv.m_max[d]))
-	    return result;
     double motion;
     if (!boolean_patch_motion(face.SurfaceOf(), uv, motion))
 	return result;
