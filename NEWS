@@ -13,6 +13,7 @@ changes made.  See document footer for additional details.
 --- 202X-XX-XX  Release 7.48.0                                     ---
 ----------------------------------------------------------------------
 
+* preserved short edges across merged B-Rep faces - Cliff Yapp
 * kept thin sheets intact across B-Rep rib unions - Cliff Yapp
 * removed duplicate curved faces in B-Rep unions - Cliff Yapp
 * sped up repeated B-Rep edge partition repairs - Cliff Yapp

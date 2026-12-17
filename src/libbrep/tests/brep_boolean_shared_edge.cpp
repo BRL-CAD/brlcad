@@ -413,6 +413,39 @@ check_cap_contacts()
 }
 
 
+static int
+check_mapped_short_side()
+{
+    constexpr double thickness = 0.5 * INTERSECTION_TOL;
+    constexpr double roundoff = ON_ZERO_TOLERANCE;
+    std::unique_ptr<ON_Brep> sheet(make_box(0, 0, 0, 2, 3, thickness));
+    if (!sheet)
+	return 1;
+    const ON_BrepFace &face = sheet->m_F[0];
+    const ON_BrepLoop *loop = face.OuterLoop();
+    std::unique_ptr<ON_Surface> plane(face.SurfaceOf()->DuplicateSurface());
+    if (!loop || !plane || !plane->Transpose())
+	return 1;
+    for (int i = 0; i < loop->TrimCount(); ++i) {
+	const ON_BrepTrim &side = *loop->Trim(i);
+	const ON_3dPoint a = side.PointAtStart(), b = side.PointAtEnd();
+	if (boolean_lifted_trim_endpoint(side, false).DistanceTo(
+		boolean_lifted_trim_endpoint(side, true)) > INTERSECTION_TOL)
+	    continue;
+	const ON_2dPoint start(a.y, a.x), end(b.y, b.x);
+	ON_LineCurve whole(start, end), clipped(start, start + 0.5 * (end - start));
+	if (!boolean_mapped_planar_side(*plane, whole, side, roundoff) ||
+	    boolean_mapped_planar_side(*plane, clipped, side, roundoff) ||
+	    !whole.Reverse() || boolean_mapped_planar_side(*plane, whole, side, roundoff)) {
+	    bu_log("Incorrect match for a short side on a different plane chart\n");
+	    return 1;
+	}
+	return 0;
+    }
+    return 1;
+}
+
+
 // One rib rests on the sheet. The other crosses both skins. A
 // stitch across the sheet can close the shell yet leave a whole
 // edge on the wrong skin, displaced by the sheet thickness.
@@ -1303,6 +1336,7 @@ main(int, char *argv[])
     failures += check_cap_contacts();
     failures += check_cap_overhang();
     failures += check_thin_sheet_crossing();
+    failures += check_mapped_short_side();
     failures += check_partitioned_coplanar_contact();
     failures += check_short_line_remainder();
     failures += check_synchronized_lines();

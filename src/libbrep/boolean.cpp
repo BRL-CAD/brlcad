@@ -21195,6 +21195,16 @@ static const ON_BrepTrim *
 boolean_preserved_source_side(const ON_BrepFace &face, const ON_Curve &curve, double edge_tolerance)
 {
     const ON_BrepTrim *side = boolean_intact_source_side(face, curve);
+    if (!side) {
+	const auto *data = BooleanSectionData::Get(curve);
+	const ON_BrepTrim *source = data ? data->source : nullptr;
+	const ON_BrepEdge *original = source ? source->Edge() : nullptr;
+	if (original && source->Face() != &face && original->TrimCount() == 2 &&
+	    original->m_vi[0] != original->m_vi[1] &&
+	    boolean_mapped_planar_side(*face.SurfaceOf(), curve, *source,
+		boolean_coordinate_roundoff_tolerance(face.BoundingBox())))
+	    side = source;
+    }
     if (!side)
 	return nullptr;
     const ON_BrepEdge *edge = side->Edge();

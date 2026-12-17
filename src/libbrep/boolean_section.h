@@ -383,6 +383,31 @@ boolean_lifted_trim_endpoint(const ON_BrepTrim &trim, bool last)
 }
 
 
+// A coplanar union can move a whole side to a different parameter
+// chart. On two affine planes the directed model endpoints bound the
+// full straight span even when neither UV coordinate was preserved.
+inline bool
+boolean_mapped_planar_side(const ON_Surface &surface, const ON_Curve &curve,
+    const ON_BrepTrim &source, double roundoff)
+{
+    AffinePlanarSurface chart;
+    if (curve.Degree() != 1 || curve.SpanCount() != 1 ||
+	source.Degree() != 1 || source.SpanCount() != 1 ||
+	!affine_planar_surface_mapping(&surface, chart, roundoff) ||
+	!affine_planar_surface_mapping(source.SurfaceOf(), chart, roundoff))
+	return false;
+
+    for (bool last : {false, true}) {
+	const ON_3dPoint uv = curve.PointAt(curve.Domain()[last]);
+	const ON_3dPoint p = surface.PointAt(uv.x, uv.y);
+	const ON_3dPoint q = boolean_lifted_trim_endpoint(source, last);
+	if (!p.IsValid() || !q.IsValid() || !(p.DistanceTo(q) <= roundoff))
+	    return false;
+    }
+    return true;
+}
+
+
 inline double
 boolean_trim_endpoint_gap(const ON_BrepTrim &trim, const ON_BrepEdge &edge, int end)
 {
