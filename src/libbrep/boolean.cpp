@@ -30665,15 +30665,7 @@ pushup_boolean_trim_curve(const ON_Surface *surface, const ON_Curve &trim_curve)
 
     points.Append(endpoint);
     parameters.Append(endpoint_parameter);
-
-    if (points.Count() < 2)
-	return NULL;
-    ON_PolylineCurve *polyline = new ON_PolylineCurve(points, parameters);
-    if (!polyline->IsValid()) {
-	delete polyline;
-	return NULL;
-    }
-    return polyline;
+    return boolean_lifted_trim_polyline(points, parameters);
 }
 
 

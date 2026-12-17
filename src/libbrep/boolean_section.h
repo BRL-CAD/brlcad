@@ -229,6 +229,37 @@ boolean_cap_chart(const ON_BrepFace &face,
 }
 
 
+// A trim clipped just beyond a knot can have several samples that
+// lift to the same model point. A zero-length segment invalidates the
+// whole polyline. Keep both exact endpoints and their parameters,
+// even when a run of indistinguishable samples reaches the last one.
+inline ON_PolylineCurve *
+boolean_lifted_trim_polyline(ON_3dPointArray &points, ON_SimpleArray<double> &parameters)
+{
+    const int last = points.Count() - 1;
+    if (last < 1 || points.Count() != parameters.Count())
+	return nullptr;
+
+    int kept = 0;
+    for (int i = 1; i < last; ++i) {
+	if (points[kept].DistanceTo(points[i]) <= ON_ZERO_TOLERANCE)
+	    continue;
+	++kept;
+	points[kept] = points[i];
+	parameters[kept] = parameters[i];
+    }
+    while (kept && points[kept].DistanceTo(points[last]) <= ON_ZERO_TOLERANCE)
+	--kept;
+    points[kept + 1] = points[last];
+    parameters[kept + 1] = parameters[last];
+    points.SetCount(kept + 2);
+    parameters.SetCount(kept + 2);
+
+    std::unique_ptr<ON_PolylineCurve> curve(new ON_PolylineCurve(points, parameters));
+    return curve->IsValid() ? curve.release() : nullptr;
+}
+
+
 inline ON_3dPoint
 boolean_lifted_trim_endpoint(const ON_BrepTrim &trim, bool last)
 {
