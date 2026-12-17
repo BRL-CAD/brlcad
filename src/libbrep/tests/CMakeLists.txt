@@ -1682,6 +1682,17 @@ add_brep_boolean_success_case(
   --require-faces 11 --require-material-match
 )
 
+# The three elliptical rims have the same axes but distinct centers.
+# Moving a shared endpoint to each face's nearest rim breaks the cut.
+add_brep_boolean_fixture(brep_boolean_havoc_blade_joints)
+foreach(blade IN ITEMS 201 401)
+  add_brep_boolean_success_case(
+    brep_boolean_havoc_blade_joint_${blade} brep_boolean_havoc_blade_joints joint${blade}.r
+    TIMEOUT_SECONDS 120 --require-faces 10 --require-trim-closure
+    --require-material-match --ray-tolerance 0.000005
+  )
+endforeach()
+
 # Two tangent lines on the extended side planes of the r.rot28 cutter
 # lie outside the actual faces.  Retaining them reverses two edge uses.
 add_brep_boolean_success_fixture(
@@ -3521,6 +3532,7 @@ cmakefiles(
   brep_boolean_armor2.asc
   brep_boolean_havoc_planar_bounds.asc
   brep_boolean_havoc_tangent_lines.asc
+  brep_boolean_havoc_blade_joints.asc
   brep_boolean_havoc_narrow_strip.asc
   brep_boolean_havoc_parallel_cut.asc
   brep_boolean_annular_cuts.asc

@@ -40206,6 +40206,7 @@ struct BooleanUnionEvidence {
     bool second_spans_shells = false;
     bool snapped_hit = false;
     bool displaced_trim = false;
+    bool separated_section = false;
     bool naked_cycle = false;
 };
 
@@ -42456,6 +42457,36 @@ struct BooleanAssembly {
     const ON_ClassArray<SharedSSICurve> &shared_curves;
     const std::vector<BooleanPreservedComponent> &preserved_components;
 
+    // A boundary repair can move the ends of one cut to different
+    // rims. Both traces must still describe the same two points in
+    // model space, even when they run in opposite directions.
+    bool SeparatedEnds(const SharedSSICurve &cut) const
+    {
+	if (!cut.m_curve || cut.m_curve->IsClosed())
+	    return false;
+	ON_3dPoint ends[2][2];
+	for (int side : {0, 1}) {
+	    const ON_Curve *curve = cut.m_parameter_curve[side];
+	    const ON_Brep *body;
+	    int index;
+	    if (!curve || !boolean_global_face_reference(brep1, brep2,
+		    cut.m_face_index[side], body, index))
+		return false;
+	    const ON_BrepFace &face = body->m_F[index];
+	    for (int end : {0, 1}) {
+		const ON_3dPoint uv = end ? curve->PointAtEnd() : curve->PointAtStart();
+		if (!uv.IsValid() || !face.EvPoint(uv.x, uv.y, ends[side][end]))
+		    return false;
+	    }
+	}
+	for (int start : {0, 1}) {
+	    if (ends[0][0].DistanceTo(ends[1][start]) <= INTERSECTION_TOL &&
+		ends[0][1].DistanceTo(ends[1][1 - start]) <= INTERSECTION_TOL)
+		return false;
+	}
+	return true;
+    }
+
     int Build(ON_Brep *evaluated_brep, BooleanTrimmedFaces &trimmed,
 	BooleanSharedTopology &shared_topology, BooleanUnionEvidence *evidence,
 	BooleanRimRecovery *recovery = nullptr) const;
@@ -43173,6 +43204,15 @@ BooleanAssembly::Build(ON_Brep *evaluated_brep, BooleanTrimmedFaces &trimmed,
     // edge can identify its source. Only publish a clean B-Rep.
     plot_boolean_edges("result", *evaluated_brep);
     const int result = finalize_boolean_output(evaluated_brep, evidence, recovery);
+    if (evidence && result == BREP_BOOLEAN_INDETERMINATE && boolean_failure_info &&
+	boolean_failure_info->reason == BREP_BOOLEAN_FAILURE_REASON_UNMATCHED_EDGE) {
+	for (int i = 0; i < shared_curves.Count(); ++i) {
+	    if (SeparatedEnds(shared_curves[i])) {
+		evidence->separated_section = true;
+		break;
+	    }
+	}
+    }
     if (result == BREP_BOOLEAN_SUCCESS) {
 	for (int i = 0; i < evaluated_brep->m_F.Count(); ++i)
 	    evaluated_brep->m_F[i].m_face_user.i = 0;
@@ -43842,11 +43882,12 @@ boolean_in_order(ON_Brep *evaluated_brep, const ON_Brep *brep1,
 	const bool unmatched = failure->reason == BREP_BOOLEAN_FAILURE_REASON_UNMATCHED_EDGE;
 	const bool refine_cut = (operation == BOOLEAN_DIFF || operation == BOOLEAN_INTERSECT) &&
 	    (missing_mate || ambiguous || unmatched);
-	// Short arcs can leave the last two edges on opposite rims.
-	// With more edges, look for a displaced trim and competing
-	// matches before resolving both sides of an open section.
+	// A section with different endpoints on its two faces needs
+	// reclipping even if each trim fits its own edge. Otherwise
+	// look for a final pair of edges or competing trim matches.
 	const bool refine_rims = operation == BOOLEAN_UNION &&
-	    ((failure->output_naked_edges == 2 && (unmatched || open_section)) ||
+	    (evidence.separated_section ||
+	     (failure->output_naked_edges == 2 && (unmatched || open_section)) ||
 	     (open_section && evidence.displaced_trim && failure->ambiguous_edge_matches));
 	if (status == BREP_BOOLEAN_INDETERMINATE && (refine_cut || refine_rims)) {
 	    BooleanEvaluationScope refinement(failure, BOOLEAN_REFINED_TRIM_TOL,
