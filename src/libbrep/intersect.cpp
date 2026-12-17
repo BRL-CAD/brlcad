@@ -1896,49 +1896,6 @@ coincident_bezier_span(const ON_NurbsCurve &arc, const ON_NurbsCurve &path,
 }
 
 
-static bool
-ordered_curve_controls(const ON_NurbsCurve &curve, const ON_3dVector &axis, double roundoff)
-{
-    ON_3dPoint previous;
-    for (int i = 0; i < curve.CVCount(); ++i) {
-	ON_3dPoint p;
-	if (!(curve.Weight(i) > 0.0) || !curve.GetCV(i, p) || !p.IsValid() ||
-	    (i && (p - previous) * axis <= roundoff))
-	    return false;
-	previous = p;
-    }
-    return true;
-}
-
-
-namespace {
-struct CurveSpan {
-    const ON_NurbsCurve &curve;
-    const int index;
-    ON_Interval domain;
-
-    CurveSpan(const ON_NurbsCurve &c, double t) : curve(c),
-	index(ON_NurbsSpanIndex(c.Order(), c.CVCount(), c.Knot(), t, 1, 0))
-    {
-	const int k = index + c.Degree();
-	domain.Set(c.Knot(k - 1), c.Knot(k));
-    }
-
-    // Use a common unit domain in traversal order.
-    bool restrict_to(double start, double end, ON_NurbsCurve &result) const
-    {
-	const ON_Interval range(std::min(start, end), std::max(start, end));
-	ON_BezierCurve piece;
-	return range.IsIncreasing() && domain.Includes(range) &&
-	    curve.ConvertSpanToBezier(index, piece) &&
-	    piece.Trim(ON_Interval(domain.NormalizedParameterAt(range.Min()),
-		domain.NormalizedParameterAt(range.Max()))) &&
-	    (start < end || piece.Reverse()) && piece.GetNurbForm(result);
-    }
-};
-}
-
-
 // Trims of a common arc may have unrelated parameters and different
 // knots. Strictly ordered controls with positive weights make projection
 // onto the chord one-to-one on each curve. Thus any intersection must
@@ -2005,7 +1962,7 @@ coincident_ordered_arcs(const ON_NurbsCurve &first, const ON_NurbsCurve &second,
     // restrictions of just two spans in the same unit parameter.
     double t[] = {ranges[0].Min(), ranges[1].Min()};
     while (t[0] < ranges[0].Max() && t[1] < ranges[1].Max()) {
-	const CurveSpan spans[] = {{*curves[0], t[0]}, {*curves[1], t[1]}};
+	const NurbsOverlapSpan spans[] = {{*curves[0], t[0]}, {*curves[1], t[1]}};
 	double limit = common.Max();
 	for (const auto &span : spans)
 	    limit = std::min(limit, project(span.curve.PointAt(span.domain.Max())));
@@ -2040,8 +1997,8 @@ sample_follows_crossing(const ON_NurbsCurve &first, const ON_NurbsCurve &second,
     const ON_X_EVENT &sample, const ON_X_EVENT &hit, double tolerance)
 {
     ON_3dVector axis = hit.m_A[0] - sample.m_A[0];
-    const CurveSpan spanA(first, std::min(sample.m_a[0], hit.m_a[0]));
-    const CurveSpan spanB(second, std::min(sample.m_b[0], hit.m_b[0]));
+    const NurbsOverlapSpan spanA(first, std::min(sample.m_a[0], hit.m_a[0]));
+    const NurbsOverlapSpan spanB(second, std::min(sample.m_b[0], hit.m_b[0]));
     ON_NurbsCurve a, b;
     return axis.Unitize() &&
 	spanA.restrict_to(sample.m_a[0], hit.m_a[0], a) &&

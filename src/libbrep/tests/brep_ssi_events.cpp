@@ -1475,6 +1475,28 @@ check_revolution_patch_overlap()
     changed.m_axis.to.x += SSI_INTERSECTION_TOLERANCE;
     if (coincident_revolution_patches(&first, &changed, ON_ZERO_TOLERANCE))
 	return 1;
+
+    // The common interval starts just before a knot on one profile.
+    // The other profile has no corresponding knot. Preserve the short
+    // span when comparing the curves in either order.
+    ON_RevSurface divided(first);
+    auto *path = ON_NurbsCurve::Cast(divided.m_curve);
+    const double cut = quadrant.Mid() + ON_ZERO_TOLERANCE * 0.5;
+    if (!path || !path->InsertKnot(cut, path->Degree()) ||
+	!coincident_revolution_patches(&divided, &second, ON_ZERO_TOLERANCE) ||
+	!coincident_revolution_patches(&second, &divided, ON_ZERO_TOLERANCE))
+    {
+	bu_log("Lost an overlap at a meridian knot\n");
+	return 1;
+    }
+    // Even a fold outside the common knot interval can bring a
+    // different circle back into the shared range of heights.
+    ON_3dPoint start = path->PointAtStart();
+    start.z = path->PointAtEnd().z;
+    if (!path->SetCV(0, start) ||
+	coincident_revolution_patches(&divided, &second, ON_ZERO_TOLERANCE))
+	return 1;
+
     changed = second;
     auto *arc = ON_NurbsCurve::Cast(changed.m_curve);
     ON_3dPoint control;

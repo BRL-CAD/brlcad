@@ -61,10 +61,58 @@ coincident_nurbs_interval(const ON_NurbsCurve &first, const ON_NurbsCurve &secon
 }
 
 
-// Independently clipped surfaces of revolution can cover different
-// angles and different portions of the same profile. Compare both
-// single-span profiles over the union of their original knot ranges.
-// Agreement only where they overlap can hide a transverse crossing.
+inline bool
+ordered_curve_controls(const ON_NurbsCurve &curve, const ON_3dVector &axis,
+    double roundoff, double *stretch = nullptr)
+{
+    ON_3dPoint previous;
+    for (int i = 0; i < curve.CVCount(); ++i) {
+	ON_3dPoint p;
+	if (!(curve.Weight(i) > 0.0) || !curve.GetCV(i, p) || !p.IsValid())
+	    return false;
+	if (i) {
+	    const ON_3dVector step = p - previous;
+	    const double rise = step * axis;
+	    if (!(rise > roundoff))
+		return false;
+	    if (stretch)
+		*stretch = std::max(*stretch, step.Length() / rise);
+	}
+	previous = p;
+    }
+    return true;
+}
+
+
+struct NurbsOverlapSpan {
+    const ON_NurbsCurve &curve;
+    const int index;
+    ON_Interval domain;
+
+    NurbsOverlapSpan(const ON_NurbsCurve &c, double t) : curve(c),
+	index(ON_NurbsSpanIndex(c.Order(), c.CVCount(), c.Knot(), t, 1, 0))
+    {
+	const int k = index + c.Degree();
+	domain.Set(c.Knot(k - 1), c.Knot(k));
+    }
+
+    // Use a common unit domain in traversal order.
+    bool restrict_to(double start, double end, ON_NurbsCurve &result) const
+    {
+	const ON_Interval range(std::min(start, end), std::max(start, end));
+	ON_BezierCurve piece;
+	return range.IsIncreasing() && domain.Includes(range) &&
+	    curve.ConvertSpanToBezier(index, piece) &&
+	    piece.Trim(ON_Interval(domain.NormalizedParameterAt(range.Min()),
+		domain.NormalizedParameterAt(range.Max()))) &&
+	    (start < end || piece.Reverse()) && piece.GetNurbForm(result);
+    }
+};
+
+
+// At a given height, a strictly ordered profile sweeps just one circle.
+// Compare the profiles at their shared knot coordinates, including the
+// part of a span beyond a knot on the other curve.
 inline bool
 coincident_revolution_patches(const ON_Surface *first, const ON_Surface *second,
     double roundoff)
@@ -77,40 +125,39 @@ coincident_revolution_patches(const ON_Surface *first, const ON_Surface *second,
     const auto *q = ON_NurbsCurve::Cast(b->m_curve);
     ON_Interval range;
     if (!p || !q || p->Order() != q->Order() || !p->IsValid() || !q->IsValid() ||
+	!p->IsClamped() || !q->IsClamped() ||
 	!range.Intersection(p->Domain(), q->Domain()) || !range.IsIncreasing())
 	return false;
-    range.Union(p->Domain(), q->Domain());
     ON_3dVector axis = a->m_axis.Tangent();
     if (axis * (p->PointAtEnd() - p->PointAtStart()) < 0.0)
 	axis.Reverse();
-    const auto extend = [&](const ON_NurbsCurve &arc, ON_NurbsCurve &profile) {
-	if (arc.CVCount() != arc.Order() || !arc.IsClamped())
-	    return false;
-	ON_BezierCurve span;
-	if (!arc.ConvertSpanToBezier(0, span) ||
-	    !span.Trim(arc.Domain().NormalizedParameterAt(range)) ||
-	    !span.GetNurbForm(profile) || !profile.SetDomain(range.Min(), range.Max()))
-	    return false;
 
-	// Positive weights and strictly ordered axial coordinates
-	// give one circle per height, excluding self-intersections.
-	ON_3dPoint previous = profile.PointAtStart();
-	for (int i = 1; i < profile.CVCount(); ++i) {
-	    ON_3dPoint point;
-	    if (!profile.GetCV(i, point) || !(axis * (point - previous) > roundoff))
-		return false;
-	    previous = point;
-	}
+    // With positive weights, every secant lies in the cone of the
+    // directed control polygon steps. Thus stretch bounds the distance
+    // travelled per unit height, even on a nearly radial part of a rim.
+    double stretch = 1.0;
+    for (const auto *curve : {p, q}) {
+	const ON_3dVector span = curve->PointAt(range.Max()) - curve->PointAt(range.Min());
+	if (!(span * axis > 2.0 * roundoff) ||
+	    !ordered_curve_controls(*curve, axis, roundoff, &stretch))
+	    return false;
+    }
 
-	// Extrapolating a short span can be ill-conditioned. Check
-	// that restriction of the extended curve recovers the input.
-	ON_NurbsCurve restricted(profile);
-	return restricted.Trim(arc.Domain()) &&
-	    coincident_nurbs_interval(arc, restricted, roundoff);
-    };
-    ON_NurbsCurve left, right;
-    return extend(*p, left) && extend(*q, right) &&
-	coincident_nurbs_interval(left, right, roundoff);
+    // For any shared height at least one profile reaches it in range.
+    // A gap d at equal parameters can cost up to stretch*d more to
+    // reach equal heights, including just beyond the ends of range.
+    const double limit = roundoff / (1.0 + stretch);
+    double t = range.Min();
+    while (t < range.Max()) {
+	const NurbsOverlapSpan left(*p, t), right(*q, t);
+	const double end = std::min(left.domain.Max(), right.domain.Max());
+	ON_NurbsCurve l, r;
+	if (!(end > t) || !left.restrict_to(t, end, l) || !right.restrict_to(t, end, r) ||
+	    !coincident_nurbs_interval(l, r, limit))
+	    return false;
+	t = end;
+    }
+    return true;
 }
 
 
