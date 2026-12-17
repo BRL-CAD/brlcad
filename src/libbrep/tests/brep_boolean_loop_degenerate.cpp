@@ -416,6 +416,40 @@ check_shallow_crossing()
 
 
 static int
+check_corner_crossings()
+{
+    // x = -y^2. A pointed corner projects a hundredth of the way
+    // past the rim, so the crossings are much closer than the base.
+    ON_NurbsCurve rim(2, false, 3, 3);
+    if (!rim.MakeClampedUniformKnotVector() ||
+	!rim.SetCV(0, ON_3dPoint(-1.0, -1.0, 0.0)) ||
+	!rim.SetCV(1, ON_3dPoint(1.0, 0.0, 0.0)) ||
+	!rim.SetCV(2, ON_3dPoint(-1.0, 1.0, 0.0)))
+	return 1;
+
+    const double reach = 0.01, width = INTERSECTION_TOL;
+    const ON_2dPoint lower(-1.0, -width), upper(-1.0, width), tip(reach, 0.0);
+    const ON_LineCurve incoming(lower, tip), outgoing(tip, upper);
+    ON_3dPoint a, b;
+    const auto crosses = [&](const ON_LineCurve &side) {
+	return boolean_corner_crossings(rim, incoming, side, INTERSECTION_TOL, a, b);
+    };
+    for (bool reverse : {false, true}) {
+	if ((reverse && !rim.Reverse()) || !crosses(outgoing) ||
+	    !(a.y < 0.0 && b.y > 0.0 && a.DistanceTo(b) < INTERSECTION_TOL) ||
+	    !NEAR_ZERO(a.y + b.y, ON_ZERO_TOLERANCE) ||
+	    !NEAR_ZERO(a.y * a.y + a.x, ON_ZERO_TOLERANCE))
+	    return 1;
+    }
+    // A retrace, an incomplete crossing and unrelated sides give
+    // no evidence for a new edge on the rim.
+    return crosses(ON_LineCurve(tip, lower)) ||
+	crosses(ON_LineCurve(tip, ON_2dPoint(reach / 2.0, width))) ||
+	crosses(ON_LineCurve(ON_2dPoint(reach, width), upper)) ? 1 : 0;
+}
+
+
+static int
 check_supporting_endpoint()
 {
     ON_NurbsCurve arc;
@@ -899,7 +933,7 @@ main(int, char *argv[])
 	check_translated_segment() +
 	check_tangent_knot() + check_supporting_endpoint() + check_point_contact() + check_corner_clip() +
 	check_inverted_tip() + check_polygon_coverage() + check_shallow_crossing() +
-	check_single_collinear_retrace() +
+	check_corner_crossings() + check_single_collinear_retrace() +
 	check_thin_rectangle_is_retained() +
 	check_repeated_crossing_is_retained();
 }

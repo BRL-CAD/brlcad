@@ -27423,6 +27423,40 @@ boolean_union_erases_wall(const ON_BrepFace &a, const ON_BrepFace &b)
 }
 
 
+static void
+limit_coplanar_clearance(double &clearance, const ON_3dPoint &p, const ON_3dPoint &q)
+{
+    const double length = p.DistanceTo(q);
+    if (!(length < INTERSECTION_TOL))
+	return;
+    ON_BoundingBox bounds(p, p);
+    bounds.Set(q, true);
+    if (length > boolean_coordinate_roundoff_tolerance(bounds))
+	clearance = std::min(clearance, BOOLEAN_TRIM_REFINEMENT * length);
+}
+
+
+static void
+limit_coplanar_crossing_clearance(double &clearance, const BooleanLoopTolerance &tolerance,
+    const ON_SimpleArray<ON_Curve *> &boundary, const ON_SimpleArray<ON_Curve *> &corners)
+{
+    for (int i = 0; i < boundary.Count(); ++i) {
+	if (boundary[i]->Degree() < 2 || boundary[i]->SpanCount() != 1)
+	    continue;
+	for (int j = 0; j < corners.Count(); ++j) {
+	    ON_3dPoint a, b;
+	    if (!boolean_corner_crossings(*boundary[i], *corners[j],
+		    *corners[(j + 1) % corners.Count()], tolerance.point, a, b))
+		continue;
+	    const auto p = tolerance.surface->PointAt(a.x, a.y);
+	    const auto q = tolerance.surface->PointAt(b.x, b.y);
+	    if (p.IsValid() && q.IsValid())
+		limit_coplanar_clearance(clearance, p, q);
+	}
+    }
+}
+
+
 static bool
 replace_partial_coplanar_union_component(
     ON_ClassArray<ON_SimpleArray<TrimmedFace *> > &trimmed_faces,
@@ -27444,10 +27478,7 @@ replace_partial_coplanar_union_component(
 	    const auto *edge = rim->Trim(i)->Edge();
 	    if (!edge || edge->m_vi[0] == edge->m_vi[1])
 		continue;
-	    const double length = edge->PointAtStart().DistanceTo(edge->PointAtEnd());
-	    if (length < INTERSECTION_TOL &&
-		length > boolean_coordinate_roundoff_tolerance(edge->BoundingBox()))
-		clearance = std::min(clearance, BOOLEAN_TRIM_REFINEMENT * length);
+	    limit_coplanar_clearance(clearance, edge->PointAtStart(), edge->PointAtEnd());
 	}
     }
     bool have_union_loop = false;
@@ -27492,6 +27523,10 @@ replace_partial_coplanar_union_component(
 	    union_loop : reference->m_outerloop;
 	auto tolerance = boolean_loop_tolerance_for_surface(
 	    reference->m_face->SurfaceOf(), current_loop, transformed_loop);
+	// A short edge can also be created by the union itself. Resolve
+	// its endpoints before either loop contributes arrangement nodes.
+	limit_coplanar_crossing_clearance(clearance, tolerance, current_loop, transformed_loop);
+	limit_coplanar_crossing_clearance(clearance, tolerance, transformed_loop, current_loop);
 	// The endpoint tests run in UV, but segment collapse uses the
 	// lifted arc. Preserve the same clearance through both decisions.
 	tolerance.arc = std::min(tolerance.arc, clearance);

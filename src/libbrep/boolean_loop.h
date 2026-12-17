@@ -191,6 +191,45 @@ boolean_isolated_line_hit(const ON_Curve &cut, const ON_Curve &boundary,
 }
 
 
+// Two sides of a pointed corner can cross the same trim closer
+// together than the vertex tolerance. Merging those events turns
+// the exposed end of the corner into a self-loop. Only constrain
+// the tolerance for isolated, oppositely directed crossings that
+// can be separated even after accounting for the crossing angles.
+static bool
+boolean_corner_crossings(const ON_Curve &boundary, const ON_Curve &incoming,
+    const ON_Curve &outgoing, double tolerance, ON_3dPoint &a, ON_3dPoint &b)
+{
+    if (boundary.SpanCount() != 1 || boundary.Degree() < 2 ||
+	incoming.Degree() != 1 || outgoing.Degree() != 1)
+	return false;
+
+    const ON_3dPoint tip = incoming.PointAtEnd();
+    const ON_3dPoint start = incoming.PointAtStart(), end = outgoing.PointAtEnd();
+    const double scale = std::max({1.0, start.MaximumCoordinate(),
+	tip.MaximumCoordinate(), end.MaximumCoordinate()});
+    const double roundoff = boolean_uv_roundoff(scale, tolerance);
+    if (tip.DistanceTo(outgoing.PointAtStart()) > roundoff ||
+	(tip - start) * (end - tip) >= 0.0)
+	return false;
+
+    double s, t, u, v;
+    if (!boolean_isolated_line_hit(incoming, boundary, tolerance, s, t,
+	    BooleanEndpointMode::Crossing) ||
+	!boolean_isolated_line_hit(outgoing, boundary, tolerance, u, v,
+	    BooleanEndpointMode::Crossing))
+	return false;
+
+    const double first = ON_CrossProduct(incoming.TangentAt(s), boundary.TangentAt(t)).z;
+    const double second = ON_CrossProduct(outgoing.TangentAt(u), boundary.TangentAt(v)).z;
+    if (!(first * second < 0.0))
+	return false;
+    a = boundary.PointAt(t);
+    b = boundary.PointAt(v);
+    return a.DistanceTo(b) > roundoff * (1.0 / std::fabs(first) + 1.0 / std::fabs(second));
+}
+
+
 template <typename Visitor>
 static bool
 for_each_boolean_bezier_span(const ON_NurbsCurve &curve, Visitor visit,
