@@ -90,7 +90,7 @@ struct RequiredInterval {
     std::string specification;
     ON_3dPoint origin;
     ON_3dVector direction;
-    ON_Interval distances;
+    std::vector<ON_Interval> distances;
 
     bool parse()
     {
@@ -98,12 +98,19 @@ struct RequiredInterval {
 	std::replace(values.begin(), values.end(), ',', ' ');
 	std::istringstream input(values);
 	if (!(input >> origin.x >> origin.y >> origin.z >>
-		direction.x >> direction.y >> direction.z >>
-		distances[0] >> distances[1]))
+		direction.x >> direction.y >> direction.z) ||
+	    !origin.IsValid() || !direction.Unitize())
 	    return false;
-	input >> std::ws;
-	return input.eof() && origin.IsValid() && direction.Unitize() &&
-	    distances.IsIncreasing() && distances.Min() >= 0.0;
+	distances.clear();
+	do {
+	    ON_Interval range;
+	    if (!(input >> range[0] >> range[1]) || !range.IsIncreasing() ||
+		range.Min() < 0.0 || (!distances.empty() && range.Min() <= distances.back().Max()))
+		return false;
+	    distances.push_back(range);
+	    input >> std::ws;
+	} while (!input.eof());
+	return true;
     }
 
     static bool matches_distances(const ON_Interval &range, double entry,
@@ -124,15 +131,19 @@ struct RequiredInterval {
 	ap.a_rt_i = rtip;
 	VMOVE(ap.a_ray.r_pt, origin);
 	VMOVE(ap.a_ray.r_dir, direction);
-	ON_Interval expected = distances;
+	auto expected = distances;
 	ap.a_uptr = &expected;
 	ap.a_miss = [](struct application *) { return 0; };
 	ap.a_hit = [](struct application *app, struct partition *head, struct seg *) {
-	    const ON_Interval &range = *static_cast<const ON_Interval *>(app->a_uptr);
+	    const auto &ranges = *static_cast<const std::vector<ON_Interval> *>(app->a_uptr);
 	    const struct partition *p = head->pt_forw;
-	    return p != head && p->pt_forw == head &&
-		matches_distances(range, p->pt_inhit->hit_dist, p->pt_outhit->hit_dist,
-			app->a_rt_i->rti_tol.dist) ? 1 : 0;
+	    for (const auto &range : ranges) {
+		if (p == head || !matches_distances(range, p->pt_inhit->hit_dist,
+			p->pt_outhit->hit_dist, app->a_rt_i->rti_tol.dist))
+		    return 0;
+		p = p->pt_forw;
+	    }
+	    return p == head ? 1 : 0;
 	};
 	return rt_shootray(&ap) == 1;
     }
@@ -262,8 +273,8 @@ usage(const char *program)
 	"                             does not produce an accepted valid B-Rep\n"
 	"  --require-material-match   require a source hit and no material\n"
 	"                             partition mismatches\n"
-	"  --require-interval values  check one interval on both objects using\n"
-	"                             x,y,z,dx,dy,dz,entry_mm,exit_mm\n"
+	"  --require-interval values  check every interval on both objects using\n"
+	"                             x,y,z,dx,dy,dz,entry_mm,exit_mm[,entry_mm,exit_mm...]\n"
 	"  --require-trim-closure     require trim and edge endpoints to agree\n"
 	"                             within BN_TOL_DIST in model space\n"
 	"  --max-trim-gap mm          bound the trim and edge endpoint distance\n"
@@ -1107,6 +1118,19 @@ run_classification_self_test(const Options &options)
 	return 1;
     }
 
+    RequiredInterval ray;
+    ray.specification = "0,0,0,1,0,0,1,2,3,4";
+    if (!ray.parse() || ray.distances.size() != 2) {
+	std::fprintf(stderr, "could not read both material intervals\n");
+	return 1;
+    }
+    for (const char *invalid : {"1,2,3", "1,3,2,4", "3,4,1,2"}) {
+	ray.specification = std::string("0,0,0,1,0,0,") + invalid;
+	if (ray.parse()) {
+	    std::fprintf(stderr, "accepted invalid material intervals %s\n", invalid);
+	    return 1;
+	}
+    }
     const ON_Interval wall(1.0, 1.0 + 0.25 * BN_TOL_DIST);
     const double tight = 0.1 * wall.Length();
     if (!RequiredInterval::matches_distances(wall, wall.Min(), wall.Max(), tight) ||
