@@ -231,6 +231,62 @@ test_stitch_relative_limit_roundoff()
 }
 
 
+void
+add_planar_loop(ON_Brep &brep, const ON_2dPoint *points, ON_BrepFace &face,
+    ON_BrepLoop::TYPE type, std::initializer_list<int> indices)
+{
+    ON_BrepLoop &loop = brep.NewLoop(type, face);
+    int u = *(indices.end() - 1);
+    for (int v : indices) {
+	const int c3 = brep.AddEdgeCurve(new ON_LineCurve(brep.m_V[u].Point(),
+	    brep.m_V[v].Point()));
+	ON_BrepEdge &edge = brep.NewEdge(brep.m_V[u], brep.m_V[v], c3, nullptr, 0.0);
+	const int c2 = brep.AddTrimCurve(new ON_LineCurve(points[u], points[v]));
+	ON_BrepTrim &trim = brep.NewTrim(edge, false, loop, c2);
+	trim.m_type = ON_BrepTrim::boundary;
+	trim.m_tolerance[0] = trim.m_tolerance[1] = 0.0;
+	u = v;
+    }
+}
+
+
+// Stitch a square to a copy with one clipped corner. Matching
+// the four long edges identifies the ends of the diagonal. The
+// stitch tolerance alone would accept both sizes of cutback.
+bool
+test_clipped_corner(double setback, bool expect_closed)
+{
+    ON_Brep brep;
+    const ON_2dPoint points[] = {
+	ON_2dPoint(0, 0), ON_2dPoint(1, 0), ON_2dPoint(1, 1),
+	ON_2dPoint(0, 1), ON_2dPoint(0, setback), ON_2dPoint(setback, 0)
+    };
+    for (const auto &p : points)
+	brep.NewVertex(ON_3dPoint(p), 0.0);
+    ON_PlaneSurface plane(ON_xy_plane);
+    for (int i : {0, 1})
+	if (!plane.SetDomain(i, 0.0, 1.0) || !plane.SetExtents(i, plane.Domain(i)))
+	    return false;
+    const int si = brep.AddSurface(plane.DuplicateSurface());
+    add_planar_loop(brep, points, brep.NewFace(si), ON_BrepLoop::outer, {0, 1, 2, 3});
+    add_planar_loop(brep, points, brep.NewFace(si), ON_BrepLoop::outer, {4, 5, 1, 2, 3});
+    brep.SetTrimIsoFlags();
+    brep.SetTrimBoundingBoxes(false);
+    if (!brep.IsValid())
+	return false;
+    const int before = brep.m_E.Count();
+    brep_assembly_result report;
+    const int status = brep_stitch_naked_edges(brep, AMBIGUOUS_STITCH_TOLERANCE, &report);
+    if (!expect_closed)
+	return status < 0 && report.error == BREP_ASSEMBLY_TRIM_GAP_FAILED &&
+	    brep.m_E.Count() == before && brep.IsValid();
+    brep.SetTrimIsoFlags();
+    brep.SetVertexTolerances(true);
+    return status == 4 && brep.m_E.Count() == 4 && report.remaining_naked_edges == 0 &&
+	brep_set_edge_endpoint_tolerances(brep, ASSEMBLY_TOLERANCE) && brep.IsValid();
+}
+
+
 // The long edges overlap, but a shorter edge on the second face
 // already connects their distinct ends. Its length lies inside the
 // stitching tolerance. Preserve that edge in both loop arrangements.
@@ -260,29 +316,14 @@ test_folded_boundary(BoundaryCase shape)
 	    return false;
     }
     const int si = brep.AddSurface(plane.DuplicateSurface());
-    const auto polygon = [&](ON_BrepFace &face, ON_BrepLoop::TYPE type,
-	    std::initializer_list<int> indices) {
-	ON_BrepLoop &loop = brep.NewLoop(type, face);
-	int u = *(indices.end() - 1);
-	for (int v : indices) {
-	    const int c3 = brep.AddEdgeCurve(new ON_LineCurve(brep.m_V[u].Point(),
-		brep.m_V[v].Point()));
-	    ON_BrepEdge &edge = brep.NewEdge(brep.m_V[u], brep.m_V[v], c3, nullptr, 0.0);
-	    const int c2 = brep.AddTrimCurve(new ON_LineCurve(points[u], points[v]));
-	    ON_BrepTrim &trim = brep.NewTrim(edge, false, loop, c2);
-	    trim.m_type = ON_BrepTrim::boundary;
-	    trim.m_tolerance[0] = trim.m_tolerance[1] = 0.0;
-	    u = v;
-	}
-    };
     ON_BrepFace &face = brep.NewFace(si);
     if (shape == BoundaryCase::HOLE) {
-	polygon(face, ON_BrepLoop::outer, {0, 2, 3, 4});
-	polygon(face, ON_BrepLoop::inner, {1, 0, 5});
+	add_planar_loop(brep, points, face, ON_BrepLoop::outer, {0, 2, 3, 4});
+	add_planar_loop(brep, points, face, ON_BrepLoop::inner, {1, 0, 5});
     } else {
-	polygon(face, ON_BrepLoop::outer, {1, 0, 2, 3, 4});
+	add_planar_loop(brep, points, face, ON_BrepLoop::outer, {1, 0, 2, 3, 4});
     }
-    polygon(brep.NewFace(si), ON_BrepLoop::outer, {2, 1, 6, 7});
+    add_planar_loop(brep, points, brep.NewFace(si), ON_BrepLoop::outer, {2, 1, 6, 7});
     brep.SetTrimIsoFlags();
     brep.SetTrimBoundingBoxes(false);
     if (!brep.IsValid())
@@ -362,6 +403,9 @@ int
 main(int UNUSED(argc), char **argv)
 {
     bu_setprogname(argv[0]);
+    if (!test_clipped_corner(0.5 * BN_TOL_DIST, true) ||
+	!test_clipped_corner(2.0 * BN_TOL_DIST, false))
+	return 23;
     if (!test_folded_boundary(BoundaryCase::FOLD))
 	return 20;
     if (!test_folded_boundary(BoundaryCase::HOLE))

@@ -686,9 +686,84 @@ merge_edge_pair(ON_Brep &brep, int first_index, int second_index,
 }
 
 
+double
+stitch_parameter_gap_limit(const ON_Surface &surface)
+{
+    return MAX_RELATIVE_TRIM_GAP * std::hypot(
+	surface.Domain(0).Length(), surface.Domain(1).Length());
+}
+
+
+bool
+set_stitch_start(ON_Brep &brep, ON_BrepTrim &trim, const ON_3dPoint &point)
+{
+    if (trim.m_c2i < 0 || trim.m_c2i >= brep.m_C2.Count())
+	return false;
+    ON_Curve *curve = brep.m_C2[trim.m_c2i];
+    if (!curve)
+	return false;
+    const bool set = trim.ProxyCurveIsReversed() ?
+	curve->SetEndPoint(point) : curve->SetStartPoint(point);
+    if (!set || !curve->IsValid())
+	return false;
+    trim.DestroyPspaceInformation();
+    return true;
+}
+
+
+// Once stitching identifies both ends of a connector, its neighbors
+// become consecutive in the loop. On a short chart the gap between
+// them can exceed the relative UV bound even though the entire removed
+// edge lies within the physical tolerance of their common vertex.
+bool
+align_collapsing_connector(ON_Brep &brep, const ON_BrepEdge &edge, double tolerance)
+{
+    if (edge.TrimCount() != 1)
+	return true;
+    const ON_BrepTrim *a = brep.Trim(brep.PrevTrim(edge.m_ti[0]));
+    ON_BrepTrim *b = brep.Trim(brep.NextTrim(edge.m_ti[0]));
+    if (!a || !b || !a->Edge() || !b->Edge() || a->m_ei == b->m_ei ||
+	a->m_vi[1] != edge.m_vi[0] || b->m_vi[0] != edge.m_vi[0])
+	return true;
+    const ON_Surface *surface = a->SurfaceOf();
+    const ON_3dPoint end = a->PointAtEnd(), start = b->PointAtStart();
+    if (!surface || !end.IsValid() || !start.IsValid() ||
+	end.DistanceTo(start) <= stitch_parameter_gap_limit(*surface))
+	return true;
+
+    AffinePlanarSurface plane;
+    if (!affine_planar_surface_mapping(surface, plane) ||
+	!ON_LineCurve::Cast(a->TrimCurveOf()) || !ON_LineCurve::Cast(b->TrimCurveOf()))
+	return true;
+    const ON_3dPoint vertex = brep.m_V[edge.m_vi[0]].Point();
+    const ON_3dPoint p = surface->PointAt(end.x, end.y), q = surface->PointAt(start.x, start.y);
+    // The model stitch search can be much wider than the allowed
+    // displacement. Retain both the local size guard and the bound
+    // on accepted trim gaps.
+    const double limit = stitch_match_tolerance(*a->Edge(), *b->Edge(),
+	std::min(tolerance, BN_TOL_DIST));
+    if (!(limit > 0.0) || !p.IsValid() || !q.IsValid() ||
+	p.DistanceTo(q) > limit || p.DistanceTo(vertex) > limit || q.DistanceTo(vertex) > limit ||
+	!brep_curve_locus_within_ball(edge, vertex, limit))
+	return true;
+
+    // Use the preceding trim end, as in ordinary loop closure.
+    // A line on an affine patch lifts to a line, so we can check the
+    // entire replacement against the edge before editing the trim.
+    const ON_3dPoint other = b->PointAtEnd();
+    const ON_LineCurve line(p, surface->PointAt(other.x, other.y));
+    if (b->ProxyCurveDomain() != b->TrimCurveOf()->Domain() ||
+	brep.TrimCurveUseCount(b->m_c2i, 2) != 1 || !line.IsValid() ||
+	!brep_curves_coincident(line, *b->Edge(), limit))
+	return true;
+    return set_stitch_start(brep, *b, end) &&
+	b->PointAtStart().DistanceTo(end) <= ON_ZERO_TOLERANCE;
+}
+
+
 int
 collapse_stitch_self_edges(ON_Brep &brep,
-	const std::vector<bool> &distinct_endpoints,
+	const std::vector<bool> &distinct_endpoints, double tolerance,
 	enum brep_assembly_error *error)
 {
     std::vector<int> candidates;
@@ -747,6 +822,7 @@ collapse_stitch_self_edges(ON_Brep &brep,
 	}
 	const int vertex_index = edge.m_vi[0];
 	if (vertex_index < 0 || vertex_index >= brep.m_V.Count() ||
+		!align_collapsing_connector(brep, edge, tolerance) ||
 		!brep.CollapseEdge(edge_index, true, vertex_index))
 	{
 	    *error = BREP_ASSEMBLY_EDGE_COLLAPSE_FAILED;
@@ -773,11 +849,9 @@ close_stitch_trim_gaps(ON_Brep &brep, double model_tolerance)
 	const ON_Surface *surface = brep.m_F[loop.m_fi].SurfaceOf();
 	if (surface == NULL)
 	    return false;
-	const double parameter_scale = std::hypot(
-	    surface->Domain(0).Length(), surface->Domain(1).Length());
-	if (!(parameter_scale > 0.0) || !std::isfinite(parameter_scale))
+	const double maximum_gap = stitch_parameter_gap_limit(*surface);
+	if (!(maximum_gap > 0.0) || !std::isfinite(maximum_gap))
 	    return false;
-	const double maximum_gap = MAX_RELATIVE_TRIM_GAP * parameter_scale;
 	for (int trim_position = 0; trim_position < loop.m_ti.Count();
 		++trim_position)
 	{
@@ -821,18 +895,8 @@ close_stitch_trim_gaps(ON_Brep &brep, double model_tolerance)
 		    return false;
 		if (first.PointAtEnd().DistanceTo(second.PointAtStart()) >
 			ON_ZERO_TOLERANCE) {
-		    if (second.m_c2i < 0 || second.m_c2i >= brep.m_C2.Count() ||
-			    brep.m_C2[second.m_c2i] == NULL)
-		    {
+		    if (!set_stitch_start(brep, second, first.PointAtEnd()))
 			return false;
-		    }
-		    ON_Curve *parameter_curve = brep.m_C2[second.m_c2i];
-		    const bool endpoint_set = second.ProxyCurveIsReversed() ?
-			parameter_curve->SetEndPoint(first.PointAtEnd()) :
-			parameter_curve->SetStartPoint(first.PointAtEnd());
-		    if (!endpoint_set || !parameter_curve->IsValid())
-			return false;
-		    second.DestroyPspaceInformation();
 		    if (first.PointAtEnd().DistanceTo(second.PointAtStart()) >
 			    ON_ZERO_TOLERANCE)
 		    {
@@ -1216,7 +1280,7 @@ stitch_naked_edges(ON_Brep &brep, double tolerance,
     int collapsed_edges = 0;
     if (report.merged_edges > 0) {
 	collapsed_edges = collapse_stitch_self_edges(stitched,
-	    distinct_endpoints, &report.error);
+	    distinct_endpoints, tolerance, &report.error);
 	if (collapsed_edges < 0)
 	    return -1;
     }

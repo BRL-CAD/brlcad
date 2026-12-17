@@ -830,6 +830,25 @@ foreach(order clip clip_first)
   )
 endforeach()
 
+# The short straight connector collapses when the long edges on
+# either side are joined. A displaced end on the small planar face
+# can prevent the next wall from attaching.
+add_brep_boolean_success_case(
+  brep_boolean_tangent_rims_joined brep_boolean_tangent_rims joined.r
+  --require-faces 15 --max-trim-gap 0.00025 --require-material-match
+  --ray-tolerance 0.000005
+)
+add_brep_boolean_success_case(
+  brep_boolean_tangent_rims_reversed brep_boolean_tangent_rims reversed.r
+  --require-faces 13 --max-trim-gap 0.00025 --require-material-match
+  --ray-tolerance 0.000005
+)
+add_brep_boolean_success_case(
+  brep_boolean_tangent_rims_triple brep_boolean_tangent_rims triple.r
+  --require-faces 23 --max-trim-gap 0.0003 --require-material-match
+  --ray-tolerance 0.000005
+)
+
 # The bore and plug share a conical surface with opposite winding.
 # Subdividing their whole contact area exhausted the intersection budget.
 add_brep_boolean_fixture(brep_boolean_cone_axis)
