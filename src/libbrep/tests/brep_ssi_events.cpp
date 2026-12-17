@@ -852,6 +852,42 @@ check_shared_ruling()
 
 
 static int
+check_straight_rail_overlap()
+{
+    // The first rail is a line. Only the opposite rail determines
+    // the oblique normal common to the two section planes.
+    ON_NurbsSurface wall(3, false, 3, 2, 3, 2);
+    if (!wall.MakeClampedUniformKnotVector(0, 1.0) ||
+	!wall.MakeClampedUniformKnotVector(1, 1.0))
+	return 1;
+    for (int i = 0; i < wall.CVCount(0); ++i)
+	for (int j = 0; j < wall.CVCount(1); ++j)
+	    if (!wall.SetCV(i, j, ON_3dPoint(j, j, i)))
+		return 1;
+
+    const auto matches = [&](bool expected) {
+	ON_NurbsSurface part(wall);
+	return part.Trim(0, ON_Interval(0.25, 0.75)) &&
+	    part.Trim(1, ON_Interval(0.0, 0.5)) &&
+	    coincident_ruled_patches(wall, part, ON_ZERO_TOLERANCE) == expected &&
+	    coincident_ruled_patches(part, wall, ON_ZERO_TOLERANCE) == expected;
+    };
+    if (!matches(true) || !wall.SetCV(1, 1, ON_3dPoint(1.25, 0.75, 1.0)) ||
+	!matches(true)) {
+	bu_log("Missed a ruled overlap with a straight first rail\n");
+	return 1;
+    }
+    // The common rectangle still matches, but neither plane normal
+    // is now perpendicular to the controls of the other rail.
+    if (!wall.SetCV(1, 0, ON_3dPoint(0.25, 0.0, 1.0)) || !matches(false)) {
+	bu_log("Accepted nonparallel section planes in a ruled overlap\n");
+	return 1;
+    }
+    return 0;
+}
+
+
+static int
 check_ruled_patch_overlap()
 {
     ON_NurbsSurface wall;
@@ -3919,7 +3955,7 @@ main(int, char *argv[])
 	check_closed_ruled_rim() +
 	check_planar_ruled_events() +
 	check_planar_parallel_ruled_events() +
-	check_shared_ruling() + check_ruled_patch_overlap() +
+	check_shared_ruling() + check_ruled_patch_overlap() + check_straight_rail_overlap() +
 	check_revolution_patch_overlap() + check_section_clearance() +
 	check_open_ruled_sections() +
 	check_transverse_ruled_section() +

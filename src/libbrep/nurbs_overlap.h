@@ -14,6 +14,7 @@
 #include <cfloat>
 #include <cmath>
 #include <memory>
+#include <vector>
 
 #include "brep.h"
 
@@ -310,7 +311,6 @@ coincident_ruled_patches(const ON_NurbsSurface &a, const ON_NurbsSurface &b,
 
     // Equal ruling weights give linear interpolation between the two
     // end sections. Compare the entire rational curves at both ends.
-    ON_Plane plane;
     for (int end : {0, 1}) {
 	std::unique_ptr<ON_Curve> first(a.IsoCurve(0, v[end]));
 	std::unique_ptr<ON_Curve> second(b.IsoCurve(0, v[end]));
@@ -318,10 +318,7 @@ coincident_ruled_patches(const ON_NurbsSurface &a, const ON_NurbsSurface &b,
 	ON_NurbsCurve *right = ON_NurbsCurve::Cast(second.get());
 	if (!left || !right)
 	    return result(false, "isocurve");
-	// The wider untrimmed section gives a better conditioned plane.
-	const ON_Curve *wide = a.Domain(0).Length() > b.Domain(0).Length() ? left : right;
-	if ((!end && !wide->IsPlanar(&plane, roundoff)) ||
-	    !left->Trim(u) || !right->Trim(u) ||
+	if (!left->Trim(u) || !right->Trim(u) ||
 	    left->Domain() != u || right->Domain() != u ||
 	    !coincident_nurbs_interval(*left, *right, roundoff))
 	    return result(false, "rail");
@@ -351,9 +348,16 @@ coincident_ruled_patches(const ON_NurbsSurface &a, const ON_NurbsSurface &b,
     bool ordered_along_bisector = bisector.Unitize();
     bool ordered_along_chord = true;
 
+    // A short, almost straight rail can determine a very inaccurate
+    // plane. Use the spread of all four control rows to find a common
+    // normal, then check every control against its own row origin.
+    std::vector<ON_3dVector> offsets;
+    ON_3dVector longest = ON_3dVector::ZeroVector;
+    ON_3dVector rulings[2];
+    int patch = 0;
     for (const ON_NurbsSurface *s : {&a, &b}) {
 	ON_3dPoint previous[2];
-	double height[2] = {};
+	ON_3dPoint origin[2];
 	for (int i = 0; i < s->CVCount(0); ++i) {
 	    const double weight = s->Weight(i, 0);
 	    if (!(weight > 0.0) || !NEAR_EQUAL(weight, s->Weight(i, 1), ON_EPSILON * weight))
@@ -362,12 +366,13 @@ coincident_ruled_patches(const ON_NurbsSurface &a, const ON_NurbsSurface &b,
 		ON_3dPoint p;
 		if (!s->GetCV(i, end, p) || !p.IsValid())
 		    return result(false, "control");
-		const double h = plane.DistanceTo(p);
 		if (!i)
-		    height[end] = h;
+		    origin[end] = p;
 		else {
-		    if (std::fabs(h - height[end]) > roundoff)
-			return result(false, "height");
+		    const ON_3dVector offset = p - origin[end];
+		    offsets.push_back(offset);
+		    if (offset.LengthSquared() > longest.LengthSquared())
+			longest = offset;
 		    const ON_3dVector step = p - previous[end];
 		    ordered_along_chord = ordered_along_chord && step * chord > roundoff;
 		    ordered_along_bisector = ordered_along_bisector && step * bisector > roundoff;
@@ -377,11 +382,28 @@ coincident_ruled_patches(const ON_NurbsSurface &a, const ON_NurbsSurface &b,
 		previous[end] = p;
 	    }
 	}
-	// Each end of the common interval has its own error bound.
-	const double rise = std::fabs(height[1] - height[0]) * v.Length() / s->Domain(1).Length();
-	if (rise <= 2.0 * roundoff)
-	    return result(false, "rise");
+	rulings[patch++] = (origin[1] - origin[0]) * (v.Length() / s->Domain(1).Length());
     }
+    ON_3dVector normal = ON_3dVector::ZeroVector;
+    for (const auto &offset : offsets) {
+	const ON_3dVector n = ON_CrossProduct(longest, offset);
+	if (n.LengthSquared() > normal.LengthSquared())
+	    normal = n;
+    }
+    if (!normal.Unitize()) {
+	// Parallel straight rows leave the normal underdetermined.
+	// Choose the direction of maximum rise perpendicular to them.
+	normal = ON_CrossProduct(longest, ON_CrossProduct(rulings[0], longest));
+	if (!normal.Unitize())
+	    return result(false, "rail");
+    }
+    for (const auto &offset : offsets)
+	if (std::fabs(normal * offset) > roundoff)
+	    return result(false, "height");
+    // Each end of the common interval has its own error bound.
+    for (const auto &ruling : rulings)
+	if (std::fabs(normal * ruling) <= 2.0 * roundoff)
+	    return result(false, "rise");
     return result(true, ordered_along_chord ? "chord_order" : "bisector_order");
 }
 
