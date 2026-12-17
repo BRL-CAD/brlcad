@@ -12214,22 +12214,19 @@ arrangement_coincidence_tolerance()
 
 static bool
 arrangement_curves_have_certified_model_coincidence(
-    const CurveSegment &first,
+    const ON_Surface *first_surface,
     const ON_Curve &first_curve,
-    const CurveSegment &second,
+    const ON_Surface *second_surface,
     const ON_Curve &second_curve,
     int node_orientation)
 {
-    if (node_orientation == 0 || first.tolerance.surface == NULL ||
-	second.tolerance.surface == NULL)
+    if (node_orientation == 0 || !first_surface || !second_surface)
     {
 	return false;
     }
 
-    std::unique_ptr<ON_Curve> first_lifted(pushup_boolean_trim_curve(
-	first.tolerance.surface, first_curve));
-    std::unique_ptr<ON_Curve> second_lifted(pushup_boolean_trim_curve(
-	second.tolerance.surface, second_curve));
+    std::unique_ptr<ON_Curve> first_lifted(pushup_boolean_trim_curve(first_surface, first_curve));
+    std::unique_ptr<ON_Curve> second_lifted(pushup_boolean_trim_curve(second_surface, second_curve));
     if (!first_lifted || !second_lifted) {
 	return false;
     }
@@ -12260,8 +12257,7 @@ arrangement_curves_have_certified_model_coincidence(
 	return false;
     }
 
-    /* These segments already have the same arrangement endpoints.  At the
-     * modeling tolerance independently fitted, very short curves can have
+    /* At the modeling tolerance independently fitted, very short curves can have
      * noisy endpoint derivatives even when their complete model-space loci
      * coincide.  Let the bounded whole-curve test below certify coincidence
      * and orientation; an endpoint tangent is not an additional topological
@@ -12313,8 +12309,8 @@ arrangement_segment_coincidence_orientation(const CurveSegment &first,
 	return node_orientation;
     }
     if (first.from.source_loop != second.from.source_loop &&
-	arrangement_curves_have_certified_model_coincidence(first, *first_curve,
-	    second, *second_curve, node_orientation))
+	arrangement_curves_have_certified_model_coincidence(first.tolerance.surface,
+	    *first_curve, second.tolerance.surface, *second_curve, node_orientation))
     {
 	return node_orientation;
     }
@@ -15387,8 +15383,8 @@ resolve_ambiguous_sampled_boundary_conflicts(BooleanArrangement &arrangement,
 		    second_model.IsValid() &&
 		    first_model.DistanceTo(second_model) <=
 			boolean_loop_closure_tolerance(tolerance.point) &&
-		    arrangement_curves_have_certified_model_coincidence(first,
-			*first_curve, second, *second_curve, -1))
+		    arrangement_curves_have_certified_model_coincidence(first.tolerance.surface,
+			*first_curve, second.tolerance.surface, *second_curve, -1))
 		{
 		    for (size_t edge_index = 0; edge_index < arrangement.edges.size(); ++edge_index) {
 			BooleanArrangement::Edge &edge = arrangement.edges[edge_index];
@@ -15805,7 +15801,7 @@ arrangement_segments_retrace(const CurveSegment &a, const CurveSegment &b)
     std::unique_ptr<ON_Curve> first(a.Curve());
     std::unique_ptr<ON_Curve> second(b.Curve());
     return first && second && arrangement_curves_have_certified_model_coincidence(
-	a, *first, b, *second, -1);
+	a.tolerance.surface, *first, b.tolerance.surface, *second, -1);
 }
 
 
@@ -15931,6 +15927,44 @@ plot_boolean_arrangement(const BooleanArrangement &arrangement,
 }
 
 
+// A retraced prefix can put three traversals into one coincident
+// edge group. Cancel the two from the same loop before choosing a
+// boundary owner. Keep the part beyond the turn on its original trim.
+static void
+cancel_partial_trim_returns(ON_CurveArray &loop, const BooleanLoopTolerance &tolerance)
+{
+    if (!tolerance.surface)
+	return;
+    for (int i = loop.Count() - 1; i >= 0 && loop.Count() > 2; --i) {
+	const int j = (i + 1) % loop.Count();
+	const auto *a = ON_NurbsCurve::Cast(loop[i]);
+	const auto *b = ON_NurbsCurve::Cast(loop[j]);
+	if (!a || !b)
+	    continue;
+
+	ON_NurbsCurve arrival(*a), departure(*b);
+	if (!boolean_trim_return(arrival, departure, tolerance.point, tolerance.curve_parameter) ||
+	    !arrangement_curves_have_certified_model_coincidence(tolerance.surface, arrival,
+		tolerance.surface, departure, 1))
+	    continue;
+
+	const double end = departure.Domain().Max();
+	const bool keep_arrival = -a->Domain().Min() > b->Domain().Max();
+	const ON_Interval rest = keep_arrival ? ON_Interval(a->Domain().Min(), -end) :
+	    ON_Interval(end, b->Domain().Max());
+	const int keep = keep_arrival ? i : j;
+	const int remove = keep_arrival ? j : i;
+	std::unique_ptr<ON_Curve> remainder(boolean_trim_interval(loop[keep], rest.Min(), rest.Max()));
+	if (!remainder || remainder->Domain() != rest)
+	    continue;
+	delete loop[keep];
+	loop[keep] = remainder.release();
+	delete loop[remove];
+	loop.Remove(remove);
+    }
+}
+
+
 static void
 clip_inverted_tip(ON_CurveArray &loop, const BooleanLoopTolerance &tolerance)
 {
@@ -16024,8 +16058,10 @@ loop_boolean_impl(
     }
 
     if (recover_missing_boundary_endpoints && op == BOOLEAN_INTERSECT) {
-	clip_inverted_tip(loop1, tolerance);
-	clip_inverted_tip(loop2, tolerance);
+	for (auto *loop : {&loop1, &loop2}) {
+	    cancel_partial_trim_returns(*loop, tolerance);
+	    clip_inverted_tip(*loop, tolerance);
+	}
     }
 
     // get curve endpoints and intersection points for each loop

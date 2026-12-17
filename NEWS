@@ -13,6 +13,7 @@ changes made.  See document footer for additional details.
 --- 202X-XX-XX  Release 7.48.0                                     ---
 ----------------------------------------------------------------------
 
+* retained B-Rep trim ends beyond a reversed overlap - Cliff Yapp
 * avoided subdividing overlapping B-Rep revolutions - Cliff Yapp
 * preserved narrow B-Rep cuts with crossed trim tips - Cliff Yapp
 * recovered B-Rep unions with competing boundary edges - Cliff Yapp

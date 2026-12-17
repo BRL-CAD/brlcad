@@ -563,6 +563,31 @@ boolean_edge_crossing(const ON_Curve &edge, const ON_Surface &surface,
 }
 
 
+// A cut can turn back along only part of a trim. Align copies in
+// order away from their common vertex and restrict both to the full
+// length of the shorter path. Keep the original knot coordinate at
+// the other end so the caller can recover the unpaired remainder.
+inline bool
+boolean_trim_return(ON_NurbsCurve &arrival, ON_NurbsCurve &departure,
+    double point_tolerance, double parameter_tolerance)
+{
+    if (arrival.Order() != departure.Order() || !arrival.Reverse())
+	return false;
+    const ON_Interval a = arrival.Domain(), b = departure.Domain();
+    const double end = std::min(a.Max(), b.Max());
+    if (std::fabs(a.Min() - b.Min()) > parameter_tolerance ||
+	std::fabs(a.Max() - b.Max()) <= parameter_tolerance ||
+	!(end > std::max(a.Min(), b.Min())))
+	return false;
+
+    const ON_Interval first(a.Min(), end), second(b.Min(), end);
+    return arrival.Trim(first) && arrival.Domain() == first &&
+	departure.Trim(second) && departure.Domain() == second &&
+	arrival.SetDomain(second.Min(), second.Max()) &&
+	coincident_nurbs_interval(arrival, departure, point_tolerance);
+}
+
+
 // Use only on restrictions of the same source trim. Splitting
 // preserves knot coordinates and reversing negates them. Require one
 // entire restriction to match so a crossing outside a partial overlap

@@ -777,6 +777,22 @@ check_nurbs_trim_overlap()
     if (!partial.Trim(left) || boolean_nurbs_trim_overlap(partial, left, part,
 	    source, ON_ZERO_TOLERANCE, event))
 	return 1;
+
+    // The shared prefix must end at the turn in either traversal
+    // order, leaving the rest of the longer trim available.
+    const auto check_return = [&](ON_NurbsCurve arrival, ON_NurbsCurve departure, bool expected) {
+	if (!arrival.Reverse() || boolean_trim_return(arrival, departure,
+		ON_ZERO_TOLERANCE, ON_ZERO_TOLERANCE) != expected)
+	    return false;
+	return !expected || (arrival.Domain() == left && departure.Domain() == left);
+    };
+    if (!check_return(whole, partial, true) || !check_return(partial, whole, true) ||
+	!check_return(whole, whole, false) || !partial.SetWeight(1, partial.Weight(1) * 2.0) ||
+	!check_return(whole, partial, false))
+    {
+	bu_log("Incorrect partial retrace of a rational trim\n");
+	return 1;
+    }
     if (!part.SetWeight(1, part.Weight(1) * 2.0) ||
 	boolean_trim_follows_source(part, whole, source, ON_ZERO_TOLERANCE) ||
 	boolean_nurbs_trim_overlap(whole, forward, part, source,
