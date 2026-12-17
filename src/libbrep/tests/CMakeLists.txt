@@ -1070,6 +1070,29 @@ add_brep_boolean_success_case(
   --ray-tolerance 0.000005
 )
 
+# The identical wall caps at x = 0 are internal even though the
+# clipped cylinder shares their upper rim. The wall is continuous.
+add_brep_boolean_fixture(brep_boolean_internal_caps)
+foreach(order forward reverse)
+  add_brep_boolean_success_case(
+    brep_boolean_internal_caps_${order} brep_boolean_internal_caps ${order}.r
+    --require-faces 8 --require-trim-closure --require-material-match
+    --require-interval -12,0.5,4,1,0,0,2,22 --ray-tolerance 0.000005
+  )
+endforeach()
+# Lowering the left wall opens a gap beneath the cylinder. Raising
+# it leaves a short exposed side above the top of the right wall.
+add_brep_boolean_success_case(
+  brep_boolean_internal_caps_gap brep_boolean_internal_caps gap.r
+  --require-trim-closure --require-material-match --ray-tolerance 0.000005
+  --require-interval -5,0.5,-1,0,0,1,1,5.9999,6,8.179449472
+)
+add_brep_boolean_success_case(
+  brep_boolean_internal_caps_step brep_boolean_internal_caps step.r
+  --require-trim-closure --require-material-match --ray-tolerance 0.000005
+  --require-interval -12,0.5,5.00005,1,0,0,2,12
+)
+
 # A sloped block fits against the side of an elliptical cylinder.
 # Capping the opening on the block left two closed shells with an
 # internal wall. The cylinder wall needs an inner loop instead.
@@ -3655,6 +3678,7 @@ cmakefiles(
   brep_boolean_tangent_rims.asc
   brep_boolean_tapered_panels.asc
   brep_boolean_rail_clearance.asc
+  brep_boolean_internal_caps.asc
   brep_boolean_cap_corner.asc
   brep_boolean_curved_attachment.asc
   brep_boolean_rim_section.asc

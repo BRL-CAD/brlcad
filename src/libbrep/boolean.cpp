@@ -19667,10 +19667,12 @@ curves_have_matching_full_overlap(
 }
 
 
+template <typename MatchTrims>
 static bool
 brep_loops_have_matching_boundaries(
     const ON_BrepLoop &first_loop,
-    const ON_BrepLoop &second_loop)
+    const ON_BrepLoop &second_loop,
+    const MatchTrims &matches)
 {
     if (first_loop.m_type != second_loop.m_type ||
 	(first_loop.m_type != ON_BrepLoop::outer &&
@@ -19690,7 +19692,6 @@ brep_loops_have_matching_boundaries(
 	    return false;
 	}
 
-	const ON_Curve *first_curve = first_trim->EdgeCurveOf();
 	bool matched = false;
 	for (int second_index = 0;
 	     second_index < second_loop.TrimCount() && !matched;
@@ -19702,8 +19703,7 @@ brep_loops_have_matching_boundaries(
 
 	    const ON_BrepTrim *second_trim = second_loop.Trim(second_index);
 	    if (second_trim == NULL || second_trim->m_type == ON_BrepTrim::singular ||
-		!curves_have_matching_full_overlap(first_curve,
-		    second_trim->EdgeCurveOf()))
+		!matches(*first_trim, *second_trim))
 	    {
 		continue;
 	    }
@@ -19720,10 +19720,12 @@ brep_loops_have_matching_boundaries(
 }
 
 
+template <typename MatchTrims>
 static bool
 brep_faces_have_matching_planar_boundaries(
     const ON_BrepFace &first_face,
-    const ON_BrepFace &second_face)
+    const ON_BrepFace &second_face,
+    const MatchTrims &matches)
 {
     if (first_face.LoopCount() != second_face.LoopCount()) {
 	return false;
@@ -19750,7 +19752,7 @@ brep_faces_have_matching_planar_boundaries(
 
 	    const ON_BrepLoop *second_loop = second_face.Loop(second_index);
 	    if (second_loop == NULL ||
-		!brep_loops_have_matching_boundaries(*first_loop, *second_loop))
+		!brep_loops_have_matching_boundaries(*first_loop, *second_loop, matches))
 	    {
 		continue;
 	    }
@@ -25407,6 +25409,7 @@ struct BooleanFaceClassification {
     std::set<int> m_nonpreservable_faces;
     std::set<int> m_independent_cuts;
     BooleanWallPairs m_step_walls;
+    BooleanWallPairs m_matching_faces;
     std::set<int> m_exterior_faces;
     std::vector<ON_Plane> m_step_planes;
     BooleanWallPairs m_prefer_second;
@@ -26215,8 +26218,10 @@ get_face_intersection_curves(
 		    classification.m_resolve_planes->count({i, face_count1 + j});
 		const bool coplanar = !resolve && planar_surfaces_are_coplanar(surf1, surf2);
 		const bool same_domain = coplanar &&
-		    brep_faces_have_matching_planar_boundaries(brep1->m_F[i],
-			brep2->m_F[j]);
+		    brep_faces_have_matching_planar_boundaries(brep1->m_F[i], brep2->m_F[j],
+			[](const ON_BrepTrim &a, const ON_BrepTrim &b) {
+			    return curves_have_matching_full_overlap(a.EdgeCurveOf(), b.EdgeCurveOf());
+			});
 		const bool disjoint_interiors = coplanar &&
 		    planar_face_boundaries_have_disjoint_interiors(brep1->m_F[i],
 			brep2->m_F[j]);
@@ -26234,6 +26239,8 @@ get_face_intersection_curves(
 		    classification.m_nonpreservable_faces.insert(face_count1 + j);
 		}
 		if (same_domain) {
+		    if (operation == BOOLEAN_UNION)
+			classification.m_matching_faces.emplace(i, face_count1 + j);
 		    continue;
 		}
 		if (disjoint_interiors) {
@@ -28012,6 +28019,31 @@ replace_partial_coplanar_union_faces(
 
     const auto crossed = interior_cut_faces(trimmed_faces, sections);
     std::set<int> processed_faces;
+
+    // Merging a cap with a neighbor at its rim would restore an
+    // internal interface to the exterior. Sewn edges may be offset
+    // from their trims. Confirm the actual boundaries on both faces
+    // to roundoff, keeping narrow steps on the ordinary path.
+    for (const auto &pair : classification.m_matching_faces) {
+	const TrimmedFace *first = original_faces[pair.first];
+	const TrimmedFace *second = original_faces[pair.second];
+	if (!first || !second || !coplanar_faces_have_expected_orientation(*first, *second, false))
+	    continue;
+
+	const double roundoff = boolean_coordinate_roundoff_tolerance(first->m_face->BoundingBox());
+	// Opposite faces traverse the common rim in reverse. Trims
+	// follow the underlying surfaces before face reversal.
+	const int direction = first->m_face->m_bRev == second->m_face->m_bRev ? -1 : 1;
+	const auto same_trim = [&](const ON_BrepTrim &a, const ON_BrepTrim &b) {
+	    return arrangement_curves_have_certified_model_coincidence(a.SurfaceOf(), a,
+		b.SurfaceOf(), b, direction, roundoff);
+	};
+	if (brep_faces_have_matching_planar_boundaries(*first->m_face, *second->m_face, same_trim)) {
+	    processed_faces.insert(pair.first);
+	    processed_faces.insert(pair.second);
+	}
+    }
+
     for (int pair_index = 0; pair_index < coplanar_pairs.Count();
 	 ++pair_index)
     {
