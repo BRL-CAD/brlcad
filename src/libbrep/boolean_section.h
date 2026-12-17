@@ -558,6 +558,35 @@ boolean_retraced_trim(const ON_Surface &surface, const ON_Curve &first,
 }
 
 
+// The two parameterizations need not agree. Anchor the overlap at
+// the shared end of the lifted rim, then check the complete return
+// before using the projected parameter to shorten the source trim.
+// Both arguments are in model space. The rim is a disposable copy.
+inline bool
+boolean_rim_remainder(const ON_Curve &cut, ON_NurbsCurve &rim,
+    bool cut_first, ON_Interval &remainder)
+{
+    const ON_3dPoint a = cut.PointAtStart(), b = cut.PointAtEnd();
+    if (cut.Degree() != 1 || rim.Degree() != 1 || rim.IsClosed() ||
+	!(a.DistanceTo(b) > 2.0 * INTERSECTION_TOL))
+	return false;
+
+    const ON_Interval domain = rim.Domain();
+    double t = domain.Min();
+    if (!ON_NurbsCurve_GetClosestPoint(&t, &rim, cut_first ? a : b) ||
+	!domain.Includes(t, true))
+	return false;
+    const ON_Interval left(domain.Min(), t), right(t, domain.Max());
+    const ON_Interval shared = cut_first ? left : right;
+    bool reversed = false;
+    if (!rim.Trim(shared) || rim.Domain() != shared ||
+	!brep_curves_coincident(cut, rim, INTERSECTION_TOL, &reversed) || !reversed)
+	return false;
+    remainder = cut_first ? right : left;
+    return true;
+}
+
+
 // Clipping two independent fits of a common rim can leave alternating
 // intervals inside and outside the face. Anchor the comparison at the
 // original edge vertices and include any overhang in the candidate.

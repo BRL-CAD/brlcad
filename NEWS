@@ -13,6 +13,7 @@ changes made.  See document footer for additional details.
 --- 202X-XX-XX  Release 7.48.0                                     ---
 ----------------------------------------------------------------------
 
+* fixed B-Rep unions where cuts double back along edges - Cliff Yapp
 * prevented duplicate B-Rep patches on ellipsoids - Cliff Yapp
 * preserved shared B-Rep edges across fragmented cuts - Cliff Yapp
 * avoided B-Rep work limits on disjoint curved faces - Cliff Yapp

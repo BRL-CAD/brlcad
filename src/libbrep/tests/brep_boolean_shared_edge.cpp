@@ -1329,6 +1329,44 @@ check_revolution_bounds()
 
 
 static int
+check_rim_remainder()
+{
+    // Unequal parameter speeds and an extra knot on the returning
+    // section must not move the split on the original rim.
+    ON_LineCurve line(ON_3dPoint::Origin, ON_3dPoint(4.0, 0.0, 0.0));
+    ON_NurbsCurve rim;
+    if (line.GetNurbForm(rim) != 1 || !rim.SetDomain(10.0, 18.0))
+	return 1;
+    ON_Polyline points;
+    points.Append(ON_3dPoint(1.0, 0.0, 0.0));
+    points.Append(ON_3dPoint(0.75, 0.0, 0.0));
+    points.Append(ON_3dPoint::Origin);
+    for (bool first : {true, false}) {
+	ON_PolylineCurve cut(points);
+	ON_NurbsCurve boundary(rim);
+	if (!first && (!boundary.Reverse() || !cut.Reverse()))
+	    return 1;
+	ON_Interval kept;
+	const ON_Interval expected = first ? ON_Interval(12.0, 18.0) : ON_Interval(-18.0, -12.0);
+	if (!boolean_rim_remainder(cut, boundary, first, kept) || kept != expected) {
+	    bu_log("A partial return changed the remaining rim interval\n");
+	    return 1;
+	}
+    }
+
+    // Same endpoints and direction of travel as a return, but
+    // the interior bounds a resolvable strip.
+    points[1].y = 2.0 * INTERSECTION_TOL;
+    ON_Interval kept;
+    if (boolean_rim_remainder(ON_PolylineCurve(points), rim, true, kept)) {
+	bu_log("A narrow strip was mistaken for a returning edge\n");
+	return 1;
+    }
+    return 0;
+}
+
+
+static int
 check_fragmented_rim()
 {
     // The same arc can arrive as a subset of a longer section,
@@ -1668,6 +1706,7 @@ main(int, char *argv[])
     failures += check_cap_chart();
     failures += check_bezier_lift();
     failures += check_revolution_bounds();
+    failures += check_rim_remainder();
     failures += check_fragmented_rim();
     failures += check_polygonal_rim();
     failures += check_divided_rim();

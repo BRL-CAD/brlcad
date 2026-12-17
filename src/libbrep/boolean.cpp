@@ -20040,6 +20040,9 @@ private:
     }
 
 public:
+    void CancelRimReturns(ON_SimpleArray<ON_Curve *> &loop, const ON_BrepFace &face,
+	int index, const ON_Brep &peer) const;
+
     explicit BooleanSharedTopology(const ON_ClassArray<SharedSSICurve> &shared_curves)
 	: m_shared_curves(shared_curves)
     {
@@ -21622,6 +21625,101 @@ boolean_parameter_curve_follows_edge(
     double tolerance);
 
 
+// Lifting a polyline from an affine chart preserves its parameters.
+// Compute the shortened domain in model space and transfer it to the
+// source trim so the retained interval keeps its edge identity.
+static std::unique_ptr<ON_Curve>
+rim_after_return(const ON_Surface &plane, const ON_Curve &cut, const ON_Curve &rim,
+    bool cut_first)
+{
+    if (cut.Degree() != 1 || rim.Degree() != 1 || rim.HasNurbForm() != 1)
+	return nullptr;
+    std::unique_ptr<ON_NurbsCurve> section(pushup_affine_boolean_curve(&plane, cut));
+    std::unique_ptr<ON_NurbsCurve> boundary(pushup_affine_boolean_curve(&plane, rim));
+    ON_Interval remainder;
+    if (!section || !boundary || boundary->Domain() != rim.Domain() ||
+	!boolean_rim_remainder(*section, *boundary, cut_first, remainder))
+	return nullptr;
+
+    const ON_3dPoint corner = cut_first ? cut.PointAtStart() : cut.PointAtEnd();
+    std::unique_ptr<ON_Curve> result;
+    try {
+	result.reset(boolean_trim_interval(&rim, remainder.Min(), remainder.Max()));
+    } catch (InvalidInterval &) {
+	return nullptr;
+    }
+    if (!result || result->Domain() != remainder ||
+	!(cut_first ? result->SetStartPoint(corner) : result->SetEndPoint(corner)) ||
+	!result->IsValid())
+	return nullptr;
+    return result;
+}
+
+
+// At a shared wall the last section of a chain can turn back
+// over part of an input boundary. The preceding cut needs the
+// junction, so remove the overlap only on the final outline.
+void
+BooleanSharedTopology::CancelRimReturns(ON_SimpleArray<ON_Curve *> &loop,
+    const ON_BrepFace &face, int index, const ON_Brep &peer) const
+{
+    const ON_Surface *surface = face.SurfaceOf();
+    if (!surface || !face.Brep() || !surface->IsPlanar())
+	return;
+
+    for (int i = 0; loop.Count() > 3 && i < loop.Count(); ++i) {
+	const auto *data = BooleanSectionData::Get(*loop[i]);
+	if (!data || data->source || data->index < 0 || data->index >= m_shared_curves.Count())
+	    continue;
+	const auto &cut = m_shared_curves[data->index];
+	const int side = cut.m_face_index[0] == index ? 0 : 1;
+	if (cut.m_face_index[side] != index || !cut.m_curve)
+	    continue;
+	const int offset = side ? 0 : face.Brep()->m_F.Count();
+	const int opposite = cut.m_face_index[1 - side];
+	const int local = opposite - offset;
+	if (local < 0 || local >= peer.m_F.Count())
+	    continue;
+	const auto *other = peer.Face(local);
+	if (!other || !ON_RevSurface::Cast(other->SurfaceOf()))
+	    continue;
+	const BooleanBoundarySection section{face, *other, *cut.m_curve, nullptr};
+	int replace = -1;
+	std::unique_ptr<ON_Curve> kept;
+	for (bool first : {false, true}) {
+	    const int k = (i + (first ? 1 : loop.Count() - 1)) % loop.Count();
+	    const auto *neighbor = BooleanSectionData::Get(*loop[k]);
+	    if (!neighbor || neighbor->index >= 0 || !neighbor->source ||
+		neighbor->source->Face() != &face)
+		continue;
+	    const auto *mate = section.opposite_trim(neighbor->source);
+	    if (!mate || !coincident_revolution_patches(mate->SurfaceOf(),
+		    other->SurfaceOf(), ON_ZERO_TOLERANCE))
+		continue;
+	    auto remainder = rim_after_return(*surface, *loop[i], *loop[k], first);
+	    if (!remainder)
+		continue;
+	    if (kept) {
+		// Both neighbors qualify, so the returning side is ambiguous.
+		kept.reset();
+		break;
+	    }
+	    replace = k;
+	    kept = std::move(remainder);
+	}
+	if (kept && ValidSection(*data, index, surface, *loop[i])) {
+	    if (DebugPlot::current)
+		plot_section_curve("rim_return", index, opposite, -1, -1, i, *surface, loop[i]);
+	    delete loop[replace];
+	    loop[replace] = kept.release();
+	    delete loop[i];
+	    loop.Remove(i);
+	    i = -1;
+	}
+    }
+}
+
+
 static bool
 add_elements(
 	ON_Brep *brep,
@@ -21631,7 +21729,8 @@ add_elements(
 	BooleanSharedTopology &shared_topology,
 	int source_face_index,
 	const ON_BrepFace &source_face,
-	double edge_tolerance = INTERSECTION_TOL)
+	double edge_tolerance = INTERSECTION_TOL,
+	const ON_Brep *union_peer = nullptr)
 {
     const ON_Surface *srf = face.SurfaceOf();
     if (brep == NULL || srf == NULL) {
@@ -21756,7 +21855,7 @@ add_elements(
 
 	const bool added = copied && add_elements(brep, face, expanded_loop,
 	    loop_type, shared_topology, source_face_index, source_face,
-	    edge_tolerance);
+	    edge_tolerance, union_peer);
 	for (int k = 0; k < expanded_loop.Count(); ++k) {
 	    if (expanded_loop[k] != NULL) {
 		delete expanded_loop[k];
@@ -21765,6 +21864,9 @@ add_elements(
 	}
 	return added;
     }
+
+    if (union_peer)
+	shared_topology.CancelRimReturns(loop, source_face, source_face_index, *union_peer);
 
     // Cancel a straight retrace before stitching can turn it into
     // a seam on a single side of the chart. A later traversal, if
@@ -42567,9 +42669,10 @@ BooleanAssembly::Build(ON_Brep *evaluated_brep, BooleanTrimmedFaces &trimmed,
 		new_face.m_face_user.i = i + FACE_SOURCE_TAG_OFFSET;
 		copy_boolean_face_source(new_face, *t_face->m_face);
 
+		const ON_Brep *peer = i < face_count1 ? brep2 : brep1;
 		if (!add_elements(evaluated_brep, new_face, t_face->m_outerloop,
 			ON_BrepLoop::outer, shared_topology, i, *t_face->m_face,
-			edge_tolerance)) {
+			edge_tolerance, operation == BOOLEAN_UNION ? peer : nullptr)) {
 		    assembled = false;
 		    break;
 		}
