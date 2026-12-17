@@ -321,9 +321,88 @@ check_inverted_tip()
 }
 
 
-// The endpoint of this quarter ellipse touches the middle of
-// a straight segment. Unequal weights move the parameter of that
-// midpoint. A secant or near miss must go to ordinary intersection.
+static bool
+make_quarter_cylinder(ON_RevSurface &wall)
+{
+    auto *profile = ON_NurbsCurve::New(3, false, 2, 2);
+    wall.m_curve = profile;
+    wall.m_axis = ON_Line(ON_3dPoint::Origin, ON_3dPoint(0.0, 0.0, 1.0));
+    wall.m_angle = ON_Interval(0.0, ON_PI / 2.0);
+    wall.m_t = ON_Interval(0.0, 1.0);
+    return profile && profile->MakeClampedUniformKnotVector() &&
+	profile->SetCV(0, ON_3dPoint(LOOP_LENGTH, 0.0, 0.0)) &&
+	profile->SetCV(1, ON_3dPoint(LOOP_LENGTH, 0.0, LOOP_LENGTH));
+}
+
+
+static int
+check_revolution_coverage()
+{
+    ON_RevSurface outer;
+    if (!make_quarter_cylinder(outer))
+	return 1;
+    ON_RevSurface inner(outer);
+    // A narrower sweep using the full parameter domain.
+    inner.m_angle = ON_Interval(outer.m_angle.ParameterAt(0.25), outer.m_angle.ParameterAt(0.75));
+
+    const double base = 0.25, rim = 0.75;
+    const ON_2dPoint a(0, base), b(1, base), c(1, rim), d(0, rim);
+    ON_LineCurve bottom(a, b), right(b, c), top(c, d), left(d, a);
+    ON_NurbsCurve arc(2, false, 3, 3);
+    if (!arc.MakeClampedUniformKnotVector() || !arc.SetCV(0, ON_3dPoint(c)) ||
+	!arc.SetCV(2, ON_3dPoint(d)))
+	return 1;
+    ON_SimpleArray<ON_Curve *> wide, narrow;
+    for (ON_Curve *edge : {&bottom, &right, &top, &left})
+	wide.Append(edge);
+    narrow = wide;
+    narrow[2] = &arc;
+    const auto covered = [&]() {
+	return BooleanRevolutionOutline::covers(outer, wide, inner, narrow, INTERSECTION_TOL);
+    };
+
+    // Equal endpoints hide a departure in either direction. A
+    // displacement in profile coordinates scales with model height.
+    const double step = INTERSECTION_TOL / LOOP_LENGTH;
+    if (!arc.SetCV(1, ON_3dPoint(0.5, rim + 4.0 * step, 0.0)) || covered() ||
+	!arc.SetCV(1, ON_3dPoint(0.5, rim - step, 0.0)) || !covered() ||
+	BooleanRevolutionOutline::covers(inner, narrow, outer, wide, INTERSECTION_TOL)) {
+	bu_log("Incorrect containment of a curved revolution patch\n");
+	return 1;
+    }
+
+    // A return along the top gives two intervals on the same
+    // meridian. A single enclosing interval would bridge the gap.
+    ON_3dPointArray points;
+    for (const ON_2dPoint &p : {c, ON_2dPoint(0.4, rim), ON_2dPoint(0.4, 0.8),
+	    ON_2dPoint(0.6, 0.8), ON_2dPoint(0.6, 0.9), ON_2dPoint(0, 0.9), d})
+	points.Append(ON_3dPoint(p));
+    ON_PolylineCurve folded(points);
+    if (!folded.ChangeDimension(2))
+	return 1;
+    wide[2] = &folded;
+    if (covered()) {
+	bu_log("Ambiguous revolution patch accepted as one interval\n");
+	return 1;
+    }
+    // The same turn on the inset is safe when every crossing lies
+    // between the two outer rims. A protruding return must survive.
+    wide[2] = &top;
+    narrow[2] = &folded;
+    if (covered() || !folded.Translate(ON_3dVector(0.0, -0.2, 0.0)))
+	return 1;
+    ON_LineCurve rise(b, ON_2dPoint(folded.PointAtStart()));
+    ON_LineCurve fall(ON_2dPoint(folded.PointAtEnd()), a);
+    narrow[1] = &rise;
+    narrow[3] = &fall;
+    if (!covered()) {
+	bu_log("Covered return on a revolution patch rejected\n");
+	return 1;
+    }
+    return 0;
+}
+
+
 static int
 check_polygon_coverage()
 {
@@ -449,6 +528,9 @@ check_corner_crossings()
 }
 
 
+// The endpoint of this quarter ellipse touches the middle of
+// a straight segment. Unequal weights move the parameter of that
+// midpoint. A secant or near miss must go to ordinary intersection.
 static int
 check_supporting_endpoint()
 {
@@ -630,16 +712,8 @@ check_corner_clip()
 	return 1;
 
     ON_RevSurface rev;
-    auto *profile = ON_NurbsCurve::New(3, false, 2, 2);
-    rev.m_curve = profile;
-    if (!profile->MakeClampedUniformKnotVector() ||
-	!profile->SetCV(0, ON_3dPoint(LOOP_LENGTH, 0.0, 0.0)) ||
-	!profile->SetCV(1, ON_3dPoint(LOOP_LENGTH, 0.0, LOOP_LENGTH)))
-	return 1;
-    rev.m_axis = ON_Line(ON_3dPoint::Origin, ON_3dPoint(0.0, 0.0, 1.0));
-    rev.m_angle = ON_Interval(0.0, ON_PI / 2.0);
-    rev.m_t = ON_Interval(0.0, 1.0);
-    if (!check(rev, true) || !rev.Transpose() || !check(rev, true))
+    if (!make_quarter_cylinder(rev) || !check(rev, true) ||
+	!rev.Transpose() || !check(rev, true))
 	return 1;
     return 0;
 }
@@ -932,7 +1006,8 @@ main(int, char *argv[])
 	check_trim_rectangles() +
 	check_translated_segment() +
 	check_tangent_knot() + check_supporting_endpoint() + check_point_contact() + check_corner_clip() +
-	check_inverted_tip() + check_polygon_coverage() + check_shallow_crossing() +
+	check_inverted_tip() + check_polygon_coverage() + check_revolution_coverage() +
+	check_shallow_crossing() +
 	check_corner_crossings() + check_single_collinear_retrace() +
 	check_thin_rectangle_is_retained() +
 	check_repeated_crossing_is_retained();

@@ -28156,6 +28156,13 @@ categorize_trimmed_faces(
     const ON_ClassArray<CoplanarFacePair> &coplanar_pairs,
     const BooleanWallPairs &prefer_second)
 {
+    // An interior sample on the shared wall identifies a possible
+    // owner. Wait for the other face's pieces to be selected before
+    // deciding which of the two outlines covers the overlap.
+    struct Contact {
+	int face, piece, peer;
+    };
+    std::vector<Contact> contacts;
     int face_count1 = brep1->m_F.Count();
     for (int i = 0; i < trimmed_faces.Count(); i++) {
 	/* Perform inside-outside test to decide whether the trimmed face should
@@ -28366,6 +28373,11 @@ categorize_trimmed_faces(
 			    (operation == BOOLEAN_DIFF && !same_direction && first))
 			{
 			    splitted[j]->m_belong_to_final = TrimmedFace::BELONG;
+			    if (operation == BOOLEAN_UNION && first &&
+				splitted[j]->m_innerloop.empty() && ON_RevSurface::Cast(brep_surf) &&
+				coincident_revolution_patches(splitted[j]->m_face->SurfaceOf(),
+				    brep_surf, ON_ZERO_TOLERANCE))
+				contacts.push_back({i, j, brep_face->m_face_index});
 			}
 		    }
 		    if (!found) {
@@ -28395,6 +28407,33 @@ categorize_trimmed_faces(
 		bu_log("Boolean diagnostic classification face %d split %d: "
 		    "location %d, selection %d.\n", i, j, face_location,
 		    splitted[j]->m_belong_to_final);
+	    }
+	}
+    }
+
+    // The other sample may have fallen on an exposed extension.
+    // Keeping its whole patch and the covered piece would duplicate
+    // a sheet. Never substitute the uncut face for a selected piece.
+    for (const auto &contact : contacts) {
+	TrimmedFace *piece = trimmed_faces[contact.face][contact.piece];
+	const int other = face_count1 + contact.peer;
+	const auto &pieces = trimmed_faces[other];
+	const auto *inner = ON_RevSurface::Cast(piece->m_face->SurfaceOf());
+	for (int k = 0; k < pieces.Count(); ++k) {
+	    const TrimmedFace *peer = pieces[k];
+	    if (peer->m_belong_to_final != TrimmedFace::BELONG || !peer->m_innerloop.empty() ||
+		peer->m_face != &brep2->m_F[contact.peer])
+		continue;
+	    const auto *outer = ON_RevSurface::Cast(peer->m_face->SurfaceOf());
+	    if (outer && inner && BooleanRevolutionOutline::covers(*outer, peer->m_outerloop,
+		    *inner, piece->m_outerloop, INTERSECTION_TOL)) {
+		piece->m_belong_to_final = TrimmedFace::NOT_BELONG;
+		if (DebugPlot::current) {
+		    for (int edge = 0; edge < piece->m_outerloop.Count(); ++edge)
+			plot_section_curve("covered", contact.face, other, contact.piece,
+			    0, edge, *inner, piece->m_outerloop[edge]);
+		}
+		break;
 	    }
 	}
     }

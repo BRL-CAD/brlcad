@@ -830,6 +830,214 @@ boolean_loop_is_continuous_and_closed(
 }
 
 
+// Bound the speed on each rational Bezier span of the meridian.
+// In the quotient derivative, each pair i < j of controls contributes
+// (j-i) B_i B_j w_i w_j (P_j-P_i) / (t (1-t) W^2). Bound the chord
+// by j-i control steps. The sum of (j-i)^2 B_i B_j is the binomial
+// variance, degree * t * (1-t).
+inline double
+boolean_meridian_speed_bound(const ON_NurbsCurve &curve)
+{
+    double speed = 0.0;
+    for (int i = 0; i <= curve.CVCount() - curve.Order(); ++i) {
+	const int k = i + curve.Degree();
+	const double width = curve.Knot(k) - curve.Knot(k - 1);
+	if (!(width > 0.0))
+	    continue;
+	ON_BezierCurve span;
+	if (!curve.ConvertSpanToBezier(i, span))
+	    return 0.0;
+	ON_3dPoint previous;
+	double step = 0.0, low = std::numeric_limits<double>::max(), high = 0.0;
+	for (int j = 0; j < span.CVCount(); ++j) {
+	    ON_3dPoint p;
+	    const double weight = span.Weight(j);
+	    if (!(weight > 0.0) || !std::isfinite(weight) || !span.GetCV(j, p) || !p.IsValid())
+		return 0.0;
+	    if (j)
+		step = std::max(step, p.DistanceTo(previous));
+	    previous = p;
+	    low = std::min(low, weight);
+	    high = std::max(high, weight);
+	}
+	const double ratio = high / low;
+	speed = std::max(speed, step * span.Degree() * ratio * ratio / width);
+    }
+    return speed;
+}
+
+
+// Compare the two rims at equal angles on a common revolution.
+// With one crossing in each direction the filled section is a single
+// interval on the enclosing face. Check every span of the inset against
+// both ends of this interval. Even a return in the inset is covered if
+// all its crossings lie inside. Between chord endpoints the separation
+// is linear, so it suffices to check the merged breakpoints.
+class BooleanRevolutionOutline {
+    struct Segment {
+	ON_2dPoint a, b;
+
+	double at(double x) const
+	{
+	    return a.y + (b.y - a.y) * ((x - a.x) / (b.x - a.x));
+	}
+    };
+    std::vector<Segment> sides[2];
+    size_t subdivisions = 0;
+    const ON_RevSurface &surface;
+    const double tolerance;
+    bool reverse = false;
+
+    ON_2dPoint chart(const ON_3dPoint &p) const
+    {
+	const int angle = surface.m_bTransposed ? 1 : 0;
+	return ON_2dPoint(surface.m_angle.ParameterAt(surface.m_t.NormalizedParameterAt(p[angle])),
+	    p[1 - angle]);
+    }
+
+    bool append(const ON_BezierCurve &curve, unsigned int depth)
+    {
+	if (++subdivisions > BOOLEAN_LOOP_MAXIMUM_SUBDIVISIONS)
+	    return false;
+	const ON_2dPoint a = chart(curve.PointAt(0.0)), b = chart(curve.PointAt(1.0));
+	if (!a.IsValid() || !b.IsValid())
+	    return false;
+	const bool forward = a.x < b.x;
+	const Segment line = forward ? Segment{a, b} : Segment{b, a};
+	// The signed departure in profile parameter from the line is
+	// affine in chart coordinates. Positive weights bound it by
+	// the departures of the controls, even for a steep segment.
+	bool flat = true;
+	double last = a.x;
+	for (int i = 0; i < curve.CVCount(); ++i) {
+	    ON_3dPoint p;
+	    if (!(curve.Weight(i) > 0.0) || !std::isfinite(curve.Weight(i)) ||
+		!curve.GetCV(i, p) || !p.IsValid())
+		return false;
+	    const ON_2dPoint uv = chart(p);
+	    if (forward ? uv.x < last : uv.x > last)
+		return false;
+	    last = uv.x;
+	    // A vertical side contributes no angular interval. Its
+	    // endpoints must bound the whole side for this to be safe.
+	    if (!(line.b.x > line.a.x) && (uv.y < std::min(a.y, b.y) || uv.y > std::max(a.y, b.y)))
+		return false;
+	    if (i && i + 1 < curve.CVCount() && line.b.x > line.a.x &&
+		std::fabs(uv.y - line.at(uv.x)) > tolerance)
+		flat = false;
+	}
+	if (!(line.b.x > line.a.x))
+	    return true;
+	if (flat) {
+	    sides[forward != reverse ? 0 : 1].push_back(line);
+	    return true;
+	}
+	ON_BezierCurve left, right;
+	return depth < BOOLEAN_LOOP_MAXIMUM_DEPTH && curve.Split(0.5, left, right) &&
+	    append(left, depth + 1) && append(right, depth + 1);
+    }
+
+    bool build(const ON_SimpleArray<ON_Curve *> &loop)
+    {
+	if (!boolean_loop_is_continuous_and_closed(loop, ON_ZERO_TOLERANCE))
+	    return false;
+	const int direction = boolean_loop_direction(loop);
+	if (!direction)
+	    return false;
+	reverse = (direction < 0) != surface.m_bTransposed;
+	for (int i = 0; i < loop.Count(); ++i) {
+	    ON_NurbsCurve c;
+	    if (loop[i]->GetNurbForm(c) <= 0 || !c.IsValid() ||
+		!for_each_boolean_bezier_span(c, [&](const ON_BezierCurve &span) {
+		    return append(span, 0);
+		}))
+		return false;
+	}
+	for (auto &chain : sides) {
+	    if (chain.empty())
+		return false;
+	    std::sort(chain.begin(), chain.end(), [](const Segment &a, const Segment &b) {
+		return a.a.x < b.a.x;
+	    });
+	}
+	return true;
+    }
+
+    BooleanRevolutionOutline(const ON_RevSurface &s, double error)
+	: surface(s), tolerance(error) {}
+
+    static bool encloses(const std::vector<Segment> &wide, const std::vector<Segment> &narrow,
+	double sign, double allowance, double roundoff)
+    {
+	// A turn outside the angular extent of the inset is irrelevant.
+	// Within it, a second crossing in the same direction makes the
+	// enclosing interval ambiguous.
+	const double lo = narrow.front().a.x;
+	double hi = lo;
+	for (const auto &line : narrow)
+	    hi = std::max(hi, line.b.x);
+	double limit = lo;
+	for (const auto &line : wide) {
+	    if (line.b.x <= lo || line.a.x >= hi)
+		continue;
+	    if (std::fabs(std::max(lo, line.a.x) - limit) > roundoff)
+		return false;
+	    limit = line.b.x;
+	}
+	if (!(hi > lo + roundoff) || limit < hi - roundoff)
+	    return false;
+
+	size_t first = 0, comparisons = 0;
+	for (const auto &line : narrow) {
+	    double x = line.a.x;
+	    while (first < wide.size() && wide[first].b.x <= x)
+		++first;
+	    for (size_t j = first; x < line.b.x; ++j) {
+		if (++comparisons > BOOLEAN_LOOP_MAXIMUM_SUBDIVISIONS ||
+		    j == wide.size() || wide[j].a.x > x + roundoff)
+		    return false;
+		const double end = std::min(line.b.x, wide[j].b.x);
+		for (double t : {x, end}) {
+		    const double u = std::max(t, wide[j].a.x);
+		    if (!(sign * (wide[j].at(u) - line.at(t)) <= allowance))
+			return false;
+		}
+		x = end;
+	    }
+	}
+	return true;
+    }
+
+public:
+    // The caller has established coincidence throughout the inner profile.
+    static bool covers(const ON_RevSurface &outer, const ON_SimpleArray<ON_Curve *> &outline,
+	const ON_RevSurface &inner, const ON_SimpleArray<ON_Curve *> &inset, double distance)
+    {
+	const auto *profile = ON_NurbsCurve::Cast(outer.m_curve);
+	if (!profile || !inner.m_curve || !profile->Domain().Includes(inner.m_curve->Domain()) ||
+	    !(distance > 0.0) || !std::isfinite(distance))
+	    return false;
+	const double speed = boolean_meridian_speed_bound(*profile);
+	if (!(speed > 0.0) || !std::isfinite(speed))
+	    return false;
+	// Reserve one eighth per outline for the chord approximation.
+	const double gap = distance / speed;
+	const double error = gap / 8.0;
+	BooleanRevolutionOutline a(outer, error), b(inner, error);
+	if (!b.build(inset) || !a.build(outline))
+	    return false;
+	const double roundoff = boolean_uv_roundoff(2.0 * ON_PI, ON_ZERO_TOLERANCE);
+	const double allowance = gap - 2.0 * error;
+	for (const auto &chain : b.sides) {
+	    if (!encloses(a.sides[0], chain, 1.0, allowance, roundoff) ||
+		!encloses(a.sides[1], chain, -1.0, allowance, roundoff))
+		return false;
+	}
+	return true;
+    }
+};
+
+
 // Positive NURBS weights bound a trim by its control polygon, and
 // each corresponding surface patch by its control net. The points
 // within tolerance of the model segment form a convex set.
