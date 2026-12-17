@@ -76,6 +76,7 @@ __BEGIN_DECLS
 struct ged;
 struct bv_vlblock;
 extern void ged_dplot_display(struct ged *gedp, struct bv_vlblock *block, const char *name);
+extern int ged_dplot_pairs(struct ged *gedp, const char *path);
 extern int ged_dplot_loops(struct ged *gedp, int argc, const char *argv[]);
 __END_DECLS
 

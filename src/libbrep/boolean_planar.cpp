@@ -19,15 +19,16 @@
 #include <manifold/polygon.h>
 
 #include "boolean_planar.h"
+#include "boolean_source.h"
 
 
 bool
-PlanarBooleanBuilder::AddFace(const ON_Surface &support, AffinePlanarSurface map,
+PlanarBooleanBuilder::AddFace(const ON_BrepFace &support, AffinePlanarSurface map,
     bool reversed, const std::vector<Loop> &loops)
 {
     // Use physical lengths for both parameter domains. Along a long
     // face, a valid trim can collapse to a point in unit coordinates.
-    std::unique_ptr<ON_Surface> surface(support.DuplicateSurface());
+    std::unique_ptr<ON_Surface> surface(support.SurfaceOf()->DuplicateSurface());
     if (!surface || !surface->SetDomain(0, 0.0, map.m_u_direction.Length()) ||
 	!surface->SetDomain(1, 0.0, map.m_v_direction.Length()))
 	return false;
@@ -35,6 +36,7 @@ PlanarBooleanBuilder::AddFace(const ON_Surface &support, AffinePlanarSurface map
     map.m_v_domain = surface->Domain(1);
     ON_BrepFace &face = m_out.NewFace(m_out.AddSurface(surface.release()));
     face.m_bRev = reversed;
+    copy_boolean_face_source(face, support);
     for (size_t i = 0; i < loops.size(); ++i) {
 	const Loop &loop = loops[i];
 	ON_BrepLoop &wire = m_out.NewLoop(i ? ON_BrepLoop::inner : ON_BrepLoop::outer, face);
@@ -75,7 +77,7 @@ using Arc = std::pair<int, int>;
 using Mesh = manifold::MeshGL64;
 
 struct Source {
-    const ON_Surface *surface;
+    const ON_BrepFace *support;
     AffinePlanarSurface map;
     bool reversed;
     ON_BoundingBox bounds;
@@ -108,9 +110,9 @@ operand(Mesh &mesh, std::vector<Source> &sources, const ON_Brep &solid,
     for (int i = 0; i < solid.m_F.Count(); ++i) {
 	const ON_BrepFace &face = solid.m_F[i];
 	Source source;
-	source.surface = face.SurfaceOf();
+	source.support = &face;
 	source.reversed = face.m_bRev != flip;
-	if (!affine_planar_surface_mapping(source.surface, source.map, tol))
+	if (!affine_planar_surface_mapping(source.support->SurfaceOf(), source.map, tol))
 	    return false;
 	source.normal = ON_CrossProduct(source.map.m_u_direction, source.map.m_v_direction);
 	if (!source.normal.Unitize())
@@ -142,7 +144,7 @@ operand(Mesh &mesh, std::vector<Source> &sources, const ON_Brep &solid,
 		    const ON_3dPoint &point = solid.m_V[trim.m_vi[end]].point;
 		    const ON_3dPoint uv = trim.PointAt(trim.Domain()[end]);
 		    if (edge->PointAt(edge->Domain()[edge_end]).DistanceTo(point) > tol ||
-			source.surface->PointAt(uv.x, uv.y).DistanceTo(point) > tol)
+			source.support->SurfaceOf()->PointAt(uv.x, uv.y).DistanceTo(point) > tol)
 			return false;
 		}
 		const ON_3dPoint uv = trim.PointAtStart();
@@ -368,7 +370,7 @@ assemble(ON_Brep &out, const Mesh &mesh, const std::vector<Source> &sources,
 	}
 	std::vector<Loop> loops;
 	if (!boundary_loops(loops, next, points, source.map) ||
-	    !builder.AddFace(*source.surface, source.map, source.reversed, loops))
+	    !builder.AddFace(*source.support, source.map, source.reversed, loops))
 	    return false;
     }
     return out.IsSolid();

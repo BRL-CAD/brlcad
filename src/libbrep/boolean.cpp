@@ -66,6 +66,7 @@
 #include "boolean_loop.h"
 #include "boolean_section.h"
 #include "boolean_separation.h"
+#include "boolean_source.h"
 #include "boolean_manifold.h"
 #include "boolean_planar.h"
 #include "ssi_fit.h"
@@ -517,6 +518,56 @@ struct IntersectPoint {
 			// clx_points[m_split_li+1]
 			// after the outerloop is split
 };
+
+
+// Face indices are compacted during assembly. Keep the label on the
+// temporary OpenNURBS object and leave user strings and UUIDs alone.
+class BooleanFaceSource : public ON_UserData {
+    ON_OBJECT_DECLARE(BooleanFaceSource);
+public:
+    std::string label;
+
+    BooleanFaceSource()
+    {
+	m_userdata_uuid = ON_CLASS_ID(BooleanFaceSource);
+	m_userdata_copycount = 1;
+    }
+
+    static BooleanFaceSource *Get(const ON_BrepFace &face)
+    {
+	return Cast(face.GetUserData(ON_CLASS_ID(BooleanFaceSource)));
+    }
+};
+
+ON_OBJECT_IMPLEMENT(BooleanFaceSource, ON_UserData, "30854700-a07f-4671-b72c-9e972343cccb");
+
+
+void
+brep_boolean_set_face_source(ON_BrepFace &face, const char *label)
+{
+    auto *data = BooleanFaceSource::Get(face);
+    if (!label) {
+	delete data;
+	return;
+    }
+    if (!data) {
+	std::unique_ptr<BooleanFaceSource> added(new BooleanFaceSource);
+	if (!face.AttachUserData(added.get())) {
+	    bu_log("Unable to label Boolean source face %d.\n", face.m_face_index);
+	    return;
+	}
+	data = added.release();
+    }
+    data->label = label;
+}
+
+
+const char *
+brep_boolean_face_source(const ON_BrepFace &face)
+{
+    const auto *data = BooleanFaceSource::Get(face);
+    return data ? data->label.c_str() : nullptr;
+}
 
 
 // A working trim can pass through several copies and loop reversals before
@@ -2577,7 +2628,7 @@ matching_rim_trim(const ON_Curve &curve, const ON_Interval &span,
 
 
 static bool
-is_same_surface(const ON_Surface *surf1, const ON_Surface *surf2);
+is_same_surface(const ON_Surface *surf1, const ON_Surface *surf2, const char **ruled = nullptr);
 
 
 static void
@@ -18820,7 +18871,7 @@ cones_have_same_locus(const ON_Surface *first_surface,
 
 
 static bool
-is_same_surface(const ON_Surface *surf1, const ON_Surface *surf2)
+is_same_surface(const ON_Surface *surf1, const ON_Surface *surf2, const char **ruled)
 {
     if (!surf1 || !surf2)
 	return false;
@@ -18835,7 +18886,7 @@ is_same_surface(const ON_Surface *surf1, const ON_Surface *surf2)
 
     const ON_NurbsSurface *a = ON_NurbsSurface::Cast(surf1);
     const ON_NurbsSurface *b = ON_NurbsSurface::Cast(surf2);
-    if (a && b && coincident_ruled_patches(*a, *b, ON_ZERO_TOLERANCE))
+    if (a && b && coincident_ruled_patches(*a, *b, ON_ZERO_TOLERANCE, ruled))
 	return true;
 
     ON_NurbsSurface nurbs_surf1, nurbs_surf2;
@@ -25294,8 +25345,15 @@ get_face_intersection_curves(
 		const bool disjoint_interiors = coplanar &&
 		    planar_face_boundaries_have_disjoint_interiors(brep1->m_F[i],
 			brep2->m_F[j]);
+		const char *ruled = "-";
+		auto *plot = DebugPlot::current;
 		const bool same_surface = !coplanar &&
-		    is_same_surface(surf1, surf2);
+		    is_same_surface(surf1, surf2, plot ? &ruled : nullptr);
+		if (plot) {
+		    plot->BeginPair(i, j, face_count1 + j, ruled);
+		    if (coplanar || same_surface)
+			plot->EndPair(coplanar ? "coplanar" : "coincident", 0);
+		}
 		if (coplanar || same_surface) {
 		    classification.m_nonpreservable_faces.insert(i);
 		    classification.m_nonpreservable_faces.insert(face_count1 + j);
@@ -25324,8 +25382,11 @@ get_face_intersection_curves(
 		if (same_surface) {
 		    continue;
 		}
-		if (surf_tree2.Count() < brep2->m_F[j].m_si + 1)
+		if (surf_tree2.Count() < brep2->m_F[j].m_si + 1) {
+		    if (plot)
+			plot->EndPair("no_tree", 0);
 		    continue;
+		}
 
 		// Possible enhancement: Some faces may share the same surface.
 		// We can store the result of SSI to avoid re-computation.
@@ -25334,9 +25395,11 @@ get_face_intersection_curves(
 			events, boolean_ssi_tolerance))
 		{
 		    results = events.Count();
+		    if (plot)
+			plot->EndPair("analytic", results);
 		} else {
-		    if (DebugPlot::current)
-			DebugPlot::current->collecting_isocurves = true;
+		    if (plot)
+			plot->collecting_isocurves = true;
 		    results = ON_Intersect(surf1,
 				   surf2,
 				   events,
@@ -25349,11 +25412,14 @@ get_face_intersection_curves(
 				   NULL,
 				   surf_tree1[brep1->m_F[i].m_si],
 				   surf_tree2[brep2->m_F[j].m_si]);
-		    if (DebugPlot::current)
-			DebugPlot::current->collecting_isocurves = false;
+		    if (plot) {
+			plot->collecting_isocurves = false;
+			plot->EndPair(results == BREP_SSI_BUDGET_EXCEEDED ?
+			    "work_budget" : "intersection", events.Count());
+		    }
 		}
-		if (DebugPlot::current)
-		    DebugPlot::current->SSX(events, brep1, brep1->m_F[i].m_si,
+		if (plot)
+		    plot->SSX(events, brep1, brep1->m_F[i].m_si,
 			brep2, brep2->m_F[j].m_si);
 		if (results == BREP_SSI_BUDGET_EXCEEDED) {
 		    record_boolean_failure(
@@ -38895,6 +38961,26 @@ compact_boolean_output(ON_Brep *brep)
 }
 
 
+// DuplicateFaces records the original indices in m_face_user.i but
+// drops attached user data. Follow those indices, since the component
+// walk need not list faces in their original order.
+static std::unique_ptr<ON_Brep>
+duplicate_boolean_shell(const ON_Brep &source, const std::vector<int> &faces)
+{
+    std::unique_ptr<ON_Brep> shell(source.DuplicateFaces(
+	static_cast<int>(faces.size()), faces.data(), false));
+    if (shell) {
+	for (int i = 0; i < shell->m_F.Count(); ++i) {
+	    auto &face = shell->m_F[i];
+	    const int original = face.m_face_user.i;
+	    if (original >= 0 && original < source.m_F.Count())
+		copy_boolean_face_source(face, source.m_F[original]);
+	}
+    }
+    return shell;
+}
+
+
 static bool
 append_boolean_preserved_components(
     ON_Brep *brep,
@@ -38914,9 +39000,7 @@ append_boolean_preserved_components(
 	    return false;
 	}
 
-	std::unique_ptr<ON_Brep> copy(component.m_brep->DuplicateFaces(
-	    static_cast<int>(component.m_face_indices.size()),
-	    component.m_face_indices.data(), false));
+	auto copy = duplicate_boolean_shell(*component.m_brep, component.m_face_indices);
 	if (!copy || !copy->IsValid() || !copy->IsSolid()) {
 	    return false;
 	}
@@ -40820,8 +40904,7 @@ interacting_shells(const ON_Brep &body, const std::vector<ON_BoundingBox> &boxes
 
     // Preserve face order. The component walk visits neighbors first.
     std::sort(active.begin(), active.end());
-    std::unique_ptr<ON_Brep> part(body.DuplicateFaces(
-	static_cast<int>(active.size()), active.data(), false));
+    auto part = duplicate_boolean_shell(body, active);
     ON_BoundingBox bounds;
     if (!part || !part->IsValid() || !part->IsSolid() ||
 	!boolean_brep_bounding_box(part.get(), bounds))
@@ -41157,6 +41240,7 @@ evaluate_boolean(ON_Brep *evaluated_brep, const ON_Brep *brep1,
 		}
 		ON_BrepFace &new_face = evaluated_brep->NewFace(evaluated_brep->m_S.Count() - 1);
 		new_face.m_face_user.i = i + FACE_SOURCE_TAG_OFFSET;
+		copy_boolean_face_source(new_face, *t_face->m_face);
 
 		if (!add_elements(evaluated_brep, new_face, t_face->m_outerloop,
 			ON_BrepLoop::outer, shared_topology, i, *t_face->m_face,

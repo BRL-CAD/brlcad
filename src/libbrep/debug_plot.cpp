@@ -88,6 +88,11 @@ BooleanPlotScope::BooleanPlotScope(const ON_Brep *a, const ON_Brep *b, int opera
 	plot.reset();
 	return;
     }
+    plot->pairs.open(prefix + ".dplot.pairs");
+    if (!plot->pairs)
+	bu_log("Cannot write Boolean face pairs in %s\n", directory);
+    plot->pairs.imbue(std::locale::classic());
+    plot->pairs << "dplot_pairs 1\nleft right peer ruled method cci csi ssi events\n";
     plot->loops.imbue(std::locale::classic());
     plot->loops << std::setprecision(std::numeric_limits<double>::max_digits10)
 	<< "dplot_loops 1 " << operation << "\n";
@@ -101,11 +106,34 @@ BooleanPlotScope::~BooleanPlotScope()
 {
     DebugPlot::current = previous;
     if (plot) {
+	if (plot->pairs.is_open()) {
+	    plot->pairs.close();
+	    if (!plot->pairs)
+		bu_log("Error writing Boolean face pairs\n");
+	}
 	plot->loops.close();
 	if (!plot->loops)
 	    bu_log("Error writing Boolean loop trace\n");
 	plot->WriteLog();
     }
+}
+
+
+// A timeout can leave just the active pair. Flush its identifiers
+// before entering the surface solver.
+void
+DebugPlot::BeginPair(int left, int right, int peer, const char *ruled)
+{
+    cci_candidates = csi_candidates = ssi_candidates = 0;
+    pairs << left << " " << right << " " << peer << " " << ruled << std::flush;
+}
+
+
+void
+DebugPlot::EndPair(const char *method, int events)
+{
+    pairs << " " << method << " " << cci_candidates << " " << csi_candidates
+	  << " " << ssi_candidates << " " << events << std::endl;
 }
 
 

@@ -53,6 +53,13 @@ public:
     static thread_local DebugPlot *current;
     bool collecting_isocurves = false;
 
+    std::ofstream pairs;
+    size_t cci_candidates = 0;
+    size_t csi_candidates = 0;
+    size_t ssi_candidates = 0;
+    void BeginPair(int left, int right, int peer, const char *ruled);
+    void EndPair(const char *method, int events);
+
     std::ofstream loops;
     size_t loop_count = 0;
 

@@ -32,11 +32,15 @@
 #include <cstdio>
 #include <cstdlib>
 #include <exception>
+#include <iomanip>
 #include <iterator>
 #include <limits>
 #include <list>
+#include <locale>
+#include <map>
 #include <memory>
 #include <set>
+#include <sstream>
 #include <string>
 #include <vector>
 
@@ -55,6 +59,7 @@
 #include "brep.h"
 
 #include "../librt_private.h"
+#include "../../libbrep/boolean_source.h"
 
 static const fastf_t BREP_BOOLEAN_REGULARIZATION_SCALES[] = {0.20, 0.50, 0.90};
 static const unsigned int BREP_BOOLEAN_REGULARIZATION_JITTER_STEPS = 10;
@@ -615,6 +620,67 @@ private:
 };
 
 
+// Rewrites borrow the original leaves. Index their occurrences before
+// reordering so two instances of the same primitive stay distinguishable.
+struct BooleanOccurrence {
+    std::string path;
+    mat_t transform = MAT_INIT_IDN;
+};
+
+using BooleanOccurrences = std::map<const union tree *, BooleanOccurrence>;
+
+static void
+index_boolean_occurrences(BooleanOccurrences &leaves, const union tree *node,
+    const std::string &path, const mat_t parent)
+{
+    if (!node)
+	return;
+    switch (node->tr_op) {
+	case OP_DB_LEAF: {
+	    auto &leaf = leaves[node];
+	    leaf.path = path;
+	    if (node->tr_l.tl_mat)
+		bn_mat_mul(leaf.transform, parent, node->tr_l.tl_mat);
+	    else
+		MAT_COPY(leaf.transform, parent);
+	    break;
+	}
+	case OP_SUBTRACT:
+	case OP_INTERSECT:
+	case OP_UNION:
+	case OP_XOR:
+	    index_boolean_occurrences(leaves, node->tr_b.tb_left, path + ".L", parent);
+	    index_boolean_occurrences(leaves, node->tr_b.tb_right, path + ".R", parent);
+	    break;
+	default:
+	    break;
+    }
+}
+
+
+static void
+label_boolean_faces(ON_Brep &brep, const BooleanOccurrence &occurrence,
+    const char *name, const std::string &evaluation, BooleanRegularizationBound bound)
+{
+    std::ostringstream label;
+    label.imbue(std::locale::classic());
+    label << "source=" << occurrence.path << " evaluated=" << evaluation
+	  << " bound=" << (bound == BREP_BOOLEAN_REGULARIZATION_INNER ? "inner" : "outer");
+    if (!bn_mat_is_identity(occurrence.transform)) {
+	label << " matrix=" << std::setprecision(std::numeric_limits<fastf_t>::max_digits10);
+	for (size_t k = 0; k < 16; ++k)
+	    label << (k ? "," : "") << occurrence.transform[k];
+    }
+    // Put the name last so spaces and punctuation in it are unambiguous.
+    label << " object=" << name;
+    const std::string suffix = label.str();
+    for (int i = 0; i < brep.m_F.Count(); ++i) {
+	const std::string text = "face=" + std::to_string(i) + " " + suffix;
+	brep_boolean_set_face_source(brep.m_F[i], text.c_str());
+    }
+}
+
+
 struct BooleanConversionState {
     fastf_t maximum_regularization = 0.0;
     fastf_t maximum_primitive_approximation = 0.0;
@@ -627,11 +693,34 @@ struct BooleanConversionState {
     std::set<const struct directory *> active_combinations;
     struct rt_brep_failure_info failure = RT_BREP_FAILURE_INFO_INIT;
     bool capture_failure_snapshot = false;
+    const BooleanOccurrences *occurrences = nullptr;
     bool evaluated_boolean = false;
     bool prefer_planar = false;
     bool in_planar_union = false;
     bool grouping_cuts = false;
     bool retrying_exact = false;
+};
+
+
+// Nested combinations import a fresh tree. Keep the index local to that
+// import, even when evaluation retries another ordering or throws.
+class BooleanOccurrenceScope {
+    BooleanConversionState &state;
+    const BooleanOccurrences *parent;
+    BooleanOccurrences nested;
+
+public:
+    BooleanOccurrenceScope(BooleanConversionState &s, const union tree *tree,
+	const BooleanOccurrence &root) : state(s), parent(s.occurrences)
+    {
+	index_boolean_occurrences(nested, tree, root.path, root.transform);
+	state.occurrences = &nested;
+    }
+
+    ~BooleanOccurrenceScope()
+    {
+	state.occurrences = parent;
+    }
 };
 
 
@@ -753,6 +842,11 @@ write_snapshot_brep(struct db_i *dbip, const char *name,
     internal.idb_minor_type = ID_BREP;
     internal.idb_meth = &OBJ[ID_BREP];
     internal.idb_ptr = brep_internal;
+    for (int i = 0; i < brep->m_F.Count(); ++i) {
+	const std::string key = "brep_source_" + std::to_string(i);
+	const char *label = brep_boolean_face_source(brep->m_F[i]);
+	bu_avs_add(&internal.idb_avs, key.c_str(), label ? label : "unknown");
+    }
     struct directory *entry = db_diradd(dbip, name, RT_DIR_PHONY_ADDR, 0,
 	RT_DIR_SOLID, (void *)&internal.idb_type);
     if (entry == RT_DIR_NULL || rt_db_put_internal(entry, dbip, &internal) < 0) {
@@ -4735,9 +4829,25 @@ conv_tree(
 				VREVERSE(shape->d, shape->d);
 			    }
 			}
+			const BooleanOccurrence *source = nullptr;
+			std::unique_ptr<BooleanOccurrenceScope> scope;
+			if (state.occurrences) {
+			    const auto found = state.occurrences->find(t);
+			    if (found != state.occurrences->end())
+				source = &found->second;
+			    if (source && intern.idb_type == ID_COMBINATION && intern.idb_ptr) {
+				const auto *comb = static_cast<const rt_comb_internal *>(intern.idb_ptr);
+				BooleanOccurrence root = *source;
+				root.path += "/c";
+				scope.reset(new BooleanOccurrenceScope(state, comb->tree, root));
+			    }
+			}
 			ret = single_conversion(&intern, b, dbip, tol,
 			    regularization, bound, finite_context,
 			    tree_path, leaf_model_expansion, state);
+			if (source && intern.idb_type != ID_COMBINATION &&
+			    ret == BREP_BOOLEAN_SUCCESS && *b)
+			    label_boolean_faces(**b, *source, name, tree_path, bound);
 			if (intern.idb_type == ID_COMBINATION)
 			    state.active_combinations.erase(dir);
 		    }
@@ -5153,6 +5263,12 @@ rt_comb_brep_status_info(ON_Brep **b, const struct rt_db_internal *ip,
     state.root_tree = cip->tree;
     try {
 	state.prefer_planar = polyhedral_expression(cip->tree, dbip);
+	std::unique_ptr<BooleanOccurrenceScope> scope;
+	if (state.capture_failure_snapshot) {
+	    BooleanOccurrence root;
+	    root.path = "r";
+	    scope.reset(new BooleanOccurrenceScope(state, cip->tree, root));
+	}
 	status = conv_tree(b, cip->tree, dbip, effective_tol, NULL,
 	    BREP_BOOLEAN_REGULARIZATION_INNER, NULL, "r", 1.0, state);
     } catch (const std::exception &e) {
@@ -5298,6 +5414,10 @@ rt_comb_brep_status_info(ON_Brep **b, const struct rt_db_internal *ip,
 	    RT_BREP_FAILURE_REASON_OUTPUT_INVALID, status, "r", NULL,
 	    tree_boolean_operation(cip->tree->tr_op), NULL, NULL, NULL, *b,
 	    effective_tol);
+    }
+    if (state.capture_failure_snapshot && status == BREP_BOOLEAN_SUCCESS && *b) {
+	for (int i = 0; i < (*b)->m_F.Count(); ++i)
+	    brep_boolean_set_face_source((*b)->m_F[i], nullptr);
     }
     if (status < BREP_BOOLEAN_SUCCESS) {
 	record_conversion_metrics(info, state, initial_status);

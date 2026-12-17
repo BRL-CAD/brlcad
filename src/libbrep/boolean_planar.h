@@ -29,7 +29,7 @@ public:
     PlanarBooleanBuilder(ON_Brep &out, const std::vector<ON_3dPoint> &points)
 	: m_out(out), m_points(points), m_vertices(points.size(), -1) {}
 
-    bool AddFace(const ON_Surface &support, AffinePlanarSurface map,
+    bool AddFace(const ON_BrepFace &support, AffinePlanarSurface map,
 	bool reversed, const std::vector<Loop> &loops);
 
 private:

@@ -245,6 +245,27 @@ ged_dplot_display(struct ged *gedp, struct bv_vlblock *block, const char *name)
 }
 
 
+// A timeout can precede the main log and the last pair's result.
+// Read the pair trace independently and keep an unfinished final row.
+extern "C" int
+ged_dplot_pairs(struct ged *gedp, const char *path)
+{
+    std::ifstream input(std::string(path) + ".pairs");
+    std::string line;
+    if (!std::getline(input, line) || line != "dplot_pairs 1") {
+	bu_vls_printf(gedp->ged_result_str, "Cannot read pair trace from %s.pairs\n", path);
+	return BRLCAD_ERROR;
+    }
+    while (std::getline(input, line))
+	bu_vls_printf(gedp->ged_result_str, "%s%s\n", line.c_str(), input.eof() ? " unfinished" : "");
+    if (input.bad()) {
+	bu_vls_printf(gedp->ged_result_str, "Read error in %s.pairs\n", path);
+	return BRLCAD_ERROR;
+    }
+    return BRLCAD_OK;
+}
+
+
 extern "C" int
 ged_dplot_loops(struct ged *gedp, int argc, const char *argv[])
 {

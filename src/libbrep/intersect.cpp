@@ -152,6 +152,21 @@ brlcad::IntersectionWorkBudgetExceeded()
     return intersection_work_budget && intersection_work_budget->IsExceeded();
 }
 
+// Accumulate the existing local subdivision counts once per solver
+// call, including early exits. The optional operation-wide budget
+// can be absent or shared with work outside the current face pair.
+struct RefinementTrace {
+    const size_t &count;
+    size_t DebugPlot::*total;
+
+    ~RefinementTrace()
+    {
+	if (DebugPlot::current)
+	    DebugPlot::current->*total += count;
+    }
+};
+
+
 class IntersectionBudgetScope {
 public:
     IntersectionBudgetScope()
@@ -2216,6 +2231,7 @@ ON_Intersect(const ON_Curve *curveA,
 	candidates.push_back(std::make_pair(rootA, rootB));
     }
     size_t candidate_pair_count = candidates.size();
+    const RefinementTrace trace{candidate_pair_count, &DebugPlot::cci_candidates};
 
     // use sub-division and bounding box intersections first
     for (int h = 0; h <= MAX_CCI_DEPTH; h++) {
@@ -2928,6 +2944,7 @@ intersect_curve_surface(const ON_Curve *curveA, const ON_Surface *surfaceB,
 	candidates.push_back(std::make_pair(rootA, rootB));
     }
     size_t candidate_pair_count = candidates.size();
+    const RefinementTrace trace{candidate_pair_count, &DebugPlot::csi_candidates};
 
     // use sub-division and bounding box intersections first
     for (int h = 0; h <= MAX_CSI_DEPTH; h++) {
@@ -16950,6 +16967,7 @@ ON_Intersect(const ON_Surface *surfA,
     }
     candidates.push_back(SSIRefinementCandidate(rootA, rootB));
     size_t candidate_pair_count = candidates.size();
+    const RefinementTrace trace{candidate_pair_count, &DebugPlot::ssi_candidates};
 
     /* The previous simultaneous refinement performed MAX_SSI_DEPTH + 1
      * splits on each surface.  Preserve that per-surface resolution, but

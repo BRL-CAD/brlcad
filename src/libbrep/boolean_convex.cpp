@@ -33,7 +33,7 @@ using Arc = std::pair<int, int>;
 using Arcs = std::set<Arc>;
 
 struct Face {
-    const ON_Surface *surface;
+    const ON_BrepFace *support;
     AffinePlanarSurface map;
     ON_3dVector normal;
     bool reversed;
@@ -85,9 +85,9 @@ read_faces(std::vector<Face> &faces, Vertices &points, const ON_Brep &solid,
 	const ON_BrepFace &src = solid.m_F[i];
 	const ON_BrepLoop *loop = src.OuterLoop();
 	Face f;
-	f.surface = src.SurfaceOf();
+	f.support = &src;
 	if (!loop || src.LoopCount() != 1 || loop->TrimCount() < 3 ||
-	    !affine_planar_surface_mapping(f.surface, f.map, tol))
+	    !affine_planar_surface_mapping(f.support->SurfaceOf(), f.map, tol))
 	    return false;
 	f.normal = ON_CrossProduct(f.map.m_u_direction, f.map.m_v_direction);
 	if (!f.normal.Unitize())
@@ -105,7 +105,7 @@ read_faces(std::vector<Face> &faces, Vertices &points, const ON_Brep &solid,
 	    int id = ids[trim.m_vi[0]];
 	    const ON_3dPoint uv = trim.PointAtStart();
 	    if (fabs(f.distance(points[id])) > tol ||
-		f.surface->PointAt(uv.x, uv.y).DistanceTo(points[id]) > tol)
+		f.support->SurfaceOf()->PointAt(uv.x, uv.y).DistanceTo(points[id]) > tol)
 		return false;
 	    f.outer.push_back(id);
 	}
@@ -271,7 +271,7 @@ assemble(ON_Brep &out, const std::vector<Face> &faces, const Vertices &points,
 	if (f.reversed)
 	    std::reverse(loop.begin(), loop.end());
 
-	if (!builder.AddFace(*f.surface, f.map, f.reversed, {loop}))
+	if (!builder.AddFace(*f.support, f.map, f.reversed, {loop}))
 	    return false;
     }
     return out.m_F.Count() > 0 && out.IsSolid();

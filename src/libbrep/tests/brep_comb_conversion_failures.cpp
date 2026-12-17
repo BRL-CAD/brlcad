@@ -16,6 +16,8 @@
 #include "common.h"
 
 #include <cstdlib>
+#include <memory>
+#include <set>
 #include <string>
 
 #include "bu/app.h"
@@ -30,6 +32,7 @@
 #include "raytrace.h"
 #include "rt/comb.h"
 #include "wdb.h"
+#include "../boolean_source.h"
 
 
 class CombinationFixture {
@@ -203,6 +206,69 @@ make_box()
 
 
 static bool
+split_face_sources()
+{
+    std::unique_ptr<ON_Brep> body(make_box()), tool(make_box());
+    // A slab through the middle divides four faces. Each new end
+    // comes from a different side of the tool.
+    ON_Xform slab(1.0);
+    slab[0][0] = 0.5;
+    slab[0][3] = 0.25;
+    for (int axis : {1, 2}) {
+	slab[axis][axis] = 3.0;
+	slab[axis][3] = -1.0;
+    }
+    if (!body || !tool || !tool->Transform(slab))
+	return false;
+    // A separate uncut shell must keep its labels through DuplicateFaces.
+    ON_Brep remote(*body);
+    if (!remote.Translate(ON_3dVector(3.0, 0.0, 0.0)))
+	return false;
+    body->Append(remote);
+    int index = 0;
+    for (auto *solid : {body.get(), tool.get()})
+	for (int i = 0; i < solid->m_F.Count(); ++i)
+	    brep_boolean_set_face_source(solid->m_F[i], std::to_string(++index).c_str());
+
+    for (bool planar : {false, true}) {
+	ON_Brep result;
+	if (ON_Boolean(&result, body.get(), tool.get(), BOOLEAN_DIFF, nullptr, planar) !=
+	    BREP_BOOLEAN_SUCCESS || result.m_F.Count() != 12 + remote.m_F.Count())
+	    return false;
+	std::set<std::string> labels;
+	for (int i = 0; i < result.m_F.Count(); ++i) {
+	    auto &face = result.m_F[i];
+	    const char *label = brep_boolean_face_source(face);
+	    if (!label)
+		return false;
+	    labels.insert(label);
+	    brep_boolean_set_face_source(face, nullptr);
+	    if (brep_boolean_face_source(face))
+		return false;
+	}
+	if (labels.size() != 8 + (size_t)remote.m_F.Count())
+	    return false;
+    }
+    return true;
+}
+
+
+static bool
+snapshot_source(struct db_i *dbip, struct directory *entry, const char *source)
+{
+    struct bu_attribute_value_set attributes = BU_AVS_INIT_ZERO;
+    if (db5_get_attributes(dbip, &attributes, entry) < 0)
+	return false;
+    const char *label = bu_avs_get(&attributes, "brep_source_0");
+    const bool match = label && BU_STR_EQUAL(label, source);
+    if (!match)
+	bu_log("Expected source '%s', got '%s'\n", source, label ? label : "(absent)");
+    bu_avs_free(&attributes);
+    return match;
+}
+
+
+static bool
 failure_snapshot_replays(CombinationFixture &fixture, struct db_i *dbip)
 {
     const char *environment_name = "LIBRT_BREP_BOOLEAN_FAILURE_DIR";
@@ -216,8 +282,11 @@ failure_snapshot_replays(CombinationFixture &fixture, struct db_i *dbip)
 	return false;
     (void)bu_setenv(environment_name, directory.c_str(), 1);
 
+    // The same cylinder in two positions must retain two source paths.
+    mat_t shifted = MAT_INIT_IDN;
+    MAT_DELTAS(shifted, 0.0, 0.0, 3.0);
     fixture.SetTree(make_binary(OP_INTERSECT,
-	make_leaf("budget-first.s"), make_leaf("budget-second.s")));
+	make_leaf("budget-first.s"), make_transformed_leaf("budget-first.s", shifted)));
     const brlcad::IntersectionWorkBudgetHandle first_budget =
 	brlcad::CreateIntersectionWorkBudget(1);
     brlcad::SetIntersectionWorkBudget(first_budget);
@@ -262,7 +331,12 @@ failure_snapshot_replays(CombinationFixture &fixture, struct db_i *dbip)
 	struct directory *right = db_lookup(snapshot, "right.brep", LOOKUP_QUIET);
 	struct directory *replay = db_lookup(snapshot, "failure.r", LOOKUP_QUIET);
 	valid = left != RT_DIR_NULL && right != RT_DIR_NULL &&
-	    replay != RT_DIR_NULL;
+	    replay != RT_DIR_NULL &&
+	    snapshot_source(snapshot, left,
+		"face=0 source=r.L evaluated=r.L bound=inner object=budget-first.s") &&
+	    snapshot_source(snapshot, right,
+		"face=0 source=r.R evaluated=r.R bound=inner "
+		"matrix=1,0,0,0,0,1,0,0,0,0,1,3,0,0,0,1 object=budget-first.s");
 	if (valid) {
 	    struct rt_db_internal replay_internal;
 	    RT_DB_INTERNAL_INIT(&replay_internal);
@@ -1253,7 +1327,7 @@ main(int, char *argv[])
 	return 43;
     }
 
-    if (!failure_snapshot_replays(fixture, dbip)) {
+    if (!split_face_sources() || !failure_snapshot_replays(fixture, dbip)) {
 	db_close(dbip);
 	return 56;
     }

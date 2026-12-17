@@ -90,6 +90,7 @@ cmakefiles(
   boolean_loop.h
   boolean_section.h
   boolean_separation.h
+  boolean_source.h
   boolean_manifold.h
   boolean_planar.h
   brep_defines.h

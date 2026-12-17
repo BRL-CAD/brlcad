@@ -43,6 +43,10 @@ function(check_plot command expected)
 endfunction()
 
 check_plot("./${log} ssx 0" "transverse")
+check_plot("${log} pairs" "[0-9]+ [0-9]+ [0-9]+ [a-z_-]+ (analytic|intersection) [0-9]+ [0-9]+ [0-9]+ [1-9]")
+# A killed process can leave a final candidate without a result or a main log.
+file(WRITE "${work}/partial.dplot.pairs" "dplot_pairs 1\n0 1 4 domains")
+check_plot("partial.dplot pairs" "0 1 4 domains unfinished")
 check_plot("${log} loops" "loop 0 intersection")
 check_plot("${log} loop 0 uv" "rejected")
 check_plot("${log} loop 0 model 1" "selected")

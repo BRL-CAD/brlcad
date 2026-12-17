@@ -256,6 +256,10 @@ ged_dplot_core(struct ged *gedp, int argc, const char *argv[])
     int ret;
     struct bu_vls *out = gedp->ged_result_str;
     bu_vls_trunc(out, 0);
+    if (BU_STR_EQUAL(cmd, "pairs") && argc == 3) {
+	step = 0;
+	return ged_dplot_pairs(gedp, argv[1]);
+    }
     if (BU_STR_EQUAL(cmd, "loops") || BU_STR_EQUAL(cmd, "loop") || BU_STR_EQUAL(cmd, "gap")) {
 	step = 0;
 	return ged_dplot_loops(gedp, argc, argv);
@@ -268,6 +272,7 @@ ged_dplot_core(struct ged *gedp, int argc, const char *argv[])
 	(argc > 4 && (bu_sscanf(argv[4], "%d%c", &iso, &extra) != 1 || iso < 0))) {
 	step = 0;
 	bu_vls_printf(out, "Usage: dplot file.dplot command\n"
+		"  pairs            face indices, overlap checks and intersection work\n"
 		"  ssx [N]          surface pairs or intersections of pair N\n"
 		"  isocsx N [M]     isocurves of pair N or overlaps of isocurve M\n"
 		"  fcurves N        clipped curves of pair N\n"

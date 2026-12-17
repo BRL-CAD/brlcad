@@ -843,10 +843,46 @@ Omit the filter to record all attempts. A retry may change the operand order or 
 A shortcut that bypasses the evaluator produces no trace.
 Leave `LIBBREP_DPLOT` unset for normal use, particularly for batch conversions and timing comparisons.
 
-For each selected call, the evaluator writes `bool_<pid>_<call>_<time>.dplot`, the associated `.plot3` wireframes and a `.dplot.loops` file.
+For each selected call, the evaluator writes `bool_<pid>_<call>_<time>.dplot`, the associated `.plot3` wireframes, `.dplot.pairs` and `.dplot.loops` files.
 Keep each set together. In the examples below, substitute the generated log path for `bool1.dplot`.
 The loop records are flushed as the evaluation proceeds, so you can inspect completed arrangements even if a later stage fails.
 The surface and face log is written when the attempt exits.
+
+===== Tracing a face pair to its source
+
+Set `LIBRT_BREP_BOOLEAN_FAILURE_DIR` when converting the original combination to capture the operands at the first failed Boolean.
+Use *dplot bool1.dplot pairs* on that operation to find expensive surface pairs, including those with no events.
+The columns `left` and `right` are local face indices.
+The failure record uses the left index and the combined right index `peer`.
+For example, if the left operand has 12 faces and the failed pair is 5 and 16, inspect faces 5 and 4 in the snapshot database.
+
+[source]
+----
+attr get left.brep brep_source_5
+attr get right.brep brep_source_4
+----
+
+Each label identifies a supporting face by its zero-based index on the converted primitive and the primitive name after `object=`.
+The `source` path precedes reordering. The `evaluated` path follows the working tree.
+Paths start at `r`, descend through `.L` and `.R`, and enter another combination at `/c`.
+The inner or outer `bound` records the evaluation role, which reverses on the right of subtraction.
+An optional row-major `matrix` gives the accumulated database transform.
+Split pieces may share a label. A merged face may contain contributions from other sources.
+An `unknown` label indicates missing construction history. Avoid inferring ownership from a matching support plane.
+Only the diagnostic operand attributes retain these records.
+
+The `ruled` column explains the shared-wall test.
+`chord_order` and `bisector_order` identify a successful projection.
+`domains` means the parameter rectangles lack a common area. Check for a periodic seam.
+`position`, `isocurve`, `rail` and `weights` indicate problems comparing the common sections.
+`shape`, `chord`, `control`, `height`, `order` and `rise` identify failed conditions for ruling out additional crossings.
+A failed condition leaves the other intersection methods available.
+The `method` column records the actual decision.
+
+The `cci`, `csi` and `ssi` columns count admitted subdivision candidates in the respective curve-curve, curve-surface and surface-surface searches for that pair.
+They exclude later trimming and classification. Each nested search has its own local limit, so sums can exceed that limit.
+The final column counts surface events before clipping.
+If a worker times out, the unfinished last row can still identify its active pair before the main log exists.
 
 ===== Loop decisions
 

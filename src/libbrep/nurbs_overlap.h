@@ -190,17 +190,23 @@ reflected_strip_plane(const ON_NurbsSurface &a, const ON_NurbsSurface &b,
 // outside that rectangle before treating the two supports as one.
 inline bool
 coincident_ruled_patches(const ON_NurbsSurface &a, const ON_NurbsSurface &b,
-    double roundoff)
+    double roundoff, const char **reason = nullptr)
 {
+    const auto result = [reason](bool accepted, const char *detail) {
+	if (reason)
+	    *reason = detail;
+	return accepted;
+    };
     if (a.Degree(0) < 2 || a.Degree(0) != b.Degree(0) ||
 	a.Degree(1) != 1 || b.Degree(1) != 1 || a.CVCount(1) != 2 || b.CVCount(1) != 2)
-	return false;
+	return result(false, "shape");
 
     ON_Interval u, v;
     if (!u.Intersection(a.Domain(0), b.Domain(0)) || !u.IsIncreasing() ||
-	!v.Intersection(a.Domain(1), b.Domain(1)) || !v.IsIncreasing() ||
-	a.PointAt(u.Min(), v.Min()).DistanceTo(b.PointAt(u.Min(), v.Min())) > roundoff)
-	return false;
+	!v.Intersection(a.Domain(1), b.Domain(1)) || !v.IsIncreasing())
+	return result(false, "domains");
+    if (a.PointAt(u.Min(), v.Min()).DistanceTo(b.PointAt(u.Min(), v.Min())) > roundoff)
+	return result(false, "position");
 
     // Equal ruling weights give linear interpolation between the two
     // end sections. Compare the entire rational curves at both ends.
@@ -211,14 +217,14 @@ coincident_ruled_patches(const ON_NurbsSurface &a, const ON_NurbsSurface &b,
 	ON_NurbsCurve *left = ON_NurbsCurve::Cast(first.get());
 	ON_NurbsCurve *right = ON_NurbsCurve::Cast(second.get());
 	if (!left || !right)
-	    return false;
+	    return result(false, "isocurve");
 	// The wider untrimmed section gives a better conditioned plane.
 	const ON_Curve *wide = a.Domain(0).Length() > b.Domain(0).Length() ? left : right;
 	if ((!end && !wide->IsPlanar(&plane, roundoff)) ||
 	    !left->Trim(u) || !right->Trim(u) ||
 	    left->Domain() != u || right->Domain() != u ||
 	    !coincident_nurbs_interval(*left, *right, roundoff))
-	    return false;
+	    return result(false, "rail");
     }
 
     // Parallel section planes make height select a unique ruling
@@ -229,7 +235,7 @@ coincident_ruled_patches(const ON_NurbsSurface &a, const ON_NurbsSurface &b,
     ON_3dVector chord = finish.PointAt(finish.Domain(0).Max(), v.Min()) -
 	start.PointAt(start.Domain(0).Min(), v.Min());
     if (!chord.Unitize())
-	return false;
+	return result(false, "chord");
 
     // An eccentric arc can turn back along its chord. Try the bisector
     // of the end tangents as well. One direction must work for both
@@ -251,22 +257,22 @@ coincident_ruled_patches(const ON_NurbsSurface &a, const ON_NurbsSurface &b,
 	for (int i = 0; i < s->CVCount(0); ++i) {
 	    const double weight = s->Weight(i, 0);
 	    if (!(weight > 0.0) || !NEAR_EQUAL(weight, s->Weight(i, 1), ON_EPSILON * weight))
-		return false;
+		return result(false, "weights");
 	    for (int end : {0, 1}) {
 		ON_3dPoint p;
 		if (!s->GetCV(i, end, p) || !p.IsValid())
-		    return false;
+		    return result(false, "control");
 		const double h = plane.DistanceTo(p);
 		if (!i)
 		    height[end] = h;
 		else {
 		    if (std::fabs(h - height[end]) > roundoff)
-			return false;
+			return result(false, "height");
 		    const ON_3dVector step = p - previous[end];
 		    ordered_along_chord = ordered_along_chord && step * chord > roundoff;
 		    ordered_along_bisector = ordered_along_bisector && step * bisector > roundoff;
 		    if (!ordered_along_chord && !ordered_along_bisector)
-			return false;
+			return result(false, "order");
 		}
 		previous[end] = p;
 	    }
@@ -274,9 +280,9 @@ coincident_ruled_patches(const ON_NurbsSurface &a, const ON_NurbsSurface &b,
 	// Each end of the common interval has its own error bound.
 	const double rise = std::fabs(height[1] - height[0]) * v.Length() / s->Domain(1).Length();
 	if (rise <= 2.0 * roundoff)
-	    return false;
+	    return result(false, "rise");
     }
-    return true;
+    return result(true, ordered_along_chord ? "chord_order" : "bisector_order");
 }
 
 

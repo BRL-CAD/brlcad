@@ -10,6 +10,7 @@ dplot - inspect B-Rep Boolean intersections and loop decisions
 
 [source]
 ----
+dplot file.dplot pairs
 dplot file.dplot loops
 dplot file.dplot loop N [model|uv] [edge]
 dplot file.dplot gap N edge reference [gain]
@@ -31,9 +32,25 @@ to record just that evaluation attempt in each process. Counting starts
 at one and includes retries.
 
 Pass the generated `.dplot` filename to *dplot*. Keep the matching
-`.plot3` files and `.dplot.loops` file beside it. The latter contains
+`.plot3`, `.dplot.pairs` and `.dplot.loops` files beside it. The last contains
 paired parameter and model coordinates. Older logs support only the
 surface and face commands. All indices in commands start at zero.
+
+=== Face pairs
+
+*pairs* lists the candidate faces examined during surface intersection.
+The first two columns index the left and right operands separately.
+The third is the right face number plus the number of left faces,
+as used in Boolean failure reports. These indices differ from the
+event sequence numbers used by *ssx*.
+
+The next columns give the ruled surface comparison and the method
+used for the pair. A dash means the comparison was skipped.
+The final columns count subdivision candidates for curve-curve,
+curve-surface and surface-surface intersection, followed by the
+number of surface events. The counts include nested searches.
+An unfinished row identifies the pair being processed when recording
+stopped. This command needs only the matching `.dplot.pairs` file.
 
 === Loop commands
 
