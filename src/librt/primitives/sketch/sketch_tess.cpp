@@ -1,4 +1,4 @@
-/*                        S K E T C H _ T E S S . C
+/*                        S K E T C H _ T E S S . C P P
  * BRL-CAD
  *
  * Copyright (c) 2012-2026 United States Government as represented by
@@ -19,23 +19,11 @@
  */
 /** @addtogroup primitives */
 /** @{ */
-/** @file primitives/sketch/sketch_tess.c
+/** @file primitives/sketch/sketch_tess.cpp
  *
- * An extension of sketch.c for functions using the openNURBS library. Includes
- * support for approximation of Bezier curves using circular arcs.
+ * Sketch area and Bezier bounds calculations.
  */
 /** @} */
-
-/* NOTE: Current Bezier approximation routine is meant to handle cubic and lower
- * degree Bezier curves, and may not work properly for higher degrees.
- *
- * TODO:
- * rt_sketch_surf_area: add logic to determine if part of a sketch
- * "removes" area from the total area, e.g. a sketch of a circumscribed square
- * has area less than the sum of the areas of the square and circle.
- *
- * rt_sketch_tess: implement this.
- */
 
 #include "common.h"
 
@@ -44,302 +32,333 @@
 #include "raytrace.h"
 #include "rt/geom.h"
 #include "vmath.h"
-#include "brep.h"
 
 
-/* returns the incenter of the inscribed circle inside the triangle defined by
- * points a, b, c
- */
-static ON_2dPoint
-incenter(const ON_2dPoint a, const ON_2dPoint b, const ON_2dPoint c)
+static long double
+binomial_coefficient(int n, int k)
 {
-    fastf_t a_b, a_c, b_c, sum;
-    ON_2dPoint incenter_pnt(0.0, 0.0);
+    long double coefficient = 1.0L;
+    int factor;
 
-    a_b = a.DistanceTo(b);
-    a_c = a.DistanceTo(c);
-    b_c = b.DistanceTo(c);
-    sum = a_b + a_c + b_c;
-
-    if (sum > 0.0) {
-	incenter_pnt.x = (b_c * a.x + a_c * b.x + a_b * c.x) / sum;
-	incenter_pnt.y = (b_c * a.y + a_c * b.y + a_b * c.y) / sum;
-    }
-    return incenter_pnt;
+    if (k < 0 || k > n)
+	return 0.0L;
+    if (k > n - k)
+	k = n - k;
+    for (factor = 1; factor <= k; factor++)
+	coefficient *= (long double)(n - k + factor) / factor;
+    return coefficient;
 }
 
 
-/* create a biarc for a bezier curve.
- *
- * extends the tangent lines to the bezier curve at its first and last control
- * points, and intersects them to find a third point.
- * the biarc passes through the first and last control points, and the incenter
- * of the circle defined by the first, last and intersection points.
- */
-static ON_Arc
-make_biarc(const ON_BezierCurve& bezier)
+static fastf_t
+bezier_twice_area(const struct rt_sketch_internal *sketch,
+	const struct bezier_seg *segment)
 {
-    ON_2dPoint isect, arc_pt;
-    ON_2dPoint p_start(bezier.PointAt(0)), p_end(bezier.PointAt(1.0));
-    ON_2dVector t_start(bezier.TangentAt(0)), t_end(bezier.TangentAt(1.0));
-    ON_Ray r_start(p_start, t_start), r_end(p_end, t_end);
+    const int degree = segment->degree;
+    long double integral = 0.0L;
+    int control_index;
+    int derivative_index;
 
-    r_start.IntersectRay(r_end, isect);
-    arc_pt = incenter(p_start, p_end, isect);
+    /* Green's theorem gives twice the signed area as integral(x dy - y dx).
+     * A degree-n Bernstein curve and its degree-(n-1) derivative have an
+     * exactly integrable Bernstein product, yielding the coefficient below. */
+    for (control_index = 0; control_index <= degree; control_index++) {
+	const point2d_t *control = &sketch->verts[
+	    segment->ctl_points[control_index]];
+	for (derivative_index = 0; derivative_index < degree;
+		derivative_index++) {
+	    const point2d_t *derivative_start = &sketch->verts[
+		segment->ctl_points[derivative_index]];
+	    const point2d_t *derivative_end = &sketch->verts[
+		segment->ctl_points[derivative_index + 1]];
+	    const long double product_integral =
+		binomial_coefficient(degree, control_index) *
+		binomial_coefficient(degree - 1, derivative_index) /
+		(2.0L * degree * binomial_coefficient(2 * degree - 1,
+		control_index + derivative_index));
+	    const long double derivative_x = degree *
+		((*derivative_end)[X] - (*derivative_start)[X]);
+	    const long double derivative_y = degree *
+		((*derivative_end)[Y] - (*derivative_start)[Y]);
 
-    return ON_Arc(p_start, arc_pt, p_end);
-}
-
-
-/* NOTE: MINSTEP and MAXSTEP were determined by experimentation. If MINSTEP is
- * much smaller (i.e. 0.00001), approx_bezier() slows significantly on curves with
- * high curvature over a large part of its domain. MAXSTEP represents a step
- * size of 1/10th the domain of a Bezier curve, and MINSTEP represents 1/10000th.
- */
-#define MINSTEP 0.0001
-#define MAXSTEP 0.1
-
-#define GETSTEPSIZE(step) ((step) > MAXSTEP ? MAXSTEP : ((step) < MINSTEP ? MINSTEP : (step)))
-
-#define POW3(x) ((x)*(x)*(x))
-#define SIGN(x) ((x) >= 0 ? 1 : -1)
-#define CURVATURE(d1, d2) (V2CROSS((d1), (d2)) / POW3((d1).Length()))
-
-/* find a point of inflection on a bezier curve, if it exists, by finding the
- * value of parameter 't' where the signed curvature of the bezier changes
- * signs. Returns true if an inflection point is found.
- */
-static bool
-bezier_inflection(const ON_BezierCurve& bezier, fastf_t& inflection_pt)
-{
-    int sign;
-    fastf_t t, step, crv;
-    ON_3dVector d1, d2; // first derivative, second derivative
-    ON_3dPoint tmp;     // not used, but needed by Ev2Der
-
-    // calculate curvature at t=0
-    bezier.Ev2Der(0, tmp, d1, d2);
-    crv = CURVATURE(d1, d2);
-    // step size decreases as |crv| -> 0
-    step = GETSTEPSIZE(fabs(crv));
-
-    sign = SIGN(crv);
-
-    for (t = step; t <= 1.0; t += step) {
-	bezier.Ev2Der(t, tmp, d1, d2);
-	crv = CURVATURE(d1, d2);
-	// if sign changes, t is an inflection point
-	if (sign != SIGN(crv)) {
-	    inflection_pt = t;
-	    return true;
+	    integral += ((*control)[X] * derivative_y -
+		(*control)[Y] * derivative_x) * product_integral;
 	}
-	step = GETSTEPSIZE(fabs(crv));
     }
-    return false;
+    return (fastf_t)integral;
 }
 
 
-/* approximates a bezier curve with a set of circular arcs by dividing where
- * the bezier's deviation from its approximating biarc is at a maximum, then
- * recursively calling on the subsections until it is approximated to
- * tolerance by the biarc
- */
-static void
-approx_bezier(const ON_BezierCurve& bezier, const ON_Arc& biarc, const struct bn_tol *tol, std::vector<ON_Arc>& approx)
+static fastf_t
+arc_twice_area(const struct rt_sketch_internal *sketch,
+	const struct carc_seg *segment)
 {
-    fastf_t t = 0.0, step = 0.0;
-    fastf_t crv = 0.0, err = 0.0, max_t = 0.0, max_err = 0.0;
-    ON_3dPoint test;
-    ON_3dVector d1, d2;
+    const point2d_t *start = &sketch->verts[segment->start];
+    const point2d_t *end = &sketch->verts[segment->end];
+    point2d_t center;
+    fastf_t radius;
+    fastf_t start_angle;
+    fastf_t end_angle;
+    fastf_t angle;
 
-    // walk the bezier curve at interval given by step
-    for (t = 0; t <= 1.0; t += step) {
-	bezier.Ev2Der(t, test, d1, d2);
-	err = fabs((test - biarc.Center()).Length() - biarc.Radius());
-	// find the maximum point of deviation
-	if (err > max_err) {
-	    max_t = t;
-	    max_err = err;
+    if (segment->radius < 0.0) {
+	fastf_t radius_vector[2];
+	V2MOVE(center, *end);
+	V2SUB2(radius_vector, *start, center);
+	radius = MAGNITUDE2(radius_vector);
+	angle = segment->orientation ? -M_2PI : M_2PI;
+    } else {
+	point2d_t midpoint;
+	vect2d_t chord;
+	vect2d_t offset_direction;
+	fastf_t half_chord_sq;
+	fastf_t offset;
+	fastf_t direction_length;
+
+	V2SUB2(chord, *end, *start);
+	V2SCALE(chord, chord, 0.5);
+	half_chord_sq = MAG2SQ(chord);
+	radius = segment->radius;
+	if (radius <= 0.0 || radius * radius < half_chord_sq)
+	    return V2CROSS(*start, *end);
+	V2ADD2(midpoint, *start, chord);
+	V2SET(offset_direction, -chord[Y], chord[X]);
+	direction_length = MAGNITUDE2(offset_direction);
+	if (direction_length <= SMALL_FASTF)
+	    return 0.0;
+	offset = sqrt(radius * radius - half_chord_sq) / direction_length;
+	if (!segment->center_is_left)
+	    offset = -offset;
+	V2JOIN1(center, midpoint, offset, offset_direction);
+	start_angle = atan2((*start)[Y] - center[Y],
+	    (*start)[X] - center[X]);
+	end_angle = atan2((*end)[Y] - center[Y],
+	    (*end)[X] - center[X]);
+	if (segment->orientation) {
+	    while (end_angle > start_angle)
+		end_angle -= M_2PI;
+	} else {
+	    while (end_angle < start_angle)
+		end_angle += M_2PI;
 	}
-	crv = CURVATURE(d1, d2);
-	// step size decreases as |crv| -> 1
-	step = GETSTEPSIZE(1.0 - fabs(crv));
+	angle = end_angle - start_angle;
     }
 
-    if (max_err + VDIVIDE_TOL < tol->dist) {
-	// max deviation is less than the given tolerance, add the biarc approximation
-	approx.push_back(biarc);
-    } else {
-	ON_BezierCurve head, tail;
-	// split bezier at point of maximum deviation and recurse on the new subsections
-	bezier.Split(max_t, head, tail);
-	approx_bezier(head, make_biarc(head), tol, approx);
-	approx_bezier(tail, make_biarc(tail), tol, approx);
-    }
+    /* This is the same Green integral evaluated analytically for
+     * center + radius(cos(theta), sin(theta)); its sign follows traversal. */
+    start_angle = atan2((*start)[Y] - center[Y],
+	(*start)[X] - center[X]);
+    end_angle = start_angle + angle;
+    return radius * (center[X] * (sin(end_angle) - sin(start_angle)) +
+	center[Y] * (cos(start_angle) - cos(end_angle))) +
+	radius * radius * angle;
 }
 
 
-/* approximates a bezier curve with a set of circular arcs.
- * returns approximation in carcs
- */
 static void
-bezier_to_carcs(const ON_BezierCurve& bezier, const struct bn_tol *tol, std::vector<ON_Arc>& carcs)
+split_scalar_bezier(const std::vector<fastf_t> &values,
+	std::vector<fastf_t> &left, std::vector<fastf_t> &right)
 {
-    bool skip_while = true, curvature_changed = false;
-    fastf_t inflection_pt, biarc_angle;
-    ON_Arc biarc;
-    ON_BezierCurve current, next;
-    std::vector<ON_BezierCurve> rest;
+    const size_t degree = values.size() - 1;
+    std::vector<fastf_t> work(values);
 
-    // find inflection point, if it exists
-    if (bezier_inflection(bezier, inflection_pt)) {
-	curvature_changed = true;
-	bezier.Split(inflection_pt, current, next);
-	rest.push_back(next);
-    } else {
-	current = bezier;
-    }
-
-    while (skip_while || !rest.empty()) {
-    if (skip_while) skip_while = false;
-    biarc = make_biarc(current);
-    if ((biarc_angle = biarc.AngleRadians()) <= M_PI_2) {
-	// approximate the current bezier segment and add its biarc
-	// approximation to carcs
-	approx_bezier(current, biarc, tol, carcs);
-    } else if (biarc_angle <= M_PI) {
-	// divide the current bezier segment in half
-	current.Split(0.5, current, next);
-	// approximate first bezier segment
-	approx_bezier(current, biarc, tol, carcs);
-	// approximate second bezier segment
-	approx_bezier(next, biarc, tol, carcs);
-    } else {
-	fastf_t t = 1.0;
-	ON_Arc test_biarc;
-	ON_BezierCurve test_bezier;
-	// divide the current bezier such that the first curve segment would
-	// have an approximating biarc segment <=90 degrees
-	do {
-	    t *= 0.5;
-	    current.Split(t, test_bezier, next);
-	    test_biarc = make_biarc(test_bezier);
-	} while (test_biarc.AngleRadians() > M_PI_2);
-
-	approx_bezier(test_bezier, test_biarc, tol, carcs);
-	current = next;
-	skip_while = true;
-	continue;
-    }
-
-    if (curvature_changed) {
-	curvature_changed = false;
-	current = rest.back();
-	rest.pop_back();
-	// continue even if we just popped the last element
-	skip_while = true;
-    }
+    /* Midpoint de Casteljau subdivision preserves Bernstein form on each
+     * half interval, so their control ranges remain conservative bounds. */
+    left[0] = work[0];
+    right[degree] = work[degree];
+    for (size_t level = 1; level <= degree; level++) {
+	for (size_t control_index = 0; control_index <= degree - level;
+		control_index++)
+	    work[control_index] = 0.5 *
+		(work[control_index] + work[control_index + 1]);
+	left[level] = work[0];
+	right[degree - level] = work[degree - level];
     }
 }
 
 
-#define SKETCH_PT(idx) sketch_ip->verts[(idx)]
-
-#define DIST_PT2D_PT2D_SQ(_p1, _p2) \
-    (((_p2)[X] - (_p1)[X]) * ((_p2)[X] - (_p1)[X]) + \
-    ((_p2)[Y] - (_p1)[Y]) * ((_p2)[Y] - (_p1)[Y]))
-
-#define DIST_PT2D_PT2D(_p1, _p2) sqrt(DIST_PT2D_PT2D_SQ(_p1, _p2))
-
-/**
- * calculate approximate surface area for a sketch primitive by iterating through
- * each curve segment in the sketch, calculating the area of the polygon
- * created by the start and end points of each curve segment, as well as the
- * additional areas for circular segments.
- *
- * line_seg: calculate the area for the polygon edge Start->End
- * carc_seg: if the segment is a full circle, calculate its area.
- *      else, calculate the area for the polygon edge Start->End, and the area
- *      of the circular segment
- * bezier_seg: approximate the bezier using the bezier_to_carcs() function. for
- *      each carc_seg, calculate the area for the polygon edges Start->End and
- *      the area of the circular segment
- */
-extern "C" void
-rt_sketch_surf_area(fastf_t *area, const struct rt_db_internal *ip)
+static void
+store_parameter(std::vector<fastf_t> &parameters, fastf_t parameter)
 {
-    int j;
-    size_t i;
-    fastf_t poly_area = 0, carc_area = 0;
+    const fastf_t parameter_tolerance = 1.0e-12;
 
-    struct bn_tol tol;
-    struct rt_sketch_internal *sketch_ip = (struct rt_sketch_internal *)ip->idb_ptr;
-    RT_SKETCH_CK_MAGIC(sketch_ip);
-    struct rt_curve crv = sketch_ip->curve;
+    for (size_t index = 0; index < parameters.size(); index++)
+	if (fabs(parameters[index] - parameter) <= parameter_tolerance)
+	    return;
+    parameters.push_back(parameter);
+}
 
-    // a sketch with no curves has no area
-    if (UNLIKELY(crv.count == 0)) {
+
+static void
+bezier_scalar_roots(const std::vector<fastf_t> &values, fastf_t begin,
+	fastf_t end, int depth, fastf_t zero_tolerance,
+	std::vector<fastf_t> &parameters)
+{
+    const int maximum_depth = 64;
+    const fastf_t parameter_tolerance = 1.0e-12;
+    fastf_t minimum = values[0];
+    fastf_t maximum = values[0];
+
+    /* A Bernstein polynomial lies in its control-value range.  Reject a
+     * one-sided range; otherwise subdivide until the candidate root is
+     * isolated to parameter tolerance.  Bounds need root locations, not
+     * multiplicities, so coincident candidates are merged by the caller. */
+    for (size_t index = 1; index < values.size(); index++) {
+	minimum = FMIN(minimum, values[index]);
+	maximum = FMAX(maximum, values[index]);
+    }
+    if (minimum > zero_tolerance || maximum < -zero_tolerance)
+	return;
+    if (fabs(values.front()) <= zero_tolerance)
+	store_parameter(parameters, begin);
+    if (fabs(values.back()) <= zero_tolerance)
+	store_parameter(parameters, end);
+    if (minimum >= -zero_tolerance || maximum <= zero_tolerance)
+	return;
+    if (depth >= maximum_depth || end - begin <= parameter_tolerance) {
+	store_parameter(parameters, 0.5 * (begin + end));
 	return;
     }
 
-    tol.magic = BN_TOL_MAGIC;
-    tol.dist = RT_DOT_TOL;
-    tol.dist_sq = RT_DOT_TOL * RT_DOT_TOL;
+    std::vector<fastf_t> left(values.size());
+    std::vector<fastf_t> right(values.size());
+    const fastf_t midpoint = 0.5 * (begin + end);
+    split_scalar_bezier(values, left, right);
+    bezier_scalar_roots(left, begin, midpoint, depth + 1,
+	zero_tolerance, parameters);
+    bezier_scalar_roots(right, midpoint, end, depth + 1,
+	zero_tolerance, parameters);
+}
 
-    // iterate through each curve segment in the sketch
-    for (i = 0; i < crv.count; i++) {
-	const struct line_seg *lsg;
-	const struct carc_seg *csg;
-	const struct bezier_seg *bsg;
 
-	const uint32_t *lng = (uint32_t *)crv.segment[i];
+struct sketch_bezier_point {
+    point2d_t coordinates;
+};
 
-	switch (*lng) {
-	case CURVE_LSEG_MAGIC:
-	    lsg = (struct line_seg *)lng;
-	    // calculate area for polygon edge
-	    poly_area += V2CROSS(SKETCH_PT(lsg->start), SKETCH_PT(lsg->end));
-	    break;
-	case CURVE_CARC_MAGIC:
-	    csg = (struct carc_seg *)lng;
-	    if (csg->radius < 0) {
-		// calculate full circle area
-		carc_area += M_PI * DIST_PT2D_PT2D_SQ(SKETCH_PT(csg->start), SKETCH_PT(csg->end));
-	    } else {
-		fastf_t theta, side_ratio;
-		// calculate area for polygon edge
-		poly_area += V2CROSS(SKETCH_PT(csg->start), SKETCH_PT(csg->end));
-		// calculate area for circular segment
-		side_ratio = DIST_PT2D_PT2D(SKETCH_PT(csg->start), SKETCH_PT(csg->end)) / (2.0 * csg->radius);
-		theta = asin(side_ratio);
-		carc_area += 0.5 * csg->radius * csg->radius * (theta - side_ratio);
-	    }
-	    break;
-	case CURVE_BEZIER_MAGIC: {
-	    bsg = (struct bezier_seg *)lng;
-	    ON_2dPointArray bez_pts(bsg->degree + 1);
-	    std::vector<ON_Arc> carcs;
-	    // convert struct bezier_seg into ON_BezierCurve
-	    for (j = 0; j < bsg->degree + 1; j++) {
-		ON_2dPoint p2d(SKETCH_PT(bsg->ctl_points[j]));
-		bez_pts.Append(p2d);
-	    }
-	    // approximate bezier curve by a set of circular arcs
-	    bezier_to_carcs(ON_BezierCurve(bez_pts), &tol, carcs);
-	    for (std::vector<ON_Arc>::iterator it = carcs.begin(); it != carcs.end(); ++it) {
-		// calculate area for each polygon edge
-		poly_area += V2CROSS(it->StartPoint(), it->EndPoint());
-		// calculate area for each circular segment
-		carc_area += 0.5 * it->Radius() * it->Radius() * (it->AngleRadians() - sin(it->AngleRadians()));
-	    }
-	    }
-	    break;
-	case CURVE_NURB_MAGIC:
-	default:
-	    break;
+
+static void
+evaluate_bezier(const std::vector<sketch_bezier_point> &controls,
+	fastf_t parameter, point2d_t point)
+{
+    std::vector<sketch_bezier_point> work(controls);
+    const size_t degree = controls.size() - 1;
+
+    for (size_t level = 1; level <= degree; level++) {
+	for (size_t control_index = 0; control_index <= degree - level;
+		control_index++) {
+	    work[control_index].coordinates[X] =
+		(1.0 - parameter) *
+		work[control_index].coordinates[X] +
+		parameter * work[control_index + 1].coordinates[X];
+	    work[control_index].coordinates[Y] =
+		(1.0 - parameter) *
+		work[control_index].coordinates[Y] +
+		parameter * work[control_index + 1].coordinates[Y];
 	}
     }
-    *area = 0.5 * fabs(poly_area) + carc_area;
+    V2MOVE(point, work[0].coordinates);
+}
+
+
+extern "C" int
+rt_sketch_bezier_bounds(fastf_t *bounds,
+	const struct rt_sketch_internal *sketch,
+	const struct bezier_seg *segment)
+{
+    std::vector<sketch_bezier_point> controls;
+    std::vector<fastf_t> parameters;
+    int control_index;
+
+    if (!bounds || !sketch || !segment || segment->degree < 1 ||
+	!segment->ctl_points)
+	return 0;
+    controls.resize((size_t)segment->degree + 1);
+    for (control_index = 0; control_index <= segment->degree;
+	    control_index++) {
+	const int vertex_index = segment->ctl_points[control_index];
+	if (vertex_index < 0 || (size_t)vertex_index >= sketch->vert_count)
+	    return 0;
+	V2MOVE(controls[control_index].coordinates,
+	    sketch->verts[vertex_index]);
+    }
+
+    /* Coordinate extrema occur only at the curve endpoints or where the
+     * corresponding derivative coordinate is zero.  Evaluating exactly
+     * those parameters produces tighter bounds than the control hull. */
+    store_parameter(parameters, 0.0);
+    store_parameter(parameters, 1.0);
+    for (int coordinate = X; coordinate <= Y; coordinate++) {
+	std::vector<fastf_t> derivative(segment->degree);
+	fastf_t derivative_scale = 0.0;
+	for (control_index = 0; control_index < segment->degree;
+		control_index++) {
+	    derivative[control_index] = segment->degree *
+		(controls[control_index + 1].coordinates[coordinate] -
+		 controls[control_index].coordinates[coordinate]);
+	    derivative_scale = FMAX(derivative_scale,
+		fabs(derivative[control_index]));
+	}
+	const fastf_t zero_tolerance = 64.0 * DBL_EPSILON *
+	    FMAX(derivative_scale, 1.0) * segment->degree;
+	bezier_scalar_roots(derivative, 0.0, 1.0, 0,
+	    zero_tolerance, parameters);
+    }
+
+    for (size_t parameter_index = 0;
+	    parameter_index < parameters.size(); parameter_index++) {
+	point2d_t point;
+	evaluate_bezier(controls, parameters[parameter_index], point);
+	V_MIN(bounds[0], point[X]);
+	V_MAX(bounds[1], point[X]);
+	V_MIN(bounds[2], point[Y]);
+	V_MAX(bounds[3], point[Y]);
+    }
+    return 1;
+}
+
+
+extern "C" void
+rt_sketch_surf_area(fastf_t *area, const struct rt_db_internal *ip)
+{
+    const struct rt_sketch_internal *sketch;
+    fastf_t twice_area = 0.0;
+    size_t segment_index;
+
+    if (!area || !ip)
+	return;
+    *area = 0.0;
+    RT_CK_DB_INTERNAL(ip);
+    sketch = (const struct rt_sketch_internal *)ip->idb_ptr;
+    RT_SKETCH_CK_MAGIC(sketch);
+
+    for (segment_index = 0; segment_index < sketch->curve.count;
+	    segment_index++) {
+	const uint32_t *magic =
+	    (const uint32_t *)sketch->curve.segment[segment_index];
+	const fastf_t direction = sketch->curve.reverse &&
+	    sketch->curve.reverse[segment_index] ? -1.0 : 1.0;
+
+	switch (*magic) {
+	    case CURVE_LSEG_MAGIC: {
+		const struct line_seg *line = (const struct line_seg *)magic;
+		twice_area += direction * V2CROSS(sketch->verts[line->start],
+		    sketch->verts[line->end]);
+		break;
+	    }
+	    case CURVE_CARC_MAGIC:
+		twice_area += direction * arc_twice_area(sketch,
+		    (const struct carc_seg *)magic);
+		break;
+	    case CURVE_BEZIER_MAGIC:
+		twice_area += direction * bezier_twice_area(sketch,
+		    (const struct bezier_seg *)magic);
+		break;
+	    case CURVE_NURB_MAGIC:
+	    default:
+		break;
+	}
+    }
+    *area = 0.5 * fabs(twice_area);
 }
 
 

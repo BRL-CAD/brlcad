@@ -71,8 +71,10 @@ crossing_count(
 
 
 /*
- * Check if the control polygon of a Bezier curve is flat enough for
- * recursive subdivision to bottom out.
+ * The curve lies in the convex hull of its control polygon.  Stop recursive
+ * subdivision only when every interior control is within epsilon of the
+ * endpoint chord.  A collapsed chord uses distance from the common endpoint
+ * so it cannot divide by a vanishing chord length.
  */
 static int
 control_polygon_flat_enough(
@@ -80,106 +82,30 @@ control_polygon_flat_enough(
     int degree,			/* Degree of polynomial */
     fastf_t epsilon)		/* Maximum allowable error */
 {
-    int i;			/* Index variable */
-    double *distance;		/* Distances from pts to line */
-    double max_distance_above;	/* maximum of these */
-    double max_distance_below;
-    double error;		/* Precision of root */
-    double intercept_1,
-	intercept_2,
-	left_intercept,
-	right_intercept;
-    double a, b, c;		/* Coefficients of implicit */
-    /* eqn for line from V[0]-V[deg]*/
+    vect2d_t chord;
+    fastf_t chord_length_sq;
+    fastf_t epsilon_sq = epsilon * epsilon;
+    int i;
 
-    /* Find the perpendicular distance */
-    /* from each interior control point to */
-    /* line connecting V[0] and V[degree] */
-    distance = (double *)bu_malloc((unsigned)(degree + 1) * sizeof(double), "control_polygon_flat_enough");
-    {
-	double abSquared;
-
-	/* Derive the implicit equation for line connecting first */
-	/* and last control points */
-	a = V[0][Y] - V[degree][Y];
-	b = V[degree][X] - V[0][X];
-	c = V[0][X] * V[degree][Y] - V[degree][X] * V[0][Y];
-
-	abSquared = 1.0 / ((a * a) + (b * b));
-
-	for (i = 1; i < degree; i++) {
-	    /* Compute distance from each of the points to that line */
-	    distance[i] = a * V[i][X] + b * V[i][Y] + c;
-	    if (distance[i] > 0.0) {
-		distance[i] = (distance[i] * distance[i]) * abSquared;
-	    }
-	    if (distance[i] < 0.0) {
-		distance[i] = -((distance[i] * distance[i]) * abSquared);
-	    }
-	}
-    }
-
-
-    /* Find the largest distance */
-    max_distance_above = 0.0;
-    max_distance_below = 0.0;
-    for (i = 1; i < degree; i++) {
-	if (distance[i] < 0.0) {
-	    max_distance_below = FMIN(max_distance_below, distance[i]);
-	}
-	if (distance[i] > 0.0) {
-	    max_distance_above = FMAX(max_distance_above, distance[i]);
-	}
-    }
-    bu_free((char *)distance, "control_polygon_flat_enough");
-
-    {
-	double det, dInv;
-	double a1, b1, c1, a2, b2, c2;
-
-	if (NEAR_ZERO(a, VUNITIZE_TOL)) {
-	    a1 = 1.0;
-	    b1 = 1.0;
-	    c1 = 0.0;
-	} else {
-	    /* Implicit equation for zero line */
-	    a1 = 0.0;
-	    b1 = 1.0;
-	    c1 = 0.0;
-	}
-
-	/* Implicit equation for "above" line */
-	a2 = a;
-	b2 = b;
-	c2 = c + max_distance_above;
-
-	det = a1 * b2 - a2 * b1;
-	dInv = 1.0/det;
-
-	intercept_1 = (b1 * c2 - b2 * c1) * dInv;
-
-	/* Implicit equation for "below" line */
-	a2 = a;
-	b2 = b;
-	c2 = c + max_distance_below;
-
-	det = a1 * b2 - a2 * b1;
-	dInv = 1.0/det;
-
-	intercept_2 = (b1 * c2 - b2 * c1) * dInv;
-    }
-
-    /* Compute intercepts of bounding box */
-    left_intercept = FMIN(intercept_1, intercept_2);
-    right_intercept = FMAX(intercept_1, intercept_2);
-
-    error = 0.5 * (right_intercept-left_intercept);
-
-    if (error < epsilon) {
+    if (degree <= 1)
 	return 1;
-    } else {
-	return 0;
+    V2SUB2(chord, V[degree], V[0]);
+    chord_length_sq = MAG2SQ(chord);
+    for (i = 1; i < degree; i++) {
+	vect2d_t from_start;
+	fastf_t distance_sq;
+
+	V2SUB2(from_start, V[i], V[0]);
+	if (chord_length_sq <= SMALL_FASTF)
+	    distance_sq = MAG2SQ(from_start);
+	else {
+	    fastf_t cross = V2CROSS(chord, from_start);
+	    distance_sq = cross * cross / chord_length_sq;
+	}
+	if (distance_sq > epsilon_sq)
+	    return 0;
     }
+    return 1;
 }
 
 

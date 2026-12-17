@@ -49,6 +49,9 @@ RT_EXPORT extern int rt_check_curve(const struct rt_curve *crv,
 				    const struct rt_sketch_internal *skt,
 				    int noisy);
 
+RT_EXPORT extern void rt_sketch_bounds(struct rt_sketch_internal *sketch,
+				       fastf_t *bounds);
+
 RT_EXPORT extern void rt_curve_reverse_segment(uint32_t *lng);
 RT_EXPORT extern void rt_curve_order_segments(struct rt_curve *crv);
 

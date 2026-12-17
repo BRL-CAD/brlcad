@@ -42,6 +42,7 @@
 #include "rt/db4.h"
 #include "nmg.h"
 #include "rt/geom.h"
+#include "rt/primitives/sketch.h"
 #include "raytrace.h"
 
 #include "../../librt_private.h"
@@ -65,6 +66,9 @@ sketch_put_uint32(unsigned char *cp, uint32_t value)
 
 
 extern void get_indices(void *seg, int *start, int *end);	/* from g_extrude.c */
+extern int rt_sketch_bezier_bounds(fastf_t *bounds,
+	const struct rt_sketch_internal *sketch,
+	const struct bezier_seg *segment);
 
 
 int
@@ -72,6 +76,12 @@ rt_check_curve(const struct rt_curve *crv, const struct rt_sketch_internal *skt,
 {
     size_t i, j;
     int ret=0;
+
+    if (!crv || !skt || !skt->verts || !crv->segment) {
+	if (noisy)
+	    bu_log("sketch curve data is missing\n");
+	return 1;
+    }
 
     /* empty sketches are invalid */
     if (crv->count == 0) {
@@ -88,6 +98,10 @@ rt_check_curve(const struct rt_curve *crv, const struct rt_sketch_internal *skt,
 	const uint32_t *lng;
 
 	lng = (uint32_t *)crv->segment[i];
+	if (!lng) {
+	    ret++;
+	    continue;
+	}
 
 	switch (*lng) {
 	    case CURVE_LSEG_MAGIC:
@@ -113,11 +127,20 @@ rt_check_curve(const struct rt_curve *crv, const struct rt_sketch_internal *skt,
 		break;
 	    case CURVE_BEZIER_MAGIC:
 		bsg = (struct bezier_seg *)lng;
+	    if (bsg->degree < 1 || !bsg->ctl_points) {
+		ret++;
+		break;
+	    }
 		for (j=0; j<=(size_t)bsg->degree; j++) {
 		    if ((size_t)bsg->ctl_points[j] >= skt->vert_count) {
 			ret++;
 			break;
 		    }
+		if (!isfinite(skt->verts[bsg->ctl_points[j]][X]) ||
+		    !isfinite(skt->verts[bsg->ctl_points[j]][Y])) {
+		    ret++;
+		    break;
+		}
 		}
 		break;
 	    default:
@@ -430,12 +453,7 @@ rt_sketch_bounds(struct rt_sketch_internal *sk, fastf_t *bounds)
 		break;
 	    case CURVE_BEZIER_MAGIC:
 		bsg = (struct bezier_seg *)lng;
-		for (j=0; j<=bsg->degree; j++) {
-		    V_MIN(bounds[0], sk->verts[bsg->ctl_points[j]][X]);
-		    V_MAX(bounds[1], sk->verts[bsg->ctl_points[j]][X]);
-		    V_MIN(bounds[2], sk->verts[bsg->ctl_points[j]][Y]);
-		    V_MAX(bounds[3], sk->verts[bsg->ctl_points[j]][Y]);
-		}
+	    (void)rt_sketch_bezier_bounds(bounds, sk, bsg);
 		break;
 	    case CURVE_NURB_MAGIC:
 		nsg = (struct nurb_seg *)lng;
@@ -784,15 +802,19 @@ seg_to_vlist(struct bu_list *vlfree, struct bu_list *vhead, const struct bg_tess
 	case CURVE_BEZIER_MAGIC: {
 	    struct bezier_2d_list *bezier_hd, *bz;
 	    fastf_t epsilon;
+	    int invalid_control = 0;
 
 	    bsg = (struct bezier_seg *)lng;
 
 	    for (i=0; i<=bsg->degree; i++) {
 		if ((size_t)bsg->ctl_points[i] >= sketch_ip->vert_count) {
 		    ret++;
+		    invalid_control = 1;
 		    break;
 		}
 	    }
+	    if (invalid_control)
+		break;
 
 	    if (bsg->degree < 1) {
 		bu_log("g_sketch: ERROR: Bezier curve with illegal degree (%d)\n",
@@ -815,7 +837,7 @@ seg_to_vlist(struct bu_list *vlfree, struct bu_list *vhead, const struct bg_tess
 	    }
 
 	    /* use tolerance to determine coarseness of plot */
-	    epsilon = MAX_FASTF;
+	    epsilon = BN_TOL_DIST;
 	    if (ttol->abs > 0.0 && ttol->abs < epsilon)
 		epsilon = ttol->abs;
 	    if (ttol->rel > 0.0) {
@@ -861,18 +883,18 @@ seg_to_vlist(struct bu_list *vlfree, struct bu_list *vhead, const struct bg_tess
 	    /* now do subdivision as necessary */
 	    bezier_hd = bezier_subdivide(bezier_hd, bsg->degree, epsilon, 0);
 
-	    /* plot the results */
+	    /* Each terminal de Casteljau span is within epsilon of its chord.
+	     * Emit only span endpoints: interior controls generally do not lie on
+	     * the curve and would make the plot violate its geometric tolerance. */
 	    bz = BU_LIST_FIRST(bezier_2d_list, &bezier_hd->l);
 	    VJOIN2(pt, V, bz->ctl[0][0], u_vec, bz->ctl[0][1], v_vec);
 	    BV_ADD_VLIST(vlfree, vhead, pt, BV_VLIST_LINE_MOVE);
 
 	    while (BU_LIST_WHILE(bz, bezier_2d_list, &(bezier_hd->l))) {
 		BU_LIST_DEQUEUE(&bz->l);
-		for (i=1; i<=bsg->degree; i++) {
-		    VJOIN2(pt, V, bz->ctl[i][0], u_vec,
-			   bz->ctl[i][1], v_vec);
-		    BV_ADD_VLIST(vlfree, vhead, pt, BV_VLIST_LINE_DRAW);
-		}
+		VJOIN2(pt, V, bz->ctl[bsg->degree][0], u_vec,
+		       bz->ctl[bsg->degree][1], v_vec);
+		BV_ADD_VLIST(vlfree, vhead, pt, BV_VLIST_LINE_DRAW);
 		bu_free((char *)bz->ctl, "g_sketch.c: bz->ctl");
 		bu_free((char *)bz, "g_sketch.c: bz");
 	    }

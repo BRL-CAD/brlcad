@@ -92,6 +92,8 @@ brlcad_add_test(NAME rt_extrude_bbox COMMAND rt_extrude_bbox)
 brlcad_addexec(rt_extrude_bezier extrude_bezier.cpp "librt;libwdb;libbrep;libbu;${M_LIBRARY}" TEST)
 brlcad_add_test(NAME rt_extrude_bezier COMMAND rt_extrude_bezier)
 brlcad_addexec(rt_extrude_bench extrude_bench.c "librt;libwdb;libbu;${M_LIBRARY}" NO_INSTALL)
+brlcad_addexec(rt_sketch_bezier sketch_bezier.cpp "librt;libbu;${M_LIBRARY}" TEST)
+brlcad_add_test(NAME rt_sketch_bezier COMMAND rt_sketch_bezier)
 
 brlcad_addexec(rt_inmem_write inmem_write.c "librt;libwdb;libbu;${M_LIBRARY}" TEST)
 brlcad_add_test(NAME rt_inmem_write COMMAND rt_inmem_write)
