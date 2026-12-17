@@ -112,6 +112,38 @@ build_epa(struct rt_db_internal *ip)
 
 
 static void
+build_rec(struct rt_db_internal *ip)
+{
+    struct rt_tgc_internal *tgc;
+    BU_ALLOC(tgc, struct rt_tgc_internal);
+    tgc->magic = RT_TGC_INTERNAL_MAGIC;
+    VSET(tgc->v, 0.0, 0.0, -50.0);
+    VSET(tgc->h, 0.0, 0.0, 100.0);
+    VSET(tgc->a, 60.0, 0.0, 0.0);
+    VSET(tgc->b, 0.0, 40.0, 0.0);
+    VMOVE(tgc->c, tgc->a);
+    VMOVE(tgc->d, tgc->b);
+    init_internal(ip, ID_TGC, tgc);
+}
+
+
+static void
+build_tgc(struct rt_db_internal *ip)
+{
+    struct rt_tgc_internal *tgc;
+    BU_ALLOC(tgc, struct rt_tgc_internal);
+    tgc->magic = RT_TGC_INTERNAL_MAGIC;
+    VSET(tgc->v, 0.0, 0.0, -50.0);
+    VSET(tgc->h, 0.0, 0.0, 100.0);
+    VSET(tgc->a, 60.0, 0.0, 0.0);
+    VSET(tgc->b, 0.0, 40.0, 0.0);
+    VSCALE(tgc->c, tgc->a, 0.5);
+    VSCALE(tgc->d, tgc->b, 0.5);
+    init_internal(ip, ID_TGC, tgc);
+}
+
+
+static void
 build_rpc(struct rt_db_internal *ip)
 {
     struct rt_rpc_internal *rpc;
@@ -330,6 +362,8 @@ build_cline(struct rt_db_internal *ip)
 static const struct prim_case prim_cases[] = {
     { "bot",      ID_BOT,      build_bot },
     { "cline",    ID_CLINE,    build_cline },
+    { "rec",      ID_TGC,      build_rec },
+    { "tgc",      ID_TGC,      build_tgc },
     { "epa",      ID_EPA,      build_epa },
     { "rpc",      ID_RPC,      build_rpc },
     { "rhc",      ID_RHC,      build_rhc },

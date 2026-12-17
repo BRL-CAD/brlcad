@@ -362,6 +362,128 @@ check_tgc_hits(struct rt_i *rtip, struct resource *resp)
 	}
     }
 
+    const double large_radius = 1.0e14;
+    const double half_chord = 1.0e7;
+    const double chord_x = 0.99 * half_chord;
+    const double center_distance = large_radius * sqrt(
+	(1.0 - half_chord / large_radius) *
+	(1.0 + half_chord / large_radius));
+    struct rt_tgc_internal shallow = {};
+    shallow.magic = RT_TGC_INTERNAL_MAGIC;
+    VSET(shallow.v, 0.0, center_distance, 0.0);
+    VSET(shallow.h, 0.0, 0.0, 10.0);
+    VSET(shallow.a, large_radius, 0.0, 0.0);
+    VSET(shallow.b, 0.0, large_radius, 0.0);
+    VMOVE(shallow.c, shallow.a);
+    VMOVE(shallow.d, shallow.b);
+    struct directory shallow_entry;
+    struct soltab *shallow_stp = prep_solid(rtip, ID_TGC, &shallow,
+	&shallow_entry, "shallow.s");
+    if (!shallow_stp || shallow_stp->st_id != ID_REC) {
+	if (shallow_stp) {
+	    shallow_stp->st_meth->ft_free(shallow_stp);
+	    bu_free(shallow_stp, "vshot soltab");
+	}
+	regular_stp->st_meth->ft_free(regular_stp);
+	bu_free(regular_stp, "vshot soltab");
+	stp->st_meth->ft_free(stp);
+	bu_free(stp, "vshot soltab");
+	return 1;
+    }
+    struct xray shallow_ray = {};
+    shallow_ray.magic = RT_RAY_MAGIC;
+    VSET(shallow_ray.r_pt, chord_x, -1.0, 5.0);
+    VSET(shallow_ray.r_dir, 0.0, 1.0, 0.0);
+    const double radial_distance = large_radius * sqrt(
+	1.0 - chord_x * chord_x / (large_radius * large_radius));
+    const double expected_shallow_in = 1.0 -
+	(half_chord * half_chord - chord_x * chord_x) /
+	(radial_distance + center_distance);
+    double shallow_in, shallow_out;
+    const bool shallow_hit = scalar_outer_span(shallow_stp->st_meth,
+	shallow_stp, &shallow_ray, &ap, resp, shallow_in, shallow_out);
+    struct seg shallow_segment = {};
+    struct xray *shallow_ray_ptr = &shallow_ray;
+    shallow_stp->st_meth->ft_vshot(&shallow_stp, &shallow_ray_ptr,
+	&shallow_segment, 1, &ap);
+    if (!shallow_hit ||
+	!NEAR_EQUAL(shallow_in, expected_shallow_in, RT_LEN_TOL) ||
+	!NEAR_EQUAL(shallow_segment.seg_in.hit_dist,
+	    expected_shallow_in, RT_LEN_TOL)) {
+	bu_log("REC shallow-root scalar entry %.17g, batch entry %.17g, expected %.17g\n",
+	    shallow_in, shallow_segment.seg_in.hit_dist,
+	    expected_shallow_in);
+	shallow_stp->st_meth->ft_free(shallow_stp);
+	bu_free(shallow_stp, "vshot soltab");
+	regular_stp->st_meth->ft_free(regular_stp);
+	bu_free(regular_stp, "vshot soltab");
+	stp->st_meth->ft_free(stp);
+	bu_free(stp, "vshot soltab");
+	return 1;
+    }
+    shallow_stp->st_meth->ft_free(shallow_stp);
+    bu_free(shallow_stp, "vshot soltab");
+
+    const double taper = 10.0;
+    const double mid_radius = large_radius + 0.5 * taper;
+    const double tapered_center = mid_radius * sqrt(
+	(1.0 - half_chord / mid_radius) *
+	(1.0 + half_chord / mid_radius));
+    struct rt_tgc_internal shallow_taper = {};
+    shallow_taper.magic = RT_TGC_INTERNAL_MAGIC;
+    VSET(shallow_taper.v, 0.0, tapered_center, 0.0);
+    VSET(shallow_taper.h, 0.0, 0.0, 10.0);
+    VSET(shallow_taper.a, large_radius, 0.0, 0.0);
+    VSET(shallow_taper.b, 0.0, large_radius, 0.0);
+    VSET(shallow_taper.c, large_radius + taper, 0.0, 0.0);
+    VSET(shallow_taper.d, 0.0, large_radius + taper, 0.0);
+    struct directory shallow_taper_entry;
+    struct soltab *shallow_taper_stp = prep_solid(rtip, ID_TGC,
+	&shallow_taper, &shallow_taper_entry, "shallow_taper.s");
+    if (!shallow_taper_stp || shallow_taper_stp->st_id != ID_TGC) {
+	if (shallow_taper_stp) {
+	    shallow_taper_stp->st_meth->ft_free(shallow_taper_stp);
+	    bu_free(shallow_taper_stp, "vshot soltab");
+	}
+	regular_stp->st_meth->ft_free(regular_stp);
+	bu_free(regular_stp, "vshot soltab");
+	stp->st_meth->ft_free(stp);
+	bu_free(stp, "vshot soltab");
+	return 1;
+    }
+    struct xray shallow_taper_ray = shallow_ray;
+    const double tapered_radial_distance = mid_radius * sqrt(
+	1.0 - chord_x * chord_x / (mid_radius * mid_radius));
+    const double expected_taper_in = 1.0 -
+	(half_chord * half_chord - chord_x * chord_x) /
+	(tapered_radial_distance + tapered_center);
+    double shallow_taper_in, shallow_taper_out;
+    const bool shallow_taper_hit = scalar_outer_span(
+	shallow_taper_stp->st_meth, shallow_taper_stp,
+	&shallow_taper_ray, &ap, resp, shallow_taper_in,
+	shallow_taper_out);
+    struct seg shallow_taper_segment = {};
+    struct xray *shallow_taper_ray_ptr = &shallow_taper_ray;
+    shallow_taper_stp->st_meth->ft_vshot(&shallow_taper_stp,
+	&shallow_taper_ray_ptr, &shallow_taper_segment, 1, &ap);
+    if (!shallow_taper_hit ||
+	!NEAR_EQUAL(shallow_taper_in, expected_taper_in, RT_LEN_TOL) ||
+	!NEAR_EQUAL(shallow_taper_segment.seg_in.hit_dist,
+	    expected_taper_in, RT_LEN_TOL)) {
+	bu_log("TGC shallow tapered-root scalar entry %.17g, batch entry %.17g, expected %.17g\n",
+	    shallow_taper_in, shallow_taper_segment.seg_in.hit_dist,
+	    expected_taper_in);
+	shallow_taper_stp->st_meth->ft_free(shallow_taper_stp);
+	bu_free(shallow_taper_stp, "vshot soltab");
+	regular_stp->st_meth->ft_free(regular_stp);
+	bu_free(regular_stp, "vshot soltab");
+	stp->st_meth->ft_free(stp);
+	bu_free(stp, "vshot soltab");
+	return 1;
+    }
+    shallow_taper_stp->st_meth->ft_free(shallow_taper_stp);
+    bu_free(shallow_taper_stp, "vshot soltab");
+
     struct xray missed = generator;
     missed.r_pt[Y] = 2.0 * regular.a[X];
     struct soltab *contract_solids[4] = {

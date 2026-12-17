@@ -31,6 +31,7 @@
 
 #include "common.h"
 
+#include <float.h>
 #include <stddef.h>
 #include <string.h>
 #include <math.h>
@@ -47,6 +48,7 @@
 
 #define MAX_RATIO 10.0	/* maximum allowed height-to-width ration for triangles after tessellation */
 #define RAT M_SQRT1_2
+#define TGC_ROOT_CANCELLATION_RATIO sqrt(DBL_EPSILON)
 
 
 struct tgc_specific {
@@ -65,6 +67,94 @@ struct tgc_specific {
     mat_t tgc_invRtShSc;	/* invRot(trnShear(Scale(vect))) */
     char tgc_AD_CB;		/* boolean:  A*D == C*B */
 };
+
+
+static int
+tgc_quadratic_roots(fastf_t roots[2], fastf_t a, fastf_t b, fastf_t c)
+{
+    fastf_t discriminant = fma(-4.0 * a, c, b * b);
+    fastf_t root, factor;
+
+    if (discriminant < 0.0)
+	return 0;
+    root = sqrt(discriminant);
+    factor = 0.5 / a;
+    roots[0] = (root - b) * factor;
+    roots[1] = (root + b) * -factor;
+
+    if (fabs(root - fabs(b)) <= TGC_ROOT_CANCELLATION_RATIO *
+	fmax(root, fabs(b))) {
+	fastf_t q = -0.5 * (b + copysign(root, b));
+	if (!ZERO(q)) {
+	    roots[0] = q / a;
+	    roots[1] = c / q;
+	}
+    }
+    return 2;
+}
+
+
+/* The closest-point translation normally keeps the polynomial well scaled,
+ * but undoing it loses a shallow hit when the translated root and offset
+ * nearly cancel.  Solve in model ray distance only for that rare case. */
+static int
+tgc_model_quadratic_roots(fastf_t roots[2], const struct tgc_specific *tgc,
+	const struct xray *ray)
+{
+    vect_t offset, pprime, dprime;
+    fastf_t radius, radius_rate;
+    fastf_t a, b, c;
+
+    VSUB2(offset, ray->r_pt, tgc->tgc_V);
+    MAT4X3VEC(pprime, tgc->tgc_ScShR, offset);
+    MAT4X3VEC(dprime, tgc->tgc_ScShR, ray->r_dir);
+    radius_rate = tgc->tgc_CdAm1 * dprime[Z];
+    radius = 1.0 + tgc->tgc_CdAm1 * pprime[Z];
+    a = dprime[X] * dprime[X] + dprime[Y] * dprime[Y] -
+	radius_rate * radius_rate;
+    b = 2.0 * (dprime[X] * pprime[X] + dprime[Y] * pprime[Y] -
+	radius * radius_rate);
+
+    if (fabs(pprime[X]) >= fabs(pprime[Y])) {
+	fastf_t distance =
+	    (tgc->tgc_A * tgc->tgc_ScShR[0]) * offset[X] +
+	    (tgc->tgc_A * tgc->tgc_ScShR[1]) * offset[Y] +
+	    (tgc->tgc_A * tgc->tgc_ScShR[2]) * offset[Z];
+	fastf_t local_radius = tgc->tgc_A +
+	    (tgc->tgc_C - tgc->tgc_A) * pprime[Z];
+	c = ((fabs(distance) - local_radius) / tgc->tgc_A) *
+	    ((fabs(distance) + local_radius) / tgc->tgc_A) +
+	    pprime[Y] * pprime[Y];
+    } else {
+	fastf_t distance =
+	    (tgc->tgc_B * tgc->tgc_ScShR[4]) * offset[X] +
+	    (tgc->tgc_B * tgc->tgc_ScShR[5]) * offset[Y] +
+	    (tgc->tgc_B * tgc->tgc_ScShR[6]) * offset[Z];
+	fastf_t local_radius = tgc->tgc_B +
+	    (tgc->tgc_D - tgc->tgc_B) * pprime[Z];
+	c = pprime[X] * pprime[X] +
+	    ((fabs(distance) - local_radius) / tgc->tgc_B) *
+	    ((fabs(distance) + local_radius) / tgc->tgc_B);
+    }
+
+    return tgc_quadratic_roots(roots, a, b, c);
+}
+
+
+static int
+tgc_translation_cancels(const fastf_t *roots, int root_count,
+	fastf_t translation)
+{
+    int i;
+
+    for (i = 0; i < root_count; ++i) {
+	fastf_t scale = fmax(fabs(roots[i]), fabs(translation));
+	if (fabs(roots[i] + translation) <=
+	    TGC_ROOT_CANCELLATION_RATIO * scale)
+	    return 1;
+    }
+    return 0;
+}
 
 __BEGIN_DECLS
 extern int rt_rec_prep(struct soltab *stp, struct rt_db_internal *ip, struct rt_i *rtip);
@@ -572,6 +662,7 @@ rt_tgc_shot(struct soltab *stp, register struct xray *rp, struct application *ap
     fastf_t t_scale;
     int npts;
     int intersect;
+    int unstable_translation;
     vect_t cor_pprime;	/* corrected P prime */
     fastf_t cor_proj = 0;	/* corrected projected dist */
     int i;
@@ -678,7 +769,6 @@ rt_tgc_shot(struct soltab *stp, register struct xray *rp, struct application *ap
      */
     C.cf[0] = Xsqr.cf[0] + Ysqr.cf[0] - Rsqr.cf[0];
     if (tgc->tgc_AD_CB && !NEAR_ZERO(C.cf[0], RT_PCOEF_TOL)) {
-	fastf_t roots;
 
 	/*
 	 * (void) bn_poly_add(&sum, &Xsqr, &Ysqr);
@@ -689,16 +779,10 @@ rt_tgc_shot(struct soltab *stp, register struct xray *rp, struct application *ap
 	C.cf[2] = Xsqr.cf[2] + Ysqr.cf[2] - Rsqr.cf[2];
 
 	/* Find the real roots the easy way.  C.dgr==2 */
-	if ((roots = C.cf[1]*C.cf[1] - 4.0 * C.cf[0] * C.cf[2]) < 0) {
-	    npts = 0;	/* no real roots */
-	} else {
-	    register fastf_t f;
-	    roots = sqrt(roots);
-	    k[0] = (roots - C.cf[1]) * (f = 0.5 / C.cf[0]);
+	npts = tgc_quadratic_roots(k, C.cf[0], C.cf[1], C.cf[2]);
+	if (npts) {
 	    hit_type[0] = TGC_NORM_BODY;
-	    k[1] = (roots + C.cf[1]) * -f;
 	    hit_type[1] = TGC_NORM_BODY;
-	    npts = 2;
 	}
     } else {
 	bn_poly_t Q, Qsqr;
@@ -785,8 +869,20 @@ rt_tgc_shot(struct soltab *stp, register struct xray *rp, struct application *ap
     /*
      * Reverse above translation by adding distance to all 'k' values.
      */
+    unstable_translation = tgc->tgc_AD_CB &&
+	tgc_translation_cancels(k, npts, cor_proj);
     for (i = 0; i < npts; ++i) {
 	k[i] += cor_proj;
+    }
+    if (unstable_translation) {
+	fastf_t model_roots[2];
+	int model_root_count = tgc_model_quadratic_roots(model_roots,
+	    tgc, rp);
+
+	if (model_root_count == npts) {
+	    for (i = 0; i < npts; ++i)
+		k[i] = model_roots[i] / t_scale;
+	}
     }
 
     /*
@@ -1234,18 +1330,9 @@ rt_tgc_vshot(struct soltab **stp, register struct xray **rp, struct seg *segp, i
 		npts = 1;
 	    }
 	} else if (C[ix].dgr == 2) {
-	    fastf_t roots;
-
 	    /* Find the real roots the easy way. */
-	    if ((roots = C[ix].cf[1]*C[ix].cf[1]-4*C[ix].cf[0]*C[ix].cf[2]
-		    ) < 0) {
-		npts = 0;	/* no real roots */
-	    } else {
-		roots = sqrt(roots);
-		k[0] = (roots - C[ix].cf[1]) * 0.5 / C[ix].cf[0];
-		k[1] = (roots + C[ix].cf[1]) * (-0.5) / C[ix].cf[0];
-		npts = 2;
-	    }
+	    npts = tgc_quadratic_roots(k, C[ix].cf[0], C[ix].cf[1],
+		C[ix].cf[2]);
 	} else {
 	    bn_complex_t val[4];	/* roots of final equation */
 	    register int l;
@@ -1286,8 +1373,20 @@ rt_tgc_vshot(struct soltab **stp, register struct xray **rp, struct seg *segp, i
 	/*
 	 * Reverse above translation by adding distance to all 'k' values.
 	 */
+	int unstable_translation = tgc->tgc_AD_CB &&
+	    tgc_translation_cancels(k, npts, -cor_projs[ix]);
 	for (i = 0; i < npts; ++i)
 	    k[i] -= cor_projs[ix];
+	if (unstable_translation) {
+	    fastf_t model_roots[2];
+	    int model_root_count = tgc_model_quadratic_roots(model_roots,
+		tgc, rp[ix]);
+
+	    if (model_root_count == npts) {
+		for (i = 0; i < npts; ++i)
+		    k[i] = model_roots[i] / t_scales[ix];
+	    }
+	}
 
 	if (npts != 0 && npts != 1 && npts != 2 && npts != 4) {
 	    bu_log("tgc(%s):  %d intersects != {0, 1, 2, 4}\n",

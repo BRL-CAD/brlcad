@@ -135,6 +135,7 @@
 
 #include "common.h"
 
+#include <float.h>
 #include <string.h>
 #include <math.h>
 #include "bio.h"
@@ -156,6 +157,76 @@ struct rec_specific {
     fastf_t rec_iAsq;	/* 1/MAGSQ(A) */
     fastf_t rec_iBsq;	/* 1/MAGSQ(B) */
 };
+
+
+#define REC_ROOT_CANCELLATION_RATIO sqrt(DBL_EPSILON)
+
+
+/* Normalizing a point near a very large cylinder can discard the small
+ * radial excess needed for the near root.  Factor the dominant squared
+ * term in model units so that excess is subtracted before normalization. */
+static fastf_t
+rec_stable_implicit(const struct rec_specific *rec, const vect_t xlated,
+	const vect_t pprime)
+{
+    if (fabs(pprime[X]) >= fabs(pprime[Y])) {
+	fastf_t a_radius = 1.0 / sqrt(rec->rec_iAsq);
+	fastf_t a_distance = VDOT(xlated, rec->rec_A) / a_radius;
+	fastf_t radial = (fabs(a_distance) - a_radius) *
+	    (fabs(a_distance) + a_radius) * rec->rec_iAsq;
+	return radial + pprime[Y] * pprime[Y];
+    }
+
+    {
+	fastf_t b_radius = 1.0 / sqrt(rec->rec_iBsq);
+	fastf_t b_distance = VDOT(xlated, rec->rec_B) / b_radius;
+	fastf_t radial = (fabs(b_distance) - b_radius) *
+	    (fabs(b_distance) + b_radius) * rec->rec_iBsq;
+	return pprime[X] * pprime[X] + radial;
+    }
+}
+
+
+static int
+rec_quadratic_roots(fastf_t roots[2], const struct rec_specific *rec,
+	const vect_t xlated, const vect_t dprime, const vect_t pprime)
+{
+    fastf_t inverse_a = 1.0 /
+	(dprime[X] * dprime[X] + dprime[Y] * dprime[Y]);
+    fastf_t b = 2.0 * (dprime[X] * pprime[X] +
+	dprime[Y] * pprime[Y]) * inverse_a;
+    fastf_t c = (pprime[X] * pprime[X] + pprime[Y] * pprime[Y] - 1.0) *
+	inverse_a;
+    fastf_t discriminant = fma(-4.0, c, b * b);
+    fastf_t radical, scale;
+
+    if (NEAR_ZERO(discriminant, SMALL_FASTF)) {
+	roots[0] = -0.5 * b;
+	return 1;
+    }
+    if (discriminant < SMALL_FASTF)
+	return 0;
+
+    radical = sqrt(discriminant);
+    scale = fmax(radical, fabs(b));
+    if (fabs(radical - fabs(b)) <= REC_ROOT_CANCELLATION_RATIO * scale) {
+	fastf_t q;
+
+	if (fabs(hypot(pprime[X], pprime[Y]) - 1.0) <=
+	    REC_ROOT_CANCELLATION_RATIO)
+	    c = rec_stable_implicit(rec, xlated, pprime) * inverse_a;
+	q = -0.5 * (b + copysign(radical, b));
+	if (!ZERO(q)) {
+	    roots[0] = q;
+	    roots[1] = c / q;
+	    return 2;
+	}
+    }
+
+    roots[0] = 0.5 * (-b + radical);
+    roots[1] = 0.5 * (-b - radical);
+    return 2;
+}
 
 
 #ifdef USE_OPENCL
@@ -515,19 +586,13 @@ rt_rec_shot(struct soltab *stp, struct xray *rp, struct application *ap, struct 
      * using formula for quadratic w/ a=1
      */
     if (nhits != 2) {
-	fastf_t b;		/* coeff of polynomial */
-	fastf_t discriminant;		/* root of radical, the discriminant */
-	fastf_t dx2dy2;
+	fastf_t roots[2];
+	int root_count = rec_quadratic_roots(roots, rec, xlated,
+	    dprime, pprime);
 
-	dx2dy2 = 1 / (dprime[X]*dprime[X] + dprime[Y]*dprime[Y]);
-	b = 2 * (dprime[X]*pprime[X] + dprime[Y]*pprime[Y]) * dx2dy2;
-	discriminant = b*b - 4 * dx2dy2 * (pprime[X]*pprime[X] + pprime[Y]*pprime[Y] - 1);
-
-	/* might want compare against tol_dist here? */
-
-	if (NEAR_ZERO(discriminant, SMALL_FASTF)) {
+	if (root_count == 1) {
 	    /* if the discriminant is zero, it's a double-root grazer */
-	    k1 = -b * 0.5;
+	    k1 = roots[0];
 	    VJOIN1(hitp->hit_vpriv, pprime, k1, dprime); /* hit' */
 	    if (hitp->hit_vpriv[Z] > -SMALL_FASTF && hitp->hit_vpriv[Z] - 1.0 < SMALL_FASTF) {
 		hitp->hit_magic = RT_HIT_MAGIC;
@@ -536,12 +601,10 @@ rt_rec_shot(struct soltab *stp, struct xray *rp, struct application *ap, struct 
 		hitp++; nhits++;
 	    }
 
-	} else if (discriminant > SMALL_FASTF) {
+	} else if (root_count == 2) {
 	    /* if the discriminant is positive, there are two roots */
-
-	    discriminant = sqrt(discriminant);
-	    k1 = (-b+discriminant) * 0.5;
-	    k2 = (-b-discriminant) * 0.5;
+	    k1 = roots[0];
+	    k2 = roots[1];
 
 	    /*
 	     * k1 and k2 are potential solutions to intersection with side.
@@ -675,9 +738,7 @@ rt_rec_vshot(struct soltab **stp, struct xray **rp, struct seg *segp, int n, str
     vect_t xlated;		/* translated vector */
     struct hit hits[4] = {RT_HIT_INIT_ZERO, RT_HIT_INIT_ZERO, RT_HIT_INIT_ZERO, RT_HIT_INIT_ZERO};	/* 4 potential hit points */
     struct hit *hitp;	/* pointer to hit point */
-    fastf_t b;		/* coeff of polynomial */
-    fastf_t root;		/* root of radical */
-    fastf_t dx2dy2;
+    fastf_t roots[2];
 
     /* FIXME: this vectorized version logic is now substantially out
      * of sync with the non-vectorized implementation.
@@ -700,17 +761,10 @@ rt_rec_vshot(struct soltab **stp, struct xray **rp, struct seg *segp, int n, str
 	if (ZERO(dprime[X]) && ZERO(dprime[Y]))
 	    goto check_plates;
 
-	/* Find roots of eqn, using formula for quadratic w/ a=1 */
-	b = 2 * (dprime[X]*pprime[X] + dprime[Y]*pprime[Y]) *
-	    (dx2dy2 = 1 / (dprime[X]*dprime[X] + dprime[Y]*dprime[Y]));
-	root = b*b - 4 * dx2dy2 *
-	    (pprime[X]*pprime[X] + pprime[Y]*pprime[Y] - 1);
-	if (root < SMALL_FASTF)
+	if (rec_quadratic_roots(roots, rec, xlated, dprime, pprime) != 2)
 	    goto check_plates;
-
-	root = sqrt(root);
-	k1 = (root-b) * 0.5;
-	k2 = (root+b) * (-0.5);
+	k1 = roots[0];
+	k2 = roots[1];
 
 	/*
 	 * k1 and k2 are potential solutions to intersection with side.
