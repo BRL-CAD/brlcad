@@ -10104,6 +10104,21 @@ boolean_append_loop_path(
 }
 
 
+// Two straight sections must advance in the same direction along
+// their common line. A short return can otherwise look like a gap.
+static bool
+ordered_line_sections(const ON_3dPoint &a, const ON_3dPoint &b,
+    const ON_3dPoint &c, const ON_3dPoint &d)
+{
+    const ON_Line line(a, d);
+    double t, u;
+    return line.ClosestPointTo(b, &t) && line.ClosestPointTo(c, &u) &&
+	t > 0.0 && t < u && u < 1.0 &&
+	line.PointAt(t).DistanceTo(b) <= ON_ZERO_TOLERANCE &&
+	line.PointAt(u).DistanceTo(c) <= ON_ZERO_TOLERANCE;
+}
+
+
 struct BooleanOuterInnerLoopPair {
     int m_first_curve;
     int m_second_curve;
@@ -10142,7 +10157,7 @@ boolean_certify_outer_inner_loop_pair(
     const TrimmedFace *face,
     int source_face_index,
     const ON_BoundingBox &model_bounds,
-    BooleanOuterInnerLoopPair &candidate)
+    BooleanOuterInnerLoopPair &candidate, bool straight_only = false)
 {
     if (face == NULL || face->m_face == NULL ||
 	face->m_innerloop.empty() || first_curve_index < 0 ||
@@ -10154,6 +10169,10 @@ boolean_certify_outer_inner_loop_pair(
     {
 	return false;
     }
+
+    if (straight_only && curves[first_curve_index].m_ssi_curves[0].m_peer_face_index !=
+	curves[second_curve_index].m_ssi_curves[0].m_peer_face_index)
+	return false;
 
     const ON_Surface *surface = face->m_face->SurfaceOf();
     const ON_Curve *first_curve = curves[first_curve_index].Curve();
@@ -10259,14 +10278,24 @@ boolean_certify_outer_inner_loop_pair(
 
     // On a curved face only pair two branches of the same intersection.
     // A planar annulus can also be divided by different cutter faces.
-    const bool annular_pair = face->m_innerloop.size() == 1 &&
-	curves[first_curve_index].m_ssi_curves.Count() == 1 &&
+    const bool annular_pair = curves[first_curve_index].m_ssi_curves.Count() == 1 &&
 	curves[second_curve_index].m_ssi_curves.Count() == 1 &&
 	(first_peer == second_peer || surface->IsPlanar()) && separated_inner_endpoints &&
 	first_outer.m_hit.m_point.DistanceTo(second_outer.m_hit.m_point) >
 	    parameter_tolerance;
     if (!periodic_pair && !annular_pair) {
 	return false;
+    }
+
+    // Other cuts or holes can prevent a cyclic ordering of all cuts.
+    // Two straight pieces of the same section can still be paired in
+    // this chart. Walk the existing hole boundary between them.
+    if (straight_only && !periodic_pair) {
+	if (!first_curve->IsLinear(ON_ZERO_TOLERANCE) ||
+	    !second_curve->IsLinear(ON_ZERO_TOLERANCE) ||
+	    !ordered_line_sections(first_parameter, first_inner.m_hit.m_point,
+		second_inner.m_hit.m_point, second_parameter))
+	    return false;
     }
 
     candidate.m_first_curve = first_curve_index;
@@ -10349,20 +10378,22 @@ order_annular_cuts(ON_ClassArray<LinkedCurve> &curves,
     }
     if (crossing.size() < 2 || crossing.size() % 2)
 	return false;
-    order.swap(crossing);
-    std::sort(order.begin(), order.end(), [&inner](int a, int b) {
+    std::sort(crossing.begin(), crossing.end(), [&inner](int a, int b) {
 	return inner[a] < inner[b];
     });
 
     // The two loop seams can differ, so allow one wrap around the outer rim.
     int wraps = 0;
-    int previous = order.back();
-    for (int index : order) {
+    int previous = crossing.back();
+    for (int index : crossing) {
 	if (outer[previous] < outer[index])
 	    ++wraps;
 	previous = index;
     }
-    return wraps == 1;
+    if (wraps != 1)
+	return false;
+    order.swap(crossing);
+    return true;
 }
 
 
@@ -10396,10 +10427,8 @@ close_certified_outer_inner_loop_pairs(
 	return false;
 
     std::vector<BooleanOuterInnerLoopPair> candidates;
-    if (face->m_face->IsPlanar()) {
-	if (face->m_innerloop.size() != 1 ||
-	    (open.size() > 2 && !order_annular_cuts(curves, face, open)))
-	    return false;
+    if (face->m_face->IsPlanar() && face->m_innerloop.size() == 1 &&
+	(open.size() == 2 || order_annular_cuts(curves, face, open))) {
 	for (size_t i = 0; i < open.size(); i += 2) {
 	    BooleanOuterInnerLoopPair pair;
 	    if (!boolean_certify_outer_inner_loop_pair(curves, open[i],
@@ -10408,15 +10437,15 @@ close_certified_outer_inner_loop_pairs(
 	    candidates.push_back(pair);
 	}
     } else {
-	// A periodic seam requires a single unambiguous partner.
+	// A periodic seam or an isolated pair across a hole needs
+	// a unique partner for each arm.
+	const bool straight_only = open.size() != 2 || face->m_innerloop.size() != 1;
 	std::vector<int> counts(curves.Count(), 0);
 	for (size_t i = 0; i < open.size(); ++i) {
 	    for (size_t j = i + 1; j < open.size(); ++j) {
 		BooleanOuterInnerLoopPair pair;
 		if (!boolean_certify_outer_inner_loop_pair(curves, open[i],
-			open[j], face, source_face_index, model_bounds, pair))
-		    continue;
-		if (!pair.m_periodic && open.size() != 2)
+			open[j], face, source_face_index, model_bounds, pair, straight_only))
 		    continue;
 		candidates.push_back(pair);
 		++counts[open[i]];
@@ -10432,8 +10461,23 @@ close_certified_outer_inner_loop_pairs(
 	    return false;
 	// Distinct endpoints alone do not rule out a crossing in the
 	// interior. Bound both arcs in the common parameter chart.
-	if (!unique->m_periodic && !order_annular_cuts(curves, face, open))
+	std::vector<int> pair = {unique->m_first_curve, unique->m_second_curve};
+	if (!unique->m_periodic && !order_annular_cuts(curves, face, pair))
 	    return false;
+	if (straight_only && !unique->m_periodic) {
+	    // No ordering was established for the other cuts. Leave
+	    // any possible junction with either arm to the splitter.
+	    for (int index : open) {
+		if (index == pair[0] || index == pair[1])
+		    continue;
+		const ON_Curve *other = curves[index].Curve();
+		for (int arm : pair) {
+		    if (!other || !(other->BoundingBox().MinimumDistanceTo(
+			    curves[arm].Curve()->BoundingBox()) > ON_ZERO_TOLERANCE))
+			return false;
+		}
+	    }
+	}
 	candidates.front() = *unique;
 	candidates.resize(1);
     }
@@ -10804,14 +10848,71 @@ close_one_certified_inner_loop_chain(
 }
 
 
+// Clipping against adjacent planar faces can locate their common
+// edge at different parameters along a nearly parallel section.
+// Only complete a straight interval carried by that edge to roundoff.
+static bool
+on_shared_straight_edge(const ON_ClassArray<LinkedCurve> &curves,
+    const BooleanLinkedCurveEndpoint &a, const BooleanLinkedCurveEndpoint &b,
+    const TrimmedFace &face, double roundoff, const ON_Brep *brep1, const ON_Brep *brep2)
+{
+    if (a.m_curve_index == b.m_curve_index || a.m_source_face_index < 0 ||
+	a.m_source_face_index != b.m_source_face_index ||
+	a.m_peer_face_index == b.m_peer_face_index)
+	return false;
+
+    const auto end_segment = [&](const BooleanLinkedCurveEndpoint &end) {
+	const auto &parts = curves[end.m_curve_index].m_ssi_curves;
+	return (end.m_at_start ? parts[0] : *parts.Last()).m_curve;
+    };
+    const ON_Curve *first = end_segment(a);
+    const ON_Curve *second = end_segment(b);
+    if (first->Degree() != 1 || first->SpanCount() != 1 ||
+	second->Degree() != 1 || second->SpanCount() != 1)
+	return false;
+    const ON_3dPoint p = a.m_parameter_point;
+    const ON_3dPoint q = b.m_parameter_point;
+    if (!ordered_line_sections(a.m_at_start ? first->PointAtEnd() : first->PointAtStart(),
+	    p, q, b.m_at_start ? second->PointAtEnd() : second->PointAtStart()))
+	return false;
+
+    const ON_Surface *surface = face.m_face->SurfaceOf();
+    const ON_3dPoint start = surface->PointAt(p.x, p.y);
+    const ON_3dPoint end = surface->PointAt(q.x, q.y);
+    if (!start.IsValid() || !end.IsValid() || start.DistanceTo(end) > BN_TOL_DIST)
+	return false;
+
+    int index;
+    const ON_BrepEdge *edge = boolean_unique_shared_source_edge(brep1, brep2,
+	a.m_peer_face_index, b.m_peer_face_index, index);
+    AffinePlanarSurface map;
+    if (!edge || !edge->IsLinear(roundoff) ||
+	!affine_planar_surface_mapping(surface, map, roundoff))
+	return false;
+    const ON_Line span(edge->PointAtStart(), edge->PointAtEnd());
+    if (span.MinimumDistanceTo(start) > roundoff || span.MinimumDistanceTo(end) > roundoff)
+	return false;
+
+    // An intervening source trim can indicate a real opening.
+    ON_BoundingBox gap(p, p);
+    gap.Set(q, true);
+    for (const auto *rim : face_boundary_curves(face)) {
+	if (!(gap.MinimumDistanceTo(rim->BoundingBox()) > ON_ZERO_TOLERANCE))
+	    return false;
+    }
+    return true;
+}
+
+
 // Growing a chain can expose a joint with a chain already considered.
-// Require mutually unique ends. Beyond roundoff, both ends must meet
-// at the same point on the unique common edge of the two peer faces.
+// Require mutually unique ends. Beyond roundoff, certify either a
+// common point or a straight interval on the shared peer edge.
 static bool
 link_one_unique_pair(ON_ClassArray<LinkedCurve> &curves,
-    const ON_Surface *surface, double roundoff,
+    const TrimmedFace &face, double roundoff,
     const ON_Brep *brep1, const ON_Brep *brep2)
 {
+    const ON_Surface *surface = face.m_face->SurfaceOf();
     if (!surface || curves.Count() < 2 || !(roundoff > 0.0))
 	return false;
 
@@ -10824,41 +10925,49 @@ link_one_unique_pair(ON_ClassArray<LinkedCurve> &curves,
 	}
     }
 
+    struct Neighbor {
+	size_t index;
+	bool extend;
+    };
     const auto unique_neighbor = [&](size_t i) {
-	size_t match = ends.size();
+	Neighbor match{ends.size(), false};
 	const ON_3dPoint &p = ends[i].m_parameter_point;
 	for (size_t j = 0; j < ends.size(); ++j) {
 	    const ON_3dPoint &q = ends[j].m_parameter_point;
-	    if (i == j || p.DistanceTo(q) > INTERSECTION_TOL ||
-		!loop_gap_is_surface_small(p, q, INTERSECTION_TOL,
-		    surface, INTERSECTION_TOL))
+	    if (i == j || p.DistanceTo(q) > INTERSECTION_TOL)
 		continue;
-	    if (match != ends.size())
-		return ends.size();
-	    match = j;
+	    const bool extend = !loop_gap_is_surface_small(p, q, INTERSECTION_TOL,
+		surface, INTERSECTION_TOL);
+	    if (extend && !on_shared_straight_edge(curves, ends[i], ends[j],
+		    face, roundoff, brep1, brep2))
+		continue;
+	    if (match.index != ends.size())
+		return Neighbor{ends.size(), false};
+	    match = {j, extend};
 	}
 	return match;
     };
 
     for (size_t i = 0; i < ends.size(); ++i) {
-	const size_t j = unique_neighbor(i);
+	const auto match = unique_neighbor(i);
+	const size_t j = match.index;
 	if (j <= i || j == ends.size())
 	    continue;
 	const auto &a = ends[i];
 	const auto &b = ends[j];
-	if (a.m_curve_index == b.m_curve_index || unique_neighbor(j) != i)
+	if (a.m_curve_index == b.m_curve_index || unique_neighbor(j).index != i)
 	    continue;
 
 	const ON_3dPoint &p = a.m_parameter_point;
 	const ON_3dPoint &q = b.m_parameter_point;
-	const bool bridge = p.DistanceTo(q) > ON_ZERO_TOLERANCE;
+	const bool bridge = !match.extend && p.DistanceTo(q) > ON_ZERO_TOLERANCE;
 	if (bridge) {
 	    if (a.m_source_face_index < 0 ||
 		a.m_source_face_index != b.m_source_face_index ||
 		!ssi_meets_on_peer_edge(brep1, brep2, a.m_peer_face_index,
 		    b.m_peer_face_index, surface, p, q, INTERSECTION_TOL))
 		continue;
-	} else if (!loop_gap_is_surface_small(p, q, ON_ZERO_TOLERANCE,
+	} else if (!match.extend && !loop_gap_is_surface_small(p, q, ON_ZERO_TOLERANCE,
 		surface, roundoff)) {
 	    continue;
 	}
@@ -10866,8 +10975,15 @@ link_one_unique_pair(ON_ClassArray<LinkedCurve> &curves,
 	LinkedCurve first(curves[a.m_curve_index]), second(curves[b.m_curve_index]);
 	if ((a.m_at_start && !first.Reverse()) || (!b.m_at_start && !second.Reverse()))
 	    continue;
-	if (bridge)
+	if (match.extend) {
+	    // Keep both source labels and split the displacement evenly.
+	    const ON_3dPoint middle = (p + q) * 0.5;
+	    if (!first.m_ssi_curves.Last()->m_curve->SetEndPoint(middle) ||
+		!second.m_ssi_curves[0].m_curve->SetStartPoint(middle))
+		continue;
+	} else if (bridge) {
 	    first.Append(SSICurve(new ON_LineCurve(p, q)));
+	}
 	first.Append(second);
 	if (!first.IsValid())
 	    continue;
@@ -11016,7 +11132,7 @@ link_curves(
     }
 
     const double roundoff = boolean_coordinate_roundoff_tolerance(model_bounds);
-    while (link_one_unique_pair(tmp, surface, roundoff, brep1, brep2)) {
+    while (surface && link_one_unique_pair(tmp, *face, roundoff, brep1, brep2)) {
 	// Each join removes one chain and can expose another junction.
     }
 

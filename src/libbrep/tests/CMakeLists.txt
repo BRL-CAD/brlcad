@@ -968,6 +968,16 @@ add_brep_boolean_success_case(
   --ray-tolerance 0.000005
 )
 
+# A hole interrupts a straight section on both surfaces. The
+# planar wall also crosses two faces along their common edge.
+add_brep_boolean_fixture(brep_boolean_interrupted_section)
+foreach(order forward reverse)
+  add_brep_boolean_success_case(
+    brep_boolean_interrupted_section_${order} brep_boolean_interrupted_section ${order}.r
+    --require-trim-closure --require-material-match --ray-tolerance 0.000005
+  )
+endforeach()
+
 # The bore and plug share a conical surface with opposite winding.
 # Subdividing their whole contact area exhausted the intersection budget.
 add_brep_boolean_fixture(brep_boolean_cone_axis)
@@ -3480,6 +3490,7 @@ cmakefiles(
   brep_boolean_conic_strips.asc
   brep_boolean_split_sides.asc
   brep_boolean_sleeve.asc
+  brep_boolean_interrupted_section.asc
   brep_boolean_tangent_rims.asc
   brep_boolean_tapered_panels.asc
   brep_boolean_rail_clearance.asc
