@@ -1493,6 +1493,27 @@ check_revolution_patch_overlap()
     if (!make_elliptical_revolution(full) ||
 	!full.Trim(1, ON_Interval(0.5 * ON_PI, 1.5 * ON_PI)))
 	return 1;
+
+    // Both meridians can retain the stationary ends. No height
+    // adjustment is needed if the complete profiles agree.
+    ON_RevSurface copy(full);
+    if (!coincident_revolution_patches(&full, &copy, ON_ZERO_TOLERANCE)) {
+	bu_log("Stationary ends hid identical monotone meridians\n");
+	return 1;
+    }
+    // Flattening the first span still gives nondecreasing heights
+    // but sweeps more than one circle at the same height.
+    auto *flat = ON_NurbsCurve::Cast(copy.m_curve);
+    ON_3dPoint level_point;
+    if (!flat || !flat->GetCV(2, level_point))
+	return 1;
+    level_point.z = flat->PointAtStart().z;
+    if (!flat->SetCV(2, level_point) ||
+	coincident_revolution_patches(&copy, &copy, ON_ZERO_TOLERANCE)) {
+	bu_log("Accepted a complete span at a single height\n");
+	return 1;
+    }
+
     ON_RevSurface band(full);
     if (!band.Trim(1, ON_Interval(0.75 * ON_PI, 1.25 * ON_PI)) ||
 	!coincident_revolution_patches(&full, &band, ON_ZERO_TOLERANCE) ||

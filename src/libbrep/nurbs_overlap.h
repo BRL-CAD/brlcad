@@ -164,6 +164,39 @@ ordered_profile_overlap(const ON_NurbsCurve &curve, const ON_NurbsCurve &other,
 }
 
 
+// With identical knots and homogeneous controls there is no height
+// mismatch to amplify. Stationary tangents are harmless as long as
+// the control heights never decrease and every active span rises.
+inline bool
+identical_rising_meridians(const ON_NurbsCurve &a, const ON_NurbsCurve &b,
+    const ON_3dVector &axis, double roundoff)
+{
+    if (a.Degree() != b.Degree() || a.KnotCount() != b.KnotCount() ||
+	!std::equal(a.Knot(), a.Knot() + a.KnotCount(), b.Knot()))
+	return false;
+    int level_steps = 0;
+    ON_3dPoint previous;
+    for (int i = 0; i < a.CVCount(); ++i) {
+	ON_4dPoint p, q;
+	if (!a.GetCV(i, p) || !b.GetCV(i, q) || p != q || !(p.w > 0.0))
+	    return false;
+	const ON_3dPoint point(p);
+	if (!point.IsValid())
+	    return false;
+	if (i) {
+	    const double rise = (point - previous) * axis;
+	    if (!(rise >= 0.0))
+		return false;
+	    level_steps = rise > roundoff ? 0 : level_steps + 1;
+	    if (level_steps >= a.Degree())
+		return false;
+	}
+	previous = point;
+    }
+    return true;
+}
+
+
 // At a given height, a strictly ordered profile sweeps just one circle.
 // Compare the profiles at their shared knot coordinates, including the
 // part of a span beyond a knot on the other curve.
@@ -185,6 +218,9 @@ coincident_revolution_patches(const ON_Surface *first, const ON_Surface *second,
     ON_3dVector axis = a->m_axis.Tangent();
     if (axis * (p->PointAtEnd() - p->PointAtStart()) < 0.0)
 	axis.Reverse();
+
+    if (identical_rising_meridians(*p, *q, axis, roundoff))
+	return true;
 
     // With positive weights, every secant lies in the cone of the
     // directed control polygon steps. Thus stretch bounds the distance
