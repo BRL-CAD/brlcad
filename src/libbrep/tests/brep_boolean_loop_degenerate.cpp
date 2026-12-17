@@ -510,6 +510,18 @@ check_point_contact()
 	boolean_point_contact(rim, loop, INTERSECTION_TOL))
 	return 1;
 
+    // A native circle can use a domain unrelated to its circumference.
+    ON_ArcCurve arc(circle);
+    const ON_Interval domain(-1.0, 3.0);
+    if (!arc.SetDomain(domain.Min(), domain.Max()) ||
+	!boolean_point_contact(arc, domain.ParameterAt(corner), INTERSECTION_TOL) ||
+	boolean_point_contact(arc, domain.ParameterAt(corner), refined) ||
+	boolean_point_contact(arc, domain.ParameterAt(loop), INTERSECTION_TOL))
+    {
+	bu_log("Incorrect point contact on a clipped circular arc\n");
+	return 1;
+    }
+
     // A polyline can reach the same point on both sides of a knot
     // even when its intervening vertex lies outside the tolerance.
     const ON_3dPoint base(LOOP_LENGTH, LOOP_LENGTH, 0.0);

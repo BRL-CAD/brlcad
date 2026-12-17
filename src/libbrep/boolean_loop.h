@@ -261,6 +261,15 @@ boolean_point_contact(const ON_Curve &curve, const ON_Interval &clip, double tol
     if (!clip.IsIncreasing() || clip == curve.Domain())
 	return false;
 
+    if (const auto *arc = ON_ArcCurve::Cast(&curve)) {
+	// The parameter of a native arc is linear in angle. Bound the
+	// entire retained path before Split tries to construct an arc
+	// too short to represent. A near-full turn has a short chord too.
+	const double fraction = clip.Length() / arc->Domain().Length();
+	const double length = fraction * arc->m_arc.Length();
+	return length > 0.0 && length < tolerance;
+    }
+
     ON_BoundingBox bounds;
     if (const auto *polyline = ON_PolylineCurve::Cast(&curve)) {
 	// The clipped endpoints and intervening vertices bound every
