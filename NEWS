@@ -15,7 +15,7 @@ changes made.  See document footer for additional details.
 
 * preserved short sides of coplanar B-Rep unions - Cliff Yapp
 * avoided repeated B-Rep cuts along shared edges - Cliff Yapp
-* used exact polylines in B-Rep edge comparisons - Cliff Yapp
+* kept thin B-Rep walls when comparing polylines - Cliff Yapp
 * resolved projected B-Rep cuts at common corners - Cliff Yapp
 * recognized B-Rep wall overlaps with straight rails - Cliff Yapp
 * handled B-Rep revolution overlaps across knots - Cliff Yapp

@@ -952,6 +952,15 @@ bool
 brep_curves_coincident(const ON_Curve &first, const ON_Curve &second,
 	double tolerance, bool *reversed)
 {
+    return boolean_curves_match(first, second, tolerance,
+	BooleanCurveMatch::Coincidence, reversed);
+}
+
+
+bool
+boolean_curves_match(const ON_Curve &first, const ON_Curve &second,
+    double tolerance, BooleanCurveMatch match, bool *reversed)
+{
     if (!std::isfinite(tolerance) || tolerance < 0.0)
 	return false;
     const bool forward = first.PointAtStart().DistanceTo(second.PointAtStart()) <= tolerance &&
@@ -988,8 +997,12 @@ brep_curves_coincident(const ON_Curve &first, const ON_Curve &second,
     if (!curve_polygon(a, approximation, first_polygon) || !curve_polygon(b, approximation, second_polygon))
 	return false;
     /* b is reversed from the control-point comparison above. */
-    /* Only flattened curves incur approximation and span join errors. */
-    const double comparison = tolerance - 2.0 * flattened * approximation;
+    // The fallback reparametrizes both paths by length. Keep the
+    // original allowance for both sides when inferring coincidence.
+    // For an independently identified boundary, charge only the
+    // flattening and span join errors actually incurred.
+    const int sides = match == BooleanCurveMatch::SharedBoundary ? flattened : 2;
+    const double comparison = tolerance - 2.0 * sides * approximation;
     for (bool direction : {true, false}) {
 	if (!direction)
 	    std::reverse(second_polygon.begin(), second_polygon.end());

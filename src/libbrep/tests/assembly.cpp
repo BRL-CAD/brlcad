@@ -47,13 +47,14 @@ test_curve_matching()
 	return false;
 
     // The vertex at x = 0.14 occurs at a different parameter on
-    // each path. Its offset exceeds half the comparison tolerance,
-    // but neither path incurs a polygon approximation error.
+    // each path. Without a known common boundary, keep the clearance
+    // for both sides when comparing these paths by length.
     bool reversed = true;
     const double offset = 0.75 * ASSEMBLY_TOLERANCE;
     if (!spike.SetKnot(2, 0.2) || !spike.SetCV(2, ON_3dPoint(parameters[2], offset, 0.0)) ||
-	!brep_curves_coincident(line, spike, ASSEMBLY_TOLERANCE, &reversed) || reversed ||
-	!spike.Reverse() || !brep_curves_coincident(spike, line, ASSEMBLY_TOLERANCE, &reversed) ||
+	brep_curves_coincident(line, spike, ASSEMBLY_TOLERANCE) ||
+	!brep_curves_coincident(line, spike, 2.0 * ASSEMBLY_TOLERANCE, &reversed) || reversed ||
+	!spike.Reverse() || !brep_curves_coincident(spike, line, 2.0 * ASSEMBLY_TOLERANCE, &reversed) ||
 	!reversed || brep_curves_coincident(line, spike, offset * 0.5))
 	return false;
 

@@ -14,6 +14,15 @@
 #include "brep.h"
 
 
+// Two independent approximations of a shared boundary may consume
+// the full distance budget. Proximity alone cannot establish that
+// topology when deciding which sides to merge.
+enum class BooleanCurveMatch { Coincidence, SharedBoundary };
+
+bool boolean_curves_match(const ON_Curve &first, const ON_Curve &second,
+    double tolerance, BooleanCurveMatch match, bool *reversed = nullptr);
+
+
 // Compare both uses in the direction of the first model edge. A
 // reversed second curve changes the sense of its trim on attachment.
 inline bool

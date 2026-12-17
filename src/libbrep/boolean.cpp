@@ -2560,7 +2560,8 @@ boolean_closest_curve_parameter(const ON_Curve &, const ON_3dPoint &,
 
 static bool
 matching_rim_span(const ON_Curve &section, const ON_Curve &rim,
-    double tolerance, ON_Interval &span)
+    double tolerance, ON_Interval &span,
+    BooleanCurveMatch match = BooleanCurveMatch::Coincidence)
 {
     const ON_3dPoint start = section.PointAtStart();
     const ON_3dPoint end = section.PointAtEnd();
@@ -2573,7 +2574,7 @@ matching_rim_span(const ON_Curve &section, const ON_Curve &rim,
     const auto matches = [&](const ON_Interval &interval) {
 	try {
 	    std::unique_ptr<ON_Curve> piece(sub_curve(&rim, interval.Min(), interval.Max()));
-	    return piece && brep_curves_coincident(section, *piece, tolerance);
+	    return piece && boolean_curves_match(section, *piece, tolerance, match);
 	} catch (InvalidInterval &) {
 	    return false;
 	}
@@ -2750,8 +2751,9 @@ struct BooleanBoundarySection {
 	    const bool shared = coincident_revolution_patches(wall, support, ON_ZERO_TOLERANCE) ||
 		planar_surfaces_are_coplanar(wall, support, ON_ZERO_TOLERANCE);
 	    ON_Interval span;
-	    if (!brep_curves_coincident(section, *mate->Edge(), INTERSECTION_TOL) &&
-		!(shared && matching_rim_span(section, *mate->Edge(), INTERSECTION_TOL, span)))
+	    constexpr auto mode = BooleanCurveMatch::SharedBoundary;
+	    if (!boolean_curves_match(section, *mate->Edge(), INTERSECTION_TOL, mode) &&
+		!(shared && matching_rim_span(section, *mate->Edge(), INTERSECTION_TOL, span, mode)))
 		continue;
 	    if (match != BoundaryMatch::None)
 		return BoundaryMatch::None;
