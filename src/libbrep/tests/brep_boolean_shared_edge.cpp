@@ -1275,6 +1275,43 @@ check_boundary_chain()
 
 
 static int
+check_partition_corner()
+{
+    std::unique_ptr<ON_Brep> box(make_box(0, 0, 0, 1, 1, 1));
+    if (!box)
+	return 1;
+    ON_BrepEdge &edge = box->m_E[0];
+    const ON_BrepTrim &a = *edge.Trim(0), &b = *edge.Trim(1);
+    ON_Surface *surface = box->m_S[b.Face()->m_si];
+    const ON_3dVector shift = ON_3dVector::ZAxis * (BN_TOL_DIST / 2.0);
+    if (!surface->Translate(shift))
+	return 1;
+
+    // Both edge directions must identify the same physical corner.
+    // A new displacement of the same size has no input support.
+    const double roundoff = ON_ZERO_TOLERANCE;
+    for (bool last : {false, true}) {
+	const bool other_end = (last != a.m_bRev3d) != b.m_bRev3d;
+	const ON_3dPoint p = boolean_lifted_trim_endpoint(a, last);
+	const ON_3dPoint q = p + shift;
+	if (!boolean_partition_corner(a, last, p, q, roundoff) ||
+	    !boolean_partition_corner(b, other_end, q, p, roundoff) ||
+	    boolean_partition_corner(a, last, p, p - shift, roundoff) ||
+	    boolean_partition_corner(a, !last, p, q, roundoff)) {
+	    bu_log("Incorrect identification of an inherited partition corner\n");
+	    return 1;
+	}
+    }
+    // Even a matching pair of lifts must respect the model tolerance.
+    const ON_3dPoint p = boolean_lifted_trim_endpoint(a, false);
+    if (!surface->Translate(2.0 * shift) ||
+	boolean_partition_corner(a, false, p, p + 3.0 * shift, roundoff))
+	return 1;
+    return 0;
+}
+
+
+static int
 check_retraced_trim()
 {
     ON_PlaneSurface plane(ON_xy_plane);
@@ -1407,6 +1444,7 @@ main(int, char *argv[])
     failures += check_section_partition();
     failures += check_cap_chart();
     failures += check_boundary_chain();
+    failures += check_partition_corner();
     failures += check_retraced_trim();
     failures += check_adjusted_trim_end();
     failures += check_lifted_trim_samples();

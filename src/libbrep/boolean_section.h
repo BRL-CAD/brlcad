@@ -509,6 +509,27 @@ boolean_lifted_trim_endpoint(const ON_BrepTrim &trim, bool last)
 }
 
 
+// A single input vertex can have two distinct lifts. Only inherit
+// their separation if the reference edge still ends on one lift and
+// the shared vertex of the proposed partition is on the other.
+inline bool
+boolean_partition_corner(const ON_BrepTrim &source, bool last,
+    const ON_3dPoint &endpoint, const ON_3dPoint &vertex, double roundoff)
+{
+    const ON_BrepEdge *edge = source.Edge();
+    if (!edge || edge->TrimCount() != 2 || edge->IsClosed())
+	return false;
+    const ON_BrepTrim *mate = edge->Trim(edge->Trim(0) == &source ? 1 : 0);
+    if (!mate || mate->FaceIndexOf() == source.FaceIndexOf())
+	return false;
+    const bool other_end = (last != source.m_bRev3d) != mate->m_bRev3d;
+    const ON_3dPoint a = boolean_lifted_trim_endpoint(source, last);
+    const ON_3dPoint b = boolean_lifted_trim_endpoint(*mate, other_end);
+    return a.IsValid() && b.IsValid() && endpoint.DistanceTo(a) <= roundoff &&
+	vertex.DistanceTo(b) <= roundoff && a.DistanceTo(b) <= BN_TOL_DIST;
+}
+
+
 // A coplanar union can move a whole side to a different parameter
 // chart. On two affine planes the directed model endpoints bound the
 // full straight span even when neither UV coordinate was preserved.

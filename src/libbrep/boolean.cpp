@@ -34906,9 +34906,47 @@ boolean_has_short_naked_edge(const ON_Brep &brep, double closure_tolerance,
 enum class BooleanPartitionPass { BEFORE_STITCH, AFTER_STITCH };
 
 
+static double
+boolean_partition_precision(const ON_BrepEdge &edge, const ON_BrepTrim &trim,
+    const ON_Brep &first, const ON_Brep &second)
+{
+    const double precision = BOOLEAN_REFINED_TRIM_TOL;
+    if (!edge.Vertex(0) || !edge.Vertex(1))
+	return precision;
+    const auto gap = [&](int end) {
+	return edge.Vertex(end)->Point().DistanceTo(edge.PointAt(edge.Domain()[end]));
+    };
+    const double residual = std::max(gap(0), gap(1));
+    if (!(residual > precision && residual <= BN_TOL_DIST))
+	return precision;
+
+    const int index = trim.Face()->m_face_user.i - FACE_SOURCE_TAG_OFFSET;
+    if (index < 0)
+	return precision;
+    const int split = first.m_F.Count();
+    const ON_BrepFace *face = index < split ? first.Face(index) : second.Face(index - split);
+    int retained = -1;
+    const ON_BrepTrim *source = face ? matching_source_trim(*face, trim, &retained) : nullptr;
+    if (!source)
+	return precision;
+    const double roundoff = boolean_coordinate_roundoff_tolerance(edge.BoundingBox());
+    for (int end : {0, 1}) {
+	if (gap(end) <= precision)
+	    continue;
+	const bool last = (end != trim.m_bRev3d);
+	if ((retained >= 0 && retained != last) ||
+	    !boolean_partition_corner(*source, last, edge.PointAt(edge.Domain()[end]),
+		edge.Vertex(end)->Point(), roundoff))
+	    return precision;
+    }
+    return std::min(BN_TOL_DIST, residual + roundoff);
+}
+
+
 static bool
 repair_boolean_naked_edge_partitions(
     ON_Brep *brep,
+    const ON_Brep &first, const ON_Brep &second,
     const ON_ClassArray<SharedSSICurve> &shared_curves,
     BooleanPartitionPass pass, double tolerance,
     BooleanNakedEdgePartitionEvidence *unresolved_partition)
@@ -35232,24 +35270,21 @@ repair_boolean_naked_edge_partitions(
 
 	    const double first_limit = std::min(tolerance, local_limit);
 	    const double retry_limit = std::min(provenance_tolerance, local_limit);
-	    SharedSSIEdgeRepairResult result = attempt_partition(first_limit, false);
-	    /* Stitching has already accepted this bounded uncertainty.  Retry at
-	     * the same two-times bound only when an original open SSI parameter
-	     * curve proves that one candidate on each operand came from the same
-	     * intersection.  Complete curve projection, interval coverage,
-	     * traversal, lift, topology, and validity checks still apply. */
-	    if (!before_stitch && result == SHARED_SSI_EDGE_REPAIR_SKIPPED &&
-		retry_limit > first_limit && std::isfinite(retry_limit))
-	    {
-		result = attempt_partition(retry_limit, true);
-	    }
-	    if (!before_stitch && result == SHARED_SSI_EDGE_REPAIR_SKIPPED) {
-		// A real segment can be shorter than the model-wide
-		// interval guard. When topology supplies the entire chain,
-		// check it at trim precision without merging any vertices.
-		const double limit = std::min(first_limit, BOOLEAN_REFINED_TRIM_TOL);
+	    SharedSSIEdgeRepairResult result = SHARED_SSI_EDGE_REPAIR_SKIPPED;
+	    if (!before_stitch && !reference_edge.IsClosed()) {
+		// A real segment can be shorter than the model-wide interval
+		// guard. Try the complete, unbranched boundary first, before
+		// a distance-based repair can collapse such a connector.
+		const double limit = std::min(first_limit,
+		    boolean_partition_precision(reference_edge, single_trim, first, second));
 		std::vector<BooleanSourceEdgeUse> chain;
 		const auto project = [&](int index) {
+		    // An inherited gap cannot establish the order of
+		    // two corners whose uncertainty intervals overlap.
+		    const ON_BrepEdge &side = brep->m_E[index];
+		    if (limit > BOOLEAN_REFINED_TRIM_TOL &&
+			side.PointAtStart().DistanceTo(side.PointAtEnd()) <= 2.0 * limit)
+			return false;
 		    BooleanSourceEdgeUse use;
 		    if (!project_boolean_edge_to_source_edge(brep, index, reference_edge, limit, use))
 			return false;
@@ -35259,6 +35294,18 @@ repair_boolean_naked_edge_partitions(
 		if (boolean_boundary_chain(*brep, reference_edge, project))
 		    result = repair_boolean_source_edge_full_partition(brep, reference_edge,
 			single_uses, chain, limit, BooleanPartitionInput::FixedVertices);
+	    }
+	    if (result == SHARED_SSI_EDGE_REPAIR_SKIPPED)
+		result = attempt_partition(first_limit, false);
+	    /* Stitching has already accepted this bounded uncertainty.  Retry at
+	     * the same two-times bound only when an original open SSI parameter
+	     * curve proves that one candidate on each operand came from the same
+	     * intersection.  Complete curve projection, interval coverage,
+	     * traversal, lift, topology, and validity checks still apply. */
+	    if (!before_stitch && result == SHARED_SSI_EDGE_REPAIR_SKIPPED &&
+		retry_limit > first_limit && std::isfinite(retry_limit))
+	    {
+		result = attempt_partition(retry_limit, true);
 	    }
 	    if (result == SHARED_SSI_EDGE_REPAIR_FAILURE) {
 		return false;
@@ -42530,7 +42577,7 @@ BooleanAssembly::Build(ON_Brep *evaluated_brep, BooleanTrimmedFaces &trimmed,
 		&early_report) < 0)
 	{
 	    bu_log("Deferred early Boolean edge stitching to model-space repair.\n");
-	} else if (!repair_boolean_naked_edge_partitions(evaluated_brep, shared_curves,
+	} else if (!repair_boolean_naked_edge_partitions(evaluated_brep, *brep1, *brep2, shared_curves,
 		BooleanPartitionPass::BEFORE_STITCH, closure_tolerance, NULL))
 	{
 	    record_boolean_edge_repair_failure(
@@ -42615,7 +42662,7 @@ BooleanAssembly::Build(ON_Brep *evaluated_brep, BooleanTrimmedFaces &trimmed,
     }
     BooleanNakedEdgePartitionEvidence unresolved_partition;
     if (!evaluated_brep->IsSolid() &&
-	!repair_boolean_naked_edge_partitions(evaluated_brep, shared_curves,
+	!repair_boolean_naked_edge_partitions(evaluated_brep, *brep1, *brep2, shared_curves,
 	    BooleanPartitionPass::AFTER_STITCH,
 	    boolean_model_repair_tolerance(evaluated_brep->BoundingBox()),
 	    &unresolved_partition))
