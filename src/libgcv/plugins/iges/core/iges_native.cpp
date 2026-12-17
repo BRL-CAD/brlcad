@@ -141,6 +141,7 @@ public:
 	size_t vertex = 0;
 	for (const auto &curve : curves) {
 	    const int start = static_cast<int>(vertex);
+	    const bool rational = curve->IsRational();
 	    for (int cv = 0; cv < curve->CVCount(); ++cv, ++vertex) {
 		ON_3dPoint point;
 		if (!curve->GetCV(cv, point) ||
@@ -148,6 +149,10 @@ public:
 		    !plane.ClosestPointTo(point, &sketch->verts[vertex][0],
 			&sketch->verts[vertex][1]))
 		    throw std::invalid_argument("profile is not planar in its sweep plane");
+		if (rational) {
+		    sketch->verts[vertex][0] *= curve->Weight(cv);
+		    sketch->verts[vertex][1] *= curve->Weight(cv);
+		}
 	    }
 	    if (curve->Order() == 2 && curve->CVCount() == 2) {
 		struct line_seg *segment;
@@ -161,11 +166,10 @@ public:
 	    struct nurb_seg *segment;
 	    BU_ALLOC(segment, struct nurb_seg);
 	    sketch->curve.segment[sketch->curve.count++] = segment;
-	    const bool rational = curve->IsRational();
 	    segment->magic = CURVE_NURB_MAGIC;
 	    segment->order = curve->Order();
 	    segment->c_size = curve->CVCount();
-	    segment->pt_type = RT_NURB_MAKE_PT_TYPE(rational ? 3 : 2,
+	    segment->pt_type = RT_NURB_MAKE_PT_TYPE((rational ? 3 : 2),
 		RT_NURB_PT_XY, static_cast<int>(rational));
 	    segment->ctl_points = static_cast<int *>(bu_calloc(segment->c_size,
 		sizeof(int), "IGES sketch control points"));

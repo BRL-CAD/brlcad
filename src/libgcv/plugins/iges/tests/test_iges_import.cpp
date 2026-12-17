@@ -743,6 +743,100 @@ test_native_profiles()
     return passed;
 }
 
+std::unique_ptr<ON_NurbsCurve>
+sweep_profile(bool rational)
+{
+    ON_3dPointArray controls;
+    controls.Append(ON_3dPoint(0.0, 0.0, 0.0));
+    controls.Append(ON_3dPoint(2.0, -2.0, 0.0));
+    controls.Append(ON_3dPoint(5.0, 2.0, 0.0));
+    controls.Append(ON_3dPoint(2.0, 5.0, 0.0));
+    controls.Append(ON_3dPoint(0.0, 0.0, 0.0));
+    ON_BezierCurve bezier(controls);
+    auto profile = std::make_unique<ON_NurbsCurve>();
+    if (!bezier.GetNurbForm(*profile))
+	return nullptr;
+    if (rational && (!profile->MakeRational() ||
+	    !profile->SetWeight(1, 0.5) ||
+	    !profile->SetWeight(2, 1.5) ||
+	    !profile->SetWeight(3, 0.75)))
+	return nullptr;
+    return profile;
+}
+
+bool
+matching_sweep_edge(const ON_Brep &brep, const ON_NurbsCurve &profile,
+    double height)
+{
+    constexpr int SAMPLE_COUNT = 9;
+    constexpr double MATCH_TOLERANCE = 1.0e-7;
+    const ON_Interval source_domain = profile.Domain();
+    for (int edge_index = 0; edge_index < brep.m_E.Count(); ++edge_index) {
+	const ON_BrepEdge &edge = brep.m_E[edge_index];
+	const ON_Interval edge_domain = edge.Domain();
+	for (bool reverse : {false, true}) {
+	    for (double z : {0.0, height}) {
+		bool matches = true;
+		for (int sample_index = 0; sample_index < SAMPLE_COUNT; ++sample_index) {
+		    const double fraction = static_cast<double>(sample_index) /
+			static_cast<double>(SAMPLE_COUNT - 1);
+		    const double edge_fraction = reverse ? 1.0 - fraction : fraction;
+		    const ON_3dPoint expected = profile.PointAt(
+			source_domain.ParameterAt(fraction)) + ON_3dVector(0.0, 0.0, z);
+		    const ON_3dPoint actual = edge.PointAt(
+			edge_domain.ParameterAt(edge_fraction));
+		    if (actual.DistanceTo(expected) > MATCH_TOLERANCE) {
+			matches = false;
+			break;
+		    }
+		}
+		if (matches)
+		    return true;
+	    }
+	}
+    }
+    return false;
+}
+
+bool
+test_native_sweep_profiles()
+{
+    using namespace brlcad::iges;
+    constexpr double HEIGHT = 5.0;
+    const Document document = Document::parse_buffer(sample({
+	{164, 0, "EXTRUDE", "164,3,5,0,0,1;"}},
+	"native NURBS sweep profiles"));
+    const DirectoryEntry *entry = document.entity(EntityId(1));
+    bool passed = expect(document.valid() && entry,
+	"native NURBS sweep fixture did not parse");
+    if (!entry)
+	return false;
+
+    for (bool rational : {false, true}) {
+	auto expected = sweep_profile(rational);
+	bool checked = false;
+	const ProfileReader read_profile = [rational](EntityId, ProfileCurves &curves) {
+	    auto profile = sweep_profile(rational);
+	    if (!profile)
+		return false;
+	    curves.push_back(std::move(profile));
+	    return true;
+	};
+	const NativeBrepWriter write_brep = [&](const std::string &, ON_Brep &brep) {
+	    checked = expected && brep.IsValid() && brep.IsSolid() &&
+		matching_sweep_edge(brep, *expected, HEIGHT);
+	    return checked;
+	};
+	std::string error;
+	passed = expect(expected && write_native_solid(document, *entry, nullptr,
+	    rational ? "rational" : "polynomial", 1.0, ON_ZERO_TOLERANCE,
+	    read_profile, write_brep, error) && checked,
+	    rational ? "rational sweep controls changed during sketch conversion" :
+	    "polynomial sweep failed during sketch conversion") && passed;
+    }
+    return passed;
+}
+
 bool
 test_native_metadata()
 {
@@ -2014,6 +2108,7 @@ main(int argc, char **argv)
     passed = test_parameter_loop_orientation() && passed;
     passed = test_nested_instances() && passed;
     passed = test_native_profiles() && passed;
+    passed = test_native_sweep_profiles() && passed;
     passed = test_native_metadata() && passed;
     passed = test_nested_drawings() && passed;
     passed = test_bounded_surface_tolerance() && passed;
