@@ -2553,6 +2553,41 @@ check_shallow_section_chords()
 
 
 static int
+check_short_section_parameters()
+{
+    // The section crosses a strip about 0.00046 mm wide. Refining
+    // the samples places consecutive UVs within the polyline's
+    // coincidence tolerance even though the lifts remain distinct.
+    ON_NurbsSurface strip, cylinder;
+    const ON_2dVector axes(1029, 447), circle(520, 520);
+    const ON_Interval width(0.25017631, 0.25017639);
+    const double tolerance = 1.0e-6;
+    if (!make_elliptical_wall(strip, ON_3dPoint(0, 1259, 0), axes,
+	    ON_3dPoint(0, -1259, 0), axes, ON_3dVector::XAxis, ON_3dVector::ZAxis) ||
+	!strip.Trim(0, width) ||
+	!make_elliptical_wall(cylinder, ON_3dPoint(960, 1000, 0), circle,
+	    ON_3dPoint(-80, 1000, 0), circle, ON_3dVector::ZAxis, ON_3dVector::YAxis))
+	return 1;
+
+    for (int order = 0; order < 2; ++order) {
+	const ON_Surface *first = order ? &cylinder : &strip;
+	const ON_Surface *second = order ? &strip : &cylinder;
+	ON_ClassArray<ON_SSX_EVENT> events;
+	if (ON_Intersect(first, second, events, tolerance) != 1 ||
+	    events[0].m_type != ON_SSX_EVENT::ssx_transverse ||
+	    !valid_ssi_curve("model", events[0].m_curve3d) ||
+	    !valid_ssi_curve("first", events[0].m_curveA) ||
+	    !valid_ssi_curve("second", events[0].m_curveB) ||
+	    !coherent_ssi_event(events[0], first, second, tolerance)) {
+	    bu_log("Invalid short section across the strip in order %d\n", order);
+	    return 1;
+	}
+    }
+    return 0;
+}
+
+
+static int
 check_narrow_strip_sections()
 {
     // The last strip of the taper starts just outside the cylinder,
@@ -3838,7 +3873,7 @@ main(int, char *argv[])
 	check_cylinder_seam_to_end() +
 	check_grazing_cylinder_rim() +
 	check_shallow_section_chords() +
-	check_narrow_strip_sections() +
+	check_short_section_parameters() + check_narrow_strip_sections() +
 	check_truncated_cylinder_section(end_offset) +
 	check_truncated_cylinder_section(-end_offset) +
 	check_truncated_cylinder_section(0.0) +

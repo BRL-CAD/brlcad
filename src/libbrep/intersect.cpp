@@ -3790,6 +3790,29 @@ struct SSIPolylineSample {
 };
 
 
+// On a long surface, distinct samples can fall within the polyline
+// coincidence test in UV. Preserve the knots shared with the model
+// curve by using the exact degree-one spline in that chart. A truly
+// collapsed span must still fail the usual curve validity checks.
+static ON_Curve *
+ssi_parameter_curve(const ON_3dPointArray &points)
+{
+    std::unique_ptr<ON_PolylineCurve> curve(new ON_PolylineCurve(points));
+    curve->ChangeDimension(2);
+    if (curve->IsValid())
+	return curve.release();
+
+    for (int i = 1; i < points.Count(); ++i) {
+	if (!(points[i].DistanceTo(points[i - 1]) > ON_EPSILON))
+	    return curve.release();
+    }
+    std::unique_ptr<ON_NurbsCurve> spline(new ON_NurbsCurve);
+    if (curve->GetNurbForm(*spline) == 1 && spline->IsValid())
+	return spline.release();
+    return curve.release();
+}
+
+
 // A linear ruling with equal weights and a common translation at
 // every control pair is an extrusion over the entire profile. Trimming
 // can round the two copies of a rational weight one step apart.
@@ -17690,12 +17713,8 @@ ON_Intersect(const ON_Surface *surfA,
 		return;
 	    }
 	    intersect3d.push_back(new ON_PolylineCurve(points3d));
-	    ON_PolylineCurve *curveA = new ON_PolylineCurve(pointsA);
-	    curveA->ChangeDimension(2);
-	    intersect_uvA.push_back(curveA);
-	    ON_PolylineCurve *curveB = new ON_PolylineCurve(pointsB);
-	    curveB->ChangeDimension(2);
-	    intersect_uvB.push_back(curveB);
+	    intersect_uvA.push_back(ssi_parameter_curve(pointsA));
+	    intersect_uvB.push_back(ssi_parameter_curve(pointsB));
 	};
 	const auto begin_piece = [&](const SSIPolylineSample &first) {
 	    points3d.SetCount(0);
