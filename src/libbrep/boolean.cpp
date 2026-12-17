@@ -9784,6 +9784,11 @@ struct BooleanInnerLoopEndpoint {
 	: m_at_start(false), m_on_outer_loop(false),
 	  m_inner_loop_index(-1)
     {}
+
+    std::pair<int, double> position() const
+    {
+	return std::make_pair(m_hit.m_boundary_curve_index, m_hit.m_boundary_parameter);
+    }
 };
 
 
@@ -10136,12 +10141,13 @@ struct BooleanOuterInnerLoopPair {
 
 static bool
 outer_cut_endpoints(LinkedCurve &curve, const TrimmedFace *face,
-    double tolerance, BooleanInnerLoopEndpoint &outer, BooleanInnerLoopEndpoint &other)
+    double tolerance, BooleanInnerLoopEndpoint &outer, BooleanInnerLoopEndpoint &other,
+    LoopCut cut = LoopCut::Annulus)
 {
     if (!boolean_find_inner_loop_endpoint(curve, true, face, tolerance,
-	    outer, LoopCut::Annulus) ||
+	    outer, cut) ||
 	!boolean_find_inner_loop_endpoint(curve, false, face, tolerance,
-	    other, LoopCut::Annulus))
+	    other, cut))
 	return false;
     if (!outer.m_on_outer_loop)
 	std::swap(other, outer);
@@ -10323,10 +10329,6 @@ order_annular_cuts(ON_ClassArray<LinkedCurve> &curves,
     const TrimmedFace *face, std::vector<int> &order)
 {
     using Position = std::pair<int, double>;
-    const auto position = [](const BooleanInnerLoopEndpoint &endpoint) {
-	return Position(endpoint.m_hit.m_boundary_curve_index,
-	    endpoint.m_hit.m_boundary_parameter);
-    };
     std::vector<Position> inner(curves.Count()), outer(curves.Count());
     struct CutBound {
 	ON_Line chord;
@@ -10373,8 +10375,8 @@ order_annular_cuts(ON_ClassArray<LinkedCurve> &curves,
 	if (endpoint.m_on_outer_loop)
 	    continue;
 	crossing.push_back(index);
-	inner[index] = position(endpoint);
-	outer[index] = position(outside);
+	inner[index] = endpoint.position();
+	outer[index] = outside.position();
     }
     if (crossing.size() < 2 || crossing.size() % 2)
 	return false;
@@ -10406,6 +10408,60 @@ valid_partition_loop(const LinkedCurve &path)
     for (int i = 0; i < path.m_ssi_curves.Count(); ++i)
 	segments.Append(path.m_ssi_curves[i].m_curve);
     return is_loop_valid(segments, ON_ZERO_TOLERANCE) && !loop_is_degenerate(segments);
+}
+
+
+static bool
+install_outer_inner_loop_pairs(ON_ClassArray<LinkedCurve> &curves,
+    const TrimmedFace *face, int source_face_index,
+    const std::vector<BooleanOuterInnerLoopPair> &candidates)
+{
+    std::vector<LinkedCurve> closures;
+    closures.reserve(candidates.size());
+    for (const auto &candidate : candidates) {
+	LinkedCurve first = curves[candidate.m_first_curve];
+	LinkedCurve second = curves[candidate.m_second_curve];
+	if (!candidate.m_first_outer.m_at_start && !first.Reverse()) {
+	    return false;
+	}
+	if (candidate.m_second_outer.m_at_start && !second.Reverse()) {
+	    return false;
+	}
+
+	LinkedCurve closed;
+	closed.Append(first);
+	const ON_SimpleArray<ON_Curve *> &inner_loop = face->m_innerloop[
+	    candidate.m_first_inner.m_inner_loop_index];
+	if (!boolean_append_loop_path(closed, inner_loop,
+		candidate.m_first_inner.m_hit,
+		candidate.m_second_inner.m_hit))
+	{
+	    return false;
+	}
+	closed.Append(second);
+	if (!boolean_append_loop_path(closed, face->m_outerloop,
+		candidate.m_second_outer.m_hit,
+		candidate.m_first_outer.m_hit) ||
+	    !valid_partition_loop(closed))
+	    return false;
+
+	if (DEBUG_BREP_BOOLEAN) {
+	    bu_log("Closed %s Boolean SSI fragments %d/%d on source face %d "
+		"through inner loop %d.\n",
+		candidate.m_periodic ? "periodic" : "annular",
+		candidate.m_first_curve, candidate.m_second_curve,
+		source_face_index,
+		candidate.m_first_inner.m_inner_loop_index);
+	}
+	closures.push_back(closed);
+    }
+
+    // Install a complete partition only after all its loops validate.
+    for (size_t i = 0; i < candidates.size(); ++i) {
+	curves[candidates[i].m_first_curve] = closures[i];
+	curves[candidates[i].m_second_curve].Empty();
+    }
+    return true;
 }
 
 
@@ -10482,52 +10538,7 @@ close_certified_outer_inner_loop_pairs(
 	candidates.resize(1);
     }
 
-    std::vector<LinkedCurve> closures;
-    closures.reserve(candidates.size());
-    for (const auto &candidate : candidates) {
-	LinkedCurve first = curves[candidate.m_first_curve];
-	LinkedCurve second = curves[candidate.m_second_curve];
-	if (!candidate.m_first_outer.m_at_start && !first.Reverse()) {
-	    return false;
-	}
-	if (candidate.m_second_outer.m_at_start && !second.Reverse()) {
-	    return false;
-	}
-
-	LinkedCurve closed;
-	closed.Append(first);
-	const ON_SimpleArray<ON_Curve *> &inner_loop = face->m_innerloop[
-	    candidate.m_first_inner.m_inner_loop_index];
-	if (!boolean_append_loop_path(closed, inner_loop,
-		candidate.m_first_inner.m_hit,
-		candidate.m_second_inner.m_hit))
-	{
-	    return false;
-	}
-	closed.Append(second);
-	if (!boolean_append_loop_path(closed, face->m_outerloop,
-		candidate.m_second_outer.m_hit,
-		candidate.m_first_outer.m_hit) ||
-	    !valid_partition_loop(closed))
-	    return false;
-
-	if (DEBUG_BREP_BOOLEAN) {
-	    bu_log("Closed %s Boolean SSI fragments %d/%d on source face %d "
-		"through inner loop %d.\n",
-		candidate.m_periodic ? "periodic" : "annular",
-		candidate.m_first_curve, candidate.m_second_curve,
-		source_face_index,
-		candidate.m_first_inner.m_inner_loop_index);
-	}
-	closures.push_back(closed);
-    }
-
-    // Install a complete partition only after all its loops validate.
-    for (size_t i = 0; i < candidates.size(); ++i) {
-	curves[candidates[i].m_first_curve] = closures[i];
-	curves[candidates[i].m_second_curve].Empty();
-    }
-    return true;
+    return install_outer_inner_loop_pairs(curves, face, source_face_index, candidates);
 }
 
 
@@ -10602,6 +10613,89 @@ certify_cut_chain(const LinkedCurve &cut, int source, const ON_Surface *surface,
 	previous = &part;
     }
     return previous != nullptr;
+}
+
+
+// Several holes can each have two cuts to the outer rim. The rim
+// then has multiple outgoing cuts, so a single directed cycle cannot
+// identify the partition. Pair adjacent hits only when every affected
+// hole has exactly two arms and their UV bounds rule out crossings.
+static void
+close_separate_hole_pairs(ON_ClassArray<LinkedCurve> &curves,
+    const TrimmedFace *face, int source, const ON_Brep *brep1, const ON_Brep *brep2)
+{
+    // At least two pairs must remain after the single-hole pass.
+    if (!face || !face->m_face || face->m_innerloop.size() < 2 ||
+	curves.Count() < 4)
+	return;
+
+    struct Arm {
+	int index;
+	BooleanInnerLoopEndpoint outer;
+	BooleanInnerLoopEndpoint inner;
+	ON_BoundingBox bounds;
+    };
+    const ON_Surface *surface = face->m_face->SurfaceOf();
+    std::vector<Arm> arms;
+    std::vector<size_t> counts(face->m_innerloop.size(), 0);
+    double tolerance = 0.0;
+    for (int i = 0; i < curves.Count(); ++i) {
+	LinkedCurve &chain = curves[i];
+	if (!chain.m_ssi_curves.Count())
+	    continue;
+	const ON_Curve *curve = chain.Curve();
+	double point_tol, curve_tol;
+	Arm arm;
+	arm.index = i;
+	if (!curve || chain.IsClosed() ||
+	    !get_face_boundary_curve_tolerances(surface, curve, point_tol, curve_tol) ||
+	    !certify_cut_chain(chain, source, surface, brep1, brep2, point_tol) ||
+	    !outer_cut_endpoints(chain, face, point_tol, arm.outer, arm.inner,
+		LoopCut::BoundaryCycle) || arm.inner.m_on_outer_loop)
+	    return;
+	if (++counts[arm.inner.m_inner_loop_index] > 2)
+	    return;
+	arm.bounds = curve->BoundingBox();
+	if (!arm.bounds.IsValid())
+	    return;
+	arm.bounds.Set(arm.outer.m_hit.m_point, true);
+	arm.bounds.Set(arm.inner.m_hit.m_point, true);
+	arms.push_back(arm);
+	tolerance = std::max(tolerance, point_tol);
+    }
+    if (arms.size() < 4 || arms.size() % 2)
+	return;
+    for (size_t i = 0; i < arms.size(); ++i) {
+	for (size_t j = 0; j < i; ++j) {
+	    if (!(arms[i].bounds.MinimumDistanceTo(arms[j].bounds) > tolerance))
+		return;
+	}
+    }
+
+    std::sort(arms.begin(), arms.end(), [](const Arm &a, const Arm &b) {
+	return a.outer.position() < b.outer.position();
+    });
+    std::vector<BooleanOuterInnerLoopPair> pairs;
+    for (size_t i = 0; i < arms.size(); ++i) {
+	// The closing portion of the rim runs from the second arm
+	// to the first. Include the interval across the loop seam.
+	const Arm &second = arms[i];
+	const Arm &first = arms[(i + 1) % arms.size()];
+	if (first.inner.m_inner_loop_index != second.inner.m_inner_loop_index)
+	    continue;
+	BooleanOuterInnerLoopPair pair;
+	pair.m_first_curve = first.index;
+	pair.m_first_inner = first.inner;
+	pair.m_first_outer = first.outer;
+	pair.m_second_curve = second.index;
+	pair.m_second_inner = second.inner;
+	pair.m_second_outer = second.outer;
+	pairs.push_back(pair);
+    }
+    // Installation is atomic. Leave unverified partitions to the
+    // other cycle and single-loop splitters.
+    if (pairs.size() * 2 == arms.size())
+	(void)install_outer_inner_loop_pairs(curves, face, source, pairs);
 }
 
 
@@ -11165,6 +11259,7 @@ link_curves(
 	/* Recompute pair uniqueness after every closed annular partition. */
     }
 
+    close_separate_hole_pairs(tmp, face, source_face_index, brep1, brep2);
     close_boundary_cycle(tmp, face, source_face_index, brep1, brep2);
 
     while (close_one_certified_inner_loop_chain(tmp, face,

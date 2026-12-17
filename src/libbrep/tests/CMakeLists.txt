@@ -986,6 +986,21 @@ add_brep_boolean_success_case(
   --require-interval 10650,-2000,2345.367441356112,0,1,0,1284.350472141392,3260
 )
 
+# Four chains connect two holes to the outer rim. Check closure and
+# material counts. Ray 13489 has a B-Rep endpoint discrepancy on the
+# far side of the wall. Direct trimmed surface solves agree with CSG.
+brlcad_add_test(
+  NAME brep_corpus_brep_boolean_interrupted_section_holes
+  COMMAND test_brep_corpus
+    --database ${CMAKE_CURRENT_BINARY_DIR}/brep_boolean_interrupted_section.g
+    --component holes.r
+    --output ${CMAKE_CURRENT_BINARY_DIR}/brep_boolean_interrupted_section_holes.csv
+    --rays 65536 --ray-tolerance 0.000005 --timeout-ms 120000
+    --require-fidelity exact --require-faces 51 --max-trim-gap 0.000001
+    --require-trim-closure --require-material-match
+)
+set_tests_properties(brep_corpus_brep_boolean_interrupted_section_holes PROPERTIES TIMEOUT 135)
+
 # A fourth wall buries part of a planar face. Both wall planes fit
 # the open rim. Check the thin partition and the far wall in both orders.
 foreach(order wall wall_reversed)
