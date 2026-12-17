@@ -18,6 +18,16 @@
 #include "brep.h"
 
 
+// Keep the homogeneous difference local. Rounding two Cartesian
+// positions separately can lose the entire depth of a short span.
+inline ON_3dVector
+rim_offset(const ON_3dPoint &origin, const ON_4dPoint &p)
+{
+    return ON_3dVector(std::fma(-origin.x, p.w, p.x),
+	std::fma(-origin.y, p.w, p.y), std::fma(-origin.z, p.w, p.z));
+}
+
+
 // At a nearly tangent rim, depth from the tangent plane can be much
 // smaller than the uncertainty in a fitted intersection. Look for a
 // parabolic cylinder separating the two complete strips. The first
@@ -28,12 +38,6 @@ struct RimSeparator {
     ON_3dPoint origin;
     ON_3dVector tangent, inward;
     bool shared = false;
-
-    ON_3dVector offset(const ON_4dPoint &p) const
-    {
-	return ON_3dVector(std::fma(-origin.x, p.w, p.x),
-	    std::fma(-origin.y, p.w, p.y), std::fma(-origin.z, p.w, p.z));
-    }
 
     bool init(const ON_NurbsSurface &surface, int ruling, int end)
     {
@@ -54,9 +58,8 @@ struct RimSeparator {
 	return tangent.Unitize() && inward.Unitize();
     }
 
-    // A difference of rounded Cartesian coordinates can lose the
-    // entire depth of a short span. Keep exact zeros and bound the
-    // error in the fused differences, products and sums locally.
+    // Keep exact zeros and bound the error in the fused differences,
+    // products and sums locally.
     static double project(const ON_3dVector &d, const ON_3dVector &dir, bool upper)
     {
 	const double magnitude = std::fabs(d.x * dir.x) + std::fabs(d.y * dir.y) +
@@ -88,7 +91,7 @@ struct RimSeparator {
 		    if (!surface.GetCV(ruling ? span + i : rail, ruling ? rail : span + i, p) ||
 			!p.IsValid() || !(p.w >= ON_EPSILON && p.w <= 1.0 / ON_EPSILON))
 			return false;
-		    const ON_3dVector d = offset(p);
+		    const ON_3dVector d = rim_offset(origin, p);
 		    const double depth = project(d, inward, first);
 		    const double along = project(d, tangent, !first);
 		    if (!std::isfinite(depth) || !std::isfinite(along) || (!first && depth < 0.0))
@@ -175,7 +178,7 @@ separated_at_rim(const ON_NurbsSurface &a, int ra,
 		!start.IsValid() || rim.origin.DistanceTo(start) > roundoff ||
 		!b.GetCV(rb ? next : 0, rb ? 0 : next, adjacent) || !adjacent.IsValid())
 		continue;
-	    const ON_3dVector direction = rim.offset(adjacent);
+	    const ON_3dVector direction = rim_offset(rim.origin, adjacent);
 	    const double along = direction * rim.tangent;
 	    if (!(along > 0.0))
 		continue;

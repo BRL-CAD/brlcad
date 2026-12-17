@@ -3023,6 +3023,37 @@ parabolic_strip(ON_NurbsSurface &strip, double a, double b)
 }
 
 
+// The sections at y=0 and y=gap are closer than the intersection
+// tolerance. Check their positions and opposite orientations separately.
+static bool
+check_ruling_pair(const ON_NurbsSurface &a, const ON_NurbsSurface &b, double gap)
+{
+    for (int swap : {0, 1}) {
+	const auto *first = swap ? &b : &a, *second = swap ? &a : &b;
+	ON_ClassArray<ON_SSX_EVENT> events;
+	if (!transverse_sections(first, second, 2, false, events, 1))
+	    return false;
+	int interior = 0;
+	for (int i = 0; i < events.Count(); ++i) {
+	    const ON_SSX_EVENT &event = events[i];
+	    const ON_Curve &line = *event.m_curve3d;
+	    const double y = line.PointAtStart().y;
+	    const bool rim = ZERO(y);
+	    if ((!rim && std::fabs(y - gap) > gap * ON_SQRT_EPSILON) ||
+		!oriented_ssi_event(event, first, second, line.Domain().Mid())) {
+		bu_log("Incorrect section beside common ruling at y=%.17g\n", y);
+		return false;
+	    }
+	    if (!rim)
+		++interior;
+	}
+	if (interior != 1)
+	    return false;
+    }
+    return true;
+}
+
+
 static int
 check_common_ruling()
 {
@@ -3039,8 +3070,28 @@ check_common_ruling()
     // y = sqrt(epsilon). Even this short arc needs a section.
     if (!separated(broad, narrow) || separated(broad, crossing) || separated(broad, broad))
 	return 1;
-    if (!narrow.Reverse(0) || !crossing.Reverse(0) || !separated(broad, narrow) ||
-	separated(broad, crossing))
+    if (!check_ruling_pair(broad, crossing, ON_SQRT_EPSILON) ||
+	!narrow.Reverse(0) || !crossing.Reverse(0) || !separated(broad, narrow) ||
+	separated(broad, crossing) || !check_ruling_pair(broad, crossing, ON_SQRT_EPSILON))
+	return 1;
+
+    // Reparameterize the short parabola with weights 1/4, 1/2, 1.
+    // Both crossings stay in the first of two spans on the long one.
+    if (!broad.InsertKnot(0, 0.5, 2) || !crossing.Trim(0, ON_Interval(-0.125, 0.0)) ||
+	!crossing.MakeRational())
+	return 1;
+    for (int i : {0, 1}) {
+	for (int k : {0, 1}) {
+	    ON_4dPoint p;
+	    if (!crossing.GetCV(i, k, p))
+		return 1;
+	    p *= i ? 0.5 : 0.25;
+	    if (!crossing.SetCV(i, k, p))
+		return 1;
+	}
+    }
+    if (!crossing.Reverse(1) || !crossing.Transpose() ||
+	!check_ruling_pair(broad, crossing, ON_SQRT_EPSILON))
 	return 1;
     return 0;
 }

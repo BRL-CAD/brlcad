@@ -6218,7 +6218,8 @@ set_ssx_event_from_curves(
     const ON_Surface *surfA,
     const ON_Surface *surfB,
     bool known_transverse = false,
-    double orientation_fraction = 0.0)
+    double orientation_fraction = 0.0,
+    int orientation = 0)
 {
     int status = 0;
 
@@ -6249,14 +6250,19 @@ set_ssx_event_from_curves(
 	}
     }
     if (is_tangent || known_transverse) {
-	// Keep analytic sections oriented along normal B cross normal A,
-	// even where the generic angular test sees parallel normals.
-	const ON_3dVector direction = event.m_curve3d->TangentAt(orientation_fraction);
-	const ON_3dPoint uv_a = event.m_curveA->PointAt(orientation_fraction);
-	const ON_3dPoint uv_b = event.m_curveB->PointAt(orientation_fraction);
-	const ON_3dVector SurfaceNormalA = surfA->NormalAt(uv_a.x, uv_a.y);
-	const ON_3dVector SurfaceNormalB = surfB->NormalAt(uv_b.x, uv_b.y);
-	if (ON_DotProduct(direction, ON_CrossProduct(SurfaceNormalB, SurfaceNormalA)) < 0) {
+	// Prefer an analytic orientation when available. Otherwise
+	// use normal B cross normal A even if the angular test above
+	// treated the normals as parallel.
+	bool reverse = orientation < 0;
+	if (!orientation) {
+	    const ON_3dVector direction = event.m_curve3d->TangentAt(orientation_fraction);
+	    const ON_3dPoint uv_a = event.m_curveA->PointAt(orientation_fraction);
+	    const ON_3dPoint uv_b = event.m_curveB->PointAt(orientation_fraction);
+	    const ON_3dVector SurfaceNormalA = surfA->NormalAt(uv_a.x, uv_a.y);
+	    const ON_3dVector SurfaceNormalB = surfB->NormalAt(uv_b.x, uv_b.y);
+	    reverse = ON_DotProduct(direction, ON_CrossProduct(SurfaceNormalB, SurfaceNormalA)) < 0;
+	}
+	if (reverse) {
 	    if (!(event.m_curve3d->Reverse() &&
 		  event.m_curveA->Reverse() &&
 		  event.m_curveB->Reverse()))
@@ -7592,6 +7598,220 @@ shared_ruling_section(const ON_Surface *a, const ON_Surface *b,
 namespace elliptical_sections {
 static bool circular_crossings(const ON_Surface *, const ON_Surface *,
     const ON_3dVector &, double, ON_2dPointArray &);
+
+
+// Use the original Bezier controls at the end of a quadratic
+// extrusion. Knot insertion can change the side on which two
+// nearly tangent curves leave a common ruling.
+struct RimArc {
+    const ON_NurbsSurface &surface;
+    int direction;
+    int start;
+
+    int index(int i) const { return start ? start - i : i; }
+
+    bool control(int i, const ON_3dVector &axis, ON_4dPoint &p) const
+    {
+	const int j = index(i);
+	ON_4dPoint q;
+	if (!surface.GetCV(direction ? 0 : j, direction ? j : 0, p) ||
+	    !surface.GetCV(direction ? 1 : j, direction ? j : 1, q) ||
+	    !p.IsValid() || !q.IsValid() || !EQUAL(p.w, q.w) ||
+	    !(p.w >= ON_EPSILON && p.w <= 1.0 / ON_EPSILON))
+	    return false;
+	// Agreement within a model tolerance cannot establish the sign
+	// of a small crossing. Require the very same projected controls.
+	const ON_3dVector delta(q.x - p.x, q.y - p.y, q.z - p.z);
+	return ON_CrossProduct(axis, delta).IsZero();
+    }
+
+    bool bezier() const
+    {
+	// On a reversed arc the knot preceding a repeated knot may
+	// be simple. Check both pairs by index, including the end.
+	for (int i : {start, index(2)})
+	    if (!EQUAL(surface.Knot(direction, i), surface.Knot(direction, i + 1)))
+		return false;
+	return true;
+    }
+
+    ON_Interval span() const
+    {
+	return ON_Interval(surface.Knot(direction, start), surface.Knot(direction, index(2)));
+    }
+};
+
+
+// Factor out the shared endpoint. One variation of sign in the
+// Bernstein coefficients of the quotient proves there is exactly
+// one more root on the open interval, and that it is simple.
+static bool
+second_rim_root(const ON_3dVector *basis, const ON_3dVector *bound,
+    double error, double &root)
+{
+    double coeff[5] = {}, magnitude[5] = {};
+    for (int i = 0; i < 3; ++i) {
+	for (int k = 0; k < 3; ++k) {
+	    coeff[i + k] += basis[i].y * basis[k].y - 4.0 * basis[i].x * basis[k].z;
+	    magnitude[i + k] += bound[i].y * bound[k].y + 4.0 * bound[i].x * bound[k].z;
+	}
+    }
+    const double sign = coeff[1] > 0.0 ? 1.0 : -1.0;
+    bool changed = false;
+    for (int i = 1; i <= 4; ++i) {
+	if (!std::isfinite(coeff[i]) || !(std::fabs(coeff[i]) > error * magnitude[i]))
+	    return false;
+	if (sign * coeff[i] < 0.0)
+	    changed = true;
+	else if (changed)
+	    return false;
+    }
+    if (!changed)
+	return false;
+
+    // A distance tolerance could return the shared endpoint twice.
+    double lo = 0.0, hi = 1.0;
+    for (;;) {
+	const double t = 0.5 * (lo + hi), s = 1.0 - t;
+	if (!(t > lo && t < hi))
+	    break;
+	const double value = s*s*(s*coeff[1] + t*coeff[2]) + t*t*(s*coeff[3] + t*coeff[4]);
+	if (sign * value > 0.0)
+	    lo = t;
+	else
+	    hi = t;
+    }
+    root = hi;
+    return true;
+}
+
+
+// In the projective basis formed by the three controls of A, its
+// points have coordinates proportional to ((1-t)^2,2t(1-t),t^2).
+// Substitution of B in y^2 - 4xz therefore gives a quartic. Its
+// constant term vanishes at a shared end. Recover the corresponding
+// parameter t on A from y/(2x+y), then check both finite spans.
+static bool
+second_rim_crossing(const RimArc &a, const RimArc &b, const ON_3dVector &axis,
+    double roundoff, ON_2dPoint &hit, int &orientation)
+{
+    ON_4dPoint p[3], q[3];
+    if (!a.control(0, axis, p[0]) || !b.control(0, axis, q[0]))
+	return false;
+    const ON_3dPoint origin(p[0]);
+    if (!ON_CrossProduct(axis, rim_offset(origin, p[0])).IsZero() ||
+	!ON_CrossProduct(axis, rim_offset(origin, q[0])).IsZero())
+	return false;
+
+    if (!a.bezier() || !b.bezier())
+	return false;
+    for (int i : {1, 2})
+	if (!a.control(i, axis, p[i]) || !b.control(i, axis, q[i]))
+	    return false;
+
+    // B is a single span. Exclude the rest of A by separating its
+    // projected control hull from all three controls of B.
+    const int count = a.surface.CVCount(a.direction);
+    if (count > 3) {
+	ON_3dVector chord = rim_offset(origin, p[2]);
+	chord -= (axis * chord) * axis;
+	if (!chord.Unitize())
+	    return false;
+	double limit = 0.0;
+	for (const auto &c : q)
+	    limit = std::max(limit, rim_offset(origin, c) * chord / c.w);
+	for (int i = 2; i < count; ++i) {
+	    ON_4dPoint c;
+	    if (!a.control(i, axis, c) || !(rim_offset(origin, c) * chord / c.w > limit + roundoff))
+		return false;
+	}
+    }
+
+    // Carry absolute term sums alongside the determinants and the
+    // polynomial. Reject signs lost to cancellation. Each term uses
+    // fewer than 64 operations, including the homogeneous offsets.
+    const double error = 64.0 * ON_EPSILON;
+    const auto det = [&](const ON_3dVector &u, const ON_3dVector &v, double &bound) {
+	bound = 0.0;
+	for (int i = 0; i < 3; ++i) {
+	    const int j = (i + 1) % 3, k = (i + 2) % 3;
+	    bound += std::fabs(axis[i]) * (std::fabs(u[j] * v[k]) + std::fabs(u[k] * v[j]));
+	}
+	return axis * ON_CrossProduct(u, v);
+    };
+    const ON_3dVector u = rim_offset(origin, p[1]), v = rim_offset(origin, p[2]);
+    double scale;
+    const double d = det(u, v, scale);
+    if (!(std::fabs(d) > error * scale))
+	return false;
+    ON_3dVector basis[3], bound[3];
+    basis[0].Set(d * q[0].w / p[0].w, 0.0, 0.0);
+    bound[0].Set(scale * q[0].w / p[0].w, 0.0, 0.0);
+    for (int i : {1, 2}) {
+	const ON_3dVector r = rim_offset(origin, q[i]);
+	ON_3dVector &c = basis[i], &m = bound[i];
+	c.y = det(r, v, m.y);
+	c.z = det(u, r, m.z);
+	c.x = (d * q[i].w - c.y * p[1].w - c.z * p[2].w) / p[0].w;
+	m.x = (scale * q[i].w + m.y * p[1].w + m.z * p[2].w) / p[0].w;
+	if (i == 1) {
+	    c *= 2.0;
+	    m *= 2.0;
+	}
+    }
+    double root;
+    if (!second_rim_root(basis, bound, error, root))
+	return false;
+    const double s = 1.0 - root;
+    const ON_3dVector c = s*s*basis[0] + s*root*basis[1] + root*root*basis[2];
+    const double t = c.y / (2.0 * c.x + c.y);
+    hit.Set(a.span().ParameterAt(t), b.span().ParameterAt(root));
+    if (!a.span().Includes(hit.x, true) || !b.span().Includes(hit.y, true))
+	return false;
+
+    // The determinant of the two profile tangents gives the sign
+    // of normal B cross normal A along the ruling. Evaluating the
+    // normals independently can lose this sign. The second simple
+    // crossing has the opposite orientation.
+    orientation = basis[1].z < 0.0 ? 1 : -1;
+    if ((a.start != 0) != (b.start != 0))
+	orientation = -orientation;
+    if (a.direction != b.direction)
+	orientation = -orientation;
+    return true;
+}
+
+
+static int
+rim_crossings(const ON_NurbsSurface &a, int u, const ON_NurbsSurface &b, int v,
+    const ON_3dVector &axis, double roundoff, ON_2dPointArray &parameters)
+{
+    for (int swap : {0, 1}) {
+	const ON_NurbsSurface &x = swap ? b : a, &y = swap ? a : b;
+	const int dx = swap ? v : u, dy = swap ? u : v;
+	if (y.CVCount(dy) != 3)
+	    continue;
+	for (int i : {0, x.CVCount(dx) - 1}) {
+	    for (int k : {0, 2}) {
+		const RimArc first{x, dx, i}, second{y, dy, k};
+		ON_2dPoint hit;
+		int orientation;
+		if (!second_rim_crossing(first, second, axis, roundoff, hit, orientation))
+		    continue;
+		ON_2dPoint start(first.span()[0], second.span()[0]);
+		if (swap) {
+		    std::swap(start.x, start.y);
+		    std::swap(hit.x, hit.y);
+		    orientation = -orientation;
+		}
+		parameters.Append(start);
+		parameters.Append(hit);
+		return orientation;
+	    }
+	}
+    }
+    return 0;
+}
 }
 
 
@@ -7605,9 +7825,10 @@ parallel_extrusion_sections(const ON_Surface *a, const ON_Surface *b,
 {
     const int u = a->Degree(0) == 2 ? 0 : 1;
     const int v = b->Degree(0) == 2 ? 0 : 1;
-    if (a->Degree(u) != 2 || b->Degree(v) != 2 ||
-	a->Degree(1 - u) != 1 || b->Degree(1 - v) != 1 ||
-	!ON_NurbsSurface::Cast(a) || !ON_NurbsSurface::Cast(b))
+    const ON_NurbsSurface *first_surface = ON_NurbsSurface::Cast(a);
+    const ON_NurbsSurface *second_surface = ON_NurbsSurface::Cast(b);
+    if (!first_surface || !second_surface || a->Degree(u) != 2 || b->Degree(v) != 2 ||
+	a->Degree(1 - u) != 1 || b->Degree(1 - v) != 1)
 	return false;
     const double scale = std::max(ruled_coordinate_scale(*a), ruled_coordinate_scale(*b));
     const double roundoff = ruled_identity_tolerance(scale, tolerance);
@@ -7623,7 +7844,12 @@ parallel_extrusion_sections(const ON_Surface *a, const ON_Surface *b,
     const ON_Interval height_a = a->Domain(1 - u), height_b = b->Domain(1 - v);
     ON_2dPointArray parameters;
     const bool circular = elliptical_sections::circular_crossings(a, b, axis, roundoff, parameters);
-    if (!circular) {
+    int orientation = circular ? 0 : elliptical_sections::rim_crossings(
+	*first_surface, u, *second_surface, v, axis, roundoff, parameters);
+    if (first * second < 0.0)
+	orientation = -orientation;
+    const bool analytic = circular || orientation;
+    if (!analytic) {
 	std::unique_ptr<ON_Curve> rail_a(a->IsoCurve(u, height_a.Min()));
 	std::unique_ptr<ON_Curve> rail_b(b->IsoCurve(v, height_b.Min()));
 	if (!rail_a || !rail_b)
@@ -7654,7 +7880,7 @@ parallel_extrusion_sections(const ON_Surface *a, const ON_Surface *b,
 	uv_b[0][v] = uv_b[1][v] = hit.y;
 	uv_a[0][1 - u] = height_a.Min();
 	uv_b[0][1 - v] = height_b.Min();
-	if (!circular) {
+	if (!analytic) {
 	    ON_3dVector na, nb;
 	    if (!a->EvNormal(uv_a[0].x, uv_a[0].y, na) ||
 		!b->EvNormal(uv_b[0].x, uv_b[0].y, nb) ||
@@ -7688,7 +7914,8 @@ parallel_extrusion_sections(const ON_Surface *a, const ON_Surface *b,
 	}
 	if (set_ssx_event_from_curves(pending.AppendNew(),
 		new ON_LineCurve(points[0], points[1]), new ON_LineCurve(uv_a[0], uv_a[1]),
-		new ON_LineCurve(uv_b[0], uv_b[1]), a, b, true))
+		new ON_LineCurve(uv_b[0], uv_b[1]), a, b, true, 0.0,
+		i ? -orientation : orientation))
 	    return false;
     }
     return append_section_events(events, pending);
