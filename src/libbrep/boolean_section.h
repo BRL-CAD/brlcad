@@ -229,6 +229,42 @@ boolean_cap_chart(const ON_BrepFace &face,
 }
 
 
+// Follow the other side of a possible partition using existing vertex
+// identities. Any branch, including one at the last vertex, makes the
+// choice ambiguous. Reject a lone opposite edge and leave it to stitching.
+template <typename Visit>
+inline bool
+boolean_boundary_chain(const ON_Brep &brep, const ON_BrepEdge &reference, Visit visit)
+{
+    int current = reference.m_vi[0];
+    int previous = reference.m_edge_index;
+    for (int count = 0; count < brep.m_E.Count(); ++count) {
+	if (current < 0 || current >= brep.m_V.Count())
+	    return false;
+	const ON_BrepVertex &vertex = brep.m_V[current];
+	int next = -1;
+	for (int i = 0; i < vertex.EdgeCount(); ++i) {
+	    const int index = vertex.m_ei[i];
+	    if (index < 0 || index >= brep.m_E.Count())
+		return false;
+	    if (index == previous || brep.m_E[index].TrimCount() != 1)
+		continue;
+	    if (next >= 0)
+		return false;
+	    next = index;
+	}
+	if (current == reference.m_vi[1])
+	    return count >= 2 && next == reference.m_edge_index;
+	if (next < 0 || !visit(next))
+	    return false;
+	const ON_BrepEdge &edge = brep.m_E[next];
+	current = edge.m_vi[edge.m_vi[0] == current ? 1 : 0];
+	previous = next;
+    }
+    return false;
+}
+
+
 // A trim clipped just beyond a knot can have several samples that
 // lift to the same model point. A zero-length segment invalidates the
 // whole polyline. Keep both exact endpoints and their parameters,

@@ -34607,6 +34607,23 @@ repair_boolean_naked_edge_partitions(
 	    {
 		result = attempt_partition(retry_limit, true);
 	    }
+	    if (!before_stitch && result == SHARED_SSI_EDGE_REPAIR_SKIPPED) {
+		// A real segment can be shorter than the model-wide
+		// interval guard. When topology supplies the entire chain,
+		// check it at trim precision without merging any vertices.
+		const double limit = std::min(first_limit, BOOLEAN_REFINED_TRIM_TOL);
+		std::vector<BooleanSourceEdgeUse> chain;
+		const auto project = [&](int index) {
+		    BooleanSourceEdgeUse use;
+		    if (!project_boolean_edge_to_source_edge(brep, index, reference_edge, limit, use))
+			return false;
+		    chain.push_back(use);
+		    return true;
+		};
+		if (boolean_boundary_chain(*brep, reference_edge, project))
+		    result = repair_boolean_source_edge_full_partition(brep, reference_edge,
+			single_uses, chain, limit, false);
+	    }
 	    if (result == SHARED_SSI_EDGE_REPAIR_FAILURE) {
 		return false;
 	    }

@@ -10,6 +10,7 @@
 #include "common.h"
 
 #include <memory>
+#include <set>
 
 #include "bu/app.h"
 #include "bu/log.h"
@@ -1031,6 +1032,49 @@ check_section_partition()
 }
 
 
+// Even an opening narrower than the intersection tolerance has
+// distinct sides. A second continuation at either end must prevent
+// the walk from selecting just one possible chain.
+static int
+check_boundary_chain()
+{
+    const double width = INTERSECTION_TOL / 2.0;
+    std::unique_ptr<ON_Brep> box(make_box(0.0, 0.0, 0.0, 1.0, width, 1.0));
+    if (!box)
+	return 1;
+    int top = -1;
+    for (int i = 0; i < box->m_F.Count(); ++i) {
+	if (box->m_F[i].BoundingBox().m_min.z > 0.5)
+	    top = i;
+    }
+    if (top < 0)
+	return 1;
+    box->DeleteFace(box->m_F[top], false);
+    if (!box->Compact())
+	return 1;
+
+    for (int i = 0; i < box->m_E.Count(); ++i) {
+	const ON_BrepEdge &edge = box->m_E[i];
+	if (edge.TrimCount() != 1 || edge.PointAtStart().DistanceTo(edge.PointAtEnd()) < 0.5)
+	    continue;
+	std::set<int> chain;
+	if (!boolean_boundary_chain(*box, edge, [&](int index) { return chain.insert(index).second; }) ||
+	    chain.size() != 3 || chain.count(i))
+	    return 1;
+
+	const ON_BrepVertex *end = edge.Vertex(1);
+	for (int j = 0; j < end->EdgeCount(); ++j) {
+	    ON_BrepEdge &branch = box->m_E[end->m_ei[j]];
+	    if (branch.TrimCount() != 2)
+		continue;
+	    box->DeleteTrim(*branch.Trim(0), false);
+	    return boolean_boundary_chain(*box, edge, [](int) { return true; }) ? 1 : 0;
+	}
+    }
+    return 1;
+}
+
+
 static int
 check_lifted_trim_samples()
 {
@@ -1081,6 +1125,7 @@ main(int, char *argv[])
     failures += check_section_joint();
     failures += check_section_partition();
     failures += check_cap_chart();
+    failures += check_boundary_chain();
     failures += check_lifted_trim_samples();
     failures += check_trim_projection();
     failures += check_model_projection();
