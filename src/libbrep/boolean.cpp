@@ -21439,6 +21439,20 @@ add_elements(
 	return added;
     }
 
+    // Cancel the out-and-back pair before it can take the mate
+    // needed by the surviving trim. Keep that trim's section data.
+    for (int i = 0; loop.Count() > 3 && i < loop.Count(); ++i) {
+	const int back = (i + 1) % loop.Count();
+	const int last = (i + 2) % loop.Count();
+	if (!boolean_repeated_trim(*srf, *loop[i], *loop[back], *loop[last]))
+	    continue;
+	delete loop[i];
+	delete loop[back];
+	loop.Remove(std::max(i, back));
+	loop.Remove(std::min(i, back));
+	i = -1;
+    }
+
     ON_BrepLoop &breploop = brep->NewLoop(loop_type, face);
     const double seam_model_tolerance = output_model_tolerance;
 

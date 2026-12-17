@@ -13,6 +13,7 @@ changes made.  See document footer for additional details.
 --- 202X-XX-XX  Release 7.48.0                                     ---
 ----------------------------------------------------------------------
 
+* fixed B-Rep cuts with retraced trim segments - Cliff Yapp
 * preserved short boundary edges in B-Rep cuts - Cliff Yapp
 * fixed B-Rep trim checks near spline knots - Cliff Yapp
 * fixed B-Rep cuts at trimmed cylinder tangencies - Cliff Yapp

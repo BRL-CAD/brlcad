@@ -1076,6 +1076,39 @@ check_boundary_chain()
 
 
 static int
+check_repeated_trim()
+{
+    ON_PlaneSurface plane(ON_xy_plane);
+    for (int i = 0; i < 2; ++i) {
+	if (!plane.SetExtents(i, ON_Interval(0.0, 1.0), true))
+	    return 1;
+    }
+    const ON_2dPoint a(0.25, 0.5), b(0.75, 0.5);
+    const ON_LineCurve forward(a, b), back(b, a);
+    const ON_LineCurve rounded(ON_2dPoint(a.x, std::nextafter(a.y, 1.0)), b);
+    const ON_LineCurve shifted(ON_2dPoint(a.x, a.y + INTERSECTION_TOL / 2.0), b);
+    if (!boolean_repeated_trim(plane, rounded, back, forward) ||
+	boolean_repeated_trim(plane, forward, forward, back) ||
+	boolean_repeated_trim(plane, shifted, back, forward))
+	return 1;
+
+    // Equal endpoints alone cannot distinguish a lens from a retrace.
+    ON_NurbsCurve arc(2, false, 3, 3);
+    if (!arc.MakeClampedUniformKnotVector(1.0) ||
+	!arc.SetCV(0, ON_3dPoint(b)) ||
+	!arc.SetCV(1, ON_3dPoint(0.5, 0.5 + INTERSECTION_TOL, 0.0)) ||
+	!arc.SetCV(2, ON_3dPoint(a)) ||
+	boolean_repeated_trim(plane, forward, arc, forward))
+	return 1;
+
+    // Amplify the one-ulp shift into a resolvable model displacement.
+    if (!plane.SetExtents(1, ON_Interval(0.0, INTERSECTION_TOL / ON_EPSILON), false))
+	return 1;
+    return boolean_repeated_trim(plane, rounded, back, forward) ? 1 : 0;
+}
+
+
+static int
 check_lifted_trim_samples()
 {
     const double step = ON_ZERO_TOLERANCE / 4.0;
@@ -1126,6 +1159,7 @@ main(int, char *argv[])
     failures += check_section_partition();
     failures += check_cap_chart();
     failures += check_boundary_chain();
+    failures += check_repeated_trim();
     failures += check_lifted_trim_samples();
     failures += check_trim_projection();
     failures += check_model_projection();
