@@ -71,6 +71,8 @@ namespace {
 
 constexpr size_t DEFAULT_SEMANTIC_RAYS = 4096;
 constexpr int DEFAULT_COMPONENT_TIMEOUT_MS = 60000;
+// A late Boolean failure can follow more than a MiB of diagnostics.
+constexpr size_t MAX_CAPTURE_BYTES = 16 * 1024 * 1024;
 constexpr double PARTITION_ERROR_LIMIT = 0.01;
 constexpr double CHORD_ERROR_LIMIT = 0.01;
 constexpr double ESTIMATE_ERROR_LIMIT = 0.05;
@@ -234,10 +236,6 @@ private:
 	return 0;
     }
 
-    /* DEBUG_BREP_BOOLEAN can emit more than one MiB before a late tree node
-     * fails.  Preserve enough of the child log to retain the terminal
-     * diagnostic while keeping corpus failures bounded. */
-    static constexpr size_t MAX_CAPTURE_BYTES = 16 * 1024 * 1024;
     FILE *stream;
     size_t written;
     struct bu_hook_list saved_hooks = BU_HOOK_LIST_INIT_ZERO;
@@ -1046,8 +1044,69 @@ accepted_semantics(const ComponentResult &result)
 
 
 static int
-run_classification_self_test()
+run_component_process(const char **args, int timeout_ms, bool &timed_out, std::string &output)
 {
+    struct bu_process *process = NULL;
+    bu_process_create(&process, args, BU_PROCESS_HIDE_WINDOW | BU_PROCESS_OUT_EQ_ERR);
+    if (!process)
+	return -1;
+
+    // bu_process_wait_n closes the pipes before waiting. A diagnostic
+    // outside bu_log (e.g. perror in the prep cache) can then kill the
+    // child with SIGPIPE. Drain even after reaching the capture limit.
+    constexpr int poll_ms = 10;
+    constexpr int64_t usec_per_ms = 1000;
+    const int64_t deadline = bu_gettime() + timeout_ms * usec_per_ms;
+    const int fd = bu_process_fileno(process, BU_PROCESS_STDOUT);
+    int remaining_ms = timeout_ms;
+    while (remaining_ms > 0) {
+	const int ready = bu_fd_read_ready(fd, std::min(remaining_ms, poll_ms));
+	if (ready > 0) {
+	    char buffer[BUFSIZ];
+	    const int count = bu_process_read_n(process, BU_PROCESS_STDOUT,
+		sizeof(buffer), buffer);
+	    if (!count)
+		break;
+	    if (count > 0) {
+		output.append(buffer, std::min<size_t>(count, MAX_CAPTURE_BYTES - output.size()));
+	    } else if (errno != EINTR) {
+		output += "Unable to read component output.";
+		break;
+	    }
+	} else if (ready < 0 && errno != EINTR) {
+	    output += "Unable to poll component output.";
+	    break;
+	} else if (!ready && bu_process_poll(process, NULL) != 0) {
+	    // A descendant may still have the write end open.
+	    break;
+	}
+	const int64_t left = deadline - bu_gettime();
+	remaining_ms = static_cast<int>((left + usec_per_ms - 1) / usec_per_ms);
+    }
+
+    // EOF can precede process exit. Give the child only its remaining
+    // budget. A zero wait would disable the timeout in bu_process_wait_n.
+    const int status = bu_process_wait_n(&process, std::max(1, remaining_ms));
+    // The process API uses the same status for a signal and a timeout.
+    timed_out = status == ERROR_PROCESS_ABORTED && bu_gettime() >= deadline;
+    return status;
+}
+
+
+static int
+run_classification_self_test(const Options &options)
+{
+    // Exercise the same output pipe as the corpus children, including
+    // diagnostics that go directly to the standard streams.
+    const char *args[] = {options.executable.c_str(), "--help", NULL};
+    bool timed_out = false;
+    std::string output;
+    if (run_component_process(args, options.timeout_ms, timed_out, output) ||
+	timed_out || output.find("--database") == std::string::npos) {
+	std::fprintf(stderr, "could not capture component process diagnostics\n");
+	return 1;
+    }
+
     const ON_Interval wall(1.0, 1.0 + 0.25 * BN_TOL_DIST);
     const double tight = 0.1 * wall.Length();
     if (!RequiredInterval::matches_distances(wall, wall.Min(), wall.Max(), tight) ||
@@ -1798,18 +1857,16 @@ run_parent(const Options &options)
 	    }
 	    child_arguments.push_back(NULL);
 
-	    struct bu_process *process = NULL;
-	    bu_process_create(&process, child_arguments.data(),
-		BU_PROCESS_HIDE_WINDOW | BU_PROCESS_OUT_EQ_ERR);
-	    int status = process ? bu_process_wait_n(&process,
-		options.timeout_ms) : -1;
+	    bool timed_out = false;
+	    std::string output;
+	    int status = run_component_process(child_arguments.data(), options.timeout_ms,
+		timed_out, output);
 	    const bool have_result = bu_file_exists(temporary.c_str(), NULL);
 	    if (have_result && !append_file(report, temporary)) {
 		status = -1;
 	    }
 	    if (!have_result) {
-		const char *outcome = status == ERROR_PROCESS_ABORTED ?
-		    "timeout" : "process_failure";
+		const char *outcome = timed_out ? "timeout" : "process_failure";
 		ComponentResult failure = process_failure_result(database,
 		    component, outcome, status);
 		const std::string stage = read_text(stage_file);
@@ -1819,6 +1876,8 @@ run_parent(const Options &options)
 		    failure.detail += "; last stage: " + stage;
 		if (!crash.empty())
 		    failure.detail += "; " + crash;
+		if (!output.empty())
+		    failure.detail += "; process output: " + output;
 		if (!log.empty())
 		    failure.detail += "; captured log: " + log;
 		const std::string row = result_csv(failure);
@@ -1867,7 +1926,7 @@ main(int argc, char **argv)
 	return 1;
     }
     if (options.classification_self_test) {
-	return run_classification_self_test();
+	return run_classification_self_test(options);
     }
     return options.child ? run_child(options) : run_parent(options);
 }
