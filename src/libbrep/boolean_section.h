@@ -499,6 +499,39 @@ boolean_retraced_trim(const ON_Surface &surface, const ON_Curve &first,
 }
 
 
+// An existing polygonal rim can run along both sides of a narrow
+// face within the comparison tolerance. Identify a single edge
+// before considering what surface lies on its other side.
+template <typename Matches>
+inline const ON_BrepTrim *
+boolean_polygonal_rim(const ON_BrepLoop &loop, const ON_Curve &model,
+    double limit, Matches matches)
+{
+    if (model.Degree() != 1 || model.SpanCount() < 2)
+	return nullptr;
+    const ON_3dPoint start = model.PointAtStart(), end = model.PointAtEnd();
+    if (start.DistanceTo(end) <= 2.0 * limit)
+	return nullptr;
+
+    const ON_BrepTrim *found = nullptr;
+    for (int i = 0; i < loop.TrimCount(); ++i) {
+	const ON_BrepTrim *trim = loop.Trim(i);
+	const ON_BrepEdge *edge = trim ? trim->Edge() : nullptr;
+	if (!edge || edge->Degree() != 1)
+	    continue;
+	const ON_BoundingBox bounds = edge->BoundingBox();
+	if (bounds.MinimumDistanceTo(start) > limit || bounds.MinimumDistanceTo(end) > limit)
+	    continue;
+	if (!matches(*edge))
+	    continue;
+	if (found || edge->SpanCount() < 2)
+	    return nullptr;
+	found = trim;
+    }
+    return found;
+}
+
+
 // A previous cut can divide a shared rim. Locate both ends on the
 // outer loop, then compare the complete path through the edge that
 // generated the fragmented events. A nearby vertex alone cannot

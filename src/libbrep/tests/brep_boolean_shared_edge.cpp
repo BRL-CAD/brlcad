@@ -1282,6 +1282,59 @@ check_bezier_lift()
 
 
 static int
+check_polygonal_rim()
+{
+    const double limit = INTERSECTION_TOL;
+    const double width = 1.5 * limit;
+    std::unique_ptr<ON_Brep> box(make_box(0, 0, 0, 1, width, 1));
+    if (!box)
+	return 1;
+    // Give both long sides of the top face independent polygonal fits.
+    const ON_BrepLoop *top = nullptr;
+    for (int i = 0; i < box->m_F.Count(); ++i) {
+	if (box->m_F[i].BoundingBox().m_min.z > 0.5)
+	    top = box->m_F[i].OuterLoop();
+    }
+    if (!top)
+	return 1;
+    const ON_BrepTrim *near_side = nullptr;
+    for (int i = 0; i < top->TrimCount(); ++i) {
+	const ON_BrepTrim *trim = top->Trim(i);
+	ON_BrepEdge *edge = trim->Edge();
+	if (!edge)
+	    return 1;
+	const ON_3dPoint p = edge->PointAtStart(), q = edge->PointAtEnd();
+	if (p.DistanceTo(q) < width * 2.0)
+	    continue;
+	if (p.y < width / 2.0)
+	    near_side = trim;
+	ON_Polyline points;
+	points.Append(p);
+	points.Append(ON_Line(p, q).PointAt(0.5));
+	points.Append(q);
+	if (!edge->ChangeEdgeCurve(box->AddEdgeCurve(new ON_PolylineCurve(points))))
+	    return 1;
+    }
+    const auto find = [&](double offset, double bow) {
+	ON_Polyline points;
+	points.Append(ON_3dPoint(1, offset, 1));
+	points.Append(ON_3dPoint(0.5, offset, 1 + bow));
+	points.Append(ON_3dPoint(0, offset, 1));
+	const ON_PolylineCurve cut(points);
+	return boolean_polygonal_rim(*top, cut, limit, [&](const ON_BrepEdge &edge) {
+	    return brep_curves_coincident(cut, edge, limit);
+	});
+    };
+    if (!near_side || find(0.0, 0.0) != near_side ||
+	find(width / 2.0, 0.0) || find(0.0, width)) {
+	bu_log("Did not distinguish a polygonal rim from two nearby sides or a bowed cut\n");
+	return 1;
+    }
+    return 0;
+}
+
+
+static int
 check_divided_rim()
 {
     std::unique_ptr<ON_Brep> box(make_box(0, 0, 0, 1, 1, 1));
@@ -1530,6 +1583,7 @@ main(int, char *argv[])
     failures += check_section_partition();
     failures += check_cap_chart();
     failures += check_bezier_lift();
+    failures += check_polygonal_rim();
     failures += check_divided_rim();
     failures += check_boundary_chain();
     failures += check_partition_corner();

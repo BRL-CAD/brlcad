@@ -2633,7 +2633,8 @@ matching_rim_trim(const ON_Curve &curve, const ON_Interval &span,
 
 
 static bool
-is_same_surface(const ON_Surface *surf1, const ON_Surface *surf2, const char **ruled = nullptr);
+is_same_surface(const ON_Surface *surf1, const ON_Surface *surf2,
+    const char **ruled = nullptr, double analytic_tolerance = INTERSECTION_TOL);
 
 
 static bool
@@ -2760,6 +2761,25 @@ struct BooleanBoundarySection {
 	    match = shared ? BoundaryMatch::SharedSupport : BoundaryMatch::WholeEdge;
 	}
 	return match;
+    }
+
+    // Two intersections with the same wall can have independent
+    // polygonal fits. Their crossings bound artificial strips. Require
+    // one existing rim along the entire clipped section and a common
+    // supporting wall at roundoff before omitting a cut on this side.
+    bool follows_shared_rim() const
+    {
+	const ON_BrepLoop *outer = face.OuterLoop();
+	if (!outer)
+	    return false;
+	const double limit = boolean_loop_closure_tolerance(INTERSECTION_TOL);
+	const auto matches = [&](const ON_BrepEdge &edge) {
+	    ON_Interval span;
+	    return matching_rim_span(model, edge, limit, span, BooleanCurveMatch::SharedBoundary);
+	};
+	const auto *mate = opposite_trim(boolean_polygonal_rim(*outer, model, limit, matches));
+	return mate && !mate->Face()->IsPlanar() &&
+	    is_same_surface(mate->SurfaceOf(), peer.SurfaceOf(), nullptr, ON_ZERO_TOLERANCE);
     }
 
     bool match_outer_edge(int index) const
@@ -19261,7 +19281,8 @@ cones_have_same_locus(const ON_Surface *first_surface,
 
 
 static bool
-is_same_surface(const ON_Surface *surf1, const ON_Surface *surf2, const char **ruled)
+is_same_surface(const ON_Surface *surf1, const ON_Surface *surf2,
+    const char **ruled, double analytic_tolerance)
 {
     if (!surf1 || !surf2)
 	return false;
@@ -19271,8 +19292,8 @@ is_same_surface(const ON_Surface *surf1, const ON_Surface *surf2, const char **r
     // makes it refine an area instead of an isolated intersection.
     if (coincident_revolution_patches(surf1, surf2, ON_ZERO_TOLERANCE) ||
 	brep_boolean_same_torus(surf1, surf2) ||
-	cylinders_have_same_locus(surf1, surf2, INTERSECTION_TOL) ||
-	cones_have_same_locus(surf1, surf2, INTERSECTION_TOL))
+	cylinders_have_same_locus(surf1, surf2, analytic_tolerance) ||
+	cones_have_same_locus(surf1, surf2, analytic_tolerance))
 	return true;
 
     const ON_NurbsSurface *a = ON_NurbsSurface::Cast(surf1);
@@ -29355,6 +29376,40 @@ resolve_section_crossings(ON_ClassArray<SharedSSICurve> &sections,
 }
 
 
+// Leave a rim in place when it connects another section to the
+// boundary. Its endpoint can be a required corner on the other face.
+static void
+remove_isolated_rim_sections(ON_ClassArray<LinkedCurve> &curves, int index,
+    const ON_SimpleArray<TrimmedFace *> &faces, const ON_ClassArray<SharedSSICurve> &sections)
+{
+    const ON_BrepFace *face = faces[index]->m_face;
+    if (!face)
+	return;
+    for (int i = curves.Count() - 1; i >= 0; --i) {
+	const auto &chain = curves[i].m_ssi_curves;
+	if (chain.Count() != 1 || !chain[0].m_curve)
+	    continue;
+	const auto *data = BooleanSectionData::Get(*chain[0].m_curve);
+	if (!data || data->index < 0 || data->index >= sections.Count())
+	    continue;
+	const auto &cut = sections[data->index];
+	const int side = cut.m_face_index[0] == index ? 0 : 1;
+	if (cut.m_face_index[side] != index || !cut.m_curve)
+	    continue;
+	const int peer = cut.m_face_index[1 - side];
+	const ON_BrepFace *other = faces[peer]->m_face;
+	if (!other)
+	    continue;
+	const BooleanBoundarySection section{*face, *other, *cut.m_curve, nullptr};
+	if (!section.follows_shared_rim())
+	    continue;
+	if (DebugPlot::current)
+	    plot_face_sections("shared_rim", index, *face, chain, i);
+	curves.Remove(i);
+    }
+}
+
+
 // At a shared rim the incident cap and wall can supply the same
 // isocurve, but one may split it at a seam. Keep those vertices.
 // Linking both copies would make a zero-area out-and-back loop.
@@ -29673,6 +29728,8 @@ get_evaluated_faces(
 	prefer_subdivided_sections(curves_array[i], brep1, brep2);
 	ON_ClassArray<LinkedCurve> linked_curves = link_curves(curves_array[i],
 	    first, i, brep1, brep2, model_bounds, classification.m_overlaps);
+	if (operation == BOOLEAN_UNION)
+	    remove_isolated_rim_sections(linked_curves, i, original_faces, shared_curves);
 	if (DebugPlot::current && first->m_face) {
 	    // Curve() builds a cache. Trace copies so plotting cannot
 	    // influence the linked curves used by the splitter.
