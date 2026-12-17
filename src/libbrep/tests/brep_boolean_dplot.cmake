@@ -32,6 +32,28 @@ foreach(section surfaces ssx linkedcurves splitfaces)
   endif()
 endforeach()
 
+# Both faces see the same section. Only one uses it as an interior cut.
+file(READ "${logs}.sections.csv" trace)
+if(NOT trace MATCHES "incoming,([0-9]+),([0-9]+),([0-9]+),")
+  message(FATAL_ERROR "Missing section identifiers in ${logs}.sections.csv")
+endif()
+set(face "${CMAKE_MATCH_1}")
+set(peer "${CMAKE_MATCH_2}")
+set(section "${CMAKE_MATCH_3}")
+foreach(row
+    "incoming,${peer},${face},${section},"
+    "retained,${face},${peer},${section},"
+    "linked,${face},${peer},${section},-1,[0-9]+,-1,[0-9]+,"
+    "outside,[0-9]+,-1,-1,-1,[0-9]+,-1,-1,"
+    "kept,[0-9]+,-1,-1,[0-9]+,[0-9]+,0,[0-9]+,")
+  if(NOT trace MATCHES "${row}")
+    message(FATAL_ERROR "Missing section trace row matching ${row}")
+  endif()
+endforeach()
+if(trace MATCHES "retained,${peer},${face},${section},")
+  message(FATAL_ERROR "Section ${section} survived boundary filtering on both faces")
+endif()
+
 function(check_plot command expected)
   execute_process(
     COMMAND "${MGED}" -c test.g "dplot ${command}"

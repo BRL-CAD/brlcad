@@ -27939,6 +27939,50 @@ classify_coplanar_trimmed_face(
 }
 
 
+// A boundary trace can connect two independent cuts before classification.
+// Follow the original section number through linking and splitting, even
+// when an intermediate curve is reversed or only part of it survives.
+static void
+plot_section_curve(const char *stage, int face, int peer, int group, int loop,
+    int index, const ON_Surface &surface, const ON_Curve *curve)
+{
+    if (!curve)
+	return;
+    const auto *data = BooleanSectionData::Get(*curve);
+    const ON_3dPoint a = curve->PointAtStart(), b = curve->PointAtEnd();
+    const ON_3dPoint p = surface.PointAt(a.x, a.y), q = surface.PointAt(b.x, b.y);
+    DebugPlot::current->sections << stage << ',' << face << ',' << peer << ','
+	<< (data ? data->index : -1) << ',' << (data && data->source ? data->source->m_trim_index : -1)
+	<< ',' << group << ',' << loop << ',' << index
+	<< ',' << p.x << ',' << p.y << ',' << p.z << ',' << q.x << ',' << q.y << ',' << q.z << '\n';
+}
+
+
+static void
+plot_face_sections(const char *stage, int face, const ON_Surface &surface,
+    const ON_ClassArray<SSICurve> &curves, int chain = -1)
+{
+    for (int i = 0; i < curves.Count(); ++i)
+	plot_section_curve(stage, face, curves[i].m_peer_face_index, chain, -1,
+	    i, surface, curves[i].m_curve);
+}
+
+
+static void
+plot_classified_face(int face, int piece, const TrimmedFace &part)
+{
+    const char *stage = part.m_belong_to_final == TrimmedFace::BELONG ? "kept" :
+	(part.m_belong_to_final == TrimmedFace::NOT_BELONG ? "rejected" : "unknown");
+    const auto trace = [&](int loop, const ON_SimpleArray<ON_Curve *> &curves) {
+	for (int i = 0; i < curves.Count(); ++i)
+	    plot_section_curve(stage, face, -1, piece, loop, i, *part.m_face, curves[i]);
+    };
+    trace(0, part.m_outerloop);
+    for (size_t i = 0; i < part.m_innerloop.size(); ++i)
+	trace(static_cast<int>(i + 1), part.m_innerloop[i]);
+}
+
+
 static void
 categorize_trimmed_faces(
     ON_ClassArray<ON_SimpleArray<TrimmedFace *> > &trimmed_faces,
@@ -28173,6 +28217,14 @@ categorize_trimmed_faces(
 		}
 		default:
 		    throw GeometryGenerationError("Unexpected Boolean face location.\n");
+	    }
+	    if (DebugPlot::current && classification_parameter.IsValid()) {
+		const ON_3dPoint p = splitted[j]->m_face->PointAt(
+		    classification_parameter.x, classification_parameter.y);
+		const char *location = face_location == INSIDE_BREP ? "inside" :
+		    (face_location == OUTSIDE_BREP ? "outside" : "surface");
+		DebugPlot::current->sections << location << ',' << i << ",-1,-1,-1,"
+		    << j << ",-1,-1," << p.x << ',' << p.y << ',' << p.z << ",,,\n";
 	    }
 	    if (DEBUG_BREP_BOOLEAN) {
 		bu_log("The trimmed face is %s the other brep.",
@@ -29269,15 +29321,13 @@ get_evaluated_faces(
     for (int i = 0; i < original_faces.Count(); i++) {
 	BooleanFailureFaceScope failure_face_scope(i);
 	TrimmedFace *first = original_faces[i];
-	const int curves_before_boundary_filter = curves_array[i].Count();
+	if (DebugPlot::current && first->m_face)
+	    plot_face_sections("incoming", i, *first->m_face, curves_array[i]);
 	// A curve fully coincident with the trim boundary cannot partition a
 	// face.  Keeping it can link that boundary segment to an interior cut.
 	remove_face_boundary_ssi_curves(curves_array[i], *first);
-	if (DEBUG_BREP_BOOLEAN && (i == 13 || i == 20)) {
-	    bu_log("Boolean source face %d SSI curves before/after boundary "
-		"filter %d/%d.\n", i, curves_before_boundary_filter,
-		curves_array[i].Count());
-	}
+	if (DebugPlot::current && first->m_face)
+	    plot_face_sections("retained", i, *first->m_face, curves_array[i]);
 	if (classification.m_exterior_faces.count(i))
 	    curves_array[i].Empty();
 	normalize_periodic_ssi_parameter_curves(curves_array[i],
@@ -29285,17 +29335,16 @@ get_evaluated_faces(
 	prefer_subdivided_sections(curves_array[i], brep1, brep2);
 	ON_ClassArray<LinkedCurve> linked_curves = link_curves(curves_array[i],
 	    first, i, brep1, brep2, model_bounds, classification.m_overlaps);
-	if (DEBUG_BREP_BOOLEAN && (i == 13 || i == 20)) {
-	    bu_log("Boolean source face %d retained %d linked SSI curves.\n",
-		i, linked_curves.Count());
-	}
 	if (DebugPlot::current && first->m_face) {
 	    // Curve() builds a cache. Trace copies so plotting cannot
 	    // influence the linked curves used by the splitter.
 	    ON_ClassArray<LinkedCurve> copies(linked_curves);
 	    ON_SimpleArray<const ON_Curve *> curves;
-	    for (int k = 0; k < copies.Count(); ++k)
+	    for (int k = 0; k < copies.Count(); ++k) {
+		plot_face_sections("linked", i, *first->m_face, copies[k].m_ssi_curves, k);
 		curves.Append(copies[k].Curve());
+	    }
+	    DebugPlot::current->sections.flush();
 	    DebugPlot::current->LinkedCurves(first->m_face->SurfaceOf(), curves);
 	}
 
@@ -29367,6 +29416,16 @@ get_evaluated_faces(
 	throw;
     }
     report_boolean_manifold_shadow(manifold_shadow, trimmed_faces, true);
+
+    if (DebugPlot::current) {
+	for (int i = 0; i < trimmed_faces.Count(); ++i) {
+	    for (int j = 0; j < trimmed_faces[i].Count(); ++j) {
+		const TrimmedFace *piece = trimmed_faces[i][j];
+		if (piece && piece->m_face)
+		    plot_classified_face(i, j, *piece);
+	    }
+	}
+    }
 
     if (DEBUG_BREP_BOOLEAN) {
 	for (int face_index = 0; face_index < trimmed_faces.Count();

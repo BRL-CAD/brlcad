@@ -96,6 +96,12 @@ BooleanPlotScope::BooleanPlotScope(const ON_Brep *a, const ON_Brep *b, int opera
     plot->loops.imbue(std::locale::classic());
     plot->loops << std::setprecision(std::numeric_limits<double>::max_digits10)
 	<< "dplot_loops 1 " << operation << "\n";
+    plot->sections.open(prefix + ".dplot.sections.csv");
+    if (!plot->sections)
+	bu_log("Cannot write Boolean section trace in %s\n", directory);
+    plot->sections.imbue(std::locale::classic());
+    plot->sections << std::setprecision(std::numeric_limits<double>::max_digits10)
+	<< "stage,face,peer,section,source_trim,group,loop,curve,x0,y0,z0,x1,y1,z1\n";
     plot->Surfaces(a, b);
     DebugPlot::current = plot.get();
     bu_log("Boolean evaluation %lu trace %s.dplot\n", call, prefix.c_str());
@@ -106,6 +112,11 @@ BooleanPlotScope::~BooleanPlotScope()
 {
     DebugPlot::current = previous;
     if (plot) {
+	if (plot->sections.is_open()) {
+	    plot->sections.close();
+	    if (!plot->sections)
+		bu_log("Error writing Boolean section trace\n");
+	}
 	if (plot->pairs.is_open()) {
 	    plot->pairs.close();
 	    if (!plot->pairs)

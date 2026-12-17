@@ -843,10 +843,28 @@ Omit the filter to record all attempts. A retry may change the operand order or 
 A shortcut that bypasses the evaluator produces no trace.
 Leave `LIBBREP_DPLOT` unset for normal use, particularly for batch conversions and timing comparisons.
 
-For each selected call, the evaluator writes `bool_<pid>_<call>_<time>.dplot`, the associated `.plot3` wireframes, `.dplot.pairs` and `.dplot.loops` files.
+For each selected call, the evaluator writes `bool_<pid>_<call>_<time>.dplot`, the associated `.plot3` wireframes, and the `.dplot.pairs`, `.dplot.loops` and `.dplot.sections.csv` files.
 Keep each set together. In the examples below, substitute the generated log path for `bool1.dplot`.
 The loop records are flushed as the evaluation proceeds, so you can inspect completed arrangements even if a later stage fails.
 The surface and face log is written when the attempt exits.
+
+===== Following a cut through a face
+
+If a wall disappears, check how the evaluator partitioned it before investigating the classification sample.
+For example, two cuts across a wall can become a single path when a third curve follows the existing boundary between them.
+The resulting piece can span both sides of the other solid.
+
+Open `bool1.dplot.sections.csv` and filter by `face`.
+Face numbers start at zero with the left operand, followed by the right operand.
+The same `section` number identifies both traces of an intersection in this attempt.
+For an inherited boundary, `source_trim` identifies the original trim in the operand that owns the face.
+An index of `-1` means the value is unavailable or inapplicable.
+Coordinates are in model space.
+
+* Compare `incoming` and `retained` rows to find sections removed or shortened by the face boundary filter.
+* Each `linked` group is a chain passed to the splitter. Read its curves in order and compare their endpoints with the retained sections.
+* For subsequent rows, `group` identifies a split piece on that face. An `inside`, `outside` or `surface` row gives the classification point in `x0,y0,z0` when a point was used. Some pieces are classified by other means.
+* The `kept`, `rejected` and `unknown` rows record the trims after classification, before assembly. Loop zero is the outer boundary. Trimming or rebuilding a curve can lose its section number. In that case use the endpoint coordinates to compare it with the linked curves.
 
 ===== Finding slow or repeated Boolean operations
 
