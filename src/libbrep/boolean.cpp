@@ -41563,6 +41563,12 @@ boolean_pinched_planar_loop(const ON_Brep &brep)
 
 
 static int
+boolean_in_order(ON_Brep *result, const ON_Brep *first, const ON_Brep *second,
+    op_type operation, brep_boolean_failure_info *failure, BrepBooleanStrategy strategy,
+    bool retry_ownership = false);
+
+
+static int
 evaluate_boolean(ON_Brep *evaluated_brep, const ON_Brep *brep1,
     const ON_Brep *brep2, op_type operation,
     double max_corner_motion = BREP_EDGE_MISS_TOLERANCE,
@@ -41680,7 +41686,7 @@ evaluate_boolean(ON_Brep *evaluated_brep, const ON_Brep *brep1,
 	// work budget. On failure retry with the original face indices.
 	ON_Brep result;
 	brep_boolean_failure_info trial;
-	const int status = ON_Boolean(&result, left ? left.get() : brep1,
+	const int status = boolean_in_order(&result, left ? left.get() : brep1,
 	    right ? right.get() : brep2, operation, &trial, strategy);
 	record_boolean_intersection_candidates(trial.intersection_candidates);
 	record_boolean_intersection_events(trial.intersection_events);
@@ -42685,15 +42691,53 @@ boolean_failure(ON_Brep *evaluated_brep, int status, const char *detail)
 }
 
 
-int
-ON_Boolean(ON_Brep *evaluated_brep, const ON_Brep *brep1,
+// Refinement may have replaced a failed arrangement and its face
+// classification. Check for a choice of boundary owner on the original
+// operands, only after the usual attempts to close the union have failed.
+static bool
+boolean_union_has_common_support(const ON_Brep &a, const ON_Brep &b)
+{
+    for (int i = 0; i < a.m_F.Count(); ++i) {
+	const ON_BrepFace &first = a.m_F[i];
+	const ON_BoundingBox bounds = first.BoundingBox();
+	for (int j = 0; j < b.m_F.Count(); ++j) {
+	    const ON_BrepFace &second = b.m_F[j];
+	    if (bounds.MinimumDistanceTo(second.BoundingBox()) > INTERSECTION_TOL)
+		continue;
+	    const ON_Surface *left = first.SurfaceOf();
+	    const ON_Surface *right = second.SurfaceOf();
+	    if (planar_surfaces_are_coplanar(left, right)) {
+		if (!planar_face_boundaries_have_disjoint_interiors(first, second))
+		    return true;
+	    } else if (is_same_surface(left, right)) {
+		return true;
+	    }
+	}
+    }
+    return false;
+}
+
+
+// A reversed evaluation numbers the original right faces first.
+static void
+restore_boolean_face_order(brep_boolean_failure_info &diagnostic, int left, int right)
+{
+    for (int *index : {&diagnostic.face_index, &diagnostic.peer_face_index}) {
+	if (*index >= right)
+	    *index -= right;
+	else if (*index >= 0)
+	    *index += left;
+    }
+}
+
+
+static int
+boolean_in_order(ON_Brep *evaluated_brep, const ON_Brep *brep1,
     const ON_Brep *brep2, op_type operation,
-    struct brep_boolean_failure_info *failure, BrepBooleanStrategy strategy)
+    struct brep_boolean_failure_info *failure, BrepBooleanStrategy strategy,
+    bool retry_ownership)
 {
     const bool prefer_planar = strategy == BrepBooleanStrategy::Polyhedral;
-    struct brep_boolean_failure_info local;
-    if (!failure)
-	failure = &local;
     BooleanEvaluationScope evaluation_scope(failure);
     if (evaluated_brep == NULL) {
 	record_boolean_failure(BREP_BOOLEAN_FAILURE_STAGE_INPUT_VALIDATION,
@@ -42954,14 +42998,8 @@ ON_Boolean(ON_Brep *evaluated_brep, const ON_Brep *brep1,
 		    second ? second.get() : right, operation);
 	    } catch (const BooleanBudgetExceeded &) {
 		// Report the exhausted operation in the caller's face order.
-		if (swap_operands) {
-		    for (int *index : {&diagnostic.face_index, &diagnostic.peer_face_index}) {
-			if (*index >= brep2->m_F.Count())
-			    *index -= brep2->m_F.Count();
-			else if (*index >= 0)
-			    *index += brep1->m_F.Count();
-		    }
-		}
+		if (swap_operands)
+		    restore_boolean_face_order(diagnostic, brep1->m_F.Count(), brep2->m_F.Count());
 		*failure = diagnostic;
 		throw;
 	    } catch (const GeometryGenerationError &) {
@@ -43075,6 +43113,29 @@ ON_Boolean(ON_Brep *evaluated_brep, const ON_Brep *brep1,
 		}
 	    }
 	}
+	// Either operand can own a common boundary. If the assembled
+	// union cannot pair its edges, try the opposite ownership once
+	// under the same work budget. Nested shell reductions and the
+	// reversed evaluation cannot start another ownership retry.
+	if (retry_ownership && unresolved_union() &&
+	    failure->stage == BREP_BOOLEAN_FAILURE_STAGE_OUTPUT_VALIDATION &&
+	    boolean_union_has_common_support(*brep1, *brep2)) {
+	    brep_boolean_failure_info trial;
+	    const int reversed = boolean_in_order(evaluated_brep, brep2, brep1,
+		operation, &trial, strategy);
+	    if (reversed == BREP_BOOLEAN_BUDGET_EXCEEDED || reversed == BREP_BOOLEAN_INTERNAL_ERROR) {
+		restore_boolean_face_order(trial, brep1->m_F.Count(), brep2->m_F.Count());
+		*failure = trial;
+		return reversed;
+	    }
+	    if (reversed == BREP_BOOLEAN_SUCCESS &&
+		boolean_maximum_trim_gap(*evaluated_brep) <= BN_TOL_DIST &&
+		!boolean_pinched_planar_loop(*evaluated_brep)) {
+		*failure = trial;
+		return reversed;
+	    }
+	    // Otherwise report the original failure in caller face order.
+	}
 	if (status < BREP_BOOLEAN_SUCCESS) {
 	    if (status == BREP_BOOLEAN_BUDGET_EXCEEDED) {
 		record_boolean_failure(
@@ -43141,6 +43202,18 @@ ON_Boolean(ON_Brep *evaluated_brep, const ON_Brep *brep1,
 	return boolean_failure(evaluated_brep, BREP_BOOLEAN_INTERNAL_ERROR,
 	    "unexpected non-standard exception");
     }
+}
+
+
+int
+ON_Boolean(ON_Brep *evaluated_brep, const ON_Brep *brep1,
+    const ON_Brep *brep2, op_type operation,
+    struct brep_boolean_failure_info *failure, BrepBooleanStrategy strategy)
+{
+    brep_boolean_failure_info local;
+    if (!failure)
+	failure = &local;
+    return boolean_in_order(evaluated_brep, brep1, brep2, operation, failure, strategy, true);
 }
 
 

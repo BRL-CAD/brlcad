@@ -986,6 +986,16 @@ add_brep_boolean_success_case(
   --require-interval 10650,-2000,2345.367441356112,0,1,0,1284.350472141392,3260
 )
 
+# Both walls share the same cylindrical cut. Giving the curved
+# wall first choice of the common boundary left ten unpaired edges.
+foreach(order ownership ownership_reversed)
+  add_brep_boolean_success_case(
+    brep_boolean_interrupted_section_${order} brep_boolean_interrupted_section ${order}.r
+    --require-faces 26 --require-trim-closure --require-material-match --ray-tolerance 0.000005
+    TIMEOUT_SECONDS 90
+  )
+endforeach()
+
 # Six curved sections cross one hole on a periodic surface. Closing
 # only the two sections at the seam leaves two open boundaries.
 add_brep_boolean_success_case(
