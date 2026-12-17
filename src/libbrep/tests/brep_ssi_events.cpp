@@ -1487,6 +1487,35 @@ make_elliptical_revolution(ON_RevSurface &surface)
 static int
 check_revolution_patch_overlap()
 {
+    // The tangent at each pole has zero rise. Both poles are
+    // beyond the heights swept by the middle band.
+    ON_RevSurface full;
+    if (!make_elliptical_revolution(full) ||
+	!full.Trim(1, ON_Interval(0.5 * ON_PI, 1.5 * ON_PI)))
+	return 1;
+    ON_RevSurface band(full);
+    if (!band.Trim(1, ON_Interval(0.75 * ON_PI, 1.25 * ON_PI)) ||
+	!coincident_revolution_patches(&full, &band, ON_ZERO_TOLERANCE) ||
+	!coincident_revolution_patches(&band, &full, ON_ZERO_TOLERANCE)) {
+	bu_log("A distant pole hid a common revolution band\n");
+	return 1;
+    }
+
+    // Keep the band identical but return to its height beyond
+    // a new knot. A second crossing there must remain possible.
+    ON_NurbsCurve *path_to_pole = ON_NurbsCurve::Cast(full.m_curve);
+    ON_3dPoint tip;
+    if (!path_to_pole ||
+	!path_to_pole->InsertKnot(band.m_curve->Domain().Max(), path_to_pole->Degree()) ||
+	!path_to_pole->GetCV(path_to_pole->CVCount() - 1, tip))
+	return 1;
+    tip.z = band.m_curve->PointAtStart().z;
+    if (!path_to_pole->SetCV(path_to_pole->CVCount() - 1, tip) ||
+	coincident_revolution_patches(&full, &band, ON_ZERO_TOLERANCE)) {
+	bu_log("Discarded a folded continuation at a shared height\n");
+	return 1;
+    }
+
     ON_RevSurface first, second;
     if (!make_elliptical_revolution(first) || !make_elliptical_revolution(second))
 	return 1;

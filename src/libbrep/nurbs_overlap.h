@@ -111,6 +111,59 @@ struct NurbsOverlapSpan {
 };
 
 
+// A meridian can be tangent to the end plane at a pole. Bound its
+// travel per unit height only where contact is possible. A discarded
+// end must lie wholly beyond the other profile's control hull in height.
+inline bool
+ordered_profile_overlap(const ON_NurbsCurve &curve, const ON_NurbsCurve &other,
+    const ON_Interval &range, const ON_3dVector &axis, double roundoff, double &stretch)
+{
+    double bound = stretch;
+    if (ordered_curve_controls(curve, axis, roundoff, &bound)) {
+	stretch = bound;
+	return true;
+    }
+    if (range == curve.Domain())
+	return false;
+
+    const ON_3dPoint origin = curve.PointAtStart();
+    const auto heights = [&](const ON_NurbsCurve &profile, ON_Interval &extent) {
+	extent.Set(DBL_MAX, -DBL_MAX);
+	for (int i = 0; i < profile.CVCount(); ++i) {
+	    ON_3dPoint p;
+	    if (!(profile.Weight(i) > 0.0) || !profile.GetCV(i, p) || !p.IsValid())
+		return false;
+	    const double height = (p - origin) * axis;
+	    extent[0] = std::min(extent[0], height);
+	    extent[1] = std::max(extent[1], height);
+	}
+	return extent.IsValid();
+    };
+    ON_Interval opposite;
+    if (!heights(other, opposite))
+	return false;
+
+    ON_NurbsCurve middle(curve);
+    for (int end : {0, 1}) {
+	if (EQUAL(range[end], curve.Domain()[end]))
+	    continue;
+	// Leave a margin for mismatches at the end of the common interval.
+	const double split = ON_Interval(curve.Domain()[end], range[end]).Mid();
+	ON_NurbsCurve tail;
+	ON_Curve *left = end ? &middle : &tail;
+	ON_Curve *right = end ? &tail : &middle;
+	ON_Interval outside;
+	if (!middle.Split(split, left, right) || !middle.Domain().Includes(range) ||
+	    !heights(tail, outside))
+	    return false;
+	const double gap = end ? outside.Min() - opposite.Max() : opposite.Min() - outside.Max();
+	if (!(gap > roundoff))
+	    return false;
+    }
+    return ordered_curve_controls(middle, axis, roundoff, &stretch);
+}
+
+
 // At a given height, a strictly ordered profile sweeps just one circle.
 // Compare the profiles at their shared knot coordinates, including the
 // part of a span beyond a knot on the other curve.
@@ -140,7 +193,7 @@ coincident_revolution_patches(const ON_Surface *first, const ON_Surface *second,
     for (const auto *curve : {p, q}) {
 	const ON_3dVector span = curve->PointAt(range.Max()) - curve->PointAt(range.Min());
 	if (!(span * axis > 2.0 * roundoff) ||
-	    !ordered_curve_controls(*curve, axis, roundoff, &stretch))
+	    !ordered_profile_overlap(*curve, curve == p ? *q : *p, range, axis, roundoff, stretch))
 	    return false;
     }
 
