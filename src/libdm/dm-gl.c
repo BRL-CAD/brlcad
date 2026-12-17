@@ -725,6 +725,18 @@ int gl_drawVList(struct dm *dmp, struct bv_vlist *vp)
     return gl_drawVList_gl(dmp, vp);
 }
 
+static void
+gl_set_wire_material(struct gl_vars *mvars, const float black[4])
+{
+    glMaterialfv(GL_FRONT_AND_BACK, GL_EMISSION, mvars->i.wireColor);
+    glMaterialfv(GL_FRONT_AND_BACK, GL_AMBIENT, black);
+    glMaterialfv(GL_FRONT_AND_BACK, GL_SPECULAR, black);
+    glMaterialfv(GL_FRONT_AND_BACK, GL_DIFFUSE, black);
+
+    if (mvars->transparency_on)
+	glDisable(GL_BLEND);
+}
+
 int gl_drawVList_gl(struct dm *dmp, struct bv_vlist *vp)
 {
     struct gl_vars *mvars = (struct gl_vars *)dmp->i->m_vars;
@@ -772,13 +784,7 @@ int gl_drawVList_gl(struct dm *dmp, struct bv_vlist *vp)
 
 		    if (mvars->lighting_on && mflag) {
 			mflag = 0;
-			glMaterialfv(GL_FRONT_AND_BACK, GL_EMISSION, mvars->i.wireColor);
-			glMaterialfv(GL_FRONT_AND_BACK, GL_AMBIENT, black);
-			glMaterialfv(GL_FRONT_AND_BACK, GL_SPECULAR, black);
-			glMaterialfv(GL_FRONT_AND_BACK, GL_DIFFUSE, black);
-
-			if (mvars->transparency_on)
-			    glDisable(GL_BLEND);
+			gl_set_wire_material(mvars, black);
 		    }
 
 		    glBegin(GL_LINE_STRIP);
@@ -879,6 +885,11 @@ int gl_drawVList_gl(struct dm *dmp, struct bv_vlist *vp)
 		    if (first == 0)
 			glEnd();
 		    first = 0;
+
+		    if (mvars->lighting_on && mflag) {
+			mflag = 0;
+			gl_set_wire_material(mvars, black);
+		    }
 #if ENABLE_POINT_SMOOTH
 		    glEnable(GL_POINT_SMOOTH);
 #endif
