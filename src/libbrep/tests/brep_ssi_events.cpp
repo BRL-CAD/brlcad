@@ -770,6 +770,47 @@ make_tapered_surface(ON_NurbsSurface &ruled_surface, double seam_fraction, doubl
 }
 
 
+// On a narrow patch at large model coordinates, extrapolating
+// bilinear weights can lose more than the intersection tolerance.
+static int
+check_thin_plane_extension()
+{
+    const double tolerance = SSI_INTERSECTION_TOLERANCE / 100.0;
+    const double width = 4.0 * tolerance;
+    const double slope = 0.25;
+    const ON_3dPoint origin = ON_3dPoint(10003.0, -8.0, 2006.0);
+    const ON_3dVector across(width, 0.0, width * slope), along(0.0, 16.0, 0.0);
+    ON_NurbsSurface patch(3, false, 2, 2, 2, 2);
+    if (!patch.MakeClampedUniformKnotVector(0, width) ||
+	!patch.MakeClampedUniformKnotVector(1, along.Length()) ||
+	!patch.SetCV(0, 0, origin) || !patch.SetCV(1, 0, origin + across) ||
+	!patch.SetCV(0, 1, origin + along) || !patch.SetCV(1, 1, origin + across + along))
+	return 1;
+    AffinePlanarSurface mapping;
+    if (!affine_planar_surface_mapping(&patch, mapping))
+	return 1;
+    const ON_Plane plane = mapping.SupportingPlane();
+    if (!plane.IsValid())
+	return 1;
+    // Extend a million patch widths in each direction. Check the
+    // independent plane equation and the inverse map as well.
+    const double reach = 1000000.0 * width;
+    for (double x : {-reach, width, reach}) {
+	const ON_2dPoint uv(x, along.Length() / 3.0);
+	const ON_3dPoint p = mapping.PointAt(uv);
+	const ON_3dPoint expected = origin + ON_3dVector(x, uv.y, slope * x);
+	ON_2dPoint recovered;
+	if (!p.IsValid() || p.DistanceTo(expected) > tolerance ||
+	    fabs(plane.DistanceTo(expected)) > tolerance ||
+	    !mapping.ParametersAt(p, recovered) || recovered.DistanceTo(uv) > tolerance) {
+	    bu_log("Inconsistent affine extension of a narrow plane\n");
+	    return 1;
+	}
+    }
+    return 0;
+}
+
+
 // Adjacent portions of a tapered ellipse meet along one generator.
 // With two half ellipses the far ends meet too, so recognizing the
 // first common end must not stop the search for a second section.
@@ -4007,6 +4048,7 @@ main(int, char *argv[])
 	check_planar_parallel_ruled_events() +
 	check_shared_ruling() + check_ruled_patch_overlap() + check_straight_rail_overlap() +
 	check_revolution_patch_overlap() + check_section_clearance() +
+	check_thin_plane_extension() +
 	check_open_ruled_sections() +
 	check_transverse_ruled_section() +
 	check_reflected_strips() +

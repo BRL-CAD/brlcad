@@ -13,6 +13,7 @@ changes made.  See document footer for additional details.
 --- 202X-XX-XX  Release 7.48.0                                     ---
 ----------------------------------------------------------------------
 
+* fixed B-Rep intersections across narrow planar faces - Cliff Yapp
 * preserved short B-Rep cuts on curves of varying speed - Cliff Yapp
 * fixed B-Rep unions where cuts double back along edges - Cliff Yapp
 * prevented duplicate B-Rep patches on ellipsoids - Cliff Yapp

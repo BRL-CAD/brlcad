@@ -83,6 +83,19 @@ struct AffinePlanarSurface {
     ON_3dVector m_u_direction;
     ON_3dVector m_v_direction;
 
+    ON_Plane
+    SupportingPlane() const
+    {
+	return ON_Plane(m_southwest, ON_CrossProduct(m_u_direction, m_v_direction));
+    }
+
+    ON_3dPoint
+    PointAt(const ON_2dPoint &uv) const
+    {
+	return m_southwest + m_u_domain.NormalizedParameterAt(uv.x) * m_u_direction +
+	    m_v_domain.NormalizedParameterAt(uv.y) * m_v_direction;
+    }
+
     bool
     ParametersAt(const ON_3dPoint &point, ON_2dPoint &parameters) const
     {

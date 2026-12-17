@@ -6698,13 +6698,7 @@ affine_planar_parameter_curve(const ON_Curve &model_curve,
 			synchronized = false;
 			break;
 		    }
-		    const double u_fraction = mapping.m_u_domain.
-			NormalizedParameterAt(uv.x);
-		    const double v_fraction = mapping.m_v_domain.
-			NormalizedParameterAt(uv.y);
-		    const ON_3dPoint lifted = mapping.m_southwest +
-			u_fraction * mapping.m_u_direction +
-			v_fraction * mapping.m_v_direction;
+		    const ON_3dPoint lifted = mapping.PointAt(uv);
 		    if (!lifted.IsValid() ||
 			lifted.DistanceTo(model_point) > identity_tolerance)
 		    {
@@ -6801,7 +6795,7 @@ static bool
 planar_ruled_event_is_coherent(const ON_Curve &model_curve,
 	const ON_Curve &plane_curve, const ON_Curve &ruled_curve,
 	const ON_Surface &plane_surface, const ON_Surface &ruled_surface,
-	double tolerance)
+	double tolerance, const AffinePlanarSurface *extension = nullptr)
 {
     const ON_Interval domain = model_curve.Domain();
     if (plane_curve.Domain() != domain || ruled_curve.Domain() != domain)
@@ -6813,15 +6807,21 @@ planar_ruled_event_is_coherent(const ON_Curve &model_curve,
 	const ON_3dPoint model_point = model_curve.PointAt(parameter);
 	const ON_3dPoint plane_parameter = plane_curve.PointAt(parameter);
 	const ON_3dPoint ruled_parameter = ruled_curve.PointAt(parameter);
-	const double plane_distance = plane_parameter.IsValid() &&
-	    model_point.IsValid() ? plane_surface.PointAt(plane_parameter.x,
-		plane_parameter.y).DistanceTo(model_point) : DBL_MAX;
-	const double ruled_distance = ruled_parameter.IsValid() &&
-	    model_point.IsValid() ? ruled_surface.PointAt(ruled_parameter.x,
-		ruled_parameter.y).DistanceTo(model_point) : DBL_MAX;
-	if (!model_point.IsValid() || !plane_parameter.IsValid() ||
-	    !ruled_parameter.IsValid() ||
-	    plane_distance > tolerance || ruled_distance > tolerance)
+	if (!model_point.IsValid() || !plane_parameter.IsValid() || !ruled_parameter.IsValid())
+	    return false;
+	// A complete section can extend many patch widths past a trim.
+	// Extrapolating a bilinear patch amplifies corner roundoff there.
+	// Still check the actual surface everywhere on the patch.
+	const bool outside = extension && (!extension->m_u_domain.Includes(plane_parameter.x) ||
+	    !extension->m_v_domain.Includes(plane_parameter.y));
+	const ON_3dPoint lifted = outside ? extension->PointAt(plane_parameter) :
+	    plane_surface.PointAt(plane_parameter.x, plane_parameter.y);
+	const ON_3dPoint ruled_point = ruled_surface.PointAt(ruled_parameter.x, ruled_parameter.y);
+	if (!lifted.IsValid() || !ruled_point.IsValid())
+	    return false;
+	const double plane_distance = lifted.DistanceTo(model_point);
+	const double ruled_distance = ruled_point.DistanceTo(model_point);
+	if (plane_distance > tolerance || ruled_distance > tolerance)
 	{
 	    bu_log("planar event coherence failed at sample %d: plane %.17g ruled %.17g tolerance %.17g, model %.17g, plane %.17g, ruled %.17g\n",
 		sample_index, plane_distance, ruled_distance, tolerance,
@@ -8050,9 +8050,12 @@ supporting_plane_sections(const ON_Surface *first,
 		tolerance, cuts, extrema, true))
 	    return false;
     }
-    // The full section solver handles unsplit closed profiles.
+    // Only the Boolean caller will clip a complete section to
+    // both face trims. It may need the affine extension of the plane.
     if (closed && cuts.empty() && extrema.empty())
-	return false;
+	return append_planar_ruled_ssi_event_ordered(flat, strip, plane_first,
+	    events, isect_tol, 0.0, nullptr, nullptr, nullptr, nullptr,
+	    PlaneExtent::SupportingPlane);
     std::sort(cuts.begin(), cuts.end());
     const ON_Interval range = strip->Domain(profile);
     if (cuts.empty() || cuts.front() > range.Min())
@@ -8500,23 +8503,35 @@ append_planar_ruled_ssi_event_ordered(
 	    break;
 	if (!ruled->IsClosed(1 - ruling))
 	    continue;
-	std::unique_ptr<ON_NurbsCurve> section(ON_NurbsCurve::New());
-	std::unique_ptr<ON_NurbsCurve> uv(ON_NurbsCurve::New());
-	if (!planar_ruled_section(*ruled, ruling, plane, identity_tolerance,
-		*section, *uv))
-	    continue;
-	std::unique_ptr<ON_Curve> planar(affine_planar_parameter_curve(*section,
-	    plane, plane_mapping, identity_tolerance));
-	if (!planar || !planar_ruled_event_is_coherent(*section, *planar, *uv,
-		*plane_surface, *ruled_surface, isect_tol))
-	    continue;
-	ON_SSX_EVENT &event = events.AppendNew();
-	set_ssx_event_from_curves(event, section.release(),
-	    plane_is_surfaceA ? planar.release() : uv.release(),
-	    plane_is_surfaceA ? uv.release() : planar.release(),
-	    plane_is_surfaceA ? plane_surface : ruled_surface,
-	    plane_is_surfaceA ? ruled_surface : plane_surface);
-	return true;
+	const auto section_on_plane = [&](const ON_Plane &support,
+		const AffinePlanarSurface *extension) {
+	    std::unique_ptr<ON_NurbsCurve> section(ON_NurbsCurve::New());
+	    std::unique_ptr<ON_NurbsCurve> uv(ON_NurbsCurve::New());
+	    if (!planar_ruled_section(*ruled, ruling, support, identity_tolerance, *section, *uv))
+		return false;
+	    std::unique_ptr<ON_Curve> planar(affine_planar_parameter_curve(*section,
+		support, plane_mapping, identity_tolerance));
+	    if (!planar || !planar_ruled_event_is_coherent(*section, *planar, *uv,
+		    *plane_surface, *ruled_surface, isect_tol, extension))
+		return false;
+	    ON_SSX_EVENT &event = events.AppendNew();
+	    set_ssx_event_from_curves(event, section.release(),
+		plane_is_surfaceA ? planar.release() : uv.release(),
+		plane_is_surfaceA ? uv.release() : planar.release(),
+		plane_is_surfaceA ? plane_surface : ruled_surface,
+		plane_is_surfaceA ? ruled_surface : plane_surface);
+	    return true;
+	};
+	if (section_on_plane(plane, nullptr))
+	    return true;
+	if (extent == PlaneExtent::SupportingPlane) {
+	    // A normal fitted over a narrow patch can drift off its
+	    // affine extension before the section returns to the patch.
+	    // Intersect and project with the same basis in that case.
+	    const ON_Plane support = plane_mapping.SupportingPlane();
+	    if (support.IsValid() && section_on_plane(support, &plane_mapping))
+		return true;
+	}
     }
 
     /* If the plane contains the ruling direction, each intersection of a
