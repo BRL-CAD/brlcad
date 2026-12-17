@@ -804,6 +804,14 @@ foreach(order forward reverse)
   )
 endforeach()
 
+# The two wall trims meet 0.01987 mm along a straight side from the
+# split on the cap. The closed result must also have matching trims.
+add_brep_boolean_success_case(
+  brep_boolean_split_sides_junction brep_boolean_split_sides junction.r
+  --require-faces 12 --require-trim-closure --require-material-match
+  --ray-tolerance 0.000005
+)
+
 # Two clipped elliptical walls clear each other by less than the
 # intersection tolerance near their common tangent plane. Shifting
 # the upper wall by 0.001 mm leaves an additional exposed face.

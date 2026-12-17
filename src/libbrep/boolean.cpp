@@ -39800,6 +39800,58 @@ restore_boolean_corner_edge(ON_Brep &brep)
 }
 
 
+// A straight side can be divided at a different point on each
+// face. When the terminating edge and both its trims agree, keep
+// their junction. Only the division of the straight side may move.
+static ON_BrepEdge *
+boolean_straight_junction(ON_Brep &brep, const ON_BrepVertex &vertex)
+{
+    if (vertex.EdgeCount() != 3)
+	return nullptr;
+    ON_BrepEdge *junction = nullptr;
+    ON_3dPoint target = ON_3dPoint::UnsetPoint;
+    ON_Line sides[2];
+    int count = 0;
+    for (int i = 0; i < vertex.EdgeCount(); ++i) {
+	ON_BrepEdge &edge = brep.m_E[vertex.m_ei[i]];
+	if (edge.Degree() != 1 || edge.SpanCount() != 1 ||
+	    edge.TrimCount() != 2 || edge.IsClosed())
+	    return nullptr;
+	const bool end = edge.m_vi[1] == vertex.m_vertex_index;
+	const ON_3dPoint point = edge.PointAt(edge.Domain()[end]);
+	if (point.DistanceTo(vertex.Point()) <= BN_TOL_DIST) {
+	    if (count == 2)
+		return nullptr;
+	    sides[count++] = ON_Line(edge.PointAt(edge.Domain()[!end]), point);
+	    continue;
+	}
+	if (junction)
+	    return nullptr;
+	for (int k = 0; k < edge.TrimCount(); ++k) {
+	    const ON_BrepTrim &trim = *edge.Trim(k);
+	    const ON_3dPoint lifted = boolean_lifted_trim_endpoint(trim, end != trim.m_bRev3d);
+	    if (!(lifted.DistanceTo(point) <= BOOLEAN_REFINED_TRIM_TOL))
+		return nullptr;
+	}
+	junction = &edge;
+	target = point;
+    }
+    if (!junction || count != 2 ||
+	(sides[0].from - target) * (sides[1].from - target) >= 0.0)
+	return nullptr;
+
+    // The supports can meet at a shallow angle. Test each one
+    // separately and never move the junction past a remote end.
+    for (const ON_Line &side : sides) {
+	double t;
+	if (!side.ClosestPointTo(target, &t) || !(t > 0.0) ||
+	    !(side.PointAt(t).DistanceTo(target) <= BOOLEAN_REFINED_TRIM_TOL))
+	    return nullptr;
+    }
+    return junction;
+}
+
+
 // Two curved edges can define distinct nearby corners. Only consider
 // continuing a second rim if exactly one curve misses the vertex. The
 // two incident trim loops must independently confirm its endpoint.
@@ -39825,7 +39877,7 @@ boolean_displaced_rim(ON_Brep &brep, const ON_BrepVertex &vertex,
     if (!gap)
 	return nullptr;
     if (!rim)
-	return other;
+	return other ? other : boolean_straight_junction(brep, vertex);
     if (other) {
 	if (vertex.EdgeCount() != 3 || other->TrimCount() != 2 || other->IsClosed())
 	    return nullptr;
