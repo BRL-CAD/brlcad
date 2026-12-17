@@ -1449,6 +1449,61 @@ make_elliptical_revolution(ON_RevSurface &surface)
 
 
 static int
+check_revolution_patch_overlap()
+{
+    ON_RevSurface first, second;
+    if (!make_elliptical_revolution(first) || !make_elliptical_revolution(second))
+	return 1;
+
+    // Crop the angle as well as the meridian. A restriction to one
+    // Bezier span has no interior knots left to identify its source.
+    const ON_Interval quadrant(0.0, ON_PI / 2.0);
+    const double early = quadrant.ParameterAt(0.25);
+    const double late = quadrant.ParameterAt(0.75);
+    if (!first.Trim(0, ON_Interval(0.0, ON_PI)) ||
+	!second.Trim(0, ON_Interval(ON_PI / 2.0, 2.0 * ON_PI)) ||
+	!first.Trim(1, ON_Interval(early, late)) ||
+	!second.Trim(1, ON_Interval(quadrant.Mid(), quadrant.ParameterAt(0.875))) ||
+	!coincident_revolution_patches(&first, &second, ON_ZERO_TOLERANCE) ||
+	!coincident_revolution_patches(&second, &first, ON_ZERO_TOLERANCE))
+    {
+	bu_log("Failed to recognize two cropped portions of one revolution\n");
+	return 1;
+    }
+
+    ON_RevSurface changed(second);
+    changed.m_axis.to.x += SSI_INTERSECTION_TOLERANCE;
+    if (coincident_revolution_patches(&first, &changed, ON_ZERO_TOLERANCE))
+	return 1;
+    changed = second;
+    auto *arc = ON_NurbsCurve::Cast(changed.m_curve);
+    ON_3dPoint control;
+    if (!arc || !arc->GetCV(1, control))
+	return 1;
+    // A weight change can preserve every Euclidean pole while
+    // changing the profile between two common endpoints.
+    const double weight = arc->Weight(1) * 2.0;
+    if (!arc->SetCV(1, ON_4dPoint(control.x * weight, control.y * weight,
+		control.z * weight, weight)) ||
+	coincident_revolution_patches(&first, &changed, ON_ZERO_TOLERANCE))
+    {
+	bu_log("Accepted different rational profiles on one axis\n");
+	return 1;
+    }
+    // A folded meridian can revisit the same height. Even identical
+    // profiles then need the general intersection checks.
+    control.z = 2.0 * arc->PointAtStart().z - arc->PointAtEnd().z;
+    if (!arc->SetCV(1, control) ||
+	coincident_revolution_patches(&changed, &changed, ON_ZERO_TOLERANCE))
+    {
+	bu_log("Accepted a revolution with a folded profile\n");
+	return 1;
+    }
+    return 0;
+}
+
+
+static int
 check_planar_elliptical_revolution_events()
 {
     ON_RevSurface revolution;
@@ -3842,7 +3897,8 @@ main(int, char *argv[])
 	check_closed_ruled_rim() +
 	check_planar_ruled_events() +
 	check_planar_parallel_ruled_events() +
-	check_shared_ruling() + check_ruled_patch_overlap() + check_section_clearance() +
+	check_shared_ruling() + check_ruled_patch_overlap() +
+	check_revolution_patch_overlap() + check_section_clearance() +
 	check_open_ruled_sections() +
 	check_transverse_ruled_section() +
 	check_reflected_strips() +

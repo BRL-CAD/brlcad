@@ -19134,7 +19134,8 @@ is_same_surface(const ON_Surface *surf1, const ON_Surface *surf2, const char **r
     // Clipping changes the control net of a finite patch. Sending
     // overlapping patches of the same surface to a curve solver
     // makes it refine an area instead of an isolated intersection.
-    if (brep_boolean_same_torus(surf1, surf2) ||
+    if (coincident_revolution_patches(surf1, surf2, ON_ZERO_TOLERANCE) ||
+	brep_boolean_same_torus(surf1, surf2) ||
 	cylinders_have_same_locus(surf1, surf2, INTERSECTION_TOL) ||
 	cones_have_same_locus(surf1, surf2, INTERSECTION_TOL))
 	return true;

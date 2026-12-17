@@ -61,6 +61,59 @@ coincident_nurbs_interval(const ON_NurbsCurve &first, const ON_NurbsCurve &secon
 }
 
 
+// Independently clipped surfaces of revolution can cover different
+// angles and different portions of the same profile. Compare both
+// single-span profiles over the union of their original knot ranges.
+// Agreement only where they overlap can hide a transverse crossing.
+inline bool
+coincident_revolution_patches(const ON_Surface *first, const ON_Surface *second,
+    double roundoff)
+{
+    const auto *a = ON_RevSurface::Cast(first);
+    const auto *b = ON_RevSurface::Cast(second);
+    if (!a || !b || a->m_axis.from != b->m_axis.from || a->m_axis.to != b->m_axis.to)
+	return false;
+    const auto *p = ON_NurbsCurve::Cast(a->m_curve);
+    const auto *q = ON_NurbsCurve::Cast(b->m_curve);
+    ON_Interval range;
+    if (!p || !q || p->Order() != q->Order() || !p->IsValid() || !q->IsValid() ||
+	!range.Intersection(p->Domain(), q->Domain()) || !range.IsIncreasing())
+	return false;
+    range.Union(p->Domain(), q->Domain());
+    ON_3dVector axis = a->m_axis.Tangent();
+    if (axis * (p->PointAtEnd() - p->PointAtStart()) < 0.0)
+	axis.Reverse();
+    const auto extend = [&](const ON_NurbsCurve &arc, ON_NurbsCurve &profile) {
+	if (arc.CVCount() != arc.Order() || !arc.IsClamped())
+	    return false;
+	ON_BezierCurve span;
+	if (!arc.ConvertSpanToBezier(0, span) ||
+	    !span.Trim(arc.Domain().NormalizedParameterAt(range)) ||
+	    !span.GetNurbForm(profile) || !profile.SetDomain(range.Min(), range.Max()))
+	    return false;
+
+	// Positive weights and strictly ordered axial coordinates
+	// give one circle per height, excluding self-intersections.
+	ON_3dPoint previous = profile.PointAtStart();
+	for (int i = 1; i < profile.CVCount(); ++i) {
+	    ON_3dPoint point;
+	    if (!profile.GetCV(i, point) || !(axis * (point - previous) > roundoff))
+		return false;
+	    previous = point;
+	}
+
+	// Extrapolating a short span can be ill-conditioned. Check
+	// that restriction of the extended curve recovers the input.
+	ON_NurbsCurve restricted(profile);
+	return restricted.Trim(arc.Domain()) &&
+	    coincident_nurbs_interval(arc, restricted, roundoff);
+    };
+    ON_NurbsCurve left, right;
+    return extend(*p, left) && extend(*q, right) &&
+	coincident_nurbs_interval(left, right, roundoff);
+}
+
+
 // A straight trim across a closed ruled surface can have a small
 // offset along the seam. At every parameter its lift lies between
 // the two isocurves through its ends. Bound both against the same
