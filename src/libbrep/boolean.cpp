@@ -28231,6 +28231,12 @@ plot_boolean_edges(const char *stage, const ON_Brep &brep)
 	if (!edge || !face || !face->SurfaceOf())
 	    continue;
 	const ON_3dPoint a = edge->PointAtStart(), b = edge->PointAtEnd();
+	// A trim can agree with its edge while two edge curves miss
+	// their common vertex. Keep the two measurements independent.
+	const auto vertex_gap = [&](int end, const ON_3dPoint &point) {
+	    const ON_BrepVertex *vertex = edge->Vertex(end);
+	    return vertex ? point.DistanceTo(vertex->Point()) : -1.0;
+	};
 	// Report the gaps in edge order even for a reversed trim.
 	out << stage << ',' << edge->m_edge_index << ',' << edge->TrimCount()
 	    << ',' << i << ',' << face->m_face_index << ','
@@ -28240,7 +28246,8 @@ plot_boolean_edges(const char *stage, const ON_Brep &brep)
 	    << ',' << a.x << ',' << a.y << ',' << a.z
 	    << ',' << b.x << ',' << b.y << ',' << b.z
 	    << ',' << boolean_trim_endpoint_gap(trim, *edge, trim.m_bRev3d)
-	    << ',' << boolean_trim_endpoint_gap(trim, *edge, !trim.m_bRev3d) << '\n';
+	    << ',' << boolean_trim_endpoint_gap(trim, *edge, !trim.m_bRev3d)
+	    << ',' << vertex_gap(0, a) << ',' << vertex_gap(1, b) << '\n';
     }
     out.flush();
 }
@@ -42533,6 +42540,7 @@ BooleanAssembly::Build(ON_Brep *evaluated_brep, BooleanTrimmedFaces &trimmed,
 	}
     }
     if (!evaluated_brep->IsSolid()) {
+	plot_boolean_edges("prepared", *evaluated_brep);
 	brep_assembly_result stitch_report;
 	const int stitch_status = stitch_boolean_output_edges(evaluated_brep,
 	    model_stitch_tolerance, &stitch_report);
@@ -42603,6 +42611,7 @@ BooleanAssembly::Build(ON_Brep *evaluated_brep, BooleanTrimmedFaces &trimmed,
 	if (restitch_status >= 0)
 	    if (!compact_boolean_output(evaluated_brep))
 		return BREP_BOOLEAN_INDETERMINATE;
+	plot_boolean_edges("restitch", *evaluated_brep);
     }
     BooleanNakedEdgePartitionEvidence unresolved_partition;
     if (!evaluated_brep->IsSolid() &&
@@ -42618,6 +42627,7 @@ BooleanAssembly::Build(ON_Brep *evaluated_brep, BooleanTrimmedFaces &trimmed,
 	evaluated_brep->Destroy();
 	return BREP_BOOLEAN_INDETERMINATE;
     }
+    plot_boolean_edges("partitioned", *evaluated_brep);
     // Both restitching and partition repair can leave a unique pair of
     // short fragments by removing competing edges or unifying vertices.
     if (!evaluated_brep->IsSolid() &&

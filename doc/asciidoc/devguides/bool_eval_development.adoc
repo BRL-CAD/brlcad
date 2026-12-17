@@ -880,6 +880,8 @@ Coordinates are in model space.
 * Compare `incoming` and `retained` rows to find sections removed or shortened by the face boundary filter.
 * Each `linked` group is a chain passed to the splitter. Read its curves in order and compare their endpoints with the retained sections.
 * For subsequent rows, `group` identifies a split piece on that face. An `inside`, `outside` or `surface` row gives the classification point in `x0,y0,z0` when a point was used. Some pieces are classified by other means.
+* A `rim_cut` row follows the outline left after removing an opposing coplanar contact. The cut joins two points on the original rim. Compare the surviving edges with the boundary of `peer`.
+* A `covered` row identifies a piece discarded after comparing the selected outlines on a common surface of revolution. The retained face is `peer`. Check the two pieces together when investigating a missing curved wall.
 * The `kept`, `rejected` and `unknown` rows record the trims after classification, before assembly. Loop zero is the outer boundary. Trimming or rebuilding a curve can lose its section number. In that case use the endpoint coordinates to compare it with the linked curves.
 
 ===== Following an open edge through assembly
@@ -891,7 +893,10 @@ The trace skips singular trims that have no edge.
 
 * `assembled` shows the newly built faces before edge repair.
 * `joined` follows the first joins and repairs of shared intersections.
+* `prepared` shows the input to the general edge stitch, including any early repairs of short edges. Already closed shells skip this step.
 * `stitched` follows the general edge stitch.
+* `restitch` records the second stitch when the shell is still open after repairing seams and shared input edges.
+* `partitioned` shows the shell after checking for single edges that span several edges on the opposite side.
 * `result` includes the subsequent repairs. A rejected candidate can reach this stage.
 
 Compare the last available stage with earlier stages.
@@ -903,6 +908,10 @@ Within a stage, equal vertex numbers indicate shared topology.
 Nearby points with different vertex numbers can be opposite sides of a narrow wall.
 
 Both endpoint coordinates and the distances `gap0` and `gap1` from the lifted trim to its edge follow the edge direction.
+The distances `vertex_gap0` and `vertex_gap1` measure the edge endpoints against the positions of vertices `v0` and `v1` in the same order.
+A missing vertex gives a distance of `-1`.
+When several curves meet at a vertex, each trim can agree with its own edge even though the edge endpoints differ.
+Compare the vertex distances before and after each join to locate the first discrepancy.
 `reverse_trim` indicates that the trim traverses the edge backwards.
 `reverse_face` indicates that the face reverses its surface normal.
 For a consistently oriented pair, the two uses traverse the edge in opposite directions after accounting for both reversals.
