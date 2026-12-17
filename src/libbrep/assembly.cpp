@@ -209,7 +209,7 @@ append_curve_polygon(const ON_BezierCurve &curve, double tolerance,
 }
 
 bool
-curve_polygon(const ON_NurbsCurve &curve, double tolerance,
+curve_polygon(const ON_NurbsCurve &curve, double tolerance, double &join_error,
     std::vector<ON_3dPoint> &points)
 {
     // A positive-weight linear span traverses its control segment
@@ -235,9 +235,13 @@ curve_polygon(const ON_NurbsCurve &curve, double tolerance,
 	if (!(curve.Knot(knot) < curve.Knot(knot + 1)))
 	    continue;
 	ON_BezierCurve bezier;
-	if (++subdivisions > MAX_CURVE_SUBDIVISIONS || !curve.ConvertSpanToBezier(span, bezier) ||
-	    points.back().DistanceTo(bezier.PointAt(0.0)) > tolerance ||
-	    !append_curve_polygon(bezier, tolerance, 0, subdivisions, points))
+	if (++subdivisions > MAX_CURVE_SUBDIVISIONS || !curve.ConvertSpanToBezier(span, bezier))
+	    return false;
+	const double gap = points.back().DistanceTo(bezier.PointAt(0.0));
+	if (!(gap <= tolerance))
+	    return false;
+	join_error = std::max(join_error, gap);
+	if (!append_curve_polygon(bezier, tolerance, 0, subdivisions, points))
 	    return false;
     }
     return points.size() > 1;
@@ -994,15 +998,18 @@ boolean_curves_match(const ON_Curve &first, const ON_Curve &second,
 	    curve_has_separated_point(b, a, tolerance)))
 	return false;
     const double approximation = tolerance * CURVE_APPROXIMATION_FRACTION;
-    if (!curve_polygon(a, approximation, first_polygon) || !curve_polygon(b, approximation, second_polygon))
+    double first_gap = 0.0, second_gap = 0.0;
+    if (!curve_polygon(a, approximation, first_gap, first_polygon) ||
+	!curve_polygon(b, approximation, second_gap, second_polygon))
 	return false;
     /* b is reversed from the control-point comparison above. */
-    // The fallback reparametrizes both paths by length. Keep the
-    // original allowance for both sides when inferring coincidence.
-    // For an independently identified boundary, charge only the
-    // flattening and span join errors actually incurred.
-    const int sides = match == BooleanCurveMatch::SharedBoundary ? flattened : 2;
-    const double comparison = tolerance - 2.0 * sides * approximation;
+    // Inferring coincidence reserves two allowances per curve for
+    // flattening and span joins. For an independently identified rim,
+    // account for the largest actual join gap on each side. Between
+    // joins the straight segments introduce no further gap.
+    const double allowance = match == BooleanCurveMatch::SharedBoundary ?
+	flattened * approximation + first_gap + second_gap : 4.0 * approximation;
+    const double comparison = tolerance - allowance;
     for (bool direction : {true, false}) {
 	if (!direction)
 	    std::reverse(second_polygon.begin(), second_polygon.end());

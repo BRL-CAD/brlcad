@@ -558,6 +558,40 @@ boolean_retraced_trim(const ON_Surface &surface, const ON_Curve &first,
 }
 
 
+// Clipping two independent fits of a common rim can leave alternating
+// intervals inside and outside the face. Anchor the comparison at the
+// original edge vertices and include any overhang in the candidate.
+// The caller must still compare the complete curves on both sides.
+inline bool
+boolean_rim_candidate(const ON_Curve &model, const ON_Curve &edge,
+    const std::vector<ON_Interval> &cuts, ON_NurbsCurve &piece)
+{
+    if (edge.SpanCount() < 2 ||
+	edge.PointAtStart().DistanceTo(edge.PointAtEnd()) <= 2.0 * INTERSECTION_TOL)
+	return false;
+    const ON_BoundingBox bounds = model.BoundingBox();
+    if (!bounds.IsValid() || bounds.MinimumDistanceTo(edge.PointAtStart()) > INTERSECTION_TOL ||
+	bounds.MinimumDistanceTo(edge.PointAtEnd()) > INTERSECTION_TOL ||
+	model.GetNurbForm(piece) != 1 || !piece.IsValid())
+	return false;
+    ON_Interval span;
+    for (int end : {0, 1}) {
+	const ON_3dPoint p = end ? edge.PointAtEnd() : edge.PointAtStart();
+	span[end] = piece.Domain().Min();
+	if (!ON_NurbsCurve_GetClosestPoint(&span[end], &piece, p) ||
+	    !piece.Domain().Includes(span[end]) ||
+	    !(piece.PointAt(span[end]).DistanceTo(p) <= INTERSECTION_TOL))
+	    return false;
+    }
+    span.MakeIncreasing();
+    for (const auto &cut : cuts) {
+	if (!cut.IsIncreasing() || !span.Union(cut))
+	    return false;
+    }
+    return span.IsIncreasing() && piece.Trim(span) && piece.Domain() == span && piece.IsValid();
+}
+
+
 // An existing polygonal rim can run along both sides of a narrow
 // face within the comparison tolerance. Identify a single edge
 // before considering what surface lies on its other side.

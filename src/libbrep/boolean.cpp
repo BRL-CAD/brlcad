@@ -6447,16 +6447,18 @@ get_subcurves_inside_faces(
     // edge can turn one shared boundary into dozens of alternating cuts.
     // Require a unique match on both faces and a common support on at
     // least one. Keep short contacts for the ordinary corner tests.
-    const auto shared_boundary = [&](const ON_Curve &section, const ON_Curve *uv) {
-	if (section.Degree() != 1 || section.SpanCount() < 2 ||
-	    section.PointAtStart().DistanceTo(section.PointAtEnd()) <= 2.0 * INTERSECTION_TOL)
-	    return false;
+    const auto on_both_rims = [&](const ON_Curve &section) {
 	using Match = BooleanBoundarySection::BoundaryMatch;
 	const Match a = side1.boundary_match(section);
 	if (a == Match::None)
 	    return false;
 	const Match b = side2.boundary_match(section);
-	if (b == Match::None || (a != Match::SharedSupport && b != Match::SharedSupport))
+	return b != Match::None && (a == Match::SharedSupport || b == Match::SharedSupport);
+    };
+    const auto shared_boundary = [&](const ON_Curve &section, const ON_Curve *uv) {
+	if (section.Degree() != 1 || section.SpanCount() < 2 ||
+	    section.PointAtStart().DistanceTo(section.PointAtEnd()) <= 2.0 * INTERSECTION_TOL ||
+	    !on_both_rims(section))
 	    return false;
 	if (DebugPlot::current)
 	    plot_section_curve("shared_boundary", face_i1, peer, -1, -1, -1, side1.face, uv);
@@ -6696,6 +6698,29 @@ get_subcurves_inside_faces(
     if (DEBUG_BREP_BOOLEAN) {
 	debug_boolean_intervals("merged common inclusion",
 	    merged_common_intervals);
+    }
+
+    // A fit may continue past a shared edge. Compare the continuous
+    // section spanning that edge and every clipped fragment directly
+    // against both rims before splitting either side.
+    if (merged_common_intervals.size() > 1 && first_synchronized && second_synchronized &&
+	!side1.model.IsClosed() && side1.model.SpanCount() > 1) {
+	for (const auto *side : {&side1, &side2}) {
+	    const ON_BrepLoop *loop = side->face.OuterLoop();
+	    for (int i = 0; loop && i < loop->TrimCount(); ++i) {
+		const auto *mate = side->outer_mate(i);
+		ON_NurbsCurve piece;
+		if (!mate || !boolean_rim_candidate(side->model, *mate->Edge(),
+			merged_common_intervals, piece) || !on_both_rims(piece))
+		    continue;
+		if (DebugPlot::current) {
+		    const bool first = side == &side1;
+		    plot_section_curve("covered_rim", first ? face_i1 : peer, first ? peer : face_i1,
+			-1, -1, i, side->face, loop->Trim(i));
+		}
+		return;
+	    }
+	}
     }
 
     /* SSI returns the model curve and both parameter curves as one matched

@@ -1329,6 +1329,43 @@ check_revolution_bounds()
 
 
 static int
+check_fragmented_rim()
+{
+    // The same arc can arrive as a subset of a longer section,
+    // with a different parameter direction on the input edge.
+    ON_Polyline points;
+    for (int i = 0; i <= 4; ++i)
+	points.Append(ON_3dPoint(i, i == 2 ? 1.0 : 0.0, 0.0));
+    ON_PolylineCurve model(points);
+    if (!model.SetDomain(0.0, 4.0))
+	return 1;
+    ON_PolylineCurve edge(model);
+    if (!edge.Trim(ON_Interval(1.0, 3.0)) || !edge.Reverse())
+	return 1;
+    ON_NurbsCurve cubic;
+    if (!edge.GetNurbForm(cubic) || !cubic.IncreaseDegree(3))
+	return 1;
+    const ON_Curve *rims[] = {&edge, &cubic};
+    for (const auto *rim : rims) {
+	ON_NurbsCurve piece;
+	std::vector<ON_Interval> cuts = {ON_Interval(1.1, 1.4), ON_Interval(2.5, 2.9)};
+	if (!boolean_rim_candidate(model, *rim, cuts, piece) ||
+	    !brep_curves_coincident(piece, *rim, INTERSECTION_TOL)) {
+	    bu_log("Fragmented section did not recover the entire reversed rim\n");
+	    return 1;
+	}
+	cuts.emplace_back(3.0, 3.5);
+	if (boolean_rim_candidate(model, *rim, cuts, piece) &&
+	    brep_curves_coincident(piece, *rim, INTERSECTION_TOL)) {
+	    bu_log("An extension past the shared rim disappeared\n");
+	    return 1;
+	}
+    }
+    return 0;
+}
+
+
+static int
 check_polygonal_rim()
 {
     const double limit = INTERSECTION_TOL;
@@ -1631,6 +1668,7 @@ main(int, char *argv[])
     failures += check_cap_chart();
     failures += check_bezier_lift();
     failures += check_revolution_bounds();
+    failures += check_fragmented_rim();
     failures += check_polygonal_rim();
     failures += check_divided_rim();
     failures += check_boundary_chain();
