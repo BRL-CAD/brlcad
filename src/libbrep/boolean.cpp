@@ -24571,10 +24571,12 @@ trimmed_face_point_brep_location(const ON_2dPoint &parameter,
 		brep_bbox, 0.0);
 	    if (side != INDETERMINATE_BREP)
 		return side;
-	    // A curved cut crossing a planar wall cannot share an
-	    // open patch with that plane at a transverse sample. On
-	    // refinement, resolve its side before discarding the strip.
-	    if (!planar_source && boolean_classification_tolerance < INTERSECTION_TOL) {
+	    // A transverse cut cannot share an open patch with the
+	    // plane. Resolve its side only when the section itself
+	    // was refined to the clearance used for classification.
+	    // A nearby thin wall can tighten that clearance alone.
+	    if (!planar_source && boolean_classification_tolerance < INTERSECTION_TOL &&
+		boolean_ssi_tolerance <= boolean_classification_tolerance) {
 		const int resolved = contact_side();
 		if (resolved != INDETERMINATE_BREP)
 		    return resolved;
