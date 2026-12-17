@@ -13,6 +13,7 @@ changes made.  See document footer for additional details.
 --- 202X-XX-XX  Release 7.48.0                                     ---
 ----------------------------------------------------------------------
 
+* fixed B-Rep joins at partially clipped curved edges - Cliff Yapp
 * fixed B-Rep joins along partly shared straight edges - Cliff Yapp
 * added Boolean face origins and dplot pair diagnostics - Cliff Yapp
 * fixed B-Rep unions along clipped elliptical walls - Cliff Yapp

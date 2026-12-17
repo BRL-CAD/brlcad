@@ -951,7 +951,22 @@ foreach(order forward reverse)
     --require-faces 17 --require-trim-closure --require-material-match
     --ray-tolerance 0.000005
   )
+  # Clipping one side of a curved edge leaves its mate undivided.
+  # Reusing a nearby intersection vertex also pinches the planar cap.
+  add_brep_boolean_success_case(
+    brep_boolean_tangent_rims_divided_${order} brep_boolean_tangent_rims divided_${order}.r
+    --require-faces 14 --require-trim-closure --require-material-match
+    --ray-tolerance 0.000005
+  )
 endforeach()
+
+# A clipped rim ends on a vertex of the three remaining naked
+# edges. Dividing the opposite trim closes the subtraction.
+add_brep_boolean_success_case(
+  brep_boolean_tangent_rims_divided_cut brep_boolean_tangent_rims divided_cut.r
+  --require-faces 10 --require-trim-closure --require-material-match
+  --ray-tolerance 0.000005
+)
 
 # The bore and plug share a conical surface with opposite winding.
 # Subdividing their whole contact area exhausted the intersection budget.

@@ -19523,6 +19523,17 @@ struct SharedSSIOutputEdge {
 
 
 class BooleanSharedTopology {
+public:
+    using RimCuts = std::map<const ON_BrepTrim *, std::set<double>>;
+
+    static ON_3dPoint
+    RimPoint(const ON_BrepTrim &trim, double t)
+    {
+	const ON_BrepEdge &edge = *trim.Edge();
+	return edge.PointAt(edge.Domain().ParameterAt(trim.m_bRev3d ? 1.0 - t : t));
+    }
+
+private:
     // Two straight edges can overlap along part of their length. If the
     // faces on one side are clipped, their mates still span the full
     // edges. Preserve the two ends of the common interval on those
@@ -19533,8 +19544,6 @@ class BooleanSharedTopology {
 	ON_3dPoint cut;
 	ON_3dPoint corner;
     };
-
-    using RimCuts = std::map<const ON_BrepTrim *, std::set<double>>;
 
     static RimCuts
     MatchRimEnds(const std::vector<RimEnd> &ends)
@@ -19568,7 +19577,7 @@ class BooleanSharedTopology {
     }
 
     static void
-    CollectRimEnd(std::vector<RimEnd> &ends, const ON_Surface *surface,
+    CollectRimEnd(std::vector<RimEnd> &ends, RimCuts &cuts, const ON_Surface *surface,
 	const ON_Curve &curve, const ON_BrepEdge &edge, const BooleanSectionData &data)
     {
 	// Exactly one original corner must survive on the clipped trim.
@@ -19581,15 +19590,20 @@ class BooleanSharedTopology {
 	    return;
 	const double t = missing_start ? data.span.Min() : data.span.Max();
 	const double u = rim.m_bRev3d ? 1.0 - t : t;
-	const ON_3dPoint cut = edge.PointAt(edge.Domain().ParameterAt(u));
+	const ON_3dPoint cut = RimPoint(rim, t);
 	const ON_3dPoint corner = missing_start != rim.m_bRev3d ?
 	    edge.PointAtStart() : edge.PointAtEnd();
-	if (cut.DistanceTo(corner) > INTERSECTION_TOL)
-	    ends.push_back({mate, mate->m_bRev3d ? 1.0 - u : u, cut, corner});
+	if (cut.DistanceTo(corner) <= INTERSECTION_TOL)
+	    return;
+	const double parameter = mate->m_bRev3d ? 1.0 - u : u;
+	cuts[mate].insert(parameter);
+	if (edge.Degree() == 1 && edge.SpanCount() == 1 &&
+	    curve.Degree() == 1 && curve.SpanCount() == 1)
+	    ends.push_back({mate, parameter, cut, corner});
     }
 
 public:
-    BooleanSharedTopology(const ON_ClassArray<SharedSSICurve> &shared_curves)
+    explicit BooleanSharedTopology(const ON_ClassArray<SharedSSICurve> &shared_curves)
 	: m_shared_curves(shared_curves)
     {
 	for (int curve_index = 0; curve_index < m_shared_curves.Count();
@@ -19608,15 +19622,10 @@ public:
 
     // Collect before changing any loop.  Work backwards so inserting
     // additional pieces cannot change a pending trim's index.
-    void
+    RimCuts
     PartitionSections(const ON_ClassArray<ON_SimpleArray<TrimmedFace *> > &faces) const
     {
-	struct Trim {
-	    ON_SimpleArray<ON_Curve *> *loop;
-	    int index;
-	    const ON_Surface *surface;
-	    const ON_BrepEdge *edge;
-	};
+	RimCuts pending;
 	std::vector<Trim> trims;
 	std::map<int, BooleanSectionPartition> partitions;
 	std::vector<RimEnd> ends;
@@ -19632,11 +19641,9 @@ public:
 			    BooleanSectionData::Get(*loop[i]) : NULL;
 			const ON_BrepTrim *rim = data ? data->source : nullptr;
 			const ON_BrepEdge *edge = rim ? rim->Edge() : nullptr;
-			if (edge && edge->TrimCount() == 2 && edge->Degree() == 1 &&
-			    edge->SpanCount() == 1 && loop[i]->Degree() == 1 &&
-			    loop[i]->SpanCount() == 1) {
+			if (edge && edge->TrimCount() == 2) {
 			    trims.push_back({&loop, i, surface, edge});
-			    CollectRimEnd(ends, surface, *loop[i], *edge, *data);
+			    CollectRimEnd(ends, pending, surface, *loop[i], *edge, *data);
 			    continue;
 			}
 			if (!data || !ValidSection(*data, source, surface, *loop[i]))
@@ -19658,25 +19665,28 @@ public:
 	}
 
 	const RimCuts rim_cuts = MatchRimEnds(ends);
+	RimCuts deferred;
 	for (auto it = trims.rbegin(); it != trims.rend(); ++it) {
 	    ON_Curve *curve = (*it->loop)[it->index];
 	    const BooleanSectionData &data = *BooleanSectionData::Get(*curve);
 	    std::vector<double> cuts;
 	    if (it->edge) {
+		// A section can replace one end of an edge on just one
+		// face. Its mate may still span that endpoint. Keep these
+		// extra divisions for a second assembly if the proven
+		// two-sided overlaps leave the shell open.
 		const auto found = rim_cuts.find(data.source);
+		const auto extra = pending.find(data.source);
+		if (extra != pending.end()) {
+		    for (double t : extra->second) {
+			if ((found == rim_cuts.end() || !found->second.count(t)) &&
+			    InteriorCut(*data.source, data.span, t))
+			    deferred[data.source].insert(t);
+		    }
+		}
 		if (found == rim_cuts.end())
 		    continue;
-		const double length = it->edge->PointAtStart().DistanceTo(it->edge->PointAtEnd());
-		cuts.push_back(data.span.Min());
-		for (double t : found->second) {
-		    if (std::min(t - cuts.back(), data.span.Max() - t) * length > INTERSECTION_TOL)
-			cuts.push_back(t);
-		}
-		if (cuts.size() == 1)
-		    continue;
-		cuts.push_back(data.span.Max());
-		if (data.span.IsDecreasing())
-		    std::reverse(cuts.begin(), cuts.end());
+		cuts = RimParameters(data, found->second);
 	    } else {
 		cuts = partitions.at(data.index).Parameters(data.span);
 	    }
@@ -19684,44 +19694,16 @@ public:
 		continue;
 	    const ON_Interval range(cuts.front(), cuts.back());
 	    if (cuts.size() == 2) {
-		if (range != data.span && MatchesSection(it->surface, *curve, data.index, range))
+		if (!it->edge && range != data.span && MatchesSection(it->surface, *curve, data.index, range))
 		    BooleanSectionData::Set(*curve, data.index, range);
 		continue;
 	    }
 
-	    // Keep the original trim intact if a split snaps to a knot or
-	    // cannot represent the same model interval on this surface.
-	    std::vector<std::unique_ptr<ON_Curve> > pieces;
-	    const ON_Interval domain = curve->Domain();
-	    for (size_t i = 1; i < cuts.size(); ++i) {
-		const ON_Interval span(cuts[i - 1], cuts[i]);
-		const ON_Interval part = domain.ParameterAt(range.NormalizedParameterAt(span));
-		std::unique_ptr<ON_Curve> piece;
-		try {
-		    piece.reset(sub_curve(curve, part[0], part[1]));
-		} catch (InvalidInterval &) {
-		    break;
-		}
-		if (!piece || piece->Domain() != part)
-		    break;
-		const bool matches = it->edge ?
-		    MatchesRim(it->surface, *piece, *data.source, span) :
-		    MatchesSection(it->surface, *piece, data.index, span);
-		if (!matches)
-		    break;
-		BooleanSectionData::Set(*piece, data.index, span, data.source);
-		pieces.push_back(std::move(piece));
-	    }
-	    if (pieces.size() + 1 == cuts.size()) {
-		delete curve;
-		(*it->loop)[it->index] = pieces[0].release();
-		for (size_t i = 1; i < pieces.size(); ++i)
-		    it->loop->Insert(it->index + (int)i, pieces[i].release());
-	    }
+	    SplitTrim(*it, data, cuts);
 	}
 
 	if (!boolean_rim_contact || boolean_ssi_tolerance >= INTERSECTION_TOL)
-	    return;
+	    return deferred;
 	for (const auto &entry : partitions) {
 	    const int side = entry.second.MissingSide();
 	    if (side < 0)
@@ -19738,6 +19720,37 @@ public:
 		    break;
 	    }
 	}
+	return deferred;
+    }
+
+    bool
+    PartitionRims(const ON_ClassArray<ON_SimpleArray<TrimmedFace *> > &faces,
+	const RimCuts &cuts)
+    {
+	for (int i = 0; i < faces.Count(); ++i) {
+	    for (int k = 0; k < faces[i].Count(); ++k) {
+		TrimmedFace *face = faces[i][k];
+		const ON_Surface *surface = face->m_face->SurfaceOf();
+		auto partition = [&](ON_SimpleArray<ON_Curve *> &loop) {
+		    for (int n = loop.Count() - 1; n >= 0; --n) {
+			const auto *data = loop[n] ? BooleanSectionData::Get(*loop[n]) : nullptr;
+			if (!data || !data->source)
+			    continue;
+			const auto found = cuts.find(data->source);
+			if (found == cuts.end())
+			    continue;
+			const ON_BrepEdge *edge = data->source->Edge();
+			const auto parameters = RimParameters(*data, found->second);
+			if (parameters.size() > 2 && SplitTrim({&loop, n, surface, edge}, *data, parameters))
+			    m_divided = true;
+		    }
+		};
+		partition(face->m_outerloop);
+		for (auto &hole : face->m_innerloop)
+		    partition(hole);
+	    }
+	}
+	return m_divided;
     }
 
     bool
@@ -19935,6 +19948,15 @@ public:
 	    }
 	}
 	return true;
+    }
+
+    double
+    VertexTolerance() const
+    {
+	// A new boundary vertex can be closer to a different section
+	// endpoint than the intersection tolerance. Defer inexact
+	// matches until stitching can compare both incident edges.
+	return m_divided ? ON_ZERO_TOLERANCE : boolean_ssi_tolerance + ON_ZERO_TOLERANCE;
     }
 
     bool
@@ -20373,6 +20395,72 @@ public:
     }
 
 private:
+    struct Trim {
+	ON_SimpleArray<ON_Curve *> *loop;
+	int index;
+	const ON_Surface *surface;
+	const ON_BrepEdge *edge;
+    };
+
+    static bool
+    InteriorCut(const ON_BrepTrim &source, const ON_Interval &span, double t)
+    {
+	if (!(t > span.Min() && t < span.Max()))
+	    return false;
+	const ON_3dPoint cut = RimPoint(source, t);
+	return cut.DistanceTo(RimPoint(source, span[0])) > INTERSECTION_TOL &&
+	    cut.DistanceTo(RimPoint(source, span[1])) > INTERSECTION_TOL;
+    }
+
+    static std::vector<double>
+    RimParameters(const BooleanSectionData &data, const std::set<double> &parameters)
+    {
+	std::vector<double> cuts{data.span.Min()};
+	for (double t : parameters) {
+	    if (InteriorCut(*data.source, ON_Interval(cuts.back(), data.span.Max()), t))
+		cuts.push_back(t);
+	}
+	cuts.push_back(data.span.Max());
+	if (data.span.IsDecreasing())
+	    std::reverse(cuts.begin(), cuts.end());
+	return cuts;
+    }
+
+    bool
+    SplitTrim(const Trim &trim, const BooleanSectionData &data, const std::vector<double> &cuts) const
+    {
+	const ON_Curve *curve = (*trim.loop)[trim.index];
+	const ON_Interval range(cuts.front(), cuts.back());
+	// A split can snap to a knot or change the represented model
+	// interval. Verify every lift before replacing the original trim.
+	std::vector<std::unique_ptr<ON_Curve>> pieces;
+	const ON_Interval domain = curve->Domain();
+	for (size_t i = 1; i < cuts.size(); ++i) {
+	    const ON_Interval span(cuts[i - 1], cuts[i]);
+	    const ON_Interval part = domain.ParameterAt(range.NormalizedParameterAt(span));
+	    std::unique_ptr<ON_Curve> piece;
+	    try {
+		piece.reset(sub_curve(curve, part[0], part[1]));
+	    } catch (InvalidInterval &) {
+		return false;
+	    }
+	    if (!piece || piece->Domain() != part)
+		return false;
+	    const bool matches = trim.edge ?
+		MatchesRim(trim.surface, *piece, *data.source, span) :
+		MatchesSection(trim.surface, *piece, data.index, span);
+	    if (!matches)
+		return false;
+	    BooleanSectionData::Set(*piece, data.index, span, data.source);
+	    pieces.push_back(std::move(piece));
+	}
+	delete curve;
+	(*trim.loop)[trim.index] = pieces[0].release();
+	for (size_t i = 1; i < pieces.size(); ++i)
+	    trim.loop->Insert(trim.index + (int)i, pieces[i].release());
+	return true;
+    }
+
     // Coincidence with a rim removes a partition on the plane, but
     // the adjacent face can still end on that section. Preserve both
     // corners and give the common interval the same section identity.
@@ -20464,6 +20552,7 @@ private:
     }
 
     const ON_ClassArray<SharedSSICurve> &m_shared_curves;
+    bool m_divided = false;
     std::vector<SharedSSIEndpointVertex> m_endpoint_vertices;
     std::vector<SharedSSIOutputEdge> m_output_edges;
 };
@@ -21488,8 +21577,7 @@ add_elements(
 	// Match in model space at the precision of the cut. Reverting to
 	// the default after refinement can bind both ends of a short seam
 	// to the same intersection vertex.
-	const double shared_vertex_tolerance = boolean_ssi_tolerance +
-	    ON_ZERO_TOLERANCE;
+	const double shared_vertex_tolerance = shared_topology.VertexTolerance();
 
 	int start_idx = -1;
 	bool start_is_shared = false;
@@ -38776,8 +38864,58 @@ struct BooleanUnionEvidence {
 };
 
 
+// An open shell alone does not justify repartitioning its rims.
+// In particular, two unmatched edges can bound a real narrow strip.
+struct BooleanRimRecovery {
+    const BooleanSharedTopology::RimCuts &cuts;
+    bool needed = false;
+
+    bool
+    Applies(const ON_Brep &brep, bool valid) const
+    {
+	if (!valid) {
+	    // Stitching can fold two pieces of the same side of a
+	    // chart together, creating an impossible seam.
+	    for (int i = 0; i < brep.m_E.Count(); ++i) {
+		const ON_BrepEdge &edge = brep.m_E[i];
+		if (edge.TrimCount() != 2)
+		    continue;
+		const ON_BrepTrim *a = edge.Trim(0);
+		const ON_BrepTrim *b = edge.Trim(1);
+		if (a && b && a->m_type == ON_BrepTrim::seam &&
+		    b->m_type == ON_BrepTrim::seam && a->m_iso == b->m_iso &&
+		    (a->m_iso == ON_Surface::W_iso || a->m_iso == ON_Surface::E_iso ||
+		     a->m_iso == ON_Surface::S_iso || a->m_iso == ON_Surface::N_iso))
+		    return true;
+	    }
+	    return false;
+	}
+
+	// A single missing division leaves one long side against two
+	// short ones. Require the original cut to identify a vertex
+	// of that cycle to coordinate precision.
+	if (cuts.size() != 1 || cuts.begin()->second.size() != 1)
+	    return false;
+	std::vector<int> edges, vertices;
+	std::vector<bool> reversed;
+	if (!collect_boolean_naked_edge_cycle(&brep, edges, vertices, reversed) ||
+	    edges.size() != 3)
+	    return false;
+	const auto &division = *cuts.begin();
+	const ON_3dPoint cut = BooleanSharedTopology::RimPoint(*division.first, *division.second.begin());
+	const double roundoff = boolean_coordinate_roundoff_tolerance(brep.BoundingBox());
+	for (int i : vertices) {
+	    if (cut.DistanceTo(brep.m_V[i].Point()) <= roundoff)
+		return true;
+	}
+	return false;
+    }
+};
+
+
 static int
-finalize_boolean_output(ON_Brep *brep, BooleanUnionEvidence *evidence = nullptr)
+finalize_boolean_output(ON_Brep *brep, BooleanUnionEvidence *evidence = nullptr,
+    BooleanRimRecovery *recovery = nullptr)
 {
     if (brep == NULL) {
 	return BREP_BOOLEAN_INVALID_INPUT;
@@ -38810,6 +38948,8 @@ finalize_boolean_output(ON_Brep *brep, BooleanUnionEvidence *evidence = nullptr)
     const bool valid = brep->IsValid(&log);
     const bool solid = valid && brep->IsSolid();
     if (!valid || !solid) {
+	if (recovery)
+	    recovery->needed = recovery->Applies(*brep, valid);
 	record_boolean_output_topology(brep);
 	enum brep_boolean_failure_reason reason =
 	    valid ? BREP_BOOLEAN_FAILURE_REASON_OUTPUT_NOT_SOLID :
@@ -40922,6 +41062,77 @@ interacting_shells(const ON_Brep &body, const std::vector<ON_BoundingBox> &boxes
 }
 
 
+struct BooleanTrimmedFaces {
+    ON_ClassArray<ON_SimpleArray<TrimmedFace *> > faces;
+
+    BooleanTrimmedFaces() = default;
+    BooleanTrimmedFaces(const BooleanTrimmedFaces &) = delete;
+    BooleanTrimmedFaces &operator=(const BooleanTrimmedFaces &) = delete;
+
+    void Clear()
+    {
+	for (int i = 0; i < faces.Count(); ++i)
+	    clear_boolean_trimmed_faces(faces[i]);
+	faces.Empty();
+    }
+
+    ~BooleanTrimmedFaces() { Clear(); }
+
+    // Assembly consumes the curves. Keep only the classified pieces
+    // that can contribute to a second assembly, in source face order.
+    void CopySelected(const BooleanTrimmedFaces &source)
+    {
+	for (int i = 0; i < source.faces.Count(); ++i) {
+	    auto &copies = faces.AppendNew();
+	    const auto &pieces = source.faces[i];
+	    for (int k = 0; k < pieces.Count(); ++k) {
+		const TrimmedFace *piece = pieces[k];
+		if (piece->m_belong_to_final != TrimmedFace::BELONG)
+		    continue;
+		TrimmedFace *copy = piece->Duplicate();
+		copy->m_rev = piece->m_rev;
+		copy->m_belong_to_final = TrimmedFace::BELONG;
+		copies.Append(copy);
+	    }
+	}
+    }
+};
+
+
+struct BooleanAssembly {
+    const ON_Brep *brep1;
+    const ON_Brep *brep2;
+    op_type operation;
+    double max_corner_motion;
+    double edge_tolerance;
+    const ON_ClassArray<SharedSSICurve> &shared_curves;
+    const std::vector<BooleanPreservedComponent> &preserved_components;
+
+    int Build(ON_Brep *evaluated_brep, BooleanTrimmedFaces &trimmed,
+	BooleanSharedTopology &shared_topology, BooleanUnionEvidence *evidence,
+	BooleanRimRecovery *recovery = nullptr) const;
+};
+
+
+// Stitching can close a narrow planar strip by folding both sides
+// onto one vertex. OpenNURBS accepts that pinched loop.
+static bool
+boolean_pinched_planar_loop(const ON_Brep &brep)
+{
+    for (int i = 0; i < brep.m_L.Count(); ++i) {
+	const ON_BrepLoop &loop = brep.m_L[i];
+	if (!loop.Face()->SurfaceOf()->IsPlanar())
+	    continue;
+	std::set<int> vertices;
+	for (int k = 0; k < loop.TrimCount(); ++k) {
+	    if (!vertices.insert(loop.Trim(k)->m_vi[0]).second)
+		return true;
+	}
+    }
+    return false;
+}
+
+
 static int
 evaluate_boolean(ON_Brep *evaluated_brep, const ON_Brep *brep1,
     const ON_Brep *brep2, op_type operation,
@@ -41145,18 +41356,7 @@ evaluate_boolean(ON_Brep *evaluated_brep, const ON_Brep *brep1,
 	boolean_arc_tolerance = BOOLEAN_REFINED_TRIM_TOL;
     }
 
-    // Keep ownership through assembly.  With return value elision a cleanup
-    // guard in get_evaluated_faces could empty the caller's face array.
-    struct TrimmedFaceOwner {
-	ON_ClassArray<ON_SimpleArray<TrimmedFace *> > faces;
-	void Clear()
-	{
-	    for (int i = 0; i < faces.Count(); ++i)
-		clear_boolean_trimmed_faces(faces[i]);
-	    faces.Empty();
-	}
-	~TrimmedFaceOwner() { Clear(); }
-    } trimmed;
+    BooleanTrimmedFaces trimmed;
     try {
 	BooleanFaceClassification classification;
 	if (prefer_planar && operation == BOOLEAN_DIFF &&
@@ -41204,8 +41404,49 @@ evaluate_boolean(ON_Brep *evaluated_brep, const ON_Brep *brep1,
 	}
     }
 
+    const BooleanAssembly assembly{brep1, brep2, operation, max_corner_motion,
+	edge_tolerance, shared_curves, preserved_components};
     BooleanSharedTopology shared_topology(shared_curves);
-    shared_topology.PartitionSections(trimmed.faces);
+    const auto cuts = shared_topology.PartitionSections(trimmed.faces);
+    if (cuts.empty() || !boolean_failure_info)
+	return assembly.Build(evaluated_brep, trimmed, shared_topology, evidence);
+
+    BooleanTrimmedFaces retry;
+    retry.CopySelected(trimmed);
+    BooleanRimRecovery recovery{cuts};
+    const int status = assembly.Build(evaluated_brep, trimmed, shared_topology, evidence, &recovery);
+    if (status != BREP_BOOLEAN_INDETERMINATE || !recovery.needed)
+	return status;
+
+    // The intersection and classification are unchanged. Keep the
+    // original failure if dividing the incident trims cannot close it.
+    BooleanSharedTopology divided(shared_curves);
+    if (!divided.PartitionRims(retry.faces, cuts))
+	return status;
+
+    ON_Brep candidate;
+    const auto original = *boolean_failure_info;
+    initialize_boolean_failure_info(boolean_failure_info);
+    if (assembly.Build(&candidate, retry, divided, nullptr) != BREP_BOOLEAN_SUCCESS ||
+	!(boolean_maximum_trim_gap(candidate) <= BN_TOL_DIST) ||
+	boolean_pinched_planar_loop(candidate)) {
+	*boolean_failure_info = original;
+	return status;
+    }
+
+    *evaluated_brep = candidate;
+    boolean_failure_info->intersection_candidates = original.intersection_candidates;
+    boolean_failure_info->intersection_events = original.intersection_events;
+    return BREP_BOOLEAN_SUCCESS;
+}
+
+
+int
+BooleanAssembly::Build(ON_Brep *evaluated_brep, BooleanTrimmedFaces &trimmed,
+    BooleanSharedTopology &shared_topology, BooleanUnionEvidence *evidence,
+    BooleanRimRecovery *recovery) const
+{
+    const int face_count1 = brep1->m_F.Count();
     bool assembled = true;
     for (int i = 0; i < trimmed.faces.Count() && assembled; i++) {
 	const ON_SimpleArray<TrimmedFace *> &splitted = trimmed.faces[i];
@@ -41564,7 +41805,7 @@ evaluate_boolean(ON_Brep *evaluated_brep, const ON_Brep *brep1,
 	return BREP_BOOLEAN_INDETERMINATE;
     }
 
-    return finalize_boolean_output(evaluated_brep, evidence);
+    return finalize_boolean_output(evaluated_brep, evidence, recovery);
 }
 
 
