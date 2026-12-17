@@ -13,6 +13,7 @@ changes made.  See document footer for additional details.
 --- 202X-XX-XX  Release 7.48.0                                     ---
 ----------------------------------------------------------------------
 
+* used exact polylines in B-Rep edge comparisons - Cliff Yapp
 * resolved projected B-Rep cuts at common corners - Cliff Yapp
 * recognized B-Rep wall overlaps with straight rails - Cliff Yapp
 * handled B-Rep revolution overlaps across knots - Cliff Yapp

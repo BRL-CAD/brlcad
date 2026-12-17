@@ -212,6 +212,22 @@ bool
 curve_polygon(const ON_NurbsCurve &curve, double tolerance,
     std::vector<ON_3dPoint> &points)
 {
+    // A positive-weight linear span traverses its control segment
+    // exactly, even if its parameter is not proportional to length.
+    if (curve.Degree() == 1) {
+	if (static_cast<size_t>(curve.CVCount() - 1) > MAX_CURVE_SUBDIVISIONS)
+	    return false;
+	points.reserve(curve.CVCount());
+	for (int i = 0; i < curve.CVCount(); ++i) {
+	    ON_3dPoint p;
+	    const double w = curve.Weight(i);
+	    if ((i && !(curve.Knot(i) > curve.Knot(i - 1))) || !(w > 0.0) ||
+		!std::isfinite(w) || !curve.GetCV(i, p) || !p.IsValid())
+		return false;
+	    points.push_back(p);
+	}
+	return points.size() > 1;
+    }
     size_t subdivisions = 0;
     points.push_back(curve.PointAtStart());
     for (int span = 0; span <= curve.CVCount() - curve.Order(); ++span) {
@@ -964,14 +980,16 @@ brep_curves_coincident(const ON_Curve &first, const ON_Curve &second,
     if (!(tolerance > 0.0))
 	return false;
     std::vector<ON_3dPoint> first_polygon, second_polygon;
-    if (curve_has_separated_point(a, b, tolerance) || curve_has_separated_point(b, a, tolerance))
+    const int flattened = (a.Degree() > 1) + (b.Degree() > 1);
+    if (flattened && (curve_has_separated_point(a, b, tolerance) ||
+	    curve_has_separated_point(b, a, tolerance)))
 	return false;
     const double approximation = tolerance * CURVE_APPROXIMATION_FRACTION;
     if (!curve_polygon(a, approximation, first_polygon) || !curve_polygon(b, approximation, second_polygon))
 	return false;
     /* b is reversed from the control-point comparison above. */
-    /* Each curve budget also covers endpoint roundoff between spans. */
-    const double comparison = tolerance - 4.0 * approximation;
+    /* Only flattened curves incur approximation and span join errors. */
+    const double comparison = tolerance - 2.0 * flattened * approximation;
     for (bool direction : {true, false}) {
 	if (!direction)
 	    std::reverse(second_polygon.begin(), second_polygon.end());

@@ -46,6 +46,17 @@ test_curve_matching()
     if (!spike.IsValid() || brep_curves_coincident(line, spike, ASSEMBLY_TOLERANCE))
 	return false;
 
+    // The vertex at x = 0.14 occurs at a different parameter on
+    // each path. Its offset exceeds half the comparison tolerance,
+    // but neither path incurs a polygon approximation error.
+    bool reversed = true;
+    const double offset = 0.75 * ASSEMBLY_TOLERANCE;
+    if (!spike.SetKnot(2, 0.2) || !spike.SetCV(2, ON_3dPoint(parameters[2], offset, 0.0)) ||
+	!brep_curves_coincident(line, spike, ASSEMBLY_TOLERANCE, &reversed) || reversed ||
+	!spike.Reverse() || !brep_curves_coincident(spike, line, ASSEMBLY_TOLERANCE, &reversed) ||
+	!reversed || brep_curves_coincident(line, spike, offset * 0.5))
+	return false;
+
     ON_NurbsCurve reparameterized(3, false, 3, 3);
     reparameterized.SetCV(0, ON_3dPoint(0, 0, 0));
     reparameterized.SetCV(1, ON_3dPoint(0, 0, 0));
@@ -54,7 +65,6 @@ test_curve_matching()
     reparameterized.SetKnot(1, 0.0);
     reparameterized.SetKnot(2, 1.0);
     reparameterized.SetKnot(3, 1.0);
-    bool reversed = true;
     if (!reparameterized.IsValid() ||
 	!brep_curves_coincident(line, reparameterized, ASSEMBLY_TOLERANCE, &reversed) || reversed)
 	return false;
