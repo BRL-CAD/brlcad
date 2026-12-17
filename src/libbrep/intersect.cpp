@@ -14770,24 +14770,57 @@ coaxial_synchronized_parameter_curve(const ON_Surface *surface,
 }
 
 
+// Use the native pullback to seed a complete ring. Reconstructing
+// the phase from a rim's geometric angle can change which point the
+// projected trim uses at a periodic seam.
+static bool
+closed_cylinder_section_sweep(const ON_Surface &cylinder, int rotation,
+    const ON_Curve &circle, const ON_Interval &height, double tolerance,
+    double parameter_tolerance, ON_Interval &sweep, double &profile)
+{
+    std::unique_ptr<ON_Curve> uv(brlcad::pullback_curve(&cylinder, &circle,
+	tolerance, std::max(tolerance, ON_ZERO_TOLERANCE)));
+    if (!uv || !uv->IsValid() || !parameter_curve_profile_is_in_domain(
+	    *uv, 1 - rotation, height, parameter_tolerance))
+	return false;
+
+    const ON_3dPoint first = uv->PointAtStart();
+    const ON_3dPoint middle = uv->PointAt(uv->Domain().Mid());
+    profile = middle[1 - rotation];
+    const ON_Interval domain = cylinder.Domain(rotation);
+    double delta = uv->PointAtEnd()[rotation] - first[rotation];
+    if (std::fabs(delta) < 0.5 * domain.Length())
+	delta = middle[rotation] - first[rotation];
+    double offset = domain.NormalizedParameterAt(first[rotation]);
+    offset -= std::floor(offset);
+    if (std::min(offset, 1.0 - offset) <=
+	std::max(64.0 * ON_EPSILON, parameter_tolerance / domain.Length()))
+	offset = 0.0;
+    if (delta < 0.0)
+	sweep.Set(1.0 + offset, offset);
+    else
+	sweep.Set(1.0 - offset, 2.0 - offset);
+    return sweep.IsValid();
+}
+
+
 // Express the cylinder rim in turns of the revolution circle. A cut
 // cylinder has no inverse outside its patch, so determine the extent
 // before attempting to pull back any points. Preserve the orientation
 // in case the two angular coordinates run in opposite directions.
 static bool
-cylinder_section_sweep(const ON_Surface &cylinder, int rotation,
+open_cylinder_section_sweep(const ON_Surface &cylinder, int rotation,
     const ON_ArcCurve &circle, double roundoff, ON_Interval &sweep)
 {
-    const bool closed = cylinder.IsClosed(rotation);
     ON_3dVector translation;
-    if (!closed && !ON_RevSurface::Cast(&cylinder) &&
+    if (!ON_RevSurface::Cast(&cylinder) &&
 	!ssi_extrusion_vector(cylinder, roundoff, translation))
 	return false;
     std::unique_ptr<ON_Curve> rim(cylinder.IsoCurve(rotation,
 	cylinder.Domain(1 - rotation).Mid()));
     ON_Arc arc;
     if (!rim || !rim->IsArc(nullptr, &arc, roundoff) || !arc.IsValid() ||
-	(!closed && arc.IsCircle()))
+	arc.IsCircle())
 	return false;
 
     const ON_3dVector radial = rim->PointAtStart() - arc.Center();
@@ -14798,7 +14831,7 @@ cylinder_section_sweep(const ON_Surface &cylinder, int rotation,
     const double period = 2.0 * ON_PI;
     const double start = std::atan2(radial * y, radial * x) / period;
     const double sign = arc.Normal() * circle.m_arc.Normal() < 0.0 ? -1.0 : 1.0;
-    sweep.Set(start, start + sign * (closed ? 1.0 : arc.AngleRadians() / period));
+    sweep.Set(start, start + sign * arc.AngleRadians() / period);
 
     // Snap only roundoff at the seam. A real short arc on either
     // side still needs its own parameter curve.
@@ -15074,15 +15107,25 @@ append_coaxial_cylinder_revolution_ssi_events_ordered(
 	    return false;
 	}
 
-	const ON_ArcCurve *circle = ON_ArcCurve::Cast(model_curve.get());
+	const ON_Interval &height = cylinder_domains[cylinder_profile_direction];
+	double cylinder_profile = height.Mid();
 	ON_Interval sweep;
-	if (!circle || !cylinder_section_sweep(*cylinder_surface, cylinder_rotation_direction,
-		*circle, identity_tolerance, sweep))
-	    return false;
+	if (cylinder_surface->IsClosed(cylinder_rotation_direction)) {
+	    if (!closed_cylinder_section_sweep(*cylinder_surface, cylinder_rotation_direction,
+		    *model_curve, height, isect_tol, cylinder_parameter_tolerance,
+		    sweep, cylinder_profile))
+		return false;
+	} else {
+	    const ON_ArcCurve *circle = ON_ArcCurve::Cast(model_curve.get());
+	    if (!circle || !open_cylinder_section_sweep(*cylinder_surface,
+		    cylinder_rotation_direction, *circle, identity_tolerance, sweep))
+		return false;
+	}
 
 	// Each turn of the model circle belongs to one chart. Split
-	// where the cylinder patch crosses the revolution seam.
-	for (int turn = 0; turn <= 1; ++turn) {
+	// where the cylinder patch crosses the revolution seam,
+	// visiting the low end of the model domain first.
+	for (int turn = 1; turn >= 0; --turn) {
 	    const double first_fraction = std::max(0.0, sweep.Min() - turn);
 	    const double second_fraction = std::min(1.0, sweep.Max() - turn);
 	    if (!(second_fraction > first_fraction))
@@ -15108,7 +15151,6 @@ append_coaxial_cylinder_revolution_ssi_events_ordered(
 		sweep.NormalizedParameterAt(first_fraction + turn));
 	    const double cylinder_second = cylinder_rotation_domain.ParameterAt(
 		sweep.NormalizedParameterAt(second_fraction + turn));
-	    const double cylinder_profile = cylinder_domains[cylinder_profile_direction].Mid();
 	    const ON_3dPoint cylinder_uv_start =
 		cylinder_rotation_direction == 0 ?
 		ON_3dPoint(cylinder_first, cylinder_profile, 0.0) :
