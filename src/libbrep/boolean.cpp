@@ -28765,9 +28765,8 @@ categorize_trimmed_faces(
 			{
 			    splitted[j]->m_belong_to_final = TrimmedFace::BELONG;
 			    if (operation == BOOLEAN_UNION && first &&
-				splitted[j]->m_innerloop.empty() && ON_RevSurface::Cast(brep_surf) &&
-				coincident_revolution_patches(splitted[j]->m_face->SurfaceOf(),
-				    brep_surf, ON_ZERO_TOLERANCE))
+				splitted[j]->m_innerloop.empty() &&
+				(ON_RevSurface::Cast(brep_surf) || ON_NurbsSurface::Cast(brep_surf)))
 				contacts.push_back({i, j, brep_face->m_face_index});
 			}
 		    }
@@ -28816,14 +28815,14 @@ categorize_trimmed_faces(
 	TrimmedFace *piece = trimmed_faces[contact.face][contact.piece];
 	const int other = face_count1 + contact.peer;
 	const auto &pieces = trimmed_faces[other];
-	const auto *inner = ON_RevSurface::Cast(piece->m_face->SurfaceOf());
+	const ON_Surface *inner = piece->m_face->SurfaceOf();
 	for (int k = 0; k < pieces.Count(); ++k) {
 	    const TrimmedFace *peer = pieces[k];
 	    if (peer->m_belong_to_final != TrimmedFace::BELONG || !peer->m_innerloop.empty() ||
 		peer->m_face != &brep2->m_F[contact.peer])
 		continue;
-	    const auto *outer = ON_RevSurface::Cast(peer->m_face->SurfaceOf());
-	    if (outer && inner && BooleanRevolutionOutline::covers(*outer, peer->m_outerloop,
+	    const ON_Surface *outer = peer->m_face->SurfaceOf();
+	    if (outer && inner && BooleanPatchOutline::covers(*outer, peer->m_outerloop,
 		    *inner, piece->m_outerloop, INTERSECTION_TOL)) {
 		piece->m_belong_to_final = TrimmedFace::NOT_BELONG;
 		if (DebugPlot::current) {

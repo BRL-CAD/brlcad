@@ -13,10 +13,12 @@
 #include <algorithm>
 #include <cmath>
 #include <limits>
+#include <set>
 #include <vector>
 
 #include "brep.h"
 #include "brep/intersect.h"
+#include "nurbs_overlap.h"
 
 
 // Only arrangements can identify shared or projected vertices.
@@ -867,31 +869,31 @@ boolean_meridian_speed_bound(const ON_NurbsCurve &curve)
 }
 
 
-// Compare the two rims at equal angles on a common revolution.
-// With one crossing in each direction the filled section is a single
-// interval on the enclosing face. Check every span of the inset against
-// both ends of this interval. Even a return in the inset is covered if
-// all its crossings lie inside. Between chord endpoints the separation
-// is linear, so it suffices to check the merged breakpoints.
-class BooleanRevolutionOutline {
+// Compare the complete outlines at common angles on a revolution
+// or at common rulings on a ruled patch. Between consecutive chord
+// endpoints the separation is linear, so check both ends of each slab.
+class BooleanPatchOutline {
     struct Segment {
 	ON_2dPoint a, b;
+	bool lower;
 
 	double at(double x) const
 	{
 	    return a.y + (b.y - a.y) * ((x - a.x) / (b.x - a.x));
 	}
     };
-    std::vector<Segment> sides[2];
+    std::vector<Segment> segments;
     size_t subdivisions = 0;
-    const ON_RevSurface &surface;
+    const ON_RevSurface *revolution;
     const double tolerance;
     bool reverse = false;
 
     ON_2dPoint chart(const ON_3dPoint &p) const
     {
-	const int angle = surface.m_bTransposed ? 1 : 0;
-	return ON_2dPoint(surface.m_angle.ParameterAt(surface.m_t.NormalizedParameterAt(p[angle])),
+	if (!revolution)
+	    return ON_2dPoint(p);
+	const int angle = revolution->m_bTransposed ? 1 : 0;
+	return ON_2dPoint(revolution->m_angle.ParameterAt(revolution->m_t.NormalizedParameterAt(p[angle])),
 	    p[1 - angle]);
     }
 
@@ -903,7 +905,7 @@ class BooleanRevolutionOutline {
 	if (!a.IsValid() || !b.IsValid())
 	    return false;
 	const bool forward = a.x < b.x;
-	const Segment line = forward ? Segment{a, b} : Segment{b, a};
+	const Segment line = forward ? Segment{a, b, !reverse} : Segment{b, a, reverse};
 	// The signed departure in profile parameter from the line is
 	// affine in chart coordinates. Positive weights bound it by
 	// the departures of the controls, even for a steep segment.
@@ -918,7 +920,7 @@ class BooleanRevolutionOutline {
 	    if (forward ? uv.x < last : uv.x > last)
 		return false;
 	    last = uv.x;
-	    // A vertical side contributes no angular interval. Its
+	    // A vertical side contributes no sweep interval. Its
 	    // endpoints must bound the whole side for this to be safe.
 	    if (!(line.b.x > line.a.x) && (uv.y < std::min(a.y, b.y) || uv.y > std::max(a.y, b.y)))
 		return false;
@@ -929,7 +931,7 @@ class BooleanRevolutionOutline {
 	if (!(line.b.x > line.a.x))
 	    return true;
 	if (flat) {
-	    sides[forward != reverse ? 0 : 1].push_back(line);
+	    segments.push_back(line);
 	    return true;
 	}
 	ON_BezierCurve left, right;
@@ -944,7 +946,7 @@ class BooleanRevolutionOutline {
 	const int direction = boolean_loop_direction(loop);
 	if (!direction)
 	    return false;
-	reverse = (direction < 0) != surface.m_bTransposed;
+	reverse = (direction < 0) != (revolution && revolution->m_bTransposed);
 	for (int i = 0; i < loop.Count(); ++i) {
 	    ON_NurbsCurve c;
 	    if (loop[i]->GetNurbForm(c) <= 0 || !c.IsValid() ||
@@ -953,87 +955,154 @@ class BooleanRevolutionOutline {
 		}))
 		return false;
 	}
-	for (auto &chain : sides) {
-	    if (chain.empty())
-		return false;
-	    std::sort(chain.begin(), chain.end(), [](const Segment &a, const Segment &b) {
-		return a.a.x < b.a.x;
-	    });
-	}
-	return true;
+	return !segments.empty();
     }
 
-    BooleanRevolutionOutline(const ON_RevSurface &s, double error)
-	: surface(s), tolerance(error) {}
+    BooleanPatchOutline(const ON_RevSurface *s, double error)
+	: revolution(s), tolerance(error) {}
 
-    static bool encloses(const std::vector<Segment> &wide, const std::vector<Segment> &narrow,
-	double sign, double allowance, double roundoff)
-    {
-	// A turn outside the angular extent of the inset is irrelevant.
-	// Within it, a second crossing in the same direction makes the
-	// enclosing interval ambiguous.
-	const double lo = narrow.front().a.x;
-	double hi = lo;
-	for (const auto &line : narrow)
-	    hi = std::max(hi, line.b.x);
-	double limit = lo;
-	for (const auto &line : wide) {
-	    if (line.b.x <= lo || line.a.x >= hi)
-		continue;
-	    if (std::fabs(std::max(lo, line.a.x) - limit) > roundoff)
+    // The boundaries of a filled interval run in opposite directions.
+    // Crossing order must hold throughout the slab, including its ends.
+    struct Slice {
+	std::set<const Segment *> active;
+	std::vector<const Segment *> cuts;
+
+	bool order(double x, double y, double allowance, size_t &work)
+	{
+	    work += active.size();
+	    if (work > BOOLEAN_LOOP_MAXIMUM_SUBDIVISIONS || active.empty() || active.size() % 2)
 		return false;
-	    limit = line.b.x;
-	}
-	if (!(hi > lo + roundoff) || limit < hi - roundoff)
-	    return false;
-
-	size_t first = 0, comparisons = 0;
-	for (const auto &line : narrow) {
-	    double x = line.a.x;
-	    while (first < wide.size() && wide[first].b.x <= x)
-		++first;
-	    for (size_t j = first; x < line.b.x; ++j) {
-		if (++comparisons > BOOLEAN_LOOP_MAXIMUM_SUBDIVISIONS ||
-		    j == wide.size() || wide[j].a.x > x + roundoff)
+	    cuts.assign(active.begin(), active.end());
+	    const double mid = x + 0.5 * (y - x);
+	    std::sort(cuts.begin(), cuts.end(), [mid](const Segment *a, const Segment *b) {
+		return a->at(mid) < b->at(mid);
+	    });
+	    for (size_t i = 0; i < cuts.size(); ++i) {
+		if (cuts[i]->lower != (i % 2 == 0))
 		    return false;
-		const double end = std::min(line.b.x, wide[j].b.x);
-		for (double t : {x, end}) {
-		    const double u = std::max(t, wide[j].a.x);
-		    if (!(sign * (wide[j].at(u) - line.at(t)) <= allowance))
+		for (double u : {x, y})
+		    if (i && !(cuts[i-1]->at(u) <= cuts[i]->at(u) + allowance))
 			return false;
-		}
-		x = end;
 	    }
+	    return true;
 	}
-	return true;
+
+	bool contains(const Slice &inner, double x, double y, double allowance) const
+	{
+	    size_t j = 0;
+	    for (size_t i = 0; i < inner.cuts.size(); i += 2) {
+		const auto fits = [&](double u) {
+		    return cuts[j]->at(u) <= inner.cuts[i]->at(u) + allowance &&
+			cuts[j+1]->at(u) >= inner.cuts[i+1]->at(u) - allowance;
+		};
+		while (j < cuts.size() && (!fits(x) || !fits(y)))
+		    j += 2;
+		if (j == cuts.size())
+		    return false;
+	    }
+	    return true;
+	}
+    };
+
+    // Check one contiguous outer interval per inner interval. Comparing
+    // only the two extreme crossings could bridge a gap between bands.
+    bool encloses(const BooleanPatchOutline &inner, double allowance, double roundoff) const
+    {
+	struct Event {
+	    double x;
+	    Slice *slice;
+	    const Segment *line;
+	    bool start;
+	};
+	std::vector<Event> events;
+	events.reserve(2 * (segments.size() + inner.segments.size()));
+	const auto add = [&](const std::vector<Segment> &lines, Slice &slice) {
+	    for (const auto &line : lines) {
+		events.push_back({line.a.x, &slice, &line, true});
+		events.push_back({line.b.x, &slice, &line, false});
+	    }
+	};
+	Slice outer, inset;
+	add(segments, outer);
+	add(inner.segments, inset);
+	std::sort(events.begin(), events.end(), [](const Event &a, const Event &b) {
+	    return a.x < b.x;
+	});
+
+	size_t work = 0;
+	bool checked = false;
+	for (size_t i = 0; i < events.size(); ) {
+	    // Adjacent trim endpoints can differ by chart roundoff.
+	    // Bound each cluster from its first point to avoid drift.
+	    const double start = events[i].x;
+	    do {
+		const Event &event = events[i++];
+		if (event.start)
+		    event.slice->active.insert(event.line);
+		else
+		    event.slice->active.erase(event.line);
+	    } while (i < events.size() && events[i].x - start <= roundoff);
+	    if (i == events.size() || inset.active.empty())
+		continue;
+	    const double x = events[i-1].x, y = events[i].x;
+	    if (!outer.order(x, y, allowance, work) || !inset.order(x, y, allowance, work) ||
+		!outer.contains(inset, x, y, allowance))
+		return false;
+	    checked = true;
+	}
+	return checked;
+    }
+
+    // Equal weights along each ruling make its velocity a convex
+    // combination of the control rulings at every profile parameter.
+    static double ruling_speed(const ON_NurbsSurface &wall, const ON_NurbsSurface &inset)
+    {
+	if (!coincident_ruled_patches(wall, inset, ON_ZERO_TOLERANCE))
+	    return 0.0;
+	for (int dir : {0, 1})
+	    if (inset.Domain(dir).Min() < wall.Domain(dir).Min() - ON_ZERO_TOLERANCE ||
+		inset.Domain(dir).Max() > wall.Domain(dir).Max() + ON_ZERO_TOLERANCE)
+		return 0.0;
+	double length = 0.0;
+	for (int i = 0; i < wall.CVCount(0); ++i) {
+	    ON_3dPoint a, b;
+	    if (!wall.GetCV(i, 0, a) || !wall.GetCV(i, 1, b))
+		return 0.0;
+	    length = std::max(length, a.DistanceTo(b));
+	}
+	return length / wall.Domain(1).Length();
     }
 
 public:
-    // The caller has established coincidence throughout the inner profile.
-    static bool covers(const ON_RevSurface &outer, const ON_SimpleArray<ON_Curve *> &outline,
-	const ON_RevSurface &inner, const ON_SimpleArray<ON_Curve *> &inset, double distance)
+    static bool covers(const ON_Surface &outer, const ON_SimpleArray<ON_Curve *> &outline,
+	const ON_Surface &inner, const ON_SimpleArray<ON_Curve *> &inset, double distance)
     {
-	const auto *profile = ON_NurbsCurve::Cast(outer.m_curve);
-	if (!profile || !inner.m_curve || !profile->Domain().Includes(inner.m_curve->Domain()) ||
-	    !(distance > 0.0) || !std::isfinite(distance))
-	    return false;
-	const double speed = boolean_meridian_speed_bound(*profile);
-	if (!(speed > 0.0) || !std::isfinite(speed))
+	const auto *a = ON_RevSurface::Cast(&outer);
+	const auto *b = ON_RevSurface::Cast(&inner);
+	double speed = 0.0;
+	double roundoff = ON_ZERO_TOLERANCE;
+	if (a && b) {
+	    const auto *profile = ON_NurbsCurve::Cast(a->m_curve);
+	    if (!profile || !b->m_curve || !profile->Domain().Includes(b->m_curve->Domain()) ||
+		!coincident_revolution_patches(b, a, ON_ZERO_TOLERANCE))
+		return false;
+	    speed = boolean_meridian_speed_bound(*profile);
+	    roundoff = boolean_uv_roundoff(2.0 * ON_PI, ON_ZERO_TOLERANCE);
+	} else {
+	    const auto *wall = ON_NurbsSurface::Cast(&outer);
+	    const auto *patch = ON_NurbsSurface::Cast(&inner);
+	    if (!wall || !patch)
+		return false;
+	    speed = ruling_speed(*wall, *patch);
+	}
+	if (!(speed > 0.0) || !std::isfinite(speed) || !(distance > 0.0) || !std::isfinite(distance))
 	    return false;
 	// Reserve one eighth per outline for the chord approximation.
 	const double gap = distance / speed;
 	const double error = gap / 8.0;
-	BooleanRevolutionOutline a(outer, error), b(inner, error);
-	if (!b.build(inset) || !a.build(outline))
-	    return false;
-	const double roundoff = boolean_uv_roundoff(2.0 * ON_PI, ON_ZERO_TOLERANCE);
-	const double allowance = gap - 2.0 * error;
-	for (const auto &chain : b.sides) {
-	    if (!encloses(a.sides[0], chain, 1.0, allowance, roundoff) ||
-		!encloses(a.sides[1], chain, -1.0, allowance, roundoff))
-		return false;
-	}
-	return true;
+	BooleanPatchOutline wide(a, error), narrow(b, error);
+	return narrow.build(inset) && wide.build(outline) &&
+	    wide.encloses(narrow, gap - 2.0 * error, roundoff);
     }
 };
 

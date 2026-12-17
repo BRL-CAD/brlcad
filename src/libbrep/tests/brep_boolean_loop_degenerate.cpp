@@ -358,7 +358,7 @@ check_revolution_coverage()
     narrow = wide;
     narrow[2] = &arc;
     const auto covered = [&]() {
-	return BooleanRevolutionOutline::covers(outer, wide, inner, narrow, INTERSECTION_TOL);
+	return BooleanPatchOutline::covers(outer, wide, inner, narrow, INTERSECTION_TOL);
     };
 
     // Equal endpoints hide a departure in either direction. A
@@ -366,7 +366,7 @@ check_revolution_coverage()
     const double step = INTERSECTION_TOL / LOOP_LENGTH;
     if (!arc.SetCV(1, ON_3dPoint(0.5, rim + 4.0 * step, 0.0)) || covered() ||
 	!arc.SetCV(1, ON_3dPoint(0.5, rim - step, 0.0)) || !covered() ||
-	BooleanRevolutionOutline::covers(inner, narrow, outer, wide, INTERSECTION_TOL)) {
+	BooleanPatchOutline::covers(inner, narrow, outer, wide, INTERSECTION_TOL)) {
 	bu_log("Incorrect containment of a curved revolution patch\n");
 	return 1;
     }
@@ -381,8 +381,8 @@ check_revolution_coverage()
     if (!folded.ChangeDimension(2))
 	return 1;
     wide[2] = &folded;
-    if (covered()) {
-	bu_log("Ambiguous revolution patch accepted as one interval\n");
+    if (!covered() || !arc.SetCV(1, ON_3dPoint(0.5, 0.95, 0.0)) || covered()) {
+	bu_log("Incorrect coverage across a gap on a revolution patch\n");
 	return 1;
     }
     // The same turn on the inset is safe when every crossing lies
@@ -397,6 +397,49 @@ check_revolution_coverage()
     narrow[3] = &fall;
     if (!covered()) {
 	bu_log("Covered return on a revolution patch rejected\n");
+	return 1;
+    }
+    return 0;
+}
+
+
+static int
+check_ruled_coverage()
+{
+    ON_NurbsSurface wall(3, false, 3, 2, 3, 2);
+    if (!wall.MakeClampedUniformKnotVector(0) || !wall.MakeClampedUniformKnotVector(1))
+	return 1;
+    for (int i : {0, 1, 2})
+	for (int j : {0, 1})
+	    if (!wall.SetCV(i, j, ON_3dPoint(i, i == 1 ? 1.0 : 0.0, j * LOOP_LENGTH)))
+		return 1;
+
+    // At u > 1/4 the wall has two strips. A rectangle can land
+    // entirely in either strip, or span their gap with all four
+    // corners still inside.
+    ON_3dPointArray points;
+    for (const auto &p : {ON_2dPoint(0, 0), ON_2dPoint(1, 0), ON_2dPoint(1, 0.25),
+	    ON_2dPoint(0.25, 0.25), ON_2dPoint(0.25, 0.75), ON_2dPoint(1, 0.75),
+	    ON_2dPoint(1, 1), ON_2dPoint(0, 1), ON_2dPoint(0, 0)})
+	points.Append(ON_3dPoint(p));
+    ON_PolylineCurve rim(points);
+    if (!rim.ChangeDimension(2))
+	return 1;
+    ON_SimpleArray<ON_Curve *> outline;
+    outline.Append(&rim);
+    ON_NurbsSurface patch(wall);
+    const auto covered = [&](double low, double high) {
+	const ON_2dPoint a(0.5, low), b(1, low), c(1, high), d(0.5, high);
+	ON_LineCurve bottom(a, b), right(b, c), top(c, d), left(d, a);
+	ON_SimpleArray<ON_Curve *> inset;
+	for (ON_Curve *edge : {&bottom, &right, &top, &left})
+	    inset.Append(edge);
+	return BooleanPatchOutline::covers(wall, outline, patch, inset, INTERSECTION_TOL);
+    };
+    if (!covered(0.0, 0.25) || !covered(0.75, 1.0) || covered(0.125, 0.875) ||
+	!rim.Reverse() || !covered(0.0, 0.25) ||
+	!patch.Translate(ON_3dVector(0.0, INTERSECTION_TOL, 0.0)) || covered(0.0, 0.25)) {
+	bu_log("Incorrect containment of a ruled wall patch\n");
 	return 1;
     }
     return 0;
@@ -1007,6 +1050,7 @@ main(int, char *argv[])
 	check_translated_segment() +
 	check_tangent_knot() + check_supporting_endpoint() + check_point_contact() + check_corner_clip() +
 	check_inverted_tip() + check_polygon_coverage() + check_revolution_coverage() +
+	check_ruled_coverage() +
 	check_shallow_crossing() +
 	check_corner_crossings() + check_single_collinear_retrace() +
 	check_thin_rectangle_is_retained() +
