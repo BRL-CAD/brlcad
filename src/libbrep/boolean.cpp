@@ -21953,6 +21953,13 @@ add_elements(
 		}
 	    }
 	}
+	if (!c3d) {
+	    // A coarse chord can make two distinct sides of a thin wall
+	    // better stitch candidates than either of their actual mates.
+	    auto exact = boolean_bezier_lift(*srf, *loop[k]);
+	    if (exact && connects_vertices(*exact) && fallback_chords_miss_curve(*exact))
+		c3d = exact.release();
+	}
 	if (c3d == NULL) {
 	    ON_3dPointArray ptarray(BOOLEAN_FALLBACK_CHORDS + 1);
 	    for (int l = 0; l <= BOOLEAN_FALLBACK_CHORDS; l++) {
