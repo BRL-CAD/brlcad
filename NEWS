@@ -13,6 +13,7 @@ changes made.  See document footer for additional details.
 --- 202X-XX-XX  Release 7.48.0                                     ---
 ----------------------------------------------------------------------
 
+* kept curved B-Rep trim geometry when checking splits - Cliff Yapp
 * fixed clipping of shared planar faces in B-Rep unions - Cliff Yapp
 * preserved shared patches on narrow B-Rep unions - Cliff Yapp
 * fixed B-Rep intersections across narrow planar faces - Cliff Yapp

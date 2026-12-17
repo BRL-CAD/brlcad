@@ -31509,6 +31509,8 @@ pushup_near_isoparametric_boolean_curve(
 static ON_Curve *
 pushup_boolean_trim_curve(const ON_Surface *surface, const ON_Curve &trim_curve)
 {
+    if (!surface)
+	return nullptr;
     ON_Curve *lifted_curve = pushup_boolean_curve(surface, trim_curve);
     if (lifted_curve != NULL) {
 	return lifted_curve;
@@ -31519,6 +31521,13 @@ pushup_boolean_trim_curve(const ON_Surface *surface, const ON_Curve &trim_curve)
     if (lifted_curve != NULL) {
 	return lifted_curve;
     }
+
+    // When this lift validates a split, the chord error of a long
+    // trim can exceed the entire clearance between two short sides.
+    // Compose a single Bezier span exactly before resorting to samples.
+    auto exact = boolean_bezier_lift(*surface, trim_curve);
+    if (exact)
+	return exact.release();
 
     const int span_count = trim_curve.SpanCount();
     if (span_count < 1)
@@ -38751,6 +38760,32 @@ boolean_shared_cap_parameter_curve(
 }
 
 
+// A projected polyline can lie outside a curved rim between every
+// pair of samples. Reuse an intact source trim only when its entire
+// model edge agrees to roundoff and the parameter branch is unique.
+static std::unique_ptr<ON_Curve>
+boolean_cap_source_trim(const ON_BrepFace &face, const ON_Curve &model)
+{
+    const double roundoff = boolean_coordinate_roundoff_tolerance(model.BoundingBox());
+    std::unique_ptr<ON_Curve> match;
+    for (int i = 0; i < face.LoopCount(); ++i) {
+	const ON_BrepLoop &loop = *face.Loop(i);
+	for (int j = 0; j < loop.TrimCount(); ++j) {
+	    const ON_BrepTrim &trim = *loop.Trim(j);
+	    bool reversed = false;
+	    if (!trim.Edge() || !brep_curves_coincident(model, *trim.Edge(), roundoff, &reversed))
+		continue;
+	    if (match)
+		return nullptr;
+	    match.reset(trim.DuplicateCurve());
+	    if (!match || (reversed != trim.m_bRev3d && !match->Reverse()) || !match->IsValid())
+		return nullptr;
+	}
+    }
+    return match;
+}
+
+
 static bool
 boolean_source_face_contains_nonplanar_cap(
 	const ON_Brep *source_brep,
@@ -38822,6 +38857,10 @@ boolean_source_face_contains_nonplanar_cap(
 	    if (shared_curve_index == -2) {
 		return rejected("a boundary edge has ambiguous SSI provenance");
 	    }
+	    parameter = boolean_cap_source_trim(source_brep->m_F[source_face_index],
+		*model_boundary[edge]);
+	}
+	if (!parameter) {
 	    std::string failure_reason;
 	    PullbackFailureReason failure = PullbackFailureReason::None;
 	    parameter.reset(brlcad::pullback_curve(surface,
@@ -38856,7 +38895,7 @@ boolean_source_face_contains_nonplanar_cap(
 		bu_log("Boolean nonplanar cap edge %zu uses shared SSI parameter "
 		    "curve %d.\n", edge, shared_curve_index);
 	    } else {
-		bu_log("Boolean nonplanar cap edge %zu uses a certified projected "
+		bu_log("Boolean nonplanar cap edge %zu uses a certified "
 		    "parameter curve.\n", edge);
 	    }
 	}
@@ -39016,6 +39055,35 @@ boolean_cycle_inside_face(const ON_BrepFace &face, const ON_BoundingBox &box)
 	}
     }
     return point_face_location(ON_2dPoint(box.Center()), face, face.Brep()) == INSIDE_FACE;
+}
+
+
+// An attachment cut to fit a wall contributes a second copy of the
+// contact surface. When that whole patch lies inside a retained face,
+// the opening belongs in that face. Capping the attachment instead
+// would leave two coincident sheets in the union.
+static bool
+boolean_union_recess(const ON_BrepFace &wall, const ON_BrepFace &recess)
+{
+    const auto *outer = ON_NurbsSurface::Cast(wall.SurfaceOf());
+    const auto *inner = ON_NurbsSurface::Cast(recess.SurfaceOf());
+    if (!outer || !inner || wall.m_bRev == recess.m_bRev)
+	return false;
+
+    // A complete cylinder can turn back outside the contact. Require
+    // ordered rulings only on the rectangle containing the recess.
+    ON_BoundingBox box;
+    ON_NurbsSurface patch(*outer);
+    for (int dir : {0, 1}) {
+	const ON_Interval domain = inner->Domain(dir);
+	if (!outer->Domain(dir).Includes(domain) || !patch.Trim(dir, domain))
+	    return false;
+	box.m_min[dir] = domain.Min();
+	box.m_max[dir] = domain.Max();
+    }
+    box.m_min.z = box.m_max.z = 0.0;
+    return boolean_cycle_inside_face(wall, box) &&
+	coincident_ruled_patches(patch, *inner, ON_ZERO_TOLERANCE);
 }
 
 
@@ -39203,6 +39271,7 @@ repair_boolean_missing_subtraction_cap(ON_Brep *brep,
     int selected_operand = -1;
     int selected_face_index = -1;
     int selected_face_offset = -1;
+    int cap_face_index = -1;
     bool selected_nonplanar = false;
     std::unique_ptr<ON_Brep> selected_chart;
     ON_Plane selected_plane;
@@ -39247,10 +39316,43 @@ repair_boolean_missing_subtraction_cap(ON_Brep *brep,
 		if (!contains) {
 		    continue;
 		}
-		if (selected_face_index >= 0) {
-		    return skipped("more than one trimmed source face contains the cycle");
+		int retained = -1;
+		const int source_tag = combined_face_index + FACE_SOURCE_TAG_OFFSET;
+		ON_BoundingBox box;
+		for (const auto &curve : candidate_parameters) {
+		    const ON_BoundingBox bounds = curve->BoundingBox();
+		    if (!bounds.IsValid())
+			return skipped("the projected cycle has no bounds");
+		    box.Union(bounds);
+		}
+		for (int i = 0; i < brep->m_F.Count(); ++i) {
+		    const ON_BrepFace &face = brep->m_F[i];
+		    if (chart && face.m_face_user.i == source_tag)
+			return skipped("the original cap support already has retained pieces");
+		    if (face.m_face_user.i != source_tag ||
+			!boolean_cycle_inside_face(face, box))
+			continue;
+		    if (retained >= 0)
+			return skipped("multiple retained pieces contain the cycle");
+		    retained = i;
 		}
 
+		if (selected_face_index >= 0) {
+		    const bool keep_previous = cap_face_index >= 0;
+		    if (operation != BOOLEAN_UNION || !selected_nonplanar ||
+			selected_operand == operand || selected_chart || chart ||
+			keep_previous == (retained >= 0))
+			return skipped("more than one trimmed source face contains the cycle");
+		    const ON_BrepFace &wall = brep->m_F[keep_previous ? cap_face_index : retained];
+		    const ON_BrepFace &recess = keep_previous ? source_face :
+			source_breps[selected_operand]->m_F[selected_face_index];
+		    if (!boolean_union_recess(wall, recess))
+			return skipped("the two curved cap candidates do not form a recess");
+		    if (keep_previous)
+			continue;
+		}
+
+		cap_face_index = retained;
 		selected_operand = operand;
 		selected_face_index = face_index;
 		selected_face_offset = source_face_offsets[operand];
@@ -39388,28 +39490,6 @@ repair_boolean_missing_subtraction_cap(ON_Brep *brep,
 	    cycle_face.m_face_user.i == selected_source_tag)
 	{
 	    return skipped("the cycle already bounds its planar source face");
-	}
-    }
-
-    int cap_face_index = -1;
-    if (selected_nonplanar) {
-	ON_BoundingBox box;
-	for (const auto &curve : parameter_boundary) {
-	    const ON_BoundingBox bounds = curve->BoundingBox();
-	    if (!bounds.IsValid())
-		return skipped("the projected cycle has no bounds");
-	    box.Union(bounds);
-	}
-	for (int i = 0; i < brep->m_F.Count(); ++i) {
-	    const ON_BrepFace &face = brep->m_F[i];
-	    if (selected_chart && face.m_face_user.i == selected_source_tag)
-		return skipped("the original cap support already has retained pieces");
-	    if (face.m_face_user.i != selected_source_tag ||
-		!boolean_cycle_inside_face(face, box))
-		continue;
-	    if (cap_face_index >= 0)
-		return skipped("multiple retained pieces contain the cycle");
-	    cap_face_index = i;
 	}
     }
 
