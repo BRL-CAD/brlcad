@@ -96,19 +96,23 @@ BooleanPlotScope::BooleanPlotScope(const ON_Brep *a, const ON_Brep *b, int opera
     plot->loops.imbue(std::locale::classic());
     plot->loops << std::setprecision(std::numeric_limits<double>::max_digits10)
 	<< "dplot_loops 1 " << operation << "\n";
-    plot->sections.open(prefix + ".dplot.sections.csv");
-    if (!plot->sections)
-	bu_log("Cannot write Boolean section trace in %s\n", directory);
-    plot->sections.imbue(std::locale::classic());
-    plot->sections << std::setprecision(std::numeric_limits<double>::max_digits10)
-	<< "stage,face,peer,section,source_trim,group,loop,curve,x0,y0,z0,x1,y1,z1\n";
-    plot->clips.open(prefix + ".dplot.clips.csv");
-    if (!plot->clips)
-	bu_log("Cannot write Boolean clipping trace in %s\n", directory);
-    plot->clips.imbue(std::locale::classic());
-    plot->clips << std::setprecision(std::numeric_limits<double>::max_digits10)
-	<< "face,peer,action,t0,t1,chord,tolerance,sync_a,a0,a1,vertex_a,radius_a,"
-	<< "sync_b,b0,b1,vertex_b,radius_b\n";
+    const auto csv = [&](std::ofstream &file, const char *name, const char *columns) {
+	file.open(prefix + ".dplot." + name + ".csv");
+	if (!file) {
+	    bu_log("Cannot write Boolean %s trace in %s\n", name, directory);
+	    return;
+	}
+	file.imbue(std::locale::classic());
+	file << std::setprecision(std::numeric_limits<double>::max_digits10) << columns << '\n';
+    };
+    csv(plot->sections, "sections",
+	"stage,face,peer,section,source_trim,group,loop,curve,x0,y0,z0,x1,y1,z1");
+    csv(plot->clips, "clips",
+	"face,peer,action,t0,t1,chord,tolerance,sync_a,a0,a1,vertex_a,radius_a,"
+	"sync_b,b0,b1,vertex_b,radius_b");
+    csv(plot->edges, "edges",
+	"stage,edge,uses,trim,face,source,loop,v0,v1,reverse_trim,reverse_face,"
+	"x0,y0,z0,x1,y1,z1,gap0,gap1");
     plot->Surfaces(a, b);
     DebugPlot::current = plot.get();
     bu_log("Boolean evaluation %lu trace %s.dplot\n", call, prefix.c_str());
@@ -126,6 +130,7 @@ BooleanPlotScope::~BooleanPlotScope()
 	    if (!file)
 		bu_log("Error writing Boolean %s\n", name);
 	};
+	finish(plot->edges, "edge trace");
 	finish(plot->clips, "clipping trace");
 	finish(plot->sections, "section trace");
 	finish(plot->pairs, "face pairs");

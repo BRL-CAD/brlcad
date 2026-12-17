@@ -843,7 +843,7 @@ Omit the filter to record all attempts. A retry may change the operand order or 
 A shortcut that bypasses the evaluator produces no trace.
 Leave `LIBBREP_DPLOT` unset for normal use, particularly for batch conversions and timing comparisons.
 
-For each selected call, the evaluator writes `bool_<pid>_<call>_<time>.dplot`, the associated `.plot3` wireframes, and the `.dplot.pairs`, `.dplot.loops`, `.dplot.clips.csv` and `.dplot.sections.csv` files.
+For each selected call, the evaluator writes `bool_<pid>_<call>_<time>.dplot`, the associated `.plot3` wireframes, and the `.dplot.pairs`, `.dplot.loops`, `.dplot.clips.csv`, `.dplot.sections.csv` and `.dplot.edges.csv` files.
 Keep each set together. In the examples below, substitute the generated log path for `bool1.dplot`.
 The loop records are flushed as the evaluation proceeds, so you can inspect completed arrangements even if a later stage fails.
 The surface and face log is written when the attempt exits.
@@ -881,6 +881,31 @@ Coordinates are in model space.
 * Each `linked` group is a chain passed to the splitter. Read its curves in order and compare their endpoints with the retained sections.
 * For subsequent rows, `group` identifies a split piece on that face. An `inside`, `outside` or `surface` row gives the classification point in `x0,y0,z0` when a point was used. Some pieces are classified by other means.
 * The `kept`, `rejected` and `unknown` rows record the trims after classification, before assembly. Loop zero is the outer boundary. Trimming or rebuilding a curve can lose its section number. In that case use the endpoint coordinates to compare it with the linked curves.
+
+===== Following an open edge through assembly
+
+In `bool1.dplot.edges.csv`, start with `stage=result` and `uses=1` to find all open edges before final validation.
+Each row describes one trim of an edge.
+An edge with two uses has two rows, so both source faces remain visible after a join.
+The trace skips singular trims that have no edge.
+
+* `assembled` shows the newly built faces before edge repair.
+* `joined` follows the first joins and repairs of shared intersections.
+* `stitched` follows the general edge stitch.
+* `result` includes the subsequent repairs. A rejected candidate can reach this stage.
+
+Compare the last available stage with earlier stages.
+A new block of `assembled` rows after a later stage starts another assembly attempt on the same split faces.
+Compaction can renumber faces, loops, trims, edges and vertices between stages.
+Use `source` to look up `face` in the section trace and compare the model endpoints in either direction.
+The source of a merged coplanar face is the reference face of the merge.
+Within a stage, equal vertex numbers indicate shared topology.
+Nearby points with different vertex numbers can be opposite sides of a narrow wall.
+
+Both endpoint coordinates and the distances `gap0` and `gap1` from the lifted trim to its edge follow the edge direction.
+`reverse_trim` indicates that the trim traverses the edge backwards.
+`reverse_face` indicates that the face reverses its surface normal.
+For a consistently oriented pair, the two uses traverse the edge in opposite directions after accounting for both reversals.
 
 ===== Finding slow or repeated Boolean operations
 

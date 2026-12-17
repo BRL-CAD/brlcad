@@ -28096,6 +28096,38 @@ plot_face_sections(const char *stage, int face, const ON_Surface &surface,
 }
 
 
+// Compaction can renumber every edge. Keep both uses of a match so
+// a displaced or missing side can be followed by source and position.
+static void
+plot_boolean_edges(const char *stage, const ON_Brep &brep)
+{
+    if (!DebugPlot::current || !DebugPlot::current->edges)
+	return;
+    auto &out = DebugPlot::current->edges;
+    for (int i = 0; i < brep.m_T.Count(); ++i) {
+	const ON_BrepTrim &trim = brep.m_T[i];
+	if (trim.m_trim_index < 0 || trim.m_ei < 0)
+	    continue;
+	const ON_BrepEdge *edge = trim.Edge();
+	const ON_BrepFace *face = trim.Face();
+	if (!edge || !face || !face->SurfaceOf())
+	    continue;
+	const ON_3dPoint a = edge->PointAtStart(), b = edge->PointAtEnd();
+	// Report the gaps in edge order even for a reversed trim.
+	out << stage << ',' << edge->m_edge_index << ',' << edge->TrimCount()
+	    << ',' << i << ',' << face->m_face_index << ','
+	    << face->m_face_user.i - FACE_SOURCE_TAG_OFFSET << ',' << trim.m_li
+	    << ',' << edge->m_vi[0] << ',' << edge->m_vi[1]
+	    << ',' << trim.m_bRev3d << ',' << face->m_bRev
+	    << ',' << a.x << ',' << a.y << ',' << a.z
+	    << ',' << b.x << ',' << b.y << ',' << b.z
+	    << ',' << boolean_trim_endpoint_gap(trim, *edge, trim.m_bRev3d)
+	    << ',' << boolean_trim_endpoint_gap(trim, *edge, !trim.m_bRev3d) << '\n';
+    }
+    out.flush();
+}
+
+
 static void
 plot_classified_face(int face, int piece, const TrimmedFace &part)
 {
@@ -42235,6 +42267,7 @@ BooleanAssembly::Build(ON_Brep *evaluated_brep, BooleanTrimmedFaces &trimmed,
 	evaluated_brep->Destroy();
 	return BREP_BOOLEAN_INDETERMINATE;
     }
+    plot_boolean_edges("assembled", *evaluated_brep);
     const auto merge_edges = [evaluated_brep]() {
 	const auto reason = merge_boolean_naked_edges(evaluated_brep);
 	if (reason == BREP_BOOLEAN_FAILURE_REASON_NONE)
@@ -42262,6 +42295,7 @@ BooleanAssembly::Build(ON_Brep *evaluated_brep, BooleanTrimmedFaces &trimmed,
 	evaluated_brep->Destroy();
 	return BREP_BOOLEAN_INDETERMINATE;
     }
+    plot_boolean_edges("joined", *evaluated_brep);
     const double closure_tolerance = boolean_loop_closure_tolerance(INTERSECTION_TOL);
     const double model_stitch_tolerance = boolean_edge_proof_tolerance(*evaluated_brep);
     if (!evaluated_brep->IsSolid() &&
@@ -42302,6 +42336,7 @@ BooleanAssembly::Build(ON_Brep *evaluated_brep, BooleanTrimmedFaces &trimmed,
 		return BREP_BOOLEAN_INDETERMINATE;
 	}
     }
+    plot_boolean_edges("stitched", *evaluated_brep);
     if (!evaluated_brep->IsSolid() &&
 	!repair_boolean_offset_seam_closed_edges(evaluated_brep))
     {
@@ -42476,6 +42511,7 @@ BooleanAssembly::Build(ON_Brep *evaluated_brep, BooleanTrimmedFaces &trimmed,
 
     // Keep the input face indices through validation so every open
     // edge can identify its source. Only publish a clean B-Rep.
+    plot_boolean_edges("result", *evaluated_brep);
     const int result = finalize_boolean_output(evaluated_brep, evidence, recovery);
     if (result == BREP_BOOLEAN_SUCCESS) {
 	for (int i = 0; i < evaluated_brep->m_F.Count(); ++i)

@@ -64,6 +64,7 @@ public:
     size_t loop_count = 0;
     std::ofstream sections;
     std::ofstream clips;
+    std::ofstream edges;
 
     // prefix all dplot output files with 'basename'
     DebugPlot(const char *basename);
