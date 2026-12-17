@@ -36126,12 +36126,34 @@ preserves_source_edge(const ON_Brep &result, const ON_Brep &first,
     int end_a = -1, end_b = -1;
     const ON_BrepTrim *original_a = matching_source_trim(*fa, *ta, &end_a);
     const ON_BrepTrim *original_b = matching_source_trim(*fb, *tb, &end_b);
+    // A changed corner can project well into a very short edge. An
+    // unchanged opposite trim identifies its unique original mate.
+    // Bound the corner motion and both complete curves independently.
+    const bool adjusted_a = !original_a && original_b && end_b < 0;
+    const bool adjusted_b = !original_b && original_a && end_a < 0;
+    if (adjusted_a || adjusted_b) {
+	const ON_BrepTrim *known = adjusted_a ? original_b : original_a;
+	const ON_BrepEdge *shared = known->Edge();
+	if (!shared || shared->TrimCount() != 2 || shared->IsClosed())
+	    return false;
+	const ON_BrepTrim *mate = shared->Trim(shared->Trim(0) == known ? 1 : 0);
+	const ON_BrepFace *face = adjusted_a ? fa : fb;
+	if (!mate || mate->Face() != face || !boolean_adjusted_trim_end(*face,
+		*mate, adjusted_a ? *ta : *tb, std::min(pair.m_tolerance, INTERSECTION_TOL)))
+	    return false;
+	if (adjusted_a)
+	    original_a = mate;
+	else
+	    original_b = mate;
+    }
     const ON_BrepEdge *edge = original_a ? original_a->Edge() : NULL;
     if (!edge || !original_b || original_b->Edge() != edge || edge->TrimCount() != 2)
 	return false;
 
     // Never use a broad stitching tolerance to override source geometry.
     double limit = std::min(pair.m_tolerance, std::max(INTERSECTION_TOL, edge->m_tolerance));
+    if (adjusted_a || adjusted_b)
+	limit = std::min(limit, INTERSECTION_TOL);
     const bool rev_a = ta->m_bRev3d != original_a->m_bRev3d;
     const bool rev_b = tb->m_bRev3d != original_b->m_bRev3d;
     bool reversed = false;
@@ -36152,6 +36174,9 @@ preserves_source_edge(const ON_Brep &result, const ON_Brep &first,
 	reversed != pair.m_reversed)
 	return false;
 
+    // Retain the model curve from the side with the unchanged trim.
+    if (adjusted_a)
+	std::swap(pair.m_canonical_edge_index, pair.m_duplicate_edge_index);
     pair.m_operand = index_a < split ? 0 : 1;
     pair.m_source_edge_index = edge->m_edge_index;
     pair.m_tolerance = limit;

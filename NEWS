@@ -13,6 +13,7 @@ changes made.  See document footer for additional details.
 --- 202X-XX-XX  Release 7.48.0                                     ---
 ----------------------------------------------------------------------
 
+* matched short B-Rep edges after trim closure - Cliff Yapp
 * preserved B-Rep wall cuts along curved boundaries - Cliff Yapp
 * added Boolean cut and face decisions to dplot traces - Cliff Yapp
 * retained B-Rep trim ends beyond a reversed overlap - Cliff Yapp

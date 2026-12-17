@@ -344,6 +344,37 @@ boolean_lifted_trim_polyline(ON_3dPointArray &points, ON_SimpleArray<double> &pa
 }
 
 
+// Closing a UV loop can move a single end control. Require the original
+// knot vector, weights and all other controls, including an interior
+// control that distinguishes this trim from a line joining two corners.
+inline bool
+boolean_adjusted_trim_end(const ON_Surface &surface, const ON_Curve &source,
+    const ON_Curve &trim, double tolerance)
+{
+    if (source.Domain() != trim.Domain() || source.Degree() < 2)
+	return false;
+    const bool same_start = source.PointAtStart() == trim.PointAtStart();
+    if (same_start == (source.PointAtEnd() == trim.PointAtEnd()))
+	return false;
+    ON_NurbsCurve original, restored;
+    if (source.GetNurbForm(original) != 1 || trim.GetNurbForm(restored) != 1 ||
+	!original.IsClamped() || !restored.IsClamped() ||
+	original.CVCount() != restored.CVCount())
+	return false;
+
+    const int index = same_start ? original.CVCount() - 1 : 0;
+    ON_4dPoint control;
+    if (!original.GetCV(index, control) || !EQUAL(control.w, restored.Weight(index)) ||
+	!restored.SetCV(index, control) || !original.IsDuplicate(restored, false, 0.0))
+	return false;
+
+    const double t = source.Domain()[same_start ? 1 : 0];
+    const ON_3dPoint a = source.PointAt(t), b = trim.PointAt(t);
+    const ON_3dPoint p = surface.PointAt(a.x, a.y), q = surface.PointAt(b.x, b.y);
+    return p.IsValid() && q.IsValid() && p.DistanceTo(q) <= tolerance;
+}
+
+
 inline ON_3dPoint
 boolean_lifted_trim_endpoint(const ON_BrepTrim &trim, bool last)
 {

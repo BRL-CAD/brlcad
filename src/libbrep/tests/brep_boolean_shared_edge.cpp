@@ -1155,6 +1155,36 @@ check_retraced_trim()
 
 
 static int
+check_adjusted_trim_end()
+{
+    ON_PlaneSurface plane(ON_xy_plane);
+    ON_NurbsCurve source(2, false, 4, 4);
+    const double length = 4.0 * INTERSECTION_TOL;
+    if (!source.MakeClampedUniformKnotVector(1.0) ||
+	!source.SetCV(0, ON_3dPoint::Origin) ||
+	!source.SetCV(1, ON_3dPoint(length / 3.0, length, 0.0)) ||
+	!source.SetCV(2, ON_3dPoint(2.0 * length / 3.0, length, 0.0)) ||
+	!source.SetCV(3, ON_3dPoint(length, 0.0, 0.0)))
+	return 1;
+    for (int end : {0, 1}) {
+	ON_NurbsCurve trim(source);
+	const double displacement = INTERSECTION_TOL / 2.0;
+	const ON_3dPoint moved(end * length, displacement, 0.0);
+	if (!trim.SetCV(end ? 3 : 0, moved) ||
+	    !boolean_adjusted_trim_end(plane, source, trim, INTERSECTION_TOL) ||
+	    boolean_adjusted_trim_end(plane, source, trim, displacement / 2.0) ||
+	    !trim.SetCV(1, ON_3dPoint(length / 3.0, length + displacement, 0.0)) ||
+	    boolean_adjusted_trim_end(plane, source, trim, INTERSECTION_TOL))
+	{
+	    bu_log("Incorrect recognition of a trim with one adjusted corner\n");
+	    return 1;
+	}
+    }
+    return 0;
+}
+
+
+static int
 check_lifted_trim_samples()
 {
     const double step = ON_ZERO_TOLERANCE / 4.0;
@@ -1206,6 +1236,7 @@ main(int, char *argv[])
     failures += check_cap_chart();
     failures += check_boundary_chain();
     failures += check_retraced_trim();
+    failures += check_adjusted_trim_end();
     failures += check_lifted_trim_samples();
     failures += check_trim_projection();
     failures += check_model_projection();
