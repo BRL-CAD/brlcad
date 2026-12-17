@@ -1231,6 +1231,42 @@ check_section_partition()
 }
 
 
+static int
+check_divided_rim()
+{
+    std::unique_ptr<ON_Brep> box(make_box(0, 0, 0, 1, 1, 1));
+    if (!box)
+	return 1;
+    const auto shared = [](int) { return true; };
+    for (int i = 0; i < box->m_F.Count(); ++i) {
+	const ON_BrepLoop *loop = box->m_F[i].OuterLoop();
+	if (!loop || loop->TrimCount() != 4)
+	    return 1;
+	// Include the loop seam and exercise both orientations of the
+	// edge proxies. A diagonal reaches the same corners off the rim.
+	const int last = loop->TrimCount() - 1;
+	ON_Polyline points;
+	for (int corner : {last, 0, 1})
+	    points.Append(loop->Trim(corner)->Vertex(0)->Point());
+	ON_PolylineCurve rim(points);
+	const ON_LineCurve diagonal(points[0], points[2]);
+	const auto one_wall = [last](int index) { return index == last; };
+	const auto follows = [&](int index, const ON_Curve &curve) {
+	    return boolean_divided_rim(*loop, index, curve, INTERSECTION_TOL, ON_ZERO_TOLERANCE, shared);
+	};
+	for (int anchor : {0, last}) {
+	    if (!follows(anchor, rim) ||
+		boolean_divided_rim(*loop, anchor, rim, INTERSECTION_TOL, ON_ZERO_TOLERANCE, one_wall) ||
+		follows(anchor, diagonal) || follows(1, rim) || !rim.Reverse()) {
+		bu_log("Incorrect shared rim through a loop seam\n");
+		return 1;
+	    }
+	}
+    }
+    return 0;
+}
+
+
 // Even an opening narrower than the intersection tolerance has
 // distinct sides. A second continuation at either end must prevent
 // the walk from selecting just one possible chain.
@@ -1443,6 +1479,7 @@ main(int, char *argv[])
     failures += check_section_joint();
     failures += check_section_partition();
     failures += check_cap_chart();
+    failures += check_divided_rim();
     failures += check_boundary_chain();
     failures += check_partition_corner();
     failures += check_retraced_trim();

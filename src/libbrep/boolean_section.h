@@ -403,6 +403,67 @@ boolean_retraced_trim(const ON_Surface &surface, const ON_Curve &first,
 }
 
 
+// A previous cut can divide a shared rim. Locate both ends on the
+// outer loop, then compare the complete path through the edge that
+// generated the fragmented events. A nearby vertex alone cannot
+// establish that the intervening spans follow the intersection.
+template <typename Accept>
+inline bool
+boolean_divided_rim(const ON_BrepLoop &loop, int anchor, const ON_Curve &model,
+    double tolerance, double roundoff, Accept accept)
+{
+    const int count = loop.TrimCount();
+    const ON_3dPoint ends[] = {model.PointAtStart(), model.PointAtEnd()};
+    if (anchor < 0 || anchor >= count || model.Degree() != 1 ||
+	ends[0].DistanceTo(ends[1]) <= 2.0 * tolerance)
+	return false;
+
+    int first = -1, last = -1;
+    for (int i = 0; i < count; ++i) {
+	const ON_BrepTrim *trim = loop.Trim(i);
+	const ON_BrepVertex *vertex = trim ? trim->Vertex(0) : nullptr;
+	if (!vertex)
+	    return false;
+	for (int end : {0, 1}) {
+	    if (vertex->Point().DistanceTo(ends[end]) > tolerance)
+		continue;
+	    int &index = end ? last : first;
+	    if (index != -1)
+		return false;
+	    index = i;
+	}
+    }
+    if (first < 0 || last < 0 || first == last)
+	return false;
+
+    // Either orientation of the intersection is possible. Follow
+    // the loop in trim order, including a run across its seam.
+    const auto offset = [count](int i, int start) { return (i + count - start) % count; };
+    if (offset(anchor, first) >= offset(last, first))
+	std::swap(first, last);
+    if (offset(last, first) < 2)
+	return false;
+    ON_Polyline rim;
+    for (int i = first; i != last; i = (i + 1) % count) {
+	const ON_BrepTrim &trim = *loop.Trim(i);
+	const ON_BrepEdge *edge = trim.Edge();
+	ON_NurbsCurve curve;
+	ON_Polyline points;
+	if (!edge || edge->Degree() != 1 || !accept(i) ||
+	    trim.m_vi[1] != loop.Trim((i + 1) % count)->m_vi[0] ||
+	    !edge->GetNurbForm(curve) || curve.IsPolyline(&points) < 2)
+	    return false;
+	if (trim.m_bRev3d)
+	    points.Reverse();
+	if (rim.Count() && rim.Last()->DistanceTo(points[0]) > roundoff)
+	    return false;
+	for (int j = rim.Count() ? 1 : 0; j < points.Count(); ++j)
+	    rim.Append(points[j]);
+    }
+    return brep_curves_coincident(model, ON_PolylineCurve(rim), tolerance);
+}
+
+
 // Follow the other side of a possible partition using existing vertex
 // identities. Any branch, including one at the last vertex, makes the
 // choice ambiguous. Reject a lone opposite edge and leave it to stitching.

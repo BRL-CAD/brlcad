@@ -2764,19 +2764,31 @@ struct BooleanBoundarySection {
 
     bool match_outer_edge(int index) const
     {
-	// Two cuts by the same tool can generate different polylines
-	// along a single edge. Check the adjacent wall against the
-	// other support before comparing the complete model curves.
-	const ON_BrepTrim *other = outer_mate(index);
-	if (!other)
-	    return false;
-	const ON_BrepEdge *edge = other->Edge();
-	const auto *wall = ON_NurbsSurface::Cast(other->SurfaceOf());
 	const auto *support = ON_NurbsSurface::Cast(peer.SurfaceOf());
-	if (!wall || !support || !coincident_ruled_patches(*wall, *support, ON_ZERO_TOLERANCE))
+	if (!support)
 	    return false;
 
-	if (!brep_curves_coincident(model, *edge, INTERSECTION_TOL)) {
+	// A separate sliver can duplicate a strip of an unbroken wall.
+	// Record ownership only after the entire rim has been verified.
+	BooleanWallPairs preferred;
+	const auto shared_wall = [&](const ON_BrepTrim *mate) {
+	    const auto *wall = mate ? ON_NurbsSurface::Cast(mate->SurfaceOf()) : nullptr;
+	    if (!wall || !coincident_ruled_patches(*wall, *support, ON_ZERO_TOLERANCE))
+		return false;
+	    if (prefer_second && support->Domain(0).Includes(wall->Domain(0)) &&
+		support->Domain(1).Includes(wall->Domain(1)) &&
+		(support->Domain(0) != wall->Domain(0) || support->Domain(1) != wall->Domain(1)))
+		preferred.emplace(mate->FaceIndexOf(), peer.m_face_index);
+	    return true;
+	};
+
+	const ON_BrepTrim *other = outer_mate(index);
+	if (!shared_wall(other))
+	    return false;
+	const auto neighbor = [&](int i) { return i == index || shared_wall(outer_mate(i)); };
+	if (!brep_curves_coincident(model, *other->Edge(), INTERSECTION_TOL) &&
+	    !boolean_divided_rim(*face.OuterLoop(), index, model, INTERSECTION_TOL,
+		boolean_coordinate_roundoff_tolerance(model.BoundingBox()), neighbor)) {
 	    // A coarse section can overshoot a corner. Resolve both
 	    // parameter curves once. If they still differ, keep the
 	    // ordinary clipping result, however many pieces it has.
@@ -2787,13 +2799,8 @@ struct BooleanBoundarySection {
 	    throw GeometryGenerationError("Unresolved intersection along a shared wall.\n");
 	}
 
-	// A separate sliver on the first wall can duplicate a strip
-	// of an unbroken face on the second. Prefer the latter only
-	// when its parameter rectangle strictly contains the former.
-	if (prefer_second && support->Domain(0).Includes(wall->Domain(0)) &&
-	    support->Domain(1).Includes(wall->Domain(1)) &&
-	    (support->Domain(0) != wall->Domain(0) || support->Domain(1) != wall->Domain(1)))
-	    prefer_second->emplace(other->FaceIndexOf(), peer.m_face_index);
+	if (prefer_second)
+	    prefer_second->insert(preferred.begin(), preferred.end());
 	return true;
     }
 };
