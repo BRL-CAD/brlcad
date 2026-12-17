@@ -124,8 +124,8 @@ rt_db_flip_endian(struct db_i *dbip)
 
     RT_CK_DBI(dbip);
 
-    /* does not apply to v5 geometry database */
-    if (db_version(dbip) > 4)
+    /* applies only to confirmed v4 geometry databases */
+    if (db_version(dbip) != 4)
 	return 0;
 
     /* provide a means to override the default automatic behavior.

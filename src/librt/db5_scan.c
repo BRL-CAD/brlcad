@@ -628,7 +628,7 @@ db_version(const struct db_i *dbip)
 
     /* already calculated during db_open? */
     if (dbip->i->dbi_version != 0)
-	return abs(dbip->i->dbi_version);
+	return dbip->i->dbi_version == -4 ? 4 : dbip->i->dbi_version;
 
     if (!dbip->i->dbi_fp) {
 	return -1;
@@ -642,7 +642,7 @@ db_version(const struct db_i *dbip)
 
     if (db5_header_is_valid(header)) {
 	return 5;
-    } else if (header[0] == 'I') {
+    } else if (_db4_header_is_valid(header)) {
 	return 4;
     }
 
@@ -662,7 +662,7 @@ db_version_inmem(const struct db_i *dbip, const void *data, b_off_t data_size)
 
     /* already calculated during db_open? */
     if (dbip->i->dbi_version != 0)
-	return abs(dbip->i->dbi_version);
+	return dbip->i->dbi_version == -4 ? 4 : dbip->i->dbi_version;
 
     rewind(dbip->i->dbi_fp);
     if (!data || (data_size < 8)) {
@@ -674,7 +674,7 @@ db_version_inmem(const struct db_i *dbip, const void *data, b_off_t data_size)
 
     if (db5_header_is_valid(header))
 	return 5;
-    else if (header[0] == 'I')
+    else if (_db4_header_is_valid(header))
 	return 4;
 
     return -1;

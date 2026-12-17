@@ -59,6 +59,13 @@
 #define DEFAULT_DB_TITLE "Untitled BRL-CAD Database"
 
 
+int
+_db4_header_is_valid(const unsigned char *header)
+{
+    return header && header[0] == ID_IDENT && header[2] == 'v' && header[3] == '4';
+}
+
+
 struct db_i *
 db_open(const char *name, const char *mode)
 {
@@ -222,7 +229,7 @@ db_open(const char *name, const char *mode)
     dbip->i->dbi_version = 0; /* make db_version() calculate */
     dbip->i->dbi_version = db_version(dbip);
 
-    if (dbip->i->dbi_version < 5) {
+    if (dbip->i->dbi_version == 4) {
 	if (rt_db_flip_endian(dbip)) {
 	    if (dbip->i->dbi_version > 0) {
 		/* version is stored as -4 to denote the flip */
@@ -490,9 +497,7 @@ db_filetype(const char *fname)
     // Have a header - decide based on the header contents
     if (db5_header_is_valid(header))
 	return 5;
-    // Have encountered a leading 'I' character in some .tif
-    // files, so check for 'v' and '4' as well.
-    if (header[0] == 'I' && header[2] == 'v' && header[3] == '4')
+    if (_db4_header_is_valid(header))
 	return 4;
 
     // Could not recognize

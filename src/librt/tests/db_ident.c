@@ -83,11 +83,39 @@ done:
     return failed;
 }
 
+static int
+test_tiff_header(void)
+{
+    const unsigned char tiff_header[] = {'I', 'I', 42, 0, 54, 7, 0, 0};
+    char path[MAXPATHLEN] = {0};
+    struct db_i *database = NULL;
+    FILE *temporary = NULL;
+    int failed = 0;
+
+    temporary = bu_temp_file(path, sizeof(path));
+    CHECK(temporary);
+    CHECK(fwrite(tiff_header, sizeof(tiff_header), 1, temporary) == 1);
+    CHECK(!fclose(temporary));
+    temporary = NULL;
+    CHECK(db_filetype(path) == -1);
+    database = db_open(path, DB_OPEN_READONLY);
+    CHECK(database);
+    CHECK(db_version(database) == -1);
+    CHECK(db_version_inmem(database, tiff_header, sizeof(tiff_header)) == -1);
+    CHECK(db_dirbuild(database) == -1);
+
+done:
+    if (temporary) fclose(temporary);
+    if (database) db_close(database);
+    if (path[0]) bu_file_delete(path);
+    return failed;
+}
+
 int
 main(int UNUSED(argc), const char **argv)
 {
     bu_setprogname(argv[0]);
-    return test_version(4) || test_version(5);
+    return test_version(4) || test_version(5) || test_tiff_header();
 }
 
 /*

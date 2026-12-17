@@ -3024,11 +3024,6 @@ BUGS should be formatted to column 70 (M-q in emacs), no tabs.
 
 == db-format
 
-* BUG: MGED crashes trying to open the repository file
-  doc/docbook/resources/other/standard/xsl/images/important.tif
-  It is mis-identified as a v4 .g file due to the file header's
-  first character matching the v4 .g first character.
-
 * lay out filesystem and URI models for database storage and access -
   these design decisions are fundamental and have broad implications
   for many other design decisions.  Issues to consider include where
