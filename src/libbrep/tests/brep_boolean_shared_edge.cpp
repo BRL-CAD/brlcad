@@ -228,6 +228,51 @@ check_short_triangular_end()
 
 
 static int
+check_coplanar_wedge()
+{
+    // A wedge runs along part of the long side of a thin plate.
+    // Offset the cap chart and skew its short end so that it has a
+    // component along the common side as well as across it.
+    const double width = 20.0, depth = 8.0, thickness = 0.001;
+    const double length = width * 4.0 / 3.0;
+    const double skew = 1.3;
+    const double short_edge = 0.95 * INTERSECTION_TOL;
+    const double tip = short_edge / std::sqrt(1.0 + skew * skew);
+    const auto point = [&](double x, double y, double z) {
+	const double u = x + skew * y;
+	return ON_3dPoint(500.0 + 0.6 * u - 0.8 * y, 150.0 + 0.8 * u + 0.6 * y, z);
+    };
+    const ON_3dPoint ends[6] = {
+	point(0, 0, 0), point(width, 0, 0), point(0, tip, 0),
+	point(0, 0, depth), point(width, 0, depth), point(0, tip, depth)
+    };
+    const ON_3dPoint corners[8] = {
+	point(0, -thickness, 0), point(length, -thickness, 0), point(length, 0, 0), point(0, 0, 0),
+	point(0, -thickness, depth), point(length, -thickness, depth),
+	point(length, 0, depth), point(0, 0, depth)
+    };
+    std::unique_ptr<ON_Brep> wedge(ON_BrepWedge(ends)), plate(ON_BrepBox(corners));
+    // A second component crossing the overhang exercises the general
+    // evaluator. Convex planar contact alone bypasses the loop union.
+    const ON_3dPoint center = point((width + length) / 2.0, 0.0, depth / 2.0);
+    std::unique_ptr<ON_Brep> ball(ON_BrepSphere(ON_Sphere(center, 0.5)));
+    if (!wedge || !plate || !ball)
+	return 1;
+    wedge->Append(*ball);
+    ON_Brep result;
+    if (!wedge->IsValid() || !plate->IsValid() ||
+	ON_Boolean(&result, wedge.get(), plate.get(), BOOLEAN_UNION) != BREP_BOOLEAN_SUCCESS ||
+	!result.IsValid() || !result.IsSolid() ||
+	!has_mated_edge(result, ends[0], ends[2]) || !has_mated_edge(result, ends[3], ends[5]))
+    {
+	bu_log("Merging coplanar caps lost the short end of a wedge.\n");
+	return 1;
+    }
+    return 0;
+}
+
+
+static int
 check_tapered_notch(double tip)
 {
     // The two end edges at x = 0 are shorter than the intersection
@@ -1220,6 +1265,7 @@ main(int, char *argv[])
     failures += check_shared_edge_contact("fully shared edge", FIRST_MINIMUM);
     failures += check_unchanged_short_edges();
     failures += check_short_triangular_end();
+    failures += check_coplanar_wedge();
     // Exercise sides below both the ordinary and refined section tolerances.
     failures += check_tapered_notch(0.00005);
     failures += check_tapered_notch(0.0000005);

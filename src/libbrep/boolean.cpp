@@ -11398,6 +11398,7 @@ public:
     const ON_Surface *surface;
     double point;
     double curve_parameter;
+    double arc = boolean_arc_tolerance;
 
     BooleanLoopTolerance(const ON_Surface *parameter_surface = NULL)
 	: surface(parameter_surface), point(INTERSECTION_TOL),
@@ -12092,7 +12093,7 @@ public:
 		return Extent::Keep;
 	    }
 	    metric_curve = lifted_curve.get();
-	    metric_tolerance = boolean_arc_tolerance;
+	    metric_tolerance = tolerance.arc;
 	}
 
 	const bool same_node = from.HasSameTopologyNode(to);
@@ -27451,6 +27452,7 @@ replace_partial_coplanar_union_component(
     for (size_t face_offset = 1; face_offset < face_indices.size();
 	 ++face_offset)
     {
+	BooleanFailureFaceScope failure_face_scope(reference_index, face_indices[face_offset]);
 	const TrimmedFace *face = original_faces[face_indices[face_offset]];
 	if (!coplanar_faces_have_expected_orientation(*reference, *face, true)) {
 	    free_boolean_loop(union_loop);
@@ -27488,6 +27490,9 @@ replace_partial_coplanar_union_component(
 	    union_loop : reference->m_outerloop;
 	auto tolerance = boolean_loop_tolerance_for_surface(
 	    reference->m_face->SurfaceOf(), current_loop, transformed_loop);
+	// The endpoint tests run in UV, but segment collapse uses the
+	// lifted arc. Preserve the same clearance through both decisions.
+	tolerance.arc = std::min(tolerance.arc, clearance);
 	if (clearance < boolean_classification_tolerance) {
 	    const double scale = clearance / boolean_classification_tolerance;
 	    tolerance.point *= scale;

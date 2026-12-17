@@ -13,6 +13,7 @@ changes made.  See document footer for additional details.
 --- 202X-XX-XX  Release 7.48.0                                     ---
 ----------------------------------------------------------------------
 
+* preserved short sides of coplanar B-Rep unions - Cliff Yapp
 * avoided repeated B-Rep cuts along shared edges - Cliff Yapp
 * used exact polylines in B-Rep edge comparisons - Cliff Yapp
 * resolved projected B-Rep cuts at common corners - Cliff Yapp
