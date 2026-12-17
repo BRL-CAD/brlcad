@@ -2615,6 +2615,14 @@ add_exact_corpus_test(havoc r.rot128 short_connector 26 131072 TIMEOUT 90 --ray-
 # the separate cap gap of about 0.000005 mm on both ray paths.
 add_exact_corpus_test(havoc r.rot328 ruled_strip 27 131072 TIMEOUT 90 --ray-tolerance 0.0000005 --require-trim-closure)
 
+# Two planar pieces share a bore and a countersink. Cutting them
+# separately leaves unmatched copies of the bore wall. Keep the
+# adjacent wall on the prefix and probe the ledge beside the joint.
+add_exact_corpus_test(havoc r.rot40 shared_bores 57 131072 TIMEOUT 180
+  --ray-tolerance 0.000005 --require-trim-closure
+  --require-interval 11598.73645,119.999994,3068,0,0,-1,1.180731585,1.180743592
+)
+
 # The first trim of a cylindrical face spans the seam. A later union
 # must preserve the gap between two rims about 0.00008 mm apart.
 # Joining the two unmatched edges loses 226 intervals in 65536 rays.

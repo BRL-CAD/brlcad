@@ -2876,22 +2876,30 @@ factored_union(const union tree *root, const db_i *dbip, std::list<union tree> &
 	    prefix = paired;
     }
 
-    // A curved member can bridge a narrow gap between two flat walls.
-    // If the drilled joint fails, join the walls before adding that
-    // bridge. The original terms retain all their own cuts. The wall's
-    // position in the source ensures the group has exactly two members.
+    const auto *wall_first = join_union_terms({prefix, attached}, path);
+    // The wall's position in the source ensures the drilled group
+    // has exactly two members.
     if (terms.size() >= 3 && terms[terms.size() - 3] == wall &&
 	polyhedral_expression(wall, dbip)) {
 	const auto *a = terms[terms.size() - 2];
 	const auto *b = terms.back();
 	const bool flat_a = polyhedral_expression(LeafDifference(a).base, dbip);
 	const bool flat_b = polyhedral_expression(LeafDifference(b).base, dbip);
+	// Keep the wall with the prefix when drilling two planar
+	// bases together to avoid an extra split at the new bore.
+	if (flat_a && flat_b) {
+	    separate = wall_first;
+	    return join_union_terms({prefix, wall, joint}, path);
+	}
+	// A curved member can bridge a narrow gap between two flat
+	// walls. If the drilled joint fails, join the walls before
+	// adding that bridge. Each term retains its own cuts.
 	if (flat_a != flat_b) {
 	    const auto *walls = join_union_terms({flat_a ? a : b, wall}, path);
 	    separate = join_union_terms({prefix, flat_a ? b : a, walls}, path);
 	}
     }
-    return join_union_terms({prefix, attached}, path);
+    return wall_first;
 }
 
 
