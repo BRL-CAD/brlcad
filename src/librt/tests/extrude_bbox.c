@@ -128,7 +128,7 @@ check_shot(struct soltab *solid, struct application *application,
 	    segment = BU_LIST_FIRST(seg, &head.l);
 	    if (!NEAR_EQUAL(segment->seg_in.hit_dist, expected_in, tolerance) ||
 		!NEAR_EQUAL(segment->seg_out.hit_dist, expected_out, tolerance)) {
-		bu_log("EXTRUDE interval %g..%g, expected %g..%g\n",
+		bu_log("EXTRUDE interval %.17g..%.17g, expected %.17g..%.17g\n",
 		    segment->seg_in.hit_dist, segment->seg_out.hit_dist,
 		    expected_in, expected_out);
 		failed = 1;
@@ -189,16 +189,23 @@ check_ray_case(fastf_t radius, fastf_t half_chord)
     {
 	point_t origin;
 	vect_t direction;
-	fastf_t center_y = 200.0 + sqrt(radius * radius - half_chord * half_chord);
-	fastf_t arc_y = center_y - radius;
+	fastf_t ratio = half_chord / radius;
+	fastf_t center_distance = radius *
+	    sqrt((1.0 - ratio) * (1.0 + ratio));
+	fastf_t sagitta = half_chord * half_chord /
+	    (radius + center_distance);
+	fastf_t arc_y = 200.0 - sagitta;
 
 	VSET(origin, 100.0, 199.0, 305.0);
 	VSET(direction, 0.0, 1.0, 0.0);
 	failed += check_shot(&solid, &application, origin, direction, 1,
 	    arc_y - 199.0, 1.0, RT_LEN_TOL);
 
-	arc_y = center_y - sqrt(radius * radius -
-	    0.99 * half_chord * 0.99 * half_chord);
+	arc_y = 200.0 -
+	    (half_chord * half_chord -
+	    0.99 * half_chord * 0.99 * half_chord) /
+	    (radius + radius * sqrt(1.0 -
+	    0.99 * ratio * 0.99 * ratio));
 	VSET(origin, 100.0 + 0.99 * half_chord, 199.0, 305.0);
 	failed += check_shot(&solid, &application, origin, direction, 1,
 	    arc_y - 199.0, 1.0, RT_LEN_TOL);
@@ -215,6 +222,9 @@ check_ray_case(fastf_t radius, fastf_t half_chord)
 
     OBJ[ID_EXTRUDE].ft_free(&solid);
     rt_i_destroy(rtip);
+    if (failed)
+	bu_log("EXTRUDE ray checks failed for radius %.17g and half chord %.17g\n",
+	    radius, half_chord);
     return failed;
 }
 
@@ -258,7 +268,9 @@ main(int argc, char **argv)
     (void)argc;
     bu_setprogname(argv[0]);
     return check_large_radius_bounds(0) || check_large_radius_bounds(1) ||
-	check_limit_cases() || check_ray_case(1.0e6, 1.0e3);
+	check_limit_cases() || check_ray_case(1.0e6, 1.0e3) ||
+	check_ray_case(1.0e12, 1.0e6) || check_ray_case(1.0e14, 1.0e7) ||
+	check_ray_case(1.0e150, 1.0e75);
 }
 
 /*

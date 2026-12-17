@@ -29,6 +29,7 @@
 
 #include <stdlib.h>
 #include <stdio.h>
+#include <float.h>
 #include <math.h>
 #include <string.h>
 #include "bnetwork.h"
@@ -68,6 +69,16 @@ extern void rt_sketch_surf_area(fastf_t *area, const struct rt_db_internal *ip);
 extern void rt_sketch_centroid(point_t *cent, const struct rt_db_internal *ip);
 __END_DECLS
 
+struct extrude_arc {
+    point2d_t midpoint;
+    vect2d_t center_dir;
+    fastf_t center_distance;
+    fastf_t half_chord;
+    int is_minor;
+    int valid;
+};
+
+
 struct extrude_specific {
     mat_t rot, irot;	/* rotation and translation to get extrusion vector in +z direction with V at origin */
     vect_t unit_h;	/* unit vector in direction of extrusion vector */
@@ -80,6 +91,9 @@ struct extrude_specific {
     plane_t pl1_rot;	/* pl1 rotated by rot */
     point_t *verts;	/* sketch vertices projected onto a plane normal to extrusion vector */
     struct rt_curve crv;	/* copy of the referenced curve */
+    fastf_t sketch_inv[4]; /* inverse projected sketch basis */
+    struct extrude_arc *arcs; /* numerically stable finite arc data */
+    int sketch_inv_valid;
 };
 
 
@@ -127,6 +141,32 @@ arc_center_distance(fastf_t radius, fastf_t half_chord, fastf_t *distance)
     ratio = half_chord / radius;
     *distance = radius * sqrt((1.0 - ratio) * (1.0 + ratio));
     return isfinite(*distance) ? 0 : -1;
+}
+
+
+static int
+prepare_extrude_arc(struct extrude_arc *arc, const point2d_t start,
+	const point2d_t end, fastf_t radius, int center_is_left,
+	int orientation)
+{
+    vect2d_t chord;
+
+    if (!arc)
+	return -1;
+    V2SUB2(chord, end, start);
+    arc->half_chord = 0.5 * sqrt(MAG2SQ(chord));
+    if (arc_center_distance(radius, arc->half_chord,
+	&arc->center_distance) || arc->half_chord <= SMALL_FASTF)
+	return -1;
+
+    V2SET(arc->midpoint, 0.5 * start[X] + 0.5 * end[X],
+	0.5 * start[Y] + 0.5 * end[Y]);
+    V2SET(arc->center_dir, -chord[Y], chord[X]);
+    V2SCALE(arc->center_dir, arc->center_dir,
+	(center_is_left ? 0.5 : -0.5) / arc->half_chord);
+    arc->is_minor = !!orientation != !!center_is_left;
+    arc->valid = 1;
+    return 0;
 }
 
 
@@ -544,6 +584,15 @@ rt_extrude_prep(struct soltab *stp, struct rt_db_internal *ip, struct rt_i *rtip
     /* and the u, v vectors */
     MAT4X3VEC(extr->u_vec, extr->rot, eip->u_vec);
     MAT4X3VEC(extr->v_vec, extr->rot, eip->v_vec);
+    tmp_f = extr->u_vec[X] * extr->v_vec[Y] -
+	extr->u_vec[Y] * extr->v_vec[X];
+    if (isfinite(tmp_f) && !NEAR_ZERO(tmp_f, SMALL_FASTF)) {
+	extr->sketch_inv[0] = extr->v_vec[Y] / tmp_f;
+	extr->sketch_inv[1] = -extr->v_vec[X] / tmp_f;
+	extr->sketch_inv[2] = -extr->u_vec[Y] / tmp_f;
+	extr->sketch_inv[3] = extr->u_vec[X] / tmp_f;
+	extr->sketch_inv_valid = 1;
+    }
 
     /* calculate the rotated pl1 */
     VCROSS(extr->pl1_rot, extr->u_vec, extr->v_vec);
@@ -572,6 +621,9 @@ rt_extrude_prep(struct soltab *stp, struct rt_db_internal *ip, struct rt_i *rtip
 
     /* copy the curve */
     rt_copy_curve(&extr->crv, &skt->curve);
+    if (skt->curve.count)
+	extr->arcs = (struct extrude_arc *)bu_calloc(skt->curve.count,
+	    sizeof(struct extrude_arc), "prepared extrusion arcs");
 
     VSET(xyz[X], 1, 0, 0);
     VSET(xyz[Y], 0, 1, 0);
@@ -633,6 +685,10 @@ rt_extrude_prep(struct soltab *stp, struct rt_db_internal *ip, struct rt_i *rtip
 	    VUNITIZE(bisector);
 	    magsq_s2m = MAGSQ(s_to_m);
 	    csg_extr->radius = csg->radius * extr->uv_scale;
+	    if (extr->sketch_inv_valid)
+		prepare_extrude_arc(&extr->arcs[i], skt->verts[csg->start],
+		    skt->verts[csg->end], csg->radius,
+		    csg->center_is_left, csg->orientation);
 	    if (arc_center_distance(csg_extr->radius, sqrt(magsq_s2m), &dist)) {
 		    bu_log("Impossible radius for circular arc in extrusion (%s), is %g, cannot be more than %g!\n",
 			   stp->st_dp->d_namep, csg_extr->radius, sqrt(magsq_s2m));
@@ -887,6 +943,81 @@ isect_line_earc(vect2d_t dist, const vect_t ray_start, const vect_t ray_dir, con
 }
 
 
+static void
+extrude_to_sketch(point2d_t result, const fastf_t inverse[4],
+	const vect_t point)
+{
+    V2SET(result,
+	inverse[0] * point[X] + inverse[1] * point[Y],
+	inverse[2] * point[X] + inverse[3] * point[Y]);
+}
+
+
+static int
+isect_line_carc(vect2d_t dist, const point2d_t ray_start,
+	const vect2d_t ray_dir, const struct extrude_arc *arc)
+{
+    point2d_t offset;
+    fastf_t scale, center_distance, half_chord;
+    fastf_t a, b, c, discriminant, discriminant_error;
+    fastf_t roots[2], q, side_tolerance;
+    int i, root_count, dist_count = 0;
+
+    V2SUB2(offset, ray_start, arc->midpoint);
+    scale = fmax(arc->center_distance, arc->half_chord);
+    scale = fmax(scale, fabs(offset[X]));
+    scale = fmax(scale, fabs(offset[Y]));
+    if (!isfinite(scale) || scale <= 0.0)
+	return 0;
+
+    V2SCALE(offset, offset, 1.0 / scale);
+    center_distance = arc->center_distance / scale;
+    half_chord = arc->half_chord / scale;
+    a = MAG2SQ(ray_dir);
+    b = 2.0 * (V2DOT(offset, ray_dir) -
+	center_distance * V2DOT(ray_dir, arc->center_dir));
+    c = MAG2SQ(offset) -
+	2.0 * center_distance * V2DOT(offset, arc->center_dir) -
+	half_chord * half_chord;
+    if (!isfinite(a) || !isfinite(b) || !isfinite(c) ||
+	a <= SMALL_FASTF)
+	return 0;
+
+    discriminant = fma(-4.0 * a, c, b * b);
+    discriminant_error = 16.0 * DBL_EPSILON *
+	(fabs(b * b) + fabs(4.0 * a * c));
+    if (discriminant < -discriminant_error)
+	return 0;
+    if (discriminant <= discriminant_error) {
+	roots[0] = -0.5 * b / a;
+	root_count = 1;
+    } else {
+	q = -0.5 * (b + copysign(sqrt(discriminant), b));
+	roots[0] = q / a;
+	roots[1] = c / q;
+	root_count = 2;
+    }
+    if (root_count == 2 && roots[0] > roots[1]) {
+	q = roots[0];
+	roots[0] = roots[1];
+	roots[1] = q;
+    }
+
+    side_tolerance = fmax(SMALL_FASTF, RT_LEN_TOL / scale);
+    for (i = 0; i < root_count; ++i) {
+	fastf_t side = V2DOT(offset, arc->center_dir) +
+	    roots[i] * V2DOT(ray_dir, arc->center_dir);
+	int on_arc = arc->is_minor ? side <= side_tolerance :
+	    side >= -side_tolerance;
+	fastf_t ray_distance = roots[i] * scale;
+
+	if (on_arc && isfinite(ray_distance))
+	    dist[dist_count++] = ray_distance;
+    }
+    return dist_count;
+}
+
+
 /**
  * Intersect a ray with a extrude.  If an intersection occurs, a
  * struct seg will be acquired and filled in.
@@ -1036,10 +1167,24 @@ rt_extrude_shot(struct soltab *stp, struct xray *rp, struct application *ap, str
 			dist_count = isect_line2_ellipse(dist, ray_start, ray_dir, center, ra, rb);
 			MAT4X3PNT(tmp, extr->irot, extr->verts[csg->end]); /* used later in hit->vpriv */
 		    } else {
-			VSCALE(ra, extr->rot_axis, csg->radius);
-			VSCALE(rb, extr->perp, csg->radius);
-			VSET(center, extr->verts[csg->center][X], extr->verts[csg->center][Y], 0.0);
-			dist_count = isect_line_earc(dist, ray_start, ray_dir, center, ra, rb, extr->pl1_rot, extr->verts[csg->start], extr->verts[csg->end], csg->orientation);
+			if (extr->arcs[i].valid) {
+			    point2d_t sketch_start, sketch_dir;
+
+			    extrude_to_sketch(sketch_start, extr->sketch_inv,
+				ray_start);
+			    extrude_to_sketch(sketch_dir, extr->sketch_inv,
+				ray_dir);
+			    dist_count = isect_line_carc(dist, sketch_start,
+				sketch_dir, &extr->arcs[i]);
+			} else {
+			    VSCALE(ra, extr->rot_axis, csg->radius);
+			    VSCALE(rb, extr->perp, csg->radius);
+			    VSET(center, extr->verts[csg->center][X], extr->verts[csg->center][Y], 0.0);
+			    dist_count = isect_line_earc(dist, ray_start,
+				ray_dir, center, ra, rb, extr->pl1_rot,
+				extr->verts[csg->start],
+				extr->verts[csg->end], csg->orientation);
+			}
 			MAT4X3PNT(tmp, extr->irot, extr->verts[csg->center]); /* used later in hit->vpriv */
 		    }
 		}
@@ -1451,6 +1596,8 @@ rt_extrude_free(struct soltab *stp)
 
     if (extrude->verts)
 	bu_free((char *)extrude->verts, "extrude->verts");
+    if (extrude->arcs)
+	bu_free((char *)extrude->arcs, "prepared extrusion arcs");
     rt_curve_free(&(extrude->crv));
     BU_PUT(extrude, struct extrude_specific);
 }
