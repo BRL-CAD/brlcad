@@ -867,6 +867,31 @@ When running `test_brep_corpus` in child mode, inspect the log next to the resul
 The ordinary corpus driver includes captured diagnostics in the CSV on a worker timeout.
 The capture size is bounded, so a truncated log can also leave unmatched calls.
 
+===== Replaying a selected call
+
+A retry can discard an intermediate result, and a timeout can prevent the usual failure snapshot.
+To capture the inputs before the evaluator runs, repeat the traced conversion with the same settings and select the call number after the slash in its `begin` message.
+For example, to inspect call 30 in a fresh worker, set these environment variables before starting it.
+
+[source,sh]
+----
+export LIBRT_BREP_BOOLEAN_TRACE=1
+export LIBRT_BREP_BOOLEAN_FAILURE_DIR=boolean-replays
+export LIBRT_BREP_BOOLEAN_SNAPSHOT_CALL=30
+----
+
+The `input snapshot` message names a database in that directory.
+It contains `left.brep`, `right.brep` and the replay combination `failure.r`.
+The combination records `brep_trace_call`, `brep_trace_method` and `brep_trace_scale`.
+The operands include any adjustments already applied at that call.
+Replay of a single pair can select a different evaluation strategy from the enclosing tree.
+Check the method and the two operand checksums in the trace when comparing runs.
+
+Call numbers count traced operations within one process.
+They can change with evaluation order or concurrent work.
+The selected snapshot is independent of any subsequent failure snapshot and its write time is excluded from the call duration.
+Unset the three variables after the diagnostic run.
+
 ===== Tracing a face pair to its source
 
 Set `LIBRT_BREP_BOOLEAN_FAILURE_DIR` when converting the original combination to capture the operands at the first failed Boolean.

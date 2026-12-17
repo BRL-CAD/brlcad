@@ -292,6 +292,44 @@ snapshot_source(struct db_i *dbip, struct directory *entry, const char *source)
 
 
 static bool
+check_input_snapshot(const std::string &directory)
+{
+    char **files = nullptr;
+    const size_t count = bu_file_list(directory.c_str(), "brep_boolean_input_*.g", &files);
+    bool valid = count == 1;
+    for (size_t i = 0; i < count; ++i) {
+	char path[MAXPATHLEN] = {0};
+	const bool named = bu_dir(path, sizeof(path), directory.c_str(), files[i], NULL) != NULL;
+	bu_free(files[i], "input snapshot name");
+	if (!named) {
+	    valid = false;
+	    continue;
+	}
+	struct db_i *dbip = db_open(path, DB_OPEN_READONLY);
+	if (dbip && db_dirbuild(dbip) >= 0) {
+	    struct directory *replay = db_lookup(dbip, "failure.r", LOOKUP_QUIET);
+	    struct bu_attribute_value_set attrs = BU_AVS_INIT_ZERO;
+	    valid = valid && replay && db5_get_attributes(dbip, &attrs, replay) == 0 &&
+		BU_STR_EQUAL(bu_avs_get(&attrs, "brep_trace_call"), "1") &&
+		BU_STR_EQUAL(bu_avs_get(&attrs, "brep_trace_method"), "general") &&
+		BU_STR_EQUAL(bu_avs_get(&attrs, "brep_trace_scale"), "0") &&
+		!bu_avs_get(&attrs, "brep_boolean_failure_reason") &&
+		db_lookup(dbip, "left.brep", LOOKUP_QUIET) &&
+		db_lookup(dbip, "right.brep", LOOKUP_QUIET);
+	    bu_avs_free(&attrs);
+	} else {
+	    valid = false;
+	}
+	if (dbip)
+	    db_close(dbip);
+	(void)bu_file_delete(path);
+    }
+    bu_free(files, "input snapshot names");
+    return valid;
+}
+
+
+static bool
 failure_snapshot_replays(CombinationFixture &fixture, struct db_i *dbip)
 {
     const char *environment_name = "LIBRT_BREP_BOOLEAN_FAILURE_DIR";
@@ -300,12 +338,16 @@ failure_snapshot_replays(CombinationFixture &fixture, struct db_i *dbip)
     const char *trace_name = "LIBRT_BREP_BOOLEAN_TRACE";
     const char *trace_environment = getenv(trace_name);
     const std::string old_trace = trace_environment ? trace_environment : "";
+    const char *call_name = "LIBRT_BREP_BOOLEAN_SNAPSHOT_CALL";
+    const char *call_environment = getenv(call_name);
+    const std::string old_call = call_environment ? call_environment : "";
     const std::string directory = std::string(bu_temp_file_name(NULL, 0)) +
 	"_brep_failure_snapshot";
     bu_mkdir(directory.c_str());
     if (!bu_file_directory(directory.c_str()))
 	return false;
     const bool configured = !bu_setenv(environment_name, directory.c_str(), 1) &&
+	!bu_setenv(call_name, "1", 1) &&
 	!bu_setenv(trace_name, "1", 1);
 
     // The same cylinder in two positions must retain two source paths.
@@ -334,17 +376,20 @@ failure_snapshot_replays(CombinationFixture &fixture, struct db_i *dbip)
     delete owner;
     const int restore_directory = bu_setenv(environment_name, old_value.c_str(), 1);
     const int restore_trace = bu_setenv(trace_name, old_trace.c_str(), 1);
+    const int restore_call = bu_setenv(call_name, old_call.c_str(), 1);
 
     const size_t begin = trace.find("B-Rep Boolean begin id=");
     const size_t end = trace.find("B-Rep Boolean end id=");
     const bool traced = begin < end && end != std::string::npos &&
+	trace.find("B-Rep Boolean input snapshot id=", begin) < end &&
 	trace.find(" path=r", begin) < end && trace.find(" left_crc=", begin) < end &&
 	trace.find(" right_crc=", begin) < end &&
 	trace.find(" elapsed_us=", end) != std::string::npos &&
 	trace.find(" reason=work_budget", end) != std::string::npos;
     if (!traced)
 	bu_log("Missing Boolean trace for exhausted work budget\n%s", trace.c_str());
-    bool valid = configured && !restore_directory && !restore_trace && traced &&
+    bool valid = check_input_snapshot(directory) && configured &&
+	!restore_directory && !restore_trace && !restore_call && traced &&
 	status == BREP_BOOLEAN_BUDGET_EXCEEDED &&
 	info.failure.stage == RT_BREP_FAILURE_STAGE_BOOLEAN_EVALUATION &&
 	info.failure.reason == RT_BREP_FAILURE_REASON_WORK_BUDGET &&
@@ -427,6 +472,9 @@ int
 main(int, char *argv[])
 {
     bu_setprogname(argv[0]);
+    // Reserve the first traced call for the snapshot fixture.
+    if (bu_setenv("LIBRT_BREP_BOOLEAN_TRACE", "0", 1))
+	return 1;
     struct db_i *dbip = db_create_inmem();
     if (dbip == NULL) {
 	return 1;

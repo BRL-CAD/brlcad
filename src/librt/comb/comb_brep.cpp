@@ -726,7 +726,7 @@ public:
 };
 
 
-static std::atomic<uint64_t> failure_snapshot_serial(0);
+static std::atomic<uint64_t> boolean_snapshot_serial(0);
 
 
 static void
@@ -873,48 +873,17 @@ snapshot_tree_leaf(const char *name)
 }
 
 
-static bool
-write_snapshot_combination(struct db_i *dbip, op_type operation,
-    const struct rt_brep_failure_info &failure, const struct bn_tol *tol)
+static void
+add_snapshot_failure_attributes(struct rt_db_internal &internal,
+    const struct rt_brep_failure_info &failure)
 {
-    if (dbip == NULL)
-	return false;
-    const int tree_operation = snapshot_tree_operation(operation);
-    if (tree_operation == OP_NOP)
-	return false;
-
-    struct rt_db_internal internal;
-    RT_DB_INTERNAL_INIT(&internal);
-    internal.idb_major_type = DB5_MAJORTYPE_BRLCAD;
-    internal.idb_type = ID_COMBINATION;
-    internal.idb_minor_type = ID_COMBINATION;
-    internal.idb_meth = &OBJ[ID_COMBINATION];
-    struct rt_comb_internal *combination;
-    BU_ALLOC(combination, struct rt_comb_internal);
-    RT_COMB_INTERNAL_INIT(combination);
-    combination->region_flag = 1;
-    union tree *root;
-    BU_GET(root, union tree);
-    RT_TREE_INIT(root);
-    root->tr_op = tree_operation;
-    root->tr_b.tb_left = snapshot_tree_leaf("left.brep");
-    root->tr_b.tb_right = snapshot_tree_leaf("right.brep");
-    root->tr_b.tb_regionp = REGION_NULL;
-    combination->tree = root;
-    internal.idb_ptr = combination;
-
     char value[128] = {0};
-    (void)bu_avs_add(&internal.idb_avs, "brep_failure_format", "1");
-    (void)bu_avs_add(&internal.idb_avs, "brep_failure_tree_path",
-	failure.tree_path);
     (void)bu_avs_add(&internal.idb_avs, "brep_failure_stage",
 	rt_brep_failure_stage_description(failure.stage));
     (void)bu_avs_add(&internal.idb_avs, "brep_failure_reason",
 	rt_brep_failure_reason_description(failure.reason));
     snprintf(value, sizeof(value), "%d", failure.status);
     (void)bu_avs_add(&internal.idb_avs, "brep_failure_status", value);
-    snprintf(value, sizeof(value), "%d", failure.operation);
-    (void)bu_avs_add(&internal.idb_avs, "brep_failure_operation", value);
     (void)bu_avs_add(&internal.idb_avs, "brep_boolean_failure_stage",
 	ON_BooleanFailureStageDescription(failure.boolean_failure.stage));
     (void)bu_avs_add(&internal.idb_avs, "brep_boolean_failure_reason",
@@ -959,6 +928,61 @@ write_snapshot_combination(struct db_i *dbip, op_type operation,
 	failure.boolean_failure.tolerance);
     (void)bu_avs_add(&internal.idb_avs, "brep_boolean_failure_tolerance",
 	value);
+}
+
+
+struct BooleanTraceCall {
+    unsigned long long number;
+    const char *method;
+};
+
+
+static bool
+write_snapshot_combination(struct db_i *dbip, op_type operation,
+    const struct rt_brep_failure_info &failure, const struct bn_tol *tol,
+    const BooleanTraceCall *trace)
+{
+    if (dbip == NULL)
+	return false;
+    const int tree_operation = snapshot_tree_operation(operation);
+    if (tree_operation == OP_NOP)
+	return false;
+
+    struct rt_db_internal internal;
+    RT_DB_INTERNAL_INIT(&internal);
+    internal.idb_major_type = DB5_MAJORTYPE_BRLCAD;
+    internal.idb_type = ID_COMBINATION;
+    internal.idb_minor_type = ID_COMBINATION;
+    internal.idb_meth = &OBJ[ID_COMBINATION];
+    struct rt_comb_internal *combination;
+    BU_ALLOC(combination, struct rt_comb_internal);
+    RT_COMB_INTERNAL_INIT(combination);
+    combination->region_flag = 1;
+    union tree *root;
+    BU_GET(root, union tree);
+    RT_TREE_INIT(root);
+    root->tr_op = tree_operation;
+    root->tr_b.tb_left = snapshot_tree_leaf("left.brep");
+    root->tr_b.tb_right = snapshot_tree_leaf("right.brep");
+    root->tr_b.tb_regionp = REGION_NULL;
+    combination->tree = root;
+    internal.idb_ptr = combination;
+
+    char value[128] = {0};
+    (void)bu_avs_add(&internal.idb_avs, "brep_failure_format", "1");
+    (void)bu_avs_add(&internal.idb_avs, "brep_failure_tree_path",
+	failure.tree_path);
+    snprintf(value, sizeof(value), "%d", failure.operation);
+    (void)bu_avs_add(&internal.idb_avs, "brep_failure_operation", value);
+    if (trace) {
+	snprintf(value, sizeof(value), "%llu", trace->number);
+	(void)bu_avs_add(&internal.idb_avs, "brep_trace_call", value);
+	(void)bu_avs_add(&internal.idb_avs, "brep_trace_method", trace->method);
+	snprintf(value, sizeof(value), "%.17g", failure.regularization_scale);
+	(void)bu_avs_add(&internal.idb_avs, "brep_trace_scale", value);
+    } else {
+	add_snapshot_failure_attributes(internal, failure);
+    }
     snprintf(value, sizeof(value), "%.17g", tol ? tol->dist : BN_TOL_DIST);
     (void)bu_avs_add(&internal.idb_avs, "brep_failure_tolerance_dist", value);
     snprintf(value, sizeof(value), "%.17g", tol ? tol->perp : SMALL_FASTF);
@@ -979,9 +1003,9 @@ write_snapshot_combination(struct db_i *dbip, op_type operation,
 
 
 static bool
-write_failure_snapshot(struct rt_brep_failure_info &failure,
+write_boolean_snapshot(struct rt_brep_failure_info &failure,
     const ON_Brep *left, const ON_Brep *right, op_type operation,
-    const struct bn_tol *tol)
+    const struct bn_tol *tol, const BooleanTraceCall *trace = nullptr)
 {
     const char *directory = getenv("LIBRT_BREP_BOOLEAN_FAILURE_DIR");
     if (directory == NULL || directory[0] == '\0' ||
@@ -1001,11 +1025,11 @@ write_failure_snapshot(struct rt_brep_failure_info &failure,
     std::string name;
     char path[MAXPATHLEN] = {0};
     for (size_t attempt = 0; attempt < 100; ++attempt) {
-	const uint64_t serial = failure_snapshot_serial.fetch_add(1,
+	const uint64_t serial = boolean_snapshot_serial.fetch_add(1,
 	    std::memory_order_relaxed) + 1;
 	char candidate[RT_BREP_FAILURE_SNAPSHOT_NAME_MAX] = {0};
-	snprintf(candidate, sizeof(candidate), "brep_boolean_failure_%d_%llu.g",
-	    bu_pid(), static_cast<unsigned long long>(serial));
+	snprintf(candidate, sizeof(candidate), "brep_boolean_%s_%d_%llu.g",
+	    trace ? "input" : "failure", bu_pid(), static_cast<unsigned long long>(serial));
 	if (!bu_dir(path, sizeof(path), directory, candidate, NULL))
 	    return false;
 	if (bu_file_exists(path, NULL))
@@ -1020,13 +1044,14 @@ write_failure_snapshot(struct rt_brep_failure_info &failure,
     bool success = snapshot != DBI_NULL;
     if (success)
 	success = db_update_ident(snapshot,
+	    trace ? "BRL-CAD NURBS Boolean input replay" :
 	    "BRL-CAD NURBS Boolean failure replay", 1.0) >= 0;
     if (success)
 	success = write_snapshot_brep(snapshot, "left.brep", left);
     if (success)
 	success = write_snapshot_brep(snapshot, "right.brep", right);
     if (success)
-	success = write_snapshot_combination(snapshot, operation, failure, tol);
+	success = write_snapshot_combination(snapshot, operation, failure, tol, trace);
     if (snapshot != DBI_NULL)
 	db_close(snapshot);
     if (!success) {
@@ -1037,8 +1062,11 @@ write_failure_snapshot(struct rt_brep_failure_info &failure,
 
     bu_strlcpy(failure.snapshot_name, name.c_str(),
 	sizeof(failure.snapshot_name));
-    bu_log("B-Rep Boolean failure snapshot: %s (replay object failure.r).\n",
-	path);
+    if (trace)
+	bu_log("B-Rep Boolean input snapshot id=%d/%llu name=%s (replay object failure.r).\n",
+	    bu_pid(), trace->number, failure.snapshot_name);
+    else
+	bu_log("B-Rep Boolean failure snapshot: %s (replay object failure.r).\n", path);
     return true;
 }
 
@@ -1081,7 +1109,7 @@ record_tree_failure(BooleanConversionState &state,
 	stage == RT_BREP_FAILURE_STAGE_BOOLEAN_EVALUATION &&
 	operation >= BOOLEAN_UNION && operation <= BOOLEAN_XOR)
     {
-	(void)write_failure_snapshot(state.failure, left, right,
+	(void)write_boolean_snapshot(state.failure, left, right,
 	    static_cast<op_type>(operation), tol);
     }
 }
@@ -1142,6 +1170,20 @@ evaluate_tree_boolean(ON_Brep *result, const ON_Brep *left,
 	    regularization ? regularization->UnitScale() : 0.0,
 	    left->m_F.Count(), static_cast<unsigned>(left->DataCRC(0)),
 	    right->m_F.Count(), static_cast<unsigned>(right->DataCRC(0)));
+	// A speculative ordering may be discarded, or the worker may
+	// time out before it can write a failure record. Save the chosen
+	// pair before evaluation, independently of the reported failure.
+	const char *selected = getenv("LIBRT_BREP_BOOLEAN_SNAPSHOT_CALL");
+	if (selected && std::to_string(call) == selected) {
+	    const BooleanTraceCall trace = {call, method};
+	    struct rt_brep_failure_info input = RT_BREP_FAILURE_INFO_INIT;
+	    input.operation = operation;
+	    input.regularization_scale = regularization ? regularization->UnitScale() : 0.0;
+	    bu_strlcpy(input.tree_path, tree_path.c_str(), sizeof(input.tree_path));
+	    if (!write_boolean_snapshot(input, left, right, operation, tol, &trace))
+		bu_log("Could not save Boolean inputs for call %llu. Check LIBRT_BREP_BOOLEAN_FAILURE_DIR.\n",
+		    call);
+	}
 	start = bu_gettime();
     }
     const int status = ON_Boolean(result, left, right, operation, &boolean_failure, strategy);
