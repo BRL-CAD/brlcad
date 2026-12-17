@@ -926,11 +926,18 @@ boolean_mapped_planar_side(const ON_Surface &surface, const ON_Curve &curve,
 }
 
 
+inline ON_3dPoint
+boolean_trim_edge_endpoint(const ON_BrepTrim &trim, const ON_BrepEdge &edge, int end)
+{
+    const int side = trim.m_bRev3d ? 1 - end : end;
+    return edge.PointAt(edge.Domain()[side]);
+}
+
+
 inline double
 boolean_trim_endpoint_gap(const ON_BrepTrim &trim, const ON_BrepEdge &edge, int end)
 {
-    const int side = trim.m_bRev3d ? 1 - end : end;
-    return boolean_lifted_trim_endpoint(trim, end).DistanceTo(edge.PointAt(edge.Domain()[side]));
+    return boolean_lifted_trim_endpoint(trim, end).DistanceTo(boolean_trim_edge_endpoint(trim, edge, end));
 }
 
 
@@ -960,6 +967,46 @@ boolean_maximum_trim_gap(const ON_Brep &solid, bool *offset_side = nullptr)
 	    *offset_side = true;
     }
     return worst;
+}
+
+
+// A large gap inherited from an earlier operation may set the maximum
+// for both solids. Count a local improvement only if every remaining
+// displacement was already present at the same two points. Matching
+// each occurrence once prevents a new gap from hiding behind an old one.
+inline bool
+boolean_reduces_trim_gaps(const ON_Brep &solid, const ON_Brep &candidate, double roundoff)
+{
+    const auto displacements = [](const ON_Brep &brep) {
+	std::vector<ON_Line> gaps;
+	for (int i = 0; i < brep.m_T.Count(); ++i) {
+	    const ON_BrepTrim &trim = brep.m_T[i];
+	    const ON_BrepEdge *edge = trim.Edge();
+	    if (!edge)
+		continue;
+	    for (int end : {0, 1}) {
+		ON_Line gap(boolean_lifted_trim_endpoint(trim, end),
+		    boolean_trim_edge_endpoint(trim, *edge, end));
+		if (gap.Length() > BN_TOL_DIST)
+		    gaps.push_back(gap);
+	    }
+	}
+	return gaps;
+    };
+    auto before = displacements(solid);
+    const auto after = displacements(candidate);
+    if (after.size() >= before.size())
+	return false;
+    for (const auto &gap : after) {
+	const auto found = std::find_if(before.begin(), before.end(), [&](const ON_Line &old) {
+	    return gap.from.DistanceTo(old.from) <= roundoff && gap.to.DistanceTo(old.to) <= roundoff;
+	});
+	if (found == before.end())
+	    return false;
+	*found = before.back();
+	before.pop_back();
+    }
+    return true;
 }
 
 

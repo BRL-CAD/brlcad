@@ -1589,6 +1589,37 @@ check_boundary_chain()
 
 
 static int
+check_displaced_trim_ends()
+{
+    std::unique_ptr<ON_Brep> box(make_box(0, 0, 0, 1, 1, 1));
+    if (!box)
+	return 1;
+
+    // The first face sets the maximum in every trial. Fixing either
+    // smaller displacement must still count as an improvement.
+    const ON_3dVector shift = ON_3dVector::ZAxis * (2.0 * BN_TOL_DIST);
+    const auto move = [](ON_Brep &body, int face, const ON_3dVector &offset) {
+	return body.m_S[body.m_F[face].m_si]->Translate(offset);
+    };
+    if (!move(*box, 0, 2.0 * shift))
+	return 1;
+    ON_Brep better(*box), relocated(*box);
+    if (!move(*box, 1, shift) || !move(*box, 2, shift) ||
+	!move(better, 1, shift) || !move(relocated, 1, -shift))
+	return 1;
+
+    const double roundoff = ON_ZERO_TOLERANCE;
+    if (!NEAR_EQUAL(boolean_maximum_trim_gap(*box), boolean_maximum_trim_gap(better), roundoff) ||
+	!boolean_reduces_trim_gaps(*box, better, roundoff) ||
+	boolean_reduces_trim_gaps(better, *box, roundoff) ||
+	boolean_reduces_trim_gaps(*box, *box, roundoff) ||
+	boolean_reduces_trim_gaps(*box, relocated, roundoff))
+	return 1;
+    return 0;
+}
+
+
+static int
 check_partition_corner()
 {
     std::unique_ptr<ON_Brep> box(make_box(0, 0, 0, 1, 1, 1));
@@ -1765,6 +1796,7 @@ main(int, char *argv[])
     failures += check_polygonal_rim();
     failures += check_divided_rim();
     failures += check_boundary_chain();
+    failures += check_displaced_trim_ends();
     failures += check_partition_corner();
     failures += check_retraced_trim();
     failures += check_adjusted_trim_end();

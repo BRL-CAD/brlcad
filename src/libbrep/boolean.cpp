@@ -44356,15 +44356,19 @@ boolean_in_order(ON_Brep *evaluated_brep, const ON_Brep *brep1,
 			    trial == Trial::SPLIT ? tolerance : INTERSECTION_TOL);
 			if (refined == BREP_BOOLEAN_SUCCESS) {
 			    const double gap = boolean_maximum_trim_gap(candidate);
-			    const bool same_accuracy = trial == Trial::PLANES && gap <= limit &&
-				gap <= error + boolean_coordinate_roundoff_tolerance(candidate.BoundingBox());
 			    if (status == BREP_BOOLEAN_INDETERMINATE && gap > limit)
 				return BREP_BOOLEAN_FAILURE_REASON_NONE;
+			    const double roundoff = boolean_coordinate_roundoff_tolerance(candidate.BoundingBox());
+			    const bool tied = gap >= error && gap <= error + roundoff;
+			    const bool prefer_planes = tied && trial == Trial::PLANES && gap <= limit;
+			    const bool fewer_gaps = tied && operation == BOOLEAN_UNION &&
+				status == BREP_BOOLEAN_SUCCESS && error > BN_TOL_DIST &&
+				boolean_reduces_trim_gaps(*evaluated_brep, candidate, roundoff);
 			    const bool restored = operation == BOOLEAN_UNION &&
 				status == BREP_BOOLEAN_SUCCESS && gap <= BN_TOL_DIST &&
 				boolean_restores_strip(*evaluated_brep, candidate) &&
 				!boolean_restores_strip(candidate, *evaluated_brep);
-			    if (gap < error || same_accuracy || restored) {
+			    if (gap < error || prefer_planes || fewer_gaps || restored) {
 				if (status == BREP_BOOLEAN_INDETERMINATE)
 				    *failure = diagnostic;
 				status = refined;
