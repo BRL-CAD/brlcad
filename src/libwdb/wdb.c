@@ -417,6 +417,91 @@ mk_cone(struct rt_wdb *wdbp, const char *name, const point_t base, const vect_t 
 }
 
 
+/*
+ * Perpendicular unit vectors for a right circular cone.
+ * hypot() and a contracted a*b+c disagree by an ulp across platforms,
+ * and fast4-g stores that in the TGC.  Spill each product to a double.
+ * Same axis choice as bn_vec_ortho().
+ */
+static void
+mk_trc_frame(vect_t au, vect_t bu, const vect_t h)
+{
+    int j, k;
+    double smallest;
+    volatile double hj, hk, len, inv;
+    volatile double u[3];
+    volatile double yz, zy, zx, xz, xy, yx;
+    volatile double cx, cy, cz;
+    volatile double xx, yy, zz, mag2, mag;
+
+    smallest = fabs(h[X]);
+    j = Y;
+    k = Z;
+    if (fabs(h[Y]) < smallest) {
+	smallest = fabs(h[Y]);
+	j = Z;
+	k = X;
+    }
+    if (fabs(h[Z]) < smallest) {
+	j = X;
+	k = Y;
+    }
+
+    hj = h[j] * h[j];
+    hk = h[k] * h[k];
+    len = hj + hk;
+    len = sqrt(len);
+    if (ZERO(len)) {
+	VSETALL(au, 0.0);
+	VSETALL(bu, 0.0);
+	return;
+    }
+    inv = 1.0 / len;
+
+    u[X] = 0.0;
+    u[Y] = 0.0;
+    u[Z] = 0.0;
+    u[j] = -h[k] * inv;
+    u[k] = h[j] * inv;
+
+    /* u x h.  Round each product before the subtract. */
+    yz = u[Y] * h[Z];
+    zy = u[Z] * h[Y];
+    zx = u[Z] * h[X];
+    xz = u[X] * h[Z];
+    xy = u[X] * h[Y];
+    yx = u[Y] * h[X];
+    cx = yz - zy;
+    cy = zx - xz;
+    cz = xy - yx;
+
+    xx = cx * cx;
+    yy = cy * cy;
+    zz = cz * cz;
+    mag2 = xx + yy;
+    mag2 = mag2 + zz;
+    if (NEAR_EQUAL(mag2, 1.0, VUNITIZE_TOL)) {
+	bu[X] = cx;
+	bu[Y] = cy;
+	bu[Z] = cz;
+    } else {
+	mag = sqrt(mag2);
+	if (mag < VDIVIDE_TOL) {
+	    VSETALL(bu, 0.0);
+	} else {
+	    inv = 1.0 / mag;
+	    bu[X] = cx * inv;
+	    bu[Y] = cy * inv;
+	    bu[Z] = cz * inv;
+	}
+    }
+
+    au[X] = u[X];
+    au[Y] = u[Y];
+    au[Z] = u[Z];
+}
+
+
 int
 mk_trc_h(struct rt_wdb *wdbp, const char *name, const vect_t base, const vect_t height, fastf_t radbase, fastf_t radtop)
 {
@@ -426,10 +511,8 @@ mk_trc_h(struct rt_wdb *wdbp, const char *name, const vect_t base, const vect_t 
     if (MAGSQ(height) <= SQRT_SMALL_FASTF)
 	return -2;
 
-    /* Create two mutually perpendicular vectors, perpendicular to H */
-    bn_vec_ortho(cross1, height);
-    VCROSS(cross2, cross1, height);
-    VUNITIZE(cross2);
+    /* Two mutually perpendicular vectors, perpendicular to H. */
+    mk_trc_frame(cross1, cross2, height);
 
     VSCALE(a, cross1, radbase);
     VSCALE(b, cross2, radbase);
