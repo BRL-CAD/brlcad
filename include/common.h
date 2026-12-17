@@ -152,10 +152,10 @@ extern int snprintf(char *str, size_t size, const char *format, ...);
 #  define BRLCAD_MSVC_DIAGNOSTIC_POP
 #endif
 
-/* Clang and MSVC provide scoped ways to suppress all diagnostics.  GCC does
- * not, and its broad groups do not override more-specific warning options,
- * so disable its broad families and the known outliers.  Keep language-
- * specific options out of pragmas expanded by the other language compiler.
+/* MSVC provides a scoped way to suppress all diagnostics.  GCC and Clang
+ * broad warning groups do not override more-specific warning options, so
+ * disable their broad families and the known outliers.  Keep language-specific
+ * options out of pragmas expanded by the other language compiler.
  * -Wclass-memaccess was added in GCC 8. */
 #define BRLCAD_GCC_DIAGNOSTIC_IGNORES \
     BRLCAD_GCC_DIAGNOSTIC_IGNORE("-Wall") \
@@ -198,13 +198,31 @@ extern int snprintf(char *str, size_t size, const char *format, ...);
 
 #if defined(__clang__)
 #  if __has_warning("-Weverything")
-#    define BRLCAD_CLANG_DIAGNOSTIC_IGNORES \
+#    define BRLCAD_CLANG_DIAGNOSTIC_IGNORE_EVERYTHING \
       BRLCAD_CLANG_DIAGNOSTIC_IGNORE("-Weverything")
 #  else
-#    define BRLCAD_CLANG_DIAGNOSTIC_IGNORES
+#    define BRLCAD_CLANG_DIAGNOSTIC_IGNORE_EVERYTHING
 #  endif
+#  define BRLCAD_CLANG_DIAGNOSTIC_IGNORES \
+    BRLCAD_CLANG_DIAGNOSTIC_IGNORE_EVERYTHING \
+    BRLCAD_CLANG_DIAGNOSTIC_IGNORE("-Wdocumentation") \
+    BRLCAD_CLANG_DIAGNOSTIC_IGNORE("-Wfloat-equal") \
+    BRLCAD_CLANG_DIAGNOSTIC_IGNORE("-Wignored-qualifiers") \
+    BRLCAD_CLANG_DIAGNOSTIC_IGNORE("-Wimplicit-float-conversion") \
+    BRLCAD_CLANG_DIAGNOSTIC_IGNORE("-Wpedantic") \
+    BRLCAD_CLANG_DIAGNOSTIC_IGNORE("-Wshadow") \
+    BRLCAD_CLANG_DIAGNOSTIC_IGNORE("-Wunknown-pragmas") \
+    BRLCAD_CLANG_DIAGNOSTIC_IGNORE("-Wunused-function") \
+    BRLCAD_CLANG_DIAGNOSTIC_IGNORE("-Wunused-parameter")
 #else
 #  define BRLCAD_CLANG_DIAGNOSTIC_IGNORES
+#endif
+
+#if defined(__clang__) && defined(__cplusplus)
+#  define BRLCAD_CLANG_CXX_DIAGNOSTIC_IGNORES \
+    BRLCAD_CLANG_DIAGNOSTIC_IGNORE("-Woverloaded-virtual")
+#else
+#  define BRLCAD_CLANG_CXX_DIAGNOSTIC_IGNORES
 #endif
 
 #define BRLCAD_DIAGNOSTIC_PUSH \
@@ -217,7 +235,8 @@ extern int snprintf(char *str, size_t size, const char *format, ...);
     BRLCAD_GCC_C_DIAGNOSTIC_IGNORES \
     BRLCAD_GCC_CXX_DIAGNOSTIC_IGNORES \
     BRLCAD_GCC_8_CXX_DIAGNOSTIC_IGNORES \
-    BRLCAD_CLANG_DIAGNOSTIC_IGNORES
+    BRLCAD_CLANG_DIAGNOSTIC_IGNORES \
+    BRLCAD_CLANG_CXX_DIAGNOSTIC_IGNORES
 
 #define BRLCAD_DIAGNOSTIC_POP \
     BRLCAD_MSVC_DIAGNOSTIC_POP \
