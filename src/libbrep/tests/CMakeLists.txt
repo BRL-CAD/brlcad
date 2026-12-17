@@ -944,6 +944,13 @@ foreach(order forward reverse)
     --require-faces 14 --require-trim-closure --require-material-match
     --ray-tolerance 0.000005
   )
+  # Only the last part of the periodic seam meets the shorter piece.
+  # Subdividing the common generator used the entire work budget.
+  add_brep_boolean_success_case(
+    brep_boolean_tangent_rims_partial_${order} brep_boolean_tangent_rims partial_${order}.r
+    --require-faces 17 --require-trim-closure --require-material-match
+    --ray-tolerance 0.000005
+  )
 endforeach()
 
 # The bore and plug share a conical surface with opposite winding.

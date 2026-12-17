@@ -7478,10 +7478,10 @@ struct BoundaryRuling {
     int along;
     int side;
 
-    ON_2dPoint uv(int end) const
+    ON_2dPoint uv(double fraction) const
     {
 	ON_2dPoint p;
-	p[along] = surface.Domain(along)[end];
+	p[along] = surface.Domain(along).ParameterAt(fraction);
 	p[1 - along] = surface.Domain(1 - along)[side];
 	return p;
     }
@@ -7494,8 +7494,7 @@ struct BoundaryRuling {
 
     ON_3dVector normal(double fraction) const
     {
-	ON_2dPoint p = uv(0);
-	p[along] = surface.Domain(along).ParameterAt(fraction);
+	const ON_2dPoint p = uv(fraction);
 	return surface.NormalAt(p.x, p.y);
     }
 
@@ -7578,14 +7577,26 @@ shared_ruling_section(const ON_Surface *a, const ON_Surface *b,
     if (u < 0 || v < 0)
 	return false;
 
+    // Trimming can leave different extents of one straight generator.
+    // A short near-coincidence alone cannot support the separating
+    // plane. Check the entire rulings at roundoff before clipping.
+    const double roundoff = std::min(tolerance, ON_ZERO_TOLERANCE);
     for (int i = 0; i < 2; ++i) {
 	const BoundaryRuling left{*first, u, i};
-	const ON_3dPoint p = left.point(0), q = left.point(1);
+	const ON_Line first_line(left.point(0), left.point(1));
 	for (int j = 0; j < 2; ++j) {
 	    const BoundaryRuling right{*second, v, j};
-	    const int start = right.point(0) == p ? 0 : 1;
-	    if (right.point(start) != p || right.point(1 - start) != q)
+	    const ON_Line second_line(right.point(0), right.point(1));
+	    ON_Interval left_span, right_span;
+	    if (!coincident_line_intervals(first_line, second_line, roundoff, left_span, right_span) ||
+		!left_span.IsIncreasing() || right_span.IsSingleton() ||
+		first_line.DistanceTo(second_line.from) > roundoff ||
+		first_line.DistanceTo(second_line.to) > roundoff ||
+		second_line.DistanceTo(first_line.from) > roundoff ||
+		second_line.DistanceTo(first_line.to) > roundoff)
 		continue;
+	    const ON_3dPoint p = first_line.PointAt(left_span[0]);
+	    const ON_3dPoint q = first_line.PointAt(left_span[1]);
 	    if (!separated_at_ruling(left, right, p, q - p, tolerance))
 		return false;
 	    // A transverse event needs an orientation even when the
@@ -7593,7 +7604,8 @@ shared_ruling_section(const ON_Surface *a, const ON_Surface *b,
 	    double orientation = 0.5;
 	    bool transverse = false;
 	    for (double t : {0.5, 0.0, 1.0}) {
-		if (!left.normal(t).IsParallelTo(right.normal(start ? 1.0 - t : t))) {
+		const auto normal = left.normal(left_span.ParameterAt(t));
+		if (!normal.IsParallelTo(right.normal(right_span.ParameterAt(t)))) {
 		    orientation = t;
 		    transverse = true;
 		    break;
@@ -7601,8 +7613,8 @@ shared_ruling_section(const ON_Surface *a, const ON_Surface *b,
 	    }
 	    ON_ClassArray<ON_SSX_EVENT> pending;
 	    if (set_ssx_event_from_curves(pending.AppendNew(), new ON_LineCurve(p, q),
-		    new ON_LineCurve(left.uv(0), left.uv(1)),
-		    new ON_LineCurve(right.uv(start), right.uv(1 - start)),
+		    new ON_LineCurve(left.uv(left_span[0]), left.uv(left_span[1])),
+		    new ON_LineCurve(right.uv(right_span[0]), right.uv(right_span[1])),
 		    a, b, transverse, orientation))
 		return false;
 	    return append_section_events(events, pending);

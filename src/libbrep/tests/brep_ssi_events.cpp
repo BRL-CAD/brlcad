@@ -780,14 +780,20 @@ check_shared_ruling()
     if (!make_tapered_surface(wall, 0.0))
 	return 1;
     const double seam = 0.5;
-    ON_NurbsSurface first(wall);
-    if (!first.Trim(0, ON_Interval(0.0, seam)))
-	return 1;
-    enum Contact { Tangent, Transverse, BothEnds };
-    for (Contact contact : {Tangent, Transverse, BothEnds}) {
+    enum Contact { Tangent, Transverse, Partial, BothEnds };
+    for (Contact contact : {Tangent, Transverse, Partial, BothEnds}) {
 	const bool two_edges = contact == BothEnds;
-	ON_NurbsSurface second(wall);
-	if (!second.Trim(0, ON_Interval(seam, two_edges ? 1.0 : 0.75)))
+	ON_NurbsSurface first(wall), second(wall);
+	if (!first.Trim(0, ON_Interval(0.0, seam)) ||
+	    !second.Trim(0, ON_Interval(seam, two_edges ? 1.0 : 0.75)))
+	    return 1;
+	// The shared interval starts inside the second ruling and ends
+	// inside the first. Reversal below changes its parameter direction.
+	const ON_Interval span = contact == Partial ?
+	    ON_Interval(0.25, 0.75) : wall.Domain(1);
+	if (contact == Partial &&
+	    (!first.Trim(1, ON_Interval(span.Min(), wall.Domain(1).Max())) ||
+	     !second.Trim(1, ON_Interval(wall.Domain(1).Min(), span.Max()))))
 	    return 1;
 	if (contact == Transverse) {
 	    // Change the tangent at one end while keeping the ruling.
@@ -824,7 +830,7 @@ check_shared_ruling()
 			    event.m_curve3d->Domain().Mid()))))
 		    return 1;
 		const auto spans = [&](double t) {
-		    const ON_3dPoint p = wall.PointAt(t, 0.0), q = wall.PointAt(t, 1.0);
+		    const ON_3dPoint p = wall.PointAt(t, span.Min()), q = wall.PointAt(t, span.Max());
 		    const ON_3dPoint start = event.m_curve3d->PointAtStart();
 		    const ON_3dPoint end = event.m_curve3d->PointAtEnd();
 		    return (start.DistanceTo(p) <= ON_ZERO_TOLERANCE &&
