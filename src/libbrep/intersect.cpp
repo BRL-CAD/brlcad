@@ -13338,6 +13338,24 @@ brep_boolean_complete_ellipsoid(const ON_Surface *surface)
 }
 
 
+// Positive weights bound each rail by its controls even when the
+// weights vary along a ruling.
+static bool
+ruled_rail_range(const ON_NurbsSurface &strip, int ruling, int end,
+    const ON_Plane &plane, ON_Interval &range)
+{
+    for (int i = 0; i < strip.CVCount(1 - ruling); ++i) {
+	const int u = ruling ? i : end;
+	const int v = ruling ? end : i;
+	ON_3dPoint p;
+	if (!(strip.Weight(u, v) > 0.0) || !strip.GetCV(u, v, p) ||
+	    !p.IsValid() || !range.Union(plane.DistanceTo(p)))
+	    return false;
+    }
+    return range.IsValid();
+}
+
+
 // A supporting strip may run past the rim of its face. Restrict the
 // ruling parameter to the outer loop before testing for an end contact.
 static bool
@@ -13353,25 +13371,78 @@ ruled_face_range(const ON_BrepFace &face, const ON_NurbsSurface &surface,
 	!strip.Trim(ruling, active))
 	return false;
 
-    // Positive weights bound each rail by its controls. Strictly
-    // separated rails put every interior station strictly inside
-    // the projected range, even when weights vary along a ruling.
+    // Separated rails put every interior station strictly inside
+    // the projected range.
     ON_Interval rails[2];
     for (int end : {0, 1}) {
-	for (int i = 0; i < strip.CVCount(1 - ruling); ++i) {
-	    const int u = ruling ? i : end;
-	    const int v = ruling ? end : i;
-	    ON_3dPoint p;
-	    if (!(strip.Weight(u, v) > 0.0) || !strip.GetCV(u, v, p) || !p.IsValid())
-		return false;
-	    if (!rails[end].Union(plane.DistanceTo(p)))
-		return false;
-	}
+	if (!ruled_rail_range(strip, ruling, end, plane, rails[end]))
+	    return false;
     }
     if (rails[0].Min() > rails[1].Min())
 	std::swap(rails[0], rails[1]);
     range.Set(rails[0].Min(), rails[1].Max());
     return rails[0].Max() + roundoff < rails[1].Min();
+}
+
+
+// If one rail touches a wall plane and the other is strictly clear
+// on the same side, only the first rail can meet the wall. Its plane
+// must also support the trimmed wall, or a cut across the wall's
+// interior may still be needed.
+static bool
+ruled_contact_on_wall_rim(const ON_BrepFace &wall, const ON_Surface *surface,
+    double tolerance)
+{
+    const auto *strip = ON_NurbsSurface::Cast(surface);
+    const ON_Surface *flat = wall.SurfaceOf();
+    if (!strip || !flat || flat->Degree(0) != 1 || flat->Degree(1) != 1)
+	return false;
+    const int ruling = strip->Degree(0) == 1 ? 0 : 1;
+    if (strip->Degree(ruling) != 1 || strip->CVCount(ruling) != 2 ||
+	strip->Degree(1 - ruling) < 2)
+	return false;
+    const double scale = std::max(ruled_coordinate_scale(*strip), ruled_coordinate_scale(*flat));
+    const double roundoff = ruled_identity_tolerance(scale, tolerance);
+    AffinePlanarSurface map;
+    const ON_BrepLoop *rim = wall.OuterLoop();
+    if (!rim || roundoff >= tolerance || !affine_planar_surface_mapping(flat, map, roundoff))
+	return false;
+
+    const ON_Plane plane = map.SupportingPlane();
+    ON_Interval rails[2];
+    if (!plane.IsValid() || !ruled_rail_range(*strip, ruling, 0, plane, rails[0]) ||
+	!ruled_rail_range(*strip, ruling, 1, plane, rails[1]))
+	return false;
+    for (int end : {0, 1}) {
+	const auto &near_rail = rails[end], &far_rail = rails[1 - end];
+	if (near_rail.Min() > roundoff || near_rail.Max() < -roundoff)
+	    continue;
+	if (!((near_rail.Min() >= -roundoff && far_rail.Min() > tolerance) ||
+	      (near_rail.Max() <= roundoff && far_rail.Max() < -tolerance)))
+	    continue;
+
+	std::unique_ptr<ON_Curve> rail(strip->IsoCurve(1 - ruling, strip->Domain(ruling)[end]));
+	ON_Plane cap;
+	ON_Interval controls, wall_range;
+	if (!rail || !rail->IsPlanar(&cap, roundoff) ||
+	    !ruled_rail_range(*strip, ruling, end, cap, controls) ||
+	    controls.Min() < -roundoff || controls.Max() > roundoff)
+	    return false;
+	for (int i = 0; i < rim->TrimCount(); ++i) {
+	    const auto *trim = rim->Trim(i);
+	    if (!trim || trim->Degree() != 1 || trim->SpanCount() != 1)
+		return false;
+	    for (bool last : {false, true}) {
+		const auto uv = trim->PointAt(trim->Domain()[last]);
+		const auto p = flat->PointAt(uv.x, uv.y);
+		if (!p.IsValid() || !wall_range.Union(cap.DistanceTo(p)))
+		    return false;
+	    }
+	}
+	return (wall_range.Min() >= -roundoff && wall_range.Max() > tolerance) ||
+	    (wall_range.Max() <= roundoff && wall_range.Min() < -tolerance);
+    }
+    return false;
 }
 
 
@@ -13798,7 +13869,9 @@ brep_boolean_supporting_sections(const ON_BrepFace &face_a,
 {
     const ON_Surface *first = face_a.SurfaceOf();
     const ON_Surface *second = face_b.SurfaceOf();
-    if (separated_ruled_faces(face_a, face_b, tolerance) ||
+    if (ruled_contact_on_wall_rim(face_a, second, tolerance) ||
+	ruled_contact_on_wall_rim(face_b, first, tolerance) ||
+	separated_ruled_faces(face_a, face_b, tolerance) ||
 	separated_by_ruled_rim(face_a, face_b, tolerance) ||
 	separated_by_ruled_rim(face_b, face_a, tolerance) ||
 	elliptical_sections::crossed_extrusions(first, second, events, tolerance))

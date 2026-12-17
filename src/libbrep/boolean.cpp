@@ -11310,6 +11310,80 @@ recover_branched_section(ON_ClassArray<LinkedCurve> &curves,
 }
 
 
+// A cut across a planar face may reach the same corner as both
+// adjacent faces, even when the local trim lifts slightly differently.
+// Require both incident edges to identify that corner before using
+// its local parameters. A second nearby corner makes the match unsafe.
+static bool
+planar_corner_hit(const TrimmedFace &face, const ON_3dPoint &uv,
+    double roundoff, BooleanBoundaryEndpointHit &hit)
+{
+    const auto &rim = face.m_outerloop;
+    const ON_Surface *surface = face.m_face->SurfaceOf();
+    const ON_3dPoint point = boolean_surface_point_at(surface, uv);
+    if (!point.IsValid())
+	return false;
+
+    int index = -1;
+    for (int i = 0; i < rim.Count(); ++i) {
+	const auto corner = boolean_surface_point_at(surface, rim[i]->PointAtStart());
+	if (!corner.IsValid() || corner.DistanceTo(point) > boolean_arc_tolerance)
+	    continue;
+	if (index >= 0)
+	    return false;
+	index = i;
+	if (corner.DistanceTo(point) <= roundoff)
+	    continue;
+	const int previous = i ? i - 1 : rim.Count() - 1;
+	const auto *in = BooleanSectionData::Get(*rim[previous]);
+	const auto *out = BooleanSectionData::Get(*rim[i]);
+	if (!in || !out || !in->source || !out->source || in->source->m_vi[1] < 0 ||
+	    in->source->m_vi[1] != out->source->m_vi[0] ||
+	    !boolean_partition_corner(*in->source, true, corner, point, roundoff) ||
+	    !boolean_partition_corner(*out->source, false, corner, point, roundoff))
+	    return false;
+    }
+    if (index < 0)
+	return false;
+    hit.m_boundary_curve_index = index;
+    hit.m_point = rim[index]->PointAtStart();
+    return true;
+}
+
+
+// A straight chord already runs from rim to rim. Joining another
+// section through either vertex can hide the chord from the splitter.
+static void
+extract_planar_chords(ON_ClassArray<LinkedCurve> &chords,
+    ON_ClassArray<LinkedCurve> &curves, const TrimmedFace &face, double roundoff)
+{
+    AffinePlanarSurface map;
+    const int count = face.m_outerloop.Count();
+    if (count < 4 || !face.m_innerloop.empty() ||
+	!affine_planar_surface_mapping(face.m_face->SurfaceOf(), map, roundoff))
+	return;
+    for (int i = 0; i < curves.Count(); ++i) {
+	LinkedCurve &cut = curves[i];
+	if (cut.m_ssi_curves.Count() != 1)
+	    continue;
+	const ON_Curve *line = cut.m_ssi_curves[0].m_curve;
+	BooleanBoundaryEndpointHit a, b;
+	if (!line || line->Degree() != 1 || line->SpanCount() != 1 ||
+	    !planar_corner_hit(face, line->PointAtStart(), roundoff, a) ||
+	    !planar_corner_hit(face, line->PointAtEnd(), roundoff, b))
+	    continue;
+	const int span = std::abs(a.m_boundary_curve_index - b.m_boundary_curve_index);
+	if (span < 2 || span == count - 1)
+	    continue;
+	LinkedCurve chord;
+	if (append_cut_between_hits(chord, cut, a, b)) {
+	    chords.Append(chord);
+	    cut.Empty();
+	}
+    }
+}
+
+
 static ON_ClassArray<LinkedCurve>
 link_curves(
     const ON_ClassArray<SSICurve> &in,
@@ -11326,6 +11400,10 @@ link_curves(
 
     const ON_Surface *surface = face && face->m_face ? face->m_face->SurfaceOf() : NULL;
     ON_ClassArray<LinkedCurve> tmp = get_joinable_ssi_curves(in, surface, overlaps);
+    ON_ClassArray<LinkedCurve> out;
+    const double roundoff = boolean_coordinate_roundoff_tolerance(model_bounds);
+    if (surface && tmp.Count() > 1 && boolean_arc_tolerance < INTERSECTION_TOL)
+	extract_planar_chords(out, tmp, *face, roundoff);
 
     // On a long face a small UV gap can span a substantial part of a cut.
     // Leave those ends for the source-edge and periodic checks below.
@@ -11381,7 +11459,6 @@ link_curves(
 
     }
 
-    const double roundoff = boolean_coordinate_roundoff_tolerance(model_bounds);
     while (surface && link_one_unique_pair(tmp, *face, roundoff, brep1, brep2)) {
 	// Each join removes one chain and can expose another junction.
     }
@@ -11438,8 +11515,7 @@ link_curves(
     certify_paired_closed_surface_seam_curves(tmp, face, source_face_index,
 	model_bounds);
 
-    // Append the remaining curves to out.
-    ON_ClassArray<LinkedCurve> out;
+    // Split along the chords before clipping the remaining curves.
     for (int i = 0; i < tmp.Count(); i++) {
 	if (tmp[i].m_ssi_curves.Count() != 0) {
 	    out.Append(tmp[i]);
@@ -16048,6 +16124,38 @@ separated_trim_corner(const ON_Curve &line, const ON_Curve &spline,
 }
 
 
+// Two straight segments that share a vertex and diverge cannot
+// intersect again. Solving for a second hit at a shallow angle can
+// turn coordinate roundoff into a long false overlap at the tip.
+static bool
+intersect_diverging_segments(const ON_Curve &a, const ON_Curve &b,
+    const BooleanLoopTolerance &tol, ON_SimpleArray<ON_X_EVENT> &events)
+{
+    if (!tol.surface || tol.arc >= INTERSECTION_TOL ||
+	a.Degree() != 1 || a.SpanCount() != 1 || b.Degree() != 1 || b.SpanCount() != 1)
+	return false;
+    const ON_3dPoint first[] = {a.PointAtStart(), a.PointAtEnd()};
+    const ON_3dPoint second[] = {b.PointAtStart(), b.PointAtEnd()};
+    const ON_3dVector u = first[1] - first[0], v = second[1] - second[0];
+    if (!(ON_CrossProduct(u, v).Length() > tol.point * std::max(u.Length(), v.Length())))
+	return false;
+    for (int i : {0, 1}) {
+	for (int j : {0, 1}) {
+	    if (first[i].DistanceTo(second[j]) > std::min(tol.point, ON_ZERO_TOLERANCE))
+		continue;
+	    const auto p = boolean_surface_point_at(tol.surface, first[i]);
+	    const auto q = boolean_surface_point_at(tol.surface, second[j]);
+	    if (!p.IsValid() || !q.IsValid() ||
+		p.DistanceTo(q) > boolean_coordinate_roundoff_tolerance(tol.surface->BoundingBox()))
+		return false;
+	    set_boolean_curve_hit(events.AppendNew(), a, a.Domain()[i], b, b.Domain()[j]);
+	    return true;
+	}
+    }
+    return false;
+}
+
+
 static bool
 intersect_original_trims(const ON_Curve &a, const ON_Curve &b,
     const BooleanLoopTolerance &tol, ON_SimpleArray<ON_X_EVENT> &events)
@@ -16324,7 +16432,8 @@ loop_boolean_impl(
     for (int i = 0; i < loop1.Count(); ++i) {
 	for (int j = 0; j < loop2.Count(); ++j) {
 	    ON_SimpleArray<ON_X_EVENT> x_events;
-	    if (!intersect_original_trims(*loop1[i], *loop2[j], tolerance, x_events)) {
+	    if (!intersect_original_trims(*loop1[i], *loop2[j], tolerance, x_events) &&
+		!intersect_diverging_segments(*loop1[i], *loop2[j], tolerance, x_events)) {
 		intersect_boolean_curves(loop1[i], loop2[j], x_events,
 		    tolerance.point, endpoints);
 		if (chain)
@@ -27824,7 +27933,7 @@ replace_partial_coplanar_union_component(
     // A short input edge can connect two different sides of a wall.
     // Resolve its endpoints in the face metric and use that same
     // physical bound when removing artifacts from the merged loop.
-    double clearance = INTERSECTION_TOL;
+    double clearance = boolean_arc_tolerance;
     for (int index : face_indices) {
 	const ON_BrepLoop *rim = original_faces[index]->m_face->OuterLoop();
 	if (!rim)
@@ -44243,17 +44352,23 @@ boolean_in_order(ON_Brep *evaluated_brep, const ON_Brep *brep1,
 	// A section with different endpoints on its two faces needs
 	// reclipping even if each trim fits its own edge. Otherwise
 	// look for a final pair of edges or competing trim matches.
+	const bool rim_pair = operation == BOOLEAN_UNION && failure->output_naked_edges == 2 &&
+	    (unmatched || ambiguous || open_section);
 	const bool refine_rims = operation == BOOLEAN_UNION &&
-	    (evidence.separated_section ||
-	     (failure->output_naked_edges == 2 && (unmatched || open_section)) ||
+	    (evidence.separated_section || rim_pair ||
 	     (open_section && evidence.displaced_trim && failure->ambiguous_edge_matches));
 	if (status == BREP_BOOLEAN_INDETERMINATE && (refine_cut || refine_rims)) {
 	    BooleanEvaluationScope refinement(failure, BOOLEAN_REFINED_TRIM_TOL,
 		BOOLEAN_REFINED_TRIM_TOL);
 	    if (ambiguous || refine_rims)
 		boolean_arc_tolerance = BOOLEAN_REFINED_TRIM_TOL;
+	    // Preserve the short side that separates the two competing
+	    // rims. A general reclip can leave unrelated slivers behind
+	    // if it also tightens assembly throughout the solid.
+	    const double edge_tolerance = rim_pair ? BOOLEAN_REFINED_TRIM_TOL : INTERSECTION_TOL;
 	    status = evaluate_boolean(evaluated_brep, brep1, brep2, operation,
-		BREP_EDGE_MISS_TOLERANCE, BrepBooleanStrategy::Polyhedral);
+		BREP_EDGE_MISS_TOLERANCE, BrepBooleanStrategy::Polyhedral,
+		nullptr, nullptr, edge_tolerance);
 	}
 	if (status == BREP_BOOLEAN_INDETERMINATE && refine_cut &&
 	    failure->reason == BREP_BOOLEAN_FAILURE_REASON_OPEN_SSI_MISSING_MATE)

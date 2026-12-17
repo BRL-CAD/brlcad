@@ -1052,6 +1052,17 @@ foreach(order forward reverse)
   )
 endforeach()
 
+# The curved sides touch the walls at the end of the panel. The
+# planar rim crosses the wall and leaves two tapering ledges.
+add_brep_boolean_fixture(brep_boolean_rail_contact)
+foreach(order forward reverse)
+  add_brep_boolean_success_case(
+    brep_boolean_rail_contact_${order} brep_boolean_rail_contact ${order}.r
+    --require-faces 21 --require-trim-closure --require-material-match
+    --ray-tolerance 0.000005
+  )
+endforeach()
+
 # The center of a single-rim cap lies on or just outside a corner
 # of the clip. Neither case contributes a disk to the intersection.
 add_brep_boolean_fixture(brep_boolean_cap_corner)
@@ -2546,6 +2557,12 @@ add_exact_corpus_test(havoc r.bld1 ruled_return 29 1048576 TIMEOUT 180
   --ray-tolerance 0.000005 --require-trim-closure
 )
 
+# Both versions of the first wall union had nine faces. Losing the
+# short section there unbalanced the next cut at the blade joint.
+add_exact_corpus_test(havoc r.bld201 blade_joint 28 1048576 TIMEOUT 300
+  --ray-tolerance 0.000005 --require-trim-closure
+)
+
 # A single face receives many short cuts. Testing every proposed
 # connector against every trim dominated the final union.
 add_exact_corpus_test(havoc r.bld301 segmented_rim 24 1048576 TIMEOUT 300
@@ -3690,6 +3707,7 @@ cmakefiles(
   brep_boolean_tangent_rims.asc
   brep_boolean_tapered_panels.asc
   brep_boolean_rail_clearance.asc
+  brep_boolean_rail_contact.asc
   brep_boolean_internal_caps.asc
   brep_boolean_wall_cut.asc
   brep_boolean_cap_corner.asc
