@@ -978,6 +978,17 @@ foreach(order forward reverse)
   )
 endforeach()
 
+# A fourth wall buries part of a planar face. Both wall planes fit
+# the open rim. Check the thin partition and the far wall in both orders.
+foreach(order wall wall_reversed)
+  add_brep_boolean_success_case(
+    brep_boolean_interrupted_section_${order} brep_boolean_interrupted_section ${order}.r
+    TIMEOUT_SECONDS 120
+    --require-trim-closure --require-material-match --ray-tolerance 0.000005
+    --require-interval 10000,0,1500,1,0,0,68.838726216,68.839285714,1697.295371174,1699.799978946
+  )
+endforeach()
+
 # The bore and plug share a conical surface with opposite winding.
 # Subdividing their whole contact area exhausted the intersection budget.
 add_brep_boolean_fixture(brep_boolean_cone_axis)

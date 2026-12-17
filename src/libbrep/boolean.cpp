@@ -24450,6 +24450,63 @@ ring_torus_side(const ON_Brep &solid, const ON_3dPoint &point, bool &inside)
 }
 
 
+// A planar strip can lie entirely within the contact tolerance of a
+// wall. Connect the polygon to a known interior point of the wall.
+// If the hull stays on one side of every intervening plane, its open
+// interior has the side given by the wall normal, even for a hollow
+// solid. The rim may end on those planes.
+static int
+planar_fragment_side(const TrimmedFace &fragment, const ON_Brep &solid,
+    const BooleanSurfaceContact &contact, const ON_3dPoint &point, double roundoff)
+{
+    const int side = contact.normal_side(point, roundoff);
+    const ON_Surface *surface = fragment.m_face->SurfaceOf();
+    AffinePlanarSurface map;
+    if (side == INDETERMINATE_BREP || fragment.m_outerloop.Count() < 3 ||
+	!affine_planar_surface_mapping(surface, map, roundoff))
+	return INDETERMINATE_BREP;
+
+    const ON_3dPoint foot = contact.face->PointAt(contact.uv.x, contact.uv.y);
+    if (!foot.IsValid())
+	return INDETERMINATE_BREP;
+    ON_BoundingBox box(foot, foot);
+    std::vector<ON_3dPoint> corners;
+    for (int i = 0; i < fragment.m_outerloop.Count(); ++i) {
+	const ON_Curve *trim = fragment.m_outerloop[i];
+	if (!trim || trim->Degree() != 1 || trim->SpanCount() != 1)
+	    return INDETERMINATE_BREP;
+	for (int end : {0, 1}) {
+	    const ON_3dPoint p = boolean_surface_point_at(surface, trim->PointAt(trim->Domain()[end]));
+	    if (!p.IsValid())
+		return INDETERMINATE_BREP;
+	    corners.push_back(p);
+	    box.Set(p, true);
+	}
+    }
+    for (int i = 0; i < solid.m_F.Count(); ++i) {
+	const ON_BrepFace &face = solid.m_F[i];
+	const bool wall = &face == contact.face;
+	if (!wall) {
+	    const ON_BoundingBox bounds = face.BoundingBox();
+	    if (bounds.IsValid() && box.MinimumDistanceTo(bounds) > roundoff)
+		continue;
+	}
+	ON_Plane plane;
+	if (!face.IsPlanar(&plane, roundoff) || !plane.IsValid())
+	    return INDETERMINATE_BREP;
+	const double distance = plane.DistanceTo(wall ? point : foot);
+	if (!(fabs(distance) > roundoff))
+	    return INDETERMINATE_BREP;
+	for (const auto &p : corners) {
+	    const double d = plane.DistanceTo(p);
+	    if (distance > 0.0 ? d < -roundoff : d > roundoff)
+		return INDETERMINATE_BREP;
+	}
+    }
+    return side;
+}
+
+
 // Returns the location of the face with respect to the brep.
 //
 // Throws InvalidGeometry if given invalid arguments.
@@ -24479,11 +24536,9 @@ trimmed_face_point_brep_location(const ON_2dPoint &parameter,
     const ON_Surface *source = tface->m_face->SurfaceOf();
     ON_Plane peer_plane;
     if (interior_surface && source && interior_surface->IsPlanar(&peer_plane)) {
-	// A sample in a thin wedge can be within the intersection tolerance
-	// of a transverse plane.  Only resolve its side at roundoff precision
-	// when all the peer's oriented halfspaces certify a convex solid.
+	ON_Plane source_plane;
+	const bool planar_source = source->IsPlanar(&source_plane);
 	ON_3dVector normal;
-	const bool planar_source = source->IsPlanar();
 	const bool transverse = planar_source ?
 	    !planar_surfaces_are_coplanar(source, interior_surface) :
 	    source->EvNormal(parameter.x, parameter.y, normal) &&
@@ -24493,6 +24548,15 @@ trimmed_face_point_brep_location(const ON_2dPoint &parameter,
 		brep_bbox, 0.0);
 	    if (side != INDETERMINATE_BREP)
 		return side;
+	    // Nearly parallel planes can separate across their domains
+	    // while an entire strip remains within the contact band.
+	    // Keep the transverse sampling path for steep crossings.
+	    if (planar_source && source_plane.Normal().IsParallelTo(peer_plane.Normal(), ANGLE_TOL)) {
+		const int strip = planar_fragment_side(*tface, *brep, interior, point,
+		    boolean_coordinate_roundoff_tolerance(brep_bbox));
+		if (strip != INDETERMINATE_BREP)
+		    return strip;
+	    }
 	    if (probe_strip && planar_source)
 		*probe_strip = true;
 	} else if (probe_strip && !planar_source) {
@@ -37929,6 +37993,54 @@ boolean_cycle_inside_face(const ON_BrepFace &face, const ON_BoundingBox &box)
 }
 
 
+// Opposite sides of a thin wall can both contain the projected
+// polygon. A union keeps the source normal. The incident trims fix
+// the winding of the cap, and a shared edge must identify the same
+// source plane as the entire straight boundary.
+static int
+planar_union_cap_owner(const ON_Brep &brep, const ON_Brep &source, int offset,
+    int first, int second, const std::vector<int> &edges,
+    const std::vector<bool> &reversed, const ON_3dVector &area)
+{
+    const auto orientation = [&](int index) {
+	const ON_BrepFace &face = source.m_F[index];
+	const ON_3dVector normal = face.NormalAt(face.Domain(0).Mid(), face.Domain(1).Mid());
+	return (face.m_bRev ? -normal : normal).IsParallelTo(area, ANGLE_TOL);
+    };
+    const int sign = orientation(first);
+    if (!sign || orientation(second) != -sign)
+	return -1;
+
+    const double roundoff = boolean_coordinate_roundoff_tolerance(brep.BoundingBox());
+    ON_Plane plane;
+    int owner = -1;
+    bool incident = false;
+    for (size_t i = 0; i < edges.size(); ++i) {
+	const ON_BrepEdge &edge = brep.m_E[edges[i]];
+	if (edge.Degree() != 1 || edge.SpanCount() != 1)
+	    return -1;
+	const ON_BrepTrim &trim = *edge.Trim(0);
+	const ON_BrepFace *face = trim.Face();
+	if (!face)
+	    return -1;
+	const bool opposite = reversed[i] != (trim.m_bRev3d != face->m_bRev);
+	const int candidate = (opposite ? 1 : -1) == sign ? first : second;
+	if (i == 0) {
+	    owner = candidate;
+	    if (!source.m_F[owner].IsPlanar(&plane, roundoff))
+		return -1;
+	}
+	if (candidate != owner ||
+	    fabs(plane.DistanceTo(edge.PointAtStart())) > roundoff ||
+	    fabs(plane.DistanceTo(edge.PointAtEnd())) > roundoff)
+	    return -1;
+	if (face->m_face_user.i == offset + owner + FACE_SOURCE_TAG_OFFSET)
+	    incident = true;
+    }
+    return incident ? owner : -1;
+}
+
+
 static BooleanMissingCapRepairResult
 repair_boolean_missing_subtraction_cap(ON_Brep *brep,
 	const ON_Brep *brep1, const ON_Brep *brep2, op_type operation,
@@ -38176,7 +38288,14 @@ repair_boolean_missing_subtraction_cap(ON_Brep *brep,
 		continue;
 	    }
 	    if (selected_face_index >= 0) {
-		return skipped("more than one trimmed source face contains the cycle");
+		const int owner = operation == BOOLEAN_UNION && !selected_nonplanar &&
+		    selected_operand == operand ? planar_union_cap_owner(*brep,
+			*source_brep, selected_face_offset, selected_face_index, face_index,
+			ordered_edges, edge_reversed, twice_area) : -1;
+		if (owner < 0)
+		    return skipped("more than one trimmed source face contains the cycle");
+		if (owner == selected_face_index)
+		    continue;
 	    }
 
 	    selected_operand = operand;
@@ -38337,6 +38456,7 @@ repair_boolean_missing_subtraction_cap(ON_Brep *brep,
 	ON_BrepFace &new_face = repaired.NewFace(surface_index);
 	cap_face_index = new_face.m_face_index;
 	new_face.m_face_user.i = selected_source_tag;
+	copy_boolean_face_source(new_face, source_face);
     }
 
     ON_SimpleArray<ON_Curve *> projected_loop;
@@ -39717,6 +39837,41 @@ boolean_anchored_corner(const ON_Brep &brep, const ON_BrepVertex &vertex,
 }
 
 
+// The two trims can end on opposite sides of a shared vertex.
+// A straight edge that already passes through the vertex can use
+// it as its endpoint if both planar trims independently reach it.
+static bool
+align_straight_edge_end(ON_Brep &brep, ON_BrepEdge &edge, bool end, double roundoff)
+{
+    const ON_BrepVertex *vertex = edge.Vertex(end);
+    if (!vertex || vertex->EdgeCount() < 3 || edge.TrimCount() != 2 ||
+	edge.Degree() != 1 || edge.SpanCount() != 1 || edge.IsClosed())
+	return false;
+    const ON_3dPoint point = vertex->Point();
+    const ON_Line line(edge.PointAtStart(), edge.PointAtEnd());
+    double t;
+    if (!point.IsValid() || !line.ClosestPointTo(point, &t) ||
+	line.PointAt(t).DistanceTo(point) > roundoff ||
+	edge.PointAt(edge.Domain()[end]).DistanceTo(point) > BN_TOL_DIST)
+	return false;
+    for (int k = 0; k < edge.TrimCount(); ++k) {
+	const ON_BrepTrim &trim = *edge.Trim(k);
+	AffinePlanarSurface map;
+	ON_Plane plane;
+	if (trim.Degree() != 1 || trim.SpanCount() != 1 ||
+	    !affine_planar_surface_mapping(trim.SurfaceOf(), map, roundoff) ||
+	    !trim.SurfaceOf()->IsPlanar(&plane, roundoff) ||
+	    fabs(plane.DistanceTo(point)) > roundoff)
+	    return false;
+	const ON_3dPoint p = boolean_lifted_trim_endpoint(trim, end != trim.m_bRev3d);
+	if (!p.IsValid() || p.DistanceTo(point) > BN_TOL_DIST)
+	    return false;
+    }
+    ON_Curve *curve = boolean_adjusted_endpoint(edge, end, point);
+    return curve && edge.ChangeEdgeCurve(brep.AddEdgeCurve(curve));
+}
+
+
 // A polyline section may have stopped short of an existing corner.
 // Require at least two independently incident edges to agree with the
 // vertex.  Neither proximity alone nor a successful stitch proves that
@@ -39775,19 +39930,27 @@ boolean_align_stitched_corners(ON_Brep &brep, const ON_Brep &a,
 	}
     }
 
-    // A multi-span edge can already reach the vertex at both ends.
-    // Its planar trim still needs the same continuation as a split rim.
+    const double roundoff = boolean_coordinate_roundoff_tolerance(brep.BoundingBox());
     for (int i = 0; i < brep.m_T.Count(); ++i) {
 	ON_BrepTrim &trim = brep.m_T[i];
 	ON_BrepEdge *edge = trim.Edge();
-	if (!edge || trim.Degree() <= 1)
+	if (!edge)
 	    continue;
-	if (boolean_trim_endpoint_gap(trim, *edge, 0) <= BN_TOL_DIST &&
-	    boolean_trim_endpoint_gap(trim, *edge, 1) <= BN_TOL_DIST)
+	const bool start_gap = boolean_trim_endpoint_gap(trim, *edge, 0) > BN_TOL_DIST;
+	const bool end_gap = boolean_trim_endpoint_gap(trim, *edge, 1) > BN_TOL_DIST;
+	if (!start_gap && !end_gap)
 	    continue;
-	auto adjusted = boolean_continue_fitted_trim(trim, stitch_tolerance);
-	if (!adjusted || !trim.ChangeTrimCurve(brep.AddTrimCurve(adjusted.release())))
-	    return false;
+	if (trim.Degree() == 1) {
+	    if ((start_gap && !align_straight_edge_end(brep, *edge, trim.m_bRev3d, roundoff)) ||
+		(end_gap && !align_straight_edge_end(brep, *edge, !trim.m_bRev3d, roundoff)))
+		return false;
+	} else {
+	    // A multi-span edge can already reach both vertices while
+	    // its planar trim still needs to continue to the corner.
+	    auto adjusted = boolean_continue_fitted_trim(trim, stitch_tolerance);
+	    if (!adjusted || !trim.ChangeTrimCurve(brep.AddTrimCurve(adjusted.release())))
+		return false;
+	}
 	if (edge->m_edge_user.i == BOOLEAN_CERTIFIED_EDGE_TOLERANCE_TAG)
 	    edge->m_edge_user.i = 0;
     }
