@@ -27,13 +27,17 @@
 
 #include "bio.h"
 
-#include <vector>
-#include <set>
-#include <string>
+#include <cctype>
+#include <cerrno>
+#include <cmath>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
 #include <iostream>
 #include <limits>
-#include <cstdio>
-#include <cstring>
+#include <set>
+#include <string>
+#include <vector>
 
 /* needed on mac in c90 mode */
 #ifndef HAVE_DECL_FSEEKO
@@ -51,8 +55,8 @@ extern "C" b_off_t ftello(FILE *);
 #include "bu/path.h"
 #include "bu/process.h"
 #include "bu/units.h"
-
 #include "nirt_private.h"
+#include "../libbu/json.hpp"
 
 #include "linenoise.hpp"
 
@@ -636,6 +640,51 @@ nirt_app_exec(struct nirt_runtime *runtime, struct bu_vls *iline,
     return nret;
 }
 
+static bool
+parse_replay_id(const char *value, unsigned long long &id)
+{
+    if (!value) return false;
+    while (std::isspace(static_cast<unsigned char>(*value))) value++;
+    if (!value[0] || value[0] == '-')
+	return false;
+
+    char *end = NULL;
+    errno = 0;
+    id = std::strtoull(value, &end, 10);
+    return errno == 0 && end != value && *end == '\0';
+}
+
+struct ReplayOptions {
+    std::string file;
+    unsigned long long id = 0;
+    bool id_set = false;
+};
+
+static int
+replay_file_option(struct bu_vls *msg, size_t argc, const char **argv, void *data)
+{
+    BU_OPT_CHECK_ARGV0(msg, argc, argv, "replay file");
+    if (!argv[0][0]) {
+	if (msg) bu_vls_printf(msg, "--replay requires a JSON file\n");
+	return -1;
+    }
+    static_cast<ReplayOptions *>(data)->file = argv[0];
+    return 1;
+}
+
+static int
+replay_id_option(struct bu_vls *msg, size_t argc, const char **argv, void *data)
+{
+    BU_OPT_CHECK_ARGV0(msg, argc, argv, "replay ray ID");
+    ReplayOptions &replay = *static_cast<ReplayOptions *>(data);
+    if (!parse_replay_id(argv[0], replay.id)) {
+	if (msg) bu_vls_printf(msg, "--ray-id requires a nonnegative integer\n");
+	return -1;
+    }
+    replay.id_set = true;
+    return 1;
+}
+
 
 int
 main(int argc, const char **argv)
@@ -667,11 +716,23 @@ main(int argc, const char **argv)
     struct nirt_runtime *runtime = NULL;
     struct db_i *dbip = NULL;
     struct nirt_io_data io_data = IO_DATA_NULL;
+    ReplayOptions replay;
 
     /* These bu_opt_desc_opts settings approximate the old struct nirt_state help formatting */
     struct bu_opt_desc_opts dopts = { BU_OPT_ASCII, 1, 15, 65, NULL, NULL, NULL, 1, NULL, NULL };
     struct nirt_cli_opt_vals optv = NIRT_CLI_OPT_INIT;
     struct bu_opt_desc *d = nirt_cli_opt_desc(&optv);
+    {
+	size_t option_count = 0;
+	while (d[option_count].shortopt || d[option_count].longopt) option_count++;
+	d = static_cast<struct bu_opt_desc *>(bu_realloc(d,
+	    (option_count + 3) * sizeof(struct bu_opt_desc), "nirt opt desc"));
+	BU_OPT(d[option_count], "", "replay", "file", replay_file_option,
+	    &replay, "replay a GQA ray record");
+	BU_OPT(d[option_count + 1], "", "ray-id", "id", replay_id_option,
+	    &replay, "select the replay ray ID");
+	BU_OPT_NULL(d[option_count + 2]);
+    }
 
     if (argc == 0 || !argv)
 	return -1;
@@ -722,6 +783,14 @@ main(int argc, const char **argv)
 	}
     }
     bu_vls_free(&optparse_msg);
+
+    const bool replay_requested = !replay.file.empty() || replay.id_set;
+    if (replay_requested && replay.file.empty())
+	bu_exit(EXIT_FAILURE, "--ray-id requires --replay FILE\n");
+    if (replay_requested && !replay.id_set)
+	bu_exit(EXIT_FAILURE, "--replay requires --ray-id N\n");
+    if (ac < 1 && !optv.print_help && !optv.show_formats)
+	bu_exit(EXIT_FAILURE, "A database file is required\n");
 
     BU_GET(io_data.outfile, struct bu_vls);
     BU_GET(io_data.errfile, struct bu_vls);
@@ -909,7 +978,6 @@ main(int argc, const char **argv)
 	ret = EXIT_FAILURE;
 	goto done;
     }
-
     /* Report Database info */
     if (optv.silent_mode != NIRT_CLI_SILENT_YES) {
 	units_str = bu_units_string(dbip->dbi_local2base);
@@ -930,6 +998,106 @@ main(int argc, const char **argv)
 	    if (nirt_runtime_exec(runtime, &io_data, a) == 1) {
 		goto done;
 	    }
+	}
+    }
+
+    if (replay_requested) {
+	try {
+	    std::ifstream replay_stream(replay.file.c_str());
+	    if (!replay_stream) {
+		bu_vls_sprintf(&msg, "Unable to open replay file %s\n",
+		    replay.file.c_str());
+		nirt_err(&io_data, bu_vls_cstr(&msg));
+		ret = EXIT_FAILURE;
+		goto done;
+	    }
+	    nlohmann::json replay_json;
+	    replay_stream >> replay_json;
+	    if (!replay_json.is_object() ||
+		!replay_json.contains("schema_version") ||
+		!replay_json["schema_version"].is_number_unsigned() ||
+		(replay_json["schema_version"].get<unsigned int>() != 1 &&
+		 replay_json["schema_version"].get<unsigned int>() != 2) ||
+		!replay_json.contains("rays") || !replay_json["rays"].is_array()) {
+		nirt_err(&io_data,
+		    "Replay file must use schema version 1 or 2 and contain a rays array\n");
+		ret = EXIT_FAILURE;
+		goto done;
+	    }
+	    const nlohmann::json *ray = NULL;
+	    for (const auto &candidate : replay_json["rays"]) {
+		if (candidate.contains("ray_id") &&
+		    candidate["ray_id"].is_number_unsigned() &&
+		    candidate["ray_id"].get<unsigned long long>() == replay.id) {
+		    if (ray) {
+			bu_vls_sprintf(&msg,
+			    "Ray ID %llu occurs more than once in %s\n",
+			    replay.id, replay.file.c_str());
+			nirt_err(&io_data, bu_vls_cstr(&msg));
+			ret = EXIT_FAILURE;
+			goto done;
+		    }
+		    ray = &candidate;
+		}
+	    }
+	    if (!ray || !ray->contains("origin_mm") || !ray->contains("direction") ||
+		!(*ray)["origin_mm"].is_array() || !(*ray)["direction"].is_array() ||
+		(*ray)["origin_mm"].size() != 3 || (*ray)["direction"].size() != 3) {
+		bu_vls_sprintf(&msg,
+		    "Ray %llu was not found or is malformed in %s\n",
+		    replay.id, replay.file.c_str());
+		nirt_err(&io_data, bu_vls_cstr(&msg));
+		ret = EXIT_FAILURE;
+		goto done;
+	    }
+	    point_t origin;
+	    vect_t direction;
+	    for (int coord = 0; coord < 3; coord++) {
+		if (!(*ray)["origin_mm"][coord].is_number() ||
+		    !(*ray)["direction"][coord].is_number()) {
+		    nirt_err(&io_data, "Replay ray coordinates must be numeric\n");
+		    ret = EXIT_FAILURE;
+		    goto done;
+		}
+		origin[coord] = (*ray)["origin_mm"][coord].get<double>() *
+		    dbip->dbi_base2local;
+		direction[coord] = (*ray)["direction"][coord].get<double>();
+		if (!std::isfinite(origin[coord]) ||
+		    !std::isfinite(direction[coord])) {
+		    nirt_err(&io_data,
+			"Replay ray contains non-finite coordinates\n");
+		    ret = EXIT_FAILURE;
+		    goto done;
+		}
+	    }
+	    const fastf_t direction_magnitude = MAGNITUDE(direction);
+	    if (!std::isfinite(direction_magnitude) ||
+		direction_magnitude <= VUNITIZE_TOL) {
+		nirt_err(&io_data, "Replay ray has a zero direction\n");
+		ret = EXIT_FAILURE;
+		goto done;
+	    }
+	    bu_vls_sprintf(&msg, "Replaying ray %llu from %s\n",
+		replay.id, replay.file.c_str());
+	    nirt_msg(&io_data, bu_vls_cstr(&msg));
+	    bu_vls_sprintf(&ncmd,
+		"backout 0; xyz %.17g %.17g %.17g; "
+		"dir %.17g %.17g %.17g; s",
+		origin[0], origin[1], origin[2],
+		direction[0], direction[1], direction[2]);
+	    if (nirt_runtime_exec(runtime, &io_data, bu_vls_cstr(&ncmd)) < 0) {
+		nirt_err(&io_data, "Replay shot failed\n");
+		ret = EXIT_FAILURE;
+		goto done;
+	    }
+	    ret = EXIT_SUCCESS;
+	    goto done;
+	} catch (const std::exception &e) {
+	    bu_vls_sprintf(&msg, "Unable to parse replay file %s: %s\n",
+		replay.file.c_str(), e.what());
+	    nirt_err(&io_data, bu_vls_cstr(&msg));
+	    ret = EXIT_FAILURE;
+	    goto done;
 	}
     }
 
@@ -1075,4 +1243,3 @@ done:
 // c-file-style: "stroustrup"
 // End:
 // ex: shiftwidth=4 tabstop=8
-
