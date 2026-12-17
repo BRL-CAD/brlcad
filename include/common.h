@@ -354,9 +354,9 @@ typedef ptrdiff_t ssize_t;
 #  warning "UNUSED unexpectedly defined.  Ensure common.h is included first."
 #  undef UNUSED
 #endif
-#if !defined(__cplusplus) && defined(__has_c_attribute)
+/* Compilers may advertise [[maybe_unused]] as an extension before C23. */
+#if !defined(__cplusplus) && defined(__STDC_VERSION__) && __STDC_VERSION__ >= 202311L && defined(__has_c_attribute)
 #  if __has_c_attribute(maybe_unused)
-/* Prefer the standard C attribute whenever the compiler supports it. */
 #    define UNUSED(parameter) parameter [[maybe_unused]]
 #  endif
 #endif
