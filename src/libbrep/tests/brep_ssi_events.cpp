@@ -3237,7 +3237,30 @@ check_offset_torus()
 	return 1;
     const double z0 = both[0].m_curve3d->PointAtStart().z;
     const double z1 = both[1].m_curve3d->PointAtStart().z;
-    return std::fabs(std::fabs(z1 - z0) - 2.0 * minor) <= SSI_FITTING_TOLERANCE ? 0 : 1;
+    if (std::fabs(std::fabs(z1 - z0) - 2.0 * minor) > SSI_FITTING_TOLERANCE)
+	return 1;
+
+    // Give the wall an elliptical base and tilt its rulings in
+    // the seam plane. There x = major + slope*z, so the torus
+    // equation reduces to (1 + slope^2) z^2 = minor^2.
+    const double slope = offset / (4.0 * minor);
+    ON_Xform shear(ON_Xform::IdentityTransformation);
+    shear.m_xform[0][2] = slope;
+    shear.m_xform[1][1] = major / radius;
+    if (!cylinder.Transform(shear))
+	return 1;
+    const double height = minor / std::hypot(1.0, slope);
+    for (int i : {0, 1}) {
+	ON_ClassArray<ON_SSX_EVENT> tilted;
+	if (!transverse_sections(surfaces[i], surfaces[1 - i], 2, true, tilted, 1))
+	    return 1;
+	const double first = tilted[0].m_curve3d->PointAtStart().z;
+	const double second = tilted[1].m_curve3d->PointAtStart().z;
+	if (std::fabs(std::min(first, second) + height) > SSI_FITTING_TOLERANCE ||
+	    std::fabs(std::max(first, second) - height) > SSI_FITTING_TOLERANCE)
+	    return 1;
+    }
+    return 0;
 }
 
 

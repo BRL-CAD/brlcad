@@ -12910,10 +12910,86 @@ crossed_extrusions(const ON_Surface *a, const ON_Surface *b,
 }
 
 
-// A circular extrusion enclosing the axis of a ring torus has a
-// monotone azimuth. At each ruling the meridian equation gives two
-// heights. Use complete branches only. A turn, end contact or partial
-// branch needs the bounded surface solver.
+// In a plane almost normal to the ring axis, each meridian can
+// intersect twice even when the entire cap is in the tangency band.
+// Bound the plane offset at every profile center before fitting either
+// branch. The caller clips these curves to the finite planar face.
+static bool
+torus_latitudes(const ON_Surface *a, const ON_Surface *b,
+    ON_ClassArray<ON_SSX_EVENT> &events, double tolerance)
+{
+    const bool first = ON_RevSurface::Cast(a) != nullptr;
+    const ON_Surface *flat = first ? b : a;
+    ON_Plane plane;
+    AffinePlanarSurface chart;
+    if (!flat->IsPlanar(&plane) || !affine_planar_surface_mapping(flat, chart))
+	return false;
+
+    const double scale = std::max(ruled_coordinate_scale(*a), ruled_coordinate_scale(*b));
+    const double roundoff = ruled_identity_tolerance(scale, tolerance);
+    torus_sections::Ring ring;
+    if (!ring.load(first ? a : b, roundoff))
+	return false;
+
+    const ON_3dVector normal = plane.Normal();
+    const double axial = normal * ring.axis;
+    const double slope = ON_CrossProduct(normal, ring.axis).Length();
+    const double variation = slope * ring.major;
+    const double height = -plane.DistanceTo(ring.center);
+    if (variation <= roundoff)
+	return false;
+    if (std::fabs(height) > ring.minor + variation + roundoff)
+	return true;
+    if (std::fabs(height) + variation + roundoff >= std::fabs(axial) * ring.minor)
+	return false;
+
+    const SectionFit fit(*a, *b, tolerance);
+    ON_ClassArray<ON_SSX_EVENT> pending;
+    for (int side : {-1, 1}) {
+	// In radial and axial coordinates the cut is a chord of
+	// the profile circle. Factor the squared half length near
+	// tangency and take one endpoint for each complete turn.
+	const auto meridian = [&](double radial) {
+	    const double d = height - ring.major * radial;
+	    const double length = std::hypot(radial, axial);
+	    const double r = ring.minor * length;
+	    const double k = side * std::sqrt((r - d) * (r + d));
+	    return ON_2dPoint((radial * d + axial * k) / (length * length),
+		    (axial * d - radial * k) / (length * length));
+	};
+	const ON_2dPoint mid = meridian(0.0);
+	const double anchor = angle_near(ring.profile_angle(mid.x, mid.y), ring.arc->Domain().Mid());
+	const auto angle = [&](const ON_2dPoint &p) {
+	    return angle_near(ring.profile_angle(p.x, p.y), anchor);
+	};
+	// The contact angle is monotone in the radial component of
+	// the normal since major + dr stays positive and the chord
+	// never vanishes. Do not cross the seam or leave a trimmed arc.
+	for (double radial : {-slope, slope}) {
+	    if (ring.outside(angle(meridian(radial)), 0.0))
+		return false;
+	}
+	const auto sample = [&](double t) -> Sample {
+	    const double turn = ring.surface->m_angle.ParameterAt(t);
+	    const ON_3dVector direction = std::cos(turn) * ring.x + std::sin(turn) * ring.y;
+	    const ON_2dPoint p = meridian(normal * direction);
+	    const ON_3dPoint point = ring.center + (ring.major + p.x) * direction + p.y * ring.axis;
+	    ON_2dPoint st;
+	    if (!chart.ParametersAt(point, st))
+		return {ON_3dPoint::UnsetPoint, {}, {}};
+	    const ON_3dPoint uv(ring.uv(t, angle(p)));
+	    return {point, first ? uv : ON_3dPoint(st), first ? ON_3dPoint(st) : uv};
+	};
+	if (!fit.append(pending, ON_Interval(0.0, 1.0), sample))
+	    return false;
+    }
+    return append_section_events(events, pending);
+}
+
+
+// An elliptical rail enclosing the ring axis crosses the rotation
+// seam once. Solve for each height along the rulings. A turn, end
+// contact or partial branch needs the bounded surface solver.
 static bool
 parallel_torus(const ON_Surface *a, const ON_Surface *b,
     ON_ClassArray<ON_SSX_EVENT> &events, double tolerance, double clearance)
@@ -12930,23 +13006,30 @@ parallel_torus(const ON_Surface *a, const ON_Surface *b,
     Profile wall;
     if (!ring.load(reverse ? b : a, roundoff) || !wall.load(other, roundoff))
 	return false;
-    const double radius = wall.a.Length();
     const double height = wall.ruling * ring.axis;
     const double start = (wall.center - ring.center) * ring.axis;
     const ON_3dPoint origin = ring.center + start * ring.axis;
     const double offset = wall.center.DistanceTo(origin);
-    if (offset <= roundoff || radius <= offset + tolerance ||
-	std::fabs(height) <= tolerance ||
-	ON_CrossProduct(wall.ruling, ring.axis).Length() > roundoff ||
-	std::fabs(wall.a * ring.axis) > roundoff || std::fabs(wall.b * ring.axis) > roundoff ||
-	std::fabs(radius - wall.b.Length()) > roundoff ||
-	std::fabs(wall.a * wall.b) > radius * roundoff)
+    const ON_3dVector drift = wall.ruling - height * ring.axis;
+    const ON_3dVector seam = ring.seam();
+    const ON_3dVector normal = ON_CrossProduct(ring.axis, seam);
+    if (offset <= roundoff || std::fabs(height) <= tolerance ||
+	std::fabs(wall.ruling * normal) > roundoff)
 	return false;
 
-    // Bound the height over the complete base circle, including the
-    // extremum where the cylinder crosses the torus center circle.
-    const double minimum = radius - offset - ring.major;
-    const double maximum = radius + offset - ring.major;
+    // Bound the radial distance over both rails. The mixed term in
+    // the squared radius is bounded by |a.b| since |2 cos t sin t|
+    // never exceeds one. Include the drift of an oblique ruling.
+    const double variation = std::hypot(wall.a * ring.axis, wall.b * ring.axis);
+    const double aa = wall.a.LengthSquared(), bb = wall.b.LengthSquared();
+    const double skew = std::fabs(wall.a * wall.b);
+    const double drift_length = drift.Length();
+    const double extent = offset + drift_length;
+    const double inner = std::min(aa, bb) - skew - variation * variation;
+    if (inner <= (extent + tolerance) * (extent + tolerance))
+	return false;
+    const double minimum = std::sqrt(inner) - extent - ring.major;
+    const double maximum = std::sqrt(std::max(aa, bb) + skew) + extent - ring.major;
     const double farthest = std::max(std::fabs(minimum), std::fabs(maximum));
     const double nearest = std::max({0.0, minimum, -maximum});
     if (nearest > ring.minor + clearance)
@@ -12957,9 +13040,12 @@ parallel_torus(const ON_Surface *a, const ON_Surface *b,
 	return std::sqrt((ring.minor - dr) * (ring.minor + dr));
     };
 
-    // The positive half of the seam plane hits exactly one generator.
-    const ON_3dVector seam = ring.seam();
-    wall.project(ON_CrossProduct(ring.axis, seam), origin);
+    // The section height must change more slowly than the axial
+    // coordinate on each ruling. Otherwise the same branch can
+    // meet a ruling twice. The seam plane is parallel to the rulings.
+    if (drift_length * farthest >= std::fabs(height) * rise(farthest))
+	return false;
+    wall.project(normal, origin);
     double split = 0.0;
     for (int side : {-1, 1}) {
 	wall.side = side;
@@ -12970,20 +13056,22 @@ parallel_torus(const ON_Surface *a, const ON_Surface *b,
     }
     const bool forward = ON_CrossProduct(wall.a, wall.b) * ring.axis > 0.0;
     const ON_Interval levels(start, start + height);
+    const double end_clearance = clearance + variation;
+    const double interval_limit = roundoff / wall.ruling.Length();
     const ON_Interval angles = ring.arc->Domain();
     const SectionFit fit(*a, *b, tolerance);
     ON_ClassArray<ON_SSX_EVENT> pending;
     for (int side : {-1, 1}) {
 	const ON_Interval branch(side * rise(farthest), side * rise(nearest));
-	if (branch.Max() < levels.Min() - clearance || branch.Min() > levels.Max() + clearance)
+	if (branch.Max() < levels.Min() - end_clearance || branch.Min() > levels.Max() + end_clearance)
 	    continue;
-	if (branch.Max() > levels.Max() - clearance || branch.Min() < levels.Min() + clearance)
+	if (branch.Max() > levels.Max() - end_clearance || branch.Min() < levels.Min() + end_clearance)
 	    return false;
 
 	// The signed meridian angle varies monotonically with radius on
 	// either half. Both ends must stay on the same unwrapped arc.
 	const auto angle = [&](double dr) { return ring.profile_angle(dr, side * rise(dr)); };
-	const double anchor = angle_near(angle(radius - ring.major), angles.Mid());
+	const double anchor = angle_near(angle(0.5 * (minimum + maximum)), angles.Mid());
 	if (!angles.Includes(angle_near(angle(minimum), anchor)) ||
 	    !angles.Includes(angle_near(angle(maximum), anchor)))
 	    return false;
@@ -12994,10 +13082,28 @@ parallel_torus(const ON_Surface *a, const ON_Surface *b,
 	    const auto sample = [&](double t) -> Sample {
 		const double u = other->Domain(0).ParameterAt(t);
 		const ON_3dPoint base = other->PointAt(u, other->Domain(1).Min());
-		const ON_3dVector radial = base - origin;
+		const double delta = (base - origin) * ring.axis;
+		const ON_3dVector foot = base - origin - delta * ring.axis;
+		double f;
+		if (drift_length <= roundoff) {
+		    f = levels.NormalizedParameterAt(side * rise(foot.Length() - ring.major) - delta);
+		} else {
+		    // The branch bounds bracket the unique root. Stop when
+		    // the whole bracket fits in the model roundoff budget.
+		    ON_Interval bracket(0.0, 1.0);
+		    for (int i = 0; i < std::numeric_limits<double>::digits; ++i) {
+			if (bracket.Length() <= interval_limit)
+			    break;
+			const double mid = bracket.Mid();
+			const double dr = (foot + mid * drift).Length() - ring.major;
+			const double gap = levels.ParameterAt(mid) + delta - side * rise(dr);
+			bracket[gap * height > 0.0 ? 1 : 0] = mid;
+		    }
+		    f = bracket.Mid();
+		}
+		const ON_3dVector radial = foot + f * drift;
 		const double dr = radial.Length() - ring.major;
 		const double h = side * rise(dr);
-		const double f = levels.NormalizedParameterAt(h);
 		double turn = ring.turn(radial);
 		if ((EQUAL(t, span.Min()) || EQUAL(t, span.Max())) &&
 		    (turn <= ON_ZERO_TOLERANCE || turn >= 1.0 - ON_ZERO_TOLERANCE))
@@ -13715,6 +13821,8 @@ brep_boolean_supporting_sections(const ON_BrepFace &face_a,
 
     if (cylinder_plane_sections(first, second, events, tolerance, PlaneExtent::SupportingPlane) ||
 	elliptical_sections::meridian_cap_sections(peer, rev, rev_second, events, tolerance))
+	return true;
+    if (elliptical_sections::torus_latitudes(first, second, events, tolerance))
 	return true;
     if (append_planar_spheroid_ssi_events_ordered(surface, rev, rev_second,
 	    events, tolerance, ON_ZERO_TOLERANCE, nullptr, nullptr, nullptr, nullptr,

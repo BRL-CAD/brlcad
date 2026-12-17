@@ -2850,6 +2850,10 @@ add_exact_corpus_test(havoc r.rot440 shared_wall 57 131072 TIMEOUT 180
   --require-interval 11540,850,3020,0,0,-1,36.181584604,46.187621516
 )
 
+# One plate cap clears the torus by about 0.000025 mm. The other
+# intersects it twice. Keep the strip between the wall cut and cap.
+add_exact_corpus_test(havoc r.rot4 torus_latitudes 18 131072 TIMEOUT 180 --ray-tolerance 0.000005 --require-trim-closure)
+
 # A short triangular face needs all three trims at the same corner.
 # A subsequent union adds back a tool subtracted inside the prefix.
 add_exact_corpus_test(havoc r.rot8 planar_corner 52 131072 TIMEOUT 180 --ray-tolerance 0.000005 --require-trim-closure)

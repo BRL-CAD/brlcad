@@ -24932,6 +24932,30 @@ complete_ring_torus(const ON_Brep &solid, ON_Torus &ring)
 }
 
 
+// A cap just beyond the axial extent of a torus leaves a narrow
+// strip on the adjoining wall. Bound the gap over the entire ring
+// to exclude tangency and cuts through only part of the rim.
+static bool
+thin_torus_cap(const ON_Brep &body, const ON_Brep &peer)
+{
+    ON_Torus ring;
+    if (!complete_ring_torus(body, ring))
+	return false;
+    for (int i = 0; i < peer.m_F.Count(); ++i) {
+	const ON_Surface *face = peer.m_F[i].SurfaceOf();
+	ON_Plane plane;
+	if (!face || !face->IsPlanar(&plane))
+	    continue;
+	const double variation = ON_CrossProduct(plane.Normal(), ring.Axis()).Length() *
+	    ring.MajorRadius();
+	const double gap = std::fabs(plane.DistanceTo(ring.Center())) - ring.MinorRadius();
+	if (gap > variation + BOOLEAN_REFINED_TRIM_TOL && gap + variation < INTERSECTION_TOL)
+	    return true;
+    }
+    return false;
+}
+
+
 // A shallow annulus cut into a plane may be entirely within the
 // classification tolerance. The distance to the center circle of
 // a complete ring torus distinguishes its two sides in model units.
@@ -42789,6 +42813,8 @@ evaluate_boolean(ON_Brep *evaluated_brep, const ON_Brep *brep1,
 	(boolean_needs_short_sides(*brep1, INTERSECTION_TOL) ||
 	 boolean_needs_short_sides(*brep2, INTERSECTION_TOL));
     if (boolean_ssi_tolerance >= INTERSECTION_TOL && (thin_union ||
+	    (operation == BOOLEAN_UNION &&
+	     (thin_torus_cap(*brep1, *brep2) || thin_torus_cap(*brep2, *brep1))) ||
 	    ((operation == BOOLEAN_DIFF || operation == BOOLEAN_INTERSECT) &&
 	     boolean_thin_overlap(*brep1, *brep2, BOOLEAN_REFINED_TRIM_TOL))))
     {
