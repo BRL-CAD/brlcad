@@ -1338,6 +1338,16 @@ add_brep_boolean_success_case(
   --require-faces 24 --require-trim-closure --require-material-match
   --ray-tolerance 0.000005 TIMEOUT_SECONDS 120
 )
+# The elliptical rims overlap by 0.000185 mm and are offset laterally
+# by 0.00013 mm. Operand order can change which open edge is reported
+# first. Both orders must resolve the cuts on the original surfaces.
+foreach(order IN ITEMS forward reverse)
+  add_brep_boolean_success_case(
+    brep_boolean_offset_rims_${order} brep_boolean_trim_ends offset_rims_${order}.r
+    --require-faces 6 --require-trim-closure --require-material-match
+    --ray-tolerance 0.000005 TIMEOUT_SECONDS 120
+  )
+endforeach()
 # A narrow corner of the panel cuts across the ledge. Merging the
 # original coplanar outlines would erase that cut on both sides.
 add_brep_boolean_success_case(

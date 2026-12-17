@@ -43205,9 +43205,17 @@ BooleanAssembly::Build(ON_Brep *evaluated_brep, BooleanTrimmedFaces &trimmed,
     plot_boolean_edges("result", *evaluated_brep);
     const int result = finalize_boolean_output(evaluated_brep, evidence, recovery);
     if (evidence && result == BREP_BOOLEAN_INDETERMINATE && boolean_failure_info &&
-	boolean_failure_info->reason == BREP_BOOLEAN_FAILURE_REASON_UNMATCHED_EDGE) {
+	boolean_failure_info->output_naked_edges && !boolean_failure_info->output_nonmanifold_edges) {
+	// A closed section has no ends to inspect. Its surviving face
+	// can also carry an open cut whose traces ended on different
+	// rims. Keep the normal recovery for diagnosed open sections.
+	const auto &failure = *boolean_failure_info;
 	for (int i = 0; i < shared_curves.Count(); ++i) {
-	    if (SeparatedEnds(shared_curves[i])) {
+	    const SharedSSICurve &cut = shared_curves[i];
+	    const bool adjacent = failure.reason == BREP_BOOLEAN_FAILURE_REASON_CLOSED_SSI_MISSING_MATE &&
+		(cut.m_face_index[0] == failure.face_index || cut.m_face_index[1] == failure.face_index);
+	    if ((adjacent || failure.reason == BREP_BOOLEAN_FAILURE_REASON_UNMATCHED_EDGE) &&
+		SeparatedEnds(cut)) {
 		evidence->separated_section = true;
 		break;
 	    }
