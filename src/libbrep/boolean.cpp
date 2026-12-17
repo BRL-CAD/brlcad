@@ -546,6 +546,10 @@ void
 brep_boolean_set_face_source(ON_BrepFace &face, const char *label)
 {
     auto *data = BooleanFaceSource::Get(face);
+    // Compact can shift faces within the same allocation. Refresh
+    // the owner before the label destructor detaches from the face.
+    if (data && data->Owner() != &face)
+	face.MemoryRelocate();
     if (!label) {
 	delete data;
 	return;

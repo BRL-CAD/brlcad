@@ -206,6 +206,27 @@ make_box()
 
 
 static bool
+relocated_face_source()
+{
+    // Removing an earlier face moves the survivor within the same
+    // allocation, as can happen when a Boolean result is compacted.
+    ON_BrepFaceArray faces;
+    faces.AppendNew();
+    brep_boolean_set_face_source(faces.AppendNew(), "original");
+    faces.Remove(0);
+    auto &face = faces[0];
+    const char *label = brep_boolean_face_source(face);
+    if (!label || !BU_STR_EQUAL(label, "original"))
+	return false;
+    brep_boolean_set_face_source(face, "updated");
+    if (!face.FirstUserData() || face.FirstUserData()->Owner() != &face)
+	return false;
+    brep_boolean_set_face_source(face, nullptr);
+    return !face.FirstUserData();
+}
+
+
+static bool
 split_face_sources()
 {
     std::unique_ptr<ON_Brep> body(make_box()), tool(make_box());
@@ -1327,7 +1348,8 @@ main(int, char *argv[])
 	return 43;
     }
 
-    if (!split_face_sources() || !failure_snapshot_replays(fixture, dbip)) {
+    if (!relocated_face_source() || !split_face_sources() ||
+	!failure_snapshot_replays(fixture, dbip)) {
 	db_close(dbip);
 	return 56;
     }
