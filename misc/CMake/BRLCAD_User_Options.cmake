@@ -308,6 +308,10 @@ if(BRLCAD_ENABLE_OPENCL)
   endif(NOT OPENCL_FOUND)
 endif(BRLCAD_ENABLE_OPENCL)
 
+# Enable quasi-Monte Carlo sampling where supported
+option(BRLCAD_ENABLE_QMC "Enable quasi-Monte Carlo sampling" OFF)
+mark_as_advanced(BRLCAD_ENABLE_QMC)
+
 # Enable experimental support for binary attributes
 option(BRLCAD_ENABLE_BINARY_ATTRIBUTES "Enable support for binary attributes" OFF)
 mark_as_advanced(BRLCAD_ENABLE_BINARY_ATTRIBUTES)
