@@ -262,12 +262,63 @@ check_limit_cases(void)
 }
 
 
+static int
+check_oblique_full_circle(void)
+{
+    point2d_t vertices[2] = {{1.0, 0.0}, {0.0, 0.0}};
+    struct carc_seg circle = {0};
+    void *segments[1] = {&circle};
+    int reverse[1] = {0};
+    struct rt_sketch_internal sketch = {0};
+    struct rt_extrude_internal extrude = {0};
+    struct rt_db_internal intern;
+    const struct bn_tol tolerance = BN_TOL_INIT_TOL;
+    point_t minimum, maximum;
+
+    circle.magic = CURVE_CARC_MAGIC;
+    circle.start = 0;
+    circle.end = 1;
+    circle.radius = -1.0;
+    sketch.magic = RT_SKETCH_INTERNAL_MAGIC;
+    sketch.vert_count = 2;
+    sketch.verts = vertices;
+    sketch.curve.count = 1;
+    sketch.curve.reverse = reverse;
+    sketch.curve.segment = segments;
+    extrude.magic = RT_EXTRUDE_INTERNAL_MAGIC;
+    VSET(extrude.h, 10.0, 0.0, 10.0);
+    VSET(extrude.u_vec, 1.0, 0.0, 0.0);
+    VSET(extrude.v_vec, 0.0, 1.0, 0.0);
+    extrude.skt = &sketch;
+    RT_DB_INTERNAL_INIT(&intern);
+    intern.idb_major_type = DB5_MAJORTYPE_BRLCAD;
+    intern.idb_type = ID_EXTRUDE;
+    intern.idb_meth = &OBJ[ID_EXTRUDE];
+    intern.idb_ptr = &extrude;
+
+    if (OBJ[ID_EXTRUDE].ft_bbox(&intern, &minimum, &maximum,
+	    &tolerance) ||
+	!NEAR_EQUAL(minimum[X], -1.0, SMALL_FASTF) ||
+	!NEAR_EQUAL(maximum[X], 11.0, SMALL_FASTF) ||
+	!NEAR_EQUAL(minimum[Y], -1.0, SMALL_FASTF) ||
+	!NEAR_EQUAL(maximum[Y], 1.0, SMALL_FASTF) ||
+	!NEAR_EQUAL(minimum[Z], 0.0, SMALL_FASTF) ||
+	!NEAR_EQUAL(maximum[Z], 10.0, SMALL_FASTF)) {
+	bu_log("oblique full circle bounds are incorrect: (%g %g %g) .. (%g %g %g)\n",
+	    V3ARGS(minimum), V3ARGS(maximum));
+	return 1;
+    }
+    return 0;
+}
+
+
 int
 main(int argc, char **argv)
 {
     (void)argc;
     bu_setprogname(argv[0]);
     return check_large_radius_bounds(0) || check_large_radius_bounds(1) ||
+	check_oblique_full_circle() ||
 	check_limit_cases() || check_ray_case(1.0e6, 1.0e3) ||
 	check_ray_case(1.0e12, 1.0e6) || check_ray_case(1.0e14, 1.0e7) ||
 	check_ray_case(1.0e150, 1.0e75);

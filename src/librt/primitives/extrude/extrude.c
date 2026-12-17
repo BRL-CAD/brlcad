@@ -361,7 +361,7 @@ rt_extrude_bbox(struct rt_db_internal *ip, point_t *min, point_t *max, const str
     VSET(xyz[Z], 0, 0, 1);
 
     for (i=X; i<=Z; i++) {
-	VCROSS(tmp, extr.unit_h, xyz[i]);
+	VCROSS(tmp, extr.pl1, xyz[i]);
 	ldir[i] = MAGNITUDE(tmp);
     }
 
