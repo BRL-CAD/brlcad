@@ -28179,18 +28179,13 @@ replace_partial_coplanar_difference_pair(
 {
     const int a = pair.m_face_index[0];
     const int b = pair.m_face_index[1];
-    if (a < 0 || b < 0 || a >= original_faces.Count() || b >= original_faces.Count() ||
-	a >= trimmed_faces.Count() || b >= trimmed_faces.Count())
-	return;
-
     const bool both_split = trimmed_faces[a].Count() > 1 && trimmed_faces[b].Count() > 1;
     if (!unique_pair && operation != BOOLEAN_UNION)
 	return;
     const TrimmedFace *first = original_faces[a];
     const TrimmedFace *second = original_faces[b];
     const bool subtract = operation == BOOLEAN_DIFF;
-    if (!first || !second || !first->m_face || !second->m_face ||
-	!first->m_innerloop.empty() || !second->m_innerloop.empty() ||
+    if (!first->m_innerloop.empty() || !second->m_innerloop.empty() ||
 	!coplanar_faces_have_expected_orientation(*first, *second, subtract))
 	return;
 
@@ -28200,10 +28195,8 @@ replace_partial_coplanar_difference_pair(
     if (subtract && trimmed_faces[b].Count() > 1)
 	return;
 
-    // An offset projection can shift a shallow crossing far along its trim.
-    // Keep the paired cuts unless the planes coincide to coordinate roundoff.
     const double roundoff = boolean_coordinate_roundoff_tolerance(first->m_face->BoundingBox());
-    if ((!subtract || trimmed_faces[a].Count() > 1) &&
+    if (subtract && trimmed_faces[a].Count() > 1 &&
 	!planar_surfaces_are_coplanar(first->m_face->SurfaceOf(),
 	    second->m_face->SurfaceOf(), roundoff))
 	return;
@@ -28259,13 +28252,37 @@ replace_partial_coplanar_difference_faces(
     const ON_ClassArray<CoplanarFacePair> &coplanar_pairs,
     op_type operation)
 {
-    if (operation != BOOLEAN_DIFF && operation != BOOLEAN_UNION)
+    if (!coplanar_pairs.Count() || (operation != BOOLEAN_DIFF && operation != BOOLEAN_UNION))
 	return;
 
+    // An offset projection can shift a shallow crossing far along its
+    // trim. Union clipping requires a common plane to roundoff. Apply
+    // that test before counting peers so a nearby, ineligible plane
+    // cannot make the only usable contact look ambiguous.
+    std::vector<int> peers(original_faces.Count(), 0);
+    std::vector<const CoplanarFacePair *> candidates;
     for (int i = 0; i < coplanar_pairs.Count(); ++i) {
-	const CoplanarFacePair &pair = coplanar_pairs[i];
+	const auto &pair = coplanar_pairs[i];
+	const int a = pair.m_face_index[0], b = pair.m_face_index[1];
+	if (a < 0 || b < 0 || a >= original_faces.Count() || b >= original_faces.Count() ||
+	    a >= trimmed_faces.Count() || b >= trimmed_faces.Count() ||
+	    !original_faces[a] || !original_faces[b] ||
+	    !original_faces[a]->m_face || !original_faces[b]->m_face)
+	    continue;
+	const ON_BrepFace &first = *original_faces[a]->m_face;
+	const ON_BrepFace &second = *original_faces[b]->m_face;
+	if (operation == BOOLEAN_UNION &&
+	    !planar_surfaces_are_coplanar(first.SurfaceOf(), second.SurfaceOf(),
+		boolean_coordinate_roundoff_tolerance(first.BoundingBox())))
+	    continue;
+	++peers[a];
+	++peers[b];
+	candidates.push_back(&pair);
+    }
+    for (const auto *pair : candidates) {
+	const int *faces = pair->m_face_index;
 	replace_partial_coplanar_difference_pair(trimmed_faces,
-	    original_faces, pair, operation, unique_coplanar_pair(pair, coplanar_pairs));
+	    original_faces, *pair, operation, peers[faces[0]] == 1 && peers[faces[1]] == 1);
     }
 }
 
