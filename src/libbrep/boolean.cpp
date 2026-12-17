@@ -25027,11 +25027,35 @@ ring_torus_side(const ON_Brep &solid, const ON_3dPoint &point, bool &inside)
 }
 
 
+// A straight trim on the wall plane is evidence of a cut only if
+// it reaches the interior of the bounded wall, away from its rim.
+static bool
+planar_fragment_has_wall_cut(const std::vector<ON_3dPoint> &ends,
+    const ON_BrepFace &wall, double roundoff)
+{
+    AffinePlanarSurface map;
+    if (!affine_planar_surface_mapping(wall.SurfaceOf(), map, roundoff))
+	return false;
+    const ON_Plane plane = map.SupportingPlane();
+    if (!plane.IsValid())
+	return false;
+    for (size_t i = 0; i + 1 < ends.size(); i += 2) {
+	const ON_3dPoint &a = ends[i], &b = ends[i + 1];
+	if (fabs(plane.DistanceTo(a)) > roundoff || fabs(plane.DistanceTo(b)) > roundoff ||
+	    a.DistanceTo(b) <= roundoff)
+	    continue;
+	ON_2dPoint uv;
+	if (map.ParametersAt(a + 0.5 * (b - a), uv) &&
+	    point_face_location(uv, wall, wall.Brep()) == INSIDE_FACE)
+	    return true;
+    }
+    return false;
+}
+
+
 // A planar strip can lie entirely within the contact tolerance of a
-// wall. Connect the polygon to a known interior point of the wall.
-// If the hull stays on one side of every intervening plane, its open
-// interior has the side given by the wall normal, even for a hollow
-// solid. The rim may end on those planes.
+// wall. Check the whole strip against the wall plane and use its
+// normal only if the path from the interior sample to the wall is clear.
 static int
 planar_fragment_side(const TrimmedFace &fragment, const ON_Brep &solid,
     const BooleanSurfaceContact &contact, const ON_3dPoint &point, double roundoff)
@@ -25046,7 +25070,6 @@ planar_fragment_side(const TrimmedFace &fragment, const ON_Brep &solid,
     const ON_3dPoint foot = contact.face->PointAt(contact.uv.x, contact.uv.y);
     if (!foot.IsValid())
 	return INDETERMINATE_BREP;
-    ON_BoundingBox box(foot, foot);
     std::vector<ON_3dPoint> corners;
     for (int i = 0; i < fragment.m_outerloop.Count(); ++i) {
 	const ON_Curve *trim = fragment.m_outerloop[i];
@@ -25057,9 +25080,18 @@ planar_fragment_side(const TrimmedFace &fragment, const ON_Brep &solid,
 	    if (!p.IsValid())
 		return INDETERMINATE_BREP;
 	    corners.push_back(p);
-	    box.Set(p, true);
 	}
     }
+    // With a cut on the wall, only a face between the sample and
+    // its projection can change the sample's side. A distant cap's
+    // infinite plane can cross the strip without blocking that path.
+    // Without a verified cut, keep the full hull test.
+    ON_BoundingBox box(foot, foot);
+    if (planar_fragment_has_wall_cut(corners, *contact.face, roundoff))
+	box.Set(point, true);
+    else
+	for (const auto &p : corners)
+	    box.Set(p, true);
     for (int i = 0; i < solid.m_F.Count(); ++i) {
 	const ON_BrepFace &face = solid.m_F[i];
 	const bool wall = &face == contact.face;

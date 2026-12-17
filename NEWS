@@ -13,6 +13,7 @@ changes made.  See document footer for additional details.
 --- 202X-XX-XX  Release 7.48.0                                     ---
 ----------------------------------------------------------------------
 
+* fixed B-Rep union gaps at shallow wall crossings - Cliff Yapp
 * improved B-Rep union refinement near existing gaps - Cliff Yapp
 * fixed gaps at internal faces of B-Rep unions - Cliff Yapp
 * fixed B-Rep cuts that double back at a surface seam - Cliff Yapp

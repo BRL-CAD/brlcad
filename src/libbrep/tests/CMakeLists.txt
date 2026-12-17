@@ -1070,6 +1070,18 @@ add_brep_boolean_success_case(
   --ray-tolerance 0.000005
 )
 
+# The oblique extension crosses the wall within the contact band.
+# The roof's end plane passes through the resulting strip, but its
+# trimmed face lies above it. Reversing the union used to open a gap.
+add_brep_boolean_fixture(brep_boolean_wall_cut)
+foreach(order forward reverse)
+  add_brep_boolean_success_case(
+    brep_boolean_wall_cut_${order} brep_boolean_wall_cut ${order}.r
+    --require-faces 18 --require-trim-closure --require-material-match
+    --ray-tolerance 0.000005
+  )
+endforeach()
+
 # The identical wall caps at x = 0 are internal even though the
 # clipped cylinder shares their upper rim. The wall is continuous.
 add_brep_boolean_fixture(brep_boolean_internal_caps)
@@ -3679,6 +3691,7 @@ cmakefiles(
   brep_boolean_tapered_panels.asc
   brep_boolean_rail_clearance.asc
   brep_boolean_internal_caps.asc
+  brep_boolean_wall_cut.asc
   brep_boolean_cap_corner.asc
   brep_boolean_curved_attachment.asc
   brep_boolean_rim_section.asc
