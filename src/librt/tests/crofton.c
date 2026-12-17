@@ -51,6 +51,52 @@ struct progress_counts {
     int valid;
 };
 
+struct weighted_counts {
+    size_t rays;
+    double volume;
+    double area;
+    int valid;
+};
+
+static void
+visit_weighted_ray(const struct rt_crofton_ray *ray, void *data)
+{
+    struct weighted_counts *counts = (struct weighted_counts *)data;
+    counts->rays++;
+    if (!isfinite(ray->sampling_area) || ray->sampling_area <= 0.0)
+        counts->valid = 0;
+    for (size_t i = 0; i < ray->segment_count; i++) {
+        const struct rt_crofton_segment *segment = &ray->segments[i];
+        if (!NEAR_EQUAL(segment->sampling_area, ray->sampling_area, SMALL_FASTF))
+            counts->valid = 0;
+        counts->volume += segment->sampling_area * segment->thickness;
+        counts->area += 4.0 * segment->sampling_area;
+    }
+}
+
+static int
+check_weighted_box(struct rt_i *rtip, double exact_area, double exact_volume,
+    enum rt_crofton_sequence sequence)
+{
+    struct weighted_counts counts = {0, 0.0, 0.0, 1};
+    struct rt_crofton_stats stats = {0};
+    struct rt_crofton_params params = {
+        32000u, 0.0, 0.0, RT_CROFTON_STABILITY_DEFAULT, NULL, NULL,
+        RT_CROFTON_DOMAIN_BOX};
+    const int ret = rt_crofton_visit_rays_seeded_ex(&stats, rtip, &params,
+        0, NULL, NULL, sequence, 42u, 7u, visit_weighted_ray, NULL, NULL, &counts);
+    if (ret < 0 || !counts.valid || stats.ray_count != params.n_rays ||
+        counts.rays != stats.accepted_ray_count ||
+        fabs(counts.volume / counts.rays - stats.volume) > 1e-9 * stats.volume ||
+        fabs(counts.area / counts.rays - stats.surface_area) > 1e-9 * stats.surface_area ||
+        fabs(stats.volume - exact_volume) > 0.05 * exact_volume ||
+        fabs(stats.surface_area - exact_area) > 0.05 * exact_area) {
+        printf("  invalid weighted-box estimates or visitor weights\n");
+        return 1;
+    }
+    return 0;
+}
+
 static void
 visit_progress(size_t ray_count, size_t UNUSED(crossing_count),
     double UNUSED(surface_area), double UNUSED(volume),
@@ -92,12 +138,21 @@ visit_region_segment(const struct rt_crofton_segment *segment, void *data)
 }
 
 static int
+unavailable_stability(size_t UNUSED(accepted_ray_count),
+    double *UNUSED(change_mm), void *data)
+{
+    size_t *calls = (size_t *)data;
+    (*calls)++;
+    return 0;
+}
+
+static int
 check_seeded_streams(struct rt_i *rtip, const char *label,
-    enum rt_crofton_sequence sequence)
+    enum rt_crofton_sequence sequence, enum rt_crofton_line_domain domain)
 {
     struct progress_counts progress = {0, 0, 1};
     struct rt_crofton_params params = {
-        2048u, 0.0, 0.0, RT_CROFTON_STABILITY_DEFAULT, visit_progress, &progress};
+        2048u, 0.0, 0.0, RT_CROFTON_STABILITY_DEFAULT, visit_progress, &progress, domain};
     struct rt_crofton_stats first_stats, repeated_stats, other_stats;
     struct rt_crofton_stats session_stats = {0};
     struct region_visit_counts first_counts = {0, 0.0};
@@ -141,8 +196,14 @@ check_seeded_streams(struct rt_i *rtip, const char *label,
         repeated_stats.stop_reason == RT_CROFTON_STOP_RAYS &&
         other_stats.stop_reason == RT_CROFTON_STOP_RAYS &&
         session_stats.stop_reason == RT_CROFTON_STOP_RAYS;
+    const int all_rays_accepted =
+        first_stats.accepted_ray_count == first_stats.ray_count &&
+        repeated_stats.accepted_ray_count == repeated_stats.ray_count &&
+        other_stats.accepted_ray_count == other_stats.ray_count &&
+        session_stats.accepted_ray_count == session_stats.ray_count;
     if (first_ret < 0 || !session_match || !repeated_match ||
-        !independent_stream || !stopped_at_limit || progress.calls != 4 ||
+        !independent_stream || !stopped_at_limit || !all_rays_accepted ||
+        progress.calls != 4 ||
         progress.last_rays != params.n_rays || !progress.valid) {
 	printf("  %-24s  invalid %s seeded Crofton streams\n", label,
 	    sequence == RT_CROFTON_SEQUENCE_QMC ? "QMC" : "random");
@@ -157,7 +218,7 @@ check_invalid_inputs(struct rt_i *rtip, const char *label)
     struct rt_crofton_stats stats = {0};
     struct region_visit_counts counts = {0, 0.0};
     struct rt_crofton_params params = {
-        1u, NAN, 0.0, RT_CROFTON_STABILITY_DEFAULT, NULL, NULL};
+        1u, NAN, 0.0, RT_CROFTON_STABILITY_DEFAULT, NULL, NULL, RT_CROFTON_DOMAIN_SPHERE };
     point_t bbox_min, bbox_max;
     VSETALL(bbox_min, 1.0);
     VSETALL(bbox_max, 0.0);
@@ -176,8 +237,18 @@ check_invalid_inputs(struct rt_i *rtip, const char *label)
     const int unknown_metric = rt_crofton_visit(&stats, rtip, &params,
         0, NULL, NULL, RT_CROFTON_SEQUENCE_RANDOM,
         visit_region_segment, NULL, &counts);
+    params.stability_metrics = RT_CROFTON_STABILITY_DEFAULT;
+    params.line_domain = (enum rt_crofton_line_domain)-1;
+    const int unknown_domain = rt_crofton_visit(&stats, rtip, &params,
+        0, NULL, NULL, RT_CROFTON_SEQUENCE_RANDOM,
+        visit_region_segment, NULL, &counts);
+    params.line_domain = RT_CROFTON_DOMAIN_BOX;
+    VSETALL(bbox_max, 1.0);
+    const int empty_box = rt_crofton_visit(&stats, rtip, &params,
+        0, bbox_min, bbox_max, RT_CROFTON_SEQUENCE_RANDOM,
+        visit_region_segment, NULL, &counts);
     if (nonfinite != -1 || missing_bound != -1 || reversed_bounds != -1 ||
-        unknown_metric != -1) {
+        unknown_metric != -1 || unknown_domain != -1 || empty_box != -1) {
         printf("  %-24s  accepted invalid Crofton controls\n", label);
         return 1;
     }
@@ -191,7 +262,7 @@ check_stopping_controls(struct rt_i *rtip, const char *label)
     struct region_visit_counts counts = {0, 0.0};
     struct rt_crofton_stats stats = {0};
     struct rt_crofton_params params = {
-        100000u, 0.0, 10000.0, RT_CROFTON_STABILITY_VOLUME, NULL, NULL};
+        100000u, 0.0, 10000.0, RT_CROFTON_STABILITY_VOLUME, NULL, NULL, RT_CROFTON_DOMAIN_SPHERE };
     int ret = rt_crofton_visit(&stats, rtip, &params, 0, NULL, NULL,
         RT_CROFTON_SEQUENCE_RANDOM, visit_region_segment, NULL, &counts);
     if (ret <= 0 || stats.stop_reason != RT_CROFTON_STOP_RAYS ||
@@ -213,6 +284,18 @@ check_stopping_controls(struct rt_i *rtip, const char *label)
             label, stats.ray_count);
         return 1;
     }
+
+    size_t custom_calls = 0;
+    params.n_rays = 100000u;
+    params.custom_stability = unavailable_stability;
+    params.custom_stability_data = &custom_calls;
+    ret = rt_crofton_visit(&stats, rtip, &params, 0, NULL, NULL,
+        RT_CROFTON_SEQUENCE_RANDOM, visit_region_segment, NULL, &counts);
+    if (ret <= 0 || stats.stop_reason != RT_CROFTON_STOP_RAYS ||
+        stats.ray_count != params.n_rays || custom_calls != 3) {
+        printf("  %-24s  custom stability did not control stopping\n", label);
+        return 1;
+    }
     return check_invalid_inputs(rtip, label);
 }
 
@@ -222,6 +305,75 @@ rel_err(double estimated, double exact)
     if (fabs(exact) < SMALL_FASTF)
 	return (fabs(estimated) < SMALL_FASTF) ? 0.0 : 1.0;
     return fabs(estimated - exact) / fabs(exact);
+}
+
+
+static int
+check_halfspace_clipping(void)
+{
+    const fastf_t cube_extent = 1000.0;
+    const fastf_t split_offset = 0.5 * cube_extent;
+    const size_t ray_count = 20000u;
+    const double exact_volume = 500000000.0;
+    const double maximum_relative_error = 0.05;
+    struct db_i *dbip;
+    struct rt_wdb *wdbp;
+    struct rt_i *rtip = NULL;
+    point_t minimum = VINIT_ZERO;
+    point_t maximum = {cube_extent, cube_extent, cube_extent};
+    vect_t normal = {1.0, 0.0, 0.0};
+    struct wmember members;
+    double volume = 0.0;
+    int failures = 0;
+
+    dbip = db_create_inmem();
+    if (!dbip) return 1;
+    wdbp = wdb_dbopen(dbip, RT_WDB_TYPE_DB_INMEM);
+    if (!wdbp) {
+	db_close(dbip);
+	return 1;
+    }
+
+    if (mk_rpp(wdbp, "half_cube.s", minimum, maximum) ||
+	mk_half(wdbp, "clip.s", normal, split_offset)) {
+	failures++;
+	goto done;
+    }
+    BU_LIST_INIT(&members.l);
+    if (!mk_addmember("half_cube.s", &members.l, NULL, WMOP_UNION) ||
+	!mk_addmember("clip.s", &members.l, NULL, WMOP_INTERSECT)) {
+	mk_freemembers(&members.l);
+	failures++;
+	goto done;
+    }
+    if (mk_lcomb(wdbp, "half_cube.r", &members, 1, NULL, NULL, NULL, 0)) {
+	failures++;
+	goto done;
+    }
+
+    db_update_nref(dbip);
+    rtip = rt_i_create(dbip);
+    if (!rtip || rt_gettree(rtip, "half_cube.r")) {
+	failures++;
+	goto done;
+    }
+    rt_prep_parallel(rtip, 1);
+    {
+	struct rt_crofton_params params = {
+	    ray_count, 0.0, 0.0, RT_CROFTON_STABILITY_DEFAULT, NULL, NULL, RT_CROFTON_DOMAIN_SPHERE };
+	const int result = rt_crofton_shoot(NULL, &volume, NULL, NULL, NULL,
+	    NULL, NULL, rtip, &params, NULL, NULL);
+	if (result < 1 ||
+	    rel_err(volume, exact_volume) > maximum_relative_error)
+	    failures++;
+    }
+
+done:
+    if (rtip) rt_i_destroy(rtip);
+    db_close(dbip);
+    if (failures)
+	printf("  half-space clipping       Crofton estimate failed\n");
+    return failures;
 }
 
 
@@ -236,6 +388,7 @@ crofton_segments_equal(const struct rt_crofton_segment *left,
 	NEAR_EQUAL(left->in_distance, right->in_distance, SMALL_FASTF) &&
 	NEAR_EQUAL(left->out_distance, right->out_distance, SMALL_FASTF) &&
 	NEAR_EQUAL(left->thickness, right->thickness, SMALL_FASTF) &&
+	NEAR_EQUAL(left->sampling_area, right->sampling_area, SMALL_FASTF) &&
 	VNEAR_EQUAL(left->ray_origin, right->ray_origin, SMALL_FASTF) &&
 	VNEAR_EQUAL(left->ray_direction, right->ray_direction, SMALL_FASTF) &&
 	VNEAR_EQUAL(left->in_point, right->in_point, SMALL_FASTF) &&
@@ -252,7 +405,7 @@ verify_crofton_estimates(void)
 
     printf("\n--- Crofton estimator verification ---\n");
 
-    struct rt_crofton_params cparams = {0, 0.0, 0.0, RT_CROFTON_STABILITY_DEFAULT, NULL, NULL};
+    struct rt_crofton_params cparams = {0, 0.0, 0.0, RT_CROFTON_STABILITY_DEFAULT, NULL, NULL, RT_CROFTON_DOMAIN_SPHERE };
 
 #define CROFTON_CHECK(label, ip_ptr, analytic_sa, analytic_vol) \
     do { \
@@ -567,7 +720,7 @@ run_convergence_case(struct db_i *dbip,
 	rt_prep_parallel(rtip, 1);
 
 	/* Convergence-based stopping with a per-target wall-clock budget. */
-	struct rt_crofton_params p = { 0u, 0.05, 1000.0, RT_CROFTON_STABILITY_DEFAULT, NULL, NULL };
+	struct rt_crofton_params p = { 0u, 0.05, 1000.0, RT_CROFTON_STABILITY_DEFAULT, NULL, NULL, RT_CROFTON_DOMAIN_SPHERE };
 	if (target_pct <= 7.0)
 	    p.time_ms = 1500.0;
 	if (target_pct <= 5.0)
@@ -586,7 +739,7 @@ run_convergence_case(struct db_i *dbip,
 	    const size_t ray_offset = 4096u;
 	    const size_t continuation_rays = 256u;
 	    struct rt_crofton_params sample_params =
-		{ray_offset + continuation_rays, 0.0, 0.0, RT_CROFTON_STABILITY_DEFAULT, NULL, NULL};
+		{ray_offset + continuation_rays, 0.0, 0.0, RT_CROFTON_STABILITY_DEFAULT, NULL, NULL, RT_CROFTON_DOMAIN_SPHERE };
 	    int sample_ret = rt_crofton_collect(&samples, rtip,
 		&sample_params, 0, NULL, NULL);
 	    int full_samples_valid = sample_ret > 0 && samples.segments &&
@@ -642,16 +795,26 @@ run_convergence_case(struct db_i *dbip,
 	    }
 
 	    failures += check_seeded_streams(rtip, label,
-		RT_CROFTON_SEQUENCE_RANDOM);
+		RT_CROFTON_SEQUENCE_RANDOM, RT_CROFTON_DOMAIN_SPHERE);
+	    failures += check_seeded_streams(rtip, label,
+		RT_CROFTON_SEQUENCE_RANDOM, RT_CROFTON_DOMAIN_BOX);
 	    if (rt_crofton_qmc_available())
 		failures += check_seeded_streams(rtip, label,
-		    RT_CROFTON_SEQUENCE_QMC);
+		    RT_CROFTON_SEQUENCE_QMC, RT_CROFTON_DOMAIN_SPHERE);
+	    if (rt_crofton_qmc_available())
+		failures += check_seeded_streams(rtip, label,
+		    RT_CROFTON_SEQUENCE_QMC, RT_CROFTON_DOMAIN_BOX);
 	    failures += check_stopping_controls(rtip, label);
+            failures += check_weighted_box(rtip, sa_exact, v_exact,
+                RT_CROFTON_SEQUENCE_RANDOM);
+            if (rt_crofton_qmc_available())
+                failures += check_weighted_box(rtip, sa_exact, v_exact,
+                    RT_CROFTON_SEQUENCE_QMC);
 
 	    struct rt_crofton_result offset_samples =
 		RT_CROFTON_RESULT_INIT;
 	    struct rt_crofton_params offset_params =
-		{continuation_rays, 0.0, 0.0, RT_CROFTON_STABILITY_DEFAULT, NULL, NULL};
+		{continuation_rays, 0.0, 0.0, RT_CROFTON_STABILITY_DEFAULT, NULL, NULL, RT_CROFTON_DOMAIN_SPHERE };
 	    sample_ret = rt_crofton_collect(&offset_samples, rtip,
 		&offset_params, ray_offset, NULL, NULL);
 	    int offset_samples_valid = sample_ret > 0 &&
@@ -793,6 +956,7 @@ main(int argc, char *argv[])
 
     int failures = 0;
     failures += verify_crofton_estimates();
+    failures += check_halfspace_clipping();
     failures += test_crofton_convergence_timing();
 
     printf("\n=== Summary: %d failure(s) ===\n", failures);

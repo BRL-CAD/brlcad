@@ -52,6 +52,12 @@
  * improves finite-sample coverage without changing the target measure.
  * The independent-PRNG implementation remains intact as a runtime
  * compatibility path and an independent check on QMC correlation.
+ *
+ * An explicit RT_CROFTON_DOMAIN_BOX proposal instead samples uniform offsets
+ * in the enclosing box's direction-dependent projection.  In that mode
+ * V = mean(A(d)*L) and SA = 2*mean(A(d)*K), with A(d) carried on every ray
+ * and segment.  See box_line_from_sample for the conditional-density proof.
+ * Sphere mode remains the zero-initialized API default.
  */
 
 #include "common.h"
@@ -161,14 +167,19 @@ struct crofton_ray {
     point_t r_pt;
     vect_t  r_dir;
     size_t  id;
+    double sampling_area;
 };
 
 struct crofton_shared {
     /* Accumulated across all rays/threads */
     size_t  total_crossings; /* in+out hit events */
     double  total_chord;     /* solid segment length sum (mm) */
+    double weighted_crossings; /* sum of projected area * boundary count */
+    double weighted_chord;     /* sum of projected area * chord length */
     size_t  total_rays;      /* rays fired (hits + misses) */
+    size_t  accepted_rays;   /* rays used in estimator denominators */
     size_t  invalid_partition_count;
+    size_t  invalid_ray_count;
     size_t  ray_offset;      /* first identifier in this sample stream */
     point_t *points;
     size_t point_count;
@@ -193,8 +204,13 @@ struct crofton_worker_data {
     struct crofton_shared *shared = NULL;
     size_t                 local_crossings = 0;
     double                 local_chord = 0.0;
+    double                 weighted_crossings = 0.0;
+    double                 weighted_chord = 0.0;
     size_t                 local_rays = 0;
+    size_t                 local_accepted_rays = 0;
     size_t                 local_invalid_partitions = 0;
+    size_t                 local_invalid_rays = 0;
+    std::vector<size_t>    local_invalid_ray_ids;
     std::vector<struct rt_crofton_invalid_ray> local_invalid;
     std::vector<struct rt_crofton_overlap> local_overlaps;
     point_t               *local_points = NULL;
@@ -245,6 +261,9 @@ crofton_hit(struct application *ap, struct partition *PartHeadp,
         (struct crofton_worker_data *)ap->a_uptr;
     size_t crossings = 0;
     double chord = 0.0;
+    bool invalid_ray = false;
+    const size_t initial_point_count = worker->local_point_count;
+    const size_t initial_segment_count = worker->local_segment_count;
 
     struct partition *partition;
     for (partition = PartHeadp->pt_forw; partition != PartHeadp;
@@ -255,6 +274,7 @@ crofton_hit(struct application *ap, struct partition *PartHeadp,
             !std::isfinite(partition->pt_outhit->hit_dist) ||
             !std::isfinite(thickness) || thickness <= 0.0) {
             worker->local_invalid_partitions++;
+            invalid_ray = true;
             if (worker->shared->invalid_visitor) {
                 struct rt_crofton_invalid_ray invalid;
                 invalid.ray_id = worker->rays[worker->current_ray].id;
@@ -334,13 +354,31 @@ crofton_hit(struct application *ap, struct partition *PartHeadp,
             sample->region = partition->pt_regionp;
             sample->in_solid = in_solid;
             sample->out_solid = out_solid;
+            sample->sampling_area = worker->rays[worker->current_ray].sampling_area;
             worker->local_segment_count++;
         }
     }
 
+    worker->local_rays++;
+    if (invalid_ray) {
+	worker->local_point_count = initial_point_count;
+	worker->local_segment_count = initial_segment_count;
+	const size_t ray_id = worker->rays[worker->current_ray].id;
+	while (!worker->local_overlaps.empty() &&
+	       worker->local_overlaps.back().ray_id == ray_id)
+	    worker->local_overlaps.pop_back();
+	worker->local_invalid_rays++;
+	worker->local_invalid_ray_ids.push_back(ray_id);
+	return 1;
+    }
+
     worker->local_crossings += crossings;
     worker->local_chord += chord;
-    worker->local_rays++;
+    worker->weighted_crossings +=
+        worker->rays[worker->current_ray].sampling_area * crossings;
+    worker->weighted_chord +=
+        worker->rays[worker->current_ray].sampling_area * chord;
+    worker->local_accepted_rays++;
     return 1;
 }
 
@@ -349,6 +387,7 @@ crofton_miss(struct application *ap)
 {
     struct crofton_worker_data *wd = (struct crofton_worker_data *)ap->a_uptr;
     wd->local_rays += 1;
+    wd->local_accepted_rays += 1;
 
     return 0;
 }
@@ -401,17 +440,72 @@ generate_prng_rays(struct crofton_ray *rays, size_t ray_count, size_t first_id,
         VSUB2(rays[i].r_dir, endpoint, rays[i].r_pt);
         VUNITIZE(rays[i].r_dir);
         rays[i].id = first_id + i;
+        rays[i].sampling_area = M_PI * radius * radius;
     }
 }
 
 /**
- * Return whether this process should use the QMC generator.  Sampler choice is
- * intentionally not part of rt_crofton_params: that public structure describes
- * accuracy and resource limits, whereas the two generators implement the same
- * mathematical measure.  Keeping the compatibility control in the
- * environment also preserves the historical default API.  Set
- * LIBRT_CROFTON_USE_PRNG to any value accepted by bu_str_true() to recover
- * the original generator exactly.
+ * Uniform projected-box offsets, conditional on an isotropic direction d.
+ *
+ * If the box sides are a,b,c, its projected area is
+ * A(d) = |dx|bc + |dy|ac + |dz|ab.  The three entry-facing faces project
+ * to a tiling of the box's silhouette (up to edges of measure zero).
+ * Choose a face with probability equal to its projected area / A(d),
+ * then a uniform point on that face.  Projection has constant Jacobian
+ * |d_axis| on each face, hence offset density is exactly 1/A(d).
+ * The face selector's rescaled residual supplies one face coordinate;
+ * the fourth uniform supplies the other.  No rejection or extra random
+ * coordinates are needed, so seeded offsets and QMC continuations retain
+ * their fixed four-dimensional indexing.
+ *
+ * Fubini gives V = E[A(d) L], where L is total solid chord length.
+ * Crofton gives S = 2 E[A(d) K], where K counts entry AND exit events.
+ * For a surface element, E_d |n.d| = 1/2, explaining the factor 2.
+ * Weight every segment's mass/first/second moments by A(d) as well;
+ * averaging unweighted chords and applying a mean area afterward is wrong.
+ * See the full derivation and assumptions in gqa_analysis.adoc.
+ */
+static void
+box_line_from_sample(struct crofton_ray *ray, const fastf_t *box_min,
+    const fastf_t *box_max, const double sample[CROFTON_LINE_DIMENSIONS])
+{
+    const double z = 1.0 - 2.0 * sample[0];
+    const double radial = sqrt(std::max(0.0, 1.0 - z * z));
+    const double angle = 2.0 * M_PI * sample[1];
+    VSET(ray->r_dir, radial * cos(angle), radial * sin(angle), z);
+    double sides[3];
+    double projected[3];
+    for (size_t axis = 0; axis < 3; axis++)
+        sides[axis] = box_max[axis] - box_min[axis];
+    for (size_t axis = 0; axis < 3; axis++)
+        projected[axis] = fabs(ray->r_dir[axis]) *
+            sides[(axis + 1) % 3] * sides[(axis + 2) % 3];
+    ray->sampling_area = projected[0] + projected[1] + projected[2];
+    double selected = std::min(sample[2] * ray->sampling_area,
+        std::nextafter(ray->sampling_area, 0.0));
+    size_t face = 0;
+    while (face < 2 && (projected[face] <= 0.0 || selected >= projected[face])) {
+        selected -= projected[face];
+        face++;
+    }
+    /* A rounded cumulative sum must not select a zero-area last face. */
+    if (projected[face] <= 0.0) {
+        while (face > 0 && projected[face] <= 0.0) face--;
+        selected = projected[face];
+    }
+    const size_t u = (face + 1) % 3;
+    const size_t v = (face + 2) % 3;
+    ray->r_pt[face] = ray->r_dir[face] >= 0.0 ? box_min[face] : box_max[face];
+    ray->r_pt[u] = box_min[u] + sides[u] *
+        std::min(1.0, selected / projected[face]);
+    ray->r_pt[v] = box_min[v] + sides[v] * sample[3];
+}
+
+/**
+ * Resolve the process's default PRNG-versus-QMC choice.  Explicit sequence
+ * APIs can override it.  Both sequences feed the requested line proposal;
+ * line_domain selects the proposal, not its random-number generator.
+ * LIBRT_CROFTON_USE_PRNG retains the historical default-sequence override.
  */
 #ifdef BRLCAD_ENABLE_QMC
 static bool
@@ -485,6 +579,7 @@ qmc_line_from_sample(struct crofton_ray *ray, double radius,
         radius * radius - offset_radius * offset_radius));
     VJOIN1(ray->r_pt, closest_point, -half_chord, direction);
     VMOVE(ray->r_dir, direction);
+    ray->sampling_area = M_PI * radius * radius;
 }
 
 /**
@@ -510,7 +605,8 @@ qmc_line_from_sample(struct crofton_ray *ray, double radius,
  */
 static void
 generate_qmc_rays(struct crofton_ray *rays, size_t ray_count, size_t first_id,
-    double radius, const point_t center, uint64_t frame_offset)
+    double radius, const point_t center, uint64_t frame_offset,
+    const fastf_t *box_min, const fastf_t *box_max)
 {
     const uint64_t block_size =
         static_cast<uint64_t>(oqmc::State64Bit::maxIndexSize);
@@ -535,7 +631,10 @@ generate_qmc_rays(struct crofton_ray *rays, size_t ray_count, size_t first_id,
                 CROFTON_QMC_SCALE;
         }
 
-        qmc_line_from_sample(&rays[i], radius, center, sample);
+        if (box_min)
+            box_line_from_sample(&rays[i], box_min, box_max, sample);
+        else
+            qmc_line_from_sample(&rays[i], radius, center, sample);
         rays[i].id = first_id + i;
     }
 }
@@ -544,19 +643,28 @@ generate_qmc_rays(struct crofton_ray *rays, size_t ray_count, size_t first_id,
 static void
 generate_rays(struct crofton_ray *rays, size_t ray_count, size_t first_id,
     double radius, const point_t center, std::mt19937_64 &rng, bool use_qmc,
-    uint64_t qmc_frame_offset)
+    uint64_t qmc_frame_offset, const fastf_t *box_min, const fastf_t *box_max)
 {
 #ifdef BRLCAD_ENABLE_QMC
     if (use_qmc) {
         generate_qmc_rays(rays, ray_count, first_id, radius, center,
-            qmc_frame_offset);
+            qmc_frame_offset, box_min, box_max);
         return;
     }
 #else
     (void)use_qmc;
     (void)qmc_frame_offset;
 #endif
-    generate_prng_rays(rays, ray_count, first_id, radius, center, rng);
+    if (box_min) {
+        for (size_t i = 0; i < ray_count; i++) {
+            double sample[CROFTON_LINE_DIMENSIONS];
+            for (double &coordinate : sample) coordinate = crofton_random01(rng);
+            box_line_from_sample(&rays[i], box_min, box_max, sample);
+            rays[i].id = first_id + i;
+        }
+    } else {
+        generate_prng_rays(rays, ray_count, first_id, radius, center, rng);
+    }
 }
 
 /* ------------------------------------------------------------------ */
@@ -618,8 +726,13 @@ class CroftonWorkerPool
 		wd.shared = shared;
 		wd.local_crossings = 0;
 		wd.local_chord = 0.0;
+		wd.weighted_crossings = 0.0;
+		wd.weighted_chord = 0.0;
 		wd.local_rays = 0;
+	wd.local_accepted_rays = 0;
 		wd.local_invalid_partitions = 0;
+	wd.local_invalid_rays = 0;
+	wd.local_invalid_ray_ids.clear();
 		wd.local_point_count = 0;
 		wd.local_segment_count = 0;
 		wd.local_invalid.clear();
@@ -798,12 +911,12 @@ static void
 do_one_iteration(CroftonWorkerPool &pool, size_t ray_count, double radius,
     const point_t center, double focused_backout,
     struct crofton_shared *shared, bool use_qmc, uint64_t qmc_frame_offset,
-    std::mt19937_64 &rng)
+    std::mt19937_64 &rng, const fastf_t *box_min, const fastf_t *box_max)
 {
     struct crofton_ray *rays = (struct crofton_ray *)bu_calloc(
         ray_count, sizeof(struct crofton_ray), "Crofton rays");
     generate_rays(rays, ray_count, shared->ray_offset + shared->total_rays,
-        radius, center, rng, use_qmc, qmc_frame_offset);
+        radius, center, rng, use_qmc, qmc_frame_offset, box_min, box_max);
     if (focused_backout > 0.0) {
         for (size_t i = 0; i < ray_count; i++)
             VJOIN1(rays[i].r_pt, rays[i].r_pt, -focused_backout,
@@ -814,8 +927,12 @@ do_one_iteration(CroftonWorkerPool &pool, size_t ray_count, double radius,
     for (const struct crofton_worker_data &worker : pool.worker_data()) {
         shared->total_crossings += worker.local_crossings;
         shared->total_chord += worker.local_chord;
+        shared->weighted_crossings += worker.weighted_crossings;
+        shared->weighted_chord += worker.weighted_chord;
         shared->total_rays += worker.local_rays;
+	shared->accepted_rays += worker.local_accepted_rays;
         shared->invalid_partition_count += worker.local_invalid_partitions;
+	shared->invalid_ray_count += worker.local_invalid_rays;
         if (shared->invalid_visitor) {
             for (const auto &invalid : worker.local_invalid)
                 shared->invalid_visitor(&invalid, shared->visitor_data);
@@ -877,6 +994,9 @@ do_one_iteration(CroftonWorkerPool &pool, size_t ray_count, double radius,
             size_t segment_index = 0;
             for (size_t ray_index = worker.start; ray_index < worker.end; ray_index++) {
                 const size_t ray_id = worker.rays[ray_index].id;
+		if (std::binary_search(worker.local_invalid_ray_ids.begin(),
+			worker.local_invalid_ray_ids.end(), ray_id))
+		    continue;
                 while (segment_index < worker.local_segment_count &&
                        worker.local_segments[segment_index].ray_id < ray_id)
                     segment_index++;
@@ -891,6 +1011,7 @@ do_one_iteration(CroftonWorkerPool &pool, size_t ray_count, double radius,
                 ray.segments = first_segment < segment_index ?
                     &worker.local_segments[first_segment] : NULL;
                 ray.segment_count = segment_index - first_segment;
+                ray.sampling_area = worker.rays[ray_index].sampling_area;
                 shared->ray_visitor(&ray, shared->visitor_data);
             }
         }
@@ -964,6 +1085,8 @@ crofton_shoot_impl(struct rt_crofton_session      *session,
 	(params && (!std::isfinite(params->stability_mm) ||
 	    params->stability_mm < 0.0 || !std::isfinite(params->time_ms) ||
 	    params->time_ms < 0.0 ||
+	    params->line_domain < RT_CROFTON_DOMAIN_SPHERE ||
+	    params->line_domain > RT_CROFTON_DOMAIN_BOX ||
 	    (params->stability_metrics &
 		~static_cast<unsigned int>(RT_CROFTON_STABILITY_ALL)))) ||
 	sequence < RT_CROFTON_SEQUENCE_DEFAULT ||
@@ -1016,19 +1139,32 @@ crofton_shoot_impl(struct rt_crofton_session      *session,
      * that already spans integer-mm boundaries the result is identical to the
      * old rti_radius / mdl_min / mdl_max path.                              */
     point_t tight_min, tight_max;
+    bool have_finite_solid = false;
     VSETALL(tight_min,  MAX_FASTF);
     VSETALL(tight_max, -MAX_FASTF);
     {
         struct soltab *stp;
         RT_VISIT_ALL_SOLTABS_START(stp, rtip) {
+            /* librt excludes infinite solids from model bounds and keeps them
+             * in rti_inf_box so they still participate in Boolean clipping.
+             * Mirror that policy here or a half-space makes the sampling
+             * sphere non-finite. */
+            if (!std::isfinite(stp->st_min[X]) ||
+                !std::isfinite(stp->st_min[Y]) ||
+                !std::isfinite(stp->st_min[Z]) ||
+                !std::isfinite(stp->st_max[X]) ||
+                !std::isfinite(stp->st_max[Y]) ||
+                !std::isfinite(stp->st_max[Z]))
+                continue;
             VMIN(tight_min, stp->st_min);
             VMAX(tight_max, stp->st_max);
+            have_finite_solid = true;
         } RT_VISIT_ALL_SOLTABS_END;
     }
 
     double model_radius;
     point_t model_center;
-    if (tight_min[X] < MAX_FASTF) {
+    if (have_finite_solid) {
         VADD2SCALE(model_center, tight_max, tight_min, 0.5);
         vect_t tight_diag;
         VSUB2(tight_diag, tight_max, tight_min);
@@ -1064,9 +1200,34 @@ crofton_shoot_impl(struct rt_crofton_session      *session,
 	return -1;
     }
     if (R <= 0.0) {
+        if (params && params->line_domain == RT_CROFTON_DOMAIN_BOX) return -1;
 	if (out_surf_area) *out_surf_area = 0.0;
 	if (out_volume)    *out_volume    = 0.0;
 	return 0;
+    }
+
+    const bool box_domain = params && params->line_domain == RT_CROFTON_DOMAIN_BOX;
+    point_t line_min, line_max;
+    if (box_domain) {
+        if (bbox_min) {
+            VMOVE(line_min, bbox_min);
+            VMOVE(line_max, bbox_max);
+        } else if (have_finite_solid) {
+            VMOVE(line_min, tight_min);
+            VMOVE(line_max, tight_max);
+        } else {
+            VMOVE(line_min, rtip->mdl_min);
+            VMOVE(line_max, rtip->mdl_max);
+        }
+        for (size_t axis = 0; axis < 3; axis++) {
+            if (!std::isfinite(line_min[axis]) || !std::isfinite(line_max[axis]) ||
+                line_max[axis] <= line_min[axis]) return -1;
+        }
+        /* Entry-face points lie on the proposal box.  Back out beyond all
+         * finite selected primitives, including subtracted solids outside
+         * that box, so normal Boolean evaluation sees the complete line. */
+        focused_backout = RT_CROFTON_FOCUSED_BACKOUT_SCALE *
+            (model_radius + DIST_PNT_PNT(center, model_center) + R);
     }
 
     /* ---- Resolve stopping criteria from params ---- */
@@ -1170,17 +1331,20 @@ crofton_shoot_impl(struct rt_crofton_session      *session,
 	    }
 
 	    do_one_iteration(*pool, curr_rays, R, center, focused_backout,
-		&shared, use_qmc, qmc_frame_offset, rng);
+		&shared, use_qmc, qmc_frame_offset, rng,
+                box_domain ? line_min : NULL, box_domain ? line_max : NULL);
 	    iteration++;
 
-	    if (shared.total_rays == 0) break;
+	    if (shared.accepted_rays == 0) break;
 
-	    curr_est_sa = FOUR_PI * R * R
+	    curr_est_sa = box_domain ?
+		2.0 * shared.weighted_crossings / shared.accepted_rays : FOUR_PI * R * R
 		* (double)shared.total_crossings
-		/ (2.0 * (double)shared.total_rays);
-	    curr_est_v = PI * R * R
+		/ (2.0 * (double)shared.accepted_rays);
+	    curr_est_v = box_domain ?
+		shared.weighted_chord / shared.accepted_rays : PI * R * R
 		* shared.total_chord
-		/ (double)shared.total_rays;
+		/ (double)shared.accepted_rays;
 
 	    if (params && params->progress) {
 		const double progress_elapsed_ms =
@@ -1191,7 +1355,7 @@ crofton_shoot_impl(struct rt_crofton_session      *session,
 	    }
 
 	    if (iteration >= 3 &&
-		shared.total_rays >= RT_CROFTON_STABILITY_MIN_RAYS &&
+		shared.accepted_rays >= RT_CROFTON_STABILITY_MIN_RAYS &&
 		shared.total_crossings >= RT_CROFTON_STABILITY_MIN_CROSSINGS) {
 		const double thr = RT_CROFTON_DEFAULT_THRESHOLD;
 		double d_sa_cur  = (prev1_est_sa > 0.0)
@@ -1246,24 +1410,27 @@ crofton_shoot_impl(struct rt_crofton_session      *session,
 	    }
 
 	    do_one_iteration(*pool, fire, R, center, focused_backout,
-		&shared, use_qmc, qmc_frame_offset, rng);
+		&shared, use_qmc, qmc_frame_offset, rng,
+                box_domain ? line_min : NULL, box_domain ? line_max : NULL);
 	    total_fired += fire;
 
-	    if (shared.total_rays == 0) break;
+	    if (shared.accepted_rays == 0) break;
 
-	    curr_est_sa = FOUR_PI * R * R
+	    curr_est_sa = box_domain ?
+		2.0 * shared.weighted_crossings / shared.accepted_rays : FOUR_PI * R * R
 		* (double)shared.total_crossings
-		/ (2.0 * (double)shared.total_rays);
-	    curr_est_v = PI * R * R
+		/ (2.0 * (double)shared.accepted_rays);
+	    curr_est_v = box_domain ?
+		shared.weighted_chord / shared.accepted_rays : PI * R * R
 		* shared.total_chord
-		/ (double)shared.total_rays;
+		/ (double)shared.accepted_rays;
 
 	    bool stop_for_stability = false;
 	    /* Compare at doubling checkpoints.  Fixed-size incremental changes
 	     * shrink as a mathematical consequence of accumulating more samples
 	     * and can falsely suggest convergence. */
 	    if (stability_mm > 0.0 &&
-		shared.total_rays >= next_stability_check &&
+		shared.accepted_rays >= next_stability_check &&
 		shared.total_crossings >= RT_CROFTON_STABILITY_MIN_CROSSINGS) {
 		double r_sa = (curr_est_sa > 0.0) ?
 		    sqrt(curr_est_sa * INV_4PI) : 0.0;
@@ -1271,12 +1438,18 @@ crofton_shoot_impl(struct rt_crofton_session      *session,
 		    cbrt(curr_est_v * INV_4PI3) : 0.0;
 		const bool compare_sa = stabilize_surface && prev_r_sa >= 0.0;
 		const bool compare_v = stabilize_volume && prev_r_v >= 0.0;
-		if (compare_sa || compare_v) {
+		double custom_change = 0.0;
+		const bool compare_custom = params->custom_stability &&
+		    params->custom_stability(shared.accepted_rays,
+			&custom_change, params->custom_stability_data);
+		if (compare_sa || compare_v || compare_custom) {
 		    double change = 0.0;
 		    if (compare_sa)
 			change = fabs(r_sa - prev_r_sa);
 		    if (compare_v)
 			change = std::max(change, fabs(r_v - prev_r_v));
+		    if (compare_custom)
+			change = std::max(change, custom_change);
 		    observed_stability = change;
 		    stability_evaluated = true;
 		}
@@ -1284,17 +1457,19 @@ crofton_shoot_impl(struct rt_crofton_session      *session,
 		    fabs(r_sa - prev_r_sa) <= stability_mm);
 		const bool v_ok = !stabilize_volume || (compare_v &&
 		    fabs(r_v - prev_r_v) <= stability_mm);
+		const bool custom_ok = !params->custom_stability ||
+		    (compare_custom && custom_change <= stability_mm);
 		prev_r_sa = r_sa;
 		prev_r_v = r_v;
-		if (sa_ok && v_ok) {
+		if (sa_ok && v_ok && custom_ok) {
 		    stable_windows++;
 		    if (stable_windows >= RT_CROFTON_STABILITY_MIN_WINDOWS)
 			stop_for_stability = true;
 		} else {
 		    stable_windows = 0;
 		}
-		next_stability_check = shared.total_rays <= SIZE_MAX / 2 ?
-		    shared.total_rays * 2 : SIZE_MAX;
+		next_stability_check = shared.accepted_rays <= SIZE_MAX / 2 ?
+		    shared.accepted_rays * 2 : SIZE_MAX;
 	    }
 
 	    if (params && params->progress) {
@@ -1327,16 +1502,21 @@ crofton_shoot_impl(struct rt_crofton_session      *session,
         out_result->surface_area = curr_est_sa;
         out_result->volume = curr_est_v;
         out_result->ray_count = shared.total_rays;
+        out_result->accepted_ray_count = shared.accepted_rays;
         out_result->crossing_count = shared.total_crossings;
+        out_result->invalid_partition_count = shared.invalid_partition_count;
+        out_result->invalid_ray_count = shared.invalid_ray_count;
     }
     if (out_stats) {
         out_stats->surface_area = curr_est_sa;
         out_stats->volume = curr_est_v;
         out_stats->ray_count = shared.total_rays;
+        out_stats->accepted_ray_count = shared.accepted_rays;
         out_stats->crossing_count = shared.total_crossings;
         out_stats->stability_mm = observed_stability;
         out_stats->stability_evaluated = stability_evaluated ? 1 : 0;
         out_stats->invalid_partition_count = shared.invalid_partition_count;
+        out_stats->invalid_ray_count = shared.invalid_ray_count;
         out_stats->stop_reason = stop_reason;
     }
     if (out_aabb_min) {
@@ -1716,9 +1896,9 @@ rt_crofton_sample(fastf_t *area, fastf_t *vol,
 /* ------------------------------------------------------------------ */
 
 static const struct rt_crofton_params s_default_params  =
-    { 0u, 0.0, 0.0, RT_CROFTON_STABILITY_DEFAULT, NULL, NULL };
+    { 0u, 0.0, 0.0, RT_CROFTON_STABILITY_DEFAULT, NULL, NULL, RT_CROFTON_DOMAIN_SPHERE };
 static const struct rt_crofton_params s_implicit_params =
-    { RT_CROFTON_IMPLICIT_SAMPLES, 0.0, 0.0, RT_CROFTON_STABILITY_DEFAULT, NULL, NULL };
+    { RT_CROFTON_IMPLICIT_SAMPLES, 0.0, 0.0, RT_CROFTON_STABILITY_DEFAULT, NULL, NULL, RT_CROFTON_DOMAIN_SPHERE };
 
 extern "C" {
 

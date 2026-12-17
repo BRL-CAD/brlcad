@@ -37,6 +37,276 @@ For error and interface calculations, the grid is refined until an error is foun
 When multiple calculations are performed, the most extensive path is taken. For example, if weight and overlap calculations are performed, then the grid will be refined until the refinement limit is reached, or an overlap is detected.
 
 
+[[experimental_analysis]]
+== EXPERIMENTAL ANALYSIS
+
+The separate `--analyze` interface preserves the behavior of existing *gqa*
+invocations.  It reports a concise summary and can write all region results and
+individual problem observations as structured JSON.  The JSON includes
+per-object rollups when every region belongs unambiguously to one requested
+object.  The standalone command requires an explicit object list.  Inside
+MGED, omitting objects analyzes the currently displayed database objects.
+
+[source]
+----
+gqa --analyze [analysis options] model.g object [object ...]
+----
+
+`--measure` accepts a comma-separated selection from
+`volume,mass,area,centroid,volume-centroid,moments,bounds`.  With no
+measurement or check selection,
+the default is `volume,area`.  A check-only selection does not require density
+data.  `volume-centroid` is the geometric centroid of occupied volume and
+requires no density or LOS data.  `centroid` is the mass-weighted centroid; it
+and `moments` require mass.  `--check` accepts
+`overlaps,gaps,adjacent-air,exposed-air` and defaults to no checks.
+The model totals and region measurements use mm, mm^3^, mm^2^, and grams.
+Mass uses physical densities from material objects or a density table,
+selected with `--density file` or found using the normal gqa density search.
+If a region has `material_name`, the referenced material object's physical
+density takes precedence.  Without a physical density, its name must select
+exactly one density-table entry.  Numeric GIFT codes also recognize material
+objects with matching physical IDs; their densities take precedence over
+table entries.  Physical densities are in grams/cc.  A table is unnecessary
+when material objects supply every contributing density; an explicitly
+requested table must still be readable.  Material references, density IDs, and
+LOS values are validated before sampling for every region contributing to
+mass, even if no rays subsequently hit it.  Air excluded from measurements
+does not require density validation.
+
+Crofton measurement sampling defaults to `--line-domain box`: isotropic
+directions and uniform offsets in the projection of the finite region bounds.
+Each ray's projected-area weight is applied to volume, area, mass, and raw
+moments before aggregation.  This reduces empty-space sampling around
+elongated models without changing the measured quantities.
+`--line-domain sphere` selects the original enclosing-sphere proposal for
+comparison.  Sparse geometry can still be missed by either proposal.
+The focused overlap-only diagnostic retains its sphere proposal.
+
+The `bounds` measure reports the finite, conservative region-tree bounding box
+and its three face areas without firing sampling rays.  It can be combined
+with the sampled measures.  Subtraction does not shrink the reported box.  A
+bounded intersection or subtraction involving a half-space is supported; a
+selected region whose region-tree bound is unbounded is rejected.
+
+`--sampler grid`, the experimental interface's default, is the axis-aligned
+control corresponding to the traditional three-view method.  This
+compatibility default does not imply that the legacy grid is the recommended
+sampler for a new accuracy-sensitive analysis.  `--sampler
+grid-rotated` uses a non-axis-aligned orthonormal view triad.  Its first
+direction defaults to 35 degrees azimuth and 25 degrees elevation and may be
+set with `--azimuth degrees` and
+`--elevation degrees`; the other two directions are derived orthogonally.
+Rotated refinements use deterministic plane-grid shifts so successive passes
+do not repeatedly sample the same alignment.  These shifts reduce aliasing but
+do not make grid results statistical confidence estimates.
+
+Both grid modes use `--spacing mm`.  When it is omitted, the initial spacing
+is the larger of 50 mm and one 128th of the tight model bounding-box diagonal.
+This keeps the first pass tractable for exceptionally large models while
+preserving the familiar 50 mm start for ordinary models.  `--refine levels`
+sets the maximum number of additional grid passes and disables the default
+time control when used alone.  Each normal refinement halves the spacing;
+under a time limit, a final intermediate spacing may be selected so a complete
+three-view pass fits the remaining budget.  Boundary cells are clipped and
+weighted by their actual projected area rather than counted as full cells.
+
+`--sampler crofton` uses isotropic rays.  For a measurement-only run with
+either grid or Crofton sampling and no explicit resource control, sampling has
+a 60000 ms budget and stops sooner when its automatic equivalent-radius
+stability target is reached.  The planner may stop before the exact deadline
+when there is not enough time for another complete sampling checkpoint.
+For Crofton sampling, `--rays count` replaces that time-first default with an
+explicit hard ray cap; `--sequence random|qmc` chooses an explicit sequence.
+If omitted, the standard librt sequence selection is used.  A QMC request
+requires a build with OpenQMC.
+`--seed value` makes the selected randomized sequence reproducible.
+`--stability mm` requests equivalent-radius convergence.  For a grid, both the
+change from the preceding refinement and the spread among its three
+directional volume estimates must meet the target for two successive passes.
+For Crofton sampling, two successive doubling checkpoints must meet the
+target.  Volume and area use their equivalent-sphere radii.  Mass uses the
+radius of an equal-mass sphere at 1 g/cm^3^, both centroid measures use direct
+displacement,
+and moments use the Frobenius change of the full specific-inertia tensor scaled
+by twice the radius of gyration.  Mass-property checks begin only after every
+contributing region has been observed.  `--time ms` sets an internal wall-clock budget.  A time-controlled run
+reports progress at approximately one-second intervals.  Grid progress
+includes the level, spacing, completed rays, throughput, and directional
+volumes; Crofton progress includes the current volume and stability when
+available.
+
+The automatic stability target for either measurement sampler is the smaller
+of `BN_TOL_DIST / 10` (0.00005 mm) and 0.1 percent of the smallest positive
+tight model-bounding-box span.  The scale-dependent term prevents the fixed
+modeling tolerance from becoming coarse relative to a small valid object.
+This is a convergence heuristic, not a confidence interval or an error bound.
+It applies separately to estimates needed by the requested measurements and requires two stable
+comparisons at doubling ray-count checkpoints for Crofton sampling.  Grid
+refinement applies the same two-interval policy to complete three-view passes
+and also requires its directional spread to meet the target.  The result
+distinguishes `stable`, `time_limit`, and an explicitly requested ray or
+refinement limit stopping condition.
+`--tolerance mm` ignores overlap and gap depths at or below the threshold
+(default 0).  Crofton diagnostic checks use the observed ray partition paths
+and therefore remain sampling evidence rather than exhaustive proofs.  Gaps
+between two partitions of the same region are labeled `internal-void` in the
+summary.
+When Crofton is used for an overlap-only request (that is, `--check overlaps`
+with no `--measure`), the experimental path first indexes finite region-instance
+bounding boxes and samples only their intersecting candidate boxes.  The summary
+and JSON record report the number of candidate boxes considered.  This is a
+broad-phase acceleration and does not establish that two solids actually
+intersect; the targeted rays still provide the overlap evidence.
+With `--time`, overlap checks instead sample the whole model using the
+selected line proposal.  These runs honor the deadline but do not enumerate
+candidate boxes or report per-candidate event-probability bounds.
+
+For targeted overlap checks, `--stability mm` compares successive equivalent-radius
+estimates of each candidate box, using the same rays that test the geometry.  The
+known box volume and surface area provide calibration checks, and the sampled rays
+must cover all three dominant direction classes.  A candidate stops only when the
+radius change and these calibration checks meet the requested target, subject to
+the ray budget.  JSON records the calibration errors and whether the target was
+reached in `box_stability_reached` and `box_calibration_reached`.
+
+For randomized sequences, a candidate with no observed overlap event also reports
+a 95 percent upper bound on the per-ray event probability.  This quantifies the
+strength of a sampling-negative result; it is not an exhaustive proof of absence.
+
+The measurements are
+sampled estimates, and diagnostic checks can miss problems that no ray hits.
+
+`--plot-prefix prefix` writes the selected observations as binary Plot3 files
+named `prefixvolume.plot3`, `prefixgaps.plot3`, `prefixoverlaps.plot3`,
+`prefixadj_air.plot3`, and `prefixexp_air.plot3`.  Only files corresponding to
+requested measurements or checks are created.  `--plot-mode all` writes every
+sampled chord, matching the legacy plotting intent and retaining all grid
+refinement passes.  The default, `--plot-mode representative`, keeps one
+deterministic sample per occupied spatial cell, direction class, category, and
+region pair.  It draws the actual projected grid-cell footprint; a Crofton
+glyph represents its average `pi R^2/N` transverse sampling area.  This bounded-detail
+mode preserves visible coverage as refinement proceeds instead of making the
+plot grow in direct proportion to the ray count.  `--plot-resolution mm`
+overrides the automatic representative cell size of one 128th of the model
+diagonal.  Plot selection never changes the rays or numerical estimates.
+Plot files are staged until analysis and reporting succeed.  A setup,
+sampling, or numerical-range failure preserves existing plot files.
+
+Inside MGED, `--plot-view` displays the same output in the active view as
+`gqa::analysis` and refreshes it incrementally at approximately one-second
+intervals.  Representative mode replaces the overlay with its latest bounded
+snapshot; all mode appends new rays and can become expensive.  Adjacent-air
+snapshots mark the sampled interface with a footprint and a short directional
+tick, avoiding an invisible zero-length line without implying that the whole
+air chord is defective.  `--plot-view` is unavailable to standalone *gqa*.
+
+`--air include|exclude` controls whether modeled air contributes to
+measurement totals; the default is `include`.  Diagnostic air checks still
+trace modeled air when it is excluded from measurements.  Surface area counts
+region partition boundaries, counting both sides of internal interfaces.
+Grid and Crofton use librt's default overlap resolution.  Moments of
+inertia are reported about each model, object, or region result's mass
+centroid, with axes parallel to model X/Y/Z, matching the legacy command's
+reference convention.  A zero-mass result has undefined centroidal inertia.
+
+`--uncertainty` divides the Crofton ray budget among 16 independently
+randomized replications and reports approximate pointwise 95 percent
+Student-t intervals.  Mass and volume centroids additionally receive separate
+approximate joint
+95 percent confidence region, reported as a Euclidean sphere around the
+three-coordinate estimate.  It applies only to measurement-only Crofton runs.
+`--relative-error fraction` requests adaptive accuracy and
+`--absolute-error measure=value[,measure=value...]` sets absolute targets for
+`volume` (mm^3^), `mass` (g), `area` (mm^2^), `centroid` (mm),
+`volume-centroid` (mm), or `moments` (g mm^2^).  When both forms apply, the
+larger tolerance is used.  An absolute centroid tolerance applies to its joint
+region's radius, not
+separately to three coordinate intervals.  Relative centroid targets remain
+pointwise because a relative tolerance on a translated position vector has no
+translation-invariant Euclidean interpretation.
+`--accuracy-scope model|all` selects model totals only or model, object, and
+region results.  The `all` intervals remain pointwise rather than a
+simultaneous family-wise confidence statement.
+Regions excluded by `--air exclude` do not participate in the accuracy scope.
+Their contributions to model and object scalars are known zeros.  Measurements
+without an applicable accuracy target do not control the forecast or status.
+At a zero estimate, a relative-only target requires an available zero-width
+interval.  Supply an absolute target to allow nonzero uncertainty near zero.
+The volume-centroid region is unavailable when the volume interval includes
+zero.  Mass-centroid and centroidal-inertia intervals are unavailable when the
+mass interval includes zero.
+
+Each joint centroid region uses paired first-moment and denominator observations
+from each independent replication: volume centroid uses volume, while mass
+centroid uses mass.  A multivariate delta-method covariance forms
+a Hotelling T-squared ellipsoid.  GQA reports a conservative sphere enclosing
+that ellipsoid, using the critical value for the minimum supported replicate
+count.  The construction retains correlation among X, Y, and Z and is
+translation invariant.  Like the scalar intervals, it is an approximate
+sampling statement conditional on valid geometry evaluation and independent
+randomizations; it is not a proof that unsampled geometry is absent.
+
+Traditional GQA grid refinement does not provide a stronger general accuracy
+guarantee.  Its agreement between successive deterministic grids is also a
+convergence heuristic and can be affected by grid phase, model orientation,
+and features lying between rays.  Crofton uncertainty reporting adds a
+quantified sampling statement rather than replacing a rigorous grid error
+bound.  Grid and Crofton results remain useful independent cross-checks.
+
+For accuracy-sensitive work, QMC Crofton is the recommended starting point
+when it is available.  Its low-discrepancy coverage generally improves on
+ordinary random sampling without requiring a grid orientation, and its
+independent randomizations support the uncertainty report.  Random Crofton is
+the fallback and an independent cross-check.  Rotated grids provide
+deterministic repeatability and can produce faster or more accurate
+finite-budget volume and centroid point estimates, but consequential results
+should be checked at multiple orientations or against Crofton sampling because
+a single orientation may be unusually favorable or unfavorable.  Legacy grids
+are primarily for compatibility and historical comparison.  In all modes,
+preserve input diagnostics and rejected ray accounting: uncertainty describes
+accepted sampling contributions and does not validate geometry, partition
+classification, or material data.
+
+Adaptive accuracy uses a pilot stage to forecast a production ray count, then
+discards the pilot estimates and evaluates the target with fresh independent
+production streams.  With `--time ms` and no explicit `--rays`, the deadline
+is the resource limit: the pilot measures ray throughput and the production
+forecast is restricted to fit the remaining time with scheduling headroom.
+When both are specified, the ray count is also a hard cap.  When neither is
+specified, adaptive accuracy uses the default 60000 ms deadline.  A bare
+`--uncertainty` request without an accuracy target retains the 100000-ray
+budget because it has no accuracy condition with which to plan a deadline.
+
+The result explicitly reports `target_met`, `target_not_met`, `time_limit`, or
+`insufficient_evidence`.  `time_limit` means the deadline constrained a
+production result that did not meet the requested interval width; the estimate
+and its achieved interval are still reported.  The pilot, forecast, production
+count and timing, planning safety factor, deadline state, and actual interval
+are recorded in JSON.  The planning heuristic and safety factor do not alter
+the published interval: only the fresh production replications determine it.
+If no contributing partitions are hit for a selected model, object, or region
+across all replications, its volume, area, and mass intervals are unavailable.
+Zero hits do not establish a zero-width interval or satisfy an accuracy target;
+the resulting accuracy status is `insufficient_evidence`.
+
+`--json file` writes a schema-version 3 JSON record with model and region
+measurements and every observed problem, including full region paths and ray
+information.
+Version 3 uses centroidal inertia; version 2 used the model origin.  Inertia
+intervals use the same centroidal reference as the reported tensor.  The
+separate invalid-ray replay format remains schema version 2.
+`--invalid-rays file` writes a separate replay-oriented JSON file for rejected
+Crofton partitions.  Each record includes the ray ID, origin, direction, hit
+distances, thickness, region path, and rejection reason.
+If any partition is invalid, the whole ray is excluded from every estimator
+and from its denominator.  Reports distinguish attempted and accepted ray
+counts.  Any rejected ray makes an adaptive accuracy result
+`insufficient_evidence`; rejection cannot establish what the malformed
+partition should have contributed.
+Without `--json`, the command prints only the summary.  Reported surface area
+counts region partition boundaries, including internal interfaces.
+
 [[volume_and_weight_calculation]]
 == VOLUME AND WEIGHT CALCULATION
 

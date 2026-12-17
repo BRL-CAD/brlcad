@@ -50,6 +50,7 @@
 
 
 #include "vmath.h"
+#include "analyze/gqa.h"
 #include "bu/getopt.h"
 #include "bu/interrupt.h"
 #include "bu/path.h"
@@ -1303,7 +1304,7 @@ cmd_ged_gqa(ClientData clientData, Tcl_Interp *interpreter, int argc, const char
     int i;
     int option;
     int ret;
-    bool plot_in_view = false;
+    bool legacy_plot_in_view = false;
     struct cmdtab *ctp = (struct cmdtab *)clientData;
     MGED_CK_CMD(ctp);
     struct mged_state *s = ctp->s;
@@ -1321,21 +1322,25 @@ cmd_ged_gqa(ClientData clientData, Tcl_Interp *interpreter, int argc, const char
 
     /* Locate the first object without mistaking separate option values for
      * geometry names.  ged_gqa_core() will perform the authoritative parse. */
-    char *saved_optarg = bu_optarg;
-    int saved_opterr = bu_opterr;
-    int saved_optopt = bu_optopt;
-    int saved_optind = bu_optind;
-    bu_opterr = 0;
-    bu_optind = 1;
-    while ((option = bu_getopt(argc, (char * const *)argv, gqa_options)) != -1) {
-	if (option == 'A' && bu_optarg && strchr(bu_optarg, 'p'))
-	    plot_in_view = true;
+    if (argc > 1 && BU_STR_EQUAL(argv[1], "--analyze")) {
+	i = analyze_gqa_object_count(argc, argv) == 0 ? argc : 1;
+    } else {
+	char *saved_optarg = bu_optarg;
+	int saved_opterr = bu_opterr;
+	int saved_optopt = bu_optopt;
+	int saved_optind = bu_optind;
+	bu_opterr = 0;
+	bu_optind = 1;
+	while ((option = bu_getopt(argc, (char * const *)argv, gqa_options)) != -1) {
+	    if (option == 'A' && bu_optarg && strchr(bu_optarg, 'p'))
+		legacy_plot_in_view = true;
+	}
+	i = bu_optind;
+	bu_optarg = saved_optarg;
+	bu_opterr = saved_opterr;
+	bu_optopt = saved_optopt;
+	bu_optind = saved_optind;
     }
-    i = bu_optind;
-    bu_optarg = saved_optarg;
-    bu_opterr = saved_opterr;
-    bu_optopt = saved_optopt;
-    bu_optind = saved_optind;
 
     /* Grab command name and all options, including separate values. */
     *vp++ = (char *)argv[0];
@@ -1361,10 +1366,10 @@ cmd_ged_gqa(ClientData clientData, Tcl_Interp *interpreter, int argc, const char
 	gd_rt_cmd_len += ged_who_argv(s->gedp, vp, (const char **)&gd_rt_cmd[args]);
     }
 
-    /* In-view plotting creates display objects and invokes MGED's display
-     * manager callbacks.  Keep that work on the GUI thread while preserving
-     * asynchronous execution for analyses that only produce reports/files. */
-    if (plot_in_view)
+    /* Legacy -A p mutates view objects directly and must remain on the GUI
+     * thread.  The experimental --plot-view path uses GED's main-thread
+     * callback and may run asynchronously with the other analyses. */
+    if (legacy_plot_in_view)
 	ret = (*ctp->ged_func)(s->gedp, gd_rt_cmd_len, (const char **)gd_rt_cmd);
     else
 	ret = run_ged_async(s, [&]() -> int { return (*ctp->ged_func)(s->gedp, gd_rt_cmd_len, (const char **)gd_rt_cmd); });

@@ -241,6 +241,17 @@ RT_EXPORT extern int rt_obj_prep_serialize(struct soltab *stp, const struct rt_d
  * The optional progress callback runs serially after completed ray batches.
  * It is informational and must not call back into the active Crofton
  * session.
+ *
+ * line_domain selects the offset proposal.  SPHERE (zero) preserves the
+ * original distribution.  BOX samples the box projection conditional on an
+ * isotropic direction and weights each line by its projected area A(d).
+ * V = mean(A(d) * total_chord), S = 2 * mean(A(d) * boundary_count).
+ * Visitors receive A(d) in sampling_area and must apply it before averaging
+ * attributed quantities.  They must not apply a single global area factor
+ * to unweighted box samples.  Focused bbox arguments must enclose the whole
+ * target for whole-target integrals; complete rays are traced without box
+ * clipping, and the sampler does not test whether the supplied box encloses
+ * all selected regions.  BOX requires finite positive side lengths.
  */
 typedef void (*rt_crofton_progress_fn)(size_t ray_count,
                                       size_t crossing_count,
@@ -249,6 +260,14 @@ typedef void (*rt_crofton_progress_fn)(size_t ray_count,
                                       double stability_mm,
                                       int stability_evaluated,
                                       double elapsed_ms,
+                                      void *data);
+
+/**
+ * Evaluate a caller-owned stability metric after a doubling checkpoint.
+ * Return non-zero when @p change_mm contains a comparable observation.
+ */
+typedef int (*rt_crofton_stability_fn)(size_t accepted_ray_count,
+                                      double *change_mm,
                                       void *data);
 
 /** Estimates considered by stability-based stopping. */
@@ -260,6 +279,12 @@ enum rt_crofton_stability_metric {
         RT_CROFTON_STABILITY_SURFACE_AREA | RT_CROFTON_STABILITY_VOLUME
 };
 
+/** Line-offset proposal.  Zero preserves the historical sphere sampler. */
+enum rt_crofton_line_domain {
+    RT_CROFTON_DOMAIN_SPHERE = 0,
+    RT_CROFTON_DOMAIN_BOX
+};
+
 struct rt_crofton_params {
     size_t n_rays;       /**< max total rays; 0 = no limit via this criterion */
     double stability_mm; /**< equivalent-radius stability target (mm); 0 = disabled */
@@ -267,6 +292,9 @@ struct rt_crofton_params {
     unsigned int stability_metrics; /**< rt_crofton_stability_metric bitmask */
     rt_crofton_progress_fn progress; /**< optional serial progress callback */
     void *progress_data; /**< caller data for progress */
+    enum rt_crofton_line_domain line_domain; /**< optional weighted box proposal */
+    rt_crofton_stability_fn custom_stability; /**< optional caller metric */
+    void *custom_stability_data; /**< caller data for custom_stability */
 };
 
 /** One solid partition observed by a Crofton ray. */
@@ -284,6 +312,7 @@ struct rt_crofton_segment {
     const struct region *region; /**< owning region, valid while rtip lives */
     const struct soltab *in_solid;  /**< solid producing the entry hit */
     const struct soltab *out_solid; /**< solid producing the exit hit */
+    double sampling_area; /**< inverse conditional line-offset density (mm^2) */
 };
 
 /**
@@ -293,13 +322,16 @@ struct rt_crofton_segment {
 struct rt_crofton_result {
     struct rt_crofton_segment *segments;
     size_t segment_count;
-    size_t ray_count;
+    size_t ray_count; /**< attempted rays */
+    size_t accepted_ray_count; /**< rays used in estimator denominators */
     size_t crossing_count;
+    size_t invalid_partition_count;
+    size_t invalid_ray_count;
     double surface_area;
     double volume;
 };
 
-#define RT_CROFTON_RESULT_INIT { NULL, 0, 0, 0, 0.0, 0.0 }
+#define RT_CROFTON_RESULT_INIT { NULL, 0, 0, 0, 0, 0, 0, 0.0, 0.0 }
 
 /** Explicit sequence selection for experimental Crofton callers. */
 enum rt_crofton_sequence {
@@ -318,13 +350,15 @@ enum rt_crofton_stop_reason {
 
 /** Estimates from a Crofton run that does not retain every segment. */
 struct rt_crofton_stats {
-    size_t ray_count;
+    size_t ray_count; /**< attempted rays, including rejected invalid rays */
+    size_t accepted_ray_count; /**< rays used in estimator denominators */
     size_t crossing_count;
     double surface_area;
     double volume;
     double stability_mm; /**< last observed equivalent-radius change */
     int stability_evaluated; /**< non-zero when stability_mm was observed */
     size_t invalid_partition_count; /**< rejected non-finite partitions */
+    size_t invalid_ray_count; /**< rays rejected because any partition was invalid */
     enum rt_crofton_stop_reason stop_reason; /**< criterion that ended sampling */
 };
 
@@ -342,6 +376,7 @@ struct rt_crofton_ray {
     vect_t direction;
     const struct rt_crofton_segment *segments;
     size_t segment_count;
+    double sampling_area; /**< inverse conditional line-offset density (mm^2) */
 };
 
 /** Called serially after each ray batch; the ray and segments are borrowed. */

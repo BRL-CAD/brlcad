@@ -1,0 +1,824 @@
+= GQA Analysis Design
+
+The experimental `gqa --analyze` path separates geometric observations from
+reporting.  Ray callbacks accumulate region-attributed mass properties, boundary
+crossings, and diagnostic events; the command layer applies units, object
+rollups, and schema-versioned output.  The engine is exposed through the
+C-compatible `analyze_gqa` libanalyze API; libged supplies only its open
+database, result string, and density-loader adapter.  The reusable sampling
+interval calculation is separately exposed as
+`analyze_sampling_interval95`; paired ratio estimates use
+`analyze_sampling_ratio_interval95`.
+
+== Measurement conventions
+
+Lengths use millimetres internally, mass uses grams, surface area counts region
+partition boundaries, and inertia is about each reported result's mass
+centroid, with axes parallel to model X/Y/Z.  Each accumulator stores a local
+mass centroid, geometric volume centroid, and centroidal tensor.  The volume
+centroid is the volume first moment divided by volume; it is independent of
+density and LOS.  Chords are integrated about their midpoints;
+region, object, worker, and replicate rollups merge these tensors using the
+parallel-axis theorem with a reduced-mass separation term.  This avoids
+subtracting large origin-referenced moments, including when small objects
+are far apart within one assembly.  Centroid reports restore their local
+reference offsets, while interval residuals align the replicate frames before
+estimating uncertainty.  A zero-mass result has no
+defined centroidal tensor and reports JSON `null`.  Modeled air is
+included by default and can be excluded explicitly.  Grid boundary cells are
+clipped to the model bounds.  These choices are written to JSON so a consumer
+does not have to infer them from command options.
+
+Analysis report schema version 3 uses centroidal inertia; version 2 used the
+model origin.  The separate invalid-ray replay schema remains version 2.
+
+Mass preparation uses a referenced material object's physical density when
+present, otherwise resolving its name to exactly one density-table entry.
+This takes precedence over the region's numeric GIFT material code.  Numeric
+codes also recognize physical densities on material objects with matching
+IDs, overriding table entries as in legacy GQA.  Physical densities use
+grams per cubic centimetre.  Conflicting physical densities for a selected
+numeric ID, missing references, and ambiguous table names are errors.  The
+table loader is invoked only when needed, or when explicitly selected by
+`--density`; material-only models need no table.  Densities
+and LOS values are validated for every region contributing to mass before
+sampling, including regions that no sample subsequently hits.  Resolved,
+LOS-scaled densities are cached for the ray workers without changing the
+database.  Air excluded from measurements does not require a valid density.
+
+The optional `bounds` measurement is not sampled.  Conservative bounds are
+combined from the prepared region Boolean trees rather than directly unioning
+raw primitive boxes.  This keeps finite intersections and subtractions
+involving half-spaces usable while rejecting a result whose region-tree bound
+is unbounded.  As elsewhere in librt, subtraction does not shrink this
+conservative box.  The same bounds define the sampling domain and the
+automatic plot scale.
+
+Grid and Crofton sampling use librt's default overlap resolver, including its
+preference for continuing the preceding region.  This keeps overlap choices
+from introducing sampler-specific partition interfaces into area estimates.
+Measurements on overlapping input describe the resolved partitions; use the
+overlap checks when assessing whether those partitions represent the model.
+
+Submodels propagate unboundedness without discarding clipping half-spaces.
+Their ray segments preserve the selected Boolean partition endpoints and
+normal flips, including entries through a subtracted solid's exit surface.
+Hit points are reconstructed from the final parent-ray distance after librt
+applies its ray-origin correction, so nested and parent-clipped submodels
+remain usable by ordinary ray tracing as well as analysis.
+
+== Grid sampling
+
+The experimental grid implementation has two modes.  The `grid` mode is an
+axis-aligned three-view control.  The `grid-rotated` mode constructs an
+orthonormal direction triad from an azimuth and elevation, projects all eight
+corners of the tight model bounding box into each perpendicular view plane,
+and traces the resulting rectangular grids.  Both modes clip boundary cells
+to their projection intervals and weight each chord by its cell's actual
+area.  Rotated-cell covariance is included when accumulating mass moments;
+otherwise an oblique cell would incorrectly be treated as having only
+axis-aligned transverse extent.
+
+The grid worker also records the clipped width and orientation of every
+sampled cell.  These are visualization metadata only: volume and moment
+accumulation continues to use the same clipped area and covariance.
+
+The rotated mode changes the two-dimensional grid phase between refinements.
+The general shifted-lattice technique is described by R. Cranley and T. N. L.
+Patterson, _Randomization of Number Theoretic Methods for Multiple
+Integration_ (1976), https://doi.org/10.1137/0713071.  GQA uses deterministic
+irrational shifts for reproducibility, so they are an anti-aliasing measure,
+not the randomized construction or an uncertainty estimate from that paper.
+
+Grid rays execute in parallel using one librt resource and one GQA accumulator
+per worker.  Region metrics, problem observations, and material errors are
+merged only after a batch completes.  This preserves the existing serial
+bookkeeping semantics without locking every partition callback.  A refinement
+is publishable only after all three views finish; rays from an incomplete pass
+at the deadline are counted and reported as discarded rather than mixed into
+the preceding complete estimate.
+
+Grid convergence uses dimensional quantities.  The change between successive
+area and volume estimates is expressed as the corresponding sphere-radius
+change, and the maximum-minus-minimum directional volume radius measures
+view-dependent aliasing.  Both must be below the requested distance for two
+successive refinements.  Stability across levels alone is insufficient:
+axis-aligned geometry can produce a nearly unchanged average while one view
+remains anomalous.  When a half-spacing pass will not fit the remaining time,
+the planner may choose an intermediate spacing that is still at least 1.05
+times finer; it stops instead of starting a refinement too small to add useful
+resolution.
+
+Every contributing region must receive a positive-length sample in the
+current pass before it can count toward stable termination.  Repeated
+all-miss lattices cannot establish that a selected region is empty.  A
+stable comparison also requires more rays than the preceding pass: reducing
+the nominal spacing while the same clipped cells still cover a tiny model
+does not add sampling evidence.  Such runs continue to refine subject to
+the time and refinement limits.
+
+Exposed-air checks examine both ends of each air partition for an exterior
+endpoint or a void wider than `--tolerance`.  A partition exposed at both
+ends is one observation.  Excluding air from measurements does not remove
+it from these diagnostic checks.
+
+== Crofton sampling
+
+=== Projected-box proposal and estimator weights
+
+`gqa --analyze --sampler crofton` defaults to `--line-domain box`.
+`--line-domain sphere` retains the original enclosing-sphere proposal for
+comparison.  The librt API defaults to the sphere proposal when
+`rt_crofton_params.line_domain` is zero.  This changes the proposal
+distribution, not the measured quantity or the definition of surface area.
+
+Let B be a finite axis-aligned box containing every measured region, with
+side lengths a, b, c.  First choose an isotropic unit direction d.  The
+area of B's orthogonal projection onto the plane perpendicular to d is
+
+[latexmath]
+++++
+A(d) = |d_x|bc + |d_y|ac + |d_z|ab.
+++++
+
+For each coordinate axis there is one entry-facing box face.  Its projected
+area is the corresponding term in A(d).  The projections of these faces
+tile the box's silhouette, with overlapping edges of measure zero.  Choose
+a face in proportion to its projected area, then choose a point uniformly
+on that face.  Orthogonal projection has constant Jacobian |d_axis| on
+the face, so this construction samples line offsets uniformly over the
+box projection, with conditional density 1/A(d).  Rescaling the residual
+of the face-selection uniform supplies one face coordinate; a second
+uniform supplies the other.  Together with the two direction coordinates,
+this uses the same four-dimensional PRNG/QMC input as the sphere proposal.
+
+The integral identities assume bounded measurable solid regions with finite
+rectifiable partition boundaries and correct positive-length ray partitions.
+They do not validate degenerate primitives or repair raytrace/Boolean errors.
+
+Let L(d,y) be the sum of valid positive partition lengths on the complete
+line at offset y, and K(d,y) its entry-plus-exit boundary count.  For fixed
+d, Fubini's theorem gives the volume as the integral of L over the offset
+plane.  Since B encloses the target, contributions outside its projection
+are zero.  Thus a fixed-size N-ray volume estimate is
+
+[latexmath]
+++++
+\widehat V = \frac{1}{N}\sum_{i=1}^N A(d_i)L(d_i,y_i).
+++++
+
+For surface area, integrating K over the offset plane counts a surface
+element with unit normal n and Jacobian |n dot d|.  For isotropic d, the
+expectation of |n dot d| is 1/2.  Consequently the surface-area estimate is
+
+[latexmath]
+++++
+\widehat S = \frac{2}{N}\sum_{i=1}^N A(d_i)K(d_i,y_i).
+++++
+
+Each partition has two boundary events and contributes 4 A(d_i)/N to S.
+Counting multiplicities is essential for nonconvex geometry, cavities,
+disconnected components, and the report's region-boundary convention.
+Using only a nonconvex object's silhouette would underestimate its area.
+For the underlying identities see Tsukerman and Veomett,
+_A Simple Proof of Cauchy's Surface Area Formula_ (2016),
+https://arxiv.org/abs/1604.05815, and Huang,
+_A surface area formula for compact hypersurfaces in R^n_ (2024), Theorem 2,
+https://doi.org/10.1186/s13660-024-03129-x.  The proposal and conditional-density
+derivation above describe this implementation; they are not algorithms
+attributed to those papers.
+
+Mass and raw first/second moments use the same A(d_i)/N weight on each
+line integral.  Region and object rollups therefore remain additive.
+Centroids are ratios of the weighted mass and first-moment estimates;
+centroidal tensors are accumulated in an equivalent centered form to avoid
+cancellation.  The raw
+integral estimates are unbiased at a fixed sample size in exact arithmetic
+under ideal uniform input coordinates;
+this does not assert finite-sample unbiasedness of ratios, shifted tensors,
+or estimates stopped by observed stability or runtime.  No single mean
+projected-area multiplier can replace the per-ray weights: projected area
+and chord length are correlated.
+
+Sixteen fresh randomized production replications still determine the
+approximate pointwise intervals.  Each replicate now averages the weighted
+contributions.  PRNG rays are independent; QMC points within one replicate
+are dependent and remain unsuitable for an IID per-ray error formula.
+This change makes no stronger coverage claim than the existing replication
+method and retains the zero-hit `insufficient_evidence` guard.
+
+The implementation backs ray origins away from the proposal box far enough
+to precede the selected finite primitives, including subtracted solids.
+It traces complete lines through the ordinary CSG evaluation; it does not
+clip chords at the proposal box or introduce artificial box faces into S.
+The caller of a focused librt API must supply bounds enclosing the entire
+target if it wants whole-target estimates.  GQA supplies its conservative
+finite region-tree bounds.  Nonfinite or nonpositive box extents are rejected.
+
+For ideal IID rays and a fixed N, this proposal has a useful variance
+comparison with the circumsphere of the same box.  Write f(d,y) for any
+scalar line-integral contribution, zero outside the target's projection.
+Its second moment under the box proposal is the directional average of
+A(d) times the integral of f(d,y)^2 over the offset plane.  Under the sphere
+proposal the corresponding multiplier is the constant pi R^2.  The box's
+projection lies inside that disk, so A(d) is no larger than pi R^2.  The
+second moment cannot increase and the means agree; hence the fixed-N IID
+variance of each raw integral estimate cannot increase.  This comparison
+does not claim monotonically smaller error for each seeded run, finite-sample
+ratios or centroidal tensors, dependent QMC averages, or fixed-runtime runs
+whose ray counts and costs differ.
+
+The proposal avoids the enclosing sphere's large empty offset domain for
+elongated boxes.  It does not guarantee a hit on sparse or Boolean-clipped
+geometry inside those bounds.  In floating point, the results remain subject
+to librt's intersection tolerances and partition validity.
+The current proposal uses axis-aligned bounds; rotation or widely separated
+components can still leave those bounds loose.  Sample-derived bounds must
+not replace conservative bounds, since omitted geometry would then receive
+zero proposal probability and bias the estimates.
+A separate directed/grid diagnostic may establish a positive hit; finitely
+many diagnostic misses cannot establish Boolean emptiness.  Such rays must
+never be mixed into these estimates or their uncertainty intervals.
+
+=== Randomized sequences
+
+An oriented line needs four uniform coordinates: two for direction and two for
+the perpendicular offset.  The default QMC implementation uses a randomized
+rank-one lattice when OpenQMC is available; ordinary pseudorandom sampling is
+also available as a diagnostic cross-check.  A ray offset continues one point
+set.  A seed and stream identifier select a separately randomized point set.
+The distinction matters because consecutive points from one QMC sequence are
+dependent and cannot be treated as independent error replicates.
+
+The implementation follows Art Owen's _Error estimation for quasi-Monte Carlo_
+(2025), especially section 5:
+https://arxiv.org/abs/2501.00150v3.  Owen recommends independent randomizations,
+at least ten replications, and a Student-t interval across replicate estimates.
+GQA uses 16 replications.  Libanalyze uses the conservative 95 percent
+Student-t critical value for nine degrees of freedom for any accepted replicate
+count, avoiding intervals that are too narrow because a normal critical value
+was used for a small replication count.
+
+For either centroid vector, let each replication provide first-moment vector
+`X_i` and denominator `Y_i`, and let `theta = mean(X_i) / mean(Y_i)`.  The
+denominator is volume for the geometric centroid and mass for the mass
+centroid.  The paired
+delta residual is `r_i = (X_i - theta Y_i) / mean(Y_i)`.  Their sample
+covariance estimates the covariance entering the ratio.  The Hotelling
+T-squared region uses three dimensions and the finite-replication F critical
+value.  Libanalyze uses `F(0.95; 3, 7)`, corresponding to the minimum ten
+supported replications, for all larger replicate counts.  This is conservative
+relative to their smaller critical values.  The reported radius replaces the
+covariance matrix's largest eigenvalue with its trace, which is an upper bound,
+so the Euclidean sphere encloses the resulting ellipsoid.  This deliberately
+favors a simple, reviewable, conservative test over a tighter
+eigensolver-dependent radius.
+
+Centroidal-inertia intervals shift each replicate's centroidal tensor to the
+pooled mass centroid before estimating the interval.  This linearization
+retains the covariance between mass, first moments, and second moments, and
+centers the interval on the same pooled centroidal tensor as the report.
+Intervals are unavailable when the mass interval includes zero, since the
+pooled centroid then lacks a reliable reference for the linearization.
+
+Only quantities with an explicit absolute target or an applicable relative
+target control the adaptive forecast and accuracy status.  Additional
+measurements retain their reported intervals without increasing the planned
+work or blocking a target that does not apply to them.  Excluded air regions
+are omitted from the accuracy scope; a model or object consisting entirely
+of excluded air has known-zero scalar contributions without requiring hits.
+An explicit relative target still applies when an estimate is exactly zero.
+Its tolerance is then zero unless an absolute target supplies a positive
+floor.  An available zero-width interval meets that target; an unavailable
+interval or a positive half-width does not.  Pilot planning uses the same
+rule as the final status.
+
+The reported intervals are approximate and pointwise.  Selecting
+`--accuracy-scope all` requires each selected model, unambiguous object, and
+region metric to pass, but does not claim simultaneous 95 percent family-wise
+coverage.
+The centroid sphere is joint across its three coordinates, but multiple
+centroid spheres and scalar intervals are still not a simultaneous family-wise
+95 percent statement.
+
+Legacy GQA's deterministic grid refinement has no omitted statistical error
+bound that these intervals replace.  Successive grids may agree because the
+same phase and axis alignment continue to miss a feature.  Three views and
+smaller spacing reduce that risk but do not establish a model-independent
+guarantee for arbitrary CSG.  Randomized Crofton replications trade those
+fixed-grid aliasing modes for an explicit, empirically testable sampling model.
+Both methods still depend on correct partitions, densities, and librt
+intersection behavior, and neither finite sample proves geometric absence.
+
+A model, object, or region with no contributing partition hits across all
+replications has unavailable volume, area, and mass intervals.  A zero sample
+variance in that case cannot distinguish empty geometry from a missed feature
+and cannot satisfy an accuracy target.  This guard is specific to GQA's
+geometric observations; the general-purpose interval API still accepts
+constant estimates.  An observed region assigned zero density can therefore
+have a valid zero-mass interval.
+
+== Adaptive accuracy
+
+Adaptive accuracy has two statistically separate stages:
+
+. A pilot set of 16 randomized replications estimates the production budget.
+  The normal deadline-driven pilot uses 100000 rays.  A root-n squared-error
+  scaling and an empirically calibrated safety factor are used only as planning
+  heuristics.
+. The pilot estimates are discarded.  Sixteen fresh streams produce the
+  published estimates, intervals, and pass/fail result.
+
+Fresh validation prevents the stopping decision and the reported interval from
+using the same favorable random fluctuation.  QMC convergence need not follow a
+stable power law, so the production interval is authoritative: an optimistic
+pilot can reduce work, but it cannot assert success.  This separation, the use
+of independently randomized replications, and the Student-t interval follow
+A. B. Owen, _Error estimation for quasi-Monte Carlo_ (2025), section 5:
+https://arxiv.org/abs/2501.00150v3.  The root-n forecast and safety factor are
+engineering policy, not claims attributed to Owen.
+
+When an adaptive target is combined with `--time` and no explicit `--rays`,
+the pilot also measures throughput.  The forecast is clamped to 80 percent of
+the ray count expected to fit in the remaining wall time, reserving headroom
+for variation and reporting.  An explicit ray count remains an additional hard
+cap.  A deadline-constrained production estimate that misses its target is
+reported with `time_limit`; it is not promoted to success.
+
+The 16 streams execute serially through one reusable Crofton worker session.
+Each stream's rays use the session's all-CPU worker pool.  Worker-local events
+are merged and delivered to libanalyze callbacks serially, preserving GQA's
+per-region bookkeeping without launching competing all-CPU replications.
+
+== Default resource and stability policy
+
+Grid and Crofton measurement-only runs use elapsed time as their default
+resource limit.  Unless the caller supplies the sampler's explicit work limit
+(`--refine` or `--rays`) or `--time`, the analysis deadline is 60000 ms.  An
+explicit ray count remains available as a Crofton hard cap for reproducibility
+and specialized testing, but ray count is not the ordinary user-facing
+resource control.
+
+For non-uncertainty measurement runs without an explicit stability target,
+the automatic equivalent-radius target is
+
+`min(0.1 * BN_TOL_DIST, 0.001 * smallest_positive_tight_model_span)`.
+
+The first term asks for stability an order of magnitude below librt's normal
+0.0005 mm modeling tolerance.  The scale-relative term begins tightening the
+target for models below 0.05 mm, before the fixed tolerance becomes large
+relative to the selected geometry.  Finite region-tree bounds are used because
+the prepared model RPP is deliberately rounded outward and raw half-space
+bounds are infinite.  This stopping rule is an
+engineering convergence heuristic and is reported as `stable`; it does not
+claim the pointwise coverage of the independent-replication intervals.
+
+For Crofton sampling, only estimates needed by the selected measurements
+participate in the test.  Area and volume use equivalent-sphere radii.  Mass
+uses an equal-mass sphere at the fixed reference density 1 g/cm^3^, both
+centroids use direct Euclidean displacement, and moments compare the full specific
+centroidal-inertia tensor.  The tensor Frobenius change has units mm^2^ and is
+divided by twice the larger radius of gyration to obtain a first-order length
+change.  This is translation invariant and responds to off-diagonal as well as
+diagonal changes.  Mass-property comparisons require every contributing
+region to have been observed.
+Stability is evaluated at 20,000 rays and then whenever the cumulative ray
+count doubles.  Two successive doubling intervals must meet the target.
+Comparing fixed 2,000-ray increments would be misleading because each
+increment becomes a vanishing fraction of the cumulative estimate and its
+apparent change eventually tends to zero even when sampling error remains
+material.
+
+Grid sampling applies the selected area or volume-radius refinement change and
+always checks directional volume-radius spread as an aliasing diagnostic.
+
+The Crofton progress callback runs serially after completed parallel ray
+batches.  GQA throttles those callbacks to approximately one report per second
+and includes elapsed time, total rays, throughput, the current volume estimate,
+and observed versus requested stability.  A callback never reads worker-local
+state while rays are in flight.
+
+== Plot publication and live views
+
+Plotting is downstream of sampling.  Grid workers append immutable sample
+records to worker-local accumulators, and Crofton visitors append records
+while librt is in its serialized delivery phase.  Libanalyze publishes only
+after a parallel batch completes.  Consequently Plot3 output and live-view
+output consume the same ordered line batches and cannot alter ray selection,
+partition bookkeeping, or numerical estimates.
+
+The `all` policy preserves every chord and diagnostic line, including rays
+from successive complete grid refinements.  It is useful for exact debugging
+but its storage and display cost grows with sample count.  The default
+`representative` policy quantizes sample centers in model space and retains a
+deterministic one-element min-hash reservoir for each category, direction
+class, region pair, and occupied cell.  The reservoir construction follows
+the mergeable fixed-size sampling idea in J. S. Vitter, _Random Sampling with
+a Reservoir_ (1985), https://doi.org/10.1145/3147.3165.  Severity wins first
+for diagnostic observations so the most significant issue in a cell remains
+visible; deterministic priority resolves equal-severity samples.
+
+Representative samples are rendered as finite-support glyphs.  Grid glyphs
+use the exact clipped pixel footprint.  Crofton glyphs use the representative
+side length corresponding to their average `pi R^2/N` transverse sampling
+area in sphere mode, where `R` is the bounding-sphere radius and `N` is the
+ray count.  Box mode uses the direction-dependent `A(d)/N` support instead.
+These are display glyphs, not persistent grid cells or accuracy bounds.  The
+spatial-cell scale independently limits how many glyphs are retained.  This
+follows the visual principle of surfels, which draw
+sample support instead of infinitesimal points: H. Pfister et al., _Surfels:
+Surface Elements as Rendering Primitives_ (2000),
+https://doi.org/10.1145/344779.344936.  Bounding the number of displayed
+samples by occupied spatial cells applies the fixed-detail motivation of S.
+Rusinkiewicz and M. Levoy, _QSplat: A Multiresolution Point Rendering System
+for Large Meshes_ (2000), https://doi.org/10.1145/344779.344940, without
+claiming to implement its hierarchy.
+
+An incomplete grid refinement never replaces the last complete
+representative snapshot.  Adjacent-air samples use an interface-centered
+footprint and a bounded directional tick; the full following air chord would
+overstate the location of the transition.
+
+The libanalyze callback contains plain immutable model-coordinate lines and
+has no display-system dependency.  MGED copies each batch, synchronously
+marshals the update through its existing GUI-event bridge, rebuilds the named
+`gqa::analysis` view object on the display-owning thread, and requests a
+refresh.  This is the same ownership rule used for other asynchronous GED
+work: worker threads calculate data, while all view-list mutation remains on
+the GUI thread.
+
+Relative and absolute tolerances may be combined.  For a scalar estimate
+`theta`, the accepted half-width is the larger of
+`relative_error * abs(theta)` and the applicable absolute tolerance.  This
+lets absolute tolerances govern quantities near zero.  Centroid coordinate
+intervals and each joint vector region use paired first-moment and denominator
+residuals, retaining their covariance.  The geometric centroid uses volume and
+requires no material data; the mass centroid uses mass.  A centroid remains
+unavailable when its denominator interval includes zero.
+The denominator's own interval must exclude zero; otherwise a few hits could
+give a spurious zero-width centroid result merely because the sampled first
+moment is proportional to its sampled denominator.  Absolute centroid accuracy is tested
+against the joint Euclidean radius.  Coordinate-wise relative targets remain
+pointwise because centroid magnitude depends on the model-coordinate origin.
+
+== Diagnostic evidence
+
+Overlap, gap, and modeled-air results are sampled observations, not proofs of
+absence.  Crofton overlap-only runs first find positive-volume intersections of
+region-instance bounding boxes and divide rays evenly among those candidates.
+An explicit `--time` selects whole-model sampling with the requested line
+proposal instead; candidate enumeration and per-candidate probability bounds
+are unavailable in that mode.
+Raw overlap events are clipped to their candidate box and filtered by the
+requested depth tolerance.  For an ordinary randomized sequence with zero
+events, the report includes the exact one-sided 95 percent binomial upper bound
+`1 - 0.05^(1/N)` on the per-ray event probability.
+
+An invalid partition rejects its whole ray: no segments, points, diagnostic
+events, or estimator denominator contribution from that ray are retained.
+Attempted and accepted ray counts are reported separately.  The rejected ray
+may be written to a replay file, and its presence makes an adaptive accuracy
+claim insufficient rather than silently treating the malformed partition as
+empty geometry.  Publication uses temporary sibling files followed by rename so a
+failed write does not leave a new partial report at the requested path.
+Plot files are also staged in temporary sibling files.  Setup, sampling, and
+numerical-range failures discard those files and preserve existing plots.
+
+== Reproducibility and schema
+
+The seed, resolved sequence, line proposal, total pilot and production ray counts, unused
+budget, measurement conventions, and every interval are recorded in JSON
+schema version 3.  Each diagnostic observation retains its actual ray ID,
+origin, and direction.  Invalid-ray files can be replayed by `nirt --replay`.
+
+== Projected-box validation
+
+`regress-gqa_crofton_box` compares independently known volume, area, mass, and
+centroidal inertia with the reported estimates for an axis-aligned box, a
+rotated box, a sphere, a spherical shell, disconnected pieces, and a box with
+a million-to-one aspect ratio.  A two-material assembly also checks weighted
+rollup and the final parallel-axis shift.  Shell and disconnected cases test
+boundary multiplicities that a silhouette-only area calculation would miss.
+The sphere proposal supplies an independent comparison on the same fixture.
+These fixed-seed accuracy checks test normalization and attribution; they
+do not establish interval coverage for every geometry.
+
+The librt Crofton test reconstructs the estimates from public per-ray and
+per-segment weights, checks invalid/degenerate domains, and verifies repeated
+seeds and separate streams.  Both test families exercise PRNG and QMC when
+OpenQMC is available.  The existing inertia regression retains translation
+and pooling checks; the semantic regression explicitly selects the sphere
+proposal for its reproducible zero-hit case.  Empty Boolean geometry still
+has unavailable intervals rather than spurious zero-width certainty.
+
+== Merge validation
+
+Run the GQA regression family, `rt_crofton`, `analyze_sampling_interval`,
+`ged_test_gqa`, and `mged_gqa_separate_prefix` in builds with QMC disabled
+and enabled.  The enabled build requires an installed OpenQMC package.
+The projected-box regression exercises both random and QMC sequences when
+QMC is enabled.  Also run the repository and license regression targets.
+
+`bview_vlblock_replace` checks that growing, shrinking, and clearing a named
+plot preserves its identity and owning view without accumulating scene
+objects.  On Xmin GUI builds, `regress-mged-xmin-gui-gqa` exercises repeated
+grid, rotated-grid, Crofton, and empty diagnostic overlays through MGED's
+synchronous GUI-thread bridge.  The ordinary GQA regression also compares
+NIRT chords and sampled volumes through bounded, nested, and parent-clipped
+unbounded submodels.
+
+The longer interval calibration is available separately:
+
+[source,shell]
+----
+python3 regress/gqa/gqa_coverage.py build/bin/gqa build/bin/mged \
+  --qmc --trials 64 --rays 32768 --output coverage.json
+----
+
+Omit `--qmc` in a build without OpenQMC.  This checks independent outer
+seeds for a translated sphere, spherical shell, and translated rotated box.
+Each fixture has analytic volume, mass, area, centroid, and six centroidal
+tensor components.  Model, object, and region interval centers must agree
+with the report, and all intervals must remain available.  An intentionally
+broad 80 percent empirical-coverage floor detects major interval failures;
+it does not certify universal 95 percent coverage or simultaneous coverage
+of all reported quantities.  Keep the measured coverage counts when
+comparing changes to the estimator or interval calculation.
+Repeat with `--adaptive` to exercise pilot planning against a two percent
+volume target under the same ray cap.  The study then also checks that pilot,
+production, and unused rays account for the budget, and that the overall
+accuracy status agrees with every targeted interval.
+
+A 32-seed calibration at 4096 rays covered both analytic centroids with every
+reported joint region for all three fixtures, both random and OpenQMC
+sequences, and model, object, and region scopes (1152 of 1152 checks).  Uniform
+density makes the mass and volume centroids identical in these fixtures while
+still exercising their separate denominators and report paths.  This is
+supporting empirical evidence for the deliberately conservative construction,
+not proof of universal 95 percent coverage.
+
+=== Choosing and interpreting a sampler
+
+For a new accuracy-sensitive analysis, OpenQMC Crofton is the preferred
+starting point.  It avoids a fixed grid's orientation and phase aliasing,
+generally provides more uniform coverage than ordinary random sampling, and
+can report an achieved uncertainty rather than only a refinement-stability
+heuristic.  It does not always give the closest finite-budget point estimate:
+the studies below show that a favorable rotated grid can converge faster for
+volume and geometric centroid.
+Ordinary random Crofton is the independent fallback when OpenQMC is not
+available and is also a useful implementation cross-check.  A rotated grid is
+valuable when deterministic repeatability is required or as a fast independent
+comparison, but important results should be checked at more than one
+orientation or against Crofton sampling.  The legacy grid remains useful for
+compatibility and historical comparisons; it should not be selected because
+its deterministic refinement is presumed to have a stronger general error
+guarantee.
+
+Trust in a result is conditional rather than absolute.  Analytic fixtures
+check estimator formulas, randomized coverage studies check that reported
+intervals behave conservatively in representative cases, and rejected-ray and
+material validation prevent known-invalid contributions from silently entering
+an estimate.  The resulting Crofton intervals are approximate, pointwise
+sampling statements conditional on correct geometry, ray intersections,
+partition classification, and material data.  They are not proofs over every
+possible CSG model, and agreement between two samplers is corroboration rather
+than ground truth.  Preserve the uncertainty report, rejected-ray accounting,
+input diagnostics, and sampler settings with consequential results.
+
+The separate performance characterization is intentionally not a CTest
+regression because scheduler load and hardware affect timings:
+
+[source,shell]
+----
+build/bin/gqa_performance build/bin/gqa build/bin/mged \
+  --qmc --repetitions 5 --spacings 50,25,12.5,6.25 \
+  --rays 4096,16384,65536,262144 --output gqa-performance.json
+----
+
+It constructs analytic sphere, shell, rotated-box, and extreme-aspect-ratio
+fixtures.  For each work level it repeats legacy GQA's three-view grid, the
+new axis-aligned and rotated grids, random Crofton, and OpenQMC Crofton.  The
+extreme-aspect-ratio fixture omits the rotated grid by default because its
+projected bounds deliberately expose a very expensive case; use
+`--extreme-rotated-grid` when that cost is specifically under study.  The
+JSON retains every command result, elapsed time, ray count where available,
+measurement, error, and Crofton uncertainty report; the console table gives
+median runtime and error summaries.  Use multiple repetitions on an otherwise
+idle machine, preserve the raw JSON, and compare error-versus-time Pareto
+curves rather than a single timing.  The analytic study should be supplemented
+with representative production models: analytic truth tests correctness,
+while real models characterize Boolean cost, sparsity, and cache behavior.
+
+Repeatable real-model runs use one or more `--model DATABASE OBJECT` pairs.
+Use `--density FILE` for numeric material IDs, or omit it when the database
+contains complete material objects.  For example:
+
+[source,shell]
+----
+{
+  printf '0 1.0 synthetic-id-0\n1 7.82 synthetic-steel-id-1\n'
+  cat misc/GQA_SAMPLE_DENSITIES
+} > gqa-study-density.txt
+
+build/bin/gqa_performance build/bin/gqa build/bin/mged \
+  --qmc --repetitions 3 --spacings 500,250,125 \
+  --rays 65536,262144,1048576 --density gqa-study-density.txt \
+  --model build/share/db/havoc.g havoc \
+  --model build/share/db/faa/Generic_Twin.g all \
+  --output gqa-real-model-performance.json
+----
+
+The two added densities make the historical model IDs complete for this
+consistency study; they are not claims about real vehicle materials or mass.
+The per-fixture JSON summaries retain median volume, mass, area, mass centroid,
+geometric volume centroid, and runtime at each work level.  `--volume-only`
+still records volume, area, and volume centroid while omitting material-dependent
+quantities.  Unlike the analytic fixtures, these results have
+no known truth: use them to compare convergence, cross-method agreement, and
+runtime, not to declare one estimate correct merely because methods agree.
+
+The classic `moss.g` model is useful for volume and area testing, but its
+regions omit valid LOS mass fractions.  Legacy GQA warns about LOS zero,
+multiplies those region contributions by zero, and may still return a partial
+weight.  Modern analysis rejects the mass request before sampling.  That
+failure is intentional; volume, area, and geometric volume centroid remain
+valid, but `moss.g` must not be used as a mass reference without explicitly
+repairing its material data.
+
+The `moss.g` volume and area do have analytic references.  Its group contains
+six rigidly transformed analytic primitives.  Their transformed interiors are
+disjoint: their bounds separate all but the cone/torus pair, and those two are
+separated by their radial bounds.  Summing the primitive results gives
+183310.86692879 cubic millimetres and 56386.353515 square millimetres.  A
+three-repetition characterization produced the following median volume errors
+and elapsed times:
+
+[cols="2,1,1,1",options="header"]
+|===
+|Method |Work |Elapsed (s) |Volume error
+|Legacy grid |2.5 mm |0.506 |−14.523%
+|Axis-aligned grid |2.5 mm |0.507 |+3.752%
+|Rotated grid |2.5 mm |0.506 |−0.020%
+|Random Crofton |262144 rays |0.522 |−0.075%
+|OpenQMC Crofton |65536 rays |0.511 |+0.116%
+|OpenQMC Crofton |1048576 rays |0.602 |+0.049%
+|===
+
+These timings include process startup, which dominates this small model.  The
+important result is that legacy refinement approached a stable but incorrect
+answer for this orientation, while rotated and Crofton sampling agreed with
+analytic truth at comparable elapsed time.  This is a concrete example of why
+successive deterministic grids do not supply an accuracy guarantee.
+
+The default rotated-grid orientation is favorable for `moss.g`, but it is not
+the only favorable tilted orientation.  At 2.5 mm, a sweep of 132 orientations
+used azimuths from 0 through 165 degrees and elevations from -75 through 75
+degrees, both in 15-degree increments.  The default 35/25-degree result had
+0.0204 percent absolute error; 25 sweep results were better.  Among the 120
+nonzero-elevation orientations, median absolute error was 0.0595 percent, 95
+were below 0.1 percent, and the worst was 0.623 percent.  In contrast, none of
+the twelve zero-elevation orientations was below 0.1 percent: their median was
+0.393 percent and the fully axis-aligned 0/0-degree frame missed by 4.735
+percent.  A zero elevation leaves one sampling direction on the model Z axis;
+at 0/0 all three directions are model axes.  The evidence therefore points to
+axis/phase aliasing in this largely axis-oriented model, while tilting the
+three-view frame breaks that alignment.  Orthogonal-view averaging then makes
+good results common, but does not make every orientation safe or provide a
+general grid error bound.  The conclusion is also spacing-specific: at spacing
+1.676 mm the same default orientation had 0.149 percent error against analytic
+truth and was the least accurate of twelve tested tilted orientations, whose
+median error was approximately 0.03 percent relative to the high-budget QMC
+reference.  Grid phase and spacing therefore matter in addition to direction.
+
+A finer legacy sweep also showed why runtime cannot be inferred from a smooth
+grid convergence rate.  Spacing 0.078125 mm had 0.061 percent error in 3.66
+seconds, 0.0625 mm worsened to 0.077 percent in 5.00 seconds, and 0.0390625 mm
+reached 0.028 percent in 11.64 seconds.  By comparison, 1048576 QMC rays had
+0.049 percent error in 0.602 seconds, and 2097152 QMC rays had 0.0034 percent
+error in 0.716 seconds.  Thus the first tested legacy level that bettered the
+million-ray QMC point estimate took about 19 times longer.  The QMC point
+estimate bettered the 2.5 mm rotated-grid error at 2097152 rays, about 1.4
+times the rotated-grid runtime.  Requiring the conservative QMC 95 percent
+half-width, rather than observed error against known truth, to match the
+rotated grid's 0.020 percent observed error is more demanding: 16777216 rays
+took 2.29 seconds and reported 0.021 percent.  Approximately 18--20 million
+rays and 2.4--2.7 seconds are indicated for that stricter comparison.
+
+=== Shipped-model behavioral survey
+
+A broader geometry-only survey used all six installed sample databases.  The
+selected objects were `havoc`, the finite `cab` assembly from `m35.g`, `all.g`
+from `moss.g`, `pinewood`, `all.g` from `world.g`, and `all` from Generic
+Twin.  The advertised `all.g` and `cab.g` groups in `m35.g` also contain an
+unbounded half-space and cannot supply a finite sampling domain, so the finite
+197-region `cab` object was used instead.  No density or LOS repair was needed:
+the runs measured volume, surface area, and geometric volume centroid.
+
+Grid spacing was each selection's bounding-box diagonal divided by 128.  The
+rotated result below is the median among twelve tilted frames: the default
+35/25-degree frame and azimuths spaced across 0--150 degrees at elevations
++/-30 degrees.  A separate 0/0 axis-preserving frame was not included in that
+median.  QMC and ordinary random runs used 262144 rays and three seeds.  The
+descriptive reference was the component-wise median of three independent
+4194304-ray QMC runs.  Its reported 95 percent volume half-width ranged from
+0.031 percent for Pinewood to 0.468 percent for Generic Twin, so differences
+inside those scales must not be interpreted as proven rankings.  Only
+`moss.g` has the analytic truth used above.
+
+The table gives absolute volume difference from that descriptive reference.
+The parenthesized rotated value is the worst of the twelve tilted frames.
+
+[cols="2,1,1,1,1",options="header"]
+|===
+|Model |Legacy grid |Rotated median (worst) |QMC 262K |Typical elapsed
+|Generic Twin |3.782% |0.334% (1.075%) |0.779% |0.75--0.85 s
+|Havoc |2.698% |1.006% (6.601%) |1.242% |0.68--0.97 s
+|M35 cab |1.529% |0.132% (1.846%) |0.513% |0.54--0.63 s
+|Moss |0.359% |0.031% (0.137%) |0.157% |0.50--0.54 s
+|Pinewood |1.476% |0.026% (0.181%) |0.015% |0.51--0.56 s
+|World |1.883% |0.029% (0.179%) |0.204% |0.51--0.63 s
+|===
+
+At these work levels, the rotated median was closer to the reference volume
+than QMC on five of six selections, and its normalized volume-centroid point
+error was smaller on five of six.  Surface area showed the opposite tendency:
+QMC was closer on Generic Twin, M35, Moss, and Pinewood, while rotated grids
+were closer on Havoc and World.  The result does not support a simple physical
+size rule.  Geometry occupancy within the projected bounds, disconnected or
+thin features, Boolean complexity, surface-normal distribution, and grid
+orientation/phase matter more than model dimensions.  The projected-box QMC
+proposal reduces empty offset space but cannot remove variance from sparse or
+highly variable chords.
+
+The practical distinction is therefore not that QMC always has the closest
+finite-budget point estimate.  A well-oriented rotated grid can be extremely
+efficient, and `moss.g` is not unique in that respect.  Its 2.5 mm default
+result was unusually lucky, however, and did not persist at another spacing.
+Across the survey, unfavorable tilted frames produced volume differences as
+large as 6.6 percent even when the median frame was good.  QMC removes that
+orientation choice and reports an achieved interval; its 262K intervals were
+usually tighter than ordinary random sampling, although Havoc volume was an
+exception in this three-seed sample.  For consequential work, use QMC for the
+defensible uncertainty statement and use one or more rotated grids as fast,
+independent point-estimate cross-checks rather than treating either method's
+agreement with one reference run as truth.
+
+=== Validation record
+
+The schema-3 projected-box implementation was checked with 64 outer seeds,
+16 independent replications per run, and a 32768-ray cap on each analytic
+fixture.  The table gives the minimum and maximum number of covering
+intervals among the fifteen reported scalar quantities, out of 64 trials per
+quantity.  Object and region results agreed with model results for these
+single-region fixtures.  These are empirical checks, not simultaneous or
+universal coverage guarantees.
+
+[cols="1,1,1,1",options="header"]
+|===
+|Sequence and protocol |Translated sphere |Spherical shell |Rotated box
+|Random, fixed budget |59-63 |59-63 |61-64
+|Random, adaptive volume target |59-62 |58-63 |59-63
+|QMC, fixed budget |61-64 |59-64 |59-64
+|QMC, adaptive volume target |58-64 |60-64 |59-64
+|===
+
+With QMC disabled, all 36 selected command, sampling, primitive, scene-object,
+and GUI regressions passed.  Five ordinary 32-by-32 RT renders of a finite
+half-space intersection, its bounded and nested submodels, and finite
+parents clipping unbounded and nested unbounded submodels were nonempty and
+byte-identical.  NIRT regression checks also covered subtraction boundaries,
+entry and exit coordinates, chord lengths, and normals in both directions.
+The final OpenQMC-enabled build also passed the same 36-test suite, including
+the sparse-mass centroid and inertia guards, with both random and QMC
+sequences exercised by the projected-box regression.  Both interval protocols
+completed 768 analytic runs in total, with every interval available and all report
+centers and adaptive statuses consistent.
+
+The semantic regression also checks preservation of existing plots and reports
+on failure, rejection of nonfinite requested measurements, coarse-grid ray
+placement, default PRNG overlap bounds, and NIRT argument and replay parsing.
+
+The full Generic Twin `all` selection was also checked using modeled air and
+the region-partition boundary convention.  The fixed-budget Crofton runs used
+seed 42, 16 replications, and the projected-box proposal.  The random run used
+1048576 rays and QMC used 4194304 rays.  Areas below are billions of square
+millimetres; Crofton margins are the reported pointwise interval half-widths.
+
+[cols="2,1,1",options="header"]
+|===
+|Sampler |Final grid spacing (mm) |Area
+|Crofton random |n/a |2.890836 +/- 0.014576
+|Crofton QMC |n/a |2.897397 +/- 0.004460
+|Rotated grid, 35/25 degrees |25 |2.904122
+|Rotated grid, 35/25 degrees |12.5 |2.903836
+|Rotated grid, 15/60 degrees |12.5 |2.914871
+|===
+
+Using the default overlap resolver reduced the former roughly 6.5 percent
+grid-area disagreement to 0.22-0.60 percent relative to the QMC estimate for
+these grids.  A three-box analytic regression separately checks the resolver
+choice: always claiming the first overlap region loses 600 square millimetres
+from an expected 27400.  Complex-model cross-sampler agreement is a diagnostic
+comparison, not analytic truth, and fixed grids retain orientation and phase
+effects.

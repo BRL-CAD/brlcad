@@ -70,6 +70,28 @@ struct submodel_specific {
 #define RT_CK_SUBMODEL_SPECIFIC(_p) BU_CKMAG(_p, RT_SUBMODEL_SPECIFIC_MAGIC, "submodel_specific")
 
 static int
+rt_submodel_is_unbounded(struct rt_i *rtip)
+{
+    struct region *regp;
+
+    for (BU_LIST_FOR(regp, region, &rtip->HeadRegion)) {
+	point_t region_min, region_max;
+
+	if (!regp->reg_treetop)
+	    continue;
+	if (rt_bound_tree(regp->reg_treetop, region_min, region_max) < 0)
+	    return 1;
+	for (int axis = 0; axis < 3; axis++) {
+	    if (INVALID(region_min[axis]) || INVALID(region_max[axis]))
+		return 1;
+	}
+    }
+
+    return 0;
+}
+
+
+static int
 rt_submodel_is_absolute_path(const char *path)
 {
     if (!path || !path[0])
@@ -306,15 +328,24 @@ rt_submodel_prep(struct soltab *stp, struct rt_db_internal *ip, struct rt_i *rti
     bn_mat_inv(submodel->m2subm, sip->root2leaf);
     submodel->rtip = sub_rtip;
 
-    /* Propagate submodel bounding box back upwards, rotated&scaled. */
-    bg_rotate_bbox(stp->st_min, stp->st_max,
-		   submodel->subm2m,
-		   sub_rtip->mdl_min, sub_rtip->mdl_max);
+    /* mdl_min and mdl_max intentionally exclude infinite solids.  Preserve
+     * that distinction across the submodel boundary so a parent Boolean can
+     * either clip the submodel or recognize that its result is unbounded. */
+    if (rt_submodel_is_unbounded(sub_rtip)) {
+	VSETALL(stp->st_min, -INFINITY);
+	VSETALL(stp->st_max, INFINITY);
+	VSETALL(stp->st_center, 0.0);
+	stp->st_aradius = stp->st_bradius = INFINITY;
+    } else {
+	bg_rotate_bbox(stp->st_min, stp->st_max,
+		       submodel->subm2m,
+		       sub_rtip->mdl_min, sub_rtip->mdl_max);
 
-    VSUB2(diam, stp->st_max, stp->st_min);
-    VADD2SCALE(stp->st_center, stp->st_min, stp->st_max, 0.5);
-    VSCALE(radvec, diam, 0.5);
-    stp->st_aradius = stp->st_bradius = MAGNITUDE(radvec);
+	VSUB2(diam, stp->st_max, stp->st_min);
+	VADD2SCALE(stp->st_center, stp->st_min, stp->st_max, 0.5);
+	VSCALE(radvec, diam, 0.5);
+	stp->st_aradius = stp->st_bradius = MAGNITUDE(radvec);
+    }
 
     if (RT_G_DEBUG & (RT_DEBUG_DB|RT_DEBUG_SOLIDS)) {
 	bu_log("rt_submodel_prep(%s): finished loading database %s\n",
@@ -371,7 +402,6 @@ rt_submodel_a_hit(struct application *ap, struct partition *PartHeadp, struct se
     struct partition *pp;
     struct application *up_ap;
     struct soltab *up_stp;
-    struct region *up_reg;
     struct submodel_gobetween *gp;
     struct submodel_specific *submodel;
     int count = 0;
@@ -387,18 +417,10 @@ rt_submodel_a_hit(struct application *ap, struct partition *PartHeadp, struct se
     submodel = (struct submodel_specific *)up_stp->st_specific;
     RT_CK_SUBMODEL_SPECIFIC(submodel);
 
-    /* Take the first containing region */
-    up_reg = (struct region *)BU_PTBL_GET(&(up_stp->st_regions), 0);
-    RT_CK_REGION(up_reg);
-
-    /* Need to tackle this honestly --
-     * build a totally new segment list from the partition list,
-     * with normals, uv, and curvature already computed,
-     * and converted back into up_model coordinate system,
-     * so the lazy-evaluation routines don't have to do anything.
-     * This is probably almost as cheap as the coordinate
-     * re-mapping in the special hook routines.
-     * Then the submodel can be stacked arbitrarily deep.
+    /* Flatten the selected partitions into parent-coordinate segments.
+     * Cache normals and UV coordinates while their underlying solids are
+     * available; hit points must wait for the parent's distance correction.
+     * The same mapping can then be applied through nested submodels.
      */
     for (BU_LIST_FOR(pp, partition, (struct bu_list *)PartHeadp)) {
 	struct seg *up_segp;
@@ -411,97 +433,40 @@ rt_submodel_a_hit(struct application *ap, struct partition *PartHeadp, struct se
 	RT_CK_SEG(inseg);
 	RT_CK_SEG(outseg);
 
-	/*
-	 * Construct a completely new segment
-	 * build seg_in, seg_out, and seg_stp.
-	 * Take seg_in and seg_out literally, to track surfno, etc.,
-	 * then update specific values.
-	 */
 	RT_GET_SEG(up_segp, up_ap->a_resource);
-	up_segp->seg_in = inseg->seg_in;		/* struct copy */
-	up_segp->seg_out = outseg->seg_out;	/* struct copy */
 	up_segp->seg_stp = up_stp;
 
-	/* Adjust for scale difference */
-	MAT4XSCALAR(up_segp->seg_in.hit_dist, submodel->subm2m, inseg->seg_in.hit_dist);
-	up_segp->seg_in.hit_dist -= gp->delta;
-	MAT4XSCALAR(up_segp->seg_out.hit_dist, submodel->subm2m, outseg->seg_out.hit_dist);
-	up_segp->seg_out.hit_dist -= gp->delta;
+	/* Boolean partitions can enter through a primitive's exit surface.
+	 * Preserve those selected boundaries and flips, rather than restoring
+	 * the raw primitive intervals that existed before Boolean evaluation. */
+	for (int boundary = 0; boundary < 2; boundary++) {
+	    struct hit *source = boundary ? pp->pt_outhit : pp->pt_inhit;
+	    struct hit *mapped = boundary ? &up_segp->seg_out : &up_segp->seg_in;
+	    struct soltab *solid = boundary ? outseg->seg_stp : inseg->seg_stp;
+	    const int flip = boundary ? pp->pt_outflip : pp->pt_inflip;
+	    struct uvcoord uv = {0.0, 0.0, 0.0, 0.0};
+	    vect_t normal;
+
+	    *mapped = *source;
+	    MAT4XSCALAR(mapped->hit_dist, submodel->subm2m, source->hit_dist);
+	    mapped->hit_dist -= gp->delta;
+	    mapped->hit_rayp = &up_ap->a_ray;
+
+	    RT_HIT_NORMAL(normal, source, solid, &ap->a_ray, flip);
+	    MAT3X3VEC(mapped->hit_normal, submodel->subm2m, normal);
+	    VUNITIZE(mapped->hit_normal);
+
+	    /* An infinite endpoint has no surface coordinates.  A finite parent
+	     * may still clip this interval to a renderable result. */
+	    if (isfinite(source->hit_dist))
+		RT_HIT_UVCOORD(ap, solid, source, &uv);
+	    mapped->hit_vpriv[X] = uv.uv_u;
+	    mapped->hit_vpriv[Y] = uv.uv_v;
+	    mapped->hit_vpriv[Z] = fmax(uv.uv_du, uv.uv_dv);
+	    mapped->hit_surfno = solid->st_bit;
+	}
 
 	BU_ASSERT(up_segp->seg_in.hit_dist <= up_segp->seg_out.hit_dist);
-
-	/* Link to ray in upper model, not submodel */
-	up_segp->seg_in.hit_rayp = &up_ap->a_ray;
-	up_segp->seg_out.hit_rayp = &up_ap->a_ray;
-
-	/* Pre-calculate what would have been "lazy evaluation" */
-	VJOIN1(up_segp->seg_in.hit_point,  up_ap->a_ray.r_pt,
-	       up_segp->seg_in.hit_dist, up_ap->a_ray.r_dir);
-	VJOIN1(up_segp->seg_out.hit_point,  up_ap->a_ray.r_pt,
-	       up_segp->seg_out.hit_dist, up_ap->a_ray.r_dir);
-
-	/* RT_HIT_NORMAL */
-	inseg->seg_stp->st_meth->ft_norm(&inseg->seg_in, inseg->seg_stp, inseg->seg_in.hit_rayp);
-	outseg->seg_stp->st_meth->ft_norm(&outseg->seg_out, outseg->seg_stp, outseg->seg_out.hit_rayp);
-
-	/* XXX error checking */
-	{
-	    fastf_t cosine = fabs(VDOT(ap->a_ray.r_dir, inseg->seg_in.hit_normal));
-	    if (cosine > 1.00001) {
-		bu_log("rt_submodel_a_hit() cos=1+%g, %s surfno=%d\n",
-		       cosine-1,
-		       inseg->seg_stp->st_dp->d_namep,
-		       inseg->seg_in.hit_surfno);
-		VPRINT("inseg->seg_in.hit_normal", inseg->seg_in.hit_normal);
-	    }
-	}
-	MAT3X3VEC(up_segp->seg_in.hit_normal, submodel->subm2m,
-		  inseg->seg_in.hit_normal);
-/* XXX error checking */
-	{
-	    fastf_t cosine = fabs(VDOT(up_ap->a_ray.r_dir, up_segp->seg_in.hit_normal));
-	    if (cosine > 1.00001) {
-		bu_log("rt_submodel_a_hit() cos=1+%g, %s surfno=%d\n",
-		       cosine-1,
-		       inseg->seg_stp->st_dp->d_namep,
-		       inseg->seg_in.hit_surfno);
-		VPRINT("up_segp->seg_in.hit_normal", up_segp->seg_in.hit_normal);
-	    }
-	}
-	MAT3X3VEC(up_segp->seg_out.hit_normal, submodel->subm2m,
-		  outseg->seg_out.hit_normal);
-
-	/* RT_HIT_UV */
-	{
-	    struct uvcoord uv = {0.0, 0.0, 0.0, 0.0};
-	    RT_HIT_UVCOORD(ap, inseg->seg_stp, &inseg->seg_in, &uv);
-	    up_segp->seg_in.hit_vpriv[X] = uv.uv_u;
-	    up_segp->seg_in.hit_vpriv[Y] = uv.uv_v;
-	    if (uv.uv_du >= uv.uv_dv)
-		up_segp->seg_in.hit_vpriv[Z] = uv.uv_du;
-	    else
-		up_segp->seg_in.hit_vpriv[Z] = uv.uv_dv;
-
-	    RT_HIT_UVCOORD(ap, outseg->seg_stp, &outseg->seg_out, &uv);
-	    up_segp->seg_out.hit_vpriv[X] = uv.uv_u;
-	    up_segp->seg_out.hit_vpriv[Y] = uv.uv_v;
-	    if (uv.uv_du >= uv.uv_dv)
-		up_segp->seg_out.hit_vpriv[Z] = uv.uv_du;
-	    else
-		up_segp->seg_out.hit_vpriv[Z] = uv.uv_dv;
-	}
-
-	/* RT_HIT_CURVATURE */
-	/* no place to stash curvature data! */
-
-	/*
-	 * Here, the surfno reported upwards is the solid's
-	 * index (bit) number in the submodel.
-	 * This can be used as subscript to rti_Solids[]
-	 * to retrieve the identity of the solid that was hit.
-	 */
-	up_segp->seg_in.hit_surfno = inseg->seg_stp->st_bit;
-	up_segp->seg_out.hit_surfno = outseg->seg_stp->st_bit;
 
 	/* Put this segment on caller's shot routine seglist */
 	BU_LIST_INSERT(&(gp->up_seghead->l), &(up_segp->l));
@@ -603,19 +568,17 @@ C_DECL void
 rt_submodel_norm(struct hit *hitp, struct soltab *stp, struct xray *rp)
 {
     RT_CK_HIT(hitp);
+    RT_CK_SOLTAB(stp);
 
-    /* hitp->hit_point is already valid */
-    /* hitp->hit_normal is already valid */
-/* XXX error checking */
-    {
-	fastf_t cosine = fabs(VDOT(rp->r_dir, hitp->hit_normal));
-	if (cosine > 1.00001) {
-	    bu_log("rt_submodel_norm() cos=1+%g, %s surfno=%d\n",
-		   cosine-1,
-		   stp->st_dp->d_namep,
-		   hitp->hit_surfno);
-	}
-    }
+    /* shootray adds its ray-origin correction after the segment callback.
+     * Reconstruct the point from the final distance, including for nested
+     * submodels whose normals and UV coordinates were cached earlier. */
+    if (hitp->hit_dist <= -INFINITY)
+	VSETALL(hitp->hit_point, -INFINITY);
+    else if (hitp->hit_dist >= INFINITY)
+	VSETALL(hitp->hit_point, INFINITY);
+    else
+	VJOIN1(hitp->hit_point, rp->r_pt, hitp->hit_dist, rp->r_dir);
 }
 
 
