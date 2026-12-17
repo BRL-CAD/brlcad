@@ -40,6 +40,7 @@
 #include "nmg.h"
 #include "rt/db4.h"
 #include "rt/geom.h"
+#include "rt/primitives/sketch.h"
 #include "raytrace.h"
 
 #include "../../librt_private.h"
@@ -79,12 +80,6 @@ struct extrude_arc {
 };
 
 
-struct extrude_bezier {
-    point2d_t *controls;
-    int degree;
-};
-
-
 struct extrude_specific {
     mat_t rot, irot;	/* rotation and translation to get extrusion vector in +z direction with V at origin */
     vect_t unit_h;	/* unit vector in direction of extrusion vector */
@@ -99,8 +94,9 @@ struct extrude_specific {
     struct rt_curve crv;	/* copy of the referenced curve */
     fastf_t sketch_inv[4]; /* inverse projected sketch basis */
     struct extrude_arc *arcs; /* numerically stable finite arc data */
-    struct extrude_bezier *beziers; /* prepared Bezier segments */
+    struct rt_sketch_bezier_span *beziers; /* prepared Bezier segments */
     point2d_t *bezier_controls; /* contiguous prepared control points */
+    struct rt_sketch_bezier_curve *nurbs; /* prepared NURBS spans */
     int sketch_inv_valid;
 };
 
@@ -122,11 +118,13 @@ static struct bn_tol extr_tol = {
 #define EXTRUDE_BEZIER_ZERO_SCALE 32.0
 
 /* Applying the ray-line implicit L(P) = cross(P - ray_start, ray_direction)
- * to a Bezier curve produces a scalar Bernstein polynomial whose controls
- * are L(P_i).  The convex hull of those controls rejects misses, while the
- * Bernstein variation-diminishing property bounds the number of roots by
- * their sign changes.  Midpoint de Casteljau subdivision isolates roots;
- * bracketed Newton iteration then refines each crossing. */
+ * to a polynomial Bezier produces scalar Bernstein controls L(P_i).  For a
+ * rational Bezier, the homogeneous numerator has controls w_i L(P_i); its
+ * positive denominator cannot introduce or remove roots.  The convex hull
+ * of the scalar controls rejects misses, while the Bernstein
+ * variation-diminishing property bounds the number of roots by their sign
+ * changes.  Midpoint de Casteljau subdivision isolates roots; bracketed
+ * Newton iteration then refines each crossing. */
 struct extrude_bezier_node {
     fastf_t begin;
     fastf_t end;
@@ -229,33 +227,61 @@ bezier_scalar_eval(const fastf_t *values, int degree, fastf_t parameter,
 }
 
 
-static void
-bezier_point_tangent(const point2d_t *controls, int degree,
+static int
+bezier_point_tangent(const struct rt_sketch_bezier_span *bezier,
 	fastf_t parameter, point2d_t point, vect2d_t tangent,
-	point2d_t *work)
+	fastf_t *work)
 {
+    const int degree = bezier->degree;
     int level;
     int control_index;
 
-    for (control_index = 0; control_index <= degree; control_index++)
-	V2MOVE(work[control_index], controls[control_index]);
+    /* Evaluate H(t) = (w*x, w*y, w) by de Casteljau.  Stopping one level
+     * early also yields H'(t) from the final pair of homogeneous points. */
+    for (control_index = 0; control_index <= degree; control_index++) {
+	const fastf_t weight = bezier->weights ?
+	    bezier->weights[control_index] : 1.0;
+	work[3 * control_index + X] =
+	    bezier->ctl_points[control_index][X] * weight;
+	work[3 * control_index + Y] =
+	    bezier->ctl_points[control_index][Y] * weight;
+	work[3 * control_index + Z] = weight;
+    }
     for (level = 1; level < degree; level++) {
 	for (control_index = 0; control_index <= degree - level;
 		control_index++) {
-	    work[control_index][X] =
-		(1.0 - parameter) * work[control_index][X] +
-		parameter * work[control_index + 1][X];
-	    work[control_index][Y] =
-		(1.0 - parameter) * work[control_index][Y] +
-		parameter * work[control_index + 1][Y];
+	    int coordinate;
+	    for (coordinate = X; coordinate <= Z; coordinate++)
+		work[3 * control_index + coordinate] =
+		    (1.0 - parameter) *
+		    work[3 * control_index + coordinate] +
+		    parameter *
+		    work[3 * (control_index + 1) + coordinate];
 	}
     }
-    V2SUB2(tangent, work[1], work[0]);
-    point[X] = (1.0 - parameter) * work[0][X] +
-	parameter * work[1][X];
-    point[Y] = (1.0 - parameter) * work[0][Y] +
-	parameter * work[1][Y];
-    V2SCALE(tangent, tangent, degree);
+    {
+	fastf_t homogeneous[3];
+	fastf_t derivative[3];
+	int coordinate;
+
+	for (coordinate = X; coordinate <= Z; coordinate++) {
+	    homogeneous[coordinate] = (1.0 - parameter) *
+		work[coordinate] + parameter * work[3 + coordinate];
+	    derivative[coordinate] = degree *
+		(work[3 + coordinate] - work[coordinate]);
+	}
+	if (!isfinite(homogeneous[Z]) || homogeneous[Z] <= DBL_MIN)
+	    return -1;
+	point[X] = homogeneous[X] / homogeneous[Z];
+	point[Y] = homogeneous[Y] / homogeneous[Z];
+	/* The quotient-rule numerator H'W - HW' has the tangent direction;
+	 * division by positive W^2 would only rescale it. */
+	tangent[X] = derivative[X] * homogeneous[Z] -
+	    homogeneous[X] * derivative[Z];
+	tangent[Y] = derivative[Y] * homogeneous[Z] -
+	    homogeneous[Y] * derivative[Z];
+    }
+    return 0;
 }
 
 
@@ -307,12 +333,12 @@ bezier_refine_root(const fastf_t *values, int degree, fastf_t begin,
 
 
 static int
-bezier_store_root(const struct extrude_bezier *bezier,
+bezier_store_root(const struct rt_sketch_bezier_span *bezier,
 	const fastf_t *scalar_controls, const point2d_t ray_start,
 	const vect2d_t ray_direction, fastf_t direction_magnitude_sq,
 	fastf_t parameter, fastf_t zero_tolerance, fastf_t *distances,
 	point2d_t *normals, fastf_t *parameters, size_t *root_count,
-	fastf_t *scalar_work, point2d_t *point_work)
+	fastf_t *scalar_work, fastf_t *point_work)
 {
     const fastf_t parameter_tolerance = 128.0 * DBL_EPSILON;
     const fastf_t sample_delta = 1.0e-6;
@@ -334,8 +360,8 @@ bezier_store_root(const struct extrude_bezier *bezier,
     if (*root_count >= MAX_HITS)
 	return -1;
 
-    bezier_point_tangent(bezier->controls, bezier->degree, parameter,
-	point, tangent, point_work);
+    if (bezier_point_tangent(bezier, parameter, point, tangent, point_work))
+	return 0;
     tangent_length = sqrt(MAG2SQ(tangent));
     derivative_cross = tangent[X] * ray_direction[Y] -
 	tangent[Y] * ray_direction[X];
@@ -362,10 +388,11 @@ bezier_store_root(const struct extrude_bezier *bezier,
 	if (!bezier_opposite_signs(before_value, after_value,
 		zero_tolerance))
 	    return 0;
-	bezier_point_tangent(bezier->controls, bezier->degree, before,
-	    before_point, unused_tangent, point_work);
-	bezier_point_tangent(bezier->controls, bezier->degree, after,
-	    after_point, unused_tangent, point_work);
+	if (bezier_point_tangent(bezier, before, before_point,
+		unused_tangent, point_work) ||
+	    bezier_point_tangent(bezier, after, after_point,
+		unused_tangent, point_work))
+	    return 0;
 	V2SUB2(tangent, after_point, before_point);
 	tangent_length = sqrt(MAG2SQ(tangent));
     }
@@ -387,11 +414,11 @@ bezier_store_root(const struct extrude_bezier *bezier,
 static int
 isect_line_bezier(fastf_t *distances, point2d_t *normals,
 	const point2d_t ray_start, const vect2d_t ray_direction,
-	const struct extrude_bezier *bezier)
+	const struct rt_sketch_bezier_span *bezier)
 {
     const size_t inline_stride = EXTRUDE_BEZIER_INLINE_DEGREE + 1;
     const size_t stack_capacity = EXTRUDE_BEZIER_MAX_DEPTH + 1;
-    fastf_t inline_workspace[(EXTRUDE_BEZIER_MAX_DEPTH + 6) *
+    fastf_t inline_workspace[(EXTRUDE_BEZIER_MAX_DEPTH + 7) *
 	(EXTRUDE_BEZIER_INLINE_DEGREE + 1)];
     struct extrude_bezier_node nodes[EXTRUDE_BEZIER_MAX_DEPTH + 1];
     fastf_t parameters[MAX_HITS];
@@ -400,7 +427,7 @@ isect_line_bezier(fastf_t *distances, point2d_t *normals,
     fastf_t *scalar_controls;
     fastf_t *split_work;
     fastf_t *scalar_work;
-    point2d_t *point_work;
+    fastf_t *point_work;
     fastf_t direction_magnitude_sq = MAG2SQ(ray_direction);
     fastf_t maximum_value = 0.0;
     fastf_t zero_tolerance;
@@ -411,15 +438,15 @@ isect_line_bezier(fastf_t *distances, point2d_t *normals,
     int control_index;
     int heap_workspace = 0;
 
-    if (!bezier || bezier->degree < 1 || !bezier->controls ||
+    if (!bezier || bezier->degree < 1 || !bezier->ctl_points ||
 	!isfinite(direction_magnitude_sq) ||
 	direction_magnitude_sq <= SMALL_FASTF)
 	return 0;
     stride = (size_t)bezier->degree + 1;
-    if (stride > SIZE_MAX / (EXTRUDE_BEZIER_MAX_DEPTH + 6) /
+    if (stride > SIZE_MAX / (EXTRUDE_BEZIER_MAX_DEPTH + 7) /
 	    sizeof(fastf_t))
 	return -1;
-    workspace_count = (EXTRUDE_BEZIER_MAX_DEPTH + 6) * stride;
+    workspace_count = (EXTRUDE_BEZIER_MAX_DEPTH + 7) * stride;
     /* Cubics and other ordinary sketch curves stay allocation-free.  Retain
      * exact support for unusual high-degree input with one bounded workspace
      * allocation rather than imposing an arbitrary degree limit. */
@@ -434,17 +461,20 @@ isect_line_bezier(fastf_t *distances, point2d_t *normals,
     scalar_controls = workspace + stack_capacity * stride;
     split_work = scalar_controls + stride;
     scalar_work = split_work + stride;
-    point_work = (point2d_t *)(scalar_work + stride);
-    /* Affine evaluation commutes with Bezier evaluation, so these signed
-     * line values are the Bernstein controls of L(B(t)).  Its roots are
-     * exactly the parameters where the profile curve meets the ray line. */
+    point_work = scalar_work + stride;
+    /* Affine evaluation commutes with polynomial Bezier evaluation.  The
+     * weighted values below are likewise the homogeneous numerator controls
+     * for rational spans, so their roots are exactly the profile/ray-line
+     * intersection parameters. */
     for (control_index = 0; control_index <= bezier->degree;
 	    control_index++) {
-	fastf_t value =
-	    (bezier->controls[control_index][X] - ray_start[X]) *
+	const fastf_t weight = bezier->weights ?
+	    bezier->weights[control_index] : 1.0;
+	fastf_t value = weight *
+	    ((bezier->ctl_points[control_index][X] - ray_start[X]) *
 		ray_direction[Y] -
-	    (bezier->controls[control_index][Y] - ray_start[Y]) *
-		ray_direction[X];
+	    (bezier->ctl_points[control_index][Y] - ray_start[Y]) *
+		ray_direction[X]);
 	node_values[control_index] = value;
 	scalar_controls[control_index] = value;
 	maximum_value = FMAX(maximum_value, fabs(value));
@@ -627,8 +657,8 @@ prepare_extrude_beziers(struct extrude_specific *extr,
     if (!control_count)
 	return 0;
 
-    extr->beziers = (struct extrude_bezier *)bu_calloc(
-	sketch->curve.count, sizeof(struct extrude_bezier),
+    extr->beziers = (struct rt_sketch_bezier_span *)bu_calloc(
+	sketch->curve.count, sizeof(struct rt_sketch_bezier_span),
 	"prepared EXTRUDE Bezier segments");
     extr->bezier_controls = (point2d_t *)bu_calloc(control_count,
 	sizeof(point2d_t), "prepared EXTRUDE Bezier controls");
@@ -637,7 +667,7 @@ prepare_extrude_beziers(struct extrude_specific *extr,
 	const uint32_t *magic =
 	    (const uint32_t *)sketch->curve.segment[segment_index];
 	const struct bezier_seg *segment;
-	struct extrude_bezier *prepared;
+	struct rt_sketch_bezier_span *prepared;
 	int control_index;
 
 	if (*magic != CURVE_BEZIER_MAGIC)
@@ -645,16 +675,114 @@ prepare_extrude_beziers(struct extrude_specific *extr,
 	segment = (const struct bezier_seg *)magic;
 	prepared = &extr->beziers[segment_index];
 	prepared->degree = segment->degree;
-	prepared->controls = &extr->bezier_controls[control_offset];
+	prepared->ctl_points = &extr->bezier_controls[control_offset];
 	for (control_index = 0; control_index <= segment->degree;
 		control_index++) {
 	    int vertex = segment->ctl_points[control_index];
 
-	    V2MOVE(prepared->controls[control_index], extr->verts[vertex]);
+	    V2MOVE(prepared->ctl_points[control_index], extr->verts[vertex]);
 	}
 	control_offset += (size_t)segment->degree + 1;
     }
 
+    return 0;
+}
+
+
+static int
+prepare_extrude_nurbs(struct extrude_specific *extr,
+	const struct rt_sketch_internal *sketch)
+{
+    size_t segment_index;
+    int has_nurb = 0;
+
+    if (!sketch->curve.count)
+	return 0;
+    for (segment_index = 0; segment_index < sketch->curve.count;
+	    segment_index++) {
+	const uint32_t *magic =
+	    (const uint32_t *)sketch->curve.segment[segment_index];
+	if (*magic == CURVE_NURB_MAGIC) {
+	    has_nurb = 1;
+	    break;
+	}
+    }
+    if (!has_nurb)
+	return 0;
+    extr->nurbs = (struct rt_sketch_bezier_curve *)bu_calloc(
+	sketch->curve.count, sizeof(struct rt_sketch_bezier_curve),
+	"prepared EXTRUDE NURBS curves");
+    for (segment_index = 0; segment_index < sketch->curve.count;
+	    segment_index++) {
+	const uint32_t *magic =
+	    (const uint32_t *)sketch->curve.segment[segment_index];
+	struct rt_sketch_bezier_curve *curve;
+
+	if (*magic != CURVE_NURB_MAGIC)
+	    continue;
+	curve = &extr->nurbs[segment_index];
+	if (rt_sketch_nurb_to_beziers(curve, sketch,
+		(const struct nurb_seg *)magic)) {
+	    for (size_t cleanup_index = 0;
+		    cleanup_index <= segment_index; cleanup_index++)
+		rt_sketch_bezier_curve_free(&extr->nurbs[cleanup_index]);
+	    bu_free(extr->nurbs, "prepared EXTRUDE NURBS curves");
+	    extr->nurbs = NULL;
+	    return -1;
+	}
+	for (size_t span_index = 0; span_index < curve->count;
+		span_index++) {
+	    struct rt_sketch_bezier_span *span = &curve->spans[span_index];
+	    for (int control_index = 0; control_index <= span->degree;
+		    control_index++) {
+		point2d_t transformed;
+		transformed[X] =
+		    span->ctl_points[control_index][X] * extr->u_vec[X] +
+		    span->ctl_points[control_index][Y] * extr->v_vec[X];
+		transformed[Y] =
+		    span->ctl_points[control_index][X] * extr->u_vec[Y] +
+		    span->ctl_points[control_index][Y] * extr->v_vec[Y];
+		V2MOVE(span->ctl_points[control_index], transformed);
+	    }
+	}
+    }
+    return 0;
+}
+
+
+static int
+extrude_nurb_bbox(point_t *min, point_t *max,
+	const struct rt_extrude_internal *extrude,
+	const struct rt_sketch_internal *sketch)
+{
+    for (size_t segment_index = 0; segment_index < sketch->curve.count;
+	    segment_index++) {
+	const uint32_t *magic =
+	    (const uint32_t *)sketch->curve.segment[segment_index];
+	struct rt_sketch_bezier_curve curve = {0, NULL};
+
+	if (*magic != CURVE_NURB_MAGIC)
+	    continue;
+	if (rt_sketch_nurb_to_beziers(&curve, sketch,
+		(const struct nurb_seg *)magic))
+	    return -1;
+	for (size_t span_index = 0; span_index < curve.count;
+		span_index++) {
+	    const struct rt_sketch_bezier_span *span =
+		&curve.spans[span_index];
+	    for (int control_index = 0; control_index <= span->degree;
+		    control_index++) {
+		point_t point;
+		VJOIN2(point, extrude->V,
+		    span->ctl_points[control_index][X], extrude->u_vec,
+		    span->ctl_points[control_index][Y], extrude->v_vec);
+		VMINMAX((*min), (*max), point);
+		VADD2(point, point, extrude->h);
+		VMINMAX((*min), (*max), point);
+	    }
+	}
+	rt_sketch_bezier_curve_free(&curve);
+    }
     return 0;
 }
 
@@ -851,6 +979,8 @@ rt_extrude_bbox(struct rt_db_internal *ip, point_t *min, point_t *max, const str
 	}
     }
     bu_free(used, "referenced sketch vertices");
+    if (extrude_nurb_bbox(min, max, eip, skt))
+	return -1;
     curr_vert = skt->vert_count;
 
     /* and the u, v vectors */
@@ -1108,6 +1238,8 @@ rt_extrude_prep(struct soltab *stp, struct rt_db_internal *ip, struct rt_i *rtip
 	VADD2(tmp, tmp, eip->h);
 	VMINMAX(stp->st_min, stp->st_max, tmp);
     }
+    if (extrude_nurb_bbox(&stp->st_min, &stp->st_max, eip, skt))
+	return -1;
     curr_vert = skt->vert_count;
 
     /* and the u, v vectors */
@@ -1155,6 +1287,11 @@ rt_extrude_prep(struct soltab *stp, struct rt_db_internal *ip, struct rt_i *rtip
 	    sizeof(struct extrude_arc), "prepared extrusion arcs");
     if (prepare_extrude_beziers(extr, skt)) {
 	bu_log("ERROR: could not prepare Bezier segments for extrusion (%s)\n",
+	    stp->st_dp->d_namep);
+	return -1;
+    }
+    if (prepare_extrude_nurbs(extr, skt)) {
+	bu_log("ERROR: could not prepare NURBS segments for extrusion (%s)\n",
 	    stp->st_dp->d_namep);
 	return -1;
     }
@@ -1578,6 +1715,8 @@ rt_extrude_shot(struct soltab *stp, struct xray *rp, struct application *ap, str
     fastf_t dists_after[MAX_HITS] = {0.0};
     fastf_t bezier_dists[MAX_HITS] = {0.0};
     point2d_t bezier_normals[MAX_HITS] = {{0.0}};
+    fastf_t span_dists[MAX_HITS] = {0.0};
+    point2d_t span_normals[MAX_HITS] = {{0.0}};
     fastf_t *dists=NULL;
     size_t dist_count = 0;
     size_t hit_count = 0;
@@ -1655,6 +1794,7 @@ rt_extrude_shot(struct soltab *stp, struct xray *rp, struct application *ap, str
 	struct line_seg *lsg;
 	struct carc_seg *csg=NULL;
 	fastf_t diff;
+	normal = NULL;
 
 	switch (*lng) {
 	    case CURVE_LSEG_MAGIC:
@@ -1742,6 +1882,35 @@ rt_extrude_shot(struct soltab *stp, struct xray *rp, struct application *ap, str
 		break;
 
 	    case CURVE_NURB_MAGIC:
+		dist_count = 0;
+		for (size_t span_index = 0;
+			span_index < extr->nurbs[i].count; span_index++) {
+		    code = isect_line_bezier(span_dists, span_normals,
+			ray_start, ray_dir,
+			&extr->nurbs[i].spans[span_index]);
+		    if (code < 0)
+			bu_bomb("Too many Bezier intersections on a NURBS span\n");
+		    for (int span_hit = 0; span_hit < code; span_hit++) {
+			size_t existing;
+			for (existing = 0; existing < dist_count; existing++)
+			    if (NEAR_EQUAL(bezier_dists[existing],
+				    span_dists[span_hit], extr_tol.dist))
+				break;
+			if (existing < dist_count)
+			    continue;
+			if (dist_count >= MAX_HITS)
+			    bu_bomb("Too many NURBS intersections on extrusion\n");
+			bezier_dists[dist_count] = span_dists[span_hit];
+			V2MOVE(bezier_normals[dist_count],
+			    span_normals[span_hit]);
+			dist_count++;
+		    }
+		}
+		if (!dist_count)
+		    continue;
+		dists = bezier_dists;
+		normal = bezier_normals;
+		surfno = NURB_SEG;
 		break;
 	    default:
 		bu_log("Unrecognized segment type in sketch referenced by extrusion (%s)\n",stp->st_dp->d_namep);
@@ -1758,7 +1927,7 @@ rt_extrude_shot(struct soltab *stp, struct xray *rp, struct application *ap, str
 		    size_t n;
 		    for (n=k; n<dist_count-1; n++) {
 			dists[n] = dists[n+1];
-			if (*lng == CURVE_BEZIER_MAGIC) {
+			if (normal) {
 			    V2MOVE(normal[n], normal[n+1]);
 			}
 		    }
@@ -1780,7 +1949,7 @@ rt_extrude_shot(struct soltab *stp, struct xray *rp, struct application *ap, str
 		    size_t n;
 		    for (n=k; n<dist_count-1; n++) {
 			dists[n] = dists[n+1];
-			if (*lng == CURVE_BEZIER_MAGIC) {
+			if (normal) {
 			    V2MOVE(normal[n], normal[n+1]);
 			}
 		    }
@@ -1802,7 +1971,7 @@ rt_extrude_shot(struct soltab *stp, struct xray *rp, struct application *ap, str
 		    size_t n;
 		    for (n=k; n<dist_count-1; n++) {
 			dists[n] = dists[n+1];
-			if (*lng == CURVE_BEZIER_MAGIC)
+			if (normal)
 			    V2MOVE(normal[n], normal[n+1]);
 		    }
 		    dist_count--;
@@ -1863,6 +2032,7 @@ rt_extrude_shot(struct soltab *stp, struct xray *rp, struct application *ap, str
 		    VMOVE(hits[hit_count].hit_vpriv, tmp);
 		    break;
 		case CURVE_BEZIER_MAGIC:
+		case CURVE_NURB_MAGIC:
 		    V2MOVE(hits[hit_count].hit_vpriv, normal[j]);
 		    hits[hit_count].hit_vpriv[Z] = 0.0;
 		    break;
@@ -2017,6 +2187,8 @@ rt_extrude_norm(struct hit *hitp, struct soltab *stp, struct xray *rp)
 	    break;
 	case BEZIER_SEG:
 	case -BEZIER_SEG:
+	case NURB_SEG:
+	case -NURB_SEG:
 	    MAT4X3VEC(hitp->hit_normal, extr->irot, hitp->hit_vpriv);
 	    VUNITIZE(hitp->hit_normal);
 	    break;
@@ -2118,6 +2290,12 @@ rt_extrude_free(struct soltab *stp)
     if (extrude->bezier_controls)
 	bu_free((char *)extrude->bezier_controls,
 	    "prepared EXTRUDE Bezier controls");
+    if (extrude->nurbs) {
+	for (size_t segment_index = 0;
+		segment_index < extrude->crv.count; segment_index++)
+	    rt_sketch_bezier_curve_free(&extrude->nurbs[segment_index]);
+	bu_free(extrude->nurbs, "prepared EXTRUDE NURBS curves");
+    }
     rt_curve_free(&(extrude->crv));
     BU_PUT(extrude, struct extrude_specific);
 }

@@ -45,12 +45,47 @@ struct rt_sketch_edit {
     int v_pos_valid;    /* non-zero when v_pos holds a pending proximity query */
 };
 
+/** An independently owned polynomial or rational Bezier span.
+ *
+ * Control points are Euclidean.  A NULL weights array denotes a polynomial
+ * span; otherwise every weight is finite, positive, and normalized by a
+ * common scale.
+ */
+struct rt_sketch_bezier_span {
+    int degree;
+    point2d_t *ctl_points;
+    fastf_t *weights;
+};
+
+/** The non-empty knot spans of a NURBS curve in exact Bezier form. */
+struct rt_sketch_bezier_curve {
+    size_t count;
+    struct rt_sketch_bezier_span *spans;
+};
+
 RT_EXPORT extern int rt_check_curve(const struct rt_curve *crv,
 				    const struct rt_sketch_internal *skt,
 				    int noisy);
 
 RT_EXPORT extern void rt_sketch_bounds(struct rt_sketch_internal *sketch,
 				       fastf_t *bounds);
+
+/**
+ * Convert a sketch NURBS segment into exact polynomial or rational Bezier
+ * spans.  Rational sketch vertices are interpreted as homogeneous numerator
+ * coordinates and returned as Euclidean controls with separate weights.
+ *
+ * Returns zero on success.  The result is initialized to empty on entry and
+ * must be released with rt_sketch_bezier_curve_free() after success.
+ */
+RT_EXPORT extern int rt_sketch_nurb_to_beziers(
+	struct rt_sketch_bezier_curve *result,
+	const struct rt_sketch_internal *sketch,
+	const struct nurb_seg *segment);
+
+/** Release all storage owned by a mapped Bezier curve and reset it. */
+RT_EXPORT extern void rt_sketch_bezier_curve_free(
+	struct rt_sketch_bezier_curve *curve);
 
 RT_EXPORT extern void rt_curve_reverse_segment(uint32_t *lng);
 RT_EXPORT extern void rt_curve_order_segments(struct rt_curve *crv);

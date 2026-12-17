@@ -21,6 +21,7 @@
 #include "raytrace.h"
 #include "rt/func.h"
 #include "rt/geom.h"
+#include "rt/primitives/sketch.h"
 #include "wdb.h"
 
 #define MAX_TEST_PARTITIONS 8
@@ -375,6 +376,94 @@ make_arc_circle(struct rt_wdb *wdbp)
 
 
 static int
+make_nurb_circle(struct rt_wdb *wdbp)
+{
+    const fastf_t root_half = 0.7071067811865475244;
+    point2d_t vertices[9] = {
+	{1.0, 0.0}, {root_half, root_half}, {0.0, 1.0},
+	{-root_half, root_half}, {-1.0, 0.0},
+	{-root_half, -root_half}, {0.0, -1.0},
+	{root_half, -root_half}, {1.0, 0.0}
+    };
+    int controls[9] = {0, 1, 2, 3, 4, 5, 6, 7, 8};
+    fastf_t knots[12] = {
+	0.0, 0.0, 0.0, 0.25, 0.25, 0.5,
+	0.5, 0.75, 0.75, 1.0, 1.0, 1.0
+    };
+    fastf_t weights[9] = {
+	1.0, root_half, 1.0, root_half, 1.0,
+	root_half, 1.0, root_half, 1.0
+    };
+    struct nurb_seg nurb = {};
+    void *segments[1] = {&nurb};
+    int reverse[1] = {0};
+    struct rt_sketch_internal sketch = {};
+    struct rt_sketch_bezier_curve mapped = {};
+    point_t base = VINIT_ZERO;
+    vect_t height;
+    vect_t u_axis;
+    vect_t v_axis;
+    int failed = 0;
+
+    nurb.magic = CURVE_NURB_MAGIC;
+    nurb.order = 3;
+    nurb.pt_type = RT_NURB_MAKE_PT_TYPE(3, 2, 1);
+    nurb.k.k_size = 12;
+    nurb.k.knots = knots;
+    nurb.c_size = 9;
+    nurb.ctl_points = controls;
+    nurb.weights = weights;
+    sketch.magic = RT_SKETCH_INTERNAL_MAGIC;
+    sketch.vert_count = 9;
+    sketch.verts = vertices;
+    sketch.curve.count = 1;
+    sketch.curve.reverse = reverse;
+    sketch.curve.segment = segments;
+
+    if (rt_sketch_nurb_to_beziers(&mapped, &sketch, &nurb) ||
+	mapped.count != 4) {
+	bu_log("ERROR: rational circle did not map to four Bezier spans\n");
+	failed = 1;
+    }
+    for (size_t span_index = 0; span_index < mapped.count; span_index++) {
+	const struct rt_sketch_bezier_span *span =
+	    &mapped.spans[span_index];
+	if (span->degree != 2 || !span->weights ||
+	    !NEAR_EQUAL(span->weights[0], 1.0, ROOT_TOLERANCE) ||
+	    !NEAR_EQUAL(span->weights[1], root_half, ROOT_TOLERANCE) ||
+	    !NEAR_EQUAL(span->weights[2], 1.0, ROOT_TOLERANCE)) {
+	    bu_log("ERROR: rational circle span %zu has incorrect weights\n",
+		span_index);
+	    failed = 1;
+	}
+    }
+    rt_sketch_bezier_curve_free(&mapped);
+    knots[4] = 0.1;
+    if (!rt_sketch_nurb_to_beziers(&mapped, &sketch, &nurb)) {
+	bu_log("ERROR: decreasing NURBS knots were accepted\n");
+	failed = 1;
+	rt_sketch_bezier_curve_free(&mapped);
+    }
+    knots[4] = 0.25;
+    weights[1] = 0.0;
+    if (!rt_sketch_nurb_to_beziers(&mapped, &sketch, &nurb)) {
+	bu_log("ERROR: zero NURBS weight was accepted\n");
+	failed = 1;
+	rt_sketch_bezier_curve_free(&mapped);
+    }
+    weights[1] = root_half;
+    if (failed)
+	return -1;
+
+    VSET(height, 0.0, 0.0, 1.0);
+    VSET(u_axis, 1.0, 0.0, 0.0);
+    VSET(v_axis, 0.0, 1.0, 0.0);
+    return write_extrude(wdbp, "nurb_circle", &sketch, base,
+	height, u_axis, v_axis);
+}
+
+
+static int
 make_tgc_circle(struct rt_wdb *wdbp)
 {
     point_t base = VINIT_ZERO;
@@ -544,16 +633,17 @@ cubic_circle_x(fastf_t ordinate)
 static int
 check_circle_agreement(struct db_i *dbip)
 {
-    const char *names[3] = {
-	"bezier_circle.r", "arc_circle.r", "tgc_circle.r"
+    const char *names[4] = {
+	"bezier_circle.r", "nurb_circle.r", "arc_circle.r",
+	"tgc_circle.r"
     };
     const fastf_t ordinates[] = {0.0, 0.25, 0.5, 0.75, 0.99};
-    struct prepared_region prepared[3];
+    struct prepared_region prepared[4];
     size_t object_index;
     size_t ordinate_index;
     int failures = 0;
 
-    for (object_index = 0; object_index < 3; object_index++) {
+    for (object_index = 0; object_index < 4; object_index++) {
 	if (prepare_region(&prepared[object_index], dbip,
 		names[object_index]))
 	    return 1;
@@ -561,17 +651,19 @@ check_circle_agreement(struct db_i *dbip)
     for (ordinate_index = 0;
 	    ordinate_index < sizeof(ordinates) / sizeof(ordinates[0]);
 	    ordinate_index++) {
-	struct shot_result result[3];
+	struct shot_result result[4];
 	fastf_t bezier_x = cubic_circle_x(ordinates[ordinate_index]);
+	fastf_t circle_x = sqrt(1.0 -
+	    ordinates[ordinate_index] * ordinates[ordinate_index]);
 	point_t origin;
 	vect_t direction;
 
 	VSET(origin, -2.0, ordinates[ordinate_index], 0.5);
 	VSET(direction, 1.0, 0.0, 0.0);
-	for (object_index = 0; object_index < 3; object_index++)
+	for (object_index = 0; object_index < 4; object_index++)
 	    shoot_region(&prepared[object_index], origin, direction,
 		&result[object_index]);
-	for (object_index = 0; object_index < 3; object_index++) {
+	for (object_index = 0; object_index < 4; object_index++) {
 	    if (result[object_index].count != 1) {
 		bu_log("ERROR: %s y=%g produced %zu partitions\n",
 		    names[object_index], ordinates[ordinate_index],
@@ -580,7 +672,7 @@ check_circle_agreement(struct db_i *dbip)
 	    }
 	}
 	if (result[0].count == 1 && result[1].count == 1 &&
-		result[2].count == 1) {
+		result[2].count == 1 && result[3].count == 1) {
 	    fastf_t measured_x = result[0].partitions[0].out_distance - 2.0;
 	    fastf_t measured_radius = sqrt(measured_x * measured_x +
 		ordinates[ordinate_index] * ordinates[ordinate_index]);
@@ -595,15 +687,33 @@ check_circle_agreement(struct db_i *dbip)
 		measured_radius, 1.0, CIRCLE_RADIAL_TOLERANCE);
 	    failures += check_distance("Bezier/arc circle entry",
 		result[0].partitions[0].in_distance,
-		result[1].partitions[0].in_distance,
+		result[2].partitions[0].in_distance,
 		CIRCLE_CHORD_TOLERANCE);
 	    failures += check_distance("Bezier/TGC circle exit",
 		result[0].partitions[0].out_distance,
-		result[2].partitions[0].out_distance,
+		result[3].partitions[0].out_distance,
 		CIRCLE_CHORD_TOLERANCE);
+	    failures += check_distance("NURBS circle entry",
+		result[1].partitions[0].in_distance, 2.0 - circle_x,
+		ROOT_TOLERANCE);
+	    failures += check_distance("NURBS circle exit",
+		result[1].partitions[0].out_distance, 2.0 + circle_x,
+		ROOT_TOLERANCE);
+	    failures += check_distance("NURBS circle normal x",
+		result[1].partitions[0].out_normal[X], circle_x,
+		ROOT_TOLERANCE);
+	    failures += check_distance("NURBS circle normal y",
+		result[1].partitions[0].out_normal[Y],
+		ordinates[ordinate_index], ROOT_TOLERANCE);
+	    failures += check_distance("NURBS/arc circle entry",
+		result[1].partitions[0].in_distance,
+		result[2].partitions[0].in_distance, ROOT_TOLERANCE);
+	    failures += check_distance("NURBS/TGC circle exit",
+		result[1].partitions[0].out_distance,
+		result[3].partitions[0].out_distance, ROOT_TOLERANCE);
 	}
     }
-    for (object_index = 0; object_index < 3; object_index++)
+    for (object_index = 0; object_index < 4; object_index++)
 	free_region(&prepared[object_index]);
     return failures;
 }
@@ -790,6 +900,8 @@ run_benchmarks(struct db_i *dbip)
     printf("\nCircle profile:\n");
     failures += benchmark_object(dbip, "bezier_circle.r",
 	"Bezier EXTRUDE", 1) != 0;
+    failures += benchmark_object(dbip, "nurb_circle.r",
+	"NURBS EXTRUDE", 1) != 0;
     failures += benchmark_object(dbip, "arc_circle.r",
 	"Circle EXTRUDE", 1) != 0;
     failures += benchmark_object(dbip, "tgc_circle.r", "TGC cylinder",
@@ -827,6 +939,7 @@ main(int argc, char **argv)
 	make_parabola(wdbp, "parabola9", 9, 1.0, origin) ||
 	make_parabola(wdbp, "parabola_large", 3, 1.0e6, translated) ||
 	make_multi_root(wdbp) || make_bezier_circle(wdbp) ||
+	make_nurb_circle(wdbp) ||
 	make_arc_circle(wdbp) || make_tgc_circle(wdbp)) {
 	wdb_close(wdbp);
 	return 1;

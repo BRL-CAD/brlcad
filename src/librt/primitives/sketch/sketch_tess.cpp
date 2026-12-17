@@ -31,6 +31,7 @@
 
 #include "raytrace.h"
 #include "rt/geom.h"
+#include "rt/primitives/sketch.h"
 #include "vmath.h"
 
 
@@ -86,6 +87,143 @@ bezier_twice_area(const struct rt_sketch_internal *sketch,
 	}
     }
     return (fastf_t)integral;
+}
+
+
+static fastf_t
+bezier_span_polynomial_twice_area(
+	const struct rt_sketch_bezier_span *span)
+{
+    const int degree = span->degree;
+    long double integral = 0.0L;
+
+    for (int control_index = 0; control_index <= degree;
+	    control_index++) {
+	for (int derivative_index = 0; derivative_index < degree;
+		derivative_index++) {
+	    const long double product_integral =
+		binomial_coefficient(degree, control_index) *
+		binomial_coefficient(degree - 1, derivative_index) /
+		(2.0L * degree * binomial_coefficient(2 * degree - 1,
+		control_index + derivative_index));
+	    const long double derivative_x = degree *
+		(span->ctl_points[derivative_index + 1][X] -
+		 span->ctl_points[derivative_index][X]);
+	    const long double derivative_y = degree *
+		(span->ctl_points[derivative_index + 1][Y] -
+		 span->ctl_points[derivative_index][Y]);
+
+	    integral += (span->ctl_points[control_index][X] *
+		derivative_y - span->ctl_points[control_index][Y] *
+		derivative_x) * product_integral;
+	}
+    }
+    return (fastf_t)integral;
+}
+
+
+struct sketch_homogeneous_point {
+    fastf_t coordinates[3];
+};
+
+
+static fastf_t
+rational_bezier_area_integrand(
+	const struct rt_sketch_bezier_span *span, fastf_t parameter,
+	struct sketch_homogeneous_point *work)
+{
+    for (int control_index = 0; control_index <= span->degree;
+	    control_index++) {
+	const fastf_t weight = span->weights[control_index];
+	work[control_index].coordinates[X] =
+	    span->ctl_points[control_index][X] * weight;
+	work[control_index].coordinates[Y] =
+	    span->ctl_points[control_index][Y] * weight;
+	work[control_index].coordinates[Z] = weight;
+    }
+    for (int level = 1; level < span->degree; level++) {
+	for (int control_index = 0;
+		control_index <= span->degree - level; control_index++) {
+	    for (int coordinate = X; coordinate <= Z; coordinate++)
+		work[control_index].coordinates[coordinate] =
+		    (1.0 - parameter) *
+		    work[control_index].coordinates[coordinate] +
+		    parameter *
+		    work[control_index + 1].coordinates[coordinate];
+	}
+    }
+    fastf_t homogeneous[3];
+    fastf_t derivative[3];
+    for (int coordinate = X; coordinate <= Z; coordinate++) {
+	homogeneous[coordinate] = (1.0 - parameter) *
+	    work[0].coordinates[coordinate] + parameter *
+	    work[1].coordinates[coordinate];
+	derivative[coordinate] = span->degree *
+	    (work[1].coordinates[coordinate] -
+	     work[0].coordinates[coordinate]);
+    }
+    /* For p = (X/W, Y/W), the W' terms cancel in x*y' - y*x'. */
+    return (homogeneous[X] * derivative[Y] -
+	homogeneous[Y] * derivative[X]) /
+	(homogeneous[Z] * homogeneous[Z]);
+}
+
+
+static fastf_t
+adaptive_area_integral(const struct rt_sketch_bezier_span *span,
+	fastf_t begin, fastf_t end, fastf_t begin_value,
+	fastf_t midpoint_value, fastf_t end_value, fastf_t whole,
+	fastf_t tolerance, int depth,
+	struct sketch_homogeneous_point *work)
+{
+    const fastf_t midpoint = 0.5 * (begin + end);
+    const fastf_t left_midpoint = 0.5 * (begin + midpoint);
+    const fastf_t right_midpoint = 0.5 * (midpoint + end);
+    const fastf_t left_midpoint_value =
+	rational_bezier_area_integrand(span, left_midpoint, work);
+    const fastf_t right_midpoint_value =
+	rational_bezier_area_integrand(span, right_midpoint, work);
+    const fastf_t left = (midpoint - begin) / 6.0 *
+	(begin_value + 4.0 * left_midpoint_value + midpoint_value);
+    const fastf_t right = (end - midpoint) / 6.0 *
+	(midpoint_value + 4.0 * right_midpoint_value + end_value);
+    const fastf_t difference = left + right - whole;
+
+    /* Adaptive Simpson comparison supplies a fourth-order error estimate;
+     * Richardson correction divides the split/whole difference by 15. */
+    if (depth <= 0 || fabs(difference) <= 15.0 * tolerance)
+	return left + right + difference / 15.0;
+    return adaptive_area_integral(span, begin, midpoint, begin_value,
+	left_midpoint_value, midpoint_value, left, 0.5 * tolerance,
+	depth - 1, work) +
+	adaptive_area_integral(span, midpoint, end, midpoint_value,
+	    right_midpoint_value, end_value, right, 0.5 * tolerance,
+	    depth - 1, work);
+}
+
+
+static fastf_t
+bezier_span_twice_area(const struct rt_sketch_bezier_span *span)
+{
+    const fastf_t integration_tolerance = 1.0e-12;
+    const int maximum_depth = 20;
+
+    if (!span->weights)
+	return bezier_span_polynomial_twice_area(span);
+    std::vector<sketch_homogeneous_point> work(
+	(size_t)span->degree + 1);
+    const fastf_t begin_value = rational_bezier_area_integrand(span, 0.0,
+	work.data());
+    const fastf_t midpoint_value = rational_bezier_area_integrand(span, 0.5,
+	work.data());
+    const fastf_t end_value = rational_bezier_area_integrand(span, 1.0,
+	work.data());
+    const fastf_t whole = (begin_value + 4.0 * midpoint_value +
+	end_value) / 6.0;
+    return adaptive_area_integral(span, 0.0, 1.0, begin_value,
+	midpoint_value, end_value, whole,
+	integration_tolerance * FMAX(1.0, fabs(whole)), maximum_depth,
+	work.data());
 }
 
 
@@ -318,6 +456,154 @@ rt_sketch_bezier_bounds(fastf_t *bounds,
 
 
 extern "C" void
+rt_sketch_bezier_curve_free(struct rt_sketch_bezier_curve *curve)
+{
+    if (!curve)
+	return;
+    for (size_t span_index = 0; span_index < curve->count; span_index++) {
+	if (curve->spans[span_index].ctl_points)
+	    bu_free(curve->spans[span_index].ctl_points,
+		"sketch Bezier controls");
+	if (curve->spans[span_index].weights)
+	    bu_free(curve->spans[span_index].weights,
+		"sketch Bezier weights");
+    }
+    if (curve->spans)
+	bu_free(curve->spans, "sketch Bezier spans");
+    curve->count = 0;
+    curve->spans = NULL;
+}
+
+
+extern "C" int
+rt_sketch_nurb_to_beziers(struct rt_sketch_bezier_curve *result,
+	const struct rt_sketch_internal *sketch,
+	const struct nurb_seg *segment)
+{
+    std::vector<ON_BezierCurve> beziers;
+    const bool rational = segment &&
+	RT_NURB_IS_PT_RATIONAL(segment->pt_type);
+
+    if (!result)
+	return -1;
+    result->count = 0;
+    result->spans = NULL;
+    if (!sketch || !segment || segment->order < 2 ||
+	segment->c_size < segment->order || !segment->ctl_points ||
+	!segment->k.knots ||
+	segment->k.k_size != segment->c_size + segment->order ||
+	(rational && !segment->weights))
+	return -1;
+    for (int knot_index = 0; knot_index < segment->k.k_size;
+	    knot_index++) {
+	if (!isfinite(segment->k.knots[knot_index]) ||
+	    (knot_index && segment->k.knots[knot_index] <
+	    segment->k.knots[knot_index - 1]))
+	    return -1;
+    }
+    if (!(segment->k.knots[segment->order - 1] <
+	    segment->k.knots[segment->c_size]))
+	return -1;
+
+    /* A rational sketch stores the homogeneous numerators w*x and w*y in
+     * its vertex table, with w in the parallel weights array. */
+    ON_NurbsCurve nurbs(2, rational, segment->order, segment->c_size);
+    for (int knot_index = 1; knot_index < segment->k.k_size - 1;
+	    knot_index++)
+	if (!nurbs.SetKnot(knot_index - 1, segment->k.knots[knot_index]))
+	    return -1;
+    for (int control_index = 0; control_index < segment->c_size;
+	    control_index++) {
+	const int vertex_index = segment->ctl_points[control_index];
+	if (vertex_index < 0 || (size_t)vertex_index >= sketch->vert_count ||
+	    !isfinite(sketch->verts[vertex_index][X]) ||
+	    !isfinite(sketch->verts[vertex_index][Y]))
+	    return -1;
+	if (rational) {
+	    const fastf_t weight = segment->weights[control_index];
+	    double homogeneous[3] = {sketch->verts[vertex_index][X],
+		sketch->verts[vertex_index][Y], weight};
+	    if (!isfinite(weight) || weight <= DBL_MIN ||
+		!nurbs.SetCV(control_index, ON::homogeneous_rational,
+		    homogeneous))
+		return -1;
+	} else {
+	    double point[2] = {sketch->verts[vertex_index][X],
+		sketch->verts[vertex_index][Y]};
+	    if (!nurbs.SetCV(control_index, ON::not_rational, point))
+		return -1;
+	}
+    }
+    if (!nurbs.IsValid())
+	return -1;
+
+    /* Knot insertion is implicit in ConvertSpanToBezier.  Skip zero-width
+     * knot intervals because they have no geometric image. */
+    for (int span_index = 0;
+	    span_index <= nurbs.CVCount() - nurbs.Order(); span_index++) {
+	if (!(nurbs.Knot(span_index + nurbs.Order() - 2) <
+	    nurbs.Knot(span_index + nurbs.Order() - 1)))
+	    continue;
+	beziers.emplace_back();
+	if (!nurbs.ConvertSpanToBezier(span_index, beziers.back()))
+	    return -1;
+    }
+    if (beziers.empty())
+	return -1;
+
+    result->count = beziers.size();
+    result->spans = (struct rt_sketch_bezier_span *)bu_calloc(
+	result->count, sizeof(struct rt_sketch_bezier_span),
+	"sketch Bezier spans");
+    for (size_t span_index = 0; span_index < result->count;
+	    span_index++) {
+	const ON_BezierCurve &bezier = beziers[span_index];
+	struct rt_sketch_bezier_span *span = &result->spans[span_index];
+	fastf_t weight_scale = 1.0;
+
+	span->degree = bezier.Degree();
+	span->ctl_points = (point2d_t *)bu_calloc(
+	    (size_t)span->degree + 1, sizeof(point2d_t),
+	    "sketch Bezier controls");
+	if (bezier.IsRational()) {
+	    span->weights = (fastf_t *)bu_calloc(
+		(size_t)span->degree + 1, sizeof(fastf_t),
+		"sketch Bezier weights");
+	    weight_scale = 0.0;
+	    for (int control_index = 0; control_index <= span->degree;
+		    control_index++) {
+		ON_4dPoint control;
+		if (!bezier.GetCV(control_index, control) ||
+		    !isfinite(control.w) || control.w <= DBL_MIN) {
+		    rt_sketch_bezier_curve_free(result);
+		    return -1;
+		}
+		weight_scale = FMAX(weight_scale, control.w);
+	    }
+	}
+	/* Convert homogeneous controls back to Euclidean points.  Uniform weight
+	 * scaling leaves a rational curve unchanged, so normalize by the largest
+	 * weight to keep later Bernstein calculations well scaled. */
+	for (int control_index = 0; control_index <= span->degree;
+		control_index++) {
+	    ON_4dPoint control;
+	    if (!bezier.GetCV(control_index, control) ||
+		!isfinite(control.x) || !isfinite(control.y) ||
+		!isfinite(control.w) || control.w <= DBL_MIN) {
+		rt_sketch_bezier_curve_free(result);
+		return -1;
+	    }
+	    V2SET(span->ctl_points[control_index], control.x / control.w,
+		control.y / control.w);
+	    if (span->weights)
+		span->weights[control_index] = control.w / weight_scale;
+	}
+    }
+    return 0;
+}
+
+
+extern "C" void
 rt_sketch_surf_area(fastf_t *area, const struct rt_db_internal *ip)
 {
     const struct rt_sketch_internal *sketch;
@@ -353,7 +639,18 @@ rt_sketch_surf_area(fastf_t *area, const struct rt_db_internal *ip)
 		twice_area += direction * bezier_twice_area(sketch,
 		    (const struct bezier_seg *)magic);
 		break;
-	    case CURVE_NURB_MAGIC:
+	    case CURVE_NURB_MAGIC: {
+		struct rt_sketch_bezier_curve curve = {0, NULL};
+		if (!rt_sketch_nurb_to_beziers(&curve, sketch,
+			(const struct nurb_seg *)magic)) {
+		    for (size_t span_index = 0; span_index < curve.count;
+			    span_index++)
+			twice_area += direction *
+			    bezier_span_twice_area(&curve.spans[span_index]);
+		    rt_sketch_bezier_curve_free(&curve);
+		}
+		break;
+	    }
 	    default:
 		break;
 	}

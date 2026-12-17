@@ -180,6 +180,66 @@ check_circle_area(void)
 
 
 static int
+check_nurb_circle(void)
+{
+    const fastf_t root_half = 0.7071067811865475244;
+    point2d_t vertices[9] = {
+	{1.0, 0.0}, {root_half, root_half}, {0.0, 1.0},
+	{-root_half, root_half}, {-1.0, 0.0},
+	{-root_half, -root_half}, {0.0, -1.0},
+	{root_half, -root_half}, {1.0, 0.0}
+    };
+    int controls[9] = {0, 1, 2, 3, 4, 5, 6, 7, 8};
+    fastf_t knots[12] = {
+	0.0, 0.0, 0.0, 0.25, 0.25, 0.5,
+	0.5, 0.75, 0.75, 1.0, 1.0, 1.0
+    };
+    fastf_t weights[9] = {
+	1.0, root_half, 1.0, root_half, 1.0,
+	root_half, 1.0, root_half, 1.0
+    };
+    struct nurb_seg nurb = {};
+    void *segments[1] = {&nurb};
+    int reverse[1] = {0};
+    struct rt_sketch_internal sketch;
+    struct rt_db_internal internal;
+    fastf_t bounds[4];
+    fastf_t area = 0.0;
+    int failures = 0;
+
+    nurb.magic = CURVE_NURB_MAGIC;
+    nurb.order = 3;
+    nurb.pt_type = RT_NURB_MAKE_PT_TYPE(3, 2, 1);
+    nurb.k.k_size = 12;
+    nurb.k.knots = knots;
+    nurb.c_size = 9;
+    nurb.ctl_points = controls;
+    nurb.weights = weights;
+    initialize_sketch(&sketch, vertices, 9, segments, reverse, 1);
+    initialize_internal(&internal, &sketch);
+    if (rt_check_curve(&sketch.curve, &sketch, 0))
+	failures++;
+    rt_sketch_bounds(&sketch, bounds);
+    internal.idb_meth->ft_surf_area(&area, &internal);
+    failures += check_near("NURBS circle minimum x", bounds[0], -1.0,
+	TEST_TOLERANCE);
+    failures += check_near("NURBS circle maximum x", bounds[1], 1.0,
+	TEST_TOLERANCE);
+    failures += check_near("NURBS circle minimum y", bounds[2], -1.0,
+	TEST_TOLERANCE);
+    failures += check_near("NURBS circle maximum y", bounds[3], 1.0,
+	TEST_TOLERANCE);
+    failures += check_near("NURBS circle area", area, M_PI,
+	TEST_TOLERANCE);
+    weights[1] = 0.0;
+    if (!rt_check_curve(&sketch.curve, &sketch, 0))
+	failures++;
+    bu_avs_free(&internal.idb_avs);
+    return failures;
+}
+
+
+static int
 check_tessellation(void)
 {
     point2d_t vertices[3] = {{0.0, 0.0}, {1.0, 2.0}, {2.0, 0.0}};
@@ -297,6 +357,7 @@ main(int UNUSED(argc), const char **argv)
     failures = check_bounds_and_area();
     failures += check_high_degree_area();
     failures += check_circle_area();
+    failures += check_nurb_circle();
     failures += check_tessellation();
     failures += check_validity();
     if (failures)

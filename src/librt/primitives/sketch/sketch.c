@@ -118,11 +118,40 @@ rt_check_curve(const struct rt_curve *crv, const struct rt_sketch_internal *skt,
 		break;
 	    case CURVE_NURB_MAGIC:
 		nsg = (struct nurb_seg *)lng;
+	    if (nsg->order < 2 || nsg->c_size < nsg->order ||
+		!nsg->ctl_points || !nsg->k.knots ||
+		nsg->k.k_size != nsg->c_size + nsg->order ||
+		(RT_NURB_IS_PT_RATIONAL(nsg->pt_type) && !nsg->weights)) {
+		ret++;
+		break;
+	    }
+	    for (j = 0; j < (size_t)nsg->k.k_size; j++) {
+		if (!isfinite(nsg->k.knots[j]) ||
+		    (j && nsg->k.knots[j] < nsg->k.knots[j - 1])) {
+		    ret++;
+		    break;
+		}
+	    }
+	    if (j < (size_t)nsg->k.k_size)
+		break;
+	    if (!(nsg->k.knots[nsg->order - 1] <
+		    nsg->k.knots[nsg->c_size])) {
+		ret++;
+		break;
+	    }
 		for (j=0; j<(size_t)nsg->c_size; j++) {
 		    if ((size_t)nsg->ctl_points[j] >= skt->vert_count) {
 			ret++;
 			break;
 		    }
+		if (!isfinite(skt->verts[nsg->ctl_points[j]][X]) ||
+		    !isfinite(skt->verts[nsg->ctl_points[j]][Y]) ||
+		    (RT_NURB_IS_PT_RATIONAL(nsg->pt_type) &&
+		     (!isfinite(nsg->weights[j]) ||
+		      nsg->weights[j] <= DBL_MIN))) {
+		    ret++;
+		    break;
+		}
 		}
 		break;
 	    case CURVE_BEZIER_MAGIC:
@@ -457,11 +486,22 @@ rt_sketch_bounds(struct rt_sketch_internal *sk, fastf_t *bounds)
 		break;
 	    case CURVE_NURB_MAGIC:
 		nsg = (struct nurb_seg *)lng;
-		for (j=0; j < nsg->c_size; j++) {
-		    V_MIN(bounds[0], sk->verts[nsg->ctl_points[j]][X]);
-		    V_MAX(bounds[1], sk->verts[nsg->ctl_points[j]][X]);
-		    V_MIN(bounds[2], sk->verts[nsg->ctl_points[j]][Y]);
-		    V_MAX(bounds[3], sk->verts[nsg->ctl_points[j]][Y]);
+	    {
+		struct rt_sketch_bezier_curve curve = {0, NULL};
+		if (rt_sketch_nurb_to_beziers(&curve, sk, nsg))
+		    break;
+		for (size_t span_index = 0; span_index < curve.count;
+			span_index++) {
+		    const struct rt_sketch_bezier_span *span =
+			&curve.spans[span_index];
+		    for (j = 0; j <= span->degree; j++) {
+			V_MIN(bounds[0], span->ctl_points[j][X]);
+			V_MAX(bounds[1], span->ctl_points[j][X]);
+			V_MIN(bounds[2], span->ctl_points[j][Y]);
+			V_MAX(bounds[3], span->ctl_points[j][Y]);
+		    }
+		}
+		rt_sketch_bezier_curve_free(&curve);
 		}
 		break;
 	    default:
