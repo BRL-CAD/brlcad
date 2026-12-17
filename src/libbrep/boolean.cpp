@@ -12936,6 +12936,67 @@ struct BooleanNodeEdges {
 };
 
 
+// Two narrow material sectors meeting at a point can both be too
+// small to sample. Follow each outgoing path through already unique
+// endpoint matches. If all paths return here, joining different paths
+// would visit this vertex twice in one loop. Also require the return
+// ray to bound the same sector in angular order. Material is on the
+// left, so the incoming ray must be next counterclockwise.
+static bool
+match_returning_paths(BooleanArrangement &arrangement, size_t node,
+    const std::vector<BooleanArrangement::EndpointIncidence> &incidences)
+{
+    std::vector<const BooleanArrangement::EndpointIncidence *> rays;
+    for (const auto &entry : incidences) {
+	const auto &edge = arrangement.edges[entry.edge_index];
+	if (!edge.selected)
+	    continue;
+	if (!std::isfinite(entry.angle) || edge.segment.from.HasSameTopologyNode(edge.segment.to))
+	    return false;
+	rays.push_back(&entry);
+    }
+
+    if (rays.empty())
+	return false;
+    std::set<size_t> visited;
+    for (size_t i = 0; i < rays.size(); ++i) {
+	const auto &start = *rays[i];
+	const auto &next = *rays[(i + 1) % rays.size()];
+	const double angle = next.angle - start.angle;
+	if (start.outgoing == next.outgoing || ON_NearZero(angle, ON_ZERO_TOLERANCE) ||
+	    ON_NearZero(angle + ON_2PI, ON_ZERO_TOLERANCE))
+	    return false;
+	if (!start.outgoing)
+	    continue;
+
+	size_t current = start.edge_index;
+	while (current != next.edge_index) {
+	    if (!visited.insert(current).second)
+		return false;
+	    const size_t end = arrangement.edges[current].segment.to.node_id;
+	    const auto at = arrangement.endpoint_incidences.find(end);
+	    BooleanNodeEdges edges;
+	    std::vector<size_t> matches;
+	    if (end == node || at == arrangement.endpoint_incidences.end() ||
+		!edges.Collect(arrangement, at->second) || !edges.UniquePairs(arrangement, matches))
+		return false;
+	    const auto incoming = std::find(edges.incoming.begin(), edges.incoming.end(), current);
+	    if (incoming == edges.incoming.end())
+		return false;
+	    current = matches[std::distance(edges.incoming.begin(), incoming)];
+	}
+    }
+
+    for (size_t i = 0; i < rays.size(); ++i) {
+	if (!rays[i]->outgoing)
+	    continue;
+	const size_t incoming = rays[(i + 1) % rays.size()]->edge_index;
+	arrangement.edges[incoming].next_edge = rays[i]->edge_index;
+    }
+    return true;
+}
+
+
 /* A selected boundary edge must participate in a directed cycle of locally
  * certified material transitions.  Tolerance-scale slivers can leave a
  * balanced set of selected edges whose only possible continuation crosses a
@@ -13277,6 +13338,12 @@ build_arrangement_transitions(BooleanArrangement &arrangement,
 		++outgoing_candidate_counts[outgoing_index];
 	    }
 	}
+
+	// Never override a competing material transition.
+	if (std::all_of(incoming_candidate_counts.begin(), incoming_candidate_counts.end(),
+		[](size_t count) { return count == 0; }) &&
+	    match_returning_paths(arrangement, node->first, node->second))
+	    continue;
 
 	bool missing_candidate = false;
 	for (size_t incoming_index = 0; incoming_index < edge_count;

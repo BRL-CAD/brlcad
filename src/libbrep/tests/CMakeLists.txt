@@ -1091,6 +1091,13 @@ foreach(order forward reverse)
     --require-faces 18 --require-trim-closure --require-material-match
     --ray-tolerance 0.000005
   )
+  # Below the same walls two tapering patches touch at a single
+  # point. The shortest sampled sector misses the narrow tip.
+  add_brep_boolean_success_case(
+    brep_boolean_wall_return_${order} brep_boolean_wall_cut return_${order}.r
+    --require-faces 24 --require-trim-closure --require-material-match
+    --ray-tolerance 0.000005
+  )
 endforeach()
 
 # The identical wall caps at x = 0 are internal even though the

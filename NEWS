@@ -13,6 +13,7 @@ changes made.  See document footer for additional details.
 --- 202X-XX-XX  Release 7.48.0                                     ---
 ----------------------------------------------------------------------
 
+* fixed B-Rep unions where narrow loops touch at a point - Cliff Yapp
 * preserved tapered ledges in curved B-Rep wall unions - Cliff Yapp
 * fixed B-Rep union gaps at shallow wall crossings - Cliff Yapp
 * improved B-Rep union refinement near existing gaps - Cliff Yapp
