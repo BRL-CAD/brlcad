@@ -167,6 +167,65 @@ check_unchanged_short_edges()
 }
 
 
+static bool
+has_mated_edge(const ON_Brep &brep, const ON_3dPoint &a, const ON_3dPoint &b,
+    double tolerance = ON_ZERO_TOLERANCE)
+{
+    for (int i = 0; i < brep.m_E.Count(); ++i) {
+	const ON_BrepEdge &edge = brep.m_E[i];
+	const ON_3dPoint p = edge.PointAtStart(), q = edge.PointAtEnd();
+	if (edge.TrimCount() == 2 &&
+	    ((a.DistanceTo(p) <= tolerance && b.DistanceTo(q) <= tolerance) ||
+	     (a.DistanceTo(q) <= tolerance && b.DistanceTo(p) <= tolerance)))
+	    return true;
+    }
+    return false;
+}
+
+
+// The top triangle uses a trim shorter than the intersection
+// tolerance. Its shared model edge is longer than that tolerance.
+// A notch midway up the prism must preserve all three sides.
+static int
+check_short_triangular_end()
+{
+    const double width = 20.0, height = 10.0;
+    const double side = 0.0002, trim_length = 0.00008;
+    const ON_3dPoint corners[6] = {
+	ON_3dPoint(0, 0, 0), ON_3dPoint(width, 0, 0), ON_3dPoint(0, side, 0),
+	ON_3dPoint(0, 0, height), ON_3dPoint(width, 0, height), ON_3dPoint(0, side, height)
+    };
+    std::unique_ptr<ON_Brep> prism(ON_BrepWedge(corners));
+    std::unique_ptr<ON_Brep> cutter(make_box(-1, -2, 3, 4, 2, 6));
+    if (!prism || !cutter)
+	return 1;
+    ON_BrepFace &top = prism->m_F[4];
+    ON_Xform shorten = ON_Xform::IdentityTransformation;
+    shorten[1][1] = trim_length / side;
+    if (!prism->m_S[top.m_si]->Transform(shorten))
+	return 1;
+    prism->DestroyRuntimeCache();
+    ON_BrepLoop &rim = *top.OuterLoop();
+    for (int i = 0; i < rim.TrimCount(); ++i)
+	rim.Trim(i)->Edge()->m_tolerance = side;
+    if (!prism->IsValid() || !prism->IsSolid())
+	return 1;
+
+    for (op_type operation : {BOOLEAN_DIFF, BOOLEAN_UNION}) {
+	ON_Brep result;
+	if (ON_Boolean(&result, prism.get(), cutter.get(), operation) != BREP_BOOLEAN_SUCCESS ||
+	    !result.IsValid() || !result.IsSolid() || !result.IsValidTolerancesAndFlags() ||
+	    boolean_maximum_trim_gap(result) > side)
+	    return 1;
+	if (!has_mated_edge(result, corners[3], corners[5])) {
+	    bu_log("Lost the short edge of a triangular end.\n");
+	    return 1;
+	}
+    }
+    return 0;
+}
+
+
 static int
 check_tapered_notch(double tip)
 {
@@ -191,19 +250,7 @@ check_tapered_notch(double tip)
 	return 1;
     }
     for (int i : {0, 3}) {
-	bool found = false;
-	for (int j = 0; j < result.m_E.Count(); ++j) {
-	    const ON_BrepEdge &edge = result.m_E[j];
-	    const auto matches = [&](int start, int end) {
-		return edge.PointAtStart().DistanceTo(corners[start]) <= ON_ZERO_TOLERANCE &&
-		    edge.PointAtEnd().DistanceTo(corners[end]) <= ON_ZERO_TOLERANCE;
-	    };
-	    if (matches(i, i + 4) || matches(i + 4, i)) {
-		found = true;
-		break;
-	    }
-	}
-	if (!found) {
+	if (!has_mated_edge(result, corners[i], corners[i + 4])) {
 	    bu_log("Lost a %g mm edge at the thin end of a tapered sheet.\n", tip);
 	    return 1;
 	}
@@ -310,15 +357,7 @@ check_cap_contacts()
 	    // spanning the slot. On the thin sheet the end is vertical.
 	    const ON_3dPoint a = slot ? ON_3dPoint(2.0, 0.0, 0.0) : ON_3dPoint(0.0, 0.0, -depth);
 	    const ON_3dPoint b = slot ? ON_3dPoint(2.0 + width, 0.0, 0.0) : ON_3dPoint(0.0, 0.0, 0.0);
-	    bool found = false;
-	    for (int i = 0; i < result.m_E.Count(); ++i) {
-		const auto &edge = result.m_E[i];
-		const auto p = edge.PointAtStart(), q = edge.PointAtEnd();
-		if ((a.DistanceTo(p) < roundoff && b.DistanceTo(q) < roundoff) ||
-		    (a.DistanceTo(q) < roundoff && b.DistanceTo(p) < roundoff))
-		    found = true;
-	    }
-	    if (!found) {
+	    if (!has_mated_edge(result, a, b, roundoff)) {
 		bu_log("Missing short edge (slot %d, reverse %d)\n", slot, reverse);
 		return 1;
 	    }
@@ -1000,6 +1039,7 @@ main(int, char *argv[])
 	PARTIAL_SECOND_MINIMUM);
     failures += check_shared_edge_contact("fully shared edge", FIRST_MINIMUM);
     failures += check_unchanged_short_edges();
+    failures += check_short_triangular_end();
     // Exercise sides below both the ordinary and refined section tolerances.
     failures += check_tapered_notch(0.00005);
     failures += check_tapered_notch(0.0000005);

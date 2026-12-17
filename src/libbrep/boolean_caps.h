@@ -47,7 +47,8 @@ bool brep_boolean_clip_spheroid(ON_Brep &out, const ON_Brep &body,
 // would survive collapse on the original polygon. This distinguishes
 // a thin strip or triangle from a redundant connector on a larger loop.
 inline bool
-boolean_needs_short_sides(const ON_BrepLoop &loop, double edge_tolerance)
+boolean_needs_short_sides(const ON_BrepLoop &loop, double edge_tolerance,
+    const ON_BrepEdge *collapsing = nullptr)
 {
     if (loop.m_type != ON_BrepLoop::outer)
 	return false;
@@ -56,7 +57,11 @@ boolean_needs_short_sides(const ON_BrepLoop &loop, double edge_tolerance)
 	const ON_BrepEdge *edge = loop.Trim(i)->Edge();
 	if (!edge || edge->Degree() != 1 || edge->SpanCount() != 1)
 	    return false;
-	if (edge->PointAtStart().DistanceTo(edge->PointAtEnd()) < edge_tolerance)
+	// A trim can lift to a shorter segment than the shared model
+	// edge. Exclude the side actually selected for removal, even
+	// when the model edge itself would pass the length test.
+	if (edge == collapsing ||
+	    edge->PointAtStart().DistanceTo(edge->PointAtEnd()) < edge_tolerance)
 	    continue;
 	if (++remaining >= 3)
 	    return false;

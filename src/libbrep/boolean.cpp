@@ -20625,11 +20625,11 @@ boolean_opposite_cap(const ON_BrepVertex &vertex, const ON_BrepFace &cap)
 // A later cut can reparameterize an uncut side of an earlier split.
 // Its two original endpoints still identify the straight trim even
 // when the curve domain and section metadata have changed.
-static bool
+static const ON_BrepTrim *
 boolean_preserved_source_side(const ON_BrepFace &face, const ON_Curve &curve, double edge_tolerance)
 {
     if (curve.Degree() != 1 || curve.SpanCount() != 1)
-	return false;
+	return nullptr;
     const ON_BrepLoop *outer = face.OuterLoop();
     for (int i = 0; outer && i < outer->TrimCount(); ++i) {
 	const ON_BrepTrim &trim = *outer->Trim(i);
@@ -20638,30 +20638,30 @@ boolean_preserved_source_side(const ON_BrepFace &face, const ON_Curve &curve, do
 	    continue;
 	const ON_BrepEdge *edge = trim.Edge();
 	if (!edge || edge->TrimCount() != 2 || edge->m_vi[0] == edge->m_vi[1])
-	    return false;
+	    return nullptr;
 	// A planar partition can resolve both ends of a side below
 	// the section tolerance. Losing it on either incident face can
 	// collapse an intact polygon far from the new cut.
 	const double length = edge->PointAtStart().DistanceTo(edge->PointAtEnd());
 	if (edge->Trim(0)->Face()->SurfaceOf()->IsPlanar() &&
 	    edge->Trim(1)->Face()->SurfaceOf()->IsPlanar() &&
-	    (boolean_needs_short_sides(*edge->Trim(0)->Loop(), edge_tolerance) ||
-	     boolean_needs_short_sides(*edge->Trim(1)->Loop(), edge_tolerance)))
-	    return length > boolean_coordinate_roundoff_tolerance(edge->BoundingBox());
+	    (boolean_needs_short_sides(*edge->Trim(0)->Loop(), edge_tolerance, edge) ||
+	     boolean_needs_short_sides(*edge->Trim(1)->Loop(), edge_tolerance, edge)))
+	    return length > boolean_coordinate_roundoff_tolerance(edge->BoundingBox()) ? &trim : nullptr;
 
 	// Protect the wall trim as well as the cap trim. Losing either
 	// endpoint would remove the common boundary during stitching.
 	if (length <= BOOLEAN_REFINED_TRIM_TOL)
-	    return false;
+	    return nullptr;
 	for (int end = 0; end < 2; ++end) {
 	    for (int side = 0; side < 2; ++side) {
 		if (boolean_opposite_cap(*edge->Vertex(end), *edge->Trim(side)->Face()))
-		    return true;
+		    return &trim;
 	    }
 	}
-	return false;
+	return nullptr;
     }
-    return false;
+    return nullptr;
 }
 
 
@@ -21296,9 +21296,34 @@ add_elements(
 		if (auto *exact = clipped_source_spline(*source_trim, *srf, *loop[k], boolean_ssi_tolerance))
 		    lifted.reset(exact);
 	    }
-	    if (lifted && connects_vertices(*lifted)) {
+	    const auto oriented_edge = [](const ON_BrepTrim &trim) {
+		std::unique_ptr<ON_Curve> copy(trim.Edge()->DuplicateCurve());
+		if (copy && (!copy->IsValid() || (trim.m_bRev3d && !copy->Reverse())))
+		    copy.reset();
+		return copy;
+	    };
+	    // A short planar trim can have a different length from
+	    // the line used by its other face. Preserve the common
+	    // source edge when both ends of the unchanged trim are
+	    // within its recorded tolerance. On an affine chart the
+	    // two endpoint distances bound the entire straight span.
+	    if (lifted && start_vertex_point.DistanceTo(end_vertex_point) < edge_tolerance) {
+		const ON_BrepTrim *side = boolean_preserved_source_side(source_face,
+		    *loop[k], edge_tolerance);
+		const ON_BrepEdge *edge = side ? side->Edge() : nullptr;
+		AffinePlanarSurface map;
+		if (edge && edge->Degree() == 1 && edge->SpanCount() == 1 &&
+		    edge->m_tolerance >= 0.0 && std::isfinite(edge->m_tolerance) &&
+		    edge->PointAtStart().DistanceTo(edge->PointAtEnd()) >= edge_tolerance &&
+		    affine_planar_surface_mapping(srf, map)) {
+		    auto line = oriented_edge(*side);
+		    if (line && connects_vertices(*line, std::min(BN_TOL_DIST, edge->m_tolerance)))
+			c3d = line.release();
+		}
+	    }
+	    if (!c3d && lifted && connects_vertices(*lifted))
 		c3d = lifted.release();
-	    } else {
+	    if (!c3d) {
 		// A synchronized section can be a rational curve from a
 		// plane cut as well as a fitted cubic.
 		const bool spline = !lifted && loop[k]->Degree() > 1;
@@ -21315,10 +21340,8 @@ add_elements(
 		     boolean_parameter_curve_follows_edge(srf, loop[k],
 			 *edge, source->m_bRev3d, INTERSECTION_TOL)))
 		{
-		    std::unique_ptr<ON_Curve> original(edge->DuplicateCurve());
-		    if (original && original->IsValid() &&
-			(!source->m_bRev3d || original->Reverse()) &&
-			(original->IsClosed() == loop[k]->IsClosed() ?
+		    auto original = oriented_edge(*source);
+		    if (original && (original->IsClosed() == loop[k]->IsClosed() ?
 			    connects_vertices(*original) :
 			    closed_ruled_rim(*srf, *loop[k], *original, BN_TOL_DIST)))
 		    {
