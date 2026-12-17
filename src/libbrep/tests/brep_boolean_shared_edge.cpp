@@ -741,6 +741,21 @@ check_nurbs_trim_overlap()
     ON_NurbsCurve part(whole);
     if (!part.Trim(span))
 	return 1;
+    // Reparameterization changes the weights without moving the
+    // boundary. A change to the middle weight alone moves the arc.
+    ON_NurbsCurve cut(part);
+    ON_PlaneSurface plane(ON_xy_plane);
+    ON_NurbsSurface curved;
+    const ON_Sphere sphere(ON_3dPoint::Origin, 1.0);
+    if (!sphere.GetNurbForm(curved) || !cut.Reparameterize(2.0) ||
+	!cut.Reverse() || !boolean_planar_boundary_span(plane, cut, part, INTERSECTION_TOL) ||
+	boolean_planar_boundary_span(curved, cut, part, INTERSECTION_TOL) ||
+	!cut.SetWeight(1, cut.Weight(1) * 2.0) ||
+	boolean_planar_boundary_span(plane, cut, part, INTERSECTION_TOL))
+    {
+	bu_log("Incorrect overlap of a reparameterized boundary span\n");
+	return 1;
+    }
     const ON_Interval forward = whole.Domain();
     ON_Interval source = span;
     ON_X_EVENT event;

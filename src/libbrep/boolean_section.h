@@ -19,6 +19,8 @@
 #include <vector>
 
 #include "brep.h"
+#include "brep/assembly.h"
+#include "affine_surface.h"
 #include "brep_except.h"
 #include "brep_defines.h"
 #include "nurbs_closest.h"
@@ -226,6 +228,20 @@ boolean_cap_chart(const ON_BrepFace &face,
 	    return false;
     }
     return true;
+}
+
+
+// Cropping a rational boundary can leave the section and the trim
+// running at different speeds. On an affine chart the surface scale
+// used for the UV tolerance bounds the entire span, even between
+// samples. Check the full curve loci before dropping a cut.
+inline bool
+boolean_planar_boundary_span(const ON_Surface &surface, const ON_Curve &section,
+    const ON_Curve &boundary, double uv_tolerance)
+{
+    AffinePlanarSurface chart;
+    return affine_planar_surface_mapping(&surface, chart) &&
+	brep_curves_coincident(section, boundary, uv_tolerance);
 }
 
 

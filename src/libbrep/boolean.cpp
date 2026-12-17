@@ -2513,7 +2513,7 @@ certified_boundary_curve_covers_ssi_interval(
     const ON_Curve &boundary_curve,
     const ON_Surface &surface,
     double parameter_space_tolerance,
-    bool allow_complete_boundary_locus = false);
+    bool rational_section = false);
 
 
 static std::vector<const ON_Curve *>
@@ -26237,7 +26237,7 @@ certified_boundary_curve_covers_ssi_interval(
     const ON_Curve &boundary_curve,
     const ON_Surface &surface,
     double parameter_space_tolerance,
-    bool allow_complete_boundary_locus)
+    bool rational_section)
 {
     if (!ssi_interval.IsIncreasing() || !(parameter_space_tolerance > 0.0) ||
 	!std::isfinite(parameter_space_tolerance))
@@ -26303,7 +26303,7 @@ certified_boundary_curve_covers_ssi_interval(
      * the correct minimum even though the two curve loci are equivalent. */
     if (curves_match_shared_parameter_curve(ssi_subcurve.get(),
 	    boundary_parameter_curve.get(), equivalence_tolerance) ||
-	(allow_complete_boundary_locus &&
+	(rational_section &&
 	 brep_curves_coincident(*ssi_subcurve, *boundary_parameter_curve,
 	     equivalence_tolerance)))
     {
@@ -26340,13 +26340,11 @@ certified_boundary_curve_covers_ssi_interval(
     } catch (InvalidInterval &) {
 	return false;
     }
-    if (!boundary_subcurve || !curves_match_shared_parameter_curve(
-	ssi_subcurve.get(), boundary_subcurve.get(), equivalence_tolerance))
-    {
-	return false;
-    }
-
-    return true;
+    return boundary_subcurve &&
+	(curves_match_shared_parameter_curve(ssi_subcurve.get(),
+	    boundary_subcurve.get(), equivalence_tolerance) ||
+	 (rational_section && boolean_planar_boundary_span(surface,
+	     *ssi_subcurve, *boundary_subcurve, equivalence_tolerance)));
 }
 
 
@@ -26468,8 +26466,7 @@ parameter_curve_is_covered_by_boundary_curves(
 
     std::sort(split_parameters.begin(), split_parameters.end());
     // A rational section can span several existing edges. Prove
-    // coincidence with each whole edge even when their rational
-    // weights or parameter speeds differ after trimming.
+    // coincidence over every interval, including partial edges.
     const bool rational = cut && cut->IsRational();
     bool has_covered_interval = false;
     for (size_t parameter_index = 1;
