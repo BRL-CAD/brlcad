@@ -13,6 +13,7 @@ changes made.  See document footer for additional details.
 --- 202X-XX-XX  Release 7.48.0                                     ---
 ----------------------------------------------------------------------
 
+* joined B-Rep faces with different side divisions - Cliff Yapp
 * joined B-Rep caps along partly shared sides - Cliff Yapp
 * matched short B-Rep cuts at original vertices - Cliff Yapp
 * removed collapsed B-Rep faces at stitched joints - Cliff Yapp

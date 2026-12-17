@@ -793,6 +793,17 @@ foreach(order forward reverse)
   )
 endforeach()
 
+# At the end of the box the two rims meet the same side at different
+# vertices. The shortest interval between junctions is 0.000271 mm.
+add_brep_boolean_fixture(brep_boolean_split_sides)
+foreach(order forward reverse)
+  add_brep_boolean_success_case(
+    brep_boolean_split_sides_${order} brep_boolean_split_sides ${order}.r
+    --require-faces 18 --require-trim-closure --require-material-match
+    --ray-tolerance 0.000005
+  )
+endforeach()
+
 # Two clipped elliptical walls clear each other by less than the
 # intersection tolerance near their common tangent plane. Shifting
 # the upper wall by 0.001 mm leaves an additional exposed face.
@@ -3362,6 +3373,7 @@ cmakefiles(
   brep_boolean_shallow_cycle.asc
   brep_boolean_cone_axis.asc
   brep_boolean_conic_strips.asc
+  brep_boolean_split_sides.asc
   brep_boolean_tangent_rims.asc
   brep_boolean_tapered_panels.asc
   brep_boolean_rail_clearance.asc

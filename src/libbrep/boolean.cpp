@@ -39375,6 +39375,171 @@ insert_boolean_line_trim(ON_Brep &brep, ON_BrepEdge &edge, bool reversed,
 }
 
 
+struct BooleanLineSpan {
+    int edge;
+    bool backwards;
+    double end;
+};
+
+
+// Fractions and edge directions follow the walk, which can run
+// against the trim. Keep the original endpoints in parameter space.
+static bool
+replace_boolean_line_trim(ON_Brep &trial, const ON_BrepTrim &trim,
+    const std::vector<BooleanLineSpan> &spans, bool flip, double tolerance)
+{
+    const ON_2dPoint first = trim.PointAt(trim.Domain()[flip]);
+    const ON_2dPoint final = trim.PointAt(trim.Domain()[!flip]);
+    ON_2dPoint previous = first;
+    ON_BrepLoop &loop = trial.m_L[trim.m_li];
+    int slot = loop.m_ti.Search(trim.m_trim_index);
+    for (const BooleanLineSpan &span : spans) {
+	ON_BrepEdge &side = trial.m_E[span.edge];
+	const ON_2dPoint next = first + (final - first) * span.end;
+	// Affine lift and straight model segments make this a
+	// bound on the complete replacement, in either direction.
+	if (!(trim.SurfaceOf()->PointAt(previous.x, previous.y).DistanceTo(
+		side.PointAt(side.Domain()[span.backwards])) <= tolerance) ||
+	    !(trim.SurfaceOf()->PointAt(next.x, next.y).DistanceTo(
+		side.PointAt(side.Domain()[!span.backwards])) <= tolerance))
+	    return false;
+	ON_BrepTrim *piece = insert_boolean_line_trim(trial, side, flip != span.backwards,
+	    loop, slot, flip ? next : previous, flip ? previous : next);
+	if (!piece)
+	    return false;
+	piece->m_tolerance[0] = trim.m_tolerance[0];
+	piece->m_tolerance[1] = trim.m_tolerance[1];
+	if (!flip)
+	    ++slot;
+	previous = next;
+    }
+    trial.DeleteTrim(trial.m_T[trim.m_trim_index], false);
+    trial.DeleteEdge(trial.m_E[trim.m_ei], false);
+    return true;
+}
+
+
+static bool
+validate_boolean_line_partition(ON_Brep &trial)
+{
+    if (!trial.Compact())
+	return false;
+    trial.SetTrimBoundingBoxes(false);
+    return trial.SetTrimIsoFlags() && trial.SetTrimTypeFlags(false) &&
+	trial.SetVertexTolerances(false) && set_boolean_edge_tolerances(&trial) &&
+	set_boolean_trim_tolerances(&trial) && trial.IsValid();
+}
+
+
+// When both sides split the same boundary at different vertices,
+// no single edge spans the opening. Order all the junctions along
+// the longest side and check that the two walks cover each interval
+// once in opposite directions. Keep every original vertex.
+static void
+match_boolean_linear_partitions(ON_Brep &brep)
+{
+    std::vector<int> edges, vertices;
+    std::vector<bool> reversed;
+    if (!collect_boolean_naked_edge_cycle(&brep, edges, vertices, reversed))
+	return;
+
+    ON_3dVector axis = ON_3dVector::ZeroVector;
+    for (int index : edges) {
+	const ON_BrepEdge &edge = brep.m_E[index];
+	const ON_BrepTrim &trim = *edge.Trim(0);
+	AffinePlanarSurface map;
+	if (edge.Degree() != 1 || edge.SpanCount() != 1 ||
+	    trim.Degree() != 1 || trim.SpanCount() != 1 ||
+	    !affine_planar_surface_mapping(trim.SurfaceOf(), map) ||
+	    !boolean_planar_spans_agree(trim, trim))
+	    return;
+	const ON_3dVector line = edge.PointAtEnd() - edge.PointAtStart();
+	if (line.Length() > axis.Length())
+	    axis = line;
+    }
+    if (!axis.Unitize())
+	return;
+
+    const ON_3dPoint origin = brep.m_V[vertices.front()].Point();
+    const auto distance = [&](int vertex) {
+	return (brep.m_V[vertex].Point() - origin) * axis;
+    };
+    std::sort(vertices.begin(), vertices.end(), [&](int a, int b) {
+	return distance(a) < distance(b);
+    });
+
+    // Each adjoining face can be one intersection tolerance away
+    // from the common boundary. Require unambiguous ordering.
+    const double tolerance = 2.0 * INTERSECTION_TOL;
+    for (size_t i = 1; i < vertices.size(); ++i) {
+	if (!(distance(vertices[i]) - distance(vertices[i - 1]) > tolerance))
+	    return;
+    }
+
+    // Leave a single spanning edge to the ordinary partition repair.
+    for (int index : edges) {
+	const ON_BrepEdge &edge = brep.m_E[index];
+	const bool reverse = edge.m_vi[1] == vertices.front();
+	if (edge.m_vi[reverse] == vertices.front() && edge.m_vi[!reverse] == vertices.back())
+	    return;
+    }
+
+    ON_Brep trial(brep);
+    std::vector<int> parts;
+    for (size_t i = 1; i < vertices.size(); ++i) {
+	ON_BrepVertex &a = trial.m_V[vertices[i - 1]];
+	ON_BrepVertex &b = trial.m_V[vertices[i]];
+	const int curve = trial.AddEdgeCurve(new ON_LineCurve(a.Point(), b.Point()));
+	if (curve < 0)
+	    return;
+	parts.push_back(trial.NewEdge(a, b, curve, nullptr, tolerance).m_edge_index);
+    }
+
+    for (int index : edges) {
+	const ON_BrepTrim &trim = *brep.m_E[index].Trim(0);
+	auto start = std::find(vertices.begin(), vertices.end(), trim.m_vi[0]);
+	auto end = std::find(vertices.begin(), vertices.end(), trim.m_vi[1]);
+	const bool flip = end < start;
+	if (flip)
+	    std::swap(start, end);
+	if (start == end || end == vertices.end())
+	    return;
+	const double base = distance(*start);
+	const double length = distance(*end) - base;
+	std::vector<BooleanLineSpan> spans;
+	for (auto pos = start; pos != end; ++pos) {
+	    const double fraction = (distance(*(pos + 1)) - base) / length;
+	    spans.push_back({parts[pos - vertices.begin()], false, fraction});
+	}
+	if (!replace_boolean_line_trim(trial, trim, spans, flip, tolerance))
+	    return;
+    }
+
+    // At each new split, one of the two incident trims on the
+    // opposite walk must confirm the split point at trim precision.
+    // Proximity at stitch tolerance would also admit a narrow slot.
+    bool previous_end_confirmed = true;
+    for (int part : parts) {
+	const ON_BrepEdge &edge = trial.m_E[part];
+	if (edge.TrimCount() != 2)
+	    return;
+	const ON_BrepTrim &a = *edge.Trim(0);
+	const ON_BrepTrim &b = *edge.Trim(1);
+	if (a.Face() == b.Face() || !boolean_opposite_trim_senses(a, b, false))
+	    return;
+	const auto agree = [&](bool end) {
+	    return boolean_lifted_trim_endpoint(a, end != a.m_bRev3d).DistanceTo(
+		boolean_lifted_trim_endpoint(b, end != b.m_bRev3d)) <= BOOLEAN_REFINED_TRIM_TOL;
+	};
+	if (!previous_end_confirmed && !agree(false))
+	    return;
+	previous_end_confirmed = agree(true);
+    }
+    if (validate_boolean_line_partition(trial) && trial.IsSolid())
+	brep = trial;
+}
+
+
 // One side of an opening may run back along several other faces
 // before leaving their boundary. Only the exposed remainder belongs
 // to the missing cap. Follow actual incidence from a shared vertex
@@ -39389,11 +39554,6 @@ recover_partial_cap(ON_Brep &brep, const ON_Brep &a, const ON_Brep &b,
     if (!collect_boolean_naked_edge_cycle(&brep, edges, vertices, reversed))
 	return;
 
-    struct Span {
-	int edge;
-	bool backwards;
-	double end;
-    };
     const size_t n = edges.size();
     // Each adjoining trim can be one intersection tolerance
     // from the shared line.
@@ -39419,7 +39579,7 @@ recover_partial_cap(ON_Brep &brep, const ON_Brep &a, const ON_Brep &b,
 	    // The walk must advance strictly along the reference.
 	    // Leave at least three sides for the cap, counting the
 	    // exposed end of the reference as one.
-	    std::vector<Span> spans;
+	    std::vector<BooleanLineSpan> spans;
 	    size_t pos = i;
 	    double covered = 0.0;
 	    while (spans.size() + 3 < n) {
@@ -39441,7 +39601,7 @@ recover_partial_cap(ON_Brep &brep, const ON_Brep &a, const ON_Brep &b,
 		continue;
 
 	    ON_Brep trial(brep);
-	    const Span &last = spans.back();
+	    const BooleanLineSpan &last = spans.back();
 	    const int junction = brep.m_E[last.edge].m_vi[!last.backwards];
 	    const int model = trial.AddEdgeCurve(new ON_LineCurve(start + direction * covered, stop));
 	    if (model < 0)
@@ -39450,49 +39610,8 @@ recover_partial_cap(ON_Brep &brep, const ON_Brep &a, const ON_Brep &b,
 		model, nullptr, tolerance);
 	    spans.push_back({part.m_edge_index, false, 1.0});
 
-	    const bool flip = reverse != trim.m_bRev3d;
-	    const ON_2dPoint first = trim.PointAt(trim.Domain()[flip]);
-	    const ON_2dPoint final = trim.PointAt(trim.Domain()[!flip]);
-	    ON_2dPoint previous = first;
-	    ON_BrepLoop &loop = trial.m_L[trim.m_li];
-	    int slot = loop.m_ti.Search(trim.m_trim_index);
-	    if (slot < 0)
-		continue;
-	    bool matched = true;
-	    for (const Span &span : spans) {
-		ON_BrepEdge &side = trial.m_E[span.edge];
-		const ON_2dPoint next = first + (final - first) * span.end;
-		// Affine lift and straight model segments make this a
-		// bound on the complete replacement, in either direction.
-		if (trim.SurfaceOf()->PointAt(previous.x, previous.y).DistanceTo(
-			side.PointAt(side.Domain()[span.backwards])) > tolerance ||
-		    trim.SurfaceOf()->PointAt(next.x, next.y).DistanceTo(
-			side.PointAt(side.Domain()[!span.backwards])) > tolerance) {
-		    matched = false;
-		    break;
-		}
-		ON_BrepTrim *piece = insert_boolean_line_trim(trial, side, flip != span.backwards,
-		    loop, slot, flip ? next : previous, flip ? previous : next);
-		if (!piece) {
-		    matched = false;
-		    break;
-		}
-		piece->m_tolerance[0] = trim.m_tolerance[0];
-		piece->m_tolerance[1] = trim.m_tolerance[1];
-		if (!flip)
-		    ++slot;
-		previous = next;
-	    }
-	    if (!matched)
-		continue;
-	    trial.DeleteTrim(trial.m_T[trim.m_trim_index], false);
-	    trial.DeleteEdge(trial.m_E[edges[i]], false);
-	    if (!trial.Compact())
-		continue;
-	    trial.SetTrimBoundingBoxes(false);
-	    if (trial.SetTrimIsoFlags() && trial.SetTrimTypeFlags(false) &&
-		trial.SetVertexTolerances(false) && set_boolean_edge_tolerances(&trial) &&
-		set_boolean_trim_tolerances(&trial) && trial.IsValid() &&
+	    if (replace_boolean_line_trim(trial, trim, spans, reverse != trim.m_bRev3d, tolerance) &&
+		validate_boolean_line_partition(trial) &&
 		repair_boolean_missing_subtraction_cap(&trial, &a, &b, BOOLEAN_UNION, sections) ==
 		    BOOLEAN_MISSING_CAP_REPAIR_COMPLETE && trial.IsSolid()) {
 		brep = trial;
@@ -41119,6 +41238,8 @@ evaluate_boolean(ON_Brep *evaluated_brep, const ON_Brep *brep1,
 	evaluated_brep->Destroy();
 	return BREP_BOOLEAN_INDETERMINATE;
     }
+    if (!evaluated_brep->IsSolid())
+	match_boolean_linear_partitions(*evaluated_brep);
     if (operation == BOOLEAN_UNION && !evaluated_brep->IsSolid())
 	reconcile_boolean_cap_corner(*evaluated_brep, shared_curves);
     if (!evaluated_brep->IsSolid()) {
