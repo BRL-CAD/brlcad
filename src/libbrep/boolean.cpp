@@ -17516,27 +17516,25 @@ boolean_find_unique_source_boundary_attachment(
 	}
 
 	ON_LineCurve connector(endpoint, boundary_point);
-	const bool in_face = connector.IsValid() &&
-	    boolean_connector_stays_in_face(face, connector, boundary_index,
-		boundary_point, split_tolerance.point);
+	// Every connector must follow the source edge. Intersecting
+	// it with every trim and classifying interior points is only
+	// necessary for candidates longer than an allowed edge miss.
 	const bool in_tube = connector.IsValid() &&
 	    boolean_parameter_curve_lies_in_source_edge_tube(surface,
 		connector, *source_edge, model_tolerance);
-	const bool point_sized_exterior = in_tube &&
-	    connector_length <= BREP_EDGE_MISS_TOLERANCE;
+	const bool accepted = in_tube && (connector_length <= BREP_EDGE_MISS_TOLERANCE ||
+	    boolean_connector_stays_in_face(face, connector, boundary_index,
+		boundary_point, split_tolerance.point));
 	if (DEBUG_BREP_BOOLEAN && face->m_face->m_face_index >= 0) {
 	    bu_log("Boolean source-boundary attachment face %d endpoint %d "
 		"boundary %d: UV gap %.17g, model gap %.17g, interior %d, "
-		"in face/tube %d/%d.\n", face->m_face->m_face_index,
+		"in tube %d, accepted %d.\n", face->m_face->m_face_index,
 		at_start ? 0 : 1, boundary_index,
 		endpoint.DistanceTo(boundary_point), connector_length, interior,
-		in_face, in_tube);
+		in_tube, accepted);
 	}
-	if (!connector.IsValid() || !in_tube ||
-	    (!in_face && !point_sized_exterior))
-	{
+	if (!accepted)
 	    continue;
-	}
 	BooleanSourceBoundaryAttachment candidate;
 	candidate.m_boundary_curve_index = boundary_index;
 	candidate.m_source_trim_index = trim_index;

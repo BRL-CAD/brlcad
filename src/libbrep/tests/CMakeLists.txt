@@ -2473,6 +2473,12 @@ add_exact_corpus_test(havoc r.bld1 ruled_return 29 1048576 TIMEOUT 180
   --ray-tolerance 0.000005 --require-trim-closure
 )
 
+# A single face receives many short cuts. Testing every proposed
+# connector against every trim dominated the final union.
+add_exact_corpus_test(havoc r.bld301 segmented_rim 24 1048576 TIMEOUT 300
+  --ray-tolerance 0.000005 --require-trim-closure
+)
+
 # The first two tapered walls must share an accurate section for a
 # later plane cut. One grazing exit at a different seam is unresolved
 # in the dense ray comparison. Keep the aggregate and closure checks.

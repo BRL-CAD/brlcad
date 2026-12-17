@@ -13,6 +13,7 @@ changes made.  See document footer for additional details.
 --- 202X-XX-XX  Release 7.48.0                                     ---
 ----------------------------------------------------------------------
 
+* sped up B-Rep unions with many short cuts - Cliff Yapp
 * fixed B-Rep union order sensitivity at offset rims - Cliff Yapp
 * improved B-Rep cuts through nearly tangent surfaces - Cliff Yapp
 * avoided B-Rep intersection exhaustion at shared rims - Cliff Yapp
