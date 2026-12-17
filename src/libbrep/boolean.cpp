@@ -2635,6 +2635,10 @@ static bool
 is_same_surface(const ON_Surface *surf1, const ON_Surface *surf2, const char **ruled = nullptr);
 
 
+static bool
+planar_surfaces_are_coplanar(const ON_Surface *, const ON_Surface *, double);
+
+
 static void
 filter_rim_contact(ON_SimpleArray<ON_Interval> &intervals, const ON_Curve &curve,
     const ON_BrepFace &face, const ON_BrepFace &peer, double tolerance)
@@ -2725,6 +2729,35 @@ struct BooleanBoundarySection {
 	const ON_BrepTrim *mate = outer_mate(index);
 	return mate && mate->Edge()->Degree() == 1 && face.IsPlanar() &&
 	    mate->Face()->IsPlanar();
+    }
+
+    enum class BoundaryMatch { None, WholeEdge, SharedSupport };
+
+    // The model edge may have been fitted on a previous operation.
+    // Compare its complete locus at the original intersection tolerance.
+    // An arbitrary portion is evidence only when the adjacent surface
+    // also agrees with the other operand at roundoff.
+    BoundaryMatch boundary_match(const ON_Curve &section) const
+    {
+	const ON_BrepLoop *outer = face.OuterLoop();
+	BoundaryMatch match = BoundaryMatch::None;
+	for (int i = 0; outer && i < outer->TrimCount(); ++i) {
+	    const ON_BrepTrim *mate = outer_mate(i);
+	    if (!mate || mate->Edge()->SpanCount() < 2)
+		continue;
+	    const ON_Surface *wall = mate->SurfaceOf();
+	    const ON_Surface *support = peer.SurfaceOf();
+	    const bool shared = coincident_revolution_patches(wall, support, ON_ZERO_TOLERANCE) ||
+		planar_surfaces_are_coplanar(wall, support, ON_ZERO_TOLERANCE);
+	    ON_Interval span;
+	    if (!brep_curves_coincident(section, *mate->Edge(), INTERSECTION_TOL) &&
+		!(shared && matching_rim_span(section, *mate->Edge(), INTERSECTION_TOL, span)))
+		continue;
+	    if (match != BoundaryMatch::None)
+		return BoundaryMatch::None;
+	    match = shared ? BoundaryMatch::SharedSupport : BoundaryMatch::WholeEdge;
+	}
+	return match;
     }
 
     bool match_outer_edge(int index) const
@@ -6279,6 +6312,10 @@ restore_planar_section(const ON_Surface *surface, ON_Curve *&trace,
 
 
 static void
+plot_section_curve(const char *, int, int, int, int, int, const ON_Surface &, const ON_Curve *);
+
+
+static void
 get_subcurves_inside_faces(
     ON_ClassArray<SharedSSICurve> &cuts,
     const ON_Brep *brep1,
@@ -6377,6 +6414,28 @@ get_subcurves_inside_faces(
     const BooleanBoundarySection side1{brep1->m_F[face_i1], brep2->m_F[face_i2],
 	*event->m_curve3d, &prefer_second};
     const BooleanBoundarySection side2{side1.peer, side1.face, side1.model, nullptr};
+    // Intersecting independent polygonal approximations of an existing
+    // edge can turn one shared boundary into dozens of alternating cuts.
+    // Require a unique match on both faces and a common support on at
+    // least one. Keep short contacts for the ordinary corner tests.
+    const auto shared_boundary = [&](const ON_Curve &section, const ON_Curve *uv) {
+	if (section.Degree() != 1 || section.SpanCount() < 2 ||
+	    section.PointAtStart().DistanceTo(section.PointAtEnd()) <= 2.0 * INTERSECTION_TOL)
+	    return false;
+	using Match = BooleanBoundarySection::BoundaryMatch;
+	const Match a = side1.boundary_match(section);
+	if (a == Match::None)
+	    return false;
+	const Match b = side2.boundary_match(section);
+	if (b == Match::None || (a != Match::SharedSupport && b != Match::SharedSupport))
+	    return false;
+	if (DebugPlot::current)
+	    plot_section_curve("shared_boundary", face_i1, peer, -1, -1, -1, side1.face, uv);
+	return true;
+    };
+    if (shared_boundary(side1.model, event->m_curveA))
+	return;
+
     intervals1 = get_curve_intervals_inside_or_on_face(event->m_curveA,
 	face1_loops, brep1->m_F[face_i1].SurfaceOf(),
 	first_point_tolerance, first_curve_parameter_tolerance, &side1);
@@ -6921,10 +6980,12 @@ get_subcurves_inside_faces(
 		first_reverse_error, second_direct_error, second_reverse_error);
 	}
 
-	append_shared_ssi(cuts, face_i1, peer,
-	    std::unique_ptr<ON_Curve>(subcurve_3d),
-	    std::unique_ptr<ON_Curve>(subcurve_on1),
-	    std::unique_ptr<ON_Curve>(subcurve_on2));
+	std::unique_ptr<ON_Curve> model(subcurve_3d), a(subcurve_on1), b(subcurve_on2);
+	// A section can extend beyond the edges at either end. Repeat
+	// the boundary test only on the part retained by both faces.
+	if (!full_event && shared_boundary(*model, a.get()))
+	    continue;
+	append_shared_ssi(cuts, face_i1, peer, std::move(model), std::move(a), std::move(b));
     }
     return;
 }

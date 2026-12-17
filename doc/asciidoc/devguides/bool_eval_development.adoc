@@ -876,6 +876,7 @@ For an inherited boundary, `source_trim` identifies the original trim in the ope
 An index of `-1` means the value is unavailable or inapplicable.
 Coordinates are in model space.
 
+* A `shared_boundary` row records a section that follows existing edges on both faces. This check runs before section numbering and can succeed on the full intersection or after clipping.
 * Compare `incoming` and `retained` rows to find sections removed or shortened by the face boundary filter.
 * Each `linked` group is a chain passed to the splitter. Read its curves in order and compare their endpoints with the retained sections.
 * For subsequent rows, `group` identifies a split piece on that face. An `inside`, `outside` or `surface` row gives the classification point in `x0,y0,z0` when a point was used. Some pieces are classified by other means.
