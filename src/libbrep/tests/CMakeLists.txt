@@ -1358,16 +1358,21 @@ foreach(order IN ITEMS forward reverse)
 endforeach()
 # A shallow crossing ends on a long side. The cut must reach the
 # same vertex when the face is split and when each piece is clipped.
+# The return at that vertex separates two material intervals.
 add_brep_boolean_success_case(
   brep_boolean_wall_joint_return brep_boolean_trim_ends wall_joint_return.r
-  --require-faces 31 --require-trim-closure --require-material-match
+  --require-faces 33 --require-trim-closure --require-material-match
+  --require-interval 15400,337.94201654282045,1402.1962361676633,1,0,0,219.751740905,230.893159679,234.91796875,250.084196595
   --ray-tolerance 0.000005 TIMEOUT_SECONDS 120
 )
 # A spline leaves a straight side at an existing trim vertex. A
 # spurious overlap on the final union unbalances the corner.
+# The ray follows both steps along the cap. Losing either narrow
+# face merges two intervals even when the result is a closed solid.
 add_brep_boolean_success_case(
   brep_boolean_wall_corner brep_boolean_trim_ends wall_corner.r
-  --require-faces 54 --require-trim-closure --require-material-match
+  --require-faces 56 --require-trim-closure --require-material-match
+  --require-interval 15400,-337.89286742096425,1402.2306507549886,1,0,0,79.366984003,94.91796875,100.319733692,110.468953497,219.366984003,229.516203808,234.91796875,250.468953497
   --ray-tolerance 0.000005 TIMEOUT_SECONDS 240
 )
 # A narrow corner of the panel cuts across the ledge. Merging the

@@ -12370,7 +12370,7 @@ arrangement_curves_have_certified_model_coincidence(
     const ON_Curve &first_curve,
     const ON_Surface *second_surface,
     const ON_Curve &second_curve,
-    int node_orientation)
+    int node_orientation, double tolerance = arrangement_coincidence_tolerance())
 {
     if (node_orientation == 0 || !first_surface || !second_surface)
     {
@@ -12383,7 +12383,6 @@ arrangement_curves_have_certified_model_coincidence(
 	return false;
     }
 
-    const double tolerance = arrangement_coincidence_tolerance();
     const ON_BoundingBox first_bounds = first_lifted->BoundingBox();
     const ON_BoundingBox second_bounds = second_lifted->BoundingBox();
     if (!first_bounds.IsValid() || !second_bounds.IsValid() ||
@@ -42525,6 +42524,163 @@ struct BooleanTrimmedFaces {
 };
 
 
+// A connector within the intersection tolerance can be the entire
+// width of a strip. Its two ends must be preserved on both incident
+// faces. Collapsing just the copy on the wider face also collapses
+// the strip when the adjacent edges are stitched.
+struct BooleanStripEnd {
+    ON_3dPoint a, b;
+
+    ON_3dPoint Center() const { return 0.5 * (a + b); }
+
+    bool Resolved(double tolerance) const
+    {
+	const double width = a.DistanceTo(b);
+	return width > BOOLEAN_REFINED_SSI_TOL && width < tolerance;
+    }
+
+    int Orientation(const BooleanStripEnd &other) const
+    {
+	const auto near = [](const ON_3dPoint &p, const ON_3dPoint &q) {
+	    return p.DistanceTo(q) <= BOOLEAN_REFINED_TRIM_TOL;
+	};
+	if (near(a, other.a) && near(b, other.b))
+	    return 1;
+	if (near(a, other.b) && near(b, other.a))
+	    return -1;
+	return 0;
+    }
+};
+
+
+static std::set<const TrimmedFace *>
+boolean_paired_strip_loops(const BooleanTrimmedFaces &trimmed, double tolerance)
+{
+    std::set<const TrimmedFace *> paired;
+    if (tolerance <= BOOLEAN_REFINED_SSI_TOL)
+	return paired;
+
+    struct Side {
+	const TrimmedFace *face;
+	const ON_Curve *curve;
+	BooleanStripEnd ends;
+	int mate = -1;
+    };
+    std::vector<Side> sides;
+    std::vector<size_t> strips;
+    for (int i = 0; i < trimmed.faces.Count(); ++i) {
+	const auto &pieces = trimmed.faces[i];
+	for (int j = 0; j < pieces.Count(); ++j) {
+	    const TrimmedFace *face = pieces[j];
+	    if (face->m_belong_to_final != TrimmedFace::BELONG)
+		continue;
+	    const ON_Surface *surface = face->m_face->SurfaceOf();
+	    const auto &loop = face->m_outerloop;
+	    const size_t start = sides.size();
+	    int first = -1, last = -1;
+	    int long_sides = 0;
+	    for (int k = 0; k < loop.Count(); ++k) {
+		const ON_Curve *curve = loop[k];
+		if (!curve || curve->IsClosed())
+		    continue;
+		BooleanStripEnd ends{boolean_surface_point_at(surface, curve->PointAtStart()),
+		    boolean_surface_point_at(surface, curve->PointAtEnd())};
+		if (!ends.Resolved(tolerance)) {
+		    if (ends.a.DistanceTo(ends.b) >= tolerance)
+			++long_sides;
+		    continue;
+		}
+		if (first < 0)
+		    first = k;
+		last = k;
+		sides.push_back({face, curve, ends});
+	    }
+	    // Removing the two opposing ends would leave just the
+	    // long sides and no way to resolve the strip at either end.
+	    if (loop.Count() == 4 && long_sides == 2 && last - first == 2)
+		strips.push_back(start);
+	}
+    }
+    if (strips.empty())
+	return paired;
+
+    ON_RTree tree;
+    for (size_t i = 0; i < sides.size(); ++i) {
+	const ON_3dPoint center = sides[i].ends.Center();
+	if (!tree.Insert(center, center, (int)i))
+	    return {};
+    }
+    const double tol = BOOLEAN_REFINED_TRIM_TOL;
+    const ON_3dVector pad(tol, tol, tol);
+    for (size_t index : strips) {
+	for (size_t i : {index, index + 1}) {
+	    Side &side = sides[i];
+	    const ON_3dPoint center = side.ends.Center();
+	    ON_SimpleArray<int> candidates;
+	    tree.Search(center - pad, center + pad, candidates);
+	    for (int k = 0; k < candidates.Count(); ++k) {
+		const Side &peer = sides[candidates[k]];
+		const int sense = side.ends.Orientation(peer.ends);
+		if (!sense || peer.face->m_face == side.face->m_face)
+		    continue;
+		if (!arrangement_curves_have_certified_model_coincidence(
+			side.face->m_face->SurfaceOf(), *side.curve,
+			peer.face->m_face->SurfaceOf(), *peer.curve, sense, tol))
+		    continue;
+		if (side.mate >= 0) {
+		    side.mate = -1;
+		    break;
+		}
+		side.mate = candidates[k];
+	    }
+	}
+	const Side &a = sides[index], &b = sides[index + 1];
+	if (a.mate < 0 || b.mate < 0 || a.mate == b.mate)
+	    continue;
+	paired.insert(a.face);
+	paired.insert(sides[a.mate].face);
+	paired.insert(sides[b.mate].face);
+    }
+    return paired;
+}
+
+
+// A smaller maximum gap elsewhere on the solid can hide a lost
+// strip. Check whether a face in the refined solid spans both
+// separations between two trims sewn to the same edge.
+static bool
+boolean_restores_strip(const ON_Brep &solid, const ON_Brep &refined)
+{
+    for (int i = 0; i < solid.m_E.Count(); ++i) {
+	const ON_BrepEdge &edge = solid.m_E[i];
+	if (edge.TrimCount() != 2 || edge.IsClosed())
+	    continue;
+	const auto &a = *edge.Trim(0), &b = *edge.Trim(1);
+	const auto gap = [&](bool last) {
+	    return BooleanStripEnd{boolean_lifted_trim_endpoint(a, last != a.m_bRev3d),
+		boolean_lifted_trim_endpoint(b, last != b.m_bRev3d)};
+	};
+	const auto start = gap(false), end = gap(true);
+	if (!start.Resolved(INTERSECTION_TOL) || !end.Resolved(INTERSECTION_TOL))
+	    continue;
+	for (int j = 0; j < refined.m_L.Count(); ++j) {
+	    const auto &loop = refined.m_L[j];
+	    if (loop.m_type != ON_BrepLoop::outer || loop.TrimCount() != 4)
+		continue;
+	    const auto side = [&](int k) {
+		const auto &trim = *loop.Trim(k);
+		return BooleanStripEnd{boolean_lifted_trim_endpoint(trim, false),
+		    boolean_lifted_trim_endpoint(trim, true)};
+	    };
+	    for (int k = 0; k < loop.TrimCount(); ++k)
+		if (start.Orientation(side(k)) && end.Orientation(side((k + 2) % loop.TrimCount())))
+		    return true;
+	}
+    }
+    return false;
+}
+
+
 struct BooleanAssembly {
     const ON_Brep *brep1;
     const ON_Brep *brep2;
@@ -42916,6 +43072,7 @@ BooleanAssembly::Build(ON_Brep *evaluated_brep, BooleanTrimmedFaces &trimmed,
     BooleanRimRecovery *recovery) const
 {
     const int face_count1 = brep1->m_F.Count();
+    const auto paired = boolean_paired_strip_loops(trimmed, edge_tolerance);
     bool assembled = true;
     for (int i = 0; i < trimmed.faces.Count() && assembled; i++) {
 	const ON_SimpleArray<TrimmedFace *> &splitted = trimmed.faces[i];
@@ -42955,7 +43112,8 @@ BooleanAssembly::Build(ON_Brep *evaluated_brep, BooleanTrimmedFaces &trimmed,
 		const ON_Brep *peer = i < face_count1 ? brep2 : brep1;
 		if (!add_elements(evaluated_brep, new_face, t_face->m_outerloop,
 			ON_BrepLoop::outer, shared_topology, i, *t_face->m_face,
-			edge_tolerance, operation == BOOLEAN_UNION ? peer : nullptr)) {
+			paired.count(t_face) ? BOOLEAN_REFINED_SSI_TOL : edge_tolerance,
+			operation == BOOLEAN_UNION ? peer : nullptr)) {
 		    assembled = false;
 		    break;
 		}
@@ -44122,7 +44280,11 @@ boolean_in_order(ON_Brep *evaluated_brep, const ON_Brep *brep1,
 				gap <= error + boolean_coordinate_roundoff_tolerance(candidate.BoundingBox());
 			    if (status == BREP_BOOLEAN_INDETERMINATE && gap > limit)
 				return BREP_BOOLEAN_FAILURE_REASON_NONE;
-			    if (gap < error || same_accuracy) {
+			    const bool restored = operation == BOOLEAN_UNION &&
+				status == BREP_BOOLEAN_SUCCESS && gap <= BN_TOL_DIST &&
+				boolean_restores_strip(*evaluated_brep, candidate) &&
+				!boolean_restores_strip(candidate, *evaluated_brep);
+			    if (gap < error || same_accuracy || restored) {
 				if (status == BREP_BOOLEAN_INDETERMINATE)
 				    *failure = diagnostic;
 				status = refined;
