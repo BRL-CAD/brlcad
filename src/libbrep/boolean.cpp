@@ -26579,6 +26579,15 @@ clear_boolean_trimmed_faces(ON_SimpleArray<TrimmedFace *> &faces)
 struct BooleanFaceList {
     ON_SimpleArray<TrimmedFace *> faces;
 
+    void Replace(ON_SimpleArray<TrimmedFace *> &destination)
+    {
+	clear_boolean_trimmed_faces(destination);
+	if (faces.Count() > 0) {
+	    destination.Append(faces.Count(), faces.Array());
+	    faces.Empty();
+	}
+    }
+
     ~BooleanFaceList()
     {
 	clear_boolean_trimmed_faces(faces);
@@ -27187,6 +27196,19 @@ coplanar_rim_crosses_piece(
 }
 
 
+static bool
+clip_coplanar_pieces(BooleanFaceList &remainder,
+    const ON_SimpleArray<TrimmedFace *> &pieces, const TrimmedFace &peer)
+{
+    for (int i = 0; i < pieces.Count(); ++i) {
+	if (!pieces[i] || !pieces[i]->m_face ||
+	    !append_coplanar_difference(remainder.faces, *pieces[i], peer))
+	    return false;
+    }
+    return true;
+}
+
+
 static void
 replace_partial_coplanar_difference_pair(
     ON_ClassArray<ON_SimpleArray<TrimmedFace *> > &trimmed_faces,
@@ -27247,24 +27269,14 @@ replace_partial_coplanar_difference_pair(
 	for (int side = 0; side < 2; ++side) {
 	    const auto &pieces = trimmed_faces[pair.m_face_index[side]];
 	    const TrimmedFace *peer = original_faces[pair.m_face_index[1 - side]];
-	    for (int i = 0; i < pieces.Count(); ++i) {
-		if (!pieces[i] || !pieces[i]->m_face ||
-		    !append_coplanar_difference(replacement[side].faces, *pieces[i], *peer))
-		    return;
-	    }
+	    if (!clip_coplanar_pieces(replacement[side], pieces, *peer))
+		return;
 	}
     }
 
     // Install both sides together only after all replacement loops validate.
-    for (int side = 0; side < 2; ++side) {
-	auto &destination = trimmed_faces[pair.m_face_index[side]];
-	auto &source = replacement[side].faces;
-	clear_boolean_trimmed_faces(destination);
-	if (source.Count() > 0) {
-	    destination.Append(source.Count(), source.Array());
-	    source.Empty();
-	}
-    }
+    for (int side = 0; side < 2; ++side)
+	replacement[side].Replace(trimmed_faces[pair.m_face_index[side]]);
 }
 
 
@@ -28575,6 +28587,62 @@ resolve_step_crossings(ON_ClassArray<SharedSSICurve> &sections,
 }
 
 
+// The CSG tree proves that the interiors are disjoint and that contact
+// can occur only on a polyhedral mask. The only interior boundaries to
+// remove are the common parts of oppositely oriented planar faces.
+// Clip each side against the original peer, even when a wall has been
+// divided into several patches by earlier cuts.
+static bool
+partition_planar_contact(ON_ClassArray<ON_SimpleArray<TrimmedFace *> > &pieces,
+    const ON_Brep &first, const ON_Brep &second, double tolerance)
+{
+    BooleanFaceList source;
+    auto &faces = source.faces;
+    append_trimmed_faces(&first, faces);
+    append_trimmed_faces(&second, faces);
+    const int split = first.m_F.Count();
+    if (faces.Count() != split + second.m_F.Count())
+	return false;
+
+    bool paired = false;
+    for (int i = 0; i < faces.Count(); ++i)
+	pieces.AppendNew().Append(faces[i]->Duplicate());
+    for (int i = 0; i < split; ++i) {
+	const auto &left = *faces[i]->m_face;
+	for (int j = split; j < faces.Count(); ++j) {
+	    const auto &right = *faces[j]->m_face;
+	    if (left.BoundingBox().MinimumDistanceTo(right.BoundingBox()) > tolerance ||
+		!planar_surfaces_are_coplanar(left.SurfaceOf(), right.SurfaceOf(), tolerance))
+		continue;
+
+	    // Adjacent pieces of the same exterior wall can be joined in
+	    // one chart. Leave that union to the general evaluator.
+	    if (!coplanar_faces_have_expected_orientation(*faces[i], *faces[j], false))
+		return false;
+	    if (planar_face_boundaries_have_disjoint_interiors(left, right))
+		continue;
+	    if (!faces[i]->m_innerloop.empty() || !faces[j]->m_innerloop.empty())
+		return false;
+	    for (int k : {i, j}) {
+		const int other = k == i ? j : i;
+		BooleanFailureFaceScope pair(k, other);
+		BooleanFaceList remainder;
+		if (!clip_coplanar_pieces(remainder, pieces[k], *faces[other]))
+		    return false;
+		remainder.Replace(pieces[k]);
+	    }
+	    paired = true;
+	}
+    }
+
+    for (int i = 0; i < pieces.Count(); ++i) {
+	for (int j = 0; j < pieces[i].Count(); ++j)
+	    pieces[i][j]->m_belong_to_final = TrimmedFace::BELONG;
+    }
+    return paired;
+}
+
+
 static void
 get_evaluated_faces(
     ON_ClassArray<ON_SimpleArray<TrimmedFace *> > &trimmed_faces,
@@ -28781,18 +28849,6 @@ get_evaluated_faces(
 	trimmed_faces, preserved_components);
     preserve_unchanged_boolean_components(brep2, face_count1, classification,
 	trimmed_faces, preserved_components);
-
-    if (DebugPlot::current) {
-	for (int i = 0; i < trimmed_faces.Count(); ++i) {
-	    for (int j = 0; j < trimmed_faces[i].Count(); ++j) {
-		const TrimmedFace *face = trimmed_faces[i][j];
-		if (face && face->m_face)
-		    DebugPlot::current->SplitFace(face->m_face->SurfaceOf(),
-			face->m_belong_to_final, face->m_outerloop, face->m_innerloop);
-	    }
-	}
-    }
-
 }
 
 
@@ -40787,8 +40843,8 @@ static int
 evaluate_boolean(ON_Brep *evaluated_brep, const ON_Brep *brep1,
     const ON_Brep *brep2, op_type operation,
     double max_corner_motion = BREP_EDGE_MISS_TOLERANCE,
-    bool prefer_planar = false, BooleanUnionEvidence *evidence = nullptr,
-    const BooleanWallPairs *resolve_planes = nullptr,
+    BrepBooleanStrategy strategy = BrepBooleanStrategy::General,
+    BooleanUnionEvidence *evidence = nullptr, const BooleanWallPairs *resolve_planes = nullptr,
     double edge_tolerance = INTERSECTION_TOL)
 {
     evaluated_brep->Destroy();
@@ -40902,7 +40958,7 @@ evaluate_boolean(ON_Brep *evaluated_brep, const ON_Brep *brep1,
 	ON_Brep result;
 	brep_boolean_failure_info trial;
 	const int status = ON_Boolean(&result, left ? left.get() : brep1,
-	    right ? right.get() : brep2, operation, &trial, prefer_planar);
+	    right ? right.get() : brep2, operation, &trial, strategy);
 	record_boolean_intersection_candidates(trial.intersection_candidates);
 	record_boolean_intersection_events(trial.intersection_events);
 	if (status == BREP_BOOLEAN_BUDGET_EXCEEDED || status == BREP_BOOLEAN_INTERNAL_ERROR)
@@ -40955,6 +41011,7 @@ evaluate_boolean(ON_Brep *evaluated_brep, const ON_Brep *brep1,
 	}
     }
 
+    bool prefer_planar = strategy == BrepBooleanStrategy::Polyhedral;
     // Preserve the parameterization of intermediate faces in mixed
     // expressions. Use convex intersection for polyhedral trees and
     // for an explicit planar retry.
@@ -41032,8 +41089,17 @@ evaluate_boolean(ON_Brep *evaluated_brep, const ON_Brep *brep1,
 	classification.m_overlaps = evidence ? &evidence->overlaps : nullptr;
 	classification.m_projected_planes = evidence ? &evidence->projected_planes : nullptr;
 	classification.m_resolve_planes = resolve_planes;
-	get_evaluated_faces(trimmed.faces, brep1, brep2, brep1_bbox,
-	    brep2_bbox, operation, shared_curves, preserved_components, classification);
+	if (strategy == BrepBooleanStrategy::PlanarContact) {
+	    ON_BoundingBox bounds(brep1_bbox);
+	    bounds.Union(brep2_bbox);
+	    const double tolerance = boolean_loop_closure_tolerance(
+		boolean_coordinate_roundoff_tolerance(bounds));
+	    if (!partition_planar_contact(trimmed.faces, *brep1, *brep2, tolerance))
+		return BREP_BOOLEAN_INDETERMINATE;
+	} else {
+	    get_evaluated_faces(trimmed.faces, brep1, brep2, brep1_bbox,
+		brep2_bbox, operation, shared_curves, preserved_components, classification);
+	}
 	if (evidence) {
 	    evidence->second_spans_shells = classification.m_second_spans_shells;
 	    evidence->snapped_hit = classification.m_snapped_hit;
@@ -41042,6 +41108,17 @@ evaluate_boolean(ON_Brep *evaluated_brep, const ON_Brep *brep1,
 	record_boolean_failure(BREP_BOOLEAN_FAILURE_STAGE_SSI_PROCESSING,
 	    BREP_BOOLEAN_FAILURE_REASON_SSI_PROCESSING);
 	throw;
+    }
+
+    if (DebugPlot::current) {
+	for (int i = 0; i < trimmed.faces.Count(); ++i) {
+	    for (int j = 0; j < trimmed.faces[i].Count(); ++j) {
+		const TrimmedFace *face = trimmed.faces[i][j];
+		if (face && face->m_face)
+		    DebugPlot::current->SplitFace(face->m_face->SurfaceOf(),
+			face->m_belong_to_final, face->m_outerloop, face->m_innerloop);
+	    }
+	}
     }
 
     BooleanSharedTopology shared_topology(shared_curves);
@@ -41851,8 +41928,9 @@ boolean_failure(ON_Brep *evaluated_brep, int status, const char *detail)
 int
 ON_Boolean(ON_Brep *evaluated_brep, const ON_Brep *brep1,
     const ON_Brep *brep2, op_type operation,
-    struct brep_boolean_failure_info *failure, bool prefer_planar)
+    struct brep_boolean_failure_info *failure, BrepBooleanStrategy strategy)
 {
+    const bool prefer_planar = strategy == BrepBooleanStrategy::Polyhedral;
     struct brep_boolean_failure_info local;
     if (!failure)
 	failure = &local;
@@ -41891,6 +41969,28 @@ ON_Boolean(ON_Brep *evaluated_brep, const ON_Brep *brep1,
 		"input B-Rep is invalid");
 	}
 
+	// Intersecting a cut with its own boundary can exhaust the
+	// surface solver. Prefer the proven planar partition if it
+	// assembles cleanly, otherwise use the general evaluator.
+	if (strategy == BrepBooleanStrategy::PlanarContact && operation == BOOLEAN_UNION) {
+	    BooleanEvaluationScope trial(failure);
+	    try {
+		const int joined = evaluate_boolean(evaluated_brep, brep1, brep2, operation,
+		    BREP_EDGE_MISS_TOLERANCE, strategy);
+		if (joined == BREP_BOOLEAN_SUCCESS &&
+		    boolean_maximum_trim_gap(*evaluated_brep) <= BN_TOL_DIST)
+		    return joined;
+		if (joined == BREP_BOOLEAN_BUDGET_EXCEEDED || joined == BREP_BOOLEAN_INTERNAL_ERROR) {
+		    evaluated_brep->Destroy();
+		    return joined;
+		}
+	    } catch (const GeometryGenerationError &) {
+		// The contact loops did not close. Try the surface intersections below.
+	    }
+	    initialize_boolean_failure_info(failure);
+	    evaluated_brep->Destroy();
+	}
+
 	const bool first_is_single = brep1->m_F.Count() == 1;
 	const ON_Brep *&body = first_is_single ? brep1 : brep2;
 	const ON_Brep *peer = first_is_single ? brep2 : brep1;
@@ -41917,7 +42017,8 @@ ON_Boolean(ON_Brep *evaluated_brep, const ON_Brep *brep1,
 		status = evaluate_scaled_boolean(evaluated_brep, *brep1, *brep2, operation);
 	    } else {
 		status = evaluate_boolean(evaluated_brep, brep1, brep2, operation,
-		    BREP_EDGE_MISS_TOLERANCE, prefer_planar || refine,
+		    BREP_EDGE_MISS_TOLERANCE, prefer_planar || refine ?
+		    BrepBooleanStrategy::Polyhedral : BrepBooleanStrategy::General,
 		    operation == BOOLEAN_UNION ? &evidence : nullptr);
 	    }
 	    refine_section = status == BREP_BOOLEAN_INDETERMINATE &&
@@ -42018,7 +42119,7 @@ ON_Boolean(ON_Brep *evaluated_brep, const ON_Brep *brep1,
 	    if (ambiguous || refine_rims)
 		boolean_arc_tolerance = BOOLEAN_REFINED_TRIM_TOL;
 	    status = evaluate_boolean(evaluated_brep, brep1, brep2, operation,
-		BREP_EDGE_MISS_TOLERANCE, true);
+		BREP_EDGE_MISS_TOLERANCE, BrepBooleanStrategy::Polyhedral);
 	}
 	if (status == BREP_BOOLEAN_INDETERMINATE && refine_cut &&
 	    failure->reason == BREP_BOOLEAN_FAILURE_REASON_OPEN_SSI_MISSING_MATE)
@@ -42154,7 +42255,7 @@ ON_Boolean(ON_Brep *evaluated_brep, const ON_Brep *brep1,
 			boolean_arc_tolerance = tolerance;
 		    try {
 			const int refined = evaluate_boolean(&candidate, brep1, brep2, operation,
-			    BREP_EDGE_MISS_TOLERANCE, false, nullptr,
+			    BREP_EDGE_MISS_TOLERANCE, BrepBooleanStrategy::General, nullptr,
 			    trial == Trial::PLANES ? &evidence.projected_planes : nullptr,
 			    trial == Trial::SPLIT ? tolerance : INTERSECTION_TOL);
 			if (refined == BREP_BOOLEAN_SUCCESS) {
@@ -42280,6 +42381,16 @@ ON_Boolean(ON_Brep *evaluated_brep, const ON_Brep *brep1,
 	return boolean_failure(evaluated_brep, BREP_BOOLEAN_INTERNAL_ERROR,
 	    "unexpected non-standard exception");
     }
+}
+
+
+int
+ON_Boolean(ON_Brep *evaluated_brep, const ON_Brep *brep1,
+    const ON_Brep *brep2, op_type operation,
+    struct brep_boolean_failure_info *failure, bool prefer_planar)
+{
+    return ON_Boolean(evaluated_brep, brep1, brep2, operation, failure,
+	prefer_planar ? BrepBooleanStrategy::Polyhedral : BrepBooleanStrategy::General);
 }
 
 

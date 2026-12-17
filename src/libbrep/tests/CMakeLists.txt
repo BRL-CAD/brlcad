@@ -799,8 +799,9 @@ add_brep_boolean_fixture(brep_boolean_split_sides)
 foreach(order forward reverse)
   add_brep_boolean_success_case(
     brep_boolean_split_sides_${order} brep_boolean_split_sides ${order}.r
-    --require-faces 18 --require-trim-closure --require-material-match
+    --require-faces 19 --require-trim-closure --require-material-match
     --ray-tolerance 0.000005
+    --require-interval 10758.468,-173.30,3096.162,0,1,0,0.000095600,0.000366393
   )
 endforeach()
 
@@ -829,6 +830,32 @@ add_brep_boolean_success_case(
   --require-faces 7 --require-trim-closure --require-material-match
   --ray-tolerance 0.000005
   --require-interval 12790,-520,2920,0,0,1,10.161474199,10.161487052
+)
+
+# The pocket and sleeve use the same block on opposite sides of a
+# subtraction. A stitch across their gap loses this part of the wall.
+foreach(order forward reverse)
+  add_brep_boolean_success_case(
+    brep_boolean_sleeve_${order} brep_boolean_sleeve ${order}.r
+    --require-faces 17 --require-trim-closure --require-material-match
+    --ray-tolerance 0.000005
+    --require-interval 12799.023,-555,2935,0,1,0,1.274044060,65.443135396
+  )
+endforeach()
+
+# One instance of the tool is clear of the joint. The untransformed
+# instance overlaps the sleeve and requires a full intersection.
+add_brep_boolean_success_case(
+  brep_boolean_sleeve_attached brep_boolean_sleeve attached.r
+  --require-faces 23 --require-trim-closure --require-material-match
+  --ray-tolerance 0.000005
+  --require-interval 12799.023,-555,2935,0,1,0,1.274044060,65.443135396
+)
+add_brep_boolean_success_case(
+  brep_boolean_sleeve_overlap brep_boolean_sleeve overlap.r
+  --require-faces 24 --require-trim-closure --require-material-match
+  --ray-tolerance 0.000005
+  --require-interval 12830,-525,3000,1,0,0,5,70
 )
 
 # Two clipped elliptical walls clear each other by less than the
@@ -2628,9 +2655,16 @@ add_exact_corpus_test(havoc r.rot328 ruled_strip 27 131072 TIMEOUT 90 --ray-tole
 # Two planar pieces share a bore and a countersink. Cutting them
 # separately leaves unmatched copies of the bore wall. Keep the
 # adjacent wall on the prefix and probe the ledge beside the joint.
-add_exact_corpus_test(havoc r.rot40 shared_bores 57 131072 TIMEOUT 180
+add_exact_corpus_test(havoc r.rot40 shared_bores 58 131072 TIMEOUT 180
   --ray-tolerance 0.000005 --require-trim-closure
   --require-interval 11598.73645,119.999994,3068,0,0,-1,1.180731585,1.180743592
+)
+
+# The preceding plate is clear of the sleeve. Later pieces overlap
+# and still require surface intersections to retain the joint.
+add_exact_corpus_test(havoc r.rot240 planar_contact 61 131072 TIMEOUT 180
+  --ray-tolerance 0.000005 --require-trim-closure
+  --require-interval 12799.023,-555,2935,0,1,0,1.274044060,65.443135396
 )
 
 # The first trim of a cylindrical face spans the seam. A later union
@@ -2642,9 +2676,13 @@ add_exact_corpus_test(havoc r.rot340 separated_rims 58 131072 TIMEOUT 180 --ray-
 # Preserve the four-sided strip beside it and close both trims.
 add_exact_corpus_test(havoc r.rot140 scaled_corner 59 131072 TIMEOUT 180 --ray-tolerance 0.000005 --require-trim-closure)
 
-# The first failure is in the second of two curved cuts. A later
-# union must join the pieces sharing a wall before adding their neighbor.
-add_exact_corpus_test(havoc r.rot440 shared_wall 54 131072 TIMEOUT 180 --ray-tolerance 0.000005 --require-trim-closure)
+# Joining the sleeve first merged three pairs of nearly coplanar
+# surfaces. Keep the separate planes and check the wall away from
+# the joint, where the old endpoints were off by 0.000025 mm.
+add_exact_corpus_test(havoc r.rot440 shared_wall 57 131072 TIMEOUT 180
+  --ray-tolerance 0.000005 --require-trim-closure
+  --require-interval 11540,850,3020,0,0,-1,36.181584604,46.187621516
+)
 
 # A short triangular face needs all three trims at the same corner.
 # A subsequent union adds back a tool subtracted inside the prefix.

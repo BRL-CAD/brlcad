@@ -177,6 +177,22 @@ ON_Boolean(ON_Brep *brepO, const ON_Brep *brepA, const ON_Brep *brepB,
 	op_type operation, struct brep_boolean_failure_info *failure,
 	bool prefer_planar);
 
+/** PlanarContact first tries to cancel opposing patches in a union.
+ * The caller must prove disjoint interiors with all contact confined to
+ * planar faces, e.g. by using the same polyhedral mask on opposite sides
+ * of two CSG expressions. General and Polyhedral correspond to the
+ * existing prefer_planar settings of false and true, respectively. */
+enum class BrepBooleanStrategy {
+    General,
+    Polyhedral,
+    PlanarContact
+};
+
+extern BREP_EXPORT int
+ON_Boolean(ON_Brep *brepO, const ON_Brep *brepA, const ON_Brep *brepB,
+	op_type operation, struct brep_boolean_failure_info *failure,
+	BrepBooleanStrategy strategy);
+
 /**
  * Classify a point known not to lie on the boundary of a valid closed BRep.
  *

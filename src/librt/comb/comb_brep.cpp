@@ -1024,13 +1024,14 @@ static int
 evaluate_tree_boolean(ON_Brep *result, const ON_Brep *left,
     const ON_Brep *right, op_type operation, const std::string &tree_path,
     const struct bn_tol *tol, BooleanRegularization *regularization,
-    BooleanConversionState &state)
+    BooleanConversionState &state, bool planar_contact = false)
 {
     struct brep_boolean_failure_info boolean_failure =
 	BREP_BOOLEAN_FAILURE_INFO_INIT;
     state.evaluated_boolean = true;
-    const int status = ON_Boolean(result, left, right, operation,
-	&boolean_failure, state.prefer_planar);
+    const auto strategy = state.prefer_planar ? BrepBooleanStrategy::Polyhedral :
+	(planar_contact ? BrepBooleanStrategy::PlanarContact : BrepBooleanStrategy::General);
+    const int status = ON_Boolean(result, left, right, operation, &boolean_failure, strategy);
     if (status < BREP_BOOLEAN_SUCCESS) {
 	record_tree_failure(state, RT_BREP_FAILURE_STAGE_BOOLEAN_EVALUATION,
 	    RT_BREP_FAILURE_REASON_BOOLEAN_INDETERMINATE, status, tree_path,
@@ -2933,6 +2934,69 @@ without_matching_cut(const union tree *node, const union tree *cutter, int throu
 }
 
 
+// A subtraction can only shrink its left side. An intersection stays
+// inside either operand, while a union must satisfy both constraints.
+// Use the original instance, including its transform, as the witness.
+static bool
+contained_by_operand(const union tree *body, const union tree *mask)
+{
+    if (!body)
+	return false;
+    if (trees_identical(body, mask))
+	return true;
+    switch (body->tr_op) {
+	case OP_SUBTRACT:
+	    return contained_by_operand(body->tr_b.tb_left, mask);
+	case OP_INTERSECT:
+	    return contained_by_operand(body->tr_b.tb_left, mask) ||
+		contained_by_operand(body->tr_b.tb_right, mask);
+	case OP_UNION:
+	    return contained_by_operand(body->tr_b.tb_left, mask) &&
+		contained_by_operand(body->tr_b.tb_right, mask);
+	default:
+	    return false;
+    }
+}
+
+
+// Anything inside A can meet C - A only on A's boundary. Other terms
+// may stay attached in any order if their bounds prove separation.
+static bool
+planar_contact_union(const union tree *first, const union tree *second,
+    const db_i *dbip, const bn_tol *tol)
+{
+    if (second->tr_op != OP_SUBTRACT)
+	return false;
+    const union tree *mask = second->tr_b.tb_right;
+    if (!polyhedral_expression(mask, dbip))
+	return false;
+    if (first->tr_op != OP_UNION)
+	return contained_by_operand(first, mask);
+
+    std::vector<const union tree *> terms;
+    if (!collect_union_terms(first, terms))
+	return false;
+    const auto other = std::partition(terms.begin(), terms.end(),
+	[mask](const union tree *term) { return contained_by_operand(term, mask); });
+    if (other == terms.begin())
+	return false;
+    if (other == terms.end())
+	return true;
+
+    ON_BoundingBox clipped;
+    std::set<const directory *> active;
+    if (loose_subtree_bounds(clipped, second, dbip, tol, active) != LOOSE_SUBTREE_BOUNDS_AVAILABLE)
+	return false;
+    for (auto it = other; it != terms.end(); ++it) {
+	ON_BoundingBox bounds;
+	if (loose_subtree_bounds(bounds, *it, dbip, tol, active) != LOOSE_SUBTREE_BOUNDS_AVAILABLE ||
+	    !bounding_boxes_separated(bounds, clipped, tol->dist))
+	    return false;
+    }
+    return true;
+}
+
+
 // (A - B) union (C - A) = (A union C) - (A intersect B).
 // Joining first avoids intersecting A with a copy of its own wall
 // on C - A. Restrict B to A so an overhang on C survives the cut.
@@ -4518,10 +4582,16 @@ conv_tree(
 	    }
 	    if (ret >= BREP_BOOLEAN_SUCCESS) {
 		// Perform NURBS evaluations
-		if (t->tr_op == OP_UNION)
+		if (t->tr_op == OP_UNION) {
+		    const auto &node = t->tr_b;
+		    const bool contact = tol && !regularization && !state.prefer_planar &&
+			ZERO(state.maximum_regularization) && ZERO(state.maximum_primitive_approximation) &&
+			ZERO(state.maximum_transform_approximation) &&
+			(planar_contact_union(node.tb_left, node.tb_right, dbip, tol) ||
+			 planar_contact_union(node.tb_right, node.tb_left, dbip, tol));
 		    ret = evaluate_tree_boolean(*b, left, right,
-			BOOLEAN_UNION, tree_path, tol, regularization, state);
-		else if (t->tr_op == OP_INTERSECT)
+			BOOLEAN_UNION, tree_path, tol, regularization, state, contact);
+		} else if (t->tr_op == OP_INTERSECT)
 		    ret = evaluate_tree_boolean(*b, left, right,
 			BOOLEAN_INTERSECT, tree_path, tol, regularization,
 			state);
