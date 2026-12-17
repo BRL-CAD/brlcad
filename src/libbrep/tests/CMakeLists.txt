@@ -2457,6 +2457,13 @@ add_exact_corpus_test(havoc r.bld208 coplanar_rim 26 1048576 TIMEOUT 180
   --ray-tolerance 0.000005 --require-trim-closure
 )
 
+# Moving common cutters outside the union exposes a planar insert.
+# Its mask and the adjacent panel must be evaluated together before
+# joining the curved wall and reapplying the cutters.
+add_exact_corpus_test(havoc r.bld308 planar_insert 32 1048576 TIMEOUT 180
+  --ray-tolerance 0.000005 --require-trim-closure
+)
+
 # A straight edge still ends at the previous corner after the wall
 # trims agree on the new one. Check the wall close to that corner.
 # On ray 23946 the native B-Rep tracer reports one extra interval.

@@ -13,6 +13,7 @@ changes made.  See document footer for additional details.
 --- 202X-XX-XX  Release 7.48.0                                     ---
 ----------------------------------------------------------------------
 
+* fixed B-Rep unions with clipped planar inserts - Cliff Yapp
 * restored missing B-Rep cuts ending beyond a face - Cliff Yapp
 * removed duplicate wall patches in B-Rep unions - Cliff Yapp
 * kept curved B-Rep trim geometry when checking splits - Cliff Yapp

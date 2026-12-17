@@ -4370,7 +4370,9 @@ conv_tree(
     // cuts. If it failed or required perturbation, retry the entire
     // polyhedral union. Repartitioning only the final pair cannot
     // recover a supporting plane lost in an earlier subtraction.
-    if (!regularization && !state.retrying_exact && !state.prefer_planar &&
+    // An exact regrouping can expose a new all-planar subtree. The
+    // two planar flags bound this retry independently of tree ordering.
+    if (!regularization && !state.prefer_planar &&
 	!state.in_planar_union && t->tr_op == OP_UNION && polyhedral_expression(t, dbip)) {
 	BooleanConversionState trial(state);
 	ON_Brep *original = *b;
@@ -4400,7 +4402,7 @@ conv_tree(
 	if (status == BREP_BOOLEAN_BUDGET_EXCEEDED)
 	    *b = nullptr;
 	trial.prefer_planar = false;
-	trial.retrying_exact = false;
+	trial.retrying_exact = state.retrying_exact;
 	trial.capture_failure_snapshot = state.capture_failure_snapshot;
 	trial.regularization_attempts = state.regularization_attempts;
 	state = trial;
