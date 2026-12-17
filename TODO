@@ -131,10 +131,6 @@ THESE ARE UNSCHEDULED BACKLOG TASKS
   not to, writing out optimized meshes might help performance in
   a few graphical display cases.
 
-* There are probably a number of algorithms in our code where
-  we should check to see if the GTE implementation would be better
-  than ours (line/point distance functionality, for example).
-
 * add a flag to prefix command to remove prefix on a group hierarchy.
 
 * restore libged commands that were only exposed via archer but lost
@@ -227,8 +223,7 @@ lookup check to ensure none are missing.
 
 * OpenCL for enhanced performance boolweave sorting
 
-* create boolweave+boolfinal unit tests to validate weaving behavior
-  and performance.
+* add performance coverage to the boolweave+boolfinal unit tests.
 
 * tree command shouldn't infinite loop when encountering a cyclic path
   - need to print a warning and stop walking.  Requires full path
@@ -251,8 +246,6 @@ lookup check to ensure none are missing.
 * consolidate dbconcat, clone, make_name, and any other .g I/O
   routines that need to autogenerate names to use the new
   bu_vls_incr/bu_vls_simplify functions.
-
-* g-obj not exporting colors
 
 * heap unit test needs to actually compare performance against system
   allocation, not just do some work
@@ -387,9 +380,6 @@ lookup check to ensure none are missing.
 * bot -V check solid bot.s visualizations don't show up if bot.s is
   first drawn in MGED - should properly "overlay" them so the user
   doesn't have to first erase the solid from the scene visual.
-
-* add bot plot and bot pick subcommands to mirror brep subcommands
-  and let us inspect individual aspects of a BoT's structure.
 
 * procedural studio box generation allowing for specification of size,
   shape, material, and lighting characteristics
