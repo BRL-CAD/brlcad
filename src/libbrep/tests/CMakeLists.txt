@@ -812,6 +812,15 @@ add_brep_boolean_success_case(
   --ray-tolerance 0.000005
 )
 
+# Closing the split loop changes one trim endpoint by roundoff on
+# the far side of the hole. Keep the 0.000012 mm wall at the ledge.
+add_brep_boolean_success_case(
+  brep_boolean_split_sides_cut brep_boolean_split_sides cut.r
+  --require-faces 19 --require-trim-closure --require-material-match
+  --ray-tolerance 0.000005
+  --require-interval 11598.73645,119.999994,3068,0,0,-1,1.180731585,1.180743592
+)
+
 # Two clipped elliptical walls clear each other by less than the
 # intersection tolerance near their common tangent plane. Shifting
 # the upper wall by 0.001 mm leaves an additional exposed face.

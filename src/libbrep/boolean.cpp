@@ -20631,12 +20631,33 @@ boolean_intact_source_side(const ON_BrepFace &face, const ON_Curve &curve)
     if (curve.Degree() != 1 || curve.SpanCount() != 1)
 	return nullptr;
     const ON_BrepTrim *side = nullptr;
+    const ON_3dPoint start = curve.PointAtStart();
+    const ON_3dPoint end = curve.PointAtEnd();
     const ON_BrepLoop *outer = face.OuterLoop();
     for (int i = 0; outer && i < outer->TrimCount(); ++i) {
 	const ON_BrepTrim &trim = *outer->Trim(i);
-	if (trim.Degree() != 1 || trim.SpanCount() != 1 ||
-	    trim.PointAtStart() != curve.PointAtStart() || trim.PointAtEnd() != curve.PointAtEnd())
+	if (trim.Degree() != 1 || trim.SpanCount() != 1)
 	    continue;
+
+	// Closing a loop can recompute one end of an intact trim.
+	// Keep the exact parameter anchor at the other end. On an
+	// affine plane the lifted endpoint error bounds the whole
+	// side, even for a trim much shorter than the cut tolerance.
+	const bool same_start = trim.PointAtStart() == start;
+	const bool same_end = trim.PointAtEnd() == end;
+	if (!same_start && !same_end)
+	    continue;
+	if (!same_start || !same_end) {
+	    AffinePlanarSurface map;
+	    if (!affine_planar_surface_mapping(face.SurfaceOf(), map))
+		continue;
+	    const ON_3dPoint original = boolean_lifted_trim_endpoint(trim, same_start);
+	    const ON_3dPoint point = boolean_surface_point_at(face.SurfaceOf(),
+		same_start ? end : start);
+	    const double roundoff = boolean_coordinate_roundoff_tolerance(face.BoundingBox());
+	    if (!point.IsValid() || !(original.DistanceTo(point) <= roundoff))
+		continue;
+	}
 	const ON_BrepEdge *edge = trim.Edge();
 	if (side || !edge || edge->TrimCount() != 2 || edge->m_vi[0] == edge->m_vi[1])
 	    return nullptr;
