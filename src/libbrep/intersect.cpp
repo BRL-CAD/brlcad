@@ -4086,6 +4086,62 @@ ssi_past_rim(const ON_Surface &patch, const ON_Surface &peer,
 }
 
 
+// At a shallow crossing the distance between the two lifts can be
+// much smaller than their distance to the intersection. Fix the
+// otherwise free direction along the section with the perpendicular
+// bisector plane of the chord. A singular or nonlocal solve gives no
+// evidence to replace the ordinary chord test.
+static bool
+shallow_ssi_midpoint(const ON_Surface &first, const ON_Surface &second,
+    const ON_3dPoint &center, const ON_3dVector &chord, double length,
+    double tolerance, double solve_tolerance, SSIPolylineSample &mid)
+{
+    ON_2dPoint uv = mid.a, st = mid.b;
+    ON_3dVector direction;
+    double previous = ON_DBL_MAX;
+    for (int i = 0; i < SSI_MAX_ITERATIONS; ++i) {
+	ON_3dPoint a, b;
+	ON_3dVector du, dv, ds, dt;
+	if (!first.Domain(0).Includes(uv.x) || !first.Domain(1).Includes(uv.y) ||
+	    !second.Domain(0).Includes(st.x) || !second.Domain(1).Includes(st.y) ||
+	    !first.Ev1Der(uv.x, uv.y, a, du, dv) || !second.Ev1Der(st.x, st.y, b, ds, dt))
+	    return false;
+	if (!i) {
+	    if (!ON_CrossProduct(du, dv).IsParallelTo(ON_CrossProduct(ds, dt), ANGLE_TOL))
+		return false;
+	    direction = chord / length;
+	}
+
+	const ON_3dVector gap = b - a;
+	const double x[] = {du.x, dv.x, -ds.x, -dt.x};
+	const double y[] = {du.y, dv.y, -ds.y, -dt.y};
+	const double z[] = {du.z, dv.z, -ds.z, -dt.z};
+	const double plane[] = {direction * du, direction * dv, 0.0, 0.0};
+	ON_2dVector step_a, step_b;
+	double ratio;
+	if (ON_Solve4x4(x, y, z, plane, gap.x, gap.y, gap.z, (center - a) * direction,
+		&step_a.x, &step_a.y, &step_b.x, &step_b.y, &ratio) != 4 ||
+	    !(ratio > ON_SQRT_EPSILON))
+	    return false;
+	const double step = std::max((step_a.x * du + step_a.y * dv).Length(),
+	    (step_b.x * ds + step_b.y * dt).Length());
+	if (!(step < previous) || (!i && step <= tolerance))
+	    return false;
+	if (step <= solve_tolerance && gap.Length() <= solve_tolerance) {
+	    const double offset = a.DistanceTo(center);
+	    if (!(offset > tolerance && offset < 0.5 * length))
+		return false;
+	    mid = {a, uv, st};
+	    return true;
+	}
+	previous = step;
+	uv += step_a;
+	st += step_b;
+    }
+    return false;
+}
+
+
 // The lifts can disagree between two good samples.  Subdivide only
 // those chords and insert the same intersection sample in all three
 // curves.  Reject an unsupported join across a patch boundary before
@@ -4113,16 +4169,21 @@ append_ssi_segment(const SSIPolylineSample &start, const SSIPolylineSample &end,
 	const bool valid = a.IsValid() && b.IsValid();
 	const double gap = valid ? a.DistanceTo(b) : 0.0;
 	const bool disagree = gap > tolerance;
-	if (valid && (disagree || a.DistanceTo(chord) > tolerance ||
+	SSIPolylineSample mid{ON_3dPoint::UnsetPoint, first_uv, second_uv};
+	const bool refined = !disagree && gap > ON_ZERO_TOLERANCE &&
+	    shallow_ssi_midpoint(*first.m_surf, *second.m_surf, chord,
+		end.point - start.point, length, tolerance, solve_tolerance, mid);
+	if (valid && (refined || disagree || a.DistanceTo(chord) > tolerance ||
 		b.DistanceTo(chord) > tolerance) &&
 	    (!disagree || depth < MAX_SSI_DEPTH) && budget.ConsumeCandidatePair())
 	{
-	    SSIPolylineSample mid{ON_3dPoint::UnsetPoint, first_uv, second_uv};
-	    if (gap < solve_tolerance)
-		mid.point = a;
-	    else if (depth < MAX_SSI_DEPTH && newton_ssi(mid.a.x, mid.a.y,
-		    mid.b.x, mid.b.y, first.m_surf, second.m_surf, solve_tolerance))
-		mid.point = first.m_surf->PointAt(mid.a.x, mid.a.y);
+	    if (!refined) {
+		if (gap < solve_tolerance)
+		    mid.point = a;
+		else if (depth < MAX_SSI_DEPTH && newton_ssi(mid.a.x, mid.a.y,
+			mid.b.x, mid.b.y, first.m_surf, second.m_surf, solve_tolerance))
+		    mid.point = first.m_surf->PointAt(mid.a.x, mid.a.y);
+	    }
 
 	    // Limit excursions near other branches.  Inside the sphere
 	    // on this chord both child chords are strictly shorter.

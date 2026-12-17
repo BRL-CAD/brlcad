@@ -3323,21 +3323,81 @@ check_sphere_clearance()
 }
 
 
-// x = a*y^2 - b*y, 0 <= y <= 1, extruded along z.
 static bool
-parabolic_strip(ON_NurbsSurface &strip, double a, double b)
+quadratic_strip(ON_NurbsSurface &strip, const ON_3dPoint (&profile)[3],
+    const ON_3dVector &ruling)
 {
     if (!strip.Create(3, false, 3, 2, 3, 2))
 	return false;
     for (int i : {0, 1}) {
 	if (!strip.SetKnot(0, i, 0.0) || !strip.SetKnot(0, i + 2, 1.0) ||
-	    !strip.SetKnot(1, i, i) ||
-	    !strip.SetCV(0, i, ON_3dPoint(0.0, 0.0, i)) ||
-	    !strip.SetCV(1, i, ON_3dPoint(-0.5 * b, 0.5, i)) ||
-	    !strip.SetCV(2, i, ON_3dPoint(a - b, 1.0, i)))
+	    !strip.SetKnot(1, i, i))
 	    return false;
+	for (int j : {0, 1, 2}) {
+	    if (!strip.SetCV(j, i, i ? profile[j] + ruling : profile[j]))
+		return false;
+	}
     }
     return strip.IsValid();
+}
+
+
+// x = a*y^2 - b*y, 0 <= y <= 1, extruded along z.
+static bool
+parabolic_strip(ON_NurbsSurface &strip, double a, double b)
+{
+    const ON_3dPoint profile[] = {ON_3dPoint::Origin,
+	ON_3dPoint(-0.5 * b, 0.5, 0.0), ON_3dPoint(a - b, 1.0, 0.0)};
+    return quadratic_strip(strip, profile, ON_3dVector::ZAxis);
+}
+
+
+// With g = separation + slope*y, the parabolic cylinders
+// z = (x-g)^2/scale and z = (x+g)^2/scale - drop meet at
+// x = drop*scale/(4*g). The section turns sharply near y = 0,
+// even though the lifts of a straight chord agree to tolerance.
+static int
+check_shallow_chords()
+{
+    const double scale = 100.0;
+    const double separation = 0.02;
+    const double slope = 0.1;
+    const double drop = SSI_INTERSECTION_TOLERANCE;
+    const double tolerance = drop / 10.0;
+    ON_NurbsSurface strips[2];
+    for (int side : {0, 1}) {
+	const double sign = side ? -1.0 : 1.0;
+	const ON_3dPoint vertex(sign * separation, 0.0, -side * drop);
+	// A quadratic Bezier over [-scale/2, scale/2] has its
+	// middle control as far below the vertex as the ends are above.
+	const double rise = scale / 4.0;
+	const ON_3dPoint profile[] = {
+	    vertex + ON_3dVector(-scale / 2.0, 0.0, rise),
+	    vertex - ON_3dVector(0.0, 0.0, rise),
+	    vertex + ON_3dVector(scale / 2.0, 0.0, rise)};
+	if (!quadratic_strip(strips[side], profile, ON_3dVector(sign * slope * scale, scale, 0.0)))
+	    return 1;
+    }
+    for (int i : {0, 1}) {
+	ON_ClassArray<ON_SSX_EVENT> events;
+	if (ON_Intersect(&strips[i], &strips[1 - i], events, tolerance) != 1 ||
+	    !events[0].m_curve3d)
+	    return 1;
+	// Up to the point where g doubles, the normals are within
+	// the kernel's angular tolerance for a shallow crossing.
+	for (double factor : {0.125, 0.25, 0.5, 1.0}) {
+	    const double y = factor * separation / slope;
+	    const double g = separation + slope * y;
+	    const double x = drop * scale / (4.0 * g);
+	    const ON_3dPoint witness(x, y, (x - g) * (x - g) / scale);
+	    ON_ClassArray<ON_PX_EVENT> hits;
+	    if (!ON_Intersect(witness, *events[0].m_curve3d, hits, tolerance)) {
+		bu_log("Shallow section misses the crossing at y=%.17g\n", y);
+		return 1;
+	    }
+	}
+    }
+    return 0;
 }
 
 
@@ -4064,7 +4124,7 @@ main(int, char *argv[])
 	check_torus_latitudes(false) + check_torus_latitudes(true) +
 	check_coaxial_tori(false) + check_coaxial_tori(true) +
 	check_offset_torus() + check_central_section() +
-	check_common_ruling() + check_sphere_clearance() +
+	check_common_ruling() + check_shallow_chords() + check_sphere_clearance() +
 	check_sphere_strip() + check_centered_sphere_torus() +
 	// The first strip covers the upper tube.  Moving close to the
 	// outer radius puts both branches in the same narrow UV band.
