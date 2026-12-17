@@ -2494,7 +2494,7 @@ rt_ehy_surf_area(fastf_t *area, const struct rt_db_internal *ip)
     if (!NEAR_EQUAL(eip->ehy_r1, eip->ehy_r2, RT_LEN_TOL)) {
 	do {
 	    static const struct rt_crofton_params params = {
-		50000u, 0.0, 0.0, RT_CROFTON_STABILITY_DEFAULT, NULL, NULL};
+		50000u, 0.0, 0.0, RT_CROFTON_STABILITY_DEFAULT, NULL, NULL, RT_CROFTON_DOMAIN_SPHERE };
 	    rt_crofton_sample(area, NULL, ip, &params);
 	} while (0);
 	return;

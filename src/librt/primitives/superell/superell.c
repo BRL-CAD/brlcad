@@ -1361,7 +1361,7 @@ rt_superell_volume(fastf_t *volume, const struct rt_db_internal *ip)
     /* tgamma unavailable: fall back to Cauchy-Crofton estimation */
     do {
 	static const struct rt_crofton_params params = {
-	    50000u, 0.0, 0.0, RT_CROFTON_STABILITY_DEFAULT, NULL, NULL};
+	    50000u, 0.0, 0.0, RT_CROFTON_STABILITY_DEFAULT, NULL, NULL, RT_CROFTON_DOMAIN_SPHERE };
 	rt_crofton_sample(NULL, volume, ip, &params);
     } while (0);
 #endif

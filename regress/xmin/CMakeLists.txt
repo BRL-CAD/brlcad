@@ -95,6 +95,7 @@ if(BRLCAD_X11_PROVIDER_RESOLVED STREQUAL "XMIN" AND
     )
     mged_add_xmin_gui_fixture(help "mged;dm-tkswrast;m35.g")
     mged_add_xmin_gui_fixture(sweep-rect "mged;dm-tkswrast;m35.g")
+    mged_add_xmin_gui_fixture(gqa "mged;dm-tkswrast;m35.g")
     mged_add_xmin_gui_fixture(edit-interaction "mged;dm-tkswrast;m35.g")
     mged_add_xmin_gui_fixture(bot "mged;dm-tkswrast;m35.g")
     mged_add_xmin_gui_fixture(editors "mged;dm-tkswrast;m35.g")
@@ -233,6 +234,7 @@ cmakefiles(
   mged/xmin_gui_edit_interaction.tcl
   mged/xmin_gui_editors.tcl
   mged/xmin_gui_help.tcl
+  mged/xmin_gui_gqa.tcl
   mged/xmin_gui_layout.tcl
   mged/xmin_gui_lod.tcl
   mged/xmin_gui_overlaps.tcl

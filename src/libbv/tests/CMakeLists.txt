@@ -1,7 +1,7 @@
 # To minimize the number of build targets and binaries that are created, we
 # combine most (not all) of the unit tests into a single program.
 
-set(bview_test_srcs list.c vlist.c)
+set(bview_test_srcs list.c vlist.c vlblock_obj.c)
 
 # Generate and assemble the necessary per-test-type source code
 set(BVIEW_TEST_SRC_INCLUDES)
@@ -72,6 +72,7 @@ brlcad_add_test(NAME bview_vlist_cmd_cnt_1 COMMAND bview_test vlist 5)
 brlcad_add_test(NAME bview_vlist_cmd_cnt_15 COMMAND bview_test vlist 15)
 brlcad_add_test(NAME bview_vlist_cmd_cnt_45 COMMAND bview_test vlist 45)
 brlcad_add_test(NAME bview_vlist_cmd_cnt_500 COMMAND bview_test vlist 500)
+brlcad_add_test(NAME bview_vlblock_replace COMMAND bview_test vlblock_obj)
 
 #
 #  *** bv_view_get/set_* camera accessor tests ***

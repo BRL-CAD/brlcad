@@ -33,6 +33,7 @@ set(
   contour.cpp
   density.cpp
   globals.c
+  gqa.cpp
   inside.c
   interior.cpp
   mass.c
@@ -43,6 +44,7 @@ set(
   overlaps.c
   polygonizer.c
   raydiff.c
+  sampling.c
   #find_subtracted_shapes.cpp
   surf_area.c
   util.cpp

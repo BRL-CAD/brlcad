@@ -6,12 +6,14 @@ set(
   defines.h
   density.h
   diff.h
+  gqa.h
   grid.h
   heal.h
   info.h
   interior.h
   nirt.h
   polygonize.h
+  sampling.h
   voxelize.h
   worker.h
 )

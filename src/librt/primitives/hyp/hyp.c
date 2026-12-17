@@ -1704,7 +1704,7 @@ rt_hyp_surf_area(fastf_t *area, const struct rt_db_internal *ip)
 	return;
     do {
 	static const struct rt_crofton_params params = {
-	    50000u, 0.0, 0.0, RT_CROFTON_STABILITY_DEFAULT, NULL, NULL};
+	    50000u, 0.0, 0.0, RT_CROFTON_STABILITY_DEFAULT, NULL, NULL, RT_CROFTON_DOMAIN_SPHERE };
 	rt_crofton_sample(area, NULL, ip, &params);
     } while (0);
 }

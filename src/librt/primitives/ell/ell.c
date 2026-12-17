@@ -2250,7 +2250,7 @@ rt_ell_surf_area(fastf_t *area, const struct rt_db_internal *ip)
 	 * Fall back to the Cauchy-Crofton ray-sampling estimator. */
 	do {
 	    static const struct rt_crofton_params params = {
-		50000u, 0.0, 0.0, RT_CROFTON_STABILITY_DEFAULT, NULL, NULL};
+		50000u, 0.0, 0.0, RT_CROFTON_STABILITY_DEFAULT, NULL, NULL, RT_CROFTON_DOMAIN_SPHERE };
 	    rt_crofton_sample(area, NULL, ip, &params);
 	} while (0);
 	break;

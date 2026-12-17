@@ -63,6 +63,7 @@ set(
   mged_libs
   libtclcad
   libged
+  libanalyze
   libwdb
   libdm
   libnmg
