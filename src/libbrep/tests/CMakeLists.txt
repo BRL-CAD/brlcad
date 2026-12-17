@@ -843,9 +843,11 @@ add_brep_boolean_success_case(
   --require-faces 13 --max-trim-gap 0.00025 --require-material-match
   --ray-tolerance 0.000005
 )
+
+# The extra face on the shared cut retraced one straight segment.
 add_brep_boolean_success_case(
   brep_boolean_tangent_rims_triple brep_boolean_tangent_rims triple.r
-  --require-faces 23 --max-trim-gap 0.0003 --require-material-match
+  --require-faces 22 --max-trim-gap 0.0003 --require-material-match
   --ray-tolerance 0.000005
 )
 
@@ -2552,7 +2554,7 @@ add_exact_corpus_test(havoc 2_r.trot1 shared_joint 31 65536 TIMEOUT 180
 
 # A round end bridges two walls. Start inside the 0.00005865 mm
 # gap so filling it would move the entry behind the ray origin.
-add_exact_corpus_test(havoc 4_r.trot1 separated_walls 30 65536 TIMEOUT 300
+add_exact_corpus_test(havoc 4_r.trot1 separated_walls 29 65536 TIMEOUT 300
   --ray-tolerance 0.000005 --require-trim-closure
   --require-interval 639.65646,-632,3200,-1,0,0,0.000026,199.83553656)
 

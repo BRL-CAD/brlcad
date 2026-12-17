@@ -38504,29 +38504,6 @@ expand_boolean_planar_output_support(
 }
 
 
-/* Stitching can identify both sides of a sliver with the same edge.
- * OpenNURBS counts two opposite uses as a closed shell, even when the
- * entire shell is a single planar face walking out and back along that
- * edge.  Keep real seams on curved surfaces and thin faces bounded by
- * distinct edges, regardless of their width. */
-static bool
-collapsed_boolean_seam(const ON_BrepFace &face)
-{
-    if (face.LoopCount() != 1)
-	return false;
-    const ON_BrepLoop *loop = face.OuterLoop();
-    if (!loop || loop->TrimCount() != 2)
-	return false;
-    const ON_BrepTrim *first = loop->Trim(0);
-    const ON_BrepTrim *second = loop->Trim(1);
-    if (!first || !second || first->m_bRev3d == second->m_bRev3d)
-	return false;
-    const ON_BrepEdge *edge = first->Edge();
-    return edge && edge == second->Edge() && edge->TrimCount() == 2 &&
-	!edge->IsClosed() && face.IsPlanar();
-}
-
-
 struct BooleanUnionEvidence {
     BooleanWallPairs projected_planes;
     BooleanShellOverlaps overlaps;
@@ -39727,6 +39704,92 @@ boolean_restrict_corner(ON_Brep &brep, ON_BrepVertex &vertex,
 }
 
 
+static bool
+certify_boolean_adjusted_edge(ON_BrepEdge &edge, size_t &subdivisions)
+{
+    if (edge.TrimCount() != 2)
+	return false;
+    for (int k = 0; k < edge.TrimCount(); ++k) {
+	const ON_BrepTrim &trim = *edge.Trim(k);
+	std::unique_ptr<ON_Curve> lifted(pushup_boolean_trim_curve(trim.SurfaceOf(), trim));
+	bool reverse = false;
+	if (lifted && (!trim.m_bRev3d || lifted->Reverse()) &&
+	    brep_curves_coincident(edge, *lifted, BOOLEAN_SSI_COMPLETION_TOLERANCE,
+		&reverse) && !reverse)
+	    continue;
+	if (!boolean_trim_follows_segment(trim, edge,
+		BOOLEAN_SSI_COMPLETION_TOLERANCE, subdivisions))
+	    return false;
+    }
+    edge.m_tolerance = BOOLEAN_SSI_COMPLETION_TOLERANCE;
+    edge.m_edge_user.i = BOOLEAN_CERTIFIED_EDGE_TOLERANCE_TAG;
+    return true;
+}
+
+
+// Stitching can identify both pairs of corners of a narrow strip.
+// Its two remaining trims then retrace the same straight segment in
+// parameter space. Distinct model edges can make this zero-area face
+// look like part of a closed solid, until a later cut tries to join
+// the two sides. Keep curved lenses and periodic seams intact.
+static bool
+remove_collapsed_boolean_face(ON_Brep &brep, ON_BrepFace &face)
+{
+    ON_BrepLoop *loop = face.LoopCount() == 1 ? face.OuterLoop() : nullptr;
+    if (!loop || loop->TrimCount() != 2 || !loop->Trim(0) || !loop->Trim(1))
+	return true;
+    const ON_BrepTrim &a = *loop->Trim(0);
+    const ON_BrepTrim &b = *loop->Trim(1);
+    ON_BrepEdge *first = a.Edge(), *second = b.Edge();
+    if (!first || !second || first->TrimCount() != 2 || second->TrimCount() != 2)
+	return true;
+    if (first == second) {
+	// Two opposite uses of the same open edge can masquerade
+	// as an entire closed shell consisting of one planar face.
+	if (a.m_bRev3d != b.m_bRev3d && !first->IsClosed() && face.IsPlanar())
+	    brep.DeleteFace(face, true);
+	return true;
+    }
+    if (a.Degree() != 1 || b.Degree() != 1 || a.SpanCount() != 1 || b.SpanCount() != 1 ||
+	!face.IsPlanar())
+	return true;
+
+    // An incomplete shell can still need a finer cut. Leave its
+    // boundaries intact for the retry that resolves the opening.
+    if (boolean_active_naked_edge_count(&brep) != 0)
+	return true;
+
+    const double roundoff = boolean_coordinate_roundoff_tolerance(first->BoundingBox());
+    for (bool end : {false, true}) {
+	if (a.PointAt(a.Domain()[end]).DistanceTo(b.PointAt(b.Domain()[!end])) > ON_ZERO_TOLERANCE ||
+	    boolean_lifted_trim_endpoint(a, end).DistanceTo(
+		boolean_lifted_trim_endpoint(b, !end)) > roundoff)
+	    return true;
+    }
+
+    // Both neighbors must already use the same vertices. Do not
+    // move a vertex or infer adjacency from the width of the strip.
+    const ON_BrepTrim &left = *first->Trim(first->Trim(0) == &a ? 1 : 0);
+    const ON_BrepTrim &right = *second->Trim(second->Trim(0) == &b ? 1 : 0);
+    // Both directions can fit the tolerance of a short span. Use
+    // vertex identity to choose one before comparing the curves.
+    const bool reversed = first->m_vi[0] == second->m_vi[1];
+    if (first->m_vi[0] == first->m_vi[1] || left.Face() == right.Face() ||
+	first->m_vi[0] != second->m_vi[reversed] || first->m_vi[1] != second->m_vi[!reversed] ||
+	!boolean_opposite_trim_senses(left, right, reversed))
+	return false;
+
+    brep.DeleteFace(face, true);
+    bool backwards = false;
+    if ((reversed && !second->Reverse()) ||
+	!brep_curves_coincident(*first, *second, BOOLEAN_SSI_COMPLETION_TOLERANCE, &backwards) ||
+	backwards || !brep.CombineCoincidentEdges(*first, *second))
+	return false;
+    size_t subdivisions = 0;
+    return certify_boolean_adjusted_edge(*first, subdivisions);
+}
+
+
 // Stitching can leave one loop at an old corner. Check for a cut
 // across a sampled section before using the model vertex or a rim
 // to realign a planar loop. The caller discards the trial solid on
@@ -39872,19 +39935,8 @@ boolean_align_rim_corners(ON_Brep &brep, const ON_Brep &a, const ON_Brep &b)
     size_t subdivisions = 0;
     for (int index : changed) {
 	ON_BrepEdge &edge = brep.m_E[index];
-	for (int k = 0; k < edge.TrimCount(); ++k) {
-	    const ON_BrepTrim &trim = *edge.Trim(k);
-	    std::unique_ptr<ON_Curve> lifted(pushup_boolean_trim_curve(trim.SurfaceOf(), trim));
-	    bool reverse = false;
-	    if (lifted && brep_curves_coincident(edge, *lifted,
-		    BOOLEAN_SSI_COMPLETION_TOLERANCE, &reverse) && reverse == trim.m_bRev3d)
-		continue;
-	    if (!boolean_trim_follows_segment(trim, edge,
-		    BOOLEAN_SSI_COMPLETION_TOLERANCE, subdivisions))
-		return false;
-	}
-	edge.m_tolerance = BOOLEAN_SSI_COMPLETION_TOLERANCE;
-	edge.m_edge_user.i = BOOLEAN_CERTIFIED_EDGE_TOLERANCE_TAG;
+	if (!certify_boolean_adjusted_edge(edge, subdivisions))
+	    return false;
     }
     return !changed.empty() && boolean_maximum_trim_gap(brep) <= BN_TOL_DIST;
 }
@@ -40694,8 +40746,12 @@ evaluate_boolean(ON_Brep *evaluated_brep, const ON_Brep *brep1,
     {
 	ON_BrepFace &face = evaluated_brep->m_F[face_index];
 	face.m_face_user.i = 0;
-	if (collapsed_boolean_seam(face))
-	    evaluated_brep->DeleteFace(face, true);
+	if (!remove_collapsed_boolean_face(*evaluated_brep, face)) {
+	    record_boolean_failure(BREP_BOOLEAN_FAILURE_STAGE_OUTPUT_VALIDATION,
+		BREP_BOOLEAN_FAILURE_REASON_OUTPUT_INVALID);
+	    evaluated_brep->Destroy();
+	    return BREP_BOOLEAN_INDETERMINATE;
+	}
     }
     if (!evaluated_brep->Compact() || !evaluated_brep->m_F.Count()) {
 	record_boolean_failure(BREP_BOOLEAN_FAILURE_STAGE_OUTPUT_VALIDATION,
