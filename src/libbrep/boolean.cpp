@@ -2973,10 +2973,12 @@ get_curve_intervals_inside_or_on_face(
     isect_curve_t.Insert(0, curve2D->Domain().Min());
     isect_curve_t.Append(curve2D->Domain().Max());
 
-    // A curve may traverse the entire face on [0, 1].  Compare interval
-    // widths and gaps with the tolerance derived from its lifted speed.
-    // Only the point and curve intersection tests use the UV distance.
-    //
+    // Use the same test for short cuts and short gaps between cuts.
+    const auto close_hits = [&](double a, double b) {
+	return boolean_section_parameters_close(*curve2D, surface, a, b,
+	    parameter_tol, boolean_classification_tolerance);
+    };
+
     // A shallow crossing can put the midpoint of an exterior interval
     // within tolerance of the trim.  For a straight cut on a plane, check
     // both half-intervals before treating that contact as a boundary span.
@@ -2984,7 +2986,7 @@ get_curve_intervals_inside_or_on_face(
     ON_SimpleArray<ON_Interval> included_intervals;
     for (int i = 0; i < isect_curve_t.Count() - 1; i++) {
 	ON_Interval interval(isect_curve_t[i], isect_curve_t[i + 1]);
-	if (ON_NearZero(interval.Length(), parameter_tol)) {
+	if (close_hits(interval.Min(), interval.Max())) {
 	    continue;
 	}
 	const ON_2dPoint midpoint = curve2D->PointAt(interval.Mid());
@@ -3045,8 +3047,7 @@ get_curve_intervals_inside_or_on_face(
 	for (int first = 0; first < included_intervals.Count();) {
 	    int end = first + 1;
 	    while (end < included_intervals.Count() &&
-		ON_NearZero(included_intervals[end].Min() -
-		    included_intervals[end - 1].Max(), parameter_tol))
+		close_hits(included_intervals[end - 1].Max(), included_intervals[end].Min()))
 		++end;
 
 	    const int before = clipped.Count();
@@ -3071,7 +3072,7 @@ get_curve_intervals_inside_or_on_face(
 	for (j = i + 1; j < included_intervals.Count(); ++j) {
 	    ON_Interval &next = included_intervals[j];
 
-	    if (ON_NearZero(next.Min() - merged_interval.Max(), parameter_tol)) {
+	    if (close_hits(merged_interval.Max(), next.Min())) {
 		ON_Interval new_interval = merged_interval;
 
 		if (new_interval.Union(next)) {

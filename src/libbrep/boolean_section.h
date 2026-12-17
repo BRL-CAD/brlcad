@@ -213,6 +213,26 @@ public:
 };
 
 
+// Sampled speed need not bound the speed near a crossing. A chord
+// longer than the model tolerance resolves two distinct hits, even
+// when the estimated parameter tolerance would merge them.
+inline bool
+boolean_section_parameters_close(const ON_Curve &curve, const ON_Surface *surface,
+    double a, double b, double parameter_tolerance, double model_tolerance)
+{
+    if (!ON_NearZero(b - a, parameter_tolerance))
+	return false;
+    if (!surface || b <= a)
+	return true;
+    const auto lift = [&](double t, ON_3dPoint &point) {
+	const ON_3dPoint uv = curve.PointAt(t);
+	return uv.IsValid() && surface->EvPoint(uv.x, uv.y, point) && point.IsValid();
+    };
+    ON_3dPoint start, end;
+    return !lift(a, start) || !lift(b, end) || start.DistanceTo(end) <= model_tolerance;
+}
+
+
 // A small parameter shift at an end knot can move a boundary hit
 // outside its UV tolerance. A line can be trimmed to the requested
 // span even when Split cannot construct the discarded remainder.

@@ -1069,6 +1069,38 @@ check_synchronized_lines()
 
 
 static int
+check_section_speed()
+{
+    // x(t) = 1 - (1-t)^4 - 4t(1-t)^3. The largest speed at the
+    // endpoints and middle is 1.5, but at t = 1/3 it is 16/9.
+    const int order = 5;
+    ON_NurbsCurve curve(2, false, order, order);
+    if (!curve.MakeClampedUniformKnotVector(1.0))
+	return 1;
+    for (int i = 0; i < order; ++i) {
+	if (!curve.SetCV(i, ON_3dPoint(i < 2 ? 0.0 : 1.0, 0.5, 0.0)))
+	    return 1;
+    }
+    ON_PlaneSurface plane(ON_xy_plane);
+    const double width = 1000.0;
+    if (!plane.SetExtents(0, ON_Interval(0.0, width)) ||
+	!plane.SetExtents(1, ON_Interval(0.0, 1.0)) ||
+	!plane.SetDomain(0, 0.0, 1.0) || !plane.SetDomain(1, 0.0, 1.0))
+	return 1;
+
+    const double estimate = INTERSECTION_TOL / (1.5 * width);
+    const auto close = [&](double t, double dt) {
+	return boolean_section_parameters_close(curve, &plane, t, t + dt,
+	    estimate, INTERSECTION_TOL);
+    };
+    const double step = 0.9 * estimate;
+    if (close(1.0 / 3.0, step) || !close(0.5, step) || !close(0.5, 0.0))
+	return 1;
+    return 0;
+}
+
+
+static int
 check_short_nurbs_section()
 {
     // The model curve and its pullbacks can all have a resolved end
@@ -1699,6 +1731,7 @@ main(int, char *argv[])
     failures += check_partitioned_coplanar_contact();
     failures += check_short_line_remainder();
     failures += check_synchronized_lines();
+    failures += check_section_speed();
     failures += check_short_nurbs_section();
     failures += check_section_overlap_end();
     failures += check_section_joint();
