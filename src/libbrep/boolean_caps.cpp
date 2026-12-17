@@ -1401,13 +1401,8 @@ patches(ON_Brep &out, const ON_Brep &guest, const ON_Brep &host, double tol, dou
 
     // Keep the usual face simplification for an ordinary single
     // contact. A short wall can lose both endpoints in that path.
-    const auto thin = [](const ON_Brep &solid) {
-	for (int i = 0; i < solid.m_L.Count(); ++i)
-	    if (boolean_needs_short_sides(solid.m_L[i], INTERSECTION_TOL))
-		return true;
-	return false;
-    };
-    if (!multiple && !thin(host) && !thin(guest))
+    if (!multiple && !boolean_needs_short_sides(host, INTERSECTION_TOL) &&
+	!boolean_needs_short_sides(guest, INTERSECTION_TOL))
 	return false;
     limit = std::max(boolean_maximum_trim_gap(guest), boolean_maximum_trim_gap(host)) + tol;
     if (limit > BN_TOL_DIST)

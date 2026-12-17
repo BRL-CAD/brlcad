@@ -42140,9 +42140,13 @@ evaluate_boolean(ON_Brep *evaluated_brep, const ON_Brep *brep1,
     // A narrow cut can disappear altogether and still leave a closed
     // solid. Resolve it before clipping, and keep the same resolution
     // for matching and collapsing edges during assembly.
-    if ((operation == BOOLEAN_DIFF || operation == BOOLEAN_INTERSECT) &&
-	boolean_ssi_tolerance >= INTERSECTION_TOL &&
-	boolean_thin_overlap(*brep1, *brep2, BOOLEAN_REFINED_TRIM_TOL))
+    const bool thin_union = operation == BOOLEAN_UNION &&
+	boolean_polygonal_boundary(*brep1) && boolean_polygonal_boundary(*brep2) &&
+	(boolean_needs_short_sides(*brep1, INTERSECTION_TOL) ||
+	 boolean_needs_short_sides(*brep2, INTERSECTION_TOL));
+    if (boolean_ssi_tolerance >= INTERSECTION_TOL && (thin_union ||
+	    ((operation == BOOLEAN_DIFF || operation == BOOLEAN_INTERSECT) &&
+	     boolean_thin_overlap(*brep1, *brep2, BOOLEAN_REFINED_TRIM_TOL))))
     {
 	edge_tolerance = BOOLEAN_REFINED_TRIM_TOL;
 	boolean_ssi_tolerance = BOOLEAN_REFINED_TRIM_TOL;

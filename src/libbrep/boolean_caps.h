@@ -70,6 +70,16 @@ boolean_needs_short_sides(const ON_BrepLoop &loop, double edge_tolerance,
 }
 
 
+inline bool
+boolean_needs_short_sides(const ON_Brep &solid, double edge_tolerance)
+{
+    for (int i = 0; i < solid.m_L.Count(); ++i)
+	if (boolean_needs_short_sides(solid.m_L[i], edge_tolerance))
+	    return true;
+    return false;
+}
+
+
 struct BooleanCircularCap {
     const ON_BrepFace *face;
     ON_Plane plane;

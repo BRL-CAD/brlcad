@@ -413,6 +413,36 @@ check_cap_contacts()
 }
 
 
+// One rib rests on the sheet. The other crosses both skins. A
+// stitch across the sheet can close the shell yet leave a whole
+// edge on the wrong skin, displaced by the sheet thickness.
+static int
+check_thin_sheet_crossing()
+{
+    constexpr double thickness = 0.25 * INTERSECTION_TOL;
+    constexpr double roundoff = 1.0e-10;
+    std::unique_ptr<ON_Brep> sheet(make_box(0, 0, -thickness, 10, 3, 0));
+    std::unique_ptr<ON_Brep> ribs(make_box(0.5, 0, 0, 2, 3, 2));
+    std::unique_ptr<ON_Brep> crossing(make_box(6, 0, -0.5, 7, 3, 2));
+    if (!sheet || !ribs || !crossing)
+	return 1;
+    ribs->Append(*crossing);
+    for (bool reverse : {false, true}) {
+	ON_Brep result;
+	if (ON_Boolean(&result, reverse ? sheet.get() : ribs.get(),
+		reverse ? ribs.get() : sheet.get(), BOOLEAN_UNION) != BREP_BOOLEAN_SUCCESS ||
+	    !result.IsValid() || !result.IsSolid() || !result.IsValidTolerancesAndFlags() ||
+	    boolean_maximum_trim_gap(result) > roundoff ||
+	    !has_mated_edge(result, ON_3dPoint(2, 0, 0), ON_3dPoint(2, 3, 0), roundoff) ||
+	    !has_mated_edge(result, ON_3dPoint(6, 0, -thickness), ON_3dPoint(6, 3, -thickness), roundoff)) {
+	    bu_log("Thin sheet lost a rib boundary (reverse %d)\n", reverse);
+	    return 1;
+	}
+    }
+    return 0;
+}
+
+
 static int
 check_cap_overhang()
 {
@@ -1272,6 +1302,7 @@ main(int, char *argv[])
     failures += check_skewed_shared_edge_contact();
     failures += check_cap_contacts();
     failures += check_cap_overhang();
+    failures += check_thin_sheet_crossing();
     failures += check_partitioned_coplanar_contact();
     failures += check_short_line_remainder();
     failures += check_synchronized_lines();
