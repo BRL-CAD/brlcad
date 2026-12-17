@@ -246,6 +246,7 @@ rt_extrude_bbox(struct rt_db_internal *ip, point_t *min, point_t *max, const str
     size_t i, j;
     size_t vert_count;
     size_t curr_vert;
+    int *used;
 
     eip = (struct rt_extrude_internal *)ip->idb_ptr;
     RT_EXTRUDE_CK_MAGIC(eip);
@@ -312,16 +313,55 @@ rt_extrude_bbox(struct rt_db_internal *ip, point_t *min, point_t *max, const str
 	extr.verts = (point_t *)bu_calloc(vert_count, sizeof(point_t),
 		"extr.verts");
     }
+    used = (int *)bu_calloc(skt->vert_count, sizeof(int),
+	"referenced sketch vertices");
+    for (i = 0; i < skt->curve.count; i++) {
+	const uint32_t *magic = (const uint32_t *)skt->curve.segment[i];
+
+	switch (*magic) {
+	    case CURVE_LSEG_MAGIC: {
+		const struct line_seg *segment =
+		    (const struct line_seg *)magic;
+		used[segment->start] = 1;
+		used[segment->end] = 1;
+		break;
+	    }
+	    case CURVE_CARC_MAGIC: {
+		const struct carc_seg *segment =
+		    (const struct carc_seg *)magic;
+		used[segment->start] = 1;
+		used[segment->end] = 1;
+		break;
+	    }
+	    case CURVE_BEZIER_MAGIC: {
+		const struct bezier_seg *segment =
+		    (const struct bezier_seg *)magic;
+		for (j = 0; j <= (size_t)segment->degree; j++)
+		    used[segment->ctl_points[j]] = 1;
+		break;
+	    }
+	    case CURVE_NURB_MAGIC: {
+		const struct nurb_seg *segment =
+		    (const struct nurb_seg *)magic;
+		for (j = 0; j < (size_t)segment->c_size; j++)
+		    used[segment->ctl_points[j]] = 1;
+		break;
+	    }
+	}
+    }
     VSETALL((*min), INFINITY);
     VSETALL((*max), -INFINITY);
 
     for (i = 0; i < skt->vert_count; i++) {
 	VJOIN2(tmp, eip->V, skt->verts[i][0], eip->u_vec, skt->verts[i][1], eip->v_vec);
-	VMINMAX((*min), (*max), tmp);
 	MAT4X3PNT(extr.verts[i], extr.rot, tmp);
-	VADD2(tmp, tmp, eip->h);
-	VMINMAX((*min), (*max), tmp);
+	if (used[i]) {
+	    VMINMAX((*min), (*max), tmp);
+	    VADD2(tmp, tmp, eip->h);
+	    VMINMAX((*min), (*max), tmp);
+	}
     }
+    bu_free(used, "referenced sketch vertices");
     curr_vert = skt->vert_count;
 
     /* and the u, v vectors */
