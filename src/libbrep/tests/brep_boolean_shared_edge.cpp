@@ -9,6 +9,7 @@
 
 #include "common.h"
 
+#include <initializer_list>
 #include <memory>
 #include <set>
 
@@ -408,6 +409,65 @@ check_cap_contacts()
 		return 1;
 	    }
 	}
+    }
+    return 0;
+}
+
+
+// The small rectangle shares the end and parts of both long sides
+// of a larger face. Its remaining side cuts across the face. Repeat
+// with the other winding and with a curve leaving the shared rim.
+static int
+check_shared_rim_cut()
+{
+    using Boundary = BooleanRimCut::Boundary;
+    const auto polygon = [](std::initializer_list<ON_3dPoint> points) {
+	Boundary sides;
+	ON_3dPoint p = *(points.end() - 1);
+	for (const auto &q : points) {
+	    sides.emplace_back(new ON_NurbsCurve());
+	    if (ON_LineCurve(p, q).GetNurbForm(*sides.back()) != 1)
+		return Boundary();
+	    p = q;
+	}
+	return sides;
+    };
+
+    const ON_3dPoint a(0, 0, 0), b(4, 0, 0), c(4, 2, 0), d(0, 2, 0);
+    const ON_3dPoint lower(1, 0, 0), upper(1, 2, 0);
+    Boundary rim = polygon({a, b, c, d});
+    if (rim.empty())
+	return 1;
+    const auto matches = [&](const Boundary &patch) {
+	BooleanRimCut cut;
+	return cut.find(rim, patch, ON_3dVector::ZAxis, INTERSECTION_TOL, 2.0 * INTERSECTION_TOL) &&
+	    cut.first == 3 && cut.last == 1 &&
+	    rim[cut.first]->PointAt(cut.start).DistanceTo(upper) <= ON_ZERO_TOLERANCE &&
+	    rim[cut.last]->PointAt(cut.end).DistanceTo(lower) <= ON_ZERO_TOLERANCE;
+    };
+    Boundary patch = polygon({lower, upper, d, a});
+    if (!matches(patch) || !matches(polygon({upper, lower, a, d}))) {
+	bu_log("Missed a continuous run along the rim of a planar face\n");
+	return 1;
+    }
+
+    // Identical endpoints cannot establish a common boundary.
+    ON_NurbsCurve &bow = *patch[3];
+    if (!bow.IncreaseDegree(2) || !bow.SetCV(1, ON_3dPoint(0.25, 1, 0)))
+	return 1;
+    if (matches(patch) || matches(polygon({lower, c, d, a}))) {
+	bu_log("Accepted a bowed side or ambiguous vertex as part of a shared rim\n");
+	return 1;
+    }
+
+    // A notch on the exposed side crosses the proposed cut. Even
+    // though the shared run matches, one chord cannot separate it.
+    rim = polygon({a, b, ON_3dPoint(0.5, 1, 0), c, d});
+    BooleanRimCut cut;
+    if (rim.empty() || cut.find(rim, polygon({lower, upper, d, a}), ON_3dVector::ZAxis,
+	    INTERSECTION_TOL, 2.0 * INTERSECTION_TOL)) {
+	bu_log("A cut across a concave outline was treated as a single contact\n");
+	return 1;
     }
     return 0;
 }
@@ -1337,6 +1397,7 @@ main(int, char *argv[])
     failures += check_cap_overhang();
     failures += check_thin_sheet_crossing();
     failures += check_mapped_short_side();
+    failures += check_shared_rim_cut();
     failures += check_partitioned_coplanar_contact();
     failures += check_short_line_remainder();
     failures += check_synchronized_lines();

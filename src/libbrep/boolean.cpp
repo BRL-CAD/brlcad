@@ -3493,7 +3493,7 @@ pushup_boolean_curve(const ON_Surface *surface, const ON_Curve &curve);
 static ON_Curve *
 pushup_boolean_trim_curve(const ON_Surface *surface, const ON_Curve &curve);
 
-static ON_Curve *
+static ON_NurbsCurve *
 pushup_affine_boolean_curve(const ON_Surface *surface, const ON_Curve &curve);
 
 static bool
@@ -19695,7 +19695,7 @@ boolean_surface_parameter_curve(const ON_Curve &curve)
 }
 
 
-static ON_Curve *
+static ON_NurbsCurve *
 pushup_affine_boolean_curve(
     const ON_Surface *surface,
     const ON_Curve &curve)
@@ -27886,6 +27886,103 @@ clip_coplanar_pieces(BooleanFaceList &remainder,
 }
 
 
+static bool
+lift_planar_rim(const TrimmedFace &face, BooleanRimCut::Boundary &rim)
+{
+    if (!face.m_innerloop.empty())
+	return false;
+    const ON_Surface *plane = face.m_face->SurfaceOf();
+    for (int i = 0; i < face.m_outerloop.Count(); ++i) {
+	const ON_Curve *trim = face.m_outerloop[i];
+	if (!trim || trim->HasNurbForm() != 1)
+	    return false;
+	rim.emplace_back(pushup_affine_boolean_curve(plane, *trim));
+	if (!rim.back() || rim.back()->Domain() != trim->Domain())
+	    return false;
+    }
+    return true;
+}
+
+
+// Multiple contacts can leave a single straight cut inside a piece
+// of a larger face. Only replace a uniquely identified piece and
+// keep all its previous cuts on the exposed side.
+static int
+clip_coplanar_rim_contact(ON_SimpleArray<TrimmedFace *> &pieces,
+    ON_SimpleArray<TrimmedFace *> &contact)
+{
+    if (contact.Count() != 1 || pieces.Count() < 2 || !contact[0] || !contact[0]->m_face ||
+	contact[0]->m_belong_to_final != TrimmedFace::UNKNOWN)
+	return -1;
+    BooleanRimCut::Boundary patch;
+    if (!lift_planar_rim(*contact[0], patch))
+	return -1;
+
+    const double clearance = boolean_loop_closure_tolerance(INTERSECTION_TOL);
+    int match = -1;
+    std::unique_ptr<TrimmedFace> replacement;
+    for (int i = 0; i < pieces.Count(); ++i) {
+	if (!pieces[i] || !pieces[i]->m_face)
+	    return -1;
+	const TrimmedFace &face = *pieces[i];
+	const ON_Surface *plane = face.m_face->SurfaceOf();
+	ON_Plane frame;
+	if (face.m_belong_to_final != TrimmedFace::UNKNOWN || !face.m_innerloop.empty() ||
+	    !coplanar_faces_have_expected_orientation(face, *contact[0], false) ||
+	    !planar_surfaces_are_coplanar(plane, contact[0]->m_face->SurfaceOf(),
+		boolean_coordinate_roundoff_tolerance(face.m_face->BoundingBox())) ||
+	    !plane->IsPlanar(&frame, ON_ZERO_TOLERANCE))
+	    continue;
+
+	// Normalize fitting connectors at the current section precision.
+	// A failed match must leave the working outline unchanged.
+	std::unique_ptr<TrimmedFace> copy(face.Duplicate());
+	auto &loop = copy->m_outerloop;
+	BooleanRimCut::Boundary rim;
+	BooleanRimCut cut;
+	if (!collapse_boolean_output_tolerance_edges(loop, plane, boolean_ssi_tolerance, *face.m_face) ||
+	    !lift_planar_rim(*copy, rim) ||
+	    !cut.find(rim, patch, frame.zaxis, boolean_ssi_tolerance, clearance))
+	    continue;
+	if (match >= 0)
+	    return -1;
+
+	match = i;
+	replacement.reset(new TrimmedFace());
+	replacement->m_face = face.m_face;
+	auto &out = replacement->m_outerloop;
+	const ON_Curve *a = loop[cut.first], *b = loop[cut.last];
+	try {
+	    std::unique_ptr<ON_Curve> before(boolean_trim_interval(a, a->Domain().Min(), cut.start));
+	    std::unique_ptr<ON_Curve> after(boolean_trim_interval(b, cut.end, b->Domain().Max()));
+	    if (!before || !after || before->Domain() != ON_Interval(a->Domain().Min(), cut.start) ||
+		after->Domain() != ON_Interval(cut.end, b->Domain().Max()))
+		return -1;
+	    const ON_2dPoint p(before->PointAtEnd()), q(after->PointAtStart());
+	    out.Append(before.release());
+	    out.Append(new ON_LineCurve(p, q));
+	    out.Append(after.release());
+	} catch (InvalidInterval &) {
+	    return -1;
+	}
+	const int n = loop.Count();
+	for (int k = (cut.last + 1) % n; k != cut.first; k = (k + 1) % n) {
+	    out.Append(loop[k]);
+	    loop[k] = nullptr;
+	}
+	const int direction = boolean_loop_direction(face.m_outerloop);
+	if (!direction || !is_loop_valid(out, ON_ZERO_TOLERANCE) || boolean_loop_direction(out) != direction)
+	    return -1;
+    }
+    if (match >= 0) {
+	delete pieces[match];
+	pieces[match] = replacement.release();
+	clear_boolean_trimmed_faces(contact);
+    }
+    return match;
+}
+
+
 static void
 replace_partial_coplanar_difference_pair(
     ON_ClassArray<ON_SimpleArray<TrimmedFace *> > &trimmed_faces,
@@ -27900,7 +27997,7 @@ replace_partial_coplanar_difference_pair(
 	return;
 
     const bool both_split = trimmed_faces[a].Count() > 1 && trimmed_faces[b].Count() > 1;
-    if (!unique_pair && !(operation == BOOLEAN_UNION && both_split))
+    if (!unique_pair && operation != BOOLEAN_UNION)
 	return;
     const TrimmedFace *first = original_faces[a];
     const TrimmedFace *second = original_faces[b];
@@ -27923,6 +28020,17 @@ replace_partial_coplanar_difference_pair(
 	!planar_surfaces_are_coplanar(first->m_face->SurfaceOf(),
 	    second->m_face->SurfaceOf(), roundoff))
 	return;
+    if (!unique_pair && !both_split) {
+	const int side = trimmed_faces[a].Count() > 1 ? a : b;
+	const int peer = side == a ? b : a;
+	const int piece = clip_coplanar_rim_contact(trimmed_faces[side], trimmed_faces[peer]);
+	if (piece >= 0 && DebugPlot::current) {
+	    const TrimmedFace &cut = *trimmed_faces[side][piece];
+	    for (int k = 0; k < cut.m_outerloop.Count(); ++k)
+		plot_section_curve("rim_cut", side, peer, piece, 0, k, *cut.m_face, cut.m_outerloop[k]);
+	}
+	return;
+    }
     if (both_split &&
 	!coplanar_rim_crosses_piece(trimmed_faces[a], trimmed_faces[b], roundoff) &&
 	!coplanar_rim_crosses_piece(trimmed_faces[b], trimmed_faces[a], roundoff))

@@ -27,6 +27,132 @@
 #include "nurbs_overlap.h"
 
 
+// A straight side of a coplanar contact can separate two parts of
+// an existing face. If every other side follows its boundary, reuse
+// that run instead of intersecting independent fits of the same rim.
+struct BooleanRimCut {
+    using Boundary = std::vector<std::unique_ptr<ON_NurbsCurve>>;
+    int first = -1, last = -1;
+    double start = 0.0, end = 0.0;
+
+private:
+    // Require one unambiguous interior projection. At a vertex the
+    // adjacent edges would give two possible starts for the run.
+    static int locate(const Boundary &rim, const ON_3dPoint &point,
+	double tolerance, double clearance, double &t)
+    {
+	int side = -1;
+	for (size_t i = 0; i < rim.size(); ++i) {
+	    const ON_NurbsCurve &c = *rim[i];
+	    if (point.DistanceTo(c.PointAtStart()) <= clearance ||
+		point.DistanceTo(c.PointAtEnd()) <= clearance)
+		return -1;
+	    if (c.BoundingBox().MinimumDistanceTo(point) > tolerance)
+		continue;
+	    double u = c.Domain().Min();
+	    if (!ON_NurbsCurve_GetClosestPoint(&u, &c, point))
+		return -1;
+	    if (point.DistanceTo(c.PointAt(u)) > tolerance)
+		continue;
+	    if (side >= 0 || !c.Domain().Includes(u, true))
+		return -1;
+	    side = static_cast<int>(i);
+	    t = u;
+	}
+	return side;
+    }
+
+    // Positive weights bound the whole span on the indicated side.
+    static bool on_side(const ON_NurbsCurve &curve, const ON_3dPoint &origin,
+	const ON_3dVector &normal, double tolerance)
+    {
+	for (int i = 0; i < curve.CVCount(); ++i) {
+	    ON_3dPoint p;
+	    if (!(curve.Weight(i) > 0.0) || !curve.GetCV(i, p) || !p.IsValid() ||
+		!((p - origin) * normal >= -tolerance))
+		return false;
+	}
+	return true;
+    }
+
+    bool separates(const Boundary &rim, const Boundary &patch, int cut, int direction,
+	const ON_3dVector &normal, double tolerance, double clearance) const
+    {
+	const int n = static_cast<int>(rim.size()), m = static_cast<int>(patch.size());
+	if ((first + m - 2) % n != last)
+	    return false;
+	const ON_3dPoint a = rim[first]->PointAt(start), b = rim[last]->PointAt(end);
+	ON_3dVector across = ON_CrossProduct(normal, b - a);
+	if (!across.Unitize() || a.DistanceTo(b) <= clearance)
+	    return false;
+	const double sign = (rim[first]->PointAtEnd() - a) * across;
+	if (std::fabs(sign) <= clearance)
+	    return false;
+	if (sign < 0.0)
+	    across.Reverse();
+
+	for (int k = 0; k < n; ++k) {
+	    const int edge = (first + k) % n;
+	    const auto &side = *rim[edge];
+	    if (k >= m - 1) {
+		if (!on_side(side, a, -across, tolerance))
+		    return false;
+		continue;
+	    }
+	    ON_NurbsCurve shared(side);
+	    if (edge == first || edge == last) {
+		ON_NurbsCurve rest(side);
+		const ON_Interval d = side.Domain();
+		const double t = edge == first ? start : end;
+		const ON_Interval before(d.Min(), t), after(t, d.Max());
+		if (!shared.Trim(edge == first ? after : before) ||
+		    !rest.Trim(edge == first ? before : after) || !on_side(rest, a, -across, tolerance))
+		    return false;
+	    }
+	    const auto &peer = *patch[(cut + m + direction * (k + 1)) % m];
+	    if (shared.PointAtStart().DistanceTo(peer.PointAt(peer.Domain()[direction < 0])) > tolerance ||
+		shared.PointAtEnd().DistanceTo(peer.PointAt(peer.Domain()[direction > 0])) > tolerance ||
+		!on_side(shared, a, across, tolerance) || !on_side(peer, a, across, tolerance) ||
+		!brep_curves_coincident(shared, peer, clearance))
+		return false;
+	}
+	return true;
+    }
+
+public:
+    bool find(const Boundary &rim, const Boundary &patch, const ON_3dVector &normal,
+	double tolerance, double clearance)
+    {
+	if (patch.size() < 3 || rim.size() < patch.size() - 1)
+	    return false;
+	bool found = false;
+	for (size_t i = 0; i < patch.size(); ++i) {
+	    const auto &cut = *patch[i];
+	    if (cut.Degree() != 1 || cut.SpanCount() != 1)
+		continue;
+	    BooleanRimCut trial;
+	    trial.first = locate(rim, cut.PointAtEnd(), tolerance, clearance, trial.start);
+	    if (trial.first < 0)
+		continue;
+	    trial.last = locate(rim, cut.PointAtStart(), tolerance, clearance, trial.end);
+	    if (trial.last < 0 || trial.first == trial.last)
+		continue;
+	    for (int direction : {1, -1}) {
+		if (trial.separates(rim, patch, static_cast<int>(i), direction, normal, tolerance, clearance)) {
+		    if (found)
+			return false;
+		    *this = trial;
+		    found = true;
+		}
+		std::swap(trial.first, trial.last);
+		std::swap(trial.start, trial.end);
+	    }
+	}
+	return found;
+    }
+};
+
+
 // A small parameter shift at an end knot can move a boundary hit
 // outside its UV tolerance. A line can be trimmed to the requested
 // span even when Split cannot construct the discarded remainder.
