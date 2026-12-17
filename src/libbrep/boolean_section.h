@@ -1284,6 +1284,7 @@ class BooleanSectionPartition {
     struct Break {
 	unsigned starts = 0;
 	unsigned ends = 0;
+	int use_delta = 0;
 	double parameter = 0.0;
 
 	unsigned Sides() const { return starts | ends; }
@@ -1293,8 +1294,12 @@ class BooleanSectionPartition {
 public:
     void Add(int side, const ON_Interval &span)
     {
-	m_breaks[span.Min()].starts |= 1u << side;
-	m_breaks[span.Max()].ends |= 1u << side;
+	Break &start = m_breaks[span.Min()];
+	Break &end = m_breaks[span.Max()];
+	start.starts |= 1u << side;
+	end.ends |= 1u << side;
+	++start.use_delta;
+	--end.use_delta;
     }
 
     void Resolve(const ON_Curve &curve, double tolerance, double fraction)
@@ -1338,6 +1343,21 @@ public:
 		t = 1.0;
 	    first->second.parameter = last->second.parameter = t;
 	}
+    }
+
+    // The side masks lose multiplicity when both pieces of a split
+    // face survive. Count uses between distinct resolved vertices.
+    bool Contested() const
+    {
+	int uses = 0;
+	for (auto it = m_breaks.begin(); it != m_breaks.end(); ++it) {
+	    uses += it->second.use_delta;
+	    const auto next = std::next(it);
+	    if (uses > 2 && next != m_breaks.end() &&
+		it->second.parameter < next->second.parameter)
+		return true;
+	}
+	return false;
     }
 
     // Only a whole, unsplit section retained on exactly one face can

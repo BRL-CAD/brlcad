@@ -1230,8 +1230,17 @@ check_section_partition()
     section.Add(1, backward);
     section.Resolve(model, tolerance, fraction);
     const std::vector<double> expected = {1.0, second, first, 0.0};
-    if (section.Parameters(backward) != expected) {
+    if (section.Contested() || section.Parameters(backward) != expected) {
 	bu_log("Reversing a section lost a close pair of cuts\n");
+	return 1;
+    }
+
+    // One more piece on the first face traverses just the short strip
+    // in reverse. The two sides now account for three incident trims.
+    section.Add(0, ON_Interval(second, first));
+    section.Resolve(model, tolerance, fraction);
+    if (!section.Contested()) {
+	bu_log("Shared section lost a third use between close cuts\n");
 	return 1;
     }
 

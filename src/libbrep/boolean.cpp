@@ -12799,6 +12799,61 @@ arrangement_material_transition(
 }
 
 
+// A node can collect two nearby junctions through a chain of overlap
+// events. Use the same endpoint pairs for cycle pruning and traversal.
+// Sampling a single material sector at such a node can lose a whole loop.
+struct BooleanNodeEdges {
+    std::vector<size_t> incoming;
+    std::vector<size_t> outgoing;
+    bool classified = true;
+
+    bool Collect(const BooleanArrangement &arrangement,
+	const std::vector<BooleanArrangement::EndpointIncidence> &incidences)
+    {
+	for (const auto &incidence : incidences) {
+	    if (incidence.edge_index >= arrangement.edges.size())
+		return false;
+	    const auto &edge = arrangement.edges[incidence.edge_index];
+	    if (!edge.selected || edge.segment.from.HasSameTopologyNode(edge.segment.to))
+		continue;
+	    (incidence.outgoing ? outgoing : incoming).push_back(incidence.edge_index);
+	    if (edge.selection_basis != BooleanArrangement::Edge::CLASSIFIED_NONCOINCIDENT &&
+		edge.selection_basis != BooleanArrangement::Edge::COINCIDENT_GROUP)
+		classified = false;
+	}
+	return true;
+    }
+
+    // Only accept a bijection. A genuine branch needs the material test.
+    bool UniquePairs(const BooleanArrangement &arrangement, std::vector<size_t> &matches) const
+    {
+	if (incoming.size() != outgoing.size())
+	    return false;
+	if (incoming.size() == 1) {
+	    matches = outgoing;
+	    return true;
+	}
+	std::vector<bool> used(outgoing.size(), false);
+	for (size_t index : incoming) {
+	    const auto &end = arrangement.edges[index].segment.to;
+	    size_t match = outgoing.size();
+	    for (size_t j = 0; j < outgoing.size(); ++j) {
+		if (end != arrangement.edges[outgoing[j]].segment.from)
+		    continue;
+		if (used[j] || match != outgoing.size())
+		    return false;
+		match = j;
+	    }
+	    if (match == outgoing.size())
+		return false;
+	    used[match] = true;
+	    matches.push_back(outgoing[match]);
+	}
+	return true;
+    }
+};
+
+
 /* A selected boundary edge must participate in a directed cycle of locally
  * certified material transitions.  Tolerance-scale slivers can leave a
  * balanced set of selected edges whose only possible continuation crosses a
@@ -12816,81 +12871,48 @@ prune_arrangement_edges_without_closed_material_paths(
     std::vector<bool> retained(edge_count, false);
     size_t selected_count = 0;
 
-    for (size_t incoming_index = 0; incoming_index < edge_count;
-	 ++incoming_index)
-    {
-	const BooleanArrangement::Edge &incoming =
-	    arrangement.edges[incoming_index];
-	if (!incoming.selected) {
-	    continue;
+    for (size_t i = 0; i < edge_count; ++i) {
+	const auto &edge = arrangement.edges[i];
+	if (edge.selected) {
+	    ++selected_count;
+	    retained[i] = edge.segment.from.HasSameTopologyNode(edge.segment.to);
 	}
-	++selected_count;
-	if (incoming.segment.from.HasSameTopologyNode(incoming.segment.to)) {
-	    retained[incoming_index] = true;
+    }
+
+    bool branched = false;
+    for (const auto &node : arrangement.endpoint_incidences) {
+	BooleanNodeEdges edges;
+	if (!edges.Collect(arrangement, node.second))
+	    return false;
+	if (edges.incoming.empty())
+	    continue;
+	std::vector<size_t> matches;
+	// A partial overlap or a sampled side can close a spurious
+	// sliver at a branch. Require the material test there even
+	// if its endpoints would give an unambiguous traversal.
+	if ((edges.incoming.size() == 1 || edges.classified) &&
+	    edges.UniquePairs(arrangement, matches)) {
+	    for (size_t i = 0; i < edges.incoming.size(); ++i)
+		transitions[edges.incoming[i]].push_back(matches[i]);
 	    continue;
 	}
 
-	std::map<size_t, ON_2dPoint>::const_iterator node_point =
-	    arrangement.node_points.find(incoming.segment.to.node_id);
-	std::map<size_t, std::vector<BooleanArrangement::EndpointIncidence> >
-	    ::const_iterator incidences = arrangement.endpoint_incidences.find(
-		incoming.segment.to.node_id);
-	if (node_point == arrangement.node_points.end() ||
-	    !node_point->second.IsValid() ||
-	    incidences == arrangement.endpoint_incidences.end())
-	{
+	branched = true;
+	const auto point = arrangement.node_points.find(node.first);
+	if (point == arrangement.node_points.end() || !point->second.IsValid())
 	    continue;
-	}
-
-	size_t selected_incoming_count = 0;
-	std::vector<size_t> outgoing_edges;
-	for (size_t incidence_index = 0;
-	     incidence_index < incidences->second.size(); ++incidence_index)
-	{
-	    const BooleanArrangement::EndpointIncidence &incidence =
-		incidences->second[incidence_index];
-	    if (incidence.edge_index >= edge_count) {
-		continue;
-	    }
-	    const BooleanArrangement::Edge &incident_edge =
-		arrangement.edges[incidence.edge_index];
-	    if (!incident_edge.selected ||
-		incident_edge.segment.from.HasSameTopologyNode(
-		    incident_edge.segment.to))
-	    {
-		continue;
-	    }
-	    if (incidence.outgoing) {
-		outgoing_edges.push_back(incidence.edge_index);
-	    } else {
-		++selected_incoming_count;
-	    }
-	}
-	if (selected_incoming_count == 1 && outgoing_edges.size() == 1) {
-	    if (outgoing_edges.front() != incoming_index) {
-		transitions[incoming_index].push_back(outgoing_edges.front());
-	    }
-	    continue;
-	}
-
-	for (size_t outgoing_index = 0; outgoing_index < outgoing_edges.size();
-	     ++outgoing_index)
-	{
-	    if (outgoing_edges[outgoing_index] == incoming_index) {
-		continue;
-	    }
-	    const BooleanArrangement::Edge &outgoing =
-		arrangement.edges[outgoing_edges[outgoing_index]];
-	    double continuation_score = 0.0;
-	    if (arrangement_material_transition(incoming, outgoing,
-		    node_point->second, first_loop, second_loop, tolerance,
-		    operation, continuation_score))
-	    {
-		transitions[incoming_index].push_back(
-		    outgoing_edges[outgoing_index]);
+	for (size_t from : edges.incoming) {
+	    for (size_t to : edges.outgoing) {
+		double score = 0.0;
+		if (arrangement_material_transition(arrangement.edges[from], arrangement.edges[to],
+			point->second, first_loop, second_loop, tolerance, operation, score))
+		    transitions[from].push_back(to);
 	    }
 	}
     }
+    // One predecessor and one successor everywhere already form cycles.
+    if (!branched)
+	return false;
 
     for (size_t start_edge = 0; start_edge < edge_count; ++start_edge) {
 	if (!arrangement.edges[start_edge].selected || retained[start_edge]) {
@@ -13079,33 +13101,13 @@ build_arrangement_transitions(BooleanArrangement &arrangement,
 	 node = arrangement.endpoint_incidences.begin();
 	 node != arrangement.endpoint_incidences.end(); ++node)
     {
-	std::vector<size_t> incoming_edges;
-	std::vector<size_t> outgoing_edges;
-	for (size_t incidence_index = 0;
-	     incidence_index < node->second.size(); ++incidence_index)
-	{
-	    const BooleanArrangement::EndpointIncidence &incidence =
-		node->second[incidence_index];
-	    if (incidence.edge_index >= arrangement.edges.size()) {
-		bu_log("loop_boolean: arrangement node %zu references invalid "
-		    "edge %zu while building transitions.\n", node->first,
-		    incidence.edge_index);
-		return false;
-	    }
-	    const BooleanArrangement::Edge &edge =
-		arrangement.edges[incidence.edge_index];
-	    if (!edge.selected ||
-		edge.segment.from.HasSameTopologyNode(edge.segment.to))
-	    {
-		continue;
-	    }
-	    if (incidence.outgoing) {
-		outgoing_edges.push_back(incidence.edge_index);
-	    } else {
-		incoming_edges.push_back(incidence.edge_index);
-	    }
+	BooleanNodeEdges edges;
+	if (!edges.Collect(arrangement, node->second)) {
+	    bu_log("loop_boolean: arrangement node %zu references an invalid edge.\n", node->first);
+	    return false;
 	}
-
+	auto &incoming_edges = edges.incoming;
+	auto &outgoing_edges = edges.outgoing;
 	std::sort(incoming_edges.begin(), incoming_edges.end());
 	std::sort(outgoing_edges.begin(), outgoing_edges.end());
 	if (incoming_edges.size() != outgoing_edges.size()) {
@@ -13132,61 +13134,11 @@ build_arrangement_transitions(BooleanArrangement &arrangement,
 	if (incoming_edges.empty()) {
 	    continue;
 	}
-	if (incoming_edges.size() == 1) {
-	    arrangement.edges[incoming_edges.front()].next_edge =
-		outgoing_edges.front();
-	    continue;
-	}
 	const size_t edge_count = incoming_edges.size();
-
-	/* Overlap endpoints can be joined transitively into one topology node
-	 * even when that node represents two distinct, tolerance-separated
-	 * points at the ends of a shared edge.  If the actual curve endpoints
-	 * provide a unique continuous pairing, use it before asking the angular
-	 * material-sector classifier to disambiguate a true multi-edge vertex. */
-	std::vector<size_t> continuous_outgoing(edge_count,
-	    BooleanArrangement::UNSET_EDGE);
-	std::vector<size_t> continuous_incoming_count(edge_count, 0);
-	std::vector<size_t> continuous_outgoing_count(edge_count, 0);
-	for (size_t incoming_index = 0; incoming_index < edge_count;
-	     ++incoming_index)
-	{
-	    const BooleanArrangement::Edge &incoming =
-		arrangement.edges[incoming_edges[incoming_index]];
-	    for (size_t outgoing_index = 0; outgoing_index < edge_count;
-		 ++outgoing_index)
-	    {
-		if (incoming_edges[incoming_index] ==
-		    outgoing_edges[outgoing_index])
-		{
-		    continue;
-		}
-		const BooleanArrangement::Edge &outgoing =
-		    arrangement.edges[outgoing_edges[outgoing_index]];
-		if (incoming.segment.to != outgoing.segment.from) {
-		    continue;
-		}
-		continuous_outgoing[incoming_index] = outgoing_index;
-		++continuous_incoming_count[incoming_index];
-		++continuous_outgoing_count[outgoing_index];
-	    }
-	}
-	bool unique_continuous_pairing = true;
-	for (size_t edge_index = 0; edge_index < edge_count; ++edge_index) {
-	    if (continuous_incoming_count[edge_index] != 1 ||
-		continuous_outgoing_count[edge_index] != 1)
-	    {
-		unique_continuous_pairing = false;
-		break;
-	    }
-	}
-	if (unique_continuous_pairing) {
-	    for (size_t incoming_index = 0; incoming_index < edge_count;
-		 ++incoming_index)
-	    {
-		arrangement.edges[incoming_edges[incoming_index]].next_edge =
-		    outgoing_edges[continuous_outgoing[incoming_index]];
-	    }
+	std::vector<size_t> matches;
+	if (edges.UniquePairs(arrangement, matches)) {
+	    for (size_t i = 0; i < edge_count; ++i)
+		arrangement.edges[incoming_edges[i]].next_edge = matches[i];
 	    continue;
 	}
 
@@ -16407,6 +16359,7 @@ loop_boolean_impl(
 		tolerance, op))
 	{
 	    arrangement = closed_path_arrangement;
+	    trace("pruned");
 	    transitions_built = true;
 	}
     }
@@ -20062,7 +20015,7 @@ public:
     // Collect before changing any loop.  Work backwards so inserting
     // additional pieces cannot change a pending trim's index.
     RimCuts
-    PartitionSections(const ON_ClassArray<ON_SimpleArray<TrimmedFace *> > &faces) const
+    PartitionSections(const ON_ClassArray<ON_SimpleArray<TrimmedFace *> > &faces)
     {
 	RimCuts pending;
 	std::vector<Trim> trims;
@@ -20101,6 +20054,8 @@ public:
 	for (auto &entry : partitions) {
 	    entry.second.Resolve(*m_shared_curves[entry.first].m_curve,
 		INTERSECTION_TOL, BOOLEAN_TRIM_REFINEMENT);
+	    if (entry.second.Contested())
+		m_contested.insert(entry.first);
 	}
 
 	const RimCuts rim_cuts = MatchRimEnds(ends);
@@ -20597,6 +20552,12 @@ public:
 	    return false;
 	}
 
+	// If both pieces of one face and a third trim use the same cut,
+	// the first two faces visited need not be mates. Leave the edges
+	// separate until the complete boundary is available for joining.
+	if (m_contested.count(match.m_curve_index))
+	    return true;
+
 	std::vector<std::pair<int, bool> > candidate_edges;
 	for (size_t output_edge_index = 0;
 	     output_edge_index < m_output_edges.size(); ++output_edge_index)
@@ -20991,6 +20952,7 @@ private:
     }
 
     const ON_ClassArray<SharedSSICurve> &m_shared_curves;
+    std::set<int> m_contested;
     bool m_divided = false;
     std::vector<SharedSSIEndpointVertex> m_endpoint_vertices;
     std::vector<SharedSSIOutputEdge> m_output_edges;
@@ -42800,6 +42762,8 @@ evaluate_boolean(ON_Brep *evaluated_brep, const ON_Brep *brep1,
 
     BooleanTrimmedFaces retry;
     retry.CopySelected(trimmed);
+    // Preserve section incidence before assembly assigns output indices.
+    BooleanSharedTopology divided(shared_topology);
     BooleanRimRecovery recovery{cuts};
     const int status = assembly.Build(evaluated_brep, trimmed, shared_topology, evidence, &recovery);
     if (status != BREP_BOOLEAN_INDETERMINATE || !recovery.needed)
@@ -42807,7 +42771,6 @@ evaluate_boolean(ON_Brep *evaluated_brep, const ON_Brep *brep1,
 
     // The intersection and classification are unchanged. Keep the
     // original failure if dividing the incident trims cannot close it.
-    BooleanSharedTopology divided(shared_curves);
     if (!divided.PartitionRims(retry.faces, cuts))
 	return status;
 

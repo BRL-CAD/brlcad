@@ -1347,6 +1347,14 @@ foreach(order IN ITEMS forward reverse)
     --require-faces 6 --require-trim-closure --require-material-match
     --ray-tolerance 0.000005 TIMEOUT_SECONDS 120
   )
+  # Cutting both hollow tapers puts two junctions in one node and
+  # leaves three trims on one section. Preserve the inner wall in
+  # both orders and let the complete boundary determine the mates.
+  add_brep_boolean_success_case(
+    brep_boolean_wall_joint_${order} brep_boolean_trim_ends wall_joint_${order}.r
+    --require-faces 19 --require-trim-closure --require-material-match
+    --ray-tolerance 0.000005 TIMEOUT_SECONDS 120
+  )
 endforeach()
 # A narrow corner of the panel cuts across the ledge. Merging the
 # original coplanar outlines would erase that cut on both sides.
