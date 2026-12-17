@@ -13,6 +13,7 @@ changes made.  See document footer for additional details.
 --- 202X-XX-XX  Release 7.48.0                                     ---
 ----------------------------------------------------------------------
 
+* sped up repeated B-Rep edge partition repairs - Cliff Yapp
 * kept pointed corners in coplanar B-Rep unions - Cliff Yapp
 * preserved short sides of coplanar B-Rep unions - Cliff Yapp
 * avoided repeated B-Rep cuts along shared edges - Cliff Yapp

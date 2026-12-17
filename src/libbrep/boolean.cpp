@@ -31894,8 +31894,20 @@ boolean_parameter_curve_follows_edge(
 }
 
 
-static bool set_boolean_trim_tolerances(ON_Brep *brep);
-static bool set_boolean_edge_tolerances(ON_Brep *brep);
+// An empty set requests a full measurement. A partition can narrow it
+// only on a previously measured shell with unchanged vertex indexing.
+struct BooleanToleranceUpdate {
+    std::set<int> vertices;
+
+    bool Includes(const int *ends) const
+    {
+	return vertices.empty() || vertices.count(ends[0]) || vertices.count(ends[1]);
+    }
+};
+
+static bool set_boolean_trim_tolerances(ON_Brep *brep, const BooleanToleranceUpdate &update = {});
+static bool set_boolean_edge_tolerances(ON_Brep *brep, const BooleanToleranceUpdate &update = {});
+static double boolean_edge_proof_tolerance(const ON_Brep &brep);
 static double boolean_measured_tolerance(double residual);
 
 
@@ -33807,6 +33819,38 @@ merge_boolean_partition_endpoint_vertices(
 }
 
 
+enum class BooleanPartitionInput { Original, Measured, FixedVertices };
+
+
+static BooleanToleranceUpdate
+partition_tolerance_update(const ON_Brep &measured, const ON_Brep &repaired,
+    const std::vector<BooleanSourceEdgeUse> &chain)
+{
+    if (measured.m_V.Count() != repaired.m_V.Count() ||
+	!EQUAL(boolean_edge_proof_tolerance(measured), boolean_edge_proof_tolerance(repaired)))
+	return {};
+
+    // The split replaces one trim by uses of the chain edges. All
+    // changes to incidence are at the chain vertices. Compaction can
+    // renumber the edges and trims, so select both by their endpoints.
+    BooleanToleranceUpdate update;
+    for (const auto &use : chain) {
+	const ON_BrepEdge &edge = measured.m_E[use.m_edge_index];
+	update.vertices.insert(edge.m_vi[0]);
+	update.vertices.insert(edge.m_vi[1]);
+    }
+    for (int i = 0; i < measured.m_V.Count(); ++i) {
+	const auto &a = measured.m_V[i];
+	const auto &b = repaired.m_V[i];
+	if (a.m_vertex_index != i || b.m_vertex_index != i || a.Point() != b.Point())
+	    return {};
+	if (!EQUAL(a.m_tolerance, b.m_tolerance))
+	    update.vertices.insert(i);
+    }
+    return update;
+}
+
+
 static SharedSSIEdgeRepairResult
 repair_boolean_source_edge_full_partition(
     ON_Brep *brep,
@@ -33814,7 +33858,7 @@ repair_boolean_source_edge_full_partition(
     const std::vector<BooleanSourceEdgeUse> &single_uses,
     const std::vector<BooleanSourceEdgeUse> &chain_uses,
     double tolerance,
-    bool allow_connector_collapse = true)
+    BooleanPartitionInput input = BooleanPartitionInput::Original)
 {
     const auto skipped = [](const char *reason) {
 	if (DEBUG_BREP_BOOLEAN) {
@@ -33962,7 +34006,7 @@ repair_boolean_source_edge_full_partition(
     if (chain_end_vertex != single_trim.m_vi[1])
 	chain_topology_matches = false;
 
-    if (!chain_topology_matches && allow_connector_collapse) {
+    if (!chain_topology_matches && input != BooleanPartitionInput::FixedVertices) {
 	const double join_tolerance = std::min(tolerance, INTERSECTION_TOL);
 	ON_Brep normalized(*brep);
 	bool collapsed = false;
@@ -34012,7 +34056,8 @@ repair_boolean_source_edge_full_partition(
 	    const SharedSSIEdgeRepairResult normalized_result =
 		repair_boolean_source_edge_full_partition(&normalized,
 		    source_edge, single_uses, chain_uses,
-		    single_is_closed ? join_tolerance : tolerance, false);
+		    single_is_closed ? join_tolerance : tolerance,
+		    BooleanPartitionInput::FixedVertices);
 	    if (normalized_result == SHARED_SSI_EDGE_REPAIR_COMPLETE) {
 		*brep = normalized;
 	    }
@@ -34231,10 +34276,13 @@ repair_boolean_source_edge_full_partition(
 	repaired.SetTrimTypeFlags(false);
     const bool vertex_tolerances_set = trim_types_set &&
 	repaired.SetVertexTolerances(false);
+    BooleanToleranceUpdate update;
+    if (vertex_tolerances_set && input == BooleanPartitionInput::Measured)
+	update = partition_tolerance_update(*brep, repaired, chain_uses);
     const bool edge_tolerances_set = vertex_tolerances_set &&
-	set_boolean_edge_tolerances(&repaired);
+	set_boolean_edge_tolerances(&repaired, update);
     const bool trim_tolerances_set = edge_tolerances_set &&
-	set_boolean_trim_tolerances(&repaired);
+	set_boolean_trim_tolerances(&repaired, update);
     const bool valid = trim_tolerances_set && repaired.IsValid(&validation_log);
     const int naked_after = boolean_active_naked_edge_count(&repaired);
     const int expected_naked = naked_before -
@@ -35010,8 +35058,12 @@ repair_boolean_naked_edge_partitions(
 			reference_edge, single_use, chain_uses,
 			attempt_tolerance);
 		}
+		// Before stitching, only full partitions can have succeeded
+		// in this pass. Each leaves a completely measured shell.
+		const auto input = before_stitch && repaired_count > 0 ?
+		    BooleanPartitionInput::Measured : BooleanPartitionInput::Original;
 		return repair_boolean_source_edge_full_partition(brep,
-		    reference_edge, single_uses, chain_uses, attempt_tolerance);
+		    reference_edge, single_uses, chain_uses, attempt_tolerance, input);
 	    };
 
 	    const double first_limit = std::min(tolerance, local_limit);
@@ -35042,7 +35094,7 @@ repair_boolean_naked_edge_partitions(
 		};
 		if (boolean_boundary_chain(*brep, reference_edge, project))
 		    result = repair_boolean_source_edge_full_partition(brep, reference_edge,
-			single_uses, chain, limit, false);
+			single_uses, chain, limit, BooleanPartitionInput::FixedVertices);
 	    }
 	    if (result == SHARED_SSI_EDGE_REPAIR_FAILURE) {
 		return false;
@@ -39341,7 +39393,7 @@ set_boolean_trim_tolerance(
 
 
 static bool
-set_boolean_trim_tolerances(ON_Brep *brep)
+set_boolean_trim_tolerances(ON_Brep *brep, const BooleanToleranceUpdate &update)
 {
     if (brep == NULL) {
 	return false;
@@ -39349,7 +39401,8 @@ set_boolean_trim_tolerances(ON_Brep *brep)
 
     brlcad::PullbackContext context;
     for (int trim_index = 0; trim_index < brep->m_T.Count(); ++trim_index) {
-	if (!set_boolean_trim_tolerance(brep->m_T[trim_index], context)) {
+	if (update.Includes(brep->m_T[trim_index].m_vi) &&
+	    !set_boolean_trim_tolerance(brep->m_T[trim_index], context)) {
 	    bu_log("Unable to measure Boolean output trim tolerance %d.\n",
 		trim_index);
 	    return false;
@@ -39456,7 +39509,7 @@ boolean_edge_proof_tolerance(const ON_Brep &brep)
 
 
 static bool
-set_boolean_edge_tolerances(ON_Brep *brep)
+set_boolean_edge_tolerances(ON_Brep *brep, const BooleanToleranceUpdate &update)
 {
     if (brep == NULL) {
 	return false;
@@ -39470,8 +39523,8 @@ set_boolean_edge_tolerances(ON_Brep *brep)
     /* Certified repaired edges retain their proven bound; all others are
      * measured normally. */
     for (int edge_index = 0; edge_index < brep->m_E.Count(); ++edge_index) {
-	if (!set_boolean_edge_tolerance(brep->m_E[edge_index],
-		proof_tolerance)) {
+	if (update.Includes(brep->m_E[edge_index].m_vi) &&
+	    !set_boolean_edge_tolerance(brep->m_E[edge_index], proof_tolerance)) {
 	    bu_log("Unable to measure Boolean output edge tolerance %d.\n",
 		   edge_index);
 	    return false;
