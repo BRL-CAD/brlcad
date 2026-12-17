@@ -420,14 +420,13 @@ check_cap_contacts()
 static int
 check_shared_rim_cut()
 {
-    using Boundary = BooleanRimCut::Boundary;
     const auto polygon = [](std::initializer_list<ON_3dPoint> points) {
-	Boundary sides;
+	BooleanRim sides;
 	ON_3dPoint p = *(points.end() - 1);
 	for (const auto &q : points) {
 	    sides.emplace_back(new ON_NurbsCurve());
 	    if (ON_LineCurve(p, q).GetNurbForm(*sides.back()) != 1)
-		return Boundary();
+		return BooleanRim();
 	    p = q;
 	}
 	return sides;
@@ -435,19 +434,32 @@ check_shared_rim_cut()
 
     const ON_3dPoint a(0, 0, 0), b(4, 0, 0), c(4, 2, 0), d(0, 2, 0);
     const ON_3dPoint lower(1, 0, 0), upper(1, 2, 0);
-    Boundary rim = polygon({a, b, c, d});
+    BooleanRim rim = polygon({a, b, c, d});
     if (rim.empty())
 	return 1;
-    const auto matches = [&](const Boundary &patch) {
+    const auto matches = [&](const BooleanRim &patch) {
 	BooleanRimCut cut;
 	return cut.find(rim, patch, ON_3dVector::ZAxis, INTERSECTION_TOL, 2.0 * INTERSECTION_TOL) &&
 	    cut.first == 3 && cut.last == 1 &&
 	    rim[cut.first]->PointAt(cut.start).DistanceTo(upper) <= ON_ZERO_TOLERANCE &&
 	    rim[cut.last]->PointAt(cut.end).DistanceTo(lower) <= ON_ZERO_TOLERANCE;
     };
-    Boundary patch = polygon({lower, upper, d, a});
+    BooleanRim patch = polygon({lower, upper, d, a});
     if (!matches(patch) || !matches(polygon({upper, lower, a, d}))) {
 	bu_log("Missed a continuous run along the rim of a planar face\n");
+	return 1;
+    }
+
+    // An entire shared patch can start on any side. Reversing
+    // the parameterization also reverses its traversal.
+    const auto same = [&](const BooleanRim &other, bool reverse) {
+	return boolean_same_rim(patch, other, reverse, INTERSECTION_TOL);
+    };
+    const auto shifted = polygon({d, a, lower, upper});
+    const auto reversed = polygon({upper, lower, a, d});
+    if (!same(shifted, false) || !same(reversed, true) || same(reversed, false) ||
+	same(rim, false) || same(polygon({lower, a, lower, a}), false)) {
+	bu_log("Incorrect correspondence between shared Boolean patch boundaries\n");
 	return 1;
     }
 
@@ -455,7 +467,7 @@ check_shared_rim_cut()
     ON_NurbsCurve &bow = *patch[3];
     if (!bow.IncreaseDegree(2) || !bow.SetCV(1, ON_3dPoint(0.25, 1, 0)))
 	return 1;
-    if (matches(patch) || matches(polygon({lower, c, d, a}))) {
+    if (same(shifted, false) || matches(patch) || matches(polygon({lower, c, d, a}))) {
 	bu_log("Accepted a bowed side or ambiguous vertex as part of a shared rim\n");
 	return 1;
     }

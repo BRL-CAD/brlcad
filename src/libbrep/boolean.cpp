@@ -24967,7 +24967,8 @@ static int
 trimmed_face_point_brep_location(const ON_2dPoint &parameter,
     const TrimmedFace *tface, const ON_Brep *brep,
     ON_SimpleArray<Subsurface *> &surf_tree,
-    const ON_BoundingBox &brep_bbox, bool *probe_strip = NULL)
+    const ON_BoundingBox &brep_bbox, bool *probe_strip = NULL,
+    BooleanSurfaceContact *contact = nullptr)
 {
     if (probe_strip)
 	*probe_strip = false;
@@ -24983,6 +24984,8 @@ trimmed_face_point_brep_location(const ON_2dPoint &parameter,
     BooleanSurfaceContact interior;
     const int surface_location = point_brep_surface_location(point, brep,
 	surf_tree, brep_bbox, interior);
+    if (contact)
+	*contact = interior;
     const ON_Surface *interior_surface = interior.face ? interior.face->SurfaceOf() : NULL;
     const ON_Surface *source = tface->m_face->SurfaceOf();
     // A thin patch can lie entirely in the contact band. Require
@@ -25175,11 +25178,8 @@ static int
 face_brep_location(const TrimmedFace *tface, const ON_Brep *brep,
 		   ON_SimpleArray<Subsurface *> &surf_tree,
 		   const ON_BoundingBox &brep_bbox,
-		   ON_2dPoint *classification_parameter)
+		   ON_2dPoint &classification_parameter, BooleanSurfaceContact &contact)
 {
-    if (classification_parameter != NULL) {
-	*classification_parameter = ON_2dPoint::UnsetPoint;
-    }
     if (tface == NULL || brep == NULL) {
 	throw InvalidGeometry("face_brep_location(): given NULL argument.\n");
     }
@@ -25246,8 +25246,9 @@ face_brep_location(const TrimmedFace *tface, const ON_Brep *brep,
     // Near a pointed end even a transverse cut can look coincident.
     // Leave genuinely coplanar faces to the overlap classifier.
     bool probe_strip;
+    BooleanSurfaceContact interior;
     int location = trimmed_face_point_brep_location(test_pt2d, tface,
-	brep, surf_tree, brep_bbox, &probe_strip);
+	brep, surf_tree, brep_bbox, &probe_strip, &interior);
     // A cap center can land on a transverse edge or near a hole.
     // With a single closed rim there is no second trim for
     // classify_between_trims to sample against.
@@ -25256,7 +25257,7 @@ face_brep_location(const TrimmedFace *tface, const ON_Brep *brep,
 	(probe_strip || boolean_classification_tolerance < INTERSECTION_TOL);
     if (location == ON_BREP_SURFACE && (probe_cap || probe_hole) && bface->IsPlanar()) {
 	const int side = fallback_trimmed_face_brep_location(tface, brep,
-	    surf_tree, brep_bbox, polycurve.BoundingBox(), classification_parameter);
+	    surf_tree, brep_bbox, polycurve.BoundingBox(), &classification_parameter);
 	if (side == INSIDE_BREP || side == OUTSIDE_BREP)
 	    return side;
     }
@@ -25264,14 +25265,14 @@ face_brep_location(const TrimmedFace *tface, const ON_Brep *brep,
 	location = classify_between_trims(tface, brep, surf_tree, brep_bbox, test_pt2d);
     }
     if (location != INDETERMINATE_BREP) {
-	if (classification_parameter != NULL) {
-	    *classification_parameter = test_pt2d;
-	}
+	classification_parameter = test_pt2d;
+	if (location == ON_BREP_SURFACE)
+	    contact = interior;
 	return location;
     }
 
     return fallback_trimmed_face_brep_location(tface, brep, surf_tree,
-	brep_bbox, polycurve.BoundingBox(), classification_parameter);
+	brep_bbox, polycurve.BoundingBox(), &classification_parameter);
 }
 
 
@@ -28067,17 +28068,22 @@ clip_coplanar_pieces(BooleanFaceList &remainder,
 }
 
 
+enum class BooleanRimLift { Affine, AffineOrBezier };
+
+
 static bool
-lift_planar_rim(const TrimmedFace &face, BooleanRimCut::Boundary &rim)
+lift_boolean_rim(const TrimmedFace &face, BooleanRim &rim, BooleanRimLift method)
 {
     if (!face.m_innerloop.empty())
 	return false;
-    const ON_Surface *plane = face.m_face->SurfaceOf();
+    const ON_Surface *surface = face.m_face->SurfaceOf();
     for (int i = 0; i < face.m_outerloop.Count(); ++i) {
 	const ON_Curve *trim = face.m_outerloop[i];
 	if (!trim || trim->HasNurbForm() != 1)
 	    return false;
-	rim.emplace_back(pushup_affine_boolean_curve(plane, *trim));
+	rim.emplace_back(pushup_affine_boolean_curve(surface, *trim));
+	if (!rim.back() && method == BooleanRimLift::AffineOrBezier)
+	    rim.back() = boolean_bezier_lift(*surface, *trim);
 	if (!rim.back() || rim.back()->Domain() != trim->Domain())
 	    return false;
     }
@@ -28095,8 +28101,8 @@ clip_coplanar_rim_contact(ON_SimpleArray<TrimmedFace *> &pieces,
     if (contact.Count() != 1 || pieces.Count() < 2 || !contact[0] || !contact[0]->m_face ||
 	contact[0]->m_belong_to_final != TrimmedFace::UNKNOWN)
 	return -1;
-    BooleanRimCut::Boundary patch;
-    if (!lift_planar_rim(*contact[0], patch))
+    BooleanRim patch;
+    if (!lift_boolean_rim(*contact[0], patch, BooleanRimLift::Affine))
 	return -1;
 
     const double clearance = boolean_loop_closure_tolerance(INTERSECTION_TOL);
@@ -28119,10 +28125,10 @@ clip_coplanar_rim_contact(ON_SimpleArray<TrimmedFace *> &pieces,
 	// A failed match must leave the working outline unchanged.
 	std::unique_ptr<TrimmedFace> copy(face.Duplicate());
 	auto &loop = copy->m_outerloop;
-	BooleanRimCut::Boundary rim;
+	BooleanRim rim;
 	BooleanRimCut cut;
 	if (!collapse_boolean_output_tolerance_edges(loop, plane, boolean_ssi_tolerance, *face.m_face) ||
-	    !lift_planar_rim(*copy, rim) ||
+	    !lift_boolean_rim(*copy, rim, BooleanRimLift::Affine) ||
 	    !cut.find(rim, patch, frame.zaxis, boolean_ssi_tolerance, clearance))
 	    continue;
 	if (match >= 0)
@@ -28449,6 +28455,66 @@ plot_classified_face(int face, int piece, const TrimmedFace &part)
 }
 
 
+// The wider search for an overlap normal can encounter a transverse
+// neighbor first. On a narrow shared patch that can cost a union both
+// copies. Retain the interior contacts from classification and require
+// the two samples to identify each other's *pieces* before assigning
+// ownership. Either point alone could lie on a partial overlap.
+class BooleanUnionContacts {
+    std::map<TrimmedFace *, TrimmedFace *> pending;
+
+    static bool same_patch(const TrimmedFace &a, const TrimmedFace &b)
+    {
+	const ON_Surface *s = a.m_face->SurfaceOf(), *t = b.m_face->SurfaceOf();
+	if (!planar_surfaces_are_coplanar(s, t, ON_ZERO_TOLERANCE) &&
+	    !is_same_surface(s, t, nullptr, ON_ZERO_TOLERANCE))
+	    return false;
+	BooleanRim first, second;
+	return lift_boolean_rim(a, first, BooleanRimLift::AffineOrBezier) &&
+	    lift_boolean_rim(b, second, BooleanRimLift::AffineOrBezier) &&
+	    boolean_same_rim(first, second, a.m_face->m_bRev != b.m_face->m_bRev,
+		boolean_classification_tolerance);
+    }
+
+public:
+    void record(TrimmedFace *piece, const ON_2dPoint &uv, const BooleanSurfaceContact &contact,
+	const ON_SimpleArray<TrimmedFace *> &pieces, bool first, const BooleanWallPairs &prefer_second)
+    {
+	if (!piece->m_innerloop.empty())
+	    return;
+	const auto previous = first ? pending.end() : pending.find(piece);
+	if (!first && (previous == pending.end() || !previous->second))
+	    return;
+	const ON_BrepFace &a = *piece->m_face, &b = *contact.face;
+	const ON_3dVector normal = a.SurfaceOf()->NormalAt(uv.x, uv.y);
+	const ON_3dVector other = b.SurfaceOf()->NormalAt(contact.uv.x, contact.uv.y);
+	if (normal.IsParallelTo(other) != (a.m_bRev == b.m_bRev ? 1 : -1))
+	    return;
+
+	TrimmedFace *peer = nullptr;
+	for (int i = 0; i < pieces.Count(); ++i) {
+	    if (pieces[i]->m_face != &b || !is_point_strictly_inside_trimmed_face(contact.uv, pieces[i]))
+		continue;
+	    if (peer)
+		return;
+	    peer = pieces[i];
+	}
+	if (!peer || !peer->m_innerloop.empty())
+	    return;
+	if (first) {
+	    // All first-operand pieces are visited before the second.
+	    // Multiple claims on one piece cannot decide ownership.
+	    auto claim = pending.emplace(peer, piece);
+	    if (!claim.second)
+		claim.first->second = nullptr;
+	} else if (previous->second == peer && same_patch(*peer, *piece)) {
+	    const bool second = prefer_second.count({b.m_face_index, a.m_face_index});
+	    (second ? piece : peer)->m_belong_to_final = TrimmedFace::BELONG;
+	}
+    }
+};
+
+
 static void
 categorize_trimmed_faces(
     ON_ClassArray<ON_SimpleArray<TrimmedFace *> > &trimmed_faces,
@@ -28468,6 +28534,7 @@ categorize_trimmed_faces(
     struct Contact {
 	int face, piece, peer;
     };
+    BooleanUnionContacts rejected;
     std::vector<Contact> contacts;
     int face_count1 = brep1->m_F.Count();
     for (int i = 0; i < trimmed_faces.Count(); i++) {
@@ -28500,6 +28567,7 @@ categorize_trimmed_faces(
 
 	    bool coplanar_handled = false;
 	    int face_location = INDETERMINATE_BREP;
+	    BooleanSurfaceContact interior;
 	    ON_2dPoint classification_parameter = ON_2dPoint::UnsetPoint;
 	    if (DEBUG_BREP_BOOLEAN) {
 		ON_BoundingBox parameter_bounds;
@@ -28546,7 +28614,7 @@ categorize_trimmed_faces(
 		if (!coplanar_handled) {
 		    face_location = face_brep_location(splitted[j], another_brep,
 			surf_tree, another_brep_bbox,
-			&classification_parameter);
+			classification_parameter, interior);
 		}
 	    } catch (InvalidGeometry &e) {
 		throw GeometryGenerationError(e.what());
@@ -28688,6 +28756,13 @@ categorize_trimmed_faces(
 		    }
 		    if (!found) {
 			throw GeometryGenerationError("Unable to match overlapping Boolean faces.\n");
+		    }
+		    if (operation == BOOLEAN_UNION && interior.face &&
+			splitted[j]->m_belong_to_final == TrimmedFace::NOT_BELONG) {
+			const bool first = i < face_count1;
+			const int peer = (first ? face_count1 : 0) + interior.face->m_face_index;
+			rejected.record(splitted[j], face_pt2d, interior, trimmed_faces[peer],
+			    first, prefer_second);
 		    }
 		    // Matching-oriented coincident faces have one owner.  Keeping
 		    // both operands creates duplicate sheets or narrow open flaps.

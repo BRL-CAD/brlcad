@@ -87,18 +87,52 @@ public:
 };
 
 
+using BooleanRim = std::vector<std::unique_ptr<ON_NurbsCurve>>;
+
+
+// The start of an outer loop is arbitrary. Anchor on a unique
+// common side, then follow the trim order dictated by the faces.
+// Coincident vertices alone can hide a bowed side or a thin lens.
+inline bool
+boolean_same_rim(const BooleanRim &a, const BooleanRim &b, bool reverse, double tolerance)
+{
+    const size_t n = a.size();
+    if (n < 3 || n != b.size())
+	return false;
+    const auto matches = [&](size_t i, size_t j) {
+	bool reversed = false;
+	return a[i] && b[j] && brep_curves_coincident(*a[i], *b[j], tolerance, &reversed) &&
+	    reversed == reverse;
+    };
+    size_t start = n;
+    for (size_t j = 0; j < n; ++j) {
+	if (!matches(0, j))
+	    continue;
+	if (start != n)
+	    return false;
+	start = j;
+    }
+    if (start == n)
+	return false;
+    for (size_t i = 1; i < n; ++i) {
+	if (!matches(i, (start + (reverse ? n - i : i)) % n))
+	    return false;
+    }
+    return true;
+}
+
+
 // A straight side of a coplanar contact can separate two parts of
 // an existing face. If every other side follows its boundary, reuse
 // that run instead of intersecting independent fits of the same rim.
 struct BooleanRimCut {
-    using Boundary = std::vector<std::unique_ptr<ON_NurbsCurve>>;
     int first = -1, last = -1;
     double start = 0.0, end = 0.0;
 
 private:
     // Require one unambiguous interior projection. At a vertex the
     // adjacent edges would give two possible starts for the run.
-    static int locate(const Boundary &rim, const ON_3dPoint &point,
+    static int locate(const BooleanRim &rim, const ON_3dPoint &point,
 	double tolerance, double clearance, double &t)
     {
 	int side = -1;
@@ -135,7 +169,7 @@ private:
 	return true;
     }
 
-    bool separates(const Boundary &rim, const Boundary &patch, int cut, int direction,
+    bool separates(const BooleanRim &rim, const BooleanRim &patch, int cut, int direction,
 	const ON_3dVector &normal, double tolerance, double clearance) const
     {
 	const int n = static_cast<int>(rim.size()), m = static_cast<int>(patch.size());
@@ -180,7 +214,7 @@ private:
     }
 
 public:
-    bool find(const Boundary &rim, const Boundary &patch, const ON_3dVector &normal,
+    bool find(const BooleanRim &rim, const BooleanRim &patch, const ON_3dVector &normal,
 	double tolerance, double clearance)
     {
 	if (patch.size() < 3 || rim.size() < patch.size() - 1)
