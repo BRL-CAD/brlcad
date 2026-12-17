@@ -1356,6 +1356,13 @@ foreach(order IN ITEMS forward reverse)
     --ray-tolerance 0.000005 TIMEOUT_SECONDS 120
   )
 endforeach()
+# A shallow crossing ends on a long side. The cut must reach the
+# same vertex when the face is split and when each piece is clipped.
+add_brep_boolean_success_case(
+  brep_boolean_wall_joint_return brep_boolean_trim_ends wall_joint_return.r
+  --require-faces 31 --require-trim-closure --require-material-match
+  --ray-tolerance 0.000005 TIMEOUT_SECONDS 120
+)
 # A narrow corner of the panel cuts across the ledge. Merging the
 # original coplanar outlines would erase that cut on both sides.
 add_brep_boolean_success_case(

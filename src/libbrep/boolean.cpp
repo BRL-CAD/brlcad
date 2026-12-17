@@ -1765,6 +1765,18 @@ canonicalize_boolean_intersection_parameter(
 }
 
 
+static void
+set_boolean_curve_hit(ON_X_EVENT &event, const ON_Curve &first, double a,
+    const ON_Curve &second, double b)
+{
+    event.m_type = ON_X_EVENT::ccx_point;
+    event.m_a[0] = event.m_a[1] = a;
+    event.m_b[0] = event.m_b[1] = b;
+    event.m_A[0] = event.m_A[1] = first.PointAt(a);
+    event.m_B[0] = event.m_B[1] = second.PointAt(b);
+}
+
+
 static int
 intersect_boolean_curves(
     const ON_Curve *first_curve,
@@ -1779,12 +1791,7 @@ intersect_boolean_curves(
     if (boolean_isolated_line_hit(*first_curve, *second_curve, tolerance, a, b, endpoints) ||
 	boolean_isolated_line_hit(*second_curve, *first_curve, tolerance, b, a, endpoints))
     {
-	ON_X_EVENT &event = events.AppendNew();
-	event.m_type = ON_X_EVENT::ccx_point;
-	event.m_a[0] = event.m_a[1] = a;
-	event.m_b[0] = event.m_b[1] = b;
-	event.m_A[0] = event.m_A[1] = first_curve->PointAt(a);
-	event.m_B[0] = event.m_B[1] = second_curve->PointAt(b);
+	set_boolean_curve_hit(events.AppendNew(), *first_curve, a, *second_curve, b);
 	return events.Count();
     }
 
@@ -15914,6 +15921,53 @@ static void
 discard_retraced_intersection_paths(BooleanArrangement &arrangement);
 
 
+// A chain of cuts may meet the rim at a very shallow angle. A
+// tolerance overlap there can suppress the entire split, or shorten
+// one copy of the last cut when the split is clipped against the rim.
+// Only replace a terminal overlap if the control polygon proves that
+// the section touches the supporting line at a single point.
+static void
+resolve_chain_contact(const ON_Curve &rim, const ON_Curve &chain,
+    const BooleanLoopTolerance &tol, ON_SimpleArray<ON_X_EVENT> &events,
+    const ON_Curve *piece = nullptr)
+{
+    if (events.Count() != 1 || events[0].m_type != ON_X_EVENT::ccx_overlap)
+	return;
+
+    // During clipping only a section and its original rim can
+    // reproduce the contact established during the face split.
+    if (piece) {
+	const auto *cut = BooleanSectionData::Get(*piece);
+	const auto *side = BooleanSectionData::Get(rim);
+	if (!cut || cut->index < 0 || !side || !side->source)
+	    return;
+    }
+    const ON_Curve &section = piece ? *piece : chain;
+    ON_X_EVENT &event = events[0];
+    const ON_Interval domain = section.Domain();
+    const auto terminal = [&](int i) {
+	return std::fabs(event.m_b[i] - domain.Min()) <= tol.curve_parameter ||
+	    std::fabs(event.m_b[i] - domain.Max()) <= tol.curve_parameter;
+    };
+    if (terminal(0) == terminal(1))
+	return;
+    const int end = terminal(0) ? 0 : 1;
+    const double refined = tol.point * (BOOLEAN_REFINED_TRIM_TOL / INTERSECTION_TOL);
+    if (event.m_A[end].DistanceTo(event.m_B[end]) > refined ||
+	event.m_A[1 - end].DistanceTo(event.m_B[1 - end]) <= refined ||
+	(event.m_B[end].DistanceTo(chain.PointAtStart()) > refined &&
+	 event.m_B[end].DistanceTo(chain.PointAtEnd()) > refined))
+	return;
+
+    double a, b;
+    if (!boolean_isolated_line_hit(rim, section, refined, a, b, BooleanEndpointMode::Project) ||
+	std::fabs(a - event.m_a[end]) > tol.curve_parameter ||
+	std::fabs(b - event.m_b[end]) > tol.curve_parameter)
+	return;
+    set_boolean_curve_hit(event, rim, a, section, b);
+}
+
+
 static bool
 intersect_original_trims(const ON_Curve &a, const ON_Curve &b,
     const BooleanLoopTolerance &tol, ON_SimpleArray<ON_X_EVENT> &events)
@@ -16106,7 +16160,7 @@ loop_boolean_impl(
     const ON_SimpleArray<ON_Curve *> &l2,
     op_type op,
     const BooleanLoopTolerance &tolerance,
-    bool recover_missing_boundary_endpoints)
+    bool recover_missing_boundary_endpoints, const ON_Curve *chain)
 {
     LoopBooleanResult out;
 
@@ -16188,11 +16242,14 @@ loop_boolean_impl(
     for (int i = 0; i < loop1.Count(); ++i) {
 	for (int j = 0; j < loop2.Count(); ++j) {
 	    ON_SimpleArray<ON_X_EVENT> x_events;
-	    if (!intersect_original_trims(*loop1[i], *loop2[j], tolerance, x_events))
+	    if (!intersect_original_trims(*loop1[i], *loop2[j], tolerance, x_events)) {
 		intersect_boolean_curves(loop1[i], loop2[j], x_events,
 		    tolerance.point, endpoints);
+		if (chain)
+		    resolve_chain_contact(*loop1[i], *chain, tolerance, x_events, loop2[j]);
+	    }
 
-	for (int k = 0; k < x_events.Count(); ++k) {
+	    for (int k = 0; k < x_events.Count(); ++k) {
 		if (x_events[k].m_type == ON_X_EVENT::ccx_overlap) {
 		    const bool distinct_first_parameters =
 			std::fabs(x_events[k].m_a[1] - x_events[k].m_a[0]) >
@@ -16325,7 +16382,7 @@ loop_boolean_impl(
 	{
 	    if (!recover_missing_boundary_endpoints) {
 		trace("retry");
-		return loop_boolean_impl(l1, l2, op, tolerance, true);
+		return loop_boolean_impl(l1, l2, op, tolerance, true, chain);
 	    }
 	    // Near tangency a short apparent overlap can be the only
 	    // selected edge. Prove the whole difference is empty before
@@ -16402,9 +16459,9 @@ loop_boolean(
     const ON_SimpleArray<ON_Curve *> &l1,
     const ON_SimpleArray<ON_Curve *> &l2,
     op_type op,
-    const BooleanLoopTolerance &tolerance)
+    const BooleanLoopTolerance &tolerance, const ON_Curve *chain = nullptr)
 {
-    return loop_boolean_impl(l1, l2, op, tolerance, false);
+    return loop_boolean_impl(l1, l2, op, tolerance, false, chain);
 }
 
 
@@ -18200,6 +18257,8 @@ split_face_into_loops(
 	ON_SimpleArray<ON_X_EVENT> x_events;
 	intersect_boolean_curves(boundary_curve, linked_geometry,
 		x_events, split_tolerance.point);
+	if (linked_curve.m_ssi_curves.Count() > 1)
+	    resolve_chain_contact(*boundary_curve, *linked_geometry, split_tolerance, x_events);
 	refine_terminal_overlap(boundary_curve, linked_geometry, split_tolerance, x_events);
 
 	for (int j = 0; j < x_events.Count(); j++) {
@@ -19058,6 +19117,8 @@ split_trimmed_face(
 	// combine each intersection loop with the original face (or
 	// the previous iteration of split faces) to create new split
 	// faces
+	const ON_Curve *chain = ssx_curves[i].m_ssi_curves.Count() > 1 &&
+	    !ssx_curves[i].IsClosed() ? ssx_curves[i].Curve() : nullptr;
 	ON_SimpleArray<TrimmedFace *> next_out;
 	for (size_t j = 0; j < ssx_loops.size(); ++j) {
 	    if (loop_is_degenerate(ssx_loops[j])) {
@@ -19074,11 +19135,10 @@ split_trimmed_face(
 
 		// get the portion of the face outerloop inside the
 		// ssx loop
-		intersect_loops = loop_boolean(out[k]->m_outerloop,
-					       ssx_loops[j], BOOLEAN_INTERSECT,
-		    boolean_loop_tolerance_for_surface(orig_face->m_face ?
-		orig_face->m_face->SurfaceOf() : NULL, out[k]->m_outerloop,
-			ssx_loops[j]));
+		const auto tol = boolean_loop_tolerance_for_surface(orig_face->m_face ?
+		    orig_face->m_face->SurfaceOf() : nullptr, out[k]->m_outerloop, ssx_loops[j]);
+		intersect_loops = loop_boolean(out[k]->m_outerloop, ssx_loops[j],
+		    BOOLEAN_INTERSECT, tol, chain);
 
 		if (ssx_curves[i].IsClosed()) {
 		    if (intersect_loops.outerloops.empty()) {
@@ -19090,10 +19150,7 @@ split_trimmed_face(
 		    // for a naturally closed ssx curve, we also need
 		    // the portion outside the loop
 		    diff_loops = loop_boolean(out[k]->m_outerloop, ssx_loops[j],
-					      BOOLEAN_DIFF,
-			boolean_loop_tolerance_for_surface(orig_face->m_face ?
-			    orig_face->m_face->SurfaceOf() : NULL,
-			    out[k]->m_outerloop, ssx_loops[j]));
+			BOOLEAN_DIFF, tol);
 
 		    append_faces_from_loops(next_out, out[k], diff_loops);
 		    diff_loops.ClearInnerloops();
