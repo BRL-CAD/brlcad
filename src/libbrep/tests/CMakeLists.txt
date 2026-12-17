@@ -3141,6 +3141,22 @@ brlcad_add_test(
 )
 set_tests_properties(brep_corpus_bldg391_l1_regularized_semantics PROPERTIES TIMEOUT 30)
 
+# Moving the insert along with the accumulated union changes which side
+# of a thin wall is kept. Check the whole assembly, including later joins.
+brlcad_add_test(
+  NAME brep_corpus_havoc_r.ant13_union_retry
+  COMMAND test_brep_corpus
+    --database ${CMAKE_BINARY_DIR}/share/db/havoc.g
+    --component r.ant13
+    --output ${CMAKE_CURRENT_BINARY_DIR}/brep_corpus_havoc_r.ant13_union_retry.csv
+    --rays 1048576
+    --ray-tolerance 0.000005
+    --timeout-ms 360000
+    --require-semantic-pass
+    --require-trim-closure
+)
+set_tests_properties(brep_corpus_havoc_r.ant13_union_retry PROPERTIES TIMEOUT 375)
+
 # HRT and metaball conversion samples implicit surfaces into closed faceted
 # B-Reps.  Their declared sampling scales loosen only the endpoint-distance
 # gate; topology, chord, area, and volume checks retain the corpus limits.

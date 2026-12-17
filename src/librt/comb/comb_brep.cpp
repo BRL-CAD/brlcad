@@ -1210,12 +1210,13 @@ evaluate_tree_boolean(ON_Brep *result, const ON_Brep *left,
 static bool
 try_boolean_proxy(int &status, ON_Brep &result, const ON_Brep *left,
     const ON_Brep *right, op_type operation, const std::string &tree_path,
-    const bn_tol *tol, BooleanConversionState &state)
+    const bn_tol *tol, BooleanConversionState &state,
+    BooleanRegularization *regularization = nullptr)
 {
     BooleanConversionState trial(state);
     trial.capture_failure_snapshot = false;
     status = evaluate_tree_boolean(&result, left, right, operation,
-	tree_path, tol, nullptr, trial);
+	tree_path, tol, regularization, trial);
     if (status < BREP_BOOLEAN_SUCCESS && status != BREP_BOOLEAN_BUDGET_EXCEEDED) {
 	result.Destroy();
 	return false;
@@ -1741,6 +1742,14 @@ bounding_boxes_separated(const ON_BoundingBox &first,
 }
 
 
+// A local retry may keep one member of the failed union unchanged.
+// Descendants of this node have different operands.
+struct UnionMember {
+    std::unique_ptr<ON_Brep> solid;
+    bool left = false;
+};
+
+
 static int
 conv_tree(
     ON_Brep **b,
@@ -1753,7 +1762,8 @@ conv_tree(
     std::string tree_path,
     fastf_t model_expansion,
     BooleanConversionState &state,
-    int chain_op = OP_NOP);
+    int chain_op = OP_NOP,
+    const UnionMember *fixed_member = nullptr);
 
 
 /* A snapped ARB may also be reordered into its canonical storage.  Compare
@@ -4355,7 +4365,8 @@ conv_tree(
     std::string tree_path,
     fastf_t model_expansion,
     BooleanConversionState &state,
-    int chain_op)
+    int chain_op,
+    const UnionMember *fixed_member)
 {
     if (b == NULL || *b == NULL || t == NULL || dbip == NULL) {
 	record_tree_failure(state, RT_BREP_FAILURE_STAGE_TREE_STRUCTURE,
@@ -4441,6 +4452,7 @@ conv_tree(
     ON_Brep *left = NULL, *right = NULL, *old = NULL;
     int ret = 0;
     bool retry_eligible = false;
+    UnionMember retained;
     BooleanRegularizationBound right_bound = bound;
     enum rt_brep_failure_stage failure_stage = RT_BREP_FAILURE_STAGE_NONE;
     enum rt_brep_failure_reason failure_reason =
@@ -4753,8 +4765,16 @@ conv_tree(
 			ZERO(state.maximum_transform_approximation) &&
 			(planar_contact_union(node.tb_left, node.tb_right, dbip, tol) ||
 			 planar_contact_union(node.tb_right, node.tb_left, dbip, tol));
-		    ret = evaluate_tree_boolean(*b, left, right,
-			BOOLEAN_UNION, tree_path, tol, regularization, state, contact);
+		    // A displacement in the accumulated union can resolve
+		    // the contact on its own. Try it before moving the new
+		    // member as well, which would affect subsequent joins.
+		    if (!fixed_member || !fixed_member->solid ||
+			!try_boolean_proxy(ret, **b,
+			    fixed_member->left ? fixed_member->solid.get() : left,
+			    fixed_member->left ? right : fixed_member->solid.get(),
+			    BOOLEAN_UNION, tree_path, tol, state, regularization))
+			ret = evaluate_tree_boolean(*b, left, right,
+			    BOOLEAN_UNION, tree_path, tol, regularization, state, contact);
 		} else if (t->tr_op == OP_INTERSECT)
 		    ret = evaluate_tree_boolean(*b, left, right,
 			BOOLEAN_INTERSECT, tree_path, tol, regularization,
@@ -4776,6 +4796,16 @@ conv_tree(
 	{
 	    retry_eligible = breps_have_near_coplanar_planar_faces(left,
 		right, *tol);
+	    if (retry_eligible && t->tr_op == OP_UNION && !at_root && !state.retrying_exact) {
+		const bool left_group = t->tr_b.tb_left->tr_op == OP_UNION;
+		const bool right_group = t->tr_b.tb_right->tr_op == OP_UNION;
+		if (left_group != right_group) {
+		    retained.left = right_group;
+		    ON_Brep *&keep = retained.left ? left : right;
+		    retained.solid.reset(keep);
+		    keep = nullptr;
+		}
+	    }
 	}
 		delete left;
 		delete right;
@@ -5019,7 +5049,7 @@ conv_tree(
 		static_cast<double>(scale));
 	    const int retry_status = conv_tree(&retry_result, t, dbip, tol,
 		&retry, bound, finite_context, tree_path, model_expansion,
-		state);
+		state, OP_NOP, &retained);
 	    if (!retry.IsSupported()) {
 		delete_tree_conversion(retry_result, retry_owner);
 		ret = BREP_BOOLEAN_UNSUPPORTED;
