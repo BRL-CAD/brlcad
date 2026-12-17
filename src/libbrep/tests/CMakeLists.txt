@@ -1363,6 +1363,13 @@ add_brep_boolean_success_case(
   --require-faces 31 --require-trim-closure --require-material-match
   --ray-tolerance 0.000005 TIMEOUT_SECONDS 120
 )
+# A spline leaves a straight side at an existing trim vertex. A
+# spurious overlap on the final union unbalances the corner.
+add_brep_boolean_success_case(
+  brep_boolean_wall_corner brep_boolean_trim_ends wall_corner.r
+  --require-faces 54 --require-trim-closure --require-material-match
+  --ray-tolerance 0.000005 TIMEOUT_SECONDS 240
+)
 # A narrow corner of the panel cuts across the ledge. Merging the
 # original coplanar outlines would erase that cut on both sides.
 add_brep_boolean_success_case(

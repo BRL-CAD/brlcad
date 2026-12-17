@@ -15968,6 +15968,40 @@ resolve_chain_contact(const ON_Curve &rim, const ON_Curve &chain,
 }
 
 
+// A spline and a straight side can leave their shared vertex at a
+// shallow angle. A proximity overlap would add a second corner. Even
+// adjacent trims can cross again, so require the whole control polygon
+// to lie strictly on one side of the supporting line.
+static bool
+separated_trim_corner(const ON_Curve &line, const ON_Curve &spline,
+    const BooleanSectionData &first, const BooleanSectionData &second,
+    double roundoff)
+{
+    const auto *curve = ON_NurbsCurve::Cast(&spline);
+    if (!curve || line.SpanCount() != 1)
+	return false;
+
+    const auto adjacent = [roundoff](const BooleanSectionData &a, const BooleanSectionData &b) {
+	const ON_BrepTrim &last = *a.source, &next = *b.source;
+	return last.m_vi[1] >= 0 && last.m_vi[1] == next.m_vi[0] &&
+	    EQUAL(a.span.Max(), 1.0) && ZERO(b.span.Min()) &&
+	    last.Brep()->NextTrim(last.m_trim_index) == next.m_trim_index &&
+	    last.PointAtEnd().DistanceTo(next.PointAtStart()) <= roundoff;
+    };
+    if (!adjacent(first, second) && !adjacent(second, first))
+	return false;
+
+    const ON_3dPoint start = line.PointAtStart(), end = line.PointAtEnd();
+    ON_3dVector normal(start.y - end.y, end.x - start.x, 0.0);
+    if (!normal.Unitize())
+	return false;
+    const double scale = std::max({1.0, start.MaximumCoordinate(), end.MaximumCoordinate()});
+    const double clearance = boolean_uv_roundoff(scale, roundoff);
+    return boolean_controls_on_side(*curve, start, normal, clearance) ||
+	boolean_controls_on_side(*curve, start, -normal, clearance);
+}
+
+
 static bool
 intersect_original_trims(const ON_Curve &a, const ON_Curve &b,
     const BooleanLoopTolerance &tol, ON_SimpleArray<ON_X_EVENT> &events)
@@ -15979,19 +16013,21 @@ intersect_original_trims(const ON_Curve &a, const ON_Curve &b,
 
     const double roundoff = std::min(tol.point, ON_ZERO_TOLERANCE);
     if (first->source != second->source) {
-	// A straight side can support a spline at a knot or at a
-	// clipped endpoint. Keep that contact in the arrangement even
-	// when both trims still follow their original curves.
-	if ((a.Degree() == 1) != (b.Degree() == 1))
+	const ON_BrepLoop *loop = first->source->Loop();
+	if (!loop || loop != second->source->Loop())
 	    return false;
 
-	// Distinct sides of a simple input loop can meet only at vertices
-	// already inserted by get_loop_points. A tolerance-based overlap
-	// between them can erase the return side of a narrow corner.
-	const ON_BrepLoop *loop = first->source->Loop();
+	// Keep supporting contacts at knots and clipped endpoints.
+	const bool linear = a.Degree() == 1;
+	if (linear != (b.Degree() == 1) &&
+	    !separated_trim_corner(linear ? a : b, linear ? b : a, *first, *second, roundoff))
+	    return false;
+
+	// get_loop_points already inserted the vertices of this input
+	// loop. Check that both restrictions still follow its edges.
 	const ON_Curve *x = first->source->TrimCurveOf();
 	const ON_Curve *y = second->source->TrimCurveOf();
-	return loop && loop == second->source->Loop() && x && y &&
+	return x && y &&
 	    boolean_trim_follows_source(a, *x, first->span, roundoff) &&
 	    boolean_trim_follows_source(b, *y, second->span, roundoff);
     }

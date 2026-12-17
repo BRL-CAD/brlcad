@@ -122,6 +122,22 @@ boolean_same_rim(const BooleanRim &a, const BooleanRim &b, bool reverse, double 
 }
 
 
+// Positive weights bound the entire curve by the signed distances of
+// its controls. A positive minimum requires strict separation.
+inline bool
+boolean_controls_on_side(const ON_NurbsCurve &curve, const ON_3dPoint &origin,
+    const ON_3dVector &normal, double minimum)
+{
+    for (int i = 0; i < curve.CVCount(); ++i) {
+	ON_3dPoint p;
+	if (!(curve.Weight(i) > 0.0) || !curve.GetCV(i, p) || !p.IsValid() ||
+	    !((p - origin) * normal >= minimum))
+	    return false;
+    }
+    return true;
+}
+
+
 // A straight side of a coplanar contact can separate two parts of
 // an existing face. If every other side follows its boundary, reuse
 // that run instead of intersecting independent fits of the same rim.
@@ -156,19 +172,6 @@ private:
 	return side;
     }
 
-    // Positive weights bound the whole span on the indicated side.
-    static bool on_side(const ON_NurbsCurve &curve, const ON_3dPoint &origin,
-	const ON_3dVector &normal, double tolerance)
-    {
-	for (int i = 0; i < curve.CVCount(); ++i) {
-	    ON_3dPoint p;
-	    if (!(curve.Weight(i) > 0.0) || !curve.GetCV(i, p) || !p.IsValid() ||
-		!((p - origin) * normal >= -tolerance))
-		return false;
-	}
-	return true;
-    }
-
     bool separates(const BooleanRim &rim, const BooleanRim &patch, int cut, int direction,
 	const ON_3dVector &normal, double tolerance, double clearance) const
     {
@@ -189,7 +192,7 @@ private:
 	    const int edge = (first + k) % n;
 	    const auto &side = *rim[edge];
 	    if (k >= m - 1) {
-		if (!on_side(side, a, -across, tolerance))
+		if (!boolean_controls_on_side(side, a, -across, -tolerance))
 		    return false;
 		continue;
 	    }
@@ -200,13 +203,15 @@ private:
 		const double t = edge == first ? start : end;
 		const ON_Interval before(d.Min(), t), after(t, d.Max());
 		if (!shared.Trim(edge == first ? after : before) ||
-		    !rest.Trim(edge == first ? before : after) || !on_side(rest, a, -across, tolerance))
+		    !rest.Trim(edge == first ? before : after) ||
+		    !boolean_controls_on_side(rest, a, -across, -tolerance))
 		    return false;
 	    }
 	    const auto &peer = *patch[(cut + m + direction * (k + 1)) % m];
 	    if (shared.PointAtStart().DistanceTo(peer.PointAt(peer.Domain()[direction < 0])) > tolerance ||
 		shared.PointAtEnd().DistanceTo(peer.PointAt(peer.Domain()[direction > 0])) > tolerance ||
-		!on_side(shared, a, across, tolerance) || !on_side(peer, a, across, tolerance) ||
+		!boolean_controls_on_side(shared, a, across, -tolerance) ||
+		!boolean_controls_on_side(peer, a, across, -tolerance) ||
 		!brep_curves_coincident(shared, peer, clearance))
 		return false;
 	}
