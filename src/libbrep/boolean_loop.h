@@ -244,6 +244,23 @@ boolean_collapsible_segment(const ON_Curve &curve, double tolerance, bool same_n
 }
 
 
+// The endpoints and intervening vertices bound every straight span,
+// even when the path doubles back on itself.
+inline bool
+boolean_polyline_bounds(const ON_PolylineCurve &path, const ON_Interval &clip,
+    const ON_3dPoint &start, const ON_3dPoint &end, ON_BoundingBox &bounds)
+{
+    if (path.m_t.Count() != path.m_pline.Count() ||
+	!bounds.Set(start) || !bounds.Set(end, true))
+	return false;
+    for (int i = 0; i < path.m_t.Count(); ++i) {
+	if (clip.Includes(path.m_t[i], true) && !bounds.Set(path.m_pline[i], true))
+	    return false;
+    }
+    return true;
+}
+
+
 // A shared corner can leave only a point of an intersection after
 // clipping. Close endpoints alone do not exclude a curved loop. Bound
 // all contributing spans in model space before splitting the UV curves.
@@ -271,25 +288,117 @@ boolean_point_contact(const ON_Curve &curve, const ON_Interval &clip, double tol
     }
 
     ON_BoundingBox bounds;
-    if (const auto *polyline = ON_PolylineCurve::Cast(&curve)) {
-	// The clipped endpoints and intervening vertices bound every
-	// straight span, even when the curve doubles back on itself.
-	if (polyline->m_t.Count() != polyline->m_pline.Count() ||
-	    !bounds.Set(start) || !bounds.Set(end, true))
-	    return false;
-	for (int i = 0; i < polyline->m_t.Count(); ++i) {
-	    if (clip.Includes(polyline->m_t[i], true) &&
-		!bounds.Set(polyline->m_pline[i], true))
-		return false;
-	}
-	return bounds.Diagonal().Length() < tolerance;
-    }
+    if (const auto *path = ON_PolylineCurve::Cast(&curve))
+	return boolean_polyline_bounds(*path, clip, start, end, bounds) &&
+	    bounds.Diagonal().Length() < tolerance;
     const ON_NurbsCurve *nurbs = ON_NurbsCurve::Cast(&curve);
     if (!nurbs)
 	return false;
     return for_each_boolean_bezier_span(*nurbs, [&](const ON_BezierCurve &span) {
 	return boolean_add_span_bounds(span, bounds) && bounds.Diagonal().Length() < tolerance;
     }, &clip);
+}
+
+
+// When a surface trace is projected independently, its parameter
+// interval need not correspond point for point with the model curve.
+// Bound its entire image and identify one unambiguous source vertex.
+struct BooleanCornerClip {
+    double radius = -1.0;
+    int vertex = -1;
+};
+
+
+// Bound the displacement across a UV box on a rational Bezier patch.
+// Differentiating the Bernstein basis gives degree times a difference
+// of two partitions of unity. In the quotient derivative each control
+// contributes its weighted displacement from the surface point, bounded
+// by the control box diagonal times the largest weight. The denominator
+// is at least the smallest positive weight.
+inline bool
+boolean_patch_motion(const ON_Surface *surface, const ON_BoundingBox &uv, double &motion)
+{
+    ON_BoundingBox controls;
+    double least = std::numeric_limits<double>::max(), greatest = 0.0;
+    const auto add = [&](const ON_3dPoint &p, double w) {
+	if (!(w > 0.0) || !std::isfinite(w) || !p.IsValid() || !controls.Set(p, true))
+	    return false;
+	least = std::min(least, w);
+	greatest = std::max(greatest, w);
+	return true;
+    };
+    const ON_3dVector extent = uv.Diagonal();
+    double variation = 0.0, sweep = 0.0;
+    ON_3dPoint p;
+    if (const auto *s = ON_NurbsSurface::Cast(surface)) {
+	for (int d : {0, 1}) {
+	    if (s->CVCount(d) != s->Order(d) || !s->IsClamped(d))
+		return false;
+	    variation += s->Degree(d) * extent[d] / s->Domain(d).Length();
+	}
+	for (int i = 0; i < s->CVCount(0); ++i)
+	    for (int j = 0; j < s->CVCount(1); ++j)
+		if (!s->GetCV(i, j, p) || !add(p, s->Weight(i, j)))
+		    return false;
+    } else if (const auto *rev = ON_RevSurface::Cast(surface)) {
+	// Rotate the first profile point, then move along the rotated
+	// profile. Rotation preserves the second displacement bound.
+	const int angle = rev->m_bTransposed ? 1 : 0;
+	const int profile = 1 - angle;
+	const auto *c = ON_NurbsCurve::Cast(rev->m_curve);
+	if (!c || c->CVCount() != c->Order() || !c->IsClamped())
+	    return false;
+	for (int i = 0; i < c->CVCount(); ++i)
+	    if (!c->GetCV(i, p) || !add(p, c->Weight(i)))
+		return false;
+	variation = c->Degree() * extent[profile] / c->Domain().Length();
+	const double radius = rev->m_axis.DistanceTo(c->PointAt(uv.m_min[profile]));
+	sweep = radius * rev->m_angle.Length() * extent[angle] / rev->Domain(angle).Length();
+    } else {
+	return false;
+    }
+    motion = sweep + 2.0 * variation * (greatest / least) * controls.Diagonal().Length();
+    return std::isfinite(motion) && motion >= 0.0;
+}
+
+
+inline BooleanCornerClip
+boolean_corner_clip(const ON_BrepFace &face, const ON_Curve &curve,
+    const ON_Interval &clip, const ON_3dPoint &center, double tolerance)
+{
+    BooleanCornerClip result;
+    ON_BoundingBox uv;
+    const auto *path = ON_PolylineCurve::Cast(&curve);
+    if (!path || !clip.IsIncreasing() || !path->Domain().Includes(clip) ||
+	!path->IsValid() || !boolean_polyline_bounds(*path, clip, path->PointAt(clip.Min()),
+	    path->PointAt(clip.Max()), uv))
+	return result;
+    for (int d : {0, 1})
+	if (!face.Domain(d).Includes(uv.m_min[d]) || !face.Domain(d).Includes(uv.m_max[d]))
+	    return result;
+    double motion;
+    if (!boolean_patch_motion(face.SurfaceOf(), uv, motion))
+	return result;
+    result.radius = face.PointAt(uv.m_min.x, uv.m_min.y).DistanceTo(center) + motion;
+    // Both traces, both vertices and the model curve must fit in a
+    // single ball whose diameter is the current intersection tolerance.
+    if (!(result.radius <= tolerance / 2.0))
+	return result;
+    const ON_BrepVertex *found = nullptr;
+    for (int i = 0; i < face.LoopCount(); ++i) {
+	const auto *loop = face.Loop(i);
+	for (int j = 0; j < loop->TrimCount(); ++j) {
+	    const auto *vertex = loop->Trim(j)->Vertex(0);
+	    if (vertex && vertex->Point().DistanceTo(center) <= tolerance) {
+		if (found && found != vertex)
+		    return result;
+		found = vertex;
+	    }
+	}
+    }
+    if (found && found->Point().DistanceTo(center) <= tolerance / 2.0)
+	result.vertex = found->m_vertex_index;
+    return result;
 }
 
 

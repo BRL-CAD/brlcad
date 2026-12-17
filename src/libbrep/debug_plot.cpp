@@ -102,6 +102,13 @@ BooleanPlotScope::BooleanPlotScope(const ON_Brep *a, const ON_Brep *b, int opera
     plot->sections.imbue(std::locale::classic());
     plot->sections << std::setprecision(std::numeric_limits<double>::max_digits10)
 	<< "stage,face,peer,section,source_trim,group,loop,curve,x0,y0,z0,x1,y1,z1\n";
+    plot->clips.open(prefix + ".dplot.clips.csv");
+    if (!plot->clips)
+	bu_log("Cannot write Boolean clipping trace in %s\n", directory);
+    plot->clips.imbue(std::locale::classic());
+    plot->clips << std::setprecision(std::numeric_limits<double>::max_digits10)
+	<< "face,peer,action,t0,t1,chord,tolerance,sync_a,a0,a1,vertex_a,radius_a,"
+	<< "sync_b,b0,b1,vertex_b,radius_b\n";
     plot->Surfaces(a, b);
     DebugPlot::current = plot.get();
     bu_log("Boolean evaluation %lu trace %s.dplot\n", call, prefix.c_str());
@@ -112,19 +119,17 @@ BooleanPlotScope::~BooleanPlotScope()
 {
     DebugPlot::current = previous;
     if (plot) {
-	if (plot->sections.is_open()) {
-	    plot->sections.close();
-	    if (!plot->sections)
-		bu_log("Error writing Boolean section trace\n");
-	}
-	if (plot->pairs.is_open()) {
-	    plot->pairs.close();
-	    if (!plot->pairs)
-		bu_log("Error writing Boolean face pairs\n");
-	}
-	plot->loops.close();
-	if (!plot->loops)
-	    bu_log("Error writing Boolean loop trace\n");
+	const auto finish = [](std::ofstream &file, const char *name) {
+	    if (!file.is_open())
+		return;
+	    file.close();
+	    if (!file)
+		bu_log("Error writing Boolean %s\n", name);
+	};
+	finish(plot->clips, "clipping trace");
+	finish(plot->sections, "section trace");
+	finish(plot->pairs, "face pairs");
+	finish(plot->loops, "loop trace");
 	plot->WriteLog();
     }
 }

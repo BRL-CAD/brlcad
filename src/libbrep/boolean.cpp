@@ -6655,6 +6655,34 @@ get_subcurves_inside_faces(
 	    unresolved_ssi_interval();
 	}
 
+	// A globally unsynchronized trace can still end in a point
+	// shared by both operands. Require independent bounds in both
+	// charts before dropping any of the three clipped curves.
+	const double tolerance = std::min(boolean_arc_tolerance, boolean_ssi_tolerance);
+	BooleanCornerClip first, second;
+	if (!full_event && (!first_synchronized || !second_synchronized) &&
+	    boolean_point_contact(*event->m_curve3d, common_interval, tolerance / 2.0)) {
+	    const ON_3dPoint p = event->m_curve3d->PointAt(common_interval.Min());
+	    first = boolean_corner_clip(brep1->m_F[face_i1], *event->m_curveA,
+		interval_on1, p, tolerance);
+	    second = boolean_corner_clip(brep2->m_F[face_i2], *event->m_curveB,
+		interval_on2, p, tolerance);
+	}
+	const bool corner = first.vertex >= 0 && second.vertex >= 0;
+	if (DebugPlot::current) {
+	    const auto &model = *event->m_curve3d;
+	    const double chord = model.PointAt(common_interval.Min()).DistanceTo(
+		model.PointAt(common_interval.Max()));
+	    DebugPlot::current->clips << face_i1 << ',' << peer << ',' << (corner ? "corner" : "split")
+		<< ',' << common_interval.Min() << ',' << common_interval.Max() << ',' << chord
+		<< ',' << tolerance << ',' << first_synchronized << ',' << interval_on1.Min()
+		<< ',' << interval_on1.Max() << ',' << first.vertex << ',' << first.radius
+		<< ',' << second_synchronized << ',' << interval_on2.Min() << ',' << interval_on2.Max()
+		<< ',' << second.vertex << ',' << second.radius << std::endl;
+	}
+	if (corner)
+	    continue;
+
 	const bool keep_interval = !full_event && (preserve_clip(common_interval) ||
 	    (first_synchronized && second_synchronized &&
 	     boolean_refined_line_section(event->m_curve3d, event->m_curveA,

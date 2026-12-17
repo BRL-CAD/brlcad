@@ -549,6 +549,69 @@ check_point_contact()
 
 
 static int
+check_corner_clip()
+{
+    ON_NurbsSurface wall(3, false, 2, 2, 2, 2);
+    if (!wall.MakeClampedUniformKnotVector(0, 1.0) ||
+	!wall.MakeClampedUniformKnotVector(1, 1.0))
+	return 1;
+    for (int i : {0, 1})
+	for (int j : {0, 1})
+	    if (!wall.SetCV(i, j, ON_3dPoint(i * LOOP_LENGTH, j * LOOP_LENGTH, 0.0)))
+		return 1;
+
+    ON_3dPointArray points;
+    points.Append(ON_3dPoint::Origin);
+    points.Append(ON_3dPoint(1.0, 1.0, 0.0));
+    points.Append(ON_3dPoint::Origin);
+    points.Append(ON_3dPoint(0.0, 1.0, 0.0));
+    ON_PolylineCurve path(points);
+    if (!path.ChangeDimension(2) || !path.IsValid())
+	return 1;
+    // The diagonal clip fits in the corner ball, even with the
+    // control hull bound. Its retraced endpoints alone prove nothing.
+    const double step = INTERSECTION_TOL / (32.0 * LOOP_LENGTH);
+    const ON_Interval tip(0.0, step);
+    const auto check = [&](const ON_Surface &s, bool unique) {
+	ON_Brep brep;
+	if (!brep.NewFace(s))
+	    return false;
+	const ON_BrepFace &face = brep.m_F[0];
+	const auto clip = [&](const ON_Interval &interval, const ON_3dPoint &center) {
+	    return boolean_corner_clip(face, path, interval, center, INTERSECTION_TOL);
+	};
+	const ON_3dPoint p = face.PointAt(0.0, 0.0);
+	const auto corner = clip(tip, p);
+	return corner.radius >= 0.0 && corner.radius <= INTERSECTION_TOL / 2.0 &&
+	    (corner.vertex >= 0) == unique && clip(ON_Interval(path.m_t[0], path.m_t[2]), p).vertex < 0 &&
+	    clip(ON_Interval(0.5, 0.5 + step), face.PointAt(0.5, 0.5)).vertex < 0;
+    };
+    if (!check(wall, true))
+	return 1;
+    // Two distinct vertices in the tolerance band require a split.
+    for (int i : {0, 1})
+	if (!wall.SetCV(i, 1, ON_3dPoint(i * LOOP_LENGTH, 0.75 * INTERSECTION_TOL, 0.0)))
+	    return 1;
+    if (!check(wall, false))
+	return 1;
+
+    ON_RevSurface rev;
+    auto *profile = ON_NurbsCurve::New(3, false, 2, 2);
+    rev.m_curve = profile;
+    if (!profile->MakeClampedUniformKnotVector() ||
+	!profile->SetCV(0, ON_3dPoint(LOOP_LENGTH, 0.0, 0.0)) ||
+	!profile->SetCV(1, ON_3dPoint(LOOP_LENGTH, 0.0, LOOP_LENGTH)))
+	return 1;
+    rev.m_axis = ON_Line(ON_3dPoint::Origin, ON_3dPoint(0.0, 0.0, 1.0));
+    rev.m_angle = ON_Interval(0.0, ON_PI / 2.0);
+    rev.m_t = ON_Interval(0.0, 1.0);
+    if (!check(rev, true) || !rev.Transpose() || !check(rev, true))
+	return 1;
+    return 0;
+}
+
+
+static int
 check_circle_parity()
 {
     ON_Circle circle(ON_3dPoint::Origin, LOOP_LENGTH);
@@ -834,7 +897,7 @@ main(int, char *argv[])
 	check_narrow_rim_sides() +
 	check_trim_rectangles() +
 	check_translated_segment() +
-	check_tangent_knot() + check_supporting_endpoint() + check_point_contact() +
+	check_tangent_knot() + check_supporting_endpoint() + check_point_contact() + check_corner_clip() +
 	check_inverted_tip() + check_polygon_coverage() + check_shallow_crossing() +
 	check_single_collinear_retrace() +
 	check_thin_rectangle_is_retained() +

@@ -36,6 +36,12 @@ Pass the generated `.dplot` filename to *dplot*. Keep the matching
 paired parameter and model coordinates. Older logs support only the
 surface and face commands. All indices in commands start at zero.
 
+Two CSV files can also be read directly. Use `.dplot.clips.csv` to
+inspect model and surface parameter intervals before a cut is split.
+Use `.dplot.sections.csv` to follow a cut through boundary filtering,
+linking and face classification. Both use the combined face numbers
+shown by *pairs*.
+
 === Face pairs
 
 *pairs* lists the candidate faces examined during surface intersection.

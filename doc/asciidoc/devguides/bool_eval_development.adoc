@@ -843,10 +843,25 @@ Omit the filter to record all attempts. A retry may change the operand order or 
 A shortcut that bypasses the evaluator produces no trace.
 Leave `LIBBREP_DPLOT` unset for normal use, particularly for batch conversions and timing comparisons.
 
-For each selected call, the evaluator writes `bool_<pid>_<call>_<time>.dplot`, the associated `.plot3` wireframes, and the `.dplot.pairs`, `.dplot.loops` and `.dplot.sections.csv` files.
+For each selected call, the evaluator writes `bool_<pid>_<call>_<time>.dplot`, the associated `.plot3` wireframes, and the `.dplot.pairs`, `.dplot.loops`, `.dplot.clips.csv` and `.dplot.sections.csv` files.
 Keep each set together. In the examples below, substitute the generated log path for `bool1.dplot`.
 The loop records are flushed as the evaluation proceeds, so you can inspect completed arrangements even if a later stage fails.
 The surface and face log is written when the attempt exits.
+
+===== Diagnosing a clipped intersection
+
+If projection fails before the splitter sees any cuts, filter `bool1.dplot.clips.csv` by `face` and `peer`.
+These are the left face and the right face plus the number of left faces.
+Each row records a common interval after mapping it to both faces.
+The evaluator can discard a synchronized point contact before mapping, so some surface intersections have no rows.
+
+* Compare the model interval `t0,t1` with the parameter curve intervals `a0,a1` and `b0,b1`.
+  A zero in `sync_a` or `sync_b` means the corresponding surface trace needs independent projection.
+* A short `chord` in model units can also occur when a long curve returns to its start.
+  For a possible shared corner, `radius_a` and `radius_b` bound the distance of each complete lifted trace from the first model point.
+  The vertex indices are local to their respective operands. A value of `-1` means no bound or vertex was established.
+* A `corner` row identifies a point contact. Both lifted traces, both vertices and the clipped model curve fit in a ball of diameter `tolerance`.
+  A `split` row records the decision to construct the curves. It is flushed before construction, so check the section trace to see which cuts reached the faces.
 
 ===== Following a cut through a face
 

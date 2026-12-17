@@ -32,6 +32,13 @@ foreach(section surfaces ssx linkedcurves splitfaces)
   endif()
 endforeach()
 
+# A split can fail before there are any sections to plot. Check that
+# this earlier decision uses the same combined face numbering.
+file(READ "${logs}.clips.csv" clips)
+if(NOT clips MATCHES "face,peer,action,t0,t1,chord,tolerance,sync_a,a0,a1,vertex_a,radius_a,sync_b,b0,b1,vertex_b,radius_b\n[0-9]+,[0-9]+,split,")
+  message(FATAL_ERROR "Missing clipped intersection parameters in ${logs}.clips.csv")
+endif()
+
 # Both faces see the same section. Only one uses it as an interior cut.
 file(READ "${logs}.sections.csv" trace)
 if(NOT trace MATCHES "incoming,([0-9]+),([0-9]+),([0-9]+),")
@@ -40,6 +47,9 @@ endif()
 set(face "${CMAKE_MATCH_1}")
 set(peer "${CMAKE_MATCH_2}")
 set(section "${CMAKE_MATCH_3}")
+if(NOT clips MATCHES "\n${face},${peer},split,")
+  message(FATAL_ERROR "No split recorded for faces ${face} and ${peer}")
+endif()
 foreach(row
     "incoming,${peer},${face},${section},"
     "retained,${face},${peer},${section},"
