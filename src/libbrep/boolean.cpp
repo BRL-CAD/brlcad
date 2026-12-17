@@ -24548,6 +24548,15 @@ trimmed_face_point_brep_location(const ON_2dPoint &parameter,
 	surf_tree, brep_bbox, interior);
     const ON_Surface *interior_surface = interior.face ? interior.face->SurfaceOf() : NULL;
     const ON_Surface *source = tface->m_face->SurfaceOf();
+    // A thin patch can lie entirely in the contact band. Require
+    // the local normal and a finer solid containment test to agree.
+    const auto contact_side = [&]() -> int {
+	const int side = interior.normal_side(point, BOOLEAN_REFINED_TRIM_TOL);
+	if (side != INDETERMINATE_BREP && side == point_brep_location(point,
+		brep, surf_tree, brep_bbox, BOOLEAN_REFINED_TRIM_TOL))
+	    return side;
+	return INDETERMINATE_BREP;
+    };
     ON_Plane peer_plane;
     if (interior_surface && source && interior_surface->IsPlanar(&peer_plane)) {
 	ON_Plane source_plane;
@@ -24562,6 +24571,14 @@ trimmed_face_point_brep_location(const ON_2dPoint &parameter,
 		brep_bbox, 0.0);
 	    if (side != INDETERMINATE_BREP)
 		return side;
+	    // A curved cut crossing a planar wall cannot share an
+	    // open patch with that plane at a transverse sample. On
+	    // refinement, resolve its side before discarding the strip.
+	    if (!planar_source && boolean_classification_tolerance < INTERSECTION_TOL) {
+		const int resolved = contact_side();
+		if (resolved != INDETERMINATE_BREP)
+		    return resolved;
+	    }
 	    // Nearly parallel planes can separate across their domains
 	    // while an entire strip remains within the contact band.
 	    // Keep the transverse sampling path for steep crossings.
@@ -24587,13 +24604,9 @@ trimmed_face_point_brep_location(const ON_2dPoint &parameter,
 	if (planar_source && (brep_boolean_spheroid_side(*brep, point,
 		BOOLEAN_REFINED_SSI_TOL, inside) || ring_torus_side(*brep, point, inside)))
 	    return inside ? INSIDE_BREP : OUTSIDE_BREP;
-	// Even samples between trims may all lie within the coarse
-	// contact band. Require the local normal and a finer solid
-	// containment test to agree before resolving a shallow cut.
 	if (!probe_strip && planar_source) {
-	    const int side = interior.normal_side(point, BOOLEAN_REFINED_TRIM_TOL);
-	    if (side != INDETERMINATE_BREP && side == point_brep_location(point,
-		    brep, surf_tree, brep_bbox, BOOLEAN_REFINED_TRIM_TOL))
+	    const int side = contact_side();
+	    if (side != INDETERMINATE_BREP)
 		return side;
 	}
 	// A plane can cross a curved wall at the pointed end of a

@@ -978,6 +978,14 @@ foreach(order forward reverse)
   )
 endforeach()
 
+# The ray runs between the wall planes, 0.000156 mm apart. Its
+# first hit must lie on the cylinder and its last on the far wall.
+add_brep_boolean_success_case(
+  brep_boolean_interrupted_section_strip brep_boolean_interrupted_section strip.r
+  --require-trim-closure --require-material-match --ray-tolerance 0.000005
+  --require-interval 10650,-2000,2345.367441356112,0,1,0,1284.350472141392,3260
+)
+
 # A fourth wall buries part of a planar face. Both wall planes fit
 # the open rim. Check the thin partition and the far wall in both orders.
 foreach(order wall wall_reversed)
