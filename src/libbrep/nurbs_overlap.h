@@ -226,10 +226,24 @@ coincident_ruled_patches(const ON_NurbsSurface &a, const ON_NurbsSurface &b,
     // rows keeps the rational profiles ordered at every height.
     const ON_NurbsSurface &start = a.Domain(0).Min() < b.Domain(0).Min() ? a : b;
     const ON_NurbsSurface &finish = a.Domain(0).Max() > b.Domain(0).Max() ? a : b;
-    ON_3dVector along = finish.PointAt(finish.Domain(0).Max(), v.Min()) -
+    ON_3dVector chord = finish.PointAt(finish.Domain(0).Max(), v.Min()) -
 	start.PointAt(start.Domain(0).Min(), v.Min());
-    if (!along.Unitize())
+    if (!chord.Unitize())
 	return false;
+
+    // An eccentric arc can turn back along its chord. Try the bisector
+    // of the end tangents as well. One direction must work for both
+    // complete patches, including the parts outside their common area.
+    const auto tangent = [](const ON_NurbsSurface &patch, int i) {
+	ON_3dPoint p, q;
+	if (!patch.GetCV(i, 0, p) || !patch.GetCV(i + 1, 0, q))
+	    return ON_3dVector::ZeroVector;
+	ON_3dVector d = q - p;
+	return d.Unitize() ? d : ON_3dVector::ZeroVector;
+    };
+    ON_3dVector bisector = tangent(start, 0) + tangent(finish, finish.CVCount(0) - 2);
+    bool ordered_along_bisector = bisector.Unitize();
+    bool ordered_along_chord = true;
 
     for (const ON_NurbsSurface *s : {&a, &b}) {
 	ON_3dPoint previous[2];
@@ -245,9 +259,15 @@ coincident_ruled_patches(const ON_NurbsSurface &a, const ON_NurbsSurface &b,
 		const double h = plane.DistanceTo(p);
 		if (!i)
 		    height[end] = h;
-		else if (std::fabs(h - height[end]) > roundoff ||
-		    (p - previous[end]) * along <= roundoff)
-		    return false;
+		else {
+		    if (std::fabs(h - height[end]) > roundoff)
+			return false;
+		    const ON_3dVector step = p - previous[end];
+		    ordered_along_chord = ordered_along_chord && step * chord > roundoff;
+		    ordered_along_bisector = ordered_along_bisector && step * bisector > roundoff;
+		    if (!ordered_along_chord && !ordered_along_bisector)
+			return false;
+		}
 		previous[end] = p;
 	    }
 	}

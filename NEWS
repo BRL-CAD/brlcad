@@ -13,6 +13,7 @@ changes made.  See document footer for additional details.
 --- 202X-XX-XX  Release 7.48.0                                     ---
 ----------------------------------------------------------------------
 
+* fixed B-Rep unions along clipped elliptical walls - Cliff Yapp
 * fixed B-Rep unions along shared planar cuts - Cliff Yapp
 * preserved short cylinder seams during B-Rep cuts - Cliff Yapp
 * fixed B-Rep unions of pieces with shared holes - Cliff Yapp

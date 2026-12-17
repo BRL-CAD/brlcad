@@ -936,6 +936,16 @@ add_brep_boolean_success_case(
   --require-interval 800.175680475,1998.772065868,3436.531009749,-0.086824111,0.087155858,-0.992403865,0.019860006,1.122995132
 )
 
+# These pieces share an elliptical wall whose ends turn back along
+# its chord. Treating the overlap as a curve exhausts the SSI budget.
+foreach(order forward reverse)
+  add_brep_boolean_success_case(
+    brep_boolean_tangent_rims_eccentric_${order} brep_boolean_tangent_rims eccentric_${order}.r
+    --require-faces 14 --require-trim-closure --require-material-match
+    --ray-tolerance 0.000005
+  )
+endforeach()
+
 # The bore and plug share a conical surface with opposite winding.
 # Subdividing their whole contact area exhausted the intersection budget.
 add_brep_boolean_fixture(brep_boolean_cone_axis)
