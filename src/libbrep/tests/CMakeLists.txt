@@ -821,6 +821,16 @@ add_brep_boolean_success_case(
   --require-interval 11598.73645,119.999994,3068,0,0,-1,1.180731585,1.180743592
 )
 
+# A second cut on the far side must retain the short cylinder seam.
+# Its two parameter spans differ by about 4.5 percent.
+add_brep_boolean_fixture(brep_boolean_sleeve)
+add_brep_boolean_success_case(
+  brep_boolean_sleeve_seam brep_boolean_sleeve seam.r
+  --require-faces 7 --require-trim-closure --require-material-match
+  --ray-tolerance 0.000005
+  --require-interval 12790,-520,2920,0,0,1,10.161474199,10.161487052
+)
+
 # Two clipped elliptical walls clear each other by less than the
 # intersection tolerance near their common tangent plane. Shifting
 # the upper wall by 0.001 mm leaves an additional exposed face.
@@ -3399,6 +3409,7 @@ cmakefiles(
   brep_boolean_cone_axis.asc
   brep_boolean_conic_strips.asc
   brep_boolean_split_sides.asc
+  brep_boolean_sleeve.asc
   brep_boolean_tangent_rims.asc
   brep_boolean_tapered_panels.asc
   brep_boolean_rail_clearance.asc

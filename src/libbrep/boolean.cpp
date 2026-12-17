@@ -21214,8 +21214,17 @@ add_elements(
 			if (srf->IsIsoparametric(trim) != iso_type) {
 			    continue;
 			}
-			if (!boolean_seam_span_matches(side_interval, endpt_index, trim))
-			    continue;
+			if (!boolean_seam_span_matches(side_interval, endpt_index, trim)) {
+			    // A small pullback error can be a large fraction
+			    // of a short seam. If both straight trims survived
+			    // intact, the source already identifies their mate.
+			    const auto *first = boolean_intact_source_side(source_face, trim);
+			    const auto *second = boolean_intact_source_side(source_face, *loop[k]);
+			    if (!first || !second || first == second ||
+				first->m_type != ON_BrepTrim::seam || second->m_type != ON_BrepTrim::seam ||
+				first->Edge() != second->Edge())
+				continue;
+			}
 
 			// Certify the periodic identification in model space.  SSI
 			// pullbacks can put the two UV endpoints at slightly different
