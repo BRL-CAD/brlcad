@@ -17,7 +17,7 @@ changes made.  See document footer for additional details.
 * resolved B-Rep cuts across multiple holes in a wall - Cliff Yapp
 * preserved closely spaced B-Rep intersection samples - Cliff Yapp
 * preserved curved cuts through thin planar walls - Cliff Yapp
-* fixed B-Rep cuts with retraced trim segments - Cliff Yapp
+* fixed B-Rep cuts and false seams from retraced trims - Cliff Yapp
 * preserved short boundary edges in B-Rep cuts - Cliff Yapp
 * fixed B-Rep trim checks near spline knots - Cliff Yapp
 * fixed B-Rep cuts at trimmed cylinder tangencies - Cliff Yapp

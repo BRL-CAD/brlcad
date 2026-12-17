@@ -21539,12 +21539,12 @@ add_elements(
 	return added;
     }
 
-    // Cancel the out-and-back pair before it can take the mate
-    // needed by the surviving trim. Keep that trim's section data.
+    // Cancel a straight retrace before stitching can turn it into
+    // a seam on a single side of the chart. A later traversal, if
+    // present, keeps its own section data.
     for (int i = 0; loop.Count() > 3 && i < loop.Count(); ++i) {
 	const int back = (i + 1) % loop.Count();
-	const int last = (i + 2) % loop.Count();
-	if (!boolean_repeated_trim(*srf, *loop[i], *loop[back], *loop[last]))
+	if (!boolean_retraced_trim(*srf, *loop[i], *loop[back]))
 	    continue;
 	delete loop[i];
 	delete loop[back];

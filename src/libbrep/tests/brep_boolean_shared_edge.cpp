@@ -1076,7 +1076,7 @@ check_boundary_chain()
 
 
 static int
-check_repeated_trim()
+check_retraced_trim()
 {
     ON_PlaneSurface plane(ON_xy_plane);
     for (int i = 0; i < 2; ++i) {
@@ -1087,9 +1087,10 @@ check_repeated_trim()
     const ON_LineCurve forward(a, b), back(b, a);
     const ON_LineCurve rounded(ON_2dPoint(a.x, std::nextafter(a.y, 1.0)), b);
     const ON_LineCurve shifted(ON_2dPoint(a.x, a.y + INTERSECTION_TOL / 2.0), b);
-    if (!boolean_repeated_trim(plane, rounded, back, forward) ||
-	boolean_repeated_trim(plane, forward, forward, back) ||
-	boolean_repeated_trim(plane, shifted, back, forward))
+    if (!boolean_retraced_trim(plane, rounded, back) ||
+	!boolean_retraced_trim(plane, back, rounded) ||
+	boolean_retraced_trim(plane, forward, forward) ||
+	boolean_retraced_trim(plane, shifted, back))
 	return 1;
 
     // Equal endpoints alone cannot distinguish a lens from a retrace.
@@ -1098,13 +1099,27 @@ check_repeated_trim()
 	!arc.SetCV(0, ON_3dPoint(b)) ||
 	!arc.SetCV(1, ON_3dPoint(0.5, 0.5 + INTERSECTION_TOL, 0.0)) ||
 	!arc.SetCV(2, ON_3dPoint(a)) ||
-	boolean_repeated_trim(plane, forward, arc, forward))
+	boolean_retraced_trim(plane, forward, arc))
+	return 1;
+
+    // A true seam has identical lifts on opposite sides of the
+    // parameter domain. Only the return on the same side cancels.
+    ON_NurbsSurface shell;
+    const ON_Sphere sphere(ON_3dPoint::Origin, 10.0);
+    if (!sphere.GetNurbForm(shell) || !shell.SetDomain(0, 0.0, 1.0) ||
+	!shell.SetDomain(1, 0.0, 1.0))
+	return 1;
+    const ON_LineCurve west(ON_2dPoint(0, 0.25), ON_2dPoint(0, 0.75));
+    const ON_LineCurve east(ON_2dPoint(1, 0.75), ON_2dPoint(1, 0.25));
+    ON_LineCurve same_side(west);
+    if (!same_side.Reverse() || !boolean_retraced_trim(shell, west, same_side) ||
+	boolean_retraced_trim(shell, west, east))
 	return 1;
 
     // Amplify the one-ulp shift into a resolvable model displacement.
     if (!plane.SetExtents(1, ON_Interval(0.0, INTERSECTION_TOL / ON_EPSILON), false))
 	return 1;
-    return boolean_repeated_trim(plane, rounded, back, forward) ? 1 : 0;
+    return boolean_retraced_trim(plane, rounded, back) ? 1 : 0;
 }
 
 
@@ -1159,7 +1174,7 @@ main(int, char *argv[])
     failures += check_section_partition();
     failures += check_cap_chart();
     failures += check_boundary_chain();
-    failures += check_repeated_trim();
+    failures += check_retraced_trim();
     failures += check_lifted_trim_samples();
     failures += check_trim_projection();
     failures += check_model_projection();

@@ -229,20 +229,20 @@ boolean_cap_chart(const ON_BrepFace &face,
 }
 
 
-// A split at a contact can trace A-B-A-B on the same face. Only
+// A split at a contact can trace A-B-A on the same face. Only
 // single straight spans with the same two UV endpoints prove that
 // the return encloses no area. Check their lifts as well, since a
 // small UV displacement can be large on a poorly scaled surface.
 inline bool
-boolean_repeated_trim(const ON_Surface &surface, const ON_Curve &first,
-    const ON_Curve &back, const ON_Curve &last)
+boolean_retraced_trim(const ON_Surface &surface, const ON_Curve &first,
+    const ON_Curve &back)
 {
-    for (const ON_Curve *curve : {&first, &back, &last}) {
+    for (const ON_Curve *curve : {&first, &back}) {
 	if (curve->Degree() != 1 || curve->SpanCount() != 1)
 	    return false;
     }
-    const ON_3dPoint a = last.PointAtStart();
-    const ON_3dPoint b = last.PointAtEnd();
+    const ON_3dPoint a = first.PointAtStart();
+    const ON_3dPoint b = first.PointAtEnd();
     // Allow roundoff from trimming and reversing an interpolated span.
     // Its two endpoint neighborhoods must remain disjoint.
     const double scale = std::max({1.0, a.MaximumCoordinate(), b.MaximumCoordinate()});
@@ -250,17 +250,14 @@ boolean_repeated_trim(const ON_Surface &surface, const ON_Curve &first,
     if (!(a.DistanceTo(b) > std::max(ON_ZERO_TOLERANCE, 2.0 * roundoff)))
 	return false;
 
-    const auto same_corner = [&](const ON_3dPoint &p, const ON_3dPoint &q,
-	    const ON_3dPoint &r) {
-	if (!(p.DistanceTo(q) <= roundoff && p.DistanceTo(r) <= roundoff))
+    const auto same_corner = [&](const ON_3dPoint &p, const ON_3dPoint &q) {
+	if (!(p.DistanceTo(q) <= roundoff))
 	    return false;
 	const ON_3dPoint point = surface.PointAt(p.x, p.y);
 	return point.IsValid() &&
-	    point.DistanceTo(surface.PointAt(q.x, q.y)) <= ON_ZERO_TOLERANCE &&
-	    point.DistanceTo(surface.PointAt(r.x, r.y)) <= ON_ZERO_TOLERANCE;
+	    point.DistanceTo(surface.PointAt(q.x, q.y)) <= ON_ZERO_TOLERANCE;
     };
-    return same_corner(a, first.PointAtStart(), back.PointAtEnd()) &&
-	same_corner(b, first.PointAtEnd(), back.PointAtStart());
+    return same_corner(a, back.PointAtEnd()) && same_corner(b, back.PointAtStart());
 }
 
 
