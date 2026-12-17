@@ -13416,14 +13416,21 @@ separated_ruled_faces(const ON_BrepFace &a, const ON_BrepFace &b, double toleran
     // Both complete positive-weight hulls must prove the separation.
     if (!surface_control_hulls_may_intersect(first, second, roundoff))
 	return true;
-    const std::unique_ptr<ON_Curve> rail(first->IsoCurve(1 - ra, first->Domain(ra).Min()));
-    ON_Plane plane;
-    ON_Interval x, y;
-    if (rail && rail->IsPlanar(&plane, roundoff) &&
-	ruled_face_range(a, *first, ra, plane, roundoff, x) &&
-	ruled_face_range(b, *second, rb, plane, roundoff, y) &&
-	(x.Max() <= y.Min() + roundoff || y.Max() <= x.Min() + roundoff ||
-	    separated_conic_strips(*first, ra, *second, rb, plane, roundoff)))
+    // Fitting a plane to a short arc can tilt it enough to put a
+    // distant control point on the wrong side. Let either rail propose
+    // the plane, still requiring a bound on both faces.
+    const auto separated = [&](const ON_NurbsSurface &strip, int ruling,
+	const ON_NurbsSurface &peer, int other) {
+	const std::unique_ptr<ON_Curve> rail(strip.IsoCurve(1 - ruling, strip.Domain(ruling).Min()));
+	ON_Plane plane;
+	ON_Interval x, y;
+	return rail && rail->IsPlanar(&plane, roundoff) &&
+	    ruled_face_range(a, *first, ra, plane, roundoff, x) &&
+	    ruled_face_range(b, *second, rb, plane, roundoff, y) &&
+	    (x.Max() <= y.Min() + roundoff || y.Max() <= x.Min() + roundoff ||
+		separated_conic_strips(strip, ruling, peer, other, plane, roundoff));
+    };
+    if (separated(*first, ra, *second, rb) || separated(*second, rb, *first, ra))
 	return true;
     return ruled_profile_separated(*first, ra, *second, 1 - rb, roundoff) ||
 	ruled_profile_separated(*second, rb, *first, 1 - ra, roundoff) ||

@@ -1693,6 +1693,14 @@ foreach(blade IN ITEMS 201 401)
   )
 endforeach()
 
+# A short arc on the first operand shares a rim with the second.
+# Its fitted plane alone cannot certify that the interiors are apart.
+add_brep_boolean_success_case(
+  brep_boolean_havoc_blade_rim brep_boolean_havoc_blade_joints rim401.r
+  TIMEOUT_SECONDS 60 --require-faces 18 --require-trim-closure
+  --require-material-match --ray-tolerance 0.000005
+)
+
 # Two tangent lines on the extended side planes of the r.rot28 cutter
 # lie outside the actual faces.  Retaining them reverses two edge uses.
 add_brep_boolean_success_fixture(

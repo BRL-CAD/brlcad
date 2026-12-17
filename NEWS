@@ -13,6 +13,7 @@ changes made.  See document footer for additional details.
 --- 202X-XX-XX  Release 7.48.0                                     ---
 ----------------------------------------------------------------------
 
+* avoided B-Rep intersection exhaustion at shared rims - Cliff Yapp
 * fixed B-Rep unions with closely spaced curved rims - Cliff Yapp
 * fixed B-Rep unions with clipped planar inserts - Cliff Yapp
 * restored missing B-Rep cuts ending beyond a face - Cliff Yapp
