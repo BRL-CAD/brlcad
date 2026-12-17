@@ -851,6 +851,14 @@ add_brep_boolean_success_case(
   --ray-tolerance 0.000005
 )
 
+# Both endpoints of the long seam already match. Collapsing a
+# neighboring side as a spike leaves a three-edge opening.
+add_brep_boolean_success_case(
+  brep_boolean_tangent_rims_four brep_boolean_tangent_rims four.r
+  --require-faces 28 --max-trim-gap 0.0003 --require-material-match
+  --ray-tolerance 0.000005
+)
+
 # The bore and plug share a conical surface with opposite winding.
 # Subdividing their whole contact area exhausted the intersection budget.
 add_brep_boolean_fixture(brep_boolean_cone_axis)

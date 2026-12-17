@@ -32003,6 +32003,13 @@ repair_boolean_source_edge_pair_endpoint_spike(
 
     const ON_BrepTrim &first_trim = brep->m_T[uses[0]->m_trim_index];
     const ON_BrepTrim &second_trim = brep->m_T[uses[1]->m_trim_index];
+    // If the two uses already have both endpoints in common,
+    // no return is needed to reach the opposite endpoint. Mating
+    // them directly leaves the adjacent side for its own peer.
+    if (std::minmax(first_trim.m_vi[0], first_trim.m_vi[1]) ==
+	std::minmax(second_trim.m_vi[0], second_trim.m_vi[1]))
+	return skipped("both endpoints already match");
+
     const int face_indices[2] = {
 	first_trim.FaceIndexOf(), second_trim.FaceIndexOf()
     };
@@ -34274,6 +34281,68 @@ repair_boolean_source_edge_chains(ON_Brep *brep, const ON_BrepEdge &source,
 }
 
 
+// Removing a tolerance connector can move the cut end of a short
+// straight side off the original trim. Its other end must still be
+// the same vertex on both incident faces, with each original trim
+// endpoint intact. Only consider a unique continuation from that
+// vertex. The ordinary pair repair verifies both source intervals,
+// opposite traversal and coincidence of the complete curves.
+static bool
+find_boolean_short_source_mate(const ON_Brep &brep, const ON_BrepEdge &source,
+    int known_side, int peer_face, const BooleanSourceEdgeUse &use,
+    BooleanSourceEdgeUse &mate)
+{
+    const ON_BrepEdge &edge = brep.m_E[use.m_edge_index];
+    const auto short_side = [](const ON_BrepEdge &side) {
+	return side.Degree() == 1 && side.SpanCount() == 1 &&
+	    side.PointAtStart().DistanceTo(side.PointAtEnd()) <= BN_TOL_DIST;
+    };
+    if (source.Degree() != 1 || source.SpanCount() != 1 ||
+	source.m_vi[0] == source.m_vi[1] || !short_side(edge))
+	return false;
+
+    const double roundoff = boolean_coordinate_roundoff_tolerance(source.BoundingBox());
+    const auto anchored = [&](const ON_BrepEdge &side, bool end, int source_side, bool source_end) {
+	const ON_BrepTrim &trim = *side.Trim(0);
+	const ON_BrepTrim &original = *source.Trim(source_side);
+	AffinePlanarSurface plane;
+	if (trim.Degree() != 1 || trim.SpanCount() != 1 ||
+	    !affine_planar_surface_mapping(trim.SurfaceOf(), plane))
+	    return false;
+	const ON_3dPoint point = boolean_lifted_trim_endpoint(trim, end != trim.m_bRev3d);
+	const ON_3dPoint anchor = boolean_lifted_trim_endpoint(original,
+	    source_end != original.m_bRev3d);
+	return point.IsValid() && anchor.IsValid() && point.DistanceTo(anchor) <= roundoff;
+    };
+
+    for (bool end : {false, true}) {
+	const bool source_end = (use.m_source_end > use.m_source_start) == end;
+	if (!anchored(edge, end, known_side, source_end))
+	    continue;
+	const ON_BrepVertex &vertex = *edge.Vertex(end);
+	for (int i = 0; i < vertex.EdgeCount(); ++i) {
+	    const int index = vertex.m_ei[i];
+	    if (!is_shared_open_ssi_edge_candidate(&brep, index, peer_face))
+		continue;
+	    const ON_BrepEdge &other = brep.m_E[index];
+	    const bool last = other.m_vi[1] == vertex.m_vertex_index;
+	    if (!short_side(other) || !anchored(other, last, 1 - known_side, source_end) ||
+		!boolean_opposite_trim_senses(*edge.Trim(0), *other.Trim(0), end != last) ||
+		edge.PointAt(edge.Domain()[!end]).DistanceTo(
+		    other.PointAt(other.Domain()[!last])) > INTERSECTION_TOL)
+		continue;
+	    BooleanSourceEdgeUse candidate;
+	    if (!project_boolean_edge_to_source_edge(&brep, index, source, BN_TOL_DIST, candidate))
+		continue;
+	    if (mate.m_edge_index >= 0 && mate.m_edge_index != index)
+		return false;
+	    mate = candidate;
+	}
+    }
+    return mate.m_edge_index >= 0;
+}
+
+
 static bool
 repair_boolean_source_edge_partitions(
     ON_Brep *brep,
@@ -34597,6 +34666,22 @@ repair_boolean_source_edge_partitions(
 		    }
 		    result = repair_uses(provenance_uses[0],
 			provenance_uses[1], provenance_tolerance);
+		}
+	    }
+	    // The missing use has no complete UV witness. Limit this
+	    // fallback to a direct pair, without the wider retry or any
+	    // removal of neighboring edges.
+	    if (result == SHARED_SSI_EDGE_REPAIR_SKIPPED) {
+		const int side = uses[0].empty() ? 1 : 0;
+		BooleanSourceEdgeUse mate;
+		if (uses[side].size() == 1 && uses[1 - side].empty() &&
+		    find_boolean_short_source_mate(*brep, source_edge, side,
+			source_faces[1 - side], uses[side].front(), mate)) {
+		    uses[1 - side].push_back(mate);
+		    // Earlier repairs can leave deleted slots until the
+		    // working copy is compacted and validated as a whole.
+		    result = repair_boolean_source_edge_pair(brep, source_edge,
+			uses[0], uses[1], std::min(tolerance, BN_TOL_DIST), nullptr, true);
 		}
 	    }
 	    if (result == SHARED_SSI_EDGE_REPAIR_FAILURE) {
