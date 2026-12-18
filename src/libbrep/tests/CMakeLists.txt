@@ -1167,15 +1167,21 @@ foreach(side a g)
   )
 endforeach()
 
-# A trim on the upper wall ends 0.000458 mm short of its
-# vertex along the junction. Keep both splits in the lower wall.
+# Crossing rims on the first wall leave three extra faces when
+# split at their common point. Sewing the two rims directly can
+# pass the material rays with a trim displaced by 0.000458 mm.
 add_brep_boolean_fixture(brep_boolean_wall_junction)
+add_brep_boolean_success_case(
+  brep_boolean_wall_junction_a brep_boolean_wall_junction a.r
+  --require-faces 24 --max-trim-gap 0.0001 --require-trim-closure --check-trim-loops
+  --require-material-match --ray-tolerance 0.000005
+)
+add_brep_boolean_success_case(
+  brep_boolean_wall_junction_g brep_boolean_wall_junction g.r
+  --require-faces 21 --require-trim-closure --check-trim-loops
+  --require-material-match --ray-tolerance 0.000005
+)
 foreach(side a g)
-  add_brep_boolean_success_case(
-    brep_boolean_wall_junction_${side} brep_boolean_wall_junction ${side}.r
-    --require-faces 21 --require-trim-closure --check-trim-loops
-    --require-material-match --ray-tolerance 0.000005
-  )
   # Adding another wall reconstructs the joint from both trims.
   add_brep_boolean_success_case(
     brep_boolean_wall_extension_${side} brep_boolean_wall_junction ${side}_next.r
@@ -1184,6 +1190,23 @@ foreach(side a g)
     TIMEOUT_SECONDS 90
   )
 endforeach()
+
+# The two outer rims cross. Sewing them directly leaves a closed
+# shell with a displaced trim. The next wall partitions a common
+# edge at different positions on each side of the joint.
+foreach(part arcs panel)
+  add_brep_boolean_success_case(
+    brep_boolean_windshield_rims_${part} brep_boolean_wall_junction ${part}.r
+    --max-trim-gap 0.0001 --check-trim-loops
+    --require-material-match --ray-tolerance 0.000005
+  )
+endforeach()
+add_brep_boolean_success_case(
+  brep_boolean_windshield_rims_both brep_boolean_wall_junction both.r
+  --max-trim-gap 0.00025 --check-trim-loops
+  --require-material-match --ray-tolerance 0.000005
+  TIMEOUT_SECONDS 90
+)
 
 # A wedge touches the underside of a panel at a single corner
 # on each side. Extending either contact into a cut displaced a

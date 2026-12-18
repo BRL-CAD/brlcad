@@ -442,9 +442,21 @@ boolean_find_certified_open_curve_endpoint_pair(
 }
 
 
-// Two ends that already cross distinct sides need no connector.
 // On a long strip a hit in parameter space can still miss the rim
-// in the model, so check the two lifts independently.
+// in the model, so check the lifts independently.
+inline bool
+boolean_rim_hit_agrees(const ON_Curve &cut, const ON_SimpleArray<ON_Curve *> &rim,
+    const ON_Surface &surface, const BooleanBoundaryEndpointHit &hit, double roundoff)
+{
+    const ON_3dPoint a = cut.PointAt(hit.m_curve_parameter);
+    const ON_3dPoint b = rim[hit.m_boundary_curve_index]->PointAt(hit.m_boundary_parameter);
+    const ON_3dPoint p = surface.PointAt(a.x, a.y);
+    const ON_3dPoint q = surface.PointAt(b.x, b.y);
+    return p.IsValid() && q.IsValid() && p.DistanceTo(q) <= roundoff;
+}
+
+
+// Two ends that already cross distinct sides need no connector.
 inline bool
 boolean_crosses_rim(const ON_Curve &cut, const ON_SimpleArray<ON_Curve *> &rim,
     const ON_Surface &surface, double roundoff)
@@ -454,15 +466,29 @@ boolean_crosses_rim(const ON_Curve &cut, const ON_SimpleArray<ON_Curve *> &rim,
 	hits[0].m_boundary_curve_index == hits[1].m_boundary_curve_index)
 	return false;
 
-    for (const auto &hit : hits) {
-	const ON_3dPoint a = cut.PointAt(hit.m_curve_parameter);
-	const ON_3dPoint b = rim[hit.m_boundary_curve_index]->PointAt(hit.m_boundary_parameter);
-	const ON_3dPoint p = surface.PointAt(a.x, a.y);
-	const ON_3dPoint q = surface.PointAt(b.x, b.y);
-	if (!p.IsValid() || !q.IsValid() || p.DistanceTo(q) > roundoff)
-	    return false;
-    }
-    return true;
+    return boolean_rim_hit_agrees(cut, rim, surface, hits[0], roundoff) &&
+	boolean_rim_hit_agrees(cut, rim, surface, hits[1], roundoff);
+}
+
+
+// At a T junction only one arm may complete a cut between distinct
+// sides of the rim. Return its outer end, irrespective of arm length.
+inline bool
+boolean_rim_junction(const ON_Curve &cut, double crossing, const ON_Curve &stem,
+    double joint, const ON_SimpleArray<ON_Curve *> &rim, const ON_Surface &surface,
+    double roundoff, BooleanBoundaryEndpointHit &arm)
+{
+    const ON_Interval domain = stem.Domain();
+    if (!boolean_curve_parameter_is_endpoint(joint, domain, ON_ZERO_TOLERANCE))
+	return false;
+    const bool at_start = std::fabs(joint - domain.Min()) <= ON_ZERO_TOLERANCE;
+    BooleanBoundaryEndpointHit end;
+    return boolean_find_exact_boundary_endpoint_hit(&stem, domain[at_start], rim,
+	    ON_ZERO_TOLERANCE, end) &&
+	boolean_endpoint_opposite_crossing(&cut, rim, end.m_boundary_curve_index,
+	    crossing, ON_ZERO_TOLERANCE, ON_ZERO_TOLERANCE, arm) &&
+	boolean_rim_hit_agrees(stem, rim, surface, end, roundoff) &&
+	boolean_rim_hit_agrees(cut, rim, surface, arm, roundoff);
 }
 
 #endif
