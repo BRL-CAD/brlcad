@@ -1176,6 +1176,13 @@ foreach(side a g)
     --require-faces 21 --require-trim-closure --check-trim-loops
     --require-material-match --ray-tolerance 0.000005
   )
+  # Adding another wall reconstructs the joint from both trims.
+  add_brep_boolean_success_case(
+    brep_boolean_wall_extension_${side} brep_boolean_wall_junction ${side}_next.r
+    --require-trim-closure --check-trim-loops
+    --require-material-match --ray-tolerance 0.000005
+    TIMEOUT_SECONDS 90
+  )
 endforeach()
 
 # The clipping plane passes within 0.00017 mm of the seam. A later

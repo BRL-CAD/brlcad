@@ -10263,6 +10263,17 @@ boolean_append_loop_path(
 }
 
 
+// Both endpoints must be on the finite segment. Testing only
+// distance to the supporting line would also accept an overrun.
+static bool
+ordered_subsegment(const ON_Line &segment, const ON_3dPoint &first, const ON_3dPoint &last)
+{
+    return (last - first) * segment.Direction() > 0.0 &&
+	segment.MinimumDistanceTo(first) <= BOOLEAN_REFINED_TRIM_TOL &&
+	segment.MinimumDistanceTo(last) <= BOOLEAN_REFINED_TRIM_TOL;
+}
+
+
 // Two straight sections must advance in the same direction along
 // their common line. A short return can otherwise look like a gap.
 static bool
@@ -22671,10 +22682,15 @@ add_elements(
 		    edge->PointAtStart().DistanceTo(edge->PointAtEnd()) >= edge_tolerance &&
 		    affine_planar_surface_mapping(srf, map)) {
 		    auto line = oriented_edge(*side);
-		    if (line && (span < edge_tolerance ||
-			    line->PointAtStart().DistanceTo(line->PointAtEnd()) <= BN_TOL_DIST) &&
-			connects_vertices(*line, std::min(BN_TOL_DIST, edge->m_tolerance)))
-			c3d = line.release();
+		    if (line && connects_vertices(*line, std::min(BN_TOL_DIST, edge->m_tolerance))) {
+			// A short, unchanged trim can end inside a longer
+			// model segment. Lifting it again would reopen the
+			// joint secured by match_boolean_linear_partitions.
+			const ON_Line model(line->PointAtStart(), line->PointAtEnd());
+			if (span < edge_tolerance || model.Length() <= BN_TOL_DIST ||
+			    ordered_subsegment(model, start_vertex_point, end_vertex_point))
+			    c3d = line.release();
+		    }
 		}
 	    }
 	    if (!c3d && lifted && connects_vertices(*lifted))
@@ -42446,9 +42462,7 @@ match_boolean_linear_partitions(ON_Brep &brep)
 	    const ON_Line segment(brep.m_V[*start].Point(), brep.m_V[*end].Point());
 	    const ON_3dPoint first = boolean_lifted_trim_endpoint(trim, flip);
 	    const ON_3dPoint last = boolean_lifted_trim_endpoint(trim, !flip);
-	    if ((last - first) * segment.Direction() > 0.0 &&
-		segment.MinimumDistanceTo(first) <= BOOLEAN_REFINED_TRIM_TOL &&
-		segment.MinimumDistanceTo(last) <= BOOLEAN_REFINED_TRIM_TOL)
+	    if (ordered_subsegment(segment, first, last))
 		limit = BN_TOL_DIST;
 	}
 	if (!replace_boolean_line_trim(trial, trim, spans, flip, limit))

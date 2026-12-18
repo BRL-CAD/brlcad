@@ -13,6 +13,7 @@ changes made.  See document footer for additional details.
 --- 202X-XX-XX  Release 7.48.0                                     ---
 ----------------------------------------------------------------------
 
+* preserved shared B-Rep edges across successive unions - Cliff Yapp
 * fixed B-Rep unions along divided straight edges - Cliff Yapp
 * improved B-Rep conversion of cuts sharing an edge - Cliff Yapp
 * fixed open loops after B-Rep subtractions - Cliff Yapp
