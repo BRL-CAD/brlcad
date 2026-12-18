@@ -10566,6 +10566,13 @@ order_annular_cuts(ON_ClassArray<LinkedCurve> &curves,
 
 
 static bool
+valid_partition_loop(const ON_SimpleArray<ON_Curve *> &segments)
+{
+    return is_loop_valid(segments, ON_ZERO_TOLERANCE) && !loop_is_degenerate(segments);
+}
+
+
+static bool
 valid_partition_loop(const LinkedCurve &path)
 {
     if (!path.IsValid() || !path.IsClosed())
@@ -10573,7 +10580,7 @@ valid_partition_loop(const LinkedCurve &path)
     ON_SimpleArray<ON_Curve *> segments;
     for (int i = 0; i < path.m_ssi_curves.Count(); ++i)
 	segments.Append(path.m_ssi_curves[i].m_curve);
-    return is_loop_valid(segments, ON_ZERO_TOLERANCE) && !loop_is_degenerate(segments);
+    return valid_partition_loop(segments);
 }
 
 
@@ -18545,7 +18552,40 @@ boolean_step_endpoints(const TrimmedFace &face, const ON_Curve &cut,
 }
 
 
-enum class BooleanFaceSplit { General, Chord, Step };
+// A chain strictly increasing in one UV projection cannot cross itself.
+// Test the signed sum of the coordinates so that a step can advance in
+// either direction. Positive rational weights preserve the ordering of
+// the projected controls. A failed test leaves the general split in use.
+static bool
+monotone_section_chain(const ON_ClassArray<SSICurve> &chain)
+{
+    if (chain.Count() < 2 || !chain[0].m_curve || !chain.Last()->m_curve)
+	return false;
+    const ON_3dPoint start = chain[0].m_curve->PointAtStart();
+    const ON_3dPoint end = chain.Last()->m_curve->PointAtEnd();
+    const ON_3dVector direction(end.x > start.x ? 1.0 : -1.0,
+	end.y > start.y ? 1.0 : -1.0, 0.0);
+    ON_3dPoint previous = start;
+    for (int i = 0; i < chain.Count(); ++i) {
+	const ON_Curve *curve = chain[i].m_curve;
+	const auto *section = curve ? BooleanSectionData::Get(*curve) : nullptr;
+	ON_NurbsCurve c;
+	if (!section || section->index < 0 || curve->GetNurbForm(c) != 1 ||
+	    !c.IsClamped() || curve->PointAtStart().DistanceTo(previous) > ON_ZERO_TOLERANCE)
+	    return false;
+	for (int j = 0; j < c.CVCount(); ++j) {
+	    ON_3dPoint p;
+	    if (!(c.Weight(j) > 0.0) || !c.GetCV(j, p) || !p.IsValid() ||
+		(j && !((p - previous) * direction > ON_ZERO_TOLERANCE)))
+		return false;
+	    previous = p;
+	}
+    }
+    return true;
+}
+
+
+enum class BooleanFaceSplit { General, Chord, Step, Chain };
 
 
 // Close an open section along the face's outer loop.
@@ -18981,15 +19021,21 @@ split_face_into_loops(
 	}
     }
 
-    // One straight span entering and leaving a disk once divides
-    // its boundary into complementary paths. Exclude tangencies and
-    // overlaps, which can run along the rim instead of splitting it.
+    // A simple path entering and leaving a disk once divides it into
+    // complementary pieces. For a chain require both ends on the rim.
+    // Boundary attachment can replace segments, so check the current
+    // chain, not the pointers used to compute the initial tolerance.
     if (split == BooleanFaceSplit::General && orig_face->m_innerloop.empty() &&
-	!has_outerloop_overlap && clx_points.Count() == 2 && linked_geometry->Degree() == 1 &&
-	linked_geometry->SpanCount() == 1 &&
+	!has_outerloop_overlap && clx_points.Count() == 2 &&
 	clx_points[0].m_dir == IntersectPoint::IN_HIT &&
-	clx_points[1].m_dir == IntersectPoint::OUT_HIT)
-	split = BooleanFaceSplit::Chord;
+	clx_points[1].m_dir == IntersectPoint::OUT_HIT) {
+	if (linked_geometry->Degree() == 1 && linked_geometry->SpanCount() == 1)
+	    split = BooleanFaceSplit::Chord;
+	else if (clx_points[0].m_pt.DistanceTo(linked_geometry->PointAtStart()) <= ON_ZERO_TOLERANCE &&
+	    clx_points[1].m_pt.DistanceTo(linked_geometry->PointAtEnd()) <= ON_ZERO_TOLERANCE &&
+	    monotone_section_chain(linked_curve.m_ssi_curves))
+	    split = BooleanFaceSplit::Chain;
+    }
 
     clx_points.Append(new_pts.Count(), new_pts.Array());
     clx_points.QuickSort(loop_t_compare);
@@ -19325,17 +19371,37 @@ free_loops(std::vector<ON_SimpleArray<ON_Curve *> > &loops)
 }
 
 
-// A cut ending at a junction of two earlier sections may have
-// only one hit on the original rim. On the partitioned face both
-// ends are boundary points. Require a unique complementary split.
 static bool
-split_at_section_junction(ON_SimpleArray<TrimmedFace *> &pieces,
+complementary_loops(const std::vector<ON_SimpleArray<ON_Curve *>> &loops)
+{
+    return loops.size() == 2 && valid_partition_loop(loops[0]) && valid_partition_loop(loops[1]);
+}
+
+
+// The two new faces take ownership of the loop curves.
+static void
+partition_piece(ON_SimpleArray<TrimmedFace *> &pieces, int index,
+    std::vector<ON_SimpleArray<ON_Curve *>> &loops)
+{
+    TrimmedFace *previous = pieces[index];
+    pieces[index] = make_face_from_loops(previous, loops.front(), {});
+    pieces.Append(make_face_from_loops(previous, loops.back(), {}));
+    delete previous;
+}
+
+
+// A cut ending at an earlier junction may have only one hit on the
+// original rim. A chain may cross several pieces. Require both ends
+// on a single current piece and a unique complementary split.
+static bool
+split_partitioned_face(ON_SimpleArray<TrimmedFace *> &pieces,
     const LinkedCurve &cut, bool &snapped_hit, bool connector)
 {
-    if (pieces.Count() < 2 || cut.m_ssi_curves.Count() != 1 ||
+    if (pieces.Count() < 2 || !cut.m_ssi_curves.Count() ||
 	!pieces[0]->m_face->IsPlanar())
 	return false;
 
+    const bool chain = cut.m_ssi_curves.Count() > 1;
     const ON_Curve *curve = cut.m_ssi_curves[0].m_curve;
     if (!curve)
 	return false;
@@ -19378,16 +19444,14 @@ split_at_section_junction(ON_SimpleArray<TrimmedFace *> &pieces,
 	    }
 	    return found;
 	};
-	if (!connector && !junction(curve->PointAtStart()) && !junction(curve->PointAtEnd()))
+	if (!chain && !connector && !junction(curve->PointAtStart()) && !junction(curve->PointAtEnd()))
 	    continue;
 
 	LinkedCurve local(cut);
 	BooleanFaceSplit split;
 	bool moved = false;
 	auto loops = split_face_into_loops(&piece, local, split, moved, nullptr);
-	if (loops.size() != 2 || !std::all_of(loops.begin(), loops.end(), [](const auto &loop) {
-		return is_loop_valid(loop, ON_ZERO_TOLERANCE) && !loop_is_degenerate(loop);
-	    })) {
+	if ((chain && split != BooleanFaceSplit::Chain) || !complementary_loops(loops)) {
 	    free_loops(loops);
 	    continue;
 	}
@@ -19402,10 +19466,7 @@ split_at_section_junction(ON_SimpleArray<TrimmedFace *> &pieces,
     }
     if (selected < 0)
 	return false;
-    TrimmedFace *previous = pieces[selected];
-    pieces[selected] = make_face_from_loops(previous, result.front(), {});
-    pieces.Append(make_face_from_loops(previous, result.back(), {}));
-    delete previous;
+    partition_piece(pieces, selected, result);
     snapped_hit = snapped_hit || snapped;
     return true;
 }
@@ -19541,8 +19602,17 @@ split_trimmed_face(
 	    const auto *origin = chain.Count() == 1 && chain[0].m_curve ?
 		BooleanSectionData::Get(*chain[0].m_curve) : nullptr;
 	    const bool connector = origin && origin->index >= first_connector;
-	    if (!cutter && (connector || ssx_loops.empty()) && orig_face->m_innerloop.empty() &&
-		split_at_section_junction(out, ssx_curves[i], snapped_hit, connector)) {
+	    // Intersecting the two complementary loops with their own
+	    // rim again can remove an entire section near a corner.
+	    const bool partition = !cutter && split == BooleanFaceSplit::Chain &&
+		orig_face->m_face->IsPlanar() && complementary_loops(ssx_loops);
+	    if (!i && partition) {
+		partition_piece(out, 0, ssx_loops);
+		continue;
+	    }
+	    if (!cutter && (partition || connector || (chain.Count() == 1 && ssx_loops.empty())) &&
+		orig_face->m_innerloop.empty() &&
+		split_partitioned_face(out, ssx_curves[i], snapped_hit, connector)) {
 		free_loops(ssx_loops);
 		continue;
 	    }
@@ -20864,12 +20934,13 @@ public:
     }
 
     double
-    VertexTolerance() const
+    VertexTolerance(double edge_tolerance) const
     {
 	// A new boundary vertex can be closer to a different section
 	// endpoint than the intersection tolerance. Defer inexact
 	// matches until stitching can compare both incident edges.
-	return m_divided ? ON_ZERO_TOLERANCE : boolean_ssi_tolerance + ON_ZERO_TOLERANCE;
+	return m_divided ? ON_ZERO_TOLERANCE :
+	    std::min(boolean_ssi_tolerance, edge_tolerance) + ON_ZERO_TOLERANCE;
     }
 
     bool
@@ -22626,7 +22697,7 @@ add_elements(
 	// Match in model space at the precision of the cut. Reverting to
 	// the default after refinement can bind both ends of a short seam
 	// to the same intersection vertex.
-	const double shared_vertex_tolerance = shared_topology.VertexTolerance();
+	const double shared_vertex_tolerance = shared_topology.VertexTolerance(edge_tolerance);
 
 	int start_idx = -1;
 	bool start_is_shared = false;
@@ -30456,6 +30527,71 @@ boolean_clip_at_rim(SharedSSICurve &clipped, const SharedSSICurve &section,
 }
 
 
+// Snapping a section to both nearby rims independently can move its
+// planar trace onto the end of a wall cut. The model endpoint follows
+// the first operand, so either trace may agree with it. If the curved
+// trace meets the shared edge inside the wall cut, that crossing fixes
+// the endpoint for both operands. Mapping the entire curve is safe only
+// when both traces already agree with the opposite end.
+static void
+restore_rim_crossing(SharedSSICurve &cut, int side, const ON_Surface &curved,
+    const ON_Surface &plane, const ON_BrepEdge &edge, const ON_Curve &wall, double roundoff)
+{
+    const ON_Curve &trace = *cut.m_parameter_curve[1 - side];
+    const ON_Curve &peer = *cut.m_parameter_curve[side];
+    const ON_Line line(wall.PointAtStart(), wall.PointAtEnd());
+    const double closure = boolean_loop_closure_tolerance(roundoff);
+    for (int end : {0, 1}) {
+	const ON_3dPoint model = cut.m_curve->PointAt(cut.m_curve->Domain()[end]);
+	const ON_3dPoint p = boolean_surface_point_at(&curved, peer.PointAt(peer.Domain()[end]));
+	const ON_3dPoint q = boolean_surface_point_at(&plane, trace.PointAt(trace.Domain()[end]));
+	const double gap = p.DistanceTo(q);
+	if (!(gap > closure && gap <= boolean_ssi_tolerance) ||
+	    std::min(model.DistanceTo(p), model.DistanceTo(q)) > roundoff ||
+	    std::min(q.DistanceTo(line.from), q.DistanceTo(line.to)) > closure)
+	    continue;
+
+	double t, u;
+	ON_3dPoint rim;
+	if (!line.ClosestPointTo(p, &t) || !(t > 0.0 && t < 1.0) ||
+	    line.PointAt(t).DistanceTo(p) > roundoff ||
+	    !boolean_closest_curve_parameter(edge, p, u, rim) ||
+	    !edge.Domain().Includes(u, true) || rim.DistanceTo(p) > roundoff)
+	    continue;
+
+	AffinePlanarSurface map;
+	if (!affine_planar_surface_mapping(&plane, map, roundoff))
+	    return;
+	const ON_Plane support = map.SupportingPlane();
+	const ON_3dPoint other = cut.m_curve->PointAt(cut.m_curve->Domain()[1 - end]);
+	const auto matches = [&](const ON_Curve &uv, const ON_Surface &surface) {
+	    return other.DistanceTo(boolean_surface_point_at(&surface,
+		    uv.PointAt(uv.Domain()[1 - end]))) <= closure;
+	};
+	if (!(fabs(edge.TangentAt(u) * support.zaxis) > ON_SQRT_EPSILON) ||
+	    !matches(trace, plane) || !matches(peer, curved))
+	    continue;
+
+	// Moving a NURBS control can also change the interior. Verify the
+	// curved lift before mapping the complete section onto the plane.
+	SharedSSICurve restored(cut);
+	ON_Curve &curve = *restored.m_curve;
+	if (model.DistanceTo(p) > roundoff && !(end ? curve.SetEndPoint(p) : curve.SetStartPoint(p)))
+	    continue;
+	if (!curve.IsValid() || curve.IsClosed() ||
+	    !(parameter_curve_lift_maximum_error(&curved, &peer, &curve, false) <= boolean_ssi_tolerance))
+	    continue;
+	ON_Curve *projected = affine_planar_parameter_curve(curve, support, map, roundoff, false);
+	if (!projected)
+	    continue;
+	delete restored.m_parameter_curve[1 - side];
+	restored.m_parameter_curve[1 - side] = projected;
+	cut.SwapGeometry(restored);
+	return;
+    }
+}
+
+
 // A shallow crossing can put the endpoint far along a rim even
 // though the two surfaces agree there to within the fit tolerance.
 // Use the transverse section on the adjacent plane to locate the
@@ -30507,6 +30643,9 @@ resolve_rim_crossings(ON_ClassArray<SharedSSICurve> &sections,
 		continue;
 	    if (!unite)
 		step_faces.insert(adjacent);
+	    else
+		restore_rim_crossing(cut, side, *face.SurfaceOf(), *faces[peer]->m_face->SurfaceOf(),
+		    *edge, *wall.m_curve, roundoff);
 	    for (int end : {0, 1}) {
 		const ON_3dPoint p = wall.m_curve->PointAt(wall.m_curve->Domain()[end]);
 		SharedSSICurve clipped;
@@ -43287,9 +43426,7 @@ boolean_strip_faces(const BooleanTrimmedFaces &trimmed, double tolerance,
 		strips.push_back(start);
 	    if (loop.Count() == 3 && long_sides == 2 && first >= 0 && face->m_innerloop.empty()) {
 		AffinePlanarSurface map;
-		if (affine_planar_surface_mapping(surface, map) &&
-		    std::all_of(loop.Array(), loop.Array() + loop.Count(),
-			[](const ON_Curve *c) { return c->IsLinear(ON_ZERO_TOLERANCE); }))
+		if (affine_planar_surface_mapping(surface, map))
 		    tips.push_back(start);
 	    }
 	}
@@ -43367,8 +43504,14 @@ boolean_strip_faces(const BooleanTrimmedFaces &trimmed, double tolerance,
 	if (side.mate >= 0) {
 	    result.paired.insert(side.face);
 	    result.paired.insert(sides[side.mate].face);
-	} else if (!boolean_preserved_source_side(*side.face->m_face, *side.curve, tolerance)) {
-	    result.collapsed.insert(side.face);
+	} else {
+	    // Two curved sides can enclose area even without the short
+	    // side. Only an unpaired straight triangle can collapse here.
+	    const auto &loop = side.face->m_outerloop;
+	    if (std::all_of(loop.Array(), loop.Array() + loop.Count(),
+		    [](const ON_Curve *c) { return c->IsLinear(ON_ZERO_TOLERANCE); }) &&
+		!boolean_preserved_source_side(*side.face->m_face, *side.curve, tolerance))
+		result.collapsed.insert(side.face);
 	}
     }
     // Two larger faces can also meet along a short cut. Require

@@ -1092,6 +1092,13 @@ foreach(suffix "" _reverse)
     TIMEOUT_SECONDS 120 --require-faces 42 --require-trim-closure --check-trim-loops
     --require-material-match --ray-tolerance 0.000005
   )
+  # The floor crosses the curved rim 0.0000706 mm above its bottom.
+  # The coincident faces can be partitioned differently in either order.
+  add_brep_boolean_success_case(
+    brep_boolean_rail_contact_floor${suffix} brep_boolean_rail_contact floor${suffix}.r
+    TIMEOUT_SECONDS 120 --require-trim-closure --check-trim-loops
+    --require-material-match --ray-tolerance 0.000005
+  )
 endforeach()
 
 # Projecting one roof across its neighbor's partial end contact
