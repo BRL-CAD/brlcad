@@ -3424,10 +3424,18 @@ check_outer_torus_turn()
     const ON_3dPoint turn(radius - offset, 0.0, std::sqrt((minor - gap) * (minor + gap)));
     // A base at the equator must not create point-sized sections
     // on the neighboring copy of the periodic profile.
-    for (double base : {-minor, -ON_EPSILON, offset}) {
+    struct Case { double base; bool patch; };
+    for (const auto &[base, patch] : {Case{-minor, false}, Case{-ON_EPSILON, false},
+	Case{offset, false}, Case{-minor, true}}) {
+	// Put the seam opposite the turn and remove it. Both arcs
+	// still lie entirely on the transposed patch.
 	const bool trimmed = base < -offset;
-	std::unique_ptr<ON_RevSurface> torus(ON_Torus(frame, major, minor).RevSurfaceForm());
+	const ON_Plane opposite(frame.origin, -frame.xaxis, -frame.yaxis);
+	std::unique_ptr<ON_RevSurface> torus(ON_Torus(patch ? opposite : frame, major, minor).RevSurfaceForm());
 	if (!torus)
+	    return 1;
+	const ON_Interval rotation = torus->Domain(0);
+	if (patch && !torus->Trim(0, ON_Interval(rotation.ParameterAt(0.125), rotation.ParameterAt(0.875))))
 	    return 1;
 	const ON_Interval arc = torus->Domain(1);
 	if (trimmed && (!torus->Trim(1, ON_Interval(arc.Min(), arc.Mid())) || !torus->Transpose()))

@@ -13466,21 +13466,12 @@ taper_torus(const ON_Surface &a, const ON_Surface &b,
 // seam once. Solve for each height along the rulings when the
 // wall stays inside the radial span of the tube.
 static bool
-ruled_torus(const ON_Surface *a, const ON_Surface *b,
-    ON_ClassArray<ON_SSX_EVENT> &events, double tolerance, double clearance)
+full_turn_sections(const ON_Surface *a, const ON_Surface *b,
+    ON_ClassArray<ON_SSX_EVENT> &events, const torus_sections::Ring &ring,
+    bool reverse, double tolerance, double clearance, double roundoff)
 {
-    const bool reverse = !ON_RevSurface::Cast(a);
     const ON_Surface *other = reverse ? a : b;
-    if (!ON_RevSurface::Cast(reverse ? b : a) || !ON_NurbsSurface::Cast(other) ||
-	other->Degree(0) != 2 || other->Degree(1) != 1)
-	return false;
-
-    const double scale = std::max(ruled_coordinate_scale(*a), ruled_coordinate_scale(*b));
-    const double roundoff = ruled_identity_tolerance(scale, tolerance);
-    torus_sections::Ring ring;
     Profile wall;
-    if (!ring.load(reverse ? b : a, roundoff))
-	return false;
     if (!wall.load(other, roundoff)) {
 	const auto *strip = elliptical_strip(other);
 	return strip && taper_torus(*a, *b, events, ring, *strip, reverse, tolerance, roundoff);
@@ -13598,6 +13589,54 @@ ruled_torus(const ON_Surface *a, const ON_Surface *b,
     }
     return !pending.Count() || append_section_events(events, pending);
 }
+
+
+static bool
+ruled_torus(const ON_Surface *a, const ON_Surface *b,
+    ON_ClassArray<ON_SSX_EVENT> &events, double tolerance, double clearance)
+{
+    const bool reverse = !ON_RevSurface::Cast(a);
+    const ON_Surface *other = reverse ? a : b;
+    const auto *source = ON_RevSurface::Cast(reverse ? b : a);
+    if (!source || !ON_NurbsSurface::Cast(other) ||
+	other->Degree(0) != 2 || other->Degree(1) != 1)
+	return false;
+
+    const double scale = std::max(ruled_coordinate_scale(*a), ruled_coordinate_scale(*b));
+    const double roundoff = ruled_identity_tolerance(scale, tolerance);
+    torus_sections::Ring ring;
+    if (ring.load(source, roundoff))
+	return full_turn_sections(a, b, events, ring, reverse, tolerance, clearance, roundoff);
+
+    // Shrinking a face can remove the rotation seam. Complete the
+    // turn in the same parameterization and require the entire trace
+    // to lie in the retained chart. A partial cut needs clipping.
+    const ON_Interval turn(0.0, 2.0 * ON_PI);
+    if (!source->m_angle.IsIncreasing() || !turn.Includes(source->m_angle) ||
+	source->m_angle.Length() >= turn.Length() || !source->m_t.IsIncreasing() ||
+	!ring.load_support(source, roundoff))
+	return false;
+    ON_RevSurface support(*source);
+    for (int end : {0, 1})
+	support.m_t[end] = source->m_t.ParameterAt(source->m_angle.NormalizedParameterAt(turn[end]));
+    support.m_angle = turn;
+    ON_ClassArray<ON_SSX_EVENT> pending;
+    if (!ring.load(&support, roundoff) ||
+	!full_turn_sections(reverse ? a : &support, reverse ? &support : b,
+	    pending, ring, reverse, tolerance, clearance, roundoff))
+	return false;
+    for (int i = 0; i < pending.Count(); ++i) {
+	const ON_Curve *curve = reverse ? pending[i].m_curveB : pending[i].m_curveA;
+	if (!curve)
+	    return false;
+	const ON_BoundingBox box = curve->BoundingBox();
+	if (!box.IsValid() || !source->m_t.Includes(box.m_min[ring.rotation]) ||
+	    !source->m_t.Includes(box.m_max[ring.rotation]))
+	    return false;
+    }
+    return !pending.Count() || append_section_events(events, pending);
+}
+
 
 // Contact at an extrusion's rim is already represented by the
 // adjacent cap. Require that one planar neighbor shares the entire
