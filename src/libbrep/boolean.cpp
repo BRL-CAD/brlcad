@@ -43434,8 +43434,10 @@ static std::unique_ptr<ON_Brep>
 interacting_shells(const ON_Brep &body, const std::vector<ON_BoundingBox> &boxes,
     const std::vector<std::vector<int>> &faces, const ON_Brep &peer,
     const std::vector<ON_BoundingBox> &peer_boxes,
-    bool keep_separate, std::vector<BooleanPreservedComponent> &preserved)
+    bool keep_separate, std::vector<BooleanPreservedComponent> &preserved,
+    bool &all_separate)
 {
+    all_separate = false;
     if (boxes.size() < 2)
 	return nullptr;
 
@@ -43457,7 +43459,11 @@ interacting_shells(const ON_Brep &body, const std::vector<ON_BoundingBox> &boxes
 	else
 	    active.insert(active.end(), faces[i].begin(), faces[i].end());
     }
-    if (separate.empty() || active.empty())
+    // Each shell can have its own separating plane. A single plane
+    // need not exist for the complete operand, even if no shell can
+    // interact with the peer.
+    all_separate = separate.size() == boxes.size();
+    if (separate.empty() || all_separate)
 	return nullptr;
 
     // Preserve face order. The component walk visits neighbors first.
@@ -43903,9 +43909,12 @@ evaluate_boolean(ON_Brep *evaluated_brep, const ON_Brep *brep1,
 		    boolean_classification_tolerance >= INTERSECTION_TOL &&
 		    max_corner_motion >= BREP_EDGE_MISS_TOLERANCE) {
 		    left = interacting_shells(*brep1, boxes1, faces1, *brep2, boxes2,
-			boolean_disjoint_component_is_preserved(true, operation), preserved_components);
-		    right = interacting_shells(*brep2, boxes2, faces2, *brep1, boxes1,
-			boolean_disjoint_component_is_preserved(false, operation), preserved_components);
+			boolean_disjoint_component_is_preserved(true, operation), preserved_components,
+			component_bounds_are_separated);
+		    if (!component_bounds_are_separated)
+			right = interacting_shells(*brep2, boxes2, faces2, *brep1, boxes1,
+			    boolean_disjoint_component_is_preserved(false, operation), preserved_components,
+			    component_bounds_are_separated);
 		}
 	    }
 	}

@@ -19,6 +19,7 @@
 #include "brep.h"
 #include "brep/intersect.h"
 #include "nurbs_overlap.h"
+#include "affine_surface.h"
 #include "boolean_topology.h"
 
 
@@ -607,6 +608,32 @@ public:
 		if (previous_end.DistanceTo(arc.curve.PointAt(0.0)) > margin)
 		    return false;
 		previous_end = arc.end;
+	    }
+	    return true;
+	}
+
+	// On an affine patch, signed distance to a plane is affine in
+	// UV. Its extrema over the trimmed face are bounded by the
+	// outer loop's positive-weight controls, even for curved rims.
+	bool in_halfspace(const ON_Surface &surface, const ON_3dPoint &origin,
+	    const ON_3dVector &direction, double limit) const
+	{
+	    AffinePlanarSurface map;
+	    if (arcs.empty() || !affine_planar_surface_mapping(&surface, map))
+		return false;
+
+	    // The affine check allows one corner to deviate by up to
+	    // ON_ZERO_TOLERANCE. Reserve that distance for the bilinear
+	    // remainder throughout the parameter rectangle.
+	    for (const auto &arc : arcs) {
+		for (int i = 0; i < arc.curve.CVCount(); ++i) {
+		    ON_3dPoint uv;
+		    if (!arc.curve.GetCV(i, uv))
+			return false;
+		    const ON_3dPoint p = map.PointAt(ON_2dPoint(uv.x, uv.y));
+		    if (!p.IsValid() || !((p - origin) * direction <= limit - ON_ZERO_TOLERANCE))
+			return false;
+		}
 	    }
 	    return true;
 	}

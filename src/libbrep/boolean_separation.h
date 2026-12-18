@@ -54,8 +54,14 @@ class BooleanTrimSeparation {
 	    return true;
 	// Ignore holes. A tile outside the outer loop cannot contain
 	// material, regardless of how many holes the face has.
-	if (!depth && !loop.prepare(face))
-	    return false;
+	if (!depth) {
+	    if (!loop.prepare(face))
+		return false;
+	    // Tiling a long oblique rim can exhaust the subdivision
+	    // budget even when the trim itself proves separation.
+	    if (loop.in_halfspace(surface, origin, direction, limit))
+		return true;
+	}
 	if (loop.outside(surface.Domain(0), surface.Domain(1), remaining_arc_tests))
 	    return true;
 	if (!remaining_arc_tests || depth >= BOOLEAN_LOOP_MAXIMUM_DEPTH ||

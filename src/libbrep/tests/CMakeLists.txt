@@ -1269,6 +1269,13 @@ add_brep_boolean_success_case(
   --ray-tolerance 0.000005
 )
 
+# The cap extends the wall's supporting planes past a real gap of
+# 0.000059 mm. Joining the wall to the lower panel loses a ray interval.
+add_brep_boolean_success_case(
+  brep_boolean_trim_clearance_capped brep_boolean_trim_clearance capped.r
+  --require-trim-closure --require-material-match --ray-tolerance 0.000005
+)
+
 # Two hits on the seam of the last taper are only 0.000026 mm
 # apart. Joining their nodes removed the loop around the far end.
 # Collapsing the seam at assembly left a gap larger than the ray tolerance.
