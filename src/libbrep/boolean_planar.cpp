@@ -13,6 +13,7 @@
 #include <cstdint>
 #include <limits>
 #include <memory>
+#include <set>
 #include <vector>
 
 #include <manifold/manifold.h>
@@ -327,27 +328,65 @@ assemble(ON_Brep &out, const Mesh &mesh, const std::vector<Source> &sources,
 	points.push_back(origin + offset);
     }
 
-    const auto arc = [&mesh](size_t tri, int side) {
-	return Arc(mesh.triVerts[3 * tri + side], mesh.triVerts[3 * tri + (side + 1) % 3]);
+    // A cut across a diagonal can put two corners closer than
+    // OpenNURBS permits for a line. Contract only an actual mesh edge,
+    // never a gap between sheets. Abstain on chains of short edges.
+    const auto vertex = [&mesh](size_t tri, int side) {
+	return static_cast<int>(mesh.triVerts[3 * tri + side % 3]);
+    };
+    std::vector<int> representative(points.size(), -1);
+    for (size_t i = 0; i < mesh.NumTri(); ++i) {
+	for (int j = 0; j < 3; ++j) {
+	    const int p = vertex(i, j), q = vertex(i, j + 1);
+	    if (p >= q || points[p].DistanceTo(points[q]) > ON_ZERO_TOLERANCE)
+		continue;
+	    if (representative[p] >= 0 || representative[q] >= 0)
+		return false;
+	    representative[p] = representative[q] = p;
+	}
+    }
+    const auto corner = [&](size_t tri, int side) {
+	const int p = vertex(tri, side);
+	return representative[p] < 0 ? p : representative[p];
+    };
+    const auto arc = [&](size_t tri, int side) {
+	return Arc(corner(tri, side), corner(tri, side + 1));
     };
     std::map<Arc, size_t> adjacent;
-    for (size_t i = 0; i < mesh.NumTri(); ++i)
+    std::vector<bool> seen(mesh.NumTri());
+    for (size_t i = 0; i < mesh.NumTri(); ++i) {
+	if (mesh.faceID[i] >= sources.size())
+	    return false;
+	const int p = corner(i, 0), q = corner(i, 1), r = corner(i, 2);
+	if (p == q || q == r || r == p) {
+	    seen[i] = true;
+	    continue;
+	}
+	// The two incident triangles disappear. No surviving triangle
+	// may flip or acquire a duplicate oriented edge.
+	if (p != vertex(i, 0) || q != vertex(i, 1) || r != vertex(i, 2)) {
+	    const auto normal = ON_CrossProduct(points[q] - points[p], points[r] - points[p]);
+	    if (!(normal * sources[mesh.faceID[i]].normal > 0.0))
+		return false;
+	}
 	for (int j = 0; j < 3; ++j)
 	    if (!adjacent.emplace(arc(i, j), i).second)
 		return false;
+    }
 
     PlanarBooleanBuilder builder(out, points);
-    std::vector<bool> seen(mesh.NumTri());
-    for (size_t seed = 0; seed < mesh.NumTri(); ++seed) {
-	if (seen[seed])
+    std::vector<bool> separate(mesh.NumTri());
+    for (size_t seed = 0; seed < mesh.NumTri();) {
+	if (seen[seed]) {
+	    ++seed;
 	    continue;
+	}
 	const size_t id = mesh.faceID[seed];
-	if (id >= sources.size())
-	    return false;
 	const Source &source = sources[id];
 	std::vector<size_t> component(1, seed);
 	seen[seed] = true;
 	std::map<int, int> next;
+	std::set<int> pinches;
 	for (size_t i = 0; i < component.size(); ++i) {
 	    for (int j = 0; j < 3; ++j) {
 		Arc edge = arc(component[i], j);
@@ -355,7 +394,7 @@ assemble(ON_Brep &out, const Mesh &mesh, const std::vector<Source> &sources,
 		if (other == adjacent.end())
 		    return false;
 		const size_t neighbor = other->second;
-		if (mesh.faceID[neighbor] == id) {
+		if (mesh.faceID[neighbor] == id && !separate[seed] && !separate[neighbor]) {
 		    if (!seen[neighbor]) {
 			seen[neighbor] = true;
 			component.push_back(neighbor);
@@ -365,8 +404,20 @@ assemble(ON_Brep &out, const Mesh &mesh, const std::vector<Source> &sources,
 		if (source.reversed)
 		    std::swap(edge.first, edge.second);
 		if (!next.insert(edge).second)
-		    return false;
+		    pinches.insert(edge.first);
 	    }
+	}
+	// A connected patch can touch itself at one vertex. Retain
+	// the diagonals around that vertex and flood the remainder
+	// again. Each retry isolates at least one more triangle.
+	if (!pinches.empty()) {
+	    for (size_t tri : component) {
+		seen[tri] = false;
+		for (int j = 0; j < 3; ++j)
+		    if (pinches.count(corner(tri, j)))
+			separate[tri] = true;
+	    }
+	    continue;
 	}
 	std::vector<Loop> loops;
 	if (!boundary_loops(loops, next, points, source.map) ||

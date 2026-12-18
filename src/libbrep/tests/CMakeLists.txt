@@ -1892,6 +1892,17 @@ foreach(order joined reversed)
   )
 endforeach()
 
+# Both unions have a cut across a diagonal within roundoff of a
+# corner. In one orientation, removing all the diagonals also gives
+# a connected region whose boundary visits the same vertex twice.
+add_brep_boolean_fixture(brep_boolean_planar_joint)
+foreach(side joint mirror)
+  add_brep_boolean_success_case(
+    brep_boolean_planar_joint_${side} brep_boolean_planar_joint ${side}.r
+    --max-trim-gap 0.000001 --ray-tolerance 0.000005 --require-material-match
+  )
+endforeach()
+
 # On the rational section in r.tail40, snapping the last 6e-12 of
 # the parameter interval moves the endpoint almost 0.0005 mm.
 add_brep_boolean_fixture(brep_boolean_oblique_wall)
@@ -4159,6 +4170,7 @@ cmakefiles(
   brep_boolean_wedge_corners.asc
   brep_boolean_trim_ends.asc
   brep_boolean_arb_contact.asc
+  brep_boolean_planar_joint.asc
   brep_boolean_tangent_plane.asc
   brep_boolean_havoc_thin_union.asc
   brep_boolean_oblique_prism.asc
