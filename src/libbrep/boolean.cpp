@@ -46011,6 +46011,10 @@ boolean_in_order(ON_Brep *evaluated_brep, const ON_Brep *brep1,
 	int status = BREP_BOOLEAN_INDETERMINATE;
 	double section_tolerance = BOOLEAN_REFINED_SSI_TOL;
 	double side_tolerance = BOOLEAN_TRIM_REFINEMENT * section_tolerance;
+	const auto unbalanced_arrangement = [failure]() {
+	    return failure->reason == BREP_BOOLEAN_FAILURE_REASON_ARRANGEMENT_EXCESS_INCOMING ||
+		failure->reason == BREP_BOOLEAN_FAILURE_REASON_ARRANGEMENT_EXCESS_OUTGOING;
+	};
 	bool refine_section = false;
 	bool refine_edges = false;
 	BooleanEvaluationEvidence evidence;
@@ -46061,8 +46065,7 @@ boolean_in_order(ON_Brep *evaluated_brep, const ON_Brep *brep1,
 		    // Classify both traces at the resolution of their
 		    // shared boundary after refining the intersection.
 		    side_tolerance = section_tolerance;
-		} else if (failure->reason != BREP_BOOLEAN_FAILURE_REASON_ARRANGEMENT_EXCESS_INCOMING &&
-			   failure->reason != BREP_BOOLEAN_FAILURE_REASON_ARRANGEMENT_EXCESS_OUTGOING) {
+		} else if (!unbalanced_arrangement()) {
 		    throw;
 		} else if (evidence.snapped_hit) {
 		    // A lost endpoint followed by an unbalanced loop can
@@ -46149,7 +46152,17 @@ boolean_in_order(ON_Brep *evaluated_brep, const ON_Brep *brep1,
 		    BREP_EDGE_MISS_TOLERANCE, BrepBooleanStrategy::Polyhedral,
 		    operation == BOOLEAN_DIFF ? &cut : nullptr, nullptr, edge_tolerance);
 	    };
-	    status = reclip(rim_pair ? BOOLEAN_REFINED_TRIM_TOL : INTERSECTION_TOL);
+	    try {
+		status = reclip(rim_pair ? BOOLEAN_REFINED_TRIM_TOL : INTERSECTION_TOL);
+	    } catch (const GeometryGenerationError &) {
+		if (!rim_pair || !unbalanced_arrangement())
+		    throw;
+		// Finer intersections can split a shared arc into unbalanced
+		// pieces. Keep the original section precision and resolve only
+		// the classification of the narrow strip.
+		BooleanEvaluationScope classify(failure, INTERSECTION_TOL, BOOLEAN_REFINED_TRIM_TOL);
+		status = evaluate_boolean(evaluated_brep, brep1, brep2, operation);
+	    }
 	    // If the new cut still has no mate, assembly may have
 	    // moved its end back onto the other rim at a shared vertex.
 	    if (status == BREP_BOOLEAN_INDETERMINATE && operation == BOOLEAN_UNION &&
