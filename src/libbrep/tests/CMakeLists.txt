@@ -2044,6 +2044,18 @@ add_brep_boolean_success_case(
   --require-faces 3 --max-trim-gap 0.0005 --ray-tolerance 0.000005 --require-material-match
 )
 
+# The recesses start on opposite sides of the bottom plane within
+# roundoff. Shoot along the step between their upper faces.
+add_brep_boolean_fixture(brep_boolean_planar_step)
+foreach(order forward reverse)
+  add_brep_boolean_success_case(
+    brep_boolean_planar_step_${order} brep_boolean_planar_step ${order}.r
+    --require-faces 15 --max-trim-gap 0.000001 --check-trim-loops
+    --require-material-match --ray-tolerance 0.000005
+    --require-interval 0,0,2178.95,1,0,0,8918.474770507812,8921.19140625
+  )
+endforeach()
+
 # Both unions have a cut across a diagonal within roundoff of a
 # corner. In one orientation, removing all the diagonals also gives
 # a connected region whose boundary visits the same vertex twice.
@@ -3204,7 +3216,12 @@ add_window_strip_test(r.wind13 fitted_corner 62 -434 480)
 # Successive cuts can split a single source face into several polygons.
 # The last cuts must use the remaining contours, including their holes.
 add_exact_corpus_test(m35 r669 planar_partition 39 65536 --require-trim-closure)
-add_exact_corpus_test(m35 r671 planar_partition 42 65536 --require-trim-closure)
+# Two opposite faces at x = 3230.88 were separated by roundoff.
+# The material on this line begins at the inclined wall farther in.
+add_exact_corpus_test(m35 r671 planar_partition 41 65536
+  --require-trim-closure --check-trim-loops --ray-tolerance 0.000005
+  --require-interval 0,-813.5,1590,1,0,0,3235.1058244871,3235.1545982681
+)
 add_exact_corpus_test(m35 r655 planar_partition 21 65536 --require-trim-closure)
 
 # The inner rims of the annulus are coincident with sections of the
@@ -4323,6 +4340,7 @@ cmakefiles(
   brep_boolean_trim_ends.asc
   brep_boolean_arb_contact.asc
   brep_boolean_planar_joint.asc
+  brep_boolean_planar_step.asc
   brep_boolean_cover_rim.asc
   brep_boolean_profile_cuts.asc
   brep_boolean_inclined_spheroid.asc

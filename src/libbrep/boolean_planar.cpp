@@ -84,10 +84,16 @@ struct Source {
     ON_BoundingBox bounds;
     ON_3dVector normal;
 
+    double
+    SupportGap(const Source &other) const
+    {
+	return fabs(ON_DotProduct(normal, other.map.m_southwest - map.m_southwest));
+    }
+
     bool
     ContainsSupport(const Source &other, double tol) const
     {
-	return fabs(ON_DotProduct(normal, other.map.m_southwest - map.m_southwest)) <= tol &&
+	return SupportGap(other) <= tol &&
 	    fabs(ON_DotProduct(normal, other.map.m_u_direction)) <= tol &&
 	    fabs(ON_DotProduct(normal, other.map.m_v_direction)) <= tol;
     }
@@ -234,10 +240,12 @@ contact_frame(const std::vector<Source> &sources, int split,
 	    return {};
     }
     const ON_3dVector pad(tol, tol, tol);
-    // Reserve axes which already give exact contacts. Of the remaining
+    // Reserve axes which already give flush contacts. Of the remaining
     // planes, the most oblique has the largest cancellation error.
     bool occupied[3] = {};
     const Source *tilted = nullptr;
+    const Source *flush = nullptr;
+    double largest_gap = 0.0;
     for (size_t i = split; i < sources.size(); ++i) {
 	const Source &b = sources[i];
 	ON_SimpleArray<int> candidates;
@@ -248,21 +256,33 @@ contact_frame(const std::vector<Source> &sources, int split,
 		!a.ContainsSupport(b, tol) || !b.ContainsSupport(a, tol))
 		continue;
 	    const int axis = a.normal.MaximumCoordinateIndex();
-	    if (fabs(a.normal[axis]) >= 1.0 - ON_EPSILON)
+	    if (fabs(a.normal[axis]) >= 1.0 - ON_EPSILON) {
 		occupied[axis] = true;
-	    else if (!tilted || a.normal.MaximumCoordinate() < tilted->normal.MaximumCoordinate())
+		// Even axis-aligned supports can differ by roundoff.
+		// The polygon difference then builds a wall too thin
+		// to represent with valid OpenNURBS line segments.
+		const double gap = a.SupportGap(b);
+		if (gap > largest_gap) {
+		    largest_gap = gap;
+		    flush = &a;
+		}
+	    } else if (!tilted || a.normal.MaximumCoordinate() < tilted->normal.MaximumCoordinate())
 		tilted = &a;
 	}
     }
     ContactFrame frame;
-    if (!tilted)
+    frame.plane = tilted ? tilted : flush;
+    if (!frame.plane)
 	return frame;
+    frame.offset = frame.plane->map.m_southwest - origin;
+    const auto &normal = frame.plane->normal;
+    if (!tilted) {
+	frame.axis = normal.MaximumCoordinateIndex();
+	return frame;
+    }
 
     // Bound amplification of the coordinate error by a factor of two.
     const double minimum_component = 0.5;
-    const auto &normal = tilted->normal;
-    frame.plane = tilted;
-    frame.offset = tilted->map.m_southwest - origin;
     for (int i = 0; i < 3; ++i) {
 	if (!occupied[i] && fabs(normal[i]) >= minimum_component &&
 	    (frame.axis < 0 || fabs(normal[i]) > fabs(normal[frame.axis])))
