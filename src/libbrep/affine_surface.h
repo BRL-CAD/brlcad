@@ -191,6 +191,27 @@ affine_planar_surface_mapping(
     return true;
 }
 
+
+// For a straight UV span on a bilinear patch, the departure from
+// its chord is D * du * dv * t * (t - 1), where D is the fourth
+// corner residual and du,dv are normalized parameter changes.
+// The maximum is at the midpoint and decreases on every subspan.
+static inline bool
+straight_bilinear_lift(const ON_Surface &surface, const ON_Curve &trim)
+{
+    AffinePlanarSurface map;
+    double error;
+    if (trim.Degree() != 1 || trim.SpanCount() != 1 ||
+	!affine_planar_surface_mapping(&surface, map, ON_DBL_MAX, &error))
+	return false;
+    const ON_3dVector delta = trim.PointAtEnd() - trim.PointAtStart();
+    const double du = delta.x / map.m_u_domain.Length();
+    const double dv = delta.y / map.m_v_domain.Length();
+    return error * fabs(du * dv) / 4.0 <= ON_ZERO_TOLERANCE &&
+	(error <= ON_ZERO_TOLERANCE || surface.IsPlanar(nullptr, ON_ZERO_TOLERANCE));
+}
+
+
 // On a planar bilinear patch the fourth corner can miss the
 // parallelogram defined by the other three. In normalized parameters
 // the omitted term is exactly u*v times that corner discrepancy.

@@ -610,6 +610,17 @@ check_bilinear_rim()
     double error;
     if (!affine_planar_surface_mapping(&patch, map, tolerance, &error))
 	return 1;
+    // The entire diagonal bends, but a short piece follows its chord
+    // to roundoff. An isoparametric line is straight at either scale.
+    const ON_2dPoint start(map.m_u_domain.Min(), map.m_v_domain.Min());
+    const ON_2dPoint end(map.m_u_domain.Max(), map.m_v_domain.Max());
+    const ON_2dPoint local = start + (end - start) * sqrt(ON_ZERO_TOLERANCE / offset);
+    if (straight_bilinear_lift(patch, ON_LineCurve(start, end)) ||
+	!straight_bilinear_lift(patch, ON_LineCurve(start, local)) ||
+	!straight_bilinear_lift(patch, ON_LineCurve(start, ON_2dPoint(start.x, end.y)))) {
+	bu_log("Incorrect chord bound on a planar bilinear patch\n");
+	return 1;
+    }
     const double beyond = 2.0 * tolerance / offset;
     const ON_LineCurve extension(ON_2dPoint(map.m_u_domain.Min(), map.m_v_domain.Max()),
 	ON_2dPoint(map.m_u_domain.ParameterAt(beyond), map.m_v_domain.Max()));

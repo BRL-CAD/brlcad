@@ -42839,8 +42839,8 @@ replace_boolean_line_trim(ON_Brep &trial, const ON_BrepTrim &trim,
     for (const BooleanLineSpan &span : spans) {
 	ON_BrepEdge &side = trial.m_E[span.edge];
 	const ON_2dPoint next = first + (final - first) * span.end;
-	// Affine lift and straight model segments make this a
-	// bound on the complete replacement, in either direction.
+	// The caller checked that the lift follows its chord to
+	// roundoff, including on every subspan.
 	if (!(trim.SurfaceOf()->PointAt(previous.x, previous.y).DistanceTo(
 		side.PointAt(side.Domain()[span.backwards])) <= tolerance) ||
 	    !(trim.SurfaceOf()->PointAt(next.x, next.y).DistanceTo(
@@ -42886,10 +42886,8 @@ match_boolean_linear_cycle(ON_Brep &brep, const std::vector<int> &edges,
     for (int index : edges) {
 	const ON_BrepEdge &edge = brep.m_E[index];
 	const ON_BrepTrim &trim = *edge.Trim(0);
-	AffinePlanarSurface map;
 	if (edge.Degree() != 1 || edge.SpanCount() != 1 ||
-	    trim.Degree() != 1 || trim.SpanCount() != 1 ||
-	    !affine_planar_surface_mapping(trim.SurfaceOf(), map) ||
+	    !trim.SurfaceOf() || !straight_bilinear_lift(*trim.SurfaceOf(), trim) ||
 	    !boolean_planar_spans_agree(trim, trim))
 	    return false;
 	const ON_3dVector line = edge.PointAtEnd() - edge.PointAtStart();
