@@ -1,0 +1,19 @@
+units mm;
+
+joint turret_yaw {
+    arc = tank/turret;
+    location = (0, 0, 0);
+    rotate {
+        direction = (0, 0, 1);
+        limits = -180, 180, 0;
+    }
+};
+
+joint barrel_pitch {
+    arc = tank/turret/gun;
+    location = (254, 0, 127);
+    rotate {
+        direction = (0, 1, 0);
+        limits = -10, 20, 0;
+    }
+};

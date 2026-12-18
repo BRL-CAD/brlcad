@@ -1,0 +1,55 @@
+units mm;
+
+joint left_arm {
+    arc = man.g/limbs.r/left_arm.c;
+    location = (-1.3, 0, 0);
+    rotate {
+        direction = (0, 0, 1);
+        limits = 0, 95, 0;
+    }
+};
+
+joint right_arm {
+    arc = man.g/limbs.r/right_arm.c;
+    location = (1.3, 0, 0);
+    rotate {
+        direction = (0, 0, 1);
+        limits = -95, 0, 0;
+    }
+};
+
+joint left_leg {
+    arc = man.g/limbs.r/left_leg.c;
+    location = (-0.5, -2, 0);
+    rotate {
+        direction = (1, 0, 0);
+        limits = -30, 30, 0;
+    }
+};
+
+joint right_leg {
+    arc = man.g/limbs.r/right_leg.c;
+    location = (0.5, -2, 0);
+    rotate {
+        direction = (1, 0, 0);
+        limits = -30, 30, 0;
+    }
+};
+
+joint neck {
+    arc = man.g/neck.c;
+    location = (0, 1, 0);
+    rotate {
+        direction = (0, 0, 1);
+        limits = -20, 20, 0;
+    }
+};
+
+joint head {
+    arc = man.g/neck.c/head.c;
+    location = (0, 2, 0);
+    rotate {
+        direction = (1, 0, 0);
+        limits = -25, 25, 0;
+    }
+};

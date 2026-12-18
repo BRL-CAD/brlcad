@@ -245,6 +245,19 @@ if(BRLCAD_INSTALL_EXAMPLE_GEOMETRY)
   brlcad_adddata(earth.png db)
 endif(BRLCAD_INSTALL_EXAMPLE_GEOMETRY)
 
+set(joint_example_files
+  joints/joint-demo.mged
+  joints/ktank.apng
+  joints/ktank.jnt
+  joints/woodsman-setup.mged
+  joints/woodsman.apng
+  joints/woodsman.jnt
+)
+cmakefiles(${joint_example_files})
+if(BRLCAD_INSTALL_EXAMPLE_GEOMETRY)
+  brlcad_adddata(joint_example_files db/joints)
+endif()
+
 foreach(g_input ${G_BENCHMARK_MODELS})
   g_target(${g_input} "BRL-CAD Geometry Models/Benchmark")
 endforeach(g_input ${G_BENCHMARK_MODELS})

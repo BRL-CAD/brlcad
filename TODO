@@ -719,13 +719,6 @@ lookup check to ensure none are missing.
   interface, but conceivably should get updated when joint objects can
   describe everything in the old text files.
 
-* create a joint articulation (manually is good, automatic is better)
-  for the tin woodsman so he can move his arms, legs, neck, and head.
-
-* create a joint articulation (manually is good, automatic is probably
-  impossible) for ktank so the turret can spin and the gun barrel may
-  be raised up/down within a given range.
-
 * need ability to report the smallest feature in a given hierarchy
   (smallest edge?) and/or largest error in a given boundary model
   (largest edge gap or distance between two points that should be

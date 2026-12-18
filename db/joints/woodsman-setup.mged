@@ -1,0 +1,17 @@
+proc woodsman_setup {} {
+    if {[exists neck.c]} {
+        return
+    }
+
+    g left_arm.c e.2 e.3
+    g right_arm.c e.4 e.5
+    g left_leg.c e.6 e.7
+    g right_leg.c e.8 e.9
+
+    cp limbs.r head.r
+    adjust head.r tree {l e.1}
+    adjust limbs.r tree {u {u {l left_arm.c} {l right_arm.c}} {u {l left_leg.c} {l right_leg.c}}}
+    g head.c head.r funnel.r
+    g neck.c collar.r head.c
+    adjust man.g tree {u {l torso.r} {u {l limbs.r} {l neck.c}}}
+}

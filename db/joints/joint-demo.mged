@@ -1,0 +1,112 @@
+namespace eval joint_demo {
+    variable inputs [file dirname [file normalize [info script]]]
+}
+
+proc joint_demo::render {rt database root pixels stem} {
+    set view $stem.sh
+    set image $stem.png
+    file delete -- $view $image
+    saveview $view
+
+    set channel [open $view r]
+    try {
+        set script [read $channel]
+    } finally {
+        close $channel
+    }
+    if {![regexp {<<EOF\n(.*)\nEOF\n?$} $script whole commands]} {
+        error "Cannot read rt commands from $view"
+    }
+    exec $rt -M -B -P1 -C 34/43/54 -s $pixels -o $image $database $root << $commands 2> $stem.log
+    if {![file isfile $image] || [file size $image] == 0} {
+        error "rt did not produce $image; see $stem.log"
+    }
+    return $image
+}
+
+proc joint_demo::run {model {frames 24} {pixels 384}} {
+    variable inputs
+    if {![string is integer -strict $frames] || $frames < 4 || $frames % 2 != 0} {
+        error "Use an even frame count of at least four"
+    }
+
+    set database [file normalize [opendb]]
+    set bindir [file dirname [info nameofexecutable]]
+    set suffix ""
+    if {$::tcl_platform(platform) eq "windows"} {
+        set suffix .exe
+    }
+    set rt [file join $bindir rt$suffix]
+    set icv [file join $bindir icv$suffix]
+
+    switch -- $model {
+        woodsman {
+            source [file join $inputs woodsman-setup.mged]
+            woodsman_setup
+            set root man.g
+            set camera {80 70 190}
+            set magnification 1.05
+            set peak_pose {left_arm 85 right_arm -50 left_leg 28 right_leg -22 neck 16 head -22}
+        }
+        ktank {
+            if {$frames % 8 != 0} {
+                error "Use a frame count divisible by eight to sample both ktank pitch limits in each half"
+            }
+            set half_frames [expr {$frames / 2}]
+            set root tank
+            set camera {55 25}
+            set magnification 0.95
+            set max_elevation 20
+            set max_depression 10
+        }
+        default { error "Unknown joint example: $model" }
+    }
+
+    set message [joint load -m [file join $inputs $model.jnt]]
+    if {$message ne ""} {
+        error $message
+    }
+    set loaded [regexp -all -inline {\S+} [joint list]]
+
+    Z
+    draw $root
+    ae {*}$camera
+    zoom $magnification
+
+    set images {}
+    for {set frame 0} {$frame < $frames} {incr frame} {
+        if {$model eq "ktank"} {
+            set yaw [expr {360.0 * max(0, $frame - $half_frames) / $half_frames}]
+            if {$yaw > 180} {
+                set yaw [expr {$yaw - 360}]
+            }
+            set pitch_wave [expr {sin(2 * acos(-1) * ($frame % $half_frames) / $half_frames)}]
+            set pitch [expr {$pitch_wave * ($pitch_wave < 0 ? $max_depression : $max_elevation)}]
+            set frame_pose [dict create turret_yaw $yaw barrel_pitch $pitch]
+        } else {
+            set phase [expr {2 * acos(-1) * $frame / $frames}]
+            set fraction [expr {(1 - cos($phase)) / 2}]
+            set frame_pose [dict map {name angle} $peak_pose {expr {$angle * $fraction}}]
+        }
+        if {$frame == 0 && [lsort $loaded] ne [lsort [dict keys $frame_pose]]} {
+            error "Unexpected joints loaded: $loaded"
+        }
+        dict for {name angle} $frame_pose {
+            set message [joint move $name $angle]
+            if {$message ne ""} {
+                error $message
+            }
+        }
+        set stem [format "%s-%03d" $model $frame]
+        lappend images [render $rt $database $root $pixels $stem]
+    }
+
+    joint reject -m
+    render $rt $database $root $pixels $model-restored
+
+    set animation $model.apng
+    file delete -- $animation
+    exec $icv anim add $animation {*}$images 2> $model-animation.log
+    exec $icv anim set-fps $animation 12
+    puts "Joint demo complete: $animation"
+}

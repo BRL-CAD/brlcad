@@ -19,6 +19,8 @@ joint subcommand [args]
 
 The *joint* command manages kinematic joint and constraint data used to describe articulated geometry models. Joints define degrees of freedom between parts, and constraints restrict that motion.
 
+This command reads legacy text definitions. Joint moves are stored as animation transforms for the open database, not as edits to the geometry. Use *saveview* to export a posed raytrace script before closing MGED. The experimental *joint2* command instead operates on database joint primitives.
+
 === Subcommands
 
 [cols="1,2,3"]
@@ -31,7 +33,7 @@ The *joint* command manages kinematic joint and constraint data used to describe
 
 |`accept`
 |[joints]
-|Accept (commit) a series of joint moves.
+|Use the current pose as the baseline for subsequent rejects.
 
 |`debug`
 |[hex code]
@@ -47,10 +49,10 @@ The *joint* command manages kinematic joint and constraint data used to describe
 
 |`list`
 |[names]
-|List the currently loaded joint objects.
+|List the currently loaded joint definitions.
 
 |`load`
-|file_name
+|[-m] file_name
 |Load joint and constraint definitions from a file.
 
 |`mesh`
@@ -82,50 +84,82 @@ The *joint* command manages kinematic joint and constraint data used to describe
 [[examples]]
 == EXAMPLES
 
-.Load a joint file
-====
-[source,console]
+[discrete]
+=== Articulate the Tin Woodsman
+
+The sample databases are distributed in `share/db` and the joint example files in `share/db/joints` (or `db/joints` in the source tree). Work in a scratch directory with a writable copy of `woodsman.g`. In these commands, `examples` is the path to the `joints` directory.
+
+[source,tcl]
 ----
-mged> joint load arm_joints.jnt
+source examples/woodsman-setup.mged
+woodsman_setup
+draw man.g
+ae 80 70 190
+joint load -m examples/woodsman.jnt
+joint list
+joint move left_arm 60
+joint move head -15
+redraw man.g
+saveview woodsman-posed.sh
+joint reject
+redraw man.g
 ----
 
-Loads joint definitions from `arm_joints.jnt`.
-====
+The setup groups the existing shapes into limbs, neck and head without changing their rest positions. The `-m` option skips the grip mesh on load; these examples do not use grips. Run the saved view with `sh woodsman-posed.sh` where `rt` is on the executable search path, or use the batch example below to render PNGs directly on Windows or Unix.
 
-.List joints
-====
-[source,console]
-----
-mged> joint list
-----
+[discrete]
+=== Articulate ktank
 
-Lists all currently loaded joints.
-====
+In `ktank.g`, the existing `tank/turret/gun` hierarchy already separates the moving parts. The sample definition uses a parent joint for turret yaw and a child joint for barrel pitch. Its pivots and limits are for demonstrating the sample geometry, not mechanical or collision constraints.
 
-.Move a joint
-====
-[source,console]
+[source,tcl]
 ----
-mged> joint move elbow_joint 45
-----
-
-Sets the `elbow_joint` position parameter to 45.
-====
-
-.Accept the current joint positions
-====
-[source,console]
-----
-mged> joint accept
+draw tank
+ae 55 25
+joint load -m examples/ktank.jnt
+joint move turret_yaw 40
+joint move barrel_pitch 12
+redraw tank
+saveview ktank-posed.sh
+joint reject
+redraw tank
 ----
 
-Commits all pending joint moves to the model.
-====
+Each `arc` is the path to the moving assembly. `location` gives the pivot in the declared length units; `direction` gives the rotation axis. `limits` lists the minimum, maximum, and initial angle in degrees. For example, `ktank.jnt` contains:
+
+[source]
+----
+units mm;
+
+joint barrel_pitch {
+    arc = tank/turret/gun;
+    location = (254, 0, 127);
+    rotate {
+        direction = (0, 1, 0);
+        limits = -10, 20, 0;
+    }
+};
+----
+
+[discrete]
+=== Render an animation
+
+From MGED, opened on the scratch database as above:
+
+[source,tcl]
+----
+source examples/joint-demo.mged
+joint_demo::run woodsman
+----
+
+Use `joint_demo::run ktank 64` instead when `ktank.g` is open. The ktank animation first sweeps the barrel through both pitch limits with the turret stationary, then repeats the sweep during one complete turret turn. The script controls the timing by setting each joint angle for every frame with `joint move`. It saves each pose with `saveview`, raytraces with `rt`, then assembles the frames using `icv anim`. It writes numbered PNGs, saved views, and a looping APNG in the current directory. Run it in a scratch directory; it replaces files with its output names. Optional arguments set the frame count (even, at least four; divisible by eight for ktank to sample both pitch limits in each half; default 24) and image size in pixels (default 384).
+
+Open `woodsman.apng` or `ktank.apng` from the example directory in a browser that supports animated PNG to see the motion without running MGED. These are also the visual regression controls. To regenerate them, run `joint_demo::run woodsman 16 224` or `joint_demo::run ktank 64 224` in the corresponding database.
 
 [[see_also]]
 == SEE ALSO
 
-*constraint*(nged)
+*constraint*(nged), *joint2*(nged), *saveview*(nged), *rt*(1), *icv*(1)
 
 
 [[author]]
