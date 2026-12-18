@@ -3280,19 +3280,26 @@ untransformed_primitive(struct rt_db_internal &internal, const union tree *leaf,
 
 
 static bool
-read_validated_arb(rt_arb_internal &shape, const union tree *leaf,
-    const struct db_i *dbip, const struct bn_tol *tol)
+read_arb_vertices(rt_arb_internal &shape, const union tree *leaf, const db_i *dbip)
 {
     struct rt_db_internal internal;
     if (!untransformed_primitive(internal, leaf, dbip, DB5_MINORTYPE_BRLCAD_ARB8))
 	return false;
     const auto *arb = static_cast<const rt_arb_internal *>(internal.idb_ptr);
     const bool valid = internal.idb_type == ID_ARB8 && arb &&
-	arb->magic == RT_ARB_INTERNAL_MAGIC && !rt_arb_validate(NULL, arb, tol, NULL);
+	arb->magic == RT_ARB_INTERNAL_MAGIC;
     if (valid)
 	shape = *arb;
     rt_db_free_internal(&internal);
     return valid;
+}
+
+
+static bool
+read_validated_arb(rt_arb_internal &shape, const union tree *leaf,
+    const struct db_i *dbip, const struct bn_tol *tol)
+{
+    return read_arb_vertices(shape, leaf, dbip) && !rt_arb_validate(NULL, &shape, tol, NULL);
 }
 
 
@@ -3953,6 +3960,61 @@ arb_share_segment(const rt_arb_internal &a, const rt_arb_internal &b)
 }
 
 
+// Two cutters meeting along an edge can leave a nonmanifold
+// intermediate. If the next cutter crosses that edge, apply it
+// between the two. Bounds select an order only. Keep all three
+// operands intact and use the original expression as a fallback.
+static const union tree *
+cut_across_contact(const union tree *node, const db_i *dbip, const bn_tol *tol,
+    std::list<union tree> &path)
+{
+    const union tree *middle = node->tr_b.tb_left;
+    if (!tol || !middle || middle->tr_op != OP_SUBTRACT)
+	return nullptr;
+    const union tree *first = middle->tr_b.tb_left;
+    if (!first || first->tr_op != OP_SUBTRACT)
+	return nullptr;
+
+    rt_arb_internal left, tool, last;
+    ON_BoundingBox bounds;
+    plane_t planes[6];
+    if (!read_validated_arb(tool, middle->tr_b.tb_right, dbip, tol) ||
+	!_rt_arb8_brep_planes(planes, &tool, tol) ||
+	!read_arb_vertices(left, first->tr_b.tb_right, dbip) ||
+	!validated_arb_bounds(bounds, node->tr_b.tb_right, dbip, tol, &last))
+	return nullptr;
+
+    for (const auto &plane : planes) {
+	const auto distance = [&](const point_t v) { return DIST_PNT_PLANE(v, plane); };
+	if (std::any_of(std::begin(left.pt), std::end(left.pt),
+		[&](const point_t v) { return distance(v) < -ON_ZERO_TOLERANCE; }))
+	    continue;
+
+	// The earlier cut may still need ARB repair. Use its vertices
+	// only to suggest a shared edge on the finite supporting face.
+	ON_3dPointArray contact;
+	for (const auto &v : left.pt) {
+	    if (distance(v) <= ON_ZERO_TOLERANCE &&
+		std::all_of(std::begin(planes), std::end(planes),
+		    [&](const plane_t p) { return DIST_PNT_PLANE(v, p) <= ON_ZERO_TOLERANCE; }))
+		contact.Append(ON_3dPoint(v));
+	}
+	if (contact.Count() != 2 || contact[0].DistanceTo(contact[1]) <= tol->dist ||
+	    !bounds.IsPointIn(contact[0]) || !bounds.IsPointIn(contact[1]))
+	    continue;
+
+	bool inside = false, outside = false;
+	for (const auto &v : last.pt) {
+	    inside |= distance(v) < -ON_ZERO_TOLERANCE;
+	    outside |= distance(v) > ON_ZERO_TOLERANCE;
+	}
+	if (inside && outside)
+	    return apply_cuts(first, {middle->tr_b.tb_right, node->tr_b.tb_right}, path);
+    }
+    return nullptr;
+}
+
+
 // ARBs with a shared end plane can cut the same curve twice. Resolve
 // their common boundary on the polyhedra. Bounds choose an evaluation
 // order only. Both operations still use both complete solids.
@@ -4587,6 +4649,9 @@ conv_tree(
 		const union tree *ordered = planar;
 		if (!ordered && t->tr_op == OP_SUBTRACT && chain_trial)
 		    ordered = ordered_subtractions(t, dbip, tol, CutOrder::ShellFirst, path);
+		const bool shell_first = ordered && !planar;
+		if (!ordered && t->tr_op == OP_SUBTRACT && chain_trial)
+		    ordered = cut_across_contact(t, dbip, tol, path);
 		if (ordered)
 		    difference = *ordered;
 		const bool grouped = t->tr_op != OP_UNION && !ordered &&
@@ -4622,7 +4687,7 @@ conv_tree(
 		    trial.prefer_planar = state.prefer_planar || planar || shared;
 		    // The first node built on the left spine is the shell.
 		    // Limit the profile convention to its two direct leaves.
-		    if (ordered && !planar)
+		    if (shell_first)
 			trial.shell_pair = &path.front();
 		    if (ordered || clipped)
 			trial.retrying_exact = true;

@@ -1148,6 +1148,13 @@ endforeach()
 # other its four sides come from three different faces.
 add_brep_boolean_fixture(brep_boolean_tapered_notch)
 foreach(side a g)
+  # In source order the second tool touches the first along an
+  # edge that the final cut crosses.
+  add_brep_boolean_success_case(
+    brep_boolean_edge_contact_${side} brep_boolean_clip_return ${side}_contact.r
+    --require-trim-closure --check-trim-loops
+    --require-material-match --ray-tolerance 0.000005
+  )
   add_brep_boolean_success_case(
     brep_boolean_crossed_return_${side} brep_boolean_clip_return ${side}_cross.r
     --require-trim-closure --check-trim-loops
