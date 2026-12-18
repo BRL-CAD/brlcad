@@ -41391,7 +41391,7 @@ expand_boolean_planar_output_support(
 }
 
 
-struct BooleanUnionEvidence {
+struct BooleanEvaluationEvidence {
     BooleanWallPairs projected_planes;
     BooleanShellOverlaps overlaps;
     bool second_spans_shells = false;
@@ -41453,7 +41453,7 @@ struct BooleanRimRecovery {
 
 
 static int
-finalize_boolean_output(ON_Brep *brep, BooleanUnionEvidence *evidence = nullptr,
+finalize_boolean_output(ON_Brep *brep, BooleanEvaluationEvidence *evidence = nullptr,
     BooleanRimRecovery *recovery = nullptr)
 {
     if (brep == NULL) {
@@ -41515,7 +41515,8 @@ finalize_boolean_output(ON_Brep *brep, BooleanUnionEvidence *evidence = nullptr,
 	    // alone does not imply that a section endpoint moved.
 	    if (evidence) {
 		evidence->displaced_trim = boolean_maximum_trim_gap(*brep) > INTERSECTION_TOL;
-		if (reason == BREP_BOOLEAN_FAILURE_REASON_UNMATCHED_EDGE) {
+		if (reason == BREP_BOOLEAN_FAILURE_REASON_UNMATCHED_EDGE ||
+		    reason == BREP_BOOLEAN_FAILURE_REASON_AMBIGUOUS_EDGE_MATCH) {
 		    std::vector<int> edges, vertices;
 		    std::vector<bool> reversed;
 		    evidence->naked_cycle = collect_boolean_naked_edge_cycle(brep,
@@ -43977,7 +43978,7 @@ struct BooleanAssembly {
     }
 
     int Build(ON_Brep *evaluated_brep, BooleanTrimmedFaces &trimmed,
-	BooleanSharedTopology &shared_topology, BooleanUnionEvidence *evidence,
+	BooleanSharedTopology &shared_topology, BooleanEvaluationEvidence *evidence,
 	BooleanRimRecovery *recovery = nullptr) const;
 };
 
@@ -44012,7 +44013,7 @@ evaluate_boolean(ON_Brep *evaluated_brep, const ON_Brep *brep1,
     const ON_Brep *brep2, op_type operation,
     double max_corner_motion = BREP_EDGE_MISS_TOLERANCE,
     BrepBooleanStrategy strategy = BrepBooleanStrategy::General,
-    BooleanUnionEvidence *evidence = nullptr, const BooleanWallPairs *resolve_planes = nullptr,
+    BooleanEvaluationEvidence *evidence = nullptr, const BooleanWallPairs *resolve_planes = nullptr,
     double edge_tolerance = INTERSECTION_TOL)
 {
     brep_boolean_forget(*evaluated_brep);
@@ -44330,7 +44331,7 @@ evaluate_boolean(ON_Brep *evaluated_brep, const ON_Brep *brep1,
 
 int
 BooleanAssembly::Build(ON_Brep *evaluated_brep, BooleanTrimmedFaces &trimmed,
-    BooleanSharedTopology &shared_topology, BooleanUnionEvidence *evidence,
+    BooleanSharedTopology &shared_topology, BooleanEvaluationEvidence *evidence,
     BooleanRimRecovery *recovery) const
 {
     const int face_count1 = brep1->m_F.Count();
@@ -45317,7 +45318,7 @@ boolean_in_order(ON_Brep *evaluated_brep, const ON_Brep *brep1,
 	double side_tolerance = BOOLEAN_TRIM_REFINEMENT * section_tolerance;
 	bool refine_section = false;
 	bool refine_edges = false;
-	BooleanUnionEvidence evidence;
+	BooleanEvaluationEvidence evidence;
 	try {
 	    // A planar subtree inside a curved expression normally keeps
 	    // its original parameterization. Resolve distinct supporting
@@ -45447,9 +45448,22 @@ boolean_in_order(ON_Brep *evaluated_brep, const ON_Brep *brep1,
 	    // rims. A general reclip can leave unrelated slivers behind
 	    // if it also tightens assembly throughout the solid.
 	    const double edge_tolerance = rim_pair ? BOOLEAN_REFINED_TRIM_TOL : INTERSECTION_TOL;
+	    BooleanEvaluationEvidence cut;
 	    status = evaluate_boolean(evaluated_brep, brep1, brep2, operation,
 		BREP_EDGE_MISS_TOLERANCE, BrepBooleanStrategy::Polyhedral,
-		nullptr, nullptr, edge_tolerance);
+		operation == BOOLEAN_DIFF ? &cut : nullptr, nullptr, edge_tolerance);
+	    if (status == BREP_BOOLEAN_INDETERMINATE && cut.naked_cycle &&
+		(failure->reason == BREP_BOOLEAN_FAILURE_REASON_UNMATCHED_EDGE ||
+		 failure->reason == BREP_BOOLEAN_FAILURE_REASON_OPEN_SSI_MISSING_MATE)) {
+		// A single open loop can belong to a stranded face or
+		// bound a missing patch. Refine the traces and assembly
+		// together before deciding which surface owns the loop.
+		const double tolerance = BOOLEAN_TRIM_REFINEMENT * BOOLEAN_REFINED_TRIM_TOL;
+		BooleanEvaluationScope rejoin(failure, tolerance, tolerance);
+		boolean_arc_tolerance = tolerance;
+		status = evaluate_boolean(evaluated_brep, brep1, brep2, operation,
+		    BREP_EDGE_MISS_TOLERANCE, BrepBooleanStrategy::General, nullptr, nullptr, tolerance);
+	    }
 	}
 	if (status == BREP_BOOLEAN_INDETERMINATE && refine_cut &&
 	    failure->reason == BREP_BOOLEAN_FAILURE_REASON_OPEN_SSI_MISSING_MATE)
