@@ -39,10 +39,40 @@ FindLoops(ON_Brep **b, const ON_Line *revaxis, fastf_t ang,
 	const struct bn_tol *tol, int *profile_loop_count)
 {
     std::vector<ON_SimpleArray<ON_Curve *> > loops;
-    size_t outer_index = 0;
-    if (!rt_sketch_brep_order_loops(**b, tol, &loops, &outer_index)) {
-	bu_log("rt_revolve_brep: sketch segments do not form closed loops!\n");
+    std::vector<bool> closed;
+    if (!rt_sketch_brep_order_chains(**b, tol, &loops, &closed)) {
+	bu_log("rt_revolve_brep: sketch segments do not form profile chains\n");
 	return false;
+    }
+
+    const double tolerance = (tol && tol->dist > 0.0) ?
+	tol->dist : RT_LEN_TOL;
+    const ON_3dVector axis_direction = revaxis->Direction();
+    const double axis_squared = axis_direction * axis_direction;
+    if (axis_squared <= ON_ZERO_TOLERANCE)
+	return false;
+    const auto axis_projection = [&](const ON_3dPoint &point) {
+	const double parameter = ((point - revaxis->from) * axis_direction) /
+	    axis_squared;
+	return revaxis->from + parameter * axis_direction;
+    };
+
+    size_t outer_index = 0;
+    double largest_diagonal = -1.0;
+    for (size_t i = 0; i < loops.size(); ++i) {
+	ON_BoundingBox bounds;
+	for (int j = 0; j < loops[i].Count(); ++j)
+	    loops[i][j]->GetBoundingBox(bounds, true);
+	if (!closed[i]) {
+	    bounds.Set(axis_projection(loops[i][0]->PointAtStart()), true);
+	    bounds.Set(axis_projection(
+		loops[i][loops[i].Count() - 1]->PointAtEnd()), true);
+	}
+	const double diagonal = bounds.Diagonal().Length();
+	if (diagonal > largest_diagonal) {
+	    largest_diagonal = diagonal;
+	    outer_index = i;
+	}
     }
 
     for (size_t i = 0; i < loops.size(); ++i) {
@@ -53,6 +83,22 @@ FindLoops(ON_Brep **b, const ON_Line *revaxis, fastf_t ang,
 		delete segment;
 		delete poly_curve;
 		return false;
+	    }
+	}
+	if (!closed[i]) {
+	    const ON_3dPoint start = poly_curve->PointAtStart();
+	    const ON_3dPoint end = poly_curve->PointAtEnd();
+	    const ON_3dPoint end_axis = axis_projection(end);
+	    const ON_3dPoint start_axis = axis_projection(start);
+	    const ON_3dPoint closure[] = {end, end_axis, start_axis, start};
+	    for (size_t j = 0; j < 3; ++j) {
+		if (closure[j].DistanceTo(closure[j + 1]) <= tolerance)
+		    continue;
+		if (!poly_curve->Append(new ON_LineCurve(closure[j],
+			closure[j + 1]))) {
+		    delete poly_curve;
+		    return false;
+		}
 	    }
 	}
 	poly_curve->SynchronizeSegmentDomains();

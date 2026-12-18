@@ -156,72 +156,6 @@ loop_area(const profile_loop &loop)
 
 
 static bool
-order_profile_chains(ON_Brep &curve_owner, const struct bn_tol *tol,
-    std::vector<ON_SimpleArray<ON_Curve *> > *chains,
-    std::vector<bool> *closed)
-{
-    /* Sketch storage order is not topological order.  Grow both ends of each
-     * chain so closed loops and profiles intentionally open toward the axis
-     * are handled without modifying the referenced SKETCH. */
-    const double tolerance = tol->dist > 0.0 ? tol->dist : RT_LEN_TOL;
-    const int curve_count = curve_owner.m_C3.Count();
-    std::vector<bool> used((size_t)curve_count, false);
-    chains->clear();
-    closed->clear();
-
-    for (int first_index = 0; first_index < curve_count; ++first_index) {
-	if (used[(size_t)first_index])
-	    continue;
-	chains->emplace_back();
-	ON_SimpleArray<ON_Curve *> &chain = chains->back();
-	chain.Append(curve_owner.m_C3[first_index]);
-	used[(size_t)first_index] = true;
-
-	bool extended = true;
-	while (extended) {
-	    extended = false;
-	    const ON_3dPoint end = chain[chain.Count() - 1]->PointAtEnd();
-	    for (int i = 0; i < curve_count; ++i) {
-		if (used[(size_t)i])
-		    continue;
-		ON_Curve *candidate = curve_owner.m_C3[i];
-		if (end.DistanceTo(candidate->PointAtStart()) <= tolerance ||
-		    (end.DistanceTo(candidate->PointAtEnd()) <= tolerance &&
-		    candidate->Reverse())) {
-		    chain.Append(candidate);
-		    used[(size_t)i] = true;
-		    extended = true;
-		    break;
-		}
-	    }
-	}
-
-	extended = true;
-	while (extended) {
-	    extended = false;
-	    const ON_3dPoint start = chain[0]->PointAtStart();
-	    for (int i = 0; i < curve_count; ++i) {
-		if (used[(size_t)i])
-		    continue;
-		ON_Curve *candidate = curve_owner.m_C3[i];
-		if (start.DistanceTo(candidate->PointAtEnd()) <= tolerance ||
-		    (start.DistanceTo(candidate->PointAtStart()) <= tolerance &&
-		    candidate->Reverse())) {
-		    chain.Insert(0, candidate);
-		    used[(size_t)i] = true;
-		    extended = true;
-		    break;
-		}
-	    }
-	}
-	closed->push_back(chain[0]->PointAtStart().DistanceTo(
-	    chain[chain.Count() - 1]->PointAtEnd()) <= tolerance);
-    }
-    return !chains->empty();
-}
-
-
-static bool
 sample_profile(const struct rt_revolve_internal *revolve,
     const struct bg_tess_tol *ttol, const struct bn_tol *tol,
     std::vector<profile_loop> *loops, size_t *outer_loop,
@@ -248,7 +182,7 @@ sample_profile(const struct rt_revolve_internal *revolve,
 
     std::vector<ON_SimpleArray<ON_Curve *> > ordered;
     std::vector<bool> closed;
-    if (!order_profile_chains(curve_owner, tol, &ordered, &closed))
+    if (!rt_sketch_brep_order_chains(curve_owner, tol, &ordered, &closed))
 	return false;
 
     ON_BoundingBox bounds;

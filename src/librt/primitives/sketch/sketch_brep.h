@@ -16,6 +16,7 @@
 #ifndef LIBRT_PRIMITIVES_SKETCH_SKETCH_BREP_H
 #define LIBRT_PRIMITIVES_SKETCH_SKETCH_BREP_H
 
+#include <algorithm>
 #include <vector>
 
 
@@ -28,68 +29,85 @@ enum rt_sketch_brep_curve_status {
 
 
 static inline bool
-rt_sketch_brep_order_loops(ON_Brep &brep, const struct bn_tol *tol,
-	std::vector<ON_SimpleArray<ON_Curve *> > *ordered_loops,
-	size_t *outer_loop_index)
+rt_sketch_brep_order_chains(ON_Brep &brep, const struct bn_tol *tol,
+	std::vector<ON_SimpleArray<ON_Curve *> > *ordered_chains,
+	std::vector<bool> *closed_chains)
 {
-    if (!ordered_loops || !outer_loop_index)
+    if (!ordered_chains || !closed_chains)
 	return false;
-    ordered_loops->clear();
+    ordered_chains->clear();
+    closed_chains->clear();
     const double tolerance = (tol && tol->dist > 0.0) ?
 	tol->dist : RT_LEN_TOL;
     const int curve_count = brep.m_C3.Count();
     if (curve_count < 1)
 	return false;
 
-    std::vector<bool> used(curve_count, false);
-    int used_count = 0;
-    while (used_count < curve_count) {
-	int first_index = -1;
-	for (int i = 0; i < curve_count; ++i) {
-	    if (!used[i]) {
-		first_index = i;
-		break;
-	    }
-	}
-	if (first_index < 0)
-	    return false;
+    std::vector<bool> used((size_t)curve_count, false);
+    for (int first_index = 0; first_index < curve_count; ++first_index) {
+	if (used[(size_t)first_index])
+	    continue;
+	ordered_chains->emplace_back();
+	ON_SimpleArray<ON_Curve *> &chain = ordered_chains->back();
+	chain.Append(brep.m_C3[first_index]);
+	used[(size_t)first_index] = true;
 
-	ordered_loops->push_back(ON_SimpleArray<ON_Curve *>());
-	ON_SimpleArray<ON_Curve *> &loop = ordered_loops->back();
-	ON_Curve *first = brep.m_C3[first_index];
-	loop.Append(first);
-	used[first_index] = true;
-	++used_count;
-	const ON_3dPoint start = first->PointAtStart();
-	ON_3dPoint current = first->PointAtEnd();
-	while (current.DistanceTo(start) > tolerance) {
-	    int next_index = -1;
-	    bool reverse = false;
+	bool extended = true;
+	while (extended) {
+	    extended = false;
+	    const ON_3dPoint end = chain[chain.Count() - 1]->PointAtEnd();
 	    for (int i = 0; i < curve_count; ++i) {
-		if (used[i])
+		if (used[(size_t)i])
 		    continue;
 		ON_Curve *candidate = brep.m_C3[i];
-		if (current.DistanceTo(candidate->PointAtStart()) <= tolerance) {
-		    next_index = i;
-		    break;
-		}
-		if (current.DistanceTo(candidate->PointAtEnd()) <= tolerance) {
-		    next_index = i;
-		    reverse = true;
+		if (end.DistanceTo(candidate->PointAtStart()) <= tolerance ||
+		    (end.DistanceTo(candidate->PointAtEnd()) <= tolerance &&
+		    candidate->Reverse())) {
+		    chain.Append(candidate);
+		    used[(size_t)i] = true;
+		    extended = true;
 		    break;
 		}
 	    }
-	    if (next_index < 0)
-		return false;
-	    ON_Curve *next = brep.m_C3[next_index];
-	    if (reverse && !next->Reverse())
-		return false;
-	    loop.Append(next);
-	    used[next_index] = true;
-	    ++used_count;
-	    current = next->PointAtEnd();
 	}
+
+	extended = true;
+	while (extended) {
+	    extended = false;
+	    const ON_3dPoint start = chain[0]->PointAtStart();
+	    for (int i = 0; i < curve_count; ++i) {
+		if (used[(size_t)i])
+		    continue;
+		ON_Curve *candidate = brep.m_C3[i];
+		if (start.DistanceTo(candidate->PointAtEnd()) <= tolerance ||
+		    (start.DistanceTo(candidate->PointAtStart()) <= tolerance &&
+		    candidate->Reverse())) {
+		    chain.Insert(0, candidate);
+		    used[(size_t)i] = true;
+		    extended = true;
+		    break;
+		}
+	    }
+	}
+	closed_chains->push_back(chain[0]->PointAtStart().DistanceTo(
+	    chain[chain.Count() - 1]->PointAtEnd()) <= tolerance);
     }
+    return !ordered_chains->empty();
+}
+
+
+static inline bool
+rt_sketch_brep_order_loops(ON_Brep &brep, const struct bn_tol *tol,
+	std::vector<ON_SimpleArray<ON_Curve *> > *ordered_loops,
+	size_t *outer_loop_index)
+{
+    if (!ordered_loops || !outer_loop_index)
+	return false;
+    std::vector<bool> closed;
+    if (!rt_sketch_brep_order_chains(brep, tol, ordered_loops, &closed))
+	return false;
+    if (std::find(closed.begin(), closed.end(), false) != closed.end())
+	return false;
 
     *outer_loop_index = 0;
     double largest_diagonal = -1.0;

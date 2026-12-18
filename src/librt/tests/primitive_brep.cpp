@@ -448,21 +448,27 @@ check_revolve(const char *name, double angle, int expected_faces)
 static int
 check_open_profile_revolve(void)
 {
-    point2d_t vertices[2] = {{10.0, 0.0}, {10.0, 8.0}};
-    struct line_seg line = {};
-    line.magic = CURVE_LSEG_MAGIC;
-    line.start = 0;
-    line.end = 1;
-    void *segment = &line;
-    int reverse = 0;
+    point2d_t vertices[3] = {
+	{10.0, 0.0}, {12.0, 4.0}, {10.0, 8.0}
+    };
+    struct line_seg lines[2] = {
+	{CURVE_LSEG_MAGIC, 1, 2},
+	{CURVE_LSEG_MAGIC, 1, 0}
+    };
+    void *segments[2] = {&lines[0], &lines[1]};
+    int reverse[2] = {0, 0};
     struct rt_sketch_internal sketch = {};
     sketch.magic = RT_SKETCH_INTERNAL_MAGIC;
-    sketch.vert_count = 2;
+    sketch.vert_count = 3;
     sketch.verts = vertices;
-    sketch.curve.count = 1;
-    sketch.curve.reverse = &reverse;
-    sketch.curve.segment = &segment;
-    return check_revolve_sketch("open-profile REVOLVE", &sketch, 1.75, -1);
+    sketch.curve.count = 2;
+    sketch.curve.reverse = reverse;
+    sketch.curve.segment = segments;
+    int result = check_revolve_sketch("open-profile REVOLVE", &sketch,
+	1.75, 3);
+    result |= check_revolve_sketch("full open-profile REVOLVE", &sketch,
+	2.0 * ON_PI, 1);
+    return result;
 }
 
 
