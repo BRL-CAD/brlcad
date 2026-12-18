@@ -3410,14 +3410,16 @@ check_outer_torus_turn()
     const double offset = 0.1, gap = minor - offset;
     const ON_Plane frame(ON_3dPoint::Origin, ON_3dVector::XAxis, ON_3dVector::YAxis);
     const ON_3dPoint turn(radius - offset, 0.0, std::sqrt((minor - gap) * (minor + gap)));
-    for (bool trimmed : {false, true}) {
+    // A base at the equator must not create point-sized sections
+    // on the neighboring copy of the periodic profile.
+    for (double base : {-minor, -ON_EPSILON, offset}) {
+	const bool trimmed = base < -offset;
 	std::unique_ptr<ON_RevSurface> torus(ON_Torus(frame, major, minor).RevSurfaceForm());
 	if (!torus)
 	    return 1;
 	const ON_Interval arc = torus->Domain(1);
 	if (trimmed && (!torus->Trim(1, ON_Interval(arc.Min(), arc.Mid())) || !torus->Transpose()))
 	    return 1;
-	const double base = trimmed ? -minor : offset;
 	const ON_Plane plane(ON_3dPoint(-offset, 0.0, base), frame.xaxis, frame.yaxis);
 	ON_NurbsSurface wall;
 	if (!ON_Cylinder(ON_Circle(plane, radius), 2.0 * minor).GetNurbForm(wall))

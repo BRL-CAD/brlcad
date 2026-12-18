@@ -11507,16 +11507,13 @@ struct Ring {
     ON_3dVector axis, x, y;
     double major, minor;
 
-    bool load(const ON_Surface *input, double roundoff)
+    bool load_support(const ON_Surface *input, double roundoff)
     {
 	surface = ON_RevSurface::Cast(input);
 	const ON_ArcCurve *profile = surface ? ON_ArcCurve::Cast(surface->m_curve) : nullptr;
 	if (!profile || profile->Dimension() != 3 || !profile->IsValid())
 	    return false;
 	rotation = surface->m_bTransposed ? 1 : 0;
-	if (!surface->IsClosed(rotation) || !surface->m_t.IsIncreasing() ||
-	    std::fabs(surface->m_angle.Length() - 2.0 * ON_PI) > ON_ZERO_TOLERANCE)
-	    return false;
 	arc = &profile->m_arc;
 	axis = surface->m_axis.Direction();
 	if (!axis.Unitize())
@@ -11529,6 +11526,13 @@ struct Ring {
 	    return false;
 	y = ON_CrossProduct(axis, x);
 	return ON_CrossProduct(arc->plane.zaxis, y).Length() * minor <= roundoff;
+    }
+
+    bool load(const ON_Surface *input, double roundoff)
+    {
+	return load_support(input, roundoff) && surface->IsClosed(rotation) &&
+	    surface->m_t.IsIncreasing() &&
+	    std::fabs(surface->m_angle.Length() - 2.0 * ON_PI) <= ON_ZERO_TOLERANCE;
     }
 
     ON_3dVector seam() const
@@ -11752,7 +11756,7 @@ brep_boolean_same_torus(const ON_Surface *a, const ON_Surface *b)
     const double scale = std::max(ruled_coordinate_scale(*a), ruled_coordinate_scale(*b));
     const double roundoff = ruled_identity_tolerance(scale, INTERSECTION_TOL);
     torus_sections::Ring first, second;
-    if (!first.load(a, roundoff) || !second.load(b, roundoff))
+    if (!first.load_support(a, roundoff) || !second.load_support(b, roundoff))
 	return false;
 
     // Bound differences of the entire rings, independently of the
@@ -13303,6 +13307,11 @@ outer_torus_turns(const ON_Surface &a, const ON_Surface &b,
 		const ON_3dPoint st(wall.uv(u, v));
 		return {p, reverse ? st : uv, reverse ? uv : st};
 	    };
+	    // An end on the profile seam can leave a roundoff-sized
+	    // copy on the neighboring period. Check physical extent
+	    // since the height derivative vanishes at a turn.
+	    if (sample(span.Min()).model.DistanceTo(sample(span.Max()).model) <= roundoff)
+		continue;
 	    if (!fit.append(pending, span, sample))
 		return false;
 	}
