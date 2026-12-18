@@ -8044,12 +8044,133 @@ planar_iso_sections(const ON_Surface *flat, const ON_NurbsSurface &surface,
     PlaneExtent extent);
 
 
+// Require one planar neighbor to share the entire isocurve.
+// Proximity to a rim alone does not establish cap contact.
+static bool
+has_matching_cap(const ON_BrepFace &face, int around, int end, const ON_3dPoint &center,
+    const ON_3dVector &axis, double tolerance)
+{
+    const ON_BrepLoop *loop = face.OuterLoop();
+    if (!loop)
+	return false;
+    const ON_Interval domain = face.Domain(around);
+    const double v = face.Domain(1 - around)[end];
+    const auto iso = around ? (end ? ON_Surface::E_iso : ON_Surface::W_iso) :
+	(end ? ON_Surface::N_iso : ON_Surface::S_iso);
+    const auto point = [&](double u) {
+	return around ? face.PointAt(v, u) : face.PointAt(u, v);
+    };
+    for (int i = 0; i < loop->TrimCount(); ++i) {
+	const ON_BrepTrim *trim = loop->Trim(i);
+	if (!trim || trim->m_iso != iso)
+	    continue;
+	// Shrinking a surface can move a parameter by one rounding
+	// step. Check the extent on the model, including closed rims.
+	const ON_BrepEdge *edge = trim->Edge();
+	ON_Interval span(trim->PointAtStart()[around], trim->PointAtEnd()[around]);
+	span.MakeIncreasing();
+	if (!edge || edge->TrimCount() != 2 || !span.Includes(domain.Mid()) ||
+	    !(point(span.Min()).DistanceTo(point(domain.Min())) <= tolerance) ||
+	    !(point(span.Max()).DistanceTo(point(domain.Max())) <= tolerance))
+	    continue;
+	const ON_BrepTrim *mate = edge->Trim(edge->Trim(0) == trim ? 1 : 0);
+	const ON_BrepFace *cap = mate ? mate->Face() : nullptr;
+	ON_Plane plane;
+	if (cap && cap != &face && cap->IsPlanar(&plane, tolerance) &&
+	    std::fabs(plane.DistanceTo(center)) <= tolerance &&
+	    ON_CrossProduct(plane.Normal(), axis).Length() <= tolerance)
+	    return true;
+    }
+    return false;
+}
+
+
+// Positive weights bound each rail by its controls even when the
+// weights vary along a ruling.
+static bool
+ruled_rail_range(const ON_NurbsSurface &strip, int ruling, int end,
+    const ON_Plane &plane, ON_Interval &range)
+{
+    for (int i = 0; i < strip.CVCount(1 - ruling); ++i) {
+	const int u = ruling ? i : end;
+	const int v = ruling ? end : i;
+	ON_3dPoint p;
+	if (!(strip.Weight(u, v) > 0.0) || !strip.GetCV(u, v, p) ||
+	    !p.IsValid() || !range.Union(plane.DistanceTo(p)))
+	    return false;
+    }
+    return range.IsValid();
+}
+
+
+static bool
+append_planar_isocurve(ON_ClassArray<ON_SSX_EVENT> &pending,
+    const ON_Surface *flat, const ON_NurbsSurface &surface, bool plane_first,
+    int along, double t, std::unique_ptr<ON_Curve> model,
+    std::unique_ptr<ON_Curve> planar, double tolerance)
+{
+    const int around = 1 - along;
+    ON_2dPoint a, b;
+    a[around] = b[around] = t;
+    a[along] = surface.Domain(along).Min();
+    b[along] = surface.Domain(along).Max();
+    std::unique_ptr<ON_LineCurve> uv(new ON_LineCurve(a, b));
+    if (!uv->SetDomain(model->Domain().Min(), model->Domain().Max()) ||
+	!planar_ruled_event_is_coherent(*model, *planar, *uv,
+	    *flat, surface, tolerance))
+	return false;
+    constexpr double interior = 0.5;
+    return !set_ssx_event_from_curves(pending.AppendNew(), model.release(),
+	    plane_first ? planar.release() : uv.release(),
+	    plane_first ? uv.release() : planar.release(),
+	    plane_first ? flat : &surface, plane_first ? &surface : flat, true, interior);
+}
+
+
+// A small tilt of the wall can leave only part of its end on
+// the supporting plane even though both caps occupy the same plane.
+// Bound both control hulls before using the complete end as a cut.
+static bool
+shared_cap_section(const ON_BrepFace &wall, const ON_NurbsSurface &strip,
+    const ON_Surface *flat, const ON_Plane &plane, const AffinePlanarSurface &mapping,
+    bool plane_first, int around, ON_ClassArray<ON_SSX_EVENT> &events,
+    double roundoff, double tolerance)
+{
+    const int along = 1 - around;
+    ON_Interval rail[2];
+    if (!strip.IsClamped(along) || !ruled_rail_range(strip, along, 0, plane, rail[0]) ||
+	!ruled_rail_range(strip, along, 1, plane, rail[1]))
+	return false;
+    for (int end : {0, 1}) {
+	const double gap = std::max(std::fabs(rail[end].Min()), std::fabs(rail[end].Max()));
+	const ON_Interval &other = rail[1 - end];
+	if (gap <= roundoff || gap > tolerance ||
+	    (other.Min() <= tolerance && other.Max() >= -tolerance) ||
+	    !has_matching_cap(wall, around, end, plane.origin, plane.Normal(), roundoff))
+	    continue;
+	const double v = strip.Domain(along)[end];
+	std::unique_ptr<ON_Curve> model(strip.IsoCurve(around, v));
+	if (!model)
+	    return false;
+	std::unique_ptr<ON_Curve> planar(affine_planar_parameter_curve(*model,
+	    plane, mapping, tolerance, true));
+	ON_ClassArray<ON_SSX_EVENT> pending;
+	if (!planar || !append_planar_isocurve(pending, flat, strip, plane_first, around, v,
+		std::move(model), std::move(planar), tolerance))
+	    return false;
+	return append_section_events(events, pending);
+    }
+    return false;
+}
+
+
 // Work on the supporting plane here.  The Boolean caller clips all
 // three curves to both trimmed faces, including holes and plane extent.
 static bool
 supporting_plane_sections(const ON_Surface *first,
     const ON_Surface *second, ON_ClassArray<ON_SSX_EVENT> &events,
-    double isect_tol)
+    double isect_tol, const ON_BrepFace *face_a = nullptr,
+    const ON_BrepFace *face_b = nullptr)
 {
     const bool plane_first = first->Degree(0) == 1 && first->Degree(1) == 1;
     const ON_Surface *flat = plane_first ? first : second;
@@ -8102,6 +8223,10 @@ supporting_plane_sections(const ON_Surface *first,
     }
 
     const double tolerance = ruled_identity_tolerance(strip_scale, isect_tol);
+    const ON_BrepFace *wall = plane_first ? face_b : face_a;
+    if (wall && closed && shared_cap_section(*wall, *strip, flat, plane, mapping,
+	    plane_first, profile, events, tolerance, isect_tol))
+	return true;
     if (planar_iso_sections(flat, *strip, plane, mapping, plane_first, events,
 	    tolerance, isect_tol, PlaneExtent::SupportingPlane))
 	return true;
@@ -8421,20 +8546,8 @@ planar_iso_sections(const ON_Surface *flat, const ON_NurbsSurface &surface,
 		!inside(1, mapping.m_v_domain, mapping.m_v_direction))
 		return false;
 	}
-	ON_2dPoint a, b;
-	a[around] = b[around] = t;
-	a[along] = surface.Domain(along).Min();
-	b[along] = surface.Domain(along).Max();
-	std::unique_ptr<ON_LineCurve> uv(new ON_LineCurve(a, b));
-	if (!uv->SetDomain(model->Domain().Min(), model->Domain().Max()) ||
-	    !planar_ruled_event_is_coherent(*model, *planar, *uv,
-		*flat, surface, tolerance))
-	    return false;
-	constexpr double interior = 0.5;
-	if (set_ssx_event_from_curves(pending.AppendNew(), model.release(),
-		plane_first ? planar.release() : uv.release(),
-		plane_first ? uv.release() : planar.release(),
-		plane_first ? flat : &surface, plane_first ? &surface : flat, true, interior))
+	if (!append_planar_isocurve(pending, flat, surface, plane_first, along, t,
+		std::move(model), std::move(planar), tolerance))
 	    return false;
     }
     return append_section_events(events, pending);
@@ -12213,10 +12326,11 @@ struct Sample {
 
 struct SectionFit {
     const ON_Surface &first, &second;
-    double tolerance;
+    double tolerance, first_lift, second_lift;
 
     SectionFit(const ON_Surface &a, const ON_Surface &b, double limit)
-	: first(a), second(b), tolerance(section_fit_fraction * limit) {}
+	: first(a), second(b), tolerance(section_fit_fraction * limit),
+	  first_lift(tolerance), second_lift(tolerance) {}
 
     template <typename Evaluate>
     bool fit(const Evaluate &sample, const ON_Interval &span, int depth,
@@ -12251,8 +12365,8 @@ struct SectionFit {
 	    const ON_3dPoint u = piece.first_curve->PointAt(t);
 	    const ON_3dPoint v = piece.second_curve->PointAt(t);
 	    if (p.DistanceTo(sample(t).model) <= tolerance &&
-		p.DistanceTo(first.PointAt(u.x, u.y)) <= tolerance &&
-		p.DistanceTo(second.PointAt(v.x, v.y)) <= tolerance)
+		p.DistanceTo(first.PointAt(u.x, u.y)) <= first_lift &&
+		p.DistanceTo(second.PointAt(v.x, v.y)) <= second_lift)
 		continue;
 	    return fit(sample, ON_Interval(span.Min(), span.Mid()), depth + 1, segments) &&
 		fit(sample, ON_Interval(span.Mid(), span.Max()), depth + 1, segments);
@@ -13084,7 +13198,7 @@ crossed_extrusions(const ON_Surface *a, const ON_Surface *b,
 // Bound the plane offset at every profile center before fitting either
 // branch. The caller clips these curves to the finite planar face.
 static bool
-torus_latitudes(const ON_Surface *a, const ON_Surface *b,
+torus_latitudes(const ON_Surface *a, const ON_Surface *b, const ON_BrepFace &wall,
     ON_ClassArray<ON_SSX_EVENT> &events, double tolerance)
 {
     const bool first = ON_RevSurface::Cast(a) != nullptr;
@@ -13118,7 +13232,6 @@ torus_latitudes(const ON_Surface *a, const ON_Surface *b,
     const double limit = tolerance < INTERSECTION_TOL ?
 	std::clamp(roundoff / section_fit_fraction, section_fit_fraction * tolerance, tolerance) :
 	tolerance;
-    const SectionFit fit(*a, *b, limit);
     ON_ClassArray<ON_SSX_EVENT> pending;
     for (int side : {-1, 1}) {
 	// In radial and axial coordinates the cut is a chord of
@@ -13142,6 +13255,7 @@ torus_latitudes(const ON_Surface *a, const ON_Surface *b,
 	// never vanishes. Do not cross the seam or leave a trimmed arc.
 	const ON_Interval arc = ring.arc->Domain();
 	const ON_Interval range(angle(meridian(-slope)), angle(meridian(slope)));
+	SectionFit fit(*a, *b, limit);
 	if (!arc.Includes(range.Min()) || !arc.Includes(range.Max())) {
 	    // A shortened meridian can contain only one branch. Check
 	    // both neighboring copies before discarding the other.
@@ -13150,7 +13264,16 @@ torus_latitudes(const ON_Surface *a, const ON_Surface *b,
 	    if ((range.Min() > arc.Max() + margin && range.Max() < arc.Min() + period - margin) ||
 		(range.Max() < arc.Min() - margin && range.Min() > arc.Max() - period + margin))
 		continue;
-	    return false;
+	    // The old cap may have shortened the profile just inside
+	    // the section. Reserve half the error budget for that lift.
+	    // Preserve the tighter model and planar fits at crossings.
+	    const double allowance = 0.5 * tolerance;
+	    const int end = range.Max() > arc.Max() ? 1 : 0;
+	    if (std::max(std::fabs(range.Min() - arc[end]),
+		    std::fabs(range.Max() - arc[end])) * ring.minor > allowance ||
+		!has_matching_cap(wall, ring.rotation, end, plane.origin, normal, roundoff))
+		return false;
+	    (first ? fit.first_lift : fit.second_lift) = tolerance;
 	}
 	const auto sample = [&](double t) -> Sample {
 	    const double turn = ring.surface->m_angle.ParameterAt(t);
@@ -13160,7 +13283,7 @@ torus_latitudes(const ON_Surface *a, const ON_Surface *b,
 	    ON_2dPoint st;
 	    if (!chart.ParametersAt(point, st))
 		return {ON_3dPoint::UnsetPoint, {}, {}};
-	    const ON_3dPoint uv(ring.uv(t, angle(p)));
+	    const ON_3dPoint uv(ring.uv(t, std::clamp(angle(p), arc.Min(), arc.Max())));
 	    return {point, first ? uv : ON_3dPoint(st), first ? ON_3dPoint(st) : uv};
 	};
 	if (!fit.append(pending, ON_Interval(0.0, 1.0), sample))
@@ -13638,43 +13761,6 @@ ruled_torus(const ON_Surface *a, const ON_Surface *b,
 }
 
 
-// Contact at an extrusion's rim is already represented by the
-// adjacent cap. Require that one planar neighbor shares the entire
-// isocurve, so omitting the wall cannot drop any part of the cut.
-static bool
-has_meridian_cap(const ON_BrepFace &face, int end, const ON_3dPoint &center,
-    const ON_3dVector &axis, double tolerance)
-{
-    const ON_BrepLoop *loop = face.OuterLoop();
-    if (!loop)
-	return false;
-    const ON_Interval domain = face.Domain(0);
-    const double v = face.Domain(1)[end];
-    for (int i = 0; i < loop->TrimCount(); ++i) {
-	const ON_BrepTrim *trim = loop->Trim(i);
-	if (!trim || trim->m_iso != (end ? ON_Surface::N_iso : ON_Surface::S_iso))
-	    continue;
-	// Shrinking a surface can move a parameter by one rounding
-	// step. Check the extent on the model, including closed rims.
-	const ON_BrepEdge *edge = trim->Edge();
-	ON_Interval span(trim->PointAtStart().x, trim->PointAtEnd().x);
-	span.MakeIncreasing();
-	if (!edge || edge->TrimCount() != 2 || !span.Includes(domain.Mid()) ||
-	    !(face.PointAt(span.Min(), v).DistanceTo(face.PointAt(domain.Min(), v)) <= tolerance) ||
-	    !(face.PointAt(span.Max(), v).DistanceTo(face.PointAt(domain.Max(), v)) <= tolerance))
-	    continue;
-	const ON_BrepTrim *mate = edge->Trim(edge->Trim(0) == trim ? 1 : 0);
-	const ON_BrepFace *cap = mate ? mate->Face() : nullptr;
-	ON_Plane plane;
-	if (cap && cap != &face && cap->IsPlanar(&plane, tolerance) &&
-	    std::fabs(plane.DistanceTo(center)) <= tolerance &&
-	    ON_CrossProduct(plane.Normal(), axis).Length() <= tolerance)
-	    return true;
-    }
-    return false;
-}
-
-
 // In unit spheroid coordinates a ruling starts at (a,b,0) and
 // moves by (-da*a,-db*b,h). One root is the rim, already supplied
 // by the adjacent cap. Factoring it out leaves a linear equation.
@@ -13708,7 +13794,7 @@ meridian_cap_sections(const ON_BrepFace &face, const ON_Surface *other,
 	std::fabs(radial * shape.axis_direction) > tol ||
 	std::fabs(radial.Length() - shape.radial_radius) > tol ||
 	!normal.Unitize() || ON_CrossProduct(normal, strip.axis).Length() > tol ||
-	!has_meridian_cap(face, strip.end, shape.center, strip.axis, tol))
+	!has_matching_cap(face, 0, strip.end, shape.center, strip.axis, tol))
 	return false;
 
     const double da = strip.loss_a, db = strip.loss_b;
@@ -13853,24 +13939,6 @@ brep_boolean_complete_ellipsoid(const ON_Surface *surface)
     ON_3dVector pole;
     const double roundoff = ruled_identity_tolerance(ruled_coordinate_scale(*shell), INTERSECTION_TOL);
     return elliptical_sections::ellipsoid_frame(*shell, roundoff, equator, pole);
-}
-
-
-// Positive weights bound each rail by its controls even when the
-// weights vary along a ruling.
-static bool
-ruled_rail_range(const ON_NurbsSurface &strip, int ruling, int end,
-    const ON_Plane &plane, ON_Interval &range)
-{
-    for (int i = 0; i < strip.CVCount(1 - ruling); ++i) {
-	const int u = ruling ? i : end;
-	const int v = ruling ? end : i;
-	ON_3dPoint p;
-	if (!(strip.Weight(u, v) > 0.0) || !strip.GetCV(u, v, p) ||
-	    !p.IsValid() || !range.Union(plane.DistanceTo(p)))
-	    return false;
-    }
-    return range.IsValid();
 }
 
 
@@ -14397,7 +14465,7 @@ brep_boolean_supporting_sections(const ON_BrepFace &face_a,
     const bool rev_second = ON_RevSurface::Cast(second) != nullptr;
     const ON_RevSurface *rev = ON_RevSurface::Cast(rev_second ? second : first);
     if (!rev)
-	return supporting_plane_sections(first, second, events, tolerance) ||
+	return supporting_plane_sections(first, second, events, tolerance, &face_a, &face_b) ||
 	    elliptical_sections::plane_ellipsoid(first, second, events, tolerance);
 
     const ON_BrepFace &peer = rev_second ? face_a : face_b;
@@ -14413,7 +14481,8 @@ brep_boolean_supporting_sections(const ON_BrepFace &face_a,
     if (cylinder_plane_sections(first, second, events, tolerance, PlaneExtent::SupportingPlane) ||
 	elliptical_sections::meridian_cap_sections(peer, rev, rev_second, events, tolerance))
 	return true;
-    if (elliptical_sections::torus_latitudes(first, second, events, tolerance))
+    if (elliptical_sections::torus_latitudes(first, second,
+	    rev_second ? face_b : face_a, events, tolerance))
 	return true;
     if (append_planar_spheroid_ssi_events_ordered(surface, rev, rev_second,
 	    events, tolerance, ON_ZERO_TOLERANCE, nullptr, nullptr, nullptr, nullptr,

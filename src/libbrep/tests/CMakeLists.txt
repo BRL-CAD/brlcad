@@ -694,6 +694,13 @@ add_brep_boolean_success_case(
   --require-material-match --ray-tolerance 0.000005
 )
 
+# Opposing annular caps leave two narrow crescents at the bore.
+add_brep_boolean_success_case(
+  brep_boolean_crescent_rims brep_boolean_eccentric_rim joined.r TIMEOUT_SECONDS 120
+  --require-faces 11 --require-trim-closure --check-trim-loops
+  --require-material-match --ray-tolerance 0.000005
+)
+
 # A radial cylinder ends inside the torus. Its narrow planar cap
 # clips two arcs out of the oval on the supporting plane.
 add_brep_boolean_success_fixture(

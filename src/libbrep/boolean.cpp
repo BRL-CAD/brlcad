@@ -10159,8 +10159,7 @@ boolean_find_near_boundary_endpoint_hit(
     const ON_SimpleArray<ON_Curve *> &boundary,
     const ON_Surface *surface,
     double parameter_tolerance,
-    BooleanBoundaryEndpointHit &hit,
-    bool boundary_cycle)
+    BooleanBoundaryEndpointHit &hit)
 {
     if (curve == NULL || surface == NULL || boundary.Count() < 1 ||
 	!(parameter_tolerance > 0.0) || !std::isfinite(parameter_tolerance))
@@ -10224,13 +10223,13 @@ boolean_find_near_boundary_endpoint_hit(
 	    boundary_tangent.Length() <= ON_ZERO_TOLERANCE)
 	    continue;
 	if (curve_tangent.IsParallelTo(boundary_tangent, ANGLE_TOL)) {
-	    // A shallow cut can still complete a cycle between rims.
+	    // A shallow cut can join two rims or return to the same hole.
 	    // The face lies to the left of each oriented trim. Looking
 	    // into the cut from this endpoint, require a resolved turn
 	    // into the face. An extension into the hole is not a cut.
 	    const double turn = ON_CrossProduct(boundary_tangent, curve_tangent).z;
 	    const double inward = curve_parameter < curve_domain.Mid() ? turn : -turn;
-	    if (!boundary_cycle || !(inward > ON_SQRT_EPSILON))
+	    if (!(inward > ON_SQRT_EPSILON))
 		continue;
 	}
 
@@ -10353,8 +10352,7 @@ boolean_find_inner_loop_endpoint(
 	    return true;
 	return cut != LoopCut::Annulus &&
 	    boolean_find_near_boundary_endpoint_hit(geometry, curve_parameter,
-		boundary, face->m_face->SurfaceOf(), parameter_tolerance, boundary_hit,
-		cut == LoopCut::BoundaryCycle);
+		boundary, face->m_face->SurfaceOf(), parameter_tolerance, boundary_hit);
     };
     if (find_hit(face->m_outerloop, hit))
     {
@@ -36849,7 +36847,7 @@ boolean_has_short_naked_edge(const ON_Brep &brep, double closure_tolerance,
 }
 
 
-enum class BooleanPartitionPass { BEFORE_STITCH, AFTER_STITCH, BOUNDARY_CHAINS };
+enum class BooleanPartitionPass { BEFORE_STITCH, CLOSED_RIMS, AFTER_STITCH, BOUNDARY_CHAINS };
 
 
 static double
@@ -36932,6 +36930,8 @@ repair_boolean_naked_edge_partitions(
 
 	    const ON_BrepEdge &reference_edge =
 		brep->m_E[single_edge_index];
+	    if (pass == BooleanPartitionPass::CLOSED_RIMS && !reference_edge.IsClosed())
+		continue;
 	    const int single_trim_index = reference_edge.m_ti[0];
 	    if (single_trim_index < 0 ||
 		single_trim_index >= brep->m_T.Count())
@@ -45234,6 +45234,29 @@ BooleanAssembly::Build(ON_Brep *evaluated_brep, BooleanTrimmedFaces &trimmed,
 	}
     }
     plot_boolean_edges("stitched", *evaluated_brep);
+    BooleanNakedEdgePartitionEvidence unresolved_partition;
+    const auto reconcile_partitions = [&](BooleanPartitionPass pass) {
+	double tolerance = boolean_model_repair_tolerance(evaluated_brep->BoundingBox());
+	if (pass == BooleanPartitionPass::CLOSED_RIMS)
+	    tolerance = std::min(tolerance, double(BN_TOL_DIST));
+	if (evaluated_brep->IsSolid() ||
+	    repair_boolean_naked_edge_partitions(evaluated_brep, *brep1, *brep2, shared_curves,
+		pass, tolerance,
+		pass == BooleanPartitionPass::AFTER_STITCH ? &unresolved_partition : nullptr))
+	    return true;
+	record_boolean_edge_repair_failure(
+	    BREP_BOOLEAN_FAILURE_REASON_NAKED_EDGE_PARTITION,
+	    evaluated_brep);
+	bu_log("Unable to reconcile partitioned Boolean output seams.\n");
+	evaluated_brep->Destroy();
+	return false;
+    };
+    // Nearly coincident rims can bound two opposing crescents. Give
+    // a complete partition of a rim by the shorter uses precedence
+    // over pairing whole rims at the assembly tolerance.
+    if (!reconcile_partitions(BooleanPartitionPass::CLOSED_RIMS))
+	return BREP_BOOLEAN_INDETERMINATE;
+    plot_boolean_edges("rims", *evaluated_brep);
     if (!evaluated_brep->IsSolid() &&
 	!repair_boolean_offset_seam_closed_edges(evaluated_brep))
     {
@@ -45287,20 +45310,6 @@ BooleanAssembly::Build(ON_Brep *evaluated_brep, BooleanTrimmedFaces &trimmed,
 		return BREP_BOOLEAN_INDETERMINATE;
 	plot_boolean_edges("restitch", *evaluated_brep);
     }
-    BooleanNakedEdgePartitionEvidence unresolved_partition;
-    const auto reconcile_partitions = [&](BooleanPartitionPass pass) {
-	if (evaluated_brep->IsSolid() ||
-	    repair_boolean_naked_edge_partitions(evaluated_brep, *brep1, *brep2, shared_curves,
-		pass, boolean_model_repair_tolerance(evaluated_brep->BoundingBox()),
-		pass == BooleanPartitionPass::AFTER_STITCH ? &unresolved_partition : nullptr))
-	    return true;
-	record_boolean_edge_repair_failure(
-	    BREP_BOOLEAN_FAILURE_REASON_NAKED_EDGE_PARTITION,
-	    evaluated_brep);
-	bu_log("Unable to reconcile partitioned Boolean output seams.\n");
-	evaluated_brep->Destroy();
-	return false;
-    };
     if (!reconcile_partitions(BooleanPartitionPass::AFTER_STITCH))
 	return BREP_BOOLEAN_INDETERMINATE;
     const int openings = evaluated_brep->IsSolid() ? 0 : boolean_active_naked_edge_count(evaluated_brep);

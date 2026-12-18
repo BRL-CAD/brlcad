@@ -125,7 +125,7 @@ if(NOT edges MATCHES "support_key,origin_key,section,span0,span1,trace_only" OR
     NOT edges MATCHES "result,[^\n]*,[1-9][0-9]*,[1-9][0-9]*,[01],[^,\n]+,[^,\n]+,[01]\n")
   message(FATAL_ERROR "Missing directed trim origins in ${logs}.edges.csv")
 endif()
-foreach(stage assembled joined stitched partitioned result)
+foreach(stage assembled joined stitched rims partitioned result)
   if(NOT edges MATCHES "\n${stage},[0-9]+,")
     message(FATAL_ERROR "Missing ${stage} edges in ${logs}.edges.csv")
   endif()
