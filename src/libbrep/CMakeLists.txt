@@ -85,6 +85,7 @@ cmakefiles(
   CMakeLists.txt
   affine_surface.h
   boolean_assembly.h
+  bezier_lift.h
   boolean_caps.h
   PullbackCurve.h
   boolean_endpoint_pair.h

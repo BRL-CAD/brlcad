@@ -53,6 +53,7 @@
 #include "nurbs_overlap.h"
 #include "rim_separator.h"
 #include "ssi_point_pair.h"
+#include "bezier_lift.h"
 #include "boolean_caps.h"
 
 
@@ -14595,6 +14596,205 @@ struct ConicStrip {
 };
 
 
+// On a conic strip with parallel rail planes the height fixes the
+// ruling parameter. Bound the remaining parameter for every crossing,
+// then enclose the directions of all secants between possible roots.
+struct ConicSectionBounds {
+    ON_Interval parameter;
+    ON_3dVector directions[2][3];
+
+    bool bracket(const ConicStrip &strip, const ConicStrip &peer,
+	const ON_Interval &span, const ON_3dVector &normal, double diameter, double roundoff)
+    {
+	// Both end controls must strictly bracket the other control
+	// hull in this projection. Heights between the limits inherit
+	// the inequalities by linear interpolation.
+	double margin = DBL_MAX;
+	for (int end : {0, 1}) {
+	    const auto start = strip.point(0, span[end]);
+	    const auto finish = strip.point(2, span[end]);
+	    for (int i = 0; i < 3; ++i) {
+		const auto q = peer.point(i, span[end]);
+		margin = std::min({margin, (q - start) * normal, (finish - q) * normal});
+	    }
+	}
+	if (!(margin > roundoff))
+	    return false;
+
+	// With weights scaled to at most one the displacement from
+	// the first control is at most 2*t*diameter/min_weight. Apply
+	// the same bound at the far end. This excludes parallel end
+	// tangents that cannot participate in a crossing.
+	const auto &w = strip.weight;
+	const double pad = margin * std::min({w[0], w[1], w[2]}) / (2.0 * diameter);
+	parameter.Set(pad, 1.0 - pad);
+	if (!parameter.IsIncreasing())
+	    return false;
+
+	for (int end : {0, 1}) {
+	    const auto &p = strip.cv[end];
+	    // After division by the parameter difference the rational
+	    // secant numerator is bilinear in s and t. Its diagonal
+	    // gives the tangent. The two off-diagonal corners agree.
+	    int n = 0;
+	    for (int i : {0, 1}) {
+		for (int j = i; j < 2; ++j) {
+		    const double s = parameter[i], t = parameter[j];
+		    auto &direction = directions[end][n++];
+		    direction =
+			(2.0*w[0]*w[1]*(1.0-s)*(1.0-t)) * (p[1] - p[0]) +
+			(w[0]*w[2]*(s*(1.0-t) + t*(1.0-s))) * (p[2] - p[0]) +
+			(2.0*w[1]*w[2]*s*t) * (p[2] - p[1]);
+		    if (!direction.Unitize())
+			return false;
+		}
+	    }
+	}
+	return true;
+    }
+};
+
+
+static bool
+conic_section_endpoint(const ON_NurbsSurface *const surfaces[2], const int ruling[2],
+    const ON_3dVector &axis, ON_2dPoint uv[2], ON_3dPoint &point, double roundoff)
+{
+    // Newton only proposes the two endpoints. A failed solve or a
+    // curved section goes back to the general intersection routine.
+    constexpr int max_iterations = 16;
+    for (int n = 0; n < max_iterations; ++n) {
+	ON_3dPoint p[2];
+	ON_3dVector tangent[2];
+	for (int k : {0, 1}) {
+	    ON_3dVector du, dv;
+	    if (!surfaces[k]->Ev1Der(uv[k].x, uv[k].y, p[k], du, dv))
+		return false;
+	    tangent[k] = ruling[k] ? du : dv;
+	}
+	const ON_3dVector d = p[1] - p[0];
+	if (d.Length() <= roundoff) {
+	    point = 0.5 * (p[0] + p[1]);
+	    return true;
+	}
+	const double det = ON_CrossProduct(tangent[0], tangent[1]) * axis;
+	if (!(det > 0.0))
+	    return false;
+	for (int k : {0, 1}) {
+	    const int u = 1 - ruling[k];
+	    uv[k][u] += (ON_CrossProduct(d, tangent[1 - k]) * axis) / det;
+	    if (!surfaces[k]->Domain(u).Includes(uv[k][u], true))
+		return false;
+	}
+    }
+    return false;
+}
+
+
+static bool
+crossing_conic_strips(const ON_Surface *first, const ON_Surface *second,
+    ON_ClassArray<ON_SSX_EVENT> &events, double tolerance)
+{
+    const ON_NurbsSurface *surfaces[] = {ON_NurbsSurface::Cast(first), ON_NurbsSurface::Cast(second)};
+    int ruling[2];
+    ON_3dVector chord[2];
+    ON_3dPoint start[2];
+    for (int k : {0, 1}) {
+	const auto *s = surfaces[k];
+	if (!s)
+	    return false;
+	const int r = s->Degree(0) == 1 ? 0 : 1;
+	ON_3dPoint end;
+	if (s->Degree(r) != 1 || s->CVCount(r) != 2 ||
+	    s->Degree(1 - r) != 2 || s->CVCount(1 - r) != 3 ||
+	    !s->GetCV(0, 0, start[k]) || !s->GetCV(r ? 2 : 0, r ? 0 : 2, end))
+	    return false;
+	ruling[k] = r;
+	chord[k] = end - start[k];
+    }
+    ON_3dVector axis = ON_CrossProduct(chord[0], chord[1]);
+    if (!axis.Unitize())
+	return false;
+    const ON_Plane plane(start[0], axis);
+    const double scale = std::max(ruled_coordinate_scale(*first), ruled_coordinate_scale(*second));
+    const double roundoff = ruled_identity_tolerance(scale, tolerance);
+    ON_BoundingBox bounds;
+    ConicStrip strip[2];
+    for (int k : {0, 1})
+	if (!strip[k].load(*surfaces[k], ruling[k], plane, roundoff, bounds))
+	    return false;
+    const ON_Interval span(std::max(strip[0].height.Min(), strip[1].height.Min()),
+	std::min(strip[0].height.Max(), strip[1].height.Max()));
+    if (!(span.Length() > tolerance))
+	return false;
+
+    // The two independent projections bracket a root on opposite
+    // sides of the parameter square (Poincare-Miranda).
+    ConicSectionBounds region[2];
+    for (int k : {0, 1}) {
+	ON_3dVector normal = ON_CrossProduct(chord[1 - k], axis);
+	if (!normal.Unitize())
+	    return false;
+	if (normal * chord[k] < 0.0)
+	    normal = -normal;
+	if (!region[k].bracket(strip[k], strip[1 - k], span, normal,
+		bounds.Diagonal().Length(), roundoff))
+	    return false;
+    }
+
+    // Two distinct crossings would give a common secant. The sign
+    // and minimum sine extend to positive combinations of these
+    // directions, including interpolation between the rails.
+    double sine = 1.0;
+    for (const auto &a : region[0].directions)
+	for (const auto &b : region[1].directions)
+	    for (const auto &u : a)
+		for (const auto &v : b)
+		    sine = std::min(sine, ON_CrossProduct(u, v) * axis);
+    if (!(sine * (tolerance - roundoff) > 2.0 * roundoff))
+	return false;
+
+    ON_2dPoint uv[2][2];
+    ON_3dPoint ends[2];
+    for (int h : {0, 1}) {
+	for (int k : {0, 1}) {
+	    const int r = ruling[k];
+	    const double t = strip[k].height.NormalizedParameterAt(span[h]);
+	    uv[h][k][r] = surfaces[k]->Domain(r).ParameterAt(t);
+	    uv[h][k][1 - r] = surfaces[k]->Domain(1 - r).Mid();
+	}
+	if (!conic_section_endpoint(surfaces, ruling, axis, uv[h], ends[h], roundoff))
+	    return false;
+	for (int k : {0, 1}) {
+	    const int u = 1 - ruling[k];
+	    if (!region[k].parameter.Includes(surfaces[k]->Domain(u).NormalizedParameterAt(uv[h][k][u])))
+		return false;
+	}
+    }
+
+    // The linear UV traces lift to rational cubics. Bound both
+    // against the chord everywhere. Their gap is at most twice
+    // roundoff, amplified at the crossing by at most 1/sine.
+    ON_LineCurve model(ends[0], ends[1]);
+    ON_LineCurve traces[] = {ON_LineCurve(uv[0][0], uv[1][0]), ON_LineCurve(uv[0][1], uv[1][1])};
+    ON_NurbsCurve line;
+    constexpr int lift_degree = 3;
+    if (!model.SetDomain(0.0, 1.0) || model.GetNurbForm(line) != 1 || !line.IncreaseDegree(lift_degree))
+	return false;
+    for (int k : {0, 1}) {
+	if (!traces[k].SetDomain(0.0, 1.0))
+	    return false;
+	const auto lift = boolean_bezier_lift(*surfaces[k], traces[k]);
+	if (!lift || !coincident_nurbs_interval(*lift, line, roundoff))
+	    return false;
+    }
+    ON_ClassArray<ON_SSX_EVENT> pending;
+    if (set_ssx_event_from_curves(pending.AppendNew(), model.DuplicateCurve(),
+	    traces[0].DuplicateCurve(), traces[1].DuplicateCurve(), first, second, true))
+	return false;
+    return append_section_events(events, pending);
+}
+
+
 static bool
 separated_conic_strips(const ON_NurbsSurface &first, int ra,
     const ON_NurbsSurface &second, int rb, const ON_Plane &plane,
@@ -17897,6 +18097,7 @@ ON_Intersect(const ON_Surface *surfA,
 		parallel_extrusion_sections(surfA, surfB, x, isect_tol) ||
 		shared_ruling_section(surfA, surfB, x, isect_tol) ||
 		reflected_strip_section(surfA, surfB, x, isect_tol) ||
+		crossing_conic_strips(surfA, surfB, x, isect_tol) ||
 		elliptical_sections::sphere_extrusion(surfA, surfB, x, isect_tol) ||
 		elliptical_sections::translated_profiles(surfA, surfB, x, isect_tol) ||
 		elliptical_sections::taper_section(surfA, surfB, x, isect_tol) ||

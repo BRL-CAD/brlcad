@@ -2464,6 +2464,65 @@ transverse_sections(const ON_Surface *first, const ON_Surface *second,
 }
 
 
+// The two tapered profiles cross at their middle parameters, with
+// only part of the height in common. Neither is a reflected copy.
+static int
+check_crossing_conic_strips()
+{
+    ON_NurbsSurface first(3, true, 3, 2, 3, 2);
+    ON_NurbsSurface second(first);
+    const ON_2dPoint profile[][3] = {
+	{ON_2dPoint(-3, -2), ON_2dPoint(-1, 1), ON_2dPoint(4, 1)},
+	{ON_2dPoint(4, -3), ON_2dPoint(-1, 1), ON_2dPoint(-3, 2)}
+    };
+    for (int k : {0, 1}) {
+	ON_NurbsSurface &s = k ? second : first;
+	if (!s.MakeClampedUniformKnotVector(0) || !s.MakeClampedUniformKnotVector(1))
+	    return 1;
+	for (int j : {0, 1}) {
+	    const double scale = k ? 2 - j : 1 + j;
+	    for (int i = 0; i < 3; ++i) {
+		const auto &p = profile[k][i];
+		const double w = i == 1 ? 0.5 : 1.0;
+		if (!s.SetCV(i, j, ON_4dPoint(w*scale*p.x, w*scale*p.y, w*(2*j+k), w)))
+		    return 1;
+	    }
+	}
+    }
+    if (!second.Transpose() || !second.SetDomain(1, -2.0, 5.0))
+	return 1;
+    for (bool swap : {false, true}) {
+	const ON_Surface *a = swap ? &second : &first;
+	const ON_Surface *b = swap ? &first : &second;
+	ON_ClassArray<ON_SSX_EVENT> events;
+	if (!transverse_sections(a, b, 1, false, events, 1) ||
+	    !coherent_ssi_event(events[0], a, b, ON_ZERO_TOLERANCE))
+	    return 1;
+	const ON_Curve &curve = *events[0].m_curve3d;
+	ON_3dPoint start = curve.PointAtStart(), end = curve.PointAtEnd();
+	if (start.z > end.z)
+	    std::swap(start, end);
+	if (start.DistanceTo(ON_3dPoint(0, 0, 1)) > ON_ZERO_TOLERANCE ||
+	    end.DistanceTo(ON_3dPoint(0, 0, 2)) > ON_ZERO_TOLERANCE ||
+	    !oriented_ssi_event(events[0], a, b, curve.Domain().Mid()))
+	    return 1;
+    }
+
+    // Displace just one rail. The two endpoints still intersect,
+    // but the section between them now bows away from its chord.
+    ON_4dPoint middle;
+    if (!first.GetCV(1, 1, middle))
+	return 1;
+    middle.y += 1.0;
+    ON_ClassArray<ON_SSX_EVENT> bowed;
+    if (!first.SetCV(1, 1, middle) ||
+	!transverse_sections(&first, &second, 1, false, bowed) ||
+	bowed[0].m_curve3d->IsLinear(SSI_INTERSECTION_TOLERANCE))
+	return 1;
+    return 0;
+}
+
+
 // Trimming an elliptical extrusion inside a quadrant changes all
 // three weights. Both sides of the shell still cross every ruling,
 // even when the width of the strip is only a few tolerances.
@@ -4448,6 +4507,7 @@ main(int, char *argv[])
 	check_open_ruled_sections() +
 	check_transverse_ruled_section() +
 	check_reflected_strips() +
+	check_crossing_conic_strips() +
 	check_mirrored_ruled_sections() +
 	check_taper_turn() +
 	check_planar_oblique_tapered_ruled_events() +
