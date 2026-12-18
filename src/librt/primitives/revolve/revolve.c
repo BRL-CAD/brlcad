@@ -50,14 +50,978 @@
 #define START_FACE_NEG	-2
 #define END_FACE_POS	-3
 #define END_FACE_NEG	-4
-#define HORIZ_SURF	-5
+#define HORIZ_SURF_POS	-5
+#define HORIZ_SURF_NEG	-6
+#define PREPARED_SURF_BASE 1000000
 
 #define MAX_HITS	64
+#define REVOLVE_ROOT_INLINE_DEGREE 16
+#define REVOLVE_ROOT_MAX_DEPTH 64
+#define REVOLVE_ROOT_ITERATIONS 32
+#define REVOLVE_ROOT_ZERO_SCALE 64.0
+
+
+struct revolve_root_node {
+    fastf_t begin;
+    fastf_t end;
+    int depth;
+};
 
 
 /* some sketch routines called here */
 extern int rt_sketch_contains(struct rt_sketch_internal *, point2d_t);
 extern void rt_sketch_bounds(struct rt_sketch_internal *, fastf_t *);
+C_DECL void rt_revolve_free(struct soltab *);
+
+
+static int
+revolve_frame(vect_t x_unit, vect_t y_unit, vect_t z_unit,
+    const struct rt_revolve_internal *revolve)
+{
+    VMOVE(z_unit, revolve->axis3d);
+    if (MAGNITUDE(z_unit) <= RT_LEN_TOL)
+	return -1;
+    VUNITIZE(z_unit);
+
+    /* The start vector defines a radial direction.  Project it into the
+     * plane normal to the axis so malformed non-orthogonal inputs cannot
+     * produce a skewed ray-tracing frame. */
+    VCROSS(y_unit, z_unit, revolve->r);
+    if (MAGNITUDE(y_unit) <= RT_LEN_TOL)
+	return -1;
+    VUNITIZE(y_unit);
+    VCROSS(x_unit, y_unit, z_unit);
+    VUNITIZE(x_unit);
+    return 0;
+}
+
+
+static int
+revolve_valid(const struct rt_revolve_internal *revolve)
+{
+    if (!revolve->skt || revolve->skt->vert_count < 1 ||
+	!revolve->skt->verts || !isfinite(revolve->ang) ||
+	ZERO(revolve->ang) || !isfinite(revolve->v3d[X]) ||
+	!isfinite(revolve->v3d[Y]) || !isfinite(revolve->v3d[Z]) ||
+	!isfinite(revolve->axis3d[X]) || !isfinite(revolve->axis3d[Y]) ||
+	!isfinite(revolve->axis3d[Z]) || !isfinite(revolve->r[X]) ||
+	!isfinite(revolve->r[Y]) || !isfinite(revolve->r[Z]))
+	return 0;
+
+    for (size_t vertex_index = 0;
+	    vertex_index < revolve->skt->vert_count; ++vertex_index)
+	if (!isfinite(revolve->skt->verts[vertex_index][X]) ||
+		!isfinite(revolve->skt->verts[vertex_index][Y]))
+	    return 0;
+
+    return !rt_check_curve(&revolve->skt->curve, revolve->skt, 0);
+}
+
+
+static void
+include_value(fastf_t value, fastf_t *minimum, fastf_t *maximum)
+{
+    if (value < *minimum)
+	*minimum = value;
+    if (value > *maximum)
+	*maximum = value;
+}
+
+
+static int
+opposite_signs(fastf_t first, fastf_t second, fastf_t tolerance)
+{
+    return (first < -tolerance && second > tolerance) ||
+	(first > tolerance && second < -tolerance);
+}
+
+
+static int
+bernstein_sign_changes(const fastf_t *values, int degree,
+    fastf_t tolerance)
+{
+    int changes = 0;
+    int previous_sign = 0;
+
+    for (int control_index = 0; control_index <= degree; ++control_index) {
+	int sign = 0;
+	if (values[control_index] < -tolerance)
+	    sign = -1;
+	else if (values[control_index] > tolerance)
+	    sign = 1;
+	if (!sign)
+	    continue;
+	if (previous_sign && sign != previous_sign)
+	    changes++;
+	previous_sign = sign;
+    }
+    return changes;
+}
+
+
+static void
+bernstein_split(const fastf_t *values, int degree, fastf_t *left,
+    fastf_t *right, fastf_t *work)
+{
+    for (int control_index = 0; control_index <= degree; ++control_index)
+	work[control_index] = values[control_index];
+    left[0] = work[0];
+    right[degree] = work[degree];
+    for (int level = 1; level <= degree; ++level) {
+	for (int control_index = 0;
+		control_index <= degree - level; ++control_index)
+	    work[control_index] = 0.5 *
+		(work[control_index] + work[control_index + 1]);
+	left[level] = work[0];
+	right[degree - level] = work[degree - level];
+    }
+}
+
+
+static fastf_t
+bernstein_evaluate(const fastf_t *values, int degree, fastf_t parameter,
+    fastf_t *derivative, fastf_t *work)
+{
+    fastf_t derivative_value = 0.0;
+    if (derivative && degree > 0) {
+	for (int index = 0; index < degree; ++index)
+	    work[index] = degree * (values[index + 1] - values[index]);
+	for (int level = 1; level < degree; ++level)
+	    for (int index = 0; index < degree - level; ++index)
+		work[index] = (1.0 - parameter) * work[index] +
+		    parameter * work[index + 1];
+	derivative_value = work[0];
+    }
+    for (int index = 0; index <= degree; ++index)
+	work[index] = values[index];
+    for (int level = 1; level <= degree; ++level)
+	for (int index = 0; index <= degree - level; ++index)
+	    work[index] = (1.0 - parameter) * work[index] +
+		parameter * work[index + 1];
+    if (derivative)
+	*derivative = derivative_value;
+    return work[0];
+}
+
+
+static fastf_t
+refine_bernstein_root(const fastf_t *controls, int degree, fastf_t begin,
+    fastf_t end, fastf_t begin_value, fastf_t end_value,
+    fastf_t zero_tolerance, fastf_t *work)
+{
+    fastf_t parameter = 0.5 * (begin + end);
+
+    for (int iteration = 0; iteration < REVOLVE_ROOT_ITERATIONS;
+	    ++iteration) {
+	fastf_t derivative;
+	fastf_t next_parameter;
+	const fastf_t value = bernstein_evaluate(controls, degree,
+	    parameter, &derivative, work);
+	if (fabs(value) <= zero_tolerance)
+	    return parameter;
+	if (opposite_signs(begin_value, value, zero_tolerance)) {
+	    end = parameter;
+	    end_value = value;
+	} else {
+	    begin = parameter;
+	    begin_value = value;
+	}
+	if (end - begin <= DBL_EPSILON *
+		(1.0 + fabs(begin) + fabs(end)))
+	    break;
+	if (fabs(derivative) <= DBL_MIN)
+	    next_parameter = 0.5 * (begin + end);
+	else
+	    next_parameter = parameter - value / derivative;
+	if (!isfinite(next_parameter) || next_parameter <= begin ||
+		 next_parameter >= end)
+	    next_parameter = 0.5 * (begin + end);
+	parameter = next_parameter;
+    }
+    return 0.5 * (begin + end);
+}
+
+
+static int
+store_root(fastf_t *roots, size_t *root_count, size_t capacity,
+    fastf_t parameter)
+{
+    const fastf_t tolerance = 256.0 * DBL_EPSILON;
+    parameter = FMAX(0.0, FMIN(1.0, parameter));
+    for (size_t index = 0; index < *root_count; ++index)
+	if (fabs(roots[index] - parameter) <= tolerance)
+	    return 0;
+    if (*root_count >= capacity)
+	return -1;
+    roots[(*root_count)++] = parameter;
+    return 0;
+}
+
+
+/* Isolate real roots on [0,1] directly in Bernstein form.  The convex-hull
+ * property rejects empty intervals, Descartes sign variation identifies
+ * intervals containing one crossing, and de Casteljau subdivision handles
+ * the rest.  A safeguarded Newton step refines each bracket without giving
+ * up bisection's convergence guarantee.  Even-multiplicity tangent roots are
+ * intentionally omitted because they do not enter or leave a solid. */
+static int
+bernstein_roots(fastf_t *roots, size_t capacity, const fastf_t *controls,
+    int degree)
+{
+    const size_t stack_capacity = REVOLVE_ROOT_MAX_DEPTH + 1;
+    const size_t inline_stride = REVOLVE_ROOT_INLINE_DEGREE + 1;
+    fastf_t inline_workspace[(REVOLVE_ROOT_MAX_DEPTH + 3) *
+	(REVOLVE_ROOT_INLINE_DEGREE + 1)];
+    struct revolve_root_node nodes[REVOLVE_ROOT_MAX_DEPTH + 1];
+    fastf_t *workspace = inline_workspace;
+    fastf_t *node_values;
+    fastf_t *split_work;
+    fastf_t *evaluate_work;
+    fastf_t maximum_value = 0.0;
+    fastf_t zero_tolerance;
+    size_t stride;
+    size_t stack_count = 1;
+    size_t root_count = 0;
+    int heap_workspace = 0;
+
+    if (!roots || !controls || degree < 1)
+	return -1;
+    stride = (size_t)degree + 1;
+    if (stride > SIZE_MAX / (REVOLVE_ROOT_MAX_DEPTH + 3) /
+	    sizeof(fastf_t))
+	return -1;
+    if (degree > REVOLVE_ROOT_INLINE_DEGREE) {
+	workspace = (fastf_t *)bu_malloc((REVOLVE_ROOT_MAX_DEPTH + 3) *
+	    stride * sizeof(fastf_t), "high-degree REVOLVE root workspace");
+	heap_workspace = 1;
+    } else {
+	stride = inline_stride;
+    }
+    node_values = workspace;
+    split_work = workspace + stack_capacity * stride;
+    evaluate_work = split_work + stride;
+    for (int index = 0; index <= degree; ++index) {
+	node_values[index] = controls[index];
+	maximum_value = FMAX(maximum_value, fabs(controls[index]));
+    }
+    zero_tolerance = REVOLVE_ROOT_ZERO_SCALE * DBL_EPSILON *
+	FMAX(maximum_value, 1.0) * ((fastf_t)degree + 1.0);
+    nodes[0].begin = 0.0;
+    nodes[0].end = 1.0;
+    nodes[0].depth = 0;
+
+    while (stack_count) {
+	struct revolve_root_node node;
+	fastf_t *values;
+	fastf_t minimum;
+	fastf_t maximum;
+	int changes;
+
+	stack_count--;
+	node = nodes[stack_count];
+	values = node_values + stack_count * stride;
+	minimum = maximum = values[0];
+	for (int index = 1; index <= degree; ++index) {
+	    minimum = FMIN(minimum, values[index]);
+	    maximum = FMAX(maximum, values[index]);
+	}
+	if (minimum > zero_tolerance || maximum < -zero_tolerance)
+	    continue;
+	if (fabs(values[0]) <= zero_tolerance &&
+		store_root(roots, &root_count, capacity, node.begin)) {
+	    root_count = capacity + 1;
+	    break;
+	}
+	changes = bernstein_sign_changes(values, degree, zero_tolerance);
+	if (changes == 1 && opposite_signs(values[0], values[degree],
+		zero_tolerance)) {
+	    const fastf_t parameter = refine_bernstein_root(controls, degree,
+		node.begin, node.end, values[0], values[degree],
+		zero_tolerance, evaluate_work);
+	    if (store_root(roots, &root_count, capacity, parameter)) {
+		root_count = capacity + 1;
+		break;
+	    }
+	    continue;
+	}
+	if (!changes || node.depth >= REVOLVE_ROOT_MAX_DEPTH)
+	    continue;
+	if (stack_count + 2 > stack_capacity) {
+	    root_count = capacity + 1;
+	    break;
+	}
+	{
+	    const fastf_t midpoint = 0.5 * (node.begin + node.end);
+	    fastf_t *right = node_values + stack_count * stride;
+	    fastf_t *left = right + stride;
+	    bernstein_split(values, degree, left, right, split_work);
+	    nodes[stack_count].begin = midpoint;
+	    nodes[stack_count].end = node.end;
+	    nodes[stack_count].depth = node.depth + 1;
+	    stack_count++;
+	    nodes[stack_count].begin = node.begin;
+	    nodes[stack_count].end = midpoint;
+	    nodes[stack_count].depth = node.depth + 1;
+	    stack_count++;
+	}
+    }
+    if (fabs(controls[degree]) <= zero_tolerance &&
+	root_count <= capacity &&
+	store_root(roots, &root_count, capacity, 1.0))
+	root_count = capacity + 1;
+    if (heap_workspace)
+	bu_free(workspace, "high-degree REVOLVE root workspace");
+    return root_count <= capacity ? (int)root_count : -1;
+}
+
+
+static int
+bezier_point_tangent(const struct rt_sketch_bezier_span *span,
+    fastf_t parameter, point2d_t point, vect2d_t tangent, fastf_t *work)
+{
+    const int degree = span->degree;
+    fastf_t *homogeneous_x = work;
+    fastf_t *homogeneous_y = homogeneous_x + degree + 1;
+    fastf_t *homogeneous_w = homogeneous_y + degree + 1;
+
+    for (int index = 0; index <= degree; ++index) {
+	const fastf_t weight = span->weights ? span->weights[index] : 1.0;
+	homogeneous_x[index] = span->ctl_points[index][X] * weight;
+	homogeneous_y[index] = span->ctl_points[index][Y] * weight;
+	homogeneous_w[index] = weight;
+    }
+    for (int level = 1; level < degree; ++level) {
+	for (int index = 0; index <= degree - level; ++index) {
+	    homogeneous_x[index] = (1.0 - parameter) *
+		homogeneous_x[index] + parameter * homogeneous_x[index + 1];
+	    homogeneous_y[index] = (1.0 - parameter) *
+		homogeneous_y[index] + parameter * homogeneous_y[index + 1];
+	    homogeneous_w[index] = (1.0 - parameter) *
+		homogeneous_w[index] + parameter * homogeneous_w[index + 1];
+	}
+    }
+
+    const fastf_t x = (1.0 - parameter) * homogeneous_x[0] +
+	parameter * homogeneous_x[1];
+    const fastf_t y = (1.0 - parameter) * homogeneous_y[0] +
+	parameter * homogeneous_y[1];
+    const fastf_t weight = (1.0 - parameter) * homogeneous_w[0] +
+	parameter * homogeneous_w[1];
+    const fastf_t dx = degree *
+	(homogeneous_x[1] - homogeneous_x[0]);
+    const fastf_t dy = degree *
+	(homogeneous_y[1] - homogeneous_y[0]);
+    const fastf_t dw = degree *
+	(homogeneous_w[1] - homogeneous_w[0]);
+    if (!isfinite(weight) || weight <= DBL_MIN)
+	return -1;
+    point[X] = x / weight;
+    point[Y] = y / weight;
+    tangent[X] = (dx * weight - x * dw) / (weight * weight);
+    tangent[Y] = (dy * weight - y * dw) / (weight * weight);
+    return !(isfinite(point[X]) && isfinite(point[Y]) &&
+	isfinite(tangent[X]) && isfinite(tangent[Y]));
+}
+
+
+static long double
+binomial_coefficient(int degree, int index)
+{
+    long double result = 1.0L;
+    index = index < degree - index ? index : degree - index;
+    for (int factor = 1; factor <= index; ++factor)
+	result = result * (degree - index + factor) / factor;
+    return result;
+}
+
+
+/* Substitute the ray into a rational profile span without dehomogenizing.
+ * For a ray with nonzero axial direction, eliminating ray distance gives
+ *
+ * (vz X)^2 - ((px vz - vx pz) W + vx Y)^2
+ *           - ((py vz - vy pz) W + vy Y)^2 = 0.
+ *
+ * Bernstein products form the degree-2n equation exactly.  For a ray
+ * parallel to the profile plane, Y - pz W = 0 is sufficient; the transverse
+ * circle intersection is recovered after evaluating each profile root. */
+static int
+revolve_span_roots(fastf_t *roots, size_t capacity,
+    const struct rt_sketch_bezier_span *span, const point_t ray_start,
+    const vect_t ray_direction)
+{
+    fastf_t inline_work[5 * (REVOLVE_ROOT_INLINE_DEGREE + 1) +
+	REVOLVE_ROOT_INLINE_DEGREE + 1];
+    fastf_t *work = inline_work;
+    fastf_t *radial;
+    fastf_t *ray_x;
+    fastf_t *ray_y;
+    fastf_t *controls;
+    fastf_t scale = 0.0;
+    int heap_work = 0;
+    int equation_degree;
+
+    if (!span || span->degree < 1 || !span->ctl_points)
+	return -1;
+    equation_degree = fabs(ray_direction[Z]) > RT_DOT_TOL ?
+	2 * span->degree : span->degree;
+    const size_t work_count = 3 * ((size_t)span->degree + 1) +
+	(size_t)equation_degree + 1;
+    if (span->degree > REVOLVE_ROOT_INLINE_DEGREE) {
+	if (work_count > SIZE_MAX / sizeof(fastf_t))
+	    return -1;
+	work = (fastf_t *)bu_malloc(work_count * sizeof(fastf_t),
+	    "REVOLVE equation workspace");
+	heap_work = 1;
+    }
+    radial = work;
+    ray_x = radial + span->degree + 1;
+    ray_y = ray_x + span->degree + 1;
+    controls = ray_y + span->degree + 1;
+
+    for (int index = 0; index <= span->degree; ++index) {
+	const fastf_t weight = span->weights ? span->weights[index] : 1.0;
+	const fastf_t homogeneous_x = span->ctl_points[index][X] * weight;
+	const fastf_t homogeneous_y = span->ctl_points[index][Y] * weight;
+	if (fabs(ray_direction[Z]) <= RT_DOT_TOL) {
+	    controls[index] = homogeneous_y - ray_start[Z] * weight;
+	    scale = FMAX(scale, fabs(controls[index]));
+	    continue;
+	}
+	radial[index] = ray_direction[Z] * homogeneous_x;
+	ray_x[index] =
+	    (ray_start[X] * ray_direction[Z] -
+	     ray_direction[X] * ray_start[Z]) * weight +
+	    ray_direction[X] * homogeneous_y;
+	ray_y[index] =
+	    (ray_start[Y] * ray_direction[Z] -
+	     ray_direction[Y] * ray_start[Z]) * weight +
+	    ray_direction[Y] * homogeneous_y;
+	scale = FMAX(scale, fabs(radial[index]));
+	scale = FMAX(scale, fabs(ray_x[index]));
+	scale = FMAX(scale, fabs(ray_y[index]));
+    }
+    if (!isfinite(scale) || scale <= DBL_MIN) {
+	if (heap_work)
+	    bu_free(work, "REVOLVE equation workspace");
+	return 0;
+    }
+
+    if (fabs(ray_direction[Z]) <= RT_DOT_TOL) {
+	for (int index = 0; index <= equation_degree; ++index)
+	    controls[index] /= scale;
+    } else {
+	for (int index = 0; index <= span->degree; ++index) {
+	    radial[index] /= scale;
+	    ray_x[index] /= scale;
+	    ray_y[index] /= scale;
+	}
+	for (int product_index = 0; product_index <= equation_degree;
+		++product_index) {
+	    long double coefficient = 0.0L;
+	    const int first = product_index > span->degree ?
+		product_index - span->degree : 0;
+	    const int last = product_index < span->degree ?
+		product_index : span->degree;
+	    const long double denominator = binomial_coefficient(
+		equation_degree, product_index);
+	    for (int left = first; left <= last; ++left) {
+		const int right = product_index - left;
+		const long double factor =
+		    binomial_coefficient(span->degree, left) *
+		    binomial_coefficient(span->degree, right) / denominator;
+		coefficient += factor *
+		    ((long double)radial[left] * radial[right] -
+		     (long double)ray_x[left] * ray_x[right] -
+		     (long double)ray_y[left] * ray_y[right]);
+	    }
+	    controls[product_index] = (fastf_t)coefficient;
+	}
+    }
+    if (span->degree == 1) {
+	size_t root_count = 0;
+	const fastf_t tolerance = REVOLVE_ROOT_ZERO_SCALE * DBL_EPSILON;
+	if (equation_degree == 1) {
+	    const fastf_t slope = controls[1] - controls[0];
+	    if (!NEAR_ZERO(slope, tolerance)) {
+		const fastf_t parameter = -controls[0] / slope;
+		if (parameter >= -tolerance && parameter <= 1.0 + tolerance &&
+		    store_root(roots, &root_count, capacity, parameter))
+		    root_count = capacity + 1;
+	    }
+	} else {
+	    const fastf_t quadratic = controls[0] - 2.0 * controls[1] +
+		controls[2];
+	    const fastf_t linear = 2.0 * (controls[1] - controls[0]);
+	    const fastf_t constant = controls[0];
+	    if (NEAR_ZERO(quadratic, tolerance)) {
+		if (!NEAR_ZERO(linear, tolerance)) {
+		    const fastf_t parameter = -constant / linear;
+		    if (parameter >= -tolerance &&
+			parameter <= 1.0 + tolerance &&
+			store_root(roots, &root_count, capacity, parameter))
+			root_count = capacity + 1;
+		}
+	    } else {
+		const fastf_t discriminant = linear * linear -
+		    4.0 * quadratic * constant;
+		if (discriminant > tolerance) {
+		    const fastf_t square_root = sqrt(discriminant);
+		    const fastf_t q = -0.5 *
+			(linear + copysign(square_root, linear));
+		    const fastf_t parameters[2] = {
+			q / quadratic,
+			NEAR_ZERO(q, tolerance) ?
+			    (-linear + square_root) / (2.0 * quadratic) :
+			    constant / q
+		    };
+		    for (int root_index = 0; root_index < 2; ++root_index)
+			if (parameters[root_index] >= -tolerance &&
+			    parameters[root_index] <= 1.0 + tolerance &&
+			    store_root(roots, &root_count, capacity,
+				parameters[root_index])) {
+			    root_count = capacity + 1;
+			    break;
+			}
+		}
+	    }
+	}
+	if (heap_work)
+	    bu_free(work, "REVOLVE equation workspace");
+	return root_count <= capacity ? (int)root_count : -1;
+    }
+    const int root_count = bernstein_roots(roots, capacity, controls,
+	equation_degree);
+    if (heap_work)
+	bu_free(work, "REVOLVE equation workspace");
+    return root_count;
+}
+
+
+static int
+revolve_sweep_angle(fastf_t *angle, const point_t local_hit,
+    fastf_t profile_radius, fastf_t sweep)
+{
+    fastf_t candidate = atan2(local_hit[Y], local_hit[X]);
+    if (profile_radius < 0.0)
+	candidate -= M_PI;
+    if (fabs(sweep) >= M_2PI) {
+	while (candidate < 0.0)
+	    candidate += M_2PI;
+	while (candidate >= M_2PI)
+	    candidate -= M_2PI;
+	*angle = candidate;
+	return 1;
+    }
+
+    const fastf_t start = FMIN(0.0, sweep);
+    const fastf_t end = FMAX(0.0, sweep);
+    candidate += ceil((start - candidate) / M_2PI) * M_2PI;
+    if (candidate < start - RT_DOT_TOL || candidate > end + RT_DOT_TOL)
+	return 0;
+    *angle = candidate;
+    return 1;
+}
+
+
+static int
+store_revolve_hit(struct hit *hits, size_t *hit_count, fastf_t distance,
+    size_t segment_index, size_t span_index, fastf_t parameter,
+    const point2d_t profile_point, const point_t local_hit, fastf_t sweep,
+    fastf_t distance_tolerance)
+{
+    fastf_t angle;
+    if (!revolve_sweep_angle(&angle, local_hit, profile_point[X], sweep))
+	return 0;
+    for (size_t index = 0; index < *hit_count; ++index)
+	if (fabs(hits[index].hit_dist - distance) <= distance_tolerance)
+	    return 0;
+    if (*hit_count >= MAX_HITS)
+	return -1;
+
+    struct hit *hit = &hits[(*hit_count)++];
+    hit->hit_magic = RT_HIT_MAGIC;
+    hit->hit_dist = distance;
+    hit->hit_surfno = PREPARED_SURF_BASE + (int)segment_index;
+    VSET(hit->hit_vpriv, (fastf_t)span_index, parameter,
+	profile_point[X]);
+    VSET(hit->hit_point, profile_point[X], profile_point[Y], angle);
+    return 0;
+}
+
+
+static int
+revolve_curve_hits(struct hit *hits, size_t *hit_count,
+    const struct revolve_specific *revolve, size_t segment_index,
+    const point_t ray_start, const vect_t ray_direction,
+    fastf_t distance_tolerance)
+{
+    const struct rt_sketch_bezier_curve *curve =
+	&revolve->curves[segment_index];
+
+    for (size_t span_index = 0; span_index < curve->count; ++span_index) {
+	const struct rt_sketch_bezier_span *span = &curve->spans[span_index];
+	fastf_t parameters[MAX_HITS];
+	fastf_t inline_work[3 * (REVOLVE_ROOT_INLINE_DEGREE + 1)];
+	fastf_t *evaluate_work = inline_work;
+	int heap_work = 0;
+	const int root_count = revolve_span_roots(parameters, MAX_HITS, span,
+	    ray_start, ray_direction);
+	if (root_count < 0)
+	    return -1;
+	if (span->degree > REVOLVE_ROOT_INLINE_DEGREE) {
+	    evaluate_work = (fastf_t *)bu_malloc(3 *
+		((size_t)span->degree + 1) * sizeof(fastf_t),
+		"REVOLVE Bezier evaluation workspace");
+	    heap_work = 1;
+	}
+	for (int root_index = 0; root_index < root_count; ++root_index) {
+	    point2d_t profile_point;
+	    vect2d_t profile_tangent;
+	    if (bezier_point_tangent(span, parameters[root_index],
+		    profile_point, profile_tangent, evaluate_work))
+		continue;
+
+	    if (fabs(ray_direction[Z]) > RT_DOT_TOL) {
+		const fastf_t distance =
+		    (profile_point[Y] - ray_start[Z]) / ray_direction[Z];
+		point_t local_hit;
+		VJOIN1(local_hit, ray_start, distance, ray_direction);
+		if (store_revolve_hit(hits, hit_count, distance,
+			segment_index, span_index, parameters[root_index],
+			profile_point, local_hit, revolve->ang,
+			distance_tolerance)) {
+		    if (heap_work)
+			bu_free(evaluate_work,
+			    "REVOLVE Bezier evaluation workspace");
+		    return -1;
+		}
+		continue;
+	    }
+
+	    const fastf_t quadratic = ray_direction[X] * ray_direction[X] +
+		ray_direction[Y] * ray_direction[Y];
+	    const fastf_t linear = 2.0 *
+		(ray_start[X] * ray_direction[X] +
+		 ray_start[Y] * ray_direction[Y]);
+	    const fastf_t constant = ray_start[X] * ray_start[X] +
+		ray_start[Y] * ray_start[Y] -
+		profile_point[X] * profile_point[X];
+	    fastf_t discriminant = linear * linear -
+		4.0 * quadratic * constant;
+	    const fastf_t discriminant_tolerance = DBL_EPSILON * 64.0 *
+		FMAX(linear * linear,
+		    fabs(4.0 * quadratic * constant));
+	    if (quadratic <= SMALL_FASTF ||
+		discriminant <= discriminant_tolerance)
+		continue;
+	    discriminant = sqrt(discriminant);
+	    const fastf_t distances[2] = {
+		(-linear - discriminant) / (2.0 * quadratic),
+		(-linear + discriminant) / (2.0 * quadratic)
+	    };
+	    for (int distance_index = 0; distance_index < 2;
+		    ++distance_index) {
+		point_t local_hit;
+		VJOIN1(local_hit, ray_start, distances[distance_index],
+		    ray_direction);
+		if (store_revolve_hit(hits, hit_count,
+			distances[distance_index], segment_index, span_index,
+			parameters[root_index], profile_point, local_hit,
+			revolve->ang, distance_tolerance)) {
+		    if (heap_work)
+			bu_free(evaluate_work,
+			    "REVOLVE Bezier evaluation workspace");
+		    return -1;
+		}
+	    }
+	}
+	if (heap_work)
+	    bu_free(evaluate_work, "REVOLVE Bezier evaluation workspace");
+    }
+    return 0;
+}
+
+
+/* Apply the even/odd rule to the exact prepared spans.  Root de-duplication
+ * prevents shared Bezier endpoints from being counted twice, and roots with
+ * zero vertical tangent are ignored because touching a scanline does not
+ * cross the profile boundary. */
+static int
+revolve_profile_contains(const struct revolve_specific *revolve,
+    const point2d_t point, fastf_t distance_tolerance)
+{
+    fastf_t crossings[MAX_HITS];
+    size_t crossing_count = 0;
+
+    for (size_t curve_index = 0;
+	    curve_index < revolve->skt->curve.count; ++curve_index) {
+	const struct rt_sketch_bezier_curve *curve =
+	    &revolve->curves[curve_index];
+	for (size_t span_index = 0; span_index < curve->count; ++span_index) {
+	    const struct rt_sketch_bezier_span *span =
+		&curve->spans[span_index];
+	    fastf_t inline_controls[REVOLVE_ROOT_INLINE_DEGREE + 1];
+	    fastf_t inline_evaluate[3 *
+		(REVOLVE_ROOT_INLINE_DEGREE + 1)];
+	    fastf_t *controls = inline_controls;
+	    fastf_t *evaluate_work = inline_evaluate;
+	    fastf_t parameters[MAX_HITS];
+	    int heap_work = 0;
+	    int equation_is_zero = 1;
+
+	    if (span->degree > REVOLVE_ROOT_INLINE_DEGREE) {
+		controls = (fastf_t *)bu_malloc(
+		    ((size_t)span->degree + 1) * sizeof(fastf_t),
+		    "REVOLVE profile equation");
+		evaluate_work = (fastf_t *)bu_malloc(3 *
+		    ((size_t)span->degree + 1) * sizeof(fastf_t),
+		    "REVOLVE profile evaluation");
+		heap_work = 1;
+	    }
+	    for (int control_index = 0; control_index <= span->degree;
+		    ++control_index) {
+		const fastf_t weight = span->weights ?
+		    span->weights[control_index] : 1.0;
+		controls[control_index] =
+		    (span->ctl_points[control_index][Y] - point[Y]) *
+		    weight;
+		if (!NEAR_ZERO(controls[control_index], distance_tolerance))
+		    equation_is_zero = 0;
+	    }
+	    if (equation_is_zero) {
+		fastf_t minimum = INFINITY;
+		fastf_t maximum = -INFINITY;
+		for (int control_index = 0; control_index <= span->degree;
+			++control_index) {
+		    minimum = FMIN(minimum,
+			span->ctl_points[control_index][X]);
+		    maximum = FMAX(maximum,
+			span->ctl_points[control_index][X]);
+		}
+		if (point[X] >= minimum - distance_tolerance &&
+		    point[X] <= maximum + distance_tolerance) {
+		    if (heap_work) {
+			bu_free(controls, "REVOLVE profile equation");
+			bu_free(evaluate_work,
+			    "REVOLVE profile evaluation");
+		    }
+		    return 1;
+		}
+		if (heap_work) {
+		    bu_free(controls, "REVOLVE profile equation");
+		    bu_free(evaluate_work, "REVOLVE profile evaluation");
+		}
+		continue;
+	    }
+
+	    const int root_count = bernstein_roots(parameters, MAX_HITS,
+		controls, span->degree);
+	    if (root_count < 0) {
+		if (heap_work) {
+		    bu_free(controls, "REVOLVE profile equation");
+		    bu_free(evaluate_work, "REVOLVE profile evaluation");
+		}
+		return -1;
+	    }
+	    for (int root_index = 0; root_index < root_count; ++root_index) {
+		point2d_t curve_point;
+		vect2d_t tangent;
+		if (bezier_point_tangent(span, parameters[root_index],
+			curve_point, tangent, evaluate_work))
+		    continue;
+		if (fabs(curve_point[X] - point[X]) <= distance_tolerance &&
+		    fabs(curve_point[Y] - point[Y]) <= distance_tolerance) {
+		    if (heap_work) {
+			bu_free(controls, "REVOLVE profile equation");
+			bu_free(evaluate_work,
+			    "REVOLVE profile evaluation");
+		    }
+		    return 1;
+		}
+		if (curve_point[X] <= point[X] + distance_tolerance ||
+		    NEAR_ZERO(tangent[Y], distance_tolerance))
+		    continue;
+		int duplicate = 0;
+		for (size_t crossing_index = 0;
+			crossing_index < crossing_count; ++crossing_index) {
+		    if (fabs(crossings[crossing_index] - curve_point[X]) <=
+			    distance_tolerance) {
+			duplicate = 1;
+			break;
+		    }
+		}
+		if (!duplicate) {
+		    if (crossing_count >= MAX_HITS) {
+			if (heap_work) {
+			    bu_free(controls, "REVOLVE profile equation");
+			    bu_free(evaluate_work,
+				"REVOLVE profile evaluation");
+			}
+			return -1;
+		    }
+		    crossings[crossing_count++] = curve_point[X];
+		}
+	    }
+	    if (heap_work) {
+		bu_free(controls, "REVOLVE profile equation");
+		bu_free(evaluate_work, "REVOLVE profile evaluation");
+	    }
+	}
+    }
+    return (int)(crossing_count % 2);
+}
+
+
+static int
+revolve_open_cap_surface(const struct revolve_specific *revolve,
+    fastf_t first_radius, fastf_t second_radius, fastf_t height)
+{
+    const fastf_t radius = 0.5 * (first_radius + second_radius);
+    const fastf_t probe_distance = FMAX(4.0 * RT_LEN_TOL,
+	sqrt(DBL_EPSILON) * FMAX(1.0, hypot(radius, height)));
+    point2d_t below = {radius, height - probe_distance};
+    point2d_t above = {radius, height + probe_distance};
+    const int below_inside = revolve_profile_contains(revolve, below,
+	RT_LEN_TOL) > 0;
+    const int above_inside = revolve_profile_contains(revolve, above,
+	RT_LEN_TOL) > 0;
+
+    /* The closure normal points away from whichever side of the endpoint
+     * enters the open profile.  Ambiguous non-manifold profiles fail toward
+     * the historical positive normal and are rejected later if inconsistent. */
+    if (above_inside && !below_inside)
+	return HORIZ_SURF_NEG;
+    return HORIZ_SURF_POS;
+}
+
+
+static int
+revolve_cap_hit(struct hit *hits, size_t *hit_count,
+    const struct revolve_specific *revolve, const point_t ray_start,
+    const vect_t ray_direction, fastf_t cap_angle, int start_cap,
+    fastf_t distance_tolerance)
+{
+    vect2d_t radial = {cos(cap_angle), sin(cap_angle)};
+    vect2d_t tangent = {-radial[Y], radial[X]};
+    const fastf_t denominator = tangent[X] * ray_direction[X] +
+	tangent[Y] * ray_direction[Y];
+    point_t local_hit;
+    point2d_t profile_point;
+    fastf_t distance;
+    int contains;
+
+    if (NEAR_ZERO(denominator, RT_DOT_TOL))
+	return 0;
+    distance = -(tangent[X] * ray_start[X] +
+	tangent[Y] * ray_start[Y]) / denominator;
+    VJOIN1(local_hit, ray_start, distance, ray_direction);
+    V2SET(profile_point,
+	local_hit[X] * radial[X] + local_hit[Y] * radial[Y],
+	local_hit[Z]);
+    contains = revolve_profile_contains(revolve, profile_point,
+	distance_tolerance);
+    if (contains <= 0)
+	return contains;
+
+    if (fabs(revolve->ang) > M_PI) {
+	point2d_t alternate = {-profile_point[X], profile_point[Y]};
+	fastf_t alternate_angle;
+	contains = revolve_profile_contains(revolve, alternate,
+	    distance_tolerance);
+	if (contains < 0)
+	    return -1;
+	if (contains &&
+	    revolve_sweep_angle(&alternate_angle, local_hit,
+		alternate[X], revolve->ang) &&
+	    fabs(alternate_angle - cap_angle) > RT_DOT_TOL)
+	    return 0;
+    }
+
+    for (size_t hit_index = 0; hit_index < *hit_count; ++hit_index)
+	if (fabs(hits[hit_index].hit_dist - distance) <= distance_tolerance)
+	    return 0;
+    if (*hit_count >= MAX_HITS)
+	return -1;
+
+    struct hit *hit = &hits[(*hit_count)++];
+    const int positive_normal =
+	(revolve->ang * profile_point[X] >= 0.0);
+    hit->hit_magic = RT_HIT_MAGIC;
+    hit->hit_dist = distance;
+    hit->hit_surfno = start_cap ?
+	(positive_normal ? START_FACE_POS : START_FACE_NEG) :
+	(positive_normal ? END_FACE_POS : END_FACE_NEG);
+    VSET(hit->hit_vpriv, profile_point[X], profile_point[Y], 0.0);
+    return 0;
+}
+
+
+static void
+revolve_direction_range(fastf_t *minimum, fastf_t *maximum,
+    fastf_t cosine_coefficient, fastf_t sine_coefficient, fastf_t angle)
+{
+    const fastf_t start = FMIN(0.0, angle);
+    const fastf_t end = FMAX(0.0, angle);
+    const fastf_t amplitude = hypot(cosine_coefficient, sine_coefficient);
+
+    if (end - start >= M_2PI) {
+	*minimum = -amplitude;
+	*maximum = amplitude;
+	return;
+    }
+
+    *minimum = INFINITY;
+    *maximum = -INFINITY;
+    include_value(cosine_coefficient * cos(start) +
+	sine_coefficient * sin(start), minimum, maximum);
+    include_value(cosine_coefficient * cos(end) +
+	sine_coefficient * sin(end), minimum, maximum);
+
+    const fastf_t phase = atan2(sine_coefficient, cosine_coefficient);
+    for (int extremum = 0; extremum < 2; ++extremum) {
+	const fastf_t base = phase + extremum * M_PI;
+	const fastf_t turns = ceil((start - base) / M_2PI);
+	const fastf_t candidate = base + turns * M_2PI;
+	if (candidate <= end)
+	    include_value(cosine_coefficient * cos(candidate) +
+		sine_coefficient * sin(candidate), minimum, maximum);
+    }
+}
+
+
+static int
+revolve_bounds(point_t minimum, point_t maximum, const point_t vertex,
+    const vect_t x_unit, const vect_t y_unit, const vect_t z_unit,
+    const fastf_t sketch_bounds[4], fastf_t angle)
+{
+    for (int coordinate = 0; coordinate < 3; ++coordinate) {
+	fastf_t direction_minimum;
+	fastf_t direction_maximum;
+	fastf_t radial_minimum = INFINITY;
+	fastf_t radial_maximum = -INFINITY;
+	const fastf_t axial_first = sketch_bounds[2] * z_unit[coordinate];
+	const fastf_t axial_second = sketch_bounds[3] * z_unit[coordinate];
+
+	revolve_direction_range(&direction_minimum, &direction_maximum,
+	    x_unit[coordinate], y_unit[coordinate], angle);
+	include_value(sketch_bounds[0] * direction_minimum,
+	    &radial_minimum, &radial_maximum);
+	include_value(sketch_bounds[0] * direction_maximum,
+	    &radial_minimum, &radial_maximum);
+	include_value(sketch_bounds[1] * direction_minimum,
+	    &radial_minimum, &radial_maximum);
+	include_value(sketch_bounds[1] * direction_maximum,
+	    &radial_minimum, &radial_maximum);
+
+	minimum[coordinate] = vertex[coordinate] +
+	    FMIN(axial_first, axial_second) + radial_minimum;
+	maximum[coordinate] = vertex[coordinate] +
+	    FMAX(axial_first, axial_second) + radial_maximum;
+	if (!isfinite(minimum[coordinate]) || !isfinite(maximum[coordinate]))
+	    return -1;
+    }
+    return 0;
+}
 
 /**
  * Routine to make a new REVOLVE solid. The only purpose of this routine
@@ -90,10 +1054,9 @@ rt_revolve_make(const struct rt_functab *ftp, struct rt_db_internal *intern, con
 C_DECL int
 rt_revolve_bbox(struct rt_db_internal *ip, point_t *min, point_t *max, const struct bn_tol *UNUSED(tol)) {
     struct rt_revolve_internal *rip;
-    vect_t zUnit;
+    vect_t xUnit, yUnit, zUnit;
     fastf_t bounds[4]; /* 2D sketch bounds */
-    fastf_t radius;
-    point_t center;
+    int result;
 
     int *endcount = NULL;
     size_t nseg, i, j, k;
@@ -102,8 +1065,7 @@ rt_revolve_bbox(struct rt_db_internal *ip, point_t *min, point_t *max, const str
     rip = (struct rt_revolve_internal *)ip->idb_ptr;
     RT_REVOLVE_CK_MAGIC(rip);
 
-    /* if there's no sketch, there's no bounding box */
-    if (!rip->skt || rip->skt->vert_count < 1) {
+    if (!revolve_valid(rip)) {
 	return -1;
     }
 
@@ -172,26 +1134,15 @@ rt_revolve_bbox(struct rt_db_internal *ip, point_t *min, point_t *max, const str
     while (j < rip->skt->vert_count)
 	endcount[j++] = -1;
 
-    VMOVE(zUnit, rip->axis3d);
-    VUNITIZE(zUnit);
-
     /* bounding volume */
     rt_sketch_bounds(rip->skt, bounds);
     if (endcount[0] != -1 && bounds[0] > 0) bounds[0] = 0;
-    VJOIN1(center, rip->v3d, 0.5*(bounds[2]+bounds[3]), zUnit);
-    radius = sqrt(0.25*(bounds[3]-bounds[2])*(bounds[3]-bounds[2]) + FMAX(bounds[0]*bounds[0], bounds[1]*bounds[1]));
-
-    /* cheat, make bounding RPP by enclosing bounding sphere (copied from g_ehy.c) */
-    (*min)[X] = center[X] - radius;
-    (*max)[X] = center[X] + radius;
-    (*min)[Y] = center[Y] - radius;
-    (*max)[Y] = center[Y] + radius;
-    (*min)[Z] = center[Z] - radius;
-    (*max)[Z] = center[Z] + radius;
-
+    result = revolve_frame(xUnit, yUnit, zUnit, rip);
+    if (!result)
+	result = revolve_bounds(*min, *max, rip->v3d, xUnit, yUnit,
+	    zUnit, bounds, rip->ang);
     bu_free(endcount, "endcount");
-
-    return 0;			/* OK */
+    return result;
 }
 
 /**
@@ -214,6 +1165,8 @@ rt_revolve_prep(struct soltab *stp, struct rt_db_internal *ip, struct rt_i *rtip
     struct revolve_specific *rev;
 
     vect_t xEnd, yEnd;
+    vect_t xUnit, yUnit, zUnit;
+    vect_t diagonal;
 
     int *endcount = NULL;
     size_t nseg, i, j, k;
@@ -224,29 +1177,43 @@ rt_revolve_prep(struct soltab *stp, struct rt_db_internal *ip, struct rt_i *rtip
     rip = (struct rt_revolve_internal *)ip->idb_ptr;
     RT_REVOLVE_CK_MAGIC(rip);
 
-    /* if there's no sketch, there's nothing to do */
-    if (!rip->skt || rip->skt->vert_count < 1) {
+    if (!revolve_valid(rip)) {
 	return -1;
     }
+    if (revolve_frame(xUnit, yUnit, zUnit, rip))
+	return -1;
 
     stp->st_id = ID_REVOLVE;
     stp->st_meth = &OBJ[ID_REVOLVE];
 
     BU_GET(rev, struct revolve_specific);
     stp->st_specific = (void *)rev;
+    rev->skt = NULL;
+    rev->curves = NULL;
+    rev->ends = NULL;
+    rev->sketch_name = NULL;
 
     VMOVE(rev->v3d, rip->v3d);
-    VMOVE(rev->zUnit, rip->axis3d);
-    VMOVE(rev->xUnit, rip->r);
-    VCROSS(rev->yUnit, rev->zUnit, rev->xUnit);
-
-    VUNITIZE(rev->xUnit);
-    VUNITIZE(rev->yUnit);
-    VUNITIZE(rev->zUnit);
+    VMOVE(rev->xUnit, xUnit);
+    VMOVE(rev->yUnit, yUnit);
+    VMOVE(rev->zUnit, zUnit);
 
     rev->ang = rip->ang;
     rev->sketch_name = bu_strdup(bu_vls_addr(&rip->sketch_name));
     rev->skt = rt_copy_sketch(rip->skt);
+    if (!rev->skt) {
+	rt_revolve_free(stp);
+	return -1;
+    }
+    rev->curves = (struct rt_sketch_bezier_curve *)bu_calloc(
+	rev->skt->curve.count, sizeof(struct rt_sketch_bezier_curve),
+	"revolve Bezier curves");
+    for (i = 0; i < rev->skt->curve.count; ++i) {
+	if (rt_sketch_segment_to_beziers(&rev->curves[i], rev->skt, i)) {
+	    rt_revolve_free(stp);
+	    return -1;
+	}
+    }
 
     /* calculate end plane */
     VSCALE(xEnd, rev->xUnit, cos(rev->ang));
@@ -326,17 +1293,14 @@ rt_revolve_prep(struct soltab *stp, struct rt_db_internal *ip, struct rt_i *rtip
     /* bounding volume */
     rt_sketch_bounds(rev->skt, rev->bounds);
     if (endcount[0] != -1 && rev->bounds[0] > 0) rev->bounds[0] = 0;
-    VJOIN1(stp->st_center, rev->v3d, 0.5*(rev->bounds[2]+rev->bounds[3]), rev->zUnit);
-    stp->st_aradius = sqrt(0.25*(rev->bounds[3]-rev->bounds[2])*(rev->bounds[3]-rev->bounds[2]) + FMAX(rev->bounds[0]*rev->bounds[0], rev->bounds[1]*rev->bounds[1]));
-    stp->st_bradius = stp->st_aradius;
-
-    /* cheat, make bounding RPP by enclosing bounding sphere (copied from g_ehy.c) */
-    stp->st_min[X] = stp->st_center[X] - stp->st_bradius;
-    stp->st_max[X] = stp->st_center[X] + stp->st_bradius;
-    stp->st_min[Y] = stp->st_center[Y] - stp->st_bradius;
-    stp->st_max[Y] = stp->st_center[Y] + stp->st_bradius;
-    stp->st_min[Z] = stp->st_center[Z] - stp->st_bradius;
-    stp->st_max[Z] = stp->st_center[Z] + stp->st_bradius;
+    if (revolve_bounds(stp->st_min, stp->st_max, rev->v3d,
+	    rev->xUnit, rev->yUnit, rev->zUnit, rev->bounds, rev->ang)) {
+	rt_revolve_free(stp);
+	return -1;
+    }
+    VBLEND2(stp->st_center, 0.5, stp->st_min, 0.5, stp->st_max);
+    VSUB2(diagonal, stp->st_max, stp->st_min);
+    stp->st_aradius = stp->st_bradius = 0.5 * MAGNITUDE(diagonal);
 
     return 0;			/* OK */
 }
@@ -378,19 +1342,12 @@ rt_revolve_shot(struct soltab *stp, struct xray *rp, struct application *ap, str
     size_t i, j, nseg, nhits;
     int in, out;
 
-    fastf_t k, m, h, aa, bb;
+    fastf_t k, h, aa, bb;
     point_t dp, pr, xlated;
-    vect_t vr, ur, norm, normS, normE;
+    vect_t vr, ur, norm;
 
-    fastf_t start, end, angle;
-
-    vect_t dir;
-    point_t hit1, hit2;
-    point2d_t hit2d, pt1, pt2;
-    fastf_t a, b, c, disc, k1, k2, t1, t2;
-    uint32_t *lng;
-    struct line_seg *lsg;
-    struct carc_seg *csg;
+    fastf_t angle;
+    point2d_t hit2d, pt1;
 
     nhits = 0;
 
@@ -408,59 +1365,14 @@ rt_revolve_shot(struct soltab *stp, struct xray *rp, struct application *ap, str
     VMOVE(ur, vr);
     VUNITIZE(ur);
 
-    if (rev->ang < M_2PI) {
-	VREVERSE(normS, rev->yUnit);	/* start normal */
-	start = (VDOT(normS, rev->v3d) - VDOT(normS, rp->r_pt)) / VDOT(normS, rp->r_dir);
-
-	VCROSS(normE, rev->zUnit, rev->rEnd);	/* end normal */
-	end = (VDOT(normE, rev->v3d) - VDOT(normE, rp->r_pt)) / VDOT(normE, rp->r_dir);
-
-	VJOIN1(hit1, pr, start, vr);
-	hit2d[Y] = hit1[Z];
-	hit2d[X] = sqrt(hit1[X]*hit1[X] + hit1[Y]*hit1[Y]);
-
-	VJOIN1(hit2, xlated, start, rp->r_dir);
-	if (VDOT(rev->xUnit, hit2) < 0) {
-	    /* set the sign of the 2D point's x coord */
-	    hit2d[X] = -hit2d[X];
-	}
-
-	if (rt_sketch_contains(rev->skt, hit2d)) {
-	    hit2d[X] = -hit2d[X];
-	    if (rev->ang > M_PI && rt_sketch_contains(rev->skt, hit2d)) {
-		/* skip it */
-	    } else {
-		hitp = hits[nhits++];
-		hitp->hit_magic = RT_HIT_MAGIC;
-		hitp->hit_dist = start;
-		hitp->hit_surfno = (hit2d[X]>0) ? START_FACE_NEG : START_FACE_POS;
-		VSET(hitp->hit_vpriv, -hit2d[X], hit2d[Y], 0);
-	    }
-	}
-
-	VJOIN1(hit1, pr, end, vr);
-	hit2d[Y] = hit1[Z];
-	hit2d[X] = sqrt(hit1[X]*hit1[X] + hit1[Y]*hit1[Y]);
-
-	VJOIN1(hit2, xlated, end, rp->r_dir);
-	if (VDOT(rev->rEnd, hit2) < 0) {
-	    /* set the sign of the 2D point's x coord */
-	    hit2d[X] = -hit2d[X];
-	}
-
-	if (rt_sketch_contains(rev->skt, hit2d)) {
-	    hit2d[X] = -hit2d[X];
-	    if (rev->ang > M_PI && rt_sketch_contains(rev->skt, hit2d)) {
-		/* skip it */
-	    } else {
-		if (nhits >= MAX_HITS) return -1; /* too many hits */
-		hitp = hits[nhits++];
-		hitp->hit_magic = RT_HIT_MAGIC;
-		hitp->hit_dist = end;
-		hitp->hit_surfno = (hit2d[X]>0) ? END_FACE_NEG : END_FACE_POS;
-		VSET(hitp->hit_vpriv, -hit2d[X], hit2d[Y], 0);
-	    }
-	}
+    if (fabs(rev->ang) < M_2PI) {
+	const fastf_t distance_tolerance = ap && ap->a_rt_i ?
+	    ap->a_rt_i->rti_tol.dist : RT_LEN_TOL;
+	if (revolve_cap_hit(hit, &nhits, rev, pr, vr, 0.0, 1,
+		distance_tolerance) ||
+	    revolve_cap_hit(hit, &nhits, rev, pr, vr, rev->ang, 0,
+		distance_tolerance))
+	    return -1;
     }
 
     /**
@@ -516,23 +1428,20 @@ rt_revolve_shot(struct soltab *stp, struct xray *rp, struct application *ap, str
 		hitp = hits[nhits++];
 		hitp->hit_magic = RT_HIT_MAGIC;
 		hitp->hit_dist = (hit2d[Y] - pr[Z]) / vr[Z];
-		hitp->hit_surfno = HORIZ_SURF;
+		hitp->hit_surfno = HORIZ_SURF_POS;
 		VJOIN1(hitp->hit_vpriv, pr, hitp->hit_dist, vr);
 		hitp->hit_point[X] = hit2d[X];
 		hitp->hit_point[Y] = hit2d[Y];
 		hitp->hit_point[Z] = 0;
 
-		angle = atan2(hitp->hit_vpriv[Y], hitp->hit_vpriv[X]);
-		if (pt1[X] < 0) {
-		    angle += M_PI;
-		} else if (angle < 0) {
-		    angle += M_2PI;
-		}
-		hit2d[X] = -hit2d[X];
-		if (angle > rev->ang) {
+		if (!revolve_sweep_angle(&angle, hitp->hit_vpriv,
+			pt1[X], rev->ang)) {
 		    nhits--;
 		    continue;
-		} else if ((angle + M_PI < rev->ang || angle - M_PI > 0)
+		}
+		hit2d[X] = -hit2d[X];
+		if ((angle + M_PI < FMIN(0.0, rev->ang) ||
+			angle - M_PI > FMAX(0.0, rev->ang))
 			   && rt_sketch_contains(rev->skt, hit2d)
 			   && hit2d[X] > 0) {
 		    nhits--;
@@ -552,408 +1461,20 @@ rt_revolve_shot(struct soltab *stp, struct xray *rp, struct application *ap, str
 		} else {
 		    hitp->hit_vpriv[Z] = 0;
 		}
+		hitp->hit_surfno = revolve_open_cap_surface(rev,
+		    hitp->hit_vpriv[X], hitp->hit_vpriv[Z], pt1[Y]);
 	    }
 	}
     }
 
-    /* find hyperbola intersection with each sketch segment */
+    /* Intersect every prepared profile span with the ray surface. */
     nseg = rev->skt->curve.count;
     for (i=0; i<nseg; i++) {
-	lng = (uint32_t *)rev->skt->curve.segment[i];
-
-	switch (*lng) {
-	    case CURVE_LSEG_MAGIC:
-		lsg = (struct line_seg *)lng;
-		V2MOVE(pt1, rev->skt->verts[lsg->start]);
-		V2MOVE(pt2, rev->skt->verts[lsg->end]);
-		V2SUB2(dir, pt2, pt1);
-		if (ZERO(dir[X])) {
-		    m = 1.0;
-		} else {
-		    m = dir[Y] / dir[X];
-		}
-
-		if (NEAR_EQUAL(fabs(ur[Z]), 1.0, RT_DOT_TOL)) {
-		    /* ray is vertical line at x=aa */
-		    if (FMIN(pt1[X], pt2[X]) < aa && aa < FMAX(pt1[X], pt2[X])) {
-			/* check the positive side of the sketch (x > 0) */
-			k1 = (m * (aa - pt1[X]) + pt1[Y] - pr[Z]) / vr[Z];
-			VJOIN1(hit1, pr, k1, vr);
-			angle = atan2(hit1[Y], hit1[X]);
-			hit2d[X] = -aa;		/* use neg to check for overlap in contains() */
-			hit2d[Y] = hit1[Z];
-			if (angle < 0) {
-			    angle += M_2PI;
-			}
-			if (angle < rev->ang &&
-			    !((angle + M_PI < rev->ang || angle - M_PI > 0)
-			      && rt_sketch_contains(rev->skt, hit2d))) {
-			    if (nhits >= MAX_HITS) return -1; /* too many hits */
-			    hitp = hits[nhits++];
-			    hitp->hit_point[X] = -hit2d[X];
-			    hitp->hit_point[Y] = hit2d[Y];
-			    hitp->hit_point[Z] = 0;
-			    VMOVE(hitp->hit_vpriv, hit1);
-			    if (ZERO(m)) {
-				hitp->hit_vpriv[Z] = 0.0;
-			    } else {
-				hitp->hit_vpriv[Z] = -1.0/m;
-			    }
-			    hitp->hit_magic = RT_HIT_MAGIC;
-			    hitp->hit_dist = k1;
-			    hitp->hit_surfno = i;
-			}
-		    }
-		    if (FMIN(pt1[X], pt2[X]) < -aa && -aa < FMAX(pt1[X], pt2[X])) {
-			/* check negative side of the sketch (x < 0) */
-			k1 = (m * (-aa - pt1[X]) + pt1[Y] - pr[Z]) / vr[Z];
-			VJOIN1(hit1, pr, k1, vr);
-			angle = atan2(hit1[Y], hit1[X]);
-			hit2d[X] = aa;		/* use neg to check for overlap in contains() */
-			hit2d[Y] = hit1[Z];
-			if (angle < 0) {
-			    angle += M_PI;
-			}
-			if (angle < rev->ang &&
-			    !((angle + M_PI < rev->ang || angle - M_PI > 0)
-			      && rt_sketch_contains(rev->skt, hit2d))) {
-			    if (nhits >= MAX_HITS) return -1; /* too many hits */
-			    hitp = hits[nhits++];
-			    hitp->hit_point[X] = -hit2d[X];
-			    hitp->hit_point[Y] = hit2d[Y];
-			    hitp->hit_point[Z] = 0;
-			    VMOVE(hitp->hit_vpriv, hit1);
-			    if (ZERO(m)) {
-				hitp->hit_vpriv[Z] = 0.0;
-			    } else {
-				hitp->hit_vpriv[Z] = 1.0/m;
-			    }
-			    hitp->hit_magic = RT_HIT_MAGIC;
-			    hitp->hit_dist = k1;
-			    hitp->hit_surfno = i;
-			}
-		    }
-		} else if (NEAR_ZERO(ur[Z], RT_DOT_TOL)) {
-		    /* ray is horizontal line at y = h; hit2d[X] > aa */
-		    if (FMIN(pt1[Y], pt2[Y]) < h && h < FMAX(pt1[Y], pt2[Y])) {
-			if (ZERO(m)) {
-			    hit2d[X] = pt1[X];
-			} else {
-			    hit2d[X] = pt1[X] + (h-pt1[Y])/m;
-			}
-			hit2d[Y] = h;
-			if (fabs(hit2d[X]) > aa) {
-			    k1 = k + sqrt(hit2d[X]*hit2d[X] - aa*aa);
-			    k2 = k - sqrt(hit2d[X]*hit2d[X] - aa*aa);
-
-			    VJOIN1(hit1, pr, k1, vr);
-			    angle = atan2(hit1[Y], hit1[X]);
-			    if (hit2d[X] < 0) {
-				angle += M_PI;
-			    } else if (angle < 0) {
-				angle += M_2PI;
-			    }
-			    hit2d[X] = -hit2d[X];
-			    if (angle < rev->ang &&
-				!((angle + M_PI < rev->ang || angle - M_PI > 0)
-				  && rt_sketch_contains(rev->skt, hit2d))) {
-				if (nhits >= MAX_HITS) return -1; /* too many hits */
-				hitp = hits[nhits++];
-				hitp->hit_point[X] = -hit2d[X];
-				hitp->hit_point[Y] = hit2d[Y];
-				hitp->hit_point[Z] = 0;
-				VMOVE(hitp->hit_vpriv, hit1);
-				if (ZERO(m)) {
-				    hitp->hit_vpriv[Z] = 0.0;
-				} else {
-				    hitp->hit_vpriv[Z] = (hit2d[X]>0) ? 1.0/m : -1.0/m;
-				}
-				hitp->hit_magic = RT_HIT_MAGIC;
-				hitp->hit_dist = k1;
-				hitp->hit_surfno = i;
-			    }
-
-			    VJOIN1(hit2, pr, k2, vr);
-			    angle = atan2(hit2[Y], hit2[X]);
-			    if (-hit2d[X] < 0) {
-				angle += M_PI;
-			    } else if (angle < 0) {
-				angle += M_2PI;
-			    }
-			    if (angle < rev->ang &&
-				!((angle + M_PI < rev->ang || angle - M_PI > 0)
-				  && rt_sketch_contains(rev->skt, hit2d))) {
-				if (nhits >= MAX_HITS) return -1; /* too many hits */
-				hitp = hits[nhits++];
-				hitp->hit_point[X] = -hit2d[X];
-				hitp->hit_point[Y] = hit2d[Y];
-				hitp->hit_point[Z] = 0;
-				VMOVE(hitp->hit_vpriv, hit2);
-				if (ZERO(m)) {
-				    hitp->hit_vpriv[Z] = 0.0;
-				} else {
-				    hitp->hit_vpriv[Z] = (hit2d[X]>0) ? 1.0/m : -1.0/m;
-				}
-				hitp->hit_magic = RT_HIT_MAGIC;
-				hitp->hit_dist = k2;
-				hitp->hit_surfno = i;
-			    }
-			}
-		    }
-		} else {
-
-		    a = dir[X]*dir[X]/(aa*aa) - dir[Y]*dir[Y]/(bb*bb);
-		    b = 2*(dir[X]*pt1[X]/(aa*aa) - dir[Y]*(pt1[Y]-h)/(bb*bb));
-		    c = pt1[X]*pt1[X]/(aa*aa) - (pt1[Y]-h)*(pt1[Y]-h)/(bb*bb) - 1;
-		    disc = b*b - (4.0 * a * c);
-		    if (!NEAR_ZERO(a, RT_PCOEF_TOL)) {
-			if (disc > 0) {
-			    disc = sqrt(disc);
-			    t1 =  (-b + disc) / (2.0 * a);
-			    t2 =  (-b - disc) / (2.0 * a);
-			    k1 = (pt1[Y]-pr[Z] + t1*dir[Y])/vr[Z];
-			    k2 = (pt1[Y]-pr[Z] + t2*dir[Y])/vr[Z];
-
-			    if (t1 > 0 && t1 < 1) {
-				if (nhits >= MAX_HITS) return -1; /* too many hits */
-				VJOIN1(hit1, pr, k1, vr);
-				angle = atan2(hit1[Y], hit1[X]);
-				V2JOIN1(hit2d, pt1, t1, dir);
-				if (hit2d[X] < 0) {
-				    angle += M_PI;
-				} else if (angle < 0) {
-				    angle += M_2PI;
-				}
-				hit2d[X] = -hit2d[X];
-				if (angle < rev->ang) {
-				    if ((angle + M_PI < rev->ang || angle - M_PI > 0)
-					&& rt_sketch_contains(rev->skt, hit2d)) {
-					/* overlap, so ignore it */
-				    } else {
-					hitp = hits[nhits++];
-					hitp->hit_point[X] = -hit2d[X];
-					hitp->hit_point[Y] = hit2d[Y];
-					hitp->hit_point[Z] = 0;
-					VMOVE(hitp->hit_vpriv, hit1);
-					if (ZERO(m)) {
-					    hitp->hit_vpriv[Z] = 0.0;
-					} else {
-					    hitp->hit_vpriv[Z] = (hit2d[X]>0) ? 1.0/m : -1.0/m;
-					}
-					hitp->hit_magic = RT_HIT_MAGIC;
-					hitp->hit_dist = k1;
-					hitp->hit_surfno = i;
-				    }
-				}
-			    }
-			    if (t2 > 0 && t2 < 1) {
-				if (nhits >= MAX_HITS) return -1; /* too many hits */
-				VJOIN1(hit2, pr, k2, vr);
-				angle = atan2(hit2[Y], hit2[X]);
-				V2JOIN1(hit2d, pt1, t2, dir);
-				if (hit2d[X] < 0) {
-				    angle += M_PI;
-				} else if (angle < 0) {
-				    angle += M_2PI;
-				}
-				hit2d[X] = -hit2d[X];
-				if (angle < rev->ang) {
-				    if ((angle + M_PI < rev->ang || angle - M_PI > 0)
-					&& rt_sketch_contains(rev->skt, hit2d)) {
-					/* overlap, so ignore it */
-				    } else {
-					hitp = hits[nhits++];
-					hitp->hit_point[X] = -hit2d[X];
-					hitp->hit_point[Y] = hit2d[Y];
-					hitp->hit_point[Z] = 0;
-					VMOVE(hitp->hit_vpriv, hit2);
-					if (ZERO(m)) {
-					    hitp->hit_vpriv[Z] = 0.0;
-					} else {
-					    hitp->hit_vpriv[Z] = (hit2d[X]>0) ? 1.0/m : -1.0/m;
-					}
-					hitp->hit_magic = RT_HIT_MAGIC;
-					hitp->hit_dist = k2;
-					hitp->hit_surfno = i;
-				    }
-				}
-			    }
-			}
-		    } else if (!NEAR_ZERO(b, RT_PCOEF_TOL)) {
-			t1 = -c / b;
-			k1 = (pt1[Y]-pr[Z] + t1*dir[Y])/vr[Z];
-			if (t1 > 0 && t1 < 1) {
-			    if (nhits >= MAX_HITS) return -1; /* too many hits */
-
-			    VJOIN1(hit1, pr, k1, vr);
-			    angle = atan2(hit1[Y], hit1[X]);
-			    V2JOIN1(hit2d, pt1, t1, dir);
-			    if (hit2d[X] < 0) {
-				angle += M_PI;
-			    } else if (angle < 0) {
-				angle += M_2PI;
-			    }
-			    hit2d[X] = -hit2d[X];
-			    if (angle < rev->ang) {
-				if ((angle + M_PI < rev->ang || angle - M_PI > 0)
-				    && rt_sketch_contains(rev->skt, hit2d)) {
-				    /* overlap, so ignore it */
-				} else {
-				    hitp = hits[nhits++];
-				    hitp->hit_point[X] = -hit2d[X];
-				    hitp->hit_point[Y] = hit2d[Y];
-				    hitp->hit_point[Z] = 0;
-				    VMOVE(hitp->hit_vpriv, hit1);
-				    if (ZERO(m)) {
-					hitp->hit_vpriv[Z] = 0.0;
-				    } else {
-					hitp->hit_vpriv[Z] = (hit2d[X]>0) ? 1.0/m : -1.0/m;
-				    }
-				    hitp->hit_magic = RT_HIT_MAGIC;
-				    hitp->hit_dist = k1;
-				    hitp->hit_surfno = i;
-				}
-			    }
-			}
-		    }
-		}
-		break;
-	    case CURVE_CARC_MAGIC:
-		/*
-		  circle: (x-cx)^2 + (y-cy)^2 = cr^2
-		  x = (1/2cx)y^2 + (-cy/cx)y + (1/2cx)(cy^2 + cx^2 - cr^2) + (1/2cx)(x^2)
-		  x = f(y) + (1/2cx)x^2
-
-		  hyperbola:
-		  [(x-hx)/a]^2 - [(y-hy)/b]^2 = 1
-		  x^2 = (a^2/b^2)y^2 + (-2*hy*a^2/b^2)y + (hy^2 * a^2/b^2) + a^2
-		  x^2 = g(y)
-
-		  plug the second equation into the first to get:
-		  x = f(y) + (1/2cx)g(y)
-		  then square that to get:
-		  x^2 = {f(y) + (1/2cx)g(y)}^2 = g(y)
-		  move all to one side to get:
-		  0 = {f(y) + (1/2cx)g(y)}^2 - g(y)
-		  this is a fourth order polynomial in y.
-		*/
-		{
-		    bn_poly_t circleX;	/* f(y) */
-		    bn_poly_t hypXsq;		/* g(y) */
-		    bn_poly_t hypXsq_scaled;	/* g(y) / (2*cx) */
-		    bn_poly_t sum;		/* f(y) + g(y)/(2cx) */
-		    bn_poly_t sum_sq;		/* {f(y) + g(y)/(2cx)}^2 */
-		    bn_poly_t answer;		/* {f(y) + g(y)/(2cx)}^2 - g(y) */
-		    bn_complex_t roots[4];
-		    int rootcnt;
-
-		    fastf_t cx, cy, crsq = 0;	/* carc's (x, y) coords and radius^2 */
-		    point2d_t center, radius;
-
-		    /* calculate circle parameters */
-		    csg = (struct carc_seg *)lng;
-
-		    if (csg->radius <= 0.0) {
-			/* full circle, "end" is center and "start" is on the circle */
-			V2MOVE(center, rev->skt->verts[csg->end]);
-			V2SUB2(radius, rev->skt->verts[csg->start], center);
-			crsq = MAG2SQ(radius);
-		    } else {
-			point_t startpt, endpt, midpt;
-			vect_t s_to_m;
-			vect_t bisector;
-			vect_t vertical;
-			fastf_t distance;
-			fastf_t magsq_s2m;
-
-			VSET(vertical, 0, 0, 1);
-			V2MOVE(startpt, rev->skt->verts[csg->start]);
-			startpt[Z] = 0.0;
-			V2MOVE(endpt, rev->skt->verts[csg->end]);
-			endpt[Z] = 0.0;
-
-			VBLEND2(midpt, 0.5, startpt, 0.5, endpt);
-			VSUB2(s_to_m, midpt, startpt);
-			VCROSS(bisector, vertical, s_to_m);
-			VUNITIZE(bisector);
-			magsq_s2m = MAGSQ(s_to_m);
-			if (magsq_s2m > csg->radius*csg->radius) {
-			    fastf_t max_radius;
-
-			    max_radius = sqrt(magsq_s2m);
-			    if (NEAR_EQUAL(max_radius, csg->radius, RT_LEN_TOL)) {
-				csg->radius = max_radius;
-			    } else {
-				bu_log("Impossible radius for circular arc in extrusion (%s), is %g, cannot be more than %g!\n",
-				       stp->st_dp->d_namep, csg->radius, sqrt(magsq_s2m));
-				bu_log("Difference is %g\n", max_radius - csg->radius);
-				return -1;
-			    }
-			}
-			distance = sqrt(csg->radius*csg->radius - magsq_s2m);
-
-			/* save arc center */
-			if (csg->center_is_left) {
-			    V2JOIN1(center, midpt, distance, bisector);
-			} else {
-			    V2JOIN1(center, midpt, -distance, bisector);
-			}
-		    }
-
-		    cx = center[X];
-		    cy = center[Y];
-
-		    circleX.dgr = 2;
-		    hypXsq.dgr = 2;
-		    hypXsq_scaled.dgr = 2;
-		    sum.dgr = 2;
-		    sum_sq.dgr = 4;
-		    answer.dgr = 4;
-
-		    circleX.cf[0] = (cy*cy + cx*cx - crsq)/(2.0*cx);
-		    circleX.cf[1] = -cy/cx;
-		    circleX.cf[2] = 1/(2.0*cx);
-
-		    hypXsq_scaled.cf[0] = hypXsq.cf[0] = aa*aa + h*h*aa*aa/(bb*bb);
-		    hypXsq_scaled.cf[1] = hypXsq.cf[1] = -2.0*h*aa*aa/(bb*bb);
-		    hypXsq_scaled.cf[2] = hypXsq.cf[2] = (aa*aa)/(bb*bb);
-
-		    bn_poly_scale(&hypXsq_scaled, 1.0 / (2.0 * cx));
-		    bn_poly_add(&sum, &hypXsq_scaled, &circleX);
-		    bn_poly_mul(&sum_sq, &sum, &sum);
-		    bn_poly_sub(&answer, &sum_sq, &hypXsq);
-
-		    /* It is known that the equation is 4th order.  Therefore, if the
-		     * root finder returns other than 4 roots, error.
-		     */
-		    rootcnt = rt_poly_roots(&answer, roots, stp->st_dp->d_namep);
-		    if (rootcnt != 4) {
-			if (rootcnt > 0) {
-			    bu_log("tor:  rt_poly_roots() 4!=%d\n", rootcnt);
-			    bn_pr_roots(stp->st_name, roots, rootcnt);
-			} else if (rootcnt < 0) {
-			    static int reported=0;
-			    bu_log("LIBRT: The root solver failed to converge on a solution for %s\n", stp->st_dp->d_namep);
-			    if (!reported) {
-				VPRINT("while shooting from:\t", rp->r_pt);
-				VPRINT("while shooting at:\t", rp->r_dir);
-				bu_log("Additional torus convergence failure details will be suppressed.\n");
-				reported=1;
-			    }
-			}
-		    }
-
-		    break;
-		}
-	    case CURVE_BEZIER_MAGIC:
-		break;
-	    case CURVE_NURB_MAGIC:
-		break;
-	    default:
-		bu_log("rt_revolve_prep: ERROR: unrecognized segment type!\n");
-		break;
-	}
-
+	const fastf_t distance_tolerance = ap && ap->a_rt_i ?
+	    ap->a_rt_i->rti_tol.dist : RT_LEN_TOL;
+	if (revolve_curve_hits(hit, &nhits, rev, i, pr, vr,
+		distance_tolerance))
+	    return -1;
     }
 
     if (nhits%2 != 0) {
@@ -1051,11 +1572,78 @@ rt_revolve_norm(struct hit *hitp, struct soltab *stp, struct xray *rp)
 	    VUNITIZE(hitp->hit_normal);
 	    break;
 	default:
+	    if (hitp->hit_surfno >= PREPARED_SURF_BASE) {
+		const size_t segment_index =
+		    (size_t)(hitp->hit_surfno - PREPARED_SURF_BASE);
+		const size_t span_index = (size_t)hitp->hit_vpriv[X];
+		const fastf_t parameter = hitp->hit_vpriv[Y];
+		if (segment_index < rev->skt->curve.count &&
+			span_index < rev->curves[segment_index].count) {
+		    const struct rt_sketch_bezier_span *span =
+			&rev->curves[segment_index].spans[span_index];
+		    fastf_t inline_work[3 *
+			(REVOLVE_ROOT_INLINE_DEGREE + 1)];
+		    fastf_t *work = inline_work;
+		    int heap_work = 0;
+		    point2d_t profile_point;
+		    point2d_t profile_probe;
+		    vect2d_t tangent;
+		    vect2d_t profile_normal;
+		    vect_t translated;
+		    point_t local_hit;
+		    fastf_t radial_distance;
+		    if (span->degree > REVOLVE_ROOT_INLINE_DEGREE) {
+			work = (fastf_t *)bu_malloc(3 *
+			    ((size_t)span->degree + 1) * sizeof(fastf_t),
+			    "REVOLVE normal workspace");
+			heap_work = 1;
+		    }
+		    VSUB2(translated, hitp->hit_point, rev->v3d);
+		    VSET(local_hit, VDOT(translated, rev->xUnit),
+			VDOT(translated, rev->yUnit),
+			VDOT(translated, rev->zUnit));
+		    radial_distance = hypot(local_hit[X], local_hit[Y]);
+		    if (!bezier_point_tangent(span, parameter, profile_point,
+			    tangent, work) && radial_distance > SMALL_FASTF) {
+			const fastf_t radius_sign = profile_point[X] < 0.0 ?
+			    -1.0 : 1.0;
+			const fastf_t probe_distance = FMAX(4.0 * RT_LEN_TOL,
+			    sqrt(DBL_EPSILON) * FMAX(1.0,
+				hypot(profile_point[X], profile_point[Y])));
+			V2SET(profile_normal, tangent[Y], -tangent[X]);
+			V2UNITIZE(profile_normal);
+			V2JOIN1(profile_probe, profile_point, probe_distance,
+			    profile_normal);
+			if (revolve_profile_contains(rev, profile_probe,
+				RT_LEN_TOL) > 0)
+			    V2REVERSE(profile_normal, profile_normal);
+			VSET(n,
+			    radius_sign * profile_normal[X] * local_hit[X] /
+				radial_distance,
+			    radius_sign * profile_normal[X] * local_hit[Y] /
+				radial_distance,
+			    profile_normal[Y]);
+			nT[X] = rev->xUnit[X] * n[X] +
+			    rev->yUnit[X] * n[Y] + rev->zUnit[X] * n[Z];
+			nT[Y] = rev->xUnit[Y] * n[X] +
+			    rev->yUnit[Y] * n[Y] + rev->zUnit[Y] * n[Z];
+			nT[Z] = rev->xUnit[Z] * n[X] +
+			    rev->yUnit[Z] * n[Y] + rev->zUnit[Z] * n[Z];
+			VUNITIZE(nT);
+			VMOVE(hitp->hit_normal, nT);
+		    }
+		    if (heap_work)
+			bu_free(work, "REVOLVE normal workspace");
+		}
+		break;
+	    }
 	    VMOVE(n, hitp->hit_vpriv);
 	    n[Z] *= sqrt((hitp->hit_vpriv[X] * hitp->hit_vpriv[X]) + (hitp->hit_vpriv[Y] * hitp->hit_vpriv[Y]));
 
-	    if (hitp->hit_surfno == HORIZ_SURF) {
-		VSET(n, 0, 0, 1);
+	    if (hitp->hit_surfno == HORIZ_SURF_POS ||
+		    hitp->hit_surfno == HORIZ_SURF_NEG) {
+		VSET(n, 0, 0,
+		    hitp->hit_surfno == HORIZ_SURF_POS ? 1 : -1);
 	    }
 
 	    nT[X] = (rev->xUnit[X] * n[X])
@@ -1069,6 +1657,11 @@ rt_revolve_norm(struct hit *hitp, struct soltab *stp, struct xray *rp)
 		+ (rev->zUnit[Z] * n[Z]);
 
 	    VUNITIZE(nT);
+	    if (hitp->hit_surfno == HORIZ_SURF_POS ||
+		    hitp->hit_surfno == HORIZ_SURF_NEG) {
+		VMOVE(hitp->hit_normal, nT);
+		break;
+	    }
 
 /* XXX Debug printing
    VPRINT("xUnit", rev->xUnit);
@@ -1140,7 +1733,8 @@ rt_revolve_uv(struct application *ap, struct soltab *stp, struct hit *hitp, stru
 	    uvp->uv_u = fabs((hitp->hit_vpriv[X] - rev->bounds[0]) / (rev->bounds[1] - rev->bounds[0]));
 	    uvp->uv_v = fabs((hitp->hit_vpriv[Y] - rev->bounds[2]) / (rev->bounds[3] - rev->bounds[2]));
 	    break;
-	case HORIZ_SURF:
+	case HORIZ_SURF_POS:
+	case HORIZ_SURF_NEG:
 	    hitpoint[Z] = 0;
 
 	    /* Y is the angle: [0, 2pi] */
@@ -1152,6 +1746,31 @@ rt_revolve_uv(struct application *ap, struct soltab *stp, struct hit *hitp, stru
 	    /* bu_log("\tmin: %3.2f\tmax: %3.2f\n", hitp->hit_vpriv[Z], hitp->hit_vpriv[X]); */
 	    break;
 	default:
+	    if (hitp->hit_surfno >= PREPARED_SURF_BASE) {
+		const size_t segment_index =
+		    (size_t)(hitp->hit_surfno - PREPARED_SURF_BASE);
+		const size_t span_index = (size_t)hitp->hit_vpriv[X];
+		const fastf_t parameter = hitp->hit_vpriv[Y];
+		vect_t translated;
+		point_t local_hit;
+		fastf_t sweep_angle = 0.0;
+		VSUB2(translated, hitpoint, rev->v3d);
+		VSET(local_hit, VDOT(translated, rev->xUnit),
+		    VDOT(translated, rev->yUnit),
+		    VDOT(translated, rev->zUnit));
+		if (revolve_sweep_angle(&sweep_angle, local_hit,
+			hitp->hit_vpriv[Z], rev->ang) && !ZERO(rev->ang))
+		    uvp->uv_u = sweep_angle / rev->ang;
+		else
+		    uvp->uv_u = 0.0;
+		if (segment_index < rev->skt->curve.count &&
+			span_index < rev->curves[segment_index].count)
+		    uvp->uv_v = (span_index + parameter) /
+			(fastf_t)rev->curves[segment_index].count;
+		else
+		    uvp->uv_v = 0.0;
+		break;
+	    }
 	    angle = atan2(hitp->hit_vpriv[Y], hitp->hit_vpriv[X]);
 	    if (angle < 0) angle += M_2PI;
 	    uvp->uv_u = angle / rev->ang;
@@ -1228,8 +1847,17 @@ rt_revolve_free(struct soltab *stp)
     if (!revolve)
 	return;
 
-    bu_free(revolve->ends, "endcount");
-    bu_free(revolve->sketch_name, "revolve sketch name");
+    if (revolve->ends)
+	bu_free(revolve->ends, "endcount");
+    if (revolve->sketch_name)
+	bu_free(revolve->sketch_name, "revolve sketch name");
+    if (revolve->curves) {
+	for (size_t segment_index = 0;
+		revolve->skt && segment_index < revolve->skt->curve.count;
+		++segment_index)
+	    rt_sketch_bezier_curve_free(&revolve->curves[segment_index]);
+	bu_free(revolve->curves, "revolve Bezier curves");
+    }
     revolve_free_sketch(revolve->skt);
     BU_PUT(revolve, struct revolve_specific);
     stp->st_specific = NULL;

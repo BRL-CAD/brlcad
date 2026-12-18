@@ -227,24 +227,21 @@ bezier_span_twice_area(const struct rt_sketch_bezier_span *span)
 }
 
 
-static fastf_t
-arc_twice_area(const struct rt_sketch_internal *sketch,
-	const struct carc_seg *segment)
+static bool
+arc_parameters(point2d_t center, fastf_t *radius, fastf_t *start_angle,
+    fastf_t *sweep_angle, const struct rt_sketch_internal *sketch,
+    const struct carc_seg *segment)
 {
     const point2d_t *start = &sketch->verts[segment->start];
     const point2d_t *end = &sketch->verts[segment->end];
-    point2d_t center;
-    fastf_t radius;
-    fastf_t start_angle;
     fastf_t end_angle;
-    fastf_t angle;
 
     if (segment->radius < 0.0) {
 	fastf_t radius_vector[2];
 	V2MOVE(center, *end);
 	V2SUB2(radius_vector, *start, center);
-	radius = MAGNITUDE2(radius_vector);
-	angle = segment->orientation ? -M_2PI : M_2PI;
+	*radius = MAGNITUDE2(radius_vector);
+	*sweep_angle = segment->orientation ? -M_2PI : M_2PI;
     } else {
 	point2d_t midpoint;
 	vect2d_t chord;
@@ -256,37 +253,56 @@ arc_twice_area(const struct rt_sketch_internal *sketch,
 	V2SUB2(chord, *end, *start);
 	V2SCALE(chord, chord, 0.5);
 	half_chord_sq = MAG2SQ(chord);
-	radius = segment->radius;
-	if (radius <= 0.0 || radius * radius < half_chord_sq)
-	    return V2CROSS(*start, *end);
+	*radius = segment->radius;
+	if (*radius <= 0.0 || *radius * *radius < half_chord_sq)
+	    return false;
 	V2ADD2(midpoint, *start, chord);
 	V2SET(offset_direction, -chord[Y], chord[X]);
 	direction_length = MAGNITUDE2(offset_direction);
 	if (direction_length <= SMALL_FASTF)
-	    return 0.0;
-	offset = sqrt(radius * radius - half_chord_sq) / direction_length;
+	    return false;
+	offset = sqrt(*radius * *radius - half_chord_sq) / direction_length;
 	if (!segment->center_is_left)
 	    offset = -offset;
 	V2JOIN1(center, midpoint, offset, offset_direction);
-	start_angle = atan2((*start)[Y] - center[Y],
+	*start_angle = atan2((*start)[Y] - center[Y],
 	    (*start)[X] - center[X]);
 	end_angle = atan2((*end)[Y] - center[Y],
 	    (*end)[X] - center[X]);
 	if (segment->orientation) {
-	    while (end_angle > start_angle)
+	    while (end_angle > *start_angle)
 		end_angle -= M_2PI;
 	} else {
-	    while (end_angle < start_angle)
+	    while (end_angle < *start_angle)
 		end_angle += M_2PI;
 	}
-	angle = end_angle - start_angle;
+	*sweep_angle = end_angle - *start_angle;
     }
+
+    *start_angle = atan2((*start)[Y] - center[Y],
+	(*start)[X] - center[X]);
+    return *radius > SMALL_FASTF;
+}
+
+
+static fastf_t
+arc_twice_area(const struct rt_sketch_internal *sketch,
+	const struct carc_seg *segment)
+{
+    const point2d_t *start = &sketch->verts[segment->start];
+    const point2d_t *end = &sketch->verts[segment->end];
+    point2d_t center;
+    fastf_t radius;
+    fastf_t start_angle;
+    fastf_t angle;
+
+    if (!arc_parameters(center, &radius, &start_angle, &angle, sketch,
+	    segment))
+	return V2CROSS(*start, *end);
 
     /* This is the same Green integral evaluated analytically for
      * center + radius(cos(theta), sin(theta)); its sign follows traversal. */
-    start_angle = atan2((*start)[Y] - center[Y],
-	(*start)[X] - center[X]);
-    end_angle = start_angle + angle;
+    const fastf_t end_angle = start_angle + angle;
     return radius * (center[X] * (sin(end_angle) - sin(start_angle)) +
 	center[Y] * (cos(start_angle) - cos(end_angle))) +
 	radius * radius * angle;
@@ -475,74 +491,18 @@ rt_sketch_bezier_curve_free(struct rt_sketch_bezier_curve *curve)
 }
 
 
-extern "C" int
-rt_sketch_nurb_to_beziers(struct rt_sketch_bezier_curve *result,
-	const struct rt_sketch_internal *sketch,
-	const struct nurb_seg *segment)
+static int
+nurbs_to_beziers(struct rt_sketch_bezier_curve *result,
+    const ON_NurbsCurve &nurbs)
 {
     std::vector<ON_BezierCurve> beziers;
-    const bool rational = segment &&
-	RT_NURB_IS_PT_RATIONAL(segment->pt_type);
-
-    if (!result)
-	return -1;
-    result->count = 0;
-    result->spans = NULL;
-    if (!sketch || !segment || segment->order < 2 ||
-	segment->c_size < segment->order || !segment->ctl_points ||
-	!segment->k.knots ||
-	segment->k.k_size != segment->c_size + segment->order ||
-	(rational && !segment->weights))
-	return -1;
-    for (int knot_index = 0; knot_index < segment->k.k_size;
-	    knot_index++) {
-	if (!isfinite(segment->k.knots[knot_index]) ||
-	    (knot_index && segment->k.knots[knot_index] <
-	    segment->k.knots[knot_index - 1]))
-	    return -1;
-    }
-    if (!(segment->k.knots[segment->order - 1] <
-	    segment->k.knots[segment->c_size]))
-	return -1;
-
-    /* A rational sketch stores the homogeneous numerators w*x and w*y in
-     * its vertex table, with w in the parallel weights array. */
-    ON_NurbsCurve nurbs(2, rational, segment->order, segment->c_size);
-    for (int knot_index = 1; knot_index < segment->k.k_size - 1;
-	    knot_index++)
-	if (!nurbs.SetKnot(knot_index - 1, segment->k.knots[knot_index]))
-	    return -1;
-    for (int control_index = 0; control_index < segment->c_size;
-	    control_index++) {
-	const int vertex_index = segment->ctl_points[control_index];
-	if (vertex_index < 0 || (size_t)vertex_index >= sketch->vert_count ||
-	    !isfinite(sketch->verts[vertex_index][X]) ||
-	    !isfinite(sketch->verts[vertex_index][Y]))
-	    return -1;
-	if (rational) {
-	    const fastf_t weight = segment->weights[control_index];
-	    double homogeneous[3] = {sketch->verts[vertex_index][X],
-		sketch->verts[vertex_index][Y], weight};
-	    if (!isfinite(weight) || weight <= DBL_MIN ||
-		!nurbs.SetCV(control_index, ON::homogeneous_rational,
-		    homogeneous))
-		return -1;
-	} else {
-	    double point[2] = {sketch->verts[vertex_index][X],
-		sketch->verts[vertex_index][Y]};
-	    if (!nurbs.SetCV(control_index, ON::not_rational, point))
-		return -1;
-	}
-    }
-    if (!nurbs.IsValid())
-	return -1;
 
     /* Knot insertion is implicit in ConvertSpanToBezier.  Skip zero-width
      * knot intervals because they have no geometric image. */
     for (int span_index = 0;
 	    span_index <= nurbs.CVCount() - nurbs.Order(); span_index++) {
 	if (!(nurbs.Knot(span_index + nurbs.Order() - 2) <
-	    nurbs.Knot(span_index + nurbs.Order() - 1)))
+		nurbs.Knot(span_index + nurbs.Order() - 1)))
 	    continue;
 	beziers.emplace_back();
 	if (!nurbs.ConvertSpanToBezier(span_index, beziers.back()))
@@ -600,6 +560,157 @@ rt_sketch_nurb_to_beziers(struct rt_sketch_bezier_curve *result,
 	}
     }
     return 0;
+}
+
+
+extern "C" int
+rt_sketch_nurb_to_beziers(struct rt_sketch_bezier_curve *result,
+	const struct rt_sketch_internal *sketch,
+	const struct nurb_seg *segment)
+{
+    const bool rational = segment &&
+	RT_NURB_IS_PT_RATIONAL(segment->pt_type);
+
+    if (!result)
+	return -1;
+    result->count = 0;
+    result->spans = NULL;
+    if (!sketch || !segment || segment->order < 2 ||
+	segment->c_size < segment->order || !segment->ctl_points ||
+	!segment->k.knots ||
+	segment->k.k_size != segment->c_size + segment->order ||
+	(rational && !segment->weights))
+	return -1;
+    for (int knot_index = 0; knot_index < segment->k.k_size;
+	    knot_index++) {
+	if (!isfinite(segment->k.knots[knot_index]) ||
+	    (knot_index && segment->k.knots[knot_index] <
+	    segment->k.knots[knot_index - 1]))
+	    return -1;
+    }
+    if (!(segment->k.knots[segment->order - 1] <
+	    segment->k.knots[segment->c_size]))
+	return -1;
+
+    /* A rational sketch stores the homogeneous numerators w*x and w*y in
+     * its vertex table, with w in the parallel weights array. */
+    ON_NurbsCurve nurbs(2, rational, segment->order, segment->c_size);
+    for (int knot_index = 1; knot_index < segment->k.k_size - 1;
+	    knot_index++)
+	if (!nurbs.SetKnot(knot_index - 1, segment->k.knots[knot_index]))
+	    return -1;
+    for (int control_index = 0; control_index < segment->c_size;
+	    control_index++) {
+	const int vertex_index = segment->ctl_points[control_index];
+	if (vertex_index < 0 || (size_t)vertex_index >= sketch->vert_count ||
+	    !isfinite(sketch->verts[vertex_index][X]) ||
+	    !isfinite(sketch->verts[vertex_index][Y]))
+	    return -1;
+	if (rational) {
+	    const fastf_t weight = segment->weights[control_index];
+	    double homogeneous[3] = {sketch->verts[vertex_index][X],
+		sketch->verts[vertex_index][Y], weight};
+	    if (!isfinite(weight) || weight <= DBL_MIN ||
+		!nurbs.SetCV(control_index, ON::homogeneous_rational,
+		    homogeneous))
+		return -1;
+	} else {
+	    double point[2] = {sketch->verts[vertex_index][X],
+		sketch->verts[vertex_index][Y]};
+	    if (!nurbs.SetCV(control_index, ON::not_rational, point))
+		return -1;
+	}
+    }
+    if (!nurbs.IsValid())
+	return -1;
+    return nurbs_to_beziers(result, nurbs);
+}
+
+
+extern "C" int
+rt_sketch_segment_to_beziers(struct rt_sketch_bezier_curve *result,
+	const struct rt_sketch_internal *sketch, size_t segment_index)
+{
+    if (!result)
+	return -1;
+    result->count = 0;
+    result->spans = NULL;
+    if (!sketch || segment_index >= sketch->curve.count ||
+	!sketch->curve.segment[segment_index])
+	return -1;
+
+    const uint32_t *magic =
+	(const uint32_t *)sketch->curve.segment[segment_index];
+    if (*magic == CURVE_NURB_MAGIC)
+	return rt_sketch_nurb_to_beziers(result, sketch,
+	    (const struct nurb_seg *)magic);
+
+    result->count = 1;
+    result->spans = (struct rt_sketch_bezier_span *)bu_calloc(1,
+	sizeof(struct rt_sketch_bezier_span), "sketch Bezier spans");
+    struct rt_sketch_bezier_span *span = result->spans;
+    if (*magic == CURVE_LSEG_MAGIC) {
+	const struct line_seg *line = (const struct line_seg *)magic;
+	if (line->start < 0 || line->end < 0 ||
+	    (size_t)line->start >= sketch->vert_count ||
+	    (size_t)line->end >= sketch->vert_count)
+	    goto fail;
+	span->degree = 1;
+	span->ctl_points = (point2d_t *)bu_calloc(2, sizeof(point2d_t),
+	    "sketch Bezier controls");
+	V2MOVE(span->ctl_points[0], sketch->verts[line->start]);
+	V2MOVE(span->ctl_points[1], sketch->verts[line->end]);
+	return 0;
+    }
+    if (*magic == CURVE_BEZIER_MAGIC) {
+	const struct bezier_seg *bezier = (const struct bezier_seg *)magic;
+	if (bezier->degree < 1 || !bezier->ctl_points)
+	    goto fail;
+	span->degree = bezier->degree;
+	span->ctl_points = (point2d_t *)bu_calloc(
+	    (size_t)span->degree + 1, sizeof(point2d_t),
+	    "sketch Bezier controls");
+	for (int control_index = 0; control_index <= span->degree;
+		control_index++) {
+	    const int vertex_index = bezier->ctl_points[control_index];
+	    if (vertex_index < 0 ||
+		(size_t)vertex_index >= sketch->vert_count)
+		goto fail;
+	    V2MOVE(span->ctl_points[control_index],
+		sketch->verts[vertex_index]);
+	}
+	return 0;
+    }
+    if (*magic == CURVE_CARC_MAGIC) {
+	const struct carc_seg *arc_segment = (const struct carc_seg *)magic;
+	point2d_t center;
+	fastf_t radius;
+	fastf_t start_angle;
+	fastf_t sweep_angle;
+	if (arc_segment->start < 0 || arc_segment->end < 0 ||
+	    (size_t)arc_segment->start >= sketch->vert_count ||
+	    (size_t)arc_segment->end >= sketch->vert_count ||
+	    !arc_parameters(center, &radius, &start_angle, &sweep_angle,
+		sketch, arc_segment))
+	    goto fail;
+
+	ON_Plane plane(ON_3dPoint(center[X], center[Y], 0.0),
+	    ON_3dVector::ZAxis);
+	ON_Circle circle(plane, radius);
+	const fastf_t end_angle = start_angle + sweep_angle;
+	ON_Interval interval(FMIN(start_angle, end_angle),
+	    FMAX(start_angle, end_angle));
+	ON_ArcCurve arc(ON_Arc(circle, interval));
+	ON_NurbsCurve nurbs;
+	if (arc.GetNurbForm(nurbs) <= 0 || !nurbs.IsValid())
+	    goto fail;
+	rt_sketch_bezier_curve_free(result);
+	return nurbs_to_beziers(result, nurbs);
+    }
+
+fail:
+    rt_sketch_bezier_curve_free(result);
+    return -1;
 }
 
 

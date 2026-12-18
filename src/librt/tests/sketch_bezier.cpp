@@ -179,6 +179,69 @@ check_circle_area(void)
 }
 
 
+static void
+evaluate_span(const struct rt_sketch_bezier_span *span, fastf_t parameter,
+    point2d_t point)
+{
+    point2d_t controls[8] = {{0.0, 0.0}};
+    fastf_t weights[8] = {0.0};
+    for (int index = 0; index <= span->degree; ++index) {
+	weights[index] = span->weights ? span->weights[index] : 1.0;
+	V2SCALE(controls[index], span->ctl_points[index], weights[index]);
+    }
+    for (int level = 1; level <= span->degree; ++level) {
+	for (int index = 0; index <= span->degree - level; ++index) {
+	    controls[index][X] = (1.0 - parameter) * controls[index][X] +
+		parameter * controls[index + 1][X];
+	    controls[index][Y] = (1.0 - parameter) * controls[index][Y] +
+		parameter * controls[index + 1][Y];
+	    weights[index] = (1.0 - parameter) * weights[index] +
+		parameter * weights[index + 1];
+	}
+    }
+    V2SCALE(point, controls[0], 1.0 / weights[0]);
+}
+
+
+static int
+check_segment_mapping(void)
+{
+    const point2d_t center = {5.0, 2.0};
+    const fastf_t radius = 2.0;
+    point2d_t vertices[2] = {{7.0, 2.0}, {5.0, 2.0}};
+    struct carc_seg circle = {CURVE_CARC_MAGIC, 0, 1, -1.0, 0, 0, -1};
+    void *segments[1] = {&circle};
+    int reverse[1] = {0};
+    struct rt_sketch_internal sketch;
+    struct rt_sketch_bezier_curve mapped = {0, NULL};
+    int failures = 0;
+
+    initialize_sketch(&sketch, vertices, 2, segments, reverse, 1);
+    if (rt_sketch_segment_to_beziers(&mapped, &sketch, 0) ||
+	mapped.count != 4) {
+	bu_log("ERROR: full circle did not map to four Bezier spans\n");
+	return 1;
+    }
+    for (size_t span_index = 0; span_index < mapped.count; ++span_index) {
+	const struct rt_sketch_bezier_span *span = &mapped.spans[span_index];
+	if (span->degree != 2 || !span->weights) {
+	    failures++;
+	    continue;
+	}
+	for (int sample_index = 0; sample_index <= 4; ++sample_index) {
+	    point2d_t point;
+	    vect2d_t offset;
+	    evaluate_span(span, 0.25 * sample_index, point);
+	    V2SUB2(offset, point, center);
+	    failures += check_near("mapped arc radius", MAGNITUDE2(offset),
+		radius, TEST_TOLERANCE);
+	}
+    }
+    rt_sketch_bezier_curve_free(&mapped);
+    return failures;
+}
+
+
 static int
 check_nurb_circle(void)
 {
@@ -357,6 +420,7 @@ main(int UNUSED(argc), const char **argv)
     failures = check_bounds_and_area();
     failures += check_high_degree_area();
     failures += check_circle_area();
+    failures += check_segment_mapping();
     failures += check_nurb_circle();
     failures += check_tessellation();
     failures += check_validity();

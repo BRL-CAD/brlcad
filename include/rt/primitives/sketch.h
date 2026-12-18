@@ -83,6 +83,19 @@ RT_EXPORT extern int rt_sketch_nurb_to_beziers(
 	const struct rt_sketch_internal *sketch,
 	const struct nurb_seg *segment);
 
+/** Convert any supported sketch segment into exact Bezier spans.
+ *
+ * Lines and polynomial Beziers map to one span, circular arcs map to exact
+ * rational quadratic spans, and NURBS map one-to-one with their non-empty
+ * knot spans.  Segment traversal direction does not change the geometric
+ * spans.  The initialized result must be released with
+ * rt_sketch_bezier_curve_free() after success.
+ */
+RT_EXPORT extern int rt_sketch_segment_to_beziers(
+	struct rt_sketch_bezier_curve *result,
+	const struct rt_sketch_internal *sketch,
+	size_t segment_index);
+
 /** Release all storage owned by a mapped Bezier curve and reset it. */
 RT_EXPORT extern void rt_sketch_bezier_curve_free(
 	struct rt_sketch_bezier_curve *curve);
