@@ -794,6 +794,19 @@ add_brep_boolean_success_fixture(
   --ray-tolerance 0.000005
 )
 
+# Reduced from lt_r.irsup1. The rounded ends share a rim with a
+# narrow return. Adding the walls exposes another split on the same
+# source trim. Pairing the wrong ends leaves a 0.054 mm trim gap.
+add_brep_boolean_fixture(brep_boolean_duct)
+add_brep_boolean_success_case(
+  brep_boolean_duct_return brep_boolean_duct return.r
+  --require-faces 10 --max-trim-gap 0.000005 --require-material-match --ray-tolerance 0.000005
+)
+add_brep_boolean_success_case(
+  brep_boolean_duct_division brep_boolean_duct division.r TIMEOUT_SECONDS 90
+  --require-faces 26 --max-trim-gap 0.000005 --require-material-match --ray-tolerance 0.000005
+)
+
 # Reduced from r.fuse8. Two corners of the outer loop are less than
 # 0.00009 mm apart. Projecting one onto the opposite side of the wedge
 # after refinement leaves an outgoing edge with no return path.
@@ -4067,6 +4080,7 @@ cmakefiles(
   brep_boolean_oblique_wall.asc
   brep_boolean_shallow_taper.asc
   brep_boolean_shallow_cycle.asc
+  brep_boolean_duct.asc
   brep_boolean_cone_axis.asc
   brep_boolean_conic_strips.asc
   brep_boolean_split_sides.asc

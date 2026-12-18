@@ -14830,7 +14830,7 @@ select_sampled_boundary_bridge(
     BooleanArrangement &arrangement, size_t excess_incoming_node,
     size_t excess_outgoing_node, const ON_SimpleArray<ON_Curve *> &first_loop,
     const ON_SimpleArray<ON_Curve *> &second_loop, op_type operation,
-    bool recovered_endpoints)
+    bool recovered_endpoints, const std::vector<BooleanOverlapSpan> &overlaps)
 {
     // The loops already run with result material on the left. Only
     // reconsider a unique omitted arc in the missing direction.
@@ -14843,7 +14843,7 @@ select_sampled_boundary_bridge(
 	    return false;
 	bridge = &edge;
     }
-    if (!bridge || bridge->selection_basis != BooleanArrangement::Edge::SAMPLED_NO_TRANSITION)
+    if (!bridge)
 	return false;
 
     BooleanArrangement::Edge &candidate = *bridge;
@@ -14900,17 +14900,47 @@ select_sampled_boundary_bridge(
 	    pair.coincident_group == edge.coincident_group &&
 	    (pair.segment.from.node_id == node || pair.segment.to.node_id == node);
     };
-    const bool start = incoming_at_start == 1 && outgoing_at_start == 0 &&
-	shared_rim(predecessor, excess_incoming_node);
-    const bool end = incoming_at_end == 0 && outgoing_at_end == 1 &&
-	shared_rim(successor, excess_outgoing_node);
+    const bool simple_start = incoming_at_start == 1 && !outgoing_at_start;
+    const bool simple_end = !incoming_at_end && outgoing_at_end == 1;
+    const bool start = simple_start && shared_rim(predecessor, excess_incoming_node);
+    const bool end = simple_end && shared_rim(successor, excess_outgoing_node);
 
     // Only reconsider a return after projecting missing endpoints.
     // A local transition alone cannot justify bridging an open chain
     // or connecting two independently cut edges.
     const bool junction = recovered_endpoints &&
 	((start && incoming_at_end) || (end && outgoing_at_start));
-    if (!junction && !(start && end))
+
+    // A narrow return can run back along a shared rim. The group
+    // selector suppresses both directions if the return is close
+    // enough to pair with a piece already owned by its neighbor.
+    // Only reconsider that pairing on a simple chain, and require
+    // the same directed overlap to account for the unused piece.
+    const auto covered_by_neighbor = [&]() {
+	using Edge = BooleanArrangement::Edge;
+	if (!recovered_endpoints || !simple_start || !simple_end || source != 1 ||
+	    candidate.selection_basis != Edge::NOT_SELECTED ||
+	    candidate.paired_edge >= arrangement.edges.size())
+	    return false;
+	const Edge &pair = arrangement.edges[candidate.paired_edge];
+	if (pair.selected || pair.segment.from.source_loop != 2 ||
+	    pair.segment.from.node_id != excess_outgoing_node ||
+	    pair.segment.to.node_id != excess_incoming_node)
+	    return false;
+	for (size_t index : {predecessor, successor}) {
+	    const Edge &edge = arrangement.edges[index];
+	    if (edge.selection_basis != Edge::COINCIDENT_OVERLAP)
+		continue;
+	    for (const auto &span : overlaps) {
+		if (span.Contains(edge.segment) && span.Contains(pair.segment))
+		    return true;
+	    }
+	}
+	return false;
+    };
+    const bool paired_return = covered_by_neighbor();
+    const bool sampled = candidate.selection_basis == BooleanArrangement::Edge::SAMPLED_NO_TRANSITION;
+    if (!paired_return && !(sampled && (junction || (start && end))))
 	return false;
 
     const double radius = boolean_loop_closure_tolerance(segment.tolerance.point);
@@ -14930,14 +14960,20 @@ select_sampled_boundary_bridge(
     if (!bounds.IsValid())
 	return false;
 
-    if (junction) {
+    if (junction || paired_return) {
 	const bool first = source == 1;
 	const auto &owner = first ? first_loop : second_loop;
 	const auto &other = first ? second_loop : first_loop;
+	// The two uses may be closer in UV than the absolute model
+	// coordinate floor. Require clearance on both sides of the cut.
+	const double scale = std::max({1.0, bounds.m_min.MaximumCoordinate(),
+	    bounds.m_max.MaximumCoordinate()});
+	const double roundoff = paired_return ? boolean_uv_roundoff(scale, radius) :
+	    boolean_coordinate_roundoff_tolerance(bounds);
 	bool left = false, peer = false;
 	if ((segment.tolerance.surface && singular_boundary(*segment.tolerance.surface, *curve)) ||
 	    !BooleanLoopParity::classify_sides(owner, other, *curve, radius,
-		boolean_coordinate_roundoff_tolerance(bounds), left, peer))
+		roundoff, left, peer))
 	    return false;
 	const auto contains = [&](bool inside) {
 	    return first ? boolean_result_contains(operation, inside, peer) :
@@ -14945,7 +14981,8 @@ select_sampled_boundary_bridge(
 	};
 	if (!contains(left) || contains(!left))
 	    return false;
-	candidate.selection_reason = "boundary transition within adjacent trim clearance";
+	candidate.selection_reason = paired_return ? "distinct return alongside an owned overlap" :
+	    "boundary transition within adjacent trim clearance";
     } else {
 	const double maximum_extent = BOOLEAN_AMBIGUOUS_BRIDGE_TOLERANCE_MULTIPLIER *
 	    segment.tolerance.point;
@@ -15791,7 +15828,8 @@ static bool
 resolve_ambiguous_sampled_boundary_conflicts(BooleanArrangement &arrangement,
     const ON_SimpleArray<ON_Curve *> &first_loop,
     const ON_SimpleArray<ON_Curve *> &second_loop,
-    const BooleanLoopTolerance &tolerance, op_type operation, bool recovered_endpoints)
+    const BooleanLoopTolerance &tolerance, op_type operation, bool recovered_endpoints,
+    const std::vector<BooleanOverlapSpan> &overlaps)
 {
     std::map<size_t, int> node_balance;
     for (size_t edge_index = 0; edge_index < arrangement.edges.size();
@@ -15965,7 +16003,7 @@ resolve_ambiguous_sampled_boundary_conflicts(BooleanArrangement &arrangement,
 	    return true;
 	}
 	if (select_sampled_boundary_bridge(arrangement, excess_incoming_node,
-		excess_outgoing_node, first_loop, second_loop, operation, recovered_endpoints))
+		excess_outgoing_node, first_loop, second_loop, operation, recovered_endpoints, overlaps))
 	{
 	    return true;
 	}
@@ -16952,7 +16990,7 @@ loop_boolean_impl(
 
     select_arrangement_edges(arrangement, loop1, loop2, overlap_spans, op);
     resolve_ambiguous_sampled_boundary_conflicts(arrangement, loop1, loop2,
-	tolerance, op, recover_missing_boundary_endpoints);
+	tolerance, op, recover_missing_boundary_endpoints, overlap_spans);
     if (recover_missing_boundary_endpoints && op == BOOLEAN_INTERSECT)
 	discard_retraced_intersection_paths(arrangement);
     if (certify_single_edge_affine_intersection_sliver(arrangement, op)) {
@@ -20855,18 +20893,47 @@ private:
 	return cuts;
     }
 
+    struct Trim {
+	ON_SimpleArray<ON_Curve *> *loop;
+	int index;
+	const ON_Surface *surface;
+	const ON_BrepEdge *edge;
+    };
+
     static void
-    CollectRimEnd(std::vector<RimEnd> &ends, RimCuts &cuts, const ON_Surface *surface,
-	const ON_Curve &curve, const ON_BrepEdge &edge, const BooleanSectionData &data)
+    CollectRimEnd(std::vector<RimEnd> &ends, RimCuts &pending, RimCuts &divisions,
+	const Trim &trim, const BooleanSectionData &data)
     {
-	// Exactly one original corner must survive on the clipped trim.
 	const bool missing_start = data.span.Min() > 0.0;
-	if (missing_start == (data.span.Max() < 1.0))
+	const bool missing_end = data.span.Max() < 1.0;
+	if (!missing_start && !missing_end)
 	    return;
 	const ON_BrepTrim &rim = *data.source;
+	const ON_BrepEdge &edge = *trim.edge;
 	const ON_BrepTrim *mate = edge.Trim(edge.Trim(0) == &rim ? 1 : 0);
-	if (!mate || !MatchesRim(surface, curve, rim, data.span))
+	const auto &loop = *trim.loop;
+	if (!mate || !MatchesRim(trim.surface, *loop[trim.index], rim, data.span))
 	    return;
+
+	// An interior piece continuing along the same source trim
+	// establishes a subdivision. Keep both ends on the opposite
+	// face so the shorter piece cannot absorb the interval between
+	// the split and the original corner during stitching.
+	if (missing_start && missing_end) {
+	    for (int end : {0, 1}) {
+		const int j = (trim.index + (end ? 1 : loop.Count() - 1)) % loop.Count();
+		const auto *neighbor = loop[j] ? BooleanSectionData::Get(*loop[j]) : nullptr;
+		if (!neighbor || neighbor->source != &rim ||
+		    !EQUAL(neighbor->span[!end], data.span[end]) ||
+		    !MatchesRim(trim.surface, *loop[j], rim, neighbor->span))
+		    continue;
+		for (double t : {data.span.Min(), data.span.Max()})
+		    divisions[mate].insert(rim.m_bRev3d == mate->m_bRev3d ? t : 1.0 - t);
+		break;
+	    }
+	    return;
+	}
+
 	const double t = missing_start ? data.span.Min() : data.span.Max();
 	const double u = rim.m_bRev3d ? 1.0 - t : t;
 	const ON_3dPoint cut = RimPoint(rim, t);
@@ -20875,7 +20942,7 @@ private:
 	if (cut.DistanceTo(corner) <= INTERSECTION_TOL)
 	    return;
 	const double parameter = mate->m_bRev3d ? 1.0 - u : u;
-	cuts[mate].insert(parameter);
+	pending[mate].insert(parameter);
 	const ON_Interval overlap = start ? ON_Interval(0.0, u) : ON_Interval(u, 1.0);
 	ends.push_back({mate, parameter, cut, corner, edge.Domain().ParameterAt(overlap)});
     }
@@ -20937,7 +21004,7 @@ public:
     PartitionSections(const ON_ClassArray<ON_SimpleArray<TrimmedFace *> > &faces,
 	double edge_tolerance)
     {
-	RimCuts pending;
+	RimCuts pending, rim_cuts;
 	std::vector<Trim> trims;
 	std::map<int, BooleanSectionPartition> partitions;
 	std::vector<RimEnd> ends;
@@ -20955,7 +21022,7 @@ public:
 			const ON_BrepEdge *edge = rim ? rim->Edge() : nullptr;
 			if (edge && edge->TrimCount() == 2) {
 			    trims.push_back({&loop, i, surface, edge});
-			    CollectRimEnd(ends, pending, surface, *loop[i], *edge, *data);
+			    CollectRimEnd(ends, pending, rim_cuts, trims.back(), *data);
 			    continue;
 			}
 			if (!data || !ValidSection(*data, source, surface, *loop[i]))
@@ -20981,7 +21048,8 @@ public:
 		m_contested.insert(entry.first);
 	}
 
-	const RimCuts rim_cuts = MatchRimEnds(ends);
+	for (const auto &entry : MatchRimEnds(ends))
+	    rim_cuts[entry.first].insert(entry.second.begin(), entry.second.end());
 	RimCuts deferred;
 	for (auto it = trims.rbegin(); it != trims.rend(); ++it) {
 	    ON_Curve *curve = (*it->loop)[it->index];
@@ -21728,13 +21796,6 @@ public:
     }
 
 private:
-    struct Trim {
-	ON_SimpleArray<ON_Curve *> *loop;
-	int index;
-	const ON_Surface *surface;
-	const ON_BrepEdge *edge;
-    };
-
     static bool
     InteriorCut(const ON_BrepTrim &source, const ON_Interval &span, double t)
     {
