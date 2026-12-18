@@ -1892,6 +1892,12 @@ foreach(order joined reversed)
   )
 endforeach()
 
+# The cap and the clipped dome share a circular rim. Comparing the
+# bounds of the native arc and the spline gave it two owners.
+add_brep_boolean_success_fixture(
+  brep_boolean_cover_rim --max-trim-gap 0.000001 --ray-tolerance 0.000005 --require-material-match
+)
+
 # Both unions have a cut across a diagonal within roundoff of a
 # corner. In one orientation, removing all the diagonals also gives
 # a connected region whose boundary visits the same vertex twice.
@@ -4171,6 +4177,7 @@ cmakefiles(
   brep_boolean_trim_ends.asc
   brep_boolean_arb_contact.asc
   brep_boolean_planar_joint.asc
+  brep_boolean_cover_rim.asc
   brep_boolean_tangent_plane.asc
   brep_boolean_havoc_thin_union.asc
   brep_boolean_oblique_prism.asc

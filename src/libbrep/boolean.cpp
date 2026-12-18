@@ -12715,25 +12715,9 @@ arrangement_curves_have_certified_model_coincidence(
 	return false;
     }
 
-    const ON_BoundingBox first_bounds = first_lifted->BoundingBox();
-    const ON_BoundingBox second_bounds = second_lifted->BoundingBox();
-    if (!first_bounds.IsValid() || !second_bounds.IsValid() ||
-	fabs(first_bounds.m_min.x - second_bounds.m_min.x) >
-	    tolerance ||
-	fabs(first_bounds.m_min.y - second_bounds.m_min.y) >
-	    tolerance ||
-	fabs(first_bounds.m_min.z - second_bounds.m_min.z) >
-	    tolerance ||
-	fabs(first_bounds.m_max.x - second_bounds.m_max.x) >
-	    tolerance ||
-	fabs(first_bounds.m_max.y - second_bounds.m_max.y) >
-	    tolerance ||
-	fabs(first_bounds.m_max.z - second_bounds.m_max.z) >
-	    tolerance)
-    {
-	return false;
-    }
-
+    // The same arc can have different conservative bounds when one
+    // trim uses a rational spline. Only points on the curves can
+    // witness separation. Let the whole-curve test compare the lifts.
     const ON_Interval first_domain = first_lifted->Domain();
     const ON_Interval second_domain = second_lifted->Domain();
     if (!first_domain.IsIncreasing() || !second_domain.IsIncreasing()) {
