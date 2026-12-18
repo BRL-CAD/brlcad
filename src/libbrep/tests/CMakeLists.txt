@@ -1108,6 +1108,28 @@ foreach(suffix "" _reverse)
   )
 endforeach()
 
+# The clipping plane passes within 0.00017 mm of the seam. A later
+# cut across that strip previously left the trims 0.000565 mm apart.
+add_brep_boolean_fixture(brep_boolean_strip_tip)
+foreach(order forward reverse)
+  add_brep_boolean_success_case(
+    brep_boolean_strip_tip_${order} brep_boolean_strip_tip ${order}.r
+    --require-faces 9 --require-trim-closure --check-trim-loops
+    --require-material-match --ray-tolerance 0.000005
+  )
+endforeach()
+# The two sides of the roof intersection used to disagree by
+# 0.00854 mm along a shallow crossing on the panel. Joining the
+# upper and lower panels also used to fold a planar loop back on
+# itself even when every endpoint was within modeling tolerance.
+foreach(order joined swapped pair other)
+  add_brep_boolean_success_case(
+    brep_boolean_strip_tip_${order} brep_boolean_strip_tip ${order}.r
+    --require-faces 18 --require-trim-closure --check-trim-loops
+    --require-material-match --ray-tolerance 0.000005
+  )
+endforeach()
+
 # The underside meets the wall at its end. Solving the two shallow
 # planes separately gave a second cut 0.001019 mm from the end face.
 foreach(part eave eave_reverse)
@@ -1268,12 +1290,14 @@ endforeach()
 
 # One end of a long section falls on a trim about 0.027 mm from
 # the other face's rim. Snapping to both left a closed shell with
-# a gap the length of the short return.
+# a gap the length of the short return. The forward union could
+# close that gap while still folding a long edge back onto itself.
 add_brep_boolean_fixture(brep_boolean_trim_clearance)
 foreach(order forward reverse)
   add_brep_boolean_success_case(
     brep_boolean_trim_clearance_${order} brep_boolean_trim_clearance ${order}.r
-    --require-trim-closure --require-material-match --ray-tolerance 0.000005
+    --require-faces 24 --require-trim-closure --check-trim-loops
+    --require-material-match --ray-tolerance 0.000005
     TIMEOUT_SECONDS 90
   )
 endforeach()
@@ -3817,6 +3841,7 @@ cmakefiles(
   brep_boolean_tapered_panels.asc
   brep_boolean_rail_clearance.asc
   brep_boolean_rail_contact.asc
+  brep_boolean_strip_tip.asc
   brep_boolean_internal_caps.asc
   brep_boolean_wall_cut.asc
   brep_boolean_cap_corner.asc

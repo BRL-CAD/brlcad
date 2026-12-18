@@ -836,6 +836,28 @@ boolean_loop_direction(const ON_BrepLoop &loop)
 }
 
 
+static inline int
+boolean_doubled_planar_edge(const ON_Brep &brep)
+{
+    // IsSolid accepts paired trims on one face as a seam. On an open
+    // planar support a loop can double back for the length of a wall
+    // and still pass both the closure and sampled volume checks.
+    for (int i = 0; i < brep.m_E.Count(); ++i) {
+	const ON_BrepEdge &edge = brep.m_E[i];
+	if (edge.TrimCount() != 2)
+	    continue;
+	const int a = edge.m_ti[0], b = edge.m_ti[1];
+	if (brep.m_T[a].m_li != brep.m_T[b].m_li ||
+	    (brep.NextTrim(a) != b && brep.NextTrim(b) != a))
+	    continue;
+	const ON_Surface *surface = brep.m_T[a].SurfaceOf();
+	if (surface && !surface->IsClosed(0) && !surface->IsClosed(1) && surface->IsPlanar())
+	    return i;
+    }
+    return -1;
+}
+
+
 static inline void
 standardize_loop_orientations(ON_Brep &brep)
 {

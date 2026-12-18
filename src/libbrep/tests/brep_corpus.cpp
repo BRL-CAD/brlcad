@@ -1332,20 +1332,9 @@ trim_loop_error(const ON_Brep &brep)
 	    return "Reversed trim loop " + std::to_string(i);
     }
 
-    // IsSolid accepts paired trims on one face as a seam. On an open
-    // planar support a loop can double back for the length of a wall
-    // and still pass both the closure and sampled volume checks.
-    for (int i = 0; i < brep.m_E.Count(); ++i) {
-	const ON_BrepEdge &edge = brep.m_E[i];
-	if (edge.TrimCount() != 2)
-	    continue;
-	const int a = edge.m_ti[0], b = edge.m_ti[1];
-	if (brep.NextTrim(a) != b && brep.NextTrim(b) != a)
-	    continue;
-	const ON_Surface *surface = brep.m_T[a].SurfaceOf();
-	if (surface && !surface->IsClosed(0) && !surface->IsClosed(1) && surface->IsPlanar())
-	    return "Planar loop doubles back on edge " + std::to_string(i);
-    }
+    const int edge = boolean_doubled_planar_edge(brep);
+    if (edge >= 0)
+	return "Planar loop doubles back on edge " + std::to_string(edge);
     return {};
 }
 

@@ -2717,8 +2717,15 @@ struct BooleanBoundarySection {
 	return false;
     }
 
-    bool shared_planar_edge(int index) const
+    // Either the existing rim or the new section can be the line
+    // shared by two planes. In both cases the other curve may cross
+    // it at an angle too shallow to localize by proximity.
+    bool planar_crossing(int index, const ON_Curve &section, const ON_Curve &rim) const
     {
+	if (section.Degree() == 1 && rim.Degree() > 1)
+	    return face.IsPlanar() && peer.IsPlanar();
+	if (rim.Degree() != 1 || section.Degree() <= 1)
+	    return false;
 	const ON_BrepTrim *mate = outer_mate(index);
 	return mate && mate->Edge()->Degree() == 1 && face.IsPlanar() &&
 	    mate->Face()->IsPlanar();
@@ -2855,12 +2862,11 @@ get_curve_intervals_inside_or_on_face(
 	for (int j = 0; j < face_loops[i].Count(); ++j) {
 	    const int event_start = ccx_events.Count();
 	    const ON_Curve *boundary = face_loops[i][j];
-	    // At a shallow crossing each plane can take a different
-	    // end of a long overlap. On refinement use the isolated
-	    // root on the shared edge when the controls prove one.
+	    // On refinement use the isolated root when the spline
+	    // controls prove a unique crossing on the finite line.
 	    const bool crossing = boolean_ssi_tolerance < INTERSECTION_TOL &&
-		section && i == 0 && boundary && boundary->Degree() == 1 &&
-		curve2D && curve2D->Degree() > 1 && section->shared_planar_edge(j);
+		section && i == 0 && boundary && curve2D &&
+		section->planar_crossing(j, *curve2D, *boundary);
 	    intersect_boolean_curves(curve2D, boundary, ccx_events, isect_tol,
 		crossing ? BooleanEndpointMode::Crossing : BooleanEndpointMode::Ignore);
 	    if (boolean_ssi_tolerance < INTERSECTION_TOL && ccx_events.Count() == event_start + 1 &&
@@ -43854,6 +43860,41 @@ boolean_strip_faces(const BooleanTrimmedFaces &trimmed, double tolerance,
 }
 
 
+// If only one end of a strip was sewn shut, the resulting triangle
+// can still have a short base. Check whether the neighbors along its
+// two sides agree that the opposite end is a single point.
+static bool
+boolean_collapsed_strip_end(const ON_Brep &solid)
+{
+    for (int i = 0; i < solid.m_L.Count(); ++i) {
+	const auto &loop = solid.m_L[i];
+	if (loop.m_type != ON_BrepLoop::outer || loop.TrimCount() != 3)
+	    continue;
+	for (int j = 0; j < loop.TrimCount(); ++j) {
+	    const auto &base = *loop.Trim(j);
+	    const BooleanStripEnd width{boolean_lifted_trim_endpoint(base, false),
+		boolean_lifted_trim_endpoint(base, true)};
+	    if (!width.Resolved(BN_TOL_DIST))
+		continue;
+	    const auto *left = loop.Trim((j + 1) % loop.TrimCount());
+	    const auto *right = loop.Trim((j + 2) % loop.TrimCount());
+	    const auto *a = boolean_opposite_trim(left);
+	    const auto *b = boolean_opposite_trim(right);
+	    if (!a || !b || a->Face() == b->Face())
+		continue;
+	    const int vertex = left->m_vi[1];
+	    if (vertex == base.m_vi[0] || vertex == base.m_vi[1])
+		continue;
+	    const auto p = boolean_lifted_trim_endpoint(*a, a->m_vi[1] == vertex);
+	    const auto q = boolean_lifted_trim_endpoint(*b, b->m_vi[1] == vertex);
+	    if (p.DistanceTo(q) > INTERSECTION_TOL)
+		return true;
+	}
+    }
+    return false;
+}
+
+
 // A smaller maximum gap elsewhere on the solid can hide a lost
 // strip. Check whether a face in the refined solid spans both
 // separations between two trims sewn to the same edge.
@@ -45507,6 +45548,10 @@ boolean_in_order(ON_Brep *evaluated_brep, const ON_Brep *brep1,
 	// A successful stitch can still put a trim endpoint off its
 	// edge. Check the physical gap after every recovery path. Keep
 	// the tighter threshold for a suppressed rim.
+	// Sewing two sides of a strip onto the same edge can leave
+	// zero endpoint gap. Let the topology request refinement.
+	bool folded = status == BREP_BOOLEAN_SUCCESS && operation == BOOLEAN_UNION &&
+	    boolean_doubled_planar_edge(*evaluated_brep) >= 0;
 	const bool open_split = status == BREP_BOOLEAN_INDETERMINATE && evidence.snapped_hit;
 	if (status == BREP_BOOLEAN_SUCCESS || open_split) {
 	    bool offset_side = false;
@@ -45519,9 +45564,9 @@ boolean_in_order(ON_Brep *evaluated_brep, const ON_Brep *brep1,
 	    // and a cut. Resolve its short ends before a subsequent cut
 	    // separates the two sides again. Larger gaps already trigger
 	    // section refinement below.
-	    const bool split = (evidence.snapped_hit && error > INTERSECTION_TOL) ||
-		(offset_side && error <= limit);
-	    if (error > limit || projected || split) {
+	    const bool split = error > INTERSECTION_TOL && (evidence.snapped_hit ||
+		(error <= limit && (offset_side || boolean_collapsed_strip_end(*evaluated_brep))));
+	    if (error > limit || projected || split || folded) {
 		enum class Trial { SECTION, ARCS, RIMS, PLANES, SPLIT };
 		auto refine = [&](double tolerance, Trial trial) {
 		    ON_Brep candidate;
@@ -45549,7 +45594,13 @@ boolean_in_order(ON_Brep *evaluated_brep, const ON_Brep *brep1,
 				status == BREP_BOOLEAN_SUCCESS && gap <= BN_TOL_DIST &&
 				boolean_restores_strip(*evaluated_brep, candidate) &&
 				!boolean_restores_strip(candidate, *evaluated_brep);
-			    if (gap < error || prefer_planes || fewer_gaps || restored) {
+			    if (gap < error || prefer_planes || fewer_gaps || restored ||
+				(folded && gap <= limit)) {
+				const bool candidate_folded = operation == BOOLEAN_UNION &&
+				    boolean_doubled_planar_edge(candidate) >= 0;
+				if (candidate_folded && (!folded || gap >= error))
+				    return BREP_BOOLEAN_FAILURE_REASON_NONE;
+				folded = candidate_folded;
 				if (status == BREP_BOOLEAN_INDETERMINATE)
 				    *failure = diagnostic;
 				status = refined;
@@ -45576,7 +45627,7 @@ boolean_in_order(ON_Brep *evaluated_brep, const ON_Brep *brep1,
 		// edge at the same precision throughout assembly.
 		if (split && (open_split || (status == BREP_BOOLEAN_SUCCESS && error > INTERSECTION_TOL)))
 		    refine(BOOLEAN_REFINED_TRIM_TOL, Trial::SPLIT);
-		if (status == BREP_BOOLEAN_SUCCESS && error > limit) {
+		if (status == BREP_BOOLEAN_SUCCESS && (error > limit || folded)) {
 		    const bool displaced = error > BREP_EDGE_MISS_TOLERANCE;
 		    const double tolerance = displaced ?
 			BOOLEAN_REFINED_TRIM_TOL : BOOLEAN_REFINED_SSI_TOL;
@@ -45600,24 +45651,28 @@ boolean_in_order(ON_Brep *evaluated_brep, const ON_Brep *brep1,
 		}
 	    }
 	}
-	// Either operand can own a common boundary. If the assembled
-	// union cannot pair its edges, try the opposite ownership once
-	// under the same work budget. Nested shell reductions and the
-	// reversed evaluation cannot start another ownership retry.
-	if (retry_ownership && unresolved_union() &&
-	    failure->stage == BREP_BOOLEAN_FAILURE_STAGE_OUTPUT_VALIDATION &&
-	    boolean_union_has_common_support(*brep1, *brep2)) {
+	// A fold can survive a more precise section when both
+	// copies of a boundary come from the same operand. Try the
+	// opposite ownership once, retaining the current solid if
+	// that choice cannot close the loop either.
+	const bool unpaired = unresolved_union() &&
+	    failure->stage == BREP_BOOLEAN_FAILURE_STAGE_OUTPUT_VALIDATION;
+	if (retry_ownership && ((folded && status == BREP_BOOLEAN_SUCCESS) ||
+		(unpaired && boolean_union_has_common_support(*brep1, *brep2)))) {
+	    ON_Brep candidate;
 	    brep_boolean_failure_info trial;
-	    const int reversed = boolean_in_order(evaluated_brep, brep2, brep1,
+	    const int reversed = boolean_in_order(&candidate, brep2, brep1,
 		operation, &trial, strategy);
 	    if (reversed == BREP_BOOLEAN_BUDGET_EXCEEDED || reversed == BREP_BOOLEAN_INTERNAL_ERROR) {
 		restore_boolean_face_order(trial, brep1->m_F.Count(), brep2->m_F.Count());
 		*failure = trial;
+		evaluated_brep->Destroy();
 		return reversed;
 	    }
 	    if (reversed == BREP_BOOLEAN_SUCCESS &&
-		boolean_maximum_trim_gap(*evaluated_brep) <= BN_TOL_DIST &&
-		!boolean_pinched_planar_loop(*evaluated_brep)) {
+		boolean_maximum_trim_gap(candidate) <= BN_TOL_DIST &&
+		!boolean_pinched_planar_loop(candidate)) {
+		*evaluated_brep = candidate;
 		*failure = trial;
 		return reversed;
 	    }
