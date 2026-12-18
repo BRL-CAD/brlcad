@@ -1191,7 +1191,10 @@ endforeach()
 add_brep_boolean_fixture(brep_boolean_floor_corner)
 # Joining a tapered side to the wedge and floor in either order
 # puts a section endpoint just inside a short vertical trim.
-foreach(part joint extension side side_reverse)
+# The two tapered shells share an end plane whose edges have
+# different roundoff errors in the direction normal to that plane.
+# The upper wall in crown.r makes the same cap meet two faces.
+foreach(part joint extension side side_reverse caps caps_reverse crown)
   add_brep_boolean_success_case(
     brep_boolean_floor_corner_${part} brep_boolean_floor_corner ${part}.r
     --require-trim-closure --check-trim-loops

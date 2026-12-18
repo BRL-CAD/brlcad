@@ -23575,23 +23575,6 @@ bounding_box_interiors_are_disjoint(
 
 
 static bool
-nondegenerate_bounding_intervals_have_disjoint_interiors(
-    double first_min,
-    double first_max,
-    double second_min,
-    double second_max)
-{
-    const double roundoff = bounding_interval_roundoff(first_min, first_max,
-	second_min, second_max);
-
-    return first_max - first_min > roundoff &&
-	second_max - second_min > roundoff &&
-	(first_max <= second_min + roundoff ||
-	 second_max <= first_min + roundoff);
-}
-
-
-static bool
 planar_face_boundary_bounding_box(
     const ON_BrepFace &face,
     ON_BoundingBox &bbox)
@@ -23646,15 +23629,20 @@ planar_face_boundaries_have_disjoint_interiors(
 	return false;
     }
 
-    return nondegenerate_bounding_intervals_have_disjoint_interiors(
-	first_bbox.m_min.x, first_bbox.m_max.x,
-	second_bbox.m_min.x, second_bbox.m_max.x) ||
-	nondegenerate_bounding_intervals_have_disjoint_interiors(
-	    first_bbox.m_min.y, first_bbox.m_max.y,
-	    second_bbox.m_min.y, second_bbox.m_max.y) ||
-	nondegenerate_bounding_intervals_have_disjoint_interiors(
-	    first_bbox.m_min.z, first_bbox.m_max.z,
-	    second_bbox.m_min.z, second_bbox.m_max.z);
+    // Independently fitted edges of a planar face can span several
+    // ulps in the normal direction. That spread cannot establish a
+    // separating axis. Keep the stricter interval test in the plane.
+    const double roundoff = std::max(boolean_coordinate_roundoff_tolerance(first_bbox),
+	boolean_coordinate_roundoff_tolerance(second_bbox));
+    for (int i = 0; i < 3; ++i) {
+	if (first_bbox.m_max[i] - first_bbox.m_min[i] <= roundoff ||
+	    second_bbox.m_max[i] - second_bbox.m_min[i] <= roundoff)
+	    continue;
+	if (bounding_intervals_have_disjoint_interiors(first_bbox.m_min[i], first_bbox.m_max[i],
+		second_bbox.m_min[i], second_bbox.m_max[i]))
+	    return true;
+    }
+    return false;
 }
 
 
@@ -29077,10 +29065,11 @@ replace_partial_coplanar_difference_pair(
     ON_ClassArray<ON_SimpleArray<TrimmedFace *> > &trimmed_faces,
     const ON_SimpleArray<TrimmedFace *> &original_faces,
     const CoplanarFacePair &pair,
-    op_type operation, bool unique_pair)
+    op_type operation, const std::vector<int> &peers)
 {
     const int a = pair.m_face_index[0];
     const int b = pair.m_face_index[1];
+    const bool unique_pair = peers[a] == 1 && peers[b] == 1;
     const bool both_split = trimmed_faces[a].Count() > 1 && trimmed_faces[b].Count() > 1;
     if (!unique_pair && operation != BOOLEAN_UNION)
 	return;
@@ -29111,7 +29100,12 @@ replace_partial_coplanar_difference_pair(
 	    for (int k = 0; k < cut.m_outerloop.Count(); ++k)
 		plot_section_curve("rim_cut", side, peer, piece, 0, k, *cut.m_face, cut.m_outerloop[k]);
 	}
-	return;
+	// A cap can meet several walls. Clip out an entire end face
+	// only if it belongs to this cap alone and the reverse
+	// difference confirms complete coverage.
+	if (piece >= 0 || trimmed_faces[side].Count() < 2 ||
+	    trimmed_faces[peer].Count() != 1 || peers[peer] != 1)
+	    return;
     }
     if (both_split &&
 	!coplanar_rim_crosses_piece(trimmed_faces[a], trimmed_faces[b], roundoff) &&
@@ -29146,6 +29140,8 @@ replace_partial_coplanar_difference_pair(
 	    const auto &pieces = trimmed_faces[pair.m_face_index[side]];
 	    const TrimmedFace *peer = original_faces[pair.m_face_index[1 - side]];
 	    if (!clip_coplanar_pieces(replacement[side], pieces, *peer))
+		return;
+	    if (!unique_pair && !both_split && pieces.Count() == 1 && replacement[side].faces.Count())
 		return;
 	}
     }
@@ -29190,11 +29186,8 @@ replace_partial_coplanar_difference_faces(
 	++peers[b];
 	candidates.push_back(&pair);
     }
-    for (const auto *pair : candidates) {
-	const int *faces = pair->m_face_index;
-	replace_partial_coplanar_difference_pair(trimmed_faces,
-	    original_faces, *pair, operation, peers[faces[0]] == 1 && peers[faces[1]] == 1);
-    }
+    for (const auto *pair : candidates)
+	replace_partial_coplanar_difference_pair(trimmed_faces, original_faces, *pair, operation, peers);
 }
 
 
