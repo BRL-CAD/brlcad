@@ -313,6 +313,16 @@ add_brep_boolean_success_case(
   --ray-tolerance 0.000005 --require-interval -20,8,0.000025,1,0,0,11.05572809,28.94427191
 )
 
+# A clip starting just above a cylinder cap can leave a closed
+# result with the circular edge still on the original cap.
+foreach(part clip flipped)
+  add_brep_boolean_success_case(
+    brep_boolean_recessed_wall_${part} brep_boolean_recessed_wall ${part}.r
+    --require-faces 4 --max-trim-gap 0.000001 --require-material-match
+    --ray-tolerance 0.000005 --require-interval 1,-2,-1,0,0,1,1.00005,11
+  )
+endforeach()
+
 # An interior sample on the taper can land within tolerance of the
 # cutter's rim. The subtraction used to discard part of the outer wall.
 add_brep_boolean_fixture(brep_boolean_tapered_wall)

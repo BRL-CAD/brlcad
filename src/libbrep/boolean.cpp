@@ -45261,46 +45261,62 @@ boolean_thin_overlap(const ON_Brep &first, const ON_Brep &second, double resolut
 }
 
 
+enum class BooleanContactRefinement { None, Planar, Scaled };
+
+
 // A narrow wedge can disappear on both sides of a Boolean, leaving
 // a closed solid without the intended material. Look for supporting
 // faces that SSI would treat as coincident only at coarse resolution.
-static bool
-boolean_planar_contact_needs_refinement(const ON_Brep &a, const ON_Brep &b,
+static BooleanContactRefinement
+boolean_contact_refinement(const ON_Brep &lhs, const ON_Brep &rhs,
     op_type operation)
 {
+    using Refinement = BooleanContactRefinement;
     if (operation != BOOLEAN_UNION && operation != BOOLEAN_INTERSECT &&
 	operation != BOOLEAN_DIFF)
-	return false;
+	return Refinement::None;
 
-    ON_BoundingBox bounds(a.BoundingBox());
-    const ON_BoundingBox other(b.BoundingBox());
+    ON_BoundingBox bounds(lhs.BoundingBox());
+    const ON_BoundingBox other(rhs.BoundingBox());
     if (bounds.MinimumDistanceTo(other) > INTERSECTION_TOL)
-	return false;
+	return Refinement::None;
     bounds.Union(other);
     const double roundoff = boolean_loop_closure_tolerance(
 	boolean_coordinate_roundoff_tolerance(bounds));
+    if (roundoff >= INTERSECTION_TOL)
+	return Refinement::None;
+
+    // A convex clip can start just inside a curved body's planar cap.
+    // Subtraction leaves a thin floor. Intersection must keep the clip
+    // plane instead of the cap. Test either order without exchanging
+    // the actual operands or their face numbering.
+    const bool left_poly = boolean_polygonal_boundary(lhs);
+    const bool right_poly = boolean_polygonal_boundary(rhs);
+    if (!left_poly && !right_poly)
+	return Refinement::None;
+    const bool mixed = left_poly != right_poly;
+    if ((operation == BOOLEAN_UNION && mixed) ||
+	(operation == BOOLEAN_DIFF && left_poly))
+	return Refinement::None;
+    const bool reverse = mixed && left_poly;
+    const ON_Brep &a = reverse ? rhs : lhs;
+    const ON_Brep &b = reverse ? lhs : rhs;
     std::vector<ON_Plane> first, second;
-    if (operation == BOOLEAN_DIFF) {
-	// The planar solver handles polygonal operands. A prior curved
-	// cut can leave part of the same supporting wall in a mixed
-	// shell. Only the cutter needs to be convex in this case.
-	if (roundoff >= INTERSECTION_TOL || !boolean_polygonal_boundary(b) ||
-	    boolean_polygonal_boundary(a) || !brep_boolean_convex_planes(b, second, roundoff))
-	    return false;
-    } else if (!boolean_convex_pair(a, b, roundoff, first, second))
-	return false;
+    if ((!mixed && !brep_boolean_convex_planes(a, first, roundoff)) ||
+	!brep_boolean_convex_planes(b, second, roundoff))
+	return Refinement::None;
 
     // A union can fill a gap between opposing walls. An intersection
     // can discard one of two cuts with nearly equal outward normals.
     for (int i = 0; i < a.m_F.Count(); ++i) {
 	const ON_BrepFace &left = a.m_F[i];
 	ON_3dVector normal;
-	if (operation == BOOLEAN_DIFF) {
+	if (mixed) {
 	    ON_Plane plane;
 	    if (!left.SurfaceOf()->IsPlanar(&plane, roundoff))
 		continue;
 	    normal = left.m_bRev ? -plane.zaxis : plane.zaxis;
-	    // A cutter extending through the plane leaves no floor.
+	    // Require a distinct inset over the entire convex clip.
 	    // For a convex polyhedron the vertices bound its entire
 	    // extent, including where untrimmed supports extend past it.
 	    const auto inside = [&](const ON_BrepVertex &v) {
@@ -45322,10 +45338,11 @@ boolean_planar_contact_needs_refinement(const ON_Brep &a, const ON_Brep &b,
 	    const ON_Surface *t = right.SurfaceOf();
 	    if (planar_surfaces_are_coplanar(s, t, INTERSECTION_TOL) &&
 		!planar_surfaces_are_coplanar(s, t, BOOLEAN_PROJECTED_SSI_TOL))
-		return true;
+		return !mixed && operation == BOOLEAN_INTERSECT ?
+		    Refinement::Planar : Refinement::Scaled;
 	}
     }
-    return false;
+    return Refinement::None;
 }
 
 
@@ -45789,13 +45806,14 @@ boolean_in_order(ON_Brep *evaluated_brep, const ON_Brep *brep1,
 	    // A planar subtree inside a curved expression normally keeps
 	    // its original parameterization. Resolve distinct supporting
 	    // planes before accepting a seemingly coincident boundary.
-	    const bool refine = !prefer_planar &&
-		boolean_planar_contact_needs_refinement(*brep1, *brep2, operation);
-	    if (refine && (operation == BOOLEAN_UNION || operation == BOOLEAN_DIFF)) {
+	    using Refinement = BooleanContactRefinement;
+	    const auto refine = prefer_planar ? Refinement::None :
+		boolean_contact_refinement(*brep1, *brep2, operation);
+	    if (refine == Refinement::Scaled) {
 		status = evaluate_scaled_boolean(evaluated_brep, *brep1, *brep2, operation);
 	    } else {
 		status = evaluate_boolean(evaluated_brep, brep1, brep2, operation,
-		    BREP_EDGE_MISS_TOLERANCE, prefer_planar || refine ?
+		    BREP_EDGE_MISS_TOLERANCE, prefer_planar || refine == Refinement::Planar ?
 		    BrepBooleanStrategy::Polyhedral : BrepBooleanStrategy::General,
 		    operation == BOOLEAN_UNION ? &evidence : nullptr);
 	    }
