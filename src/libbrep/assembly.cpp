@@ -891,27 +891,36 @@ close_stitch_trim_gaps(ON_Brep &brep, double model_tolerance)
 	    const ON_3dPoint first_end = first.PointAtEnd();
 	    const ON_3dPoint second_start = second.PointAtStart();
 	    const double gap = first_end.DistanceTo(second_start);
-	    if (!first_end.IsValid() || !second_start.IsValid() ||
-		    !std::isfinite(gap) || gap > maximum_gap)
+	    if (!first_end.IsValid() || !second_start.IsValid() || !std::isfinite(gap))
+		return false;
+	    if (gap <= maximum_gap && gap <= ON_ZERO_TOLERANCE)
+		continue;
+
+	    // On a shrunken patch even a UV gap indistinguishable from
+	    // zero can exceed the relative limit. Accept it unchanged
+	    // only if both lifts agree with the shared vertex at the
+	    // resolution of the shorter incident edge.
+	    double limit = model_tolerance;
+	    if (gap > maximum_gap) {
+		if (gap > ON_ZERO_TOLERANCE || !first.Edge() || !second.Edge())
+		    return false;
+		limit = stitch_match_tolerance(*first.Edge(), *second.Edge(),
+		    std::min(model_tolerance, BN_TOL_DIST));
+		if (!(limit > 0.0))
+		    return false;
+	    }
+	    const int vertex_index = first.m_vi[1];
+	    const ON_3dPoint first_lift = surface->PointAt(first_end.x, first_end.y);
+	    const ON_3dPoint second_lift = surface->PointAt(second_start.x, second_start.y);
+	    if (vertex_index < 0 || vertex_index >= brep.m_V.Count() ||
+		    !first_lift.IsValid() || !second_lift.IsValid() ||
+		    first_lift.DistanceTo(second_lift) > limit ||
+		    first_lift.DistanceTo(brep.m_V[vertex_index].Point()) > limit ||
+		    second_lift.DistanceTo(brep.m_V[vertex_index].Point()) > limit)
 	    {
 		return false;
 	    }
 	    if (gap > ON_ZERO_TOLERANCE) {
-		const int vertex_index = first.m_vi[1];
-		const ON_3dPoint first_lift = surface->PointAt(first_end.x,
-		    first_end.y);
-		const ON_3dPoint second_lift = surface->PointAt(second_start.x,
-		    second_start.y);
-		if (vertex_index < 0 || vertex_index >= brep.m_V.Count() ||
-		    !first_lift.IsValid() || !second_lift.IsValid() ||
-		    first_lift.DistanceTo(second_lift) > model_tolerance ||
-		    first_lift.DistanceTo(brep.m_V[vertex_index].Point()) >
-			model_tolerance ||
-		    second_lift.DistanceTo(brep.m_V[vertex_index].Point()) >
-			model_tolerance)
-		{
-		    return false;
-		}
 		if (!brep.CloseTrimGap(first, second))
 		    return false;
 		if (first.PointAtEnd().DistanceTo(second.PointAtStart()) >

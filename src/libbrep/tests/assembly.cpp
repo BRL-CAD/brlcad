@@ -200,6 +200,42 @@ append_plane_face(ON_Brep &assembly, const ON_Plane &plane,
 
 
 bool
+test_small_chart_stitch()
+{
+    // Shrinking a planar patch can make the relative UV limit smaller
+    // than OpenNURBS zero tolerance. Check the same gap against two
+    // different limits on the allowed physical displacement.
+    constexpr double extent = 1.0e-3;
+    constexpr double domain = 1.0e-6;
+    constexpr double shift = 0.75 * ON_ZERO_TOLERANCE;
+    constexpr double distance = extent * shift / domain;
+    ON_Brep assembly;
+    if (!append_plane_face(assembly, ON_Plane::World_xy, extent, extent) ||
+	!append_plane_face(assembly, ON_Plane(ON_3dPoint::Origin,
+	    ON_3dVector::XAxis, ON_3dVector::ZAxis), extent, extent))
+	return false;
+    ON_BrepFace &face = assembly.m_F[0];
+    if (!face.SetDomain(0, 0.0, domain) || !face.SetDomain(1, 0.0, domain))
+	return false;
+    ON_BrepTrim &trim = *face.OuterLoop()->Trim(1);
+    ON_3dPoint start = trim.PointAtStart();
+    start.y += shift;
+    if (!assembly.m_C2[trim.m_c2i]->SetStartPoint(start))
+	return false;
+    trim.DestroyPspaceInformation();
+    assembly.SetTrimBoundingBoxes(false);
+
+    brep_assembly_result report;
+    if (brep_stitch_naked_edges(assembly, distance * 0.5, &report) >= 0 ||
+	report.error != BREP_ASSEMBLY_TRIM_GAP_FAILED || assembly.m_E.Count() != 8)
+	return false;
+    return brep_stitch_naked_edges(assembly, distance * 2.0, &report) == 1 &&
+	assembly.m_E.Count() == 7 &&
+	brep_set_edge_endpoint_tolerances(assembly, distance * 2.0) && assembly.IsValid();
+}
+
+
+bool
 test_stitch_relative_limit_roundoff()
 {
     constexpr double EDGE_LENGTH = 1.0e-2;
@@ -474,6 +510,8 @@ main(int UNUSED(argc), char **argv)
 	return 16;
     if (!test_stitch_relative_limit_roundoff())
 	return 19;
+    if (!test_small_chart_stitch())
+	return 25;
     if (!test_shared_interval(IntervalTie::Unique) || !test_shared_interval(IntervalTie::Multiple) ||
 	!test_shared_interval(IntervalTie::Displaced))
 	return 24;
