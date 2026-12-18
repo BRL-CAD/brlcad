@@ -581,6 +581,61 @@ check_closed_ruled_rim()
 }
 
 
+// A planar quadrilateral need not be a parallelogram. Cutting an
+// open extrusion at its rim should still preserve its rational arc.
+static int
+check_bilinear_rim()
+{
+    ON_NurbsSurface wall, patch;
+    ON_Plane plane;
+    ON_3dVector height;
+    if (!make_closed_ruled_surface(wall, plane, height) ||
+	!wall.Trim(0, ON_Interval(0.0, 0.25)))
+	return 1;
+
+    ON_PlaneSurface support(plane);
+    const ON_Interval extent(-SSI_AFFINE_PLANAR_HALF_EXTENT, SSI_AFFINE_PLANAR_HALF_EXTENT);
+    if (!support.SetExtents(0, extent) || !support.SetExtents(1, extent) ||
+	support.GetNurbForm(patch) != 1)
+	return 1;
+    const double tolerance = SSI_INTERSECTION_TOLERANCE;
+    const double offset = tolerance / 4.0;
+    ON_3dPoint corner;
+    if (!patch.GetCV(1, 1, corner) || !patch.SetCV(1, 1, corner + plane.xaxis * offset))
+	return 1;
+
+    // At the far end of this extrapolated line the omitted
+    // bilinear term alone exceeds the model tolerance.
+    AffinePlanarSurface map;
+    double error;
+    if (!affine_planar_surface_mapping(&patch, map, tolerance, &error))
+	return 1;
+    const double beyond = 2.0 * tolerance / offset;
+    const ON_LineCurve extension(ON_2dPoint(map.m_u_domain.Min(), map.m_v_domain.Max()),
+	ON_2dPoint(map.m_u_domain.ParameterAt(beyond), map.m_v_domain.Max()));
+    if (bounded_bilinear_section(map, error, extension, tolerance)) {
+	bu_log("Accepted an unbounded bilinear extension\n");
+	return 1;
+    }
+
+    const ON_Surface *surfaces[] = {&wall, &patch};
+    for (int order = 0; order < 2; ++order) {
+	const ON_Surface *a = surfaces[order];
+	const ON_Surface *b = surfaces[1 - order];
+	ON_ClassArray<ON_SSX_EVENT> events;
+	if (ON_Intersect(a, b, events, tolerance) != 1 || events.Count() != 1 ||
+	    !valid_ssi_curve("bilinear rim", events[0].m_curve3d) ||
+	    events[0].m_curve3d->Degree() != wall.Degree(0) ||
+	    events[0].m_curve3d->SpanCount() != wall.SpanCount(0) ||
+	    !coherent_ssi_event(events[0], a, b, tolerance)) {
+	    bu_log("Lost the open rim on a planar bilinear patch in order %d\n", order);
+	    return 1;
+	}
+    }
+    return 0;
+}
+
+
 static int
 check_planar_ruled_events()
 {
@@ -4196,7 +4251,7 @@ main(int, char *argv[])
     return check_sample_order() + check_sampled_section() + check_section_knot() +
 	check_short_open_section() + check_curved_common_rim() +
 	check_affine_planar_events() + check_shallow_plane_section() +
-	check_closed_ruled_rim() +
+	check_closed_ruled_rim() + check_bilinear_rim() +
 	check_planar_ruled_events() +
 	check_planar_parallel_ruled_events() +
 	check_shared_ruling() + check_ruled_patch_overlap() + check_straight_rail_overlap() +

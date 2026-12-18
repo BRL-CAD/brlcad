@@ -8454,20 +8454,22 @@ append_planar_ruled_ssi_event_ordered(
     AffinePlanarSurface plane_mapping;
     const ON_NurbsSurface *ruled = ON_NurbsSurface::Cast(ruled_surface);
     const bool ruled_is_planar = ruled_surface->IsPlanar();
-    const bool plane_is_planar = plane_surface->IsPlanar(&plane);
-    const bool plane_is_affine = plane_is_planar &&
-	affine_planar_surface_mapping(plane_surface, plane_mapping);
-    if (ruled == NULL || ruled_is_planar || !plane_is_planar ||
-	!plane_is_affine)
-    {
+    if (!ruled || ruled_is_planar || !plane_surface->IsPlanar(&plane))
 	return false;
-    }
 
     const double coordinate_scale = ruled_coordinate_scale(*ruled);
     const double identity_tolerance = ruled_identity_tolerance(coordinate_scale,
 	isect_tol);
+    // Reserve the error of the model isocurve before bounding
+    // the additional displacement of its parameter curve.
+    const double allowance = isect_tol - identity_tolerance;
+    double error;
+    if (!affine_planar_surface_mapping(plane_surface, plane_mapping,
+	    std::max(ON_ZERO_TOLERANCE, allowance), &error))
+	return false;
+    const bool affine = error <= ON_ZERO_TOLERANCE;
 
-    if (!ruled_udomain && !ruled_vdomain && !plane_udomain && !plane_vdomain &&
+    if (affine && !ruled_udomain && !ruled_vdomain && !plane_udomain && !plane_vdomain &&
 	ruled->Degree(0) > 1 && ruled->Degree(1) > 1 &&
 	planar_iso_sections(plane_surface, *ruled, plane, plane_mapping,
 	    plane_is_surfaceA, events, identity_tolerance, isect_tol, extent))
@@ -8497,7 +8499,7 @@ append_planar_ruled_ssi_event_ordered(
 	const PlaneRuledSection section = plane_ruled_isocurve(plane, *ruled,
 	    ruling_direction, identity_tolerance, ruling_parameter, model_curve);
 	if (section == PlaneRuledSection::Disjoint)
-	    return true;
+	    return affine;
 	if (section != PlaneRuledSection::Isocurve ||
 	    !ruled_domains[ruling_direction].Includes(ruling_parameter))
 	{
@@ -8508,11 +8510,12 @@ append_planar_ruled_ssi_event_ordered(
 	std::unique_ptr<ON_Curve> plane_curve(
 	    affine_planar_parameter_curve(*model_curve, plane, plane_mapping,
 		identity_tolerance, closed));
-	if (!plane_curve)
+	if (!plane_curve || (!affine && !bounded_bilinear_section(plane_mapping,
+		error, *plane_curve, allowance)))
 	    continue;
 
 	// The public surface intersection must respect the plane's bounds.
-	if (!closed && extent == PlaneExtent::Patch) {
+	if ((!closed || !affine) && extent == PlaneExtent::Patch) {
 	    const ON_Interval &u = plane_udomain ?
 		*plane_udomain : plane_mapping.m_u_domain;
 	    const ON_Interval &v = plane_vdomain ?
@@ -8557,6 +8560,10 @@ append_planar_ruled_ssi_event_ordered(
 	event.m_curveB = NULL;
 	return true;
     }
+
+    // The other constructions require an affine parameterization.
+    if (!affine)
+	return false;
 
     for (int ruling = 0; ruling < 2; ++ruling) {
 	if (ruled_domains[0] != ruled->Domain(0) ||

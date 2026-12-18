@@ -146,7 +146,7 @@ static inline bool
 affine_planar_surface_mapping(
     const ON_Surface *surface,
     AffinePlanarSurface &mapping,
-    double closure_tolerance = ON_ZERO_TOLERANCE)
+    double closure_tolerance = ON_ZERO_TOLERANCE, double *closure_error = nullptr)
 {
     if (surface == NULL || !std::isfinite(closure_tolerance) ||
 	closure_tolerance < ON_ZERO_TOLERANCE)
@@ -174,12 +174,14 @@ affine_planar_surface_mapping(
     const ON_3dPoint northeast = surface->PointAt(u_domain.Max(),
 	v_domain.Max());
     if (!southwest.IsValid() || !southeast.IsValid() ||
-	!northwest.IsValid() || !northeast.IsValid() ||
-	((northeast - southeast) - (northwest - southwest)).Length() >
-	closure_tolerance)
-    {
+	!northwest.IsValid() || !northeast.IsValid())
 	return false;
-    }
+
+    const double error = ((northeast - southeast) - (northwest - southwest)).Length();
+    if (!(error <= closure_tolerance))
+	return false;
+    if (closure_error)
+	*closure_error = error;
 
     mapping.m_u_domain = u_domain;
     mapping.m_v_domain = v_domain;
@@ -188,6 +190,32 @@ affine_planar_surface_mapping(
     mapping.m_v_direction = northwest - southwest;
     return true;
 }
+
+// On a planar bilinear patch the fourth corner can miss the
+// parallelogram defined by the other three. In normalized parameters
+// the omitted term is exactly u*v times that corner discrepancy.
+// Bound it over the entire projected curve, including any part
+// beyond the patch used by the Boolean caller.
+inline bool
+bounded_bilinear_section(const AffinePlanarSurface &map, double error,
+    const ON_Curve &curve, double allowance)
+{
+    // The Jacobian must retain its sign throughout the patch.
+    const double area = ON_CrossProduct(map.m_u_direction, map.m_v_direction).Length();
+    if (!(area > error * (map.m_u_direction.Length() + map.m_v_direction.Length())))
+	return false;
+
+    const ON_BoundingBox bounds = curve.BoundingBox();
+    if (!bounds.IsValid())
+	return false;
+    const auto magnitude = [](const ON_Interval &domain, double a, double b) {
+	return std::max(std::fabs(domain.NormalizedParameterAt(a)),
+	    std::fabs(domain.NormalizedParameterAt(b)));
+    };
+    return error * magnitude(map.m_u_domain, bounds.m_min.x, bounds.m_max.x) *
+	magnitude(map.m_v_domain, bounds.m_min.y, bounds.m_max.y) <= allowance;
+}
+
 
 // Return an owned 2D curve on the affine plane, preserving rational weights.
 ON_Curve *affine_planar_parameter_curve(const ON_Curve &model_curve,
