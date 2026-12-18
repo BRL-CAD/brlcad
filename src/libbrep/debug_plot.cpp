@@ -135,6 +135,9 @@ BooleanPlotScope::BooleanPlotScope(const ON_Brep *a, const ON_Brep *b, int opera
 	file.imbue(std::locale::classic());
 	file << std::setprecision(std::numeric_limits<double>::max_digits10) << columns << '\n';
     };
+    csv(plot->trims, "trims",
+	"loop,event,kind,accepted,side,curve,source_trim,section,t0,t1,u0,v0,u1,v1,"
+	"point_tolerance,parameter_tolerance");
     csv(plot->sections, "sections",
 	"stage,face,peer,section,source_trim,group,loop,curve,x0,y0,z0,x1,y1,z1");
     csv(plot->probes, "probes",
@@ -178,6 +181,7 @@ BooleanPlotScope::~BooleanPlotScope()
 	finish(plot->clips, "clipping trace");
 	finish(plot->probes, "classification trace");
 	finish(plot->sections, "section trace");
+	finish(plot->trims, "trim trace");
 	finish(plot->pairs, "face pairs");
 	finish(plot->loops, "loop trace");
 	plot->WriteLog();

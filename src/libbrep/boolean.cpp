@@ -16575,6 +16575,54 @@ intersect_original_trims(const ON_Curve &a, const ON_Curve &b,
 }
 
 
+// Preserve the pair correspondence before overlap normalization or
+// node merging. Only published arrangements have a dplot loop number.
+struct BooleanTrimEvent {
+    int first, second;
+    bool accepted;
+    ON_X_EVENT event;
+};
+
+static void
+plot_trim_events(DebugPlot &plot, const ON_CurveArray &first,
+    const ON_CurveArray &second, const BooleanLoopTolerance &tolerance,
+    const std::vector<BooleanTrimEvent> &events)
+{
+    if (!plot.trims)
+	return;
+    const auto row = [&](size_t event, const char *kind, bool accepted,
+	int side, int index, double t0, double t1, const ON_3dPoint &a, const ON_3dPoint &b) {
+	const auto *data = BooleanSectionData::Get(*(side == 1 ? first : second)[index]);
+	plot.trims << plot.loop_count << ',' << event << ',' << kind << ',' << accepted
+	    << ',' << side << ',' << index << ','
+	    << (data && data->source ? data->source->m_trim_index : -1) << ','
+	    << (data ? data->index : -1) << ',' << t0 << ',' << t1
+	    << ',' << a.x << ',' << a.y << ',' << b.x << ',' << b.y
+	    << ',' << tolerance.point << ',' << tolerance.curve_parameter << '\n';
+    };
+    for (const auto *loop : {&first, &second}) {
+	for (int i = 0; i < loop->Count(); ++i) {
+	    const auto &curve = *(*loop)[i];
+	    const ON_Interval domain = curve.Domain();
+	    row(0, "input", true, loop == &first ? 1 : 2, i,
+		domain.Min(), domain.Max(), curve.PointAtStart(), curve.PointAtEnd());
+	}
+    }
+    for (size_t i = 0; i < events.size(); ++i) {
+	const auto &pair = events[i];
+	const auto &e = pair.event;
+	const bool overlap = e.m_type == ON_X_EVENT::ccx_overlap;
+	const char *kind = overlap ? "overlap" : "point";
+	const int end = overlap ? 1 : 0;
+	row(i+1, kind, pair.accepted, 1, pair.first,
+	    e.m_a[0], e.m_a[end], e.m_A[0], e.m_A[end]);
+	row(i+1, kind, pair.accepted, 2, pair.second,
+	    e.m_b[0], e.m_b[end], e.m_B[0], e.m_B[end]);
+    }
+    plot.trims.flush();
+}
+
+
 // Keep the UV and model coordinates of each sample together. Using
 // separate curve tessellations loses the correspondence at a seam.
 static void
@@ -16778,6 +16826,7 @@ loop_boolean_impl(
     std::multiset<CurvePoint> loop1_points, loop2_points;
     BooleanArrangementNodes nodes;
     std::vector<BooleanOverlapSpan> overlap_spans;
+    std::vector<BooleanTrimEvent> trim_events;
 
     loop1_points = get_loop_points(1, loop1, loop2, tolerance, nodes);
     loop2_points = get_loop_points(2, loop2, loop1, tolerance, nodes);
@@ -16817,14 +16866,15 @@ loop_boolean_impl(
 		    const bool distinct_second_parameters =
 			std::fabs(x_events[k].m_b[1] - x_events[k].m_b[0]) >
 			tolerance.curve_parameter;
-		    if (!distinct_first_parameters || !distinct_second_parameters ||
-			!boolean_intersection_event_endpoint_has_shared_surface_point(
-			    x_events[k], 0, tolerance) ||
-			!boolean_intersection_event_endpoint_has_shared_surface_point(
-			    x_events[k], 1, tolerance))
-		    {
+		    const bool accepted = distinct_first_parameters && distinct_second_parameters &&
+			boolean_intersection_event_endpoint_has_shared_surface_point(
+			    x_events[k], 0, tolerance) &&
+			boolean_intersection_event_endpoint_has_shared_surface_point(
+			    x_events[k], 1, tolerance);
+		    if (DebugPlot::current)
+			trim_events.push_back({i, j, accepted, x_events[k]});
+		    if (!accepted)
 			continue;
-		    }
 		    overlap_spans.push_back(BooleanOverlapSpan(i, j,
 			x_events[k]));
 		    for (int endpoint = 0; endpoint < 2; ++endpoint) {
@@ -16843,11 +16893,12 @@ loop_boolean_impl(
 		    continue;
 		}
 
-		if (!boolean_intersection_event_has_shared_surface_point(
-			x_events[k], tolerance))
-		{
+		const bool accepted = boolean_intersection_event_has_shared_surface_point(
+		    x_events[k], tolerance);
+		if (DebugPlot::current)
+		    trim_events.push_back({i, j, accepted, x_events[k]});
+		if (!accepted)
 		    continue;
-		}
 
 		CurvePoint first_point(1, i, x_events[k].m_a[0],
 		    x_events[k].m_A[0], CurvePoint::BOUNDARY, tolerance);
@@ -16893,8 +16944,10 @@ loop_boolean_impl(
     arrangement.Add(loop2_segments);
     arrangement.BuildCoincidentEdgeGroups(overlap_spans);
     const auto trace = [&](const char *state) {
-	if (DebugPlot::current)
+	if (DebugPlot::current) {
+	    plot_trim_events(*DebugPlot::current, loop1, loop2, tolerance, trim_events);
 	    plot_boolean_arrangement(arrangement, omitted, op, tolerance, state);
+	}
     };
 
     select_arrangement_edges(arrangement, loop1, loop2, overlap_spans, op);

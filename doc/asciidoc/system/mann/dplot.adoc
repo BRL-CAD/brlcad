@@ -36,7 +36,7 @@ Pass the generated `.dplot` filename to *dplot*. Keep the matching
 paired parameter and model coordinates. Older logs support only the
 surface and face commands. All indices in commands start at zero.
 
-Two CSV files can also be read directly. Use `.dplot.clips.csv` to
+Several CSV files can also be read directly. Use `.dplot.clips.csv` to
 inspect model and surface parameter intervals before a cut is split.
 Use `.dplot.sections.csv` to follow a cut through boundary filtering,
 linking and face classification. Both use the combined face numbers
@@ -59,6 +59,11 @@ An unfinished row identifies the pair being processed when recording
 stopped. This command needs only the matching `.dplot.pairs` file.
 
 === Loop commands
+
+The `.dplot.trims.csv` file records directed input curves and pairs
+of trim intersection events before node merging. Match its *loop*
+number to the arrangement in *loops*. Each positive event number
+identifies two rows with corresponding endpoints on sides 1 and 2.
 
 *loops* lists recorded arrangements and their local operations. A loop
 can be retried within one evaluation. *loop N* draws the directed edges

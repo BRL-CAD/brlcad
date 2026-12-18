@@ -62,6 +62,7 @@ public:
 
     std::ofstream loops;
     size_t loop_count = 0;
+    std::ofstream trims;
     std::ofstream sections;
     std::ofstream probes;
     int probe_face = -1;

@@ -13,17 +13,41 @@ set(work "${TEST_DIR}/${run}")
 file(MAKE_DIRECTORY "${work}")
 configure_file("${TEST_DB}" "${work}/test.g" COPYONLY)
 
-execute_process(
-  COMMAND "${CMAKE_COMMAND}" -E env "LIBBREP_DPLOT=${work}" LIBBREP_DPLOT_CALL=1
-    "${BREP_CORPUS}" --database "${work}/test.g" --component edge_wall.r
-    --rays 64 --timeout-ms 30000 --output "${work}/result.csv"
-    --require-fidelity exact --require-trim-closure --require-faces 12
-  RESULT_VARIABLE rc OUTPUT_VARIABLE stdout ERROR_VARIABLE stderr)
-file(GLOB logs "${work}/*.dplot")
-list(LENGTH logs count)
-if(NOT rc EQUAL 0 OR NOT count EQUAL 1)
-  message(FATAL_ERROR "Expected one evaluation trace. Got ${count}. ${stdout}${stderr}")
+function(record_trace directory component faces result)
+  file(MAKE_DIRECTORY "${directory}")
+  execute_process(
+    COMMAND "${CMAKE_COMMAND}" -E env "LIBBREP_DPLOT=${directory}" LIBBREP_DPLOT_CALL=1
+      "${BREP_CORPUS}" --database "${work}/test.g" --component ${component}
+      --rays 64 --timeout-ms 30000 --output "${directory}/result.csv"
+      --require-fidelity exact --require-trim-closure --require-faces ${faces}
+    RESULT_VARIABLE rc OUTPUT_VARIABLE stdout ERROR_VARIABLE stderr)
+  file(GLOB logs "${directory}/*.dplot")
+  list(LENGTH logs count)
+  if(NOT rc EQUAL 0 OR NOT count EQUAL 1)
+    message(FATAL_ERROR "Expected one evaluation trace. Got ${count}. ${stdout}${stderr}")
+  endif()
+  set(${result} "${logs}" PARENT_SCOPE)
+endfunction()
+
+# A circular bite has a shared rim followed by an interior cut.
+# Keep the two directed intervals together even when their domains differ.
+record_trace("${work}/bite" bite.r 8 bite)
+file(READ "${bite}.trims.csv" trims)
+if(NOT trims MATCHES "\n0,0,input,1,1,0,0,-1," OR
+    NOT trims MATCHES "\n0,0,input,1,2,1,-1,[0-9]+,")
+  message(FATAL_ERROR "Missing original rim or cut in ${bite}.trims.csv")
 endif()
+foreach(kind overlap point)
+  if(NOT trims MATCHES "\n0,([1-9][0-9]*),${kind},1,1,0,0,-1,")
+    message(FATAL_ERROR "Missing ${kind} on the original rim")
+  endif()
+  set(event "${CMAKE_MATCH_1}")
+  if(NOT trims MATCHES "\n0,${event},${kind},1,2,")
+    message(FATAL_ERROR "Missing other side of ${kind} event ${event}")
+  endif()
+endforeach()
+
+record_trace("${work}" edge_wall.r 12 logs)
 get_filename_component(log "${logs}" NAME)
 file(READ "${logs}" contents)
 foreach(section surfaces ssx linkedcurves splitfaces)
