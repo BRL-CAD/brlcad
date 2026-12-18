@@ -17921,17 +17921,25 @@ boolean_find_unique_source_boundary_attachment(
 	double boundary_parameter = ON_UNSET_VALUE;
 	ON_3dPoint boundary_point = ON_3dPoint::UnsetPoint;
 	if (!boolean_closest_curve_parameter(*boundary_curve, endpoint,
-		boundary_parameter, boundary_point) ||
-	    endpoint.DistanceTo(boundary_point) <= split_tolerance.point)
-	{
+		boundary_parameter, boundary_point))
 	    continue;
-	}
 	const ON_3dPoint model_point = surface->PointAt(boundary_point.x,
 	    boundary_point.y);
-	if (!model_point.IsValid()) {
+	if (!model_point.IsValid())
+	    continue;
+	const double connector_length = model_endpoint.DistanceTo(model_point);
+	if (endpoint.DistanceTo(boundary_point) <= split_tolerance.point) {
+	    // A hit inside a short trim can be too close to a vertex
+	    // for unique edge ownership. If the endpoint already lies
+	    // on that trim, extending it to another edge draws a spur.
+	    const double roundoff = boolean_coordinate_roundoff_tolerance(source_edge->BoundingBox());
+	    if (connector_length <= roundoff &&
+		boolean_boundary_attachment_is_interior(*boundary_curve, boundary_parameter,
+		    *source_edge, model_endpoint,
+		    boolean_coordinate_roundoff_tolerance(boundary_curve->BoundingBox()), roundoff))
+		return false;
 	    continue;
 	}
-	const double connector_length = model_endpoint.DistanceTo(model_point);
 	const bool interior = boolean_boundary_attachment_is_interior(*boundary_curve,
 		boundary_parameter, *source_edge, model_point,
 		split_tolerance.point, model_tolerance);

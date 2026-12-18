@@ -1189,7 +1189,9 @@ endforeach()
 # on each side. Extending either contact into a cut displaced a
 # trim by 0.002 mm and prevented the following panel from joining.
 add_brep_boolean_fixture(brep_boolean_floor_corner)
-foreach(part joint extension)
+# Joining a tapered side to the wedge and floor in either order
+# puts a section endpoint just inside a short vertical trim.
+foreach(part joint extension side side_reverse)
   add_brep_boolean_success_case(
     brep_boolean_floor_corner_${part} brep_boolean_floor_corner ${part}.r
     --require-trim-closure --check-trim-loops
