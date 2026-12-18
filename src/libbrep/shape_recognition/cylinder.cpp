@@ -27,7 +27,6 @@
 
 #include <set>
 #include <map>
-#include <limits>
 
 #include "bio.h"  // for NOMINMAX
 
@@ -98,7 +97,6 @@ negative_cylinder(const ON_Brep *brep, int face_index, double cyl_tol) {
     if (brep->m_F[face_index].m_bRev) ret = -1 * ret;
     return ret;
 }
-
 
 int
 cyl_implicit_plane(const ON_Brep *brep, int lc, int *le, ON_SimpleArray<ON_Plane> *cyl_planes)
@@ -285,15 +283,10 @@ cyl_implicit_params(struct subbrep_shoal_data *data, ON_SimpleArray<ON_Plane> *c
     // For everything that's left, project it back onto the central axis line and see
     // if it's further up or down the line than anything previously checked.  We want
     // the min and the max points on the centeral axis.
-    double tmin = std::numeric_limits<double>::max();
-    double tmax = std::numeric_limits<double>::min();
-    for (int i = 0; i < axis_pts_2nd.Count(); i++) {
-	double t;
-	if (l.ClosestPointTo(axis_pts_2nd[i], &t)) {
-	    if (t < tmin) tmin = t;
-	    if (t > tmax) tmax = t;
-	}
-    }
+    double tmin = 0.0;
+    double tmax = 0.0;
+    if (!axis_parameter_range(l, axis_pts_2nd, tmin, tmax))
+	return -1;
 
     // Populate the CSG implicit primitive data
     data->params->csg_type = CYLINDER;

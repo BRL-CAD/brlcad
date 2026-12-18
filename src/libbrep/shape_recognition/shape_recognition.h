@@ -24,6 +24,12 @@
  */
 
 #include "common.h"
+
+#include <algorithm>
+#include <map>
+#include <set>
+#include <vector>
+
 #include "bu/ptbl.h"
 #include "brep/defines.h"
 #include "brep/csg.h"
@@ -85,19 +91,110 @@ typedef enum {
     SPHERE,        /* SPH */
     ELLIPSOID,     /* ELL */
     TORUS,         /* TOR */
+    EXTRUSION,     /* EXTRUDE */
+    REVOLUTION,    /* REVOLVE */
     //Insert any new types here
     BREP /* A brep is a complex solid that cannot be represented by CSG */
 } volume_t;
 
-surface_t GetSurfaceType(const ON_Surface *surface);
+struct extrusion_loop_group {
+    ON_3dVector translation;
+    std::set<int> loops;
+    std::set<int> boundary_edges[2];
+};
+
+/** Why a translational-face group could not become a closed extrusion. */
+enum extrusion_group_rejection {
+    EXTRUSION_GROUP_ACCEPTED = 0,
+    EXTRUSION_GROUP_INVALID_TOPOLOGY,
+    EXTRUSION_GROUP_ZERO_SWEEP,
+    EXTRUSION_GROUP_UNMATED_BOUNDARY,
+    EXTRUSION_GROUP_NONPLANAR_BOUNDARY,
+    EXTRUSION_GROUP_DEGENERATE_BOUNDARY_SPAN,
+    EXTRUSION_GROUP_MULTIPLE_BOUNDARY_LEVELS,
+    EXTRUSION_GROUP_OPEN_BOUNDARY,
+    EXTRUSION_GROUP_BOUNDARY_CURVE_MISMATCH
+};
+
+/** Result of applying all extrusion safety gates to one connected group. */
+struct extrusion_group_attempt {
+    struct extrusion_loop_group group;
+    enum extrusion_group_rejection rejection;
+};
+
+/**
+ * Optional details for inspecting classifier decisions.  Collecting this
+ * report is not required during normal conversion and does not change the
+ * accepted groups.
+ */
+struct extrusion_group_diagnostics {
+    size_t candidate_count;
+    size_t adjacent_candidate_pairs;
+    size_t compatible_candidate_pairs;
+    size_t joinable_candidate_pairs;
+    std::vector<struct extrusion_group_attempt> attempts;
+};
+
+extern BREP_EXPORT surface_t GetSurfaceType(const ON_Surface *surface);
+extern BREP_EXPORT bool exact_translational_surface(const ON_Surface *surface,
+    int *path_direction, ON_3dVector *translation);
+/**
+ * Find connected translational surface groups that exactly bound finite
+ * extrusion side walls.  A group is returned only when both profile
+ * boundaries are closed, perpendicular to the sweep, translated copies,
+ * and mated to active loops outside the group.
+ */
+extern BREP_EXPORT int exact_extrusion_loop_groups(
+    std::vector<struct extrusion_loop_group> *groups, const ON_Brep *brep,
+    const int *loop_indices, int loop_count,
+    struct extrusion_group_diagnostics *diagnostics = NULL);
+int island_extrusion(struct subbrep_island_data *island, int boolean_sign);
+extern BREP_EXPORT bool exact_revolution_surface(ON_Line *axis,
+    double *sweep, ON_NurbsCurve **profile, const ON_Surface *surface);
+extern BREP_EXPORT ON_Brep *brep_csg_analytic_face_solid(
+    const ON_Brep *source, int face_index, const ON_Plane &backing_plane,
+    int *cap_face_index = NULL);
+extern BREP_EXPORT bool brep_csg_analytic_backing_plane(
+    ON_Plane &plane, const ON_Brep *source, int face_index);
+int island_revolution(struct subbrep_island_data *island, int boolean_sign);
+int island_extrusion_shoals(struct subbrep_island_data *island,
+    std::set<int> *active_loops);
+int island_general_shoals(struct bu_vls *msgs,
+    struct subbrep_island_data *island, std::set<int> *active_loops);
+void append_loop_interior_samples(ON_3dPointArray *samples, const ON_BrepLoop *loop);
+inline bool
+axis_parameter_range(const ON_Line &axis, const ON_3dPointArray &points,
+    double &minimum, double &maximum)
+{
+    bool found = false;
+    for (int i = 0; i < points.Count(); ++i) {
+	double parameter = 0.0;
+	if (!axis.ClosestPointTo(points[i], &parameter))
+	    continue;
+	if (!found) {
+	    minimum = parameter;
+	    maximum = parameter;
+	    found = true;
+	    continue;
+	}
+	minimum = std::min(minimum, parameter);
+	maximum = std::max(maximum, parameter);
+    }
+    return found && maximum > minimum;
+}
 surface_t subbrep_highest_order_face(struct subbrep_island_data *data);
 void subbrep_bbox(struct subbrep_island_data *obj);
 
 void convex_plane_usage(ON_SimpleArray<ON_Plane> *planes, int **pu);
+extern BREP_EXPORT bool brep_csg_closed_triangle_mesh(const int *faces,
+    size_t face_count);
 int island_nucleus(struct bu_vls *msgs, struct subbrep_island_data *data);
 
 int subbrep_brep_boolean(struct subbrep_island_data *data);
 int subbrep_make_brep(struct bu_vls *msgs, struct subbrep_island_data *data);
+ON_Brep *subbrep_make_brep_from_loops(const ON_Brep *brep,
+    const int *loops, int loop_count, const int *inner_faces,
+    int inner_face_count, std::map<int, int> *edge_map = NULL);
 
 void subbrep_island_init(struct subbrep_island_data *obj, const ON_Brep *brep);
 void subbrep_island_free(struct subbrep_island_data *obj);
@@ -107,7 +204,8 @@ void csg_object_params_init(struct csg_object_params *obj, struct subbrep_shoal_
 void csg_object_params_free(struct csg_object_params *obj);
 
 
-int shoal_csg(struct bu_vls *msgs, surface_t surface_type, struct subbrep_shoal_data *data);
+int shoal_csg(struct bu_vls *msgs, surface_t surface_type,
+    struct subbrep_shoal_data *data);
 
 // Cylinder specific functionality
 int cyl_validate_face(const ON_BrepFace *forig, const ON_BrepFace *fcand);
@@ -124,8 +222,11 @@ int cone_implicit_params(struct subbrep_shoal_data *data, ON_SimpleArray<ON_Plan
 // Sphere specific functionality
 int sph_validate_face(const ON_BrepFace *forig, const ON_BrepFace *fcand);
 int negative_sphere(const ON_Brep *brep, int face_index, double cyl_tol);
+int sph_clipping_planes(struct subbrep_shoal_data *data, ON_SimpleArray<ON_Plane> *planes);
 int sph_implicit_plane(const ON_Brep *brep, int ec, int *edges, ON_SimpleArray<ON_Plane> *sph_planes);
 int sph_implicit_params(struct subbrep_shoal_data *data, ON_SimpleArray<ON_Plane> *sph_planes, int shoal_nonplanar_face);
+int tor_implicit_params(struct subbrep_shoal_data *data, int face_index);
+
 
 
 #endif /* SHAPE_RECOGNITION_H */

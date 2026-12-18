@@ -112,6 +112,30 @@ brlcad_add_test(NAME ged_test_tops_moss COMMAND ged_test_tops "${CMAKE_CURRENT_S
 brlcad_addexec(ged_test_canonicalize canonicalize.cpp libged TEST)
 brlcad_add_test(NAME ged_canonicalize COMMAND ged_test_canonicalize)
 
+brlcad_addexec(ged_test_brep_csg_extrusion brep_csg_extrusion.cpp
+  "libged;libwdb;librt;libbrep;libbu" TEST)
+add_dependencies(ged_test_brep_csg_extrusion ged_plugins)
+brlcad_add_test(NAME ged_brep_csg_extrusion
+  COMMAND ged_test_brep_csg_extrusion)
+set_property(TEST ged_brep_csg_extrusion APPEND PROPERTY
+  ENVIRONMENT BRLCAD_ROOT=${CMAKE_BINARY_DIR})
+
+brlcad_addexec(ged_test_brep_csg_revolution brep_csg_revolution.cpp
+  "libged;libwdb;librt;libbrep;libbu" TEST)
+add_dependencies(ged_test_brep_csg_revolution ged_plugins)
+brlcad_add_test(NAME ged_brep_csg_revolution
+  COMMAND ged_test_brep_csg_revolution)
+set_property(TEST ged_brep_csg_revolution APPEND PROPERTY
+  ENVIRONMENT BRLCAD_ROOT=${CMAKE_BINARY_DIR})
+
+brlcad_addexec(ged_test_brep_csg_multi_implicit brep_csg_multi_implicit.cpp
+  "libged;libwdb;librt;libbrep;libbu" TEST)
+add_dependencies(ged_test_brep_csg_multi_implicit ged_plugins)
+brlcad_add_test(NAME ged_brep_csg_multi_implicit
+  COMMAND ged_test_brep_csg_multi_implicit)
+set_property(TEST ged_brep_csg_multi_implicit APPEND PROPERTY
+  ENVIRONMENT BRLCAD_ROOT=${CMAKE_BINARY_DIR})
+
 brlcad_addexec(ged_test_rm ged_test_rm.c "libged;libwdb;librt;libbu" TEST)
 if(TARGET ged_test_rm)
   add_dependencies(ged_test_rm ged_plugins)
@@ -291,6 +315,9 @@ add_subdirectory(pipe)
 # in a separate file, since its bad input examples stand an excellent chance of
 # breaking commands.
 cmakefiles(
+  brep_csg_extrusion.cpp
+  brep_csg_revolution.cpp
+  brep_csg_multi_implicit.cpp
   canonicalize.cpp
   lint_tests.g
   rt_search_tests.g

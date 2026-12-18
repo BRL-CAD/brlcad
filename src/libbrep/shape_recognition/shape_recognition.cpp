@@ -33,6 +33,7 @@
 #include "bu/log.h"
 #include "bu/str.h"
 #include "bu/malloc.h"
+#include "brep/assembly.h"
 #include "brep/defines.h"
 #include "brep/util.h"
 
@@ -41,7 +42,7 @@
 #define L1_OFFSET 2
 #define L2_OFFSET 4
 
-#define WRITE_ISLAND_BREPS 1
+#define WRITE_ISLAND_BREPS 0
 
 // TODO - the topological test by itself is not guaranteed to isolate volumes that
 // are uniquely positive or uniquely negative contributions to the overall volume.
@@ -71,10 +72,9 @@
 	goto bail
 
 
-int
+static void
 island_faces_characterize(struct subbrep_island_data *sb)
 {
-    int loops_planar = 1;
     const ON_Brep *brep = sb->brep;
     std::set<int> faces;
     std::set<int> fol;
@@ -93,10 +93,7 @@ island_faces_characterize(struct subbrep_island_data *sb)
 	if (is_outer) {
 	    fol.insert(face->m_face_index);
 	} else {
-	    // TODO - check if fil loops are planar.  If not, it's currently grounds for haulting the conversion
-	    // of the island.
 	    fil.insert(face->m_face_index);
-	    if (!face->SurfaceOf()->IsPlanar(NULL, BREP_PLANAR_TOL)) loops_planar = 0;
 	}
     }
 
@@ -105,7 +102,6 @@ island_faces_characterize(struct subbrep_island_data *sb)
     set_to_array(&(sb->fol), &(sb->fol_cnt), &fol);
     set_to_array(&(sb->fil), &(sb->fil_cnt), &fil);
 
-    return loops_planar;
 }
 
 
@@ -300,6 +296,179 @@ shoal_build(int **s_loops, int loop_index, struct subbrep_island_data *data)
 }
 
 
+static void
+shoal_set_output_type(struct subbrep_shoal_data *shoal)
+{
+    if (BU_PTBL_LEN(shoal->shoal_children) > 0) {
+	shoal->shoal_type = COMB;
+    } else {
+	shoal->shoal_type = shoal->params->csg_type;
+	shoal->shoal_id = shoal->params->csg_id;
+    }
+}
+
+
+static bool
+planar_nucleus_has_unbounded_brep(
+    const struct subbrep_island_data *island)
+{
+    if (!island || !island->nucleus ||
+	    island->nucleus->params->csg_type != PLANAR_VOLUME)
+	return false;
+    for (unsigned int child_index = 0;
+	    child_index < BU_PTBL_LEN(island->island_children);
+	    ++child_index) {
+	const struct subbrep_shoal_data *child =
+	    (const struct subbrep_shoal_data *)BU_PTBL_GET(
+		island->island_children, child_index);
+	if (child->shoal_type == BREP &&
+		!child->params->have_implicit_plane &&
+		!child->local_brep_has_exact_mates)
+	    return true;
+    }
+    return false;
+}
+
+
+static void
+report_planar_nucleus_interfaces(struct bu_vls *msgs,
+    const struct subbrep_island_data *island)
+{
+    if (!msgs || !island)
+	return;
+    for (unsigned int child_index = 0;
+	    child_index < BU_PTBL_LEN(island->island_children);
+	    ++child_index) {
+	const struct subbrep_shoal_data *child =
+	    (const struct subbrep_shoal_data *)BU_PTBL_GET(
+		island->island_children, child_index);
+	if (!child || child->shoal_type != BREP ||
+		child->params->have_implicit_plane ||
+		child->local_brep_has_exact_mates)
+	    continue;
+	bu_vls_printf(msgs, "  residual interface loops");
+	for (int loop_index = 0; loop_index < child->shoal_loops_cnt;
+		++loop_index)
+	    bu_vls_printf(msgs, " %d", child->shoal_loops[loop_index]);
+	bu_vls_printf(msgs, "\n");
+    }
+}
+
+
+static bool
+shoal_has_negative_torus_recipe(const struct subbrep_shoal_data *shoal)
+{
+    if (!shoal || shoal->params->csg_type != CYLINDER ||
+	    shoal->params->negative != -1)
+	return false;
+    for (unsigned int child_index = 0;
+	    child_index < BU_PTBL_LEN(shoal->shoal_children);
+	    ++child_index) {
+	const struct csg_object_params *child =
+	    (const struct csg_object_params *)BU_PTBL_GET(
+		shoal->shoal_children, child_index);
+	if (child->csg_type == TORUS)
+	    return true;
+    }
+    return false;
+}
+
+
+static bool
+planar_nucleus_has_negative_torus(
+    const struct subbrep_island_data *island)
+{
+    if (!island || !island->nucleus ||
+	    island->nucleus->params->csg_type != PLANAR_VOLUME)
+	return false;
+    for (unsigned int child_index = 0;
+	    child_index < BU_PTBL_LEN(island->island_children);
+	    ++child_index) {
+	const struct subbrep_shoal_data *child =
+	    (const struct subbrep_shoal_data *)BU_PTBL_GET(
+		island->island_children, child_index);
+	if (shoal_has_negative_torus_recipe(child))
+	    return true;
+    }
+    return false;
+}
+
+
+static void
+discard_island_recipe(struct subbrep_island_data *island)
+{
+    for (unsigned int child_index = 0;
+	    child_index < BU_PTBL_LEN(island->island_children);
+	    ++child_index) {
+	struct subbrep_shoal_data *child =
+	    (struct subbrep_shoal_data *)BU_PTBL_GET(
+		island->island_children, child_index);
+	subbrep_shoal_free(child);
+	BU_PUT(child, struct subbrep_shoal_data);
+    }
+    bu_ptbl_trunc(island->island_children, 0);
+    if (island->nucleus) {
+	subbrep_shoal_free(island->nucleus);
+	BU_PUT(island->nucleus, struct subbrep_shoal_data);
+	island->nucleus = NULL;
+    }
+}
+
+
+static bool
+same_cylinder(const struct csg_object_params *first,
+    const struct csg_object_params *second)
+{
+    if (!first || !second || first->csg_type != CYLINDER ||
+	    second->csg_type != CYLINDER || first->negative != second->negative ||
+	    first->bool_op != second->bool_op ||
+	    !NEAR_EQUAL(first->radius, second->radius, BREP_CYLINDRICAL_TOL))
+	return false;
+
+    if (VNEAR_EQUAL(first->origin, second->origin, BREP_CYLINDRICAL_TOL) &&
+	    VNEAR_EQUAL(first->hv, second->hv, BREP_CYLINDRICAL_TOL))
+	return true;
+
+    point_t second_end;
+    vect_t reversed_height;
+    VADD2(second_end, second->origin, second->hv);
+    VREVERSE(reversed_height, second->hv);
+    return VNEAR_EQUAL(first->origin, second_end,
+	BREP_CYLINDRICAL_TOL) && VNEAR_EQUAL(first->hv, reversed_height,
+	BREP_CYLINDRICAL_TOL);
+}
+
+
+static void
+share_identical_cylinders(struct subbrep_island_data *island)
+{
+    for (unsigned int candidate_index = 0;
+	    candidate_index < BU_PTBL_LEN(island->island_children);
+	    ++candidate_index) {
+	struct subbrep_shoal_data *candidate =
+	    (struct subbrep_shoal_data *)BU_PTBL_GET(island->island_children,
+		candidate_index);
+	if (!candidate || candidate->params->negative == -1)
+	    continue;
+	for (unsigned int prior_index = 0; prior_index < candidate_index;
+		++prior_index) {
+	    struct subbrep_shoal_data *prior =
+		(struct subbrep_shoal_data *)BU_PTBL_GET(
+		    island->island_children, prior_index);
+	    if (!prior || !same_cylinder(prior->params, candidate->params))
+		continue;
+
+	    /* Factoring identical parents changes
+	     * (P intersect A) union (P intersect B) into two cells which
+	     * reference one P.  The Boolean volume is unchanged, while avoiding
+	     * duplicate primitives and making the distributed recipe explicit. */
+	    candidate->params->csg_id = prior->params->csg_id;
+	    break;
+	}
+    }
+}
+
+
 /* In order to represent complex shapes, it is necessary to identify
  * subsets of subbreps that can be represented as primitives.  This
  * function will identify such subsets, if possible.  If a subbrep
@@ -316,6 +485,13 @@ subbrep_split(struct bu_vls *msgs, struct subbrep_island_data *data)
 
     array_to_set(&loops, data->island_loops, data->island_loops_cnt);
     array_to_set(&active, data->island_loops, data->island_loops_cnt);
+
+    /* Handle exact non-analytic extrusion features before the generic shoal
+     * walk would reject their general surfaces.  Only the side-wall loops
+     * are consumed; their planar mating loops remain available to construct
+     * the surrounding nucleus. */
+    island_extrusion_shoals(data, &active);
+    island_general_shoals(msgs, data, &active);
 
     for (l_it = loops.begin(); l_it != loops.end(); l_it++) {
 	const ON_BrepLoop *loop = &(data->brep->m_L[*l_it]);
@@ -337,14 +513,14 @@ subbrep_split(struct bu_vls *msgs, struct subbrep_island_data *data)
 		    active.erase(sh->shoal_loops[i]);
 		}
 		if (shoal_csg(msgs, surface_type, sh)) {
-		    if (BU_PTBL_LEN(sh->shoal_children) > 0) {
-			sh->shoal_type = COMB;
-		    } else {
-			sh->shoal_type = sh->params->csg_type;
-			sh->shoal_id = sh->params->csg_id;
-		    }
+		    shoal_set_output_type(sh);
 		    bu_ptbl_ins(data->island_children, (long *)sh);
 		} else {
+		    if (msgs)
+			bu_vls_printf(msgs, "Shoal conversion failed for surface type %d at loop %d\n",
+			    (int)surface_type, loop->m_loop_index);
+		    subbrep_shoal_free(sh);
+		    BU_PUT(sh, struct subbrep_shoal_data);
 		    csg_fail++;
 		}
 	    }
@@ -377,6 +553,8 @@ subbrep_split(struct bu_vls *msgs, struct subbrep_island_data *data)
 
 	return 0;
     }
+
+    share_identical_cylinders(data);
 
     // If we've got a single nucleus shape and no children, set the island
     // type to be that of the nucleus type.  Otherwise, it's a comb.
@@ -486,17 +664,11 @@ brep_to_csg(struct bu_vls *msgs, const ON_Brep *brep)
 	set_to_array(&(sb->island_loops), &(sb->island_loops_cnt), &loops);
 
 	// Assemble the set of faces, characterize face-from-outer-loop (fol)
-	// and face-from-inner-loop (fil) faces in the island.  Test planarity
-	// of fil loops - needed for processing.
-	int planar_fils = island_faces_characterize(sb);
+	// and face-from-inner-loop (fil) faces in the island.
+	island_faces_characterize(sb);
 
 	// Get key based on loop indices
 	set_key(sb->key, sb->island_loops_cnt, sb->island_loops);
-
-	if (!planar_fils) {
-	    if (msgs) bu_vls_printf(msgs, "Note - non-planer island mating loop in %s, haulting conversion\n", bu_vls_addr(sb->key));
-	    goto bail;
-	}
 
 	// The boolean test of the subbrep serves several functions:
 	//
@@ -512,19 +684,36 @@ brep_to_csg(struct bu_vls *msgs, const ON_Brep *brep)
 	    goto bail;
 	}
 
-	// Check to see if we have a general surface that precludes conversion
-	surface_t hof = subbrep_highest_order_face(sb);
-	if (hof >= SURFACE_GENERAL) {
-	    if (msgs) bu_vls_printf(msgs, "Note - general surface present in island %s - representing as B-Rep\n", bu_vls_addr(sb->key));
-	    sb->island_type = BREP;
+	/* Closed exact sweeps are already complete recipes.  Recognize them
+	 * before the general-surface fallback prevents further decomposition. */
+	if (island_revolution(sb, bool_flag)) {
+	    successes++;
+#if WRITE_ISLAND_BREPS
 	    (void)subbrep_make_brep(msgs, sb);
-	    sb->local_brep_bool_op = (bool_flag == -1) ? '-' : 'u';
-	    if (bool_flag == -1) sb->local_brep->Flip();
+#endif
+	    bu_ptbl_ins(subbreps, (long *)sb);
+	    continue;
+	}
+	if (island_extrusion(sb, bool_flag)) {
+	    successes++;
+#if WRITE_ISLAND_BREPS
+	    (void)subbrep_make_brep(msgs, sb);
+#endif
 	    bu_ptbl_ins(subbreps, (long *)sb);
 	    continue;
 	}
 
 	int split = subbrep_split(msgs, sb);
+	if (split && (planar_nucleus_has_unbounded_brep(sb) ||
+	    planar_nucleus_has_negative_torus(sb))) {
+	    if (msgs)
+		bu_vls_printf(msgs, "Planar nucleus for %s has an interface "
+		    "without an exact local recipe; retaining exact island BRep\n",
+		    bu_vls_addr(sb->key));
+	    report_planar_nucleus_interfaces(msgs, sb);
+	    discard_island_recipe(sb);
+	    split = 0;
+	}
 
 	// If our object count is growing beyond reason, bail
 	TOO_MANY_CSG_OBJS(obj_cnt, msgs);
@@ -537,6 +726,14 @@ brep_to_csg(struct bu_vls *msgs, const ON_Brep *brep)
 	    if (bool_flag == -1) sb->local_brep->Flip();
 	} else {
 	    successes++;
+	    /* An island reached only through outer loops contributes positive
+	     * top-level volume.  Polygon winding may still report a negative
+	     * nucleus when the source face also owns disconnected inner loops;
+	     * do not let that local triangulation detail invert the CSG tree. */
+	    if (sb->fil_cnt == 0 && sb->nucleus) {
+		sb->nucleus->params->negative = 1;
+		sb->nucleus->params->bool_op = 'u';
+	    }
 	    // Make sure the CSG routines and the B-Rep boolean check reached the same conclusion.
 	    if ((bool_flag == -1 && sb->nucleus->params->bool_op == 'u') || (bool_flag == 1 && sb->nucleus->params->bool_op == '-'))
 		bu_log("Warning - csg and brep boolean determinations do not match: %s\n", bu_vls_addr(sb->key));
@@ -582,6 +779,23 @@ bail:
     bu_ptbl_free(subbreps);
     BU_PUT(subbreps, struct bu_ptbl);
     return NULL;
+}
+
+void
+brep_to_csg_free(struct bu_ptbl *subbreps)
+{
+    if (!subbreps)
+	return;
+    for (unsigned int island_index = 0;
+	    island_index < BU_PTBL_LEN(subbreps); ++island_index) {
+	struct subbrep_island_data *island =
+	    (struct subbrep_island_data *)BU_PTBL_GET(subbreps,
+		island_index);
+	subbrep_island_free(island);
+	BU_PUT(island, struct subbrep_island_data);
+    }
+    bu_ptbl_free(subbreps);
+    BU_PUT(subbreps, struct bu_ptbl);
 }
 
 

@@ -37,8 +37,83 @@
 #define L3_OFFSET 6
 #define L4_OFFSET 8
 
+static void
+record_degenerate_edges(struct subbrep_shoal_data *data,
+    const std::set<int> &edges)
+{
+    std::set<int> vertices;
+    std::set<int> island_edges;
+    array_to_set(&vertices, data->i->null_verts, data->i->null_vert_cnt);
+    array_to_set(&island_edges, data->i->null_edges, data->i->null_edge_cnt);
+    for (int edge_index : edges) {
+	const ON_BrepEdge &edge = data->i->brep->m_E[edge_index];
+	vertices.insert(edge.Vertex(0)->m_vertex_index);
+	vertices.insert(edge.Vertex(1)->m_vertex_index);
+	island_edges.insert(edge_index);
+    }
+    set_to_array(&(data->i->null_verts), &(data->i->null_vert_cnt),
+	&vertices);
+    set_to_array(&(data->i->null_edges), &(data->i->null_edge_cnt),
+	&island_edges);
+}
+
+static int
+append_arbn_clip(struct subbrep_shoal_data *data,
+    ON_SimpleArray<ON_Plane> &planes, char bool_op)
+{
+    ON_SimpleArray<ON_Plane> unique_planes;
+    for (int plane_index = planes.Count() - 1; plane_index >= 0;
+	    --plane_index) {
+	bool keep_plane = true;
+	for (int candidate_index = plane_index - 1; candidate_index >= 0;
+		--candidate_index) {
+	    if (planes[plane_index].Normal().IsParallelTo(
+		    planes[candidate_index].Normal(), VUNITIZE_TOL) == 1) {
+		keep_plane = false;
+		break;
+	    }
+	}
+	if (keep_plane)
+	    unique_planes.Append(planes[plane_index]);
+    }
+
+    int *planes_used = (int *)bu_calloc(unique_planes.Count(),
+	sizeof(int), "ARBN plane usage");
+    convex_plane_usage(&unique_planes, &planes_used);
+    ON_SimpleArray<ON_Plane> arbn_planes;
+    for (int plane_index = 0; plane_index < unique_planes.Count();
+	    ++plane_index) {
+	if (planes_used[plane_index] > 2)
+	    arbn_planes.Append(unique_planes[plane_index]);
+    }
+    bu_free(planes_used, "ARBN plane usage");
+    if (arbn_planes.Count() <= 3)
+	return 0;
+
+    struct csg_object_params *clip;
+    BU_GET(clip, struct csg_object_params);
+    csg_object_params_init(clip, data);
+    clip->csg_id = (*(data->i->obj_cnt))++;
+    clip->csg_type = ARBN;
+    clip->bool_op = bool_op;
+    clip->planes = (plane_t *)bu_calloc(arbn_planes.Count(),
+	sizeof(plane_t), "ARBN planes");
+    clip->plane_cnt = arbn_planes.Count();
+    for (int plane_index = 0; plane_index < arbn_planes.Count();
+	    ++plane_index) {
+	const ON_Plane &plane = arbn_planes[plane_index];
+	clip->planes[plane_index][0] = plane.Normal().x;
+	clip->planes[plane_index][1] = plane.Normal().y;
+	clip->planes[plane_index][2] = plane.Normal().z;
+	clip->planes[plane_index][3] = -plane.DistanceTo(ON_3dPoint::Origin);
+    }
+    bu_ptbl_ins(data->shoal_children, (long *)clip);
+    return 1;
+}
+
 int
-shoal_csg(struct bu_vls *msgs, surface_t surface_type, struct subbrep_shoal_data *data)
+shoal_csg(struct bu_vls *msgs, surface_t surface_type,
+    struct subbrep_shoal_data *data)
 {
     //bu_log("shoal processing %s\n", bu_vls_addr(data->i->key));
     int nonlinear_edge = -1;
@@ -47,19 +122,6 @@ shoal_csg(struct bu_vls *msgs, surface_t surface_type, struct subbrep_shoal_data
     std::set<int>::iterator c_it;
 
     const ON_Brep *brep = data->i->brep;
-
-    // If we hit something we don't handle yet, bail immediately.
-    switch (surface_type) {
-	case SURFACE_SPHERICAL_SECTION:
-	case SURFACE_SPHERE:
-	    return 0;
-	    break;
-	case SURFACE_TORUS:
-	    return 0;
-	    break;
-	default:
-	    break;
-    }
 
     // Collect faces, edges and edge midpoints.
     //
@@ -70,11 +132,18 @@ shoal_csg(struct bu_vls *msgs, surface_t surface_type, struct subbrep_shoal_data
     //
     // see http://www.cs.unc.edu/~snoeyink/papers/medaxis.ps.gz
     //
-    ON_SimpleArray<ON_3dPoint> edge_midpnts;
+    ON_3dPointArray edge_midpnts;
+    ON_3dPointArray interior_samples;
     std::set<int> edges;
     for (int i = 0; i < data->shoal_loops_cnt; i++) {
 	const ON_BrepLoop *loop = &(brep->m_L[data->shoal_loops[i]]);
 	nonplanar_surfaces.insert(loop->Face()->m_face_index);
+	ON_3dPointArray loop_samples;
+	append_loop_interior_samples(&loop_samples, loop);
+	for (int sample_index = 0; sample_index < loop_samples.Count(); ++sample_index) {
+	    interior_samples.Append(loop_samples[sample_index]);
+	    edge_midpnts.Append(loop_samples[sample_index]);
+	}
 	for (int ti = 0; ti < loop->m_ti.Count(); ti++) {
 	    const ON_BrepTrim *trim = &(brep->m_T[loop->m_ti[ti]]);
 	    if (trim->m_ei == -1)
@@ -110,21 +179,6 @@ shoal_csg(struct bu_vls *msgs, surface_t surface_type, struct subbrep_shoal_data
 	}
     }
 
-    // Update the island's info on degenerate edges and vertices
-    std::set<int> nullv;
-    std::set<int> nulle;
-    array_to_set(&nullv, data->i->null_verts, data->i->null_vert_cnt);
-    array_to_set(&nulle, data->i->null_edges, data->i->null_edge_cnt);
-    for (c_it = degen_edges.begin(); c_it != degen_edges.end(); c_it++) {
-	const ON_BrepEdge *edge = &(brep->m_E[*c_it]);
-	nullv.insert(edge->Vertex(0)->m_vertex_index);
-	nullv.insert(edge->Vertex(1)->m_vertex_index);
-	nulle.insert(*c_it);
-    }
-    set_to_array(&(data->i->null_verts), &(data->i->null_vert_cnt), &nullv);
-    set_to_array(&(data->i->null_edges), &(data->i->null_edge_cnt), &nulle);
-
-
     // Now, any non-linear edge that isn't degenerate should be supplying a
     // plane.  (We don't currently handle non-planar edges like those from a
     // sphere subtracted from a cylinder.) Liner curves are saved - they need
@@ -156,6 +210,19 @@ shoal_csg(struct bu_vls *msgs, surface_t surface_type, struct subbrep_shoal_data
 	    if (!have_planar_face) {
 		ON_Curve *ecv2 = edge->EdgeCurveOf()->Duplicate();
 		if (!ecv2->IsPlanar(&eplane, BREP_PLANAR_TOL)) {
+		    if (msgs) {
+			bu_vls_printf(msgs, "%*sCurved boundary edge %d for surface type %d mates with",
+			    L3_OFFSET, " ", edge->m_edge_index, surface_type);
+			for (int ti = 0; ti < edge->m_ti.Count(); ++ti) {
+			    const ON_BrepTrim *trim = &(brep->m_T[edge->m_ti[ti]]);
+			    const int face_index = trim->Face()->m_face_index;
+			    if (nonplanar_surfaces.find(face_index) != nonplanar_surfaces.end())
+				continue;
+			    bu_vls_printf(msgs, " face %d (surface type %d)", face_index,
+				((surface_t *)data->i->face_surface_types)[face_index]);
+			}
+			bu_vls_printf(msgs, "\n");
+		    }
 		    if (msgs) bu_vls_printf(msgs, "%*sNonplanar edge in shoal (%s) - no go\n", L3_OFFSET, " ", bu_vls_addr(data->i->key));
 		    delete ecv;
 		    delete ecv2;
@@ -190,6 +257,14 @@ shoal_csg(struct bu_vls *msgs, surface_t surface_type, struct subbrep_shoal_data
 	}
     }
 
+    if (surface_type == SURFACE_SPHERICAL_SECTION || surface_type == SURFACE_SPHERE) {
+	shoal_planes.SetCount(0);
+	if (!sph_clipping_planes(data, &shoal_planes)) {
+	    if (msgs) bu_vls_printf(msgs, "Shoal rejected: unsupported sphere boundary\n");
+	    return 0;
+	}
+    }
+
     // Find the implicit plane, if there is one
     int lc, nc;
     int *le = NULL;
@@ -206,7 +281,6 @@ shoal_csg(struct bu_vls *msgs, surface_t surface_type, struct subbrep_shoal_data
 	    break;
 	case SURFACE_SPHERICAL_SECTION:
 	case SURFACE_SPHERE:
-	    //implicit_plane_ind = sph_implicit_plane(brep, nc, ne, &shoal_planes);
 	    break;
 	case SURFACE_TORUS:
 	    break;
@@ -216,13 +290,17 @@ shoal_csg(struct bu_vls *msgs, surface_t surface_type, struct subbrep_shoal_data
     if (le) bu_free(le, "linear edges");
     if (ne) bu_free(ne, "nonlinear edges");
     // -1 means no implicit plane, -2 means an error
-    if (implicit_plane_ind == -2) return 0;
-
+    if (implicit_plane_ind == -2) {
+	if (msgs) bu_vls_printf(msgs, "Shoal rejected: implicit plane construction failed\n");
+	return 0;
+    }
     // Need to make sure the normals are pointed the "right way"
     //
     // Check each normal direction to see whether it would trim away any edge
     // midpoints known to be present.  If both directions do so, we have a
     // concave situation and we're done.
+    std::vector<std::vector<int>> convex_cells;
+    bool partitioned_planes = false;
     for (int i = 0; i < shoal_planes.Count(); i++) {
 	ON_Plane p = shoal_planes[i];
 	//bu_log("in rcc_%d.s rcc %f, %f, %f %f, %f, %f 0.1\n", i, p.origin.x, p.origin.y, p.origin.z, p.Normal().x, p.Normal().y, p.Normal().z);
@@ -237,13 +315,58 @@ shoal_csg(struct bu_vls *msgs, surface_t surface_type, struct subbrep_shoal_data
 		    p.Flip();
 		    flipped = 1;
 		} else {
-		    //bu_log("%*sConcave planes in %s - no go\n", L3_OFFSET, " ", bu_vls_addr(data->i->key));
+		    bool all_planar_mates = surface_type == SURFACE_CYLINDER ||
+			 surface_type == SURFACE_CYLINDRICAL_SECTION;
+		    for (int edge_index : nondegen_edges) {
+			const ON_BrepEdge &boundary_edge = brep->m_E[edge_index];
+			for (int trim_index = 0; trim_index < boundary_edge.TrimCount(); ++trim_index) {
+			    const ON_BrepFace *mate = boundary_edge.Trim(trim_index)->Face();
+			    if (!mate || nonplanar_surfaces.find(mate->m_face_index) != nonplanar_surfaces.end())
+				continue;
+			    if (((surface_t *)data->i->face_surface_types)[mate->m_face_index] != SURFACE_PLANE)
+				all_planar_mates = false;
+			}
+		    }
+		    if (all_planar_mates) {
+			for (int sample_index = 0; sample_index < interior_samples.Count(); ++sample_index) {
+			    std::vector<int> cell;
+			    bool boundary_sample = false;
+			    for (int plane_index = 0; plane_index < shoal_planes.Count(); ++plane_index) {
+				const double distance = shoal_planes[plane_index].DistanceTo(interior_samples[sample_index]);
+				if (NEAR_ZERO(distance, BREP_PLANAR_TOL)) {
+				    boundary_sample = true;
+				    break;
+				}
+				cell.push_back(distance > 0.0 ? 1 : 0);
+			    }
+			    if (!boundary_sample && std::find(convex_cells.begin(), convex_cells.end(), cell) == convex_cells.end())
+				convex_cells.push_back(cell);
+			}
+		    }
+		    if (convex_cells.size() > 1) {
+			partitioned_planes = true;
+			break;
+		    }
+		    if (msgs) {
+			bu_vls_printf(msgs, "Shoal rejected: clipping planes are concave; loops");
+			for (int loop_index = 0; loop_index < data->shoal_loops_cnt; ++loop_index) {
+			    const ON_BrepLoop &failed_loop = brep->m_L[data->shoal_loops[loop_index]];
+			    bu_vls_printf(msgs, " %d(face %d,%s)",
+				data->shoal_loops[loop_index], failed_loop.Face()->m_face_index,
+				failed_loop.m_type == ON_BrepLoop::outer ? "outer" : "inner");
+			}
+			bu_vls_printf(msgs, "\n");
+		    }
 		    return 0;
 		}
 	    }
 	}
 	if (flipped) shoal_planes[i].Flip();
     }
+
+    ON_SimpleArray<ON_Plane> partition_planes = shoal_planes;
+    if (partitioned_planes)
+	shoal_planes.SetCount(0);
 
     if (implicit_plane_ind != -1) {
 	//bu_log("have implicit plane\n");
@@ -288,6 +411,8 @@ shoal_csg(struct bu_vls *msgs, surface_t surface_type, struct subbrep_shoal_data
 	    double dotp2 = ON_DotProduct(p2 - shoal_implicit_plane.origin, shoal_implicit_plane.Normal());
 	    if (NEAR_ZERO(dotp1, BREP_PLANAR_TOL) || NEAR_ZERO(dotp2, BREP_PLANAR_TOL)) continue;
 	    if ((dotp1 < 0 && dotp2 > 0) || (dotp1 > 0 && dotp2 < 0)) {
+		if (msgs) bu_vls_printf(msgs, "Shoal rejected: implicit plane crosses connected edge %d\n",
+		    edge->m_edge_index);
 		return 0;
 	    }
 	}
@@ -307,18 +432,56 @@ shoal_csg(struct bu_vls *msgs, surface_t surface_type, struct subbrep_shoal_data
 	    break;
 	case SURFACE_SPHERICAL_SECTION:
 	case SURFACE_SPHERE:
-	    //need_arbn = sph_implicit_params(data, &shoal_planes, *nonplanar_surfaces.begin());
+	    need_arbn = sph_implicit_params(data, &shoal_planes, *nonplanar_surfaces.begin());
 	    break;
 	case SURFACE_TORUS:
+	    need_arbn = tor_implicit_params(data,
+		*nonplanar_surfaces.begin()) == 0 ? 1 : -1;
 	    break;
 	default:
 	    break;
     }
-    if (need_arbn == -1) return 0;
+    if (need_arbn == -1) {
+	if (msgs) bu_vls_printf(msgs, "Shoal rejected: implicit primitive parameters failed\n");
+	return 0;
+    }
 
+    if (partitioned_planes) {
+	/* A non-convex planar trim cannot be expressed as one intersection.
+	 * Its boundary planes partition space into convex cells, so distribute
+	 * the analytic primitive over the cells reached from the trimmed face:
+	 *
+	 *   P intersect (C1 union C2 ...) =
+	 *       (P intersect C1) union (P intersect C2) ...
+	 *
+	 * This path is limited to cylinders whose every external mate is planar.
+	 * Consequently, all source boundaries of a selected cell are represented
+	 * by the cell planes; no free-form boundary is approximated here. */
+	int clip_count = 0;
+	for (const std::vector<int> &cell : convex_cells) {
+	    ON_SimpleArray<ON_Plane> cell_planes = shoal_planes;
+	    for (int plane_index = 0; plane_index < partition_planes.Count();
+		    ++plane_index) {
+		ON_Plane plane = partition_planes[plane_index];
+		if (cell[plane_index])
+		    plane.Flip();
+		cell_planes.Append(plane);
+	    }
+	    clip_count += append_arbn_clip(data, cell_planes,
+		CSG_BOOL_INTERSECT_CELL);
+	}
+	if (clip_count != (int)convex_cells.size()) {
+	    if (msgs)
+		bu_vls_printf(msgs, "Shoal rejected: convex cell construction failed\n");
+	    return 0;
+	}
+	record_degenerate_edges(data, degen_edges);
+	return 1;
+    }
 
     if (!need_arbn) {
 	//bu_log("Perfect implicit found in %s\n", bu_vls_addr(data->i->key));
+	record_degenerate_edges(data, degen_edges);
 	return 1;
     }
 
@@ -363,27 +526,11 @@ shoal_csg(struct bu_vls *msgs, surface_t surface_type, struct subbrep_shoal_data
 
 
     // Construct the arbn to intersect with the implicit to form the final shape
-    if (arbn_planes.Count() > 3) {
-	struct csg_object_params *sub_param;
-	BU_GET(sub_param, struct csg_object_params);
-	csg_object_params_init(sub_param, data);
-	sub_param->csg_id = (*(data->i->obj_cnt))++;
-	sub_param->csg_type = ARBN;
-	sub_param->bool_op = '+'; // arbn is intersected with primary primitive
-	sub_param->planes = (plane_t *)bu_calloc(arbn_planes.Count(), sizeof(plane_t), "planes");
-	sub_param->plane_cnt = arbn_planes.Count();
-	for (int i = 0; i < arbn_planes.Count(); i++) {
-	    ON_Plane p = arbn_planes[i];
-	    double d = p.DistanceTo(ON_3dPoint(0, 0, 0));
-	    sub_param->planes[i][0] = p.Normal().x;
-	    sub_param->planes[i][1] = p.Normal().y;
-	    sub_param->planes[i][2] = p.Normal().z;
-	    sub_param->planes[i][3] = -1 * d;
-	}
-	bu_ptbl_ins(data->shoal_children, (long *)sub_param);
-    }
+    if (arbn_planes.Count() > 3)
+	(void)append_arbn_clip(data, arbn_planes, CSG_BOOL_INTERSECT);
 
 
+    record_degenerate_edges(data, degen_edges);
     return 1;
 }
 

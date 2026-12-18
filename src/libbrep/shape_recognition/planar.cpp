@@ -666,6 +666,39 @@ arbn_nucleus_degeneracy(struct subbrep_island_data *data, std::set<int> *planar_
 }
 
 
+bool
+brep_csg_closed_triangle_mesh(const int *faces, size_t face_count)
+{
+    if (!faces || face_count == 0)
+	return false;
+
+    std::map<std::pair<int, int>, size_t> edge_uses;
+    for (size_t face_index = 0; face_index < face_count; ++face_index) {
+	const size_t vertex_index = face_index * 3;
+	const int vertices[] = {
+	    faces[vertex_index], faces[vertex_index + 1],
+	    faces[vertex_index + 2]
+	};
+	if (vertices[0] == vertices[1] || vertices[1] == vertices[2] ||
+		vertices[2] == vertices[0])
+	    return false;
+	for (size_t edge_index = 0; edge_index < 3; ++edge_index) {
+	    const int first = vertices[edge_index];
+	    const int second = vertices[(edge_index + 1) % 3];
+	    const std::pair<int, int> edge(std::min(first, second),
+		std::max(first, second));
+	    edge_uses[edge]++;
+	}
+    }
+
+    for (const auto &edge_use : edge_uses) {
+	if (edge_use.second != 2)
+	    return false;
+    }
+    return true;
+}
+
+
 int
 island_nucleus(struct bu_vls *msgs, struct subbrep_island_data *data)
 {
@@ -795,6 +828,30 @@ island_nucleus(struct bu_vls *msgs, struct subbrep_island_data *data)
 	int fc = face_cnts[i];
 	for (int j = 0; j < fc*3; j++) all_used_verts.insert(fa[j]);
 	for (int j = 0; j < fc*3; j++) all_faces.push_back(fa[j]);
+	bu_free(fa, "planar nucleus face array");
+    }
+    if (!brep_csg_closed_triangle_mesh(all_faces.data(),
+	    all_faces.size() / 3)) {
+	if (msgs) {
+	    bu_vls_printf(msgs, "Planar nucleus is not a closed two-manifold; "
+		"retaining exact island BRep\n");
+	    for (size_t child_index = 0;
+		    child_index < BU_PTBL_LEN(data->island_children);
+		    ++child_index) {
+		const struct subbrep_shoal_data *child =
+		    (const struct subbrep_shoal_data *)BU_PTBL_GET(
+			data->island_children, child_index);
+		if (!child->local_brep)
+		    continue;
+		bu_vls_printf(msgs, "  residual shoal %d: %d faces, loops",
+		    child->shoal_id, child->local_brep->m_F.Count());
+		for (int loop_offset = 0;
+			loop_offset < child->shoal_loops_cnt; ++loop_offset)
+		    bu_vls_printf(msgs, " %d", child->shoal_loops[loop_offset]);
+		bu_vls_printf(msgs, "\n");
+	    }
+	}
+	return 0;
     }
 
     // Allocate and initialize nucleus
@@ -961,6 +1018,17 @@ degenerate:
 	volume_t s1t = (volume_t)s1->params->csg_type;
 	volume_t s2t = (volume_t)s2->params->csg_type;
 
+	if (s1->shoal_type == COMB || s2->shoal_type == COMB) {
+	    cn = (s1->params->negative == -1) ? s1 : s2;
+	    struct subbrep_shoal_data *child = (cn == s1) ? s2 : s1;
+	    child->params->negative = cn->params->negative;
+	    child->params->bool_op = cn->params->bool_op;
+	    subbrep_shoal_free(data->nucleus);
+	    data->nucleus = cn;
+	    bu_ptbl_rm(data->island_children, (long *)cn);
+	    return 1;
+	}
+
 	// If we've got shoals with different boolean status, then we have
 	// to decide which shape is "inside" the other to make a call.  If
 	// two cylinders the smaller radius is the new nucleus, for
@@ -977,6 +1045,17 @@ degenerate:
 	    struct subbrep_shoal_data *smaller = (r1 < r2) ? s1 : s2;
 	    struct subbrep_shoal_data *larger = (r1 > r2) ? s1 : s2;
 	    cn = (larger->params->half_cyl != 1) ? larger : smaller;
+	    subbrep_shoal_free(data->nucleus);
+	    data->nucleus = cn;
+	    bu_ptbl_rm(data->island_children, (long *)cn);
+	    return 1;
+	}
+
+	if ((s1t == CYLINDER && s2t == TORUS) || (s1t == TORUS && s2t == CYLINDER)) {
+	    cn = (s1->params->negative == -1) ? s1 : s2;
+	    struct subbrep_shoal_data *child = (cn == s1) ? s2 : s1;
+	    child->params->negative = cn->params->negative;
+	    child->params->bool_op = cn->params->bool_op;
 	    subbrep_shoal_free(data->nucleus);
 	    data->nucleus = cn;
 	    bu_ptbl_rm(data->island_children, (long *)cn);

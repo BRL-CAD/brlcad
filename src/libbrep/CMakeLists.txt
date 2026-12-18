@@ -34,10 +34,14 @@ set(
   shape_recognition/shape_recognition.cpp
   shape_recognition/cone.cpp
   shape_recognition/cylinder.cpp
+  shape_recognition/extrusion.cpp
   shape_recognition/pipeline.cpp
   shape_recognition/planar.cpp
+  shape_recognition/residual.cpp
+    shape_recognition/revolution.cpp
   shape_recognition/sphere.cpp
   shape_recognition/sr_util.cpp
+  shape_recognition/torus.cpp
   ssx_event.cpp
   tools/tools_util.cpp
 )
@@ -93,7 +97,6 @@ cmakefiles(
   debug_plot.h
   quality.cpp
   shape_recognition/shape_recognition.h
-  shape_recognition/torus.cpp
   tools/tools.h
 )
 

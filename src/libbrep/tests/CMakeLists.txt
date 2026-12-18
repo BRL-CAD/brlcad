@@ -8,6 +8,24 @@ brlcad_add_test(NAME brep_ppx COMMAND test_brep_ppx)
 brlcad_addexec(test_brep_assembly assembly.cpp "libbrep" TEST)
 brlcad_add_test(NAME brep_assembly COMMAND test_brep_assembly)
 
+brlcad_addexec(test_shape_recognition_axis shape_recognition_axis.cpp libbrep TEST)
+brlcad_add_test(NAME brep_shape_recognition_axis COMMAND test_shape_recognition_axis)
+
+brlcad_addexec(test_shape_recognition_extrusion shape_recognition_extrusion.cpp libbrep TEST)
+brlcad_add_test(NAME brep_shape_recognition_extrusion COMMAND test_shape_recognition_extrusion)
+
+brlcad_addexec(test_shape_recognition_extrusion_group shape_recognition_extrusion_group.cpp libbrep TEST)
+brlcad_add_test(NAME brep_shape_recognition_extrusion_group COMMAND test_shape_recognition_extrusion_group)
+
+brlcad_addexec(test_shape_recognition_residual shape_recognition_residual.cpp libbrep TEST)
+brlcad_add_test(NAME brep_shape_recognition_residual COMMAND test_shape_recognition_residual)
+
+brlcad_addexec(test_shape_recognition_planar shape_recognition_planar.cpp libbrep TEST)
+brlcad_add_test(NAME brep_shape_recognition_planar COMMAND test_shape_recognition_planar)
+
+brlcad_addexec(test_shape_recognition_revolution shape_recognition_revolution.cpp libbrep TEST)
+brlcad_add_test(NAME brep_shape_recognition_revolution COMMAND test_shape_recognition_revolution)
+
 brlcad_addexec(test_brep_fast_budget brep_fast_budget.cpp "libbu" TEST)
 brlcad_add_test(NAME brep_fast_budget COMMAND test_brep_fast_budget)
 
@@ -147,6 +165,13 @@ cmakefiles(
   plate_mode_samples_rhino.stp
   pullback_context.cpp
   single_bad_edge.cdtmesh
+  shape_recognition_axis.cpp
+  shape_recognition_extrusion.cpp
+  shape_recognition_extrusion_fixture.h
+  shape_recognition_extrusion_group.cpp
+  shape_recognition_planar.cpp
+  shape_recognition_residual.cpp
+  shape_recognition_revolution.cpp
   test_curve_intersect.cpp
   test_point_intersect.cpp
   vsp.stp

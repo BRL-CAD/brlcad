@@ -25,6 +25,7 @@
 
 #include "common.h"
 
+#include <algorithm>
 #include <set>
 #include <map>
 
@@ -37,6 +38,219 @@
 #include "shape_recognition.h"
 
 #define COMMA ','
+
+static bool
+near_scalar(double first, double second, double scale)
+{
+    return fabs(first - second) <= ON_ZERO_TOLERANCE * std::max(1.0, scale);
+}
+
+static bool
+near_vector(const ON_3dVector &first, const ON_3dVector &second, double scale)
+{
+    return (first - second).Length() <=
+	ON_ZERO_TOLERANCE * std::max(1.0, scale);
+}
+
+static bool
+translational_nurbs_direction(const ON_NurbsSurface &surface, int direction,
+	ON_3dVector *translation)
+{
+    /* A tensor-product NURBS is a translational sweep when every profile row
+     * has the same Euclidean offset and its weights differ from the base row
+     * by one row-wide factor.  The latter makes the weight net separable, so
+     * rational profile weights cannot couple profile position to path
+     * position.  Collinear, monotone row offsets permit degree-elevated and
+     * nonlinearly parameterized paths without accepting folds or reversals. */
+    const int profile_direction = 1 - direction;
+    const int path_count = surface.CVCount(direction);
+    const int profile_count = surface.CVCount(profile_direction);
+    if (path_count < 2 || profile_count < 2)
+	return false;
+
+    const auto get_cv = [&surface, direction](int path_index,
+	    int profile_index, ON_3dPoint &point, double &weight) {
+	const int u = direction == 0 ? path_index : profile_index;
+	const int v = direction == 0 ? profile_index : path_index;
+	ON_4dPoint homogeneous;
+	if (!surface.GetCV(u, v, point) ||
+		!surface.GetCV(u, v, homogeneous) ||
+		!ON_IsValid(homogeneous.w) ||
+		fabs(homogeneous.w) <= ON_ZERO_TOLERANCE)
+	    return false;
+	weight = homogeneous.w;
+	return point.IsValid();
+    };
+
+    ON_3dPoint first_start;
+    ON_3dPoint first_end;
+    double first_start_weight = 0.0;
+    double first_end_weight = 0.0;
+    if (!get_cv(0, 0, first_start, first_start_weight) ||
+	    !get_cv(path_count - 1, 0, first_end, first_end_weight))
+	return false;
+
+    const ON_3dVector sweep = first_end - first_start;
+    double coordinate_scale = std::max(first_start.MaximumCoordinate(),
+	first_end.MaximumCoordinate());
+    coordinate_scale = std::max(coordinate_scale, sweep.Length());
+    const double sweep_tolerance = ON_ZERO_TOLERANCE *
+	std::max(1.0, coordinate_scale);
+    const double sweep_length_squared = sweep.LengthSquared();
+    if (sweep_length_squared <= sweep_tolerance * sweep_tolerance)
+	return false;
+
+    double previous_fraction = 0.0;
+    for (int path_index = 0; path_index < path_count; ++path_index) {
+	ON_3dPoint row_start;
+	double row_start_weight = 0.0;
+	if (!get_cv(path_index, 0, row_start, row_start_weight))
+	    return false;
+
+	const ON_3dVector row_offset = row_start - first_start;
+	const double fraction = (row_offset * sweep) / sweep_length_squared;
+	const ON_3dVector expected_offset = fraction * sweep;
+	if (!near_vector(row_offset, expected_offset, coordinate_scale) ||
+		fraction < -ON_ZERO_TOLERANCE ||
+		fraction > 1.0 + ON_ZERO_TOLERANCE ||
+		(path_index > 0 &&
+		 fraction + ON_ZERO_TOLERANCE < previous_fraction))
+	    return false;
+	previous_fraction = fraction;
+
+	const double weight_ratio = row_start_weight / first_start_weight;
+	for (int profile_index = 0; profile_index < profile_count;
+		++profile_index) {
+	    ON_3dPoint base_point;
+	    ON_3dPoint row_point;
+	    double base_weight = 0.0;
+	    double row_weight = 0.0;
+	    if (!get_cv(0, profile_index, base_point, base_weight) ||
+		    !get_cv(path_index, profile_index, row_point,
+			row_weight))
+		return false;
+	    coordinate_scale = std::max(coordinate_scale,
+		std::max(base_point.MaximumCoordinate(),
+		    row_point.MaximumCoordinate()));
+	    const double candidate_ratio = row_weight / base_weight;
+	    if (!near_vector(row_point - base_point, row_offset,
+		    coordinate_scale) ||
+		    !near_scalar(candidate_ratio, weight_ratio,
+			std::max(fabs(weight_ratio), fabs(candidate_ratio))))
+		return false;
+	}
+    }
+
+    if (!near_scalar(previous_fraction, 1.0, 1.0))
+	return false;
+    *translation = sweep;
+    return true;
+}
+
+bool
+exact_translational_surface(const ON_Surface *surface, int *path_direction,
+	ON_3dVector *translation)
+{
+    if (!surface || !path_direction || !translation)
+	return false;
+
+    ON_NurbsSurface nurbs;
+    if (surface->GetNurbForm(nurbs) <= 0 || !nurbs.IsValid())
+	return false;
+
+    for (int direction = 0; direction < 2; ++direction) {
+	ON_3dVector candidate;
+	if (translational_nurbs_direction(nurbs, direction, &candidate)) {
+	    *path_direction = direction;
+	    *translation = candidate;
+	    return true;
+	}
+    }
+    return false;
+}
+
+static void
+append_trim_interior_samples(ON_3dPointArray *samples, const ON_BrepTrim *trim)
+{
+    const double offset_fractions[] = {1.0e-4, 1.0e-3, 1.0e-2};
+
+    if (!samples || !trim || !trim->Face() || !trim->Face()->SurfaceOf())
+	return;
+
+    const ON_BrepFace *face = trim->Face();
+    const ON_Interval u_domain = face->Domain(0);
+    const ON_Interval v_domain = face->Domain(1);
+    const double domain_scale = std::min(u_domain.Length(), v_domain.Length());
+    if (!(domain_scale > 0.0))
+	return;
+
+    ON_3dPoint boundary_uv;
+    ON_3dVector tangent;
+    if (!trim->Ev1Der(trim->Domain().Mid(), boundary_uv, tangent))
+	return;
+
+    ON_2dVector inward(-tangent.y, tangent.x);
+    if (!inward.Unitize())
+	return;
+
+    for (double offset_fraction : offset_fractions) {
+	const ON_2dPoint sample_uv(boundary_uv.x + domain_scale * offset_fraction * inward.x,
+		boundary_uv.y + domain_scale * offset_fraction * inward.y);
+	if (sample_uv.x <= u_domain.Min() || sample_uv.x >= u_domain.Max() ||
+		sample_uv.y <= v_domain.Min() || sample_uv.y >= v_domain.Max())
+	    continue;
+	const ON_3dPoint sample = face->PointAt(sample_uv.x, sample_uv.y);
+	if (sample.IsValid())
+	    samples->Append(sample);
+    }
+}
+
+void
+append_loop_interior_samples(ON_3dPointArray *samples, const ON_BrepLoop *loop)
+{
+    if (!samples || !loop)
+	return;
+    for (int trim_index = 0; trim_index < loop->TrimCount(); ++trim_index)
+	append_trim_interior_samples(samples, loop->Trim(trim_index));
+}
+
+static void
+classify_mating_loop(const ON_BrepLoop *loop, const std::set<int> &island_loops, int *pos_cnt, int *neg_cnt)
+{
+    if (!loop || !pos_cnt || !neg_cnt)
+	return;
+
+    const ON_BrepFace *mating_face = loop->Face();
+    for (int trim_index = 0; trim_index < loop->TrimCount(); ++trim_index) {
+	const ON_BrepTrim *mating_trim = loop->Trim(trim_index);
+	const ON_BrepEdge *edge = mating_trim ? mating_trim->Edge() : NULL;
+	if (!mating_trim || !edge)
+	    continue;
+
+	const ON_3dPoint mating_uv = mating_trim->PointAt(mating_trim->Domain().Mid());
+	ON_3dPoint boundary_point;
+	ON_3dVector normal;
+	if (!mating_face->SurfaceOf()->EvNormal(mating_uv.x, mating_uv.y, boundary_point, normal))
+	    continue;
+	if (mating_face->m_bRev)
+	    normal.Reverse();
+
+	for (int edge_trim_index = 0; edge_trim_index < edge->TrimCount(); ++edge_trim_index) {
+	    const ON_BrepTrim *adjacent_trim = edge->Trim(edge_trim_index);
+	    if (!adjacent_trim || adjacent_trim == mating_trim || !adjacent_trim->Loop() ||
+		island_loops.find(adjacent_trim->Loop()->m_loop_index) == island_loops.end())
+		continue;
+
+	    ON_3dPointArray interior_samples;
+	    append_trim_interior_samples(&interior_samples, adjacent_trim);
+	    for (int sample_index = 0; sample_index < interior_samples.Count(); ++sample_index) {
+		const double distance = (interior_samples[sample_index] - boundary_point) * normal;
+		if (distance > BREP_PLANAR_TOL) (*pos_cnt)++;
+		if (distance < -BREP_PLANAR_TOL) (*neg_cnt)++;
+	    }
+	}
+    }
+}
 
 
 void
@@ -83,9 +297,12 @@ csg_object_params_init(struct csg_object_params *csg, struct subbrep_shoal_data 
     csg->negative = 0;
     csg->csg_id = -1;
     csg->bool_op = '\0';
+    csg->angle = 0.0;
     csg->planes = NULL;
     csg->csg_faces = NULL;
     csg->csg_verts = NULL;
+    csg->profile_curve_cnt = 0;
+    csg->profile_curves = NULL;
 }
 
 
@@ -96,6 +313,11 @@ csg_object_params_free(struct csg_object_params *csg)
     if (csg->planes) bu_free(csg->planes, "free planes");
     if (csg->csg_faces) bu_free(csg->csg_faces, "free faces");
     if (csg->csg_verts) bu_free(csg->csg_verts, "free verts");
+    for (size_t curve_index = 0; curve_index < csg->profile_curve_cnt;
+	    ++curve_index)
+	delete csg->profile_curves[curve_index];
+    if (csg->profile_curves)
+	bu_free(csg->profile_curves, "free sweep profile curves");
 }
 
 
@@ -103,6 +325,8 @@ void
 subbrep_shoal_init(struct subbrep_shoal_data *data, struct subbrep_island_data *i)
 {
     data->i = i;
+    data->local_brep = NULL;
+    data->local_brep_has_exact_mates = 0;
     BU_GET(data->params, struct csg_object_params);
     csg_object_params_init(data->params, data);
     BU_GET(data->shoal_children, struct bu_ptbl);
@@ -116,6 +340,8 @@ void
 subbrep_shoal_free(struct subbrep_shoal_data *data)
 {
     if (!data) return;
+    delete data->local_brep;
+    data->local_brep = NULL;
     csg_object_params_free(data->params);
     BU_PUT(data->params, struct csg_object_params);
     data->params = NULL;
@@ -183,7 +409,7 @@ subbrep_island_free(struct subbrep_island_data *obj)
 
     if (obj->nucleus) {
 	subbrep_shoal_free(obj->nucleus);
-	BU_PUT(obj->nucleus, struct csg_obj_params);
+	    BU_PUT(obj->nucleus, struct subbrep_shoal_data);
 	obj->nucleus = NULL;
     }
 
@@ -242,45 +468,17 @@ subbrep_island_free(struct subbrep_island_data *obj)
 surface_t
 GetSurfaceType(const ON_Surface *orig_surface)
 {
-    ON_Surface *surface;
-    surface_t ret = SURFACE_GENERAL;
-    ON_Surface *in_surface = orig_surface->Duplicate();
-    // Make things a bit larger so small surfaces can be identified
-    ON_Xform sf(1000);
-    in_surface->Transform(sf);
-    surface = in_surface->Duplicate();
-    if (surface->IsPlanar(NULL, BREP_PLANAR_TOL)) {
-	ret = SURFACE_PLANE;
-	goto st_done;
-    }
-    delete surface;
-    surface = in_surface->Duplicate();
-    if (surface->IsSphere(NULL, BREP_SPHERICAL_TOL)) {
-	ret = SURFACE_SPHERE;
-	goto st_done;
-    }
-    delete surface;
-    surface = in_surface->Duplicate();
-    if (surface->IsCylinder(NULL, BREP_CYLINDRICAL_TOL)) {
-	ret = SURFACE_CYLINDER;
-	goto st_done;
-    }
-    delete surface;
-    surface = in_surface->Duplicate();
-    if (surface->IsCone(NULL, BREP_CONIC_TOL)) {
-	ret = SURFACE_CONE;
-	goto st_done;
-    }
-    delete surface;
-    surface = in_surface->Duplicate();
-    if (surface->IsTorus(NULL, BREP_TOROIDAL_TOL)) {
-	ret = SURFACE_TORUS;
-	goto st_done;
-    }
-st_done:
-    delete surface;
-    delete in_surface;
-    return ret;
+    if (orig_surface->IsPlanar(NULL, BREP_PLANAR_TOL))
+	return SURFACE_PLANE;
+    if (orig_surface->IsSphere(NULL, BREP_SPHERICAL_TOL))
+	return SURFACE_SPHERE;
+    if (orig_surface->IsCylinder(NULL, BREP_CYLINDRICAL_TOL))
+	return SURFACE_CYLINDER;
+    if (orig_surface->IsCone(NULL, BREP_CONIC_TOL))
+	return SURFACE_CONE;
+    if (orig_surface->IsTorus(NULL, BREP_TOROIDAL_TOL))
+	return SURFACE_TORUS;
+    return SURFACE_GENERAL;
 }
 
 
@@ -387,20 +585,18 @@ subbrep_bbox(struct subbrep_island_data *obj)
 
 
 /* This routine is used when there is uncertainty about whether a particular
- * solid or combination is to be subtracted or unioned into a parent.  For
- * planar on planar cases, the check is whether every vertex of the candidate
- * solid is either on or one of above/below the shared face plane.  If some
- * vertices are above and some are below, the candidate solid is self
- * intersecting.
- *
- * We've filtered out non-planar connecting loop situations elsewhere in the
- * pipeline - they aren't handled here. */
+ * solid or combination is to be subtracted or unioned into a parent.  Sample
+ * immediately inside the adjoining island faces and compare those points to
+ * the oriented mating-face normal at their shared boundary. */
 int
 subbrep_brep_boolean(struct subbrep_island_data *data)
 {
     const ON_Brep *brep = data->brep;
-    int pos_cnt = 0;
-    int neg_cnt = 0;
+    int local_pos_cnt = 0;
+    int local_neg_cnt = 0;
+    int planar_pos_cnt = 0;
+    int planar_neg_cnt = 0;
+    bool all_mating_faces_planar = true;
 
     /* Top level breps are unions */
     if (data->fil_cnt == 0) return 1;
@@ -408,102 +604,74 @@ subbrep_brep_boolean(struct subbrep_island_data *data)
     std::set<int> island_loops;
     array_to_set(&island_loops, data->island_loops, data->island_loops_cnt);
 
-    // Collecte midpoints from all edges in the island
     ON_3dPointArray mid_points;
     for (int i = 0; i < data->island_loops_cnt; i++) {
 	const ON_BrepLoop *loop = &(brep->m_L[data->island_loops[i]]);
-	for (int ti = 0; ti < loop->m_ti.Count(); ti++) {
-	    const ON_BrepTrim *trim = &(brep->m_T[loop->m_ti[ti]]);
-	    if (trim->m_ei == -1)
-		continue;
-	    const ON_BrepEdge *edge = &(brep->m_E[trim->m_ei]);
-	    ON_3dPoint midpt = edge->EdgeCurveOf()->PointAt(edge->EdgeCurveOf()->Domain().Mid());
-	    mid_points.Append(midpt);
+	for (int trim_index = 0; trim_index < loop->TrimCount(); ++trim_index) {
+	    const ON_BrepTrim *trim = loop->Trim(trim_index);
+	    const ON_BrepEdge *edge = trim ? trim->Edge() : NULL;
+	    if (edge && edge->EdgeCurveOf())
+		mid_points.Append(edge->EdgeCurveOf()->PointAt(edge->EdgeCurveOf()->Domain().Mid()));
 	}
     }
 
-
     for (int i = 0; i < data->fil_cnt; i++) {
 	std::set<int> active_loops;
-	// Get face with inner loop
 	const ON_BrepFace *face = &(brep->m_F[data->fil[i]]);
-	const ON_Surface *surf = face->SurfaceOf();
-	surface_t stype = ((surface_t *)data->face_surface_types)[face->m_face_index];
-	if (stype != SURFACE_PLANE) return -2;
+	const ON_Surface *surface = face->SurfaceOf();
+	const surface_t surface_type = ((surface_t *)data->face_surface_types)[face->m_face_index];
 
 	// An island with both inner and outer loops in a single face
 	// is defined to be self intersecting in this context
 	for (int j = 0; j < face->LoopCount(); j++) {
 	    if (island_loops.find(face->m_li[j]) != island_loops.end()) active_loops.insert(face->m_li[j]);
 	}
-	if (active_loops.size() > 1) return -2;
+	if (active_loops.size() != 1) return -2;
+	classify_mating_loop(&(brep->m_L[*active_loops.begin()]), island_loops, &local_pos_cnt, &local_neg_cnt);
 
-	// Get face plane
+	if (surface_type != SURFACE_PLANE) {
+	    all_mating_faces_planar = false;
+	    continue;
+	}
+
 	ON_Plane face_plane;
-	ON_Surface *ts = surf->Duplicate();
-	(void)ts->IsPlanar(&face_plane, BREP_PLANAR_TOL);
-	delete ts;
-	if (face->m_bRev) face_plane.Flip();
-
-	// For each vertex in the subbrep, determine if it is above, below or on the face
-	for (int j = 0; j < mid_points.Count(); j++) {
-	    double distance = face_plane.DistanceTo(mid_points[j]);
-	    if (distance > BREP_PLANAR_TOL) pos_cnt++;
-	    if (distance < -1*BREP_PLANAR_TOL) neg_cnt++;
+	if (!surface->IsPlanar(&face_plane, BREP_PLANAR_TOL)) {
+	    all_mating_faces_planar = false;
+	    continue;
+	}
+	if (face->m_bRev)
+	    face_plane.Flip();
+	for (int point_index = 0; point_index < mid_points.Count(); ++point_index) {
+	    const double distance = face_plane.DistanceTo(mid_points[point_index]);
+	    if (distance > BREP_PLANAR_TOL) planar_pos_cnt++;
+	    if (distance < -BREP_PLANAR_TOL) planar_neg_cnt++;
 	}
     }
 
-    // If we didn't get *anything* from the edge midpoints, as a last resort try the control
-    // points of the surfaces included in the island via their outer loops.
-    if (!pos_cnt && !neg_cnt) {
-	for (int i = 0; i < data->fil_cnt; i++) {
-	    // Get face with inner loop
-	    const ON_BrepFace *face = &(brep->m_F[data->fil[i]]);
-	    const ON_Surface *surf = face->SurfaceOf();
-	    // Get face plane
-	    ON_Plane face_plane;
-	    ON_Surface *ts = surf->Duplicate();
-	    (void)ts->IsPlanar(&face_plane, BREP_PLANAR_TOL);
-	    delete ts;
-	    if (face->m_bRev) face_plane.Flip();
-
-	    for (int fo = 0; fo < data->fol_cnt; fo++) {
-		const ON_BrepFace *oface = &(brep->m_F[data->fol[fo]]);
-		const ON_Surface *osurf = oface->SurfaceOf();
-		ON_NurbsSurface onsurf;
-		if (!osurf->GetNurbForm(onsurf)) continue;
-		for (int j = 0; j < onsurf.m_cv_count[0]; j++) {
-		    for (int k = 0; k < onsurf.m_cv_count[1]; k++) {
-			ON_3dPoint cp;
-			onsurf.GetCV(j, k, cp);
-			double distance = face_plane.DistanceTo(cp);
-			if (distance > BREP_PLANAR_TOL) pos_cnt++;
-			if (distance < -1*BREP_PLANAR_TOL) neg_cnt++;
-		    }
-		}
-	    }
-	}
-    }
+    if (all_mating_faces_planar && planar_pos_cnt && !planar_neg_cnt) return 1;
+    if (all_mating_faces_planar && planar_neg_cnt && !planar_pos_cnt) return -1;
 
     // Determine what we have.  If we have both pos and neg counts > 0,
     // the proposed brep needs to be broken down further.  all pos
     // counts is a union, all neg counts is a subtraction
-    if (pos_cnt && neg_cnt) return -2;
-    if (pos_cnt) return 1;
-    if (neg_cnt) return -1;
+    if (local_pos_cnt && local_neg_cnt) return -2;
+    if (local_pos_cnt) return 1;
+    if (local_neg_cnt) return -1;
 
     // If we couldn't deduce anything, return zero - caller will have to decide what to do.
     return 0;
 }
 
 
-int
-subbrep_make_brep(struct bu_vls *UNUSED(msgs), struct subbrep_island_data *data)
+ON_Brep *
+subbrep_make_brep_from_loops(const ON_Brep *brep, const int *loops,
+    int loop_count, const int *inner_faces, int inner_face_count,
+    std::map<int, int> *copied_edges)
 {
-    if (data->local_brep) return 0;
-    data->local_brep = ON_Brep::New();
-    const ON_Brep *brep = data->brep;
-    ON_Brep *nbrep = data->local_brep;
+    if (!brep || !loops || loop_count <= 0)
+	return NULL;
+
+    ON_Brep *nbrep = ON_Brep::New();
 
     // We only want the subset of data that is part of this particular
     // subobject - to do that, we need to map elements from their indices in
@@ -514,15 +682,13 @@ subbrep_make_brep(struct bu_vls *UNUSED(msgs), struct subbrep_island_data *data)
     std::map<int, int> vertex_map;
     std::map<int, int> c3_map;
 
-    std::set<int> faces;
     std::set<int> fil;
-    array_to_set(&faces, data->island_faces, data->island_faces_cnt);
-    array_to_set(&fil, data->fil, data->fil_cnt);
+    array_to_set(&fil, const_cast<int *>(inner_faces), inner_face_count);
 
     // Use the set of loops to collect loops, trims, vertices, edges, faces, 2D
     // and 3D curves
-    for (int i = 0; i < data->island_loops_cnt; i++) {
-	const ON_BrepLoop *loop = &(brep->m_L[data->island_loops[i]]);
+    for (int i = 0; i < loop_count; i++) {
+	const ON_BrepLoop *loop = &(brep->m_L[loops[i]]);
 	const ON_BrepFace *face = loop->Face();
 	// Face
 	if (face_map.find(face->m_face_index) == face_map.end()) {
@@ -583,6 +749,9 @@ subbrep_make_brep(struct bu_vls *UNUSED(msgs), struct subbrep_island_data *data)
 		if (edge_map.find(edge->m_edge_index) == edge_map.end()) {
 		    ON_BrepEdge& new_edge = nbrep->NewEdge(nbrep->m_V[v0i], nbrep->m_V[v1i], c3i, NULL, 0);
 		    edge_map[edge->m_edge_index] = new_edge.m_edge_index;
+		    if (copied_edges)
+			(*copied_edges)[edge->m_edge_index] =
+			    new_edge.m_edge_index;
 		}
 		nedge = &(nbrep->m_E[edge_map[edge->m_edge_index]]);
 	    }
@@ -660,7 +829,18 @@ subbrep_make_brep(struct bu_vls *UNUSED(msgs), struct subbrep_island_data *data)
 
     //std::cout << "new brep done: " << bu_vls_addr(data->key) << "\n";
 
-    return 1;
+    return nbrep;
+}
+
+
+int
+subbrep_make_brep(struct bu_vls *UNUSED(msgs), struct subbrep_island_data *data)
+{
+    if (data->local_brep) return 0;
+    data->local_brep = subbrep_make_brep_from_loops(data->brep,
+	data->island_loops, data->island_loops_cnt, data->fil,
+	data->fil_cnt);
+    return data->local_brep ? 1 : 0;
 }
 
 // Local Variables:

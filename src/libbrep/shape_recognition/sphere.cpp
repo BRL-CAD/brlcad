@@ -84,6 +84,61 @@ negative_sphere(const ON_Brep *brep, int face_index, double sph_tol)
     return ret;
 }
 
+static void
+append_unique_plane(ON_SimpleArray<ON_Plane> *planes, const ON_Plane &plane)
+{
+    for (int plane_index = 0; plane_index < planes->Count(); ++plane_index) {
+	const ON_Plane &candidate = (*planes)[plane_index];
+	if (candidate.Normal().IsParallelTo(plane.Normal(), VUNITIZE_TOL) &&
+		fabs(candidate.DistanceTo(plane.Origin())) <= BREP_PLANAR_TOL)
+	    return;
+    }
+    planes->Append(plane);
+}
+
+int
+sph_clipping_planes(struct subbrep_shoal_data *data, ON_SimpleArray<ON_Plane> *planes)
+{
+    std::set<int> shoal_faces;
+    for (int loop_index = 0; loop_index < data->shoal_loops_cnt; ++loop_index)
+	shoal_faces.insert(data->i->brep->m_L[data->shoal_loops[loop_index]].Face()->m_face_index);
+
+    for (int loop_index = 0; loop_index < data->shoal_loops_cnt; ++loop_index) {
+	const ON_BrepLoop *loop = &(data->i->brep->m_L[data->shoal_loops[loop_index]]);
+	for (int trim_index = 0; trim_index < loop->TrimCount(); ++trim_index) {
+	    const ON_BrepEdge *edge = loop->Trim(trim_index)->Edge();
+	    if (!edge)
+		continue;
+	    int found_mating_face = 0;
+		ON_Plane edge_plane;
+		const bool planar_edge = edge->EdgeCurveOf()->IsPlanar(
+		    &edge_plane, BREP_PLANAR_TOL);
+	    for (int edge_trim_index = 0; edge_trim_index < edge->TrimCount(); ++edge_trim_index) {
+		const ON_BrepTrim *adjacent_trim = edge->Trim(edge_trim_index);
+		const ON_BrepFace *adjacent_face = adjacent_trim ? adjacent_trim->Face() : NULL;
+		if (!adjacent_face || shoal_faces.find(adjacent_face->m_face_index) != shoal_faces.end())
+		    continue;
+		found_mating_face = 1;
+		ON_Plane plane;
+		    if (!adjacent_face->SurfaceOf()->IsPlanar(&plane,
+			BREP_PLANAR_TOL)) {
+			/* Planar intersection curves are exact clipping boundaries even
+			 * when the mating face is another analytic surface.  Plane
+			 * orientation is resolved later from points inside the loop. */
+			if (!planar_edge)
+			    return 0;
+			plane = edge_plane;
+		    }
+		append_unique_plane(planes, plane);
+	    }
+	    if (edge->TrimCount() > 1 && !found_mating_face)
+		return 0;
+	}
+    }
+
+    return 1;
+}
+
 
 int
 sph_implicit_plane(const ON_Brep *brep, int ec, int *edges, ON_SimpleArray<ON_Plane> *sph_planes)
@@ -131,7 +186,7 @@ sph_implicit_plane(const ON_Brep *brep, int ec, int *edges, ON_SimpleArray<ON_Pl
 	    const ON_BrepEdge *e2 = &(brep->m_E[e_ind[1]]);
 	    ON_Curve *c2 = e2->EdgeCurveOf()->Duplicate();
 	    ON_Arc a1, a2;
-	    if (c1->IsArc(NULL, &a1, BREP_SPHERICAL_TOL) && c2->IsArc(NULL, &a1, BREP_SPHERICAL_TOL)) {
+	    if (c1->IsArc(NULL, &a1, BREP_SPHERICAL_TOL) && c2->IsArc(NULL, &a2, BREP_SPHERICAL_TOL)) {
 		ON_Circle circ1(a1.StartPoint(), a1.MidPoint(), a1.EndPoint());
 		ON_Circle circ2(a2.StartPoint(), a2.MidPoint(), a2.EndPoint());
 		if ((circ1.Center().DistanceTo(circ2.Center()) > VUNITIZE_TOL) || (!NEAR_ZERO(circ1.Radius() - circ2.Radius(), BREP_SPHERICAL_TOL))) {

@@ -4,200 +4,226 @@
  * Copyright (c) 2020-2026 United States Government as represented by
  * the U.S. Army Research Laboratory.
  *
- * This library is free software; you can redistribute it and/or
- * modify it under the terms of the GNU Lesser General Public License
- * version 2.1 as published by the Free Software Foundation.
+ * This library is free software; you can redistribute it and/or modify
+ * it under the terms of the GNU Lesser General Public License version 2.1
+ * as published by the Free Software Foundation.
  *
- * This library is distributed in the hope that it will be useful, but
+ * This program is distributed in the hope that it will be useful, but
  * WITHOUT ANY WARRANTY; without even the implied warranty of
  * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
  * Lesser General Public License for more details.
  *
- * You should have received a copy of the GNU Lesser General Public
- * License along with this file; see the file named COPYING for more
- * information.
- */
-/** @file torus.cpp
- *
- * Brief description
- *
+ * You should have received a copy of the GNU Lesser General Public License
+ * along with this file; see the file named COPYING for more information.
  */
 
 #include "common.h"
 
-#include <set>
-#include <map>
+#include <limits>
 
-#include "bu/log.h"
-#include "bu/str.h"
-#include "bu/malloc.h"
 #include "shape_recognition.h"
 
-int
-subbrep_is_torus(struct subbrep_object_data *data, fastf_t torus_tol)
+static int
+torus_cylinder_orientation(const struct subbrep_shoal_data *data, const ON_BrepFace *face, const ON_Torus &torus)
 {
-    std::set<int>::iterator f_it;
-    std::set<int> toridal_surfaces;
-    // First, check surfaces.  If a surface is anything other than a sphere,
-    // the verdict is no.
-    for (int i = 0; i < data->faces_cnt; i++) {
-	int f_ind = data->faces[i];
-        int surface_type = (int)GetSurfaceType(data->brep->m_F[f_ind].SurfaceOf(), NULL);
-        switch (surface_type) {
-            case SURFACE_TORUS:
-                toridal_surfaces.insert(f_ind);
-                break;
-            default:
-                return 0;
-                break;
-        }
-    }
+    const double inner_radius = torus.major_radius - torus.minor_radius;
+    const double outer_radius = torus.major_radius + torus.minor_radius;
 
-    // Second, check if all toridal surfaces share the same parameters.
-    ON_Torus torus;
-    ON_Surface *cs = data->brep->m_F[*toridal_surfaces.begin()].SurfaceOf()->Duplicate();
-    cs->IsTorus(&torus, torus_tol);
-    ON_3dPoint n_pt = torus.Center() + torus.plane.Normal();
-    delete cs;
-    for (f_it = toridal_surfaces.begin(); f_it != toridal_surfaces.end(); f_it++) {
-	ON_Torus f_torus;
-	ON_Surface *fcs = data->brep->m_F[(*f_it)].SurfaceOf()->Duplicate();
-	fcs->IsTorus(&f_torus, torus_tol);
-	delete fcs;
-	if (f_torus.Center().DistanceTo(torus.Center()) > torus_tol) return 0;
-	ON_3dPoint fn_pt = f_torus.Center() + f_torus.plane.Normal();
-	if (fn_pt.DistanceTo(n_pt) > torus_tol) return 0;
-	if (!NEAR_ZERO(f_torus.major_radius - torus.major_radius, torus_tol)) return 0;
-	if (!NEAR_ZERO(f_torus.minor_radius - torus.minor_radius, torus_tol)) return 0;
-    }
-
-    data->type = TORUS;
-
-    return 1;
-}
-
-
-/* Return -1 if the torus normals are defining a negative volume,
- * 1 if it is positive, and 0 if there is some other problem */
-int
-negative_torus(struct subbrep_object_data *data, int face_index, double torus_tol) {
-    const ON_Surface *surf = data->brep->m_F[face_index].SurfaceOf();
-    ON_Torus torus;
-    ON_Surface *cs = surf->Duplicate();
-    cs->IsTorus(&torus, torus_tol);
-    delete cs;
-    return -1;
-}
-
-
-int
-torus_csg(struct subbrep_object_data *data, fastf_t torus_tol)
-{
-    std::set<int> planar_surfaces;
-    std::set<int> toridal_surfaces;
-    std::set<int>::iterator f_it;
-    //std::cout << "processing toridal surface: \n";
-    for (int i = 0; i < data->faces_cnt; i++) {
-	int f_ind = data->faces[i];
-        int surface_type = (int)GetSurfaceType(data->brep->m_F[f_ind].SurfaceOf(), NULL);
-        switch (surface_type) {
-            case SURFACE_PLANE:
-		//std::cout << "planar face " << f_ind << "\n";
-                planar_surfaces.insert(f_ind);
-                break;
-            case SURFACE_TORUS:
-		//std::cout << "torus face " << f_ind << "\n";
-                toridal_surfaces.insert(f_ind);
-		break;
-            default:
-		bu_log("what???\n");
-                return 0;
-                break;
-        }
-    }
-    data->params->bool_op = 'u'; // Initialize to union
-
-    // Check for multiple tori.
-    ON_Torus torus;
-    ON_Surface *cs = data->brep->m_F[*toridal_surfaces.begin()].SurfaceOf()->Duplicate();
-    cs->IsTorus(&torus, torus_tol);
-    ON_3dPoint n_pt = torus.Center() + torus.plane.Normal();
-    delete cs;
-    for (f_it = toridal_surfaces.begin(); f_it != toridal_surfaces.end(); f_it++) {
-	ON_Torus f_torus;
-	ON_Surface *fcs = data->brep->m_F[(*f_it)].SurfaceOf()->Duplicate();
-	fcs->IsTorus(&f_torus, torus_tol);
-	delete fcs;
-	if (f_torus.Center().DistanceTo(torus.Center()) > torus_tol) return 0;
-	ON_3dPoint fn_pt = f_torus.Center() + f_torus.plane.Normal();
-	if (fn_pt.DistanceTo(n_pt) > torus_tol) return 0;
-	if (!NEAR_ZERO(f_torus.major_radius - torus.major_radius, torus_tol)) return 0;
-	if (!NEAR_ZERO(f_torus.minor_radius - torus.minor_radius, torus_tol)) return 0;
-    }
-
-    // Categorize edges by whether their planes are parallel to the major
-    // circle plane, perpendicular to it, or neither.  If we have the latter
-    // situation, right now it's too complicated to handle.
-    std::set<int> major_circle_edges;
-    std::set<int> minor_circle_edges;
-    ON_3dVector torus_normal = torus.plane.Normal();
-    for (int i = 0; i < data->edges_cnt; i++) {
-	int ei = data->edges[i];
-	const ON_BrepEdge *edge = &(data->brep->m_E[ei]);
-	ON_Curve *ecv = edge->EdgeCurveOf()->Duplicate();
-	ON_Arc arc;
-	if (ecv->IsArc(NULL, &arc, torus_tol)) {
-	    int categorized = 0;
-	    ON_Plane edge_plane(arc.StartPoint(), arc.MidPoint(), arc.EndPoint());
-	    ON_3dVector ep_normal = torus.plane.Normal();
-	    // TODO - define a sensible constant for this...
-	    if (ep_normal.IsParallelTo(torus_normal, 0.01)) {
-		//std::cout << "major edge: " << ei << "\n";
-		major_circle_edges.insert(ei);
-		categorized = 1;
+    for (int loop_index = 0; loop_index < data->shoal_loops_cnt; ++loop_index) {
+	const ON_BrepLoop *loop = &(data->i->brep->m_L[data->shoal_loops[loop_index]]);
+	for (int trim_index = 0; trim_index < loop->TrimCount(); ++trim_index) {
+	    const ON_BrepEdge *edge = loop->Trim(trim_index)->Edge();
+	    if (!edge)
+		continue;
+	    for (int edge_trim_index = 0; edge_trim_index < edge->TrimCount(); ++edge_trim_index) {
+		const ON_BrepTrim *adjacent_trim = edge->Trim(edge_trim_index);
+		const ON_BrepFace *adjacent_face = adjacent_trim ? adjacent_trim->Face() : NULL;
+		if (!adjacent_face || adjacent_face == face)
+		    continue;
+		ON_Cylinder cylinder;
+		if (!adjacent_face->SurfaceOf()->IsCylinder(&cylinder, BREP_CYLINDRICAL_TOL))
+		    continue;
+		if (fabs(cylinder.circle.radius - inner_radius) <= BREP_CYLINDRICAL_TOL)
+		    return -1;
+		if (fabs(cylinder.circle.radius - outer_radius) <= BREP_CYLINDRICAL_TOL)
+		    return 1;
 	    }
-	    // TODO - define a sensible constant for this...
-	    if (ep_normal.IsPerpendicularTo(torus_normal, 0.01)) {
-		//std::cout << "minor edge: " << ei << "\n";
-		minor_circle_edges.insert(ei);
-		categorized = 1;
-	    }
-	    if (!categorized) {
-		//std::cout << "Edge " << ei << " is neither parallel nor perpendicular to torus - can't handle yet\n";
-		return 0;
-	    }
-
-	} else {
-	    // We've got non-arc edges in a toridal situation - not ready
-	    // to handle this case yet.
-	    //std::cout << "Edge " << ei << " is not an arc - can't handle yet\n";
-	    delete ecv;
-	    return 0;
 	}
     }
 
-    // TODO - we need to determine if the portion of the torus we are working with is using the
-    // inner or outer portion of the torus.  If the surface is facing in towards the center point,
-    // it will be necessary to subtract a tgc sliver from the parent arbn (if there is a parent)
-    // in order to clear the way for the insertion of the toridal volume.  Conversely, if the
-    // surface is facing away from the center, we may need to add a tgc sliver to make up the
-    // difference for a planar insertion.  If there is no planar parent this is not a concern,
-    // but in situations where there is one the preparatory subtraction in particular needs
-    // some thought since it cannot be added to the subcomb dedicated to the torus shape - it
-    // must be subtracted from the arb parent before the subcomb is added.
-    //
-    // NOTE! it will also be important to process all cylindrical and spherical surfaces before
-    // we do the toroidal cases, since the insertion answers are different for toridal volumes
-    // depending on whether or not there is a parent brep
-
-    // If all edge planes are either parallel t  the torus plane or on the same
-    // vertical plane, we have either a full torus or a portion of a torus that
-    // involves the full 360 degree revolution.  If not, we have an arc of the
-    // torus, which may be further trimmed down by torus-plane parallel edges.
-
-    return -1;
+    return 0;
 }
 
+static int
+torus_planar_join(const struct subbrep_shoal_data *data, const ON_BrepFace *face, const ON_Torus &torus, double *height, double *radius)
+{
+    for (int loop_index = 0; loop_index < data->shoal_loops_cnt; ++loop_index) {
+	const ON_BrepLoop *loop = &(data->i->brep->m_L[data->shoal_loops[loop_index]]);
+	for (int trim_index = 0; trim_index < loop->TrimCount(); ++trim_index) {
+	    const ON_BrepEdge *edge = loop->Trim(trim_index)->Edge();
+	    if (!edge)
+		continue;
+	    for (int edge_trim_index = 0; edge_trim_index < edge->TrimCount(); ++edge_trim_index) {
+		const ON_BrepTrim *adjacent_trim = edge->Trim(edge_trim_index);
+		const ON_BrepFace *adjacent_face = adjacent_trim ? adjacent_trim->Face() : NULL;
+		if (!adjacent_face || adjacent_face == face || !adjacent_face->SurfaceOf()->IsPlanar(NULL, BREP_PLANAR_TOL))
+		    continue;
+		const ON_3dPoint point = edge->PointAt(edge->Domain().Mid());
+		ON_3dVector radial = point - torus.Center();
+		*height = radial * torus.plane.Normal();
+		radial -= *height * torus.plane.Normal();
+		*radius = radial.Length();
+		return 1;
+	    }
+	}
+    }
+
+    return 0;
+}
+
+static int
+torus_normal_orientation(const ON_BrepFace *face, const ON_Torus &torus)
+{
+    const ON_Surface *surface = face->SurfaceOf();
+    const double u = surface->Domain(0).Mid();
+    const double v = surface->Domain(1).Mid();
+    ON_3dPoint point;
+    ON_3dVector normal;
+    if (!surface->EvNormal(u, v, point, normal))
+	return 0;
+
+    ON_3dVector radial = point - torus.Center();
+    radial -= (radial * torus.plane.Normal()) * torus.plane.Normal();
+    if (!radial.Unitize())
+	return 0;
+    const ON_3dPoint tube_center = torus.Center() + torus.major_radius * radial;
+    const double orientation = (point - tube_center) * normal;
+    if (NEAR_ZERO(orientation, VUNITIZE_TOL))
+	return 0;
+
+    int sign = (orientation < 0.0) ? -1 : 1;
+    if (face->m_bRev)
+	sign = -sign;
+    return sign;
+}
+
+int
+tor_implicit_params(struct subbrep_shoal_data *data, int face_index)
+{
+    const ON_BrepFace *face = &(data->i->brep->m_F[face_index]);
+    ON_Torus torus;
+    if (!face->SurfaceOf()->IsTorus(&torus, BREP_TOROIDAL_TOL))
+	return -1;
+
+    int orientation = torus_cylinder_orientation(data, face, torus);
+    if (!orientation)
+	orientation = torus_normal_orientation(face, torus);
+    if (!orientation)
+	return -1;
+
+    data->params->csg_type = TORUS;
+    data->params->negative = orientation;
+    data->params->bool_op = (orientation == -1) ? '-' : 'u';
+    BN_VMOVE(data->params->origin, torus.Center());
+    BN_VMOVE(data->params->hv, torus.plane.Normal());
+    data->params->radius = torus.major_radius;
+    data->params->r2 = torus.minor_radius;
+
+    const int sample_intervals = 16;
+    double minimum_height = std::numeric_limits<double>::max();
+    double maximum_height = std::numeric_limits<double>::lowest();
+    for (int loop_index = 0; loop_index < data->shoal_loops_cnt; ++loop_index) {
+	const ON_BrepLoop *loop = &(data->i->brep->m_L[data->shoal_loops[loop_index]]);
+	const ON_BrepFace *sample_face = loop->Face();
+	double minimum_u = std::numeric_limits<double>::max();
+	double maximum_u = std::numeric_limits<double>::lowest();
+	double minimum_v = std::numeric_limits<double>::max();
+	double maximum_v = std::numeric_limits<double>::lowest();
+	for (int trim_index = 0; trim_index < loop->TrimCount(); ++trim_index) {
+	    const ON_BrepTrim *trim = loop->Trim(trim_index);
+	    const ON_3dPoint trim_points[] = {
+		trim->PointAtStart(),
+		trim->PointAt(trim->Domain().Mid()),
+		trim->PointAtEnd()
+	    };
+	    for (const ON_3dPoint &trim_point : trim_points) {
+		minimum_u = std::min(minimum_u, trim_point.x);
+		maximum_u = std::max(maximum_u, trim_point.x);
+		minimum_v = std::min(minimum_v, trim_point.y);
+		maximum_v = std::max(maximum_v, trim_point.y);
+	    }
+	}
+	for (int u_index = 0; u_index <= sample_intervals; ++u_index) {
+	    const double u = minimum_u + (maximum_u - minimum_u) * u_index / sample_intervals;
+	    for (int v_index = 0; v_index <= sample_intervals; ++v_index) {
+		const double v = minimum_v + (maximum_v - minimum_v) * v_index / sample_intervals;
+		const double height = (sample_face->PointAt(u, v) - torus.Center()) * torus.plane.Normal();
+		minimum_height = std::min(minimum_height, height);
+		maximum_height = std::max(maximum_height, height);
+	    }
+        }
+    }
+
+    if (maximum_height - minimum_height > BREP_TOROIDAL_TOL &&
+	(minimum_height > -torus.minor_radius + BREP_TOROIDAL_TOL ||
+	 maximum_height < torus.minor_radius - BREP_TOROIDAL_TOL)) {
+	const ON_3dPoint clip_origin = torus.Center() + minimum_height * torus.plane.Normal();
+	const ON_3dVector clip_height = (maximum_height - minimum_height) * torus.plane.Normal();
+	double join_height = 0.0;
+	double join_radius = 0.0;
+	const int has_planar_join = torus_planar_join(data, face, torus, &join_height, &join_radius);
+	if (orientation == -1) {
+	    const double backing_minimum = (has_planar_join &&
+		join_height > minimum_height + BREP_PLANAR_TOL &&
+		join_height < maximum_height - BREP_PLANAR_TOL) ? join_height : minimum_height;
+	    struct csg_object_params *torus_child;
+	    BU_GET(torus_child, struct csg_object_params);
+	    csg_object_params_init(torus_child, data);
+	    torus_child->csg_id = (*(data->i->obj_cnt))++;
+	    torus_child->csg_type = TORUS;
+	    torus_child->bool_op = 'u';
+	    BN_VMOVE(torus_child->origin, torus.Center());
+	    BN_VMOVE(torus_child->hv, torus.plane.Normal());
+	    torus_child->radius = torus.major_radius;
+	    torus_child->r2 = torus.minor_radius;
+	    bu_ptbl_ins(data->shoal_children, (long *)torus_child);
+
+	    data->params->csg_type = CYLINDER;
+	    VJOIN1(data->params->origin, torus.Center(), backing_minimum, torus.plane.Normal());
+	    VSCALE(data->params->hv, torus.plane.Normal(), maximum_height - backing_minimum);
+	    data->params->radius = torus.major_radius + torus.minor_radius;
+	    data->params->r2 = 0.0;
+	} else {
+	    struct csg_object_params *clip;
+	    BU_GET(clip, struct csg_object_params);
+	    csg_object_params_init(clip, data);
+	    clip->csg_id = (*(data->i->obj_cnt))++;
+	    clip->csg_type = CYLINDER;
+	    clip->bool_op = '+';
+	    BN_VMOVE(clip->origin, clip_origin);
+	    BN_VMOVE(clip->hv, clip_height);
+	    clip->radius = torus.major_radius + torus.minor_radius;
+	    bu_ptbl_ins(data->shoal_children, (long *)clip);
+
+	    if (has_planar_join &&
+		join_height > minimum_height + BREP_PLANAR_TOL &&
+		join_height < maximum_height - BREP_PLANAR_TOL) {
+		struct csg_object_params *middle;
+		BU_GET(middle, struct csg_object_params);
+		csg_object_params_init(middle, data);
+		middle->csg_id = (*(data->i->obj_cnt))++;
+		middle->csg_type = CYLINDER;
+		middle->bool_op = 'u';
+		BN_VMOVE(middle->origin, clip_origin);
+		VSCALE(middle->hv, torus.plane.Normal(), join_height - minimum_height);
+		middle->radius = join_radius;
+		bu_ptbl_ins(data->shoal_children, (long *)middle);
+	    }
+	}
+    }
+
+    return 0;
+}
 
 // Local Variables:
 // tab-width: 8
