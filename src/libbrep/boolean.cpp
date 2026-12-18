@@ -41386,6 +41386,7 @@ struct BooleanUnionEvidence {
     bool snapped_hit = false;
     bool displaced_trim = false;
     bool separated_section = false;
+    bool separated_corner = false;
     bool naked_cycle = false;
 };
 
@@ -41510,6 +41511,11 @@ finalize_boolean_output(ON_Brep *brep, BooleanUnionEvidence *evidence = nullptr,
 		}
 	    }
 	    static const int maximum_reported_naked_edges = 32;
+	    struct OpenEnd {
+		ON_3dPoint point;
+		ON_3dVector tangent;
+	    };
+	    std::map<int, OpenEnd> open_ends;
 	    int reported_naked_edges = 0;
 	    int naked_edge_count = 0;
 	    for (int edge_index = 0; edge_index < brep->m_E.Count();
@@ -41520,6 +41526,24 @@ finalize_boolean_output(ON_Brep *brep, BooleanUnionEvidence *evidence = nullptr,
 		    continue;
 		}
 		++naked_edge_count;
+		// Transverse edges can share a vertex while their curves
+		// still end on different rims. Parallel ends can instead
+		// reflect two partitions of the same edge. Test before
+		// limiting diagnostic output.
+		if (evidence && !evidence->separated_corner && edge.TrimCount() == 1) {
+		    for (int end : {0, 1}) {
+			const double t = edge.Domain()[end];
+			const ON_3dPoint point = edge.PointAt(t);
+			const ON_3dVector tangent = edge.TangentAt(t);
+			if (tangent.IsZero())
+			    continue;
+			const auto previous = open_ends.emplace(edge.m_vi[end], OpenEnd{point, tangent});
+			const OpenEnd &first = previous.first->second;
+			if (!previous.second && first.point.DistanceTo(point) > INTERSECTION_TOL &&
+			    !first.tangent.IsParallelTo(tangent, ANGLE_TOL))
+			    evidence->separated_corner = true;
+		    }
+		}
 		if (!DEBUG_BREP_BOOLEAN && reported_naked_edges >=
 			maximum_reported_naked_edges)
 		{
@@ -45365,7 +45389,8 @@ boolean_in_order(ON_Brep *evaluated_brep, const ON_Brep *brep1,
 	    (unmatched || ambiguous || open_section);
 	const bool refine_rims = operation == BOOLEAN_UNION &&
 	    (evidence.separated_section || rim_pair ||
-	     (open_section && evidence.displaced_trim && failure->ambiguous_edge_matches));
+	     (open_section && (evidence.separated_corner ||
+			       (evidence.displaced_trim && failure->ambiguous_edge_matches))));
 	if (status == BREP_BOOLEAN_INDETERMINATE && (refine_cut || refine_rims)) {
 	    BooleanEvaluationScope refinement(failure, BOOLEAN_REFINED_TRIM_TOL,
 		BOOLEAN_REFINED_TRIM_TOL);

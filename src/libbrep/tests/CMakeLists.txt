@@ -1099,6 +1099,13 @@ foreach(suffix "" _reverse)
     TIMEOUT_SECONDS 120 --require-trim-closure --check-trim-loops
     --require-material-match --ray-tolerance 0.000005
   )
+  # Two edges at one vertex end on different rims. Refining the
+  # section alone loses the short arc between the two crossings.
+  add_brep_boolean_success_case(
+    brep_boolean_rail_contact_ramp${suffix} brep_boolean_rail_contact ramp${suffix}.r
+    TIMEOUT_SECONDS 120 --require-trim-closure --check-trim-loops
+    --require-material-match --ray-tolerance 0.000005
+  )
 endforeach()
 
 # The underside meets the wall at its end. Solving the two shallow
