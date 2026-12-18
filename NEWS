@@ -13,6 +13,7 @@ changes made.  See document footer for additional details.
 --- 202X-XX-XX  Release 7.48.0                                     ---
 ----------------------------------------------------------------------
 
+* fixed duplicate B-Rep cuts at shallow planar joints - Cliff Yapp
 * preserved gaps between trimmed planar B-Rep faces - Cliff Yapp
 * fixed B-Rep joins at partially clipped straight edges - Cliff Yapp
 * preserved narrow B-Rep strips across successive unions - Cliff Yapp

@@ -1101,6 +1101,16 @@ foreach(suffix "" _reverse)
   )
 endforeach()
 
+# The underside meets the wall at its end. Solving the two shallow
+# planes separately gave a second cut 0.001019 mm from the end face.
+foreach(part eave eave_reverse)
+  add_brep_boolean_success_case(
+    brep_boolean_rail_contact_${part} brep_boolean_rail_contact ${part}.r
+    --require-trim-closure --check-trim-loops --require-material-match
+    --ray-tolerance 0.000005
+  )
+endforeach()
+
 # Projecting one roof across its neighbor's partial end contact
 # leaves a 124 mm fold after the second supporting wall is added.
 add_brep_boolean_success_case(

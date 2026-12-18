@@ -27918,6 +27918,108 @@ coplanar_faces_have_expected_orientation(
 }
 
 
+// A shallow intersection can repeat the cut made by the end of a
+// neighboring face. Require that cut to be on the common edge, with
+// the same clipped extent along it. Only the transverse displacement
+// is ill-conditioned, by the reciprocal of the sine of the angle.
+static bool
+covers_shallow_section(const ON_Line &rim, const ON_Line &cut, ON_Line retained,
+    double sine, double roundoff, double limit)
+{
+    if (rim.MinimumDistanceTo(retained.from) > roundoff ||
+	rim.MinimumDistanceTo(retained.to) > roundoff ||
+	retained.Length() <= boolean_ssi_tolerance)
+	return false;
+
+    if (retained.Direction() * cut.Direction() < 0.0)
+	retained.Reverse();
+    const ON_3dVector along = retained.Tangent();
+    for (int end : {0, 1}) {
+	const ON_3dVector delta = cut[end] - retained[end];
+	const double distance = delta.Length();
+	if (fabs(delta * along) > boolean_ssi_tolerance ||
+	    distance >= retained.Length() || distance > limit || distance * sine > roundoff)
+	    return false;
+    }
+    return true;
+}
+
+
+// A plane touching a rim may still need to be split there. Suppress a
+// duplicate only when the adjacent face actually supplies that section.
+// Both incident trims must lift to the same straight model edge.
+static bool
+shallow_rim_section(const SharedSSICurve &section, int side,
+    const ON_SimpleArray<TrimmedFace *> &faces,
+    const ON_ClassArray<SharedSSICurve> &sections)
+{
+    const int wall = section.m_face_index[1 - side];
+    const ON_BrepFace &face = *faces[section.m_face_index[side]]->m_face;
+    const ON_BrepFace &peer = *faces[wall]->m_face;
+    const ON_Surface *surface = face.SurfaceOf(), *other = peer.SurfaceOf();
+    if (surface->Degree(0) != 1 || surface->Degree(1) != 1 ||
+	other->Degree(0) != 1 || other->Degree(1) != 1)
+	return false;
+
+    ON_BoundingBox bounds(face.BoundingBox());
+    bounds.Union(peer.BoundingBox());
+    const double roundoff = boolean_coordinate_roundoff_tolerance(bounds);
+    AffinePlanarSurface a, b;
+    if (!affine_planar_surface_mapping(surface, a, roundoff) ||
+	!affine_planar_surface_mapping(other, b, roundoff))
+	return false;
+    const ON_Plane plane = b.SupportingPlane();
+    const double sine = ON_CrossProduct(a.SupportingPlane().zaxis, plane.zaxis).Length();
+    // A displacement of one model tolerance must be indistinguishable
+    // from roundoff in the normal direction. Exclude parallel planes.
+    if (!(sine > ON_ZERO_TOLERANCE && sine * BN_TOL_DIST <= roundoff))
+	return false;
+
+    BooleanLoopParity::OuterLoop hull;
+    if (!hull.prepare(face) ||
+	hull.in_halfspace(*surface, plane.origin, plane.zaxis, roundoff) ==
+	hull.in_halfspace(*surface, plane.origin, -plane.zaxis, roundoff))
+	return false;
+
+    const ON_Line cut(section.m_curve->PointAtStart(), section.m_curve->PointAtEnd());
+    const ON_BrepLoop *loop = face.OuterLoop();
+    for (int i = 0; i < loop->TrimCount(); ++i) {
+	const ON_BrepTrim *trim = loop->Trim(i);
+	const ON_BrepEdge *edge = trim->Edge();
+	if (!edge || edge->TrimCount() != 2 || edge->Degree() != 1 || edge->SpanCount() != 1)
+	    continue;
+	const ON_Line rim(edge->PointAtStart(), edge->PointAtEnd());
+	if (fabs(plane.DistanceTo(rim.from)) > roundoff || fabs(plane.DistanceTo(rim.to)) > roundoff)
+	    continue;
+	const ON_BrepTrim *mate = edge->Trim(edge->Trim(0) == trim ? 1 : 0);
+	AffinePlanarSurface end;
+	if (!mate || !affine_planar_surface_mapping(mate->SurfaceOf(), end, roundoff) ||
+	    end.SupportingPlane().zaxis.IsParallelTo(plane.zaxis, ANGLE_TOL))
+	    continue;
+	const auto follows = [&](const ON_BrepTrim &use) {
+	    return use.Degree() == 1 && use.SpanCount() == 1 &&
+		boolean_trim_endpoint_gap(use, *edge, 0) <= roundoff &&
+		boolean_trim_endpoint_gap(use, *edge, 1) <= roundoff;
+	};
+	if (!follows(*trim) || !follows(*mate))
+	    continue;
+	for (int j = 0; j < sections.Count(); ++j) {
+	    const SharedSSICurve &candidate = sections[j];
+	    const ON_Curve *curve = candidate.m_curve;
+	    if (candidate.m_face_index[1 - side] != wall ||
+		faces[candidate.m_face_index[side]]->m_face != mate->Face() ||
+		!curve || curve->Degree() != 1 || curve->SpanCount() != 1)
+		continue;
+	    const ON_Line retained(curve->PointAtStart(), curve->PointAtEnd());
+	    if (covers_shallow_section(rim, cut, retained, sine, roundoff,
+		    boolean_model_repair_tolerance(bounds)))
+		return true;
+	}
+    }
+    return false;
+}
+
+
 // When a shallow wall ends at a coplanar join, its intersection with
 // the opposite cap can reproduce the entire rim edge. The union already
 // partitions the two caps using their original loops. Splitting again
@@ -30856,6 +30958,15 @@ get_evaluated_faces(
     }
 
     remove_shared_face_boundary_ssi_curves(shared_curves, original_faces);
+    if (operation == BOOLEAN_UNION) {
+	for (int i = shared_curves.Count() - 1; i >= 0; --i) {
+	    const SharedSSICurve &section = shared_curves[i];
+	    if (section.m_curve && section.m_curve->Degree() == 1 && section.m_curve->SpanCount() == 1 &&
+		(shallow_rim_section(section, 0, original_faces, shared_curves) ||
+		 shallow_rim_section(section, 1, original_faces, shared_curves)))
+		shared_curves.Remove(i);
+	}
+    }
     if (operation == BOOLEAN_UNION || operation == BOOLEAN_DIFF) {
 	for (int i = coplanar_pairs.Count() - 1; i >= 0; --i) {
 	    if (split_crossing_caps(coplanar_pairs[i], original_faces, shared_curves, operation))
