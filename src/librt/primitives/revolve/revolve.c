@@ -926,16 +926,85 @@ revolve_curve_hits(struct hit *hits, size_t *hit_count,
 }
 
 
-/* Apply the even/odd rule to the exact prepared spans.  Root de-duplication
- * prevents shared Bezier endpoints from being counted twice, and roots with
- * zero vertical tangent are ignored because touching a scanline does not
- * cross the profile boundary. */
+/* Account for the implicit lines that close open profile chains.  Distinct
+ * endpoint heights close through the revolve axis; endpoints at the same
+ * height close directly to one another.  The latter are horizontal and do
+ * not alter an ordinary horizontal-ray crossing count, but all closure
+ * segments still need explicit boundary tests. */
+static size_t
+revolve_profile_closure_crossings(const struct revolve_specific *revolve,
+	const point2d_t point, fastf_t distance_tolerance, int *on_boundary)
+{
+    size_t crossing_count = 0;
+
+    *on_boundary = 0;
+
+    for (size_t endpoint_index = 0;
+	    endpoint_index + 1 < revolve->skt->vert_count &&
+	    revolve->ends[endpoint_index] != -1 &&
+	    revolve->ends[endpoint_index + 1] != -1;
+	    endpoint_index += 2) {
+	const point2d_t *first =
+	    &revolve->skt->verts[revolve->ends[endpoint_index]];
+	const point2d_t *second =
+	    &revolve->skt->verts[revolve->ends[endpoint_index + 1]];
+	const fastf_t minimum_height = FMIN((*first)[Y], (*second)[Y]);
+	const fastf_t maximum_height = FMAX((*first)[Y], (*second)[Y]);
+
+	if (NEAR_EQUAL((*first)[Y], (*second)[Y], distance_tolerance)) {
+	    const fastf_t minimum_radius = FMIN((*first)[X], (*second)[X]);
+	    const fastf_t maximum_radius = FMAX((*first)[X], (*second)[X]);
+	    if (fabs(point[Y] - (*first)[Y]) <= distance_tolerance &&
+		point[X] >= minimum_radius - distance_tolerance &&
+		point[X] <= maximum_radius + distance_tolerance) {
+		*on_boundary = 1;
+		return 0;
+	    }
+	    continue;
+	}
+
+	const point2d_t *endpoints[2] = {first, second};
+	for (size_t endpoint = 0; endpoint < 2; ++endpoint) {
+	    const fastf_t minimum_radius = FMIN(0.0, (*endpoints[endpoint])[X]);
+	    const fastf_t maximum_radius = FMAX(0.0, (*endpoints[endpoint])[X]);
+	    if (fabs(point[Y] - (*endpoints[endpoint])[Y]) <=
+		    distance_tolerance &&
+		point[X] >= minimum_radius - distance_tolerance &&
+		point[X] <= maximum_radius + distance_tolerance) {
+		*on_boundary = 1;
+		return 0;
+	    }
+	}
+	if (fabs(point[X]) <= distance_tolerance &&
+	    point[Y] >= minimum_height - distance_tolerance &&
+	    point[Y] <= maximum_height + distance_tolerance) {
+	    *on_boundary = 1;
+	    return 0;
+	}
+	if (point[X] < 0.0 && point[Y] >= minimum_height &&
+	    point[Y] < maximum_height)
+	    ++crossing_count;
+    }
+    return crossing_count;
+}
+
+
+/* Apply the even/odd rule to the exact prepared spans and implicit closure.
+ * Root de-duplication prevents shared Bezier endpoints from being counted
+ * twice, and roots with zero vertical tangent are ignored because touching a
+ * scanline does not cross the profile boundary. */
 static int
 revolve_profile_contains(const struct revolve_specific *revolve,
     const point2d_t point, fastf_t distance_tolerance)
 {
     fastf_t crossings[MAX_HITS];
     size_t crossing_count = 0;
+    int on_closure = 0;
+    const size_t closure_crossings = revolve_profile_closure_crossings(
+	revolve, point, distance_tolerance, &on_closure);
+
+    if (on_closure)
+	return 1;
 
     for (size_t curve_index = 0;
 	    curve_index < revolve->skt->curve.count; ++curve_index) {
@@ -1052,7 +1121,7 @@ revolve_profile_contains(const struct revolve_specific *revolve,
 	    }
 	}
     }
-    return (int)(crossing_count % 2);
+    return (int)((crossing_count + closure_crossings) % 2);
 }
 
 

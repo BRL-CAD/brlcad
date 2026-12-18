@@ -93,6 +93,8 @@ brlcad_addexec(rt_revolve_bbox revolve_bbox.c ${RT_TEST_LIBS} TEST)
 brlcad_add_test(NAME rt_revolve_bbox COMMAND rt_revolve_bbox)
 brlcad_addexec(rt_revolve_shot revolve_shot.c ${RT_TEST_LIBS} TEST)
 brlcad_add_test(NAME rt_revolve_shot COMMAND rt_revolve_shot)
+brlcad_addexec(rt_revolve_brep revolve_brep.cpp "librt;libbrep;libbu;${M_LIBRARY}" TEST)
+brlcad_add_test(NAME rt_revolve_brep COMMAND rt_revolve_brep)
 brlcad_addexec(rt_extrude_bezier extrude_bezier.cpp "librt;libwdb;libbrep;libbu;${M_LIBRARY}" TEST)
 brlcad_add_test(NAME rt_extrude_bezier COMMAND rt_extrude_bezier)
 brlcad_addexec(rt_extrude_bench extrude_bench.c "librt;libwdb;libbu;${M_LIBRARY}" NO_INSTALL)
@@ -310,6 +312,7 @@ set(
   primitive_brep.cpp
   reprep_prune.c
   revolve_bbox.c
+  revolve_brep.cpp
   revolve_shot.c
   rt_datum.c
   rt_perturb.c
