@@ -2065,6 +2065,17 @@ add_brep_boolean_success_case(
   TIMEOUT_SECONDS 120
 )
 
+# A narrow return visits the same arrangement node twice. The
+# transition across the removed wall and the return must both survive.
+# Extending the adjacent cap moves the first hit by 0.00003052 mm.
+add_brep_boolean_success_case(
+  brep_boolean_return_clearance_splice brep_boolean_return_clearance splice.r
+  --require-faces 15 --require-trim-closure --check-trim-loops
+  --require-material-match --ray-tolerance 0.000005
+  --require-interval 8800,214,1867,1,0,0,4.76516723633,6.76512049543
+  TIMEOUT_SECONDS 90
+)
+
 # The recesses start on opposite sides of the bottom plane within
 # roundoff. Shoot along the step between their upper faces.
 add_brep_boolean_fixture(brep_boolean_planar_step)

@@ -12987,6 +12987,7 @@ public:
 	};
 
 	CurveSegment segment;
+	size_t source_next = UNSET_EDGE;
 	size_t paired_edge;
 	size_t coincident_group;
 	size_t next_edge;
@@ -13018,11 +13019,13 @@ public:
     void
     Add(const std::multiset<CurveSegment> &segments)
     {
-	for (std::multiset<CurveSegment>::const_iterator segment =
-	     segments.begin(); segment != segments.end(); ++segment)
-	{
-	    edges.push_back(Edge(*segment));
+	const size_t first = edges.size();
+	for (const auto &segment : segments) {
+	    edges.emplace_back(segment);
+	    edges.back().source_next = edges.size();
 	}
+	if (edges.size() > first)
+	    edges.back().source_next = first;
     }
 
     void
@@ -13254,6 +13257,50 @@ struct BooleanNodeEdges {
 		classified = false;
 	}
 	return true;
+    }
+
+    // A shared wall removed from both loops joins the predecessor on
+    // one loop to the successor on the other. A narrow return may
+    // visit the same node on its way back. Keep its own source order
+    // if every selected edge has an unambiguous continuation.
+    bool SplicedPairs(const BooleanArrangement &arrangement, std::vector<size_t> &matches) const
+    {
+	if (!classified || incoming.size() < 2)
+	    return false;
+	const auto &edges = arrangement.edges;
+	std::set<size_t> available(outgoing.begin(), outgoing.end());
+	bool spliced = false;
+	for (size_t index : incoming) {
+	    const auto &in = edges[index];
+	    if (in.segment.reversed || in.source_next >= edges.size())
+		return false;
+	    size_t next = in.source_next;
+	    const auto &wall = edges[next];
+	    if (!wall.selected) {
+		if (wall.paired_edge >= edges.size() || wall.segment.reversed ||
+		    !wall.segment.from.HasSameTopologyNode(in.segment.to))
+		    return false;
+		const auto &mate = edges[wall.paired_edge];
+		if (mate.selected || mate.segment.reversed ||
+		    wall.segment.from.HasSameTopologyNode(wall.segment.to) ||
+		    !mate.segment.to.HasSameTopologyNode(wall.segment.from) ||
+		    !mate.segment.from.HasSameTopologyNode(wall.segment.to))
+		    return false;
+		// Pairing within a larger coincident group can depend
+		// on insertion order. Require a unique opposite edge.
+		for (const auto &other : edges) {
+		    if (other.coincident_group == wall.coincident_group &&
+			&other != &wall && &other != &mate)
+			return false;
+		}
+		next = mate.source_next;
+		spliced = true;
+	    }
+	    if (!available.erase(next) || edges[next].segment.reversed)
+		return false;
+	    matches.push_back(next);
+	}
+	return spliced;
     }
 
     // Only accept a bijection. A genuine branch needs the material test.
@@ -13695,32 +13742,27 @@ build_arrangement_transitions(BooleanArrangement &arrangement,
 	    match_returning_paths(arrangement, node->first, node->second))
 	    continue;
 
-	bool missing_candidate = false;
-	for (size_t incoming_index = 0; incoming_index < edge_count;
-	     ++incoming_index)
-	{
-	    if (incoming_candidate_counts[incoming_index] != 0) {
+	// Sampling can miss a narrow sector at a shared wall. Only
+	// consult the source loops if the material test has no match.
+	const auto missing = [](const std::vector<size_t> &counts) {
+	    return std::find(counts.begin(), counts.end(), 0) != counts.end();
+	};
+	if (missing(incoming_candidate_counts) || missing(outgoing_candidate_counts)) {
+	    matches.clear();
+	    if (edges.SplicedPairs(arrangement, matches)) {
+		for (size_t i = 0; i < edge_count; ++i)
+		    arrangement.edges[incoming_edges[i]].next_edge = matches[i];
 		continue;
 	    }
-	    missing_candidate = true;
-	    bu_log("loop_boolean: unmatched incoming edge %zu at node %zu has "
-		"no eligible outgoing transition.\n",
-		incoming_edges[incoming_index], node->first);
-	}
-	for (size_t outgoing_index = 0; outgoing_index < edge_count;
-	     ++outgoing_index)
-	{
-	    if (outgoing_candidate_counts[outgoing_index] != 0) {
-		continue;
+	    for (size_t i = 0; i < edge_count; ++i) {
+		if (!incoming_candidate_counts[i])
+		    bu_log("loop_boolean: unmatched incoming edge %zu at node %zu has "
+			"no eligible outgoing transition.\n", incoming_edges[i], node->first);
+		if (!outgoing_candidate_counts[i])
+		    bu_log("loop_boolean: unmatched outgoing edge %zu at node %zu has "
+			"no eligible incoming transition.\n", outgoing_edges[i], node->first);
 	    }
-	    missing_candidate = true;
-	    bu_log("loop_boolean: unmatched outgoing edge %zu at node %zu has "
-		"no eligible incoming transition.\n",
-		outgoing_edges[outgoing_index], node->first);
-	}
-	if (missing_candidate) {
-	    report_arrangement_transition_failure(arrangement,
-		incoming_edges.front(),
+	    report_arrangement_transition_failure(arrangement, incoming_edges.front(),
 		"no complete set of material-bounding transitions exists");
 	    return false;
 	}
@@ -25915,8 +25957,10 @@ construct_loops_from_arrangement(BooleanArrangement &arrangement,
 	    current_edge = successor;
 	    loop_edges.push_back(current_edge);
 	    visited_edges.insert(current_edge);
-	    closed = start.HasSameTopologyNode(
-		arrangement.edges[current_edge].segment.to);
+	    // A cycle may pass through its starting node more than
+	    // once. Only its assigned predecessor can close it.
+	    closed = arrangement.edges[current_edge].next_edge == first_edge &&
+		start.HasSameTopologyNode(arrangement.edges[current_edge].segment.to);
 	}
 
 	ON_SimpleArray<ON_Curve *> loop;
