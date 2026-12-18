@@ -227,13 +227,23 @@ bezier_span_twice_area(const struct rt_sketch_bezier_span *span)
 }
 
 
-static bool
-arc_parameters(point2d_t center, fastf_t *radius, fastf_t *start_angle,
+extern "C" int
+rt_sketch_arc_parameters(point2d_t center, fastf_t *radius,
+    fastf_t *start_angle,
     fastf_t *sweep_angle, const struct rt_sketch_internal *sketch,
     const struct carc_seg *segment)
 {
+    if (!center || !radius || !start_angle || !sweep_angle || !sketch ||
+	!sketch->verts || !segment || segment->start < 0 ||
+	segment->end < 0 || (size_t)segment->start >= sketch->vert_count ||
+	(size_t)segment->end >= sketch->vert_count ||
+	!isfinite(segment->radius))
+	return 0;
     const point2d_t *start = &sketch->verts[segment->start];
     const point2d_t *end = &sketch->verts[segment->end];
+    if (!isfinite((*start)[X]) || !isfinite((*start)[Y]) ||
+	!isfinite((*end)[X]) || !isfinite((*end)[Y]))
+	return 0;
     fastf_t end_angle;
 
     if (segment->radius < 0.0) {
@@ -281,7 +291,7 @@ arc_parameters(point2d_t center, fastf_t *radius, fastf_t *start_angle,
 
     *start_angle = atan2((*start)[Y] - center[Y],
 	(*start)[X] - center[X]);
-    return *radius > SMALL_FASTF;
+    return isfinite(*radius) && *radius > SMALL_FASTF;
 }
 
 
@@ -296,7 +306,8 @@ arc_twice_area(const struct rt_sketch_internal *sketch,
     fastf_t start_angle;
     fastf_t angle;
 
-    if (!arc_parameters(center, &radius, &start_angle, &angle, sketch,
+    if (!rt_sketch_arc_parameters(center, &radius, &start_angle, &angle,
+	    sketch,
 	    segment))
 	return V2CROSS(*start, *end);
 
@@ -690,7 +701,8 @@ rt_sketch_segment_to_beziers(struct rt_sketch_bezier_curve *result,
 	if (arc_segment->start < 0 || arc_segment->end < 0 ||
 	    (size_t)arc_segment->start >= sketch->vert_count ||
 	    (size_t)arc_segment->end >= sketch->vert_count ||
-	    !arc_parameters(center, &radius, &start_angle, &sweep_angle,
+	    !rt_sketch_arc_parameters(center, &radius, &start_angle,
+		&sweep_angle,
 		sketch, arc_segment))
 	    goto fail;
 

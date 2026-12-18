@@ -96,6 +96,16 @@ RT_EXPORT extern int rt_sketch_segment_to_beziers(
 	const struct rt_sketch_internal *sketch,
 	size_t segment_index);
 
+/** Recover the exact center, radius, and directed angular interval of a
+ * circular sketch segment. */
+RT_EXPORT extern int rt_sketch_arc_parameters(
+	point2d_t center,
+	fastf_t *radius,
+	fastf_t *start_angle,
+	fastf_t *sweep_angle,
+	const struct rt_sketch_internal *sketch,
+	const struct carc_seg *segment);
+
 /** Release all storage owned by a mapped Bezier curve and reset it. */
 RT_EXPORT extern void rt_sketch_bezier_curve_free(
 	struct rt_sketch_bezier_curve *curve);

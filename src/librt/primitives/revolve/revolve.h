@@ -33,6 +33,15 @@
 
 
 /* ray tracing form of solid, including precomputed terms */
+struct revolve_conic {
+    int valid;
+    point2d_t center;
+    fastf_t radius;
+    fastf_t start_angle;
+    fastf_t sweep_angle;
+};
+
+
 struct revolve_specific {
     point_t		v3d;	/**< @brief vertex in 3d space  */
     vect_t		zUnit;	/**< @brief revolve axis in 3d space, y axis */
@@ -43,6 +52,7 @@ struct revolve_specific {
     char		*sketch_name;	/**< @brief name of sketch */
     struct rt_sketch_internal *skt;	/**< @brief pointer to sketch */
     struct rt_sketch_bezier_curve *curves; /**< @brief prepared profile spans */
+    struct revolve_conic *conics; /**< @brief prepared circular segments */
     int			*ends;	/**< @brief indices of points at end of continuous path */
     fastf_t		bounds[4];	/**< @brief 2D sketch bounds  */
 };

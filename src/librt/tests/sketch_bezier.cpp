@@ -217,6 +217,25 @@ check_segment_mapping(void)
     int failures = 0;
 
     initialize_sketch(&sketch, vertices, 2, segments, reverse, 1);
+    point2d_t recovered_center;
+    fastf_t recovered_radius = 0.0;
+    fastf_t recovered_start = 0.0;
+    fastf_t recovered_sweep = 0.0;
+    if (!rt_sketch_arc_parameters(recovered_center, &recovered_radius,
+	    &recovered_start, &recovered_sweep, &sketch, &circle)) {
+	bu_log("ERROR: full circle parameters were not recovered\n");
+	return 1;
+    }
+    failures += check_near("mapped circle center x", recovered_center[X],
+	center[X], TEST_TOLERANCE);
+    failures += check_near("mapped circle center y", recovered_center[Y],
+	center[Y], TEST_TOLERANCE);
+    failures += check_near("mapped circle radius", recovered_radius, radius,
+	TEST_TOLERANCE);
+    failures += check_near("mapped circle start", recovered_start, 0.0,
+	TEST_TOLERANCE);
+    failures += check_near("mapped circle sweep", recovered_sweep, M_2PI,
+	TEST_TOLERANCE);
     if (rt_sketch_segment_to_beziers(&mapped, &sketch, 0) ||
 	mapped.count != 4) {
 	bu_log("ERROR: full circle did not map to four Bezier spans\n");
