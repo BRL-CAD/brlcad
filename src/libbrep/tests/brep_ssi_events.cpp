@@ -1207,6 +1207,32 @@ check_reflected_strips()
 	    return 1;
     }
 
+    // A stationary end can turn back after dehomogenization.
+    // Here the return stays above y = 0 on both rails.
+    ON_NurbsSurface rounded(first);
+    const double past_end = std::nextafter(1.0, 2.0);
+    if (!rounded.SetCV(1, 1, ON_3dPoint(past_end, 4, 6)))
+	return 1;
+    second = rounded;
+    if (!second.Transform(mirror) ||
+	!reflected_strip_plane(rounded, second, ON_ZERO_TOLERANCE, plane))
+	return 1;
+
+    // Move the turn to u = 0.9, with y = 4u + 4v - 4. At v = 0.1
+    // the points u = 0.85 and 0.95 are mirror images off the plane.
+    ON_NurbsSurface fold(first);
+    const double x[] = {0, 1.125, 1};
+    for (int j = 0; j < 2; ++j) {
+	for (int i = 0; i < 3; ++i) {
+	    if (!fold.SetCV(i, j, ON_3dPoint(x[i], 2 * i + 4 * j - 4, 6 * j)))
+		return 1;
+	}
+    }
+    second = fold;
+    if (!second.Transform(mirror) ||
+	reflected_strip_plane(fold, second, ON_ZERO_TOLERANCE, plane))
+	return 1;
+
     // Fold the projection back on itself. The whole lower rail now
     // coincides in reverse order, including points outside the plane.
     for (int j = 0; j < 2; ++j) {

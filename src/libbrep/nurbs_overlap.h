@@ -296,7 +296,7 @@ closed_ruled_rim(const ON_Surface &surface, const ON_Curve &trim,
 
 // A reflected pair may have additional crossings away from the
 // reflection plane. Exclude these by showing that the projection
-// of the shared parameterization onto that plane is one-to-one.
+// onto that plane is one-to-one wherever reflected points can meet.
 inline bool
 reflected_strip_plane(const ON_NurbsSurface &a, const ON_NurbsSurface &b,
     double roundoff, ON_Plane &plane)
@@ -337,24 +337,60 @@ reflected_strip_plane(const ON_NurbsSurface &a, const ON_NurbsSurface &b,
     // Parallel rail planes make height determine a unique ruling
     // parameter. The control polygon in each of those planes must
     // project in the same direction, allowing a stationary endpoint.
-    const auto ordered_projection = [&](const Rails &rails) {
+    const auto ordered_projection = [&](const Rails &rails, const ON_NurbsSurface &wall) {
 	const ON_3dVector normal = plane.Normal();
 	ON_3dVector height = ON_CrossProduct(normal, rails[0][2] - rails[0][0]);
 	if (!height.Unitize() || std::fabs((rails[1][0] - rails[0][0]) * height) <= roundoff)
 	    return false;
 	const ON_3dVector along = ON_CrossProduct(height, normal);
+	double span = DBL_MAX;
 	for (const auto &row : rails) {
-	    if ((row[2] - row[0]) * along <= roundoff)
-		return false;
+	    span = std::min(span, (row[2] - row[0]) * along);
 	    for (int i = 1; i < 3; ++i) {
-		if (std::fabs((row[i] - row[0]) * height) > roundoff ||
-		    (row[i] - row[i - 1]) * along < 0.0)
+		if (std::fabs((row[i] - row[0]) * height) > roundoff)
+		    return false;
+	    }
+	}
+	if (!(span > roundoff))
+	    return false;
+
+	// At fixed height a quadratic can repeat a projected value
+	// only beyond an endpoint. A stationary end can overshoot
+	// slightly after trimming. Prove the entire return lies on
+	// one side of the mirror, so it cannot meet its reflection.
+	for (int end : {0, 2}) {
+	    const ON_3dVector outward = end ? along : -along;
+	    double excess = 0.0;
+	    for (const auto &row : rails)
+		excess = std::max(excess, (row[1] - row[end]) * outward);
+	    if (excess <= 0.0)
+		continue;
+
+	    // In Bernstein coordinates measured from this end, a
+	    // point beyond it satisfies 2 w1 excess >= s w2 span,
+	    // where s = t/(1-t). Bound the signed distance numerator
+	    // for every such s and every interpolation of the rails.
+	    const int far = 2 - end;
+	    const double w0 = wall.Weight(end, 0), w1 = wall.Weight(1, 0);
+	    const double w2 = wall.Weight(far, 0);
+	    const double limit = 2.0 * w1 * excess / (w2 * span);
+	    if (!std::isfinite(limit))
+		return false;
+	    const double side = plane.DistanceTo(rails[0][end]) > 0.0 ? 1.0 : -1.0;
+	    for (const auto &row : rails) {
+		const auto clearance = [&](int i) {
+		    return side * plane.DistanceTo(row[i]) - roundoff;
+		};
+		const double lower = w0 * clearance(end) +
+		    2.0 * w1 * limit * std::min(0.0, clearance(1)) +
+		    w2 * limit * limit * std::min(0.0, clearance(far));
+		if (!(lower > 0.0))
 		    return false;
 	    }
 	}
 	return true;
     };
-    if (!ordered_projection(first) && !ordered_projection(second))
+    if (!ordered_projection(first, a) && !ordered_projection(second, b))
 	return false;
 
     // A trim can change the rational weights. Bound the discrepancy
