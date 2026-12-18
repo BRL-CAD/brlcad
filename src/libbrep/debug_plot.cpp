@@ -40,6 +40,7 @@
 #include "vmath.h"
 #include "debug_plot.h"
 #include "brep_except.h"
+#include "boolean_gap.h"
 
 static unsigned char surface1_color[] = {0, 0, 62};
 static unsigned char surface2_color[] = {62, 0, 0};
@@ -58,6 +59,35 @@ static unsigned char rejected_outerloop_color[] = {0, 62, 0};
 static unsigned char rejected_innerloop_color[] = {62, 0, 0};
 
 thread_local DebugPlot *DebugPlot::current = nullptr;
+
+
+// Two faces can agree on the magnitude of an endpoint gap and still
+// give opposite cuts. Keep the three positions, including the exact
+// neighbors needed to tell which side of a shared vertex moved.
+static void
+plot_input_corners(std::ostream &out, const char *side, const ON_Brep &brep, int face_offset)
+{
+    for (int i = 0; i < brep.m_T.Count(); ++i) {
+	const ON_BrepTrim &trim = brep.m_T[i];
+	const ON_BrepEdge *edge = trim.Edge();
+	if (trim.m_trim_index < 0 || !edge || !trim.SurfaceOf())
+	    continue;
+	for (int end : {0, 1}) {
+	    const ON_BrepVertex *vertex = trim.Vertex(end);
+	    if (!vertex)
+		continue;
+	    const ON_3dPoint point = vertex->Point();
+	    const ON_3dPoint model = boolean_trim_edge_endpoint(trim, *edge, end);
+	    const ON_3dPoint lift = boolean_lifted_trim_endpoint(trim, end);
+	    out << side << ',' << face_offset + trim.FaceIndexOf() << ',' << trim.m_li
+		<< ',' << i << ',' << end << ',' << trim.m_ei << ',' << trim.m_bRev3d
+		<< ',' << vertex->m_vertex_index << ',' << vertex->m_tolerance
+		<< ',' << point.x << ',' << point.y << ',' << point.z
+		<< ',' << model.x << ',' << model.y << ',' << model.z
+		<< ',' << lift.x << ',' << lift.y << ',' << lift.z << '\n';
+	}
+    }
+}
 
 
 BooleanPlotScope::BooleanPlotScope(const ON_Brep *a, const ON_Brep *b, int operation)
@@ -116,6 +146,17 @@ BooleanPlotScope::BooleanPlotScope(const ON_Brep *a, const ON_Brep *b, int opera
 	"stage,edge,uses,trim,face,source,loop,v0,v1,reverse_trim,reverse_face,"
 	"x0,y0,z0,x1,y1,z1,gap0,gap1,vertex_gap0,vertex_gap1,"
 	"support_key,origin_key,section,span0,span1,trace_only");
+    std::ofstream corners;
+    csv(corners, "corners",
+	"side,face,loop,trim,end,edge,reverse_trim,vertex,tolerance,"
+	"vx,vy,vz,ex,ey,ez,tx,ty,tz");
+    if (corners && a && b) {
+	plot_input_corners(corners, "left", *a, 0);
+	plot_input_corners(corners, "right", *b, a->m_F.Count());
+	corners.close();
+	if (!corners)
+	    bu_log("Error writing Boolean input corners\n");
+    }
     plot->Surfaces(a, b);
     DebugPlot::current = plot.get();
     bu_log("Boolean evaluation %lu trace %s.dplot\n", call, prefix.c_str());

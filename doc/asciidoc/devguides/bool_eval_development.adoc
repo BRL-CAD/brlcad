@@ -843,10 +843,25 @@ Omit the filter to record all attempts. A retry may change the operand order or 
 A shortcut that bypasses the evaluator produces no trace.
 Leave `LIBBREP_DPLOT` unset for normal use, particularly for batch conversions and timing comparisons.
 
-For each selected call, the evaluator writes `bool_<pid>_<call>_<time>.dplot`, the associated `.plot3` wireframes, and the `.dplot.pairs`, `.dplot.loops`, `.dplot.clips.csv`, `.dplot.sections.csv`, `.dplot.probes.csv` and `.dplot.edges.csv` files.
+For each selected call, the evaluator writes `bool_<pid>_<call>_<time>.dplot`, the associated `.plot3` wireframes, and the `.dplot.pairs`, `.dplot.loops`, `.dplot.corners.csv`, `.dplot.clips.csv`, `.dplot.sections.csv`, `.dplot.probes.csv` and `.dplot.edges.csv` files.
 Keep each set together. In the examples below, substitute the generated log path for `bool1.dplot`.
 The loop records are flushed as the evaluation proceeds, so you can inspect completed arrangements even if a later stage fails.
 The surface and face log is written when the attempt exits.
+
+===== Checking an input corner
+
+When an intersection stops short of a corner, look up the face in `bool1.dplot.corners.csv`.
+The evaluator records both ends of each input trim with an edge before intersecting the faces.
+The face numbers match the section trace. Other indices are local to the operand named by `side`.
+Group rows by `side` and `vertex` to see every incident edge use, including those on neighboring faces.
+
+* `vx,vy,vz` give the shared vertex and `tolerance` is its stored model tolerance. A negative value means unset.
+* `ex,ey,ez` give the point on the model edge and `tx,ty,tz` give the trim endpoint evaluated on its surface.
+* `end` is 0 at the start of the trim and 1 at its end. Both points are in trim order, even when `reverse_trim` is 1.
+
+Compare the directions of the displacements as well as their lengths.
+If both edge curves meet the vertex but the two trims on one face meet elsewhere, check where the trims on the opposite faces land.
+Compare these input positions with the incoming section endpoints before investigating edge stitching.
 
 ===== Diagnosing a clipped intersection
 
