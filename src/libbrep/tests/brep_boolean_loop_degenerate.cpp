@@ -1059,6 +1059,16 @@ check_crescent_direction()
 	bu_log("Uneven knot spacing reversed a thin Boolean loop\n");
 	return 1;
     }
+    // The same parabola can traverse half its length in the first
+    // 1/129 of its parameter domain, before the first quadrature node.
+    const double speed_ratio = 128.0;
+    if (!upper.MakeRational() || !upper.Reparameterize(speed_ratio) ||
+	boolean_loop_direction(loop) != -1 || !upper.Reverse() ||
+	!lower.Reverse() || boolean_loop_direction(loop) != 1)
+    {
+	bu_log("Rational reparameterization reversed a thin Boolean loop\n");
+	return 1;
+    }
     return 0;
 }
 

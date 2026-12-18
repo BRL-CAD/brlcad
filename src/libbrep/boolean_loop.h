@@ -732,6 +732,7 @@ public:
 struct BooleanLoopArea {
     long double sum = 0.0;
     long double magnitude = 0.0;
+    size_t subdivisions = 0;
 
     void add(double term)
     {
@@ -740,26 +741,52 @@ struct BooleanLoopArea {
     }
 
     bool integrate(const ON_Curve &curve, const ON_3dPoint &origin,
-	double start, double end, int parts)
+	double start, double end, int parts, unsigned int depth = 0)
     {
 	// Four-point Gauss-Legendre integrates polynomial spans through
 	// degree four exactly.  The nodes and weights come in symmetric pairs.
 	static const double node[] = {0.3399810435848563, 0.8611363115940526};
 	static const double weight[] = {0.6521451548625461, 0.3478548451374539};
 	const double step = (end - start) / parts;
+	double a = start;
+	ON_3dPoint first = curve.PointAt(a);
 	for (int k = 0; k < parts; ++k) {
-	    const double mid = start + (k + 0.5) * step;
+	    const double b = k + 1 == parts ? end : start + (k + 1) * step;
+	    const double half = (b - a) * 0.5;
+	    const double mid = a + half;
+	    BooleanLoopArea panel;
+	    ON_3dVector displacement = ON_3dVector::ZeroVector;
 	    for (int q = 0; q < 2; ++q) {
 		for (int side : {-1, 1}) {
-		    const double t = mid + side * node[q] * step * 0.5;
+		    const double t = mid + side * node[q] * half;
 		    ON_3dPoint p;
 		    ON_3dVector derivative;
 		    if (!curve.Ev1Der(t, p, derivative))
 			return false;
-		    add(ON_CrossProduct(p - origin, derivative).z *
-			weight[q] * step * 0.5);
+		    const ON_3dVector delta = derivative * (weight[q] * half);
+		    displacement += delta;
+		    panel.add(ON_CrossProduct(p - origin, delta).z);
 		}
 	    }
+	    // Two successive area estimates can both miss a rapid traverse
+	    // near a rational span's endpoint. The same quadrature applied
+	    // to the derivative must reproduce the known endpoint chord.
+	    const ON_3dPoint last = curve.PointAt(b);
+	    if (!first.IsValid() || !last.IsValid() || !displacement.IsValid())
+		return false;
+	    const ON_3dVector chord = last - first;
+	    const double tolerance = ON_ZERO_TOLERANCE + ON_SQRT_EPSILON * chord.Length();
+	    if ((displacement - chord).Length() > tolerance) {
+		if (depth >= BOOLEAN_LOOP_MAXIMUM_DEPTH ||
+		    ++subdivisions > BOOLEAN_LOOP_MAXIMUM_SUBDIVISIONS || !(a < mid && mid < b) ||
+		    !integrate(curve, origin, a, b, 2, depth + 1))
+		    return false;
+	    } else {
+		sum += panel.sum;
+		magnitude += panel.magnitude;
+	    }
+	    first = last;
+	    a = b;
 	}
 	return true;
     }
@@ -771,6 +798,11 @@ static int
 boolean_loop_direction(int count, CurveAt curve_at)
 {
     if (count < 1 || !curve_at(0))
+	return 0;
+
+    // Clipping can leave one straight segment stored as a rational
+    // spline. Roundoff in its area integral cannot make it a hole.
+    if (count == 1 && !curve_at(0)->IsClosed() && curve_at(0)->IsLinear(ON_ZERO_TOLERANCE))
 	return 0;
 
     // Check convergence for rational curves and higher degrees.  Leave

@@ -1209,6 +1209,15 @@ foreach(part joint extension side side_reverse caps caps_reverse crown seat seat
   )
 endforeach()
 
+# The first two area estimates for a rational quartic trim agree on
+# the wrong winding. The approximate fallback also passes the rays.
+add_brep_boolean_fixture(brep_boolean_strip_winding)
+add_brep_boolean_success_case(
+  brep_boolean_strip_winding brep_boolean_strip_winding strip.r
+  --require-trim-closure --check-trim-loops
+  --require-material-match --ray-tolerance 0.000005
+)
+
 # The clipping plane passes within 0.00017 mm of the seam. A later
 # cut across that strip previously left the trims 0.000565 mm apart.
 add_brep_boolean_fixture(brep_boolean_strip_tip)
@@ -3959,6 +3968,7 @@ cmakefiles(
   brep_boolean_rail_clearance.asc
   brep_boolean_rail_contact.asc
   brep_boolean_strip_tip.asc
+  brep_boolean_strip_winding.asc
   brep_boolean_windshield.asc
   brep_boolean_clip_return.asc
   brep_boolean_tapered_notch.asc

@@ -16206,16 +16206,18 @@ add_missing_boundary_endpoint_projections(
 
 // separate outerloops and innerloops
 static LoopBooleanResult
-make_result_from_loops(const std::list<ON_SimpleArray<ON_Curve *> > &loops)
+make_result_from_loops(std::list<ON_SimpleArray<ON_Curve *> > &loops)
 {
     LoopBooleanResult out;
 
-    for (const auto &loop : loops) {
+    for (auto &loop : loops) {
 	const int dir = boolean_loop_direction(loop);
 	if (dir == LOOP_DIRECTION_CCW) {
 	    out.outerloops.push_back(loop);
 	} else if (dir == LOOP_DIRECTION_CW) {
 	    out.innerloops.push_back(loop);
+	} else {
+	    free_constructed_boolean_loop(loop);
 	}
     }
 
