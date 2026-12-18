@@ -37,6 +37,7 @@
 #include <math.h>
 #include <errno.h>
 #include <assert.h>
+#include <float.h>
 
 #include "png.h"
 
@@ -51,10 +52,12 @@
 #include "bu/units.h"
 #include "vmath.h"
 #include "rt/db4.h"
+#include "rt/edit.h"
 #include "rt/geom.h"
 #include "wdb.h"
 #include "raytrace.h"
 #include "ged.h"
+#include "ged/edit.h"
 #include "tclcad.h"
 
 // tclcad.h pulls in OpenNURBS in C++ compilation mode, which defines None,
@@ -195,13 +198,7 @@ static int to_dlist_on(struct ged *gedp,
 	ged_func_ptr func,
 	const char *usage,
 	int maxargs);
-static int to_bot_edge_split(struct ged *gedp,
-	int argc,
-	const char *argv[],
-	ged_func_ptr func,
-	const char *usage,
-	int maxargs);
-static int to_bot_face_split(struct ged *gedp,
+static int to_bot_split(struct ged *gedp,
 	int argc,
 	const char *argv[],
 	ged_func_ptr func,
@@ -829,11 +826,11 @@ struct to_cmdtab to_cmds[] = {
     {"base2local",	(char *)0, TO_UNLIMITED, to_base2local, GED_FUNC_PTR_NULL},
     {"bg",	"[r g b]", TO_UNLIMITED, to_bg, GED_FUNC_PTR_NULL},
     {"blast",	(char *)0, TO_UNLIMITED, to_blast, GED_FUNC_PTR_NULL},
-    {"bot_edge_split",	"bot face", TO_UNLIMITED, to_bot_edge_split, GED_FUNC_PTR_NULL},
-    {"bot_face_split",	"bot face", TO_UNLIMITED, to_bot_face_split, GED_FUNC_PTR_NULL},
-    {"bot_move_pnt",	(char *)0, TO_UNLIMITED, to_bot_move_pnt, GED_FUNC_PTR_NULL},
+    {"bot_edge_split",	"bot {vertex1 vertex2}", TO_UNLIMITED, to_bot_split, GED_FUNC_PTR_NULL},
+    {"bot_face_split",	"bot face", TO_UNLIMITED, to_bot_split, GED_FUNC_PTR_NULL},
+    {"bot_move_pnt",	"[-r] bot vertex point", TO_UNLIMITED, to_bot_move_pnt, GED_FUNC_PTR_NULL},
     {"bot_move_pnt_mode",	"obj i mx my", TO_UNLIMITED, to_bot_move_pnt_mode, GED_FUNC_PTR_NULL},
-    {"bot_move_pnts",	(char *)0, TO_UNLIMITED, to_bot_move_pnts, GED_FUNC_PTR_NULL},
+    {"bot_move_pnts",	"bot delta vertex [vertex ...]", TO_UNLIMITED, to_bot_move_pnts, GED_FUNC_PTR_NULL},
     {"bot_move_pnts_mode",	"mx my obj i1 [i2 ... iN]", TO_UNLIMITED, to_bot_move_pnts_mode, GED_FUNC_PTR_NULL},
     {"bounds",	"[\"minX maxX minY maxY minZ maxZ\"]", TO_UNLIMITED, to_bounds, GED_FUNC_PTR_NULL},
     {"configure",	"vname", TO_UNLIMITED, to_configure, GED_FUNC_PTR_NULL},
@@ -4089,33 +4086,167 @@ to_move_arb_face_mode(struct ged *gedp,
 
 
 static int
+bot_edit_ready(struct ged *gedp, const char *path)
+{
+    ged_edit_session_ref session = GED_EDIT_SESSION_REF_NULL;
+    if (ged_edit_session_default_get(gedp, path, GED_EDIT_TARGET_OBJECT, 0, &session) == GED_EDIT_OK) {
+	bu_vls_sprintf(gedp->ged_result_str, "An edit session is already active for %s", path);
+	return 0;
+    }
+    return 1;
+}
+
+
+static int
+bot_edit_finish(struct ged *gedp, const char *path, int ret)
+{
+    if (ret != BRLCAD_OK) {
+	ged_edit_session_ref session = GED_EDIT_SESSION_REF_NULL;
+	if (ged_edit_session_default_get(gedp, path, GED_EDIT_TARGET_OBJECT, 0, &session) == GED_EDIT_OK)
+	    (void)ged_edit_session_cancel(gedp, session);
+	return ret;
+    }
+
+    struct bu_vls result = BU_VLS_INIT_ZERO;
+    bu_vls_vlscat(&result, gedp->ged_result_str);
+    const char *draw_args[] = {"draw", path};
+    (void)to_edit_redraw(gedp, 2, draw_args);
+    bu_vls_strcpy(gedp->ged_result_str, bu_vls_cstr(&result));
+    bu_vls_free(&result);
+    return BRLCAD_OK;
+}
+
+
+static int
+bot_edit_selected(struct ged *gedp, const char *path, int edit_argc, const char **edit_argv,
+	int select_argc, const char **select_argv)
+{
+    if (!bot_edit_ready(gedp, path))
+	return BRLCAD_ERROR;
+    int ret = ged_exec_edit(gedp, select_argc, select_argv);
+    if (ret == BRLCAD_OK)
+	ret = ged_exec_edit(gedp, edit_argc, edit_argv);
+    return bot_edit_finish(gedp, path, ret);
+}
+
+
+static int
+bot_edit_path(struct ged *gedp, const char *path, struct db_full_path *full_path)
+{
+    db_full_path_init(full_path);
+    if (db_string_to_path(full_path, gedp->dbip, path) < 0 || !full_path->fp_len) {
+	bu_vls_sprintf(gedp->ged_result_str, "Cannot resolve the BoT path %s", path);
+	db_free_full_path(full_path);
+	return BRLCAD_ERROR;
+    }
+    const struct directory *object = DB_FULL_PATH_CUR_DIR(full_path);
+    if (object->d_major_type != DB5_MAJORTYPE_BRLCAD || object->d_minor_type != DB5_MINORTYPE_BRLCAD_BOT) {
+	bu_vls_sprintf(gedp->ged_result_str, "%s is not a BoT", path);
+	db_free_full_path(full_path);
+	return BRLCAD_ERROR;
+    }
+    return BRLCAD_OK;
+}
+
+
+static int
+bot_edit_local_point(struct ged *gedp, const char *path, const char *point, int relative, point_t result)
+{
+    double model_point[ELEMENTS_PER_POINT];
+    char extra;
+    if (bu_sscanf(point, "%lf %lf %lf %c", &model_point[X], &model_point[Y], &model_point[Z], &extra) != ELEMENTS_PER_POINT ||
+	!isfinite(model_point[X]) || !isfinite(model_point[Y]) || !isfinite(model_point[Z])) {
+	bu_vls_sprintf(gedp->ged_result_str, "Expected three finite vertex coordinates, got %s", point);
+	return BRLCAD_ERROR;
+    }
+
+    struct db_full_path full_path;
+    if (bot_edit_path(gedp, path, &full_path) != BRLCAD_OK)
+	return BRLCAD_ERROR;
+    mat_t model_from_local, local_from_model;
+	int valid = db_path_to_mat(gedp->dbip, &full_path, model_from_local, 0) &&
+	bn_mat_inverse(local_from_model, model_from_local);
+    db_free_full_path(&full_path);
+    if (!valid) {
+	bu_vls_sprintf(gedp->ged_result_str, "Cannot resolve the object coordinates for %s", path);
+	return BRLCAD_ERROR;
+    }
+
+    if (relative)
+	MAT4X3VEC(result, local_from_model, model_point);
+    else
+	MAT4X3PNT(result, local_from_model, model_point);
+    return BRLCAD_OK;
+}
+
+
+static int
+bot_edit_move_list(struct ged *gedp, const char *path, const char **coords, int index_count, const char **indices)
+{
+    if (!bot_edit_ready(gedp, path))
+	return BRLCAD_ERROR;
+
+    const int max_indices = RT_EDIT_MAXPARA - ELEMENTS_PER_VECT;
+    int ret = BRLCAD_OK;
+    for (int offset = 0; offset < index_count && ret == BRLCAD_OK;) {
+	const char *move_args[4 + RT_EDIT_MAXPARA] = {"edit", "-i", path, "move_vertex_list", coords[X], coords[Y], coords[Z]};
+	const int first_index = sizeof(move_args) / sizeof(move_args[0]) - max_indices;
+	const int count = (index_count - offset > max_indices) ? max_indices : index_count - offset;
+	memcpy(move_args + first_index, indices + offset, count * sizeof(*indices));
+	ret = ged_exec_edit(gedp, first_index + count, move_args);
+	offset += count;
+    }
+    if (ret == BRLCAD_OK) {
+	const char *commit_args[] = {"edit", path, "commit"};
+	ret = ged_exec_edit(gedp, sizeof(commit_args) / sizeof(commit_args[0]), commit_args);
+    }
+    return bot_edit_finish(gedp, path, ret);
+}
+
+
+int
+tclcad_bot_move_vertices(struct ged *gedp, const char *path, const char *point,
+	int index_count, const char **indices, int relative)
+{
+    point_t local_point;
+    int ret = bot_edit_local_point(gedp, path, point, relative, local_point);
+    if (ret != BRLCAD_OK)
+	return ret;
+
+    char coord_strings[ELEMENTS_PER_POINT][TCL_DOUBLE_SPACE];
+    const char *coords[ELEMENTS_PER_POINT];
+    for (int axis = 0; axis < ELEMENTS_PER_POINT; ++axis) {
+	snprintf(coord_strings[axis], sizeof(coord_strings[axis]), "%.*g", DBL_DECIMAL_DIG, (double)local_point[axis]);
+	coords[axis] = coord_strings[axis];
+    }
+    if (relative) {
+	ret = bot_edit_move_list(gedp, path, coords, index_count, indices);
+    } else {
+	const char *move_args[] = {"edit", path, "move_vertex", coords[X], coords[Y], coords[Z]};
+	const char *select_args[] = {"edit", "-i", path, "select_vertex", indices[0]};
+	ret = bot_edit_selected(gedp, path, sizeof(move_args) / sizeof(move_args[0]), move_args,
+	    sizeof(select_args) / sizeof(select_args[0]), select_args);
+    }
+    return ret;
+}
+
+
+static int
 to_bot_move_pnt(struct ged *gedp,
 	int argc,
 	const char *argv[],
 	ged_func_ptr UNUSED(func),
-	const char *UNUSED(usage),
+	const char *usage,
 	int UNUSED(maxargs))
 {
-    int ret;
-
-    if ((ret = ged_exec(gedp, argc, argv)) == BRLCAD_OK) {
-	const char *av[3];
-	int i;
-
-	if (argc == 4)
-	    i = 1;
-	else
-	    i = 2;
-
-	av[0] = "draw";
-	av[1] = (char *)argv[i];
-	av[2] = (char *)0;
-	to_edit_redraw(gedp, 2, (const char **)av);
-
-	return BRLCAD_OK;
+    const int relative = argc == 5 && BU_STR_EQUAL(argv[1], "-r");
+    if (argc != 4 && !relative) {
+	bu_vls_sprintf(gedp->ged_result_str, "Usage: %s %s", argv[0], usage);
+	return argc == 1 ? GED_HELP : BRLCAD_ERROR;
     }
-
-    return ret;
+    const int object_arg = relative ? 2 : 1;
+    return tclcad_bot_move_vertices(gedp, argv[object_arg], argv[object_arg + 2],
+	1, argv + object_arg + 1, relative);
 }
 
 
@@ -4124,23 +4255,14 @@ to_bot_move_pnts(struct ged *gedp,
 	int argc,
 	const char *argv[],
 	ged_func_ptr UNUSED(func),
-	const char *UNUSED(usage),
+	const char *usage,
 	int UNUSED(maxargs))
 {
-    int ret;
-
-    if ((ret = ged_exec(gedp, argc, argv)) == BRLCAD_OK) {
-	const char *av[3];
-
-	av[0] = "draw";
-	av[1] = (char *)argv[1];
-	av[2] = (char *)0;
-	to_edit_redraw(gedp, 2, (const char **)av);
-
-	return BRLCAD_OK;
+    if (argc < 4) {
+	bu_vls_sprintf(gedp->ged_result_str, "Usage: %s %s", argv[0], usage);
+	return argc == 1 ? GED_HELP : BRLCAD_ERROR;
     }
-
-    return ret;
+    return tclcad_bot_move_vertices(gedp, argv[1], argv[2], argc - 3, argv + 3, 1);
 }
 
 
@@ -4189,7 +4311,7 @@ to_bot_move_pnt_mode(struct ged *gedp,
 
     struct bu_vls *pathname = dm_get_pathname((struct dm *)gdvp->dmp);
     if (pathname && bu_vls_strlen(pathname)) {
-	bu_vls_printf(&bindings, "bind %s <Motion> {%s mouse_bot_move_pnt -r %s %s %s %%x %%y}",
+	bu_vls_printf(&bindings, "bind %s <Motion> {%s mouse_move_bot_pnt -r %s %s %s %%x %%y}",
 		bu_vls_cstr(pathname),
 		bu_vls_cstr(&current_top->to_gedp->go_name),
 		bu_vls_cstr(&gdvp->gv_name),
@@ -4249,7 +4371,7 @@ to_bot_move_pnts_mode(struct ged *gedp,
 
     struct bu_vls *pathname = dm_get_pathname((struct dm *)gdvp->dmp);
     if (pathname && bu_vls_strlen(pathname)) {
-	bu_vls_printf(&bindings, "bind %s <Motion> {%s mouse_bot_move_pnts %s %%x %%y %s ",
+	bu_vls_printf(&bindings, "bind %s <Motion> {%s mouse_move_bot_pnts %s %%x %%y %s ",
 		bu_vls_cstr(pathname),
 		bu_vls_cstr(&current_top->to_gedp->go_name),
 		bu_vls_cstr(&gdvp->gv_name),
@@ -4311,7 +4433,7 @@ to_metaball_move_pnt_mode(struct ged *gedp,
 
     struct bu_vls *pathname = dm_get_pathname((struct dm *)gdvp->dmp);
     if (pathname && bu_vls_strlen(pathname)) {
-	bu_vls_printf(&bindings, "bind %s <Motion> {%s mouse_metaball_move_pnt %s %s %s %%x %%y}",
+	bu_vls_printf(&bindings, "bind %s <Motion> {%s mouse_move_metaball_pnt %s %s %s %%x %%y}",
 		bu_vls_cstr(pathname),
 		bu_vls_cstr(&current_top->to_gedp->go_name),
 		bu_vls_cstr(&gdvp->gv_name),
@@ -4370,7 +4492,7 @@ to_pipe_move_pnt_mode(struct ged *gedp,
 
     struct bu_vls *pathname = dm_get_pathname((struct dm *)gdvp->dmp);
     if (pathname && bu_vls_strlen(pathname)) {
-	bu_vls_printf(&bindings, "bind %s <Motion> {%s mouse_pipe_move_pnt %s %s %s %%x %%y}",
+	bu_vls_printf(&bindings, "bind %s <Motion> {%s mouse_move_pipe_pnt %s %s %s %%x %%y}",
 		bu_vls_cstr(pathname),
 		bu_vls_cstr(&current_top->to_gedp->go_name),
 		bu_vls_cstr(&gdvp->gv_name),
@@ -5797,65 +5919,55 @@ to_snap_view(struct ged *gedp,
 
 
 static int
-to_bot_edge_split(struct ged *gedp,
+to_bot_split(struct ged *gedp,
 	int argc,
 	const char *argv[],
 	ged_func_ptr UNUSED(func),
-	const char *UNUSED(usage),
+	const char *usage,
 	int UNUSED(maxargs))
 {
-    int ret;
-
-    if ((ret = ged_exec(gedp, argc, argv)) == BRLCAD_OK) {
-	const char *av[3];
-	struct bu_vls save_result;
-
-	bu_vls_init(&save_result);
-
-	av[0] = "draw";
-	av[1] = (char *)argv[1];
-	av[2] = (char *)0;
-	to_edit_redraw(gedp, 2, (const char **)av);
-
-	bu_vls_trunc(gedp->ged_result_str, 0);
-	bu_vls_printf(gedp->ged_result_str, "%s", bu_vls_addr(&save_result));
-	bu_vls_free(&save_result);
-
-	return BRLCAD_OK;
+    if (argc != 3) {
+	bu_vls_sprintf(gedp->ged_result_str, "Usage: %s %s", argv[0], usage);
+	return argc == 1 ? GED_HELP : BRLCAD_ERROR;
     }
 
-    return ret;
-}
+    struct db_full_path full_path;
+    if (bot_edit_path(gedp, argv[1], &full_path) != BRLCAD_OK)
+	return BRLCAD_ERROR;
+    db_free_full_path(&full_path);
 
-
-static int
-to_bot_face_split(struct ged *gedp,
-	int argc,
-	const char *argv[],
-	ged_func_ptr UNUSED(func),
-	const char *UNUSED(usage),
-	int UNUSED(maxargs))
-{
-    int ret;
-
-    if ((ret = ged_exec(gedp, argc, argv)) == BRLCAD_OK) {
-	const char *av[3];
-	struct bu_vls save_result;
-
-	bu_vls_init(&save_result);
-
-	av[0] = "draw";
-	av[1] = (char *)argv[1];
-	av[2] = (char *)0;
-	to_edit_redraw(gedp, 2, (const char **)av);
-
-	bu_vls_trunc(gedp->ged_result_str, 0);
-	bu_vls_printf(gedp->ged_result_str, "%s", bu_vls_addr(&save_result));
-	bu_vls_free(&save_result);
-
-	return BRLCAD_OK;
+    const int face = BU_STR_EQUAL(argv[0], "bot_face_split");
+    const char *vertex_list = argv[2];
+    if (face) {
+	int face_index;
+	if (Tcl_GetInt(NULL, argv[2], &face_index) != TCL_OK || face_index < 0) {
+	    bu_vls_sprintf(gedp->ged_result_str, "Invalid BoT face index: %s", argv[2]);
+	    return BRLCAD_ERROR;
+	}
+	struct bu_vls attribute = BU_VLS_INIT_ZERO;
+	bu_vls_printf(&attribute, "F%d", face_index);
+	const char *get_args[] = {"get", argv[1], bu_vls_cstr(&attribute)};
+	int ret = ged_exec_get(gedp, 3, get_args);
+	bu_vls_free(&attribute);
+	if (ret != BRLCAD_OK)
+	    return ret;
+	vertex_list = bu_vls_cstr(gedp->ged_result_str);
     }
 
+    int vertex_count = 0;
+    const char **vertices = NULL;
+    if (Tcl_SplitList(NULL, vertex_list, &vertex_count, &vertices) != TCL_OK || vertex_count != (face ? 3 : 2)) {
+	if (vertices)
+	    Tcl_Free((char *)vertices);
+	bu_vls_sprintf(gedp->ged_result_str, "Invalid BoT %s: %s", face ? "face" : "edge", argv[2]);
+	return BRLCAD_ERROR;
+    }
+    const char *select_args[] = {"edit", "-i", argv[1], face ? "select_face" : "select_edge",
+	vertices[0], vertices[1], face ? vertices[2] : NULL};
+    const char *split_args[] = {"edit", argv[1], face ? "split_face" : "split_edge"};
+    int ret = bot_edit_selected(gedp, argv[1], sizeof(split_args) / sizeof(split_args[0]), split_args,
+	sizeof(select_args) / sizeof(select_args[0]) - !face, select_args);
+    Tcl_Free((char *)vertices);
     return ret;
 }
 

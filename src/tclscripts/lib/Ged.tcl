@@ -2331,11 +2331,11 @@ package provide cadwidgets::Ged 1.0
 
 
 ::itcl::body cadwidgets::Ged::mouse_metaball_add_pnt {args} {
-    eval $mGed mouse_metaball_add_pnt $itk_component($itk_option(-pane)) $args
+    eval $mGed mouse_add_metaball_pnt $itk_component($itk_option(-pane)) $args
 }
 
 ::itcl::body cadwidgets::Ged::mouse_pipe_append_pnt {args} {
-    eval $mGed mouse_pipe_append_pnt $itk_component($itk_option(-pane)) $args
+    eval $mGed mouse_append_pipe_pnt $itk_component($itk_option(-pane)) $args
 }
 
 ::itcl::body cadwidgets::Ged::mouse_brep_selection_append {_obj _mx _my} {
@@ -2368,7 +2368,7 @@ package provide cadwidgets::Ged 1.0
     set mPrevGedMouseX $_mx
     set mPrevGedMouseY $_my
 
-    eval $mGed mouse_find_botpt $itk_component($itk_option(-pane)) $_bot $_mx $_my
+    eval $mGed mouse_find_bot_pnt $itk_component($itk_option(-pane)) $_bot $_mx $_my
 }
 
 ::itcl::body cadwidgets::Ged::mouse_find_pipe_pnt {_pipe _mx _my} {
@@ -2391,11 +2391,11 @@ package provide cadwidgets::Ged 1.0
 }
 
 ::itcl::body cadwidgets::Ged::mouse_metaball_move_pnt {args} {
-    eval $mGed mouse_metaball_move_pnt $itk_component($itk_option(-pane)) $args
+    eval $mGed mouse_move_metaball_pnt $itk_component($itk_option(-pane)) $args
 }
 
 ::itcl::body cadwidgets::Ged::mouse_pipe_move_pnt {args} {
-    eval $mGed mouse_pipe_move_pnt $itk_component($itk_option(-pane)) $args
+    eval $mGed mouse_move_pipe_pnt $itk_component($itk_option(-pane)) $args
 }
 
 ::itcl::body cadwidgets::Ged::mouse_orotate {args} {
@@ -2427,7 +2427,7 @@ package provide cadwidgets::Ged 1.0
 }
 
 ::itcl::body cadwidgets::Ged::mouse_pipe_prepend_pnt {args} {
-    eval $mGed mouse_pipe_prepend_pnt $itk_component($itk_option(-pane)) $args
+    eval $mGed mouse_prepend_pipe_pnt $itk_component($itk_option(-pane)) $args
 }
 
 ::itcl::body cadwidgets::Ged::mouse_rect {args} {
@@ -2507,7 +2507,7 @@ package provide cadwidgets::Ged 1.0
 }
 
 ::itcl::body cadwidgets::Ged::pipe_move_pnt_mode {args} {
-    eval $mGed pipe_move_pnt_mode $itk_component($itk_option(-pane)) $args
+    eval $mGed pipe_pnt_mode $itk_component($itk_option(-pane)) $args
 }
 
 ::itcl::body cadwidgets::Ged::mv {args} {
@@ -2658,7 +2658,7 @@ package provide cadwidgets::Ged 1.0
 
 
 ::itcl::body cadwidgets::Ged::pane_find_botpt {_pane args} {
-    eval $mGed find_botpt $itk_component($_pane) $args
+    eval $mGed find_bot_pnt $itk_component($_pane) $args
 }
 
 
@@ -2839,12 +2839,12 @@ package provide cadwidgets::Ged 1.0
 }
 
 ::itcl::body cadwidgets::Ged::pane_pipe_move_pnt_mode {_pane args} {
-    eval $mGed pipe_move_pnt_mode $itk_component($_pane) $args
+    eval $mGed pipe_pnt_mode $itk_component($_pane) $args
 }
 
 
 ::itcl::body cadwidgets::Ged::pane_mouse_metaball_add_pnt {_pane args} {
-    eval $mGed mouse_metaball_add_pnt $itk_component($_pane) $args
+    eval $mGed mouse_add_metaball_pnt $itk_component($_pane) $args
 
     if {$mMetaballPointCallback != ""} {
 	catch {{*}$mMetaballPointCallback}
@@ -2852,7 +2852,7 @@ package provide cadwidgets::Ged 1.0
 }
 
 ::itcl::body cadwidgets::Ged::pane_mouse_pipe_append_pnt {_pane args} {
-    eval $mGed mouse_pipe_append_pnt $itk_component($_pane) $args
+    eval $mGed mouse_append_pipe_pnt $itk_component($_pane) $args
 
     if {$mPipePointCallback != ""} {
 	catch {{*}$mPipePointCallback}
@@ -2941,7 +2941,7 @@ package provide cadwidgets::Ged 1.0
     set mPrevGedMouseY $_my
 
     if {$_viewz < 0.0} {
-	set i [$mGed mouse_find_botpt $itk_component($_pane) $_bot $_mx $_my]
+	set i [$mGed mouse_find_bot_pnt $itk_component($_pane) $_bot $_mx $_my]
     } else {
 	set save_botFaceCallback $mBotFaceCallback
 	set mBotFaceCallback ""
@@ -2949,7 +2949,7 @@ package provide cadwidgets::Ged 1.0
 	set mBotFaceCallback $save_botFaceCallback
 
 	if {$face == ""} {
-	    set i [$mGed mouse_find_botpt $itk_component($_pane) $_bot $_mx $_my]
+	    set i [$mGed mouse_find_bot_pnt $itk_component($_pane) $_bot $_mx $_my]
 	} else {
 	    set i [pane_find_botpt_in_face $_pane $_bot $face $_mx $_my]
 	}
@@ -3029,15 +3029,15 @@ package provide cadwidgets::Ged 1.0
 }
 
 ::itcl::body cadwidgets::Ged::pane_mouse_bot_move_pnt {_pane args} {
-    eval $mGed mouse_bot_move_pnt $itk_component($_pane) $args
+    eval $mGed mouse_move_bot_pnt $itk_component($_pane) $args
 }
 
 ::itcl::body cadwidgets::Ged::pane_mouse_metaball_move_pnt {_pane args} {
-    eval $mGed mouse_metaball_move_pnt $itk_component($_pane) $args
+    eval $mGed mouse_move_metaball_pnt $itk_component($_pane) $args
 }
 
 ::itcl::body cadwidgets::Ged::pane_mouse_pipe_move_pnt {_pane args} {
-    eval $mGed mouse_pipe_move_pnt $itk_component($_pane) $args
+    eval $mGed mouse_move_pipe_pnt $itk_component($_pane) $args
 }
 
 ::itcl::body cadwidgets::Ged::pane_mouse_orotate {_pane args} {
@@ -3053,7 +3053,7 @@ package provide cadwidgets::Ged 1.0
 }
 
 ::itcl::body cadwidgets::Ged::pane_mouse_pipe_prepend_pnt {_pane args} {
-    eval $mGed mouse_pipe_prepend_pnt $itk_component($_pane) $args
+    eval $mGed mouse_prepend_pipe_pnt $itk_component($_pane) $args
 
     if {$mPipePointCallback != ""} {
 	catch {{*}$mPipePointCallback}
@@ -4254,7 +4254,7 @@ package provide cadwidgets::Ged 1.0
 }
 
 ::itcl::body cadwidgets::Ged::pipe_pnt_delete {args} {
-    eval $mGed pipe_pnt_delete $args
+    eval $mGed pipe_delete_pnt $args
 }
 
 ::itcl::body cadwidgets::Ged::end_data_arrow {_pane} {

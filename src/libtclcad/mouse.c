@@ -621,17 +621,16 @@ to_mouse_find_arb_edge(struct ged *gedp,
     bu_vls_printf(&pt_vls, "%lf %lf %lf", view[X], view[Y], view[Z]);
 
     gedp->ged_gvp = gdvp;
-    av[0] = "find_arb_edge_nearest_pnt";
+    av[0] = "find_arb_edge";
     av[1] = (char *)argv[2];
     av[2] = bu_vls_addr(&pt_vls);
     av[3] = (char *)argv[5];
     av[4] = (char *)0;
 
-    // TODO - above is not a current GED command - broken
-    (void)ged_exec(gedp, 4, (const char **)av);
+    int ret = ged_exec_find_arb_edge(gedp, 4, av);
     bu_vls_free(&pt_vls);
 
-    return BRLCAD_OK;
+    return ret;
 }
 
 
@@ -684,16 +683,15 @@ to_mouse_find_bot_edge(struct ged *gedp,
     bu_vls_printf(&pt_vls, "%lf %lf %lf", view[X], view[Y], view[Z]);
 
     gedp->ged_gvp = gdvp;
-    av[0] = "find_bot_edge_nearest_pnt";
+    av[0] = "find_bot_edge";
     av[1] = (char *)argv[2];
     av[2] = bu_vls_addr(&pt_vls);
     av[3] = (char *)0;
 
-    // TODO - above is not a current GED command - broken
-    (void)ged_exec(gedp, 3, (const char **)av);
+    int ret = ged_exec_find_bot_edge(gedp, 3, av);
     bu_vls_free(&pt_vls);
 
-    return BRLCAD_OK;
+    return ret;
 }
 
 
@@ -746,16 +744,15 @@ to_mouse_find_bot_pnt(struct ged *gedp,
     bu_vls_printf(&pt_vls, "%lf %lf %lf", view[X], view[Y], view[Z]);
 
     gedp->ged_gvp = gdvp;
-    av[0] = "find_bot_pnt_nearest_pnt";
+    av[0] = "find_bot_pnt";
     av[1] = (char *)argv[2];
     av[2] = bu_vls_addr(&pt_vls);
     av[3] = (char *)0;
 
-    // TODO - above is not a current GED command - broken
-    (void)ged_exec(gedp, 3, (const char **)av);
+    int ret = ged_exec_find_bot_pnt(gedp, 3, av);
     bu_vls_free(&pt_vls);
 
-    return BRLCAD_OK;
+    return ret;
 }
 
 
@@ -810,16 +807,15 @@ to_mouse_find_metaball_pnt(struct ged *gedp,
     bu_vls_printf(&pt_vls, "%lf %lf %lf", model[X], model[Y], model[Z]);
 
     gedp->ged_gvp = gdvp;
-    av[0] = "find_metaball_pnt_nearest_pnt";
+    av[0] = "find_metaball_pnt";
     av[1] = (char *)argv[2];
     av[2] = bu_vls_addr(&pt_vls);
     av[3] = (char *)0;
 
-    // TODO - above is not a current GED command - broken
-    (void)ged_exec(gedp, 3, (const char **)av);
+    int ret = ged_exec_find_metaball_pnt(gedp, 3, av);
     bu_vls_free(&pt_vls);
 
-    return BRLCAD_OK;
+    return ret;
 }
 
 
@@ -874,16 +870,15 @@ to_mouse_find_pipe_pnt(struct ged *gedp,
     bu_vls_printf(&pt_vls, "%lf %lf %lf", model[X], model[Y], model[Z]);
 
     gedp->ged_gvp = gdvp;
-    av[0] = "find_pipe_pnt_nearest_pnt";
+    av[0] = "find_pipe_pnt";
     av[1] = (char *)argv[2];
     av[2] = bu_vls_addr(&pt_vls);
     av[3] = (char *)0;
 
-    // TODO - above is not a current GED command - broken
-    (void)ged_exec(gedp, 3, (const char **)av);
+    int ret = ged_exec_find_pipe_pnt(gedp, 3, av);
     bu_vls_free(&pt_vls);
 
-    return BRLCAD_OK;
+    return ret;
 }
 
 
@@ -1345,9 +1340,7 @@ to_mouse_move_bot_pnt(struct ged *gedp,
 		      int UNUSED(maxargs))
 {
     int width;
-    int ret;
     int rflag;
-    const char *av[6];
     const char *cmd;
     fastf_t dx, dy, dz;
     fastf_t inv_width;
@@ -1482,40 +1475,13 @@ to_mouse_move_bot_pnt(struct ged *gedp,
     VSET(view, dx, dy, dz);
     MAT4X3PNT(model, v2m_mat, view);
 
-    /* ged_bot_move_pnt expects things to be in local units */
     VSCALE(model, model, gedp->dbip->dbi_base2local);
     bu_vls_printf(&pt_vls, "%lf %lf %lf", model[X], model[Y], model[Z]);
 
     gedp->ged_gvp = gdvp;
-    av[0] = "bot_move_pnt";
-    // TODO - bot_move_pnt is not a current LIBGED cmd - the following are broken
-    if (rflag) {
-	av[1] = "-r";
-	av[2] = (char *)argv[2];
-	av[3] = (char *)argv[3];
-	av[4] = bu_vls_addr(&pt_vls);
-	av[5] = (char *)0;
-
-	ret = ged_exec(gedp, 5, (const char **)av);
-    } else {
-	av[1] = (char *)argv[2];
-	av[2] = (char *)argv[3];
-	av[3] = bu_vls_addr(&pt_vls);
-	av[4] = (char *)0;
-
-	ret = ged_exec(gedp, 4, (const char **)av);
-    }
-
+    int ret = tclcad_bot_move_vertices(gedp, argv[2], bu_vls_cstr(&pt_vls), 1, argv + 3, rflag);
     bu_vls_free(&pt_vls);
-
-    if (ret == BRLCAD_OK) {
-	av[0] = "draw";
-	av[1] = (char *)argv[2];
-	av[2] = (char *)0;
-	to_edit_redraw(gedp, 2, (const char **)av);
-    }
-
-    return BRLCAD_OK;
+    return ret;
 }
 
 
@@ -1527,7 +1493,7 @@ to_mouse_move_bot_pnts(struct ged *gedp,
 		       const char *usage,
 		       int UNUSED(maxargs))
 {
-    int ret, width;
+    int width;
     const char *cmd;
     fastf_t dx, dy, dz;
     fastf_t inv_width;
@@ -1595,40 +1561,15 @@ to_mouse_move_bot_pnts(struct ged *gedp,
     VSET(view, dx, dy, dz);
     MAT4X3PNT(model, v2m_mat, view);
 
-    /* ged_bot_move_pnts expects things to be in local units */
     VSCALE(model, model, gedp->dbip->dbi_base2local);
     bu_vls_printf(&pt_vls, "%lf %lf %lf", model[X], model[Y], model[Z]);
 
     gedp->ged_gvp = gdvp;
 
-    {
-	register int i, j;
-	int ac = argc - 2;
-	const char **av = (const char **)bu_calloc(ac, sizeof(char *), "to_mouse_move_bot_pnts: av[]");
-	av[0] = "bot_move_pnts";
-	// TODO - above is not a current GED command - broken
-
-	av[1] = (char *)argv[4];
-	av[2] = bu_vls_addr(&pt_vls);
-	av[ac-1] = (char *)0;
-
-	for (i=3, j=5; i < ac; ++i, ++j)
-	    av[i] = (char *)argv[j];
-
-	ret = ged_exec(gedp, ac, (const char **)av);
-	bu_vls_free(&pt_vls);
-
-	if (ret == BRLCAD_OK) {
-	    av[0] = "draw";
-	    av[1] = (char *)argv[4];
-	    av[2] = (char *)0;
-	    to_edit_redraw(gedp, 2, (const char **)av);
-	}
-
-	bu_free((void *)av, "to_mouse_move_bot_pnts: av[]");
-    }
-
-    return BRLCAD_OK;
+    const int first_index = 5;
+    int ret = tclcad_bot_move_vertices(gedp, argv[4], bu_vls_cstr(&pt_vls), argc - first_index, argv + first_index, 1);
+    bu_vls_free(&pt_vls);
+    return ret;
 }
 
 

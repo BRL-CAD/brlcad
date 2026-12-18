@@ -88,8 +88,8 @@ find_metaball_pnt_nearest_pnt(const struct bu_list *metaball_hd, const point_t m
 }
 
 
-int
-ged_find_metaball_pnt_nearest_pnt(struct ged *gedp, int argc, const char *argv[])
+static int
+ged_find_metaball_pnt_core(struct ged *gedp, int argc, const char *argv[])
 {
     struct directory *dp;
     static const char *usage = "metaball x y z";
@@ -154,9 +154,16 @@ ged_find_metaball_pnt_nearest_pnt(struct ged *gedp, int argc, const char *argv[]
 	return BRLCAD_ERROR;
     }
 
-    nearest = find_metaball_pnt_nearest_pnt(&((struct rt_metaball_internal *)intern.idb_ptr)->metaball_ctrl_head,
-					    model_pt, gedp->ged_gvp->gv_view2model);
-    pt_i = _ged_get_metaball_i_pnt((struct rt_metaball_internal *)intern.idb_ptr, nearest);
+    if (intern.idb_major_type != DB5_MAJORTYPE_BRLCAD ||
+	intern.idb_minor_type != DB5_MINORTYPE_BRLCAD_METABALL) {
+	bu_vls_printf(gedp->ged_result_str, "%s: %s is not a metaball", argv[0], argv[1]);
+	rt_db_free_internal(&intern);
+	return BRLCAD_ERROR;
+    }
+
+    struct rt_metaball_internal *metaball = (struct rt_metaball_internal *)intern.idb_ptr;
+    nearest = find_metaball_pnt_nearest_pnt(&metaball->metaball_ctrl_head, model_pt, gedp->ged_gvp->gv_view2model);
+    pt_i = _ged_get_metaball_i_pnt(metaball, nearest);
     rt_db_free_internal(&intern);
 
     if (pt_i < 0) {
@@ -638,6 +645,7 @@ ged_metaball_move_pnt_core(struct ged *gedp, int argc, const char *argv[])
 #include "../include/plugin.h"
 
 #define GED_METABALL_COMMANDS(X, XID) \
+    X(find_metaball_pnt, ged_find_metaball_pnt_core, GED_CMD_DEFAULT) \
     X(metaball_delete_pnt, ged_metaball_delete_pnt_core, GED_CMD_DEFAULT) \
     X(metaball_move_pnt, ged_metaball_move_pnt_core, GED_CMD_DEFAULT) \
     X(mouse_move_metaball_pnt, ged_metaball_move_pnt_core, GED_CMD_DEFAULT) \

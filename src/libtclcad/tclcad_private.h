@@ -60,6 +60,9 @@ extern struct bu_list *tclcad_interp_objects(Tcl_Interp *interp,
 extern struct tclcad_obj **tclcad_current_top(void);
 #define current_top (*tclcad_current_top())
 
+extern int tclcad_bot_move_vertices(struct ged *gedp, const char *path,
+	const char *point, int index_count, const char **indices, int relative);
+
 /**
  * Evaluates a TCL command, escaping the list of arguments.
  */

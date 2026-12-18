@@ -712,12 +712,6 @@ prefix (TODO is the default). Indented sub-notes annotate an item:
 
 * add a flag to prefix command to remove prefix on a group hierarchy.
 
-* restore libged commands that were only exposed via archer but lost
-  during libged ged_exec() refactoring.
-
-  see 5f8aa3204bd for a number of them, but need to check all of the
-  archer command mappings.
-
 * make saveview and loadview work with and output rt command scripts,
   not shell scripts.  to work, rt command scripts will need to bake in
   the entire view specification including perspective, ambient, and
