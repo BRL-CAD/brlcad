@@ -23,14 +23,13 @@
 
 #include "common.h"
 
-#include <string.h>
-#include <stdlib.h>
-#include <math.h>
 #include "bio.h"
 
 #include "bu/app.h"
 #include "bu/str.h"
 #include "bu/exit.h"
+#include "bu/malloc.h"
+#include "cv.h"
 
 
 int
@@ -38,15 +37,11 @@ main(int argc, char *argv[])
 {
     static const char usage[] = "Usage: ihist [-v] < shorts\n";
 
-    long i, bit;
-    int n;
-    int max, min;
-    long num, levels=0;
-
-    long bits[16] = {0};
-    long values[65536] = {0};
-    long *zerop;
-    short ibuf[1024] = {0};
+    enum { SAMPLE_BITS = 16, BUFFER_SAMPLES = 1024 };
+    size_t count, total = 0, levels = 0;
+    size_t bits[SAMPLE_BITS] = {0};
+    size_t *bins;
+    int16_t buffer[BUFFER_SAMPLES];
 
     int verbose = 0;
 
@@ -64,55 +59,52 @@ main(int argc, char *argv[])
 	bu_exit(1, "%s", usage);
     }
 
-    num = 0;
-    memset(values, 0, sizeof(values));
-    memset(ibuf, 0, sizeof(ibuf));
-    zerop = &values[32768];
-
-    while ((n = fread(ibuf, 2, 1024, stdin)) > 0) {
-	num += n;
-	for (i = 0; i < n; i++)
-	    zerop[ibuf[i]]++;
+    if (setmode(fileno(stdin), O_BINARY) == -1)
+	bu_exit(1, "ihist: cannot set binary input mode\n");
+    bins = (size_t *)bu_calloc(CV_INT16_LEVELS, sizeof(*bins), "sample histogram");
+    while ((count = fread(buffer, sizeof(*buffer), BUFFER_SAMPLES, stdin)) > 0) {
+	if (count > SIZE_MAX - total || cv_histogram_int16(bins, buffer, count))
+	    bu_exit(1, "ihist: histogram overflow\n");
+	total += count;
     }
     if (ferror(stdin))
 	bu_exit(1, "ihist: error reading input\n");
-    if (num == 0)
-	bu_exit(1, "ihist: input contains no values\n");
+    if (!total)
+	bu_exit(1, "ihist: no samples\n");
 
-    printf("%ld values\n", num);
-    max = 32767;
-    while (zerop[max] == 0)
-	max--;
-    min = -32768;
-    while (zerop[min] == 0)
-	min++;
-    printf("Max = %d\n", max);
-    printf("Min = %d\n", min);
+    size_t min_bin = 0;
+    size_t max_bin = CV_INT16_LEVELS - 1;
+    while (!bins[min_bin])
+	min_bin++;
+    while (!bins[max_bin])
+	max_bin--;
+    printf("%zu values\n", total);
+    printf("Max = %d\n", (int)max_bin + INT16_MIN);
+    printf("Min = %d\n", (int)min_bin + INT16_MIN);
 
     printf("Bits\n");
-    for (i = -32768; i < 32768; i++) {
-	if (zerop[i] == 0)
+    for (size_t bin = min_bin; bin <= max_bin; bin++) {
+	const uint16_t sample = (uint16_t)((int)bin + INT16_MIN);
+	if (!bins[bin])
 	    continue;
 	levels++;
-	for (bit = 0; bit < 16; bit++) {
-	    if (i & (1<<bit))
-		bits[ bit ] += zerop[i];
+	for (int bit = 0; bit < SAMPLE_BITS; bit++) {
+	    if (sample & (1u << bit))
+		bits[bit] += bins[bin];
 	}
     }
-    for (bit = 0; bit < 16; bit++) {
-	printf("%8ld: %10ld (%f)\n",
-	       bit, bits[bit], (double)bits[bit]/(double)num);
-    }
+    for (int bit = 0; bit < SAMPLE_BITS; bit++)
+	printf("%8d: %10zu (%f)\n", bit, bits[bit], (double)bits[bit] / (double)total);
 
-    printf("%ld levels used (%04.2f %%)\n", levels, levels/65535.0 * 100.0);
+    printf("%zu levels used (%04.2f %%)\n", levels, (double)levels / CV_INT16_LEVELS * 100.0);
     if (verbose) {
-	for (i = -32768; i < 32768; i++) {
-	    if (zerop[i]) {
-		printf("%ld %ld\n", i, zerop[i]);
-	    }
+	for (size_t bin = min_bin; bin <= max_bin; bin++) {
+	    if (bins[bin])
+		printf("%d %zu\n", (int)bin + INT16_MIN, bins[bin]);
 	}
     }
 
+    bu_free(bins, "sample histogram");
     return 0;
 }
 

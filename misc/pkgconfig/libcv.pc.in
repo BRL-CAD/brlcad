@@ -1,0 +1,12 @@
+prefix=@prefix@
+exec_prefix=@exec_prefix@
+libdir=@libdir@
+includedir=@includedir@
+
+Name: libcv
+Description: BRL-CAD One-Dimensional Sample Processing Library
+Version: @BRLCAD_VERSION@
+Libs: -L${libdir} -lcv
+Requires.private: libfft
+Libs.private: @LIBM@
+Cflags: -I${includedir}/brlcad -I${includedir}

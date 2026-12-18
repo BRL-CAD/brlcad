@@ -6,6 +6,7 @@ set(
   libbrep.adoc
   libbu.adoc
   libbv.adoc
+  libcv.adoc
   libdm.adoc
   libfft.adoc
   libgcv.adoc

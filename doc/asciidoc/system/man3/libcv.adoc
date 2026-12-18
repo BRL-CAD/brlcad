@@ -1,0 +1,53 @@
+= LIBCV(3)
+:doctype: manpage
+:mansource: BRL-CAD
+:manmanual: BRL-CAD
+
+== NAME
+libcv - one-dimensional sample processing library
+
+== SYNOPSIS
+[source,c]
+----
+#include <brlcad/cv.h>
+----
+
+== DESCRIPTION
+Use `libcv` to operate on contiguous, uniformly sampled data in memory.
+The library does not parse command-line arguments, read or write files,
+interpret byte order, or depend on image and display libraries. See `cv.h`
+for the full API and buffer contracts.
+
+* `cv_transform` applies an ordered arithmetic chain to doubles, without
+  clipping or rounding. Floating-point operations can return infinities or NaNs.
+* `cv_stats_update` accumulates count, extrema, sum, mean, and the second
+  central moment in caller-owned state. It rejects non-finite data and leaves
+  the state unchanged on error. `cv_stats_variance` selects sample or population
+  variance explicitly. `cv_histogram_int16` counts each signed value separately.
+* `cv_window_weights` writes taper coefficients that can be reused over frames
+  of the same length. `cv_autocorrelation`, `cv_absolute_difference`, and
+  `cv_highest_peak` operate on individual frames; the caller chooses frame
+  width, overlap, and boundary padding.
+* `cv_spectrum` returns unscaled complex DFT bins from DC through Nyquist for
+  real, power-of-two frames. It does not compute a periodogram or rescale the
+  frequency axis. Use `cv_spectrum_bins` to size the output.
+* `cv_convolver_create` copies a finite impulse response and returns a stateful
+  filter. `cv_convolver_update` emits one causal output per supplied sample,
+  independent of chunk size up to floating-point roundoff. Feed zeros if the
+  convolution tail is needed. Release the state with `cv_convolver_destroy`.
+
+Independent calls do not share mutable state. Callers must synchronize use
+of the same accumulator, output buffers, or convolver across threads.
+
+The historical `sig` commands still define their own binary and display
+conventions. For example, `dfft` omits the Nyquist bin and retains a fixed
+transform width, `dconv` pads a short final output block, and `smod` and
+`imod` retain different rounding for negative values. The `cv` executable
+still uses `libbu` for primitive numeric-format and byte-order conversion.
+
+The statistics tools diagnose empty input instead of reporting undefined
+extrema. `ihist` counts negative samples in their own bins. `dfft -L -N`
+does not divide by a zero normalization peak.
+
+== SEE ALSO
+*cv*(1), *dconv*(1), *dfft*(1), *dwin*(1), *libbu*(3), *libfft*(3), *libicv*(3)

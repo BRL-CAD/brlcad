@@ -136,6 +136,9 @@ add_subdirectory(tree)
 # solids Regression Tests
 add_subdirectory(solids)
 
+# Sample processing Regression Tests
+add_subdirectory(sig)
+
 # spdi Regression Tests
 add_subdirectory(spdi)
 

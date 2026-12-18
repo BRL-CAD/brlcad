@@ -1166,7 +1166,15 @@ variants
 * highly optimized fast-path FFT
 * Power-of-2 sizes; uses pre-computed twiddle factor tables
 
-==== 11.2 Signal Processing Utilities
+==== 11.2 Sample Processing Library (libcv)
+
+Provides buffer-based operations on one-dimensional samples: arithmetic,
+streaming statistics, signed-short histograms, window weights, autocorrelation,
+absolute differences, peak detection, real spectra, and streaming FIR
+convolution. `libfft` supplies the transforms. The library has no stream or
+display dependencies.
+
+==== 11.3 Signal Processing Utilities
 
 A collection of standalone command-line signal processing tools
 operating on datafiles of binary floating-point samples (double, float)
@@ -1181,41 +1189,17 @@ or integer types:
 * `u-d`, `u-f`, `u-a`, `u-bw`: unsigned variants
 * `f-i`, `i-a`: additional conversions
 
-*Spectral analysis:*
+*Sample processing and display:*
 
-* `dfft.c`: discrete FFT of a signal file; produces amplitude/phase
-spectrum
-* `ifftc.c` / `fftc.c`: complex FFT for signal files
-
-*Window functions:*
-
-* `coswin.c`: cosine window (Hann window)
-* `hamwin.c`: Hamming window
-* `dwin.c`: general windowing application to a signal
-
-*Filter design:*
-
-* `butter.c`: Butterworth digital IIR filter design and application;
-configurable order, cutoff frequency, high-pass or low-pass mode
-
-*Statistics:*
-
-* `dstats.c`: mean, standard deviation, min, max, histogram of a signal
-* `istats.c`: statistics for integer data
-* `ustats.c`: statistics for unsigned data
-
-*Signal manipulation:*
-
-* `dmod.c`: modulation of a signal
-* `smod.c`: signal scaling
-* `umod.c`, `imod.c`: integer/unsigned variants
-* `dsel.c`: signal sample selection
-* `dconv.c`: signal convolution
-* `interp.c`: signal interpolation (linear, quadratic)
-* `dpeak.c`: peak detection in a signal
-* `dauto.c`, `dauto2.c`: autocorrelation
-* `damdf.c`: average magnitude difference function (used in pitch
-detection)
+* `dmod`, `imod`, `smod`, `umod`: ordered arithmetic on raw samples
+* `dstats`, `istats`, `ustats`: summary statistics; `ihist`: signed-short histogram
+* `dwin`: sliding windows with optional Hamming, Bartlett, bias, or split-cosine taper
+* `dauto`, `dauto2`: autocorrelation; `damdf`: difference-based periodicity score;
+  `dpeak`: local peak index
+* `dfft`: power and phase spectra, with optional logarithmic frequency scale
+  and critical-band smoothing
+* `dconv`: FFT-based convolution; `dsel`: copy or skip sample ranges
+* `ddisp`: plot raw samples on a framebuffer through `libdm`
 
 '''''
 

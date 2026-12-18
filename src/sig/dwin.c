@@ -36,17 +36,11 @@
 #include "bu/app.h"
 #include "bu/str.h"
 #include "bu/exit.h"
+#include "bu/malloc.h"
+#include "cv.h"
 
 
-/* external functions */
-void hamwin(double *data, int length); /* in hamwin.c */
-void coswin(double *data, int length, double percent); /* in coswin.c */
-
-
-#define START_IN_BUFFER (xform_start < buf_start+buf_num)
-#define END_NOT_IN_BUFFER (xform_end >= buf_start+buf_num)
-#define BSIZE 16*1024
-
+enum { BSIZE = 16 * 1024 };
 
 static int
 parse_width(const char *arg)
@@ -82,100 +76,6 @@ parse_step(const char *arg, int width)
 }
 
 
-/*
- * Buffering stuff
- */
-static double buf[BSIZE];		/* input data buffer */
-static double temp[BSIZE];		/* windowed data buffer */
-static int input_sample = 0;	/* The *next* input sample ("file pointer") */
-
-static int buf_start = 0;		/* sample number in buf[0] */
-static int buf_num = 0;		/* number of samples currently in buffer */
-static int buf_index = 0;		/* buffer offset for current window */
-
-
-/*
- * Move input pointer to sample n.
- * Since we may be reading from a pipe, we actually
- * read and discard the samples.
- * Can only seek forward.
- */
-static void
-seek_sample(int n)
-{
-    double foo;
-    size_t ret;
-
-    fprintf(stderr, "seeking sample %d\n", n);
-    while (input_sample < n) {
-	ret = fread(&foo, sizeof(foo), 1, stdin);
-	if (ret != 1)
-	    perror("fread");
-	input_sample++;
-    }
-}
-
-
-/*
- * Fill the data buffer from the current input location.
- */
-static void
-fill_buffer(void)
-{
-    int n, num_to_read;
-
-    num_to_read = BSIZE - buf_num;
-
-#ifdef DEBUG
-    fprintf(stderr, "fillbuffer: buf_start = %d, buf_num = %d, numtoread = %d, buf_index = %d\n",
-	    buf_start, buf_num, num_to_read, buf_index);
-#endif /* DEBUG */
-    n = fread(&buf[buf_num], sizeof(*buf), num_to_read, stdin);
-    if (n == 0) {
-	/*fprintf(stderr, "EOF\n");*/
-	memset((char *)&buf[buf_num], 0, sizeof(*buf)*num_to_read);
-	return;
-    }
-    input_sample += n;
-    buf_num += n;
-    if (n < num_to_read) {
-	memset((char *)&buf[buf_num], 0, sizeof(*buf)*(num_to_read-n));
-	clearerr(stdin);	/* XXX HACK */
-    }
-
-#ifdef DEBUG
-    fprintf(stderr, "filled buffer now has %d samples, [%d (%d)].  Input at %d\n", buf_num, buf_start, buf_start+buf_num-1, input_sample);
-#endif /* DEBUG */
-}
-
-
-/* Bias window (half triangle) */
-static void
-biaswin(double *data, int L)
-{
-    int i;
-
-    for (i = 0; i < L; i++) {
-	data[i] *= (double)(L-i)/(double)L;
-    }
-}
-
-
-/* Bartlett window (triangle) */
-static void
-bartwin(double *data, int L)
-{
-    int i;
-
-    for (i = 0; i < L/2; i++) {
-	data[i] *= (double)i/(L/2.0);
-    }
-    for (i = L/2; i < L; i++) {
-	data[i] *= (double)(L-i)/(L/2.0);
-    }
-}
-
-
 int
 main(int argc, char *argv[])
 {
@@ -188,128 +88,99 @@ main(int argc, char *argv[])
 	"  -b  apply Bartlett window (triangle)\n"
 	"  -B  apply bias window (half triangle)\n"
 	"  -e  start first sample at end of buffer\n"
-	"  -m  start first sample at middle of buffer\n"
-	;
-
-    int L, step;
-    size_t ret;
-    int endwin = 0;
-    int xform_start = 0;	/* current window start/end */
-    int xform_end = 0;
-    int window = 0;
-
-    int hamming = 0;
-    int bias = 0;
-    int bartlett = 0;
-    int midwin = 0;
+	"  -m  start first sample at middle of buffer\n";
+    enum { DEFAULT_WIDTH = 1024 };
+    const double taper_fraction = 0.80;
+    int hamming = 0, bartlett = 0, bias = 0, window = 0;
+    int endwin = 0, midwin = 0;
+    size_t width, step, used;
+    double *samples;
+    double *weights = NULL;
+    double *tapered = NULL;
 
     bu_setprogname(argv[0]);
-
     if (isatty(fileno(stdin)) || isatty(fileno(stdout)))
 	bu_exit(1, "%s", usage);
 
     while (argc > 1 && argv[1][0] == '-') {
 	if (BU_STR_EQUAL(argv[1], "-w")) {
-	    window++;
+	    window = 1;
 	} else if (BU_STR_EQUAL(argv[1], "-H")) {
-	    window++;
-	    hamming++;
-	} else if (BU_STR_EQUAL(argv[1], "-B")) {
-	    window++;
-	    bias++;
+	    hamming = window = 1;
 	} else if (BU_STR_EQUAL(argv[1], "-b")) {
-	    window++;
-	    bartlett++;
+	    bartlett = window = 1;
+	} else if (BU_STR_EQUAL(argv[1], "-B")) {
+	    bias = window = 1;
 	} else if (BU_STR_EQUAL(argv[1], "-e")) {
-	    endwin++;
+	    endwin = 1;
 	} else if (BU_STR_EQUAL(argv[1], "-m")) {
-	    midwin++;
+	    midwin = 1;
 	} else {
-	    if (! BU_STR_EQUAL(argv[1], "-h") && ! BU_STR_EQUAL(argv[1], "-?"))
+	    if (!BU_STR_EQUAL(argv[1], "-h") && !BU_STR_EQUAL(argv[1], "-?"))
 		fprintf(stderr, "dwin: illegal option %s\n", argv[1]);
 	    bu_exit(1, "%s", usage);
 	}
 	argc--;
 	argv++;
     }
-
     if (argc > 3)
 	bu_exit(1, "%s", usage);
-    L = argc > 1 ? parse_width(argv[1]) : 1024;
-    step = argc > 2 ? parse_step(argv[2], L) : L;
+    width = argc > 1 ? (size_t)parse_width(argv[1]) : DEFAULT_WIDTH;
+    step = argc > 2 ? (size_t)parse_step(argv[2], (int)width) : width;
+    if (setmode(fileno(stdin), O_BINARY) == -1 || setmode(fileno(stdout), O_BINARY) == -1)
+	bu_exit(1, "dwin: cannot set binary stream mode\n");
 
-    /* compute xform start/end */
-    if (endwin)
-	xform_start = -L + 1;	/* one sample at end */
-    else if (midwin)
-	xform_start = -L/2;	/* odd - center, even - just after */
-    else
-	xform_start = 0;
-    xform_end = xform_start + L-1;
-
-    /* initialize data buffer */
-    memset((char *)buf, 0, BSIZE*sizeof(*buf));
-    buf_start = -BSIZE;
-    buf_num = BSIZE;
-    buf_index = 0;
-
-    while (!feof(stdin)) {
-#ifdef DEBUG
-	fprintf(stderr, "\nWant to xform [%d %d]\n", xform_start, xform_end);
-	fprintf(stderr, "Buffer contains %d samples, from [%d (%d)]\n", buf_num, buf_start, buf_start+buf_num-1);
-#endif /* DEBUG */
-	if (START_IN_BUFFER) {
-	    buf_index = xform_start - buf_start;
-	    if (END_NOT_IN_BUFFER) {
-#ifdef DEBUG
-		fprintf(stderr, "\tend isn't in buffer.\n");
-#endif /* DEBUG */
-		/* Move start to origin */
-		memmove(&buf[0], &buf[buf_index], (buf_num-buf_index)*sizeof(*buf));
-		buf_start = xform_start;
-		buf_num -= buf_index;
-		buf_index = 0;
-		fill_buffer();
-	    }
-	} else {
-#ifdef DEBUG
-	    fprintf(stderr, "\tstart isn't in buffer.\n");
-#endif /* DEBUG */
-	    if (input_sample != xform_start)
-		seek_sample(xform_start);
-	    buf_start = xform_start;
-	    buf_num = 0;
-	    buf_index = 0;
-	    fill_buffer();
-	    if (feof(stdin))
-		break;
-	}
-
-#ifdef DEBUG
-	fprintf(stderr, "Did samples %d to %d (buf_index = %d)\n", xform_start, xform_end, buf_index);
-#endif /* DEBUG */
-	if (window) {
-	    memcpy(temp, &buf[buf_index], L*sizeof(*temp));
-	    if (hamming)
-		hamwin(temp, L); /* Hamming window */
-	    else if (bartlett)
-		bartwin(temp, L); /* Bartlett window */
-	    else if (bias)
-		biaswin(temp, L); /* Bias window */
-	    else
-		coswin(temp, L, 0.80); /* 80% cosine window */
-	    ret = fwrite(temp, sizeof(*temp), L, stdout);
-	} else {
-	    ret = fwrite(&buf[buf_index], sizeof(*buf), L, stdout);
-	}
-	if (ret != (size_t)L)
-	    perror("fwrite");
-
-	/* Bump out pointers */
-	xform_start += step;
-	xform_end = xform_start + L-1;
+    used = endwin ? width - 1 : midwin ? width / 2 : 0;
+    samples = (double *)bu_calloc(width, sizeof(*samples), "window samples");
+    if (window) {
+	const enum cv_window_kind kind = hamming ? CV_WINDOW_HAMMING :
+	    bartlett ? CV_WINDOW_BARTLETT : bias ? CV_WINDOW_BIAS : CV_WINDOW_SPLIT_COSINE;
+	weights = (double *)bu_malloc(width * sizeof(*weights), "window weights");
+	tapered = (double *)bu_malloc(width * sizeof(*tapered), "tapered samples");
+	if (cv_window_weights(weights, width, kind, taper_fraction))
+	    bu_exit(1, "dwin: invalid window coefficients\n");
     }
 
+    for (;;) {
+	const double *output = samples;
+	used += fread(samples + used, sizeof(*samples), width - used, stdin);
+	if (ferror(stdin))
+	    bu_exit(1, "dwin: error reading stdin\n");
+	if (!used)
+	    break;
+	memset(samples + used, 0, (width - used) * sizeof(*samples));
+	if (weights) {
+	    for (size_t index = 0; index < width; index++)
+		tapered[index] = samples[index] * weights[index];
+	    output = tapered;
+	}
+	if (fwrite(output, sizeof(*output), width, stdout) != width)
+	    bu_exit(1, "dwin: error writing stdout\n");
+	if (used < width)
+	    break;
+
+	if (step < used) {
+	    used -= step;
+	    memmove(samples, samples + step, used * sizeof(*samples));
+	} else {
+	    size_t skip = step - used;
+	    used = 0;
+	    while (skip) {
+		const size_t request = skip < width ? skip : width;
+		const size_t got = fread(samples, sizeof(*samples), request, stdin);
+		if (got != request)
+		    break;
+		skip -= got;
+	    }
+	}
+    }
+    if (fflush(stdout) == EOF)
+	bu_exit(1, "dwin: error writing stdout\n");
+    if (weights) {
+	bu_free(weights, "window weights");
+	bu_free(tapered, "tapered samples");
+    }
+    bu_free(samples, "window samples");
     return 0;
 }
 

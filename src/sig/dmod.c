@@ -28,180 +28,172 @@
 
 #include "common.h"
 
+#include <math.h>
 #include <stdlib.h>
 #include <string.h>
-#include <math.h>
 #include "bio.h"
 
 #include "bu/app.h"
 #include "bu/malloc.h"
 #include "bu/getopt.h"
 #include "bu/exit.h"
+#include "cv.h"
 #include "vmath.h"
 
+enum sig_mod_type {
+    SIG_MOD_DOUBLE,
+    SIG_MOD_SIGNED,
+    SIG_MOD_UNSIGNED,
+    SIG_MOD_LEGACY_SIGNED
+};
 
-#define ADD 1
-#define MULT 2
-#define ABS 3
-#define POW 4
+struct mod_entry {
+    int value;
+    int clip;
+};
 
-
-static const char usage[] = "Usage: dmod [-a add | -s sub | -m mult | -d div | -A | -e exp | -r root] [doubles]\n";
-static const char progname[] = "dmod";
-static FILE *infp = NULL;
-static int numop = 0;		/* number of operations */
-static int op[256] = {0};		/* operations */
-static double val[256] = {0.0};		/* arguments to operations */
-
-
-static int
-get_args(int argc, char *argv[])
+static size_t
+read_operations(int argc, char *argv[], struct cv_operation *ops, const char *progname)
 {
-    int c;
-    double d;
+    size_t count = 0;
+    int option;
 
-    while ((c = bu_getopt(argc, argv, "a:s:m:d:Ae:r:h?")) != -1) {
-	switch (c) {
-	    case 'a':
-		op[ numop ] = ADD;
-		val[ numop++ ] = atof(bu_optarg);
-		break;
-	    case 's':
-		op[ numop ] = ADD;
-		val[ numop++ ] = - atof(bu_optarg);
-		break;
-	    case 'm':
-		op[ numop ] = MULT;
-		val[ numop++ ] = atof(bu_optarg);
-		break;
+    while ((option = bu_getopt(argc, argv, "a:s:m:d:Ae:r:h?")) != -1) {
+	double value = bu_optarg ? atof(bu_optarg) : 0.0;
+	enum cv_operation_kind kind;
+
+	switch (option) {
+	    case 'a': kind = CV_OP_ADD; break;
+	    case 's': kind = CV_OP_ADD; value = -value; break;
+	    case 'm': kind = CV_OP_MULTIPLY; break;
 	    case 'd':
-		op[ numop ] = MULT;
-		d = atof(bu_optarg);
-		if (ZERO(d)) {
+		if (ZERO(value))
 		    bu_exit(2, "%s: divide by zero!\n", progname);
-		}
-		val[ numop++ ] = 1.0 / d;
+		kind = CV_OP_MULTIPLY;
+		value = 1.0 / value;
 		break;
-	    case 'A':
-		op[ numop ] = ABS;
-		val[ numop++ ] = 0;
-		break;
-	    case 'e':
-		op[ numop ] = POW;
-		val[ numop++ ] = atof(bu_optarg);
-		break;
+	    case 'A': kind = CV_OP_ABSOLUTE; break;
+	    case 'e': kind = CV_OP_POWER; break;
 	    case 'r':
-		op[ numop ] = POW;
-		d = atof(bu_optarg);
-		if (ZERO(d)) {
+		if (ZERO(value))
 		    bu_exit(2, "%s: zero root!\n", progname);
-		}
-		val[ numop++ ] = 1.0 / d;
+		kind = CV_OP_POWER;
+		value = 1.0 / value;
 		break;
-
-	    default:		/* '?' */
-		bu_exit(1, "%s", usage);
+	    default:
+		bu_exit(1, "Usage: %s [-a add | -s sub | -m mult | -d div | -A | -e exp | -r root] [file]\n", progname);
+		return 0;
 	}
+	ops[count].kind = kind;
+	ops[count++].operand = value;
     }
-
-    if (bu_optind >= argc) {
-	if (isatty(fileno(stdin)))
-	    return 0;
-	infp = stdin;
-	setmode(fileno(stdin), O_BINARY);
-    } else {
-	static char *file_name = NULL;
-	file_name = argv[bu_optind];
-	infp = fopen(file_name, "rb");
-	if (!infp) {
-	    fprintf(stderr,
-		    "%s: cannot open \"%s\" for reading\n",
-		    progname, file_name);
-	    return 0;
-	}
-    }
-
-    if (argc > ++bu_optind)
-	fprintf(stderr, "%s: excess argument(s) ignored\n", progname);
-
-    return 1;		/* OK */
+    return count;
 }
 
+static struct mod_entry *
+build_table(enum sig_mod_type type, const struct cv_operation *ops, size_t count, const char *progname)
+{
+    const int low = type == SIG_MOD_UNSIGNED ? 0 : INT16_MIN;
+    const int high = type == SIG_MOD_UNSIGNED ? UINT16_MAX : INT16_MAX;
+    struct mod_entry *table = (struct mod_entry *)bu_calloc(CV_INT16_LEVELS, sizeof(*table), "sample map");
+    double *values = (double *)bu_malloc(CV_INT16_LEVELS * sizeof(*values), "sample map inputs");
+
+    for (size_t index = 0; index < CV_INT16_LEVELS; index++)
+	values[index] = (int)index + low;
+    if (cv_transform(values, CV_INT16_LEVELS, ops, count))
+	bu_exit(1, "%s: invalid operation\n", progname);
+
+    for (size_t index = 0; index < CV_INT16_LEVELS; index++) {
+	double value = values[index];
+	if (isnan(value)) {
+	    table[index].clip = 0;
+	    table[index].value = 0;
+	} else if (value < low) {
+	    table[index].clip = -1;
+	    table[index].value = low;
+	} else if (value > high) {
+	    table[index].clip = 1;
+	    table[index].value = high;
+	} else {
+	    table[index].value = (int)(value + (value < 0.0 && type != SIG_MOD_LEGACY_SIGNED ? -0.5 : 0.5));
+	}
+    }
+    bu_free(values, "sample map inputs");
+    return table;
+}
 
 int
 main(int argc, char *argv[])
 {
-    int i, n;
-    double *bp;
-    double arg;
-    int j;
-    size_t ret;
-
-    int infpfd = 1; /* default stdin */
-    int soutfd = 0; /* default stdout */
-
-    double buf[BU_PAGE_SIZE] = {0.0};		/* working buffer */
+    const enum sig_mod_type type = SIG_MOD_TYPE;
+    const size_t sample_size = type == SIG_MOD_DOUBLE ? sizeof(double) : sizeof(int16_t);
+    union {
+	double doubles[BU_PAGE_SIZE];
+	int16_t shorts[BU_PAGE_SIZE];
+	uint16_t ushorts[BU_PAGE_SIZE];
+    } buffer;
+    const char *progname;
+    FILE *input = stdin;
+    size_t count;
+    size_t clip_high = 0, clip_low = 0;
+    struct mod_entry *table = NULL;
+    struct cv_operation *ops;
+    size_t op_count;
+    size_t op_capacity = 1;
 
     bu_setprogname(argv[0]);
-
-    if (infp)
-	infpfd = fileno(infp);
-    if (stdout)
-	soutfd = fileno(stdout);
-
-    if (!get_args(argc, argv)
-	|| !infp
-	|| !stdout
-	|| isatty(infpfd)
-	|| isatty(soutfd))
-    {
-	bu_exit(1, "%s", usage);
+    progname = bu_getprogname();
+    for (int arg_index = 1; arg_index < argc; arg_index++) {
+	if (argv[arg_index][0] == '-')
+	    op_capacity += strlen(argv[arg_index] + 1);
     }
+    ops = (struct cv_operation *)bu_calloc(op_capacity, sizeof(*ops), "sample operations");
+    op_count = read_operations(argc, argv, ops, progname);
+    if (bu_optind < argc) {
+	input = fopen(argv[bu_optind], "rb");
+	if (!input)
+	    bu_exit(1, "%s: cannot open %s for reading\n", progname, argv[bu_optind]);
+	if (argc - bu_optind > 1)
+	    fprintf(stderr, "%s: excess argument(s) ignored\n", progname);
+    }
+    if (isatty(fileno(input)) || isatty(fileno(stdout)))
+	bu_exit(1, "Usage: %s [operations] [file]\n", progname);
+    if (setmode(fileno(input), O_BINARY) == -1 || setmode(fileno(stdout), O_BINARY) == -1)
+	bu_exit(1, "%s: cannot set binary stream mode\n", progname);
 
-    setmode(soutfd, O_BINARY);
+    if (type != SIG_MOD_DOUBLE)
+	table = build_table(type, ops, op_count, progname);
 
-    while ((n = fread(buf, sizeof(*buf), BU_PAGE_SIZE, infp)) > 0) {
-	for (i = 0; i < numop; i++) {
-	    arg = val[ i ];
-	    switch (op[i]) {
-		double d;
-
-		case ADD:
-		    bp = &buf[0];
-		    for (j = n; j > 0; j--) {
-			*bp++ += arg;
-		    }
-		    break;
-		case MULT:
-		    bp = &buf[0];
-		    for (j = n; j > 0; j--) {
-			*bp++ *= arg;
-		    }
-		    break;
-		case POW:
-		    bp = &buf[0];
-		    for (j = n; j > 0; j--) {
-			d = pow(*bp, arg);
-			*bp++ = d;
-		    }
-		    break;
-		case ABS:
-		    bp = &buf[0];
-		    for (j = n; j > 0; j--) {
-			if (*bp < 0.0)
-			    *bp = - *bp;
-			bp++;
-		    }
-		    break;
-		default:
-		    break;
+    while ((count = fread(&buffer, sample_size, BU_PAGE_SIZE, input)) > 0) {
+	if (type == SIG_MOD_DOUBLE) {
+	    if (cv_transform(buffer.doubles, count, ops, op_count))
+		bu_exit(1, "%s: invalid operation\n", progname);
+	} else {
+	    for (size_t index = 0; index < count; index++) {
+		size_t bin = type == SIG_MOD_UNSIGNED ? buffer.ushorts[index] :
+		    (size_t)((int)buffer.shorts[index] - INT16_MIN);
+		const struct mod_entry entry = table[bin];
+		if (type == SIG_MOD_UNSIGNED)
+		    buffer.ushorts[index] = (uint16_t)entry.value;
+		else
+		    buffer.shorts[index] = (int16_t)entry.value;
+		clip_low += entry.clip < 0;
+		clip_high += entry.clip > 0;
 	    }
 	}
-	ret = fwrite(buf, sizeof(*buf), n, stdout);
-	if (ret != (size_t)n)
-	    perror("fwrite");
+	if (fwrite(&buffer, sample_size, count, stdout) != count)
+	    bu_exit(1, "%s: error writing stdout\n", progname);
     }
+    if (ferror(input) || fflush(stdout) == EOF)
+	bu_exit(1, "%s: stream I/O error\n", progname);
+    if (clip_high || clip_low)
+	fprintf(stderr, "%s: clipped %zu high, %zu low\n", progname, clip_high, clip_low);
 
+    if (input != stdin)
+	fclose(input);
+    if (table)
+	bu_free(table, "sample map");
+    bu_free(ops, "sample operations");
     return 0;
 }
 

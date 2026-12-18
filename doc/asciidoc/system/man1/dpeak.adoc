@@ -22,12 +22,13 @@ double-precision floating-point numbers from standard input, divides it into
 fixed-size windows, and for each window writes the sample index of the single
 highest peak to standard output as a double-precision value.
 
-A "peak" is a local maximum identified by a negative second difference: a
-sample whose value is greater than both its predecessor and its successor.
+A "peak" is a sample greater than its neighbors, or the last sample of a
+flat maximum with lower samples on both sides.
 Peaks occurring within the first 5 samples of a window are ignored. The
 input is processed in windows of _window_size_ samples (default 512); a final
 short window is zero-padded. Exactly one value, the index of the largest peak
-relative to the start of the window, is emitted per window.
+relative to the start of the window, is emitted per window. A window with no
+eligible peak produces -1.
 
 This is a companion to other double-stream tools such as *dfft*(1), *dmod*(1),
 and *dstats*(1) in the *sig* signal-processing suite.

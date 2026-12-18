@@ -62,6 +62,7 @@ but is ignored; the transform length is fixed at 1024 samples, yielding
 *-A*::
   Write human-readable ASCII text instead of binary doubles. Each line
   holds a frequency fraction and its magnitude separated by a space.
+  Phase output (`-p`) always uses binary doubles.
 
 *-h*, *-?*::
   Print a usage message and exit.

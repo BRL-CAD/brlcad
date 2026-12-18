@@ -21,8 +21,6 @@
 
 #include "fft.h"
 
-int	rfft_adds, rfft_mults;
-
 void
 rfft(double *X, int N)
 {
@@ -33,7 +31,6 @@ rfft(double *X, int N)
     double	cc1, ss1, cc3, ss3, xt;
     int	i, j, k, ni;
     int	n2, n4;
-    rfft_adds = rfft_mults = 0;
 
     /* bit reverse counter */
     j = 1;
@@ -59,7 +56,6 @@ rfft(double *X, int N)
 	    r1 = X[i0-1];
 	    X[i0-1] = r1 + X[i1-1];
 	    X[i1-1] = r1 - X[i1-1];
-	    rfft_adds += 2;
 	}
     }
 
@@ -78,7 +74,6 @@ rfft(double *X, int N)
 		X[i3-1] = X[i2-1] - X[i3-1];
 		X[i2-1] = X[i0-1] - t0;
 		X[i0-1] += t0;
-		rfft_adds += 4;
 	    }
 	}
 	if ( n4 < 2 ) continue;
@@ -94,7 +89,6 @@ rfft(double *X, int N)
 		X[i3-1] = t2 + X[i1-1];
 		X[i1-1] = X[i0-1] - t1;
 		X[i0-1] += t1;
-		rfft_mults += 2; rfft_adds += 6;
 	    }
 	}
 	e = 2.0*M_PI/n2;
@@ -121,7 +115,6 @@ rfft(double *X, int N)
 		    d2 = -(X[a2-1]*ss1 + X[b2-1]*cc1);
 		    c3 = X[a3-1]*cc3 - X[b3-1]*ss3;
 		    d3 = -(X[a3-1]*ss3 + X[b3-1]*cc3);
-		    rfft_mults += 8; rfft_adds += 4;
 		    t1 = c2 + c3;
 		    c3 = c2 - c3;
 		    t2 = d2 - d3;
@@ -134,7 +127,6 @@ rfft(double *X, int N)
 		    X[b0-1] = X[a0-1] - t1;
 		    X[a0-1] += t1;
 		    X[a1-1] -= t2;
-		    rfft_adds += 12;
 		}
 	    }
 	}

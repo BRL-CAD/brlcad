@@ -117,6 +117,7 @@ if("${BRLCAD_ENABLE_TARGETS}" GREATER 1 OR "${BRLCAD_ENABLE_TARGETS}" STREQUAL "
     ${pkgconfig_DATA}
     libanalyze.pc.in
     libbrlcad.pc.in
+    libcv.pc.in
     libdm.pc.in
     libfft.pc.in
     libgcv.pc.in

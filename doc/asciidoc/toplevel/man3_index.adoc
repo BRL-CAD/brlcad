@@ -14,6 +14,7 @@ link:devguides/api_reference.html[The BRL-CAD API Reference].
 * link:man3/libbrep.html[libbrep - boundary representation (NURBS) library]
 * link:man3/libbu.html[libbu - basic utility library]
 * link:man3/libbv.html[libbv - view/display list library]
+* link:man3/libcv.html[libcv - one-dimensional sample processing library]
 * link:man3/libdm.html[libdm - display manager library]
 * link:man3/libfft.html[libfft - fast Fourier transform library]
 * link:man3/libgcv.html[libgcv - geometry conversion library]

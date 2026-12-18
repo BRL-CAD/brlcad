@@ -605,10 +605,6 @@ lookup check to ensure none are missing.
   processing of formats the base system (and the "standard" mime type
   lists) know nothing about.
 
-* investigate merging functionality from the sig tools into libicv
-  and removing the tools themselves.  Also, need some documentation
-  for the sig functionality (currently none??)
-
 * expand libbu parallelism with thread-level control, i.e., the
   ability to start/stop/wait on individual threads in addition to the
   existing bu_parallel() call.  bu_parallel() gets updated to call the

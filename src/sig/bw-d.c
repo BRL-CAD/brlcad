@@ -29,72 +29,69 @@
 
 #include "common.h"
 
-#include <stdlib.h> /* for atof() */
-#include <string.h>
+#include <stdlib.h>
+#include <stdint.h>
 #include "bio.h"
 
 #include "bu/app.h"
+#include "bu/cv.h"
 #include "bu/exit.h"
-#include "bu/str.h"
 #include "bu/snooze.h"
+#include "bu/str.h"
 #include "vmath.h"
 
-
-static void
-printusage(void)
-{
-    bu_exit(1, "Usage: bw-d [-n || scale] < unsigned_chars > doubles\n");
-}
-
+enum { WIDEN_BYTE = CV_8, WIDEN_SIGNED = CV_16 | CV_SIGNED_MASK, WIDEN_UNSIGNED = CV_16 };
 
 int
 main(int argc, char **argv)
 {
-    unsigned char ibuf[512];
-    double obuf[512];
-
-    int i, num;
+    enum { BUFFER_SAMPLES = 512 };
+    const int input_type = SIG_WIDEN_TYPE;
+    const int channels = 1;
+    const int source_cookie = CV_HOST_MASK | input_type | channels;
+    const int output_cookie = CV_HOST_MASK | CV_D | channels;
+    const size_t sample_size = bu_cv_itemlen(source_cookie);
+    union {
+	uint8_t bytes[BUFFER_SAMPLES];
+	int16_t shorts[BUFFER_SAMPLES];
+	uint16_t ushorts[BUFFER_SAMPLES];
+    } buffer;
+    double output[BUFFER_SAMPLES];
     double scale = 1.0;
-    size_t ret;
+    size_t count;
+    const char *progname;
 
     bu_setprogname(argv[0]);
-
-    fprintf(stderr,"DEPRECATION WARNING:  This command is scheduled for removal.  Please contact the developers if you use this command.\n\n");
+    progname = bu_getprogname();
+    fprintf(stderr, "DEPRECATION WARNING:  This command is scheduled for removal.  Please contact the developers if you use this command.\n\n");
     bu_snooze(BU_SEC2USEC(1));
 
-    if (argc == 1 && isatty(fileno(stdin)))
-	printusage();
-
-    if (BU_STR_EQUAL(argv[1], "-h") || BU_STR_EQUAL(argv[1], "-?"))
-	printusage();
-
-    if (argc > 1) {
-	if (BU_STR_EQUAL(argv[1], "-n"))
-	    scale = 1.0/255.0;
-	else
-	    scale = atof(argv[1]);
-	argc--;
-    }
-
-    if (argc > 1 || ZERO(scale) || isatty(fileno(stdin))) {
-	fprintf(stderr, "bad argument\n");
-	printusage();
-    }
-
-    while ((num = fread(&ibuf[0], sizeof(ibuf[0]), 512, stdin)) > 0) {
-	if (EQUAL(scale, 1.0)) {
-	    for (i = 0; i < num; i++)
-		obuf[i] = ibuf[i];
+    if (argc == 2) {
+	if (BU_STR_EQUAL(argv[1], "-n")) {
+	    const double normal = input_type == WIDEN_BYTE ? UINT8_MAX :
+		input_type == WIDEN_SIGNED ? -(double)INT16_MIN : (double)UINT16_MAX + 1.0;
+	    scale = 1.0 / normal;
 	} else {
-	    for (i = 0; i < num; i++)
-		obuf[i] = (double)ibuf[i] * scale;
+	    scale = atof(argv[1]);
 	}
-
-	ret = fwrite(&obuf[0], sizeof(obuf[0]), num, stdout);
-	if (ret != (size_t)num)
-	    perror("fwrite");
     }
+    if (argc > 2 || ZERO(scale) || isatty(fileno(stdin)))
+	bu_exit(1, "Usage: %s [-n || scale] < samples > doubles\n", progname);
+    if (setmode(fileno(stdin), O_BINARY) == -1 || setmode(fileno(stdout), O_BINARY) == -1)
+	bu_exit(1, "%s: cannot set binary stream mode\n", progname);
 
+    while ((count = fread(&buffer, sample_size, BUFFER_SAMPLES, stdin)) > 0) {
+	if (bu_cv_w_cookie(output, output_cookie, sizeof(output), &buffer, source_cookie, count) != count)
+	    bu_exit(1, "%s: numeric conversion failed\n", progname);
+	if (!EQUAL(scale, 1.0)) {
+	    for (size_t index = 0; index < count; index++)
+		output[index] *= scale;
+	}
+	if (fwrite(output, sizeof(*output), count, stdout) != count)
+	    bu_exit(1, "%s: error writing stdout\n", progname);
+    }
+    if (ferror(stdin) || fflush(stdout) == EOF)
+	bu_exit(1, "%s: stream I/O error\n", progname);
     return 0;
 }
 

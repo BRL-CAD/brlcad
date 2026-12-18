@@ -29,78 +29,113 @@
 
 #include "common.h"
 
-#include <string.h>
-#include <stdlib.h>
+#include <errno.h>
 #include <math.h>
+#include <stdlib.h>
+#include <string.h>
 #include "bio.h"
 
 #include "bu/app.h"
 #include "bu/exit.h"
 #include "bu/malloc.h"
-#include "bu/exit.h"
+#include "cv.h"
 
+enum sig_analysis_kind {
+    SIG_ANALYSIS_AUTOCORRELATION,
+    SIG_ANALYSIS_CENTER_CLIPPED,
+    SIG_ANALYSIS_AMDF,
+    SIG_ANALYSIS_PEAK
+};
+
+static double
+max_magnitude(const double *samples, size_t count)
+{
+    double max = 0.0;
+    for (size_t index = 0; index < count; index++) {
+	double magnitude = fabs(samples[index]);
+	if (magnitude > max)
+	    max = magnitude;
+    }
+    return max;
+}
+
+static void
+center_clip(double *samples, size_t count)
+{
+    const double clipping_fraction = 0.6;
+    const size_t last_third = count - (count / 3 + (count % 3 != 0));
+    double threshold = clipping_fraction * fmin(max_magnitude(samples, count / 2),
+						max_magnitude(samples + last_third, count - last_third));
+    for (size_t index = 0; index < count; index++)
+	samples[index] = samples[index] > threshold ? 1.0 : samples[index] < -threshold ? -1.0 : 0.0;
+}
 
 int
 main(int argc, char *argv[])
 {
-    static const char usage[] = "Usage: dauto [window_size (512)] < doubles >outputfile\n";
-
-    double *data;		/* Input buffer */
-    double *r;			/* autocor output */
-    double *weight;		/* weights to unbias estimation */
-
-    int i, j, n, L;
-    double *dp1, *dp2;
-    size_t ret;
+    enum { DEFAULT_WIDTH = 512, LEGACY_MAX_WIDTH = 2048, FIRST_PEAK = 5, AMDF_OFFSET = 1024 };
+    const enum sig_analysis_kind kind = SIG_ANALYSIS_KIND;
+    const char *progname;
+    size_t width = DEFAULT_WIDTH;
+    size_t count;
+    double *samples, *result;
 
     bu_setprogname(argv[0]);
-
-    if (isatty(fileno(stdin)) || isatty(fileno(stdout))) {
-	bu_exit(1, "%s", usage);
+    progname = bu_getprogname();
+    if (argc > 2 || isatty(fileno(stdin)) ||
+	(kind != SIG_ANALYSIS_PEAK && isatty(fileno(stdout))))
+	bu_exit(1, "Usage: %s [window_size (%d)] < doubles > doubles\n", progname, DEFAULT_WIDTH);
+    if (argc == 2) {
+	char *end;
+	errno = 0;
+	long parsed = strtol(argv[1], &end, 10);
+	if (errno || end == argv[1] || *end || parsed < 1 ||
+	    (unsigned long)parsed > SIZE_MAX / sizeof(double) ||
+	    (kind != SIG_ANALYSIS_AUTOCORRELATION && parsed > LEGACY_MAX_WIDTH))
+	    bu_exit(1, "%s: invalid window size: %s\n", progname, argv[1]);
+	width = (size_t)parsed;
     }
+    if (setmode(fileno(stdin), O_BINARY) == -1 || setmode(fileno(stdout), O_BINARY) == -1)
+	bu_exit(1, "%s: cannot set binary stream mode\n", progname);
+    samples = (double *)bu_malloc(width * sizeof(*samples), "analysis samples");
+    result = (double *)bu_malloc(width * sizeof(*result), "analysis results");
 
-    L = (argc > 1) ? atoi(argv[1]) : 512;
-    if (L <= 0) {
-	bu_exit(1, "Invalid window size \"%s\" supplied, quitting", argv[1]);
-    }
-    data = (double *)bu_calloc(L, sizeof(double), "data");
-    r = (double *)bu_calloc(L, sizeof(double), "r");
-    weight = (double *)bu_calloc(L, sizeof(double), "weight");
-
-    for (i = 0; i < L; i++) {
-	weight[i] = 1.0 / (double)(L-i);
-    }
-
-    while (!feof(stdin)) {
-	n = fread(data, sizeof(*data), L, stdin);
-	if (n <= 0)
-	    break;
-	if (n < L)
-	    memset((char *)&data[n], 0, (L-n)*sizeof(*data));
-
-	for (i = 0; i < L; i++) {
-	    r[i] = 0;
-	    dp1 = &data[0];
-	    dp2 = &data[i];
-	    for (j = L-i; j > 0; j--) {
-		r[i] += *dp1++ * *dp2++;
+    while ((count = fread(samples, sizeof(*samples), width, stdin)) > 0) {
+	size_t output_count = width;
+	int status;
+	memset(samples + count, 0, (width - count) * sizeof(*samples));
+	switch (kind) {
+	    case SIG_ANALYSIS_AUTOCORRELATION:
+		status = cv_autocorrelation(result, width, samples, width, 1);
+		break;
+	    case SIG_ANALYSIS_CENTER_CLIPPED:
+		center_clip(samples, width);
+		status = cv_autocorrelation(result, width, samples, width, 0);
+		break;
+	    case SIG_ANALYSIS_AMDF:
+		status = cv_absolute_difference(result, width, samples, width);
+		for (size_t lag = 0; lag < width; lag++)
+		    result[lag] = AMDF_OFFSET - result[lag];
+		break;
+	    case SIG_ANALYSIS_PEAK: {
+		size_t peak;
+		status = cv_highest_peak(&peak, samples, width, FIRST_PEAK);
+		result[0] = status == 0 ? (double)peak : -1.0;
+		output_count = 1;
+		break;
 	    }
+	    default: status = -1; break;
 	}
-
-	/* unbias the estimation */
-	for (i = 0; i < L; i++) {
-	    r[i] *= weight[i];
-	}
-
-	ret = fwrite(r, sizeof(*r), L, stdout);
-	if (ret != (size_t)L)
-	    perror("fwrite");
+	if (status < 0)
+	    bu_exit(1, "%s: analysis failed\n", progname);
+	if (fwrite(result, sizeof(*result), output_count, stdout) != output_count)
+	    bu_exit(1, "%s: error writing stdout\n", progname);
     }
+    if (ferror(stdin) || fflush(stdout) == EOF)
+	bu_exit(1, "%s: stream I/O error\n", progname);
 
-    bu_free(data, "data");
-    bu_free(r, "r");
-    bu_free(weight, "weight");
-
+    bu_free(samples, "analysis samples");
+    bu_free(result, "analysis results");
     return 0;
 }
 

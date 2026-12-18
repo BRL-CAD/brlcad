@@ -31,7 +31,9 @@ terminal.
 
 The number of kernel elements in _filterfile_ must be one less than a power of
 two (2^i - 1, e.g. 127, 255, 511). The kernel may contain at most BU_PAGE_SIZE
-elements.
+elements. For a kernel of _M_ elements, output is written in blocks of _M_ + 2
+samples. A short final input block is zero-padded to this size. The tool does
+not emit any additional convolution tail beyond that block.
 
 [[examples]]
 == EXAMPLES

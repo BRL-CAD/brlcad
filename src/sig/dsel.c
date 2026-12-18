@@ -83,6 +83,8 @@ main(int argc, char *argv[])
 	bu_exit(1, "%s", usage);
     if (BU_STR_EQUAL(argv[1], "-h") || BU_STR_EQUAL(argv[1], "-?"))
 	bu_exit(1, "%s", usage);
+    if (setmode(fileno(stdin), O_BINARY) == -1 || setmode(fileno(stdout), O_BINARY) == -1)
+	bu_exit(1, "dsel: cannot set binary stream mode\n");
 
     if (argc == 2) {
 	keep(atoi(argv[1]));

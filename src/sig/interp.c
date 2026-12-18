@@ -32,52 +32,36 @@
 
 #include "common.h"
 
-#include <stdio.h>
 #include <math.h>
 
-
-#define MAXBUF 16*1024
-
 void
-LintoLog(double *in, double *out, int num)
+sig_log_spectrum(const double *input, double *output, int count)
 {
-    int i;
-    double place, step;
-    double linpt[MAXBUF] = {0.0};
-    double x, y, x1, x2, x3, x4;
+    const int support = 4;
+    const double step = pow((double)count, 1.0 / (double)(count - 1));
+    double place = 1.0;
 
-    /*
-     * Compute the break points, i.e. the fractional input
-     * sample number corresponding to each of our "num" output
-     * samples.
-     */
-    step = pow((double)num, 1.0/(double)(num-1));
-    place = 1.0;
-    for (i = 0; i < num; i++) {
-	linpt[i] = place - 1.0;
-	place *= step;
-    }
-#ifdef DEBUG
-    for (i = 0; i < num; i++) {
-	printf("linpt[%d] = %f\n", i, linpt[i]);
-    }
-#endif /* DEBUG */
+    for (int index = 0; index < count; index++, place *= step) {
+	const double position = place - 1.0;
+	int left = (int)position - 1;
+	if (left < 0)
+	    left = 0;
+	if (left > count - support)
+	    left = count - support;
 
-    for (i = 0; i < num; i++) {
-	/*
-	 * Compute polynomial to interp with.
-	 */
-	x1 = (int)linpt[i] - 1;
-	if (x1 < 0) x1 = 0;
-	if (x1 > num - 4) x1 = num - 4;
-	x2 = x1 + 1; x3 = x1 + 2; x4 = x1 + 3;
-
-	x  = linpt[i];
-	y  = in[(int)x1] * ((x-x2)*(x-x3)*(x-x4))/((x1-x2)*(x1-x3)*(x1-x4));
-	y += in[(int)x2] * ((x-x1)*(x-x3)*(x-x4))/((x2-x1)*(x2-x3)*(x2-x4));
-	y += in[(int)x3] * ((x-x1)*(x-x2)*(x-x4))/((x3-x1)*(x3-x2)*(x3-x4));
-	y += in[(int)x4] * ((x-x1)*(x-x2)*(x-x3))/((x4-x1)*(x4-x2)*(x4-x3));
-	out[i] = y;
+	double value = 0.0;
+	for (int tap = 0; tap < support; tap++) {
+	    const int sample_index = left + tap;
+	    double numer = 1.0, denom = 1.0;
+	    for (int neighbor = 0; neighbor < support; neighbor++) {
+		if (neighbor == tap)
+		    continue;
+		numer *= position - (left + neighbor);
+		denom *= tap - neighbor;
+	    }
+	    value += input[sample_index] * numer / denom;
+	}
+	output[index] = value;
     }
 }
 

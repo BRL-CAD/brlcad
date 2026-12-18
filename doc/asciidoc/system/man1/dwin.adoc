@@ -30,9 +30,11 @@ The _step_ argument controls how far the window advances each iteration:
 if it is less than 1.0 it is treated as a fraction of _width_ (e.g. 0.5
 overlaps each window by half), and if it is 1.0 or greater it is the
 absolute number of samples to advance.  When _step_ is omitted it defaults
-to _width_, producing contiguous non-overlapping windows.  Because input
-may be a pipe, *dwin* only seeks forward.  Both standard input and
-standard output must be redirected.
+to _width_, producing contiguous non-overlapping windows. A short final
+window is zero-padded. Empty input produces no output unless `-e` or `-m`
+adds leading padding, in which case one zero-filled window is emitted.
+Because input may be a pipe, *dwin* only seeks forward. Both standard input
+and standard output must be redirected.
 
 [[options]]
 == OPTIONS

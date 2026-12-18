@@ -34,7 +34,6 @@
 #include <math.h>
 
 #include "bu/app.h"
-#include "fft.h"
 
 #if defined(HAVE_HYPOT) && !defined(HAVE_DECL_HYPOT)
 extern double hypot(double x, double y);
@@ -49,7 +48,7 @@ extern double hypot(double x, double y);
 static double
 butter(double w)
 {
-    COMPLEX denom, num, h;
+    double denom_real, denom_imag, num_magnitude;
     double gammaval, k1, k2, k3, k4;
 
     /* 1/3 octave gammaval */
@@ -61,19 +60,14 @@ butter(double w)
     k3 = 3.0 + 2.0 * pow(gammaval, 2.0);
     k4 = gammaval * (4.0 + pow(gammaval, 2.0));
 
-    num.re = 0.0;
-    num.im = -k1 * pow(w, 3.0);
+    num_magnitude = k1 * pow(w, 3.0);
 
-    denom.re = 1.0 - k3 * pow(w, 2.0)
+    denom_real = 1.0 - k3 * pow(w, 2.0)
 	+ k3 * pow(w, 4.0) - pow(w, 6.0);
-    denom.im = k2 * w - k4 * pow(w, 3.0)
+    denom_imag = k2 * w - k4 * pow(w, 3.0)
 	+ k2 * pow(w, 5.0);
 
-    cdiv(&h, &num, &denom);
-
-    /* printf("(%f, %f)\n", h.re, h.im);*/
-
-    return hypot(h.re, h.im);
+    return num_magnitude / hypot(denom_real, denom_imag);
 }
 
 
