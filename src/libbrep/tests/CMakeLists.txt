@@ -1067,17 +1067,19 @@ endforeach()
 # two diverging lines truncated the cut before the wall corner.
 # A section only 0.00000212 mm long separates the exposed strip
 # extending another 653 mm up the wall from the covered patch.
+# Both faces must also retain the short return at the curved rim.
+# Absorbing it into a longer edge reverses a two-trim outer loop.
 foreach(suffix "" _reverse)
   add_brep_boolean_success_case(
     brep_boolean_rail_contact_pair${suffix} brep_boolean_rail_contact pair${suffix}.r
-    TIMEOUT_SECONDS 90 --require-faces 29 --require-trim-closure
+    TIMEOUT_SECONDS 90 --require-faces 31 --require-trim-closure --check-trim-loops
     --require-material-match --ray-tolerance 0.000005
   )
   # The last two walls share a cap. Merging their different slopes
   # displaces the next crossing by almost 94 mm along the thin wall.
   add_brep_boolean_success_case(
     brep_boolean_rail_contact_longer${suffix} brep_boolean_rail_contact longer${suffix}.r
-    TIMEOUT_SECONDS 90 --require-faces 34 --require-trim-closure
+    TIMEOUT_SECONDS 90 --require-faces 36 --require-trim-closure --check-trim-loops
     --require-material-match --ray-tolerance 0.000005
   )
   add_brep_boolean_success_case(
@@ -1087,7 +1089,7 @@ foreach(suffix "" _reverse)
   )
   add_brep_boolean_success_case(
     brep_boolean_rail_contact_panels${suffix} brep_boolean_rail_contact panels${suffix}.r
-    TIMEOUT_SECONDS 120 --require-faces 40 --require-trim-closure
+    TIMEOUT_SECONDS 120 --require-faces 42 --require-trim-closure --check-trim-loops
     --require-material-match --ray-tolerance 0.000005
   )
 endforeach()
@@ -1097,13 +1099,13 @@ endforeach()
 add_brep_boolean_success_case(
   brep_boolean_rail_contact_roof_joint brep_boolean_rail_contact roof_joint.r
   TIMEOUT_SECONDS 90 --require-faces 18 --require-trim-closure
-  --reject-planar-folds --require-material-match --ray-tolerance 0.000005
+  --check-trim-loops --require-material-match --ray-tolerance 0.000005
 )
 foreach(order turn walls)
   add_brep_boolean_success_case(
     brep_boolean_rail_contact_roof_${order} brep_boolean_rail_contact roof_${order}.r
     TIMEOUT_SECONDS 90 --require-faces 20 --require-trim-closure
-    --reject-planar-folds --require-material-match --ray-tolerance 0.000005
+    --check-trim-loops --require-material-match --ray-tolerance 0.000005
   )
 endforeach()
 

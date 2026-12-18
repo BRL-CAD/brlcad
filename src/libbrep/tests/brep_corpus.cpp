@@ -60,6 +60,7 @@
 #include "brep/boolean.h"
 #include "boolean_manifold.h"
 #include "boolean_section.h"
+#include "boolean_loop.h"
 #include "raytrace.h"
 #include "rt/comb.h"
 #include "rt/primitives/arb8.h"
@@ -168,7 +169,7 @@ struct Options {
     bool manifold_shadow = false;
     bool require_semantic_pass = false;
     bool require_material_match = false;
-    bool reject_planar_folds = false;
+    bool check_trim_loops = false;
     RequiredInterval interval;
     size_t required_faces = 0;
     size_t max_edge_spans = 0;
@@ -277,7 +278,7 @@ usage(const char *program)
 	"  --require-interval values  check every interval on both objects using\n"
 	"                             x,y,z,dx,dy,dz,entry_mm,exit_mm[,entry_mm,exit_mm...]\n"
 	"  --require-trim-closure     require trim and edge endpoints to agree\n"
-	"  --reject-planar-folds     reject a planar loop retracing an edge\n"
+	"  --check-trim-loops        reject reversed loops and planar folds\n"
 	"                             within BN_TOL_DIST in model space\n"
 	"  --max-trim-gap mm          bound the trim and edge endpoint distance\n"
 	"  --require-fidelity value   require exact or approximate conversion\n"
@@ -393,8 +394,8 @@ parse_options(int argc, char **argv, Options &options)
 		!value(options.interval.specification) || !options.interval.parse())
 		return false;
 	    options.require_semantic_pass = true;
-	} else if (argument == "--reject-planar-folds") {
-	    options.reject_planar_folds = true;
+	} else if (argument == "--check-trim-loops") {
+	    options.check_trim_loops = true;
 	} else if (argument == "--require-trim-closure") {
 	    if (!(options.max_trim_gap > 0.0))
 		options.max_trim_gap = BN_TOL_DIST;
@@ -1318,12 +1319,22 @@ prepare_arb_inputs(struct db_i *dbip, struct directory *root,
 }
 
 
-// IsSolid accepts paired trims on one face as a seam. On an open
-// planar support a loop can double back for the length of a wall
-// and still pass both the closure and sampled volume checks.
-static int
-planar_fold(const ON_Brep &brep)
+// Edge incidence can be consistent on a thin face even when the
+// outer loop encloses negative signed area in its parameter plane.
+static std::string
+trim_loop_error(const ON_Brep &brep)
 {
+    for (int i = 0; i < brep.m_L.Count(); ++i) {
+	const ON_BrepLoop &loop = brep.m_L[i];
+	const int direction = boolean_loop_direction(loop);
+	if ((loop.m_type == ON_BrepLoop::outer && direction < 0) ||
+	    (loop.m_type == ON_BrepLoop::inner && direction > 0))
+	    return "Reversed trim loop " + std::to_string(i);
+    }
+
+    // IsSolid accepts paired trims on one face as a seam. On an open
+    // planar support a loop can double back for the length of a wall
+    // and still pass both the closure and sampled volume checks.
     for (int i = 0; i < brep.m_E.Count(); ++i) {
 	const ON_BrepEdge &edge = brep.m_E[i];
 	if (edge.TrimCount() != 2)
@@ -1333,9 +1344,9 @@ planar_fold(const ON_Brep &brep)
 	    continue;
 	const ON_Surface *surface = brep.m_T[a].SurfaceOf();
 	if (surface && !surface->IsClosed(0) && !surface->IsClosed(1) && surface->IsPlanar())
-	    return i;
+	    return "Planar loop doubles back on edge " + std::to_string(i);
     }
-    return -1;
+    return {};
 }
 
 
@@ -1430,12 +1441,13 @@ evaluate_component(const Options &options)
 		static_cast<size_t>(converted->m_E[i].SpanCount()));
     }
     const bool excessive_spans = max_spans > options.max_edge_spans;
-    const int fold = result.solid && options.reject_planar_folds ? planar_fold(*converted) : -1;
-    if (!result.solid || fold >= 0 || excessive_spans || (options.max_trim_gap > 0.0 &&
+    const std::string loop_error = result.solid && options.check_trim_loops ?
+	trim_loop_error(*converted) : std::string();
+    if (!result.solid || !loop_error.empty() || excessive_spans || (options.max_trim_gap > 0.0 &&
 	    !(result.trim_endpoint_gap <= options.max_trim_gap))) {
-	if (fold >= 0) {
-	    result.outcome = "planar_fold";
-	    result.detail = "Planar loop doubles back on edge " + std::to_string(fold);
+	if (!loop_error.empty()) {
+	    result.outcome = "invalid_trim_loop";
+	    result.detail = loop_error;
 	} else if (excessive_spans) {
 	    result.outcome = "edge_span_limit";
 	    result.detail = "Maximum edge span count = " + std::to_string(max_spans);
@@ -1706,7 +1718,7 @@ run_child(const Options &options)
 	    result.comparison.material_partition_mismatch_rays)) ||
 	(options.required_faces && static_cast<size_t>(result.faces) != options.required_faces) ||
 	(options.max_edge_spans && (!result.solid || result.outcome == "edge_span_limit")) ||
-	(options.reject_planar_folds && (!result.solid || result.outcome == "planar_fold")) ||
+	(options.check_trim_loops && (!result.solid || result.outcome == "invalid_trim_loop")) ||
 	(options.required_fidelity != RT_BREP_CONVERSION_FIDELITY_UNKNOWN &&
 	 result.conversion_info.fidelity != options.required_fidelity) ||
 	(!options.required_failure_stage.empty() &&
@@ -1888,8 +1900,8 @@ run_parent(const Options &options)
 		child_arguments.push_back("--require-faces");
 		child_arguments.push_back(required_faces.c_str());
 	    }
-	    if (options.reject_planar_folds)
-		child_arguments.push_back("--reject-planar-folds");
+	    if (options.check_trim_loops)
+		child_arguments.push_back("--check-trim-loops");
 	    if (options.max_edge_spans) {
 		child_arguments.push_back("--max-edge-spans");
 		child_arguments.push_back(max_edge_spans.c_str());

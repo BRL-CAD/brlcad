@@ -1148,7 +1148,11 @@ check_short_nurbs_section()
     // The model curve and its pullbacks can all have a resolved end
     // interval shorter than the knot snapping threshold used by Split.
     const double tail = ON_SQRT_EPSILON / 2.0;
-    const ON_Interval ends[] = {ON_Interval(0.0, tail), ON_Interval(1.0 - tail, 1.0)};
+    // Also test the complementary interval. Split can return a valid
+    // but overlong spline after snapping both hits to the end knots.
+    const ON_Interval spans[] = {
+	ON_Interval(0.0, tail), ON_Interval(1.0 - tail, 1.0), ON_Interval(tail, 1.0 - tail)
+    };
     const int order = 5;
     for (int dimension : {2, 3}) {
 	ON_NurbsCurve curve(dimension, false, order, order);
@@ -1158,9 +1162,12 @@ check_short_nurbs_section()
 	    if (!curve.SetCV(i, ON_3dPoint(i, i * i, i)))
 		return 1;
 	}
-	for (const ON_Interval &span : ends) {
+	for (const ON_Interval &span : spans) {
 	    try {
-		std::unique_ptr<ON_Curve> part(boolean_clipped_ssi_curve(&curve, span, false));
+		const bool interior = span.Min() > 0.0 && span.Max() < 1.0;
+		std::unique_ptr<ON_Curve> part(interior ?
+		    boolean_section_interval(&curve, span.Min(), span.Max(), ON_ZERO_TOLERANCE) :
+		    boolean_clipped_ssi_curve(&curve, span, false));
 		if (!part || !part->IsValid() || part->Dimension() != dimension ||
 		    part->Domain() != span)
 		    return 1;
@@ -1169,7 +1176,7 @@ check_short_nurbs_section()
 			return 1;
 		}
 	    } catch (const InvalidInterval &error) {
-		bu_log("Unable to retain a short NURBS section: %s", error.what());
+		bu_log("Unable to retain a NURBS section: %s", error.what());
 		return 1;
 	    }
 	}
@@ -1308,6 +1315,24 @@ check_section_partition()
     partial.Resolve(model, tolerance, fraction);
     if (partial.MissingSide() >= 0 || partial.Parameters(forward).size() != 2) {
 	bu_log("Partial coverage produced unmatched section edges\n");
+	return 1;
+    }
+
+    // One face stops just short of the end of a shared cut. The
+    // other continues to a different neighbor. Only the refined
+    // intersection can distinguish the two terminal vertices.
+    BooleanSectionPartition terminal;
+    const double stop = 1.0 - half_gap;
+    const ON_Interval shorter(0.0, stop);
+    terminal.Add(0, backward);
+    terminal.Add(1, shorter);
+    terminal.Resolve(model, tolerance, fraction);
+    if (terminal.Parameters(shorter) != std::vector<double>{0.0, 1.0})
+	return 1;
+    terminal.Resolve(model, tolerance * fraction, fraction);
+    if (terminal.Parameters(backward, true) != std::vector<double>{1.0, stop, 0.0} ||
+	terminal.Parameters(shorter, true) != std::vector<double>{0.0, stop}) {
+	bu_log("A refined section lost a change of neighbor near its endpoint\n");
 	return 1;
     }
     return 0;

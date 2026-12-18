@@ -13819,15 +13819,17 @@ canonicalize_arrangement_nodes(
 }
 
 
-/* Only short arcs are eligible for collapse in make_segments.
- * The larger loop-closure allowance accounts for error at two endpoints,
- * but applying it to an intact edge turns a narrow strip into a self-loop.
- * Failed curve extraction is not evidence of coincidence. */
+// Split can refuse to extract an interval beside a knot even when
+// both loops have recorded the two events. Account for both uses
+// before deleting that interval from the arrangement.
+using BooleanNodePair = std::pair<size_t, size_t>;
+
+
 static void
 join_tolerance_scale_arrangement_nodes(
     const std::multiset<CurvePoint> &points,
     ON_SimpleArray<ON_Curve *> &loop,
-    BooleanArrangementNodes &nodes)
+    BooleanArrangementNodes &nodes, std::vector<BooleanNodePair> &collapsed)
 {
     if (points.size() < 2)
 	return;
@@ -13837,10 +13839,52 @@ join_tolerance_scale_arrangement_nodes(
     ++next;
     for (; next != points.end(); ++current, ++next) {
 	CurveSegment segment(loop, *current, *next, CurveSegment::BOUNDARY);
-	if (segment.Measure() == CurveSegment::Extent::Negligible) {
+	const auto extent = segment.Measure();
+	if (extent == CurveSegment::Extent::Negligible) {
 	    (void)nodes.JoinWithinTolerance(current->node_id, next->node_id,
 		BOOLEAN_LOOP_CLOSURE_TOLERANCE_MULTIPLIER);
+	    continue;
 	}
+	// A missing curve or a short chord alone cannot establish
+	// coincidence. Bound the entire original interval in both
+	// spaces, including any turn between the two endpoints.
+	if (extent != CurveSegment::Extent::Missing || !current->tolerance.surface ||
+	    current->loop_index != next->loop_index ||
+	    nodes.Canonical(current->node_id) == nodes.Canonical(next->node_id))
+	    continue;
+	const ON_Interval span(current->curve_t, next->curve_t);
+	if (boolean_collapsed_trace(*current->tolerance.surface, *loop[current->loop_index],
+		boolean_loop_closure_tolerance(current->tolerance.point), current->tolerance.arc, &span))
+	    collapsed.emplace_back(current->node_id, next->node_id);
+    }
+}
+
+
+static void
+join_shared_intervals(BooleanArrangementNodes &nodes,
+    const std::vector<BooleanNodePair> &first, const std::vector<BooleanNodePair> &second)
+{
+    if (first.empty() || second.empty())
+	return;
+
+    // Resolve identities after both loops have registered their
+    // short arcs. Freeze the pairs before making any further joins
+    // so that one merge cannot supply the evidence for another.
+    const auto intervals = [&](const std::vector<BooleanNodePair> &uses) {
+	std::set<BooleanNodePair> pairs;
+	for (const auto &use : uses) {
+	    const size_t a = nodes.Canonical(use.first);
+	    const size_t b = nodes.Canonical(use.second);
+	    if (a != b)
+		pairs.insert(std::minmax(a, b));
+	}
+	return pairs;
+    };
+    const auto candidates = intervals(first);
+    for (const auto &pair : intervals(second)) {
+	if (candidates.count(pair))
+	    (void)nodes.JoinWithinTolerance(pair.first, pair.second,
+		BOOLEAN_LOOP_CLOSURE_TOLERANCE_MULTIPLIER);
     }
 }
 
@@ -16586,8 +16630,10 @@ loop_boolean_impl(
 	    nodes);
     }
 
-    join_tolerance_scale_arrangement_nodes(loop1_points, loop1, nodes);
-    join_tolerance_scale_arrangement_nodes(loop2_points, loop2, nodes);
+    std::vector<BooleanNodePair> first_intervals, second_intervals;
+    join_tolerance_scale_arrangement_nodes(loop1_points, loop1, nodes, first_intervals);
+    join_tolerance_scale_arrangement_nodes(loop2_points, loop2, nodes, second_intervals);
+    join_shared_intervals(nodes, first_intervals, second_intervals);
     canonicalize_arrangement_nodes(loop1_points, nodes);
     canonicalize_arrangement_nodes(loop2_points, nodes);
 
@@ -18950,6 +18996,7 @@ split_face_into_loops(
 		    if (!remainder->Split(ipt.m_seg_t, portion_before_ipt, remainder) &&
 			!split_linear_trim(ipt.m_seg_t, portion_before_ipt, remainder)) {
 			split = BooleanFaceSplit::General;
+			snapped_hit = true;
 			bu_log("Split failed.\n");
 			bu_log("Domain: [%f, %f]\n", end_t, start_t);
 			bu_log("m_seg_t: %f\n", ipt.m_seg_t);
@@ -19082,6 +19129,7 @@ split_face_into_loops(
 	const ON_3dPoint hits[2] = {need_reverse ? p.m_pt : q.m_pt,
 	    need_reverse ? q.m_pt : p.m_pt};
 	if (!linked_curve.SubCurves(t1, t2, segments_on_SSI, hits, split_tolerance.point)) {
+	    snapped_hit = true;
 	    bu_log("sub_curve() failed.\n");
 	    continue;
 	}
@@ -20446,7 +20494,8 @@ public:
     // Collect before changing any loop.  Work backwards so inserting
     // additional pieces cannot change a pending trim's index.
     RimCuts
-    PartitionSections(const ON_ClassArray<ON_SimpleArray<TrimmedFace *> > &faces)
+    PartitionSections(const ON_ClassArray<ON_SimpleArray<TrimmedFace *> > &faces,
+	double edge_tolerance)
     {
 	RimCuts pending;
 	std::vector<Trim> trims;
@@ -20482,9 +20531,12 @@ public:
 		    collect(inner);
 	    }
 	}
+	// Preserve a change of neighbor inside a section only when
+	// both the intersection and output edges resolve the interval.
+	const double resolution = std::max({boolean_ssi_tolerance, boolean_arc_tolerance, edge_tolerance});
 	for (auto &entry : partitions) {
 	    entry.second.Resolve(*m_shared_curves[entry.first].m_curve,
-		INTERSECTION_TOL, BOOLEAN_TRIM_REFINEMENT);
+		resolution, BOOLEAN_TRIM_REFINEMENT);
 	    if (entry.second.Contested())
 		m_contested.insert(entry.first);
 	}
@@ -20513,7 +20565,7 @@ public:
 		    continue;
 		cuts = RimParameters(data, found->second);
 	    } else {
-		cuts = partitions.at(data.index).Parameters(data.span);
+		cuts = partitions.at(data.index).Parameters(data.span, resolution < INTERSECTION_TOL);
 	    }
 	    if (cuts.size() < 2)
 		continue;
@@ -43628,8 +43680,8 @@ evaluate_boolean(ON_Brep *evaluated_brep, const ON_Brep *brep1,
     }
 
     BooleanTrimmedFaces trimmed;
+    BooleanFaceClassification classification;
     try {
-	BooleanFaceClassification classification;
 	if (prefer_planar && operation == BOOLEAN_DIFF &&
 	    boolean_ssi_tolerance <= BOOLEAN_REFINED_TRIM_TOL) {
 	    const double step = boolean_step_clearance(*brep1, *brep2, classification);
@@ -43659,6 +43711,8 @@ evaluate_boolean(ON_Brep *evaluated_brep, const ON_Brep *brep1,
 	    evidence->snapped_hit = classification.m_snapped_hit;
 	}
     } catch (...) {
+	if (evidence)
+	    evidence->snapped_hit = classification.m_snapped_hit;
 	record_boolean_failure(BREP_BOOLEAN_FAILURE_STAGE_SSI_PROCESSING,
 	    BREP_BOOLEAN_FAILURE_REASON_SSI_PROCESSING);
 	throw;
@@ -43678,7 +43732,7 @@ evaluate_boolean(ON_Brep *evaluated_brep, const ON_Brep *brep1,
     const BooleanAssembly assembly{brep1, brep2, operation, max_corner_motion,
 	edge_tolerance, shared_curves, preserved_components};
     BooleanSharedTopology shared_topology(shared_curves);
-    const auto cuts = shared_topology.PartitionSections(trimmed.faces);
+    const auto cuts = shared_topology.PartitionSections(trimmed.faces, edge_tolerance);
     if (cuts.empty() || !boolean_failure_info)
 	return assembly.Build(evaluated_brep, trimmed, shared_topology, evidence);
 
@@ -43808,6 +43862,11 @@ BooleanAssembly::Build(ON_Brep *evaluated_brep, BooleanTrimmedFaces &trimmed,
 	return BREP_BOOLEAN_INDETERMINATE;
     }
 
+    // Only the loops built from cuts need orienting. On a narrow
+    // two-trim face the signed area can disagree with the incidence
+    // of an already closed shell. Reversing that loop unpairs both
+    // of its edges from their neighbors.
+    standardize_loop_orientations(*evaluated_brep);
     if (!append_boolean_preserved_components(evaluated_brep,
 	preserved_components))
     {
@@ -43827,8 +43886,6 @@ BooleanAssembly::Build(ON_Brep *evaluated_brep, BooleanTrimmedFaces &trimmed,
     shrink_boolean_surfaces(*evaluated_brep);
     if (!compact_boolean_output(evaluated_brep))
 	return BREP_BOOLEAN_INDETERMINATE;
-    standardize_loop_orientations(*evaluated_brep);
-
     ON_wString assembly_log_text;
     ON_TextLog assembly_log(assembly_log_text);
     if (!evaluated_brep->IsValid(&assembly_log)) {
@@ -44686,6 +44743,7 @@ boolean_in_order(ON_Brep *evaluated_brep, const ON_Brep *brep1,
 	double section_tolerance = BOOLEAN_REFINED_SSI_TOL;
 	double side_tolerance = BOOLEAN_TRIM_REFINEMENT * section_tolerance;
 	bool refine_section = false;
+	bool refine_edges = false;
 	BooleanUnionEvidence evidence;
 	try {
 	    // A planar subtree inside a curved expression normally keeps
@@ -44736,6 +44794,13 @@ boolean_in_order(ON_Brep *evaluated_brep, const ON_Brep *brep1,
 		} else if (failure->reason != BREP_BOOLEAN_FAILURE_REASON_ARRANGEMENT_EXCESS_INCOMING &&
 			   failure->reason != BREP_BOOLEAN_FAILURE_REASON_ARRANGEMENT_EXCESS_OUTGOING) {
 		    throw;
+		} else if (evidence.snapped_hit) {
+		    // A lost endpoint followed by an unbalanced loop can
+		    // leave a different pair of trims close enough to sew.
+		    // Keep the short return on both faces through assembly.
+		    refine_edges = true;
+		    section_tolerance = side_tolerance;
+		    evidence.snapped_hit = false;
 		}
 		refine_section = true;
 	    }
@@ -44746,8 +44811,12 @@ boolean_in_order(ON_Brep *evaluated_brep, const ON_Brep *brep1,
 	const int refined_face = refine_section ? failure->face_index : -1;
 	if (refine_section) {
 	    BooleanEvaluationScope refinement(failure, section_tolerance, side_tolerance);
+	    if (refine_edges)
+		boolean_arc_tolerance = section_tolerance;
 	    try {
-		status = evaluate_boolean(evaluated_brep, brep1, brep2, operation);
+		status = evaluate_boolean(evaluated_brep, brep1, brep2, operation,
+		    BREP_EDGE_MISS_TOLERANCE, BrepBooleanStrategy::General, nullptr, nullptr,
+		    refine_edges ? section_tolerance : INTERSECTION_TOL);
 	    } catch (const InvalidGeometry &) {
 		if (failure->reason != BREP_BOOLEAN_FAILURE_REASON_FACE_SPLIT)
 		    throw;

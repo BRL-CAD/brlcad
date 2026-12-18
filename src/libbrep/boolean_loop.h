@@ -226,7 +226,7 @@ boolean_isolated_line_hit(const ON_Curve &cut, const ON_Curve &boundary,
 // the exposed end of the corner into a self-loop. Only constrain
 // the tolerance for isolated, oppositely directed crossings that
 // can be separated even after accounting for the crossing angles.
-static bool
+static inline bool
 boolean_corner_crossings(const ON_Curve &boundary, const ON_Curve &incoming,
     const ON_Curve &outgoing, double tolerance, ON_3dPoint &a, ON_3dPoint &b)
 {
@@ -301,7 +301,7 @@ boolean_add_span_bounds(const ON_BezierCurve &span, ON_BoundingBox &bounds)
 // A short curved arc may separate distinct cuts. Bound it only after
 // topology identifies its endpoints. Including the origin in that box
 // makes even a collapsed segment look long after translation.
-static bool
+static inline bool
 boolean_collapsible_segment(const ON_Curve &curve, double tolerance, bool same_node)
 {
     if (curve.IsLinear(tolerance))
@@ -344,7 +344,7 @@ boolean_small_spline_bounds(const ON_Curve &curve, double tolerance, ON_Bounding
 // A shared corner can leave only a point of an intersection after
 // clipping. Close endpoints alone do not exclude a curved loop. Bound
 // all contributing spans in model space before splitting the UV curves.
-static bool
+static inline bool
 boolean_point_contact(const ON_Curve &curve, const ON_Interval &clip, double tolerance)
 {
     if (!curve.Domain().Includes(clip))
@@ -453,11 +453,12 @@ boolean_patch_motion(const ON_Surface *surface, const ON_BoundingBox &uv, double
 // the endpoints already have the same topological identity.
 inline bool
 boolean_collapsed_trace(const ON_Surface &surface, const ON_Curve &trace,
-    double point_tolerance, double arc_tolerance)
+    double point_tolerance, double arc_tolerance, const ON_Interval *clip = nullptr)
 {
     ON_BoundingBox uv;
     double motion;
-    return boolean_small_spline_bounds(trace, point_tolerance, uv) &&
+    return (!clip || (clip->IsIncreasing() && trace.Domain().Includes(*clip))) &&
+	boolean_small_spline_bounds(trace, point_tolerance, uv, clip) &&
 	boolean_patch_motion(&surface, uv, motion) && motion < arc_tolerance;
 }
 
@@ -807,7 +808,7 @@ boolean_loop_direction(const ON_BrepLoop &loop)
 }
 
 
-static void
+static inline void
 standardize_loop_orientations(ON_Brep &brep)
 {
     for (int i = 0; i < brep.m_L.Count(); ++i) {
@@ -1216,7 +1217,7 @@ boolean_trim_inside_segment(const ON_BezierCurve &trim, const ON_NurbsSurface &s
 // both polylines away from the tip along the chord. Their signed
 // separation is linear between consecutive projected vertices. Only
 // accept one crossing from inverted to positive width in a CCW loop.
-static bool
+static inline bool
 boolean_inverted_tip(const ON_PolylineCurve &a, const ON_PolylineCurve &b,
     const ON_NurbsSurface &surface, double uv_tolerance, double model_tolerance,
     double &ta, double &tb)
@@ -1304,7 +1305,7 @@ boolean_inverted_tip(const ON_PolylineCurve &a, const ON_PolylineCurve &b,
 }
 
 
-static bool
+static inline bool
 boolean_loop_covered_by_polygon(const ON_SimpleArray<ON_Curve *> &loop,
     const ON_SimpleArray<ON_Curve *> &polygon, double tolerance)
 {
@@ -1518,7 +1519,7 @@ boolean_loop_has_unmatched_point(const ON_SimpleArray<ON_Curve *> &loop)
 }
 
 
-static bool
+static inline bool
 loop_is_degenerate(const ON_SimpleArray<ON_Curve *> &loop)
 {
     if (loop.Count() < 1) {

@@ -272,9 +272,19 @@ boolean_section_parameters_close(const ON_Curve &curve, const ON_Surface *surfac
 }
 
 
+inline ON_Curve *
+boolean_trim_exact_domain(const ON_Curve &curve, const ON_Interval &span)
+{
+    std::unique_ptr<ON_Curve> cut(curve.DuplicateCurve());
+    if (!cut || !cut->Trim(span) || !cut->IsValid() || cut->Domain() != span)
+	return nullptr;
+    return cut.release();
+}
+
+
 // A small parameter shift at an end knot can move a boundary hit
-// outside its UV tolerance. A line can be trimmed to the requested
-// span even when Split cannot construct the discarded remainder.
+// outside its UV tolerance. Preserve the requested interval when
+// both endpoints are known, even if Split snapped to an end knot.
 inline ON_Curve *
 boolean_section_interval(const ON_Curve *curve, double start, double end,
     double point_tolerance = ON_DBL_MAX)
@@ -283,19 +293,24 @@ boolean_section_interval(const ON_Curve *curve, double start, double end,
     std::unique_ptr<ON_Curve> piece;
     try {
 	piece.reset(sub_curve(curve, start, end));
-	if (!ON_LineCurve::Cast(curve) || piece->Domain() == span ||
+	if (piece->Domain() == span ||
+	    (!ON_LineCurve::Cast(curve) && !ON_NurbsCurve::Cast(curve)) ||
 	    (piece->PointAtStart().DistanceTo(curve->PointAt(start)) <= point_tolerance &&
 	     piece->PointAtEnd().DistanceTo(curve->PointAt(end)) <= point_tolerance))
 	    return piece.release();
     } catch (InvalidInterval &) {
+	// A line can also be trimmed when Split cannot construct
+	// the discarded remainder. A missing spline needs both lifts.
 	if (!ON_LineCurve::Cast(curve) || !span.IsIncreasing() ||
 	    !curve->Domain().Includes(span))
 	    throw;
     }
-    piece.reset(curve->Duplicate());
-    if (!piece || !piece->Trim(span) || !piece->IsValid() ||
-	piece->PointAtStart().DistanceTo(piece->PointAtEnd()) <= ON_ZERO_TOLERANCE)
-	throw InvalidInterval("Unable to retain a straight section between boundary hits.\n");
+    piece.reset(boolean_trim_exact_domain(*curve, span));
+    if (!piece || piece->PointAtStart().DistanceTo(curve->PointAt(start)) > point_tolerance ||
+	piece->PointAtEnd().DistanceTo(curve->PointAt(end)) > point_tolerance ||
+	(ON_LineCurve::Cast(curve) &&
+	 piece->PointAtStart().DistanceTo(piece->PointAtEnd()) <= ON_ZERO_TOLERANCE))
+	throw InvalidInterval("Unable to retain the section between boundary hits.\n");
     return piece.release();
 }
 
@@ -312,10 +327,8 @@ boolean_refined_line_section(const ON_Curve *model, const ON_Curve *first,
 }
 
 
-// Split can snap a short section to the end knot. Only retry a NURBS
-// trim while clipping the shared intersection, where both surface
-// traces must still agree with the model curve. An isolated fragment
-// of a face loop has no such check.
+// Recover a missing NURBS interval only while clipping the shared
+// intersection, where both traces must agree with the model curve.
 inline ON_Curve *
 boolean_clipped_ssi_curve(const ON_Curve *curve, const ON_Interval &part,
     bool preserve_clip)
@@ -329,10 +342,7 @@ boolean_clipped_ssi_curve(const ON_Curve *curve, const ON_Interval &part,
 		throw;
 	}
     }
-    std::unique_ptr<ON_Curve> cut(curve->DuplicateCurve());
-    if (!cut || !cut->Trim(part) || !cut->IsValid() || cut->Domain() != part)
-	return nullptr;
-    return cut.release();
+    return boolean_trim_exact_domain(*curve, part);
 }
 
 
@@ -1481,14 +1491,16 @@ public:
 	return -1;
     }
 
-    std::vector<double> Parameters(const ON_Interval &span) const
+    std::vector<double> Parameters(const ON_Interval &span, bool include_ends = false) const
     {
 	std::vector<double> cuts;
 	for (auto it = m_breaks.lower_bound(span.Min());
 	     it != m_breaks.end() && it->first <= span.Max(); ++it) {
-	    // Only propagate interior subdivisions.  An unmatched end of
-	    // coverage may need a separate connection to a source edge.
-	    if (it->first > span.Min() && it->first < span.Max() &&
+	    // At coarse resolution only propagate subdivisions. Once
+	    // the cut and both trims have been refined, the peer's last
+	    // use can end inside this interval. The remainder can then
+	    // pair with a different neighbor.
+	    if (!include_ends && it->first > span.Min() && it->first < span.Max() &&
 		!(it->second.starts & it->second.ends))
 		continue;
 	    const double t = it->second.parameter;

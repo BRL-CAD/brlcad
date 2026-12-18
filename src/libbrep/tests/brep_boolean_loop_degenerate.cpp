@@ -705,6 +705,17 @@ check_collapsed_trace()
 	    bu_log("Incorrect surface displacement bound at u=%g\n", start);
 	    return 1;
 	}
+	// The first eighth fits in half the UV allowance of the
+	// complete excursion. The compressed span still amplifies it.
+	const ON_Interval part = trace.Domain().ParameterAt(ON_Interval(0.0, 0.125));
+	const double limit = step / 2.0;
+	const ON_Interval outside(trace.Domain().Min() - step, part.Max());
+	if (boolean_collapsed_trace(wall, trace, limit, INTERSECTION_TOL) ||
+	    boolean_collapsed_trace(wall, trace, limit, INTERSECTION_TOL, &outside) ||
+	    boolean_collapsed_trace(wall, trace, limit, INTERSECTION_TOL, &part) != (start > 0.0)) {
+	    bu_log("Incorrect clipped trace bound at u=%g\n", start);
+	    return 1;
+	}
     }
     return 0;
 }
