@@ -10957,6 +10957,69 @@ ssi_meets_on_peer_edge(const ON_Brep *brep1, const ON_Brep *brep2,
 }
 
 
+// A cap and its incident wall can contribute the same section. The
+// wall seam may divide one copy into several pieces. In a single
+// surface chart, prove that those pieces run back along the entire
+// straight trace in order. Keep the uninterrupted copy to avoid
+// introducing a section endpoint at the other surface's seam.
+static bool
+reduce_split_rim(LinkedCurve &chain, const ON_Surface &surface,
+    const ON_Brep *brep1, const ON_Brep *brep2, double roundoff)
+{
+    const auto &parts = chain.m_ssi_curves;
+    const int count = parts.Count();
+    if (count < 3 || !chain.IsClosed())
+	return false;
+
+    int whole = -1;
+    double longest = 0.0;
+    for (int i = 0; i < count; ++i) {
+	const auto *curve = parts[i].m_curve;
+	if (!curve || parts[i].m_peer_face_index < 0 || curve->Degree() != 1 || curve->SpanCount() != 1)
+	    return false;
+	const double length = curve->PointAtStart().DistanceTo(curve->PointAtEnd());
+	if (length > longest) {
+	    longest = length;
+	    whole = i;
+	}
+    }
+    if (whole < 0)
+	return false;
+    const auto &single = parts[whole];
+    const int peer = parts[(whole + 1) % count].m_peer_face_index;
+    if (peer == single.m_peer_face_index)
+	return false;
+    const ON_Line line(single.m_curve->PointAtEnd(), single.m_curve->PointAtStart());
+    const auto on_trace = [&](const ON_3dPoint &p, const ON_3dPoint &q) {
+	return p.DistanceTo(q) <= ON_ZERO_TOLERANCE &&
+	    surface.PointAt(p.x, p.y).DistanceTo(surface.PointAt(q.x, q.y)) <= roundoff;
+    };
+    ON_3dPoint previous = line.from;
+    for (int i = 1; i < count; ++i) {
+	const auto &part = parts[(whole + i) % count];
+	const ON_3dPoint start = part.m_curve->PointAtStart();
+	const ON_3dPoint end = part.m_curve->PointAtEnd();
+	if (part.m_peer_face_index != peer || !on_trace(previous, start) ||
+	    !((end - start) * line.Direction() > 0.0) ||
+	    !on_trace(end, line.ClosestPointTo(end)))
+	    return false;
+	previous = end;
+    }
+    if (!on_trace(previous, line.to))
+	return false;
+    for (const auto &point : {line.from, line.to}) {
+	if (!ssi_meets_on_peer_edge(brep1, brep2, single.m_peer_face_index,
+		peer, &surface, point, point, INTERSECTION_TOL))
+	    return false;
+    }
+
+    LinkedCurve replacement;
+    replacement.Append(single);
+    chain = replacement;
+    return true;
+}
+
+
 // A cut can turn around an edge of the other operand. Each change
 // of supporting face must occur at the same point on their unique
 // common edge. link_one_unique_pair may have inserted a short straight
@@ -11765,6 +11828,8 @@ link_curves(
     }
 
     for (int curve_index = 0; curve_index < tmp.Count(); ++curve_index) {
+	if (surface && reduce_split_rim(tmp[curve_index], *surface, brep1, brep2, roundoff))
+	    continue;
 	if (reduce_periodic_isoparametric_retrace(tmp[curve_index], face,
 		model_bounds) && DEBUG_BREP_BOOLEAN)
 	{

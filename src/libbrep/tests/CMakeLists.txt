@@ -1916,6 +1916,13 @@ add_brep_boolean_success_fixture(
   brep_boolean_cover_rim --max-trim-gap 0.000001 --ray-tolerance 0.000005 --require-material-match
 )
 
+# The circular rim lies inside a single surface chart. The seam
+# divides the side's section into two pieces opposite one cap arc.
+add_brep_boolean_success_case(
+  brep_boolean_partial_rim brep_boolean_cover_rim partial.r
+  --require-faces 3 --max-trim-gap 0.0005 --ray-tolerance 0.000005 --require-material-match
+)
+
 # Both unions have a cut across a diagonal within roundoff of a
 # corner. In one orientation, removing all the diagonals also gives
 # a connected region whose boundary visits the same vertex twice.
