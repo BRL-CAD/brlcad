@@ -38,6 +38,7 @@
 #include <queue>
 #include <set>
 #include <map>
+#include <tuple>
 #include <sstream>
 
 #include "bio.h"
@@ -7533,7 +7534,8 @@ struct BooleanShellOverlaps {
 
 static ON_ClassArray<LinkedCurve>
 get_joinable_ssi_curves(const ON_ClassArray<SSICurve> &in,
-    const ON_Surface *surface, BooleanShellOverlaps *overlaps)
+    const ON_Surface *surface, const ON_SimpleArray<ON_Curve *> *rim,
+    double roundoff, BooleanShellOverlaps *overlaps)
 {
     ON_ClassArray<SSICurve> curves = in;
 
@@ -7656,11 +7658,17 @@ get_joinable_ssi_curves(const ON_ClassArray<SSICurve> &in,
 		    continue;
 		}
 
-		// For a single intersection, assume that one or both
-		// curve endpoints is just a little past where it
-		// should be. Split the curves at the intersection,
-		// and discard the portion with the smaller bbox
-		// diagonal.
+		// When both cuts already reach distinct sides of the face,
+		// the crossing belongs to the arrangement. Shortening either
+		// cut here would join two arms and discard the other two.
+		if (surface && rim &&
+		    icurve->Domain().Includes(event.m_a[0], true) &&
+		    jcurve->Domain().Includes(event.m_b[0], true) &&
+		    boolean_crosses_rim(*icurve, *rim, *surface, roundoff) &&
+		    boolean_crosses_rim(*jcurve, *rim, *surface, roundoff))
+		    continue;
+
+		// Otherwise trim presumed overshoots at the junction.
 		ON_Curve *ileft, *iright, *jleft, *jright;
 		ileft = iright = jleft = jright = NULL;
 		split_curve(ileft, iright, icurve, event.m_a[0]);
@@ -11510,9 +11518,10 @@ link_curves(
     // 2) They are not continuous in the other surface's UV domain.
 
     const ON_Surface *surface = face && face->m_face ? face->m_face->SurfaceOf() : NULL;
-    ON_ClassArray<LinkedCurve> tmp = get_joinable_ssi_curves(in, surface, overlaps);
-    ON_ClassArray<LinkedCurve> out;
+    const auto *rim = face && face->m_innerloop.empty() ? &face->m_outerloop : nullptr;
     const double roundoff = boolean_coordinate_roundoff_tolerance(model_bounds);
+    ON_ClassArray<LinkedCurve> tmp = get_joinable_ssi_curves(in, surface, rim, roundoff, overlaps);
+    ON_ClassArray<LinkedCurve> out;
     if (surface && tmp.Count() > 1 && boolean_arc_tolerance < INTERSECTION_TOL)
 	extract_planar_chords(out, tmp, *face, roundoff);
 
@@ -20618,7 +20627,7 @@ public:
     }
 
 private:
-    // Two straight edges can overlap along part of their length. If the
+    // Two edges can overlap along part of their length. If the
     // faces on one side are clipped, their mates still span the full
     // edges. Preserve the two ends of the common interval on those
     // mates before stitching can identify the wrong pair of vertices.
@@ -20627,6 +20636,25 @@ private:
 	double parameter;
 	ON_3dPoint cut;
 	ON_3dPoint corner;
+	ON_Interval overlap;
+
+	bool Matches(const RimEnd &other) const
+	{
+	    const ON_BrepEdge &a = *mate->Edge();
+	    const ON_BrepEdge &b = *other.mate->Edge();
+	    // Two straight segments are determined by their endpoints.
+	    // For arcs the same endpoints can also bound a lens.
+	    if (a.Degree() == 1 && a.SpanCount() == 1 &&
+		b.Degree() == 1 && b.SpanCount() == 1)
+		return true;
+	    // A short interval near a tangency can fit both the line
+	    // and the arc. Leave that case for the open-edge retry.
+	    if (a.IsLinear(INTERSECTION_TOL) != b.IsLinear(INTERSECTION_TOL))
+		return false;
+	    std::unique_ptr<ON_Curve> first(boolean_trim_exact_domain(a, overlap));
+	    std::unique_ptr<ON_Curve> second(boolean_trim_exact_domain(b, other.overlap));
+	    return first && second && brep_curves_coincident(*first, *second, INTERSECTION_TOL);
+	}
     };
 
     static RimCuts
@@ -20649,7 +20677,7 @@ private:
 		const RimEnd &b = ends[candidates[k]];
 		if (a.mate->Brep() == b.mate->Brep() ||
 		    a.cut.DistanceTo(b.corner) > INTERSECTION_TOL ||
-		    b.cut.DistanceTo(a.corner) > INTERSECTION_TOL)
+		    b.cut.DistanceTo(a.corner) > INTERSECTION_TOL || !a.Matches(b))
 		    continue;
 		cuts[a.mate].insert(a.parameter);
 		cuts[b.mate].insert(b.parameter);
@@ -20675,15 +20703,14 @@ private:
 	const double t = missing_start ? data.span.Min() : data.span.Max();
 	const double u = rim.m_bRev3d ? 1.0 - t : t;
 	const ON_3dPoint cut = RimPoint(rim, t);
-	const ON_3dPoint corner = missing_start != rim.m_bRev3d ?
-	    edge.PointAtStart() : edge.PointAtEnd();
+	const bool start = missing_start != rim.m_bRev3d;
+	const ON_3dPoint corner = start ? edge.PointAtStart() : edge.PointAtEnd();
 	if (cut.DistanceTo(corner) <= INTERSECTION_TOL)
 	    return;
 	const double parameter = mate->m_bRev3d ? 1.0 - u : u;
 	cuts[mate].insert(parameter);
-	if (edge.Degree() == 1 && edge.SpanCount() == 1 &&
-	    curve.Degree() == 1 && curve.SpanCount() == 1)
-	    ends.push_back({mate, parameter, cut, corner});
+	const ON_Interval overlap = start ? ON_Interval(0.0, u) : ON_Interval(u, 1.0);
+	ends.push_back({mate, parameter, cut, corner, edge.Domain().ParameterAt(overlap)});
     }
 
 public:
@@ -29006,26 +29033,65 @@ lift_boolean_rim(const TrimmedFace &face, BooleanRim &rim, BooleanRimLift method
 }
 
 
-// Multiple contacts can leave a single straight cut inside a piece
-// of a larger face. Only replace a uniquely identified piece and
-// keep all its previous cuts on the exposed side.
-static int
-clip_coplanar_rim_contact(ON_SimpleArray<TrimmedFace *> &pieces,
-    ON_SimpleArray<TrimmedFace *> &contact)
+// A loop can match the contact even when it lies on top of a larger
+// uncut piece. Removing it then leaves that piece across the opening.
+// Require a single opposite use of every directed section interval
+// on the same face before treating the loop as a partition cell.
+static bool
+paired_rim_sections(const ON_SimpleArray<TrimmedFace *> &pieces, int candidate,
+    const ON_SimpleArray<ON_Curve *> &loop)
 {
+    using Span = std::tuple<int, double, double>;
+    std::map<Span, int> uses;
+    for (int i = 0; i < loop.Count(); ++i) {
+	const auto *data = BooleanSectionData::Get(*loop[i]);
+	if (!data || data->index < 0 || !data->span.IsValid() ||
+	    !uses.emplace(Span(data->index, data->span[1], data->span[0]), 0).second)
+	    return false;
+    }
+    for (int i = 0; i < pieces.Count(); ++i) {
+	if (i == candidate || !pieces[i])
+	    continue;
+	const auto &outer = pieces[i]->m_outerloop;
+	for (int j = 0; j < outer.Count(); ++j) {
+	    const auto *data = outer[j] ? BooleanSectionData::Get(*outer[j]) : nullptr;
+	    if (!data || data->index < 0 || !data->span.IsValid())
+		continue;
+	    auto it = uses.find(Span(data->index, data->span[0], data->span[1]));
+	    if (it != uses.end())
+		++it->second;
+	}
+    }
+    for (const auto &entry : uses)
+	if (entry.second != 1)
+	    return false;
+    return true;
+}
+
+
+// A contact can already occupy one complete piece of the partition,
+// or leave a single straight cut across it. Confirm a unique match
+// before changing either side. Recutting coincident curved rims can
+// fragment the common boundary into many partial overlaps.
+static bool
+clip_coplanar_rim_contact(ON_ClassArray<ON_SimpleArray<TrimmedFace *> > &faces,
+    int side, int peer, bool unique_contact)
+{
+    auto &pieces = faces[side];
+    auto &contact = faces[peer];
     if (contact.Count() != 1 || pieces.Count() < 2 || !contact[0] || !contact[0]->m_face ||
 	contact[0]->m_belong_to_final != TrimmedFace::UNKNOWN)
-	return -1;
+	return false;
     BooleanRim patch;
     if (!lift_boolean_rim(*contact[0], patch, BooleanRimLift::Affine))
-	return -1;
+	return false;
 
     const double clearance = boolean_loop_closure_tolerance(INTERSECTION_TOL);
     int match = -1;
     std::unique_ptr<TrimmedFace> replacement;
     for (int i = 0; i < pieces.Count(); ++i) {
 	if (!pieces[i] || !pieces[i]->m_face)
-	    return -1;
+	    return false;
 	const TrimmedFace &face = *pieces[i];
 	const ON_Surface *plane = face.m_face->SurfaceOf();
 	ON_Plane frame;
@@ -29043,13 +29109,22 @@ clip_coplanar_rim_contact(ON_SimpleArray<TrimmedFace *> &pieces,
 	BooleanRim rim;
 	BooleanRimCut cut;
 	if (!collapse_boolean_output_tolerance_edges(loop, plane, boolean_ssi_tolerance, *face.m_face) ||
-	    !lift_boolean_rim(*copy, rim, BooleanRimLift::Affine) ||
-	    !cut.find(rim, patch, frame.zaxis, boolean_ssi_tolerance, clearance))
+	    !lift_boolean_rim(*copy, rim, BooleanRimLift::Affine))
+	    continue;
+
+	// Opposing faces traverse the same model loop in reverse.
+	// The parameter curves precede application of the face reversals.
+	const bool reverse = face.m_face->m_bRev == contact[0]->m_face->m_bRev;
+	const bool whole = unique_contact && boolean_same_rim(rim, patch, reverse, INTERSECTION_TOL) &&
+	    paired_rim_sections(pieces, i, loop);
+	if (!whole && !cut.find(rim, patch, frame.zaxis, boolean_ssi_tolerance, clearance))
 	    continue;
 	if (match >= 0)
-	    return -1;
+	    return false;
 
 	match = i;
+	if (whole)
+	    continue;
 	replacement.reset(new TrimmedFace());
 	replacement->m_face = face.m_face;
 	auto &out = replacement->m_outerloop;
@@ -29059,13 +29134,13 @@ clip_coplanar_rim_contact(ON_SimpleArray<TrimmedFace *> &pieces,
 	    std::unique_ptr<ON_Curve> after(boolean_trim_interval(b, cut.end, b->Domain().Max()));
 	    if (!before || !after || before->Domain() != ON_Interval(a->Domain().Min(), cut.start) ||
 		after->Domain() != ON_Interval(cut.end, b->Domain().Max()))
-		return -1;
+		return false;
 	    const ON_2dPoint p(before->PointAtEnd()), q(after->PointAtStart());
 	    out.Append(before.release());
 	    out.Append(new ON_LineCurve(p, q));
 	    out.Append(after.release());
 	} catch (InvalidInterval &) {
-	    return -1;
+	    return false;
 	}
 	const int n = loop.Count();
 	for (int k = (cut.last + 1) % n; k != cut.first; k = (k + 1) % n) {
@@ -29074,14 +29149,24 @@ clip_coplanar_rim_contact(ON_SimpleArray<TrimmedFace *> &pieces,
 	}
 	const int direction = boolean_loop_direction(face.m_outerloop);
 	if (!direction || !is_loop_valid(out, ON_ZERO_TOLERANCE) || boolean_loop_direction(out) != direction)
-	    return -1;
+	    return false;
     }
-    if (match >= 0) {
-	delete pieces[match];
+    if (match < 0)
+	return false;
+
+    delete pieces[match];
+    if (replacement) {
 	pieces[match] = replacement.release();
-	clear_boolean_trimmed_faces(contact);
+	if (DebugPlot::current) {
+	    const TrimmedFace &cut = *pieces[match];
+	    for (int k = 0; k < cut.m_outerloop.Count(); ++k)
+		plot_section_curve("rim_cut", side, peer, match, 0, k, *cut.m_face, cut.m_outerloop[k]);
+	}
+    } else {
+	pieces.Remove(match);
     }
-    return match;
+    clear_boolean_trimmed_faces(contact);
+    return true;
 }
 
 
@@ -29119,16 +29204,12 @@ replace_partial_coplanar_difference_pair(
     if (!unique_pair && !both_split) {
 	const int side = trimmed_faces[a].Count() > 1 ? a : b;
 	const int peer = side == a ? b : a;
-	const int piece = clip_coplanar_rim_contact(trimmed_faces[side], trimmed_faces[peer]);
-	if (piece >= 0 && DebugPlot::current) {
-	    const TrimmedFace &cut = *trimmed_faces[side][piece];
-	    for (int k = 0; k < cut.m_outerloop.Count(); ++k)
-		plot_section_curve("rim_cut", side, peer, piece, 0, k, *cut.m_face, cut.m_outerloop[k]);
-	}
+	if (clip_coplanar_rim_contact(trimmed_faces, side, peer, peers[peer] == 1))
+	    return;
 	// A cap can meet several walls. Clip out an entire end face
 	// only if it belongs to this cap alone and the reverse
 	// difference confirms complete coverage.
-	if (piece >= 0 || trimmed_faces[side].Count() < 2 ||
+	if (trimmed_faces[side].Count() < 2 ||
 	    trimmed_faces[peer].Count() != 1 || peers[peer] != 1)
 	    return;
     }

@@ -1196,7 +1196,11 @@ add_brep_boolean_fixture(brep_boolean_floor_corner)
 # The upper wall in crown.r makes the same cap meet two faces.
 # In seat.r the first clipped chord is 0.000000175 mm long.
 # Both UV chords fall below the polyline validity threshold.
-foreach(part joint extension side side_reverse caps caps_reverse crown seat seat_reverse)
+# The additional walls in lap.r and mate.r make two complete cuts
+# cross near the corner of a cap with partially shared curved edges.
+# In rim.r every section of the curved contact has a second use
+# on the cap. Cutting the same outline again fragments both arcs.
+foreach(part joint extension side side_reverse caps caps_reverse crown seat seat_reverse lap mate rim)
   add_brep_boolean_success_case(
     brep_boolean_floor_corner_${part} brep_boolean_floor_corner ${part}.r
     --require-trim-closure --check-trim-loops
