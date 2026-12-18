@@ -13112,7 +13112,13 @@ torus_latitudes(const ON_Surface *a, const ON_Surface *b,
     if (std::fabs(height) + variation + roundoff >= std::fabs(axial) * ring.minor)
 	return false;
 
-    const SectionFit fit(*a, *b, tolerance);
+    // At a shallow crossing the cap rim can amplify a tiny fit
+    // error into a gap between adjacent cuts. On refinement reserve
+    // another fit margin for clipping, down to coordinate precision.
+    const double limit = tolerance < INTERSECTION_TOL ?
+	std::clamp(roundoff / section_fit_fraction, section_fit_fraction * tolerance, tolerance) :
+	tolerance;
+    const SectionFit fit(*a, *b, limit);
     ON_ClassArray<ON_SSX_EVENT> pending;
     for (int side : {-1, 1}) {
 	// In radial and axial coordinates the cut is a chord of
@@ -13164,6 +13170,20 @@ torus_latitudes(const ON_Surface *a, const ON_Surface *b,
 }
 
 
+// The endpoints bracket a single transition. Resolve its parameter
+// independently of the model tolerance at shallow crossing angles.
+template <typename Predicate>
+static double
+section_transition(ON_Interval span, const Predicate &before)
+{
+    for (int i = 0; i < std::numeric_limits<double>::digits; ++i) {
+	const double t = span.Mid();
+	span[before(t) ? 0 : 1] = t;
+    }
+    return span.Mid();
+}
+
+
 // Restrict a branch to a parameter domain. The caller has proved
 // that the parameter varies strictly monotonically on this branch.
 template <typename Evaluate>
@@ -13180,12 +13200,7 @@ clip_monotone(ON_Interval &span, const ON_Interval &domain, const Evaluate &valu
 	    continue;
 	if (!inside(span[1 - i]))
 	    return false;
-	ON_Interval bracket = span;
-	for (int step = 0; step < std::numeric_limits<double>::digits; ++step) {
-	    const double t = bracket.Mid();
-	    bracket[inside(t) ? 1 - i : i] = t;
-	}
-	span[i] = bracket[1 - i];
+	span[i] = section_transition(span, [&](double t) { return inside(t) == (i == 1); });
     }
     return span.IsIncreasing();
 }
@@ -13320,11 +13335,138 @@ outer_torus_turns(const ON_Surface &a, const ON_Surface &b,
 }
 
 
+// A ruled taper can enter the tube twice on most generators while
+// its base clips one of the branches. Bracket both crossings with
+// a complete rail inside the tube. The squared distance to the
+// center circle is convex outside the major cylinder, so no other
+// crossings are possible there.
+static bool
+taper_torus(const ON_Surface &a, const ON_Surface &b,
+    ON_ClassArray<ON_SSX_EVENT> &events, const torus_sections::Ring &ring,
+    const ON_NurbsSurface &wall, bool reverse, double tolerance, double roundoff)
+{
+    Rail start, end;
+    if (!start.load(wall, 0, roundoff) || !end.load(wall, 1, roundoff))
+	return false;
+
+    const double R = ring.major, r = ring.minor;
+    const ON_3dVector x = ring.seam(), y = ON_CrossProduct(ring.axis, x);
+    const bool swapped = std::fabs((end.center - ring.center) * ring.axis) <
+	std::fabs((start.center - ring.center) * ring.axis);
+    if (swapped)
+	std::swap(start, end);
+    const double dir = (start.center - ring.center) * ring.axis < 0.0 ? -1.0 : 1.0;
+    const ON_3dVector z = dir * ring.axis;
+    struct Slice {
+	double center, a, b, h, tilt;
+	double low() const { return std::min(std::fabs(a), std::fabs(b)) - std::fabs(center); }
+	double high() const { return std::max(std::fabs(a), std::fabs(b)) + std::fabs(center); }
+    };
+    const auto project = [&](const Rail &rail) {
+	const ON_3dVector origin = rail.center - ring.center;
+	return Slice{origin * x, rail.a * x, rail.b * y, origin * z, rail.a * z};
+    };
+    for (const Rail *rail : {&start, &end}) {
+	if (std::fabs((rail->center - ring.center) * y) > roundoff ||
+	    std::fabs(rail->a * y) > roundoff || std::fabs(rail->b * x) > roundoff ||
+	    std::fabs(rail->b * z) > roundoff)
+	    return false;
+    }
+    const Slice p = project(start), q = project(end);
+    const double h0 = p.h - std::fabs(p.tilt), h1 = q.h - std::fabs(q.tilt);
+    if (p.a * q.a <= 0.0 || p.b * q.b <= 0.0 || h0 <= roundoff ||
+	h0 >= r - roundoff || h1 <= r + roundoff)
+	return false;
+    // The lower bounds on height and radius interpolate conservatively
+    // because the axes keep their signs. Beyond limit all points are
+    // above the tube. Check the entire remaining angular range below.
+    const double limit = (r + roundoff - h0) / (h1 - h0);
+    const double low = std::min(p.low(), p.low() + limit * (q.low() - p.low()));
+    if (low <= R + roundoff)
+	return false;
+    // On each ruling the upper bounds on radius and height
+    // interpolate linearly. Minimize their combined distance.
+    const double dr = p.high() - R, dh = p.h + std::fabs(p.tilt);
+    const double du = q.high() - p.high(), dv = q.h + std::fabs(q.tilt) - dh;
+    if (du >= 0.0 || dv <= 0.0)
+	return false;
+    const double split = -(dr * du + dh * dv) / (du * du + dv * dv);
+    if (!(split > 0.0 && split < limit) ||
+	std::hypot(dr + split * du, dh + split * dv) >= r - roundoff)
+	return false;
+    const ON_Interval angles = ring.arc->Domain();
+    const double anchor = angle_near(ring.profile_angle(dr, dir * h0), angles.Mid());
+    if (!angles.Includes(anchor) ||
+	!angles.Includes(angle_near(ring.profile_angle(low - R, dir * r), anchor)))
+	return false;
+
+    const auto residual = [&](double c, double s, double t) {
+	const double u = p.center + p.a * c, v = p.h + p.tilt * c;
+	const double radius = std::hypot(u + t * (q.center + q.a * c - u),
+	    (p.b + t * (q.b - p.b)) * s);
+	return std::hypot(radius - R, v + t * (q.h + q.tilt * c - v)) - r;
+    };
+    // On the first rim differentiate half the squared distance
+    // with respect to cosine. The radial term must dominate the
+    // axial one, so the sign changes at most once per half rim.
+    const double k = (p.a - p.b) * (p.a + p.b);
+    const double gradient = (std::fabs(p.center * p.a) - std::fabs(k)) * (1.0 - R / p.low());
+    if (gradient <= dh * std::fabs(p.tilt) + r * roundoff)
+	return false;
+    const double left = residual(1.0, 0.0, 0.0), right = residual(-1.0, 0.0, 0.0);
+    if (std::fabs(left) <= roundoff || std::fabs(right) <= roundoff)
+	return false;
+    const double period = 2.0 * ON_PI;
+    const bool partial = left * right < 0.0;
+    const double angle = partial ? section_transition(ON_Interval(0.0, ON_PI), [&](double t) {
+	return left * residual(std::cos(t), std::sin(t), 0.0) > 0.0;
+    }) : 0.0;
+    const SectionFit fit(a, b, tolerance);
+    ON_ClassArray<ON_SSX_EVENT> pending;
+    for (bool far : {false, true}) {
+	if (!far && !partial && left < 0.0)
+	    continue;
+	const ON_Interval bracket = far ? ON_Interval(split, limit) : ON_Interval(0.0, split);
+	const double lo = !far && partial && left < 0.0 ? angle : 0.0;
+	const double hi = !far && partial && left > 0.0 ? angle : ON_PI;
+	// Opposite seams split the section at pi. If both surfaces
+	// start together, keep a continuous arc across that meridian.
+	const bool joined = p.a > 0.0 && EQUAL(hi, ON_PI);
+	for (int half = 0; half < (joined ? 1 : 2); ++half) {
+	    const ON_Interval span = half ? ON_Interval(period - hi, period - lo) :
+		ON_Interval(lo, joined ? period - lo : hi);
+	    const auto sample = [&](double t) -> Sample {
+		const double c = std::cos(t), s = std::sin(t);
+		const double f = section_transition(bracket, [&](double v) {
+		    return far ? residual(c, s, v) < 0.0 : residual(c, s, v) > 0.0;
+		});
+		const ON_3dPoint base = start.center + c * start.a + s * start.b;
+		const ON_3dPoint point = base + f * (end.center + c * end.a + s * end.b - base);
+		const ON_3dVector off = point - ring.center;
+		const double h = off * ring.axis;
+		const ON_3dVector radial = off - h * ring.axis;
+		const double alpha = angle_near(ring.profile_angle(radial.Length() - R, h), anchor);
+		double turn = ring.turn(radial);
+		if (turn <= ON_ZERO_TOLERANCE || turn >= 1.0 - ON_ZERO_TOLERANCE)
+		    turn = ((joined ? t : span.Mid()) < ON_PI) == (p.b > 0.0) ? 0.0 : 1.0;
+		const ON_3dPoint uv(ring.uv(turn, alpha));
+		const ON_3dPoint st(wall.Domain(0).ParameterAt(quadrant_fraction(t)),
+		    wall.Domain(1).ParameterAt(swapped ? 1.0 - f : f), 0.0);
+		return {point, reverse ? st : uv, reverse ? uv : st};
+	    };
+	    if (!fit.append(pending, span, sample))
+		return false;
+	}
+    }
+    return append_section_events(events, pending);
+}
+
+
 // An elliptical rail enclosing the ring axis crosses the rotation
 // seam once. Solve for each height along the rulings when the
 // wall stays inside the radial span of the tube.
 static bool
-parallel_torus(const ON_Surface *a, const ON_Surface *b,
+ruled_torus(const ON_Surface *a, const ON_Surface *b,
     ON_ClassArray<ON_SSX_EVENT> &events, double tolerance, double clearance)
 {
     const bool reverse = !ON_RevSurface::Cast(a);
@@ -13337,8 +13479,12 @@ parallel_torus(const ON_Surface *a, const ON_Surface *b,
     const double roundoff = ruled_identity_tolerance(scale, tolerance);
     torus_sections::Ring ring;
     Profile wall;
-    if (!ring.load(reverse ? b : a, roundoff) || !wall.load(other, roundoff))
+    if (!ring.load(reverse ? b : a, roundoff))
 	return false;
+    if (!wall.load(other, roundoff)) {
+	const auto *strip = elliptical_strip(other);
+	return strip && taper_torus(*a, *b, events, ring, *strip, reverse, tolerance, roundoff);
+    }
     const double height = wall.ruling * ring.axis;
     const double start = (wall.center - ring.center) * ring.axis;
     const ON_3dPoint origin = ring.center + start * ring.axis;
@@ -17158,7 +17304,7 @@ ON_Intersect(const ON_Surface *surfA,
 		elliptical_sections::mirrored(surfA, surfB, x, isect_tol) ||
 		torus_sections::coaxial(surfA, surfB, x, overlap_tol) ||
 		torus_sections::centered_sphere(surfA, surfB, x, isect_tol, overlap_tol) ||
-		elliptical_sections::parallel_torus(surfA, surfB, x, isect_tol, overlap_tol))) ||
+		elliptical_sections::ruled_torus(surfA, surfB, x, isect_tol, overlap_tol))) ||
 	append_affine_planar_ssi_event(surfA, surfB, x, isect_tol, overlap_tol,
 	    isect_tolA, isect_tolB))
     {

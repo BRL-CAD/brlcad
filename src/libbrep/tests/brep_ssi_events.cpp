@@ -2392,9 +2392,10 @@ normalized_cylinders(const ON_Cylinder &vertical, const ON_Cylinder &horizontal,
 
 
 static bool
-transverse_sections(const ON_Surface *first, const ON_Surface *second,
-    int expected, bool closed, ON_ClassArray<ON_SSX_EVENT> &events, size_t budget = 0)
+transverse_section_counts(const ON_Surface *first, const ON_Surface *second,
+    int open, int closed, ON_ClassArray<ON_SSX_EVENT> &events, size_t budget)
 {
+    const int expected = open + closed;
     if (budget)
 	brlcad::SetIntersectionWorkBudget(brlcad::CreateIntersectionWorkBudget(budget));
     const int count = ON_Intersect(first, second, events, SSI_INTERSECTION_TOLERANCE,
@@ -2406,17 +2407,28 @@ transverse_sections(const ON_Surface *first, const ON_Surface *second,
 	    expected, count, events.Count());
 	return false;
     }
+    int loops = 0;
     for (int i = 0; i < events.Count(); ++i) {
 	const ON_SSX_EVENT &event = events[i];
 	if (event.m_type != ON_SSX_EVENT::ssx_transverse ||
 	    !valid_ssi_curve("model", event.m_curve3d) ||
 	    !valid_ssi_curve("first", event.m_curveA) ||
 	    !valid_ssi_curve("second", event.m_curveB) ||
-	    event.m_curve3d->IsClosed() != closed ||
 	    !coherent_ssi_event(event, first, second))
 	    return false;
+	if (event.m_curve3d->IsClosed())
+	    ++loops;
     }
-    return true;
+    return loops == closed;
+}
+
+
+static bool
+transverse_sections(const ON_Surface *first, const ON_Surface *second,
+    int expected, bool closed, ON_ClassArray<ON_SSX_EVENT> &events, size_t budget = 0)
+{
+    return transverse_section_counts(first, second, closed ? 0 : expected,
+	closed ? expected : 0, events, budget);
 }
 
 
@@ -3455,6 +3467,53 @@ check_outer_torus_turn()
 }
 
 
+// The near rim crosses the torus twice. On one side generators
+// start in the tube, on the other they enter and then leave it.
+// Changing seam placement must preserve both rim crossings.
+static int
+check_taper_torus()
+{
+    const double major = 10.0, minor = 5.0;
+    const double radius = 14.0, height = 3.0, offset = 0.01;
+    const ON_Plane frame(ON_3dPoint::Origin, ON_3dVector::XAxis, ON_3dVector::YAxis);
+    std::unique_ptr<ON_RevSurface> torus(ON_Torus(frame, major, minor).RevSurfaceForm());
+    if (!torus)
+	return 1;
+    const ON_3dPoint base(offset, 0.0, height), end(offset, 0.0, 9.0);
+    const ON_2dVector near_axes(radius, radius), far_axes(6.0, 6.0);
+    for (bool opposite : {true, false}) {
+	ON_NurbsSurface wall;
+	const ON_3dVector x = opposite ? -frame.xaxis : frame.xaxis;
+	if (!make_elliptical_wall(wall, base, near_axes, end, far_axes, x) ||
+	    (!opposite && !wall.Reverse(1)))
+	    return 1;
+	const ON_Surface *surfaces[] = {torus.get(), &wall};
+	for (int i : {0, 1}) {
+	    ON_ClassArray<ON_SSX_EVENT> events;
+	    if (!transverse_section_counts(surfaces[i], surfaces[1 - i],
+		    opposite ? 4 : 2, opposite ? 0 : 1, events, 1))
+		return 1;
+	    int ends[2] = {0, 0};
+	    for (int j = 0; j < events.Count(); ++j) {
+		const ON_Curve &curve = *events[j].m_curve3d;
+		for (const auto &p : {curve.PointAtStart(), curve.PointAtEnd()}) {
+		    if (std::fabs(p.z - height) > SSI_FITTING_TOLERANCE)
+			continue;
+		    // Equal radii at this height put both intersections
+		    // on the perpendicular bisector of the two centers.
+		    if (std::fabs(p.x - 0.5 * offset) > SSI_FITTING_TOLERANCE)
+			return 1;
+		    ++ends[p.y < 0.0 ? 0 : 1];
+		}
+	    }
+	    if (ends[0] != 1 || ends[1] != 1)
+		return 1;
+	}
+    }
+    return 0;
+}
+
+
 // ELL conversion represents the meridian as a rational curve.
 static std::unique_ptr<ON_RevSurface>
 sphere_with_nurbs_meridian(const ON_Sphere &ball)
@@ -4338,7 +4397,8 @@ main(int, char *argv[])
 	check_shallow_cylinder_torus() + check_clipped_torus_sections() +
 	check_torus_latitudes(false) + check_torus_latitudes(true) +
 	check_coaxial_tori(false) + check_coaxial_tori(true) +
-	check_offset_torus() + check_outer_torus_turn() + check_central_section() +
+	check_offset_torus() + check_outer_torus_turn() + check_taper_torus() +
+	check_central_section() +
 	check_common_ruling() + check_shallow_chords() + check_sphere_clearance() +
 	check_sphere_strip() + check_centered_sphere_torus() +
 	// The first strip covers the upper tube.  Moving close to the

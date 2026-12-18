@@ -686,6 +686,14 @@ add_brep_boolean_success_fixture(
   --check-trim-loops --require-material-match --ray-tolerance 0.000005
 )
 
+# A taper grazes the remaining wall. Most generators intersect
+# twice, but the base clips one branch near the seam.
+add_brep_boolean_success_case(
+  brep_boolean_tapered_rim brep_boolean_eccentric_rim taper.r
+  --require-faces 8 --require-trim-closure --check-trim-loops
+  --require-material-match --ray-tolerance 0.000005
+)
+
 # A radial cylinder ends inside the torus. Its narrow planar cap
 # clips two arcs out of the oval on the supporting plane.
 add_brep_boolean_success_fixture(
