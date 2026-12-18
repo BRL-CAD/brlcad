@@ -13047,11 +13047,27 @@ struct SphereSection {
 	    for (Boundary boundary : {TURN, BASE, TOP, MERIDIAN}) {
 		if (boundary == MERIDIAN && !check_meridian)
 		    continue;
-		const auto &p = boundary == TURN ? span.chord :
+		Quartic p = boundary == TURN ? span.chord :
 		    boundary == BASE ? base : boundary == TOP ? top : plane;
-		// A contact at a quadrant joint needs both one-sided tests.
-		if (std::fabs(p.front()) <= guard || std::fabs(p.back()) <= guard)
-		    return false;
+		// For a ruling parallel to the seam plane the meridian
+		// polynomial is unsquared. The complete ellipse has
+		// matching first derivatives at consecutive quadrants.
+		// Count a transverse knot once, on the outgoing span.
+		if (std::fabs(p.front()) <= guard || std::fabs(p.back()) <= guard) {
+		    if (boundary != MERIDIAN || !ZERO(slope) || span_count != quadrants)
+			return false;
+		    if (std::fabs(p.front()) <= guard) {
+			if (std::fabs(p[1]) <= guard ||
+			    !add_cut(double(k) / span_count, boundary, slope, p[1]))
+			    return false;
+			p.front() = 0.0;
+		    }
+		    if (std::fabs(p.back()) <= guard) {
+			if (std::fabs(p[3]) <= guard)
+			    return false;
+			p.back() = 0.0;
+		    }
+		}
 		std::vector<double> zeros;
 		if (!roots(p, 0.0, 1.0, zeros))
 		    return false;
@@ -13095,8 +13111,17 @@ struct SphereSection {
     {
 	for (int side : {-1, 1}) {
 	    auto &branch = cuts[side > 0];
-	    branch.push_back({0.0, PROFILE_SEAM, false});
-	    branch.push_back({1.0, PROFILE_SEAM, false});
+	    // At a common seam both profile endpoints need the
+	    // meridian's crossing direction to select longitude.
+	    const auto start = std::find_if(branch.begin(), branch.end(), [](const Cut &cut) {
+		return cut.boundary == MERIDIAN && ZERO(cut.u);
+	    });
+	    if (start != branch.end()) {
+		branch.push_back({1.0, MERIDIAN, start->rising});
+	    } else {
+		branch.push_back({0.0, PROFILE_SEAM, false});
+		branch.push_back({1.0, PROFILE_SEAM, false});
+	    }
 	    std::sort(branch.begin(), branch.end(), [](Cut a, Cut b) { return a.u < b.u; });
 	    for (size_t i = 1; i < branch.size(); ++i) {
 		const Cut a = branch[i-1], b = branch[i];

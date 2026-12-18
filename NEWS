@@ -13,6 +13,7 @@ changes made.  See document footer for additional details.
 --- 202X-XX-XX  Release 7.48.0                                     ---
 ----------------------------------------------------------------------
 
+* fixed shallow B-Rep cuts across ellipsoid seams - Cliff Yapp
 * fixed B-Rep trimming at tangent conic junctions - Cliff Yapp
 * resolved point contacts on extruded and ellipsoid walls - Cliff Yapp
 * fixed incomplete oblique B-Rep cuts on spheroids - Cliff Yapp

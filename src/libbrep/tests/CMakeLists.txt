@@ -1919,6 +1919,23 @@ add_brep_boolean_success_case(
   --require-faces 3 --require-trim-closure --ray-tolerance 0.000005 --require-material-match
 )
 
+# A 0.001 mm penetration puts two small cuts across meridian
+# knots. Rotate the profile to place a knot at its periodic seam
+# and swap operands. Both must trim the same material at the pole.
+foreach(order near rotated)
+  if(order STREQUAL "near")
+    set(section_faces 3)
+  else()
+    set(section_faces 4)
+  endif()
+  add_brep_boolean_success_case(
+    brep_boolean_ellipsoid_contact_${order} brep_boolean_ellipsoid_contact ${order}.r
+    --require-faces ${section_faces} --require-trim-closure --ray-tolerance 0.000005 --require-material-match
+    --require-interval 0.02,0.02,-10,0,0,1,5.00104000816,14.99895999184
+  )
+endforeach()
+unset(section_faces)
+
 # An offset plane cuts a spheroid without crossing its axis.
 # Shoot through the lower arc where the generic walk lost a section.
 # The prism sides have slightly different slopes. Both exits are
