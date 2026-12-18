@@ -1207,7 +1207,7 @@ check_synchronized_lines()
     for (auto *line : {&model, &first, &second}) {
 	if (!line->SetDomain(0.0, 1.0))
 	    return 1;
-	std::unique_ptr<ON_Curve> cut(boolean_clipped_ssi_curve(line, span, refined));
+	std::unique_ptr<ON_Curve> cut(boolean_resolved_interval(line, span, refined));
 	if (!cut || cut->Domain() != span || cut->Dimension() != line->Dimension() ||
 	    cut->PointAtStart().DistanceTo(line->PointAt(span.Min())) > ON_ZERO_TOLERANCE ||
 	    cut->PointAtEnd().DistanceTo(line->PointAt(span.Max())) > ON_ZERO_TOLERANCE)
@@ -1258,10 +1258,11 @@ check_short_nurbs_section()
     // The model curve and its pullbacks can all have a resolved end
     // interval shorter than the knot snapping threshold used by Split.
     const double tail = ON_SQRT_EPSILON / 2.0;
-    // Also test the complementary interval. Split can return a valid
-    // but overlong spline after snapping both hits to the end knots.
+    // Two interior arrangement nodes can be this close as well.
+    // Splitting at the first creates an end knot beside the second.
     const ON_Interval spans[] = {
-	ON_Interval(0.0, tail), ON_Interval(1.0 - tail, 1.0), ON_Interval(tail, 1.0 - tail)
+	ON_Interval(0.0, tail), ON_Interval(1.0 - tail, 1.0),
+	ON_Interval(0.5, 0.5 + tail), ON_Interval(tail, 1.0 - tail)
     };
     const int order = 5;
     for (int dimension : {2, 3}) {
@@ -1274,10 +1275,15 @@ check_short_nurbs_section()
 	}
 	for (const ON_Interval &span : spans) {
 	    try {
-		const bool interior = span.Min() > 0.0 && span.Max() < 1.0;
-		std::unique_ptr<ON_Curve> part(interior ?
-		    boolean_section_interval(&curve, span.Min(), span.Max(), ON_ZERO_TOLERANCE) :
-		    boolean_clipped_ssi_curve(&curve, span, false));
+		// On the long interval both hits can snap to end knots,
+		// yielding a valid but overlong spline.
+		std::unique_ptr<ON_Curve> part;
+		if (span.Length() > tail)
+		    part.reset(boolean_section_interval(&curve, span.Min(), span.Max(), ON_ZERO_TOLERANCE));
+		else if (span.Includes(curve.Domain().Mid()))
+		    part.reset(boolean_arrangement_interval(&curve, span));
+		else
+		    part.reset(boolean_resolved_interval(&curve, span, false));
 		if (!part || !part->IsValid() || part->Dimension() != dimension ||
 		    part->Domain() != span)
 		    return 1;

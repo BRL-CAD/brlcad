@@ -302,7 +302,7 @@ boolean_section_interval(const ON_Curve *curve, double start, double end,
 	    return piece.release();
     } catch (InvalidInterval &) {
 	// A line can also be trimmed when Split cannot construct
-	// the discarded remainder. A missing spline needs both lifts.
+	// the discarded remainder. A missing spline needs more evidence.
 	if (!ON_LineCurve::Cast(curve) || !span.IsIncreasing() ||
 	    !curve->Domain().Includes(span))
 	    throw;
@@ -329,10 +329,12 @@ boolean_refined_line_section(const ON_Curve *model, const ON_Curve *first,
 }
 
 
-// Recover a missing NURBS interval only while clipping the shared
-// intersection, where both traces must agree with the model curve.
+// A shared section can verify both lifts against its model curve.
+// A loop arrangement can instead establish two distinct nodes on
+// the same trim. In either case keep the original spline between
+// them if Split cannot produce the discarded pieces.
 inline ON_Curve *
-boolean_clipped_ssi_curve(const ON_Curve *curve, const ON_Interval &part,
+boolean_resolved_interval(const ON_Curve *curve, const ON_Interval &part,
     bool preserve_clip)
 {
     if (!preserve_clip) {
@@ -345,6 +347,20 @@ boolean_clipped_ssi_curve(const ON_Curve *curve, const ON_Interval &part,
 	}
     }
     return boolean_trim_exact_domain(*curve, part);
+}
+
+
+// Two interior nodes can be closer than the knot snapping distance
+// after the first split. At an original end knot sub_curve already
+// snaps the hit, and an arrangement alone cannot establish a new tail.
+inline ON_Curve *
+boolean_arrangement_interval(const ON_Curve *curve, const ON_Interval &span)
+{
+    const ON_Interval domain = curve->Domain();
+    if (span.Min() - domain.Min() <= ON_SQRT_EPSILON ||
+	domain.Max() - span.Max() <= ON_SQRT_EPSILON)
+	return boolean_section_interval(curve, span.Min(), span.Max());
+    return boolean_resolved_interval(curve, span, false);
 }
 
 

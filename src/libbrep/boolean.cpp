@@ -666,15 +666,6 @@ boolean_trim_interval(const ON_Curve *curve, double start, double end)
 }
 
 
-static ON_Curve *
-boolean_trim_section(const ON_Curve *curve, double start, double end,
-    double point_tolerance = ON_DBL_MAX)
-{
-    return boolean_trim_with_provenance(curve,
-	boolean_section_interval(curve, start, end, point_tolerance));
-}
-
-
 // A structure to represent the curve segments generated from surface-surface
 // intersections, including some information needed by the connectivity graph
 struct SSICurve {
@@ -1120,8 +1111,9 @@ public:
 		    const bool refine = boundary_hits &&
 			boolean_ssi_tolerance <= BOOLEAN_REFINED_TRIM_TOL;
 		    const auto *section = refine ? BooleanSectionData::Get(*segment) : nullptr;
-		    ON_Curve *piece = boolean_trim_section(segment, segment_start, segment_end,
-			section && section->index >= 0 ? point_tolerance : ON_DBL_MAX);
+		    const double limit = section && section->index >= 0 ? point_tolerance : ON_DBL_MAX;
+		    ON_Curve *piece = boolean_trim_with_provenance(segment,
+			boolean_section_interval(segment, segment_start, segment_end, limit));
 		    if (piece == NULL) {
 			discard_pieces();
 			return false;
@@ -6825,13 +6817,13 @@ get_subcurves_inside_faces(
 		// even when the retained section has substantial length.
 		subcurve_3d = preserve_full_synchronized_event ?
 		    event->m_curve3d->DuplicateCurve() :
-		    boolean_clipped_ssi_curve(event->m_curve3d, common_interval, keep_interval);
+		    boolean_resolved_interval(event->m_curve3d, common_interval, keep_interval);
 		subcurve_on1 = preserve_first_synchronized_curve ?
 		    event->m_curveA->DuplicateCurve() :
-		    boolean_clipped_ssi_curve(event->m_curveA, interval_on1, keep_interval);
+		    boolean_resolved_interval(event->m_curveA, interval_on1, keep_interval);
 		subcurve_on2 = preserve_second_synchronized_curve ?
 		    event->m_curveB->DuplicateCurve() :
-		    boolean_clipped_ssi_curve(event->m_curveB, interval_on2, keep_interval);
+		    boolean_resolved_interval(event->m_curveB, interval_on2, keep_interval);
 	    }
 	} catch (InvalidInterval &e) {
 	    bu_log("%s", e.what());
@@ -12221,7 +12213,11 @@ public:
 	    // topological evidence for retaining a failed split.
 	    if (from.node_id != CurvePoint::UNSET_NODE &&
 		to.node_id != CurvePoint::UNSET_NODE && from.node_id != to.node_id)
-		return boolean_trim_section(from_curve, from.curve_t, to.curve_t);
+	    {
+		const ON_Interval span(from.curve_t, to.curve_t);
+		return boolean_trim_with_provenance(from_curve,
+		    boolean_arrangement_interval(from_curve, span));
+	    }
 	    return boolean_trim_interval(from_curve, from.curve_t, to.curve_t);
 	}
 	// if endpoints are on different curves, we may need a subcurve of
@@ -29062,6 +29058,15 @@ replace_partial_coplanar_difference_pair(
 	    planar_face_boundaries_have_disjoint_interiors(*first->m_face,
 		*second->m_face))
 	    return;
+	// A second cut uses an affine change of parameters. Even a planar
+	// bilinear patch can shift a shallow crossing along an existing
+	// section. Keep both partitions for classification in that case.
+	if (trimmed_faces[a].Count() > 1 || trimmed_faces[b].Count() > 1) {
+	    AffinePlanarSurface map;
+	    if (!affine_planar_surface_mapping(first->m_face->SurfaceOf(), map, roundoff) ||
+		!affine_planar_surface_mapping(second->m_face->SurfaceOf(), map, roundoff))
+		return;
+	}
 	for (int side = 0; side < 2; ++side) {
 	    const auto &pieces = trimmed_faces[pair.m_face_index[side]];
 	    const TrimmedFace *peer = original_faces[pair.m_face_index[1 - side]];
