@@ -13519,9 +13519,21 @@ taper_torus(const ON_Surface &a, const ON_Surface &b,
 	return false;
     const ON_Interval angles = ring.arc->Domain();
     const double anchor = angle_near(ring.profile_angle(dr, dir * h0), angles.Mid());
-    if (!angles.Includes(anchor) ||
-	!angles.Includes(angle_near(ring.profile_angle(low - R, dir * r), anchor)))
+    if (!angles.Includes(anchor))
 	return false;
+    if (!angles.Includes(angle_near(ring.profile_angle(low - R, dir * r), anchor))) {
+	// The height bound alone may leave a shortened profile. The
+	// lower bounds on radius and height trace a line starting inside
+	// the tube at split. Beyond its exit every ruling is outside.
+	const double exit_fraction = section_transition(ON_Interval(split, limit), [&](double t) {
+	    return std::hypot(p.low() + t * (q.low() - p.low()) - R,
+		h0 + t * (h1 - h0)) < r + roundoff;
+	});
+	const double radial = std::min(p.low(), p.low() + exit_fraction * (q.low() - p.low())) - R;
+	const double height = dh + exit_fraction * dv;
+	if (!angles.Includes(angle_near(ring.profile_angle(radial, dir * height), anchor)))
+	    return false;
+    }
 
     const auto residual = [&](double c, double s, double t) {
 	const double u = p.center + p.a * c, v = p.h + p.tilt * c;

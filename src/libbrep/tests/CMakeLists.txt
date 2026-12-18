@@ -3278,6 +3278,12 @@ add_exact_corpus_test(havoc r.rot440 shared_wall 57 131072 TIMEOUT 180
   --require-interval 11540,850,3020,0,0,-1,36.181584604,46.187621516
 )
 
+# Rejoin the taper after a previous cut shortened the torus.
+# The B-Rep tracer misses one gap on the inner ring. Both CSG
+# endpoints lie on the torus and inside the retained face trims.
+add_exact_corpus_test(havoc r.rot1 shortened_profile 16 131072 TIMEOUT 240
+  AGGREGATE_RAY_CHECK --ray-tolerance 0.000005 --require-trim-closure --check-trim-loops)
+
 # One plate cap clears the torus by about 0.000025 mm. The other
 # intersects it twice. Keep the strip between the wall cut and cap.
 add_exact_corpus_test(havoc r.rot4 torus_latitudes 18 131072 TIMEOUT 180 --ray-tolerance 0.000005 --require-trim-closure)

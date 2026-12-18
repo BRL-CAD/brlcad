@@ -3479,7 +3479,7 @@ check_outer_torus_turn()
 // start in the tube, on the other they enter and then leave it.
 // Changing seam placement must preserve both rim crossings.
 static int
-check_taper_torus()
+check_taper_torus(bool shortened)
 {
     const double major = 10.0, minor = 5.0;
     const double radius = 14.0, height = 3.0, offset = 0.01;
@@ -3489,6 +3489,11 @@ check_taper_torus()
 	return 1;
     const ON_3dPoint base(offset, 0.0, height), end(offset, 0.0, 9.0);
     const ON_2dVector near_axes(radius, radius), far_axes(6.0, 6.0);
+    // Both branches fit on the first fifth of the meridian.
+    // Bounding the cut by the full tube height would miss this.
+    const ON_Interval arc = torus->Domain(1);
+    if (shortened && !torus->Trim(1, ON_Interval(arc.Min(), arc.ParameterAt(0.2))))
+	return 1;
     for (bool opposite : {true, false}) {
 	ON_NurbsSurface wall;
 	const ON_3dVector x = opposite ? -frame.xaxis : frame.xaxis;
@@ -4405,7 +4410,8 @@ main(int, char *argv[])
 	check_shallow_cylinder_torus() + check_clipped_torus_sections() +
 	check_torus_latitudes(false) + check_torus_latitudes(true) +
 	check_coaxial_tori(false) + check_coaxial_tori(true) +
-	check_offset_torus() + check_outer_torus_turn() + check_taper_torus() +
+	check_offset_torus() + check_outer_torus_turn() +
+	check_taper_torus(false) + check_taper_torus(true) +
 	check_central_section() +
 	check_common_ruling() + check_shallow_chords() + check_sphere_clearance() +
 	check_sphere_strip() + check_centered_sphere_torus() +
