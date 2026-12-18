@@ -15169,10 +15169,50 @@ split_spheroid_section_at_seam(const SpheroidRevolutionGeometry &geometry,
 }
 
 
-// Both an oblique cut through the center and an offset cut parallel
-// to the axis have an exact ellipse with a horizontal principal axis.
-// Fit only the revolution parameters. A small error in the planar
-// ellipse can create many false crossings with a nearly identical rim.
+// Each crossing of the positive longitude seam needs its own knot
+// so a trim never interpolates across the parameter wrap. Intersect
+// the section ellipse with the plane containing the axis and seam,
+// then discard roots on the opposite half of that plane.
+static bool
+split_full_spheroid_section(const SpheroidRevolutionGeometry &geometry,
+    const ON_Ellipse &ellipse, const ON_NurbsCurve &curve, std::vector<double> &knots)
+{
+    const double start = geometry.angle_domain.Min();
+    const ON_3dVector seam = std::cos(start) * geometry.radial_direction +
+	std::sin(start) * geometry.azimuthal_direction;
+    const ON_3dVector transverse = ON_CrossProduct(geometry.axis_direction, seam);
+    const double a = (ellipse.plane.xaxis * transverse) * ellipse.radius[0];
+    const double b = (ellipse.plane.yaxis * transverse) * ellipse.radius[1];
+    const double c = (geometry.center - ellipse.plane.origin) * transverse;
+    const double amplitude = std::hypot(a, b);
+    const double tol = geometry.identity_tolerance;
+    if (std::fabs(c) > amplitude + tol)
+	return true;
+    if (std::fabs(c) >= amplitude - tol)
+	return false;
+
+    const double phase = std::atan2(b, a);
+    const double offset = std::acos(c / amplitude);
+    for (double angle : {phase - offset, phase + offset}) {
+	const double fraction = elliptical_sections::quadrant_fraction(std::cos(angle), std::sin(angle));
+	const double t = curve.Domain().ParameterAt(fraction);
+	const ON_3dPoint point = curve.PointAt(t);
+	const double side = (point - geometry.center) * seam;
+	if (std::fabs(side) <= tol)
+	    return false;
+	if (side < 0.0)
+	    continue;
+	const auto at_seam = [&](double knot) { return curve.PointAt(knot).DistanceTo(point) <= tol; };
+	if (std::none_of(knots.begin(), knots.end(), at_seam))
+	    knots.insert(std::lower_bound(knots.begin(), knots.end(), t), t);
+    }
+    return true;
+}
+
+
+// The section has a horizontal principal axis even for an oblique,
+// offset plane. Fit only the revolution parameters. A small error in
+// the planar ellipse can cause many false crossings with a nearby rim.
 static bool
 append_planar_spheroid_ssi_events_ordered(
 	const ON_Surface *plane_surface, const ON_Surface *revolution_surface,
@@ -15210,31 +15250,46 @@ append_planar_spheroid_ssi_events_ordered(
     const double axis_dot = normal * geometry.axis_direction;
     const double center_distance = plane.DistanceTo(geometry.center);
     const bool central = std::fabs(center_distance) <= tol;
+    const bool tilted = std::fabs(axis_dot) > angular_tolerance;
     if (central) {
-	// A meridian through the poles and a horizontal section have
-	// their own constructions. A half also needs equator clipping.
-	if (geometry.pole_side || std::fabs(axis_dot) <= angular_tolerance)
+	// A meridian through the poles has its own construction.
+	if (geometry.pole_side || !tilted)
 	    return false;
-    } else if ((supporting && !geometry.pole_side) ||
-	std::fabs(axis_dot) > angular_tolerance ||
-	std::fabs(center_distance) >= geometry.radial_radius - tol)
+    } else if (tilted) {
+	// An offset ring that misses the axis stays within half a
+	// revolution. Leave sections winding around a pole and those
+	// needing equator or patch clipping to the general solver.
+	if (!supporting || geometry.pole_side ||
+	    std::fabs(center_distance) <= std::fabs(axis_dot) * geometry.axial_radius + tol)
+	    return false;
+    } else if (supporting && !geometry.pole_side) {
 	return false;
+    }
 
     ON_3dVector horizontal = ON_CrossProduct(geometry.axis_direction, normal);
-    if (horizontal.Length() <= angular_tolerance || !horizontal.Unitize())
+    const double sine = horizontal.Length();
+    if (sine <= angular_tolerance || !horizontal.Unitize())
 	return false;
     const ON_3dVector vertical = ON_CrossProduct(normal, horizontal);
+    const double radial = geometry.radial_radius;
+    const double axial = geometry.axial_radius;
     const double offset = central ? 0.0 : center_distance;
-    const double fraction = offset / geometry.radial_radius;
-    const double scale = std::sqrt(1.0 - fraction * fraction);
-    const double horizontal_radius = geometry.radial_radius * scale;
-    // In the tilted principal direction the radius is the reciprocal
-    // length of that unit vector in unit-sphere coordinates.
-    const double axial_radius = central ?
-	1.0 / std::hypot(axis_dot / geometry.radial_radius,
-	    (vertical * geometry.axis_direction) / geometry.axial_radius) :
-	geometry.axial_radius * scale;
-    const ON_Plane section_plane(geometry.center - offset * normal, horizontal, vertical);
+
+    // Scaling the unit sphere by D maps the plane normal to D*n.
+    // Project the origin onto that plane and scale back. The center
+    // shift is along D^2*n, generally oblique to the original normal.
+    const double support = tilted ? std::hypot(radial * sine, axial * axis_dot) : radial;
+    if (std::fabs(offset) >= support - tol)
+	return false;
+    const double fraction = offset / support;
+    const double scale = std::sqrt((1.0 - fraction) * (1.0 + fraction));
+    const ON_3dVector shift = tilted ?
+	(radial / support) * (radial * normal) +
+	((axial - radial) / support) * ((axial + radial) * axis_dot) * geometry.axis_direction :
+	radial * normal;
+    const ON_Plane section_plane(geometry.center - fraction * shift, horizontal, vertical);
+    const double horizontal_radius = radial * scale;
+    const double axial_radius = tilted ? (radial / support) * axial * scale : axial * scale;
     const ON_Ellipse section_ellipse(section_plane, horizontal_radius,
 	axial_radius);
     ON_NurbsCurve complete_model_curve;
@@ -15258,24 +15313,9 @@ append_planar_spheroid_ssi_events_ordered(
 	    center_distance, complete_model_curve.Domain(), span_parameters))
 	return false;
 
-    if (central) {
-	// The positive radial half of the seam plane cuts a central
-	// section once. Its direction in the plane fixes the ellipse
-	// parameter even when the seam falls between quadrant knots.
-	const double start = geometry.angle_domain.Min();
-	const ON_3dVector seam = std::cos(start) * geometry.radial_direction +
-	    std::sin(start) * geometry.azimuthal_direction;
-	const ON_3dVector dir = seam - ((seam * normal) / axis_dot) * geometry.axis_direction;
-	const double fraction_at_seam = elliptical_sections::quadrant_fraction(
-	    (dir * horizontal) / horizontal_radius, (dir * vertical) / axial_radius);
-	const double t = complete_model_curve.Domain().ParameterAt(fraction_at_seam);
-	const ON_3dPoint point = complete_model_curve.PointAt(t);
-	const auto at_seam = [&](double knot) {
-	    return complete_model_curve.PointAt(knot).DistanceTo(point) <= tol;
-	};
-	if (std::none_of(span_parameters.begin(), span_parameters.end(), at_seam))
-	    span_parameters.insert(std::lower_bound(span_parameters.begin(), span_parameters.end(), t), t);
-    }
+    if (tilted && !split_full_spheroid_section(geometry, section_ellipse,
+	    complete_model_curve, span_parameters))
+	return false;
 
     ON_ClassArray<ON_SSX_EVENT> generated_events;
     for (size_t span_index = 0; span_index + 1 < span_parameters.size(); ++span_index) {

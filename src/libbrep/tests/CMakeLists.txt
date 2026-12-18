@@ -1892,6 +1892,25 @@ foreach(order joined reversed)
   )
 endforeach()
 
+# An offset plane cuts a spheroid without crossing its axis.
+# Shoot through the lower arc where the generic walk lost a section.
+# The prism sides have slightly different slopes. Both exits are
+# fixed by the radial extent of the same ellipsoid section.
+add_brep_boolean_fixture(brep_boolean_inclined_spheroid)
+foreach(side upper lower)
+  if(side STREQUAL "upper")
+    set(section_entry 1,0,630.9116528114961)
+  else()
+    set(section_entry -1,0,630.9116840176133)
+  endif()
+  add_brep_boolean_success_case(
+    brep_boolean_inclined_spheroid_${side} brep_boolean_inclined_spheroid ${side}.r
+    --require-faces 3 --max-trim-gap 0.0005 --ray-tolerance 0.000005 --require-material-match
+    --require-interval 11990,0,1600,0,${section_entry},1371.932780324059
+  )
+endforeach()
+unset(section_entry)
+
 # The cylinder and prism cut the same cap section in either order.
 # In the longer chain the last two tools do not reach the shared
 # overlap of the first three. Joining all five loses a trim mate.
@@ -4204,6 +4223,7 @@ cmakefiles(
   brep_boolean_planar_joint.asc
   brep_boolean_cover_rim.asc
   brep_boolean_profile_cuts.asc
+  brep_boolean_inclined_spheroid.asc
   brep_boolean_tangent_plane.asc
   brep_boolean_havoc_thin_union.asc
   brep_boolean_oblique_prism.asc
