@@ -61,6 +61,16 @@ requires no density or LOS data.  `centroid` is the mass-weighted centroid; it
 and `moments` require mass.  `--check` accepts
 `overlaps,gaps,adjacent-air,exposed-air` and defaults to no checks.
 The model totals and region measurements use mm, mm^3^, mm^2^, and grams.
+With `--measure mass,moments`, the inertia tensor is reported about the mass
+centroid in g mm^2^, using axes parallel to the model X, Y, and Z axes.
+The off-diagonal entries are the negatives of the corresponding mass products
+of inertia (for example, the XY entry is minus the integral of x y over mass,
+with x and y measured from the centroid).
+The radii of gyration about these same axes are reported in X, Y, Z order in
+mm, each computed as `sqrt(moment / mass)` using its diagonal moment. These
+are not principal-axis radii. The text report gives model totals; JSON includes
+`radii_of_gyration_mm` for the model, available object rollups, and regions.
+For zero mass the tensor and radii are undefined (`null` in JSON).
 Mass uses physical densities from material objects or a density table,
 selected with `--density file` or found using the normal gqa density search.
 If a region has `material_name`, the referenced material object's physical

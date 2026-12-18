@@ -442,10 +442,6 @@ lookup check to ensure none are missing.
 
 * extend analyze output formatting to user-specified formats ala nirt
 
-* calculate products of inertia in 'analyze' and/or gqa output
-
-* calculate radii of gyration in 'analyze' and/or gqa output
-
 * implement make, ted, edsol, mirror, and analyze for revolve
   primitive.  implement tess() too.
 

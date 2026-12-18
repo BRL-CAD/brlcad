@@ -22,7 +22,7 @@
 # OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF
 # ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
-"""Check centroidal inertia, aggregation, translation, and sampling intervals."""
+"""Check centroidal inertia, radii of gyration, and sampling intervals."""
 
 import json
 import math
@@ -38,6 +38,7 @@ INERTIA_COMPONENTS = ((0, 0, "xx"), (1, 1, "yy"), (2, 2, "zz"),
                       (0, 1, "xy"), (0, 2, "xz"), (1, 2, "yz"))
 # Each 100 x 200 x 300 mm box weighs 6000 g.  Their centers are separated
 # by (400, 600, 700) mm; the combined tensor is about their common centroid.
+BOX_MASS = 6000
 BOX_INERTIA = ((65000000, 0, 0), (0, 50000000, 0), (0, 0, 25000000))
 COMBINED_INERTIA = ((2680000000, -720000000, -840000000),
                     (-720000000, 2050000000, -1260000000),
@@ -72,6 +73,12 @@ def tensor_close(actual, expected):
     for row in range(3):
         for column in range(3):
             close(actual[row][column], expected[row][column])
+
+
+def radii_close(actual, tensor, mass):
+    assert len(actual) == 3
+    for axis, radius in enumerate(actual):
+        close(radius, math.sqrt(tensor[axis][axis] / mass))
 
 
 def report(gqa, label, objects, options):
@@ -134,10 +141,16 @@ q
 """)
 
         grid = ["--sampler", "grid", "--spacing", "25", "--refine", "0"]
-        combined, _ = report(gqa, "combined", ["centered.r", "translated.r"], grid)
+        combined, output = report(gqa, "combined", ["centered.r", "translated.r"], grid)
         tensor_close(combined["model"]["inertia_tensor_g_mm2"], COMBINED_INERTIA)
+        radii_close(combined["model"]["radii_of_gyration_mm"], COMBINED_INERTIA, 2 * BOX_MASS)
+        text_radii = next(line for line in output.splitlines()
+                          if line.startswith("Radii of gyration about centroid (X Y Z, mm):"))
+        radii_close(list(map(float, text_radii.split(":", 1)[1].split())),
+                    COMBINED_INERTIA, 2 * BOX_MASS)
         for result in combined["object_results"] + combined["regions"]:
             tensor_close(result["inertia_tensor_g_mm2"], BOX_INERTIA)
+            radii_close(result["radii_of_gyration_mm"], BOX_INERTIA, BOX_MASS)
         # A single common origin still loses each small object's tensor when
         # an assembly spans a much larger scale than its individual regions.
         for objects in (["centered.r", "separated.r"], ["separated.r", "centered.r"]):
@@ -145,7 +158,7 @@ q
                                   ["--spacing", "1e12", "--refine", "0"])
             for result in separated["object_results"] + separated["regions"]:
                 if result.get("object", result.get("path", "")).endswith("separated.r"):
-                    close(result["mass_g"], 6000)
+                    close(result["mass_g"], BOX_MASS)
                     tensor_close(result["inertia_tensor_g_mm2"], BOX_INERTIA)
         check_translation(gqa, "grid", grid)
         check_translation(gqa, "rotated", ["--sampler", "grid-rotated",
@@ -196,7 +209,8 @@ q
                                 "--rays", "160", "--uncertainty"])
         assert empty["model"]["mass_g"] == 0
         assert empty["model"]["inertia_tensor_g_mm2"] is None
-        assert "undefined (zero mass)" in output
+        assert empty["model"]["radii_of_gyration_mm"] is None
+        assert "Radii of gyration about centroid: undefined (zero mass)" in output
         for interval in empty["sampling_uncertainty"]["intervals"]:
             if ".inertia_" in interval["metric"]:
                 assert interval["estimate"] is None

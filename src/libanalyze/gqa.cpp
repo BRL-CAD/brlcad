@@ -3861,6 +3861,15 @@ add_metric(Metric &to, const Metric &from)
     to.hits += from.hits;
 }
 
+static std::array<double, 3>
+radii_of_gyration(const Metric &metric)
+{
+    const double mass_root = std::sqrt(metric.mass);
+    return {{std::sqrt(metric.inertia[X]) / mass_root,
+	std::sqrt(metric.inertia[Y]) / mass_root,
+	std::sqrt(metric.inertia[Z]) / mass_root}};
+}
+
 static nlohmann::json
 metric_json(const Metric &m, int measures)
 {
@@ -3883,8 +3892,10 @@ metric_json(const Metric &m, int measures)
 		{inertia[0], inertia[3], inertia[4]},
 		{inertia[3], inertia[1], inertia[5]},
 		{inertia[4], inertia[5], inertia[2]}};
+	    j["radii_of_gyration_mm"] = radii_of_gyration(m);
 	} else {
 	    j["inertia_tensor_g_mm2"] = nullptr;
+	    j["radii_of_gyration_mm"] = nullptr;
 	}
     }
     j["observed_segments"] = m.hits;
@@ -4074,8 +4085,12 @@ report(Run &run)
 		inertia[0], inertia[3], inertia[4],
 		inertia[3], inertia[1], inertia[5],
 		inertia[4], inertia[5], inertia[2]);
+	    const auto radii = radii_of_gyration(total);
+	    bu_vls_printf(out, "Radii of gyration about centroid (X Y Z, mm): %.9g %.9g %.9g\n",
+		V3ARGS(radii));
 	} else {
 	    bu_vls_printf(out, "Inertia tensor about centroid: undefined (zero mass)\n");
+	    bu_vls_printf(out, "Radii of gyration about centroid: undefined (zero mass)\n");
 	}
     }
     if (run.opts.uncertainty) {
