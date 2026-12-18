@@ -6880,11 +6880,18 @@ get_subcurves_inside_faces(
 	 interval_index < merged_common_intervals.size(); ++interval_index)
     {
 	const ON_Interval &common_interval = merged_common_intervals[interval_index];
+	bool refined_cut = refined_line;
 	if (first_synchronized && second_synchronized && event->m_curve3d &&
 	    boolean_point_contact(*event->m_curve3d, common_interval, boolean_arc_tolerance)) {
 	    // Refinement can resolve a whole strip below the ordinary
 	    // arc tolerance. A short chord alone can also graze a rim.
-	    if (!refined_line) {
+	    if (!refined_cut && tolerance < boolean_arc_tolerance) {
+		// Only the clipped span has to follow the chord. The
+		// complete event may be a closed conic on a curved wall.
+		std::unique_ptr<ON_Curve> piece(boolean_trim_exact_domain(*event->m_curve3d, common_interval));
+		refined_cut = piece && piece->IsLinear(tolerance);
+	    }
+	    if (!refined_cut) {
 		trace_model("point", &common_interval, 1, boolean_arc_tolerance);
 		continue;
 	    }
@@ -6945,7 +6952,7 @@ get_subcurves_inside_faces(
 	if (corner)
 	    continue;
 
-	const bool keep_interval = !full_event && (refined_line || preserve_clip(common_interval));
+	const bool keep_interval = !full_event && (refined_cut || preserve_clip(common_interval));
 	ON_Curve *subcurve_on1 = NULL;
 	ON_Curve *subcurve_on2 = NULL;
 	ON_Curve *subcurve_3d = NULL;

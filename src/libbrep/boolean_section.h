@@ -894,8 +894,8 @@ boolean_adjusted_trim_end(const ON_Surface &surface, const ON_Curve &source,
 
 
 // A short cut through a strip and a contact near a corner can have
-// the same length. Require two distinct, nonadjacent sides of one
-// face, each crossed in its interior and clear of the opposite hit.
+// the same length. Require two distinct sides of one face, each
+// crossed in its interior and clear of the opposite hit.
 inline bool
 boolean_crosses_strip(const ON_BrepFace &face, const ON_Line &section, double tolerance)
 {
@@ -904,6 +904,7 @@ boolean_crosses_strip(const ON_BrepFace &face, const ON_Line &section, double to
     if (!rim || rim->TrimCount() < 4 || !affine_planar_surface_mapping(face.SurfaceOf(), map))
 	return false;
     int sides[2] = {-1, -1};
+    ON_Line contacts[2];
     for (int i = 0; i < rim->TrimCount(); ++i) {
 	const ON_BrepTrim &trim = *rim->Trim(i);
 	if (trim.Degree() != 1 || trim.SpanCount() != 1)
@@ -920,10 +921,27 @@ boolean_crosses_strip(const ON_BrepFace &face, const ON_Line &section, double to
 	    if (sides[end] >= 0 || line.DistanceTo(section.PointAt(1 - end)) <= tolerance)
 		return false;
 	    sides[end] = i;
+	    contacts[end] = line;
 	}
     }
     const int separation = std::abs(sides[0] - sides[1]);
-    return sides[0] >= 0 && sides[1] >= 0 && separation > 1 && separation < rim->TrimCount() - 1;
+    if (sides[0] < 0 || sides[1] < 0 || !separation)
+	return false;
+    if (separation > 1 && separation < rim->TrimCount() - 1)
+	return true;
+
+    // The sides of a taper can share a distant vertex. At a section
+    // through its narrow end each contact projects into the opposite
+    // side, clear of both corners even at the unrefined tolerance.
+    for (int end : {0, 1}) {
+	const auto &line = contacts[end];
+	const auto other = section.PointAt(1 - end);
+	double t;
+	if (!line.ClosestPointTo(other, &t) || !(t > 0.0 && t < 1.0) ||
+	    std::min(line.from.DistanceTo(other), line.to.DistanceTo(other)) <= INTERSECTION_TOL)
+	    return false;
+    }
+    return true;
 }
 
 

@@ -2076,6 +2076,16 @@ add_brep_boolean_success_case(
   TIMEOUT_SECONDS 90
 )
 
+# The shell tapers to a shared edge far below the cut. Both end
+# sections are shorter than the ordinary point contact tolerance.
+add_brep_boolean_fixture(brep_boolean_tapered_rib)
+add_brep_boolean_success_case(
+  brep_boolean_tapered_rib brep_boolean_tapered_rib turn.r
+  --require-faces 7 --require-trim-closure --check-trim-loops
+  --require-material-match --ray-tolerance 0.000005
+  --require-interval 8800,0,2000,0,1,0,80.058171621525,80.058177644733
+)
+
 # The recesses start on opposite sides of the bottom plane within
 # roundoff. Shoot along the step between their upper faces.
 add_brep_boolean_fixture(brep_boolean_planar_step)
@@ -4374,6 +4384,7 @@ cmakefiles(
   brep_boolean_planar_joint.asc
   brep_boolean_planar_step.asc
   brep_boolean_return_clearance.asc
+  brep_boolean_tapered_rib.asc
   brep_boolean_cover_rim.asc
   brep_boolean_profile_cuts.asc
   brep_boolean_inclined_spheroid.asc
