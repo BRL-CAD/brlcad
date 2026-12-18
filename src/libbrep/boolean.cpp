@@ -33267,11 +33267,19 @@ pushup_boolean_trim_curve(const ON_Surface *surface, const ON_Curve &trim_curve)
 }
 
 
+// Guard normalized interval ends against roundoff from successive
+// subdivisions. Geometric repair distances have no role in this test.
+static constexpr double BOOLEAN_SPAN_ROUNDOFF = 256.0 * ON_EPSILON;
+
+
 struct BooleanSourceEdgeUse {
     int m_edge_index = -1;
     int m_trim_index = -1;
     double m_source_start = ON_UNSET_VALUE;
     double m_source_end = ON_UNSET_VALUE;
+
+    double Low() const { return std::min(m_source_start, m_source_end); }
+    double High() const { return std::max(m_source_start, m_source_end); }
 };
 
 
@@ -36118,7 +36126,7 @@ repair_boolean_source_edge_full_partition(
     const double parameter_scale = std::max(1.0,
 	std::max(fabs(single_use.m_source_start),
 	    fabs(single_use.m_source_end)));
-    const double strict_guard = 256.0 * ON_EPSILON * parameter_scale;
+    const double strict_guard = BOOLEAN_SPAN_ROUNDOFF * parameter_scale;
     const double source_tolerance = input == BooleanPartitionInput::Tracked ?
 	strict_guard : boolean_source_edge_normalized_tolerance(source_edge, tolerance);
     if (!(source_tolerance > 0.0) || !std::isfinite(source_tolerance)) {
@@ -36556,6 +36564,49 @@ repair_boolean_source_edge_full_partition(
 }
 
 
+static bool
+match_tracked_edge_pair(ON_Brep &brep, const BooleanSourceEdgeUse &a,
+    const BooleanSourceEdgeUse &b, int source, double stitch_tolerance,
+    std::set<int> *short_remainders)
+{
+    const ON_Interval x(a.m_source_start, a.m_source_end);
+    const ON_Interval y(b.m_source_start, b.m_source_end);
+    const auto &first = brep.m_E[a.m_edge_index];
+    const auto &second = brep.m_E[b.m_edge_index];
+    // Once both vertices and both span limits agree, a short
+    // edge still needs the ordinary curve and orientation checks.
+    // Never pair consecutive intervals on vertex identity alone.
+    const bool reverse = first.m_vi[0] == second.m_vi[1];
+    if (first.m_vi[0] != first.m_vi[1] && first.m_vi[0] == second.m_vi[reverse] &&
+	first.m_vi[1] == second.m_vi[!reverse] &&
+	fabs(x[0] - y[reverse]) <= BOOLEAN_SPAN_ROUNDOFF &&
+	fabs(x[1] - y[!reverse]) <= BOOLEAN_SPAN_ROUNDOFF &&
+	first.BoundingBox().Diagonal().Length() <= BN_TOL_DIST &&
+	repair_boolean_source_edge_pair(&brep, first, {a}, {b}, INTERSECTION_TOL) ==
+	    SHARED_SSI_EDGE_REPAIR_COMPLETE)
+	return true;
+
+    // A partial overlap can leave a short remainder that belongs
+    // to a different source and is invisible to a whole-edge search.
+    if (!short_remainders)
+	return false;
+    for (int i : {0, 1}) {
+	// The common end can still have two vertex numbers.
+	// Matching source parameters only request a trial. The
+	// fine stitch must establish the shared vertex itself.
+	const int j = EQUAL(x[i], y[0]) ? 0 : 1;
+	if (!EQUAL(x[i], y[j]) ||
+	    !(x.Includes(y[!j], true) || y.Includes(x[!i], true)))
+	    continue;
+	const double gap = first.PointAt(first.Domain()[!i]).DistanceTo(
+	    second.PointAt(second.Domain()[!j]));
+	if (gap > 2.0 * BOOLEAN_REFINED_TRIM_TOL && gap <= stitch_tolerance)
+	    short_remainders->insert(source);
+    }
+    return false;
+}
+
+
 // A short piece can disappear if stitching pairs the longer piece
 // with the whole edge first. Resolve an exact subdivision while its
 // original interval and all its junction vertices are still available.
@@ -36563,9 +36614,10 @@ repair_boolean_source_edge_full_partition(
 // split the opposing trim, whose parameterization may be different.
 static bool
 partition_one_tracked_edge(ON_Brep &brep, double stitch_tolerance,
-    std::set<int> &short_remainders)
+    double split_tolerance, std::set<int> *short_remainders)
 {
-    short_remainders.clear();
+    if (short_remainders)
+	short_remainders->clear();
     std::map<int, std::vector<BooleanSourceEdgeUse>> groups;
     for (int i = 0; i < brep.m_E.Count(); ++i) {
 	const ON_BrepEdge &edge = brep.m_E[i];
@@ -36581,49 +36633,58 @@ partition_one_tracked_edge(ON_Brep &brep, double stitch_tolerance,
     }
 
     for (auto &group : groups) {
-	auto &pieces = group.second;
-	// One face can keep only a prefix or suffix of the other
-	// face's interval. The remainder then belongs to another
-	// source and is invisible to a search for short whole edges.
-	if (pieces.size() == 2) {
-	    const auto &a = pieces.front();
-	    const auto &b = pieces.back();
-	    const ON_Interval x(a.m_source_start, a.m_source_end);
-	    const ON_Interval y(b.m_source_start, b.m_source_end);
-	    const auto &first = brep.m_E[a.m_edge_index];
-	    const auto &second = brep.m_E[b.m_edge_index];
-	    for (int i : {0, 1}) {
-		// The common end can still have two vertex numbers.
-		// Matching source parameters only request a trial. The
-		// fine stitch must establish the shared vertex itself.
-		const int j = EQUAL(x[i], y[0]) ? 0 : 1;
-		if (!EQUAL(x[i], y[j]) ||
-		    !(x.Includes(y[!j], true) || y.Includes(x[!i], true)))
-		    continue;
-		const double gap = first.PointAt(first.Domain()[!i]).DistanceTo(
-		    second.PointAt(second.Domain()[!j]));
-		if (gap > 2.0 * BOOLEAN_REFINED_TRIM_TOL && gap <= stitch_tolerance)
-		    short_remainders.insert(group.first);
-	    }
-	}
-	const auto at_risk = [&](const BooleanSourceEdgeUse &piece) {
-	    const auto &edge = brep.m_E[piece.m_edge_index];
-	    return edge.BoundingBox().Diagonal().Length() <= stitch_tolerance;
-	};
-	if (pieces.size() < 3 || std::none_of(pieces.begin(), pieces.end(), at_risk))
+	auto &uses = group.second;
+	if (uses.size() < 2)
 	    continue;
-	const auto whole = std::max_element(pieces.begin(), pieces.end(),
-	    [](const BooleanSourceEdgeUse &a, const BooleanSourceEdgeUse &b) {
-		return fabs(a.m_source_end - a.m_source_start) < fabs(b.m_source_end - b.m_source_start);
+	const auto match = [&](auto begin, auto end) {
+	    if (end - begin == 2)
+		return match_tracked_edge_pair(brep, *begin, *(begin + 1), group.first,
+		    stitch_tolerance, short_remainders);
+	    const auto at_risk = [&](const BooleanSourceEdgeUse &piece) {
+		const auto &edge = brep.m_E[piece.m_edge_index];
+		return edge.BoundingBox().Diagonal().Length() <= stitch_tolerance;
+	    };
+	    if (end - begin < 3 || std::none_of(begin, end, at_risk))
+		return false;
+	    const auto whole = std::max_element(begin, end, [](const auto &a, const auto &b) {
+		return a.High() - a.Low() < b.High() - b.Low();
 	    });
-	const BooleanSourceEdgeUse single = *whole;
-	pieces.erase(whole);
-	if (repair_boolean_source_edge_full_partition(&brep, brep.m_E[single.m_edge_index],
-		{single}, pieces, BN_TOL_DIST, BooleanPartitionInput::Tracked) ==
-		SHARED_SSI_EDGE_REPAIR_COMPLETE)
-	    return true;
+	    std::vector<BooleanSourceEdgeUse> pieces(begin, end);
+	    pieces.erase(pieces.begin() + (whole - begin));
+	    return repair_boolean_source_edge_full_partition(&brep, brep.m_E[whole->m_edge_index],
+		    {*whole}, pieces, split_tolerance, BooleanPartitionInput::Tracked) ==
+		SHARED_SSI_EDGE_REPAIR_COMPLETE;
+	};
+
+	// A cut can leave disconnected runs of the same original
+	// edge. A remote pair must not veto a complete subdivision.
+	if (uses.size() > 2)
+	    std::stable_sort(uses.begin(), uses.end(), [](const auto &a, const auto &b) {
+		return a.Low() < b.Low();
+	    });
+	for (auto begin = uses.begin(); begin != uses.end();) {
+	    auto end = begin + 1;
+	    double high = begin->High();
+	    while (end != uses.end() && end->Low() < high - BOOLEAN_SPAN_ROUNDOFF) {
+		high = std::max(high, end->High());
+		++end;
+	    }
+	    if (match(begin, end))
+		return true;
+	    begin = end;
+	}
     }
     return false;
+}
+
+
+static void
+partition_tracked_edges(ON_Brep &brep, double stitch_tolerance,
+    double split_tolerance, std::set<int> *short_remainders = nullptr)
+{
+    while (partition_one_tracked_edge(brep, stitch_tolerance, split_tolerance, short_remainders)) {
+	// Each successful match removes an edge and renumbers the rest.
+    }
 }
 
 
@@ -37049,7 +37110,7 @@ boolean_has_short_naked_edge(const ON_Brep &brep, double closure_tolerance,
 }
 
 
-enum class BooleanPartitionPass { BEFORE_STITCH, CLOSED_RIMS, AFTER_STITCH, BOUNDARY_CHAINS };
+enum class BooleanPartitionPass { JUNCTIONS, BEFORE_STITCH, CLOSED_RIMS, AFTER_STITCH, BOUNDARY_CHAINS };
 
 
 static double
@@ -42152,6 +42213,7 @@ struct BooleanEvaluationEvidence {
     bool separated_section = false;
     bool separated_corner = false;
     bool naked_cycle = false;
+    bool folded_partition = false;
 };
 
 
@@ -43464,19 +43526,46 @@ match_boolean_linear_partitions(ON_Brep &brep, BooleanPartitionPass pass,
 	    match_boolean_linear_cycle(brep, edges, vertices, false);
     }
 
+    const bool junctions = pass == BooleanPartitionPass::JUNCTIONS;
     bool matched = false;
     for (int i = 0; i < brep.m_E.Count(); ++i) {
-	if (!is_active_boolean_naked_edge(&brep, i) || brep.m_E[i].Degree() != 1)
+	const ON_BrepEdge &seed = brep.m_E[i];
+	if (!is_active_boolean_naked_edge(&brep, i) || seed.Degree() != 1)
 	    continue;
+	ON_3dPoint line_start;
+	ON_3dVector axis;
+	if (junctions) {
+	    line_start = seed.PointAtStart();
+	    axis = seed.PointAtEnd() - line_start;
+	    if (axis.Length() > INTERSECTION_TOL || !axis.Unitize())
+		continue;
+	}
+	// Before neighboring faces have been sewn, a short return
+	// can meet several unpaired edges. Follow the unique pair on
+	// its line. The cycle check still proves every lifted interval.
+	const auto accept = [&](const ON_BrepEdge &edge) {
+	    if (!junctions)
+		return true;
+	    if (edge.Degree() != 1 || edge.SpanCount() != 1)
+		return false;
+	    for (int vertex : edge.m_vi) {
+		if (vertex < 0 || vertex >= brep.m_V.Count())
+		    return false;
+		const ON_3dVector d = brep.m_V[vertex].Point() - line_start;
+		if ((d - (d * axis) * axis).Length() > BOOLEAN_REFINED_TRIM_TOL)
+		    return false;
+	    }
+	    return true;
+	};
 	edges.assign(1, i);
 	const auto collect = [&](int index) {
-	    if (index <= i || edges.size() >= BOOLEAN_CAP_MAX_EDGES ||
+	    if ((!junctions && index <= i) || edges.size() >= BOOLEAN_CAP_MAX_EDGES ||
 		brep.m_E[index].Degree() != 1)
 		return false;
 	    edges.push_back(index);
 	    return true;
 	};
-	if (!boolean_boundary_chain(brep, brep.m_E[i], collect))
+	if (!boolean_boundary_chain(brep, seed, collect, accept))
 	    continue;
 	std::set<int> corners, seen;
 	bool remainder = false;
@@ -45552,10 +45641,12 @@ BooleanAssembly::Build(ON_Brep *evaluated_brep, BooleanTrimmedFaces &trimmed,
 	return BREP_BOOLEAN_INDETERMINATE;
     }
     plot_boolean_edges("assembled", *evaluated_brep);
-    const auto merge_edges = [evaluated_brep]() {
+    const auto merge_edges = [evaluated_brep, evidence]() {
 	const auto reason = merge_boolean_naked_edges(evaluated_brep);
 	if (reason == BREP_BOOLEAN_FAILURE_REASON_NONE)
 	    return compact_boolean_output(evaluated_brep);
+	if (evidence && reason == BREP_BOOLEAN_FAILURE_REASON_NAKED_EDGE_PARTITION)
+	    evidence->folded_partition = true;
 	record_boolean_edge_repair_failure(reason, evaluated_brep);
 	bu_log("Unable to merge matching Boolean output edges.\n");
 	evaluated_brep->Destroy();
@@ -45581,9 +45672,9 @@ BooleanAssembly::Build(ON_Brep *evaluated_brep, BooleanTrimmedFaces &trimmed,
     }
     const double closure_tolerance = boolean_loop_closure_tolerance(INTERSECTION_TOL);
     std::set<int> short_remainders;
-    while (partition_one_tracked_edge(*evaluated_brep, closure_tolerance, short_remainders)) {
-	// Each successful split removes one edge and renumbers the rest.
-    }
+    partition_tracked_edges(*evaluated_brep, closure_tolerance, BN_TOL_DIST, &short_remainders);
+    if (edge_tolerance <= BOOLEAN_REFINED_TRIM_TOL && operation == BOOLEAN_UNION)
+	match_boolean_linear_partitions(*evaluated_brep, BooleanPartitionPass::JUNCTIONS);
     plot_boolean_edges("joined", *evaluated_brep);
     // A refined split can leave an end narrower than the first
     // stitching pass. Match complete chains at the cut precision
@@ -45641,6 +45732,11 @@ BooleanAssembly::Build(ON_Brep *evaluated_brep, BooleanTrimmedFaces &trimmed,
 	boolean_has_short_naked_edge(*evaluated_brep, closure_tolerance, model_stitch_tolerance))
 	match_boolean_linear_partitions(*evaluated_brep, BooleanPartitionPass::BEFORE_STITCH);
     if (!evaluated_brep->IsSolid()) {
+	// Fine stitching can identify the remaining common vertices.
+	// These vertices may have moved. Require the lifted trim to
+	// confirm each new split at trim precision before the wider
+	// pass can absorb a short side or close an offset wedge.
+	partition_tracked_edges(*evaluated_brep, model_stitch_tolerance, BOOLEAN_REFINED_TRIM_TOL);
 	plot_boolean_edges("prepared", *evaluated_brep);
 	brep_assembly_result stitch_report;
 	const int stitch_status = stitch_boolean_output_edges(evaluated_brep,
@@ -46545,6 +46641,16 @@ boolean_in_order(ON_Brep *evaluated_brep, const ON_Brep *brep1,
 	    failure->reason == BREP_BOOLEAN_FAILURE_REASON_CLOSED_SSI_MISSING_MATE)
 	{
 	    status = retry_sphere_section(evaluated_brep, brep1, brep2, operation, failure);
+	}
+	// If assembly folded a strip onto its own rim, first keep the
+	// intersection precision and retain its short ends. Refining the
+	// intersection itself can change which side owns the strip.
+	if (status == BREP_BOOLEAN_INDETERMINATE && evidence.folded_partition &&
+	    failure->reason == BREP_BOOLEAN_FAILURE_REASON_NAKED_EDGE_PARTITION) {
+	    BooleanEvaluationScope refinement(failure);
+	    status = evaluate_boolean(evaluated_brep, brep1, brep2, operation,
+		BREP_EDGE_MISS_TOLERANCE, BrepBooleanStrategy::General, nullptr, nullptr,
+		BOOLEAN_REFINED_TRIM_TOL);
 	}
 	// A model-wide repair can merge the two ends of a short partition.
 	// Recompute the cuts and bound repairs throughout assembly.  Limiting

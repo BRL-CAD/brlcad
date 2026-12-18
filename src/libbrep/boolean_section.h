@@ -805,9 +805,9 @@ boolean_divided_rim(const ON_BrepLoop &loop, int anchor, const ON_Curve &model,
 // Walk from the end with a unique continuation. Two openings may
 // touch at the destination. No choice is needed there, but the
 // remaining incident edges must still be pairable.
-template <typename Visit>
+template <typename Visit, typename Accept>
 inline bool
-boolean_boundary_chain(const ON_Brep &brep, const ON_BrepEdge &reference, Visit visit)
+boolean_boundary_chain(const ON_Brep &brep, const ON_BrepEdge &reference, Visit visit, Accept accept)
 {
     const auto degree = [&](int index, int previous, int &next) {
 	if (index < 0 || index >= brep.m_V.Count())
@@ -819,7 +819,7 @@ boolean_boundary_chain(const ON_Brep &brep, const ON_BrepEdge &reference, Visit 
 	    const int ei = vertex.m_ei[i];
 	    if (ei < 0 || ei >= brep.m_E.Count())
 		return 0;
-	    if (brep.m_E[ei].TrimCount() != 1)
+	    if (brep.m_E[ei].TrimCount() != 1 || !accept(brep.m_E[ei]))
 		continue;
 	    ++count;
 	    if (ei == previous)
@@ -853,6 +853,14 @@ boolean_boundary_chain(const ON_Brep &brep, const ON_BrepEdge &reference, Visit 
 	    return false;
     }
     return false;
+}
+
+
+template <typename Visit>
+inline bool
+boolean_boundary_chain(const ON_Brep &brep, const ON_BrepEdge &reference, Visit visit)
+{
+    return boolean_boundary_chain(brep, reference, visit, [](const ON_BrepEdge &) { return true; });
 }
 
 

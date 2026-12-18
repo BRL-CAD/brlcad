@@ -821,15 +821,15 @@ add_brep_boolean_success_case(
 
 # Reduced from r.bel_arm. A chain returns to the same trim and
 # one straight end stops 0.000306 mm short. Joining the extension
-# also folds a triangular piece back onto a single open edge.
+# requires retaining the narrow side face through a second cut.
 add_brep_boolean_fixture(brep_boolean_straight_return)
 add_brep_boolean_success_case(
   brep_boolean_straight_return_cut brep_boolean_straight_return cut.r
-  --require-faces 6 --max-trim-gap 0.0004 --require-material-match --ray-tolerance 0.000005
+  --require-faces 7 --max-trim-gap 0.00006 --require-material-match --ray-tolerance 0.000005
 )
 add_brep_boolean_success_case(
   brep_boolean_straight_return_joined brep_boolean_straight_return joined.r
-  --require-faces 8 --max-trim-gap 0.0004 --require-material-match --ray-tolerance 0.000005
+  --require-faces 9 --max-trim-gap 0.00006 --require-material-match --ray-tolerance 0.000005
 )
 
 # Reduced from r.fuse8. Two corners of the outer loop are less than
@@ -2962,8 +2962,11 @@ add_exact_corpus_test(havoc r.bld401 shallow_section 24 1048576 TIMEOUT 300
 # A mask diverges from the panel at a shared edge by less than
 # 0.000030 mm. Treating the faces as coincident fills a wedge and
 # produces a closed shell with missing material intervals.
+# An offset split at the tip can also leave one hit in both models
+# while replacing a 132 mm chord with a fraction of a millimeter.
 add_exact_corpus_test(havoc r.bld108 tapered_gap 19 1048576 TIMEOUT 180
   --ray-tolerance 0.000005 --require-trim-closure
+  --require-interval 9890.8105980931,-6241.5716989665,3156.5001192249,0.33366124028563,-0.85096699556879,-0.40561724468232,10,141.84888601001
 )
 
 # The long section of a shallow wall is already an edge of a
@@ -3315,6 +3318,11 @@ add_exact_corpus_test(havoc r.rot440 shared_wall 57 131072 TIMEOUT 180
   --ray-tolerance 0.000005 --require-trim-closure
   --require-interval 11540,850,3020,0,0,-1,36.181584604,46.187621516
 )
+
+# Multiple cuts leave disconnected pieces of the same edge.
+# The final unions need both short sides at a branched junction.
+add_exact_corpus_test(havoc r.bel_arm shared_partitions 43 65536 TIMEOUT 180
+  --ray-tolerance 0.000005 --max-trim-gap 0.00012)
 
 # Rejoin the taper after a previous cut shortened the torus.
 # The B-Rep tracer misses one gap on the inner ring. Both CSG
