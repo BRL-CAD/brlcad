@@ -30921,6 +30921,10 @@ split_crossing_caps(const CoplanarFacePair &pair,
 }
 
 
+static bool
+find_boolean_trim_lift_parameter(const ON_BrepTrim &, const ON_3dPoint &, double, double &);
+
+
 // Only change a straight end span. Moving a NURBS end control point
 // can move the curve far from the junction. The opposite trace may
 // already lie within the intersection error of the refined endpoint.
@@ -30960,6 +30964,74 @@ set_section_end(SharedSSICurve &cut, int end, int side, const ON_3dPoint &point,
 	}
 	if (parameter_curve_lift_maximum_error(surface, &trace, cut.m_curve,
 		false) > INTERSECTION_TOL)
+	    return "lift";
+    }
+    return nullptr;
+}
+
+
+// A clamped end pole influences its entire first knot span. Insert
+// a knot on all three curves before changing that pole. Check the
+// affected span itself, since whole-curve samples can miss it entirely.
+static const char *
+fit_section_end(SharedSSICurve &cut, int end, int side, const ON_3dPoint &point,
+    const ON_3dPoint &uv, const ON_BrepEdge &edge, double limit,
+    const ON_SimpleArray<TrimmedFace *> &faces)
+{
+    const auto *model = ON_NurbsCurve::Cast(cut.m_curve);
+    if (!model || model->Degree() < 2 || edge.TrimCount() != 2)
+	return "model_end";
+    const ON_Interval domain = model->Domain();
+    const double speed = model->DerivativeAt(domain[end]).Length();
+    if (!(speed > 0.0))
+	return "model_end";
+    // Reserve half the available distance for the endpoint correction.
+    const double step = 0.5 * limit / speed;
+    const double fraction = domain.NormalizedParameterAt(domain[end] + (end ? -step : step));
+    if (!(fraction > 0.0 && fraction < 1.0))
+	return "model_end";
+    const ON_BrepFace *opposite = faces[cut.m_face_index[1 - side]]->m_face;
+    const ON_BrepTrim *trim = edge.Trim(0);
+    if (trim && trim->Face() != opposite)
+	trim = edge.Trim(1);
+    double parameter;
+    if (!trim || trim->Face() != opposite ||
+	!find_boolean_trim_lift_parameter(*trim, point, INTERSECTION_TOL, parameter))
+	return "pullback";
+
+    ON_Interval support(domain[end], domain.ParameterAt(fraction));
+    support.MakeIncreasing();
+    ON_NurbsCurve arc(*model);
+    if (!arc.Trim(support) || !brep_curve_locus_within_ball(arc, point, limit))
+	return "model_end";
+
+    const auto change = [&](ON_Curve *curve, const ON_3dPoint &target, ON_NurbsCurve &piece) {
+	auto *spline = ON_NurbsCurve::Cast(curve);
+	if (!spline || !spline->IsClamped() || spline->Degree() != model->Degree())
+	    return false;
+	const ON_Interval range = spline->Domain();
+	const double knot = range.ParameterAt(fraction);
+	const ON_3dVector tangent = spline->TangentAt(range[end]);
+	if (!spline->InsertKnot(knot, 1) ||
+	    !(end ? spline->SetEndPoint(target) : spline->SetStartPoint(target)) ||
+	    !spline->IsValid() || spline->IsClosed() ||
+	    !(tangent * spline->TangentAt(range[end]) > 0.0))
+	    return false;
+	ON_Interval affected(range[end], knot);
+	affected.MakeIncreasing();
+	piece = *spline;
+	return piece.Trim(affected) && piece.IsValid();
+    };
+    if (!change(cut.m_curve, point, arc) || !brep_curve_locus_within_ball(arc, point, limit))
+	return "model_end";
+    for (int s : {0, 1}) {
+	ON_NurbsCurve trace;
+	if (!change(cut.m_parameter_curve[s], s == side ? uv : trim->PointAt(parameter), trace))
+	    return "trace_end";
+	const auto *surface = faces[cut.m_face_index[s]]->m_face->SurfaceOf();
+	if (parameter_curve_lift_maximum_error(surface, &trace, &arc, false) > INTERSECTION_TOL ||
+	    parameter_curve_lift_maximum_error(surface, cut.m_parameter_curve[s],
+		cut.m_curve, false) > INTERSECTION_TOL)
 	    return "lift";
     }
     return nullptr;
@@ -31199,12 +31271,22 @@ resolve_section_crossings(ON_ClassArray<SharedSSICurve> &sections,
 	    continue;
 	}
 
+	// Only a refined cut with a gap larger than ordinary section
+	// error warrants changing a fitted end. Keep the original
+	// representation for either curve unless both fits succeed.
+	const bool fitted = boolean_ssi_tolerance < INTERSECTION_TOL &&
+	    gap.Length() > INTERSECTION_TOL && ON_NurbsCurve::Cast(first.m_curve) &&
+	    ON_NurbsCurve::Cast(second.m_curve);
+	const auto update = [&](SharedSSICurve &section, int end) {
+	    return fitted ? fit_section_end(section, end, side, point, uv, *edge, limit, faces) :
+		set_section_end(section, end, side, point, uv, faces);
+	};
 	SharedSSICurve x(first), y(second);
-	if (const char *reason = set_section_end(x, p.end, side, point, uv, faces)) {
+	if (const char *reason = update(x, p.end)) {
 	    record(reason, p.section);
 	    continue;
 	}
-	if (const char *reason = set_section_end(y, q.end, side, point, uv, faces)) {
+	if (const char *reason = update(y, q.end)) {
 	    record(reason, q.section);
 	    continue;
 	}
@@ -31307,10 +31389,6 @@ prefer_subdivided_sections(ON_ClassArray<SSICurve> &curves,
 	}
     }
 }
-
-
-static bool
-find_boolean_trim_lift_parameter(const ON_BrepTrim &, const ON_3dPoint &, double, double &);
 
 
 // A section on the adjacent face can run past the wall crossing

@@ -819,6 +819,15 @@ add_brep_boolean_success_case(
   --require-faces 36 --max-trim-gap 0.0002 --require-material-match --ray-tolerance 0.000005
 )
 
+# Reduced from r.trot58. Two separate crossings of the same curved
+# edge must join a short section to the adjacent traces at both ends.
+add_brep_boolean_fixture(brep_boolean_curved_crossing)
+add_brep_boolean_success_case(
+  brep_boolean_curved_crossing brep_boolean_curved_crossing rotor.r TIMEOUT_SECONDS 120
+  --require-faces 13 --max-trim-gap 0.00007 --check-trim-loops
+  --require-material-match --ray-tolerance 0.000005
+)
+
 # Reduced from r.bel_arm. A chain returns to the same trim and
 # one straight end stops 0.000306 mm short. Joining the extension
 # requires retaining the narrow side face through a second cut.
@@ -4114,6 +4123,7 @@ cmakefiles(
   brep_boolean_shallow_taper.asc
   brep_boolean_shallow_cycle.asc
   brep_boolean_duct.asc
+  brep_boolean_curved_crossing.asc
   brep_boolean_straight_return.asc
   brep_boolean_cone_axis.asc
   brep_boolean_conic_strips.asc
