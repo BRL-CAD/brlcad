@@ -1122,6 +1122,17 @@ add_brep_boolean_success_case(
   --require-material-match --ray-tolerance 0.000005
 )
 
+# Both ends of the cap edge are displaced by 0.000061 mm after
+# clipping. At the next cut this separates the sections by 0.089 mm.
+add_brep_boolean_fixture(brep_boolean_windshield)
+foreach(side a g)
+  add_brep_boolean_success_case(
+    brep_boolean_windshield_${side} brep_boolean_windshield ${side}clip.r
+    --require-faces 8 --require-trim-closure --check-trim-loops
+    --require-material-match --ray-tolerance 0.000005
+  )
+endforeach()
+
 # The clipping plane passes within 0.00017 mm of the seam. A later
 # cut across that strip previously left the trims 0.000565 mm apart.
 add_brep_boolean_fixture(brep_boolean_strip_tip)
@@ -3872,6 +3883,7 @@ cmakefiles(
   brep_boolean_rail_clearance.asc
   brep_boolean_rail_contact.asc
   brep_boolean_strip_tip.asc
+  brep_boolean_windshield.asc
   brep_boolean_internal_caps.asc
   brep_boolean_wall_cut.asc
   brep_boolean_cap_corner.asc

@@ -45560,17 +45560,20 @@ boolean_in_order(ON_Brep *evaluated_brep, const ON_Brep *brep1,
 	    boolean_doubled_planar_edge(*evaluated_brep) >= 0;
 	const bool open_split = status == BREP_BOOLEAN_INDETERMINATE && evidence.snapped_hit;
 	if (status == BREP_BOOLEAN_SUCCESS || open_split) {
+	    // A clipping plane can translate an entire cap edge onto a
+	    // nearby seam. A subsequent shallow cut magnifies the shift.
+	    // Keep the usual threshold for joins, where merging nearly
+	    // coplanar caps can intentionally displace a straight side.
+	    const double side_limit = operation == BOOLEAN_INTERSECT ?
+		BOOLEAN_REFINED_SSI_TOL : INTERSECTION_TOL;
 	    bool offset_side = false;
 	    double error = open_split ? ON_DBL_MAX :
-		boolean_maximum_trim_gap(*evaluated_brep, &offset_side);
+		boolean_maximum_trim_gap(*evaluated_brep, &offset_side, side_limit);
 	    const double limit = boolean_rim_contact ? INTERSECTION_TOL : BN_TOL_DIST;
 	    const bool projected = !open_split && !evidence.projected_planes.empty() &&
 		error > INTERSECTION_TOL;
-	    // Even an accepted stitch can hide a strip between a seam
-	    // and a cut. Resolve its short ends before a subsequent cut
-	    // separates the two sides again. Larger gaps already trigger
-	    // section refinement below.
-	    const bool split = error > INTERSECTION_TOL && (evidence.snapped_hit ||
+	    const double split_limit = offset_side ? side_limit : INTERSECTION_TOL;
+	    const bool split = error > split_limit && (evidence.snapped_hit ||
 		(error <= limit && (offset_side || boolean_collapsed_strip_end(*evaluated_brep))));
 	    if (error > limit || projected || split || folded) {
 		enum class Trial { SECTION, ARCS, RIMS, PLANES, SPLIT };
@@ -45631,7 +45634,7 @@ boolean_in_order(ON_Brep *evaluated_brep, const ON_Brep *brep1,
 		    refine(INTERSECTION_TOL, Trial::PLANES);
 		// Resolve the hit, its partner and the short connecting
 		// edge at the same precision throughout assembly.
-		if (split && (open_split || (status == BREP_BOOLEAN_SUCCESS && error > INTERSECTION_TOL)))
+		if (split && (open_split || (status == BREP_BOOLEAN_SUCCESS && error > split_limit)))
 		    refine(BOOLEAN_REFINED_TRIM_TOL, Trial::SPLIT);
 		if (status == BREP_BOOLEAN_SUCCESS && (error > limit || folded)) {
 		    const bool displaced = error > BREP_EDGE_MISS_TOLERANCE;

@@ -1013,10 +1013,29 @@ boolean_mapped_planar_side(const ON_Surface &surface, const ON_Curve &curve,
 }
 
 
+// A linear trim on an affine plane lifts to the segment between
+// its ends. Equal displacements then describe a translated side.
+// On a curved or nonlinear chart the interior can bow away.
+inline bool
+boolean_translated_trim(const ON_BrepTrim &trim, const ON_BrepEdge &edge)
+{
+    if (trim.Degree() != 1 || trim.SpanCount() != 1)
+	return false;
+    const double roundoff = boolean_coordinate_roundoff_tolerance(edge.BoundingBox());
+    const auto shift = [&](int end) {
+	return boolean_lifted_trim_endpoint(trim, end) - boolean_trim_edge_endpoint(trim, edge, end);
+    };
+    AffinePlanarSurface chart;
+    return (shift(0) - shift(1)).Length() <= roundoff &&
+	affine_planar_surface_mapping(trim.SurfaceOf(), chart, roundoff);
+}
+
+
 // IsValid accepts the tolerances recorded by the builder.  Measure the
 // physical gap independently on valid solids, including reversed trims.
 inline double
-boolean_maximum_trim_gap(const ON_Brep &solid, bool *offset_side = nullptr)
+boolean_maximum_trim_gap(const ON_Brep &solid, bool *offset_side = nullptr,
+    double side_limit = INTERSECTION_TOL)
 {
     double worst = 0.0;
     if (offset_side)
@@ -1034,8 +1053,10 @@ boolean_maximum_trim_gap(const ON_Brep &solid, bool *offset_side = nullptr)
 	// A displaced corner alone can result from fitting. A straight
 	// edge missing the same trim at both vertices can instead be a
 	// seam stitched to a separate, nearly parallel cut.
-	if (offset_side && std::min(gap[0], gap[1]) > INTERSECTION_TOL &&
-	    edge->m_vi[0] != edge->m_vi[1] && edge->Degree() == 1 && edge->SpanCount() == 1)
+	const double common = std::min(gap[0], gap[1]);
+	if (offset_side && !*offset_side && common > side_limit &&
+	    edge->m_vi[0] != edge->m_vi[1] && edge->Degree() == 1 && edge->SpanCount() == 1 &&
+	    (common > INTERSECTION_TOL || boolean_translated_trim(trim, *edge)))
 	    *offset_side = true;
     }
     return worst;
