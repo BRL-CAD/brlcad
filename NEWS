@@ -13,6 +13,7 @@ changes made.  See document footer for additional details.
 --- 202X-XX-XX  Release 7.48.0                                     ---
 ----------------------------------------------------------------------
 
+* reduced subdivision on coincident B-Rep circles - Cliff Yapp
 * fixed B-Rep subtraction along shared circular rims - Cliff Yapp
 * fixed planar B-Rep unions at narrow wall junctions - Cliff Yapp
 * closed B-Rep rim partitions at short seam edges - Cliff Yapp

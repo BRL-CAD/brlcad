@@ -661,7 +661,7 @@ check_reparameterized_span()
 // Scaling one homogeneous control preserves every Euclidean control
 // and both endpoints but moves the interior of the first span.
 static int
-check_changed_weight(const ON_NurbsCurve &first, ON_NurbsCurve changed, double t)
+check_changed_weight(const ON_Curve &first, ON_NurbsCurve changed, double t)
 {
     const ON_3dPoint before = changed.PointAt(t);
     ON_4dPoint control;
@@ -680,6 +680,59 @@ check_changed_weight(const ON_NurbsCurve &first, ON_NurbsCurve changed, double t
 	    return 1;
 	}
     }
+    return 0;
+}
+
+
+// Rotate the seam and start partway through a rational span. The
+// angular parameter of a point generally differs from its knot value.
+static int
+check_circle_seam(double start, double sweep, int expected)
+{
+    const ON_Circle circle(ON_Plane::World_xy, 520.0);
+    ON_NurbsCurve spline;
+    ON_ArcCurve arc(ON_Arc(circle, ON_Interval(start, start + sweep)));
+    if (!circle.GetNurbForm(spline) || !spline.SetDomain(0.0, 1.0) ||
+	!arc.IsValid() || !arc.SetDomain(2.0, 5.0))
+	return 1;
+
+    for (bool reverse : {false, true}) {
+	if (reverse && !arc.Reverse())
+	    return 1;
+	const ON_Curve *curves[] = {&arc, &spline};
+	for (int order : {0, 1}) {
+	    ON_SimpleArray<ON_X_EVENT> events;
+	    const int count = intersect_initial_pair(curves[order], curves[1 - order], events);
+	    if (count != expected || events.Count() != expected) {
+		bu_log("Expected %d circular overlaps, got %d\n", expected, count);
+		return 1;
+	    }
+	    double length = 0.0;
+	    for (int i = 0; i < count; ++i) {
+		const ON_X_EVENT &event = events[i];
+		const ON_Interval a(event.m_a[0], event.m_a[1]);
+		const ON_Interval b(event.m_b[0], event.m_b[1]);
+		if (event.m_type != ON_X_EVENT::ccx_overlap || !a.IsIncreasing() ||
+		    (i && events[i - 1].m_a[1] > a.Min()) ||
+		    (reverse ? !b.IsDecreasing() : !b.IsIncreasing()))
+		    return 1;
+		for (int end : {0, 1}) {
+		    if (!curves[order]->Domain().Includes(a[end]) ||
+			!curves[1 - order]->Domain().Includes(b[end]) ||
+			curves[order]->PointAt(a[end]).DistanceTo(
+			    curves[1 - order]->PointAt(b[end])) > ON_ZERO_TOLERANCE)
+			return 1;
+		}
+		length += std::fabs((order ? b : a).Length());
+	    }
+	    if (!NEAR_EQUAL(length, arc.Domain().Length(), ON_ZERO_TOLERANCE))
+		return 1;
+	}
+    }
+    // The first span still meets a full circle at both ends
+    // when just its middle weight changes.
+    if (arc.IsClosed())
+	return check_changed_weight(arc, spline, 0.125);
     return 0;
 }
 
@@ -853,6 +906,10 @@ main(int, char *argv[])
 	check_shallow_conics(-0.75, 0.0, 0.75, {0.0, 0.5, 1.0}) +
 	check_shallow_conics(3.0, -5.0, 3.0, {0.25, 0.75}) +
 	check_overlap_and_crossing() +
+	check_circle_seam(0.0, ON_2PI, 1) +
+	check_circle_seam(ON_PI / 3.0, ON_2PI, 2) +
+	check_circle_seam(ON_PI / 3.0, ON_PI, 1) +
+	check_circle_seam(-ON_PI / 6.0, ON_PI / 2.0, 2) +
 	check_reparameterized_span() +
 	check_partial_spans() +
 	check_disjoint_line() +

@@ -1844,6 +1844,109 @@ point_in_curve_overlap(const ON_X_EVENT &point, const ON_X_EVENT &overlap,
 }
 
 
+static void
+append_curve_overlap(const ON_Curve &first, ON_Interval a,
+    const ON_Curve &second, ON_Interval b, ON_SimpleArray<ON_X_EVENT> &events)
+{
+    // The first parameter always increases. The second records
+    // whether the curves traverse the shared interval in reverse.
+    if (a.IsDecreasing()) {
+	a.Swap();
+	b.Swap();
+    }
+    XEventProxy event(ON_X_EVENT::ccx_overlap);
+    event.SetAPoints(first.PointAt(a[0]), first.PointAt(a[1]));
+    event.SetBPoints(second.PointAt(b[0]), second.PointAt(b[1]));
+    event.SetAOverlapRange(a);
+    event.SetBOverlapRange(b);
+    events.Append(event.Event());
+}
+
+
+// A native arc and a rational circle can have different seams and
+// speeds. Match the entire spline against a circle with its seam and
+// direction before using angular order to split the overlap.
+static int
+circle_arc_overlap(const ON_Curve &first, const ON_Curve &second,
+    double tolerance, ON_SimpleArray<ON_X_EVENT> &events)
+{
+    const auto *arc = ON_ArcCurve::Cast(&first);
+    const bool arc_first = arc != nullptr;
+    if (!arc)
+	arc = ON_ArcCurve::Cast(&second);
+    if (!arc)
+	return 0;
+    const auto *curve = ON_NurbsCurve::Cast(arc_first ? &second : &first);
+    if (!curve || curve->Degree() != 2 || !curve->IsRational() || !curve->IsClosed())
+	return 0;
+
+    const double limit = std::min(tolerance, ON_ZERO_TOLERANCE);
+    const ON_Interval domain = curve->Domain(), path = arc->Domain();
+    const ON_3dPoint seam = curve->PointAtStart();
+    ON_Circle circle(arc->m_arc);
+    const ON_3dVector normal = circle.Normal();
+    double offset;
+    if (!circle.ClosestPointTo(seam, &offset) || !circle.Rotate(offset, normal))
+	return 0;
+    const bool reverse = curve->TangentAt(domain.Min()) * circle.plane.yaxis < 0.0;
+    ON_NurbsCurve reference;
+    if ((reverse && !circle.Reverse()) || !circle.GetNurbForm(reference) ||
+	!reference.SetDomain(domain.Min(), domain.Max()) ||
+	!coincident_nurbs_interval(*curve, reference, limit))
+	return 0;
+
+    // At a seam use the copy belonging to the interior of the arc.
+    // Elsewhere the arc parameter is linear in angle. Map it to
+    // the spline's knot parameter before evaluating the endpoints.
+    double angle[2];
+    ON_Interval range;
+    for (int i : {0, 1}) {
+	const ON_3dPoint p = arc->PointAt(path[i]);
+	if (p.DistanceTo(seam) <= limit) {
+	    const int side = reverse ? 1 - i : i;
+	    angle[i] = side ? ON_2PI : 0.0;
+	    range[i] = domain[side];
+	} else {
+	    double u;
+	    if (!circle.ClosestPointTo(p, &angle[i]) ||
+		!circle.GetNurbFormParameterFromRadian(angle[i], &u))
+		return 0;
+	    range[i] = domain.ParameterAt(u / ON_2PI);
+	}
+	if (!domain.Includes(range[i]) || !(p.DistanceTo(curve->PointAt(range[i])) <= limit))
+	    return 0;
+    }
+
+    const double sweep = arc->m_arc.AngleRadians();
+    const double delta = reverse ? angle[0] - angle[1] : angle[1] - angle[0];
+    const bool crosses = delta <= 0.0;
+    if (std::fabs((crosses ? ON_2PI + delta : delta) - sweep) * arc->Radius() > limit)
+	return 0;
+
+    const auto append = [&](const ON_Interval &spline, const ON_Interval &native) {
+	append_curve_overlap(first, arc_first ? native : spline,
+	    second, arc_first ? spline : native, events);
+    };
+    if (!crosses) {
+	append(range, path);
+	return 1;
+    }
+
+    const double split = path.ParameterAt((reverse ? angle[0] : ON_2PI - angle[0]) / sweep);
+    if (!path.Includes(split, true) || !(arc->PointAt(split).DistanceTo(seam) <= limit))
+	return 0;
+    // As in the subdivision path, report intervals in increasing
+    // parameter order on the first curve.
+    const ON_Interval parts[] = {{range[0], domain[reverse ? 0 : 1]},
+	{domain[reverse ? 1 : 0], range[1]}};
+    const ON_Interval spans[] = {{path.Min(), split}, {split, path.Max()}};
+    const int initial = arc_first || reverse ? 0 : 1;
+    append(parts[initial], spans[initial]);
+    append(parts[1 - initial], spans[1 - initial]);
+    return 2;
+}
+
+
 // A single Bezier arc can be an entire span of another trim even
 // when their knot coordinates differ. Certify that the other spans
 // cannot return to the arc before replacing subdivision by one event.
@@ -2122,6 +2225,11 @@ ON_Intersect(const ON_Curve *curveA,
     if (!budget_scope.ConsumeCandidatePair()) {
 	return budget_scope.BudgetExceededResult();
     }
+    if (equivalence_domainA == curveA->Domain() && equivalence_domainB == curveB->Domain()) {
+	const int count = circle_arc_overlap(*curveA, *curveB, isect_tol, x);
+	if (count)
+	    return count;
+    }
     const int equivalence_orientation =
 	curve_intervals_equivalence_orientation(curveA, equivalence_domainA,
 	    curveB, equivalence_domainB, overlap_tol);
@@ -2136,18 +2244,9 @@ ON_Intersect(const ON_Curve *curveA,
 	equivalent = coincident_bezier_span(*first, *second, isect_tol, overlapB) ||
 	    coincident_bezier_span(*second, *first, isect_tol, overlapA) ||
 	    coincident_ordered_arcs(*first, *second, isect_tol, overlapA, overlapB);
-	if (overlapA.IsDecreasing()) {
-	    overlapA.Swap();
-	    overlapB.Swap();
-	}
     }
     if (equivalent) {
-	XEventProxy event(ON_X_EVENT::ccx_overlap);
-	event.SetAPoints(curveA->PointAt(overlapA[0]), curveA->PointAt(overlapA[1]));
-	event.SetBPoints(curveB->PointAt(overlapB[0]), curveB->PointAt(overlapB[1]));
-	event.SetAOverlapRange(overlapA);
-	event.SetBOverlapRange(overlapB);
-	x.Append(event.Event());
+	append_curve_overlap(*curveA, overlapA, *curveB, overlapB, x);
 	return 1;
     }
 
