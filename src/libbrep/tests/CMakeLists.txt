@@ -679,6 +679,13 @@ foreach(clearance narrow wider)
   )
 endforeach()
 
+# A cylinder cuts the outer wall in two arcs. On the inner wall
+# the cap and equator are only 0.000113 mm apart.
+add_brep_boolean_success_fixture(
+  brep_boolean_eccentric_rim --require-faces 7 --require-trim-closure
+  --check-trim-loops --require-material-match --ray-tolerance 0.000005
+)
+
 # A radial cylinder ends inside the torus. Its narrow planar cap
 # clips two arcs out of the oval on the supporting plane.
 add_brep_boolean_success_fixture(
@@ -4026,6 +4033,7 @@ cmakefiles(
   brep_boolean_shallow_fillet.asc
   brep_boolean_shallow_tire.asc
   brep_boolean_tangent_bore.asc
+  brep_boolean_eccentric_rim.asc
   brep_boolean_torus_rim.asc
   brep_boolean_clipped_section.asc
   brep_boolean_repeated_envelope.asc

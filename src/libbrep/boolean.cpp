@@ -46127,8 +46127,12 @@ boolean_in_order(ON_Brep *evaluated_brep, const ON_Brep *brep1,
 	    failure->reason == BREP_BOOLEAN_FAILURE_REASON_CLOSED_SSI_MISSING_MATE;
 	const bool ambiguous = failure->reason == BREP_BOOLEAN_FAILURE_REASON_AMBIGUOUS_EDGE_MATCH;
 	const bool unmatched = failure->reason == BREP_BOOLEAN_FAILURE_REASON_UNMATCHED_EDGE;
+	// A partition can leave several trims competing for one closed
+	// cut. Refine classification as well as the shared trace so a
+	// nearby rim does not claim both sides.
+	const bool partition = failure->reason == BREP_BOOLEAN_FAILURE_REASON_SSI_EDGE_PARTITION;
 	const bool refine_cut = (operation == BOOLEAN_DIFF || operation == BOOLEAN_INTERSECT) &&
-	    (missing_mate || ambiguous || unmatched);
+	    (missing_mate || ambiguous || unmatched || partition);
 	// A section with different endpoints on its two faces needs
 	// reclipping even if each trim fits its own edge. Otherwise
 	// look for a final pair of edges or competing trim matches.

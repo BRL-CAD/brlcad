@@ -13130,9 +13130,17 @@ torus_latitudes(const ON_Surface *a, const ON_Surface *b,
 	// The contact angle is monotone in the radial component of
 	// the normal since major + dr stays positive and the chord
 	// never vanishes. Do not cross the seam or leave a trimmed arc.
-	for (double radial : {-slope, slope}) {
-	    if (ring.outside(angle(meridian(radial)), 0.0))
-		return false;
+	const ON_Interval arc = ring.arc->Domain();
+	const ON_Interval range(angle(meridian(-slope)), angle(meridian(slope)));
+	if (!arc.Includes(range.Min()) || !arc.Includes(range.Max())) {
+	    // A shortened meridian can contain only one branch. Check
+	    // both neighboring copies before discarding the other.
+	    const double period = 2.0 * ON_PI;
+	    const double margin = roundoff / ring.minor;
+	    if ((range.Min() > arc.Max() + margin && range.Max() < arc.Min() + period - margin) ||
+		(range.Max() < arc.Min() - margin && range.Min() > arc.Max() - period + margin))
+		continue;
+	    return false;
 	}
 	const auto sample = [&](double t) -> Sample {
 	    const double turn = ring.surface->m_angle.ParameterAt(t);
@@ -13148,7 +13156,7 @@ torus_latitudes(const ON_Surface *a, const ON_Surface *b,
 	if (!fit.append(pending, ON_Interval(0.0, 1.0), sample))
 	    return false;
     }
-    return append_section_events(events, pending);
+    return !pending.Count() || append_section_events(events, pending);
 }
 
 
