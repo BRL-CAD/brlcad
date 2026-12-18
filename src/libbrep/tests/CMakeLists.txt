@@ -2076,6 +2076,16 @@ add_brep_boolean_success_case(
   --require-interval 8800,214,1867,1,0,0,4.76516723633,6.76512049543
   TIMEOUT_SECONDS 90
 )
+# Both curved walls split the rib at its end. Sections along a rim
+# have no second interior cut on the adjacent face of the panel.
+add_brep_boolean_success_case(
+  brep_boolean_return_clearance_partitioned brep_boolean_return_clearance partitioned.r
+  --require-faces 51 --require-trim-closure --check-trim-loops
+  --require-material-match --ray-tolerance 0.000005
+  --require-interval 8800,85,2149.1,1,0,0,42.409946289062,44.019285142246
+  --require-interval 8800,-85,2149.1,1,0,0,42.409946289062,44.019285142246
+  TIMEOUT_SECONDS 120
+)
 
 # The shell tapers to a shared edge far below the cut. Both end
 # sections are shorter than the ordinary point contact tolerance.

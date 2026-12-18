@@ -26647,6 +26647,8 @@ struct BooleanFaceClassification {
     std::set<int> m_exterior_faces;
     std::vector<ON_Plane> m_step_planes;
     BooleanWallPairs m_prefer_second;
+    std::set<int> *m_merged_partitions = nullptr;
+    const std::set<int> *m_keep_partitions = nullptr;
     BooleanWallPairs *m_projected_planes = nullptr;
     const BooleanWallPairs *m_resolve_planes = nullptr;
     BooleanShellOverlaps *m_overlaps = nullptr;
@@ -29505,8 +29507,23 @@ replace_partial_coplanar_union_faces(
 		reference, *original_faces[face_indices[1]]->m_face))
 	    continue;
 
+	// A section along a rim can split only one incident face.
+	// Remember components whose members were all partitioned before
+	// the merge discards those cuts. An open union can then retry
+	// with the same sections and classify their pieces separately.
+	const auto *keep = classification.m_keep_partitions;
+	if (keep && std::all_of(face_indices.begin(), face_indices.end(),
+		[&](int index) { return keep->count(index); }))
+	    continue;
+
+	const bool partitioned = classification.m_merged_partitions &&
+	    std::all_of(face_indices.begin(), face_indices.end(),
+		[&](int index) { return trimmed_faces[index].Count() > 1; }) &&
+	    std::all_of(face_indices.begin() + 1, face_indices.end(), shared_plane);
 	const bool merged = replace_partial_coplanar_union_component(trimmed_faces,
 	    original_faces, face_indices);
+	if (merged && partitioned)
+	    classification.m_merged_partitions->insert(face_indices.begin(), face_indices.end());
 	// Only a two-face component identifies a unique pair to separate.
 	if (merged && classification.m_projected_planes && face_indices.size() == 2 &&
 	    !shared_plane(face_indices[1])) {
@@ -42609,6 +42626,7 @@ expand_boolean_planar_output_support(
 
 
 struct BooleanEvaluationEvidence {
+    std::set<int> merged_partitions;
     BooleanWallPairs projected_planes;
     BooleanShellOverlaps overlaps;
     bool second_spans_shells = false;
@@ -45602,7 +45620,7 @@ evaluate_boolean(ON_Brep *evaluated_brep, const ON_Brep *brep1,
     double max_corner_motion = BREP_EDGE_MISS_TOLERANCE,
     BrepBooleanStrategy strategy = BrepBooleanStrategy::General,
     BooleanEvaluationEvidence *evidence = nullptr, const BooleanWallPairs *resolve_planes = nullptr,
-    double edge_tolerance = INTERSECTION_TOL)
+    double edge_tolerance = INTERSECTION_TOL, const std::set<int> *keep_partitions = nullptr)
 {
     brep_boolean_forget(*evaluated_brep);
     evaluated_brep->Destroy();
@@ -45845,6 +45863,8 @@ evaluate_boolean(ON_Brep *evaluated_brep, const ON_Brep *brep1,
 	classification.m_overlaps = evidence ? &evidence->overlaps : nullptr;
 	classification.m_projected_planes = evidence ? &evidence->projected_planes : nullptr;
 	classification.m_resolve_planes = resolve_planes;
+	classification.m_merged_partitions = evidence ? &evidence->merged_partitions : nullptr;
+	classification.m_keep_partitions = keep_partitions;
 	if (strategy == BrepBooleanStrategy::PlanarContact) {
 	    ON_BoundingBox bounds(brep1_bbox);
 	    bounds.Union(brep2_bbox);
@@ -47189,14 +47209,18 @@ boolean_in_order(ON_Brep *evaluated_brep, const ON_Brep *brep1,
 	// one operand. Recompute both sides at the same finer resolution.
 	// If the second operand spans shells, it can also own a coincident
 	// face. Try that order only if the original ownership fails.
-	enum class Retry { Section, Ownership, Corners };
-	for (Retry retry : {Retry::Section, Retry::Ownership, Retry::Corners}) {
+	enum class Retry { Section, Ownership, Corners, Partitions };
+	for (Retry retry : {Retry::Section, Retry::Ownership, Retry::Corners, Retry::Partitions}) {
 	    if (status != BREP_BOOLEAN_INDETERMINATE || operation != BOOLEAN_UNION)
 		break;
-	    // Reclipping can pair the section but leave the same corner
-	    // open. Preserve the original evidence for the planar corner
-	    // check without repeating section or ownership trials.
-	    if (failure->reason != BREP_BOOLEAN_FAILURE_REASON_OPEN_SSI_MISSING_MATE &&
+	    const bool partitions = retry == Retry::Partitions;
+	    if (partitions) {
+		// Only revisit components that were actually merged. Use
+		// the original precision to recover the same arrangement.
+		if (!unresolved_union() || evidence.merged_partitions.empty())
+		    continue;
+	    } else if (failure->reason != BREP_BOOLEAN_FAILURE_REASON_OPEN_SSI_MISSING_MATE &&
+		// Reclipping can pair the section but leave the corner open.
 		!(retry == Retry::Corners && open_section && evidence.separated_corner &&
 		  failure->reason == BREP_BOOLEAN_FAILURE_REASON_UNMATCHED_EDGE))
 		continue;
@@ -47206,7 +47230,8 @@ boolean_in_order(ON_Brep *evaluated_brep, const ON_Brep *brep1,
 		continue;
 
 	    brep_boolean_failure_info diagnostic;
-	    const double tolerance = swap_operands ? BOOLEAN_REFINED_TRIM_TOL : BOOLEAN_REFINED_SSI_TOL;
+	    const double tolerance = partitions ? INTERSECTION_TOL :
+		(swap_operands ? BOOLEAN_REFINED_TRIM_TOL : BOOLEAN_REFINED_SSI_TOL);
 	    BooleanEvaluationScope trial(&diagnostic, tolerance, tolerance);
 	    if (swap_operands)
 		boolean_arc_tolerance = tolerance;
@@ -47222,7 +47247,9 @@ boolean_in_order(ON_Brep *evaluated_brep, const ON_Brep *brep1,
 			continue;
 		}
 		refined = evaluate_boolean(evaluated_brep, first ? first.get() : left,
-		    second ? second.get() : right, operation);
+		    second ? second.get() : right, operation, BREP_EDGE_MISS_TOLERANCE,
+		    BrepBooleanStrategy::General, nullptr, nullptr, INTERSECTION_TOL,
+		    partitions ? &evidence.merged_partitions : nullptr);
 	    } catch (const BooleanBudgetExceeded &) {
 		// Report the exhausted operation in the caller's face order.
 		if (swap_operands)
@@ -47234,7 +47261,9 @@ boolean_in_order(ON_Brep *evaluated_brep, const ON_Brep *brep1,
 		continue;
 	    }
 	    const double limit = boolean_rim_contact ? INTERSECTION_TOL : BN_TOL_DIST;
-	    if (refined == BREP_BOOLEAN_SUCCESS && boolean_maximum_trim_gap(*evaluated_brep) <= limit) {
+	    if (refined == BREP_BOOLEAN_SUCCESS && boolean_maximum_trim_gap(*evaluated_brep) <= limit &&
+		(!partitions || (!boolean_pinched_planar_loop(*evaluated_brep) &&
+		    boolean_doubled_planar_edge(*evaluated_brep) < 0))) {
 		*failure = diagnostic;
 		return refined;
 	    }
