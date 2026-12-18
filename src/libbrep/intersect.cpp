@@ -13152,9 +13152,160 @@ torus_latitudes(const ON_Surface *a, const ON_Surface *b,
 }
 
 
+// Restrict a branch to a parameter domain. The caller has proved
+// that the parameter varies strictly monotonically on this branch.
+template <typename Evaluate>
+static bool
+clip_monotone(ON_Interval &span, const ON_Interval &domain, const Evaluate &value)
+{
+    const bool increasing = value(span.Min()) < value(span.Max());
+    for (int i : {0, 1}) {
+	const double bound = domain[increasing ? i : 1 - i];
+	const auto inside = [&](double t) {
+	    return (increasing == (i == 0)) ? value(t) >= bound : value(t) <= bound;
+	};
+	if (inside(span[i]))
+	    continue;
+	if (!inside(span[1 - i]))
+	    return false;
+	ON_Interval bracket = span;
+	for (int step = 0; step < std::numeric_limits<double>::digits; ++step) {
+	    const double t = bracket.Mid();
+	    bracket[inside(t) ? 1 - i : i] = t;
+	}
+	span[i] = bracket[1 - i];
+    }
+    return span.IsIncreasing();
+}
+
+
+// At an outer tangency a short axial cut can split the intersection
+// into two partial arcs. Slice by torus height when the rail and both
+// seams share a meridian. Each half ellipse is then quadratic in its
+// cosine, including when the rulings lean in the meridian plane.
+static bool
+outer_torus_turns(const ON_Surface &a, const ON_Surface &b,
+    ON_ClassArray<ON_SSX_EVENT> &events, const torus_sections::Ring &ring,
+    const Profile &wall, bool reverse, double tolerance, double roundoff)
+{
+    const ON_3dVector offset = wall.center - ring.center;
+    const ON_3dVector x = ring.seam(), y = ON_CrossProduct(ring.axis, x);
+    if (std::fabs(offset * y) > roundoff || std::fabs(wall.a * y) > roundoff ||
+	std::fabs(wall.b * x) > roundoff || std::fabs(wall.b * ring.axis) > roundoff)
+	return false;
+
+    // Measure cosine c from the closest ruling. At height h the
+    // ellipse has coordinates (d + slope*h - radius*c, width*sin).
+    // Its base need not be normal to the axis.
+    const double height = wall.ruling * ring.axis;
+    const double base = offset * ring.axis;
+    const double lean = (wall.ruling * x) / height;
+    const double center = offset * x - lean * base;
+    const double dir = center < 0.0 ? -1.0 : 1.0;
+    const double d = std::fabs(center), slope = dir * lean;
+    const double horizontal = wall.a * x - lean * (wall.a * ring.axis);
+    const double sign = dir * horizontal > 0.0 ? -1.0 : 1.0;
+    // The two halves meet at a parameter seam. Leave an unsplit
+    // interior turn to the general solver.
+    if (sign < 0.0 && dir > 0.0)
+	return false;
+    const double radius = std::fabs(horizontal), width = wall.b * y;
+    const double tilt = sign * (wall.a * ring.axis);
+    const double r = ring.minor, R = ring.major;
+    const double shift = std::fabs(slope) * r;
+    const double k = (radius - width) * (radius + width);
+    // Require the squared radius to decrease strictly on [-1,1]
+    // throughout the tube. Exclude its inner half and the far ruling.
+    const double gradient = radius * (d - shift) - std::fabs(k);
+    if (gradient <= radius * roundoff || radius - d - shift <= R + roundoff ||
+	radius + d - shift <= R + r + roundoff)
+	return false;
+
+    // Intersect the closest ruling with the generating circle.
+    const double gap = radius - d - R;
+    const double factor = 1.0 + slope * slope;
+    const double delta = (r - gap) * (r + gap) + r * r * slope * slope;
+    if (delta <= r * roundoff)
+	return false;
+    const double mid = gap * slope / factor, half = std::sqrt(delta) / factor;
+    const double limit = std::fabs(mid) + half;
+    if (limit >= r - roundoff)
+	return false;
+    const auto rise = [r](double h) { return std::sqrt((r - h) * (r + h)); };
+
+    // Bound |dc/dh| by implicit differentiation. The wall's axial
+    // parameter must be monotone for its two ends to clip the branch.
+    const double rate = (std::fabs(slope) * (radius + d + shift) +
+	limit * (1.0 + R / rise(limit))) / gradient;
+    if (std::fabs(tilt) * rate >= 1.0)
+	return false;
+    // A sine parameter gives a regular curve through each turn,
+    // where height alone would have a square-root singularity.
+    const auto level = [&](double t) { return mid + half * std::sin(t); };
+    const auto versine = [&](double t) {
+	const double h = level(t), offset_x = d + slope * h;
+	const double z = rise(h), span = half * std::cos(t);
+	// Solve for 1-c. Factor the residual at c=1 using the two
+	// heights above so it vanishes accurately at either turn.
+	const double residual = factor * span * span *
+	    (radius - offset_x + R + z) / (gap - slope * h + z);
+	const double m = radius * offset_x - k;
+	return residual / (m + std::sqrt(m * m + k * residual));
+    };
+    const auto axial = [&](double t) {
+	return (level(t) - base - tilt * (1.0 - versine(t))) / height;
+    };
+    const auto meridian = [&](double t) {
+	const double h = level(t);
+	return ring.profile_angle(rise(h), h);
+    };
+    const SectionFit fit(a, b, tolerance);
+    const ON_Interval angles = ring.arc->Domain();
+    ON_Interval wall_span(-M_PI_2, M_PI_2);
+    if (!clip_monotone(wall_span, ON_Interval(0.0, 1.0), axial))
+	return false;
+    ON_ClassArray<ON_SSX_EVENT> pending;
+    const double anchor = angle_near(meridian(0.0), angles.Mid());
+    for (int turn : {-1, 0, 1}) {
+	const auto angle = [&](double t) {
+	    return angle_near(meridian(t), anchor) + turn * 2.0 * ON_PI;
+	};
+	ON_Interval span = wall_span;
+	if (!clip_monotone(span, angles, angle))
+	    continue;
+	for (int side : {-1, 1}) {
+	    const auto sample = [&](double t) -> Sample {
+		const double h = level(t), q = versine(t);
+		if (!(q >= 0.0 && q <= 2.0))
+		    return {ON_3dPoint::UnsetPoint, {}, {}};
+		const double c = sign * (1.0 - q);
+		const double sine = side * std::sqrt(q * (2.0 - q));
+		const double v = std::clamp(axial(t), 0.0, 1.0);
+		const ON_3dPoint p = wall.center + c * wall.a + sine * wall.b + v * wall.ruling;
+		const ON_3dVector radial = p - ring.center - h * ring.axis;
+		double u = quadrant_fraction(c, sine);
+		double f = ring.turn(radial);
+		if (u < ON_ZERO_TOLERANCE && side < 0)
+		    u = 1.0;
+		if (f < ON_ZERO_TOLERANCE && side * width < 0.0)
+		    f = 1.0;
+		if (f > 1.0 - ON_ZERO_TOLERANCE && side * width > 0.0)
+		    f = 0.0;
+		const ON_3dPoint uv(ring.uv(f, std::clamp(angle(t), angles.Min(), angles.Max())));
+		const ON_3dPoint st(wall.uv(u, v));
+		return {p, reverse ? st : uv, reverse ? uv : st};
+	    };
+	    if (!fit.append(pending, span, sample))
+		return false;
+	}
+    }
+    return pending.Count() && append_section_events(events, pending);
+}
+
+
 // An elliptical rail enclosing the ring axis crosses the rotation
-// seam once. Solve for each height along the rulings. A turn, end
-// contact or partial branch needs the bounded surface solver.
+// seam once. Solve for each height along the rulings when the
+// wall stays inside the radial span of the tube.
 static bool
 parallel_torus(const ON_Surface *a, const ON_Surface *b,
     ON_ClassArray<ON_SSX_EVENT> &events, double tolerance, double clearance)
@@ -13200,7 +13351,7 @@ parallel_torus(const ON_Surface *a, const ON_Surface *b,
     if (nearest > ring.minor + clearance)
 	return true;
     if (farthest >= ring.minor - clearance)
-	return false;
+	return outer_torus_turns(*a, *b, events, ring, wall, reverse, tolerance, roundoff);
     const auto rise = [&](double dr) {
 	return std::sqrt((ring.minor - dr) * (ring.minor + dr));
     };

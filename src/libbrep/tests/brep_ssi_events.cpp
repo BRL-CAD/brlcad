@@ -3400,6 +3400,59 @@ check_offset_torus()
 }
 
 
+// An eccentric cylinder at the outer radius leaves a single turn
+// above the equator. Both arcs end at the same point on the seam.
+// Clip once with the end of the cylinder and once with the torus.
+static int
+check_outer_torus_turn()
+{
+    const double major = 10.0, minor = 3.0, radius = major + minor;
+    const double offset = 0.1, gap = minor - offset;
+    const ON_Plane frame(ON_3dPoint::Origin, ON_3dVector::XAxis, ON_3dVector::YAxis);
+    const ON_3dPoint turn(radius - offset, 0.0, std::sqrt((minor - gap) * (minor + gap)));
+    for (bool trimmed : {false, true}) {
+	std::unique_ptr<ON_RevSurface> torus(ON_Torus(frame, major, minor).RevSurfaceForm());
+	if (!torus)
+	    return 1;
+	const ON_Interval arc = torus->Domain(1);
+	if (trimmed && (!torus->Trim(1, ON_Interval(arc.Min(), arc.Mid())) || !torus->Transpose()))
+	    return 1;
+	const double base = trimmed ? -minor : offset;
+	const ON_Plane plane(ON_3dPoint(-offset, 0.0, base), frame.xaxis, frame.yaxis);
+	ON_NurbsSurface wall;
+	if (!ON_Cylinder(ON_Circle(plane, radius), 2.0 * minor).GetNurbForm(wall))
+	    return 1;
+
+	// The other ends lie on both circles at the clipping height.
+	const double h = trimmed ? 0.0 : base;
+	const double r = major + std::sqrt((minor - h) * (minor + h));
+	const double x = ((radius - r) * (radius + r) - offset * offset) / (2.0 * offset);
+	const double y = std::sqrt((r - x) * (r + x));
+	const ON_Surface *surfaces[] = {torus.get(), &wall};
+	for (int i : {0, 1}) {
+	    ON_ClassArray<ON_SSX_EVENT> events;
+	    if (!transverse_sections(surfaces[i], surfaces[1 - i], 2, false, events, 1))
+		return 1;
+	    int balance = 0;
+	    for (int j = 0; j < events.Count(); ++j) {
+		const ON_Curve &curve = *events[j].m_curve3d;
+		ON_3dPoint p = curve.PointAtStart(), q = curve.PointAtEnd();
+		if (p.DistanceTo(turn) > q.DistanceTo(turn))
+		    std::swap(p, q);
+		const int side = q.y < 0.0 ? -1 : 1;
+		balance += side;
+		if (p.DistanceTo(turn) > SSI_FITTING_TOLERANCE ||
+		    q.DistanceTo(ON_3dPoint(x, side * y, h)) > SSI_FITTING_TOLERANCE)
+		    return 1;
+	    }
+	    if (balance)
+		return 1;
+	}
+    }
+    return 0;
+}
+
+
 // ELL conversion represents the meridian as a rational curve.
 static std::unique_ptr<ON_RevSurface>
 sphere_with_nurbs_meridian(const ON_Sphere &ball)
@@ -4283,7 +4336,7 @@ main(int, char *argv[])
 	check_shallow_cylinder_torus() + check_clipped_torus_sections() +
 	check_torus_latitudes(false) + check_torus_latitudes(true) +
 	check_coaxial_tori(false) + check_coaxial_tori(true) +
-	check_offset_torus() + check_central_section() +
+	check_offset_torus() + check_outer_torus_turn() + check_central_section() +
 	check_common_ruling() + check_shallow_chords() + check_sphere_clearance() +
 	check_sphere_strip() + check_centered_sphere_torus() +
 	// The first strip covers the upper tube.  Moving close to the
