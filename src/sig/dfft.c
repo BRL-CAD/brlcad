@@ -39,6 +39,10 @@
 #include "cv.h"
 #include "vmath.h"
 
+#if defined(HAVE_HYPOT) && !defined(HAVE_DECL_HYPOT)
+extern double hypot(double, double);
+#endif
+
 enum { FFT_WIDTH = 1024, OUTPUT_BINS = FFT_WIDTH / 2, BAND_RADIUS = 9, BAND_TAPS = 2 * BAND_RADIUS + 1 };
 
 struct display_options {
@@ -53,8 +57,68 @@ struct display_options {
     double weight_sum;
 };
 
-void cbweights(double *filter, int window, int points);
-void sig_log_spectrum(const double *input, double *output, int count);
+static void
+log_frequency_spectrum(const double *input, double *output)
+{
+    const int support = 4;
+    const double step = pow((double)OUTPUT_BINS, 1.0 / (OUTPUT_BINS - 1));
+    double place = 1.0;
+
+    for (int index = 0; index < OUTPUT_BINS; index++, place *= step) {
+	const double position = place - 1.0;
+	int left = (int)position - 1;
+	if (left < 0)
+	    left = 0;
+	if (left > OUTPUT_BINS - support)
+	    left = OUTPUT_BINS - support;
+
+	double value = 0.0;
+	for (int tap = 0; tap < support; tap++) {
+	    const int sample_index = left + tap;
+	    double numer = 1.0, denom = 1.0;
+	    for (int neighbor = 0; neighbor < support; neighbor++) {
+		if (neighbor == tap)
+		    continue;
+		numer *= position - (left + neighbor);
+		denom *= tap - neighbor;
+	    }
+	    value += input[sample_index] * numer / denom;
+	}
+	output[index] = value;
+    }
+}
+
+static double
+critical_band_gain(double frequency)
+{
+    const double octave_fraction = 1.0 / 6.0;
+    const double gamma = pow(2.0, octave_fraction) - pow(2.0, -octave_fraction);
+    const double gamma_squared = pow(gamma, 2.0);
+    const double cubic = pow(frequency, 3.0);
+    const double even_coefficient = 3.0 + 2.0 * gamma_squared;
+    const double odd_outer_coefficient = 2.0 * gamma;
+    const double odd_middle_coefficient = gamma * (4.0 + gamma_squared);
+    const double numer = pow(gamma, 3.0) * cubic;
+    const double denom_real = 1.0 - even_coefficient * pow(frequency, 2.0)
+	+ even_coefficient * pow(frequency, 4.0) - pow(frequency, 6.0);
+    const double denom_imag = odd_outer_coefficient * frequency - odd_middle_coefficient * cubic
+	+ odd_outer_coefficient * pow(frequency, 5.0);
+
+    return numer / hypot(denom_real, denom_imag);
+}
+
+static void
+critical_band_weights(double *weights)
+{
+    const double step = pow((double)FFT_WIDTH, 1.0 / (FFT_WIDTH - 1.0));
+    double frequency = 1.0;
+
+    weights[BAND_RADIUS] = critical_band_gain(frequency);
+    for (size_t offset = 1; offset <= BAND_RADIUS; offset++) {
+	frequency *= step;
+	weights[BAND_RADIUS + offset] = weights[BAND_RADIUS - offset] = critical_band_gain(frequency);
+    }
+}
 
 static void
 magnitude_display(double *mags, const struct cv_spectrum_bin *bins, const struct display_options *options)
@@ -70,7 +134,7 @@ magnitude_display(double *mags, const struct cv_spectrum_bin *bins, const struct
     }
     if (options->log_frequency) {
 	double mapped[OUTPUT_BINS];
-	sig_log_spectrum(mags, mapped, OUTPUT_BINS);
+	log_frequency_spectrum(mags, mapped);
 	memcpy(mags, mapped, sizeof(mapped));
     }
     if (options->critical_band) {
@@ -144,7 +208,7 @@ main(int argc, char **argv)
 	bu_exit(1, "dfft: cannot set binary stream mode\n");
 
     if (options.critical_band) {
-	cbweights(options.weights, FFT_WIDTH, BAND_TAPS);
+	critical_band_weights(options.weights);
 	for (size_t tap = 0; tap < BAND_TAPS; tap++)
 	    options.weight_sum += options.weights[tap];
     }

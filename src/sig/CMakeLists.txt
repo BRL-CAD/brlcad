@@ -18,7 +18,7 @@ sig_add_variants(dauto.c "libcv;libbu;${M_LIBRARY}" SIG_ANALYSIS_KIND
 brlcad_addexec(dconv dconv.c "libcv;libbu" FOLDER Sig)
 brlcad_addexec(ddisp ddisp.c libdm FOLDER Sig)
 add_target_deps(ddisp dm_plugins)
-brlcad_addexec(dfft "dfft.c;interp.c;butter.c" "libcv;libbu;${M_LIBRARY}" FOLDER Sig)
+brlcad_addexec(dfft dfft.c "libcv;libbu;${M_LIBRARY}" FOLDER Sig)
 sig_add_variants(dmod.c "libcv;libbu" SIG_MOD_TYPE
   dmod=SIG_MOD_DOUBLE imod=SIG_MOD_SIGNED smod=SIG_MOD_LEGACY_SIGNED umod=SIG_MOD_UNSIGNED)
 brlcad_addexec(dsel dsel.c libbu FOLDER Sig)
