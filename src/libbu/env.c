@@ -907,13 +907,17 @@ do_opt:
 	return (const char *)bu_editor;
 
     // If we're doing a console editor but we've got emacs, we need to add
-    // the -nw option.
+    // the -nw option.  For Kate, pass -b so it blocks until editing finishes
+    // instead of returning immediately when an instance is already running.
     struct bu_vls rootname = BU_VLS_INIT_ZERO;
     if (bu_path_component(&rootname, bu_editor, BU_PATH_BASENAME_EXTLESS)) {
 	if (BU_STR_EQUAL(bu_vls_cstr(&rootname), "emacs") && etype == 1) {
 	    // Non-graphical emacs requires an option
 	    static const char *eopt = "-nw";
 	    bu_ptbl_ins(editor_opts, (long *)eopt);
+	} else if (BU_STR_EQUAL(bu_vls_cstr(&rootname), KATE_EDITOR)) {
+	    static const char *kopt = "-b";
+	    bu_ptbl_ins(editor_opts, (long *)kopt);
 	}
     }
     bu_vls_free(&rootname);

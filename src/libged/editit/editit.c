@@ -58,9 +58,9 @@ ged_editit_core(struct ged *gedp, int argc, const char *argv[])
     struct bu_opt_desc d[5];
     BU_OPT(d[0], "h", "help",   "",              NULL,        &print_help, "Print help and exit");
     BU_OPT(d[1], "?", "",       "",              NULL,        &print_help, "");
-    BU_OPT(d[0], "e",  "",      "<editstring>",  &bu_opt_vls, &editstring, "Specify edit string (deprecated)");
-    BU_OPT(d[1], "f",  "",      "<file>",        &bu_opt_vls, &filename,   "Specify file to edit");
-    BU_OPT_NULL(d[2]);
+    BU_OPT(d[2], "e",  "",      "<editstring>",  &bu_opt_vls, &editstring, "Specify edit string (deprecated)");
+    BU_OPT(d[3], "f",  "",      "<file>",        &bu_opt_vls, &filename,   "Specify file to edit");
+    BU_OPT_NULL(d[4]);
 
     argc-=(argc>0); argv+=(argc>0); /* done with command name argv[0] */
 
@@ -95,7 +95,7 @@ ged_editit_core(struct ged *gedp, int argc, const char *argv[])
     ret = _ged_editit(gedp, bu_vls_cstr(&editstring), bu_vls_cstr(&filename));
     bu_vls_free(&editstring);
     bu_vls_free(&filename);
-    return ret;
+    return ret ? BRLCAD_OK : BRLCAD_ERROR;
 }
 
 #include "../include/plugin.h"
