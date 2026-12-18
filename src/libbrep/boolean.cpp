@@ -42436,7 +42436,22 @@ match_boolean_linear_partitions(ON_Brep &brep)
 	    const double fraction = (distance(*(pos + 1)) - base) / length;
 	    spans.push_back({parts[pos - vertices.begin()], false, fraction});
 	}
-	if (!replace_boolean_line_trim(trial, trim, spans, flip, tolerance))
+	// A trim already bounded by these two vertices can stop
+	// short of one along the shared line. Preserve that offset
+	// only for an unsplit, ordered subsegment of the new edge.
+	// New split points still require the ordinary bound and
+	// independent confirmation from the opposite walk below.
+	double limit = tolerance;
+	if (spans.size() == 1) {
+	    const ON_Line segment(brep.m_V[*start].Point(), brep.m_V[*end].Point());
+	    const ON_3dPoint first = boolean_lifted_trim_endpoint(trim, flip);
+	    const ON_3dPoint last = boolean_lifted_trim_endpoint(trim, !flip);
+	    if ((last - first) * segment.Direction() > 0.0 &&
+		segment.MinimumDistanceTo(first) <= BOOLEAN_REFINED_TRIM_TOL &&
+		segment.MinimumDistanceTo(last) <= BOOLEAN_REFINED_TRIM_TOL)
+		limit = BN_TOL_DIST;
+	}
+	if (!replace_boolean_line_trim(trial, trim, spans, flip, limit))
 	    return;
     }
 

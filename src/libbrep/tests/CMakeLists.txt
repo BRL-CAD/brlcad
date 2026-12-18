@@ -1167,6 +1167,17 @@ foreach(side a g)
   )
 endforeach()
 
+# A trim on the upper wall ends 0.000458 mm short of its
+# vertex along the junction. Keep both splits in the lower wall.
+add_brep_boolean_fixture(brep_boolean_wall_junction)
+foreach(side a g)
+  add_brep_boolean_success_case(
+    brep_boolean_wall_junction_${side} brep_boolean_wall_junction ${side}.r
+    --require-faces 21 --require-trim-closure --check-trim-loops
+    --require-material-match --ray-tolerance 0.000005
+  )
+endforeach()
+
 # The clipping plane passes within 0.00017 mm of the seam. A later
 # cut across that strip previously left the trims 0.000565 mm apart.
 add_brep_boolean_fixture(brep_boolean_strip_tip)
@@ -3920,6 +3931,7 @@ cmakefiles(
   brep_boolean_windshield.asc
   brep_boolean_clip_return.asc
   brep_boolean_tapered_notch.asc
+  brep_boolean_wall_junction.asc
   brep_boolean_internal_caps.asc
   brep_boolean_wall_cut.asc
   brep_boolean_cap_corner.asc
