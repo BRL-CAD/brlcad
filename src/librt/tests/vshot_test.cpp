@@ -466,16 +466,18 @@ check_tgc_hits(struct rt_i *rtip, struct resource *resp)
 	shallow_taper_stp->st_meth, shallow_taper_stp,
 	&shallow_taper_ray, &ap, resp, shallow_taper_in,
 	shallow_taper_out);
-    struct seg shallow_taper_segment = {};
-    struct xray *shallow_taper_ray_ptr = &shallow_taper_ray;
-    shallow_taper_stp->st_meth->ft_vshot(&shallow_taper_stp,
-	&shallow_taper_ray_ptr, &shallow_taper_segment, 1, &ap);
+    /* A following quartic must not disable shallow-root correction. */
+    struct soltab *taper_solids[] = {shallow_taper_stp, stp};
+    struct xray *taper_rays[] = {&shallow_taper_ray, &ray};
+    struct seg taper_segments[2] = {};
+    shallow_taper_stp->st_meth->ft_vshot(taper_solids, taper_rays,
+	taper_segments, 2, &ap);
     if (!shallow_taper_hit ||
 	!NEAR_EQUAL(shallow_taper_in, expected_taper_in, RT_LEN_TOL) ||
-	!NEAR_EQUAL(shallow_taper_segment.seg_in.hit_dist,
+	!NEAR_EQUAL(taper_segments[0].seg_in.hit_dist,
 	    expected_taper_in, RT_LEN_TOL)) {
 	bu_log("TGC shallow tapered-root scalar entry %.17g, batch entry %.17g, expected %.17g\n",
-	    shallow_taper_in, shallow_taper_segment.seg_in.hit_dist,
+	    shallow_taper_in, taper_segments[0].seg_in.hit_dist,
 	    expected_taper_in);
 	shallow_taper_stp->st_meth->ft_free(shallow_taper_stp);
 	bu_free(shallow_taper_stp, "vshot soltab");
@@ -540,17 +542,30 @@ check_tgc_hits(struct rt_i *rtip, struct resource *resp)
 	return 1;
     }
 
-    struct xray diagonal = {};
-    diagonal.magic = RT_RAY_MAGIC;
-    VSET(diagonal.r_dir, -9.0, 9.0, split.h[Z]);
-    VSET(diagonal.r_pt, 9.0, 0.0, 0.0);
-    VSUB2(diagonal.r_pt, diagonal.r_pt, diagonal.r_dir);
-    VUNITIZE(diagonal.r_dir);
-    struct seg split_segment = {};
-    struct xray *diagonal_ray = &diagonal;
-    split_stp->st_meth->ft_vshot(&split_stp, &diagonal_ray,
-	&split_segment, 1, &ap);
-    if (!check_batch_span(split_stp, &diagonal, &ap, &split_segment, 2)) {
+    /* Move one cap crossing at a time outside its ellipse.  Both
+     * intervals remain, with two, three, then four wall hits. */
+    auto split_ray = [&split](double base_y, double top_x) {
+	struct xray r = {};
+	r.magic = RT_RAY_MAGIC;
+	VSET(r.r_pt, 9.0, base_y, 0.0);
+	VSET(r.r_dir, top_x - r.r_pt[X], 9.0 - base_y, split.h[Z]);
+	VSUB2(r.r_pt, r.r_pt, r.r_dir);
+	VUNITIZE(r.r_dir);
+	return r;
+    };
+    struct xray diagonal = split_ray(0.0, 0.0);
+    struct xray one_cap = split_ray(0.0, -1.0);
+    struct xray wall_ray = split_ray(-1.0, -1.0);
+
+    /* The quartic solver must tolerate a skipped first slot. */
+    struct soltab *split_solids[] = {NULL, split_stp, split_stp, split_stp};
+    struct xray *split_rays[] = {NULL, &diagonal, &one_cap, &wall_ray};
+    struct seg split_segments[4] = {};
+    split_stp->st_meth->ft_vshot(split_solids, split_rays,
+	split_segments, 4, &ap);
+    if (!check_batch_span(split_stp, &diagonal, &ap, &split_segments[1], 2) ||
+	!check_batch_span(split_stp, &one_cap, &ap, &split_segments[2], 2) ||
+	!check_batch_span(split_stp, &wall_ray, &ap, &split_segments[3], 2)) {
 	bu_log("TGC batch did not preserve a two-interval outer span\n");
 	split_stp->st_meth->ft_free(split_stp);
 	bu_free(split_stp, "vshot soltab");

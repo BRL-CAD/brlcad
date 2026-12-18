@@ -1124,13 +1124,12 @@ rt_tgc_vshot(struct soltab **stp, register struct xray **rp, struct seg *segp, i
 /* Number of ray/object pairs */
 
 {
-    register struct tgc_specific *tgc;
     register int ix;
     vect_t pprime;
     vect_t dprime;
     vect_t work;
     fastf_t k[4], pt[2];
-    fastf_t t, b, zval, dir;
+    fastf_t t, b, zval;
     fastf_t t_scale = 0;
     fastf_t alf1, alf2;
     int npts;
@@ -1163,7 +1162,7 @@ rt_tgc_vshot(struct soltab **stp, register struct xray **rp, struct seg *segp, i
     for (ix = 0; ix < n; ix++) {
 	if (stp[ix] == 0) continue; /* == 0 signals skip ray */
 
-	tgc = (struct tgc_specific *)stp[ix]->st_specific;
+	const struct tgc_specific *tgc = (const struct tgc_specific *)stp[ix]->st_specific;
 
 	/* find rotated point and direction */
 	MAT4X3VEC(dprime, tgc->tgc_ScShR, rp[ix]->r_dir);
@@ -1321,7 +1320,7 @@ rt_tgc_vshot(struct soltab **stp, register struct xray **rp, struct seg *segp, i
     for (ix = 0; ix < n; ix++) {
 	if (stp[ix] == 0) continue; /* == 0 signals skip ray */
 
-	/* Again, check for the equal eccentricities case. */
+	const struct tgc_specific *tgc = (const struct tgc_specific *)stp[ix]->st_specific;
 	if (C[ix].dgr == 1) {
 	    if (NEAR_ZERO(C[ix].cf[0], RT_PCOEF_TOL)) {
 		npts = 0;
@@ -1339,7 +1338,7 @@ rt_tgc_vshot(struct soltab **stp, register struct xray **rp, struct seg *segp, i
 	    register int nroots;
 
 	    /* The equation is 4th order, so we expect 0 to 4 roots */
-	    nroots = rt_poly_roots(&C[ix], val, (*stp)->st_dp->d_namep);
+	    nroots = rt_poly_roots(&C[ix], val, stp[ix]->st_dp->d_namep);
 
 	    /* Only real roots indicate an intersection in real space.
 	     *
@@ -1398,17 +1397,8 @@ rt_tgc_vshot(struct soltab **stp, register struct xray **rp, struct seg *segp, i
 	/* Most distant to least distant */
 	rt_pnt_sort(k, npts);
 
-	/* Now, k[0] > k[npts-1] */
-
-	/* General Cone may have 4 intersections, but Truncated Cone
-	 * may only have 2.
-	 */
-
-	/* Truncation Procedure
-	 *
-	 * Determine whether any of the intersections found are
-	 * between the planes truncating the cone.
-	 */
+	/* Keep the outer span even when the wall crosses the ray
+	 * three or four times between the end planes. */
 	intersect = 0;
 	for (i=0; i < npts; i++) {
 	    /* segp[ix].seg_in.hit_normal holds dprime */
@@ -1417,10 +1407,11 @@ rt_tgc_vshot(struct soltab **stp, register struct xray **rp, struct seg *segp, i
 		segp[ix].seg_out.hit_normal[Z];
 	    /* Height vector is unitized (tgc->tgc_sH == 1.0) */
 	    if (zval < 1.0 && zval > 0.0) {
-		if (++intersect == 2) {
-		    pt[T_IN] = k[i];
-		}  else
+		if (intersect == 0)
 		    pt[T_OUT] = k[i];
+		else
+		    pt[T_IN] = k[i];
+		++intersect;
 	    }
 	}
 	/* Reuse C to hold values of intersect and k. */
@@ -1431,9 +1422,9 @@ rt_tgc_vshot(struct soltab **stp, register struct xray **rp, struct seg *segp, i
 
     /* for each ray/cone pair */
     for (ix = 0; ix < n; ix++) {
-	if (stp[ix] == 0) continue; /* Skip */
+	if (!stp[ix] || !segp[ix].seg_stp) continue;
 
-	tgc = (struct tgc_specific *)stp[ix]->st_specific;
+	const struct tgc_specific *tgc = (const struct tgc_specific *)stp[ix]->st_specific;
 	intersect = C[ix].dgr;
 	pt[T_OUT] = C[ix].cf[T_OUT];
 	pt[T_IN]  = C[ix].cf[T_IN];
@@ -1443,7 +1434,7 @@ rt_tgc_vshot(struct soltab **stp, register struct xray **rp, struct seg *segp, i
 	/* segp[ix].seg_in.hit_normal holds dprime */
 	VMOVE(dprime, segp[ix].seg_in.hit_normal);
 
-	if (intersect == 2) {
+	if (intersect >= 2) {
 	    int in_surfno = TGC_NORM_BODY;
 	    int out_surfno = TGC_NORM_BODY;
 
@@ -1566,13 +1557,6 @@ rt_tgc_vshot(struct soltab **stp, register struct xray **rp, struct seg *segp, i
 		continue;
 	    }
 
-	    /* Use the same height change as body clipping. */
-	    dir = dprime[Z];
-	    if (ZERO(dir)) {
-		RT_TGC_SEG_MISS(segp[ix]);
-		continue;
-	    }
-
 	    b = (-pprime[Z])/dprime[Z];
 	    /* Height vector is unitized (tgc->tgc_sH == 1.0) */
 	    t = (1.0 - pprime[Z])/dprime[Z];
@@ -1595,11 +1579,7 @@ rt_tgc_vshot(struct soltab **stp, register struct xray **rp, struct seg *segp, i
 		continue;
 	    }
 
-	    /* Use the dot product (found earlier) of the plane normal
-	     * with the direction vector to determine the orientation
-	     * of the intersections.
-	     */
-	    if (dir > 0.0) {
+	    if (dprime[Z] > 0.0) {
 		segp[ix].seg_in.hit_dist = b * t_scale;
 		segp[ix].seg_in.hit_surfno = TGC_NORM_BOT;	/* reverse normal */
 
