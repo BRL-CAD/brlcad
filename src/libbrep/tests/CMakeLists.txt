@@ -2079,12 +2079,14 @@ add_brep_boolean_success_case(
 # The shell tapers to a shared edge far below the cut. Both end
 # sections are shorter than the ordinary point contact tolerance.
 add_brep_boolean_fixture(brep_boolean_tapered_rib)
-add_brep_boolean_success_case(
-  brep_boolean_tapered_rib brep_boolean_tapered_rib turn.r
-  --require-faces 7 --require-trim-closure --check-trim-loops
-  --require-material-match --ray-tolerance 0.000005
-  --require-interval 8800,0,2000,0,1,0,80.058171621525,80.058177644733
-)
+foreach(order turn recess)
+  add_brep_boolean_success_case(
+    brep_boolean_tapered_rib_${order} brep_boolean_tapered_rib ${order}.r
+    --require-faces 7 --require-trim-closure --check-trim-loops
+    --require-material-match --ray-tolerance 0.000005
+    --require-interval 8800,0,2000,0,1,0,80.058171621525,80.058177644733
+  )
+endforeach()
 
 # The recesses start on opposite sides of the bottom plane within
 # roundoff. Shoot along the step between their upper faces.

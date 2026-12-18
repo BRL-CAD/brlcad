@@ -3847,6 +3847,15 @@ arb8_predicates_supported(rt_arb_internal &arb, const struct bn_tol *tol)
 }
 
 
+static const auto &
+arb8_face_indices()
+{
+    static constexpr int faces[][RT_ARB_EDIT_MAX_FACES * RT_ARB_EDIT_MAX_FACE_VERTICES] =
+	rt_arb_faces;
+    return faces[ARB8 - ARB4];
+}
+
+
 // A model-space tolerance is too large for a containment decision.
 // Each supporting plane of a true ARB8 contains four vertices and has
 // all four other vertices strictly on one side. Reject warped faces
@@ -3854,9 +3863,7 @@ arb8_predicates_supported(rt_arb_internal &arb, const struct bn_tol *tol)
 static bool
 arb8_supports(const rt_arb_internal &arb, const rt_arb_internal *inner = nullptr)
 {
-    static constexpr int faces[][RT_ARB_EDIT_MAX_FACES * RT_ARB_EDIT_MAX_FACE_VERTICES] =
-	rt_arb_faces;
-    const auto &indices = faces[ARB8 - ARB4];
+    const auto &indices = arb8_face_indices();
     for (size_t i = 0; i < std::size(indices); i += RT_ARB_EDIT_MAX_FACE_VERTICES) {
 	const int *face = indices + i;
 	const auto side = [&](const point_t point) {
@@ -3929,6 +3936,52 @@ without_covered_cuts(const union tree *node, const struct db_i *dbip,
 }
 
 
+// A recess can share one end of an ARB and inset the opposite
+// face by a common displacement. Form that shell before a curved
+// cutter fragments the nearly coincident side faces. This test
+// only suggests an order. No cutter or vertex is removed.
+static bool
+arb_shell_first(std::vector<SubtractionCut> &cuts, const union tree *base,
+    const struct db_i *dbip, const struct bn_tol *tol)
+{
+    rt_arb_internal body;
+    if (!tol || cuts.size() < 2 || !read_validated_arb(body, base, dbip, tol) ||
+	!arb8_predicates_supported(body, tol) || polyhedral_expression(cuts.back().operand, dbip))
+	return false;
+
+    const auto &indices = arb8_face_indices();
+    // The left spine stores the first cutter last. Skip it since
+    // the shell cutter must follow it for the order to change.
+    for (auto it = cuts.rbegin() + 1; it != cuts.rend(); ++it) {
+	rt_arb_internal tool;
+	if (!read_validated_arb(tool, it->operand, dbip, tol) ||
+	    !arb8_predicates_supported(tool, tol))
+	    continue;
+	ON_3dVector delta[RT_ARB_EDIT_MAX_VERTICES];
+	int moved = 0;
+	for (int i = 0; i < RT_ARB_EDIT_MAX_VERTICES; ++i) {
+	    delta[i] = ON_3dPoint(tool.pt[i]) - ON_3dPoint(body.pt[i]);
+	    if (delta[i].Length() > tol->dist)
+		++moved;
+	}
+	if (moved != RT_ARB_EDIT_MAX_FACE_VERTICES)
+	    continue;
+	for (size_t i = 0; i < std::size(indices); i += RT_ARB_EDIT_MAX_FACE_VERTICES) {
+	    const int *face = indices + i;
+	    const auto translated = [&](int vertex) {
+		return delta[vertex].Length() > tol->dist &&
+		    (delta[vertex] - delta[face[0]]).Length() <= tol->dist;
+	    };
+	    if (!std::all_of(face, face + RT_ARB_EDIT_MAX_FACE_VERTICES, translated))
+		continue;
+	    std::rotate(cuts.rbegin(), it, it + 1);
+	    return true;
+	}
+    }
+    return false;
+}
+
+
 // In a chain of differences the union of the cutters determines
 // the removed volume. A shell cut must be free to precede planar cuts.
 // Only flatten the left spine so every cutter keeps its complete
@@ -3959,7 +4012,7 @@ ordered_subtractions(const union tree *node, const struct db_i *dbip,
 	return nullptr;
 
     if (order == CutOrder::ShellFirst) {
-	if (!shell_cut_first(other, node, dbip, tol))
+	if (!shell_cut_first(other, node, dbip, tol) && !arb_shell_first(other, node, dbip, tol))
 	    return nullptr;
     } else if (order == CutOrder::GroupPlanes) {
 	// Preserve the planes of the original polyhedron when a curved
