@@ -71,6 +71,9 @@ add_subdirectory(lights)
 # MGED command tests
 add_subdirectory(mged)
 
+# Legacy joint articulation
+add_subdirectory(joint)
+
 # moss.g Regression Tests
 add_subdirectory(moss)
 

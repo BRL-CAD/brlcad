@@ -1,0 +1,84 @@
+set(examples "@CMAKE_SOURCE_DIR@/db/joints")
+set(databases "@CMAKE_BINARY_DIR@/@DATA_DIR@/db")
+set(pixels 224)
+set(min_ssim 0.995)
+set(woodsman_frames 16)
+set(ktank_frames 64)
+set(woodsman_joints 6)
+set(ktank_joints 2)
+set(woodsman_poses 008)
+set(ktank_poses 008 040)
+
+function(decode animation prefix output)
+  file(GLOB old_frames "${prefix}*_ctrl.png")
+  if(old_frames)
+    file(REMOVE ${old_frames})
+  endif()
+  execute_process(
+    COMMAND "${ICV}" anim extract "${animation}" "${prefix}"
+    RESULT_VARIABLE status
+    OUTPUT_VARIABLE log
+    ERROR_VARIABLE log
+  )
+  file(GLOB frames "${prefix}*_ctrl.png")
+  list(LENGTH frames count)
+  if(status OR NOT count EQUAL frame_count)
+    message(FATAL_ERROR "${animation}: expected ${frame_count} APNG frames, got ${count}:\n${log}")
+  endif()
+  set(${output} "${frames}" PARENT_SCOPE)
+endfunction()
+
+foreach(model woodsman ktank)
+  set(frame_count "${${model}_frames}")
+  set(work "@CMAKE_CURRENT_BINARY_DIR@/${model}")
+  file(MAKE_DIRECTORY "${work}")
+  file(COPY_FILE "${databases}/${model}.g" "${work}/${model}.g")
+  execute_process(
+    COMMAND "${MGED}" -c --no-rc --set glob_compat_mode=0 "${model}.g"
+      "source {${examples}/joint-demo.mged}; joint_demo::run ${model} ${frame_count} ${pixels}"
+    WORKING_DIRECTORY "${work}"
+    RESULT_VARIABLE status
+    OUTPUT_VARIABLE log
+    ERROR_VARIABLE log
+  )
+  if(status OR NOT log MATCHES "Joint demo complete: ${model}[.]apng")
+    message(FATAL_ERROR "${model} joint demo failed (${status}):\n${log}")
+  endif()
+
+  file(SHA256 "${work}/${model}-000.png" rest)
+  set(previous "${rest}")
+  foreach(pose IN LISTS ${model}_poses)
+    set(stem "${work}/${model}-${pose}")
+    file(STRINGS "${stem}.sh" transforms REGEX "^anim ")
+    list(LENGTH transforms transform_count)
+    if(NOT transform_count EQUAL ${model}_joints)
+      message(FATAL_ERROR "${stem}: expected ${${model}_joints} exported transforms, got ${transform_count}")
+    endif()
+    file(SHA256 "${stem}.png" moved)
+    if(moved STREQUAL rest OR moved STREQUAL previous)
+      message(FATAL_ERROR "${stem}: expected a distinct visible joint pose")
+    endif()
+    set(previous "${moved}")
+  endforeach()
+  file(SHA256 "${work}/${model}-restored.png" restored)
+  if(NOT rest STREQUAL restored)
+    message(FATAL_ERROR "${model}: expected an exact return to the rest pose")
+  endif()
+
+  decode("${work}/${model}.apng" "${work}/rendered_" rendered)
+  decode("${examples}/${model}.apng" "${work}/reference_" references)
+  foreach(frame reference IN ZIP_LISTS rendered references)
+    execute_process(
+      COMMAND "${IMGDIFF}" -A "${reference}" "${frame}"
+      RESULT_VARIABLE status
+      OUTPUT_VARIABLE log
+      ERROR_VARIABLE log
+    )
+    if(status OR NOT log MATCHES "SSIM: ([0-9.eE+-]+)")
+      message(FATAL_ERROR "Could not compare ${frame} with ${reference}:\n${log}")
+    endif()
+    if(CMAKE_MATCH_1 LESS min_ssim)
+      message(FATAL_ERROR "${frame} differs from ${reference} (SSIM ${CMAKE_MATCH_1}, expected at least ${min_ssim})")
+    endif()
+  endforeach()
+endforeach()
