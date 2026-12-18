@@ -1092,6 +1092,21 @@ foreach(suffix "" _reverse)
   )
 endforeach()
 
+# Projecting one roof across its neighbor's partial end contact
+# leaves a 124 mm fold after the second supporting wall is added.
+add_brep_boolean_success_case(
+  brep_boolean_rail_contact_roof_joint brep_boolean_rail_contact roof_joint.r
+  TIMEOUT_SECONDS 90 --require-faces 18 --require-trim-closure
+  --reject-planar-folds --require-material-match --ray-tolerance 0.000005
+)
+foreach(order turn walls)
+  add_brep_boolean_success_case(
+    brep_boolean_rail_contact_roof_${order} brep_boolean_rail_contact roof_${order}.r
+    TIMEOUT_SECONDS 90 --require-faces 20 --require-trim-closure
+    --reject-planar-folds --require-material-match --ray-tolerance 0.000005
+  )
+endforeach()
+
 # The center of a single-rim cap lies on or just outside a corner
 # of the clip. Neither case contributes a disk to the intersection.
 add_brep_boolean_fixture(brep_boolean_cap_corner)

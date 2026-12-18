@@ -28001,7 +28001,8 @@ boolean_union_erases_wall(const ON_BrepFace &a, const ON_BrepFace &b)
 	return true;
     };
 
-    if (!planar_surfaces_are_coplanar(a.SurfaceOf(), b.SurfaceOf(), tol)) {
+    const bool coplanar = planar_surfaces_are_coplanar(a.SurfaceOf(), b.SurfaceOf(), tol);
+    if (!coplanar) {
 	// At the tip of a tapered wall the opposite side shares an
 	// edge. Even a sub-tolerance projection can move one side
 	// through the other. Preserve both original support planes.
@@ -28013,11 +28014,11 @@ boolean_union_erases_wall(const ON_BrepFace &a, const ON_BrepFace &b)
 		    return true;
 	    }
 	}
-	return false;
     }
 
-    // On a common plane keep the joint if the adjacent walls
-    // diverge into the solid side of two caps touching along a line.
+    // A partial common side can also support a change of slope.
+    // Extending either plane across it can make a later cut double
+    // back along a rim which used to lie on the neighboring face.
     // A concave outline might overlap the other cap away from the
     // shared edge. Certify the entire polygon on its side of the line.
     const auto inside = [tol](const ON_BrepLoop &loop, const ON_3dPoint &p,
@@ -28061,12 +28062,12 @@ boolean_union_erases_wall(const ON_BrepFace &a, const ON_BrepFace &b)
 	    if (end - start <= tol)
 		continue;
 
-	    // With opposing lateral components the sum of the outward
-	    // unit normals bisects the angle between the walls. A zero
-	    // sum means the walls abut and the caps should still merge.
+	    // On a common plane keep the joint only when the walls
+	    // diverge into the solid. A zero sum of the outward normals
+	    // means the walls abut and coplanar caps can still merge.
 	    ON_3dVector nb;
 	    if (wall_normal(other, nb) && side * nb < -ON_ZERO_TOLERANCE &&
-		(na + nb) * normal < -ON_ZERO_TOLERANCE &&
+		(!coplanar || (na + nb) * normal < -ON_ZERO_TOLERANCE) &&
 		inside(*first, p, side) && inside(*second, p, -side))
 		return true;
 	}
