@@ -1863,6 +1863,161 @@ append_curve_overlap(const ON_Curve &first, ON_Interval a,
 }
 
 
+// For a rational quadratic, divide the barycentric coordinates in
+// its control triangle by the corresponding weights. Points on the
+// conic satisfy y^2 - 4xz = 0. Polarizing gives the mixed terms in
+// the Bernstein product of two quadratic polynomials.
+static double
+conic_form(const ON_3dVector &p, const ON_3dVector &q)
+{
+    return p.y * q.y - 2.0 * (p.x * q.z + p.z * q.x);
+}
+
+
+struct PlanarConicSpan {
+    ON_3dPoint point[3];
+    double weight[3];
+
+    bool load(const ON_NurbsCurve &curve, int start)
+    {
+	for (int i = 0; i < 3; ++i) {
+	    weight[i] = curve.Weight(start + i);
+	    if (!curve.GetCV(start + i, point[i]) || !point[i].IsValid() ||
+		!(weight[i] > 0.0) || !std::isfinite(weight[i]))
+		return false;
+	}
+	const double scale = std::max({weight[0], weight[1], weight[2]});
+	for (double &w : weight) {
+	    w /= scale;
+	    if (w < ON_SQRT_EPSILON)
+		return false;
+	}
+	return true;
+    }
+
+    // Only report contacts at shared knots. A strict sign on the
+    // open span excludes further intersections, including a second
+    // crossing close to a common endpoint.
+    bool separated(const PlanarConicSpan &other, double roundoff) const
+    {
+	const ON_3dVector x = point[1] - point[0], y = point[2] - point[0];
+	const double area = ON_CrossProduct(x, y).z;
+	if (!(std::fabs(area) > ON_SQRT_EPSILON * std::max(x*x, y*y)))
+	    return false;
+
+	ON_3dVector bary[3];
+	for (int i = 0; i < 3; ++i) {
+	    for (int j = 0; j < 3; ++j) {
+		const ON_3dVector a = point[(j + 1) % 3] - other.point[i];
+		const ON_3dVector b = point[(j + 2) % 3] - other.point[i];
+		bary[i][j] = ON_CrossProduct(a, b).z / (area * weight[j]);
+	    }
+	    if (!bary[i].IsValid())
+		return false;
+	}
+
+	const double basis[] = {other.weight[0], 2.0 * other.weight[1], other.weight[2]};
+	double coefficient[5] = {};
+	for (int i = 0; i < 3; ++i)
+	    for (int j = 0; j < 3; ++j)
+		coefficient[i+j] += basis[i] * basis[j] * conic_form(bary[i], bary[j]);
+
+	// A common tangent gives two zero coefficients. Reserve
+	// roundoff for the coordinate changes and Bernstein products.
+	// If every coefficient is small we may have a shared arc.
+	constexpr double guard = 256.0 * ON_EPSILON;
+	for (double c : coefficient)
+	    if (!std::isfinite(c))
+		return false;
+	// A zero on the extension of the conic is harmless outside
+	// the control triangle. All other endpoint zeros must match.
+	for (int i : {0, 2}) {
+	    if (std::fabs(coefficient[2*i]) > guard)
+		continue;
+	    const auto &v = bary[i];
+	    if (other.point[i].DistanceTo(point[0]) > roundoff &&
+		other.point[i].DistanceTo(point[2]) > roundoff &&
+		std::min({v.x, v.y, v.z}) >= -guard)
+		return false;
+	}
+	const auto range = std::minmax_element(coefficient, coefficient + 5);
+	return (*range.first >= -guard && *range.second > ON_SQRT_EPSILON) ||
+	    (*range.second <= guard && *range.first < -ON_SQRT_EPSILON);
+    }
+};
+
+
+// Match the native parameter at each joint, including both copies
+// of a closed curve's seam. Subdivision can otherwise turn one
+// tangency into several short overlaps at modeling tolerance.
+static int
+conic_knot_contacts(const ON_Curve &first, const ON_Curve &second,
+    double tolerance, ON_SimpleArray<ON_X_EVENT> &events)
+{
+    if (first.Dimension() != 2 || second.Dimension() != 2 ||
+	first.Degree() != 2 || second.Degree() != 2)
+	return 0;
+    const auto chain = [](const ON_Curve &curve, ON_NurbsCurve &storage) -> const ON_NurbsCurve * {
+	const auto *c = ON_NurbsCurve::Cast(&curve);
+	if (!c && ON_PolyCurve::Cast(&curve) && curve.GetNurbForm(storage) == 1)
+	    c = &storage;
+	// Restrict the pairwise test to at most one ellipse in
+	// quadrants, with no knot insertion or parameter changes.
+	constexpr int quadrants = 4;
+	if (!c || !c->IsRational() || c->Degree() != 2 ||
+	    c->CVCount() % 2 != 1 || c->CVCount() > 2 * quadrants + 1)
+	    return nullptr;
+	for (int i = 0; i < c->CVCount(); i += 2)
+	    if (c->KnotMultiplicity(i) != 2)
+		return nullptr;
+	return c;
+    };
+    ON_NurbsCurve left, right;
+    const auto *a = chain(first, left);
+    const auto *b = a ? chain(second, right) : nullptr;
+    if (!b)
+	return 0;
+
+    const double scale = std::max({1.0, a->PointAtStart().MaximumCoordinate(),
+	b->PointAtStart().MaximumCoordinate(), a->PointAtEnd().MaximumCoordinate(),
+	b->PointAtEnd().MaximumCoordinate()});
+    const double roundoff = std::min(tolerance, 256.0 * ON_EPSILON * scale);
+    std::vector<std::pair<double, double>> pairs;
+    for (int i = 0; i < a->CVCount(); i += 2) {
+	const double u = a->Knot(i);
+	const ON_3dPoint p = first.PointAt(u);
+	for (int j = 0; j < b->CVCount(); j += 2) {
+	    const double v = b->Knot(j);
+	    if (p.DistanceTo(second.PointAt(v)) <= roundoff)
+		pairs.emplace_back(u, v);
+	}
+    }
+    if (pairs.empty())
+	return 0;
+
+    for (int i = 0; i < a->CVCount() - 1; i += 2) {
+	PlanarConicSpan x;
+	if (!x.load(*a, i))
+	    return 0;
+	for (int j = 0; j < b->CVCount() - 1; j += 2) {
+	    PlanarConicSpan y;
+	    if (!y.load(*b, j) || (!x.separated(y, roundoff) && !y.separated(x, roundoff)))
+		return 0;
+	}
+    }
+
+    for (const auto &pair : pairs) {
+	XEventProxy event(ON_X_EVENT::ccx_point);
+	event.SetACurveParameter(pair.first);
+	event.SetBCurveParameter(pair.second);
+	event.SetAPoint(first.PointAt(pair.first));
+	event.SetBPoint(second.PointAt(pair.second));
+	events.Append(event.Event());
+    }
+    return static_cast<int>(pairs.size());
+}
+
+
 // A native arc and a rational circle can have different seams and
 // speeds. Match the entire spline against a circle with its seam and
 // direction before using angular order to split the overlap.
@@ -2226,7 +2381,9 @@ ON_Intersect(const ON_Curve *curveA,
 	return budget_scope.BudgetExceededResult();
     }
     if (equivalence_domainA == curveA->Domain() && equivalence_domainB == curveB->Domain()) {
-	const int count = circle_arc_overlap(*curveA, *curveB, isect_tol, x);
+	int count = circle_arc_overlap(*curveA, *curveB, isect_tol, x);
+	if (!count)
+	    count = conic_knot_contacts(*curveA, *curveB, isect_tol, x);
 	if (count)
 	    return count;
     }
@@ -12524,6 +12681,8 @@ ellipsoid_uv(const ON_NurbsSurface &shell, const ON_3dVector &w, double longitud
 struct SphereSection {
     using Quadratic = std::array<double, 3>;
     using Quartic = std::array<double, 5>;
+    // Each coefficient combines up to three weighted dot products.
+    static constexpr double coefficient_roundoff = 64.0 * ON_EPSILON;
 
     // Sign variations bound the number of roots inside a Bernstein
     // interval. Leave multiple or unresolved roots to the general SSI.
@@ -12679,19 +12838,14 @@ struct SphereSection {
     // After trimming, a rail need no longer contain a whole quadrant.
     // Verify the translation in homogeneous coordinates before using
     // the same profile parameter on both ends of each ruling.
-    bool load_arc(const ON_Surface *wall, double tolerance)
+    bool load_span(const ON_NurbsSurface &patch, int start, double tolerance, ON_3dPoint (&base)[3])
     {
-	const auto *patch = ON_NurbsSurface::Cast(wall);
-	if (!patch || !quadratic_quadrants(*patch, 0, 1) ||
-		patch->Degree(1) != 1 || patch->CVCount(1) != 2)
-	    return false;
-	ON_3dPoint base[3];
 	for (int i = 0; i < 3; ++i) {
 	    ON_3dPoint top;
-	    const double weight = patch->Weight(i, 0);
+	    const double weight = patch.Weight(start + i, 0);
 	    if (!(weight > 0.0) || !std::isfinite(weight) ||
-		    !(std::fabs(weight - patch->Weight(i, 1)) <= ON_EPSILON * weight) ||
-		    !patch->GetCV(i, 0, base[i]) || !patch->GetCV(i, 1, top) ||
+		    !(std::fabs(weight - patch.Weight(start + i, 1)) <= ON_EPSILON * weight) ||
+		    !patch.GetCV(start + i, 0, base[i]) || !patch.GetCV(start + i, 1, top) ||
 		    !base[i].IsValid() || !top.IsValid())
 		return false;
 	    if (i == 0)
@@ -12710,26 +12864,34 @@ struct SphereSection {
 	if (!forward.Unitize() || (base[1] - base[0]) * forward <= tolerance ||
 		(base[2] - base[1]) * forward <= tolerance)
 	    return false;
+	return true;
+    }
+
+    bool load_arc(const ON_Surface *wall, double tolerance)
+    {
+	ON_3dPoint base[3];
+	const auto *patch = ON_NurbsSurface::Cast(wall);
+	if (!patch || !quadratic_quadrants(*patch, 0, 1) ||
+		patch->Degree(1) != 1 || patch->CVCount(1) != 2 ||
+		!load_span(*patch, 0, tolerance, base))
+	    return false;
 	strip.surface = patch;
 	span_count = 1;
 	return true;
     }
 
-    // An affine map preserves both the rail parameters and the
-    // fraction along a ruling. Solve for them on the unit sphere,
-    // then evaluate and fit the original wall in model coordinates.
-    bool load_ellipsoid(const ON_Surface *wall, const ON_Surface *other, double tolerance)
+    bool load_frame(const ON_Surface *wall, const ON_Surface *other, double tolerance,
+	double &model_roundoff)
     {
 	ellipsoid = ON_NurbsSurface::Cast(other);
 	bool whole;
 	if (!ellipsoid || !ellipsoid_quadrants(*ellipsoid, whole) || !whole)
 	    return false;
 	const double scale = std::max(ruled_coordinate_scale(*wall), ruled_coordinate_scale(*other));
-	roundoff = ruled_identity_tolerance(scale, tolerance);
+	model_roundoff = ruled_identity_tolerance(scale, tolerance);
 	Rail equator;
 	ON_3dVector pole;
-	if ((!strip.load(wall, roundoff) && !load_arc(wall, roundoff)) ||
-		!ellipsoid_frame(*ellipsoid, roundoff, equator, pole))
+	if (!ellipsoid_frame(*ellipsoid, model_roundoff, equator, pole))
 	    return false;
 
 	// The stored axes need not be exactly perpendicular. Use the
@@ -12745,7 +12907,71 @@ struct SphereSection {
 	dual_x /= determinant;
 	dual_y /= determinant;
 	dual_z /= determinant;
-	roundoff *= area / std::fabs(determinant);
+	roundoff = model_roundoff * area / std::fabs(determinant);
+	return true;
+    }
+
+    // Divide the Bernstein coefficients of 1 - |p(t)|^2 by the
+    // corresponding coefficients of the squared weight polynomial.
+    // Only the middle coefficient mixes different products of weights.
+    bool outside_disk(const ON_3dPoint (&base)[3]) const
+    {
+	ON_3dVector direction = unit_coordinates(strip.ruling);
+	if (!direction.Unitize())
+	    return false;
+	ON_3dVector p[3];
+	const auto &w = spans[0].weights;
+	for (int i = 0; i < 3; ++i) {
+	    if (!(w[i] >= ON_EPSILON && w[i] <= 1.0 / ON_EPSILON))
+		return false;
+	    const ON_3dVector offset = unit_coordinates(base[i] - origin);
+	    p[i] = offset - (offset * direction) * direction;
+	}
+	const double a = w[0] * w[2], b = 2.0 * w[1] * w[1];
+	const double middle = (a * (1.0 - p[0] * p[2]) + b * (1.0 - p[1] * p[1])) / (a + b);
+	bool strict = false;
+	for (double value : {1.0 - p[0]*p[0], 1.0 - p[0]*p[1], middle,
+		1.0 - p[1]*p[2], 1.0 - p[2]*p[2]}) {
+	    if (!std::isfinite(value) || value > coefficient_roundoff)
+		return false;
+	    strict |= value < -coefficient_roundoff;
+	}
+	return strict;
+    }
+
+    // A ruling misses the unit sphere when its perpendicular offset
+    // has length greater than one. If all Bernstein coefficients have
+    // that sign and at least one is strict, the entire open span misses.
+    // Isolated contacts at span ends need no Boolean section. A shared
+    // rim has no strict coefficient and stays on the intersection path.
+    bool outside_ellipsoid(const ON_Surface *wall, const ON_Surface *other, double tolerance)
+    {
+	const auto *patch = ON_NurbsSurface::Cast(wall);
+	if (!patch || patch->Degree(0) != 2 || patch->Degree(1) != 1 ||
+	    patch->CVCount(1) != 2 || patch->CVCount(0) % 2 != 1)
+	    return false;
+	double model_roundoff;
+	if (!load_frame(wall, other, tolerance, model_roundoff))
+	    return false;
+	for (int start = 0; start < patch->CVCount(0) - 1; start += 2) {
+	    ON_3dPoint base[3];
+	    if (patch->KnotMultiplicity(0, start) != 2 ||
+		patch->KnotMultiplicity(0, start + 2) != 2 ||
+		!load_span(*patch, start, model_roundoff, base) || !outside_disk(base))
+		return false;
+	}
+	return true;
+    }
+
+    // An affine map preserves both the rail parameters and the
+    // fraction along a ruling. Solve for them on the unit sphere,
+    // then evaluate and fit the original wall in model coordinates.
+    bool load_ellipsoid(const ON_Surface *wall, const ON_Surface *other, double tolerance)
+    {
+	double model_roundoff;
+	if (!load_frame(wall, other, tolerance, model_roundoff) ||
+	    (!strip.load(wall, model_roundoff) && !load_arc(wall, model_roundoff)))
+	    return false;
 	strip.ruling = unit_coordinates(strip.ruling);
 	if (span_count == quadrants) {
 	    strip.a = unit_coordinates(strip.a);
@@ -12780,8 +13006,6 @@ struct SphereSection {
 	}
 	const double slope = seam * axis;
 	const double r = ellipsoid ? 1.0 : sphere.radial_radius;
-	// Each coefficient combines up to three weighted dot products.
-	constexpr double coefficient_roundoff = 64.0 * ON_EPSILON;
 	const double guard = coefficient_roundoff * r*r;
 	for (int k = 0; k < span_count; ++k) {
 	    Span &span = spans[k];
@@ -14398,7 +14622,7 @@ separated_conic_strips(const ON_NurbsSurface &first, int ra,
 		    for (int j = 0; j < 3; ++j) {
 			const auto &p = bary[s][i], &q = bary[t][j];
 			const double factor = basis[i] * basis[j];
-			num[i + j] += factor * (p.y * q.y - 2.0 * (p.x * q.z + p.z * q.x));
+			num[i + j] += factor * conic_form(p, q);
 			den[i + j] += factor;
 		    }
 		}
@@ -14662,15 +14886,20 @@ brep_boolean_supporting_sections(const ON_BrepFace &face_a,
 	return true;
     const bool rev_second = ON_RevSurface::Cast(second) != nullptr;
     const ON_RevSurface *rev = ON_RevSurface::Cast(rev_second ? second : first);
-    if (!rev)
+    elliptical_sections::SphereSection section;
+    if (!rev) {
+	const bool wall_first = first->Degree(1) == 1;
+	if (section.outside_ellipsoid(wall_first ? first : second,
+		wall_first ? second : first, tolerance))
+	    return true;
 	return supporting_plane_sections(first, second, events, tolerance, &face_a, &face_b) ||
 	    elliptical_sections::plane_ellipsoid(first, second, events, tolerance);
+    }
 
     const ON_BrepFace &peer = rev_second ? face_a : face_b;
     const ON_Surface *surface = peer.SurfaceOf();
     // Isolated contacts supply no trimming curves. Keep this check
     // local to Boolean evaluation so direct SSI can report points.
-    elliptical_sections::SphereSection section;
     if (section.load(surface, rev, tolerance) &&
 	extrusion_encloses_sphere(section.strip.a, section.strip.b, section.strip.ruling,
 	    section.strip.center - section.sphere.center, section.sphere.radial_radius, section.roundoff))

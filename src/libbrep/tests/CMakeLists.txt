@@ -1892,6 +1892,33 @@ foreach(order joined reversed)
   )
 endforeach()
 
+# The inner ellipse touches the cylinder at both poles. The end
+# plane still cuts it and leaves two crescents 0.00708 mm wide.
+# Check a ray through each mirrored cap and controls on both sides
+# of the change from point contact to a pair of closed sections.
+add_brep_boolean_fixture(brep_boolean_ellipsoid_contact)
+foreach(side upper lower)
+  if(side STREQUAL "upper")
+    set(cap_y 1518.996)
+  else()
+    set(cap_y -1518.996)
+  endif()
+  add_brep_boolean_success_case(
+    brep_boolean_ellipsoid_contact_${side} brep_boolean_ellipsoid_contact ${side}.r
+    --require-faces 5 --require-trim-closure --ray-tolerance 0.000005 --require-material-match
+    --require-interval 10000,${cap_y},1910,1,0,0,640,1680
+  )
+endforeach()
+unset(cap_y)
+add_brep_boolean_success_case(
+  brep_boolean_ellipsoid_contact_clear brep_boolean_ellipsoid_contact clear.r
+  --require-faces 1 --require-trim-closure --ray-tolerance 0.000005 --require-material-match
+)
+add_brep_boolean_success_case(
+  brep_boolean_ellipsoid_contact_crossed brep_boolean_ellipsoid_contact crossed.r
+  --require-faces 3 --require-trim-closure --ray-tolerance 0.000005 --require-material-match
+)
+
 # An offset plane cuts a spheroid without crossing its axis.
 # Shoot through the lower arc where the generic walk lost a section.
 # The prism sides have slightly different slopes. Both exits are
@@ -4224,6 +4251,7 @@ cmakefiles(
   brep_boolean_cover_rim.asc
   brep_boolean_profile_cuts.asc
   brep_boolean_inclined_spheroid.asc
+  brep_boolean_ellipsoid_contact.asc
   brep_boolean_tangent_plane.asc
   brep_boolean_havoc_thin_union.asc
   brep_boolean_oblique_prism.asc

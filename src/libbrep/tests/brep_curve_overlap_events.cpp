@@ -905,6 +905,10 @@ main(int, char *argv[])
 	check_shallow_conics(-4.0, 0.0, 4.0, {0.5}) +
 	check_shallow_conics(-0.75, 0.0, 0.75, {0.0, 0.5, 1.0}) +
 	check_shallow_conics(3.0, -5.0, 3.0, {0.25, 0.75}) +
+	// A shared tangent at the first knot, then a shared endpoint
+	// with a second intersection in the interior of the span.
+	check_shallow_conics(0.0, 0.0, 16.0, {0.0}) +
+	check_shallow_conics(0.0, -8.0, 16.0, {0.0, 0.5}) +
 	check_overlap_and_crossing() +
 	check_circle_seam(0.0, ON_2PI, 1) +
 	check_circle_seam(ON_PI / 3.0, ON_2PI, 2) +
