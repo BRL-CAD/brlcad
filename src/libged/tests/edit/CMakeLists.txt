@@ -14,6 +14,7 @@ if(TARGET ged_test_edit)
   endif()
 endif()
 brlcad_add_test(NAME ged_test_edit COMMAND ged_test_edit)
+brlcad_add_test(NAME ged_test_brep_repair COMMAND ged_test_edit --brep-repair)
 
 cmakefiles(
   CMakeLists.txt

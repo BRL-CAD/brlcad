@@ -62,7 +62,7 @@ RT_EXPORT extern int rt_brep_boolean(struct rt_db_internal *out, const struct rt
 
 // Indices are specified for info and plot commands - parsing logic is common to both
 int
-_brep_indices(std::set<int> &elements, struct bu_vls *vls, int argc, const char **argv) {
+_brep_indices(std::set<int> &elements, struct bu_vls *vls, int argc, const char **argv, int index_count) {
     std::set<int> indices;
     for (int i = 0; i < argc; i++) {
 	std::string s1(argv[i]);
@@ -89,14 +89,18 @@ _brep_indices(std::set<int> &elements, struct bu_vls *vls, int argc, const char 
 	    }
 	    bu_free(n1, "n1");
 	    bu_free(n2, "n2");
+	    if (index_count >= 0 && (val1 < 0 || val1 >= index_count || val2 < 0 || val2 >= index_count)) {
+		bu_vls_printf(vls, "Index range out of bounds: %s\n", argv[i]);
+		return BRLCAD_ERROR;
+	    }
 	    if (val1 > val2) {
 		vtmp = val2;
 		val2 = val1;
 		val1 = vtmp;
 	    }
-	    for (int j = val1; j <= val2; j++) {
-		elements.insert(j);
-	    }
+	    for (int index = val1; index < val2; ++index)
+		elements.insert(index);
+	    elements.insert(val2);
 	    continue;
 	}
 	if (pos_comma != std::string::npos) {
@@ -948,18 +952,14 @@ _brep_cmd_repair(void *bs, int argc, const char **argv)
 	return BRLCAD_OK;
     }
     if (argc >= 2 && BU_STR_EQUAL(argv[1], HELPFLAG)) {
-	return brep_info(gedp->ged_result_str, NULL, argc, argv);
+	return brep_repair(gb, argc - 1, argv + 1);
     }
 
     if (gb->intern.idb_minor_type != DB5_MINORTYPE_BRLCAD_BREP) {
 	bu_vls_printf(gb->gedp->ged_result_str, ": object %s is not of type brep\n", gb->solid_name.c_str());
 	return BRLCAD_ERROR;
     }
-    struct rt_brep_internal *b_ip = (struct rt_brep_internal *)gb->intern.idb_ptr;
-
-    argc--; argv++;
-
-    return brep_repair(gedp, b_ip->brep, gb->solid_name.c_str(), argc, argv);
+    return brep_repair(gb, argc - 1, argv + 1);
 }
 
 extern "C" int

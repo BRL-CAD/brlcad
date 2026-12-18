@@ -4740,6 +4740,178 @@ test_p6_all_prim_ops_has_brep(struct ged *gedp)
 }
 
 
+static void
+check_brep_repair(bool condition, const char *message, const struct ged *gedp = nullptr)
+{
+    if (!condition)
+	bu_exit(1, "%s%s%s\n", message, gedp ? ": " : "", gedp ? bu_vls_cstr(gedp->ged_result_str) : "");
+}
+
+static void
+store_repair_brep(struct ged *gedp, const char *name, std::unique_ptr<ON_Brep> brep)
+{
+    struct rt_brep_internal *bip;
+    BU_ALLOC(bip, struct rt_brep_internal);
+    bip->magic = RT_BREP_INTERNAL_MAGIC;
+    bip->brep = brep.release();
+    check_brep_repair(wdb_export(wdb_dbopen(gedp->dbip, RT_WDB_TYPE_DB_DEFAULT), name, bip, ID_BREP, 1.0) == 0,
+	"Could not store fixture", gedp);
+}
+
+static std::unique_ptr<ON_Brep>
+read_repair_brep(struct ged *gedp, const char *name)
+{
+    const struct directory *dp = db_lookup(gedp->dbip, name, LOOKUP_QUIET);
+    check_brep_repair(dp != RT_DIR_NULL, "Could not find fixture", gedp);
+    struct rt_db_internal intern;
+    RT_DB_INTERNAL_INIT(&intern);
+    check_brep_repair(rt_db_get_internal(&intern, dp, gedp->dbip, nullptr) == ID_BREP, "Could not read fixture", gedp);
+    const auto *bip = static_cast<const struct rt_brep_internal *>(intern.idb_ptr);
+    std::unique_ptr<ON_Brep> brep(new ON_Brep(*bip->brep));
+    rt_db_free_internal(&intern);
+    return brep;
+}
+
+static int
+run_brep_repair(struct ged *gedp, const char *name, const char *selection = nullptr)
+{
+    const char *argv[] = {"brep", name, "repair", "EC", selection};
+    return ged_exec(gedp, selection ? 5 : 4, argv);
+}
+
+static void
+test_brep_repair_box(struct ged *gedp)
+{
+    const char *name = "repair_box.s";
+    constexpr int damaged_edge = 0;
+    constexpr double damage = 0.25;
+    const ON_3dPoint corners[] = {
+	ON_3dPoint(0, 0, 0), ON_3dPoint(1, 0, 0), ON_3dPoint(1, 1, 0), ON_3dPoint(0, 1, 0),
+	ON_3dPoint(0, 0, 1), ON_3dPoint(1, 0, 1), ON_3dPoint(1, 1, 1), ON_3dPoint(0, 1, 1)
+    };
+    std::unique_ptr<ON_Brep> box(ON_BrepBox(corners));
+    check_brep_repair(box && box->IsValid(), "Invalid box fixture");
+    ON_BrepEdge &edge = box->m_E[damaged_edge];
+    const ON_Line expected(edge.PointAtStart(), edge.PointAtEnd());
+    const ON_Interval domain(-5, 9);
+    ON_BezierCurve bow(3, false, 3);
+    bow.SetCV(0, expected.from);
+    bow.SetCV(1, expected.PointAt(0.5) + ON_3dVector(0, 0, damage));
+    bow.SetCV(2, expected.to);
+    auto *bad_curve = new ON_NurbsCurve(bow);
+    check_brep_repair(bad_curve->SetDomain(domain.Min(), domain.Max()) &&
+	edge.ChangeEdgeCurve(box->AddEdgeCurve(bad_curve)), "Could not corrupt edge curve");
+
+    ON_BrepTrim &trim = box->m_T[edge.m_ti[0]];
+    const ON_Line uv(trim.PointAtStart(), trim.PointAtEnd());
+    const ON_BoundingBox active_box = trim.m_pbox;
+    const ON_Interval active_domain(0, 1);
+    auto *extended_trim = new ON_LineCurve(uv.PointAt(-1), uv.PointAt(2));
+    check_brep_repair(extended_trim->ChangeDimension(2) && extended_trim->SetDomain(-1, 2) &&
+	box->SetTrimCurve(trim, box->AddTrimCurve(extended_trim), &active_domain), "Could not constrain trim proxy");
+    trim.m_pbox = active_box;
+
+    const char *conflict_name = "repair_conflict.s";
+    std::unique_ptr<ON_Brep> conflict(new ON_Brep(*box));
+    ON_BrepTrim &other_trim = conflict->m_T[edge.m_ti[1]];
+    const ON_3dPoint trim_start = other_trim.PointAtStart();
+    const ON_3dPoint trim_end = other_trim.PointAtEnd();
+    const ON_3dPoint trim_mid = other_trim.PointAt(other_trim.Domain().Mid());
+    ON_BezierCurve conflicting_trim(2, false, 3);
+    conflicting_trim.SetCV(0, trim_start);
+    conflicting_trim.SetCV(1, trim_mid + ON_3dVector(damage, damage, 0));
+    conflicting_trim.SetCV(2, trim_end);
+    check_brep_repair(other_trim.ChangeTrimCurve(conflict->AddTrimCurve(new ON_NurbsCurve(conflicting_trim))),
+	"Could not create conflicting trim");
+    store_repair_brep(gedp, conflict_name, std::move(conflict));
+    check_brep_repair(run_brep_repair(gedp, conflict_name, "0") == BRLCAD_ERROR &&
+	std::string(bu_vls_cstr(gedp->ged_result_str)).find("associated trims disagree") != std::string::npos,
+	"Conflicting trims should not produce a replacement", gedp);
+    const auto unchanged = read_repair_brep(gedp, conflict_name);
+    check_brep_repair(unchanged->m_E[damaged_edge].PointAt(domain.Mid()).DistanceTo(expected.PointAt(0.5)) > BN_TOL_DIST,
+	"Conflicting-trim repair modified the stored edge");
+
+    store_repair_brep(gedp, name, std::move(box));
+
+    const char *set_attr[] = {"attr", "set", name, "review_note", "preserved"};
+    check_brep_repair(ged_exec(gedp, 5, set_attr) == BRLCAD_OK, "Could not set fixture attribute", gedp);
+    check_brep_repair(run_brep_repair(gedp, name, "0,999") == BRLCAD_ERROR, "Out-of-range edge index accepted", gedp);
+    check_brep_repair(run_brep_repair(gedp, name, "0-2147483647") == BRLCAD_ERROR, "Out-of-bounds edge range accepted", gedp);
+    auto persisted = read_repair_brep(gedp, name);
+    check_brep_repair(persisted->m_E[damaged_edge].PointAt(domain.Mid()).DistanceTo(expected.PointAt(0.5)) > BN_TOL_DIST,
+	"Failed repair modified the stored edge");
+
+    check_brep_repair(run_brep_repair(gedp, name, "0") == BRLCAD_OK && BU_STR_EQUAL(bu_vls_cstr(gedp->ged_result_str), "Repaired 1 edge curve(s).\n"),
+	"Did not repair edge with correct endpoints and a bad interior", gedp);
+    persisted = read_repair_brep(gedp, name);
+    const ON_BrepEdge &fixed = persisted->m_E[damaged_edge];
+    check_brep_repair(persisted->IsValid() && persisted->IsSolid(), "Repair did not preserve valid box topology");
+    check_brep_repair(EQUAL(fixed.Domain().Min(), domain.Min()) && EQUAL(fixed.Domain().Max(), domain.Max()), "Edge domain changed");
+    check_brep_repair(fixed.PointAtStart().DistanceTo(expected.from) <= BN_TOL_DIST &&
+	fixed.PointAtEnd().DistanceTo(expected.to) <= BN_TOL_DIST &&
+	fixed.PointAt(domain.Mid()).DistanceTo(expected.PointAt(0.5)) <= BN_TOL_DIST,
+	"Repaired edge does not follow the trim in edge direction");
+
+    const char *get_attr[] = {"attr", "get", name, "review_note"};
+    check_brep_repair(ged_exec(gedp, 4, get_attr) == BRLCAD_OK && BU_STR_EQUAL(bu_vls_cstr(gedp->ged_result_str), "preserved"),
+	"Repair did not preserve the attribute", gedp);
+    check_brep_repair(run_brep_repair(gedp, name) == BRLCAD_OK && BU_STR_EQUAL(bu_vls_cstr(gedp->ged_result_str), "Repaired 0 edge curve(s).\n"),
+	"Repair rewrote healthy edges", gedp);
+}
+
+static void
+test_brep_repair_cylinder(struct ged *gedp)
+{
+    const char *name = "repair_cylinder.s";
+    constexpr double radius = 10;
+    const ON_Circle circle(ON_3dPoint(0, 0, 0), radius);
+    const ON_Cylinder cylinder(circle, radius);
+    std::unique_ptr<ON_Brep> brep(ON_BrepCylinder(cylinder, true, true));
+    check_brep_repair(brep && brep->IsValid(), "Invalid cylinder fixture");
+    int closed_edge = 0;
+    while (closed_edge < brep->m_E.Count() && !brep->m_E[closed_edge].IsClosed())
+	++closed_edge;
+    check_brep_repair(closed_edge < brep->m_E.Count(), "Cylinder has no closed edge");
+    const std::string selection = std::to_string(closed_edge);
+    ON_BrepEdge &edge = brep->m_E[closed_edge];
+    const double height = edge.PointAtStart().z;
+    store_repair_brep(gedp, name, std::unique_ptr<ON_Brep>(new ON_Brep(*brep)));
+    check_brep_repair(run_brep_repair(gedp, name) == BRLCAD_OK && BU_STR_EQUAL(bu_vls_cstr(gedp->ged_result_str), "Repaired 0 edge curve(s).\n"),
+	"Repair rewrote exact cylinder edges", gedp);
+
+    edge.m_c3i = -1;
+    edge.SetProxyCurve(nullptr);
+    store_repair_brep(gedp, name, std::move(brep));
+    check_brep_repair(run_brep_repair(gedp, name, selection.c_str()) == BRLCAD_OK &&
+	BU_STR_EQUAL(bu_vls_cstr(gedp->ged_result_str), "Repaired 1 edge curve(s).\n"),
+	"Could not reconstruct missing curved edge", gedp);
+    const auto persisted = read_repair_brep(gedp, name);
+    check_brep_repair(persisted->IsValid() && persisted->IsSolid(), "Repaired cylinder is not valid and solid");
+    const ON_BrepEdge &fixed = persisted->m_E[closed_edge];
+    constexpr int checks = 64;
+    for (int sample = 0; sample <= checks; ++sample) {
+	const ON_3dPoint point = fixed.PointAt(fixed.Domain().ParameterAt(double(sample) / checks));
+	check_brep_repair(point.IsValid() && NEAR_EQUAL(point.z, height, BN_TOL_DIST) &&
+	    NEAR_EQUAL(ON_2dVector(point.x, point.y).Length(), radius, BN_TOL_DIST),
+	    "Reconstructed edge strays from the circle");
+    }
+}
+static int
+test_brep_edge_repair()
+{
+    struct bu_vls path = BU_VLS_INIT_ZERO;
+    check_brep_repair(make_temp_path(&path) == BRLCAD_OK, "Could not allocate test database path");
+    struct ged *gedp = ged_open("file", bu_vls_cstr(&path), 0);
+    check_brep_repair(gedp && gedp->dbip, "Could not open test database");
+    test_brep_repair_box(gedp);
+    test_brep_repair_cylinder(gedp);
+    ged_close(gedp);
+    check_brep_repair(bu_file_delete(bu_vls_cstr(&path)), "Could not remove test database");
+    bu_vls_free(&path);
+    return 0;
+}
+
+
 /* ------------------------------------------------------------------ *
  * Database unit coverage
  * ------------------------------------------------------------------ */
@@ -5640,18 +5812,22 @@ int
 main(int ac, char *av[])
 {
     int need_help = 0;
+    int brep_repair_only = 0;
 
     bu_setprogname(av[0]);
 
-    struct bu_opt_desc d[2];
+    struct bu_opt_desc d[3];
     BU_OPT(d[0], "h", "help", "", NULL, &need_help, "Print help and exit");
-    BU_OPT_NULL(d[1]);
+    BU_OPT(d[1], "", "brep-repair", "", NULL, &brep_repair_only, "Test BRep edge repair only");
+    BU_OPT_NULL(d[2]);
 
     int opt_ret = bu_opt_parse(NULL, ac, (const char **)av, d);
     if (need_help || opt_ret < 0) {
-        bu_log("Usage: %s [-h]\n", av[0]);
+        bu_log("Usage: %s [-h] [--brep-repair]\n", av[0]);
         return (need_help) ? 0 : 1;
     }
+    if (brep_repair_only)
+	return test_brep_edge_repair();
 
     /* ---------------------------------------------------------------- *
      * Database-unit handling

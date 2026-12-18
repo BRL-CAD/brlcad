@@ -10,7 +10,7 @@ brep - The *brep* command is the primary means in BRL-CAD for working with NURBS
 
 [source]
 ----
-brep {obj} [bool | bot | bots | brep | csg | flip | info | intersect | pick | plate_mode | plot | selection | solid | split | shrink_surfaces | tikz | valid] [arguments]
+brep {obj} [bool | bot | bots | brep | csg | flip | info | intersect | pick | plate_mode | plot | repair | selection | solid | split | shrink_surfaces | tikz | valid] [arguments]
 ----
 
 
@@ -55,6 +55,9 @@ Report and set plate mode properties of BRep objects. Will not work on a solid B
 
 *plot*::
 Visualize components and data associated with a BRep. See the brep_plot man page for more detail.
+
+*repair EC* [_edge-index_ ...]::
+Check 3D edge curves against their associated 2D trims mapped onto their faces. Replace missing or mismatched curves in place with piecewise Bezier loft approximations of the mapped points. Omit indices to check all edges, or specify individual indices or ranges such as `0-3`. If a selected edge cannot be repaired, no changes are written. This does not repair trims, surfaces, or topology, and it does not certify the whole BRep.
 
 *selection*::
 Manipulate elements of a BRep. See the brep_selection man page for more detail.

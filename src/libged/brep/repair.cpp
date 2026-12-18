@@ -26,231 +26,251 @@
 
 #include "common.h"
 
+#include <algorithm>
+#include <memory>
 #include <set>
+#include <vector>
 
-#include "bu/cmd.h"
-#include "brep/defines.h"
+#include "bn/tol.h"
+#include "brep/pullback.h"
 #include "./ged_brep.h"
 
-struct _ged_brep_rinfo {
-    struct ged *gedp;
-    struct bu_vls *vls;
-    const ON_Brep *brep;
-    ON_Brep *obrep;
-    const struct bu_cmdtab *cmds;
-};
-
-static int
-_brep_repair_msgs(void *bs, int argc, const char **argv, const char *us, const char *ps)
+static bool
+lift_trim_point(const ON_BrepTrim &trim, const ON_Surface &surface, double param, ON_3dPoint &point)
 {
-    struct _ged_brep_rinfo *gb = (struct _ged_brep_rinfo *)bs;
-    if (argc == 2 && BU_STR_EQUAL(argv[1], HELPFLAG)) {
-	bu_vls_printf(gb->vls, "%s\n%s\n", us, ps);
-	return 1;
-    }
-    if (argc == 2 && BU_STR_EQUAL(argv[1], PURPOSEFLAG)) {
-	bu_vls_printf(gb->vls, "%s\n", ps);
-	return 1;
-    }
-    return 0;
+    ON_3dPoint uv;
+    return trim.EvPoint(param, uv) && uv.IsValid() &&
+	surface.EvPoint(uv.x, uv.y, point) && point.IsValid();
 }
 
-// EC - regenerate 3D curves of topological edges
-extern "C" int
-_brep_cmd_edge_curve_repair(void *bs, int argc, const char **argv)
+static bool
+loft_trim_span(ON_NurbsCurve &curve, const ON_BrepTrim &trim, const ON_Surface &surface,
+	const ON_Interval &span, int depth, int &segments_left)
 {
-    const char *usage_string = "brep [options] <objname1> info EC [[index][index-index]]";
-    const char *purpose_string = "rebuild invalid 3D edge curves from 2D trim curves";
-    if (_brep_repair_msgs(bs, argc, argv, usage_string, purpose_string)) {
-	return BRLCAD_OK;
+    constexpr int cubic_order = 4;
+    constexpr int check_steps = 12;
+    constexpr int max_depth = 10;
+    constexpr double fit_tolerance = BN_TOL_DIST / 4;
+    if (!span.IsIncreasing() || !segments_left)
+	return false;
+
+    ON_3dPointArray samples;
+    for (int sample = 0; sample < cubic_order; ++sample) {
+	ON_3dPoint point;
+	if (!lift_trim_point(trim, surface, span.ParameterAt(double(sample) / (cubic_order - 1)), point))
+	    return false;
+	samples.Append(point);
     }
 
-    argc--;argv++;
-
-    struct _ged_brep_rinfo *gib = (struct _ged_brep_rinfo *)bs;
-    const ON_Brep *obrep = gib->brep;
-    ON_Brep brep(*obrep);
-
-    std::set<int> elements;
-    if (_brep_indices(elements, gib->vls, argc, argv) != BRLCAD_OK) {
-	return BRLCAD_ERROR;
+    ON_BezierCurve bezier;
+    if (!bezier.Loft(samples))
+	return false;
+    ON_NurbsCurve segment(bezier);
+    bool fits = segment.IsValid();
+    for (int sample = 1; fits && sample < check_steps; ++sample) {
+	const double fraction = double(sample) / check_steps;
+	ON_3dPoint point;
+	ON_3dPoint fitted;
+	if (!lift_trim_point(trim, surface, span.ParameterAt(fraction), point))
+	    return false;
+	fits = segment.EvPoint(fraction, fitted) && fitted.IsValid() && fitted.DistanceTo(point) <= fit_tolerance;
     }
-    // If we have nothing, check all
-    if (!elements.size()) {
-	for (int i = 0; i < brep.m_E.Count(); i++)
-	    elements.insert(i);
-    }
-
-    std::set<int>::iterator e_it;
-
-    bool updated = false;
-    for (e_it = elements.begin(); e_it != elements.end(); e_it++) {
-
-	int ei = *e_it;
-	ON_BrepEdge &edge = brep.m_E[ei];
-	if (edge.m_ti.Count() <= 0) {
-	    bu_log("No associated trims, could not validate edge curve of %d\n", ei);
-	    continue;
-	}
-
-	const ON_BrepTrim *trim = NULL;
-	const ON_Curve *trimCurve = NULL;
-	for (int j = 0; j < edge.m_ti.Count(); j++) {
-	    trim = &brep.m_T[edge.m_ti[j]];
-	    trimCurve = trim->TrimCurveOf();
-	    if (trimCurve)
-		break;
-	}
-	if (!trimCurve) {
-	    bu_log("No associated trim curve found, could not validate edge curve of %d\n", ei);
-	    continue;
-	}
-	const ON_BrepFace *f = trim->Face();
-	if (!trimCurve) {
-	    bu_log("No associated trim face found, could not validate edge curve of %d\n", ei);
-	    continue;
-	}
-	const ON_Surface *s = f->SurfaceOf();
-	if (!s) {
-	    bu_log("No associated trim surface found, could not validate edge curve of %d\n", ei);
-	    continue;
-	}
-
-	const ON_Curve *c3 = edge.EdgeCurveOf();
-	ON_3dPoint ep = c3->PointAt(c3->Domain().Min());
-
-	ON_Interval tdom = trimCurve->Domain();
-	ON_3dPoint p2d1 = trimCurve->PointAt(tdom.Min());
-	ON_3dPoint p2d2 = trimCurve->PointAt(tdom.Max());
-	ON_3dPoint tp1 = s->PointAt(p2d1.x, p2d1.y);
-	ON_3dPoint tp2 = s->PointAt(p2d2.x, p2d2.y);
-
-	ON_3dPoint cp = (tp1.DistanceTo(ep) > tp2.DistanceTo(ep)) ? tp2 : tp1;
-
-	if (cp.DistanceTo(ep) < BN_TOL_DIST)
-	    continue;
-
-	// Conditions met - replace curve
-	updated = true;
-	bu_log("Edge %d - %fmm dist between edge curve (%g %g %g) and trim curve (%g %g %g)\n", ei, cp.DistanceTo(ep), ep.x, ep.y, ep.z, cp.x, cp.y, cp.z);
-
-	ON_NurbsCurve nc;
-        trimCurve->GetNurbForm(nc);
-
-	int plotres = nc.KnotCount() * 2;
-	ON_3dPointArray spnts;
-	for (int k = 0; k <= plotres; ++k) {
-	    ON_3dPoint p = trimCurve->PointAt(tdom.ParameterAt((double)k / plotres));
-	    ON_3dPoint sp = s->PointAt(p.x, p.y);
-	    spnts.Append(sp);
-	}
-
-	// Loft a Bezier curve through the points sampled from the trimming
-	// curve and replace the existing curve on the ON_BrepEdge.  Right now
-	// this is just a naive sample and loft operation - it may be that
-	// there are more intelligent methods that would produce better
-	// results...
-	ON_BezierCurve bc;
-	bc.Loft(spnts);
-	ON_NurbsCurve *bnc = ON_NurbsCurve::New(bc);
-	int c3i = brep.AddEdgeCurve(bnc);
-	edge.ChangeEdgeCurve(c3i);
+    if (fits) {
+	--segments_left;
+	return segment.SetDomain(span.Min(), span.Max()) && curve.Append(segment);
     }
 
-    if (updated) {
-	brep.Compact();
-	gib->obrep = ON_Brep::New(brep);
-    }
-
-    return BRLCAD_OK;
+    return depth < max_depth &&
+	loft_trim_span(curve, trim, surface, ON_Interval(span.Min(), span.Mid()), depth + 1, segments_left) &&
+	loft_trim_span(curve, trim, surface, ON_Interval(span.Mid(), span.Max()), depth + 1, segments_left);
 }
 
-static void
-_brep_repair_help(struct _ged_brep_rinfo *bs, int argc, const char **argv)
+static bool
+loft_trim(ON_NurbsCurve &curve, const ON_BrepTrim &trim, const ON_Surface &surface)
 {
-    struct _ged_brep_rinfo *gb = (struct _ged_brep_rinfo *)bs;
-    if (!argc || !argv) {
-	bu_vls_printf(gb->vls, "brep [options] <objname> repair <subcommand> [args]\n");
-	bu_vls_printf(gb->vls, "Available subcommands:\n");
-	const struct bu_cmdtab *ctp = NULL;
-	int ret;
-	const char *helpflag[2];
-	helpflag[1] = PURPOSEFLAG;
-	for (ctp = gb->cmds; ctp->ct_name != (char *)NULL; ctp++) {
-	    bu_vls_printf(gb->vls, "  %s\t\t", ctp->ct_name);
-	    helpflag[0] = ctp->ct_name;
-	    bu_cmd(gb->cmds, 2, helpflag, 0, (void *)gb, &ret);
-	}
-    } else {
-	int ret;
-	const char *helpflag[2];
-	helpflag[0] = argv[0];
-	helpflag[1] = HELPFLAG;
-	bu_cmd(gb->cmds, 2, helpflag, 0, (void *)gb, &ret);
+    constexpr int max_segments = 1024;
+    int segments_left = max_segments;
+    const int span_count = trim.SpanCount();
+    if (span_count < 1 || span_count > max_segments)
+	return false;
+    std::vector<double> spans(span_count + 1);
+    if (!trim.GetSpanVector(spans.data()))
+	return false;
+    for (int span = 0; span < span_count; ++span) {
+	if (!loft_trim_span(curve, trim, surface, ON_Interval(spans[span], spans[span + 1]), 0, segments_left))
+	    return false;
     }
+    return (!trim.m_bRev3d || curve.Reverse()) && curve.IsValid();
 }
 
-const struct bu_cmdtab _brep_repair_cmds[] = {
-    { "EC",           _brep_cmd_edge_curve_repair},
-    { (char *)NULL,      NULL}
-};
+static bool
+curve_samples_match(const ON_NurbsCurve &source, const ON_NurbsCurve &target, double tolerance)
+{
+    constexpr int checks_per_span = 4;
+    const int span_count = source.SpanCount();
+    if (span_count < 1)
+	return false;
+    std::vector<double> spans(static_cast<size_t>(span_count) + 1);
+    if (!source.GetSpanVector(spans.data()))
+	return false;
+
+    const ON_Interval source_domain = source.Domain();
+    const ON_Interval target_domain = target.Domain();
+    if (source.PointAtStart().DistanceTo(target.PointAtStart()) > tolerance ||
+	source.PointAtEnd().DistanceTo(target.PointAtEnd()) > tolerance)
+	return false;
+
+    for (int span = 0; span < span_count; ++span) {
+	const ON_Interval interval(spans[span], spans[span + 1]);
+	for (int sample = 0; sample < checks_per_span; ++sample) {
+	    const double param = interval.ParameterAt(double(sample) / checks_per_span);
+	    ON_3dPoint point;
+	    ON_3dPoint other;
+	    if (!source.EvPoint(param, point) || !point.IsValid())
+		return false;
+	    double other_param = target_domain.ParameterAt(source_domain.NormalizedParameterAt(param));
+	    if (target.EvPoint(other_param, other) && other.IsValid() && other.DistanceTo(point) <= tolerance)
+		continue;
+	    if (!ON_NurbsCurve_GetClosestPoint(&other_param, &target, point, tolerance))
+		return false;
+	}
+    }
+    return true;
+}
+
+static bool
+curves_match(const ON_NurbsCurve &first, const ON_NurbsCurve &second, double tolerance)
+{
+    return curve_samples_match(first, second, tolerance) && curve_samples_match(second, first, tolerance);
+}
+
+static double
+repair_tolerance(double stored_tolerance)
+{
+    return ON_IsValid(stored_tolerance) ? std::max(BN_TOL_DIST, stored_tolerance) : BN_TOL_DIST;
+}
+
+static const char *
+repair_edge(ON_Brep &brep, int edge_index, int &repaired)
+{
+    ON_BrepEdge &edge = brep.m_E[edge_index];
+    const double tolerance = repair_tolerance(edge.m_tolerance);
+    ON_NurbsCurve existing;
+
+    bool keep_existing = edge.ProxyCurve() && edge.Dimension() == 3 && brep.IsValidEdge(edge_index, nullptr) &&
+	edge.GetNurbForm(existing) && existing.IsValid();
+    bool trims_agree = true;
+    std::unique_ptr<ON_NurbsCurve> replacement;
+    for (int trim_pos = 0; trim_pos < edge.m_ti.Count(); ++trim_pos) {
+	const int trim_index = edge.m_ti[trim_pos];
+	if (trim_index < 0 || trim_index >= brep.m_T.Count())
+	    return "invalid trim index";
+	const ON_BrepTrim &trim = brep.m_T[trim_index];
+	const ON_Surface *surface = trim.SurfaceOf();
+	const int curve_index = trim.TrimCurveIndexOf();
+	if (trim.m_ei != edge_index || !surface || !surface->IsValid() || curve_index < 0 ||
+	    !trim.ProxyCurve() || trim.ProxyCurve() != brep.m_C2[curve_index] || trim.Dimension() != 2 || !trim.IsValid())
+	    continue;
+
+	std::unique_ptr<ON_NurbsCurve> lifted(new ON_NurbsCurve);
+	if (!loft_trim(*lifted, trim, *surface))
+	    return "could not approximate an associated trim within tolerance";
+	keep_existing = keep_existing && curves_match(existing, *lifted, tolerance);
+	if (!replacement)
+	    replacement = std::move(lifted);
+	else
+	    trims_agree = trims_agree && curves_match(*replacement, *lifted, tolerance);
+    }
+
+    if (!replacement)
+	return "no usable 2D trim and surface";
+    if (keep_existing)
+	return nullptr;
+    if (!trims_agree)
+	return "associated trims disagree in 3D";
+
+    for (int end = 0; end < 2; ++end) {
+	const int vertex_index = edge.m_vi[end];
+	if (vertex_index < 0 || vertex_index >= brep.m_V.Count())
+	    return "invalid endpoint vertex index";
+	const ON_BrepVertex &vertex = brep.m_V[vertex_index];
+	const ON_3dPoint endpoint = end ? replacement->PointAtEnd() : replacement->PointAtStart();
+	if (!vertex.point.IsValid() || endpoint.DistanceTo(vertex.point) > repair_tolerance(vertex.m_tolerance))
+	    return "lifted trim does not meet an endpoint vertex";
+    }
+
+    const ON_Interval domain = edge.Domain();
+    if (domain.IsIncreasing() && !replacement->SetDomain(domain.Min(), domain.Max()))
+	return "could not preserve edge domain";
+    const int curve_index = brep.AddEdgeCurve(replacement.get());
+    if (curve_index < 0)
+	return "could not add replacement curve";
+    replacement.release();
+    if (!edge.ChangeEdgeCurve(curve_index))
+	return "could not assign replacement curve";
+    edge.m_tolerance = tolerance;
+    if (!brep.IsValidEdge(edge_index, nullptr))
+	return "replacement did not produce a valid edge";
+    ++repaired;
+    return nullptr;
+}
 
 int
-brep_repair(struct ged *gedp, const ON_Brep *brep, const char *oname, int argc, const char **argv)
+brep_repair(struct _ged_brep_info *gb, int argc, const char **argv)
 {
-    struct _ged_brep_rinfo gib;
-    gib.gedp = gedp;
-    gib.vls = gedp->ged_result_str;
-    gib.brep = brep;
-    gib.obrep = NULL;
-    gib.cmds = _brep_repair_cmds;
-
-    if (!argc) {
-	// In the no arg case, try all repairs
+    struct bu_vls *vls = gb->gedp->ged_result_str;
+    const char *usage = "brep [options] <objname> repair EC [edge-index ...]\n"
+	"Rebuild invalid 3D edge curves from 2D trims; omit indices to check all edges.\n";
+    if (!argc || BU_STR_EQUAL(argv[0], HELPFLAG) ||
+	(argc == 2 && BU_STR_EQUAL(argv[0], "EC") && BU_STR_EQUAL(argv[1], HELPFLAG))) {
+	bu_vls_printf(vls, "%s", usage);
 	return BRLCAD_OK;
     }
-
-    if (argc > 1 && BU_STR_EQUAL(argv[1], HELPFLAG)) {
-	argc--;argv++;
-	argc--;argv++;
-	_brep_repair_help(&gib, argc, argv);
-	return BRLCAD_OK;
-    }
-
-    // Must have valid subcommand to process
-    if (bu_cmd_valid(_brep_repair_cmds, argv[0]) != BRLCAD_OK) {
-	bu_vls_printf(gib.vls, "invalid subcommand \"%s\" specified\n", argv[0]);
-	_brep_repair_help(&gib, 0, NULL);
+    if (!BU_STR_EQUAL(argv[0], "EC")) {
+	bu_vls_printf(vls, "Invalid repair subcommand: %s\n%s", argv[0], usage);
 	return BRLCAD_ERROR;
     }
 
-    int ret;
-    if (bu_cmd(_brep_repair_cmds, argc, argv, 0, (void *)&gib, &ret) == BRLCAD_OK) {
-
-	if (gib.obrep) {
-
-	    bu_log("Writing %s to disk\n", oname);
-
-	    struct rt_brep_internal *bip_out;
-	    BU_ALLOC(bip_out, struct rt_brep_internal);
-	    bip_out->magic = RT_BREP_INTERNAL_MAGIC;
-	    bip_out->brep = gib.obrep;
-
-	    struct rt_db_internal intern;
-	    RT_DB_INTERNAL_INIT(&intern);
-	    intern.idb_ptr = (void *)bip_out;
-	    intern.idb_major_type = DB5_MAJORTYPE_BRLCAD;
-	    intern.idb_meth = &OBJ[ID_BREP];
-	    intern.idb_minor_type = ID_BREP;
-
-	    struct rt_wdb *wdbp = wdb_dbopen(gedp->dbip, RT_WDB_TYPE_DB_DEFAULT);
-	    ret = wdb_export(wdbp, oname, intern.idb_ptr, ID_BREP, 1.0);
+    GED_CHECK_READ_ONLY(gb->gedp, BRLCAD_ERROR);
+    const auto *bip = static_cast<const struct rt_brep_internal *>(gb->intern.idb_ptr);
+    ON_Brep &brep = *bip->brep;
+    std::set<int> edges;
+    if (_brep_indices(edges, vls, argc - 1, argv + 1, brep.m_E.Count()) != BRLCAD_OK)
+	return BRLCAD_ERROR;
+    for (int edge_index : edges) {
+	if (edge_index < 0 || edge_index >= brep.m_E.Count()) {
+	    bu_vls_printf(vls, "Invalid edge index: %d\n", edge_index);
+	    return BRLCAD_ERROR;
 	}
-
-	return ret;
+    }
+    if (edges.empty()) {
+	if (argc > 1) {
+	    bu_vls_printf(vls, "No edge indices specified.\n");
+	    return BRLCAD_ERROR;
+	}
+	for (int edge_index = 0; edge_index < brep.m_E.Count(); ++edge_index) {
+	    if (brep.m_E[edge_index].m_edge_index != -1)
+		edges.insert(edge_index);
+	}
     }
 
-
+    int repaired = 0;
+    for (int edge_index : edges) {
+	const char *error = repair_edge(brep, edge_index, repaired);
+	if (error) {
+	    bu_vls_printf(vls, "Cannot repair edge %d: %s. No changes written.\n", edge_index, error);
+	    return BRLCAD_ERROR;
+	}
+    }
+    if (repaired) {
+	if (!brep.CullUnused3dCurves()) {
+	    bu_vls_printf(vls, "Could not remove unused 3D curves. No changes written.\n");
+	    return BRLCAD_ERROR;
+	}
+	if (_brep_write_edit(gb) != BRLCAD_OK)
+	    return BRLCAD_ERROR;
+    }
+    bu_vls_printf(vls, "Repaired %d edge curve(s).\n", repaired);
     return BRLCAD_OK;
 }
 
