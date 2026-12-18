@@ -36,6 +36,7 @@
 #include "bu/malloc.h"
 #include "bg/polygon.h"
 #include "bg/tri_ray.h"
+#include "bg/trimesh.h"
 #include "brep/util.h"
 #include "shape_recognition.h"
 
@@ -773,6 +774,147 @@ brep_csg_closed_triangle_mesh(const int *faces, size_t face_count,
 }
 
 
+bool
+brep_csg_normalize_triangle_mesh(std::vector<int> *faces,
+    const ON_Brep *brep)
+{
+    if (!faces || !brep || faces->empty() || faces->size() % 3)
+	return false;
+
+    std::vector<int> candidate(*faces);
+    const size_t initial_face_count = candidate.size() / 3;
+    for (size_t pass = 0; pass < initial_face_count; ++pass) {
+	size_t degenerate_face = initial_face_count;
+	int middle = -1;
+	int endpoint[2] = {-1, -1};
+
+	for (size_t face_index = 0; face_index < candidate.size() / 3;
+		face_index++) {
+	    const int *vertices = &candidate[3 * face_index];
+	    for (size_t vertex_offset = 0; vertex_offset < 3;
+		    vertex_offset++)
+		if (vertices[vertex_offset] < 0 ||
+			vertices[vertex_offset] >= brep->m_V.Count())
+		    return false;
+
+	    const ON_3dPoint origin = brep->m_V[vertices[0]].Point();
+	    if (!ON_CrossProduct(brep->m_V[vertices[1]].Point() - origin,
+		    brep->m_V[vertices[2]].Point() - origin).IsTiny(
+		    ON_ZERO_TOLERANCE))
+		continue;
+
+	    for (size_t middle_offset = 0; middle_offset < 3;
+		    middle_offset++) {
+		const int first = vertices[(middle_offset + 1) % 3];
+		const int second = vertices[(middle_offset + 2) % 3];
+		const ON_3dPoint first_point = brep->m_V[first].Point();
+		const ON_3dVector span = brep->m_V[second].Point() -
+		    first_point;
+		const double span_squared = span.LengthSquared();
+		if (span_squared <= ON_ZERO_TOLERANCE * ON_ZERO_TOLERANCE)
+		    continue;
+		const ON_3dPoint middle_point =
+		    brep->m_V[vertices[middle_offset]].Point();
+		const double parameter = ON_DotProduct(middle_point -
+		    first_point, span) / span_squared;
+		if (parameter <= ON_ZERO_TOLERANCE ||
+			parameter >= 1.0 - ON_ZERO_TOLERANCE)
+		    continue;
+		if (!(middle_point - (first_point + parameter * span)).IsTiny(
+			ON_ZERO_TOLERANCE))
+		    continue;
+
+		degenerate_face = face_index;
+		middle = vertices[middle_offset];
+		endpoint[0] = first;
+		endpoint[1] = second;
+		break;
+	    }
+	    if (middle >= 0)
+		break;
+	    return false;
+	}
+
+	if (middle < 0) {
+	    if (!brep_csg_closed_triangle_mesh(candidate.data(),
+		    candidate.size() / 3, brep))
+		return false;
+	    /* Preserve the first retained source triangle and propagate its
+	     * winding through the repaired shell.  negative_polygon() later
+	     * identifies an inward shell and flips all faces before the positive
+	     * primitive is created. */
+	    if (bg_trimesh_sync(candidate.data(), candidate.data(),
+		    candidate.size() / 3) < 0)
+		return false;
+	    std::vector<fastf_t> points(3 * brep->m_V.Count());
+	    for (int vertex_index = 0; vertex_index < brep->m_V.Count();
+		    vertex_index++) {
+		const ON_3dPoint point = brep->m_V[vertex_index].Point();
+		points[3 * vertex_index] = point.x;
+		points[3 * vertex_index + 1] = point.y;
+		points[3 * vertex_index + 2] = point.z;
+	    }
+	    if (bg_trimesh_solid2(brep->m_V.Count(), candidate.size() / 3,
+		    points.data(), candidate.data(), NULL))
+		return false;
+	    faces->swap(candidate);
+	    return true;
+	}
+
+	size_t neighbor_face = candidate.size() / 3;
+	size_t neighbor_edge = 0;
+	size_t neighbor_count = 0;
+	for (size_t face_index = 0; face_index < candidate.size() / 3;
+		face_index++) {
+	    if (face_index == degenerate_face)
+		continue;
+	    const int *vertices = &candidate[3 * face_index];
+	    for (size_t edge_offset = 0; edge_offset < 3; edge_offset++) {
+		const int first = vertices[edge_offset];
+		const int second = vertices[(edge_offset + 1) % 3];
+		if (!((first == endpoint[0] && second == endpoint[1]) ||
+			(first == endpoint[1] && second == endpoint[0])))
+		    continue;
+		neighbor_face = face_index;
+		neighbor_edge = edge_offset;
+		neighbor_count++;
+	    }
+	}
+	if (neighbor_count != 1)
+	    return false;
+
+	const int edge_start = candidate[3 * neighbor_face + neighbor_edge];
+	const int edge_end = candidate[3 * neighbor_face +
+	    (neighbor_edge + 1) % 3];
+	const int opposite = candidate[3 * neighbor_face +
+	    (neighbor_edge + 2) % 3];
+	if (opposite == middle)
+	    return false;
+
+	std::vector<int> normalized;
+	normalized.reserve(candidate.size());
+	for (size_t face_index = 0; face_index < candidate.size() / 3;
+		face_index++) {
+	    if (face_index == degenerate_face)
+		continue;
+	    if (face_index != neighbor_face) {
+		normalized.insert(normalized.end(), candidate.begin() +
+		    3 * face_index, candidate.begin() + 3 * face_index + 3);
+		continue;
+	    }
+	    const int split_faces[] = {
+		edge_start, middle, opposite,
+		middle, edge_end, opposite
+	    };
+	    normalized.insert(normalized.end(), split_faces, split_faces + 6);
+	}
+	candidate.swap(normalized);
+    }
+
+    return false;
+}
+
+
 int
 island_nucleus(struct bu_vls *msgs, struct subbrep_island_data *data)
 {
@@ -910,7 +1052,8 @@ island_nucleus(struct bu_vls *msgs, struct subbrep_island_data *data)
 	bu_free(fa, "planar nucleus face array");
     }
     if (!brep_csg_closed_triangle_mesh(all_faces.data(),
-	    all_faces.size() / 3, brep)) {
+	    all_faces.size() / 3, brep) &&
+	    !brep_csg_normalize_triangle_mesh(&all_faces, brep)) {
 	if (msgs) {
 	    bu_vls_printf(msgs, "Planar nucleus is not a closed two-manifold; "
 		"retaining exact island BRep\n");

@@ -99,6 +99,85 @@ expect_singular_trim_triangulation()
 }
 
 
+static ON_Brep
+fan_brep(double split_position)
+{
+    ON_Brep brep;
+    brep.NewVertex(ON_3dPoint(0.0, 0.0, 0.0));
+    brep.NewVertex(ON_3dPoint(2.0, 0.0, 0.0));
+    brep.NewVertex(ON_3dPoint(split_position, 0.0, 0.0));
+    brep.NewVertex(ON_3dPoint(0.0, 1.0, 0.0));
+    brep.NewVertex(ON_3dPoint(0.0, 0.0, 1.0));
+    return brep;
+}
+
+
+static int
+expect_degenerate_fan_normalization()
+{
+    ON_Brep brep = fan_brep(1.0);
+    std::vector<int> faces = {
+	0, 3, 1,
+	0, 2, 4,
+	2, 1, 4,
+	1, 3, 4,
+	3, 0, 4,
+	0, 1, 2
+    };
+    const size_t face_count = faces.size() / 3;
+
+    if (!brep_csg_normalize_triangle_mesh(&faces, &brep)) {
+	bu_log("degenerate fan: exact normalization failed\n");
+	return 1;
+    }
+    if (faces.size() / 3 != face_count ||
+	    !brep_csg_closed_triangle_mesh(faces.data(), face_count, &brep)) {
+	bu_log("degenerate fan: normalized mesh is not a closed shell\n");
+	return 1;
+    }
+
+    double signed_volume = 0.0;
+    for (size_t face_index = 0; face_index < face_count; ++face_index) {
+	const ON_3dPoint first = brep.m_V[faces[3 * face_index]].Point();
+	const ON_3dPoint second =
+	    brep.m_V[faces[3 * face_index + 1]].Point();
+	const ON_3dPoint third =
+	    brep.m_V[faces[3 * face_index + 2]].Point();
+	const ON_3dVector first_vector(first.x, first.y, first.z);
+	const ON_3dVector second_vector(second.x, second.y, second.z);
+	const ON_3dVector third_vector(third.x, third.y, third.z);
+	signed_volume += ON_DotProduct(first_vector,
+	    ON_CrossProduct(second_vector, third_vector));
+    }
+    if (!(signed_volume > 0.0)) {
+	bu_log("degenerate fan: normalization produced inward winding\n");
+	return 1;
+    }
+    return 0;
+}
+
+
+static int
+expect_unsafe_fan_rejected()
+{
+    ON_Brep brep = fan_brep(3.0);
+    std::vector<int> faces = {
+	0, 3, 1,
+	0, 2, 4,
+	2, 1, 4,
+	1, 3, 4,
+	3, 0, 4,
+	0, 1, 2
+    };
+    const std::vector<int> original(faces);
+
+    if (brep_csg_normalize_triangle_mesh(&faces, &brep) ||
+	    faces != original)
+	return 1;
+    return 0;
+}
+
+
 int
 main(int argc, char **argv)
 {
@@ -158,6 +237,8 @@ main(int argc, char **argv)
 	tetrahedron, 4, false, &flat_tetrahedron);
     failures += expect_closed("empty mesh", NULL, 0, false);
     failures += expect_singular_trim_triangulation();
+    failures += expect_degenerate_fan_normalization();
+    failures += expect_unsafe_fan_rejected();
     return failures ? 1 : 0;
 }
 

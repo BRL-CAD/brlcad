@@ -188,6 +188,14 @@ void subbrep_bbox(struct subbrep_island_data *obj);
 void convex_plane_usage(ON_SimpleArray<ON_Plane> *planes, int **pu);
 extern BREP_EXPORT bool brep_csg_closed_triangle_mesh(const int *faces,
     size_t face_count, const ON_Brep *brep = NULL);
+/**
+ * Replace a zero-area triangle whose interior vertex splits its long edge by
+ * splitting the valid triangle on the other side of that edge.  This exact
+ * retriangulation moves no vertices and is committed only when the complete
+ * result is a closed, consistently oriented solid.
+ */
+extern BREP_EXPORT bool brep_csg_normalize_triangle_mesh(
+    std::vector<int> *faces, const ON_Brep *brep);
 extern BREP_EXPORT int subbrep_polygon_tri(struct bu_vls *msgs,
     struct subbrep_island_data *data, int *loops, int loop_count,
     int *reverse_status, int **faces);
