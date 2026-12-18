@@ -51,6 +51,41 @@ make_box(
 }
 
 
+// Put a section and its clipped descendant in one model. Neither a
+// shared interval alone nor a shared vertex alone justifies a gap.
+static bool
+check_partition_end_gap(const ON_Brep &parent, const ON_Brep &child, int piece_index)
+{
+    ON_Brep model(parent);
+    brep_boolean_append(model, child);
+    const auto &piece = model.m_T[parent.m_T.Count() + piece_index];
+    const auto origin = brep_boolean_trim_origin(piece);
+    for (int i = 0; i < parent.m_T.Count(); ++i) {
+	const auto &whole = model.m_T[i];
+	if (brep_boolean_trim_origin(whole).source != origin.source)
+	    continue;
+	for (int a : {0, 1}) {
+	    for (int b : {0, 1}) {
+		auto &v = model.m_V[whole.m_vi[a]];
+		auto &w = model.m_V[piece.m_vi[b]];
+		if (v.Point().DistanceTo(w.Point()) > ON_ZERO_TOLERANCE)
+		    continue;
+		auto &curve = *model.m_C3[piece.Edge()->m_c3i];
+		const ON_3dVector shift = ON_3dVector::ZAxis * (0.25 * INTERSECTION_TOL);
+		if (!curve.Translate(shift) || !ZERO(boolean_partition_end_gap(whole, piece)) ||
+		    !model.CombineCoincidentVertices(v, w))
+		    return false;
+		const double gap = boolean_partition_end_gap(whole, piece);
+		if (gap < shift.Length() || gap > shift.Length() + 3.0 * ON_ZERO_TOLERANCE)
+		    return false;
+		return curve.Translate(4.0 * shift) && ZERO(boolean_partition_end_gap(whole, piece));
+	    }
+	}
+    }
+    return false;
+}
+
+
 // The second plane clips two of the four sections introduced by the
 // first. Both incident trims must keep the original parameterization.
 static int
@@ -97,8 +132,13 @@ check_trim_history()
 	if (!a.source || a.source != b.source ||
 	    !EQUAL(a.span[0], b.span[1]) || !EQUAL(a.span[1], b.span[0]))
 	    return 1;
-	if (sections.count(a.source) && NEAR_EQUAL(fabs(a.span.Length()), 0.75, ON_ZERO_TOLERANCE))
+	if (sections.count(a.source) && NEAR_EQUAL(fabs(a.span.Length()), 0.75, ON_ZERO_TOLERANCE)) {
+	    if (!check_partition_end_gap(half, result, edge.m_ti[0])) {
+		bu_log("Incorrect displacement at a retained section endpoint\n");
+		return 1;
+	    }
 	    ++clipped;
+	}
     }
     if (clipped != 2)
 	return 1;

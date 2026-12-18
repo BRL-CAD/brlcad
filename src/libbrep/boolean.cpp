@@ -36633,8 +36633,18 @@ repair_boolean_naked_edge_partitions(
 		// A real segment can be shorter than the model-wide interval
 		// guard. Try the complete, unbranched boundary first, before
 		// a distance-based repair can collapse such a connector.
-		const double limit = std::min(first_limit,
+		double limit = std::min(first_limit,
 		    boolean_partition_precision(reference_edge, single_trim, first, second));
+		// Retained corners can belong to different pieces. Establish
+		// one bound for the full walk before checking any interval.
+		std::vector<int> walk;
+		const auto collect = [&](int index) {
+		    const auto &side = brep->m_E[index];
+		    const double gap = boolean_partition_end_gap(single_trim, *side.Trim(0));
+		    limit = std::max(limit, std::min(first_limit, gap));
+		    walk.push_back(index);
+		    return true;
+		};
 		std::vector<BooleanSourceEdgeUse> chain;
 		const auto project = [&](int index) {
 		    // An inherited gap cannot establish the order of
@@ -36649,7 +36659,8 @@ repair_boolean_naked_edge_partitions(
 		    chain.push_back(use);
 		    return true;
 		};
-		if (boolean_boundary_chain(*brep, reference_edge, project))
+		if (boolean_boundary_chain(*brep, reference_edge, collect) &&
+		    std::all_of(walk.begin(), walk.end(), project))
 		    result = repair_boolean_source_edge_full_partition(brep, reference_edge,
 			single_uses, chain, limit, BooleanPartitionInput::FixedVertices);
 	    }

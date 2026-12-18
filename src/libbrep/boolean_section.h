@@ -23,6 +23,7 @@
 #include "brep/assembly.h"
 #include "affine_surface.h"
 #include "boolean_gap.h"
+#include "boolean_topology.h"
 #include "brep_except.h"
 #include "brep_defines.h"
 #include "nurbs_closest.h"
@@ -932,6 +933,37 @@ boolean_crosses_strip(const ON_BrepFace &face, const ON_Line &section, double to
     }
     const int separation = std::abs(sides[0] - sides[1]);
     return sides[0] >= 0 && sides[1] >= 0 && separation > 1 && separation < rim->TrimCount() - 1;
+}
+
+
+// A clipping operation can retain the ends of an edge on one face
+// and replace its middle on the other. The model curves at a retained
+// corner may differ even when the reference edge hits its vertex
+// exactly. Measure that residual only for a proven common endpoint.
+inline double
+boolean_partition_end_gap(const ON_BrepTrim &whole, const ON_BrepTrim &piece)
+{
+    const auto a = brep_boolean_trim_origin(whole);
+    const auto b = brep_boolean_trim_origin(piece);
+    if (!a.source || a.source != b.source || a.trace_only || b.trace_only ||
+	!whole.Edge() || !piece.Edge())
+	return 0.0;
+
+    for (int i : {0, 1}) {
+	for (int j : {0, 1}) {
+	    if (whole.m_vi[i] < 0 || whole.m_vi[i] != piece.m_vi[j] ||
+		!EQUAL(a.span[i], b.span[j]) || !a.span.Includes(b.span[1 - j], true))
+		continue;
+	    const ON_3dPoint p = boolean_trim_edge_endpoint(whole, *whole.Edge(), i);
+	    const ON_3dPoint q = boolean_trim_edge_endpoint(piece, *piece.Edge(), j);
+	    const double roundoff = boolean_coordinate_roundoff_tolerance(whole.Edge()->BoundingBox());
+	    const double gap = p.DistanceTo(q);
+	    if (p.IsValid() && q.IsValid() && gap > roundoff && gap <= INTERSECTION_TOL &&
+		whole.Edge()->IsLinear(roundoff) && piece.Edge()->IsLinear(roundoff))
+		return std::min(INTERSECTION_TOL, gap + roundoff);
+	}
+    }
+    return 0.0;
 }
 
 
