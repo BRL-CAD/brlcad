@@ -11436,7 +11436,7 @@ link_one_unique_pair(ON_ClassArray<LinkedCurve> &curves,
 	    continue;
 	const auto &a = ends[i];
 	const auto &b = ends[j];
-	if (a.m_curve_index == b.m_curve_index || unique_neighbor(j).index != i)
+	if (unique_neighbor(j).index != i)
 	    continue;
 
 	const ON_3dPoint &p = a.m_parameter_point;
@@ -11451,6 +11451,19 @@ link_one_unique_pair(ON_ClassArray<LinkedCurve> &curves,
 	} else if (!match.extend && !loop_gap_is_surface_small(p, q, ON_ZERO_TOLERANCE,
 		surface, roundoff)) {
 	    continue;
+	}
+
+	// A previous join may have left just the two ends of one
+	// section chain. Close it only when every transition, including
+	// this last one, is supported by a unique edge on the peer.
+	if (a.m_curve_index == b.m_curve_index) {
+	    LinkedCurve &chain = curves[a.m_curve_index];
+	    if (!bridge || chain.m_ssi_curves.Count() < 2 ||
+		!certify_cut_chain(chain, a.m_source_face_index, surface,
+		    brep1, brep2, INTERSECTION_TOL))
+		continue;
+	    chain.Append(SSICurve(new ON_LineCurve(chain.PointAtEnd(), chain.PointAtStart())));
+	    return true;
 	}
 
 	LinkedCurve first(curves[a.m_curve_index]), second(curves[b.m_curve_index]);

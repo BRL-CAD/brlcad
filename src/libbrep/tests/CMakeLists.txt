@@ -1903,6 +1903,13 @@ foreach(order round_first block_first chain)
   )
 endforeach()
 
+# The last two ends of a linked section meet on the same peer edge.
+# The inner ellipsoid needs a closed cut to retain its wall.
+add_brep_boolean_success_case(
+  brep_boolean_profile_shell brep_boolean_profile_cuts shell.r
+  --require-faces 13 --max-trim-gap 0.0005 --ray-tolerance 0.000005 --require-material-match
+)
+
 # The cap and the clipped dome share a circular rim. Comparing the
 # bounds of the native arc and the spline gave it two owners.
 add_brep_boolean_success_fixture(
