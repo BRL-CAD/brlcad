@@ -18445,6 +18445,33 @@ restore_split_trims(ON_SimpleArray<ON_Curve *> &loop)
 }
 
 
+// A short line may have a unit parameter domain. A hit at its
+// endpoint can then miss the parameter test by many ulps. Require
+// both evaluations to identify a single corner in UV and on the
+// surface. For a line there is no intervening arc to discard.
+static bool
+boolean_trim_end_hit(const ON_Curve &trim, const IntersectPoint &hit,
+    const ON_Surface *surface, int end)
+{
+    const ON_Interval domain = trim.Domain();
+    if (ON_NearZero(hit.m_seg_t - domain[end]))
+	return true;
+    if (!surface || !ON_LineCurve::Cast(&trim) || !domain.Includes(hit.m_seg_t))
+	return false;
+    const ON_3dPoint corner = trim.PointAt(domain[end]);
+    const ON_3dPoint point = trim.PointAt(hit.m_seg_t);
+    if (point.DistanceTo(corner) > ON_ZERO_TOLERANCE ||
+	hit.m_pt.DistanceTo(corner) > ON_ZERO_TOLERANCE ||
+	hit.m_pt.DistanceTo(trim.PointAt(domain[1 - end])) <= ON_ZERO_TOLERANCE)
+	return false;
+
+    const ON_3dPoint lift = boolean_surface_point_at(surface, corner);
+    const double roundoff = boolean_coordinate_roundoff_tolerance(surface->BoundingBox());
+    return lift.IsValid() && lift.DistanceTo(boolean_surface_point_at(surface, point)) <= roundoff &&
+	lift.DistanceTo(boolean_surface_point_at(surface, hit.m_pt)) <= roundoff;
+}
+
+
 // NURBS splitting may reject a parameter close to an end knot. Even
 // a tiny fraction of a long ruling can separate two cuts on the wall.
 // A single nonrational linear span is affine in its original parameter.
@@ -18982,13 +19009,13 @@ split_face_into_loops(
 	    if (remainder) {
 		double start_t = remainder->Domain().Min();
 		double end_t = remainder->Domain().Max();
-		if (ON_NearZero(ipt.m_seg_t - end_t)) {
+		if (boolean_trim_end_hit(*remainder, ipt, split_tolerance.surface, 1)) {
 		    // Can't call Split() if ipt is at start (that
 		    // case is handled by the initialization) or ipt
 		    // is at end (handled here).
 		    portion_before_ipt = remainder;
 		    remainder = NULL;
-		} else if (!ON_NearZero(ipt.m_seg_t - start_t)) {
+		} else if (!boolean_trim_end_hit(*remainder, ipt, split_tolerance.surface, 0)) {
 		    const BooleanSectionData *data = BooleanSectionData::Get(*remainder);
 		    const int section = data ? data->index : -1;
 		    const ON_BrepTrim *source = data ? data->source : nullptr;
@@ -30149,7 +30176,7 @@ complete_planar_section(ON_ClassArray<SharedSSICurve> &sections,
 static void
 resolve_section_crossings(ON_ClassArray<SharedSSICurve> &sections,
     const ON_SimpleArray<TrimmedFace *> &faces, const ON_Brep *a, const ON_Brep *b,
-    const ON_BoundingBox &bounds)
+    const ON_BoundingBox &bounds, bool unite)
 {
     // Both traces can contribute error. The repair distance only bounds
     // the search. Accept a pair only on convergence to the same root.
@@ -30202,7 +30229,7 @@ resolve_section_crossings(ON_ClassArray<SharedSSICurve> &sections,
 	if (p.neighbor <= i)
 	    continue;
 	const End &q = ends[p.neighbor];
-	if (q.neighbor != i || p.section == q.section || p.point.DistanceTo(q.point) <= roundoff)
+	if (q.neighbor != i || p.section == q.section)
 	    continue;
 	SharedSSICurve &first = sections[p.section];
 	SharedSSICurve &second = sections[q.section];
@@ -30215,8 +30242,29 @@ resolve_section_crossings(ON_ClassArray<SharedSSICurve> &sections,
 
 	int index;
 	const ON_Line gap(p.point, q.point);
-	if (boolean_ssi_tolerance < INTERSECTION_TOL &&
-	    p.close_neighbors == 1 && q.close_neighbors == 1 &&
+	const bool isolated = p.close_neighbors == 1 && q.close_neighbors == 1;
+	if (gap.Length() <= roundoff) {
+	    // Two traces of a curved face agree on a crossing inside
+	    // the same straight edge. The short interval to its corner
+	    // bounds a patch on each incident face. Preserve it through
+	    // clipping and stitching at the refined section resolution.
+	    if (!unite || !isolated || boolean_ssi_tolerance >= boolean_arc_tolerance ||
+		faces[common]->m_face->IsPlanar())
+		continue;
+	    const auto *edge = boolean_unique_shared_source_edge(a, b, left, right,
+		index, &gap, roundoff);
+	    if (!edge || edge->TrimCount() != 2 || !edge->IsLinear(roundoff))
+		continue;
+	    const ON_Line rim(edge->PointAtStart(), edge->PointAtEnd());
+	    const double width = std::min(rim.from.DistanceTo(p.point), rim.to.DistanceTo(p.point));
+	    double t;
+	    if (width > boolean_ssi_tolerance && width < boolean_arc_tolerance &&
+		rim.ClosestPointTo(p.point, &t) && t > 0.0 && t < 1.0 &&
+		rim.PointAt(t).DistanceTo(p.point) <= roundoff)
+		boolean_arc_tolerance = boolean_ssi_tolerance;
+	    continue;
+	}
+	if (boolean_ssi_tolerance < INTERSECTION_TOL && isolated &&
 	    gap.Length() > 2.0 * BOOLEAN_REFINED_TRIM_TOL &&
 	    complete_planar_section(sections, faces, side, common, left, right, gap, roundoff))
 	    continue;
@@ -30596,7 +30644,7 @@ get_evaluated_faces(
     model_bounds.Union(brep2_bbox);
     const int first_connector = shared_curves.Count();
     resolve_section_crossings(shared_curves, original_faces, brep1, brep2,
-	model_bounds);
+	model_bounds, operation == BOOLEAN_UNION);
     std::set<int> step_faces;
     if (operation == BOOLEAN_UNION || !classification.m_step_walls.empty())
 	resolve_rim_crossings(shared_curves, original_faces, brep1, brep2,
@@ -43929,6 +43977,16 @@ BooleanAssembly::Build(ON_Brep *evaluated_brep, BooleanTrimmedFaces &trimmed,
     }
     plot_boolean_edges("joined", *evaluated_brep);
     const double closure_tolerance = boolean_loop_closure_tolerance(INTERSECTION_TOL);
+    const auto stitch_boundary = [&](brep_assembly_result &report) {
+	int status = stitch_boolean_output_edges(evaluated_brep, closure_tolerance, &report);
+	// Collapsing one connector can open a trim gap and roll back
+	// every pair. Recover the matches resolved by the cut before
+	// partition repair considers removing an end spike.
+	if (status < 0 && report.error == BREP_ASSEMBLY_TRIM_GAP_FAILED &&
+	    boolean_arc_tolerance < INTERSECTION_TOL)
+	    status = stitch_boolean_output_edges(evaluated_brep, boolean_arc_tolerance, &report);
+	return status;
+    };
     const double model_stitch_tolerance = boolean_edge_proof_tolerance(*evaluated_brep);
     if (!evaluated_brep->IsSolid() &&
 	boolean_has_short_naked_edge(*evaluated_brep, closure_tolerance,
@@ -43937,8 +43995,7 @@ BooleanAssembly::Build(ON_Brep *evaluated_brep, BooleanTrimmedFaces &trimmed,
 	// Resolve unambiguous neighbors first so the partition check can
 	// verify shared vertices without merging across a short interval.
 	brep_assembly_result early_report;
-	if (stitch_boolean_output_edges(evaluated_brep, closure_tolerance,
-		&early_report) < 0)
+	if (stitch_boundary(early_report) < 0)
 	{
 	    bu_log("Deferred early Boolean edge stitching to model-space repair.\n");
 	} else if (!repair_boolean_naked_edge_partitions(evaluated_brep, *brep1, *brep2, shared_curves,
@@ -44005,16 +44062,15 @@ BooleanAssembly::Build(ON_Brep *evaluated_brep, BooleanTrimmedFaces &trimmed,
     }
     if (!evaluated_brep->IsSolid()) {
 	brep_assembly_result restitch_report;
-	const int restitch_status = stitch_boolean_output_edges(evaluated_brep,
-	    closure_tolerance, &restitch_report);
+	const int restitch_status = stitch_boundary(restitch_report);
 	record_boolean_ambiguous_edge_matches(restitch_report.ambiguous_edges);
 	if (restitch_status < 0)
 	{
 	    bu_log("Deferred failed generic Boolean edge restitch to "
 		"remaining provenance-based repairs.\n");
 	} else if (DEBUG_BREP_BOOLEAN && restitch_report.merged_edges > 0) {
-	    bu_log("Boolean edge restitch at tolerance %.17g merged %d edges; "
-		"%d naked and %d ambiguous remain.\n", closure_tolerance,
+	    bu_log("Boolean edge restitch merged %d edges; "
+		"%d naked and %d ambiguous remain.\n",
 		restitch_report.merged_edges,
 		restitch_report.remaining_naked_edges,
 		restitch_report.ambiguous_edges);

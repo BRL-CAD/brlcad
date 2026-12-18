@@ -13,6 +13,7 @@ changes made.  See document footer for additional details.
 --- 202X-XX-XX  Release 7.48.0                                     ---
 ----------------------------------------------------------------------
 
+* fixed reversed loops at curved B-Rep panel corners - Cliff Yapp
 * preserved short shared cuts in B-Rep wall intersections - Cliff Yapp
 * fixed false seams at sloped B-Rep roof joints - Cliff Yapp
 * preserved sloped walls and thin strips at B-Rep joints - Cliff Yapp

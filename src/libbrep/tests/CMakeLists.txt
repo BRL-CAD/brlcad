@@ -1138,12 +1138,35 @@ foreach(order forward reverse)
     --ray-tolerance 0.000005
   )
   # Below the same walls two tapering patches touch at a single
-  # point. Keep the exposed strip along the return wall even
-  # where its narrow end falls inside the intersection tolerance.
+  # point. The two incident faces also retain the 0.0000706 mm
+  # interval from the crossing to the end of their common edge.
   add_brep_boolean_success_case(
     brep_boolean_wall_return_${order} brep_boolean_wall_cut return_${order}.r
-    --require-faces 25 --require-trim-closure --require-material-match
-    --ray-tolerance 0.000005
+    --require-faces 27 --require-trim-closure --check-trim-loops
+    --require-material-match --ray-tolerance 0.000005
+  )
+endforeach()
+
+# A short cut at the rim bounds two tapering faces. On the longer
+# wall a second corner splits the common edge on just one face.
+# Sewing across it leaves a 0.054 mm gap in one operand order.
+foreach(suffix "" _reverse)
+  add_brep_boolean_success_case(
+    brep_boolean_panel_corner_pair${suffix} brep_boolean_wall_cut pair${suffix}.r
+    TIMEOUT_SECONDS 90 --require-faces 30 --require-trim-closure --check-trim-loops
+    --require-material-match --ray-tolerance 0.000005
+  )
+  add_brep_boolean_success_case(
+    brep_boolean_panel_corner_longer${suffix} brep_boolean_wall_cut longer${suffix}.r
+    TIMEOUT_SECONDS 90 --require-faces 35 --require-trim-closure --check-trim-loops
+    --require-material-match --ray-tolerance 0.000005
+  )
+  # The last panel leaves an exposed strip on the common cap.
+  # Its edge ends at the junction of two earlier sections.
+  add_brep_boolean_success_case(
+    brep_boolean_panel_corner_panels${suffix} brep_boolean_wall_cut panels${suffix}.r
+    TIMEOUT_SECONDS 120 --require-faces 41 --require-trim-closure --check-trim-loops
+    --require-material-match --ray-tolerance 0.000005
   )
 endforeach()
 
