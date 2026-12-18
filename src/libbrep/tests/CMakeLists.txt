@@ -1240,6 +1240,19 @@ foreach(part port starboard)
   )
 endforeach()
 
+# The common clipping plane meets two tapered shells at a T.
+# Test both orientations separately and together. The one-sided
+# joints kept a duplicate patch and the pair lost both copies.
+add_brep_boolean_fixture(brep_boolean_panel_overlap)
+foreach(part negative positive cwall)
+  add_brep_boolean_success_case(
+    brep_boolean_panel_overlap_${part} brep_boolean_panel_overlap ${part}.r
+    --max-trim-gap 0.00025 --check-trim-loops
+    --require-material-match --ray-tolerance 0.000005
+    TIMEOUT_SECONDS 90
+  )
+endforeach()
+
 # A wedge touches the underside of a panel at a single corner
 # on each side. Extending either contact into a cut displaced a
 # trim by 0.002 mm and prevented the following panel from joining.
@@ -4028,6 +4041,7 @@ cmakefiles(
   brep_boolean_clip_return.asc
   brep_boolean_tapered_notch.asc
   brep_boolean_wall_junction.asc
+  brep_boolean_panel_overlap.asc
   brep_boolean_floor_corner.asc
   brep_boolean_internal_caps.asc
   brep_boolean_wall_cut.asc

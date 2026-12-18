@@ -29633,6 +29633,7 @@ plot_classified_face(int face, int piece, const TrimmedFace &part)
 // ownership. Either point alone could lie on a partial overlap.
 class BooleanUnionContacts {
     std::map<TrimmedFace *, TrimmedFace *> pending;
+    std::vector<std::pair<TrimmedFace *, TrimmedFace *>> planar;
 
     static bool same_patch(const TrimmedFace &a, const TrimmedFace &b)
     {
@@ -29654,9 +29655,13 @@ public:
 	if (!piece->m_innerloop.empty())
 	    return;
 	const auto previous = first ? pending.end() : pending.find(piece);
-	if (!first && (previous == pending.end() || !previous->second))
-	    return;
 	const ON_BrepFace &a = *piece->m_face, &b = *contact.face;
+	const bool rejected = piece->m_belong_to_final == TrimmedFace::NOT_BELONG;
+	const bool reciprocal = rejected && (first || (previous != pending.end() && previous->second));
+	const bool coplanar = pieces.Count() > 1 &&
+	    planar_surfaces_are_coplanar(a.SurfaceOf(), b.SurfaceOf(), ON_ZERO_TOLERANCE);
+	if (!reciprocal && !coplanar)
+	    return;
 	const ON_3dVector normal = a.SurfaceOf()->NormalAt(uv.x, uv.y);
 	const ON_3dVector other = b.SurfaceOf()->NormalAt(contact.uv.x, contact.uv.y);
 	if (normal.IsParallelTo(other) != (a.m_bRev == b.m_bRev ? 1 : -1))
@@ -29672,6 +29677,10 @@ public:
 	}
 	if (!peer || !peer->m_innerloop.empty())
 	    return;
+	if (coplanar)
+	    planar.emplace_back(piece, peer);
+	if (!reciprocal)
+	    return;
 	if (first) {
 	    // All first-operand pieces are visited before the second.
 	    // Multiple claims on one piece cannot decide ownership.
@@ -29681,6 +29690,31 @@ public:
 	} else if (previous->second == peer && same_patch(*peer, *piece)) {
 	    const bool second = prefer_second.count({b.m_face_index, a.m_face_index});
 	    (second ? piece : peer)->m_belong_to_final = TrimmedFace::BELONG;
+	}
+    }
+
+    // A T junction can split only one copy of a planar overlap.
+    // The larger cell's sample can then lie outside the smaller
+    // cell, leaving either two owners or none. Confirm a strict
+    // subset in both directions before changing the smaller cell.
+    void resolve_planar_contacts()
+    {
+	for (const auto &contact : planar) {
+	    TrimmedFace &piece = *contact.first;
+	    const TrimmedFace &peer = *contact.second;
+	    if (piece.m_belong_to_final != peer.m_belong_to_final || same_patch(peer, piece))
+		continue;
+	    BooleanFaceList remainder, extension;
+	    try {
+		if (!append_coplanar_difference(remainder.faces, piece, peer) || remainder.faces.Count() ||
+		    !append_coplanar_difference(extension.faces, peer, piece) || !extension.faces.Count())
+		    continue;
+	    } catch (const GeometryGenerationError &) {
+		// An unresolved arrangement cannot establish ownership.
+		continue;
+	    }
+	    piece.m_belong_to_final = peer.m_belong_to_final == TrimmedFace::BELONG ?
+		TrimmedFace::NOT_BELONG : TrimmedFace::BELONG;
 	}
     }
 };
@@ -29705,7 +29739,7 @@ categorize_trimmed_faces(
     struct Contact {
 	int face, piece, peer;
     };
-    BooleanUnionContacts rejected;
+    BooleanUnionContacts shared;
     std::vector<Contact> contacts;
     int face_count1 = brep1->m_F.Count();
     for (int i = 0; i < trimmed_faces.Count(); i++) {
@@ -29932,11 +29966,10 @@ categorize_trimmed_faces(
 		    if (!found) {
 			throw GeometryGenerationError("Unable to match overlapping Boolean faces.\n");
 		    }
-		    if (operation == BOOLEAN_UNION && interior.face &&
-			splitted[j]->m_belong_to_final == TrimmedFace::NOT_BELONG) {
+		    if (operation == BOOLEAN_UNION && interior.face) {
 			const bool first = i < face_count1;
 			const int peer = (first ? face_count1 : 0) + interior.face->m_face_index;
-			rejected.record(splitted[j], face_pt2d, interior, trimmed_faces[peer],
+			shared.record(splitted[j], face_pt2d, interior, trimmed_faces[peer],
 			    first, prefer_second);
 		    }
 		    // Matching-oriented coincident faces have one owner.  Keeping
@@ -29966,6 +29999,8 @@ categorize_trimmed_faces(
 	    }
 	}
     }
+
+    shared.resolve_planar_contacts();
 
     // The other sample may have fallen on an exposed extension.
     // Keeping its whole patch and the covered piece would duplicate
