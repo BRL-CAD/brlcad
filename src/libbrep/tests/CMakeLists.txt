@@ -1064,20 +1064,30 @@ foreach(order forward reverse)
 endforeach()
 
 # A second panel crosses the narrow ledge. An apparent hit between
-# two diverging lines truncated the cut before the wall corner. A
-# collapsed triangular end left an extra face in one order and two
-# unmatched edges in the other.
+# two diverging lines truncated the cut before the wall corner.
+# A section only 0.00000212 mm long separates the exposed strip
+# extending another 653 mm up the wall from the covered patch.
 foreach(suffix "" _reverse)
   add_brep_boolean_success_case(
     brep_boolean_rail_contact_pair${suffix} brep_boolean_rail_contact pair${suffix}.r
-    TIMEOUT_SECONDS 90 --require-faces 28 --require-trim-closure
+    TIMEOUT_SECONDS 90 --require-faces 29 --require-trim-closure
     --require-material-match --ray-tolerance 0.000005
   )
-  # Extending the walls also leaves a single-node section too short
-  # to lift to a model curve. It must not become a separate loop.
+  # The last two walls share a cap. Merging their different slopes
+  # displaces the next crossing by almost 94 mm along the thin wall.
   add_brep_boolean_success_case(
     brep_boolean_rail_contact_longer${suffix} brep_boolean_rail_contact longer${suffix}.r
-    TIMEOUT_SECONDS 90 --require-faces 32 --require-trim-closure
+    TIMEOUT_SECONDS 90 --require-faces 34 --require-trim-closure
+    --require-material-match --ray-tolerance 0.000005
+  )
+  add_brep_boolean_success_case(
+    brep_boolean_rail_contact_ledge${suffix} brep_boolean_rail_contact ledge${suffix}.r
+    TIMEOUT_SECONDS 90 --require-faces 22 --require-trim-closure
+    --require-material-match --ray-tolerance 0.000005
+  )
+  add_brep_boolean_success_case(
+    brep_boolean_rail_contact_panels${suffix} brep_boolean_rail_contact panels${suffix}.r
+    TIMEOUT_SECONDS 120 --require-faces 40 --require-trim-closure
     --require-material-match --ray-tolerance 0.000005
   )
 endforeach()
@@ -1111,10 +1121,11 @@ foreach(order forward reverse)
     --ray-tolerance 0.000005
   )
   # Below the same walls two tapering patches touch at a single
-  # point. The shortest sampled sector misses the narrow tip.
+  # point. Keep the exposed strip along the return wall even
+  # where its narrow end falls inside the intersection tolerance.
   add_brep_boolean_success_case(
     brep_boolean_wall_return_${order} brep_boolean_wall_cut return_${order}.r
-    --require-faces 24 --require-trim-closure --require-material-match
+    --require-faces 25 --require-trim-closure --require-material-match
     --ray-tolerance 0.000005
   )
 endforeach()
@@ -2908,9 +2919,10 @@ add_exact_corpus_test(havoc 4_r.trot1 separated_walls 29 65536 TIMEOUT 300
 add_exact_corpus_test(havoc r.rot128 short_connector 26 131072 TIMEOUT 90 --ray-tolerance 0.000005 --require-trim-closure)
 
 # Two short cuts across a ruled strip must survive refinement. The
-# final union also has a fitted trim ending at the old corner. Resolve
-# the separate cap gap of about 0.000005 mm on both ray paths.
-add_exact_corpus_test(havoc r.rot328 ruled_strip 27 131072 TIMEOUT 90 --ray-tolerance 0.0000005 --require-trim-closure)
+# final union must retain the triangular tip and its 0.000072 mm
+# side. Resolve the separate cap gap of about 0.000005 mm on both
+# ray paths.
+add_exact_corpus_test(havoc r.rot328 ruled_strip 28 131072 TIMEOUT 90 --ray-tolerance 0.0000005 --require-trim-closure)
 
 # Two planar pieces share a bore and a countersink. Cutting them
 # separately leaves unmatched copies of the bore wall. Keep the

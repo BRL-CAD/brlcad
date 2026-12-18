@@ -774,37 +774,55 @@ boolean_divided_rim(const ON_BrepLoop &loop, int anchor, const ON_Curve &model,
 }
 
 
-// Follow the other side of a possible partition using existing vertex
-// identities. Any branch, including one at the last vertex, makes the
-// choice ambiguous. Reject a lone opposite edge and leave it to stitching.
+// Walk from the end with a unique continuation. Two openings may
+// touch at the destination. No choice is needed there, but the
+// remaining incident edges must still be pairable.
 template <typename Visit>
 inline bool
 boolean_boundary_chain(const ON_Brep &brep, const ON_BrepEdge &reference, Visit visit)
 {
-    int current = reference.m_vi[0];
-    int previous = reference.m_edge_index;
-    for (int count = 0; count < brep.m_E.Count(); ++count) {
-	if (current < 0 || current >= brep.m_V.Count())
-	    return false;
-	const ON_BrepVertex &vertex = brep.m_V[current];
-	int next = -1;
+    const auto degree = [&](int index, int previous, int &next) {
+	if (index < 0 || index >= brep.m_V.Count())
+	    return 0;
+	const ON_BrepVertex &vertex = brep.m_V[index];
+	int count = 0;
+	bool incident = false;
 	for (int i = 0; i < vertex.EdgeCount(); ++i) {
-	    const int index = vertex.m_ei[i];
-	    if (index < 0 || index >= brep.m_E.Count())
-		return false;
-	    if (index == previous || brep.m_E[index].TrimCount() != 1)
+	    const int ei = vertex.m_ei[i];
+	    if (ei < 0 || ei >= brep.m_E.Count())
+		return 0;
+	    if (brep.m_E[ei].TrimCount() != 1)
 		continue;
-	    if (next >= 0)
-		return false;
-	    next = index;
+	    ++count;
+	    if (ei == previous)
+		incident = true;
+	    else
+		next = ei;
 	}
-	if (current == reference.m_vi[1])
-	    return count >= 2 && next == reference.m_edge_index;
-	if (next < 0 || !visit(next))
+	return incident ? count : 0;
+    };
+
+    int current = reference.m_vi[0], stop = reference.m_vi[1];
+    int next = -1;
+    const int start_degree = degree(current, reference.m_edge_index, next);
+    if (start_degree != 2) {
+	if (start_degree < 2 || start_degree % 2)
+	    return false;
+	std::swap(current, stop);
+	if (degree(current, reference.m_edge_index, next) != 2)
+	    return false;
+    }
+    for (int count = 1; count < brep.m_E.Count(); ++count) {
+	if (next < 0 || next == reference.m_edge_index || !visit(next))
 	    return false;
 	const ON_BrepEdge &edge = brep.m_E[next];
 	current = edge.m_vi[edge.m_vi[0] == current ? 1 : 0];
-	previous = next;
+	if (current == stop) {
+	    const int end_degree = degree(stop, reference.m_edge_index, next);
+	    return count >= 2 && end_degree >= 2 && end_degree % 2 == 0;
+	}
+	if (degree(current, edge.m_edge_index, next) != 2)
+	    return false;
     }
     return false;
 }

@@ -1575,25 +1575,31 @@ check_divided_rim()
 }
 
 
+static std::unique_ptr<ON_Brep>
+open_top_box(double width)
+{
+    std::unique_ptr<ON_Brep> box(make_box(0, 0, 0, 1, width, 1));
+    if (!box)
+	return nullptr;
+    for (int i = 0; i < box->m_F.Count(); ++i) {
+	if (box->m_F[i].BoundingBox().m_min.z > 0.5) {
+	    box->DeleteFace(box->m_F[i], false);
+	    if (box->Compact())
+		return box;
+	    break;
+	}
+    }
+    return nullptr;
+}
+
+
 // Even an opening narrower than the intersection tolerance has
-// distinct sides. A second continuation at either end must prevent
-// the walk from selecting just one possible chain.
+// distinct sides. A dangling branch is not a second opening.
 static int
 check_boundary_chain()
 {
-    const double width = INTERSECTION_TOL / 2.0;
-    std::unique_ptr<ON_Brep> box(make_box(0.0, 0.0, 0.0, 1.0, width, 1.0));
+    auto box = open_top_box(INTERSECTION_TOL / 2.0);
     if (!box)
-	return 1;
-    int top = -1;
-    for (int i = 0; i < box->m_F.Count(); ++i) {
-	if (box->m_F[i].BoundingBox().m_min.z > 0.5)
-	    top = i;
-    }
-    if (top < 0)
-	return 1;
-    box->DeleteFace(box->m_F[top], false);
-    if (!box->Compact())
 	return 1;
 
     for (int i = 0; i < box->m_E.Count(); ++i) {
@@ -1615,6 +1621,48 @@ check_boundary_chain()
 	}
     }
     return 1;
+}
+
+
+// Two open rims meet at one vertex. An edge incident to it can
+// be traced from its other end. An edge opposite it cannot.
+static int
+check_touching_boundaries()
+{
+    auto box = open_top_box(1.0);
+    if (!box)
+	return 1;
+    ON_Brep peer(*box);
+    if (!peer.Translate(ON_3dVector(1, 1, 0)))
+	return 1;
+    box->Append(peer);
+
+    ON_BrepVertex *joint = nullptr;
+    const ON_3dPoint corner(1, 1, 1);
+    for (int i = 0; i < box->m_V.Count(); ++i) {
+	ON_BrepVertex &v = box->m_V[i];
+	if (v.Point().DistanceTo(corner) > ON_ZERO_TOLERANCE)
+	    continue;
+	if (!joint)
+	    joint = &v;
+	else if (!box->CombineCoincidentVertices(*joint, v))
+	    return 1;
+    }
+    int traced = 0;
+    for (int i = 0; i < box->m_E.Count(); ++i) {
+	const ON_BrepEdge &edge = box->m_E[i];
+	if (edge.TrimCount() != 1)
+	    continue;
+	const bool incident = edge.Vertex(0) == joint || edge.Vertex(1) == joint;
+	std::set<int> chain;
+	const bool success = boolean_boundary_chain(*box, edge,
+	    [&](int index) { return chain.insert(index).second; });
+	if (success != incident || (success && (chain.size() != 3 || chain.count(i))))
+	    return 1;
+	if (success)
+	    ++traced;
+    }
+    return traced == 4 ? 0 : 1;
 }
 
 
@@ -1827,6 +1875,7 @@ main(int, char *argv[])
     failures += check_polygonal_rim();
     failures += check_divided_rim();
     failures += check_boundary_chain();
+    failures += check_touching_boundaries();
     failures += check_displaced_trim_ends();
     failures += check_partition_corner();
     failures += check_retraced_trim();
