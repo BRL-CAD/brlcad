@@ -3597,7 +3597,7 @@ get_face_intersection_curves(
 		    continue;
 		}
 
-		if (surf_tree2.Count() < brep2->m_F[j].m_si + 1)
+		if ((int)st2.size() < brep2->m_F[j].m_si + 1)
 		    continue;
 
 		// Possible enhancement: Some faces may share the same surface.
