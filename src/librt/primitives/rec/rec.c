@@ -191,6 +191,9 @@ static int
 rec_quadratic_roots(fastf_t roots[2], const struct rec_specific *rec,
 	const vect_t xlated, const vect_t dprime, const vect_t pprime)
 {
+    if (ZERO(dprime[X]) && ZERO(dprime[Y]))
+	return 0;
+
     fastf_t inverse_a = 1.0 /
 	(dprime[X] * dprime[X] + dprime[Y] * dprime[Y]);
     fastf_t b = 2.0 * (dprime[X] * pprime[X] +
@@ -758,36 +761,19 @@ rt_rec_vshot(struct soltab **stp, struct xray **rp, struct seg *segp, int n, str
 	VSUB2(xlated, rp[i]->r_pt, rec->rec_V);
 	MAT4X3VEC(pprime, rec->rec_SoR, xlated);
 
-	if (ZERO(dprime[X]) && ZERO(dprime[Y]))
-	    goto check_plates;
-
-	if (rec_quadratic_roots(roots, rec, xlated, dprime, pprime) != 2)
-	    goto check_plates;
-	k1 = roots[0];
-	k2 = roots[1];
-
-	/*
-	 * k1 and k2 are potential solutions to intersection with side.
-	 * See if they fall in range.
-	 */
-	VJOIN1(hitp->hit_vpriv, pprime, k1, dprime);	/* hit' */
-	if (hitp->hit_vpriv[Z] >= 0.0 && hitp->hit_vpriv[Z] <= 1.0) {
-	    hitp->hit_dist = k1;
-	    hitp->hit_surfno = REC_NORM_BODY;	/* compute N */
-	    hitp++;
-	}
-
-	VJOIN1(hitp->hit_vpriv, pprime, k2, dprime);		/* hit' */
-	if (hitp->hit_vpriv[Z] >= 0.0 && hitp->hit_vpriv[Z] <= 1.0) {
-	    hitp->hit_dist = k2;
-	    hitp->hit_surfno = REC_NORM_BODY;	/* compute N */
-	    hitp++;
+	int root_count = rec_quadratic_roots(roots, rec, xlated, dprime, pprime);
+	for (int root = 0; root < root_count; ++root) {
+	    VJOIN1(hitp->hit_vpriv, pprime, roots[root], dprime);
+	    if (hitp->hit_vpriv[Z] >= 0.0 && hitp->hit_vpriv[Z] <= 1.0) {
+		hitp->hit_dist = roots[root];
+		hitp->hit_surfno = REC_NORM_BODY;
+		hitp++;
+	    }
 	}
 
 	/*
 	 * Check for hitting the end plates.
 	 */
-    check_plates:
 	if (hitp < &hits[2]  &&  !ZERO(dprime[Z])) {
 	    /* 0 or 1 hits so far, this is worthwhile */
 	    k1 = -pprime[Z] / dprime[Z];	/* bottom plate */
@@ -810,29 +796,20 @@ rt_rec_vshot(struct soltab **stp, struct xray **rp, struct seg *segp, int n, str
 	    }
 	}
 
-	if (hitp != &hits[2]) {
-	    RT_REC_SEG_MISS(segp[i]);		/* MISS */
-	} else {
-	    segp[i].seg_stp = stp[i];
-
-	    if (hits[0].hit_dist < hits[1].hit_dist) {
-		/* entry is [0], exit is [1] */
-		VMOVE(segp[i].seg_in.hit_vpriv, hits[0].hit_vpriv);
-		segp[i].seg_in.hit_dist = hits[0].hit_dist;
-		segp[i].seg_in.hit_surfno = hits[0].hit_surfno;
-		VMOVE(segp[i].seg_out.hit_vpriv, hits[1].hit_vpriv);
-		segp[i].seg_out.hit_dist = hits[1].hit_dist;
-		segp[i].seg_out.hit_surfno = hits[1].hit_surfno;
-	    } else {
-		/* entry is [1], exit is [0] */
-		VMOVE(segp[i].seg_in.hit_vpriv, hits[1].hit_vpriv);
-		segp[i].seg_in.hit_dist = hits[1].hit_dist;
-		segp[i].seg_in.hit_surfno = hits[1].hit_surfno;
-		VMOVE(segp[i].seg_out.hit_vpriv, hits[0].hit_vpriv);
-		segp[i].seg_out.hit_dist = hits[0].hit_dist;
-		segp[i].seg_out.hit_surfno = hits[0].hit_surfno;
-	    }
+	/* Match rt_rec_shot's zero-thickness segment for a grazer. */
+	if (hitp == &hits[1]) {
+	    hits[1] = hits[0];
+	    hitp++;
 	}
+	if (hitp != &hits[2]) {
+	    RT_REC_SEG_MISS(segp[i]);
+	    continue;
+	}
+
+	const int entry = hits[0].hit_dist < hits[1].hit_dist ? 0 : 1;
+	segp[i].seg_stp = stp[i];
+	segp[i].seg_in = hits[entry];
+	segp[i].seg_out = hits[1 - entry];
     }
 }
 

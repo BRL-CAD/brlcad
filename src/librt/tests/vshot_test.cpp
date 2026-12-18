@@ -402,16 +402,20 @@ check_tgc_hits(struct rt_i *rtip, struct resource *resp)
     double shallow_in, shallow_out;
     const bool shallow_hit = scalar_outer_span(shallow_stp->st_meth,
 	shallow_stp, &shallow_ray, &ap, resp, shallow_in, shallow_out);
-    struct seg shallow_segment = {};
-    struct xray *shallow_ray_ptr = &shallow_ray;
-    shallow_stp->st_meth->ft_vshot(&shallow_stp, &shallow_ray_ptr,
-	&shallow_segment, 1, &ap);
+    struct xray tangent = shallow_ray;
+    VSET(tangent.r_pt, large_radius, center_distance, shallow_ray.r_pt[Z]);
+    struct soltab *rec_solids[] = {shallow_stp, shallow_stp};
+    struct xray *rec_rays[] = {&shallow_ray, &tangent};
+    struct seg rec_segments[2] = {};
+    shallow_stp->st_meth->ft_vshot(rec_solids, rec_rays, rec_segments, 2, &ap);
     if (!shallow_hit ||
+	!check_batch_span(shallow_stp, &shallow_ray, &ap, &rec_segments[0], 1) ||
+	!check_batch_span(shallow_stp, &tangent, &ap, &rec_segments[1], 1) ||
 	!NEAR_EQUAL(shallow_in, expected_shallow_in, RT_LEN_TOL) ||
-	!NEAR_EQUAL(shallow_segment.seg_in.hit_dist,
+	!NEAR_EQUAL(rec_segments[0].seg_in.hit_dist,
 	    expected_shallow_in, RT_LEN_TOL)) {
 	bu_log("REC shallow-root scalar entry %.17g, batch entry %.17g, expected %.17g\n",
-	    shallow_in, shallow_segment.seg_in.hit_dist,
+	    shallow_in, rec_segments[0].seg_in.hit_dist,
 	    expected_shallow_in);
 	shallow_stp->st_meth->ft_free(shallow_stp);
 	bu_free(shallow_stp, "vshot soltab");
