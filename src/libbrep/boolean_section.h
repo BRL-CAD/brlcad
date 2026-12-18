@@ -1004,6 +1004,31 @@ boolean_partition_corner(const ON_BrepTrim &source, bool last,
 }
 
 
+// At a partition vertex other incident edges can follow a different
+// lift. Require both arms of this corner to meet at the model vertex
+// and an independent face to locate the same point there.
+inline bool
+boolean_supported_trim_corner(const ON_BrepTrim &incoming,
+    const ON_BrepTrim &outgoing, double roundoff)
+{
+    const ON_BrepVertex *vertex = incoming.Vertex(1);
+    if (!vertex || outgoing.Vertex(0) != vertex || incoming.FaceIndexOf() != outgoing.FaceIndexOf() ||
+	!incoming.Edge() || !outgoing.Edge() || incoming.Edge() == outgoing.Edge())
+	return false;
+
+    const ON_3dPoint point = vertex->Point();
+    const ON_3dPoint lifted = boolean_lifted_trim_endpoint(incoming, true);
+    const double gap = lifted.DistanceTo(point);
+    if (!point.IsValid() || !lifted.IsValid() || gap > BN_TOL_DIST || gap > vertex->m_tolerance ||
+	lifted.DistanceTo(boolean_lifted_trim_endpoint(outgoing, false)) > roundoff ||
+	boolean_trim_edge_endpoint(incoming, *incoming.Edge(), true).DistanceTo(point) > roundoff ||
+	boolean_trim_edge_endpoint(outgoing, *outgoing.Edge(), false).DistanceTo(point) > roundoff)
+	return false;
+    return boolean_partition_corner(incoming, true, lifted, point, roundoff) ||
+	boolean_partition_corner(outgoing, false, lifted, point, roundoff);
+}
+
+
 // A coplanar union can move a whole side to a different parameter
 // chart. On two affine planes the directed model endpoints bound the
 // full straight span even when neither UV coordinate was preserved.

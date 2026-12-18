@@ -1880,9 +1880,21 @@ check_partition_corner()
 	    return 1;
 	}
     }
+    const ON_BrepTrim &next = box->m_T[box->NextTrim(b.m_trim_index)];
+    ON_BrepVertex &vertex = box->m_V[b.m_vi[1]];
+    vertex.m_tolerance = 0.0;
+    if (boolean_supported_trim_corner(b, next, roundoff))
+	return 1;
+    vertex.m_tolerance = shift.Length();
+    if (!boolean_supported_trim_corner(b, next, roundoff) ||
+	boolean_supported_trim_corner(b, a, roundoff))
+	return 1;
+
     // Even a matching pair of lifts must respect the model tolerance.
+    vertex.m_tolerance = 3.0 * shift.Length();
     const ON_3dPoint p = boolean_lifted_trim_endpoint(a, false);
     if (!surface->Translate(2.0 * shift) ||
+	boolean_supported_trim_corner(b, next, roundoff) ||
 	boolean_partition_corner(a, false, p, p + 3.0 * shift, roundoff))
 	return 1;
     return 0;

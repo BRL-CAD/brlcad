@@ -43369,7 +43369,7 @@ boolean_displaced_rim(ON_Brep &brep, const ON_BrepVertex &vertex,
 // A curved edge requires agreement over the full rational span.
 static bool
 boolean_rebuild_planar_trim(ON_Brep &brep, ON_BrepTrim &trim, int end,
-    const ON_2dPoint &target)
+    const ON_2dPoint &target, double tolerance = INTERSECTION_TOL)
 {
     std::unique_ptr<ON_Curve> old(pushup_boolean_trim_curve(trim.SurfaceOf(), trim));
     if (!old || old->IsClosed() || !trim.Edge())
@@ -43407,7 +43407,7 @@ boolean_rebuild_planar_trim(ON_Brep &brep, ON_BrepTrim &trim, int end,
     uv[end] = target;
     std::unique_ptr<ON_LineCurve> line(new ON_LineCurve(uv[0], uv[1]));
     if (!line->IsValid() || !line->SetDomain(trim.Domain().Min(), trim.Domain().Max()) ||
-	!boolean_planar_spans_agree(trim, *line))
+	!boolean_planar_spans_agree(trim, *line, tolerance))
 	return false;
     return trim.ChangeTrimCurve(brep.AddTrimCurve(line.release()));
 }
@@ -43415,8 +43415,9 @@ boolean_rebuild_planar_trim(ON_Brep &brep, ON_BrepTrim &trim, int end,
 
 // A previous cut may leave a planar loop inside the original tolerance
 // but outside the precision of the next section. The same vertex then
-// produces two different hits on the adjacent faces. Only move a trim
-// corner when every incident edge and a trim on each agree on the vertex.
+// produces two different hits on adjacent faces. Prefer agreement on
+// every incident edge. At a partition, allow only the measured corner
+// displacement corroborated by the two model edges and a neighboring face.
 static std::unique_ptr<ON_Brep>
 boolean_refine_planar_corners(const ON_Brep &solid)
 {
@@ -43432,13 +43433,18 @@ boolean_refine_planar_corners(const ON_Brep &solid)
 	    continue;
 	const ON_3dPoint point = vertex->Point();
 	const double gap = boolean_lifted_trim_endpoint(trim, true).DistanceTo(point);
-	if (gap <= BOOLEAN_REFINED_SSI_TOL || gap > INTERSECTION_TOL ||
-	    !boolean_anchored_corner(solid, *vertex, roundoff, BOOLEAN_REFINED_SSI_TOL))
+	if (gap <= BOOLEAN_REFINED_SSI_TOL || gap > BN_TOL_DIST)
 	    continue;
 	const int next = solid.NextTrim(i);
 	if (next < 0 || next == i)
 	    continue;
 	const ON_BrepTrim &other = solid.m_T[next];
+	double limit = INTERSECTION_TOL;
+	if (gap > limit || !boolean_anchored_corner(solid, *vertex, roundoff, BOOLEAN_REFINED_SSI_TOL)) {
+	    if (!boolean_supported_trim_corner(trim, other, roundoff))
+		continue;
+	    limit = std::min(BN_TOL_DIST, std::max(limit, gap + roundoff));
+	}
 	AffinePlanarSurface map;
 	ON_2dPoint uv;
 	if (!other.Edge() || other.Degree() != 1 || other.SpanCount() != 1 ||
@@ -43446,12 +43452,12 @@ boolean_refine_planar_corners(const ON_Brep &solid)
 	    !map.ParametersAt(point, uv) || !map.m_u_domain.Includes(uv.x) ||
 	    !map.m_v_domain.Includes(uv.y) ||
 	    trim.SurfaceOf()->PointAt(uv.x, uv.y).DistanceTo(point) > roundoff ||
-	    !boolean_planar_spans_agree(trim, trim) || !boolean_planar_spans_agree(other, other))
+	    !boolean_planar_spans_agree(trim, trim, limit) || !boolean_planar_spans_agree(other, other, limit))
 	    continue;
 	if (!result)
 	    result.reset(new ON_Brep(solid));
-	if (!boolean_rebuild_planar_trim(*result, result->m_T[i], 1, uv) ||
-	    !boolean_rebuild_planar_trim(*result, result->m_T[next], 0, uv))
+	if (!boolean_rebuild_planar_trim(*result, result->m_T[i], 1, uv, limit) ||
+	    !boolean_rebuild_planar_trim(*result, result->m_T[next], 0, uv, limit))
 	    return nullptr;
     }
     if (result) {
