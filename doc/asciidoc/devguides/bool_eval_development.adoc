@@ -1094,7 +1094,9 @@ An `unknown` label indicates missing construction history. Avoid inferring owner
 Only the diagnostic operand attributes retain these records.
 
 The `ruled` column explains the shared-wall test.
-`chord_order` and `bisector_order` identify a successful projection.
+`chord_order` and `bisector_order` identify a successful projection with parallel rail planes.
+`projected_order` means that two projections order the rails in the same direction and the rulings in opposite directions.
+This excludes a second crossing outside the shared rectangle even if the rail planes differ.
 `domains` means the parameter rectangles lack a common area. Check for a periodic seam.
 `position`, `isocurve`, `rail` and `weights` indicate problems comparing the common sections.
 `shape`, `chord`, `control`, `height`, `order` and `rise` identify failed conditions for ruling out additional crossings.

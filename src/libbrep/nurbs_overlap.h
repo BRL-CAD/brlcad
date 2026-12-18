@@ -375,6 +375,41 @@ reflected_strip_plane(const ON_NurbsSurface &a, const ON_NurbsSurface &b,
 }
 
 
+// Positive rational weights preserve strict ordering of the controls
+// in a scalar projection. Order every rail in both projections and
+// every ruling in opposite directions. For any two parameter pairs,
+// one projection then orders the changes in u and v in the same
+// direction. For points on different patches compare through a point
+// of the shared rectangle between them in both coordinates.
+inline bool
+ordered_ruled_projections(const ON_NurbsSurface &a, const ON_NurbsSurface &b,
+    const ON_3dVector &along, const ON_3dVector &rise, double roundoff)
+{
+    ON_3dVector plus = along + rise, minus = along - rise;
+    if (!plus.Unitize() || !minus.Unitize())
+	return false;
+    for (const auto *wall : {&a, &b}) {
+	ON_3dPoint p[2], previous[2];
+	for (int i = 0; i < wall->CVCount(0); ++i) {
+	    for (int end : {0, 1}) {
+		if (!wall->GetCV(i, end, p[end]))
+		    return false;
+		if (i) {
+		    const ON_3dVector step = p[end] - previous[end];
+		    if (!(step * plus > roundoff && step * minus > roundoff))
+			return false;
+		}
+		previous[end] = p[end];
+	    }
+	    const ON_3dVector ruling = p[1] - p[0];
+	    if (!(ruling * plus > roundoff && ruling * minus < -roundoff))
+		return false;
+	}
+    }
+    return true;
+}
+
+
 // Boolean trims can leave different rectangles of one ruled wall.
 // Certify its shared area and exclude additional, transverse crossings
 // outside that rectangle before treating the two supports as one.
@@ -486,9 +521,18 @@ coincident_ruled_patches(const ON_NurbsSurface &a, const ON_NurbsSurface &b,
 	if (!normal.Unitize())
 	    return result(false, "rail");
     }
-    for (const auto &offset : offsets)
-	if (std::fabs(normal * offset) > roundoff)
-	    return result(false, "height");
+    for (const auto &offset : offsets) {
+	if (std::fabs(normal * offset) <= roundoff)
+	    continue;
+	// The rails can be ordered even if their planes differ.
+	// Retain the original rail equality and weight requirements.
+	ON_3dVector rise = rulings[0] + rulings[1];
+	if (rise.Unitize() &&
+	    ((ordered_along_chord && ordered_ruled_projections(a, b, chord, rise, roundoff)) ||
+	     (ordered_along_bisector && ordered_ruled_projections(a, b, bisector, rise, roundoff))))
+	    return result(true, "projected_order");
+	return result(false, "height");
+    }
     // Each end of the common interval has its own error bound.
     for (const auto &ruling : rulings)
 	if (std::fabs(normal * ruling) <= 2.0 * roundoff)

@@ -992,10 +992,16 @@ check_straight_rail_overlap()
 	bu_log("Missed a ruled overlap with a straight first rail\n");
 	return 1;
     }
-    // The common rectangle still matches, but neither plane normal
-    // is now perpendicular to the controls of the other rail.
-    if (!wall.SetCV(1, 0, ON_3dPoint(0.25, 0.0, 1.0)) || !matches(false)) {
-	bu_log("Accepted nonparallel section planes in a ruled overlap\n");
+    // Neither plane normal is now perpendicular to both rows.
+    // Both projections still order this patch and its restriction.
+    if (!wall.SetCV(1, 0, ON_3dPoint(0.25, 0.0, 1.0)) || !matches(true)) {
+	bu_log("Missed ordered nonparallel rails on a restricted wall\n");
+	return 1;
+    }
+    // The shared rectangle still matches and the rails still rise
+    // along Z, but the last ruling runs in the opposite direction.
+    if (!wall.SetCV(2, 1, ON_3dPoint(-1.0, -1.0, 2.0)) || !matches(false)) {
+	bu_log("Accepted a reversing ruling beyond the shared rectangle\n");
 	return 1;
     }
     return 0;
