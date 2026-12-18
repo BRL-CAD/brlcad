@@ -34697,25 +34697,12 @@ repair_boolean_source_edge_endpoint_spike(
     repaired_single_trim.m_type = ON_BrepTrim::mated;
     repaired_survivor_trim.m_type = ON_BrepTrim::mated;
 
-    ON_wString validation_text;
-    ON_TextLog validation_log(validation_text);
-    const bool compacted = repaired.Compact();
-    if (compacted) {
-	repaired.SetTrimBoundingBoxes(false);
-    }
-    const bool trim_iso_flags_set = compacted && repaired.SetTrimIsoFlags();
-    const bool trim_types_set = trim_iso_flags_set &&
-	repaired.SetTrimTypeFlags(false);
-    const bool vertex_tolerances_set = trim_types_set &&
-	repaired.SetVertexTolerances(false);
-    const bool edge_tolerances_set = vertex_tolerances_set &&
-	set_boolean_edge_tolerances(&repaired);
-    const bool trim_tolerances_set = edge_tolerances_set &&
-	set_boolean_trim_tolerances(&repaired);
-    const bool valid = trim_tolerances_set && repaired.IsValid(&validation_log);
-    const int naked_after = boolean_active_naked_edge_count(&repaired);
-    if (!valid || naked_before < 3 || naked_after != naked_before - 3 ||
-	repaired.m_E.Count() != edge_count_before - 2 ||
+    // Earlier repairs can leave deleted slots in the working shell.
+    // Compaction then removes more than this spike accounts for. Check
+    // that invariant before measuring tolerances on the whole shell.
+    if (!repaired.Compact())
+	return skipped("could not compact the repaired shell");
+    if (repaired.m_E.Count() != edge_count_before - 2 ||
 	repaired.m_T.Count() != trim_count_before - 1 ||
 	repaired.m_F.Count() != face_count_before ||
 	repaired.m_L.Count() != loop_count_before ||
@@ -34723,14 +34710,33 @@ repair_boolean_source_edge_endpoint_spike(
 	repaired.m_V.Count() != vertex_count_before - merged_vertices)
     {
 	if (DEBUG_BREP_BOOLEAN) {
+	    bu_log("Boolean endpoint spike on edges %d/%d/%d skipped after "
+		"compaction: edges %d -> %d, trims %d -> %d, vertices %d -> %d "
+		"(expected %d).\n", single_use.m_edge_index, residual_use.m_edge_index,
+		survivor_use.m_edge_index, edge_count_before, repaired.m_E.Count(),
+		trim_count_before, repaired.m_T.Count(), vertex_count_before,
+		repaired.m_V.Count(), vertex_count_before - merged_vertices);
+	}
+	return SHARED_SSI_EDGE_REPAIR_SKIPPED;
+    }
+
+    repaired.SetTrimBoundingBoxes(false);
+    if (!repaired.SetTrimIsoFlags() || !repaired.SetTrimTypeFlags(false))
+	return skipped("could not update trim flags");
+    const int naked_after = boolean_active_naked_edge_count(&repaired);
+    if (naked_before < 3 || naked_after != naked_before - 3)
+	return skipped("collapse did not remove exactly three naked edges");
+
+    ON_wString validation_text;
+    ON_TextLog validation_log(validation_text);
+    if (!repaired.SetVertexTolerances(false) ||
+	!set_boolean_edge_tolerances(&repaired) ||
+	!set_boolean_trim_tolerances(&repaired) ||
+	!repaired.IsValid(&validation_log))
+    {
+	if (DEBUG_BREP_BOOLEAN) {
 	    const ON_String message(validation_text);
-	    bu_log("Boolean source-edge endpoint spike rolled back: valid %d, "
-		"naked %d -> %d, edges %d -> %d, trims %d -> %d, "
-		"vertices %d -> %d (expected %d)%s%s.\n", valid,
-		naked_before, naked_after, edge_count_before,
-		repaired.m_E.Count(), trim_count_before, repaired.m_T.Count(),
-		vertex_count_before, repaired.m_V.Count(),
-		vertex_count_before - merged_vertices,
+	    bu_log("Boolean source-edge endpoint spike failed validation%s%s.\n",
 		message.Array() && message.Array()[0] ? ": " : "",
 		message.Array() ? message.Array() : "");
 	}
