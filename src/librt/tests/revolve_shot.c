@@ -19,12 +19,16 @@
 
 #define REVOLVE_BENCH_RAYS 1000000
 #define REVOLVE_BENCH_GRID_SIDE 1000
+#define REVOLVE_BENCH_STACKED_CIRCLES 32
+#define REVOLVE_BENCH_MAX_VERTICES (2 * REVOLVE_BENCH_STACKED_CIRCLES)
+#define REVOLVE_BENCH_MAX_SEGMENTS REVOLVE_BENCH_STACKED_CIRCLES
+#define REVOLVE_BENCH_CIRCLE_SPACING 5.0
 
 
 static int
 benchmark_profile(const char *profile_name, int population)
 {
-    point2d_t vertices[9] = {
+    point2d_t vertices[REVOLVE_BENCH_MAX_VERTICES] = {
 	{7.0, -2.0}, {7.0, 2.0}, {3.0, 2.0}, {3.0, -2.0}
     };
     struct line_seg lines[4] = {
@@ -38,6 +42,7 @@ benchmark_profile(const char *profile_name, int population)
 	{CURVE_CARC_MAGIC, 2, 0, 2.0, 0, 0, -1}
     };
     struct carc_seg circle = {CURVE_CARC_MAGIC, 0, 1, -1.0, 0, 0, -1};
+    struct carc_seg stacked_circles[REVOLVE_BENCH_STACKED_CIRCLES] = {{0}};
     int nurb_controls[9] = {0, 1, 2, 3, 4, 5, 6, 7, 8};
     fastf_t nurb_knots[12] = {
 	0.0, 0.0, 0.0, 0.25, 0.25, 0.5,
@@ -45,8 +50,8 @@ benchmark_profile(const char *profile_name, int population)
     };
     fastf_t nurb_weights[9] = {0.0};
     struct nurb_seg nurb = {0};
-    void *segments[4] = {NULL, NULL, NULL, NULL};
-    int reverse[4] = {0, 0, 0, 0};
+    void *segments[REVOLVE_BENCH_MAX_SEGMENTS] = {NULL};
+    int reverse[REVOLVE_BENCH_MAX_SEGMENTS] = {0};
     struct rt_sketch_internal sketch = {0};
     struct rt_revolve_internal revolve = {0};
     struct rt_tor_internal tor = {0};
@@ -107,6 +112,27 @@ benchmark_profile(const char *profile_name, int population)
 	segments[0] = &nurb;
 	sketch.vert_count = 9;
 	sketch.curve.count = 1;
+    } else if (BU_STR_EQUAL(profile_name, "stacked")) {
+	/* Disjoint profile islands expose work that should scale with spans near
+	 * a ray rather than every span in the complete sketch. */
+	for (size_t circle_index = 0;
+		circle_index < REVOLVE_BENCH_STACKED_CIRCLES;
+		++circle_index) {
+	    const size_t vertex_index = 2 * circle_index;
+	    const fastf_t height = REVOLVE_BENCH_CIRCLE_SPACING *
+		((fastf_t)circle_index -
+		 0.5 * (REVOLVE_BENCH_STACKED_CIRCLES - 1));
+	    V2SET(vertices[vertex_index], 7.0, height);
+	    V2SET(vertices[vertex_index + 1], 5.0, height);
+	    stacked_circles[circle_index].magic = CURVE_CARC_MAGIC;
+	    stacked_circles[circle_index].start = (int)vertex_index;
+	    stacked_circles[circle_index].end = (int)vertex_index + 1;
+	    stacked_circles[circle_index].radius = -1.0;
+	    stacked_circles[circle_index].center_is_left = -1;
+	    segments[circle_index] = &stacked_circles[circle_index];
+	}
+	sketch.vert_count = REVOLVE_BENCH_MAX_VERTICES;
+	sketch.curve.count = REVOLVE_BENCH_STACKED_CIRCLES;
     } else if (BU_STR_EQUAL(profile_name, "tor")) {
 	object_id = ID_TOR;
     } else {
@@ -164,7 +190,9 @@ benchmark_profile(const char *profile_name, int population)
 	ray.magic = RT_RAY_MAGIC;
 	const int hit_heavy = population == 1;
 	const fastf_t y_extent = hit_heavy ? 5.8 : 16.0;
-	const fastf_t z_extent = hit_heavy ? 3.8 : 6.0;
+	const fastf_t z_extent = BU_STR_EQUAL(profile_name, "stacked") ?
+	    REVOLVE_BENCH_CIRCLE_SPACING * REVOLVE_BENCH_STACKED_CIRCLES :
+	    (hit_heavy ? 3.8 : 6.0);
 	VSET(ray.r_pt, -10.0,
 	    y_extent * ((y_index + 0.5) / REVOLVE_BENCH_GRID_SIDE - 0.5),
 	    z_extent * ((z_index + 0.5) / REVOLVE_BENCH_GRID_SIDE - 0.5));

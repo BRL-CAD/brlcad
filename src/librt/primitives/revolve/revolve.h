@@ -42,6 +42,14 @@ struct revolve_conic {
 };
 
 
+struct revolve_span_bounds {
+    fastf_t minimum_radius;
+    fastf_t maximum_radius;
+    fastf_t minimum_height;
+    fastf_t maximum_height;
+};
+
+
 struct revolve_specific {
     point_t		v3d;	/**< @brief vertex in 3d space  */
     vect_t		zUnit;	/**< @brief revolve axis in 3d space, y axis */
@@ -52,6 +60,7 @@ struct revolve_specific {
     char		*sketch_name;	/**< @brief name of sketch */
     struct rt_sketch_internal *skt;	/**< @brief pointer to sketch */
     struct rt_sketch_bezier_curve *curves; /**< @brief prepared profile spans */
+    struct revolve_span_bounds **span_bounds; /**< @brief span control hulls */
     struct revolve_conic *conics; /**< @brief prepared circular segments */
     int			*ends;	/**< @brief indices of points at end of continuous path */
     fastf_t		bounds[4];	/**< @brief 2D sketch bounds  */

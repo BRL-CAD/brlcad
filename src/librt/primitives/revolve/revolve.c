@@ -679,6 +679,112 @@ revolve_conic_fraction(fastf_t *fraction, const struct revolve_conic *conic,
 }
 
 
+static void
+revolve_prepare_span_bounds(struct revolve_span_bounds *bounds,
+    const struct rt_sketch_bezier_span *span)
+{
+    fastf_t minimum_radial_coordinate = INFINITY;
+    fastf_t maximum_radial_coordinate = -INFINITY;
+
+    bounds->minimum_height = INFINITY;
+    bounds->maximum_height = -INFINITY;
+    for (int control_index = 0; control_index <= span->degree;
+	    ++control_index) {
+	minimum_radial_coordinate = FMIN(minimum_radial_coordinate,
+	    span->ctl_points[control_index][X]);
+	maximum_radial_coordinate = FMAX(maximum_radial_coordinate,
+	    span->ctl_points[control_index][X]);
+	bounds->minimum_height = FMIN(bounds->minimum_height,
+	    span->ctl_points[control_index][Y]);
+	bounds->maximum_height = FMAX(bounds->maximum_height,
+	    span->ctl_points[control_index][Y]);
+    }
+    bounds->minimum_radius =
+	minimum_radial_coordinate <= 0.0 && maximum_radial_coordinate >= 0.0 ?
+	0.0 : FMIN(fabs(minimum_radial_coordinate),
+	    fabs(maximum_radial_coordinate));
+    bounds->maximum_radius = FMAX(fabs(minimum_radial_coordinate),
+	fabs(maximum_radial_coordinate));
+}
+
+
+/* A positive-weight rational Bezier remains inside its control hull.  Its
+ * revolved span is therefore contained by the hull's axial slab and radial
+ * annulus.  Reject only rays whose complete passage through that slab misses
+ * the annulus; sweep-angle clipping is deliberately left to the exact solve. */
+static int
+revolve_ray_misses_span(const struct revolve_span_bounds *bounds,
+    const point_t ray_start, const vect_t ray_direction,
+    fastf_t distance_tolerance)
+{
+    const fastf_t minimum_height =
+	bounds->minimum_height - distance_tolerance;
+    const fastf_t maximum_height =
+	bounds->maximum_height + distance_tolerance;
+    const fastf_t minimum_radius = FMAX(0.0,
+	bounds->minimum_radius - distance_tolerance);
+    const fastf_t maximum_radius =
+	bounds->maximum_radius + distance_tolerance;
+
+    if (fabs(ray_direction[Z]) <= RT_DOT_TOL)
+	return ray_start[Z] < minimum_height ||
+	    ray_start[Z] > maximum_height;
+
+    fastf_t first_distance =
+	(minimum_height - ray_start[Z]) / ray_direction[Z];
+    fastf_t second_distance =
+	(maximum_height - ray_start[Z]) / ray_direction[Z];
+    if (first_distance > second_distance) {
+	const fastf_t swap = first_distance;
+	first_distance = second_distance;
+	second_distance = swap;
+    }
+
+    const fastf_t first_radius = hypot(
+	ray_start[X] + first_distance * ray_direction[X],
+	ray_start[Y] + first_distance * ray_direction[Y]);
+    const fastf_t second_radius = hypot(
+	ray_start[X] + second_distance * ray_direction[X],
+	ray_start[Y] + second_distance * ray_direction[Y]);
+    const fastf_t radial_direction_squared =
+	ray_direction[X] * ray_direction[X] +
+	ray_direction[Y] * ray_direction[Y];
+    fastf_t closest_distance = first_distance;
+    if (radial_direction_squared > SMALL_FASTF) {
+	closest_distance = -(
+	    ray_start[X] * ray_direction[X] +
+	    ray_start[Y] * ray_direction[Y]) /
+	    radial_direction_squared;
+	closest_distance = FMAX(first_distance,
+	    FMIN(second_distance, closest_distance));
+    }
+    const fastf_t closest_radius = hypot(
+	ray_start[X] + closest_distance * ray_direction[X],
+	ray_start[Y] + closest_distance * ray_direction[Y]);
+    if (!isfinite(first_radius) || !isfinite(second_radius) ||
+	!isfinite(closest_radius) || !isfinite(maximum_radius))
+	return 0;
+
+    fastf_t arithmetic_scale = FMAX(1.0, maximum_radius);
+    arithmetic_scale = FMAX(arithmetic_scale, fabs(ray_start[X]));
+    arithmetic_scale = FMAX(arithmetic_scale, fabs(ray_start[Y]));
+    arithmetic_scale = FMAX(arithmetic_scale,
+	fabs(first_distance * ray_direction[X]));
+    arithmetic_scale = FMAX(arithmetic_scale,
+	fabs(first_distance * ray_direction[Y]));
+    arithmetic_scale = FMAX(arithmetic_scale,
+	fabs(second_distance * ray_direction[X]));
+    arithmetic_scale = FMAX(arithmetic_scale,
+	fabs(second_distance * ray_direction[Y]));
+    const fastf_t arithmetic_tolerance =
+	64.0 * DBL_EPSILON * arithmetic_scale;
+
+    return FMAX(first_radius, second_radius) + arithmetic_tolerance <
+	minimum_radius ||
+	closest_radius > maximum_radius + arithmetic_tolerance;
+}
+
+
 /* Intersect an exact circular profile as a sphere or torus implicit.  After
  * scaling the torus major radius to one, substitution of the ray into
  *
@@ -832,18 +938,31 @@ revolve_curve_hits(struct hit *hits, size_t *hit_count,
 {
     const struct rt_sketch_bezier_curve *curve =
 	&revolve->curves[segment_index];
-    if (revolve->conics[segment_index].valid &&
-	(fabs(ray_direction[Z]) > RT_DOT_TOL ||
-	 fabs(revolve->conics[segment_index].center[X]) <=
-	 distance_tolerance)) {
-	const int conic_result = revolve_conic_hits(hits, hit_count, revolve,
-	    segment_index, ray_start, ray_direction, distance_tolerance);
-	if (conic_result <= 0)
-	    return conic_result;
+    if (revolve->conics[segment_index].valid) {
+	size_t span_index = 0;
+	while (span_index < curve->count && revolve_ray_misses_span(
+		&revolve->span_bounds[segment_index][span_index],
+		ray_start, ray_direction, distance_tolerance))
+	    ++span_index;
+	if (span_index == curve->count)
+	    return 0;
+	if (fabs(ray_direction[Z]) > RT_DOT_TOL ||
+	    fabs(revolve->conics[segment_index].center[X]) <=
+	    distance_tolerance) {
+	    const int conic_result = revolve_conic_hits(hits, hit_count,
+		revolve, segment_index, ray_start, ray_direction,
+		distance_tolerance);
+	    if (conic_result <= 0)
+		return conic_result;
+	}
     }
 
     for (size_t span_index = 0; span_index < curve->count; ++span_index) {
 	const struct rt_sketch_bezier_span *span = &curve->spans[span_index];
+	if (revolve_ray_misses_span(
+		&revolve->span_bounds[segment_index][span_index],
+		ray_start, ray_direction, distance_tolerance))
+	    continue;
 	fastf_t parameters[MAX_HITS];
 	fastf_t inline_work[3 * (REVOLVE_ROOT_INLINE_DEGREE + 1)];
 	fastf_t *evaluate_work = inline_work;
@@ -1013,6 +1132,11 @@ revolve_profile_contains(const struct revolve_specific *revolve,
 	for (size_t span_index = 0; span_index < curve->count; ++span_index) {
 	    const struct rt_sketch_bezier_span *span =
 		&curve->spans[span_index];
+	    const struct revolve_span_bounds *bounds =
+		&revolve->span_bounds[curve_index][span_index];
+	    if (point[Y] < bounds->minimum_height - distance_tolerance ||
+		point[Y] > bounds->maximum_height + distance_tolerance)
+		continue;
 	    fastf_t inline_controls[REVOLVE_ROOT_INLINE_DEGREE + 1];
 	    fastf_t inline_evaluate[3 *
 		(REVOLVE_ROOT_INLINE_DEGREE + 1)];
@@ -1535,6 +1659,7 @@ rt_revolve_prep(struct soltab *stp, struct rt_db_internal *ip, struct rt_i *rtip
     stp->st_specific = (void *)rev;
     rev->skt = NULL;
     rev->curves = NULL;
+    rev->span_bounds = NULL;
     rev->conics = NULL;
     rev->ends = NULL;
     rev->sketch_name = NULL;
@@ -1554,6 +1679,9 @@ rt_revolve_prep(struct soltab *stp, struct rt_db_internal *ip, struct rt_i *rtip
     rev->curves = (struct rt_sketch_bezier_curve *)bu_calloc(
 	rev->skt->curve.count, sizeof(struct rt_sketch_bezier_curve),
 	"revolve Bezier curves");
+    rev->span_bounds = (struct revolve_span_bounds **)bu_calloc(
+	rev->skt->curve.count, sizeof(struct revolve_span_bounds *),
+	"revolve span bounds");
     rev->conics = (struct revolve_conic *)bu_calloc(
 	rev->skt->curve.count, sizeof(struct revolve_conic),
 	"revolve conics");
@@ -1562,6 +1690,13 @@ rt_revolve_prep(struct soltab *stp, struct rt_db_internal *ip, struct rt_i *rtip
 	    rt_revolve_free(stp);
 	    return -1;
 	}
+	rev->span_bounds[i] = (struct revolve_span_bounds *)bu_calloc(
+	    rev->curves[i].count, sizeof(struct revolve_span_bounds),
+	    "revolve span bounds");
+	for (size_t span_index = 0;
+		span_index < rev->curves[i].count; ++span_index)
+	    revolve_prepare_span_bounds(&rev->span_bounds[i][span_index],
+		&rev->curves[i].spans[span_index]);
 	const uint32_t *magic =
 	    (const uint32_t *)rev->skt->curve.segment[i];
 	if (*magic == CURVE_CARC_MAGIC) {
@@ -2266,6 +2401,16 @@ rt_revolve_free(struct soltab *stp)
 		++segment_index)
 	    rt_sketch_bezier_curve_free(&revolve->curves[segment_index]);
 	bu_free(revolve->curves, "revolve Bezier curves");
+    }
+    if (revolve->span_bounds) {
+	for (size_t segment_index = 0;
+		revolve->skt && segment_index < revolve->skt->curve.count;
+		++segment_index) {
+	    if (revolve->span_bounds[segment_index])
+		bu_free(revolve->span_bounds[segment_index],
+		    "revolve span bounds");
+	}
+	bu_free(revolve->span_bounds, "revolve span bounds");
     }
     if (revolve->conics)
 	bu_free(revolve->conics, "revolve conics");
