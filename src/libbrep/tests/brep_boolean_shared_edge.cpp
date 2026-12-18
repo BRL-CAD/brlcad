@@ -1481,26 +1481,40 @@ check_bezier_lift()
 	if (!trim.SetCV(i, ON_4dPoint(w * (2.0 * f - 1.0), w * (2.0 + f*f), 0, w)))
 	    return 1;
     }
-    for (int direction = 0; direction < 2; ++direction) {
-	if (direction && (!trim.Reverse() || !wall.Transpose() || !trim.SwapCoordinates(0, 1)))
-	    return 1;
-	const auto model = boolean_bezier_lift(wall, trim);
-	if (!model || model->Domain() != trim.Domain() || model->SpanCount() != 1)
-	    return 1;
+    const auto matches = [&](const std::unique_ptr<ON_NurbsCurve> &model) {
+	if (!model || model->Domain() != trim.Domain() || model->SpanCount() != trim.SpanCount())
+	    return false;
 	// Compare more than twice the degree, including both knots.
-	const int steps = 2 * model->Degree();
+	const int steps = 2 * model->Degree() * model->SpanCount();
 	for (int i = 0; i <= steps; ++i) {
 	    const double t = trim.Domain().ParameterAt(static_cast<double>(i) / steps);
 	    const ON_3dPoint uv = trim.PointAt(t);
 	    if (wall.PointAt(uv.x, uv.y).DistanceTo(model->PointAt(t)) > ON_ZERO_TOLERANCE) {
 		bu_log("Bezier lift lost the trim parameter at %g\n", t);
-		return 1;
+		return false;
 	    }
 	}
+	return true;
+    };
+    for (int direction = 0; direction < 2; ++direction) {
+	if (direction && (!trim.Reverse() || !wall.Transpose() || !trim.SwapCoordinates(0, 1)))
+	    return 1;
+	if (!matches(boolean_bezier_lift(wall, trim)))
+	    return 1;
     }
-    // An interior knot needs a piecewise composition.
-    if (!trim.InsertKnot(trim.Domain().Mid(), 1) || boolean_bezier_lift(wall, trim))
+    // The reversed trim crosses a patch boundary. Only a matching
+    // trim knot allows both arcs to be lifted without extrapolation.
+    const double split = trim.Domain().Mid();
+    const int controls = 1 + 2 * trim.Degree() * (wall.Degree(0) + wall.Degree(1));
+    if (!wall.InsertKnot(1, trim.PointAt(split).y, 1) ||
+	boolean_piecewise_trim_lift(wall, trim, controls) ||
+	!trim.InsertKnot(split, trim.Degree()) || boolean_bezier_lift(wall, trim) ||
+	boolean_piecewise_trim_lift(wall, trim, controls - 1) ||
+	!matches(boolean_piecewise_trim_lift(wall, trim, controls)))
+    {
+	bu_log("Piecewise trim lift did not respect the patch boundary or control budget.\n");
 	return 1;
+    }
     return 0;
 }
 

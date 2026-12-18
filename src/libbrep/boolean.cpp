@@ -34193,6 +34193,20 @@ boolean_parameter_curve_follows_edge(
 	return false;
     }
 
+    // Chord error alone can disqualify an accurate fitted trim. Only
+    // retry failed sampled lifts, within the original sampling budget.
+    if (maximum_distance > tolerance && ON_PolylineCurve::Cast(lifted_curve.get()) &&
+	parameter_curve->Degree() > 1 && edge.Degree() > 1)
+    {
+	auto exact = boolean_piecewise_trim_lift(*surface, *parameter_curve,
+	    BOOLEAN_TOLERANCE_TARGET_SAMPLES);
+	if (exact) {
+	    BooleanCurveProjection projection(*exact);
+	    maximum_distance = 0.0;
+	    if (!measure_boolean_curve_separation(projection, edge_projection, maximum_distance))
+		return false;
+	}
+    }
     if (DEBUG_BREP_BOOLEAN && maximum_distance > tolerance) {
 	bu_log("Boolean parameter-curve residual %.17g exceeds tolerance %.17g.\n",
 	    maximum_distance, tolerance);

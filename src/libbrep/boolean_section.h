@@ -613,6 +613,67 @@ boolean_bezier_lift(const ON_Surface &surface, const ON_Curve &trim)
 }
 
 
+// A trim knot may also be a patch boundary. Select a candidate patch
+// at the span midpoint, then let boolean_bezier_lift verify containment
+// of the whole control polygon. Never extrapolate across a surface knot.
+inline std::unique_ptr<ON_NurbsCurve>
+boolean_piecewise_trim_lift(const ON_Surface &surface, const ON_Curve &trim,
+    int control_budget)
+{
+    const auto *s = ON_NurbsSurface::Cast(&surface);
+    ON_NurbsCurve uv;
+    if (!s || trim.GetNurbForm(uv) != 1 || !uv.IsValid() || uv.Dimension() != 2)
+	return nullptr;
+    const int spans = uv.SpanCount();
+    const int degree_sum = s->Degree(0) + s->Degree(1);
+    if (spans < 1 || degree_sum < 2 || uv.Degree() > (control_budget - 1) / spans / degree_sum)
+	return nullptr;
+
+    std::unique_ptr<ON_NurbsCurve> model;
+    for (int i = 0; i <= uv.CVCount() - uv.Order(); ++i) {
+	const int end = i + uv.Degree();
+	const ON_Interval domain(uv.Knot(end - 1), uv.Knot(end));
+	if (!domain.IsIncreasing())
+	    continue;
+	ON_BezierCurve arc;
+	if (!uv.ConvertSpanToBezier(i, arc))
+	    return nullptr;
+	ON_NurbsCurve piece(arc);
+	if (!piece.SetDomain(domain.Min(), domain.Max()))
+	    return nullptr;
+
+	const ON_3dPoint mid = piece.PointAt(domain.Mid());
+	int span[2];
+	ON_Interval bounds[2];
+	for (int d : {0, 1}) {
+	    span[d] = ON_NurbsSpanIndex(s->Order(d), s->CVCount(d), s->Knot(d), mid[d], 1, 0);
+	    if (span[d] < 0 || span[d] + s->Order(d) > s->CVCount(d))
+		return nullptr;
+	    const int knot = span[d] + s->Degree(d);
+	    bounds[d].Set(s->Knot(d, knot - 1), s->Knot(d, knot));
+	}
+	ON_BezierSurface local;
+	if (!s->ConvertSpanToBezier(span[0], span[1], local))
+	    return nullptr;
+	ON_NurbsSurface patch(local);
+	for (int d : {0, 1}) {
+	    if (!patch.SetDomain(d, bounds[d].Min(), bounds[d].Max()))
+		return nullptr;
+	}
+	auto lifted = boolean_bezier_lift(patch, piece);
+	if (!lifted)
+	    return nullptr;
+	if (!model)
+	    model = std::move(lifted);
+	else if (!model->Append(*lifted))
+	    return nullptr;
+    }
+    if (!model || !model->IsValid() || model->SpanCount() != spans)
+	return nullptr;
+    return model;
+}
+
+
 // A split at a contact can trace A-B-A on the same face. Only
 // single straight spans with the same two UV endpoints prove that
 // the return encloses no area. Check their lifts as well, since a
