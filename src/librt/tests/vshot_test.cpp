@@ -586,6 +586,46 @@ check_tgc_hits(struct rt_i *rtip, struct resource *resp)
 }
 
 
+static int
+check_tor_hits(struct rt_i *rtip, struct resource *resp)
+{
+    struct application ap;
+    RT_APPLICATION_INIT(&ap);
+    ap.a_rt_i = rtip;
+    ap.a_resource = resp;
+
+    struct rt_tor_internal torus = {};
+    torus.magic = RT_TOR_INTERNAL_MAGIC;
+    VSET(torus.h, 0.0, 0.0, 1.0);
+    torus.r_a = torus.r_b = 4.0;
+    torus.r_h = 1.0;
+    VSET(torus.a, torus.r_a, 0.0, 0.0);
+    VSET(torus.b, 0.0, torus.r_b, 0.0);
+    struct directory entry;
+    struct soltab *stp = prep_solid(rtip, ID_TOR, &torus, &entry, "ring.s");
+    if (!stp)
+	return 1;
+
+    /* A skipped first slot must not suppress the tube crossing. */
+    struct xray tube = {};
+    tube.magic = RT_RAY_MAGIC;
+    VSET(tube.r_pt, torus.r_a, 0.0, -2.0 * torus.r_h);
+    VSET(tube.r_dir, 0.0, 0.0, 1.0);
+    struct soltab *solids[] = {NULL, stp};
+    struct xray *rays[] = {NULL, &tube};
+    struct seg segments[2] = {};
+    segments[0].seg_stp = stp;
+    stp->st_meth->ft_vshot(solids, rays, segments, 2, &ap);
+    const bool ok = segments[0].seg_stp == stp && segments[1].seg_stp == stp &&
+	NEAR_EQUAL(segments[1].seg_in.hit_dist, torus.r_h, rtip->rti_tol.dist) &&
+	NEAR_EQUAL(segments[1].seg_out.hit_dist, 3.0 * torus.r_h, rtip->rti_tol.dist);
+
+    stp->st_meth->ft_free(stp);
+    bu_free(stp, "vshot soltab");
+    return ok ? 0 : 1;
+}
+
+
 /* In the z = -3 section the tilted ellipse crosses the rotation axis.
  * Its signed radial coordinates satisfy 73r^2 - 222r - 148 = 0.  Only
  * the positive root bounds the solid.  At z = 0 both radii are valid. */
@@ -745,6 +785,9 @@ main(int argc, char *argv[])
 
     if (check_tgc_hits(rtip, resp))
 	bu_exit(1, "FAIL: TGC body intersection regression\n");
+
+    if (check_tor_hits(rtip, resp))
+	bu_exit(1, "FAIL: TOR skipped-slot regression\n");
 
     if (check_eto_hits(rtip, resp))
 	bu_exit(1, "FAIL: ETO scalar/vshot intersection regression\n");

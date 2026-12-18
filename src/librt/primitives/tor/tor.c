@@ -624,7 +624,7 @@ rt_tor_vshot(struct soltab **stp, struct xray **rp, struct seg *segp, int n, str
     vect_t cor_pprime;	/* new ray origin */
     fastf_t *cor_proj;
 
-    if (!stp || !(*stp) || !rp || !segp || !ap)
+    if (!stp || !rp || !segp || !ap || n <= 0)
 	return;
 
     /* Allocate space for polys and roots */
@@ -633,12 +633,10 @@ rt_tor_vshot(struct soltab **stp, struct xray **rp, struct seg *segp, int n, str
 					 "tor bn_complex_t");
     cor_proj = (fastf_t *)bu_malloc(n * sizeof(fastf_t), "tor proj");
 
-    /* Initialize seg_stp to assume hit (zero will then flag miss) */
-    for (i = 0; i < n; i++) segp[i].seg_stp = stp[i];
-
-    /* for each ray/torus pair */
+    /* Leave skipped output slots untouched. */
     for (i = 0; i < n; i++) {
-	if (segp[i].seg_stp == 0) continue;	/* Skip */
+	if (!stp[i]) continue;
+	segp[i].seg_stp = stp[i];
 	tor = (struct tor_specific *)stp[i]->st_specific;
 
 	/* Convert vector into the space of the unit torus */
@@ -726,12 +724,12 @@ rt_tor_vshot(struct soltab **stp, struct xray **rp, struct seg *segp, int n, str
      * expand the root solving manually.
      */
     for (i = 0; i < n; i++) {
-	if (segp[i].seg_stp == 0) continue;	/* Skip */
+	if (!stp[i] || !segp[i].seg_stp) continue;	/* Skip */
 
 	/* It is known that the equation is 4th order.  Therefore, if
 	 * the root finder returns other than 4 roots, error.
 	 */
-	if ((num_roots = rt_poly_roots(&(C[i]), &(val[i][0]), (*stp)->st_dp->d_namep)) != 4) {
+	if ((num_roots = rt_poly_roots(&(C[i]), &(val[i][0]), stp[i]->st_dp->d_namep)) != 4) {
 	    if (num_roots > 0) {
 		bu_log("tor:  rt_poly_roots() 4!=%d\n", num_roots);
 		bn_pr_roots("tor", val[i], num_roots);
@@ -751,7 +749,7 @@ rt_tor_vshot(struct soltab **stp, struct xray **rp, struct seg *segp, int n, str
 
     /* for each ray/torus pair */
     for (i = 0; i < n; i++) {
-	if (segp[i].seg_stp == 0) continue; /* Skip */
+	if (!stp[i] || !segp[i].seg_stp) continue; /* Skip */
 
 	/* Only real roots indicate an intersection in real space.
 	 *
@@ -785,7 +783,7 @@ rt_tor_vshot(struct soltab **stp, struct xray **rp, struct seg *segp, int n, str
 
     /* Process each one segment hit */
     for (i = 0; i < n; i++) {
-	if (segp[i].seg_stp == 0) continue; /* Skip */
+	if (!stp[i] || !segp[i].seg_stp) continue; /* Skip */
 	if (C[i].dgr != 2) continue;  /* Not one segment */
 
 	tor = (struct tor_specific *)stp[i]->st_specific;
@@ -820,7 +818,7 @@ rt_tor_vshot(struct soltab **stp, struct xray **rp, struct seg *segp, int n, str
     /* Process each two segment hit */
     for (i = 0; i < n; i++) {
 
-	if (segp[i].seg_stp == 0) continue;	/* Skip */
+	if (!stp[i] || !segp[i].seg_stp) continue;	/* Skip */
 	if (C[i].dgr != 4) continue;  /* Not two segment */
 
 	tor = (struct tor_specific *)stp[i]->st_specific;
