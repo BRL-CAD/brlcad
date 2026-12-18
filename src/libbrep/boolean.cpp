@@ -28624,10 +28624,19 @@ shallow_rim_section(const SharedSSICurve &section, int side,
 }
 
 
-// When a shallow wall ends at a coplanar join, its intersection with
+static bool
+boolean_affine_caps(const TrimmedFace &first, const TrimmedFace &second, double roundoff)
+{
+    AffinePlanarSurface map;
+    return affine_planar_surface_mapping(first.m_face->SurfaceOf(), map, roundoff) &&
+	affine_planar_surface_mapping(second.m_face->SurfaceOf(), map, roundoff);
+}
+
+
+// When a wall ends at a coplanar join, its intersection with
 // the opposite cap can reproduce the entire rim edge. The union already
 // partitions the two caps using their original loops. Splitting again
-// with the independently computed line can leave a sliver at the join.
+// with the independently computed curve can leave a sliver at the join.
 static void
 remove_coplanar_rim_sections(const CoplanarFacePair &pair,
     const ON_ClassArray<CoplanarFacePair> &pairs,
@@ -28647,33 +28656,51 @@ remove_coplanar_rim_sections(const CoplanarFacePair &pair,
 	planar_face_boundaries_have_disjoint_interiors(*first.m_face, *second.m_face))
 	return;
 
+    // Count both caps before removing anything. Two cuts can form a
+    // chain on one cap or supply opposing partitions across the join.
+    int cap_cuts = 0;
+    for (int i = 0; i < sections.Count(); ++i) {
+	const int *source = sections[i].m_face_index;
+	if (source[0] == cap[0] || source[1] == cap[1])
+	    ++cap_cuts;
+    }
     for (int i = sections.Count() - 1; i >= 0; --i) {
 	const SharedSSICurve &section = sections[i];
 	const int *source = section.m_face_index;
 	const int side = source[0] == cap[0] ? 1 : 0;
 	if (source[1 - side] != cap[1 - side] || source[side] == cap[side] ||
-	    source[side] < 0 || source[side] >= faces.Count() || !section.m_curve ||
-	    section.m_curve->Degree() != 1 || section.m_curve->SpanCount() != 1)
+	    source[side] < 0 || source[side] >= faces.Count() || !section.m_curve)
 	    continue;
 	const ON_BrepFace *wall = faces[source[side]]->m_face;
 	const ON_BrepFace *adjacent = faces[cap[side]]->m_face;
 	const ON_BrepLoop *rim = adjacent->OuterLoop();
 	ON_Plane a, b;
-	if (!rim || !wall || !wall->IsPlanar(&a) || !adjacent->IsPlanar(&b) ||
-	    !a.Normal().IsParallelTo(b.Normal(), ANGLE_TOL))
+	if (!rim || !wall || !adjacent->IsPlanar(&b))
 	    continue;
+	const ON_Curve &curve = *section.m_curve;
+	const bool straight = curve.Degree() == 1 && curve.SpanCount() == 1;
+	if (straight) {
+	    if (!wall->IsPlanar(&a) || !a.Normal().IsParallelTo(b.Normal(), ANGLE_TOL))
+		continue;
+	} else {
+	    // Defer only an isolated open rim to the affine cap clip.
+	    if (cap_cuts != 1 || wall->IsPlanar() || curve.IsClosed() ||
+		!boolean_affine_caps(first, second, roundoff))
+		continue;
+	}
+	int matches = 0;
 	for (int j = 0; j < rim->TrimCount(); ++j) {
 	    const ON_BrepTrim *trim = rim->Trim(j);
 	    const ON_BrepEdge *edge = trim->Edge();
-	    if (!edge || edge->TrimCount() != 2 || edge->Degree() != 1 || edge->SpanCount() != 1)
+	    if (!edge || edge->TrimCount() != 2 ||
+		(straight && (edge->Degree() != 1 || edge->SpanCount() != 1)))
 		continue;
 	    const ON_BrepTrim *other = edge->Trim(edge->Trim(0) == trim ? 1 : 0);
-	    if (other->Face() == wall && brep_curves_coincident(*edge,
-		    *section.m_curve, boolean_ssi_tolerance)) {
-		sections.Remove(i);
-		break;
-	    }
+	    if (other->Face() == wall && brep_curves_coincident(*edge, curve, boolean_ssi_tolerance))
+		++matches;
 	}
+	if (matches == 1)
+	    sections.Remove(i);
     }
 }
 
@@ -29702,9 +29729,7 @@ replace_partial_coplanar_difference_pair(
 	// bilinear patch can shift a shallow crossing along an existing
 	// section. Keep both partitions for classification in that case.
 	if (trimmed_faces[a].Count() > 1 || trimmed_faces[b].Count() > 1) {
-	    AffinePlanarSurface map;
-	    if (!affine_planar_surface_mapping(first->m_face->SurfaceOf(), map, roundoff) ||
-		!affine_planar_surface_mapping(second->m_face->SurfaceOf(), map, roundoff))
+	    if (!boolean_affine_caps(*first, *second, roundoff))
 		return;
 	}
 	for (int side = 0; side < 2; ++side) {
@@ -47206,12 +47231,18 @@ boolean_in_order(ON_Brep *evaluated_brep, const ON_Brep *brep1,
 		}
 	    }
 	}
-	// A fold can survive a more precise section when both
-	// copies of a boundary come from the same operand. Try the
-	// opposite ownership once, retaining the current solid if
-	// that choice cannot close the loop either.
-	const bool unpaired = unresolved_union() &&
-	    failure->stage == BREP_BOOLEAN_FAILURE_STAGE_OUTPUT_VALIDATION;
+	// A trim can still identify the shared section when its
+	// model edge fails projection. With only one incident edge
+	// this is also a missing mate at assembly, even though the
+	// diagnostic refers to the original intersection.
+	const bool projected_edge = status == BREP_BOOLEAN_INDETERMINATE &&
+	    operation == BOOLEAN_UNION && failure->stage == BREP_BOOLEAN_FAILURE_STAGE_SSI_PROCESSING &&
+	    failure->reason == BREP_BOOLEAN_FAILURE_REASON_CURVE_PROJECTION &&
+	    failure->edge_index >= 0 && failure->peer_edge_index < 0;
+	const bool unpaired = projected_edge || (unresolved_union() &&
+	    failure->stage == BREP_BOOLEAN_FAILURE_STAGE_OUTPUT_VALIDATION);
+	// A fold or missing mate on a shared surface may depend
+	// on boundary ownership. Try the other order once.
 	if (retry_ownership && ((folded && status == BREP_BOOLEAN_SUCCESS) ||
 		(unpaired && boolean_union_has_common_support(*brep1, *brep2)))) {
 	    ON_Brep candidate;

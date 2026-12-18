@@ -1966,6 +1966,18 @@ foreach(profile simple crossed)
 endforeach()
 unset(strip_faces)
 
+# The oval meets two opposed caps along a shared curved rim.
+# Shoot across both intervals at the narrow return by the rim.
+add_brep_boolean_fixture(brep_boolean_curved_cap_rim)
+foreach(order forward reverse)
+  add_brep_boolean_success_case(
+    brep_boolean_curved_cap_rim_${order} brep_boolean_curved_cap_rim ${order}.r TIMEOUT_SECONDS 120
+    --require-faces 13 --require-trim-closure --max-trim-gap 0.0001
+    --require-material-match --ray-tolerance 0.000005
+    --require-interval 8941.75,-115.36,0,0,0,1,914.70259717,1550,2184.26468415,2185.29740283
+  )
+endforeach()
+
 # An offset plane cuts a spheroid without crossing its axis.
 # Shoot through the lower arc where the generic walk lost a section.
 # The prism sides have slightly different slopes. Both exits are
@@ -4298,6 +4310,7 @@ cmakefiles(
   brep_boolean_cover_rim.asc
   brep_boolean_profile_cuts.asc
   brep_boolean_inclined_spheroid.asc
+  brep_boolean_curved_cap_rim.asc
   brep_boolean_collapsed_strip.asc
   brep_boolean_fitted_rim.asc
   brep_boolean_ellipsoid_contact.asc
