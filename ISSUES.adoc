@@ -598,13 +598,6 @@ prefix (TODO is the default). Indented sub-notes annotate an item:
   manifold made some robustness improvements and we rely on them anyway,
   so we should probably just leverage them.
 
-* Translate logic from clipper polygon clipping library
-  (http://www.angusj.com/delphi/clipper.php) into libbg and use it as
-  a pre-processing step for detria's algorithm along the lines of what
-  bitfighter did: https://github.com/raptor/clip2tri Some useful notes
-  here: http://stackoverflow.com/a/16115775
-  [DONE] src/libbg/clipper.cpp translated; polygon_triangulate.cpp uses Clipper to preprocess polygons before detria
-
 * Implement Shamos-Hoey test for checking whether a polygon is simple
   in libbg: http://geomalgorithms.com/a09-_intersect-3.html
 
@@ -842,7 +835,10 @@ prefix (TODO is the default). Indented sub-notes annotate an item:
      (akin to marching cubes, a surface reconstruction)
   3. Shoot rays from outside at exterior vertices, retain all mesh faces
      and objects encountered (i.e., not reconstructed, but extracted)
-  [PARTIAL] bot exterior (src/libged/bot/exterior.cpp, ray-sampling + OpenVDB flood-fill) and src/rt/rtsurf.c implement options 2/3; concave-hull shrinkwrap (option 1) absent
+  [PARTIAL] `bot exterior` implements option 3 for closed solid BoTs.
+  Adaptive manifold dual contouring reconstructs closed surfaces from ray
+  intersections, but does not specifically extract an exterior-only skin
+  (option 2). Concave-hull shrinkwrap (option 1) remains open.
 
 * bot -V check solid bot.s visualizations don't show up if bot.s is
   first drawn in MGED - should properly "overlay" them so the user
@@ -936,9 +932,6 @@ prefix (TODO is the default). Indented sub-notes annotate an item:
 
 * go_open inmem to db command
   [DONE] src/libged/ged.cpp:324 handles dbtype 'inmem' via db_open_inmem()
-
-* check state of adaptagrams work - turn on? if not, delete?
-  [DONE] src/libged/graph/CMakeLists.txt finds Adaptagrams and builds ged-graph plugin (HAVE_ADAPTAGRAMS)
 
 * add ability to capture any command's output to a file, ideally with
   options for specifying stdout and/or stderr.  of priority are the
@@ -1439,11 +1432,6 @@ BUGS should be formatted to column 70 (M-q in emacs), no tabs.
 * optimize mged interactive loop command processing.  creating 10k
   objects: 40 sec, via inmem: 2 sec
 
-* brlman - need remote text display in MGED, maybe run non-graphical brlman
-  in MGED console mode?  A last resort fallback could be console text output
-  via mandoc...
-  [PARTIAL] src/tclscripts/mged/man.tcl execs brlman in classic/batch mode but no in-console text or mandoc fallback
-
 * change _mged_ command prefix to a simple '.' prefix to hide/protect
   the built-in commands.
 
@@ -1552,12 +1540,6 @@ BUGS should be formatted to column 70 (M-q in emacs), no tabs.
 
 * BUG: X11 framebuffer often fails to display on certain middle bit depth
   displays. (e.g. 15 or 16 bit depth)
-
-* The embedded framebuffer for the X display manager is not working
-  with Tcl/Tk 8.6 - it brings down mged with an Xerror when it tries
-  to XFlush after X24_blit.  Better solution is to replace the X dm/fb
-  with a cross platform software rasterizing solution of some sort.
-  [PARTIAL] X dm/fb (src/libdm/X/if_X24.c, X24_blit) still present, but recommended cross-platform software dm/fb now exists at src/libdm/swrast/
 
 * Fedora doesn't have the old fonts mged assumes: dm-X: Can't open
   font '9x15' or
@@ -2126,15 +2108,6 @@ BUGS should be formatted to column 70 (M-q in emacs), no tabs.
 
 * implement a g-xml exporter
   http://en.wikipedia.org/wiki/XML
-
-* implement a ls-dyna "keyword" file format importer.  perhaps extract
-  as nmg/bot boundary representation meshes.  lots of great vehicle
-  datasets at http://www.ncac.gwu.edu/vml/models.html
-  Update - above link seems to be down as of 2020, see:
-  https://www.nhtsa.gov/crash-simulation-vehicle-models
-  https://www.ccsa.gmu.edu/models/
-  [DONE] k-g importer exists: src/conv/k-g/k_parser.cpp, bot.cpp
-  [DUP] merged TODO:695: Importer for LS-DYNA .k keyword files
 
 * add hierarchy preservation support to step-g
 
@@ -2754,9 +2727,6 @@ BUGS should be formatted to column 70 (M-q in emacs), no tabs.
 * BUG: dsp primitive is going into what seems to be an unbounded memory
   allocation loop during prep, inside dsp_layers().
   [PARTIAL] dsp.c:831 adds path that avoids calling dsp_layers() pyramid build; dsp_layers() at dsp.c:547 still used at line 953
-
-* Look into https://www.kitware.com/really-fast-isocontouring/ to see
-  if those algorithms could be useful for BRL-CAD
 
 * procedural studio box generation allowing for specification of size,
   shape, material, and lighting characteristics
