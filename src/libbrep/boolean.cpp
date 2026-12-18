@@ -1785,6 +1785,20 @@ intersect_boolean_curves(
 	record_boolean_failure(BREP_BOOLEAN_FAILURE_STAGE_SURFACE_INTERSECTION,
 	    BREP_BOOLEAN_FAILURE_REASON_WORK_BUDGET, -1, -1, -1, -1,
 	    tolerance);
+	// The pair record ends before trim clipping. Identify which
+	// two traces exhausted the budget, even on a single-span cut.
+	if (DebugPlot::current) {
+	    bu_log("Boolean curve intersection work limit reached on faces %d/%d at tolerance %.17g.\n",
+		boolean_failure_face_index, boolean_failure_peer_face_index, tolerance);
+	    for (const ON_Curve *curve : {first_curve, second_curve}) {
+		const ON_3dPoint start = curve->PointAtStart(), end = curve->PointAtEnd();
+		const ON_Interval domain = curve->Domain();
+		bu_log("  %s degree %d spans %d domain [%.17g, %.17g] "
+		    "from (%.17g %.17g %.17g) to (%.17g %.17g %.17g)\n",
+		    curve->ClassId()->ClassName(), curve->Degree(), curve->SpanCount(),
+		    domain.Min(), domain.Max(), start.x, start.y, start.z, end.x, end.y, end.z);
+	    }
+	}
 	throw BooleanBudgetExceeded(
 	    "Curve intersection work limit exceeded.\n");
     }
