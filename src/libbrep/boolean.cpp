@@ -6248,6 +6248,27 @@ normalize_ssi_parameter_curve(ON_Curve *&curve)
 }
 
 
+// Clipping next to a sample can leave a segment shorter than the
+// polyline validity threshold in UV on a large surface. Keep the
+// sample and both endpoints at the same parameters so the model
+// curve and the other face still describe the same cut.
+static void
+preserve_clipped_ssi_polyline(ON_Curve *&curve)
+{
+    const ON_PolylineCurve *line = ON_PolylineCurve::Cast(curve);
+    if (!line || line->IsValid())
+	return;
+
+    std::unique_ptr<ON_NurbsCurve> exact(new ON_NurbsCurve);
+    if (line->GetNurbForm(*exact) != 1 || !exact->IsValid() ||
+	exact->Degree() != 1 || exact->SpanCount() != line->SpanCount() ||
+	exact->Domain() != line->Domain())
+	return;
+    delete curve;
+    curve = exact.release();
+}
+
+
 /* The general tracer may return samples along an already represented
  * surface boundary.  A chord between successive samples can miss a
  * curved surface by much more than the intersection tolerance.  Check
@@ -6914,6 +6935,10 @@ get_subcurves_inside_faces(
 	    unresolved_ssi_interval();
 	}
 
+	if (!full_event) {
+	    preserve_clipped_ssi_polyline(subcurve_on1);
+	    preserve_clipped_ssi_polyline(subcurve_on2);
+	}
 	const ON_Surface *first_surface = brep1->m_F[face_i1].SurfaceOf();
 	const ON_Surface *second_surface = brep2->m_F[face_i2].SurfaceOf();
 	if (preserve_full_synchronized_event) {

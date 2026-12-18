@@ -1194,7 +1194,9 @@ add_brep_boolean_fixture(brep_boolean_floor_corner)
 # The two tapered shells share an end plane whose edges have
 # different roundoff errors in the direction normal to that plane.
 # The upper wall in crown.r makes the same cap meet two faces.
-foreach(part joint extension side side_reverse caps caps_reverse crown)
+# In seat.r the first clipped chord is 0.000000175 mm long.
+# Both UV chords fall below the polyline validity threshold.
+foreach(part joint extension side side_reverse caps caps_reverse crown seat seat_reverse)
   add_brep_boolean_success_case(
     brep_boolean_floor_corner_${part} brep_boolean_floor_corner ${part}.r
     --require-trim-closure --check-trim-loops
