@@ -107,6 +107,8 @@ BooleanPlotScope::BooleanPlotScope(const ON_Brep *a, const ON_Brep *b, int opera
     };
     csv(plot->sections, "sections",
 	"stage,face,peer,section,source_trim,group,loop,curve,x0,y0,z0,x1,y1,z1");
+    csv(plot->probes, "probes",
+	"sample,face,piece,action,peer,trim,edge,x,y,z,distance,tolerance");
     csv(plot->clips, "clips",
 	"face,peer,action,t0,t1,chord,tolerance,sync_a,a0,a1,vertex_a,radius_a,"
 	"sync_b,b0,b1,vertex_b,radius_b");
@@ -133,6 +135,7 @@ BooleanPlotScope::~BooleanPlotScope()
 	};
 	finish(plot->edges, "edge trace");
 	finish(plot->clips, "clipping trace");
+	finish(plot->probes, "classification trace");
 	finish(plot->sections, "section trace");
 	finish(plot->pairs, "face pairs");
 	finish(plot->loops, "loop trace");

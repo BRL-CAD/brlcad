@@ -63,6 +63,11 @@ public:
     std::ofstream loops;
     size_t loop_count = 0;
     std::ofstream sections;
+    std::ofstream probes;
+    int probe_face = -1;
+    int probe_piece = -1;
+    int peer_offset = 0;
+    size_t probe_number = 0;
     std::ofstream clips;
     std::ofstream edges;
 

@@ -64,6 +64,17 @@ if(trace MATCHES "retained,${peer},${face},${section},")
   message(FATAL_ERROR "Section ${section} survived boundary filtering on both faces")
 endif()
 
+# A classification sample must identify a piece in the section trace.
+file(READ "${logs}.probes.csv" probes)
+if(NOT probes MATCHES "\n[0-9]+,([0-9]+),([0-9]+),initial,-1,-1,-1,")
+  message(FATAL_ERROR "Missing classification sample in ${logs}.probes.csv")
+endif()
+set(sample_face "${CMAKE_MATCH_1}")
+set(piece "${CMAKE_MATCH_2}")
+if(NOT trace MATCHES "(inside|outside|surface),${sample_face},-1,-1,-1,${piece},-1,-1,")
+  message(FATAL_ERROR "Missing classification for face ${sample_face} piece ${piece}")
+endif()
+
 # A closed result has two oppositely oriented uses of every edge.
 # Include the face reversal when comparing trim traversal directions.
 file(READ "${logs}.edges.csv" edges)

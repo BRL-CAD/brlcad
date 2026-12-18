@@ -843,7 +843,7 @@ Omit the filter to record all attempts. A retry may change the operand order or 
 A shortcut that bypasses the evaluator produces no trace.
 Leave `LIBBREP_DPLOT` unset for normal use, particularly for batch conversions and timing comparisons.
 
-For each selected call, the evaluator writes `bool_<pid>_<call>_<time>.dplot`, the associated `.plot3` wireframes, and the `.dplot.pairs`, `.dplot.loops`, `.dplot.clips.csv`, `.dplot.sections.csv` and `.dplot.edges.csv` files.
+For each selected call, the evaluator writes `bool_<pid>_<call>_<time>.dplot`, the associated `.plot3` wireframes, and the `.dplot.pairs`, `.dplot.loops`, `.dplot.clips.csv`, `.dplot.sections.csv`, `.dplot.probes.csv` and `.dplot.edges.csv` files.
 Keep each set together. In the examples below, substitute the generated log path for `bool1.dplot`.
 The loop records are flushed as the evaluation proceeds, so you can inspect completed arrangements even if a later stage fails.
 The surface and face log is written when the attempt exits.
@@ -883,6 +883,21 @@ Coordinates are in model space.
 * A `rim_cut` row follows the outline left after removing an opposing coplanar contact. The cut joins two points on the original rim. Compare the surviving edges with the boundary of `peer`.
 * A `covered` row identifies a piece discarded after comparing the selected outlines on a common surface of revolution. The retained face is `peer`. Check the two pieces together when investigating a missing curved wall.
 * The `kept`, `rejected` and `unknown` rows record the trims after classification, before assembly. Loop zero is the outer boundary. Trimming or rebuilding a curve can lose its section number. In that case use the endpoint coordinates to compare it with the linked curves.
+
+===== Checking a classification sample
+
+In `bool1.dplot.probes.csv`, select the same `face` and use the split piece number from the classification row's `group` as `piece`.
+Each `sample` starts with the initial point, a point between two trims, or a fallback point.
+The following rows record projections within the surface tolerance.
+`interior`, `exterior`, `boundary` and `unresolved` describe the projected point relative to the trimmed peer face.
+The peer uses the same combined face numbering as the section trace.
+
+An `exterior` row followed by an `edge` row means that a nearby model edge caused the classifier to treat the point as a surface contact.
+The trim and edge numbers are local to the peer operand.
+Compare `distance` with `tolerance` on each row.
+Both are model distances, measured to the support for a projection and to the curve for an edge contact.
+An unused index or distance is `-1`.
+Check the final classification in the section trace since a further probe or a containment test can resolve a contact.
 
 ===== Following an open edge through assembly
 

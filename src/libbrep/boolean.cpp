@@ -23170,6 +23170,25 @@ point_face_location(const ON_2dPoint &pt, const ON_BrepFace &face, const ON_Brep
 }
 
 
+// A point outside a trimmed face can still be accepted as a model
+// edge contact. Keep both decisions under the same sample number.
+static void
+plot_classification_probe(const char *action, const ON_3dPoint &point,
+    double tolerance, int peer = -1, double distance = -1.0,
+    const ON_BrepTrim *trim = nullptr)
+{
+    DebugPlot &plot = *DebugPlot::current;
+    if (peer < 0)
+	++plot.probe_number;
+    else
+	peer += plot.peer_offset;
+    plot.probes << plot.probe_number << ',' << plot.probe_face << ',' << plot.probe_piece
+	<< ',' << action << ',' << peer << ',' << (trim ? trim->m_trim_index : -1)
+	<< ',' << (trim ? trim->m_ei : -1) << ',' << point.x << ',' << point.y
+	<< ',' << point.z << ',' << distance << ',' << tolerance << '\n';
+}
+
+
 static bool
 point_is_near_brep_face_boundary(const ON_3dPoint &point,
     const ON_BrepFace &face, const ON_Brep *brep)
@@ -23201,6 +23220,9 @@ point_is_near_brep_face_boundary(const ON_3dPoint &point,
 	    if (ON_Intersect(point, brep->m_E[trim.m_ei], events,
 		    INTERSECTION_TOL))
 	    {
+		if (DebugPlot::current && events.Count())
+		    plot_classification_probe("edge", point, INTERSECTION_TOL,
+			face.m_face_index, point.DistanceTo(events[0].m_B), &trim);
 		return true;
 	    }
 	}
@@ -23791,6 +23813,13 @@ point_brep_surface_location(const ON_3dPoint &pt, const ON_Brep *brep,
 		continue;
 	    }
 	    int location = point_face_location(uv, face, brep);
+	    if (DebugPlot::current) {
+		const char *action = location == INSIDE_FACE ? "interior" :
+		    location == OUTSIDE_FACE ? "exterior" :
+		    location == ON_FACE_BOUNDARY ? "boundary" : "unresolved";
+		plot_classification_probe(action, pt, tolerance, i,
+		    surface->PointAt(uv.x, uv.y).DistanceTo(pt));
+	    }
 	    if (location == INDETERMINATE_FACE) {
 		return INDETERMINATE_BREP;
 	    }
@@ -25765,7 +25794,7 @@ static int
 trimmed_face_point_brep_location(const ON_2dPoint &parameter,
     const TrimmedFace *tface, const ON_Brep *brep,
     ON_SimpleArray<Subsurface *> &surf_tree,
-    const ON_BoundingBox &brep_bbox, bool *probe_strip = NULL,
+    const ON_BoundingBox &brep_bbox, const char *probe, bool *probe_strip = NULL,
     BooleanSurfaceContact *contact = nullptr)
 {
     if (probe_strip)
@@ -25780,6 +25809,8 @@ trimmed_face_point_brep_location(const ON_2dPoint &parameter,
     }
 
     BooleanSurfaceContact interior;
+    if (DebugPlot::current)
+	plot_classification_probe(probe, point, boolean_classification_tolerance);
     const int surface_location = point_brep_surface_location(point, brep,
 	surf_tree, brep_bbox, interior);
     if (contact)
@@ -25898,7 +25929,7 @@ fallback_trimmed_face_brep_location(const TrimmedFace *tface,
 		}
 
 		const int candidate_location = trimmed_face_point_brep_location(
-		    parameter, tface, brep, surf_tree, brep_bbox);
+		    parameter, tface, brep, surf_tree, brep_bbox, "fallback");
 		if (DEBUG_BREP_BOOLEAN) {
 		    bu_log("face_brep_location: fallback UV (%.17g, %.17g) "
 			"has location %d.\n", parameter.x, parameter.y,
@@ -25962,7 +25993,7 @@ classify_between_trims(const TrimmedFace *tface, const ON_Brep *brep,
 	if (!is_point_strictly_inside_trimmed_face(mid, tface))
 	    continue;
 	const int side = trimmed_face_point_brep_location(mid, tface, brep,
-	    surf_tree, brep_bbox);
+	    surf_tree, brep_bbox, "between");
 	if (side == OUTSIDE_BREP || side == INSIDE_BREP) {
 	    sample = mid;
 	    return side;
@@ -26046,7 +26077,7 @@ face_brep_location(const TrimmedFace *tface, const ON_Brep *brep,
     bool probe_strip;
     BooleanSurfaceContact interior;
     int location = trimmed_face_point_brep_location(test_pt2d, tface,
-	brep, surf_tree, brep_bbox, &probe_strip, &interior);
+	brep, surf_tree, brep_bbox, "initial", &probe_strip, &interior);
     // A cap center can land on a transverse edge or near a hole.
     // With a single closed rim there is no second trim for
     // classify_between_trims to sample against.
@@ -29650,6 +29681,11 @@ categorize_trimmed_faces(
 		coplanar_handled = classify_coplanar_trimmed_face(splitted[j], i,
 		    brep1, brep2, coplanar_pairs, operation);
 		if (!coplanar_handled) {
+		    if (DebugPlot::current) {
+			DebugPlot::current->probe_face = i;
+			DebugPlot::current->probe_piece = j;
+			DebugPlot::current->peer_offset = i < face_count1 ? face_count1 : 0;
+		    }
 		    face_location = face_brep_location(splitted[j], another_brep,
 			surf_tree, another_brep_bbox,
 			classification_parameter, interior);
