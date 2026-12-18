@@ -952,6 +952,27 @@ boolean_crosses_strip(const ON_BrepFace &face, const ON_Line &section, double to
 }
 
 
+inline bool
+boolean_partition_common_end(const ON_BrepTrim &whole, const ON_BrepTrim &piece, int &i, int &j)
+{
+    const auto a = brep_boolean_trim_origin(whole);
+    const auto b = brep_boolean_trim_origin(piece);
+    if (!a.source || a.source != b.source || a.trace_only || b.trace_only ||
+	!whole.Edge() || !piece.Edge())
+	return false;
+
+    for (i = 0; i < 2; ++i) {
+	for (j = 0; j < 2; ++j) {
+	    if (whole.m_vi[i] < 0 || whole.m_vi[i] != piece.m_vi[j] ||
+		!EQUAL(a.span[i], b.span[j]) || !a.span.Includes(b.span[1 - j], true))
+		continue;
+	    return true;
+	}
+    }
+    return false;
+}
+
+
 // A clipping operation can retain the ends of an edge on one face
 // and replace its middle on the other. The model curves at a retained
 // corner may differ even when the reference edge hits its vertex
@@ -959,26 +980,16 @@ boolean_crosses_strip(const ON_BrepFace &face, const ON_Line &section, double to
 inline double
 boolean_partition_end_gap(const ON_BrepTrim &whole, const ON_BrepTrim &piece)
 {
-    const auto a = brep_boolean_trim_origin(whole);
-    const auto b = brep_boolean_trim_origin(piece);
-    if (!a.source || a.source != b.source || a.trace_only || b.trace_only ||
-	!whole.Edge() || !piece.Edge())
+    int i, j;
+    if (!boolean_partition_common_end(whole, piece, i, j))
 	return 0.0;
-
-    for (int i : {0, 1}) {
-	for (int j : {0, 1}) {
-	    if (whole.m_vi[i] < 0 || whole.m_vi[i] != piece.m_vi[j] ||
-		!EQUAL(a.span[i], b.span[j]) || !a.span.Includes(b.span[1 - j], true))
-		continue;
-	    const ON_3dPoint p = boolean_trim_edge_endpoint(whole, *whole.Edge(), i);
-	    const ON_3dPoint q = boolean_trim_edge_endpoint(piece, *piece.Edge(), j);
-	    const double roundoff = boolean_coordinate_roundoff_tolerance(whole.Edge()->BoundingBox());
-	    const double gap = p.DistanceTo(q);
-	    if (p.IsValid() && q.IsValid() && gap > roundoff && gap <= INTERSECTION_TOL &&
-		whole.Edge()->IsLinear(roundoff) && piece.Edge()->IsLinear(roundoff))
-		return std::min(INTERSECTION_TOL, gap + roundoff);
-	}
-    }
+    const ON_3dPoint p = boolean_trim_edge_endpoint(whole, *whole.Edge(), i);
+    const ON_3dPoint q = boolean_trim_edge_endpoint(piece, *piece.Edge(), j);
+    const double roundoff = boolean_coordinate_roundoff_tolerance(whole.Edge()->BoundingBox());
+    const double gap = p.DistanceTo(q);
+    if (p.IsValid() && q.IsValid() && gap > roundoff && gap <= INTERSECTION_TOL &&
+	whole.Edge()->IsLinear(roundoff) && piece.Edge()->IsLinear(roundoff))
+	return std::min(INTERSECTION_TOL, gap + roundoff);
     return 0.0;
 }
 

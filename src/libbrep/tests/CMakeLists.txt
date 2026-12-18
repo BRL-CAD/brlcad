@@ -812,6 +812,12 @@ add_brep_boolean_success_case(
   brep_boolean_duct_bend brep_boolean_duct bend.r TIMEOUT_SECONDS 90
   --require-faces 7 --require-trim-closure --require-material-match --ray-tolerance 0.000005
 )
+# The inlet cuts a narrow strip from the inside of the bend. A
+# distance-based partition used to merge vertices 0.077 mm apart.
+add_brep_boolean_success_case(
+  brep_boolean_duct_inlet brep_boolean_duct inlet.r TIMEOUT_SECONDS 90
+  --require-faces 36 --max-trim-gap 0.0002 --require-material-match --ray-tolerance 0.000005
+)
 
 # Reduced from r.fuse8. Two corners of the outer loop are less than
 # 0.00009 mm apart. Projecting one onto the opposite side of the wedge

@@ -43007,6 +43007,206 @@ validate_boolean_line_partition(ON_Brep &trial)
 }
 
 
+static bool
+boolean_cap_contains_path(const ON_BrepLoop &loop, const AffinePlanarSurface &plane,
+    const std::vector<ON_2dPoint> &path)
+{
+    const ON_3dVector normal = plane.SupportingPlane().zaxis;
+    // Restrict the new path to the inward half-planes of the old
+    // polygon. A curved side must bow away from its chord throughout.
+    for (int j = 0; j < loop.TrimCount(); ++j) {
+	const auto &side = *loop.Trim(j);
+	const ON_3dPoint start = boolean_lifted_trim_endpoint(side, false);
+	ON_3dVector inward = ON_CrossProduct(normal, boolean_lifted_trim_endpoint(side, true) - start);
+	if (!inward.Unitize())
+	    return false;
+	for (const auto &uv : path)
+	    if (inward * (plane.PointAt(uv) - start) < -BOOLEAN_REFINED_TRIM_TOL)
+		return false;
+	if (side.Degree() == 1 && side.SpanCount() == 1)
+	    continue;
+	ON_NurbsCurve curve;
+	if (side.GetNurbForm(curve) <= 0)
+	    return false;
+	for (int k = 0; k < curve.CVCount(); ++k) {
+	    ON_3dPoint cv;
+	    if (!(curve.Weight(k) > 0.0) || !curve.GetCV(k, cv) ||
+		inward * (plane.PointAt(ON_2dPoint(cv)) - start) > BOOLEAN_REFINED_TRIM_TOL)
+		return false;
+	}
+    }
+    return true;
+}
+
+
+// At a clipped corner the cap may still run to the original vertex.
+// Shorten its adjacent side only when the terminating edge and the
+// trim across the side independently locate the new corner.
+static bool
+trim_boolean_cap_corner(ON_Brep &trial, const ON_BrepTrim &rim, bool end,
+    const ON_3dPoint &corner, const ON_2dPoint &uv)
+{
+    const ON_Brep &brep = *rim.Brep();
+    const int index = end ? brep.NextTrim(rim.m_trim_index) : brep.PrevTrim(rim.m_trim_index);
+    if (index < 0)
+	return false;
+    const auto &side = brep.m_T[index];
+    if (boolean_lifted_trim_endpoint(side, !end).DistanceTo(corner) <= BOOLEAN_REFINED_TRIM_TOL)
+	return true;
+    const auto *edge = side.Edge();
+    const ON_Line line(boolean_lifted_trim_endpoint(side, false), boolean_lifted_trim_endpoint(side, true));
+    if (!edge || edge->TrimCount() != 2 || edge->Degree() != 1 || edge->SpanCount() != 1 ||
+	side.Degree() != 1 || side.SpanCount() != 1 ||
+	line.MinimumDistanceTo(corner) > BOOLEAN_REFINED_TRIM_TOL)
+	return false;
+    const auto &other = *edge->Trim(edge->Trim(0) == &side ? 1 : 0);
+    const bool last = side.m_bRev3d == end;
+    if (boolean_lifted_trim_endpoint(other, last != other.m_bRev3d).DistanceTo(corner) > BOOLEAN_REFINED_TRIM_TOL)
+	return false;
+
+    ON_Curve *adjusted = boolean_adjusted_endpoint(side, !end, ON_3dPoint(uv));
+    if (!adjusted || !trial.m_T[index].ChangeTrimCurve(trial.AddTrimCurve(adjusted)))
+	return false;
+    double fraction;
+    if (!line.ClosestPointTo(corner, &fraction))
+	return false;
+    record_boolean_trim_half(trial.m_T[index], side,
+	side.Domain().ParameterAt(std::clamp(fraction, 0.0, 1.0)), end);
+
+    const double gap = edge->PointAt(edge->Domain()[last]).DistanceTo(corner);
+    if (gap <= BOOLEAN_REFINED_TRIM_TOL)
+	return true;
+    if (gap > BN_TOL_DIST)
+	return false;
+    adjusted = boolean_adjusted_endpoint(*edge, last, corner);
+    return adjusted && trial.m_E[edge->m_edge_index].ChangeEdgeCurve(trial.AddEdgeCurve(adjusted));
+}
+
+
+// A surviving piece of a rim can turn into a chain of sections just
+// inside a planar cap. Projecting those sections along the old side
+// can swallow the first piece or fold back at the other end. Follow
+// the actual vertices on the plane before trying any vertex merges.
+static bool
+follow_boolean_cap_boundary(ON_Brep &brep, const ON_BrepTrim &trim, const std::vector<int> &walk)
+{
+    const ON_BrepLoop &loop = *trim.Loop();
+    AffinePlanarSurface plane;
+    if (loop.m_type != ON_BrepLoop::outer || trim.Face()->LoopCount() != 1 ||
+	trim.Degree() != 1 || trim.SpanCount() != 1 ||
+	!affine_planar_surface_mapping(trim.SurfaceOf(), plane))
+	return false;
+
+    const ON_Line rim(boolean_lifted_trim_endpoint(trim, false), boolean_lifted_trim_endpoint(trim, true));
+    std::vector<ON_2dPoint> path;
+    std::vector<bool> backwards;
+    int vertex = trim.m_vi[0];
+    ON_Brep trial(brep);
+    for (size_t i = 0; i <= walk.size(); ++i) {
+	auto &v = trial.m_V[vertex];
+	ON_3dPoint point = v.Point();
+	ON_2dPoint uv;
+	const bool last = i == walk.size();
+	if (!i || last) {
+	    const auto &part = brep.m_E[last ? walk.back() : walk.front()];
+	    point = part.PointAt(part.Domain()[part.m_vi[1] == vertex]);
+	    if (point.DistanceTo(v.Point()) > BN_TOL_DIST)
+		return false;
+	}
+	if (!plane.ParametersAt(point, uv) ||
+	    plane.PointAt(uv).DistanceTo(point) > BOOLEAN_REFINED_TRIM_TOL ||
+	    rim.MinimumDistanceTo(point) > BN_TOL_DIST)
+	    return false;
+	if ((!i || last) && (!trim_boolean_cap_corner(trial, trim, last, point, uv) || !v.SetPoint(point)))
+	    return false;
+	path.push_back(uv);
+	if (i) {
+	    const auto &edge = brep.m_E[walk[i - 1]];
+	    const bool reverse = backwards.back();
+	    const ON_Line chord(plane.PointAt(path[i - 1]), point);
+	    const ON_3dPoint a = edge.PointAt(edge.Domain()[reverse]);
+	    const ON_3dPoint b = edge.PointAt(edge.Domain()[!reverse]);
+	    if (!ordered_subsegment(chord, a, b) || chord.from.DistanceTo(a) > BN_TOL_DIST ||
+		chord.to.DistanceTo(b) > BN_TOL_DIST)
+		return false;
+	    // A valid solid flag alone does not exclude a retraced
+	    // segment in the new boundary.
+	    if (i > 1) {
+		const ON_3dPoint previous = plane.PointAt(path[i - 2]);
+		if (chord.MinimumDistanceTo(previous) <= BOOLEAN_REFINED_TRIM_TOL ||
+		    ON_Line(previous, chord.from).MinimumDistanceTo(point) <= BOOLEAN_REFINED_TRIM_TOL)
+		    return false;
+	    }
+	    for (size_t j = 1; j + 1 < i; ++j)
+		if (boolean_segments_intersect_2d(path[i - 1], uv, path[j - 1], path[j]))
+		    return false;
+	}
+	if (last)
+	    break;
+	const auto &edge = brep.m_E[walk[i]];
+	const bool reverse = edge.m_vi[1] == vertex;
+	if (edge.m_vi[reverse] != vertex || edge.Trim(0)->Face() == trim.Face() ||
+	    !boolean_opposite_trim_senses(trim, *edge.Trim(0), reverse != trim.m_bRev3d) ||
+	    !edge.IsLinear(BOOLEAN_REFINED_TRIM_TOL))
+	    return false;
+	backwards.push_back(reverse);
+	vertex = edge.m_vi[!reverse];
+    }
+
+    if (vertex != trim.m_vi[1] || !boolean_cap_contains_path(loop, plane, path))
+	return false;
+
+    ON_BrepLoop &boundary = trial.m_L[trim.m_li];
+    int slot = boundary.m_ti.Search(trim.m_trim_index);
+    for (size_t i = 0; i < walk.size(); ++i) {
+	auto &edge = trial.m_E[walk[i]];
+	ON_BrepTrim *piece = insert_boolean_line_trim(trial, edge, backwards[i],
+	    boundary, slot++, path[i], path[i + 1]);
+	if (!piece)
+	    return false;
+	const auto &peer = *brep.m_E[walk[i]].Trim(0);
+	ON_Interval range = peer.Domain();
+	if (peer.m_bRev3d != backwards[i])
+	    range.Swap();
+	record_boolean_trim_piece(*piece, peer, range);
+    }
+    trial.DeleteTrim(trial.m_T[trim.m_trim_index], false);
+    trial.DeleteEdge(trial.m_E[trim.m_ei], false);
+    if (!validate_boolean_line_partition(trial) || !trial.IsSolid())
+	return false;
+    brep = trial;
+    return true;
+}
+
+
+static void
+match_boolean_cap_boundary(ON_Brep &brep)
+{
+    std::vector<int> edges, vertices;
+    std::vector<bool> reversed;
+    if (!collect_boolean_naked_edge_cycle(&brep, edges, vertices, reversed))
+	return;
+    const size_t count = edges.size();
+    for (size_t i = 0; i < count; ++i) {
+	const auto &trim = *brep.m_E[edges[i]].Trim(0);
+	const auto retained = [&](size_t j) {
+	    const auto &peer = *brep.m_E[edges[j % count]].Trim(0);
+	    int a, b;
+	    return boolean_partition_common_end(trim, peer, a, b);
+	};
+	if (!retained(i + 1) && !retained(i + count - 1))
+	    continue;
+	std::vector<int> walk;
+	for (size_t j = 1; j < count; ++j)
+	    walk.push_back(edges[(i + j) % count]);
+	if (reversed[i] == trim.m_bRev3d)
+	    std::reverse(walk.begin(), walk.end());
+	if (follow_boolean_cap_boundary(brep, trim, walk))
+	    return;
+    }
+}
+
+
 // When both sides split the same boundary at different vertices,
 // no single edge spans the opening. Order all the junctions along
 // the longest side and check that the two walks cover each interval
@@ -45424,6 +45624,8 @@ BooleanAssembly::Build(ON_Brep *evaluated_brep, BooleanTrimmedFaces &trimmed,
 		return BREP_BOOLEAN_INDETERMINATE;
 	plot_boolean_edges("restitch", *evaluated_brep);
     }
+    if (!evaluated_brep->IsSolid() && operation == BOOLEAN_UNION)
+	match_boolean_cap_boundary(*evaluated_brep);
     if (!reconcile_partitions(BooleanPartitionPass::AFTER_STITCH))
 	return BREP_BOOLEAN_INDETERMINATE;
     const int openings = evaluated_brep->IsSolid() ? 0 : boolean_active_naked_edge_count(evaluated_brep);
