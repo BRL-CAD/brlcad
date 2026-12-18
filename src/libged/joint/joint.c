@@ -784,7 +784,7 @@ static struct bu_lex_key lex_solids[] = {
 #define SYM_MINUS	9
 #define SYM_PLUS	10
 
-#define COMMA ','
+static char anim_comma[] = {',', '\0'};
 
 static struct bu_lex_key animsyms[] = {
     {SYM_OP_GROUP,	"{"},
@@ -794,7 +794,7 @@ static struct bu_lex_key animsyms[] = {
     {SYM_EQ,	"="},
     {SYM_ARC,	"/"},
     {SYM_END,	";"},
-    {SYM_COMMA,	CPP_XSTR(COMMA)},
+    {SYM_COMMA,	anim_comma},
     {SYM_MINUS,	"-"},
     {SYM_PLUS,	"+"},
     {0, 0}};
