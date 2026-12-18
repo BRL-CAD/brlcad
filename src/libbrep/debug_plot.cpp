@@ -151,6 +151,9 @@ BooleanPlotScope::BooleanPlotScope(const ON_Brep *a, const ON_Brep *b, int opera
     csv(plot->crossings, "crossings",
 	"face,section_a,end_a,peer_a,section_b,end_b,peer_b,gap,limit,neighbors_a,neighbors_b,"
 	"edge,root_a,root_b,root_gap,decision,failed_section");
+    csv(plot->lifts, "lifts",
+	"edge,section,reversed,edge_degree,trim_degree,trim_spans,x0,y0,z0,x1,y1,z1,"
+	"polyline,initial_gap,composed_gap,tolerance,accepted");
     csv(plot->edges, "edges",
 	"stage,edge,uses,trim,face,source,loop,v0,v1,reverse_trim,reverse_face,"
 	"x0,y0,z0,x1,y1,z1,gap0,gap1,vertex_gap0,vertex_gap1,"
@@ -186,6 +189,7 @@ BooleanPlotScope::~BooleanPlotScope()
 	finish(plot->edges, "edge trace");
 	finish(plot->clips, "clipping trace");
 	finish(plot->crossings, "crossing trace");
+	finish(plot->lifts, "trim lift trace");
 	finish(plot->probes, "classification trace");
 	finish(plot->sections, "section trace");
 	finish(plot->splits, "split trace");

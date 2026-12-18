@@ -46,6 +46,10 @@ in `.dplot.splits.csv` to inspect its contacts with the outer rim before
 and after endpoint recovery. These files use the combined face numbers
 shown by *pairs*.
 
+Use `.dplot.lifts.csv` to compare a trim lifted onto its surface with
+the model edge. When a sampled polyline fails the check, the table
+also shows the residual of any piecewise spline comparison.
+
 === Face pairs
 
 *pairs* lists the candidate faces examined during surface intersection.

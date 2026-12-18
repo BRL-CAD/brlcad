@@ -843,7 +843,7 @@ Omit the filter to record all attempts. A retry may change the operand order or 
 A shortcut that bypasses the evaluator produces no trace.
 Leave `LIBBREP_DPLOT` unset for normal use, particularly for batch conversions and timing comparisons.
 
-For each selected call, the evaluator writes `bool_<pid>_<call>_<time>.dplot`, the associated `.plot3` wireframes, and the `.dplot.pairs`, `.dplot.loops`, `.dplot.trims.csv`, `.dplot.corners.csv`, `.dplot.clips.csv`, `.dplot.crossings.csv`, `.dplot.sections.csv`, `.dplot.splits.csv`, `.dplot.probes.csv` and `.dplot.edges.csv` files.
+For each selected call, the evaluator writes `bool_<pid>_<call>_<time>.dplot`, the associated `.plot3` wireframes, and the `.dplot.pairs`, `.dplot.loops`, `.dplot.trims.csv`, `.dplot.corners.csv`, `.dplot.clips.csv`, `.dplot.crossings.csv`, `.dplot.sections.csv`, `.dplot.splits.csv`, `.dplot.probes.csv`, `.dplot.lifts.csv` and `.dplot.edges.csv` files.
 Keep each set together. In the examples below, substitute the generated log path for `bool1.dplot`.
 The loop records are flushed as the evaluation proceeds, so you can inspect completed arrangements even if a later stage fails.
 The surface and face log is written when the attempt exits.
@@ -958,6 +958,20 @@ Compare `distance` with `tolerance` on each row.
 Both are model distances, measured to the support for a projection and to the curve for an edge contact.
 An unused index or distance is `-1`.
 Check the final classification in the section trace since a further probe or a containment test can resolve a contact.
+
+===== Checking a fitted trim against its model edge
+
+Each row in `bool1.dplot.lifts.csv` records a completed bidirectional distance check.
+Endpoint or direction failures before that check produce no row.
+Use the two model endpoints in trim order to identify the edge.
+The index is local to the B-Rep being checked and may change during assembly.
+The section number is -1 when the trim has no recorded intersection.
+
+When `polyline=1`, the initial lift joins sampled points by chords.
+If the comparison fails and each trim span fits on a single patch, the evaluator may repeat the check on the composed spline.
+Compare `initial_gap` and `composed_gap` with `tolerance` in model units.
+A blank `composed_gap` means there was no second measurement.
+Both gaps are sampled maxima. The `accepted` field reports this check alone.
 
 ===== Following an open edge through assembly
 

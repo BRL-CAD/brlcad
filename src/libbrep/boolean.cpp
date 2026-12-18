@@ -34195,7 +34195,10 @@ boolean_parameter_curve_follows_edge(
 
     // Chord error alone can disqualify an accurate fitted trim. Only
     // retry failed sampled lifts, within the original sampling budget.
-    if (maximum_distance > tolerance && ON_PolylineCurve::Cast(lifted_curve.get()) &&
+    const bool polyline = ON_PolylineCurve::Cast(lifted_curve.get()) != nullptr;
+    const double initial_gap = maximum_distance;
+    bool composed = false;
+    if (maximum_distance > tolerance && polyline &&
 	parameter_curve->Degree() > 1 && edge.Degree() > 1)
     {
 	auto exact = boolean_piecewise_trim_lift(*surface, *parameter_curve,
@@ -34205,7 +34208,20 @@ boolean_parameter_curve_follows_edge(
 	    maximum_distance = 0.0;
 	    if (!measure_boolean_curve_separation(projection, edge_projection, maximum_distance))
 		return false;
+	    composed = true;
 	}
+    }
+    if (DebugPlot::current && DebugPlot::current->lifts) {
+	const auto *section = BooleanSectionData::Get(*parameter_curve);
+	auto &out = DebugPlot::current->lifts;
+	out << edge.m_edge_index << ',' << (section ? section->index : -1) << ','
+	    << reversed << ',' << edge.Degree() << ',' << parameter_curve->Degree() << ','
+	    << parameter_curve->SpanCount() << ',' << edge_start.x << ',' << edge_start.y
+	    << ',' << edge_start.z << ',' << edge_end.x << ',' << edge_end.y << ','
+	    << edge_end.z << ',' << polyline << ',' << initial_gap << ',';
+	if (composed)
+	    out << maximum_distance;
+	out << ',' << tolerance << ',' << (maximum_distance <= tolerance) << '\n';
     }
     if (DEBUG_BREP_BOOLEAN && maximum_distance > tolerance) {
 	bu_log("Boolean parameter-curve residual %.17g exceeds tolerance %.17g.\n",

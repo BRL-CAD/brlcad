@@ -26,6 +26,11 @@ function(record_trace directory component faces result)
   if(NOT rc EQUAL 0 OR NOT count EQUAL 1)
     message(FATAL_ERROR "Expected one evaluation trace. Got ${count}. ${stdout}${stderr}")
   endif()
+  # Even a face with no fitted trim comparisons gets a readable table.
+  file(STRINGS "${logs}.lifts.csv" header LIMIT_COUNT 1)
+  if(NOT header MATCHES "polyline,initial_gap,composed_gap,tolerance,accepted$")
+    message(FATAL_ERROR "Missing trim comparison columns in ${logs}.lifts.csv")
+  endif()
   set(${result} "${logs}" PARENT_SCOPE)
 endfunction()
 
