@@ -745,14 +745,9 @@ check_planar_parallel_ruled_events()
 
 
 static bool
-make_tapered_surface(ON_NurbsSurface &ruled_surface, double seam_fraction, double base_y = -2.0)
+loft_ellipses(ON_NurbsSurface &ruled_surface, const ON_Ellipse &base_ellipse,
+    const ON_Ellipse &top_ellipse, double seam_fraction)
 {
-    const ON_Plane base_plane(ON_3dPoint(3.0, base_y, 0.0),
-	ON_3dVector::XAxis, ON_3dVector::YAxis);
-    const ON_Plane top_plane(ON_3dPoint(4.5, -1.5, 12.0),
-	ON_3dVector::XAxis, ON_3dVector::YAxis);
-    ON_Ellipse base_ellipse(base_plane, 6.0, 4.0);
-    ON_Ellipse top_ellipse(top_plane, 3.5, 2.5);
     ON_NurbsCurve base_curve, top_curve;
     if (base_ellipse.GetNurbForm(base_curve) == 0 ||
 	top_ellipse.GetNurbForm(top_curve) == 0 ||
@@ -767,6 +762,19 @@ make_tapered_surface(ON_NurbsSurface &ruled_surface, double seam_fraction, doubl
 	return false;
     }
     return true;
+}
+
+
+static bool
+make_tapered_surface(ON_NurbsSurface &ruled_surface, double seam_fraction, double base_y = -2.0)
+{
+    const ON_Plane base_plane(ON_3dPoint(3.0, base_y, 0.0),
+	ON_3dVector::XAxis, ON_3dVector::YAxis);
+    const ON_Plane top_plane(ON_3dPoint(4.5, -1.5, 12.0),
+	ON_3dVector::XAxis, ON_3dVector::YAxis);
+    ON_Ellipse base_ellipse(base_plane, 6.0, 4.0);
+    ON_Ellipse top_ellipse(top_plane, 3.5, 2.5);
+    return loft_ellipses(ruled_surface, base_ellipse, top_ellipse, seam_fraction);
 }
 
 
@@ -1208,6 +1216,68 @@ check_mirrored_ruled_sections()
 			found[j] = true;
 	    }
 	    if (std::find(std::begin(found), std::end(found), false) != std::end(found))
+		return 1;
+	}
+    }
+    return 0;
+}
+
+
+// In a slice at height fraction t, divide both profiles by 1+t.
+// The outer circle has radius 5, the inner ellipse has radii 1,4
+// and its center is displaced by h = 6t/(1+t). The quadratic
+// 15c^2 - 2hc + 9 - h^2 vanishes at c = 0 and 2/5 on the rim.
+// Its roots meet when h = 3 sqrt(15)/4.
+static int
+check_taper_turn()
+{
+    const double height = 10.0;
+    const auto wall = [height](ON_NurbsSurface &surface, double a, double b, double shift) {
+	ON_Plane base(ON_3dPoint::Origin, ON_3dVector::ZAxis);
+	ON_Plane top(ON_3dPoint(shift, 0, height), ON_3dVector::ZAxis);
+	return loft_ellipses(surface, ON_Ellipse(base, a, b), ON_Ellipse(top, 2*a, 2*b), 0.0);
+    };
+    ON_NurbsSurface outer, inner;
+    if (!wall(outer, 5, 5, 0) || !wall(inner, 1, 4, 6) ||
+	!inner.SetDomain(0, -2, 3) || !outer.SetDomain(1, 3, 7))
+	return 1;
+
+    const double h = 3.0 * std::sqrt(15.0) / 4.0;
+    const double turn = height * h / (6.0 - h);
+    const double rim_cosine = 2.0 / 5.0;
+    const double rim_sine = std::sqrt(1.0 - rim_cosine*rim_cosine);
+    for (bool reverse : {false, true}) {
+	if (reverse && !(outer.Reverse(1) && inner.Reverse(1)))
+	    return 1;
+	for (bool swap : {false, true}) {
+	    const ON_Surface *a = swap ? &inner : &outer;
+	    const ON_Surface *b = swap ? &outer : &inner;
+	    ON_ClassArray<ON_SSX_EVENT> events;
+	    if (ON_Intersect(a, b, events, SSI_INTERSECTION_TOLERANCE,
+		    SSI_OVERLAP_TOLERANCE, SSI_FITTING_TOLERANCE) != 2 || events.Count() != 2)
+		return 1;
+
+	    bool found[2] = {};
+	    for (int i = 0; i < events.Count(); ++i) {
+		const auto &event = events[i];
+		const ON_Curve *curve = event.m_curve3d;
+		if (event.m_type != ON_SSX_EVENT::ssx_transverse ||
+		    !valid_ssi_curve("model", curve) || !valid_ssi_curve("first wall", event.m_curveA) ||
+		    !valid_ssi_curve("second wall", event.m_curveB) || !coherent_ssi_event(event, a, b))
+		    return 1;
+		ON_3dPoint p = curve->PointAtStart(), q = curve->PointAtEnd();
+		if (p.x > q.x)
+		    std::swap(p, q);
+		const double mid = curve->Domain().Mid();
+		const int side = p.y > 0.0 ? 1 : -1;
+		if (p.DistanceTo(ON_3dPoint(6, side*8, height)) > SSI_FITTING_TOLERANCE ||
+		    q.DistanceTo(ON_3dPoint(6 + 2*rim_cosine, side*8*rim_sine, height)) > SSI_FITTING_TOLERANCE ||
+		    std::fabs(curve->PointAt(mid).z - turn) > SSI_FITTING_TOLERANCE ||
+		    !oriented_ssi_event(event, a, b, mid))
+		    return 1;
+		found[side > 0] = true;
+	    }
+	    if (!found[0] || !found[1])
 		return 1;
 	}
     }
@@ -4136,6 +4206,7 @@ main(int, char *argv[])
 	check_transverse_ruled_section() +
 	check_reflected_strips() +
 	check_mirrored_ruled_sections() +
+	check_taper_turn() +
 	check_planar_oblique_tapered_ruled_events() +
 	check_cylinder_sections() +
 	check_planar_revolution_events() +

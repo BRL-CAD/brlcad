@@ -13,6 +13,7 @@ changes made.  See document footer for additional details.
 --- 202X-XX-XX  Release 7.48.0                                     ---
 ----------------------------------------------------------------------
 
+* fixed B-Rep cuts where tapered walls cross near a rim - Cliff Yapp
 * fixed B-Rep strip ends and shallow trim crossings - Cliff Yapp
 * fixed B-Rep unions with gaps at shared corners - Cliff Yapp
 * fixed duplicate B-Rep cuts at shallow planar joints - Cliff Yapp

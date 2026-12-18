@@ -1108,6 +1108,20 @@ foreach(suffix "" _reverse)
   )
 endforeach()
 
+# The tapered walls break through one another twice near the end.
+# A section walker stopped at one turn and left a hole in the shell.
+add_brep_boolean_fixture(brep_boolean_taper_turn)
+add_brep_boolean_success_case(
+  brep_boolean_taper_turn_shell brep_boolean_taper_turn shell.r
+  --require-faces 5 --require-trim-closure --check-trim-loops
+  --require-material-match --ray-tolerance 0.000005
+)
+add_brep_boolean_success_case(
+  brep_boolean_taper_turn_panel brep_boolean_taper_turn panel.r
+  --require-faces 13 --require-trim-closure --check-trim-loops
+  --require-material-match --ray-tolerance 0.000005
+)
+
 # The clipping plane passes within 0.00017 mm of the seam. A later
 # cut across that strip previously left the trims 0.000565 mm apart.
 add_brep_boolean_fixture(brep_boolean_strip_tip)
@@ -3838,6 +3852,7 @@ cmakefiles(
   brep_boolean_sleeve.asc
   brep_boolean_interrupted_section.asc
   brep_boolean_tangent_rims.asc
+  brep_boolean_taper_turn.asc
   brep_boolean_tapered_panels.asc
   brep_boolean_rail_clearance.asc
   brep_boolean_rail_contact.asc

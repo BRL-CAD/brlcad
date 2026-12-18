@@ -12697,6 +12697,164 @@ sphere_extrusion(const ON_Surface *a, const ON_Surface *b,
 }
 
 
+// Two aligned tapers can break through one another just before a
+// common end plane. In each parallel slice let (a cos u, b sin u)
+// be the inner ellipse and A,B the outer radii. The center offset
+// h is along A. With c = cos u, the crossing equation is
+//
+//     ((h + a c) / A)^2 + (b / B)^2 (1 - c^2) = 1.
+//
+// At a simple discriminant zero the two roots join. Follow both
+// halves of each curve in one parameter, including that turn.
+struct TaperSlice {
+    double A, B, a, b, h;
+
+    double discriminant() const
+    {
+	const double p = h*b*B;
+	return p*p - (A*b - a*B)*(A*b + a*B)*(B - b)*(B + b);
+    }
+
+    double cosine(int sign) const
+    {
+	const double root = std::sqrt(std::max(0.0, discriminant()));
+	return (h*a*B*B + sign*A*root) / ((A*b - a*B)*(A*b + a*B));
+    }
+};
+
+
+// Clear the positive denominators of the discriminant to get
+// h^2 b^2 B^2 - (B^2 - b^2)(A^2 b^2 - a^2 B^2). Each length is
+// linear in height. Multiply its degree-two squares in Bernstein
+// form, retaining the binomial weights since only signs matter.
+// One sign variation proves a single turn in the open interval.
+static bool
+single_taper_turn(const TaperSlice (&ends)[2])
+{
+    const auto square = [](double a, double b) {
+	return std::array<double, 3>{a*a, 2.0*a*b, b*b};
+    };
+    const auto A = square(ends[0].A, ends[1].A);
+    const auto B = square(ends[0].B, ends[1].B);
+    const auto a = square(ends[0].a, ends[1].a);
+    const auto b = square(ends[0].b, ends[1].b);
+    const auto h = square(ends[0].h, ends[1].h);
+    std::array<double, 7> coeff = {}, scale = {};
+    for (int i = 0; i <= 2; ++i) {
+	for (int j = 0; j <= 2; ++j) {
+	    for (int k = 0; k <= 2; ++k) {
+		const double offset = h[i]*b[j]*B[k];
+		const double outer = A[j]*b[k], inner = a[j]*B[k];
+		coeff[i+j+k] += offset - (B[i] - b[i])*(outer - inner);
+		scale[i+j+k] += std::fabs(offset) + (B[i] + b[i])*(outer + inner);
+	    }
+	}
+    }
+    int changes = 0;
+    for (size_t i = 0; i < coeff.size(); ++i) {
+	// Decline signs that could be lost in the products and sums.
+	if (!std::isfinite(scale[i]) || std::fabs(coeff[i]) <= ON_SQRT_EPSILON * scale[i])
+	    return false;
+	if (i && (coeff[i] > 0.0) != (coeff[i-1] > 0.0))
+	    ++changes;
+    }
+    return changes == 1;
+}
+
+
+static bool
+taper_section(const ON_Surface *first, const ON_Surface *second,
+    ON_ClassArray<ON_SSX_EVENT> &events, double tolerance)
+{
+    const auto *outer = elliptical_strip(first);
+    const auto *inner = elliptical_strip(second);
+    if (!outer || !inner)
+	return false;
+    const double scale = std::max(ruled_coordinate_scale(*outer), ruled_coordinate_scale(*inner));
+    const double roundoff = ruled_identity_tolerance(scale, tolerance);
+    Rail p[2], q[2];
+    for (int i : {0, 1}) {
+	if (!p[i].load(*outer, i, roundoff) || !q[i].load(*inner, i, roundoff))
+	    return false;
+    }
+    const bool flip = p[0].a.Length() < q[0].a.Length();
+    if (flip) {
+	std::swap(outer, inner);
+	std::swap(p, q);
+    }
+    ON_3dVector x = p[0].a, y = p[0].b;
+    if (!x.Unitize() || !y.Unitize() ||
+	std::fabs((p[1].center - p[0].center) * ON_CrossProduct(x, y)) <= tolerance)
+	return false;
+    TaperSlice ends[2];
+    for (int i : {0, 1}) {
+	const ON_3dVector offset = q[i].center - p[i].center;
+	auto &e = ends[i];
+	e = {p[i].a * x, p[i].b * y, q[i].a * x, q[i].b * y, offset * x};
+	if (std::min(e.a, e.b) <= tolerance ||
+	    e.A - e.a <= std::fabs(e.h) + tolerance || e.B - e.b <= tolerance ||
+	    (p[i].a - e.A*x).Length() > roundoff || (p[i].b - e.B*y).Length() > roundoff ||
+	    (q[i].a - e.a*x).Length() > roundoff || (q[i].b - e.b*y).Length() > roundoff ||
+	    (offset - e.h*x).Length() > roundoff)
+	    return false;
+    }
+
+    // The poles stay strictly inside by linear interpolation. Two
+    // crossings at the rim therefore cannot leave the cosine domain
+    // or pass through a parameter seam before they meet at the turn.
+    const int rim = ends[1].discriminant() > 0.0 ? 1 : 0;
+    const auto &edge = ends[rim];
+    if (edge.discriminant() <= 0.0 || ends[1 - rim].discriminant() >= 0.0 ||
+	edge.A*edge.b <= edge.a*edge.B || !single_taper_turn(ends) ||
+	edge.cosine(-1) <= -1.0 || edge.cosine(1) >= 1.0)
+	return false;
+
+    const auto slice = [&](double t) {
+	const auto &l = ends[0], &r = ends[1];
+	const double s = 1.0 - t;
+	return TaperSlice{s*l.A + t*r.A, s*l.B + t*r.B, s*l.a + t*r.a,
+	    s*l.b + t*r.b, s*l.h + t*r.h};
+    };
+    // Keep the negative and positive ends of the bracket in that
+    // order even when the two surfaces run from tip to base.
+    double low = 1 - rim, high = rim;
+    while (std::fabs(high - low) > ON_EPSILON) {
+	const double mid = 0.5 * (low + high);
+	if (slice(mid).discriminant() > 0.0)
+	    high = mid;
+	else
+	    low = mid;
+    }
+    const double turn = 0.5 * (low + high);
+    const SectionFit fit(*first, *second, tolerance);
+    ON_ClassArray<ON_SSX_EVENT> pending;
+    for (int side : {-1, 1}) {
+	const auto sample = [&](double u) -> Sample {
+	    // Squared distance from the turn removes the square-root
+	    // singularity in the slope of each branch.
+	    const double t = (1.0 - u*u)*turn + u*u*rim;
+	    const auto e = slice(t);
+	    const double c = e.cosine((u > 0.0) - (u < 0.0));
+	    if (!(std::fabs(c) < 1.0))
+		return {ON_3dPoint::UnsetPoint, ON_3dPoint::UnsetPoint, ON_3dPoint::UnsetPoint};
+	    const double s = side*std::sqrt(1.0 - c*c);
+	    const double X = e.h + e.a*c, Y = e.b*s;
+	    const ON_3dPoint point = p[0].center + t*(p[1].center - p[0].center) + X*x + Y*y;
+	    ON_3dPoint a(outer->Domain(0).ParameterAt(quadrant_fraction(X/e.A, Y/e.B)),
+		outer->Domain(1).ParameterAt(t), 0.0);
+	    ON_3dPoint b(inner->Domain(0).ParameterAt(quadrant_fraction(c, s)),
+		inner->Domain(1).ParameterAt(t), 0.0);
+	    if (flip)
+		std::swap(a, b);
+	    return {point, a, b};
+	};
+	if (!fit.append(pending, ON_Interval(-1.0, 1.0), sample, 0.5))
+	    return false;
+    }
+    return append_section_events(events, pending);
+}
+
+
 // Extrusions of the same ellipse can have slightly different ruling
 // directions. In the plane of a rail, normalize the two ellipses to
 // unit circles. Their center displacement varies linearly with height,
@@ -16820,6 +16978,7 @@ ON_Intersect(const ON_Surface *surfA,
 		reflected_strip_section(surfA, surfB, x, isect_tol) ||
 		elliptical_sections::sphere_extrusion(surfA, surfB, x, isect_tol) ||
 		elliptical_sections::translated_profiles(surfA, surfB, x, isect_tol) ||
+		elliptical_sections::taper_section(surfA, surfB, x, isect_tol) ||
 		elliptical_sections::outward_meridians(surfA, surfB, x, isect_tol) ||
 		elliptical_sections::mirrored(surfA, surfB, x, isect_tol) ||
 		torus_sections::coaxial(surfA, surfB, x, overlap_tol) ||
