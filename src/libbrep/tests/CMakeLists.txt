@@ -1133,6 +1133,17 @@ foreach(side a g)
   )
 endforeach()
 
+# The finest split either collapsed a corner or left an open edge.
+# Falling back to the coarse clip then lost a 0.00162 mm return.
+add_brep_boolean_fixture(brep_boolean_clip_return)
+foreach(side a g)
+  add_brep_boolean_success_case(
+    brep_boolean_clip_return_${side} brep_boolean_clip_return ${side}.r
+    --require-faces 10 --require-trim-closure --check-trim-loops
+    --require-material-match --ray-tolerance 0.000005
+  )
+endforeach()
+
 # The clipping plane passes within 0.00017 mm of the seam. A later
 # cut across that strip previously left the trims 0.000565 mm apart.
 add_brep_boolean_fixture(brep_boolean_strip_tip)
@@ -3884,6 +3895,7 @@ cmakefiles(
   brep_boolean_rail_contact.asc
   brep_boolean_strip_tip.asc
   brep_boolean_windshield.asc
+  brep_boolean_clip_return.asc
   brep_boolean_internal_caps.asc
   brep_boolean_wall_cut.asc
   brep_boolean_cap_corner.asc

@@ -45634,8 +45634,18 @@ boolean_in_order(ON_Brep *evaluated_brep, const ON_Brep *brep1,
 		    refine(INTERSECTION_TOL, Trial::PLANES);
 		// Resolve the hit, its partner and the short connecting
 		// edge at the same precision throughout assembly.
-		if (split && (open_split || (status == BREP_BOOLEAN_SUCCESS && error > split_limit)))
+		if (split && (open_split || (status == BREP_BOOLEAN_SUCCESS && error > split_limit))) {
+		    const double previous_gap = error;
 		    refine(BOOLEAN_REFINED_TRIM_TOL, Trial::SPLIT);
+		    // The finest split can separate two copies of a
+		    // clipped corner and leave an open return. If the
+		    // original displaced side survived, resolve the cut
+		    // and stitch together at the section precision.
+		    if (operation == BOOLEAN_INTERSECT && offset_side &&
+			status == BREP_BOOLEAN_SUCCESS && error >= previous_gap &&
+			error > INTERSECTION_TOL && error <= limit)
+			refine(BOOLEAN_REFINED_SSI_TOL, Trial::SPLIT);
+		}
 		if (status == BREP_BOOLEAN_SUCCESS && (error > limit || folded)) {
 		    const bool displaced = error > BREP_EDGE_MISS_TOLERANCE;
 		    const double tolerance = displaced ?

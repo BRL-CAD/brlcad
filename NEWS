@@ -13,6 +13,7 @@ changes made.  See document footer for additional details.
 --- 202X-XX-XX  Release 7.48.0                                     ---
 ----------------------------------------------------------------------
 
+* preserved short B-Rep edges at clipped corners - Cliff Yapp
 * refined B-Rep cuts that displace a straight trim - Cliff Yapp
 * fixed paired B-Rep cuts from a hole to a panel rim - Cliff Yapp
 * fixed B-Rep cuts where tapered walls cross near a rim - Cliff Yapp
