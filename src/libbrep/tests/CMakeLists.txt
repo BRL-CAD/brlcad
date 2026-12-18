@@ -806,6 +806,12 @@ add_brep_boolean_success_case(
   brep_boolean_duct_division brep_boolean_duct division.r TIMEOUT_SECONDS 90
   --require-faces 26 --max-trim-gap 0.000005 --require-material-match --ray-tolerance 0.000005
 )
+# The cylinder trim at the inside of this bend stays at one height.
+# Oscillation along the trim creates false crossings at the next union.
+add_brep_boolean_success_case(
+  brep_boolean_duct_bend brep_boolean_duct bend.r TIMEOUT_SECONDS 90
+  --require-faces 7 --require-trim-closure --require-material-match --ray-tolerance 0.000005
+)
 
 # Reduced from r.fuse8. Two corners of the outer loop are less than
 # 0.00009 mm apart. Projecting one onto the opposite side of the wedge

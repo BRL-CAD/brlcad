@@ -11941,6 +11941,14 @@ struct Rail {
     ON_3dPoint center;
     ON_3dVector a, b;
 
+    bool circular(const ON_3dVector &axis, double roundoff) const
+    {
+	const double radius = a.Length();
+	return radius > roundoff && std::fabs(radius - b.Length()) <= roundoff &&
+	    std::fabs(axis * a) <= roundoff && std::fabs(axis * b) <= roundoff &&
+	    std::fabs(a * b) <= roundoff * radius;
+    }
+
     bool matches(const ON_NurbsSurface &surface, int rail,
 	const ON_3dPoint &origin, double tolerance, double scale = 1.0,
 	double weight_tolerance = ON_EPSILON) const
@@ -12236,12 +12244,7 @@ circular_crossings(const ON_Surface *first, const ON_Surface *second,
 {
     const auto circle = [&](const ON_Surface *surface, Rail &rail) {
 	const ON_NurbsSurface *wall = elliptical_strip(surface);
-	if (!wall || !rail.load(*wall, 0, roundoff))
-	    return false;
-	const double radius = rail.a.Length();
-	return radius > roundoff && std::fabs(radius - rail.b.Length()) <= roundoff &&
-	    std::fabs(axis * rail.a) <= roundoff && std::fabs(axis * rail.b) <= roundoff &&
-	    std::fabs(rail.a * rail.b) <= roundoff * radius;
+	return wall && rail.load(*wall, 0, roundoff) && rail.circular(axis, roundoff);
     };
     Rail a, b;
     if (!circle(first, a) || !circle(second, b))
@@ -13742,6 +13745,72 @@ full_turn_sections(const ON_Surface *a, const ON_Surface *b,
 }
 
 
+// A cylinder concentric with a shortened torus cuts its profile at
+// fixed heights. A walk along the shortened rim can oscillate across
+// that height, leaving many small loops at the next coplanar join.
+static bool
+partial_coaxial_sections(const ON_Surface &a, const ON_Surface &b,
+    ON_ClassArray<ON_SSX_EVENT> &events, const torus_sections::Ring &ring,
+    bool reverse, double tolerance, double clearance, double roundoff)
+{
+    Profile wall;
+    if (!wall.load(reverse ? &a : &b, roundoff) || !wall.circular(ring.axis, roundoff))
+	return false;
+    const double start = (wall.center - ring.center) * ring.axis;
+    const double height = wall.ruling * ring.axis;
+    if (std::fabs(height) <= tolerance ||
+	(wall.center - ring.center - start * ring.axis).Length() > roundoff ||
+	(wall.ruling - height * ring.axis).Length() > roundoff)
+	return false;
+
+    const double radius = wall.a.Length();
+    const double dr = radius - ring.major;
+    if (std::fabs(dr) >= ring.minor - clearance)
+	return false;
+    const double rise = std::sqrt((ring.minor - dr) * (ring.minor + dr));
+    const ON_3dVector x = wall.a / radius, y = wall.b / radius;
+    const bool forward = ON_CrossProduct(x, y) * ring.axis > 0.0;
+    const double seam = ring.turn(x);
+    const double split = seam > 0.0 && seam < 1.0 ? seam : 1.0;
+    const ON_Interval levels(start, start + height);
+    const SectionFit fit(a, b, tolerance);
+    ON_ClassArray<ON_SSX_EVENT> pending;
+    for (double h : {-rise, rise}) {
+	const double angle = ring.meridian(dr, h, roundoff);
+	if (ring.outside(angle, tolerance) || h < levels.Min() - tolerance ||
+	    h > levels.Max() + tolerance)
+	    continue;
+	if (ring.outside(angle, roundoff) || h < levels.Min() - roundoff ||
+	    h > levels.Max() + roundoff)
+	    return false;
+	const double f = std::clamp(levels.NormalizedParameterAt(h), 0.0, 1.0);
+	const double v = wall.surface->Domain(1).ParameterAt(f);
+
+	// Split at the cylinder seam. Its rational circle parameter
+	// and the torus rotation advance at different rates.
+	for (const ON_Interval &span : {ON_Interval(0.0, split), ON_Interval(split, 1.0)}) {
+	    if (!span.IsIncreasing())
+		continue;
+	    const auto sample = [&](double t) -> Sample {
+		const double theta = ring.surface->m_angle.ParameterAt(t);
+		const ON_3dVector radial = std::cos(theta) * ring.x + std::sin(theta) * ring.y;
+		double u = quadrant_fraction(x * radial, y * radial);
+		if ((EQUAL(t, span.Min()) || EQUAL(t, span.Max())) &&
+		    (radial - x).Length() * radius <= roundoff)
+		    u = (t < span.Mid()) == forward ? 0.0 : 1.0;
+		const ON_3dPoint uv(ring.uv(t, angle));
+		const ON_3dPoint st(wall.surface->Domain(0).ParameterAt(u), v, 0.0);
+		const ON_3dPoint point = ring.center + radius * radial + h * ring.axis;
+		return {point, reverse ? st : uv, reverse ? uv : st};
+	    };
+	    if (!fit.append(pending, span, sample))
+		return false;
+	}
+    }
+    return !pending.Count() || append_section_events(events, pending);
+}
+
+
 static bool
 ruled_torus(const ON_Surface *a, const ON_Surface *b,
     ON_ClassArray<ON_SSX_EVENT> &events, double tolerance, double clearance)
@@ -13767,6 +13836,8 @@ ruled_torus(const ON_Surface *a, const ON_Surface *b,
 	source->m_angle.Length() >= turn.Length() || !source->m_t.IsIncreasing() ||
 	!ring.load_support(source, roundoff))
 	return false;
+    if (partial_coaxial_sections(*a, *b, events, ring, reverse, tolerance, clearance, roundoff))
+	return true;
     ON_RevSurface support(*source);
     for (int end : {0, 1})
 	support.m_t[end] = source->m_t.ParameterAt(source->m_angle.NormalizedParameterAt(turn[end]));

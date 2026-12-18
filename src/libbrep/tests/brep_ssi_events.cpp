@@ -3140,6 +3140,24 @@ check_finite_cylinder_torus()
 	if (std::fabs(start.z - minor) > SSI_FITTING_TOLERANCE)
 	    return 1;
     }
+
+    // The retained half turn straddles the seam of the cylinder.
+    // Check the two open arcs in both operand orders.
+    const ON_Interval turn = torus->Domain(0);
+    if (!torus->Trim(0, turn.ParameterAt(ON_Interval(0.25, 0.75))) ||
+	!cylinder.Rotate(ON_PI, frame.zaxis, frame.origin))
+	return 1;
+    for (int i = 0; i < 2; ++i) {
+	ON_ClassArray<ON_SSX_EVENT> events;
+	if (!transverse_sections(surfaces[i], surfaces[1 - i], 2, false, events, profile_budget))
+	    return 1;
+	for (int j = 0; j < events.Count(); ++j) {
+	    const ON_Curve *trim = i ? events[j].m_curveA : events[j].m_curveB;
+	    const ON_BoundingBox box = trim->BoundingBox();
+	    if (box.m_max.y - box.m_min.y > ON_ZERO_TOLERANCE)
+		return 1;
+	}
+    }
     return 0;
 }
 
