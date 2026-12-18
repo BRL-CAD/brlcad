@@ -46259,9 +46259,13 @@ boolean_in_order(ON_Brep *evaluated_brep, const ON_Brep *brep1,
 			    const double roundoff = boolean_coordinate_roundoff_tolerance(candidate.BoundingBox());
 			    const bool tied = gap >= error && gap <= error + roundoff;
 			    const bool prefer_planes = tied && trial == Trial::PLANES && gap <= limit;
+			    // Prioritize model tolerance violations. Once both
+			    // candidates meet it, a sewn seam can still hide a
+			    // real gap larger than the intersection tolerance.
+			    const double threshold = error > BN_TOL_DIST ? BN_TOL_DIST : INTERSECTION_TOL;
 			    const bool fewer_gaps = tied && operation == BOOLEAN_UNION &&
-				status == BREP_BOOLEAN_SUCCESS && error > BN_TOL_DIST &&
-				boolean_reduces_trim_gaps(*evaluated_brep, candidate, roundoff);
+				status == BREP_BOOLEAN_SUCCESS && error > threshold &&
+				boolean_reduces_trim_gaps(*evaluated_brep, candidate, roundoff, threshold);
 			    const bool restored = operation == BOOLEAN_UNION &&
 				status == BREP_BOOLEAN_SUCCESS && gap <= BN_TOL_DIST &&
 				boolean_restores_strip(*evaluated_brep, candidate) &&

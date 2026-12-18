@@ -1808,7 +1808,7 @@ check_touching_boundaries()
 
 
 static int
-check_displaced_trim_ends()
+check_displaced_trim_ends(double tolerance)
 {
     std::unique_ptr<ON_Brep> box(make_box(0, 0, 0, 1, 1, 1));
     if (!box)
@@ -1816,7 +1816,7 @@ check_displaced_trim_ends()
 
     // The first face sets the maximum in every trial. Fixing either
     // smaller displacement must still count as an improvement.
-    const ON_3dVector shift = ON_3dVector::ZAxis * (2.0 * BN_TOL_DIST);
+    const ON_3dVector shift = ON_3dVector::ZAxis * (2.0 * tolerance);
     const auto move = [](ON_Brep &body, int face, const ON_3dVector &offset) {
 	return body.m_S[body.m_F[face].m_si]->Translate(offset);
     };
@@ -1829,16 +1829,16 @@ check_displaced_trim_ends()
 
     const double roundoff = ON_ZERO_TOLERANCE;
     if (!NEAR_EQUAL(boolean_maximum_trim_gap(*box), boolean_maximum_trim_gap(better), roundoff) ||
-	!boolean_reduces_trim_gaps(*box, better, roundoff) ||
-	boolean_reduces_trim_gaps(better, *box, roundoff) ||
-	boolean_reduces_trim_gaps(*box, *box, roundoff) ||
-	boolean_reduces_trim_gaps(*box, relocated, roundoff))
+	!boolean_reduces_trim_gaps(*box, better, roundoff, tolerance) ||
+	boolean_reduces_trim_gaps(better, *box, roundoff, tolerance) ||
+	boolean_reduces_trim_gaps(*box, *box, roundoff, tolerance) ||
+	boolean_reduces_trim_gaps(*box, relocated, roundoff, tolerance))
 	return 1;
 
     // Two operands can contribute identical displacements. Consume
     // both copies, then check that a third occurrence is reported.
-    const auto one = boolean_trim_gaps(better);
-    auto both = boolean_trim_gaps(better, &better);
+    const auto one = boolean_trim_gaps(better, nullptr, tolerance);
+    auto both = boolean_trim_gaps(better, &better, tolerance);
     if (one.empty() || both.size() != 2 * one.size())
 	return 1;
     for (const auto &gap : one) {
@@ -2044,7 +2044,8 @@ main(int, char *argv[])
     failures += check_boundary_chain();
     failures += check_touching_boundaries();
     failures += check_trim_history();
-    failures += check_displaced_trim_ends();
+    failures += check_displaced_trim_ends(BN_TOL_DIST);
+    failures += check_displaced_trim_ends(INTERSECTION_TOL);
     failures += check_partition_corner();
     failures += check_retraced_trim();
     failures += check_adjusted_trim_end();

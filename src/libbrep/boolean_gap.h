@@ -72,7 +72,8 @@ struct BooleanTrimGap {
 
 
 inline std::vector<BooleanTrimGap>
-boolean_trim_gaps(const ON_Brep &first, const ON_Brep *second = nullptr)
+boolean_trim_gaps(const ON_Brep &first, const ON_Brep *second = nullptr,
+    double tolerance = BN_TOL_DIST)
 {
     std::vector<BooleanTrimGap> gaps;
     for (const ON_Brep *brep : {&first, second}) {
@@ -86,7 +87,7 @@ boolean_trim_gaps(const ON_Brep &first, const ON_Brep *second = nullptr)
 	    for (int end : {0, 1}) {
 		ON_Line gap(boolean_lifted_trim_endpoint(trim, end),
 		    boolean_trim_edge_endpoint(trim, *edge, end));
-		if (gap.Length() > BN_TOL_DIST)
+		if (gap.Length() > tolerance)
 		    gaps.push_back({gap, i, end});
 	    }
 	}

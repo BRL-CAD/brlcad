@@ -1109,10 +1109,11 @@ boolean_maximum_trim_gap(const ON_Brep &solid, bool *offset_side = nullptr,
 // displacement was already present at the same two points. Matching
 // each occurrence once prevents a new gap from hiding behind an old one.
 inline bool
-boolean_reduces_trim_gaps(const ON_Brep &solid, const ON_Brep &candidate, double roundoff)
+boolean_reduces_trim_gaps(const ON_Brep &solid, const ON_Brep &candidate,
+    double roundoff, double tolerance)
 {
-    auto before = boolean_trim_gaps(solid);
-    const auto after = boolean_trim_gaps(candidate);
+    auto before = boolean_trim_gaps(solid, nullptr, tolerance);
+    const auto after = boolean_trim_gaps(candidate, nullptr, tolerance);
     if (after.size() >= before.size())
 	return false;
     for (const auto &gap : after) {
