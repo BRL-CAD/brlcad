@@ -631,9 +631,6 @@ lookup check to ensure none are missing.
   and removing the tools themselves.  Also, need some documentation
   for the sig functionality (currently none??)
 
-* start making use of the CMakePushCheckState macros - we are doing
-  this manually in several places
-
 * expand libbu parallelism with thread-level control, i.e., the
   ability to start/stop/wait on individual threads in addition to the
   existing bu_parallel() call.  bu_parallel() gets updated to call the

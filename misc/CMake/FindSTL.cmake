@@ -45,6 +45,7 @@
 #=============================================================================
 
 include(CheckCSourceRuns)
+include(CMakePushCheckState)
 
 set(
   stl_test_src
@@ -62,7 +63,7 @@ main(int ac, char *av[])
 
 # Only do this if we haven't done it already
 if(NOT DEFINED STL_LIB_TEST)
-  set(CMAKE_REQUIRED_LIBRARIES_BAK "${CMAKE_REQUIRED_LIBRARIES}")
+  cmake_push_check_state()
 
   # first try with no library
   set(CMAKE_REQUIRED_LIBRARIES "")
@@ -86,12 +87,11 @@ if(NOT DEFINED STL_LIB_TEST)
       set(STDCXX_LIBRARIES "" CACHE STRING "STL not found" FORCE)
     endif()
 
-    set(CMAKE_REQUIRED_LIBRARIES "${CMAKE_REQUIRED_LIBRARIES_BAK}")
-
     # handle the QUIETLY and REQUIRED arguments
     include(FindPackageHandleStandardArgs)
     find_package_handle_standard_args(STL DEFAULT_MSG STDCXX_LIBRARIES)
   endif("${STL_LIB_TEST}" EQUAL 1)
+  cmake_pop_check_state()
 endif(NOT DEFINED STL_LIB_TEST)
 mark_as_advanced(STDCXX_LIBRARIES)
 

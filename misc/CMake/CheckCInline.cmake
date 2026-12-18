@@ -57,6 +57,7 @@
 ###
 
 include(CheckCSourceCompiles)
+include(CMakePushCheckState)
 
 macro(CHECK_C_INLINE RESULT)
   if(NOT DEFINED HAVE_INLINE)
@@ -67,7 +68,7 @@ macro(CHECK_C_INLINE RESULT)
     foreach(INLINE "inline" "__inline__" "__inline")
       string(TOUPPER "HAVE_${INLINE}_KEYWORD" HAVE_C_INLINE_KEYWORD)
 
-      set(PRE_CMAKE_REQUIRED_FLAGS "${CMAKE_REQUIRED_FLAGS}")
+      cmake_push_check_state()
       set(CMAKE_REQUIRED_FLAGS "${CMAKE_REQUIRED_FLAGS} -Dinline=${INLINE}")
 
       check_c_source_compiles(
@@ -87,7 +88,7 @@ macro(CHECK_C_INLINE RESULT)
         ${HAVE_C_INLINE_KEYWORD}
       )
 
-      set(CMAKE_REQUIRED_FLAGS "${PRE_CMAKE_REQUIRED_FLAGS}")
+      cmake_pop_check_state()
 
       if(${HAVE_C_INLINE_KEYWORD})
         set(HAVE_INLINE "${INLINE}" CACHE INTERNAL "C compiler provides inlining support")

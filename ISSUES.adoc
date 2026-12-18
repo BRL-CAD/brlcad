@@ -3273,10 +3273,6 @@ BUGS should be formatted to column 70 (M-q in emacs), no tabs.
   all bundled dependencies, except when we still need Find*.cmake
   to locate system installs that don't provide them.
 
-* start making use of the CMakePushCheckState macros - we are doing
-  this manually in several places
-  [DONE] cmake_push_check_state() used in misc/CMake/BRLCAD_CheckFunctions.cmake and BRLCAD_API_Flag.cmake
-
 * re-do the sh/enumerate.sh script for CMake
 
 * Teach CMake to respect and use user-defined CMAKE_C_FLAGS and other
