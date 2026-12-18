@@ -1818,12 +1818,13 @@ add_brep_boolean_success_case(
 )
 # A spline leaves a straight side at an existing trim vertex. A
 # spurious overlap on the final union unbalances the corner.
-# The ray follows both steps along the cap. Losing either narrow
-# face merges two intervals even when the result is a closed solid.
+# The first ray follows both steps along the cap. The second crosses
+# the thin return at the other end, which can disappear independently.
 add_brep_boolean_success_case(
   brep_boolean_wall_corner brep_boolean_trim_ends wall_corner.r
   --require-faces 56 --require-trim-closure --require-material-match
   --require-interval 15400,-337.89286742096425,1402.2306507549886,1,0,0,79.366984003,94.91796875,100.319733692,110.468953497,219.366984003,229.516203808,234.91796875,250.468953497
+  --require-interval 15400,-302.7181038169332,1341.4061021650425,1,0,0,234.519985210408,234.91796875
   --ray-tolerance 0.000005 TIMEOUT_SECONDS 240
 )
 # A narrow corner of the panel cuts across the ledge. Merging the

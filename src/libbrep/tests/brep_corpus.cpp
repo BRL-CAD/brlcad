@@ -170,7 +170,7 @@ struct Options {
     bool require_semantic_pass = false;
     bool require_material_match = false;
     bool check_trim_loops = false;
-    RequiredInterval interval;
+    std::vector<RequiredInterval> intervals;
     size_t required_faces = 0;
     size_t max_edge_spans = 0;
     std::string required_failure_stage;
@@ -275,7 +275,7 @@ usage(const char *program)
 	"                             does not produce an accepted valid B-Rep\n"
 	"  --require-material-match   require a source hit and no material\n"
 	"                             partition mismatches\n"
-	"  --require-interval values  check every interval on both objects using\n"
+	"  --require-interval values  check both objects on one ray (repeatable)\n"
 	"                             x,y,z,dx,dy,dz,entry_mm,exit_mm[,entry_mm,exit_mm...]\n"
 	"  --require-trim-closure     require trim and edge endpoints to agree\n"
 	"  --check-trim-loops        reject reversed loops and planar folds\n"
@@ -390,8 +390,8 @@ parse_options(int argc, char **argv, Options &options)
 	} else if (argument == "--require-material-match") {
 	    options.require_material_match = true;
 	} else if (argument == "--require-interval") {
-	    if (!options.interval.specification.empty() ||
-		!value(options.interval.specification) || !options.interval.parse())
+	    auto &interval = options.intervals.emplace_back();
+	    if (!value(interval.specification) || !interval.parse())
 		return false;
 	    options.require_semantic_pass = true;
 	} else if (argument == "--check-trim-loops") {
@@ -1587,9 +1587,17 @@ evaluate_component(const Options &options)
 	result.comparison = retry_comparison;
 	++adaptive_retry_count;
     }
-    const bool check_interval = !options.interval.specification.empty();
-    const bool source_matches = !check_interval || options.interval.matches(source);
-    const bool candidate_matches = !check_interval || options.interval.matches(candidate);
+    std::string interval_failure;
+    for (const auto &interval : options.intervals) {
+	const bool source_matches = interval.matches(source);
+	const bool candidate_matches = interval.matches(candidate);
+	if (!source_matches || !candidate_matches) {
+	    interval_failure = std::string("required interval ") + interval.specification +
+		(source_matches ? " CSG matched" : " CSG differed") +
+		(candidate_matches ? " B-Rep matched" : " B-Rep differed");
+	    break;
+	}
+    }
     rt_i_destroy(candidate);
     db_close(candidate_db);
     rt_i_destroy(source);
@@ -1598,12 +1606,10 @@ evaluate_component(const Options &options)
     if (semantic_result < 0) {
 	result.outcome = "semantic_unavailable";
 	result.detail = "deterministic Crofton comparison failed";
-    } else if (!source_matches || !candidate_matches) {
+    } else if (!interval_failure.empty()) {
 	result.outcome = "semantic_mismatch";
 	result.semantic_status = "fail";
-	result.detail = std::string("required interval ") + options.interval.specification +
-	    (source_matches ? " CSG matched" : " CSG differed") +
-	    (candidate_matches ? " B-Rep matched" : " B-Rep differed");
+	result.detail = interval_failure;
     } else if (semantic_passes(result.comparison, endpoint_tolerance)) {
 	result.outcome = result.conversion_info.fidelity ==
 	    RT_BREP_CONVERSION_FIDELITY_APPROXIMATE ?
@@ -1876,9 +1882,9 @@ run_parent(const Options &options)
 		child_arguments.push_back("--require-semantic-pass");
 	    if (options.require_material_match)
 		child_arguments.push_back("--require-material-match");
-	    if (!options.interval.specification.empty()) {
+	    for (const auto &interval : options.intervals) {
 		child_arguments.push_back("--require-interval");
-		child_arguments.push_back(options.interval.specification.c_str());
+		child_arguments.push_back(interval.specification.c_str());
 	    }
 	    const std::string max_trim_gap = metric(options.max_trim_gap);
 	    if (options.max_trim_gap > 0.0) {

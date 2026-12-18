@@ -6885,18 +6885,22 @@ get_subcurves_inside_faces(
 	    boolean_point_contact(*event->m_curve3d, common_interval, boolean_arc_tolerance)) {
 	    // Refinement can resolve a whole strip below the ordinary
 	    // arc tolerance. A short chord alone can also graze a rim.
-	    if (!refined_cut && tolerance < boolean_arc_tolerance) {
-		// Only the clipped span has to follow the chord. The
-		// complete event may be a closed conic on a curved wall.
-		std::unique_ptr<ON_Curve> piece(boolean_trim_exact_domain(*event->m_curve3d, common_interval));
+	    const ON_Curve &model = *event->m_curve3d;
+	    const ON_Line chord(model.PointAt(common_interval.Min()), model.PointAt(common_interval.Max()));
+	    // A locally straight span can still be part of an open
+	    // section's endpoint contact. Keep that contact intact until
+	    // the arc tolerance also separates it from the end. A closed
+	    // section has only an arbitrary seam there.
+	    if (!refined_cut && tolerance < boolean_arc_tolerance &&
+		(model.IsClosed() || (chord.from.DistanceTo(model.PointAtStart()) > boolean_arc_tolerance &&
+		    chord.to.DistanceTo(model.PointAtEnd()) > boolean_arc_tolerance))) {
+		std::unique_ptr<ON_Curve> piece(boolean_trim_exact_domain(model, common_interval));
 		refined_cut = piece && piece->IsLinear(tolerance);
 	    }
 	    if (!refined_cut) {
 		trace_model("point", &common_interval, 1, boolean_arc_tolerance);
 		continue;
 	    }
-	    const ON_Line chord(event->m_curve3d->PointAt(common_interval.Min()),
-		event->m_curve3d->PointAt(common_interval.Max()));
 	    if (chord.Length() <= tolerance ||
 		(!boolean_crosses_strip(brep1->m_F[face_i1], chord, tolerance) &&
 		 !boolean_crosses_strip(brep2->m_F[face_i2], chord, tolerance))) {
