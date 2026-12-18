@@ -87,6 +87,7 @@ cmakefiles(
   boolean_caps.h
   PullbackCurve.h
   boolean_endpoint_pair.h
+  boolean_gap.h
   boolean_loop.h
   boolean_section.h
   boolean_separation.h

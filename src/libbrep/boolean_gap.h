@@ -1,0 +1,116 @@
+/* BRL-CAD
+ *
+ * Copyright (c) 2026 United States Government as represented by
+ * the U.S. Army Research Laboratory.
+ *
+ * This library is free software; you can redistribute it and/or modify it
+ * under the terms of the GNU Lesser General Public License version 2.1.
+ */
+
+#ifndef LIBBREP_BOOLEAN_GAP_H
+#define LIBBREP_BOOLEAN_GAP_H
+
+#include <algorithm>
+#include <cmath>
+#include <vector>
+
+#include "bn/tol.h"
+#include "brep.h"
+
+
+inline double
+boolean_coordinate_roundoff_tolerance(const ON_BoundingBox &bounds)
+{
+    if (!bounds.IsValid()) {
+	return 0.0;
+    }
+
+    const double minimum_coordinate_scale = 1.0;
+    double coordinate_scale = minimum_coordinate_scale;
+    coordinate_scale = std::max(coordinate_scale, fabs(bounds.m_min.x));
+    coordinate_scale = std::max(coordinate_scale, fabs(bounds.m_min.y));
+    coordinate_scale = std::max(coordinate_scale, fabs(bounds.m_min.z));
+    coordinate_scale = std::max(coordinate_scale, fabs(bounds.m_max.x));
+    coordinate_scale = std::max(coordinate_scale, fabs(bounds.m_max.y));
+    coordinate_scale = std::max(coordinate_scale, fabs(bounds.m_max.z));
+
+    const double roundoff_multiplier = 2.0;
+    const double tolerance = roundoff_multiplier *
+	std::max(ON_ZERO_TOLERANCE, ON_EPSILON * coordinate_scale);
+    return std::isfinite(tolerance) ? tolerance : 0.0;
+}
+
+
+inline ON_3dPoint
+boolean_lifted_trim_endpoint(const ON_BrepTrim &trim, bool last)
+{
+    const ON_3dPoint uv = trim.PointAt(trim.Domain()[last]);
+    return trim.SurfaceOf()->PointAt(uv.x, uv.y);
+}
+
+
+inline ON_3dPoint
+boolean_trim_edge_endpoint(const ON_BrepTrim &trim, const ON_BrepEdge &edge, int end)
+{
+    const int side = trim.m_bRev3d ? 1 - end : end;
+    return edge.PointAt(edge.Domain()[side]);
+}
+
+
+inline double
+boolean_trim_endpoint_gap(const ON_BrepTrim &trim, const ON_BrepEdge &edge, int end)
+{
+    return boolean_lifted_trim_endpoint(trim, end).DistanceTo(boolean_trim_edge_endpoint(trim, edge, end));
+}
+
+
+struct BooleanTrimGap {
+    ON_Line displacement;
+    int trim;
+    int end;
+};
+
+
+inline std::vector<BooleanTrimGap>
+boolean_trim_gaps(const ON_Brep &first, const ON_Brep *second = nullptr)
+{
+    std::vector<BooleanTrimGap> gaps;
+    for (const ON_Brep *brep : {&first, second}) {
+	if (!brep)
+	    continue;
+	for (int i = 0; i < brep->m_T.Count(); ++i) {
+	    const ON_BrepTrim &trim = brep->m_T[i];
+	    const ON_BrepEdge *edge = trim.Edge();
+	    if (!edge)
+		continue;
+	    for (int end : {0, 1}) {
+		ON_Line gap(boolean_lifted_trim_endpoint(trim, end),
+		    boolean_trim_edge_endpoint(trim, *edge, end));
+		if (gap.Length() > BN_TOL_DIST)
+		    gaps.push_back({gap, i, end});
+	    }
+	}
+    }
+    return gaps;
+}
+
+
+// Indices and traversal direction can change during assembly. Match the
+// lifted point and the model point independently, consuming each input
+// displacement once so a duplicated gap is still observable.
+inline bool
+boolean_take_trim_gap(std::vector<BooleanTrimGap> &before, const BooleanTrimGap &gap, double roundoff)
+{
+    const auto found = std::find_if(before.begin(), before.end(), [&](const BooleanTrimGap &old) {
+	return gap.displacement.from.DistanceTo(old.displacement.from) <= roundoff &&
+	    gap.displacement.to.DistanceTo(old.displacement.to) <= roundoff;
+    });
+    if (found == before.end())
+	return false;
+    *found = before.back();
+    before.pop_back();
+    return true;
+}
+
+
+#endif

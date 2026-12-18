@@ -1718,6 +1718,20 @@ check_displaced_trim_ends()
 	boolean_reduces_trim_gaps(*box, *box, roundoff) ||
 	boolean_reduces_trim_gaps(*box, relocated, roundoff))
 	return 1;
+
+    // Two operands can contribute identical displacements. Consume
+    // both copies, then check that a third occurrence is reported.
+    const auto one = boolean_trim_gaps(better);
+    auto both = boolean_trim_gaps(better, &better);
+    if (one.empty() || both.size() != 2 * one.size())
+	return 1;
+    for (const auto &gap : one) {
+	if (!boolean_take_trim_gap(both, gap, roundoff) ||
+	    !boolean_take_trim_gap(both, gap, roundoff))
+	    return 1;
+    }
+    if (!both.empty() || boolean_take_trim_gap(both, one.front(), roundoff))
+	return 1;
     return 0;
 }
 

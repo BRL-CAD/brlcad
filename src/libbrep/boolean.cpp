@@ -75,7 +75,6 @@
 // Whether to output the debug messages about b-rep booleans.
 #define DEBUG_BREP_BOOLEAN 0
 
-static const double BOOLEAN_ROUNDOFF_TOLERANCE_MULTIPLIER = 2.0;
 static const double BOOLEAN_LOOP_CLOSURE_TOLERANCE_MULTIPLIER = 2.0;
 static const double BOOLEAN_SOURCE_EDGE_ATTACHMENT_TOLERANCE_MULTIPLIER = 4.0;
 static const double BOOLEAN_LOOP_RAY_LENGTH_MULTIPLIER = 2.0;
@@ -457,28 +456,6 @@ ON_BooleanFailureReasonDescription(enum brep_boolean_failure_reason reason)
 	default:
 	    return "unknown";
     }
-}
-
-
-static double
-boolean_coordinate_roundoff_tolerance(const ON_BoundingBox &bounds)
-{
-    if (!bounds.IsValid()) {
-	return 0.0;
-    }
-
-    const double minimum_coordinate_scale = 1.0;
-    double coordinate_scale = minimum_coordinate_scale;
-    coordinate_scale = std::max(coordinate_scale, fabs(bounds.m_min.x));
-    coordinate_scale = std::max(coordinate_scale, fabs(bounds.m_min.y));
-    coordinate_scale = std::max(coordinate_scale, fabs(bounds.m_min.z));
-    coordinate_scale = std::max(coordinate_scale, fabs(bounds.m_max.x));
-    coordinate_scale = std::max(coordinate_scale, fabs(bounds.m_max.y));
-    coordinate_scale = std::max(coordinate_scale, fabs(bounds.m_max.z));
-
-    const double tolerance = BOOLEAN_ROUNDOFF_TOLERANCE_MULTIPLIER *
-	std::max(ON_ZERO_TOLERANCE, ON_EPSILON * coordinate_scale);
-    return std::isfinite(tolerance) ? tolerance : 0.0;
 }
 
 

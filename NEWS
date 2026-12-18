@@ -13,6 +13,7 @@ changes made.  See document footer for additional details.
 --- 202X-XX-XX  Release 7.48.0                                     ---
 ----------------------------------------------------------------------
 
+* traced new B-Rep trim gaps across Boolean operations - Cliff Yapp
 * preserved short steps where B-Rep cuts cross curved rims - Cliff Yapp
 * fixed reversed loops at curved B-Rep panel corners - Cliff Yapp
 * preserved short shared cuts in B-Rep wall intersections - Cliff Yapp

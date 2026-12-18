@@ -931,6 +931,17 @@ Compare the face counts and OpenNURBS data checksums of both operands across cal
 Repeated pairs can reveal a costly subtree rebuilt during retries.
 Checksums alone cannot establish geometric equality.
 
+Each successful, nonempty call also logs a `result` with its checksum and the counts of trim endpoints displaced from their model edges by more than `BN_TOL_DIST`.
+The `matched` count pairs output displacements with occurrences on either input.
+Both the lifted trim point and the model edge point must agree to coordinate roundoff.
+Each input occurrence can account for one output occurrence.
+The trace reports each unmatched output as a `gap` with its result face, edge, trim, trim end and both points.
+
+To find where a displacement appeared, follow the operand checksums back through the successful results and look for a `gap` near the point of interest.
+A smaller displacement can first appear while the maximum stays unchanged.
+An unmatched gap can also mean an older one moved during assembly.
+Check the saved operands before attributing it to a specific cut, especially if the evaluator tried several orders.
+
 When running `test_brep_corpus` in child mode, inspect the log next to the result file.
 The ordinary corpus driver includes captured diagnostics in the CSV on a worker timeout.
 The capture size is bounded, so a truncated log can also leave unmatched calls.

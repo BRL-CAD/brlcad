@@ -22,6 +22,7 @@
 #include "brep.h"
 #include "brep/assembly.h"
 #include "affine_surface.h"
+#include "boolean_gap.h"
 #include "brep_except.h"
 #include "brep_defines.h"
 #include "nurbs_closest.h"
@@ -900,14 +901,6 @@ boolean_adjusted_trim_end(const ON_Surface &surface, const ON_Curve &source,
 }
 
 
-inline ON_3dPoint
-boolean_lifted_trim_endpoint(const ON_BrepTrim &trim, bool last)
-{
-    const ON_3dPoint uv = trim.PointAt(trim.Domain()[last]);
-    return trim.SurfaceOf()->PointAt(uv.x, uv.y);
-}
-
-
 // A short cut through a strip and a contact near a corner can have
 // the same length. Require two distinct, nonadjacent sides of one
 // face, each crossed in its interior and clear of the opposite hit.
@@ -988,21 +981,6 @@ boolean_mapped_planar_side(const ON_Surface &surface, const ON_Curve &curve,
 }
 
 
-inline ON_3dPoint
-boolean_trim_edge_endpoint(const ON_BrepTrim &trim, const ON_BrepEdge &edge, int end)
-{
-    const int side = trim.m_bRev3d ? 1 - end : end;
-    return edge.PointAt(edge.Domain()[side]);
-}
-
-
-inline double
-boolean_trim_endpoint_gap(const ON_BrepTrim &trim, const ON_BrepEdge &edge, int end)
-{
-    return boolean_lifted_trim_endpoint(trim, end).DistanceTo(boolean_trim_edge_endpoint(trim, edge, end));
-}
-
-
 // IsValid accepts the tolerances recorded by the builder.  Measure the
 // physical gap independently on valid solids, including reversed trims.
 inline double
@@ -1039,34 +1017,13 @@ boolean_maximum_trim_gap(const ON_Brep &solid, bool *offset_side = nullptr)
 inline bool
 boolean_reduces_trim_gaps(const ON_Brep &solid, const ON_Brep &candidate, double roundoff)
 {
-    const auto displacements = [](const ON_Brep &brep) {
-	std::vector<ON_Line> gaps;
-	for (int i = 0; i < brep.m_T.Count(); ++i) {
-	    const ON_BrepTrim &trim = brep.m_T[i];
-	    const ON_BrepEdge *edge = trim.Edge();
-	    if (!edge)
-		continue;
-	    for (int end : {0, 1}) {
-		ON_Line gap(boolean_lifted_trim_endpoint(trim, end),
-		    boolean_trim_edge_endpoint(trim, *edge, end));
-		if (gap.Length() > BN_TOL_DIST)
-		    gaps.push_back(gap);
-	    }
-	}
-	return gaps;
-    };
-    auto before = displacements(solid);
-    const auto after = displacements(candidate);
+    auto before = boolean_trim_gaps(solid);
+    const auto after = boolean_trim_gaps(candidate);
     if (after.size() >= before.size())
 	return false;
     for (const auto &gap : after) {
-	const auto found = std::find_if(before.begin(), before.end(), [&](const ON_Line &old) {
-	    return gap.from.DistanceTo(old.from) <= roundoff && gap.to.DistanceTo(old.to) <= roundoff;
-	});
-	if (found == before.end())
+	if (!boolean_take_trim_gap(before, gap, roundoff))
 	    return false;
-	*found = before.back();
-	before.pop_back();
     }
     return true;
 }

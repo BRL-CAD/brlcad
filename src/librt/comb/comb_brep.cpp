@@ -60,6 +60,7 @@
 #include "brep.h"
 
 #include "../librt_private.h"
+#include "../../libbrep/boolean_gap.h"
 #include "../../libbrep/boolean_source.h"
 
 static const fastf_t BREP_BOOLEAN_REGULARIZATION_SCALES[] = {0.20, 0.50, 0.90};
@@ -1144,6 +1145,32 @@ polyhedral_expression(const union tree *tree, const struct db_i *dbip)
 }
 
 
+// A later operation can retain a large displacement while introducing
+// a smaller one. Trace the unmatched ends even if the maximum is stable.
+static void
+trace_boolean_result(unsigned long long call, const ON_Brep &left,
+    const ON_Brep &right, const ON_Brep &result)
+{
+    const auto after = boolean_trim_gaps(result);
+    auto before = boolean_trim_gaps(left, &right);
+    const size_t inputs = before.size();
+    const double roundoff = boolean_coordinate_roundoff_tolerance(result.BoundingBox());
+    for (const auto &gap : after) {
+	if (boolean_take_trim_gap(before, gap, roundoff))
+	    continue;
+	const ON_BrepTrim &trim = result.m_T[gap.trim];
+	const ON_Line &d = gap.displacement;
+	bu_log("B-Rep Boolean gap id=%d/%llu face=%d edge=%d trim=%d end=%d "
+	    "gap=%.17g lift=%.17g,%.17g,%.17g model=%.17g,%.17g,%.17g\n",
+	    bu_pid(), call, trim.FaceIndexOf(), trim.m_ei, gap.trim, gap.end,
+	    d.Length(), V3ARGS(d.from), V3ARGS(d.to));
+    }
+    bu_log("B-Rep Boolean result id=%d/%llu result_crc=%08x input_gaps=%zu "
+	"output_gaps=%zu matched=%zu\n", bu_pid(), call, static_cast<unsigned>(result.DataCRC(0)),
+	inputs, after.size(), inputs - before.size());
+}
+
+
 static int
 evaluate_tree_boolean(ON_Brep *result, const ON_Brep *left,
     const ON_Brep *right, op_type operation, const std::string &tree_path,
@@ -1189,6 +1216,8 @@ evaluate_tree_boolean(ON_Brep *result, const ON_Brep *left,
     const int status = ON_Boolean(result, left, right, operation, &boolean_failure, strategy);
     if (state.trace_boolean) {
 	const int64_t elapsed = bu_gettime() - start;
+	if (status == BREP_BOOLEAN_SUCCESS)
+	    trace_boolean_result(call, *left, *right, *result);
 	bu_log("B-Rep Boolean end id=%d/%llu elapsed_us=%lld status=%d faces=%d "
 	    "stage=%s reason=%s\n", bu_pid(), call, static_cast<long long>(elapsed),
 	    status, result->m_F.Count(), ON_BooleanFailureStageDescription(boolean_failure.stage),

@@ -370,6 +370,8 @@ failure_snapshot_replays(CombinationFixture &fixture, struct db_i *dbip)
     const int status = rt_comb_brep_status_info(&converted,
 	&fixture.internal, NULL, dbip, &info);
     brlcad::ClearIntersectionWorkBudget();
+    // The same inputs should yield a traceable solid without the work limit.
+    const bool succeeded = conversion_has_status(&fixture.internal, dbip, BREP_BOOLEAN_SUCCESS);
     bu_log_delete_hook(capture, &trace);
     if (converted != NULL && converted != owner)
 	delete converted;
@@ -380,14 +382,18 @@ failure_snapshot_replays(CombinationFixture &fixture, struct db_i *dbip)
 
     const size_t begin = trace.find("B-Rep Boolean begin id=");
     const size_t end = trace.find("B-Rep Boolean end id=");
+    const size_t result = trace.find("B-Rep Boolean result id=");
     const bool traced = begin < end && end != std::string::npos &&
 	trace.find("B-Rep Boolean input snapshot id=", begin) < end &&
 	trace.find(" path=r", begin) < end && trace.find(" left_crc=", begin) < end &&
 	trace.find(" right_crc=", begin) < end &&
 	trace.find(" elapsed_us=", end) != std::string::npos &&
-	trace.find(" reason=work_budget", end) != std::string::npos;
+	trace.find(" reason=work_budget", end) < result &&
+	end < result && result != std::string::npos && succeeded &&
+	trace.find(" result_crc=", result) != std::string::npos &&
+	trace.find(" input_gaps=0 output_gaps=0 matched=0", result) != std::string::npos;
     if (!traced)
-	bu_log("Missing Boolean trace for exhausted work budget\n%s", trace.c_str());
+	bu_log("Missing Boolean trace for exhausted or successful evaluation\n%s", trace.c_str());
     bool valid = check_input_snapshot(directory) && configured &&
 	!restore_directory && !restore_trace && !restore_call && traced &&
 	status == BREP_BOOLEAN_BUDGET_EXCEEDED &&
