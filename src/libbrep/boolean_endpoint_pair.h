@@ -441,4 +441,28 @@ boolean_find_certified_open_curve_endpoint_pair(
 	intersection_tolerance;
 }
 
+
+// Two ends that already cross distinct sides need no connector.
+// On a long strip a hit in parameter space can still miss the rim
+// in the model, so check the two lifts independently.
+inline bool
+boolean_crosses_rim(const ON_Curve &cut, const ON_SimpleArray<ON_Curve *> &rim,
+    const ON_Surface &surface, double roundoff)
+{
+    BooleanBoundaryEndpointHit hits[2];
+    if (!boolean_find_certified_open_curve_endpoint_pair(&cut, rim, ON_ZERO_TOLERANCE, hits) ||
+	hits[0].m_boundary_curve_index == hits[1].m_boundary_curve_index)
+	return false;
+
+    for (const auto &hit : hits) {
+	const ON_3dPoint a = cut.PointAt(hit.m_curve_parameter);
+	const ON_3dPoint b = rim[hit.m_boundary_curve_index]->PointAt(hit.m_boundary_parameter);
+	const ON_3dPoint p = surface.PointAt(a.x, a.y);
+	const ON_3dPoint q = surface.PointAt(b.x, b.y);
+	if (!p.IsValid() || !q.IsValid() || p.DistanceTo(q) > roundoff)
+	    return false;
+    }
+    return true;
+}
+
 #endif

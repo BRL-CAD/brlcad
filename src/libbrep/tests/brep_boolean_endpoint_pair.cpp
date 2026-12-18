@@ -65,6 +65,47 @@ make_square_boundary(ON_SimpleArray<ON_Curve *> &boundary)
 }
 
 
+// A shallow quadratic strip fits a plane. Half a UV zero along
+// its long direction still gives a resolvable miss in the model.
+static int
+check_strip_crossing()
+{
+    ON_NurbsSurface strip(3, false, 3, 2, 3, 2);
+    const double width = INTERSECTION_TOL;
+    const double length = 1024.0;
+    const double bow = 0.25 * ON_ZERO_TOLERANCE;
+    if (!strip.MakeClampedUniformKnotVector(0, 4.0) ||
+	!strip.MakeClampedUniformKnotVector(1, 4.0))
+	return 1;
+    for (int j = 0; j < strip.CVCount(1); ++j) {
+	const double y = j * length;
+	if (!strip.SetCV(0, j, ON_3dPoint(0.0, y, 0.0)) ||
+	    !strip.SetCV(1, j, ON_3dPoint(0.5 * width, y, bow)) ||
+	    !strip.SetCV(2, j, ON_3dPoint(width, y, 0.0)))
+	    return 1;
+    }
+    ON_NurbsCurve cut(2, false, 3, 3);
+    if (!strip.IsPlanar() || !cut.MakeClampedUniformKnotVector(1.0) ||
+	!cut.SetCV(0, ON_3dPoint(1.0, 0.0, 0.0)) ||
+	!cut.SetCV(1, ON_3dPoint(1.0, 2.0, 0.0)) ||
+	!cut.SetCV(2, ON_3dPoint(2.0, 4.0, 0.0)))
+	return 1;
+
+    ON_SimpleArray<ON_Curve *> rim;
+    BooleanBoundaryEndpointHit hits[2];
+    const bool valid = make_square_boundary(rim) &&
+	boolean_crosses_rim(cut, rim, strip, ON_ZERO_TOLERANCE) &&
+	cut.Reverse() && boolean_crosses_rim(cut, rim, strip, ON_ZERO_TOLERANCE) &&
+	cut.SetEndPoint(ON_3dPoint(1.0, 0.5 * ON_ZERO_TOLERANCE, 0.0)) &&
+	boolean_find_certified_open_curve_endpoint_pair(&cut, rim, ON_ZERO_TOLERANCE, hits) &&
+	!boolean_crosses_rim(cut, rim, strip, ON_ZERO_TOLERANCE);
+    free_boundary(rim);
+    if (!valid)
+	bu_log("Incorrect rim crossing on a narrow quadratic strip\n");
+    return valid ? 0 : 1;
+}
+
+
 static int
 check_endpoint_pair(
     const char *description,
@@ -390,7 +431,7 @@ main(int, char *argv[])
 {
     bu_setprogname(argv[0]);
 
-    return check_section_branch() + check_source_edge_connector() +
+    return check_strip_crossing() + check_section_branch() + check_source_edge_connector() +
 	check_boundary_joints() + check_corner_contact() + check_rim_vertex() +
 	check_crossing_contact() + check_valid_transverse_pair() +
 	check_endpoint_pair("near endpoint pair",

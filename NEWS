@@ -13,6 +13,7 @@ changes made.  See document footer for additional details.
 --- 202X-XX-XX  Release 7.48.0                                     ---
 ----------------------------------------------------------------------
 
+* preserved narrow B-Rep strips across successive unions - Cliff Yapp
 * fixed B-Rep edge stitching on small surface patches - Cliff Yapp
 * kept shared cut identities across B-Rep Booleans - Cliff Yapp
 * traced new B-Rep trim gaps across Boolean operations - Cliff Yapp
