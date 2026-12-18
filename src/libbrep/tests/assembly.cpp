@@ -16,6 +16,8 @@
 
 #include "bu/app.h"
 #include "brep.h"
+#include "../boolean_assembly.h"
+#include "../boolean_topology.h"
 
 
 namespace {
@@ -359,6 +361,47 @@ test_folded_boundary(BoundaryCase shape)
 }
 
 
+// Three faces share exactly the same south edge. Two copies of the
+// original interval identify a unique pair. Three copies are ambiguous.
+enum class IntervalTie { Unique, Multiple, Displaced };
+
+
+bool
+test_shared_interval(IntervalTie tie)
+{
+    auto keys = std::make_shared<BooleanTopologyKeys>();
+    ON_Brep assembly;
+    if (!append_plane_face(assembly, ON_xy_plane))
+	return false;
+    brep_boolean_track(assembly, keys);
+    ON_Brep side(assembly), other(assembly);
+    if (tie == IntervalTie::Unique || tie == IntervalTie::Displaced) {
+	brep_boolean_forget(other);
+	brep_boolean_track(other, keys);
+    }
+    if (!side.Rotate(ON_PI / 2.0, ON_3dVector::XAxis, ON_3dPoint::Origin) ||
+	!other.Rotate(ON_PI, ON_3dVector::XAxis, ON_3dPoint::Origin))
+	return false;
+    if (tie == IntervalTie::Displaced &&
+	!side.Translate(ON_3dVector::ZAxis * (0.5 * ASSEMBLY_TOLERANCE)))
+	return false;
+    side.Flip();
+    other.Flip();
+    brep_boolean_append(assembly, side);
+    brep_boolean_append(assembly, other);
+    brep_assembly_result result;
+    const int merged = brep_stitch_oriented_edges(assembly, ASSEMBLY_TOLERANCE, &result);
+    if (merged != (tie == IntervalTie::Multiple ? 0 : 1) ||
+	!brep_set_edge_endpoint_tolerances(assembly, ASSEMBLY_TOLERANCE) || !assembly.IsValid())
+	return false;
+    if (tie == IntervalTie::Multiple)
+	return result.ambiguous_edges == 3;
+    const ON_BrepEdge *joined = assembly.m_F[0].OuterLoop()->Trim(0)->Edge();
+    return joined && joined->TrimCount() == 2 &&
+	joined == assembly.m_F[tie == IntervalTie::Displaced ? 2 : 1].OuterLoop()->Trim(0)->Edge();
+}
+
+
 bool
 test_stitch_uniquely_superior_match()
 {
@@ -431,6 +474,9 @@ main(int UNUSED(argc), char **argv)
 	return 16;
     if (!test_stitch_relative_limit_roundoff())
 	return 19;
+    if (!test_shared_interval(IntervalTie::Unique) || !test_shared_interval(IntervalTie::Multiple) ||
+	!test_shared_interval(IntervalTie::Displaced))
+	return 24;
     if (!test_stitch_uniquely_superior_match())
 	return 18;
     const ON_3dPoint corners[8] = {

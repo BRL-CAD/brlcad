@@ -19,6 +19,7 @@
 #include "brep.h"
 #include "brep/intersect.h"
 #include "nurbs_overlap.h"
+#include "boolean_topology.h"
 
 
 // Only arrangements can identify shared or projected vertices.
@@ -819,7 +820,7 @@ standardize_loop_orientations(ON_Brep &brep)
 	{
 	    // Reverse the trims in place.  Duplicating a model edge here
 	    // disconnects adjacent faces or leaves the old edge unused.
-	    brep.FlipLoop(loop);
+	    brep_boolean_flip_loop(brep, loop);
 	}
     }
     brep.SetTrimBoundingBoxes(false);

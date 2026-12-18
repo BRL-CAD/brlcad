@@ -39,7 +39,7 @@ boolean_opposite_trim_senses(const ON_BrepTrim &first,
 }
 
 
-int brep_stitch_oriented_edges(ON_Brep &brep, double tolerance,
+BREP_EXPORT int brep_stitch_oriented_edges(ON_Brep &brep, double tolerance,
     brep_assembly_result *result);
 
 #endif

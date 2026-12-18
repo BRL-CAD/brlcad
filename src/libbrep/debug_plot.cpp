@@ -112,7 +112,8 @@ BooleanPlotScope::BooleanPlotScope(const ON_Brep *a, const ON_Brep *b, int opera
 	"sync_b,b0,b1,vertex_b,radius_b");
     csv(plot->edges, "edges",
 	"stage,edge,uses,trim,face,source,loop,v0,v1,reverse_trim,reverse_face,"
-	"x0,y0,z0,x1,y1,z1,gap0,gap1,vertex_gap0,vertex_gap1");
+	"x0,y0,z0,x1,y1,z1,gap0,gap1,vertex_gap0,vertex_gap1,"
+	"support_key,origin_key,section,span0,span1,trace_only");
     plot->Surfaces(a, b);
     DebugPlot::current = plot.get();
     bu_log("Boolean evaluation %lu trace %s.dplot\n", call, prefix.c_str());

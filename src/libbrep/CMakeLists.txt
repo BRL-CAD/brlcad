@@ -14,6 +14,7 @@ set(
   boolean_convex.cpp
   boolean_manifold.cpp
   boolean_planar.cpp
+  boolean_topology.cpp
   cdt/assembly.cpp
   cdt/chart.cpp
   cdt/cdt.cpp
@@ -92,6 +93,7 @@ cmakefiles(
   boolean_section.h
   boolean_separation.h
   boolean_source.h
+  boolean_topology.h
   boolean_manifold.h
   boolean_planar.h
   brep_defines.h

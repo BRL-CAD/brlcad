@@ -907,6 +907,21 @@ The source of a merged coplanar face is the reference face of the merge.
 Within a stage, equal vertex numbers indicate shared topology.
 Nearby points with different vertex numbers can be opposite sides of a narrow wall.
 
+When converting a combination, `support_key` follows the supporting face through splits.
+`origin_key` follows a trim back to the edge or intersection it came from.
+`section` is 1 for an intersection.
+`span0` and `span1` give the directed interval in the normalized parameters of that origin, in trim order.
+Reversing a trim swaps the parameters.
+Zero keys denote missing information, such as a new edge produced by repair before it receives a key.
+When a section no longer passes the geometric check, its interval can still help locate the original cut.
+The trace flags such a record with `trace_only=1` and the stitcher excludes it from pairing decisions.
+
+The stitcher first resolves the pairs it can certify by geometry and orientation.
+Among the remaining edges, a tie at coordinate roundoff can be resolved by two uses of the same source interval.
+Each must have exactly one such partner in the tie.
+Different fragments can share a source key, and an endpoint adjustment can move them apart.
+Both the directed interval and the current curves must therefore agree.
+
 Both endpoint coordinates and the distances `gap0` and `gap1` from the lifted trim to its edge follow the edge direction.
 The distances `vertex_gap0` and `vertex_gap1` measure the edge endpoints against the positions of vertices `v0` and `v1` in the same order.
 A missing vertex gives a distance of `-1`.
@@ -941,6 +956,14 @@ To find where a displacement appeared, follow the operand checksums back through
 A smaller displacement can first appear while the maximum stays unchanged.
 An unmatched gap can also mean an older one moved during assembly.
 Check the saved operands before attributing it to a specific cut, especially if the evaluator tried several orders.
+
+The `leaf` and `result` messages give the range `keys=first,next` allocated in each step.
+Look up a positive key at or above `first` and strictly below `next` within the same conversion.
+A `gap` records the supporting face, vertex, current edge and trim origin as `support`, `vertex`, `edge_key` and `source`.
+The same trim origin can survive on several edges, each covering part of its original interval.
+New construction without a traceable parent receives a new key.
+A key describes ancestry. Check the geometry separately whenever fitting or repair may have changed the shape.
+The conversion clears the keys before returning the solid. They are never written into a geometry database.
 
 When running `test_brep_corpus` in child mode, inspect the log next to the result file.
 The ordinary corpus driver includes captured diagnostics in the CSV on a worker timeout.

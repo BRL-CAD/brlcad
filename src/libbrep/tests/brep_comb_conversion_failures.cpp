@@ -383,7 +383,8 @@ failure_snapshot_replays(CombinationFixture &fixture, struct db_i *dbip)
     const size_t begin = trace.find("B-Rep Boolean begin id=");
     const size_t end = trace.find("B-Rep Boolean end id=");
     const size_t result = trace.find("B-Rep Boolean result id=");
-    const bool traced = begin < end && end != std::string::npos &&
+    const bool traced = trace.find("B-Rep Boolean leaf pid=") < begin &&
+	trace.find(" keys=") < begin && begin < end && end != std::string::npos &&
 	trace.find("B-Rep Boolean input snapshot id=", begin) < end &&
 	trace.find(" path=r", begin) < end && trace.find(" left_crc=", begin) < end &&
 	trace.find(" right_crc=", begin) < end &&
@@ -391,7 +392,7 @@ failure_snapshot_replays(CombinationFixture &fixture, struct db_i *dbip)
 	trace.find(" reason=work_budget", end) < result &&
 	end < result && result != std::string::npos && succeeded &&
 	trace.find(" result_crc=", result) != std::string::npos &&
-	trace.find(" input_gaps=0 output_gaps=0 matched=0", result) != std::string::npos;
+	trace.find(" input_gaps=0 output_gaps=0 matched=0 keys=", result) != std::string::npos;
     if (!traced)
 	bu_log("Missing Boolean trace for exhausted or successful evaluation\n%s", trace.c_str());
     bool valid = check_input_snapshot(directory) && configured &&

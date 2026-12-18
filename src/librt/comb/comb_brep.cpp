@@ -62,6 +62,7 @@
 #include "../librt_private.h"
 #include "../../libbrep/boolean_gap.h"
 #include "../../libbrep/boolean_source.h"
+#include "../../libbrep/boolean_topology.h"
 
 static const fastf_t BREP_BOOLEAN_REGULARIZATION_SCALES[] = {0.20, 0.50, 0.90};
 static const unsigned int BREP_BOOLEAN_REGULARIZATION_JITTER_STEPS = 10;
@@ -684,6 +685,7 @@ label_boolean_faces(ON_Brep &brep, const BooleanOccurrence &occurrence,
 
 
 struct BooleanConversionState {
+    BooleanTopologyScope topology = std::make_shared<BooleanTopologyKeys>();
     fastf_t maximum_regularization = 0.0;
     fastf_t maximum_primitive_approximation = 0.0;
     fastf_t maximum_transform_approximation = 0.0;
@@ -1149,7 +1151,7 @@ polyhedral_expression(const union tree *tree, const struct db_i *dbip)
 // a smaller one. Trace the unmatched ends even if the maximum is stable.
 static void
 trace_boolean_result(unsigned long long call, const ON_Brep &left,
-    const ON_Brep &right, const ON_Brep &result)
+    const ON_Brep &right, const ON_Brep &result, int first_key, int next_key)
 {
     const auto after = boolean_trim_gaps(result);
     auto before = boolean_trim_gaps(left, &right);
@@ -1160,14 +1162,18 @@ trace_boolean_result(unsigned long long call, const ON_Brep &left,
 	    continue;
 	const ON_BrepTrim &trim = result.m_T[gap.trim];
 	const ON_Line &d = gap.displacement;
+	const auto origin = brep_boolean_trim_origin(trim);
 	bu_log("B-Rep Boolean gap id=%d/%llu face=%d edge=%d trim=%d end=%d "
-	    "gap=%.17g lift=%.17g,%.17g,%.17g model=%.17g,%.17g,%.17g\n",
+	    "gap=%.17g lift=%.17g,%.17g,%.17g model=%.17g,%.17g,%.17g "
+	    "support=%d vertex=%d edge_key=%d source=%d section=%d span=%.17g,%.17g trace_only=%d\n",
 	    bu_pid(), call, trim.FaceIndexOf(), trim.m_ei, gap.trim, gap.end,
-	    d.Length(), V3ARGS(d.from), V3ARGS(d.to));
+	    d.Length(), V3ARGS(d.from), V3ARGS(d.to), trim.Face()->m_face_user.j[1],
+	    trim.Vertex(gap.end)->m_vertex_user.j[1], trim.Edge()->m_edge_user.j[1],
+	    origin.source, (int)origin.section, origin.span[0], origin.span[1], (int)origin.trace_only);
     }
     bu_log("B-Rep Boolean result id=%d/%llu result_crc=%08x input_gaps=%zu "
-	"output_gaps=%zu matched=%zu\n", bu_pid(), call, static_cast<unsigned>(result.DataCRC(0)),
-	inputs, after.size(), inputs - before.size());
+	"output_gaps=%zu matched=%zu keys=%d,%d\n", bu_pid(), call, static_cast<unsigned>(result.DataCRC(0)),
+	inputs, after.size(), inputs - before.size(), first_key, next_key);
 }
 
 
@@ -1213,11 +1219,14 @@ evaluate_tree_boolean(ON_Brep *result, const ON_Brep *left,
 	}
 	start = bu_gettime();
     }
+    const int first_key = state.topology->next;
     const int status = ON_Boolean(result, left, right, operation, &boolean_failure, strategy);
+    if (status == BREP_BOOLEAN_SUCCESS)
+	brep_boolean_track(*result, state.topology);
     if (state.trace_boolean) {
 	const int64_t elapsed = bu_gettime() - start;
 	if (status == BREP_BOOLEAN_SUCCESS)
-	    trace_boolean_result(call, *left, *right, *result);
+	    trace_boolean_result(call, *left, *right, *result, first_key, state.topology->next);
 	bu_log("B-Rep Boolean end id=%d/%llu elapsed_us=%lld status=%d faces=%d "
 	    "stage=%s reason=%s\n", bu_pid(), call, static_cast<long long>(elapsed),
 	    status, result->m_F.Count(), ON_BooleanFailureStageDescription(boolean_failure.stage),
@@ -2366,7 +2375,7 @@ regularized_tree_xor(
      * union. */
     if (bound == BREP_BOOLEAN_REGULARIZATION_INNER) {
 	*result = first_difference;
-	result->Append(second_difference);
+	brep_boolean_append(*result, second_difference);
 	result->ShrinkSurfaces();
 	if (!result->Compact() || !result->IsValid() || !result->IsSolid()) {
 	    result->Destroy();
@@ -5015,6 +5024,13 @@ conv_tree(
 			    }
 			}
 		    }
+		    if (ret == BREP_BOOLEAN_SUCCESS && *b && intern.idb_type != ID_COMBINATION) {
+			const int first_key = state.topology->next;
+			brep_boolean_track(**b, state.topology);
+			if (state.trace_boolean)
+			    bu_log("B-Rep Boolean leaf pid=%d path=%s keys=%d,%d object=%s\n",
+				bu_pid(), tree_path.c_str(), first_key, state.topology->next, name);
+		    }
 		    rt_db_free_internal(&intern);
 		} else {
 		    bu_log("Cannot find %s.\n", name);
@@ -5544,6 +5560,8 @@ rt_comb_brep_status_info(ON_Brep **b, const struct rt_db_internal *ip,
 	    tree_boolean_operation(cip->tree->tr_op), NULL, NULL, NULL, *b,
 	    effective_tol);
     }
+    if (*b)
+	brep_boolean_forget(**b);
     if (state.capture_failure_snapshot && status == BREP_BOOLEAN_SUCCESS && *b) {
 	for (int i = 0; i < (*b)->m_F.Count(); ++i)
 	    brep_boolean_set_face_source((*b)->m_F[i], nullptr);

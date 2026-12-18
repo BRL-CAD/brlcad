@@ -19,6 +19,7 @@
 #include "brep.h"
 #include "brep/boolean.h"
 #include "../boolean_section.h"
+#include "../boolean_topology.h"
 
 
 static const double FIRST_MINIMUM = 1.4;
@@ -47,6 +48,75 @@ make_box(
 	ON_3dPoint(minimum_x, maximum_y, maximum_z)
     };
     return ON_BrepBox(corners);
+}
+
+
+// The second plane clips two of the four sections introduced by the
+// first. Both incident trims must keep the original parameterization.
+static int
+check_trim_history()
+{
+    auto scope = std::make_shared<BooleanTopologyKeys>();
+    std::unique_ptr<ON_Brep> body(make_box(0, 0, 0, 4, 4, 4));
+    std::unique_ptr<ON_Brep> first(make_box(2, -1, -1, 6, 5, 5));
+    std::unique_ptr<ON_Brep> second(make_box(-1, 1, -1, 6, 6, 6));
+    std::set<int> supports;
+    for (ON_Brep *input : {body.get(), first.get(), second.get()}) {
+	if (!input)
+	    return 1;
+	brep_boolean_track(*input, scope);
+	for (int i = 0; i < input->m_F.Count(); ++i)
+	    if (!supports.insert(input->m_F[i].m_face_user.j[1]).second)
+		return 1;
+    }
+
+    ON_Brep half, result;
+    if (ON_Boolean(&half, body.get(), first.get(), BOOLEAN_INTERSECT) != BREP_BOOLEAN_SUCCESS)
+	return 1;
+    brep_boolean_track(half, scope);
+    std::set<int> sections;
+    for (int i = 0; i < half.m_T.Count(); ++i) {
+	const auto use = brep_boolean_trim_origin(half.m_T[i]);
+	if (use.section)
+	    sections.insert(use.source);
+    }
+    if (sections.size() != 4 ||
+	ON_Boolean(&result, &half, second.get(), BOOLEAN_INTERSECT) != BREP_BOOLEAN_SUCCESS)
+	return 1;
+    brep_boolean_track(result, scope);
+    int clipped = 0;
+    for (int i = 0; i < result.m_F.Count(); ++i)
+	if (!supports.count(result.m_F[i].m_face_user.j[1]))
+	    return 1;
+    for (int i = 0; i < result.m_E.Count(); ++i) {
+	const auto &edge = result.m_E[i];
+	if (edge.TrimCount() != 2)
+	    return 1;
+	const auto a = brep_boolean_trim_origin(*edge.Trim(0));
+	const auto b = brep_boolean_trim_origin(*edge.Trim(1));
+	if (!a.source || a.source != b.source ||
+	    !EQUAL(a.span[0], b.span[1]) || !EQUAL(a.span[1], b.span[0]))
+	    return 1;
+	if (sections.count(a.source) && NEAR_EQUAL(fabs(a.span.Length()), 0.75, ON_ZERO_TOLERANCE))
+	    ++clipped;
+    }
+    if (clipped != 2)
+	return 1;
+
+    ON_Brep copy(result);
+    auto &loop = copy.m_L[0];
+    const int index = loop.Trim(0)->m_trim_index;
+    const auto original = brep_boolean_trim_origin(result.m_T[index]);
+    brep_boolean_flip_loop(copy, loop);
+    const auto reversed = brep_boolean_trim_origin(copy.m_T[index]);
+    if (original.source != reversed.source || !EQUAL(original.span[0], reversed.span[1]) ||
+	!EQUAL(original.span[1], reversed.span[0]))
+	return 1;
+    brep_boolean_forget(copy);
+    return brep_boolean_trim_origin(copy.m_T[index]).source ||
+	copy.m_T[index].m_trim_user.j[1] || copy.m_F[0].m_face_user.j[1] ||
+	copy.m_E[0].m_edge_user.j[1] || copy.m_V[0].m_vertex_user.j[1] ||
+	!EQUAL(brep_boolean_trim_origin(result.m_T[index]).span[0], original.span[0]);
 }
 
 
@@ -1915,6 +1985,7 @@ main(int, char *argv[])
     failures += check_divided_rim();
     failures += check_boundary_chain();
     failures += check_touching_boundaries();
+    failures += check_trim_history();
     failures += check_displaced_trim_ends();
     failures += check_partition_corner();
     failures += check_retraced_trim();

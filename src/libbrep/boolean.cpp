@@ -20565,6 +20565,36 @@ public:
 	}
     }
 
+    BooleanTrimOrigin
+    Origin(const ON_Brep &output, const SharedSSICurveMatch &match,
+	const BooleanSectionData *data)
+    {
+	BooleanTrimOrigin origin;
+	if (!match.IsSet() && data && data->source) {
+	    origin = brep_boolean_trim_origin(*data->source);
+	    origin.span = origin.span.ParameterAt(data->span);
+	    return origin;
+	}
+	// An endpoint adjustment can invalidate the lift without erasing
+	// the section that produced the trim. Keep its interval for tracing
+	// but exclude it from subsequent stitch decisions.
+	const int index = match.IsSet() ? match.m_curve_index : (data ? data->index : -1);
+	if (index < 0 || index >= m_shared_curves.Count())
+	    return origin;
+	if (m_section_keys.empty())
+	    m_section_keys.resize(m_shared_curves.Count());
+	int &key = m_section_keys[index];
+	if (!key)
+	    key = boolean_topology_key(output);
+	origin.source = key;
+	origin.section = true;
+	origin.trace_only = !match.IsSet();
+	origin.span = match.IsSet() ? match.m_span : data->span;
+	if (match.m_reversed)
+	    origin.span.Swap();
+	return origin;
+    }
+
     // Collect before changing any loop.  Work backwards so inserting
     // additional pieces cannot change a pending trim's index.
     RimCuts
@@ -21518,6 +21548,7 @@ private:
 	    MatchesSection(surface, trim, data.index, data.span);
     }
 
+    std::vector<int> m_section_keys;
     const ON_ClassArray<SharedSSICurve> &m_shared_curves;
     std::set<int> m_contested;
     bool m_divided = false;
@@ -22416,15 +22447,26 @@ add_elements(
     // requirements in ON_Brep::IsValid() (See opennurbs_brep.cpp)
     for (int k = 0; k < loop.Count(); k++) {
 	SharedSSICurveMatch shared_curve_match;
+	BooleanTrimOrigin origin;
 	const ON_BrepTrim *source_trim = nullptr;
+	const ON_BrepTrim *parent = nullptr;
+	ON_Interval parent_span;
 	if (loop[k] != NULL) {
 	    const auto *data = BooleanSectionData::Get(*loop[k]);
 	    if (data && data->span.IsIncreasing())
 		source_trim = data->source;
 	    shared_topology.FindSharedParameterCurve(face, source_face_index,
 		*loop[k], shared_curve_match);
+	    origin = shared_topology.Origin(*brep, shared_curve_match, data);
+	    if (data && data->source && origin.source) {
+		parent = data->source;
+		parent_span = data->span;
+	    }
 	    BooleanSectionData::Clear(*loop[k]);
 	}
+	const auto record = [&](ON_BrepTrim &trim) {
+	    boolean_record_trim(trim, origin, parent, parent_span);
+	};
 	if (srf->IsClosed(0) || srf->IsClosed(1)) {
 	    const ON_Surface::ISO iso_type = opposite_boolean_seam(*srf,
 		srf->IsIsoparametric(*loop[k]));
@@ -22491,6 +22533,7 @@ add_elements(
 			    ON_BrepTrim &newtrim = brep->NewTrim(
 				brep->m_E[shared_edge_index], seam_trim_reversed,
 				breploop, ti);
+			    record(newtrim);
 			    const int new_trim_index = newtrim.m_trim_index;
 			    newtrim.m_tolerance[0] = newtrim.m_tolerance[1] = MAX_FASTF;
 
@@ -22666,6 +22709,7 @@ add_elements(
 	    }
 	    loop[k] = NULL;
 	    ON_BrepTrim &trim = brep->NewSingularTrim(brep->m_V[i], breploop, iso, ti);
+	    record(trim);
 	    trim.m_tolerance[0] = trim.m_tolerance[1] = MAX_FASTF;
 	    delete c3d;
 	    continue;
@@ -22756,6 +22800,7 @@ add_elements(
 	    return false;
 	}
 	if (reused_shared_edge) {
+	    record(brep->m_T[*breploop.m_ti.Last()]);
 	    continue;
 	}
 	if (!c3d->IsClosed() && start_idx == end_idx) {
@@ -22801,6 +22846,7 @@ add_elements(
 	ON_BrepEdge &edge = brep->NewEdge(brep->m_V[start_idx], brep->m_V[end_idx],
 					  brep->m_C3.Count() - 1, (const ON_Interval *)0, MAX_FASTF);
 	ON_BrepTrim &trim = brep->NewTrim(edge, 0, breploop, ti);
+	record(trim);
 	trim.m_tolerance[0] = trim.m_tolerance[1] = MAX_FASTF;
 	shared_topology.RecordSharedEdge(topology_curve_match, source_face_index,
 	    edge.m_edge_index);
@@ -29074,6 +29120,7 @@ plot_boolean_edges(const char *stage, const ON_Brep &brep)
 	    return vertex ? point.DistanceTo(vertex->Point()) : -1.0;
 	};
 	// Report the gaps in edge order even for a reversed trim.
+	const auto origin = brep_boolean_trim_origin(trim);
 	out << stage << ',' << edge->m_edge_index << ',' << edge->TrimCount()
 	    << ',' << i << ',' << face->m_face_index << ','
 	    << face->m_face_user.i - FACE_SOURCE_TAG_OFFSET << ',' << trim.m_li
@@ -29083,7 +29130,9 @@ plot_boolean_edges(const char *stage, const ON_Brep &brep)
 	    << ',' << b.x << ',' << b.y << ',' << b.z
 	    << ',' << boolean_trim_endpoint_gap(trim, *edge, trim.m_bRev3d)
 	    << ',' << boolean_trim_endpoint_gap(trim, *edge, !trim.m_bRev3d)
-	    << ',' << vertex_gap(0, a) << ',' << vertex_gap(1, b) << '\n';
+	    << ',' << vertex_gap(0, a) << ',' << vertex_gap(1, b)
+	    << ',' << face->m_face_user.j[1] << ',' << origin.source << ',' << origin.section
+	    << ',' << origin.span[0] << ',' << origin.span[1] << ',' << origin.trace_only << '\n';
     }
     out.flush();
 }
@@ -33231,6 +33280,32 @@ struct BooleanParameterEdgeMatch {
 };
 
 
+// Splitting a trim during repair can reparameterize the detached
+// pieces. Compose with the actual cuts on the parent before it is
+// deleted, independently of the replacement model edge directions.
+static void
+record_boolean_trim_piece(ON_BrepTrim &piece, const ON_BrepTrim &parent,
+    const ON_Interval &range)
+{
+    auto origin = brep_boolean_trim_origin(parent);
+    if (!origin.source)
+	return;
+    const ON_Interval span = parent.Domain().NormalizedParameterAt(range);
+    origin.span = origin.span.ParameterAt(span);
+    boolean_record_trim(piece, origin, &parent, span);
+}
+
+
+static void
+record_boolean_trim_half(ON_BrepTrim &piece, const ON_BrepTrim &parent,
+    double cut, bool second)
+{
+    const ON_Interval domain = parent.Domain();
+    record_boolean_trim_piece(piece, parent,
+	second ? ON_Interval(cut, domain.Max()) : ON_Interval(domain.Min(), cut));
+}
+
+
 static bool
 split_boolean_curve_at_parameter(
     const ON_Curve &curve,
@@ -33553,6 +33628,8 @@ repair_boolean_offset_seam_closed_edge_pair(
 		installed = false;
 		break;
 	    }
+	    record_boolean_trim_half(created, brep->m_T[old_trim_indices[side]],
+		side ? second_trim_split : first_trim_split, piece != 0);
 	    created.m_type = ON_BrepTrim::mated;
 	    created.m_tolerance[0] = old_trim_tolerances[side][0];
 	    created.m_tolerance[1] = old_trim_tolerances[side][1];
@@ -34913,6 +34990,7 @@ repair_boolean_source_edge_partition(
 	    installed = false;
 	    break;
 	}
+	record_boolean_trim_half(created, brep->m_T[old_trim_index], split_parameter, piece != 0);
 	created.m_type = ON_BrepTrim::mated;
 	created.m_tolerance[0] = old_trim_tolerance[0];
 	created.m_tolerance[1] = old_trim_tolerance[1];
@@ -35556,6 +35634,9 @@ repair_boolean_source_edge_full_partition(
 	    installed = false;
 	    break;
 	}
+	record_boolean_trim_piece(created, single_trim, ON_Interval(
+	    piece ? split_parameters[piece - 1] : single_domain.Min(),
+	    piece < split_parameters.size() ? split_parameters[piece] : single_domain.Max()));
 	created.m_type = ON_BrepTrim::mated;
 	created.m_tolerance[0] = old_trim_tolerance[0];
 	created.m_tolerance[1] = old_trim_tolerance[1];
@@ -35909,6 +35990,7 @@ repair_boolean_closed_edge_partial_partition(
 	ON_BrepTrim &created = repaired.NewTrim(
 	    repaired.m_E[native_edges[native_piece]], trim_reversed,
 	    repaired.m_L[old_loop_index], curve_index);
+	record_boolean_trim_piece(created, reference_trim, trim_intervals[position]);
 	created.m_type = native_piece == 1 ? ON_BrepTrim::boundary :
 	    ON_BrepTrim::mated;
 	created.m_tolerance[0] = reference_trim.m_tolerance[0];
@@ -39306,7 +39388,7 @@ add_boolean_cap_loop_reusing_edges(
 	return false;
     const int expected = inner ? LOOP_DIRECTION_CW : LOOP_DIRECTION_CCW;
     if (direction != expected)
-	brep.FlipLoop(loop);
+	brep_boolean_flip_loop(brep, loop);
     return boolean_loop_direction(loop) == expected;
 }
 
@@ -40384,6 +40466,7 @@ repair_boolean_missing_subtraction_cap(ON_Brep *brep,
 		return failed("the full cap surface could not be added");
 	    cap_face_index = face->m_face_index;
 	    face->m_face_user.i = selected_source_tag;
+	    copy_boolean_face_source(*face, source_face);
 	    if (flip_face)
 		repaired.FlipFace(*face);
 	}
@@ -41330,6 +41413,7 @@ duplicate_boolean_shell(const ON_Brep &source, const std::vector<int> &faces)
     std::unique_ptr<ON_Brep> shell(source.DuplicateFaces(
 	static_cast<int>(faces.size()), faces.data(), false));
     if (shell) {
+	boolean_copy_component_topology(*shell, source);
 	for (int i = 0; i < shell->m_F.Count(); ++i) {
 	    auto &face = shell->m_F[i];
 	    const int original = face.m_face_user.i;
@@ -41367,7 +41451,7 @@ append_boolean_preserved_components(
 	if (!copy || !copy->IsValid() || !copy->IsSolid()) {
 	    return false;
 	}
-	brep->Append(*copy);
+	brep_boolean_append(*brep, *copy);
     }
 
     return true;
@@ -43626,6 +43710,7 @@ evaluate_boolean(ON_Brep *evaluated_brep, const ON_Brep *brep1,
     BooleanUnionEvidence *evidence = nullptr, const BooleanWallPairs *resolve_planes = nullptr,
     double edge_tolerance = INTERSECTION_TOL)
 {
+    brep_boolean_forget(*evaluated_brep);
     evaluated_brep->Destroy();
     BooleanPlotScope plot(brep1, brep2, static_cast<int>(operation));
 
@@ -43638,15 +43723,15 @@ evaluate_boolean(ON_Brep *evaluated_brep, const ON_Brep *brep1,
 		case BOOLEAN_UNION:
 		case BOOLEAN_XOR:
 		    if (!brep1_empty) {
-			evaluated_brep->Append(*brep1);
+			brep_boolean_append(*evaluated_brep, *brep1);
 		    }
 		    if (!brep2_empty) {
-			evaluated_brep->Append(*brep2);
+			brep_boolean_append(*evaluated_brep, *brep2);
 		    }
 		    break;
 		case BOOLEAN_DIFF:
 		    if (!brep1_empty) {
-			evaluated_brep->Append(*brep1);
+			brep_boolean_append(*evaluated_brep, *brep1);
 		    }
 		    break;
 		case BOOLEAN_INTERSECT:
@@ -43677,7 +43762,7 @@ evaluate_boolean(ON_Brep *evaluated_brep, const ON_Brep *brep1,
 	// intersection.  Keep boundary-contact union handling on the general path.
 	if (bounding_box_interiors_are_disjoint(brep1_bbox, brep2_bbox)) {
 	    if (operation == BOOLEAN_DIFF) {
-		evaluated_brep->Append(*brep1);
+		brep_boolean_append(*evaluated_brep, *brep1);
 		shrink_boolean_surfaces(*evaluated_brep);
 		evaluated_brep->Compact();
 		return finalize_boolean_output(evaluated_brep);
@@ -43714,11 +43799,11 @@ evaluate_boolean(ON_Brep *evaluated_brep, const ON_Brep *brep1,
 	    switch (operation) {
 		case BOOLEAN_UNION:
 		case BOOLEAN_XOR:
-		    evaluated_brep->Append(*brep1);
-		    evaluated_brep->Append(*brep2);
+		    brep_boolean_append(*evaluated_brep, *brep1);
+		    brep_boolean_append(*evaluated_brep, *brep2);
 		    break;
 		case BOOLEAN_DIFF:
-		    evaluated_brep->Append(*brep1);
+		    brep_boolean_append(*evaluated_brep, *brep1);
 		    break;
 		case BOOLEAN_INTERSECT:
 		    return BREP_BOOLEAN_EMPTY;
@@ -43747,7 +43832,7 @@ evaluate_boolean(ON_Brep *evaluated_brep, const ON_Brep *brep1,
 	    if (!result.m_F.Count())
 		return BREP_BOOLEAN_EMPTY;
 	    if (result.IsValid() && result.IsSolid()) {
-		evaluated_brep->Append(result);
+		brep_boolean_append(*evaluated_brep, result);
 		return BREP_BOOLEAN_SUCCESS;
 	    }
 	}
@@ -43784,7 +43869,7 @@ evaluate_boolean(ON_Brep *evaluated_brep, const ON_Brep *brep1,
 	    BooleanEvaluationScope trial(NULL);
 	    if (finalize_boolean_output(&candidate) == BREP_BOOLEAN_SUCCESS &&
 		boolean_maximum_trim_gap(candidate) <= gap_limit) {
-		evaluated_brep->Append(candidate);
+		brep_boolean_append(*evaluated_brep, candidate);
 		return BREP_BOOLEAN_SUCCESS;
 	    }
 	}
@@ -43804,7 +43889,7 @@ evaluate_boolean(ON_Brep *evaluated_brep, const ON_Brep *brep1,
 	    BooleanEvaluationScope trial(NULL);
 	    if (finalize_boolean_output(&candidate) == BREP_BOOLEAN_SUCCESS &&
 		(operation == BOOLEAN_UNION || boolean_maximum_trim_gap(candidate) <= tol)) {
-		evaluated_brep->Append(candidate);
+		brep_boolean_append(*evaluated_brep, candidate);
 		return BREP_BOOLEAN_SUCCESS;
 	    }
 	}
@@ -43822,7 +43907,7 @@ evaluate_boolean(ON_Brep *evaluated_brep, const ON_Brep *brep1,
 	    BooleanEvaluationScope trial(NULL);
 	    if (finalize_boolean_output(&planar) == BREP_BOOLEAN_SUCCESS &&
 		boolean_maximum_trim_gap(planar) <= tol) {
-		evaluated_brep->Append(planar);
+		brep_boolean_append(*evaluated_brep, planar);
 		return BREP_BOOLEAN_SUCCESS;
 	    }
 	}
@@ -43941,6 +44026,7 @@ BooleanAssembly::Build(ON_Brep *evaluated_brep, BooleanTrimmedFaces &trimmed,
     BooleanRimRecovery *recovery) const
 {
     const int face_count1 = brep1->m_F.Count();
+    boolean_start_topology(*evaluated_brep, *brep1, *brep2);
     const auto strips = boolean_strip_faces(trimmed, edge_tolerance, shared_topology);
     bool assembled = true;
     for (int i = 0; i < trimmed.faces.Count() && assembled; i++) {

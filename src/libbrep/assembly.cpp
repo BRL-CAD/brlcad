@@ -20,6 +20,7 @@
 #include "brep.h"
 #include "affine_surface.h"
 #include "boolean_assembly.h"
+#include "boolean_topology.h"
 #include "brep_defines.h"
 
 
@@ -1112,6 +1113,56 @@ brep_set_edge_endpoint_tolerances(ON_Brep &brep,
 }
 
 
+// Use ancestry only to break a geometric tie. Stitching at the repair
+// tolerance can bridge distinct cuts even when both descend from the
+// same interval. Keep the original candidate set for every other edge.
+static void
+select_shared_intervals(const ON_Brep &brep, const std::vector<edge_match> &matches,
+    const std::vector<int> &counts, std::vector<bool> &selected, std::vector<bool> &used)
+{
+    if (std::none_of(counts.begin(), counts.end(), [](int n) { return n > 1; }))
+	return;
+
+    constexpr int unset = -1;
+    constexpr int multiple = -2;
+    std::vector<int> partner(counts.size(), unset);
+    std::vector<int> coincident(counts.size(), 0);
+    for (const auto &match : matches) {
+	if (used[match.first] || used[match.second])
+	    continue;
+	const ON_BrepEdge &a = brep.m_E[match.first], &b = brep.m_E[match.second];
+	const double roundoff = std::min(match.tolerance, std::max(
+	    edge_coordinate_roundoff_floor(a), edge_coordinate_roundoff_floor(b)));
+	bool reversed = false;
+	if (match.endpoint_deviation > roundoff ||
+	    !brep_curves_coincident(a, b, roundoff, &reversed) || reversed != match.reversed)
+	    continue;
+
+	++coincident[match.first];
+	++coincident[match.second];
+	const ON_BrepTrim &ta = *a.Trim(0), &tb = *b.Trim(0);
+	const auto x = brep_boolean_trim_origin(ta);
+	auto y = brep_boolean_trim_origin(tb);
+	if (!x.source || x.source != y.source || x.trace_only || y.trace_only)
+	    continue;
+	if ((ta.m_bRev3d != tb.m_bRev3d) != match.reversed)
+	    y.span.Swap();
+	if (!EQUAL(x.span[0], y.span[0]) || !EQUAL(x.span[1], y.span[1]))
+	    continue;
+	partner[match.first] = partner[match.first] == unset ? match.second : multiple;
+	partner[match.second] = partner[match.second] == unset ? match.first : multiple;
+    }
+    for (size_t i = 0; i < matches.size(); ++i) {
+	const auto &match = matches[i];
+	if (partner[match.first] == match.second && partner[match.second] == match.first &&
+	    (coincident[match.first] > 1 || coincident[match.second] > 1)) {
+	    selected[i] = true;
+	    used[match.first] = used[match.second] = true;
+	}
+    }
+}
+
+
 static int
 stitch_naked_edges(ON_Brep &brep, double tolerance,
 	brep_assembly_result *result, bool preserve_orientation)
@@ -1257,6 +1308,8 @@ stitch_naked_edges(ON_Brep &brep, double tolerance,
 	selected_edges[match.second] = true;
     }
 
+    if (preserve_orientation)
+	select_shared_intervals(brep, matches, match_counts, selected_matches, selected_edges);
     report.ambiguous_edges = 0;
     for (int edge_index = 0; edge_index < brep.m_E.Count(); ++edge_index)
 	if (match_counts[edge_index] > 0 && !selected_edges[edge_index])
