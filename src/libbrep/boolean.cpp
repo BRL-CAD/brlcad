@@ -36396,16 +36396,31 @@ repair_boolean_source_edge_full_partition(
 		return skipped("chain vertex gap cannot be certified and merged");
 	}
 
-	// Two closed loops may own distinct vertices at the same seam.
-	// Merge that pair once, then require the entire partition to
-	// agree at intersection precision, including all interior joins.
+	// At a closed rim the first and last pieces are neighbors too.
+	// Keep the existing seam vertex. An open chain must reach it on
+	// one side and have a unique connector back to it on the other.
 	if (single_is_closed) {
-	    if (chain_start_vertex != chain_end_vertex)
-		return skipped("partition chain is open");
-	    const auto status = merge_boolean_partition_endpoint_vertices(normalized,
-		single_trim.m_vi[0], chain_start_vertex, join_tolerance);
-	    if (status != SHARED_SSI_EDGE_REPAIR_COMPLETE)
+	    const int seam = single_trim.m_vi[0];
+	    if (chain_start_vertex != chain_end_vertex) {
+		if (seam != chain_start_vertex && seam != chain_end_vertex)
+		    return skipped("partition chain misses the seam");
+		const int other = seam == chain_start_vertex ? chain_end_vertex : chain_start_vertex;
+		const auto *a = normalized.Vertex(seam);
+		const auto *b = normalized.Vertex(other);
+		if (!a || !b || a->Point().DistanceTo(b->Point()) > join_tolerance)
+		    return skipped("partition end lies beyond the seam tolerance");
+
+		// The edge and vertex can each differ by one intersection
+		// tolerance. Bound the whole connector and recheck the
+		// resulting partition at the original join precision below.
+		const double limit = std::min(tolerance, 2.0 * join_tolerance);
+		if (collapse_boolean_partition_connector(normalized, seam, other,
+			edge_indices, limit) != SHARED_SSI_EDGE_REPAIR_COMPLETE)
+		    return skipped("partition seam connector cannot be collapsed");
+	    } else if (merge_boolean_partition_endpoint_vertices(normalized,
+		    seam, chain_start_vertex, join_tolerance) != SHARED_SSI_EDGE_REPAIR_COMPLETE) {
 		return skipped("closed partition seams cannot be merged");
+	    }
 	    collapsed = true;
 	} else {
 	    if (!join(normalized.m_T[single_use.m_trim_index].m_vi[0],

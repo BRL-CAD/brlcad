@@ -13,6 +13,7 @@ changes made.  See document footer for additional details.
 --- 202X-XX-XX  Release 7.48.0                                     ---
 ----------------------------------------------------------------------
 
+* closed B-Rep rim partitions at short seam edges - Cliff Yapp
 * retained curved B-Rep cuts across surface patches - Cliff Yapp
 * avoided excess work on overlapping ruled B-Rep faces - Cliff Yapp
 * joined fitted B-Rep cuts across curved edges - Cliff Yapp

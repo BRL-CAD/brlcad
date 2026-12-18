@@ -2171,6 +2171,12 @@ add_brep_boolean_success_case(
 # The three elliptical rims have the same axes but distinct centers.
 # Moving a shared endpoint to each face's nearest rim breaks the cut.
 add_brep_boolean_fixture(brep_boolean_havoc_blade_joints)
+# Two arcs cover an elliptical rim. A short edge at the parameter
+# seam connects their ends and must not force a displaced union.
+add_brep_boolean_success_case(
+  brep_boolean_havoc_blade_seam brep_boolean_havoc_blade_joints joint101.r
+  --require-faces 9 --max-trim-gap 0.00012 --require-material-match --ray-tolerance 0.000005
+)
 foreach(blade IN ITEMS 201 401)
   add_brep_boolean_success_case(
     brep_boolean_havoc_blade_joint_${blade} brep_boolean_havoc_blade_joints joint${blade}.r
