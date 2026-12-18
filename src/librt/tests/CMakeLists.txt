@@ -87,7 +87,7 @@ brlcad_add_test(NAME rt_db_name COMMAND rt_db_name)
 brlcad_addexec(rt_bound_internal bound_internal.c "librt;libwdb;libbu;${M_LIBRARY}" TEST)
 brlcad_add_test(NAME rt_bound_internal COMMAND rt_bound_internal)
 
-brlcad_addexec(rt_extrude_bbox extrude_bbox.c ${RT_TEST_LIBS} TEST)
+brlcad_addexec(rt_extrude_bbox extrude_bbox.c "${RT_TEST_LIBS}" TEST)
 brlcad_add_test(NAME rt_extrude_bbox COMMAND rt_extrude_bbox)
 brlcad_addexec(rt_extrude_bezier extrude_bezier.cpp "librt;libwdb;libbrep;libbu;${M_LIBRARY}" TEST)
 brlcad_add_test(NAME rt_extrude_bezier COMMAND rt_extrude_bezier)
