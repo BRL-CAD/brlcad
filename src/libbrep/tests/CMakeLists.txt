@@ -2933,6 +2933,20 @@ brlcad_add_test(
 )
 set_tests_properties(brep_corpus_havoc_r.rad1_annular_cap PROPERTIES TIMEOUT 45)
 
+# Two chains follow the cap and wall of a cutter. Both run from
+# the existing hole to the outer rim of the curved panel.
+add_brep_boolean_fixture(brep_boolean_paired_cuts)
+add_brep_boolean_success_case(
+  brep_boolean_paired_cuts_hole brep_boolean_paired_cuts hole.r
+  --require-faces 15 --require-trim-closure --check-trim-loops
+  --require-material-match --ray-tolerance 0.000005
+)
+add_brep_boolean_success_case(
+  brep_boolean_paired_cuts_panel brep_boolean_paired_cuts panel.r
+  --require-faces 21 --require-trim-closure --check-trim-loops
+  --require-material-match --ray-tolerance 0.000005
+)
+
 # The coincident bore edges have different parameterizations. The
 # surviving edge used to depend on which operand came first.
 add_brep_boolean_fixture(brep_boolean_annular_joins)
@@ -3826,6 +3840,7 @@ cmakefiles(
   brep_boolean_annular_cuts.asc
   brep_boolean_offset_caps.asc
   brep_boolean_annular_joins.asc
+  brep_boolean_paired_cuts.asc
   brep_boolean_sphere_seam.asc
   brep_boolean_bore_clearance.asc
   brep_boolean_opposing_bores.asc

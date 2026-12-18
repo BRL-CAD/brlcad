@@ -10782,17 +10782,17 @@ certify_cut_chain(const LinkedCurve &cut, int source, const ON_Surface *surface,
 }
 
 
-// Several holes can each have two cuts to the outer rim. The rim
-// then has multiple outgoing cuts, so a single directed cycle cannot
-// identify the partition. Pair adjacent hits only when every affected
-// hole has exactly two arms and their UV bounds rule out crossings.
+// Two cuts can run from a hole to the outer rim in the same
+// direction. They still form a partition, but a directed cycle
+// cannot use both. Several holes can also share the outer rim.
+// Pair neighboring hits only when every affected hole has two
+// arms and their UV bounds rule out crossings.
 static void
 close_separate_hole_pairs(ON_ClassArray<LinkedCurve> &curves,
     const TrimmedFace *face, int source, const ON_Brep *brep1, const ON_Brep *brep2)
 {
-    // At least two pairs must remain after the single-hole pass.
-    if (!face || !face->m_face || face->m_innerloop.size() < 2 ||
-	curves.Count() < 4)
+    if (!face || !face->m_face || face->m_innerloop.empty() ||
+	curves.Count() < 2)
 	return;
 
     struct Arm {
@@ -10829,7 +10829,10 @@ close_separate_hole_pairs(ON_ClassArray<LinkedCurve> &curves,
 	arms.push_back(arm);
 	tolerance = std::max(tolerance, point_tol);
     }
-    if (arms.size() < 4 || arms.size() % 2)
+    if (arms.size() < 2 || arms.size() % 2)
+	return;
+    // Leave an already directed pair to the cycle walk.
+    if (arms.size() == 2 && arms[0].outer.m_at_start != arms[1].outer.m_at_start)
 	return;
     for (size_t i = 0; i < arms.size(); ++i) {
 	for (size_t j = 0; j < i; ++j) {
@@ -10857,6 +10860,9 @@ close_separate_hole_pairs(ON_ClassArray<LinkedCurve> &curves,
 	pair.m_second_inner = second.inner;
 	pair.m_second_outer = second.outer;
 	pairs.push_back(pair);
+	// With only two hits both cyclic intervals give the same pair.
+	if (arms.size() == 2)
+	    break;
     }
     // Installation is atomic. Leave unverified partitions to the
     // other cycle and single-loop splitters.
