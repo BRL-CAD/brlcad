@@ -188,6 +188,18 @@ set(section "${CMAKE_MATCH_3}")
 if(NOT clips MATCHES "\n${face},${peer},split,")
   message(FATAL_ERROR "No split recorded for faces ${face} and ${peer}")
 endif()
+file(READ "${logs}.inclusion.csv" inclusion)
+if(NOT inclusion MATCHES "\n${face},${peer},([0-9]+),common,m,0,")
+  message(FATAL_ERROR "No common model interval for faces ${face} and ${peer}")
+endif()
+set(event "${CMAKE_MATCH_1}")
+foreach(side a b)
+  foreach(stage "inside,${side}" "rim,${side}" "mapped_${side},m")
+    if(NOT inclusion MATCHES "\n${face},${peer},${event},${stage},0,")
+      message(FATAL_ERROR "Missing ${stage} for intersection ${event}")
+    endif()
+  endforeach()
+endforeach()
 foreach(row
     "incoming,${peer},${face},${section},"
     "retained,${face},${peer},${section},"

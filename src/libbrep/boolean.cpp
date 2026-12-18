@@ -6585,11 +6585,30 @@ get_subcurves_inside_faces(
 	face2_loops, brep2->m_F[face_i2].SurfaceOf(),
 	second_point_tolerance, second_curve_parameter_tolerance, &side2);
 
+    // Keep empty sets as well. A missing cut can originate on just
+    // one face, before a common model interval ever reaches the splitter.
+    DebugPlot *plot = DebugPlot::current;
+    const auto trace_faces = [&](const char *stage) {
+	plot->Inclusion(face_i1, peer, stage, 'a', intervals1.Array(), intervals1.Count(),
+	    first_curve_parameter_tolerance, *event->m_curveA, &side1.face);
+	plot->Inclusion(face_i1, peer, stage, 'b', intervals2.Array(), intervals2.Count(),
+	    second_curve_parameter_tolerance, *event->m_curveB, &side2.face);
+    };
+    const auto trace_model = [&](const char *stage, const ON_Interval *parts, size_t count, double limit) {
+	if (plot)
+	    plot->Inclusion(face_i1, peer, stage, 'm', parts, count, limit, side1.model);
+    };
+    if (plot) {
+	++plot->inclusion_event;
+	trace_faces("inside");
+    }
     filter_rim_contact(intervals1, *event->m_curveA, brep1->m_F[face_i1],
 	brep2->m_F[face_i2], first_point_tolerance);
     filter_rim_contact(intervals2, *event->m_curveB, brep2->m_F[face_i2],
 	brep1->m_F[face_i1], second_point_tolerance);
 
+    if (plot)
+	trace_faces("rim");
     if (DEBUG_BREP_BOOLEAN) {
 	bu_log("Boolean SSI clipping faces %d/%d.\n", face_i1, face_i2);
 	debug_boolean_curve("model curve", event->m_curve3d);
@@ -6740,6 +6759,8 @@ get_subcurves_inside_faces(
 	&brep1->m_F[face_i1], first_synchronized, curve_intervals1);
     append_3d_intervals(intervals2, event->m_curveB, event->m_curve3d,
 	&brep2->m_F[face_i2], second_synchronized, curve_intervals2);
+    trace_model("mapped_a", curve_intervals1.data(), curve_intervals1.size(), parameter_tolerance);
+    trace_model("mapped_b", curve_intervals2.data(), curve_intervals2.size(), parameter_tolerance);
     if (DEBUG_BREP_BOOLEAN) {
 	debug_boolean_intervals("first mapped inclusion", curve_intervals1);
 	debug_boolean_intervals("second mapped inclusion", curve_intervals2);
@@ -6805,6 +6826,7 @@ get_subcurves_inside_faces(
 	merged_common_intervals.clear();
 	merged_common_intervals.push_back(curve3d_domain);
     }
+    trace_model("common", merged_common_intervals.data(), merged_common_intervals.size(), parameter_tolerance);
     if (DEBUG_BREP_BOOLEAN) {
 	debug_boolean_intervals("merged common inclusion",
 	    merged_common_intervals);
@@ -6862,14 +6884,18 @@ get_subcurves_inside_faces(
 	    boolean_point_contact(*event->m_curve3d, common_interval, boolean_arc_tolerance)) {
 	    // Refinement can resolve a whole strip below the ordinary
 	    // arc tolerance. A short chord alone can also graze a rim.
-	    if (!refined_line)
+	    if (!refined_line) {
+		trace_model("point", &common_interval, 1, boolean_arc_tolerance);
 		continue;
+	    }
 	    const ON_Line chord(event->m_curve3d->PointAt(common_interval.Min()),
 		event->m_curve3d->PointAt(common_interval.Max()));
 	    if (chord.Length() <= tolerance ||
 		(!boolean_crosses_strip(brep1->m_F[face_i1], chord, tolerance) &&
-		 !boolean_crosses_strip(brep2->m_F[face_i2], chord, tolerance)))
+		 !boolean_crosses_strip(brep2->m_F[face_i2], chord, tolerance))) {
+		trace_model(chord.Length() <= tolerance ? "short" : "graze", &common_interval, 1, tolerance);
 		continue;
+	    }
 	}
 
 	ON_Interval interval_on1;

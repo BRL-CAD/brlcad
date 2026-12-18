@@ -145,6 +145,8 @@ BooleanPlotScope::BooleanPlotScope(const ON_Brep *a, const ON_Brep *b, int opera
 	"rim,source_trim,section,rim_t,chain_t,u,v,direction");
     csv(plot->probes, "probes",
 	"sample,face,piece,action,peer,trim,edge,x,y,z,distance,tolerance");
+    csv(plot->inclusion, "inclusion",
+	"face,peer,event,stage,side,index,t0,t1,x0,y0,z0,x1,y1,z1,chord,limit");
     csv(plot->clips, "clips",
 	"face,peer,action,t0,t1,chord,tolerance,sync_a,a0,a1,vertex_a,radius_a,"
 	"sync_b,b0,b1,vertex_b,radius_b");
@@ -187,6 +189,7 @@ BooleanPlotScope::~BooleanPlotScope()
 		bu_log("Error writing Boolean %s\n", name);
 	};
 	finish(plot->edges, "edge trace");
+	finish(plot->inclusion, "interval inclusion trace");
 	finish(plot->clips, "clipping trace");
 	finish(plot->crossings, "crossing trace");
 	finish(plot->lifts, "trim lift trace");
@@ -216,6 +219,33 @@ DebugPlot::EndPair(const char *method, int events)
 {
     pairs << " " << method << " " << cci_candidates << " " << csi_candidates
 	  << " " << ssi_candidates << " " << events << std::endl;
+}
+
+
+void
+DebugPlot::Inclusion(int face, int peer, const char *stage, char side, const ON_Interval *parts,
+    size_t count, double limit, const ON_Curve &curve, const ON_Surface *surface)
+{
+    const auto point = [&](double t) {
+	const auto p = curve.PointAt(t);
+	return surface ? surface->PointAt(p.x, p.y) : p;
+    };
+    const auto prefix_row = [&]() {
+	inclusion << face << ',' << peer << ',' << inclusion_event << ',' << stage << ',' << side << ',';
+    };
+    if (!count) {
+	prefix_row();
+	inclusion << "-1,,,,,,,,,," << limit << '\n';
+    }
+    for (size_t i = 0; i < count; ++i) {
+	const ON_Interval &d = parts[i];
+	const auto a = point(d[0]);
+	const auto b = point(d[1]);
+	prefix_row();
+	inclusion << i << ',' << d[0] << ',' << d[1] << ','
+	    << a.x << ',' << a.y << ',' << a.z << ',' << b.x << ',' << b.y << ',' << b.z
+	    << ',' << a.DistanceTo(b) << ',' << limit << '\n';
+    }
 }
 
 

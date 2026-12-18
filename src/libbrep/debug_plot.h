@@ -70,6 +70,10 @@ public:
     int probe_piece = -1;
     int peer_offset = 0;
     size_t probe_number = 0;
+    void Inclusion(int face, int peer, const char *stage, char side, const ON_Interval *parts,
+	size_t count, double limit, const ON_Curve &curve, const ON_Surface *surface = nullptr);
+    std::ofstream inclusion;
+    size_t inclusion_event = 0;
     std::ofstream clips;
     std::ofstream crossings;
     std::ofstream lifts;

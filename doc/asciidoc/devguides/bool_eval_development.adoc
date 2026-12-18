@@ -843,7 +843,7 @@ Omit the filter to record all attempts. A retry may change the operand order or 
 A shortcut that bypasses the evaluator produces no trace.
 Leave `LIBBREP_DPLOT` unset for normal use, particularly for batch conversions and timing comparisons.
 
-For each selected call, the evaluator writes `bool_<pid>_<call>_<time>.dplot`, the associated `.plot3` wireframes, and the `.dplot.pairs`, `.dplot.loops`, `.dplot.trims.csv`, `.dplot.corners.csv`, `.dplot.clips.csv`, `.dplot.crossings.csv`, `.dplot.sections.csv`, `.dplot.splits.csv`, `.dplot.probes.csv`, `.dplot.lifts.csv` and `.dplot.edges.csv` files.
+For each selected call, the evaluator writes `bool_<pid>_<call>_<time>.dplot`, the associated `.plot3` wireframes, and the `.dplot.pairs`, `.dplot.loops`, `.dplot.trims.csv`, `.dplot.corners.csv`, `.dplot.inclusion.csv`, `.dplot.clips.csv`, `.dplot.crossings.csv`, `.dplot.sections.csv`, `.dplot.splits.csv`, `.dplot.probes.csv`, `.dplot.lifts.csv` and `.dplot.edges.csv` files.
 Keep each set together. In the examples below, substitute the generated log path for `bool1.dplot`.
 The loop records are flushed as the evaluation proceeds, so you can inspect completed arrangements even if a later stage fails.
 The surface and face log is written when the attempt exits.
@@ -865,8 +865,24 @@ Compare these input positions with the incoming section endpoints before investi
 
 ===== Diagnosing a clipped intersection
 
-If projection fails before the splitter sees any cuts, filter `bool1.dplot.clips.csv` by `face` and `peer`.
-These are the left face and the right face plus the number of left faces.
+If a pair reports an intersection but no split, start with `bool1.dplot.inclusion.csv`.
+Filter by `face` and `peer`, the left face and the right face plus the number of left faces.
+Group by `event` to distinguish multiple intersections of the same faces.
+Each event that reaches interval clipping records the following stages.
+
+* `inside` gives intervals on each face before rim filtering and `rim` gives the survivors.
+  Sides `a` and `b` use their respective parameter curves.
+* `mapped_a` and `mapped_b` give the corresponding intervals on the model curve, side `m`.
+  Compare their intersection with `common` after merging and full-curve recovery.
+  For these stages `limit` is a parameter tolerance. An index of -1 records an empty set.
+* A subsequent `point`, `short` or `graze` row explains why a common interval was dropped.
+  The evaluator treated it as a point contact, a refined line shorter than or equal to the limit, or a line that failed the strip crossing test.
+  These limits are model distances.
+
+The endpoints and chord are always in model units. For a face interval, each endpoint is evaluated on its own surface.
+Compare them with the mapped endpoints to isolate a projection error.
+
+Filter `bool1.dplot.clips.csv` by the same face numbers.
 Each row records a common interval after mapping it to both faces.
 The evaluator can discard a synchronized point contact before mapping, so some surface intersections have no rows.
 
