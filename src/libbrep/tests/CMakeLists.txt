@@ -1611,6 +1611,7 @@ brlcad_add_test(
     -DBREP_CORPUS=$<TARGET_FILE:test_brep_corpus>
     -DTEST_DB=${CMAKE_CURRENT_BINARY_DIR}/brep_boolean_trim_ends.g
     -DRIM_DB=${CMAKE_CURRENT_BINARY_DIR}/brep_boolean_rim_chain.g
+    -DRETURN_DB=${CMAKE_CURRENT_BINARY_DIR}/brep_boolean_return_clearance.g
     -DTEST_DIR=${CMAKE_CURRENT_BINARY_DIR}/brep_boolean.dplot
     -P ${CMAKE_CURRENT_SOURCE_DIR}/brep_boolean_dplot.cmake)
 set_tests_properties(brep_boolean_dplot PROPERTIES TIMEOUT 60)
@@ -2043,6 +2044,16 @@ add_brep_boolean_success_fixture(
 add_brep_boolean_success_case(
   brep_boolean_partial_rim brep_boolean_cover_rim partial.r
   --require-faces 3 --max-trim-gap 0.0005 --ray-tolerance 0.000005 --require-material-match
+)
+
+# The strip at the end of the panel is narrower than twice the
+# usual contact tolerance. Its two sections both need a mate.
+add_brep_boolean_fixture(brep_boolean_return_clearance)
+add_brep_boolean_success_case(
+  brep_boolean_return_clearance brep_boolean_return_clearance return.r
+  --require-faces 17 --require-trim-closure --check-trim-loops
+  --require-material-match --ray-tolerance 0.000005
+  --require-interval 8843.575,-90.86803,0,0,0,1,2148.928280475,2150.0004274973
 )
 
 # The recesses start on opposite sides of the bottom plane within
@@ -4342,6 +4353,7 @@ cmakefiles(
   brep_boolean_arb_contact.asc
   brep_boolean_planar_joint.asc
   brep_boolean_planar_step.asc
+  brep_boolean_return_clearance.asc
   brep_boolean_cover_rim.asc
   brep_boolean_profile_cuts.asc
   brep_boolean_inclined_spheroid.asc

@@ -952,6 +952,14 @@ The following rows record projections within the surface tolerance.
 `interior`, `exterior`, `boundary` and `unresolved` describe the projected point relative to the trimmed peer face.
 The peer uses the same combined face numbering as the section trace.
 
+For a sample within the contact band, look for a `normal_` row and a `solid_` row under the same sample number.
+The first reports the side indicated by the oriented surface normal. The second reports the independent containment test at the finer clearance in `tolerance`.
+For example, `normal_outside` followed by `solid_unresolved` means containment could not confirm the normal.
+If the normal itself is unresolved, this check stops before testing containment.
+The intervening `trim_band` row records the model distance used to check ray hits against trims.
+It can tighten to the containment clearance when the initial and between-trim samples both project inside the same face and their oriented normals indicate the same side.
+An initial edge contact alone gives no such confirmation.
+
 An `exterior` row followed by an `edge` row means that a nearby model edge caused the classifier to treat the point as a surface contact.
 The trim and edge numbers are local to the peer operand.
 Compare `distance` with `tolerance` on each row.

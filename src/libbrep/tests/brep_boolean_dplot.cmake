@@ -12,31 +12,36 @@ string(RANDOM LENGTH 12 run)
 set(work "${TEST_DIR}/${run}")
 file(MAKE_DIRECTORY "${work}")
 
-function(record_trace directory database component faces result)
+function(record_trace directory database component call faces result)
   file(MAKE_DIRECTORY "${directory}")
   configure_file("${database}" "${directory}/test.g" COPYONLY)
+  if(call STREQUAL "last")
+    set(call "")
+  endif()
   execute_process(
-    COMMAND "${CMAKE_COMMAND}" -E env "LIBBREP_DPLOT=${directory}" LIBBREP_DPLOT_CALL=1
+    COMMAND "${CMAKE_COMMAND}" -E env "LIBBREP_DPLOT=${directory}" "LIBBREP_DPLOT_CALL=${call}"
       "${BREP_CORPUS}" --database "${directory}/test.g" --component ${component}
       --rays 64 --timeout-ms 30000 --output "${directory}/result.csv"
       --require-fidelity exact --require-trim-closure --require-faces ${faces}
     RESULT_VARIABLE rc OUTPUT_VARIABLE stdout ERROR_VARIABLE stderr)
   file(GLOB logs "${directory}/*.dplot")
   list(LENGTH logs count)
-  if(NOT rc EQUAL 0 OR NOT count EQUAL 1)
-    message(FATAL_ERROR "Expected one evaluation trace. Got ${count}. ${stdout}${stderr}")
+  if(NOT rc EQUAL 0 OR count EQUAL 0 OR (call AND NOT count EQUAL 1))
+    message(FATAL_ERROR "Unexpected trace count ${count} for ${component}. ${stdout}${stderr}")
   endif()
+  list(SORT logs COMPARE NATURAL)
+  list(GET logs -1 log)
   # Even a face with no fitted trim comparisons gets a readable table.
-  file(STRINGS "${logs}.lifts.csv" header LIMIT_COUNT 1)
+  file(STRINGS "${log}.lifts.csv" header LIMIT_COUNT 1)
   if(NOT header MATCHES "polyline,initial_gap,composed_gap,tolerance,accepted$")
-    message(FATAL_ERROR "Missing trim comparison columns in ${logs}.lifts.csv")
+    message(FATAL_ERROR "Missing trim comparison columns in ${log}.lifts.csv")
   endif()
-  set(${result} "${logs}" PARENT_SCOPE)
+  set(${result} "${log}" PARENT_SCOPE)
 endfunction()
 
 # A circular bite has a shared rim followed by an interior cut.
 # Keep the two directed intervals together even when their domains differ.
-record_trace("${work}/bite" "${TEST_DB}" bite.r 8 bite)
+record_trace("${work}/bite" "${TEST_DB}" bite.r 1 8 bite)
 # The arc enters and leaves through the same trim. Follow its chain
 # from linking to the directed hits before any rim is split.
 file(READ "${bite}.sections.csv" chains)
@@ -85,7 +90,7 @@ endforeach()
 
 # A retry can finish before the ordinary edge selection trace.
 # Its four returning spans must still have trim inputs and samples.
-record_trace("${work}/rim" "${RIM_DB}" arch.r 5 rim)
+record_trace("${work}/rim" "${RIM_DB}" arch.r 1 5 rim)
 file(STRINGS "${rim}.loops" decisions REGEX "^loop ")
 if(NOT "${decisions}" MATCHES "loop [0-9]+ 1 retry [^;]+;loop ([0-9]+) 1 retraced_second ")
   message(FATAL_ERROR "Missing retraced intersection after retry in ${rim}.loops")
@@ -101,7 +106,19 @@ if(count LESS 4)
   message(FATAL_ERROR "Missing returning rim inputs in ${rim}.trims.csv")
 endif()
 
-record_trace("${work}" "${TEST_DB}" edge_wall.r 12 logs)
+# A retry when constructing either operand changes the number of
+# evaluations before the final union. Inspect its last attempt.
+record_trace("${work}/return" "${RETURN_DB}" return.r last 17 panel)
+file(READ "${panel}.probes.csv" probes)
+if(NOT probes MATCHES "\n([0-9]+,[0-9]+,[0-9]+),normal_outside,")
+  message(FATAL_ERROR "Missing oriented normal test in ${panel}.probes.csv")
+endif()
+set(sample "${CMAKE_MATCH_1}")
+if(NOT probes MATCHES "\n${sample},trim_band,[^\n]*\n${sample},solid_outside,")
+  message(FATAL_ERROR "Missing trim clearance or containment confirmation in ${panel}.probes.csv")
+endif()
+
+record_trace("${work}" "${TEST_DB}" edge_wall.r 1 12 logs)
 get_filename_component(log "${logs}" NAME)
 file(READ "${logs}" contents)
 foreach(section surfaces ssx linkedcurves splitfaces)

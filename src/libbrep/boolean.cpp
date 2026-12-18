@@ -3532,7 +3532,8 @@ get_face_boundary_curve_tolerances(
     const ON_Surface *surface,
     const ON_Curve *curve,
     double &intersection_tolerance,
-    double &curve_parameter_tolerance);
+    double &curve_parameter_tolerance,
+    double model_tolerance = boolean_classification_tolerance);
 
 
 static ON_Curve *
@@ -23473,7 +23474,8 @@ static const int POINT_CONTAINMENT_SUPERMAJORITY_RATIO = 3;
 
 
 static int
-point_face_location(const ON_2dPoint &pt, const ON_BrepFace &face, const ON_Brep *brep)
+point_face_location(const ON_2dPoint &pt, const ON_BrepFace &face, const ON_Brep *brep,
+    double model_tolerance = boolean_classification_tolerance)
 {
     if (brep == NULL || face.m_li.Count() == 0) {
 	return INDETERMINATE_FACE;
@@ -23516,7 +23518,7 @@ point_face_location(const ON_2dPoint &pt, const ON_BrepFace &face, const ON_Brep
 	    double curve_intersection_tolerance = 0.0;
 	    double curve_parameter_tolerance = 0.0;
 	    if (!get_face_boundary_curve_tolerances(surface, curve,
-		    curve_intersection_tolerance, curve_parameter_tolerance))
+		    curve_intersection_tolerance, curve_parameter_tolerance, model_tolerance))
 	    {
 		have_parameter_tolerance = false;
 	    } else {
@@ -23572,6 +23574,18 @@ point_face_location(const ON_2dPoint &pt, const ON_BrepFace &face, const ON_Brep
     }
 
     return INSIDE_FACE;
+}
+
+
+static const char *
+boolean_location_name(int location)
+{
+    switch (location) {
+	case INSIDE_BREP: return "inside";
+	case OUTSIDE_BREP: return "outside";
+	case ON_BREP_SURFACE: return "surface";
+	default: return "unresolved";
+    }
 }
 
 
@@ -24133,10 +24147,11 @@ planar_face_boundaries_have_disjoint_interiors(
 
 
 struct BooleanSurfaceContact {
+    ON_3dPoint point = ON_3dPoint::UnsetPoint;
     const ON_BrepFace *face = NULL;
     ON_2dPoint uv = ON_2dPoint::UnsetPoint;
 
-    int normal_side(const ON_3dPoint &point, double tolerance) const
+    int normal_side(double tolerance) const
     {
 	ON_3dPoint foot;
 	ON_3dVector normal;
@@ -24229,6 +24244,7 @@ point_brep_surface_location(const ON_3dPoint &pt, const ON_Brep *brep,
 	    }
 	    if (location == INSIDE_FACE || location == ON_FACE_BOUNDARY) {
 		if (location == INSIDE_FACE) {
+		    interior.point = pt;
 		    interior.face = &face;
 		    interior.uv = uv;
 		}
@@ -24257,7 +24273,8 @@ static int
 point_brep_ray_location(const ON_3dPoint &pt, const ON_Brep *brep,
 			ON_SimpleArray<Subsurface *> &surf_tree,
 			const ON_BoundingBox &bbox,
-			const ON_3dVector &ray_direction, double tolerance)
+			const ON_3dVector &ray_direction, double tolerance,
+			double trim_tolerance)
 {
     const auto indeterminate = [&](const char *reason) {
 	if (DEBUG_BREP_BOOLEAN) {
@@ -24324,7 +24341,7 @@ point_brep_ray_location(const ON_3dPoint &pt, const ON_Brep *brep,
 		return indeterminate("curve-surface intersection residual is invalid");
 	    }
 	    const ON_2dPoint uv(event.m_b[0], event.m_b[1]);
-	    int face_location = point_face_location(uv, face, brep);
+	    const int face_location = point_face_location(uv, face, brep, trim_tolerance);
 	    if (face_location == INDETERMINATE_FACE ||
 		face_location == ON_FACE_BOUNDARY)
 	    {
@@ -24450,7 +24467,8 @@ convex_planar_brep_point_location(const ON_3dPoint &point,
 static int
 point_brep_location(const ON_3dPoint &pt, const ON_Brep *brep,
 		    ON_SimpleArray<Subsurface *> &surf_tree,
-		    const ON_BoundingBox &brep_bbox, double tolerance = INTERSECTION_TOL)
+		    const ON_BoundingBox &brep_bbox, double tolerance = INTERSECTION_TOL,
+		    double trim_tolerance = boolean_classification_tolerance)
 {
     if (brep == NULL || pt.IsUnset() || surf_tree.Count() != brep->m_S.Count()) {
 	return INDETERMINATE_BREP;
@@ -24509,7 +24527,7 @@ point_brep_location(const ON_3dPoint &pt, const ON_Brep *brep,
 	}
 
 	const int ray_location = point_brep_ray_location(pt, brep, surf_tree,
-	    bbox, normalized_direction, tolerance);
+	    bbox, normalized_direction, tolerance, trim_tolerance);
 	if (ray_location == INDETERMINATE_RAY) {
 	    return true;
 	}
@@ -26134,9 +26152,10 @@ planar_fragment_has_wall_cut(const std::vector<ON_3dPoint> &ends,
 // normal only if the path from the interior sample to the wall is clear.
 static int
 planar_fragment_side(const TrimmedFace &fragment, const ON_Brep &solid,
-    const BooleanSurfaceContact &contact, const ON_3dPoint &point, double roundoff)
+    const BooleanSurfaceContact &contact, double roundoff)
 {
-    const int side = contact.normal_side(point, roundoff);
+    const ON_3dPoint &point = contact.point;
+    const int side = contact.normal_side(roundoff);
     const ON_Surface *surface = fragment.m_face->SurfaceOf();
     AffinePlanarSurface map;
     if (side == INDETERMINATE_BREP || fragment.m_outerloop.Count() < 3 ||
@@ -26202,7 +26221,7 @@ trimmed_face_point_brep_location(const ON_2dPoint &parameter,
     const TrimmedFace *tface, const ON_Brep *brep,
     ON_SimpleArray<Subsurface *> &surf_tree,
     const ON_BoundingBox &brep_bbox, const char *probe, bool *probe_strip = NULL,
-    BooleanSurfaceContact *contact = nullptr)
+    BooleanSurfaceContact *contact = nullptr, const BooleanSurfaceContact *initial = nullptr)
 {
     if (probe_strip)
 	*probe_strip = false;
@@ -26227,11 +26246,29 @@ trimmed_face_point_brep_location(const ON_2dPoint &parameter,
     // A thin patch can lie entirely in the contact band. Require
     // the local normal and a finer solid containment test to agree.
     const auto contact_side = [&](double tolerance) -> int {
-	const int side = interior.normal_side(point, tolerance);
-	if (side != INDETERMINATE_BREP && side == point_brep_location(point,
-		brep, surf_tree, brep_bbox, tolerance))
+	const int side = interior.normal_side(tolerance);
+	const auto trace_side = [&](const char *method, int location) {
+	    if (DebugPlot::current && interior.face) {
+		const std::string action = std::string(method) + boolean_location_name(location);
+		plot_classification_probe(action.c_str(), point, tolerance, interior.face->m_face_index);
+	    }
+	};
+	trace_side("normal_", side);
+	if (side == INDETERMINATE_BREP)
 	    return side;
-	return INDETERMINATE_BREP;
+	// Tighten the trim band only when both samples project inside
+	// the same face and resolve the same side. An initial edge
+	// contact can belong to a different wall at a folded rim.
+	double trim_tolerance = boolean_classification_tolerance;
+	if (tolerance < trim_tolerance && initial && initial->face == interior.face &&
+	    initial->normal_side(tolerance) == side)
+	    trim_tolerance = tolerance;
+	if (DebugPlot::current)
+	    plot_classification_probe("trim_band", point, trim_tolerance, interior.face->m_face_index);
+	const int solid = point_brep_location(point, brep, surf_tree, brep_bbox,
+	    tolerance, trim_tolerance);
+	trace_side("solid_", solid);
+	return side == solid ? side : INDETERMINATE_BREP;
     };
     ON_Plane peer_plane;
     if (interior_surface && source && interior_surface->IsPlanar(&peer_plane)) {
@@ -26267,7 +26304,7 @@ trimmed_face_point_brep_location(const ON_2dPoint &parameter,
 	    // while an entire strip remains within the contact band.
 	    // Keep the transverse sampling path for steep crossings.
 	    if (planar_source && source_plane.Normal().IsParallelTo(peer_plane.Normal(), ANGLE_TOL)) {
-		const int strip = planar_fragment_side(*tface, *brep, interior, point,
+		const int strip = planar_fragment_side(*tface, *brep, interior,
 		    boolean_coordinate_roundoff_tolerance(brep_bbox));
 		if (strip != INDETERMINATE_BREP)
 		    return strip;
@@ -26374,7 +26411,7 @@ fallback_trimmed_face_brep_location(const TrimmedFace *tface,
 static int
 classify_between_trims(const TrimmedFace *tface, const ON_Brep *brep,
     ON_SimpleArray<Subsurface *> &surf_tree, const ON_BoundingBox &brep_bbox,
-    ON_2dPoint &sample)
+    ON_2dPoint &sample, const BooleanSurfaceContact &initial)
 {
     // The tip of a crescent can lie within tolerance of the other
     // surface.  Probe across the strip instead.  Nearest points only
@@ -26406,7 +26443,7 @@ classify_between_trims(const TrimmedFace *tface, const ON_Brep *brep,
 	if (!is_point_strictly_inside_trimmed_face(mid, tface))
 	    continue;
 	const int side = trimmed_face_point_brep_location(mid, tface, brep,
-	    surf_tree, brep_bbox, "between");
+	    surf_tree, brep_bbox, "between", nullptr, nullptr, &initial);
 	if (side == OUTSIDE_BREP || side == INSIDE_BREP) {
 	    sample = mid;
 	    return side;
@@ -26504,7 +26541,7 @@ face_brep_location(const TrimmedFace *tface, const ON_Brep *brep,
 	    return side;
     }
     if (location == ON_BREP_SURFACE && probe_strip) {
-	location = classify_between_trims(tface, brep, surf_tree, brep_bbox, test_pt2d);
+	location = classify_between_trims(tface, brep, surf_tree, brep_bbox, test_pt2d, interior);
     }
     if (location != INDETERMINATE_BREP) {
 	classification_parameter = test_pt2d;
@@ -27634,7 +27671,8 @@ get_face_boundary_curve_tolerances(
     const ON_Surface *surface,
     const ON_Curve *curve,
     double &intersection_tolerance,
-    double &curve_parameter_tolerance)
+    double &curve_parameter_tolerance,
+    double model_tolerance)
 {
     if (surface == NULL || curve == NULL) {
 	return false;
@@ -27706,8 +27744,8 @@ get_face_boundary_curve_tolerances(
     }
 
     // Keep UV intersections inside the model-space Boolean tolerance.
-    intersection_tolerance = boolean_classification_tolerance / maximum_surface_scale;
-    curve_parameter_tolerance = boolean_classification_tolerance / maximum_curve_speed;
+    intersection_tolerance = model_tolerance / maximum_surface_scale;
+    curve_parameter_tolerance = model_tolerance / maximum_curve_speed;
     return std::isfinite(intersection_tolerance) &&
 	std::isfinite(curve_parameter_tolerance) &&
 	intersection_tolerance > 0.0 && curve_parameter_tolerance > 0.0;
@@ -30361,8 +30399,7 @@ categorize_trimmed_faces(
 	    if (DebugPlot::current && classification_parameter.IsValid()) {
 		const ON_3dPoint p = splitted[j]->m_face->PointAt(
 		    classification_parameter.x, classification_parameter.y);
-		const char *location = face_location == INSIDE_BREP ? "inside" :
-		    (face_location == OUTSIDE_BREP ? "outside" : "surface");
+		const char *location = boolean_location_name(face_location);
 		DebugPlot::current->sections << location << ',' << i << ",-1,-1,-1,"
 		    << j << ",-1,-1," << p.x << ',' << p.y << ',' << p.z << ",,,\n";
 	    }
