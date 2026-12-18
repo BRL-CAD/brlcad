@@ -1229,6 +1229,17 @@ foreach(part both joined)
   )
 endforeach()
 
+# Staggered cuts on opposite sides of the joint leave a 0.000030 mm
+# interval between them. Stitching across it loses a shared vertex.
+foreach(part port starboard)
+  add_brep_boolean_success_case(
+    brep_boolean_plate_joint_${part} brep_boolean_wall_junction ${part}.r
+    --require-faces 36 --max-trim-gap 0.00005 --check-trim-loops
+    --require-material-match --ray-tolerance 0.000005
+    TIMEOUT_SECONDS 90
+  )
+endforeach()
+
 # A wedge touches the underside of a panel at a single corner
 # on each side. Extending either contact into a cut displaced a
 # trim by 0.002 mm and prevented the following panel from joining.

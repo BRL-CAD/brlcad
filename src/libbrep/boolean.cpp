@@ -25914,10 +25914,10 @@ trimmed_face_point_brep_location(const ON_2dPoint &parameter,
     const ON_Surface *source = tface->m_face->SurfaceOf();
     // A thin patch can lie entirely in the contact band. Require
     // the local normal and a finer solid containment test to agree.
-    const auto contact_side = [&]() -> int {
-	const int side = interior.normal_side(point, BOOLEAN_REFINED_TRIM_TOL);
+    const auto contact_side = [&](double tolerance) -> int {
+	const int side = interior.normal_side(point, tolerance);
 	if (side != INDETERMINATE_BREP && side == point_brep_location(point,
-		brep, surf_tree, brep_bbox, BOOLEAN_REFINED_TRIM_TOL))
+		brep, surf_tree, brep_bbox, tolerance))
 	    return side;
 	return INDETERMINATE_BREP;
     };
@@ -25941,7 +25941,13 @@ trimmed_face_point_brep_location(const ON_2dPoint &parameter,
 	    // A nearby thin wall can tighten that clearance alone.
 	    if (!planar_source && boolean_classification_tolerance < INTERSECTION_TOL &&
 		boolean_ssi_tolerance <= boolean_classification_tolerance) {
-		const int resolved = contact_side();
+		// Even the refined band can cover the entire strip.
+		// At the finest cut, test the signed distance to the
+		// plane down to coordinate precision. Containment
+		// must resolve the same side independently.
+		const double precision = boolean_classification_tolerance <= BOOLEAN_REFINED_TRIM_TOL ?
+		    boolean_coordinate_roundoff_tolerance(brep_bbox) : BOOLEAN_REFINED_TRIM_TOL;
+		const int resolved = contact_side(precision);
 		if (resolved != INDETERMINATE_BREP)
 		    return resolved;
 	    }
@@ -25971,7 +25977,7 @@ trimmed_face_point_brep_location(const ON_2dPoint &parameter,
 		BOOLEAN_REFINED_SSI_TOL, inside) || ring_torus_side(*brep, point, inside)))
 	    return inside ? INSIDE_BREP : OUTSIDE_BREP;
 	if (!probe_strip && planar_source) {
-	    const int side = contact_side();
+	    const int side = contact_side(BOOLEAN_REFINED_TRIM_TOL);
 	    if (side != INDETERMINATE_BREP)
 		return side;
 	}
@@ -36263,8 +36269,9 @@ repair_boolean_source_edge_full_partition(
 // The interval identifies the pieces. The lift determines where to
 // split the opposing trim, whose parameterization may be different.
 static bool
-partition_one_tracked_edge(ON_Brep &brep, double stitch_tolerance)
+partition_one_tracked_edge(ON_Brep &brep, double stitch_tolerance, bool &short_remainder)
 {
+    short_remainder = false;
     std::map<int, std::vector<BooleanSourceEdgeUse>> groups;
     for (int i = 0; i < brep.m_E.Count(); ++i) {
 	const ON_BrepEdge &edge = brep.m_E[i];
@@ -36281,6 +36288,26 @@ partition_one_tracked_edge(ON_Brep &brep, double stitch_tolerance)
 
     for (auto &group : groups) {
 	auto &pieces = group.second;
+	// One face can keep only a prefix or suffix of the other
+	// face's interval. The remainder then belongs to another
+	// source and is invisible to a search for short whole edges.
+	if (pieces.size() == 2 && !short_remainder) {
+	    const auto &a = pieces.front();
+	    const auto &b = pieces.back();
+	    const ON_Interval x(a.m_source_start, a.m_source_end);
+	    const ON_Interval y(b.m_source_start, b.m_source_end);
+	    const auto &first = brep.m_E[a.m_edge_index];
+	    const auto &second = brep.m_E[b.m_edge_index];
+	    for (int i : {0, 1}) {
+		const int j = first.m_vi[i] != second.m_vi[0];
+		if (first.m_vi[i] != second.m_vi[j] || !EQUAL(x[i], y[j]) ||
+		    !(x.Includes(y[!j], true) || y.Includes(x[!i], true)))
+		    continue;
+		const double gap = first.PointAt(first.Domain()[!i]).DistanceTo(
+		    second.PointAt(second.Domain()[!j]));
+		short_remainder = gap > 2.0 * BOOLEAN_REFINED_TRIM_TOL && gap <= stitch_tolerance;
+	    }
+	}
 	const auto at_risk = [&](const BooleanSourceEdgeUse &piece) {
 	    const auto &edge = brep.m_E[piece.m_edge_index];
 	    return edge.BoundingBox().Diagonal().Length() <= stitch_tolerance;
@@ -37103,7 +37130,10 @@ repair_boolean_naked_edge_partitions(
 		std::vector<int> walk;
 		const auto collect = [&](int index) {
 		    const auto &side = brep->m_E[index];
-		    const double gap = boolean_partition_end_gap(single_trim, *side.Trim(0));
+		    // Either walk can inherit the other lift of a
+		    // shared input vertex, including an interior link.
+		    const double gap = std::max(boolean_partition_end_gap(single_trim, *side.Trim(0)),
+			boolean_partition_precision(side, *side.Trim(0), first, second));
 		    limit = std::max(limit, std::min(first_limit, gap));
 		    walk.push_back(index);
 		    return true;
@@ -42748,9 +42778,10 @@ match_boolean_linear_cycle(ON_Brep &brep, const std::vector<int> &edges,
 	    return false;
     }
 
-    // Each adjoining face can be one intersection tolerance away
-    // from the common boundary. Require unambiguous ordering.
-    const double tolerance = 2.0 * INTERSECTION_TOL;
+    // The early pass checks every vertex and both lifted ends of
+    // every replacement at trim precision. The two uncertainty
+    // intervals must be disjoint at the precision actually proved.
+    const double tolerance = 2.0 * (early ? BOOLEAN_REFINED_TRIM_TOL : INTERSECTION_TOL);
     for (size_t i = 1; i < vertices.size(); ++i) {
 	if (!(distance(vertices[i]) - distance(vertices[i - 1]) > tolerance))
 	    return false;
@@ -42841,17 +42872,17 @@ match_boolean_linear_cycle(ON_Brep &brep, const std::vector<int> &edges,
 // Other edges may still need stitching. Walk each independent
 // boundary once, starting with its lowest numbered edge. A successful
 // subdivision compacts the B-Rep and invalidates the edge indices.
-static void
+static bool
 match_boolean_linear_partitions(ON_Brep &brep, BooleanPartitionPass pass)
 {
     std::vector<int> edges, vertices;
     if (pass == BooleanPartitionPass::AFTER_STITCH) {
 	std::vector<bool> reversed;
-	if (collect_boolean_naked_edge_cycle(&brep, edges, vertices, reversed))
+	return collect_boolean_naked_edge_cycle(&brep, edges, vertices, reversed) &&
 	    match_boolean_linear_cycle(brep, edges, vertices, false);
-	return;
     }
 
+    bool matched = false;
     for (int i = 0; i < brep.m_E.Count(); ++i) {
 	if (!is_active_boolean_naked_edge(&brep, i) || brep.m_E[i].Degree() != 1)
 	    continue;
@@ -42874,9 +42905,12 @@ match_boolean_linear_partitions(ON_Brep &brep, BooleanPartitionPass pass)
 	if (corners.size() != edges.size())
 	    continue;
 	vertices.assign(corners.begin(), corners.end());
-	if (match_boolean_linear_cycle(brep, edges, vertices, true))
+	if (match_boolean_linear_cycle(brep, edges, vertices, true)) {
+	    matched = true;
 	    i = -1;
+	}
     }
+    return matched;
 }
 
 
@@ -44939,7 +44973,8 @@ BooleanAssembly::Build(ON_Brep *evaluated_brep, BooleanTrimmedFaces &trimmed,
 	return BREP_BOOLEAN_INDETERMINATE;
     }
     const double closure_tolerance = boolean_loop_closure_tolerance(INTERSECTION_TOL);
-    while (partition_one_tracked_edge(*evaluated_brep, closure_tolerance)) {
+    bool short_remainder;
+    while (partition_one_tracked_edge(*evaluated_brep, closure_tolerance, short_remainder)) {
 	// Each successful split removes one edge and renumbers the rest.
     }
     plot_boolean_edges("joined", *evaluated_brep);
@@ -44974,6 +45009,15 @@ BooleanAssembly::Build(ON_Brep *evaluated_brep, BooleanTrimmedFaces &trimmed,
 	// Resolve unambiguous neighbors first so the partition check can
 	// verify shared vertices without merging across a short interval.
 	brep_assembly_result early_report;
+	// Stitch only the closest neighbors on a copy. Keep this
+	// ordering only if it exposes a complete straight partition
+	// before the closure pass can consume the short remainder.
+	if (operation == BOOLEAN_UNION && short_remainder) {
+	    ON_Brep trial(*evaluated_brep);
+	    if (stitch_boolean_output_edges(&trial, BOOLEAN_REFINED_TRIM_TOL, &early_report) >= 0 &&
+		match_boolean_linear_partitions(trial, BooleanPartitionPass::BEFORE_STITCH))
+		*evaluated_brep = trial;
+	}
 	if (stitch_boundary(early_report) < 0)
 	{
 	    bu_log("Deferred early Boolean edge stitching to model-space repair.\n");
