@@ -26223,6 +26223,7 @@ struct BooleanFaceClassification {
     BooleanShellOverlaps *m_overlaps = nullptr;
     bool m_second_spans_shells = false;
     bool m_snapped_hit = false;
+    bool m_diverging_caps = false;
 };
 
 
@@ -26859,6 +26860,44 @@ append_exact_sphere_sphere_ssi_event(
 }
 
 
+// Opposing caps can meet along a line and diverge by less than the
+// intersection tolerance. Treating them as a shared patch closes the
+// opening. The corner samples only request a finer trial. The actual
+// intersection still decides which parts of the faces to keep.
+static bool
+boolean_diverging_caps(const ON_BrepFace &a, const ON_BrepFace &b)
+{
+    ON_BoundingBox bounds(a.BoundingBox());
+    bounds.Union(b.BoundingBox());
+    const double roundoff = boolean_coordinate_roundoff_tolerance(bounds);
+    ON_Plane first, second;
+    if (!a.IsPlanar(&first, roundoff) || !b.IsPlanar(&second, roundoff))
+	return false;
+    const ON_3dVector na = a.m_bRev ? -first.zaxis : first.zaxis;
+    const ON_3dVector nb = b.m_bRev ? -second.zaxis : second.zaxis;
+    if (na * nb >= 0.0)
+	return false;
+
+    const auto opens = [roundoff](const ON_BrepFace &face,
+	const ON_3dPoint &origin, const ON_3dVector &normal) {
+	const ON_BrepLoop *loop = face.OuterLoop();
+	if (!loop)
+	    return false;
+	bool contact = false, apart = false;
+	for (int i = 0; i < loop->TrimCount(); ++i) {
+	    const ON_3dPoint point = boolean_lifted_trim_endpoint(*loop->Trim(i), false);
+	    const double gap = (point - origin) * normal;
+	    if (!point.IsValid() || gap < -roundoff)
+		return false;
+	    contact |= gap <= roundoff;
+	    apart |= gap > BOOLEAN_REFINED_TRIM_TOL;
+	}
+	return contact && apart;
+    };
+    return opens(a, second.origin, nb) && opens(b, first.origin, na);
+}
+
+
 static void
 get_face_intersection_curves(
     ON_SimpleArray<Subsurface *> &surf_tree1,
@@ -27030,6 +27069,10 @@ get_face_intersection_curves(
 		const bool disjoint_interiors = coplanar &&
 		    planar_face_boundaries_have_disjoint_interiors(brep1->m_F[i],
 			brep2->m_F[j]);
+		if (coplanar && !disjoint_interiors && operation == BOOLEAN_UNION &&
+		    !classification.m_diverging_caps &&
+		    boolean_diverging_caps(brep1->m_F[i], brep2->m_F[j]))
+		    classification.m_diverging_caps = true;
 		const char *ruled = "-";
 		auto *plot = DebugPlot::current;
 		const bool same_surface = !coplanar &&
@@ -41871,6 +41914,7 @@ struct BooleanEvaluationEvidence {
     bool snapped_hit = false;
     bool displaced_trim = false;
     bool sewn_rim = false;
+    bool diverging_caps = false;
     bool separated_section = false;
     bool separated_corner = false;
     bool naked_cycle = false;
@@ -44861,6 +44905,7 @@ evaluate_boolean(ON_Brep *evaluated_brep, const ON_Brep *brep1,
 	}
 	if (evidence) {
 	    evidence->second_spans_shells = classification.m_second_spans_shells;
+	    evidence->diverging_caps = classification.m_diverging_caps;
 	    evidence->snapped_hit = classification.m_snapped_hit;
 	}
     } catch (...) {
@@ -46234,8 +46279,10 @@ boolean_in_order(ON_Brep *evaluated_brep, const ON_Brep *brep1,
 	    const double limit = boolean_rim_contact ? INTERSECTION_TOL : BN_TOL_DIST;
 	    const bool projected = !open_split && !evidence.projected_planes.empty() &&
 		error > INTERSECTION_TOL;
-	    const double split_limit = offset_side ? side_limit : INTERSECTION_TOL;
-	    const bool split = error > split_limit && (evidence.snapped_hit || evidence.sewn_rim ||
+	    const double split_limit = evidence.diverging_caps ? BOOLEAN_REFINED_TRIM_TOL :
+		(offset_side ? side_limit : INTERSECTION_TOL);
+	    const bool split = error > split_limit &&
+		(evidence.diverging_caps || evidence.snapped_hit || evidence.sewn_rim ||
 		(error <= limit && (offset_side || boolean_collapsed_strip_end(*evaluated_brep))));
 	    if (error > limit || projected || split || folded) {
 		enum class Trial { SECTION, ARCS, RIMS, PLANES, SPLIT };
@@ -46259,10 +46306,11 @@ boolean_in_order(ON_Brep *evaluated_brep, const ON_Brep *brep1,
 			    const double roundoff = boolean_coordinate_roundoff_tolerance(candidate.BoundingBox());
 			    const bool tied = gap >= error && gap <= error + roundoff;
 			    const bool prefer_planes = tied && trial == Trial::PLANES && gap <= limit;
-			    // Prioritize model tolerance violations. Once both
-			    // candidates meet it, a sewn seam can still hide a
-			    // real gap larger than the intersection tolerance.
-			    const double threshold = error > BN_TOL_DIST ? BN_TOL_DIST : INTERSECTION_TOL;
+			    // Prioritize model tolerance violations. At diverging
+			    // caps a seam within tolerance can still close the
+			    // opening, so compare the smaller displacements too.
+			    const double threshold = evidence.diverging_caps && error <= BN_TOL_DIST ?
+				INTERSECTION_TOL : BN_TOL_DIST;
 			    const bool fewer_gaps = tied && operation == BOOLEAN_UNION &&
 				status == BREP_BOOLEAN_SUCCESS && error > threshold &&
 				boolean_reduces_trim_gaps(*evaluated_brep, candidate, roundoff, threshold);

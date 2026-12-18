@@ -1143,6 +1143,19 @@ foreach(side a g)
   )
 endforeach()
 
+# The wall meets the clip along a line. Their gap widens to only
+# 0.00003052 mm. Check the opening with and without the curved panel.
+add_brep_boolean_success_case(
+  brep_boolean_diverging_planes brep_boolean_windshield planes.r
+  --require-faces 12 --require-trim-closure --check-trim-loops
+  --require-material-match --ray-tolerance 0.000005
+)
+add_brep_boolean_success_case(
+  brep_boolean_diverging_panel brep_boolean_windshield panel.r
+  --require-faces 10 --require-trim-closure --check-trim-loops
+  --require-material-match --ray-tolerance 0.000005
+)
+
 # The finest split either collapsed a corner or left an open edge.
 # Falling back to the coarse clip then lost a 0.00162 mm return.
 add_brep_boolean_fixture(brep_boolean_clip_return)
