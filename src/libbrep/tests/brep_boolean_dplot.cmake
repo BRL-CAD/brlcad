@@ -32,6 +32,23 @@ endfunction()
 # A circular bite has a shared rim followed by an interior cut.
 # Keep the two directed intervals together even when their domains differ.
 record_trace("${work}/bite" bite.r 8 bite)
+# The arc enters and leaves through the same trim. Follow its chain
+# from linking to the directed hits before any rim is split.
+file(READ "${bite}.sections.csv" chains)
+file(READ "${bite}.splits.csv" splits)
+if(NOT chains MATCHES "\nlinked,([0-9]+),[0-9]+,[0-9]+,-1,([0-9]+),")
+  message(FATAL_ERROR "Missing linked arc in ${bite}.sections.csv")
+endif()
+set(chain "${CMAKE_MATCH_1},${CMAKE_MATCH_2},-1")
+if(NOT splits MATCHES "\n${chain},raw,[^\n]+")
+  message(FATAL_ERROR "Missing boundary contacts for chain ${chain}")
+endif()
+foreach(direction in out in)
+  if(NOT splits MATCHES "\n${chain},classified,[^\n]+,${direction}\n")
+    message(FATAL_ERROR "Missing ${direction} hit for chain ${chain}")
+  endif()
+endforeach()
+
 file(READ "${bite}.trims.csv" trims)
 if(NOT trims MATCHES "\n0,0,input,1,1,0,0,-1," OR
     NOT trims MATCHES "\n0,0,input,1,2,1,-1,[0-9]+,")

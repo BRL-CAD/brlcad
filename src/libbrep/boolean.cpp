@@ -18920,6 +18920,15 @@ monotone_section_chain(const ON_ClassArray<SSICurve> &chain)
 enum class BooleanFaceSplit { General, Chord, Step, Chain };
 
 
+// The same chain can be tested against the original rim and then
+// against several pieces whose rim indices have different meanings.
+struct BooleanSplitTrace {
+    int face;
+    int group;
+    int piece;
+};
+
+
 // Close an open section along the face's outer loop.
 std::vector<ON_SimpleArray<ON_Curve *> >
 split_face_into_loops(
@@ -18927,7 +18936,8 @@ split_face_into_loops(
     LinkedCurve &linked_curve,
     BooleanFaceSplit &split,
     bool &snapped_hit,
-    const std::vector<ON_Plane> *cutter)
+    const std::vector<ON_Plane> *cutter,
+    BooleanSplitTrace trace)
 {
     std::vector<ON_SimpleArray<ON_Curve *> > out;
     split = BooleanFaceSplit::General;
@@ -18945,7 +18955,7 @@ split_face_into_loops(
 	boolean_loop_tolerance_for_surface(
 	    orig_face->m_face ? orig_face->m_face->SurfaceOf() : NULL,
 	    orig_face->m_outerloop, linked_segments);
-    attach_open_ssi_to_source_boundaries(orig_face, linked_curve,
+    const bool attached = attach_open_ssi_to_source_boundaries(orig_face, linked_curve,
 	split_tolerance);
     if (DEBUG_BREP_BOOLEAN) {
 	bu_log("split_face_into_loops: UV point tolerance %.17g.\n",
@@ -19041,6 +19051,43 @@ split_face_into_loops(
 	    intersects_outerloop = true;
 	}
     }
+
+    bool has_certified_endpoint_pair = false;
+    const auto plot_hits = [&](const char *stage, bool classified = false) {
+	if (!DebugPlot::current || !DebugPlot::current->splits)
+	    return;
+	auto &log = DebugPlot::current->splits;
+	const ON_Interval domain = linked_geometry->Domain();
+	// Emit a row even when no intersection survived. The direction
+	// is only initialized after the splitter accepts the hit set.
+	const auto prefix = [&]() {
+	    log << trace.face << ',' << trace.group << ',' << trace.piece << ',' << stage
+		<< ',' << attached << ',' << has_outerloop_overlap << ',' << has_certified_endpoint_pair
+		<< ',' << domain.Min() << ',' << domain.Max() << ',' << split_tolerance.point << ',';
+	};
+	if (!clx_points.Count()) {
+	    prefix();
+	    log << ",,,,,,,\n";
+	}
+	for (int i = 0; i < clx_points.Count(); ++i) {
+	    prefix();
+	    const auto &hit = clx_points[i];
+	    const auto *data = BooleanSectionData::Get(*orig_face->m_outerloop[hit.m_loop_seg]);
+	    log << hit.m_loop_seg << ',' << (data && data->source ? data->source->m_trim_index : -1)
+		<< ',' << (data ? data->index : -1) << ',' << hit.m_seg_t << ',' << hit.m_curve_t
+		<< ',' << hit.m_pt.x << ',' << hit.m_pt.y << ',';
+	    if (classified) {
+		switch (hit.m_dir) {
+		    case IntersectPoint::IN_HIT: log << "in"; break;
+		    case IntersectPoint::OUT_HIT: log << "out"; break;
+		    case IntersectPoint::TANGENT: log << "tangent"; break;
+		    case IntersectPoint::UNSET: log << "unset"; break;
+		}
+	    }
+	    log << '\n';
+	}
+    };
+    plot_hits("raw");
 
     std::vector<double> hit_parameters;
     for (int point_index = 0; point_index < clx_points.Count();
@@ -19206,7 +19253,6 @@ split_face_into_loops(
 	intersects_outerloop = true;
 	split = BooleanFaceSplit::Step;
     }
-    bool has_certified_endpoint_pair = false;
     if (!has_outerloop_overlap && clx_points.Count() < 2) {
 	if (DEBUG_BREP_BOOLEAN) {
 	    const ON_Curve *curve = linked_curve.Curve();
@@ -19279,8 +19325,10 @@ split_face_into_loops(
     // them with a copy of the original rim can merge distinct sides
     // of a narrow face even though this section makes no cut.
     if (!intersects_outerloop || clx_points.Count() < 2 ||
-	(has_certified_endpoint_pair && clx_points.Count() != 2))
+	(has_certified_endpoint_pair && clx_points.Count() != 2)) {
+	plot_hits("unpaired");
 	return out;
+    }
 
     // rank these intersection points
     for (int i = 0; i < clx_points.Count(); i++) {
@@ -19352,6 +19400,8 @@ split_face_into_loops(
 	    ipt->m_dir = IntersectPoint::IN_HIT;
 	}
     }
+
+    plot_hits("classified", true);
 
     // A simple path entering and leaving a disk once divides it into
     // complementary pieces. For a chain require both ends on the rim.
@@ -19728,7 +19778,8 @@ partition_piece(ON_SimpleArray<TrimmedFace *> &pieces, int index,
 // on a single current piece and a unique complementary split.
 static bool
 split_partitioned_face(ON_SimpleArray<TrimmedFace *> &pieces,
-    const LinkedCurve &cut, bool &snapped_hit, bool connector, bool partition)
+    const LinkedCurve &cut, bool &snapped_hit, bool connector, bool partition,
+    BooleanSplitTrace trace)
 {
     if (pieces.Count() < 2 || !cut.m_ssi_curves.Count() ||
 	!pieces[0]->m_face->IsPlanar())
@@ -19783,7 +19834,8 @@ split_partitioned_face(ON_SimpleArray<TrimmedFace *> &pieces,
 	LinkedCurve local(cut);
 	BooleanFaceSplit split;
 	bool moved = false;
-	auto loops = split_face_into_loops(&piece, local, split, moved, nullptr);
+	trace.piece = k;
+	auto loops = split_face_into_loops(&piece, local, split, moved, nullptr, trace);
 	if ((require_chain && split != BooleanFaceSplit::Chain) || !complementary_loops(loops)) {
 	    free_loops(loops);
 	    continue;
@@ -19846,7 +19898,7 @@ split_trimmed_face(
     const TrimmedFace *orig_face,
     ON_ClassArray<LinkedCurve> &ssx_curves,
     bool &snapped_hit,
-    const std::vector<ON_Plane> *cutter, int first_connector)
+    const std::vector<ON_Plane> *cutter, int first_connector, int face_index)
 {
     ON_SimpleArray<TrimmedFace *> out;
     out.Append(orig_face->Duplicate());
@@ -19929,8 +19981,9 @@ split_trimmed_face(
 	} else {
 	    // Successive steps can return through the same rim. Split
 	    // the remaining piece so an earlier cut stays in its boundary.
+	    const BooleanSplitTrace trace = {face_index, i, cutter ? 0 : -1};
 	    ssx_loops = split_face_into_loops(cutter ? out[0] : orig_face,
-		ssx_curves[i], split, snapped_hit, cutter);
+		ssx_curves[i], split, snapped_hit, cutter, trace);
 	    const auto &chain = ssx_curves[i].m_ssi_curves;
 	    const auto *origin = chain.Count() == 1 && chain[0].m_curve ?
 		BooleanSectionData::Get(*chain[0].m_curve) : nullptr;
@@ -19945,7 +19998,7 @@ split_trimmed_face(
 	    }
 	    if (!cutter && (partition || connector || (chain.Count() == 1 && ssx_loops.empty())) &&
 		orig_face->m_innerloop.empty() &&
-		split_partitioned_face(out, ssx_curves[i], snapped_hit, connector, partition)) {
+		split_partitioned_face(out, ssx_curves[i], snapped_hit, connector, partition, trace)) {
 		free_loops(ssx_loops);
 		continue;
 	    }
@@ -31592,7 +31645,7 @@ get_evaluated_faces(
 	ON_SimpleArray<TrimmedFace *> splitted;
 	try {
 	    splitted = split_trimmed_face(first, linked_curves, classification.m_snapped_hit,
-		step_faces.count(i) ? &classification.m_step_planes : nullptr, first_connector);
+		step_faces.count(i) ? &classification.m_step_planes : nullptr, first_connector, i);
 	} catch (...) {
 	    record_boolean_failure(BREP_BOOLEAN_FAILURE_STAGE_FACE_SPLITTING,
 		BREP_BOOLEAN_FAILURE_REASON_FACE_SPLIT);

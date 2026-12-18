@@ -39,7 +39,9 @@ surface and face commands. All indices in commands start at zero.
 Several CSV files can also be read directly. Use `.dplot.clips.csv` to
 inspect model and surface parameter intervals before a cut is split.
 Use `.dplot.sections.csv` to follow a cut through boundary filtering,
-linking and face classification. Both use the combined face numbers
+linking and face classification. Match a linked chain by face and group
+in `.dplot.splits.csv` to inspect its contacts with the outer rim before
+and after endpoint recovery. All three use the combined face numbers
 shown by *pairs*.
 
 === Face pairs

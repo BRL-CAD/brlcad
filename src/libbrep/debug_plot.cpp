@@ -140,6 +140,9 @@ BooleanPlotScope::BooleanPlotScope(const ON_Brep *a, const ON_Brep *b, int opera
 	"point_tolerance,parameter_tolerance");
     csv(plot->sections, "sections",
 	"stage,face,peer,section,source_trim,group,loop,curve,x0,y0,z0,x1,y1,z1");
+    csv(plot->splits, "splits",
+	"face,group,piece,stage,attached,overlap,certified,t0,t1,uv_tolerance,"
+	"rim,source_trim,section,rim_t,chain_t,u,v,direction");
     csv(plot->probes, "probes",
 	"sample,face,piece,action,peer,trim,edge,x,y,z,distance,tolerance");
     csv(plot->clips, "clips",
@@ -181,6 +184,7 @@ BooleanPlotScope::~BooleanPlotScope()
 	finish(plot->clips, "clipping trace");
 	finish(plot->probes, "classification trace");
 	finish(plot->sections, "section trace");
+	finish(plot->splits, "split trace");
 	finish(plot->trims, "trim trace");
 	finish(plot->pairs, "face pairs");
 	finish(plot->loops, "loop trace");
