@@ -1892,6 +1892,17 @@ foreach(order joined reversed)
   )
 endforeach()
 
+# The cylinder and prism cut the same cap section in either order.
+# In the longer chain the last two tools do not reach the shared
+# overlap of the first three. Joining all five loses a trim mate.
+add_brep_boolean_fixture(brep_boolean_profile_cuts)
+foreach(order round_first block_first chain)
+  add_brep_boolean_success_case(
+    brep_boolean_profile_cuts_${order} brep_boolean_profile_cuts ${order}.r
+    --max-trim-gap 0.0005 --ray-tolerance 0.000005 --require-material-match TIMEOUT_SECONDS 90
+  )
+endforeach()
+
 # The cap and the clipped dome share a circular rim. Comparing the
 # bounds of the native arc and the spline gave it two owners.
 add_brep_boolean_success_fixture(
@@ -4178,6 +4189,7 @@ cmakefiles(
   brep_boolean_arb_contact.asc
   brep_boolean_planar_joint.asc
   brep_boolean_cover_rim.asc
+  brep_boolean_profile_cuts.asc
   brep_boolean_tangent_plane.asc
   brep_boolean_havoc_thin_union.asc
   brep_boolean_oblique_prism.asc

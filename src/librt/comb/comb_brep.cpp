@@ -4015,6 +4015,18 @@ cut_across_contact(const union tree *node, const db_i *dbip, const bn_tol *tol,
 }
 
 
+// A common end plane can cut the body twice. A pair of tools
+// spanning an entire thin plate need not share a cut on it.
+static bool
+shared_cut_extent(const ON_BoundingBox &body, const ON_BoundingBox &a,
+    const ON_BoundingBox &b, int axis)
+{
+    const ON_Interval extent(body.m_min[axis], body.m_max[axis]);
+    return EQUAL(a.m_min[axis], b.m_min[axis]) && EQUAL(a.m_max[axis], b.m_max[axis]) &&
+	(extent.Includes(a.m_min[axis], true) || extent.Includes(a.m_max[axis], true));
+}
+
+
 // ARBs with a shared end plane can cut the same curve twice. Resolve
 // their common boundary on the polyhedra. Bounds choose an evaluation
 // order only. Both operations still use both complete solids.
@@ -4051,9 +4063,6 @@ group_coplanar_cuts(const union tree *expression,
     // and handled by cut_outside_intersection.
     if (contact >= 0 && (intersect || !arb_share_segment(left, right)))
 	return false;
-    // A shared extent only matters when one of its end planes
-    // reaches the object being cut. Two tools spanning an entire
-    // thin plate can share both ends without sharing a cut on it.
     const union tree *base = first->tr_b.tb_left;
     ON_BoundingBox bounds;
     std::set<const struct directory *> active;
@@ -4061,13 +4070,11 @@ group_coplanar_cuts(const union tree *expression,
 	loose_subtree_bounds(bounds, base, dbip, tol, active) != LOOSE_SUBTREE_BOUNDS_AVAILABLE)
 	return false;
     for (int axis = X; axis <= Z; ++axis) {
-	const ON_Interval extent(bounds.m_min[axis], bounds.m_max[axis]);
 	if (contact >= 0) {
+	    const ON_Interval extent(bounds.m_min[axis], bounds.m_max[axis]);
 	    if (axis != contact || !extent.Includes(overlap.m_min[axis], true))
 		continue;
-	} else if (!EQUAL(b.m_min[axis], c.m_min[axis]) ||
-	    !EQUAL(b.m_max[axis], c.m_max[axis]) ||
-	    (!extent.Includes(b.m_min[axis], true) && !extent.Includes(b.m_max[axis], true))) {
+	} else if (!shared_cut_extent(bounds, b, c, axis)) {
 	    continue;
 	}
 	if (intersect)
@@ -4211,6 +4218,84 @@ prism_along_axis(const rt_arb_internal &arb, int axis, double low, double high)
 }
 
 
+static bool
+untransformed_ellipsoid(rt_db_internal &internal, const union tree *leaf, const db_i *dbip)
+{
+    return untransformed_primitive(internal, leaf, dbip, DB5_MINORTYPE_BRLCAD_ELL) ||
+	untransformed_primitive(internal, leaf, dbip, DB5_MINORTYPE_BRLCAD_SPH);
+}
+
+
+// Adjacent prism and TGC cuts can fit incompatible copies of the
+// same section on an ellipsoid. Form the common profile first.
+// Leave ruled bodies to the shell and planar section strategies.
+// Stop where the tools no longer overlap as a group. Extending a
+// union through a chain of pairwise contacts adds unrelated seams.
+// Bounds choose an order only. Keep every cutter in the expression.
+static const union tree *
+group_ellipsoid_cuts(const union tree *node, const db_i *dbip,
+    const bn_tol *tol, std::list<union tree> &path)
+{
+    std::vector<const union tree *> cuts;
+    while (node && node->tr_op == OP_SUBTRACT) {
+	if (!node->tr_b.tb_right)
+	    return nullptr;
+	cuts.push_back(node->tr_b.tb_right);
+	node = node->tr_b.tb_left;
+    }
+    rt_db_internal internal;
+    if (!tol || cuts.size() < 2 || !untransformed_ellipsoid(internal, node, dbip))
+	return nullptr;
+    ON_BoundingBox body, common;
+    const bool bounded = primitive_bounds(body, internal, tol);
+    rt_db_free_internal(&internal);
+    if (!bounded)
+	return nullptr;
+
+    // A rectangular prism can be extruded along more than one axis.
+    // Keep all possible cap directions until the other profiles agree.
+    bool axes[] = {true, true, true};
+    bool curved = false, planar = false;
+    std::vector<const union tree *> tools;
+    while (!cuts.empty()) {
+	const auto *cut = cuts.back();
+	ON_BoundingBox bounds, overlap;
+	rt_tgc_internal tgc;
+	rt_arb_internal arb;
+	const bool prism = validated_arb_bounds(bounds, cut, dbip, tol, &arb);
+	if (!prism && !read_tgc(tgc, cut, dbip, tol, &bounds))
+	    break;
+	if (!tools.empty() && (!bounds_overlap_in_volume(common, bounds) ||
+	    !overlap.Intersection(common, bounds)))
+	    break;
+	bool shared = false;
+	for (int axis = X; axis <= Z; ++axis) {
+	    if (!axes[axis])
+		continue;
+	    if (!tools.empty() && !shared_cut_extent(body, common, bounds, axis))
+		axes[axis] = false;
+	    else if (prism)
+		axes[axis] = prism_along_axis(arb, axis, bounds.m_min[axis], bounds.m_max[axis]);
+	    else
+		axes[axis] = NEAR_ZERO(tgc.a[axis], ON_ZERO_TOLERANCE) && NEAR_ZERO(tgc.b[axis], ON_ZERO_TOLERANCE) &&
+		    NEAR_ZERO(tgc.c[axis], ON_ZERO_TOLERANCE) && NEAR_ZERO(tgc.d[axis], ON_ZERO_TOLERANCE);
+	    shared |= axes[axis];
+	}
+	if (!shared)
+	    break;
+	common = tools.empty() ? bounds : overlap;
+	planar |= prism;
+	curved |= !prism;
+	tools.push_back(cut);
+	cuts.pop_back();
+    }
+    if (!curved || !planar)
+	return nullptr;
+    cuts.push_back(join_union_terms(tools, path));
+    return apply_cuts(node, cuts, path);
+}
+
+
 // Tangent caps can turn a line of contact into an extra intersection
 // branch. The analytic TGC bounds enclose every ruling. Only move caps
 // outside that whole interval, without a tolerance on containment.
@@ -4261,8 +4346,7 @@ ellipsoid_envelope(const union tree *node, const db_i *dbip,
 {
     node = enclosing_operand(node);
     rt_db_internal internal;
-    if (!untransformed_primitive(internal, node, dbip, DB5_MINORTYPE_BRLCAD_ELL) &&
-	!untransformed_primitive(internal, node, dbip, DB5_MINORTYPE_BRLCAD_SPH))
+    if (!untransformed_ellipsoid(internal, node, dbip))
 	return false;
     const auto *ell = static_cast<const rt_ell_internal *>(internal.idb_ptr);
     if (!ell || ell->magic != RT_ELL_INTERNAL_MAGIC) {
@@ -4652,6 +4736,8 @@ conv_tree(
 		const bool shell_first = ordered && !planar;
 		if (!ordered && t->tr_op == OP_SUBTRACT && chain_trial)
 		    ordered = cut_across_contact(t, dbip, tol, path);
+		if (!ordered && t->tr_op == OP_SUBTRACT && chain_trial)
+		    ordered = group_ellipsoid_cuts(t, dbip, tol, path);
 		if (ordered)
 		    difference = *ordered;
 		const bool grouped = t->tr_op != OP_UNION && !ordered &&
