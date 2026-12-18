@@ -878,6 +878,7 @@ Coordinates are in model space.
 
 * A `shared_boundary` row records a section that follows existing edges on both faces. This check runs before section numbering and can succeed on the full intersection or after clipping.
 * Compare `incoming` and `retained` rows to find sections removed or shortened by the face boundary filter.
+* At a junction, `arm_rim` identifies the branch selected by its connection to the rim. The fallback `arm_length` selects by bounding box diagonal. Compare the chosen branch with the following `arm_discarded` row. For these rows `group` is the other section at the junction.
 * Each `linked` group is a chain passed to the splitter. Read its curves in order and compare their endpoints with the retained sections.
 * For subsequent rows, `group` identifies a split piece on that face. An `inside`, `outside` or `surface` row gives the classification point in `x0,y0,z0` when a point was used. Some pieces are classified by other means.
 * A `rim_cut` row follows the outline left after removing an opposing coplanar contact. The cut joins two points on the original rim. Compare the surviving edges with the boundary of `peer`.

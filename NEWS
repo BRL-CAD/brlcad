@@ -13,6 +13,7 @@ changes made.  See document footer for additional details.
 --- 202X-XX-XX  Release 7.48.0                                     ---
 ----------------------------------------------------------------------
 
+* fixed B-Rep edge contact tests on narrow face strips - Cliff Yapp
 * preserved crossing rims and narrow B-Rep wall joints - Cliff Yapp
 * fixed B-Rep loop winding on unevenly parameterized trims - Cliff Yapp
 * fixed B-Rep wall unions with crossed cuts and curved rims - Cliff Yapp

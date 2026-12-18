@@ -114,6 +114,9 @@ static thread_local double boolean_arc_tolerance = INTERSECTION_TOL;
 static thread_local double boolean_repair_limit = BOOLEAN_MODEL_REPAIR_LIMIT;
 static thread_local bool boolean_rim_contact = false;
 static thread_local bool boolean_preserve_trim_clearance = false;
+// A reclip alone does not change which model edges are considered
+// coincident. Resolve that contact band when separating crossed rims.
+static thread_local bool boolean_resolve_rim_contacts = false;
 static thread_local BooleanManifoldShadowMetrics boolean_manifold_metrics;
 static thread_local struct brep_boolean_failure_info *boolean_failure_info =
     NULL;
@@ -144,6 +147,7 @@ public:
 	  m_previous_repair_limit(boolean_repair_limit),
 	  m_previous_contact(boolean_rim_contact),
 	  m_previous_clearance(boolean_preserve_trim_clearance),
+	  m_previous_rim_contacts(boolean_resolve_rim_contacts),
 	  m_previous_failure(boolean_failure_info),
 	  m_previous_face(boolean_failure_face_index),
 	  m_previous_peer_face(boolean_failure_peer_face_index)
@@ -151,6 +155,7 @@ public:
 	initialize_boolean_failure_info(failure);
 	boolean_rim_contact = false;
 	boolean_preserve_trim_clearance = false;
+	boolean_resolve_rim_contacts = false;
 	boolean_repair_limit = repair_limit;
 	boolean_ssi_tolerance = section_tolerance;
 	boolean_arc_tolerance = INTERSECTION_TOL;
@@ -165,6 +170,7 @@ public:
 	boolean_classification_tolerance = m_previous_tolerance;
 	boolean_rim_contact = m_previous_contact;
 	boolean_preserve_trim_clearance = m_previous_clearance;
+	boolean_resolve_rim_contacts = m_previous_rim_contacts;
 	boolean_repair_limit = m_previous_repair_limit;
 	boolean_ssi_tolerance = m_previous_section_tolerance;
 	boolean_arc_tolerance = m_previous_arc_tolerance;
@@ -180,6 +186,7 @@ private:
     double m_previous_repair_limit;
     bool m_previous_contact;
     bool m_previous_clearance;
+    bool m_previous_rim_contacts;
     struct brep_boolean_failure_info *m_previous_failure;
     int m_previous_face;
     int m_previous_peer_face;
@@ -7532,6 +7539,80 @@ struct BooleanShellOverlaps {
 };
 
 
+// A clip on the other surface can leave the end of a straight
+// section just beyond a straight trim. Require a transverse hit on
+// both finite curves, with the same model point on each lift. Only
+// the search for the end uses a tolerance larger than roundoff.
+static bool
+boolean_clipped_rim_hit(const ON_Curve &cut, const ON_SimpleArray<ON_Curve *> &rim,
+    const ON_Surface &surface, double roundoff, BooleanBoundaryEndpointHit &arm)
+{
+    if (cut.Degree() != 1 || cut.SpanCount() != 1)
+	return false;
+
+    bool found = false;
+    for (int i = 0; i < rim.Count(); ++i) {
+	const ON_Curve *side = rim[i];
+	if (!side || side->Degree() != 1 || side->SpanCount() != 1)
+	    return false;
+	ON_SimpleArray<ON_X_EVENT> hits;
+	intersect_boolean_curves(&cut, side, hits, ON_ZERO_TOLERANCE);
+	if (!hits.Count())
+	    continue;
+	if (found || hits.Count() != 1 || hits[0].m_type != ON_X_EVENT::ccx_point)
+	    return false;
+	const double t = hits[0].m_a[0], u = hits[0].m_b[0];
+	if (!cut.Domain().Includes(t, true) || !side->Domain().Includes(u, true) ||
+	    boolean_curve_parameter_is_endpoint(u, side->Domain(), ON_ZERO_TOLERANCE) ||
+	    cut.TangentAt(t).IsParallelTo(side->TangentAt(u), ANGLE_TOL))
+	    return false;
+	const ON_3dPoint point = boolean_surface_point_at(&surface, cut.PointAt(t));
+	arm.m_boundary_curve_index = i;
+	arm.m_boundary_parameter = u;
+	arm.m_curve_parameter = t;
+	arm.m_point = side->PointAt(u);
+	const auto near = [&](const ON_3dPoint &uv) {
+	    const auto end = boolean_surface_point_at(&surface, uv);
+	    return end.IsValid() && point.DistanceTo(end) <= BOOLEAN_REFINED_TRIM_TOL;
+	};
+	if (!boolean_rim_hit_agrees(cut, rim, surface, arm, roundoff) ||
+	    (!near(cut.PointAtStart()) && !near(cut.PointAtEnd())))
+	    return false;
+	found = true;
+    }
+    return found;
+}
+
+
+// At a T junction only one arm may complete a cut between distinct
+// sides of the rim. Return its outer end, irrespective of arm length.
+static bool
+boolean_rim_junction(const ON_Curve &cut, double crossing, const ON_Curve &stem,
+    double joint, const ON_SimpleArray<ON_Curve *> &rim, const ON_Surface &surface,
+    double roundoff, BooleanBoundaryEndpointHit &arm)
+{
+    const ON_Interval domain = stem.Domain();
+    if (!boolean_curve_parameter_is_endpoint(joint, domain, ON_ZERO_TOLERANCE) ||
+	!cut.Domain().Includes(crossing, true))
+	return false;
+    const bool at_start = std::fabs(joint - domain.Min()) <= ON_ZERO_TOLERANCE;
+    BooleanBoundaryEndpointHit end;
+    if (!boolean_find_exact_boundary_endpoint_hit(&stem, domain[at_start], rim,
+	    ON_ZERO_TOLERANCE, end) || !boolean_rim_hit_agrees(stem, rim, surface, end, roundoff))
+	return false;
+
+    // At ordinary precision an endpoint can stand for two nearby
+    // rim crossings. Only an interior intersection establishes a
+    // distinct hit there. Refined sections can also use endpoints.
+    if (boolean_endpoint_opposite_crossing(&cut, rim, end.m_boundary_curve_index,
+	    crossing, ON_ZERO_TOLERANCE, ON_ZERO_TOLERANCE, arm))
+	return boolean_ssi_tolerance < INTERSECTION_TOL &&
+	    boolean_rim_hit_agrees(cut, rim, surface, arm, roundoff);
+    return boolean_clipped_rim_hit(cut, rim, surface, roundoff, arm) &&
+	arm.m_boundary_curve_index != end.m_boundary_curve_index;
+}
+
+
 static ON_ClassArray<LinkedCurve>
 get_joinable_ssi_curves(const ON_ClassArray<SSICurve> &in,
     const ON_Surface *surface, const ON_SimpleArray<ON_Curve *> *rim,
@@ -7669,9 +7750,11 @@ get_joinable_ssi_curves(const ON_ClassArray<SSICurve> &in,
 		    continue;
 
 		// Prefer a complete path to the rim over the longer arm
-		// when a refined section ends on another cut.
-		const auto retain_arm = [&](const ON_Curve &cut, double t,
+		// when a section ends on another cut.
+		const auto retain_arm = [&](int index, double t,
 			const ON_Curve &stem, double joint) {
+		    const SSICurve &section = curves[index];
+		    const ON_Curve &cut = *section.m_curve;
 		    ON_Curve *left = nullptr, *right = nullptr;
 		    split_curve(left, right, &cut, t);
 		    if (!left || !right)
@@ -7683,18 +7766,28 @@ get_joinable_ssi_curves(const ON_ClassArray<SSICurve> &in,
 		    const auto point = [&](const ON_Curve &curve, double parameter) {
 			return boolean_surface_point_at(surface, curve.PointAt(parameter));
 		    };
-		    const bool anchored = surface && rim && boolean_ssi_tolerance < INTERSECTION_TOL &&
+		    const bool anchored = surface && rim &&
 			boolean_rim_junction(cut, t, stem, joint, *rim, *surface, roundoff, arm) &&
 			point(cut, t).DistanceTo(point(stem, joint)) <= roundoff &&
 			point(cut, t).DistanceTo(point(cut, arm.m_curve_parameter)) > INTERSECTION_TOL;
 		    if (anchored ? arm.m_curve_parameter > t :
 			bbox_diagonal_length(left) < bbox_diagonal_length(right))
 			std::swap(left, right);
+		    if (DebugPlot::current && surface) {
+			const auto *other = BooleanSectionData::Get(stem);
+			const auto plot_arm = [&](const char *stage, const ON_Curve *branch) {
+			    plot_section_curve(stage, section.m_source_face_index,
+				section.m_peer_face_index, other ? other->index : -1,
+				-1, index, *surface, branch);
+			};
+			plot_arm(anchored ? "arm_rim" : "arm_length", left);
+			plot_arm("arm_discarded", right);
+		    }
 		    delete right;
 		    return left;
 		};
-		ON_Curve *isub = retain_arm(*icurve, event.m_a[0], *jcurve, event.m_b[0]);
-		ON_Curve *jsub = retain_arm(*jcurve, event.m_b[0], *icurve, event.m_a[0]);
+		ON_Curve *isub = retain_arm(i, event.m_a[0], *jcurve, event.m_b[0]);
+		ON_Curve *jsub = retain_arm(j, event.m_b[0], *icurve, event.m_a[0]);
 
 		if (isub && jsub) {
 		    // replace the original ssi curves with the
@@ -23191,7 +23284,7 @@ plot_classification_probe(const char *action, const ON_3dPoint &point,
 
 static bool
 point_is_near_brep_face_boundary(const ON_3dPoint &point,
-    const ON_BrepFace &face, const ON_Brep *brep)
+    const ON_BrepFace &face, const ON_Brep *brep, double tolerance)
 {
     if (!point.IsValid() || brep == NULL) {
 	return false;
@@ -23217,11 +23310,10 @@ point_is_near_brep_face_boundary(const ON_3dPoint &point,
 	    }
 
 	    ON_ClassArray<ON_PX_EVENT> events;
-	    if (ON_Intersect(point, brep->m_E[trim.m_ei], events,
-		    INTERSECTION_TOL))
+	    if (ON_Intersect(point, brep->m_E[trim.m_ei], events, tolerance))
 	    {
 		if (DebugPlot::current && events.Count())
-		    plot_classification_probe("edge", point, INTERSECTION_TOL,
+		    plot_classification_probe("edge", point, tolerance,
 			face.m_face_index, point.DistanceTo(events[0].m_B), &trim);
 		return true;
 	    }
@@ -23830,8 +23922,11 @@ point_brep_surface_location(const ON_3dPoint &pt, const ON_Brep *brep,
 		}
 		return ON_BREP_SURFACE;
 	    }
+	    // A wider edge band can cover both sides of a crossed rim.
+	    // Other cuts may still depend on the original edge alignment.
 	    if (location == OUTSIDE_FACE &&
-		point_is_near_brep_face_boundary(pt, face, brep))
+		point_is_near_brep_face_boundary(pt, face, brep,
+		    boolean_resolve_rim_contacts ? tolerance : INTERSECTION_TOL))
 	    {
 		if (DEBUG_BREP_BOOLEAN) {
 		    bu_log("point_brep_surface_location: projected point is within "
@@ -45971,6 +46066,7 @@ boolean_in_order(ON_Brep *evaluated_brep, const ON_Brep *brep1,
 		    brep_boolean_failure_info diagnostic;
 		    BooleanEvaluationScope refinement(&diagnostic, tolerance, tolerance);
 		    boolean_preserve_trim_clearance = trial == Trial::RIMS;
+		    boolean_resolve_rim_contacts = trial == Trial::SPLIT && evidence.sewn_rim;
 		    if (trial == Trial::ARCS || trial == Trial::SPLIT)
 			boolean_arc_tolerance = tolerance;
 		    try {

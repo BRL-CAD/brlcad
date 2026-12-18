@@ -1176,9 +1176,16 @@ add_brep_boolean_success_case(
   --require-faces 24 --max-trim-gap 0.0001 --require-trim-closure --check-trim-loops
   --require-material-match --ray-tolerance 0.000005
 )
+# On the opposite side a point outside the cap is 0.0000095 mm
+# from its edge. The refined classification uses 0.000001 mm.
 add_brep_boolean_success_case(
   brep_boolean_wall_junction_g brep_boolean_wall_junction g.r
-  --require-faces 21 --require-trim-closure --check-trim-loops
+  --require-faces 24 --max-trim-gap 0.0002 --require-trim-closure --check-trim-loops
+  --require-material-match --ray-tolerance 0.000005
+)
+add_brep_boolean_success_case(
+  brep_boolean_windshield_rims_opposite brep_boolean_wall_junction opposite.r
+  --max-trim-gap 0.0002 --check-trim-loops
   --require-material-match --ray-tolerance 0.000005
 )
 foreach(side a g)
@@ -1201,12 +1208,16 @@ foreach(part arcs panel)
     --require-material-match --ray-tolerance 0.000005
   )
 endforeach()
-add_brep_boolean_success_case(
-  brep_boolean_windshield_rims_both brep_boolean_wall_junction both.r
-  --max-trim-gap 0.00025 --check-trim-loops
-  --require-material-match --ray-tolerance 0.000005
-  TIMEOUT_SECONDS 90
-)
+# The near end of the second panel crosses the trim just inside
+# the section domain. Using only the endpoints loses the return.
+foreach(part both joined)
+  add_brep_boolean_success_case(
+    brep_boolean_windshield_rims_${part} brep_boolean_wall_junction ${part}.r
+    --max-trim-gap 0.00025 --check-trim-loops
+    --require-material-match --ray-tolerance 0.000005
+    TIMEOUT_SECONDS 90
+  )
+endforeach()
 
 # A wedge touches the underside of a panel at a single corner
 # on each side. Extending either contact into a cut displaced a

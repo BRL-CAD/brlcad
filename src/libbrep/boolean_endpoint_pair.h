@@ -471,24 +471,4 @@ boolean_crosses_rim(const ON_Curve &cut, const ON_SimpleArray<ON_Curve *> &rim,
 }
 
 
-// At a T junction only one arm may complete a cut between distinct
-// sides of the rim. Return its outer end, irrespective of arm length.
-inline bool
-boolean_rim_junction(const ON_Curve &cut, double crossing, const ON_Curve &stem,
-    double joint, const ON_SimpleArray<ON_Curve *> &rim, const ON_Surface &surface,
-    double roundoff, BooleanBoundaryEndpointHit &arm)
-{
-    const ON_Interval domain = stem.Domain();
-    if (!boolean_curve_parameter_is_endpoint(joint, domain, ON_ZERO_TOLERANCE))
-	return false;
-    const bool at_start = std::fabs(joint - domain.Min()) <= ON_ZERO_TOLERANCE;
-    BooleanBoundaryEndpointHit end;
-    return boolean_find_exact_boundary_endpoint_hit(&stem, domain[at_start], rim,
-	    ON_ZERO_TOLERANCE, end) &&
-	boolean_endpoint_opposite_crossing(&cut, rim, end.m_boundary_curve_index,
-	    crossing, ON_ZERO_TOLERANCE, ON_ZERO_TOLERANCE, arm) &&
-	boolean_rim_hit_agrees(stem, rim, surface, end, roundoff) &&
-	boolean_rim_hit_agrees(cut, rim, surface, arm, roundoff);
-}
-
 #endif
