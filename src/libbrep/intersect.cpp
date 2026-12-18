@@ -8085,6 +8085,22 @@ has_matching_cap(const ON_BrepFace &face, int around, int end, const ON_3dPoint 
 }
 
 
+// Planes can meet at the center yet part across a large rim.
+// Scale the normal by the reach of the wall so the cross product
+// bounds that separation in model units, as for a ruling vector.
+static bool
+has_coplanar_cap(const ON_BrepFace &face, int around, int end,
+    const ON_Plane &plane, double tolerance)
+{
+    const ON_BoundingBox box = face.BoundingBox();
+    if (!box.IsValid())
+	return false;
+    const double radius = box.MaximumDistanceTo(plane.origin);
+    return radius > tolerance && has_matching_cap(face, around, end, plane.origin,
+	radius * plane.Normal(), tolerance);
+}
+
+
 // Positive weights bound each rail by its controls even when the
 // weights vary along a ruling.
 static bool
@@ -8146,7 +8162,7 @@ shared_cap_section(const ON_BrepFace &wall, const ON_NurbsSurface &strip,
 	const ON_Interval &other = rail[1 - end];
 	if (gap <= roundoff || gap > tolerance ||
 	    (other.Min() <= tolerance && other.Max() >= -tolerance) ||
-	    !has_matching_cap(wall, around, end, plane.origin, plane.Normal(), roundoff))
+	    !has_coplanar_cap(wall, around, end, plane, roundoff))
 	    continue;
 	const double v = strip.Domain(along)[end];
 	std::unique_ptr<ON_Curve> model(strip.IsoCurve(around, v));
@@ -13271,7 +13287,7 @@ torus_latitudes(const ON_Surface *a, const ON_Surface *b, const ON_BrepFace &wal
 	    const int end = range.Max() > arc.Max() ? 1 : 0;
 	    if (std::max(std::fabs(range.Min() - arc[end]),
 		    std::fabs(range.Max() - arc[end])) * ring.minor > allowance ||
-		!has_matching_cap(wall, ring.rotation, end, plane.origin, normal, roundoff))
+		!has_coplanar_cap(wall, ring.rotation, end, plane, roundoff))
 		return false;
 	    (first ? fit.first_lift : fit.second_lift) = tolerance;
 	}
