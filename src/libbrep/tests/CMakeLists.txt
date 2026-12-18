@@ -819,6 +819,19 @@ add_brep_boolean_success_case(
   --require-faces 36 --max-trim-gap 0.0002 --require-material-match --ray-tolerance 0.000005
 )
 
+# Reduced from r.bel_arm. A chain returns to the same trim and
+# one straight end stops 0.000306 mm short. Joining the extension
+# also folds a triangular piece back onto a single open edge.
+add_brep_boolean_fixture(brep_boolean_straight_return)
+add_brep_boolean_success_case(
+  brep_boolean_straight_return_cut brep_boolean_straight_return cut.r
+  --require-faces 6 --max-trim-gap 0.0004 --require-material-match --ray-tolerance 0.000005
+)
+add_brep_boolean_success_case(
+  brep_boolean_straight_return_joined brep_boolean_straight_return joined.r
+  --require-faces 8 --max-trim-gap 0.0004 --require-material-match --ray-tolerance 0.000005
+)
+
 # Reduced from r.fuse8. Two corners of the outer loop are less than
 # 0.00009 mm apart. Projecting one onto the opposite side of the wedge
 # after refinement leaves an outgoing edge with no return path.
@@ -4093,6 +4106,7 @@ cmakefiles(
   brep_boolean_shallow_taper.asc
   brep_boolean_shallow_cycle.asc
   brep_boolean_duct.asc
+  brep_boolean_straight_return.asc
   brep_boolean_cone_axis.asc
   brep_boolean_conic_strips.asc
   brep_boolean_split_sides.asc

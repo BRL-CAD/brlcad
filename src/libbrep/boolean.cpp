@@ -18228,7 +18228,7 @@ boolean_find_unique_source_boundary_attachment(
 
 
 static bool
-boolean_same_closed_source_edge_attachments_are_distinct(
+boolean_same_source_edge_attachments_are_distinct(
     const TrimmedFace *face,
     const BooleanSourceBoundaryAttachment endpoints[2],
     const BooleanLoopTolerance &split_tolerance)
@@ -18241,7 +18241,6 @@ boolean_same_closed_source_edge_attachments_are_distinct(
     if (source_brep == NULL || surface == NULL || source_edge_index < 0 ||
 	source_edge_index >= source_brep->m_E.Count() ||
 	source_edge_index != endpoints[1].m_source_edge_index ||
-	!source_brep->m_E[source_edge_index].IsClosed() ||
 	endpoints[0].m_boundary_point.DistanceTo(
 	    endpoints[1].m_boundary_point) <= split_tolerance.point)
     {
@@ -18443,6 +18442,38 @@ boolean_trim_same_closed_edge_boundary_tails(
 }
 
 
+// A cut can return to the interior of the same open trim. Keep one
+// end fixed and allow only a forward continuation of the terminal
+// line to its unique boundary contact. A second inferred end could
+// turn a near miss along the rim into a new strip.
+static bool
+boolean_straight_return(const TrimmedFace *face, const LinkedCurve &chain,
+    const BooleanSourceBoundaryAttachment ends[2], double tolerance)
+{
+    if (chain.m_ssi_curves.Count() < 2 ||
+	ends[0].m_boundary_curve_index != ends[1].m_boundary_curve_index ||
+	ends[0].m_needs_connector == ends[1].m_needs_connector ||
+	!face->m_face->IsPlanar())
+	return false;
+
+    const bool start = ends[0].m_needs_connector;
+    const auto &hit = ends[start ? 0 : 1];
+    const auto &segments = chain.m_ssi_curves;
+    const ON_Curve *line = start ? segments[0].m_curve : segments.Last()->m_curve;
+    if (!line || !line->IsLinear(ON_ZERO_TOLERANCE))
+	return false;
+
+    const ON_3dPoint from = start ? line->PointAtStart() : line->PointAtEnd();
+    const ON_3dPoint to = hit.m_boundary_point;
+    const ON_3dVector extension = start ? from - to : to - from;
+    const ON_Surface &surface = *face->m_face;
+    return extension.IsParallelTo(line->PointAtEnd() - line->PointAtStart(), ANGLE_TOL) == 1 &&
+	surface.PointAt(from.x, from.y).DistanceTo(surface.PointAt(to.x, to.y)) <= BREP_EDGE_MISS_TOLERANCE &&
+	boolean_connector_stays_in_face(face, ON_LineCurve(from, to),
+	    hit.m_boundary_curve_index, to, tolerance);
+}
+
+
 static bool
 attach_open_ssi_to_source_boundaries(
     const TrimmedFace *face,
@@ -18496,7 +18527,7 @@ attach_open_ssi_to_source_boundaries(
     const bool same_source_edge = endpoints[0].m_source_edge_index ==
 	endpoints[1].m_source_edge_index;
     if (same_source_edge &&
-	!boolean_same_closed_source_edge_attachments_are_distinct(face,
+	!boolean_same_source_edge_attachments_are_distinct(face,
 	    endpoints, split_tolerance))
     {
 	return false;
@@ -18509,6 +18540,11 @@ attach_open_ssi_to_source_boundaries(
 	original_domain.Min() + split_tolerance.curve_parameter;
     const bool trim_end = endpoints[1].m_curve_parameter <
 	original_domain.Max() - split_tolerance.curve_parameter;
+    const bool closed_return = same_source_edge &&
+	source_brep->m_E[endpoints[0].m_source_edge_index].IsClosed();
+    if (same_source_edge && !closed_return && (trim_start || trim_end ||
+	    !boolean_straight_return(face, linked_curve, endpoints, split_tolerance.point)))
+	return false;
     // A straight cut can already run from a trim vertex to the
     // interior of another edge. Extending the vertex end to the
     // nearest trim can cut a second path along the same boundary.
@@ -18544,7 +18580,7 @@ attach_open_ssi_to_source_boundaries(
 	    endpoints[1].m_boundary_point), last_source.m_source_face_index,
 	    -1));
     }
-    if (same_source_edge) {
+    if (closed_return) {
 	LinkedCurve normalized = repaired;
 	BooleanSourceBoundaryAttachment normalized_endpoints[2] = {
 	    endpoints[0], endpoints[1]
@@ -18563,13 +18599,12 @@ attach_open_ssi_to_source_boundaries(
     if (!repaired.IsValid()) {
 	return false;
     }
-	if (same_source_edge) {
-	    repaired.m_ends = SectionEnds::SameBoundary;
-	}
+    if (closed_return)
+	repaired.m_ends = SectionEnds::SameBoundary;
 
     ON_SimpleArray<IntersectPoint> certified_hits;
     if (!append_certified_open_curve_endpoint_hits(face, repaired.Curve(),
-	certified_hits, same_source_edge) || certified_hits.Count() != 2 ||
+	certified_hits, closed_return) || certified_hits.Count() != 2 ||
 	certified_hits[0].m_loop_seg != endpoints[0].m_boundary_curve_index ||
 	certified_hits[1].m_loop_seg != endpoints[1].m_boundary_curve_index ||
 	certified_hits[0].m_pt.DistanceTo(endpoints[0].m_boundary_point) >
@@ -37606,6 +37641,13 @@ find_boolean_short_source_mate(const ON_Brep &brep, const ON_BrepEdge &source,
 }
 
 
+enum class BooleanCollapsePass { FoldedOnly, Final };
+
+
+static bool
+remove_collapsed_boolean_faces(ON_Brep &brep, BooleanCollapsePass pass);
+
+
 static bool
 repair_boolean_source_edge_partitions(
     ON_Brep *brep,
@@ -37967,6 +38009,10 @@ repair_boolean_source_edge_partitions(
     if (repaired > 0) {
 	ON_wString validation_text;
 	ON_TextLog validation_log(validation_text);
+	// A planar face folded onto one edge is reported as an invalid
+	// seam, even when the repaired edges belong to another shell.
+	if (!remove_collapsed_boolean_faces(working, BooleanCollapsePass::FoldedOnly))
+	    return false;
 	const bool compacted = working.Compact();
 	if (compacted) {
 	    working.SetTrimBoundingBoxes(false);
@@ -37978,6 +38024,8 @@ repair_boolean_source_edge_partitions(
 	    set_boolean_trim_tolerances(&working) &&
 	    working.IsValid(&validation_log);
 	if (!valid) {
+	    if (DebugPlot::current && validation_text.Length())
+		bu_log("Boolean source edge validation: %s\n", ON_String(validation_text).Array());
 	    return false;
 	}
 	*destination = working;
@@ -44210,7 +44258,7 @@ certify_boolean_adjusted_edge(ON_BrepEdge &edge, size_t &subdivisions)
 // look like part of a closed solid, until a later cut tries to join
 // the two sides. Keep curved lenses and periodic seams intact.
 static bool
-remove_collapsed_boolean_face(ON_Brep &brep, ON_BrepFace &face)
+remove_collapsed_boolean_face(ON_Brep &brep, ON_BrepFace &face, BooleanCollapsePass pass)
 {
     ON_BrepLoop *loop = face.LoopCount() == 1 ? face.OuterLoop() : nullptr;
     if (!loop || loop->TrimCount() != 2 || !loop->Trim(0) || !loop->Trim(1))
@@ -44227,8 +44275,8 @@ remove_collapsed_boolean_face(ON_Brep &brep, ON_BrepFace &face)
 	    brep.DeleteFace(face, true);
 	return true;
     }
-    if (a.Degree() != 1 || b.Degree() != 1 || a.SpanCount() != 1 || b.SpanCount() != 1 ||
-	!face.IsPlanar())
+    if (pass == BooleanCollapsePass::FoldedOnly || a.Degree() != 1 || b.Degree() != 1 ||
+	a.SpanCount() != 1 || b.SpanCount() != 1 || !face.IsPlanar())
 	return true;
 
     // An incomplete shell can still need a finer cut. Leave its
@@ -44264,6 +44312,17 @@ remove_collapsed_boolean_face(ON_Brep &brep, ON_BrepFace &face)
 	return false;
     size_t subdivisions = 0;
     return certify_boolean_adjusted_edge(*first, subdivisions);
+}
+
+
+static bool
+remove_collapsed_boolean_faces(ON_Brep &brep, BooleanCollapsePass pass)
+{
+    for (int i = 0; i < brep.m_F.Count(); ++i) {
+	if (brep.m_F[i].m_face_index >= 0 && !remove_collapsed_boolean_face(brep, brep.m_F[i], pass))
+	    return false;
+    }
+    return true;
 }
 
 
@@ -45777,18 +45836,8 @@ BooleanAssembly::Build(ON_Brep *evaluated_brep, BooleanTrimmedFaces &trimmed,
 	    *evaluated_brep = candidate;
     }
 
-    for (int face_index = 0; face_index < evaluated_brep->m_F.Count();
-	 ++face_index)
-    {
-	ON_BrepFace &face = evaluated_brep->m_F[face_index];
-	if (!remove_collapsed_boolean_face(*evaluated_brep, face)) {
-	    record_boolean_failure(BREP_BOOLEAN_FAILURE_STAGE_OUTPUT_VALIDATION,
-		BREP_BOOLEAN_FAILURE_REASON_OUTPUT_INVALID);
-	    evaluated_brep->Destroy();
-	    return BREP_BOOLEAN_INDETERMINATE;
-	}
-    }
-    if (!evaluated_brep->Compact() || !evaluated_brep->m_F.Count()) {
+    if (!remove_collapsed_boolean_faces(*evaluated_brep, BooleanCollapsePass::Final) ||
+	!evaluated_brep->Compact() || !evaluated_brep->m_F.Count()) {
 	record_boolean_failure(BREP_BOOLEAN_FAILURE_STAGE_OUTPUT_VALIDATION,
 	    BREP_BOOLEAN_FAILURE_REASON_OUTPUT_INVALID);
 	evaluated_brep->Destroy();

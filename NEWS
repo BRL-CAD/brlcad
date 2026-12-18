@@ -13,6 +13,7 @@ changes made.  See document footer for additional details.
 --- 202X-XX-XX  Release 7.48.0                                     ---
 ----------------------------------------------------------------------
 
+* fixed B-Rep cuts returning to the same straight edge - Cliff Yapp
 * preserved narrow cuts in planar B-Rep end faces - Cliff Yapp
 * improved B-Rep cuts across partial torus surfaces - Cliff Yapp
 * fixed recessed cuts across curved B-Rep ends - Cliff Yapp
