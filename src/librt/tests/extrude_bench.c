@@ -436,7 +436,7 @@ main(int argc, char **argv)
     const fastf_t march_spacing = 3000.0;
     char extrude_march[4][64];
     char subtract_march[4][64];
-    struct bench_result results[4] = {{{0}}};
+    struct bench_result results[4] = {0};
     struct db_i *dbip;
     struct rt_wdb *wdbp;
     size_t i;
