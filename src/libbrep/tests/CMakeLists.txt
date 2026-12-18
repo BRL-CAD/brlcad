@@ -3350,6 +3350,7 @@ add_exact_corpus_test(havoc r.rot1 shortened_profile 16 131072 TIMEOUT 240
 add_exact_corpus_test(havoc r.rot4 torus_latitudes 18 131072 TIMEOUT 180 --ray-tolerance 0.000005 --require-trim-closure)
 
 # A short triangular face needs all three trims at the same corner.
+# Reclipping pairs the section but leaves the corner unmatched.
 # A subsequent union adds back a tool subtracted inside the prefix.
 add_exact_corpus_test(havoc r.rot8 planar_corner 52 131072 TIMEOUT 180 --ray-tolerance 0.000005 --require-trim-closure)
 

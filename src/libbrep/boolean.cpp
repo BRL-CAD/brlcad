@@ -46930,9 +46930,15 @@ boolean_in_order(ON_Brep *evaluated_brep, const ON_Brep *brep1,
 	// face. Try that order only if the original ownership fails.
 	enum class Retry { Section, Ownership, Corners };
 	for (Retry retry : {Retry::Section, Retry::Ownership, Retry::Corners}) {
-	    if (status != BREP_BOOLEAN_INDETERMINATE || operation != BOOLEAN_UNION ||
-		failure->reason != BREP_BOOLEAN_FAILURE_REASON_OPEN_SSI_MISSING_MATE)
+	    if (status != BREP_BOOLEAN_INDETERMINATE || operation != BOOLEAN_UNION)
 		break;
+	    // Reclipping can pair the section but leave the same corner
+	    // open. Preserve the original evidence for the planar corner
+	    // check without repeating section or ownership trials.
+	    if (failure->reason != BREP_BOOLEAN_FAILURE_REASON_OPEN_SSI_MISSING_MATE &&
+		!(retry == Retry::Corners && open_section && evidence.separated_corner &&
+		  failure->reason == BREP_BOOLEAN_FAILURE_REASON_UNMATCHED_EDGE))
+		continue;
 	    const bool swap_operands = retry == Retry::Ownership;
 	    if ((swap_operands && !evidence.second_spans_shells) ||
 		(retry == Retry::Section && !evidence.displaced_trim))
