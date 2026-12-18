@@ -269,6 +269,7 @@ set(
   primitives/rec/rec.c
   primitives/revolve/revolve.c
   primitives/revolve/revolve_brep.cpp
+  primitives/revolve/revolve_tess.cpp
   primitives/rhc/rhc.c
   primitives/rhc/rhc_brep.cpp
   primitives/rhc/rhc_mirror.c

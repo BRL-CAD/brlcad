@@ -4082,7 +4082,6 @@ scan_input_g(const char *g_path, const char *g_root)
 	switch (id) {
 	    case ID_BREP:       /* B-rep: known broken in this context */
 	    case ID_BSPLINE:    /* rt_nurb_tess() always returns -1 */
-	    case ID_REVOLVE:    /* rt_revolve_tess() not yet implemented */
 	    case ID_HALF:       /* infinite half-space: no closed mesh */
 	    case ID_GRIP:       /* stub */
 	    case ID_JOINT:      /* stub */

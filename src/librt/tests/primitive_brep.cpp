@@ -20,8 +20,12 @@
 
 #include "bu/app.h"
 #include "bu/log.h"
+#include "bg/trimesh.h"
 #include "raytrace.h"
 #include "rt/geom.h"
+#include "rt/nmg_conv.h"
+#include "rt/primitives/bot.h"
+#include "nmg.h"
 #include "brep.h"
 #include "wdb.h"
 
@@ -60,6 +64,76 @@ check_brep(const char *name, struct rt_db_internal *intern, int expected_faces)
     }
 
     delete brep;
+    return result;
+}
+
+
+static int
+check_tessellation(const char *name, struct rt_db_internal *intern)
+{
+    struct bg_tess_tol tess_tol = BG_TESS_TOL_INIT_TOL;
+    struct bn_tol tolerance = BN_TOL_INIT_TOL;
+    struct model *model = nmg_mm();
+    struct nmgregion *region = NULL;
+    const int tess_result = intern->idb_meth->ft_tessellate(&region, model,
+	intern, &tess_tol, &tolerance);
+    const int closed_result = region ?
+	nmg_ck_closed_region(region, &tolerance) : -1;
+    const int result = tess_result || !region || closed_result;
+
+    if (result)
+	bu_log("ERROR: %s tessellation failed or is open "
+	    "(tess=%d region=%d closed=%d)\n", name, tess_result,
+	    region != NULL, closed_result);
+    nmg_km(model);
+    return result;
+}
+
+
+static int
+check_tessellation_rejected(const char *name, struct rt_db_internal *intern)
+{
+    struct bg_tess_tol tess_tol = BG_TESS_TOL_INIT_TOL;
+    struct bn_tol tolerance = BN_TOL_INIT_TOL;
+    struct model *model = nmg_mm();
+    struct nmgregion *region = NULL;
+    const int tess_result = intern->idb_meth->ft_tessellate(&region, model,
+	intern, &tess_tol, &tolerance);
+    const int result = tess_result >= 0 || region != NULL;
+    if (result)
+	bu_log("ERROR: %s invalid tessellation was accepted "
+	    "(tess=%d region=%d)\n", name, tess_result, region != NULL);
+    nmg_km(model);
+    return result;
+}
+
+
+static int
+check_tessellation_volume(const char *name, struct rt_db_internal *intern,
+    fastf_t expected_volume, fastf_t relative_tolerance)
+{
+    struct bg_tess_tol tess_tol = BG_TESS_TOL_INIT_TOL;
+    struct bn_tol tolerance = BN_TOL_INIT_TOL;
+    struct model *model = nmg_mm();
+    struct nmgregion *region = NULL;
+    int result = intern->idb_meth->ft_tessellate(&region, model, intern,
+	&tess_tol, &tolerance) || !region;
+    struct rt_bot_internal *bot = result ? NULL :
+	nmg_mdl_to_bot(model, &rt_vlfree, &tolerance);
+    const fastf_t volume = bot ? bg_trimesh_volume(bot->faces,
+	bot->num_faces, (const point_t *)bot->vertices,
+	bot->num_vertices) : 0.0;
+    if (!bot || fabs(volume - expected_volume) >
+	    relative_tolerance * expected_volume) {
+	bu_log("ERROR: %s tessellation volume is %g, expected %g\n",
+	    name, volume, expected_volume);
+	result = 1;
+    }
+    if (bot) {
+	rt_bot_internal_free(bot);
+	bu_free(bot, "tessellation volume BoT");
+    }
+    nmg_km(model);
     return result;
 }
 
@@ -325,6 +399,36 @@ check_rational_nurb_extrude(void)
 
 
 static int
+check_revolve_sketch(const char *name, struct rt_sketch_internal *sketch,
+    double angle, int expected_faces, fastf_t expected_volume = 0.0)
+{
+    struct rt_revolve_internal revolve = {};
+    revolve.magic = RT_REVOLVE_INTERNAL_MAGIC;
+    VSET(revolve.v3d, 3.0, -2.0, 1.0);
+    VSET(revolve.axis3d, 1.0, 0.0, 0.0);
+    VSET(revolve.r, 0.0, 0.0, 20.0);
+    revolve.ang = angle;
+    BU_VLS_INIT(&revolve.sketch_name);
+    revolve.skt = sketch;
+
+    struct rt_db_internal intern;
+    RT_DB_INTERNAL_INIT(&intern);
+    intern.idb_major_type = DB5_MAJORTYPE_BRLCAD;
+    intern.idb_minor_type = ID_REVOLVE;
+    intern.idb_ptr = &revolve;
+    intern.idb_meth = &OBJ[ID_REVOLVE];
+    int result = expected_faces >= 0 ?
+	check_brep(name, &intern, expected_faces) : 0;
+    result |= check_tessellation(name, &intern);
+    if (expected_volume > 0.0)
+	result |= check_tessellation_volume(name, &intern, expected_volume,
+	    0.02);
+    bu_vls_free(&revolve.sketch_name);
+    return result;
+}
+
+
+static int
 check_revolve(const char *name, double angle, int expected_faces)
 {
     point2d_t vertices[9];
@@ -334,22 +438,175 @@ check_revolve(const char *name, double angle, int expected_faces)
     struct rt_sketch_internal sketch;
     init_test_sketch(&sketch, vertices, segments, segment_pointers, reverse);
 
+    const fastf_t expected_volume = EQUAL(fabs(angle), 2.0 * ON_PI) ?
+	680.0 * ON_PI : 0.0;
+    return check_revolve_sketch(name, &sketch, angle, expected_faces,
+	expected_volume);
+}
+
+
+static int
+check_open_profile_revolve(void)
+{
+    point2d_t vertices[2] = {{10.0, 0.0}, {10.0, 8.0}};
+    struct line_seg line = {};
+    line.magic = CURVE_LSEG_MAGIC;
+    line.start = 0;
+    line.end = 1;
+    void *segment = &line;
+    int reverse = 0;
+    struct rt_sketch_internal sketch = {};
+    sketch.magic = RT_SKETCH_INTERNAL_MAGIC;
+    sketch.vert_count = 2;
+    sketch.verts = vertices;
+    sketch.curve.count = 1;
+    sketch.curve.reverse = &reverse;
+    sketch.curve.segment = &segment;
+    return check_revolve_sketch("open-profile REVOLVE", &sketch, 1.75, -1);
+}
+
+
+static int
+check_bezier_revolve(void)
+{
+    point2d_t vertices[6] = {
+	{8.0, 0.0}, {11.0, 2.0}, {11.0, 6.0},
+	{8.0, 8.0}, {2.0, 8.0}, {2.0, 0.0}
+    };
+    int controls[4] = {0, 1, 2, 3};
+    struct bezier_seg bezier = {};
+    bezier.magic = CURVE_BEZIER_MAGIC;
+    bezier.degree = 3;
+    bezier.ctl_points = controls;
+    struct line_seg lines[3] = {};
+    const int endpoints[3][2] = {{3, 4}, {4, 5}, {5, 0}};
+    void *segments[4] = {&bezier, &lines[0], &lines[1], &lines[2]};
+    int reverse[4] = {0, 0, 0, 0};
+    for (size_t i = 0; i < 3; ++i) {
+	lines[i].magic = CURVE_LSEG_MAGIC;
+	lines[i].start = endpoints[i][0];
+	lines[i].end = endpoints[i][1];
+    }
+    struct rt_sketch_internal sketch = {};
+    sketch.magic = RT_SKETCH_INTERNAL_MAGIC;
+    sketch.vert_count = 6;
+    sketch.verts = vertices;
+    sketch.curve.count = 4;
+    sketch.curve.reverse = reverse;
+    sketch.curve.segment = segments;
+    int result = check_revolve_sketch("Bezier-profile REVOLVE", &sketch,
+	1.75, 3);
+    result |= check_revolve_sketch("full Bezier-profile REVOLVE", &sketch,
+	2.0 * ON_PI, 1);
+    return result;
+}
+
+
+static int
+check_rational_nurb_revolve(void)
+{
+    const double root_half = 0.7071067811865475244;
+    point2d_t vertices[4] = {
+	{10.0, 0.0}, {10.0 * root_half, 10.0 * root_half},
+	{0.0, 10.0}, {0.0, 0.0}
+    };
+    int controls[3] = {0, 1, 2};
+    fastf_t knots[6] = {0.0, 0.0, 0.0, 1.0, 1.0, 1.0};
+    fastf_t weights[3] = {1.0, root_half, 1.0};
+    struct nurb_seg nurb = {};
+    nurb.magic = CURVE_NURB_MAGIC;
+    nurb.order = 3;
+    nurb.pt_type = RT_NURB_MAKE_PT_TYPE(3, 2, 1);
+    nurb.k.k_size = 6;
+    nurb.k.knots = knots;
+    nurb.c_size = 3;
+    nurb.ctl_points = controls;
+    nurb.weights = weights;
+    struct line_seg lines[2] = {};
+    lines[0].magic = CURVE_LSEG_MAGIC;
+    lines[0].start = 2;
+    lines[0].end = 3;
+    lines[1].magic = CURVE_LSEG_MAGIC;
+    lines[1].start = 3;
+    lines[1].end = 0;
+    void *segments[3] = {&nurb, &lines[0], &lines[1]};
+    int reverse[3] = {0, 0, 0};
+    struct rt_sketch_internal sketch = {};
+    sketch.magic = RT_SKETCH_INTERNAL_MAGIC;
+    sketch.vert_count = 4;
+    sketch.verts = vertices;
+    sketch.curve.count = 3;
+    sketch.curve.reverse = reverse;
+    sketch.curve.segment = segments;
+    return check_revolve_sketch("rational NURB-profile REVOLVE", &sketch,
+	1.75, 3);
+}
+
+
+static int
+check_revolve_limits(void)
+{
+    point2d_t vertices[4];
+    struct line_seg lines[4] = {};
+    void *segments[4] = {&lines[0], &lines[1], &lines[2], &lines[3]};
+    int reverse[4] = {0, 0, 0, 0};
+    for (size_t i = 0; i < 4; ++i) {
+	lines[i].magic = CURVE_LSEG_MAGIC;
+	lines[i].start = (int)i;
+	lines[i].end = (int)((i + 1) % 4);
+    }
+    struct rt_sketch_internal sketch = {};
+    sketch.magic = RT_SKETCH_INTERNAL_MAGIC;
+    sketch.vert_count = 4;
+    sketch.verts = vertices;
+    sketch.curve.count = 4;
+    sketch.curve.reverse = reverse;
+    sketch.curve.segment = segments;
+
+    V2SET(vertices[0], 1.0e9, 0.0);
+    V2SET(vertices[1], 1.0e9 + 1.0, 0.0);
+    V2SET(vertices[2], 1.0e9 + 1.0, 1.0);
+    V2SET(vertices[3], 1.0e9, 1.0);
+    int result = check_revolve_sketch("huge-radius shallow REVOLVE", &sketch,
+	1.0e-6, -1);
+
     struct rt_revolve_internal revolve = {};
     revolve.magic = RT_REVOLVE_INTERNAL_MAGIC;
-    VSET(revolve.v3d, 3.0, -2.0, 1.0);
-    VSET(revolve.axis3d, 1.0, 0.0, 0.0);
-    VSET(revolve.r, 0.0, 0.0, 20.0);
-    revolve.ang = angle;
+    VSET(revolve.v3d, 0.0, 0.0, 0.0);
+    VSET(revolve.axis3d, 0.0, 0.0, 1.0);
+    VSET(revolve.r, 1.0, 0.0, 0.0);
     BU_VLS_INIT(&revolve.sketch_name);
     revolve.skt = &sketch;
-
     struct rt_db_internal intern;
     RT_DB_INTERNAL_INIT(&intern);
     intern.idb_major_type = DB5_MAJORTYPE_BRLCAD;
     intern.idb_minor_type = ID_REVOLVE;
     intern.idb_ptr = &revolve;
     intern.idb_meth = &OBJ[ID_REVOLVE];
-    const int result = check_brep(name, &intern, expected_faces);
+
+    V2SET(vertices[0], 0.0, 0.0);
+    V2SET(vertices[1], 1.0e-8, 0.0);
+    V2SET(vertices[2], 1.0e-8, 1.0);
+    V2SET(vertices[3], 0.0, 1.0);
+    revolve.ang = 1.0;
+    result |= check_tessellation_rejected("near-zero-radius REVOLVE", &intern);
+
+    V2SET(vertices[0], 0.0, 0.0);
+    V2SET(vertices[1], 10.0, 0.0);
+    V2SET(vertices[2], 10.0, 1.0);
+    V2SET(vertices[3], 0.0, 1.0);
+    revolve.ang = 1.0e-8;
+    result |= check_tessellation_rejected("near-zero-sweep REVOLVE", &intern);
+
+    revolve.ang = 1.0;
+    vertices[1][X] = INFINITY;
+    result |= check_tessellation_rejected("non-finite REVOLVE profile", &intern);
+    vertices[1][X] = 10.0;
+    VSET(revolve.axis3d, 0.0, 0.0, 0.0);
+    result |= check_tessellation_rejected("zero-axis REVOLVE", &intern);
+    VSET(revolve.axis3d, 0.0, 0.0, 1.0);
+    VSET(revolve.r, 0.0, 0.0, 2.0);
+    result |= check_tessellation_rejected("parallel-frame REVOLVE", &intern);
     bu_vls_free(&revolve.sketch_name);
     return result;
 }
@@ -538,7 +795,17 @@ main(int argc, char **argv)
     result |= check_full_circle_extrude();
     result |= check_rational_nurb_extrude();
     result |= check_revolve("partial REVOLVE with inner loop", 1.75, 4);
+    result |= check_revolve("negative partial REVOLVE with inner loop",
+	-1.75, 4);
     result |= check_revolve("full REVOLVE with inner loop", 2.0 * ON_PI, 2);
+    result |= check_revolve("negative full REVOLVE with inner loop",
+	-2.0 * ON_PI, 2);
+    result |= check_revolve("over-rotation REVOLVE with inner loop",
+	4.0 * ON_PI, 2);
+    result |= check_open_profile_revolve();
+    result |= check_bezier_revolve();
+    result |= check_rational_nurb_revolve();
+    result |= check_revolve_limits();
     result |= check_ars();
     result |= check_bot();
 

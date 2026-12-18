@@ -108,20 +108,25 @@ rt_revolve_brep(ON_Brep **b, const struct rt_db_internal *ip, const struct bn_to
     eip = rip->skt;
     RT_SKETCH_CK_MAGIC(eip);
 
-    ON_3dPoint plane_origin;
-    ON_3dVector plane_x_dir, plane_y_dir;
+    ON_3dVector plane_y_dir(rip->axis3d);
+    ON_3dVector plane_x_dir(rip->r);
+    if (!plane_y_dir.Unitize()) {
+	(*b)->Destroy();
+	return;
+    }
+    plane_x_dir -= (plane_x_dir * plane_y_dir) * plane_y_dir;
+    if (!plane_x_dir.Unitize()) {
+	(*b)->Destroy();
+	return;
+    }
+    const ON_3dPoint plane_origin(rip->v3d);
+    const bool full_revolve = fabs(rip->ang) >= 2.0 * ON_PI;
+    const fastf_t revolution_angle = full_revolve ?
+	2.0 * ON_PI : fabs(rip->ang);
 
-    bool full_revolve = true;
-    if (rip->ang < 2*ON_PI && rip->ang > 0)
-	full_revolve = false;
-
-    //  Find plane in 3 space corresponding to the sketch.
-
-    vect_t startpoint;
-    VADD2(startpoint, rip->v3d, rip->r);
-    plane_origin = ON_3dPoint(startpoint);
-    plane_x_dir = ON_3dVector(eip->u_vec);
-    plane_y_dir = ON_3dVector(eip->v_vec);
+    // REVOLVE profile coordinates are radial distance and axis height.
+    // The referenced SKETCH placement vectors do not participate in the
+    // primitive definition and must not affect the generated BRep.
     const ON_Plane sketch_plane = ON_Plane(plane_origin, plane_x_dir, plane_y_dir);
     ON_Xform embedding;
     if (!rt_sketch_brep_embedding(&embedding, plane_origin, plane_x_dir,
@@ -146,11 +151,15 @@ rt_revolve_brep(ON_Brep **b, const struct rt_db_internal *ip, const struct bn_to
     }
 
     vect_t endpoint;
-    VADD2(endpoint, rip->v3d, rip->axis3d);
+    if (rip->ang < 0.0)
+	VSUB2(endpoint, rip->v3d, rip->axis3d);
+    else
+	VADD2(endpoint, rip->v3d, rip->axis3d);
     const ON_Line& revaxis = ON_Line(ON_3dPoint(rip->v3d), ON_3dPoint(endpoint));
 
     int profile_loop_count = 0;
-    if (!FindLoops(b, &revaxis, rip->ang, tol, &profile_loop_count)) {
+    if (!FindLoops(b, &revaxis, revolution_angle, tol,
+	    &profile_loop_count)) {
 	(*b)->Destroy();
 	return;
     }
