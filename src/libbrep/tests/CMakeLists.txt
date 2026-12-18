@@ -1947,6 +1947,25 @@ foreach(order forward reverse)
   )
 endforeach()
 
+# The planar cut collapses two strips along an elliptical shell.
+# Shoot through both 9.5 mm walls just inside the cut, with and
+# without a transverse bore in the shell.
+add_brep_boolean_fixture(brep_boolean_collapsed_strip)
+foreach(profile simple crossed)
+  if(profile STREQUAL "simple")
+    set(strip_faces 10)
+  else()
+    set(strip_faces 13)
+  endif()
+  add_brep_boolean_success_case(
+    brep_boolean_collapsed_strip_${profile} brep_boolean_collapsed_strip ${profile}.r
+    --require-faces ${strip_faces} --require-trim-closure --max-trim-gap 0.000005
+    --require-material-match --ray-tolerance 0.000005
+    --require-interval 1158.968495621,-732,3541.299282196,0,1,0,50.000025,59.500034829,140.499965171,149.999975
+  )
+endforeach()
+unset(strip_faces)
+
 # An offset plane cuts a spheroid without crossing its axis.
 # Shoot through the lower arc where the generic walk lost a section.
 # The prism sides have slightly different slopes. Both exits are
@@ -4279,6 +4298,7 @@ cmakefiles(
   brep_boolean_cover_rim.asc
   brep_boolean_profile_cuts.asc
   brep_boolean_inclined_spheroid.asc
+  brep_boolean_collapsed_strip.asc
   brep_boolean_fitted_rim.asc
   brep_boolean_ellipsoid_contact.asc
   brep_boolean_tangent_plane.asc

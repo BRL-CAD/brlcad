@@ -44632,8 +44632,13 @@ remove_collapsed_boolean_face(ON_Brep &brep, ON_BrepFace &face, BooleanCollapseP
 	!brep_curves_coincident(*first, *second, BOOLEAN_SSI_COMPLETION_TOLERANCE, &backwards) ||
 	backwards || !brep.CombineCoincidentEdges(*first, *second))
 	return false;
+    // CombineCoincidentEdges can retire either input. The two
+    // surviving trims identify the edge whose fit must be checked.
+    ON_BrepEdge *joined = left.Edge();
+    if (!joined || joined != right.Edge())
+	return false;
     size_t subdivisions = 0;
-    return certify_boolean_adjusted_edge(*first, subdivisions);
+    return certify_boolean_adjusted_edge(*joined, subdivisions);
 }
 
 
