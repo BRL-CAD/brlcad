@@ -1129,6 +1129,9 @@ All indices in *dplot* commands start at zero.
 A `retry` rebuilds the boundary events. An `unbalanced` attempt still has inconsistent incoming and outgoing edges.
 A `covered` difference has a proof that the cutter contains the subject.
 A `sliver` records a certified single-edge intersection degeneracy.
+A `retraced_first` or `retraced_second` intersection ends before edge selection because the indicated loop doubles back over its entire boundary.
+Within that attempt, look for reversed node pairs on the same loop and compare their model curves with *dplot gap*.
+Node numbers can change between the original attempt and its retry.
 A `balanced` graph still has to be walked, classified and assembled into faces.
 
 * *dplot bool1.dplot loop 14 model* draws the sampled fragments on their supporting surface.

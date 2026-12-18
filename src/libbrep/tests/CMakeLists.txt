@@ -1610,6 +1610,7 @@ brlcad_add_test(
     -DMGED=$<TARGET_FILE:mged>
     -DBREP_CORPUS=$<TARGET_FILE:test_brep_corpus>
     -DTEST_DB=${CMAKE_CURRENT_BINARY_DIR}/brep_boolean_trim_ends.g
+    -DRIM_DB=${CMAKE_CURRENT_BINARY_DIR}/brep_boolean_rim_chain.g
     -DTEST_DIR=${CMAKE_CURRENT_BINARY_DIR}/brep_boolean.dplot
     -P ${CMAKE_CURRENT_SOURCE_DIR}/brep_boolean_dplot.cmake)
 set_tests_properties(brep_boolean_dplot PROPERTIES TIMEOUT 60)

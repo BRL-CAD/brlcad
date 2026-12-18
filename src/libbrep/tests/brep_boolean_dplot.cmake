@@ -11,13 +11,13 @@
 string(RANDOM LENGTH 12 run)
 set(work "${TEST_DIR}/${run}")
 file(MAKE_DIRECTORY "${work}")
-configure_file("${TEST_DB}" "${work}/test.g" COPYONLY)
 
-function(record_trace directory component faces result)
+function(record_trace directory database component faces result)
   file(MAKE_DIRECTORY "${directory}")
+  configure_file("${database}" "${directory}/test.g" COPYONLY)
   execute_process(
     COMMAND "${CMAKE_COMMAND}" -E env "LIBBREP_DPLOT=${directory}" LIBBREP_DPLOT_CALL=1
-      "${BREP_CORPUS}" --database "${work}/test.g" --component ${component}
+      "${BREP_CORPUS}" --database "${directory}/test.g" --component ${component}
       --rays 64 --timeout-ms 30000 --output "${directory}/result.csv"
       --require-fidelity exact --require-trim-closure --require-faces ${faces}
     RESULT_VARIABLE rc OUTPUT_VARIABLE stdout ERROR_VARIABLE stderr)
@@ -36,7 +36,7 @@ endfunction()
 
 # A circular bite has a shared rim followed by an interior cut.
 # Keep the two directed intervals together even when their domains differ.
-record_trace("${work}/bite" bite.r 8 bite)
+record_trace("${work}/bite" "${TEST_DB}" bite.r 8 bite)
 # The arc enters and leaves through the same trim. Follow its chain
 # from linking to the directed hits before any rim is split.
 file(READ "${bite}.sections.csv" chains)
@@ -83,7 +83,25 @@ foreach(kind overlap point)
   endif()
 endforeach()
 
-record_trace("${work}" edge_wall.r 12 logs)
+# A retry can finish before the ordinary edge selection trace.
+# Its four returning spans must still have trim inputs and samples.
+record_trace("${work}/rim" "${RIM_DB}" arch.r 5 rim)
+file(STRINGS "${rim}.loops" decisions REGEX "^loop ")
+if(NOT "${decisions}" MATCHES "loop [0-9]+ 1 retry [^;]+;loop ([0-9]+) 1 retraced_second ")
+  message(FATAL_ERROR "Missing retraced intersection after retry in ${rim}.loops")
+endif()
+set(retrace "${CMAKE_MATCH_1}")
+file(READ "${rim}.loops" samples)
+if(NOT samples MATCHES "\nloop ${retrace} [^\n]+\nedge [^\n]+\npoint ")
+  message(FATAL_ERROR "Missing retraced rim samples in ${rim}.loops")
+endif()
+file(STRINGS "${rim}.trims.csv" inputs REGEX "^${retrace},0,input,1,2,")
+list(LENGTH inputs count)
+if(count LESS 4)
+  message(FATAL_ERROR "Missing returning rim inputs in ${rim}.trims.csv")
+endif()
+
+record_trace("${work}" "${TEST_DB}" edge_wall.r 12 logs)
 get_filename_component(log "${logs}" NAME)
 file(READ "${logs}" contents)
 foreach(section surfaces ssx linkedcurves splitfaces)

@@ -17058,17 +17058,19 @@ loop_boolean_impl(
     std::vector<BooleanArrangement::Edge> omitted;
     loop1_segments = make_segments(loop1_points, loop1, loop2, omitted, tolerance);
     loop2_segments = make_segments(loop2_points, loop2, loop1, omitted, tolerance);
-    if (op == BOOLEAN_INTERSECT &&
-	(arrangement_loop_retraces(loop1_segments, recover_missing_boundary_endpoints) ||
-	 arrangement_loop_retraces(loop2_segments, recover_missing_boundary_endpoints)))
-    {
-	return out;
+    const char *retraced_loop = nullptr;
+    if (op == BOOLEAN_INTERSECT) {
+	if (arrangement_loop_retraces(loop1_segments, recover_missing_boundary_endpoints))
+	    retraced_loop = "retraced_first";
+	else if (arrangement_loop_retraces(loop2_segments, recover_missing_boundary_endpoints))
+	    retraced_loop = "retraced_second";
+	if (retraced_loop && !DebugPlot::current)
+	    return out;
     }
 
     BooleanArrangement arrangement;
     arrangement.Add(loop1_segments);
     arrangement.Add(loop2_segments);
-    arrangement.BuildCoincidentEdgeGroups(overlap_spans);
     const auto trace = [&](const char *state) {
 	if (DebugPlot::current) {
 	    plot_trim_events(*DebugPlot::current, loop1, loop2, tolerance, trim_events);
@@ -17076,6 +17078,13 @@ loop_boolean_impl(
 	}
     };
 
+    // A retry can prove an entire boundary doubles back before
+    // selection. Keep the node pairs and their lifts in the trace.
+    if (retraced_loop) {
+	trace(retraced_loop);
+	return out;
+    }
+    arrangement.BuildCoincidentEdgeGroups(overlap_spans);
     select_arrangement_edges(arrangement, loop1, loop2, overlap_spans, op);
     resolve_ambiguous_sampled_boundary_conflicts(arrangement, loop1, loop2,
 	tolerance, op, recover_missing_boundary_endpoints, overlap_spans);
