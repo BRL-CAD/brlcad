@@ -654,9 +654,6 @@ lookup check to ensure none are missing.
   parallel.  This would be a way to easily parallelize existing code
   without needing to create wrapper functions for bu_parallel().
 
-* convert usages of Tcl_InitHashTable() and friends to libbu
-  containers (see src/conv/enf-g.c for example usage)
-
 * importer for LS-DYNA .k keyword files.  they support a variety of
   geometry constructs.  their spec is freely available online.  no
   existing libs are known.

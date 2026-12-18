@@ -39,12 +39,7 @@ brlcad_addexec(dbupgrade dbupgrade.c "libwdb;librt;libbu" FOLDER Conv)
 
 brlcad_addexec(dxf-g dxf/dxf-g.c "libwdb;librt;libnmg;libbn;libbu;${M_LIBRARY}" FOLDER Conv)
 
-if(BRLCAD_ENABLE_TCL)
-  brlcad_addexec(enf-g enf-g.c "libwdb;${TCL_LIBRARY};${M_LIBRARY}" FOLDER Conv)
-  target_include_directories(enf-g SYSTEM PRIVATE ${TCL_INCLUDE_PATH})
-else(BRLCAD_ENABLE_TCL)
-  cmakefiles(enf-g.c)
-endif(BRLCAD_ENABLE_TCL)
+brlcad_addexec(enf-g enf-g.c "libwdb;libbu;${M_LIBRARY}" FOLDER Conv)
 
 brlcad_addexec(g-dot g-dot.c "libged;libbu" FOLDER Conv)
 

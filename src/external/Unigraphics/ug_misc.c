@@ -23,6 +23,7 @@
 #include <stdlib.h>
 #include <stdio.h>
 #include <stdarg.h>
+#include <string.h>
 
 #ifndef TEST_BUILD
 #  include <uf.h>
@@ -38,9 +39,6 @@
 #else
 #  include "shim.h"
 #endif
-
-#include <tcl.h>
-
 
 #include "bu/exit.h"
 #include "./log.h"
@@ -152,9 +150,6 @@ int report(char *call, char *file, int line, int code)
     return 0; /* NOTREACHED */
 }
 
-static Tcl_HashTable parts_tbl;
-static int tbl_uninitialized = 1;
-
 tag_t
 open_part(char *p_name, int level)
 {
@@ -234,25 +229,17 @@ void unload_sub_parts(tag_t loaded_child_cset)
 }
 
 tag_t
-Lee_open_part(char *p_name, int level)
+Lee_open_part(bu_hash_tbl *seen_parts, char *p_name, int level)
 {
     UF_PART_load_status_t error_status;
     int e_part;
     tag_t ugpart;
-    int new_ent;	/* flag:  new entry created */
-    Tcl_HashEntry *he;
+    int inserted = bu_hash_set(seen_parts, (const uint8_t *)p_name, strlen(p_name) + 1, seen_parts);
 
-    if (tbl_uninitialized) {
-	Tcl_InitHashTable(&parts_tbl, TCL_STRING_KEYS);
-	tbl_uninitialized = 0;
-    }
-
-    he = Tcl_CreateHashEntry(&parts_tbl, p_name, &new_ent);
-    if (new_ent) {
-	Tcl_SetHashValue(he, 1);
-    } else {
-	return (tag_t) 0;
-    }
+    if (inserted < 0)
+	bu_exit(1, "Cannot track opened part %s\n", p_name);
+    if (!inserted)
+	return NULL_TAG;
 
     if (level) {
 	UF_func(UF_PART_open_quiet(p_name, &ugpart, &error_status));

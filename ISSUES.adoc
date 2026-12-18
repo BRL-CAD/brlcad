@@ -1990,10 +1990,6 @@ BUGS should be formatted to column 70 (M-q in emacs), no tabs.
   index but not xy coordinates.
   [PARTIAL] note says -l index works but not xy coordinates; pixdiff.c lacks xy-coord support, work remains
 
-* convert usages of Tcl_InitHashTable() and friends to libbu
-  containers (see src/conv/enf-g.c for example usage)
-  [PARTIAL] Tcl_InitHashTable still used in src/conv/enf-g.c and src/external/Unigraphics/*.c
-
 * import CTRI material information in fast4-g as per-face data.
 
 * merge conv-vg2g into dbupgrade

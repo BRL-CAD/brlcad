@@ -33,12 +33,11 @@
 #include <ctype.h>
 #include <errno.h>
 
-#include "tcl.h"
-
 #include "bio.h"
 
 #include "bu/app.h"
 #include "bu/getopt.h"
+#include "bu/hash.h"
 #include "rt/db4.h"
 #include "vmath.h"
 #include "nmg.h"
@@ -55,10 +54,8 @@ static struct rt_wdb *fd_out;
 static fastf_t local_tol;
 static fastf_t local_tol_sq;
 static int ident;
-static char *part_name_file=NULL;
-static int use_part_name_hash=0;
 static int max_name_len=0;
-static Tcl_HashTable htbl;
+static bu_hash_tbl *part_names;
 static int name_not_converted=0;
 static int indent_level=0;
 static int indent_delta=4;
@@ -111,37 +108,39 @@ lower_case(char *name)
 }
 
 
-void
-create_name_hash(FILE *fd)
+static bu_hash_tbl *
+load_part_names(FILE *fd)
 {
     char line[MAX_LINE_SIZE];
-    Tcl_HashEntry *hash_entry=NULL;
-    int new_entry=0;
+    bu_hash_tbl *names = bu_hash_create(0);
 
-    Tcl_InitHashTable(&htbl, TCL_STRING_KEYS);
+    if (!names)
+	bu_exit(1, "%s: Cannot allocate part name table\n", progname);
 
     while (bu_fgets(line, MAX_LINE_SIZE, fd)) {
-	char *part_no, *desc, *ptr;
+	char *part_no = strtok(line, " \t\n");
+	char *description = strtok(NULL, " \t\n");
+	size_t key_len;
 
-	ptr = strtok(line, " \t\n");
-	if (!ptr)
+	if (!part_no || !description)
 	    bu_exit(1, "%s: *****Error processing part name file at line:\n\t%s\n", progname, line);
-	part_no = bu_strdup(ptr);
 	lower_case(part_no);
-	ptr = strtok((char *)NULL, " \t\n");
-	if (!ptr)
-	    bu_exit(1, "%s: *****Error processing part name file at line:\n\t%s\n", progname, line);
-	desc = bu_strdup(ptr);
-	lower_case(desc);
+	key_len = strlen(part_no) + 1;
+	if (bu_hash_get(names, (const uint8_t *)part_no, key_len))
+	    continue;
 
-	hash_entry = Tcl_CreateHashEntry(&htbl, part_no, &new_entry);
-	if (new_entry) {
-	    Tcl_SetHashValue(hash_entry, desc);
-	} else {
-	    bu_free((char *)part_no, "part_no");
-	    bu_free((char *)desc, "desc");
-	}
+	lower_case(description);
+	if (bu_hash_set(names, (const uint8_t *)part_no, key_len, bu_strdup(description)) < 0)
+	    bu_exit(1, "%s: Cannot store part name for %s\n", progname, part_no);
     }
+    return names;
+}
+
+
+static const char *
+lookup_part_name(const char *part_no)
+{
+    return (const char *)bu_hash_get(part_names, (const uint8_t *)part_no, strlen(part_no) + 1);
 }
 
 
@@ -223,47 +222,36 @@ Make_brlcad_names(struct obj_info *part)
     struct bu_vls vls = BU_VLS_INIT_ZERO;
     int count=0;
     char *tmp_name, *ptr;
-    Tcl_HashEntry *hash_entry=NULL;
+    const char *description = NULL;
 
-    if (use_part_name_hash) {
-	hash_entry = Tcl_FindHashEntry(&htbl, part->obj_name);
-	if (!hash_entry) {
-	    /* try without any name extension */
-	    if ((ptr=strrchr(part->obj_name, '_')) != NULL) {
-		bu_vls_strncpy(&vls, part->obj_name, (ptr - part->obj_name));
-		hash_entry = Tcl_FindHashEntry(&htbl, bu_vls_addr(&vls));
-	    }
+    if (part_names) {
+	description = lookup_part_name(part->obj_name);
+	if (!description && (ptr = strrchr(part->obj_name, '_')) != NULL) {
+	    bu_vls_strncpy(&vls, part->obj_name, ptr - part->obj_name);
+	    description = lookup_part_name(bu_vls_addr(&vls));
 	}
 
-	if (!hash_entry) {
-	    /* try without any name extension */
-	    if ((ptr=strchr(part->obj_name, '_')) != NULL) {
-		bu_vls_strncpy(&vls, part->obj_name, (ptr - part->obj_name));
-		hash_entry = Tcl_FindHashEntry(&htbl, bu_vls_addr(&vls));
-	    }
+	if (!description && (ptr = strchr(part->obj_name, '_')) != NULL) {
+	    bu_vls_strncpy(&vls, part->obj_name, ptr - part->obj_name);
+	    description = lookup_part_name(bu_vls_addr(&vls));
 	}
 
-	if (!hash_entry) {
-	    /* try adding "-011" */
-	    if ((ptr=strchr(part->obj_name, '-'))  != NULL) {
-		bu_vls_strncpy(&vls, part->obj_name, (ptr - part->obj_name));
-		bu_vls_strcat(&vls, "-011");
-		hash_entry = Tcl_FindHashEntry(&htbl, bu_vls_addr(&vls));
-	    }
+	if (!description && (ptr = strchr(part->obj_name, '-')) != NULL) {
+	    bu_vls_strncpy(&vls, part->obj_name, ptr - part->obj_name);
+	    bu_vls_strcat(&vls, "-011");
+	    description = lookup_part_name(bu_vls_addr(&vls));
 	}
 
-	if (!hash_entry) {
+	if (!description) {
 	    name_not_converted++;
+	    bu_log("\tWarning: no name found for part %s\n", part->obj_name);
 	}
     }
 
     bu_vls_free(&vls);
-    if (hash_entry) {
-	tmp_name = bu_strdup((char *)Tcl_GetHashValue(hash_entry));
+    if (description) {
+	tmp_name = bu_strdup(description);
     } else {
-	if (use_part_name_hash) {
-	    bu_log("\tWarning: no name found for part %s\n", part->obj_name);
-	}
 	/* make a copy of object name, then make it a legal BRL-CAD name */
 	if (strlen(part->obj_name) < 1) {
 	    tmp_name = bu_strdup("s.1");
@@ -343,7 +331,7 @@ Make_brlcad_names(struct obj_info *part)
 	    bu_log("ERROR: Unknown object type for %s\n", part->obj_name);
 	    break;
 	case PART_TYPE:
-	    if (use_part_name_hash) {
+	    if (part_names) {
 		DO_INDENT
 		    bu_log("part %s changed name to (%s)\n",
 			   part->obj_name,
@@ -354,7 +342,7 @@ Make_brlcad_names(struct obj_info *part)
 	    }
 	    break;
 	case ASSEMBLY_TYPE:
-	    if (use_part_name_hash) {
+	    if (part_names) {
 		DO_INDENT
 		    bu_log("assembly %s changed name to (%s)\n",
 			   part->obj_name,
@@ -490,7 +478,7 @@ Part_import(int id_start)
 	    bu_log("Wrote region %s\n", part->brlcad_comb);
 	}
 
-	if (use_part_name_hash) {
+	if (part_names) {
 	    if (db5_update_attribute(part->brlcad_comb, "Part_No",
 				     part->obj_name, fd_out->dbip)) {
 		bu_log("Failed to assign Part_no attribute to %s\n",
@@ -584,7 +572,7 @@ Assembly_import(int id_start)
     if (mk_comb(fd_out, this_assem->brlcad_comb, &assem_head.l, 0, NULL, NULL, NULL,
 		0, 0, 0, 0, 0, 0, 0))
 	bu_exit(1, "%s: ERROR: Failed to write combination (%s) to database\n", progname, this_assem->brlcad_comb);
-    if (use_part_name_hash) {
+    if (part_names) {
 	if (db5_update_attribute(this_assem->brlcad_comb, "Part_No",
 				 this_assem->obj_name, fd_out->dbip)) {
 	    bu_log("Failed to assign Part_no attribute to %s\n",
@@ -601,7 +589,7 @@ main(int argc, char *argv[])
 {
     char line[MAX_LINE_SIZE];
     char *input_file, *output_file;
-    FILE *fd_parts;
+    const char *part_name_file = NULL;
     struct obj_info **top_level_assems = NULL;
     int top_level_assem_count = 0;
     int curr_top_level = -1;
@@ -632,7 +620,6 @@ main(int argc, char *argv[])
 		break;
 	    case 'n':	/* part name list */
 		part_name_file = bu_optarg;
-		use_part_name_hash = 1;
 		break;
 	    case 'l':	/* max name length */
 		max_name_len = atoi(bu_optarg);
@@ -667,14 +654,16 @@ main(int argc, char *argv[])
 	bu_exit(1, NULL);
     }
 
-    if (use_part_name_hash) {
-	if ((fd_parts=fopen(part_name_file, "rb")) == NULL) {
+    if (part_name_file) {
+	FILE *fd_parts = fopen(part_name_file, "rb");
+	if (!fd_parts) {
 	    bu_log("%s, Cannot open part name file (%s)\n", progname, part_name_file);
 	    perror(argv[0]);
 	    bu_exit(1, NULL);
 	}
 
-	create_name_hash(fd_parts);
+	part_names = load_part_names(fd_parts);
+	fclose(fd_parts);
     }
 
     tree = bg_vert_tree_create();
@@ -721,6 +710,16 @@ main(int argc, char *argv[])
 	bu_log("Warning %d objects were not found in the part number to name mapping, \n",
 	       name_not_converted);
 	bu_log("\ttheir names remain as part numbers.\n");
+    }
+
+    if (part_names) {
+	bu_hash_entry *entry = bu_hash_next(part_names, NULL);
+	while (entry) {
+	    bu_hash_entry *next = bu_hash_next(part_names, entry);
+	    bu_free(bu_hash_value(entry, NULL), "part name");
+	    entry = next;
+	}
+	bu_hash_destroy(part_names);
     }
 
     return 0;

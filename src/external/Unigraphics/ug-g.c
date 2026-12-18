@@ -30,7 +30,6 @@
 #include <math.h>
 #include <string.h>
 #include <ctype.h>
-#include <tcl.h>
 #include "bio.h"
 
 #include "rt/db4.h"
@@ -127,8 +126,8 @@ struct ug_state {
     double min_round;		/* (mm) rounds smaller than this are ignored */
     uf_list_t *suppress_list;	/* list of features to be suppressed */
 
-    Tcl_HashTable htbl;
-    int use_part_name_hash;
+    bu_hash_tbl *part_names;
+    bu_hash_tbl *seen_parts;
     char *part_name_file;
     struct bn_tol tol;
 };
@@ -158,8 +157,8 @@ void ug_state_init(struct ug_state *s)
     s->min_chamfer = 0.0;
     s->min_round = 0.0;
     s->suppress_list  =  NULL;
-    Tcl_InitHashTable( &s->htbl, TCL_STRING_KEYS );
-    s->use_part_name_hash = 0;
+    s->part_names = NULL;
+    s->seen_parts = NULL;
     s->part_name_file = NULL;
 
     s->tol_dist = 0.0005;
@@ -264,37 +263,48 @@ lower_case( char *name )
     }
 }
 
-void
-create_name_hash(struct ug_state *s, FILE *fd )
+static bu_hash_tbl *
+load_part_names(FILE *fd)
 {
     char line[MAX_LINE_LEN];
-    Tcl_HashEntry *hash_entry=NULL;
-    int new_entry=0;
+    bu_hash_tbl *names = bu_hash_create(0);
 
-    while ( bu_fgets( line, MAX_LINE_LEN, fd ) ) {
-	char *part_no, *desc, *ptr;
+    if (!names)
+	bu_exit(1, "Cannot allocate part name table\n");
 
-	ptr = strtok( line, " \t\n" );
-	if ( !ptr ) {
-	    bu_exit(1, "*****Error processing part name file at line:\n\t%s\n", line );
-	}
-	part_no = bu_strdup( ptr );
-	lower_case( part_no );
-	ptr = strtok( (char *)NULL, " \t\n" );
-	if ( !ptr ) {
-	    bu_exit(1, "*****Error processing part name file at line:\n\t%s\n", line );
-	}
-	desc = bu_strdup( ptr );
-	lower_case( desc );
+    while (bu_fgets(line, MAX_LINE_LEN, fd)) {
+	char *part_no = strtok(line, " \t\n");
+	char *description = strtok(NULL, " \t\n");
+	size_t key_len;
 
-	hash_entry = Tcl_CreateHashEntry( &s->htbl, part_no, &new_entry );
-	if ( new_entry ) {
-	    Tcl_SetHashValue( hash_entry, desc );
-	} else {
-	    bu_free( (char *)part_no, "part_no" );
-	    bu_free( (char *)desc, "desc" );
-	}
+	if (!part_no || !description)
+	    bu_exit(1, "*****Error processing part name file at line:\n\t%s\n", line);
+	lower_case(part_no);
+	key_len = strlen(part_no) + 1;
+	if (bu_hash_get(names, (const uint8_t *)part_no, key_len))
+	    continue;
+
+	lower_case(description);
+	if (bu_hash_set(names, (const uint8_t *)part_no, key_len, bu_strdup(description)) < 0)
+	    bu_exit(1, "Cannot store part name for %s\n", part_no);
     }
+    return names;
+}
+
+
+static void
+free_part_tables(struct ug_state *s)
+{
+    if (s->part_names) {
+	bu_hash_entry *entry = bu_hash_next(s->part_names, NULL);
+	while (entry) {
+	    bu_hash_entry *next = bu_hash_next(s->part_names, entry);
+	    bu_free(bu_hash_value(entry, NULL), "part name");
+	    entry = next;
+	}
+	bu_hash_destroy(s->part_names);
+    }
+    bu_hash_destroy(s->seen_parts);
 }
 
 /* routine to check for bad triangles
@@ -389,86 +399,61 @@ add_face_normals(struct ug_state *s, int v1, int v2, int v3 )
 }
 
 
-void
-get_part_name(struct ug_state *s, struct bu_vls *name )
+static const char *
+lookup_part_name(const bu_hash_tbl *names, const struct bu_vls *name)
 {
-    struct bu_vls vls = BU_VLS_INIT_ZERO;
-    char *ptr;
-    Tcl_HashEntry *hash_entry=NULL;
+    return (const char *)bu_hash_get(names, (const uint8_t *)bu_vls_addr(name), bu_vls_strlen(name) + 1);
+}
 
-    if ( !s->use_part_name_hash )
+
+void
+get_part_name(struct ug_state *s, struct bu_vls *name)
+{
+    struct bu_vls candidate = BU_VLS_INIT_ZERO;
+    char *part_no;
+    char *ptr;
+    const char *description;
+
+    if (!s->part_names)
 	return;
 
-    lower_case( bu_vls_addr( name ) );
 
-    hash_entry = Tcl_FindHashEntry( &s->htbl, bu_vls_addr( name ) );
-    if ( !hash_entry ) {
-	/* try without final name extension after a _ */
-	if ( (ptr=strrchr( bu_vls_addr( name ), '_' )) != NULL ) {
-	    bu_vls_trunc( &vls, 0 );
-	    bu_vls_vlscat( &vls, name );
-	    bu_vls_trunc( &vls, ptr - bu_vls_addr( name ) );
-	    hash_entry = Tcl_FindHashEntry( &s->htbl, bu_vls_addr( &vls ) );
+    part_no = bu_vls_addr(name);
+    lower_case(part_no);
+    description = lookup_part_name(s->part_names, name);
+    if (!description) {
+	const char *extensions[] = {
+	    strrchr(part_no, '_'), strchr(part_no, '_'),
+	    strrchr(part_no, '-'), strchr(part_no, '-')
+	};
+	for (size_t index = 0; !description && index < sizeof(extensions) / sizeof(extensions[0]); index++) {
+	    if (!extensions[index])
+		continue;
+	    bu_vls_trunc(&candidate, 0);
+	    bu_vls_strncpy(&candidate, part_no, extensions[index] - part_no);
+	    description = lookup_part_name(s->part_names, &candidate);
 	}
     }
 
-    if ( !hash_entry ) {
-	/* try without any name extension after a _ */
-	if ( (ptr=strchr( bu_vls_addr( name ), '_' )) != NULL ) {
-	    bu_vls_trunc( &vls, 0 );
-	    bu_vls_vlscat( &vls, name );
-	    bu_vls_trunc( &vls, ptr - bu_vls_addr( name ) );
-	    hash_entry = Tcl_FindHashEntry( &s->htbl, bu_vls_addr( &vls ) );
+
+    if (!description) {
+	const char *suffixes[] = {"-011", "-001"};
+	const char *dash = strchr(part_no, '-');
+	size_t prefix_len = dash ? (size_t)(dash - part_no) : bu_vls_strlen(name);
+	for (size_t index = 0; !description && index < sizeof(suffixes) / sizeof(suffixes[0]); index++) {
+	    bu_vls_trunc(&candidate, 0);
+	    bu_vls_strncpy(&candidate, part_no, prefix_len);
+	    bu_vls_strcat(&candidate, suffixes[index]);
+	    description = lookup_part_name(s->part_names, &candidate);
 	}
     }
 
-    if ( !hash_entry ) {
-	/* try without final name extension after a - */
-	if ( (ptr=strrchr( bu_vls_addr( name ), '-' )) != NULL ) {
-	    bu_vls_trunc( &vls, 0 );
-	    bu_vls_vlscat( &vls, name );
-	    bu_vls_trunc( &vls, ptr - bu_vls_addr( name ) );
-	    hash_entry = Tcl_FindHashEntry( &s->htbl, bu_vls_addr( &vls ) );
-	}
-    }
 
-    if ( !hash_entry ) {
-	/* try without any name extension after a - */
-	if ( (ptr=strchr( bu_vls_addr( name ), '-' )) != NULL ) {
-	    bu_vls_trunc( &vls, 0 );
-	    bu_vls_vlscat( &vls, name );
-	    bu_vls_trunc( &vls, ptr - bu_vls_addr( name ) );
-	    hash_entry = Tcl_FindHashEntry( &s->htbl, bu_vls_addr( &vls ) );
-	}
-    }
-
-    if ( !hash_entry ) {
-	/* try adding "-011" */
-	bu_vls_trunc( &vls, 0 );
-	bu_vls_vlscat( &vls, name );
-	if ( (ptr=strchr( bu_vls_addr( name ), '-' ))  != NULL ) {
-	    bu_vls_trunc( &vls, ptr - bu_vls_addr( name ) );
-	}
-	bu_vls_strcat( &vls, "-011" );
-	hash_entry = Tcl_FindHashEntry( &s->htbl, bu_vls_addr( &vls ) );
-    }
-
-    if ( !hash_entry ) {
-	/* try adding "-001" */
-	bu_vls_trunc( &vls, 0 );
-	bu_vls_vlscat( &vls, name );
-	if ( (ptr=strchr( bu_vls_addr( name ), '-' ))  != NULL ) {
-	    bu_vls_trunc( &vls, ptr - bu_vls_addr( name ) );
-	}
-	bu_vls_strcat( &vls, "-001" );
-	hash_entry = Tcl_FindHashEntry( &s->htbl, bu_vls_addr( &vls ) );
-    }
-
-    bu_vls_free( &vls );
-    if ( hash_entry ) {
+    bu_vls_free(&candidate);
+    if (description) {
 	DO_INDENT;
-	bu_log( "---part number = %s, name = %s\n", bu_vls_addr( name ), (char *)Tcl_GetHashValue( hash_entry ) );
-	bu_vls_strcpy( name, (char *)Tcl_GetHashValue( hash_entry ) );
+	bu_log("---part number = %s, name = %s\n", part_no, description);
+	bu_vls_strcpy(name, description);
     } else {
 	DO_INDENT;
 	bu_log( "---no name found for part number %s\n", bu_vls_addr( name ) );
@@ -5075,7 +5060,7 @@ process_part(struct ug_state *s, tag_t node, const mat_t curr_xform, char *p_nam
 	case 1: /* fully loaded */
 	    break;
 	case 2: /* partially loaded */
-	    node = Lee_open_part(part_name, 0);
+	    node = Lee_open_part(s->seen_parts, part_name, 0);
 	    DO_INDENT
 		bu_log("Loading %s\n", part_name);
 	    break;
@@ -5261,7 +5246,7 @@ do_suppressions(struct ug_state *s, tag_t node )
 	case 1: /* fully loaded */
 	    break;
 	case 2: /* partially loaded */
-	    node = Lee_open_part(part_name, 0);
+	    node = Lee_open_part(s->seen_parts, part_name, 0);
 	    DO_INDENT
 		bu_log("Loading %s\n", part_name);
 	    break;
@@ -5322,7 +5307,7 @@ get_it_all_loaded(struct ug_state *s, tag_t node )
 	case 1: /* fully loaded */
 	    break;
 	case 2: /* partially loaded */
-	    node = Lee_open_part(part_name, 0);
+	    node = Lee_open_part(s->seen_parts, part_name, 0);
 	    DO_INDENT
 		bu_log("Loading %s\n", part_name);
 	    break;
@@ -5374,7 +5359,7 @@ parse_args(struct ug_state *s, int ac, char *av[])
 	    case 'd'	: debug = atoi(bu_optarg); break;
 	    case 't'	: s->surf_tol = atof( bu_optarg ); break;
 	    case 'a'	: s->ang_tol = atof( bu_optarg ) * DEG2RAD; break;
-	    case 'n'	: s->part_name_file = bu_optarg; s->use_part_name_hash = 1; break;
+	    case 'n'	: s->part_name_file = bu_optarg; break;
 	    case 'R'	: s->use_refset_name = bu_optarg; break;
 	    case 'c'	: s->min_chamfer = atof( bu_optarg ); break;
 	    case 'r'	: s->min_round = atof( bu_optarg ); break;
@@ -5402,7 +5387,6 @@ main(int ac, char *av[])
     tag_t cset=0;
     int i, j;
     char *comp_name;
-    FILE *fd_parts;
     UF_ASSEM_options_t assem_options;
     time_t start_time, elapsed_time, end_time;
 
@@ -5438,12 +5422,14 @@ main(int ac, char *av[])
 	}
     }
 
-    if ( s.use_part_name_hash ) {
-	if ( (fd_parts=fopen( s.part_name_file, "rb" )) == NULL ) {
+    if (s.part_name_file) {
+	FILE *fd_parts = fopen(s.part_name_file, "rb");
+	if (!fd_parts) {
 	    perror( av[0] );
 	    bu_exit(1, "Cannot open part name file (%s)\n", s.part_name_file );
 	}
-	create_name_hash(&s, fd_parts );
+	s.part_names = load_part_names(fd_parts);
+	fclose(fd_parts);
     }
 
     if ( !s.output_file ) {
@@ -5456,6 +5442,10 @@ main(int ac, char *av[])
 	perror( *av );
 	bu_exit(1, "ERROR: Cannot open output file (%s)\n", s.output_file );
     }
+
+    s.seen_parts = bu_hash_create(0);
+    if (!s.seen_parts)
+	bu_exit(1, "Cannot allocate opened part table\n");
 
     /* start up UG interface */
     UF_initialize();
@@ -5492,6 +5482,7 @@ main(int ac, char *av[])
 	ugdprintf("%s closed\n", av[i]);
 
 	UF_terminate();
+	free_part_tables(&s);
 
 	bu_log( "\n\n\t%d parts facetized\n\t%d parts converted to Boolean form\n", s.parts_facetized, s.parts_bool );
 	return 0;
@@ -5539,6 +5530,7 @@ main(int ac, char *av[])
     fprintf( stderr, "%s closed\n", av[i]);
 
     UF_terminate();
+    free_part_tables(&s);
 
     bu_log( "\n\n\t%d parts facetized\n\t%d parts converted to Boolean form\n", s.parts_facetized, s.parts_bool );
     bu_log( "\t\t%d of the facetized parts were BREP models\n", s.parts_brep );
