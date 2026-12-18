@@ -1784,7 +1784,8 @@ preflight_lazy_brep_face_count(STEPWrapper *wrapper, int entity_id)
 	return 0;
 
     size_t face_count = 0;
-    std::vector<uint64_t> pending(1, static_cast<uint64_t>(entity_id));
+    std::vector<uint64_t> pending;
+    pending.push_back(static_cast<uint64_t>(entity_id));
     std::set<uint64_t> visited;
     while (!pending.empty()) {
 	const uint64_t current = pending.back();
