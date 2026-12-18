@@ -71,6 +71,7 @@ public:
     int peer_offset = 0;
     size_t probe_number = 0;
     std::ofstream clips;
+    std::ofstream crossings;
     std::ofstream edges;
 
     // prefix all dplot output files with 'basename'

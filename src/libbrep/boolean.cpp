@@ -30924,7 +30924,7 @@ split_crossing_caps(const CoplanarFacePair &pair,
 // Only change a straight end span. Moving a NURBS end control point
 // can move the curve far from the junction. The opposite trace may
 // already lie within the intersection error of the refined endpoint.
-static bool
+static const char *
 set_section_end(SharedSSICurve &cut, int end, int side, const ON_3dPoint &point,
     const ON_3dPoint &uv, const ON_SimpleArray<TrimmedFace *> &faces)
 {
@@ -30938,9 +30938,10 @@ set_section_end(SharedSSICurve &cut, int end, int side, const ON_3dPoint &point,
 	return (end ? curve.SetEndPoint(target) : curve.SetStartPoint(target)) &&
 	    curve.IsValid() && tangent * curve.TangentAt(t) > 0.0;
     };
-    if (!move(*cut.m_curve, point) || cut.m_curve->IsClosed() ||
-	!move(*cut.m_parameter_curve[side], uv))
-	return false;
+    if (!move(*cut.m_curve, point) || cut.m_curve->IsClosed())
+	return "model_end";
+    if (!move(*cut.m_parameter_curve[side], uv))
+	return "trace_end";
 
     for (int s = 0; s < 2; ++s) {
 	const ON_Surface *surface = faces[cut.m_face_index[s]]->m_face->SurfaceOf();
@@ -30955,13 +30956,13 @@ set_section_end(SharedSSICurve &cut, int end, int side, const ON_3dPoint &point,
 		    closed, domains, BOOLEAN_REFINED_TRIM_TOL, target) ||
 		!domains[0].Includes(target.x) || !domains[1].Includes(target.y) ||
 		!move(trace, target))
-		return false;
+		return "pullback";
 	}
 	if (parameter_curve_lift_maximum_error(surface, &trace, cut.m_curve,
 		false) > INTERSECTION_TOL)
-	    return false;
+	    return "lift";
     }
-    return true;
+    return nullptr;
 }
 
 
@@ -31107,10 +31108,31 @@ resolve_section_crossings(ON_ClassArray<SharedSSICurve> &sections,
 	if (common != second.m_face_index[side] || left == right)
 	    continue;
 
-	int index;
+	int index = -1;
 	const ON_Line gap(p.point, q.point);
+	// Record the original gap before either section is modified.
+	// A pair can agree at a root yet fail to represent it on both faces.
+	double t = ON_UNSET_VALUE, other = ON_UNSET_VALUE, root_gap = ON_UNSET_VALUE;
+	const auto record = [&](const char *decision, int failed = -1) {
+	    if (!DebugPlot::current || !DebugPlot::current->crossings)
+		return;
+	    auto &log = DebugPlot::current->crossings;
+	    log << common << ',' << p.section << ',' << p.end << ',' << left
+		<< ',' << q.section << ',' << q.end << ',' << right << ',' << gap.Length()
+		<< ',' << limit << ',' << p.neighbors << ',' << q.neighbors << ',' << index << ',';
+	    if (ON_IsValid(t))
+		log << t;
+	    log << ',';
+	    if (ON_IsValid(other))
+		log << other;
+	    log << ',';
+	    if (ON_IsValid(root_gap))
+		log << root_gap;
+	    log << ',' << decision << ',' << failed << '\n';
+	};
 	const bool isolated = p.close_neighbors == 1 && q.close_neighbors == 1;
 	if (gap.Length() <= roundoff) {
+	    record("coincident");
 	    // Two traces of a curved face agree on a crossing inside
 	    // the same straight edge. The short interval to its corner
 	    // bounds a patch on each incident face. Preserve it through
@@ -31124,50 +31146,71 @@ resolve_section_crossings(ON_ClassArray<SharedSSICurve> &sections,
 		continue;
 	    const ON_Line rim(edge->PointAtStart(), edge->PointAtEnd());
 	    const double width = std::min(rim.from.DistanceTo(p.point), rim.to.DistanceTo(p.point));
-	    double t;
+	    double fraction;
 	    if (width > boolean_ssi_tolerance && width < boolean_arc_tolerance &&
-		rim.ClosestPointTo(p.point, &t) && t > 0.0 && t < 1.0 &&
-		rim.PointAt(t).DistanceTo(p.point) <= roundoff)
+		rim.ClosestPointTo(p.point, &fraction) && fraction > 0.0 && fraction < 1.0 &&
+		rim.PointAt(fraction).DistanceTo(p.point) <= roundoff)
 		boolean_arc_tolerance = boolean_ssi_tolerance;
 	    continue;
 	}
 	if (boolean_ssi_tolerance < INTERSECTION_TOL && isolated &&
 	    gap.Length() > 2.0 * BOOLEAN_REFINED_TRIM_TOL &&
-	    complete_planar_section(sections, faces, side, common, left, right, gap, roundoff))
+	    complete_planar_section(sections, faces, side, common, left, right, gap, roundoff)) {
+	    record("connector");
 	    continue;
-	if (p.neighbors != 1 || q.neighbors != 1)
+	}
+	if (p.neighbors != 1 || q.neighbors != 1) {
+	    record("ambiguous");
 	    continue;
+	}
 	const ON_BrepEdge *edge = boolean_unique_shared_source_edge(a, b, left,
 	    right, index, &gap, INTERSECTION_TOL);
-	if (!edge)
+	if (!edge) {
+	    record("no_edge");
 	    continue;
-	const ON_Surface *surface = faces[common]->m_face->SurfaceOf();
-	const auto crossing = [&](const End &end, double &t, ON_3dPoint &uv) {
-	    const ON_Curve *curve = sections[end.section].m_parameter_curve[side];
-	    const ON_3dPoint seed = curve->PointAt(curve->Domain()[end.end]);
-	    uv = seed;
-	    return !boolean_parameter_point_is_on_closed_surface_seam(surface,
-		    seed, ON_ZERO_TOLERANCE) &&
-		point_3d_to_curve_parameter_with_tolerance(end.point, edge,
-		    INTERSECTION_TOL, t, false) &&
-		boolean_edge_crossing(*edge, *surface, t, uv, roundoff) &&
-		end.point.DistanceTo(edge->PointAt(t)) <= limit;
-	};
-	double t, other;
-	ON_3dPoint uv, peer;
-	if (!crossing(p, t, uv) || !crossing(q, other, peer) ||
-	    uv.DistanceTo(peer) > ON_SQRT_EPSILON ||
-	    edge->PointAt(t).DistanceTo(edge->PointAt(other)) >
-		boolean_loop_closure_tolerance(roundoff))
-	    continue;
-
-	const ON_3dPoint point = edge->PointAt(t);
-	SharedSSICurve x(first), y(second);
-	if (set_section_end(x, p.end, side, point, uv, faces) &&
-	    set_section_end(y, q.end, side, point, uv, faces)) {
-	    first.SwapGeometry(x);
-	    second.SwapGeometry(y);
 	}
+	const ON_Surface *surface = faces[common]->m_face->SurfaceOf();
+	const auto crossing = [&](const End &end, double &root, ON_3dPoint &uv) {
+	    const ON_Curve *curve = sections[end.section].m_parameter_curve[side];
+	    uv = curve->PointAt(curve->Domain()[end.end]);
+	    double seed;
+	    if (boolean_parameter_point_is_on_closed_surface_seam(surface, uv, ON_ZERO_TOLERANCE) ||
+		!point_3d_to_curve_parameter_with_tolerance(end.point, edge,
+		    INTERSECTION_TOL, seed, false) ||
+		!boolean_edge_crossing(*edge, *surface, seed, uv, roundoff))
+		return false;
+	    root = seed;
+	    return end.point.DistanceTo(edge->PointAt(root)) <= limit;
+	};
+	ON_3dPoint uv, peer;
+	if (!crossing(p, t, uv)) {
+	    record("crossing", p.section);
+	    continue;
+	}
+	if (!crossing(q, other, peer)) {
+	    record("crossing", q.section);
+	    continue;
+	}
+	const ON_3dPoint point = edge->PointAt(t);
+	root_gap = point.DistanceTo(edge->PointAt(other));
+	if (uv.DistanceTo(peer) > ON_SQRT_EPSILON ||
+	    root_gap > boolean_loop_closure_tolerance(roundoff)) {
+	    record("distinct");
+	    continue;
+	}
+
+	SharedSSICurve x(first), y(second);
+	if (const char *reason = set_section_end(x, p.end, side, point, uv, faces)) {
+	    record(reason, p.section);
+	    continue;
+	}
+	if (const char *reason = set_section_end(y, q.end, side, point, uv, faces)) {
+	    record(reason, q.section);
+	    continue;
+	}
+	first.SwapGeometry(x);
+	second.SwapGeometry(y);
+	record("joined");
     }
 }
 

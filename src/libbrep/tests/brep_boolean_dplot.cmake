@@ -49,6 +49,20 @@ foreach(direction in out in)
   endif()
 endforeach()
 
+# The cut continues across two faces at a common edge. Match the
+# section numbers before checking their direction in the linked chain.
+file(READ "${bite}.crossings.csv" crossings)
+if(NOT crossings MATCHES "\n([0-9]+),([0-9]+),[01],([0-9]+),([0-9]+),[01],([0-9]+),[^\n]*,coincident,-1\n")
+  message(FATAL_ERROR "Missing coincident endpoints in ${bite}.crossings.csv")
+endif()
+set(first "${CMAKE_MATCH_1},${CMAKE_MATCH_3},${CMAKE_MATCH_2}")
+set(second "${CMAKE_MATCH_1},${CMAKE_MATCH_5},${CMAKE_MATCH_4}")
+foreach(pair "${first}" "${second}")
+  if(NOT chains MATCHES "\nincoming,${pair},")
+    message(FATAL_ERROR "Missing section for crossing ${pair}")
+  endif()
+endforeach()
+
 file(READ "${bite}.trims.csv" trims)
 if(NOT trims MATCHES "\n0,0,input,1,1,0,0,-1," OR
     NOT trims MATCHES "\n0,0,input,1,2,1,-1,[0-9]+,")

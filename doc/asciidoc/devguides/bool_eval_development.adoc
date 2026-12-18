@@ -843,7 +843,7 @@ Omit the filter to record all attempts. A retry may change the operand order or 
 A shortcut that bypasses the evaluator produces no trace.
 Leave `LIBBREP_DPLOT` unset for normal use, particularly for batch conversions and timing comparisons.
 
-For each selected call, the evaluator writes `bool_<pid>_<call>_<time>.dplot`, the associated `.plot3` wireframes, and the `.dplot.pairs`, `.dplot.loops`, `.dplot.trims.csv`, `.dplot.corners.csv`, `.dplot.clips.csv`, `.dplot.sections.csv`, `.dplot.splits.csv`, `.dplot.probes.csv` and `.dplot.edges.csv` files.
+For each selected call, the evaluator writes `bool_<pid>_<call>_<time>.dplot`, the associated `.plot3` wireframes, and the `.dplot.pairs`, `.dplot.loops`, `.dplot.trims.csv`, `.dplot.corners.csv`, `.dplot.clips.csv`, `.dplot.crossings.csv`, `.dplot.sections.csv`, `.dplot.splits.csv`, `.dplot.probes.csv` and `.dplot.edges.csv` files.
 Keep each set together. In the examples below, substitute the generated log path for `bool1.dplot`.
 The loop records are flushed as the evaluation proceeds, so you can inspect completed arrangements even if a later stage fails.
 The surface and face log is written when the attempt exits.
@@ -899,6 +899,22 @@ Coordinates are in model space.
 * A `rim_cut` row follows the outline left after removing an opposing coplanar contact. The cut joins two points on the original rim. Compare the surviving edges with the boundary of `peer`.
 * A `covered` row identifies a piece discarded after comparing the selected outlines on a common surface of revolution. The retained face is `peer`. Check the two pieces together when investigating a missing curved wall.
 * The `kept`, `rejected` and `unknown` rows record the trims after classification, before assembly. Loop zero is the outer boundary. Trimming or rebuilding a curve can lose its section number. In that case use the endpoint coordinates to compare it with the linked curves.
+
+===== Checking where two sections meet
+
+When two sections almost meet on a face, look for their numbers in `bool1.dplot.crossings.csv`.
+Each row describes two open section ends selected as mutual neighbors on the same `face` with different opposing faces.
+The ends are numbered 0 and 1 in the original model curve direction, before linking.
+`gap` is the original distance. `limit` bounds the neighbor search and `neighbors_a` and `neighbors_b` count the other ends within that distance.
+An absent row can mean that an end had no neighbor or that the selections were not mutual.
+
+* `coincident` means the ends already agree to roundoff. `connector` records a restored intervening section.
+* `ambiguous` means the pair was not isolated. `no_edge` means the two opposing faces yielded no unique common edge near the gap.
+* For a candidate edge, use the operand containing the two opposing faces to look up `edge` in the input corners.
+  The two independent solves give parameters `root_a` and `root_b` on that edge. `root_gap` is the distance between their model points. Empty fields indicate unavailable results.
+  A `crossing` failure indicates a failed or out-of-range solve. `distinct` means the points or surface parameters disagree.
+* If the roots agree, `model_end`, `trace_end`, `pullback` and `lift` identify a failure to update the model curve, its trace on the common face, its opposing trace or the agreement of a trace with the model.
+  `failed_section` identifies the rejected section when known. Only `joined` commits both changes.
 
 ===== Checking an open chain against the rim
 
