@@ -2762,7 +2762,9 @@ struct BooleanBoundarySection {
 		continue;
 	    const ON_Surface *wall = mate->SurfaceOf();
 	    const ON_Surface *support = peer.SurfaceOf();
-	    const bool shared = coincident_revolution_patches(wall, support, ON_ZERO_TOLERANCE) ||
+	    // The two rims may have been fitted before the common
+	    // supporting surface was trimmed to different domains.
+	    const bool shared = is_same_surface(wall, support, nullptr, ON_ZERO_TOLERANCE) ||
 		planar_surfaces_are_coplanar(wall, support, ON_ZERO_TOLERANCE);
 	    ON_Interval span;
 	    constexpr auto mode = BooleanCurveMatch::SharedBoundary;
@@ -2777,7 +2779,7 @@ struct BooleanBoundarySection {
     }
 
     // Two intersections with the same wall can have independent
-    // polygonal fits. Their crossings bound artificial strips. Require
+    // fits. Their crossings bound artificial strips. Require
     // one existing rim along the entire clipped section and a common
     // supporting wall at roundoff before omitting a cut on this side.
     bool follows_shared_rim() const
@@ -2788,7 +2790,10 @@ struct BooleanBoundarySection {
 	const double limit = boolean_loop_closure_tolerance(INTERSECTION_TOL);
 	const auto matches = [&](const ON_BrepEdge &edge) {
 	    ON_Interval span;
-	    return matching_rim_span(model, edge, limit, span, BooleanCurveMatch::SharedBoundary);
+	    // A previous Boolean may have fitted a spline to this
+	    // section. Compare its full locus at the original tolerance.
+	    const double tolerance = edge.Degree() == 1 ? limit : INTERSECTION_TOL;
+	    return matching_rim_span(model, edge, tolerance, span, BooleanCurveMatch::SharedBoundary);
 	};
 	const auto *mate = boolean_opposite_trim(boolean_polygonal_rim(*outer, model, limit, matches));
 	return mate && !mate->Face()->IsPlanar() &&

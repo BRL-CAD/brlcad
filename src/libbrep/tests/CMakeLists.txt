@@ -1936,6 +1936,17 @@ foreach(order near rotated)
 endforeach()
 unset(section_faces)
 
+# Independently fitted edges meet on the same ellipsoid and
+# extruded wall. Follow the wall through the join and out the cap.
+add_brep_boolean_fixture(brep_boolean_fitted_rim)
+foreach(order forward reverse)
+  add_brep_boolean_success_case(
+    brep_boolean_fitted_rim_${order} brep_boolean_fitted_rim ${order}.r TIMEOUT_SECONDS 120
+    --require-faces 9 --require-trim-closure --ray-tolerance 0.000005 --require-material-match
+    --require-interval 11000,1439.5,1910,1,0,0,680,1134.2929652551593
+  )
+endforeach()
+
 # An offset plane cuts a spheroid without crossing its axis.
 # Shoot through the lower arc where the generic walk lost a section.
 # The prism sides have slightly different slopes. Both exits are
@@ -4268,6 +4279,7 @@ cmakefiles(
   brep_boolean_cover_rim.asc
   brep_boolean_profile_cuts.asc
   brep_boolean_inclined_spheroid.asc
+  brep_boolean_fitted_rim.asc
   brep_boolean_ellipsoid_contact.asc
   brep_boolean_tangent_plane.asc
   brep_boolean_havoc_thin_union.asc

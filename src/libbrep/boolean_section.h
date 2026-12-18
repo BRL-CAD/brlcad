@@ -769,7 +769,7 @@ boolean_rim_candidate(const ON_Curve &model, const ON_Curve &edge,
 }
 
 
-// An existing polygonal rim can run along both sides of a narrow
+// A polygonal section can run along both sides of a narrow
 // face within the comparison tolerance. Identify a single edge
 // before considering what surface lies on its other side.
 template <typename Matches>
@@ -787,7 +787,7 @@ boolean_polygonal_rim(const ON_BrepLoop &loop, const ON_Curve &model,
     for (int i = 0; i < loop.TrimCount(); ++i) {
 	const ON_BrepTrim *trim = loop.Trim(i);
 	const ON_BrepEdge *edge = trim ? trim->Edge() : nullptr;
-	if (!edge || edge->Degree() != 1)
+	if (!edge)
 	    continue;
 	const ON_BoundingBox bounds = edge->BoundingBox();
 	if (bounds.MinimumDistanceTo(start) > limit || bounds.MinimumDistanceTo(end) > limit)
