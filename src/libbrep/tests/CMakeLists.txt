@@ -1966,6 +1966,22 @@ foreach(profile simple crossed)
 endforeach()
 unset(strip_faces)
 
+# The cone touches the support along its upper rim. Lowering the
+# support by 0.001 mm leaves a second material interval at the tip.
+add_brep_boolean_fixture(brep_boolean_rim_chain)
+add_brep_boolean_success_case(
+  brep_boolean_rim_chain_touch brep_boolean_rim_chain arch.r
+  --require-faces 5 --require-trim-closure --check-trim-loops
+  --require-material-match --ray-tolerance 0.000005
+  --require-interval 8901.786880493165,105.38,0,0,0,1,927.500088293277,1550
+)
+add_brep_boolean_success_case(
+  brep_boolean_rim_chain_strip brep_boolean_rim_chain strip.r
+  --require-faces 7 --require-trim-closure --check-trim-loops
+  --require-material-match --ray-tolerance 0.000005
+  --require-interval 8901.786880493165,105.38,0,0,0,1,927.500088293277,1550,2172.499005897636,2172.499911706723
+)
+
 # The oval meets two opposed caps along a shared curved rim.
 # Shoot across both intervals at the narrow return by the rim.
 add_brep_boolean_fixture(brep_boolean_curved_cap_rim)
@@ -4310,6 +4326,7 @@ cmakefiles(
   brep_boolean_cover_rim.asc
   brep_boolean_profile_cuts.asc
   brep_boolean_inclined_spheroid.asc
+  brep_boolean_rim_chain.asc
   brep_boolean_curved_cap_rim.asc
   brep_boolean_collapsed_strip.asc
   brep_boolean_fitted_rim.asc

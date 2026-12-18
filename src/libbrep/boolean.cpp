@@ -16505,11 +16505,31 @@ prune_retraced_branches(BooleanArrangement &arrangement)
 }
 
 
+// A collapsed end can leave several consecutive trims followed by
+// their reverse traces. Each directed span must have a unique mate.
+// Coincident endpoints alone would also discard a lens between them.
 static bool
-arrangement_loop_retraces(const std::multiset<CurveSegment> &segments)
+arrangement_loop_retraces(const std::multiset<CurveSegment> &segments, bool check_chain)
 {
-    return segments.size() == 2 &&
-	arrangement_segments_retrace(*segments.begin(), *segments.rbegin());
+    if (segments.size() == 2)
+	return arrangement_segments_retrace(*segments.begin(), *segments.rbegin());
+    if (!check_chain || segments.empty() || segments.size() % 2)
+	return false;
+
+    std::map<BooleanNodePair, const CurveSegment *> spans;
+    for (const auto &segment : segments) {
+	const size_t from = segment.from.node_id, to = segment.to.node_id;
+	if (from == CurvePoint::UNSET_NODE || to == CurvePoint::UNSET_NODE || from == to ||
+	    !spans.emplace(BooleanNodePair{from, to}, &segment).second)
+	    return false;
+    }
+    for (const auto &segment : segments) {
+	const size_t from = segment.from.node_id, to = segment.to.node_id;
+	const auto mate = spans.find({to, from});
+	if (mate == spans.end() || (from < to && !arrangement_segments_retrace(segment, *mate->second)))
+	    return false;
+    }
+    return true;
 }
 
 
@@ -17038,8 +17058,9 @@ loop_boolean_impl(
     std::vector<BooleanArrangement::Edge> omitted;
     loop1_segments = make_segments(loop1_points, loop1, loop2, omitted, tolerance);
     loop2_segments = make_segments(loop2_points, loop2, loop1, omitted, tolerance);
-    if (op == BOOLEAN_INTERSECT && (arrangement_loop_retraces(loop1_segments) ||
-	    arrangement_loop_retraces(loop2_segments)))
+    if (op == BOOLEAN_INTERSECT &&
+	(arrangement_loop_retraces(loop1_segments, recover_missing_boundary_endpoints) ||
+	 arrangement_loop_retraces(loop2_segments, recover_missing_boundary_endpoints)))
     {
 	return out;
     }
