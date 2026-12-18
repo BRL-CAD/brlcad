@@ -13,6 +13,7 @@ changes made.  See document footer for additional details.
 --- 202X-XX-XX  Release 7.48.0                                     ---
 ----------------------------------------------------------------------
 
+* fixed false B-Rep cuts at isolated planar corners - Cliff Yapp
 * kept narrow B-Rep strips at planar wall joints - Cliff Yapp
 * preserved curved rims on planar B-Rep patches - Cliff Yapp
 * preserved shared B-Rep edges across successive unions - Cliff Yapp

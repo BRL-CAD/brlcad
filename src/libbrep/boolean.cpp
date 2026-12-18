@@ -6306,6 +6306,67 @@ line_misses_planar_patch(const ON_Curve *curve, const ON_Surface *surface)
 }
 
 
+// A plane through one corner can remain within the intersection
+// tolerance of the incident side for a long distance. On an affine
+// face, signed distance to the plane is linear in UV. With positive
+// weights, only the corner can touch if all other controls are
+// strictly on the same side.
+static bool
+boolean_plane_touches_corner(const ON_BrepFace &face, const AffinePlanarSurface &map,
+    const ON_Plane &plane, double roundoff)
+{
+    const ON_BrepLoop *loop = face.OuterLoop();
+    if (!loop || !plane.IsValid())
+	return false;
+
+    int vertex = -1;
+    int side = 0;
+    for (int i = 0; i < loop->TrimCount(); ++i) {
+	const ON_BrepTrim *trim = loop->Trim(i);
+	ON_NurbsCurve curve;
+	if (!trim || trim->GetNurbForm(curve) <= 0 || !curve.IsClamped())
+	    return false;
+	for (int j = 0; j < curve.CVCount(); ++j) {
+	    ON_3dPoint uv;
+	    if (!(curve.Weight(j) > 0.0) || !curve.GetCV(j, uv) || !uv.IsValid() ||
+		!map.m_u_domain.Includes(uv.x) || !map.m_v_domain.Includes(uv.y))
+		return false;
+	    const double distance = (map.PointAt(uv) - plane.origin) * plane.zaxis;
+	    if (std::fabs(distance) <= roundoff) {
+		if (j != 0 && j != curve.CVCount() - 1)
+		    return false;
+		const int endpoint = trim->m_vi[j == 0 ? 0 : 1];
+		if (endpoint < 0 || (vertex >= 0 && vertex != endpoint))
+		    return false;
+		vertex = endpoint;
+		continue;
+	    }
+	    const int sign = distance > 0.0 ? 1 : -1;
+	    if (!std::isfinite(distance) || (side && side != sign))
+		return false;
+	    side = sign;
+	}
+    }
+    return vertex >= 0 && side != 0;
+}
+
+
+static bool
+isolated_planar_corner(const ON_BrepFace &a, const ON_BrepFace &b)
+{
+    if (a.Degree(0) != 1 || a.Degree(1) != 1 || b.Degree(0) != 1 || b.Degree(1) != 1)
+	return false;
+    ON_BoundingBox bounds(a.BoundingBox());
+    bounds.Union(b.BoundingBox());
+    const double roundoff = boolean_coordinate_roundoff_tolerance(bounds);
+    AffinePlanarSurface first, second;
+    return affine_planar_surface_mapping(a.SurfaceOf(), first, roundoff) &&
+	affine_planar_surface_mapping(b.SurfaceOf(), second, roundoff) &&
+	(boolean_plane_touches_corner(a, first, second.SupportingPlane(), roundoff) ||
+	 boolean_plane_touches_corner(b, second, first.SupportingPlane(), roundoff));
+}
+
+
 // A fitted polygon can miss a curved rim between its vertices. When
 // the other surface confirms the model curve, map that curve to the
 // plane before clipping so subsequent cuts see the same boundary.
@@ -6355,6 +6416,12 @@ get_subcurves_inside_faces(
     {
 	throw GeometryGenerationError("Incomplete face or intersection data.\n");
     }
+
+    // Other sections may use the corner to close an existing chain.
+    // Reconsider it only after stitching has displaced a trim.
+    if (boolean_preserve_trim_clearance && event->m_curve3d->Degree() == 1 &&
+	isolated_planar_corner(brep1->m_F[face_i1], brep2->m_F[face_i2]))
+	return;
 
     normalize_ssi_parameter_curve(event->m_curveA);
     normalize_ssi_parameter_curve(event->m_curveB);
@@ -45707,11 +45774,11 @@ boolean_in_order(ON_Brep *evaluated_brep, const ON_Brep *brep1,
 			refine(tolerance, Trial::ARCS);
 		}
 
-		// If resolving the cut left a large gap at a suppressed
-		// rim, revisit the endpoint snaps at the original section
-		// resolution. A short return can then need a finer cut.
+		// Use the trim closure limit here. A false cut beside a
+		// suppressed rim can be shorter than the edge search radius
+		// and still move the trim beyond modeling tolerance.
 		if (status == BREP_BOOLEAN_SUCCESS && boolean_rim_contact &&
-		    operation == BOOLEAN_UNION && error > BREP_EDGE_MISS_TOLERANCE) {
+		    operation == BOOLEAN_UNION && error > BN_TOL_DIST) {
 		    refine(INTERSECTION_TOL, Trial::RIMS);
 		    if (status == BREP_BOOLEAN_SUCCESS && error > BN_TOL_DIST)
 			refine(BOOLEAN_REFINED_SSI_TOL, Trial::RIMS);

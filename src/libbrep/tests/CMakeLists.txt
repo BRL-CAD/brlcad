@@ -1185,6 +1185,19 @@ foreach(side a g)
   )
 endforeach()
 
+# A wedge touches the underside of a panel at a single corner
+# on each side. Extending either contact into a cut displaced a
+# trim by 0.002 mm and prevented the following panel from joining.
+add_brep_boolean_fixture(brep_boolean_floor_corner)
+foreach(part joint extension)
+  add_brep_boolean_success_case(
+    brep_boolean_floor_corner_${part} brep_boolean_floor_corner ${part}.r
+    --require-trim-closure --check-trim-loops
+    --require-material-match --ray-tolerance 0.000005
+    TIMEOUT_SECONDS 90
+  )
+endforeach()
+
 # The clipping plane passes within 0.00017 mm of the seam. A later
 # cut across that strip previously left the trims 0.000565 mm apart.
 add_brep_boolean_fixture(brep_boolean_strip_tip)
@@ -3939,6 +3952,7 @@ cmakefiles(
   brep_boolean_clip_return.asc
   brep_boolean_tapered_notch.asc
   brep_boolean_wall_junction.asc
+  brep_boolean_floor_corner.asc
   brep_boolean_internal_caps.asc
   brep_boolean_wall_cut.asc
   brep_boolean_cap_corner.asc
