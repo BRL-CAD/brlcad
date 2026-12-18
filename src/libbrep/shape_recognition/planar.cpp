@@ -29,6 +29,7 @@
 #include <set>
 #include <map>
 #include <algorithm>
+#include <utility>
 
 #include "bu/log.h"
 #include "bu/str.h"
@@ -85,6 +86,10 @@ triangulate_array(ON_2dPointArray &on2dpts, int *verts_map, int **ffaces, int lo
 {
     int num_faces = 0;
 
+    if (!ffaces || !verts_map || on2dpts.Count() < 3)
+	return 0;
+    *ffaces = NULL;
+
     int *pt_ind = (int *)bu_calloc(on2dpts.Count(), sizeof(int), "pt_ind");
     point2d_t *verts2d = (point2d_t *)bu_calloc(on2dpts.Count(), sizeof(point2d_t), "bot verts");
     for (int i = 0; i < on2dpts.Count(); i++) {
@@ -117,7 +122,12 @@ triangulate_array(ON_2dPointArray &on2dpts, int *verts_map, int **ffaces, int lo
 	for (int i = 0; i < on2dpts.Count(); i++) verts_map[i] = vert_map[i];
     }
 
-    if (bg_poly_triangulate(ffaces, &num_faces, NULL, NULL, NULL, 0, (const point2d_t *)verts2d, on2dpts.Count(), TRI_EAR_CLIPPING)) {
+    if (bg_poly_triangulate(ffaces, &num_faces, NULL, NULL, NULL, 0,
+	    (const point2d_t *)verts2d, on2dpts.Count(), TRI_EAR_CLIPPING)) {
+	if (*ffaces) {
+	    bu_free(*ffaces, "failed polygon triangulation");
+	    *ffaces = NULL;
+	}
 	bu_free(verts2d, "free verts2d");
 	bu_free(pt_ind, "free verts2d");
 	return 0;
@@ -141,10 +151,13 @@ int
 triangulate_array_with_holes(ON_2dPointArray &on2dpts, int *verts_map, int loop_cnt, int *loop_starts, int **ffaces, const ON_Brep *UNUSED(brep))
 {
     int ccw;
-    int num_faces;
+    int num_faces = 0;
 
     // Only use this to triangulate loops with holes.
-    if (loop_cnt <= 1) return -1;
+    if (!ffaces || !verts_map || !loop_starts || loop_cnt <= 1 ||
+	on2dpts.Count() < 3)
+	return 0;
+    *ffaces = NULL;
 
     point2d_t *verts2d = (point2d_t *)bu_calloc(on2dpts.Count(), sizeof(point2d_t), "bot verts");
     for (int i = 0; i < on2dpts.Count(); i++) {
@@ -177,46 +190,58 @@ triangulate_array_with_holes(ON_2dPointArray &on2dpts, int *verts_map, int loop_
     }
 
     // Now, holes
-    std::vector<int *> holes_arrays;
-    std::vector<int> holes_npts;
-    size_t nholes = loop_cnt - 1;
+    std::vector<std::vector<int>> hole_indices;
+    std::vector<size_t> hole_sizes;
     for (int i = 1; i < loop_cnt; i++) {
 	size_t array_start = loop_starts[i];
 	size_t array_end = (i == loop_cnt - 1) ? on2dpts.Count() : loop_starts[i + 1];
+	if (array_end <= array_start || array_end > (size_t)on2dpts.Count()) {
+	    bu_free(verts2d, "free verts2d");
+	    bu_free(outer_pt_ind, "free outer point indices");
+	    return 0;
+	}
 	size_t nhole_pts = array_end - array_start;
-	int *holes_array = (int *)bu_calloc(nhole_pts, sizeof(int), "hole array");
-	for (unsigned int j = 0; j < nhole_pts; j++) { holes_array[j] = array_start + j; }
-	ccw = bg_polygon_direction(nhole_pts, verts2d, holes_array);
+	std::vector<int> hole(nhole_pts);
+	for (size_t j = 0; j < nhole_pts; j++)
+	    hole[j] = (int)(array_start + j);
+	ccw = bg_polygon_direction(nhole_pts, verts2d, hole.data());
 	if (ccw == 0) {
-	    //bu_log("inner loop is degenerate - skip\n");
-	    bu_free(holes_array, "free holes array");
-	    nholes--;
-	    continue;
+	    bu_free(verts2d, "free verts2d");
+	    bu_free(outer_pt_ind, "free outer point indices");
+	    return 0;
 	}
 	if (ccw == BG_CCW) {
-	    for (unsigned int j = array_end - 1; j >= array_start; j--) {
+	    for (size_t j = array_end; j-- > array_start;) {
 		int d = array_end - 1 - j;
-		V2MOVE(verts2d[d], on2dpts[j]);
+		V2MOVE(verts2d[array_start + d], on2dpts[j]);
 	    }
 	    std::vector<int> vert_map;
 	    for (unsigned int j = array_start; j < array_end ; j++) vert_map.push_back(verts_map[j]);
 	    std::reverse(vert_map.begin(), vert_map.end());
-	    for (unsigned int j = 0; j <= array_end - array_start; j++) verts_map[array_start + j] = vert_map[j];
+	    for (size_t j = 0; j < array_end - array_start; j++)
+		verts_map[array_start + j] = vert_map[j];
 
 	    //bu_log("flip inner loop\n");
 	}
-	holes_arrays.push_back(holes_array);
-	holes_npts.push_back(nhole_pts);
+	hole_indices.push_back(std::move(hole));
+	hole_sizes.push_back(nhole_pts);
     }
 
-    int **h_arrays = (int **)bu_calloc(holes_arrays.size(), sizeof(int *), "holes array");
-    size_t *h_npts = (size_t *)bu_calloc(holes_npts.size(), sizeof(size_t), "hole size array");
-    for (unsigned int i = 0; i < holes_arrays.size(); i++) {
-	h_arrays[i] = holes_arrays[i];
-	h_npts[i] = holes_npts[i];
-    }
+    std::vector<const int *> holes;
+    for (const std::vector<int> &hole : hole_indices)
+	holes.push_back(hole.data());
 
-    bg_nested_poly_triangulate(ffaces, &num_faces, NULL, NULL, outer_pt_ind, outer_npts, (const int **)h_arrays, h_npts, nholes, NULL, 0, (const point2d_t *)verts2d, on2dpts.Count(), TRI_EAR_CLIPPING);
+    if (bg_nested_poly_triangulate(ffaces, &num_faces, NULL, NULL,
+	    outer_pt_ind, outer_npts, holes.data(), hole_sizes.data(),
+	    holes.size(),
+	    NULL, 0, (const point2d_t *)verts2d, on2dpts.Count(),
+	    TRI_EAR_CLIPPING)) {
+	if (*ffaces) {
+	    bu_free(*ffaces, "failed nested polygon triangulation");
+	    *ffaces = NULL;
+	}
+	num_faces = 0;
+    }
 
     // fix up vertex indices
     for (int i = 0; i < num_faces*3; i++) {
@@ -225,61 +250,91 @@ triangulate_array_with_holes(ON_2dPointArray &on2dpts, int *verts_map, int loop_
     }
 
     bu_free(verts2d, "free verts2d");
+    bu_free(outer_pt_ind, "free outer point indices");
 
     return num_faces;
 }
 
 
 /* TODO -rename to planar_polygon_tri */
+static bool
+append_loop_vertices(const ON_Brep *brep, const ON_BrepLoop *loop,
+    const std::set<int> &ignored_verts, ON_2dPointArray &points,
+    std::vector<int> &vertex_indices)
+{
+    if (!brep || !loop)
+	return false;
+
+    const int point_start = points.Count();
+    for (int trim_pos = 0; trim_pos < loop->m_ti.Count(); ++trim_pos) {
+	const int trim_index = loop->m_ti[trim_pos];
+	if (trim_index < 0 || trim_index >= brep->m_T.Count())
+	    return false;
+
+	const ON_BrepTrim &trim = brep->m_T[trim_index];
+	/* Singular trims collapse to one 3D vertex and intentionally have no
+	 * edge.  They add no boundary segment to the polygon. */
+	if (trim.m_type == ON_BrepTrim::singular)
+	    continue;
+
+	const int vertex_index = trim.m_vi[1];
+	if (vertex_index < 0 || vertex_index >= brep->m_V.Count())
+	    return false;
+	if (ignored_verts.find(vertex_index) != ignored_verts.end())
+	    continue;
+
+	const ON_Curve *trim_curve = trim.TrimCurveOf();
+	if (!trim_curve)
+	    return false;
+	const ON_2dPoint point = trim_curve->PointAt(trim_curve->Domain().Max());
+	if (!point.IsValid())
+	    return false;
+
+	points.Append(point);
+	vertex_indices.push_back(vertex_index);
+    }
+
+    return points.Count() - point_start >= 3;
+}
+
+
 int
 subbrep_polygon_tri(struct bu_vls *UNUSED(msgs), struct subbrep_island_data *data, int *loops, int loop_cnt, int *rev_status, int **ffaces)
 {
+    if (ffaces)
+	*ffaces = NULL;
+    if (rev_status)
+	*rev_status = 0;
+
+    if (!data || !data->brep || !loops || loop_cnt < 1 || !rev_status ||
+	!ffaces)
+	return 0;
+
     const ON_Brep *brep = data->brep;
-    int num_faces;
+    int num_faces = 0;
 
     // Get ignored vertices reported from shoal building - this is where they'll matter
     std::set<int> ignored_verts;
     array_to_set(&ignored_verts, data->null_verts, data->null_vert_cnt);
 
-    /* Sanity check */
-    if (loop_cnt < 1 || !data || !loops || !ffaces) return 0;
-
     /* Only one loop is easier */
     if (loop_cnt == 1) {
+	if (loops[0] < 0 || loops[0] >= brep->m_L.Count())
+	    return 0;
+
 	ON_2dPointArray on2dpts;
 	const ON_BrepLoop *b_loop = &(brep->m_L[loops[0]]);
 	int loop_dir = 0;
 
-	/* We need to build a 2D vertex list for the triangulation, and as long
-	 * as we make sure the vertex mapping accounts for flipped trims in 3D,
-	 * the point indices returned for the 2D triangulation will correspond
-	 * to the correct 3D points without any additional work.  In essence,
-	 * we use the fact that the BRep gives us a ready-made 2D point
-	 * parameterization to save some work.*/
+	/* Trim vertex 1 is the endpoint in loop order, independent of the
+	 * underlying edge direction.  Pairing it with the 2D trim endpoint
+	 * gives libbg indices that map directly back to BRep vertices. */
 	std::vector<int> vert_array;
-	for (int ti = 0; ti < b_loop->m_ti.Count(); ti++) {
-	    const ON_BrepTrim *trim = &(brep->m_T[b_loop->m_ti[ti]]);
-	    const ON_BrepEdge *edge = &(brep->m_E[trim->m_ei]);
-	    int vert_ind;
-	    if (trim->m_bRev3d) {
-		vert_ind = edge->Vertex(0)->m_vertex_index;
-	    } else {
-		vert_ind = edge->Vertex(1)->m_vertex_index;
-	    }
-	    if (ignored_verts.find(vert_ind) == ignored_verts.end()) {
-		const ON_Curve *trim_curve = trim->TrimCurveOf();
-		ON_2dPoint cp = trim_curve->PointAt(trim_curve->Domain().Max());
-		on2dpts.Append(cp);
-		vert_array.push_back(vert_ind);
-		//bu_log("%d vertex: %d\n", b_loop->m_loop_index, vert_ind);
-	    } else {
-		//bu_log("%d vertex %d ignored - need to check if loop dir changed\n", b_loop->m_loop_index, vert_ind);
-		loop_dir = brep->LoopDirection(brep->m_L[b_loop->m_loop_index]);
-	    }
-	}
-
-	// Degenerate - no triangulation
-	if (vert_array.empty()) return 0;
+	if (!append_loop_vertices(brep, b_loop, ignored_verts, on2dpts,
+		vert_array))
+	    return 0;
+	if ((int)vert_array.size() < b_loop->m_ti.Count())
+	    loop_dir = brep->LoopDirection(*b_loop);
 
 	int *vert_map = (int *)bu_calloc(vert_array.size(), sizeof(int), "vertex map");
 	for (unsigned int i = 0; i < vert_array.size(); i++) {
@@ -287,6 +342,7 @@ subbrep_polygon_tri(struct bu_vls *UNUSED(msgs), struct subbrep_island_data *dat
 	}
 
 	num_faces = triangulate_array(on2dpts, vert_map, ffaces, loop_dir, rev_status);
+	bu_free(vert_map, "free vertex map");
 
     } else {
 
@@ -295,48 +351,48 @@ subbrep_polygon_tri(struct bu_vls *UNUSED(msgs), struct subbrep_island_data *dat
 	 * islands. */
 	ON_2dPointArray on2dpts;
 	std::vector<int> vert_array;
-	int *loop_starts = (int *)bu_calloc(loop_cnt, sizeof(int), "start of loop indices");
 	// Ensure the outer loop is first
 	std::vector<int> ordered_loops;
-	int outer_loop = brep->m_L[loops[0]].Face()->OuterLoop()->m_loop_index;
+	std::set<int> input_loops;
+	const ON_BrepFace *face = NULL;
+	for (int i = 0; i < loop_cnt; ++i) {
+	    if (loops[i] < 0 || loops[i] >= brep->m_L.Count())
+		return 0;
+	    const ON_BrepFace *loop_face = brep->m_L[loops[i]].Face();
+	    if (!loop_face || (face && face != loop_face))
+		return 0;
+	    face = loop_face;
+	    input_loops.insert(loops[i]);
+	}
+	const ON_BrepLoop *outer = face ? face->OuterLoop() : NULL;
+	if (!outer || input_loops.find(outer->m_loop_index) == input_loops.end())
+	    return 0;
+	int outer_loop = outer->m_loop_index;
 	ordered_loops.push_back(outer_loop);
 	for (int i = 0; i < loop_cnt; i++) {
-	    if (brep->m_L[loops[i]].m_loop_index != outer_loop)
-		ordered_loops.push_back(brep->m_L[loops[i]].m_loop_index);
+	    if (loops[i] != outer_loop)
+		ordered_loops.push_back(loops[i]);
 	}
+	if ((int)ordered_loops.size() != loop_cnt)
+	    return 0;
+
+	std::vector<int> loop_starts(loop_cnt);
 	for (int i = 0; i < loop_cnt; i++) {
 	    const ON_BrepLoop *b_loop = &(brep->m_L[ordered_loops[i]]);
 	    loop_starts[i] = on2dpts.Count();
-	    for (int ti = 0; ti < b_loop->m_ti.Count(); ti++) {
-		const ON_BrepTrim *trim = &(brep->m_T[b_loop->m_ti[ti]]);
-		const ON_BrepEdge *edge = &(brep->m_E[trim->m_ei]);
-		int vert_ind;
-		if (trim->m_bRev3d) {
-		    vert_ind = edge->Vertex(0)->m_vertex_index;
-		} else {
-		    vert_ind = edge->Vertex(1)->m_vertex_index;
-		}
-		if (ignored_verts.find(vert_ind) == ignored_verts.end()) {
-		    const ON_Curve *trim_curve = trim->TrimCurveOf();
-		    ON_2dPoint cp = trim_curve->PointAt(trim_curve->Domain().Max());
-		    on2dpts.Append(cp);
-		    vert_array.push_back(vert_ind);
-		    //bu_log("%d vertex: %d\n", b_loop->m_loop_index, vert_ind);
-		} else {
-		    //bu_log("%d vertex %d ignored\n", b_loop->m_loop_index, vert_ind);
-		}
-	    }
+	    if (!append_loop_vertices(brep, b_loop, ignored_verts, on2dpts,
+		    vert_array))
+		return 0;
 	}
-
-	// Degenerate - no triangulation
-	if (vert_array.empty()) return 0;
 
 	int *vert_map = (int *)bu_calloc(vert_array.size(), sizeof(int), "vertex map");
 	for (unsigned int i = 0; i < vert_array.size(); i++) {
 	    vert_map[i] = vert_array[i];
 	}
 
-	num_faces = triangulate_array_with_holes(on2dpts, vert_map, loop_cnt, loop_starts, ffaces, brep);
+	num_faces = triangulate_array_with_holes(on2dpts, vert_map, loop_cnt,
+	    loop_starts.data(), ffaces, brep);
+	bu_free(vert_map, "free vertex map");
     }
     return num_faces;
 }
@@ -533,6 +589,8 @@ negative_polygon(struct bu_vls *UNUSED(msgs), struct csg_object_params *data)
     ON_3dVector v1 = tp2 - tp1;
     ON_3dVector v2 = tp3 - tp1;
     ON_3dVector triangle_normal = ON_CrossProduct(v1, v2);
+    if (!triangle_normal.Unitize())
+	return 0;
     ON_3dPoint origin_pnt = (tp1 + tp2 + tp3) / 3;
 
     // Scale bounding box to make sure corners are away from the volume
@@ -667,7 +725,8 @@ arbn_nucleus_degeneracy(struct subbrep_island_data *data, std::set<int> *planar_
 
 
 bool
-brep_csg_closed_triangle_mesh(const int *faces, size_t face_count)
+brep_csg_closed_triangle_mesh(const int *faces, size_t face_count,
+    const ON_Brep *brep)
 {
     if (!faces || face_count == 0)
 	return false;
@@ -682,6 +741,21 @@ brep_csg_closed_triangle_mesh(const int *faces, size_t face_count)
 	if (vertices[0] == vertices[1] || vertices[1] == vertices[2] ||
 		vertices[2] == vertices[0])
 	    return false;
+	if (brep) {
+	    for (size_t vertex_offset = 0; vertex_offset < 3;
+		    ++vertex_offset)
+		if (vertices[vertex_offset] < 0 ||
+			vertices[vertex_offset] >= brep->m_V.Count())
+		    return false;
+	    const ON_3dPoint first = brep->m_V[vertices[0]].Point();
+	    const ON_3dVector first_edge =
+		brep->m_V[vertices[1]].Point() - first;
+	    const ON_3dVector second_edge =
+		brep->m_V[vertices[2]].Point() - first;
+	    if (ON_CrossProduct(first_edge, second_edge).IsTiny(
+		    ON_ZERO_TOLERANCE))
+		return false;
+	}
 	for (size_t edge_index = 0; edge_index < 3; ++edge_index) {
 	    const int first = vertices[edge_index];
 	    const int second = vertices[(edge_index + 1) % 3];
@@ -762,6 +836,8 @@ island_nucleus(struct bu_vls *msgs, struct subbrep_island_data *data)
 	set_to_array(&f_loops, &f_lcnt, &active_loops);
 	int *faces;
 	int face_cnt = subbrep_polygon_tri(msgs, data, f_loops, f_lcnt, &loop_rev, &faces);
+	if (f_loops)
+	    bu_free(f_loops, "active planar face loops");
 	if (loop_rev) negative_nucleus++;
 	// If the face is flipped, flip the triangles and the plane so their normals are correct
 	if ((face->m_bRev && !loop_rev) || (!face->m_bRev && loop_rev)) {
@@ -796,7 +872,6 @@ island_nucleus(struct bu_vls *msgs, struct subbrep_island_data *data)
 	    planes.Append(p);
 	}
     }
-
     // Second, deal with non-planar shoals.
     for (size_t i = 0; i < BU_PTBL_LEN(data->island_children); i++) {
 	struct subbrep_shoal_data *d = (struct subbrep_shoal_data *)BU_PTBL_GET(data->island_children, i);
@@ -819,7 +894,11 @@ island_nucleus(struct bu_vls *msgs, struct subbrep_island_data *data)
 	    }
 	}
     }
-    if (planes.Count() < 4) goto degenerate;
+    if (planes.Count() < 4) {
+	for (int *face_array : face_arrays)
+	    bu_free(face_array, "degenerate planar nucleus face array");
+	goto degenerate;
+    }
 
     // Third, generate compact vertex list for csg params and create the final
     // vertex array for the w
@@ -831,7 +910,7 @@ island_nucleus(struct bu_vls *msgs, struct subbrep_island_data *data)
 	bu_free(fa, "planar nucleus face array");
     }
     if (!brep_csg_closed_triangle_mesh(all_faces.data(),
-	    all_faces.size() / 3)) {
+	    all_faces.size() / 3, brep)) {
 	if (msgs) {
 	    bu_vls_printf(msgs, "Planar nucleus is not a closed two-manifold; "
 		"retaining exact island BRep\n");
@@ -853,7 +932,6 @@ island_nucleus(struct bu_vls *msgs, struct subbrep_island_data *data)
 	}
 	return 0;
     }
-
     // Allocate and initialize nucleus
     BU_GET(data->nucleus, struct subbrep_shoal_data);
     subbrep_shoal_init(data->nucleus, data);
@@ -885,8 +963,6 @@ island_nucleus(struct bu_vls *msgs, struct subbrep_island_data *data)
     for (unsigned int i = 0; i < all_faces.size(); i++) {
 	data->nucleus->params->csg_faces[i] = vert_map.find(all_faces[i])->second;
     }
-
-
     // Check whether the polyhedron nucleus is degenerate
     seed_plane = planes[0];
     parallel_planes++;
@@ -897,7 +973,14 @@ island_nucleus(struct bu_vls *msgs, struct subbrep_island_data *data)
 
 
     // Test for a negative polyhedron - if negative, handle accordingly
-    if (negative_polygon(msgs, data->nucleus->params) == -1) {
+    const int polygon_sign = negative_polygon(msgs, data->nucleus->params);
+    if (!polygon_sign) {
+	subbrep_shoal_free(data->nucleus);
+	BU_PUT(data->nucleus, struct subbrep_shoal_data);
+	data->nucleus = NULL;
+	return 0;
+    }
+    if (polygon_sign == -1) {
 	data->nucleus->params->negative = -1;
 	data->nucleus->params->bool_op = '-';
 	// Flip triangles and planes so the resulting BoT/arbn is a positive
@@ -994,6 +1077,14 @@ degenerate:
     // If the polyhedron nucleus is degenerate, one of the shoals is the nucleus.
     //
     // First, check whether the shoal negative/positive flags are the same.
+    if (BU_PTBL_LEN(data->island_children) == 0) {
+	if (data->nucleus) {
+	    subbrep_shoal_free(data->nucleus);
+	    BU_PUT(data->nucleus, struct subbrep_shoal_data);
+	    data->nucleus = NULL;
+	}
+	return 0;
+    }
     int shoal_same_status = 1;
     struct subbrep_shoal_data *cn = (struct subbrep_shoal_data *)BU_PTBL_GET(data->island_children, 0);
     for (size_t i = 1; i < BU_PTBL_LEN(data->island_children); i++) {

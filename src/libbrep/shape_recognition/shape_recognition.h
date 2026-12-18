@@ -187,7 +187,10 @@ void subbrep_bbox(struct subbrep_island_data *obj);
 
 void convex_plane_usage(ON_SimpleArray<ON_Plane> *planes, int **pu);
 extern BREP_EXPORT bool brep_csg_closed_triangle_mesh(const int *faces,
-    size_t face_count);
+    size_t face_count, const ON_Brep *brep = NULL);
+extern BREP_EXPORT int subbrep_polygon_tri(struct bu_vls *msgs,
+    struct subbrep_island_data *data, int *loops, int loop_count,
+    int *reverse_status, int **faces);
 int island_nucleus(struct bu_vls *msgs, struct subbrep_island_data *data);
 
 int subbrep_brep_boolean(struct subbrep_island_data *data);
