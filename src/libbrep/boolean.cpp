@@ -40,6 +40,7 @@
 #include <map>
 #include <tuple>
 #include <sstream>
+#include <string>
 
 #include "bio.h"
 
@@ -41438,6 +41439,64 @@ measure_boolean_trim_endpoint_tolerance(
 }
 
 
+// Several repairs and retries can measure the same curved trims on
+// different copies of the shell. Neither indices nor object addresses
+// survive compaction. Compare the full geometry records, including
+// parameterizations, instead of relying on a checksum or a source tag.
+class BooleanTrimMeasurements {
+    std::map<std::string, ON_2dPoint> bounds;
+    size_t remaining;
+    BooleanTrimMeasurements *previous;
+
+public:
+    static thread_local BooleanTrimMeasurements *active;
+
+    explicit BooleanTrimMeasurements(const ON_Brep &first, const ON_Brep &second)
+	: remaining(static_cast<size_t>(first.SizeOf()) + second.SizeOf()), previous(active)
+    {
+	active = this;
+    }
+
+    ~BooleanTrimMeasurements() { active = previous; }
+
+    bool Find(const ON_Surface &surface, const ON_Curve &curve, const ON_Curve &edge,
+	double tolerance, double u, double v, std::string &key, ON_BrepTrim &trim) const
+    {
+	const bool polyline = ON_PolylineCurve::Cast(&edge) != nullptr;
+	if (!ON_NurbsSurface::Cast(&surface) || !ON_NurbsCurve::Cast(&curve) ||
+	    (!polyline && !ON_NurbsCurve::Cast(&edge)))
+	    return false;
+
+	// Write just the native geometry to a growable memory buffer in
+	// the current format. A failed write leaves the key empty and
+	// falls through to the ordinary measurement.
+	ON_Write3dmBufferArchive archive(0, 0, 0, ON::Version());
+	if (!archive.WriteBool(polyline) || !archive.WriteDouble(tolerance) ||
+	    !archive.WriteDouble(u) || !archive.WriteDouble(v) ||
+	    !curve.Write(archive) || !edge.Write(archive) || !surface.Write(archive))
+	    return false;
+	key.assign(static_cast<const char *>(archive.Buffer()), archive.SizeOfArchive());
+	const auto found = bounds.find(key);
+	if (found == bounds.end())
+	    return false;
+	trim.m_tolerance[0] = found->second.x;
+	trim.m_tolerance[1] = found->second.y;
+	return true;
+    }
+
+    void Record(std::string key, const ON_BrepTrim &trim)
+    {
+	// Bound retained key storage by the size of the two input solids.
+	if (key.empty() || key.size() > remaining)
+	    return;
+	remaining -= key.size();
+	bounds.emplace(std::move(key), ON_2dPoint(trim.m_tolerance[0], trim.m_tolerance[1]));
+    }
+};
+
+thread_local BooleanTrimMeasurements *BooleanTrimMeasurements::active = nullptr;
+
+
 static bool
 set_boolean_trim_tolerance(
     ON_BrepTrim &trim,
@@ -41482,6 +41541,8 @@ set_boolean_trim_tolerance(
 	return false;
     }
 
+    std::string key;
+    auto *measurements = BooleanTrimMeasurements::active;
     if (trim.m_type != ON_BrepTrim::singular) {
 	const ON_Curve *edge_curve = trim.EdgeCurveOf();
 	const ON_BrepEdge *edge = trim.Edge();
@@ -41504,9 +41565,14 @@ set_boolean_trim_tolerance(
 	    return true;
 	}
 
-	BooleanCurveProjection projection(*trim_curve);
 	const double projection_tolerance = std::max(edge->m_tolerance,
 	    BREP_EDGE_MISS_TOLERANCE);
+	// Endpoints depend on the current vertices. Always check them
+	// first and include their residuals in the interior sample key.
+	if (measurements && measurements->Find(*surface, *trim_curve, *edge_curve,
+		projection_tolerance, maximum_u_distance, maximum_v_distance, key, trim))
+	    return true;
+	BooleanCurveProjection projection(*trim_curve);
 	// Adjacent edge samples usually project to the same surface patch.
 	// A seed is only a shortcut for a same-point hit in the native
 	// domain. Keep the full search across seams and for offset edges.
@@ -41548,6 +41614,8 @@ set_boolean_trim_tolerance(
 
     trim.m_tolerance[0] = boolean_measured_tolerance(maximum_u_distance);
     trim.m_tolerance[1] = boolean_measured_tolerance(maximum_v_distance);
+    if (measurements)
+	measurements->Record(std::move(key), trim);
     return true;
 }
 
@@ -45807,6 +45875,7 @@ boolean_in_order(ON_Brep *evaluated_brep, const ON_Brep *brep1,
 		"input B-Rep is invalid");
 	}
 
+	BooleanTrimMeasurements measurements(*brep1, *brep2);
 	// Intersecting a cut with its own boundary can exhaust the
 	// surface solver. Prefer the proven planar partition if it
 	// assembles cleanly, otherwise use the general evaluator.
