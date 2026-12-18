@@ -1788,6 +1788,15 @@ struct UnionMember {
 };
 
 
+// Keep the last successful split of a union until its neighbor has
+// joined. A retry can then change association without replaying the
+// prefix or losing the identities of its faces.
+struct UnionSplit {
+    std::unique_ptr<ON_Brep> prefix;
+    std::unique_ptr<ON_Brep> member;
+};
+
+
 static int
 conv_tree(
     ON_Brep **b,
@@ -1801,7 +1810,8 @@ conv_tree(
     fastf_t model_expansion,
     BooleanConversionState &state,
     int chain_op = OP_NOP,
-    const UnionMember *fixed_member = nullptr);
+    const UnionMember *fixed_member = nullptr,
+    UnionSplit *split = nullptr);
 
 
 /* A snapped ARB may also be reordered into its canonical storage.  Compare
@@ -3166,6 +3176,75 @@ contained_by_operand(const union tree *body, const union tree *mask)
 	default:
 	    return false;
     }
+}
+
+
+// Further subtractions can shorten a shared wall without removing
+// the common mask from the expression.
+static bool
+shares_cut_wall(const union tree *body, const union tree *cut)
+{
+    while (cut && cut->tr_op == OP_SUBTRACT) {
+	if (contained_by_operand(body, cut->tr_b.tb_right))
+	    return true;
+	cut = cut->tr_b.tb_left;
+    }
+    return false;
+}
+
+
+// Try (P + A) + B first. If the prefix subdivided a shared wall,
+// join A and B on their original trims and attach the pair to P.
+// Keep this split available for another neighbor on the same wall.
+static int
+join_shared_wall(ON_Brep &result, const ON_Brep *left, const ON_Brep *right,
+    const std::string &path, const bn_tol *tol, BooleanConversionState &state,
+    bool contact, UnionSplit &previous, UnionSplit *split)
+{
+    BooleanConversionState trial(state);
+    const int original = evaluate_tree_boolean(&result, left, right,
+	BOOLEAN_UNION, path, tol, nullptr, state, contact);
+    if (!boolean_status_retryable(original))
+	return original;
+
+    trial.capture_failure_snapshot = false;
+    std::unique_ptr<ON_Brep> pair(ON_Brep::New());
+    int status = evaluate_tree_boolean(pair.get(), previous.member.get(),
+	right, BOOLEAN_UNION, path + ".S.R", tol, nullptr, trial);
+    ON_Brep candidate;
+    if (status == BREP_BOOLEAN_SUCCESS)
+	status = evaluate_tree_boolean(&candidate, previous.prefix.get(),
+	    pair.get(), BOOLEAN_UNION, path + ".S", tol, nullptr, trial);
+    if (status == BREP_BOOLEAN_SUCCESS) {
+	// A valid solid can still have trims sewn to the wrong endpoints.
+	// Neither association may introduce a gap and pass it off as
+	// inherited. Check both the last successful union and its parts.
+	auto before = boolean_trim_gaps(*left, right);
+	auto parts = boolean_trim_gaps(*previous.prefix, previous.member.get());
+	auto incoming = boolean_trim_gaps(*right);
+	const double roundoff = boolean_coordinate_roundoff_tolerance(candidate.BoundingBox());
+	for (const auto &gap : boolean_trim_gaps(candidate)) {
+	    if (!boolean_take_trim_gap(before, gap, roundoff) ||
+		(!boolean_take_trim_gap(parts, gap, roundoff) &&
+		 !boolean_take_trim_gap(incoming, gap, roundoff))) {
+		if (state.trace_boolean)
+		    bu_log("B-Rep Boolean reject path=%s.S trim=%d end=%d gap=%.17g\n",
+			path.c_str(), gap.trim, gap.end, gap.displacement.Length());
+		return original;
+	    }
+	}
+
+	result = candidate;
+	if (split) {
+	    split->prefix = std::move(previous.prefix);
+	    split->member = std::move(pair);
+	}
+    } else if (status != BREP_BOOLEAN_BUDGET_EXCEEDED) {
+	return original;
+    }
+    trial.capture_failure_snapshot = state.capture_failure_snapshot;
+    state = trial;
+    return status;
 }
 
 
@@ -4550,7 +4629,8 @@ conv_tree(
     fastf_t model_expansion,
     BooleanConversionState &state,
     int chain_op,
-    const UnionMember *fixed_member)
+    const UnionMember *fixed_member,
+    UnionSplit *split)
 {
     if (b == NULL || *b == NULL || t == NULL || dbip == NULL) {
 	record_tree_failure(state, RT_BREP_FAILURE_STAGE_TREE_STRUCTURE,
@@ -4637,6 +4717,7 @@ conv_tree(
     int ret = 0;
     bool retry_eligible = false;
     UnionMember retained;
+    UnionSplit previous;
     BooleanRegularizationBound right_bound = bound;
     enum rt_brep_failure_stage failure_stage = RT_BREP_FAILURE_STAGE_NONE;
     enum rt_brep_failure_reason failure_reason =
@@ -4922,9 +5003,15 @@ conv_tree(
 		}
 		const bool right_empty = ret == BREP_BOOLEAN_EMPTY;
 		old = left = ON_Brep::New();
+		const union tree *adjacent = t->tr_op == OP_UNION && !regularization &&
+		    !right_empty && t->tr_b.tb_left->tr_op == OP_UNION ?
+		    t->tr_b.tb_left->tr_b.tb_right : nullptr;
+		const bool shared = adjacent &&
+		    (shares_cut_wall(adjacent, t->tr_b.tb_right) ||
+		     shares_cut_wall(t->tr_b.tb_right, adjacent));
 		ret = conv_tree(&left, t->tr_b.tb_left, dbip, tol,
 		    regularization, bound, finite_context, tree_path + ".L",
-		    model_expansion, state, t->tr_op);
+		    model_expansion, state, t->tr_op, nullptr, shared ? &previous : nullptr);
 		if (ret < BREP_BOOLEAN_SUCCESS) {
 		    delete old;
 		    delete right;
@@ -4954,16 +5041,24 @@ conv_tree(
 			ZERO(state.maximum_transform_approximation) &&
 			(planar_contact_union(node.tb_left, node.tb_right, dbip, tol) ||
 			 planar_contact_union(node.tb_right, node.tb_left, dbip, tol));
+		    if (previous.prefix && ZERO(state.maximum_regularization))
+			ret = join_shared_wall(**b, left, right, tree_path, tol,
+			    state, contact, previous, split);
 		    // A displacement in the accumulated union can resolve
 		    // the contact on its own. Try it before moving the new
 		    // member as well, which would affect subsequent joins.
-		    if (!fixed_member || !fixed_member->solid ||
+		    else if (!fixed_member || !fixed_member->solid ||
 			!try_boolean_proxy(ret, **b,
 			    fixed_member->left ? fixed_member->solid.get() : left,
 			    fixed_member->left ? right : fixed_member->solid.get(),
 			    BOOLEAN_UNION, tree_path, tol, state, regularization))
 			ret = evaluate_tree_boolean(*b, left, right,
 			    BOOLEAN_UNION, tree_path, tol, regularization, state, contact);
+		    if (split && !split->prefix && ret == BREP_BOOLEAN_SUCCESS) {
+			split->prefix.reset(left);
+			split->member.reset(right);
+			left = right = nullptr;
+		    }
 		} else if (t->tr_op == OP_INTERSECT)
 		    ret = evaluate_tree_boolean(*b, left, right,
 			BOOLEAN_INTERSECT, tree_path, tol, regularization,

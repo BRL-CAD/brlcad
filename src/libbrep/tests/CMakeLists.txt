@@ -2056,6 +2056,15 @@ add_brep_boolean_success_case(
   --require-interval 8843.575,-90.86803,0,0,0,1,2148.928280475,2150.0004274973
 )
 
+# Joining the first wall to the support splits the panel contact.
+# The second wall needs the recovered pair before it meets the support.
+add_brep_boolean_success_case(
+  brep_boolean_return_clearance_joined brep_boolean_return_clearance joined.r
+  --require-faces 41 --require-trim-closure --check-trim-loops
+  --require-material-match --ray-tolerance 0.000005
+  TIMEOUT_SECONDS 120
+)
+
 # The recesses start on opposite sides of the bottom plane within
 # roundoff. Shoot along the step between their upper faces.
 add_brep_boolean_fixture(brep_boolean_planar_step)
