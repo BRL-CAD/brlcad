@@ -7972,15 +7972,20 @@ static bool circular_crossings(const ON_Surface *, const ON_Surface *,
     const ON_3dVector &, double, ON_2dPointArray &);
 
 
-// Use the original Bezier controls at the end of a quadratic
-// extrusion. Knot insertion can change the side on which two
+// Use the original Bezier controls where quadratic extrusion
+// profiles meet. Knot insertion can change the side on which two
 // nearly tangent curves leave a common ruling.
 struct RimArc {
     const ON_NurbsSurface &surface;
     int direction;
     int start;
 
-    int index(int i) const { return start ? start - i : i; }
+    int step;
+
+    int index(int i) const { return start + step * i; }
+    int count() const { return step < 0 ? start + 1 : surface.CVCount(direction) - start; }
+
+    RimArc reverse() const { return {surface, direction, start, -step}; }
 
     bool control(int i, const ON_3dVector &axis, ON_4dPoint &p) const
     {
@@ -8014,10 +8019,13 @@ struct RimArc {
 };
 
 
+enum class RimRoots { Unknown, SharedOnly, Pair };
+
+
 // Factor out the shared endpoint. One variation of sign in the
 // Bernstein coefficients of the quotient proves there is exactly
 // one more root on the open interval, and that it is simple.
-static bool
+static RimRoots
 second_rim_root(const ON_3dVector *basis, const ON_3dVector *bound,
     double error, double &root)
 {
@@ -8032,14 +8040,14 @@ second_rim_root(const ON_3dVector *basis, const ON_3dVector *bound,
     bool changed = false;
     for (int i = 1; i <= 4; ++i) {
 	if (!std::isfinite(coeff[i]) || !(std::fabs(coeff[i]) > error * magnitude[i]))
-	    return false;
+	    return RimRoots::Unknown;
 	if (sign * coeff[i] < 0.0)
 	    changed = true;
 	else if (changed)
-	    return false;
+	    return RimRoots::Unknown;
     }
     if (!changed)
-	return false;
+	return RimRoots::SharedOnly;
 
     // A distance tolerance could return the shared endpoint twice.
     double lo = 0.0, hi = 1.0;
@@ -8054,7 +8062,7 @@ second_rim_root(const ON_3dVector *basis, const ON_3dVector *bound,
 	    hi = t;
     }
     root = hi;
-    return true;
+    return RimRoots::Pair;
 }
 
 
@@ -8063,39 +8071,39 @@ second_rim_root(const ON_3dVector *basis, const ON_3dVector *bound,
 // Substitution of B in y^2 - 4xz therefore gives a quartic. Its
 // constant term vanishes at a shared end. Recover the corresponding
 // parameter t on A from y/(2x+y), then check both finite spans.
-static bool
-second_rim_crossing(const RimArc &a, const RimArc &b, const ON_3dVector &axis,
+static RimRoots
+rim_arc_crossings(const RimArc &a, const RimArc &b, const ON_3dVector &axis,
     double roundoff, ON_2dPoint &hit, int &orientation)
 {
     ON_4dPoint p[3], q[3];
-    if (!a.control(0, axis, p[0]) || !b.control(0, axis, q[0]))
-	return false;
+    if (b.count() != 3 || !a.control(0, axis, p[0]) || !b.control(0, axis, q[0]))
+	return RimRoots::Unknown;
     const ON_3dPoint origin(p[0]);
     if (!ON_CrossProduct(axis, rim_offset(origin, p[0])).IsZero() ||
 	!ON_CrossProduct(axis, rim_offset(origin, q[0])).IsZero())
-	return false;
+	return RimRoots::Unknown;
 
     if (!a.bezier() || !b.bezier())
-	return false;
+	return RimRoots::Unknown;
     for (int i : {1, 2})
 	if (!a.control(i, axis, p[i]) || !b.control(i, axis, q[i]))
-	    return false;
+	    return RimRoots::Unknown;
 
     // B is a single span. Exclude the rest of A by separating its
     // projected control hull from all three controls of B.
-    const int count = a.surface.CVCount(a.direction);
+    const int count = a.count();
     if (count > 3) {
 	ON_3dVector chord = rim_offset(origin, p[2]);
 	chord -= (axis * chord) * axis;
 	if (!chord.Unitize())
-	    return false;
+	    return RimRoots::Unknown;
 	double limit = 0.0;
 	for (const auto &c : q)
 	    limit = std::max(limit, rim_offset(origin, c) * chord / c.w);
 	for (int i = 2; i < count; ++i) {
 	    ON_4dPoint c;
 	    if (!a.control(i, axis, c) || !(rim_offset(origin, c) * chord / c.w > limit + roundoff))
-		return false;
+		return RimRoots::Unknown;
 	}
     }
 
@@ -8115,7 +8123,7 @@ second_rim_crossing(const RimArc &a, const RimArc &b, const ON_3dVector &axis,
     double scale;
     const double d = det(u, v, scale);
     if (!(std::fabs(d) > error * scale))
-	return false;
+	return RimRoots::Unknown;
     ON_3dVector basis[3], bound[3];
     basis[0].Set(d * q[0].w / p[0].w, 0.0, 0.0);
     bound[0].Set(scale * q[0].w / p[0].w, 0.0, 0.0);
@@ -8131,26 +8139,67 @@ second_rim_crossing(const RimArc &a, const RimArc &b, const ON_3dVector &axis,
 	    m *= 2.0;
 	}
     }
-    double root;
-    if (!second_rim_root(basis, bound, error, root))
-	return false;
-    const double s = 1.0 - root;
-    const ON_3dVector c = s*s*basis[0] + s*root*basis[1] + root*root*basis[2];
-    const double t = c.y / (2.0 * c.x + c.y);
-    hit.Set(a.span().ParameterAt(t), b.span().ParameterAt(root));
-    if (!a.span().Includes(hit.x, true) || !b.span().Includes(hit.y, true))
-	return false;
-
     // The determinant of the two profile tangents gives the sign
     // of normal B cross normal A along the ruling. Evaluating the
     // normals independently can lose this sign. The second simple
     // crossing has the opposite orientation.
     orientation = basis[1].z < 0.0 ? 1 : -1;
-    if ((a.start != 0) != (b.start != 0))
+    if (a.step != b.step)
 	orientation = -orientation;
     if (a.direction != b.direction)
 	orientation = -orientation;
-    return true;
+
+    double root;
+    const RimRoots roots = second_rim_root(basis, bound, error, root);
+    if (roots != RimRoots::Pair)
+	return roots;
+    const double s = 1.0 - root;
+    const ON_3dVector c = s*s*basis[0] + s*root*basis[1] + root*root*basis[2];
+    const double t = c.y / (2.0 * c.x + c.y);
+    hit.Set(a.span().ParameterAt(t), b.span().ParameterAt(root));
+    if (!a.span().Includes(hit.x, true) || !b.span().Includes(hit.y, true))
+	return RimRoots::Unknown;
+
+    return RimRoots::Pair;
+}
+
+
+// At an interior knot both profiles continue. A plane through the
+// shared ruling must separate the two pairs of half profiles. Positive
+// weights then exclude all crossings between opposite halves.
+static bool
+isolated_rim_pair(const RimArc &a, const RimArc &b, const ON_3dVector &axis,
+    double roundoff, int orientation)
+{
+    ON_4dPoint p, q;
+    if (!a.control(0, axis, p) || !a.control(1, axis, q))
+	return false;
+    const ON_3dPoint origin(p);
+    ON_3dVector dir = rim_offset(origin, q);
+    dir -= (dir * axis) * axis;
+    if (!dir.Unitize())
+	return false;
+    const auto positive = [&](const RimArc &arc, const ON_3dVector &normal) {
+	for (int i = 1; i < arc.count(); ++i) {
+	    ON_4dPoint c;
+	    if (!arc.control(i, axis, c) ||
+		!(RimSeparator::project(rim_offset(origin, c), normal, false) > roundoff * c.w))
+		return false;
+	}
+	return true;
+    };
+    if (!positive(a, dir) || !positive(b, dir) ||
+	!positive(a.reverse(), -dir) || !positive(b.reverse(), -dir))
+	return false;
+
+    // No other root on the far side, and the order of the two
+    // tangents must agree across the knot. A cusp can touch here.
+    ON_2dPoint unused;
+    int sign;
+    return (rim_arc_crossings(a.reverse(), b.reverse(), axis, roundoff, unused, sign) ==
+	RimRoots::SharedOnly && sign == orientation) ||
+	(rim_arc_crossings(b.reverse(), a.reverse(), axis, roundoff, unused, sign) ==
+	RimRoots::SharedOnly && sign == -orientation);
 }
 
 
@@ -8161,24 +8210,34 @@ rim_crossings(const ON_NurbsSurface &a, int u, const ON_NurbsSurface &b, int v,
     for (int swap : {0, 1}) {
 	const ON_NurbsSurface &x = swap ? b : a, &y = swap ? a : b;
 	const int dx = swap ? v : u, dy = swap ? u : v;
-	if (y.CVCount(dy) != 3)
+	// One half of Y must be a single Bezier span. Its shared
+	// knot is either the other end of Y or one span from an end.
+	const int nx = x.CVCount(dx), ny = y.CVCount(dy);
+	if (ny != 3 && (ny < 5 || nx < 5))
 	    continue;
-	for (int i : {0, x.CVCount(dx) - 1}) {
-	    for (int k : {0, 2}) {
-		const RimArc first{x, dx, i}, second{y, dy, k};
-		ON_2dPoint hit;
-		int orientation;
-		if (!second_rim_crossing(first, second, axis, roundoff, hit, orientation))
-		    continue;
-		ON_2dPoint start(first.span()[0], second.span()[0]);
-		if (swap) {
-		    std::swap(start.x, start.y);
-		    std::swap(hit.x, hit.y);
-		    orientation = -orientation;
+	for (int step : {-1, 1}) {
+	    const RimArc second{y, dy, step < 0 ? 2 : ny - 3, step};
+	    for (int sense : {-1, 1}) {
+		const int end = sense < 0 ? nx - 1 : 0;
+		const int begin = ny == 3 ? end : 2;
+		const int last = ny == 3 ? end : nx - 3;
+		for (int i = begin; i <= last; ++i) {
+		    const RimArc first{x, dx, i, sense};
+		    ON_2dPoint hit;
+		    int orientation;
+		    if (rim_arc_crossings(first, second, axis, roundoff, hit, orientation) != RimRoots::Pair ||
+			(ny != 3 && !isolated_rim_pair(first, second, axis, roundoff, orientation)))
+			continue;
+		    ON_2dPoint start(first.span()[0], second.span()[0]);
+		    if (swap) {
+			std::swap(start.x, start.y);
+			std::swap(hit.x, hit.y);
+			orientation = -orientation;
+		    }
+		    parameters.Append(start);
+		    parameters.Append(hit);
+		    return orientation;
 		}
-		parameters.Append(start);
-		parameters.Append(hit);
-		return orientation;
 	    }
 	}
     }

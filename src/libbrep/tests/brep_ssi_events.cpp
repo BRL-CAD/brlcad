@@ -3737,13 +3737,17 @@ quadratic_strip(ON_NurbsSurface &strip, const ON_3dPoint (&profile)[3],
 }
 
 
-// x = a*y^2 - b*y, 0 <= y <= 1, extruded along z.
+// x = a*y^2 - b*y, extruded along z. With an interior knot
+// extend the range from [0,1] to [-1,1] and split at y=0.
 static bool
-parabolic_strip(ON_NurbsSurface &strip, double a, double b)
+parabolic_strip(ON_NurbsSurface &strip, double a, double b, bool interior = false)
 {
-    const ON_3dPoint profile[] = {ON_3dPoint::Origin,
-	ON_3dPoint(-0.5 * b, 0.5, 0.0), ON_3dPoint(a - b, 1.0, 0.0)};
-    return quadratic_strip(strip, profile, ON_3dVector::ZAxis);
+    const double start = interior ? -1.0 : 0.0;
+    const double mid = (1.0 + start) / 2.0;
+    const ON_3dPoint profile[] = {ON_3dPoint(start * (a * start - b), start, 0.0),
+	ON_3dPoint(a * start - b * mid, mid, 0.0), ON_3dPoint(a - b, 1.0, 0.0)};
+    return quadratic_strip(strip, profile, ON_3dVector::ZAxis) &&
+	(!interior || strip.InsertKnot(0, 0.5, 2));
 }
 
 
@@ -3812,7 +3816,8 @@ check_ruling_pair(const ON_NurbsSurface &a, const ON_NurbsSurface &b, double gap
 	    const ON_Curve &line = *event.m_curve3d;
 	    const double y = line.PointAtStart().y;
 	    const bool rim = ZERO(y);
-	    if ((!rim && std::fabs(y - gap) > gap * ON_SQRT_EPSILON) ||
+	    if (line.Degree() != 1 || line.SpanCount() != 1 ||
+		(!rim && std::fabs(y - gap) > gap * ON_SQRT_EPSILON) ||
 		!oriented_ssi_event(event, first, second, line.Domain().Mid())) {
 		bu_log("Incorrect section beside common ruling at y=%.17g\n", y);
 		return false;
@@ -3865,6 +3870,29 @@ check_common_ruling()
     }
     if (!crossing.Reverse(1) || !crossing.Transpose() ||
 	!check_ruling_pair(broad, crossing, ON_SQRT_EPSILON))
+	return 1;
+
+    // The same pair of lines crosses at and just beside a double
+    // knot. The extra span lies beyond the end of the shorter strip.
+    if (!parabolic_strip(broad, 1, 0, true) ||
+	!parabolic_strip(crossing, 2, ON_SQRT_EPSILON, true) ||
+	!check_ruling_pair(broad, crossing, ON_SQRT_EPSILON) ||
+	!broad.InsertKnot(0, 0.25, 2) || !crossing.Trim(0, ON_Interval(0.4375, 1.0)) ||
+	!broad.Reverse(0) || !crossing.Transpose() ||
+	!check_ruling_pair(broad, crossing, ON_SQRT_EPSILON))
+	return 1;
+
+    // Straighten the negative half of the second parabola to
+    // x = -gap*y. There is now a third crossing at y = -gap.
+    const double gap = 0.25;
+    if (!parabolic_strip(broad, 1, 0, true) ||
+	!parabolic_strip(crossing, 2, gap, true))
+	return 1;
+    for (int i : {0, 1})
+	if (!crossing.SetCV(0, i, ON_3dPoint(gap, -1.0, i)))
+	    return 1;
+    ON_ClassArray<ON_SSX_EVENT> events;
+    if (!transverse_sections(&broad, &crossing, 3, false, events))
 	return 1;
     return 0;
 }
