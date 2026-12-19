@@ -2102,6 +2102,17 @@ add_brep_boolean_success_case(
   TIMEOUT_SECONDS 180
 )
 
+# A section follows a trim before crossing a 0.00003148 mm neck.
+# The two sides of the cut have different inner wall heights.
+add_brep_boolean_success_case(
+  brep_boolean_return_clearance_neck brep_boolean_return_clearance neck.r
+  --require-faces 102 --require-trim-closure --check-trim-loops
+  --require-material-match --ray-tolerance 0.000005
+  --require-interval 8843.5744,90.93599,2140,0,0,1,8.928048570479,10.000246983385
+  --require-interval 8843.5741,90.93599,2140,0,0,1,8.735979718648,10.000131031292
+  TIMEOUT_SECONDS 240
+)
+
 # A narrow return visits the same arrangement node twice. The
 # transition across the removed wall and the return must both survive.
 # Extending the adjacent cap moves the first hit by 0.00003052 mm.

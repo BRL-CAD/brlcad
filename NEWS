@@ -13,6 +13,7 @@ changes made.  See document footer for additional details.
 --- 202X-XX-XX  Release 7.48.0                                     ---
 ----------------------------------------------------------------------
 
+* retained short B-Rep cuts between distinct rim corners - Cliff Yapp
 * distinguished adjacent B-Rep wall seams in thin returns - Cliff Yapp
 * closed gaps between curved B-Rep walls and planar rims - Cliff Yapp
 * preserved B-Rep cuts crossing narrow planar walls - Cliff Yapp

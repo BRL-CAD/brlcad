@@ -12519,7 +12519,7 @@ short_crossing_location(const ON_3dPoint &start, const ON_2dPoint &midpoint,
     const ON_3dPoint first = tolerance.surface->PointAt(start.x, start.y);
     const ON_3dPoint last = tolerance.surface->PointAt(end.x, end.y);
     const double span = first.DistanceTo(last);
-    if (!(span > INTERSECTION_TOL &&
+    if (!(span > BOOLEAN_REFINED_TRIM_TOL &&
 	    span < boolean_loop_closure_tolerance(INTERSECTION_TOL)))
 	return CurvePoint::BOUNDARY;
 
@@ -12550,6 +12550,24 @@ short_crossing_location(const ON_3dPoint &start, const ON_2dPoint &midpoint,
     if (from < 0 || to < 0 || gap <= 1 || gap == loop.Count() - 1 ||
 	is_point_on_loop(midpoint, loop, side_tolerance))
 	return CurvePoint::BOUNDARY;
+
+    // A section can cross a narrow neck immediately after following
+    // the rim. Below the usual intersection tolerance require both
+    // incident trims at each corner to confirm the cut independently.
+    if (span <= INTERSECTION_TOL) {
+	const auto at_corner = [&](int i, const ON_3dPoint &uv, const ON_3dPoint &point) {
+	    const auto incoming = loop[(i + loop.Count() - 1) % loop.Count()]->PointAtEnd();
+	    const auto outgoing = loop[i]->PointAtStart();
+	    for (const auto &p : {incoming, outgoing}) {
+		if (!(p.DistanceTo(uv) <= ON_ZERO_TOLERANCE &&
+		    point.DistanceTo(boolean_surface_point_at(tolerance.surface, p)) <= BOOLEAN_REFINED_TRIM_TOL))
+		    return false;
+	    }
+	    return true;
+	};
+	if (!at_corner(from, start, first) || !at_corner(to, end, last))
+	    return CurvePoint::BOUNDARY;
+    }
 
     return point_loop_location(midpoint, loop, side_tolerance,
 	tolerance.surface) == INSIDE_OR_ON_LOOP ?
