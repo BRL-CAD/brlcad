@@ -74,6 +74,8 @@ The `.dplot.trims.csv` file records directed input curves and pairs
 of trim intersection events before node merging. Match its *loop*
 number to the arrangement in *loops*. Each positive event number
 identifies two rows with corresponding endpoints on sides 1 and 2.
+The last columns give the UV point tolerance, the curve parameter
+tolerance and the arc tolerance used to evaluate short spans.
 
 *loops* lists recorded arrangements and their local operations. A loop
 can be retried within one evaluation. *loop N* draws the directed edges
@@ -82,6 +84,8 @@ plane. Supply an edge index after *model* or *uv* to isolate one edge.
 Orange indicates selected edges and blue indicates rejected edges.
 The output includes source loop and curve, direction between nodes,
 coincidence group, paired edge and reason for each decision.
+Spans dropped after their endpoints merged appear after the active
+edges. Select one of these spans to inspect its original curve.
 
 *gap N edge reference* plots the distance from each model sample on
 _edge_ to the nearest segment of the sampled _reference_ edge. The

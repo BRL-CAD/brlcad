@@ -14345,15 +14345,19 @@ make_segments(
 	// could not be joined, removing this arc would open the loop.
 	const bool same_node = from.HasSameTopologyNode(to);
 	const CurveSegment::Extent extent = new_seg.Measure();
-	// Keep gaps between distinct nodes visible in the trace. Never
-	// put a failed extraction back into the working arrangement.
-	if (DebugPlot::current && !same_node && extent == CurveSegment::Extent::Missing) {
-	    omitted.emplace_back(new_seg);
-	    omitted.back().selection_reason = "curve extraction failed between distinct nodes";
-	}
-	if (extent == CurveSegment::Extent::Missing ||
-	    (same_node && extent == CurveSegment::Extent::Negligible))
+	// Retain the reason a span disappeared even when the two
+	// surviving sides look like a complete retrace.
+	const bool missing = extent == CurveSegment::Extent::Missing;
+	const bool collapsed = same_node && extent == CurveSegment::Extent::Negligible;
+	if (missing || collapsed) {
+	    if (DebugPlot::current && (!same_node || collapsed)) {
+		omitted.emplace_back(new_seg);
+		omitted.back().selection_reason = collapsed ?
+		    "short span collapsed at a shared node" :
+		    "curve extraction failed between distinct nodes";
+	    }
 	    continue;
+	}
 
 	if (same_node || (from.location == CurvePoint::BOUNDARY &&
 		to.location == CurvePoint::BOUNDARY))
@@ -16851,7 +16855,7 @@ plot_trim_events(DebugPlot &plot, const ON_CurveArray &first,
 	    << (data && data->source ? data->source->m_trim_index : -1) << ','
 	    << (data ? data->index : -1) << ',' << t0 << ',' << t1
 	    << ',' << a.x << ',' << a.y << ',' << b.x << ',' << b.y
-	    << ',' << tolerance.point << ',' << tolerance.curve_parameter << '\n';
+	    << ',' << tolerance.point << ',' << tolerance.curve_parameter << ',' << tolerance.arc << '\n';
     };
     for (const auto *loop : {&first, &second}) {
 	for (int i = 0; i < loop->Count(); ++i) {
@@ -16906,7 +16910,8 @@ plot_boolean_arrangement(const BooleanArrangement &arrangement,
 	    << index(edge.coincident_group) << " " << index(edge.paired_edge)
 	    << " " << edge.selection_reason << " (t " << segment.from.curve_t
 	    << " to curve " << segment.to.loop_index << " t " << segment.to.curve_t << ")\n";
-	if (i >= active)
+	// A collapsed span still has a curve that can be sampled.
+	if (i >= active && !segment.from.HasSameTopologyNode(segment.to))
 	    continue;
 	std::unique_ptr<ON_Curve> curve;
 	try {

@@ -960,6 +960,13 @@ The loop display shows whether any resulting edge survived selection.
 If several curves overlap the same interval on the other side, compare their endpoint separations and the intervening input curves with `point_tolerance` in UV.
 Compare parameter differences on the same curve with `parameter_tolerance`.
 
+If a closed cut appears to double back, inspect the edges marked `short span collapsed at a shared node`.
+These follow the active edges in the loop display and keep their directed samples.
+Check whether they once connected the two sides of the cut.
+When the loop has a surface, compare the lifted spans with `arc_tolerance` in model units.
+A short chord alone cannot establish that the whole curve fits within that tolerance.
+Compare the same cut across retries since the arc and point tolerances can change independently.
+
 ===== Checking a classification sample
 
 In `bool1.dplot.probes.csv`, select the same `face` and use the split piece number from the classification row's `group` as `piece`.
