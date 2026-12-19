@@ -32573,6 +32573,77 @@ boolean_complete_split(const TrimmedFace &original, const ON_SimpleArray<Trimmed
 }
 
 
+// A wall can meet the cutting plane along an existing edge between
+// two interior cuts. The wall has already excluded that edge. Leaving
+// its interval in the cutter joins the two cuts across the gap and
+// the curve linker can discard an entire arm at the next crossing.
+static void
+split_opposed_cap_sections(const CoplanarFacePair &pair,
+    const ON_SimpleArray<TrimmedFace *> &faces,
+    std::vector<ON_ClassArray<SSICurve> > &sections,
+    const ON_Brep *first, const ON_Brep *second, double roundoff)
+{
+    const int base = pair.m_face_index[0], cap = pair.m_face_index[1];
+    const ON_Surface *plane = faces[cap]->m_face->SurfaceOf();
+    if (!coplanar_faces_have_expected_orientation(*faces[base], *faces[cap], false) ||
+	!planar_surfaces_are_coplanar(faces[base]->m_face->SurfaceOf(), plane, roundoff))
+	return;
+
+    auto &cuts = sections[cap];
+    for (int i = cuts.Count() - 1; i >= 0; --i) {
+	const SSICurve &cut = cuts[i];
+	const auto *data = BooleanSectionData::Get(*cut.m_curve);
+	if (!data || data->span != ON_Interval(0.0, 1.0))
+	    continue;
+
+	// Boundary filtering emits the remaining intervals in parameter
+	// order. Transfer only internal gaps of this same shared section.
+	const auto &wall = sections[cut.m_peer_face_index];
+	const ON_Interval domain = cut.m_curve->Domain();
+	std::vector<ON_Interval> gaps;
+	double end = 0.0;
+	for (int j = 0; j < wall.Count(); ++j) {
+	    const auto *other = BooleanSectionData::Get(*wall[j].m_curve);
+	    if (!other || other->index != data->index)
+		continue;
+	    const ON_Interval gap(domain.ParameterAt(end), domain.ParameterAt(other->span.Min()));
+	    end = other->span.Max();
+	    if (!gap.IsIncreasing() || !domain.Includes(gap.Min(), true))
+		continue;
+
+	    // A different adjacent face can also clip this wall. Require
+	    // both mapped ends to identify the full common edge and check
+	    // the interior against its model curve.
+	    const ON_Line chord(boolean_surface_point_at(plane, cut.m_curve->PointAt(gap.Min())),
+		boolean_surface_point_at(plane, cut.m_curve->PointAt(gap.Max())));
+	    int index;
+	    const auto *edge = boolean_unique_shared_source_edge(first, second,
+		base, cut.m_peer_face_index, index, &chord, roundoff);
+	    if (!edge || edge->IsClosed())
+		continue;
+	    const ON_3dPoint a = edge->PointAtStart(), b = edge->PointAtEnd();
+	    const bool reverse = b.DistanceTo(chord.from) <= roundoff;
+	    if ((reverse ? b : a).DistanceTo(chord.from) > roundoff ||
+		(reverse ? a : b).DistanceTo(chord.to) > roundoff)
+		continue;
+	    std::unique_ptr<ON_Curve> rim(cut.m_curve->DuplicateCurve());
+	    if (rim && rim->Trim(gap) && boolean_parameter_curve_follows_edge(plane, rim.get(),
+		    *edge, reverse, INTERSECTION_TOL))
+		gaps.push_back(gap);
+	}
+	if (gaps.empty())
+	    continue;
+	ON_ClassArray<SSICurve> retained;
+	double uv, tolerance;
+	if (get_face_boundary_curve_tolerances(plane, cut.m_curve, uv, tolerance) &&
+	    append_nonboundary_ssi_subcurves(retained, cut, gaps, tolerance)) {
+	    cuts.Remove(i);
+	    cuts.Append(retained.Count(), retained.Array());
+	}
+    }
+}
+
+
 static void
 get_evaluated_faces(
     ON_ClassArray<ON_SimpleArray<TrimmedFace *> > &trimmed_faces,
@@ -32669,7 +32740,8 @@ get_evaluated_faces(
 
     const auto caps = collect_coplanar_cuts(original_faces, coplanar_pairs, operation);
 
-    // split the surfaces with the intersection curves
+    // Filter both sides before linking either one. A surviving interval
+    // on a wall also constrains the cut across an opposing cap.
     for (int i = 0; i < original_faces.Count(); i++) {
 	BooleanFailureFaceScope failure_face_scope(i);
 	TrimmedFace *first = original_faces[i];
@@ -32678,6 +32750,18 @@ get_evaluated_faces(
 	// A curve fully coincident with the trim boundary cannot partition a
 	// face.  Keeping it can link that boundary segment to an interior cut.
 	remove_face_boundary_ssi_curves(curves_array[i], *first);
+    }
+    if (operation == BOOLEAN_DIFF && !caps.candidates.empty()) {
+	const double roundoff = boolean_coordinate_roundoff_tolerance(model_bounds);
+	for (const auto *pair : caps.candidates) {
+	    BooleanFailureFaceScope failure_face_scope(pair->m_face_index[1]);
+	    split_opposed_cap_sections(*pair, original_faces, curves_array, brep1, brep2, roundoff);
+	}
+    }
+
+    for (int i = 0; i < original_faces.Count(); i++) {
+	BooleanFailureFaceScope failure_face_scope(i);
+	TrimmedFace *first = original_faces[i];
 	if (DebugPlot::current && first->m_face)
 	    plot_face_sections("retained", i, *first->m_face, curves_array[i]);
 	if (classification.m_exterior_faces.count(i))

@@ -3640,7 +3640,16 @@ endforeach()
 add_brep_boolean_success_case(
   annular_tapered brep_boolean_annular_cuts tapered.r
   TIMEOUT_SECONDS 180
-  --require-faces 30 --require-material-match --require-trim-closure --check-trim-loops
+  --require-faces 32 --require-material-match --require-trim-closure --check-trim-loops
+  --require-distinct-corners --ray-tolerance 0.000005
+)
+
+# Both walls meet the cutting plane on either side of the existing
+# notch. The second cut must also preserve the opposite end.
+add_brep_boolean_success_case(
+  annular_opposed brep_boolean_annular_cuts opposed.r
+  TIMEOUT_SECONDS 240
+  --require-faces 37 --require-material-match --require-trim-closure --check-trim-loops
   --require-distinct-corners --ray-tolerance 0.000005
 )
 
