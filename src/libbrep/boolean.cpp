@@ -11894,6 +11894,29 @@ link_curves(
     if (surface && tmp.Count() > 1 && boolean_arc_tolerance < INTERSECTION_TOL)
 	extract_planar_chords(out, tmp, *face, roundoff);
 
+    // Try separate crossings before linking across a narrow corner.
+    // Split the shorter chord first so the corner retains its own
+    // rim. Leave the refined pass free to try the connected path if
+    // the two partitions cannot be assembled with the other faces.
+    if (surface && rim && boolean_ssi_tolerance >= INTERSECTION_TOL &&
+	tmp.Count() == 2 && tmp[0].m_ssi_curves.Count() == 1 && tmp[1].m_ssi_curves.Count() == 1) {
+	const ON_Curve *a = tmp[0].m_ssi_curves[0].m_curve;
+	const ON_Curve *b = tmp[1].m_ssi_curves[0].m_curve;
+	AffinePlanarSurface map;
+	if (a && b && boolean_separate_rim_chords(*a, *b, *rim, *surface,
+		roundoff, BOOLEAN_REFINED_TRIM_TOL) &&
+	    affine_planar_surface_mapping(surface, map, roundoff)) {
+	    tmp[0].m_ends = tmp[1].m_ends = SectionEnds::DistinctSides;
+	    const auto length = [surface](const ON_Curve &cut) {
+		return boolean_surface_point_at(surface, cut.PointAtStart()).DistanceTo(
+		    boolean_surface_point_at(surface, cut.PointAtEnd()));
+	    };
+	    if (length(*a) > length(*b))
+		tmp.Swap(0, 1);
+	    return tmp;
+	}
+    }
+
     // A narrow strip can be planar to model precision while its
     // intersection traces are still curved in the surface chart.
     // Linking two complete crossings along the rim loses the strip
@@ -19281,7 +19304,7 @@ monotone_section_chain(const ON_ClassArray<SSICurve> &chain)
 }
 
 
-enum class BooleanFaceSplit { General, Chord, Step, Chain };
+enum class BooleanFaceSplit { General, Chord, Step, Partition };
 
 
 // The same chain can be tested against the original rim and then
@@ -19776,12 +19799,13 @@ split_face_into_loops(
 	clx_points[0].m_dir == IntersectPoint::IN_HIT &&
 	clx_points[1].m_dir == IntersectPoint::OUT_HIT) {
 	if (linked_geometry->Degree() == 1 && linked_geometry->SpanCount() == 1)
-	    split = BooleanFaceSplit::Chord;
+	    split = linked_curve.m_ends == SectionEnds::DistinctSides ?
+		BooleanFaceSplit::Partition : BooleanFaceSplit::Chord;
 	else if ((linked_curve.m_ssi_curves.Count() > 1 || linked_curve.m_ends == SectionEnds::DistinctSides) &&
 	    clx_points[0].m_pt.DistanceTo(linked_geometry->PointAtStart()) <= ON_ZERO_TOLERANCE &&
 	    clx_points[1].m_pt.DistanceTo(linked_geometry->PointAtEnd()) <= ON_ZERO_TOLERANCE &&
 	    monotone_section_chain(linked_curve.m_ssi_curves))
-	    split = BooleanFaceSplit::Chain;
+	    split = BooleanFaceSplit::Partition;
     }
 
     clx_points.Append(new_pts.Count(), new_pts.Array());
@@ -20149,7 +20173,7 @@ split_partitioned_face(ON_SimpleArray<TrimmedFace *> &pieces,
 	!pieces[0]->m_face->IsPlanar())
 	return false;
 
-    const bool require_chain = partition || cut.m_ssi_curves.Count() > 1;
+    const bool require_partition = partition || cut.m_ssi_curves.Count() > 1;
     const ON_Curve *curve = cut.m_ssi_curves[0].m_curve;
     if (!curve)
 	return false;
@@ -20192,7 +20216,7 @@ split_partitioned_face(ON_SimpleArray<TrimmedFace *> &pieces,
 	    }
 	    return found;
 	};
-	if (!require_chain && !connector && !junction(curve->PointAtStart()) && !junction(curve->PointAtEnd()))
+	if (!require_partition && !connector && !junction(curve->PointAtStart()) && !junction(curve->PointAtEnd()))
 	    continue;
 
 	LinkedCurve local(cut);
@@ -20200,7 +20224,7 @@ split_partitioned_face(ON_SimpleArray<TrimmedFace *> &pieces,
 	bool moved = false;
 	trace.piece = k;
 	auto loops = split_face_into_loops(&piece, local, split, moved, nullptr, trace);
-	if ((require_chain && split != BooleanFaceSplit::Chain) || !complementary_loops(loops)) {
+	if ((require_partition && split != BooleanFaceSplit::Partition) || !complementary_loops(loops)) {
 	    free_loops(loops);
 	    continue;
 	}
@@ -20375,7 +20399,7 @@ split_trimmed_face(
 	    const bool connector = origin && origin->index >= first_connector;
 	    // Intersecting the two complementary loops with their own
 	    // rim again can remove an entire section near a corner.
-	    const bool partition = !cutter && split == BooleanFaceSplit::Chain &&
+	    const bool partition = !cutter && split == BooleanFaceSplit::Partition &&
 		orig_face->m_face->IsPlanar() && complementary_loops(ssx_loops);
 	    if (!i && partition) {
 		partition_piece(out, 0, ssx_loops);

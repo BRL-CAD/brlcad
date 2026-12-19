@@ -471,4 +471,56 @@ boolean_crosses_rim(const ON_Curve &cut, const ON_SimpleArray<ON_Curve *> &rim,
 }
 
 
+// Two nearby ends on one rim can bound an exposed corner. Joining
+// them would turn an existing part of the rim into an interior cut.
+// Require distinct, noninterleaving chords on an affine face.
+inline bool
+boolean_separate_rim_chords(const ON_Curve &a, const ON_Curve &b,
+    const ON_SimpleArray<ON_Curve *> &rim, const ON_Surface &surface,
+    double roundoff, double trim_tolerance)
+{
+    if (a.Degree() != 1 || a.SpanCount() != 1 || b.Degree() != 1 || b.SpanCount() != 1)
+	return false;
+
+    const auto lift = [&](const ON_3dPoint &p) { return surface.PointAt(p.x, p.y); };
+    const ON_3dPoint first[] = {lift(a.PointAtStart()), lift(a.PointAtEnd())};
+    const ON_3dPoint second[] = {lift(b.PointAtStart()), lift(b.PointAtEnd())};
+    int i = -1, j = -1;
+    for (int u : {0, 1}) {
+	for (int v : {0, 1}) {
+	    const double gap = first[u].DistanceTo(second[v]);
+	    if (gap > INTERSECTION_TOL)
+		continue;
+	    if (i >= 0 || !(gap > 2.0 * roundoff))
+		return false;
+	    i = u;
+	    j = v;
+	}
+    }
+    if (i < 0)
+	return false;
+
+    BooleanBoundaryEndpointHit left[2], right[2];
+    if (!boolean_find_certified_open_curve_endpoint_pair(&a, rim, ON_ZERO_TOLERANCE, left) ||
+	!boolean_find_certified_open_curve_endpoint_pair(&b, rim, ON_ZERO_TOLERANCE, right) ||
+	!boolean_rim_hit_agrees(a, rim, surface, left[i], roundoff) ||
+	!boolean_rim_hit_agrees(b, rim, surface, right[j], roundoff) ||
+	!boolean_rim_hit_agrees(a, rim, surface, left[1 - i], trim_tolerance) ||
+	!boolean_rim_hit_agrees(b, rim, surface, right[1 - j], trim_tolerance))
+	return false;
+
+    // Walk from the common side. The later departure must return
+    // first, or the chords cross before reaching the opposite rim.
+    const int side = left[i].m_boundary_curve_index;
+    if (side != right[j].m_boundary_curve_index ||
+	rim[side]->Degree() != 1 || rim[side]->SpanCount() != 1)
+	return false;
+    const int count = rim.Count();
+    const int x = (left[1 - i].m_boundary_curve_index - side + count) % count;
+    const int y = (right[1 - j].m_boundary_curve_index - side + count) % count;
+    return x && y && x != y &&
+	(left[i].m_boundary_parameter < right[j].m_boundary_parameter) == (x > y);
+}
+
+
 #endif

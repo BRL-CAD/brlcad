@@ -13,6 +13,7 @@ changes made.  See document footer for additional details.
 --- 202X-XX-XX  Release 7.48.0                                     ---
 ----------------------------------------------------------------------
 
+* kept separate B-Rep cuts at narrow planar corners - Cliff Yapp
 * restored B-Rep cuts along displaced shared trims - Cliff Yapp
 * removed doubled-back connectors in B-Rep trim loops - Cliff Yapp
 * preserved extrusion profiles across B-Rep trimming - Cliff Yapp

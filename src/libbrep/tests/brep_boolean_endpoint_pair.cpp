@@ -106,6 +106,38 @@ check_strip_crossing()
 }
 
 
+// A short chord cuts off a corner next to a longer crossing. The two
+// ends on the bottom edge are closer than the linking tolerance.
+static int
+check_rim_chords()
+{
+    const ON_PlaneSurface plane(ON_Plane::World_xy);
+    ON_SimpleArray<ON_Curve *> rim;
+    const double gap = 0.5 * INTERSECTION_TOL;
+    const ON_3dPoint corner(4.0 - gap, 0.0, 0.0);
+    const ON_3dPoint next(4.0 - 2.0 * gap, 0.0, 0.0);
+    const ON_3dPoint top(2.0, 4.0, 0.0);
+    const ON_3dPoint side(4.0, 2.0 * gap, 0.0);
+    ON_LineCurve short_cut(side, corner);
+    ON_LineCurve long_cut(next, top);
+    const auto separate = [&](const ON_Curve &a, const ON_Curve &b) {
+	return boolean_separate_rim_chords(a, b, rim, plane,
+	    ON_ZERO_TOLERANCE, ENDPOINT_TOLERANCE);
+    };
+    const bool valid = make_square_boundary(rim) &&
+	separate(short_cut, long_cut) && short_cut.Reverse() &&
+	separate(long_cut, short_cut) && long_cut.Reverse() &&
+	separate(short_cut, long_cut) &&
+	!separate(short_cut, ON_LineCurve(corner, top)) &&
+	!separate(ON_LineCurve(next, side), ON_LineCurve(corner, top)) &&
+	!separate(short_cut, ON_LineCurve(next, ON_3dPoint(2.0, 2.0, 0.0)));
+    free_boundary(rim);
+    if (!valid)
+	bu_log("Incorrect pairing of adjacent planar rim crossings\n");
+    return valid ? 0 : 1;
+}
+
+
 static int
 check_endpoint_pair(
     const char *description,
@@ -431,7 +463,8 @@ main(int, char *argv[])
 {
     bu_setprogname(argv[0]);
 
-    return check_strip_crossing() + check_section_branch() + check_source_edge_connector() +
+    return check_rim_chords() + check_strip_crossing() +
+	check_section_branch() + check_source_edge_connector() +
 	check_boundary_joints() + check_corner_contact() + check_rim_vertex() +
 	check_crossing_contact() + check_valid_transverse_pair() +
 	check_endpoint_pair("near endpoint pair",
