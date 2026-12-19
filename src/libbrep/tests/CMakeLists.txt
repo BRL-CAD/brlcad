@@ -2462,6 +2462,19 @@ foreach(layout joint cross)
   )
 endforeach()
 
+# The return on a clipped circular wall doubles back when the
+# short connecting arc collapses. Exercise the original tree and
+# the factored joint, including a ray through the thin end wall.
+add_brep_boolean_fixture(brep_boolean_folded_return)
+foreach(layout source joint)
+  add_brep_boolean_success_case(
+    folded_return_${layout} brep_boolean_folded_return ${layout}.r
+    --require-faces 58 --require-material-match --require-trim-closure
+    --check-trim-loops --require-distinct-corners --ray-tolerance 0.000005
+    --require-interval 9000,1200,2100,0,1,0,379,380
+  )
+endforeach()
+
 # Two long edges cross at the ends of independently clipped
 # returns. Sewing the whole edges closes the solid but leaves a
 # gap of nearly 0.002 mm. Both orders must keep the thin top cap.
@@ -4655,6 +4668,7 @@ cmakefiles(
   brep_boolean_touching_loops.asc
   brep_boolean_wall_trims.asc
   brep_boolean_shared_recess.asc
+  brep_boolean_folded_return.asc
   brep_boolean_crossed_rulings.asc
   brep_boolean_havoc_crescent.asc
   brep_boolean_havoc_taper_cut.asc

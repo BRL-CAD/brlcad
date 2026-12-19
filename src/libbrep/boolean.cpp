@@ -16599,8 +16599,9 @@ resolve_ambiguous_sampled_boundary_conflicts(BooleanArrangement &arrangement,
 
 static bool
 balance_arrangement_edge_orientations(BooleanArrangement &arrangement,
-    bool report_failure, int *failure_edge, int *failure_balance)
+    bool report_failure, int *failure_edge, int *failure_balance, bool &folded_return)
 {
+    folded_return = false;
     if (failure_edge != NULL)
 	*failure_edge = -1;
     if (failure_balance != NULL)
@@ -16693,6 +16694,16 @@ balance_arrangement_edge_orientations(BooleanArrangement &arrangement,
 		edge.segment.to.node_id != node->first)
 	    {
 		continue;
+	    }
+	    // Look only at original neighbors incident to this imbalance.
+	    // An orientation repair can reverse unrelated selected edges.
+	    if (edge.coincident_group != BooleanArrangement::UNSET_EDGE &&
+		edge.source_next < arrangement.edges.size() && !edge.segment.reversed) {
+		const auto &next = arrangement.edges[edge.source_next];
+		if (next.coincident_group == edge.coincident_group && !next.segment.reversed &&
+		    edge.segment.from.HasSameTopologyNode(next.segment.to) &&
+		    edge.segment.to.HasSameTopologyNode(next.segment.from))
+		    folded_return = true;
 	    }
 	    bu_log("loop_boolean: unbalanced node %zu incident edge %zu: %s, "
 		"source loop %d curve %d, node %zu -> %zu, parameter %.17g "
@@ -17319,6 +17330,15 @@ clip_inverted_tip(ON_CurveArray &loop, const BooleanLoopTolerance &tolerance)
 }
 
 
+// Two consecutive sides of one loop doubled back within a
+// coincident group. A short connecting arc can have collapsed
+// even though the point classifier resolved the two sides.
+class BooleanFoldedReturn : public GeometryGenerationError {
+public:
+    using GeometryGenerationError::GeometryGenerationError;
+};
+
+
 // Get the result of a boolean combination of two loops. Based on the
 // algorithm from this paper:
 //
@@ -17567,9 +17587,10 @@ loop_boolean_impl(
 	}
 	int unbalanced_edge = -1;
 	int unbalanced_balance = 0;
+	bool folded_return;
 	if (!balance_arrangement_edge_orientations(arrangement,
 		recover_missing_boundary_endpoints, &unbalanced_edge,
-		&unbalanced_balance))
+		&unbalanced_balance, folded_return))
 	{
 	    if (!recover_missing_boundary_endpoints) {
 		trace("retry");
@@ -17592,6 +17613,8 @@ loop_boolean_impl(
 	    }
 	    record_boolean_failure(BREP_BOOLEAN_FAILURE_STAGE_TRIM_ARRANGEMENT,
 		reason, -1, -1, unbalanced_edge, -1, tolerance.point);
+	    if (folded_return && tolerance.arc > boolean_classification_tolerance)
+		throw BooleanFoldedReturn("loop_boolean: coincident edges retrace an unbalanced loop.\n");
 	    throw GeometryGenerationError(
 		"loop_boolean: selected arrangement edges are not node-balanced.\n");
     }
@@ -38050,6 +38073,91 @@ match_tracked_edge_pair(ON_Brep &brep, const BooleanSourceEdgeUse &a,
 }
 
 
+// A common operand vertex and equal directed endpoints identify
+// a candidate continuation. The other endpoint must lie strictly
+// inside the larger interval. Confirm geometry separately since the
+// trims on a sewn edge can have different parameterizations.
+static bool
+boolean_retained_end(const ON_BrepTrim &whole, const ON_BrepTrim &part, int vertex)
+{
+    const auto a = brep_boolean_trim_origin(whole);
+    const auto b = brep_boolean_trim_origin(part);
+    const int i = whole.m_vi[1] == vertex;
+    const int j = part.m_vi[1] == vertex;
+    return whole.m_vi[i] == vertex && part.m_vi[j] == vertex &&
+	a.input_edge > 0 && a.input_edge == b.input_edge && !a.trace_only && !b.trace_only &&
+	EQUAL(a.input_span[i], b.input_span[j]) && a.input_span.Includes(b.input_span[!j], true);
+}
+
+
+// Walk the exposed end of a straight input edge. The retained
+// interval fixes one end and the direction. Follow only new cuts
+// that advance on this line to the other end. The partition check
+// independently verifies orientation, coverage and both trim lifts.
+static bool
+complete_retained_edge(ON_Brep &brep, const BooleanSourceEdgeUse &whole,
+    const BooleanSourceEdgeUse &part, double tolerance)
+{
+    const auto &edge = brep.m_E[whole.m_edge_index];
+    const auto &kept = brep.m_E[part.m_edge_index];
+    if (edge.Degree() != 1 || edge.SpanCount() != 1 ||
+	kept.Degree() != 1 || kept.SpanCount() != 1)
+	return false;
+    const bool reverse = edge.m_vi[1] == kept.m_vi[0] || edge.m_vi[1] == kept.m_vi[1];
+    const int start = edge.m_vi[reverse];
+    if (!boolean_retained_end(*edge.Trim(0), *kept.Trim(0), start))
+	return false;
+
+    const ON_3dPoint end = edge.Vertex(!reverse)->Point();
+    ON_3dVector direction = end - edge.Vertex(reverse)->Point();
+    if (!direction.Unitize())
+	return false;
+    int current = kept.m_vi[kept.m_vi[0] == start];
+    const auto remaining = [&](int vertex) {
+	return (end - brep.m_V[vertex].Point()) * direction;
+    };
+    const double length = remaining(current);
+    if (!(length > BOOLEAN_REFINED_TRIM_TOL && length <= std::min(tolerance, BN_TOL_DIST)))
+	return false;
+
+    // Interpolate within the missing source interval, irrespective
+    // of the model curve's domain or the orientation of the trim.
+    const double last = reverse ? whole.m_source_start : whole.m_source_end;
+    const double first = kept.m_vi[0] == start ? part.m_source_end : part.m_source_start;
+    const auto parameter = [&](int vertex) {
+	return last + (first - last) * (remaining(vertex) / length);
+    };
+    std::vector<BooleanSourceEdgeUse> chain{part};
+    while (end.DistanceTo(brep.m_V[current].Point()) > BOOLEAN_REFINED_TRIM_TOL) {
+	const auto &corner = brep.m_V[current];
+	const ON_BrepEdge *next = nullptr;
+	for (int i = 0; i < corner.EdgeCount(); ++i) {
+	    const auto &piece = brep.m_E[corner.m_ei[i]];
+	    if (piece.TrimCount() != 1)
+		continue;
+	    const auto origin = brep_boolean_trim_origin(*piece.Trim(0));
+	    if (!origin.section || origin.trace_only || origin.input_edge)
+		continue;
+	    const int other = piece.m_vi[piece.m_vi[0] == current];
+	    const double distance = remaining(other);
+	    if (distance >= remaining(current) || distance < -BOOLEAN_REFINED_TRIM_TOL ||
+		(end - distance * direction).DistanceTo(brep.m_V[other].Point()) > BOOLEAN_REFINED_TRIM_TOL)
+		continue;
+	    if (next)
+		return false;
+	    next = &piece;
+	}
+	if (!next)
+	    return false;
+	chain.push_back({next->m_edge_index, next->m_ti[0],
+	    parameter(next->m_vi[0]), parameter(next->m_vi[1])});
+	current = next->m_vi[next->m_vi[0] == current];
+    }
+    return repair_boolean_source_edge_full_partition(&brep, edge, {whole}, chain,
+	BOOLEAN_REFINED_SSI_TOL, BooleanPartitionInput::Measured) == SHARED_SSI_EDGE_REPAIR_COMPLETE;
+}
+
+
 // A short piece can disappear if stitching pairs the longer piece
 // with the whole edge first. Resolve an exact subdivision while its
 // original interval and all its junction vertices are still available.
@@ -38137,8 +38245,15 @@ partition_one_tracked_edge(ON_Brep &brep, double stitch_tolerance,
 	if (uses.size() == 2) {
 	    const bool low = EQUAL(uses[0].Low(), uses[1].Low());
 	    const bool high = EQUAL(uses[0].High(), uses[1].High());
-	    if (low != high)
+	    if (low != high) {
 		++partial;
+		// Only infer a continuation when earlier vertex merges
+		// were bounded by the same modeling tolerance.
+		const bool second = shorter(uses[0], uses[1]);
+		if (boolean_repair_limit <= BN_TOL_DIST &&
+		    complete_retained_edge(brep, uses[second], uses[!second], stitch_tolerance))
+		    return true;
+	    }
 	    continue;
 	}
 	if (uses.size() != 3 || std::none_of(uses.begin(), uses.end(), at_risk))
@@ -44949,23 +45064,6 @@ accept_boolean_line_partition(ON_Brep &brep, ON_Brep &trial, size_t count)
 }
 
 
-// A common operand vertex and equal directed endpoints identify
-// a candidate continuation. The other endpoint must lie strictly
-// inside the larger interval. Confirm geometry separately since the
-// trims on a sewn edge can have different parameterizations.
-static bool
-boolean_retained_end(const ON_BrepTrim &whole, const ON_BrepTrim &part, int vertex)
-{
-    const auto a = brep_boolean_trim_origin(whole);
-    const auto b = brep_boolean_trim_origin(part);
-    const int i = whole.m_vi[1] == vertex;
-    const int j = part.m_vi[1] == vertex;
-    return whole.m_vi[i] == vertex && part.m_vi[j] == vertex &&
-	a.input_edge > 0 && a.input_edge == b.input_edge && !a.trace_only && !b.trace_only &&
-	EQUAL(a.input_span[i], b.input_span[j]) && a.input_span.Includes(b.input_span[!j], true);
-}
-
-
 static bool
 boolean_rebuild_planar_trim(ON_Brep &, ON_BrepTrim &, int, const ON_2dPoint &, double);
 
@@ -49554,6 +49652,14 @@ boolean_in_order(ON_Brep *evaluated_brep, const ON_Brep *brep1,
 		status = evaluate_boolean(evaluated_brep, brep1, brep2, operation,
 		    BREP_EDGE_MISS_TOLERANCE, BrepBooleanStrategy::General, nullptr, nullptr,
 		    refine_edges ? section_tolerance : INTERSECTION_TOL);
+	    } catch (const BooleanFoldedReturn &) {
+		if (operation != BOOLEAN_UNION || refine_edges || !unbalanced_arrangement())
+		    throw;
+		// Keep the resolved hits on both faces. Tightening the
+		// stitch itself can separate unrelated, already sewn edges.
+		BooleanEvaluationScope retry(failure, section_tolerance, side_tolerance);
+		boolean_arc_tolerance = side_tolerance;
+		status = evaluate_boolean(evaluated_brep, brep1, brep2, operation);
 	    } catch (const InvalidGeometry &) {
 		if (failure->reason != BREP_BOOLEAN_FAILURE_REASON_FACE_SPLIT)
 		    throw;
