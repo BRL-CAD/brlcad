@@ -2696,6 +2696,57 @@ boolean_opposite_trim(const ON_BrepTrim *trim)
 }
 
 
+static ON_Line
+boolean_trim_chord(const ON_BrepTrim &trim)
+{
+    return ON_Line(boolean_lifted_trim_endpoint(trim, false), boolean_lifted_trim_endpoint(trim, true));
+}
+
+
+// On an affine plane two straight rims may cross with one end of
+// the opening inside the ordinary edge band. A close endpoint alone
+// cannot establish a crossing. Both spans must change sides and
+// diverge beyond the band. Leave rims that agree along their whole
+// length to the existing coincident edge handling.
+static bool
+crosses_close_rim(const ON_BrepFace &face, const ON_Line &line)
+{
+    const auto *loop = face.OuterLoop();
+    const auto straddles = [](const ON_Line &axis, const ON_Line &span) {
+	const auto direction = axis.Tangent();
+	const auto start = ON_CrossProduct(direction, span.from - axis.from);
+	const auto end = ON_CrossProduct(direction, span.to - axis.to);
+	const double a = start.Length(), b = end.Length();
+	return start * end < 0.0 && std::min(a, b) > BOOLEAN_REFINED_TRIM_TOL &&
+	    std::max(a, b) > INTERSECTION_TOL;
+    };
+    for (int i = 0; loop && i < loop->TrimCount(); ++i) {
+	const auto &trim = *loop->Trim(i);
+	if (!trim.IsLinear())
+	    continue;
+	const ON_Line rim = boolean_trim_chord(trim);
+	if (std::min({line.from.DistanceTo(rim.from), line.to.DistanceTo(rim.to),
+		line.from.DistanceTo(rim.to), line.to.DistanceTo(rim.from)}) < INTERSECTION_TOL &&
+	    straddles(line, rim) && straddles(rim, line))
+	    return true;
+    }
+    return false;
+}
+
+
+static bool
+crossed_cap_rims(const ON_BrepFace &a, const ON_BrepFace &b)
+{
+    const auto *loop = a.OuterLoop();
+    for (int i = 0; loop && i < loop->TrimCount(); ++i) {
+	const auto &trim = *loop->Trim(i);
+	if (trim.IsLinear() && crosses_close_rim(b, boolean_trim_chord(trim)))
+	    return true;
+    }
+    return false;
+}
+
+
 struct BooleanBoundarySection {
     const ON_BrepFace &face;
     const ON_BrepFace &peer;
@@ -2706,6 +2757,26 @@ struct BooleanBoundarySection {
     {
 	const ON_BrepLoop *outer = face.OuterLoop();
 	return outer ? boolean_opposite_trim(outer->Trim(index)) : nullptr;
+    }
+
+    // Moving the end of a full rim edge onto the other cap can
+    // move the apparent crossing far along a shallow wedge.
+    bool follows_crossed_rim(const ON_Curve &section) const
+    {
+	AffinePlanarSurface map;
+	if (section.Degree() != 1 || section.SpanCount() != 1 ||
+	    !affine_planar_surface_mapping(peer.SurfaceOf(), map) ||
+	    !crosses_close_rim(peer, ON_Line(section.PointAtStart(), section.PointAtEnd())))
+	    return false;
+	const auto *loop = face.OuterLoop();
+	for (int i = 0; loop && i < loop->TrimCount(); ++i) {
+	    const auto *mate = outer_mate(i);
+	    if (mate && mate->Edge()->IsLinear() &&
+		brep_curves_coincident(section, *mate->Edge(), BOOLEAN_REFINED_TRIM_TOL) &&
+		planar_surfaces_are_coplanar(mate->SurfaceOf(), peer.SurfaceOf(), ON_ZERO_TOLERANCE))
+		return true;
+	}
+	return false;
     }
 
     // When both bodies were bored by the same tool, the section
@@ -6471,7 +6542,7 @@ get_subcurves_inside_faces(
     const ON_Brep *brep2,
     int face_i1,
     int face_i2,
-    ON_SSX_EVENT *event,
+    ON_SSX_EVENT *event, op_type operation,
     BooleanWallPairs &prefer_second, std::vector<BooleanRimSection> &rims)
 {
     const int peer = brep1->m_F.Count() + face_i2;
@@ -7197,7 +7268,9 @@ get_subcurves_inside_faces(
 	// endpoints even on open sections when both lifts agree with the cut.
 	const bool preserve_ends = first_synchronized && second_synchronized &&
 	    (keep_interval || event->m_curve3d->IsClosed() ||
-	     boolean_ssi_tolerance < INTERSECTION_TOL || nearby_section());
+	     boolean_ssi_tolerance < INTERSECTION_TOL || nearby_section() ||
+	     (operation == BOOLEAN_UNION && (side1.follows_crossed_rim(*subcurve_3d) ||
+		 side2.follows_crossed_rim(*subcurve_3d))));
 	if (!preserve_ends) {
 	    repair_open_ssi_endpoints_to_face_boundaries(first_surface,
 		second_surface, face1_loops, face2_loops, subcurve_3d,
@@ -27011,6 +27084,7 @@ struct BooleanFaceClassification {
     bool m_second_spans_shells = false;
     bool m_snapped_hit = false;
     bool m_diverging_caps = false;
+    bool m_crossed_rims = false;
 };
 
 
@@ -28125,7 +28199,7 @@ get_face_intersection_curves(
 			ssi_fit::fit(events[k], *surf1, *surf2, boolean_ssi_tolerance,
 			    std::min(boolean_ssi_tolerance, BOOLEAN_REFINED_TRIM_TOL));
 			get_subcurves_inside_faces(shared_curves, brep1, brep2,
-			    i, j, &events[k], classification.m_prefer_second, rims);
+			    i, j, &events[k], operation, classification.m_prefer_second, rims);
 		    }
 		}
 
@@ -30422,6 +30496,7 @@ replace_partial_coplanar_difference_pair(
 struct BooleanCoplanarCuts {
     std::vector<int> peers;
     std::vector<const CoplanarFacePair *> candidates;
+    bool crossed_rims = false;
     std::map<int, std::vector<int>> opposing;
 };
 
@@ -30457,12 +30532,16 @@ collect_coplanar_cuts(const ON_SimpleArray<TrimmedFace *> &original_faces,
 	++cuts.peers[b];
 	cuts.candidates.push_back(&pair);
 
-	if (operation != BOOLEAN_UNION || boolean_ssi_tolerance >= INTERSECTION_TOL)
+	if (operation != BOOLEAN_UNION)
 	    continue;
 	const auto &left = *original_faces[a];
 	const auto &right = *original_faces[b];
-	if (!left.m_innerloop.empty() || !right.m_innerloop.empty() ||
-	    !boolean_affine_caps(left, right, roundoff))
+	if (!boolean_affine_caps(left, right, roundoff))
+	    continue;
+	if (!cuts.crossed_rims && coplanar_faces_have_expected_orientation(left, right, false))
+	    cuts.crossed_rims = crossed_cap_rims(first, second);
+	if (boolean_ssi_tolerance >= INTERSECTION_TOL ||
+	    !left.m_innerloop.empty() || !right.m_innerloop.empty())
 	    continue;
 	if (coplanar_faces_have_expected_orientation(left, right, true)) {
 	    aligned.insert(a);
@@ -32739,6 +32818,15 @@ get_evaluated_faces(
     }
 
     const auto caps = collect_coplanar_cuts(original_faces, coplanar_pairs, operation);
+    // Resolve the two sides at the same precision from classification
+    // through stitching. Otherwise one pass can collapse the short return
+    // while another keeps the triangle that depends on it.
+    if (caps.crossed_rims) {
+	classification.m_crossed_rims = true;
+	boolean_resolve_rim_contacts = true;
+	boolean_classification_tolerance = std::min(boolean_classification_tolerance, BOOLEAN_REFINED_TRIM_TOL);
+	boolean_arc_tolerance = std::min(boolean_arc_tolerance, BOOLEAN_REFINED_TRIM_TOL);
+    }
 
     // Filter both sides before linking either one. A surviving interval
     // on a wall also constrains the cut across an opposing cap.
@@ -47098,6 +47186,7 @@ struct BooleanAssembly {
     op_type operation;
     double max_corner_motion;
     double edge_tolerance;
+    bool crossed_rims;
     const ON_ClassArray<SharedSSICurve> &shared_curves;
     const std::vector<BooleanPreservedComponent> &preserved_components;
 
@@ -47784,8 +47873,10 @@ evaluate_boolean(ON_Brep *evaluated_brep, const ON_Brep *brep1,
 	}
     }
 
+    if (classification.m_crossed_rims)
+	edge_tolerance = std::min(edge_tolerance, BOOLEAN_REFINED_TRIM_TOL);
     const BooleanAssembly assembly{brep1, brep2, operation, max_corner_motion,
-	edge_tolerance, shared_curves, preserved_components};
+	edge_tolerance, classification.m_crossed_rims, shared_curves, preserved_components};
     BooleanTrimmedFaces whole;
     if (!originals.empty())
 	whole.CopySelected(trimmed, &originals);
@@ -48033,8 +48124,9 @@ BooleanAssembly::Build(ON_Brep *evaluated_brep, BooleanTrimmedFaces &trimmed,
     // A refined split can leave an end narrower than the first
     // stitching pass. Match complete chains at the cut precision
     // while the two ends and the crossing still have distinct vertices.
+    // At a rim crossing the short return may already have two uses.
     if (operation == BOOLEAN_UNION && boolean_arc_tolerance <= BOOLEAN_REFINED_TRIM_TOL &&
-	boolean_has_short_naked_edge(*evaluated_brep, boolean_arc_tolerance, closure_tolerance) &&
+	(crossed_rims || boolean_has_short_naked_edge(*evaluated_brep, boolean_arc_tolerance, closure_tolerance)) &&
 	!repair_boolean_naked_edge_partitions(evaluated_brep, *brep1, *brep2, shared_curves,
 	    BooleanPartitionPass::BEFORE_STITCH, boolean_arc_tolerance, NULL))
     {

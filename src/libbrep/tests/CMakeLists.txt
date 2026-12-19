@@ -3653,6 +3653,20 @@ add_brep_boolean_success_case(
   --require-distinct-corners --ray-tolerance 0.000005
 )
 
+# The adjoining half cones exchange sides just below the top cap.
+# A broad ray sample can miss both wedges. At z = 99 the radii are
+# 6.06 and 6.0600394. Enter through each exposed side of the join.
+add_brep_boolean_fixture(brep_boolean_crossed_rims)
+foreach(order wall flip)
+  add_brep_boolean_success_case(
+    crossed_rims_${order} brep_boolean_crossed_rims ${order}.r
+    --require-faces 9 --require-material-match --require-trim-closure
+    --check-trim-loops --require-distinct-corners --ray-tolerance 0.000005
+    --require-interval -1,7.060015,99,1,-1,0,1.414213562373,9.984403470299
+    --require-interval -1,-7.060015,99,1,1,0,1.414213562373,9.984403470299
+  )
+endforeach()
+
 # The two flat contacts leave narrow ledges. A later transverse cut
 # must preserve the short sides of both ledges, in either operand order.
 add_brep_boolean_fixture(brep_boolean_offset_caps)
@@ -4528,6 +4542,7 @@ cmakefiles(
   brep_boolean_havoc_narrow_strip.asc
   brep_boolean_havoc_parallel_cut.asc
   brep_boolean_annular_cuts.asc
+  brep_boolean_crossed_rims.asc
   brep_boolean_offset_caps.asc
   brep_boolean_annular_joins.asc
   brep_boolean_paired_cuts.asc
