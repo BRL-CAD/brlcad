@@ -1012,7 +1012,10 @@ An edge with two uses has two rows, so both source faces remain visible after a 
 The trace skips singular trims that have no edge.
 
 * `assembled` shows the newly built faces before edge repair.
-* `joined` follows the first joins and repairs of shared intersections.
+* `merged` follows the first merge of matching open edges.
+* `open_sections` and `closed_sections` follow the repairs of open and closed intersection curves, respectively.
+* `tracked` shows the splits made using recorded edge intervals.
+* `joined` includes any additional junctions found by matching straight edges.
 * `prepared` shows the input to the general edge stitch, including any early repairs of short edges. Already closed shells skip this step.
 * `stitched` follows the general edge stitch.
 * `rims` records closed edges after testing for complete partitions by shorter edges. Compare their origins and spans here before offset seam repair pairs whole rims.
@@ -1021,6 +1024,8 @@ The trace skips singular trims that have no edge.
 * `result` includes the subsequent repairs. A rejected candidate can reach this stage.
 
 Compare the last available stage with earlier stages.
+For a short straight edge, check whether `v0` and `v1` become equal while the two curve endpoints remain distinct.
+The first stage with that combination identifies where the edge lost its separate vertices.
 A new block of `assembled` rows after a later stage starts another assembly attempt on the same split faces.
 Compaction can renumber faces, loops, trims, edges and vertices between stages.
 Use `source` to look up `face` in the section trace and compare the model endpoints in either direction.

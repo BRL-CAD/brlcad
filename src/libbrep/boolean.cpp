@@ -48004,6 +48004,7 @@ BooleanAssembly::Build(ON_Brep *evaluated_brep, BooleanTrimmedFaces &trimmed,
     };
     if (!merge_edges())
 	return BREP_BOOLEAN_INDETERMINATE;
+    plot_boolean_edges("merged", *evaluated_brep);
     if (!repair_shared_open_ssi_edges(evaluated_brep, shared_curves)) {
 	record_boolean_edge_repair_failure(
 	    BREP_BOOLEAN_FAILURE_REASON_OPEN_SSI_EDGE, evaluated_brep);
@@ -48013,6 +48014,7 @@ BooleanAssembly::Build(ON_Brep *evaluated_brep, BooleanTrimmedFaces &trimmed,
     }
     if (!compact_boolean_output(evaluated_brep))
 	return BREP_BOOLEAN_INDETERMINATE;
+    plot_boolean_edges("open_sections", *evaluated_brep);
     if (!repair_shared_closed_ssi_edges(evaluated_brep, shared_curves)) {
 	record_boolean_edge_repair_failure(
 	    BREP_BOOLEAN_FAILURE_REASON_CLOSED_SSI_EDGE, evaluated_brep);
@@ -48020,9 +48022,11 @@ BooleanAssembly::Build(ON_Brep *evaluated_brep, BooleanTrimmedFaces &trimmed,
 	evaluated_brep->Destroy();
 	return BREP_BOOLEAN_INDETERMINATE;
     }
+    plot_boolean_edges("closed_sections", *evaluated_brep);
     const double closure_tolerance = boolean_loop_closure_tolerance(INTERSECTION_TOL);
     std::set<int> short_remainders;
     partition_tracked_edges(*evaluated_brep, closure_tolerance, BN_TOL_DIST, &short_remainders);
+    plot_boolean_edges("tracked", *evaluated_brep);
     if (edge_tolerance <= BOOLEAN_REFINED_TRIM_TOL && operation == BOOLEAN_UNION)
 	match_boolean_linear_partitions(*evaluated_brep, BooleanPartitionPass::JUNCTIONS);
     plot_boolean_edges("joined", *evaluated_brep);
