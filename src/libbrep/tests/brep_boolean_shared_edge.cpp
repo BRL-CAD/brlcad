@@ -51,6 +51,55 @@ make_box(
 }
 
 
+// Both directions shrink. The untouched end of the extrusion
+// provides the profile after the circumferential cut.
+static bool
+check_shrunk_rulings(bool transpose, double drift)
+{
+    const double radius = 10.0, length = 1000.0;
+    const ON_Circle circle(ON_3dPoint(3500.0, 0.0, 0.0), radius);
+    ON_NurbsSurface wall;
+    if (!ON_Cylinder(circle, length).GetNurbForm(wall) ||
+	!wall.SetDomain(0, 0.0, 1.0) || !wall.SetDomain(1, 0.0, 1.0))
+	return false;
+    for (int i = 0; i < wall.CVCount(0); ++i) {
+	ON_4dPoint p;
+	if (!wall.GetCV(i, 1, p))
+	    return false;
+	p.y += drift * p.w;
+	if (!wall.SetCV(i, 1, p))
+	    return false;
+    }
+    if (transpose && !wall.Transpose())
+	return false;
+    const int u = transpose ? 1 : 0, v = 1 - u;
+    const ON_Interval arc(0.24, 0.62), height(0.72, 1.0);
+    ON_NurbsSurface patch(wall);
+    if (!patch.Trim(u, arc) || !patch.Trim(v, height))
+	return false;
+    ON_Brep brep;
+    ON_BrepFace *face = brep.NewFace(patch);
+    auto *support = face ? ON_NurbsSurface::Cast(brep.m_S[face->m_si]) : nullptr;
+    if (!support)
+	return false;
+    // Put the trimmed boundary back on the complete support.
+    *support = wall;
+    brep.DestroyRuntimeCache();
+    boolean_shrink_surface(brep, *face);
+    const auto *part = ON_NurbsSurface::Cast(face->SurfaceOf());
+    if (!part || part->Domain(u) != arc || part->Domain(v) != height || !brep.IsValid())
+	return false;
+    for (int i = 0; i < part->CVCount(u); ++i) {
+	ON_4dPoint p, q;
+	if (!part->GetCV(u ? 0 : i, u ? i : 0, p) || !part->GetCV(u ? 1 : i, u ? i : 1, q) ||
+	    !EQUAL(p.x, q.x) || !EQUAL(p.w, q.w) || (ZERO(drift) && !EQUAL(p.y, q.y)) ||
+	    !NEAR_EQUAL((q.y - p.y) / p.w, drift * height.Length(), ON_ZERO_TOLERANCE))
+	    return false;
+    }
+    return true;
+}
+
+
 // Put a section and its clipped descendant in one model. Neither a
 // shared interval alone nor a shared vertex alone justifies a gap.
 static bool
@@ -2042,6 +2091,14 @@ main(int, char *argv[])
     int failures = check_shared_edge_contact("partially shared edge",
 	PARTIAL_SECOND_MINIMUM);
     failures += check_shared_edge_contact("fully shared edge", FIRST_MINIMUM);
+    for (bool transpose : {false, true}) {
+	// A small intentional shift must survive even below the section tolerance.
+	if (!check_shrunk_rulings(transpose, 0.0) ||
+	    !check_shrunk_rulings(transpose, 0.01 * INTERSECTION_TOL)) {
+	    bu_log("Shrinking a rational wall changed its ruling direction\n");
+	    ++failures;
+	}
+    }
     failures += check_unchanged_short_edges();
     failures += check_short_triangular_end();
     failures += check_coplanar_wedge();

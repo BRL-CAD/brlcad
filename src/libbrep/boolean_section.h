@@ -31,6 +31,57 @@
 #include "nurbs_overlap.h"
 
 
+// Shortening a ruling interpolates the end profiles in homogeneous
+// coordinates. Rounding even a constant component can turn a parallel
+// extrusion into a slightly twisted surface at the next intersection.
+inline void
+boolean_shrink_surface(ON_Brep &brep, ON_BrepFace &face)
+{
+    const auto *surface = ON_NurbsSurface::Cast(face.SurfaceOf());
+    if (!surface || !surface->IsRational() || surface->Dimension() != 3 ||
+	(surface->CVCount(0) != 2 && surface->CVCount(1) != 2)) {
+	brep.ShrinkSurface(face);
+	return;
+    }
+
+    // ShrinkSurface may delete the old surface. Record invariants
+    // across the entire profile before either direction is trimmed.
+    const int ruling = surface->CVCount(0) == 2 ? 0 : 1;
+    const ON_Interval domain = surface->Domain(ruling);
+    const auto control = [ruling](const ON_NurbsSurface &s, int i, int end) {
+	return s.CV(ruling ? i : end, ruling ? end : i);
+    };
+    std::array<bool, 4> constant = {true, true, true, true};
+    for (int i = 0; i < surface->CVCount(1 - ruling); ++i) {
+	const double *a = control(*surface, i, 0), *b = control(*surface, i, 1);
+	for (int k = 0; k < 4; ++k)
+	    constant[k] = constant[k] && EQUAL(a[k], b[k]);
+    }
+    if (!brep.ShrinkSurface(face) || !constant[3])
+	return;
+
+    // Only an original end supplies an independent reference. Its
+    // controls already reflect any simultaneous trim across the profile.
+    auto *part = ON_NurbsSurface::Cast(brep.m_S[face.m_si]);
+    if (!part || !part->IsRational() || part->CVCount(ruling) != 2)
+	return;
+    const ON_Interval shortened = part->Domain(ruling);
+    const bool kept_start = EQUAL(domain[0], shortened[0]);
+    const bool kept_end = EQUAL(domain[1], shortened[1]);
+    if (kept_start == kept_end)
+	return;
+    for (int i = 0; i < part->CVCount(1 - ruling); ++i) {
+	const double *original = control(*part, i, kept_start ? 0 : 1);
+	double *cut = control(*part, i, kept_start ? 1 : 0);
+	for (int k = 0; k < 4; ++k)
+	    if (constant[k])
+		cut[k] = original[k];
+    }
+    part->DestroyRuntimeCache();
+    face.DestroyRuntimeCache();
+}
+
+
 // A single box combines the angular and axial extremes of a winding
 // strip even when they occur far apart. At each angle, the outer trim
 // bounds all meridian parameters of the face. Keep separate boxes for

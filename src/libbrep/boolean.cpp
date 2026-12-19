@@ -43236,7 +43236,7 @@ shrink_boolean_surfaces(ON_Brep &brep)
 	ON_BrepFace &face = brep.m_F[i];
 	if (!brep_boolean_complete_spheroid(face.SurfaceOf()) &&
 	    !brep_boolean_complete_ellipsoid(face.SurfaceOf()))
-	    brep.ShrinkSurface(face);
+	    boolean_shrink_surface(brep, face);
     }
 }
 
