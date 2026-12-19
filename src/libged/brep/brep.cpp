@@ -149,12 +149,13 @@ static int
 _brep_cmd_msgs(void *bs, int argc, const char **argv, const char *us, const char *ps)
 {
     struct _ged_brep_info *gb = (struct _ged_brep_info *)bs;
+    struct ged *gedp = gb->gedp;
     if (argc == 2 && BU_STR_EQUAL(argv[1], HELPFLAG)) {
-	bu_vls_printf(gb->gedp->ged_result_str, "%s\n%s\n", us, ps);
+	bu_vls_printf(gedp->ged_result_str, "%s\n%s\n", us, ps);
 	return 1;
     }
     if (argc == 2 && BU_STR_EQUAL(argv[1], PURPOSEFLAG)) {
-	bu_vls_printf(gb->gedp->ged_result_str, "%s\n", ps);
+	bu_vls_printf(gedp->ged_result_str, "%s\n", ps);
 	return 1;
     }
     return 0;
@@ -173,12 +174,12 @@ _brep_cmd_boolean(void *bs, int argc, const char **argv)
     struct _ged_brep_info *gb = (struct _ged_brep_info *)bs;
     struct ged *gedp = gb->gedp;
     if (gb->intern.idb_minor_type != DB5_MINORTYPE_BRLCAD_BREP) {
-	bu_vls_printf(gb->gedp->ged_result_str, ": object %s is not of type brep\n", gb->solid_name.c_str());
+	bu_vls_printf(gedp->ged_result_str, ": object %s is not of type brep\n", gb->solid_name.c_str());
 	return BRLCAD_ERROR;
     }
 
     if (argc != 4) {
-	bu_vls_printf(gb->gedp->ged_result_str, "brep <objname1> bool <op> <objname2> <output_objname>\n");
+	bu_vls_printf(gedp->ged_result_str, "brep <objname1> bool <op> <objname2> <output_objname>\n");
 	return BRLCAD_ERROR;
     }
 
@@ -233,7 +234,7 @@ _brep_cmd_bot(void *bs, int argc, const char **argv)
     argc--; argv++;
 
     if (gb->intern.idb_minor_type != DB5_MINORTYPE_BRLCAD_BREP) {
-	bu_vls_printf(gb->gedp->ged_result_str, ": object %s is not of type brep\n", gb->solid_name.c_str());
+	bu_vls_printf(gedp->ged_result_str, ": object %s is not of type brep\n", gb->solid_name.c_str());
 	return BRLCAD_ERROR;
     }
 
@@ -277,14 +278,14 @@ _brep_cmd_bots(void *bs, int argc, const char **argv)
     struct _ged_brep_info *gb = (struct _ged_brep_info *)bs;
     struct ged *gedp = gb->gedp;
     if (gb->intern.idb_minor_type != DB5_MINORTYPE_BRLCAD_BREP) {
-	bu_vls_printf(gb->gedp->ged_result_str, ": object %s is not of type brep\n", gb->solid_name.c_str());
+	bu_vls_printf(gedp->ged_result_str, ": object %s is not of type brep\n", gb->solid_name.c_str());
 	return BRLCAD_ERROR;
     }
 
     argc--; argv++;
 
     if (!argc || !argv) {
-	bu_vls_printf(gb->gedp->ged_result_str, "%s\n", usage_string);
+	bu_vls_printf(gedp->ged_result_str, "%s\n", usage_string);
 	return BRLCAD_ERROR;
     }
 
@@ -443,7 +444,7 @@ _brep_cmd_brep(void *bs, int argc, const char **argv)
 
     struct ged *gedp = gb->gedp;
     if (gb->intern.idb_minor_type == DB5_MINORTYPE_BRLCAD_BREP) {
-	bu_vls_printf(gb->gedp->ged_result_str, ": object %s is already a brep\n", gb->solid_name.c_str());
+	bu_vls_printf(gedp->ged_result_str, ": object %s is already a brep\n", gb->solid_name.c_str());
 	return BRLCAD_ERROR;
     }
 
@@ -625,9 +626,10 @@ _brep_cmd_flip(void *bs, int argc, const char **argv)
     }
 
     struct _ged_brep_info *gb = (struct _ged_brep_info *)bs;
+    struct ged *gedp = gb->gedp;
 
     if (gb->intern.idb_minor_type != DB5_MINORTYPE_BRLCAD_BREP) {
-	bu_vls_printf(gb->gedp->ged_result_str, ": object %s is not of type brep\n", gb->solid_name.c_str());
+	bu_vls_printf(gedp->ged_result_str, ": object %s is not of type brep\n", gb->solid_name.c_str());
 	return BRLCAD_ERROR;
     }
 
@@ -642,9 +644,10 @@ extern "C" int
 _brep_cmd_geo(void *bs, int argc, const char **argv)
 {
     struct _ged_brep_info *gb = (struct _ged_brep_info *)bs;
+    struct ged *gedp = gb->gedp;
     const char *purpose_string = "NURBS geometry editing support for brep objects";
     if (argc == 2 && BU_STR_EQUAL(argv[1], PURPOSEFLAG)) {
-	bu_vls_printf(gb->gedp->ged_result_str, "%s\n", purpose_string);
+	bu_vls_printf(gedp->ged_result_str, "%s\n", purpose_string);
 	return BRLCAD_OK;
     }
     if (argc >= 2 && BU_STR_EQUAL(argv[1], HELPFLAG)) {
@@ -652,7 +655,7 @@ _brep_cmd_geo(void *bs, int argc, const char **argv)
     }
 
     if (gb->intern.idb_minor_type != DB5_MINORTYPE_BRLCAD_BREP) {
-	bu_vls_printf(gb->gedp->ged_result_str, ": object %s is not of type brep\n", gb->solid_name.c_str());
+	bu_vls_printf(gedp->ged_result_str, ": object %s is not of type brep\n", gb->solid_name.c_str());
 	return BRLCAD_ERROR;
     }
 
@@ -661,7 +664,7 @@ _brep_cmd_geo(void *bs, int argc, const char **argv)
      * "edit <obj> move_surface_cv <dx> <dy> <dz>").  The 'brep geo' sub-command
      * is preserved for backward compatibility but may be removed in a future
      * release.  Please migrate to 'edit' for CV manipulation. */
-    bu_vls_printf(gb->gedp->ged_result_str,
+    bu_vls_printf(gedp->ged_result_str,
 	    "NOTE: 'brep geo' is deprecated for CV editing. "
 	    "Use 'edit <obj> select_surface_cv / move_surface_cv / "
 	    "set_surface_cv_position' instead.\n");
@@ -679,7 +682,7 @@ _brep_cmd_info(void *bs, int argc, const char **argv)
 
     const char *purpose_string = "print detailed information about components of the BRep object";
     if (argc == 2 && BU_STR_EQUAL(argv[1], PURPOSEFLAG)) {
-	bu_vls_printf(gb->gedp->ged_result_str, "%s\n", purpose_string);
+	bu_vls_printf(gedp->ged_result_str, "%s\n", purpose_string);
 	return BRLCAD_OK;
     }
     if (argc >= 2 && BU_STR_EQUAL(argv[1], HELPFLAG)) {
@@ -687,7 +690,7 @@ _brep_cmd_info(void *bs, int argc, const char **argv)
     }
 
     if (gb->intern.idb_minor_type != DB5_MINORTYPE_BRLCAD_BREP) {
-	bu_vls_printf(gb->gedp->ged_result_str, ": object %s is not of type brep\n", gb->solid_name.c_str());
+	bu_vls_printf(gedp->ged_result_str, ": object %s is not of type brep\n", gb->solid_name.c_str());
 	return BRLCAD_ERROR;
     }
     struct rt_brep_internal *b_ip = (struct rt_brep_internal *)gb->intern.idb_ptr;
@@ -731,12 +734,12 @@ _brep_cmd_intersect(void *bs, int argc, const char **argv)
     struct _ged_brep_info *gb = (struct _ged_brep_info *)bs;
     struct ged *gedp = gb->gedp;
     if (gb->intern.idb_minor_type != DB5_MINORTYPE_BRLCAD_BREP) {
-	bu_vls_printf(gb->gedp->ged_result_str, ": object %s is not of type brep\n", gb->solid_name.c_str());
+	bu_vls_printf(gedp->ged_result_str, ": object %s is not of type brep\n", gb->solid_name.c_str());
 	return BRLCAD_ERROR;
     }
 
     if (argc != 4 && argc != 5) {
-	bu_vls_printf(gb->gedp->ged_result_str, "%s", usage_string);
+	bu_vls_printf(gedp->ged_result_str, "%s", usage_string);
 	return BRLCAD_ERROR;
     }
 
@@ -799,10 +802,11 @@ extern "C" int
 _brep_cmd_pick(void *bs, int argc, const char **argv)
 {
     struct _ged_brep_info *gb = (struct _ged_brep_info *)bs;
+    struct ged *gedp = gb->gedp;
 
     const char *purpose_string = "graphically identify components of the BRep object";
     if (argc == 2 && BU_STR_EQUAL(argv[1], PURPOSEFLAG)) {
-	bu_vls_printf(gb->gedp->ged_result_str, "%s\n", purpose_string);
+	bu_vls_printf(gedp->ged_result_str, "%s\n", purpose_string);
 	return BRLCAD_OK;
     }
     if (argc >= 2 && BU_STR_EQUAL(argv[1], HELPFLAG)) {
@@ -810,7 +814,7 @@ _brep_cmd_pick(void *bs, int argc, const char **argv)
     }
 
     if (gb->intern.idb_minor_type != DB5_MINORTYPE_BRLCAD_BREP) {
-	bu_vls_printf(gb->gedp->ged_result_str, ": object %s is not of type brep\n", gb->solid_name.c_str());
+	bu_vls_printf(gedp->ged_result_str, ": object %s is not of type brep\n", gb->solid_name.c_str());
 	return BRLCAD_ERROR;
     }
 
@@ -829,19 +833,20 @@ _brep_cmd_plate_mode(void *bs, int argc, const char **argv)
     }
 
     struct _ged_brep_info *gb = (struct _ged_brep_info *)bs;
+    struct ged *gedp = gb->gedp;
 
     if (gb->intern.idb_minor_type != DB5_MINORTYPE_BRLCAD_BREP) {
-	bu_vls_printf(gb->gedp->ged_result_str, ": object %s is not of type brep\n", gb->solid_name.c_str());
+	bu_vls_printf(gedp->ged_result_str, ": object %s is not of type brep\n", gb->solid_name.c_str());
 	return BRLCAD_ERROR;
     }
 
     if (!rt_brep_plate_mode(&gb->intern)) {
-	bu_vls_printf(gb->gedp->ged_result_str, ": brep object %s is not a plate mode brep\n", gb->solid_name.c_str());
+	bu_vls_printf(gedp->ged_result_str, ": brep object %s is not a plate mode brep\n", gb->solid_name.c_str());
 	return BRLCAD_ERROR;
     }
 
     if (argc != 1 && argc != 2) {
-	bu_vls_printf(gb->gedp->ged_result_str, "%s\n", usage_string);
+	bu_vls_printf(gedp->ged_result_str, "%s\n", usage_string);
 	return BRLCAD_ERROR;
     }
 
@@ -849,43 +854,43 @@ _brep_cmd_plate_mode(void *bs, int argc, const char **argv)
 	double thickness;
 	int nocos;
 	rt_brep_plate_mode_getvals(&thickness, &nocos, &gb->intern);
-	thickness = gb->gedp->dbip->dbi_base2local * thickness;
+	thickness = gedp->dbip->dbi_base2local * thickness;
 	if (nocos) {
-	    bu_vls_printf(gb->gedp->ged_result_str, "%f (NOCOS)", thickness);
+	    bu_vls_printf(gedp->ged_result_str, "%f (NOCOS)", thickness);
 	} else {
-	    bu_vls_printf(gb->gedp->ged_result_str, "%f (COS)", thickness);
+	    bu_vls_printf(gedp->ged_result_str, "%f (COS)", thickness);
 	}
 	return BRLCAD_OK;
     }
 
     const char *val = argv[1];
     struct bu_attribute_value_set avs;
-    double local2base = gb->gedp->dbip->dbi_local2base;
+    double local2base = gedp->dbip->dbi_local2base;
 
     // Make sure we can get attributes
-    if (db5_get_attributes(gb->gedp->dbip, &avs, gb->dp)) {
-	bu_vls_printf(gb->gedp->ged_result_str, "Error setting plate mode value\n");
+    if (db5_get_attributes(gedp->dbip, &avs, gb->dp)) {
+	bu_vls_printf(gedp->ged_result_str, "Error setting plate mode value\n");
 	return BRLCAD_ERROR;
     };
 
     if (BU_STR_EQUIV(val, "cos")) {
 	(void)bu_avs_add(&avs, "_plate_mode_nocos", "0");
-	if (db5_replace_attributes(gb->dp, &avs, gb->gedp->dbip)) {
-	    bu_vls_printf(gb->gedp->ged_result_str, "Error setting plate mode value\n");
+	if (db5_replace_attributes(gb->dp, &avs, gedp->dbip)) {
+	    bu_vls_printf(gedp->ged_result_str, "Error setting plate mode value\n");
 	    return BRLCAD_ERROR;
 	} else {
-	    bu_vls_printf(gb->gedp->ged_result_str, "%s", val);
+	    bu_vls_printf(gedp->ged_result_str, "%s", val);
 	}
 	return BRLCAD_OK;
     }
 
     if (BU_STR_EQUIV(val, "nocos")) {
 	(void)bu_avs_add(&avs, "_plate_mode_nocos", "1");
-	if (db5_replace_attributes(gb->dp, &avs, gb->gedp->dbip)) {
-	    bu_vls_printf(gb->gedp->ged_result_str, "Error setting plate mode value\n");
+	if (db5_replace_attributes(gb->dp, &avs, gedp->dbip)) {
+	    bu_vls_printf(gedp->ged_result_str, "Error setting plate mode value\n");
 	    return BRLCAD_ERROR;
 	} else {
-	    bu_vls_printf(gb->gedp->ged_result_str, "%s", val);
+	    bu_vls_printf(gedp->ged_result_str, "%s", val);
 	}
 	return BRLCAD_OK;
     }
@@ -907,11 +912,11 @@ _brep_cmd_plate_mode(void *bs, int argc, const char **argv)
     ss << std::fixed << std::setprecision(std::numeric_limits<double>::max_digits10) << pthicknessmm;
     std::string sd = ss.str();
     (void)bu_avs_add(&avs, "_plate_mode_thickness", sd.c_str());
-    if (db5_replace_attributes(gb->dp, &avs, gb->gedp->dbip)) {
-	bu_vls_printf(gb->gedp->ged_result_str, "Error setting plate mode value\n");
+    if (db5_replace_attributes(gb->dp, &avs, gedp->dbip)) {
+	bu_vls_printf(gedp->ged_result_str, "Error setting plate mode value\n");
 	return BRLCAD_ERROR;
     } else {
-	bu_vls_printf(gb->gedp->ged_result_str, "%s", val);
+	bu_vls_printf(gedp->ged_result_str, "%s", val);
     }
     return BRLCAD_OK;
 }
@@ -921,9 +926,10 @@ extern "C" int
 _brep_cmd_plot(void *bs, int argc, const char **argv)
 {
     struct _ged_brep_info *gb = (struct _ged_brep_info *)bs;
+    struct ged *gedp = gb->gedp;
     const char *purpose_string = "visualize specific components of a BRep object";
     if (argc == 2 && BU_STR_EQUAL(argv[1], PURPOSEFLAG)) {
-	bu_vls_printf(gb->gedp->ged_result_str, "%s\n", purpose_string);
+	bu_vls_printf(gedp->ged_result_str, "%s\n", purpose_string);
 	return BRLCAD_OK;
     }
     if (argc >= 2 && BU_STR_EQUAL(argv[1], HELPFLAG)) {
@@ -931,7 +937,7 @@ _brep_cmd_plot(void *bs, int argc, const char **argv)
     }
 
     if (gb->intern.idb_minor_type != DB5_MINORTYPE_BRLCAD_BREP) {
-	bu_vls_printf(gb->gedp->ged_result_str, ": object %s is not of type brep\n", gb->solid_name.c_str());
+	bu_vls_printf(gedp->ged_result_str, ": object %s is not of type brep\n", gb->solid_name.c_str());
 	return BRLCAD_ERROR;
     }
 
@@ -948,7 +954,7 @@ _brep_cmd_repair(void *bs, int argc, const char **argv)
 
     const char *purpose_string = "attempt repairs on the BRep object";
     if (argc == 2 && BU_STR_EQUAL(argv[1], PURPOSEFLAG)) {
-	bu_vls_printf(gb->gedp->ged_result_str, "%s\n", purpose_string);
+	bu_vls_printf(gedp->ged_result_str, "%s\n", purpose_string);
 	return BRLCAD_OK;
     }
     if (argc >= 2 && BU_STR_EQUAL(argv[1], HELPFLAG)) {
@@ -956,7 +962,7 @@ _brep_cmd_repair(void *bs, int argc, const char **argv)
     }
 
     if (gb->intern.idb_minor_type != DB5_MINORTYPE_BRLCAD_BREP) {
-	bu_vls_printf(gb->gedp->ged_result_str, ": object %s is not of type brep\n", gb->solid_name.c_str());
+	bu_vls_printf(gedp->ged_result_str, ": object %s is not of type brep\n", gb->solid_name.c_str());
 	return BRLCAD_ERROR;
     }
     return brep_repair(gb, argc - 1, argv + 1);
@@ -974,7 +980,7 @@ _brep_cmd_selection(void *bs, int argc, const char **argv)
     struct _ged_brep_info *gb = (struct _ged_brep_info *)bs;
     struct ged *gedp = gb->gedp;
     if (gb->intern.idb_minor_type != DB5_MINORTYPE_BRLCAD_BREP) {
-	bu_vls_printf(gb->gedp->ged_result_str, ": object %s is not of type brep\n", gb->solid_name.c_str());
+	bu_vls_printf(gedp->ged_result_str, ": object %s is not of type brep\n", gb->solid_name.c_str());
 	return BRLCAD_ERROR;
     }
 
@@ -1101,17 +1107,18 @@ _brep_cmd_solid(void *bs, int argc, const char **argv)
     }
 
     struct _ged_brep_info *gb = (struct _ged_brep_info *)bs;
+    struct ged *gedp = gb->gedp;
     if (gb->intern.idb_minor_type != DB5_MINORTYPE_BRLCAD_BREP) {
-	bu_vls_printf(gb->gedp->ged_result_str, ": object %s is not of type brep\n", gb->solid_name.c_str());
+	bu_vls_printf(gedp->ged_result_str, ": object %s is not of type brep\n", gb->solid_name.c_str());
 	return BRLCAD_ERROR;
     }
 
     struct rt_brep_internal *b_ip = (struct rt_brep_internal *)gb->intern.idb_ptr;
     int solid = (b_ip->brep->IsSolid()) ? 1 : 0;
     if (solid) {
-	bu_vls_printf(gb->gedp->ged_result_str, "brep is solid\n");
+	bu_vls_printf(gedp->ged_result_str, "brep is solid\n");
     } else {
-	bu_vls_printf(gb->gedp->ged_result_str, "brep is NOT solid\n");
+	bu_vls_printf(gedp->ged_result_str, "brep is NOT solid\n");
     }
     return BRLCAD_OK;
 }
@@ -1127,8 +1134,9 @@ _brep_cmd_shrink_surfaces(void *bs, int argc, const char **argv)
 
 
     struct _ged_brep_info *gb = (struct _ged_brep_info *)bs;
+    struct ged *gedp = gb->gedp;
     if (gb->intern.idb_minor_type != DB5_MINORTYPE_BRLCAD_BREP) {
-	bu_vls_printf(gb->gedp->ged_result_str, ": object %s is not of type brep\n", gb->solid_name.c_str());
+	bu_vls_printf(gedp->ged_result_str, ": object %s is not of type brep\n", gb->solid_name.c_str());
 	return BRLCAD_ERROR;
     }
 
@@ -1142,8 +1150,9 @@ _brep_cmd_shrink_surfaces(void *bs, int argc, const char **argv)
 int
 _brep_write_edit(struct _ged_brep_info *gb)
 {
-    if (rt_db_put_internal(gb->dp, gb->gedp->dbip, &gb->intern) < 0) {
-	bu_vls_printf(gb->gedp->ged_result_str, "Could not write edited BRep %s\n",
+    struct ged *gedp = gb->gedp;
+    if (rt_db_put_internal(gb->dp, gedp->dbip, &gb->intern) < 0) {
+	bu_vls_printf(gedp->ged_result_str, "Could not write edited BRep %s\n",
 	    gb->solid_name.c_str());
 	return BRLCAD_ERROR;
     }
@@ -1163,15 +1172,15 @@ _brep_cmd_split(void *bs, int argc, const char **argv)
     struct ged *gedp = gb->gedp;
 
     if (gb->intern.idb_minor_type != DB5_MINORTYPE_BRLCAD_BREP) {
-	bu_vls_printf(gb->gedp->ged_result_str, ": object %s is not of type brep\n", gb->solid_name.c_str());
+	bu_vls_printf(gedp->ged_result_str, ": object %s is not of type brep\n", gb->solid_name.c_str());
 	return BRLCAD_ERROR;
     }
     if (!rt_brep_valid(NULL, &gb->intern, 0)) {
-	bu_vls_printf(gb->gedp->ged_result_str, ": object %s is not valid\n", gb->solid_name.c_str());
+	bu_vls_printf(gedp->ged_result_str, ": object %s is not valid\n", gb->solid_name.c_str());
 	return BRLCAD_ERROR;
     }
     if (rt_brep_plate_mode(&gb->intern)) {
-	bu_vls_printf(gb->gedp->ged_result_str, ": object %s is already a plate mode brep\n", gb->solid_name.c_str());
+	bu_vls_printf(gedp->ged_result_str, ": object %s is already a plate mode brep\n", gb->solid_name.c_str());
 	return BRLCAD_ERROR;
     }
 
@@ -1196,7 +1205,7 @@ _brep_cmd_split(void *bs, int argc, const char **argv)
     // If we have anything left, it should be indices
     std::set<int> elements;
     if (argc) {
-	if (_brep_indices(elements, gb->gedp->ged_result_str, argc, argv) != BRLCAD_OK) {
+	if (_brep_indices(elements, gedp->ged_result_str, argc, argv) != BRLCAD_OK) {
 	    bu_vls_free(&ocomb);
 	    return BRLCAD_ERROR;
 	}
@@ -1249,7 +1258,7 @@ _brep_cmd_split(void *bs, int argc, const char **argv)
 		    bu_vls_free(&ocomb);
 		    return BRLCAD_ERROR;
 		}
-		if (db5_get_attributes(gb->gedp->dbip, &avs, gb->dp)) {
+		if (db5_get_attributes(gedp->dbip, &avs, gb->dp)) {
 		    bu_vls_printf(gedp->ged_result_str, ": failed to get attributes from face brep  %s", bu_vls_cstr(&fbrep_name));
 		    bu_vls_free(&fbrep_name);
 		    bu_vls_free(&ocomb);
@@ -1261,7 +1270,7 @@ _brep_cmd_split(void *bs, int argc, const char **argv)
 		ss << std::fixed << std::setprecision(std::numeric_limits<double>::max_digits10) << pthicknessmm;
 		std::string sd = ss.str();
 		(void)bu_avs_add(&avs, "_plate_mode_thickness", sd.c_str());
-		if (db5_replace_attributes(ndp, &avs, gb->gedp->dbip)) {
+		if (db5_replace_attributes(ndp, &avs, gedp->dbip)) {
 		    bu_vls_printf(gedp->ged_result_str, ": failed to set plate mode thickness for face %d", f_id);
 		    bu_vls_free(&fbrep_name);
 		    bu_vls_free(&ocomb);
@@ -1295,7 +1304,7 @@ _brep_cmd_split(void *bs, int argc, const char **argv)
 		bu_vls_free(&ocomb);
 		return BRLCAD_ERROR;
 	    }
-	    if (db5_get_attributes(gb->gedp->dbip, &avs, gb->dp)) {
+	    if (db5_get_attributes(gedp->dbip, &avs, gb->dp)) {
 		bu_vls_printf(gedp->ged_result_str, ": failed to get attributes from brep");
 		bu_vls_free(&ocomb);
 		return BRLCAD_ERROR;
@@ -1306,7 +1315,7 @@ _brep_cmd_split(void *bs, int argc, const char **argv)
 	    ss << std::fixed << std::setprecision(std::numeric_limits<double>::max_digits10) << pthicknessmm;
 	    std::string sd = ss.str();
 	    (void)bu_avs_add(&avs, "_plate_mode_thickness", sd.c_str());
-	    if (db5_replace_attributes(ndp, &avs, gb->gedp->dbip)) {
+	    if (db5_replace_attributes(ndp, &avs, gedp->dbip)) {
 		bu_vls_printf(gedp->ged_result_str, ": failed to set plate mode thickness");
 		bu_vls_free(&ocomb);
 		return BRLCAD_ERROR;
@@ -1329,16 +1338,17 @@ _brep_cmd_tikz(void *bs, int argc, const char **argv)
     }
 
     struct _ged_brep_info *gb = (struct _ged_brep_info *)bs;
+    struct ged *gedp = gb->gedp;
 
     if (gb->intern.idb_minor_type != DB5_MINORTYPE_BRLCAD_BREP) {
-	bu_vls_printf(gb->gedp->ged_result_str, ": object %s is not of type brep\n", gb->solid_name.c_str());
+	bu_vls_printf(gedp->ged_result_str, ": object %s is not of type brep\n", gb->solid_name.c_str());
 	return BRLCAD_ERROR;
     }
 
     argc--; argv++;
 
     if (argc != 1 || !argv) {
-	bu_vls_printf(gb->gedp->ged_result_str, "%s\n", usage_string);
+	bu_vls_printf(gedp->ged_result_str, "%s\n", usage_string);
 	return BRLCAD_ERROR;
     }
 
@@ -1354,7 +1364,7 @@ _brep_cmd_valid(void *bs, int argc, const char **argv)
 
     const char *purpose_string = "report on validity of the specified BRep";
     if (argc == 2 && BU_STR_EQUAL(argv[1], PURPOSEFLAG)) {
-	bu_vls_printf(gb->gedp->ged_result_str, "%s\n", purpose_string);
+	bu_vls_printf(gedp->ged_result_str, "%s\n", purpose_string);
 	return BRLCAD_OK;
     }
     if (argc >= 2 && BU_STR_EQUAL(argv[1], HELPFLAG)) {
@@ -1362,7 +1372,7 @@ _brep_cmd_valid(void *bs, int argc, const char **argv)
     }
 
     if (gb->intern.idb_minor_type != DB5_MINORTYPE_BRLCAD_BREP) {
-	bu_vls_printf(gb->gedp->ged_result_str, ": object %s is not of type brep\n", gb->solid_name.c_str());
+	bu_vls_printf(gedp->ged_result_str, ": object %s is not of type brep\n", gb->solid_name.c_str());
 	return BRLCAD_ERROR;
     }
 
@@ -1375,9 +1385,10 @@ static int
 _brep_cmd_topo(void *bs, int argc, const char **argv)
 {
     struct _ged_brep_info *gb = (struct _ged_brep_info *)bs;
+    struct ged *gedp = gb->gedp;
     const char *purpose_string = "NURBS topology editing support for brep objects";
     if (argc == 2 && BU_STR_EQUAL(argv[1], PURPOSEFLAG)) {
-	bu_vls_printf(gb->gedp->ged_result_str, "%s\n", purpose_string);
+	bu_vls_printf(gedp->ged_result_str, "%s\n", purpose_string);
 	return BRLCAD_OK;
     }
     if (argc >= 2 && BU_STR_EQUAL(argv[1], HELPFLAG)) {
@@ -1385,7 +1396,7 @@ _brep_cmd_topo(void *bs, int argc, const char **argv)
     }
 
     if (gb->intern.idb_minor_type != DB5_MINORTYPE_BRLCAD_BREP) {
-	bu_vls_printf(gb->gedp->ged_result_str, ": object %s is not of type brep\n", gb->solid_name.c_str());
+	bu_vls_printf(gedp->ged_result_str, ": object %s is not of type brep\n", gb->solid_name.c_str());
 	return BRLCAD_ERROR;
     }
 
@@ -1405,15 +1416,15 @@ _brep_cmd_weld(void *bs, int argc, const char **argv)
     }
 
     struct _ged_brep_info *gb = (struct _ged_brep_info *)bs;
-
+    struct ged *gedp = gb->gedp;
     if (gb->intern.idb_minor_type != DB5_MINORTYPE_BRLCAD_BREP) {
-	bu_vls_printf(gb->gedp->ged_result_str, ": object %s is not of type brep\n", gb->solid_name.c_str());
+	bu_vls_printf(gedp->ged_result_str, ": object %s is not of type brep\n", gb->solid_name.c_str());
 	return BRLCAD_ERROR;
     }
 
     argc--; argv++;
 
-    bu_vls_printf(gb->gedp->ged_result_str, "UNIMPLEMENTED\n");
+    bu_vls_printf(gedp->ged_result_str, "UNIMPLEMENTED\n");
     return BRLCAD_ERROR;
 }
 #endif
