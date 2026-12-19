@@ -13,6 +13,7 @@ changes made.  See document footer for additional details.
 --- 202X-XX-XX  Release 7.48.0                                     ---
 ----------------------------------------------------------------------
 
+* separated distinct corners sewn to one B-Rep vertex - Cliff Yapp
 * preserved shared cuts through hollow B-Rep wall joints - Cliff Yapp
 * resolved folded B-Rep unions with inherited trim gaps - Cliff Yapp
 * retained short B-Rep cuts between distinct rim corners - Cliff Yapp

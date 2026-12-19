@@ -2160,6 +2160,19 @@ add_brep_boolean_success_case(
   TIMEOUT_SECONDS 180
 )
 
+# Two separate fans of edges can share a vertex after stitching.
+# The two returns pinch at different operations in this chain.
+# The folded result passes the volume check even with dense sampling.
+add_brep_boolean_success_case(
+  brep_boolean_return_clearance_corners brep_boolean_return_clearance corners.r
+  --require-faces 80 --require-trim-closure --check-trim-loops
+  --require-material-match --ray-tolerance 0.000005
+  --require-interval 8900,-110.31205,2179,1,0,0,18.616611151,21.19140625
+  --require-interval 8900,-110.31209,2179,1,0,0,18.616612689,21.191475336
+  --require-interval 8800,-81.249,2117,1,0,0,4.769199958,4.769260626
+  TIMEOUT_SECONDS 180
+)
+
 # The same two joints appear in a flat union after a thin return.
 # Attach each recessed insert to its walls before the preceding
 # return can split their common cut. Check both junctions.

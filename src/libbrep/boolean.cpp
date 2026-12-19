@@ -44591,6 +44591,32 @@ recover_partial_cap(ON_Brep &brep, const ON_Brep &a, const ON_Brep &b,
 }
 
 
+// The caller supplies a disposable trial. Keep both trim orientations
+// and both vertex incidence lists consistent when moving an edge.
+static int
+split_boolean_vertex(ON_Brep &brep, int index, const ON_3dPoint &point,
+    const std::vector<int> &displaced)
+{
+    const int other = brep.NewVertex(point, INTERSECTION_TOL).m_vertex_index;
+    for (int ei : displaced) {
+	ON_BrepEdge &edge = brep.m_E[ei];
+	const bool end = edge.m_vi[1] == index;
+	edge.m_vi[end] = other;
+	for (int j = 0; j < 2; ++j) {
+	    ON_BrepTrim &trim = *edge.Trim(j);
+	    trim.m_vi[end != trim.m_bRev3d] = other;
+	}
+	ON_BrepVertex &original = brep.m_V[index];
+	const int slot = original.m_ei.Search(ei);
+	if (slot < 0)
+	    return -1;
+	original.m_ei.Remove(slot);
+	brep.m_V[other].m_ei.Append(ei);
+    }
+    return other;
+}
+
+
 // A stitch can identify two ends of the line where two planes
 // meet. At each end two model edges must already coincide and their
 // common face must confirm that point independently. Split only the
@@ -44637,22 +44663,9 @@ restore_boolean_corner_edge(ON_Brep &brep)
 	    first.DistanceTo(second) > limit)
 	    continue;
 
-	const int other = brep.NewVertex(second, INTERSECTION_TOL).m_vertex_index;
-	for (int ei : displaced) {
-	    ON_BrepEdge &edge = brep.m_E[ei];
-	    const bool end = edge.m_vi[1] == index;
-	    edge.m_vi[end] = other;
-	    for (int j = 0; j < 2; ++j) {
-		ON_BrepTrim &trim = *edge.Trim(j);
-		trim.m_vi[end != trim.m_bRev3d] = other;
-	    }
-	    ON_BrepVertex &original = brep.m_V[index];
-	    const int slot = original.m_ei.Search(ei);
-	    if (slot < 0)
-		return false;
-	    original.m_ei.Remove(slot);
-	    brep.m_V[other].m_ei.Append(ei);
-	}
+	const int other = split_boolean_vertex(brep, index, second, displaced);
+	if (other < 0)
+	    return false;
 
 	const int line = brep.AddEdgeCurve(new ON_LineCurve(first, second));
 	if (line < 0)
@@ -46331,19 +46344,103 @@ struct BooleanAssembly {
 // Stitching can close a narrow planar strip by folding both sides
 // onto one vertex. OpenNURBS accepts that pinched loop.
 static bool
-boolean_pinched_planar_loop(const ON_Brep &brep)
+boolean_pinched_planar_loop(const ON_Brep &brep, std::pair<int, int> *visits = nullptr)
 {
     for (int i = 0; i < brep.m_L.Count(); ++i) {
 	const ON_BrepLoop &loop = brep.m_L[i];
 	if (!loop.Face()->SurfaceOf()->IsPlanar())
 	    continue;
-	std::set<int> vertices;
+	std::map<int, int> vertices;
 	for (int k = 0; k < loop.TrimCount(); ++k) {
-	    if (!vertices.insert(loop.Trim(k)->m_vi[0]).second)
+	    const ON_BrepTrim &trim = *loop.Trim(k);
+	    const auto inserted = vertices.emplace(trim.m_vi[0], trim.m_trim_index);
+	    if (!inserted.second) {
+		if (visits)
+		    *visits = {inserted.first->second, trim.m_trim_index};
 		return true;
+	    }
 	}
     }
     return false;
+}
+
+
+// Walk around one corner through its incident faces. At a manifold
+// vertex every edge belongs to one cycle. Sewing two corners together
+// can leave separate cycles even though every edge still has two uses.
+static bool
+boolean_corner_fan(const ON_Brep &brep, int start, const ON_3dPoint &point,
+    std::vector<int> &edges)
+{
+    const int vertex = brep.m_T[start].m_vi[0];
+    int ti = start;
+    do {
+	const ON_BrepTrim &trim = brep.m_T[ti];
+	const ON_BrepEdge *edge = trim.Edge();
+	if (!edge || edge->TrimCount() != 2 || edge->IsClosed() ||
+	    std::find(edges.begin(), edges.end(), trim.m_ei) != edges.end())
+	    return false;
+	const bool end = trim.m_vi[1] == vertex;
+	if (trim.m_vi[end] != vertex ||
+	    boolean_trim_edge_endpoint(trim, *edge, end).DistanceTo(point) > BN_TOL_DIST)
+	    return false;
+	edges.push_back(trim.m_ei);
+	const int mate = edge->m_ti[edge->m_ti[0] == ti ? 1 : 0];
+	ti = brep.m_T[mate].m_vi[0] == vertex ? brep.PrevTrim(mate) : brep.NextTrim(mate);
+	if (ti < 0)
+	    return false;
+    } while (ti != start);
+    return true;
+}
+
+
+// Only separate a pinched retry when the two visits have independent
+// edge cycles and each pair of model edges already agrees on its own
+// corner. Neither the model curves nor their parameter curves move.
+static bool
+boolean_unpinched_retry(ON_Brep &candidate, bool folded)
+{
+    std::pair<int, int> visits;
+    if (!boolean_pinched_planar_loop(candidate, &visits))
+	return true;
+    if (!folded)
+	return false;
+
+    const int index = candidate.m_T[visits.first].m_vi[0];
+    const ON_BrepVertex &vertex = candidate.m_V[index];
+    const double roundoff = boolean_coordinate_roundoff_tolerance(candidate.BoundingBox());
+    const auto corner = [&](int ti, ON_3dPoint &point) {
+	const int prev = candidate.PrevTrim(ti);
+	if (prev < 0)
+	    return false;
+	const auto &in = candidate.m_T[prev];
+	const auto &out = candidate.m_T[ti];
+	if (!in.Edge() || !out.Edge())
+	    return false;
+	point = boolean_trim_edge_endpoint(out, *out.Edge(), 0);
+	return point.DistanceTo(boolean_trim_edge_endpoint(in, *in.Edge(), 1)) <= roundoff;
+    };
+    ON_3dPoint a, b;
+    if (!corner(visits.first, a) || !corner(visits.second, b))
+	return false;
+    if (vertex.Point().DistanceTo(b) < vertex.Point().DistanceTo(a)) {
+	std::swap(a, b);
+	std::swap(visits.first, visits.second);
+    }
+    const double offset = vertex.Point().DistanceTo(b);
+    if (vertex.Point().DistanceTo(a) > roundoff || !(offset > roundoff && offset <= BN_TOL_DIST))
+	return false;
+
+    std::vector<int> fixed, displaced;
+    if (!boolean_corner_fan(candidate, visits.first, a, fixed) ||
+	!boolean_corner_fan(candidate, visits.second, b, displaced) ||
+	fixed.size() + displaced.size() != static_cast<size_t>(vertex.EdgeCount()) ||
+	std::find(fixed.begin(), fixed.end(), candidate.m_T[visits.second].m_ei) != fixed.end())
+	return false;
+
+    return split_boolean_vertex(candidate, index, b, displaced) >= 0 &&
+	validate_boolean_partition(candidate) && candidate.IsSolid() &&
+	!boolean_pinched_planar_loop(candidate);
 }
 
 
@@ -48175,10 +48272,10 @@ boolean_in_order(ON_Brep *evaluated_brep, const ON_Brep *brep1,
 		evaluated_brep->Destroy();
 		return reversed;
 	    }
-	    if (reversed == BREP_BOOLEAN_SUCCESS && !boolean_pinched_planar_loop(candidate) &&
+	    const bool fix_fold = folded && status == BREP_BOOLEAN_SUCCESS;
+	    if (reversed == BREP_BOOLEAN_SUCCESS && boolean_unpinched_retry(candidate, fix_fold) &&
 		(boolean_maximum_trim_gap(candidate) <= BN_TOL_DIST ||
-		    (folded && status == BREP_BOOLEAN_SUCCESS &&
-			boolean_inherited_trim_gaps(*brep1, *brep2, *evaluated_brep, candidate,
+		    (fix_fold && boolean_inherited_trim_gaps(*brep1, *brep2, *evaluated_brep, candidate,
 			    boolean_coordinate_roundoff_tolerance(candidate.BoundingBox()), BN_TOL_DIST)))) {
 		*evaluated_brep = candidate;
 		*failure = trial;
