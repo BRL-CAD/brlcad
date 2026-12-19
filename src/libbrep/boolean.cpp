@@ -21324,6 +21324,10 @@ public:
 	if (!match.IsSet() && data && data->source) {
 	    origin = brep_boolean_trim_origin(*data->source);
 	    origin.span = origin.span.ParameterAt(data->span);
+	    const ON_BrepEdge *edge = data->source->Edge();
+	    origin.input_edge = edge ? edge->m_edge_user.j[1] : 0;
+	    origin.input_span = data->source->m_bRev3d ?
+		ON_Interval(1.0 - data->span[0], 1.0 - data->span[1]) : data->span;
 	    return origin;
 	}
 	// An endpoint adjustment can invalidate the lift without erasing
@@ -30203,7 +30207,8 @@ plot_boolean_edges(const char *stage, const ON_Brep &brep)
 	    << ',' << boolean_trim_endpoint_gap(trim, *edge, !trim.m_bRev3d)
 	    << ',' << vertex_gap(0, a) << ',' << vertex_gap(1, b)
 	    << ',' << face->m_face_user.j[1] << ',' << origin.source << ',' << origin.section
-	    << ',' << origin.span[0] << ',' << origin.span[1] << ',' << origin.trace_only << '\n';
+	    << ',' << origin.span[0] << ',' << origin.span[1] << ',' << origin.trace_only
+	    << ',' << origin.input_edge << ',' << origin.input_span[0] << ',' << origin.input_span[1] << '\n';
     }
     out.flush();
 }
@@ -34606,6 +34611,7 @@ record_boolean_trim_piece(ON_BrepTrim &piece, const ON_BrepTrim &parent,
 	return;
     const ON_Interval span = parent.Domain().NormalizedParameterAt(range);
     origin.span = origin.span.ParameterAt(span);
+    origin.input_span = origin.input_span.ParameterAt(span);
     boolean_record_trim(piece, origin, &parent, span);
 }
 

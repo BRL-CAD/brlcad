@@ -29,6 +29,12 @@ struct BooleanTrimOrigin {
     bool section = false;
     bool trace_only = false;
     ON_Interval span = ON_Interval(0.0, 1.0);
+
+    // Sewing can put trims with unrelated histories on one edge.
+    // Preserve the immediate operand as well as the original source.
+    // Parameters follow the input trim in model edge direction.
+    int input_edge = 0;
+    ON_Interval input_span = ON_Interval(0.0, 1.0);
 };
 
 BREP_EXPORT void brep_boolean_track(ON_Brep &, const BooleanTopologyScope &);

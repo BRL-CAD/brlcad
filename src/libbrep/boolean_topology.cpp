@@ -196,8 +196,10 @@ brep_boolean_flip_loop(ON_Brep &brep, ON_BrepLoop &loop)
     brep.FlipLoop(loop);
     if (auto *data = BooleanTopologyData::Get(brep)) {
 	for (int i = 0; i < loop.TrimCount(); ++i) {
-	    if (auto *origin = data->Origin(*loop.Trim(i)))
+	    if (auto *origin = data->Origin(*loop.Trim(i))) {
 		origin->span.Swap();
+		origin->input_span.Swap();
+	    }
 	}
     }
 }

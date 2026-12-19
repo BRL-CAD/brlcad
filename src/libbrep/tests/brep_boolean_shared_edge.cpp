@@ -109,11 +109,13 @@ check_trim_history()
     if (ON_Boolean(&half, body.get(), first.get(), BOOLEAN_INTERSECT) != BREP_BOOLEAN_SUCCESS)
 	return 1;
     brep_boolean_track(half, scope);
-    std::set<int> sections;
+    std::set<int> sections, section_edges;
     for (int i = 0; i < half.m_T.Count(); ++i) {
 	const auto use = brep_boolean_trim_origin(half.m_T[i]);
-	if (use.section)
+	if (use.section) {
 	    sections.insert(use.source);
+	    section_edges.insert(half.m_T[i].Edge()->m_edge_user.j[1]);
+	}
     }
     if (sections.size() != 4 ||
 	ON_Boolean(&result, &half, second.get(), BOOLEAN_INTERSECT) != BREP_BOOLEAN_SUCCESS)
@@ -133,6 +135,10 @@ check_trim_history()
 	    !EQUAL(a.span[0], b.span[1]) || !EQUAL(a.span[1], b.span[0]))
 	    return 1;
 	if (sections.count(a.source) && NEAR_EQUAL(fabs(a.span.Length()), 0.75, ON_ZERO_TOLERANCE)) {
+	    if (!section_edges.count(a.input_edge) || a.input_edge != b.input_edge ||
+		!EQUAL(a.input_span[0], b.input_span[1]) || !EQUAL(a.input_span[1], b.input_span[0]) ||
+		!EQUAL(fabs(a.input_span.Length()), 0.75))
+		return 1;
 	    if (!check_partition_end_gap(half, result, edge.m_ti[0])) {
 		bu_log("Incorrect displacement at a retained section endpoint\n");
 		return 1;
@@ -150,7 +156,9 @@ check_trim_history()
     brep_boolean_flip_loop(copy, loop);
     const auto reversed = brep_boolean_trim_origin(copy.m_T[index]);
     if (original.source != reversed.source || !EQUAL(original.span[0], reversed.span[1]) ||
-	!EQUAL(original.span[1], reversed.span[0]))
+	!EQUAL(original.span[1], reversed.span[0]) || original.input_edge != reversed.input_edge ||
+	!EQUAL(original.input_span[0], reversed.input_span[1]) ||
+	!EQUAL(original.input_span[1], reversed.input_span[0]))
 	return 1;
     brep_boolean_forget(copy);
     return brep_boolean_trim_origin(copy.m_T[index]).source ||

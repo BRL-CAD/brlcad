@@ -235,8 +235,8 @@ endif()
 # A closed result has two oppositely oriented uses of every edge.
 # Include the face reversal when comparing trim traversal directions.
 file(READ "${logs}.edges.csv" edges)
-if(NOT edges MATCHES "support_key,origin_key,section,span0,span1,trace_only" OR
-    NOT edges MATCHES "result,[^\n]*,[1-9][0-9]*,[1-9][0-9]*,[01],[^,\n]+,[^,\n]+,[01]\n")
+if(NOT edges MATCHES "support_key,origin_key,section,span0,span1,trace_only,input_edge,input_span0,input_span1" OR
+    NOT edges MATCHES "result,[^\n]*,[1-9][0-9]*,[1-9][0-9]*,[01],[^,\n]+,[^,\n]+,[01],[1-9][0-9]*,[^,\n]+,[^,\n]+\n")
   message(FATAL_ERROR "Missing directed trim origins in ${logs}.edges.csv")
 endif()
 foreach(stage assembled joined stitched rims partitioned result)

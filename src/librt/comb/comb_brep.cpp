@@ -1165,11 +1165,13 @@ trace_boolean_result(unsigned long long call, const ON_Brep &left,
 	const auto origin = brep_boolean_trim_origin(trim);
 	bu_log("B-Rep Boolean gap id=%d/%llu face=%d edge=%d trim=%d end=%d "
 	    "gap=%.17g lift=%.17g,%.17g,%.17g model=%.17g,%.17g,%.17g "
-	    "support=%d vertex=%d edge_key=%d source=%d section=%d span=%.17g,%.17g trace_only=%d\n",
+	    "support=%d vertex=%d edge_key=%d source=%d section=%d span=%.17g,%.17g trace_only=%d "
+	    "input_edge=%d input_span=%.17g,%.17g\n",
 	    bu_pid(), call, trim.FaceIndexOf(), trim.m_ei, gap.trim, gap.end,
 	    d.Length(), V3ARGS(d.from), V3ARGS(d.to), trim.Face()->m_face_user.j[1],
 	    trim.Vertex(gap.end)->m_vertex_user.j[1], trim.Edge()->m_edge_user.j[1],
-	    origin.source, (int)origin.section, origin.span[0], origin.span[1], (int)origin.trace_only);
+	    origin.source, (int)origin.section, origin.span[0], origin.span[1], (int)origin.trace_only,
+	    origin.input_edge, origin.input_span[0], origin.input_span[1]);
     }
     bu_log("B-Rep Boolean result id=%d/%llu result_crc=%08x input_gaps=%zu "
 	"output_gaps=%zu matched=%zu keys=%d,%d\n", bu_pid(), call, static_cast<unsigned>(result.DataCRC(0)),

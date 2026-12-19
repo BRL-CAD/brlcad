@@ -1032,6 +1032,11 @@ When converting a combination, `support_key` follows the supporting face through
 `origin_key` follows a trim back to the edge or intersection it came from.
 `section` is 1 for an intersection.
 `span0` and `span1` give the directed interval in the normalized parameters of that origin, in trim order.
+`input_edge` names the edge in the immediate operand that supplied a retained trim.
+Two trims sewn together in an earlier operation can share this key even when their original sources differ.
+`input_span0` and `input_span1` give the normalized interval on the input trim, measured in the direction of its model edge.
+For example, a complete reversed use runs from 1 to 0.
+These intervals identify possible partners. Check their lifts because the two trims may have different parameterizations.
 Reversing a trim swaps the parameters.
 Zero keys denote missing information, such as a new edge produced by repair before it receives a key.
 When a section no longer passes the geometric check, its interval can still help locate the original cut.
