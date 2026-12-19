@@ -2078,6 +2078,18 @@ add_brep_boolean_success_case(
   TIMEOUT_SECONDS 90
 )
 
+# The planar rim and the curved wall lift the same input edge
+# to slightly different endpoints. Keep the connecting side and
+# preserve the rational arc on both sides of the short return.
+add_brep_boolean_success_case(
+  brep_boolean_return_clearance_reach brep_boolean_return_clearance reach.r
+  --require-faces 56 --require-trim-closure --check-trim-loops
+  --require-material-match --ray-tolerance 0.000005
+  --require-interval 8840,90.9359,2149.9998,1,0,0,3.573760986330,6.347305408394
+  --require-interval 8840,90.9361,2149,1,0,0,2.282068139176,3.760557444810
+  TIMEOUT_SECONDS 150
+)
+
 # A narrow return visits the same arrangement node twice. The
 # transition across the removed wall and the return must both survive.
 # Extending the adjacent cap moves the first hit by 0.00003052 mm.
