@@ -1119,6 +1119,10 @@ Check the method and the two operand checksums in the trace when comparing runs.
 
 Call numbers count traced operations within one process.
 They can change with evaluation order or concurrent work.
+To compare retries in a single run, set `LIBRT_BREP_BOOLEAN_SNAPSHOT_CALL` to a comma-separated list of call numbers or exact tree paths without spaces.
+For example, `30,r.S,r.S.S` captures call 30 and each attempt at the two named paths.
+Each matching call writes one snapshot, even when several selectors match.
+Check `brep_failure_tree_path` and `brep_trace_call` on `failure.r` to identify the attempt.
 The selected snapshot is independent of any subsequent failure snapshot and its write time is excluded from the call duration.
 Unset the three variables after the diagnostic run.
 

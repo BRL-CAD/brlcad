@@ -1179,6 +1179,24 @@ trace_boolean_result(unsigned long long call, const ON_Brep &left,
 }
 
 
+// A different ordering can change every subsequent call number.
+// Capture alternative paths together, including discarded attempts.
+static bool
+snapshot_requested(unsigned long long call, const std::string &tree_path)
+{
+    const char *selection = getenv("LIBRT_BREP_BOOLEAN_SNAPSHOT_CALL");
+    if (!selection || !*selection)
+	return false;
+    const std::string number = std::to_string(call);
+    std::istringstream selectors(selection);
+    std::string item;
+    while (std::getline(selectors, item, ','))
+	if (item == number || item == tree_path)
+	    return true;
+    return false;
+}
+
+
 static int
 evaluate_tree_boolean(ON_Brep *result, const ON_Brep *left,
     const ON_Brep *right, op_type operation, const std::string &tree_path,
@@ -1208,8 +1226,7 @@ evaluate_tree_boolean(ON_Brep *result, const ON_Brep *left,
 	// A speculative ordering may be discarded, or the worker may
 	// time out before it can write a failure record. Save the chosen
 	// pair before evaluation, independently of the reported failure.
-	const char *selected = getenv("LIBRT_BREP_BOOLEAN_SNAPSHOT_CALL");
-	if (selected && std::to_string(call) == selected) {
+	if (snapshot_requested(call, tree_path)) {
 	    const BooleanTraceCall trace = {call, method};
 	    struct rt_brep_failure_info input = RT_BREP_FAILURE_INFO_INIT;
 	    input.operation = operation;

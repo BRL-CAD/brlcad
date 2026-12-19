@@ -292,7 +292,7 @@ snapshot_source(struct db_i *dbip, struct directory *entry, const char *source)
 
 
 static bool
-check_input_snapshot(const std::string &directory)
+check_input_snapshot(const std::string &directory, const char *call)
 {
     char **files = nullptr;
     const size_t count = bu_file_list(directory.c_str(), "brep_boolean_input_*.g", &files);
@@ -310,7 +310,8 @@ check_input_snapshot(const std::string &directory)
 	    struct directory *replay = db_lookup(dbip, "failure.r", LOOKUP_QUIET);
 	    struct bu_attribute_value_set attrs = BU_AVS_INIT_ZERO;
 	    valid = valid && replay && db5_get_attributes(dbip, &attrs, replay) == 0 &&
-		BU_STR_EQUAL(bu_avs_get(&attrs, "brep_trace_call"), "1") &&
+		BU_STR_EQUAL(bu_avs_get(&attrs, "brep_trace_call"), call) &&
+		BU_STR_EQUAL(bu_avs_get(&attrs, "brep_failure_tree_path"), "r.I1") &&
 		BU_STR_EQUAL(bu_avs_get(&attrs, "brep_trace_method"), "general") &&
 		BU_STR_EQUAL(bu_avs_get(&attrs, "brep_trace_scale"), "0") &&
 		!bu_avs_get(&attrs, "brep_boolean_failure_reason") &&
@@ -370,7 +371,10 @@ failure_snapshot_replays(CombinationFixture &fixture, struct db_i *dbip)
     const int status = rt_comb_brep_status_info(&converted,
 	&fixture.internal, NULL, dbip, &info);
     brlcad::ClearIntersectionWorkBudget();
-    // The same inputs should yield a traceable solid without the work limit.
+    const bool first_saved = check_input_snapshot(directory, "1");
+    // A successful retry can be selected by its path even when its
+    // call number changes. Duplicate selectors must save just one pair.
+    const bool by_path = !bu_setenv(call_name, "1,r.I1,r.I1", 1);
     const bool succeeded = conversion_has_status(&fixture.internal, dbip, BREP_BOOLEAN_SUCCESS);
     bu_log_delete_hook(capture, &trace);
     if (converted != NULL && converted != owner)
@@ -395,7 +399,7 @@ failure_snapshot_replays(CombinationFixture &fixture, struct db_i *dbip)
 	trace.find(" input_gaps=0 output_gaps=0 matched=0 keys=", result) != std::string::npos;
     if (!traced)
 	bu_log("Missing Boolean trace for exhausted or successful evaluation\n%s", trace.c_str());
-    bool valid = check_input_snapshot(directory) && configured &&
+    bool valid = check_input_snapshot(directory, "2") && first_saved && by_path && configured &&
 	!restore_directory && !restore_trace && !restore_call && traced &&
 	status == BREP_BOOLEAN_BUDGET_EXCEEDED &&
 	info.failure.stage == RT_BREP_FAILURE_STAGE_BOOLEAN_EVALUATION &&
