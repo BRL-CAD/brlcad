@@ -46596,18 +46596,15 @@ boolean_corner_fan(const ON_Brep &brep, int start, const ON_3dPoint &point,
 }
 
 
-// Only separate a pinched retry when the two visits have independent
-// edge cycles and each pair of model edges already agrees on its own
-// corner. Neither the model curves nor their parameter curves move.
-static bool
-boolean_unpinched_retry(ON_Brep &candidate, bool folded)
+// Sewing two edge cycles onto one vertex can pass IsSolid. Require
+// both pairs of incident model curves to agree on distinct corners
+// before separating the cycles. No model or parameter curve moves.
+static void
+separate_boolean_corner_fans(ON_Brep &candidate)
 {
     std::pair<int, int> visits;
     if (!boolean_pinched_planar_loop(candidate, &visits))
-	return true;
-    if (!folded)
-	return false;
-
+	return;
     const int index = candidate.m_T[visits.first].m_vi[0];
     const ON_BrepVertex &vertex = candidate.m_V[index];
     const double roundoff = boolean_coordinate_roundoff_tolerance(candidate.BoundingBox());
@@ -46624,25 +46621,27 @@ boolean_unpinched_retry(ON_Brep &candidate, bool folded)
     };
     ON_3dPoint a, b;
     if (!corner(visits.first, a) || !corner(visits.second, b))
-	return false;
+	return;
     if (vertex.Point().DistanceTo(b) < vertex.Point().DistanceTo(a)) {
 	std::swap(a, b);
 	std::swap(visits.first, visits.second);
     }
     const double offset = vertex.Point().DistanceTo(b);
     if (vertex.Point().DistanceTo(a) > roundoff || !(offset > roundoff && offset <= BN_TOL_DIST))
-	return false;
+	return;
 
     std::vector<int> fixed, displaced;
     if (!boolean_corner_fan(candidate, visits.first, a, fixed) ||
 	!boolean_corner_fan(candidate, visits.second, b, displaced) ||
 	fixed.size() + displaced.size() != static_cast<size_t>(vertex.EdgeCount()) ||
 	std::find(fixed.begin(), fixed.end(), candidate.m_T[visits.second].m_ei) != fixed.end())
-	return false;
+	return;
 
-    return split_boolean_vertex(candidate, index, b, displaced) >= 0 &&
-	validate_boolean_partition(candidate) && candidate.IsSolid() &&
-	!boolean_pinched_planar_loop(candidate);
+    ON_Brep trial(candidate);
+    if (split_boolean_vertex(trial, index, b, displaced) < 0 ||
+	!validate_boolean_partition(trial) || !trial.IsSolid() || boolean_pinched_planar_loop(trial))
+	return;
+    candidate = trial;
 }
 
 
@@ -48485,7 +48484,9 @@ boolean_in_order(ON_Brep *evaluated_brep, const ON_Brep *brep1,
 		return reversed;
 	    }
 	    const bool fix_fold = folded && status == BREP_BOOLEAN_SUCCESS;
-	    if (reversed == BREP_BOOLEAN_SUCCESS && boolean_unpinched_retry(candidate, fix_fold) &&
+	    if (reversed == BREP_BOOLEAN_SUCCESS && fix_fold)
+		separate_boolean_corner_fans(candidate);
+	    if (reversed == BREP_BOOLEAN_SUCCESS && !boolean_pinched_planar_loop(candidate) &&
 		(boolean_maximum_trim_gap(candidate) <= BN_TOL_DIST ||
 		    (fix_fold && boolean_inherited_trim_gaps(*brep1, *brep2, *evaluated_brep, candidate,
 			    boolean_coordinate_roundoff_tolerance(candidate.BoundingBox()), BN_TOL_DIST)))) {
@@ -48495,6 +48496,8 @@ boolean_in_order(ON_Brep *evaluated_brep, const ON_Brep *brep1,
 	    }
 	    // Otherwise report the original failure in caller face order.
 	}
+	if (status == BREP_BOOLEAN_SUCCESS && operation == BOOLEAN_UNION && retry_ownership)
+	    separate_boolean_corner_fans(*evaluated_brep);
 	if (status < BREP_BOOLEAN_SUCCESS) {
 	    if (status == BREP_BOOLEAN_BUDGET_EXCEEDED) {
 		record_boolean_failure(
