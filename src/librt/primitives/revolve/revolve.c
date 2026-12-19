@@ -1062,17 +1062,17 @@ revolve_profile_closure_crossings(const struct revolve_specific *revolve,
 	    revolve->ends[endpoint_index] != -1 &&
 	    revolve->ends[endpoint_index + 1] != -1;
 	    endpoint_index += 2) {
-	const point2d_t *first =
-	    &revolve->skt->verts[revolve->ends[endpoint_index]];
-	const point2d_t *second =
-	    &revolve->skt->verts[revolve->ends[endpoint_index + 1]];
-	const fastf_t minimum_height = FMIN((*first)[Y], (*second)[Y]);
-	const fastf_t maximum_height = FMAX((*first)[Y], (*second)[Y]);
+	const fastf_t *first =
+	    revolve->skt->verts[revolve->ends[endpoint_index]];
+	const fastf_t *second =
+	    revolve->skt->verts[revolve->ends[endpoint_index + 1]];
+	const fastf_t minimum_height = FMIN(first[Y], second[Y]);
+	const fastf_t maximum_height = FMAX(first[Y], second[Y]);
 
-	if (NEAR_EQUAL((*first)[Y], (*second)[Y], distance_tolerance)) {
-	    const fastf_t minimum_radius = FMIN((*first)[X], (*second)[X]);
-	    const fastf_t maximum_radius = FMAX((*first)[X], (*second)[X]);
-	    if (fabs(point[Y] - (*first)[Y]) <= distance_tolerance &&
+	if (NEAR_EQUAL(first[Y], second[Y], distance_tolerance)) {
+	    const fastf_t minimum_radius = FMIN(first[X], second[X]);
+	    const fastf_t maximum_radius = FMAX(first[X], second[X]);
+	    if (fabs(point[Y] - first[Y]) <= distance_tolerance &&
 		point[X] >= minimum_radius - distance_tolerance &&
 		point[X] <= maximum_radius + distance_tolerance) {
 		*on_boundary = 1;
@@ -1081,11 +1081,11 @@ revolve_profile_closure_crossings(const struct revolve_specific *revolve,
 	    continue;
 	}
 
-	const point2d_t *endpoints[2] = {first, second};
+	const fastf_t *endpoints[2] = {first, second};
 	for (size_t endpoint = 0; endpoint < 2; ++endpoint) {
-	    const fastf_t minimum_radius = FMIN(0.0, (*endpoints[endpoint])[X]);
-	    const fastf_t maximum_radius = FMAX(0.0, (*endpoints[endpoint])[X]);
-	    if (fabs(point[Y] - (*endpoints[endpoint])[Y]) <=
+	    const fastf_t minimum_radius = FMIN(0.0, endpoints[endpoint][X]);
+	    const fastf_t maximum_radius = FMAX(0.0, endpoints[endpoint][X]);
+	    if (fabs(point[Y] - endpoints[endpoint][Y]) <=
 		    distance_tolerance &&
 		point[X] >= minimum_radius - distance_tolerance &&
 		point[X] <= maximum_radius + distance_tolerance) {
@@ -1379,14 +1379,14 @@ revolve_filter_tangencies(struct hit **hits, size_t *hit_count,
 		needs_classification = revolve->conics[segment_index].valid;
 		const struct rt_sketch_bezier_span *span =
 		    &revolve->curves[segment_index].spans[span_index];
-		const point2d_t *start = &span->ctl_points[0];
-		const point2d_t *end = &span->ctl_points[span->degree];
+		const fastf_t *start = span->ctl_points[0];
+		const fastf_t *end = span->ctl_points[span->degree];
 		needs_classification = needs_classification ||
-		    hypot(hit->hit_point[X] - (*start)[X],
-		    hit->hit_point[Y] - (*start)[Y]) <=
+		    hypot(hit->hit_point[X] - start[X],
+		    hit->hit_point[Y] - start[Y]) <=
 		    2.0 * distance_tolerance ||
-		    hypot(hit->hit_point[X] - (*end)[X],
-		    hit->hit_point[Y] - (*end)[Y]) <=
+		    hypot(hit->hit_point[X] - end[X],
+		    hit->hit_point[Y] - end[Y]) <=
 		    2.0 * distance_tolerance;
 	    }
 	}

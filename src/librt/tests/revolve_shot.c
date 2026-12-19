@@ -474,11 +474,19 @@ check_conic_equivalence(void)
 	    point_t ray_origin = {
 		-10.0, -7.5 + 1.875 * y_index, -3.0 + z_index
 	    };
-	    fastf_t expected[2][2] = {{0.0}};
+	    fastf_t tor_expected[2][2] = {{0.0}};
 	    size_t expected_count = 0;
-	    if (shoot_tor(expected, &expected_count, ray_origin,
-		    ray_direction) ||
-		shoot_profile(&circle_sketch, M_2PI, ray_origin,
+	    if (shoot_tor(tor_expected, &expected_count, ray_origin,
+		    ray_direction)) {
+		bu_log("REVOLVE conic representations disagree at grid (%d, %d)\n",
+		    y_index, z_index);
+		return 1;
+	    }
+	    const fastf_t expected[2][2] = {
+		{tor_expected[0][0], tor_expected[0][1]},
+		{tor_expected[1][0], tor_expected[1][1]}
+	    };
+	    if (shoot_profile(&circle_sketch, M_2PI, ray_origin,
 		    ray_direction, expected, expected_count) ||
 		shoot_profile(&nurb_sketch, M_2PI, ray_origin,
 		    ray_direction, expected, expected_count)) {
@@ -610,7 +618,6 @@ check_line_corner_tangencies(void)
     struct rt_sketch_internal sketch = {0};
     vect_t ray_direction = {1.0, 0.0, 0.3};
     point_t ray_origin = {-10.0, -2.936, 0.0};
-    fastf_t expected[1][2];
 
     VUNITIZE(ray_direction);
     const fastf_t inner_negative_x = -sqrt(9.0 -
@@ -619,10 +626,11 @@ check_line_corner_tangencies(void)
     const fastf_t corner_distance = (inner_positive_x - ray_origin[X]) /
 	ray_direction[X];
     ray_origin[Z] = 2.0 - corner_distance * ray_direction[Z];
-    expected[0][0] = (-sqrt(49.0 - ray_origin[Y] * ray_origin[Y]) -
-	ray_origin[X]) / ray_direction[X];
-    expected[0][1] = (inner_negative_x - ray_origin[X]) /
-	ray_direction[X];
+    const fastf_t expected[1][2] = {{
+	(-sqrt(49.0 - ray_origin[Y] * ray_origin[Y]) - ray_origin[X]) /
+	    ray_direction[X],
+	(inner_negative_x - ray_origin[X]) / ray_direction[X]
+    }};
 
     sketch.magic = RT_SKETCH_INTERNAL_MAGIC;
     sketch.vert_count = 4;

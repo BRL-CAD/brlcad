@@ -59,12 +59,22 @@ edit_test_make_sketch(struct rt_wdb *wdbp, const char *name, fastf_t marker)
     VSET(skt->V, 0, 0, 0);
     VSET(skt->u_vec, 1, 0, 0);
     VSET(skt->v_vec, 0, 1, 0);
-    skt->vert_count = 1;
-    skt->verts = (point2d_t *)bu_calloc(1, sizeof(point2d_t), "edit test sketch vertex");
-    skt->verts[0][X] = marker;
-    skt->curve.count = 0;
-    skt->curve.reverse = NULL;
-    skt->curve.segment = NULL;
+    skt->vert_count = 3;
+    skt->verts = (point2d_t *)bu_calloc(3, sizeof(point2d_t), "edit test sketch vertices");
+    V2SET(skt->verts[0], marker, 0.0);
+    V2SET(skt->verts[1], marker + 1.0, 0.0);
+    V2SET(skt->verts[2], marker + 1.0, 1.0);
+    skt->curve.count = 3;
+    skt->curve.reverse = (int *)bu_calloc(3, sizeof(int), "edit test sketch reverse");
+    skt->curve.segment = (void **)bu_calloc(3, sizeof(void *), "edit test sketch segments");
+    for (int i = 0; i < 3; ++i) {
+	struct line_seg *lsg;
+	BU_ALLOC(lsg, struct line_seg);
+	lsg->magic = CURVE_LSEG_MAGIC;
+	lsg->start = i;
+	lsg->end = (i + 1) % 3;
+	skt->curve.segment[i] = lsg;
+    }
 
     return wdb_export(wdbp, name, (void *)skt, ID_SKETCH, 1.0);
 }
