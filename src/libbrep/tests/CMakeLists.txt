@@ -2449,6 +2449,20 @@ add_brep_boolean_success_case(
   --require-interval 0,119,3180,1,0,0,183.540983748186,545.211558968675
 )
 
+# Two long edges cross at the ends of independently clipped
+# returns. Sewing the whole edges closes the solid but leaves a
+# gap of nearly 0.002 mm. Both orders must keep the thin top cap.
+add_brep_boolean_fixture(brep_boolean_crossed_rulings)
+foreach(order left right)
+  add_brep_boolean_success_case(
+    crossed_rulings_${order} brep_boolean_crossed_rulings ${order}.r
+    TIMEOUT_SECONDS 120
+    --require-faces 13 --require-material-match --require-trim-closure
+    --check-trim-loops --require-distinct-corners --ray-tolerance 0.000005
+    --require-interval 570,40,3420,0,0,1,16.458371227549,16.458402137986
+  )
+endforeach()
+
 # The wall has different parameter limits on the two clips. The
 # shared strip is an area, and the union spans both end planes.
 add_brep_boolean_fixture(brep_boolean_ruled_overlap)
@@ -4627,6 +4641,7 @@ cmakefiles(
   brep_boolean_ruled_overlap.asc
   brep_boolean_touching_loops.asc
   brep_boolean_wall_trims.asc
+  brep_boolean_crossed_rulings.asc
   brep_boolean_havoc_crescent.asc
   brep_boolean_havoc_taper_cut.asc
   brep_boolean_oblique_wall.asc
