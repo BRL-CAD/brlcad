@@ -2113,6 +2113,17 @@ add_brep_boolean_success_case(
   TIMEOUT_SECONDS 180
 )
 
+# The walls overlap by about 0.002 mm along X. Across the overlap
+# their planes are only 0.0000073 mm apart. Rejecting both strips
+# moves the entrance to the inner wall and opens four trim gaps.
+add_brep_boolean_fixture(brep_boolean_offset_walls)
+add_brep_boolean_success_case(
+  brep_boolean_offset_walls brep_boolean_offset_walls overlap.r
+  --require-faces 37 --require-trim-closure --check-trim-loops
+  --require-material-match --ray-tolerance 0.000005
+  --require-interval 11267.0634765625,-600,2461,0,1,0,25.174923089712,26.182491447905,1173.817630621681,1174.825313714209
+)
+
 # The shell tapers to a shared edge far below the cut. Both end
 # sections are shorter than the ordinary point contact tolerance.
 add_brep_boolean_fixture(brep_boolean_tapered_rib)
@@ -4422,6 +4433,7 @@ cmakefiles(
   brep_boolean_arb_contact.asc
   brep_boolean_planar_joint.asc
   brep_boolean_planar_step.asc
+  brep_boolean_offset_walls.asc
   brep_boolean_return_clearance.asc
   brep_boolean_tapered_rib.asc
   brep_boolean_cover_rim.asc

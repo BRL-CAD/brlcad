@@ -13,6 +13,7 @@ changes made.  See document footer for additional details.
 --- 202X-XX-XX  Release 7.48.0                                     ---
 ----------------------------------------------------------------------
 
+* fixed B-Rep unions of closely spaced planar walls - Cliff Yapp
 * preserved short wall returns at shared B-Rep end caps - Cliff Yapp
 * preserved separate B-Rep cuts near shared rim vertices - Cliff Yapp
 * preserved B-Rep cuts across coplanar wall junctions - Cliff Yapp

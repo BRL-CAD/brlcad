@@ -26325,8 +26325,9 @@ planar_fragment_has_wall_cut(const std::vector<ON_3dPoint> &ends,
 // normal only if the path from the interior sample to the wall is clear.
 static int
 planar_fragment_side(const TrimmedFace &fragment, const ON_Brep &solid,
-    const BooleanSurfaceContact &contact, double roundoff)
+    const BooleanSurfaceContact &contact, double roundoff, bool &separated)
 {
+    separated = false;
     const ON_3dPoint &point = contact.point;
     const int side = contact.normal_side(roundoff);
     const ON_Surface *surface = fragment.m_face->SurfaceOf();
@@ -26349,6 +26350,22 @@ planar_fragment_side(const TrimmedFace &fragment, const ON_Brep &solid,
 		return INDETERMINATE_BREP;
 	    corners.push_back(p);
 	}
+    }
+    // A neighboring plane can cross the hull at a corner even
+    // though the two nearly parallel walls never meet on the strip.
+    // Signed distance on an affine polygon takes its extrema at
+    // vertices. Require the entire strip to lie strictly on one side
+    // inside the contact band before testing containment more finely.
+    ON_Plane wall_plane;
+    if (boolean_classification_tolerance < INTERSECTION_TOL &&
+	boolean_ssi_tolerance <= boolean_classification_tolerance &&
+	boolean_classification_tolerance > BOOLEAN_REFINED_TRIM_TOL &&
+	contact.face->IsPlanar(&wall_plane, roundoff)) {
+	const double sign = wall_plane.DistanceTo(point) > 0.0 ? 1.0 : -1.0;
+	separated = std::all_of(corners.begin(), corners.end(), [&](const ON_3dPoint &p) {
+	    const double d = sign * wall_plane.DistanceTo(p);
+	    return d > BOOLEAN_REFINED_TRIM_TOL && d <= boolean_classification_tolerance;
+	});
     }
     // With a cut on the wall, only a face between the sample and
     // its projection can change the sample's side. A distant cap's
@@ -26477,10 +26494,16 @@ trimmed_face_point_brep_location(const ON_2dPoint &parameter,
 	    // while an entire strip remains within the contact band.
 	    // Keep the transverse sampling path for steep crossings.
 	    if (planar_source && source_plane.Normal().IsParallelTo(peer_plane.Normal(), ANGLE_TOL)) {
+		bool separated;
 		const int strip = planar_fragment_side(*tface, *brep, interior,
-		    boolean_coordinate_roundoff_tolerance(brep_bbox));
+		    boolean_coordinate_roundoff_tolerance(brep_bbox), separated);
 		if (strip != INDETERMINATE_BREP)
 		    return strip;
+		if (separated) {
+		    const int resolved = contact_side(BOOLEAN_REFINED_TRIM_TOL);
+		    if (resolved != INDETERMINATE_BREP)
+			return resolved;
+		}
 	    }
 	    if (probe_strip && planar_source)
 		*probe_strip = true;
