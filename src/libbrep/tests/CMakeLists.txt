@@ -1043,12 +1043,15 @@ add_brep_boolean_success_case(
 
 # At the last union, a complete face split and a narrow strip share
 # a rim. Joining the strip across its width leaves an internal seam.
-add_brep_boolean_success_case(
-  brep_boolean_tangent_rims_grouped brep_boolean_tangent_rims grouped.r
-  TIMEOUT_SECONDS 180
-  --require-faces 58 --require-trim-closure --check-trim-loops --require-distinct-corners
-  --require-material-match --ray-tolerance 0.000005
-)
+# Exercise both the explicit grouping and the corresponding flat union.
+foreach(order grouped flat)
+  add_brep_boolean_success_case(
+    brep_boolean_tangent_rims_${order} brep_boolean_tangent_rims ${order}.r
+    TIMEOUT_SECONDS 180
+    --require-faces 58 --require-trim-closure --check-trim-loops --require-distinct-corners
+    --require-material-match --ray-tolerance 0.000005
+  )
+endforeach()
 
 # These pieces share an elliptical wall whose ends turn back along
 # its chord. Treating the overlap as a curve exhausts the SSI budget.

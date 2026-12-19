@@ -4096,6 +4096,39 @@ ordered_subtractions(const union tree *node, const struct db_i *dbip,
 }
 
 
+// Matching runs of shells and inserts use each cutter with opposite
+// senses. Join adjacent shells and their inserts in the same order,
+// before unrelated cuts on the remaining shells subdivide the rims.
+static bool
+group_matching_inserts(std::vector<const union tree *> &terms, std::list<union tree> &path)
+{
+    const size_t count = terms.size() / 2;
+    if (count < 2 || terms.size() % 2)
+	return false;
+    for (size_t i = 0; i < count; ++i) {
+	const auto *insert = terms[count + i];
+	if (insert->tr_op != OP_INTERSECT || insert->tr_b.tb_right->tr_op != OP_DB_LEAF ||
+	    !removes_tool(terms[i], insert->tr_b.tb_right))
+	    return false;
+	for (size_t j = 0; j < i; ++j)
+	    if (trees_identical(terms[count + j]->tr_b.tb_right, insert->tr_b.tb_right))
+		return false;
+    }
+    std::vector<const union tree *> joints;
+    for (size_t i = 0; i < count; i += 2) {
+	const bool pair = i + 1 < count;
+	const auto local = [&](size_t j) {
+	    return pair ? join_union_terms({terms[j], terms[j + 1]}, path) : terms[j];
+	};
+	const auto *walls = local(i);
+	const auto *inserts = local(count + i);
+	joints.push_back(join_union_terms({walls, inserts}, path));
+    }
+    terms.swap(joints);
+    return true;
+}
+
+
 // When two walls stop at a common insert and all three are cut by
 // the same tool, their rim intersections belong to a single joint.
 // Join them before the preceding union subdivides the rim. Retain
@@ -4108,6 +4141,9 @@ group_clipped_joints(const union tree *root, std::vector<const union tree *> &te
     for (auto node = root; node->tr_op == OP_UNION; node = node->tr_b.tb_left)
 	if (node->tr_b.tb_right->tr_op == OP_UNION)
 	    return false;
+
+    if (group_matching_inserts(terms, path))
+	return true;
 
     size_t count = 0;
     for (size_t i = 0; i < terms.size(); ++i) {
