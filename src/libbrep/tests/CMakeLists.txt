@@ -2099,6 +2099,20 @@ add_brep_boolean_success_case(
   TIMEOUT_SECONDS 180
 )
 
+# One end plane carries both an aligned wall and an opposing cap.
+# A short return lies inside a second return. At the other corner
+# two retained sides share an input edge with different ancestors.
+add_brep_boolean_success_case(
+  brep_boolean_return_clearance_cap brep_boolean_return_clearance cap.r
+  --require-faces 72 --require-trim-closure --check-trim-loops
+  --require-material-match --ray-tolerance 0.000005
+  --require-interval 8760,0,2057.4,1,0,0,5.180849609377,5.95703125
+  --require-interval 8760,71.5,2057.4,1,0,0,5.180920915325,5.95703125
+  --require-interval 8760,71.559886,2056.5042,1,0,0,4.913695596031,5.95703125
+  --require-interval 8760,71.559895,2056.5037,1,0,0,4.913546427168,5.957048286667
+  TIMEOUT_SECONDS 180
+)
+
 # The shell tapers to a shared edge far below the cut. Both end
 # sections are shorter than the ordinary point contact tolerance.
 add_brep_boolean_fixture(brep_boolean_tapered_rib)
