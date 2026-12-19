@@ -630,7 +630,8 @@ public:
 	    return true;
 	}
 
-	bool outside(const ON_Interval &u, const ON_Interval &v, size_t &remaining) const
+	bool classify_rectangle(const ON_Interval &u, const ON_Interval &v,
+	    size_t &remaining, bool &inside) const
 	{
 	    if (arcs.empty() || arcs.size() > remaining) {
 		remaining = 0;
@@ -642,7 +643,14 @@ public:
 		if (!test.excluded(arc.bounds, arc.end) && !test.span(arc.curve, 0))
 		    return false;
 	    }
-	    return !test.inside;
+	    inside = test.inside;
+	    return true;
+	}
+
+	bool outside(const ON_Interval &u, const ON_Interval &v, size_t &remaining) const
+	{
+	    bool inside;
+	    return classify_rectangle(u, v, remaining, inside) && !inside;
 	}
     };
 

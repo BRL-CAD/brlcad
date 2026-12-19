@@ -937,10 +937,26 @@ add_brep_boolean_success_case(
   --require-interval 12830,-525,3000,1,0,0,5,70
 )
 
+add_brep_boolean_fixture(brep_boolean_tangent_rims)
+
+# Two cuts meet at one end of the cap. At the other end the missing
+# triangle is only 0.0000029 mm wide. Uniform rays miss this corner.
+foreach(order tip tip_first)
+  add_brep_boolean_success_case(
+    brep_boolean_tangent_rims_${order} brep_boolean_tangent_rims ${order}.r
+    --require-faces 8 --max-trim-gap 0.000001 --check-trim-loops
+    --require-distinct-corners --require-material-match --ray-tolerance 0.000005
+  )
+endforeach()
+add_brep_boolean_success_case(
+  brep_boolean_tangent_rims_wall brep_boolean_tangent_rims wall.r
+  --require-faces 13 --max-trim-gap 0.000001 --check-trim-loops
+  --require-distinct-corners --require-material-match --ray-tolerance 0.000005
+)
+
 # Two clipped elliptical walls clear each other by less than the
 # intersection tolerance near their common tangent plane. Shifting
 # the upper wall by 0.001 mm leaves an additional exposed face.
-add_brep_boolean_fixture(brep_boolean_tangent_rims)
 foreach(order forward reverse)
   add_brep_boolean_success_case(
     brep_boolean_tangent_rims_${order} brep_boolean_tangent_rims ${order}.r
@@ -956,10 +972,11 @@ add_brep_boolean_success_case(
 
 # The two profiles share a ruling. The adjacent plane cuts the
 # narrower profile between its end knots, only 0.00015 mm apart.
+# The triangular end of wall.r remains exposed in both orders.
 foreach(order shared swapped)
   add_brep_boolean_success_case(
     brep_boolean_tangent_rims_${order} brep_boolean_tangent_rims ${order}.r
-    --require-faces 22 --max-trim-gap 0.00001 --require-material-match
+    --require-faces 23 --max-trim-gap 0.00001 --check-trim-loops --require-material-match
     --ray-tolerance 0.000005
   )
 endforeach()
@@ -1036,7 +1053,7 @@ foreach(order forward reverse)
   # Subdividing the common generator used the entire work budget.
   add_brep_boolean_success_case(
     brep_boolean_tangent_rims_partial_${order} brep_boolean_tangent_rims partial_${order}.r
-    --require-faces 17 --require-trim-closure --require-material-match
+    --require-faces 18 --require-trim-closure --check-trim-loops --require-material-match
     --ray-tolerance 0.000005
   )
   # Clipping one side of a curved edge leaves its mate undivided.
