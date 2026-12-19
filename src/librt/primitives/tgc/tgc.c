@@ -435,14 +435,25 @@ rt_tgc_prep(struct soltab *stp, struct rt_db_internal *ip, struct rt_i *rtip)
     /* If the eccentricities of the two ellipses are the same, then
      * the cone equation reduces to a much simpler quadratic form.
      * Otherwise it is a (gah!) quartic equation.
+     *
+     * Compare the dimensionless ratios C/A and D/B rather than A*D - C*B
+     * so FMA contraction on large radii cannot produce a false mismatch.
      */
-    tgc->tgc_AD_CB = NEAR_EQUAL((tgc->tgc_A*tgc->tgc_D), (tgc->tgc_C*tgc->tgc_B), 0.0001);		/* A*D == C*B */
+    {
+	const fastf_t c_ratio = tgc->tgc_C / tgc->tgc_A;
+	const fastf_t d_ratio = tgc->tgc_D / tgc->tgc_B;
+	const fastf_t ratio_scale = FMAX(1.0, FMAX(c_ratio, d_ratio));
+	const fastf_t ab_product = tgc->tgc_A * tgc->tgc_B;
+	const fastf_t ratio_tol = FMAX(0.0001 / ab_product,
+	    16.0 * DBL_EPSILON * ratio_scale);
+	tgc->tgc_AD_CB = NEAR_EQUAL(c_ratio, d_ratio, ratio_tol);
+	tgc->tgc_CdAm1 = c_ratio - 1.0;
+	tgc->tgc_DdBm1 = d_ratio - 1.0;
+    }
     rt_tgc_rotate(tip->a, tip->b, tip->h, Rot, iRot, tgc);
     MAT4X3VEC(nH, Rot, tip->h);
     tgc->tgc_sH = nH[Z];
 
-    tgc->tgc_CdAm1 = tgc->tgc_C/tgc->tgc_A - 1.0;
-    tgc->tgc_DdBm1 = tgc->tgc_D/tgc->tgc_B - 1.0;
     if (ZERO(tgc->tgc_CdAm1))
 	tgc->tgc_CdAm1 = 0.0;
     if (ZERO(tgc->tgc_DdBm1))
