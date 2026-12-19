@@ -20,22 +20,13 @@
 #include "brep/intersect.h"
 #include "nurbs_overlap.h"
 #include "affine_surface.h"
+#include "boolean_gap.h"
 #include "boolean_topology.h"
 
 
 // Only arrangements can identify shared or projected vertices.
 // During clipping a crossing must lie inside the two curves.
 enum class BooleanEndpointMode { Ignore, Crossing, Shared, Project };
-
-
-// Two trims can have been transformed into this chart independently.
-// The full intersection tolerance can hide a resolvable crossing.
-static double
-boolean_uv_roundoff(double scale, double tolerance)
-{
-    constexpr double transform_roundoff = 256.0 * ON_EPSILON;
-    return std::min(tolerance, transform_roundoff * scale);
-}
 
 
 // The tolerance bands of two straight trims can overlap far from the

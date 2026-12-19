@@ -2006,6 +2006,13 @@ check_retraced_trim()
 	boolean_retraced_trim(plane, forward, arc))
 	return 1;
 
+    // The same quadratic with its middle control on the chord
+    // to roundoff should cancel a straight connector in either order.
+    if (!arc.SetCV(1, ON_3dPoint(0.5, std::nextafter(a.y, 1.0), 0.0)) ||
+	!boolean_retraced_trim(plane, forward, arc) ||
+	!boolean_retraced_trim(plane, arc, forward))
+	return 1;
+
     // A true seam has identical lifts on opposite sides of the
     // parameter domain. Only the return on the same side cancels.
     ON_NurbsSurface shell;
@@ -2023,7 +2030,8 @@ check_retraced_trim()
     // Amplify the one-ulp shift into a resolvable model displacement.
     if (!plane.SetExtents(1, ON_Interval(0.0, INTERSECTION_TOL / ON_EPSILON), false))
 	return 1;
-    return boolean_retraced_trim(plane, rounded, back) ? 1 : 0;
+    return boolean_retraced_trim(plane, rounded, back) ||
+	boolean_retraced_trim(plane, forward, arc) ? 1 : 0;
 }
 
 

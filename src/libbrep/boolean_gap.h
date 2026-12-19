@@ -18,6 +18,16 @@
 #include "brep.h"
 
 
+// Two trims can have been transformed into this chart independently.
+// The full intersection tolerance can hide a resolvable crossing.
+inline double
+boolean_uv_roundoff(double scale, double tolerance)
+{
+    constexpr double transform_roundoff = 256.0 * ON_EPSILON;
+    return std::min(tolerance, transform_roundoff * scale);
+}
+
+
 inline double
 boolean_coordinate_roundoff_tolerance(const ON_BoundingBox &bounds)
 {

@@ -22658,6 +22658,22 @@ boolean_preserved_source_side(const ON_BrepFace &face, const ON_Curve &curve, do
 
 
 static bool
+cancel_boolean_retrace(ON_SimpleArray<ON_Curve *> &loop, const ON_Surface &surface, int first)
+{
+    if (loop.Count() <= 3)
+	return false;
+    const int back = (first + 1) % loop.Count();
+    if (!boolean_retraced_trim(surface, *loop[first], *loop[back]))
+	return false;
+    delete loop[first];
+    delete loop[back];
+    loop.Remove(std::max(first, back));
+    loop.Remove(std::min(first, back));
+    return true;
+}
+
+
+static bool
 collapse_boolean_output_tolerance_edges(
     ON_SimpleArray<ON_Curve *> &loop,
     const ON_Surface *surface, double edge_tolerance, const ON_BrepFace &source)
@@ -22731,6 +22747,15 @@ collapse_boolean_output_tolerance_edges(
 	    ON_Curve *next = loop[(curve_index + 1) % loop.Count()];
 	    if (!previous || !next)
 		return false;
+
+	    // Collapsing just one leg of a retrace can move the other
+	    // leg's end onto its own start. Check both neighbors so a
+	    // return spanning the loop origin gets the same treatment.
+	    if (cancel_boolean_retrace(loop, *surface, previous_index) ||
+		cancel_boolean_retrace(loop, *surface, curve_index)) {
+		changed = true;
+		break;
+	    }
 
 	    // Moving the end of a long straight side can invert a thin
 	    // strip. Confine the change to the short return when possible.
@@ -23239,16 +23264,9 @@ add_elements(
     // Cancel a straight retrace before stitching can turn it into
     // a seam on a single side of the chart. A later traversal, if
     // present, keeps its own section data.
-    for (int i = 0; loop.Count() > 3 && i < loop.Count(); ++i) {
-	const int back = (i + 1) % loop.Count();
-	if (!boolean_retraced_trim(*srf, *loop[i], *loop[back]))
-	    continue;
-	delete loop[i];
-	delete loop[back];
-	loop.Remove(std::max(i, back));
-	loop.Remove(std::min(i, back));
-	i = -1;
-    }
+    for (int i = 0; i < loop.Count(); ++i)
+	if (cancel_boolean_retrace(loop, *srf, i))
+	    i = -1;
 
     ON_BrepLoop &breploop = brep->NewLoop(loop_type, face);
     const double seam_model_tolerance = output_model_tolerance;

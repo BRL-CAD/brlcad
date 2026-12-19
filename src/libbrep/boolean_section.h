@@ -631,24 +631,24 @@ boolean_piecewise_trim_lift(const ON_Surface &surface, const ON_Curve &trim,
 }
 
 
-// A split at a contact can trace A-B-A on the same face. Only
-// single straight spans with the same two UV endpoints prove that
-// the return encloses no area. Check their lifts as well, since a
-// small UV displacement can be large on a poorly scaled surface.
+// A split at a contact can trace A-B-A on the same face. Check
+// both charts and lifts since even a small UV displacement can
+// be large on a poorly scaled surface.
 inline bool
 boolean_retraced_trim(const ON_Surface &surface, const ON_Curve &first,
     const ON_Curve &back)
 {
-    for (const ON_Curve *curve : {&first, &back}) {
-	if (curve->Degree() != 1 || curve->SpanCount() != 1)
-	    return false;
-    }
+    if (first.SpanCount() != 1 || back.SpanCount() != 1 ||
+	(first.Degree() != 1 && back.Degree() != 1))
+	return false;
+    const bool lines = first.Degree() == 1 && back.Degree() == 1;
     const ON_3dPoint a = first.PointAtStart();
     const ON_3dPoint b = first.PointAtEnd();
     // Allow roundoff from trimming and reversing an interpolated span.
     // Its two endpoint neighborhoods must remain disjoint.
     const double scale = std::max({1.0, a.MaximumCoordinate(), b.MaximumCoordinate()});
-    const double roundoff = 8.0 * ON_EPSILON * scale;
+    const double roundoff = lines ? 8.0 * ON_EPSILON * scale :
+	boolean_uv_roundoff(scale, ON_ZERO_TOLERANCE);
     if (!(a.DistanceTo(b) > std::max(ON_ZERO_TOLERANCE, 2.0 * roundoff)))
 	return false;
 
@@ -659,7 +659,33 @@ boolean_retraced_trim(const ON_Surface &surface, const ON_Curve &first,
 	return point.IsValid() &&
 	    point.DistanceTo(surface.PointAt(q.x, q.y)) <= ON_ZERO_TOLERANCE;
     };
-    return same_corner(a, back.PointAtEnd()) && same_corner(b, back.PointAtStart());
+    if (!same_corner(a, back.PointAtEnd()) || !same_corner(b, back.PointAtStart()))
+	return false;
+    if (lines)
+	return true;
+
+    // A connector may double back along a very short conic. Its
+    // endpoints alone cannot distinguish a retrace from a lens.
+    // On an affine chart the positive-weight control hull bounds
+    // the entire return in both parameter and model space.
+    const ON_Curve &curve = first.Degree() == 1 ? back : first;
+    AffinePlanarSurface chart;
+    ON_NurbsCurve arc;
+    if (!affine_planar_surface_mapping(&surface, chart) || curve.GetNurbForm(arc) <= 0 ||
+	arc.SpanCount() != 1)
+	return false;
+    const ON_Line chord(a, b);
+    const ON_Line model(surface.PointAt(a.x, a.y), surface.PointAt(b.x, b.y));
+    if (!model.IsValid())
+	return false;
+    for (int i = 0; i < arc.CVCount(); ++i) {
+	ON_3dPoint p;
+	if (!(arc.Weight(i) > 0.0) || !arc.GetCV(i, p) || !p.IsValid() ||
+	    !(chord.MinimumDistanceTo(p) <= roundoff) ||
+	    !(model.MinimumDistanceTo(chart.PointAt(ON_2dPoint(p))) <= ON_ZERO_TOLERANCE))
+	    return false;
+    }
+    return true;
 }
 
 
