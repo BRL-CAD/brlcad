@@ -30285,11 +30285,10 @@ plot_boolean_edges(const char *stage, const ON_Brep &brep)
 	const ON_3dPoint a = edge->PointAtStart(), b = edge->PointAtEnd();
 	// A trim can agree with its edge while two edge curves miss
 	// their common vertex. Keep the two measurements independent.
-	const auto vertex_gap = [&](int end, const ON_3dPoint &point) {
-	    const ON_BrepVertex *vertex = edge->Vertex(end);
-	    return vertex ? point.DistanceTo(vertex->Point()) : -1.0;
-	};
-	// Report the gaps in edge order even for a reversed trim.
+	const ON_BrepVertex *v0 = edge->Vertex(0), *v1 = edge->Vertex(1);
+	// Keep all three positions in edge order even for a reversed trim.
+	const auto t0 = boolean_lifted_trim_endpoint(trim, trim.m_bRev3d);
+	const auto t1 = boolean_lifted_trim_endpoint(trim, !trim.m_bRev3d);
 	const auto origin = brep_boolean_trim_origin(trim);
 	out << stage << ',' << edge->m_edge_index << ',' << edge->TrimCount()
 	    << ',' << i << ',' << face->m_face_index << ','
@@ -30298,12 +30297,23 @@ plot_boolean_edges(const char *stage, const ON_Brep &brep)
 	    << ',' << trim.m_bRev3d << ',' << face->m_bRev
 	    << ',' << a.x << ',' << a.y << ',' << a.z
 	    << ',' << b.x << ',' << b.y << ',' << b.z
-	    << ',' << boolean_trim_endpoint_gap(trim, *edge, trim.m_bRev3d)
-	    << ',' << boolean_trim_endpoint_gap(trim, *edge, !trim.m_bRev3d)
-	    << ',' << vertex_gap(0, a) << ',' << vertex_gap(1, b)
+	    << ',' << t0.DistanceTo(a) << ',' << t1.DistanceTo(b)
+	    << ',' << (v0 ? a.DistanceTo(v0->Point()) : -1.0)
+	    << ',' << (v1 ? b.DistanceTo(v1->Point()) : -1.0)
 	    << ',' << face->m_face_user.j[1] << ',' << origin.source << ',' << origin.section
 	    << ',' << origin.span[0] << ',' << origin.span[1] << ',' << origin.trace_only
-	    << ',' << origin.input_edge << ',' << origin.input_span[0] << ',' << origin.input_span[1] << '\n';
+	    << ',' << origin.input_edge << ',' << origin.input_span[0] << ',' << origin.input_span[1]
+	    << ',' << t0.x << ',' << t0.y << ',' << t0.z
+	    << ',' << t1.x << ',' << t1.y << ',' << t1.z;
+	for (const auto *vertex : {v0, v1}) {
+	    if (vertex) {
+		const auto p = vertex->Point();
+		out << ',' << p.x << ',' << p.y << ',' << p.z;
+	    } else {
+		out << ",,,";
+	    }
+	}
+	out << '\n';
     }
     out.flush();
 }

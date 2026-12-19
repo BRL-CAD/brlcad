@@ -159,7 +159,8 @@ BooleanPlotScope::BooleanPlotScope(const ON_Brep *a, const ON_Brep *b, int opera
     csv(plot->edges, "edges",
 	"stage,edge,uses,trim,face,source,loop,v0,v1,reverse_trim,reverse_face,"
 	"x0,y0,z0,x1,y1,z1,gap0,gap1,vertex_gap0,vertex_gap1,"
-	"support_key,origin_key,section,span0,span1,trace_only,input_edge,input_span0,input_span1");
+	"support_key,origin_key,section,span0,span1,trace_only,input_edge,input_span0,input_span1,"
+	"tx0,ty0,tz0,tx1,ty1,tz1,vx0,vy0,vz0,vx1,vy1,vz1");
     std::ofstream corners;
     csv(corners, "corners",
 	"side,face,loop,trim,end,edge,reverse_trim,vertex,tolerance,"

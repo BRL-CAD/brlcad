@@ -1050,7 +1050,9 @@ Both the directed interval and the current curves must therefore agree.
 
 Both endpoint coordinates and the distances `gap0` and `gap1` from the lifted trim to its edge follow the edge direction.
 The distances `vertex_gap0` and `vertex_gap1` measure the edge endpoints against the positions of vertices `v0` and `v1` in the same order.
-A missing vertex gives a distance of `-1`.
+At the start of the edge, compare the model point (`x0`, `y0`, `z0`), the lifted trim (`tx0`, `ty0`, `tz0`) and the shared vertex (`vx0`, `vy0`, `vz0`).
+The corresponding columns ending in `1` give the positions at the end of the edge.
+A missing vertex gives a distance of `-1` and three empty coordinate fields.
 When several curves meet at a vertex, each trim can agree with its own edge even though the edge endpoints differ.
 Compare the vertex distances before and after each join to locate the first discrepancy.
 `reverse_trim` indicates that the trim traverses the edge backwards.
