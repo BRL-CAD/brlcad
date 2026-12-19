@@ -7601,30 +7601,32 @@ struct BooleanShellOverlaps {
 // section just beyond a straight trim. Require a transverse hit on
 // both finite curves, with the same model point on each lift. Only
 // the search for the end uses a tolerance larger than roundoff.
-static bool
-boolean_clipped_rim_hit(const ON_Curve &cut, const ON_SimpleArray<ON_Curve *> &rim,
-    const ON_Surface &surface, double roundoff, BooleanBoundaryEndpointHit &arm)
+static int
+boolean_clipped_rim_hits(const ON_Curve &cut, const ON_SimpleArray<ON_Curve *> &rim,
+    const ON_Surface &surface, double roundoff, BooleanBoundaryEndpointHit (&ends)[2])
 {
     if (cut.Degree() != 1 || cut.SpanCount() != 1)
-	return false;
+	return 0;
 
-    bool found = false;
+    int count = 0;
+    bool first_at_start = false;
     for (int i = 0; i < rim.Count(); ++i) {
 	const ON_Curve *side = rim[i];
 	if (!side || side->Degree() != 1 || side->SpanCount() != 1)
-	    return false;
+	    return 0;
 	ON_SimpleArray<ON_X_EVENT> hits;
 	intersect_boolean_curves(&cut, side, hits, ON_ZERO_TOLERANCE);
 	if (!hits.Count())
 	    continue;
-	if (found || hits.Count() != 1 || hits[0].m_type != ON_X_EVENT::ccx_point)
-	    return false;
+	if (count == 2 || hits.Count() != 1 || hits[0].m_type != ON_X_EVENT::ccx_point)
+	    return 0;
 	const double t = hits[0].m_a[0], u = hits[0].m_b[0];
 	if (!cut.Domain().Includes(t, true) || !side->Domain().Includes(u, true) ||
 	    boolean_curve_parameter_is_endpoint(u, side->Domain(), ON_ZERO_TOLERANCE) ||
 	    cut.TangentAt(t).IsParallelTo(side->TangentAt(u), ANGLE_TOL))
-	    return false;
+	    return 0;
 	const ON_3dPoint point = boolean_surface_point_at(&surface, cut.PointAt(t));
+	auto &arm = ends[count];
 	arm.m_boundary_curve_index = i;
 	arm.m_boundary_parameter = u;
 	arm.m_curve_parameter = t;
@@ -7633,12 +7635,43 @@ boolean_clipped_rim_hit(const ON_Curve &cut, const ON_SimpleArray<ON_Curve *> &r
 	    const auto end = boolean_surface_point_at(&surface, uv);
 	    return end.IsValid() && point.DistanceTo(end) <= BOOLEAN_REFINED_TRIM_TOL;
 	};
-	if (!boolean_rim_hit_agrees(cut, rim, surface, arm, roundoff) ||
-	    (!near(cut.PointAtStart()) && !near(cut.PointAtEnd())))
-	    return false;
-	found = true;
+	if (!boolean_rim_hit_agrees(cut, rim, surface, arm, roundoff))
+	    return 0;
+	const bool at_start = near(cut.PointAtStart());
+	const bool at_end = near(cut.PointAtEnd());
+	if (at_start == at_end || (count && at_start == first_at_start))
+	    return 0;
+	first_at_start = at_start;
+	++count;
     }
-    return found;
+    return count;
+}
+
+
+// A straight section clipped on its peer can cross both sides just
+// inside its endpoints. The intervening cut still divides the face.
+// Preserve transverse branches anchored on the rim for the splitter.
+static bool
+crosses_clipped_section(const ON_Curve &cut, double t, const ON_Curve &branch,
+    double u, const ON_SimpleArray<ON_Curve *> &rim, const ON_Surface &surface, double roundoff)
+{
+    if (cut.Degree() != 1 ||
+	boolean_curve_parameter_is_endpoint(u, branch.Domain(), ON_ZERO_TOLERANCE) ||
+	cut.TangentAt(t).IsParallelTo(branch.TangentAt(u), ANGLE_TOL))
+	return false;
+    BooleanBoundaryEndpointHit ends[2];
+    if (boolean_clipped_rim_hits(cut, rim, surface, roundoff, ends) != 2 ||
+	!ON_Interval(ends[0].m_curve_parameter, ends[1].m_curve_parameter).Includes(t, true))
+	return false;
+
+    for (int end : {0, 1}) {
+	BooleanBoundaryEndpointHit anchor;
+	if (boolean_find_exact_boundary_endpoint_hit(&branch, branch.Domain()[end],
+		rim, ON_ZERO_TOLERANCE, anchor) &&
+	    boolean_rim_hit_agrees(branch, rim, surface, anchor, roundoff))
+	    return true;
+    }
+    return false;
 }
 
 
@@ -7666,8 +7699,11 @@ boolean_rim_junction(const ON_Curve &cut, double crossing, const ON_Curve &stem,
 	    crossing, ON_ZERO_TOLERANCE, ON_ZERO_TOLERANCE, arm))
 	return boolean_ssi_tolerance < INTERSECTION_TOL &&
 	    boolean_rim_hit_agrees(cut, rim, surface, arm, roundoff);
-    return boolean_clipped_rim_hit(cut, rim, surface, roundoff, arm) &&
-	arm.m_boundary_curve_index != end.m_boundary_curve_index;
+    BooleanBoundaryEndpointHit hits[2];
+    if (boolean_clipped_rim_hits(cut, rim, surface, roundoff, hits) != 1)
+	return false;
+    arm = hits[0];
+    return arm.m_boundary_curve_index != end.m_boundary_curve_index;
 }
 
 
@@ -7808,8 +7844,10 @@ get_joinable_ssi_curves(const ON_ClassArray<SSICurve> &in,
 		if (surface && rim &&
 		    icurve->Domain().Includes(event.m_a[0], true) &&
 		    jcurve->Domain().Includes(event.m_b[0], true) &&
-		    boolean_crosses_rim(*icurve, *rim, *surface, roundoff) &&
-		    boolean_crosses_rim(*jcurve, *rim, *surface, roundoff))
+		    ((boolean_crosses_rim(*icurve, *rim, *surface, roundoff) &&
+		      boolean_crosses_rim(*jcurve, *rim, *surface, roundoff)) ||
+		     crosses_clipped_section(*icurve, event.m_a[0], *jcurve, event.m_b[0], *rim, *surface, roundoff) ||
+		     crosses_clipped_section(*jcurve, event.m_b[0], *icurve, event.m_a[0], *rim, *surface, roundoff)))
 		    continue;
 
 		// Prefer a complete path to the rim over the longer arm

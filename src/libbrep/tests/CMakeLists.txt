@@ -2066,6 +2066,18 @@ add_brep_boolean_success_case(
   TIMEOUT_SECONDS 120
 )
 
+# A straight cut overshoots the two sides of a thin panel. The
+# transverse branches separate material inside the union from a rim
+# that stays exposed. Both probes lie on the same side of the panel.
+add_brep_boolean_success_case(
+  brep_boolean_return_clearance_overlap brep_boolean_return_clearance overlap.r
+  --require-faces 27 --require-trim-closure --check-trim-loops
+  --require-material-match --ray-tolerance 0.000005
+  --require-interval 8840,85.58,2149.36,1,0,0,2.746291666666,4.691975897455
+  --require-interval 8840,86,2148.85,1,0,0,2.086537272135,3.574218750000
+  TIMEOUT_SECONDS 90
+)
+
 # A narrow return visits the same arrangement node twice. The
 # transition across the removed wall and the return must both survive.
 # Extending the adjacent cap moves the first hit by 0.00003052 mm.
