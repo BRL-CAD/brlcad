@@ -3790,9 +3790,13 @@ add_exact_corpus_test(havoc r.rot140 scaled_corner 59 131072 TIMEOUT 180 --ray-t
 # Joining the sleeve first merged three pairs of nearly coplanar
 # surfaces. Keep the separate planes and check the wall away from
 # the joint, where the old endpoints were off by 0.000025 mm.
-add_exact_corpus_test(havoc r.rot440 shared_wall 57 131072 TIMEOUT 180
+# Each curved bore wall now spans its periodic domain in one face.
+# Probe both sides of each bore as well as the original planar wall.
+add_exact_corpus_test(havoc r.rot440 shared_wall 53 131072 TIMEOUT 180
   --ray-tolerance 0.000005 --require-trim-closure
   --require-interval 11540,850,3020,0,0,-1,36.181584604,46.187621516
+  --require-interval 11784,158,2900,0,0,1,78.642720731,100.323795224,220.168106091,260.410641765
+  --require-interval 11775,194,2900,0,0,1,40.044493578,95.583215903,225.966059814,260.724928740
 )
 
 # Multiple cuts leave disconnected pieces of the same edge.
