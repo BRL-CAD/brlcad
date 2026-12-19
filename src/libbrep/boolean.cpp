@@ -6535,6 +6535,82 @@ struct BooleanRimSection {
 };
 
 
+// On a shared wall an independently fitted intersection can alternate
+// between the two sides of an existing edge. The wall's original trim
+// already describes that cut in both charts. Keep its source and span
+// when passing the cut to the other operand.
+struct BooleanWallCut {
+    const ON_BrepTrim *trim;
+    ON_Interval interval;
+    int face;
+    int peer;
+};
+
+
+static bool
+transfer_wall_cut(const BooleanBoundarySection &target, const ON_BrepTrim &source,
+    const ON_ClassArray<ON_SimpleArray<ON_Curve *> > &loops,
+    const std::vector<ON_Interval> &fragments, int face, int peer,
+    std::vector<BooleanWallCut> &cuts)
+{
+    // The other operand may already have the same boundary, interrupted
+    // by a notch. Require a continuous match to a rim for every fragment.
+    std::vector<ON_Interval> spans;
+    const auto *loop = target.face.OuterLoop();
+    for (int i = 0; loop && i < loop->TrimCount(); ++i) {
+	const auto *mate = target.outer_mate(i);
+	ON_Interval span;
+	if (!mate || !is_same_surface(mate->SurfaceOf(), target.peer.SurfaceOf(), nullptr, ON_ZERO_TOLERANCE) ||
+	    !matching_rim_span(*mate->Edge(), target.model, INTERSECTION_TOL, span,
+		BooleanCurveMatch::SharedBoundary))
+	    continue;
+	span.MakeIncreasing();
+	spans.push_back(span);
+    }
+    if (!spans.empty()) {
+	for (const auto &part : fragments) {
+	    const auto covers = [&](const ON_Interval &span) {
+		for (int end : {0, 1}) {
+		    if (span.Includes(part[end]))
+			continue;
+		    if (target.model.PointAt(span[end]).DistanceTo(target.model.PointAt(part[end])) > INTERSECTION_TOL)
+			return false;
+		}
+		return true;
+	    };
+	    if (std::none_of(spans.begin(), spans.end(), covers))
+		return false;
+	}
+	return true;
+    }
+
+    // Clip only in the receiving chart. No change of parameters is
+    // necessary on the common rectangle of the certified ruled patches.
+    std::unique_ptr<ON_Curve> uv(source.DuplicateCurve());
+    const ON_Surface *surface = target.face.SurfaceOf();
+    if (!uv || !surface)
+	return false;
+    const ON_BoundingBox bounds = uv->BoundingBox();
+    if (!bounds.IsValid())
+	return false;
+    for (int axis : {0, 1}) {
+	if (!surface->Domain(axis).Includes(bounds.m_min[axis]) ||
+	    !surface->Domain(axis).Includes(bounds.m_max[axis]))
+	    return false;
+    }
+    double point_tol, parameter_tol;
+    if (!get_face_boundary_curve_tolerances(surface, uv.get(), point_tol, parameter_tol))
+	return false;
+    const auto intervals = get_curve_intervals_inside_or_on_face(uv.get(), loops,
+	surface, point_tol, parameter_tol);
+    if (!intervals.Count() || static_cast<size_t>(intervals.Count()) >= fragments.size())
+	return false;
+    for (int i = 0; i < intervals.Count(); ++i)
+	cuts.push_back({&source, intervals[i], face, peer});
+    return true;
+}
+
+
 static void
 get_subcurves_inside_faces(
     ON_ClassArray<SharedSSICurve> &cuts,
@@ -6543,7 +6619,8 @@ get_subcurves_inside_faces(
     int face_i1,
     int face_i2,
     ON_SSX_EVENT *event, op_type operation,
-    BooleanWallPairs &prefer_second, std::vector<BooleanRimSection> &rims)
+    BooleanWallPairs &prefer_second, std::vector<BooleanRimSection> &rims,
+    std::vector<BooleanWallCut> &wall_cuts)
 {
     const int peer = brep1->m_F.Count() + face_i2;
     ON_ClassArray<ON_SimpleArray<ON_Curve *> > face1_loops, face2_loops;
@@ -6937,19 +7014,47 @@ get_subcurves_inside_faces(
     // against both rims before splitting either side.
     if (merged_common_intervals.size() > 1 && first_synchronized && second_synchronized &&
 	!side1.model.IsClosed() && side1.model.SpanCount() > 1) {
+	const ON_BrepTrim *source = nullptr;
+	const BooleanBoundarySection *target = nullptr;
+	bool ambiguous = false;
 	for (const auto *side : {&side1, &side2}) {
 	    const ON_BrepLoop *loop = side->face.OuterLoop();
 	    for (int i = 0; loop && i < loop->TrimCount(); ++i) {
 		const auto *mate = side->outer_mate(i);
 		ON_NurbsCurve piece;
 		if (!mate || !boolean_rim_candidate(side->model, *mate->Edge(),
-			merged_common_intervals, piece) || !on_both_rims(piece))
+			merged_common_intervals, piece))
 		    continue;
-		if (DebugPlot::current) {
-		    const bool first = side == &side1;
-		    plot_section_curve("covered_rim", first ? face_i1 : peer, first ? peer : face_i1,
-			-1, -1, i, side->face, loop->Trim(i));
+		const bool first = side == &side1;
+		if (on_both_rims(piece)) {
+		    if (DebugPlot::current)
+			plot_section_curve("covered_rim", first ? face_i1 : peer, first ? peer : face_i1,
+			    -1, -1, i, side->face, loop->Trim(i));
+		    return;
 		}
+		// An opposing wall can supply a cut even when the receiving
+		// face has no matching rim of its own. Require a unique
+		// source and agreement over the whole fitted section.
+		if (operation != BOOLEAN_UNION || side->model.Degree() != 1 ||
+		    mate->Face()->m_bRev == side->peer.m_bRev)
+		    continue;
+		const auto *donor = ON_NurbsSurface::Cast(mate->SurfaceOf());
+		const auto *receiver = ON_NurbsSurface::Cast(side->peer.SurfaceOf());
+		if (!donor || !receiver || !coincident_ruled_patches(*donor, *receiver, ON_ZERO_TOLERANCE) ||
+		    !boolean_curves_match(piece, *mate->Edge(), INTERSECTION_TOL, BooleanCurveMatch::SharedBoundary))
+		    continue;
+		ambiguous = source != nullptr;
+		source = mate;
+		target = first ? &side2 : &side1;
+	    }
+	}
+	if (source && !ambiguous) {
+	    const bool first = target == &side1;
+	    if (transfer_wall_cut(*target, *source, first ? face1_loops : face2_loops,
+		    merged_common_intervals, first ? face_i1 : peer, first ? peer : face_i1, wall_cuts)) {
+		if (DebugPlot::current)
+		    plot_section_curve("wall_rim", first ? face_i1 : peer, first ? peer : face_i1,
+			-1, -1, source->m_trim_index, target->face, source);
 		return;
 	    }
 	}
@@ -27076,6 +27181,7 @@ struct BooleanFaceClassification {
     std::set<int> m_exterior_faces;
     std::vector<ON_Plane> m_step_planes;
     BooleanWallPairs m_prefer_second;
+    std::vector<BooleanWallCut> m_wall_cuts;
     std::set<int> *m_merged_partitions = nullptr;
     const std::set<int> *m_keep_partitions = nullptr;
     BooleanWallPairs *m_projected_planes = nullptr;
@@ -28199,7 +28305,8 @@ get_face_intersection_curves(
 			ssi_fit::fit(events[k], *surf1, *surf2, boolean_ssi_tolerance,
 			    std::min(boolean_ssi_tolerance, BOOLEAN_REFINED_TRIM_TOL));
 			get_subcurves_inside_faces(shared_curves, brep1, brep2,
-			    i, j, &events[k], operation, classification.m_prefer_second, rims);
+			    i, j, &events[k], operation, classification.m_prefer_second, rims,
+			    classification.m_wall_cuts);
 		    }
 		}
 
@@ -32815,6 +32922,16 @@ get_evaluated_faces(
 	    BooleanSectionData::Set(*segment.m_curve, index, ON_Interval(0.0, 1.0));
 	    segment.SetProvenance(source, cut.m_face_index[1 - side]);
 	}
+    }
+
+    for (const auto &cut : classification.m_wall_cuts) {
+	std::unique_ptr<ON_Curve> piece(cut.trim->DuplicateCurve());
+	if (!piece || !piece->Trim(cut.interval))
+	    unresolved_ssi_interval();
+	BooleanSectionData::Set(*piece, -1, cut.trim->Domain().NormalizedParameterAt(cut.interval), cut.trim);
+	SSICurve &segment = curves_array[cut.face].AppendNew();
+	segment.Reset(piece.release());
+	segment.SetProvenance(cut.face, cut.peer);
     }
 
     const auto caps = collect_coplanar_cuts(original_faces, coplanar_pairs, operation);

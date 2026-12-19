@@ -2403,6 +2403,28 @@ add_brep_boolean_success_case(
   --ray-tolerance 0.000005 --require-interval 2.2006,-10,0.0008,0,1,0,6.535898384862,13.464101615138
 )
 
+# Opposing trims on the same ruled wall can fragment into hundreds
+# of apparent crossings. A bore interrupts the shared boundary twice.
+add_brep_boolean_fixture(brep_boolean_wall_trims)
+add_brep_boolean_success_case(
+  wall_trims_pair brep_boolean_wall_trims pair.r
+  TIMEOUT_SECONDS 120
+  --require-faces 9 --require-material-match --require-trim-closure
+  --check-trim-loops --require-distinct-corners --ray-tolerance 0.000005
+  --require-interval 0,-0.2,1500,1,0,0,1111.728707962199,1113.556840261023
+)
+foreach(order notched reverse)
+  add_brep_boolean_success_case(
+    wall_trims_${order} brep_boolean_wall_trims ${order}.r
+    TIMEOUT_SECONDS 120
+    --require-faces 14 --require-material-match --require-trim-closure
+    --check-trim-loops --require-distinct-corners --ray-tolerance 0.000005
+    --require-interval 0,-0.2,1500,1,0,0,1111.728707962199,1113.556840261023
+    --require-interval 0,-0.2,3300,1,0,0,94.272206216045,95.052202529765
+    --require-interval 0,0.2,3310,1,0,0,87.256727116951,89.489057165860
+  )
+endforeach()
+
 # The wall has different parameter limits on the two clips. The
 # shared strip is an area, and the union spans both end planes.
 add_brep_boolean_fixture(brep_boolean_ruled_overlap)
@@ -4564,6 +4586,7 @@ cmakefiles(
   brep_boolean_ellipsoid_band.asc
   brep_boolean_ellipsoid_tip.asc
   brep_boolean_ruled_overlap.asc
+  brep_boolean_wall_trims.asc
   brep_boolean_havoc_crescent.asc
   brep_boolean_havoc_taper_cut.asc
   brep_boolean_oblique_wall.asc
