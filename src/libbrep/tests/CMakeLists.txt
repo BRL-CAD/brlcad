@@ -2090,6 +2090,18 @@ add_brep_boolean_success_case(
   TIMEOUT_SECONDS 150
 )
 
+# Joining the opposite wall leaves two pairs of almost parallel
+# edges. Each pair shares a vertex at one end. The second probe
+# crosses a strip only 0.000061 mm wide at the other end.
+add_brep_boolean_success_case(
+  brep_boolean_return_clearance_anchored brep_boolean_return_clearance anchored.r
+  --require-faces 59 --require-trim-closure --check-trim-loops
+  --require-material-match --ray-tolerance 0.000005
+  --require-interval 8800,-81.24798,2119.5,1,0,0,4.765136718750,5.753366029748
+  --require-interval 8800,-81.249,2117,1,0,0,4.769199957636,4.769260625595
+  TIMEOUT_SECONDS 180
+)
+
 # A narrow return visits the same arrangement node twice. The
 # transition across the removed wall and the return must both survive.
 # Extending the adjacent cap moves the first hit by 0.00003052 mm.

@@ -1145,15 +1145,12 @@ brep_set_edge_endpoint_tolerances(ON_Brep &brep,
 // same interval. Keep the original candidate set for every other edge.
 static void
 select_shared_intervals(const ON_Brep &brep, const std::vector<edge_match> &matches,
-    const std::vector<int> &counts, std::vector<bool> &selected, std::vector<bool> &used)
+    std::vector<bool> &selected, std::vector<bool> &used)
 {
-    if (std::none_of(counts.begin(), counts.end(), [](int n) { return n > 1; }))
-	return;
-
     constexpr int unset = -1;
     constexpr int multiple = -2;
-    std::vector<int> partner(counts.size(), unset);
-    std::vector<int> coincident(counts.size(), 0);
+    std::vector<int> partner(used.size(), unset);
+    std::vector<int> coincident(used.size(), 0);
     for (const auto &match : matches) {
 	if (used[match.first] || used[match.second])
 	    continue;
@@ -1187,6 +1184,77 @@ select_shared_intervals(const ON_Brep &brep, const std::vector<edge_match> &matc
 	    used[match.first] = used[match.second] = true;
 	}
     }
+}
+
+
+// The rim of a thin return can match either wall in model space.
+// A sewn vertex fixes one end of each pair. At the other end,
+// require both uses to reach the same original input endpoint.
+static bool
+anchored_input_pair(const ON_BrepEdge &a, const ON_BrepEdge &b, bool reversed, int &u, int &v)
+{
+    const bool start_shared = a.m_vi[0] == b.m_vi[reversed];
+    if (start_shared == (a.m_vi[1] == b.m_vi[!reversed]))
+	return false;
+    const ON_BrepTrim &ta = *a.Trim(0), &tb = *b.Trim(0);
+    if (ta.Face() == tb.Face())
+	return false;
+    const auto x = brep_boolean_trim_origin(ta), y = brep_boolean_trim_origin(tb);
+    if (x.input_edge <= 0 || x.input_edge != y.input_edge || x.trace_only || y.trace_only)
+	return false;
+
+    // The stored intervals follow the trims. Return vertex indices
+    // in model edge order for the consistency check across pairs.
+    const bool first_end = start_shared, second_end = first_end != reversed;
+    u = a.m_vi[first_end];
+    v = b.m_vi[second_end];
+    const double end = x.input_span[first_end != ta.m_bRev3d];
+    return (ZERO(end) || EQUAL(end, 1.0)) && EQUAL(end, y.input_span[second_end != tb.m_bRev3d]);
+}
+
+
+// Use this evidence only when every remaining boundary has a
+// unique partner and both incident pairs agree on which vertices
+// to join. Never extend the geometric search to find a partner.
+static void
+select_anchored_intervals(const ON_Brep &brep, const std::vector<edge_match> &matches,
+    std::vector<bool> &selected, std::vector<bool> &used)
+{
+    std::vector<size_t> candidates;
+    std::vector<int> mates(brep.m_V.Count(), -1);
+    std::vector<bool> paired(used);
+    for (size_t i = 0; i < matches.size(); ++i) {
+	const auto &match = matches[i];
+	if (used[match.first] || used[match.second] || match.endpoint_deviation > BN_TOL_DIST)
+	    continue;
+	const auto &a = brep.m_E[match.first], &b = brep.m_E[match.second];
+	int u, v;
+	if (!anchored_input_pair(a, b, match.reversed, u, v))
+	    continue;
+	if (match.tolerance > BN_TOL_DIST) {
+	    bool reversed = false;
+	    if (!brep_curves_coincident(a, b, BN_TOL_DIST, &reversed) || reversed != match.reversed)
+		continue;
+	}
+
+	if (paired[match.first] || paired[match.second] ||
+	    u < 0 || u >= brep.m_V.Count() || v < 0 || v >= brep.m_V.Count())
+	    return;
+	if ((mates[u] >= 0 && mates[u] != v) || (mates[v] >= 0 && mates[v] != u))
+	    return;
+	mates[u] = v;
+	mates[v] = u;
+	paired[match.first] = paired[match.second] = true;
+	candidates.push_back(i);
+    }
+    if (candidates.empty())
+	return;
+    for (int i = 0; i < brep.m_E.Count(); ++i)
+	if (!paired[i] && brep.m_E[i].TrimCount() == 1)
+	    return;
+    for (size_t i : candidates)
+	selected[i] = true;
+    used.swap(paired);
 }
 
 
@@ -1335,8 +1403,11 @@ stitch_naked_edges(ON_Brep &brep, double tolerance,
 	selected_edges[match.second] = true;
     }
 
-    if (preserve_orientation)
-	select_shared_intervals(brep, matches, match_counts, selected_matches, selected_edges);
+    if (preserve_orientation &&
+	std::any_of(match_counts.begin(), match_counts.end(), [](int n) { return n > 1; })) {
+	select_shared_intervals(brep, matches, selected_matches, selected_edges);
+	select_anchored_intervals(brep, matches, selected_matches, selected_edges);
+    }
     report.ambiguous_edges = 0;
     for (int edge_index = 0; edge_index < brep.m_E.Count(); ++edge_index)
 	if (match_counts[edge_index] > 0 && !selected_edges[edge_index])
