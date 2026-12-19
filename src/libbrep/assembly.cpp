@@ -512,7 +512,7 @@ enum class FoldResult { ABSENT, DISTINCT, JOINED, FAILED };
 
 FoldResult
 join_planar_fold(ON_Brep &brep, const edge_match &match,
-    const std::vector<bool> &selected_edges)
+    const std::vector<bool> &selected_edges, const ON_RTree &edge_tree)
 {
     const ON_BrepTrim *in = brep.m_E[match.first].Trim(0);
     const ON_BrepTrim *out = brep.m_E[match.second].Trim(0);
@@ -554,14 +554,32 @@ join_planar_fold(ON_Brep &brep, const edge_match &match,
 	// Another open boundary turning at this vertex may need both
 	// sides of the apparent fold. Preserve the corner until the
 	// neighboring edges have been partitioned at the same vertex.
+	const auto open_corner = [&](const ON_BrepEdge &edge) {
+	    if (!open_peer(edge))
+		return false;
+	    const int next = brep.NextTrim(edge.m_ti[0]);
+	    const ON_BrepEdge *other = next >= 0 ? brep.m_T[next].Edge() : nullptr;
+	    return other && other != &edge && open_peer(*other);
+	};
 	const ON_BrepVertex &joint = brep.m_V[tip];
 	for (int i = 0; i < joint.EdgeCount(); ++i) {
 	    const ON_BrepEdge &edge = brep.m_E[joint.m_ei[i]];
-	    if (!open_peer(edge) || edge.Trim(0)->m_vi[1] != tip)
+	    if (open_corner(edge) && edge.Trim(0)->m_vi[1] == tip)
+		return FoldResult::DISTINCT;
+	}
+	// A second face can turn at the same cut before the two
+	// vertices share an index. Proximity can defer a fold, but
+	// only a complete partition can join the opposing edges.
+	const ON_3dVector pad(INTERSECTION_TOL, INTERSECTION_TOL, INTERSECTION_TOL);
+	ON_SimpleArray<int> nearby;
+	edge_tree.Search(joint.Point() - pad, joint.Point() + pad, nearby);
+	for (int i = 0; i < nearby.Count(); ++i) {
+	    const ON_BrepEdge &edge = brep.m_E[nearby[i]];
+	    if (edge.m_edge_index != nearby[i] || !open_corner(edge))
 		continue;
-	    const int next = brep.NextTrim(edge.m_ti[0]);
-	    const ON_BrepEdge *other = next >= 0 ? brep.m_T[next].Edge() : nullptr;
-	    if (other && other != &edge && open_peer(*other))
+	    const int end = edge.Trim(0)->m_vi[1];
+	    if (end >= 0 && end != start && end != finish &&
+		brep.m_V[end].Point().DistanceTo(joint.Point()) <= INTERSECTION_TOL)
 		return FoldResult::DISTINCT;
 	}
     }
@@ -1360,7 +1378,7 @@ stitch_naked_edges(ON_Brep &brep, double tolerance,
     }
     bool joined_fold = false;
     for (size_t i : folds) {
-	switch (join_planar_fold(stitched, matches[i], selected_edges)) {
+	switch (join_planar_fold(stitched, matches[i], selected_edges, edge_tree)) {
 	    case FoldResult::ABSENT:
 		if (!merge(matches[i]))
 		    return -1;

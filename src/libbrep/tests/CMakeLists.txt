@@ -2113,6 +2113,18 @@ add_brep_boolean_success_case(
   TIMEOUT_SECONDS 180
 )
 
+# The straight and curved sides of a thin corner return to within
+# 0.00011 mm of each other. Each belongs to a longer edge on a
+# different face. Folding them together opens a 0.073 mm trim gap.
+add_brep_boolean_fixture(brep_boolean_split_corner)
+add_brep_boolean_success_case(
+  brep_boolean_split_corner brep_boolean_split_corner corner.r
+  --require-faces 18 --require-trim-closure --check-trim-loops
+  --require-material-match --ray-tolerance 0.000005
+  --require-interval 8920,110.25,2178.96731,1,0,0,1.190948486330,1.191502666697
+  --require-interval 8920,110.28,2178.96731,1,0,0,1.190948486330,1.191205384908,1.191406250000,1.191502666697
+)
+
 # The walls overlap by about 0.002 mm along X. Across the overlap
 # their planes are only 0.0000073 mm apart. Rejecting both strips
 # moves the entrance to the inner wall and opens four trim gaps.
@@ -4434,6 +4446,7 @@ cmakefiles(
   brep_boolean_planar_joint.asc
   brep_boolean_planar_step.asc
   brep_boolean_offset_walls.asc
+  brep_boolean_split_corner.asc
   brep_boolean_return_clearance.asc
   brep_boolean_tapered_rib.asc
   brep_boolean_cover_rim.asc
