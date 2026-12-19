@@ -21422,8 +21422,11 @@ public:
     void CancelRimReturns(ON_SimpleArray<ON_Curve *> &loop, const ON_BrepFace &face,
 	int index, const ON_Brep &peer) const;
 
-    explicit BooleanSharedTopology(const ON_ClassArray<SharedSSICurve> &shared_curves)
-	: m_shared_curves(shared_curves)
+    bool Restoring() const { return m_restore; }
+
+    explicit BooleanSharedTopology(const ON_ClassArray<SharedSSICurve> &shared_curves,
+	bool restore = false)
+	: m_shared_curves(shared_curves), m_restore(restore)
     {
 	for (int curve_index = 0; curve_index < m_shared_curves.Count();
 	     ++curve_index)
@@ -21512,6 +21515,12 @@ public:
 			const ON_BrepTrim *rim = data ? data->source : nullptr;
 			const ON_BrepEdge *edge = rim ? rim->Edge() : nullptr;
 			if (edge && edge->TrimCount() == 2) {
+			    if (m_restore && data->span == ON_Interval(0.0, 1.0) &&
+				boolean_surface_point_at(surface, loop[i]->PointAtStart()).DistanceTo(
+				    RimPoint(*rim, 0.0)) <= BN_TOL_DIST &&
+				boolean_surface_point_at(surface, loop[i]->PointAtEnd()).DistanceTo(
+				    RimPoint(*rim, 1.0)) <= BN_TOL_DIST)
+				m_retained.insert(rim);
 			    trims.push_back({&loop, i, surface, edge});
 			    CollectRimEnd(ends, pending, rim_cuts, trims.back(), *data);
 			    continue;
@@ -21664,6 +21673,13 @@ public:
 	    match.m_identified = true;
 	    return true;
 	}
+
+	// Both incident faces still use this complete edge. A nearby
+	// surface intersection cannot supersede that pairing.
+	if (m_restore && origin && origin->source && m_retained.count(origin->source) &&
+	    origin->span == ON_Interval(0.0, 1.0) &&
+	    m_retained.count(boolean_opposite_trim(origin->source)))
+	    return false;
 
 	double parameter_tolerance = 0.0;
 	double curve_parameter_tolerance = 0.0;
@@ -21850,7 +21866,7 @@ public:
 	ON_Brep *brep,
 	int source_face_index,
 	const ON_3dPoint &point,
-	double tolerance,
+	double tolerance, double radius,
 	int continuity_vertex_index,
 	int &vertex_index,
 	bool &matched)
@@ -21890,7 +21906,7 @@ public:
 		shared_curve.m_curve->Domain().Max());
 	    if (endpoint_point.IsValid()) {
 		const double distance = endpoint_point.DistanceTo(point);
-		if (distance <= tolerance) {
+		if (distance <= tolerance && distance < radius) {
 		    candidate_endpoints.push_back(endpoint_array_index);
 		    if (distance < nearest_distance) {
 			nearest_distance = distance;
@@ -22438,6 +22454,8 @@ private:
 
     std::vector<int> m_section_keys;
     const ON_ClassArray<SharedSSICurve> &m_shared_curves;
+    bool m_restore;
+    std::set<const ON_BrepTrim *> m_retained;
     std::set<int> m_contested;
     bool m_divided = false;
     std::vector<SharedSSIEndpointVertex> m_endpoint_vertices;
@@ -22751,10 +22769,36 @@ cancel_boolean_retrace(ON_SimpleArray<ON_Curve *> &loop, const ON_Surface &surfa
 }
 
 
+// A short untagged return can connect a long input side to a cut
+// meeting its far end. Keep the two vertex searches disjoint even
+// when the whole width of this strip is below the sewing tolerance.
+static double
+boolean_strip_width(const ON_Surface &surface, const ON_Curve &previous,
+    const ON_Curve &curve, const ON_Curve &next, double tolerance)
+{
+    if (BooleanSectionData::Get(curve) || curve.Degree() != 1 || curve.SpanCount() != 1)
+	return 0.0;
+    const auto *before = BooleanSectionData::Get(previous);
+    const auto *after = BooleanSectionData::Get(next);
+    if (!before || !after || (before->source != nullptr) == (after->source != nullptr))
+	return 0.0;
+
+    const auto lift = [&](const ON_3dPoint &p) { return boolean_surface_point_at(&surface, p); };
+    const auto a = lift(previous.PointAtStart()), b = lift(next.PointAtEnd());
+    const auto p = lift(curve.PointAtStart()), q = lift(curve.PointAtEnd());
+    const double width = p.DistanceTo(q);
+    if (!p.IsValid() || !q.IsValid() || !a.IsValid() || !b.IsValid() ||
+	width >= tolerance || width <= ON_ZERO_TOLERANCE || a.DistanceTo(b) >= BN_TOL_DIST ||
+	a.DistanceTo(p) <= BN_TOL_DIST || b.DistanceTo(q) <= BN_TOL_DIST)
+	return 0.0;
+    return width;
+}
+
+
 static bool
 collapse_boolean_output_tolerance_edges(
     ON_SimpleArray<ON_Curve *> &loop,
-    const ON_Surface *surface, double edge_tolerance, const ON_BrepFace &source)
+    const ON_Surface *surface, double edge_tolerance, const ON_BrepFace &source, bool restore = false)
 {
     if (surface == NULL) {
 	return false;
@@ -22834,6 +22878,10 @@ collapse_boolean_output_tolerance_edges(
 		changed = true;
 		break;
 	    }
+
+	    if (restore &&
+		boolean_strip_width(*surface, *previous, *curve, *next, edge_tolerance) > 0.0)
+		continue;
 
 	    // Moving the end of a long straight side can invert a thin
 	    // strip. Confine the change to the short return when possible.
@@ -23233,7 +23281,8 @@ add_elements(
 	    output_model_tolerance);
     }
 
-    if (!collapse_boolean_output_tolerance_edges(loop, srf, edge_tolerance, source_face)) {
+    if (!collapse_boolean_output_tolerance_edges(loop, srf, edge_tolerance, source_face,
+	    shared_topology.Restoring())) {
 	return false;
     }
 
@@ -23348,6 +23397,23 @@ add_elements(
 
     ON_BrepLoop &breploop = brep->NewLoop(loop_type, face);
     const double seam_model_tolerance = output_model_tolerance;
+
+    std::vector<double> radii;
+    if (shared_topology.Restoring() && loop.Count() >= 3) {
+	radii.resize(loop.Count(), ON_DBL_MAX);
+	for (int i = 0; i < loop.Count(); ++i) {
+	    const auto &c = *loop[i];
+	    const int next = (i + 1) % loop.Count();
+	    const double width = boolean_strip_width(*srf, *loop[i ? i - 1 : loop.Count() - 1],
+		c, *loop[next], edge_tolerance);
+	    if (width > 0.0) {
+		const double limit = 0.5 * width;
+		radii[i] = std::min(radii[i], limit);
+		radii[next] = std::min(radii[next], limit);
+	    }
+	}
+    }
+    const auto radius = [&](int index) { return radii.empty() ? ON_DBL_MAX : radii[index]; };
 
     // Determine whether a segment should be a seam trim, according to the
     // requirements in ON_Brep::IsValid() (See opennurbs_brep.cpp)
@@ -23645,7 +23711,7 @@ add_elements(
 	    continuity_vertex_index = brep->m_T[previous_trim_index].m_vi[1];
 	}
 	if (!shared_topology.ResolveSharedEndpointVertex(brep, source_face_index,
-		start_vertex_point, shared_vertex_tolerance,
+		start_vertex_point, shared_vertex_tolerance, radius(k),
 		continuity_vertex_index, start_idx, start_is_shared))
 	{
 	    delete c3d;
@@ -23673,7 +23739,7 @@ add_elements(
 		closure_vertex_index = brep->m_T[first_trim_index].m_vi[0];
 	    }
 	    if (!shared_topology.ResolveSharedEndpointVertex(brep,
-		    source_face_index, end_vertex_point, shared_vertex_tolerance,
+		    source_face_index, end_vertex_point, shared_vertex_tolerance, radius((k + 1) % loop.Count()),
 		    closure_vertex_index, end_idx, end_is_shared))
 	    {
 		delete c3d;
@@ -26903,7 +26969,11 @@ face_brep_location(const TrimmedFace *tface, const ON_Brep *brep,
 }
 
 
+using BooleanWholeFaces = std::map<int, std::unique_ptr<TrimmedFace>>;
+
+
 struct BooleanFaceClassification {
+    BooleanWholeFaces *m_whole = nullptr;
     std::set<int> m_final_faces;
     std::set<int> m_discarded_faces;
     std::set<int> m_preserved_faces;
@@ -32381,6 +32451,109 @@ partition_planar_contact(ON_ClassArray<ON_SimpleArray<TrimmedFace *> > &pieces,
 }
 
 
+// If every piece survives, a split internal to one face can leave
+// a junction in the middle of an uninterrupted rim. Remove the
+// partition only after accounting for every directed boundary use.
+static bool
+boolean_complete_split(const TrimmedFace &original, const ON_SimpleArray<TrimmedFace *> &pieces,
+    const ON_ClassArray<ON_SimpleArray<TrimmedFace *> > &faces)
+{
+    if (pieces.Count() < 2 || !original.m_face || !original.m_innerloop.empty())
+	return false;
+    // Most unions discard at least one piece. Check membership
+    // before comparing any of the curves.
+    for (int j = 0; j < pieces.Count(); ++j) {
+	const auto *piece = pieces[j];
+	if (!piece || piece->m_belong_to_final != TrimmedFace::BELONG ||
+	    piece->m_face != original.m_face || piece->m_rev != pieces[0]->m_rev ||
+	    !piece->m_innerloop.empty())
+	    return false;
+    }
+    std::map<const ON_BrepTrim *, std::vector<ON_Interval>> coverage;
+    std::vector<const ON_Curve *> internal;
+    std::set<int> sections;
+    bool connector = false;
+    for (int j = 0; j < pieces.Count(); ++j) {
+	const auto *piece = pieces[j];
+	for (int k = 0; k < piece->m_outerloop.Count(); ++k) {
+	    const auto *curve = piece->m_outerloop[k];
+	    const auto *data = BooleanSectionData::Get(*curve);
+	    if (data && data->source) {
+		if (!data->span.IsIncreasing() ||
+		    matching_source_trim(*original.m_face, *curve, nullptr, true) != data->source)
+		    return false;
+		coverage[data->source].push_back(data->span);
+		continue;
+	    }
+	    if (data) {
+		if (data->index < 0)
+		    return false;
+		sections.insert(data->index);
+	    } else if (curve->Degree() != 1 || curve->SpanCount() != 1)
+		return false;
+	    const auto opposite = [&](const ON_Curve *other) {
+		const auto *peer = BooleanSectionData::Get(*other);
+		if ((data ? data->index : -1) != (peer ? peer->index : -1))
+		    return false;
+		ON_NurbsCurve a, b;
+		return curve->GetNurbForm(a) == 1 && other->GetNurbForm(b) == 1 && b.Reverse() &&
+		    a.IsDuplicate(b, false, ON_ZERO_TOLERANCE);
+	    };
+	    auto it = std::find_if(internal.begin(), internal.end(), opposite);
+	    if (it == internal.end())
+		internal.push_back(curve);
+	    else {
+		internal.erase(it);
+		if (!data)
+		    connector = true;
+	    }
+	}
+    }
+    if (!internal.empty() || sections.empty() || !connector ||
+	int(coverage.size()) != original.m_outerloop.Count())
+	return false;
+    for (auto &entry : coverage) {
+	auto &spans = entry.second;
+	std::sort(spans.begin(), spans.end(), [](const ON_Interval &a, const ON_Interval &b) {
+	    return a.Min() < b.Min();
+	});
+	double end = 0;
+	for (const auto &span : spans) {
+	    if (fabs(span.Min() - end) > BOOLEAN_SPAN_ROUNDOFF)
+		return false;
+	    end = span.Max();
+	}
+	if (fabs(1.0 - end) > BOOLEAN_SPAN_ROUNDOFF)
+	    return false;
+    }
+    // Erasing either trace of an external section would strand its
+    // partner. Check holes on other retained pieces as well.
+    const auto external = [&](const ON_SimpleArray<ON_Curve *> &loop) {
+	for (int j = 0; j < loop.Count(); ++j) {
+	    const auto *data = BooleanSectionData::Get(*loop[j]);
+	    if (data && !data->source && sections.count(data->index))
+		return true;
+	}
+	return false;
+    };
+    for (int i = 0; i < faces.Count(); ++i) {
+	if (&faces[i] == &pieces)
+	    continue;
+	for (int j = 0; j < faces[i].Count(); ++j) {
+	    const auto *piece = faces[i][j];
+	    if (piece->m_belong_to_final != TrimmedFace::BELONG)
+		continue;
+	    if (external(piece->m_outerloop))
+		return false;
+	    for (const auto &loop : piece->m_innerloop)
+		if (external(loop))
+		    return false;
+	}
+    }
+    return true;
+}
+
+
 static void
 get_evaluated_faces(
     ON_ClassArray<ON_SimpleArray<TrimmedFace *> > &trimmed_faces,
@@ -32575,7 +32748,6 @@ get_evaluated_faces(
 	    BREP_BOOLEAN_FAILURE_REASON_FACE_CLASSIFICATION);
 	throw GeometryGenerationError("Unable to apply Boolean face classification.\n");
     }
-    clear_boolean_trimmed_faces(original_faces);
 
     try {
 	categorize_trimmed_faces(trimmed_faces, brep1, brep2, brep1_bbox,
@@ -32587,6 +32759,18 @@ get_evaluated_faces(
 	    BREP_BOOLEAN_FAILURE_REASON_FACE_CLASSIFICATION);
 	throw;
     }
+    if (classification.m_whole) {
+	for (int i = 0; i < trimmed_faces.Count(); ++i) {
+	    auto &pieces = trimmed_faces[i];
+	    if (!original_faces[i] || !boolean_complete_split(*original_faces[i], pieces, trimmed_faces))
+		continue;
+	    original_faces[i]->m_belong_to_final = TrimmedFace::BELONG;
+	    original_faces[i]->m_rev = pieces[0]->m_rev;
+	    (*classification.m_whole)[i].reset(original_faces[i]);
+	    original_faces[i] = nullptr;
+	}
+    }
+    clear_boolean_trimmed_faces(original_faces);
     report_boolean_manifold_shadow(manifold_shadow, trimmed_faces, true);
 
     if (DebugPlot::current) {
@@ -45128,6 +45312,20 @@ boolean_displaced_rim(ON_Brep &brep, const ON_BrepVertex &vertex,
 }
 
 
+static bool
+replace_boolean_trim_line(ON_Brep &brep, ON_BrepTrim &trim, int end,
+    const ON_2dPoint &target, double tolerance)
+{
+    ON_2dPoint uv[2] = {trim.PointAtStart(), trim.PointAtEnd()};
+    uv[end] = target;
+    std::unique_ptr<ON_LineCurve> line(new ON_LineCurve(uv[0], uv[1]));
+    if (!line->IsValid() || !line->SetDomain(trim.Domain().Min(), trim.Domain().Max()) ||
+	!boolean_planar_spans_agree(trim, *line, tolerance))
+	return false;
+    return trim.ChangeTrimCurve(brep.AddTrimCurve(line.release()));
+}
+
+
 // Preserve the unaffected endpoint. On an affine plane the inverse
 // image of a line is a line, even when the original trim was fitted.
 // A curved edge requires agreement over the full rational span.
@@ -45167,13 +45365,7 @@ boolean_rebuild_planar_trim(ON_Brep &brep, ON_BrepTrim &trim, int end,
     if (!brep_curves_coincident(*old, ON_LineCurve(old->PointAtStart(),
 	    old->PointAtEnd()), INTERSECTION_TOL))
 	return false;
-    ON_2dPoint uv[2] = {trim.PointAtStart(), trim.PointAtEnd()};
-    uv[end] = target;
-    std::unique_ptr<ON_LineCurve> line(new ON_LineCurve(uv[0], uv[1]));
-    if (!line->IsValid() || !line->SetDomain(trim.Domain().Min(), trim.Domain().Max()) ||
-	!boolean_planar_spans_agree(trim, *line, tolerance))
-	return false;
-    return trim.ChangeTrimCurve(brep.AddTrimCurve(line.release()));
+    return replace_boolean_trim_line(brep, trim, end, target, tolerance);
 }
 
 
@@ -45233,6 +45425,21 @@ boolean_refine_planar_corners(const ON_Brep &solid)
 }
 
 
+// Keep the opposite model endpoint. Earlier cuts may have left an
+// accepted gap there. The edited edge needs a new interval identity.
+static bool
+reset_boolean_line_end(ON_Brep &brep, ON_BrepEdge &edge, int end)
+{
+    ON_3dPoint ends[2] = {edge.PointAtStart(), edge.PointAtEnd()};
+    ends[end] = edge.Vertex(end)->Point();
+    if (!edge.ChangeEdgeCurve(brep.AddEdgeCurve(new ON_LineCurve(ends[0], ends[1]))))
+	return false;
+    edge.m_edge_user.i = 0;
+    edge.m_edge_user.j[1] = 0;
+    return true;
+}
+
+
 // Two section trims can be sewn to each other when the cap between
 // them tapers to a point. The shared vertex at the wide end then lies
 // beyond a supporting plane of the intersection. Clip the three incident
@@ -45272,15 +45479,9 @@ clip_boolean_tip(ON_Brep &trial, int incoming, int outgoing, const ON_BrepFace &
 
     for (int ei : {base, left_edge, right_edge}) {
 	auto &edge = trial.m_E[ei];
-	// Retain the opposite model endpoint. A previous intersection
-	// may have a small accepted gap there, unrelated to this clip.
-	ON_3dPoint ends[2] = {edge.PointAtStart(), edge.PointAtEnd()};
 	const int end = edge.m_vi[1] == tip || edge.m_vi[1] == split;
-	ends[end] = edge.Vertex(end)->Point();
-	if (!edge.ChangeEdgeCurve(trial.AddEdgeCurve(new ON_LineCurve(ends[0], ends[1]))))
+	if (!reset_boolean_line_end(trial, edge, end))
 	    return false;
-	edge.m_edge_user.i = 0;
-	edge.m_edge_user.j[1] = 0;
     }
     for (int ti : {incoming, left, first, outgoing, right, last}) {
 	auto &trim = trial.m_T[ti];
@@ -46462,10 +46663,17 @@ struct BooleanTrimmedFaces {
 
     // Assembly consumes the curves. Keep only the classified pieces
     // that can contribute to a second assembly, in source face order.
-    void CopySelected(const BooleanTrimmedFaces &source)
+    void CopySelected(const BooleanTrimmedFaces &source, BooleanWholeFaces *whole = nullptr)
     {
 	for (int i = 0; i < source.faces.Count(); ++i) {
 	    auto &copies = faces.AppendNew();
+	    if (whole) {
+		auto it = whole->find(i);
+		if (it != whole->end()) {
+		    copies.Append(it->second.release());
+		    continue;
+		}
+	    }
 	    const auto &pieces = source.faces[i];
 	    for (int k = 0; k < pieces.Count(); ++k) {
 		const TrimmedFace *piece = pieces[k];
@@ -46820,6 +47028,9 @@ struct BooleanAssembly {
 	return true;
     }
 
+    int Assemble(ON_Brep *evaluated_brep, BooleanTrimmedFaces &trimmed,
+	BooleanEvaluationEvidence *evidence) const;
+
     int Build(ON_Brep *evaluated_brep, BooleanTrimmedFaces &trimmed,
 	BooleanSharedTopology &shared_topology, BooleanEvaluationEvidence *evidence,
 	BooleanRimRecovery *recovery = nullptr) const;
@@ -46831,7 +47042,7 @@ struct BooleanAssembly {
 // can leave separate cycles even though every edge still has two uses.
 static bool
 boolean_corner_fan(const ON_Brep &brep, int start, const ON_3dPoint &point,
-    std::vector<int> &edges)
+    std::vector<int> &edges, double tolerance)
 {
     const int vertex = brep.m_T[start].m_vi[0];
     int ti = start;
@@ -46843,7 +47054,7 @@ boolean_corner_fan(const ON_Brep &brep, int start, const ON_3dPoint &point,
 	    return false;
 	const bool end = trim.m_vi[1] == vertex;
 	if (trim.m_vi[end] != vertex ||
-	    boolean_trim_edge_endpoint(trim, *edge, end).DistanceTo(point) > BN_TOL_DIST)
+	    boolean_trim_edge_endpoint(trim, *edge, end).DistanceTo(point) > tolerance)
 	    return false;
 	edges.push_back(trim.m_ei);
 	const int mate = edge->m_ti[edge->m_ti[0] == ti ? 1 : 0];
@@ -46859,14 +47070,16 @@ boolean_corner_fan(const ON_Brep &brep, int start, const ON_3dPoint &point,
 // both pairs of incident model curves to agree on distinct corners
 // before separating the cycles. No model or parameter curve moves.
 static void
-separate_boolean_corner_fans(ON_Brep &candidate)
+separate_boolean_corner_fans(ON_Brep &candidate, double agreement = 0.0)
 {
     std::pair<int, int> visits;
     if (!boolean_pinched_planar_loop(candidate, &visits))
 	return;
     const int index = candidate.m_T[visits.first].m_vi[0];
     const ON_BrepVertex &vertex = candidate.m_V[index];
-    const double roundoff = boolean_coordinate_roundoff_tolerance(candidate.BoundingBox());
+    const double roundoff = std::max(agreement,
+	boolean_coordinate_roundoff_tolerance(candidate.BoundingBox()));
+    const double tolerance = agreement > 0.0 ? roundoff : BN_TOL_DIST;
     const auto corner = [&](int ti, ON_3dPoint &point) {
 	const int prev = candidate.PrevTrim(ti);
 	if (prev < 0)
@@ -46886,12 +47099,13 @@ separate_boolean_corner_fans(ON_Brep &candidate)
 	std::swap(visits.first, visits.second);
     }
     const double offset = vertex.Point().DistanceTo(b);
-    if (vertex.Point().DistanceTo(a) > roundoff || !(offset > roundoff && offset <= BN_TOL_DIST))
+    if (vertex.Point().DistanceTo(a) > roundoff ||
+	!(offset > roundoff + agreement && offset <= BN_TOL_DIST))
 	return;
 
     std::vector<int> fixed, displaced;
-    if (!boolean_corner_fan(candidate, visits.first, a, fixed) ||
-	!boolean_corner_fan(candidate, visits.second, b, displaced) ||
+    if (!boolean_corner_fan(candidate, visits.first, a, fixed, tolerance) ||
+	!boolean_corner_fan(candidate, visits.second, b, displaced, tolerance) ||
 	fixed.size() + displaced.size() != static_cast<size_t>(vertex.EdgeCount()) ||
 	std::find(fixed.begin(), fixed.end(), candidate.m_T[visits.second].m_ei) != fixed.end())
 	return;
@@ -46901,6 +47115,274 @@ separate_boolean_corner_fans(ON_Brep &candidate)
 	!validate_boolean_partition(trial) || !trial.IsSolid() || boolean_pinched_planar_loop(trial))
 	return;
     candidate = trial;
+}
+
+
+// A straight side on an affine chart is determined by its endpoints.
+// Keep the opposite endpoint and detach the trim curve before editing.
+// Extension can be necessary on supports shortened to the old loop.
+static bool
+move_planar_end(ON_Brep &brep, ON_BrepTrim &trim, int end, const ON_3dPoint &point,
+    double roundoff)
+{
+    AffinePlanarSurface map;
+    ON_2dPoint uv;
+    if (trim.Degree() != 1 || trim.SpanCount() != 1 ||
+	!affine_planar_surface_mapping(trim.SurfaceOf(), map, roundoff) ||
+	!map.ParametersAt(point, uv) || map.PointAt(uv).DistanceTo(point) > roundoff)
+	return false;
+    const double motion = boolean_lifted_trim_endpoint(trim, end).DistanceTo(point);
+    if (motion <= roundoff)
+	return true;
+    if (motion > BN_TOL_DIST)
+	return false;
+    ON_Surface *support = brep.m_S[trim.Face()->m_si];
+    for (int axis : {0, 1}) {
+	ON_Interval range = support->Domain(axis);
+	if (!range.Includes(uv[axis]) &&
+	    (!range.Union(uv[axis]) || !support->Extend(axis, range)))
+	    return false;
+    }
+    // The three planes determine this corner even if it consumes
+    // most of a short side. Check the full lift against the model.
+    if (!replace_boolean_trim_line(brep, trim, end, uv, BN_TOL_DIST))
+	return false;
+    trim.m_trim_user.j[1] = 0;
+    return boolean_lifted_trim_endpoint(trim, end).DistanceTo(point) <= roundoff;
+}
+
+
+// Follow the other incident faces from one end of the open loop to
+// the other. A single high-valence vertex may represent several
+// crossings of the base plane with successive pairs of wall planes.
+// Recover those crossings in fan order, without sorting by distance.
+static bool
+restore_planar_corner(ON_Brep &brep, int before, int after, std::set<int> &neighbors,
+    double roundoff)
+{
+    const int vertex = brep.m_T[before].m_vi[1];
+    AffinePlanarSurface base;
+    if (vertex != brep.m_T[after].m_vi[0] ||
+	!affine_planar_surface_mapping(brep.m_T[before].SurfaceOf(), base, roundoff))
+	return false;
+    std::vector<int> steps, edges;
+    std::vector<ON_Plane> walls;
+    std::set<int> visited;
+    int ti = before;
+    for (;;) {
+	const auto &trim = brep.m_T[ti];
+	const auto *mate = boolean_opposite_trim(&trim);
+	const auto *edge = trim.Edge();
+	if (!mate || mate->m_vi[0] != vertex || mate->Face()->m_bRev ||
+	    mate->Loop()->m_type != ON_BrepLoop::outer ||
+	    trim.m_vi[1] != vertex || edge->Degree() != 1 || edge->SpanCount() != 1 ||
+	    edge->IsClosed() || !visited.insert(trim.m_ei).second)
+	    return false;
+	edges.push_back(trim.m_ei);
+	neighbors.insert(trim.m_vi[0]);
+	if (mate->m_trim_index == after)
+	    break;
+	AffinePlanarSurface chart;
+	if (!affine_planar_surface_mapping(mate->SurfaceOf(), chart, roundoff))
+	    return false;
+	ti = brep.PrevTrim(mate->m_trim_index);
+	if (ti < 0)
+	    return false;
+	steps.push_back(ti);
+	walls.push_back(chart.SupportingPlane());
+    }
+    // Three successive walls are needed for even one missing side.
+    if (walls.size() < 3 || int(edges.size()) != brep.m_V[vertex].EdgeCount())
+	return false;
+
+    const ON_Plane plane = base.SupportingPlane();
+    const ON_3dPoint origin = brep.m_V[vertex].Point();
+    std::vector<ON_3dPoint> points;
+    for (size_t i = 1; i < walls.size(); ++i) {
+	const auto &a = walls[i - 1], &b = walls[i];
+	const auto x = ON_CrossProduct(a.zaxis, b.zaxis);
+	const auto y = ON_CrossProduct(b.zaxis, plane.zaxis);
+	const auto z = ON_CrossProduct(plane.zaxis, a.zaxis);
+	const double det = plane.zaxis * x;
+	if (fabs(det) <= ON_SQRT_EPSILON)
+	    return false;
+	// Translate to the sewn corner before solving the three planes.
+	const auto point = origin - (plane.DistanceTo(origin) * x +
+		a.DistanceTo(origin) * y + b.DistanceTo(origin) * z) / det;
+	if (!point.IsValid() || origin.DistanceTo(point) > BN_TOL_DIST ||
+	    (!points.empty() && point.DistanceTo(points.back()) <= roundoff))
+	    return false;
+	points.push_back(point);
+    }
+
+    std::vector<int> vertices{vertex};
+    if (!brep.m_V[vertex].SetPoint(points.front()))
+	return false;
+    brep.m_V[vertex].m_vertex_user.j[1] = 0;
+    // Each outside wall retains a pair of edges. Intermediate walls
+    // acquire a new segment between their two incident crossings.
+    for (size_t i = 1; i < points.size(); ++i) {
+	std::vector<int> group{edges[i + 1]};
+	if (i + 1 == points.size())
+	    group.push_back(edges.back());
+	const int split = split_boolean_vertex(brep, vertex, points[i], group);
+	if (split < 0)
+	    return false;
+	vertices.push_back(split);
+    }
+    for (size_t i = 0; i < edges.size(); ++i) {
+	const size_t index = i ? std::min(i - 1, points.size() - 1) : 0;
+	auto &edge = brep.m_E[edges[i]];
+	const int end = edge.m_vi[1] == vertices[index];
+	const auto &target = points[index];
+	if (edge.m_vi[end] != vertices[index] ||
+	    edge.PointAt(edge.Domain()[end]).DistanceTo(target) > BN_TOL_DIST ||
+	    !reset_boolean_line_end(brep, edge, end))
+	    return false;
+	for (int j : {0, 1}) {
+	    auto &trim = *edge.Trim(j);
+	    if (!move_planar_end(brep, trim, end != trim.m_bRev3d, target, roundoff))
+		return false;
+	}
+    }
+    for (size_t i = 1; i < points.size(); ++i) {
+	auto &edge = brep.NewEdge(brep.m_V[vertices[i - 1]], brep.m_V[vertices[i]],
+	    brep.AddEdgeCurve(new ON_LineCurve(points[i - 1], points[i])), nullptr, 0.0);
+	for (int reverse : {1, 0}) {
+	    const auto &prior = brep.m_T[reverse ? steps[i] : before];
+	    auto &loop = *prior.Loop();
+	    AffinePlanarSurface map;
+	    ON_2dPoint a, b;
+	    if (!affine_planar_surface_mapping(prior.SurfaceOf(), map, roundoff) ||
+		!map.ParametersAt(edge.Vertex(reverse)->Point(), a) ||
+		!map.ParametersAt(edge.Vertex(!reverse)->Point(), b))
+		return false;
+	    const int slot = loop.m_ti.Search(prior.m_trim_index);
+	    if (slot < 0)
+		return false;
+	    auto *inserted = insert_boolean_line_trim(brep, edge, reverse, loop,
+		(slot + 1) % loop.TrimCount(), a, b);
+	    if (!inserted)
+		return false;
+	    if (!reverse)
+		before = inserted->m_trim_index;
+	}
+    }
+    return true;
+}
+
+
+// At the other end of a restored edge, two original corners can
+// already agree with the vertex while the third trim still reaches
+// towards the removed bridge. Only move it on its own support.
+static bool
+align_planar_neighbor(ON_Brep &brep, int index, double roundoff)
+{
+    const auto &vertex = brep.m_V[index];
+    if (vertex.EdgeCount() != 3)
+	return true;
+    int displaced = -1;
+    for (int i = 0; i < vertex.EdgeCount(); ++i) {
+	const auto &edge = brep.m_E[vertex.m_ei[i]];
+	if (edge.TrimCount() != 2 || edge.IsClosed())
+	    return true;
+	const auto *trim = edge.Trim(edge.Trim(0)->m_vi[0] == index ? 0 : 1);
+	AffinePlanarSurface chart;
+	if (trim->m_vi[0] != index ||
+	    !affine_planar_surface_mapping(trim->SurfaceOf(), chart, roundoff))
+	    return true;
+	if (boolean_lifted_trim_endpoint(*trim, false).DistanceTo(vertex.Point()) <= roundoff)
+	    continue;
+	if (displaced >= 0)
+	    return true;
+	displaced = trim->m_trim_index;
+    }
+    if (displaced < 0)
+	return true;
+    const int previous = brep.PrevTrim(displaced);
+    return previous >= 0 &&
+	move_planar_end(brep, brep.m_T[previous], 1, vertex.Point(), roundoff) &&
+	move_planar_end(brep, brep.m_T[displaced], 0, vertex.Point(), roundoff);
+}
+
+
+// A single edge traversed twice on an open plane cannot be a seam.
+// Two independent section uses can bridge two outer loops. Removing
+// that edge must leave two positive cycles, each with one gap.
+static bool
+restore_planar_bridge(ON_Brep &brep)
+{
+    const double roundoff = boolean_coordinate_roundoff_tolerance(brep.BoundingBox());
+    if (!(roundoff > 0.0 && roundoff < BOOLEAN_REFINED_TRIM_TOL))
+	return false;
+    int bridge = -1;
+    for (int i = 0; i < brep.m_E.Count(); ++i) {
+	const auto &edge = brep.m_E[i];
+	if (edge.TrimCount() != 2 || edge.Trim(0)->m_li != edge.Trim(1)->m_li)
+	    continue;
+	const auto &a = *edge.Trim(0), &b = *edge.Trim(1);
+	AffinePlanarSurface map;
+	if (!affine_planar_surface_mapping(a.SurfaceOf(), map, roundoff))
+	    continue;
+	const auto first = brep_boolean_trim_origin(a), second = brep_boolean_trim_origin(b);
+	if (bridge >= 0 || edge.Degree() != 1 || edge.SpanCount() != 1 ||
+	    !first.section || !second.section || !first.source || !second.source ||
+	    first.source == second.source ||
+	    first.input_edge || second.input_edge || first.trace_only || second.trace_only ||
+	    a.m_bRev3d == b.m_bRev3d || edge.IsClosed() || a.Face()->m_bRev ||
+	    a.Face()->LoopCount() != 1 || a.Loop()->m_type != ON_BrepLoop::outer)
+	    return false;
+	bridge = i;
+    }
+    if (bridge < 0)
+	return false;
+    auto &edge = brep.m_E[bridge];
+    const int loop = edge.Trim(0)->m_li;
+    const int face = brep.m_L[loop].m_fi;
+    auto &uses = brep.m_L[loop].m_ti;
+    int first = uses.Search(edge.m_ti[0]), last = uses.Search(edge.m_ti[1]);
+    if (first > last)
+	std::swap(first, last);
+    // Each path must retain at least three sides after the seam goes.
+    if (first < 0 || last - first < 4 || uses.Count() - (last - first) < 4)
+	return false;
+    std::vector<int> path;
+    for (int i = first + 1; i < last; ++i)
+	path.push_back(uses[i]);
+    const int a = uses[first ? first - 1 : uses.Count() - 1];
+    const int b = uses[(last + 1) % uses.Count()];
+    brep.DeleteTrim(*edge.Trim(1), false);
+    brep.DeleteTrim(*edge.Trim(0), false);
+    brep.DeleteEdge(edge, false);
+
+    auto &other = brep.NewFace(brep.m_F[face].m_si);
+    copy_boolean_face_source(other, brep.m_F[face]);
+    const int split = brep.NewLoop(ON_BrepLoop::outer, other).m_loop_index;
+    auto &old = brep.m_L[loop];
+    for (int ti : path) {
+	const int slot = old.m_ti.Search(ti);
+	if (slot < 0)
+	    return false;
+	old.m_ti.Remove(slot);
+	brep.m_L[split].m_ti.Append(ti);
+	brep.m_T[ti].m_li = split;
+    }
+    std::set<int> neighbors;
+    if (!restore_planar_corner(brep, a, b, neighbors, roundoff) ||
+	!restore_planar_corner(brep, path.back(), path.front(), neighbors, roundoff))
+	return false;
+    for (int v : neighbors)
+	if (!align_planar_neighbor(brep, v, roundoff))
+	    return false;
+    brep.DestroyRuntimeCache();
+    if (!validate_boolean_partition(brep) || !brep.IsSolid() ||
+	boolean_first_reversed_loop(brep) >= 0 || boolean_doubled_planar_edge(brep) >= 0)
+	return false;
+    // Previously stitched curves can differ by more than roundoff.
+    // Require every edge of each fan to agree within trim precision
+    // and the two neighborhoods to be disjoint.
+    separate_boolean_corner_fans(brep, BOOLEAN_REFINED_TRIM_TOL);
+    return !boolean_pinched_planar_loop(brep) && boolean_maximum_trim_gap(brep) <= BN_TOL_DIST;
 }
 
 
@@ -47145,6 +47627,9 @@ evaluate_boolean(ON_Brep *evaluated_brep, const ON_Brep *brep1,
 
     BooleanTrimmedFaces trimmed;
     BooleanFaceClassification classification;
+    BooleanWholeFaces originals;
+    if (operation == BOOLEAN_UNION && evidence && boolean_failure_info)
+	classification.m_whole = &originals;
     try {
 	if (prefer_planar && operation == BOOLEAN_DIFF &&
 	    boolean_ssi_tolerance <= BOOLEAN_REFINED_TRIM_TOL) {
@@ -47198,17 +47683,52 @@ evaluate_boolean(ON_Brep *evaluated_brep, const ON_Brep *brep1,
 
     const BooleanAssembly assembly{brep1, brep2, operation, max_corner_motion,
 	edge_tolerance, shared_curves, preserved_components};
+    BooleanTrimmedFaces whole;
+    if (!originals.empty())
+	whole.CopySelected(trimmed, &originals);
+
+    const int status = assembly.Assemble(evaluated_brep, trimmed, evidence);
+    if (!whole.faces.Count() || status != BREP_BOOLEAN_INDETERMINATE ||
+	boolean_failure_info->reason != BREP_BOOLEAN_FAILURE_REASON_OPEN_SSI_MISSING_MATE)
+	return status;
+
+    // Reuse the same classifications and section identities. Repeating
+    // SSI can change which side owns a short return at this junction.
+    ON_Brep candidate;
+    const auto original = *boolean_failure_info;
+    initialize_boolean_failure_info(boolean_failure_info);
+    BooleanSharedTopology restored(shared_curves, true);
+    restored.PartitionSections(whole.faces, edge_tolerance);
+    const int retry = assembly.Build(&candidate, whole, restored, nullptr);
+    if (retry == BREP_BOOLEAN_BUDGET_EXCEEDED || retry == BREP_BOOLEAN_INTERNAL_ERROR)
+	return retry;
+    if (retry != BREP_BOOLEAN_SUCCESS || !restore_planar_bridge(candidate)) {
+	*boolean_failure_info = original;
+	return status;
+    }
+    plot_boolean_edges("restored", candidate);
+    *evaluated_brep = candidate;
+    boolean_failure_info->intersection_candidates = original.intersection_candidates;
+    boolean_failure_info->intersection_events = original.intersection_events;
+    return BREP_BOOLEAN_SUCCESS;
+}
+
+
+int
+BooleanAssembly::Assemble(ON_Brep *evaluated_brep, BooleanTrimmedFaces &trimmed,
+    BooleanEvaluationEvidence *evidence) const
+{
     BooleanSharedTopology shared_topology(shared_curves);
     const auto cuts = shared_topology.PartitionSections(trimmed.faces, edge_tolerance);
     if (cuts.empty() || !boolean_failure_info)
-	return assembly.Build(evaluated_brep, trimmed, shared_topology, evidence);
+	return Build(evaluated_brep, trimmed, shared_topology, evidence);
 
     BooleanTrimmedFaces retry;
     retry.CopySelected(trimmed);
     // Preserve section incidence before assembly assigns output indices.
     BooleanSharedTopology divided(shared_topology);
     BooleanRimRecovery recovery{cuts};
-    const int status = assembly.Build(evaluated_brep, trimmed, shared_topology, evidence, &recovery);
+    const int status = Build(evaluated_brep, trimmed, shared_topology, evidence, &recovery);
     if (status != BREP_BOOLEAN_INDETERMINATE || !recovery.needed)
 	return status;
 
@@ -47220,7 +47740,7 @@ evaluate_boolean(ON_Brep *evaluated_brep, const ON_Brep *brep1,
     ON_Brep candidate;
     const auto original = *boolean_failure_info;
     initialize_boolean_failure_info(boolean_failure_info);
-    if (assembly.Build(&candidate, retry, divided, nullptr) != BREP_BOOLEAN_SUCCESS ||
+    if (Build(&candidate, retry, divided, nullptr) != BREP_BOOLEAN_SUCCESS ||
 	!(boolean_maximum_trim_gap(candidate) <= BN_TOL_DIST) ||
 	boolean_pinched_planar_loop(candidate)) {
 	*boolean_failure_info = original;
