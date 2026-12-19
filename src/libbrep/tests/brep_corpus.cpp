@@ -170,6 +170,7 @@ struct Options {
     bool require_semantic_pass = false;
     bool require_material_match = false;
     bool check_trim_loops = false;
+    bool require_distinct_corners = false;
     std::vector<RequiredInterval> intervals;
     size_t required_faces = 0;
     size_t max_edge_spans = 0;
@@ -202,6 +203,7 @@ struct ComponentResult {
     bool valid = false;
     bool solid = false;
     double trim_endpoint_gap = 0.0;
+    int revisited_planar_vertex = -1;
     std::string semantic_status = "unavailable";
     struct rt_crofton_comparison comparison = RT_CROFTON_COMPARISON_INIT;
     BooleanManifoldShadowMetrics manifold_metrics;
@@ -278,8 +280,9 @@ usage(const char *program)
 	"  --require-interval values  check both objects on one ray (repeatable)\n"
 	"                             x,y,z,dx,dy,dz,entry_mm,exit_mm[,entry_mm,exit_mm...]\n"
 	"  --require-trim-closure     require trim and edge endpoints to agree\n"
-	"  --check-trim-loops        reject reversed loops and planar folds\n"
 	"                             within BN_TOL_DIST in model space\n"
+	"  --check-trim-loops         reject reversed loops and planar folds\n"
+	"  --require-distinct-corners reject repeated vertices in planar loops\n"
 	"  --max-trim-gap mm          bound the trim and edge endpoint distance\n"
 	"  --require-fidelity value   require exact or approximate conversion\n"
 	"  --require-faces count      require this many output faces\n"
@@ -396,6 +399,8 @@ parse_options(int argc, char **argv, Options &options)
 	    options.require_semantic_pass = true;
 	} else if (argument == "--check-trim-loops") {
 	    options.check_trim_loops = true;
+	} else if (argument == "--require-distinct-corners") {
+	    options.require_distinct_corners = true;
 	} else if (argument == "--require-trim-closure") {
 	    if (!(options.max_trim_gap > 0.0))
 		options.max_trim_gap = BN_TOL_DIST;
@@ -612,7 +617,8 @@ result_csv(const ComponentResult &result)
 	<< metric(result.comparison.volume_error_fraction) << ','
 	<< csv_escape(result.precleaned_arbs) << ','
 	<< csv_escape(result.detail) << ','
-	<< (result.solid ? metric(result.trim_endpoint_gap) : "") << '\n';
+	<< (result.solid ? metric(result.trim_endpoint_gap) : "") << ','
+	<< (result.solid ? std::to_string(result.revisited_planar_vertex) : "") << '\n';
     return output.str();
 }
 
@@ -1324,13 +1330,9 @@ prepare_arb_inputs(struct db_i *dbip, struct directory *root,
 static std::string
 trim_loop_error(const ON_Brep &brep)
 {
-    for (int i = 0; i < brep.m_L.Count(); ++i) {
-	const ON_BrepLoop &loop = brep.m_L[i];
-	const int direction = boolean_loop_direction(loop);
-	if ((loop.m_type == ON_BrepLoop::outer && direction < 0) ||
-	    (loop.m_type == ON_BrepLoop::inner && direction > 0))
-	    return "Reversed trim loop " + std::to_string(i);
-    }
+    const int reversed = boolean_first_reversed_loop(brep);
+    if (reversed >= 0)
+	return "Reversed trim loop " + std::to_string(reversed);
 
     const int edge = boolean_doubled_planar_edge(brep);
     if (edge >= 0)
@@ -1421,8 +1423,16 @@ evaluate_component(const Options &options)
     result.solid = result.valid && converted->IsSolid();
     // Record closure independently of ray agreement. A non-strict run
     // can then measure both errors on the same conversion.
-    if (result.solid)
+    if (result.solid) {
 	result.trim_endpoint_gap = boolean_maximum_trim_gap(*converted);
+	std::pair<int, int> visits;
+	if (boolean_pinched_planar_loop(*converted, &visits)) {
+	    const auto &trim = converted->m_T[visits.first];
+	    result.revisited_planar_vertex = trim.m_vi[0];
+	    bu_log("Planar loop %d revisits vertex %d at trims %d and %d.\n",
+		trim.m_li, trim.m_vi[0], visits.first, visits.second);
+	}
+    }
     size_t max_spans = 0;
     if (result.solid && options.max_edge_spans) {
 	for (int i = 0; i < converted->m_E.Count(); ++i)
@@ -1430,8 +1440,11 @@ evaluate_component(const Options &options)
 		static_cast<size_t>(converted->m_E[i].SpanCount()));
     }
     const bool excessive_spans = max_spans > options.max_edge_spans;
-    const std::string loop_error = result.solid && options.check_trim_loops ?
-	trim_loop_error(*converted) : std::string();
+    std::string loop_error;
+    if (options.require_distinct_corners && result.revisited_planar_vertex >= 0)
+	loop_error = "Planar loop revisits vertex " + std::to_string(result.revisited_planar_vertex);
+    else if (result.solid && options.check_trim_loops)
+	loop_error = trim_loop_error(*converted);
     if (!result.solid || !loop_error.empty() || excessive_spans || (options.max_trim_gap > 0.0 &&
 	    !(result.trim_endpoint_gap <= options.max_trim_gap))) {
 	if (!loop_error.empty()) {
@@ -1713,7 +1726,8 @@ run_child(const Options &options)
 	    result.comparison.material_partition_mismatch_rays)) ||
 	(options.required_faces && static_cast<size_t>(result.faces) != options.required_faces) ||
 	(options.max_edge_spans && (!result.solid || result.outcome == "edge_span_limit")) ||
-	(options.check_trim_loops && (!result.solid || result.outcome == "invalid_trim_loop")) ||
+	((options.check_trim_loops || options.require_distinct_corners) &&
+	    (!result.solid || result.outcome == "invalid_trim_loop")) ||
 	(options.required_fidelity != RT_BREP_CONVERSION_FIDELITY_UNKNOWN &&
 	 result.conversion_info.fidelity != options.required_fidelity) ||
 	(!options.required_failure_stage.empty() &&
@@ -1816,7 +1830,7 @@ run_parent(const Options &options)
 	"endpoint_error_p95,endpoint_error_p99,endpoint_error_max,"
 	"source_chord,chord_disagreement,chord_error_fraction,"
 	"surface_area_error_fraction,volume_error_fraction,precleaned_arbs,detail,"
-	"max_trim_endpoint_gap_mm\n");
+	"max_trim_endpoint_gap_mm,first_revisited_planar_vertex\n");
 
     const std::string temporary = options.output + ".component.tmp";
     const std::string stage_file = temporary + ".stage";
@@ -1897,6 +1911,8 @@ run_parent(const Options &options)
 	    }
 	    if (options.check_trim_loops)
 		child_arguments.push_back("--check-trim-loops");
+	    if (options.require_distinct_corners)
+		child_arguments.push_back("--require-distinct-corners");
 	    if (options.max_edge_spans) {
 		child_arguments.push_back("--max-edge-spans");
 		child_arguments.push_back(max_edge_spans.c_str());

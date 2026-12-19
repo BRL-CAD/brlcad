@@ -13,6 +13,7 @@
 #include <algorithm>
 #include <cmath>
 #include <limits>
+#include <utility>
 #include <set>
 #include <vector>
 
@@ -859,6 +860,54 @@ boolean_loop_direction(const ON_BrepLoop &loop)
 }
 
 
+static inline bool
+boolean_reversed_loop(const ON_BrepLoop &loop)
+{
+    const int direction = boolean_loop_direction(loop);
+    return (loop.m_type == ON_BrepLoop::outer && direction < 0) ||
+	(loop.m_type == ON_BrepLoop::inner && direction > 0);
+}
+
+
+static inline int
+boolean_first_reversed_loop(const ON_Brep &brep)
+{
+    for (int i = 0; i < brep.m_L.Count(); ++i)
+	if (boolean_reversed_loop(brep.m_L[i]))
+	    return i;
+    return -1;
+}
+
+
+// Stitching can close a narrow planar strip by folding both sides
+// onto one vertex. OpenNURBS accepts that pinched loop.
+static inline bool
+boolean_pinched_planar_loop(const ON_Brep &brep, std::pair<int, int> *visits = nullptr)
+{
+    std::vector<int> previous(brep.m_V.Count(), -1);
+    for (int i = 0; i < brep.m_L.Count(); ++i) {
+	const ON_BrepLoop &loop = brep.m_L[i];
+	for (int k = 0; k < loop.TrimCount(); ++k) {
+	    const ON_BrepTrim &trim = *loop.Trim(k);
+	    // A singular trim and its successor share one corner.
+	    if (trim.m_type == ON_BrepTrim::singular || trim.m_vi[0] < 0 ||
+		trim.m_vi[0] >= brep.m_V.Count())
+		continue;
+	    int &prior = previous[trim.m_vi[0]];
+	    if (prior >= 0 && brep.m_T[prior].m_li == i) {
+		if (!trim.SurfaceOf() || !trim.SurfaceOf()->IsPlanar())
+		    break;
+		if (visits)
+		    *visits = {prior, trim.m_trim_index};
+		return true;
+	    }
+	    prior = trim.m_trim_index;
+	}
+    }
+    return false;
+}
+
+
 static inline int
 boolean_doubled_planar_edge(const ON_Brep &brep)
 {
@@ -886,10 +935,7 @@ standardize_loop_orientations(ON_Brep &brep)
 {
     for (int i = 0; i < brep.m_L.Count(); ++i) {
 	ON_BrepLoop &loop = brep.m_L[i];
-	const int direction = boolean_loop_direction(loop);
-	if ((loop.m_type == ON_BrepLoop::outer && direction < 0) ||
-	    (loop.m_type == ON_BrepLoop::inner && direction > 0))
-	{
+	if (boolean_reversed_loop(loop)) {
 	    // Reverse the trims in place.  Duplicating a model edge here
 	    // disconnects adjacent faces or leaves the old edge unused.
 	    brep_boolean_flip_loop(brep, loop);

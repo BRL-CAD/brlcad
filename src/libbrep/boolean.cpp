@@ -46567,30 +46567,6 @@ struct BooleanAssembly {
 };
 
 
-// Stitching can close a narrow planar strip by folding both sides
-// onto one vertex. OpenNURBS accepts that pinched loop.
-static bool
-boolean_pinched_planar_loop(const ON_Brep &brep, std::pair<int, int> *visits = nullptr)
-{
-    for (int i = 0; i < brep.m_L.Count(); ++i) {
-	const ON_BrepLoop &loop = brep.m_L[i];
-	if (!loop.Face()->SurfaceOf()->IsPlanar())
-	    continue;
-	std::map<int, int> vertices;
-	for (int k = 0; k < loop.TrimCount(); ++k) {
-	    const ON_BrepTrim &trim = *loop.Trim(k);
-	    const auto inserted = vertices.emplace(trim.m_vi[0], trim.m_trim_index);
-	    if (!inserted.second) {
-		if (visits)
-		    *visits = {inserted.first->second, trim.m_trim_index};
-		return true;
-	    }
-	}
-    }
-    return false;
-}
-
-
 // Walk around one corner through its incident faces. At a manifold
 // vertex every edge belongs to one cycle. Sewing two corners together
 // can leave separate cycles even though every edge still has two uses.
@@ -48389,6 +48365,9 @@ boolean_in_order(ON_Brep *evaluated_brep, const ON_Brep *brep1,
 			    trial == Trial::PLANES ? &evidence.projected_planes : nullptr,
 			    trial == Trial::SPLIT ? tolerance : INTERSECTION_TOL);
 			if (refined == BREP_BOOLEAN_SUCCESS) {
+			    if (trial == Trial::ARCS && (boolean_pinched_planar_loop(candidate) ||
+				    boolean_first_reversed_loop(candidate) >= 0))
+				return BREP_BOOLEAN_FAILURE_REASON_NONE;
 			    const double gap = boolean_maximum_trim_gap(candidate);
 			    if (status == BREP_BOOLEAN_INDETERMINATE && gap > limit)
 				return BREP_BOOLEAN_FAILURE_REASON_NONE;
@@ -48440,7 +48419,14 @@ boolean_in_order(ON_Brep *evaluated_brep, const ON_Brep *brep1,
 		// edge at the same precision throughout assembly.
 		if (split && (open_split || (status == BREP_BOOLEAN_SUCCESS && error > split_limit))) {
 		    const double previous_gap = error;
-		    refine(BOOLEAN_REFINED_TRIM_TOL, Trial::SPLIT);
+		    const auto reason = refine(BOOLEAN_REFINED_TRIM_TOL, Trial::SPLIT);
+		    // A fine stitch can leave the short return unpaired.
+		    // Keep the refined cuts and arcs but allow the usual
+		    // endpoint clearance if the coarser loop is pinched.
+		    if (operation == BOOLEAN_UNION && status == BREP_BOOLEAN_SUCCESS &&
+			reason == BREP_BOOLEAN_FAILURE_REASON_OPEN_SSI_MISSING_MATE &&
+			error <= limit && boolean_pinched_planar_loop(*evaluated_brep))
+			refine(BOOLEAN_REFINED_TRIM_TOL, Trial::ARCS);
 		    // The finest split can separate two copies of a
 		    // clipped corner and leave an open return. If the
 		    // original displaced side survived, resolve the cut

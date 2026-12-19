@@ -20,6 +20,7 @@
 #include "brep.h"
 #include "affine_surface.h"
 #include "boolean_assembly.h"
+#include "boolean_loop.h"
 #include "boolean_topology.h"
 #include "brep_defines.h"
 
@@ -733,15 +734,18 @@ stitch_parameter_gap_limit(const ON_Surface &surface)
 }
 
 
+enum class StitchEndpoint { Start, End };
+
 bool
-set_stitch_start(ON_Brep &brep, ON_BrepTrim &trim, const ON_3dPoint &point)
+set_stitch_endpoint(ON_Brep &brep, ON_BrepTrim &trim, StitchEndpoint endpoint,
+    const ON_3dPoint &point)
 {
     if (trim.m_c2i < 0 || trim.m_c2i >= brep.m_C2.Count())
 	return false;
     ON_Curve *curve = brep.m_C2[trim.m_c2i];
     if (!curve)
 	return false;
-    const bool set = trim.ProxyCurveIsReversed() ?
+    const bool set = (endpoint == StitchEndpoint::End) != trim.ProxyCurveIsReversed() ?
 	curve->SetEndPoint(point) : curve->SetStartPoint(point);
     if (!set || !curve->IsValid())
 	return false;
@@ -759,7 +763,7 @@ align_collapsing_connector(ON_Brep &brep, const ON_BrepEdge &edge, double tolera
 {
     if (edge.TrimCount() != 1)
 	return true;
-    const ON_BrepTrim *a = brep.Trim(brep.PrevTrim(edge.m_ti[0]));
+    ON_BrepTrim *a = brep.Trim(brep.PrevTrim(edge.m_ti[0]));
     ON_BrepTrim *b = brep.Trim(brep.NextTrim(edge.m_ti[0]));
     if (!a || !b || !a->Edge() || !b->Edge() || a->m_ei == b->m_ei ||
 	a->m_vi[1] != edge.m_vi[0] || b->m_vi[0] != edge.m_vi[0])
@@ -786,17 +790,39 @@ align_collapsing_connector(ON_Brep &brep, const ON_BrepEdge &edge, double tolera
 	!brep_curve_locus_within_ball(edge, vertex, limit))
 	return true;
 
-    // Use the preceding trim end, as in ordinary loop closure.
+    // Closing at the preceding trim end can invert a narrow strip.
+    // Test both choices on the surviving boundary before changing
+    // either trim. Preserve the usual choice if the sign is unclear.
+    const ON_BrepLoop &loop = *a->Loop();
+    const int outgoing_slot = loop.m_ti.Search(b->m_trim_index);
+    const int surviving = loop.TrimCount() - 1;
+    const auto direction = [&](const ON_3dPoint &corner) {
+	ON_LineCurve incoming(a->PointAtStart(), corner);
+	ON_LineCurve outgoing(corner, b->PointAtEnd());
+	return boolean_loop_direction(surviving, [&](int i) -> const ON_Curve * {
+	    if (i == 0)
+		return &incoming;
+	    if (i == 1)
+		return &outgoing;
+	    return loop.Trim((outgoing_slot + i - 1) % loop.TrimCount());
+	});
+    };
+    const int expected = loop.m_type == ON_BrepLoop::inner ? -1 : 1;
+    const bool move_end = outgoing_slot >= 0 && surviving >= 3 &&
+	(loop.m_type == ON_BrepLoop::outer || loop.m_type == ON_BrepLoop::inner) &&
+	direction(end) == -expected && direction(start) == expected;
+    ON_BrepTrim &trim = move_end ? *a : *b;
+    const ON_3dPoint corner = move_end ? start : end;
+    const ON_3dPoint other = move_end ? a->PointAtStart() : b->PointAtEnd();
     // A line on an affine patch lifts to a line, so we can check the
     // entire replacement against the edge before editing the trim.
-    const ON_3dPoint other = b->PointAtEnd();
-    const ON_LineCurve line(p, surface->PointAt(other.x, other.y));
-    if (b->ProxyCurveDomain() != b->TrimCurveOf()->Domain() ||
-	brep.TrimCurveUseCount(b->m_c2i, 2) != 1 || !line.IsValid() ||
-	!brep_curves_coincident(line, *b->Edge(), limit))
+    const ON_LineCurve line(move_end ? q : p, surface->PointAt(other.x, other.y));
+    if (trim.ProxyCurveDomain() != trim.TrimCurveOf()->Domain() ||
+	brep.TrimCurveUseCount(trim.m_c2i, 2) != 1 || !line.IsValid() ||
+	!brep_curves_coincident(line, *trim.Edge(), limit))
 	return true;
-    return set_stitch_start(brep, *b, end) &&
-	b->PointAtStart().DistanceTo(end) <= ON_ZERO_TOLERANCE;
+    return set_stitch_endpoint(brep, trim, move_end ? StitchEndpoint::End : StitchEndpoint::Start, corner) &&
+	a->PointAtEnd().DistanceTo(b->PointAtStart()) <= ON_ZERO_TOLERANCE;
 }
 
 
@@ -943,7 +969,7 @@ close_stitch_trim_gaps(ON_Brep &brep, double model_tolerance)
 		    return false;
 		if (first.PointAtEnd().DistanceTo(second.PointAtStart()) >
 			ON_ZERO_TOLERANCE) {
-		    if (!set_stitch_start(brep, second, first.PointAtEnd()))
+		    if (!set_stitch_endpoint(brep, second, StitchEndpoint::Start, first.PointAtEnd()))
 			return false;
 		    if (first.PointAtEnd().DistanceTo(second.PointAtStart()) >
 			    ON_ZERO_TOLERANCE)

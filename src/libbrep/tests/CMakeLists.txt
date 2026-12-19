@@ -1015,6 +1015,15 @@ add_brep_boolean_success_case(
   --require-interval 800.175680475,1998.772065868,3436.531009749,-0.086824111,0.087155858,-0.992403865,0.019860006,1.122995132
 )
 
+# The two inserts meet at a thin strip. Sewing across its short
+# returns can pinch the wall or invert the surviving triangle.
+add_brep_boolean_success_case(
+  brep_boolean_tangent_rims_inserts brep_boolean_tangent_rims inserts.r
+  TIMEOUT_SECONDS 180
+  --require-trim-closure --check-trim-loops --require-distinct-corners --require-material-match
+  --ray-tolerance 0.000005
+)
+
 # These pieces share an elliptical wall whose ends turn back along
 # its chord. Treating the overlap as a curve exhausts the SSI budget.
 foreach(order forward reverse)

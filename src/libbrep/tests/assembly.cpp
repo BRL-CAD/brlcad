@@ -299,6 +299,57 @@ add_planar_loop(ON_Brep &brep, const ON_2dPoint *points, ON_BrepFace &face,
 }
 
 
+template <size_t N>
+bool
+make_planar_pair(ON_Brep &brep, const ON_2dPoint (&points)[N],
+    std::initializer_list<int> first, std::initializer_list<int> second)
+{
+    for (const auto &p : points)
+	brep.NewVertex(ON_3dPoint(p), 0.0);
+    ON_PlaneSurface plane(ON_xy_plane);
+    for (int i : {0, 1})
+	if (!plane.SetDomain(i, 0.0, 1.0) || !plane.SetExtents(i, plane.Domain(i)))
+	    return false;
+    const int si = brep.AddSurface(plane.DuplicateSurface());
+    add_planar_loop(brep, points, brep.NewFace(si), ON_BrepLoop::outer, first);
+    add_planar_loop(brep, points, brep.NewFace(si), ON_BrepLoop::outer, second);
+    brep.SetTrimIsoFlags();
+    brep.SetTrimBoundingBoxes(false);
+    return brep.IsValid();
+}
+
+
+// One end of a short connector lies above the base of the triangle,
+// the other below. Keeping the upper end reverses the narrow face.
+bool
+test_connector_orientation()
+{
+    ON_Brep brep;
+    const double offset = 0.25 * BN_TOL_DIST;
+    const ON_2dPoint points[] = {
+	ON_2dPoint(0.25, 0.5), ON_2dPoint(0, 0.5 + offset),
+	ON_2dPoint(0, 0.5 - offset), ON_2dPoint(1, 0.5)
+    };
+    if (!make_planar_pair(brep, points, {0, 2, 3}, {0, 1, 2, 3}))
+	return false;
+    brep_assembly_result report;
+    if (brep_stitch_naked_edges(brep, BN_TOL_DIST, &report) != 3 ||
+	report.remaining_naked_edges || brep.m_L.Count() != 2)
+	return false;
+    for (int i = 0; i < brep.m_L.Count(); ++i) {
+	const auto &loop = brep.m_L[i];
+	if (loop.TrimCount() != 3)
+	    return false;
+	const auto a = loop.Trim(0)->PointAtStart();
+	const auto b = loop.Trim(1)->PointAtStart();
+	const auto c = loop.Trim(2)->PointAtStart();
+	if (ON_CrossProduct(b - a, c - a).z <= 0.0)
+	    return false;
+    }
+    return true;
+}
+
+
 // Stitch a square to a copy with one clipped corner. Matching
 // the four long edges identifies the ends of the diagonal. The
 // stitch tolerance alone would accept both sizes of cutback.
@@ -310,18 +361,7 @@ test_clipped_corner(double setback, bool expect_closed)
 	ON_2dPoint(0, 0), ON_2dPoint(1, 0), ON_2dPoint(1, 1),
 	ON_2dPoint(0, 1), ON_2dPoint(0, setback), ON_2dPoint(setback, 0)
     };
-    for (const auto &p : points)
-	brep.NewVertex(ON_3dPoint(p), 0.0);
-    ON_PlaneSurface plane(ON_xy_plane);
-    for (int i : {0, 1})
-	if (!plane.SetDomain(i, 0.0, 1.0) || !plane.SetExtents(i, plane.Domain(i)))
-	    return false;
-    const int si = brep.AddSurface(plane.DuplicateSurface());
-    add_planar_loop(brep, points, brep.NewFace(si), ON_BrepLoop::outer, {0, 1, 2, 3});
-    add_planar_loop(brep, points, brep.NewFace(si), ON_BrepLoop::outer, {4, 5, 1, 2, 3});
-    brep.SetTrimIsoFlags();
-    brep.SetTrimBoundingBoxes(false);
-    if (!brep.IsValid())
+    if (!make_planar_pair(brep, points, {0, 1, 2, 3}, {4, 5, 1, 2, 3}))
 	return false;
     const int before = brep.m_E.Count();
     brep_assembly_result report;
@@ -496,6 +536,8 @@ main(int UNUSED(argc), char **argv)
     if (!test_clipped_corner(0.5 * BN_TOL_DIST, true) ||
 	!test_clipped_corner(2.0 * BN_TOL_DIST, false))
 	return 23;
+    if (!test_connector_orientation())
+	return 26;
     if (!test_folded_boundary(BoundaryCase::FOLD))
 	return 20;
     if (!test_folded_boundary(BoundaryCase::HOLE))
