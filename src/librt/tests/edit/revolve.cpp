@@ -60,8 +60,41 @@
 #define ECMD_REVOLVE_SET_SKT  40014
 
 
+/* Prep rejects sketches without curve segments, so it needs a real profile
+ * rather than the single-vertex sketch used by the edit checks. */
+static int
+make_profile_sketch(struct rt_wdb *wdbp, const char *name)
+{
+    const point2d_t profile[] = {{1.0, 0.0}, {2.0, 0.0}, {1.0, 1.0}};
+    const size_t vertex_count = sizeof(profile) / sizeof(profile[0]);
+
+    struct rt_sketch_internal *skt;
+    BU_ALLOC(skt, struct rt_sketch_internal);
+    skt->magic = RT_SKETCH_INTERNAL_MAGIC;
+    VSET(skt->V, 0, 0, 0);
+    VSET(skt->u_vec, 1, 0, 0);
+    VSET(skt->v_vec, 0, 1, 0);
+    skt->vert_count = vertex_count;
+    skt->verts = (point2d_t *)bu_calloc(vertex_count, sizeof(point2d_t), "profile vertices");
+    skt->curve.count = vertex_count;
+    skt->curve.reverse = (int *)bu_calloc(vertex_count, sizeof(int), "profile reverse flags");
+    skt->curve.segment = (void **)bu_calloc(vertex_count, sizeof(void *), "profile segments");
+    for (size_t i = 0; i < vertex_count; ++i) {
+	V2MOVE(skt->verts[i], profile[i]);
+
+	struct line_seg *line;
+	BU_ALLOC(line, struct line_seg);
+	line->magic = CURVE_LSEG_MAGIC;
+	line->start = (int)i;
+	line->end = (int)((i + 1) % vertex_count);
+	skt->curve.segment[i] = line;
+    }
+
+    return wdb_export(wdbp, name, (void *)skt, ID_SKETCH, 1.0);
+}
+
 static struct directory *
-make_revolve(struct rt_wdb *wdbp)
+make_revolve(struct rt_wdb *wdbp, const char *name, const char *sketch_name)
 {
     struct rt_revolve_internal *rip;
     BU_ALLOC(rip, struct rt_revolve_internal);
@@ -71,11 +104,11 @@ make_revolve(struct rt_wdb *wdbp)
     VSET(rip->r,      1, 0, 0);
     rip->ang = M_2PI;
     bu_vls_init(&rip->sketch_name);
-    bu_vls_strcpy(&rip->sketch_name, "unit_sketch");
+    bu_vls_strcpy(&rip->sketch_name, sketch_name);
     rip->skt = NULL;
 
-    wdb_export(wdbp, "revolve", (void *)rip, ID_REVOLVE, 1.0);
-    struct directory *dp = db_lookup(wdbp->dbip, "revolve", LOOKUP_QUIET);
+    wdb_export(wdbp, name, (void *)rip, ID_REVOLVE, 1.0);
+    struct directory *dp = db_lookup(wdbp->dbip, name, LOOKUP_QUIET);
     if (dp == RT_DIR_NULL)
 	bu_exit(1, "ERROR: Unable to create revolve object\n");
     return dp;
@@ -109,9 +142,10 @@ rt_edit_test_revolve(void)
 
     struct rt_wdb *wdbp = wdb_dbopen(dbip, RT_WDB_TYPE_DB_INMEM);
     if (edit_test_make_sketch(wdbp, "unit_sketch", 1.0) != 0 ||
-	edit_test_make_sketch(wdbp, "my_sketch", 2.0) != 0)
+	edit_test_make_sketch(wdbp, "my_sketch", 2.0) != 0 ||
+	make_profile_sketch(wdbp, "profile_sketch") != 0)
 	bu_exit(1, "ERROR: Unable to create revolve sketch fixtures\n");
-    struct directory *dp = make_revolve(wdbp);
+    struct directory *dp = make_revolve(wdbp, "revolve", "unit_sketch");
 
     struct bn_tol tol = BN_TOL_INIT_TOL;
     struct db_full_path fp;
@@ -346,17 +380,22 @@ rt_edit_test_revolve(void)
 	bu_exit(1, "ERROR: revolve transfer lost geometry or sketch ownership\n");
     rt_db_free_internal(&moved);
 
+    struct directory *prepared_dp =
+	make_revolve(wdbp, "prepared_revolve", "profile_sketch");
     struct rt_db_internal prepared_ip;
     RT_DB_INTERNAL_INIT(&prepared_ip);
-    if (rt_db_get_internal(&prepared_ip, dp, dbip, NULL) != ID_REVOLVE)
+    if (rt_db_get_internal(&prepared_ip, prepared_dp, dbip, NULL) != ID_REVOLVE)
 	bu_exit(1, "ERROR: revolve prep fixture could not be imported\n");
     struct rt_revolve_internal *prepared_rip =
 	(struct rt_revolve_internal *)prepared_ip.idb_ptr;
+    struct rt_sketch_internal *input_sketch = prepared_rip->skt;
     struct soltab st = RT_SOLTAB_INIT_ZERO;
     st.l.magic = RT_SOLTAB_MAGIC;
     st.l2.magic = RT_SOLTAB2_MAGIC;
     if (OBJ[ID_REVOLVE].ft_prep(&st, &prepared_ip, NULL) != 0 ||
-	!st.st_specific || !prepared_rip->skt)
+	!st.st_specific)
+	bu_exit(1, "ERROR: revolve prep failed\n");
+    if (!input_sketch || prepared_rip->skt != input_sketch)
 	bu_exit(1, "ERROR: revolve prep did not preserve its input sketch\n");
     rt_db_free_internal(&prepared_ip);
     OBJ[ID_REVOLVE].ft_print(&st);
