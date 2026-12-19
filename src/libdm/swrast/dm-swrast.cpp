@@ -33,7 +33,6 @@ static const int max_framebuffer_dimension = 4096;
 static const int default_framebuffer_dimension = 512;
 static const int rgba_channels = 4;
 static const int depth_buffer_bits = 32;
-static const int font_atlas_size = 512;
 
 static int
 swrast_resize_buffer(struct swrast_vars *vars, int width, int height)
@@ -68,15 +67,8 @@ swrast_make_current(void *data)
 	!OSMesaMakeCurrent(vars->ctx, vars->os_b, GL_UNSIGNED_BYTE,
 	    vars->buffer_width, vars->buffer_height))
 	return BRLCAD_ERROR;
-    if (!vars->fs) {
-	vars->fs = glfonsCreate(font_atlas_size, font_atlas_size, FONS_ZERO_TOPLEFT);
-	if (!vars->fs)
-	    return BRLCAD_ERROR;
-	vars->fontNormal = fonsAddFont(vars->fs, "sans",
-	    bu_dir(NULL, 0, BU_DIR_DATA, "fonts", "ProFont.ttf", NULL));
-	if (vars->fontNormal == FONS_INVALID)
-	    return BRLCAD_ERROR;
-    }
+    if (!vars->fs && dm_gl_font_create(&vars->fs, &vars->fontNormal) != BRLCAD_OK)
+	return BRLCAD_ERROR;
     return BRLCAD_OK;
 }
 
@@ -93,8 +85,7 @@ static void
 swrast_release(void *data)
 {
     auto *vars = static_cast<struct swrast_vars *>(data);
-    if (vars->fs)
-	glfonsDelete(vars->fs);
+    dm_gl_font_destroy(&vars->fs, true);
     if (vars->ctx)
 	OSMesaDestroyContext(vars->ctx);
     bu_free(vars->os_b, "OSMesa rendering buffer");
@@ -142,28 +133,19 @@ static int
 swrast_draw_string(void *data, const char *text, int size)
 {
     auto *vars = static_cast<struct swrast_vars *>(data);
-    GLfloat raster[4];
-    glGetFloatv(GL_CURRENT_RASTER_POSITION, raster);
-    const GLfloat origin[2] = {raster[0], dm_get_pixel_height(vars->dmp) - raster[1]};
-    return dm_gl_draw_text_at(vars->dmp, vars->fs, vars->fontNormal, size, text, origin);
+    return dm_gl_draw_raster_text(vars->dmp, vars->fs, vars->fontNormal, size, text);
 }
 
 static int
 swrast_string_bounds(void *data, const char *text, int size, double *width, double *height)
 {
     auto *vars = static_cast<struct swrast_vars *>(data);
-    if (!vars || !vars->fs || vars->fontNormal == FONS_INVALID || !text) {
+    if (!vars) {
 	if (width) *width = 0.0;
 	if (height) *height = 0.0;
 	return BRLCAD_ERROR;
     }
-    fonsSetFont(vars->fs, vars->fontNormal);
-    fonsSetSize(vars->fs, size);
-    float bounds[4] = {0.0f, 0.0f, 0.0f, 0.0f};
-    fonsTextBounds(vars->fs, 0, 0, text, NULL, bounds);
-    if (width) *width = bounds[2] - bounds[0];
-    if (height) *height = bounds[3] - bounds[1];
-    return BRLCAD_OK;
+    return dm_gl_text_size(vars->fs, vars->fontNormal, size, text, width, height);
 }
 
 static struct dm *

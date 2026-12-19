@@ -39,20 +39,12 @@
 #include "../include/private.h"
 #include "../include/gl_text.h"
 
-static const int font_atlas_size = 512;
-
 static void
 qtgl_context_clear(struct qtgl_vars *vars, bool have_context)
 {
     if (vars->dmp)
 	dm_gl_context_clear(vars->dmp, have_context);
-    if (vars->fs) {
-	/* Fontstash owns CPU data as well as the atlas texture. */
-	if (!have_context)
-	    static_cast<GLFONScontext *>(vars->fs->params.userPtr)->tex = 0;
-	glfonsDelete(vars->fs);
-	vars->fs = NULL;
-    }
+    dm_gl_font_destroy(&vars->fs, have_context);
     QObject::disconnect(vars->context_destroyed);
     vars->context = NULL;
 }
@@ -80,18 +72,8 @@ qtgl_make_current(void *data)
 		qtgl_context_clear(vars, QOpenGLContext::currentContext() == context);
 	    }, Qt::DirectConnection);
     }
-    if (!vars->fs) {
-	vars->fs = glfonsCreate(font_atlas_size, font_atlas_size, FONS_ZERO_TOPLEFT);
-	if (!vars->fs)
-	    return BRLCAD_ERROR;
-	vars->fontNormal = fonsAddFont(vars->fs, "sans",
-	    bu_dir(NULL, 0, BU_DIR_DATA, "fonts", "ProFont.ttf", NULL));
-	if (vars->fontNormal == FONS_INVALID) {
-	    glfonsDelete(vars->fs);
-	    vars->fs = NULL;
-	    return BRLCAD_ERROR;
-	}
-    }
+    if (!vars->fs && dm_gl_font_create(&vars->fs, &vars->fontNormal) != BRLCAD_OK)
+	return BRLCAD_ERROR;
     if (replacement && vars->dmp && !vars->initializing) {
 	vars->initializing = true;
 	const int result = dm_gl_initialize(vars->dmp);
@@ -153,33 +135,21 @@ static int
 qtgl_draw_string(void *data, const char *text, int size)
 {
     auto *vars = static_cast<struct qtgl_vars *>(data);
-    GLboolean valid;
-    GLfloat raster[4];
-    glGetBooleanv(GL_CURRENT_RASTER_POSITION_VALID, &valid);
-    if (!valid)
-	return BRLCAD_OK;
-    glGetFloatv(GL_CURRENT_RASTER_POSITION, raster);
-    const GLfloat origin[2] = {raster[0], dm_get_pixel_height(vars->dmp) - raster[1]};
-    return dm_gl_draw_text_at(vars->dmp, vars->fs, vars->fontNormal,
-	qRound(size * vars->qw->devicePixelRatioF()), text, origin);
+    return dm_gl_draw_raster_text(vars->dmp, vars->fs, vars->fontNormal,
+	qRound(size * vars->qw->devicePixelRatioF()), text);
 }
 
 static int
 qtgl_string_bounds(void *data, const char *text, int size, double *width, double *height)
 {
     auto *vars = static_cast<struct qtgl_vars *>(data);
-    if (!vars || !vars->fs || vars->fontNormal == FONS_INVALID || !text) {
+    if (!vars) {
 	if (width) *width = 0.0;
 	if (height) *height = 0.0;
 	return BRLCAD_ERROR;
     }
-    fonsSetFont(vars->fs, vars->fontNormal);
-    fonsSetSize(vars->fs, qRound(size * vars->qw->devicePixelRatioF()));
-    float bounds[4] = {0.0f, 0.0f, 0.0f, 0.0f};
-    fonsTextBounds(vars->fs, 0, 0, text, NULL, bounds);
-    if (width) *width = bounds[2] - bounds[0];
-    if (height) *height = bounds[3] - bounds[1];
-    return BRLCAD_OK;
+    return dm_gl_text_size(vars->fs, vars->fontNormal,
+	qRound(size * vars->qw->devicePixelRatioF()), text, width, height);
 }
 
 static struct dm *
