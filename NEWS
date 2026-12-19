@@ -13,6 +13,7 @@ changes made.  See document footer for additional details.
 --- 202X-XX-XX  Release 7.48.0                                     ---
 ----------------------------------------------------------------------
 
+* preferred exact B-Rep unions after local adjustments - Cliff Yapp
 * preserved narrow wedges at crossing B-Rep rims - Cliff Yapp
 * preserved narrow triangular faces in B-Rep stitching - Cliff Yapp
 * kept both sides of B-Rep cuts across existing notches - Cliff Yapp

@@ -704,6 +704,11 @@ struct BooleanConversionState {
     bool in_planar_union = false;
     bool grouping_cuts = false;
     bool retrying_exact = false;
+
+    bool regularized_since(const BooleanConversionState &before) const
+    {
+	return maximum_regularization > 0.0 && regularization_attempts > before.regularization_attempts;
+    }
 };
 
 
@@ -4823,8 +4828,7 @@ conv_tree(
 	const int initial = conv_tree(b, t, dbip, tol, nullptr, bound, finite_context,
 	    tree_path, model_expansion, state, chain_op);
 	state.in_planar_union = false;
-	const bool perturbed = initial >= BREP_BOOLEAN_SUCCESS && state.maximum_regularization > 0.0 &&
-	    state.regularization_attempts > trial.regularization_attempts;
+	const bool perturbed = initial >= BREP_BOOLEAN_SUCCESS && state.regularized_since(trial);
 	if (!perturbed && !boolean_status_retryable(initial))
 	    return initial;
 
@@ -5465,15 +5469,21 @@ conv_tree(
     if (regularization != NULL && !regularization->IsSupported()) {
 	ret = BREP_BOOLEAN_UNSUPPORTED;
     }
-    // A named combination inside a database leaf is eligible for local
-    // regularization even when it is the only object in the request.
-    // Try the exact expression before that retry can change its geometry.
-    if (chain_trial && boolean_status_retryable(ret)) {
+    // A named combination inside a leaf can regularize locally. Even a
+    // successful union can then include a displaced child. Try the exact
+    // regrouping before accepting that displacement or retrying the
+    // entire expression at a different scale.
+    const bool perturbed = chain_trial && t->tr_op == OP_UNION &&
+	ret >= BREP_BOOLEAN_SUCCESS && state.regularized_since(*chain_trial);
+    if (chain_trial && (perturbed || boolean_status_retryable(ret))) {
 	std::list<union tree> path;
 	const union tree *separate = nullptr;
 	const union tree *alternate = local_retry ? local_retry :
 	    (t->tr_op == OP_UNION ? factored_union(t, dbip, path, separate) :
 		ordered_subtractions(t, dbip, tol, CutOrder::Retry, path));
+	std::unique_ptr<ON_Brep> fallback;
+	if (perturbed && alternate)
+	    fallback.reset(ON_Brep::New(**b));
 	for (const auto *plan : {alternate, separate}) {
 	    if (!plan)
 		break;
@@ -5496,6 +5506,8 @@ conv_tree(
 	    if (!boolean_status_retryable(status))
 		break;
 	}
+	if (fallback)
+	    **b = *fallback;
     }
     if (boolean_status_retryable(ret) && regularization == NULL &&
 	!state.retrying_exact && retry_eligible && !at_root)
