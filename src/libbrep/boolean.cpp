@@ -2851,7 +2851,8 @@ get_curve_intervals_inside_or_on_face(
     const ON_Surface *surface,
     double isect_tol,
     double parameter_tol,
-    const BooleanBoundarySection *section = nullptr)
+    const BooleanBoundarySection *section = nullptr,
+    ON_SimpleArray<ON_Interval> *deferred = nullptr)
 {
     /* Certify boundary coincidence before asking the curve intersection and
      * point-in-loop paths to classify it.  In particular, a closed SSI can be
@@ -3071,14 +3072,20 @@ get_curve_intervals_inside_or_on_face(
 		++end;
 
 	    const int before = clipped.Count();
+	    const int saved = deferred ? deferred->Count() : 0;
 	    for (int i = first; i < end; ++i) {
 		const auto &span = included_intervals[i];
 		if (end == first + 1 || !ssi_span_follows_edge(*curve2D,
 			span, face_loops, *surface, isect_tol))
 		    clipped.Append(span);
+		else if (deferred)
+		    deferred->Append(span);
 	    }
-	    if (clipped.Count() == before)
+	    if (clipped.Count() == before) {
 		clipped.Append(end - first, &included_intervals[first]);
+		if (deferred)
+		    deferred->SetCount(saved);
+	    }
 	    first = end;
 	}
 	included_intervals = clipped;
@@ -6448,6 +6455,15 @@ static void
 plot_section_curve(const char *, int, int, int, int, int, const ON_Surface &, const ON_Curve *);
 
 
+// The section along an existing edge is provisional until the
+// neighboring faces have supplied their own intersection curves.
+struct BooleanRimSection {
+    int index;
+    int side;
+    const ON_BrepTrim *mate;
+};
+
+
 static void
 get_subcurves_inside_faces(
     ON_ClassArray<SharedSSICurve> &cuts,
@@ -6456,7 +6472,7 @@ get_subcurves_inside_faces(
     int face_i1,
     int face_i2,
     ON_SSX_EVENT *event,
-    BooleanWallPairs &prefer_second)
+    BooleanWallPairs &prefer_second, std::vector<BooleanRimSection> &rims)
 {
     const int peer = brep1->m_F.Count() + face_i2;
     ON_ClassArray<ON_SimpleArray<ON_Curve *> > face1_loops, face2_loops;
@@ -6577,13 +6593,14 @@ get_subcurves_inside_faces(
     if (shared_boundary(side1.model, event->m_curveA))
 	return;
 
+    ON_SimpleArray<ON_Interval> rim1, rim2;
     intervals1 = get_curve_intervals_inside_or_on_face(event->m_curveA,
 	face1_loops, brep1->m_F[face_i1].SurfaceOf(),
-	first_point_tolerance, first_curve_parameter_tolerance, &side1);
+	first_point_tolerance, first_curve_parameter_tolerance, &side1, &rim1);
 
     intervals2 = get_curve_intervals_inside_or_on_face(event->m_curveB,
 	face2_loops, brep2->m_F[face_i2].SurfaceOf(),
-	second_point_tolerance, second_curve_parameter_tolerance, &side2);
+	second_point_tolerance, second_curve_parameter_tolerance, &side2, &rim2);
 
     // Keep empty sets as well. A missing cut can originate on just
     // one face, before a common model interval ever reaches the splitter.
@@ -6767,20 +6784,32 @@ get_subcurves_inside_faces(
     }
 
     std::vector<ON_Interval> common_intervals;
-    for (size_t first_index = 0; first_index < curve_intervals1.size();
-	 ++first_index)
-    {
-	for (size_t second_index = 0; second_index < curve_intervals2.size();
-	     ++second_index)
-	{
-	    ON_Interval common_interval(std::max(
-		curve_intervals1[first_index].Min(),
-		curve_intervals2[second_index].Min()), std::min(
-		curve_intervals1[first_index].Max(),
-		curve_intervals2[second_index].Max()));
-	    if (common_interval.Length() > parameter_tolerance) {
-		common_intervals.push_back(common_interval);
+    const auto intersect_intervals = [&](const std::vector<ON_Interval> &left,
+	const std::vector<ON_Interval> &right) {
+	for (const auto &a : left) {
+	    for (const auto &b : right) {
+		const ON_Interval span(std::max(a.Min(), b.Min()), std::min(a.Max(), b.Max()));
+		if (span.Length() > parameter_tolerance)
+		    common_intervals.push_back(span);
 	    }
+	}
+    };
+    intersect_intervals(curve_intervals1, curve_intervals2);
+
+    // The peer may cover only the discarded rim of a partial cut.
+    // Keep interior cuts first. Two boundary runs alone cannot
+    // establish which face needs partitioning.
+    int rim_side = -1;
+    if (common_intervals.empty() && first_synchronized && second_synchronized &&
+	(rim1.Count() > 0) != (rim2.Count() > 0)) {
+	std::vector<ON_Interval> deferred;
+	rim_side = rim1.Count() ? 0 : 1;
+	if (rim_side == 0) {
+	    append_3d_intervals(rim1, event->m_curveA, event->m_curve3d, &side1.face, true, deferred);
+	    intersect_intervals(deferred, curve_intervals2);
+	} else {
+	    append_3d_intervals(rim2, event->m_curveB, event->m_curve3d, &side2.face, true, deferred);
+	    intersect_intervals(curve_intervals1, deferred);
 	}
     }
     std::sort(common_intervals.begin(), common_intervals.end(),
@@ -7200,6 +7229,15 @@ get_subcurves_inside_faces(
 	// the boundary test only on the part retained by both faces.
 	if (!full_event && shared_boundary(*model, a.get()))
 	    continue;
+	if (rim_side >= 0) {
+	    const ON_Curve &uv = rim_side ? *b : *a;
+	    const auto *trim = matching_rim_trim(uv, uv.Domain(), rim_side ? side2.face : side1.face,
+		rim_side ? second_point_tolerance : first_point_tolerance);
+	    const auto *mate = boolean_opposite_trim(trim);
+	    if (!mate)
+		continue;
+	    rims.push_back({cuts.Count(), rim_side, mate});
+	}
 	append_shared_ssi(cuts, face_i1, peer, std::move(model), std::move(a), std::move(b));
     }
     return;
@@ -27518,6 +27556,138 @@ boolean_diverging_caps(const ON_BrepFace &a, const ON_BrepFace &b)
 }
 
 
+// Only the parameter trace on the short side needs to reach the
+// neighboring rim. Leave the model curve and its other lift intact.
+// On an affine chart the maximum deviation of two straight spans
+// occurs at an endpoint.
+static void
+attach_partial_rim(SharedSSICurve &cut, int side, int end,
+    const ON_BrepTrim &trim, double limit)
+{
+    ON_Curve &trace = *cut.m_parameter_curve[side];
+    AffinePlanarSurface chart;
+    if (trim.Degree() != 1 || trim.SpanCount() != 1 ||
+	trace.Degree() != 1 || trace.SpanCount() != 1 ||
+	cut.m_curve->Degree() != 1 || cut.m_curve->SpanCount() != 1 ||
+	!affine_planar_surface_mapping(trim.SurfaceOf(), chart))
+	return;
+
+    // The intersection must be beyond this end of the trace and
+    // strictly inside the trim. Never shorten a crossing or walk
+    // around a corner to find an attachment.
+    const ON_Line line(trace.PointAtStart(), trace.PointAtEnd());
+    const ON_Line rim(trim.PointAtStart(), trim.PointAtEnd());
+    double t, u;
+    if (!ON_IntersectLineLine(line, rim, &t, &u, ON_ZERO_TOLERANCE, false) ||
+	!(end ? t > 1.0 : t < 0.0) || !(u > 0.0 && u < 1.0))
+	return;
+
+    const ON_Line lifted(boolean_lifted_trim_endpoint(trim, false),
+	boolean_lifted_trim_endpoint(trim, true));
+    const ON_3dPoint p = cut.m_curve->PointAt(cut.m_curve->Domain()[end]);
+    double nearest;
+    if (!lifted.ClosestPointTo(p, &nearest) || !(nearest > 0.0 && nearest < 1.0) ||
+	!(lifted.PointAt(nearest).DistanceTo(p) <= limit) ||
+	!(p.DistanceTo(cut.m_curve->PointAt(cut.m_curve->Domain()[1 - end])) > 2.0 * limit))
+	return;
+    const ON_3dPoint target = rim.PointAt(nearest);
+    std::unique_ptr<ON_Curve> trial(trace.DuplicateCurve());
+    if (!trial || !(end ? trial->SetEndPoint(target) : trial->SetStartPoint(target)) ||
+	!trial->IsValid() || trial->IsClosed() ||
+	!(parameter_curve_lift_maximum_error(trim.SurfaceOf(), trial.get(), cut.m_curve, false) <= limit))
+	return;
+    delete cut.m_parameter_curve[side];
+    cut.m_parameter_curve[side] = trial.release();
+}
+
+
+// Two independently lifted trims of one edge can disagree. A cut
+// following the first can then stop short on the opposite face.
+// Require the two incident sections across the peer's boundary and
+// use the measured input discrepancy to limit the search.
+static bool
+resolve_partial_rim(const BooleanRimSection &rim, ON_ClassArray<SharedSSICurve> &cuts,
+    const ON_Brep *first, const ON_Brep *second)
+{
+    const auto &cut = cuts[rim.index];
+    const ON_BrepEdge &edge = *rim.mate->Edge();
+    const auto *source = boolean_opposite_trim(rim.mate);
+    AffinePlanarSurface chart;
+    if (!source || edge.Degree() != 1 || edge.SpanCount() != 1 ||
+	source->Degree() != 1 || source->SpanCount() != 1 ||
+	!affine_planar_surface_mapping(source->SurfaceOf(), chart) ||
+	rim.mate->Degree() != 1 || rim.mate->SpanCount() != 1 ||
+	!affine_planar_surface_mapping(rim.mate->SurfaceOf(), chart))
+	return false;
+    const double roundoff = boolean_coordinate_roundoff_tolerance(edge.BoundingBox());
+    const double gap = std::max(boolean_trim_endpoint_gap(*rim.mate, edge, 0),
+	boolean_trim_endpoint_gap(*rim.mate, edge, 1));
+    if (!(gap > roundoff && gap <= BN_TOL_DIST) ||
+	boolean_trim_endpoint_gap(*source, edge, 0) > roundoff ||
+	boolean_trim_endpoint_gap(*source, edge, 1) > roundoff)
+	return false;
+
+    const int wall = 1 - rim.side;
+    const int offset = first->m_F.Count();
+    const int neighbor = rim.mate->Face()->m_face_index + (rim.side ? offset : 0);
+    const double limit = gap + roundoff;
+    const ON_Line span(cut.m_curve->PointAtStart(), cut.m_curve->PointAtEnd());
+    const ON_Line base(edge.PointAtStart(), edge.PointAtEnd());
+    if (!(span.Length() > 2.0 * limit) || !cut.m_curve->IsLinear(roundoff) ||
+	base.MinimumDistanceTo(span.from) > roundoff || base.MinimumDistanceTo(span.to) > roundoff)
+	return false;
+
+    struct Joint {
+	SharedSSICurve *section;
+	int end;
+	const ON_BrepTrim *trim;
+    } joints[2] = {};
+    for (int i = 0; i < cuts.Count(); ++i) {
+	auto &candidate = cuts[i];
+	if (candidate.m_face_index[rim.side] != neighbor)
+	    continue;
+	const int peer = candidate.m_face_index[wall];
+	if (peer == cut.m_face_index[wall]) {
+	    if (brep_curves_coincident(*cut.m_curve, *candidate.m_curve, limit))
+		return false;
+	    continue;
+	}
+	for (int end : {0, 1}) {
+	    const auto &curve = *candidate.m_curve;
+	    const ON_3dPoint p = curve.PointAt(curve.Domain()[end]);
+	    const int corner = p.DistanceTo(span.from) <= limit ? 0 : 1;
+	    const ON_Line reach(span.PointAt(corner), p);
+	    if (reach.Length() > limit)
+		continue;
+	    int index;
+	    const auto *cross = boolean_unique_shared_source_edge(first, second,
+		cut.m_face_index[wall], peer, index, &reach, limit);
+	    if (!cross || cross->TrimCount() != 2)
+		continue;
+	    // The bounding box identifies a possible neighbor. Confirm
+	    // the section end on the actual common edge.
+	    ON_3dPoint hit;
+	    double parameter;
+	    if (!boolean_closest_curve_parameter(*cross, reach.from, parameter, hit) ||
+		hit.DistanceTo(reach.from) > limit || hit.DistanceTo(p) > limit)
+		continue;
+	    const auto *trim = cross->Trim(0);
+	    if (trim->Face()->m_face_index != peer - (wall ? offset : 0))
+		trim = cross->Trim(1);
+	    if (joints[corner].section)
+		return false;
+	    joints[corner] = {&candidate, end, trim};
+	}
+    }
+    if (!joints[0].section || !joints[1].section || joints[0].section == joints[1].section)
+	return false;
+    const double attachment = std::min(limit, double(INTERSECTION_TOL));
+    for (const auto &joint : joints)
+	attach_partial_rim(*joint.section, wall, joint.end, *joint.trim, attachment);
+    return true;
+}
+
+
 static void
 get_face_intersection_curves(
     ON_SimpleArray<Subsurface *> &surf_tree1,
@@ -27532,6 +27702,7 @@ get_face_intersection_curves(
     ON_ClassArray<SharedSSICurve> &shared_curves,
     ON_ClassArray<CoplanarFacePair> &coplanar_pairs)
 {
+    std::vector<BooleanRimSection> rims;
     const int face_count1 = brep1->m_F.Count();
     const int face_count2 = brep2->m_F.Count();
     const int surf_count1 = brep1->m_S.Count();
@@ -27825,7 +27996,7 @@ get_face_intersection_curves(
 			ssi_fit::fit(events[k], *surf1, *surf2, boolean_ssi_tolerance,
 			    std::min(boolean_ssi_tolerance, BOOLEAN_REFINED_TRIM_TOL));
 			get_subcurves_inside_faces(shared_curves, brep1, brep2,
-			    i, j, &events[k], classification.m_prefer_second);
+			    i, j, &events[k], classification.m_prefer_second, rims);
 		    }
 		}
 
@@ -27850,6 +28021,19 @@ get_face_intersection_curves(
 		}
 	    }
 	}
+    }
+    // Removing an unconfirmed section shifts all later indices.
+    for (auto it = rims.rbegin(); it != rims.rend(); ++it) {
+	const bool retained = resolve_partial_rim(*it, shared_curves, brep1, brep2);
+	if (DebugPlot::current) {
+	    const auto &cut = shared_curves[it->index];
+	    plot_section_curve(retained ? "rim_restored" : "rim_skipped",
+		cut.m_face_index[it->side], cut.m_face_index[1 - it->side],
+		-1, -1, -1, *boolean_opposite_trim(it->mate)->Face(),
+		cut.m_parameter_curve[it->side]);
+	}
+	if (!retained)
+	    shared_curves.Remove(it->index);
     }
     if (operation != BOOLEAN_UNION || (!coplanar_pairs.Count() && !classification.m_overlaps) ||
 	!have_brep1_components || !have_brep2_components ||

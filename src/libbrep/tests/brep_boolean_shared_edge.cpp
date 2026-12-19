@@ -2092,6 +2092,78 @@ check_lifted_trim_samples()
 }
 
 
+// Two notches meet along only part of a shared edge. The sloping
+// wall crosses the cap along its rim, while the adjacent side's
+// independent parameterization falls slightly short on both ends.
+static int
+check_displaced_rim()
+{
+    const auto prism = [](std::initializer_list<ON_2dPoint> corners, double height) {
+	ON_3dPointArray points;
+	for (const auto &corner : corners)
+	    points.Append(ON_3dPoint(corner));
+	points.Append(points[0]);
+	const ON_PolylineCurve profile(points);
+	std::unique_ptr<ON_Extrusion> extrusion(
+	    ON_Extrusion::CreateFrom3dCurve(profile, nullptr, height, true));
+	return std::unique_ptr<ON_Brep>(extrusion ? extrusion->BrepForm(nullptr, true) : nullptr);
+    };
+    const double rim_y = 2.0;
+    auto first = prism({ON_2dPoint(0, 0), ON_2dPoint(2, 0), ON_2dPoint(2, rim_y),
+	ON_2dPoint(10, rim_y), ON_2dPoint(10, 4), ON_2dPoint(0, 4)}, 2.0);
+    auto second = prism({ON_2dPoint(-1, -2), ON_2dPoint(9, -2), ON_2dPoint(9, 1),
+	ON_2dPoint(3, 1), ON_2dPoint(3, -1), ON_2dPoint(-1, -1)}, 4.0);
+    // Map the second profile to y = rim_y + z/2 and extrude toward -Y.
+    ON_Xform slope(1.0);
+    slope[1][1] = 0.5;
+    slope[1][2] = -1.0;
+    slope[1][3] = rim_y;
+    slope[2][1] = 1.0;
+    slope[2][2] = 0.0;
+    if (!first || !second || !second->Transform(slope))
+	return 1;
+
+    // Keep the edge on the cap. Only the other trim lift is displaced.
+    const double gap = 0.4 * INTERSECTION_TOL;
+    int moved = 0;
+    for (int i = 0; i < first->m_F.Count(); ++i) {
+	const auto &face = first->m_F[i];
+	const auto bounds = face.BoundingBox();
+	if (NEAR_EQUAL(bounds.m_min.y, rim_y, ON_ZERO_TOLERANCE) &&
+	    NEAR_EQUAL(bounds.m_max.y, rim_y, ON_ZERO_TOLERANCE)) {
+	    if (!first->m_S[face.m_si]->Translate(ON_3dVector(0, -gap, 0)))
+		return 1;
+	    ++moved;
+	}
+    }
+    first->DestroyRuntimeCache();
+    if (moved != 1 || !first->IsValid() || !first->IsSolid() ||
+	!second->IsValid() || !second->IsSolid())
+	return 1;
+    const ON_LineCurve span(ON_3dPoint(3, rim_y, 0), ON_3dPoint(9, rim_y, 0));
+    for (int order = 0; order < 2; ++order) {
+	ON_Brep result;
+	if (ON_Boolean(&result, first.get(), second.get(), BOOLEAN_UNION) != BREP_BOOLEAN_SUCCESS ||
+	    !result.IsValid() || !result.IsSolid() || !result.IsValidTolerancesAndFlags()) {
+	    bu_log("Open union along a displaced rim in operand order %d\n", order);
+	    return 1;
+	}
+	int matches = 0;
+	for (int i = 0; i < result.m_E.Count(); ++i) {
+	    const auto &edge = result.m_E[i];
+	    if (edge.TrimCount() == 2 && brep_curves_coincident(span, edge, ON_ZERO_TOLERANCE))
+		++matches;
+	}
+	if (matches != 1) {
+	    bu_log("Expected one shared edge on the cap, found %d\n", matches);
+	    return 1;
+	}
+	first.swap(second);
+    }
+    return 0;
+}
+
+
 int
 main(int, char *argv[])
 {
@@ -2119,6 +2191,7 @@ main(int, char *argv[])
     failures += check_thin_sheet_crossing();
     failures += check_mapped_short_side();
     failures += check_shared_rim_cut();
+    failures += check_displaced_rim();
     failures += check_partitioned_coplanar_contact();
     failures += check_short_line_remainder();
     failures += check_strip_crossing();
