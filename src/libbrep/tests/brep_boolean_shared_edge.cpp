@@ -135,6 +135,55 @@ check_partition_end_gap(const ON_Brep &parent, const ON_Brep &child, int piece_i
 }
 
 
+// Extend an actual intersection in both directions. Only the common
+// vertices should identify the section, even for sub-tolerance ends.
+static bool
+check_partition_section(ON_Brep model)
+{
+    for (int i = 0; i < model.m_E.Count(); ++i) {
+	auto &edge = model.m_E[i];
+	if (edge.TrimCount() != 2 || !brep_boolean_trim_origin(*edge.Trim(1)).section)
+	    continue;
+	const int a = edge.m_vi[0], b = edge.m_vi[1];
+	const auto start = edge.PointAtStart(), end = edge.PointAtEnd();
+	const double extension = BN_TOL_DIST / 2.0;
+	const double fraction = extension / (start.DistanceTo(end) + 2.0 * extension);
+	ON_3dVector direction = end - start;
+	if (!direction.Unitize())
+	    return false;
+	const int x = model.NewVertex(start - extension * direction).m_vertex_index;
+	const int y = model.NewVertex(end + extension * direction).m_vertex_index;
+	const auto add = [&](int from, int to) {
+	    return model.NewEdge(model.m_V[from], model.m_V[to]).m_edge_index;
+	};
+	const BooleanSourceEdgeUse whole{add(x, y), -1, 0.0, 1.0};
+	BooleanSourceEdgeUse left{add(a, x), -1, fraction, 0.0};
+	BooleanSourceEdgeUse right{add(b, y), -1, 1.0 - fraction, 1.0};
+	BooleanSourceEdgeUse middle;
+	const auto found = [&]() {
+	    return boolean_partition_section(model, whole, left, right, middle);
+	};
+	if (found())
+	    return false;
+	model.DeleteTrim(*model.m_E[i].Trim(0), false);
+	if (!found() || middle.m_edge_index != i ||
+	    !EQUAL(middle.m_source_start, fraction) || !EQUAL(middle.m_source_end, 1.0 - fraction))
+	    return false;
+	std::swap(left.m_edge_index, right.m_edge_index);
+	if (!found() || middle.m_edge_index != i ||
+	    !EQUAL(middle.m_source_end, fraction) || !EQUAL(middle.m_source_start, 1.0 - fraction))
+	    return false;
+	left.m_source_end = fraction / 2.0;
+	if (found())
+	    return false;
+	left.m_source_end = 0.0;
+	std::swap(right.m_source_start, right.m_source_end);
+	return !found();
+    }
+    return false;
+}
+
+
 // The second plane clips two of the four sections introduced by the
 // first. Both incident trims must keep the original parameterization.
 static int
@@ -157,6 +206,10 @@ check_trim_history()
     ON_Brep half, result;
     if (ON_Boolean(&half, body.get(), first.get(), BOOLEAN_INTERSECT) != BREP_BOOLEAN_SUCCESS)
 	return 1;
+    if (!check_partition_section(half)) {
+	bu_log("Incorrect replacement interval for a new intersection\n");
+	return 1;
+    }
     brep_boolean_track(half, scope);
     std::set<int> sections, section_edges;
     for (int i = 0; i < half.m_T.Count(); ++i) {

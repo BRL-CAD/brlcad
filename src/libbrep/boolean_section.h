@@ -1022,6 +1022,64 @@ boolean_crosses_strip(const ON_BrepFace &face, const ON_Line &section, double to
 }
 
 
+// Guard normalized interval ends against roundoff from successive
+// subdivisions. Geometric repair distances have no role in this test.
+static constexpr double BOOLEAN_SPAN_ROUNDOFF = 256.0 * ON_EPSILON;
+
+
+struct BooleanSourceEdgeUse {
+    int m_edge_index = -1;
+    int m_trim_index = -1;
+    double m_source_start = ON_UNSET_VALUE;
+    double m_source_end = ON_UNSET_VALUE;
+
+    double Low() const { return std::min(m_source_start, m_source_end); }
+    double High() const { return std::max(m_source_start, m_source_end); }
+};
+
+
+// A new section can replace the middle of an operand edge on one
+// side. Only infer its interval from the two surviving ends if their
+// inner vertices identify one unambiguous section. The caller must
+// still verify the entire lifted partition against the opposite use.
+inline bool
+boolean_partition_section(const ON_Brep &brep, const BooleanSourceEdgeUse &whole,
+    const BooleanSourceEdgeUse &left, const BooleanSourceEdgeUse &right,
+    BooleanSourceEdgeUse &middle)
+{
+    if (fabs(whole.Low() - left.Low()) > BOOLEAN_SPAN_ROUNDOFF ||
+	fabs(whole.High() - right.High()) > BOOLEAN_SPAN_ROUNDOFF ||
+	left.High() + BOOLEAN_SPAN_ROUNDOFF >= right.Low())
+	return false;
+
+    const int start = brep.m_E[left.m_edge_index].m_vi[left.m_source_end > left.m_source_start];
+    const int end = brep.m_E[right.m_edge_index].m_vi[right.m_source_end < right.m_source_start];
+    const auto *vertex = brep.Vertex(start);
+    if (start == end || !vertex || !brep.Vertex(end))
+	return false;
+
+    const ON_BrepEdge *section = nullptr;
+    for (int i = 0; i < vertex->m_ei.Count(); ++i) {
+	const auto *edge = brep.Edge(vertex->m_ei[i]);
+	if (!edge || edge->TrimCount() != 1 || edge->m_vi[edge->m_vi[0] == start] != end)
+	    continue;
+	if (section)
+	    return false;
+	section = edge;
+    }
+    if (!section)
+	return false;
+    const auto origin = brep_boolean_trim_origin(*section->Trim(0));
+    if (!origin.section || origin.input_edge || origin.trace_only)
+	return false;
+
+    middle = {section->m_edge_index, section->m_ti[0], left.High(), right.Low()};
+    if (section->m_vi[0] != start)
+	std::swap(middle.m_source_start, middle.m_source_end);
+    return true;
+}
+
+
 inline bool
 boolean_partition_common_end(const ON_BrepTrim &whole, const ON_BrepTrim &piece, int &i, int &j)
 {

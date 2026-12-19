@@ -34094,22 +34094,6 @@ pushup_boolean_trim_curve(const ON_Surface *surface, const ON_Curve &trim_curve)
 }
 
 
-// Guard normalized interval ends against roundoff from successive
-// subdivisions. Geometric repair distances have no role in this test.
-static constexpr double BOOLEAN_SPAN_ROUNDOFF = 256.0 * ON_EPSILON;
-
-
-struct BooleanSourceEdgeUse {
-    int m_edge_index = -1;
-    int m_trim_index = -1;
-    double m_source_start = ON_UNSET_VALUE;
-    double m_source_end = ON_UNSET_VALUE;
-
-    double Low() const { return std::min(m_source_start, m_source_end); }
-    double High() const { return std::max(m_source_start, m_source_end); }
-};
-
-
 static bool
 boolean_curve_bounds_overlap(
     const ON_Curve &first,
@@ -37491,20 +37475,34 @@ partition_one_tracked_edge(ON_Brep &brep, double stitch_tolerance,
 {
     if (short_remainders)
 	short_remainders->clear();
-    std::map<int, std::vector<BooleanSourceEdgeUse>> groups;
+    std::map<int, std::vector<BooleanSourceEdgeUse>> groups, inputs;
     for (int i = 0; i < brep.m_E.Count(); ++i) {
 	const ON_BrepEdge &edge = brep.m_E[i];
 	if (edge.TrimCount() != 1)
 	    continue;
 	const ON_BrepTrim &trim = *edge.Trim(0);
-	auto origin = brep_boolean_trim_origin(trim);
-	if (!origin.source || origin.trace_only || !origin.span.IsValid())
+	const auto origin = brep_boolean_trim_origin(trim);
+	if (origin.trace_only)
 	    continue;
-	if (trim.m_bRev3d)
-	    origin.span.Swap();
-	groups[origin.source].push_back({i, trim.m_trim_index, origin.span[0], origin.span[1]});
+	const auto collect = [&](auto &by_edge, int key, ON_Interval span) {
+	    if (!key || !span.IsValid())
+		return;
+	    if (trim.m_bRev3d)
+		span.Swap();
+	    by_edge[key].push_back({i, trim.m_trim_index, span[0], span[1]});
+	};
+	collect(groups, origin.source, origin.span);
+	if (!short_remainders)
+	    collect(inputs, origin.input_edge, origin.input_span);
     }
 
+    const auto at_risk = [&](const BooleanSourceEdgeUse &piece) {
+	const auto &edge = brep.m_E[piece.m_edge_index];
+	return edge.BoundingBox().Diagonal().Length() <= stitch_tolerance;
+    };
+    const auto shorter = [](const BooleanSourceEdgeUse &a, const BooleanSourceEdgeUse &b) {
+	return a.High() - a.Low() < b.High() - b.Low();
+    };
     for (auto &group : groups) {
 	auto &uses = group.second;
 	if (uses.size() < 2)
@@ -37513,15 +37511,9 @@ partition_one_tracked_edge(ON_Brep &brep, double stitch_tolerance,
 	    if (end - begin == 2)
 		return match_tracked_edge_pair(brep, *begin, *(begin + 1), group.first,
 		    stitch_tolerance, short_remainders);
-	    const auto at_risk = [&](const BooleanSourceEdgeUse &piece) {
-		const auto &edge = brep.m_E[piece.m_edge_index];
-		return edge.BoundingBox().Diagonal().Length() <= stitch_tolerance;
-	    };
 	    if (end - begin < 3 || std::none_of(begin, end, at_risk))
 		return false;
-	    const auto whole = std::max_element(begin, end, [](const auto &a, const auto &b) {
-		return a.High() - a.Low() < b.High() - b.Low();
-	    });
+	    const auto whole = std::max_element(begin, end, shorter);
 	    std::vector<BooleanSourceEdgeUse> pieces(begin, end);
 	    pieces.erase(pieces.begin() + (whole - begin));
 	    return repair_boolean_source_edge_full_partition(&brep, brep.m_E[whole->m_edge_index],
@@ -37546,6 +37538,31 @@ partition_one_tracked_edge(ON_Brep &brep, double stitch_tolerance,
 		return true;
 	    begin = end;
 	}
+    }
+
+    // Fine stitching establishes the section junctions. The two sides
+    // of a sewn operand edge can have different original ancestors,
+    // so compare the intervals from this operation before wider sewing.
+    for (auto &group : inputs) {
+	auto &uses = group.second;
+	if (uses.size() != 3 || std::none_of(uses.begin(), uses.end(), at_risk))
+	    continue;
+	std::iter_swap(uses.begin(), std::max_element(uses.begin(), uses.end(), shorter));
+	if (uses[1].Low() > uses[2].Low())
+	    std::swap(uses[1], uses[2]);
+	// A continuous boundary can lose its middle to the cut. Ends
+	// on separate loops can instead bound two independent patches
+	// whose other junctions still need to be resolved.
+	if (brep.m_T[uses[1].m_trim_index].m_li != brep.m_T[uses[2].m_trim_index].m_li)
+	    continue;
+	const auto &whole = uses[0];
+	BooleanSourceEdgeUse section;
+	if (!boolean_partition_section(brep, whole, uses[1], uses[2], section))
+	    continue;
+	if (repair_boolean_source_edge_full_partition(&brep, brep.m_E[whole.m_edge_index],
+		{whole}, {uses[1], section, uses[2]}, std::min(stitch_tolerance, BN_TOL_DIST),
+		BooleanPartitionInput::Measured) == SHARED_SSI_EDGE_REPAIR_COMPLETE)
+	    return true;
     }
     return false;
 }

@@ -13,6 +13,7 @@ changes made.  See document footer for additional details.
 --- 202X-XX-XX  Release 7.48.0                                     ---
 ----------------------------------------------------------------------
 
+* kept short B-Rep edge ends beside new intersections - Cliff Yapp
 * separated disconnected corners in closed B-Rep unions - Cliff Yapp
 * prevented inverted B-Rep strips at short wall joints - Cliff Yapp
 * kept separate B-Rep cuts at narrow planar corners - Cliff Yapp
