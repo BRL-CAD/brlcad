@@ -13,6 +13,7 @@ changes made.  See document footer for additional details.
 --- 202X-XX-XX  Release 7.48.0                                     ---
 ----------------------------------------------------------------------
 
+* retained short B-Rep cuts at spline endpoints - Cliff Yapp
 * joined hollow sections before crossing B-Rep walls - Cliff Yapp
 * improved B-Rep cuts at shallow wall intersections - Cliff Yapp
 * separated B-Rep faces touching at a single corner - Cliff Yapp

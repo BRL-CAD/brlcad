@@ -1404,6 +1404,15 @@ check_short_nurbs_section()
 	ON_Interval(0.5, 0.5 + tail), ON_Interval(tail, 1.0 - tail)
     };
     const int order = 5;
+    // The trim advances linearly in U. Scale its plane so each
+    // end interval spans twice the model tolerance along that axis.
+    ON_PlaneSurface plane(ON_xy_plane);
+    const double extent = order - 1;
+    const double width = 2.0 * INTERSECTION_TOL / tail;
+    if (!plane.SetExtents(0, ON_Interval(0.0, width)) ||
+	!plane.SetDomain(0, 0.0, extent) ||
+	!plane.SetExtents(1, ON_Interval(0.0, extent * extent), true))
+	return 1;
     for (int dimension : {2, 3}) {
 	ON_NurbsCurve curve(dimension, false, order, order);
 	if (!curve.MakeClampedUniformKnotVector(1.0))
@@ -1419,8 +1428,9 @@ check_short_nurbs_section()
 		std::unique_ptr<ON_Curve> part;
 		if (span.Length() > tail)
 		    part.reset(boolean_section_interval(&curve, span.Min(), span.Max(), ON_ZERO_TOLERANCE));
-		else if (span.Includes(curve.Domain().Mid()))
-		    part.reset(boolean_arrangement_interval(&curve, span));
+		else if (dimension == 2 || span.Includes(curve.Domain().Mid()))
+		    part.reset(boolean_arrangement_interval(&curve, span,
+			dimension == 2 ? &plane : nullptr, INTERSECTION_TOL));
 		else
 		    part.reset(boolean_resolved_interval(&curve, span, false));
 		if (!part || !part->IsValid() || part->Dimension() != dimension ||
@@ -1436,6 +1446,7 @@ check_short_nurbs_section()
 	    }
 	}
     }
+
     return 0;
 }
 

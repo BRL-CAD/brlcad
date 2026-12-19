@@ -12908,35 +12908,24 @@ public:
 	ON_Interval from_dom = from_curve->Domain();
 	ON_Interval to_dom = to_curve->Domain();
 
-	if (from.loop_index == to.loop_index) {
-	    // Dropping the interval between distinct arrangement nodes
-	    // opens the boundary. A probe without node IDs has no such
-	    // topological evidence for retaining a failed split.
-	    if (from.node_id != CurvePoint::UNSET_NODE &&
-		to.node_id != CurvePoint::UNSET_NODE && from.node_id != to.node_id)
-	    {
-		const ON_Interval span(from.curve_t, to.curve_t);
-		return boolean_trim_with_provenance(from_curve,
-		    boolean_arrangement_interval(from_curve, span));
-	    }
-	    return boolean_trim_interval(from_curve, from.curve_t, to.curve_t);
-	}
-	// if endpoints are on different curves, we may need a subcurve of
-	// just the 'from' curve, just the 'to' curve, or both
-	if (ON_NearZero(from.curve_t - from_dom.m_t[1],
-		tolerance.curve_parameter)) {
-	    // starting at end of 'from' same as starting at start of 'to'
-	    ON_Curve *seg_curve = boolean_trim_interval(to_curve, to_dom.m_t[0],
-					    to.curve_t);
-	    return seg_curve;
-	}
-	if (ON_NearZero(to.curve_t - to_dom.m_t[0],
-		tolerance.curve_parameter)) {
-	    // ending at start of 'to' same as ending at end of 'from'
-	    ON_Curve *seg_curve = boolean_trim_interval(from_curve, from.curve_t,
-					    from_dom.m_t[1]);
-	    return seg_curve;
-	}
+	// A loop corner can be registered on the preceding curve.
+	// Use the same node evidence for a cut from that corner as
+	// for two hits registered on the same trim.
+	const auto interval = [&](const ON_Curve *curve, double start, double end) {
+	    if (from.node_id == CurvePoint::UNSET_NODE || to.node_id == CurvePoint::UNSET_NODE ||
+		from.node_id == to.node_id)
+		return boolean_trim_interval(curve, start, end);
+	    return boolean_trim_with_provenance(curve,
+		boolean_arrangement_interval(curve, ON_Interval(start, end),
+		    tolerance.surface, tolerance.arc));
+	};
+	if (from.loop_index == to.loop_index)
+	    return interval(from_curve, from.curve_t, to.curve_t);
+	if (ON_NearZero(from.curve_t - from_dom.Max(), tolerance.curve_parameter))
+	    return interval(to_curve, to_dom.Min(), to.curve_t);
+	if (ON_NearZero(to.curve_t - to_dom.Min(), tolerance.curve_parameter))
+	    return interval(from_curve, from.curve_t, from_dom.Max());
+
 	ON_PolyCurve *pcurve = new ON_PolyCurve();
 	append_to_polycurve(boolean_trim_interval(from_curve, from.curve_t,
 				      from_dom.m_t[1]), *pcurve);
