@@ -11491,13 +11491,16 @@ on_shared_straight_edge(const ON_ClassArray<LinkedCurve> &curves,
 }
 
 
+enum class SectionJoin { CommonVertex, AllowGap };
+
+
 // Growing a chain can expose a joint with a chain already considered.
 // Require mutually unique ends. Beyond roundoff, certify either a
 // common point or a straight interval on the shared peer edge.
 static bool
 link_one_unique_pair(ON_ClassArray<LinkedCurve> &curves,
     const TrimmedFace &face, double roundoff,
-    const ON_Brep *brep1, const ON_Brep *brep2)
+    const ON_Brep *brep1, const ON_Brep *brep2, SectionJoin mode)
 {
     const ON_Surface *surface = face.m_face->SurfaceOf();
     if (!surface || curves.Count() < 2 || !(roundoff > 0.0))
@@ -11516,17 +11519,19 @@ link_one_unique_pair(ON_ClassArray<LinkedCurve> &curves,
 	size_t index;
 	bool extend;
     };
+    const bool exact = mode == SectionJoin::CommonVertex;
+    const double tolerance = exact ? ON_ZERO_TOLERANCE : INTERSECTION_TOL;
     const auto unique_neighbor = [&](size_t i) {
 	Neighbor match{ends.size(), false};
 	const ON_3dPoint &p = ends[i].m_parameter_point;
 	for (size_t j = 0; j < ends.size(); ++j) {
 	    const ON_3dPoint &q = ends[j].m_parameter_point;
-	    if (i == j || p.DistanceTo(q) > INTERSECTION_TOL)
+	    if (i == j || p.DistanceTo(q) > tolerance)
 		continue;
-	    const bool extend = !loop_gap_is_surface_small(p, q, INTERSECTION_TOL,
-		surface, INTERSECTION_TOL);
-	    if (extend && !on_shared_straight_edge(curves, ends[i], ends[j],
-		    face, roundoff, brep1, brep2))
+	    const bool extend = !loop_gap_is_surface_small(p, q, tolerance,
+		surface, exact ? roundoff : INTERSECTION_TOL);
+	    if (extend && (exact || !on_shared_straight_edge(curves, ends[i], ends[j],
+		    face, roundoff, brep1, brep2)))
 		continue;
 	    if (match.index != ends.size())
 		return Neighbor{ends.size(), false};
@@ -11734,6 +11739,58 @@ extract_planar_chords(ON_ClassArray<LinkedCurve> &chords,
 }
 
 
+// A crossing can turn at a shared vertex. Joining a nearby end
+// first can consume that vertex and lead back along the same cut.
+// Commit to the common vertices only when they account for every
+// open chain and separate at least two complete crossings.
+static void
+extract_planar_crossings(ON_ClassArray<LinkedCurve> &out, ON_ClassArray<LinkedCurve> &curves,
+    const TrimmedFace &face, double roundoff, const ON_Brep *brep1, const ON_Brep *brep2)
+{
+    const ON_Surface *surface = face.m_face->SurfaceOf();
+    const auto crosses = [&](const ON_Curve *path) {
+	return path && boolean_crosses_rim(*path, face.m_outerloop, *surface, roundoff);
+    };
+    const auto take = [&](LinkedCurve &cut) {
+	cut.m_ends = SectionEnds::DistinctSides;
+	out.Append(cut);
+	cut.Empty();
+    };
+    int open = 0;
+    for (int i = 0; i < curves.Count(); ++i) {
+	const auto &parts = curves[i].m_ssi_curves;
+	if (!parts.Count() || curves[i].IsClosed())
+	    continue;
+	if (parts.Count() == 1 && parts[0].m_curve && parts[0].m_curve->Degree() > 1 &&
+	    crosses(parts[0].m_curve))
+	    take(curves[i]);
+	else
+	    ++open;
+    }
+    // Two composite crossings require at least four original traces.
+    if (open < 4)
+	return;
+
+    ON_ClassArray<LinkedCurve> joined(curves);
+    while (link_one_unique_pair(joined, face, roundoff, brep1, brep2, SectionJoin::CommonVertex)) {
+	// Recompute neighbors after each join.
+    }
+    std::vector<int> crossings;
+    for (int i = 0; i < joined.Count(); ++i) {
+	if (!joined[i].m_ssi_curves.Count() || joined[i].IsClosed())
+	    continue;
+	if (joined[i].m_ssi_curves.Count() < 2 || !crosses(joined[i].Curve()))
+	    return;
+	crossings.push_back(i);
+    }
+    if (crossings.size() < 2)
+	return;
+    for (int i : crossings)
+	take(joined[i]);
+    curves = joined;
+}
+
+
 static ON_ClassArray<LinkedCurve>
 link_curves(
     const ON_ClassArray<SSICurve> &in,
@@ -11760,18 +11817,9 @@ link_curves(
     // intersection traces are still curved in the surface chart.
     // Linking two complete crossings along the rim loses the strip
     // between them. Keep the original traces for the splitter.
-    if (surface && tmp.Count() > 1 && boolean_ssi_tolerance < INTERSECTION_TOL &&
-	face->m_innerloop.empty() && face->m_face->IsPlanar()) {
-	for (int i = 0; i < tmp.Count(); ++i) {
-	    const auto &parts = tmp[i].m_ssi_curves;
-	    if (parts.Count() != 1 || !parts[0].m_curve || parts[0].m_curve->Degree() < 2 ||
-		!boolean_crosses_rim(*parts[0].m_curve, face->m_outerloop, *surface, roundoff))
-		continue;
-	    tmp[i].m_ends = SectionEnds::DistinctSides;
-	    out.Append(tmp[i]);
-	    tmp[i].Empty();
-	}
-    }
+    if (surface && rim && tmp.Count() > 1 && boolean_ssi_tolerance < INTERSECTION_TOL &&
+	face->m_face->IsPlanar())
+	extract_planar_crossings(out, tmp, *face, roundoff, brep1, brep2);
 
     // On a long face a small UV gap can span a substantial part of a cut.
     // Leave those ends for the source-edge and periodic checks below.
@@ -11827,7 +11875,7 @@ link_curves(
 
     }
 
-    while (surface && link_one_unique_pair(tmp, *face, roundoff, brep1, brep2)) {
+    while (surface && link_one_unique_pair(tmp, *face, roundoff, brep1, brep2, SectionJoin::AllowGap)) {
 	// Each join removes one chain and can expose another junction.
     }
 
@@ -20069,6 +20117,27 @@ split_partitioned_face(ON_SimpleArray<TrimmedFace *> &pieces,
 }
 
 
+static bool
+tapered_section_bridges(const ON_ClassArray<SSICurve> &parts, const ON_Surface &surface)
+{
+    bool contact = false, separated = false;
+    for (int i = 0; i < parts.Count(); ++i) {
+	const auto &part = parts[i];
+	if (part.m_peer_face_index >= 0 || !part.m_curve)
+	    continue;
+	const auto a = boolean_surface_point_at(&surface, part.m_curve->PointAtStart());
+	const auto b = boolean_surface_point_at(&surface, part.m_curve->PointAtEnd());
+	if (!a.IsValid() || !b.IsValid())
+	    return false;
+	if (a.DistanceTo(b) <= boolean_ssi_tolerance)
+	    contact = true;
+	else
+	    separated = true;
+    }
+    return contact && separated;
+}
+
+
 // It might be worth investigating the following approach to building a set of faces from the splitting
 // in order to achieve robustness in the final result:
 //
@@ -20232,8 +20301,15 @@ split_trimmed_face(
 	// combine each intersection loop with the original face (or
 	// the previous iteration of split faces) to create new split
 	// faces
-	const ON_Curve *chain = ssx_curves[i].m_ssi_curves.Count() > 1 &&
-	    !ssx_curves[i].IsClosed() ? ssx_curves[i].Curve() : nullptr;
+	const auto &parts = ssx_curves[i].m_ssi_curves;
+	const bool closed = ssx_curves[i].IsClosed();
+	const ON_Curve *chain = parts.Count() > 1 && !closed ? ssx_curves[i].Curve() : nullptr;
+
+	// At a taper one end can close within section precision
+	// while the other still separates the sides. Dropping both
+	// bridges turns a resolved return into a retrace.
+	const bool tapered = closed && parts.Count() > 1 && orig_face->m_face &&
+	    boolean_ssi_tolerance < boolean_arc_tolerance && tapered_section_bridges(parts, *orig_face->m_face);
 	ON_SimpleArray<TrimmedFace *> next_out;
 	for (size_t j = 0; j < ssx_loops.size(); ++j) {
 	    if (loop_is_degenerate(ssx_loops[j])) {
@@ -20250,12 +20326,14 @@ split_trimmed_face(
 
 		// get the portion of the face outerloop inside the
 		// ssx loop
-		const auto tol = boolean_loop_tolerance_for_surface(orig_face->m_face ?
+		auto tol = boolean_loop_tolerance_for_surface(orig_face->m_face ?
 		    orig_face->m_face->SurfaceOf() : nullptr, out[k]->m_outerloop, ssx_loops[j]);
+		if (tapered)
+		    tol.arc = std::min(tol.arc, boolean_ssi_tolerance);
 		intersect_loops = loop_boolean(out[k]->m_outerloop, ssx_loops[j],
 		    BOOLEAN_INTERSECT, tol, chain);
 
-		if (ssx_curves[i].IsClosed()) {
+		if (closed) {
 		    if (intersect_loops.outerloops.empty()) {
 			// no intersection, just keep the face as-is
 			next_out.Append(out[k]->Duplicate());

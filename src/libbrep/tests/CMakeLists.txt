@@ -2087,6 +2087,18 @@ add_brep_boolean_success_case(
   TIMEOUT_SECONDS 120
 )
 
+# At the end cap, two distinct crossings reach the same rim less
+# than 8 nanometers apart. A bridge between
+# them fills the gap on the first ray and shortens the second ray.
+add_brep_boolean_success_case(
+  brep_boolean_return_clearance_crossing brep_boolean_return_clearance crossing.r
+  --require-faces 95 --require-trim-closure --check-trim-loops
+  --require-material-match --ray-tolerance 0.000005
+  --require-interval 8800,81.2479,2118.4,1,0,0,3.731198547,4.765625,4.765861191,4.766113281
+  --require-interval 8800,81.248,2118.4,1,0,0,3.731198920,4.765625
+  TIMEOUT_SECONDS 180
+)
+
 # The shell tapers to a shared edge far below the cut. Both end
 # sections are shorter than the ordinary point contact tolerance.
 add_brep_boolean_fixture(brep_boolean_tapered_rib)
