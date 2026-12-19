@@ -2438,6 +2438,17 @@ foreach(order notched reverse)
   )
 endforeach()
 
+# Two independently fitted cuts meet at a socket in the same wall.
+# Check the short return at the corner and both ends of the bore.
+add_brep_boolean_success_case(
+  wall_trims_socket brep_boolean_wall_trims socket.r
+  TIMEOUT_SECONDS 180
+  --require-faces 14 --require-material-match --require-trim-closure
+  --check-trim-loops --require-distinct-corners --ray-tolerance 0.000005
+  --require-interval 0,13.8,3026.95,1,0,0,271.220512446441,273.475174903420
+  --require-interval 0,119,3180,1,0,0,183.540983748186,545.211558968675
+)
+
 # The wall has different parameter limits on the two clips. The
 # shared strip is an area, and the union spans both end planes.
 add_brep_boolean_fixture(brep_boolean_ruled_overlap)

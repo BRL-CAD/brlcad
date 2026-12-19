@@ -3890,16 +3890,17 @@ add_points_to_closed_seams(
 enum class SSIStepMetric { Native, Normalized };
 
 
+// Reserve most of the distance budget for the chord joining two
+// samples. Limit the displacement due to each sample's residual.
+static constexpr double SSI_SOLVE_FRACTION = 0.25;
+
+
 static bool
-newton_ssi(double &uA, double &vA, double &uB, double &vB,
+solve_ssi_parameters(double &uA, double &vA, double &uB, double &vB,
     const ON_Surface *surfA, const ON_Surface *surfB, double isect_tol,
-    SSIStepMetric metric = SSIStepMetric::Native)
+    SSIStepMetric metric)
 {
-    ON_3dPoint pointA = surfA->PointAt(uA, vA);
-    ON_3dPoint pointB = surfB->PointAt(uB, vB);
-    if (pointA.DistanceTo(pointB) < isect_tol) {
-	return true;
-    }
+    ON_3dPoint pointA, pointB;
 
     // Equations:
     //   x_a(uA, vA) - x_b(uB, vB) = 0
@@ -3963,6 +3964,40 @@ newton_ssi(double &uA, double &vA, double &uB, double &vB,
     pointA = surfA->PointAt(uA, vA);
     pointB = surfB->PointAt(uB, vB);
     return (pointA.DistanceTo(pointB) < isect_tol) && !std::isnan(uA) && !std::isnan(vA) && !std::isnan(uB) && !std::isnan(vB);
+}
+
+
+static bool
+newton_ssi(double &uA, double &vA, double &uB, double &vB,
+    const ON_Surface *surfA, const ON_Surface *surfB, double isect_tol,
+    SSIStepMetric metric = SSIStepMetric::Native)
+{
+    const ON_3dPoint a = surfA->PointAt(uA, vA);
+    const ON_3dPoint b = surfB->PointAt(uB, vB);
+    const double gap = a.DistanceTo(b);
+    if (!(gap < isect_tol))
+	return solve_ssi_parameters(uA, vA, uB, vB, surfA, surfB, isect_tol, metric);
+
+    // At shallow crossings the positional error can approach the
+    // residual divided by the sine of the crossing angle. Keep an
+    // accepted seed if polishing fails or leaves that band.
+    ON_3dVector first, second;
+    if (gap <= ON_ZERO_TOLERANCE || !surfA->EvNormal(uA, vA, first) ||
+	!surfB->EvNormal(uB, vB, second))
+	return true;
+    const double slope = ON_CrossProduct(first, second).Length();
+    if (!(slope > std::sin(ANGLE_TOL)) || gap < SSI_SOLVE_FRACTION * isect_tol * slope)
+	return true;
+    double u = uA, v = vA, s = uB, t = vB;
+    if (solve_ssi_parameters(u, v, s, t, surfA, surfB, gap, metric) &&
+	surfA->PointAt(u, v).DistanceTo(a) <= isect_tol / slope &&
+	surfB->PointAt(s, t).DistanceTo(b) <= isect_tol / slope) {
+	uA = u;
+	vA = v;
+	uB = s;
+	vB = t;
+    }
+    return true;
 }
 
 
@@ -4364,7 +4399,10 @@ shallow_ssi_midpoint(const ON_Surface &first, const ON_Surface &second,
 	    !first.Ev1Der(uv.x, uv.y, a, du, dv) || !second.Ev1Der(st.x, st.y, b, ds, dt))
 	    return false;
 	if (!i) {
-	    if (!ON_CrossProduct(du, dv).IsParallelTo(ON_CrossProduct(ds, dt), ANGLE_TOL))
+	    ON_3dVector na = ON_CrossProduct(du, dv), nb = ON_CrossProduct(ds, dt);
+	    if (!na.Unitize() || !nb.Unitize() ||
+		(!na.IsParallelTo(nb, ANGLE_TOL) &&
+		    a.DistanceTo(b) <= tolerance * ON_CrossProduct(na, nb).Length()))
 		return false;
 	    direction = chord / length;
 	}
@@ -4405,8 +4443,8 @@ shallow_ssi_midpoint(const ON_Surface &first, const ON_Surface &second,
 // emitting any samples for that segment.
 static bool
 append_ssi_segment(const SSIPolylineSample &start, const SSIPolylineSample &end,
-    const Subsurface &first, const Subsurface &second, double tolerance,
-    IntersectionBudgetScope &budget, int depth,
+    const Subsurface &first, const Subsurface &second,
+    double chord_tolerance, double intersection_tolerance, IntersectionBudgetScope &budget, int depth,
     ON_3dPointArray &model, ON_3dPointArray &uvA, ON_3dPointArray &uvB)
 {
     const double length = start.point.DistanceTo(end.point);
@@ -4415,27 +4453,28 @@ append_ssi_segment(const SSIPolylineSample &start, const SSIPolylineSample &end,
     // can still miss the chord after the last solve. Allow another
     // block of bisections for these samples under the same work budget.
     constexpr int max_chord_depth = 2 * MAX_SSI_DEPTH;
-    if (depth < max_chord_depth && length > tolerance && !budget.IsBudgetExceeded()) {
+    if (depth < max_chord_depth && length > chord_tolerance && !budget.IsBudgetExceeded()) {
 	const ON_2dPoint first_uv = 0.5 * (start.a + end.a);
 	const ON_2dPoint second_uv = 0.5 * (start.b + end.b);
 	const ON_3dPoint chord = 0.5 * (start.point + end.point);
 	const ON_3dPoint a = first.m_surf->PointAt(first_uv.x, first_uv.y);
 	const ON_3dPoint b = second.m_surf->PointAt(second_uv.x, second_uv.y);
-	// Reserve most of the distance allowance for chord error.
-	const double solve_tolerance = 0.25 * tolerance;
+	const double solve_tolerance = SSI_SOLVE_FRACTION * chord_tolerance;
 	const bool valid = a.IsValid() && b.IsValid();
 	const double gap = valid ? a.DistanceTo(b) : 0.0;
-	const bool disagree = gap > tolerance;
+	// Tightening the chord fit must not reject a midpoint whose
+	// lifts still agree at intersection precision.
+	const bool disagree = gap > intersection_tolerance;
 	SSIPolylineSample mid{ON_3dPoint::UnsetPoint, first_uv, second_uv};
 	const bool refined = !disagree && gap > ON_ZERO_TOLERANCE &&
 	    shallow_ssi_midpoint(*first.m_surf, *second.m_surf, chord,
-		end.point - start.point, length, tolerance, solve_tolerance, mid);
-	if (valid && (refined || disagree || a.DistanceTo(chord) > tolerance ||
-		b.DistanceTo(chord) > tolerance) &&
+		end.point - start.point, length, chord_tolerance, solve_tolerance, mid);
+	if (valid && (refined || gap > chord_tolerance || a.DistanceTo(chord) > chord_tolerance ||
+		b.DistanceTo(chord) > chord_tolerance) &&
 	    (!disagree || depth < MAX_SSI_DEPTH) && budget.ConsumeCandidatePair())
 	{
 	    if (!refined) {
-		if (gap < solve_tolerance)
+		if (gap <= ON_ZERO_TOLERANCE)
 		    mid.point = a;
 		else if (depth < MAX_SSI_DEPTH && newton_ssi(mid.a.x, mid.a.y,
 			mid.b.x, mid.b.y, first.m_surf, second.m_surf, solve_tolerance))
@@ -4449,19 +4488,19 @@ append_ssi_segment(const SSIPolylineSample &start, const SSIPolylineSample &end,
 	    };
 	    // Near tangency the stricter solve can miss or leave the arc.
 	    // If the original lifts agree, their mean is within half the
-	    // tolerance of each. Keep subdividing the curved section.
+	    // intersection tolerance of each. Keep subdividing the curved section.
 	    if (!local() && !disagree)
 		mid = {0.5 * (a + b), first_uv, second_uv};
 	    if (local()) {
-		append_ssi_segment(start, mid, first, second, tolerance, budget,
-		    depth + 1, model, uvA, uvB);
-		append_ssi_segment(mid, end, first, second, tolerance, budget,
-		    depth + 1, model, uvA, uvB);
+		append_ssi_segment(start, mid, first, second, chord_tolerance,
+		    intersection_tolerance, budget, depth + 1, model, uvA, uvB);
+		append_ssi_segment(mid, end, first, second, chord_tolerance,
+		    intersection_tolerance, budget, depth + 1, model, uvA, uvB);
 		return true;
 	    }
 	}
 	if (depth == 0 && disagree &&
-	    (ssi_crosses_rulings(*first.m_surf, *second.m_surf, end.point - start.point, tolerance) ||
+	    (ssi_crosses_rulings(*first.m_surf, *second.m_surf, end.point - start.point, intersection_tolerance) ||
 	     ssi_exits_patch(*first.m_surf, start.a, end.a, *second.m_surf, start.b, end.b) ||
 	     ssi_exits_patch(*second.m_surf, start.b, end.b, *first.m_surf, start.a, end.a)))
 	    return false;
@@ -18795,6 +18834,13 @@ ON_Intersect(const ON_Surface *surfA,
 	bu_log("We get %zu intersection bounding boxes.\n", candidates.size());
     }
 
+    // Two independently clipped fits to the same ruled surfaces can
+    // each spend half of the allowed chord error.
+    const auto ruled = [](const ON_Surface &surf) {
+	return (surf.Degree(0) == 1) != (surf.Degree(1) == 1);
+    };
+    const double chord_tol = ruled(*surfA) && ruled(*surfB) ? 0.5 * isect_tol : isect_tol;
+
     /* Third step: get the intersection points using triangular approximation,
      * and then Newton iterations.
      */
@@ -19288,7 +19334,7 @@ ON_Intersect(const ON_Surface *surfA,
 	begin_piece(start);
 	for (int j = 1; j < polyline.Count(); ++j) {
 	    const SSIPolylineSample next = sample(polyline[j]);
-	    if (!append_ssi_segment(end, next, *rootA, *rootB, isect_tol,
+	    if (!append_ssi_segment(end, next, *rootA, *rootB, chord_tol, isect_tol,
 		    budget_scope, 0, points3d, pointsA, pointsB)) {
 		emit(polyline[j - 1]);
 		begin_piece(next);
@@ -19316,7 +19362,7 @@ ON_Intersect(const ON_Surface *surfA,
 		if (chord.MinimumDistanceTo(curvept[polyline[j]]) <= isect_tol)
 		    continue;
 
-		append_ssi_segment(end, start, *rootA, *rootB, isect_tol,
+		append_ssi_segment(end, start, *rootA, *rootB, chord_tol, isect_tol,
 		    budget_scope, 0, points3d, pointsA, pointsB);
 		break;
 	    }

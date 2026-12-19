@@ -7035,7 +7035,7 @@ get_subcurves_inside_faces(
 		// An opposing wall can supply a cut even when the receiving
 		// face has no matching rim of its own. Require a unique
 		// source and agreement over the whole fitted section.
-		if (operation != BOOLEAN_UNION || side->model.Degree() != 1 ||
+		if (operation != BOOLEAN_UNION ||
 		    mate->Face()->m_bRev == side->peer.m_bRev)
 		    continue;
 		const auto *donor = ON_NurbsSurface::Cast(mate->SurfaceOf());
@@ -32444,6 +32444,77 @@ boolean_clip_at_rim(SharedSSICurve &clipped, const SharedSSICurve &section,
 }
 
 
+// A transferred wall boundary and a neighboring section can meet a
+// previously cut rim. The old rim may differ slightly from its new fit.
+// Use the shared vertex and the full incident edge to locate a split
+// inside the receiving trim. Keep the section on its original peer.
+static void
+resolve_wall_contact(SharedSSICurve &section, int side, const ON_BrepFace &face,
+    const ON_BrepFace &peer, const ON_BrepFace &donor, double roundoff)
+{
+    const auto *loop = donor.OuterLoop();
+    const auto *rim = face.OuterLoop();
+    if (!loop || !rim || donor.Brep() != peer.Brep() || section.m_curve->IsClosed())
+	return;
+
+    for (int i = 0; i < loop->TrimCount(); ++i) {
+	const auto *trim = loop->Trim(i);
+	const auto *mate = boolean_opposite_trim(trim);
+	if (!mate || mate->Face() != &peer)
+	    continue;
+	for (int end : {0, 1}) {
+	    const auto *neighbor = loop->Trim((i + (end ? 1 : loop->TrimCount() - 1)) % loop->TrimCount());
+	    const auto *edge = neighbor->Edge();
+	    if (!edge || edge->SpanCount() < 2 || edge->IsClosed())
+		continue;
+	    const auto p = boolean_lifted_trim_endpoint(*trim, end);
+	    const bool last = section.m_curve->PointAtEnd().DistanceTo(p) <= roundoff;
+	    if (!last && section.m_curve->PointAtStart().DistanceTo(p) > roundoff)
+		continue;
+
+	    const ON_Curve &trace = *section.m_parameter_curve[side];
+	    const auto from = trace.PointAt(trace.Domain()[last]);
+	    if (face.PointAt(from.x, from.y).DistanceTo(p) > roundoff)
+		continue;
+	    bool found = false;
+	    ON_3dPoint point;
+	    for (int j = 0; j < rim->TrimCount(); ++j) {
+		const auto &target = *rim->Trim(j);
+		if (!target.Edge() || target.SpanCount() < 2)
+		    continue;
+		double t;
+		ON_3dPoint q;
+		if (p.DistanceTo(boolean_lifted_trim_endpoint(target, false)) <= INTERSECTION_TOL ||
+		    p.DistanceTo(boolean_lifted_trim_endpoint(target, true)) <= INTERSECTION_TOL ||
+		    !boolean_closest_curve_parameter(target, from, t, q) ||
+		    !target.Domain().Includes(t, true))
+		    continue;
+		const double gap = face.PointAt(q.x, q.y).DistanceTo(p);
+		if (!(gap > roundoff && gap <= INTERSECTION_TOL))
+		    continue;
+		ON_Interval span;
+		if (!matching_rim_span(*edge, *target.Edge(), INTERSECTION_TOL, span, BooleanCurveMatch::SharedBoundary))
+		    continue;
+		if (found)
+		    return;
+		point = q;
+		found = true;
+	    }
+	    if (!found)
+		continue;
+
+	    SharedSSICurve adjusted(section);
+	    ON_Curve &curve = *adjusted.m_parameter_curve[side];
+	    if (!(last ? curve.SetEndPoint(point) : curve.SetStartPoint(point)) ||
+		!curve.IsValid() || !(parameter_curve_lift_maximum_error(&face, &curve,
+		    section.m_curve, false) <= INTERSECTION_TOL))
+		continue;
+	    section.SwapGeometry(adjusted);
+	}
+    }
+}
+
+
 // Snapping a section to both nearby rims independently can move its
 // planar trace onto the end of a wall cut. The model endpoint follows
 // the first operand, so either trace may agree with it. If the curved
@@ -32905,11 +32976,29 @@ get_evaluated_faces(
     const int first_connector = shared_curves.Count();
     resolve_section_crossings(shared_curves, original_faces, brep1, brep2,
 	model_bounds, operation == BOOLEAN_UNION);
+    const double rim_roundoff = boolean_coordinate_roundoff_tolerance(model_bounds);
     std::set<int> step_faces;
     if (operation == BOOLEAN_UNION || !classification.m_step_walls.empty())
 	resolve_rim_crossings(shared_curves, original_faces, brep1, brep2,
-	    classification.m_step_walls, step_faces, boolean_coordinate_roundoff_tolerance(model_bounds),
+	    classification.m_step_walls, step_faces, rim_roundoff,
 	    operation == BOOLEAN_UNION);
+
+    std::set<std::pair<int, int>> resolved_walls;
+    for (const auto &wall : classification.m_wall_cuts) {
+	const auto *donor = wall.trim->Face();
+	if (!resolved_walls.emplace(wall.face, donor->m_face_index).second)
+	    continue;
+	const int side = wall.face < brep1->m_F.Count() ? 0 : 1;
+	const auto &face = *original_faces[wall.face]->m_face;
+	for (int i = 0; i < shared_curves.Count(); ++i) {
+	    auto &section = shared_curves[i];
+	    if (section.m_face_index[side] != wall.face)
+		continue;
+	    const auto &peer = *original_faces[section.m_face_index[1 - side]]->m_face;
+	    resolve_wall_contact(section, side, face, peer, *donor, rim_roundoff);
+	}
+    }
+
     std::vector<ON_ClassArray<SSICurve> > curves_array(original_faces.Count());
     for (int index = 0; index < shared_curves.Count(); ++index) {
 	const SharedSSICurve &cut = shared_curves[index];
