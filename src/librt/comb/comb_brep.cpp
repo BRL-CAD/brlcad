@@ -2870,8 +2870,25 @@ group_repeated_cuts(const std::vector<const union tree *> &terms,
 
 
 static bool
+cut_or_clip(const union tree *node)
+{
+    return node && (node->tr_op == OP_SUBTRACT || node->tr_op == OP_INTERSECT);
+}
+
+
+static bool
+removes_tool(const union tree *term, const union tree *tool)
+{
+    for (; cut_or_clip(term); term = term->tr_b.tb_left)
+	if (term->tr_op == OP_SUBTRACT && trees_identical(term->tr_b.tb_right, tool))
+	    return true;
+    return false;
+}
+
+
+static bool
 factor_clipped_union(std::vector<const union tree *> &terms,
-    union tree &result, std::list<union tree> &path, const union tree *&alternate)
+    union tree &result, std::list<union tree> &path, const union tree *&alternate, bool grouped)
 {
     std::vector<const union tree *> groups, staged;
     group_repeated_cuts(terms, path, groups, staged);
@@ -2911,7 +2928,7 @@ factor_clipped_union(std::vector<const union tree *> &terms,
 	}
 	begin = end;
     }
-    if (count == terms.size())
+    if (!grouped && count == terms.size())
 	return false;
     terms.resize(count);
     result = *join_union_terms(terms, path);
@@ -2927,9 +2944,6 @@ static const union tree *
 factor_planar_terms(const std::vector<const union tree *> &terms,
     const db_i *dbip, std::list<union tree> &path)
 {
-    const auto chain = [](const union tree *node) {
-	return node && (node->tr_op == OP_SUBTRACT || node->tr_op == OP_INTERSECT);
-    };
     std::vector<const union tree *> tools;
     const auto shared = [&tools](const union tree *node) {
 	return node->tr_op == OP_SUBTRACT &&
@@ -2937,17 +2951,14 @@ factor_planar_terms(const std::vector<const union tree *> &terms,
 		return trees_identical(node->tr_b.tb_right, tool);
 	    });
     };
-    for (auto node = terms.front(); chain(node); node = node->tr_b.tb_left) {
+    for (auto node = terms.front(); cut_or_clip(node); node = node->tr_b.tb_left) {
 	if (node->tr_op != OP_SUBTRACT || shared(node))
 	    continue;
 	const union tree *tool = node->tr_b.tb_right;
-	const auto removes_tool = [&](const union tree *term) {
-	    for (; chain(term); term = term->tr_b.tb_left)
-		if (term->tr_op == OP_SUBTRACT && trees_identical(term->tr_b.tb_right, tool))
-		    return true;
-	    return false;
+	const auto removes = [tool](const union tree *term) {
+	    return removes_tool(term, tool);
 	};
-	if (std::all_of(terms.begin() + 1, terms.end(), removes_tool))
+	if (std::all_of(terms.begin() + 1, terms.end(), removes))
 	    tools.push_back(tool);
     }
     if (tools.empty())
@@ -2965,7 +2976,7 @@ factor_planar_terms(const std::vector<const union tree *> &terms,
     bool last_planar = false;
     for (auto term : terms) {
 	std::vector<const union tree *> keep;
-	for (; chain(term); term = term->tr_b.tb_left) {
+	for (; cut_or_clip(term); term = term->tr_b.tb_left) {
 	    if (!term->tr_b.tb_right)
 		return nullptr;
 	    if (!shared(term))
@@ -4085,6 +4096,55 @@ ordered_subtractions(const union tree *node, const struct db_i *dbip,
 }
 
 
+// When two walls stop at a common insert and all three are cut by
+// the same tool, their rim intersections belong to a single joint.
+// Join them before the preceding union subdivides the rim. Retain
+// all private cuts and masks on the pieces that use them.
+static bool
+group_clipped_joints(const union tree *root, std::vector<const union tree *> &terms,
+    const db_i *dbip, const bn_tol *tol, std::list<union tree> &path)
+{
+    // Preserve explicit grouping and never replay our own plan.
+    for (auto node = root; node->tr_op == OP_UNION; node = node->tr_b.tb_left)
+	if (node->tr_b.tb_right->tr_op == OP_UNION)
+	    return false;
+
+    size_t count = 0;
+    for (size_t i = 0; i < terms.size(); ++i) {
+	const auto *first = terms[i];
+	terms[count++] = first;
+	if (count == 1 || i + 2 >= terms.size())
+	    continue;
+
+	const LeafDifference insert(terms[i + 1]);
+	const auto *last = terms[i + 2];
+	if (insert.tools.empty() || !removes_tool(first, insert.base) ||
+	    !removes_tool(last, insert.base))
+	    continue;
+	const auto shared = [&](const union tree *tool) {
+	    return removes_tool(first, tool) && removes_tool(last, tool);
+	};
+	if (!std::any_of(insert.tools.begin(), insert.tools.end(), shared))
+	    continue;
+
+	// The exact plan disables nested ordering trials. Preserve
+	// the shell-first order for a recessed polyhedral insert so
+	// the common cutter cannot fragment its matching faces.
+	const auto *middle = terms[i + 1];
+	if (polyhedral_expression(insert.base, dbip)) {
+	    if (const auto *shell = ordered_subtractions(middle, dbip, tol, CutOrder::ShellFirst, path))
+		middle = shell;
+	}
+	terms[count - 1] = join_union_terms({first, middle, last}, path);
+	i += 2;
+    }
+    if (count == terms.size())
+	return false;
+    terms.resize(count);
+    return true;
+}
+
+
 static bool
 arb_has_vertex(const rt_arb_internal &arb, const point_t point)
 {
@@ -4903,9 +4963,11 @@ conv_tree(
 		    factor_disjoint_cuts(terms, dbip, tol, path) : nullptr;
 		if (shared)
 		    difference = *shared;
+		const bool joints = whole_union && chain_trial && !shared &&
+		    group_clipped_joints(t, terms, dbip, tol, path);
 		const union tree *staged = nullptr;
 		const bool clipped = t->tr_op == OP_UNION &&
-		    (shared || (whole_union && factor_clipped_union(terms, difference, path, staged)) ||
+		    (shared || (whole_union && factor_clipped_union(terms, difference, path, staged, joints)) ||
 		     join_at_shared_cut(first, second, dbip, inner, difference, path));
 		const bool reordered = t->tr_op == OP_UNION ?
 		    clipped || factor_common_cut(first, second, inner, difference, path) ||

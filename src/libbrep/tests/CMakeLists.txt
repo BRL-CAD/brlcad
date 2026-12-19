@@ -2160,6 +2160,19 @@ add_brep_boolean_success_case(
   TIMEOUT_SECONDS 180
 )
 
+# The same two joints appear in a flat union after a thin return.
+# Attach each recessed insert to its walls before the preceding
+# return can split their common cut. Check both junctions.
+add_brep_boolean_success_case(
+  brep_boolean_return_clearance_joints brep_boolean_return_clearance joints.r
+  --require-faces 77 --require-trim-closure --check-trim-loops
+  --require-material-match --ray-tolerance 0.000005
+  --require-interval 8800,-81.2479,2118.4,1,0,0,3.731198547,4.765625,4.765952793,4.766113281
+  --require-interval 8800,-81.248,2118.4,1,0,0,3.731198920,4.765625
+  --require-interval 8760,71.559895,2056.5037,1,0,0,4.913546427168,5.957048286667
+  TIMEOUT_SECONDS 180
+)
+
 # The straight and curved sides of a thin corner return to within
 # 0.00011 mm of each other. Each belongs to a longer edge on a
 # different face. Folding them together opens a 0.073 mm trim gap.
