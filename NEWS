@@ -13,6 +13,7 @@ changes made.  See document footer for additional details.
 --- 202X-XX-XX  Release 7.48.0                                     ---
 ----------------------------------------------------------------------
 
+* preserved B-Rep cuts across thin tapered faces - Cliff Yapp
 * reused shared curved boundaries in B-Rep unions - Cliff Yapp
 * removed disconnected folds from planar B-Rep joins - Cliff Yapp
 * preferred exact B-Rep unions after local adjustments - Cliff Yapp

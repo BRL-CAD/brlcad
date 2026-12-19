@@ -970,6 +970,40 @@ boolean_adjusted_trim_end(const ON_Surface &surface, const ON_Curve &source,
 }
 
 
+// A previous intersection may encode a straight side as a higher-degree
+// trim. On an affine plane the lifted controls bound the entire span.
+// Require forward progress so a folded trim cannot supply one contact.
+inline bool
+boolean_strip_side(const ON_BrepTrim &trim, const AffinePlanarSurface &map,
+    const ON_Line &line, double tolerance, double &deviation)
+{
+    deviation = 0.0;
+    if (trim.Degree() == 1)
+	return true;
+
+    ON_NurbsCurve span;
+    if (trim.GetNurbForm(span) != 1 || !span.IsClamped() ||
+	span.CVCount() != span.Order() || !(span.Weight(0) > 0.0) ||
+	!(span.Weight(span.CVCount() - 1) > 0.0))
+	return false;
+    double previous = 0.0;
+    for (int i = 1; i < span.CVCount() - 1; ++i) {
+	ON_3dPoint uv;
+	if (!(span.Weight(i) > 0.0) || !span.GetCV(i, uv) || !uv.IsValid())
+	    return false;
+	const auto p = map.PointAt(ON_2dPoint(uv));
+	double t;
+	if (!line.ClosestPointTo(p, &t) || !(t > previous && t < 1.0))
+	    return false;
+	deviation = std::max(deviation, line.PointAt(t).DistanceTo(p));
+	if (deviation > tolerance)
+	    return false;
+	previous = t;
+    }
+    return true;
+}
+
+
 // A short cut through a strip and a contact near a corner can have
 // the same length. Require two distinct sides of one face, each
 // crossed in its interior and clear of the opposite hit.
@@ -978,24 +1012,29 @@ boolean_crosses_strip(const ON_BrepFace &face, const ON_Line &section, double to
 {
     const ON_BrepLoop *rim = face.OuterLoop();
     AffinePlanarSurface map;
-    if (!rim || rim->TrimCount() < 4 || !affine_planar_surface_mapping(face.SurfaceOf(), map))
+    if (!rim || rim->TrimCount() < 3 || !affine_planar_surface_mapping(face.SurfaceOf(), map))
 	return false;
     int sides[2] = {-1, -1};
     ON_Line contacts[2];
     for (int i = 0; i < rim->TrimCount(); ++i) {
 	const ON_BrepTrim &trim = *rim->Trim(i);
-	if (trim.Degree() != 1 || trim.SpanCount() != 1)
+	if (trim.SpanCount() != 1)
 	    continue;
 	const ON_Line line(boolean_lifted_trim_endpoint(trim, false),
 	    boolean_lifted_trim_endpoint(trim, true));
+	double deviation;
+	if (!boolean_strip_side(trim, map, line, tolerance, deviation))
+	    continue;
+	// Account for the chord error in both the contact test and
+	// the clearance required at the other end of the cut.
 	for (int end : {0, 1}) {
 	    const ON_3dPoint point = section.PointAt(end);
 	    double t;
 	    if (!line.ClosestPointTo(point, &t) || !(t > 0.0 && t < 1.0) ||
-		line.PointAt(t).DistanceTo(point) > tolerance ||
+		line.PointAt(t).DistanceTo(point) + deviation > tolerance ||
 		std::min(point.DistanceTo(line.from), point.DistanceTo(line.to)) <= tolerance)
 		continue;
-	    if (sides[end] >= 0 || line.DistanceTo(section.PointAt(1 - end)) <= tolerance)
+	    if (sides[end] >= 0 || line.DistanceTo(section.PointAt(1 - end)) <= tolerance + deviation)
 		return false;
 	    sides[end] = i;
 	    contacts[end] = line;

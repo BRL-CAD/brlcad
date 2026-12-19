@@ -1271,6 +1271,35 @@ check_short_line_remainder()
 
 
 static int
+check_taper_crossing()
+{
+    // Two sides meet far from the cut. One is a fitted section on
+    // the plane. Its endpoints alone cannot distinguish a straight
+    // trim from a bow or a fold along the same chord.
+    const double width = INTERSECTION_TOL;
+    const double tolerance = width / 8.0;
+    const ON_2dPoint tip(0, 0), base(1, 0), top(1, width);
+    const ON_Line cut(ON_3dPoint(0.5, 0, 0), ON_3dPoint(0.5, width / 2.0, 0));
+    const auto check = [&](double x, double offset, bool expected) {
+	ON_NurbsCurve side(2, false, 3, 3);
+	if (!side.MakeClampedUniformKnotVector(1.0) || !side.SetCV(0, ON_3dPoint(top)) ||
+	    !side.SetCV(1, ON_3dPoint(x, x * width + offset, 0)) ||
+	    !side.SetCV(2, ON_3dPoint(tip)))
+	    return false;
+	ON_Brep brep;
+	auto &face = brep.NewFace(brep.AddSurface(new ON_PlaneSurface(ON_xy_plane)));
+	auto &loop = brep.NewLoop(ON_BrepLoop::outer, face);
+	brep.NewTrim(false, loop, brep.AddTrimCurve(new ON_LineCurve(tip, base)));
+	brep.NewTrim(false, loop, brep.AddTrimCurve(new ON_LineCurve(base, top)));
+	brep.NewTrim(false, loop, brep.AddTrimCurve(side.DuplicateCurve()));
+	return boolean_crosses_strip(face, cut, tolerance) == expected;
+    };
+    return !check(0.5, tolerance / 2.0, true) ||
+	!check(0.5, width, false) || !check(1.5, 0.0, false);
+}
+
+
+static int
 check_strip_crossing()
 {
     const double width = INTERSECTION_TOL / 2.0;
@@ -2248,6 +2277,7 @@ main(int, char *argv[])
     failures += check_partitioned_coplanar_contact();
     failures += check_short_line_remainder();
     failures += check_strip_crossing();
+    failures += check_taper_crossing();
     failures += check_synchronized_lines();
     failures += check_section_speed();
     failures += check_short_nurbs_section();
