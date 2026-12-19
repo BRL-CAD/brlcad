@@ -2449,6 +2449,19 @@ add_brep_boolean_success_case(
   --require-interval 0,119,3180,1,0,0,183.540983748186,545.211558968675
 )
 
+# The two hollow prisms share cutters with each other. Joining
+# one to the box first loses a mate on the second. Reverse the
+# planar cuts on just one prism and check both original box walls.
+add_brep_boolean_fixture(brep_boolean_shared_recess)
+foreach(layout joint cross)
+  add_brep_boolean_success_case(
+    shared_recess_${layout} brep_boolean_shared_recess ${layout}.r
+    --require-faces 43 --require-material-match --require-trim-closure
+    --check-trim-loops --require-distinct-corners --ray-tolerance 0.000005
+    --require-interval 9550,1400,1500,0,0,1,53.7421875,54.7421875,852.7421875,853.7421875
+  )
+endforeach()
+
 # Two long edges cross at the ends of independently clipped
 # returns. Sewing the whole edges closes the solid but leaves a
 # gap of nearly 0.002 mm. Both orders must keep the thin top cap.
@@ -4641,6 +4654,7 @@ cmakefiles(
   brep_boolean_ruled_overlap.asc
   brep_boolean_touching_loops.asc
   brep_boolean_wall_trims.asc
+  brep_boolean_shared_recess.asc
   brep_boolean_crossed_rulings.asc
   brep_boolean_havoc_crescent.asc
   brep_boolean_havoc_taper_cut.asc

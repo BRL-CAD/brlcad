@@ -1818,6 +1818,7 @@ struct UnionMember {
 struct UnionSplit {
     std::unique_ptr<ON_Brep> prefix;
     std::unique_ptr<ON_Brep> member;
+    bool regrouped = false;
 };
 
 
@@ -3229,12 +3230,13 @@ shares_cut_wall(const union tree *body, const union tree *cut)
 
 
 // Try (P + A) + B first. If the prefix subdivided a shared wall,
-// join A and B on their original trims and attach the pair to P.
+// join A and B separately and attach the pair to P.
 // Keep this split available for another neighbor on the same wall.
+template <typename BuildPair>
 static int
 join_shared_wall(ON_Brep &result, const ON_Brep *left, const ON_Brep *right,
     const std::string &path, const bn_tol *tol, BooleanConversionState &state,
-    bool contact, UnionSplit &previous, UnionSplit *split)
+    bool contact, UnionSplit &previous, UnionSplit *split, BuildPair build_pair)
 {
     BooleanConversionState trial(state);
     const int original = evaluate_tree_boolean(&result, left, right,
@@ -3244,8 +3246,7 @@ join_shared_wall(ON_Brep &result, const ON_Brep *left, const ON_Brep *right,
 
     trial.capture_failure_snapshot = false;
     std::unique_ptr<ON_Brep> pair(ON_Brep::New());
-    int status = evaluate_tree_boolean(pair.get(), previous.member.get(),
-	right, BOOLEAN_UNION, path + ".S.R", tol, nullptr, trial);
+    int status = build_pair(pair.get(), trial);
     ON_Brep candidate;
     if (status == BREP_BOOLEAN_SUCCESS)
 	status = evaluate_tree_boolean(&candidate, previous.prefix.get(),
@@ -3273,6 +3274,7 @@ join_shared_wall(ON_Brep &result, const ON_Brep *left, const ON_Brep *right,
 	if (split) {
 	    split->prefix = std::move(previous.prefix);
 	    split->member = std::move(pair);
+	    split->regrouped = true;
 	}
     } else if (status != BREP_BOOLEAN_BUDGET_EXCEEDED) {
 	return original;
@@ -4982,6 +4984,7 @@ conv_tree(
     bool retry_eligible = false;
     UnionMember retained;
     UnionSplit previous;
+    const union tree *joint = nullptr;
     BooleanRegularizationBound right_bound = bound;
     enum rt_brep_failure_stage failure_stage = RT_BREP_FAILURE_STAGE_NONE;
     enum rt_brep_failure_reason failure_reason =
@@ -5275,9 +5278,15 @@ conv_tree(
 		const bool shared = adjacent &&
 		    (shares_cut_wall(adjacent, t->tr_b.tb_right) ||
 		     shares_cut_wall(t->tr_b.tb_right, adjacent));
+		// A prefix need not share the tools of its two neighbors.
+		// Keep it intact while retrying just their planar union
+		// before the shared cuts. Never branch inside an exact retry.
+		if (adjacent && !shared && !state.retrying_exact &&
+		    adjacent->tr_op == OP_SUBTRACT && t->tr_b.tb_right->tr_op == OP_SUBTRACT)
+		    joint = factor_planar_terms({adjacent, t->tr_b.tb_right}, dbip, reduced_path);
 		ret = conv_tree(&left, t->tr_b.tb_left, dbip, tol,
 		    regularization, bound, finite_context, tree_path + ".L",
-		    model_expansion, state, t->tr_op, nullptr, shared ? &previous : nullptr);
+		    model_expansion, state, t->tr_op, nullptr, shared || joint ? &previous : nullptr);
 		if (ret < BREP_BOOLEAN_SUCCESS) {
 		    delete old;
 		    delete right;
@@ -5307,9 +5316,25 @@ conv_tree(
 			ZERO(state.maximum_transform_approximation) &&
 			(planar_contact_union(node.tb_left, node.tb_right, dbip, tol) ||
 			 planar_contact_union(node.tb_right, node.tb_left, dbip, tol));
-		    if (previous.prefix && ZERO(state.maximum_regularization))
+		    // A regrouped member includes more than the adjacent
+		    // source term. Rebuilding only that term would lose material.
+		    if (previous.prefix && ZERO(state.maximum_regularization) &&
+			(!joint || !previous.regrouped)) {
+			const auto build_pair = [&](ON_Brep *pair, BooleanConversionState &trial) {
+			    if (!joint)
+				return evaluate_tree_boolean(pair, previous.member.get(), right,
+				    BOOLEAN_UNION, tree_path + ".S.R", tol, nullptr, trial);
+			    trial.retrying_exact = true;
+			    const int status = conv_tree(&pair, joint, dbip, tol, nullptr, bound,
+				finite_context, tree_path + ".S.R", model_expansion, trial);
+			    // Both members' repairs were counted on the original pass.
+			    trial.repaired_arb_count = state.repaired_arb_count;
+			    trial.retrying_exact = false;
+			    return status;
+			};
 			ret = join_shared_wall(**b, left, right, tree_path, tol,
-			    state, contact, previous, split);
+			    state, contact, previous, split, build_pair);
+		    }
 		    // A displacement in the accumulated union can resolve
 		    // the contact on its own. Try it before moving the new
 		    // member as well, which would affect subsequent joins.
