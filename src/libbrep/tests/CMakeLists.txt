@@ -3383,8 +3383,10 @@ add_exact_corpus_test(havoc r.bld208 coplanar_rim 26 1048576 TIMEOUT 180
 # Moving common cutters outside the union exposes a planar insert.
 # Its mask and the adjacent panel must be evaluated together before
 # joining the curved wall and reapplying the cutters.
+# A regularized child also closes, but loses material. Even the exact
+# regrouping can fold the end of the panel back along the same edge.
 add_exact_corpus_test(havoc r.bld308 planar_insert 32 1048576 TIMEOUT 180
-  --ray-tolerance 0.000005 --require-trim-closure
+  --ray-tolerance 0.000005 --require-trim-closure --check-trim-loops --require-distinct-corners
 )
 
 # A straight edge still ends at the previous corner after the wall

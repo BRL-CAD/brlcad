@@ -44507,6 +44507,16 @@ validate_boolean_partition(ON_Brep &trial)
 
 
 static bool
+validate_boolean_solid_partition(ON_Brep &trial)
+{
+    trial.DestroyRuntimeCache();
+    return validate_boolean_partition(trial) && trial.IsSolid() &&
+	boolean_first_reversed_loop(trial) < 0 && !boolean_pinched_planar_loop(trial) &&
+	boolean_doubled_planar_edge(trial) < 0;
+}
+
+
+static bool
 boolean_cap_contains_path(const ON_BrepLoop &loop, const AffinePlanarSurface &plane,
     const std::vector<ON_2dPoint> &path)
 {
@@ -45740,10 +45750,7 @@ clip_boolean_tip(ON_Brep &trial, int incoming, int outgoing, const ON_BrepFace &
     const ON_Interval v(bounds.m_min.y, bounds.m_max.y);
     if (!rim.prepare(cap) || !rim.classify_rectangle(u, v, remaining, inside) || !inside)
 	return false;
-    trial.DestroyRuntimeCache();
-    return validate_boolean_partition(trial) && trial.IsSolid() &&
-	boolean_first_reversed_loop(trial) < 0 && !boolean_pinched_planar_loop(trial) &&
-	boolean_doubled_planar_edge(trial) < 0;
+    return validate_boolean_solid_partition(trial);
 }
 
 
@@ -47341,6 +47348,64 @@ move_planar_end(ON_Brep &brep, ON_BrepTrim &trim, int end, const ON_3dPoint &poi
 	return false;
     trim.m_trim_user.j[1] = 0;
     return boolean_lifted_trim_endpoint(trim, end).DistanceTo(point) <= roundoff;
+}
+
+
+// A doubled edge on a plane can leave a separate cycle at its tip.
+// Only remove a straight out-and-back path when its two lifts agree
+// transversely at trim precision. A resolved wedge owns real area.
+static bool
+remove_disconnected_planar_slit(ON_Brep &trial, int index)
+{
+    auto &edge = trial.m_E[index];
+    int a = edge.m_ti[0], b = edge.m_ti[1];
+    if (trial.NextTrim(a) != b)
+	std::swap(a, b);
+    auto &first = trial.m_T[a];
+    auto &second = trial.m_T[b];
+    const int prev = trial.PrevTrim(a), next = trial.NextTrim(b);
+    const int base = first.m_vi[0], tip = first.m_vi[1];
+    const double roundoff = boolean_coordinate_roundoff_tolerance(trial.BoundingBox());
+    AffinePlanarSurface map;
+    if (edge.IsClosed() || !edge.IsLinear() || trial.m_V[tip].EdgeCount() < 3 ||
+	first.Loop()->TrimCount() < 5 || first.Degree() != 1 || second.Degree() != 1 ||
+	first.SpanCount() != 1 || second.SpanCount() != 1 || prev < 0 || next < 0 ||
+	first.m_bRev3d == second.m_bRev3d || first.m_vi[0] != second.m_vi[1] ||
+	first.m_vi[1] != second.m_vi[0] || roundoff >= BOOLEAN_REFINED_TRIM_TOL ||
+	!affine_planar_surface_mapping(first.SurfaceOf(), map, roundoff))
+	return false;
+    const ON_Line out = boolean_trim_chord(first), back = boolean_trim_chord(second);
+    if (out.Direction() * back.Direction() >= 0.0 ||
+	out.to.DistanceTo(back.from) > BOOLEAN_REFINED_TRIM_TOL ||
+	ON_CrossProduct(out.Tangent(), back.to - out.from).Length() > BOOLEAN_REFINED_TRIM_TOL ||
+	out.from.DistanceTo(back.to) > BN_TOL_DIST)
+	return false;
+
+    const auto &vertex = trial.m_V[base].Point();
+    const ON_3dPoint corner = out.from.DistanceTo(vertex) < back.to.DistanceTo(vertex) ?
+	out.from : back.to;
+    if (!move_planar_end(trial, trial.m_T[prev], 1, corner, roundoff) ||
+	!move_planar_end(trial, trial.m_T[next], 0, corner, roundoff))
+	return false;
+    trial.DeleteTrim(second, false);
+    trial.DeleteTrim(first, false);
+    trial.DeleteEdge(edge, false);
+
+    // Each endpoint must still have one complete, connected fan.
+    for (int vi : {base, tip}) {
+	const auto &v = trial.m_V[vi];
+	if (!v.EdgeCount())
+	    return false;
+	const auto *trim = trial.m_E[v.m_ei[0]].Trim(0);
+	if (!trim)
+	    return false;
+	const int start = trim->m_vi[0] == vi ? trim->m_trim_index : trial.NextTrim(trim->m_trim_index);
+	std::vector<int> fan;
+	if (start < 0 || !boolean_corner_fan(trial, start, v.Point(), fan, BN_TOL_DIST) ||
+	    fan.size() != static_cast<size_t>(v.EdgeCount()))
+	    return false;
+    }
+    return validate_boolean_solid_partition(trial) && boolean_maximum_trim_gap(trial) <= BN_TOL_DIST;
 }
 
 
@@ -49478,8 +49543,17 @@ boolean_in_order(ON_Brep *evaluated_brep, const ON_Brep *brep1,
 	    }
 	    // Otherwise report the original failure in caller face order.
 	}
-	if (status == BREP_BOOLEAN_SUCCESS && operation == BOOLEAN_UNION && retry_ownership)
+	if (status == BREP_BOOLEAN_SUCCESS && operation == BOOLEAN_UNION && retry_ownership) {
 	    separate_boolean_corner_fans(*evaluated_brep);
+	    // Prefer a complete cut from either ordering before removing
+	    // any part of a loop from the selected result.
+	    const int edge = folded ? boolean_doubled_planar_edge(*evaluated_brep) : -1;
+	    if (edge >= 0) {
+		ON_Brep trial(*evaluated_brep);
+		if (remove_disconnected_planar_slit(trial, edge))
+		    *evaluated_brep = trial;
+	    }
+	}
 	if (status < BREP_BOOLEAN_SUCCESS) {
 	    if (status == BREP_BOOLEAN_BUDGET_EXCEEDED) {
 		record_boolean_failure(
