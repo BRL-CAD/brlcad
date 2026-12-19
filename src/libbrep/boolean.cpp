@@ -10370,19 +10370,20 @@ boolean_find_near_boundary_endpoint_hit(
 }
 
 
-// A cut extending a straight hole edge meets two trims at one vertex.
-// The forward loop walk has a unique start there: the outgoing trim.
-// Reject a cut that doubles back along either trim or meets two vertices.
+// Two rim trims can report the same hit. Use the outgoing trim
+// only when the turn identifies one corner in the face chart.
 static bool
-boolean_find_inner_corner(
+boolean_find_loop_corner(
     const ON_Curve &curve,
     bool at_start,
     const ON_SimpleArray<ON_Curve *> &loop,
     const ON_Surface *surface,
     double tolerance,
+    ON_BrepLoop::TYPE type,
     BooleanBoundaryEndpointHit &hit)
 {
-    if (loop.Count() < 3 || !surface || !surface->IsPlanar())
+    const bool outer = type == ON_BrepLoop::outer;
+    if (loop.Count() < 3 || !surface || (!outer && !surface->IsPlanar()))
 	return false;
 
     const double t = at_start ? curve.Domain().Min() : curve.Domain().Max();
@@ -10408,11 +10409,27 @@ boolean_find_inner_corner(
 	!loop_gap_is_surface_small(end, prev.PointAtEnd(), tolerance, surface, INTERSECTION_TOL))
 	return false;
 
-    const int incoming = away.IsParallelTo(prev.TangentAt(prev.Domain().Max()), ANGLE_TOL);
-    const int outgoing = away.IsParallelTo(next.TangentAt(next.Domain().Min()), ANGLE_TOL);
-    if (!(incoming > 0 && !outgoing && prev.IsLinear(tolerance)) &&
-	!(outgoing < 0 && !incoming && next.IsLinear(tolerance)))
-	return false;
+    const auto before = prev.TangentAt(prev.Domain().Max());
+    const auto after = next.TangentAt(next.Domain().Min());
+    if (outer) {
+	// In the surface chart the retained face lies to the left of
+	// the oriented rim. At a convex corner the cut must enter both
+	// half-planes. At a reflex corner it may extend one side while
+	// entering the interior on the other.
+	const double turn = ON_CrossProduct(before, after).z;
+	const double incoming = ON_CrossProduct(before, away).z;
+	const double outgoing = ON_CrossProduct(after, away).z;
+	const double inward = turn > 0.0 ?
+	    std::min(incoming, outgoing) : std::max(incoming, outgoing);
+	if (!(fabs(turn) > ON_SQRT_EPSILON && inward > ON_SQRT_EPSILON))
+	    return false;
+    } else {
+	const int incoming = away.IsParallelTo(before, ANGLE_TOL);
+	const int outgoing = away.IsParallelTo(after, ANGLE_TOL);
+	if (!(incoming > 0 && !outgoing && prev.IsLinear(tolerance)) &&
+	    !(outgoing < 0 && !incoming && next.IsLinear(tolerance)))
+	    return false;
+    }
 
     hit.m_point = vertex;
     hit.m_boundary_curve_index = corner;
@@ -10478,7 +10495,9 @@ boolean_find_inner_loop_endpoint(
 	    boolean_find_near_boundary_endpoint_hit(geometry, curve_parameter,
 		boundary, face->m_face->SurfaceOf(), parameter_tolerance, boundary_hit);
     };
-    if (find_hit(face->m_outerloop, hit))
+    if (find_hit(face->m_outerloop, hit) ||
+	(cut == LoopCut::BoundaryCycle && boolean_find_loop_corner(*geometry, at_start,
+	    face->m_outerloop, face->m_face->SurfaceOf(), parameter_tolerance, ON_BrepLoop::outer, hit)))
     {
 	candidate.m_on_outer_loop = true;
 	candidate.m_hit = hit;
@@ -10489,8 +10508,8 @@ boolean_find_inner_loop_endpoint(
     {
 	const auto &loop = face->m_innerloop[loop_index];
 	if (!find_hit(loop, hit) &&
-	    !(cut != LoopCut::Annulus && boolean_find_inner_corner(*geometry, at_start,
-		loop, face->m_face->SurfaceOf(), parameter_tolerance, hit)))
+	    !(cut != LoopCut::Annulus && boolean_find_loop_corner(*geometry, at_start,
+		loop, face->m_face->SurfaceOf(), parameter_tolerance, ON_BrepLoop::inner, hit)))
 	{
 	    continue;
 	}
@@ -49169,8 +49188,9 @@ boolean_in_order(ON_Brep *evaluated_brep, const ON_Brep *brep1,
 				!boolean_restores_strip(candidate, *evaluated_brep);
 			    if (gap < error || prefer_planes || fewer_gaps || restored ||
 				(folded && gap <= limit)) {
-				const bool candidate_folded = operation == BOOLEAN_UNION &&
-				    boolean_doubled_planar_edge(candidate) >= 0;
+				// A smaller endpoint gap cannot justify introducing
+				// a doubled planar edge in any operation.
+				const bool candidate_folded = boolean_doubled_planar_edge(candidate) >= 0;
 				if (candidate_folded && (!folded || gap >= error))
 				    return BREP_BOOLEAN_FAILURE_REASON_NONE;
 				folded = candidate_folded;

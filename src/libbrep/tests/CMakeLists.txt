@@ -3625,6 +3625,25 @@ add_brep_boolean_success_case(
   --require-faces 14 --require-trim-closure --require-material-match --ray-tolerance 0.000005
 )
 
+# A slot joins a bore to the two reflex corners of a flared notch.
+# Both orders of the earlier cuts must leave the same through slot.
+foreach(order bore_first notch_first)
+  add_brep_boolean_success_case(
+    annular_${order} brep_boolean_annular_cuts ${order}.r
+    --require-faces 12 --require-material-match --require-trim-closure --check-trim-loops
+    --require-distinct-corners --ray-tolerance 0.000005
+  )
+endforeach()
+
+# A cutter joins the opening on a tapered wall to a short notch.
+# Refinement can lower the endpoint gap by doubling back on a plane.
+add_brep_boolean_success_case(
+  annular_tapered brep_boolean_annular_cuts tapered.r
+  TIMEOUT_SECONDS 180
+  --require-faces 30 --require-material-match --require-trim-closure --check-trim-loops
+  --require-distinct-corners --ray-tolerance 0.000005
+)
+
 # The two flat contacts leave narrow ledges. A later transverse cut
 # must preserve the short sides of both ledges, in either operand order.
 add_brep_boolean_fixture(brep_boolean_offset_caps)

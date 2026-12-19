@@ -13,6 +13,7 @@ changes made.  See document footer for additional details.
 --- 202X-XX-XX  Release 7.48.0                                     ---
 ----------------------------------------------------------------------
 
+* fixed B-Rep cuts from rim corners to holes - Cliff Yapp
 * grouped matching wall inserts during B-Rep conversion - Cliff Yapp
 * preserved thin planar strips in B-Rep unions - Cliff Yapp
 * preserved narrow end caps in B-Rep intersections - Cliff Yapp
