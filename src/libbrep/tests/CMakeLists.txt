@@ -3865,6 +3865,17 @@ add_exact_corpus_test(havoc r.bum4 centered_cut 15 1048576 TIMEOUT 300
 # The final union touches along two edges without joining the shells.
 add_exact_corpus_test(havoc r.tail1 curved_wall_corners 36 131072 TIMEOUT 180 --ray-tolerance 0.000005 --require-trim-closure)
 
+# Joining hollow sections to the crossing wall one by one exhausts
+# the intersection budget. The assembled joint must also preserve
+# the two distinct outer loops at each pole of the dome. The initial
+# shell cut still loses a thin cap and B-Rep rays report extra hits
+# outside the trims. Check aggregate agreement and probe the joint.
+add_exact_corpus_test(havoc r.tail5 hollow_sections 199 1048576 TIMEOUT 600
+  AGGREGATE_RAY_CHECK --ray-tolerance 0.000005 --require-trim-closure
+  --check-trim-loops --require-distinct-corners
+  --require-interval 275,13.8,2900,0,0,1,120.141142091,124.200994902,403.249023672,404.311531257,655.688468743,656.750976328
+)
+
 # Two narrow patches are exact restrictions of their neighbor. The
 # spatial edges cross a rim even though both pairs of UV trims agree.
 add_exact_corpus_test(havoc lt_4_r.mis1 redundant_cuts 99 65536 TIMEOUT 300

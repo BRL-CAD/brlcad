@@ -4134,6 +4134,95 @@ group_matching_inserts(std::vector<const union tree *> &terms, std::list<union t
 }
 
 
+// A tool passing through two parts meets their common wall at a
+// single rim. Build that joint before other terms divide the wall.
+static bool
+group_wall_extension(std::vector<const union tree *> &terms,
+    std::list<union tree> &path)
+{
+    if (terms.size() < 3 || terms.size() > BREP_MAX_PAIRWISE_PROFILES)
+	return false;
+    for (size_t i = 0; i + 2 < terms.size(); ++i) {
+	const auto *base = terms[i];
+	while (cut_or_clip(base))
+	    base = base->tr_b.tb_left;
+	if (!base || base->tr_op != OP_DB_LEAF)
+	    continue;
+	size_t match = terms.size();
+	for (size_t j = i + 2; j < terms.size(); ++j) {
+	    if (!removes_tool(terms[j], base))
+		continue;
+	    for (auto *p = terms[i]; cut_or_clip(p); p = p->tr_b.tb_left) {
+		if (p->tr_op != OP_SUBTRACT || p->tr_b.tb_right->tr_op != OP_DB_LEAF ||
+		    !removes_tool(terms[j], p->tr_b.tb_right))
+		    continue;
+		if (match != terms.size())
+		    return false;
+		match = j;
+		break;
+	    }
+	}
+	if (match != terms.size()) {
+	    terms[i] = join_union_terms({terms[i], terms[match]}, path);
+	    terms.erase(terms.begin() + match);
+	    return true;
+	}
+    }
+    return false;
+}
+
+
+// Joining a sequence of hollow sections to a crossing body one at
+// a time makes each shared end a new cut through that body. Assemble
+// the end-to-end run first. Bounds suggest an order only. No operand
+// or gap is removed, even if the profiles disagree.
+static bool
+group_aligned_sections(std::vector<const union tree *> &terms,
+    const db_i *dbip, const bn_tol *tol, std::list<union tree> &path)
+{
+    // Two consecutive joints need three sections after the initial body.
+    if (!tol || terms.size() < 4 || terms.size() > BREP_MAX_PAIRWISE_PROFILES)
+	return false;
+
+    std::set<const directory *> active;
+    ON_BoundingBox prior;
+    size_t start = 0;
+    int direction = 0;
+    for (size_t i = 1; i <= terms.size(); ++i) {
+	ON_BoundingBox box;
+	const union tree *part = i < terms.size() ? terms[i] : nullptr;
+	const auto *shell = part && part->tr_op == OP_INTERSECT ? part->tr_b.tb_left : part;
+	const bool bounded = shell && shell->tr_op == OP_SUBTRACT &&
+	    shell->tr_b.tb_left->tr_op == OP_DB_LEAF && shell->tr_b.tb_right->tr_op == OP_DB_LEAF &&
+	    loose_subtree_bounds(box, part, dbip, tol, active) == LOOSE_SUBTREE_BOUNDS_AVAILABLE;
+	int joint = 0;
+	if (bounded && prior.IsValid()) {
+	    const auto offset = box.Center() - prior.Center();
+	    const int axis = offset.MaximumCoordinateIndex();
+	    if (std::fabs(offset[(axis + 1) % 3]) <= tol->dist &&
+		std::fabs(offset[(axis + 2) % 3]) <= tol->dist) {
+		if (std::fabs(prior.m_max[axis] - box.m_min[axis]) <= tol->dist)
+		    joint = axis + 1;
+		else if (std::fabs(box.m_max[axis] - prior.m_min[axis]) <= tol->dist)
+		    joint = -(axis + 1);
+	    }
+	}
+	if (!joint || (direction && joint != direction)) {
+	    if (direction && i - start >= 3) {
+		const std::vector<const union tree *> run(terms.begin() + start, terms.begin() + i);
+		terms[start] = join_union_terms(run, path);
+		terms.erase(terms.begin() + start + 1, terms.begin() + i);
+		return true;
+	    }
+	    start = joint ? i - 1 : i;
+	}
+	direction = joint;
+	prior = box;
+    }
+    return false;
+}
+
+
 // When two walls stop at a common insert and all three are cut by
 // the same tool, their rim intersections belong to a single joint.
 // Join them before the preceding union subdivides the rim. Retain
@@ -4148,6 +4237,9 @@ group_clipped_joints(const union tree *root, std::vector<const union tree *> &te
 	    return false;
 
     if (group_matching_inserts(terms, path))
+	return true;
+    const bool extended = group_wall_extension(terms, path);
+    if (group_aligned_sections(terms, dbip, tol, path) || extended)
 	return true;
 
     size_t count = 0;
