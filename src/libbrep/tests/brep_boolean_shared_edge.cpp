@@ -1857,6 +1857,13 @@ check_displaced_trim_ends(double tolerance)
 	boolean_reduces_trim_gaps(*box, relocated, roundoff, tolerance))
 	return 1;
 
+    // An ownership retry may retain an input gap only if the
+    // original result also retained it at the same location.
+    if (!boolean_inherited_trim_gaps(relocated, better, *box, better, roundoff, tolerance) ||
+	boolean_inherited_trim_gaps(*box, relocated, better, relocated, roundoff, tolerance) ||
+	boolean_inherited_trim_gaps(better, *box, relocated, relocated, roundoff, tolerance))
+	return 1;
+
     // Two operands can contribute identical displacements. Consume
     // both copies, then check that a third occurrence is reported.
     const auto one = boolean_trim_gaps(better, nullptr, tolerance);

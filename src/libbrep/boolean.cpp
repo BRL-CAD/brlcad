@@ -48175,9 +48175,11 @@ boolean_in_order(ON_Brep *evaluated_brep, const ON_Brep *brep1,
 		evaluated_brep->Destroy();
 		return reversed;
 	    }
-	    if (reversed == BREP_BOOLEAN_SUCCESS &&
-		boolean_maximum_trim_gap(candidate) <= BN_TOL_DIST &&
-		!boolean_pinched_planar_loop(candidate)) {
+	    if (reversed == BREP_BOOLEAN_SUCCESS && !boolean_pinched_planar_loop(candidate) &&
+		(boolean_maximum_trim_gap(candidate) <= BN_TOL_DIST ||
+		    (folded && status == BREP_BOOLEAN_SUCCESS &&
+			boolean_inherited_trim_gaps(*brep1, *brep2, *evaluated_brep, candidate,
+			    boolean_coordinate_roundoff_tolerance(candidate.BoundingBox()), BN_TOL_DIST)))) {
 		*evaluated_brep = candidate;
 		*failure = trial;
 		return reversed;

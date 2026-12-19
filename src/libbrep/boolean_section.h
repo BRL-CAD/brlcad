@@ -1128,6 +1128,24 @@ boolean_reduces_trim_gaps(const ON_Brep &solid, const ON_Brep &candidate,
 }
 
 
+// Changing ownership can resolve a fold without changing a remote
+// displacement. Do not restore a gap removed by the first evaluation
+// or keep one introduced by both orders of the same operation.
+inline bool
+boolean_inherited_trim_gaps(const ON_Brep &first, const ON_Brep &second,
+    const ON_Brep &original, const ON_Brep &candidate, double roundoff, double tolerance)
+{
+    auto input = boolean_trim_gaps(first, &second, tolerance);
+    auto initial = boolean_trim_gaps(original, nullptr, tolerance);
+    for (const auto &gap : boolean_trim_gaps(candidate, nullptr, tolerance)) {
+	if (!boolean_take_trim_gap(input, gap, roundoff) ||
+	    !boolean_take_trim_gap(initial, gap, roundoff))
+	    return false;
+    }
+    return true;
+}
+
+
 // The same polyline is queried at every sample. A previous
 // closest point gives an upper bound even when the next sample crosses a
 // seam or jumps to a different branch. Keep the exact segment projection.
