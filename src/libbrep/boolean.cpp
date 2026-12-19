@@ -47358,7 +47358,7 @@ struct BooleanAssembly {
 // can leave separate cycles even though every edge still has two uses.
 static bool
 boolean_corner_fan(const ON_Brep &brep, int start, const ON_3dPoint &point,
-    std::vector<int> &edges, double tolerance)
+    std::vector<int> &edges, double tolerance, bool allow_pole = false)
 {
     const int vertex = brep.m_T[start].m_vi[0];
     int ti = start;
@@ -47374,11 +47374,74 @@ boolean_corner_fan(const ON_Brep &brep, int start, const ON_3dPoint &point,
 	    return false;
 	edges.push_back(trim.m_ei);
 	const int mate = edge->m_ti[edge->m_ti[0] == ti ? 1 : 0];
-	ti = brep.m_T[mate].m_vi[0] == vertex ? brep.PrevTrim(mate) : brep.NextTrim(mate);
+	const bool back = brep.m_T[mate].m_vi[0] == vertex;
+	ti = back ? brep.PrevTrim(mate) : brep.NextTrim(mate);
+	// At a pole the intervening trim represents a point, not an edge.
+	if (allow_pole && ti >= 0 && brep.m_T[ti].m_type == ON_BrepTrim::singular)
+	    ti = back ? brep.PrevTrim(ti) : brep.NextTrim(ti);
 	if (ti < 0)
 	    return false;
     } while (ti != start);
     return true;
+}
+
+
+static bool
+move_outer_path(ON_Brep &brep, int loop, const std::vector<int> &path)
+{
+    const int face = brep.m_L[loop].m_fi;
+    auto &other = brep.NewFace(brep.m_F[face].m_si);
+    other.m_bRev = brep.m_F[face].m_bRev;
+    copy_boolean_face_source(other, brep.m_F[face]);
+    const int split = brep.NewLoop(ON_BrepLoop::outer, other).m_loop_index;
+    auto &old = brep.m_L[loop];
+    for (int ti : path) {
+	const int slot = old.m_ti.Search(ti);
+	if (slot < 0)
+	    return false;
+	old.m_ti.Remove(slot);
+	brep.m_L[split].m_ti.Append(ti);
+	brep.m_T[ti].m_li = split;
+    }
+    return true;
+}
+
+
+// A planar remainder can consist of two lobes touching at one point.
+// Reconnect the two visits only when each lobe bounds a positive face
+// and the incident edge cycles join into a single manifold vertex.
+static void
+split_touching_outer_loops(ON_Brep &candidate, std::pair<int, int> visits, double roundoff)
+{
+    if (!(roundoff > 0.0 && roundoff < BOOLEAN_REFINED_TRIM_TOL))
+	return;
+    ON_Brep trial(candidate);
+    do {
+	const auto &a = trial.m_T[visits.first];
+	const auto &b = trial.m_T[visits.second];
+	const auto &loop = *a.Loop();
+	const auto &vertex = trial.m_V[a.m_vi[0]];
+	if (loop.m_type != ON_BrepLoop::outer || loop.Face()->LoopCount() != 1 ||
+	    !boolean_open_plane(a) ||
+	    boolean_lifted_trim_endpoint(a, false).DistanceTo(vertex.Point()) > roundoff ||
+	    boolean_lifted_trim_endpoint(b, false).DistanceTo(vertex.Point()) > roundoff)
+	    return;
+	const int first = loop.m_ti.Search(visits.first);
+	const int last = loop.m_ti.Search(visits.second);
+	if (first < 0 || last - first < 2 || loop.TrimCount() - (last - first) < 2)
+	    return;
+	const std::vector<int> path(loop.m_ti.Array() + first, loop.m_ti.Array() + last);
+	if (!move_outer_path(trial, a.m_li, path) ||
+	    boolean_loop_direction(*a.Loop()) != LOOP_DIRECTION_CCW ||
+	    boolean_loop_direction(*b.Loop()) != LOOP_DIRECTION_CCW)
+	    return;
+	std::vector<int> edges;
+	if (!boolean_corner_fan(trial, visits.first, vertex.Point(), edges, roundoff, true) ||
+	    edges.size() != static_cast<size_t>(vertex.EdgeCount()))
+	    return;
+    } while (boolean_pinched_planar_loop(trial, &visits));
+    if (validate_boolean_solid_partition(trial))
+	candidate = trial;
 }
 
 
@@ -47410,6 +47473,11 @@ separate_boolean_corner_fans(ON_Brep &candidate, double agreement = 0.0)
     ON_3dPoint a, b;
     if (!corner(visits.first, a) || !corner(visits.second, b))
 	return;
+    if (ZERO(agreement) && vertex.Point().DistanceTo(a) <= roundoff &&
+	vertex.Point().DistanceTo(b) <= roundoff) {
+	split_touching_outer_loops(candidate, visits, roundoff);
+	return;
+    }
     if (vertex.Point().DistanceTo(b) < vertex.Point().DistanceTo(a)) {
 	std::swap(a, b);
 	std::swap(visits.first, visits.second);
@@ -47712,7 +47780,6 @@ restore_planar_bridge(ON_Brep &brep)
 	return false;
     auto &edge = brep.m_E[bridge];
     const int loop = edge.Trim(0)->m_li;
-    const int face = brep.m_L[loop].m_fi;
     auto &uses = brep.m_L[loop].m_ti;
     int first = uses.Search(edge.m_ti[0]), last = uses.Search(edge.m_ti[1]);
     if (first > last)
@@ -47729,18 +47796,8 @@ restore_planar_bridge(ON_Brep &brep)
     brep.DeleteTrim(*edge.Trim(0), false);
     brep.DeleteEdge(edge, false);
 
-    auto &other = brep.NewFace(brep.m_F[face].m_si);
-    copy_boolean_face_source(other, brep.m_F[face]);
-    const int split = brep.NewLoop(ON_BrepLoop::outer, other).m_loop_index;
-    auto &old = brep.m_L[loop];
-    for (int ti : path) {
-	const int slot = old.m_ti.Search(ti);
-	if (slot < 0)
-	    return false;
-	old.m_ti.Remove(slot);
-	brep.m_L[split].m_ti.Append(ti);
-	brep.m_T[ti].m_li = split;
-    }
+    if (!move_outer_path(brep, loop, path))
+	return false;
     std::set<int> neighbors;
     if (!restore_planar_corner(brep, a, b, neighbors, roundoff) ||
 	!restore_planar_corner(brep, path.back(), path.front(), neighbors, roundoff))

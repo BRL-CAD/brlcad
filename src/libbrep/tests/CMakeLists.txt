@@ -2403,6 +2403,19 @@ add_brep_boolean_success_case(
   --ray-tolerance 0.000005 --require-interval 2.2006,-10,0.0008,0,1,0,6.535898384862,13.464101615138
 )
 
+# A rib divides the annulus between the dome and the sleeve. The
+# two lobes at each pole need separate outer loops, even though a
+# single loop visiting the pole twice also passes the volume check.
+add_brep_boolean_fixture(brep_boolean_touching_loops)
+add_brep_boolean_success_case(
+  touching_loops_joined brep_boolean_touching_loops joined.r
+  TIMEOUT_SECONDS 90
+  --require-faces 24 --require-material-match --require-trim-closure
+  --check-trim-loops --require-distinct-corners --ray-tolerance 0.000005
+  --require-interval -100,119.35,159.2,1,0,0,100,181.086373701135
+  --require-interval -100,-119.35,-159.2,1,0,0,100,181.086373701135
+)
+
 # Opposing trims on the same ruled wall can fragment into hundreds
 # of apparent crossings. A bore interrupts the shared boundary twice.
 add_brep_boolean_fixture(brep_boolean_wall_trims)
@@ -4590,6 +4603,7 @@ cmakefiles(
   brep_boolean_ellipsoid_band.asc
   brep_boolean_ellipsoid_tip.asc
   brep_boolean_ruled_overlap.asc
+  brep_boolean_touching_loops.asc
   brep_boolean_wall_trims.asc
   brep_boolean_havoc_crescent.asc
   brep_boolean_havoc_taper_cut.asc
