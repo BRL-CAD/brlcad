@@ -11,6 +11,8 @@
 
 #include "common.h"
 
+#include <string.h>
+
 #include "bu/app.h"
 #include "bu/log.h"
 #include "raytrace.h"

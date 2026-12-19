@@ -206,8 +206,8 @@ bernstein_evaluate(const fastf_t *values, int degree, fastf_t parameter,
 
 static fastf_t
 refine_bernstein_root(const fastf_t *controls, int degree, fastf_t begin,
-    fastf_t end, fastf_t begin_value, fastf_t end_value,
-    fastf_t zero_tolerance, fastf_t *work)
+    fastf_t end, fastf_t begin_value, fastf_t zero_tolerance,
+    fastf_t *work)
 {
     fastf_t parameter = 0.5 * (begin + end);
 
@@ -221,7 +221,6 @@ refine_bernstein_root(const fastf_t *controls, int degree, fastf_t begin,
 	    return parameter;
 	if (opposite_signs(begin_value, value, zero_tolerance)) {
 	    end = parameter;
-	    end_value = value;
 	} else {
 	    begin = parameter;
 	    begin_value = value;
@@ -336,8 +335,8 @@ bernstein_roots(fastf_t *roots, size_t capacity, const fastf_t *controls,
 	if (changes == 1 && opposite_signs(values[0], values[degree],
 		zero_tolerance)) {
 	    const fastf_t parameter = refine_bernstein_root(controls, degree,
-		node.begin, node.end, values[0], values[degree],
-		zero_tolerance, evaluate_work);
+		node.begin, node.end, values[0], zero_tolerance,
+		evaluate_work);
 	    if (store_root(roots, &root_count, capacity, parameter)) {
 		root_count = capacity + 1;
 		break;
