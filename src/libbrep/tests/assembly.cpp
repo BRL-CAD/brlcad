@@ -18,6 +18,7 @@
 #include "brep.h"
 #include "../boolean_assembly.h"
 #include "../boolean_topology.h"
+#include "../brep_defines.h"
 
 
 namespace {
@@ -301,8 +302,8 @@ add_planar_loop(ON_Brep &brep, const ON_2dPoint *points, ON_BrepFace &face,
 
 template <size_t N>
 bool
-make_planar_pair(ON_Brep &brep, const ON_2dPoint (&points)[N],
-    std::initializer_list<int> first, std::initializer_list<int> second)
+make_planar_faces(ON_Brep &brep, const ON_2dPoint (&points)[N],
+    std::initializer_list<int> first, std::initializer_list<int> second = {})
 {
     for (const auto &p : points)
 	brep.NewVertex(ON_3dPoint(p), 0.0);
@@ -312,10 +313,29 @@ make_planar_pair(ON_Brep &brep, const ON_2dPoint (&points)[N],
 	    return false;
     const int si = brep.AddSurface(plane.DuplicateSurface());
     add_planar_loop(brep, points, brep.NewFace(si), ON_BrepLoop::outer, first);
-    add_planar_loop(brep, points, brep.NewFace(si), ON_BrepLoop::outer, second);
+    if (second.size())
+	add_planar_loop(brep, points, brep.NewFace(si), ON_BrepLoop::outer, second);
     brep.SetTrimIsoFlags();
     brep.SetTrimBoundingBoxes(false);
     return brep.IsValid();
+}
+
+
+// Before the two neighboring walls are partitioned at the tip, the
+// only close match for either long edge is the other side of the cap.
+bool
+test_narrow_cap()
+{
+    ON_Brep brep;
+    const double width = 0.5 * INTERSECTION_TOL;
+    const ON_2dPoint points[] = {
+	ON_2dPoint(0, 0), ON_2dPoint(1, 0), ON_2dPoint(0, width)
+    };
+    if (!make_planar_faces(brep, points, {0, 1, 2}))
+	return false;
+    brep_assembly_result report;
+    return brep_stitch_oriented_edges(brep, INTERSECTION_TOL, &report) == 0 &&
+	report.remaining_naked_edges == 3 && brep.IsValid();
 }
 
 
@@ -330,7 +350,7 @@ test_connector_orientation()
 	ON_2dPoint(0.25, 0.5), ON_2dPoint(0, 0.5 + offset),
 	ON_2dPoint(0, 0.5 - offset), ON_2dPoint(1, 0.5)
     };
-    if (!make_planar_pair(brep, points, {0, 2, 3}, {0, 1, 2, 3}))
+    if (!make_planar_faces(brep, points, {0, 2, 3}, {0, 1, 2, 3}))
 	return false;
     brep_assembly_result report;
     if (brep_stitch_naked_edges(brep, BN_TOL_DIST, &report) != 3 ||
@@ -361,7 +381,7 @@ test_clipped_corner(double setback, bool expect_closed)
 	ON_2dPoint(0, 0), ON_2dPoint(1, 0), ON_2dPoint(1, 1),
 	ON_2dPoint(0, 1), ON_2dPoint(0, setback), ON_2dPoint(setback, 0)
     };
-    if (!make_planar_pair(brep, points, {0, 1, 2, 3}, {4, 5, 1, 2, 3}))
+    if (!make_planar_faces(brep, points, {0, 1, 2, 3}, {4, 5, 1, 2, 3}))
 	return false;
     const int before = brep.m_E.Count();
     brep_assembly_result report;
@@ -544,6 +564,8 @@ main(int UNUSED(argc), char **argv)
 	return 21;
     if (!test_folded_boundary(BoundaryCase::WEDGE))
 	return 22;
+    if (!test_narrow_cap())
+	return 27;
     if (!test_curve_matching())
 	return 15;
     if (!test_curve_ball_certificate())

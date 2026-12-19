@@ -916,6 +916,14 @@ boolean_pinched_planar_loop(const ON_Brep &brep, std::pair<int, int> *visits = n
 }
 
 
+static inline bool
+boolean_open_plane(const ON_BrepTrim &trim)
+{
+    const ON_Surface *surface = trim.SurfaceOf();
+    return surface && !surface->IsClosed(0) && !surface->IsClosed(1) && surface->IsPlanar();
+}
+
+
 static inline int
 boolean_doubled_planar_edge(const ON_Brep &brep)
 {
@@ -930,8 +938,7 @@ boolean_doubled_planar_edge(const ON_Brep &brep)
 	if (brep.m_T[a].m_li != brep.m_T[b].m_li ||
 	    (brep.NextTrim(a) != b && brep.NextTrim(b) != a))
 	    continue;
-	const ON_Surface *surface = brep.m_T[a].SurfaceOf();
-	if (surface && !surface->IsClosed(0) && !surface->IsClosed(1) && surface->IsPlanar())
+	if (boolean_open_plane(brep.m_T[a]))
 	    return i;
     }
     return -1;

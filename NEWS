@@ -13,6 +13,7 @@ changes made.  See document footer for additional details.
 --- 202X-XX-XX  Release 7.48.0                                     ---
 ----------------------------------------------------------------------
 
+* preserved narrow triangular faces in B-Rep stitching - Cliff Yapp
 * kept both sides of B-Rep cuts across existing notches - Cliff Yapp
 * fixed B-Rep cuts from rim corners to holes - Cliff Yapp
 * grouped matching wall inserts during B-Rep conversion - Cliff Yapp

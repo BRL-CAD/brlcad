@@ -1284,6 +1284,27 @@ select_anchored_intervals(const ON_Brep &brep, const std::vector<edge_match> &ma
 }
 
 
+// With all three sides open, sewing two sides of a planar triangle
+// together consumes the cap before the neighboring walls can be split
+// at its tip. An attached third side can instead mark a fold left by
+// an earlier join. Leave that case to the existing fold repair.
+static bool
+unattached_planar_triangle(const ON_BrepTrim &a, const ON_BrepTrim &b)
+{
+    if (a.m_li != b.m_li)
+	return false;
+    const auto *loop = a.Loop();
+    if (!loop || loop->TrimCount() != 3)
+	return false;
+    for (int i = 0; i < loop->TrimCount(); ++i) {
+	const auto *edge = loop->Trim(i)->Edge();
+	if (!edge || edge->TrimCount() != 1)
+	    return false;
+    }
+    return boolean_open_plane(a);
+}
+
+
 static int
 stitch_naked_edges(ON_Brep &brep, double tolerance,
 	brep_assembly_result *result, bool preserve_orientation)
@@ -1343,6 +1364,8 @@ stitch_naked_edges(ON_Brep &brep, double tolerance,
 		const ON_BrepTrim *a = brep.m_E[first].Trim(0);
 		const ON_BrepTrim *b = brep.m_E[second].Trim(0);
 		if (!a || !b || !boolean_opposite_trim_senses(*a, *b, reversed))
+		    continue;
+		if (unattached_planar_triangle(*a, *b))
 		    continue;
 	    }
 	    const double endpoint_deviation = edge_match_endpoint_deviation(
