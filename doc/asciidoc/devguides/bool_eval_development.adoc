@@ -983,6 +983,10 @@ The intervening `trim_band` row records the model distance used to check ray hit
 It can tighten to the containment clearance when the initial and between-trim samples both project inside the same face and their oriented normals indicate the same side.
 An initial edge contact alone gives no such confirmation.
 
+For surface contacts, the `orientation` sample identifies the point where the evaluator compares the two face normals.
+A `coplanar_peer` row identifies the trimmed face retained from the interior test. A `near_peer` row identifies a face found by a new proximity search.
+Compare the peer and projection distance with the earlier `interior` row when two walls meet inside the search tolerance.
+
 An `exterior` row followed by an `edge` row means that a nearby model edge caused the classifier to treat the point as a surface contact.
 The trim and edge numbers are local to the peer operand.
 Compare `distance` with `tolerance` on each row.

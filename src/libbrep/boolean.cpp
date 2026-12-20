@@ -6612,6 +6612,38 @@ transfer_wall_cut(const BooleanBoundarySection &target, const ON_BrepTrim &sourc
 }
 
 
+// A short section across the material between an outer rim and a
+// hole can be resolved even on a curved support. Require transverse
+// attachments in the chart and verify both lifts in model space.
+static bool
+crosses_between_loops(const ON_Curve &chart, const ON_Interval &model_domain,
+    const ON_Interval &part, const ON_ClassArray<ON_SimpleArray<ON_Curve *> > &loops,
+    const ON_Surface *surface)
+{
+    ON_Interval interval;
+    if (loops.Count() < 2 || !surface ||
+	!map_normalized_interval(part, model_domain, chart.Domain(), interval))
+	return false;
+    std::unique_ptr<ON_Curve> cut(boolean_trim_exact_domain(chart, interval));
+    if (!cut)
+	return false;
+    int rim[2] = {-1, -1};
+    for (int end : {0, 1}) {
+	for (int i = 0; i < loops.Count(); ++i) {
+	    BooleanBoundaryEndpointHit hit;
+	    if (!boolean_find_exact_boundary_endpoint_hit(cut.get(), cut->Domain()[end],
+		    loops[i], ON_ZERO_TOLERANCE, hit) ||
+		!boolean_rim_hit_agrees(*cut, loops[i], *surface, hit, BOOLEAN_REFINED_TRIM_TOL))
+		continue;
+	    if (rim[end] >= 0)
+		return false;
+	    rim[end] = i;
+	}
+    }
+    return (rim[0] == 0 && rim[1] > 0) || (rim[1] == 0 && rim[0] > 0);
+}
+
+
 static void
 get_subcurves_inside_faces(
     ON_ClassArray<SharedSSICurve> &cuts,
@@ -7131,7 +7163,11 @@ get_subcurves_inside_faces(
 	    }
 	    if (chord.Length() <= tolerance ||
 		(!boolean_crosses_strip(brep1->m_F[face_i1], chord, tolerance) &&
-		 !boolean_crosses_strip(brep2->m_F[face_i2], chord, tolerance))) {
+		 !boolean_crosses_strip(brep2->m_F[face_i2], chord, tolerance) &&
+		 !crosses_between_loops(*event->m_curveA, model.Domain(), common_interval,
+		     face1_loops, brep1->m_F[face_i1].SurfaceOf()) &&
+		 !crosses_between_loops(*event->m_curveB, model.Domain(), common_interval,
+		     face2_loops, brep2->m_F[face_i2].SurfaceOf()))) {
 		trace_model(chord.Length() <= tolerance ? "short" : "graze", &common_interval, 1, tolerance);
 		continue;
 	    }
@@ -12040,6 +12076,16 @@ extract_planar_chords(ON_ClassArray<LinkedCurve> &chords,
 }
 
 
+static void
+join_common_vertices(ON_ClassArray<LinkedCurve> &curves, const TrimmedFace &face,
+    double roundoff, const ON_Brep *brep1, const ON_Brep *brep2)
+{
+    while (link_one_unique_pair(curves, face, roundoff, brep1, brep2, SectionJoin::CommonVertex)) {
+	// Recompute neighbors after each join.
+    }
+}
+
+
 // A crossing can turn at a shared vertex. Joining a nearby end
 // first can consume that vertex and lead back along the same cut.
 // Commit to the common vertices only when they account for every
@@ -12073,9 +12119,7 @@ extract_planar_crossings(ON_ClassArray<LinkedCurve> &out, ON_ClassArray<LinkedCu
 	return;
 
     ON_ClassArray<LinkedCurve> joined(curves);
-    while (link_one_unique_pair(joined, face, roundoff, brep1, brep2, SectionJoin::CommonVertex)) {
-	// Recompute neighbors after each join.
-    }
+    join_common_vertices(joined, face, roundoff, brep1, brep2);
     std::vector<int> crossings;
     for (int i = 0; i < joined.Count(); ++i) {
 	if (!joined[i].m_ssi_curves.Count() || joined[i].IsClosed())
@@ -12089,6 +12133,79 @@ extract_planar_crossings(ON_ClassArray<LinkedCurve> &out, ON_ClassArray<LinkedCu
     for (int i : crossings)
 	take(joined[i]);
     curves = joined;
+}
+
+
+// Two nearby ends on the same trim can bound a strip of material.
+// Join only common vertices first. If all remaining ends attach to
+// the rim in noninterleaving pairs, the rim supplies the short sides
+// of the strip and no connector should consume them.
+static bool
+separate_rim_crossings(ON_ClassArray<LinkedCurve> &out,
+    const ON_ClassArray<LinkedCurve> &curves, const TrimmedFace &face,
+    double roundoff, const ON_Brep *brep1, const ON_Brep *brep2)
+{
+    ON_ClassArray<LinkedCurve> joined(curves);
+    join_common_vertices(joined, face, roundoff, brep1, brep2);
+    const auto &rim = face.m_outerloop;
+    const ON_Surface *surface = face.m_face->SurfaceOf();
+    using Position = std::pair<int, double>;
+    std::vector<Position> ends;
+    bool narrow = false;
+    for (int i = 0; i < joined.Count(); ++i) {
+	auto &parts = joined[i].m_ssi_curves;
+	if (!parts.Count())
+	    continue;
+	if (joined[i].IsClosed())
+	    return false;
+	for (int end : {0, 1}) {
+	    ON_Curve *cut = parts[end ? parts.Count() - 1 : 0].m_curve;
+	    if (!cut)
+		return false;
+	    const double t = cut->Domain()[end];
+	    BooleanBoundaryEndpointHit hit;
+	    if (!boolean_find_exact_boundary_endpoint_hit(cut, t, rim, ON_ZERO_TOLERANCE, hit)) {
+		double uv_tol, parameter_tol;
+		if (!get_face_boundary_curve_tolerances(surface, cut, uv_tol, parameter_tol) ||
+		    !boolean_find_near_boundary_endpoint_hit(cut, t, rim, surface, uv_tol, hit) ||
+		    !boolean_rim_hit_agrees(*cut, rim, *surface, hit, boolean_ssi_tolerance) ||
+		    !(end ? cut->SetEndPoint(hit.m_point) : cut->SetStartPoint(hit.m_point)))
+		    return false;
+	    } else if (!boolean_rim_hit_agrees(*cut, rim, *surface, hit, BOOLEAN_REFINED_TRIM_TOL))
+		return false;
+	    const int side = hit.m_boundary_curve_index;
+	    if (end && ends.back().first == side)
+		return false;
+	    for (const auto &other : ends) {
+		if (other.first != side)
+		    continue;
+		const double gap = boolean_surface_point_at(surface, hit.m_point).DistanceTo(
+		    boolean_surface_point_at(surface, rim[side]->PointAt(other.second)));
+		if (!(gap > 2.0 * BOOLEAN_REFINED_TRIM_TOL))
+		    return false;
+		if (gap < INTERSECTION_TOL)
+		    narrow = true;
+	    }
+	    ends.emplace_back(side, hit.m_boundary_parameter);
+	}
+	const auto &a = ends[ends.size() - 2];
+	const auto &b = ends.back();
+	const auto between = [&](const Position &p) {
+	    return std::min(a, b) < p && p < std::max(a, b);
+	};
+	for (size_t j = 0; j + 2 < ends.size(); j += 2)
+	    if (between(ends[j]) != between(ends[j + 1]))
+		return false;
+    }
+    if (!narrow)
+	return false;
+    for (int i = 0; i < joined.Count(); ++i) {
+	if (!joined[i].m_ssi_curves.Count())
+	    continue;
+	joined[i].m_ends = SectionEnds::DistinctSides;
+	out.Append(joined[i]);
+    }
+    return true;
 }
 
 
@@ -12113,6 +12230,11 @@ link_curves(
     ON_ClassArray<LinkedCurve> out;
     if (surface && tmp.Count() > 1 && boolean_arc_tolerance < INTERSECTION_TOL)
 	extract_planar_chords(out, tmp, *face, roundoff);
+
+    if (surface && rim && tmp.Count() > 1 && !out.Count() &&
+	boolean_ssi_tolerance < INTERSECTION_TOL &&
+	separate_rim_crossings(out, tmp, *face, roundoff, brep1, brep2))
+	return out;
 
     // Try separate crossings before linking across a narrow corner.
     // Split the shorter chord first so the corner retains its own
@@ -12185,6 +12307,13 @@ link_curves(
 		tmp[i].PointAtStart().DistanceTo(tmp[i].PointAtEnd()) < INTERSECTION_TOL &&
 		can_bridge(tmp[i].PointAtEnd(), tmp[i].PointAtStart()))
 	    {
+		// Closing a cut between different loops retraces the cut
+		// and prevents it from participating in a boundary cycle.
+		BooleanInnerLoopEndpoint outer, other;
+		if (face && !face->m_innerloop.empty() && boolean_ssi_tolerance < INTERSECTION_TOL &&
+		    outer_cut_endpoints(tmp[i], face, ON_ZERO_TOLERANCE, outer, other) &&
+		    !other.m_on_outer_loop)
+		    continue;
 		tmp[i].Append(SSICurve(new ON_LineCurve(tmp[i].PointAtEnd(), tmp[i].PointAtStart())));
 	    }
 
@@ -20556,6 +20685,68 @@ tapered_section_bridges(const ON_ClassArray<SSICurve> &parts, const ON_Surface &
 }
 
 
+// When a split connects an outer rim to a hole, opposite uses of a
+// shared input edge can end up in one walk. On a nonperiodic chart
+// they separate two lobes. Remove only complete, opposite uses and
+// only when both remaining walks close independently.
+static void
+separate_shared_rim(ON_SimpleArray<TrimmedFace *> &pieces, int index)
+{
+    const auto *face = pieces[index]->m_face;
+    const auto *surface = face->SurfaceOf();
+    if (!surface || surface->IsClosed(0) || surface->IsClosed(1) ||
+	!pieces[index]->m_innerloop.empty())
+	return;
+    const auto &loop = pieces[index]->m_outerloop;
+    const auto lobe = [&](int from, int to) -> std::unique_ptr<TrimmedFace> {
+	std::unique_ptr<TrimmedFace> piece(new TrimmedFace);
+	piece->m_face = face;
+	auto &path = piece->m_outerloop;
+	for (int i = (from + 1) % loop.Count(); i != to; i = (i + 1) % loop.Count()) {
+	    ON_Curve *copy = loop[i]->DuplicateCurve();
+	    if (!copy)
+		return nullptr;
+	    path.Append(copy);
+	}
+	if (path.Count() < 2)
+	    return nullptr;
+	const ON_3dPoint start = path[0]->PointAtStart();
+	const ON_3dPoint end = (*path.Last())->PointAtEnd();
+	if (!loop_gap_is_surface_small(start, end, INTERSECTION_TOL, surface, INTERSECTION_TOL) ||
+	    (!(*path.Last())->SetEndPoint(start) && !path[0]->SetStartPoint(end)) ||
+	    !is_loop_valid(path, ON_ZERO_TOLERANCE) ||
+	    boolean_loop_direction(path) != LOOP_DIRECTION_CCW)
+	    return nullptr;
+	return piece;
+    };
+    std::map<int, int> seen;
+    for (int i = 0; i < loop.Count(); ++i) {
+	const auto *data = BooleanSectionData::Get(*loop[i]);
+	if (!data || !data->source || !data->span.IsIncreasing() ||
+	    data->span.Min() > 0.0 || data->span.Max() < 1.0)
+	    continue;
+	const auto *trim = data->source;
+	if (trim->Face() != face || !trim->Edge() || trim->Edge()->TrimCount() != 2)
+	    continue;
+	const auto entry = seen.emplace(trim->m_ei, i);
+	if (entry.second)
+	    continue;
+	const int j = entry.first->second;
+	const auto *other = BooleanSectionData::Get(*loop[j])->source;
+	if (other->m_li == trim->m_li || other->m_bRev3d == trim->m_bRev3d)
+	    continue;
+	auto first = lobe(j, i);
+	auto second = lobe(i, j);
+	if (!first || !second)
+	    continue;
+	delete pieces[index];
+	pieces[index] = first.release();
+	pieces.Append(second.release());
+	return;
+    }
+}
+
+
 // It might be worth investigating the following approach to building a set of faces from the splitting
 // in order to achieve robustness in the final result:
 //
@@ -20806,6 +20997,11 @@ split_trimmed_face(
 	for (size_t j = 0; j < out[i]->m_innerloop.size(); ++j) {
 	    close_small_gaps(out[i]->m_innerloop[j]);
 	}
+    }
+
+    if (!orig_face->m_innerloop.empty()) {
+	for (int i = 0; i < out.Count(); ++i)
+	    separate_shared_rim(out, i);
     }
 
     // Curve dumps can contain tens of thousands of control points.  Keep the
@@ -31224,8 +31420,19 @@ categorize_trimmed_faces(
 		    ON_2dPoint brep_pt2d = ON_2dPoint::UnsetPoint;
 		    const ON_Surface *brep_surf = NULL;
 		    const ON_BrepFace *brep_face = NULL;
-		    bool found = false;
-		    for (int fi = 0; fi < another_brep->m_F.Count(); ++fi) {
+		    // A wider proximity search may hit a transverse face
+		    // before the coplanar interior already found at this point.
+		    const bool use_interior = operation == BOOLEAN_UNION && interior.face &&
+			interior.point.DistanceTo(face_pt3d) <= boolean_classification_tolerance &&
+			planar_surfaces_are_coplanar(splitted[j]->m_face->SurfaceOf(),
+			    interior.face->SurfaceOf(), ON_ZERO_TOLERANCE);
+		    bool found = use_interior;
+		    if (found) {
+			brep_face = interior.face;
+			brep_surf = brep_face->SurfaceOf();
+			brep_pt2d = interior.uv;
+		    }
+		    for (int fi = 0; !found && fi < another_brep->m_F.Count(); ++fi) {
 			const ON_BrepFace &face = another_brep->m_F[fi];
 			brep_surf = face.SurfaceOf();
 			ON_ClassArray<ON_PX_EVENT> px_event;
@@ -31261,6 +31468,14 @@ categorize_trimmed_faces(
 			    break;
 		    }
 		    if (found) {
+			if (DebugPlot::current) {
+			    const double tolerance = use_interior ?
+				boolean_classification_tolerance : INTERSECTION_TOL;
+			    const ON_3dPoint peer = brep_surf->PointAt(brep_pt2d.x, brep_pt2d.y);
+			    plot_classification_probe("orientation", face_pt3d, tolerance);
+			    plot_classification_probe(use_interior ? "coplanar_peer" : "near_peer",
+				face_pt3d, tolerance, brep_face->m_face_index, peer.DistanceTo(face_pt3d));
+			}
 			/* Compare oriented face normals, not merely the underlying
 			 * surface parameterizations.  A cavity face and the solid that
 			 * fills it have coincident surfaces but opposite material-side
@@ -49092,11 +49307,12 @@ BooleanAssembly::Build(ON_Brep *evaluated_brep, BooleanTrimmedFaces &trimmed,
 	recover_partial_cap(*evaluated_brep, *brep1, *brep2, shared_curves);
     if (operation == BOOLEAN_UNION && !evaluated_brep->IsSolid())
 	resolve_boolean_split_lifts(*evaluated_brep);
-    // When revisiting a displaced corner, partition repair can give
-    // the last two fragments common vertices. Recheck their overlap
-    // and trim senses here. In a first pass, nearby but distinct
-    // rims also leave two edges and need a finer section instead.
-    if (boolean_preserve_trim_clearance && !evaluated_brep->IsSolid() &&
+    // After refinement, partition repair can give the last two
+    // fragments common vertices. Recheck their overlap and trim
+    // senses. On the first pass, nearby but distinct rims also
+    // leave two edges and need a finer section instead.
+    if ((boolean_preserve_trim_clearance || (operation == BOOLEAN_UNION &&
+	    boolean_ssi_tolerance < INTERSECTION_TOL)) && !evaluated_brep->IsSolid() &&
 	boolean_naked_edge_count(evaluated_brep) == 2 && !merge_edges())
 	return BREP_BOOLEAN_INDETERMINATE;
     if (!evaluated_brep->IsSolid()) {
