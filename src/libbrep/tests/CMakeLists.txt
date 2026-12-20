@@ -1491,6 +1491,14 @@ foreach(order forward reverse)
     --require-faces 27 --require-trim-closure --check-trim-loops
     --require-material-match --ray-tolerance 0.000005
   )
+  # The two returns at the crossing locate their common tip about
+  # 0.00019 mm apart. An approximate union also matches the rays.
+  add_brep_boolean_success_case(
+    brep_boolean_wall_crossing_${order} brep_boolean_wall_cut crossing_${order}.r
+    --require-faces 12 --max-trim-gap 0.000005 --check-trim-loops
+    --require-distinct-corners --require-connected-fans
+    --require-material-match --ray-tolerance 0.000005
+  )
 endforeach()
 
 # A short cut at the rim bounds two tapering faces. On the longer
