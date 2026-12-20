@@ -1265,6 +1265,25 @@ add_brep_boolean_success_case(
   --require-material-match --ray-tolerance 0.000005
 )
 
+# A cap cut lands close to the midpoint knot of a circular rim.
+# Splitting the rim at that knot leaves a gap of 0.00000627 mm
+# in the loop. Both intersection orders must use the original cut.
+add_brep_boolean_fixture(brep_boolean_annular_rim_knot)
+foreach(component cut reverse)
+  brlcad_add_test(
+    NAME brep_corpus_brep_boolean_annular_rim_knot_${component}
+    COMMAND test_brep_corpus
+      --database ${CMAKE_CURRENT_BINARY_DIR}/brep_boolean_annular_rim_knot.g
+      --component ${component}.r
+      --output ${CMAKE_CURRENT_BINARY_DIR}/brep_boolean_annular_rim_knot_${component}.csv
+      --rays 65536 --ray-tolerance 0.000005 --timeout-ms 120000
+      --require-semantic-pass --require-fidelity exact --require-faces 6
+      --require-trim-closure --require-material-match --check-trim-loops
+      --require-distinct-corners --require-connected-fans
+  )
+  set_tests_properties(brep_corpus_brep_boolean_annular_rim_knot_${component} PROPERTIES TIMEOUT 135)
+endforeach()
+
 # The finest split either collapsed a corner or left an open edge.
 # Falling back to the coarse clip then lost a 0.00162 mm return.
 add_brep_boolean_fixture(brep_boolean_clip_return)
@@ -4779,6 +4798,7 @@ cmakefiles(
   brep_boolean_strip_tip.asc
   brep_boolean_strip_winding.asc
   brep_boolean_windshield.asc
+  brep_boolean_annular_rim_knot.asc
   brep_boolean_clip_return.asc
   brep_boolean_tapered_notch.asc
   brep_boolean_wall_junction.asc

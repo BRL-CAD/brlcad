@@ -10779,9 +10779,9 @@ boolean_append_loop_path(
 	return false;
     }
 
-    // The hits have already been located in the surface chart. Curve
-    // parameters have independent units. Even a very small parameter
-    // interval can span the entire wall between two cuts.
+    // Split can move a cut onto a nearby knot. A shared rim hit must
+    // retain its actual parameter so the next section starts at the
+    // same point. Trim preserves the requested interval at such knots.
     const auto append_piece = [&path](const ON_Curve *curve, double first, double second) -> bool
     {
 	const ON_Interval span(first, second);
@@ -10789,27 +10789,13 @@ boolean_append_loop_path(
 	    return false;
 	if (span.IsSingleton())
 	    return true;
-
-	std::unique_ptr<ON_Curve> piece;
-	ON_Interval domain = curve->Domain();
-	domain.MakeIncreasing();
-	if (!domain.IsIncreasing() || !domain.Includes(first) ||
-	    !domain.Includes(second))
-	{
+	const ON_Interval domain = curve->Domain();
+	if (!domain.IsIncreasing() || !domain.Includes(span))
 	    return false;
-	}
-	if (first <= domain.Min() && second >= domain.Max()) {
-	    piece.reset(curve->DuplicateCurve());
-	} else {
-	    try {
-		piece.reset(boolean_trim_interval(curve, first, second));
-	    } catch (InvalidInterval &) {
-		return false;
-	    }
-	}
-	if (!piece || !piece->IsValid()) {
+	std::unique_ptr<ON_Curve> piece(boolean_trim_with_provenance(curve,
+	    boolean_trim_exact_domain(*curve, span)));
+	if (!piece)
 	    return false;
-	}
 	path.Append(SSICurve(piece.release()));
 	return true;
     };
