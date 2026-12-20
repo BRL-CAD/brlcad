@@ -13,6 +13,7 @@ changes made.  See document footer for additional details.
 --- 202X-XX-XX  Release 7.48.0                                     ---
 ----------------------------------------------------------------------
 
+* fixed B-Rep joins at collapsed triangular caps - Cliff Yapp
 * preserved short cuts at narrow B-Rep wall returns - Cliff Yapp
 * fixed B-Rep unions of shells with shared recesses - Cliff Yapp
 * preserved separate corners at crossing B-Rep edges - Cliff Yapp

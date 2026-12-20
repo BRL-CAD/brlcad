@@ -1288,20 +1288,55 @@ select_anchored_intervals(const ON_Brep &brep, const std::vector<edge_match> &ma
 // together consumes the cap before the neighboring walls can be split
 // at its tip. An attached third side can instead mark a fold left by
 // an earlier join. Leave that case to the existing fold repair.
-static bool
-unattached_planar_triangle(const ON_BrepTrim &a, const ON_BrepTrim &b)
+static const ON_BrepEdge *
+open_triangle_base(const ON_BrepTrim &a, const ON_BrepTrim &b)
 {
     if (a.m_li != b.m_li)
-	return false;
+	return nullptr;
     const auto *loop = a.Loop();
-    if (!loop || loop->TrimCount() != 3)
-	return false;
+    if (!loop || loop->TrimCount() != 3 || !boolean_open_plane(a))
+	return nullptr;
+    const ON_BrepEdge *base = nullptr;
     for (int i = 0; i < loop->TrimCount(); ++i) {
 	const auto *edge = loop->Trim(i)->Edge();
 	if (!edge || edge->TrimCount() != 1)
-	    return false;
+	    return nullptr;
+	if (edge != a.Edge() && edge != b.Edge())
+	    base = edge;
     }
-    return boolean_open_plane(a);
+    return base;
+}
+
+
+// If another join independently identified the ends of the base,
+// collapsing it would leave two coincident sides on a planar face.
+// Cancel the isolated cap only when no side has another possible mate.
+static void
+cancel_collapsed_cap(ON_Brep &brep, int index, const std::vector<int> &match_counts,
+    double tolerance)
+{
+    const auto &base = brep.m_E[index];
+    if (base.m_edge_index != index || base.TrimCount() != 1 ||
+	base.m_vi[0] != base.m_vi[1] || match_counts[index])
+	return;
+    const auto *trim = base.Trim(0);
+    auto *face = trim->Face();
+    if (!face || face->LoopCount() != 1)
+	return;
+    const auto *a = brep.Trim(brep.PrevTrim(trim->m_trim_index));
+    const auto *b = brep.Trim(brep.NextTrim(trim->m_trim_index));
+    if (!a || !b || open_triangle_base(*a, *b) != &base ||
+	match_counts[a->m_ei] || match_counts[b->m_ei] ||
+	a->m_vi[0] != b->m_vi[1] || a->m_vi[0] == base.m_vi[0])
+	return;
+    // Curved sides can still bound a lens after the base collapses.
+    for (const auto *side : {a, b}) {
+	const auto &edge = *side->Edge();
+	if (!edge.IsLinear(edge_coordinate_roundoff_floor(edge)))
+	    return;
+    }
+    if (brep_curve_locus_within_ball(base, brep.m_V[base.m_vi[0]].Point(), tolerance))
+	brep.DeleteFace(*face, true);
 }
 
 
@@ -1320,6 +1355,7 @@ stitch_naked_edges(ON_Brep &brep, double tolerance,
 
     std::vector<int> match_counts(brep.m_E.Count(), 0);
     std::vector<ON_BoundingBox> edge_boxes(brep.m_E.Count());
+    std::vector<int> open_bases;
     std::vector<edge_match> matches;
     ON_RTree edge_tree(report.input_naked_edges);
     for (int first = 0; first < brep.m_E.Count(); ++first) {
@@ -1365,8 +1401,11 @@ stitch_naked_edges(ON_Brep &brep, double tolerance,
 		const ON_BrepTrim *b = brep.m_E[second].Trim(0);
 		if (!a || !b || !boolean_opposite_trim_senses(*a, *b, reversed))
 		    continue;
-		if (unattached_planar_triangle(*a, *b))
+		if (const auto *base = open_triangle_base(*a, *b)) {
+		    if (base->m_vi[0] != base->m_vi[1])
+			open_bases.push_back(base->m_edge_index);
 		    continue;
+		}
 	    }
 	    const double endpoint_deviation = edge_match_endpoint_deviation(
 		brep.m_E[first], brep.m_E[second], reversed);
@@ -1517,6 +1556,8 @@ stitch_naked_edges(ON_Brep &brep, double tolerance,
 
     int collapsed_edges = 0;
     if (report.merged_edges > 0) {
+	for (int base : open_bases)
+	    cancel_collapsed_cap(stitched, base, match_counts, tolerance);
 	collapsed_edges = collapse_stitch_self_edges(stitched,
 	    distinct_endpoints, tolerance, &report.error);
 	if (collapsed_edges < 0)

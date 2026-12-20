@@ -339,6 +339,33 @@ test_narrow_cap()
 }
 
 
+// The two neighboring faces bring the ends of the short base to
+// one vertex. Only then can the long sides cancel one another.
+bool
+test_collapsed_cap()
+{
+    ON_Brep brep;
+    const double width = 0.5 * INTERSECTION_TOL;
+    const ON_2dPoint points[] = {
+	ON_2dPoint(0.5, 0.5), ON_2dPoint(1, 0.5), ON_2dPoint(0.5, 0.5 + width),
+	ON_2dPoint(0, 0.5), ON_2dPoint(0, 1), ON_2dPoint(0, 0)
+    };
+    if (!make_planar_faces(brep, points, {0, 1, 2}, {3, 0, 4}))
+	return false;
+    add_planar_loop(brep, points, brep.NewFace(0), ON_BrepLoop::outer, {2, 3, 5});
+    brep.SetTrimIsoFlags();
+    brep.SetTrimBoundingBoxes(false);
+    if (!brep.IsValid())
+	return false;
+    brep_assembly_result report;
+    const int merged = brep_stitch_oriented_edges(brep, INTERSECTION_TOL, &report);
+    brep.SetTrimIsoFlags();
+    brep.SetVertexTolerances(true);
+    return merged == 1 && report.remaining_naked_edges == 4 && brep.m_F.Count() == 2 &&
+	brep_set_edge_endpoint_tolerances(brep, INTERSECTION_TOL) && brep.IsValid();
+}
+
+
 // One end of a short connector lies above the base of the triangle,
 // the other below. Keeping the upper end reverses the narrow face.
 bool
@@ -564,6 +591,8 @@ main(int UNUSED(argc), char **argv)
 	return 21;
     if (!test_folded_boundary(BoundaryCase::WEDGE))
 	return 22;
+    if (!test_collapsed_cap())
+	return 28;
     if (!test_narrow_cap())
 	return 27;
     if (!test_curve_matching())
