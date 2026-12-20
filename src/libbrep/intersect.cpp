@@ -6644,6 +6644,8 @@ affine_planar_surface_line_interval(
     const AffinePlanarSurface &surface,
     const ON_Line &line,
     double parameter_tolerance,
+    const ON_Interval *u_domain,
+    const ON_Interval *v_domain,
     bool &has_interval,
     double &minimum,
     double &maximum)
@@ -6659,12 +6661,19 @@ affine_planar_surface_line_interval(
     minimum = -DBL_MAX;
     maximum = DBL_MAX;
     const ON_2dVector line_direction = line_end - line_start;
-    const ON_Interval domains[2] = {surface.m_u_domain, surface.m_v_domain};
+    ON_Interval domains[2] = {surface.m_u_domain, surface.m_v_domain};
+    const ON_Interval *restrictions[2] = {u_domain, v_domain};
     const double coordinates[2] = {line_start.x, line_start.y};
     const double directions[2] = {line_direction.x, line_direction.y};
     for (int coordinate_index = 0; coordinate_index < 2;
 	 ++coordinate_index)
     {
+	if (restrictions[coordinate_index]) {
+	    if (!restrictions[coordinate_index]->IsIncreasing())
+		return false;
+	    if (!domains[coordinate_index].Intersection(*restrictions[coordinate_index]))
+		return true;
+	}
 	// Only a parallel line needs a tolerance for deciding which side of
 	// a boundary it lies on.  Extending a transverse cut beyond the
 	// patch moves the endpoints when its UV curves are clipped later.
@@ -6712,17 +6721,24 @@ append_affine_planar_ssi_event(
     double isect_tol,
     double overlap_tol,
     double isect_tolA,
-    double isect_tolB)
+    double isect_tolB,
+    const ON_Interval *surfaceA_udomain,
+    const ON_Interval *surfaceA_vdomain,
+    const ON_Interval *surfaceB_udomain,
+    const ON_Interval *surfaceB_vdomain)
 {
     AffinePlanarSurface affineA, affineB;
     ON_Plane planeA, planeB;
-    if (!affine_planar_surface_mapping(surfA, affineA) ||
-	!affine_planar_surface_mapping(surfB, affineB) ||
+    double errorA, errorB;
+    const double allowance = std::max(ON_ZERO_TOLERANCE, isect_tol);
+    if (!affine_planar_surface_mapping(surfA, affineA, allowance, &errorA) ||
+	!affine_planar_surface_mapping(surfB, affineB, allowance, &errorB) ||
 	!surfA->IsPlanar(&planeA) || !surfB->IsPlanar(&planeB))
     {
 	return false;
     }
 
+    const bool affine = errorA <= ON_ZERO_TOLERANCE && errorB <= ON_ZERO_TOLERANCE;
     ON_Line line;
     if (!ON_Intersect(planeA, planeB, line)) {
 	return false;
@@ -6764,20 +6780,20 @@ append_affine_planar_ssi_event(
     double minimumB = 0.0;
     double maximumB = 0.0;
     if (!affine_planar_surface_line_interval(affineA, line, isect_tolA,
-	has_intervalA, minimumA, maximumA) ||
+	surfaceA_udomain, surfaceA_vdomain, has_intervalA, minimumA, maximumA) ||
 	!affine_planar_surface_line_interval(affineB, line, isect_tolB,
-	has_intervalB, minimumB, maximumB))
+	surfaceB_udomain, surfaceB_vdomain, has_intervalB, minimumB, maximumB))
     {
 	return false;
     }
     if (!has_intervalA || !has_intervalB) {
-	return true;
+	return affine;
     }
 
     const double line_start_parameter = std::max(minimumA, minimumB);
     const double line_end_parameter = std::min(maximumA, maximumB);
     if (line_start_parameter > line_end_parameter) {
-	return true;
+	return affine;
     }
 
     const ON_3dPoint line_start = line.PointAt(line_start_parameter);
@@ -6811,7 +6827,19 @@ append_affine_planar_ssi_event(
     ON_LineCurve *curve3d = new ON_LineCurve(line_start, line_end);
     ON_LineCurve *curveA = new ON_LineCurve(line_startA, line_endA);
     ON_LineCurve *curveB = new ON_LineCurve(line_startB, line_endB);
-    if (!curveA->ChangeDimension(2) || !curveB->ChangeDimension(2)) {
+    // The inverse map omits the bilinear corner residual. Bound that
+    // term over the complete line, together with the affine endpoint
+    // error, before replacing general surface marching by this section.
+    const auto certified = [&](const AffinePlanarSurface &map, double error, const ON_Curve &uv) {
+	if (error <= ON_ZERO_TOLERANCE)
+	    return true;
+	const double residual = std::max(
+	    map.PointAt(ON_2dPoint(uv.PointAtStart())).DistanceTo(line_start),
+	    map.PointAt(ON_2dPoint(uv.PointAtEnd())).DistanceTo(line_end));
+	return bounded_bilinear_section(map, error, uv, isect_tol - residual);
+    };
+    if (!curveA->ChangeDimension(2) || !curveB->ChangeDimension(2) ||
+	!certified(affineA, errorA, *curveA) || !certified(affineB, errorB, *curveB)) {
 	delete curve3d;
 	delete curveA;
 	delete curveB;
@@ -18247,7 +18275,8 @@ ON_Intersect(const ON_Surface *surfA,
 		torus_sections::centered_sphere(surfA, surfB, x, isect_tol, overlap_tol) ||
 		elliptical_sections::ruled_torus(surfA, surfB, x, isect_tol, overlap_tol))) ||
 	append_affine_planar_ssi_event(surfA, surfB, x, isect_tol, overlap_tol,
-	    isect_tolA, isect_tolB))
+	    isect_tolA, isect_tolB, surfaceA_udomain, surfaceA_vdomain,
+	    surfaceB_udomain, surfaceB_vdomain))
     {
 	if (treeA == NULL) {
 	    delete rootA;

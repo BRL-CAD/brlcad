@@ -9,6 +9,7 @@
 
 #include "common.h"
 
+#include <algorithm>
 #include <cmath>
 #include <vector>
 
@@ -19,6 +20,103 @@
 #include "bn/tol.h"
 #include "brep.h"
 #include "brep/boolean.h"
+#include "brep/intersect.h"
+
+
+// A sub-nanometer corner residual must not send two planar patches
+// through marching that loses most of their continuous line section.
+static int
+check_planar_section_coverage()
+{
+    const ON_3dPoint controls[2][2][2] = {
+	{{ON_3dPoint(15130.203045140222, 738.15747025848964, 350.0),
+	  ON_3dPoint(14176.532282824606, 917.27159392861427, 349.99999999999977)},
+	 {ON_3dPoint(15115.690250937176, 660.88591161568002, 350.0),
+	  ON_3dPoint(14162.019488622525, 840.00003528584602, 349.99999999999955)}},
+	{{ON_3dPoint(15128.33984375, 738.50781250000011, 29.999999999999943),
+	  ON_3dPoint(15128.33984375, 415.29550047256623, 29.999999999999943)},
+	 {ON_3dPoint(15128.33984375, 738.50781250000011, 350.01995305164405),
+	  ON_3dPoint(15128.33984375, 415.29550047256623, 350.01995305164405)}}
+    };
+    const ON_Interval domains[2][2] = {
+	{ON_Interval(-6.1507962085861206e-05, 78.622549556981213),
+	 ON_Interval(233.99768693013476, 1204.3428792167595)},
+	{ON_Interval(-320.00000000000006, 0.019953051644080233),
+	 ON_Interval(-320.00000000000011, 3.212312027433788)}
+    };
+    const double tolerance = 1.0e-6;
+    for (const auto &shift : {ON_3dVector::ZeroVector, ON_3dVector(-14000.0, -700.0, -300.0)}) {
+	for (bool reversed : {false, true}) {
+	    ON_NurbsSurface surfaces[2];
+	    for (int s : {0, 1}) {
+		if (!surfaces[s].Create(3, false, 2, 2, 2, 2))
+		    return 1;
+		for (int dir : {0, 1})
+		    if (!surfaces[s].MakeClampedUniformKnotVector(dir, 1.0) ||
+			!surfaces[s].SetDomain(dir, domains[s][dir].Min(), domains[s][dir].Max()))
+			return 1;
+		for (int u : {0, 1})
+		    for (int v : {0, 1})
+			if (!surfaces[s].SetCV(u, v, controls[s][u][v] + shift))
+			    return 1;
+	    }
+	    if (reversed && (!surfaces[0].Transpose() || !surfaces[1].Reverse(0)))
+		return 1;
+	    for (bool swapped : {false, true}) {
+		const ON_Surface *a = &surfaces[swapped], *b = &surfaces[!swapped];
+		ON_ClassArray<ON_SSX_EVENT> events;
+		if (ON_Intersect(a, b, events, tolerance, tolerance, tolerance) != 1 ||
+		    events.Count() != 1 || !events[0].m_curve3d ||
+		    !events[0].m_curveA || !events[0].m_curveB) {
+		    bu_log("A continuous planar section was lost or fragmented\n");
+		    return 1;
+		}
+		const auto &event = events[0];
+		const ON_Curve &model = *event.m_curve3d;
+		const ON_3dPoint inside = ON_3dPoint(15128.33984375, 733.0, 350.0) + shift;
+		if (!model.IsLinear(tolerance) ||
+		    ON_Line(model.PointAtStart(), model.PointAtEnd()).MinimumDistanceTo(inside) > tolerance)
+		    return 1;
+		for (double fraction : {0.0, 0.25, 0.5, 0.75, 1.0}) {
+		    const auto point = model.PointAt(model.Domain().ParameterAt(fraction));
+		    const auto uv_a = event.m_curveA->PointAt(event.m_curveA->Domain().ParameterAt(fraction));
+		    const auto uv_b = event.m_curveB->PointAt(event.m_curveB->Domain().ParameterAt(fraction));
+		    if (point.DistanceTo(a->PointAt(uv_a.x, uv_a.y)) > tolerance ||
+			point.DistanceTo(b->PointAt(uv_b.x, uv_b.y)) > tolerance)
+			return 1;
+		}
+		for (int side : {0, 1}) {
+		    const ON_Curve &uv = *(side ? event.m_curveB : event.m_curveA);
+		    const ON_3dPoint from = uv.PointAt(uv.Domain().ParameterAt(0.25));
+		    const ON_3dPoint to = uv.PointAt(uv.Domain().ParameterAt(0.75));
+		    const int axis = fabs(to.x - from.x) > fabs(to.y - from.y) ? 0 : 1;
+		    ON_Interval restriction(from[axis], to[axis]);
+		    restriction.MakeIncreasing();
+		    const ON_Interval *limits[2][2] = {{nullptr, nullptr}, {nullptr, nullptr}};
+		    limits[side][axis] = &restriction;
+		    ON_ClassArray<ON_SSX_EVENT> clipped;
+		    if (ON_Intersect(a, b, clipped, tolerance, tolerance, tolerance,
+			limits[0][0], limits[0][1], limits[1][0], limits[1][1]) != 1 ||
+			clipped.Count() != 1 || !clipped[0].m_curve3d) {
+			bu_log("A restricted planar section was lost\n");
+			return 1;
+		    }
+		    const ON_3dPoint start = model.PointAt(model.Domain().ParameterAt(0.25));
+		    const ON_3dPoint end = model.PointAt(model.Domain().ParameterAt(0.75));
+		    const ON_3dPoint clipped_start = clipped[0].m_curve3d->PointAtStart();
+		    const ON_3dPoint clipped_end = clipped[0].m_curve3d->PointAtEnd();
+		    const double direct = std::max(start.DistanceTo(clipped_start), end.DistanceTo(clipped_end));
+		    const double reverse = std::max(start.DistanceTo(clipped_end), end.DistanceTo(clipped_start));
+		    if (std::min(direct, reverse) > tolerance) {
+			bu_log("A planar section exceeded its requested surface domain\n");
+			return 1;
+		    }
+		}
+	    }
+	}
+    }
+    return 0;
+}
 
 
 static ON_Brep *
@@ -152,7 +250,8 @@ main(int, char *argv[])
 	return 1;
     }
 
-    int failures = check_retained_rim();
+    int failures = check_planar_section_coverage();
+    failures += check_retained_rim();
     failures += check_boolean(first, disjoint, BOOLEAN_UNION,
 	"disjoint union");
     failures += check_boolean(first, disjoint, BOOLEAN_DIFF,

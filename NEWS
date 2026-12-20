@@ -13,6 +13,7 @@ changes made.  See document footer for additional details.
 --- 202X-XX-XX  Release 7.48.0                                     ---
 ----------------------------------------------------------------------
 
+* preserved complete intersections of nearly affine planes - Cliff Yapp
 * refined new Boolean trim displacements at cut precision - Cliff Yapp
 * fixed skipped B-Rep boundary splits during assembly - Cliff Yapp
 * retained source B-Rep model curves through later cuts - Cliff Yapp

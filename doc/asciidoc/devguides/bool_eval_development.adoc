@@ -1182,6 +1182,12 @@ They exclude later trimming and classification. Each nested search has its own l
 The final column counts surface events before clipping.
 If a worker times out, the unfinished last row can still identify its active pair before the main log exists.
 
+Accurate points on each returned event do not establish that the events cover the complete section.
+Compare their combined extent with an independent construction when one is available.
+For two planar bilinear patches, the intersection uses the complete plane-plane line when the omitted bilinear chart term has a bound within intersection tolerance.
+The line is clipped to both parameter rectangles, including any caller restrictions, and the two parameter curves share its domain and direction.
+An uncertified chart falls back to the general surface intersection.
+
 ===== Loop decisions
 
 Run *dplot bool1.dplot loops* to list the local operation, available face indices and edge count for each recorded arrangement.
