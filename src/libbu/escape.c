@@ -43,6 +43,18 @@ expand_expression(const char *expression, struct bu_vls *vp)
 
     bu_vls_extend(vp, 255); /* max ascii */
     for (cp = ep; *cp != '\0'; cp++) {
+	/* expand a range like "a-z".  a dash at the start or end of the
+	 * expression, or in a reversed range like "z-a", is literal.
+	 */
+	if (cp[1] == '-' && cp[2] != '\0' && (unsigned char)cp[0] <= (unsigned char)cp[2]) {
+	    int c;
+	    for (c = (unsigned char)cp[0]; c <= (unsigned char)cp[2]; c++) {
+		char ch = (char)c;
+		bu_vls_strncat(vp, &ch, 1);
+	    }
+	    cp += 2;
+	    continue;
+	}
 	bu_vls_strncat(vp, cp, 1);
     }
 
