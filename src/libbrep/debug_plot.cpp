@@ -35,6 +35,7 @@
 #include "bu/datetime.h"
 #include "bu/log.h"
 #include "bu/process.h"
+#include "bu/str.h"
 #include "bn.h"
 #include "raytrace.h"
 #include "vmath.h"
@@ -152,15 +153,17 @@ BooleanPlotScope::BooleanPlotScope(const ON_Brep *a, const ON_Brep *b, int opera
 	"sync_b,b0,b1,vertex_b,radius_b");
     csv(plot->crossings, "crossings",
 	"face,section_a,end_a,peer_a,section_b,end_b,peer_b,gap,limit,neighbors_a,neighbors_b,"
-	"edge,root_a,root_b,root_gap,decision,failed_section");
+	"edge,root_a,root_b,root_gap,"
+	"model_a,model_degree_a,model_spans_a,trace_a,trace_degree_a,trace_spans_a,"
+	"model_b,model_degree_b,model_spans_b,trace_b,trace_degree_b,trace_spans_b,"
+	"decision,failed_section");
     csv(plot->lifts, "lifts",
 	"edge,section,reversed,edge_degree,trim_degree,trim_spans,x0,y0,z0,x1,y1,z1,"
 	"polyline,initial_gap,composed_gap,tolerance,accepted");
-    csv(plot->edges, "edges",
-	"stage,edge,uses,trim,face,source,loop,v0,v1,reverse_trim,reverse_face,"
-	"x0,y0,z0,x1,y1,z1,gap0,gap1,vertex_gap0,vertex_gap1,"
-	"support_key,origin_key,section,span0,span1,trace_only,input_edge,input_span0,input_span1,"
-	"tx0,ty0,tz0,tx1,ty1,tz1,vx0,vy0,vz0,vx1,vy1,vz1");
+    csv(plot->edges, "edges", DebugPlot::EdgeColumns());
+    csv(plot->connectors, "connectors",
+	"kind,face,peer_a,peer_b,section_a,section_b,edge,input_edge,"
+	"u0,v0,u1,v1,x0,y0,z0,x1,y1,z1,input_span0,input_span1,identified");
     std::ofstream corners;
     csv(corners, "corners",
 	"side,face,loop,trim,end,edge,reverse_trim,vertex,tolerance,"
@@ -190,6 +193,7 @@ BooleanPlotScope::~BooleanPlotScope()
 		bu_log("Error writing Boolean %s\n", name);
 	};
 	finish(plot->edges, "edge trace");
+	finish(plot->connectors, "connector trace");
 	finish(plot->inclusion, "interval inclusion trace");
 	finish(plot->clips, "clipping trace");
 	finish(plot->crossings, "crossing trace");
@@ -257,6 +261,54 @@ DebugPlot::DebugPlot(const char *basename) :
     linked_curve_count(0)
 {
     BU_LIST_INIT(&vlist_free_list);
+    const char *setting = getenv("LIBBREP_DPLOT_BREP");
+    save_breps = setting && bu_str_true(setting);
+}
+
+
+const char *
+DebugPlot::EdgeColumns()
+{
+    return "stage,edge,uses,trim,face,source,loop,v0,v1,reverse_trim,reverse_face,"
+	"x0,y0,z0,x1,y1,z1,gap0,gap1,vertex_gap0,vertex_gap1,"
+	"support_key,origin_key,section,span0,span1,trace_only,input_edge,input_span0,input_span1,"
+	"tx0,ty0,tz0,tx1,ty1,tz1,vx0,vy0,vz0,vx1,vy1,vz1,edge_key,vertex_key0,vertex_key1";
+}
+
+
+std::ofstream
+DebugPlot::BrepSnapshot(const char *stage, const ON_Brep &brep)
+{
+    if (!save_breps)
+	return {};
+
+    const std::string name = prefix + ".dplot." + std::to_string(++snapshot_count) +
+	"_" + stage + ".brep";
+    ON_Write3dmBufferArchive archive(0, 0, 0, ON::Version());
+    if (!brep.Write(archive)) {
+	bu_log("Cannot serialize Boolean %s snapshot\n", stage);
+	return {};
+    }
+    std::ofstream geometry(name, std::ios::binary);
+    geometry.write(static_cast<const char *>(archive.Buffer()),
+	static_cast<std::streamsize>(archive.SizeOfArchive()));
+    geometry.close();
+    if (!geometry) {
+	bu_log("Cannot write Boolean snapshot %s\n", name.c_str());
+	return {};
+    }
+
+    // Native archives omit the operation's temporary topology data.
+    // Keep an independently readable record beside this exact stage.
+    std::ofstream topology(name + ".csv");
+    topology.imbue(std::locale::classic());
+    topology << std::setprecision(std::numeric_limits<double>::max_digits10)
+	<< EdgeColumns() << '\n';
+    if (!topology) {
+	bu_log("Cannot write Boolean snapshot provenance %s.csv\n", name.c_str());
+	return {};
+    }
+    return topology;
 }
 
 DebugPlot::~DebugPlot()

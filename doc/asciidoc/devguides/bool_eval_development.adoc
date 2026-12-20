@@ -1072,6 +1072,23 @@ The ordinary overlap policy of the public surface intersection routine is unchan
 
 ===== Following an open edge through assembly
 
+Set `LIBBREP_DPLOT_BREP=1` together with `LIBBREP_DPLOT` to save native B-Rep geometry at each recorded assembly stage.
+Files named `bool1.dplot.1_assembled.brep`, for example, contain the native `ON_Brep::Write` buffer archive.
+Read them with `ON_Read3dmBufferArchive` and `ON_Brep::Read` using the same OpenNURBS archive version.
+Intermediate stages can have unset tolerances or open boundaries.
+The companion `.brep.csv` has the same columns and stage records as the main edge trace.
+It retains temporary topology information that native B-Rep serialization omits, including the edge and vertex keys.
+Use the companion when comparing ancestry after loading a saved stage.
+Snapshots are disabled unless explicitly requested; use `LIBBREP_DPLOT_CALL` to limit their scope.
+
+The `connectors.csv` table records greedy and certified gap connectors at construction.
+It identifies the neighboring sections and peer faces, their shared input edge when unique, and the connector's parameter-space and model-space endpoints.
+Certified normalized input intervals are included when the proof computed them; empty fields mean that no interval was retained.
+The `identified` column records whether the new curve itself carries source or section ancestry.
+Compare this table with subsequent `sections.csv` and `edges.csv` records to locate a lost construction identity.
+The crossing trace also records the model and parameter curve types, degrees and span counts on both sides of a proposed junction.
+These fields distinguish an unsupported representation from disagreement about the crossing itself.
+
 In `bool1.dplot.edges.csv`, start with `stage=result` and `uses=1` to find all open edges before final validation.
 Each row describes one trim of an edge.
 An edge with two uses has two rows, so both source faces remain visible after a join.

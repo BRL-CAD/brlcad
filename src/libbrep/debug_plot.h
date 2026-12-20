@@ -78,6 +78,10 @@ public:
     std::ofstream crossings;
     std::ofstream lifts;
     std::ofstream edges;
+    std::ofstream connectors;
+
+    static const char *EdgeColumns();
+    std::ofstream BrepSnapshot(const char *stage, const ON_Brep &brep);
 
     // prefix all dplot output files with 'basename'
     DebugPlot(const char *basename);
@@ -147,6 +151,8 @@ private:
     std::vector< std::pair<int, int> > ssx_clipped_curves; // num clipped intersection curves
     std::vector<int> split_face_outerloop_curves;
     std::vector<int> split_face_innerloop_curves;
+    bool save_breps = false;
+    size_t snapshot_count = 0;
 
     void PlotSurface(
 	const ON_Surface &surf,

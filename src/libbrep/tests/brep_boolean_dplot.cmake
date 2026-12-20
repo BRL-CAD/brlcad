@@ -20,6 +20,7 @@ function(record_trace directory database component call faces result)
   endif()
   execute_process(
     COMMAND "${CMAKE_COMMAND}" -E env "LIBBREP_DPLOT=${directory}" "LIBBREP_DPLOT_CALL=${call}"
+      "LIBBREP_DPLOT_BREP=1"
       "${BREP_CORPUS}" --database "${directory}/test.g" --component ${component}
       --rays 64 --timeout-ms 30000 --output "${directory}/result.csv"
       --require-fidelity exact --require-trim-closure --require-faces ${faces}
@@ -36,12 +37,86 @@ function(record_trace directory database component call faces result)
   if(NOT header MATCHES "polyline,initial_gap,composed_gap,tolerance,accepted$")
     message(FATAL_ERROR "Missing trim comparison columns in ${log}.lifts.csv")
   endif()
+  file(STRINGS "${log}.connectors.csv" header LIMIT_COUNT 1)
+  if(NOT header MATCHES "input_span0,input_span1,identified$")
+    message(FATAL_ERROR "Missing connector ancestry columns in ${log}.connectors.csv")
+  endif()
+  file(READ "${log}.edges.csv" edges)
+  file(STRINGS "${log}.edges.csv" header LIMIT_COUNT 1)
+  if(NOT header MATCHES "edge_key,vertex_key0,vertex_key1$")
+    message(FATAL_ERROR "Missing topology keys in ${log}.edges.csv")
+  endif()
+  file(GLOB snapshots "${log}.*.brep")
+  if(NOT snapshots)
+    message(FATAL_ERROR "Missing native B-Rep snapshots for ${log}")
+  endif()
+  foreach(snapshot IN LISTS snapshots)
+    execute_process(
+      COMMAND "${BREP_SNAPSHOT}" "${snapshot}" "${snapshot}.csv"
+      RESULT_VARIABLE snapshot_status OUTPUT_VARIABLE snapshot_out ERROR_VARIABLE snapshot_err)
+    if(NOT snapshot_status EQUAL 0)
+      message(FATAL_ERROR "Cannot recover snapshot ${snapshot}: ${snapshot_out}${snapshot_err}")
+    endif()
+    file(SIZE "${snapshot}" size)
+    file(STRINGS "${snapshot}.csv" snapshot_header LIMIT_COUNT 1)
+    file(READ "${snapshot}.csv" rows)
+    string(FIND "${rows}" "\n" data_start)
+    math(EXPR data_start "${data_start} + 1")
+    string(SUBSTRING "${rows}" ${data_start} -1 rows)
+    string(FIND "${edges}" "${rows}" position)
+    if(size EQUAL 0 OR NOT snapshot_header STREQUAL header OR rows STREQUAL "" OR position LESS 0)
+      message(FATAL_ERROR "Snapshot provenance does not match the edge trace: ${snapshot}")
+    endif()
+  endforeach()
   set(${result} "${log}" PARENT_SCOPE)
 endfunction()
+
+# These cuts converge on one source-edge root but can retain distinct
+# fitted ends. Follow the anonymous bridge back to both peer sections.
+record_trace("${work}/profile" "${PROFILE_DB}" failure.r last 5 profile)
+file(GLOB connector_tables "${work}/profile/*.dplot.connectors.csv")
+set(connectors "")
+foreach(table IN LISTS connector_tables)
+  file(READ "${table}" rows)
+  string(APPEND connectors "${rows}")
+endforeach()
+if(NOT connectors MATCHES "\ngreedy_(join|close),[0-9]+,[0-9]+,[0-9]+,[0-9]+,[0-9]+,[0-9]+,[1-9][0-9]*,")
+  message(FATAL_ERROR "Missing source edge for a gap connector in ${profile}.connectors.csv")
+endif()
+file(READ "${profile}.crossings.csv" representations)
+if(NOT representations MATCHES "model_a,model_degree_a,model_spans_a,trace_a," OR
+    NOT representations MATCHES ",ON_NurbsCurve,3,[1-9][0-9]*,")
+  message(FATAL_ERROR "Missing fitted curve representation in ${profile}.crossings.csv")
+endif()
 
 # A circular bite has a shared rim followed by an interior cut.
 # Keep the two directed intervals together even when their domains differ.
 record_trace("${work}/bite" "${TEST_DB}" bite.r 1 8 bite)
+# Geometry alone cannot reproduce an assembly decision. The reader must
+# reject a companion that has lost all of its temporary provenance.
+file(GLOB bite_snapshots "${bite}.*.brep")
+list(GET bite_snapshots 0 bite_snapshot)
+file(STRINGS "${bite_snapshot}.csv" snapshot_header LIMIT_COUNT 1)
+file(WRITE "${work}/missing.csv" "${snapshot_header}\n")
+execute_process(
+  COMMAND "${BREP_SNAPSHOT}" "${bite_snapshot}" "${work}/missing.csv"
+  RESULT_VARIABLE missing_status OUTPUT_VARIABLE missing_out ERROR_VARIABLE missing_err)
+if(missing_status EQUAL 0)
+  message(FATAL_ERROR "Snapshot reader accepted a missing provenance table")
+endif()
+file(MAKE_DIRECTORY "${work}/no-snapshots")
+execute_process(
+  COMMAND "${CMAKE_COMMAND}" -E env "LIBBREP_DPLOT=${work}/no-snapshots"
+    "LIBBREP_DPLOT_CALL=1" "LIBBREP_DPLOT_BREP=0"
+    "${BREP_CORPUS}" --database "${work}/bite/test.g" --component bite.r
+    --rays 64 --timeout-ms 30000 --output "${work}/no-snapshots/result.csv"
+    --require-fidelity exact --require-faces 8
+  RESULT_VARIABLE no_snapshot_status OUTPUT_VARIABLE no_snapshot_out ERROR_VARIABLE no_snapshot_err)
+file(GLOB disabled_snapshots "${work}/no-snapshots/*.brep")
+file(GLOB enabled_traces "${work}/no-snapshots/*.dplot")
+if(NOT no_snapshot_status EQUAL 0 OR disabled_snapshots OR NOT enabled_traces)
+  message(FATAL_ERROR "Snapshot opt-out failed: ${no_snapshot_out}${no_snapshot_err}")
+endif()
 # The arc enters and leaves through the same trim. Follow its chain
 # from linking to the directed hits before any rim is split.
 file(READ "${bite}.sections.csv" chains)

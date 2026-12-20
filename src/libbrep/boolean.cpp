@@ -8840,10 +8840,12 @@ boolean_certify_source_edge_connector(
     const ON_Brep *brep2,
     const ON_BoundingBox &model_bounds,
     int &source_edge_index,
-    bool &use_source_edge_curve)
+    bool &use_source_edge_curve,
+    ON_Interval &source_interval)
 {
     source_edge_index = -1;
     use_source_edge_curve = false;
+    source_interval = ON_Interval::EmptyInterval;
     const bool self_connector = first.m_curve_index == second.m_curve_index;
     const auto rejected = [&](const char *reason) {
 	if (DEBUG_BREP_BOOLEAN && self_connector) {
@@ -8996,7 +8998,42 @@ boolean_certify_source_edge_connector(
 	    return rejected("the connector is not monotone on the shared source edge");
 	}
     }
+    source_interval.Set(normalized_edge_parameters.front(), normalized_edge_parameters.back());
     return true;
+}
+
+
+static void
+plot_boolean_connector(const char *kind, int source_face_index,
+    const SSICurve &before, const SSICurve &after, const ON_Curve &connector,
+    const ON_Surface *surface, const ON_Brep *brep1, const ON_Brep *brep2,
+    const ON_Interval &source_interval = ON_Interval::EmptyInterval)
+{
+    if (!DebugPlot::current || !DebugPlot::current->connectors || !surface)
+	return;
+    const auto *a = before.m_curve ? BooleanSectionData::Get(*before.m_curve) : nullptr;
+    const auto *b = after.m_curve ? BooleanSectionData::Get(*after.m_curve) : nullptr;
+    const auto *data = BooleanSectionData::Get(connector);
+    const auto start = connector.PointAtStart(), end = connector.PointAtEnd();
+    const auto p = boolean_surface_point_at(surface, start);
+    const auto q = boolean_surface_point_at(surface, end);
+    int edge_index = -1;
+    const auto *edge = boolean_unique_shared_source_edge(brep1, brep2,
+	before.m_peer_face_index, after.m_peer_face_index, edge_index);
+    auto &out = DebugPlot::current->connectors;
+    out << kind << ',' << source_face_index << ',' << before.m_peer_face_index
+	<< ',' << after.m_peer_face_index << ',' << (a ? a->index : -1)
+	<< ',' << (b ? b->index : -1) << ',' << edge_index
+	<< ',' << (edge ? edge->m_edge_user.j[1] : 0)
+	<< ',' << start.x << ',' << start.y << ',' << end.x << ',' << end.y
+	<< ',' << p.x << ',' << p.y << ',' << p.z
+	<< ',' << q.x << ',' << q.y << ',' << q.z << ',';
+    if (source_interval.IsValid())
+	out << source_interval[0];
+    out << ',';
+    if (source_interval.IsValid())
+	out << source_interval[1];
+    out << ',' << (data && (data->source || data->index >= 0)) << '\n';
 }
 
 
@@ -9014,6 +9051,7 @@ link_one_certified_source_edge_gap(
 	BooleanLinkedCurveEndpoint second;
 	int source_edge_index;
 	bool use_source_edge_curve;
+	ON_Interval source_interval;
     };
 
     std::vector<ConnectorCandidate> candidates;
@@ -9030,9 +9068,10 @@ link_one_certified_source_edge_gap(
 
 	int source_edge_index = -1;
 	bool use_source_edge_curve = false;
+	ON_Interval source_interval;
 	if (!boolean_certify_source_edge_connector(curves, start, end, face,
 		source_face_index, brep1, brep2, model_bounds,
-		source_edge_index, use_source_edge_curve))
+		source_edge_index, use_source_edge_curve, source_interval))
 	{
 	    continue;
 	}
@@ -9042,6 +9081,7 @@ link_one_certified_source_edge_gap(
 	candidate.second = end;
 	candidate.source_edge_index = source_edge_index;
 	candidate.use_source_edge_curve = use_source_edge_curve;
+	candidate.source_interval = source_interval;
 	candidates.push_back(candidate);
 	endpoint_candidate_counts[2 * curve_index]++;
 	endpoint_candidate_counts[2 * curve_index + 1]++;
@@ -9065,10 +9105,11 @@ link_one_certified_source_edge_gap(
 
 		    int source_edge_index = -1;
 		    bool use_source_edge_curve = false;
+		    ON_Interval source_interval;
 		    if (!boolean_certify_source_edge_connector(curves, first,
 			    second, face, source_face_index, brep1, brep2,
 			    model_bounds, source_edge_index,
-			    use_source_edge_curve))
+			    use_source_edge_curve, source_interval))
 		    {
 			continue;
 		    }
@@ -9078,6 +9119,7 @@ link_one_certified_source_edge_gap(
 		    candidate.second = second;
 		    candidate.source_edge_index = source_edge_index;
 		    candidate.use_source_edge_curve = use_source_edge_curve;
+		    candidate.source_interval = source_interval;
 		    candidates.push_back(candidate);
 		    endpoint_candidate_counts[2 * first_curve + first_end]++;
 		    endpoint_candidate_counts[2 * second_curve + second_end]++;
@@ -9146,6 +9188,10 @@ link_one_certified_source_edge_gap(
 		    candidate.source_edge_index, connector_start.x,
 		    connector_start.y, connector_end.x, connector_end.y);
 	    }
+	    plot_boolean_connector("certified_close", source_face_index,
+		*curve.m_ssi_curves.Last(), curve.m_ssi_curves[0],
+		*closed.m_ssi_curves.Last()->m_curve, face->m_face->SurfaceOf(),
+		brep1, brep2, candidate.source_interval);
 	    curve = closed;
 	    return true;
 	}
@@ -9169,6 +9215,10 @@ link_one_certified_source_edge_gap(
 	if (!joined.IsValid()) {
 	    return false;
 	}
+	plot_boolean_connector("certified_join", source_face_index,
+	    *first.m_ssi_curves.Last(), second.m_ssi_curves[0],
+	    *joined.m_ssi_curves[first.m_ssi_curves.Count()].m_curve,
+	    face->m_face->SurfaceOf(), brep1, brep2, candidate.source_interval);
 	if (DEBUG_BREP_BOOLEAN) {
 	    bu_log("Certified Boolean SSI connector on source face %d across "
 		"source edge %d: (%.17g, %.17g) -> (%.17g, %.17g).\n",
@@ -12258,7 +12308,11 @@ link_curves(
 		LinkedCurve new_curve;
 		new_curve.Append(*c1);
 		if (dist > ON_ZERO_TOLERANCE) {
-		    new_curve.Append(SSICurve(new ON_LineCurve(c1->PointAtEnd(), c2->PointAtStart())));
+		    std::unique_ptr<ON_Curve> connector(new ON_LineCurve(c1->PointAtEnd(), c2->PointAtStart()));
+		    plot_boolean_connector("greedy_join", source_face_index,
+			*c1->m_ssi_curves.Last(), c2->m_ssi_curves[0], *connector,
+			surface, brep1, brep2);
+		    new_curve.Append(SSICurve(connector.release()));
 		}
 		new_curve.Append(*c2);
 		tmp[i] = new_curve;
@@ -12277,7 +12331,11 @@ link_curves(
 		    outer_cut_endpoints(tmp[i], face, ON_ZERO_TOLERANCE, outer, other) &&
 		    !other.m_on_outer_loop)
 		    continue;
-		tmp[i].Append(SSICurve(new ON_LineCurve(tmp[i].PointAtEnd(), tmp[i].PointAtStart())));
+		std::unique_ptr<ON_Curve> connector(new ON_LineCurve(tmp[i].PointAtEnd(), tmp[i].PointAtStart()));
+		plot_boolean_connector("greedy_close", source_face_index,
+		    *tmp[i].m_ssi_curves.Last(), tmp[i].m_ssi_curves[0], *connector,
+		    surface, brep1, brep2);
+		tmp[i].Append(SSICurve(connector.release()));
 	    }
 
 	}
@@ -31209,11 +31267,8 @@ plot_face_sections(const char *stage, int face, const ON_Surface &surface,
 // Compaction can renumber every edge. Keep both uses of a match so
 // a displaced or missing side can be followed by source and position.
 static void
-plot_boolean_edges(const char *stage, const ON_Brep &brep)
+write_boolean_edges(std::ostream &out, const char *stage, const ON_Brep &brep)
 {
-    if (!DebugPlot::current || !DebugPlot::current->edges)
-	return;
-    auto &out = DebugPlot::current->edges;
     for (int i = 0; i < brep.m_T.Count(); ++i) {
 	const ON_BrepTrim &trim = brep.m_T[i];
 	if (trim.m_trim_index < 0 || trim.m_ei < 0)
@@ -31253,9 +31308,29 @@ plot_boolean_edges(const char *stage, const ON_Brep &brep)
 		out << ",,,";
 	    }
 	}
-	out << '\n';
+	out << ',' << edge->m_edge_user.j[1]
+	    << ',' << (v0 ? v0->m_vertex_user.j[1] : 0)
+	    << ',' << (v1 ? v1->m_vertex_user.j[1] : 0) << '\n';
     }
     out.flush();
+}
+
+
+static void
+plot_boolean_edges(const char *stage, const ON_Brep &brep)
+{
+    if (!DebugPlot::current)
+	return;
+    auto &plot = *DebugPlot::current;
+    if (plot.edges.is_open())
+	write_boolean_edges(plot.edges, stage, brep);
+    auto snapshot = plot.BrepSnapshot(stage, brep);
+    if (snapshot.is_open()) {
+	write_boolean_edges(snapshot, stage, brep);
+	snapshot.close();
+	if (!snapshot)
+	    bu_log("Error writing Boolean %s snapshot provenance\n", stage);
+    }
 }
 
 
@@ -32615,6 +32690,15 @@ resolve_section_crossings(ON_ClassArray<SharedSSICurve> &sections,
 	    log << ',';
 	    if (ON_IsValid(root_gap))
 		log << root_gap;
+	    for (const auto *cut : {&first, &second}) {
+		for (const auto *curve : {cut->m_curve, cut->m_parameter_curve[side]}) {
+		    if (curve)
+			log << ',' << curve->ClassId()->ClassName() << ','
+			    << curve->Degree() << ',' << curve->SpanCount();
+		    else
+			log << ",,,";
+		}
+	    }
 	    log << ',' << decision << ',' << failed << '\n';
 	};
 	const bool isolated = p.close_neighbors == 1 && q.close_neighbors == 1;

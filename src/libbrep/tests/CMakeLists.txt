@@ -57,6 +57,7 @@ brlcad_add_test(NAME brep_crofton_degenerate_partition COMMAND test_brep_crofton
 set_tests_properties(brep_crofton_degenerate_partition PROPERTIES TIMEOUT 30)
 
 brlcad_addexec(test_brep_corpus brep_corpus.cpp "librt;libbrep;libwdb;libbu" TEST)
+brlcad_addexec(test_brep_boolean_snapshot brep_boolean_snapshot.cpp "libbrep;libbu" TEST)
 if(WIN32)
   target_link_libraries(test_brep_corpus Dbghelp)
 endif()
@@ -1802,9 +1803,11 @@ brlcad_add_test(
   COMMAND ${CMAKE_COMMAND}
     -DMGED=$<TARGET_FILE:mged>
     -DBREP_CORPUS=$<TARGET_FILE:test_brep_corpus>
+    -DBREP_SNAPSHOT=$<TARGET_FILE:test_brep_boolean_snapshot>
     -DTEST_DB=${CMAKE_CURRENT_BINARY_DIR}/brep_boolean_trim_ends.g
     -DRIM_DB=${CMAKE_CURRENT_BINARY_DIR}/brep_boolean_rim_chain.g
     -DRETURN_DB=${CMAKE_CURRENT_BINARY_DIR}/brep_boolean_return_clearance.g
+    -DPROFILE_DB=${CMAKE_CURRENT_BINARY_DIR}/brep_boolean_parallel_profiles.g
     -DTEST_DIR=${CMAKE_CURRENT_BINARY_DIR}/brep_boolean.dplot
     -P ${CMAKE_CURRENT_SOURCE_DIR}/brep_boolean_dplot.cmake)
 set_tests_properties(brep_boolean_dplot PROPERTIES TIMEOUT 60)
@@ -4974,6 +4977,7 @@ cmakefiles(
   brep_corpus.cpp
   brep_corpus_thin_partition.cmake
   brep_boolean_dplot.cmake
+  brep_boolean_snapshot.cpp
   brep_boolean_endpoint_pair.cpp
   brep_boolean_failures.cpp
   brep_boolean_loop_degenerate.cpp
