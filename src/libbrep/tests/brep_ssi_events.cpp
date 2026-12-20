@@ -2954,6 +2954,159 @@ make_elliptical_wall(ON_NurbsSurface &wall, const ON_3dPoint &base,
 
 
 static int
+check_strip_plane_sections(const ON_NurbsSurface &strip, const ON_Surface &flat,
+    bool empty_expected)
+{
+    ON_Brep flat_brep;
+    const ON_BrepFace *flat_face = flat_brep.NewFace(flat);
+    if (!flat_face || !flat_brep.IsValid())
+	return 1;
+    for (bool transpose : {false, true}) {
+	ON_NurbsSurface wall(strip);
+	if (transpose && !wall.Transpose())
+	    return 1;
+	ON_Brep wall_brep;
+	const ON_BrepFace *wall_face = wall_brep.NewFace(wall);
+	if (!wall_face || !wall_brep.IsValid())
+	    return 1;
+	for (bool reverse : {false, true}) {
+	    ON_ClassArray<ON_SSX_EVENT> events;
+	    const bool handled = brep_boolean_supporting_sections(
+		reverse ? *flat_face : *wall_face,
+		reverse ? *wall_face : *flat_face, events, SSI_INTERSECTION_TOLERANCE);
+	    const bool empty = handled && !events.Count();
+	    if (empty != empty_expected) {
+		bu_log("Strip/plane contact returned handled %d/events %d "
+		    "(transpose %d, reverse %d, expected empty %d)\n",
+		    handled, events.Count(), transpose, reverse, empty_expected);
+		return 1;
+	    }
+	}
+    }
+    return 0;
+}
+
+
+static int
+check_open_strip_plane_contacts()
+{
+    // A quarter circle continues a short distance past its tangent.
+    // Its last span rises only slightly above arithmetic roundoff.
+    // Coordinates parallel to the plane must not mask that rise.
+    const double radius = 320.0;
+    const double floor_z = 30.0;
+    const double short_span = 2.0e-8;
+    const double crossing_height = 2.0e-12;
+    enum class Contact { Tangent, Separated, Crossing, CoincidentPatch };
+    for (double x : {0.0, 15000.0}) {
+	ON_NurbsSurface original;
+	const ON_3dPoint base(x, -450, floor_z + radius);
+	const ON_3dPoint end = base + ON_3dVector(-400, -50, 0);
+	const ON_2dVector radii(radius, radius);
+	if (!make_elliptical_wall(original, base, radii, end, radii,
+		ON_3dVector::YAxis, ON_3dVector::ZAxis))
+	    return 1;
+	for (Contact kind : {Contact::Tangent, Contact::Separated,
+		Contact::Crossing, Contact::CoincidentPatch}) {
+	    ON_NurbsSurface strip(original);
+	    const bool separated = kind == Contact::Separated;
+	    const ON_Interval arc = separated ?
+		ON_Interval(0.75 + 1.0e-7, 0.75 + 2.0e-7) :
+		ON_Interval(0.5, 0.75 + short_span);
+	    if (!strip.Trim(0, arc))
+		return 1;
+	    const bool coincident_patch = kind == Contact::CoincidentPatch;
+	    if (coincident_patch) {
+		// Three planar rows make the entire last quadratic span
+		// coincident. This is an area overlap, not a contact line.
+		for (int i = strip.CVCount(0) - strip.Order(0); i < strip.CVCount(0); ++i) {
+		    for (int j = 0; j < strip.CVCount(1); ++j) {
+			ON_4dPoint p;
+			if (!strip.GetCV(i, j, p))
+			    return 1;
+			p.z = floor_z * p.w;
+			if (!strip.SetCV(i, j, p))
+			    return 1;
+		    }
+		}
+	    }
+	    const bool crossing = kind == Contact::Crossing;
+	    const double plane_z = floor_z + (crossing ? crossing_height : 0.0);
+	    if (crossing && !(strip.PointAt(0.75, 0.5).z < plane_z &&
+		strip.PointAt(arc.Min(), 0.5).z > plane_z &&
+		strip.PointAt(arc.Max(), 0.5).z > plane_z)) {
+		bu_log("Open strip control does not cross the plane twice\n");
+		return 1;
+	    }
+	    for (double orientation : {-1.0, 1.0}) {
+		ON_PlaneSurface flat(ON_Plane(ON_3dPoint(x, 0, plane_z),
+		    orientation * ON_3dVector::ZAxis));
+		const ON_Interval extent(-4.0 * radius, 4.0 * radius);
+		if (!flat.SetExtents(0, extent, true) || !flat.SetExtents(1, extent, true))
+		    return 1;
+		if (check_strip_plane_sections(strip, flat, !crossing && !coincident_patch)) {
+		    bu_log("Open strip contact case %d at %g/normal %g failed\n",
+			static_cast<int>(kind), x, orientation);
+		    return 1;
+		}
+	    }
+	}
+    }
+    return 0;
+}
+
+
+static int
+check_warped_plane_contacts()
+{
+    // Fit a plane to a bilinear patch whose warp is below IsPlanar's
+    // default tolerance. Place the circle's tangent between that plane
+    // and the actual patch, with its ruling parallel to the fitted plane.
+    // The strip is one-sided relative to the plane but crosses the patch.
+    const double floor_z = 30.0;
+    const double warp_height = 1.0e-10;
+    const double half_extent = 1000.0;
+    for (double x : {0.0, 15000.0}) {
+	ON_PlaneSurface flat(ON_Plane(ON_3dPoint(x, 0, floor_z), ON_3dVector::ZAxis));
+	const ON_Interval extent(-half_extent, half_extent);
+	ON_NurbsSurface patch;
+	ON_3dPoint corner;
+	if (!flat.SetExtents(0, extent, true) || !flat.SetExtents(1, extent, true) ||
+	    flat.GetNurbForm(patch) != 1 || !patch.GetCV(1, 1, corner))
+	    return 1;
+	corner.z += warp_height;
+	ON_Plane plane;
+	if (!patch.SetCV(1, 1, corner) || !patch.IsPlanar(&plane))
+	    return 1;
+	double worst = 0.0;
+	ON_3dPoint sample;
+	for (double u : {0.1, 0.5, 0.9}) {
+	    for (double v : {0.1, 0.5, 0.9}) {
+		const ON_3dPoint p = patch.PointAt(patch.Domain(0).ParameterAt(u),
+		    patch.Domain(1).ParameterAt(v));
+		const double distance = plane.DistanceTo(p);
+		if (std::fabs(distance) > std::fabs(worst)) {
+		    worst = distance;
+		    sample = p;
+		}
+	    }
+	}
+	if (!(std::fabs(worst) > warp_height / 8.0))
+	    return 1;
+	const ON_3dVector normal = worst > 0.0 ? plane.zaxis : -plane.zaxis;
+	const ON_3dPoint center = sample - 0.5 * worst * plane.zaxis + normal;
+	ON_NurbsSurface strip;
+	const ON_2dVector radii(1, 1);
+	if (!make_elliptical_wall(strip, center, radii, center + plane.xaxis, radii,
+		plane.yaxis, normal) || !strip.Trim(0, ON_Interval(0.5, 0.75)) ||
+	    check_strip_plane_sections(strip, patch, false))
+	    return 1;
+    }
+    return 0;
+}
+
+
+static int
 check_shallow_section_chords()
 {
     // Two tapered walls meet along almost coincident elliptical rims.
@@ -4599,6 +4752,7 @@ main(int, char *argv[])
 	check_cylinder_seam_branches() +
 	check_cylinder_seam_to_end() +
 	check_grazing_cylinder_rim() +
+	check_open_strip_plane_contacts() + check_warped_plane_contacts() +
 	check_shallow_section_chords() +
 	check_short_section_parameters() + check_narrow_strip_sections() +
 	check_truncated_cylinder_section(end_offset) +

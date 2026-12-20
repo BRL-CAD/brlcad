@@ -6864,6 +6864,19 @@ homogeneous_plane_value(const ON_Plane &plane,
 }
 
 
+static double
+homogeneous_plane_roundoff(const ON_Plane &plane, const ON_4dPoint &p)
+{
+    // Scale by the terms of the plane equation rather than every
+    // coordinate. Allow 32 rounding units for dehomogenization and projection.
+    constexpr double rounding_units = 32.0;
+    const ON_PlaneEquation &e = plane.plane_equation;
+    const double scale = std::fabs(e.x * p.x) + std::fabs(e.y * p.y) +
+	std::fabs(e.z * p.z) + std::fabs(e.d * p.w);
+    return rounding_units * ON_EPSILON * scale;
+}
+
+
 enum class PlaneRuledSection { Unresolved, Disjoint, Isocurve };
 
 
@@ -8800,6 +8813,24 @@ planar_iso_sections(const ON_Surface *flat, const ON_NurbsSurface &surface,
 	surface.CVCount(along) != 2)
 	return false;
 
+    if (!polar) {
+	// IsPlanar accepts a warped patch within its default tolerance.
+	// A strip on one side of that fitted plane could still cross the
+	// patch. Certify its control net before relying on plane signs.
+	ON_NurbsSurface patch;
+	if (flat->GetNurbForm(patch) != 1)
+	    return false;
+	for (int i = 0; i < patch.CVCount(0); ++i) {
+	    for (int j = 0; j < patch.CVCount(1); ++j) {
+		ON_4dPoint p;
+		if (!surface_control_vertex(patch, i, j, p) ||
+		    !(std::fabs(homogeneous_plane_value(plane, p)) <=
+			homogeneous_plane_roundoff(plane, p)))
+		    return false;
+	    }
+	}
+    }
+
     const int last = surface.CVCount(around) - 1;
     const int top = surface.CVCount(along) - 1;
     std::vector<int> sides;
@@ -8813,7 +8844,9 @@ planar_iso_sections(const ON_Surface *flat, const ON_NurbsSurface &surface,
 	    const double offset = homogeneous_plane_value(plane, p) / p.w;
 	    if (!std::isfinite(offset))
 		return false;
-	    const int sign = std::fabs(offset) <= roundoff ? 0 : (offset > 0.0 ? 1 : -1);
+	    const double uncertainty = polar ? roundoff :
+		std::min(roundoff, homogeneous_plane_roundoff(plane, p) / p.w);
+	    const int sign = std::fabs(offset) <= uncertainty ? 0 : (offset > 0.0 ? 1 : -1);
 	    if (polar && (j == 0 || j == top)) {
 		if (sign)
 		    return false;
@@ -8828,12 +8861,13 @@ planar_iso_sections(const ON_Surface *flat, const ON_NurbsSurface &surface,
     if (closed && sides.front() != sides.back())
 	return false;
 
-    // A one-sided closed strip can touch the supporting plane at a
-    // ruling. Exclude a coincident patch by checking that every open
-    // knot span has at least one strictly off-plane control row.
-    if (!polar && closed) {
+    // A one-sided strip can only touch or miss the supporting plane.
+    // The positive-weight basis gives this bound even on open strips.
+    // Exclude a coincident patch by checking that every open knot span
+    // has at least one strictly off-plane control row.
+    if (!polar) {
 	const auto limits = std::minmax_element(sides.begin(), sides.end());
-	if (*limits.first * *limits.second == 0) {
+	if (*limits.first * *limits.second >= 0) {
 	    const int degree = surface.Degree(around);
 	    for (int i = degree; i <= last; ++i) {
 		if (surface.Knot(around, i - 1) < surface.Knot(around, i) &&
