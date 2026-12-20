@@ -3820,6 +3820,15 @@ add_exact_corpus_test(havoc rt_r.pyl1_atch recessed_wall 33 65536 TIMEOUT 420
   --require-interval 11627,-1345,1600,0,0,-1,81.376187123,81.376231203
 )
 
+# The last shell meets the other three on a shared wall. The
+# exposed strip is narrower than the original edge contact band.
+# A folded patch can give the expected interval count but
+# introduce an extra crossing before the true entry point.
+add_exact_corpus_test(havoc lt_r.pyl1 shared_wall 48 65536 TIMEOUT 420
+  --ray-tolerance 0.000005 --require-trim-closure
+  --require-interval 10849.156331629123,1310.912014041658,1458.022137043249,0.412232638095,0.262607341819,-0.872411391553,5,6.2537624
+)
+
 # The equator and the start of the bore differ by 1/1024 mm.  Keep
 # both stations even though the radial difference is much smaller.
 add_exact_corpus_test(havoc lt_r.ecov6 tangent_lip 6 65536 --ray-tolerance 0.000005 --require-trim-closure)

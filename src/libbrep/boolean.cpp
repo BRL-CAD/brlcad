@@ -47160,9 +47160,14 @@ remove_collapsed_boolean_face(ON_Brep &brep, ON_BrepFace &face, BooleanCollapseP
     if (!first || !second || first->TrimCount() != 2 || second->TrimCount() != 2)
 	return true;
     if (first == second) {
-	// Two opposite uses of the same open edge can masquerade
-	// as an entire closed shell consisting of one planar face.
-	if (a.m_bRev3d != b.m_bRev3d && !first->IsClosed() && face.IsPlanar())
+	// An outer loop made entirely of two uses of one open
+	// edge has no neighboring face. Even on a curved patch it
+	// cannot enclose material unless the support closes on
+	// itself or collapses a side to a pole.
+	if (a.m_bRev3d != b.m_bRev3d && !first->IsClosed() &&
+	    (face.IsPlanar() || (!face.IsClosed(0) && !face.IsClosed(1) &&
+		!face.IsSingular(0) && !face.IsSingular(1) &&
+		!face.IsSingular(2) && !face.IsSingular(3))))
 	    brep.DeleteFace(face, true);
 	return true;
     }
@@ -50059,8 +50064,15 @@ boolean_in_order(ON_Brep *evaluated_brep, const ON_Brep *brep1,
 	// Recompute the section and the arrangement together on
 	// the original surfaces. Keep the caller's work limits in force.
 	const int refined_face = refine_section ? failure->face_index : -1;
+	const bool shared_wall = refine_section && operation == BOOLEAN_UNION &&
+	    failure->reason == BREP_BOOLEAN_FAILURE_REASON_SSI_CLIPPING;
 	if (refine_section) {
 	    BooleanEvaluationScope refinement(failure, section_tolerance, side_tolerance);
+	    // An exterior sample beside the shared rim can be closer
+	    // to the edge than the original clipping tolerance. Keep
+	    // the edge test at the resolution of the refined wall.
+	    if (shared_wall)
+		boolean_resolve_rim_contacts = true;
 	    if (refine_edges)
 		boolean_arc_tolerance = section_tolerance;
 	    try {
@@ -50200,7 +50212,14 @@ boolean_in_order(ON_Brep *evaluated_brep, const ON_Brep *brep1,
 		 failure->reason == BREP_BOOLEAN_FAILURE_REASON_UNMATCHED_EDGE ||
 		 failure->reason == BREP_BOOLEAN_FAILURE_REASON_OPEN_SSI_MISSING_MATE);
 	};
-	if (unresolved_union()) {
+	// Scaling restarts clipping at the original precision and
+	// can lose the resolved section again. If the remaining cut
+	// lacks its other use on a shared support, try changing the
+	// owner while retaining the ordinary validation checks.
+	const bool wall_mate = retry_ownership && shared_wall && unresolved_union() &&
+	    failure->reason == BREP_BOOLEAN_FAILURE_REASON_OPEN_SSI_MISSING_MATE &&
+	    boolean_union_has_common_support(*brep1, *brep2);
+	if (unresolved_union() && !wall_mate) {
 	    const bool thin = boolean_thin_overlap(*brep1, *brep2, 0.0);
 	    // Resolving only the section still lets stitching attach
 	    // its trim to the opposite wall. Refine assembly as well.
@@ -50449,6 +50468,7 @@ boolean_in_order(ON_Brep *evaluated_brep, const ON_Brep *brep1,
 	// A fold or missing mate on a shared surface may depend
 	// on boundary ownership. Try the other order once.
 	if (retry_ownership && ((folded && status == BREP_BOOLEAN_SUCCESS) ||
+		(unresolved_union() && wall_mate) ||
 		(unpaired && boolean_union_has_common_support(*brep1, *brep2)))) {
 	    ON_Brep candidate;
 	    brep_boolean_failure_info trial;
