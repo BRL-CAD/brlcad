@@ -49757,6 +49757,15 @@ boolean_in_order(ON_Brep *evaluated_brep, const ON_Brep *brep1,
 		boolean_contact_refinement(*brep1, *brep2, operation);
 	    if (refine == Refinement::Scaled) {
 		status = evaluate_scaled_boolean(evaluated_brep, *brep1, *brep2, operation);
+		// A model-wide repair can pair either side of a recessed
+		// wall. Keep the scale that separates the planes and bound
+		// assembly before a coarser retry can erase the floor.
+		if (operation == BOOLEAN_DIFF && status == BREP_BOOLEAN_INDETERMINATE &&
+		    failure->reason == BREP_BOOLEAN_FAILURE_REASON_AMBIGUOUS_EDGE_MATCH) {
+		    BooleanEvaluationScope bounded(failure, INTERSECTION_TOL,
+			INTERSECTION_TOL, BN_TOL_DIST);
+		    status = evaluate_scaled_boolean(evaluated_brep, *brep1, *brep2, operation);
+		}
 	    } else {
 		status = evaluate_boolean(evaluated_brep, brep1, brep2, operation,
 		    BREP_EDGE_MISS_TOLERANCE, prefer_planar || refine == Refinement::Planar ?

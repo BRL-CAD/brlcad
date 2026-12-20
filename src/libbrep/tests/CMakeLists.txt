@@ -3808,6 +3808,7 @@ add_exact_corpus_test(havoc r.wind3 short_connector 47 65536 TIMEOUT 120
 # first split with its parent again loses one side of the thin wall.
 add_exact_corpus_test(havoc rt_r.pyl1_atch recessed_wall 33 65536 TIMEOUT 420
   --ray-tolerance 0.000005 --require-trim-closure
+  --check-trim-loops --require-connected-fans --require-distinct-corners
   --require-interval 11627,-1345,1600,0,0,-1,81.376187123,81.376231203
 )
 
