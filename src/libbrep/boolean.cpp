@@ -47534,10 +47534,18 @@ remove_collapsed_boolean_face(ON_Brep &brep, ON_BrepFace &face, BooleanCollapseP
 	return true;
 
     const double roundoff = boolean_coordinate_roundoff_tolerance(first->BoundingBox());
+    AffinePlanarSurface mapping;
+    // An inverted retrace has no positive face area to preserve. On an
+    // affine chart, allow its endpoint lifts to differ at trim precision;
+    // the surviving model edge and both neighboring lifts are certified
+    // below. Positive strips and curved lenses keep the roundoff bound.
+    const double endpoint_tolerance = boolean_loop_direction(*loop) == LOOP_DIRECTION_CW &&
+	affine_planar_surface_mapping(face.SurfaceOf(), mapping, roundoff) ?
+	std::max(roundoff, BOOLEAN_REFINED_TRIM_TOL) : roundoff;
     for (bool end : {false, true}) {
 	if (a.PointAt(a.Domain()[end]).DistanceTo(b.PointAt(b.Domain()[!end])) > ON_ZERO_TOLERANCE ||
 	    boolean_lifted_trim_endpoint(a, end).DistanceTo(
-		boolean_lifted_trim_endpoint(b, !end)) > roundoff)
+		boolean_lifted_trim_endpoint(b, !end)) > endpoint_tolerance)
 	    return true;
     }
 
@@ -48674,6 +48682,35 @@ separate_disconnected_fans(ON_Brep &brep)
     }
     if (trial && validate_boolean_solid_partition(*trial))
 	brep = *trial;
+}
+
+
+void
+brep_boolean_normalize_union(ON_Brep &candidate)
+{
+    std::unique_ptr<ON_Brep> trial;
+    for (int i = 0; i < candidate.m_F.Count(); ++i) {
+	const auto &face = candidate.m_F[i];
+	const auto *loop = face.LoopCount() == 1 ? face.OuterLoop() : nullptr;
+	if (loop && loop->TrimCount() == 2 && boolean_loop_direction(*loop) == LOOP_DIRECTION_CW) {
+	    trial.reset(new ON_Brep(candidate));
+	    break;
+	}
+    }
+    // Each normalization validates the whole shell. A collapsed face
+    // must be removed before it can veto an independent fan split.
+    // Work in the caller's units, after any scaled evaluation is undone.
+    if (trial && remove_collapsed_boolean_faces(*trial, BooleanCollapsePass::Final) &&
+	trial->Compact() && trial->m_F.Count() < candidate.m_F.Count()) {
+	split_tangent_rims(*trial);
+	separate_disconnected_fans(*trial);
+	if (validate_boolean_solid_partition(*trial)) {
+	    candidate = *trial;
+	    return;
+	}
+    }
+    split_tangent_rims(candidate);
+    separate_disconnected_fans(candidate);
 }
 
 
@@ -50350,10 +50387,8 @@ boolean_in_order(ON_Brep *evaluated_brep, const ON_Brep *brep1,
 	}
 
 	const auto finish = [&](int result) {
-	    if (result == BREP_BOOLEAN_SUCCESS && operation == BOOLEAN_UNION) {
-		split_tangent_rims(*evaluated_brep);
-		separate_disconnected_fans(*evaluated_brep);
-	    }
+	    if (result == BREP_BOOLEAN_SUCCESS && operation == BOOLEAN_UNION)
+		brep_boolean_normalize_union(*evaluated_brep);
 	    return result;
 	};
 	BooleanTrimMeasurements measurements(*brep1, *brep2);

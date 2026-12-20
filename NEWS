@@ -13,6 +13,7 @@ changes made.  See document footer for additional details.
 --- 202X-XX-XX  Release 7.48.0                                     ---
 ----------------------------------------------------------------------
 
+* normalized collapsed B-Rep faces before shared corners - Cliff Yapp
 * retained unchanged B-Rep fits when curve lifting fails - Cliff Yapp
 * preserved thin curved B-Rep faces across rim cuts - Cliff Yapp
 * preserved unchanged B-Rep edges with inherited fits - Cliff Yapp

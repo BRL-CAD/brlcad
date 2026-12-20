@@ -2862,6 +2862,137 @@ check_displaced_rim()
 }
 
 
+// A reversed, nearly retraced strip must not veto the independent
+// separation of two closed shells that touch only at one point.
+static std::unique_ptr<ON_Brep>
+make_collapsed_contact(double endpoint_offset)
+{
+    // A unit chart amplifies a sub-roundoff UV gap beyond model roundoff.
+    const double length = 1000.0, fit = INTERSECTION_TOL;
+    std::unique_ptr<ON_Brep> brep(make_box(0, 0, 0, length, length, length));
+    std::unique_ptr<ON_Brep> peer(make_box(length, -length, length, 2 * length, 0, 2 * length));
+    if (!brep || !peer)
+	return nullptr;
+    const ON_3dPoint start(0, 0, length), joint(length, 0, length);
+    int edge_index = -1;
+    bool forward = false;
+    for (int i = 0; i < brep->m_E.Count(); ++i) {
+	const auto &edge = brep->m_E[i];
+	for (bool reverse : {false, true}) {
+	    if (edge.PointAt(edge.Domain()[reverse]).DistanceTo(start) <= ON_ZERO_TOLERANCE &&
+		edge.PointAt(edge.Domain()[!reverse]).DistanceTo(joint) <= ON_ZERO_TOLERANCE) {
+		edge_index = i;
+		forward = !reverse;
+	    }
+	}
+    }
+    if (edge_index < 0)
+	return nullptr;
+    const auto &edge = brep->m_E[edge_index];
+    const int left = edge.m_ti[0], right = edge.m_ti[1];
+    const bool right_reverse = brep->m_T[right].m_bRev3d;
+    const bool left_sense = brep->m_T[left].m_bRev3d ^ brep->m_T[left].Face()->m_bRev;
+    const int from = edge.m_vi[0], to = edge.m_vi[1];
+    const int curve = brep->AddEdgeCurve(edge.DuplicateCurve());
+    const int other = brep->NewEdge(brep->m_V[from], brep->m_V[to], curve, nullptr, fit).m_edge_index;
+    brep->m_E[edge_index].m_tolerance = fit;
+    if (!brep->m_T[right].RemoveFromEdge(false, false) ||
+	!brep->m_T[right].AttachToEdge(other, right_reverse))
+	return nullptr;
+
+    std::unique_ptr<ON_PlaneSurface> plane(new ON_PlaneSurface(
+	ON_Plane(start, ON_3dVector::XAxis, ON_3dVector::YAxis)));
+    if (!plane->SetExtents(0, ON_Interval(0, length), true) || !plane->SetDomain(0, 0, 1) ||
+	!plane->SetExtents(1, ON_Interval(-length, length), true) || !plane->SetDomain(1, -1, 1))
+	return nullptr;
+    auto &face = brep->NewFace(brep->AddSurface(plane.release()));
+    face.m_bRev = (!left_sense) ^ (!forward);
+    const int loop = brep->NewLoop(ON_BrepLoop::outer, face).m_loop_index;
+    const int out = brep->AddTrimCurve(new ON_LineCurve(ON_2dPoint(0, 0), ON_2dPoint(1, 0)));
+    const int back = brep->AddTrimCurve(new ON_LineCurve(
+	ON_2dPoint(1, 0), ON_2dPoint(0, endpoint_offset)));
+    brep->NewTrim(brep->m_E[edge_index], !forward, brep->m_L[loop], out);
+    brep->NewTrim(brep->m_E[other], forward, brep->m_L[loop], back);
+    for (int i = brep->m_T.Count() - 2; i < brep->m_T.Count(); ++i) {
+	brep->m_T[i].m_type = ON_BrepTrim::mated;
+	brep->m_T[i].m_tolerance[0] = brep->m_T[i].m_tolerance[1] = fit / length;
+    }
+
+    brep->Append(*peer);
+    int first_vertex = -1, second_vertex = -1;
+    for (int i = 0; i < brep->m_V.Count(); ++i) {
+	if (brep->m_V[i].Point().DistanceTo(joint) > ON_ZERO_TOLERANCE)
+	    continue;
+	if (first_vertex < 0)
+	    first_vertex = i;
+	else
+	    second_vertex = i;
+    }
+    if (first_vertex < 0 || second_vertex < 0 || !brep->CombineCoincidentVertices(
+	    brep->m_V[first_vertex], brep->m_V[second_vertex]))
+	return nullptr;
+    brep->SetTrimBoundingBoxes(false);
+    if (!brep->SetTrimIsoFlags() || !brep->SetTrimTypeFlags(false) ||
+	!brep->SetVertexTolerances(false) || !brep->Compact() ||
+	!brep->IsValid() || !brep->IsSolid())
+	return nullptr;
+    return brep;
+}
+
+
+static int
+check_collapsed_contact()
+{
+    // The positive strip has the same endpoint uncertainty. Its area
+    // must not be discarded merely because its width is below tolerance.
+    const double uv_gap = ON_ZERO_TOLERANCE / 8.0;
+    for (bool inverted : {false, true}) {
+	auto brep = make_collapsed_contact(inverted ? -uv_gap : uv_gap);
+	if (!brep || brep->m_F.Count() != 13 || brep->m_V.Count() != 15)
+	    return 1;
+	std::vector<std::unique_ptr<ON_Curve>> curves;
+	for (int i = 0; i < brep->m_E.Count(); ++i) {
+	    curves.emplace_back(brep->m_E[i].DuplicateCurve());
+	    if (!curves.back())
+		return 1;
+	}
+	brep_boolean_normalize_union(*brep);
+	if (!brep->IsValid() || !brep->IsSolid() ||
+	    brep->m_F.Count() != (inverted ? 12 : 13))
+	    return 1;
+	if (!inverted)
+	    continue;
+	if (brep->m_E.Count() != 24 || brep->m_V.Count() != 16)
+	    return 1;
+	for (int i = 0; i < brep->m_V.Count(); ++i) {
+	    const auto &vertex = brep->m_V[i];
+	    if (vertex.EdgeCount() != 3)
+		return 1;
+	    for (int j = 0; j < vertex.EdgeCount(); ++j) {
+		const auto &edge = brep->m_E[vertex.m_ei[j]];
+		if (vertex.Point().DistanceTo(edge.PointAt(edge.Domain()[edge.m_vi[1] == i])) >
+		    ON_ZERO_TOLERANCE)
+		    return 1;
+	    }
+	}
+	for (int i = 0; i < brep->m_L.Count(); ++i)
+	    if (brep->m_L[i].TrimCount() != 4 ||
+		brep->LoopDirection(brep->m_L[i]) <= 0)
+		return 1;
+	// Every surviving edge keeps an original box edge's exact locus.
+	for (int i = 0; i < brep->m_E.Count(); ++i) {
+	    bool unchanged = false;
+	    for (const auto &curve : curves)
+		unchanged = unchanged || brep_curves_coincident(
+		    *curve, brep->m_E[i], ON_ZERO_TOLERANCE);
+	    if (!unchanged)
+		return 1;
+	}
+    }
+    return 0;
+}
+
+
 int
 main(int, char *argv[])
 {
@@ -2910,6 +3041,10 @@ main(int, char *argv[])
     failures += check_pending_trim_split();
     failures += check_retained_model_curve();
     failures += check_retained_unlifted_curve();
+    if (check_collapsed_contact()) {
+	bu_log("Collapsed face prevented point-contact normalization\n");
+	++failures;
+    }
     failures += check_revolution_bounds();
     failures += check_rim_remainder();
     failures += check_fragmented_rim();

@@ -1113,6 +1113,12 @@ Two curved borders with nearly coincident endpoints can still bound a real lens.
 Stitching their whole curves first can consume that face and leave a closed result with displaced trims.
 Straight overlaps retain their reciprocal endpoint matching and conditional partition recovery.
 Broad ray sampling can miss the material removed with a narrow lens; include explicit interval rays inside the affected face as well as trim-gap and topology checks.
+When a closed union has both an inverted retraced strip and disconnected vertex fans, check the order of normalization.
+Whole-shell validation can make either defect prevent an independent correction.
+In the output coordinate system, remove a certified collapsed face on a copy before separating coincident vertex identities into complete fans, then validate the combined result before publication.
+For an inverted, two-line retrace on an affine planar chart, endpoint lifts may agree at refined trim precision rather than coordinate roundoff.
+The surviving model edge and both neighboring lifts must still pass the existing fit certificates.
+Positive strips and curved lenses retain their stricter endpoint checks.
 `reverse_trim` indicates that the trim traverses the edge backwards.
 `reverse_face` indicates that the face reverses its surface normal.
 For a consistently oriented pair, the two uses traverse the edge in opposite directions after accounting for both reversals.
