@@ -67,6 +67,25 @@ boolean_trim_edge_endpoint(const ON_BrepTrim &trim, const ON_BrepEdge &edge, int
 }
 
 
+// Sewing can move a vertex without making every incident curve exact
+// there. Only a corner resolved by both representations may locate a
+// new subdivision on another edge.
+inline bool
+boolean_resolved_trim_vertex(const ON_BrepTrim &trim, bool last, double tolerance)
+{
+    const ON_BrepEdge *edge = trim.Edge();
+    const ON_BrepVertex *vertex = trim.Vertex(last);
+    if (!edge || !vertex || !trim.SurfaceOf() || !std::isfinite(tolerance) || !(tolerance > 0.0))
+	return false;
+
+    const ON_3dPoint point = vertex->Point();
+    const ON_3dPoint model = boolean_trim_edge_endpoint(trim, *edge, last);
+    const ON_3dPoint lifted = boolean_lifted_trim_endpoint(trim, last);
+    return point.IsValid() && model.IsValid() && lifted.IsValid()
+        && model.DistanceTo(point) <= tolerance && lifted.DistanceTo(point) <= tolerance;
+}
+
+
 inline double
 boolean_trim_endpoint_gap(const ON_BrepTrim &trim, const ON_BrepEdge &edge, int end)
 {

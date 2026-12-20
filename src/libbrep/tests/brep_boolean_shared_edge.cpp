@@ -1681,6 +1681,65 @@ check_section_partition()
 }
 
 
+// A valid, tolerance-bearing vertex can be sewn onto a neighboring
+// curve while an incident model edge and trim retain their old end.
+// It cannot authorize a precise subdivision merely by sharing a name.
+static int
+check_resolved_partition_vertex()
+{
+    const double precision = INTERSECTION_TOL;
+    const ON_3dVector displacement(BN_TOL_DIST, BN_TOL_DIST, BN_TOL_DIST);
+    for (int side : { 0, 1 }) {
+	for (bool last : { false, true }) {
+	    std::unique_ptr<ON_Brep> box(make_box(0, 0, 0, 1, 1, 1));
+	    if (!box || !box->IsValid())
+		return 1;
+	    ON_BrepEdge &edge = box->m_E[0];
+	    const ON_BrepTrim &trim = *edge.Trim(side);
+	    ON_BrepVertex &vertex = *trim.Vertex(last);
+	    const ON_3dPoint point = vertex.Point();
+	    if (!boolean_resolved_trim_vertex(trim, last, precision)
+	        || !boolean_resolved_trim_vertex(trim, !last, precision))
+		return 1;
+
+	    vertex.SetPoint(point + displacement);
+	    vertex.m_tolerance = 2.0 * displacement.Length();
+	    if (!box->IsValid()) {
+		bu_log("A displaced partition vertex is outside its assigned tolerance\n");
+		return 1;
+	    }
+	    if (boolean_resolved_trim_vertex(trim, last, precision)
+	        || !boolean_resolved_trim_vertex(trim, !last, precision)) {
+		bu_log("A sewn vertex was accepted as an exact partition witness\n");
+		return 1;
+	    }
+	    vertex.SetPoint(point);
+	    vertex.m_tolerance = 0.0;
+
+	    ON_Curve *model = box->m_C3[edge.m_c3i];
+	    const bool model_end = last != trim.m_bRev3d;
+	    if (!(model_end ? model->SetEndPoint(point + displacement)
+	                    : model->SetStartPoint(point + displacement))
+	        || boolean_resolved_trim_vertex(trim, last, precision)) {
+		bu_log("A displaced model endpoint authorized a partition\n");
+		return 1;
+	    }
+	    if (!(model_end ? model->SetEndPoint(point) : model->SetStartPoint(point))
+	        || !boolean_resolved_trim_vertex(trim, last, precision))
+		return 1;
+
+	    ON_Surface *surface = box->m_S[trim.Face()->m_si];
+	    if (!surface->Translate(displacement)
+	        || boolean_resolved_trim_vertex(trim, last, precision)) {
+		bu_log("A displaced trim lift authorized a partition\n");
+		return 1;
+	    }
+	}
+    }
+    return 0;
+}
+
+
 static int
 check_pending_trim_split()
 {
@@ -2703,6 +2762,7 @@ main(int, char *argv[])
     failures += check_bezier_lift();
     failures += check_short_bilinear_lift();
     failures += check_bilinear_arc_lift();
+    failures += check_resolved_partition_vertex();
     failures += check_pending_trim_split();
     failures += check_retained_model_curve();
     failures += check_revolution_bounds();

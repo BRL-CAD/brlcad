@@ -13,6 +13,7 @@ changes made.  See document footer for additional details.
 --- 202X-XX-XX  Release 7.48.0                                     ---
 ----------------------------------------------------------------------
 
+* fixed B-Rep subdivision at inexact sewn vertices - Cliff Yapp
 * preserved planar B-Rep frames on narrow face patches - Cliff Yapp
 * fixed extra intersections of nearly tangent B-Rep conics - Cliff Yapp
 * fixed B-Rep lifting of rational trim spans - Cliff Yapp

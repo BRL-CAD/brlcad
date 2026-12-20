@@ -38655,6 +38655,10 @@ split_retained_input_edge(ON_Brep &brep, const BooleanSourceEdgeUse &whole,
     const int joint = neighbor.m_vi[neighbor.m_vi[0] == common];
     if (joint < 0 || joint >= brep.m_V.Count())
 	return false;
+    const ON_BrepTrim &piece = *neighbor.Trim(0);
+    const bool last = (neighbor.m_vi[1] == joint) != piece.m_bRev3d;
+    if (!boolean_resolved_trim_vertex(piece, last, BOOLEAN_REFINED_TRIM_TOL))
+	return false;
     return brep_boolean_split_linear_trim(brep, whole.m_trim_index, joint);
 }
 

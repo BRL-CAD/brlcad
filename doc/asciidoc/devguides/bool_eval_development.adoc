@@ -1100,6 +1100,9 @@ The corresponding columns ending in `1` give the positions at the end of the edg
 A missing vertex gives a distance of `-1` and three empty coordinate fields.
 When several curves meet at a vertex, each trim can agree with its own edge even though the edge endpoints differ.
 Compare the vertex distances before and after each join to locate the first discrepancy.
+A sewn vertex can be within its assigned tolerance while the incident model curve and lifted trim still end at a different point.
+Such a shared vertex name does not establish the location of a precise subdivision.
+Before using that corner to split another edge, check both the proposing model endpoint and its lifted trim against the vertex at the cut precision.
 `reverse_trim` indicates that the trim traverses the edge backwards.
 `reverse_face` indicates that the face reverses its surface normal.
 For a consistently oriented pair, the two uses traverse the edge in opposite directions after accounting for both reversals.
