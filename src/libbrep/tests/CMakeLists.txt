@@ -325,15 +325,17 @@ endforeach()
 
 # An interior sample on the taper can land within tolerance of the
 # cutter's rim. The subtraction used to discard part of the outer wall.
+# Both operations also closed with an edge on the cap almost 0.0001 mm
+# from its trim on the recessed cutter.
 add_brep_boolean_fixture(brep_boolean_tapered_wall)
 add_brep_boolean_success_case(
   brep_boolean_tapered_wall_trim brep_boolean_tapered_wall trim.r
-  --require-faces 8 --require-trim-closure --require-material-match
+  --require-faces 8 --max-trim-gap 0.000001 --require-material-match
   --ray-tolerance 0.000005
 )
 add_brep_boolean_success_case(
   brep_boolean_tapered_wall_common brep_boolean_tapered_wall common.r
-  --require-faces 7 --require-trim-closure --require-material-match
+  --require-faces 7 --max-trim-gap 0.000001 --require-material-match
   --ray-tolerance 0.000005
 )
 
@@ -3907,10 +3909,11 @@ add_exact_corpus_test(havoc r.rot440 shared_wall 53 131072 TIMEOUT 180
   --require-interval 11775,194,2900,0,0,1,40.044493578,95.583215903,225.966059814,260.724928740
 )
 
-# Multiple cuts leave disconnected pieces of the same edge.
-# The final unions need both short sides at a branched junction.
-add_exact_corpus_test(havoc r.bel_arm shared_partitions 43 65536 TIMEOUT 180
-  --ray-tolerance 0.000005 --max-trim-gap 0.00012)
+# Keep both short sides at the branched junction. With the inset
+# resolved, the two coplanar pieces opposite the cap form one face.
+add_exact_corpus_test(havoc r.bel_arm shared_partitions 42 65536 TIMEOUT 180
+  --ray-tolerance 0.000005 --max-trim-gap 0.0001
+  --require-connected-fans --check-trim-loops --require-distinct-corners)
 
 # Rejoin the taper after a previous cut shortened the torus.
 # The B-Rep tracer misses one gap on the inner ring. Both CSG

@@ -44152,6 +44152,7 @@ struct BooleanEvaluationEvidence {
     bool displaced_trim = false;
     bool sewn_rim = false;
     bool diverging_caps = false;
+    bool inset_clip = false;
     bool separated_section = false;
     bool separated_corner = false;
     bool naked_cycle = false;
@@ -49490,7 +49491,7 @@ boolean_thin_overlap(const ON_Brep &first, const ON_Brep &second, double resolut
 }
 
 
-enum class BooleanContactRefinement { None, Planar, Scaled };
+enum class BooleanContactRefinement { None, Planar, Scaled, Inset };
 
 
 // A narrow wedge can disappear on both sides of a Boolean, leaving
@@ -49566,9 +49567,12 @@ boolean_contact_refinement(const ON_Brep &lhs, const ON_Brep &rhs,
 	    const ON_Surface *s = left.SurfaceOf();
 	    const ON_Surface *t = right.SurfaceOf();
 	    if (planar_surfaces_are_coplanar(s, t, INTERSECTION_TOL) &&
-		!planar_surfaces_are_coplanar(s, t, BOOLEAN_PROJECTED_SSI_TOL))
-		return !mixed && operation == BOOLEAN_INTERSECT ?
+		!planar_surfaces_are_coplanar(s, t, BOOLEAN_PROJECTED_SSI_TOL)) {
+		if (mixed)
+		    return Refinement::Inset;
+		return operation == BOOLEAN_INTERSECT ?
 		    Refinement::Planar : Refinement::Scaled;
+	    }
 	}
     }
     return Refinement::None;
@@ -50050,7 +50054,8 @@ boolean_in_order(ON_Brep *evaluated_brep, const ON_Brep *brep1,
 	    using Refinement = BooleanContactRefinement;
 	    const auto refine = prefer_planar ? Refinement::None :
 		boolean_contact_refinement(*brep1, *brep2, operation);
-	    if (refine == Refinement::Scaled) {
+	    if (refine == Refinement::Scaled || refine == Refinement::Inset) {
+		evidence.inset_clip = refine == Refinement::Inset;
 		status = evaluate_scaled_boolean(evaluated_brep, *brep1, *brep2, operation);
 		// A model-wide repair can pair either side of a recessed
 		// wall. Keep the scale that separates the planes and bound
@@ -50390,10 +50395,15 @@ boolean_in_order(ON_Brep *evaluated_brep, const ON_Brep *brep1,
 	    const double limit = boolean_rim_contact ? INTERSECTION_TOL : BN_TOL_DIST;
 	    const bool projected = !open_split && !evidence.projected_planes.empty() &&
 		error > INTERSECTION_TOL;
-	    const double split_limit = evidence.diverging_caps ? BOOLEAN_REFINED_TRIM_TOL :
-		(offset_side ? side_limit : INTERSECTION_TOL);
+	    // Scaling separates an inset plane from a curved body's cap,
+	    // but endpoint repair can still move a clipped section back
+	    // onto the cap. Check the gap in the original units against
+	    // the resolution that distinguished those planes.
+	    const double split_limit = evidence.inset_clip ? BOOLEAN_PROJECTED_SSI_TOL :
+		evidence.diverging_caps ? BOOLEAN_REFINED_TRIM_TOL :
+		offset_side ? side_limit : INTERSECTION_TOL;
 	    const bool split = error > split_limit &&
-		(evidence.diverging_caps || evidence.snapped_hit || evidence.sewn_rim ||
+		(evidence.inset_clip || evidence.diverging_caps || evidence.snapped_hit || evidence.sewn_rim ||
 		(error <= limit && (offset_side || boolean_collapsed_strip_end(*evaluated_brep))));
 	    if (error > limit || projected || split || folded) {
 		enum class Trial { SECTION, ARCS, RIMS, PLANES, SPLIT };
