@@ -968,6 +968,8 @@ boolean_boundary_chain(const ON_Brep &brep, const ON_BrepEdge &reference, Visit 
 // lift to the same model point. A zero-length segment invalidates the
 // whole polyline. Keep both exact endpoints and their parameters,
 // even when a run of indistinguishable samples reaches the last one.
+// Use the polyline validator's coincidence test; a diagonal step can
+// exceed the distance tolerance while each coordinate stays inside it.
 inline ON_PolylineCurve *
 boolean_lifted_trim_polyline(ON_3dPointArray &points, ON_SimpleArray<double> &parameters)
 {
@@ -977,13 +979,13 @@ boolean_lifted_trim_polyline(ON_3dPointArray &points, ON_SimpleArray<double> &pa
 
     int kept = 0;
     for (int i = 1; i < last; ++i) {
-	if (points[kept].DistanceTo(points[i]) <= ON_ZERO_TOLERANCE)
+	if (points[kept].IsCoincident(points[i]))
 	    continue;
 	++kept;
 	points[kept] = points[i];
 	parameters[kept] = parameters[i];
     }
-    while (kept && points[kept].DistanceTo(points[last]) <= ON_ZERO_TOLERANCE)
+    while (kept && points[kept].IsCoincident(points[last]))
 	--kept;
     points[kept + 1] = points[last];
     parameters[kept + 1] = parameters[last];

@@ -1016,6 +1016,11 @@ For a bilinear support, the ordinary lift composes each rational trim span algeb
 Joining those pieces preserves the native knot intervals, including a short span beside a seam.
 A failed general pushup alone does not establish that the input arc is invalid.
 
+A sampled lift can also fail because two successive model points are coincident under the polyline validator's coordinate test.
+A short diagonal step can exceed the Euclidean distance tolerance while each coordinate difference remains inside that coincidence band.
+Filter samples with the same point-coincidence predicate used by the polyline validator, retaining both exact endpoints and their parameters.
+Otherwise one insignificant step can invalidate the lift of an entire long trim and prevent edge-tolerance measurement.
+
 ===== Checking planar carrier conditioning
 
 Compare a suspect planar support with the original primitive before diagnosing the point or curve solver.

@@ -2767,26 +2767,35 @@ static int
 check_lifted_trim_samples()
 {
     const double step = ON_ZERO_TOLERANCE / 4.0;
-    ON_3dPointArray points;
-    ON_SimpleArray<double> parameters;
-    for (double x : {0.0, step, 1.0, 1.0, 2.0 - step, 2.0}) {
-	points.Append(ON_3dPoint(x, 0.0, 0.0));
-	parameters.Append(static_cast<double>(parameters.Count()));
-    }
-    const ON_Interval domain(parameters[0], *parameters.Last());
-    std::unique_ptr<ON_PolylineCurve> curve(boolean_lifted_trim_polyline(points, parameters));
-    if (!curve || curve->SpanCount() != 2 || curve->Domain() != domain ||
-	curve->PointAtStart() != ON_3dPoint::Origin ||
-	curve->PointAtEnd() != ON_3dPoint(2.0, 0.0, 0.0) ||
-	curve->PointAt(2.0) != ON_3dPoint(1.0, 0.0, 0.0)) {
-	bu_log("Lost a lifted trim endpoint or changed its parameter\n");
-	return 1;
-    }
+    const ON_3dVector axial(step, 0.0, 0.0);
+    // The diagonal is longer than the distance tolerance, while
+    // each component remains inside the polyline's coincidence band.
+    const ON_3dVector diagonal(3.0 * step, 3.0 * step, 3.0 * step);
+    const ON_3dPoint middle(1.0, 0.0, 0.0), end(2.0, 0.0, 0.0);
+    for (const auto &offset : {axial, diagonal}) {
+	ON_3dPointArray points;
+	ON_SimpleArray<double> parameters;
+	for (const auto &point : {ON_3dPoint::Origin, ON_3dPoint::Origin + offset,
+		middle, middle + offset, end - offset, end}) {
+	    points.Append(point);
+	    parameters.Append(static_cast<double>(parameters.Count()));
+	}
+	const ON_Interval domain(parameters[0], *parameters.Last());
+	std::unique_ptr<ON_PolylineCurve> curve(boolean_lifted_trim_polyline(points, parameters));
+	if (!curve || curve->SpanCount() != 2 || curve->Domain() != domain ||
+	    curve->PointAtStart() != ON_3dPoint::Origin ||
+	    curve->PointAtEnd() != end || curve->PointAt(2.0) != middle) {
+	    bu_log("Lost a lifted trim endpoint or changed its parameter\n");
+	    return 1;
+	}
 
-    // A collapsed trim still has no usable model curve.
-    points[1] = points[2] = points[0];
-    curve.reset(boolean_lifted_trim_polyline(points, parameters));
-    return curve ? 1 : 0;
+	// A collapsed trim still has no usable model curve.
+	points[1] = points[2] = points[0];
+	curve.reset(boolean_lifted_trim_polyline(points, parameters));
+	if (curve)
+	    return 1;
+    }
+    return 0;
 }
 
 
