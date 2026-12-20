@@ -576,6 +576,11 @@ preserves_source_nonmanifold_edges(const TopoDS_Shape &shape, const ON_Brep &bre
     std::vector<int> source_uses(static_cast<size_t>(edges.Extent()));
     for (TopExp_Explorer face(shape, TopAbs_FACE); face.More(); face.Next()) {
 	for (TopExp_Explorer edge(face.Current(), TopAbs_EDGE); edge.More(); edge.Next()) {
+	    // TopExp also visits INTERNAL uses embedded in a face.  They
+	    // do not bound a surface region and have no corresponding trim.
+	    // Count the same edge's boundary uses on adjacent faces as usual.
+	    if (edge.Current().Orientation() == TopAbs_INTERNAL)
+		continue;
 	    if (BRep_Tool::Degenerated(TopoDS::Edge(edge.Current())))
 		continue;
 	    const int index = edges.FindIndex(edge.Current());
