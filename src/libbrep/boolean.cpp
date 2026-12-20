@@ -38386,6 +38386,119 @@ boolean_retained_end(const ON_BrepTrim &whole, const ON_BrepTrim &part, int vert
 }
 
 
+// The same operand edge can survive whole on one face and partly on
+// its neighbor. Preserve the existing junction before a wider stitch
+// consumes the shorter interval. The input span authorizes the split,
+// while both independent lifts must locate the point at cut precision.
+static bool
+split_retained_input_edge(ON_Brep &brep, const BooleanSourceEdgeUse &whole,
+    const BooleanSourceEdgeUse &part)
+{
+    const auto &edge = brep.m_E[whole.m_edge_index];
+    const auto &neighbor = brep.m_E[part.m_edge_index];
+    const auto &trim = brep.m_T[whole.m_trim_index];
+    if (edge.Degree() != 1 || edge.SpanCount() != 1 ||
+	trim.Degree() != 1 || trim.SpanCount() != 1 || edge.IsClosed() ||
+	neighbor.Trim(0)->Face() == trim.Face())
+	return false;
+
+    const bool start_shared = edge.m_vi[0] == neighbor.m_vi[0] || edge.m_vi[0] == neighbor.m_vi[1];
+    const bool end_shared = edge.m_vi[1] == neighbor.m_vi[0] || edge.m_vi[1] == neighbor.m_vi[1];
+    if (start_shared == end_shared)
+	return false;
+    const int common = edge.m_vi[end_shared];
+    if (!boolean_retained_end(trim, *neighbor.Trim(0), common))
+	return false;
+    const int joint = neighbor.m_vi[neighbor.m_vi[0] == common];
+    if (joint < 0 || joint >= brep.m_V.Count())
+	return false;
+    const ON_3dPoint point = brep.m_V[joint].Point();
+    const ON_Line line(edge.PointAtStart(), edge.PointAtEnd());
+    double fraction;
+    if (!line.ClosestPointTo(point, &fraction) || !(fraction > 0.0 && fraction < 1.0) ||
+	line.PointAt(fraction).DistanceTo(point) > BOOLEAN_REFINED_TRIM_TOL)
+	return false;
+
+    AffinePlanarSurface map;
+    ON_2dPoint uv;
+    if (!affine_planar_surface_mapping(trim.SurfaceOf(), map) || !map.ParametersAt(point, uv) ||
+	trim.SurfaceOf()->PointAt(uv.x, uv.y).DistanceTo(point) > BOOLEAN_REFINED_TRIM_TOL)
+	return false;
+    const ON_Line boundary(trim.PointAtStart(), trim.PointAtEnd());
+    double position;
+    if (!boundary.ClosestPointTo(ON_3dPoint(uv), &position) ||
+	!(position > 0.0 && position < 1.0) ||
+	boundary.PointAt(position).DistanceTo(ON_3dPoint(uv)) > ON_ZERO_TOLERANCE)
+	return false;
+    const double model_cut = edge.Domain().ParameterAt(fraction);
+    const double trim_cut = trim.Domain().ParameterAt(position);
+    const ON_3dPoint model = edge.PointAt(model_cut);
+    const ON_3dPoint parameter = trim.PointAt(trim_cut);
+    const ON_3dPoint lifted = trim.SurfaceOf()->PointAt(parameter.x, parameter.y);
+    // Degree-one rational curves can have a nonlinear parameterization.
+    // Only accept these fractions when both evaluations confirm the point.
+    if (!model.IsValid() || model.DistanceTo(point) > BOOLEAN_REFINED_TRIM_TOL ||
+	parameter.DistanceTo(ON_3dPoint(uv)) > ON_ZERO_TOLERANCE ||
+	!lifted.IsValid() || lifted.DistanceTo(point) > BOOLEAN_REFINED_TRIM_TOL)
+	return false;
+
+    ON_Brep trial(brep);
+    const int old = trim.m_trim_index, loop_index = trim.m_li;
+    const auto order = trial.m_L[loop_index].m_ti;
+    int edges[2], trims[2];
+    for (int half : {0, 1}) {
+	const ON_Interval span(half ? model_cut : edge.Domain().Min(),
+	    half ? edge.Domain().Max() : model_cut);
+	std::unique_ptr<ON_Curve> piece(boolean_trim_exact_domain(edge, span));
+	if (!piece)
+	    return false;
+	const int curve = trial.AddEdgeCurve(piece.release());
+	if (curve < 0)
+	    return false;
+	edges[half] = trial.NewEdge(trial.m_V[half ? joint : edge.m_vi[0]],
+	    trial.m_V[half ? edge.m_vi[1] : joint], curve, nullptr,
+	    BOOLEAN_REFINED_TRIM_TOL).m_edge_index;
+	if (edges[half] < 0)
+	    return false;
+    }
+    for (int half : {0, 1}) {
+	const ON_Interval span(half ? trim_cut : trim.Domain().Min(),
+	    half ? trim.Domain().Max() : trim_cut);
+	std::unique_ptr<ON_Curve> piece(boolean_trim_exact_domain(trim, span));
+	if (!piece)
+	    return false;
+	const int curve = trial.AddTrimCurve(piece.release());
+	if (curve < 0)
+	    return false;
+	auto &created = trial.NewTrim(trial.m_E[edges[half != trim.m_bRev3d]],
+	    trim.m_bRev3d, trial.m_L[loop_index], curve);
+	trims[half] = created.m_trim_index;
+	if (trims[half] < 0)
+	    return false;
+	record_boolean_trim_half(created, trial.m_T[old], trim_cut, half);
+	created.m_type = ON_BrepTrim::boundary;
+	created.m_tolerance[0] = trim.m_tolerance[0];
+	created.m_tolerance[1] = trim.m_tolerance[1];
+	created.m_iso = created.SurfaceOf()->IsIsoparametric(created);
+    }
+    trial.m_L[loop_index].m_ti.Empty();
+    for (int i = 0; i < order.Count(); ++i) {
+	if (order[i] == old) {
+	    trial.m_L[loop_index].m_ti.Append(trims[0]);
+	    trial.m_L[loop_index].m_ti.Append(trims[1]);
+	} else {
+	    trial.m_L[loop_index].m_ti.Append(order[i]);
+	}
+    }
+    trial.DeleteTrim(trial.m_T[old], false);
+    trial.DeleteEdge(trial.m_E[edge.m_edge_index], false);
+    if (!trial.Compact() || !trial.IsValid())
+	return false;
+    brep = trial;
+    return true;
+}
+
+
 // Walk the exposed end of a straight input edge. The retained
 // interval fixes one end and the direction. Follow only new cuts
 // that advance on this line to the other end. The partition check
@@ -38487,6 +38600,13 @@ partition_one_tracked_edge(ON_Brep &brep, double stitch_tolerance,
 	    collect(inputs, origin.input_edge, origin.input_span);
     }
 
+    for (const auto &input : inputs) {
+	for (const auto &whole : input.second)
+	    for (const auto &part : input.second)
+		if (whole.m_edge_index != part.m_edge_index &&
+		    split_retained_input_edge(brep, whole, part))
+		    return true;
+    }
     const auto at_risk = [&](const BooleanSourceEdgeUse &piece) {
 	const auto &edge = brep.m_E[piece.m_edge_index];
 	return edge.BoundingBox().Diagonal().Length() <= stitch_tolerance;

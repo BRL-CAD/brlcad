@@ -1510,6 +1510,26 @@ brlcad_add_test(
 )
 set_tests_properties(brep_corpus_brep_boolean_skin_joint PROPERTIES TIMEOUT 195)
 
+# The wall union retains a whole edge opposite a shorter input interval.
+# Preserve the existing junction before clipping both walls with a box.
+# A displaced reverse union also yields 18 faces but adds ray intervals.
+add_brep_boolean_fixture(brep_boolean_input_edge)
+foreach(order forward reverse)
+  brlcad_add_test(
+    NAME brep_corpus_brep_boolean_input_edge_${order}
+    COMMAND test_brep_corpus
+      --database ${CMAKE_CURRENT_BINARY_DIR}/brep_boolean_input_edge.g
+      --component ${order}.r
+      --output ${CMAKE_CURRENT_BINARY_DIR}/brep_boolean_input_edge_${order}.csv
+      --rays 65536 --ray-tolerance 0.000005 --timeout-ms 120000
+      --require-semantic-pass --require-fidelity exact --require-faces 18
+      --max-trim-gap 0.00002 --require-material-match --check-trim-loops
+      --require-distinct-corners --require-connected-fans
+      --require-interval 14561.344703125,819,0,0,0,1,15.93774414063,351.782274280409
+  )
+  set_tests_properties(brep_corpus_brep_boolean_input_edge_${order} PROPERTIES TIMEOUT 135)
+endforeach()
+
 # The oblique extension crosses the wall within the contact band.
 # The roof's end plane passes through the resulting strip, but its
 # trimmed face lies above it. Reversing the union used to open a gap.
@@ -1549,14 +1569,17 @@ foreach(suffix "" _reverse)
   )
   add_brep_boolean_success_case(
     brep_boolean_panel_corner_longer${suffix} brep_boolean_wall_cut longer${suffix}.r
-    TIMEOUT_SECONDS 90 --require-faces 35 --require-trim-closure --check-trim-loops
+    TIMEOUT_SECONDS 90 --require-faces 36 --require-trim-closure --check-trim-loops
+    --rays 65536 --require-distinct-corners --require-connected-fans
     --require-material-match --ray-tolerance 0.000005
   )
   # The last panel leaves an exposed strip on the common cap.
-  # Its edge ends at the junction of two earlier sections.
+  # Its edge ends at the junction of two earlier sections. Both
+  # orders must retain every cut and agree on the subdivision.
   add_brep_boolean_success_case(
     brep_boolean_panel_corner_panels${suffix} brep_boolean_wall_cut panels${suffix}.r
-    TIMEOUT_SECONDS 120 --require-faces 41 --require-trim-closure --check-trim-loops
+    TIMEOUT_SECONDS 120 --require-faces 42 --require-trim-closure --check-trim-loops
+    --rays 65536 --require-distinct-corners --require-connected-fans
     --require-material-match --ray-tolerance 0.000005
   )
 endforeach()
@@ -4805,6 +4828,7 @@ cmakefiles(
   brep_boolean_panel_overlap.asc
   brep_boolean_floor_corner.asc
   brep_boolean_internal_caps.asc
+  brep_boolean_input_edge.asc
   brep_boolean_skin_joint.asc
   brep_boolean_wall_cut.asc
   brep_boolean_cap_corner.asc
