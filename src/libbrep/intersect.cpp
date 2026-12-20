@@ -2489,6 +2489,8 @@ ON_Intersect(const ON_Curve *curveA,
 	candidates = next_candidates;
     }
 
+    const bool polylineA = ON_PolylineCurve::Cast(curveA) != nullptr;
+    const bool polylineB = ON_PolylineCurve::Cast(curveB) != nullptr;
     ON_SimpleArray<ON_X_EVENT> tmp_x;
     // calculate an accurate intersection point for intersected
     // bounding boxes
@@ -2532,10 +2534,16 @@ ON_Intersect(const ON_Curve *curveA,
 	    // FIXME: Find a better mechanism to check overlapping, because this method
 	    // may miss some overlap cases. (Overlap events can also converge to one
 	    // point).
+	    // A polyline can change speed even at a collinear vertex.
+	    // Use the candidate's one-sided derivatives at its ends and
+	    // when extrapolating a Newton step. Check the resulting
+	    // parameters against the original curves below.
+	    const ON_Curve *a = polylineA ? i->first->m_curve : curveA;
+	    const ON_Curve *b = polylineB ? i->second->m_curve : curveB;
 	    double t_a1 = i->first->m_t.Min(), t_b1 = i->second->m_t.Min();
-	    newton_cci(t_a1, t_b1, curveA, curveB, isect_tol);
+	    newton_cci(t_a1, t_b1, a, b, isect_tol);
 	    double t_a2 = i->first->m_t.Max(), t_b2 = i->second->m_t.Max();
-	    newton_cci(t_a2, t_b2, curveA, curveB, isect_tol);
+	    newton_cci(t_a2, t_b2, a, b, isect_tol);
 	    if (std::isnan(t_a1) || std::isnan(t_b1)) {
 		// the first iteration result is not sufficient
 		std::swap(t_a1, t_a2);

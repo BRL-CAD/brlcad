@@ -220,6 +220,47 @@ check_disconnected_curve_overlaps()
 }
 
 
+// The vertical run has speeds 1, 4, 1 on consecutive unit intervals.
+// A Newton step from y = -3 using the first speed lands at y = 3.
+// Using the next segment's derivative there sends it back to the start.
+// The final bend puts the third interval outside the candidate subcurve.
+static int
+check_polyline_crossing()
+{
+    ON_3dPointArray points;
+    for (double y : {-3.0, -2.0, 2.0, 3.0})
+	points.Append(ON_3dPoint(0.0, y, 0.0));
+    points.Append(ON_3dPoint(1.0, 4.0, 0.0));
+    ON_SimpleArray<double> parameters;
+    for (int i = 0; i < points.Count(); ++i)
+	parameters.Append(static_cast<double>(i));
+    ON_PolylineCurve path(points, parameters);
+
+    // y = x^2 crosses the middle of the fast segment at the origin.
+    ON_NurbsCurve arc(3, false, 3, 3);
+    if (!arc.MakeClampedUniformKnotVector() ||
+	!arc.SetCV(0, ON_3dPoint(-1.0, 1.0, 0.0)) ||
+	!arc.SetCV(1, ON_3dPoint(0.0, -1.0, 0.0)) ||
+	!arc.SetCV(2, ON_3dPoint(1.0, 1.0, 0.0)))
+	return 1;
+
+    const ON_Curve *curves[] = {&path, &arc};
+    for (int order : {0, 1}) {
+	const ON_Curve *a = curves[order], *b = curves[1 - order];
+	ON_SimpleArray<ON_X_EVENT> events;
+	if (ON_Intersect(a, b, events, INTERSECTION_TOL) != 1 ||
+	    events.Count() != 1 || events[0].m_type != ON_X_EVENT::ccx_point ||
+	    a->PointAt(events[0].m_a[0]).DistanceTo(ON_3dPoint::Origin) > INTERSECTION_TOL ||
+	    b->PointAt(events[0].m_b[0]).DistanceTo(ON_3dPoint::Origin) > INTERSECTION_TOL)
+	{
+	    bu_log("Lost the crossing on a nonuniform polyline in order %d\n", order);
+	    return 1;
+	}
+    }
+    return 0;
+}
+
+
 static int
 check_disconnected_curve_surface_overlaps()
 {
@@ -892,6 +933,7 @@ main(int, char *argv[])
 	check_shallow_crossings(long_edge) +
 	check_shallow_crossings(nearly_parallel_edge) +
 	check_disconnected_curve_overlaps() +
+	check_polyline_crossing() +
 	check_disconnected_curve_surface_overlaps() +
 	check_degenerate_curve_surface_overlap_mapping() +
 	check_closed_surface_overlap(false, false, 0.75) +
