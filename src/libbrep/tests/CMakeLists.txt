@@ -3284,8 +3284,10 @@ foreach(component IN ITEMS 1_r.trot10 3_r.trot10)
   add_exact_corpus_test(havoc ${component} shared_bores 42 65536 TIMEOUT 120
     --ray-tolerance 0.000005 --max-trim-gap 0.000001)
 endforeach()
+# A shallow cut can be rediscovered inside the retained bore wall.
+# The sampled intervals still agree with a 0.0058 mm gap at that rim.
 add_exact_corpus_test(havoc 2_r.trot10 shared_bores 56 65536 TIMEOUT 300
-  --ray-tolerance 0.000005 --require-trim-closure)
+  --ray-tolerance 0.000005 --require-trim-closure --check-trim-loops --require-distinct-corners)
 # Four sections retrace sampled edges of the same bore. Clipping
 # each sample separately generated hundreds of apparent crossings.
 add_exact_corpus_test(havoc 4_r.trot10 shared_bores 53 65536 TIMEOUT 300

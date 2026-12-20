@@ -17151,6 +17151,63 @@ intersect_original_trims(const ON_Curve &a, const ON_Curve &b,
 }
 
 
+// When a section leaves an operand trim tangentially, intersecting
+// them again can find a point inside the span already retained by
+// the split. Prefer the original corner only if it agrees at finer
+// precision and both curves coincide all the way to the reported hit.
+static void
+retain_split_corner(const ON_Curve &rim, const ON_CurveArray &loop, int index,
+    const BooleanLoopTolerance &tol, ON_SimpleArray<ON_X_EVENT> &events)
+{
+    if (events.Count() != 1 || events[0].m_type != ON_X_EVENT::ccx_point)
+	return;
+    ON_X_EVENT &hit = events[0];
+    const double refined = tol.point * (BOOLEAN_REFINED_TRIM_TOL / INTERSECTION_TOL);
+    if (hit.m_A[0].DistanceTo(hit.m_B[0]) <= refined)
+	return;
+
+    const auto &section = *loop[index];
+    const auto *cut = BooleanSectionData::Get(section);
+    const auto *side = BooleanSectionData::Get(rim);
+    if (!cut || cut->index < 0 || !side || !side->source)
+	return;
+
+    for (int end : {0, 1}) {
+	const int adjacent = (index + (end ? 1 : loop.Count() - 1)) % loop.Count();
+	const auto &kept = *loop[adjacent];
+	const auto *part = BooleanSectionData::Get(kept);
+	if (!part || part->source != side->source)
+	    continue;
+	ON_SimpleArray<ON_X_EVENT> shared;
+	if (!intersect_original_trims(rim, kept, tol, shared) ||
+	    shared.Count() != 1 || shared[0].m_type != ON_X_EVENT::ccx_overlap)
+	    continue;
+
+	// A section starts at the end of its predecessor and ends
+	// at the start of its successor. The overlap may run backwards.
+	const auto &span = shared[0];
+	const int corner = span.m_b[1] > span.m_b[0] ? !end : end;
+	const double a = span.m_a[corner], b = section.Domain()[end];
+	if (!ON_Interval(span.m_a[0], span.m_a[1]).Includes(hit.m_a[0], true) ||
+	    fabs(span.m_b[corner] - kept.Domain()[!end]) > tol.curve_parameter ||
+	    section.PointAt(b).DistanceTo(rim.PointAt(a)) > refined)
+	    continue;
+
+	const auto interval = [](const ON_Curve &curve, double x, double y) {
+	    const ON_Interval domain(std::min(x, y), std::max(x, y));
+	    return std::unique_ptr<ON_Curve>(domain.IsIncreasing() ?
+		boolean_trim_exact_domain(curve, domain) : nullptr);
+	};
+	const auto first = interval(rim, a, hit.m_a[0]);
+	const auto second = interval(section, b, hit.m_b[0]);
+	if (first && second && brep_curves_coincident(*first, *second, tol.point)) {
+	    set_boolean_curve_hit(hit, rim, a, section, b);
+	    return;
+	}
+    }
+}
+
+
 // Preserve the pair correspondence before overlap normalization or
 // node merging. Only published arrangements have a dplot loop number.
 struct BooleanTrimEvent {
@@ -17442,6 +17499,7 @@ loop_boolean_impl(
 		    tolerance.point, endpoints);
 		if (chain)
 		    resolve_chain_contact(*loop1[i], *chain, tolerance, x_events, loop2[j]);
+		retain_split_corner(*loop1[i], loop2, j, tolerance, x_events);
 	    }
 
 	    for (int k = 0; k < x_events.Count(); ++k) {
