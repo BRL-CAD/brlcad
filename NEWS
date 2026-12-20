@@ -13,6 +13,7 @@ changes made.  See document footer for additional details.
 --- 202X-XX-XX  Release 7.48.0                                     ---
 ----------------------------------------------------------------------
 
+* kept planar B-Rep cuts on the trimmed face boundary - Cliff Yapp
 * avoided excessive B-Rep subdivision at offset curved rims - Cliff Yapp
 * preserved thin recessed walls during B-Rep stitching - Cliff Yapp
 * fixed duplicate B-Rep cut endpoints on curved rims - Cliff Yapp

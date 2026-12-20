@@ -1330,6 +1330,36 @@ check_strip_crossing()
 
 
 static int
+check_extended_support()
+{
+    // The top plane extends slightly past the box on both sides.
+    // Only the trims determine where the transverse cut must end.
+    const double width = 1000.0;
+    std::unique_ptr<ON_Brep> box(make_box(0, 0, 0, width, width, width));
+    std::unique_ptr<ON_Brep> tool(make_box(-width, -width, -width,
+	    2.0 * width, width / 2.0, 2.0 * width));
+    if (!box || !tool)
+	return 1;
+    ON_Surface *top = box->m_S[box->m_F.Last()->m_si];
+    const ON_Interval u = top->Domain(0);
+    const double extension = u.Length() * ON_SQRT_EPSILON / 2.0;
+    if (!top->Extend(0, ON_Interval(u.Min() - extension, u.Max() + extension)) ||
+	!box->IsValid())
+	return 1;
+
+    ON_Brep result;
+    if (ON_Boolean(&result, box.get(), tool.get(), BOOLEAN_DIFF) != BREP_BOOLEAN_SUCCESS ||
+	!result.IsValid() || !result.IsSolid() ||
+	boolean_maximum_trim_gap(result) > boolean_coordinate_roundoff_tolerance(result.BoundingBox()))
+    {
+	bu_log("A planar section extended beyond its trim boundary.\n");
+	return 1;
+    }
+    return 0;
+}
+
+
+static int
 check_synchronized_lines()
 {
     // On the shorter UV trace a boundary displacement is below point
@@ -2335,6 +2365,7 @@ main(int, char *argv[])
     failures += check_strip_crossing();
     failures += check_taper_crossing();
     failures += check_synchronized_lines();
+    failures += check_extended_support();
     failures += check_section_speed();
     failures += check_short_nurbs_section();
     failures += check_section_overlap_end();

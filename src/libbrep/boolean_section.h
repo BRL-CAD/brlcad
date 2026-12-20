@@ -403,6 +403,13 @@ boolean_section_interval(const ON_Curve *curve, double start, double end,
 }
 
 
+inline bool
+boolean_line_section(const ON_Curve *model, const ON_Curve *first, const ON_Curve *second)
+{
+    return ON_LineCurve::Cast(model) && ON_LineCurve::Cast(first) && ON_LineCurve::Cast(second);
+}
+
+
 // Refinement keeps the actual boundary hits of a synchronized cut.
 // Splitting off the unused end of a line may snap one of those hits
 // back to a knot. Trim all three lines directly on the retry.
@@ -410,8 +417,7 @@ inline bool
 boolean_refined_line_section(const ON_Curve *model, const ON_Curve *first,
     const ON_Curve *second, double tolerance)
 {
-    return tolerance < INTERSECTION_TOL && ON_LineCurve::Cast(model) &&
-	ON_LineCurve::Cast(first) && ON_LineCurve::Cast(second);
+    return tolerance < INTERSECTION_TOL && boolean_line_section(model, first, second);
 }
 
 
