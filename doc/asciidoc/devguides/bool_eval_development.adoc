@@ -1094,6 +1094,15 @@ A smaller displacement can first appear while the maximum stays unchanged.
 An unmatched gap can also mean an older one moved during assembly.
 Check the saved operands before attributing it to a specific cut, especially if the evaluator tried several orders.
 
+A closed result can still introduce endpoint displacements below the modeling-distance limit but above the intersection precision.
+The evaluator checks those displacements against the two inputs before requesting finer cuts.
+When an inherited maximum remains unchanged, compare the individual gaps as well: removing a smaller new gap can still improve the result.
+
+During assembly, unset edge tolerances do not by themselves indicate invalid geometry.
+Use `IsValidTopology()` followed by `IsValidGeometry()` to check a transactional subdivision before all fits have been measured.
+Complete output validation still requires measured tolerances and valid flags.
+Rejecting every intermediate subdivision with `IsValid()` can leave a longer edge opposite its shortened source interval, allowing wider stitching to consume a real step.
+
 The `leaf` and `result` messages give the range `keys=first,next` allocated in each step.
 Look up a positive key at or above `first` and strictly below `next` within the same conversion.
 A `gap` records the supporting face, vertex, current edge and trim origin as `support`, `vertex`, `edge_key` and `source`.

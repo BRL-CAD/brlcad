@@ -1505,7 +1505,7 @@ brlcad_add_test(
     --output ${CMAKE_CURRENT_BINARY_DIR}/brep_boolean_skin_joint.csv
     --rays 65536 --ray-tolerance 0.000005 --timeout-ms 180000
     --require-semantic-pass --require-fidelity exact --require-faces 23
-    --require-trim-closure --require-material-match --check-trim-loops
+    --require-trim-closure --max-trim-gap 0.0001 --require-material-match --check-trim-loops
     --require-distinct-corners --require-connected-fans
 )
 set_tests_properties(brep_corpus_brep_boolean_skin_joint PROPERTIES TIMEOUT 195)

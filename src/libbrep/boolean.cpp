@@ -50681,8 +50681,18 @@ boolean_in_order(ON_Brep *evaluated_brep, const ON_Brep *brep1,
 	    const double split_limit = evidence.inset_clip ? BOOLEAN_PROJECTED_SSI_TOL :
 		evidence.diverging_caps ? BOOLEAN_REFINED_TRIM_TOL :
 		offset_side ? side_limit : INTERSECTION_TOL;
+	    // Closure can hide a new displacement below the modeling limit.
+	    // Keep inherited defects from forcing the same refinement again.
+	    const bool new_endpoint_gap = !open_split && error > INTERSECTION_TOL && [&]() {
+		auto inherited = boolean_trim_gaps(*brep1, brep2, INTERSECTION_TOL);
+		const double roundoff = boolean_coordinate_roundoff_tolerance(evaluated_brep->BoundingBox());
+		for (const auto &gap : boolean_trim_gaps(*evaluated_brep, nullptr, INTERSECTION_TOL))
+		    if (!boolean_take_trim_gap(inherited, gap, roundoff))
+			return true;
+		return false;
+	    }();
 	    const bool split = error > split_limit &&
-		(evidence.inset_clip || evidence.diverging_caps || evidence.snapped_hit || evidence.sewn_rim ||
+		(new_endpoint_gap || evidence.inset_clip || evidence.diverging_caps || evidence.snapped_hit || evidence.sewn_rim ||
 		(error <= limit && (offset_side || boolean_collapsed_strip_end(*evaluated_brep))));
 	    if (error > limit || projected || split || folded) {
 		enum class Trial { SECTION, ARCS, RIMS, PLANES, SPLIT };
@@ -50709,10 +50719,11 @@ boolean_in_order(ON_Brep *evaluated_brep, const ON_Brep *brep1,
 			    const double roundoff = boolean_coordinate_roundoff_tolerance(candidate.BoundingBox());
 			    const bool tied = gap >= error && gap <= error + roundoff;
 			    const bool prefer_planes = tied && trial == Trial::PLANES && gap <= limit;
-			    // Prioritize model tolerance violations. At diverging
-			    // caps a seam within tolerance can still close the
-			    // opening, so compare the smaller displacements too.
-			    const double threshold = evidence.diverging_caps && error <= BN_TOL_DIST ?
+			    // An inherited maximum can hide removal of a smaller
+			    // new gap. Diverging caps also need their shorter
+			    // displacements distinguished before choosing a result.
+			    const double threshold = new_endpoint_gap ||
+				(evidence.diverging_caps && error <= BN_TOL_DIST) ?
 				INTERSECTION_TOL : BN_TOL_DIST;
 			    const bool fewer_gaps = tied && operation == BOOLEAN_UNION &&
 				status == BREP_BOOLEAN_SUCCESS && error > threshold &&
