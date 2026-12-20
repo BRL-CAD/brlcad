@@ -166,12 +166,11 @@ check_snapshot(const char *geometry_path, const char *provenance_path)
 	    throw std::runtime_error("Snapshot trim has no provenance record");
 }
 
-void
-check_loop_snapshot(const char *geometry_path, const char *provenance_path, int loop)
+std::map<std::string, const ON_Curve *>
+read_curve_snapshot(ONX_Model &model, const char *geometry_path)
 {
-    ONX_Model model;
     if (!model.Read(geometry_path))
-	throw std::runtime_error("Cannot decode loop snapshot");
+	throw std::runtime_error("Cannot decode curve snapshot");
     std::map<std::string, const ON_Curve *> curves;
     ONX_ModelComponentIterator iterator(model, ON_ModelComponent::Type::ModelGeometry);
     for (auto *entry = iterator.FirstComponent(); entry; entry = iterator.NextComponent()) {
@@ -179,21 +178,32 @@ check_loop_snapshot(const char *geometry_path, const char *provenance_path, int 
 	const auto *attributes = component ? component->Attributes(nullptr) : nullptr;
 	const auto *geometry = component ? component->Geometry(nullptr) : nullptr;
 	if (!attributes || !geometry || !geometry->IsValid())
-	    throw std::runtime_error("Invalid loop snapshot object");
+	    throw std::runtime_error("Invalid curve snapshot object");
 	ON_wString crc;
 	if (!attributes->GetUserString(L"geometry_crc", crc) ||
 	    ON_String(crc) != std::to_string(geometry->DataCRC(0)).c_str())
-	    throw std::runtime_error("Loop snapshot geometry changed during serialization");
+	    throw std::runtime_error("Curve snapshot geometry changed during serialization");
 	const ON_String name(attributes->Name());
 	if (ON_Surface::Cast(geometry)) {
 	    if (name != "surface")
-		throw std::runtime_error("Unknown loop snapshot surface");
+		throw std::runtime_error("Unknown curve snapshot surface");
 	    continue;
 	}
 	const auto *curve = ON_Curve::Cast(geometry);
 	if (!curve || !curves.emplace(name.Array(), curve).second)
-	    throw std::runtime_error("Invalid or repeated loop snapshot curve");
+	    throw std::runtime_error("Invalid or repeated curve snapshot curve");
     }
+    if (curves.empty())
+	throw std::runtime_error("Curve snapshot has no native curves");
+    return curves;
+}
+
+
+void
+check_loop_snapshot(const char *geometry_path, const char *provenance_path, int loop)
+{
+    ONX_Model model;
+    auto curves = read_curve_snapshot(model, geometry_path);
     size_t recorded = 0;
     for (const auto &row : read_rows(provenance_path)) {
 	if (integer(row, "loop") != loop || row.at("kind") != "input")
@@ -230,14 +240,19 @@ main(int argc, char **argv)
 {
     bu_setprogname(argv[0]);
     const bool loop_snapshot = argc == 5 && std::string(argv[1]) == "--loop";
+    const bool curve_snapshot = argc == 3 && std::string(argv[1]) == "--curves";
     if (argc != 3 && !loop_snapshot) {
 	bu_log("Usage: %s stage.brep stage.brep.csv\n"
-	    "       %s --loop loop.3dm trace.trims.csv loop_index\n", argv[0], argv[0]);
+	    "       %s --loop loop.3dm trace.trims.csv loop_index\n"
+	    "       %s --curves curves.3dm\n", argv[0], argv[0], argv[0]);
 	return 1;
     }
-    const char *geometry_path = argv[loop_snapshot ? 2 : 1];
+    const char *geometry_path = argv[loop_snapshot || curve_snapshot ? 2 : 1];
     try {
-	if (loop_snapshot) {
+	if (curve_snapshot) {
+	    ONX_Model model;
+	    (void)read_curve_snapshot(model, geometry_path);
+	} else if (loop_snapshot) {
 	    const Row index = {{"loop", argv[4]}};
 	    check_loop_snapshot(argv[2], argv[3], integer(index, "loop"));
 	} else {

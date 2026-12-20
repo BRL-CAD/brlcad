@@ -1349,6 +1349,21 @@ The test reader checks these checksums, parameter domains and input endpoints ag
 test_brep_boolean_snapshot --loop bool1.dplot.loop_14.3dm bool1.dplot.trims.csv 14
 ----
 
+An open cut rejected with an `unpaired` split record never reaches the arrangement capture.
+With native capture enabled, it instead writes `bool1.dplot.unpaired_<face>_<group>_<piece>_<capture>.3dm`.
+Match the first three indices to `splits.csv`; the last distinguishes repeated captures.
+The `first_<curve>` objects are the current outer rim, `second_0` is the complete linked cut and `surface` is its supporting surface.
+They retain UV coordinates, domains and geometry checksums, so endpoint and overlap decisions can be replayed without reconstructing a spline from display samples.
+The archive records the boundary used for that split attempt; a later attempt on an already split piece can have a different rim.
+To check native object validity and checksum preservation without a loop provenance table, run:
+
+[source,shell]
+----
+test_brep_boolean_snapshot --curves bool1.dplot.unpaired_15_2_-1_0.3dm
+----
+
+This check verifies serialization, not the correctness of the recorded split decision.
+
 The gap plot uses cumulative sampled model length along the first edge for its horizontal axis.
 For each sample, the vertical ordinate is the minimum distance to the finite segments of the second sampled edge, multiplied by a displayed gain.
 Supply a positive final argument to set the gain manually. The printed maximum is in millimeters before scaling.

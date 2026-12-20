@@ -20223,6 +20223,9 @@ split_face_into_loops(
     if (!intersects_outerloop || clx_points.Count() < 2 ||
 	(has_certified_endpoint_pair && clx_points.Count() != 2)) {
 	plot_hits("unpaired");
+	if (DebugPlot::current && orig_face->m_face)
+	    DebugPlot::current->UnpairedSplitSnapshot(trace.face, trace.group, trace.piece,
+		orig_face->m_outerloop, *linked_geometry, orig_face->m_face->SurfaceOf());
 	return out;
     }
 

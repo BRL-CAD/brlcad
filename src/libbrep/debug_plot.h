@@ -85,6 +85,9 @@ public:
     std::ofstream BrepSnapshot(const char *stage, const ON_Brep &brep);
     void LoopSnapshot(const ON_CurveArray &first, const ON_CurveArray &second,
 	const ON_Surface *surface);
+    void UnpairedSplitSnapshot(int face, int group, int piece,
+	const ON_SimpleArray<ON_Curve *> &rim, const ON_Curve &chain,
+	const ON_Surface *surface);
 
     // prefix all dplot output files with 'basename'
     DebugPlot(const char *basename);
@@ -156,6 +159,11 @@ private:
     std::vector<int> split_face_innerloop_curves;
     bool save_breps = false;
     size_t snapshot_count = 0;
+    size_t split_snapshot_count = 0;
+
+    void CurveSnapshot(const std::string &name,
+	const ON_SimpleArray<ON_Curve *> &first,
+	const ON_SimpleArray<ON_Curve *> &second, const ON_Surface *surface);
 
     void PlotSurface(
 	const ON_Surface &surf,

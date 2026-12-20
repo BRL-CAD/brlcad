@@ -320,6 +320,34 @@ void
 DebugPlot::LoopSnapshot(const ON_CurveArray &first, const ON_CurveArray &second,
     const ON_Surface *surface)
 {
+    CurveSnapshot("loop_" + std::to_string(loop_count), first, second, surface);
+}
+
+
+void
+DebugPlot::UnpairedSplitSnapshot(int face, int group, int piece,
+    const ON_SimpleArray<ON_Curve *> &rim, const ON_Curve &chain,
+    const ON_Surface *surface)
+{
+    if (!save_breps)
+	return;
+    // No arrangement is constructed after this rejection. Preserve
+    // the complete chain, including its parameterization, rather
+    // than relying on endpoints in the split-event table.
+    ON_CurveArray cut;
+    cut.Append(chain.DuplicateCurve());
+    const std::string name = "unpaired_" + std::to_string(face) + "_" +
+	std::to_string(group) + "_" + std::to_string(piece) + "_" +
+	std::to_string(split_snapshot_count++);
+    CurveSnapshot(name, rim, cut, surface);
+}
+
+
+void
+DebugPlot::CurveSnapshot(const std::string &label,
+    const ON_SimpleArray<ON_Curve *> &first,
+    const ON_SimpleArray<ON_Curve *> &second, const ON_Surface *surface)
+{
     if (!save_breps)
 	return;
 
@@ -327,6 +355,8 @@ DebugPlot::LoopSnapshot(const ON_CurveArray &first, const ON_CurveArray &second,
     // the native curves in their UV coordinates, with their surface.
     ONX_Model model;
     const auto append = [&](const ON_Geometry *geometry, const std::string &name) {
+	if (!geometry)
+	    return false;
 	ON_3dmObjectAttributes attributes;
 	attributes.SetName(ON_wString(name.c_str()), true);
 	if (!attributes.SetUserString(L"geometry_crc",
@@ -342,9 +372,9 @@ DebugPlot::LoopSnapshot(const ON_CurveArray &first, const ON_CurveArray &second,
 	    complete = append((*loop)[i], name) && complete;
 	}
     }
-    const std::string name = prefix + ".dplot.loop_" + std::to_string(loop_count) + ".3dm";
+    const std::string name = prefix + ".dplot." + label + ".3dm";
     if (!complete || !model.Write(name.c_str()))
-	bu_log("Cannot write Boolean loop snapshot %s\n", name.c_str());
+	bu_log("Cannot write Boolean curve snapshot %s\n", name.c_str());
 }
 
 DebugPlot::~DebugPlot()

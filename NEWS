@@ -13,6 +13,7 @@ changes made.  See document footer for additional details.
 --- 202X-XX-XX  Release 7.48.0                                     ---
 ----------------------------------------------------------------------
 
+* saved native curves for unresolved Boolean face cuts - Cliff Yapp
 * improved Boolean boundary classification beside ellipses - Cliff Yapp
 * traced Boolean edge coincidence with native loop curves - Cliff Yapp
 * fixed B-Rep section endpoints at mixed curve junctions - Cliff Yapp
