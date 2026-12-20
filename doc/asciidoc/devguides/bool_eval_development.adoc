@@ -1139,6 +1139,14 @@ Two curved borders with nearly coincident endpoints can still bound a real lens.
 Stitching their whole curves first can consume that face and leave a closed result with displaced trims.
 Straight overlaps retain their reciprocal endpoint matching and conditional partition recovery.
 Broad ray sampling can miss the material removed with a narrow lens; include explicit interval rays inside the affected face as well as trim-gap and topology checks.
+
+Keep the identity of a retained input interval distinct from a newly generated section.
+Their native UV traces can describe different boundaries even when a model-space proximity check accepts both as the same curve.
+Replacing the inherited identity in assembly can then put the two sides of a narrow face on one shared edge.
+An explicitly recorded section must pass its lift check before reuse.
+Without that tag, an input interval must agree with the section's native parameter trace on the same face.
+That agreement still permits shared geometry at a coincident cut while preventing model-space proximity alone from replacing known input ancestry.
+
 When a closed union has both an inverted retraced strip and disconnected vertex fans, check the order of normalization.
 Whole-shell validation can make either defect prevent an independent correction.
 In the output coordinate system, remove a certified collapsed face on a copy before separating coincident vertex identities into complete fans, then validate the combined result before publication.

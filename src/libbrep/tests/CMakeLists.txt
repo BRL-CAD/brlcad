@@ -171,6 +171,10 @@ add_brep_boolean_binary_fixture(parallel_profiles --max-trim-gap 0.0001)
 # Resolve the shared corner before a later cut can create a false sliver.
 add_brep_boolean_binary_fixture(precise_crossings --require-faces 6 --max-trim-gap 0.0000001)
 
+# A partial input rim can stay beside a new cut inside its inherited
+# fit. Preserve their distinct construction identities during assembly.
+add_brep_boolean_binary_fixture(inherited_rims TIMEOUT_SECONDS 60 --require-faces 28)
+
 # The supports differ by less than the intersection tolerance but have
 # no common point. Retain both the separation proof and the local side.
 add_brep_boolean_binary_fixture(nested_supports --require-faces 11 --max-trim-gap 0.0001)
@@ -1008,19 +1012,21 @@ add_brep_boolean_success_case(
 
 add_brep_boolean_fixture(brep_boolean_tangent_rims)
 
-# Two cuts meet at one end of the cap. At the other end the missing
-# triangle is only 0.0000029 mm wide. Uniform rays miss this corner.
+# The clipping ARB has only an edge at its maximum extent. Matching
+# its inherited rim by model proximity adds a tiny triangular cap.
 foreach(order tip tip_first)
   add_brep_boolean_success_case(
     brep_boolean_tangent_rims_${order} brep_boolean_tangent_rims ${order}.r
-    --require-faces 8 --max-trim-gap 0.000001 --check-trim-loops
-    --require-distinct-corners --require-material-match --ray-tolerance 0.000005
+    --require-faces 7 --max-trim-gap 0.000001 --check-trim-loops
+    --require-distinct-corners --require-connected-fans
+    --require-material-match --ray-tolerance 0.000005
   )
 endforeach()
 add_brep_boolean_success_case(
   brep_boolean_tangent_rims_wall brep_boolean_tangent_rims wall.r
-  --require-faces 13 --max-trim-gap 0.000001 --check-trim-loops
-  --require-distinct-corners --require-material-match --ray-tolerance 0.000005
+  --require-faces 12 --max-trim-gap 0.000001 --check-trim-loops
+  --require-distinct-corners --require-connected-fans
+  --require-material-match --ray-tolerance 0.000005
 )
 
 # Two clipped elliptical walls clear each other by less than the
@@ -1041,13 +1047,12 @@ add_brep_boolean_success_case(
 
 # The two profiles share a ruling. The adjacent plane cuts the
 # narrower profile between its end knots, only 0.00015 mm apart.
-# The triangular end of wall.r remains exposed in both orders.
 # Dividing the curved rims first retains one additional face in
 # the shared order, with the same material and endpoint fits.
 foreach(order shared swapped)
-  set(rim_faces 23)
+  set(rim_faces 22)
   if(order STREQUAL "shared")
-    set(rim_faces 24)
+    set(rim_faces 23)
   endif()
   add_brep_boolean_success_case(
     brep_boolean_tangent_rims_${order} brep_boolean_tangent_rims ${order}.r
@@ -1139,9 +1144,12 @@ foreach(order forward reverse)
   )
   # Only the last part of the periodic seam meets the shorter piece.
   # Subdividing the common generator used the entire work budget.
+  # Its extreme cap is a line in the clipping ARB. Check geometry and
+  # topology rather than requiring a numerically generated cap face.
   add_brep_boolean_success_case(
     brep_boolean_tangent_rims_partial_${order} brep_boolean_tangent_rims partial_${order}.r
-    --require-faces 18 --require-trim-closure --check-trim-loops --require-material-match
+    --require-faces 17 --require-trim-closure --check-trim-loops --require-distinct-corners
+    --require-connected-fans --max-trim-gap 0.000005 --require-material-match
     --ray-tolerance 0.000005
   )
   # Clipping one side of a curved edge leaves its mate undivided.
@@ -5018,6 +5026,7 @@ cmakefiles(
   brep_boolean_rim_lens.g
   brep_boolean_parallel_profiles.g
   brep_boolean_precise_crossings.g
+  brep_boolean_inherited_rims.g
   brep_boolean_nested_supports.g
   brep_boolean_nested_spheroids.asc
   plate_mode_samples.g

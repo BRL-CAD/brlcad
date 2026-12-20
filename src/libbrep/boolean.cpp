@@ -22104,12 +22104,6 @@ public:
 			const ON_BrepTrim *rim = data ? data->source : nullptr;
 			const ON_BrepEdge *edge = rim ? rim->Edge() : nullptr;
 			if (edge && edge->TrimCount() == 2) {
-			    if (m_restore && data->span == ON_Interval(0.0, 1.0) &&
-				boolean_surface_point_at(surface, loop[i]->PointAtStart()).DistanceTo(
-				    RimPoint(*rim, 0.0)) <= BN_TOL_DIST &&
-				boolean_surface_point_at(surface, loop[i]->PointAtEnd()).DistanceTo(
-				    RimPoint(*rim, 1.0)) <= BN_TOL_DIST)
-				m_retained.insert(rim);
 			    trims.push_back({&loop, i, surface, edge});
 			    CollectRimEnd(ends, pending, rim_cuts, trims.back(), *data);
 			    continue;
@@ -22271,13 +22265,6 @@ public:
 	    return true;
 	}
 
-	// Both incident faces still use this complete edge. A nearby
-	// surface intersection cannot supersede that pairing.
-	if (m_restore && origin && origin->source && m_retained.count(origin->source) &&
-	    origin->span == ON_Interval(0.0, 1.0) &&
-	    m_retained.count(boolean_opposite_trim(origin->source)))
-	    return false;
-
 	double parameter_tolerance = 0.0;
 	double curve_parameter_tolerance = 0.0;
 	if (!get_face_boundary_curve_tolerances(surface, &curve,
@@ -22316,9 +22303,11 @@ public:
 		open_parameter_curve_orientation_from_shared_ssi(&curve,
 		    shared_curve.m_parameter_curve[parameter_curve_index],
 		    parameter_tolerance, parameter_reversed);
-	    // A nearby source trim can run alongside a cut for its full
-	    // length.  A model-scale repair tolerance would identify both
-	    // trims as one shared edge and merge the vertices across it.
+	    // Model proximity can accept an input rim running beside a
+	    // cut. Native trace agreement prevents assigning both sides
+	    // of a narrow face to the same shared edge.
+	    if (origin && origin->source && !parameter_match)
+		continue;
 	    std::unique_ptr<ON_Curve> lifted_curve(
 		brep_boolean_lift_curve(surface, curve));
 	    bool model_reversed = false;
@@ -23052,7 +23041,6 @@ private:
     std::vector<int> m_section_keys;
     const ON_ClassArray<SharedSSICurve> &m_shared_curves;
     bool m_restore;
-    std::set<const ON_BrepTrim *> m_retained;
     std::set<int> m_contested;
     bool m_divided = false;
     std::vector<SharedSSIEndpointVertex> m_endpoint_vertices;
