@@ -17,6 +17,11 @@
 #include "brep.h"
 
 
+// Use the same model-curve construction as Boolean assembly and trim
+// validation. The caller owns the returned curve.
+BREP_EXPORT ON_Curve *brep_boolean_lift_curve(const ON_Surface *, const ON_Curve &);
+
+
 // Compose a rational Bezier patch with a Bezier trim in homogeneous
 // coordinates. Keep the trim parameter, so later cuts can restrict
 // the model edge and both endpoints without projecting a polyline.

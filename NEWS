@@ -13,6 +13,7 @@ changes made.  See document footer for additional details.
 --- 202X-XX-XX  Release 7.48.0                                     ---
 ----------------------------------------------------------------------
 
+* preserved short B-Rep edges on bilinear face patches - Cliff Yapp
 * avoided spurious B-Rep cuts at planar strip tangencies - Cliff Yapp
 * preserved shared input edge subdivisions in B-Rep unions - Cliff Yapp
 * preserved B-Rep cap cuts close to spline knots - Cliff Yapp

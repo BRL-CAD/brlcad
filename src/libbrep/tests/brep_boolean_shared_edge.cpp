@@ -1680,6 +1680,66 @@ check_section_partition()
 }
 
 
+static int
+check_short_bilinear_lift()
+{
+    // The two UV coordinates vary by less than the general pushup
+    // tolerance. Fixing either one displaces the endpoints of this
+    // short edge, even though the patch admits an algebraic lift.
+    const double extent = 3000.0;
+    const double corner_offset = 0.0001;
+    const ON_2dPoint start(1000.0, 2000.0);
+    const ON_2dPoint end = start + ON_2dVector(0.00022, 0.000041);
+    for (double translation : {0.0, 15000.0}) {
+	for (bool rational : {false, true}) {
+	    for (double bend : {0.0, 0.25}) {
+		ON_NurbsSurface original(3, rational, 2, 2, 2, 2);
+		if (!original.MakeClampedUniformKnotVector(0, extent) ||
+		    !original.MakeClampedUniformKnotVector(1, extent))
+		    return 1;
+		for (int u : {0, 1}) {
+		    for (int v : {0, 1}) {
+			const double w = rational && u && v ? 1.25 : 1.0;
+			const ON_3dPoint p(translation + u * extent + u*v * corner_offset,
+			    v * extent, 30.0 + u*v * bend);
+			if (!original.SetCV(u, v, ON_4dPoint(w*p.x, w*p.y, w*p.z, w)))
+			    return 1;
+		    }
+		}
+		for (bool transpose : {false, true}) {
+		    ON_NurbsSurface patch(original);
+		    ON_LineCurve line(start, end);
+		    if (!line.SetDomain(-7.0, -3.0) ||
+			(transpose && (!patch.Transpose() || !line.SwapCoordinates(0, 1))))
+			return 1;
+		    for (bool reverse : {false, true}) {
+			ON_LineCurve trim(line);
+			if (reverse && !trim.Reverse())
+			    return 1;
+			std::unique_ptr<ON_Curve> curve(brep_boolean_lift_curve(&patch, trim));
+			if (!curve || !curve->IsValid() || curve->Domain() != trim.Domain())
+			    return 1;
+			const int steps = 2 * curve->Degree() + 1;
+			for (int i = 0; i <= steps; ++i) {
+			    const double t = trim.Domain().ParameterAt(static_cast<double>(i) / steps);
+			    const ON_3dPoint uv = trim.PointAt(t);
+			    const double gap = patch.PointAt(uv.x, uv.y).DistanceTo(curve->PointAt(t));
+			    if (gap > ON_ZERO_TOLERANCE) {
+				bu_log("Short bilinear lift moved by %g at %g "
+				    "(rational %d, bend %g, transpose %d, reverse %d)\n",
+				    gap, t, rational, bend, transpose, reverse);
+				return 1;
+			    }
+			}
+		    }
+		}
+	    }
+	}
+    }
+    return 0;
+}
+
+
 // A rational quartic on a quadratic ruled wall exercises both
 // homogeneous denominators and the highest supported composition.
 static int
@@ -2374,6 +2434,7 @@ main(int, char *argv[])
     failures += check_section_partition();
     failures += check_cap_chart();
     failures += check_bezier_lift();
+    failures += check_short_bilinear_lift();
     failures += check_revolution_bounds();
     failures += check_rim_remainder();
     failures += check_fragmented_rim();

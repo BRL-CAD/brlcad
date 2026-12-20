@@ -3615,9 +3615,6 @@ get_face_boundary_curve_tolerances(
 
 
 static ON_Curve *
-pushup_boolean_curve(const ON_Surface *surface, const ON_Curve &curve);
-
-static ON_Curve *
 pushup_boolean_trim_curve(const ON_Surface *surface, const ON_Curve &curve);
 
 static ON_NurbsCurve *
@@ -4331,7 +4328,7 @@ interval_3d_to_2d(
 	return interval_2d;
     }
 
-    std::unique_ptr<ON_Curve> lifted_curve(pushup_boolean_curve(surface,
+    std::unique_ptr<ON_Curve> lifted_curve(brep_boolean_lift_curve(surface,
 	*curve2d));
     if (lifted_curve) {
 	ON_Interval parameter_domain = curve2d->Domain();
@@ -4622,7 +4619,7 @@ parameter_curve_lifts_to_model_curve(
      * model-space curve comparison before rejecting a valid reparameterized
      * trim. */
     std::unique_ptr<ON_Curve> lifted(
-	pushup_boolean_curve(surface, *parameter_curve));
+	brep_boolean_lift_curve(surface, *parameter_curve));
     bool reversed = false;
     if (lifted && brep_curves_coincident(*lifted, *model_curve, tolerance,
 	    &reversed))
@@ -5370,9 +5367,9 @@ repair_open_ssi_model_subcurve_from_parameter_pair(
 	return false;
     }
 
-    std::unique_ptr<ON_Curve> first_lifted(pushup_boolean_curve(
+    std::unique_ptr<ON_Curve> first_lifted(brep_boolean_lift_curve(
 	first_surface, *first_parameter_curve));
-    std::unique_ptr<ON_Curve> second_lifted(pushup_boolean_curve(
+    std::unique_ptr<ON_Curve> second_lifted(brep_boolean_lift_curve(
 	second_surface, *second_parameter_curve));
     if (!first_lifted || !second_lifted || !first_lifted->IsValid() ||
 	!second_lifted->IsValid() || first_lifted->IsClosed() ||
@@ -7292,9 +7289,9 @@ get_subcurves_inside_faces(
 		const ON_ClassId *second_class = second_surface ?
 		    second_surface->ClassId() : NULL;
 		std::unique_ptr<ON_Curve> first_lifted(first_surface ?
-		    pushup_boolean_curve(first_surface, *subcurve_on1) : NULL);
+		    brep_boolean_lift_curve(first_surface, *subcurve_on1) : NULL);
 		std::unique_ptr<ON_Curve> second_lifted(second_surface ?
-		    pushup_boolean_curve(second_surface, *subcurve_on2) : NULL);
+		    brep_boolean_lift_curve(second_surface, *subcurve_on2) : NULL);
 		bool reversed = false;
 		bu_log("Boolean clipped SSI surface classes %s/%s, lifted %d/%d, "
 		    "paired coincidence at 1e-4/1e-3/model %d/%d/%d, "
@@ -13094,7 +13091,7 @@ public:
 	if (tolerance.surface != NULL) {
 	    // Parameter distance does not bound physical extent on distorted
 	    // surfaces, so use the lifted curve to preserve meaningful cuts.
-	    lifted_curve.reset(pushup_boolean_curve(tolerance.surface,
+	    lifted_curve.reset(brep_boolean_lift_curve(tolerance.surface,
 		*segment_curve));
 	    if (!lifted_curve) {
 		if (same_node && boolean_collapsed_trace(*tolerance.surface, *segment_curve,
@@ -18175,7 +18172,7 @@ linked_curve_interval_is_face_boundary(
 	    if (outerloop[curve_index] == NULL) {
 		continue;
 	    }
-	    std::unique_ptr<ON_Curve> lifted(pushup_boolean_curve(
+	    std::unique_ptr<ON_Curve> lifted(brep_boolean_lift_curve(
 		tolerance.surface, *outerloop[curve_index]));
 	    if (lifted) {
 		lifted_boundaries.push_back(std::move(lifted));
@@ -18392,7 +18389,7 @@ boolean_parameter_curve_lies_in_source_edge_tube(
     }
 
     std::unique_ptr<ON_Curve> lifted_curve(
-	pushup_boolean_curve(surface, parameter_curve));
+	brep_boolean_lift_curve(surface, parameter_curve));
     if (!lifted_curve || !lifted_curve->IsValid()) {
 	return false;
     }
@@ -19431,7 +19428,7 @@ boolean_terminal_ssi_overlap_is_pointlike(
 	boolean_linked_curve_subcurve(linked_curve, overlap.Min(),
 	    overlap.Max()));
     std::unique_ptr<ON_Curve> model_piece(parameter_piece ?
-	pushup_boolean_curve(surface, *parameter_piece) : NULL);
+	brep_boolean_lift_curve(surface, *parameter_piece) : NULL);
     const ON_3dPoint endpoint_parameter = linked_geometry->PointAt(
 	at_start ? linked_domain.Min() : linked_domain.Max());
     const ON_3dPoint endpoint = endpoint_parameter.IsValid() ?
@@ -21668,8 +21665,8 @@ pushup_boolean_polyline_curve(
 }
 
 
-static ON_Curve *
-pushup_boolean_curve(const ON_Surface *surface, const ON_Curve &curve)
+ON_Curve *
+brep_boolean_lift_curve(const ON_Surface *surface, const ON_Curve &curve)
 {
     if (surface == NULL) {
 	return NULL;
@@ -21690,6 +21687,16 @@ pushup_boolean_curve(const ON_Surface *surface, const ON_Curve &curve)
 	*parameter_curve);
     if (lifted_curve != NULL) {
 	return lifted_curve;
+    }
+
+    // A line across a bilinear patch is a rational quadratic. Prefer
+    // its composition to the general pushup's isocurve approximation,
+    // which can move both ends of a short, nearly isoparametric trim.
+    if (surface->Degree(0) == 1 && surface->Degree(1) == 1 &&
+	parameter_curve->Degree() == 1 && parameter_curve->SpanCount() == 1) {
+	auto exact = boolean_bezier_lift(*surface, *parameter_curve);
+	if (exact)
+	    return exact.release();
     }
 
     lifted_curve = pushup_boolean_polyline_curve(surface, *parameter_curve);
@@ -22195,7 +22202,7 @@ public:
 	    // length.  A model-scale repair tolerance would identify both
 	    // trims as one shared edge and merge the vertices across it.
 	    std::unique_ptr<ON_Curve> lifted_curve(
-		pushup_boolean_curve(surface, curve));
+		brep_boolean_lift_curve(surface, curve));
 	    bool model_reversed = false;
 	    const bool model_match = lifted_curve && brep_curves_coincident(
 		*lifted_curve, *shared_curve.m_curve, boolean_arc_tolerance,
@@ -23299,7 +23306,7 @@ collapse_boolean_output_tolerance_edges(
 	    }
 
 	    std::unique_ptr<ON_Curve> model_curve(
-		pushup_boolean_curve(surface, *curve));
+		brep_boolean_lift_curve(surface, *curve));
 	    ON_Surface::ISO iso = ON_Surface::not_iso;
 	    if (model_curve && is_singular_boolean_trim_curve(*surface, *curve,
 		    *model_curve, iso))
@@ -23364,7 +23371,7 @@ collapse_boolean_output_tolerance_edges(
 		const ON_3dPoint start = boolean_surface_point_at(surface, previous->PointAtStart());
 		if (!start.IsValid() || start.DistanceTo(model_start) <= BN_TOL_DIST)
 		    return false;
-		std::unique_ptr<ON_Curve> side(pushup_boolean_curve(surface, *next));
+		std::unique_ptr<ON_Curve> side(brep_boolean_lift_curve(surface, *next));
 		return side && brep_curve_locus_within_ball(*side, model_start, BN_TOL_DIST);
 	    };
 
@@ -23422,7 +23429,7 @@ boolean_loop_is_model_point(
 	}
 
 	std::unique_ptr<ON_Curve> lifted(
-	    pushup_boolean_curve(surface, *loop[curve_index]));
+	    brep_boolean_lift_curve(surface, *loop[curve_index]));
 	if (!lifted || !lifted->IsValid()) {
 	    return false;
 	}
@@ -23782,7 +23789,7 @@ add_elements(
 	    const ON_PolyCurve *diagnostic_polycurve =
 		multi_segment_polycurve(loop[curve_index]);
 	    std::unique_ptr<ON_Curve> diagnostic_model_curve(
-		pushup_boolean_curve(srf, *loop[curve_index]));
+		brep_boolean_lift_curve(srf, *loop[curve_index]));
 	    const ON_3dPoint model_start = diagnostic_model_curve ?
 		diagnostic_model_curve->PointAtStart() : ON_3dPoint::UnsetPoint;
 	    const ON_3dPoint model_end = diagnostic_model_curve ?
@@ -24042,7 +24049,7 @@ add_elements(
 	    shared_topology.DuplicateSharedModelCurve(shared_curve_match);
 	if (c3d == NULL) {
 	    shared_curve_match = SharedSSICurveMatch();
-	    std::unique_ptr<ON_Curve> lifted(pushup_boolean_curve(srf, *loop[k]));
+	    std::unique_ptr<ON_Curve> lifted(brep_boolean_lift_curve(srf, *loop[k]));
 	    // An almost isoparametric trim on a long surface can lose a
 	    // substantial part of its extent when one coordinate is fixed.
 	    // If the lift fails or misses a vertex, try the original edge
@@ -26113,8 +26120,8 @@ trimmed_face_has_collapsed_two_curve_outer_loop(
     const ON_Surface *surface = tface->m_face ?
 	tface->m_face->SurfaceOf() : NULL;
     if (surface != NULL) {
-	first_lifted.reset(pushup_boolean_curve(surface, *first));
-	second_lifted.reset(pushup_boolean_curve(surface, *second));
+	first_lifted.reset(brep_boolean_lift_curve(surface, *first));
+	second_lifted.reset(brep_boolean_lift_curve(surface, *second));
     }
     const ON_Curve *first_test = first_lifted ? first_lifted.get() : first;
     const ON_Curve *second_test = second_lifted ? second_lifted.get() : second;
@@ -34925,7 +34932,7 @@ pushup_boolean_trim_curve(const ON_Surface *surface, const ON_Curve &trim_curve)
 {
     if (!surface)
 	return nullptr;
-    ON_Curve *lifted_curve = pushup_boolean_curve(surface, trim_curve);
+    ON_Curve *lifted_curve = brep_boolean_lift_curve(surface, trim_curve);
     if (lifted_curve != NULL) {
 	return lifted_curve;
     }
