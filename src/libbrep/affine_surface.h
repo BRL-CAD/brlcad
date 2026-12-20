@@ -154,6 +154,23 @@ affine_planar_surface_mapping(
 	return false;
     }
 
+    // The frame carries directions independently of the rectangle.
+    // Subtracting rounded corners of a narrow patch loses those
+    // directions, and extrapolation magnifies the error at a union.
+    if (const auto *plane = ON_PlaneSurface::Cast(surface)) {
+	if (!plane->IsValid())
+	    return false;
+	const ON_Interval u = plane->Extents(0), v = plane->Extents(1);
+	mapping.m_u_domain = plane->Domain(0);
+	mapping.m_v_domain = plane->Domain(1);
+	mapping.m_southwest = plane->m_plane.PointAt(u.Min(), v.Min());
+	mapping.m_u_direction = u.Length() * plane->m_plane.xaxis;
+	mapping.m_v_direction = v.Length() * plane->m_plane.yaxis;
+	if (closure_error)
+	    *closure_error = 0.0;
+	return true;
+    }
+
     ON_NurbsSurface surface_nurbs;
     if (surface->GetNurbForm(surface_nurbs) != 1 ||
 	surface_nurbs.IsRational() || surface_nurbs.Degree(0) != 1 ||

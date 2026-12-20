@@ -574,6 +574,137 @@ check_shallow_conics(double start, double middle, double end,
 }
 
 
+// Two nearly tangent quarter conics, each with a short terminal span.
+// Their stored homogeneous controls have two simple interior crossings;
+// a smaller distance tolerance must not create extra interior contacts.
+static int
+check_near_tangent_conic_crossings()
+{
+    const ON_4dPoint controls[][5]
+        = {{ON_4dPoint(-1.822778585847118e-05, 713.2436323067717, 0.0, 1.000000000000039),
+               ON_4dPoint(-1.8807958781508205e-05, 729.9064722716623, 0.0, 0.7071067811865279),
+               ON_4dPoint(-318.9990500013355, 1032.243623875062, 0.0, 1.0),
+               ON_4dPoint(-318.99905577676344, 1032.243610660217, 0.0, 0.99999998719794),
+               ON_4dPoint(-318.99906155219173, 1032.2435974453724, 0.0, 0.9999999743958812)},
+            {ON_4dPoint(-318.9990385302993, 1032.2435871775601, 0.0, 0.9999999645777948),
+                ON_4dPoint(-318.9990305402506, 1032.243605459733, 0.0, 0.9999999822888963),
+                ON_4dPoint(-318.99902255020226, 1032.2436237419074, 0.0, 1.0),
+                ON_4dPoint(-0.0001720585784710238, 729.9064721716121, 0.0, 0.7071067811865475),
+                ON_4dPoint(-0.00023499754649947135, 713.2436322089943, 0.0, 1.0)}};
+    const double knots[][6] = {{0.0, 0.0, 0.9999999562910352, 0.9999999562910352, 1.0, 1.0},
+        {-0.5000000151173726, -0.5000000151173726, -0.5, -0.5, -0.2499999999999834,
+            -0.2499999999999834}};
+    ON_NurbsCurve curves[] = {ON_NurbsCurve(2, true, 3, 5), ON_NurbsCurve(2, true, 3, 5)};
+    for (int i : {0, 1}) {
+	for (int j = 0; j < curves[i].CVCount(); ++j)
+	    if (!curves[i].SetCV(j, controls[i][j]))
+		return 1;
+	for (int j = 0; j < curves[i].KnotCount(); ++j)
+	    if (!curves[i].SetKnot(j, knots[i][j]))
+		return 1;
+    }
+    // Reference parameters from the exact rational polynomial of the
+    // stored doubles, rather than from a distance-based intersection.
+    const ON_3dPoint reference[]
+        = {curves[0].PointAt(0.92553553483567181524), curves[0].PointAt(0.99641031402150129569)};
+    for (bool reparameterize : {false, true}) {
+	ON_NurbsCurve a(curves[0]), b(curves[1]);
+	if (reparameterize && (!a.SetDomain(-2.0, 4.0) || !b.SetDomain(3.0, 11.0)))
+	    return 1;
+	for (bool reverse : {false, true}) {
+	    if (reverse && !b.Reverse())
+		return 1;
+	    for (bool swap : {false, true}) {
+		const ON_Curve *first = swap ? &b : &a, *second = swap ? &a : &b;
+		for (double tolerance : {INTERSECTION_TOL, INTERSECTION_TOL * 0.01}) {
+		    ON_SimpleArray<ON_X_EVENT> events;
+		    const int count = ON_Intersect(first, second, events, tolerance, tolerance);
+		    // Two crossings plus one endpoint proximity contact.
+		    if (count != 3 || events.Count() != count) {
+			bu_log("Near tangent conics returned %d contacts at %g "
+			       "(reparameterize %d, reverse %d, swap %d)\n",
+			    count, tolerance, reparameterize, reverse, swap);
+			return 1;
+		    }
+		    bool found[] = {false, false};
+		    for (int i = 0; i < count; ++i) {
+			const ON_X_EVENT &event = events[i];
+			if (event.m_type != ON_X_EVENT::ccx_point
+			    || event.m_A[0].DistanceTo(event.m_B[0]) > tolerance)
+			    return 1;
+			for (int j : {0, 1})
+			    if (event.m_A[0].DistanceTo(reference[j]) <= tolerance * 0.25
+			        && event.m_B[0].DistanceTo(reference[j]) <= tolerance * 0.25)
+				found[j] = true;
+		    }
+		    if (!found[0] || !found[1]) {
+			bu_log("Near tangent conics missed an interior crossing\n");
+			return 1;
+		    }
+		}
+	    }
+	}
+    }
+
+    const auto budget = brlcad::CreateIntersectionWorkBudget(2);
+    brlcad::SetIntersectionWorkBudget(budget);
+    ON_SimpleArray<ON_X_EVENT> limited;
+    const int count = ON_Intersect(&curves[0], &curves[1], limited, INTERSECTION_TOL);
+    const bool exhausted = brlcad::IntersectionWorkBudgetExceeded();
+    brlcad::ClearIntersectionWorkBudget();
+    if (count != BREP_INTERSECTION_BUDGET_EXCEEDED || !exhausted || limited.Count()) {
+	bu_log("Conic crossings bypassed the intersection work budget\n");
+	return 1;
+    }
+    return 0;
+}
+
+// Only one transverse intersection exists, but both endpoints of the
+// shorter parabola lie within tolerance of the longer one's interior.
+static int
+check_conic_endpoint_interiors()
+{
+    const double offset = 0.75 * INTERSECTION_TOL;
+    ON_NurbsCurve a(2, true, 3, 3), b(2, true, 3, 3);
+    if (!a.MakeClampedUniformKnotVector() || !b.MakeClampedUniformKnotVector()
+        || !a.SetCV(0, ON_3dPoint(0.0, 0.0, 0.0)) || !a.SetCV(1, ON_3dPoint(1.0, 0.0, 0.0))
+        || !a.SetCV(2, ON_3dPoint(2.0, 1.0, 0.0))
+        || !b.SetCV(0, ON_3dPoint(-1.0, 0.25 - 2.0 * offset, 0.0))
+        || !b.SetCV(1, ON_3dPoint(1.0, -0.75, 0.0))
+        || !b.SetCV(2, ON_3dPoint(3.0, 2.25 + 2.0 * offset, 0.0)))
+	return 1;
+    for (bool reverse : {false, true}) {
+	if (reverse && !b.Reverse())
+	    return 1;
+	for (bool swap : {false, true}) {
+	    ON_SimpleArray<ON_X_EVENT> events;
+	    const int count
+	        = ON_Intersect(swap ? &b : &a, swap ? &a : &b, events, INTERSECTION_TOL);
+	    if (count != 3 || events.Count() != count) {
+		bu_log("Conic crossing discarded endpoint to interior contacts\n");
+		return 1;
+	    }
+	    for (double parameter : {0.0, 0.5, 1.0}) {
+		bool found = false;
+		for (int i = 0; i < count; ++i) {
+		    const ON_X_EVENT &event = events[i];
+		    if (event.m_type == ON_X_EVENT::ccx_point
+		        && NEAR_EQUAL(
+		            swap ? event.m_b[0] : event.m_a[0], parameter, ON_ZERO_TOLERANCE)
+		        && event.m_A[0].DistanceTo(event.m_B[0]) <= INTERSECTION_TOL)
+			found = true;
+		}
+		if (!found) {
+		    bu_log("Conic crossing missed a contact at %g\n", parameter);
+		    return 1;
+		}
+	    }
+	}
+    }
+    return 0;
+}
+
+
 // The second span crosses the shared parabola at parameter 1/3 on
 // the first curve and 1 + 2/3 on the second. Testing the first range
 // alone would discard this additional contact.
@@ -947,6 +1078,8 @@ main(int, char *argv[])
 	check_shallow_conics(-4.0, 0.0, 4.0, {0.5}) +
 	check_shallow_conics(-0.75, 0.0, 0.75, {0.0, 0.5, 1.0}) +
 	check_shallow_conics(3.0, -5.0, 3.0, {0.25, 0.75}) +
+	check_near_tangent_conic_crossings() +
+	check_conic_endpoint_interiors() +
 	// A shared tangent at the first knot, then a shared endpoint
 	// with a second intersection in the interior of the span.
 	check_shallow_conics(0.0, 0.0, 16.0, {0.0}) +

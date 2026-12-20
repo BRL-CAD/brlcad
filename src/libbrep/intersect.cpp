@@ -1875,6 +1875,24 @@ conic_form(const ON_3dVector &p, const ON_3dVector &q)
 }
 
 
+static constexpr int PLANAR_CONIC_MAX_SPANS = 4;
+
+
+// Bound the analytic path to rational quadratic Bezier chains,
+// with at most one ellipse in quadrants and no knot insertion.
+static bool
+planar_conic_chain(const ON_NurbsCurve &curve)
+{
+    if (curve.Dimension() != 2 || !curve.IsClamped() || !curve.IsRational() || curve.Degree() != 2
+        || curve.CVCount() % 2 != 1 || curve.CVCount() > 2 * PLANAR_CONIC_MAX_SPANS + 1)
+	return false;
+    for (int i = 0; i < curve.CVCount(); i += 2)
+	if (curve.KnotMultiplicity(i) != 2)
+	    return false;
+    return true;
+}
+
+
 struct PlanarConicSpan {
     ON_3dPoint point[3];
     double weight[3];
@@ -1962,15 +1980,8 @@ conic_knot_contacts(const ON_Curve &first, const ON_Curve &second,
 	const auto *c = ON_NurbsCurve::Cast(&curve);
 	if (!c && ON_PolyCurve::Cast(&curve) && curve.GetNurbForm(storage) == 1)
 	    c = &storage;
-	// Restrict the pairwise test to at most one ellipse in
-	// quadrants, with no knot insertion or parameter changes.
-	constexpr int quadrants = 4;
-	if (!c || !c->IsRational() || c->Degree() != 2 ||
-	    c->CVCount() % 2 != 1 || c->CVCount() > 2 * quadrants + 1)
+	if (!c || !planar_conic_chain(*c) || c->Domain() != curve.Domain())
 	    return nullptr;
-	for (int i = 0; i < c->CVCount(); i += 2)
-	    if (c->KnotMultiplicity(i) != 2)
-		return nullptr;
 	return c;
     };
     ON_NurbsCurve left, right;
@@ -2290,6 +2301,454 @@ line_intersects_box(const ON_LineCurve *line, Part *part, double tolerance)
 }
 
 
+namespace planar_conic_crossings
+{
+// Outward bounds certify signs for the stored homogeneous controls.
+// Uncertain tangencies and shared arcs remain in the subdivision path.
+using Scalar = long double;
+// Reserve separate eighths of the query tolerance for root localization
+// and event residuals; leave the remainder for native curve evaluation.
+constexpr Scalar ROOT_ERROR_FRACTION = 0.125L;
+struct Interval {
+    Scalar value, lo, hi;
+    Interval(Scalar v = 0)
+        : value(v), lo(v), hi(v)
+    {
+    }
+    Interval(Scalar v, Scalar l, Scalar h)
+        : value(v), lo(l), hi(h)
+    {
+    }
+    // One representable step encloses rounding in each elementary operation.
+    static Scalar down(Scalar v)
+    {
+	return std::nextafter(v, -std::numeric_limits<Scalar>::infinity());
+    }
+    static Scalar up(Scalar v)
+    {
+	return std::nextafter(v, std::numeric_limits<Scalar>::infinity());
+    }
+    bool finite() const
+    {
+	return std::isfinite(value) && std::isfinite(lo) && std::isfinite(hi);
+    }
+    int sign() const
+    {
+	return lo > 0 ? 1 : hi < 0 ? -1 : 0;
+    }
+};
+
+
+static Interval
+operator+(Interval a, Interval b)
+{
+    return {a.value + b.value, Interval::down(a.lo + b.lo), Interval::up(a.hi + b.hi)};
+}
+
+
+static Interval
+operator-(Interval a, Interval b)
+{
+    return {a.value - b.value, Interval::down(a.lo - b.hi), Interval::up(a.hi - b.lo)};
+}
+
+
+static Interval
+operator*(Interval a, Interval b)
+{
+    const Scalar v[] = {a.lo * b.lo, a.lo * b.hi, a.hi * b.lo, a.hi * b.hi};
+    return {a.value * b.value, Interval::down(*std::min_element(v, v + 4)),
+        Interval::up(*std::max_element(v, v + 4))};
+}
+
+
+static Interval
+operator/(Interval a, Interval b)
+{
+    if (!b.sign())
+	return {
+	    0, -std::numeric_limits<Scalar>::infinity(), std::numeric_limits<Scalar>::infinity()};
+    return a * Interval(1 / b.value, Interval::down(1 / b.hi), Interval::up(1 / b.lo));
+}
+using Vector = std::array<Interval, 3>;
+using Polynomial = std::array<Interval, 5>;
+
+
+struct Span {
+    Vector h[3];
+    ON_Interval domain;
+    Scalar weight(int i) const
+    {
+	return h[i][2].value;
+    }
+    Scalar x(int i) const
+    {
+	return h[i][0].value / weight(i);
+    }
+    Scalar y(int i) const
+    {
+	return h[i][1].value / weight(i);
+    }
+};
+
+
+static bool
+spans(const ON_Curve &curve, const ON_Interval &domain, std::vector<Span> &out)
+{
+    if (const auto *poly = ON_PolyCurve::Cast(&curve)) {
+	// Read each segment's stored controls rather than joining and
+	// rescaling their weights through GetNurbForm.
+	if (poly->Count() > PLANAR_CONIC_MAX_SPANS)
+	    return false;
+	for (int i = 0; i < poly->Count(); ++i) {
+	    ON_Interval native = poly->SegmentDomain(i), mapped;
+	    for (int j : {0, 1})
+		mapped[j] = domain.ParameterAt(curve.Domain().NormalizedParameterAt(native[j]));
+	    if (!poly->SegmentCurve(i) || !spans(*poly->SegmentCurve(i), mapped, out))
+		return false;
+	}
+	return !out.empty();
+    }
+    const auto *n = ON_NurbsCurve::Cast(&curve);
+    if (!n || !planar_conic_chain(*n))
+	return false;
+    for (int i = 0; i < n->CVCount() - 1; i += 2) {
+	if (out.size() >= PLANAR_CONIC_MAX_SPANS)
+	    return false;
+	Span span;
+	for (int j : {0, 1})
+	    span.domain[j] = domain == curve.Domain()
+	        ? n->Knot(i + 2 * j)
+	        : domain.ParameterAt(curve.Domain().NormalizedParameterAt(n->Knot(i + 2 * j)));
+	if (!span.domain.IsIncreasing())
+	    return false;
+	for (int j = 0; j < 3; ++j) {
+	    ON_4dPoint cv;
+	    if (!n->GetCV(i + j, cv) || !(cv.w > 0) || !cv.IsValid())
+		return false;
+	    span.h[j] = {{cv.x, cv.y, cv.w}};
+	}
+	out.push_back(span);
+    }
+    return !out.empty();
+}
+
+
+static Interval
+determinant(const Vector &a, const Vector &b, const Vector &c)
+{
+    return a[0] * (b[1] * c[2] - b[2] * c[1]) - a[1] * (b[0] * c[2] - b[2] * c[0])
+        + a[2] * (b[0] * c[1] - b[1] * c[0]);
+}
+
+
+static bool
+disjoint(const Span &a, const Span &b)
+{
+    for (int dir : {0, 1}) {
+	Interval ar = a.h[0][dir] / a.h[0][2], br = b.h[0][dir] / b.h[0][2];
+	for (int i = 1; i < 3; ++i) {
+	    Interval av = a.h[i][dir] / a.h[i][2], bv = b.h[i][dir] / b.h[i][2];
+	    ar.lo = std::min(ar.lo, av.lo);
+	    ar.hi = std::max(ar.hi, av.hi);
+	    br.lo = std::min(br.lo, bv.lo);
+	    br.hi = std::max(br.hi, bv.hi);
+	}
+	if (ar.hi < br.lo || br.hi < ar.lo)
+	    return true;
+    }
+    return false;
+}
+
+
+static Scalar
+condition(const Span &s)
+{
+    Scalar ax = s.x(1) - s.x(0), ay = s.y(1) - s.y(0), bx = s.x(2) - s.x(0), by = s.y(2) - s.y(0);
+    return std::fabs(ax * by - ay * bx) / std::max(ax * ax + ay * ay, bx * bx + by * by);
+}
+
+
+template <size_t N>
+static Interval
+evaluate(std::array<Interval, N> p, Interval t)
+{
+    for (size_t level = N - 1; level > 0; --level)
+	for (size_t j = 0; j < level; ++j)
+	    p[j] = (Interval(1) - t) * p[j] + t * p[j + 1];
+    return p[0];
+}
+
+
+static Vector
+point(const Vector (&h)[3], Interval t)
+{
+    Vector q;
+    for (int i = 0; i < 3; ++i)
+	q[i] = evaluate<3>({{h[0][i], h[1][i], h[2][i]}}, t);
+    return q;
+}
+
+
+static Scalar
+value_at(const Polynomial &p, Scalar t)
+{
+    std::array<Scalar, 5> values;
+    for (size_t i = 0; i < p.size(); ++i)
+	values[i] = p[i].value;
+    for (size_t level = values.size() - 1; level > 0; --level)
+	for (size_t i = 0; i < level; ++i)
+	    values[i] = (1 - t) * values[i] + t * values[i + 1];
+    return values[0];
+}
+
+
+struct Root {
+    Scalar lo, hi, parameter;
+};
+
+
+static bool
+isolate(Polynomial p, Scalar lo, Scalar hi, std::vector<Root> &out, IntersectionBudgetScope &budget,
+    int depth = 0)
+{
+    if (!budget.ConsumeCandidatePair() || depth > std::numeric_limits<Scalar>::digits)
+	return false;
+    bool positive = true, negative = true;
+    for (auto c : p) {
+	if (!c.finite())
+	    return false;
+	positive = positive && c.sign() > 0;
+	negative = negative && c.sign() < 0;
+    }
+    if (positive || negative)
+	return true;
+    bool increasing = true, decreasing = true;
+    Interval derivative;
+    for (int i = 0; i < 4; ++i) {
+	Interval d = Interval(4) * (p[i + 1] - p[i]);
+	increasing = increasing && d.sign() > 0;
+	decreasing = decreasing && d.sign() < 0;
+	if (!i)
+	    derivative = d;
+	else {
+	    derivative.lo = std::min(derivative.lo, d.lo);
+	    derivative.hi = std::max(derivative.hi, d.hi);
+	}
+    }
+    // A monotone polynomial with opposite endpoint signs has one
+    // simple root. Interval Newton retains an enclosure of that root;
+    // nominal bisection supplies the event parameter inside it.
+    if ((increasing || decreasing) && p[0].sign() * p[4].sign() == -1) {
+	Interval root(.5L, 0, 1);
+	const int iterations = 2 * std::numeric_limits<Scalar>::digits;
+	for (int i = 0; i < iterations; ++i) {
+	    if (!budget.ConsumeCandidatePair())
+		return false;
+	    Scalar mid = (root.lo + root.hi) * .5L;
+	    Interval next = Interval(mid) - evaluate(p, Interval(mid)) / derivative;
+	    next.lo = std::max(root.lo, next.lo);
+	    next.hi = std::min(root.hi, next.hi);
+	    if (!next.finite() || !(next.lo <= next.hi))
+		return false;
+	    if (!(next.lo > root.lo || next.hi < root.hi))
+		break;
+	    root = next;
+	}
+	Scalar a = 0, b = 1;
+	for (int i = 0; i < iterations; ++i) {
+	    Scalar mid = (a + b) * .5L;
+	    if (!(mid > a && mid < b))
+		break;
+	    Scalar v = value_at(p, mid);
+	    if (std::fpclassify(v) == FP_ZERO) {
+		a = mid;
+		b = mid;
+		break;
+	    }
+	    if ((v > 0) == (p[0].value > 0))
+		a = mid;
+	    else
+		b = mid;
+	}
+	Scalar parameter = (a + b) * .5L;
+	if (parameter < root.lo || parameter > root.hi)
+	    return false;
+	Interval range = Interval(lo) + Interval(hi - lo) * Interval(parameter, root.lo, root.hi);
+	out.push_back({range.lo, range.hi, lo + (hi - lo) * parameter});
+	return true;
+    }
+    Polynomial left, right;
+    for (int i = 0; i < 5; ++i) {
+	left[i] = p[0];
+	right[4 - i] = p[4 - i];
+	for (int j = 0; j < 4 - i; ++j)
+	    p[j] = (p[j] + p[j + 1]) * Interval(.5L);
+    }
+    Scalar mid = (lo + hi) * .5L;
+    if (!(mid > lo && mid < hi))
+	return false;
+    return isolate(left, lo, mid, out, budget, depth + 1)
+        && isolate(right, mid, hi, out, budget, depth + 1);
+}
+
+
+static bool
+pair(Span a, Span b, double tolerance, std::vector<std::pair<double, double>> &out,
+    IntersectionBudgetScope &budget)
+{
+    // A common projective translation preserves the conics while
+    // keeping large model offsets out of the determinants.
+    Scalar x = a.x(0), y = a.y(0);
+    for (Span *s : {&a, &b})
+	for (auto &h : s->h) {
+	    h[0] = h[0] - Interval(x) * h[2];
+	    h[1] = h[1] - Interval(y) * h[2];
+	}
+    Interval det = determinant(a.h[0], a.h[1], a.h[2]);
+    if (!det.sign())
+	return false;
+    // Cramer's numerators give homogeneous barycentric coordinates.
+    // The determinant's common scale cancels from y^2 - 4xz.
+    Vector c[3];
+    for (int i = 0; i < 3; ++i) {
+	c[i][0] = determinant(b.h[i], a.h[1], a.h[2]);
+	c[i][1] = determinant(a.h[0], b.h[i], a.h[2]);
+	c[i][2] = determinant(a.h[0], a.h[1], b.h[i]);
+	if (det.sign() < 0)
+	    for (auto &v : c[i])
+		v = Interval(-1) * v;
+    }
+    Polynomial p = {};
+    // Bernstein products of degree two have degree four.
+    const Scalar basis[] = {1, 2, 1}, binomial[] = {1, 4, 6, 4, 1};
+    for (int i = 0; i < 3; ++i)
+	for (int j = 0; j < 3; ++j)
+	    p[i + j] = p[i + j]
+	        + (Interval(basis[i]) * Interval(basis[j]) / Interval(binomial[i + j]))
+	            * (c[i][1] * c[j][1] - Interval(2) * (c[i][0] * c[j][2] + c[i][2] * c[j][0]));
+    if (!p[0].sign() || !p[4].sign())
+	return false;
+    std::vector<Root> roots;
+    if (!isolate(p, 0, 1, roots, budget))
+	return false;
+    for (auto r : roots) {
+	Interval t(r.parameter, r.lo, r.hi);
+	Vector q = point(c, t);
+	if (q[0].hi < 0 || q[1].hi < 0 || q[2].hi < 0)
+	    continue;
+	if (q[0].lo <= 0 || q[1].lo <= 0 || q[2].lo <= 0)
+	    return false;
+	Vector h = point(b.h, t);
+	Interval px = h[0] / h[2], py = h[1] / h[2];
+	if (!px.finite() || !py.finite()
+	    || std::hypot(px.hi - px.lo, py.hi - py.lo) > tolerance * ROOT_ERROR_FRACTION)
+	    return false;
+	Scalar s = q[0].value > q[2].value ? q[1].value / (2 * q[0].value + q[1].value)
+	                                   : 2 * q[2].value / (q[1].value + 2 * q[2].value);
+	if (!(s > 0 && s < 1))
+	    return false;
+	out.emplace_back(a.domain.ParameterAt(static_cast<double>(s)),
+	    b.domain.ParameterAt(static_cast<double>(r.parameter)));
+    }
+    return true;
+}
+
+
+// Report certified interior crossings, then retain the public API's
+// endpoint proximity contacts. Never merge distinct certified roots.
+static int
+intersect(const ON_Curve &a, const ON_Curve &b, double tolerance,
+    ON_SimpleArray<ON_X_EVENT> &events, IntersectionBudgetScope &budget)
+{
+    if (a.Dimension() != 2 || b.Dimension() != 2)
+	return -1;
+    std::vector<Span> as, bs;
+    if (!spans(a, a.Domain(), as) || !spans(b, b.Domain(), bs))
+	return -1;
+    // Event points and native parameters are evaluated in double precision.
+    // Decline the shortcut if coordinate roundoff consumes the error budget.
+    constexpr Scalar event_roundoff_factor = 16 * ON_EPSILON;
+    Scalar coordinate_scale = 1;
+    for (const auto *list : {&as, &bs})
+	for (const auto &span : *list)
+	    for (int i = 0; i < 3; ++i)
+		coordinate_scale
+		    = std::max({coordinate_scale, std::fabs(span.x(i)), std::fabs(span.y(i))});
+    if (!std::isfinite(coordinate_scale)
+        || event_roundoff_factor * coordinate_scale > tolerance * ROOT_ERROR_FRACTION)
+	return -1;
+    std::vector<std::pair<double, double>> hits;
+    for (const auto &x : as)
+	for (const auto &y : bs) {
+	    if (!budget.ConsumeCandidatePair())
+		return -1;
+	    if (disjoint(x, y))
+		continue;
+	    if (condition(x) >= condition(y)) {
+		if (!pair(x, y, tolerance, hits, budget))
+		    return -1;
+	    } else {
+		std::vector<std::pair<double, double>> swap;
+		if (!pair(y, x, tolerance, swap, budget))
+		    return -1;
+		for (auto p : swap)
+		    hits.emplace_back(p.second, p.first);
+	    }
+	}
+    // With no transverse crossing the query may represent a proximity
+    // contact or an overlap; preserve the existing classification.
+    if (hits.empty())
+	return -1;
+    for (auto p : hits) {
+	const auto pa = a.PointAt(p.first), pb = b.PointAt(p.second);
+	if (!pa.IsValid() || !pb.IsValid() || pa.DistanceTo(pb) > tolerance * ROOT_ERROR_FRACTION)
+	    return -1;
+    }
+    const auto append = [&](double u, double v) {
+	const auto pa = a.PointAt(u), pb = b.PointAt(v);
+	if (!pa.IsValid() || !pb.IsValid() || pa.DistanceTo(pb) > tolerance)
+	    return;
+	const bool covered
+	    = std::any_of(hits.begin(), hits.end(), [&](const std::pair<double, double> &hit) {
+	          return a.PointAt(hit.first).DistanceTo(pa) <= tolerance
+	              && b.PointAt(hit.second).DistanceTo(pb) <= tolerance;
+	      });
+	if (!covered)
+	    hits.emplace_back(u, v);
+    };
+    for (int i : {0, 1})
+	for (int j : {0, 1})
+	    append(a.Domain()[i], b.Domain()[j]);
+    for (int end : {0, 1})
+	for (int order : {0, 1}) {
+	    if (!budget.ConsumeCandidatePair())
+		return -1;
+	    const ON_Curve &from = order ? b : a, &to = order ? a : b;
+	    double u = from.Domain()[end];
+	    ON_ClassArray<ON_PX_EVENT> contacts;
+	    if (ON_Intersect(from.PointAt(u), to, contacts, tolerance) && contacts.Count()) {
+		double v = contacts[0].m_b[0];
+		if (order)
+		    append(v, u);
+		else
+		    append(u, v);
+	    }
+	}
+    for (auto p : hits) {
+	XEventProxy event(ON_X_EVENT::ccx_point);
+	event.SetACurveParameter(p.first);
+	event.SetBCurveParameter(p.second);
+	event.SetAPoint(a.PointAt(p.first));
+	event.SetBPoint(b.PointAt(p.second));
+	events.Append(event.Event());
+    }
+    return static_cast<int>(hits.size());
+}
+}
+
+
+
 int
 ON_Intersect(const ON_Curve *curveA,
 	     const ON_Curve *curveB,
@@ -2387,6 +2846,12 @@ ON_Intersect(const ON_Curve *curveA,
 	    count = conic_knot_contacts(*curveA, *curveB, isect_tol, x);
 	if (count)
 	    return count;
+	const int crossings = planar_conic_crossings::intersect(
+	    *curveA, *curveB, isect_tol, x, budget_scope);
+	if (crossings >= 0)
+	    return crossings;
+	if (budget_scope.IsBudgetExceeded())
+	    return budget_scope.BudgetExceededResult();
     }
     const int equivalence_orientation =
 	curve_intervals_equivalence_orientation(curveA, equivalence_domainA,

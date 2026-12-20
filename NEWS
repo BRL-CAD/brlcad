@@ -13,6 +13,8 @@ changes made.  See document footer for additional details.
 --- 202X-XX-XX  Release 7.48.0                                     ---
 ----------------------------------------------------------------------
 
+* preserved planar B-Rep frames on narrow face patches - Cliff Yapp
+* fixed extra intersections of nearly tangent B-Rep conics - Cliff Yapp
 * fixed B-Rep lifting of rational trim spans - Cliff Yapp
 * preserved Boolean faces across near contacts - Cliff Yapp
 * preserved complete intersections of nearly affine planes - Cliff Yapp

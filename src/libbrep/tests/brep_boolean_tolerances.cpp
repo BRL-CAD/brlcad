@@ -21,6 +21,53 @@
 #include "brep.h"
 #include "brep/boolean.h"
 #include "brep/intersect.h"
+#include "affine_surface.h"
+
+
+// A planar union can need parameters far beyond a narrow input patch.
+// The analytic frame must determine those parameters independently of
+// the rounded positions of the patch's nearly coincident corners.
+static int
+check_plane_frame_mapping()
+{
+    const double width = 0.00002;
+    const double height = 713.24363223557566;
+    const double extension = 320.0;
+    for (const auto &shift : {ON_3dVector::ZeroVector, ON_3dVector(-14000.0, -800.0, -300.0)}) {
+	const ON_Plane frame(ON_3dPoint(14162.01953125, 838.99904157442666, 349.99999997385527) + shift,
+	    ON_3dVector::YAxis, ON_3dVector::ZAxis);
+	for (bool reparameterize : {false, true}) {
+	    for (bool transpose : {false, true}) {
+		for (bool reverse : {false, true}) {
+		    ON_PlaneSurface surface(frame);
+		    if (!surface.SetExtents(0, ON_Interval(0.0, width), true) ||
+			!surface.SetExtents(1, ON_Interval(0.0, height), true) ||
+			(reparameterize && (!surface.SetDomain(0, -7.0, 3.0) ||
+			    !surface.SetDomain(1, 100.0, 1100.0))) ||
+			(transpose && !surface.Transpose()) || (reverse && !surface.Reverse(0)))
+			return 1;
+		    AffinePlanarSurface mapping;
+		    if (!affine_planar_surface_mapping(&surface, mapping))
+			return 1;
+		    for (double u : {0.5 * width, -extension, extension}) {
+			const ON_3dPoint expected = frame.PointAt(u, 0.5 * height);
+			ON_2dPoint parameter;
+			// Projection of an explicit frame should retain coordinate
+			// accuracy even when its finite rectangle is very narrow.
+			const double roundoff = 256.0 * ON_EPSILON * std::max(1.0, expected.MaximumCoordinate());
+			if (!mapping.ParametersAt(expected, parameter) ||
+			    mapping.PointAt(parameter).DistanceTo(expected) > roundoff ||
+			    surface.PointAt(parameter.x, parameter.y).DistanceTo(expected) > roundoff) {
+			    bu_log("A narrow plane chart lost its frame during parameter projection\n");
+			    return 1;
+			}
+		    }
+		}
+	    }
+	}
+    }
+    return 0;
+}
 
 
 // A sub-nanometer corner residual must not send two planar patches
@@ -250,7 +297,8 @@ main(int, char *argv[])
 	return 1;
     }
 
-    int failures = check_planar_section_coverage();
+    int failures = check_plane_frame_mapping();
+    failures += check_planar_section_coverage();
     failures += check_retained_rim();
     failures += check_boolean(first, disjoint, BOOLEAN_UNION,
 	"disjoint union");

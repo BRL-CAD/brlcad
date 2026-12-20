@@ -1030,6 +1030,20 @@ The index identifies the face in the saved operand; the label records the origin
 Read those attributes before replaying the operands as new B-Rep leaves.
 The temporary face user data itself is not archived.
 
+===== Distinguishing conic crossings from proximity contacts
+
+A curve distance within the query tolerance does not alone establish a transverse crossing.
+Nearly tangent rational conics can produce a cloud of such contacts along their interiors when subdivided more finely.
+Check whether increasing event counts describe distinct roots or repeated proximity samples.
+
+For supported planar quadratic Bezier chains, the intersection routine substitutes the stored homogeneous controls into the other conic's implicit equation.
+Outward arithmetic bounds certify sign exclusions and simple roots of the resulting Bernstein quartic.
+The root enclosure must localize the curve point within one eighth of the query tolerance, and the native event points must agree within another eighth, all in the queried curve coordinates.
+A common projective translation keeps large coordinate offsets out of the determinants.
+The shortcut retains endpoint proximity contacts, including an endpoint near the interior of the other curve, without merging separate certified roots.
+Shared arcs, uncertain signs, multiple roots, and unsupported representations continue through the existing subdivision path.
+A tighter tolerance can therefore exceed the shortcut's certification precision and still reach the general solver.
+
 ===== Following an open edge through assembly
 
 In `bool1.dplot.edges.csv`, start with `stage=result` and `uses=1` to find all open edges before final validation.
