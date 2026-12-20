@@ -6990,25 +6990,27 @@ get_subcurves_inside_faces(
 	if (!first_synchronized || !second_synchronized || event->m_curve3d->IsClosed())
 	    return false;
 	const auto &model = *event->m_curve3d;
-	bool snap = false;
+	bool displaced = false;
 	for (int end = 0; end < 2; ++end) {
 	    const double gap = fabs(part[end] - curve3d_domain[end]);
 	    if (gap > 0.0 && gap <= ON_SQRT_EPSILON) {
-		if (model.PointAt(part[end]).DistanceTo(model.PointAt(curve3d_domain[end])) >
-			boolean_ssi_tolerance)
+		const double shift = model.PointAt(part[end]).DistanceTo(model.PointAt(curve3d_domain[end]));
+		if (shift > boolean_ssi_tolerance)
 		    return true;
-		snap = true;
+		if (shift > BOOLEAN_REFINED_TRIM_TOL)
+		    displaced = true;
 	    }
 	}
 
 	// One plane can extend past both trims while the peer accepts
-	// the entire line. Snapping either end then changes a corner.
+	// the entire line. Keep the clip if snapping would move a
+	// corner farther than we can resolve in the refined trim pass.
 	// When both faces clip, their nearby hits can describe a shared
 	// corner. Leave those to the usual common interval policy.
 	const auto uncut = [&](const std::vector<ON_Interval> &spans) {
 	    return spans.size() == 1 && spans.front() == curve3d_domain;
 	};
-	if (!snap || !(uncut(curve_intervals1) || uncut(curve_intervals2)) ||
+	if (!displaced || !(uncut(curve_intervals1) || uncut(curve_intervals2)) ||
 	    !boolean_line_section(&model, event->m_curveA, event->m_curveB))
 	    return false;
 	const double roundoff = boolean_coordinate_roundoff_tolerance(model.BoundingBox());
