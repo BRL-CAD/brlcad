@@ -1106,6 +1106,8 @@ Before using that corner to split another edge, check both the proposing model e
 Conversely, a whole trim whose surface image is unchanged can retain the original model curve and its inherited fit.
 Re-lifting each use independently can reopen a sewn input edge, even on faces untouched by the current cut.
 This preservation does not authorize a new displacement or a partial interval with mismatched parameterization.
+When optional pushup fails, complete support and trim identity can still authorize retention of an existing whole model edge.
+Keep this certificate independent of reconstructing a replacement curve.
 When a cut shortens one use of a curved input rim, propagate its verified subdivision to the retained use on the adjacent face before assembly.
 Two curved borders with nearly coincident endpoints can still bound a real lens.
 Stitching their whole curves first can consume that face and leave a closed result with displaced trims.

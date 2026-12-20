@@ -1978,6 +1978,100 @@ check_retained_model_curve()
 }
 
 
+// An accepted polygonal fit can span a curved patch even when its
+// complete pushup fails. Retaining that unchanged input model must
+// not depend on reconstructing a replacement curve first.
+static int
+check_retained_unlifted_curve()
+{
+    ON_NurbsSurface surface(3, false, 3, 2, 3, 2);
+    const double height = 20.0 * BN_TOL_DIST;
+    const double fit = 8.0 * BN_TOL_DIST;
+    for (int u = 0; u < surface.CVCount(0); ++u) {
+	for (int v = 0; v < surface.CVCount(1); ++v) {
+	    if (!surface.SetCV(u, v, ON_3dPoint(0.5 * u, v, u == 1 ? height : 0.0)))
+		return 1;
+	}
+    }
+    for (int k = 0; k < surface.KnotCount(0); ++k)
+	if (!surface.SetKnot(0, k, k < 2 ? 0.0 : 1.0))
+	    return 1;
+    if (!surface.SetKnot(1, 0, 0.0) || !surface.SetKnot(1, 1, 1.0))
+	return 1;
+
+    ON_Brep brep;
+    ON_BrepFace *face = brep.NewFace(surface);
+    if (!face)
+	return 1;
+    const ON_3dPoint corners[] = {
+	ON_3dPoint(0.25, 0.25, 0.0), ON_3dPoint(0.25, 0.75, 0.0),
+	ON_3dPoint(0.75, 0.75, 0.0), ON_3dPoint(0.75, 0.25, 0.0),
+	ON_3dPoint(0.25, 0.25, 0.0)
+    };
+    ON_3dPointArray points, parameters;
+    for (const auto &uv : corners) {
+	points.Append(surface.PointAt(uv.x, uv.y));
+	parameters.Append(uv);
+    }
+    std::unique_ptr<ON_Curve> boundary(new ON_PolylineCurve(parameters));
+    if (!boundary->ChangeDimension(2))
+	return 1;
+    const int model_index = brep.AddEdgeCurve(new ON_PolylineCurve(points));
+    const int parameter_index = brep.AddTrimCurve(boundary.release());
+    if (model_index < 0 || parameter_index < 0)
+	return 1;
+    ON_BrepVertex &vertex = brep.NewVertex(points[0], 0.0);
+    ON_BrepEdge &edge = brep.NewEdge(vertex, vertex, model_index, nullptr, fit);
+    ON_BrepLoop &loop = brep.NewLoop(ON_BrepLoop::inner, *face);
+    ON_BrepTrim &trim = brep.NewTrim(edge, false, loop, parameter_index);
+    trim.m_type = ON_BrepTrim::boundary;
+    trim.m_iso = ON_Surface::not_iso;
+    trim.m_tolerance[0] = trim.m_tolerance[1] = fit;
+    if (!brep.IsValid())
+	return 1;
+
+    // Check the same geometry in original and enlarged working units.
+    const double working_scale = 16.0;
+    for (double scale : {1.0, working_scale}) {
+	ON_Brep enlarged(brep);
+	ON_Xform transform;
+	transform.Scale(ON_3dPoint::Origin, scale);
+	if (!enlarged.Transform(transform) || !enlarged.IsValid())
+	    return 1;
+	ON_BrepTrim &source = enlarged.m_T[trim.m_trim_index];
+	const ON_Surface &support = *source.SurfaceOf();
+	std::unique_ptr<ON_Surface> copied(support.Duplicate());
+	std::unique_ptr<ON_Surface> moved(support.Duplicate());
+	std::unique_ptr<ON_Curve> uv(source.DuplicateCurve());
+	const ON_Interval extent(0.0, 1.0), span(0.2, 0.8);
+	std::unique_ptr<ON_Curve> part(boolean_trim_exact_domain(source, source.Domain().ParameterAt(span)));
+	if (!copied || !moved || !uv || !part ||
+	    !moved->Translate(ON_3dVector(0.0, 0.0, BN_TOL_DIST / 2.0)))
+	    return 1;
+	for (bool reverse : {false, true}) {
+	    if ((reverse && !source.Edge()->Reverse()) || !enlarged.IsValid())
+		return 1;
+	    std::unique_ptr<ON_Curve> kept(brep_boolean_retained_curve(*copied, *uv, source, extent));
+	    std::unique_ptr<ON_Curve> clipped(brep_boolean_retained_curve(*copied, *part, source, span));
+	    std::unique_ptr<ON_Curve> displaced(brep_boolean_retained_curve(*moved, *uv, source, extent));
+	    if (!kept || kept->Domain() != uv->Domain() || clipped || displaced) {
+		bu_log("An unchanged whole model was lost or its fit applied to a changed interval\n");
+		return 1;
+	    }
+	    const int steps = 2 * points.Count();
+	    for (int i = 0; i <= steps; ++i) {
+		const double fraction = static_cast<double>(i) / steps;
+		const ON_3dPoint expected = source.Edge()->PointAt(source.Edge()->Domain().ParameterAt(
+		    source.m_bRev3d ? 1.0 - fraction : fraction));
+		if (kept->PointAt(kept->Domain().ParameterAt(fraction)).DistanceTo(expected) > ON_ZERO_TOLERANCE)
+		    return 1;
+	    }
+	}
+    }
+    return 0;
+}
+
+
 static int
 check_short_bilinear_lift()
 {
@@ -2815,6 +2909,7 @@ main(int, char *argv[])
     failures += check_resolved_partition_vertex();
     failures += check_pending_trim_split();
     failures += check_retained_model_curve();
+    failures += check_retained_unlifted_curve();
     failures += check_revolution_bounds();
     failures += check_rim_remainder();
     failures += check_fragmented_rim();
