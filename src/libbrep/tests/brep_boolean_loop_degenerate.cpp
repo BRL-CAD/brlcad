@@ -18,6 +18,7 @@
 
 #include "../brep_defines.h"
 #include "../boolean_loop.h"
+#include "../ellipse_bounds.h"
 
 
 static const double LOOP_LENGTH = 10.0;
@@ -948,6 +949,160 @@ check_narrow_rim_sides()
 }
 
 
+// An edge can enter a narrow cap after the last of the three local
+// probes. The complete conic bound must reject that classification.
+static int
+check_ellipse_curve_locations()
+{
+    const double major_radius = 4.0 * LOOP_LENGTH;
+    const double minor_radius = 1.5 * LOOP_LENGTH;
+    const double interior_half_width = 0.1;
+    const double rational_speed_ratio = 128.0;
+    const double ordinate = minor_radius - 0.5 * INTERSECTION_TOL;
+    ON_NurbsCurve base;
+    if (!ON_Ellipse(ON_xy_plane, major_radius, minor_radius).GetNurbForm(base))
+	return 1;
+
+    const ON_3dPoint corners[] = {
+	ON_3dPoint(-major_radius - 1.0, ordinate, 0.0),
+	ON_3dPoint(1.0, ordinate, 0.0),
+	ON_3dPoint(1.0, minor_radius + 1.0, 0.0),
+	ON_3dPoint(-major_radius - 1.0, minor_radius + 1.0, 0.0)
+    };
+    ON_LineCurve sides[4];
+    ON_SimpleArray<ON_Curve *> owner, other;
+    for (int i = 0; i < 4; ++i) {
+	sides[i] = ON_LineCurve(corners[i], corners[(i + 1) % 4]);
+	owner.Append(&sides[i]);
+    }
+    other.Append(&base);
+    bool left = false, peer = false;
+    const double floor = boolean_coordinate_roundoff_tolerance(base.BoundingBox());
+    if (!BooleanLoopParity::classify_sides(owner, other, sides[0],
+	    INTERSECTION_TOL, floor, left, peer) || !left || peer)
+    {
+	bu_log("Missing narrow-cap probe counterexample\n");
+	return 1;
+    }
+
+    // Exercise chart translation and rotation independently of the
+    // much smaller clearance which the implicit equation resolves.
+    constexpr double translated_coordinate = 100000.0;
+    for (double offset : {0.0, translated_coordinate}) {
+	for (double angle : {0.0, ON_PI / 7.0}) {
+	    const ON_3dVector translation(offset, -2.0 * offset, 0.0);
+	    const auto place = [&](ON_Curve &curve) {
+		return curve.Rotate(angle, ON_zaxis, ON_3dPoint::Origin) &&
+		    curve.Translate(translation) && curve.ChangeDimension(2);
+	    };
+	    ON_NurbsCurve boundary(base);
+	    if (!place(boundary))
+		return 1;
+	    BooleanEllipseBoundary ellipse;
+	    const double roundoff = boolean_coordinate_roundoff_tolerance(boundary.BoundingBox());
+	    if (!ellipse.Prepare(boundary, INTERSECTION_TOL)) {
+		bu_log("Cannot certify a translated or rotated ellipse\n");
+		return 1;
+	    }
+	    ON_LineCurve crossing(sides[0]);
+	    ON_LineCurve interior(ON_3dPoint(-interior_half_width, ordinate, 0.0),
+		ON_3dPoint(interior_half_width, ordinate, 0.0));
+	    ON_LineCurve exterior(ON_3dPoint(-major_radius, minor_radius + INTERSECTION_TOL, 0.0),
+		ON_3dPoint(major_radius, minor_radius + INTERSECTION_TOL, 0.0));
+	    bool inside = false;
+	    if (!place(crossing) || !place(interior) || !place(exterior) ||
+		ellipse.Classify(crossing, inside) ||
+		!ellipse.Classify(interior, inside) || !inside ||
+		!ellipse.Classify(exterior, inside) || inside ||
+		ellipse.Classify(boundary, inside))
+	    {
+		bu_log("Incorrect whole-curve ellipse classification\n");
+		return 1;
+	    }
+	    // Degree elevation changes the spline basis without changing
+	    // the cap crossing or the separated curve's geometric locus.
+	    for (int degree : {3, BooleanQuadraticRadiusBounds::MAXIMUM_DEGREE}) {
+		ON_NurbsCurve elevated_cut, elevated_rim;
+		if (!crossing.GetNurbForm(elevated_cut) || !exterior.GetNurbForm(elevated_rim) ||
+		    !elevated_cut.IncreaseDegree(degree) || !elevated_rim.IncreaseDegree(degree) ||
+		    ellipse.Classify(elevated_cut, inside) ||
+		    !ellipse.Classify(elevated_rim, inside) || inside)
+		{
+		    bu_log("Degree elevation changed a whole-curve ellipse side\n");
+		    return 1;
+		}
+	    }
+	    ON_NurbsCurve outer;
+	    const double radial_scale = 1.0 + INTERSECTION_TOL / minor_radius;
+	    if (!ON_Ellipse(ON_xy_plane, major_radius * radial_scale,
+		    minor_radius * radial_scale).GetNurbForm(outer) || !place(outer) ||
+		!outer.Reparameterize(rational_speed_ratio) || !ellipse.Classify(outer, inside) || inside)
+	    {
+		bu_log("Rational speed change lost certified ellipse separation\n");
+		return 1;
+	    }
+	    if (!outer.IncreaseDegree(BooleanQuadraticRadiusBounds::MAXIMUM_DEGREE) ||
+		!ellipse.Classify(outer, inside) || inside)
+	    {
+		bu_log("Degree elevation lost a reparameterized ellipse separation\n");
+		return 1;
+	    }
+	    ON_NurbsCurve deformed(boundary);
+	    ON_3dPoint control;
+	    if (!deformed.GetCV(1, control))
+		return 1;
+	    control.x += 0.25 * INTERSECTION_TOL;
+	    if (!deformed.SetCV(1, control) || ellipse.Prepare(deformed, roundoff) ||
+		ellipse.Classify(interior, inside))
+	    {
+		bu_log("Unverified conic proposal retained a usable classifier\n");
+		return 1;
+	    }
+	}
+    }
+
+    // A stretched chart gives a small UV error a large model-space
+    // extent. Insufficient precision must leave a crossing unresolved.
+    constexpr double chart_scale = 1.0e-8;
+    ON_NurbsCurve small;
+    ON_LineCurve crossing(sides[0]);
+    if (!ON_Ellipse(ON_xy_plane, major_radius * chart_scale,
+	    minor_radius * chart_scale).GetNurbForm(small) ||
+	!small.ChangeDimension(2) || !crossing.Scale(chart_scale) ||
+	!crossing.ChangeDimension(2))
+	return 1;
+    BooleanEllipseBoundary stretched;
+    bool inside = false;
+    if (stretched.Prepare(small, INTERSECTION_TOL * chart_scale) &&
+	stretched.Classify(crossing, inside))
+    {
+	bu_log("UV uncertainty certified a resolvable model-space crossing\n");
+	return 1;
+    }
+
+    // A small normalized-radius allowance on an eccentric ellipse
+    // can hide a much larger crossing along the major axis.
+    constexpr double eccentric_major_radius = 100000.0;
+    constexpr double eccentric_minor_radius = 1.0;
+    constexpr double eccentric_precision = 1.0e-7;
+    ON_NurbsCurve eccentric;
+    ON_LineCurve major_crossing(ON_3dPoint::Origin,
+	ON_3dPoint(eccentric_major_radius + INTERSECTION_TOL, 0.0, 0.0));
+    if (!ON_Ellipse(ON_xy_plane, eccentric_major_radius,
+	eccentric_minor_radius).GetNurbForm(eccentric) ||
+	!eccentric.ChangeDimension(2) || !major_crossing.ChangeDimension(2))
+	return 1;
+    BooleanEllipseBoundary long_axis;
+    if (long_axis.Prepare(eccentric, eccentric_precision) &&
+	long_axis.Classify(major_crossing, inside))
+    {
+	bu_log("Implicit-radius uncertainty hid a major-axis crossing\n");
+	return 1;
+    }
+    return 0;
+}
+
+
 // The square in the corner misses a circular cap. The larger square
 // also has its center outside, but its inner corner cuts into the disk.
 static int
@@ -1176,6 +1331,7 @@ main(int, char *argv[])
 	check_single_circle_is_retained() +
 	check_circle_parity() +
 	check_narrow_rim_sides() +
+	check_ellipse_curve_locations() +
 	check_trim_rectangles() +
 	check_translated_segment() + check_collapsed_trace() + check_polyline_endpoint() +
 	check_tangent_knot() + check_supporting_endpoint() + check_point_contact() + check_corner_clip() +

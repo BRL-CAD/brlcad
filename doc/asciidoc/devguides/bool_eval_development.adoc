@@ -1310,6 +1310,14 @@ Within that attempt, look for reversed node pairs on the same loop and compare t
 Node numbers can change between the original attempt and its retry.
 A `balanced` graph still has to be walked, classified and assembled into faces.
 
+An `owned segment on certified ellipse side` or `ellipse certificate excludes result boundary` decision precedes normal-offset sampling.
+The other loop must have a verified elliptical boundary, and the candidate's complete rational spans, through degree twelve, must have consistent implicit-conic signs.
+Six samples only propose the ellipse; a bounded comparison verifies its complete native boundary before the sign test.
+The coefficient bounds subdivide when necessary and leave coincidence or a crossing unresolved.
+For a plane or bilinear patch, the maximum chart scale bounds the UV uncertainty in model space; a certificate must fit within model-coordinate roundoff.
+Other surface types and charts with insufficient precision keep the existing classification path.
+Agreement of three local samples alone cannot establish the side of a complete fragment: a narrow cap can cross between them.
+
 * *dplot bool1.dplot loop 14 model* draws the sampled fragments on their supporting surface.
 * *dplot bool1.dplot loop 14 uv 3* isolates edge 3 in the parameter plane. Omit the edge index for the entire arrangement.
 * *dplot bool1.dplot gap 14 3 7* plots the separation from edge 3 to edge 7.

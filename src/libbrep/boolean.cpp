@@ -66,6 +66,7 @@
 #include "boolean_caps.h"
 #include "boolean_endpoint_pair.h"
 #include "boolean_loop.h"
+#include "ellipse_bounds.h"
 #include "boolean_section.h"
 #include "boolean_separation.h"
 #include "boolean_source.h"
@@ -2275,44 +2276,6 @@ face_trim_loops(
     }
 
     return true;
-}
-
-
-static bool
-closed_curve_loci_coincident(
-    const ON_Curve &first,
-    const ON_Curve &second,
-    double tolerance)
-{
-    if (!first.IsClosed() || !second.IsClosed() ||
-	first.Dimension() != second.Dimension() || !(tolerance > 0.0) ||
-	!std::isfinite(tolerance))
-    {
-	return false;
-    }
-    if (brep_curves_coincident(first, second, tolerance)) {
-	return true;
-    }
-
-    ON_NurbsCurve second_nurbs;
-    if (second.GetNurbForm(second_nurbs) <= 0 ||
-	!second_nurbs.IsValid())
-    {
-	return false;
-    }
-    double seam_parameter = second_nurbs.Domain().Min();
-    const ON_3dPoint first_start = first.PointAtStart();
-    if (!first_start.IsValid() || !ON_NurbsCurve_GetClosestPoint(
-	    &seam_parameter, &second_nurbs, first_start) ||
-	second_nurbs.PointAt(seam_parameter).DistanceTo(first_start) > tolerance)
-    {
-	return false;
-    }
-
-    std::unique_ptr<ON_Curve> reseamed(second.DuplicateCurve());
-    return reseamed && reseamed->ChangeClosedCurveSeam(seam_parameter) &&
-	reseamed->IsValid() &&
-	brep_curves_coincident(first, *reseamed, tolerance);
 }
 
 
@@ -15277,6 +15240,70 @@ arrangement_noncoincident_segment_owned(const CurveSegment &segment,
 }
 
 
+// A bilinear patch and its derivative matrices are convex combinations
+// of their four rectangle corners. Bound the chart's scale before a
+// numerical UV allowance can become a resolvable model-space gap.
+static double
+arrangement_parameter_precision(const ON_Surface *surface,
+    const ON_Curve &boundary, double maximum)
+{
+    const ON_BoundingBox bounds = boundary.BoundingBox();
+    if (!bounds.IsValid())
+	return 0.0;
+    if (!surface)
+	return std::min(maximum, boolean_coordinate_roundoff_tolerance(bounds));
+    if (!ON_PlaneSurface::Cast(surface)) {
+	ON_NurbsSurface patch;
+	if (surface->GetNurbForm(patch) != 1 || patch.IsRational() ||
+	    patch.Degree(0) != 1 || patch.Degree(1) != 1 ||
+	    patch.CVCount(0) != 2 || patch.CVCount(1) != 2)
+	    return 0.0;
+    }
+    ON_BoundingBox model_bounds;
+    double maximum_scale = 0.0;
+    for (int i : {0, 1}) {
+	for (int j : {0, 1}) {
+	    ON_3dPoint point;
+	    ON_3dVector u, v;
+	    if (!surface->Ev1Der(i ? bounds.m_max.x : bounds.m_min.x,
+		    j ? bounds.m_max.y : bounds.m_min.y, point, u, v) ||
+		!point.IsValid() || !u.IsValid() || !v.IsValid())
+		return 0.0;
+	    model_bounds.Set(point, true);
+	    const double uu = u * u, vv = v * v, uv = u * v;
+	    const double eigenvalue = 0.5 * (uu + vv + std::hypot(uu - vv, 2.0 * uv));
+	    if (!(eigenvalue > 0.0) || !std::isfinite(eigenvalue))
+		return 0.0;
+	    maximum_scale = std::max(maximum_scale, std::sqrt(eigenvalue));
+	}
+    }
+    return std::min(maximum, boolean_coordinate_roundoff_tolerance(model_bounds) / maximum_scale);
+}
+
+
+// Preserve a whole-curve side certificate before a normal probe can
+// cross the clearance and invent a transition on the other boundary.
+static bool
+refine_arrangement_segment_location(CurveSegment &segment,
+    const BooleanEllipseBoundary &boundary)
+{
+    std::unique_ptr<ON_Curve> curve;
+    try {
+	curve.reset(segment.Curve());
+    } catch (InvalidInterval &) {
+	return false;
+    }
+    if (!curve || (segment.tolerance.surface &&
+	singular_boundary(*segment.tolerance.surface, *curve)))
+	return false;
+    bool inside = false;
+    if (!boundary.Classify(*curve, inside))
+	return false;
+    segment.location = inside ? CurveSegment::INSIDE : CurveSegment::OUTSIDE;
+    return true;
+}
+
+
 static void
 select_arrangement_edges(BooleanArrangement &arrangement,
     const ON_SimpleArray<ON_Curve *> &first_loop,
@@ -15284,6 +15311,24 @@ select_arrangement_edges(BooleanArrangement &arrangement,
     const std::vector<BooleanOverlapSpan> &overlap_spans,
     op_type operation)
 {
+    BooleanEllipseBoundary ellipse[2];
+    bool attempted[2] = {}, recognized[2] = {};
+    const auto refine = [&](CurveSegment &segment) {
+	// A periodic identification can move the other loop into a
+	// different UV copy. Keep seam normalization with its classifier.
+	const ON_Surface *surface = segment.tolerance.surface;
+	if (surface && (surface->IsClosed(0) || surface->IsClosed(1)))
+	    return false;
+	const size_t other = segment.from.source_loop == 1 ? 1 : 0;
+	if (!attempted[other]) {
+	    const auto &loop = other ? second_loop : first_loop;
+	    if (loop.Count() == 1 && loop[0])
+		recognized[other] = ellipse[other].Prepare(*loop[0],
+		    arrangement_parameter_precision(surface, *loop[0], segment.tolerance.point));
+	    attempted[other] = true;
+	}
+	return recognized[other] && refine_arrangement_segment_location(segment, ellipse[other]);
+    };
     std::vector<bool> handled_groups(arrangement.edges.size(), false);
     for (size_t edge_index = 0; edge_index < arrangement.edges.size();
 	 ++edge_index)
@@ -15310,16 +15355,21 @@ select_arrangement_edges(BooleanArrangement &arrangement,
 	{
 	    continue;
 	}
+	const bool boundary = edge.segment.location == CurveSegment::BOUNDARY;
+	const BooleanOverlapSpan *overlap_span = boundary ?
+	    arrangement_overlap_span(edge.segment, overlap_spans) : nullptr;
+	const bool refined = boundary && !overlap_span && refine(edge.segment);
 	CurveSegment selected_segment = edge.segment;
 	if (arrangement_noncoincident_segment_owned(edge.segment, operation)) {
 	    edge.selected = true;
 	    edge.selection_basis =
 		BooleanArrangement::Edge::CLASSIFIED_NONCOINCIDENT;
-	    edge.selection_reason = "owned noncoincident result boundary";
+	    edge.selection_reason = refined ? "owned segment on certified ellipse side" :
+		"owned noncoincident result boundary";
 	    continue;
 	}
-	const BooleanOverlapSpan *overlap_span = arrangement_overlap_span(
-	    edge.segment, overlap_spans);
+	if (!boundary)
+	    overlap_span = arrangement_overlap_span(edge.segment, overlap_spans);
 	if (overlap_span != NULL) {
 	    if (edge.segment.from.source_loop == 1 &&
 		arrangement_overlap_span_transition(edge.segment, *overlap_span,
@@ -15353,7 +15403,8 @@ select_arrangement_edges(BooleanArrangement &arrangement,
 	    edge.selection_reason =
 		"boundary samples do not change result membership";
 	} else {
-	    edge.selection_reason = "noncoincident segment is not owned by result";
+	    edge.selection_reason = refined ? "ellipse certificate excludes result boundary" :
+		"noncoincident segment is not owned by result";
 	}
     }
 }

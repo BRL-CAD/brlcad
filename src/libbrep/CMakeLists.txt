@@ -111,9 +111,11 @@ cmakefiles(
   cdt/owned.h
   cdt/test_api.h
   debug_plot.h
+  ellipse_bounds.h
   nurbs_closest.h
   nurbs_overlap.h
   pullback_seam_endpoint.h
+  quadratic_bounds.h
   rim_separator.h
   ssi_fit.h
   spheroid_bounds.h

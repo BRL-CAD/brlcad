@@ -649,4 +649,43 @@ shared_parameter_overlap(const ON_NurbsCurve &first, const ON_Interval &domainA,
     return true;
 }
 
+
+// Closed curves may use different parameter seams for the same locus.
+inline bool
+closed_curve_loci_coincident(
+    const ON_Curve &first,
+    const ON_Curve &second,
+    double tolerance)
+{
+    if (!first.IsClosed() || !second.IsClosed() ||
+	first.Dimension() != second.Dimension() || !(tolerance > 0.0) ||
+	!std::isfinite(tolerance))
+    {
+	return false;
+    }
+    if (brep_curves_coincident(first, second, tolerance)) {
+	return true;
+    }
+
+    ON_NurbsCurve second_nurbs;
+    if (second.GetNurbForm(second_nurbs) <= 0 ||
+	!second_nurbs.IsValid())
+    {
+	return false;
+    }
+    double seam_parameter = second_nurbs.Domain().Min();
+    const ON_3dPoint first_start = first.PointAtStart();
+    if (!first_start.IsValid() || !ON_NurbsCurve_GetClosestPoint(
+	    &seam_parameter, &second_nurbs, first_start) ||
+	second_nurbs.PointAt(seam_parameter).DistanceTo(first_start) > tolerance)
+    {
+	return false;
+    }
+
+    std::unique_ptr<ON_Curve> reseamed(second.DuplicateCurve());
+    return reseamed && reseamed->ChangeClosedCurveSeam(seam_parameter) &&
+	reseamed->IsValid() &&
+	brep_curves_coincident(first, *reseamed, tolerance);
+}
+
 #endif

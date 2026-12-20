@@ -15,9 +15,9 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
-#include <limits>
 
 #include "boolean_caps.h"
+#include "quadratic_bounds.h"
 
 
 // Bound the complete meridian between two homothetic spheroids. The
@@ -57,8 +57,8 @@ struct BooleanSpheroidBand : BrepSpheroid {
 	    axis[k] = static_cast<long double>(axis_direction[k]) / length;
 
 	for (int span = 0; span < spans; ++span) {
-	    std::array<std::array<long double, 3>, 3> controls;
-	    long double weights[3];
+	    BooleanQuadraticRadiusBounds::Controls controls;
+	    BooleanQuadraticRadiusBounds::Weights weights;
 	    const double weight_scale = std::max({curve.Weight(2 * span),
 		curve.Weight(2 * span + 1), curve.Weight(2 * span + 2)});
 	    if (!(weight_scale > 0.0) || !std::isfinite(weight_scale))
@@ -82,33 +82,11 @@ struct BooleanSpheroidBand : BrepSpheroid {
 			axis[k] * axial / axial_radius;
 	    }
 
-	    // The common degree-four binomial divisor cancels between the
-	    // squared numerator and denominator. Each coefficient combines
-	    // at most three pairs of quadratic controls.
-	    const long double binomial[3] = {1.0L, 2.0L, 1.0L};
-	    const long double coefficient_guard = 64.0L * std::numeric_limits<long double>::epsilon();
-	    for (int k = 0; k < 5; ++k) {
-		long double numerator = 0.0L, denominator = 0.0L, magnitude = 0.0L;
-		for (int i = 0; i < 3; ++i) {
-		    const int j = k - i;
-		    if (j < 0 || j >= 3)
-			continue;
-		    const long double weight = binomial[i] * binomial[j] * weights[i] * weights[j];
-		    denominator += weight;
-		    for (int d = 0; d < 3; ++d) {
-			const long double term = weight * controls[i][d] * controls[j][d];
-			numerator += term;
-			magnitude += std::fabs(term);
-		    }
-		}
-		if (!(denominator > 0.0L) || !std::isfinite(denominator) ||
-		    !std::isfinite(numerator) || !std::isfinite(magnitude))
-		    return false;
-		lower_squared = std::min(lower_squared,
-		    (numerator - coefficient_guard * magnitude) / (denominator * (1.0L + coefficient_guard)));
-		upper_squared = std::max(upper_squared,
-		    (numerator + coefficient_guard * magnitude) / (denominator * (1.0L - coefficient_guard)));
-	    }
+	    BooleanQuadraticRadiusBounds bounds;
+	    if (!bounds.Bound(controls, weights, 2))
+		return false;
+	    lower_squared = std::min(lower_squared, bounds.lower);
+	    upper_squared = std::max(upper_squared, bounds.upper);
 	}
 
 	// Cover frame normalization and homogeneous control conversion
