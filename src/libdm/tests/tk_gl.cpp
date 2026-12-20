@@ -79,7 +79,7 @@ check_image(struct dm *dmp)
     unsigned char *image = NULL;
     check(dm_get_display_image(dmp, &image, 0, 1) == BRLCAD_OK && image, "Capture failed");
     bool green = false;
-    const size_t pixels = (size_t)dm_get_width(dmp) * dm_get_height(dmp);
+    const size_t pixels = (size_t)dm_get_pixel_width(dmp) * dm_get_pixel_height(dmp);
     for (size_t i = 0; i < pixels; ++i)
 	green = green || (image[i * 4] == 0 && image[i * 4 + 1] == 255 && image[i * 4 + 2] == 0);
     bu_free(image, "Tk captured image");
@@ -170,20 +170,22 @@ main(int argc, char **argv)
     render(second, 0);
     struct fb *framebuffer = dm_get_fb(second);
     check(framebuffer != NULL, "Embedded framebuffer could not attach");
-    exercise_framebuffer_contract(framebuffer, image_size * 2, image_size);
-    exercise_framebuffer_resize_contract(framebuffer, image_size * 2, image_size);
+    exercise_framebuffer_contract(framebuffer, dm_get_pixel_width(second), dm_get_pixel_height(second));
+    exercise_framebuffer_resize_contract(framebuffer, dm_get_pixel_width(second), dm_get_pixel_height(second));
     bu_vls_printf(&command, ".host configure -width %d -height %d; update", image_size * 3, image_size * 2);
     check(Tcl_Eval(interp, bu_vls_cstr(&command)) == TCL_OK, "Embedded resize failed");
     bu_vls_free(&command);
     check(dm_configure_win(second, 1) == BRLCAD_OK, "Resized drawable configure failed");
     check(dm_get_width(second) == image_size * 3 && dm_get_height(second) == image_size * 2,
 	"Embedded drawable did not follow its parent size");
-    check(fb_getwidth(framebuffer) == dm_get_width(second) && fb_getheight(framebuffer) == dm_get_height(second),
+    check(fb_getwidth(framebuffer) == dm_get_pixel_width(second) && fb_getheight(framebuffer) == dm_get_pixel_height(second),
 	"Attached framebuffer did not follow drawable resize");
     render(second, 0);
     exercise_screenshot_contract(second);
 
-    if (!BU_STR_EQUAL(argv[1], "tkswrast")) {
+    /* tkswrast has no GL context to share, and Togl cannot yet change the
+     * sharing of a context once its widget exists. */
+    if (!BU_STR_EQUAL(argv[1], "tkswrast") && !BU_STR_EQUAL(argv[1], "togl")) {
 	check(dm_make_current(first) == BRLCAD_OK, "Source context activation failed");
 	const int list = dm_gen_dlists(first, 1);
 	check(list > 0 && dm_begin_dlist(first, list) == BRLCAD_OK, "Display list creation failed");

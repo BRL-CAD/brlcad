@@ -247,8 +247,8 @@ exercise_screenshot_contract(struct dm *dmp)
     icv_image_t *decoded = icv_read_mem(encoded.data(), encoded.size(),
 	BU_MIME_IMAGE_PNG, 0, 0);
     framebuffer_contract_check(decoded != NULL, "Screenshot PNG decode failed");
-    framebuffer_contract_check(decoded->width == (size_t)dm_get_width(dmp) &&
-	decoded->height == (size_t)dm_get_height(dmp) && decoded->channels == 3,
+    framebuffer_contract_check(decoded->width == (size_t)dm_get_pixel_width(dmp) &&
+	decoded->height == (size_t)dm_get_pixel_height(dmp) && decoded->channels == 3,
 	"Screenshot dimensions or channels were incorrect");
     bool found_black = false;
     bool found_green = false;
