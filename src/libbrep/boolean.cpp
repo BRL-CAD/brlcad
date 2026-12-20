@@ -27553,6 +27553,7 @@ struct BooleanFaceClassification {
     bool m_snapped_hit = false;
     bool m_diverging_caps = false;
     bool m_crossed_rims = false;
+    bool m_separated_contact = false;
 };
 
 
@@ -31336,7 +31337,8 @@ categorize_trimmed_faces(
     ON_SimpleArray<Subsurface *> &surf_tree2,
     op_type operation,
     const ON_ClassArray<CoplanarFacePair> &coplanar_pairs,
-    const BooleanWallPairs &prefer_second)
+    const BooleanWallPairs &prefer_second,
+    bool &separated_contact)
 {
     // An interior sample on the shared wall identifies a possible
     // owner. Wait for the other face's pieces to be selected before
@@ -31483,6 +31485,11 @@ categorize_trimmed_faces(
 		    }
 		    break;
 		case ON_BREP_SURFACE: {
+		    // Proximity to a face can hide a resolvable clearance.
+		    // If assembly fails, rebuild both the cuts and their
+		    // classifications before pairing those nearby rims.
+		    if (interior.normal_side(BOOLEAN_REFINED_TRIM_TOL) != INDETERMINATE_BREP)
+			separated_contact = true;
 		    // get a 3d point on the face
 		    ON_2dPoint face_pt2d = classification_parameter.IsValid() ?
 			classification_parameter :
@@ -33530,7 +33537,7 @@ get_evaluated_faces(
     try {
 	categorize_trimmed_faces(trimmed_faces, brep1, brep2, brep1_bbox,
 	    brep2_bbox, surf_tree1, surf_tree2, operation, coplanar_pairs,
-	    classification.m_prefer_second);
+	    classification.m_prefer_second, classification.m_separated_contact);
     } catch (...) {
 	report_boolean_manifold_shadow(manifold_shadow, trimmed_faces, false);
 	record_boolean_failure(BREP_BOOLEAN_FAILURE_STAGE_FACE_CLASSIFICATION,
@@ -44387,6 +44394,7 @@ struct BooleanEvaluationEvidence {
     bool inset_clip = false;
     bool separated_section = false;
     bool separated_corner = false;
+    bool separated_contact = false;
     bool naked_cycle = false;
     bool folded_partition = false;
 };
@@ -49156,6 +49164,7 @@ evaluate_boolean(ON_Brep *evaluated_brep, const ON_Brep *brep1,
 	    evidence->second_spans_shells = classification.m_second_spans_shells;
 	    evidence->diverging_caps = classification.m_diverging_caps;
 	    evidence->snapped_hit = classification.m_snapped_hit;
+	    evidence->separated_contact = classification.m_separated_contact;
 	}
     } catch (...) {
 	if (evidence)
@@ -50683,14 +50692,8 @@ boolean_in_order(ON_Brep *evaluated_brep, const ON_Brep *brep1,
 		offset_side ? side_limit : INTERSECTION_TOL;
 	    // Closure can hide a new displacement below the modeling limit.
 	    // Keep inherited defects from forcing the same refinement again.
-	    const bool new_endpoint_gap = !open_split && error > INTERSECTION_TOL && [&]() {
-		auto inherited = boolean_trim_gaps(*brep1, brep2, INTERSECTION_TOL);
-		const double roundoff = boolean_coordinate_roundoff_tolerance(evaluated_brep->BoundingBox());
-		for (const auto &gap : boolean_trim_gaps(*evaluated_brep, nullptr, INTERSECTION_TOL))
-		    if (!boolean_take_trim_gap(inherited, gap, roundoff))
-			return true;
-		return false;
-	    }();
+	    const bool new_endpoint_gap = !open_split && error > INTERSECTION_TOL &&
+		boolean_has_new_trim_gaps(*brep1, *brep2, *evaluated_brep, INTERSECTION_TOL);
 	    const bool split = error > split_limit &&
 		(new_endpoint_gap || evidence.inset_clip || evidence.diverging_caps || evidence.snapped_hit || evidence.sewn_rim ||
 		(error <= limit && (offset_side || boolean_collapsed_strip_end(*evaluated_brep))));
@@ -50844,6 +50847,35 @@ boolean_in_order(ON_Brep *evaluated_brep, const ON_Brep *brep1,
 		return reversed;
 	    }
 	    // Otherwise report the original failure in caller face order.
+	}
+	// Preserve successful recovery paths. A nonzero contact clearance
+	// only justifies another construction when those paths leave an
+	// unresolved union; it never establishes boundary ownership itself.
+	if (retry_ownership && unresolved_union() && evidence.separated_contact) {
+	    ON_Brep candidate;
+	    brep_boolean_failure_info diagnostic;
+	    BooleanEvaluationScope refinement(&diagnostic,
+		BOOLEAN_REFINED_TRIM_TOL, BOOLEAN_REFINED_TRIM_TOL);
+	    boolean_arc_tolerance = BOOLEAN_REFINED_TRIM_TOL;
+	    try {
+		const int refined = evaluate_boolean(&candidate, brep1, brep2, operation);
+		if (refined == BREP_BOOLEAN_SUCCESS && !boolean_pinched_planar_loop(candidate) &&
+		    boolean_doubled_planar_edge(candidate) < 0 &&
+		    !boolean_has_new_trim_gaps(*brep1, *brep2, candidate, BOOLEAN_REFINED_TRIM_TOL)) {
+		    *evaluated_brep = candidate;
+		    *failure = diagnostic;
+		    return finish(refined);
+		}
+		if (refined == BREP_BOOLEAN_INTERNAL_ERROR || refined == BREP_BOOLEAN_BUDGET_EXCEEDED) {
+		    *failure = diagnostic;
+		    status = refined;
+		}
+	    } catch (const BooleanBudgetExceeded &) {
+		*failure = diagnostic;
+		throw;
+	    } catch (const GeometryGenerationError &) {
+		// Retain the original unresolved boundary and its diagnostics.
+	    }
 	}
 	if (status == BREP_BOOLEAN_SUCCESS && operation == BOOLEAN_UNION && retry_ownership) {
 	    separate_boolean_corner_fans(*evaluated_brep);

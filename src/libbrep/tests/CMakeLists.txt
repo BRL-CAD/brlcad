@@ -1497,6 +1497,9 @@ add_brep_boolean_success_case(
 # first keeps the source geometry. Moving the input yields five extra
 # material intervals on this grid.
 add_brep_boolean_fixture(brep_boolean_skin_joint)
+# Bound endpoint displacement independently of face subdivision. Half
+# the intersection tolerance rejects a new displacement beyond the
+# established fit of these thin skins.
 brlcad_add_test(
   NAME brep_corpus_brep_boolean_skin_joint
   COMMAND test_brep_corpus
@@ -1504,8 +1507,8 @@ brlcad_add_test(
     --component joint.r
     --output ${CMAKE_CURRENT_BINARY_DIR}/brep_boolean_skin_joint.csv
     --rays 65536 --ray-tolerance 0.000005 --timeout-ms 180000
-    --require-semantic-pass --require-fidelity exact --require-faces 23
-    --require-trim-closure --max-trim-gap 0.0001 --require-material-match --check-trim-loops
+    --require-semantic-pass --require-fidelity exact
+    --require-trim-closure --max-trim-gap 0.00005 --require-material-match --check-trim-loops
     --require-distinct-corners --require-connected-fans
 )
 set_tests_properties(brep_corpus_brep_boolean_skin_joint PROPERTIES TIMEOUT 195)

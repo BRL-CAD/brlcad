@@ -124,4 +124,17 @@ boolean_take_trim_gap(std::vector<BooleanTrimGap> &before, const BooleanTrimGap 
 }
 
 
+inline bool
+boolean_has_new_trim_gaps(const ON_Brep &first, const ON_Brep &second,
+    const ON_Brep &candidate, double tolerance)
+{
+    auto input = boolean_trim_gaps(first, &second, tolerance);
+    const double roundoff = boolean_coordinate_roundoff_tolerance(candidate.BoundingBox());
+    for (const auto &gap : boolean_trim_gaps(candidate, nullptr, tolerance))
+	if (!boolean_take_trim_gap(input, gap, roundoff))
+	    return true;
+    return false;
+}
+
+
 #endif
