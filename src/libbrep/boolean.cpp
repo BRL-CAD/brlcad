@@ -47773,13 +47773,20 @@ boolean_corner_fan(const ON_Brep &brep, int start, const ON_3dPoint &point,
 }
 
 
-static bool
-move_outer_path(ON_Brep &brep, int loop, const std::vector<int> &path)
+static ON_BrepFace &
+new_partition_face(ON_Brep &brep, int face)
 {
-    const int face = brep.m_L[loop].m_fi;
     auto &other = brep.NewFace(brep.m_F[face].m_si);
     other.m_bRev = brep.m_F[face].m_bRev;
     copy_boolean_face_source(other, brep.m_F[face]);
+    return other;
+}
+
+
+static bool
+move_outer_path(ON_Brep &brep, int loop, const std::vector<int> &path)
+{
+    auto &other = new_partition_face(brep, brep.m_L[loop].m_fi);
     const int split = brep.NewLoop(ON_BrepLoop::outer, other).m_loop_index;
     auto &old = brep.m_L[loop];
     for (int ti : path) {
@@ -47829,6 +47836,103 @@ split_touching_outer_loops(ON_Brep &candidate, std::pair<int, int> visits, doubl
     } while (boolean_pinched_planar_loop(trial, &visits));
     if (validate_boolean_solid_partition(trial))
 	candidate = trial;
+}
+
+
+// The footprint of a boss can touch the outer rim twice. Following
+// each loop straight through both contacts leaves two edge cycles at
+// each vertex. Exchange paths between the contacts to bound the two
+// remaining pieces of the face. No trim is split or moved in space.
+static void
+split_tangent_rim(ON_Brep &candidate, const ON_BrepLoop &outer, const ON_BrepLoop &inner)
+{
+    using Contact = std::pair<int, int>;
+    std::map<int, int> positions;
+    for (int i = 0; i < outer.TrimCount(); ++i)
+	if (!positions.emplace(outer.Trim(i)->m_vi[0], i).second)
+	    return;
+
+    std::vector<Contact> contacts;
+    std::set<int> seen;
+    for (int i = 0; i < inner.TrimCount(); ++i) {
+	const int vertex = inner.Trim(i)->m_vi[0];
+	if (!seen.insert(vertex).second)
+	    return;
+	const auto pos = positions.find(vertex);
+	if (pos != positions.end())
+	    contacts.emplace_back(pos->second, i);
+    }
+    if (contacts.size() != 2 || !boolean_open_plane(*outer.Trim(0)))
+	return;
+
+    const double roundoff = boolean_coordinate_roundoff_tolerance(candidate.BoundingBox());
+    if (!(roundoff > 0.0 && roundoff < BOOLEAN_REFINED_TRIM_TOL))
+	return;
+    for (const auto &contact : contacts) {
+	const auto &a = *outer.Trim(contact.first);
+	const auto &b = *inner.Trim(contact.second);
+	const auto &v = candidate.m_V[a.m_vi[0]];
+	// The walk rejects any edge already in the list. Together
+	// the two disjoint cycles must cover the entire vertex.
+	std::vector<int> edges;
+	if (boolean_lifted_trim_endpoint(a, false).DistanceTo(v.Point()) > roundoff ||
+	    boolean_lifted_trim_endpoint(b, false).DistanceTo(v.Point()) > roundoff ||
+	    !boolean_corner_fan(candidate, a.m_trim_index, v.Point(), edges, roundoff) ||
+	    !boolean_corner_fan(candidate, b.m_trim_index, v.Point(), edges, roundoff) ||
+	    edges.size() != static_cast<size_t>(v.EdgeCount()))
+	    return;
+    }
+
+    ON_Brep trial(candidate);
+    auto &other = new_partition_face(trial, outer.m_fi);
+    auto &original = trial.m_F[outer.m_fi];
+    original.m_li.Remove(original.m_li.Search(inner.m_loop_index));
+    other.m_li.Append(inner.m_loop_index);
+    auto &split = trial.m_L[inner.m_loop_index];
+    split.m_fi = other.m_face_index;
+    split.m_type = ON_BrepLoop::outer;
+    const auto reconnect = [&](ON_BrepLoop &loop, Contact start, Contact end) {
+	loop.m_ti.SetCount(0);
+	const auto append = [&](const ON_BrepLoop &source, int from, int to) {
+	    for (int i = from; i != to; i = (i + 1) % source.TrimCount()) {
+		const int ti = source.m_ti[i];
+		loop.m_ti.Append(ti);
+		trial.m_T[ti].m_li = loop.m_loop_index;
+	    }
+	};
+	append(outer, start.first, end.first);
+	append(inner, end.second, start.second);
+	return boolean_loop_direction(loop) == LOOP_DIRECTION_CCW;
+    };
+    if (!reconnect(trial.m_L[outer.m_loop_index], contacts[0], contacts[1]) ||
+	!reconnect(split, contacts[1], contacts[0]))
+	return;
+    for (const auto &contact : contacts) {
+	const auto &trim = *outer.Trim(contact.first);
+	const auto &v = trial.m_V[trim.m_vi[0]];
+	std::vector<int> edges;
+	if (!boolean_corner_fan(trial, trim.m_trim_index, v.Point(), edges, roundoff) ||
+	    edges.size() != static_cast<size_t>(v.EdgeCount()))
+	    return;
+    }
+    if (validate_boolean_solid_partition(trial))
+	candidate = trial;
+}
+
+
+static void
+split_tangent_rims(ON_Brep &candidate)
+{
+    for (int i = 0; i < candidate.m_F.Count(); ++i) {
+	const auto &face = candidate.m_F[i];
+	// With other holes we would also have to assign them to sides.
+	if (face.LoopCount() != 2)
+	    continue;
+	const auto *outer = face.OuterLoop();
+	const auto *inner = face.Loop(outer == face.Loop(0) ? 1 : 0);
+	if (outer && inner && inner->m_type == ON_BrepLoop::inner)
+	    split_tangent_rim(candidate, *outer, *inner);
+    }
 }
 
 
@@ -49594,6 +49698,11 @@ boolean_in_order(ON_Brep *evaluated_brep, const ON_Brep *brep1,
 		"input B-Rep is invalid");
 	}
 
+	const auto finish = [&](int result) {
+	    if (result == BREP_BOOLEAN_SUCCESS && operation == BOOLEAN_UNION)
+		split_tangent_rims(*evaluated_brep);
+	    return result;
+	};
 	BooleanTrimMeasurements measurements(*brep1, *brep2);
 	// Intersecting a cut with its own boundary can exhaust the
 	// surface solver. Prefer the proven planar partition if it
@@ -49605,7 +49714,7 @@ boolean_in_order(ON_Brep *evaluated_brep, const ON_Brep *brep1,
 		    BREP_EDGE_MISS_TOLERANCE, strategy);
 		if (joined == BREP_BOOLEAN_SUCCESS &&
 		    boolean_maximum_trim_gap(*evaluated_brep) <= BN_TOL_DIST)
-		    return joined;
+		    return finish(joined);
 		if (joined == BREP_BOOLEAN_BUDGET_EXCEEDED || joined == BREP_BOOLEAN_INTERNAL_ERROR) {
 		    evaluated_brep->Destroy();
 		    return joined;
@@ -49925,7 +50034,7 @@ boolean_in_order(ON_Brep *evaluated_brep, const ON_Brep *brep1,
 		(!partitions || (!boolean_pinched_planar_loop(*evaluated_brep) &&
 		    boolean_doubled_planar_edge(*evaluated_brep) < 0))) {
 		*failure = diagnostic;
-		return refined;
+		return finish(refined);
 	    }
 	    if (refined == BREP_BOOLEAN_INTERNAL_ERROR || refined == BREP_BOOLEAN_BUDGET_EXCEEDED) {
 		initialize_boolean_failure_info(failure);
@@ -50141,7 +50250,7 @@ boolean_in_order(ON_Brep *evaluated_brep, const ON_Brep *brep1,
 	    }
 	    evaluated_brep->Destroy();
 	}
-	return status;
+	return finish(status);
     } catch (const BooleanBudgetExceeded &e) {
 	record_boolean_failure(BREP_BOOLEAN_FAILURE_STAGE_SURFACE_INTERSECTION,
 	    BREP_BOOLEAN_FAILURE_REASON_WORK_BUDGET);

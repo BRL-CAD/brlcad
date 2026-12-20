@@ -33,6 +33,8 @@
 #include <exception>
 #include <iomanip>
 #include <limits>
+#include <map>
+#include <set>
 #include <sstream>
 #include <string>
 #include <vector>
@@ -171,6 +173,7 @@ struct Options {
     bool require_material_match = false;
     bool check_trim_loops = false;
     bool require_distinct_corners = false;
+    bool require_connected_fans = false;
     std::vector<RequiredInterval> intervals;
     size_t required_faces = 0;
     size_t max_edge_spans = 0;
@@ -283,6 +286,7 @@ usage(const char *program)
 	"                             within BN_TOL_DIST in model space\n"
 	"  --check-trim-loops         reject reversed loops and planar folds\n"
 	"  --require-distinct-corners reject repeated vertices in planar loops\n"
+	"  --require-connected-fans   require one cycle of edges at each vertex\n"
 	"  --max-trim-gap mm          bound the trim and edge endpoint distance\n"
 	"  --require-fidelity value   require exact or approximate conversion\n"
 	"  --require-faces count      require this many output faces\n"
@@ -401,6 +405,8 @@ parse_options(int argc, char **argv, Options &options)
 	    options.check_trim_loops = true;
 	} else if (argument == "--require-distinct-corners") {
 	    options.require_distinct_corners = true;
+	} else if (argument == "--require-connected-fans") {
+	    options.require_connected_fans = true;
 	} else if (argument == "--require-trim-closure") {
 	    if (!(options.max_trim_gap > 0.0))
 		options.max_trim_gap = BN_TOL_DIST;
@@ -1341,6 +1347,53 @@ trim_loop_error(const ON_Brep &brep)
 }
 
 
+// Each face corner joins two edge ends in the link of a vertex.
+// Keep both ends of a closed edge distinct and skip singular trims
+// at poles. Two otherwise closed shells can share a single vertex.
+static std::string
+vertex_fan_error(const ON_Brep &brep)
+{
+    using End = std::pair<int, bool>;
+    using Link = std::map<End, std::vector<End>>;
+    std::vector<Link> links(brep.m_V.Count());
+    for (int i = 0; i < brep.m_T.Count(); ++i) {
+	const auto &trim = brep.m_T[i];
+	if (trim.m_ei < 0)
+	    continue;
+	int prev = brep.PrevTrim(i);
+	while (prev >= 0 && brep.m_T[prev].m_type == ON_BrepTrim::singular)
+	    prev = brep.PrevTrim(prev);
+	if (prev < 0 || brep.m_T[prev].m_ei < 0)
+	    return "Missing edge before trim " + std::to_string(i);
+	const auto &incoming = brep.m_T[prev];
+	const End a(incoming.m_ei, !incoming.m_bRev3d), b(trim.m_ei, trim.m_bRev3d);
+	auto &link = links[trim.m_vi[0]];
+	link[a].push_back(b);
+	link[b].push_back(a);
+    }
+    for (size_t i = 0; i < links.size(); ++i) {
+	const auto &link = links[i];
+	if (link.empty())
+	    continue;
+	std::set<End> visited;
+	std::vector<End> pending{link.begin()->first};
+	while (!pending.empty()) {
+	    const End end = pending.back();
+	    pending.pop_back();
+	    if (!visited.insert(end).second)
+		continue;
+	    const auto &neighbors = link.at(end);
+	    if (neighbors.size() != 2)
+		return "Non-cyclic edge fan at vertex " + std::to_string(i);
+	    pending.insert(pending.end(), neighbors.begin(), neighbors.end());
+	}
+	if (visited.size() != link.size())
+	    return "Disconnected edge fans at vertex " + std::to_string(i);
+    }
+    return {};
+}
+
+
 static ComponentResult
 evaluate_component(const Options &options)
 {
@@ -1445,6 +1498,8 @@ evaluate_component(const Options &options)
 	loop_error = "Planar loop revisits vertex " + std::to_string(result.revisited_planar_vertex);
     else if (result.solid && options.check_trim_loops)
 	loop_error = trim_loop_error(*converted);
+    if (result.solid && options.require_connected_fans && loop_error.empty())
+	loop_error = vertex_fan_error(*converted);
     if (!result.solid || !loop_error.empty() || excessive_spans || (options.max_trim_gap > 0.0 &&
 	    !(result.trim_endpoint_gap <= options.max_trim_gap))) {
 	if (!loop_error.empty()) {
@@ -1726,7 +1781,7 @@ run_child(const Options &options)
 	    result.comparison.material_partition_mismatch_rays)) ||
 	(options.required_faces && static_cast<size_t>(result.faces) != options.required_faces) ||
 	(options.max_edge_spans && (!result.solid || result.outcome == "edge_span_limit")) ||
-	((options.check_trim_loops || options.require_distinct_corners) &&
+	((options.check_trim_loops || options.require_distinct_corners || options.require_connected_fans) &&
 	    (!result.solid || result.outcome == "invalid_trim_loop")) ||
 	(options.required_fidelity != RT_BREP_CONVERSION_FIDELITY_UNKNOWN &&
 	 result.conversion_info.fidelity != options.required_fidelity) ||
@@ -1913,6 +1968,8 @@ run_parent(const Options &options)
 		child_arguments.push_back("--check-trim-loops");
 	    if (options.require_distinct_corners)
 		child_arguments.push_back("--require-distinct-corners");
+	    if (options.require_connected_fans)
+		child_arguments.push_back("--require-connected-fans");
 	    if (options.max_edge_spans) {
 		child_arguments.push_back("--max-edge-spans");
 		child_arguments.push_back(max_edge_spans.c_str());

@@ -3277,21 +3277,42 @@ add_exact_corpus_test(havoc 3_r.trot1 tangent_rail 22 16384 TIMEOUT 180 --ray-to
 add_exact_corpus_test(havoc 1_r.trot1 trim_endpoint 22 16384 TIMEOUT 180
   --ray-tolerance 0.000005 --require-trim-closure --require-interval 912,-880,3710,9,40,0,41,82)
 
+# A boss tangent to opposite sides divides the base cap into two
+# faces. Check both orders, a subsequent union and a clear rim.
+add_brep_boolean_fixture(brep_boolean_tangent_boss)
+foreach(layout boss flip pin inset)
+  set(boss_faces 9)
+  if(layout STREQUAL "pin")
+    set(boss_faces 11)
+  elseif(layout STREQUAL "inset")
+    set(boss_faces 8)
+  endif()
+  add_brep_boolean_success_case(
+    tangent_boss_${layout} brep_boolean_tangent_boss ${layout}.r
+    --require-faces ${boss_faces} --require-material-match --require-trim-closure
+    --check-trim-loops --require-distinct-corners --require-connected-fans
+  )
+endforeach()
+unset(boss_faces)
+
 # Cutting each branch of the joint independently produced hundreds
 # of fragments along the same bore. The tilted joint needs one of
 # the bores left on each branch until the pieces are joined.
 foreach(component IN ITEMS 1_r.trot10 3_r.trot10)
-  add_exact_corpus_test(havoc ${component} shared_bores 42 65536 TIMEOUT 120
-    --ray-tolerance 0.000005 --max-trim-gap 0.000001)
+  add_exact_corpus_test(havoc ${component} shared_bores 43 65536 TIMEOUT 120
+    --ray-tolerance 0.000005 --max-trim-gap 0.000001
+    --check-trim-loops --require-distinct-corners --require-connected-fans)
 endforeach()
 # A shallow cut can be rediscovered inside the retained bore wall.
 # The sampled intervals still agree with a 0.0058 mm gap at that rim.
-add_exact_corpus_test(havoc 2_r.trot10 shared_bores 56 65536 TIMEOUT 300
-  --ray-tolerance 0.000005 --require-trim-closure --check-trim-loops --require-distinct-corners)
+add_exact_corpus_test(havoc 2_r.trot10 shared_bores 57 65536 TIMEOUT 300
+  --ray-tolerance 0.000005 --require-trim-closure --check-trim-loops
+  --require-distinct-corners --require-connected-fans)
 # Four sections retrace sampled edges of the same bore. Clipping
 # each sample separately generated hundreds of apparent crossings.
-add_exact_corpus_test(havoc 4_r.trot10 shared_bores 53 65536 TIMEOUT 300
-  --ray-tolerance 0.000005 --require-trim-closure)
+add_exact_corpus_test(havoc 4_r.trot10 shared_bores 54 65536 TIMEOUT 300
+  --ray-tolerance 0.000005 --require-trim-closure --check-trim-loops
+  --require-distinct-corners --require-connected-fans)
 
 # Several edges belong to the same pair of faces. Only one can
 # join the two sections on each side of the cylindrical wall.
@@ -4659,6 +4680,7 @@ cmakefiles(
   brep_boolean_shallow_fillet.asc
   brep_boolean_shallow_tire.asc
   brep_boolean_tangent_bore.asc
+  brep_boolean_tangent_boss.asc
   brep_boolean_eccentric_rim.asc
   brep_boolean_torus_rim.asc
   brep_boolean_clipped_section.asc
