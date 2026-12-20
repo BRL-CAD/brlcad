@@ -13,6 +13,7 @@ changes made.  See document footer for additional details.
 --- 202X-XX-XX  Release 7.48.0                                     ---
 ----------------------------------------------------------------------
 
+* separated disconnected corners in B-Rep unions - Cliff Yapp
 * removed spurious curved shells from B-Rep unions - Cliff Yapp
 * preserved thin B-Rep walls at curved shell joints - Cliff Yapp
 * kept planar B-Rep cuts on the trimmed face boundary - Cliff Yapp

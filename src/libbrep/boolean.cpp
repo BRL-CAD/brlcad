@@ -48270,6 +48270,60 @@ move_planar_end(ON_Brep &brep, ON_BrepTrim &trim, int end, const ON_3dPoint &poi
 }
 
 
+// Start at a corner of a face incident to the seed edge. Walking
+// across each mate and around its loop must return to this corner.
+static bool
+collect_vertex_fan(const ON_Brep &brep, const ON_BrepVertex &vertex, int seed,
+    std::vector<int> &fan)
+{
+    const auto *trim = brep.m_E[seed].Trim(0);
+    if (!trim)
+	return false;
+    const int start = trim->m_vi[0] == vertex.m_vertex_index ?
+	trim->m_trim_index : brep.NextTrim(trim->m_trim_index);
+    return start >= 0 && boolean_corner_fan(brep, start, vertex.Point(), fan, BN_TOL_DIST);
+}
+
+
+// Sewing can give disjoint cycles the same vertex even when no
+// individual loop visits it twice. Require complete cycles of open
+// edges. A point contact needs a vertex per cycle, at the same point.
+static void
+separate_disconnected_fans(ON_Brep &brep)
+{
+    std::unique_ptr<ON_Brep> trial;
+    for (int i = 0; i < brep.m_V.Count(); ++i) {
+	const auto &v = brep.m_V[i];
+	// Each cycle needs at least two distinct edges.
+	if (v.EdgeCount() < 4)
+	    continue;
+	std::vector<int> fan;
+	if (!collect_vertex_fan(brep, v, v.m_ei[0], fan) ||
+	    fan.size() == static_cast<size_t>(v.EdgeCount()))
+	    continue;
+	std::set<int> pending(v.m_ei.Array(), v.m_ei.Array() + v.EdgeCount());
+	for (int edge : fan)
+	    pending.erase(edge);
+	while (!pending.empty()) {
+	    fan.clear();
+	    if (!collect_vertex_fan(brep, v, *pending.begin(), fan))
+		return;
+	    for (int edge : fan)
+		if (!pending.erase(edge))
+		    return;
+	    if (!trial)
+		trial.reset(new ON_Brep(brep));
+	    const int other = split_boolean_vertex(*trial, i, v.Point(), fan);
+	    if (other < 0)
+		return;
+	    trial->m_V[other].m_tolerance = v.m_tolerance;
+	}
+    }
+    if (trial && validate_boolean_solid_partition(*trial))
+	brep = *trial;
+}
+
+
 // A doubled edge on a plane can leave a separate cycle at its tip.
 // Only remove a straight out-and-back path when its two lifts agree
 // transversely at trim precision. A resolved wedge owns real area.
@@ -48315,12 +48369,8 @@ remove_disconnected_planar_slit(ON_Brep &trial, int index)
 	const auto &v = trial.m_V[vi];
 	if (!v.EdgeCount())
 	    return false;
-	const auto *trim = trial.m_E[v.m_ei[0]].Trim(0);
-	if (!trim)
-	    return false;
-	const int start = trim->m_vi[0] == vi ? trim->m_trim_index : trial.NextTrim(trim->m_trim_index);
 	std::vector<int> fan;
-	if (start < 0 || !boolean_corner_fan(trial, start, v.Point(), fan, BN_TOL_DIST) ||
+	if (!collect_vertex_fan(trial, v, v.m_ei[0], fan) ||
 	    fan.size() != static_cast<size_t>(v.EdgeCount()))
 	    return false;
     }
@@ -49943,8 +49993,10 @@ boolean_in_order(ON_Brep *evaluated_brep, const ON_Brep *brep1,
 	}
 
 	const auto finish = [&](int result) {
-	    if (result == BREP_BOOLEAN_SUCCESS && operation == BOOLEAN_UNION)
+	    if (result == BREP_BOOLEAN_SUCCESS && operation == BOOLEAN_UNION) {
 		split_tangent_rims(*evaluated_brep);
+		separate_disconnected_fans(*evaluated_brep);
+	    }
 	    return result;
 	};
 	BooleanTrimMeasurements measurements(*brep1, *brep2);

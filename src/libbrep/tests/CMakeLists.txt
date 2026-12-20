@@ -3826,6 +3826,7 @@ add_exact_corpus_test(havoc rt_r.pyl1_atch recessed_wall 33 65536 TIMEOUT 420
 # introduce an extra crossing before the true entry point.
 add_exact_corpus_test(havoc lt_r.pyl1 shared_wall 48 65536 TIMEOUT 420
   --ray-tolerance 0.000005 --require-trim-closure
+  --check-trim-loops --require-connected-fans --require-distinct-corners
   --require-interval 10849.156331629123,1310.912014041658,1458.022137043249,0.412232638095,0.262607341819,-0.872411391553,5,6.2537624
 )
 
