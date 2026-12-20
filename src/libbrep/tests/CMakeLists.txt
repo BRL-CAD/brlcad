@@ -3425,10 +3425,12 @@ add_exact_corpus_test(havoc r.wind10 split_seam 54 1048576 TIMEOUT 240 AGGREGATE
 
 # Two cuts occur on every term, including one below an intersection.
 # Join the adjacent polyhedra before cutting the curved body. The rotated
-# case has one missing B-Rep ray interval. Independent STEP point checks
-# agree with CSG along that interval and on either side of its endpoints.
+# blade retains two narrow end strips. Normal rays through those strips
+# confirm the additional boundaries independently of the broad sample.
 add_exact_corpus_test(havoc r.bld8 shared_cutters 13 1048576 TIMEOUT 180 --ray-tolerance 0.000005 --max-trim-gap 0.00005)
-add_exact_corpus_test(havoc r.bld408 shared_cutters 17 1048576 TIMEOUT 180 AGGREGATE_RAY_CHECK --ray-tolerance 0.000005 --max-trim-gap 0.0002)
+add_exact_corpus_test(havoc r.bld408 shared_cutters 19 1048576 TIMEOUT 180
+  --ray-tolerance 0.000005 --max-trim-gap 0.0002 --check-trim-loops --require-connected-fans
+)
 
 # The planar wall of the second wiper needs a group retry.
 add_exact_corpus_test(havoc 2_r.wipe3 planar_group 47 1048576 TIMEOUT 180
