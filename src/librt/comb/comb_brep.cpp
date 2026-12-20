@@ -3007,8 +3007,9 @@ factor_planar_terms(const std::vector<const union tree *> &terms,
 
 
 // (A - B) intersect C = (A intersect C) - B. Clipping a periodic
-// wall first can keep a grazing cut away from the seam. Limit this
-// retry to three leaves so it cannot replay a long chain of cuts.
+// wall first can keep a grazing cut away from the seam. The wall
+// may already have an end cut. Replay at most that cut and the bore
+// so a local retry cannot repeat a long chain of differences.
 static const union tree *
 clip_before_cut(const union tree *root, std::list<union tree> &path)
 {
@@ -3018,9 +3019,10 @@ clip_before_cut(const union tree *root, std::list<union tree> &path)
 	return nullptr;
     if (clip->tr_op == OP_SUBTRACT)
 	std::swap(cut, clip);
-    if (cut->tr_op != OP_SUBTRACT || clip->tr_op != OP_DB_LEAF ||
-	!cut->tr_b.tb_left || cut->tr_b.tb_left->tr_op != OP_DB_LEAF ||
-	!cut->tr_b.tb_right || cut->tr_b.tb_right->tr_op != OP_DB_LEAF)
+    if (clip->tr_op != OP_DB_LEAF)
+	return nullptr;
+    const LeafDifference difference(cut);
+    if (difference.tools.empty() || difference.tools.size() > 2)
 	return nullptr;
 
     path.emplace_back();
@@ -3057,7 +3059,7 @@ shared_wall_union(const union tree *root, std::list<union tree> &path)
 	std::swap(first, second);
     } else if (second->tr_op == OP_INTERSECT) {
 	// (A - M) union (B intersect M). The exact retry cannot
-	// branch again, so clip B first if it has a single cutter.
+	// branch again, so try clipping B before its last cut here.
 	const auto *mask = first->tr_b.tb_right;
 	if (!trees_identical(mask, second->tr_b.tb_left) &&
 	    !trees_identical(mask, second->tr_b.tb_right))
@@ -4028,21 +4030,20 @@ ordered_subtractions(const union tree *node, const struct db_i *dbip,
     const struct bn_tol *tol, CutOrder order, std::list<union tree> &path)
 {
     std::vector<SubtractionCut> planar, other;
-    bool last_planar = false;
-    bool split_planar = false;
+    bool curved_before_planar = false;
     while (node && node->tr_op == OP_SUBTRACT) {
 	const union tree *cut = node->tr_b.tb_right;
 	if (!cut || (order == CutOrder::Retry && cut->tr_op != OP_DB_LEAF))
 	    return nullptr;
 	const bool is_planar = order != CutOrder::ShellFirst && polyhedral_expression(cut, dbip);
 	if (is_planar) {
-	    if (!last_planar && !planar.empty())
-		split_planar = true;
 	    planar.push_back({cut, 0.0});
 	} else {
+	    // The left spine visits cutters in reverse evaluation order.
+	    if (!planar.empty())
+		curved_before_planar = true;
 	    other.push_back({cut, 0.0});
 	}
-	last_planar = is_planar;
 	node = node->tr_b.tb_left;
     }
     if (!node || node->tr_op != OP_DB_LEAF)
@@ -4052,10 +4053,10 @@ ordered_subtractions(const union tree *node, const struct db_i *dbip,
 	if (!shell_cut_first(other, node, dbip, tol) && !arb_shell_first(other, node, dbip, tol))
 	    return nullptr;
     } else if (order == CutOrder::GroupPlanes) {
-	// Preserve the planes of the original polyhedron when a curved
-	// cut interrupts them. Leave intact groups in place unless a
-	// later cut extends an earlier one.
-	const bool interrupted = split_planar && polyhedral_expression(node, dbip);
+	// The base is part of the planar group too. A curved first cut
+	// separates it from the planar tools and can leave a narrow
+	// strip on the new surface when the next tool hollows the base.
+	const bool interrupted = curved_before_planar && polyhedral_expression(node, dbip);
 	if (!interrupted && (other.empty() || !deeper_cuts_first(planar, dbip, tol)))
 	    return nullptr;
     } else if (planar.empty() && other.size() == 2) {
