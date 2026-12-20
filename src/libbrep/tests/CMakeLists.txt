@@ -1473,6 +1473,24 @@ add_brep_boolean_success_case(
   --ray-tolerance 0.000005
 )
 
+# The earlier wall union sews two caps with slightly different trims.
+# The next bend exposes the discrepancy. Joining the two clipped skins
+# first keeps the source geometry. Moving the input yields five extra
+# material intervals on this grid.
+add_brep_boolean_fixture(brep_boolean_skin_joint)
+brlcad_add_test(
+  NAME brep_corpus_brep_boolean_skin_joint
+  COMMAND test_brep_corpus
+    --database ${CMAKE_CURRENT_BINARY_DIR}/brep_boolean_skin_joint.g
+    --component joint.r
+    --output ${CMAKE_CURRENT_BINARY_DIR}/brep_boolean_skin_joint.csv
+    --rays 65536 --ray-tolerance 0.000005 --timeout-ms 180000
+    --require-semantic-pass --require-fidelity exact --require-faces 23
+    --require-trim-closure --require-material-match --check-trim-loops
+    --require-distinct-corners --require-connected-fans
+)
+set_tests_properties(brep_corpus_brep_boolean_skin_joint PROPERTIES TIMEOUT 195)
+
 # The oblique extension crosses the wall within the contact band.
 # The roof's end plane passes through the resulting strip, but its
 # trimmed face lies above it. Reversing the union used to open a gap.
@@ -4767,6 +4785,7 @@ cmakefiles(
   brep_boolean_panel_overlap.asc
   brep_boolean_floor_corner.asc
   brep_boolean_internal_caps.asc
+  brep_boolean_skin_joint.asc
   brep_boolean_wall_cut.asc
   brep_boolean_cap_corner.asc
   brep_boolean_curved_attachment.asc

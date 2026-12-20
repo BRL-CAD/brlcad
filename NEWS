@@ -13,6 +13,7 @@ changes made.  See document footer for additional details.
 --- 202X-XX-XX  Release 7.48.0                                     ---
 ----------------------------------------------------------------------
 
+* fixed B-Rep unions at nearly coplanar end caps - Cliff Yapp
 * preserved thin B-Rep strips when sewing curved walls - Cliff Yapp
 * preserved narrow walls at shallow B-Rep crossings - Cliff Yapp
 * fixed reversed matches on short B-Rep shell edges - Cliff Yapp

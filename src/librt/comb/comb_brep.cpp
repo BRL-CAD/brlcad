@@ -3238,12 +3238,16 @@ template <typename BuildPair>
 static int
 join_shared_wall(ON_Brep &result, const ON_Brep *left, const ON_Brep *right,
     const std::string &path, const bn_tol *tol, BooleanConversionState &state,
-    bool contact, UnionSplit &previous, UnionSplit *split, BuildPair build_pair)
+    bool contact, bool check_neighbor_caps, UnionSplit &previous, UnionSplit *split, BuildPair build_pair)
 {
     BooleanConversionState trial(state);
     const int original = evaluate_tree_boolean(&result, left, right,
 	BOOLEAN_UNION, path, tol, nullptr, state, contact);
     if (!boolean_status_retryable(original))
+	return original;
+    if (check_neighbor_caps &&
+	(state.failure.boolean_failure.reason != BREP_BOOLEAN_FAILURE_REASON_OPEN_SSI_MISSING_MATE ||
+	 !breps_have_near_coplanar_planar_faces(previous.member.get(), right, *tol)))
 	return original;
 
     trial.capture_failure_snapshot = false;
@@ -4985,6 +4989,7 @@ conv_tree(
     bool retry_eligible = false;
     UnionMember retained;
     UnionSplit previous;
+    bool check_neighbor_caps = false;
     const union tree *joint = nullptr;
     BooleanRegularizationBound right_bound = bound;
     enum rt_brep_failure_stage failure_stage = RT_BREP_FAILURE_STAGE_NONE;
@@ -5285,9 +5290,15 @@ conv_tree(
 		if (adjacent && !shared && !state.retrying_exact &&
 		    adjacent->tr_op == OP_SUBTRACT && t->tr_b.tb_right->tr_op == OP_SUBTRACT)
 		    joint = factor_planar_terms({adjacent, t->tr_b.tb_right}, dbip, reduced_path);
+		// Independently clipped neighbors can meet at nearly coplanar
+		// caps without sharing a cutter. Retain the last pair of operands
+		// until the next union succeeds. Defer the face search to failure.
+		check_neighbor_caps = adjacent && !shared && !joint && tol &&
+		    !fixed_member && !state.retrying_exact && !state.prefer_planar;
 		ret = conv_tree(&left, t->tr_b.tb_left, dbip, tol,
 		    regularization, bound, finite_context, tree_path + ".L",
-		    model_expansion, state, t->tr_op, nullptr, shared || joint ? &previous : nullptr);
+		    model_expansion, state, t->tr_op, nullptr,
+		    shared || joint || check_neighbor_caps ? &previous : nullptr);
 		if (ret < BREP_BOOLEAN_SUCCESS) {
 		    delete old;
 		    delete right;
@@ -5334,7 +5345,7 @@ conv_tree(
 			    return status;
 			};
 			ret = join_shared_wall(**b, left, right, tree_path, tol,
-			    state, contact, previous, split, build_pair);
+			    state, contact, check_neighbor_caps, previous, split, build_pair);
 		    }
 		    // A displacement in the accumulated union can resolve
 		    // the contact on its own. Try it before moving the new
