@@ -349,6 +349,22 @@ boolean_same_rim_hit(const ON_Curve &rim, double a, double b,
 	return false;
     if (span.IsSingleton())
 	return true;
+    // The two evaluations can round to the same point, leaving no
+    // valid standalone segment to trim. Convexity of the ball lets
+    // us check straight spans directly, including intervening bends.
+    const auto *path = ON_PolylineCurve::Cast(&rim);
+    if (path || ON_LineCurve::Cast(&rim)) {
+	if (path) {
+	    const double *knots = path->m_t.Array();
+	    const double *end = knots + path->m_t.Count();
+	    for (auto t = std::upper_bound(knots, end, span.Min()); t != end && *t < span.Max(); ++t) {
+		if (path->m_pline[t - knots].DistanceTo(hit) > tolerance)
+		    return false;
+	    }
+	}
+	return rim.PointAt(a).DistanceTo(hit) <= tolerance &&
+	    rim.PointAt(b).DistanceTo(hit) <= tolerance;
+    }
     std::unique_ptr<ON_Curve> arc(boolean_trim_exact_domain(rim, span));
     return arc && brep_curve_locus_within_ball(*arc, hit, tolerance);
 }

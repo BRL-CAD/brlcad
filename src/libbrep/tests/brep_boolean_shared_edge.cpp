@@ -1490,6 +1490,23 @@ check_rim_hit()
 	boolean_same_rim_hit(line, 0.0, line.Domain().Mid(), hit, tolerance))
 	return 1;
 
+    // A split through the middle of a straight span can report two
+    // adjacent doubles. The interval need not form a valid curve.
+    ON_3dPointArray points;
+    points.Append(hit);
+    points.Append(line.PointAtEnd());
+    points.Append(hit);
+    const ON_PolylineCurve path(points);
+    const ON_Curve *rims[] = {&line, &path};
+    for (const ON_Curve *rim : rims) {
+	const double t = rim->Domain().ParameterAt(0.25);
+	const double next = std::nextafter(t, rim->Domain().Max());
+	if (!boolean_same_rim_hit(*rim, t, next, rim->PointAt(t), tolerance))
+	    return 1;
+    }
+    if (boolean_same_rim_hit(path, path.Domain().Min(), path.Domain().Max(), hit, tolerance))
+	return 1;
+
     // Conversely, equal endpoints and a short parameter interval
     // cannot establish identity if the rim leaves the hit and returns.
     ON_NurbsCurve bend(2, false, 3, 3);
