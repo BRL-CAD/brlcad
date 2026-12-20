@@ -12,6 +12,7 @@
 #include <initializer_list>
 #include <memory>
 #include <set>
+#include <vector>
 
 #include "bu/app.h"
 #include "bu/log.h"
@@ -1928,6 +1929,84 @@ check_short_bilinear_lift()
 }
 
 
+// A shortened arc has a small first span followed by a full quadrant.
+// Both spans need the same parameterization after lifting through this
+// planar, non-affine chart, including the short interval at the seam.
+static int
+check_bilinear_arc_lift()
+{
+    const ON_3dPoint corners[2][2] = {
+	{ON_3dPoint(14162.01953125, 519.99997305871932, 1063.2429115935377),
+	 ON_3dPoint(14162.01953125, 520.0000001715141, 29.999991639629684)},
+	{ON_3dPoint(14162.01953125, 840.00024414062511, 1063.2429200955926),
+	 ON_3dPoint(14162.01953125, 840.00027112163843, 30.000000000006366)}
+    };
+    const ON_Interval domains[2] = {
+	ON_Interval(-318.99904985606219, 1.0012211910700883),
+	ON_Interval(0.00071213998296481337, 1033.2436322355693)
+    };
+    const ON_3dPoint controls[] = {
+	ON_3dPoint(-318.99904982994906, 1032.2436237419056, 0.99999996457779483),
+	ON_3dPoint(-318.99903619007563, 1032.243623741907, 0.99999998228889631),
+	ON_3dPoint(-318.99902255020226, 1032.2436237419074, 1.0),
+	ON_3dPoint(-0.00024332757519635728, 1032.2436322089941, 0.70710678118654746),
+	ON_3dPoint(-0.00023499754649947135, 713.24363220899431, 1.0)
+    };
+    const double knots[] = {-0.50000001511737258, -0.5, -0.2499999999999834};
+    for (const auto &shift : {ON_3dVector::ZeroVector, ON_3dVector(-14000.0, -500.0, -30.0)}) {
+	ON_NurbsSurface patch(3, false, 2, 2, 2, 2);
+	for (int dir : {0, 1})
+	    if (!patch.MakeClampedUniformKnotVector(dir, 1.0) ||
+		!patch.SetDomain(dir, domains[dir].Min(), domains[dir].Max()))
+		return 1;
+	for (int u : {0, 1})
+	    for (int v : {0, 1})
+		if (!patch.SetCV(u, v, corners[u][v] + shift))
+		    return 1;
+	ON_NurbsCurve arc(2, true, 3, 5);
+	for (int i = 0; i < arc.KnotCount(); ++i)
+	    if (!arc.SetKnot(i, knots[i / 2]))
+		return 1;
+	for (int i = 0; i < arc.CVCount(); ++i) {
+	    const auto &p = controls[i];
+	    if (!arc.SetCV(i, ON_4dPoint(p.x * p.z, p.y * p.z, 0.0, p.z)))
+		return 1;
+	}
+	for (bool transpose : {false, true}) {
+	    ON_NurbsSurface surface(patch);
+	    ON_NurbsCurve trim(arc);
+	    if (transpose && (!surface.Transpose() || !trim.SwapCoordinates(0, 1)))
+		return 1;
+	    for (bool reverse : {false, true}) {
+		ON_NurbsCurve parameter(trim);
+		if (reverse && !parameter.Reverse())
+		    return 1;
+		std::unique_ptr<ON_Curve> lift(brep_boolean_lift_curve(&surface, parameter));
+		if (!lift || !lift->IsValid() || lift->Domain() != parameter.Domain()) {
+		    bu_log("A multi-span arc could not be lifted on a bilinear patch\n");
+		    return 1;
+		}
+		std::vector<double> spans(parameter.SpanCount() + 1);
+		if (!parameter.GetSpanVector(spans.data()))
+		    return 1;
+		for (size_t i = 1; i < spans.size(); ++i) {
+		    const ON_Interval span(spans[i - 1], spans[i]);
+		    for (double fraction : {0.0, 0.25, 0.5, 0.75, 1.0}) {
+			const double t = span.ParameterAt(fraction);
+			const auto uv = parameter.PointAt(t);
+			if (surface.PointAt(uv.x, uv.y).DistanceTo(lift->PointAt(t)) > ON_ZERO_TOLERANCE) {
+			    bu_log("A multi-span lift lost the arc parameter at %.17g\n", t);
+			    return 1;
+			}
+		    }
+		}
+	    }
+	}
+    }
+    return 0;
+}
+
+
 // A rational quartic on a quadratic ruled wall exercises both
 // homogeneous denominators and the highest supported composition.
 static int
@@ -2623,6 +2702,7 @@ main(int, char *argv[])
     failures += check_cap_chart();
     failures += check_bezier_lift();
     failures += check_short_bilinear_lift();
+    failures += check_bilinear_arc_lift();
     failures += check_pending_trim_split();
     failures += check_retained_model_curve();
     failures += check_revolution_bounds();

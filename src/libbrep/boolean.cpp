@@ -21665,6 +21665,49 @@ pushup_boolean_polyline_curve(
 }
 
 
+// Compose each native span without fitting, including short seam pieces.
+static std::unique_ptr<ON_NurbsCurve>
+boolean_piecewise_lift(const ON_Surface &surface, const ON_Curve &trim)
+{
+    if (trim.SpanCount() == 1)
+	return boolean_bezier_lift(surface, trim);
+
+    ON_NurbsCurve parameter;
+    if (trim.GetNurbForm(parameter) != 1 || !parameter.IsValid())
+	return nullptr;
+
+    ON_PolyCurve model;
+    std::vector<double> domains;
+    const int degree = parameter.Degree();
+    for (int i = 0; i <= parameter.CVCount() - parameter.Order(); ++i) {
+	const ON_Interval span(parameter.Knot(i + degree - 1), parameter.Knot(i + degree));
+	if (!span.IsIncreasing())
+	    continue;
+	ON_BezierCurve bezier;
+	ON_NurbsCurve piece;
+	if (!parameter.ConvertSpanToBezier(i, bezier) || !bezier.GetNurbForm(piece) ||
+	    !piece.SetDomain(span.Min(), span.Max()))
+	    return nullptr;
+	auto lift = boolean_bezier_lift(surface, piece);
+	if (!lift || !model.Append(lift.get()))
+	    return nullptr;
+	lift.release();
+	if (domains.empty())
+	    domains.push_back(span.Min());
+	domains.push_back(span.Max());
+    }
+
+    // Segment lengths are unrelated to their native knot intervals.
+    // Preserve the short spans as well as the complete trim domain.
+    if (!model.Count() || !model.SetParameterization(domains.data()))
+	return nullptr;
+    std::unique_ptr<ON_NurbsCurve> joined(new ON_NurbsCurve);
+    if (model.GetNurbForm(*joined) != 1 || !joined->IsValid() || joined->Domain() != trim.Domain())
+	return nullptr;
+    return joined;
+}
+
+
 ON_Curve *
 brep_boolean_lift_curve(const ON_Surface *surface, const ON_Curve &curve)
 {
@@ -21689,12 +21732,11 @@ brep_boolean_lift_curve(const ON_Surface *surface, const ON_Curve &curve)
 	return lifted_curve;
     }
 
-    // A line across a bilinear patch is a rational quadratic. Prefer
-    // its composition to the general pushup's isocurve approximation,
-    // which can move both ends of a short, nearly isoparametric trim.
-    if (surface->Degree(0) == 1 && surface->Degree(1) == 1 &&
-	parameter_curve->Degree() == 1 && parameter_curve->SpanCount() == 1) {
-	auto exact = boolean_bezier_lift(*surface, *parameter_curve);
+    // Compose the spans of a trim on a bilinear patch algebraically.
+    // General pushup can lose rational arcs or move short trims onto
+    // an isocurve even when a low-degree exact lift is available.
+    if (surface->Degree(0) == 1 && surface->Degree(1) == 1) {
+	auto exact = boolean_piecewise_lift(*surface, *parameter_curve);
 	if (exact)
 	    return exact.release();
     }

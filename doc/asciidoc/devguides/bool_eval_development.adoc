@@ -1012,6 +1012,10 @@ Compare `initial_gap` and `composed_gap` with `tolerance` in model units.
 A blank `composed_gap` means there was no second measurement.
 Both gaps are sampled maxima. The `accepted` field reports this check alone.
 
+For a bilinear support, the ordinary lift composes each rational trim span algebraically before trying general pushup.
+Joining those pieces preserves the native knot intervals, including a short span beside a seam.
+A failed general pushup alone does not establish that the input arc is invalid.
+
 ===== Following an open edge through assembly
 
 In `bool1.dplot.edges.csv`, start with `stage=result` and `uses=1` to find all open edges before final validation.

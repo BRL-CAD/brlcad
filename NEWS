@@ -13,6 +13,7 @@ changes made.  See document footer for additional details.
 --- 202X-XX-XX  Release 7.48.0                                     ---
 ----------------------------------------------------------------------
 
+* fixed B-Rep lifting of rational trim spans - Cliff Yapp
 * preserved Boolean faces across near contacts - Cliff Yapp
 * preserved complete intersections of nearly affine planes - Cliff Yapp
 * refined new Boolean trim displacements at cut precision - Cliff Yapp
