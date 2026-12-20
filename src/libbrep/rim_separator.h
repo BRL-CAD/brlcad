@@ -31,7 +31,7 @@ rim_offset(const ON_3dPoint &origin, const ON_4dPoint &p)
 // At a nearly tangent rim, depth from the tangent plane can be much
 // smaller than the uncertainty in a fitted intersection. Look for a
 // parabolic cylinder separating the two complete strips. The first
-// must have y > 0 and y^2 > k*x, the second max(y,0)^2 <= k*x,
+// must have y > 0 and y^2 > k*x, the second y^2 <= k*x where y > 0,
 // except at a shared boundary where neither face needs splitting.
 // Here y runs into the first profile and x measures inward depth.
 struct RimSeparator {
@@ -69,6 +69,33 @@ struct RimSeparator {
 	return d * dir + (upper ? error : -error);
     }
 
+    // The first strip has y > 0. A peer control with negative depth
+    // may be harmless if its influence is confined near a negative y
+    // endpoint. Measure t from that end and put z = (1-t)/t. Then
+    // Y/t^2 <= y[end]*z^2 + y[1]*z + y[far]. For z >= 1, Y > 0
+    // bounds z by the sum of the positive coefficients over -y[end].
+    // Charge the worst negative terms of X/t^2 to its constant term.
+    static bool bound_reachable_depth(double x[3], const double y[3])
+    {
+	if (x[0] >= 0.0 && x[1] >= 0.0 && x[2] >= 0.0)
+	    return true;
+	for (int end : {0, 2}) {
+	    const int far = 2 - end;
+	    if (!(y[end] < 0.0 && x[far] > 0.0))
+		continue;
+	    const double positive = std::max(0.0, y[1]) + std::max(0.0, y[far]);
+	    const double z = std::max(1.0, positive / -y[end]);
+	    const double loss = z * (std::max(0.0, -x[1]) + z * std::max(0.0, -x[end]));
+	    const double margin = loss * (1.0 + ON_SQRT_EPSILON);
+	    if (!(x[far] > margin))
+		continue;
+	    x[far] -= margin;
+	    x[end] = x[1] = 0.0;
+	    return true;
+	}
+	return false;
+    }
+
     bool bound(const ON_NurbsSurface &surface, int ruling, bool first, double &limit) const
     {
 	const int profile = 1 - ruling;
@@ -82,10 +109,10 @@ struct RimSeparator {
 		return false;
 
 	for (int span = 0; span < last; span += 2) {
-	    ON_Interval x[3], y[3], w[3];
+	    double x[3], y[3], w[3];
 	    for (int i = 0; i < 3; ++i) {
-		// Bound each homogeneous coefficient along its whole
-		// ruling. Only nonnegative products enter the comparison.
+		// Bound each homogeneous coefficient along its whole ruling.
+		ON_Interval depths, offsets, weights;
 		for (int rail : {0, 1}) {
 		    ON_4dPoint p;
 		    if (!surface.GetCV(ruling ? span + i : rail, ruling ? rail : span + i, p) ||
@@ -94,7 +121,8 @@ struct RimSeparator {
 		    const ON_3dVector d = rim_offset(origin, p);
 		    const double depth = project(d, inward, first);
 		    const double along = project(d, tangent, !first);
-		    if (!std::isfinite(depth) || !std::isfinite(along) || (!first && depth < 0.0))
+		    if (!std::isfinite(depth) || !std::isfinite(along) ||
+			(!first && shared && depth < 0.0))
 			return false;
 		    // At a shared rim allow y = 0 only at profile ends.
 		    // Both open profiles must have strictly positive y.
@@ -105,22 +133,28 @@ struct RimSeparator {
 			    return false;
 		    }
 		    const double basis = i == 1 ? 2.0 : 1.0;
-		    if (!x[i].Union(basis * std::max(0.0, depth)) ||
-			!y[i].Union(basis * std::max(0.0, along)) ||
-			!w[i].Union(basis * p.w))
+		    if (!depths.Union(basis * depth) || !offsets.Union(basis * along) ||
+			!weights.Union(basis * p.w))
 			return false;
 		}
+		x[i] = first ? std::max(0.0, depths.Max()) : depths.Min();
+		y[i] = first ? offsets.Min() : offsets.Max();
+		w[i] = first ? weights.Max() : weights.Min();
 	    }
+	    if (!first && !bound_reachable_depth(x, y))
+		return false;
+	    // Only nonnegative products enter the comparison. Increasing
+	    // the peer's Y coefficients preserves its upper bound at Y > 0.
+	    for (double &offset : y)
+		offset = std::max(0.0, offset);
 	    // Common binomial divisors cancel from each degree-four
 	    // coefficient of Y^2 and X*W. A single k must work on
 	    // every span of both strips.
-	    const int numerator = first ? 0 : 1;
-	    const int denominator = 1 - numerator;
 	    double yy[5] = {}, xw[5] = {};
 	    for (int i = 0; i < 3; ++i) {
 		for (int j = 0; j < 3; ++j) {
-		    yy[i + j] += y[i][numerator] * y[j][numerator];
-		    xw[i + j] += x[i][denominator] * w[j][denominator];
+		    yy[i + j] += y[i] * y[j];
+		    xw[i + j] += x[i] * w[j];
 		}
 	    }
 	    // At a shared end both polynomials can vanish. In the

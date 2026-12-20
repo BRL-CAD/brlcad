@@ -3833,6 +3833,39 @@ check_ruling_pair(const ON_NurbsSurface &a, const ON_NurbsSurface &b, double gap
 
 
 static int
+check_offset_ruling()
+{
+    ON_NurbsSurface wall;
+    if (!parabolic_strip(wall, 1.0, 0.0))
+	return 1;
+
+    // Against x = y^2 for y >= 0, compare a second extrusion with
+    // y = t - gap, x = 2*t^2 - tilt*t - offset. Its tip protrudes
+    // past x = 0. Only t >= gap is reachable from the first strip.
+    const double gap = SSI_INTERSECTION_TOLERANCE;
+    const double offset = gap * gap / 16.0;
+    const auto check = [&](double tilt, bool expected) {
+	ON_NurbsSurface peer;
+	if (!parabolic_strip(peer, 2.0, tilt) ||
+	    !peer.Translate(ON_3dVector(-offset, -gap, 0.0)))
+	    return false;
+	for (int order : {0, 1}) {
+	    if ((order && !peer.Reverse(0)) ||
+		separated_at_rim(wall, 1, peer, 1, ON_ZERO_TOLERANCE) != expected)
+		return false;
+	}
+	return true;
+    };
+    // In the second case x - y^2 changes sign just inside the rim.
+    if (!check(gap / 4.0, true) || !check(2.0 * gap, false)) {
+	bu_log("Incorrect separation at an offset ruling\n");
+	return 1;
+    }
+    return 0;
+}
+
+
+static int
 check_common_ruling()
 {
     ON_NurbsSurface broad, narrow, crossing;
@@ -4551,7 +4584,8 @@ main(int, char *argv[])
 	check_offset_torus() + check_outer_torus_turn() +
 	check_taper_torus(false) + check_taper_torus(true) +
 	check_central_section() +
-	check_common_ruling() + check_shallow_chords() + check_sphere_clearance() +
+	check_common_ruling() + check_offset_ruling() +
+	check_shallow_chords() + check_sphere_clearance() +
 	check_sphere_strip() + check_centered_sphere_torus() +
 	// The first strip covers the upper tube.  Moving close to the
 	// outer radius puts both branches in the same narrow UV band.
