@@ -1681,11 +1681,14 @@ add_brep_boolean_success_case(
   --check-trim-loops --require-distinct-corners --require-connected-fans
   --ray-tolerance 0.000005 TIMEOUT_SECONDS 300
 )
-# Clipping the shell leaves two short connectors. Joining the
-# vertices at either end of one would collapse a real boundary.
+# The clipped strip is narrower than the stitching tolerance. Probe
+# along it and across it since the sampling grid misses both end caps.
 add_brep_boolean_success_case(
   brep_boolean_shell_connectors brep_boolean_trim_ends section.r
-  --require-faces 20 --require-trim-closure --require-material-match
+  --require-faces 22 --require-trim-closure --require-material-match
+  --check-trim-loops --require-distinct-corners --require-connected-fans
+  --require-interval 9625.877043109369,-368.38060883128304,1700,0,1,0,1.55,2.487128362249
+  --require-interval 9624.876975017136,-366.38060883128304,1700,1,0,0,1,1.000136184464
   --ray-tolerance 0.000005 TIMEOUT_SECONDS 360
 )
 # Snapping both ends of a short trim to their common seed on the

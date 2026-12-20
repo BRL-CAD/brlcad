@@ -1117,11 +1117,6 @@ boolean_crosses_strip(const ON_BrepFace &face, const ON_Line &section, double to
 }
 
 
-// Guard normalized interval ends against roundoff from successive
-// subdivisions. Geometric repair distances have no role in this test.
-static constexpr double BOOLEAN_SPAN_ROUNDOFF = 256.0 * ON_EPSILON;
-
-
 struct BooleanSourceEdgeUse {
     int m_edge_index = -1;
     int m_trim_index = -1;

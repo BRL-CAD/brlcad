@@ -10,6 +10,7 @@
 #ifndef LIBBREP_BOOLEAN_TOPOLOGY_H
 #define LIBBREP_BOOLEAN_TOPOLOGY_H
 
+#include <cmath>
 #include <memory>
 
 #include "brep.h"
@@ -47,5 +48,19 @@ void boolean_start_topology(ON_Brep &, const ON_Brep &, const ON_Brep &);
 void boolean_copy_component_topology(ON_Brep &, const ON_Brep &);
 void boolean_record_trim(ON_BrepTrim &, const BooleanTrimOrigin &, const ON_BrepTrim *, const ON_Interval &);
 int boolean_topology_key(const ON_Brep &);
+
+// Guard normalized interval ends against roundoff from successive
+// subdivisions. Geometric repair distances have no role in this test.
+static constexpr double BOOLEAN_SPAN_ROUNDOFF = 256.0 * ON_EPSILON;
+
+
+inline bool
+same_boolean_input_interval(const BooleanTrimOrigin &a, const BooleanTrimOrigin &b, bool reverse)
+{
+    return a.input_edge > 0 && a.input_edge == b.input_edge && !a.trace_only && !b.trace_only &&
+	std::fabs(a.input_span[0] - b.input_span[reverse]) <= BOOLEAN_SPAN_ROUNDOFF &&
+	std::fabs(a.input_span[1] - b.input_span[!reverse]) <= BOOLEAN_SPAN_ROUNDOFF;
+}
+
 
 #endif

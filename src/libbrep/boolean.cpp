@@ -45380,17 +45380,6 @@ static bool
 boolean_rebuild_planar_trim(ON_Brep &, ON_BrepTrim &, int, const ON_2dPoint &, double);
 
 
-static bool
-same_boolean_input_interval(const ON_BrepTrim &first, const ON_BrepTrim &second, bool reverse)
-{
-    const auto a = brep_boolean_trim_origin(first);
-    const auto b = brep_boolean_trim_origin(second);
-    return a.input_edge > 0 && a.input_edge == b.input_edge && !a.trace_only && !b.trace_only &&
-	fabs(a.input_span[0] - b.input_span[reverse]) <= BOOLEAN_SPAN_ROUNDOFF &&
-	fabs(a.input_span[1] - b.input_span[!reverse]) <= BOOLEAN_SPAN_ROUNDOFF;
-}
-
-
 // At a subdivision a split rim and the trim across the adjacent
 // side can agree more closely than the stitched vertex. Require
 // both independent lifts and a common input interval before moving
@@ -45399,7 +45388,8 @@ static bool
 align_folded_corner(ON_Brep &trial, ON_BrepTrim &trim, const ON_BrepTrim &mate)
 {
     const bool reverse = trim.m_bRev3d != mate.m_bRev3d;
-    if (!same_boolean_input_interval(trim, mate, reverse))
+    if (!same_boolean_input_interval(brep_boolean_trim_origin(trim),
+	    brep_boolean_trim_origin(mate), reverse))
 	return true;
     for (int end : {0, 1}) {
 	const auto point = boolean_lifted_trim_endpoint(mate, end != reverse);
@@ -47126,7 +47116,8 @@ follow_boolean_split_lifts(ON_Brep &brep, const ON_BrepTrim &parent,
 
     const bool mate_reversed = link_first ? reverse_last : reverse_first;
     const bool link_reversed = link_first ? reverse_first : reverse_last;
-    if (!same_boolean_input_interval(parent, other, mate_reversed != other.m_bRev3d))
+    if (!same_boolean_input_interval(brep_boolean_trim_origin(parent),
+	    brep_boolean_trim_origin(other), mate_reversed != other.m_bRev3d))
 	return false;
 
     AffinePlanarSurface map;

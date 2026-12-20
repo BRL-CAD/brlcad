@@ -407,6 +407,7 @@ struct edge_match {
     bool reversed;
     double tolerance;
     double endpoint_deviation;
+    bool shared;
 };
 
 
@@ -1340,6 +1341,34 @@ cancel_collapsed_cap(ON_Brep &brep, int index, const std::vector<int> &match_cou
 }
 
 
+// The two faces can represent the same input edge by a spline and
+// a polyline. Require roundoff agreement at both ends in parameter
+// and model space before using the shared-boundary error budget.
+static bool
+shared_input_boundary(const ON_BrepEdge &first, const ON_BrepEdge &second,
+    double tolerance, bool &reversed)
+{
+    const auto *a = first.Trim(0), *b = second.Trim(0);
+    if (!a || !b || a->Face() == b->Face())
+	return false;
+    const bool direction = boolean_opposite_trim_senses(*a, *b, true);
+    const bool swap = (a->m_bRev3d != b->m_bRev3d) != direction;
+    const auto x = brep_boolean_trim_origin(*a), y = brep_boolean_trim_origin(*b);
+    if (!same_boolean_input_interval(x, y, swap) ||
+	std::fabs(x.input_span.Length()) <= BOOLEAN_SPAN_ROUNDOFF ||
+	std::fabs(y.input_span.Length()) <= BOOLEAN_SPAN_ROUNDOFF)
+	return false;
+
+    const double roundoff = std::max(edge_coordinate_roundoff_floor(first),
+	edge_coordinate_roundoff_floor(second));
+    if (!std::isfinite(roundoff) ||
+	edge_match_endpoint_deviation(first, second, direction) > roundoff)
+	return false;
+    return boolean_curves_match(first, second, std::min(tolerance, BN_TOL_DIST),
+	BooleanCurveMatch::SharedBoundary, &reversed) && reversed == direction;
+}
+
+
 static int
 stitch_naked_edges(ON_Brep &brep, double tolerance,
 	brep_assembly_result *result, bool preserve_orientation)
@@ -1353,6 +1382,7 @@ stitch_naked_edges(ON_Brep &brep, double tolerance,
     }
     report.input_naked_edges = naked_edge_count(brep);
 
+    std::vector<int> shared_counts(brep.m_E.Count(), 0);
     std::vector<int> match_counts(brep.m_E.Count(), 0);
     std::vector<ON_BoundingBox> edge_boxes(brep.m_E.Count());
     std::vector<int> open_bases;
@@ -1389,16 +1419,18 @@ stitch_naked_edges(ON_Brep &brep, double tolerance,
 		brep.m_E[first], brep.m_E[second], tolerance);
 	    if (!(match_tolerance > 0.0))
 		continue;
+	    const auto &left = brep.m_E[first], &right = brep.m_E[second];
 	    bool reversed = false;
-	    if (!brep_curves_coincident(brep.m_E[first], brep.m_E[second],
-		    match_tolerance, &reversed))
+	    const bool shared = preserve_orientation &&
+		shared_input_boundary(left, right, match_tolerance, reversed);
+	    if (!shared && !brep_curves_coincident(left, right, match_tolerance, &reversed))
 		continue;
 	    // Boolean classification has already oriented each face. Exclude
 	    // impossible neighbors before ranking coincident candidates so
 	    // they cannot displace a compatible pair across a thin feature.
 	    if (preserve_orientation) {
-		const ON_BrepTrim *a = brep.m_E[first].Trim(0);
-		const ON_BrepTrim *b = brep.m_E[second].Trim(0);
+		const ON_BrepTrim *a = left.Trim(0);
+		const ON_BrepTrim *b = right.Trim(0);
 		if (!a || !b || !boolean_opposite_trim_senses(*a, *b, reversed))
 		    continue;
 		if (const auto *base = open_triangle_base(*a, *b)) {
@@ -1407,14 +1439,17 @@ stitch_naked_edges(ON_Brep &brep, double tolerance,
 		    continue;
 		}
 	    }
-	    const double endpoint_deviation = edge_match_endpoint_deviation(
-		brep.m_E[first], brep.m_E[second], reversed);
+	    const double endpoint_deviation = edge_match_endpoint_deviation(left, right, reversed);
 	    if (!std::isfinite(endpoint_deviation))
 		continue;
 	    ++match_counts[first];
 	    ++match_counts[second];
+	    if (shared) {
+		++shared_counts[first];
+		++shared_counts[second];
+	    }
 	    matches.push_back({first, second, reversed, match_tolerance,
-		endpoint_deviation});
+		endpoint_deviation, shared});
 	}
     }
 
@@ -1438,9 +1473,20 @@ stitch_naked_edges(ON_Brep &brep, double tolerance,
 
     std::vector<bool> selected_matches(matches.size(), false);
     std::vector<bool> selected_edges(brep.m_E.Count(), false);
+    // Resolve mutually unique input pairs before ranking nearby
+    // candidates. Otherwise the opposite sides of a thin face may
+    // be folded together before either is joined to its neighbor.
+    for (size_t i = 0; i < matches.size(); ++i) {
+	const auto &match = matches[i];
+	if (match.shared && shared_counts[match.first] == 1 && shared_counts[match.second] == 1) {
+	    selected_matches[i] = true;
+	    selected_edges[match.first] = selected_edges[match.second] = true;
+	}
+    }
     for (size_t match_index = 0; match_index < matches.size(); ++match_index) {
 	edge_match &match = matches[match_index];
-	if (best_match[match.first] != static_cast<int>(match_index) ||
+	if (selected_edges[match.first] || selected_edges[match.second] ||
+		best_match[match.first] != static_cast<int>(match_index) ||
 		best_match[match.second] != static_cast<int>(match_index))
 	{
 	    continue;
