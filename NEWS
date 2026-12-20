@@ -13,6 +13,7 @@ changes made.  See document footer for additional details.
 --- 202X-XX-XX  Release 7.48.0                                     ---
 ----------------------------------------------------------------------
 
+* preserved thin B-Rep shells between nested ellipsoids - Cliff Yapp
 * fixed missed intersections of offset B-Rep extrusions - Cliff Yapp
 * normalized collapsed B-Rep faces before shared corners - Cliff Yapp
 * retained unchanged B-Rep fits when curve lifting fails - Cliff Yapp

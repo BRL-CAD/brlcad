@@ -167,6 +167,35 @@ endforeach()
 # transverse chart must retain their common generator in both subtractions.
 add_brep_boolean_binary_fixture(parallel_profiles --max-trim-gap 0.0001)
 
+# The supports differ by less than the intersection tolerance but have
+# no common point. Retain both the separation proof and the local side.
+add_brep_boolean_binary_fixture(nested_supports --require-faces 11 --max-trim-gap 0.0001)
+add_brep_boolean_fixture(brep_boolean_nested_spheroids)
+foreach(part union common shell moved)
+  set(spheroid_faces 1)
+  set(spheroid_interval)
+  if(part STREQUAL "shell" OR part STREQUAL "moved")
+    set(spheroid_faces 2)
+    # At radial distance sqrt(10), the poles along this ray occur at
+    # +/-a*sqrt(1 - 10/r^2). Probe both thin material intervals.
+    set(spheroid_origin -20,3,1)
+    if(part STREQUAL "moved")
+      set(spheroid_origin 9980,20003,-9999)
+    endif()
+    set(spheroid_interval --require-interval
+      ${spheroid_origin},1,0,0,11.501634144012025,11.501648090058219,28.498351909941781,28.498365855987975)
+  endif()
+  add_brep_boolean_success_case(
+    brep_boolean_nested_spheroids_${part} brep_boolean_nested_spheroids ${part}.r
+    --require-faces ${spheroid_faces} --check-trim-loops --require-distinct-corners
+    --require-connected-fans --require-material-match --ray-tolerance 0.00000005
+    ${spheroid_interval}
+  )
+endforeach()
+unset(spheroid_faces)
+unset(spheroid_interval)
+unset(spheroid_origin)
+
 # Sewing the whole curved rims removes a narrow cap lens while
 # still passing broad material sampling. Probe inside it explicitly.
 add_brep_boolean_binary_fixture(
@@ -4492,6 +4521,10 @@ brlcad_add_test(NAME brep_ssi_events COMMAND test_brep_ssi_events)
 # Includes four cylinder intersections with both operand orders and rim heights.
 set_tests_properties(brep_ssi_events PROPERTIES TIMEOUT 45)
 
+brlcad_addexec(test_brep_spheroid_bounds brep_spheroid_bounds.cpp "libbrep;libbu" TEST)
+brlcad_add_test(NAME brep_spheroid_bounds COMMAND test_brep_spheroid_bounds)
+set_tests_properties(brep_spheroid_bounds PROPERTIES TIMEOUT 30)
+
 brlcad_addexec(test_brep_intersection_resource_limit brep_intersection_resource_limit.cpp "libbrep;libbu" TEST)
 brlcad_add_test(NAME brep_intersection_resource_limit COMMAND test_brep_intersection_resource_limit)
 set_tests_properties(brep_intersection_resource_limit PROPERTIES TIMEOUT 30)
@@ -4947,6 +4980,7 @@ cmakefiles(
   brep_surface_domain.cpp
   brep_shape_recognition_sphere.cpp
   brep_ssi_events.cpp
+  brep_spheroid_bounds.cpp
   ayam_hyperbolid.3dm
   assembly.cpp
   brep_point_inside.cpp
@@ -4979,6 +5013,8 @@ cmakefiles(
   brep_boolean_retained_fit.g
   brep_boolean_rim_lens.g
   brep_boolean_parallel_profiles.g
+  brep_boolean_nested_supports.g
+  brep_boolean_nested_spheroids.asc
   plate_mode_samples.g
   plate_mode_samples_creo.stp
   plate_mode_samples_rhino.stp

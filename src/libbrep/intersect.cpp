@@ -55,6 +55,7 @@
 #include "ssi_point_pair.h"
 #include "bezier_lift.h"
 #include "boolean_caps.h"
+#include "spheroid_bounds.h"
 
 
 // Whether to output the debug messages about b-rep intersections.
@@ -10742,6 +10743,30 @@ spheroid_revolution_geometry(const ON_Surface *surface,
 }
 
 
+static BrepSpheroid
+spheroid_dimensions(const SpheroidRevolutionGeometry &geometry)
+{
+    return {geometry.center, geometry.axis_direction, geometry.radial_radius,
+	geometry.axial_radius, geometry.profile_tolerance};
+}
+
+
+bool
+brep_boolean_spheroids_separated(const ON_Surface *first_surface,
+    const ON_Surface *second_surface, double tolerance)
+{
+    SpheroidRevolutionGeometry first, second;
+    if (!spheroid_quadrants(first_surface, tolerance, first) ||
+	!spheroid_quadrants(second_surface, tolerance, second))
+	return false;
+
+    BooleanSpheroidBand first_band(spheroid_dimensions(first));
+    BooleanSpheroidBand second_band(spheroid_dimensions(second));
+    return first_band.Bound(first.profile_nurbs) && second_band.Bound(second.profile_nurbs) &&
+	(first_band.Contains(second_band) || second_band.Contains(first_band));
+}
+
+
 bool
 brep_boolean_complete_spheroid(const ON_Surface *surface, BrepSpheroid *dimensions)
 {
@@ -10752,8 +10777,7 @@ brep_boolean_complete_spheroid(const ON_Surface *surface, BrepSpheroid *dimensio
 	ON_ZERO_TOLERANCE, NULL, NULL, geometry))
 	return false;
     if (dimensions)
-	*dimensions = {geometry.center, geometry.axis_direction, geometry.radial_radius,
-	    geometry.axial_radius, geometry.profile_tolerance};
+	*dimensions = spheroid_dimensions(geometry);
     return true;
 }
 

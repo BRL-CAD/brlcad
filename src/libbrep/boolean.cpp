@@ -27298,6 +27298,18 @@ trimmed_face_point_brep_location(const ON_2dPoint &parameter,
 	trace_side("solid_", solid);
 	return side == solid ? side : INDETERMINATE_BREP;
     };
+    // A certified gap between the supports cannot be a coincident face.
+    // Carry that fact into the side test as well as SSI, or a coarser
+    // contact band can silently discard a real thin shell.
+    if (interior_surface && source &&
+	brep_boolean_spheroids_separated(source, interior_surface, boolean_ssi_tolerance))
+    {
+	const double precision = boolean_coordinate_roundoff_tolerance(brep_bbox);
+	bool inside;
+	if (brep_boolean_spheroid_side(*brep, point, precision, inside))
+	    return inside ? INSIDE_BREP : OUTSIDE_BREP;
+	return contact_side(precision);
+    }
     ON_Plane peer_plane;
     if (interior_surface && source && interior_surface->IsPlanar(&peer_plane)) {
 	ON_Plane source_plane;
@@ -28645,7 +28657,8 @@ get_face_intersection_curves(
 		// Possible enhancement: Some faces may share the same surface.
 		// We can store the result of SSI to avoid re-computation.
 		if (separated(brep1->m_F[i], brep2->m_F[j]) ||
-		    separated(brep2->m_F[j], brep1->m_F[i])) {
+		    separated(brep2->m_F[j], brep1->m_F[i]) ||
+		    brep_boolean_spheroids_separated(surf1, surf2, boolean_ssi_tolerance)) {
 		    if (plot)
 			plot->EndPair("separated", 0);
 		    continue;

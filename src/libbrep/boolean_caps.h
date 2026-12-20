@@ -31,6 +31,9 @@ bool brep_boolean_complete_spheroid(const ON_Surface *surface,
 
 bool brep_boolean_complete_ellipsoid(const ON_Surface *surface);
 
+bool brep_boolean_spheroids_separated(const ON_Surface *first,
+    const ON_Surface *second, double tolerance);
+
 bool brep_boolean_spheroid_side(const ON_Brep &solid, const ON_3dPoint &point,
     double tol, bool &inside);
 

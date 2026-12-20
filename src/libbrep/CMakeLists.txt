@@ -116,6 +116,7 @@ cmakefiles(
   pullback_seam_endpoint.h
   rim_separator.h
   ssi_fit.h
+  spheroid_bounds.h
   ssi_point_pair.h
   quality.cpp
   shape_recognition/shape_recognition.h

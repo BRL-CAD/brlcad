@@ -1050,6 +1050,13 @@ Rational controls can then round to different apparent planes and the curve quer
 Transform both profiles into the same local frame and explicitly zero the normal coordinate before intersecting them.
 Their parameters remain unchanged; construct and verify the resulting generators on the original surfaces.
 
+Two nearby spheroid supports can be strictly nested even when their separation is smaller than the intersection tolerance.
+Bound the complete positive-weight quadratic meridians in normalized spheroid coordinates before subdividing their overlapping boxes.
+The degree-four Bernstein coefficient ratios of the squared homogeneous numerator and denominator bound every point of the meridian.
+Account for the resulting radial bands, center displacement, axis rotation and coordinate roundoff before certifying separation.
+Keep this proof in the local face classifier as well as the intersection stage: treating the two sides as coincident can otherwise turn a real thin shell into an empty result.
+The ordinary overlap policy of the public surface intersection routine is unchanged.
+
 ===== Following an open edge through assembly
 
 In `bool1.dplot.edges.csv`, start with `stage=result` and `uses=1` to find all open edges before final validation.
