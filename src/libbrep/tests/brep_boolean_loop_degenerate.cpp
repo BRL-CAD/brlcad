@@ -9,7 +9,9 @@
 
 #include "common.h"
 
+#include <initializer_list>
 #include <memory>
+#include <utility>
 
 #include "bu/app.h"
 #include "bu/log.h"
@@ -577,6 +579,133 @@ check_shallow_crossing()
 	!arc.SetCV(2, ON_3dPoint(LOOP_LENGTH, gap, 0.0)) ||
 	crossing(cut, arc))
 	return 1;
+    return 0;
+}
+
+
+// Shallow spline contacts can produce long proximity overlaps. The
+// certificate must distinguish separation from a returning crossing
+// and a genuinely shared run, independently of parameter direction.
+static int
+check_isolated_overlap_contact()
+{
+    const double rim_drop = 2.0 * INTERSECTION_TOL;
+    const double cut_rise = 0.6 * INTERSECTION_TOL;
+    const auto profile = [](ON_NurbsCurve &curve, std::initializer_list<ON_3dPoint> controls) {
+	ON_BezierCurve bezier(2, false, static_cast<int>(controls.size()));
+	int i = 0;
+	for (const auto &point : controls)
+	    if (!bezier.SetCV(i++, point))
+		return false;
+	return bezier.GetNurbForm(curve) == 1;
+    };
+    ON_NurbsCurve rim, cut;
+    if (!profile(rim, {ON_3dPoint::Origin,
+	    ON_3dPoint(0.5 * LOOP_LENGTH, -0.5 * rim_drop, 0.0),
+	    ON_3dPoint(LOOP_LENGTH, -rim_drop, 0.0)}) ||
+	!profile(cut, {ON_3dPoint::Origin,
+	    ON_3dPoint(LOOP_LENGTH / 3.0, cut_rise / 6.0, 0.0),
+	    ON_3dPoint(2.0 * LOOP_LENGTH / 3.0, 0.5 * cut_rise, 0.0),
+	    ON_3dPoint(LOOP_LENGTH, cut_rise, 0.0)}))
+	return 1;
+    const auto overlap = [](const ON_Curve &a, const ON_Curve &b,
+	bool reverse_a, bool reverse_b, bool reverse_event, double fraction) {
+	ON_X_EVENT event;
+	event.m_type = ON_X_EVENT::ccx_overlap;
+	event.m_a[0] = a.Domain()[reverse_a ? 1 : 0];
+	event.m_a[1] = a.Domain().ParameterAt(reverse_a ? 1.0 - fraction : fraction);
+	event.m_b[0] = b.Domain()[reverse_b ? 1 : 0];
+	event.m_b[1] = b.Domain().ParameterAt(reverse_b ? 1.0 - fraction : fraction);
+	if (reverse_event) {
+	    std::swap(event.m_a[0], event.m_a[1]);
+	    std::swap(event.m_b[0], event.m_b[1]);
+	}
+	for (int i : {0, 1}) {
+	    event.m_A[i] = a.PointAt(event.m_a[i]);
+	    event.m_B[i] = b.PointAt(event.m_b[i]);
+	}
+	return event;
+    };
+    constexpr int quartic_degree = 4;
+    constexpr double speed_ratio = 128.0;
+    constexpr double translated_coordinate = 100000.0;
+    for (int degree : {quartic_degree, BooleanQuadraticRadiusBounds::MAXIMUM_DEGREE}) {
+	for (bool reverse_a : {false, true}) {
+	    for (bool reverse_b : {false, true}) {
+		for (double offset : {0.0, translated_coordinate}) {
+		    for (double angle : {0.0, ON_PI / 7.0}) {
+			ON_NurbsCurve a(rim), b(cut);
+			const ON_3dVector translation(offset, -2.0 * offset, 0.0);
+			const auto place = [&](ON_NurbsCurve &curve, bool reverse) {
+			    return curve.IncreaseDegree(degree) &&
+				curve.Rotate(angle, ON_zaxis, ON_3dPoint::Origin) && curve.Translate(translation) &&
+				(!reverse || curve.Reverse());
+			};
+			if (!b.Reparameterize(speed_ratio) || !place(a, reverse_a) || !place(b, reverse_b))
+			    return 1;
+			for (bool reverse_event : {false, true}) {
+			    const auto event = overlap(a, b, reverse_a, reverse_b, reverse_event, 0.25);
+			    double t, u;
+			    if (!boolean_isolated_overlap_contact(a, b, event, nullptr,
+				    INTERSECTION_TOL, ON_ZERO_TOLERANCE, t, u) ||
+				a.PointAt(t).DistanceTo(b.PointAt(u)) >
+				    boolean_coordinate_roundoff_tolerance(a.BoundingBox()))
+			    {
+				bu_log("Lost an isolated spline endpoint contact\n");
+				return 1;
+			    }
+			}
+		    }
+		}
+	    }
+	}
+    }
+
+    double t, u;
+    ON_NurbsCurve crossing;
+    if (!profile(crossing, {ON_3dPoint::Origin,
+	    ON_3dPoint(0.25 * LOOP_LENGTH, cut_rise / 6.0, 0.0),
+	    ON_3dPoint(0.5 * LOOP_LENGTH, cut_rise / 3.0, 0.0),
+	    ON_3dPoint(0.75 * LOOP_LENGTH, -cut_rise / 6.0, 0.0),
+	    ON_3dPoint(LOOP_LENGTH, -2.0 * rim_drop, 0.0)}))
+	return 1;
+    if (boolean_isolated_overlap_contact(rim, crossing,
+	    overlap(rim, crossing, false, false, false, 0.99), nullptr,
+	    INTERSECTION_TOL, ON_ZERO_TOLERANCE, t, u))
+    {
+	bu_log("An endpoint certificate removed a returning crossing\n");
+	return 1;
+    }
+    ON_NurbsCurve coincident(rim);
+    if (!coincident.IncreaseDegree(quartic_degree) || !coincident.Reparameterize(speed_ratio) ||
+	boolean_isolated_overlap_contact(rim, coincident,
+	    overlap(rim, coincident, false, false, false, 0.25), nullptr,
+	    INTERSECTION_TOL, ON_ZERO_TOLERANCE, t, u))
+    {
+	bu_log("An endpoint certificate removed a shared spline run\n");
+	return 1;
+    }
+
+    // The same small UV discrepancy exceeds coordinate precision
+    // after lifting to a chart with a large scale.
+    constexpr double model_scale = 1.0e8;
+    const double endpoint_shift = 64.0 * ON_EPSILON;
+    ON_NurbsCurve near(rim);
+    ON_PlaneSurface stretched(ON_xy_plane);
+    if (!near.Translate(ON_3dVector(0.0, -endpoint_shift, 0.0)) ||
+	!stretched.SetDomain(0, -1.0, 1.0) || !stretched.SetDomain(1, -1.0, 1.0) ||
+	!stretched.SetExtents(0, ON_Interval(-model_scale, model_scale), false) ||
+	!stretched.SetExtents(1, ON_Interval(-model_scale, model_scale), false))
+	return 1;
+    const auto event = overlap(near, cut, false, false, false, 0.25);
+    if (!boolean_isolated_overlap_contact(near, cut, event, nullptr,
+	    INTERSECTION_TOL, ON_ZERO_TOLERANCE, t, u) ||
+	boolean_isolated_overlap_contact(near, cut, event, &stretched,
+	    INTERSECTION_TOL, ON_ZERO_TOLERANCE, t, u))
+    {
+	bu_log("A UV endpoint certificate hid a model-space gap\n");
+	return 1;
+    }
     return 0;
 }
 
@@ -1337,7 +1466,7 @@ main(int, char *argv[])
 	check_tangent_knot() + check_supporting_endpoint() + check_point_contact() + check_corner_clip() +
 	check_inverted_tip() + check_polygon_coverage() + check_revolution_coverage() +
 	check_ruled_coverage() +
-	check_shallow_crossing() + check_line_proximity() +
+	check_shallow_crossing() + check_line_proximity() + check_isolated_overlap_contact() +
 	check_corner_crossings() + check_single_collinear_retrace() +
 	check_thin_rectangle_is_retained() +
 	check_repeated_crossing_is_retained();

@@ -1310,6 +1310,13 @@ Within that attempt, look for reversed node pairs on the same loop and compare t
 Node numbers can change between the original attempt and its retry.
 A `balanced` graph still has to be walked, classified and assembled into faces.
 
+A short proximity overlap at the end of an open section can represent one isolated contact, including when both curves are splines.
+The splitter can retain that endpoint when the complete reported arcs have positive-weight control hulls on opposite sides of a separating line.
+Only their designated contact controls may touch the line, and the endpoint discrepancy, including parameter conversion, must fit within model-coordinate precision.
+A shared run, a returning crossing or an unresolved hull keeps the ordinary overlap treatment.
+Single-curve cuts carry their original section into later loop clipping.
+This lets the same proof resolve a repeated proximity overlap against its source rim; unsupported contacts keep the ordinary classification path.
+
 An `owned segment on certified ellipse side` or `ellipse certificate excludes result boundary` decision precedes normal-offset sampling.
 The other loop must have a verified elliptical boundary, and the candidate's complete rational spans, through degree twelve, must have consistent implicit-conic signs.
 Six samples only propose the ellipse; a bounded comparison verifies its complete native boundary before the sign test.

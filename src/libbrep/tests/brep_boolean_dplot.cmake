@@ -222,7 +222,9 @@ endif()
 
 # A retry when constructing either operand changes the number of
 # evaluations before the final union. Inspect its last attempt.
-record_trace("${work}/return" "${RETURN_DB}" return.r last 17 panel)
+# An isolated endpoint contact partitions a planar face along an
+# internal edge while preserving its complete external boundary.
+record_trace("${work}/return" "${RETURN_DB}" return.r last 18 panel)
 file(READ "${panel}.probes.csv" probes)
 if(NOT probes MATCHES "\n([0-9]+,[0-9]+,[0-9]+),normal_outside,")
   message(FATAL_ERROR "Missing oriented normal test in ${panel}.probes.csv")

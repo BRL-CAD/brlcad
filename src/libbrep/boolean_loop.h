@@ -220,6 +220,119 @@ boolean_isolated_line_hit(const ON_Curve &cut, const ON_Curve &boundary,
 }
 
 
+// A proximity overlap can be a single transverse endpoint contact.
+// Opposite control hulls certify that the complete reported arcs
+// separate after that contact, even when neither curve is straight.
+inline bool
+boolean_isolated_overlap_contact(const ON_Curve &rim, const ON_Curve &cut,
+    const ON_X_EVENT &event, const ON_Surface *surface, double point_tolerance,
+    double parameter_tolerance, double &rim_parameter, double &cut_parameter)
+{
+    if (event.m_type != ON_X_EVENT::ccx_overlap || rim.Dimension() != 2 ||
+	cut.Dimension() != 2 || !(point_tolerance > 0.0) ||
+	!std::isfinite(point_tolerance) || !(parameter_tolerance >= 0.0) ||
+	!std::isfinite(parameter_tolerance))
+	return false;
+    const ON_Interval domain = cut.Domain();
+    if (!domain.IsIncreasing())
+	return false;
+    const auto terminal = [&](int i) {
+	return std::fabs(event.m_b[i] - domain.Min()) <= parameter_tolerance ||
+	    std::fabs(event.m_b[i] - domain.Max()) <= parameter_tolerance;
+    };
+    if (terminal(0) == terminal(1))
+	return false;
+    const int end = terminal(0) ? 0 : 1;
+    const double parameters[] = {event.m_a[end],
+	std::fabs(event.m_b[end] - domain.Min()) <= parameter_tolerance ? domain.Min() : domain.Max()};
+    ON_Interval intervals[] = {ON_Interval(parameters[0], event.m_a[1 - end]),
+	ON_Interval(parameters[1], event.m_b[1 - end])};
+    const ON_Curve *curves[] = {&rim, &cut};
+    ON_NurbsCurve pieces[2];
+    ON_3dPointArray controls[2];
+    ON_3dPoint points[2];
+    ON_3dVector directions[2];
+    int endpoints[2];
+    ON_BoundingBox bounds;
+    for (int index : {0, 1}) {
+	const bool at_start = intervals[index].IsIncreasing();
+	intervals[index].MakeIncreasing();
+	auto &piece = pieces[index];
+	if (!intervals[index].IsIncreasing() || !curves[index]->Domain().Includes(intervals[index]) ||
+	    curves[index]->GetNurbForm(piece) != 1 || !piece.Trim(intervals[index]) ||
+	    piece.Domain() != intervals[index] || !piece.IsValid() || !piece.IsClamped())
+	    return false;
+	controls[index].Reserve(piece.CVCount());
+	for (int i = 0; i < piece.CVCount(); ++i) {
+	    ON_3dPoint point;
+	    if (!(piece.Weight(i) > 0.0) || !std::isfinite(piece.Weight(i)) ||
+		!piece.GetCV(i, point) || !point.IsValid() || !bounds.Set(point, bounds.IsValid()))
+		return false;
+	    controls[index].Append(point);
+	}
+	endpoints[index] = at_start ? 0 : piece.CVCount() - 1;
+	points[index] = controls[index][endpoints[index]];
+	directions[index] = piece.TangentAt(at_start ? piece.Domain().Min() : piece.Domain().Max());
+	if (!at_start)
+	    directions[index] = -directions[index];
+	if (!directions[index].Unitize())
+	    return false;
+    }
+    const double scale = std::max({1.0, bounds.m_min.MaximumCoordinate(),
+	bounds.m_max.MaximumCoordinate()});
+    const double roundoff = boolean_uv_roundoff(scale, point_tolerance);
+    if (points[0].DistanceTo(points[1]) > 2.0 * roundoff)
+	return false;
+
+    // A UV coincidence can hide a resolvable gap on a stretched
+    // surface. Include endpoint conversion error in the model budget.
+    ON_3dPoint contacts[2][2] = {{curves[0]->PointAt(parameters[0]), points[0]},
+	{curves[1]->PointAt(parameters[1]), points[1]}};
+    ON_BoundingBox model_bounds;
+    for (auto &contact : contacts) {
+	for (auto &point : contact) {
+	    if (!point.IsValid())
+		return false;
+	    if (surface)
+		point = surface->PointAt(point.x, point.y);
+	    if (!point.IsValid() || !model_bounds.Set(point, model_bounds.IsValid()))
+		return false;
+	}
+    }
+    const double uncertainty = contacts[0][0].DistanceTo(contacts[0][1]) +
+	contacts[0][1].DistanceTo(contacts[1][1]) + contacts[1][1].DistanceTo(contacts[1][0]);
+    if (uncertainty > boolean_coordinate_roundoff_tolerance(model_bounds))
+	return false;
+
+    ON_3dVector normal = directions[0] - directions[1];
+    if (!normal.Unitize())
+	return false;
+    for (int index : {0, 1}) {
+	for (int i = 0; i < controls[index].Count(); ++i) {
+	    const ON_3dPoint &point = controls[index][i];
+	    long double distance = 0.0L;
+	    for (int d = 0; d < 3; ++d)
+		distance += (static_cast<long double>(point[d]) - points[1][d]) * normal[d];
+	    if (index)
+		distance = -distance;
+	    if (!std::isfinite(distance))
+		return false;
+	    // Only the designated contact control may touch the plane.
+	    // A shared run or a returning arc cannot satisfy both hulls.
+	    if (i == endpoints[index]) {
+		if (distance < 0.0L)
+		    return false;
+	    } else if (!(distance > roundoff)) {
+		return false;
+	    }
+	}
+    }
+    rim_parameter = parameters[0];
+    cut_parameter = parameters[1];
+    return true;
+}
+
+
 // Two sides of a pointed corner can cross the same trim closer
 // together than the vertex tolerance. Merging those events turns
 // the exposed end of the corner into a self-loop. Only constrain

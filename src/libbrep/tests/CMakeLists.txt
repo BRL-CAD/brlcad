@@ -2255,7 +2255,7 @@ add_brep_boolean_success_case(
 add_brep_boolean_fixture(brep_boolean_return_clearance)
 add_brep_boolean_success_case(
   brep_boolean_return_clearance brep_boolean_return_clearance return.r
-  --require-faces 17 --require-trim-closure --check-trim-loops
+  --require-faces 18 --require-trim-closure --check-trim-loops
   --require-material-match --ray-tolerance 0.000005
   --require-interval 8843.575,-90.86803,0,0,0,1,2148.928280475,2150.0004274973
 )

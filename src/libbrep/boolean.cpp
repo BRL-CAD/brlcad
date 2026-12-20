@@ -17232,8 +17232,8 @@ discard_retraced_intersection_paths(BooleanArrangement &arrangement);
 // A chain of cuts may meet the rim at a very shallow angle. A
 // tolerance overlap there can suppress the entire split, or shorten
 // one copy of the last cut when the split is clipped against the rim.
-// Only replace a terminal overlap if the control polygon proves that
-// the section touches the supporting line at a single point.
+// Only replace a terminal overlap if complete control hulls prove an
+// isolated contact, including when both sections are curved.
 static void
 resolve_chain_contact(const ON_Curve &rim, const ON_Curve &chain,
     const BooleanLoopTolerance &tol, ON_SimpleArray<ON_X_EVENT> &events,
@@ -17268,7 +17268,9 @@ resolve_chain_contact(const ON_Curve &rim, const ON_Curve &chain,
 	return;
 
     double a, b;
-    if (!boolean_isolated_line_hit(rim, section, refined, a, b, BooleanEndpointMode::Project) ||
+    if ((!boolean_isolated_line_hit(rim, section, refined, a, b, BooleanEndpointMode::Project) &&
+	!boolean_isolated_overlap_contact(rim, section, event, tol.surface,
+	    refined, tol.curve_parameter, a, b)) ||
 	std::fabs(a - event.m_a[end]) > tol.curve_parameter ||
 	std::fabs(b - event.m_b[end]) > tol.curve_parameter)
 	return;
@@ -19885,8 +19887,7 @@ split_face_into_loops(
 	ON_SimpleArray<ON_X_EVENT> x_events;
 	intersect_boolean_curves(boundary_curve, linked_geometry,
 		x_events, split_tolerance.point);
-	if (linked_curve.m_ssi_curves.Count() > 1)
-	    resolve_chain_contact(*boundary_curve, *linked_geometry, split_tolerance, x_events);
+	resolve_chain_contact(*boundary_curve, *linked_geometry, split_tolerance, x_events);
 	refine_terminal_overlap(boundary_curve, linked_geometry, split_tolerance, x_events);
 
 	for (int j = 0; j < x_events.Count(); j++) {
@@ -21005,7 +21006,7 @@ split_trimmed_face(
 	// faces
 	const auto &parts = ssx_curves[i].m_ssi_curves;
 	const bool closed = ssx_curves[i].IsClosed();
-	const ON_Curve *chain = parts.Count() > 1 && !closed ? ssx_curves[i].Curve() : nullptr;
+	const ON_Curve *chain = !closed ? ssx_curves[i].Curve() : nullptr;
 
 	// At a taper one end can close within section precision
 	// while the other still separates the sides. Dropping both
