@@ -13,6 +13,7 @@ changes made.  See document footer for additional details.
 --- 202X-XX-XX  Release 7.48.0                                     ---
 ----------------------------------------------------------------------
 
+* retained source B-Rep model curves through later cuts - Cliff Yapp
 * preserved short B-Rep edges on bilinear face patches - Cliff Yapp
 * avoided spurious B-Rep cuts at planar strip tangencies - Cliff Yapp
 * preserved shared input edge subdivisions in B-Rep unions - Cliff Yapp

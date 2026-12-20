@@ -21722,6 +21722,83 @@ brep_boolean_lift_curve(const ON_Surface *surface, const ON_Curve &curve)
 }
 
 
+ON_Curve *
+brep_boolean_retained_curve(const ON_Surface &surface, const ON_Curve &parameter_curve,
+    const ON_BrepTrim &source, const ON_Interval &span)
+{
+    const ON_BrepEdge *edge = source.Edge();
+    if (!edge || !std::isfinite(edge->m_tolerance) || edge->m_tolerance < 0.0)
+	return nullptr;
+    const double roundoff = boolean_coordinate_roundoff_tolerance(edge->BoundingBox());
+    const double precision = std::max(roundoff, BOOLEAN_REFINED_TRIM_TOL);
+    // An earlier stitch can leave the model short of a vertex that
+    // every incident trim already reaches. Lifting those trims keeps
+    // the shared corner without carrying that endpoint defect forward.
+    // If the trims disagree, their common model can still be needed.
+    for (int end : {0, 1}) {
+	const ON_BrepVertex *vertex = edge->Vertex(end);
+	if (!vertex)
+	    return nullptr;
+	if (edge->PointAt(edge->Domain()[end]).DistanceTo(vertex->Point()) <= precision)
+	    continue;
+	bool connected = edge->TrimCount() > 0;
+	for (int i = 0; i < edge->TrimCount(); ++i) {
+	    const ON_BrepTrim *trim = edge->Trim(i);
+	    if (!trim || !trim->SurfaceOf() ||
+		!(boolean_lifted_trim_endpoint(*trim, end != trim->m_bRev3d).DistanceTo(
+		    vertex->Point()) <= precision)) {
+		connected = false;
+		break;
+	    }
+	}
+	if (connected)
+	    return nullptr;
+    }
+    std::unique_ptr<ON_Curve> source_curve(source.DuplicateCurve());
+    if (!source_curve || !boolean_trim_follows_source(parameter_curve, *source_curve,
+	    span, ON_ZERO_TOLERANCE))
+	return nullptr;
+
+    const ON_Interval model_span = source.m_bRev3d ?
+	ON_Interval(1.0 - span[0], 1.0 - span[1]) : span;
+    ON_Interval range = edge->Domain().ParameterAt(model_span);
+    const bool reverse = range.IsDecreasing();
+    range.MakeIncreasing();
+    std::unique_ptr<ON_Curve> model(boolean_trim_exact_domain(*edge, range));
+    // Later cuts use the current trim domain, independently of the
+    // absolute parameter range used by the input model edge.
+    if (!model || (reverse && !model->Reverse()) ||
+	!model->SetDomain(parameter_curve.Domain().Min(), parameter_curve.Domain().Max()))
+	return nullptr;
+
+    // A trim and its model edge need not share a parameterization.
+    // History authorizes a candidate interval; check its lift against
+    // the input's fit, capped by modeling precision.
+    double tolerance = std::min(BN_TOL_DIST, std::max(roundoff, edge->m_tolerance));
+    std::unique_ptr<ON_Curve> source_lift(brep_boolean_lift_curve(source.SurfaceOf(), *source_curve));
+    if (source_lift) {
+	// Keep the ordinary representation when lifting already
+	// reproduces the model geometry at coordinate precision.
+	if (brep_curves_coincident(*edge, *source_lift, roundoff))
+	    return nullptr;
+	// A coarse stored ceiling must not license a new displacement
+	// when the original fit admits the tighter cut precision.
+	if (precision < tolerance && brep_curves_coincident(*edge, *source_lift, precision))
+	    tolerance = precision;
+    }
+    const ON_3dPoint parameter_start = parameter_curve.PointAtStart();
+    const ON_3dPoint parameter_end = parameter_curve.PointAtEnd();
+    const ON_3dPoint start = surface.PointAt(parameter_start.x, parameter_start.y);
+    const ON_3dPoint end = surface.PointAt(parameter_end.x, parameter_end.y);
+    if (!start.IsValid() || !end.IsValid() ||
+	!(model->PointAtStart().DistanceTo(start) <= tolerance) ||
+	!(model->PointAtEnd().DistanceTo(end) <= tolerance) ||
+	!parameter_curve_lifts_to_model_curve(&surface, &parameter_curve, model.get(), tolerance))
+	return nullptr;
+    return model.release();
+}
+
+
 struct SharedSSICurveMatch {
     int m_curve_index;
     bool m_reversed;
@@ -24047,8 +24124,11 @@ add_elements(
 	 * its model curve according to the matched parameter-curve endpoints. */
 	ON_Curve *c3d =
 	    shared_topology.DuplicateSharedModelCurve(shared_curve_match);
-	if (c3d == NULL) {
+	if (!c3d)
 	    shared_curve_match = SharedSSICurveMatch();
+	if (!c3d && parent)
+	    c3d = brep_boolean_retained_curve(*srf, *loop[k], *parent, parent_span);
+	if (c3d == NULL) {
 	    std::unique_ptr<ON_Curve> lifted(brep_boolean_lift_curve(srf, *loop[k]));
 	    // An almost isoparametric trim on a long surface can lose a
 	    // substantial part of its extent when one coordinate is fixed.

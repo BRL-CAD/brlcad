@@ -1681,6 +1681,138 @@ check_section_partition()
 
 
 static int
+check_retained_model_curve()
+{
+    ON_PlaneSurface plane(ON_Plane::World_xy);
+    const ON_Interval extent(0.0, 1.0);
+    ON_Brep brep;
+    if (!plane.SetExtents(0, extent, true) || !plane.SetExtents(1, extent, true) ||
+	!brep.NewFace(plane))
+	return 1;
+    ON_BrepTrim &source = brep.m_T[0];
+    ON_BrepEdge &edge = *source.Edge();
+    ON_NurbsCurve uv;
+    if (source.GetNurbForm(uv) != 1 || !uv.IncreaseDegree(3) ||
+	!source.ChangeTrimCurve(brep.AddTrimCurve(uv.DuplicateCurve())))
+	return 1;
+
+    // A fitted input edge bows off the plane within its recorded fit.
+    // The retained model must keep that bow and its parameter, while
+    // a fresh pushup would construct the straight surface image.
+    const double fit = 0.00005;
+    ON_NurbsCurve model(3, false, 4, 4);
+    if (!model.MakeClampedUniformKnotVector(1.0) || !model.SetDomain(-4.0, 6.0))
+	return 1;
+    for (int i = 0; i < model.CVCount(); ++i) {
+	const double t = static_cast<double>(i) / model.Degree();
+	if (!model.SetCV(i, ON_3dPoint(t, 0.0, i == 1 || i == 2 ? fit : 0.0)))
+	    return 1;
+    }
+    if (!edge.ChangeEdgeCurve(brep.AddEdgeCurve(model.DuplicateCurve())))
+	return 1;
+    edge.m_tolerance = fit;
+    if (!brep.IsValid())
+	return 1;
+    for (bool reverse : {false, true}) {
+	if ((reverse && !edge.Reverse()) || source.m_bRev3d != reverse || !brep.IsValid())
+	    return 1;
+	for (const auto &span : {extent, ON_Interval(0.2, 0.8), ON_Interval(0.8, 0.2)}) {
+	    ON_Interval range = source.Domain().ParameterAt(span);
+	    range.MakeIncreasing();
+	    std::unique_ptr<ON_Curve> part(boolean_trim_exact_domain(source, range));
+	    if (!part || (span.IsDecreasing() && !part->Reverse()))
+		return 1;
+	    std::unique_ptr<ON_Curve> kept(brep_boolean_retained_curve(plane, *part, source, span));
+	    if (!kept || !kept->IsValid() || kept->Domain() != part->Domain()) {
+		bu_log("Unable to retain a source model interval\n");
+		return 1;
+	    }
+	    const int steps = 2 * model.Degree() + 1;
+	    for (int i = 0; i <= steps; ++i) {
+		const double fraction = static_cast<double>(i) / steps;
+		const double t = span.ParameterAt(fraction);
+		const ON_3dPoint expected(t, 0.0, 3.0 * fit * t * (1.0 - t));
+		if (kept->PointAt(part->Domain().ParameterAt(fraction)).DistanceTo(expected) >
+			ON_ZERO_TOLERANCE)
+		    return 1;
+	    }
+	    ON_NurbsCurve changed;
+	    ON_3dPoint control;
+	    if (part->GetNurbForm(changed) != 1 || !changed.GetCV(1, control))
+		return 1;
+	    control.y += 0.001;
+	    if (!changed.SetCV(1, control))
+		return 1;
+	    std::unique_ptr<ON_Curve> moved(brep_boolean_retained_curve(plane, changed, source, span));
+	    if (moved)
+		return 1;
+	}
+    }
+    if (!edge.Reverse() || source.m_bRev3d || !brep.IsValid())
+	return 1;
+
+    // A loose edge fit does not authorize retaining a model that
+    // no longer reaches the input's topological corner.
+    ON_NurbsCurve detached(model);
+    if (!detached.SetCV(detached.CVCount() - 1, ON_3dPoint(1.0, 0.0, fit)) ||
+	!edge.ChangeEdgeCurve(brep.AddEdgeCurve(detached.DuplicateCurve())))
+	return 1;
+    edge.m_tolerance = fit;
+    std::unique_ptr<ON_Curve> disconnected(brep_boolean_retained_curve(plane, uv, source, extent));
+
+    // When neither representation reaches the vertex, its position
+    // alone cannot establish that lifting gives the better boundary.
+    ON_BrepVertex &corner = brep.m_V[edge.m_vi[1]];
+    const ON_3dPoint original_corner = corner.Point();
+    const double original_tolerance = corner.m_tolerance;
+    if (disconnected || !corner.SetPoint(ON_3dPoint(1.0, 0.0, fit / 2.0)))
+	return 1;
+    corner.m_tolerance = fit;
+    std::unique_ptr<ON_Curve> uncertain(brep_boolean_retained_curve(plane, uv, source, extent));
+    if (!uncertain || !corner.SetPoint(original_corner) ||
+	!edge.ChangeEdgeCurve(brep.AddEdgeCurve(model.DuplicateCurve())))
+	return 1;
+    corner.m_tolerance = original_tolerance;
+
+    const ON_Interval span(0.2, 0.8);
+    std::unique_ptr<ON_Curve> part(boolean_trim_exact_domain(source,
+	source.Domain().ParameterAt(span)));
+    if (!part)
+	return 1;
+    edge.m_tolerance = 0.0;
+    std::unique_ptr<ON_Curve> too_far(brep_boolean_retained_curve(plane, *part, source, span));
+    if (too_far)
+	return 1;
+    edge.m_tolerance = fit;
+    // The whole curve still follows the boundary, but its cubic speed
+    // makes normalized trim intervals unsuitable for a partial reuse.
+    if (!model.SetCV(1, ON_3dPoint(0.0, 0.0, fit)) ||
+	!model.SetCV(2, ON_3dPoint(0.0, 0.0, fit)) ||
+	!edge.ChangeEdgeCurve(brep.AddEdgeCurve(model.DuplicateCurve())))
+	return 1;
+    edge.m_tolerance = fit;
+    std::unique_ptr<ON_Curve> wrong_interval(brep_boolean_retained_curve(plane, *part, source, span));
+    if (wrong_interval)
+	return 1;
+    // The model is now an exact straight boundary with a slightly
+    // different speed. Its coarse stored tolerance must not allow
+    // a shifted partial interval when its actual fit is exact.
+    const double speed_change = INTERSECTION_TOL;
+    for (int i = 0; i < model.CVCount(); ++i) {
+	const double t = static_cast<double>(i) / model.Degree();
+	const double offset = i == 1 || i == 2 ? speed_change / 3.0 : 0.0;
+	if (!model.SetCV(i, ON_3dPoint(t + offset, 0.0, 0.0)))
+	    return 1;
+    }
+    if (!edge.ChangeEdgeCurve(brep.AddEdgeCurve(model.DuplicateCurve())))
+	return 1;
+    edge.m_tolerance = INTERSECTION_TOL;
+    std::unique_ptr<ON_Curve> shifted(brep_boolean_retained_curve(plane, *part, source, span));
+    return shifted ? 1 : 0;
+}
+
+
+static int
 check_short_bilinear_lift()
 {
     // The two UV coordinates vary by less than the general pushup
@@ -2435,6 +2567,7 @@ main(int, char *argv[])
     failures += check_cap_chart();
     failures += check_bezier_lift();
     failures += check_short_bilinear_lift();
+    failures += check_retained_model_curve();
     failures += check_revolution_bounds();
     failures += check_rim_remainder();
     failures += check_fragmented_rim();

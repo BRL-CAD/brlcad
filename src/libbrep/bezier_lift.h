@@ -22,6 +22,12 @@
 BREP_EXPORT ON_Curve *brep_boolean_lift_curve(const ON_Surface *, const ON_Curve &);
 
 
+// Retain an unchanged source interval only when the input's model fit
+// also bounds the replacement. The caller owns the returned curve.
+BREP_EXPORT ON_Curve *brep_boolean_retained_curve(const ON_Surface &, const ON_Curve &,
+    const ON_BrepTrim &, const ON_Interval &);
+
+
 // Compose a rational Bezier patch with a Bezier trim in homogeneous
 // coordinates. Keep the trim parameter, so later cuts can restrict
 // the model edge and both endpoints without projecting a polyline.
