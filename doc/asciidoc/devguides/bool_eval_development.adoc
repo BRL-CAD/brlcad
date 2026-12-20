@@ -1073,7 +1073,7 @@ The ordinary overlap policy of the public surface intersection routine is unchan
 ===== Following an open edge through assembly
 
 Set `LIBBREP_DPLOT_BREP=1` together with `LIBBREP_DPLOT` to save native B-Rep geometry at each recorded assembly stage.
-Files named `bool1.dplot.1_assembled.brep`, for example, contain the native `ON_Brep::Write` buffer archive.
+Files named `bool1.dplot.3_assembled.brep`, for example, contain the native `ON_Brep::Write` buffer archive.
 Read them with `ON_Read3dmBufferArchive` and `ON_Brep::Read` using the same OpenNURBS archive version.
 Intermediate stages can have unset tolerances or open boundaries.
 The companion `.brep.csv` has the same columns and stage records as the main edge trace.
@@ -1094,6 +1094,8 @@ Each row describes one trim of an edge.
 An edge with two uses has two rows, so both source faces remain visible after a join.
 The trace skips singular trims that have no edge.
 
+* `input_left` and `input_right` retain the operand boundaries before splitting, including their inherited fits and shared vertices.
+  Their `source` fields use the combined face numbering of the section trace.
 * `assembled` shows the newly built faces before edge repair.
 * `merged` follows the first merge of matching open edges.
 * `open_sections` and `closed_sections` follow the repairs of open and closed intersection curves, respectively.
@@ -1146,7 +1148,13 @@ Compare the vertex distances before and after each join to locate the first disc
 A sewn vertex can be within its assigned tolerance while the incident model curve and lifted trim still end at a different point.
 Such a shared vertex name does not establish the location of a precise subdivision.
 Before using that corner to split another edge, check both the proposing model endpoint and its lifted trim against the vertex at the cut precision.
-Conversely, a whole trim whose surface image is unchanged can retain the original model curve and its inherited fit.
+
+The `edge_tolerance` and `vertex_tolerance0` and `vertex_tolerance1` fields record declared fits in model units.
+The `trim_tolerance_u` and `trim_tolerance_v` fields are in the supporting surface's parameter units.
+These values can be unset on intermediate stages; they are not additional acceptance thresholds.
+Compare an output's `input_edge` with the baseline's `edge_key`, then compare the same support, directed interval and endpoints.
+An inherited trim displacement within a declared edge fit is different from a newly introduced gap or a loss of shared vertices.
+A whole trim whose surface image is unchanged can retain the original model curve and its inherited fit.
 Re-lifting each use independently can reopen a sewn input edge, even on faces untouched by the current cut.
 This preservation does not authorize a new displacement or a partial interval with mismatched parameterization.
 When optional pushup fails, complete support and trim identity can still authorize retention of an existing whole model edge.

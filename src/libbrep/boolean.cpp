@@ -31340,7 +31340,8 @@ plot_face_sections(const char *stage, int face, const ON_Surface &surface,
 // Compaction can renumber every edge. Keep both uses of a match so
 // a displaced or missing side can be followed by source and position.
 static void
-write_boolean_edges(std::ostream &out, const char *stage, const ON_Brep &brep)
+write_boolean_edges(std::ostream &out, const char *stage, const ON_Brep &brep,
+    int input_face_offset)
 {
     for (int i = 0; i < brep.m_T.Count(); ++i) {
 	const ON_BrepTrim &trim = brep.m_T[i];
@@ -31360,7 +31361,8 @@ write_boolean_edges(std::ostream &out, const char *stage, const ON_Brep &brep)
 	const auto origin = brep_boolean_trim_origin(trim);
 	out << stage << ',' << edge->m_edge_index << ',' << edge->TrimCount()
 	    << ',' << i << ',' << face->m_face_index << ','
-	    << face->m_face_user.i - FACE_SOURCE_TAG_OFFSET << ',' << trim.m_li
+	    << (input_face_offset >= 0 ? input_face_offset + face->m_face_index :
+		face->m_face_user.i - FACE_SOURCE_TAG_OFFSET) << ',' << trim.m_li
 	    << ',' << edge->m_vi[0] << ',' << edge->m_vi[1]
 	    << ',' << trim.m_bRev3d << ',' << face->m_bRev
 	    << ',' << a.x << ',' << a.y << ',' << a.z
@@ -31381,7 +31383,11 @@ write_boolean_edges(std::ostream &out, const char *stage, const ON_Brep &brep)
 		out << ",,,";
 	    }
 	}
-	out << ',' << edge->m_edge_user.j[1]
+	out << ',' << edge->m_tolerance
+	    << ',' << trim.m_tolerance[0] << ',' << trim.m_tolerance[1]
+	    << ',' << (v0 ? v0->m_tolerance : -1.0)
+	    << ',' << (v1 ? v1->m_tolerance : -1.0)
+	    << ',' << edge->m_edge_user.j[1]
 	    << ',' << (v0 ? v0->m_vertex_user.j[1] : 0)
 	    << ',' << (v1 ? v1->m_vertex_user.j[1] : 0) << '\n';
     }
@@ -31390,16 +31396,16 @@ write_boolean_edges(std::ostream &out, const char *stage, const ON_Brep &brep)
 
 
 static void
-plot_boolean_edges(const char *stage, const ON_Brep &brep)
+plot_boolean_edges(const char *stage, const ON_Brep &brep, int input_face_offset = -1)
 {
     if (!DebugPlot::current)
 	return;
     auto &plot = *DebugPlot::current;
     if (plot.edges.is_open())
-	write_boolean_edges(plot.edges, stage, brep);
+	write_boolean_edges(plot.edges, stage, brep, input_face_offset);
     auto snapshot = plot.BrepSnapshot(stage, brep);
     if (snapshot.is_open()) {
-	write_boolean_edges(snapshot, stage, brep);
+	write_boolean_edges(snapshot, stage, brep, input_face_offset);
 	snapshot.close();
 	if (!snapshot)
 	    bu_log("Error writing Boolean %s snapshot provenance\n", stage);
@@ -49148,6 +49154,11 @@ evaluate_boolean(ON_Brep *evaluated_brep, const ON_Brep *brep1,
     brep_boolean_forget(*evaluated_brep);
     evaluated_brep->Destroy();
     BooleanPlotScope plot(brep1, brep2, static_cast<int>(operation));
+
+    // Preserve inherited fits before splitting or assembly changes the
+    // topology. Input face numbers use the same combined numbering as SSI.
+    plot_boolean_edges("input_left", *brep1, 0);
+    plot_boolean_edges("input_right", *brep2, brep1->m_F.Count());
 
     ON_ClassArray<SharedSSICurve> shared_curves;
     std::vector<BooleanPreservedComponent> preserved_components;

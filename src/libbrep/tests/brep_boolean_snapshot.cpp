@@ -129,8 +129,17 @@ check_snapshot(const char *geometry_path, const char *provenance_path)
     if (!brep.Read(archive))
 	throw std::runtime_error("Cannot decode snapshot geometry");
 
+    const std::vector<std::string> fit_columns = {"edge_tolerance", "trim_tolerance_u",
+	"trim_tolerance_v", "vertex_tolerance0", "vertex_tolerance1"};
     std::vector<bool> recorded(brep.m_T.Count(), false);
     for (const auto &row : read_rows(provenance_path)) {
+	// Older companions retain positions and topology without declared
+	// fits. Accept that schema, but never a partially recorded fit.
+	size_t fit_fields = 0;
+	for (const auto &column : fit_columns)
+	    fit_fields += row.count(column);
+	if (fit_fields && fit_fields != fit_columns.size())
+	    throw std::runtime_error("Incomplete snapshot fit tolerances");
 	const int index = integer(row, "trim");
 	if (index < 0 || index >= brep.m_T.Count() || recorded[index])
 	    throw std::runtime_error("Invalid or repeated trim index");
@@ -153,8 +162,15 @@ check_snapshot(const char *geometry_path, const char *provenance_path)
 		throw std::runtime_error("Snapshot vertex index differs");
 	    if (edge->Vertex(end))
 		check_point(row, "v", end, edge->Vertex(end)->Point());
+	    if (fit_fields && !EQUAL(number(row, "vertex_tolerance" + std::to_string(end)),
+		    edge->Vertex(end) ? edge->Vertex(end)->m_tolerance : -1.0))
+		throw std::runtime_error("Snapshot vertex tolerance differs");
 	    (void)integer(row, "vertex_key" + std::to_string(end));
 	}
+	if (fit_fields && (!EQUAL(number(row, "edge_tolerance"), edge->m_tolerance) ||
+	    !EQUAL(number(row, "trim_tolerance_u"), trim.m_tolerance[0]) ||
+	    !EQUAL(number(row, "trim_tolerance_v"), trim.m_tolerance[1])))
+	    throw std::runtime_error("Snapshot fit tolerance differs");
 	for (const auto *key : {"source", "support_key", "origin_key", "input_edge", "edge_key"})
 	    (void)integer(row, key);
 	for (const auto *span : {"span0", "span1", "input_span0", "input_span1"})
