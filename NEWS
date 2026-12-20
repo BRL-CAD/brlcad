@@ -13,6 +13,7 @@ changes made.  See document footer for additional details.
 --- 202X-XX-XX  Release 7.48.0                                     ---
 ----------------------------------------------------------------------
 
+* fixed reversed matches on short B-Rep shell edges - Cliff Yapp
 * fixed missed B-Rep crossings on nonuniform polylines - Cliff Yapp
 * preserved thin B-Rep walls through mixed planar and curved cuts - Cliff Yapp
 * kept recessed B-Rep cuts aligned at curved caps - Cliff Yapp

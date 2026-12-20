@@ -1656,18 +1656,21 @@ brlcad_add_test(
     -P ${CMAKE_CURRENT_SOURCE_DIR}/brep_boolean_dplot.cmake)
 set_tests_properties(brep_boolean_dplot PROPERTIES TIMEOUT 60)
 
-# One more cut brings four edge uses close enough for geometric
-# stitching to close the shell with inconsistent face orientations.
+# Both directions of two short edges fit the distance tolerance.
+# Preserve their distinct corners and the opposite boundary uses.
 add_brep_boolean_success_case(
   brep_boolean_oriented_edges brep_boolean_trim_ends oriented.r
   --require-faces 21 --require-trim-closure --require-material-match
+  --check-trim-loops --require-distinct-corners --require-connected-fans
   --ray-tolerance 0.000005 TIMEOUT_SECONDS 180
 )
 # Cutting the inner wall last forces the section through a face
-# less than 0.0004 mm wide. Keep the input order in this test.
+# less than 0.0004 mm wide. The strip.c boundary keeps the bore
+# after the planar cuts so both short edges must survive a second cut.
 add_brep_boolean_success_case(
   brep_boolean_tapered_shell brep_boolean_trim_ends hollow.r
   --require-faces 38 --require-trim-closure --require-material-match
+  --check-trim-loops --require-distinct-corners --require-connected-fans
   --ray-tolerance 0.000005 TIMEOUT_SECONDS 300
 )
 # Clipping the shell leaves two short connectors. Joining the

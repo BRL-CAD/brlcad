@@ -38343,10 +38343,19 @@ match_tracked_edge_pair(ON_Brep &brep, const BooleanSourceEdgeUse &a,
 	first.m_vi[1] == second.m_vi[!reverse] &&
 	fabs(x[0] - y[reverse]) <= BOOLEAN_SPAN_ROUNDOFF &&
 	fabs(x[1] - y[!reverse]) <= BOOLEAN_SPAN_ROUNDOFF &&
-	first.BoundingBox().Diagonal().Length() <= BN_TOL_DIST &&
-	repair_boolean_source_edge_pair(&brep, first, {a}, {b}, INTERSECTION_TOL) ==
-	    SHARED_SSI_EDGE_REPAIR_COMPLETE)
-	return true;
+	first.BoundingBox().Diagonal().Length() <= BN_TOL_DIST)
+    {
+	// On a short edge both directions may fit the tolerance.
+	// Compare the entire curves in the direction established by
+	// the vertices and the common parameter interval.
+	ON_CurveProxy oriented(&second);
+	bool reversed = false;
+	if ((!reverse || oriented.Reverse()) &&
+	    brep_curves_coincident(first, oriented, INTERSECTION_TOL, &reversed) && !reversed &&
+	    repair_boolean_source_edge_pair(&brep, first, {a}, {b}, INTERSECTION_TOL, &reverse) ==
+		SHARED_SSI_EDGE_REPAIR_COMPLETE)
+	    return true;
+    }
 
     // A partial overlap can leave a short remainder that belongs
     // to a different source and is invisible to a whole-edge search.
@@ -38539,6 +38548,8 @@ partition_one_tracked_edge(ON_Brep &brep, double stitch_tolerance,
 	// A common end but different extents can mark a fold. Check
 	// the actual junctions after matching the other input edges.
 	if (uses.size() == 2) {
+	    if (match_tracked_edge_pair(brep, uses[0], uses[1], group.first, stitch_tolerance, nullptr))
+		return true;
 	    const bool low = EQUAL(uses[0].Low(), uses[1].Low());
 	    const bool high = EQUAL(uses[0].High(), uses[1].High());
 	    if (low != high) {
