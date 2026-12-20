@@ -8838,8 +8838,16 @@ parallel_extrusion_sections(const ON_Surface *a, const ON_Surface *b,
 	std::unique_ptr<ON_Curve> rail_b(b->IsoCurve(v, height_b.Min()));
 	if (!rail_a || !rail_b)
 	    return false;
+	// A large constant normal coordinate can make rational controls
+	// lose their common plane through roundoff. Intersect both profiles
+	// in a local transverse chart with an identically zero third row.
+	const ON_Plane section(rail_a->PointAtStart(), axis);
+	if (!section.IsValid())
+	    return false;
 	ON_Xform project;
-	project.PlanarProjection(ON_Plane(rail_a->PointAtStart(), axis));
+	project.Rotation(section, ON_Plane::World_xy);
+	for (int column = 0; column < 4; ++column)
+	    project[2][column] = 0.0;
 	if (!rail_a->Transform(project) || !rail_b->Transform(project))
 	    return false;
 	ON_SimpleArray<ON_X_EVENT> crossings;

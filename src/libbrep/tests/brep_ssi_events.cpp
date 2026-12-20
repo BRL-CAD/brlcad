@@ -4257,6 +4257,64 @@ check_parallel_cylinder_sections(double radius, double other_radius, double spac
 
 
 static int
+check_local_extrusion_sections()
+{
+    const double major = 10.0, minor = 8.0, radius = 6.0, spacing = 5.0;
+    const double height = SSI_CYLINDER_HEIGHT;
+    const double coordinate_offset = 10000.0;
+    const ON_Interval profile(0.3, 0.4);
+
+    // Eliminate z from the ellipse and circle equations. The smaller
+    // quadratic root is their only crossing on this partial profile.
+    const double quadratic = 1.0 - (minor * minor) / (major * major);
+    const double constant = spacing * spacing + minor * minor - radius * radius;
+    const double y = constant / (spacing + std::sqrt(spacing * spacing - quadratic * constant));
+    const double z = -minor * std::sqrt(1.0 - y * y / (major * major));
+    for (double offset : {0.0, coordinate_offset}) {
+	const ON_Plane frame(ON_3dPoint(offset, 0, 0), ON_3dVector::ZAxis, ON_3dVector::YAxis);
+	const ON_Plane other(ON_3dPoint(offset - 0.25 * height, spacing, 0),
+	    ON_3dVector::ZAxis, ON_3dVector::YAxis);
+	const ON_Cylinder ellipse(ON_Circle(frame, major), height);
+	const ON_Cylinder circle(ON_Circle(other, radius), 0.5 * height);
+	ON_NurbsSurface a, b;
+	if (!normalized_cylinders(ellipse, circle, a, b))
+	    return 1;
+	ON_Xform stretch(1.0);
+	stretch[2][2] = minor / major;
+	if (!a.Transform(stretch) || !a.Trim(0, profile) ||
+	    !b.Reverse(1) || !b.Transpose())
+	    return 1;
+
+	for (int order : {0, 1}) {
+	    const ON_Surface *first = order ? &b : &a;
+	    const ON_Surface *second = order ? &a : &b;
+	    ON_ClassArray<ON_SSX_EVENT> events;
+	    if (!transverse_sections(first, second, 1, false, events))
+		return 1;
+	    const ON_Curve &line = *events[0].m_curve3d;
+	    if (!ON_LineCurve::Cast(&line) || !ON_LineCurve::Cast(events[0].m_curveA) ||
+		!ON_LineCurve::Cast(events[0].m_curveB) ||
+		!oriented_ssi_event(events[0], first, second, line.Domain().Mid()))
+	    {
+		bu_log("Parallel elliptical extrusions did not return an exact generator\n");
+		return 1;
+	    }
+	    ON_3dPoint low = line.PointAtStart(), high = line.PointAtEnd();
+	    if (low.x > high.x)
+		std::swap(low, high);
+	    if (low.DistanceTo(ON_3dPoint(offset - 0.75 * height, y, z)) > SSI_INTERSECTION_TOLERANCE ||
+		high.DistanceTo(ON_3dPoint(offset - 0.25 * height, y, z)) > SSI_INTERSECTION_TOLERANCE)
+	    {
+		bu_log("Incorrect parallel elliptical extrusion generator at offset %g\n", offset);
+		return 1;
+	    }
+	}
+    }
+    return 0;
+}
+
+
+static int
 check_sheared_cylinder_sections()
 {
     // Offset perpendicular to the seam. The profiles cross on either
@@ -4781,6 +4839,7 @@ main(int, char *argv[])
 	// Unequal radii, just inside external and internal tangency.
 	check_parallel_cylinder_sections(5.0, 10.0, 14.9999, false) +
 	check_parallel_cylinder_sections(5.0, 10.0, 5.0001, false) +
+	check_local_extrusion_sections() +
 	check_sheared_cylinder_sections() +
 	check_coincident_cylinder_events() +
 	check_grazing_cylinder_hits() +

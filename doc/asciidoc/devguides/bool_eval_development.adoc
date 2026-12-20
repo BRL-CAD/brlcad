@@ -1044,6 +1044,12 @@ The shortcut retains endpoint proximity contacts, including an endpoint near the
 Shared arcs, uncertain signs, multiple roots, and unsupported representations continue through the existing subdivision path.
 A tighter tolerance can therefore exceed the shortcut's certification precision and still reach the general solver.
 
+For parallel extrusions, compare the profiles in a common transverse chart near the origin.
+Projection onto a model-space plane leaves its normal coordinate large, even though that coordinate is irrelevant to the profile intersection.
+Rational controls can then round to different apparent planes and the curve query can miss a real crossing.
+Transform both profiles into the same local frame and explicitly zero the normal coordinate before intersecting them.
+Their parameters remain unchanged; construct and verify the resulting generators on the original surfaces.
+
 ===== Following an open edge through assembly
 
 In `bool1.dplot.edges.csv`, start with `stage=result` and `uses=1` to find all open edges before final validation.

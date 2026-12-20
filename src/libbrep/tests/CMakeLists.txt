@@ -163,6 +163,10 @@ foreach(fixture partition_vertex retained_fit)
   add_brep_boolean_binary_fixture(${fixture})
 endforeach()
 
+# A circular profile crosses a shortened elliptical extrusion. A local
+# transverse chart must retain their common generator in both subtractions.
+add_brep_boolean_binary_fixture(parallel_profiles --max-trim-gap 0.0001)
+
 # Sewing the whole curved rims removes a narrow cap lens while
 # still passing broad material sampling. Probe inside it explicitly.
 add_brep_boolean_binary_fixture(
@@ -4974,6 +4978,7 @@ cmakefiles(
   brep_boolean_partition_vertex.g
   brep_boolean_retained_fit.g
   brep_boolean_rim_lens.g
+  brep_boolean_parallel_profiles.g
   plate_mode_samples.g
   plate_mode_samples_creo.stp
   plate_mode_samples_rhino.stp
