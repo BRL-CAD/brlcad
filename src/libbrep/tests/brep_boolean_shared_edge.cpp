@@ -1681,6 +1681,62 @@ check_section_partition()
 
 
 static int
+check_pending_trim_split()
+{
+    for (bool pending : {false, true}) {
+	ON_Brep brep;
+	ON_PlaneSurface upper(ON_Plane::World_xy), lower(ON_Plane::World_xy);
+	if (!upper.SetExtents(0, ON_Interval(0.0, 1.0), true) ||
+	    !upper.SetExtents(1, ON_Interval(0.0, 1.0), true) ||
+	    !lower.SetExtents(0, ON_Interval(0.5, 1.0), true) ||
+	    !lower.SetExtents(1, ON_Interval(-1.0, 0.0), true) ||
+	    !brep.NewFace(upper) || !brep.NewFace(lower) || !brep.IsValid())
+	    return 1;
+	const int trim_index = brep.m_F[0].OuterLoop()->Trim(0)->m_trim_index;
+	const ON_3dPoint target(0.5, 0.0, 0.0);
+	int joint = -1;
+	for (int i = 0; i < brep.m_V.Count(); ++i)
+	    if (brep.m_V[i].Point().DistanceTo(target) <= ON_ZERO_TOLERANCE)
+		joint = i;
+	if (joint < 0)
+	    return 1;
+	const int edge_count = brep.m_E.Count();
+	const int trim_count = brep.m_T.Count();
+	if (pending)
+	    brep.m_E[brep.m_F[1].OuterLoop()->Trim(0)->m_ei].m_tolerance = ON_UNSET_VALUE;
+	if (!brep_boolean_split_linear_trim(brep, trim_index, joint) ||
+	    brep.m_E.Count() != edge_count + 1 || brep.m_T.Count() != trim_count + 1 ||
+	    brep.m_V[joint].EdgeCount() != 4) {
+	    bu_log("A pending tolerance prevented a geometric trim split\n");
+	    return 1;
+	}
+	int unset = 0, halves = 0;
+	for (int i = 0; i < brep.m_E.Count(); ++i) {
+	    const auto &edge = brep.m_E[i];
+	    if (edge.m_tolerance < 0.0)
+		++unset;
+	    const auto *trim = edge.Trim(0);
+	    if (trim && trim->FaceIndexOf() == 0 &&
+		(edge.PointAtStart().DistanceTo(target) <= ON_ZERO_TOLERANCE ||
+		 edge.PointAtEnd().DistanceTo(target) <= ON_ZERO_TOLERANCE))
+		++halves;
+	}
+	if (unset != (pending ? 1 : 0) || halves != 2)
+	    return 1;
+	// Every edge is an exact line on its supporting plane.
+	for (int i = 0; i < brep.m_E.Count(); ++i)
+	    if (brep.m_E[i].m_tolerance < 0.0)
+		brep.m_E[i].m_tolerance = 0.0;
+	if (!brep.IsValid()) {
+	    bu_log("A split trim failed final validation after setting tolerances\n");
+	    return 1;
+	}
+    }
+    return 0;
+}
+
+
+static int
 check_retained_model_curve()
 {
     ON_PlaneSurface plane(ON_Plane::World_xy);
@@ -2567,6 +2623,7 @@ main(int, char *argv[])
     failures += check_cap_chart();
     failures += check_bezier_lift();
     failures += check_short_bilinear_lift();
+    failures += check_pending_trim_split();
     failures += check_retained_model_curve();
     failures += check_revolution_bounds();
     failures += check_rim_remainder();

@@ -44,6 +44,10 @@ BREP_EXPORT BooleanTrimOrigin brep_boolean_trim_origin(const ON_BrepTrim &);
 BREP_EXPORT void brep_boolean_append(ON_Brep &, const ON_Brep &);
 BREP_EXPORT void brep_boolean_flip_loop(ON_Brep &, ON_BrepLoop &);
 
+// Split a single straight trim at an existing vertex. Pairing the
+// resulting intervals with their source uses belongs to the caller.
+BREP_EXPORT bool brep_boolean_split_linear_trim(ON_Brep &, int, int);
+
 void boolean_start_topology(ON_Brep &, const ON_Brep &, const ON_Brep &);
 void boolean_copy_component_topology(ON_Brep &, const ON_Brep &);
 void boolean_record_trim(ON_BrepTrim &, const BooleanTrimOrigin &, const ON_BrepTrim *, const ON_Interval &);

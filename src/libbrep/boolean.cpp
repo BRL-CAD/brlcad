@@ -38473,32 +38473,18 @@ boolean_retained_end(const ON_BrepTrim &whole, const ON_BrepTrim &part, int vert
 }
 
 
-// The same operand edge can survive whole on one face and partly on
-// its neighbor. Preserve the existing junction before a wider stitch
-// consumes the shorter interval. The input span authorizes the split,
-// while both independent lifts must locate the point at cut precision.
-static bool
-split_retained_input_edge(ON_Brep &brep, const BooleanSourceEdgeUse &whole,
-    const BooleanSourceEdgeUse &part)
+bool
+brep_boolean_split_linear_trim(ON_Brep &brep, int trim_index, int joint)
 {
-    const auto &edge = brep.m_E[whole.m_edge_index];
-    const auto &neighbor = brep.m_E[part.m_edge_index];
-    const auto &trim = brep.m_T[whole.m_trim_index];
-    if (edge.Degree() != 1 || edge.SpanCount() != 1 ||
-	trim.Degree() != 1 || trim.SpanCount() != 1 || edge.IsClosed() ||
-	neighbor.Trim(0)->Face() == trim.Face())
+    if (trim_index < 0 || trim_index >= brep.m_T.Count() ||
+	joint < 0 || joint >= brep.m_V.Count())
 	return false;
-
-    const bool start_shared = edge.m_vi[0] == neighbor.m_vi[0] || edge.m_vi[0] == neighbor.m_vi[1];
-    const bool end_shared = edge.m_vi[1] == neighbor.m_vi[0] || edge.m_vi[1] == neighbor.m_vi[1];
-    if (start_shared == end_shared)
+    const ON_BrepTrim &trim = brep.m_T[trim_index];
+    const ON_BrepEdge *source = trim.Edge();
+    if (!source || source->TrimCount() != 1 || source->Degree() != 1 || source->SpanCount() != 1 ||
+	trim.Degree() != 1 || trim.SpanCount() != 1 || source->IsClosed())
 	return false;
-    const int common = edge.m_vi[end_shared];
-    if (!boolean_retained_end(trim, *neighbor.Trim(0), common))
-	return false;
-    const int joint = neighbor.m_vi[neighbor.m_vi[0] == common];
-    if (joint < 0 || joint >= brep.m_V.Count())
-	return false;
+    const ON_BrepEdge &edge = *source;
     const ON_3dPoint point = brep.m_V[joint].Point();
     const ON_Line line(edge.PointAtStart(), edge.PointAtEnd());
     double fraction;
@@ -38579,10 +38565,48 @@ split_retained_input_edge(ON_Brep &brep, const BooleanSourceEdgeUse &whole,
     }
     trial.DeleteTrim(trial.m_T[old], false);
     trial.DeleteEdge(trial.m_E[edge.m_edge_index], false);
-    if (!trial.Compact() || !trial.IsValid())
+
+    // Assembly has not computed every edge tolerance yet. An unrelated
+    // pending fit must not veto this certified subdivision. Finalization
+    // still validates all tolerances after they have been measured.
+    ON_wString validation;
+    ON_TextLog validation_log(validation);
+    if (!trial.Compact() || !trial.IsValidTopology(&validation_log) ||
+	!trial.IsValidGeometry(&validation_log)) {
+	if (DEBUG_BREP_BOOLEAN)
+	    bu_log("Boolean straight trim split failed: %s\n", ON_String(validation).Array());
 	return false;
+    }
     brep = trial;
     return true;
+}
+
+
+// The same operand edge can survive whole on one face and partly on
+// its neighbor. Preserve the existing junction before a wider stitch
+// consumes the shorter interval. The input span authorizes the split,
+// while both independent lifts must locate the point at cut precision.
+static bool
+split_retained_input_edge(ON_Brep &brep, const BooleanSourceEdgeUse &whole,
+    const BooleanSourceEdgeUse &part)
+{
+    const auto &edge = brep.m_E[whole.m_edge_index];
+    const auto &neighbor = brep.m_E[part.m_edge_index];
+    const auto &trim = brep.m_T[whole.m_trim_index];
+    if (neighbor.Trim(0)->Face() == trim.Face())
+	return false;
+
+    const bool start_shared = edge.m_vi[0] == neighbor.m_vi[0] || edge.m_vi[0] == neighbor.m_vi[1];
+    const bool end_shared = edge.m_vi[1] == neighbor.m_vi[0] || edge.m_vi[1] == neighbor.m_vi[1];
+    if (start_shared == end_shared)
+	return false;
+    const int common = edge.m_vi[end_shared];
+    if (!boolean_retained_end(trim, *neighbor.Trim(0), common))
+	return false;
+    const int joint = neighbor.m_vi[neighbor.m_vi[0] == common];
+    if (joint < 0 || joint >= brep.m_V.Count())
+	return false;
+    return brep_boolean_split_linear_trim(brep, whole.m_trim_index, joint);
 }
 
 
