@@ -142,9 +142,7 @@ function(add_brep_boolean_success_case name fixture component)
   set_tests_properties(brep_corpus_${name} PROPERTIES TIMEOUT ${test_timeout})
 endfunction()
 
-# These toleranced operands exercise source-edge geometry across sewing
-# and subdivision. Keep material and loop-topology checks on inherited fits.
-foreach(fixture partition_vertex retained_fit)
+function(add_brep_boolean_binary_fixture fixture)
   configure_file(
     ${CMAKE_CURRENT_SOURCE_DIR}/brep_boolean_${fixture}.g
     ${CMAKE_CURRENT_BINARY_DIR}/brep_boolean_${fixture}.g COPYONLY
@@ -154,9 +152,25 @@ foreach(fixture partition_vertex retained_fit)
       brep_boolean_${fixture}_${part} brep_boolean_${fixture} ${part}.r
       --rays 65536 --check-trim-loops --require-distinct-corners
       --require-connected-fans --require-material-match --ray-tolerance 0.000005
+      ${ARGN}
     )
   endforeach()
+endfunction()
+
+# These toleranced operands exercise source-edge geometry across sewing
+# and subdivision. Keep material and loop-topology checks on inherited fits.
+foreach(fixture partition_vertex retained_fit)
+  add_brep_boolean_binary_fixture(${fixture})
 endforeach()
+
+# Sewing the whole curved rims removes a narrow cap lens while
+# still passing broad material sampling. Probe inside it explicitly.
+add_brep_boolean_binary_fixture(
+  rim_lens --require-faces 14 --max-trim-gap 0.0002
+  --require-interval 15760,-521.38355259734271,1193.2890676171637,1,0,0,2.4085470784704182,7.33984375
+  --require-interval 15760,-565.82768957362305,1162.6037364059539,1,0,0,2.5752456143346887,7.33984375
+  --require-interval 15760,-591.90818060300012,1128.7486654822192,1,0,0,2.7567836662220895,7.33984375
+)
 
 function(add_brep_boolean_success_fixture fixture)
   add_brep_boolean_fixture(${fixture})
@@ -991,10 +1005,17 @@ add_brep_boolean_success_case(
 # The two profiles share a ruling. The adjacent plane cuts the
 # narrower profile between its end knots, only 0.00015 mm apart.
 # The triangular end of wall.r remains exposed in both orders.
+# Dividing the curved rims first retains one additional face in
+# the shared order, with the same material and endpoint fits.
 foreach(order shared swapped)
+  set(rim_faces 23)
+  if(order STREQUAL "shared")
+    set(rim_faces 24)
+  endif()
   add_brep_boolean_success_case(
     brep_boolean_tangent_rims_${order} brep_boolean_tangent_rims ${order}.r
-    --require-faces 23 --max-trim-gap 0.00001 --check-trim-loops --require-material-match
+    --require-faces ${rim_faces} --max-trim-gap 0.00001 --check-trim-loops
+    --rays 65536 --require-distinct-corners --require-connected-fans --require-material-match
     --ray-tolerance 0.000005
   )
 endforeach()
@@ -4952,6 +4973,7 @@ cmakefiles(
   nurbs_csg.g
   brep_boolean_partition_vertex.g
   brep_boolean_retained_fit.g
+  brep_boolean_rim_lens.g
   plate_mode_samples.g
   plate_mode_samples_creo.stp
   plate_mode_samples_rhino.stp

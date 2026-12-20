@@ -13,6 +13,7 @@ changes made.  See document footer for additional details.
 --- 202X-XX-XX  Release 7.48.0                                     ---
 ----------------------------------------------------------------------
 
+* preserved thin curved B-Rep faces across rim cuts - Cliff Yapp
 * preserved unchanged B-Rep edges with inherited fits - Cliff Yapp
 * fixed B-Rep subdivision at inexact sewn vertices - Cliff Yapp
 * preserved planar B-Rep frames on narrow face patches - Cliff Yapp

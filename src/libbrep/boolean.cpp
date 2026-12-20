@@ -22162,6 +22162,14 @@ public:
 
 	for (const auto &entry : MatchRimEnds(ends))
 	    rim_cuts[entry.first].insert(entry.second.begin(), entry.second.end());
+	// Curved borders with nearly coincident ends can bound a real
+	// lens. Divide both uses before stitching can replace a partial
+	// rim by a complete neighboring arc. Straight overlaps use the
+	// reciprocal endpoint proof above.
+	for (const auto &entry : pending) {
+	    if (!entry.first->Edge()->IsLinear(INTERSECTION_TOL))
+		rim_cuts[entry.first].insert(entry.second.begin(), entry.second.end());
+	}
 	RimCuts deferred;
 	for (auto it = trims.rbegin(); it != trims.rend(); ++it) {
 	    ON_Curve *curve = (*it->loop)[it->index];
