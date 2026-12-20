@@ -92,14 +92,17 @@ boolean_isolated_line_hit(const ON_Curve &cut, const ON_Curve &boundary,
     if (cut.Degree() != 1 || cut.SpanCount() != 1)
 	return false;
 
-    // Joining adjacent sections can leave the contact at a polycurve
-    // joint. Only a parameter-preserving conversion maps the knot
-    // back to the same point on the original boundary.
+    const bool recover_endpoints = endpoints == BooleanEndpointMode::Project;
+    const bool polyline = recover_endpoints && boundary.Degree() == 1 &&
+	boundary.SpanCount() > 1;
+    // The same section may reach the splitter inside a polycurve
+    // and the clipper as a separate polyline. Only a parameter-
+    // preserving conversion maps the contact back to both.
     ON_NurbsCurve joined;
     const ON_NurbsCurve *curve = ON_NurbsCurve::Cast(&boundary);
     if (!curve) {
 	const ON_PolyCurve *poly = ON_PolyCurve::Cast(&boundary);
-	if (!poly || poly->Count() < 2 || poly->GetNurbForm(joined) != 1)
+	if ((!polyline && (!poly || poly->Count() < 2)) || boundary.GetNurbForm(joined) != 1)
 	    return false;
 	curve = &joined;
     }
@@ -107,13 +110,12 @@ boolean_isolated_line_hit(const ON_Curve &cut, const ON_Curve &boundary,
 	curve != &joined && curve->SpanCount() == 1 &&
 	cut.Dimension() == 2 && boundary.Dimension() == 2;
     const int knot_controls = 2 * curve->Degree() + 1;
-    if (curve->Degree() < 2 || !curve->IsClamped() ||
+    if ((!polyline && curve->Degree() < 2) || !curve->IsClamped() ||
 	(endpoints == BooleanEndpointMode::Ignore && curve->CVCount() < knot_controls))
 	return false;
 
     // A degree-one rational segment is straight, but its
     // parameter need not be the fraction along the chord.
-    const bool recover_endpoints = endpoints == BooleanEndpointMode::Project;
     double start_weight = 1.0, end_weight = 1.0;
     if (!ON_LineCurve::Cast(&cut)) {
 	ON_NurbsCurve segment;
@@ -161,6 +163,10 @@ boolean_isolated_line_hit(const ON_Curve &cut, const ON_Curve &boundary,
     if (!crossing && !count)
 	return false;
     const bool endpoint = count && (first == 0 || first + count == curve->CVCount());
+    // A single control on the line at the tip of a polyline is an
+    // isolated contact. Two consecutive ones imply a shared span.
+    if (polyline && !endpoint)
+	return false;
     if (crossing) {
 	// Near an existing endpoint the topology can also require a rim
 	// contact. Keep the ordinary events until both ends are resolved.

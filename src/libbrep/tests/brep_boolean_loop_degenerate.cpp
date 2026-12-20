@@ -652,6 +652,39 @@ check_supporting_endpoint()
 }
 
 
+// A fine polyline fit stays within the proximity band for several
+// spans. A shared span or a return across the rim is not isolated.
+static int
+check_polyline_endpoint()
+{
+    const ON_LineCurve rim(ON_2dPoint(-LOOP_LENGTH, 0), ON_2dPoint(LOOP_LENGTH, 0));
+    const double offset = 0.5 * INTERSECTION_TOL;
+    for (double height : {offset, 0.0, -offset}) {
+	ON_3dPointArray points;
+	points.Append(ON_3dPoint::Origin);
+	points.Append(ON_3dPoint(FIRST_SUBDIVISION, height, 0));
+	points.Append(ON_3dPoint(SECOND_SUBDIVISION, offset, 0));
+	points.Append(ON_3dPoint(LOOP_LENGTH, FIRST_SUBDIVISION, 0));
+	ON_PolylineCurve path(points);
+	if (!path.ChangeDimension(2))
+	    return 1;
+	for (bool reverse : {false, true}) {
+	    if (reverse && !path.Reverse())
+		return 1;
+	    double t, u;
+	    if (boolean_isolated_line_hit(rim, path, INTERSECTION_TOL, t, u, BooleanEndpointMode::Shared))
+		return 1;
+	    const bool found = boolean_isolated_line_hit(rim, path, INTERSECTION_TOL,
+		t, u, BooleanEndpointMode::Project);
+	    if (found != (height > 0.0) || (found &&
+		(!EQUAL(t, rim.Domain().Mid()) || !EQUAL(u, path.Domain()[reverse ? 1 : 0]))))
+		return 1;
+	}
+    }
+    return 0;
+}
+
+
 // A short corner and a nearly complete loop can both have
 // endpoints closer together than the model tolerance.
 static int
@@ -1127,7 +1160,7 @@ main(int, char *argv[])
 	check_circle_parity() +
 	check_narrow_rim_sides() +
 	check_trim_rectangles() +
-	check_translated_segment() + check_collapsed_trace() +
+	check_translated_segment() + check_collapsed_trace() + check_polyline_endpoint() +
 	check_tangent_knot() + check_supporting_endpoint() + check_point_contact() + check_corner_clip() +
 	check_inverted_tip() + check_polygon_coverage() + check_revolution_coverage() +
 	check_ruled_coverage() +

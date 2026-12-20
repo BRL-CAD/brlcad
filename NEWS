@@ -13,6 +13,7 @@ changes made.  See document footer for additional details.
 --- 202X-XX-XX  Release 7.48.0                                     ---
 ----------------------------------------------------------------------
 
+* fixed shallow B-Rep cuts ending at straight rims - Cliff Yapp
 * fixed B-Rep faces divided by twice-tangent bosses - Cliff Yapp
 * kept B-Rep bore cuts aligned at shallow crossings - Cliff Yapp
 * fixed B-Rep joins at collapsed triangular caps - Cliff Yapp
