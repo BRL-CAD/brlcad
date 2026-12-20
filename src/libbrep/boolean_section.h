@@ -336,6 +336,24 @@ boolean_trim_exact_domain(const ON_Curve &curve, const ON_Interval &span)
 }
 
 
+// A rim's parameter is not a UV distance. Two reports of a cut
+// endpoint agree only if the rim stays at the hit between them.
+// Checking just the chord could hide a return to the same point.
+inline bool
+boolean_same_rim_hit(const ON_Curve &rim, double a, double b,
+    const ON_3dPoint &hit, double tolerance)
+{
+    ON_Interval span(a, b);
+    span.MakeIncreasing();
+    if (!span.IsValid() || !rim.Domain().Includes(span))
+	return false;
+    if (span.IsSingleton())
+	return true;
+    std::unique_ptr<ON_Curve> arc(boolean_trim_exact_domain(rim, span));
+    return arc && brep_curve_locus_within_ball(*arc, hit, tolerance);
+}
+
+
 // A small parameter shift at an end knot can move a boundary hit
 // outside its UV tolerance. Preserve the requested interval when
 // both endpoints are known, even if Split snapped to an end knot.

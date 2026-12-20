@@ -1477,6 +1477,32 @@ check_section_overlap_end()
 
 
 static int
+check_rim_hit()
+{
+    // A long parameter interval can cover very little of a trim.
+    const double tolerance = ON_SQRT_EPSILON;
+    const ON_3dPoint hit(0.0, 0.0, 0.0);
+    ON_LineCurve line(hit, ON_3dPoint(1.0, 0.0, 0.0));
+    const double step = 2.0 * tolerance;
+    if (!line.SetDomain(0.0, 4.0) ||
+	!boolean_same_rim_hit(line, 0.0, step, hit, tolerance) ||
+	!boolean_same_rim_hit(line, step, 0.0, hit, tolerance) ||
+	boolean_same_rim_hit(line, 0.0, line.Domain().Mid(), hit, tolerance))
+	return 1;
+
+    // Conversely, equal endpoints and a short parameter interval
+    // cannot establish identity if the rim leaves the hit and returns.
+    ON_NurbsCurve bend(2, false, 3, 3);
+    if (!bend.MakeClampedUniformKnotVector(tolerance / 2.0) ||
+	!bend.SetCV(0, hit) || !bend.SetCV(1, ON_3dPoint(1.0, 0.0, 0.0)) ||
+	!bend.SetCV(2, hit) || !bend.IsValid() ||
+	boolean_same_rim_hit(bend, bend.Domain().Min(), bend.Domain().Max(), hit, tolerance))
+	return 1;
+    return 0;
+}
+
+
+static int
 check_section_joint()
 {
     // Both ends lie at the joint. Only the short end intervals are
@@ -2295,6 +2321,7 @@ main(int, char *argv[])
     failures += check_section_speed();
     failures += check_short_nurbs_section();
     failures += check_section_overlap_end();
+    failures += check_rim_hit();
     failures += check_section_joint();
     failures += check_section_partition();
     failures += check_cap_chart();

@@ -3637,18 +3637,19 @@ is_point_inside_trimmed_face(const ON_2dPoint &pt, const TrimmedFace *tface);
 
 static bool
 intersection_point_matches_boundary_endpoint(
+    const ON_SimpleArray<ON_Curve *> &boundary,
     const IntersectPoint &intersection_point,
     const BooleanBoundaryEndpointHit &endpoint,
     double intersection_tolerance,
     double curve_parameter_tolerance)
 {
-    return intersection_point.m_loop_seg == endpoint.m_boundary_curve_index &&
-	std::fabs(intersection_point.m_seg_t - endpoint.m_boundary_parameter) <=
-	intersection_tolerance &&
+    const int index = endpoint.m_boundary_curve_index;
+    return intersection_point.m_loop_seg == index &&
 	std::fabs(intersection_point.m_curve_t - endpoint.m_curve_parameter) <=
 	curve_parameter_tolerance &&
-	intersection_point.m_pt.DistanceTo(endpoint.m_point) <=
-	intersection_tolerance;
+	intersection_point.m_pt.DistanceTo(endpoint.m_point) <= intersection_tolerance &&
+	boolean_same_rim_hit(*boundary[index], intersection_point.m_seg_t,
+	    endpoint.m_boundary_parameter, endpoint.m_point, intersection_tolerance);
 }
 
 
@@ -3893,7 +3894,7 @@ append_certified_open_curve_endpoint_hits(
 	for (int point_index = 0; point_index < intersection_points.Count();
 	     ++point_index)
 	{
-	    if (intersection_point_matches_boundary_endpoint(
+	    if (intersection_point_matches_boundary_endpoint(orig_face->m_outerloop,
 		intersection_points[point_index], endpoints[endpoint_index],
 		intersection_tolerance, curve_parameter_tolerance))
 	    {
