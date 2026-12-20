@@ -2803,20 +2803,6 @@ struct BooleanBoundarySection {
 	return false;
     }
 
-    // Either the existing rim or the new section can be the line
-    // shared by two planes. In both cases the other curve may cross
-    // it at an angle too shallow to localize by proximity.
-    bool planar_crossing(int index, const ON_Curve &section, const ON_Curve &rim) const
-    {
-	if (section.Degree() == 1 && rim.Degree() > 1)
-	    return face.IsPlanar() && peer.IsPlanar();
-	if (rim.Degree() != 1 || section.Degree() <= 1)
-	    return false;
-	const ON_BrepTrim *mate = outer_mate(index);
-	return mate && mate->Edge()->Degree() == 1 && face.IsPlanar() &&
-	    mate->Face()->IsPlanar();
-    }
-
     enum class BoundaryMatch { None, WholeEdge, SharedSupport };
 
     // The model edge may have been fitted on a previous operation.
@@ -2954,13 +2940,7 @@ get_curve_intervals_inside_or_on_face(
 	for (int j = 0; j < face_loops[i].Count(); ++j) {
 	    const int event_start = ccx_events.Count();
 	    const ON_Curve *boundary = face_loops[i][j];
-	    // On refinement use the isolated root when the spline
-	    // controls prove a unique crossing on the finite line.
-	    const bool crossing = boolean_ssi_tolerance < INTERSECTION_TOL &&
-		section && i == 0 && boundary && curve2D &&
-		section->planar_crossing(j, *curve2D, *boundary);
-	    intersect_boolean_curves(curve2D, boundary, ccx_events, isect_tol,
-		crossing ? BooleanEndpointMode::Crossing : BooleanEndpointMode::Ignore);
+	    intersect_boolean_curves(curve2D, boundary, ccx_events, isect_tol);
 	    if (boolean_ssi_tolerance < INTERSECTION_TOL && ccx_events.Count() == event_start + 1 &&
 		boolean_spurious_line_hit(*curve2D, *boundary, ccx_events[event_start], isect_tol))
 		ccx_events.SetCount(event_start);

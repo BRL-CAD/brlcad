@@ -27,7 +27,7 @@
 
 // Only arrangements can identify shared or projected vertices.
 // During clipping a crossing must lie inside the two curves.
-enum class BooleanEndpointMode { Ignore, Crossing, Shared, Project };
+enum class BooleanEndpointMode { Ignore, Shared, Project };
 
 
 // The tolerance bands of two straight trims can overlap far from the
@@ -81,8 +81,8 @@ boolean_bracketed_crossing(const ON_NurbsCurve &curve, const ON_Line &line,
 }
 
 
-// A straight cut can also support a spline at a clamped endpoint or
-// an interpolated interior knot. Controls strictly on one side away
+// The controls can certify a unique proper crossing, or support at
+// a clamped endpoint or interpolated interior knot. Strict sides away
 // from the contact rule out any further roots.
 static bool
 boolean_isolated_line_hit(const ON_Curve &cut, const ON_Curve &boundary,
@@ -102,16 +102,15 @@ boolean_isolated_line_hit(const ON_Curve &cut, const ON_Curve &boundary,
     const ON_NurbsCurve *curve = ON_NurbsCurve::Cast(&boundary);
     if (!curve) {
 	const ON_PolyCurve *poly = ON_PolyCurve::Cast(&boundary);
-	if ((!polyline && (!poly || poly->Count() < 2)) || boundary.GetNurbForm(joined) != 1)
+	if ((!polyline && (!poly || poly->Count() < 1)) || boundary.GetNurbForm(joined) != 1)
 	    return false;
 	curve = &joined;
     }
-    const bool can_cross = endpoints == BooleanEndpointMode::Crossing &&
-	curve != &joined && curve->SpanCount() == 1 &&
+    // A unique proper crossing does not depend on endpoint ownership.
+    // Resolve it before a proximity event can move a shared corner.
+    const bool can_cross = curve->SpanCount() == 1 &&
 	cut.Dimension() == 2 && boundary.Dimension() == 2;
-    const int knot_controls = 2 * curve->Degree() + 1;
-    if ((!polyline && curve->Degree() < 2) || !curve->IsClamped() ||
-	(endpoints == BooleanEndpointMode::Ignore && curve->CVCount() < knot_controls))
+    if ((!polyline && curve->Degree() < 2) || !curve->IsClamped())
 	return false;
 
     // A degree-one rational segment is straight, but its
@@ -176,12 +175,12 @@ boolean_isolated_line_hit(const ON_Curve &cut, const ON_Curve &boundary,
 	boundary_parameter = boolean_bracketed_crossing(*curve, line, normal, side);
     } else if (endpoint) {
 	// A whole span of controls on the line would allow overlap.
-	if (endpoints == BooleanEndpointMode::Ignore || endpoints == BooleanEndpointMode::Crossing ||
-	    count > curve->Degree())
+	if (endpoints == BooleanEndpointMode::Ignore || count > curve->Degree())
 	    return false;
 	boundary_parameter = first == 0 ? curve->Domain().Min() : curve->Domain().Max();
     } else {
 	constexpr int tangent_controls = 3; // Contact and one neighbour on each side.
+	const int knot_controls = 2 * curve->Degree() + 1;
 	if (count != tangent_controls || curve->CVCount() < knot_controls)
 	    return false;
 	const int center = first + 1;
@@ -244,10 +243,8 @@ boolean_corner_crossings(const ON_Curve &boundary, const ON_Curve &incoming,
 	return false;
 
     double s, t, u, v;
-    if (!boolean_isolated_line_hit(incoming, boundary, tolerance, s, t,
-	    BooleanEndpointMode::Crossing) ||
-	!boolean_isolated_line_hit(outgoing, boundary, tolerance, u, v,
-	    BooleanEndpointMode::Crossing))
+    if (!boolean_isolated_line_hit(incoming, boundary, tolerance, s, t) ||
+	!boolean_isolated_line_hit(outgoing, boundary, tolerance, u, v))
 	return false;
 
     const double first = ON_CrossProduct(incoming.TangentAt(s), boundary.TangentAt(t)).z;

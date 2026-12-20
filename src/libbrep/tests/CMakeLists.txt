@@ -167,6 +167,10 @@ endforeach()
 # transverse chart must retain their common generator in both subtractions.
 add_brep_boolean_binary_fixture(parallel_profiles --max-trim-gap 0.0001)
 
+# A tolerant crossing moves the cylinder trim off an exact planar cap.
+# Resolve the shared corner before a later cut can create a false sliver.
+add_brep_boolean_binary_fixture(precise_crossings --require-faces 6 --max-trim-gap 0.0000001)
+
 # The supports differ by less than the intersection tolerance but have
 # no common point. Retain both the separation proof and the local side.
 add_brep_boolean_binary_fixture(nested_supports --require-faces 11 --max-trim-gap 0.0001)
@@ -5013,6 +5017,7 @@ cmakefiles(
   brep_boolean_retained_fit.g
   brep_boolean_rim_lens.g
   brep_boolean_parallel_profiles.g
+  brep_boolean_precise_crossings.g
   brep_boolean_nested_supports.g
   brep_boolean_nested_spheroids.asc
   plate_mode_samples.g

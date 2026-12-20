@@ -536,28 +536,45 @@ check_shallow_crossing()
 
     const ON_3dPoint hit(middle, 0.0, 0.0);
     double t, u;
-    const auto crossing = [&](const ON_LineCurve &line) {
-	return boolean_isolated_line_hit(line, arc, INTERSECTION_TOL,
-	    t, u, BooleanEndpointMode::Crossing);
+    const auto crossing = [&](const ON_LineCurve &line, const ON_Curve &boundary) {
+	return boolean_isolated_line_hit(line, boundary, INTERSECTION_TOL, t, u);
     };
     // A hit on the infinite extension is outside the finite cut.
     const ON_LineCurve short_cut(ON_2dPoint(0.0, 0.0), ON_2dPoint(middle * 0.5, 0.0));
-    if (crossing(short_cut))
-	return 1;
-    for (bool reverse : {false, true}) {
-	if ((reverse && !arc.Reverse()) ||
-	    !crossing(cut) ||
-	    arc.PointAt(u).DistanceTo(hit) > ON_ZERO_TOLERANCE ||
-	    cut.PointAt(t).DistanceTo(hit) > ON_ZERO_TOLERANCE)
+    // Ruled sections can be quartics, and the splitter wraps even
+    // a single section in a polycurve. Both must keep the same root.
+    for (int degree : {2, 4}) {
+	ON_NurbsCurve section(arc);
+	if (section.Degree() < degree && !section.IncreaseDegree(degree))
 	    return 1;
+	for (bool reverse : {false, true}) {
+	    if (reverse && !section.Reverse())
+		return 1;
+	    ON_PolyCurve linked;
+	    const ON_Interval linked_domain(-FIRST_SUBDIVISION, SECOND_SUBDIVISION);
+	    if (!linked.Append(section.DuplicateCurve()) ||
+		!linked.SetDomain(linked_domain.Min(), linked_domain.Max()))
+		return 1;
+	    const ON_Curve *boundaries[] = {&section, &linked};
+	    for (const auto *boundary : boundaries) {
+		if (crossing(short_cut, *boundary))
+		    return 1;
+		for (bool reverse_cut : {false, true}) {
+		    if ((reverse_cut && !cut.Reverse()) || !crossing(cut, *boundary) ||
+			boundary->PointAt(u).DistanceTo(hit) > ON_ZERO_TOLERANCE ||
+			cut.PointAt(t).DistanceTo(hit) > ON_ZERO_TOLERANCE)
+			return 1;
+		}
+	    }
+	}
     }
     // An endpoint inside the overlap band and two crossings both
     // require the ordinary intersection events.
-    if (!arc.SetCV(2, ON_3dPoint(0.0, -0.5 * INTERSECTION_TOL, 0.0)) ||
-	crossing(cut) ||
-	!arc.SetCV(2, ON_3dPoint(0.0, gap, 0.0)) ||
-	!arc.SetCV(0, ON_3dPoint(LOOP_LENGTH, gap, 0.0)) ||
-	crossing(cut))
+    if (!arc.SetCV(2, ON_3dPoint(LOOP_LENGTH, 0.5 * INTERSECTION_TOL, 0.0)) ||
+	crossing(cut, arc) ||
+	!arc.SetCV(0, ON_3dPoint(0.0, gap, 0.0)) ||
+	!arc.SetCV(2, ON_3dPoint(LOOP_LENGTH, gap, 0.0)) ||
+	crossing(cut, arc))
 	return 1;
     return 0;
 }

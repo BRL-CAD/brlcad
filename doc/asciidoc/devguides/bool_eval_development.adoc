@@ -1044,6 +1044,14 @@ The shortcut retains endpoint proximity contacts, including an endpoint near the
 Shared arcs, uncertain signs, multiple roots, and unsupported representations continue through the existing subdivision path.
 A tighter tolerance can therefore exceed the shortcut's certification precision and still reach the general solver.
 
+A straight trim crossing a positive-weight, single-span Bezier curve admits a simpler certificate.
+One sign change in the signed distances of its controls proves a unique crossing of the supporting line.
+Bracket that root to parameter resolution, then verify that it lies inside the finite trim.
+Use this certificate during the first clipping pass, including parameter-preserving polycurve wrappers.
+A proximity event can otherwise displace the clipped endpoint; subsequent boundary repair may correct the model curve while leaving the other surface's trim within tolerance of the old endpoint.
+The two traces then represent slightly different boundaries, and a later exact cut can turn the difference into a false sliver or invalid seam.
+Keep endpoint contacts, shared spans and uncertain crossings on the ordinary intersection path.
+
 For parallel extrusions, compare the profiles in a common transverse chart near the origin.
 Projection onto a model-space plane leaves its normal coordinate large, even though that coordinate is irrelevant to the profile intersection.
 Rational controls can then round to different apparent planes and the curve query can miss a real crossing.
