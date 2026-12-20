@@ -71,22 +71,28 @@ function(record_trace directory database component call faces result)
   set(${result} "${log}" PARENT_SCOPE)
 endfunction()
 
-# These cuts converge on one source-edge root but can retain distinct
-# fitted ends. Follow the anonymous bridge back to both peer sections.
+# These cuts converge on one source-edge root. Synchronizing their
+# different representations avoids constructing a gap connector.
 record_trace("${work}/profile" "${PROFILE_DB}" failure.r last 5 profile)
-file(GLOB connector_tables "${work}/profile/*.dplot.connectors.csv")
-set(connectors "")
-foreach(table IN LISTS connector_tables)
-  file(READ "${table}" rows)
-  string(APPEND connectors "${rows}")
-endforeach()
-if(NOT connectors MATCHES "\ngreedy_(join|close),[0-9]+,[0-9]+,[0-9]+,[0-9]+,[0-9]+,[0-9]+,[1-9][0-9]*,")
-  message(FATAL_ERROR "Missing source edge for a gap connector in ${profile}.connectors.csv")
-endif()
 file(READ "${profile}.crossings.csv" representations)
 if(NOT representations MATCHES "model_a,model_degree_a,model_spans_a,trace_a," OR
     NOT representations MATCHES ",ON_NurbsCurve,3,[1-9][0-9]*,")
   message(FATAL_ERROR "Missing fitted curve representation in ${profile}.crossings.csv")
+endif()
+file(STRINGS "${profile}.crossings.csv" header LIMIT_COUNT 1)
+string(REPLACE "," ";" columns "${header}")
+list(FIND columns edge source_edge_column)
+file(STRINGS "${profile}.crossings.csv" joins REGEX ",joined,-1$")
+set(identified_root FALSE)
+foreach(row IN LISTS joins)
+  string(REPLACE "," ";" fields "${row}")
+  list(GET fields ${source_edge_column} source_edge)
+  if(source_edge GREATER_EQUAL 0)
+    set(identified_root TRUE)
+  endif()
+endforeach()
+if(NOT identified_root)
+  message(FATAL_ERROR "Missing source edge for a synchronized root in ${profile}.crossings.csv")
 endif()
 
 # A circular bite has a shared rim followed by an interior cut.

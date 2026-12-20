@@ -13,6 +13,7 @@ changes made.  See document footer for additional details.
 --- 202X-XX-XX  Release 7.48.0                                     ---
 ----------------------------------------------------------------------
 
+* fixed B-Rep section endpoints at mixed curve junctions - Cliff Yapp
 * saved Boolean stage geometry with its topology trace - Cliff Yapp
 * preserved inherited B-Rep rims beside new section cuts - Cliff Yapp
 * fixed B-Rep trim lifts with nearly coincident samples - Cliff Yapp

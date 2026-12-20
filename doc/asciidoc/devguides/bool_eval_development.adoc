@@ -1152,6 +1152,10 @@ This preservation does not authorize a new displacement or a partial interval wi
 When optional pushup fails, complete support and trim identity can still authorize retention of an existing whole model edge.
 Keep this certificate independent of reconstructing a replacement curve.
 When a cut shortens one use of a curved input rim, propagate its verified subdivision to the retained use on the adjacent face before assembly.
+The two sections meeting at that corner can have different representations.
+A degree-one NURBS has a straight end span, while a cubic needs the bounded local knot insertion and lift checks before changing its endpoint.
+Select the update separately for each curve after their roots agree on the input edge.
+A gap below the ordinary intersection tolerance can still require this synchronization at a refined common root.
 Two curved borders with nearly coincident endpoints can still bound a real lens.
 Stitching their whole curves first can consume that face and leave a closed result with displaced trims.
 Straight overlaps retain their reciprocal endpoint matching and conditional partition recovery.

@@ -32415,9 +32415,9 @@ static bool
 find_boolean_trim_lift_parameter(const ON_BrepTrim &, const ON_3dPoint &, double, double &);
 
 
-// Only change a straight end span. Moving a NURBS end control point
-// can move the curve far from the junction. The opposite trace may
-// already lie within the intersection error of the refined endpoint.
+// Only move a piecewise-linear end span directly. Higher-degree
+// NURBS poles need a bounded local fit. The opposite trace may already
+// lie within the intersection error of the refined endpoint.
 static const char *
 set_section_end(SharedSSICurve &cut, int end, int side, const ON_3dPoint &point,
     const ON_3dPoint &uv, const ON_SimpleArray<TrimmedFace *> &faces)
@@ -32426,7 +32426,9 @@ set_section_end(SharedSSICurve &cut, int end, int side, const ON_3dPoint &point,
 	const double t = curve.Domain()[end];
 	if (curve.PointAt(t).DistanceTo(target) <= ON_ZERO_TOLERANCE)
 	    return true;
-	if (!ON_PolylineCurve::Cast(&curve) && !ON_LineCurve::Cast(&curve))
+	const auto *spline = ON_NurbsCurve::Cast(&curve);
+	if (!ON_PolylineCurve::Cast(&curve) && !ON_LineCurve::Cast(&curve) &&
+	    (!spline || spline->Degree() != 1))
 	    return false;
 	const ON_3dVector tangent = curve.TangentAt(t);
 	return (end ? curve.SetEndPoint(target) : curve.SetStartPoint(target)) &&
@@ -32770,13 +32772,13 @@ resolve_section_crossings(ON_ClassArray<SharedSSICurve> &sections,
 	    continue;
 	}
 
-	// Only a refined cut with a gap larger than ordinary section
-	// error warrants changing a fitted end. Keep the original
-	// representation for either curve unless both fits succeed.
-	const bool fitted = boolean_ssi_tolerance < INTERSECTION_TOL &&
-	    gap.Length() > INTERSECTION_TOL && ON_NurbsCurve::Cast(first.m_curve) &&
-	    ON_NurbsCurve::Cast(second.m_curve);
+	// Both crossings identify the same input-edge root. Select the
+	// update for each representation: a linear/cubic pair needs
+	// different methods even when its initial gap is small.
 	const auto update = [&](SharedSSICurve &section, int end) {
+	    const auto *spline = ON_NurbsCurve::Cast(section.m_curve);
+	    const bool fitted = boolean_ssi_tolerance < INTERSECTION_TOL &&
+		spline && spline->Degree() >= 2;
 	    return fitted ? fit_section_end(section, end, side, point, uv, *edge, limit, faces) :
 		set_section_end(section, end, side, point, uv, faces);
 	};

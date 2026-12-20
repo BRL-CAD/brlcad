@@ -166,7 +166,8 @@ endforeach()
 
 # A circular profile crosses a shortened elliptical extrusion. A local
 # transverse chart must retain their common generator in both subtractions.
-add_brep_boolean_binary_fixture(parallel_profiles --max-trim-gap 0.0001)
+# Synchronize both representations at their shared input-edge root.
+add_brep_boolean_binary_fixture(parallel_profiles --max-trim-gap 0.00003)
 
 # A tolerant crossing moves the cylinder trim off an exact planar cap.
 # Resolve the shared corner before a later cut can create a false sliver.
