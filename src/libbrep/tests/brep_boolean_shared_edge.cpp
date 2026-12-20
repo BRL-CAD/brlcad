@@ -1401,7 +1401,8 @@ check_short_nurbs_section()
     // Splitting at the first creates an end knot beside the second.
     const ON_Interval spans[] = {
 	ON_Interval(0.0, tail), ON_Interval(1.0 - tail, 1.0),
-	ON_Interval(0.5, 0.5 + tail), ON_Interval(tail, 1.0 - tail)
+	ON_Interval(0.5, 0.5 + tail), ON_Interval(tail, 1.0 - tail),
+	ON_Interval(tail, 1.0), ON_Interval(0.0, 1.0 - tail)
     };
     const int order = 5;
     // The trim advances linearly in U. Scale its plane so each
@@ -1423,14 +1424,15 @@ check_short_nurbs_section()
 	}
 	for (const ON_Interval &span : spans) {
 	    try {
-		// On the long interval both hits can snap to end knots,
-		// yielding a valid but overlong spline.
+		// Both pieces must agree on the split. Even when the
+		// short piece is correct the longer one can snap back.
 		std::unique_ptr<ON_Curve> part;
-		if (span.Length() > tail)
+		if (dimension == 2)
+		    part.reset(boolean_arrangement_interval(&curve, span, &plane, INTERSECTION_TOL));
+		else if (span.Length() > tail)
 		    part.reset(boolean_section_interval(&curve, span.Min(), span.Max(), ON_ZERO_TOLERANCE));
-		else if (dimension == 2 || span.Includes(curve.Domain().Mid()))
-		    part.reset(boolean_arrangement_interval(&curve, span,
-			dimension == 2 ? &plane : nullptr, INTERSECTION_TOL));
+		else if (span.Includes(curve.Domain().Mid()))
+		    part.reset(boolean_arrangement_interval(&curve, span, nullptr, INTERSECTION_TOL));
 		else
 		    part.reset(boolean_resolved_interval(&curve, span, false));
 		if (!part || !part->IsValid() || part->Dimension() != dimension ||

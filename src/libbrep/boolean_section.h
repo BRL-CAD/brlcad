@@ -402,9 +402,9 @@ boolean_resolved_interval(const ON_Curve *curve, const ON_Interval &part,
 }
 
 
-// Split may snap a boundary hit to the end knot. Retain the
-// original spline there only when the two nodes resolve a chord
-// longer than the local arc tolerance on the supporting surface.
+// Both sides of a split must agree on the hit. When a short end
+// resolves on the surface, snapping the complementary piece back
+// to the end knot can reopen an otherwise closed loop.
 inline ON_Curve *
 boolean_arrangement_interval(const ON_Curve *curve, const ON_Interval &span,
     const ON_Surface *surface, double arc_tolerance)
@@ -412,12 +412,18 @@ boolean_arrangement_interval(const ON_Curve *curve, const ON_Interval &span,
     const ON_Interval domain = curve->Domain();
     if (span.Min() - domain.Min() <= ON_SQRT_EPSILON ||
 	domain.Max() - span.Max() <= ON_SQRT_EPSILON) {
-	if (surface && span.IsIncreasing() && span.Length() < ON_SQRT_EPSILON &&
-	    domain.Includes(span) && ON_NurbsCurve::Cast(curve) &&
-	    (EQUAL(span.Min(), domain.Min()) || EQUAL(span.Max(), domain.Max())) &&
-	    !boolean_section_parameters_close(*curve, surface, span.Min(), span.Max(),
-		ON_SQRT_EPSILON, arc_tolerance))
-	    return boolean_trim_exact_domain(*curve, span);
+	if (surface && span.IsIncreasing() && domain.Includes(span) && ON_NurbsCurve::Cast(curve)) {
+	    const auto resolved = [&](double a, double b) {
+		return b > a && b - a < ON_SQRT_EPSILON &&
+		    !boolean_section_parameters_close(*curve, surface, a, b,
+			ON_SQRT_EPSILON, arc_tolerance);
+	    };
+	    const bool preserve = span.Length() < ON_SQRT_EPSILON ?
+		resolved(span.Min(), span.Max()) :
+		resolved(domain.Min(), span.Min()) || resolved(span.Max(), domain.Max());
+	    if (preserve)
+		return boolean_trim_exact_domain(*curve, span);
+	}
 	return boolean_section_interval(curve, span.Min(), span.Max());
     }
     // For two interior nodes the first split can create an end knot
