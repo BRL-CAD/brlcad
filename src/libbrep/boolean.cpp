@@ -13389,15 +13389,32 @@ arrangement_curves_have_certified_model_coincidence(
 static int
 arrangement_segment_coincidence_orientation(const CurveSegment &first,
     const CurveSegment &second,
-    const std::vector<BooleanOverlapSpan> &spans)
+    const std::vector<BooleanOverlapSpan> &spans,
+    size_t first_edge, size_t second_edge)
 {
     const int node_orientation = arrangement_segment_node_orientation(first,
 	second);
     if (node_orientation == 0) {
 	return 0;
     }
-    if (arrangement_segments_share_overlap_span(first, second, spans)) {
+    const auto decision = [&](const char *method, double tolerance) {
+	DebugPlot *plot = DebugPlot::current;
+	if (plot && plot->coincidence) {
+	    plot->coincidence << plot->loop_count << ',' << boolean_failure_face_index
+		<< ',' << boolean_failure_peer_face_index << ',' << first_edge << ',' << second_edge
+		<< ',' << first.from.source_loop << ',' << first.from.loop_index
+		<< ',' << first.from.curve_t << ',' << first.to.loop_index << ',' << first.to.curve_t
+		<< ',' << first.from.node_id << ',' << first.to.node_id
+		<< ',' << second.from.source_loop << ',' << second.from.loop_index
+		<< ',' << second.from.curve_t << ',' << second.to.loop_index << ',' << second.to.curve_t
+		<< ',' << second.from.node_id << ',' << second.to.node_id
+		<< ',' << node_orientation << ',' << method << ',' << tolerance << '\n';
+	    plot->coincidence.flush();
+	}
 	return node_orientation;
+    };
+    if (arrangement_segments_share_overlap_span(first, second, spans)) {
+	return decision("overlap_span", 0.0);
     }
 
     std::unique_ptr<ON_Curve> first_curve;
@@ -13423,13 +13440,13 @@ arrangement_segment_coincidence_orientation(const CurveSegment &first,
     if (ON_CurvesAreEquivalent(first_curve.get(), second_curve.get(),
 	tolerance, node_orientation < 0))
     {
-	return node_orientation;
+	return decision("uv_equivalent", tolerance);
     }
     if (first.from.source_loop != second.from.source_loop &&
 	arrangement_curves_have_certified_model_coincidence(first.tolerance.surface,
 	    *first_curve, second.tolerance.surface, *second_curve, node_orientation))
     {
-	return node_orientation;
+	return decision("model_locus", arrangement_coincidence_tolerance());
     }
 
     ON_SimpleArray<ON_X_EVENT> events;
@@ -13441,7 +13458,7 @@ arrangement_segment_coincidence_orientation(const CurveSegment &first,
 		std::max(minimum, first.tolerance.curve_parameter),
 		std::max(minimum, second.tolerance.curve_parameter)))
 	{
-	    return node_orientation;
+	    return decision("curve_overlap", tolerance);
 	}
     }
     if (DEBUG_BREP_BOOLEAN) {
@@ -13597,7 +13614,7 @@ public:
 	    {
 		if (arrangement_segment_coincidence_orientation(
 			edges[first_edge].segment, edges[second_edge].segment,
-			spans) == 0)
+			spans, first_edge, second_edge) == 0)
 		{
 		    continue;
 		}
@@ -17766,6 +17783,7 @@ loop_boolean_impl(
     const auto trace = [&](const char *state) {
 	if (DebugPlot::current) {
 	    plot_trim_events(*DebugPlot::current, loop1, loop2, tolerance, trim_events);
+	    DebugPlot::current->LoopSnapshot(loop1, loop2, tolerance.surface);
 	    plot_boolean_arrangement(arrangement, omitted, op, tolerance, state);
 	}
     };

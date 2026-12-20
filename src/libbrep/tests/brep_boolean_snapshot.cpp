@@ -23,6 +23,7 @@
 #include <sstream>
 #include <stdexcept>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "bu/app.h"
@@ -72,17 +73,47 @@ number(const Row &row, const std::string &name)
     return value;
 }
 
+std::vector<Row>
+read_rows(const char *path)
+{
+    std::ifstream input(path);
+    std::string line;
+    if (!std::getline(input, line))
+	throw std::runtime_error("Cannot read snapshot provenance");
+    const auto columns = fields(line);
+    std::vector<Row> rows;
+    while (std::getline(input, line)) {
+	const auto values = fields(line);
+	if (values.size() != columns.size())
+	    throw std::runtime_error("Incomplete snapshot provenance row");
+	Row row;
+	for (size_t i = 0; i < columns.size(); ++i)
+	    if (!row.emplace(columns[i], values[i]).second)
+		throw std::runtime_error("Repeated snapshot provenance column");
+	rows.push_back(std::move(row));
+    }
+    if (!input.eof())
+	throw std::runtime_error("Error reading snapshot provenance");
+    return rows;
+}
+
+void
+check_position(const ON_3dPoint &recorded, const ON_3dPoint &point)
+{
+    // Re-evaluation after reading the archive may round independently.
+    constexpr double ROUNDTRIP_ULPS = 64.0;
+    const double scale = std::max({1.0, std::fabs(point.x), std::fabs(point.y), std::fabs(point.z)});
+    if (!point.IsValid() || recorded.DistanceTo(point) > ROUNDTRIP_ULPS * ON_EPSILON * scale)
+	throw std::runtime_error("Snapshot position differs");
+}
+
 void
 check_point(const Row &row, const std::string &prefix, int end, const ON_3dPoint &point)
 {
     const std::string suffix = std::to_string(end);
     const ON_3dPoint recorded(number(row, prefix + "x" + suffix),
 	number(row, prefix + "y" + suffix), number(row, prefix + "z" + suffix));
-    // Re-evaluation after reading the archive may round independently.
-    constexpr double ROUNDTRIP_ULPS = 64.0;
-    const double scale = std::max({1.0, std::fabs(point.x), std::fabs(point.y), std::fabs(point.z)});
-    if (!point.IsValid() || recorded.DistanceTo(point) > ROUNDTRIP_ULPS * ON_EPSILON * scale)
-	throw std::runtime_error("Snapshot position differs at " + prefix + suffix);
+    check_position(recorded, point);
 }
 
 void
@@ -98,19 +129,8 @@ check_snapshot(const char *geometry_path, const char *provenance_path)
     if (!brep.Read(archive))
 	throw std::runtime_error("Cannot decode snapshot geometry");
 
-    std::ifstream provenance(provenance_path);
-    std::string line;
-    if (!std::getline(provenance, line))
-	throw std::runtime_error("Cannot read snapshot provenance");
-    const auto columns = fields(line);
     std::vector<bool> recorded(brep.m_T.Count(), false);
-    while (std::getline(provenance, line)) {
-	const auto values = fields(line);
-	if (values.size() != columns.size())
-	    throw std::runtime_error("Incomplete snapshot provenance row");
-	Row row;
-	for (size_t i = 0; i < columns.size(); ++i)
-	    row.emplace(columns[i], values[i]);
+    for (const auto &row : read_rows(provenance_path)) {
 	const int index = integer(row, "trim");
 	if (index < 0 || index >= brep.m_T.Count() || recorded[index])
 	    throw std::runtime_error("Invalid or repeated trim index");
@@ -141,11 +161,66 @@ check_snapshot(const char *geometry_path, const char *provenance_path)
 	    (void)number(row, span);
 	recorded[index] = true;
     }
-    if (!provenance.eof())
-	throw std::runtime_error("Error reading snapshot provenance");
     for (int i = 0; i < brep.m_T.Count(); ++i)
 	if (brep.m_T[i].m_trim_index >= 0 && brep.m_T[i].m_ei >= 0 && !recorded[i])
 	    throw std::runtime_error("Snapshot trim has no provenance record");
+}
+
+void
+check_loop_snapshot(const char *geometry_path, const char *provenance_path, int loop)
+{
+    ONX_Model model;
+    if (!model.Read(geometry_path))
+	throw std::runtime_error("Cannot decode loop snapshot");
+    std::map<std::string, const ON_Curve *> curves;
+    ONX_ModelComponentIterator iterator(model, ON_ModelComponent::Type::ModelGeometry);
+    for (auto *entry = iterator.FirstComponent(); entry; entry = iterator.NextComponent()) {
+	const auto *component = ON_ModelGeometryComponent::Cast(entry);
+	const auto *attributes = component ? component->Attributes(nullptr) : nullptr;
+	const auto *geometry = component ? component->Geometry(nullptr) : nullptr;
+	if (!attributes || !geometry || !geometry->IsValid())
+	    throw std::runtime_error("Invalid loop snapshot object");
+	ON_wString crc;
+	if (!attributes->GetUserString(L"geometry_crc", crc) ||
+	    ON_String(crc) != std::to_string(geometry->DataCRC(0)).c_str())
+	    throw std::runtime_error("Loop snapshot geometry changed during serialization");
+	const ON_String name(attributes->Name());
+	if (ON_Surface::Cast(geometry)) {
+	    if (name != "surface")
+		throw std::runtime_error("Unknown loop snapshot surface");
+	    continue;
+	}
+	const auto *curve = ON_Curve::Cast(geometry);
+	if (!curve || !curves.emplace(name.Array(), curve).second)
+	    throw std::runtime_error("Invalid or repeated loop snapshot curve");
+    }
+    size_t recorded = 0;
+    for (const auto &row : read_rows(provenance_path)) {
+	if (integer(row, "loop") != loop || row.at("kind") != "input")
+	    continue;
+	const int side = integer(row, "side");
+	if (side != 1 && side != 2)
+	    throw std::runtime_error("Invalid loop snapshot side");
+	const std::string name = std::string(side == 1 ? "first_" : "second_") +
+	    std::to_string(integer(row, "curve"));
+	const auto found = curves.find(name);
+	if (found == curves.end())
+	    throw std::runtime_error("Loop input has no native curve");
+	const ON_Curve &curve = *found->second;
+	if (!EQUAL(curve.Domain()[0], number(row, "t0")) ||
+	    !EQUAL(curve.Domain()[1], number(row, "t1")))
+	    throw std::runtime_error("Loop snapshot domain differs");
+	for (int end : {0, 1}) {
+	    const std::string suffix = std::to_string(end);
+	    const ON_3dPoint recorded_point(number(row, "u" + suffix),
+		number(row, "v" + suffix), 0.0);
+	    check_position(recorded_point, curve.PointAt(curve.Domain()[end]));
+	}
+	curves.erase(found);
+	++recorded;
+    }
+    if (recorded == 0 || !curves.empty())
+	throw std::runtime_error("Loop snapshot has unrecorded native curves");
 }
 
 }
@@ -154,14 +229,22 @@ int
 main(int argc, char **argv)
 {
     bu_setprogname(argv[0]);
-    if (argc != 3) {
-	bu_log("Usage: %s stage.brep stage.brep.csv\n", argv[0]);
+    const bool loop_snapshot = argc == 5 && std::string(argv[1]) == "--loop";
+    if (argc != 3 && !loop_snapshot) {
+	bu_log("Usage: %s stage.brep stage.brep.csv\n"
+	    "       %s --loop loop.3dm trace.trims.csv loop_index\n", argv[0], argv[0]);
 	return 1;
     }
+    const char *geometry_path = argv[loop_snapshot ? 2 : 1];
     try {
-	check_snapshot(argv[1], argv[2]);
+	if (loop_snapshot) {
+	    const Row index = {{"loop", argv[4]}};
+	    check_loop_snapshot(argv[2], argv[3], integer(index, "loop"));
+	} else {
+	    check_snapshot(argv[1], argv[2]);
+	}
     } catch (const std::exception &error) {
-	bu_log("Snapshot %s: %s\n", argv[1], error.what());
+	bu_log("Snapshot %s: %s\n", geometry_path, error.what());
 	return 1;
     }
     return 0;

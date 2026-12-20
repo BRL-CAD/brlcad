@@ -139,6 +139,9 @@ BooleanPlotScope::BooleanPlotScope(const ON_Brep *a, const ON_Brep *b, int opera
     csv(plot->trims, "trims",
 	"loop,event,kind,accepted,side,curve,source_trim,section,t0,t1,u0,v0,u1,v1,"
 	"point_tolerance,parameter_tolerance,arc_tolerance");
+    csv(plot->coincidence, "coincidence",
+	"loop,face,peer,edge_a,edge_b,source_a,curve_a,t0_a,end_curve_a,t1_a,node0_a,node1_a,"
+	"source_b,curve_b,t0_b,end_curve_b,t1_b,node0_b,node1_b,orientation,method,tolerance");
     csv(plot->sections, "sections",
 	"stage,face,peer,section,source_trim,group,loop,curve,x0,y0,z0,x1,y1,z1");
     csv(plot->splits, "splits",
@@ -202,6 +205,7 @@ BooleanPlotScope::~BooleanPlotScope()
 	finish(plot->sections, "section trace");
 	finish(plot->splits, "split trace");
 	finish(plot->trims, "trim trace");
+	finish(plot->coincidence, "coincidence trace");
 	finish(plot->pairs, "face pairs");
 	finish(plot->loops, "loop trace");
 	plot->WriteLog();
@@ -309,6 +313,38 @@ DebugPlot::BrepSnapshot(const char *stage, const ON_Brep &brep)
 	return {};
     }
     return topology;
+}
+
+
+void
+DebugPlot::LoopSnapshot(const ON_CurveArray &first, const ON_CurveArray &second,
+    const ON_Surface *surface)
+{
+    if (!save_breps)
+	return;
+
+    // Samples can hide a narrow lens between different splines. Keep
+    // the native curves in their UV coordinates, with their surface.
+    ONX_Model model;
+    const auto append = [&](const ON_Geometry *geometry, const std::string &name) {
+	ON_3dmObjectAttributes attributes;
+	attributes.SetName(ON_wString(name.c_str()), true);
+	if (!attributes.SetUserString(L"geometry_crc",
+		ON_wString(std::to_string(geometry->DataCRC(0)).c_str())))
+	    return false;
+	return !model.AddModelGeometryComponent(geometry, &attributes, true).IsEmpty();
+    };
+    bool complete = !surface || append(surface, "surface");
+    for (const auto *loop : {&first, &second}) {
+	for (int i = 0; i < loop->Count(); ++i) {
+	    const std::string name = std::string(loop == &first ? "first_" : "second_") +
+		std::to_string(i);
+	    complete = append((*loop)[i], name) && complete;
+	}
+    }
+    const std::string name = prefix + ".dplot.loop_" + std::to_string(loop_count) + ".3dm";
+    if (!complete || !model.Write(name.c_str()))
+	bu_log("Cannot write Boolean loop snapshot %s\n", name.c_str());
 }
 
 DebugPlot::~DebugPlot()

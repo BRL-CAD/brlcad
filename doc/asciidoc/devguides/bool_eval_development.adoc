@@ -843,7 +843,7 @@ Omit the filter to record all attempts. A retry may change the operand order or 
 A shortcut that bypasses the evaluator produces no trace.
 Leave `LIBBREP_DPLOT` unset for normal use, particularly for batch conversions and timing comparisons.
 
-For each selected call, the evaluator writes `bool_<pid>_<call>_<time>.dplot`, the associated `.plot3` wireframes, and the `.dplot.pairs`, `.dplot.loops`, `.dplot.trims.csv`, `.dplot.corners.csv`, `.dplot.inclusion.csv`, `.dplot.clips.csv`, `.dplot.crossings.csv`, `.dplot.sections.csv`, `.dplot.splits.csv`, `.dplot.probes.csv`, `.dplot.lifts.csv` and `.dplot.edges.csv` files.
+For each selected call, the evaluator writes `bool_<pid>_<call>_<time>.dplot`, the associated `.plot3` wireframes, and the `.dplot.pairs`, `.dplot.loops`, `.dplot.trims.csv`, `.dplot.coincidence.csv`, `.dplot.corners.csv`, `.dplot.inclusion.csv`, `.dplot.clips.csv`, `.dplot.crossings.csv`, `.dplot.sections.csv`, `.dplot.splits.csv`, `.dplot.probes.csv`, `.dplot.lifts.csv` and `.dplot.edges.csv` files.
 Keep each set together. In the examples below, substitute the generated log path for `bool1.dplot`.
 The loop records are flushed as the evaluation proceeds, so you can inspect completed arrangements even if a later stage fails.
 The surface and face log is written when the attempt exits.
@@ -1318,6 +1318,28 @@ Each edge has the same index and sampling parameters in both views. Orange indic
 Arrows show traversal. The text records source loop, endpoint curves and parameters, nodes, coincidence group, paired edge and selection reason.
 When curve extraction fails between distinct nodes, the trace lists the missing fragment after the graph edges without drawing a fictitious connection.
 Clear the previous view with *Z* before switching coordinate systems, then use *autoview* to fit the new plot.
+
+The `coincidence.csv` table records the successful tests that group edges with shared endpoint nodes.
+Match its `loop`, `edge_a` and `edge_b` to the arrangement, then read `method` before interpreting the group as shared geometry.
+`overlap_span` reuses an earlier intersection interval; its zero tolerance means that no additional proximity test was used.
+`uv_equivalent` compares parameter curves, while `model_locus` compares their lifts on the supporting surfaces.
+`curve_overlap` accepts a new curve intersection covering both fragments.
+The tolerance is in UV units for `uv_equivalent` and `curve_overlap`, and model units for `model_locus`.
+The directed source intervals and node pairs are included so that different candidate edges can be distinguished even within one group.
+
+With `LIBBREP_DPLOT_BREP=1`, each recorded arrangement also has a `bool1.dplot.loop_<index>.3dm` file.
+It contains the native normalized input curves named `first_<curve>` and `second_<curve>`, and their supporting surface named `surface` when available.
+The curves retain their UV coordinates and parameter domains; they are not model-space wireframes.
+Use their input records in `trims.csv` to recover source trims, section numbers and tolerances, and their arrangement edge intervals to locate the fragments being compared.
+The index matches `loops` and `coincidence.csv` within the same evaluation trace; a retry has a separate index or trace prefix.
+These archives preserve the spline data needed to investigate a narrow lens that the sampled display may miss.
+Each object's attributes include its original `geometry_crc`, allowing a reader to check the native geometry after loading it.
+The test reader checks these checksums, parameter domains and input endpoints against the companion table:
+
+[source,shell]
+----
+test_brep_boolean_snapshot --loop bool1.dplot.loop_14.3dm bool1.dplot.trims.csv 14
+----
 
 The gap plot uses cumulative sampled model length along the first edge for its horizontal axis.
 For each sample, the vertical ordinate is the minimum distance to the finite segments of the second sampled edge, multiplied by a displayed gain.

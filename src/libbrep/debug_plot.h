@@ -62,6 +62,7 @@ public:
 
     std::ofstream loops;
     size_t loop_count = 0;
+    std::ofstream coincidence;
     std::ofstream trims;
     std::ofstream sections;
     std::ofstream splits;
@@ -82,6 +83,8 @@ public:
 
     static const char *EdgeColumns();
     std::ofstream BrepSnapshot(const char *stage, const ON_Brep &brep);
+    void LoopSnapshot(const ON_CurveArray &first, const ON_CurveArray &second,
+	const ON_Surface *surface);
 
     // prefix all dplot output files with 'basename'
     DebugPlot(const char *basename);
