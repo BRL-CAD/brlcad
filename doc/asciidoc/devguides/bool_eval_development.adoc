@@ -1103,6 +1103,9 @@ Compare the vertex distances before and after each join to locate the first disc
 A sewn vertex can be within its assigned tolerance while the incident model curve and lifted trim still end at a different point.
 Such a shared vertex name does not establish the location of a precise subdivision.
 Before using that corner to split another edge, check both the proposing model endpoint and its lifted trim against the vertex at the cut precision.
+Conversely, a whole trim whose surface image is unchanged can retain the original model curve and its inherited fit.
+Re-lifting each use independently can reopen a sewn input edge, even on faces untouched by the current cut.
+This preservation does not authorize a new displacement or a partial interval with mismatched parameterization.
 `reverse_trim` indicates that the trim traverses the edge backwards.
 `reverse_face` indicates that the face reverses its surface normal.
 For a consistently oriented pair, the two uses traverse the edge in opposite directions after accounting for both reversals.

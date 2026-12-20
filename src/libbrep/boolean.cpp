@@ -21814,8 +21814,8 @@ brep_boolean_retained_curve(const ON_Surface &surface, const ON_Curve &parameter
 	return nullptr;
 
     // A trim and its model edge need not share a parameterization.
-    // History authorizes a candidate interval; check its lift against
-    // the input's fit, capped by modeling precision.
+    // Bound newly selected intervals by both the input fit and
+    // modeling precision.
     double tolerance = std::min(BN_TOL_DIST, std::max(roundoff, edge->m_tolerance));
     std::unique_ptr<ON_Curve> source_lift(brep_boolean_lift_curve(source.SurfaceOf(), *source_curve));
     if (source_lift) {
@@ -21823,6 +21823,20 @@ brep_boolean_retained_curve(const ON_Surface &surface, const ON_Curve &parameter
 	// reproduces the model geometry at coordinate precision.
 	if (brep_curves_coincident(*edge, *source_lift, roundoff))
 	    return nullptr;
+	// A whole trim can inherit a fit above modeling precision.
+	// Keep its original model when the surface and trim are
+	// unchanged, or their affine images prove the same segment.
+	// A partial interval still needs the bounded fit below.
+	if (edge->m_tolerance > BN_TOL_DIST && ZERO(span.Min()) && EQUAL(span.Max(), 1.0)) {
+	    if (boolean_mapped_planar_side(surface, parameter_curve, source, roundoff))
+		return model.release();
+	    ON_NurbsSurface input_surface, output_surface;
+	    if (source.SurfaceOf()->GetNurbForm(input_surface) == 1 &&
+		surface.GetNurbForm(output_surface) == 1 &&
+		input_surface.IsDuplicate(output_surface, false, 0.0) &&
+		boolean_trim_follows_source(parameter_curve, *source_curve, span, 0.0))
+		return model.release();
+	}
 	// A coarse stored ceiling must not license a new displacement
 	// when the original fit admits the tighter cut precision.
 	if (precision < tolerance && brep_curves_coincident(*edge, *source_lift, precision))

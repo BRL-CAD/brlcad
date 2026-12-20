@@ -1924,7 +1924,57 @@ check_retained_model_curve()
 	return 1;
     edge.m_tolerance = INTERSECTION_TOL;
     std::unique_ptr<ON_Curve> shifted(brep_boolean_retained_curve(plane, *part, source, span));
-    return shifted ? 1 : 0;
+    if (shifted)
+	return 1;
+
+    // Preserve a whole, unchanged input fit even when it exceeds
+    // modeling precision. That fit must not authorize a partial
+    // interval or a change in the supporting surface's image.
+    const double inherited_fit = 8.0 * BN_TOL_DIST;
+    for (int i = 0; i < model.CVCount(); ++i) {
+	const double t = static_cast<double>(i) / model.Degree();
+	if (!model.SetCV(i, ON_3dPoint(t, 0.0, i == 1 || i == 2 ? inherited_fit : 0.0)))
+	    return 1;
+    }
+    if (!edge.ChangeEdgeCurve(brep.AddEdgeCurve(model.DuplicateCurve())))
+	return 1;
+    edge.m_tolerance = inherited_fit;
+    ON_PlaneSurface moved_plane(plane);
+    if (!brep.IsValid() || !moved_plane.Translate(ON_3dVector(0.0, 0.0, BN_TOL_DIST / 2.0)))
+	return 1;
+    for (bool reverse : {false, true}) {
+	if ((reverse && !edge.Reverse()) || !brep.IsValid())
+	    return 1;
+	std::unique_ptr<ON_Curve> kept(brep_boolean_retained_curve(plane, uv, source, extent));
+	std::unique_ptr<ON_Curve> clipped(brep_boolean_retained_curve(plane, *part, source, span));
+	std::unique_ptr<ON_Curve> moved(brep_boolean_retained_curve(moved_plane, uv, source, extent));
+	if (!kept || kept->Domain() != uv.Domain() ||
+	    !brep_curves_coincident(*kept, model, ON_ZERO_TOLERANCE) || clipped || moved) {
+	    bu_log("An inherited whole-edge fit was lost or applied to a new fit\n");
+	    return 1;
+	}
+    }
+
+    // A small UV displacement on a compressed chart can change the
+    // physical boundary substantially. The unchanged support alone
+    // must not authorize reusing a moved trim under the inherited fit.
+    if (!source.Face()->SetDomain(1, 0.0, ON_ZERO_TOLERANCE) ||
+	!plane.SetDomain(1, 0.0, ON_ZERO_TOLERANCE) || !brep.IsValid())
+	return 1;
+    ON_NurbsCurve moved_trim(uv);
+    ON_3dPoint control;
+    if (!moved_trim.GetCV(1, control))
+	return 1;
+    control.y += ON_ZERO_TOLERANCE / 2.0;
+    if (!moved_trim.SetCV(1, control))
+	return 1;
+    std::unique_ptr<ON_Curve> unchanged(brep_boolean_retained_curve(plane, uv, source, extent));
+    std::unique_ptr<ON_Curve> displaced(brep_boolean_retained_curve(plane, moved_trim, source, extent));
+    if (!unchanged || displaced) {
+	bu_log("A compressed chart changed the inherited-fit preservation decision\n");
+	return 1;
+    }
+    return 0;
 }
 
 

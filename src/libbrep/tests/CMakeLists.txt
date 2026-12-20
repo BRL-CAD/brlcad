@@ -142,19 +142,20 @@ function(add_brep_boolean_success_case name fixture component)
   set_tests_properties(brep_corpus_${name} PROPERTIES TIMEOUT ${test_timeout})
 endfunction()
 
-# These toleranced operands expose a source-edge subdivision whose
-# sewn vertex has moved beyond the proposing trim's actual endpoint.
-# Keep the material and loop-topology checks on their inherited fits.
-configure_file(
-  ${CMAKE_CURRENT_SOURCE_DIR}/brep_boolean_partition_vertex.g
-  ${CMAKE_CURRENT_BINARY_DIR}/brep_boolean_partition_vertex.g COPYONLY
-)
-foreach(part failure reverse)
-  add_brep_boolean_success_case(
-    brep_boolean_partition_vertex_${part} brep_boolean_partition_vertex ${part}.r
-    --rays 65536 --check-trim-loops --require-distinct-corners
-    --require-connected-fans --require-material-match --ray-tolerance 0.000005
+# These toleranced operands exercise source-edge geometry across sewing
+# and subdivision. Keep material and loop-topology checks on inherited fits.
+foreach(fixture partition_vertex retained_fit)
+  configure_file(
+    ${CMAKE_CURRENT_SOURCE_DIR}/brep_boolean_${fixture}.g
+    ${CMAKE_CURRENT_BINARY_DIR}/brep_boolean_${fixture}.g COPYONLY
   )
+  foreach(part failure reverse)
+    add_brep_boolean_success_case(
+      brep_boolean_${fixture}_${part} brep_boolean_${fixture} ${part}.r
+      --rays 65536 --check-trim-loops --require-distinct-corners
+      --require-connected-fans --require-material-match --ray-tolerance 0.000005
+    )
+  endforeach()
 endforeach()
 
 function(add_brep_boolean_success_fixture fixture)
@@ -4950,6 +4951,7 @@ cmakefiles(
   freecad_surface.stp
   nurbs_csg.g
   brep_boolean_partition_vertex.g
+  brep_boolean_retained_fit.g
   plate_mode_samples.g
   plate_mode_samples_creo.stp
   plate_mode_samples_rhino.stp
