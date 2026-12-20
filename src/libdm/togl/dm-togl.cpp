@@ -171,6 +171,51 @@ togl_string_bounds(void *data, const char *text, int size, double *width, double
 	text, width, height);
 }
 
+/* Give the destination a context sharing display lists with the source's,
+ * or give the source a private context when there is no destination. */
+static int
+togl_share_dlist(struct dm *source, struct dm *destination)
+{
+    if (!source || (destination &&
+	!BU_STR_EQUAL(source->i->dm_name, destination->i->dm_name)))
+	return BRLCAD_ERROR;
+    struct dm *target = destination ? destination : source;
+    struct togl_vars *vars = (struct togl_vars *)dm_gl_data(target);
+    Togl *togl = togl_widget(vars);
+    Togl *share = destination ? togl_widget((struct togl_vars *)dm_gl_data(source)) : NULL;
+    if (!togl || (destination && !share))
+	return BRLCAD_ERROR;
+
+    /* The caches and the font atlas live in the context being replaced.
+     * If Togl cannot replace it, they refill on their next use. */
+    if (togl_make_current(vars) != BRLCAD_OK)
+	return BRLCAD_ERROR;
+    gl_dlist_cache_clear(target, 1);
+    gl_texture_cache_clear(target, 1);
+    dm_gl_font_destroy(&vars->fs, true);
+    vars->font = FONS_INVALID;
+    if (Togl3d_ShareLists(togl, share) != 0)
+	return BRLCAD_ERROR;
+
+    struct gl_vars *glvars = (struct gl_vars *)target->i->m_vars;
+    glvars->i.faceFlag = 0;
+    if (dm_gl_initialize(target) != BRLCAD_OK)
+	return BRLCAD_ERROR;
+
+    /* A new context starts with default state, so put back what the
+     * display had set. */
+    fastf_t bounds[6];
+    for (int i = 0; i < 3; ++i) {
+	bounds[2 * i] = target->i->dm_clipmin[i];
+	bounds[2 * i + 1] = target->i->dm_clipmax[i];
+    }
+    if (glvars->cueing_on)
+	glEnable(GL_FOG);
+    if (gl_setTransparency(target, glvars->transparency_on) != BRLCAD_OK)
+	return BRLCAD_ERROR;
+    return gl_setWinBounds(target, bounds);
+}
+
 static int
 togl_eval(Tcl_Interp *interp, size_t objc, const char *argv[])
 {
@@ -420,6 +465,7 @@ static struct dm_impl dm_togl_impl = []() {
     impl.dm_geometry_request = togl_geometry_request;
     impl.dm_event_cmp = togl_event_cmp;
     impl.dm_internal_var = togl_internal_var;
+    impl.dm_share_dlist = togl_share_dlist;
     impl.dm_name = "togl";
     impl.dm_lname = "Tk Togl widget with OpenGL graphics";
     impl.graphics_system = "Tk";
