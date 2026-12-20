@@ -257,6 +257,7 @@ mem_configure_window(struct fb *ifp, int width, int height)
     free(MI(ifp)->mem);
     MI(ifp)->mem = pixels;
     MI(ifp)->mem_dirty = 1;
+    fb_make_linear_cmap(&(MI(ifp)->cmap));
     ifp->i->if_width = width;
     ifp->i->if_height = height;
     ifp->i->if_xzoom = 1;
