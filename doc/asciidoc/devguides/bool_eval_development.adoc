@@ -1016,6 +1016,20 @@ For a bilinear support, the ordinary lift composes each rational trim span algeb
 Joining those pieces preserves the native knot intervals, including a short span beside a seam.
 A failed general pushup alone does not establish that the input arc is invalid.
 
+===== Checking planar carrier conditioning
+
+Compare a suspect planar support with the original primitive before diagnosing the point or curve solver.
+Shrinking a four-control NURBS patch to a narrow strip rounds its controls.
+Extending that strip to join a wider coplanar face can amplify the rounding and change the represented plane.
+An explicit plane keeps its frame independently of its finite rectangle, but reconstructing that frame from nearly coincident corners can also lose accuracy.
+Measure the resulting model displacement and the mixed bilinear term, rather than relying only on a planarity test.
+An accurate intersection of an already displaced carrier does not restore the original boundary.
+
+Failure snapshots retain each input face's source label in the operand attributes `brep_source_<index>`.
+The index identifies the face in the saved operand; the label records the original primitive face and CSG occurrence.
+Read those attributes before replaying the operands as new B-Rep leaves.
+The temporary face user data itself is not archived.
+
 ===== Following an open edge through assembly
 
 In `bool1.dplot.edges.csv`, start with `stage=result` and `uses=1` to find all open edges before final validation.
