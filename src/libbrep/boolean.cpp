@@ -2864,6 +2864,47 @@ struct BooleanBoundarySection {
 };
 
 
+// A bilinear patch and its derivative matrices are convex combinations
+// of their four rectangle corners. Bound the chart's scale before a
+// numerical UV allowance can become a resolvable model-space gap.
+static double
+boolean_boundary_parameter_precision(const ON_Surface *surface,
+    const ON_Curve &boundary, double maximum)
+{
+    const ON_BoundingBox bounds = boundary.BoundingBox();
+    if (!bounds.IsValid())
+	return 0.0;
+    if (!surface)
+	return std::min(maximum, boolean_coordinate_roundoff_tolerance(bounds));
+    if (!ON_PlaneSurface::Cast(surface)) {
+	ON_NurbsSurface patch;
+	if (surface->GetNurbForm(patch) != 1 || patch.IsRational() ||
+	    patch.Degree(0) != 1 || patch.Degree(1) != 1 ||
+	    patch.CVCount(0) != 2 || patch.CVCount(1) != 2)
+	    return 0.0;
+    }
+    ON_BoundingBox model_bounds;
+    double maximum_scale = 0.0;
+    for (int i : {0, 1}) {
+	for (int j : {0, 1}) {
+	    ON_3dPoint point;
+	    ON_3dVector u, v;
+	    if (!surface->Ev1Der(i ? bounds.m_max.x : bounds.m_min.x,
+		    j ? bounds.m_max.y : bounds.m_min.y, point, u, v) ||
+		!point.IsValid() || !u.IsValid() || !v.IsValid())
+		return 0.0;
+	    model_bounds.Set(point, true);
+	    const double uu = u * u, vv = v * v, uv = u * v;
+	    const double eigenvalue = 0.5 * (uu + vv + std::hypot(uu - vv, 2.0 * uv));
+	    if (!(eigenvalue > 0.0) || !std::isfinite(eigenvalue))
+		return 0.0;
+	    maximum_scale = std::max(maximum_scale, std::sqrt(eigenvalue));
+	}
+    }
+    return std::min(maximum, boolean_coordinate_roundoff_tolerance(model_bounds) / maximum_scale);
+}
+
+
 static ON_SimpleArray<ON_Interval>
 get_curve_intervals_inside_or_on_face(
     ON_Curve *curve2D,
@@ -3018,6 +3059,17 @@ get_curve_intervals_inside_or_on_face(
     // within tolerance of the trim.  For a straight cut on a plane, check
     // both half-intervals before treating that contact as a boundary span.
     const bool planar_line = ON_LineCurve::Cast(curve2D) && surface && surface->IsPlanar();
+    // A midpoint within the boundary's proximity band can still belong
+    // to an exterior interval. Prefer a complete native-curve certificate
+    // before admitting that interval to the common section on both faces.
+    std::vector<BooleanEllipseBoundary> ellipse_boundaries(face_loops.Count());
+    bool elliptic = false;
+    for (int j = 0; j < face_loops.Count(); ++j) {
+	const auto &loop = face_loops[j];
+	if (loop.Count() == 1 && loop[0] && ellipse_boundaries[j].Prepare(*loop[0],
+		boolean_boundary_parameter_precision(surface, *loop[0], isect_tol)))
+	    elliptic = true;
+    }
     ON_SimpleArray<ON_Interval> included_intervals;
     for (int i = 0; i < isect_curve_t.Count() - 1; i++) {
 	ON_Interval interval(isect_curve_t[i], isect_curve_t[i + 1]);
@@ -3025,10 +3077,16 @@ get_curve_intervals_inside_or_on_face(
 	    continue;
 	}
 	const ON_2dPoint midpoint = curve2D->PointAt(interval.Mid());
+	std::unique_ptr<ON_Curve> piece(elliptic ? boolean_trim_exact_domain(*curve2D, interval) : nullptr);
 	try {
 	    bool included = face_loops.Count() > 0;
 	    for (int j = 0; included && j < face_loops.Count(); ++j) {
 		const auto &loop = face_loops[j];
+		bool inside = false;
+		if (piece && ellipse_boundaries[j].Classify(*piece, inside)) {
+		    included = j == 0 ? inside : !inside;
+		    continue;
+		}
 		// The first loop encloses the face.  The others bound holes.
 		const auto excluded = j == 0 ? is_point_outside_loop : is_point_inside_loop;
 		included = !excluded(midpoint, loop, isect_tol);
@@ -15240,47 +15298,6 @@ arrangement_noncoincident_segment_owned(const CurveSegment &segment,
 }
 
 
-// A bilinear patch and its derivative matrices are convex combinations
-// of their four rectangle corners. Bound the chart's scale before a
-// numerical UV allowance can become a resolvable model-space gap.
-static double
-arrangement_parameter_precision(const ON_Surface *surface,
-    const ON_Curve &boundary, double maximum)
-{
-    const ON_BoundingBox bounds = boundary.BoundingBox();
-    if (!bounds.IsValid())
-	return 0.0;
-    if (!surface)
-	return std::min(maximum, boolean_coordinate_roundoff_tolerance(bounds));
-    if (!ON_PlaneSurface::Cast(surface)) {
-	ON_NurbsSurface patch;
-	if (surface->GetNurbForm(patch) != 1 || patch.IsRational() ||
-	    patch.Degree(0) != 1 || patch.Degree(1) != 1 ||
-	    patch.CVCount(0) != 2 || patch.CVCount(1) != 2)
-	    return 0.0;
-    }
-    ON_BoundingBox model_bounds;
-    double maximum_scale = 0.0;
-    for (int i : {0, 1}) {
-	for (int j : {0, 1}) {
-	    ON_3dPoint point;
-	    ON_3dVector u, v;
-	    if (!surface->Ev1Der(i ? bounds.m_max.x : bounds.m_min.x,
-		    j ? bounds.m_max.y : bounds.m_min.y, point, u, v) ||
-		!point.IsValid() || !u.IsValid() || !v.IsValid())
-		return 0.0;
-	    model_bounds.Set(point, true);
-	    const double uu = u * u, vv = v * v, uv = u * v;
-	    const double eigenvalue = 0.5 * (uu + vv + std::hypot(uu - vv, 2.0 * uv));
-	    if (!(eigenvalue > 0.0) || !std::isfinite(eigenvalue))
-		return 0.0;
-	    maximum_scale = std::max(maximum_scale, std::sqrt(eigenvalue));
-	}
-    }
-    return std::min(maximum, boolean_coordinate_roundoff_tolerance(model_bounds) / maximum_scale);
-}
-
-
 // Preserve a whole-curve side certificate before a normal probe can
 // cross the clearance and invent a transition on the other boundary.
 static bool
@@ -15324,7 +15341,7 @@ select_arrangement_edges(BooleanArrangement &arrangement,
 	    const auto &loop = other ? second_loop : first_loop;
 	    if (loop.Count() == 1 && loop[0])
 		recognized[other] = ellipse[other].Prepare(*loop[0],
-		    arrangement_parameter_precision(surface, *loop[0], segment.tolerance.point));
+		    boolean_boundary_parameter_precision(surface, *loop[0], segment.tolerance.point));
 	    attempted[other] = true;
 	}
 	return recognized[other] && refine_arrangement_segment_location(segment, ellipse[other]);

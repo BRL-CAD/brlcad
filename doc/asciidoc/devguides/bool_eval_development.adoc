@@ -1328,6 +1328,11 @@ This lets the same proof resolve a repeated proximity overlap against its source
 An `owned segment on certified ellipse side` or `ellipse certificate excludes result boundary` decision precedes normal-offset sampling.
 The other loop must have a verified elliptical boundary, and the candidate's complete rational spans, through degree twelve, must have consistent implicit-conic signs.
 Six samples only propose the ellipse; a bounded comparison verifies its complete native boundary before the sign test.
+The same certificate is used when clipping an SSI curve to a face, before common intervals on the two operands are linked.
+A midpoint inside the boundary's proximity band does not establish ownership of its interval.
+For an elliptic rim, compare the complete native interval with the verified conic at chart precision.
+This also distinguishes an exterior interval from material outside an elliptic hole.
+An unresolved certificate leaves the existing point classifier in use.
 The coefficient bounds subdivide when necessary and leave coincidence or a crossing unresolved.
 For a plane or bilinear patch, the maximum chart scale bounds the UV uncertainty in model space; a certificate must fit within model-coordinate roundoff.
 Other surface types and charts with insufficient precision keep the existing classification path.

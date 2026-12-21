@@ -1078,6 +1078,46 @@ check_narrow_rim_sides()
 }
 
 
+// A proximity query admits the midpoint of this wholly exterior arc.
+// Section clipping must use its complete side certificate instead.
+static int
+check_near_ellipse_interval()
+{
+    const double major_radius = 4.0 * LOOP_LENGTH;
+    const double minor_radius = 1.5 * LOOP_LENGTH;
+    const double radius_growth = 0.125 * INTERSECTION_TOL;
+    const double center_shift = 1.25 * INTERSECTION_TOL;
+    // This short arc ends before the first transverse intersection.
+    const double exterior_fraction = 0.003;
+    ON_NurbsCurve rim, cut;
+    const ON_Plane shifted(ON_3dPoint(0.0, center_shift, 0.0), ON_zaxis);
+    if (!ON_Ellipse(ON_xy_plane, major_radius, minor_radius).GetNurbForm(rim) ||
+	!ON_Ellipse(shifted, major_radius + radius_growth, minor_radius + radius_growth).GetNurbForm(cut) ||
+	!rim.ChangeDimension(2) || !cut.ChangeDimension(2) || !cut.Reverse() ||
+	!cut.SetDomain(0.0, 1.0) || !cut.Trim(ON_Interval(0.0, exterior_fraction)))
+	return 1;
+
+    BooleanEllipseBoundary boundary;
+    if (!boundary.Prepare(rim, INTERSECTION_TOL))
+	return 1;
+    ON_ClassArray<ON_PX_EVENT> contacts;
+    if (!ON_Intersect(cut.PointAt(cut.Domain().Mid()), rim, contacts, INTERSECTION_TOL) ||
+	contacts.Count() == 0)
+    {
+	bu_log("Missing exterior midpoint proximity counterexample\n");
+	return 1;
+    }
+    for (int direction = 0; direction < 2; ++direction) {
+	bool inside = false;
+	if (!boundary.Classify(cut, inside) || inside || !cut.Reverse()) {
+	    bu_log("Exterior interval admitted beside an elliptic boundary\n");
+	    return 1;
+	}
+    }
+    return 0;
+}
+
+
 // An edge can enter a narrow cap after the last of the three local
 // probes. The complete conic bound must reject that classification.
 static int
@@ -1460,6 +1500,7 @@ main(int, char *argv[])
 	check_single_circle_is_retained() +
 	check_circle_parity() +
 	check_narrow_rim_sides() +
+	check_near_ellipse_interval() +
 	check_ellipse_curve_locations() +
 	check_trim_rectangles() +
 	check_translated_segment() + check_collapsed_trace() + check_polyline_endpoint() +
