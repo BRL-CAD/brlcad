@@ -271,6 +271,24 @@ test_bu_ptbl_for(void)
     if (count != 1)
 	ret = BRLCAD_ERROR;
 
+    long second = 0x34;
+    long **inner;
+    int pairs = 0;
+    count = 0;
+    bu_ptbl_ins(&b, &second);
+    for (BU_PTBL_FOR(entry, (long **), &b)) {
+	if (*entry != (count ? &p : &second))
+	    ret = BRLCAD_ERROR;
+	++count;
+	for (BU_PTBL_FOR(inner, (long **), &b))
+	    ++pairs;
+    }
+    if (count != 2 || pairs != 4)
+	ret = BRLCAD_ERROR;
+    bu_ptbl_reset(&b);
+    for (BU_PTBL_FOR(entry, (long **), &b))
+	ret = BRLCAD_ERROR;
+
     bu_ptbl_free(&b);
     return ret;
 }

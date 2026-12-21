@@ -117,8 +117,9 @@ typedef struct bu_ptbl bu_ptbl_t;
  * }
  */
 #define BU_PTBL_FOR(ip, cast, ptbl)	\
-    size_t _bu_ptbl_index = BU_PTBL_LEN(ptbl); \
-    _bu_ptbl_index > 0 && (((ip) = cast &(((struct bu_ptbl *)(ptbl))->buffer[--_bu_ptbl_index])), 1);
+    (ip) = BU_PTBL_LEN(ptbl) ? cast (((struct bu_ptbl *)(ptbl))->buffer + BU_PTBL_LEN(ptbl)) : NULL; \
+    (ip) && (long **)(ip) > ((struct bu_ptbl *)(ptbl))->buffer && \
+    (((ip) = cast ((long **)(ip) - 1)), 1);
 
 /**
  * This collection of routines implements a "pointer table" data
