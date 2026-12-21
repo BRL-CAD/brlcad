@@ -13,6 +13,7 @@ changes made.  See document footer for additional details.
 --- 202X-XX-XX  Release 7.48.0                                     ---
 ----------------------------------------------------------------------
 
+* reduced redundant subdivision of thin ruled B-Rep patches - Cliff Yapp
 * fixed cached surface trees after subdivision failures - Cliff Yapp
 * preserved contained Boolean loops beside straight boundaries - Cliff Yapp
 * prevented thin loop reversals in Boolean connector repair - Cliff Yapp

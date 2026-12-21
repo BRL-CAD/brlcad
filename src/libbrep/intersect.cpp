@@ -3511,6 +3511,59 @@ line_may_meet_patch(const ON_Line &line, Subsurface &patch, double tolerance)
 }
 
 
+static std::vector<Subsurface *>
+subdivide_subsurface_direction(Subsurface *, int,
+    std::vector<std::unique_ptr<Subsurface> > &,
+    std::map<std::pair<Subsurface *, int>, std::pair<Subsurface *, Subsurface *> > &);
+
+
+// With identical weights across a linear direction, every ruling is
+// a convex combination of corresponding control-point displacements.
+// If their complete extent is below the intersection tolerance, keep
+// that interval intact and refine the profile. Splitting the ruling
+// again duplicates nearby candidates without improving resolution.
+static int
+physical_strip_split_direction(const ON_Surface *input, double tolerance)
+{
+    const auto *surface = ON_NurbsSurface::Cast(input);
+    if (!surface || surface->CVCount(0) < 2 || surface->CVCount(1) < 2 ||
+	!std::isfinite(tolerance) || !(tolerance > 0.0))
+	return -1;
+    for (int ruling : {0, 1}) {
+	if (surface->Degree(ruling) != 1 || surface->CVCount(ruling) != 2)
+	    continue;
+	bool bounded = true;
+	for (int i = 0; i < surface->CVCount(1 - ruling); ++i) {
+	    ON_3dPoint a, b;
+	    const double first_weight = surface->Weight(ruling ? i : 0, ruling ? 0 : i);
+	    const double last_weight = surface->Weight(ruling ? i : 1, ruling ? 1 : i);
+	    // Approximate weight equality cannot certify separability.
+	    if (!std::isfinite(first_weight) || !(first_weight > 0.0) ||
+		std::fpclassify(first_weight - last_weight) != FP_ZERO ||
+		!surface->GetCV(ruling ? i : 0, ruling ? 0 : i, a) ||
+		!surface->GetCV(ruling ? i : 1, ruling ? 1 : i, b) || !a.IsValid() || !b.IsValid())
+	    {
+		bounded = false;
+		break;
+	    }
+	    const double scale = std::max({1.0, a.MaximumCoordinate(), b.MaximumCoordinate()});
+	    // Reserve rounding for both divided controls, subtraction,
+	    // and the three-dimensional displacement length.
+	    constexpr double coordinate_roundoff_units = 8.0;
+	    const double margin = coordinate_roundoff_units *
+		std::max(ON_ZERO_TOLERANCE, ON_EPSILON * scale);
+	    if (a.DistanceTo(b) + margin > tolerance) {
+		bounded = false;
+		break;
+	    }
+	}
+	if (bounded)
+	    return 1 - ruling;
+    }
+    return -1;
+}
+
+
 enum class CurveSurfaceUse { Proximity, SurfaceSection };
 
 
@@ -3619,6 +3672,9 @@ intersect_curve_surface(const ON_Curve *curveA, const ON_Surface *surfaceB,
 
     typedef std::vector<std::pair<Subcurve *, Subsurface *> > NodePairs;
     NodePairs candidates, next_candidates;
+    std::vector<std::unique_ptr<Subsurface> > directional_nodes;
+    std::map<std::pair<Subsurface *, int>,
+	std::pair<Subsurface *, Subsurface *> > directional_splits;
     if (candidate(rootA, rootB)) {
 	if (!budget_scope.ConsumeCandidatePair()) {
 	    if (treeA == NULL) {
@@ -3653,7 +3709,11 @@ intersect_curve_surface(const ON_Curve *curveA, const ON_Surface *surfaceB,
 		    splittedA.push_back(i->first->m_children[0]);
 		    splittedA.push_back(i->first->m_children[1]);
 		}
-		if (i->second->Split() != 0) {
+		const int direction = physical_strip_split_direction(i->second->m_surf, isect_tol);
+		if (direction >= 0) {
+		    splittedB = subdivide_subsurface_direction(i->second, direction,
+			directional_nodes, directional_splits);
+		} else if (i->second->Split() != 0) {
 		    splittedB.push_back(i->second);
 		} else {
 		    for (int j = 0; j < 4; j++) {
@@ -19321,8 +19381,11 @@ ON_Intersect(const ON_Surface *surfA,
 
 	    bool refine_A = refine_first_ssi_surface(*i, can_refine_A,
 		can_refine_B);
-	    const int first_direction = staged_split_direction(refine_A,
+	    int first_direction = staged_split_direction(refine_A,
 		directional_initial_stage);
+	    if (first_direction < 0)
+		first_direction = physical_strip_split_direction(
+		    (refine_A ? i->surfaceA : i->surfaceB)->m_surf, isect_tol);
 	    std::vector<Subsurface *> parts = first_direction >= 0 ?
 		subdivide_subsurface_direction(
 		    refine_A ? i->surfaceA : i->surfaceB, first_direction,
@@ -19345,8 +19408,11 @@ ON_Intersect(const ON_Surface *surfA,
 		    continue;
 		}
 		refine_A = can_refine_A;
-		const int second_direction = staged_split_direction(refine_A,
+		int second_direction = staged_split_direction(refine_A,
 		    directional_initial_stage);
+		if (second_direction < 0)
+		    second_direction = physical_strip_split_direction(
+			(refine_A ? i->surfaceA : i->surfaceB)->m_surf, isect_tol);
 		parts = second_direction >= 0 ?
 		    subdivide_subsurface_direction(
 			refine_A ? i->surfaceA : i->surfaceB,

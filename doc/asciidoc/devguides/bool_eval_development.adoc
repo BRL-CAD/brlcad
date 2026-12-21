@@ -238,6 +238,12 @@ Solved points that reside inside an overlap region identified in the first stage
 
 Intersection routines have finite local candidate-pair limits. A caller that wants one limit shared by nested CCI, CSI, and SSI work can install a thread-local `brlcad::IntersectionWorkBudgetHandle` with `CreateIntersectionWorkBudget()` and `SetIntersectionWorkBudget()`, then clear it with `ClearIntersectionWorkBudget()`. Exhaustion is a normal structured result; partial geometry must not be published as a successful output.
 
+A ruled patch can be very narrow in one parameter direction while retaining a long curved profile in the other.
+When paired controls have identical positive weights across a linear direction, their displacements bound every complete ruling.
+If this bound, including coordinate roundoff, lies below the physical intersection tolerance, CSI and SSI keep that parameter interval intact and subdivide the profile.
+This retains the complete native patch and its parameter range while avoiding repeated nearby candidates along the short direction.
+The candidate-pair limits and the subsequent intersection and fit checks still apply.
+
 ==== Trim-Loop Arrangement
 
 `loop_boolean()` evaluates face parameter-space loops as a planar arrangement rather than by greedily splicing curve lists. It performs the following operations:

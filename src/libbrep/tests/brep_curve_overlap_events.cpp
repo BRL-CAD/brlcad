@@ -378,17 +378,22 @@ check_overlap_trace(const ON_Curve &curve, const ON_Interval &overlap,
 
 
 static int
-check_closed_surface_overlap(bool transposed, bool reverse, double start)
+check_closed_surface_overlap(bool transposed, bool reverse, double start, bool thin = false)
 {
-    const ON_Cylinder cylinder(ON_Circle(ON_Plane::World_xy, 8.0), 12.0);
+    const double height = 12.0;
+    const ON_Cylinder cylinder(ON_Circle(ON_Plane::World_xy, 8.0), height);
     ON_NurbsSurface surface;
     if (!cylinder.GetNurbForm(surface) || !surface.SetDomain(0, 0.0, 1.0) ||
 	!surface.SetDomain(1, 0.0, 1.0) || (transposed && !surface.Transpose()))
 	return 1;
 
     const int around = transposed ? 1 : 0;
+    // A curved strip below the physical tolerance still has its full
+    // angular extent. Repeated ruling splits used to exhaust CSI.
+    if (thin && !surface.Trim(1 - around, ON_Interval(0.0, INTERSECTION_TOL / (4.0 * height))))
+	return 1;
     const ON_Interval arc(start, 1.0);
-    std::unique_ptr<ON_Curve> curve(surface.IsoCurve(around, 0.5));
+    std::unique_ptr<ON_Curve> curve(surface.IsoCurve(around, surface.Domain(1 - around).Mid()));
     if (!curve || !curve->Trim(arc) || (reverse && !curve->Reverse()))
 	return 1;
 
@@ -1070,6 +1075,9 @@ main(int, char *argv[])
 	check_closed_surface_overlap(false, false, 0.75) +
 	check_closed_surface_overlap(true, true, 0.25) +
 	check_closed_surface_overlap(false, true, 0.0) +
+	check_closed_surface_overlap(false, false, 0.125, true) +
+	check_closed_surface_overlap(true, true, 0.25, true) +
+	check_closed_surface_overlap(false, true, 0.0, true) +
 	check_tapered_surface_overlap() +
 	check_curve_samples_do_not_prove_overlap() +
 	check_near_linear_curve_overlap() +
