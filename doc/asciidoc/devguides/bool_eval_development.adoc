@@ -1130,6 +1130,9 @@ The trace skips singular trims that have no edge.
 * `rims` records closed edges after testing for complete partitions by shorter edges. Compare their origins and spans here before offset seam repair pairs whole rims.
 * `restitch` records the second stitch when the shell is still open after repairing seams and shared input edges.
 * `partitioned` shows the shell after checking for single edges that span several edges on the opposite side.
+* `cap_rejected` retains a cap repair trial rejected by final validation, before rollback.
+  With native capture enabled, inspect its seam trims as well as the added cap.
+  The log includes the validation message: a `missing_cap` failure can originate in another face of the candidate.
 * `result` includes the subsequent repairs. A rejected candidate can reach this stage.
 
 Compare the last available stage with earlier stages.

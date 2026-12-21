@@ -44171,7 +44171,10 @@ repair_boolean_missing_subtraction_cap(ON_Brep *brep,
     if (!valid || !solid || !topology_matches ||
 	naked_before != cycle_edge_count || naked_after != 0)
     {
-	if (DEBUG_BREP_BOOLEAN) {
+	// Validation can expose an unrelated seam defect. Preserve the
+	// trial before rollback so the cap label does not hide its cause.
+	plot_boolean_edges("cap_rejected", repaired);
+	if (DEBUG_BREP_BOOLEAN || DebugPlot::current) {
 	    const ON_String message(validation_text);
 	    bu_log("Boolean missing subtraction cap rolled back: valid %d, "
 		"solid %d, topology %d, naked %d -> %d%s%s.\n",
