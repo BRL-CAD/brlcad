@@ -37,10 +37,43 @@ __BEGIN_DECLS
 
 /** @addtogroup ged_plugins */
 /** @{ */
+/** Unit of work requested on the application owner's thread. */
+typedef int (*ged_exec_owner_task_t)(void *task_data);
+
+/**
+ * Run the task exactly once, synchronously, and return its result. Run it
+ * inline if already on the owner thread. Never retain the task or its data.
+ */
+typedef int (*ged_exec_owner_dispatch_t)(void *client_data,
+	ged_exec_owner_task_t task, void *task_data);
+
 /** Execute plugin based command */
 #if !defined(GED_PLUGIN) && !defined(GED_EXEC_NORAW)
 GED_EXPORT extern int ged_exec(struct ged *gedp, int argc, const char *argv[]);
 #endif
+
+/** Install or clear the dispatcher while GED is idle. The application owns
+ * client_data until the dispatcher is cleared. Command bodies still execute
+ * on the calling thread; callbacks and dispatched services run on the owner. */
+GED_EXPORT extern int ged_exec_owner_dispatch_set(struct ged *gedp,
+	ged_exec_owner_dispatch_t dispatch, void *client_data);
+
+/** Report whether an application owner dispatcher is installed. */
+GED_EXPORT extern int ged_exec_owner_dispatch_configured(const struct ged *gedp);
+
+/** Return the task result, running inline if no dispatcher is installed.
+ * Return BRLCAD_ERROR if dispatch fails to execute the task. */
+GED_EXPORT extern int ged_exec_owner_invoke(struct ged *gedp,
+	ged_exec_owner_task_t task, void *task_data);
+
+/** Request cooperative cancellation of the active outer GED command. */
+GED_EXPORT extern int ged_exec_cancel_request(struct ged *gedp);
+
+/** Report whether the active GED command has been asked to stop. */
+GED_EXPORT extern int ged_exec_cancel_requested(const struct ged *gedp);
+
+/** Report whether an outer GED command is executing. */
+GED_EXPORT extern int ged_exec_active(const struct ged *gedp);
 /** @} */
 
 /* LIBGED maintains this list - callers should regard it as read only.  This

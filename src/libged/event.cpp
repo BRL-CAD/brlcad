@@ -291,18 +291,18 @@ ged_event_process(struct ged_event_service *service,
 	dispatch = service->dispatch;
 	dispatch_data = service->dispatch_data;
     }
-    int dispatch_status = 0;
-    if (dispatch)
-	dispatch_status = dispatch(service->gedp, ged_event_process_work,
-	    &context, dispatch_data);
-    if (dispatch && (dispatch_status != 0 || !context.completed)) {
+    const int dispatch_status = dispatch ?
+	dispatch(service->gedp, ged_event_process_work, &context, dispatch_data) :
+	ged_exec_owner_invoke(service->gedp, [](void *data) -> int {
+	    ged_event_process_work(data);
+	    return BRLCAD_OK;
+	}, &context);
+    if (dispatch_status != BRLCAD_OK || !context.completed) {
 	ged_event_result_clear(dispatch_result);
 	dispatch_result->status = GED_EVENT_ERROR;
 	dispatch_result->diagnostic = "owner-context event dispatch failed";
 	return GED_EVENT_ERROR;
     }
-    if (!dispatch)
-	ged_event_process_work(&context);
     return GED_EVENT_OK;
 }
 

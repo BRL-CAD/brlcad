@@ -92,8 +92,8 @@ typedef void (*ged_event_work_func_t)(void *work_data);
  * Synchronously run event work in the GED owner's execution context.
  *
  * A dispatcher must not return before @p work has completed.  Return zero on
- * success.  Applications that do not install a dispatcher receive events in
- * the publishing context.
+ * success. Without an explicit event dispatcher, GED uses the command owner
+ * dispatcher, or the publishing context if neither is installed.
  */
 typedef int (*ged_event_dispatch_func_t)(
     struct ged *gedp,

@@ -47,6 +47,7 @@
 
 #ifdef __cplusplus
 
+#include <atomic>
 #include <map>
 #include <stack>
 #include <string>
@@ -115,6 +116,10 @@ class Ged_Internal {
 	std::map<std::string, int> cmd_recursion_depth_cnt;
 
 	std::stack<std::string> exec_stack;
+	ged_exec_owner_dispatch_t owner_dispatch = nullptr;
+	void *owner_dispatch_data = nullptr;
+	enum class command_state { idle, running, cancelled };
+	std::atomic<command_state> exec_state{command_state::idle};
 	size_t terminal_columns = 0;
 
 	void *nirt_process = nullptr;

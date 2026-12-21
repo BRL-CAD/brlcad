@@ -33,6 +33,98 @@
 extern "C" void libged_init(void);
 
 extern "C" int
+ged_exec_owner_dispatch_set(struct ged *gedp, ged_exec_owner_dispatch_t dispatch,
+    void *client_data)
+{
+    if (!gedp || !gedp->i || !gedp->i->i || ged_exec_active(gedp))
+	return 0;
+    gedp->i->i->owner_dispatch = dispatch;
+    gedp->i->i->owner_dispatch_data = dispatch ? client_data : nullptr;
+    return 1;
+}
+
+extern "C" int
+ged_exec_owner_dispatch_configured(const struct ged *gedp)
+{
+    return gedp && gedp->i && gedp->i->i && gedp->i->i->owner_dispatch;
+}
+
+extern "C" int
+ged_exec_owner_invoke(struct ged *gedp, ged_exec_owner_task_t task, void *task_data)
+{
+    if (!task)
+	return BRLCAD_ERROR;
+    if (!ged_exec_owner_dispatch_configured(gedp))
+	return task(task_data);
+
+    struct owner_request {
+	ged_exec_owner_task_t task;
+	void *data;
+	bool started = false;
+	bool completed = false;
+    } request{task, task_data};
+    const auto *internal = gedp->i->i;
+    const int result = internal->owner_dispatch(internal->owner_dispatch_data,
+	[](void *data) -> int {
+	    auto *pending = static_cast<owner_request *>(data);
+	    if (pending->started)
+		return BRLCAD_ERROR;
+	    pending->started = true;
+	    const int status = pending->task(pending->data);
+	    pending->completed = true;
+	    return status;
+	}, &request);
+    if (request.completed)
+	return result;
+    bu_log("GED owner-context dispatch did not execute its task\n");
+    return BRLCAD_ERROR;
+}
+
+extern "C" int
+ged_exec_cancel_request(struct ged *gedp)
+{
+    if (!gedp || !gedp->i || !gedp->i->i)
+	return 0;
+    auto expected = Ged_Internal::command_state::running;
+    return gedp->i->i->exec_state.compare_exchange_strong(expected,
+	Ged_Internal::command_state::cancelled) ||
+	expected == Ged_Internal::command_state::cancelled;
+}
+
+extern "C" int
+ged_exec_cancel_requested(const struct ged *gedp)
+{
+    return gedp && gedp->i && gedp->i->i &&
+	gedp->i->i->exec_state.load() == Ged_Internal::command_state::cancelled;
+}
+
+extern "C" int
+ged_exec_active(const struct ged *gedp)
+{
+    return gedp && gedp->i && gedp->i->i &&
+	gedp->i->i->exec_state.load() != Ged_Internal::command_state::idle;
+}
+
+static int
+ged_exec_callback(struct ged *gedp, bu_clbk_t callback, void *client_data,
+    int argc, const char *argv[])
+{
+    struct callback_request {
+	struct ged *gedp;
+	bu_clbk_t callback;
+	void *data;
+	int argc;
+	const char **argv;
+    } request{gedp, callback, client_data, argc, argv};
+    return ged_exec_owner_invoke(gedp, [](void *data) -> int {
+	const auto *pending = static_cast<const callback_request *>(data);
+	return ged_clbk_exec(pending->gedp->ged_result_str, pending->gedp,
+	    GED_CMD_RECURSION_LIMIT, pending->callback, pending->argc,
+	    pending->argv, pending->gedp, pending->data);
+    }, &request);
+}
+
+extern "C" int
 ged_exec(struct ged *gedp, int argc, const char *argv[])
 {
     int cret = BRLCAD_OK;
@@ -82,10 +174,26 @@ ged_exec(struct ged *gedp, int argc, const char *argv[])
 
     GED_CK_MAGIC(gedp);
     Ged_Internal *gedip = gedp->i->i;
+    const bool outer_command = gedip->exec_stack.empty();
     gedip->exec_stack.push(cmdname);
-    gedip->cmd_recursion_depth_cnt[cmdname]++;
+    int &depth = gedip->cmd_recursion_depth_cnt[cmdname];
+    ++depth;
+    if (outer_command)
+	gedip->exec_state.store(Ged_Internal::command_state::running);
+    struct command_guard {
+	Ged_Internal *owner;
+	int &depth;
+	bool outer;
+	~command_guard()
+	{
+	    --depth;
+	    owner->exec_stack.pop();
+	    if (outer)
+		owner->exec_state.store(Ged_Internal::command_state::idle);
+	}
+    } active{gedip, depth, outer_command};
 
-    if (gedip->cmd_recursion_depth_cnt[cmdname] > GED_CMD_RECURSION_LIMIT) {
+    if (depth > GED_CMD_RECURSION_LIMIT) {
 	bu_vls_printf(gedp->ged_result_str, "Recursion limit %d exceeded for command %s - aborted.  ged_exec call stack:\n", GED_CMD_RECURSION_LIMIT, cmdname.c_str());
 	std::stack<std::string> lexec_stack = gedip->exec_stack;
 	while (!lexec_stack.empty()) {
@@ -97,10 +205,10 @@ ged_exec(struct ged *gedp, int argc, const char *argv[])
     }
 
     // Check for a pre-exec callback.
-    bu_clbk_t f = NULL;
-    void *d = NULL;
-    if (!gedp->ged_skip_clbks && (ged_clbk_get(&f, &d, gedp, cmdname.c_str(), BU_CLBK_PRE) == BRLCAD_OK) && f) {
-	cret = ged_clbk_exec(gedp->ged_result_str, gedp, GED_CMD_RECURSION_LIMIT, f, argc, argv, gedp, d);
+    bu_clbk_t callback = NULL;
+    void *callback_data = NULL;
+    if (!gedp->ged_skip_clbks && (ged_clbk_get(&callback, &callback_data, gedp, cmdname.c_str(), BU_CLBK_PRE) == BRLCAD_OK) && callback) {
+	cret = ged_exec_callback(gedp, callback, callback_data, argc, argv);
 	if (cret != BRLCAD_OK) {
 	    bu_log("error running %s pre-execution callback\n", cmdname.c_str());
 	    gedp->ged_results->ret = cret;
@@ -122,8 +230,8 @@ ged_exec(struct ged *gedp, int argc, const char *argv[])
     // codes rests with the application's registered callback function - it can
     // check the return code with ged_results_ret(gedp->results) to learn what
     // it is.
-    if (!gedp->ged_skip_clbks && (ged_clbk_get(&f, &d, gedp, cmdname.c_str(), BU_CLBK_POST) == BRLCAD_OK) && f) {
-	cret = ged_clbk_exec(gedp->ged_result_str, gedp, GED_CMD_RECURSION_LIMIT, f, argc, argv, gedp, d);
+    if (!gedp->ged_skip_clbks && (ged_clbk_get(&callback, &callback_data, gedp, cmdname.c_str(), BU_CLBK_POST) == BRLCAD_OK) && callback) {
+	cret = ged_exec_callback(gedp, callback, callback_data, argc, argv);
 	if (cret != BRLCAD_OK) {
 	    bu_log("error running %s post-execution callback\n", cmdname.c_str());
 	    gedp->ged_results->ret = cret;
@@ -133,8 +241,6 @@ ged_exec(struct ged *gedp, int argc, const char *argv[])
     if (tstr)
 	bu_log("%s time: %g\n", cmdname.c_str(), (bu_gettime() - start)/1e6);
 
-    gedip->cmd_recursion_depth_cnt[cmdname]--;
-    gedip->exec_stack.pop();
     return gedp->ged_results->ret;
 }
 

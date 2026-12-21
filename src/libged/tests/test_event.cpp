@@ -748,6 +748,114 @@ test_concurrent_publication(struct ged *gedp)
     ged_event_observer_remove(gedp, observer);
 }
 
+struct exec_owner_observation {
+    std::thread::id owner;
+    bool skip = false;
+    bool cancel = true;
+    int pre = 0;
+    int post = 0;
+    int deliveries = 0;
+};
+
+static int
+command_owner_dispatch(void *data, ged_exec_owner_task_t task, void *task_data)
+{
+    auto *state = static_cast<exec_owner_observation *>(data);
+    if (state->skip)
+	return BRLCAD_OK;
+    if (state->owner == std::this_thread::get_id())
+	return task(task_data);
+    int status = BRLCAD_ERROR;
+    std::thread owner([&]() {
+	state->owner = std::this_thread::get_id();
+	status = task(task_data);
+    });
+    owner.join();
+    state->owner = {};
+    return status;
+}
+
+static int
+owner_pre_command(int UNUSED(argc), const char **UNUSED(argv), void *context,
+	void *data)
+{
+    auto *gedp = static_cast<struct ged *>(context);
+    auto *state = static_cast<exec_owner_observation *>(data);
+    ++state->pre;
+    CHECK(state->owner == std::this_thread::get_id() && ged_exec_active(gedp),
+	"pre-callback runs on the active command owner");
+    CHECK(!ged_exec_cancel_requested(gedp), "a new command does not inherit cancellation");
+    if (state->cancel)
+	CHECK(ged_exec_cancel_request(gedp), "the active command accepts cancellation");
+
+    struct ged_event event;
+    ged_event_init(&event);
+    event.kind = GED_EVENT_OBJECT_MODIFIED;
+    event.name = "owner.s";
+    return ged_event_publish(gedp, &event, 1, nullptr) == GED_EVENT_OK ?
+	BRLCAD_OK : BRLCAD_ERROR;
+}
+
+static int
+owner_post_command(int UNUSED(argc), const char **UNUSED(argv), void *context,
+	void *data)
+{
+    auto *gedp = static_cast<struct ged *>(context);
+    auto *state = static_cast<exec_owner_observation *>(data);
+    ++state->post;
+    CHECK(state->owner == std::this_thread::get_id() && ged_exec_active(gedp),
+	"post-callback runs on the active command owner");
+    CHECK(ged_exec_cancel_requested(gedp) == state->cancel,
+	"cancellation remains visible until the outer command finishes");
+    return BRLCAD_OK;
+}
+
+static void
+owner_command_event(struct ged *gedp, const struct ged_event *UNUSED(events),
+	size_t count, const struct ged_event_result *UNUSED(result), void *data)
+{
+    auto *state = static_cast<exec_owner_observation *>(data);
+    ++state->deliveries;
+    CHECK(count == 1 && ged_exec_active(gedp) && state->pre > state->post &&
+	state->owner == std::this_thread::get_id(),
+	"immediate events are delivered on the owner before the post-callback");
+}
+
+static void
+test_command_owner_dispatch(struct ged *gedp)
+{
+    exec_owner_observation state;
+    CHECK(ged_exec_owner_dispatch_set(gedp, command_owner_dispatch, &state),
+	"command owner dispatcher installs");
+    int task_result = 37;
+    CHECK(ged_exec_owner_invoke(gedp, [](void *data) -> int {
+	return *static_cast<const int *>(data);
+    }, &task_result) == task_result,
+	"owner dispatch preserves the task result");
+    CHECK(ged_clbk_set(gedp, "ls", BU_CLBK_PRE, owner_pre_command, &state) == BRLCAD_OK &&
+	ged_clbk_set(gedp, "ls", BU_CLBK_POST, owner_post_command, &state) == BRLCAD_OK,
+	"command callbacks install");
+    const auto token = ged_event_observer_add(gedp, GED_EVENT_OBSERVER_POST_RECONCILE,
+	owner_command_event, &state);
+    const char *command[] = {"ls"};
+    CHECK(token && ged_exec(gedp, 1, command) == BRLCAD_OK,
+	"command and owner callbacks complete");
+    CHECK(!ged_exec_active(gedp) && !ged_exec_cancel_request(gedp),
+	"the finished command is no longer cancellable");
+    state.cancel = false;
+    CHECK(ged_exec(gedp, 1, command) == BRLCAD_OK && state.pre == 2 &&
+	state.post == 2 && state.deliveries == 2, "the next command starts clean");
+
+    state.skip = true;
+    CHECK(ged_exec(gedp, 1, command) == BRLCAD_ERROR && !ged_exec_active(gedp) &&
+	state.deliveries == 2, "a dispatcher cannot silently skip callbacks");
+    CHECK(ged_event_observer_remove(gedp, token), "owner event observer is removed");
+    CHECK(ged_clbk_set(gedp, "ls", BU_CLBK_PRE, nullptr, nullptr) == GED_OVERRIDE &&
+	ged_clbk_set(gedp, "ls", BU_CLBK_POST, nullptr, nullptr) == GED_OVERRIDE,
+	"command callbacks are cleared");
+    CHECK(ged_exec_owner_dispatch_set(gedp, nullptr, nullptr), "owner dispatcher is cleared");
+}
+
 int
 main(int argc, char **argv)
 {
@@ -765,6 +873,22 @@ main(int argc, char **argv)
     test_dbi_change_inventory();
     test_dbi_duplicate_instances();
     test_move_all_events();
+
+    struct db_i *owner_db = db_open_inmem();
+    CHECK(owner_db, "owner dispatch test database is available");
+    if (owner_db) {
+	struct bu_vls address = BU_VLS_INIT_ZERO;
+	bu_vls_sprintf(&address, "%p", static_cast<void *>(owner_db));
+	struct ged *owner_context = ged_open("inmem", bu_vls_cstr(&address), 0);
+	bu_vls_free(&address);
+	CHECK(owner_context, "owner dispatch test context opens");
+	if (owner_context) {
+	    test_command_owner_dispatch(owner_context);
+	    ged_close(owner_context);
+	} else {
+	    db_close(owner_db);
+	}
+    }
 
     CHECK(ged_event_batch_end(&context, nullptr) == GED_EVENT_INVALID,
 	"ending a nonexistent batch is rejected");
