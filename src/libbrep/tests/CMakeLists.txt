@@ -947,6 +947,18 @@ foreach(order forward reverse)
   )
 endforeach()
 
+# These valid operands leave an isolated folded face beside a separate
+# opening. Remove the component that cannot bound material before the cap
+# trial validates the whole shell. Both orders failed before that cleanup.
+add_brep_boolean_fixture(brep_boolean_folded_cap)
+foreach(order forward reverse)
+  add_brep_boolean_success_case(
+    brep_boolean_folded_cap_${order} brep_boolean_folded_cap ${order}.r
+    --require-trim-closure --max-trim-gap 0.0001 --require-material-match
+    --ray-tolerance 0.000005 --require-connected-fans
+  )
+endforeach()
+
 # At the end of the box the two rims meet the same side at different
 # vertices. The shortest interval between junctions is 0.000271 mm.
 add_brep_boolean_fixture(brep_boolean_split_sides)
@@ -4907,6 +4919,7 @@ cmakefiles(
   brep_boolean_straight_return.asc
   brep_boolean_cone_axis.asc
   brep_boolean_conic_strips.asc
+  brep_boolean_folded_cap.asc
   brep_boolean_split_sides.asc
   brep_boolean_sleeve.asc
   brep_boolean_interrupted_section.asc

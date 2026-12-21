@@ -1135,6 +1135,11 @@ The trace skips singular trims that have no edge.
   The log includes the validation message: a `missing_cap` failure can originate in another face of the candidate.
 * `result` includes the subsequent repairs. A rejected candidate can reach this stage.
 
+Cap repair validates the complete shell.
+An isolated face whose outer loop uses one open edge twice cannot enclose material when its support is open and has no poles.
+The existing folded-face cleanup removes that component before the cap trial, then compacts the arrays before orientation inspects edge incidence.
+Periodic supports and singular sides retain their closure checks.
+
 Compare the last available stage with earlier stages.
 For a short straight edge, check whether `v0` and `v1` become equal while the two curve endpoints remain distinct.
 The first stage with that combination identifies where the edge lost its separate vertices.

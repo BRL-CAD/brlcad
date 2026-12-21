@@ -50015,6 +50015,16 @@ BooleanAssembly::Build(ON_Brep *evaluated_brep, BooleanTrimmedFaces &trimmed,
     if (operation == BOOLEAN_UNION && !evaluated_brep->IsSolid())
 	reconcile_boolean_cap_corner(*evaluated_brep, shared_curves);
     if (!evaluated_brep->IsSolid()) {
+	// A folded face with no neighboring faces cannot bound material.
+	// Remove it before validating a cap against the complete shell.
+	// Compaction also retires its edges before the orientation walk.
+	if (!remove_collapsed_boolean_faces(*evaluated_brep, BooleanCollapsePass::FoldedOnly) ||
+	    !evaluated_brep->Compact()) {
+	    record_boolean_edge_repair_failure(
+		BREP_BOOLEAN_FAILURE_REASON_DEGENERATE_EDGE_PAIR, evaluated_brep);
+	    evaluated_brep->Destroy();
+	    return BREP_BOOLEAN_INDETERMINATE;
+	}
 	const BooleanMissingCapRepairResult cap_repair =
 	    repair_boolean_missing_subtraction_cap(evaluated_brep, brep1, brep2,
 		operation, shared_curves);
