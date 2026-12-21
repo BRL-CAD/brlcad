@@ -129,7 +129,7 @@ struct ged_draw_cache {
 	    disable();
     }
 
-    void remove(unsigned long long hash, const char *component)
+    void invalidate(unsigned long long hash, const char *component)
     {
 	if (!failed && bu_cache_remove(key(hash, component).c_str(), store, nullptr) != BRLCAD_OK)
 	    disable();
@@ -138,7 +138,7 @@ struct ged_draw_cache {
     void disable()
     {
 	failed = true;
-	bu_log("GED drawing cache write failed; using database data\n");
+	bu_log("GED drawing cache update failed; using database data\n");
     }
 };
 
@@ -756,7 +756,7 @@ DbiState::clear_cache(unsigned long long hash)
     if (dcache) {
 	for (const char *component : {CACHE_OBJ_BOUNDS, CACHE_REGION_ID,
 		CACHE_REGION_FLAG, CACHE_INHERIT_FLAG, CACHE_COLOR})
-	    dcache->remove(hash, component);
+	    dcache->invalidate(hash, component);
     }
 
     bboxes.erase(hash);
