@@ -2297,6 +2297,8 @@ cmdline(struct mged_state *s, struct bu_vls *vp, int record)
     }
 
 end:
+    if (s->gedp && (ged_db_change_update(s->gedp) & GED_DB_CHANGE_EFFECT_ERROR))
+	bu_log("Database reconciliation failed; changes remain pending.\n");
     bu_vls_free(&globbed);
     bu_vls_free(&tmp_vls);
     bu_vls_free(&save_vp);

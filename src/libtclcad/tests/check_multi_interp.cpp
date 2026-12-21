@@ -27,11 +27,14 @@
 
 #include <cstdio>
 #include <cstring>
+#include <string>
 
 #include "bu/app.h"
 #include "bu/file.h"
 #include "bu/vls.h"
 #include "bn.h"
+#include "ged/database.h"
+#include "ged/event.h"
 #include "tclcad.h"
 #include "../tclcad_private.h"
 
@@ -316,6 +319,33 @@ check_initialized(Tcl_Interp *interp, const char *value, bool init_gui)
 
 
 static bool
+check_change_journal_owner(Tcl_Interp *interp)
+{
+    Tcl_CmdInfo info;
+    if (!Tcl_GetCommandInfo(interp, "shared_ged", &info) || !eval_ok(interp, "shared_ged tops"))
+	return false;
+    auto *top = static_cast<struct tclcad_obj *>(info.clientData);
+    const std::string expected = Tcl_GetStringResult(interp);
+    struct ged_event event = {};
+    event.kind = GED_EVENT_OBJECT_MODIFIED;
+    event.name = "journal-test.s";
+    if (ged_event_publish(top->to_gedp, &event, 1, nullptr) != GED_EVENT_OK)
+	return false;
+    auto *changes = ged_db_change_set_create(top->to_gedp, 0);
+    const bool pending = ged_db_change_set_revision(changes) != 0;
+    ged_db_change_set_destroy(changes);
+    if (!pending || !eval_ok(interp, "shared_ged tops") || !result_is(interp, expected.c_str()))
+	return false;
+    changes = ged_db_change_set_create(top->to_gedp, 0);
+    const bool consumed = ged_db_change_set_revision(changes) == 0;
+    ged_db_change_set_destroy(changes);
+    if (!consumed)
+	std::fprintf(stderr, "Tcl GED owner did not consume pending changes\n");
+    return consumed;
+}
+
+
+static bool
 open_shared_database(Tcl_Interp *first, Tcl_Interp *second)
 {
     char database[MAXPATHLEN] = {0};
@@ -337,7 +367,7 @@ open_shared_database(Tcl_Interp *first, Tcl_Interp *second)
 	return false;
     }
 
-    return true;
+    return check_change_journal_owner(first) && check_change_journal_owner(second);
 }
 
 

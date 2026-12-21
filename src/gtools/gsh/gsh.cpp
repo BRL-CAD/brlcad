@@ -153,7 +153,7 @@ ProcessIOHandler::read()
 
 class DisplayHash {
     public:
-	bool hash(struct ged *, bool, bool);
+	bool hash(struct ged *, bool);
 	void dirty(struct ged *, const DisplayHash &);
 	unsigned long long d = 0;
 	unsigned long long v = 0;
@@ -162,7 +162,7 @@ class DisplayHash {
 };
 
 bool
-DisplayHash::hash(struct ged *gedp, bool dbi_state_check, bool new_cmd_forms)
+DisplayHash::hash(struct ged *gedp, bool new_cmd_forms)
 {
     d = 0; v = 0; l = 0; g = 0;
     struct bview *bv = gedp->ged_gvp;
@@ -176,20 +176,8 @@ DisplayHash::hash(struct ged *gedp, bool dbi_state_check, bool new_cmd_forms)
     d = dm_hash(dmp);
     v = bv_hash(bv);
 
-    if (new_cmd_forms && ged_scene_available(gedp)) {
-	if (dbi_state_check) {
-	    unsigned int updated = ged_db_change_update(gedp);
-	    l = (updated) ? l + 1 : 0;
-	    if (bv->gv_s->gv_cleared) {
-		l = 1;
-		bv->gv_s->gv_cleared = 0;
-	    }
-	} else {
-	    l = 0;
-	}
-    } else {
+    if (!new_cmd_forms || !ged_scene_available(gedp))
 	l = dl_name_hash(gedp);
-    }
 
     g = ged_dl_hash(ged_dl(gedp));
 
@@ -512,7 +500,7 @@ void
 GshState::view_checkpoint()
 {
 #ifdef USE_DM
-    prev_hash.hash(gedp, false, new_cmd_forms);
+    prev_hash.hash(gedp, new_cmd_forms);
 #endif
 }
 
@@ -578,14 +566,21 @@ GshState::listeners_cnt()
 void
 GshState::view_update()
 {
+    const auto effects = ged_db_change_update(gedp);
+    if (effects & GED_DB_CHANGE_EFFECT_ERROR)
+	bu_log("Database reconciliation failed; changes remain pending.\n");
 #ifdef USE_DM
     DisplayHash hashes;
-    if (!hashes.hash(gedp, true, new_cmd_forms))
+    if (!hashes.hash(gedp, new_cmd_forms))
 	return;
 
+    struct bview *v = gedp->ged_gvp;
+    if (new_cmd_forms && ged_scene_available(gedp)) {
+	hashes.l = (effects & GED_DB_CHANGE_EFFECT_VIEW) || v->gv_s->gv_cleared;
+	v->gv_s->gv_cleared = 0;
+    }
     hashes.dirty(gedp, prev_hash);
 
-    struct bview *v = gedp->ged_gvp;
     struct dm *dmp = (struct dm *)v->dmp;
 	/* Headless swrast has no window-system expose event to drive a repaint.
 	 * Render every command in new-command mode so screengrab always observes
