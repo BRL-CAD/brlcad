@@ -85,11 +85,15 @@ boolean_bracketed_crossing(const ON_NurbsCurve &curve, const ON_Line &line,
 // The controls can certify a unique proper crossing, or support at
 // a clamped endpoint or interpolated interior knot. Strict sides away
 // from the contact rule out any further roots.
+// Preserve the side-change certificate separately from mere contact.
 static bool
 boolean_isolated_line_hit(const ON_Curve &cut, const ON_Curve &boundary,
     double tolerance, double &cut_parameter, double &boundary_parameter,
-    BooleanEndpointMode endpoints = BooleanEndpointMode::Ignore)
+    BooleanEndpointMode endpoints = BooleanEndpointMode::Ignore,
+    bool *proper_crossing = nullptr)
 {
+    if (proper_crossing)
+	*proper_crossing = false;
     if (cut.Degree() != 1 || cut.SpanCount() != 1)
 	return false;
 
@@ -217,7 +221,10 @@ boolean_isolated_line_hit(const ON_Curve &cut, const ON_Curve &boundary,
     const double numerator = fraction * start_weight;
     cut_parameter = cut.Domain().ParameterAt(numerator /
 	(numerator + (1.0 - fraction) * end_weight));
-    return cut.PointAt(cut_parameter).DistanceTo(touch) <= roundoff;
+    const bool resolved = cut.PointAt(cut_parameter).DistanceTo(touch) <= roundoff;
+    if (proper_crossing)
+	*proper_crossing = resolved && crossing;
+    return resolved;
 }
 
 

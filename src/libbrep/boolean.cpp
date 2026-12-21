@@ -1766,14 +1766,19 @@ intersect_boolean_curves(
     const ON_Curve *first_curve,
     const ON_Curve *second_curve,
     ON_SimpleArray<ON_X_EVENT> &events,
-    double tolerance, BooleanEndpointMode endpoints = BooleanEndpointMode::Ignore)
+    double tolerance, BooleanEndpointMode endpoints = BooleanEndpointMode::Ignore,
+    bool *proper_crossing = nullptr)
 {
+    if (proper_crossing)
+	*proper_crossing = false;
     if (first_curve == NULL || second_curve == NULL) {
 	throw InvalidGeometry("Curve intersection given a null curve.\n");
     }
     double a, b;
-    if (boolean_isolated_line_hit(*first_curve, *second_curve, tolerance, a, b, endpoints) ||
-	boolean_isolated_line_hit(*second_curve, *first_curve, tolerance, b, a, endpoints))
+    if (boolean_isolated_line_hit(*first_curve, *second_curve, tolerance, a, b,
+	    endpoints, proper_crossing) ||
+	boolean_isolated_line_hit(*second_curve, *first_curve, tolerance, b, a,
+	    endpoints, proper_crossing))
     {
 	set_boolean_curve_hit(events.AppendNew(), *first_curve, a, *second_curve, b);
 	return events.Count();
@@ -2905,6 +2910,34 @@ boolean_boundary_parameter_precision(const ON_Surface *surface,
 }
 
 
+// CCI has already partitioned the curve at its boundary crossings.
+// Classify interior witnesses away from those contacts. Native control
+// bounds must resolve the same cell at all three points; inherited gaps
+// or unresolved proximity retain the ordinary tolerance-based path.
+static bool
+classify_crossing_interval(const ON_Curve &curve, const ON_Interval &interval,
+    const ON_SimpleArray<ON_Curve *> &loop, double tolerance, bool &inside)
+{
+    const ON_BoundingBox bounds = curve.BoundingBox();
+    if (!bounds.IsValid())
+	return false;
+    const double scale = std::max({1.0, bounds.Min().MaximumCoordinate(),
+	bounds.Max().MaximumCoordinate()});
+    const double precision = boolean_uv_roundoff(scale, tolerance);
+    bool first = true;
+    for (double fraction : {0.25, 0.5, 0.75}) {
+	const ON_2dPoint point(curve.PointAt(interval.ParameterAt(fraction)));
+	bool candidate;
+	if (!BooleanLoopParity::classify(loop, point, precision, candidate) ||
+	    (!first && candidate != inside))
+	    return false;
+	inside = candidate;
+	first = false;
+    }
+    return true;
+}
+
+
 static ON_SimpleArray<ON_Interval>
 get_curve_intervals_inside_or_on_face(
     ON_Curve *curve2D,
@@ -2936,6 +2969,7 @@ get_curve_intervals_inside_or_on_face(
     ON_SimpleArray<double> isect_curve_t;
     ON_SimpleArray<ON_X_EVENT> ccx_events;
     std::vector<const ON_Curve *> fragmented_boundary_curves;
+    std::vector<std::vector<double>> proper_crossings(face_loops.Count());
     // The count only triggers a coincidence check.  It never establishes
     // that the interval between two intersections belongs to the face.
     const int fragmentation_threshold = 16;
@@ -2944,7 +2978,11 @@ get_curve_intervals_inside_or_on_face(
 	for (int j = 0; j < face_loops[i].Count(); ++j) {
 	    const int event_start = ccx_events.Count();
 	    const ON_Curve *boundary = face_loops[i][j];
-	    intersect_boolean_curves(curve2D, boundary, ccx_events, isect_tol);
+	    bool proper_crossing = false;
+	    intersect_boolean_curves(curve2D, boundary, ccx_events, isect_tol,
+		BooleanEndpointMode::Ignore, &proper_crossing);
+	    if (proper_crossing)
+		proper_crossings[i].push_back(ccx_events[event_start].m_a[0]);
 	    if (boolean_ssi_tolerance < INTERSECTION_TOL && ccx_events.Count() == event_start + 1 &&
 		boolean_spurious_line_hit(*curve2D, *boundary, ccx_events[event_start], isect_tol))
 		ccx_events.SetCount(event_start);
@@ -3084,6 +3122,16 @@ get_curve_intervals_inside_or_on_face(
 		const auto &loop = face_loops[j];
 		bool inside = false;
 		if (piece && ellipse_boundaries[j].Classify(*piece, inside)) {
+		    included = j == 0 ? inside : !inside;
+		    continue;
+		}
+		// A proper crossing separates two cells even when the whole
+		// exterior interval remains within the boundary's contact band.
+		const auto &crossings = proper_crossings[j];
+		const bool rooted = std::any_of(crossings.begin(), crossings.end(), [&](double t) {
+		    return EQUAL(t, interval.Min()) || EQUAL(t, interval.Max());
+		});
+		if (rooted && classify_crossing_interval(*curve2D, interval, loop, isect_tol, inside)) {
 		    included = j == 0 ? inside : !inside;
 		    continue;
 		}

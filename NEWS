@@ -13,6 +13,7 @@ changes made.  See document footer for additional details.
 --- 202X-XX-XX  Release 7.48.0                                     ---
 ----------------------------------------------------------------------
 
+* retained Boolean cap crossings during trim clipping - Cliff Yapp
 * preserved curved Boolean roofs within planar contact bands - Cliff Yapp
 * fixed Boolean cuts along partial inherited curved rims - Cliff Yapp
 * fixed Boolean cap repair beside isolated folded surfaces - Cliff Yapp

@@ -992,6 +992,12 @@ When the loop has a surface, compare the lifted spans with `arc_tolerance` in mo
 A short chord alone cannot establish that the whole curve fits within that tolerance.
 Compare the same cut across retries since the arc and point tolerances can change independently.
 
+An isolated proper curve/line crossing separates adjacent clipping intervals even when an exterior interval lies entirely within the boundary's proximity band.
+The clipper retains that crossing with the loop that supplied it.
+It then tries native control-bound parity at three interior witnesses before admitting an interval as a tolerance contact.
+All witnesses must agree; unresolved contacts and inherited loop gaps use the ordinary tolerance path.
+Compare the `inside` and `common` inclusion endpoints with the original surface intersection when a later endpoint repair appears to have moved a cap cut.
+
 ===== Checking a classification sample
 
 In `bool1.dplot.probes.csv`, select the same `face` and use the split piece number from the classification row's `group` as `piece`.

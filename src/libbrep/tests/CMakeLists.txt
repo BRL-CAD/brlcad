@@ -990,6 +990,20 @@ foreach(order forward reverse)
   )
 endforeach()
 
+# A certified cap crossing leaves a curved exterior tail entirely inside
+# the contact band. Re-admitting that tail moved one end independently
+# and produced a closed result with a trim gap above the SSI tolerance.
+add_brep_boolean_fixture(brep_boolean_crossing_tail)
+foreach(order forward reverse)
+  add_brep_boolean_success_case(
+    brep_boolean_crossing_tail_${order} brep_boolean_crossing_tail ${order}.r
+    --rays 65536 --require-trim-closure --max-trim-gap 0.0001
+    --require-material-match --check-trim-loops --require-distinct-corners
+    --require-connected-fans --ray-tolerance 0.000005
+    --require-interval 8921.192,-110.26,2300,0,0,-1,119.99976105141162,119.99984700652762
+  )
+endforeach()
+
 # At the end of the box the two rims meet the same side at different
 # vertices. The shortest interval between junctions is 0.000271 mm.
 add_brep_boolean_fixture(brep_boolean_split_sides)
@@ -4953,6 +4967,7 @@ cmakefiles(
   brep_boolean_folded_cap.asc
   brep_boolean_partial_wall.asc
   brep_boolean_curved_roof.asc
+  brep_boolean_crossing_tail.asc
   brep_boolean_split_sides.asc
   brep_boolean_sleeve.asc
   brep_boolean_interrupted_section.asc
