@@ -1093,6 +1093,15 @@ An explicit plane keeps its frame independently of its finite rectangle, but rec
 Measure the resulting model displacement and the mixed bilinear term, rather than relying only on a planarity test.
 An accurate intersection of an already displaced carrier does not restore the original boundary.
 
+Coplanar ownership across several patches can require a common working chart without replacing their native supports.
+When a component contains a holed face, certify every positive-weight surface control against one common plane at coordinate-roundoff precision.
+An ill-conditioned normal on a narrow patch need not remain accurate when extrapolated across its larger neighbor.
+Map the material regions into a certified affine chart, subtract earlier owners including their holes, then return only the retained pieces to each original support.
+Bound both lifts over the complete curve controls, preserving native knots and rational weights.
+This partition applies to multiple peers; a unique coplanar peer retains direct classification.
+Keep material subtraction distinct from filled-outline clipping used by rim repair: a hole restores material in the former but does not change the clipping outline in the latter.
+Unsupported mappings or geometric arrangements retain the ordinary evaluation path; resource limits still propagate.
+
 Failure snapshots retain each input face's source label in the operand attributes `brep_source_<index>`.
 The index identifies the face in the saved operand; the label records the original primitive face and CSG occurrence.
 Read those attributes before replaying the operands as new B-Rep leaves.

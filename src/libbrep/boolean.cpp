@@ -31259,12 +31259,194 @@ limit_coplanar_crossing_clearance(double &clearance, const BooleanLoopTolerance 
 }
 
 
+enum class BooleanPlanarClip { FilledOutline, Region };
+
+static bool append_coplanar_difference(ON_SimpleArray<TrimmedFace *> &,
+    const TrimmedFace &, const TrimmedFace &, BooleanPlanarClip = BooleanPlanarClip::FilledOutline);
+
+
+// A tiny planar patch can have an ill-conditioned fitted normal even
+// when every control lies on the well-conditioned plane of a larger
+// neighbor. Certify the finite patches against one common plane; do
+// not extend the tiny patch's fitted carrier over the larger domain.
+static const ON_BrepFace *
+coplanar_component_reference(
+    const ON_SimpleArray<TrimmedFace *> &faces, const std::vector<int> &indices)
+{
+    ON_BoundingBox bounds;
+    std::vector<ON_NurbsSurface> patches(indices.size());
+    for (size_t i = 0; i < indices.size(); ++i) {
+	const auto *surface = faces[indices[i]]->m_face->SurfaceOf();
+	if (!surface || surface->GetNurbForm(patches[i]) != 1)
+	    return nullptr;
+	bounds.Union(surface->BoundingBox());
+    }
+    const double roundoff = boolean_coordinate_roundoff_tolerance(bounds);
+    if (!(roundoff > 0.0 && roundoff < INTERSECTION_TOL))
+	return nullptr;
+    for (int index : indices) {
+	ON_Plane plane;
+	if (!faces[index]->m_face->IsPlanar(&plane, roundoff))
+	    continue;
+	bool coplanar = true;
+	for (const auto &patch : patches) {
+	    for (int u = 0; u < patch.CVCount(0); ++u) {
+		for (int v = 0; v < patch.CVCount(1); ++v) {
+		    ON_3dPoint point;
+		    const double weight = patch.Weight(u, v);
+		    if (!(weight > 0.0) || !std::isfinite(weight) || !patch.GetCV(u, v, point) ||
+			!point.IsValid() || fabs(plane.DistanceTo(point)) > roundoff)
+			coplanar = false;
+		}
+	    }
+	}
+	if (coplanar)
+	    return faces[index]->m_face;
+    }
+    return nullptr;
+}
+
+
+static std::unique_ptr<TrimmedFace>
+map_coplanar_region(const TrimmedFace &source, const ON_BrepFace &target)
+{
+    const ON_Surface *from = source.m_face ? source.m_face->SurfaceOf() : nullptr;
+    const ON_Surface *to = target.SurfaceOf();
+    if (!from || !to)
+	return nullptr;
+    ON_BoundingBox bounds(from->BoundingBox());
+    bounds.Union(to->BoundingBox());
+    const double roundoff = boolean_coordinate_roundoff_tolerance(bounds);
+    AffinePlanarSurface source_chart, target_chart;
+    double source_error, target_error;
+    ON_Xform transform;
+    if (!affine_planar_surface_mapping(from, source_chart, roundoff, &source_error) ||
+	!affine_planar_surface_mapping(to, target_chart, roundoff, &target_error) ||
+	!planar_surface_parameter_transform(from, to, transform))
+	return nullptr;
+    std::unique_ptr<TrimmedFace> mapped(new TrimmedFace());
+    mapped->m_face = &target;
+    const auto map = [&](const ON_SimpleArray<ON_Curve *> &in,
+	ON_SimpleArray<ON_Curve *> &out, int direction) {
+	if (!transform_boolean_loop(in, transform, out))
+	    return false;
+	for (int i = 0; i < in.Count(); ++i) {
+	    ON_NurbsCurve before, after;
+	    if (in[i]->GetNurbForm(before) != 1 || out[i]->GetNurbForm(after) != 1 ||
+		before.CVCount() != after.CVCount() ||
+		!bounded_bilinear_section(source_chart, source_error, before, roundoff) ||
+		!bounded_bilinear_section(target_chart, target_error, after, roundoff))
+		return false;
+	    // An affine map preserves knots and positive rational weights.
+	    // Bound both independent lifts over every control, rather
+	    // than accepting a fit at a few samples of a narrow patch.
+	    for (int c = 0; c < before.CVCount(); ++c) {
+		ON_3dPoint a, b;
+		const double weight = before.Weight(c);
+		if (!(weight > 0.0) || !std::isfinite(weight) ||
+		    !EQUAL(weight, after.Weight(c)) || !before.GetCV(c, a) || !after.GetCV(c, b) ||
+		    !a.IsValid() || !b.IsValid())
+		    return false;
+		const ON_3dPoint first = source_chart.PointAt(ON_2dPoint(a.x, a.y));
+		const ON_3dPoint second = target_chart.PointAt(ON_2dPoint(b.x, b.y));
+		if (!first.IsValid() || !second.IsValid() || first.DistanceTo(second) > 2.0 * roundoff)
+		    return false;
+	    }
+	}
+	return set_loop_direction(out, direction);
+    };
+    if (!map(source.m_outerloop, mapped->m_outerloop, LOOP_DIRECTION_CCW))
+	return nullptr;
+    mapped->m_innerloop.resize(source.m_innerloop.size());
+    for (size_t i = 0; i < source.m_innerloop.size(); ++i)
+	if (!map(source.m_innerloop[i], mapped->m_innerloop[i], LOOP_DIRECTION_CW))
+	    return nullptr;
+    return mapped;
+}
+
+
+// Keep each native support instead of extending one narrow chart over
+// the complete component. Subtract earlier material regions, including
+// their holes, to give every shared patch one owner.
+static bool
+partition_coplanar_union_component(
+    ON_ClassArray<ON_SimpleArray<TrimmedFace *> > &trimmed_faces,
+    const ON_SimpleArray<TrimmedFace *> &original_faces,
+    const std::vector<int> &indices)
+{
+    const ON_BrepFace *common = coplanar_component_reference(original_faces, indices);
+    if (!common)
+	return false;
+    std::vector<std::unique_ptr<TrimmedFace>> regions;
+    for (int index : indices) {
+	auto mapped = map_coplanar_region(*original_faces[index], *common);
+	if (!mapped)
+	    return false;
+	regions.push_back(std::move(mapped));
+    }
+    std::vector<std::unique_ptr<BooleanFaceList>> replacement;
+    const auto &reference = *original_faces[indices.front()];
+    for (size_t i = 0; i < indices.size(); ++i) {
+	const auto &source = *original_faces[indices[i]];
+	if (!coplanar_faces_have_expected_orientation(reference, source, true))
+	    return false;
+	std::unique_ptr<BooleanFaceList> remainder(new BooleanFaceList());
+	remainder->faces.Append(regions[i]->Duplicate());
+	for (size_t j = 0; j < i && remainder->faces.Count(); ++j) {
+	    BooleanFaceList next;
+	    for (int k = 0; k < remainder->faces.Count(); ++k) {
+		BooleanFailureFaceScope context(indices[i], indices[j]);
+		if (!append_coplanar_difference(next.faces, *remainder->faces[k],
+			*regions[j], BooleanPlanarClip::Region))
+		    return false;
+	    }
+	    next.Replace(remainder->faces);
+	}
+	for (int k = 0; k < remainder->faces.Count(); ++k) {
+	    auto native = map_coplanar_region(*remainder->faces[k], *source.m_face);
+	    if (!native)
+		return false;
+	    delete remainder->faces[k];
+	    remainder->faces[k] = native.release();
+	    remainder->faces[k]->m_belong_to_final = TrimmedFace::BELONG;
+	    remainder->faces[k]->m_rev = false;
+	}
+	replacement.push_back(std::move(remainder));
+    }
+    for (size_t i = 0; i < indices.size(); ++i)
+	replacement[i]->Replace(trimmed_faces[indices[i]]);
+    return true;
+}
+
+
 static bool
 replace_partial_coplanar_union_component(
     ON_ClassArray<ON_SimpleArray<TrimmedFace *> > &trimmed_faces,
     const ON_SimpleArray<TrimmedFace *> &original_faces,
     const std::vector<int> &face_indices)
 {
+    if (std::any_of(face_indices.begin(), face_indices.end(),
+	[&](int index) { return !original_faces[index]->m_innerloop.empty(); })) {
+	// A unique peer already has direct coplanar classification.
+	// Partition material only when several peers share the patch.
+	if (face_indices.size() <= 2)
+	    return false;
+	const auto diagnostic = boolean_failure_info ? *boolean_failure_info :
+	    brep_boolean_failure_info BREP_BOOLEAN_FAILURE_INFO_INIT;
+	try {
+	    if (partition_coplanar_union_component(trimmed_faces, original_faces, face_indices))
+		return true;
+	} catch (const GeometryGenerationError &) {
+	} catch (const IntervalGenerationError &) {
+	} catch (const InvalidGeometry &) {
+	} catch (const InvalidInterval &) {
+	}
+	// Unsupported geometric arrangements leave the ordinary path
+	// intact. Resource exhaustion and internal errors propagate.
+	if (boolean_failure_info)
+	    *boolean_failure_info = diagnostic;
+	return false;
+    }
     const int reference_index = face_indices.front();
     const TrimmedFace *reference = original_faces[reference_index];
     ON_SimpleArray<ON_Curve *> union_loop;
@@ -31547,7 +31729,7 @@ replace_partial_coplanar_union_faces(
 	const auto keep_splits = [&](int face) {
 	    return processed_faces.count(face) || face < 0 || face >= original_faces.Count() ||
 		face >= trimmed_faces.Count() || !original_faces[face] ||
-		!original_faces[face]->m_face || !original_faces[face]->m_innerloop.empty() ||
+		!original_faces[face]->m_face ||
 		(classification.m_independent_cuts.count(face) && trimmed_faces[face].Count() > 1);
 	};
 	if (std::any_of(face_indices.begin(), face_indices.end(), keep_splits))
@@ -31609,12 +31791,12 @@ static bool
 append_coplanar_difference(
     ON_SimpleArray<TrimmedFace *> &result,
     const TrimmedFace &source,
-    const TrimmedFace &peer)
+    const TrimmedFace &peer, BooleanPlanarClip mode)
 {
     const ON_Surface *surface = source.m_face->SurfaceOf();
     const ON_Surface *peer_surface = peer.m_face->SurfaceOf();
     ON_Xform transform;
-    if (!source.m_innerloop.empty() ||
+    if ((mode == BooleanPlanarClip::FilledOutline && !source.m_innerloop.empty()) ||
 	!planar_surface_parameter_transform(peer_surface, surface, transform))
 	return false;
 
@@ -31632,6 +31814,20 @@ append_coplanar_difference(
 	mapped.curves, BOOLEAN_DIFF, boolean_loop_tolerance_for_surface(
 	    surface, source.m_outerloop, mapped.curves));
     append_faces_from_loops(result, &source, difference);
+    // A peer hole is outside the peer's material. Keep the source
+    // inside it as well as the source outside the peer's outer loop.
+    if (mode == BooleanPlanarClip::Region) {
+	for (const auto &hole : peer.m_innerloop) {
+	    MappedLoop inner;
+	    if (!transform_boolean_loop(hole, transform, inner.curves) ||
+		!mapped_boolean_loop_matches_surface(hole, inner.curves, peer_surface, surface))
+		return false;
+	    LoopBooleanResult island = loop_boolean(source.m_outerloop, inner.curves,
+		BOOLEAN_INTERSECT, boolean_loop_tolerance_for_surface(surface,
+		    source.m_outerloop, inner.curves));
+	    append_faces_from_loops(result, &source, island);
+	}
+    }
     for (int i = start; i < result.Count(); ++i) {
 	const TrimmedFace *face = result[i];
 	if (!face || !is_loop_valid(face->m_outerloop, ON_ZERO_TOLERANCE))

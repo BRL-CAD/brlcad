@@ -1016,6 +1016,18 @@ foreach(order failure reverse)
   )
 endforeach()
 
+# Several planar patches meet a holed face. Assign shared material in a
+# common chart while retaining the bounded supports of the narrow faces.
+add_brep_boolean_fixture(brep_boolean_coplanar_ownership)
+foreach(order forward reverse)
+  add_brep_boolean_success_case(
+    brep_boolean_coplanar_ownership_${order} brep_boolean_coplanar_ownership ${order}.r
+    --rays 65536 --require-trim-closure --max-trim-gap 0.0001
+    --require-material-match --check-trim-loops --require-distinct-corners
+    --require-connected-fans --ray-tolerance 0.000005
+  )
+endforeach()
+
 # At the end of the box the two rims meet the same side at different
 # vertices. The shortest interval between junctions is 0.000271 mm.
 add_brep_boolean_fixture(brep_boolean_split_sides)
@@ -4981,6 +4993,7 @@ cmakefiles(
   brep_boolean_curved_roof.asc
   brep_boolean_crossing_tail.asc
   brep_boolean_cell_winding.asc
+  brep_boolean_coplanar_ownership.asc
   brep_boolean_split_sides.asc
   brep_boolean_sleeve.asc
   brep_boolean_interrupted_section.asc
