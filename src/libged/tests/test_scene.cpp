@@ -359,10 +359,16 @@ test_view_lifetimes(struct ged *gedp)
 	"restore the fixture name after replacing the view");
     struct ged_scene_clear_request clear;
     ged_scene_clear_request_init(&clear);
+    auto *native_first = bv_obj_get(original, BV_DB_OBJS);
+    auto *native_second = bv_obj_get(original, BV_DB_OBJS);
+    auto *overlay = bv_obj_get(original, BV_VIEW_OBJS);
     CHECK(ged_scene_clear(gedp, &clear, nullptr) == GED_SCENE_OK &&
 	!find_drawn_object(original, paths[0]) &&
 	ged_scene_path_state_get(gedp, original, paths[0], GED_SCENE_DRAW_DEFAULT) ==
 	GED_SCENE_PATH_NOT_DRAWN, "clear removes both geometry and retained coverage");
+    CHECK(!native_first->s_v && !native_second->s_v && overlay->s_v == original,
+	"scene clear retires every native database object but leaves overlays alone");
+    bv_obj_put(overlay);
 }
 
 int

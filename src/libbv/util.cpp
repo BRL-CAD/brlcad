@@ -1099,8 +1099,8 @@ bv_clear(struct bview *v, int flags)
     if (!flags || flags & BV_DB_OBJS) {
 	struct bu_ptbl *sg = bv_view_objs(v, BV_DB_OBJS | (flags & ~BV_VIEW_OBJS));
 	if (sg) {
-	    for (size_t i = 0; i < BU_PTBL_LEN(sg); i++) {
-		struct bv_scene_obj *cg = (struct bv_scene_group *)BU_PTBL_GET(sg, i);
+	    for (size_t count = BU_PTBL_LEN(sg); count > 0; --count) {
+		struct bv_scene_obj *cg = (struct bv_scene_group *)BU_PTBL_GET(sg, count - 1);
 		bv_obj_put(cg);
 	    }
 	    bu_ptbl_reset(sg);
@@ -1121,8 +1121,8 @@ bv_clear(struct bview *v, int flags)
 	if (!flags || flags & BV_DB_OBJS) {
 	    struct bu_ptbl *sg = bv_view_objs(v, BV_DB_OBJS | (flags & ~BV_VIEW_OBJS) | BV_LOCAL_OBJS);
 	    if (sg) {
-		for (size_t i = 0; i < BU_PTBL_LEN(sg); i++) {
-		    struct bv_scene_group *cg = (struct bv_scene_group *)BU_PTBL_GET(sg, i);
+		for (size_t count = BU_PTBL_LEN(sg); count > 0; --count) {
+		    struct bv_scene_obj *cg = (struct bv_scene_group *)BU_PTBL_GET(sg, count - 1);
 		    bv_obj_put(cg);
 		}
 		bu_ptbl_reset(sg);

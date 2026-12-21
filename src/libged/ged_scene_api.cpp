@@ -106,7 +106,7 @@ ged_scene_publish(struct ged *gedp, enum ged_scene_delta_kind kind,
 	uint64_t revision_before, uint64_t revision_after)
 {
     if (!gedp || !gedp->i || !gedp->i->i ||
-	(paths.empty() && kind != GED_SCENE_DELTA_REDRAW))
+	(paths.empty() && kind != GED_SCENE_DELTA_REDRAW && kind != GED_SCENE_DELTA_CLEAR))
 	return;
 
     struct ged_scene_delta delta;
@@ -344,16 +344,6 @@ ged_scene_path_color_on_owner(struct ged *gedp, const char *path,
     DbiState *dbis = ged_scene_renderer(gedp);
     std::vector<unsigned long long> ids = dbis->digest_path(path);
     return ids.empty() ? 0 : dbis->path_color(color, ids);
-}
-
-static int
-ged_scene_clear_backend_on_owner(struct ged *gedp, struct bview *view)
-{
-    BViewState *view_state = ged_scene_view_state(gedp, view);
-    if (!view_state)
-	return 0;
-    view_state->clear();
-    return 1;
 }
 
 static int
@@ -807,14 +797,6 @@ ged_scene_path_color_private(struct ged *gedp, const char *path, struct bu_color
 }
 
 int
-ged_scene_clear_backend_private(struct ged *gedp, struct bview *view)
-{
-    return ged_scene_owner_query(gedp, 0, [&]() {
-	return ged_scene_clear_backend_on_owner(gedp, view);
-    });
-}
-
-int
 ged_scene_available(const struct ged *gedp)
 {
     return ged_scene_owner_query(const_cast<struct ged *>(gedp), 0, [&]() {
@@ -913,7 +895,24 @@ ged_scene_clear(struct ged *gedp, const struct ged_scene_clear_request *request,
 	    return GED_SCENE_INVALID;
 	}
 	const uint64_t before = ged_scene_revision_on_owner(gedp);
-	const bool changed = scope ? scope->clear() : renderer->clear_views();
+	bool changed = scope ? scope->clear() : renderer->clear_views();
+	auto clear_geometry = [&](struct bview *target, int flags) {
+	    const auto *objects = bv_view_objs(target, flags);
+	    changed |= objects && BU_PTBL_LEN(objects);
+	    if (!bv_clear(target, flags))
+		target->gv_s->gv_cleared = 1;
+	};
+	if (view) {
+	    clear_geometry(view, BV_DB_OBJS | (view->independent ? BV_LOCAL_OBJS : 0));
+	} else {
+	    const auto *views = bv_set_views(&gedp->ged_views);
+	    for (size_t row = 0; row < BU_PTBL_LEN(views); ++row) {
+		auto *target = reinterpret_cast<struct bview *>(BU_PTBL_GET(views, row));
+		clear_geometry(target, BV_DB_OBJS);
+		if (!target->independent)
+		    clear_geometry(target, BV_DB_OBJS | BV_LOCAL_OBJS);
+	    }
+	}
 	const uint64_t after = changed ? ++gedp->i->i->scene_revision : before;
 	if (result) {
 	    result->changed = changed;
