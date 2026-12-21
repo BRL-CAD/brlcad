@@ -1389,6 +1389,8 @@ DbiState::reconcile(const ged_db_change_batch &change)
     removed.clear();
     changed_hashes.clear();
     old_names.clear();
+    std::unordered_map<unsigned long long, const std::pair<const std::string, std::string> *> renamed_objects;
+    std::unordered_map<unsigned long long, unsigned long long> renamed_paths;
     for (const std::string &name : change.removed) {
 	unsigned long long hash = invalidate_caches(name);
 	removed.insert(hash);
@@ -1398,6 +1400,18 @@ DbiState::reconcile(const ged_db_change_batch &change)
 	unsigned long long hash = invalidate_caches(rename.first);
 	removed.insert(hash);
 	old_names[hash] = rename.first;
+	renamed_objects.emplace(hash, &rename);
+	renamed_paths[hash] = bu_data_hash(rename.second.data(), rename.second.size());
+    }
+    if (!renamed_objects.empty()) {
+	for (const auto &instance : i_map) {
+	    const auto rename = renamed_objects.find(instance.second);
+	    if (rename == renamed_objects.end())
+		continue;
+	    const auto &names = *rename->second;
+	    const std::string selector = names.second + i_str.at(instance.first).substr(names.first.size());
+	    renamed_paths[instance.first] = bu_data_hash(selector.data(), selector.size());
+	}
     }
     std::set<std::string> rebuild_names;
     if (change.rebuild) {
@@ -1530,6 +1544,8 @@ DbiState::reconcile(const ged_db_change_batch &change)
     }
     std::unordered_map<BViewState *, std::unordered_set<struct bview *>>::iterator bv_it;
     for (bv_it = vmap.begin(); bv_it != vmap.end(); bv_it++) {
+	if (bv_it->first->retarget_paths(renamed_paths))
+	    ret |= GED_DBISTATE_VIEW_CHANGE;
 	ret |= bv_it->first->redraw(NULL, bv_it->second, 1);
     }
 
@@ -1857,6 +1873,76 @@ BViewState::retained_style(const std::vector<unsigned long long> &path, int mode
 	prefix.pop_back();
     }
     return nullptr;
+}
+
+void
+BViewState::erase_scene_path(unsigned long long hash)
+{
+    const auto entry = s_map.find(hash);
+    if (entry != s_map.end()) {
+	for (const auto &object : entry->second)
+	    bv_obj_put(object.second);
+	s_map.erase(entry);
+    }
+    s_keys.erase(hash);
+}
+
+bool
+BViewState::retarget_paths(const std::unordered_map<unsigned long long, unsigned long long> &renamed)
+{
+    if (renamed.empty())
+	return false;
+
+    auto retarget = [&](std::vector<unsigned long long> &path) {
+	bool changed = false;
+	for (size_t index = 0; index < path.size(); ++index) {
+	    const auto target = renamed.find(path[index]);
+	    if (target == renamed.end())
+		continue;
+	    if (index) {
+		struct ged_db_index_child edge;
+		if (!ged_db_index_edge_private(dbis->gedp, path[index - 1], target->second, &edge))
+		    continue;
+	    } else if (!dbis->get_hdp(target->second)) {
+		continue;
+	    }
+	    path[index] = target->second;
+	    changed = true;
+	}
+	return changed;
+    };
+
+    for (auto &mode : mode_collapsed) {
+	for (auto &path : mode.second)
+	    retarget(path);
+    }
+
+    decltype(retained_styles) moved_styles;
+    for (auto entry = retained_styles.begin(); entry != retained_styles.end();) {
+	auto path = entry->first;
+	if (!retarget(path)) {
+	    ++entry;
+	    continue;
+	}
+	auto &styles = moved_styles[path];
+	styles.insert(entry->second.begin(), entry->second.end());
+	entry = retained_styles.erase(entry);
+    }
+    for (const auto &entry : moved_styles) {
+	auto &styles = retained_styles[entry.first];
+	styles.insert(entry.second.begin(), entry.second.end());
+    }
+
+    bool changed = false;
+    for (auto entry = s_keys.begin(); entry != s_keys.end();) {
+	auto path = entry->second;
+	const auto hash = (entry++)->first;
+	if (retarget(path)) {
+	    erase_scene_path(hash);
+	    changed = true;
+	}
+    }
+    return changed;
 }
 
 void
@@ -2688,12 +2774,7 @@ BViewState::redraw(struct bv_obj_settings *vs, std::unordered_set<struct bview *
     // Invalid path objects we remove completely
     std::unordered_set<unsigned long long>::iterator iv_it;
     for (iv_it = invalid_paths.begin(); iv_it != invalid_paths.end(); iv_it++) {
-	std::vector<unsigned long long> phashes = s_keys[*iv_it];
-	if (!phashes.size())
-	    continue;
-	unsigned long long c_hash = phashes[phashes.size() - 1];
-	phashes.pop_back();
-	erase_hpath(-1, c_hash, phashes, false);
+	erase_scene_path(*iv_it);
 	ret |= GED_DBISTATE_VIEW_CHANGE;
     }
 

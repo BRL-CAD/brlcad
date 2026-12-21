@@ -187,6 +187,33 @@ test_indexed_scene_edges(struct ged *gedp)
 	EQUAL(second->s_os->transparency, draw.style.opacity),
 	"the restored occurrence is drawn with the retained style");
 
+    const char *rename_root[] = {"mv", "nested.g", "renamed.g"};
+    CHECK(ged_exec(gedp, 3, rename_root) == BRLCAD_OK &&
+	!(ged_db_change_reconcile(gedp) & GED_DB_CHANGE_EFFECT_ERROR),
+	"rename the drawn root without another draw");
+    second = find_drawn_object(draw.view, "renamed.g/sphere.s@1");
+    CHECK(second && second->dp && second->s_soldash &&
+	VNEAR_EQUAL(second->s_color, draw.style.color, SMALL_FASTF) &&
+	!find_drawn_object(draw.view, "nested.g/sphere.s@1") &&
+	ged_scene_path_state_get(gedp, draw.view, "renamed.g", GED_SCENE_DRAW_WIRE) == GED_SCENE_PATH_DRAWN,
+	"root rename moves coverage and style and retires the old geometry");
+
+    const char *rename_leaf[] = {"mv", "sphere.s", "renamed.s"};
+    CHECK(ged_exec(gedp, 3, rename_leaf) == BRLCAD_OK &&
+	!(ged_db_change_reconcile(gedp) & GED_DB_CHANGE_EFFECT_ERROR),
+	"rename a referenced object without rewriting its parent");
+    second = find_drawn_object(draw.view, "renamed.g/sphere.s@1");
+    CHECK(second && !second->dp && !find_drawn_object(draw.view, "renamed.g/renamed.s@1"),
+	"directory-only rename leaves existing combination references dangling");
+    const char *restore_leaf[] = {"mv", "renamed.s", "sphere.s"};
+    CHECK(ged_exec(gedp, 3, restore_leaf) == BRLCAD_OK &&
+	!(ged_db_change_reconcile(gedp) & GED_DB_CHANGE_EFFECT_ERROR),
+	"restore the referenced name");
+    const char *restore_root[] = {"mv", "renamed.g", "nested.g"};
+    CHECK(ged_exec(gedp, 3, restore_root) == BRLCAD_OK &&
+	!(ged_db_change_reconcile(gedp) & GED_DB_CHANGE_EFFECT_ERROR),
+	"restore the fixture root name");
+
     struct ged_scene_erase_request erase;
     ged_scene_erase_request_init(&erase);
     erase.view = draw.view;
@@ -202,6 +229,27 @@ test_indexed_scene_edges(struct ged *gedp)
 	"solid-lines-only drawing still includes doubly complemented leaves");
     CHECK(ged_scene_erase(gedp, &erase, nullptr) == GED_SCENE_OK,
 	"erase the filtered drawing");
+
+    paths[0] = "nested.g/sphere.s@1";
+    draw.style.flags = 0;
+    CHECK(ged_scene_draw(gedp, &draw, nullptr) == GED_SCENE_OK,
+	"draw only the numbered occurrence before rewriting references");
+    const char *rename_references[] = {"mvall", "sphere.s", "renamed.s"};
+    CHECK(ged_exec(gedp, 3, rename_references) == BRLCAD_OK &&
+	!(ged_db_change_reconcile(gedp) & GED_DB_CHANGE_EFFECT_ERROR),
+	"rename a referenced object and rewrite its parent");
+    second = find_drawn_object(draw.view, "nested.g/renamed.s@1");
+    CHECK(second && second->dp && second->s_soldash &&
+	VNEAR_EQUAL(second->s_color, draw.style.color, SMALL_FASTF) &&
+	!find_drawn_object(draw.view, "nested.g/sphere.s@1") &&
+	!find_drawn_object(draw.view, "nested.g/renamed.s"),
+	"a rewritten edge keeps the specific occurrence and its style");
+    const char *restore_references[] = {"mvall", "renamed.s", "sphere.s"};
+    CHECK(ged_exec(gedp, 3, restore_references) == BRLCAD_OK &&
+	!(ged_db_change_reconcile(gedp) & GED_DB_CHANGE_EFFECT_ERROR),
+	"restore the fixture references");
+    CHECK(ged_scene_erase(gedp, &erase, nullptr) == GED_SCENE_OK,
+	"erase the retargeted occurrence");
 }
 
 int

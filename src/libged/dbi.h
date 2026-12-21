@@ -195,6 +195,8 @@ class BViewState {
 	// ahead of the changes.  Although this is a public function of the BViewState,
 	// it is practically speaking an implementation detail
 	void cache_collapsed();
+	bool retarget_paths(const std::unordered_map<unsigned long long, unsigned long long> &renamed);
+	void erase_scene_path(unsigned long long hash);
 
 	DbiState *dbis;
 
