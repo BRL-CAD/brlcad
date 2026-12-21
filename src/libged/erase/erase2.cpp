@@ -107,7 +107,17 @@ ged_erase2_core(struct ged *gedp, int argc, const char *argv[])
     if (!ged_scene_available(gedp))
 	return BRLCAD_OK;
 
-    return ged_scene_erase_backend_private(gedp, v, mode, argc, argv);
+    struct ged_scene_erase_request request;
+    ged_scene_erase_request_init(&request);
+    request.view = v;
+    request.draw_mode = static_cast<enum ged_scene_draw_mode>(mode);
+    for (int index = 0; index < argc; ++index) {
+	request.path = argv[index];
+	const auto status = ged_scene_erase(gedp, &request, nullptr);
+	if (status != GED_SCENE_OK && status != GED_SCENE_NOT_FOUND)
+	    return BRLCAD_ERROR;
+    }
+    return BRLCAD_OK;
 }
 
 // Local Variables:

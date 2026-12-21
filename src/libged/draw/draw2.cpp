@@ -25,7 +25,7 @@
 
 #include "common.h"
 
-#include <set>
+#include <vector>
 
 #include <stdlib.h>
 #include <ctype.h>
@@ -40,6 +40,8 @@
 #include "rt/view.h"
 
 #include "ged/view.h"
+#include "ged/db_index.h"
+#include "ged/scene.h"
 #include "../ged_private.h"
 
 static int
@@ -202,8 +204,31 @@ ged_draw2_core(struct ged *gedp, int argc, const char *argv[])
 	vs.s_dmode = drawing_modes[0];
     }
 
-    return ged_scene_draw_backend_private(gedp, cv, &vs, argc, argv,
-	!no_autoview);
+    std::vector<const char *> paths;
+    for (int index = 0; index < argc; ++index) {
+	if (ged_db_index_path_exists(gedp, argv[index]))
+	    paths.push_back(argv[index]);
+    }
+    if (paths.empty())
+	return BRLCAD_OK;
+
+    struct ged_scene_draw_request request;
+    ged_scene_draw_request_init(&request);
+    request.view = cv;
+    request.paths = paths.data();
+    request.path_count = paths.size();
+    request.autoview = !no_autoview;
+    request.style.draw_mode = static_cast<enum ged_scene_draw_mode>(vs.s_dmode);
+    request.style.opacity = vs.transparency;
+    request.style.color_override = vs.color_override;
+    VMOVE(request.style.color, vs.color);
+    request.style.line_width = vs.s_line_width;
+    request.style.mixed_modes = vs.mixed_modes;
+    if (vs.draw_solid_lines_only)
+	request.style.flags |= GED_SCENE_STYLE_SOLID_LINES_ONLY;
+    if (vs.draw_non_subtract_only)
+	request.style.flags |= GED_SCENE_STYLE_NON_SUBTRACT_ONLY;
+    return ged_scene_draw(gedp, &request, nullptr) == GED_SCENE_OK ? BRLCAD_OK : BRLCAD_ERROR;
 }
 
 

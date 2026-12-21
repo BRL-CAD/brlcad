@@ -405,7 +405,7 @@ ged_scene_draw_backend_on_owner(struct ged *gedp, struct bview *view,
 	    BU_PTBL_GET(views, i));
 	if (candidate->independent)
 	    continue;
-	BViewState *view_state = dbis->get_view_state(view);
+	BViewState *view_state = dbis->get_view_state(candidate);
 	if (view_state)
 	    view_groups[view_state].insert(candidate);
     }
@@ -811,24 +811,6 @@ ged_scene_clear_backend_private(struct ged *gedp, struct bview *view)
 {
     return ged_scene_owner_query(gedp, 0, [&]() {
 	return ged_scene_clear_backend_on_owner(gedp, view);
-    });
-}
-
-int
-ged_scene_draw_backend_private(struct ged *gedp, struct bview *view,
-	struct bv_obj_settings *settings, int argc, const char **argv, int autoview)
-{
-    return ged_scene_owner_query(gedp, BRLCAD_ERROR, [&]() {
-	return ged_scene_draw_backend_on_owner(gedp, view, settings, argc, argv, autoview);
-    });
-}
-
-int
-ged_scene_erase_backend_private(struct ged *gedp, struct bview *view,
-	int mode, int argc, const char **argv)
-{
-    return ged_scene_owner_query(gedp, BRLCAD_ERROR, [&]() {
-	return ged_scene_erase_backend_on_owner(gedp, view, mode, argc, argv);
     });
 }
 
