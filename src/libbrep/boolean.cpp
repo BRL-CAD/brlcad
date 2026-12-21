@@ -36804,22 +36804,29 @@ close_boolean_endpoint_spike_gap(
     }
 
     ON_Curve *parameter_curve = brep.m_C2[adjusted.m_c2i];
-    std::unique_ptr<ON_Curve> original_parameter_curve(
+    std::unique_ptr<ON_Curve> candidate(
 	parameter_curve->DuplicateCurve());
-    if (!original_parameter_curve || !original_parameter_curve->IsValid()) {
-	return false;
-    }
-    const bool set = adjust_end == adjusted.ProxyCurveIsReversed() ?
-	parameter_curve->SetStartPoint(join) :
-	parameter_curve->SetEndPoint(join);
-    if (!set || !parameter_curve->IsValid()) {
+
+    const bool change_start = adjust_end == adjusted.ProxyCurveIsReversed();
+    if (!candidate || !(change_start ? candidate->SetStartPoint(join) :
+	candidate->SetEndPoint(join)) || !candidate->IsValid() ||
+	!boolean_trim_preserves_loop_direction(adjusted, *candidate)) {
 	return false;
     }
     const double lift_error = parameter_curve_pair_lift_maximum_error(surface,
-	original_parameter_curve.get(), surface, parameter_curve, false);
-    if (!std::isfinite(lift_error) || lift_error > tolerance) {
+	parameter_curve, surface, candidate.get(), false);
+    const double endpoint_parameter = adjusted.RealCurveParameter(
+	adjusted.Domain()[adjust_end ? 1 : 0]);
+    const ON_3dPoint candidate_endpoint = candidate->PointAt(endpoint_parameter);
+    if (!std::isfinite(lift_error) || lift_error > tolerance ||
+	!candidate_endpoint.IsValid() ||
+	candidate_endpoint.DistanceTo(join) > ON_ZERO_TOLERANCE) {
 	return false;
     }
+
+    if (!(change_start ? parameter_curve->SetStartPoint(join) :
+	parameter_curve->SetEndPoint(join)))
+	return false;
     adjusted.DestroyPspaceInformation();
     const ON_Interval adjusted_domain = adjusted.Domain();
     adjusted.m_iso = surface->IsIsoparametric(adjusted, &adjusted_domain);
@@ -38031,23 +38038,33 @@ collapse_boolean_partition_connector(
     }
 
     const int connector_trim_index = connector.m_ti[0];
+    const int connector_loop_index = brep.m_T[connector_trim_index].m_li;
     const int previous_trim_index = brep.PrevTrim(connector_trim_index);
     const int next_trim_index = brep.NextTrim(connector_trim_index);
-    if (previous_trim_index < 0 || next_trim_index < 0 ||
+    if (connector_loop_index < 0 || connector_loop_index >= brep.m_L.Count() ||
+	previous_trim_index < 0 || next_trim_index < 0 ||
 	previous_trim_index == next_trim_index)
     {
 	return SHARED_SSI_EDGE_REPAIR_SKIPPED;
     }
 
+    // A failed closure must leave the connector available to other
+    // partition candidates, including the ordinary vertex-merge path.
+    ON_Brep trial(brep);
+    const int before = boolean_loop_direction(brep.m_L[connector_loop_index]);
     const double separation = collapse_center.DistanceTo(removed_point);
-    brep.m_V[keep_vertex].m_tolerance = std::max(
-	brep.m_V[keep_vertex].m_tolerance, separation);
-    if (!brep.CollapseEdge(connector_edge_index, false, keep_vertex) ||
-	!close_boolean_endpoint_spike_gap(brep, previous_trim_index,
-	    next_trim_index, true, collapse_center, tolerance))
+    trial.m_V[keep_vertex].m_tolerance = std::max(
+	trial.m_V[keep_vertex].m_tolerance, separation);
+    if (!trial.CollapseEdge(connector_edge_index, false, keep_vertex) ||
+	!close_boolean_endpoint_spike_gap(trial, previous_trim_index,
+	    next_trim_index, true, collapse_center, tolerance) ||
+	!boolean_loop_direction_preserved(before,
+	    boolean_loop_direction(trial.m_L[connector_loop_index])))
     {
 	return SHARED_SSI_EDGE_REPAIR_SKIPPED;
     }
+
+    brep = trial;
 
     if (DEBUG_BREP_BOOLEAN) {
 	bu_log("Boolean source-edge full partition collapsed connector edge %d "
@@ -38353,6 +38370,8 @@ repair_boolean_source_edge_full_partition(
 		    single_is_closed ? join_tolerance : tolerance,
 		    BooleanPartitionInput::FixedVertices);
 	    if (normalized_result == SHARED_SSI_EDGE_REPAIR_COMPLETE) {
+		if (!boolean_partition_preserves_loop_directions(*brep, normalized))
+		    return skipped("connector normalization reversed a loop");
 		*brep = normalized;
 	    }
 	    return normalized_result;
@@ -38625,6 +38644,8 @@ repair_boolean_source_edge_full_partition(
 	return SHARED_SSI_EDGE_REPAIR_SKIPPED;
     }
 
+    if (!boolean_partition_preserves_loop_directions(*brep, repaired))
+	return skipped("partition replacement reversed a loop");
     *brep = repaired;
     return SHARED_SSI_EDGE_REPAIR_COMPLETE;
 }

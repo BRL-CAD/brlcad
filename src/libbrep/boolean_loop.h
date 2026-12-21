@@ -984,6 +984,55 @@ boolean_loop_direction(const ON_BrepLoop &loop)
 }
 
 
+// An unresolved area cannot establish a reversal.
+static inline bool
+boolean_loop_direction_preserved(int before, int after)
+{
+    return !before || !after || before == after;
+}
+
+
+// Partition repair retains the loops in their original order, including
+// through compaction. Check the complete trial, since normalization and
+// trim replacement can change different loops in successive steps.
+static inline bool
+boolean_partition_preserves_loop_directions(const ON_Brep &before, const ON_Brep &after)
+{
+    if (before.m_L.Count() != after.m_L.Count())
+	return false;
+    for (int i = 0; i < before.m_L.Count(); ++i) {
+	if (before.m_L[i].m_type != after.m_L[i].m_type ||
+	    !boolean_loop_direction_preserved(boolean_loop_direction(before.m_L[i]),
+		boolean_loop_direction(after.m_L[i])))
+	    return false;
+    }
+    return true;
+}
+
+
+// Endpoint motion within a fitting tolerance can still turn a thin loop
+// inside out. Test the candidate with the trim's native proxy orientation
+// before changing the shared curve geometry.
+static inline bool
+boolean_trim_preserves_loop_direction(const ON_BrepTrim &trim, const ON_Curve &candidate)
+{
+    const ON_BrepLoop *loop = trim.Loop();
+    if (!loop)
+	return false;
+    const int before = boolean_loop_direction(*loop);
+    ON_CurveProxy replacement;
+    replacement.SetProxyCurve(&candidate, trim.ProxyCurveDomain());
+    if ((trim.ProxyCurveIsReversed() && !replacement.Reverse()) ||
+	!replacement.SetDomain(trim.Domain()))
+	return false;
+    const int after = boolean_loop_direction(loop->TrimCount(), [&](int i) -> const ON_Curve * {
+	const ON_BrepTrim *side = loop->Trim(i);
+	return side == &trim ? &replacement : side;
+    });
+    return boolean_loop_direction_preserved(before, after);
+}
+
+
 static inline bool
 boolean_reversed_loop(const ON_BrepLoop &loop)
 {

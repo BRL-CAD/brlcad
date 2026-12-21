@@ -13,6 +13,7 @@ changes made.  See document footer for additional details.
 --- 202X-XX-XX  Release 7.48.0                                     ---
 ----------------------------------------------------------------------
 
+* prevented thin loop reversals in Boolean connector repair - Cliff Yapp
 * clipped Boolean sections against complete elliptic boundaries - Cliff Yapp
 * recorded Boolean input fits alongside assembly diagnostics - Cliff Yapp
 * preserved isolated spline contacts in Boolean face splitting - Cliff Yapp

@@ -263,6 +263,14 @@ After face assembly, coincident naked edges are stitched and source-edge provena
 
 Tolerance-scale connector edges are not partition intervals. Before a certified `1`-to-`N` repair, a unique connector between two expected chain vertices may be collapsed on a copy when its complete curve locus lies inside the repair ball and no other edge uses the vertex pair. All interval, traversal, lift, topology-count, and B-Rep validity checks are then rerun against the normalized copy before publication. Postconditions count live topology rather than un-compacted array slots, since `ON_Brep::CollapseEdge()` deliberately leaves deleted entries for `Compact()`.
 
+Distance bounds alone do not preserve a thin loop's orientation.
+Record its resolved direction before collapsing a connector and check it again after closing the neighboring trims.
+The collapse itself can change the curves, so checking only the subsequent endpoint move is insufficient.
+Check the complete partition trial again before publishing it; trim replacement and normalization can change different loops in successive steps.
+Endpoint candidates also retain the original trim's proxy subdomain and reversal when testing the complete loop.
+A rejected endpoint candidate leaves the stored parameter curve unchanged, and a failed collapse-and-closure trial leaves the original connector available to other partition candidates.
+These checks reject a resolved reversal even when the displacement fits the repair tolerance and OpenNURBS still accepts the topology.
+
 A subtraction result with one remaining naked-edge cycle may recover a missing cap from a unique containing source face. Planar caps use a new plane surface. A cap on a nonplanar source surface instead duplicates that surface and preferentially reuses the retained SSI parameter curve for each boundary edge, falling back to a newly certified pullback only when no unique SSI curve applies. In both paths, the cap boundary uses the B-Rep's canonical topological vertices rather than averages of independently fitted curve endpoints; endpoint averaging can invert a narrow loop into a bow tie. Numerically resolvable sub-tolerance area is retained, but complete parameter-loop validity, source-face containment, opposite edge use, `IsValid()`, and `IsSolid()` are still required transactionally. Truly zero-area, self-intersecting, ambiguous-provenance, or off-surface cycles remain indeterminate.
 
 ==== CSG Trees, Retries, and Halfspaces

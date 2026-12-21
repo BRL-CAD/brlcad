@@ -1448,6 +1448,66 @@ check_crescent_direction()
 
 
 static int
+check_endpoint_motion_preserves_direction()
+{
+    // Moving one end through four strip widths reverses the area,
+    // while remaining within half of the ordinary fitting tolerance.
+    const double width = INTERSECTION_TOL / 8.0;
+    ON_PlaneSurface plane(ON_Plane::World_xy);
+    if (!plane.SetExtents(0, ON_Interval(0.0, LOOP_LENGTH), true) ||
+	!plane.SetExtents(1, ON_Interval(0.0, width), true))
+	return 1;
+    ON_Brep sheet;
+    if (!sheet.NewFace(plane) || !sheet.IsValid())
+	return 1;
+
+    ON_BrepLoop &loop = sheet.m_L[0];
+    for (bool reverse : {false, true}) {
+	if (reverse)
+	    sheet.FlipLoop(loop);
+	const int direction = boolean_loop_direction(loop);
+	const ON_BrepTrim *side = nullptr;
+	for (int i = 0; i < loop.TrimCount(); ++i) {
+	    const ON_BrepTrim *trim = loop.Trim(i);
+	    if (trim->PointAtStart().DistanceTo(trim->PointAtEnd()) > LOOP_LENGTH / 2.0) {
+		side = trim;
+		break;
+	    }
+	}
+	if (!side || !direction)
+	    return 1;
+	ON_3dVector along = side->PointAtEnd() - side->PointAtStart();
+	if (!along.Unitize())
+	    return 1;
+	const ON_3dVector inward = direction * ON_3dVector(-along.y, along.x, 0.0);
+	const auto original = sheet.DataCRC(0);
+	for (bool end : {false, true}) {
+	    for (double scale : {0.5, 4.0}) {
+		std::unique_ptr<ON_Curve> candidate(side->ProxyCurve()->DuplicateCurve());
+		const ON_3dPoint endpoint = (end ? side->PointAtEnd() : side->PointAtStart()) +
+		    scale * width * inward;
+		const bool start = end == side->ProxyCurveIsReversed();
+		if (!candidate || !(start ? candidate->SetStartPoint(endpoint) :
+			candidate->SetEndPoint(endpoint)) ||
+		    boolean_trim_preserves_loop_direction(*side, *candidate) != (scale < 1.0) ||
+		    sheet.DataCRC(0) != original)
+		{
+		    bu_log("A tolerance-bounded endpoint move reversed a thin loop\n");
+		    return 1;
+		}
+		ON_Brep trial(sheet);
+		ON_Curve *changed = trial.m_C2[side->m_c2i];
+		if (!(start ? changed->SetStartPoint(endpoint) : changed->SetEndPoint(endpoint)) ||
+		    boolean_partition_preserves_loop_directions(sheet, trial) != (scale < 1.0))
+		    return 1;
+	    }
+	}
+    }
+    return 0;
+}
+
+
+static int
 check_loop_reversal_preserves_edges()
 {
     const ON_3dPoint corners[] = {
@@ -1491,6 +1551,7 @@ main(int, char *argv[])
     ON_SimpleArray<ON_Curve *> empty_loop;
     return check_loop("empty loop", empty_loop, true) +
 	check_crescent_direction() +
+	check_endpoint_motion_preserves_direction() +
 	check_loop_reversal_preserves_edges() +
 	check_asymmetric_segmented_retrace() +
 	check_oblique_loop_bounds() +
