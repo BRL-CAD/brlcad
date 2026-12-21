@@ -1482,6 +1482,10 @@ DbiState::reconcile(const ged_db_change_batch &change)
 	    continue;
 	bu_log("added: %s\n", dp->d_namep);
 	unsigned long long hash = update_dp(dp);
+	if (!hash)
+	    continue;
+	changed_hashes.insert(hash);
+	removed.erase(hash);
 
 	// If this name was previously the source of an invalid reference,
 	// it is no longer.
@@ -2726,19 +2730,16 @@ BViewState::redraw(struct bv_obj_settings *vs, std::unordered_set<struct bview *
 		    s = s_map[*iv_it][mm_it->first];
 		}
 	    }
-	    if (dbis->invalid_entry_map.find(cp[cp.size() - 1]) != dbis->invalid_entry_map.end()) {
-		if (s) {
-		    // Invalid - remove any scene object geometry
-		    ret = GED_DBISTATE_VIEW_CHANGE;
+	    if (!dbis->get_hdp(cp.back())) {
+		if (s)
 		    bv_obj_reset(s);
-		    s->s_v = v;
-		} else {
+		else
 		    s = bv_obj_get(v, BV_DB_OBJS);
-		    // print path name, set view - otherwise empty
-		    dbis->print_path(&s->s_name, cp);
-		    s->s_v = v;
-		    s_map[*iv_it][mm_it->first] = s;
-		}
+		dbis->print_path(&s->s_name, cp);
+		s->s_v = v;
+		s->s_os->s_dmode = mm_it->first;
+		s_map[*iv_it][mm_it->first] = s;
+		ret |= GED_DBISTATE_VIEW_CHANGE;
 		continue;
 	    }
 	    if (s) {

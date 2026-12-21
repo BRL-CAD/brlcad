@@ -169,6 +169,24 @@ test_indexed_scene_edges(struct ged *gedp)
 	second->s_os->s_line_width == draw.style.line_width,
 	"regenerated occurrences retain the parent draw style");
 
+    const char *kill[] = {"kill", "sphere.s"};
+    CHECK(ged_exec(gedp, 2, kill) == BRLCAD_OK &&
+	!(ged_db_change_reconcile(gedp) & GED_DB_CHANGE_EFFECT_ERROR),
+	"remove a primitive still referenced by the drawn combination");
+    second = find_drawn_object(draw.view, "nested.g/sphere.s@1");
+    CHECK(second && !second->dp && !second->s_i_data,
+	"drawing intent survives without borrowing the removed directory");
+    struct rt_wdb *writer = wdb_dbopen(gedp->dbip, RT_WDB_TYPE_DB_DISK);
+    point_t center = VINIT_ZERO;
+    CHECK(mk_sph(writer, "sphere.s", center, 1.0) == 0 &&
+	!(ged_db_change_reconcile(gedp) & GED_DB_CHANGE_EFFECT_ERROR),
+	"recreate the referenced primitive without issuing another draw");
+    second = find_drawn_object(draw.view, "nested.g/sphere.s@1");
+    CHECK(second && second->dp && second->s_soldash &&
+	VNEAR_EQUAL(second->s_color, draw.style.color, SMALL_FASTF) &&
+	EQUAL(second->s_os->transparency, draw.style.opacity),
+	"the restored occurrence is drawn with the retained style");
+
     struct ged_scene_erase_request erase;
     ged_scene_erase_request_init(&erase);
     erase.view = draw.view;
