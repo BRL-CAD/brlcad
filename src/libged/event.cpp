@@ -261,6 +261,7 @@ ged_event_process_work(void *work_data)
 	std::lock_guard<std::mutex> guard(service->state_mutex);
 	service->dispatch_depth++;
     }
+    ged_db_change_record_private(service->gedp, views.data(), views.size());
     ged_event_dispatch_phase(service, GED_EVENT_OBSERVER_INTERNAL, views,
 	context->result);
     ged_event_dispatch_phase(service, GED_EVENT_OBSERVER_POST_RECONCILE, views,
@@ -387,6 +388,7 @@ ged_event_database_set_private(struct ged *gedp, struct db_i *dbip)
 	return;
     ged_db_index_database_set_private(gedp, dbip);
     ged_selection_database_reset_private(gedp);
+    ged_db_change_database_reset_private(gedp);
     if (service->callback_dbip)
 	db_rm_changed_clbk(service->callback_dbip, ged_event_librt_changed, gedp);
     service->callback_dbip = nullptr;

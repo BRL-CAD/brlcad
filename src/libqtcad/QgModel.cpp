@@ -1048,7 +1048,6 @@ QgModel::change_deltas_apply()
 	}
     }
 
-    (void)ged_db_change_reconcile(ged());
     if (!structural) {
 	items_changed_notify(modified);
 	return true;
@@ -1300,8 +1299,8 @@ void
 QgModel::g_update(struct db_i *n_dbip)
 {
     const bool new_database = model_dbip != n_dbip;
-    model_dbip = n_dbip;
     if (!n_dbip) {
+	model_dbip = nullptr;
 	// if we have no dbip, clear out everything
 	model_structure_change_in_progress = true;
 	beginResetModel();
@@ -1323,6 +1322,11 @@ QgModel::g_update(struct db_i *n_dbip)
     uint64_t change_revision = ged_db_change_set_revision(changes.get());
     if (new_database || change_revision)
 	changed_db_flag = 1;
+    if (changed_db_flag && (ged_db_change_reconcile(ged()) & GED_DB_CHANGE_EFFECT_ERROR)) {
+	bu_log("Database reconciliation failed; model update remains pending.\n");
+	return;
+    }
+    model_dbip = n_dbip;
 
     bool deltas_applied = false;
     if (changed_db_flag && !new_database)
@@ -1332,10 +1336,6 @@ QgModel::g_update(struct db_i *n_dbip)
     if (changed_db_flag && !deltas_applied) {
 	model_structure_change_in_progress = true;
 	beginResetModel();
-
-	// Step 1 - make sure our instances are current - i.e. they match the
-	// .g database state
-	(void)ged_db_change_reconcile(ged());
 
 	std::vector<unsigned long long> tops = qg_index_tops(ged());
 	std::unordered_set<unsigned long long> top_hashes(tops.begin(), tops.end());

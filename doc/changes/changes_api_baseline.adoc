@@ -2713,6 +2713,12 @@ include/ged.h: GED_EXPORT extern int ged_delay(struct ged *gedp, int argc, const
 include/ged.h: GED_EXPORT extern int ged_echo(struct ged *gedp, int argc, const char *argv[]);
 include/ged.h: GED_EXPORT extern int ged_help(struct ged *gedp, int argc, const char *argv[]);
 include/ged/commands.h: GED_EXPORT extern int ged_exec(struct ged *gedp, int argc, const char *argv[]);
+include/ged/commands.h: GED_EXPORT extern int ged_exec_owner_dispatch_set(struct ged *gedp, ged_exec_owner_dispatch_t dispatch, void *client_data);
+include/ged/commands.h: GED_EXPORT extern int ged_exec_owner_dispatch_configured(const struct ged *gedp);
+include/ged/commands.h: GED_EXPORT extern int ged_exec_owner_invoke(struct ged *gedp, ged_exec_owner_task_t task, void *task_data);
+include/ged/commands.h: GED_EXPORT extern int ged_exec_cancel_request(struct ged *gedp);
+include/ged/commands.h: GED_EXPORT extern int ged_exec_cancel_requested(const struct ged *gedp);
+include/ged/commands.h: GED_EXPORT extern int ged_exec_active(const struct ged *gedp);
 include/ged/commands.h: GED_EXPORT size_t ged_cmd_list(const char * const **cmd_list);
 include/ged/commands.h: GED_EXPORT int ged_load_plugins(void);
 include/ged/commands.h: GED_EXPORT int ged_cmd_exists(const char *cmd);

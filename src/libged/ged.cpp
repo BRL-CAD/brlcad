@@ -532,6 +532,7 @@ ged_init(struct ged *gedp)
     BU_GET(gedp->i, struct ged_impl);
     gedp->i->magic = GED_MAGIC;
     gedp->i->i = new Ged_Internal;
+    gedp->i->i->db_changes = ged_db_change_service_create();
     gedp->i->i->terminal_columns = _GED_TERMINAL_WIDTH;
     gedp->i->ged_event_servicep = ged_event_service_create(gedp);
     gedp->i->ged_db_indexp = ged_db_index_create(gedp);
@@ -708,6 +709,7 @@ ged_free(struct ged *gedp)
     gedp->i->ged_db_indexp = NULL;
     ged_event_service_destroy(gedp->i->ged_event_servicep);
     gedp->i->ged_event_servicep = NULL;
+    ged_db_change_service_destroy(gedp->i->i->db_changes);
     delete gedp->i->i;
     gedp->i->i = NULL;
     gedp->i->magic = 0;

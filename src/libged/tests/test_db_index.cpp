@@ -31,6 +31,7 @@
 #include "bu/file.h"
 #include "bu/hash.h"
 #include "ged.h"
+#include "ged/database.h"
 #include "ged/db_index.h"
 #include "ged/event.h"
 #include "ged/selection.h"
@@ -254,8 +255,18 @@ check_failed_refresh(struct ged *gedp)
     const std::string original_name = published.name;
     const auto address = parent->d_addr;
     parent->d_addr = RT_DIR_PHONY_ADDR;
-    CHECK(ged_db_index_note_object_name_change(gedp, original_name.c_str(), GED_DB_INDEX_OBJECT_CHANGED),
+    struct ged_event event;
+    ged_event_init(&event);
+    event.kind = GED_EVENT_COMB_TREE_CHANGED;
+    event.name = original_name.c_str();
+    CHECK(ged_event_publish(gedp, &event, 1, nullptr) == GED_EVENT_OK,
 	"queue a combination with an unreadable address");
+    CHECK(ged_db_change_update(gedp) == GED_DB_CHANGE_EFFECT_ERROR,
+	"a failed index rebuild prevents journal reconciliation");
+    auto *changes = ged_db_change_set_create(gedp, 0);
+    CHECK(ged_db_change_set_revision(changes) != 0,
+	"a failed reconciliation retains journal entries");
+    ged_db_change_set_destroy(changes);
     const auto failed_revision = ged_db_index_refresh(gedp);
     CHECK(failed_revision == 0, "an unreadable combination prevents publication");
     if (!failed_revision) {
@@ -269,6 +280,12 @@ check_failed_refresh(struct ged *gedp)
 	"repair retries the pending rebuild without another change notification");
     CHECK(ged_db_index_refresh(gedp) == revision + 1,
 	"only successful publication advances the revision");
+    CHECK(!(ged_db_change_update(gedp) & GED_DB_CHANGE_EFFECT_ERROR),
+	"journal reconciliation succeeds after repair");
+    changes = ged_db_change_set_create(gedp, 0);
+    CHECK(changes && ged_db_change_set_revision(changes) == 0,
+	"successful update acknowledges the repaired change");
+    ged_db_change_set_destroy(changes);
     check_children(gedp);
     check_paths(gedp);
 }

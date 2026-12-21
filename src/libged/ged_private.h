@@ -49,6 +49,7 @@
 
 #include <atomic>
 #include <map>
+#include <set>
 #include <stack>
 #include <string>
 #include <unordered_map>
@@ -102,11 +103,37 @@ struct ged_drawable {
 
 #ifdef __cplusplus
 
+struct ged_db_change_service;
+
+struct ged_db_change_batch {
+    uint64_t revision = 0;
+    std::set<std::string> added;
+    std::set<std::string> modified;
+    std::set<std::string> removed;
+    std::map<std::string, std::string> renamed;
+    std::set<std::string> paths;
+    bool structural = false;
+    bool nref_dirty = false;
+    bool rebuild = false;
+};
+
+typedef unsigned int (*ged_db_change_reconcile_func_t)(struct ged *,
+	const ged_db_change_batch &, void *);
+ged_db_change_service *ged_db_change_service_create();
+void ged_db_change_service_destroy(ged_db_change_service *);
+void ged_db_change_reconciler_set_private(struct ged *,
+	ged_db_change_reconcile_func_t, void *);
+void ged_db_change_reconciler_clear_private(struct ged *, void *);
+void ged_db_change_database_reset_private(struct ged *);
+void ged_db_change_record_private(struct ged *, const struct ged_event *, size_t);
+bool ged_db_index_prepare_private(struct ged *);
+
 class Ged_Internal {
     public:
 	~Ged_Internal();
 
 	struct ged *gedp = nullptr;
+	ged_db_change_service *db_changes = nullptr;
 	std::map<ged_func_ptr, std::pair<bu_clbk_t, void *>> cmd_prerun_clbk;
 	std::map<ged_func_ptr, std::pair<bu_clbk_t, void *>> cmd_during_clbk;
 	std::map<ged_func_ptr, std::pair<bu_clbk_t, void *>> cmd_postrun_clbk;

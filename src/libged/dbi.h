@@ -41,13 +41,10 @@
 #include "common.h"
 #include "vmath.h"
 #include "bu/vls.h"
-#include "ged/event.h"
 
 #ifdef __cplusplus
 #include <set>
 #include <map>
-#include <deque>
-#include <mutex>
 #include <unordered_map>
 #include <unordered_set>
 #include <string>
@@ -284,35 +281,12 @@ class BViewState {
 
 struct ged_draw_cache;
 
-/** Value-owned description of one delivered database-change batch. */
-struct DbiStateChange {
-    uint64_t revision = 0;
-    std::set<std::string> added;
-    std::set<std::string> modified;
-    std::set<std::string> removed;
-    std::map<std::string, std::string> renamed;
-    std::set<std::string> paths;
-    bool structural = false;
-    bool nref_dirty = false;
-    bool rebuild = false;
-};
+struct ged_db_change_batch;
 
 class DbiState {
     public:
 	DbiState(struct ged *);
 	~DbiState();
-
-	/** Reconcile and consume pending events. */
-	unsigned long long update();
-	/** Reconcile each recorded event revision once, without discarding it. */
-	unsigned long long reconcile_changes();
-	/** Return the most recently assigned change revision. */
-	uint64_t change_revision() const;
-	/** Copy all retained snapshots newer than @p after_revision. */
-	std::vector<DbiStateChange> change_snapshots(
-		uint64_t after_revision = 0) const;
-	/** Discard reconciled snapshots through @p revision. */
-	void acknowledge_changes(uint64_t revision);
 
 	std::vector<unsigned long long> tops(bool show_cyclic);
 
@@ -423,10 +397,8 @@ class DbiState {
 	static int selection_present(struct ged *, void *);
 	bool selection_sync(
 		const std::unordered_set<unsigned long long> *legacy_paths = NULL);
-	static void event_callback(struct ged *, const struct ged_event *,
-		size_t, const struct ged_event_result *, void *);
-	uint64_t record_changes(const struct ged_event *, size_t);
-	unsigned long long reconcile(const DbiStateChange &);
+	static unsigned int reconcile_callback(struct ged *, const ged_db_change_batch &, void *);
+	unsigned long long reconcile(const ged_db_change_batch &);
 
 	// Change markers used while rebuilding the hierarchy and views.
 	std::unordered_set<unsigned long long> changed_hashes;
@@ -464,11 +436,6 @@ class DbiState {
 	std::unordered_map<unsigned long long, std::pair<std::string, bool>> shaders;
 	struct resource *res = NULL;
 	struct ged_draw_cache *dcache = NULL;
-	ged_event_observer_token event_observer = 0;
-	mutable std::mutex change_mutex;
-	std::deque<DbiStateChange> change_history;
-	uint64_t next_change_revision = 1;
-	uint64_t reconciled_change_revision = 0;
 	struct bu_vls hash_string = BU_VLS_INIT_ZERO;
 	struct bu_vls path_string = BU_VLS_INIT_ZERO;
 };

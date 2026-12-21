@@ -553,6 +553,12 @@ ged_db_index_ready(struct ged *gedp)
     return index;
 }
 
+bool
+ged_db_index_prepare_private(struct ged *gedp)
+{
+    return ged_db_index_ready(gedp) != nullptr;
+}
+
 
 static std::vector<std::vector<ged_db_index_id>>
 ged_db_index_affected_paths(struct ged_db_index *index,

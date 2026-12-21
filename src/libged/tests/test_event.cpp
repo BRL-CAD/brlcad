@@ -849,11 +849,57 @@ test_command_owner_dispatch(struct ged *gedp)
     state.skip = true;
     CHECK(ged_exec(gedp, 1, command) == BRLCAD_ERROR && !ged_exec_active(gedp) &&
 	state.deliveries == 2, "a dispatcher cannot silently skip callbacks");
+    CHECK(ged_db_change_update(gedp) == GED_DB_CHANGE_EFFECT_ERROR,
+	"a skipped reconciliation reports an error");
+    auto *pending = ged_db_change_set_create(gedp, 0);
+    CHECK(ged_db_change_set_revision(pending) != 0,
+	"a skipped reconciliation retains its pending changes");
+    ged_db_change_set_destroy(pending);
     CHECK(ged_event_observer_remove(gedp, token), "owner event observer is removed");
     CHECK(ged_clbk_set(gedp, "ls", BU_CLBK_PRE, nullptr, nullptr) == GED_OVERRIDE &&
 	ged_clbk_set(gedp, "ls", BU_CLBK_POST, nullptr, nullptr) == GED_OVERRIDE,
 	"command callbacks are cleared");
     CHECK(ged_exec_owner_dispatch_set(gedp, nullptr, nullptr), "owner dispatcher is cleared");
+}
+
+static struct ged_db_change_set *
+test_headless_journal(struct ged *gedp)
+{
+    CHECK(!gedp->dbi_state && ged_db_change_available(gedp),
+	"headless GED owns a journal");
+    auto *snapshot = ged_db_change_set_create(gedp, 0);
+    const uint64_t revision = ged_db_change_set_revision(snapshot);
+    CHECK(revision && ged_db_change_set_object_count(snapshot,
+	    GED_DB_CHANGE_OBJECT_MODIFIED) == 1, "headless journal records command changes");
+    CHECK(ged_db_change_acknowledge(gedp, revision),
+	"headless journal accepts acknowledgement");
+    auto *pending = ged_db_change_set_create(gedp, 0);
+    CHECK(ged_db_change_set_revision(pending) == revision,
+	"acknowledgement cannot discard unreconciled changes");
+    ged_db_change_set_destroy(pending);
+
+    CHECK(ged_db_change_update(gedp) == GED_DB_CHANGE_EFFECT_NONE,
+	"headless changes reconcile without drawing work");
+    pending = ged_db_change_set_create(gedp, 0);
+    CHECK(pending && ged_db_change_set_revision(pending) == 0,
+	"headless update releases reconciled history");
+    ged_db_change_set_destroy(pending);
+
+    constexpr size_t published_batches = 5000;
+    struct ged_event event;
+    ged_event_init(&event);
+    event.kind = GED_EVENT_DATABASE_METADATA_CHANGED;
+    size_t published = 0;
+    while (published < published_batches &&
+	   ged_event_publish(gedp, &event, 1, nullptr) == GED_EVENT_OK)
+	++published;
+    pending = ged_db_change_set_create(gedp, revision);
+    CHECK(published == published_batches &&
+	ged_db_change_set_revision(pending) == revision + published_batches &&
+	(ged_db_change_set_flags(pending) & GED_DB_CHANGE_REBUILD),
+	"retention overflow signals rebuild through the latest revision");
+    ged_db_change_set_destroy(pending);
+    return snapshot;
 }
 
 int
@@ -884,7 +930,12 @@ main(int argc, char **argv)
 	CHECK(owner_context, "owner dispatch test context opens");
 	if (owner_context) {
 	    test_command_owner_dispatch(owner_context);
+	    auto *snapshot = test_headless_journal(owner_context);
 	    ged_close(owner_context);
+	    CHECK(BU_STR_EQUAL(ged_db_change_set_object_at(snapshot,
+		GED_DB_CHANGE_OBJECT_MODIFIED, 0), "owner.s"),
+		"journal snapshots own their names after GED closes");
+	    ged_db_change_set_destroy(snapshot);
 	} else {
 	    db_close(owner_db);
 	}

@@ -20,6 +20,7 @@
 #include <vector>
 
 #include "ged.h"
+#include "ged/database.h"
 #include "ged/scene.h"
 
 #include "./dbi.h"
@@ -607,7 +608,11 @@ ged_scene_redraw(struct ged *gedp,
     }
 
     DbiState *dbis = static_cast<DbiState *>(gedp->dbi_state);
-    const unsigned long long refresh_effects = dbis->update();
+    const unsigned int refresh_effects = ged_db_change_reconcile(gedp);
+    if (refresh_effects & GED_DB_CHANGE_EFFECT_ERROR) {
+	ged_scene_result_fail(result, GED_SCENE_ERROR, "database reconciliation failed");
+	return GED_SCENE_ERROR;
+    }
     BViewState *requested_state = request->view ?
 	dbis->get_view_state(request->view) : NULL;
     if (request->view && !requested_state) {
@@ -629,7 +634,7 @@ ged_scene_redraw(struct ged *gedp,
     }
 
     const uint64_t revision_before = ged_scene_revision(gedp);
-    int changed = (refresh_effects & GED_DBISTATE_VIEW_CHANGE) ? 1 : 0;
+    int changed = (refresh_effects & GED_DB_CHANGE_EFFECT_VIEW) ? 1 : 0;
     for (auto &view_group : view_groups) {
 	if (view_group.first->redraw(NULL, view_group.second, 1) &
 		GED_DBISTATE_VIEW_CHANGE)

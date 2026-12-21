@@ -51,6 +51,7 @@ extern "C" {
 #include "bg/plane.h"
 #include "bv/lod.h"
 #include "raytrace.h"
+#include "ged/database.h"
 #include "ged/defines.h"
 #include "ged/selection.h"
 #include "ged/view.h"
@@ -440,8 +441,7 @@ DbiState::DbiState(struct ged *ged_p)
     dbip = gedp->dbip;
     if (!dbip)
 	return;
-    event_observer = ged_event_observer_add(gedp, GED_EVENT_OBSERVER_INTERNAL,
-	DbiState::event_callback, this);
+    ged_db_change_reconciler_set_private(gedp, DbiState::reconcile_callback, this);
     ged_selection_presenter_set_private(gedp, DbiState::selection_present,
 	this);
 
@@ -460,8 +460,8 @@ DbiState::~DbiState()
     if (gedp)
 	ged_selection_presenter_clear_private(gedp,
 	    DbiState::selection_present, this);
-    if (gedp && event_observer)
-	ged_event_observer_remove(gedp, event_observer);
+    if (gedp)
+	ged_db_change_reconciler_clear_private(gedp, this);
     bu_vls_free(&path_string);
     bu_vls_free(&hash_string);
     std::unordered_map<std::string, BSelectState *>::iterator ss_it;
@@ -810,9 +810,7 @@ DbiState::print_hash(struct bu_vls *opath, unsigned long long phash)
 	return true;
     }
 
-    bu_exit(EXIT_FAILURE, "DbiState::print_hash failure, dbi_state.cpp::%d - a hash not known to the database's DbiState was passed in.  This can happen when the dbip contents change and dbi_state->update() isn't called in the parent application after doing so.\n", __LINE__);
-    bu_vls_printf(opath, "\nERROR!!!\n");
-    return false;
+    bu_exit(EXIT_FAILURE, "DbiState::print_hash: unknown hash; reconcile pending database changes before querying drawing state.\n");
 }
 
 void
@@ -1731,7 +1729,7 @@ DbiState::tops(bool show_cyclic)
 }
 
 unsigned long long
-DbiState::reconcile(const DbiStateChange &change)
+DbiState::reconcile(const ged_db_change_batch &change)
 {
     unsigned long long ret = 0;
 
@@ -1906,135 +1904,17 @@ DbiState::reconcile(const DbiStateChange &change)
     return ret;
 }
 
-void
-DbiState::event_callback(struct ged *UNUSED(gedp),
-	const struct ged_event *events, size_t event_count,
-	const struct ged_event_result *UNUSED(result), void *client_data)
+unsigned int
+DbiState::reconcile_callback(struct ged *UNUSED(gedp),
+	const ged_db_change_batch &change, void *client_data)
 {
-    DbiState *state = static_cast<DbiState *>(client_data);
-    state->record_changes(events, event_count);
-}
-
-uint64_t
-DbiState::record_changes(const struct ged_event *events, size_t event_count)
-{
-    DbiStateChange change;
-    for (size_t i = 0; i < event_count; i++) {
-	const struct ged_event &event = events[i];
-	if (event.path)
-	    change.paths.insert(event.path);
-	switch (event.kind) {
-	    case GED_EVENT_OBJECT_ADDED:
-		if (event.name)
-		    change.added.insert(event.name);
-		change.structural = true;
-		change.nref_dirty = true;
-		break;
-	    case GED_EVENT_OBJECT_REMOVED:
-		if (event.name)
-		    change.removed.insert(event.name);
-		change.structural = true;
-		change.nref_dirty = true;
-		break;
-	    case GED_EVENT_OBJECT_RENAMED:
-		if (event.name && event.new_name)
-		    change.renamed[event.name] = event.new_name;
-		change.structural = true;
-		change.nref_dirty = true;
-		break;
-	    case GED_EVENT_COMB_TREE_CHANGED:
-		if (event.name)
-		    change.modified.insert(event.name);
-		change.structural = true;
-		change.nref_dirty = true;
-		break;
-	    case GED_EVENT_COMB_INSTANCE_REMOVED:
-	    case GED_EVENT_OBJECT_REFERENCES_REMOVED:
-		if (event.parent_name)
-		    change.modified.insert(event.parent_name);
-		change.structural = true;
-		change.nref_dirty = true;
-		break;
-	    case GED_EVENT_BATCH_REBUILD:
-		change.structural = true;
-		change.nref_dirty = true;
-		change.rebuild = true;
-		break;
-	    case GED_EVENT_OBJECT_MODIFIED:
-	    case GED_EVENT_OBJECT_VISIBILITY_CHANGED:
-	    case GED_EVENT_ATTRIBUTE_CHANGED:
-	    case GED_EVENT_MATERIAL_CHANGED:
-		if (event.name)
-		    change.modified.insert(event.name);
-		break;
-	    case GED_EVENT_DATABASE_METADATA_CHANGED:
-	    case GED_EVENT_NONE:
-		break;
-	}
-    }
-
-    std::lock_guard<std::mutex> guard(change_mutex);
-    change.revision = next_change_revision++;
-    change_history.push_back(change);
-    return change.revision;
-}
-
-uint64_t
-DbiState::change_revision() const
-{
-    std::lock_guard<std::mutex> guard(change_mutex);
-    return next_change_revision - 1;
-}
-
-std::vector<DbiStateChange>
-DbiState::change_snapshots(uint64_t after_revision) const
-{
-    std::vector<DbiStateChange> snapshots;
-    std::lock_guard<std::mutex> guard(change_mutex);
-    for (const DbiStateChange &change : change_history) {
-	if (change.revision > after_revision)
-	    snapshots.push_back(change);
-    }
-    return snapshots;
-}
-
-void
-DbiState::acknowledge_changes(uint64_t revision)
-{
-    std::lock_guard<std::mutex> guard(change_mutex);
-    revision = std::min(revision, reconciled_change_revision);
-    while (!change_history.empty() &&
-	change_history.front().revision <= revision)
-	change_history.pop_front();
-}
-
-unsigned long long
-DbiState::reconcile_changes()
-{
-    std::vector<DbiStateChange> snapshots;
-    {
-	std::lock_guard<std::mutex> guard(change_mutex);
-	for (const DbiStateChange &change : change_history) {
-	    if (change.revision > reconciled_change_revision)
-		snapshots.push_back(change);
-	}
-    }
-
-    unsigned long long ret = 0;
-    for (const DbiStateChange &change : snapshots) {
-	ret |= reconcile(change);
-	std::lock_guard<std::mutex> guard(change_mutex);
-	reconciled_change_revision = std::max(reconciled_change_revision,
-	    change.revision);
-    }
-    return ret;
-}
-
-unsigned long long
-DbiState::update()
-{
-    const unsigned long long effects = reconcile_changes();
-    acknowledge_changes(change_revision());
+    auto *state = static_cast<DbiState *>(client_data);
+    const auto legacy_effects = state->reconcile(change);
+    unsigned int effects = GED_DB_CHANGE_EFFECT_NONE;
+    if (legacy_effects & GED_DBISTATE_DB_CHANGE)
+	effects |= GED_DB_CHANGE_EFFECT_DATABASE;
+    if (legacy_effects & GED_DBISTATE_VIEW_CHANGE)
+	effects |= GED_DB_CHANGE_EFFECT_VIEW;
     return effects;
 }
 

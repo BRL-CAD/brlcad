@@ -52,12 +52,14 @@ enum ged_db_change_flag {
 enum ged_db_change_effect {
     GED_DB_CHANGE_EFFECT_NONE = 0x00,
     GED_DB_CHANGE_EFFECT_DATABASE = 0x01,
-    GED_DB_CHANGE_EFFECT_VIEW = 0x02
+    GED_DB_CHANGE_EFFECT_VIEW = 0x02,
+    GED_DB_CHANGE_EFFECT_ERROR = 0x04
 };
 
 __BEGIN_DECLS
 
-/** Return non-zero when change tracking is available for @p gedp. */
+/** Return non-zero when GED owns a journal for an open database, regardless
+ * of whether a drawing backend is attached. */
 GED_EXPORT extern int ged_db_change_available(struct ged *gedp);
 
 /**
@@ -67,6 +69,9 @@ GED_EXPORT extern int ged_db_change_available(struct ged *gedp);
  * reconciliation or acknowledgement.  An available tracker returns an empty
  * set when there are no matching changes; NULL indicates that tracking is not
  * available.  Destroy the result with ged_db_change_set_destroy().
+ * Revision cursors are scoped to the open database. If retained history
+ * exceeds its budget, a GED_DB_CHANGE_REBUILD marker indicates that the
+ * consumer must resynchronize from the database instead of using the details.
  */
 GED_EXPORT extern struct ged_db_change_set *
 ged_db_change_set_create(struct ged *gedp, uint64_t after_revision);
@@ -122,7 +127,8 @@ ged_db_change_set_path_at(const struct ged_db_change_set *changes,
  *
  * Returns ORed ged_db_change_effect values, or zero when no work was needed
  * or change tracking is unavailable.  Reconciliation does not discard the
- * retained snapshots.
+ * retained snapshots. Work uses the configured GED owner dispatcher.
+ * GED_DB_CHANGE_EFFECT_ERROR leaves unapplied revisions pending for retry.
  */
 GED_EXPORT extern unsigned int ged_db_change_reconcile(struct ged *gedp);
 
