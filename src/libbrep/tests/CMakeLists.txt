@@ -975,6 +975,21 @@ foreach(order forward reverse)
   )
 endforeach()
 
+# The curved roof is 0.000045 to 0.00009 mm above the body's plane.
+# A sample inside the contact band must retain its resolved side.
+# Check the roof directly since a closed result can silently flatten it.
+add_brep_boolean_fixture(brep_boolean_curved_roof)
+foreach(order forward reverse)
+  add_brep_boolean_success_case(
+    brep_boolean_curved_roof_${order} brep_boolean_curved_roof ${order}.r
+    --rays 65536 --require-trim-closure --max-trim-gap 0.0001
+    --require-material-match --check-trim-loops --require-distinct-corners
+    --require-connected-fans --ray-tolerance 0.000005
+    --require-interval 0,0,10,0,0,-1,9.99991,12
+    --require-interval 0,0.299,10,0,0,-1,9.9999547005,12
+  )
+endforeach()
+
 # At the end of the box the two rims meet the same side at different
 # vertices. The shortest interval between junctions is 0.000271 mm.
 add_brep_boolean_fixture(brep_boolean_split_sides)
@@ -4937,6 +4952,7 @@ cmakefiles(
   brep_boolean_conic_strips.asc
   brep_boolean_folded_cap.asc
   brep_boolean_partial_wall.asc
+  brep_boolean_curved_roof.asc
   brep_boolean_split_sides.asc
   brep_boolean_sleeve.asc
   brep_boolean_interrupted_section.asc

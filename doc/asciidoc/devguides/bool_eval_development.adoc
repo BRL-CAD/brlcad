@@ -1004,6 +1004,9 @@ For a sample within the contact band, look for a `normal_` row and a `solid_` ro
 The first reports the side indicated by the oriented surface normal. The second reports the independent containment test at the finer clearance in `tolerance`.
 For example, `normal_outside` followed by `solid_unresolved` means containment could not confirm the normal.
 If the normal itself is unresolved, this check stops before testing containment.
+For a curved source near a plane, the evaluator also tries this finer side test when the normals are parallel.
+A curved strip can remain strictly above or below the plane while every sample lies within the coarse contact band.
+Parallel normals at a sample do not establish a coincident open patch.
 The intervening `trim_band` row records the model distance used to check ray hits against trims.
 It can tighten to the containment clearance when the initial and between-trim samples both project inside the same face and their oriented normals indicate the same side.
 An initial edge contact alone gives no such confirmation.

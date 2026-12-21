@@ -27602,6 +27602,16 @@ trimmed_face_point_brep_location(const ON_2dPoint &parameter,
     if (interior_surface && source && interior_surface->IsPlanar(&peer_plane)) {
 	ON_Plane source_plane;
 	const bool planar_source = source->IsPlanar(&source_plane);
+	// A curved strip can remain inside the plane's contact band
+	// even at parallel normals. Preserve a resolved separation
+	// when the oriented normal and solid containment agree.
+	if (!planar_source) {
+	    const double precision = std::max(BOOLEAN_REFINED_TRIM_TOL,
+		boolean_coordinate_roundoff_tolerance(brep_bbox));
+	    const int resolved = contact_side(precision);
+	    if (resolved != INDETERMINATE_BREP)
+		return resolved;
+	}
 	ON_3dVector normal;
 	const bool transverse = planar_source ?
 	    !planar_surfaces_are_coplanar(source, interior_surface) :
