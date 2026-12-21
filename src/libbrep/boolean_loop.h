@@ -1232,7 +1232,7 @@ boolean_boundary_cell_hull(const ON_Curve *curve, ON_BoundingBox &bounds,
 // occupies one connected boundary cell. Classification of a strict
 // witness then applies to the complete loop, without offset probes.
 // The witness need not lie inside the candidate, only in that cell.
-static bool
+static inline bool
 boolean_loop_boundary_cell_witness(const ON_SimpleArray<ON_Curve *> &candidate,
     const ON_SimpleArray<ON_Curve *> &peer, double point_tolerance,
     const ON_Surface *surface, ON_2dPoint &witness)
