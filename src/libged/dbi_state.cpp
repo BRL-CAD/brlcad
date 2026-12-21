@@ -48,6 +48,7 @@
 #include "bv/lod.h"
 #include "raytrace.h"
 #include "ged/database.h"
+#include "ged/db_index.h"
 #include "ged/defines.h"
 #include "ged/selection.h"
 #include "ged/view.h"
@@ -173,117 +174,6 @@ bool alphanum_cmp(const std::string &a, const std::string &b)
     return alphanum_impl(a.c_str(), b.c_str(), NULL) < 0;
 }
 
-struct walk_data {
-    DbiState *dbis = NULL;
-    std::unordered_map<unsigned long long, unsigned long long> i_count;
-    mat_t *curr_mat = NULL;
-    unsigned long long phash = 0;
-};
-
-static void
-populate_leaf(void *client_data, const char *name, matp_t c_m, int op)
-{
-    struct walk_data *d = (struct walk_data *)client_data;
-    struct db_i *dbip = d->dbis->dbip;
-    RT_CHECK_DBI(dbip);
-
-    std::unordered_map<unsigned long long, unsigned long long> &i_count = d->i_count;
-    struct directory *dp = db_lookup(dbip, name, LOOKUP_QUIET);
-    unsigned long long chash = bu_data_hash(name, strlen(name)*sizeof(char));
-    i_count[chash] += 1;
-    if (i_count[chash] > 1) {
-	// If we've got multiple instances of the same object in the tree,
-	// hash the string labeling the instance and map it to the correct
-	// parent comb so we can associate it with the tree contents
-	struct bu_vls iname = BU_VLS_INIT_ZERO;
-	bu_vls_sprintf(&iname, "%s@%llu", name, i_count[chash] - 1);
-	unsigned long long ihash = bu_data_hash(bu_vls_cstr(&iname), bu_vls_strlen(&iname)*sizeof(char));
-	d->dbis->i_map[ihash] = chash;
-	d->dbis->i_str[ihash] = std::string(bu_vls_cstr(&iname));
-	d->dbis->p_c[d->phash].insert(ihash);
-	d->dbis->p_v[d->phash].push_back(ihash);
-	if (dp == RT_DIR_NULL) {
-	    // Invalid comb reference - goes into map
-	    d->dbis->invalid_entry_map[ihash] = std::string(bu_vls_cstr(&iname));
-	} else {
-	    // In case this was previously invalid, remove
-	    d->dbis->invalid_entry_map.erase(ihash);
-	}
-	bu_vls_free(&iname);
-
-	// For the next stages, if we have an ihash use it
-	chash = ihash;
-
-    } else {
-
-	d->dbis->p_v[d->phash].push_back(chash);
-	d->dbis->p_c[d->phash].insert(chash);
-	if (dp == RT_DIR_NULL) {
-	    // Invalid comb reference - goes into map
-	    d->dbis->invalid_entry_map[chash] = std::string(name);
-	} else {
-	    // In case this was previously invalid, remove
-	    d->dbis->invalid_entry_map.erase(chash);
-	}
-
-    }
-
-    // If we have a non-IDN matrix, store it
-    if (c_m) {
-	for (int i = 0; i < 16; i++)
-	    d->dbis->matrices[d->phash][chash].push_back(c_m[i]);
-    }
-
-    // If we have a non-UNION op, store it
-    d->dbis->i_bool[d->phash][chash] = op;
-}
-
-static void
-populate_walk_tree(union tree *tp, void *d, int subtract_skip, int p_op,
-	void (*leaf_func)(void *, const char *, matp_t, int)
-	)
-{
-    if (!tp)
-	return;
-
-    RT_CK_TREE(tp);
-
-    int op = p_op;
-    switch (tp->tr_op) {
-	case OP_SUBTRACT:
-	    op = OP_SUBTRACT;
-	    break;
-	case OP_INTERSECT:
-	    op = OP_INTERSECT;
-	    break;
-    };
-
-
-    switch (tp->tr_op) {
-	case OP_SUBTRACT:
-	    if (subtract_skip)
-		return;
-	    /* fall through */
-	case OP_UNION:
-	case OP_INTERSECT:
-	case OP_XOR:
-	    populate_walk_tree(tp->tr_b.tb_right, d, subtract_skip, op, leaf_func);
-	    /* fall through */
-	case OP_NOT:
-	case OP_GUARD:
-	case OP_XNOP:
-	    populate_walk_tree(tp->tr_b.tb_left, d, subtract_skip, OP_UNION, leaf_func);
-	    break;
-	case OP_DB_LEAF:
-	    (*leaf_func)(d, tp->tr_l.tl_name, tp->tr_l.tl_mat, op);
-	    break;
-	default:
-	    bu_log("unrecognized operator %d\n", tp->tr_op);
-	    bu_bomb("draw walk\n");
-    }
-}
-
-
 DbiState::DbiState(struct ged *ged_p)
 {
     bu_vls_init(&path_string);
@@ -308,7 +198,7 @@ DbiState::DbiState(struct ged *ged_p)
 
     struct directory *dp;
     FOR_ALL_DIRECTORY_START(dp, dbip)
-	update_dp(dp, 0);
+	update_dp(dp);
     FOR_ALL_DIRECTORY_END;
 }
 
@@ -340,6 +230,8 @@ void
 ged_dbi_state_create_private(struct ged *gedp)
 {
     if (!gedp || !gedp->i || !gedp->i->i || gedp->i->i->scene_renderer)
+	return;
+    if (!ged_db_index_prepare_private(gedp))
 	return;
 
     gedp->i->i->scene_renderer = new DbiState(gedp);
@@ -404,41 +296,37 @@ DbiState::selection_sync(
 
 
 void
-DbiState::populate_maps(struct directory *dp, unsigned long long phash, int reset)
+DbiState::update_comb(struct directory *dp, unsigned long long phash)
 {
+    p_c.erase(phash);
+    shaders.erase(phash);
     if (!(dp->d_flags & RT_DIR_COMB))
 	return;
-    std::unordered_map<unsigned long long, std::unordered_set<unsigned long long>>::iterator pc_it;
-    std::unordered_map<unsigned long long, std::vector<unsigned long long>>::iterator pv_it;
-    pc_it = p_c.find(phash);
-    pv_it = p_v.find(phash);
-    if (pc_it == p_c.end() || pv_it != p_v.end() || reset) {
-	if (reset && pc_it != p_c.end()) {
-	    pc_it->second.clear();
-	}
-	if (reset && pv_it != p_v.end()) {
-	    pv_it->second.clear();
-	}
-	struct rt_db_internal in;
-	if (rt_db_get_internal(&in, dp, dbip, NULL) < 0)
-	    return;
-	struct rt_comb_internal *comb = (struct rt_comb_internal *)in.idb_ptr;
-	if (bu_vls_strlen(&comb->shader))
-	    shaders[phash] = {bu_vls_cstr(&comb->shader), comb->inherit != 0};
-	else
-	    shaders.erase(phash);
-	if (!comb->tree) {
-	    rt_db_free_internal(&in);
-	    return;
-	}
 
-	std::unordered_map<unsigned long long, unsigned long long> i_count;
-	struct walk_data d;
-	d.dbis = this;
-	d.phash = phash;
-	populate_walk_tree(comb->tree, (void *)&d, 0, OP_UNION, populate_leaf);
-	rt_db_free_internal(&in);
+    const size_t count = ged_db_index_child_count(gedp, phash);
+    for (size_t row = 0; row < count; ++row) {
+	struct ged_db_index_child child;
+	if (!ged_db_index_child_at(gedp, phash, row, &child))
+	    continue;
+	const auto &record = child.record;
+	p_c[phash].insert(record.id);
+	if (record.is_instance) {
+	    i_map[record.id] = record.object_id;
+	    i_str[record.id] = record.name;
+	}
+	if (record.dp)
+	    invalid_entry_map.erase(record.id);
+	else
+	    invalid_entry_map[record.id] = record.name;
     }
+
+    struct rt_db_internal in;
+    if (rt_db_get_internal(&in, dp, dbip, NULL) < 0)
+	return;
+    const auto *comb = static_cast<const struct rt_comb_internal *>(in.idb_ptr);
+    if (bu_vls_strlen(&comb->shader))
+	shaders[phash] = {bu_vls_cstr(&comb->shader), comb->inherit != 0};
+    rt_db_free_internal(&in);
 }
 
 unsigned long long
@@ -683,15 +571,9 @@ DbiState::print_path(struct bu_vls *opath, std::vector<unsigned long long> &path
 	if (pmax && i == pmax)
 	    break;
 	if (i > 0 && verbose) {
-	    std::unordered_map<unsigned long long, std::unordered_map<unsigned long long, std::vector<fastf_t>>>::iterator m_it;
-	    m_it = matrices.find(path[i-1]);
-	    if (m_it != matrices.end()) {
-		std::unordered_map<unsigned long long, std::vector<fastf_t>>::iterator mv_it;
-		mv_it = m_it->second.find(path[i]);
-		if (mv_it == m_it->second.end()) {
-		    bu_vls_printf(opath, "[M]");
-		}
-	    }
+	    mat_t matrix;
+	    if (get_matrix(matrix, path[i - 1], path[i]))
+		bu_vls_printf(opath, "[M]");
 	}
 	if (!print_hash(opath, path[i]))
 	    continue;
@@ -787,7 +669,7 @@ DbiState::invalidate_caches(const std::string &name)
 }
 
 unsigned long long
-DbiState::update_dp(struct directory *dp, int reset)
+DbiState::update_dp(struct directory *dp)
 {
     if (dp->d_flags & DB_LS_HIDDEN)
 	return 0;
@@ -800,9 +682,7 @@ DbiState::update_dp(struct directory *dp, int reset)
     // can be expensive, so defer it until it's needed
     bboxes.erase(hash);
 
-    // Encode hierarchy info if this is a comb
-    if (dp->d_flags & RT_DIR_COMB)
-	populate_maps(dp, hash, reset);
+    update_comb(dp, hash);
 
     // Check for various drawing related attributes
     // Ideally, if we have enough info, we'd like to avoid loading
@@ -1073,42 +953,14 @@ DbiState::path_texture(const std::vector<unsigned long long> &path)
 bool
 DbiState::path_is_subtraction(std::vector<unsigned long long> &elements)
 {
-    if (elements.size() < 2)
-	return false;
-
-    unsigned long long phash = elements[0];
-    for (size_t i = 1; i < elements.size(); i++) {
-	unsigned long long chash = elements[i];
-	std::unordered_map<unsigned long long, std::unordered_map<unsigned long long, size_t>>::iterator i_it;
-	i_it = i_bool.find(phash);
-	if (i_it == i_bool.end())
-	    return false;
-	std::unordered_map<unsigned long long, size_t>::iterator ib_it;
-	ib_it = i_it->second.find(chash);
-	if (ib_it == i_it->second.end())
-	    return false;
-
-	if (ib_it->second == OP_SUBTRACT)
-	    return true;
-
-	phash = chash;
+    bool complemented = false;
+    for (size_t i = 1; i < elements.size(); ++i) {
+	struct ged_db_index_child edge;
+	if (ged_db_index_edge_private(gedp, elements[i - 1], elements[i], &edge) &&
+	    edge.bool_op == DB_OP_SUBTRACT)
+	    complemented = !complemented;
     }
-
-    return false;
-}
-
-db_op_t
-DbiState::bool_op(unsigned long long phash, unsigned long long chash)
-{
-    if (!phash)
-	return DB_OP_UNION;
-    size_t op = i_bool[phash][chash];
-    if (op == OP_SUBTRACT) {
-	return DB_OP_SUBTRACT;
-    }
-    if (op == OP_INTERSECT)
-	return DB_OP_INTERSECT;
-    return DB_OP_UNION;
+    return complemented;
 }
 
 struct directory *
@@ -1139,24 +991,10 @@ DbiState::get_hdp(unsigned long long phash)
 bool
 DbiState::get_matrix(matp_t m, unsigned long long p_key, unsigned long long i_key)
 {
-    if (UNLIKELY(!m || p_key == 0 || i_key == 0))
+    struct ged_db_index_child edge;
+    if (!m || !ged_db_index_edge_private(gedp, p_key, i_key, &edge) || !edge.matrix_valid)
 	return false;
-
-    std::unordered_map<unsigned long long, std::unordered_map<unsigned long long, std::vector<fastf_t>>>::iterator m_it;
-    std::unordered_map<unsigned long long, std::vector<fastf_t>>::iterator mv_it;
-    m_it = matrices.find(p_key);
-    if (m_it == matrices.end())
-	return false;
-    mv_it = m_it->second.find(i_key);
-    if (mv_it == m_it->second.end())
-	return false;
-
-    // If we got this far, we have an index into the matrices vector.  Assign
-    // the result to m
-    std::vector<fastf_t> &mv = mv_it->second;
-    for (size_t i = 0; i < 16; i++)
-	m[i] = mv[i];
-
+    MAT_COPY(m, edge.matrix);
     return true;
 }
 
@@ -1607,7 +1445,7 @@ DbiState::reconcile(const ged_db_change_batch &change)
 	// occurrences refer back to the same canonical directory hash.
 	auto old_name = old_names.find(*s_it);
 	if (old_name != old_names.end()) {
-	    for (const auto &children : p_v) {
+	    for (const auto &children : p_c) {
 		for (unsigned long long child : children.second) {
 		    auto occurrence = i_map.find(child);
 		    if (occurrence != i_map.end())
@@ -1624,8 +1462,6 @@ DbiState::reconcile(const ged_db_change_batch &change)
 	rgb.erase(*s_it);
 	region_id.erase(*s_it);
 	shaders.erase(*s_it);
-	matrices.erase(*s_it);
-	i_bool.erase(*s_it);
 
 	// We do not clear the instance maps (i_map and i_str) since those containers do not
 	// guarantee uniqueness to one child object.  To remove entries no longer
@@ -1634,7 +1470,6 @@ DbiState::reconcile(const ged_db_change_batch &change)
 
 	// Entries with this hash as their key are erased.
 	p_c.erase(*s_it);
-	p_v.erase(*s_it);
     }
 
     std::set<std::string> added_names = change.added;
@@ -1646,7 +1481,7 @@ DbiState::reconcile(const ged_db_change_batch &change)
 	if (dp == RT_DIR_NULL)
 	    continue;
 	bu_log("added: %s\n", dp->d_namep);
-	unsigned long long hash = update_dp(dp, 0);
+	unsigned long long hash = update_dp(dp);
 
 	// If this name was previously the source of an invalid reference,
 	// it is no longer.
@@ -1660,15 +1495,13 @@ DbiState::reconcile(const ged_db_change_batch &change)
 	bu_log("changed: %s\n", dp->d_namep);
 	// Properties need to be updated - comb children, colors, matrices,
 	// bounding box for solids, etc.
-	update_dp(dp, 1);
+	update_dp(dp);
     }
 
     // Garbage collect i_map and i_str
-    std::unordered_map<unsigned long long, std::vector<unsigned long long>>::iterator sk_it;
     std::unordered_set<unsigned long long> used;
-    for (sk_it = p_v.begin(); sk_it != p_v.end(); sk_it++) {
-	used.insert(sk_it->second.begin(), sk_it->second.end());
-    }
+    for (const auto &children : p_c)
+	used.insert(children.second.begin(), children.second.end());
     std::vector<unsigned long long> unused;
     std::unordered_map<unsigned long long, unsigned long long>::iterator im_it;
     for (im_it = i_map.begin(); im_it != i_map.end(); im_it++) {
@@ -2289,6 +2122,10 @@ BViewState::scene_obj(
 	struct bview *v
 	)
 {
+    const bool complemented = dbis->path_is_subtraction(path_hashes);
+    if (vs && vs->draw_solid_lines_only && complemented)
+	return nullptr;
+
     // Solid - scene object time
     unsigned long long phash = dbis->path_hash(path_hashes, 0);
     std::unordered_map<unsigned long long, std::unordered_map<int, struct bv_scene_obj *>>::iterator sm_it;
@@ -2427,15 +2264,10 @@ BViewState::scene_obj(
     V_MAX(sp->s_size, sp->bmax[Z] - sp->bmin[Z]);
     sp->have_bbox = 1;
 
-    // If we're drawing a subtraction and we're not overridden, set the
-    // appropriate flag for dashed line drawing
-    if (vs && !vs->draw_solid_lines_only) {
-	bool is_subtract = dbis->path_is_subtraction(path_hashes);
-	sp->s_soldash = (is_subtract) ? 1 : 0;
-    }
+    sp->s_soldash = complemented ? 1 : 0;
 
     // Align with vs draw_non_subtract_only settings
-    if (vs->s_dmode == curr_mode) {
+    if (vs && vs->s_dmode == curr_mode) {
         if (sp->s_soldash && vs->draw_non_subtract_only) {
             if (sp->s_flag != DOWN)
                 sp->s_flag = DOWN;
@@ -2477,26 +2309,11 @@ BViewState::walk_tree(
 	unsigned long long *ret
 	)
 {
-    size_t op = OP_UNION;
-    std::unordered_map<unsigned long long, std::unordered_map<unsigned long long, size_t>>::iterator b_it;
-    b_it = dbis->i_bool.find(path_hashes[path_hashes.size() - 1]);
-    if (b_it != dbis->i_bool.end()) {
-	std::unordered_map<unsigned long long, size_t>::iterator bb_it;
-	bb_it = b_it->second.find(chash);
-	if (bb_it != b_it->second.end()) {
-	    op = bb_it->second;
-	}
-    }
-
-    if (op == OP_SUBTRACT && vs && vs->draw_solid_lines_only)
+	struct ged_db_index_child edge;
+    if (!ged_db_index_edge_private(dbis->gedp, path_hashes.back(), chash, &edge))
 	return;
-
-    mat_t lm;
-    MAT_IDN(lm);
-    unsigned long long phash = path_hashes[path_hashes.size() - 1];
-    dbis->get_matrix(lm, phash, chash);
-
-    gather_paths(objs, chash, curr_mode, v, vs, m, lm, path_hashes, views, ret);
+    gather_paths(objs, chash, curr_mode, v, vs, m,
+	edge.matrix_valid ? edge.matrix : nullptr, path_hashes, views, ret);
 }
 
 // Note - by the time we are using gather_paths, any existing objects

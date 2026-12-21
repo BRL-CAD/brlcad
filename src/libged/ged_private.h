@@ -128,6 +128,9 @@ void ged_db_change_reconciler_clear_private(struct ged *, void *);
 void ged_db_change_database_reset_private(struct ged *);
 void ged_db_change_record_private(struct ged *, const struct ged_event *, size_t);
 bool ged_db_index_prepare_private(struct ged *);
+struct ged_db_index_child;
+bool ged_db_index_edge_private(struct ged *, unsigned long long,
+	unsigned long long, struct ged_db_index_child *);
 
 class Ged_Internal {
     public:

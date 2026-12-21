@@ -18,6 +18,9 @@
 
 #include "bu/app.h"
 #include "bu/file.h"
+#include "bu/malloc.h"
+#include "bu/str.h"
+#include "bn/mat.h"
 #include "ged.h"
 #include "ged/db_index.h"
 #include "ged/scene.h"
@@ -66,6 +69,112 @@ create_fixture(const char *path)
     const int ret = mk_sph(wdbp, "sphere.s", center, 1.0);
     db_close(wdbp->dbip);
     return ret == 0;
+}
+
+static struct bv_scene_obj *
+find_drawn_object(struct bview *view, const char *path)
+{
+    struct bu_ptbl *objects = bv_view_objs(view, BV_DB_OBJS);
+    for (size_t pos = 0; pos < BU_PTBL_LEN(objects); ++pos) {
+	auto *object = reinterpret_cast<struct bv_scene_obj *>(BU_PTBL_GET(objects, pos));
+	if (BU_STR_EQUAL(bu_vls_cstr(&object->s_name), path))
+	    return object;
+    }
+    return nullptr;
+}
+
+static union tree *
+scene_leaf(fastf_t translation)
+{
+    union tree *node;
+    BU_ALLOC(node, union tree);
+    RT_TREE_INIT(node);
+    node->tr_l.tl_op = OP_DB_LEAF;
+    node->tr_l.tl_name = bu_strdup("sphere.s");
+    if (!ZERO(translation)) {
+	mat_t matrix = MAT_INIT_IDN;
+	matrix[MDX] = translation;
+	node->tr_l.tl_mat = bn_mat_dup(matrix);
+    }
+    return node;
+}
+
+static union tree *
+scene_subtract(union tree *left, union tree *right)
+{
+    union tree *node;
+    BU_ALLOC(node, union tree);
+    RT_TREE_INIT(node);
+    node->tr_b.tb_op = OP_SUBTRACT;
+    node->tr_b.tb_left = left;
+    node->tr_b.tb_right = right;
+    return node;
+}
+
+static bool
+write_scene_combination(struct ged *gedp, fastf_t first_translation, fastf_t second_translation)
+{
+    struct rt_comb_internal *comb;
+    BU_ALLOC(comb, struct rt_comb_internal);
+    RT_COMB_INTERNAL_INIT(comb);
+    comb->tree = scene_subtract(scene_leaf(first_translation),
+	scene_subtract(scene_leaf(second_translation), scene_leaf(0.0)));
+    struct rt_wdb *writer = wdb_dbopen(gedp->dbip, RT_WDB_TYPE_DB_DISK);
+    return wdb_export(writer, "nested.g", comb, ID_COMBINATION, 1.0) == 0;
+}
+
+static void
+test_indexed_scene_edges(struct ged *gedp)
+{
+    const fastf_t first_translation = 1.0;
+    const fastf_t second_translation = 4.0;
+    CHECK(write_scene_combination(gedp, first_translation, second_translation),
+	"create nested subtraction with three occurrences");
+    CHECK(!(ged_db_change_reconcile(gedp) & GED_DB_CHANGE_EFFECT_ERROR),
+	"reconcile the new combination before drawing");
+
+    const char *paths[] = {"nested.g"};
+    struct ged_scene_draw_request draw;
+    ged_scene_draw_request_init(&draw);
+    draw.view = gedp->ged_gvp;
+    draw.paths = paths;
+    draw.path_count = 1;
+    CHECK(ged_scene_draw(gedp, &draw, nullptr) == GED_SCENE_OK,
+	"draw the indexed occurrences");
+
+    auto *first = find_drawn_object(draw.view, "nested.g/sphere.s");
+    auto *second = find_drawn_object(draw.view, "nested.g/sphere.s@1");
+    auto *third = find_drawn_object(draw.view, "nested.g/sphere.s@2");
+    CHECK(first && second && EQUAL(first->s_mat[MDX], first_translation) &&
+	EQUAL(second->s_mat[MDX], second_translation),
+	"rendered transforms agree with indexed occurrence order");
+    CHECK(first && second && third && !first->s_soldash && second->s_soldash && !third->s_soldash,
+	"only odd complement parity uses dashed lines");
+
+    CHECK(write_scene_combination(gedp, 0.0, second_translation),
+	"replace the first occurrence transform with identity");
+    CHECK(!(ged_db_change_reconcile(gedp) & GED_DB_CHANGE_EFFECT_ERROR),
+	"reconcile the changed combination");
+    first = find_drawn_object(draw.view, "nested.g/sphere.s");
+    second = find_drawn_object(draw.view, "nested.g/sphere.s@1");
+    CHECK(first && ZERO(first->s_mat[MDX]) && second && second->s_soldash,
+	"redraw drops the replaced transform and retains indexed subtraction style");
+
+    struct ged_scene_erase_request erase;
+    ged_scene_erase_request_init(&erase);
+    erase.view = draw.view;
+    erase.path = paths[0];
+    CHECK(ged_scene_erase(gedp, &erase, nullptr) == GED_SCENE_OK,
+	"erase the test combination");
+
+    draw.style.flags = GED_SCENE_STYLE_SOLID_LINES_ONLY;
+    CHECK(ged_scene_draw(gedp, &draw, nullptr) == GED_SCENE_OK &&
+	find_drawn_object(draw.view, "nested.g/sphere.s") &&
+	!find_drawn_object(draw.view, "nested.g/sphere.s@1") &&
+	find_drawn_object(draw.view, "nested.g/sphere.s@2"),
+	"solid-lines-only drawing still includes doubly complemented leaves");
+    CHECK(ged_scene_erase(gedp, &erase, nullptr) == GED_SCENE_OK,
+	"erase the filtered drawing");
 }
 
 int
@@ -208,6 +317,7 @@ main(int argc, char **argv)
 
 	CHECK(ged_scene_observer_remove(gedp, token) == 1,
 	    "scene observer removal succeeds");
+	test_indexed_scene_edges(gedp);
 	draw_request.style.draw_mode = GED_SCENE_DRAW_SHADED;
 	CHECK(ged_scene_draw(gedp, &draw_request, result) == GED_SCENE_OK &&
 	    observer.calls == observer_calls_after_redraw + 1,

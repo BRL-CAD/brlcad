@@ -293,7 +293,6 @@ class DbiState {
 	bool path_color(struct bu_color *c, std::vector<unsigned long long> &elements);
 
 	bool path_is_subtraction(std::vector<unsigned long long> &elements);
-	db_op_t bool_op(unsigned long long, unsigned long long);
 
 	bool get_matrix(matp_t m, unsigned long long p_key, unsigned long long i_key);
 	bool get_path_matrix(matp_t m, std::vector<unsigned long long> &elements);
@@ -326,8 +325,6 @@ class DbiState {
 	// definition in the database for quick lookup, and the vector preserves
 	// the comb ordering for listing.
 	std::unordered_map<unsigned long long, std::unordered_set<unsigned long long>> p_c;
-	// Note: to match MGED's 'l' printing you need to use a reverse_iterator
-	std::unordered_map<unsigned long long, std::vector<unsigned long long>> p_v;
 
 	// Translate individual object hashes to their directory names.  This map must
 	// be updated any time a database object changes to remain valid.
@@ -345,15 +342,6 @@ class DbiState {
 	// one unique entry in p_c rather than requiring per-instance duplication
 	std::unordered_map<unsigned long long, unsigned long long> i_map;
 	std::unordered_map<unsigned long long, std::string> i_str;
-
-	// Matrices above comb instances are critical to geometry placement.  For non-identity
-	// matrices, we store them locally so they may be accessed without having to unpack
-	// the comb from disk.
-	std::unordered_map<unsigned long long, std::unordered_map<unsigned long long, std::vector<fastf_t>>> matrices;
-
-	// Similar to matrices, store non-union bool ops for instances
-	std::unordered_map<unsigned long long, std::unordered_map<unsigned long long, size_t>> i_bool;
-
 
 	// Bounding boxes for each solid.  To calculate the bbox for a comb, the
 	// children are walked combining the bboxes.  The idea is to be able to
@@ -419,11 +407,11 @@ class DbiState {
 		std::vector<unsigned long long> &path_hashes
 		);
 
-	void populate_maps(struct directory *dp, unsigned long long phash, int reset);
+	void update_comb(struct directory *dp, unsigned long long phash);
 	void clear_cache(unsigned long long);
 	void clear_lod_cache(const std::string &);
 	unsigned long long invalidate_caches(const std::string &);
-	unsigned long long update_dp(struct directory *dp, int reset);
+	unsigned long long update_dp(struct directory *dp);
 	unsigned int color_int(struct bu_color *);
 	int int_color(struct bu_color *c, unsigned int);
 	const struct bv_texture *path_texture(const std::vector<unsigned long long> &path);

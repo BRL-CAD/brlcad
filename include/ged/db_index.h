@@ -78,7 +78,7 @@ struct ged_db_index_record {
 
 struct ged_db_index_child {
     struct ged_db_index_record record;
-    int bool_op;               /**< DB_OP_* value from raytrace.h/db_op_t */
+    int bool_op;               /**< drawing label (DB_OP_*); subtraction follows complement parity, not CSG evaluation */
     size_t row;                /**< row in index-presented child order */
     int matrix_valid;          /**< non-zero when matrix is an explicit leaf transform */
     mat_t matrix;              /**< direct child-to-parent transform */
@@ -87,7 +87,7 @@ struct ged_db_index_child {
 struct ged_db_index_use {
     struct ged_db_index_record parent; /**< direct comb parent using child */
     struct ged_db_index_record child;  /**< child instance record at parent row */
-    int bool_op;                       /**< DB_OP_* value from raytrace.h/db_op_t */
+    int bool_op;                       /**< drawing label for the child at this row */
     size_t child_row;                  /**< row of child in parent */
 };
 

@@ -88,7 +88,7 @@ struct ged_db_index_snapshot {
     std::unordered_map<ged_db_index_id, ged_db_index_record_native> records;
     std::unordered_map<ged_db_index_id, std::vector<ged_db_index_child_native>> children;
     std::unordered_map<ged_db_index_id,
-	std::unordered_map<std::string, ged_db_index_id>> child_names;
+	std::unordered_map<std::string, size_t>> child_rows;
     std::unordered_map<ged_db_index_id, std::vector<ged_db_index_use_native>> parents;
     std::unordered_map<std::string, ged_db_index_id> names;
     bool tops_cache_valid = false;
@@ -287,6 +287,7 @@ ged_db_index_state(struct ged *gedp)
 static void
 ged_db_index_collect_leaves(union tree *tp,
 			    int bool_op,
+			    bool complemented,
 			    std::vector<ged_db_index_tree_leaf> &leaves)
 {
     if (!tp)
@@ -299,7 +300,7 @@ ged_db_index_collect_leaves(union tree *tp,
 	    if (tp->tr_l.tl_name) {
 		ged_db_index_tree_leaf leaf;
 		leaf.name = tp->tr_l.tl_name;
-		leaf.bool_op = bool_op;
+		leaf.bool_op = complemented ? OP_SUBTRACT : bool_op;
 		if (tp->tr_l.tl_mat) {
 		    leaf.matrix_valid = true;
 		    MAT_COPY(leaf.matrix, tp->tr_l.tl_mat);
@@ -308,25 +309,20 @@ ged_db_index_collect_leaves(union tree *tp,
 	    }
 	    return;
 	case OP_UNION:
-	    ged_db_index_collect_leaves(tp->tr_b.tb_left, OP_UNION, leaves);
-	    ged_db_index_collect_leaves(tp->tr_b.tb_right, OP_UNION, leaves);
-	    return;
 	case OP_INTERSECT:
-	    ged_db_index_collect_leaves(tp->tr_b.tb_left, OP_UNION, leaves);
-	    ged_db_index_collect_leaves(tp->tr_b.tb_right, OP_INTERSECT, leaves);
-	    return;
 	case OP_SUBTRACT:
-	    ged_db_index_collect_leaves(tp->tr_b.tb_left, OP_UNION, leaves);
-	    ged_db_index_collect_leaves(tp->tr_b.tb_right, OP_SUBTRACT, leaves);
-	    return;
 	case OP_XOR:
-	    ged_db_index_collect_leaves(tp->tr_b.tb_left, OP_UNION, leaves);
-	    ged_db_index_collect_leaves(tp->tr_b.tb_right, bool_op, leaves);
+	    ged_db_index_collect_leaves(tp->tr_b.tb_left, OP_UNION, complemented, leaves);
+	    ged_db_index_collect_leaves(tp->tr_b.tb_right,
+		tp->tr_op == OP_XOR ? bool_op : tp->tr_op == OP_INTERSECT ? OP_INTERSECT : OP_UNION,
+		complemented != (tp->tr_op == OP_SUBTRACT), leaves);
 	    return;
 	case OP_NOT:
+	    ged_db_index_collect_leaves(tp->tr_b.tb_left, OP_UNION, !complemented, leaves);
+	    return;
 	case OP_GUARD:
 	case OP_XNOP:
-	    ged_db_index_collect_leaves(tp->tr_b.tb_left, OP_UNION, leaves);
+	    ged_db_index_collect_leaves(tp->tr_b.tb_left, OP_UNION, complemented, leaves);
 	    return;
 	default:
 	    bu_log("ged_db_index: skipping unsupported tree operator %d\n", tp->tr_op);
@@ -414,7 +410,7 @@ ged_db_index_add_child(struct ged_db_index_snapshot *index,
     if (matrix_valid && matrix)
 	MAT_COPY(child.matrix, matrix);
     children.push_back(child);
-    index->child_names[parent_id][instance_name] = child_id;
+    index->child_rows[parent_id][instance_name] = child.row;
 
     ged_db_index_use_native use;
     use.parent_id = parent_id;
@@ -447,7 +443,7 @@ ged_db_index_add_comb_children(struct ged_db_index_snapshot *index,
 	return true;
 
     std::vector<ged_db_index_tree_leaf> leaves;
-    ged_db_index_collect_leaves(comb->tree, OP_UNION, leaves);
+    ged_db_index_collect_leaves(comb->tree, OP_UNION, false, leaves);
 
     ged_db_index_id parent_id = ged_db_index_name_hash(dp->d_namep);
     std::unordered_map<ged_db_index_id, unsigned long long> instance_counts;
@@ -485,7 +481,7 @@ ged_db_index_database_set_private(struct ged *gedp, struct db_i *dbip)
 
     index->records.clear();
     index->children.clear();
-    index->child_names.clear();
+    index->child_rows.clear();
     index->parents.clear();
     index->names.clear();
     index->tops_cache_valid = false;
@@ -634,11 +630,11 @@ ged_db_index_update_dirty(struct ged_db_index *index)
 	ged_db_index_reserve_delta(index->records, staged.records);
 	ged_db_index_reserve_delta(index->names, staged.names);
 	ged_db_index_reserve_delta(index->children, staged.children);
-	ged_db_index_reserve_delta(index->child_names, staged.child_names);
+	ged_db_index_reserve_delta(index->child_rows, staged.child_rows);
 	ged_db_index_reserve_delta(index->parents, staged.parents);
 	for (auto parent_id : changed_parents) {
 	    index->children.erase(parent_id);
-	    index->child_names.erase(parent_id);
+	    index->child_rows.erase(parent_id);
 	}
 	for (auto instance_id : old_instances) {
 	    if (retained_instances.count(instance_id))
@@ -652,7 +648,7 @@ ged_db_index_update_dirty(struct ged_db_index *index)
 	ged_db_index_publish_delta(index->records, staged.records);
 	ged_db_index_publish_delta(index->names, staged.names);
 	ged_db_index_publish_delta(index->children, staged.children);
-	ged_db_index_publish_delta(index->child_names, staged.child_names);
+	ged_db_index_publish_delta(index->child_rows, staged.child_rows);
 	ged_db_index_publish_delta(index->parents, staged.parents);
 	for (auto object_id : affected_objects) {
 	    const auto uses = index->parents.find(object_id);
@@ -1140,6 +1136,34 @@ ged_db_index_child_count(struct ged *gedp, ged_db_index_id parent_id)
 }
 
 
+static const ged_db_index_child_native *
+ged_db_index_child_by_name(const struct ged_db_index *index,
+	ged_db_index_id object_id, const std::string &name)
+{
+    const auto rows = index->child_rows.find(object_id);
+    if (rows == index->child_rows.end())
+	return nullptr;
+    const auto row = rows->second.find(name);
+    if (row == rows->second.end())
+	return nullptr;
+    const auto children = index->children.find(object_id);
+    if (children == index->children.end() || row->second >= children->second.size())
+	return nullptr;
+    return &children->second[row->second];
+}
+
+
+static int
+ged_db_index_child_fill(struct ged_db_index *index,
+	const ged_db_index_child_native &native_child, struct ged_db_index_child *child)
+{
+    child->row = native_child.row;
+    child->bool_op = ged_db_index_public_bool_op(native_child.bool_op);
+    child->matrix_valid = native_child.matrix_valid ? 1 : 0;
+    MAT_COPY(child->matrix, native_child.matrix);
+    return ged_db_index_record_find(index, native_child.id, &child->record);
+}
+
 int
 ged_db_index_child_at(struct ged *gedp,
 		      ged_db_index_id parent_id,
@@ -1155,13 +1179,22 @@ ged_db_index_child_at(struct ged *gedp,
     auto child_it = index->children.find(parent_id);
     if (child_it == index->children.end() || row >= child_it->second.size())
 	return 0;
+    return ged_db_index_child_fill(index, child_it->second[row], child);
+}
 
-    const ged_db_index_child_native &native_child = child_it->second[row];
-    child->row = row;
-    child->bool_op = ged_db_index_public_bool_op(native_child.bool_op);
-    child->matrix_valid = native_child.matrix_valid ? 1 : 0;
-    MAT_COPY(child->matrix, native_child.matrix);
-    return ged_db_index_record_find(index, native_child.id, &child->record);
+bool
+ged_db_index_edge_private(struct ged *gedp, ged_db_index_id parent_id,
+	ged_db_index_id child_id, struct ged_db_index_child *child)
+{
+    struct ged_db_index *index = ged_db_index_ready(gedp);
+    if (!index)
+	return false;
+    const auto record = index->records.find(child_id);
+    if (record == index->records.end())
+	return false;
+    const auto *edge = ged_db_index_child_by_name(index,
+	ged_db_index_canonical_object_id(index, parent_id), record->second.name);
+    return edge && ged_db_index_child_fill(index, *edge, child);
 }
 
 
@@ -1292,14 +1325,10 @@ ged_db_index_path_resolve_native(struct ged_db_index *index,
 	if (!ged_db_index_record_find(index, path_vec.back(), &parent))
 	    return 0;
 
-	auto child_names_it = index->child_names.find(parent.object_id);
-	if (child_names_it == index->child_names.end())
+	const auto *child = ged_db_index_child_by_name(index, parent.object_id, elements[i]);
+	if (!child)
 	    return 0;
-
-	auto child_it = child_names_it->second.find(elements[i]);
-	if (child_it == child_names_it->second.end())
-	    return 0;
-	path_vec.push_back(child_it->second);
+	path_vec.push_back(child->id);
     }
 
     if (ged_db_index_path_cyclic(path_vec))
