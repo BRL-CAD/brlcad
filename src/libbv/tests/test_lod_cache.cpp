@@ -49,6 +49,7 @@
 
 #include "vmath.h"
 #include "bu/app.h"
+#include "bu/defines.h"
 #include "bu/env.h"
 #include "bu/file.h"
 #include "bu/log.h"
@@ -181,6 +182,17 @@ test_cache_create_lod(void)
 	    bv_mesh_lod_destroy(lod);
 	    bu_log("  PASS: cache + create + free cycle\n");
 	}
+
+	const char *mesh_name = "unit_cube";
+	LODCHECK(bv_mesh_lod_key_put(ctx, mesh_name, key) == BRLCAD_OK,
+	    "name mapping is stored before cache removal");
+	bv_mesh_lod_clear_cache(ctx, key);
+	LODCHECK(bv_mesh_lod_key_get(ctx, mesh_name) == 0,
+	    "clearing a LoD key removes its name mapping");
+	lod = bv_mesh_lod_create(ctx, key);
+	LODCHECK(lod == NULL, "clearing a LoD key removes its mesh data");
+	if (lod)
+	    bv_mesh_lod_destroy(lod);
     }
 
     bv_mesh_lod_context_destroy(ctx);

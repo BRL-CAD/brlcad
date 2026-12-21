@@ -1024,7 +1024,8 @@ include/bu/cache.h: BU_EXPORT void bu_cache_get_done(struct bu_cache_txn **t);
 include/bu/cache.h: BU_EXPORT size_t bu_cache_write(void *data, size_t dsize, const char *key, struct bu_cache *c, struct bu_cache_txn **t);
 include/bu/cache.h: BU_EXPORT int bu_cache_write_commit(struct bu_cache *c, struct bu_cache_txn **t);
 include/bu/cache.h: BU_EXPORT void bu_cache_write_abort(struct bu_cache_txn **t);
-include/bu/cache.h: BU_EXPORT void bu_cache_clear(const char *key, struct bu_cache *c, struct bu_cache_txn **t);
+include/bu/cache.h: DEPRECATED BU_EXPORT void bu_cache_clear(const char *key, struct bu_cache *c, struct bu_cache_txn **t);
+include/bu/cache.h: BU_EXPORT int bu_cache_remove(const char *key, struct bu_cache *c, struct bu_cache_txn **t);
 include/bu/cache.h: BU_EXPORT int bu_cache_keys(char ***keysv, struct bu_cache *c);
 include/bu/cmd.h: #define BU_CMD_NULL (int (*)(void *, int, const char **))NULL
 include/bu/cmd.h: BU_EXPORT extern int bu_cmd(const struct bu_cmdtab *cmds, int argc, const char *argv[], int cmd_index, void *data, int *result);

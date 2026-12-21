@@ -239,7 +239,10 @@ basic_test(int item_cnt)
     start = bu_gettime();
     for (int i = rr_s; i < rr_e; i++) {
 	snprintf(keystr, BU_CACHE_KEY_MAXLEN, "dbl:%d", i);
-	bu_cache_clear(keystr, c, NULL);
+	if (bu_cache_remove(keystr, c, NULL) != BRLCAD_OK) {
+	    bu_log("Failed to remove cache key %s\n", keystr);
+	    ret = 1;
+	}
     }
     elapsed = bu_gettime() - start;
     seconds = elapsed / 1000000.0;

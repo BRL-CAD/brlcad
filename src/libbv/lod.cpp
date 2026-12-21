@@ -2124,10 +2124,10 @@ bv_mesh_lod_memshrink(struct bv_scene_obj *s)
 }
 
 static void
-cache_del(struct bv_mesh_lod_context *c, unsigned long long hash, const char *component)
+lod_cache_remove_key(struct bu_cache *cache, const char *key)
 {
-    std::string keystr = std::to_string(hash) + std::string(":") + std::string(component);
-    bu_cache_clear(keystr.c_str(), c->i->lod_cache, NULL);
+    if (cache && bu_cache_remove(key, cache, NULL) != BRLCAD_OK)
+	bu_log("Failed to remove LoD cache key %s\n", key);
 }
 
 
@@ -2140,21 +2140,22 @@ bv_mesh_lod_clear_cache(struct bv_mesh_lod_context *c, unsigned long long key)
 	// For this case, we're clearing the data associated with a
 	// specific key (for example, if we're about to edit a BoT but
 	// don't want to redo the whole database's cache.
-	cache_del(c, key, CACHE_POP_MAX_LEVEL);
-	cache_del(c, key, CACHE_POP_SWITCH_LEVEL);
-	cache_del(c, key, CACHE_VERTEX_COUNT);
-	cache_del(c, key, CACHE_TRI_COUNT);
-	cache_del(c, key, CACHE_OBJ_BOUNDS);
+	const std::string prefix = std::to_string(key) + ":";
+	const char *const components[] = {CACHE_POP_MAX_LEVEL, CACHE_POP_SWITCH_LEVEL,
+	    CACHE_VERTEX_COUNT, CACHE_TRI_COUNT, CACHE_OBJ_BOUNDS};
+	for (const char *component : components) {
+	    const std::string component_key = prefix + component;
+	    lod_cache_remove_key(c->i->lod_cache, component_key.c_str());
+	}
 
 	// The level-based components (v0..vN, t0..tN, vn0..vnN) use dynamic
 	// suffixes - iterate all lod_cache keys and clear those matching this hash
 	{
 	    char **keysv = NULL;
 	    int nkeys = bu_cache_keys(&keysv, c->i->lod_cache);
-	    std::string prefix = std::to_string(key) + std::string(":");
 	    for (int ki = 0; ki < nkeys; ki++) {
 		if (bu_strncmp(keysv[ki], prefix.c_str(), prefix.length()) == 0)
-		    bu_cache_clear(keysv[ki], c->i->lod_cache, NULL);
+		    lod_cache_remove_key(c->i->lod_cache, keysv[ki]);
 	    }
 	    if (nkeys)
 		bu_argv_free((size_t)nkeys, keysv);
@@ -2171,7 +2172,7 @@ bv_mesh_lod_clear_cache(struct bv_mesh_lod_context *c, unsigned long long key)
 		    unsigned long long stored_key = *(unsigned long long *)data;
 		    bu_free(data, "name cache data");
 		    if (stored_key == key)
-			bu_cache_clear(keysv[ki], c->i->name_cache, NULL);
+			lod_cache_remove_key(c->i->name_cache, keysv[ki]);
 		} else if (data) {
 		    bu_free(data, "name cache data");
 		}
@@ -2188,7 +2189,7 @@ bv_mesh_lod_clear_cache(struct bv_mesh_lod_context *c, unsigned long long key)
 	    char **keysv = NULL;
 	    int nkeys = bu_cache_keys(&keysv, c->i->lod_cache);
 	    for (int ki = 0; ki < nkeys; ki++)
-		bu_cache_clear(keysv[ki], c->i->lod_cache, NULL);
+		lod_cache_remove_key(c->i->lod_cache, keysv[ki]);
 	    if (nkeys)
 		bu_argv_free((size_t)nkeys, keysv);
 	}
@@ -2196,7 +2197,7 @@ bv_mesh_lod_clear_cache(struct bv_mesh_lod_context *c, unsigned long long key)
 	    char **keysv = NULL;
 	    int nkeys = bu_cache_keys(&keysv, c->i->name_cache);
 	    for (int ki = 0; ki < nkeys; ki++)
-		bu_cache_clear(keysv[ki], c->i->name_cache, NULL);
+		lod_cache_remove_key(c->i->name_cache, keysv[ki]);
 	    if (nkeys)
 		bu_argv_free((size_t)nkeys, keysv);
 	}

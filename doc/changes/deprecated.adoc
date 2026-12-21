@@ -16,6 +16,17 @@ removed at any time.
 
 == 7.48
 
+include/bu/cache.h libbu
+
+	bu_cache_clear -> bu_cache_remove
+
+	Both functions remove one key. The replacement returns BRLCAD_OK when
+	the key was removed or already absent, and BRLCAD_ERROR on failure.
+	With a caller-provided transaction token, commit on success or abort
+	on failure. The old function remains available as a logging wrapper
+	during the deprecation window.
+	[deprecated 7.48]
+
 include/bu/file.h libbu
 
 	bu_file_size_old -> bu_file_size
