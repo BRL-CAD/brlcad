@@ -242,7 +242,7 @@ check_updates(struct ged *gedp)
 }
 
 static void
-check_failed_refresh(struct ged *gedp)
+check_failed_refresh(struct ged *gedp, enum ged_event_kind kind)
 {
     const auto revision = ged_db_index_refresh(gedp);
     auto *parent = db_lookup(gedp->dbip, "inner.g", LOOKUP_QUIET);
@@ -257,7 +257,7 @@ check_failed_refresh(struct ged *gedp)
     parent->d_addr = RT_DIR_PHONY_ADDR;
     struct ged_event event;
     ged_event_init(&event);
-    event.kind = GED_EVENT_COMB_TREE_CHANGED;
+    event.kind = kind;
     event.name = original_name.c_str();
     CHECK(ged_event_publish(gedp, &event, 1, nullptr) == GED_EVENT_OK,
 	"queue a combination with an unreadable address");
@@ -288,6 +288,49 @@ check_failed_refresh(struct ged *gedp)
     ged_db_change_set_destroy(changes);
     check_children(gedp);
     check_paths(gedp);
+}
+
+static void
+check_incremental_refresh(struct ged *gedp)
+{
+    const auto leaf_id = name_id("leaf.s");
+    const auto duplicate_id = name_id("leaf.s@1");
+    const auto revision = ged_db_index_refresh(gedp);
+    auto *unrelated = db_lookup(gedp->dbip, "outer.g", LOOKUP_QUIET);
+    CHECK(unrelated, "incremental fixture has an unrelated combination");
+    if (!unrelated)
+	return;
+    const auto address = unrelated->d_addr;
+    unrelated->d_addr = RT_DIR_PHONY_ADDR;
+    CHECK(ged_db_index_note_object_name_change(gedp, "leaf.s", GED_DB_INDEX_OBJECT_CHANGED),
+	"primitive edit is queued");
+    const auto next_revision = ged_db_index_refresh(gedp);
+    unrelated->d_addr = address;
+    CHECK(next_revision == revision + 1,
+	"primitive refresh does not import an unrelated combination");
+
+    auto *leaf = db_lookup(gedp->dbip, "leaf.s", LOOKUP_QUIET);
+    CHECK(leaf && db_dirdelete(gedp->dbip, leaf) == 0,
+	"remove an object with duplicate uses");
+    struct ged_db_index_record duplicate = {};
+    CHECK(ged_db_index_record_get(gedp, duplicate_id, &duplicate) && !duplicate.dp,
+	"duplicate selector does not retain the removed directory pointer");
+
+    struct rt_wdb *writer = wdb_dbopen(gedp->dbip, RT_WDB_TYPE_DB_DISK);
+    const point_t center = VINIT_ZERO;
+    CHECK(writer && mk_sph(writer, "leaf.s", center, 1.0) == 0,
+	"recreate the same object name");
+    auto *recreated = db_lookup(gedp->dbip, "leaf.s", LOOKUP_QUIET);
+    CHECK(recreated && ged_db_index_record_get(gedp, duplicate_id, &duplicate) &&
+	duplicate.dp == recreated && duplicate.object_id == leaf_id,
+	"duplicate selector resolves to the recreated object");
+
+    const char *remove[] = {"comb", "inner.g", "rm", "leaf.s"};
+    CHECK(ged_exec(gedp, 4, remove) == BRLCAD_OK,
+	"remove duplicate uses from the edited combination");
+    CHECK(!ged_db_index_record_get(gedp, duplicate_id, &duplicate) &&
+	!ged_db_index_object_use_count(gedp, leaf_id),
+	"removed duplicate selectors and reverse uses are retired");
 }
 
 static void
@@ -439,7 +482,8 @@ main(int argc, char **argv)
 	check_paths(gedp);
 	check_selection(gedp);
 	check_updates(gedp);
-	check_failed_refresh(gedp);
+	check_failed_refresh(gedp, GED_EVENT_COMB_TREE_CHANGED);
+	check_failed_refresh(gedp, GED_EVENT_BATCH_REBUILD);
 	check_inmem_writes(gedp);
 	check_primitive_reference_tops(gedp);
 	CHECK(ged_selection_select_path(gedp, NULL, "leaf.s", 1) &&
@@ -449,6 +493,7 @@ main(int argc, char **argv)
 	CHECK(!ged_selection_count(gedp, NULL) &&
 	    !ged_selection_count(gedp, "retained"),
 	    "selections are discarded even when the next database has the same paths");
+	check_incremental_refresh(gedp);
 	ged_close(gedp);
     }
 

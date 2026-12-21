@@ -111,6 +111,7 @@ struct ged_db_index : ged_db_index_snapshot {
     int needs_rebuild = 1;
     unsigned long long pending_flags = 0;
     std::unordered_map<ged_db_index_id, std::string> removed_names;
+    std::unordered_set<std::string> dirty_names;
 };
 
 
@@ -261,21 +262,6 @@ ged_db_index_record_put(struct ged_db_index_snapshot *index,
 }
 
 
-static void
-ged_db_index_record_remove(struct ged_db_index *index, ged_db_index_id id)
-{
-    if (!index || !id)
-	return;
-
-    auto record_it = index->records.find(id);
-    if (record_it != index->records.end() && !record_it->second.name.empty())
-	index->names.erase(record_it->second.name);
-    index->records.erase(id);
-    index->children.erase(id);
-    index->child_names.erase(id);
-}
-
-
 static ged_db_index_id
 ged_db_index_canonical_object_id(struct ged_db_index *index,
 				 ged_db_index_id id)
@@ -362,6 +348,18 @@ ged_db_index_add_object(struct ged_db_index_snapshot *index, struct directory *d
 }
 
 
+static const ged_db_index_record_native *
+ged_db_index_find_name(const ged_db_index_snapshot &snapshot, const std::string &name)
+{
+    const auto name_it = snapshot.names.find(name);
+    if (name_it == snapshot.names.end())
+	return nullptr;
+    const auto record = snapshot.records.find(name_it->second);
+    return record != snapshot.records.end() && record->second.name == name ?
+	&record->second : nullptr;
+}
+
+
 static void
 ged_db_index_add_child(struct ged_db_index_snapshot *index,
 		       ged_db_index_id parent_id,
@@ -369,7 +367,8 @@ ged_db_index_add_child(struct ged_db_index_snapshot *index,
 		       int bool_op,
 		       unsigned long long instance_count,
 		       bool matrix_valid,
-		       const mat_t matrix)
+		       const mat_t matrix,
+		       const ged_db_index_snapshot *published)
 {
     if (!index || !parent_id || child_name.empty())
 	return;
@@ -397,23 +396,14 @@ ged_db_index_add_child(struct ged_db_index_snapshot *index,
      * record with no live directory, matching the service's visibility
      * contract.
      */
-    struct directory *child_dp = nullptr;
-    auto name_it = index->names.find(child_name);
-    if (name_it != index->names.end()) {
-	auto record_it = index->records.find(name_it->second);
-	if (record_it != index->records.end() &&
-	    record_it->second.name == child_name)
-	    child_dp = record_it->second.dp;
-    }
+    const auto *source = ged_db_index_find_name(*index, child_name);
+    if (!source && published)
+	source = ged_db_index_find_name(*published, child_name);
+    struct directory *child_dp = source ? source->dp : nullptr;
 
-    if (is_instance || index->records.find(child_id) == index->records.end())
+    if (is_instance || !source)
 	ged_db_index_record_put(index, child_id, object_id, instance_name,
 				child_dp, is_instance);
-    else if (!child_dp) {
-	ged_db_index_record_native &record = index->records[child_id];
-	if (!record.dp)
-	    record.name = instance_name;
-    }
 
     std::vector<ged_db_index_child_native> &children = index->children[parent_id];
     ged_db_index_child_native child;
@@ -437,7 +427,8 @@ ged_db_index_add_child(struct ged_db_index_snapshot *index,
 
 static bool
 ged_db_index_add_comb_children(struct ged_db_index_snapshot *index,
-	struct db_i *dbip, struct directory *dp)
+	struct db_i *dbip, struct directory *dp,
+	const ged_db_index_snapshot *published = nullptr)
 {
     if (!dp || !dp->d_namep || !(dp->d_flags & RT_DIR_COMB))
 	return true;
@@ -465,7 +456,7 @@ ged_db_index_add_comb_children(struct ged_db_index_snapshot *index,
 	instance_counts[child_object_id]++;
 	ged_db_index_add_child(index, parent_id, leaf.name, leaf.bool_op,
 			       instance_counts[child_object_id],
-			       leaf.matrix_valid, leaf.matrix);
+			       leaf.matrix_valid, leaf.matrix, published);
     }
 
     return true;
@@ -501,6 +492,7 @@ ged_db_index_database_set_private(struct ged *gedp, struct db_i *dbip)
     index->standard_tops_cache.clear();
     index->cyclic_tops_cache.clear();
     index->removed_names.clear();
+    index->dirty_names.clear();
     index->dbip = dbip;
     index->needs_rebuild = 1;
     index->pending_flags = 0;
@@ -536,7 +528,152 @@ ged_db_index_rebuild(struct ged_db_index *index)
 
     index->revision++;
     index->needs_rebuild = 0;
+    index->dirty_names.clear();
     return 1;
+}
+
+
+template <typename Map>
+static void
+ged_db_index_reserve_delta(Map &published, const Map &staged)
+{
+    if (!staged.empty())
+	published.reserve(published.size() + staged.size());
+}
+
+
+template <typename Map>
+static void
+ged_db_index_publish_delta(Map &published, Map &staged)
+{
+    while (!staged.empty()) {
+	auto node = staged.extract(staged.begin());
+	published.erase(node.key());
+	published.insert(std::move(node));
+    }
+}
+
+
+static bool
+ged_db_index_update_dirty(struct ged_db_index *index)
+{
+    if (index->dirty_names.empty())
+	return true;
+
+    try {
+	ged_db_index_snapshot staged;
+	std::unordered_set<ged_db_index_id> changed_parents;
+	std::unordered_set<ged_db_index_id> affected_objects;
+	std::unordered_set<ged_db_index_id> old_instances;
+	std::vector<struct directory *> changed_combinations;
+	for (const auto &name : index->dirty_names) {
+	    const auto id = ged_db_index_string_hash(name);
+	    auto *dp = db_lookup(index->dbip, name.c_str(), LOOKUP_QUIET);
+	    if (dp && (dp->d_flags & DB_LS_HIDDEN))
+		dp = nullptr;
+	    ged_db_index_record_put(&staged, id, id, name, dp, 0);
+	    if (dp && (dp->d_flags & RT_DIR_COMB)) {
+		changed_combinations.push_back(dp);
+		changed_parents.insert(id);
+	    }
+	    const auto children = index->children.find(id);
+	    if (children == index->children.end())
+		continue;
+	    changed_parents.insert(id);
+	    for (const auto &child : children->second) {
+		const auto object_id = ged_db_index_canonical_object_id(index, child.id);
+		affected_objects.insert(object_id);
+		if (child.id != object_id)
+		    old_instances.insert(child.id);
+	    }
+	}
+
+	for (auto *dp : changed_combinations) {
+	    if (!ged_db_index_add_comb_children(&staged, index->dbip, dp, index))
+		return false;
+	}
+	for (const auto &entry : staged.parents)
+	    affected_objects.insert(entry.first);
+
+	std::unordered_set<ged_db_index_id> retained_instances;
+	for (auto object_id : affected_objects) {
+	    auto &uses = staged.parents[object_id];
+	    const auto previous = index->parents.find(object_id);
+	    if (previous != index->parents.end()) {
+		for (const auto &use : previous->second) {
+		    if (!changed_parents.count(use.parent_id))
+			uses.push_back(use);
+		}
+	    }
+	    for (const auto &use : uses) {
+		if (use.child_id != object_id)
+		    retained_instances.insert(use.child_id);
+	    }
+	}
+
+	for (const auto &name : index->dirty_names) {
+	    const auto object_id = ged_db_index_string_hash(name);
+	    const auto *source = ged_db_index_find_name(staged, name);
+	    if (!source)
+		continue;
+	    const auto &parents = affected_objects.count(object_id) ? staged.parents : index->parents;
+	    const auto uses = parents.find(object_id);
+	    if (uses == parents.end())
+		continue;
+	    for (const auto &use : uses->second) {
+		if (use.child_id == object_id || staged.records.count(use.child_id))
+		    continue;
+		const auto previous = index->records.find(use.child_id);
+		if (previous != index->records.end())
+		    ged_db_index_record_put(&staged, use.child_id, object_id,
+			previous->second.name, source->dp, 1);
+	    }
+	}
+
+	/* Reserve before replacing nodes so publishing cannot allocate. */
+	ged_db_index_reserve_delta(index->records, staged.records);
+	ged_db_index_reserve_delta(index->names, staged.names);
+	ged_db_index_reserve_delta(index->children, staged.children);
+	ged_db_index_reserve_delta(index->child_names, staged.child_names);
+	ged_db_index_reserve_delta(index->parents, staged.parents);
+	for (auto parent_id : changed_parents) {
+	    index->children.erase(parent_id);
+	    index->child_names.erase(parent_id);
+	}
+	for (auto instance_id : old_instances) {
+	    if (retained_instances.count(instance_id))
+		continue;
+	    const auto record = index->records.find(instance_id);
+	    if (record != index->records.end() && record->second.is_instance) {
+		index->names.erase(record->second.name);
+		index->records.erase(record);
+	    }
+	}
+	ged_db_index_publish_delta(index->records, staged.records);
+	ged_db_index_publish_delta(index->names, staged.names);
+	ged_db_index_publish_delta(index->children, staged.children);
+	ged_db_index_publish_delta(index->child_names, staged.child_names);
+	ged_db_index_publish_delta(index->parents, staged.parents);
+	for (auto object_id : affected_objects) {
+	    const auto uses = index->parents.find(object_id);
+	    if (uses == index->parents.end() || !uses->second.empty())
+		continue;
+	    index->parents.erase(uses);
+	    const auto record = index->records.find(object_id);
+	    if (record != index->records.end() && !record->second.dp &&
+		!index->removed_names.count(object_id)) {
+		index->names.erase(record->second.name);
+		index->records.erase(record);
+	    }
+	}
+    } catch (const std::bad_alloc &) {
+	return false;
+    }
+
+    index->dirty_names.clear();
+    index->tops_cache_valid = false;
+    index->revision++;
+    return true;
 }
 
 
@@ -548,7 +685,7 @@ ged_db_index_ready(struct ged *gedp)
 	return nullptr;
 
     ged_db_index_database_set_private(gedp, gedp->dbip);
-    if (index->needs_rebuild && !ged_db_index_rebuild(index))
+    if (index->needs_rebuild ? !ged_db_index_rebuild(index) : !ged_db_index_update_dirty(index))
 	return nullptr;
     return index;
 }
@@ -895,30 +1032,8 @@ ged_db_index_note_object_change(struct ged *gedp,
 				struct directory *dp,
 				int change_kind)
 {
-    if (!gedp || !dp || !dp->d_namep)
-	return 0;
-
-    if (change_kind != GED_DB_INDEX_OBJECT_CHANGED &&
-	change_kind != GED_DB_INDEX_OBJECT_ADDED &&
-	change_kind != GED_DB_INDEX_OBJECT_REMOVED)
-	return 0;
-
-    struct ged_db_index *index = ged_db_index_state(gedp);
-    if (!index)
-	return 0;
-
-    index->needs_rebuild = 1;
-    index->pending_flags |= GED_DB_INDEX_REFRESH_DB_CHANGE;
-
-    if (change_kind == GED_DB_INDEX_OBJECT_REMOVED) {
-	ged_db_index_id id = ged_db_index_name_hash(dp->d_namep);
-	if (!id)
-	    return 0;
-	index->removed_names[id] = std::string(dp->d_namep);
-	ged_db_index_record_remove(index, id);
-    }
-
-    return 1;
+    return dp ? ged_db_index_note_object_name_change(gedp, dp->d_namep,
+	change_kind) : 0;
 }
 
 
@@ -936,28 +1051,36 @@ ged_db_index_note_object_name_change(struct ged *gedp,
 	return 0;
 
     struct ged_db_index *index = ged_db_index_state(gedp);
-    if (!index)
+    if (!index || !gedp->dbip)
 	return 0;
 
+    const auto id = ged_db_index_name_hash(name);
+    if (!id)
+	return 0;
     if (change_kind == GED_DB_INDEX_OBJECT_REMOVED) {
-	ged_db_index_id id = ged_db_index_name_hash(name);
-	if (!id)
+	index->removed_names[id] = name;
+	/* Directory storage may be recycled as soon as this event returns. */
+	const auto record = index->records.find(id);
+	if (record != index->records.end())
+	    record->second.dp = nullptr;
+	const auto uses = index->parents.find(id);
+	if (uses != index->parents.end()) {
+	    for (const auto &use : uses->second) {
+		const auto occurrence = index->records.find(use.child_id);
+		if (occurrence != index->records.end())
+		    occurrence->second.dp = nullptr;
+	    }
+	}
+    } else {
+	const auto *dp = db_lookup(gedp->dbip, name, LOOKUP_QUIET);
+	if (!dp)
 	    return 0;
-	index->removed_names[id] = std::string(name);
-	index->needs_rebuild = 1;
-	index->pending_flags |= GED_DB_INDEX_REFRESH_DB_CHANGE;
-	ged_db_index_record_remove(index, id);
-	return 1;
+	if (dp->d_flags & DB_LS_HIDDEN)
+	    index->needs_rebuild = 1;
     }
-
-    if (!gedp->dbip)
-	return 0;
-
-    struct directory *dp = db_lookup(gedp->dbip, name, LOOKUP_QUIET);
-    if (dp == RT_DIR_NULL)
-	return 0;
-
-    return ged_db_index_note_object_change(gedp, dp, change_kind);
+    index->dirty_names.insert(name);
+    index->pending_flags |= GED_DB_INDEX_REFRESH_DB_CHANGE;
+    return 1;
 }
 
 
