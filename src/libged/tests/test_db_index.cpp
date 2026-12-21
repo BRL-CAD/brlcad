@@ -241,6 +241,39 @@ check_updates(struct ged *gedp)
 }
 
 static void
+check_failed_refresh(struct ged *gedp)
+{
+    const auto revision = ged_db_index_refresh(gedp);
+    auto *parent = db_lookup(gedp->dbip, "inner.g", LOOKUP_QUIET);
+    struct ged_db_index_record published = {};
+    if (!parent || !ged_db_index_record_get(gedp, name_id("inner.g"), &published)) {
+	CHECK(false, "failure fixture has a published combination");
+	return;
+    }
+
+    const std::string original_name = published.name;
+    const auto address = parent->d_addr;
+    parent->d_addr = RT_DIR_PHONY_ADDR;
+    CHECK(ged_db_index_note_object_name_change(gedp, original_name.c_str(), GED_DB_INDEX_OBJECT_CHANGED),
+	"queue a combination with an unreadable address");
+    const auto failed_revision = ged_db_index_refresh(gedp);
+    CHECK(failed_revision == 0, "an unreadable combination prevents publication");
+    if (!failed_revision) {
+	CHECK(ged_db_index_refresh_flags(gedp) == 0, "failure does not report pending flags as consumed");
+	CHECK(published.name && original_name == published.name,
+	    "failure keeps the published name storage intact");
+    }
+
+    parent->d_addr = address;
+    CHECK(ged_db_index_refresh_flags(gedp) & GED_DB_INDEX_REFRESH_DB_CHANGE,
+	"repair retries the pending rebuild without another change notification");
+    CHECK(ged_db_index_refresh(gedp) == revision + 1,
+	"only successful publication advances the revision");
+    check_children(gedp);
+    check_paths(gedp);
+}
+
+static void
 check_inmem_writes(struct ged *gedp)
 {
     struct rt_wdb *writer = wdb_dbopen(gedp->dbip, RT_WDB_TYPE_DB_INMEM);
@@ -389,6 +422,7 @@ main(int argc, char **argv)
 	check_paths(gedp);
 	check_selection(gedp);
 	check_updates(gedp);
+	check_failed_refresh(gedp);
 	check_inmem_writes(gedp);
 	check_primitive_reference_tops(gedp);
 	CHECK(ged_selection_select_path(gedp, NULL, "leaf.s", 1) &&

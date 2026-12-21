@@ -106,7 +106,8 @@ ged_db_index_available(struct ged *gedp);
  * Reconcile/rebuild the derived index from the current database state.
  *
  * Return value is backend-specific non-negative work/revision information, or
- * 0 when no backend/index is available.
+ * 0 when no backend/index is available or the rebuild fails. A failed rebuild
+ * does not publish a partial snapshot or consume pending changes.
  */
 GED_EXPORT extern unsigned long long
 ged_db_index_refresh(struct ged *gedp);
@@ -116,7 +117,8 @@ ged_db_index_refresh(struct ged *gedp);
  *
  * This is for migration callers that need refresh classification such as
  * GED_DB_INDEX_REFRESH_VIEW_CHANGE.  A zero return means the refresh found no
- * observable change flags or no backend/index is available.
+ * observable change flags, no backend/index is available, or rebuilding fails.
+ * Failure does not consume pending flags.
  */
 GED_EXPORT extern unsigned long long
 ged_db_index_refresh_flags(struct ged *gedp);

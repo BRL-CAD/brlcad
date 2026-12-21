@@ -31,9 +31,13 @@
 
 #include <algorithm>
 #include <cstring>
+#include <memory>
+#include <new>
 #include <string>
+#include <type_traits>
 #include <unordered_map>
 #include <unordered_set>
+#include <utility>
 #include <vector>
 
 #include "bu/hash.h"
@@ -80,7 +84,23 @@ struct ged_db_index_tree_leaf {
 };
 
 
-struct ged_db_index {
+struct ged_db_index_snapshot {
+    std::unordered_map<ged_db_index_id, ged_db_index_record_native> records;
+    std::unordered_map<ged_db_index_id, std::vector<ged_db_index_child_native>> children;
+    std::unordered_map<ged_db_index_id,
+	std::unordered_map<std::string, ged_db_index_id>> child_names;
+    std::unordered_map<ged_db_index_id, std::vector<ged_db_index_use_native>> parents;
+    std::unordered_map<std::string, ged_db_index_id> names;
+    bool tops_cache_valid = false;
+    std::vector<ged_db_index_id> standard_tops_cache;
+    std::vector<ged_db_index_id> cyclic_tops_cache;
+};
+
+static_assert(std::is_nothrow_move_assignable<ged_db_index_snapshot>::value,
+    "Publishing a prepared database index must not fail");
+
+
+struct ged_db_index : ged_db_index_snapshot {
     struct ged *gedp = nullptr;
     struct db_i *dbip = nullptr;
     ged_event_observer_token event_observer = 0;
@@ -90,16 +110,7 @@ struct ged_db_index {
      * ordinary queries need only reconcile the database snapshot once. */
     int needs_rebuild = 1;
     unsigned long long pending_flags = 0;
-    std::unordered_map<ged_db_index_id, ged_db_index_record_native> records;
-    std::unordered_map<ged_db_index_id, std::vector<ged_db_index_child_native>> children;
-    std::unordered_map<ged_db_index_id,
-	std::unordered_map<std::string, ged_db_index_id>> child_names;
-    std::unordered_map<ged_db_index_id, std::vector<ged_db_index_use_native>> parents;
-    std::unordered_map<std::string, ged_db_index_id> names;
     std::unordered_map<ged_db_index_id, std::string> removed_names;
-    bool tops_cache_valid = false;
-    std::vector<ged_db_index_id> standard_tops_cache;
-    std::vector<ged_db_index_id> cyclic_tops_cache;
 };
 
 
@@ -228,7 +239,7 @@ ged_db_index_record_find(struct ged_db_index *index,
 
 
 static void
-ged_db_index_record_put(struct ged_db_index *index,
+ged_db_index_record_put(struct ged_db_index_snapshot *index,
 			ged_db_index_id id,
 			ged_db_index_id object_id,
 			const std::string &name,
@@ -339,7 +350,7 @@ ged_db_index_collect_leaves(union tree *tp,
 
 
 static void
-ged_db_index_add_object(struct ged_db_index *index, struct directory *dp)
+ged_db_index_add_object(struct ged_db_index_snapshot *index, struct directory *dp)
 {
     if (!index || !dp || !dp->d_namep)
 	return;
@@ -352,17 +363,15 @@ ged_db_index_add_object(struct ged_db_index *index, struct directory *dp)
 
 
 static void
-ged_db_index_add_child(struct ged_db_index *index,
+ged_db_index_add_child(struct ged_db_index_snapshot *index,
 		       ged_db_index_id parent_id,
 		       const std::string &child_name,
 		       int bool_op,
 		       unsigned long long instance_count,
 		       bool matrix_valid,
-		       const mat_t matrix,
-		       struct directory *known_child = nullptr)
+		       const mat_t matrix)
 {
-    if (!index || !index->gedp || !index->gedp->dbip || !parent_id ||
-	child_name.empty())
+    if (!index || !parent_id || child_name.empty())
 	return;
 
     ged_db_index_id object_id = ged_db_index_string_hash(child_name);
@@ -388,15 +397,13 @@ ged_db_index_add_child(struct ged_db_index *index,
      * record with no live directory, matching the service's visibility
      * contract.
      */
-    struct directory *child_dp = known_child;
-    if (!child_dp) {
-	auto name_it = index->names.find(child_name);
-	if (name_it != index->names.end()) {
-	    auto record_it = index->records.find(name_it->second);
-	    if (record_it != index->records.end() &&
-		record_it->second.name == child_name)
-		child_dp = record_it->second.dp;
-	}
+    struct directory *child_dp = nullptr;
+    auto name_it = index->names.find(child_name);
+    if (name_it != index->names.end()) {
+	auto record_it = index->records.find(name_it->second);
+	if (record_it != index->records.end() &&
+	    record_it->second.name == child_name)
+	    child_dp = record_it->second.dp;
     }
 
     if (is_instance || index->records.find(child_id) == index->records.end())
@@ -428,24 +435,25 @@ ged_db_index_add_child(struct ged_db_index *index,
 }
 
 
-static void
-ged_db_index_add_comb_children(struct ged_db_index *index, struct directory *dp)
+static bool
+ged_db_index_add_comb_children(struct ged_db_index_snapshot *index,
+	struct db_i *dbip, struct directory *dp)
 {
-    if (!index || !index->gedp || !index->gedp->dbip || !dp || !dp->d_namep)
-	return;
-    if (!(dp->d_flags & RT_DIR_COMB))
-	return;
+    if (!dp || !dp->d_namep || !(dp->d_flags & RT_DIR_COMB))
+	return true;
 
     struct rt_db_internal intern;
     RT_DB_INTERNAL_INIT(&intern);
-    if (rt_db_get_internal(&intern, dp, index->gedp->dbip, NULL) < 0)
-	return;
+    if (rt_db_get_internal(&intern, dp, dbip, NULL) < 0)
+	return false;
+    std::unique_ptr<struct rt_db_internal, decltype(&rt_db_free_internal)>
+	cleanup(&intern, rt_db_free_internal);
 
-    struct rt_comb_internal *comb = (struct rt_comb_internal *)intern.idb_ptr;
-    if (!comb || !comb->tree) {
-	rt_db_free_internal(&intern);
-	return;
-    }
+    if (intern.idb_type != ID_COMBINATION || !intern.idb_ptr)
+	return false;
+    const auto *comb = static_cast<const struct rt_comb_internal *>(intern.idb_ptr);
+    if (!comb->tree)
+	return true;
 
     std::vector<ged_db_index_tree_leaf> leaves;
     ged_db_index_collect_leaves(comb->tree, OP_UNION, leaves);
@@ -460,36 +468,20 @@ ged_db_index_add_comb_children(struct ged_db_index *index, struct directory *dp)
 			       leaf.matrix_valid, leaf.matrix);
     }
 
-    rt_db_free_internal(&intern);
+    return true;
 }
 
 
 static void
-ged_db_index_add_removed_names(struct ged_db_index *index)
+ged_db_index_add_removed_names(struct ged_db_index_snapshot *snapshot,
+	const struct ged_db_index *index)
 {
-    if (!index)
-	return;
-
     for (const auto &entry : index->removed_names) {
-	if (index->records.find(entry.first) != index->records.end())
+	if (snapshot->records.find(entry.first) != snapshot->records.end())
 	    continue;
-	ged_db_index_record_put(index, entry.first, entry.first, entry.second,
+	ged_db_index_record_put(snapshot, entry.first, entry.first, entry.second,
 				nullptr, 0);
     }
-}
-
-
-static void
-ged_db_index_clear_snapshot(struct ged_db_index *index)
-{
-    index->records.clear();
-    index->children.clear();
-    index->child_names.clear();
-    index->parents.clear();
-    index->names.clear();
-    index->tops_cache_valid = false;
-    index->standard_tops_cache.clear();
-    index->cyclic_tops_cache.clear();
 }
 
 
@@ -500,7 +492,14 @@ ged_db_index_database_set_private(struct ged *gedp, struct db_i *dbip)
     if (!index || index->dbip == dbip)
 	return;
 
-    ged_db_index_clear_snapshot(index);
+    index->records.clear();
+    index->children.clear();
+    index->child_names.clear();
+    index->parents.clear();
+    index->names.clear();
+    index->tops_cache_valid = false;
+    index->standard_tops_cache.clear();
+    index->cyclic_tops_cache.clear();
     index->removed_names.clear();
     index->dbip = dbip;
     index->needs_rebuild = 1;
@@ -514,21 +513,27 @@ ged_db_index_rebuild(struct ged_db_index *index)
     if (!index || !index->gedp || !index->gedp->dbip)
 	return 0;
 
-    ged_db_index_clear_snapshot(index);
+    try {
+	ged_db_index_snapshot snapshot;
+	struct directory *dp = RT_DIR_NULL;
+	FOR_ALL_DIRECTORY_START(dp, index->dbip) {
+	    ged_db_index_add_object(&snapshot, dp);
+	}
+	FOR_ALL_DIRECTORY_END;
 
-    struct directory *dp = RT_DIR_NULL;
-    FOR_ALL_DIRECTORY_START(dp, index->gedp->dbip) {
-	ged_db_index_add_object(index, dp);
+	FOR_ALL_DIRECTORY_START(dp, index->dbip) {
+	    if (dp && !(dp->d_flags & DB_LS_HIDDEN) &&
+		!ged_db_index_add_comb_children(&snapshot, index->dbip, dp))
+		return 0;
+	}
+	FOR_ALL_DIRECTORY_END;
+
+	ged_db_index_add_removed_names(&snapshot, index);
+	static_cast<ged_db_index_snapshot &>(*index) = std::move(snapshot);
+    } catch (const std::bad_alloc &) {
+	return 0;
     }
-    FOR_ALL_DIRECTORY_END;
 
-    FOR_ALL_DIRECTORY_START(dp, index->gedp->dbip) {
-	if (dp && !(dp->d_flags & DB_LS_HIDDEN))
-	    ged_db_index_add_comb_children(index, dp);
-    }
-    FOR_ALL_DIRECTORY_END;
-
-    ged_db_index_add_removed_names(index);
     index->revision++;
     index->needs_rebuild = 0;
     return 1;
