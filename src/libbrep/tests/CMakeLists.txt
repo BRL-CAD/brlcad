@@ -4549,6 +4549,10 @@ brlcad_addexec(test_brep_surface_domain brep_surface_domain.cpp "libbrep;libbu" 
 brlcad_add_test(NAME brep_surface_domain COMMAND test_brep_surface_domain)
 set_tests_properties(brep_surface_domain PROPERTIES TIMEOUT 30)
 
+brlcad_addexec(test_brep_subsurface_split "brep_subsurface_split.cpp;../Subsurface.cpp" "libbrep;libbu" TEST)
+brlcad_add_test(NAME brep_subsurface_split COMMAND test_brep_subsurface_split)
+set_tests_properties(brep_subsurface_split PROPERTIES TIMEOUT 30)
+
 brlcad_addexec(test_brep_curve_overlap_events brep_curve_overlap_events.cpp "libbrep;libbu" TEST)
 brlcad_add_test(NAME brep_curve_overlap_events COMMAND test_brep_curve_overlap_events)
 set_tests_properties(brep_curve_overlap_events PROPERTIES TIMEOUT 30)
@@ -4995,6 +4999,7 @@ cmakefiles(
   brep_curve_overlap_events.cpp
   brep_intersection_resource_limit.cpp
   brep_surface_domain.cpp
+  brep_subsurface_split.cpp
   brep_shape_recognition_sphere.cpp
   brep_ssi_events.cpp
   brep_spheroid_bounds.cpp

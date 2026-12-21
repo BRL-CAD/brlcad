@@ -19,6 +19,10 @@
  */
 
 #include "common.h"
+
+#include <array>
+#include <memory>
+
 #include "brep/defines.h"
 #include "brep/intersect.h"
 #include "brep/util.h"
@@ -74,46 +78,38 @@ Subsurface::Split()
 	return 0;
     }
 
-    for (int i = 0; i < 4; i++) {
-	m_children[i] = new Subsurface();
-    }
-    ON_Surface *temp_surf1 = NULL, *temp_surf2 = NULL;
-    bool ret = true;
-    ret = m_surf->Split(0, m_surf->Domain(0).Mid(), temp_surf1, temp_surf2);
-    if (!ret) {
-	delete temp_surf1;
-	delete temp_surf2;
+    ON_Surface *left_surface = NULL, *right_surface = NULL;
+    const bool split = m_surf && m_surf->Split(0,
+	m_surf->Domain(0).Mid(), left_surface, right_surface);
+    std::unique_ptr<ON_Surface> left(left_surface), right(right_surface);
+    if (!split || !left || !right)
 	return -1;
-    }
 
-    ret = temp_surf1->Split(1, m_surf->Domain(1).Mid(), m_children[0]->m_surf, m_children[1]->m_surf);
-    delete temp_surf1;
-    if (!ret) {
-	delete temp_surf2;
+    // A failed split must not look cached to a later query on this
+    // tree. Keep all children private until both directions succeed.
+    std::array<std::unique_ptr<Subsurface>, 4> children;
+    for (auto &child : children)
+	child.reset(new Subsurface());
+    if (!left->Split(1, m_surf->Domain(1).Mid(), children[0]->m_surf, children[1]->m_surf) ||
+	!right->Split(1, m_v.Mid(), children[2]->m_surf, children[3]->m_surf))
 	return -1;
-    }
-    m_children[0]->m_u = ON_Interval(m_u.Min(), m_u.Mid());
-    m_children[0]->m_v = ON_Interval(m_v.Min(), m_v.Mid());
-    m_children[0]->SetBBox(m_children[0]->m_surf->BoundingBox());
-    m_children[0]->m_isplanar = m_children[0]->m_surf->IsPlanar();
-    m_children[1]->m_u = ON_Interval(m_u.Min(), m_u.Mid());
-    m_children[1]->m_v = ON_Interval(m_v.Mid(), m_v.Max());
-    m_children[1]->SetBBox(m_children[1]->m_surf->BoundingBox());
-    m_children[1]->m_isplanar = m_children[1]->m_surf->IsPlanar();
 
-    ret = temp_surf2->Split(1, m_v.Mid(), m_children[2]->m_surf, m_children[3]->m_surf);
-    delete temp_surf2;
-    if (!ret) {
-	return -1;
+    for (const auto &child : children)
+	if (!child->m_surf)
+	    return -1;
+    for (size_t i = 0; i < children.size(); ++i) {
+	auto &child = *children[i];
+	child.m_u = i < children.size() / 2 ?
+	    ON_Interval(m_u.Min(), m_u.Mid()) : ON_Interval(m_u.Mid(), m_u.Max());
+	child.m_v = i % 2 ?
+	    ON_Interval(m_v.Mid(), m_v.Max()) : ON_Interval(m_v.Min(), m_v.Mid());
+	child.SetBBox(child.m_surf->BoundingBox());
+	child.m_isplanar = child.m_surf->IsPlanar();
     }
-    m_children[2]->m_u = ON_Interval(m_u.Mid(), m_u.Max());
-    m_children[2]->m_v = ON_Interval(m_v.Min(), m_v.Mid());
-    m_children[2]->SetBBox(m_children[2]->m_surf->BoundingBox());
-    m_children[2]->m_isplanar = m_children[2]->m_surf->IsPlanar();
-    m_children[3]->m_u = ON_Interval(m_u.Mid(), m_u.Max());
-    m_children[3]->m_v = ON_Interval(m_v.Mid(), m_v.Max());
-    m_children[3]->SetBBox(m_children[3]->m_surf->BoundingBox());
-    m_children[3]->m_isplanar = m_children[3]->m_surf->IsPlanar();
+    for (size_t i = 0; i < children.size(); ++i) {
+	delete m_children[i];
+	m_children[i] = children[i].release();
+    }
 
     return 0;
 }
