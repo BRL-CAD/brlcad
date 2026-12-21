@@ -53,6 +53,7 @@
 #include <stack>
 #include <string>
 #include <unordered_map>
+#include <unordered_set>
 
 #include "rt/edit.h"
 #include "rt/db_fullpath.h"
@@ -131,6 +132,12 @@ bool ged_db_index_prepare_private(struct ged *);
 struct ged_db_index_child;
 bool ged_db_index_edge_private(struct ged *, unsigned long long,
 	unsigned long long, struct ged_db_index_child *);
+using ged_db_index_change_func_t = void (*)(const char *, int,
+	const std::unordered_set<unsigned long long> &, void *);
+void ged_db_index_change_callback_private(struct ged *, ged_db_index_change_func_t, void *);
+void ged_db_index_dependencies_private(struct ged *,
+	const std::unordered_set<unsigned long long> &,
+	std::unordered_set<unsigned long long> &);
 
 class Ged_Internal {
     public:

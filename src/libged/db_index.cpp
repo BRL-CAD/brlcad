@@ -104,6 +104,8 @@ struct ged_db_index : ged_db_index_snapshot {
     struct ged *gedp = nullptr;
     struct db_i *dbip = nullptr;
     ged_event_observer_token event_observer = 0;
+    ged_db_index_change_func_t change_callback = nullptr;
+    void *change_data = nullptr;
     uint64_t revision = 0;
     /* Change notification and index dirtiness are deliberately separate.
      * Clients consume pending_flags to update their own derived state, while
@@ -281,6 +283,42 @@ static struct ged_db_index *
 ged_db_index_state(struct ged *gedp)
 {
     return (gedp && gedp->i) ? gedp->i->ged_db_indexp : nullptr;
+}
+
+void
+ged_db_index_change_callback_private(struct ged *gedp, ged_db_index_change_func_t callback, void *data)
+{
+    auto *index = ged_db_index_state(gedp);
+    if (!index)
+	return;
+    index->change_callback = callback;
+    index->change_data = data;
+}
+
+void
+ged_db_index_dependencies_private(struct ged *gedp,
+	const std::unordered_set<unsigned long long> &objects,
+	std::unordered_set<unsigned long long> &dependencies)
+{
+    auto *index = ged_db_index_state(gedp);
+    if (!index)
+	return;
+    std::vector<ged_db_index_id> pending;
+    auto enqueue = [&](ged_db_index_id id) {
+	const auto canonical = ged_db_index_canonical_object_id(index, id);
+	if (canonical && dependencies.insert(canonical).second)
+	    pending.push_back(canonical);
+    };
+    for (const auto object : objects)
+	enqueue(object);
+    while (!pending.empty()) {
+	const auto parent_uses = index->parents.find(pending.back());
+	pending.pop_back();
+	if (parent_uses == index->parents.end())
+	    continue;
+	for (const auto &use : parent_uses->second)
+	    enqueue(use.parent_id);
+    }
 }
 
 
@@ -1053,6 +1091,18 @@ ged_db_index_note_object_name_change(struct ged *gedp,
     const auto id = ged_db_index_name_hash(name);
     if (!id)
 	return 0;
+    if (change_kind != GED_DB_INDEX_OBJECT_REMOVED) {
+	const auto *dp = db_lookup(gedp->dbip, name, LOOKUP_QUIET);
+	if (!dp)
+	    return 0;
+	if (dp->d_flags & DB_LS_HIDDEN)
+	    index->needs_rebuild = 1;
+    }
+    if (index->change_callback) {
+	std::unordered_set<unsigned long long> dependencies;
+	ged_db_index_dependencies_private(gedp, {id}, dependencies);
+	index->change_callback(name, change_kind, dependencies, index->change_data);
+    }
     if (change_kind == GED_DB_INDEX_OBJECT_REMOVED) {
 	index->removed_names[id] = name;
 	/* Directory storage may be recycled as soon as this event returns. */
@@ -1067,12 +1117,6 @@ ged_db_index_note_object_name_change(struct ged *gedp,
 		    occurrence->second.dp = nullptr;
 	    }
 	}
-    } else {
-	const auto *dp = db_lookup(gedp->dbip, name, LOOKUP_QUIET);
-	if (!dp)
-	    return 0;
-	if (dp->d_flags & DB_LS_HIDDEN)
-	    index->needs_rebuild = 1;
     }
     index->dirty_names.insert(name);
     index->pending_flags |= GED_DB_INDEX_REFRESH_DB_CHANGE;

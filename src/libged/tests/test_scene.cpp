@@ -23,6 +23,7 @@
 #include "bn/mat.h"
 #include "ged.h"
 #include "ged/db_index.h"
+#include "ged/event.h"
 #include "ged/scene.h"
 #include "wdb.h"
 
@@ -123,6 +124,29 @@ write_scene_combination(struct ged *gedp, fastf_t first_translation, fastf_t sec
     return wdb_export(writer, "nested.g", comb, ID_COMBINATION, 1.0) == 0;
 }
 
+struct removal_observer {
+    struct bview *view;
+    const struct directory *retired;
+    bool observed = false;
+};
+
+static void
+observe_removal(struct ged *, const struct ged_event *events, size_t count,
+	const struct ged_event_result *, void *data)
+{
+    auto *observer = static_cast<removal_observer *>(data);
+    for (size_t event = 0; event < count; ++event) {
+	if (events[event].kind != GED_EVENT_OBJECT_REMOVED)
+	    continue;
+	observer->observed = true;
+	const auto *objects = bv_view_objs(observer->view, BV_DB_OBJS);
+	for (size_t index = 0; index < BU_PTBL_LEN(objects); ++index) {
+	    const auto *object = reinterpret_cast<const struct bv_scene_obj *>(BU_PTBL_GET(objects, index));
+	    CHECK(object->dp != observer->retired, "database observers cannot see retired directory handles");
+	}
+    }
+}
+
 static void
 test_indexed_scene_edges(struct ged *gedp)
 {
@@ -170,9 +194,14 @@ test_indexed_scene_edges(struct ged *gedp)
 	"regenerated occurrences retain the parent draw style");
 
     const char *kill[] = {"kill", "sphere.s"};
+    removal_observer observer{draw.view, db_lookup(gedp->dbip, kill[1], LOOKUP_QUIET)};
+    const auto token = ged_event_observer_add(gedp, GED_EVENT_OBSERVER_POST_RECONCILE,
+	observe_removal, &observer);
     CHECK(ged_exec(gedp, 2, kill) == BRLCAD_OK &&
 	!(ged_db_change_reconcile(gedp) & GED_DB_CHANGE_EFFECT_ERROR),
 	"remove a primitive still referenced by the drawn combination");
+    CHECK(observer.observed && ged_event_observer_remove(gedp, token),
+	"observe removal before the next scene reconciliation");
     second = find_drawn_object(draw.view, "nested.g/sphere.s@1");
     CHECK(second && !second->dp && !second->s_i_data,
 	"drawing intent survives without borrowing the removed directory");

@@ -198,11 +198,14 @@ DbiState::DbiState(struct ged *ged_p)
     FOR_ALL_DIRECTORY_START(dp, dbip)
 	update_dp(dp);
     FOR_ALL_DIRECTORY_END;
+    ged_db_index_change_callback_private(gedp, DbiState::index_changing, this);
 }
 
 
 DbiState::~DbiState()
 {
+    if (gedp)
+	ged_db_index_change_callback_private(gedp, nullptr, nullptr);
     if (gedp)
 	ged_selection_presenter_clear_private(gedp,
 	    DbiState::selection_present, this);
@@ -1487,6 +1490,11 @@ DbiState::reconcile(const ged_db_change_batch &change)
 	i_str.erase(unused[i]);
     }
 
+    auto dependencies = changed_hashes;
+    dependencies.insert(removed.begin(), removed.end());
+    changed_dependencies.clear();
+    ged_db_index_dependencies_private(gedp, dependencies, changed_dependencies);
+
     // For all associated view states, execute any necessary changes to
     // view objects and lists
     std::unordered_map<BViewState *, std::unordered_set<struct bview *>> vmap;
@@ -1508,10 +1516,31 @@ DbiState::reconcile(const ged_db_change_batch &change)
 
     // Reconciliation-only state is no longer needed once views are current.
     changed_hashes.clear();
+    changed_dependencies.clear();
     removed.clear();
     old_names.clear();
 
     return ret;
+}
+
+void
+DbiState::index_changing(const char *name, int kind,
+	const std::unordered_set<unsigned long long> &objects, void *data)
+{
+    auto *state = static_cast<DbiState *>(data);
+    for (const auto object : objects) {
+	state->bboxes.erase(object);
+	if (state->dcache)
+	    state->dcache->invalidate(object, CACHE_OBJ_BOUNDS);
+    }
+    if (kind != GED_DB_INDEX_OBJECT_REMOVED)
+	return;
+    const auto hash = bu_data_hash(name, strlen(name));
+    state->old_names[hash] = name;
+    state->d_map.erase(hash);
+    state->shared_vs->retire_geometry(&objects);
+    for (const auto &view : state->view_states)
+	view.second->retire_geometry(&objects);
 }
 
 unsigned int
@@ -1635,41 +1664,6 @@ BViewState::BViewState(DbiState *s)
     dbis = s;
 }
 
-// 0 = valid, 3 = need re-eval
-int
-BViewState::leaf_check(
-	unsigned long long c_hash,
-	std::vector<unsigned long long> &path_hashes
-	)
-{
-    if (!c_hash)
-	return 0;
-
-    bool is_removed = (dbis->removed.find(c_hash) != dbis->removed.end());
-    if (is_removed)
-	return 3;
-
-    bool is_changed = (dbis->changed_hashes.find(c_hash) != dbis->changed_hashes.end());
-    if (is_changed)
-	return 3;
-
-    std::unordered_map<unsigned long long, std::unordered_set<unsigned long long>>::iterator pc_it;
-    pc_it = dbis->p_c.find(c_hash);
-    path_hashes.push_back(c_hash);
-
-    if (!path_addition_cyclic(path_hashes)) {
-	/* Not cyclic - keep going */
-	if (pc_it != dbis->p_c.end()) {
-	    std::unordered_set<unsigned long long>::iterator c_it;
-	    for (c_it = pc_it->second.begin(); c_it != pc_it->second.end(); c_it++)
-		if (leaf_check(*c_it, path_hashes))
-		    return 3;
-	}
-    }
-
-    return 0;
-}
-
 // 0 = valid, 1 = invalid, 2 = invalid, remain "drawn", 3 == need re-eval
 int
 BViewState::check_status(
@@ -1763,15 +1757,9 @@ BViewState::check_status(
     // leaf of the path is a comb.  If it is, the presumption is that this path
     // is part of the active set because it is an evaluated solid, and we will
     // have to check its tree to see if anything below it changed.
-    if (leaf_expand) {
-	std::vector<unsigned long long> pitems = cpath;
-	unsigned long long lhash = pitems[pitems.size() - 1];
-	pitems.pop_back();
-	int ret = leaf_check(lhash, pitems);
-	if (ret == 3 && changed_paths) {
-	    (*changed_paths).insert(path_hash);
-	}
-    }
+    if (leaf_expand && changed_paths && !cpath.empty() &&
+	dbis->changed_dependencies.count(dbis->canonical_hash(cpath.back())))
+	changed_paths->insert(path_hash);
 
     return 0;
 }
@@ -2408,13 +2396,17 @@ BViewState::gather_paths(
 }
 
 void
-BViewState::retire_geometry()
+BViewState::retire_geometry(const std::unordered_set<unsigned long long> *objects)
 {
-    for (const auto &path : s_map) {
-	for (const auto &object : path.second)
+    for (auto path = s_map.begin(); path != s_map.end();) {
+	if (objects && !objects->count(dbis->canonical_hash(s_keys.at(path->first).back()))) {
+	    ++path;
+	    continue;
+	}
+	for (const auto &object : path->second)
 	    bv_obj_put(object.second);
+	path = s_map.erase(path);
     }
-    s_map.clear();
 }
 
 void

@@ -126,7 +126,7 @@ class BViewState {
 	bool retarget_paths(const std::unordered_map<unsigned long long, unsigned long long> &renamed);
 	void note_scene_path(unsigned long long hash, const std::vector<unsigned long long> &path, int mode);
 	void erase_scene_path(unsigned long long hash, int mode = -1);
-	void retire_geometry();
+	void retire_geometry(const std::unordered_set<unsigned long long> *objects = nullptr);
 	void replace_view(struct bview *retired, struct bview *replacement);
 
 	DbiState *dbis;
@@ -174,7 +174,6 @@ class BViewState {
 		struct bview *v
 		);
 
-	int leaf_check(unsigned long long chash, std::vector<unsigned long long> &path_hashes);
 
 	// Paths supplied by commands to be incorporated into the drawn state by redraw method
 	std::vector<std::vector<unsigned long long>> staged;
@@ -313,10 +312,13 @@ class DbiState {
 	static int selection_present(struct ged *, void *);
 	bool selection_sync();
 	static unsigned int reconcile_callback(struct ged *, const ged_db_change_batch &, void *);
+	static void index_changing(const char *name, int kind,
+		const std::unordered_set<unsigned long long> &objects, void *data);
 	unsigned long long reconcile(const ged_db_change_batch &);
 
 	// Change markers used while rebuilding the hierarchy and views.
 	std::unordered_set<unsigned long long> changed_hashes;
+	std::unordered_set<unsigned long long> changed_dependencies;
 	std::unordered_set<unsigned long long> removed;
 	std::unordered_map<unsigned long long, std::string> old_names;
 	bool need_update_nref = true;
