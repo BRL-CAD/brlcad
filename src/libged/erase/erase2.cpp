@@ -104,7 +104,7 @@ ged_erase2_core(struct ged *gedp, int argc, const char *argv[])
     /* skip past cmd */
     argc--; argv++;
 
-    if (!gedp->dbi_state)
+    if (!ged_scene_available(gedp))
 	return BRLCAD_OK;
 
     return ged_scene_erase_backend_private(gedp, v, mode, argc, argv);

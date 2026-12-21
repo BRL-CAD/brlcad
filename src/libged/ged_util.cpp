@@ -1219,7 +1219,7 @@ ged_who_argc(struct ged *gedp)
 	return 0;
 
     if (gedp->new_cmd_forms) {
-	if (!gedp->ged_gvp || !gedp->dbi_state)
+	if (!gedp->ged_gvp || !ged_scene_available(gedp))
 	    return 0;
 	return ged_scene_paths_visit(gedp, gedp->ged_gvp,
 	    GED_SCENE_DRAW_DEFAULT, GED_SCENE_PATHS_DRAW_INTENTS, NULL, NULL);
@@ -1260,7 +1260,7 @@ ged_who_argv(struct ged *gedp, char **start, const char **end)
 
     std::vector<std::string> drawn_paths;
     if (gedp->new_cmd_forms) {
-	if (!gedp->ged_gvp || !gedp->dbi_state)
+	if (!gedp->ged_gvp || !ged_scene_available(gedp))
 	    return 0;
 	ged_scene_paths_visit(gedp, gedp->ged_gvp, GED_SCENE_DRAW_DEFAULT,
 	    GED_SCENE_PATHS_DRAW_INTENTS, scene_path_collect, &drawn_paths);

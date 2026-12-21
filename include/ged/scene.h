@@ -9,7 +9,8 @@
  */
 /** @file ged/scene.h
  *
- * Renderer-neutral semantic scene operations.
+ * Renderer-neutral semantic scene operations. Scene state queries, requests
+ * and callbacks run synchronously through the configured GED owner dispatcher.
  */
 
 #ifndef GED_SCENE_H

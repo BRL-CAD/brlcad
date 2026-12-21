@@ -2321,7 +2321,7 @@ annotation_display_path_check(const char *path, void *data)
 static bool
 annotation_is_displayed(struct ged *gedp, struct directory *annotation_dp)
 {
-    if (gedp->dbi_state && gedp->ged_gvp) {
+    if (gedp->ged_gvp && ged_scene_available(gedp)) {
 	struct annotation_display_check check = {gedp->dbip, annotation_dp,
 	    false};
 	ged_scene_paths_visit(gedp, gedp->ged_gvp, GED_SCENE_DRAW_DEFAULT,

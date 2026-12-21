@@ -13,6 +13,7 @@
 
 #include <cstdio>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include "bu/app.h"
@@ -37,6 +38,7 @@ struct observer_state {
     std::string path;
     uint64_t revision_before = 0;
     uint64_t revision_after = 0;
+    std::thread::id thread;
 };
 
 static void
@@ -46,6 +48,7 @@ scene_changed(struct ged *UNUSED(gedp), const struct ged_scene_delta *delta,
     struct observer_state *state =
 	static_cast<struct observer_state *>(client_data);
     state->calls++;
+    state->thread = std::this_thread::get_id();
     state->kind = ged_scene_delta_kind(delta);
     const char *path = ged_scene_delta_path_at(delta, 0);
     state->path = path ? path : "";
@@ -105,6 +108,30 @@ main(int argc, char **argv)
 	draw_request.autoview = 1;
 	struct ged_scene_result *result = ged_scene_result_create();
 	CHECK(result != NULL, "scene result allocation succeeds");
+	struct dispatch_state {
+	    bool skip = true;
+	    std::thread::id owner;
+	} dispatch;
+	CHECK(ged_exec_owner_dispatch_set(gedp, [](void *data,
+		ged_exec_owner_task_t task, void *task_data) -> int {
+	    auto *state = static_cast<dispatch_state *>(data);
+	    if (state->skip)
+		return BRLCAD_OK;
+	    if (state->owner == std::this_thread::get_id())
+		return task(task_data);
+	    int status = BRLCAD_ERROR;
+	    std::thread owner([&]() {
+		state->owner = std::this_thread::get_id();
+		status = task(task_data);
+	    });
+	    owner.join();
+	    state->owner = {};
+	    return status;
+	}, &dispatch), "scene dispatcher installs");
+	CHECK(ged_scene_draw(gedp, &draw_request, result) == GED_SCENE_ERROR &&
+	    ged_scene_result_status(result) == GED_SCENE_ERROR && observer.calls == 0,
+	    "skipped scene dispatch fails without publishing a delta");
+	dispatch.skip = false;
 	CHECK(ged_scene_draw(gedp, &draw_request, result) == GED_SCENE_OK,
 	    "scene draw succeeds");
 	CHECK(ged_scene_result_changed(result) == 1 &&
@@ -118,6 +145,10 @@ main(int argc, char **argv)
 	    observer.path == "sphere.s" && observer.revision_before == 0 &&
 	    observer.revision_after == 1,
 	    "draw publishes one structured delta");
+	CHECK(observer.thread != std::this_thread::get_id(),
+	    "scene delta reaches the owner rather than the caller");
+	CHECK(ged_exec_owner_dispatch_set(gedp, nullptr, nullptr),
+	    "scene owner dispatcher clears");
 
 	std::vector<ged_db_index_id> ids(
 	    ged_db_index_path_resolve(gedp, "sphere.s", NULL, 0));

@@ -104,6 +104,7 @@ struct ged_drawable {
 #ifdef __cplusplus
 
 struct ged_db_change_service;
+class DbiState;
 
 struct ged_db_change_batch {
     uint64_t revision = 0;
@@ -221,6 +222,7 @@ class Ged_Internal {
 	bool edit_closing = false;
 
 	uint64_t scene_revision = 0;
+	DbiState *scene_renderer = nullptr;
 	ged_scene_observer_token scene_next_observer = 1;
 	std::map<ged_scene_observer_token,
 	    std::pair<ged_scene_observer_func_t, void *> > scene_observers;

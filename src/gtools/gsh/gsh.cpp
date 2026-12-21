@@ -49,7 +49,6 @@
 #endif
 
 #include "ged.h"
-
 #include "ged/scene.h"
 
 #define DEFAULT_GSH_PROMPT "g> "
@@ -177,7 +176,7 @@ DisplayHash::hash(struct ged *gedp, bool dbi_state_check, bool new_cmd_forms)
     d = dm_hash(dmp);
     v = bv_hash(bv);
 
-    if (new_cmd_forms && gedp->dbi_state) {
+    if (new_cmd_forms && ged_scene_available(gedp)) {
 	if (dbi_state_check) {
 	    unsigned int updated = ged_db_change_update(gedp);
 	    l = (updated) ? l + 1 : 0;

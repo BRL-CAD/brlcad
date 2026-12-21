@@ -209,7 +209,7 @@ ged_draw2_core(struct ged *gedp, int argc, const char *argv[])
 static int
 _ged_redraw_view(struct ged *gedp, struct bview *v, int argc, const char **argv)
 {
-    if (!gedp || !gedp->dbi_state || !v)
+    if (!v || !ged_scene_available(gedp))
 	return BRLCAD_ERROR;
     return ged_scene_redraw_backend_private(gedp, v, argc, argv);
 }

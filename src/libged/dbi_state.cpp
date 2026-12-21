@@ -469,6 +469,8 @@ DbiState::~DbiState()
 	delete ss_it->second;
     }
     delete shared_vs;
+    for (const auto &entry : view_states)
+	delete entry.second;
     rt_clean_resource_basic(NULL, res);
     BU_PUT(res, struct resource);
 
@@ -480,21 +482,21 @@ DbiState::~DbiState()
 void
 ged_dbi_state_create_private(struct ged *gedp)
 {
-    if (!gedp || gedp->dbi_state)
+    if (!gedp || !gedp->i || !gedp->i->i || gedp->i->i->scene_renderer)
 	return;
 
-    gedp->dbi_state = new DbiState(gedp);
+    gedp->i->i->scene_renderer = new DbiState(gedp);
 }
 
 
 void
 ged_dbi_state_destroy_private(struct ged *gedp)
 {
-    if (!gedp || !gedp->dbi_state)
+    if (!gedp || !gedp->i || !gedp->i->i)
 	return;
 
-    delete static_cast<DbiState *>(gedp->dbi_state);
-    gedp->dbi_state = NULL;
+    delete gedp->i->i->scene_renderer;
+    gedp->i->i->scene_renderer = nullptr;
 }
 
 
@@ -1885,8 +1887,7 @@ DbiState::reconcile(const ged_db_change_batch &change)
     struct bu_ptbl *views = bv_set_views(&gedp->ged_views);
     for (size_t i = 0; i < BU_PTBL_LEN(views); i++) {
 	struct bview *v = (struct bview *)BU_PTBL_GET(views, i);
-	DbiState *dbis = (DbiState *)gedp->dbi_state;
-	BViewState *bvs = dbis->get_view_state(v);
+	BViewState *bvs = get_view_state(v);
 	if (!bvs)
 	    continue;
 	vmap[bvs].insert(v);

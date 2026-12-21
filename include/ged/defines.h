@@ -159,7 +159,7 @@ struct ged {
     struct ged_impl             *i;
     struct bu_vls               go_name;
     struct db_i                 *dbip;
-    void			*dbi_state; // for experimental state work
+    void			*dbi_state; /**< Reserved for ABI compatibility; use ged_scene_available(). */
 
     /*************************************************************/
     /* Information pertaining to views and view objects .        */

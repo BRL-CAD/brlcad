@@ -805,7 +805,7 @@ owner_post_command(int UNUSED(argc), const char **UNUSED(argv), void *context,
     ++state->post;
     CHECK(state->owner == std::this_thread::get_id() && ged_exec_active(gedp),
 	"post-callback runs on the active command owner");
-    CHECK(ged_exec_cancel_requested(gedp) == state->cancel,
+    CHECK((ged_exec_cancel_requested(gedp) != 0) == state->cancel,
 	"cancellation remains visible until the outer command finishes");
     return BRLCAD_OK;
 }
@@ -865,7 +865,7 @@ test_command_owner_dispatch(struct ged *gedp)
 static struct ged_db_change_set *
 test_headless_journal(struct ged *gedp)
 {
-    CHECK(!gedp->dbi_state && ged_db_change_available(gedp),
+    CHECK(!ged_scene_available(gedp) && ged_db_change_available(gedp),
 	"headless GED owns a journal");
     auto *snapshot = ged_db_change_set_create(gedp, 0);
     const uint64_t revision = ged_db_change_set_revision(snapshot);
