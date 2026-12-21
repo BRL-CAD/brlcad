@@ -1408,6 +1408,12 @@ Match its `loop`, `edge_a` and `edge_b` to the arrangement, then read `method` b
 The tolerance is in UV units for `uv_equivalent` and `curve_overlap`, and model units for `model_locus`.
 The directed source intervals and node pairs are included so that different candidate edges can be distinguished even within one group.
 
+Curves with positive rational weights can use a bound on control displacement and reweighting over the complete interval.
+This recognizes equivalent copies after a common weight scale or affine domain change, including at tolerances too fine for chord subdivision.
+Restrictions at both curves' knot boundaries give each comparison a shared Bezier basis.
+The bound uses the same quarter-tolerance certificate as subdivision; unresolved comparisons use the ordinary whole-curve test.
+The exact-form shortcut requires identical normalized knots; a generic parameter tolerance cannot certify geometric equivalence at an arbitrarily fine distance tolerance.
+
 With `LIBBREP_DPLOT_BREP=1`, each recorded arrangement also has a `bool1.dplot.loop_<index>.3dm` file.
 It contains the native normalized input curves named `first_<curve>` and `second_<curve>`, and their supporting surface named `surface` when available.
 The curves retain their UV coordinates and parameter domains; they are not model-space wireframes.

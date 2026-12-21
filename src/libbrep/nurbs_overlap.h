@@ -111,6 +111,36 @@ struct NurbsOverlapSpan {
 };
 
 
+// Compare corresponding parameters across both knot sequences. Each
+// restriction has one common Bezier basis, so control bounds remain
+// useful when a knot moved by less than a generic parameter tolerance.
+inline bool
+coincident_nurbs_range(const ON_NurbsCurve &first, const ON_NurbsCurve &second,
+    const ON_Interval &range, double tolerance)
+{
+    if (!first.IsValid() || !second.IsValid() || first.Order() != second.Order() ||
+	!range.IsIncreasing() || !first.Domain().Includes(range) ||
+	!second.Domain().Includes(range) || !(tolerance > 0.0) || !std::isfinite(tolerance))
+	return false;
+
+    if (range == first.Domain() && range == second.Domain() &&
+	coincident_nurbs_interval(first, second, tolerance))
+	return true;
+
+    double t = range.Min();
+    while (t < range.Max()) {
+	const NurbsOverlapSpan left(first, t), right(second, t);
+	const double end = std::min({left.domain.Max(), right.domain.Max(), range.Max()});
+	ON_NurbsCurve a, b;
+	if (!(end > t) || !left.restrict_to(t, end, a) || !right.restrict_to(t, end, b) ||
+	    !coincident_nurbs_interval(a, b, tolerance))
+	    return false;
+	t = end;
+    }
+    return true;
+}
+
+
 // A meridian can be tangent to the end plane at a pole. Bound its
 // travel per unit height only where contact is possible. A discarded
 // end must lie wholly beyond the other profile's control hull in height.
@@ -237,17 +267,7 @@ coincident_revolution_patches(const ON_Surface *first, const ON_Surface *second,
     // A gap d at equal parameters can cost up to stretch*d more to
     // reach equal heights, including just beyond the ends of range.
     const double limit = roundoff / (1.0 + stretch);
-    double t = range.Min();
-    while (t < range.Max()) {
-	const NurbsOverlapSpan left(*p, t), right(*q, t);
-	const double end = std::min(left.domain.Max(), right.domain.Max());
-	ON_NurbsCurve l, r;
-	if (!(end > t) || !left.restrict_to(t, end, l) || !right.restrict_to(t, end, r) ||
-	    !coincident_nurbs_interval(l, r, limit))
-	    return false;
-	t = end;
-    }
-    return true;
+    return coincident_nurbs_range(*p, *q, range, limit);
 }
 
 

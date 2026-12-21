@@ -19,8 +19,10 @@
 
 
 static const double EQUIVALENCE_TOLERANCE = INTERSECTION_TOL;
-static const double CERTIFIED_OFFSET = EQUIVALENCE_TOLERANCE * 0.125;
-static const double UNCERTIFIED_OFFSET = EQUIVALENCE_TOLERANCE * 2.0;
+static const double CERTIFIED_OFFSET_SCALE = 0.125;
+static const double UNCERTIFIED_OFFSET_SCALE = 2.0;
+static const double CERTIFIED_OFFSET = EQUIVALENCE_TOLERANCE * CERTIFIED_OFFSET_SCALE;
+static const double UNCERTIFIED_OFFSET = EQUIVALENCE_TOLERANCE * UNCERTIFIED_OFFSET_SCALE;
 static const double CURVE_LENGTH = 10.0;
 static const double CURVED_PATH_HEIGHT = 1.0;
 static const double RETRACED_FIRST_X = 2.5;
@@ -32,16 +34,100 @@ check_equivalence(const char *description,
 		  const ON_Curve *first_curve,
 		  const ON_Curve *second_curve,
 		  bool reverse_second,
-		  bool expected)
+		  bool expected, double tolerance = EQUIVALENCE_TOLERANCE)
 {
     const bool actual = ON_CurvesAreEquivalent(first_curve, second_curve,
-	EQUIVALENCE_TOLERANCE, reverse_second);
+	tolerance, reverse_second);
     if (actual != expected) {
 	bu_log("%s returned %d instead of %d\n", description, actual, expected);
 	return 1;
     }
 
     return 0;
+}
+
+
+// A rational weight scale changes the representation alone. A small
+// relative weight change or control displacement also has a bounded
+// effect on the entire curve, even below chord subdivision precision.
+static int
+check_rational_basis()
+{
+    ON_NurbsCurve reference;
+    const ON_Ellipse ellipse(ON_xy_plane, CURVE_LENGTH, CURVE_LENGTH * 0.5);
+    if (!ellipse.GetNurbForm(reference) ||
+	!reference.Trim(ON_Interval(reference.Domain().Min(),
+	    reference.Domain().ParameterAt(0.25))))
+	return 1;
+
+    int failures = 0;
+    const double weight_scale = 2.0;
+    for (double tolerance : {EQUIVALENCE_TOLERANCE,
+	    EQUIVALENCE_TOLERANCE * ON_SQRT_EPSILON}) {
+	for (bool reweight : {false, true}) {
+	    for (bool reverse : {false, true}) {
+		for (double offset_scale : {0.0, CERTIFIED_OFFSET_SCALE, UNCERTIFIED_OFFSET_SCALE}) {
+		    ON_NurbsCurve candidate(reference);
+		    for (int i = 0; i < candidate.CVCount(); ++i) {
+			ON_4dPoint p;
+			if (!candidate.GetCV(i, p))
+			    return failures + 1;
+			// Reserve space for reweighting within the same
+			// quarter-tolerance certificate as the displacement.
+			const double relative_weight = reweight && i == candidate.CVCount() / 2 ?
+			    1.0 + CERTIFIED_OFFSET_SCALE * tolerance / CURVE_LENGTH : 1.0;
+			const double scale = weight_scale * relative_weight;
+			p = ON_4dPoint((p.x + p.w * offset_scale * tolerance) * scale,
+			    p.y * scale, p.z * scale, p.w * scale);
+			if (!candidate.SetCV(i, p))
+			    return failures + 1;
+		    }
+		    if (!candidate.SetDomain(-CURVE_LENGTH, CURVE_LENGTH) ||
+			(reverse && !candidate.Reverse()))
+			return failures + 1;
+		    failures += check_equivalence("rational common basis", &reference,
+			&candidate, reverse, offset_scale < 1.0, tolerance);
+		}
+	    }
+	}
+    }
+    return failures;
+}
+
+
+static int
+check_knot_displacement()
+{
+    // An interior knot changes this curved locus while preserving
+    // every control and endpoint. A fixed parameter tolerance cannot
+    // certify equivalence at a finer geometric tolerance.
+    ON_NurbsCurve reference(3, false, 3, 4);
+    const ON_3dPoint controls[] = {
+	ON_3dPoint::Origin, ON_3dPoint(0.0, CURVE_LENGTH, 0.0),
+	ON_3dPoint(CURVE_LENGTH, CURVE_LENGTH, 0.0), ON_3dPoint(CURVE_LENGTH, 0.0, 0.0)
+    };
+    for (int i = 0; i < reference.CVCount(); ++i)
+	if (!reference.SetCV(i, controls[i]))
+	    return 1;
+    if (!reference.MakeClampedUniformKnotVector())
+	return 1;
+    int failures = 0;
+    for (bool resolved : {false, true}) {
+	ON_NurbsCurve candidate(reference);
+	const int knot = candidate.Degree();
+	const double shift = resolved ? ON_ZERO_TOLERANCE : ON_EPSILON;
+	if (!candidate.SetKnot(knot, candidate.Knot(knot) + shift))
+	    return failures + 1;
+	for (bool reverse : {false, true}) {
+	    if (reverse && !candidate.Reverse())
+		return failures + 1;
+	    failures += check_equivalence("sub-tolerance knot displacement", &reference,
+		&candidate, reverse, true);
+	    failures += check_equivalence("fine knot displacement", &reference,
+		&candidate, reverse, !resolved, EQUIVALENCE_TOLERANCE * ON_SQRT_EPSILON);
+	}
+    }
+    return failures;
 }
 
 
@@ -145,7 +231,7 @@ main(int, char *argv[])
 	&nearby_reverse_line, true, true) +
 	check_equivalence("separate reverse line", &forward_line,
 	&separate_reverse_line, true, false) +
-	check_oblique_chord() +
+	check_oblique_chord() + check_rational_basis() + check_knot_displacement() +
 	check_curved_paths_are_not_equivalent() +
 	check_retraced_path_is_not_equivalent();
 }

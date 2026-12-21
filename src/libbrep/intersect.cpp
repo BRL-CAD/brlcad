@@ -1366,7 +1366,7 @@ nurbs_forms_match(const ON_NurbsCurve &curveA, const ON_NurbsCurve &curveB)
 	    domainA.Length();
 	const double knotB = (curveB.m_knot[knot_index] - domainB.Min()) /
 	    domainB.Length();
-	if (!ON_NearZero(knotA - knotB)) {
+	if (!EQUAL(knotA, knotB)) {
 	    return false;
 	}
     }
@@ -1378,7 +1378,8 @@ nurbs_forms_match(const ON_NurbsCurve &curveA, const ON_NurbsCurve &curveB)
 static bool
 curves_have_matching_nurbs_forms(const ON_Curve *curveA,
 				 const ON_Curve *curveB,
-				 bool reverse_second)
+				 bool reverse_second,
+				 double certificate_tolerance)
 {
     if (curveA == NULL || curveB == NULL) {
 	return false;
@@ -1395,9 +1396,15 @@ curves_have_matching_nurbs_forms(const ON_Curve *curveA,
 
     ON_NurbsCurve nurbsA;
     ON_NurbsCurve nurbsB;
+    // A common rational weight scale and an affine parameter change
+    // preserve the locus. With a common knot basis, positive control
+    // bounds also certify nearby copies without flattening both curves.
     const bool matches = curveA->GetNurbForm(nurbsA) > 0 &&
 	oriented_curveB->GetNurbForm(nurbsB) > 0 &&
-	nurbs_forms_match(nurbsA, nurbsB);
+	(nurbs_forms_match(nurbsA, nurbsB) ||
+	 (certificate_tolerance > 0.0 && nurbsA.SetDomain(0.0, 1.0) &&
+	  nurbsB.SetDomain(0.0, 1.0) &&
+	  coincident_nurbs_range(nurbsA, nurbsB, ON_Interval(0.0, 1.0), certificate_tolerance)));
     delete oriented_curveB;
     return matches;
 }
@@ -1668,7 +1675,10 @@ ON_CurvesAreEquivalent(const ON_Curve *curveA,
 	return false;
     }
 
-    if (curves_have_matching_nurbs_forms(curveA, curveB, reverse_second)) {
+    const double certificate_tolerance = tolerance *
+	CURVE_EQUIVALENCE_CERTIFICATE_TOLERANCE_FRACTION;
+    if (curves_have_matching_nurbs_forms(curveA, curveB, reverse_second,
+	    certificate_tolerance)) {
 	return true;
     }
 
@@ -1689,8 +1699,6 @@ ON_CurvesAreEquivalent(const ON_Curve *curveA,
 
     const ON_Interval domainA = curveA->Domain();
     const ON_Interval domainB = oriented_curveB->Domain();
-    const double certificate_tolerance = tolerance *
-	CURVE_EQUIVALENCE_CERTIFICATE_TOLERANCE_FRACTION;
     const ON_3dPoint startA = curveA->PointAt(domainA.Min());
     const ON_3dPoint endA = curveA->PointAt(domainA.Max());
     const ON_3dPoint startB = oriented_curveB->PointAt(domainB.Min());
@@ -1742,7 +1750,7 @@ curve_segments_have_matching_nurbs_forms(const ON_Curve *curveA,
 
 	const bool reverse_second = (t_a2 - t_a1) * (t_b2 - t_b1) < 0.0;
 	const bool matches = curves_have_matching_nurbs_forms(segmentA, segmentB,
-	reverse_second);
+	reverse_second, 0.0);
 	delete segmentA;
 	delete segmentB;
 	return matches;
