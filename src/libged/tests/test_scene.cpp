@@ -126,6 +126,19 @@ main(int argc, char **argv)
 	    ids.size(), GED_SCENE_DRAW_DEFAULT) == GED_SCENE_PATH_DRAWN,
 	    "indexed query reports the drawn path");
 
+	for (int mode = GED_SCENE_DRAW_DEFAULT; mode <= GED_SCENE_DRAW_EVALUATED_POINTS; ++mode) {
+	    for (int listing = GED_SCENE_PATHS_DRAW_INTENTS;
+		listing <= GED_SCENE_PATHS_REALIZED_OCCURRENCES; ++listing) {
+		const auto draw_mode = static_cast<enum ged_scene_draw_mode>(mode);
+		const auto path_listing = static_cast<enum ged_scene_path_listing>(listing);
+		const size_t count = ged_scene_paths_visit(gedp, gedp->ged_gvp,
+		    draw_mode, path_listing, NULL, NULL);
+		const size_t visited = ged_scene_paths_visit(gedp, gedp->ged_gvp,
+		    draw_mode, path_listing, [](const char *, void *) { return 1; }, NULL);
+		CHECK(count == visited, "path count agrees with traversal for the selected mode and listing");
+	    }
+	}
+
 	ged_scene_result_clear(result);
 	CHECK(ged_scene_draw(gedp, &draw_request, result) == GED_SCENE_OK &&
 	    !ged_scene_result_changed(result) && observer.calls == 1,
