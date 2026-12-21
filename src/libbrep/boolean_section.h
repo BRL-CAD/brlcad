@@ -782,7 +782,7 @@ inline bool
 boolean_rim_candidate(const ON_Curve &model, const ON_Curve &edge,
     const std::vector<ON_Interval> &cuts, ON_NurbsCurve &piece)
 {
-    if (edge.SpanCount() < 2 ||
+    if ((edge.SpanCount() < 2 && edge.Degree() == 1) ||
 	edge.PointAtStart().DistanceTo(edge.PointAtEnd()) <= 2.0 * INTERSECTION_TOL)
 	return false;
     const ON_BoundingBox bounds = model.BoundingBox();

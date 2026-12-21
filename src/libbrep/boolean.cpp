@@ -6546,6 +6546,18 @@ struct BooleanWallCut {
 };
 
 
+static ON_SimpleArray<ON_Interval>
+wall_trim_intervals(ON_Curve &trace, const ON_Surface &surface,
+    const ON_ClassArray<ON_SimpleArray<ON_Curve *>> &loops)
+{
+    double point_tolerance, parameter_tolerance;
+    if (!get_face_boundary_curve_tolerances(&surface, &trace, point_tolerance, parameter_tolerance))
+	return {};
+    return get_curve_intervals_inside_or_on_face(&trace, loops, &surface,
+	point_tolerance, parameter_tolerance);
+}
+
+
 static bool
 transfer_wall_cut(const BooleanBoundarySection &target, const ON_BrepTrim &source,
     const ON_ClassArray<ON_SimpleArray<ON_Curve *> > &loops,
@@ -6597,15 +6609,67 @@ transfer_wall_cut(const BooleanBoundarySection &target, const ON_BrepTrim &sourc
 	    !surface->Domain(axis).Includes(bounds.m_max[axis]))
 	    return false;
     }
-    double point_tol, parameter_tol;
-    if (!get_face_boundary_curve_tolerances(surface, uv.get(), point_tol, parameter_tol))
-	return false;
-    const auto intervals = get_curve_intervals_inside_or_on_face(uv.get(), loops,
-	surface, point_tol, parameter_tol);
+    const auto intervals = wall_trim_intervals(*uv, *surface, loops);
     if (!intervals.Count() || static_cast<size_t>(intervals.Count()) >= fragments.size())
 	return false;
     for (int i = 0; i < intervals.Count(); ++i)
 	cuts.push_back({&source, intervals[i], face, peer});
+    return true;
+}
+
+
+// A donor edge can extend past a receiving patch cropped by an earlier
+// Boolean. Transfer only its common trim interval, keeping that input
+// ancestry instead of intersecting another fit against the whole rim.
+static bool
+partial_wall_cut(const ON_BrepTrim &source, const BooleanBoundarySection &target,
+    const ON_ClassArray<ON_SimpleArray<ON_Curve *>> &loops,
+    const std::vector<ON_Interval> &fragments, int face, int peer, BooleanWallCut &cut)
+{
+    const auto *donor = ON_NurbsSurface::Cast(source.SurfaceOf());
+    const auto *receiver = ON_NurbsSurface::Cast(target.face.SurfaceOf());
+    const auto *edge = source.Edge();
+    if (!donor || !receiver || !source.Face() || !edge || edge->IsClosed() ||
+	source.Face()->m_bRev == target.face.m_bRev ||
+	!coincident_ruled_patches(*donor, *receiver, ON_ZERO_TOLERANCE))
+	return false;
+
+    const ON_BoundingBox bounds = source.BoundingBox();
+    if (!bounds.IsValid())
+	return false;
+    bool outside = false;
+    for (int axis : {0, 1})
+	outside = outside || !receiver->Domain(axis).Includes(bounds.m_min[axis]) ||
+	    !receiver->Domain(axis).Includes(bounds.m_max[axis]);
+    if (!outside)
+	return false;
+
+    std::unique_ptr<ON_Curve> uv(source.DuplicateCurve());
+    if (!uv)
+	return false;
+    const auto spans = wall_trim_intervals(*uv, *receiver, loops);
+    if (spans.Count() != 1 || !uv->Trim(spans[0]) || uv->Domain() != spans[0])
+	return false;
+
+    // The UV and model fits need not have the same parameter speed.
+    // Restrict the existing edge at the lifted ends and verify the fit.
+    ON_Interval edge_span;
+    for (int end : {0, 1}) {
+	const ON_3dPoint parameter = uv->PointAt(uv->Domain()[end]);
+	const ON_3dPoint point = donor->PointAt(parameter.x, parameter.y);
+	ON_3dPoint projected;
+	if (!point.IsValid() || !boolean_closest_curve_parameter(*edge, point, edge_span[end], projected) ||
+	    projected.DistanceTo(point) > INTERSECTION_TOL)
+	    return false;
+    }
+    edge_span.MakeIncreasing();
+    std::unique_ptr<ON_Curve> boundary(boolean_trim_exact_domain(*edge, edge_span));
+    ON_NurbsCurve piece;
+    if (!boundary || !parameter_curve_lifts_to_model_curve(receiver, uv.get(), boundary.get(), INTERSECTION_TOL) ||
+	!boolean_rim_candidate(target.model, *boundary, fragments, piece) ||
+	!boolean_curves_match(piece, *boundary, INTERSECTION_TOL, BooleanCurveMatch::SharedBoundary))
+	return false;
+    cut = {&source, spans[0], face, peer};
     return true;
 }
 
@@ -7066,18 +7130,32 @@ get_subcurves_inside_faces(
     // section spanning that edge and every clipped fragment directly
     // against both rims before splitting either side.
     if (merged_common_intervals.size() > 1 && first_synchronized && second_synchronized &&
-	!side1.model.IsClosed() && side1.model.SpanCount() > 1) {
+	!side1.model.IsClosed() && (side1.model.SpanCount() > 1 || side1.model.Degree() > 1)) {
 	const ON_BrepTrim *source = nullptr;
 	const BooleanBoundarySection *target = nullptr;
 	bool ambiguous = false;
+	BooleanWallCut partial{};
 	for (const auto *side : {&side1, &side2}) {
 	    const ON_BrepLoop *loop = side->face.OuterLoop();
 	    for (int i = 0; loop && i < loop->TrimCount(); ++i) {
 		const auto *mate = side->outer_mate(i);
 		ON_NurbsCurve piece;
-		if (!mate || !boolean_rim_candidate(side->model, *mate->Edge(),
-			merged_common_intervals, piece))
+		if (!mate)
 		    continue;
+		if (!boolean_rim_candidate(side->model, *mate->Edge(), merged_common_intervals, piece)) {
+		    const bool first = side == &side1;
+		    const auto *receiver = first ? &side2 : &side1;
+		    BooleanWallCut candidate{};
+		    if (operation == BOOLEAN_UNION && partial_wall_cut(*mate, *receiver,
+			    first ? face2_loops : face1_loops, merged_common_intervals,
+			    first ? peer : face_i1, first ? face_i1 : peer, candidate)) {
+			ambiguous = source != nullptr;
+			source = mate;
+			target = receiver;
+			partial = candidate;
+		    }
+		    continue;
+		}
 		const bool first = side == &side1;
 		if (on_both_rims(piece)) {
 		    if (DebugPlot::current)
@@ -7099,9 +7177,19 @@ get_subcurves_inside_faces(
 		ambiguous = source != nullptr;
 		source = mate;
 		target = first ? &side2 : &side1;
+		partial.trim = nullptr;
 	    }
 	}
 	if (source && !ambiguous) {
+	    if (partial.trim) {
+		wall_cuts.push_back(partial);
+		if (DebugPlot::current) {
+		    std::unique_ptr<ON_Curve> trace(boolean_trim_exact_domain(*partial.trim, partial.interval));
+		    plot_section_curve("wall_rim", partial.face, partial.peer, -1, -1,
+			partial.trim->m_trim_index, target->face, trace.get());
+		}
+		return;
+	    }
 	    const bool first = target == &side1;
 	    if (transfer_wall_cut(*target, *source, first ? face1_loops : face2_loops,
 		    merged_common_intervals, first ? face_i1 : peer, first ? peer : face_i1, wall_cuts)) {

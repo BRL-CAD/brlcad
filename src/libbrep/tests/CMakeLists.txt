@@ -959,6 +959,22 @@ foreach(order forward reverse)
   )
 endforeach()
 
+# The shared curved rim extends beyond the receiving wall's cropped
+# support. Transfer its verified common interval before the fitted
+# section breaks into unattached pieces in the planar donor chart.
+add_brep_boolean_fixture(brep_boolean_partial_wall)
+foreach(order forward reverse)
+  add_brep_boolean_success_case(
+    brep_boolean_partial_wall_${order} brep_boolean_partial_wall ${order}.r
+    TIMEOUT_SECONDS 60 --rays 65536 --require-trim-closure --max-trim-gap 0.000001
+    --require-material-match --check-trim-loops --require-distinct-corners
+    --require-connected-fans --ray-tolerance 0.000005
+    --require-interval 11860,700,2586.5,0,-1,0,60.3125763313015,140.357256814797,1259.64274318520,1339.68742366870
+    --require-interval 11839.93,700,2589.4,0,-1,0,60.000003828125,140.000004375,1259.999995625,1339.99999617188
+    --require-interval 11860,638.5,2700,0,0,-1,112.872860522748,113.883208169919
+  )
+endforeach()
+
 # At the end of the box the two rims meet the same side at different
 # vertices. The shortest interval between junctions is 0.000271 mm.
 add_brep_boolean_fixture(brep_boolean_split_sides)
@@ -4920,6 +4936,7 @@ cmakefiles(
   brep_boolean_cone_axis.asc
   brep_boolean_conic_strips.asc
   brep_boolean_folded_cap.asc
+  brep_boolean_partial_wall.asc
   brep_boolean_split_sides.asc
   brep_boolean_sleeve.asc
   brep_boolean_interrupted_section.asc

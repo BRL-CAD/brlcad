@@ -932,6 +932,7 @@ An index of `-1` means the value is unavailable or inapplicable.
 Coordinates are in model space.
 
 * A `shared_boundary` row records a section that follows existing edges on both faces. This check runs before section numbering and can succeed on the full intersection or after clipping.
+* A `wall_rim` row records an inherited trim transferred between coincident ruled supports. The trace contains the selected interval, which can be shorter than the donor edge when an earlier Boolean cropped the receiving surface.
 * Compare `incoming` and `retained` rows to find sections removed or shortened by the face boundary filter.
 * At a junction, `arm_rim` identifies the branch selected by its connection to the rim. The fallback `arm_length` selects by bounding box diagonal. Compare the chosen branch with the following `arm_discarded` row. For these rows `group` is the other section at the junction.
 * Each `linked` group is a chain passed to the splitter. Read its curves in order and compare their endpoints with the retained sections.
@@ -1200,6 +1201,13 @@ Two curved borders with nearly coincident endpoints can still bound a real lens.
 Stitching their whole curves first can consume that face and leave a closed result with displaced trims.
 Straight overlaps retain their reciprocal endpoint matching and conditional partition recovery.
 Broad ray sampling can miss the material removed with a narrow lens; include explicit interval rays inside the affected face as well as trim-gap and topology checks.
+
+A continuous section along a shared wall can fragment where two independent fits alternate around an inherited rim.
+A single rational span can show this behavior as well as a polyline.
+When the donor edge extends past the receiving surface's cropped domain, compare only the trim interval inside the receiving face.
+Require the ruled supports to coincide at roundoff and the entire retained model arc to match the intersection and inherited trim fit.
+Transfer the original trim with its directed input interval, so assembly can propagate the subdivision to the neighboring face.
+Ambiguous donors and distinct curved borders remain on the ordinary intersection path.
 
 Keep the identity of a retained input interval distinct from a newly generated section.
 Their native UV traces can describe different boundaries even when a model-space proximity check accepts both as the same curve.
