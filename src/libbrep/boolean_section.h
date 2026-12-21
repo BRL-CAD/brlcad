@@ -452,7 +452,8 @@ boolean_arrangement_interval(const ON_Curve *curve, const ON_Interval &span,
     const ON_Interval domain = curve->Domain();
     if (span.Min() - domain.Min() <= ON_SQRT_EPSILON ||
 	domain.Max() - span.Max() <= ON_SQRT_EPSILON) {
-	if (surface && span.IsIncreasing() && domain.Includes(span) && ON_NurbsCurve::Cast(curve)) {
+	if (surface && span.IsIncreasing() && domain.Includes(span) &&
+	    (ON_NurbsCurve::Cast(curve) || ON_LineCurve::Cast(curve))) {
 	    const auto resolved = [&](double a, double b) {
 		return b > a && b - a < ON_SQRT_EPSILON &&
 		    !boolean_section_parameters_close(*curve, surface, a, b,

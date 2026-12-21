@@ -1423,7 +1423,7 @@ check_section_speed()
 
 
 static int
-check_short_nurbs_section()
+check_short_section_intervals()
 {
     // The model curve and its pullbacks can all have a resolved end
     // interval shorter than the knot snapping threshold used by Split.
@@ -1445,6 +1445,41 @@ check_short_nurbs_section()
 	!plane.SetDomain(0, 0.0, extent) ||
 	!plane.SetExtents(1, ON_Interval(0.0, extent * extent), true))
 	return 1;
+
+    const auto check = [&](const ON_Curve &curve) {
+	for (const ON_Interval &span : spans) {
+	    try {
+		// Both pieces must agree on the split. Even when the
+		// short piece is correct the longer one can snap back.
+		std::unique_ptr<ON_Curve> part;
+		if (curve.Dimension() == 2)
+		    part.reset(boolean_arrangement_interval(&curve, span, &plane, INTERSECTION_TOL));
+		else if (span.Length() > tail)
+		    part.reset(boolean_section_interval(&curve, span.Min(), span.Max(), ON_ZERO_TOLERANCE));
+		else if (span.Includes(curve.Domain().Mid()))
+		    part.reset(boolean_arrangement_interval(&curve, span, nullptr, INTERSECTION_TOL));
+		else
+		    part.reset(boolean_resolved_interval(&curve, span, false));
+		if (!part || !part->IsValid() || part->Dimension() != curve.Dimension() ||
+		    part->Domain() != span)
+		    return 1;
+		for (double t : {span.Min(), span.Mid(), span.Max()}) {
+		    if (part->PointAt(t).DistanceTo(curve.PointAt(t)) > ON_ZERO_TOLERANCE)
+			return 1;
+		}
+	    } catch (const InvalidInterval &error) {
+		bu_log("Unable to retain a resolved section: %s", error.what());
+		return 1;
+	    }
+	}
+	return 0;
+    };
+
+    // Straight trims carry the same nodes as curved trims. Include
+    // their complementary long pieces in the domain and locus checks.
+    ON_LineCurve line(ON_2dPoint(0.0, 0.0), ON_2dPoint(extent, extent * extent));
+    if (!line.SetDomain(0.0, 1.0) || check(line))
+	return 1;
     for (int dimension : {2, 3}) {
 	ON_NurbsCurve curve(dimension, false, order, order);
 	if (!curve.MakeClampedUniformKnotVector(1.0))
@@ -1453,33 +1488,9 @@ check_short_nurbs_section()
 	    if (!curve.SetCV(i, ON_3dPoint(i, i * i, i)))
 		return 1;
 	}
-	for (const ON_Interval &span : spans) {
-	    try {
-		// Both pieces must agree on the split. Even when the
-		// short piece is correct the longer one can snap back.
-		std::unique_ptr<ON_Curve> part;
-		if (dimension == 2)
-		    part.reset(boolean_arrangement_interval(&curve, span, &plane, INTERSECTION_TOL));
-		else if (span.Length() > tail)
-		    part.reset(boolean_section_interval(&curve, span.Min(), span.Max(), ON_ZERO_TOLERANCE));
-		else if (span.Includes(curve.Domain().Mid()))
-		    part.reset(boolean_arrangement_interval(&curve, span, nullptr, INTERSECTION_TOL));
-		else
-		    part.reset(boolean_resolved_interval(&curve, span, false));
-		if (!part || !part->IsValid() || part->Dimension() != dimension ||
-		    part->Domain() != span)
-		    return 1;
-		for (double t : {span.Min(), span.Mid(), span.Max()}) {
-		    if (part->PointAt(t).DistanceTo(curve.PointAt(t)) > ON_ZERO_TOLERANCE)
-			return 1;
-		}
-	    } catch (const InvalidInterval &error) {
-		bu_log("Unable to retain a NURBS section: %s", error.what());
-		return 1;
-	    }
-	}
+	if (check(curve))
+	    return 1;
     }
-
     return 0;
 }
 
@@ -3037,7 +3048,7 @@ main(int, char *argv[])
     failures += check_synchronized_lines();
     failures += check_extended_support();
     failures += check_section_speed();
-    failures += check_short_nurbs_section();
+    failures += check_short_section_intervals();
     failures += check_section_overlap_end();
     failures += check_rim_hit();
     failures += check_section_joint();
