@@ -145,10 +145,8 @@ open_and_check_colors(const char *db_path, const char *pass)
     return true;
 }
 
-/* A cache written in another format must be discarded for every
- * database, not only for the first one opened after the change. */
 static void
-test_format_change_clears_all(const std::string &cache_dir, const char *db_path)
+test_legacy_cache_is_ignored(const std::string &cache_dir, const char *db_path)
 {
     const std::string dbi_dir = cache_dir + "/" + DBI_CACHE_SUBDIR;
     const std::string other_db_cache = dbi_dir + "/other_database_0";
@@ -159,8 +157,31 @@ test_format_change_clears_all(const std::string &cache_dir, const char *db_path)
 
     CHECK(open_and_check_colors(db_path, "stale format"),
 	"database opens with a stale cache");
-    CHECK(!bu_file_exists(other_db_cache.c_str(), NULL),
-	"a format change clears other databases' caches");
+    CHECK(bu_file_exists(other_db_cache.c_str(), NULL),
+	"the new cache namespace leaves legacy caches alone");
+}
+
+static void
+test_changed_database(const char *db_path)
+{
+    struct db_i *dbip = db_open(db_path, DB_OPEN_READWRITE);
+    CHECK(dbip, "open the cached database for an external edit");
+    if (!dbip)
+	return;
+    const bool edited = db_dirbuild(dbip) == 0 &&
+	db5_update_attribute(GOOD_COLOR_OBJ, "color", "255/255/0", dbip) == 0;
+    db_close(dbip);
+    CHECK(edited, "change a cached color outside the scene session");
+    if (!edited)
+	return;
+
+    struct ged *gedp = ged_open("db", db_path, 1);
+    CHECK(gedp && ged_scene_initialize(gedp), "reopen the edited database");
+    if (!gedp)
+	return;
+    check_color(gedp, GOOD_COLOR_OBJ, true, 255, 255, 0, "external edit",
+	"stale cached color overrides the edited database");
+    ged_close(gedp);
 }
 
 int
@@ -189,7 +210,16 @@ main(int argc, char **argv)
 	"database opens with an empty cache");
     CHECK(open_and_check_colors(db_path, "filled cache"),
 	"database opens with a filled cache");
-    test_format_change_clears_all(cache_dir, db_path);
+    test_legacy_cache_is_ignored(cache_dir, db_path);
+
+    const std::string blocked_cache = cache_dir + "/blocked";
+    CHECK(write_file(blocked_cache, "not a directory") &&
+	bu_setenv("BU_DIR_CACHE", blocked_cache.c_str(), 1) == 0 &&
+	open_and_check_colors(db_path, "unavailable cache"),
+	"drawing uses database attributes when cache storage is unavailable");
+    CHECK(bu_setenv("BU_DIR_CACHE", cache_dir.c_str(), 1) == 0,
+	"restore the populated cache directory");
+    test_changed_database(db_path);
 
     bu_dirclear(cache_dir.c_str());
     bu_file_delete(db_path);

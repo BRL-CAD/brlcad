@@ -1,7 +1,6 @@
 # LIBGED is set up based on a plugin architecture, with common functionality
 # defined in a core library.
 
-brlcad_find_package(LMDB REQUIRED)
 brlcad_find_package(PNG REQUIRED)
 brlcad_find_package(REGEX REQUIRED)
 
@@ -395,7 +394,6 @@ set(GED_PUBLIC_LIBS ${libged_deps})
 set(
   GED_PRIVATE_LIBS
   PNG::PNG
-  LMDB::LMDB
   REGEX::REGEX
   ${WINSOCK_LIB}
   ${M_LIBRARY}
@@ -408,7 +406,6 @@ set(
   GED_LOCAL_INCLUDE_DIRS
   ${PNG_INCLUDE_DIRS}
   ${REGEX_INCLUDE_DIRS}
-  ${LMDB_INCLUDE_DIRS}
   ${CMAKE_CURRENT_SOURCE_DIR}/../libbg
   ${CMAKE_CURRENT_SOURCE_DIR}/include
   ${CMAKE_CURRENT_BINARY_DIR}
