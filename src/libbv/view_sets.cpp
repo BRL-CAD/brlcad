@@ -46,6 +46,7 @@ bv_set_detach_all_views(struct bview_set *s)
 	if (!v || v->vset != s)
 	    continue;
 
+	bv_view_release_owner(v);
 	v->vset = NULL;
 	v->independent = 1;
     }
@@ -130,6 +131,9 @@ bv_set_rm_view(struct bview_set *s, struct bview *v)
 	}
 	return;
     }
+
+    if (v->vset == s)
+	bv_view_release_owner(v);
 
     // View-local draw objects may still use this view's vlist pool.
     struct bu_ptbl *objects[] = {&s->i->shared_db_objs, &s->i->shared_view_objs,

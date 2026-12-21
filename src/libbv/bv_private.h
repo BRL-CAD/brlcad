@@ -45,6 +45,17 @@ struct bv_scene_obj_internal {
     std::unordered_map<struct bview *, struct bv_scene_obj *> vobjs;
 };
 
+inline void
+bv_view_release_owner(struct bview *view)
+{
+    const auto callback = view->gv_release_callback;
+    void *data = view->gv_release_data;
+    view->gv_release_callback = nullptr;
+    view->gv_release_data = nullptr;
+    if (callback)
+	callback(view, data);
+}
+
 void bv_obj_destroy(struct bv_scene_obj *sp);
 
 #endif /* LIBBV_BV_PRIVATE_H */

@@ -75,12 +75,13 @@ QgGL::QgGL(QWidget *parent, struct fb *fbp)
 
 QgGL::~QgGL()
 {
+    bv_free(local_v);
     if (dmp)
 	dm_close(dmp);
     if (ifp && !fb_get_standalone(ifp)) {
 	fb_close_existing(ifp);
     }
-    BU_PUT(local_v, struct bv);
+    BU_PUT(local_v, struct bview);
 }
 
 

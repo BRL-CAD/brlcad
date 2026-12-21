@@ -144,7 +144,6 @@ class BViewState {
 	// evaluated modes like 3 (bigE) that generate an evaluated visual
 	// specific to that path, only precise path matches are removed
 	void erase_path(int mode, int argc, const char **argv);
-	void erase_hpath(int mode, unsigned long long c_hash, std::vector<unsigned long long> &path_hashes, bool cache_collapse = true);
 
 	// Return a sorted vector of strings encoding the drawn paths in the
 	// view.  If mode == -1 list all paths, otherwise list those specific
@@ -189,6 +188,7 @@ class BViewState {
 	// into account.
 	std::unordered_map<unsigned long long, std::unordered_map<int, struct bv_scene_obj *>> s_map;
 	std::unordered_map<unsigned long long, std::vector<unsigned long long>> s_keys;
+	std::unordered_map<unsigned long long, std::unordered_set<int>> path_modes;
 
 	// Called when the parent Db context is getting ready to update the data
 	// structures - we may need to redraw, so we save any necessary information
@@ -196,7 +196,10 @@ class BViewState {
 	// it is practically speaking an implementation detail
 	void cache_collapsed();
 	bool retarget_paths(const std::unordered_map<unsigned long long, unsigned long long> &renamed);
-	void erase_scene_path(unsigned long long hash);
+	void note_scene_path(unsigned long long hash, const std::vector<unsigned long long> &path, int mode);
+	void erase_scene_path(unsigned long long hash, int mode = -1);
+	void retire_geometry();
+	void replace_view(struct bview *retired, struct bview *replacement);
 
 	DbiState *dbis;
 
@@ -347,6 +350,7 @@ class DbiState {
 	// one unique entry in p_c rather than requiring per-instance duplication
 	std::unordered_map<unsigned long long, unsigned long long> i_map;
 	std::unordered_map<unsigned long long, std::string> i_str;
+	unsigned long long canonical_hash(unsigned long long hash) const;
 
 	// Bounding boxes for each solid.  To calculate the bbox for a comb, the
 	// children are walked combining the bboxes.  The idea is to be able to
@@ -371,6 +375,8 @@ class DbiState {
 	// changes (as well as draw/erase commands).
 	BViewState *shared_vs = NULL;
 	std::unordered_map<struct bview *, BViewState *> view_states;
+	std::unordered_set<struct bview *> attached_views;
+	static void view_releasing(struct bview *view, void *data);
 
 	// We have a "default" selection state that is always available,
 	// and applications may define other named selection states.

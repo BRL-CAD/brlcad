@@ -85,6 +85,7 @@ QgSW::QgSW(QWidget *parent, struct fb *fbp)
 
 QgSW::~QgSW()
 {
+    bv_free(local_v);
     if (ifp && !fb_get_standalone(ifp)) {
 	if (m_fb_opened)
 	    fb_close_existing(ifp);
@@ -93,7 +94,7 @@ QgSW::~QgSW()
     }
     if (dmp)
 	dm_close(dmp);
-    BU_PUT(local_v, struct bv);
+    BU_PUT(local_v, struct bview);
 }
 
 void QgSW::need_update()

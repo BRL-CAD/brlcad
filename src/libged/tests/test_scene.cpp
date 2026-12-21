@@ -252,6 +252,84 @@ test_indexed_scene_edges(struct ged *gedp)
 	"erase the retargeted occurrence");
 }
 
+static void
+test_view_lifetimes(struct ged *gedp)
+{
+    struct bview *original = gedp->ged_gvp;
+    const char *paths[] = {"sphere.s"};
+    struct ged_scene_draw_request draw;
+    ged_scene_draw_request_init(&draw);
+    draw.view = original;
+    draw.paths = paths;
+    draw.path_count = 1;
+    draw.style.opacity = 0.5;
+    CHECK(ged_scene_draw(gedp, &draw, nullptr) == GED_SCENE_OK,
+	"draw geometry in the shared view scope");
+
+    struct bview local = {};
+    bv_init(&local, &gedp->ged_views);
+    bv_set_add_view(&gedp->ged_views, &local);
+    local.independent = 1;
+    draw.view = &local;
+    CHECK(ged_scene_draw(gedp, &draw, nullptr) == GED_SCENE_OK &&
+	find_drawn_object(&local, paths[0]), "draw independently owned geometry");
+    bv_set_rm_view(&gedp->ged_views, &local);
+    CHECK(!find_drawn_object(&local, paths[0]) && find_drawn_object(original, paths[0]),
+	"detaching an independent view releases only its geometry");
+    bv_free(&local);
+    bv_init(&local, &gedp->ged_views);
+    bv_set_add_view(&gedp->ged_views, &local);
+    local.independent = 1;
+    CHECK(ged_scene_path_state_get(gedp, &local, paths[0], GED_SCENE_DRAW_DEFAULT) ==
+	GED_SCENE_PATH_NOT_DRAWN, "reusing a view address does not revive old coverage");
+    bv_free(&local);
+
+    struct bview peer = {};
+    bv_init(&peer, &gedp->ged_views);
+    bv_set_add_view(&gedp->ged_views, &peer);
+    peer.gv_s = original->gv_s;
+    long snap_marker = 0;
+    bu_ptbl_ins(&peer.gv_s->gv_snap_objs, &snap_marker);
+    bv_set_rm_view(&gedp->ged_views, original);
+    const auto *object = find_drawn_object(&peer, paths[0]);
+    CHECK(gedp->ged_gvp == &peer && object && object->s_v == &peer,
+	"a surviving shared view owns the retained geometry");
+    bv_free(&peer);
+    CHECK(!gedp->ged_gvp && bu_ptbl_locate(&original->gv_s->gv_snap_objs, &snap_marker) >= 0,
+	"freeing the last shared view clears the active view but not borrowed settings");
+    bu_ptbl_rm(&original->gv_s->gv_snap_objs, &snap_marker);
+
+    const char *rename[] = {"mv", "sphere.s", "detached.s"};
+    CHECK(ged_exec(gedp, 3, rename) == BRLCAD_OK &&
+	!(ged_db_change_reconcile(gedp) & GED_DB_CHANGE_EFFECT_ERROR),
+	"reconcile database changes even while no views are attached");
+
+    bv_set_add_view(&gedp->ged_views, original);
+    gedp->ged_gvp = original;
+    CHECK(!find_drawn_object(original, "detached.s") &&
+	ged_scene_path_state_get(gedp, original, "detached.s", GED_SCENE_DRAW_DEFAULT) ==
+	GED_SCENE_PATH_DRAWN, "drawing intent survives independently of geometry");
+    struct ged_scene_redraw_request redraw;
+    ged_scene_redraw_request_init(&redraw);
+    redraw.view = original;
+    CHECK(ged_scene_redraw(gedp, &redraw, nullptr) == GED_SCENE_OK,
+	"realize retained shared drawing in a replacement view");
+    object = find_drawn_object(original, "detached.s");
+    CHECK(object && object->s_v == original && EQUAL(object->s_os->transparency, draw.style.opacity),
+	"the replacement view restores the geometry and its style");
+
+    const char *restore[] = {"mv", "detached.s", "sphere.s"};
+    CHECK(ged_exec(gedp, 3, restore) == BRLCAD_OK &&
+	!(ged_db_change_reconcile(gedp) & GED_DB_CHANGE_EFFECT_ERROR),
+	"restore the fixture name after replacing the view");
+    struct ged_scene_erase_request erase;
+    ged_scene_erase_request_init(&erase);
+    erase.view = original;
+    erase.path = paths[0];
+    CHECK(ged_scene_erase(gedp, &erase, nullptr) == GED_SCENE_OK,
+	"erase the restored shared geometry");
+}
+
 int
 main(int argc, char **argv)
 {
@@ -393,6 +471,7 @@ main(int argc, char **argv)
 	CHECK(ged_scene_observer_remove(gedp, token) == 1,
 	    "scene observer removal succeeds");
 	test_indexed_scene_edges(gedp);
+	test_view_lifetimes(gedp);
 	draw_request.style.draw_mode = GED_SCENE_DRAW_SHADED;
 	CHECK(ged_scene_draw(gedp, &draw_request, result) == GED_SCENE_OK &&
 	    observer.calls == observer_calls_after_redraw + 1,

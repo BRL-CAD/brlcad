@@ -297,6 +297,8 @@ bv_init(struct bview *gvp, struct bview_set *s)
     // Out of the gate we don't have callbacks
     gvp->callbacks = NULL;
     gvp->gv_callback = NULL;
+    gvp->gv_release_callback = NULL;
+    gvp->gv_release_data = NULL;
     gvp->gv_bounds_update= NULL;
 
     // Also don't have a display manager
@@ -349,6 +351,10 @@ bv_free(struct bview *gvp)
     if (!gvp)
 	return;
 
+    bv_view_release_owner(gvp);
+    if (gvp->vset)
+	bv_set_rm_view(gvp->vset, gvp);
+
     bu_vls_free(&gvp->gv_name);
     bu_ptbl_free(gvp->gv_objs.db_objs);
     BU_PUT(gvp->gv_objs.db_objs, struct bu_ptbl);
@@ -365,10 +371,7 @@ bv_free(struct bview *gvp)
 	sp = nsp;
     }
     BU_PUT(gvp->gv_objs.free_scene_obj, struct bv_scene_obj);
-    if (gvp->gv_s)
-	bu_ptbl_free(&gvp->gv_s->gv_snap_objs);
-    if (gvp->gv_s != &gvp->gv_ls)
-	bu_ptbl_free(&gvp->gv_ls.gv_snap_objs);
+    bu_ptbl_free(&gvp->gv_ls.gv_snap_objs);
 
     if (gvp->gv_ls.gv_selected) {
 	bu_ptbl_free(gvp->gv_ls.gv_selected);

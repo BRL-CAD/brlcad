@@ -692,6 +692,11 @@ struct bview {
     // libtclcad data
     struct bv_data_tclcad gv_tcl;
 
+    /** Scene owner hook, invoked once before detach or free on the owner
+     * thread. The hook must not free the view or change its set membership. */
+    void (*gv_release_callback)(struct bview *, void *);
+    void *gv_release_data;
+
     /* Callback, external data */
     void          (*gv_callback)(struct bview *, void *);  /**< @brief  called in ged_view_update with gvp and gv_clientData */
     void           *gv_clientData;   /**< @brief  passed to gv_callback */

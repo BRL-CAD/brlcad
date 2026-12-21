@@ -782,6 +782,8 @@ dm_var_init(struct mged_state *s, struct mged_dm *target_dm)
     bu_ptbl_init(view_state->vs_gvp->callbacks, 8, "bv callbacks");
 
     *view_state->vs_gvp = *target_dm->dm_view_state->vs_gvp;	/* struct copy */
+    view_state->vs_gvp->gv_release_callback = NULL;
+    view_state->vs_gvp->gv_release_data = NULL;
 
     BU_GET(view_state->vs_gvp->gv_objs.db_objs, struct bu_ptbl);
     bu_ptbl_init(view_state->vs_gvp->gv_objs.db_objs, 8, "view_objs init");

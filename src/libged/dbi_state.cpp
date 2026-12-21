@@ -216,9 +216,16 @@ DbiState::~DbiState()
     for (ss_it = selected_sets.begin(); ss_it != selected_sets.end(); ss_it++) {
 	delete ss_it->second;
     }
+    for (struct bview *view : attached_views) {
+	view->gv_release_callback = nullptr;
+	view->gv_release_data = nullptr;
+    }
+    shared_vs->retire_geometry();
     delete shared_vs;
-    for (const auto &entry : view_states)
+    for (const auto &entry : view_states) {
+	entry.second->retire_geometry();
 	delete entry.second;
+    }
     rt_clean_resource_basic(NULL, res);
     BU_PUT(res, struct resource);
 
@@ -988,6 +995,13 @@ DbiState::get_hdp(unsigned long long phash)
     return NULL;
 }
 
+unsigned long long
+DbiState::canonical_hash(unsigned long long hash) const
+{
+    const auto instance = i_map.find(hash);
+    return instance == i_map.end() ? hash : instance->second;
+}
+
 bool
 DbiState::get_matrix(matp_t m, unsigned long long p_key, unsigned long long i_key)
 {
@@ -1203,6 +1217,12 @@ DbiState::get_path_bbox(point_t *bbmin, point_t *bbmax, std::vector<unsigned lon
 BViewState *
 DbiState::get_view_state(struct bview *v)
 {
+    if (v->gv_release_callback && v->gv_release_data != this)
+	return nullptr;
+    if (attached_views.insert(v).second) {
+	v->gv_release_callback = DbiState::view_releasing;
+	v->gv_release_data = this;
+    }
     if (!v->independent)
 	return shared_vs;
     if (view_states.find(v) != view_states.end())
@@ -1211,6 +1231,36 @@ DbiState::get_view_state(struct bview *v)
     BViewState *nv = new BViewState(this);
     view_states[v] = nv;
     return nv;
+}
+
+void
+DbiState::view_releasing(struct bview *view, void *data)
+{
+    auto *state = static_cast<DbiState *>(data);
+    state->attached_views.erase(view);
+    const auto local = state->view_states.find(view);
+    if (local != state->view_states.end()) {
+	local->second->retire_geometry();
+	delete local->second;
+	state->view_states.erase(local);
+    }
+
+    struct bview *replacement = nullptr;
+    struct bu_ptbl *views = bv_set_views(&state->gedp->ged_views);
+    for (size_t index = 0; index < BU_PTBL_LEN(views); ++index) {
+	auto *candidate = reinterpret_cast<struct bview *>(BU_PTBL_GET(views, index));
+	if (candidate != view && candidate->vset == view->vset &&
+	    !candidate->independent && state->get_view_state(candidate)) {
+	    replacement = candidate;
+	    break;
+	}
+    }
+    if (replacement)
+	state->shared_vs->replace_view(view, replacement);
+    else if (!view->independent)
+	state->shared_vs->retire_geometry();
+    if (state->gedp->ged_gvp == view)
+	state->gedp->ged_gvp = replacement;
 }
 
 std::vector<BSelectState *>
@@ -1534,6 +1584,7 @@ DbiState::reconcile(const ged_db_change_batch &change)
     // For all associated view states, execute any necessary changes to
     // view objects and lists
     std::unordered_map<BViewState *, std::unordered_set<struct bview *>> vmap;
+    vmap[shared_vs];
     struct bu_ptbl *views = bv_set_views(&gedp->ged_views);
     for (size_t i = 0; i < BU_PTBL_LEN(views); i++) {
 	struct bview *v = (struct bview *)BU_PTBL_GET(views, i);
@@ -1737,12 +1788,10 @@ BViewState::check_status(
 	    // is why the draw update has to come AFTER the above primitive
 	    // update passes, so the comb can give us the correct, current
 	    // answer.
-	    bool is_parent = false;
-	    if (dbis->p_c.find(phash) != dbis->p_c.end() && dbis->p_c[phash].find(hash) != dbis->p_c[phash].end())
-		is_parent = true;
+	    const auto parent = dbis->p_c.find(dbis->canonical_hash(phash));
 	    // If not we're done, whether or not the parent dp was
 	    // removed from the database.
-	    if (!is_parent) {
+	    if (parent == dbis->p_c.end() || !parent->second.count(hash)) {
 		if (invalid_paths)
 		    (*invalid_paths).insert(path_hash);
 		if (changed_paths)
@@ -1752,8 +1801,7 @@ BViewState::check_status(
 	    // If it's still in the comb tree, proceed with the evaluation.
 	}
 
-	const auto instance = dbis->i_map.find(hash);
-	const auto object_hash = instance != dbis->i_map.end() ? instance->second : hash;
+	const auto object_hash = dbis->canonical_hash(hash);
 	bool is_removed = dbis->removed.count(object_hash) != 0;
 	bool is_changed = dbis->changed_hashes.count(object_hash) != 0;
 	if (is_removed) {
@@ -1876,13 +1924,39 @@ BViewState::retained_style(const std::vector<unsigned long long> &path, int mode
 }
 
 void
-BViewState::erase_scene_path(unsigned long long hash)
+BViewState::note_scene_path(unsigned long long hash, const std::vector<unsigned long long> &path, int mode)
+{
+    s_keys[hash] = path;
+    path_modes[hash].insert(mode);
+}
+
+void
+BViewState::erase_scene_path(unsigned long long hash, int mode)
 {
     const auto entry = s_map.find(hash);
     if (entry != s_map.end()) {
-	for (const auto &object : entry->second)
-	    bv_obj_put(object.second);
-	s_map.erase(entry);
+	if (mode < 0) {
+	    for (const auto &object : entry->second)
+		bv_obj_put(object.second);
+	    s_map.erase(entry);
+	} else {
+	    const auto object = entry->second.find(mode);
+	    if (object != entry->second.end()) {
+		bv_obj_put(object->second);
+		entry->second.erase(object);
+	    }
+	    if (entry->second.empty())
+		s_map.erase(entry);
+	}
+    }
+    const auto modes = path_modes.find(hash);
+    if (modes != path_modes.end()) {
+	if (mode >= 0) {
+	    modes->second.erase(mode);
+	    if (!modes->second.empty())
+		return;
+	}
+	path_modes.erase(modes);
     }
     s_keys.erase(hash);
 }
@@ -1951,83 +2025,28 @@ BViewState::erase_path(int mode, int argc, const char **argv)
     if (!argc || !argv)
 	return;
 
-    std::unordered_map<unsigned long long, std::unordered_map<int, struct bv_scene_obj *>>::iterator sm_it;
     for (int i = 0; i < argc; i++) {
 	std::vector<unsigned long long> path_hashes = dbis->digest_path(argv[i]);
-	if (!path_hashes.size())
+	if (path_hashes.empty())
 	    continue;
 	forget_styles(path_hashes, mode);
-	unsigned long long c_hash = path_hashes.back();
-	path_hashes.pop_back();
-	erase_hpath(mode, c_hash, path_hashes, false);
+	const auto hash = dbis->path_hash(path_hashes, 0);
+	const auto *leaf = dbis->get_hdp(path_hashes.back());
+	if (leaf && !(leaf->d_flags & RT_DIR_COMB)) {
+	    erase_scene_path(hash, mode);
+	    continue;
+	}
+	for (auto entry = s_keys.begin(); entry != s_keys.end();) {
+	    const auto &path = entry->second;
+	    const auto key = (entry++)->first;
+	    if (path.size() >= path_hashes.size() &&
+		std::equal(path_hashes.begin(), path_hashes.end(), path.begin()))
+		erase_scene_path(key, mode);
+	}
     }
 
     // Update info AFTER all paths are fully drawn
     cache_collapsed();
-}
-
-void
-BViewState::erase_hpath(int mode, unsigned long long c_hash, std::vector<unsigned long long> &path_hashes, bool cache_collapse)
-{
-    std::unordered_map<unsigned long long, std::unordered_map<int, struct bv_scene_obj *>>::iterator sm_it;
-    std::unordered_map<unsigned long long, std::unordered_set<unsigned long long>>::iterator pc_it;
-    std::unordered_map<int, std::unordered_set<unsigned long long>>::iterator m_it;
-    pc_it = dbis->p_c.find(c_hash);
-
-    path_hashes.push_back(c_hash);
-
-    /* Cyclic - wasn't anything to draw */
-    if (path_addition_cyclic(path_hashes))
-	return;
-
-    /* For some modes it's possible for combs to have evaluated objects, so
-     * check regardless of whether c_hash is a solid */
-    if (mode == 3 || mode == 5 || pc_it == dbis->p_c.end()) {
-	unsigned long long phash = dbis->path_hash(path_hashes, 0);
-	sm_it = s_map.find(phash);
-	if (sm_it != s_map.end()) {
-	    std::unordered_map<int, struct bv_scene_obj *>::iterator s_it;
-	    if (mode < 0) {
-		for (s_it = sm_it->second.begin(); s_it != sm_it->second.end(); s_it++)
-		    bv_obj_put(s_it->second);
-		for (m_it = drawn_paths.begin(); m_it != drawn_paths.end(); m_it++)
-		    m_it->second.erase(phash);
-		s_map.erase(phash);
-	    } else {
-		s_it = sm_it->second.find(mode);
-		if (s_it != sm_it->second.end()) {
-		    bv_obj_put(s_it->second);
-		    sm_it->second.erase(s_it);
-		    drawn_paths[mode].erase(phash);
-		    s_map[phash].erase(mode);
-		}
-	    }
-
-	    // In case phash is now gone from s_map check again
-	    sm_it = s_map.find(phash);
-
-	    // IFF we have removed all of the drawn elements for this path,
-	    // clear it from the active sets
-	    if (sm_it == s_map.end() || !sm_it->second.size()) {
-		s_keys.erase(phash);
-		all_drawn_paths.erase(phash);
-	    }
-	}
-    }
-
-    /* If we do have a comb, keep going */
-    if (pc_it != dbis->p_c.end()) {
-	std::unordered_set<unsigned long long>::iterator c_it;
-	for (c_it = pc_it->second.begin(); c_it != pc_it->second.end(); c_it++)
-	    erase_hpath(mode, *c_it, path_hashes, false);
-    }
-
-    /* Done with branch - restore path */
-    path_hashes.pop_back();
-
-    // Update info on drawn paths
-    if (cache_collapse)
-	cache_collapsed();
 }
 
 unsigned long long
@@ -2063,7 +2082,7 @@ BViewState::depth_group_collapse(
 	    std::vector<unsigned long long> &pc_path = s_keys[*s_it];
 	    unsigned long long ppathhash = dbis->path_hash(pc_path, plen - 1);
 	    grouped_pckeys[ppathhash].insert(*s_it);
-	    pcomb[ppathhash] = pc_path[plen-2];
+	    pcomb[ppathhash] = dbis->canonical_hash(pc_path[plen-2]);
 	}
 
 	// For each parent/child grouping, compare it against the .g ground
@@ -2089,16 +2108,8 @@ BViewState::depth_group_collapse(
 
 	    // Do the check against the .g comb children info - the "ground truth"
 	    // that defines what must be present for a fully drawn comb
-	    bool is_fully_drawn = true;
-	    std::unordered_set<unsigned long long> &ground_truth = dbis->p_c[pcomb[pg_it->first]];
-	    for (s_it = ground_truth.begin(); s_it != ground_truth.end(); s_it++) {
-	    }
-	    for (s_it = ground_truth.begin(); s_it != ground_truth.end(); s_it++) {
-		if (g_children.find(*s_it) == g_children.end()) {
-		    is_fully_drawn = false;
-		    break;
-		}
-	    }
+	    const auto parent = dbis->p_c.find(pcomb[pg_it->first]);
+	    const bool is_fully_drawn = parent != dbis->p_c.end() && g_children == parent->second;
 
 	    // All the sub-paths in this grouping are fully drawn, whether
 	    // or not they define a fully drawn parent, so stash their
@@ -2162,15 +2173,9 @@ BViewState::cache_collapsed()
 {
     // Group drawn paths by drawing mode type
     std::unordered_map<int, std::unordered_set<unsigned long long>> mode_map;
-    std::unordered_map<unsigned long long, std::vector<unsigned long long>>::iterator sk_it;
-    for (sk_it = s_keys.begin(); sk_it != s_keys.end(); sk_it++) {
-	std::unordered_map<unsigned long long, std::unordered_map<int, struct bv_scene_obj *>>::iterator s_it;
-	s_it = s_map.find(sk_it->first);
-	if (s_it == s_map.end())
-	    continue;
-	std::unordered_map<int, struct bv_scene_obj *>::iterator sm_it;
-	for (sm_it = s_it->second.begin(); sm_it != s_it->second.end(); sm_it++)
-	    mode_map[sm_it->first].insert(sk_it->first);
+    for (const auto &entry : path_modes) {
+	for (const int mode : entry.second)
+	    mode_map[mode].insert(entry.first);
     }
 
     // Collapse each drawing mode until the leaf is a changed dp or not fully
@@ -2254,37 +2259,25 @@ BViewState::scene_obj(
 
     // Solid - scene object time
     unsigned long long phash = dbis->path_hash(path_hashes, 0);
-    std::unordered_map<unsigned long long, std::unordered_map<int, struct bv_scene_obj *>>::iterator sm_it;
-    sm_it = s_map.find(phash);
-    struct bv_scene_obj *sp = NULL;
-    if (sm_it != s_map.end()) {
-
-	// If we have user supplied settings, we need to do some checking
-	if (vs && !vs->mixed_modes) {
-	    // If we're not allowed to mix modes, we need to erase any modes
-	    // that don't match the current mode
-	    std::vector<unsigned long long> phashes = path_hashes;
-	    if (phashes.size()) {
-		unsigned long long c_hash = phashes[phashes.size() - 1];
-		phashes.pop_back();
-		std::unordered_set<int> erase_modes;
-		std::unordered_map<int, struct bv_scene_obj *>::iterator s_it;
-		for (s_it = sm_it->second.begin(); s_it != sm_it->second.end(); s_it++) {
-		    if (s_it->first == curr_mode)
-			continue;
-		    erase_modes.insert(s_it->first);
-		}
-		std::unordered_set<int>::iterator e_it;
-		for (e_it = erase_modes.begin(); e_it != erase_modes.end(); e_it++) {
-		    erase_hpath(*e_it, c_hash, phashes, false);
-		}
+    if (vs && !vs->mixed_modes) {
+	const auto modes = path_modes.find(phash);
+	if (modes != path_modes.end()) {
+	    const auto previous = modes->second;
+	    for (const int mode : previous) {
+		if (mode != curr_mode)
+		    erase_scene_path(phash, mode);
 	    }
 	}
+    }
 
-	if (s_map[phash].find(curr_mode) != s_map[phash].end()) {
+    const auto objects = s_map.find(phash);
+    struct bv_scene_obj *sp = NULL;
+    if (objects != s_map.end()) {
+	const auto object = objects->second.find(curr_mode);
+	if (object != objects->second.end()) {
 	    // Already have scene object - check it against vs
 	    // settings to see if we need to update
-	    sp = s_map[phash][curr_mode];
+	    sp = object->second;
 	    if (vs && vs->s_dmode == curr_mode) {
 		if (sp->s_soldash && vs->draw_non_subtract_only) {
 		    if (sp->s_flag != DOWN)
@@ -2338,13 +2331,18 @@ BViewState::scene_obj(
     if (style && style->draw_solid_lines_only && complemented)
 	return nullptr;
 
-    // Find the leaf directory pointer
+    note_scene_path(phash, path_hashes, curr_mode);
+    if (!v)
+	return nullptr;
+
     struct directory *dp = dbis->get_hdp(path_hashes[path_hashes.size()-1]);
-    if (!dp) {
-	bu_log("dbi_state.cpp:%d - dp lookup failed!\n", __LINE__);
-	return NULL;
-    }
     sp = bv_obj_get(v, BV_DB_OBJS);
+    if (!dp) {
+	dbis->print_path(&sp->s_name, path_hashes);
+	sp->s_os->s_dmode = curr_mode;
+	s_map[phash][curr_mode] = sp;
+	return nullptr;
+    }
 
     // Prepare draw data
     struct rt_wdb *wdbp = wdb_dbopen(dbis->gedp->dbip, RT_WDB_TYPE_DB_DEFAULT);
@@ -2415,7 +2413,6 @@ BViewState::scene_obj(
 
     dbis->print_path(&sp->s_name, path_hashes);
     s_map[phash][sp->s_os->s_dmode] = sp;
-    s_keys[phash] = path_hashes;
 
     // Final geometry generation is deferred - see draw_scene
     objs.insert(sp);
@@ -2462,7 +2459,7 @@ BViewState::gather_paths(
 	)
 {
     std::unordered_map<unsigned long long, std::unordered_set<unsigned long long>>::iterator pc_it;
-    pc_it = dbis->p_c.find(c_hash);
+    pc_it = dbis->p_c.find(dbis->canonical_hash(c_hash));
 
     struct directory *dp = dbis->get_hdp(c_hash);
     path_hashes.push_back(c_hash);
@@ -2505,10 +2502,37 @@ BViewState::gather_paths(
 }
 
 void
+BViewState::retire_geometry()
+{
+    for (const auto &path : s_map) {
+	for (const auto &object : path.second)
+	    bv_obj_put(object.second);
+    }
+    s_map.clear();
+}
+
+void
+BViewState::replace_view(struct bview *retired, struct bview *replacement)
+{
+    auto retarget = [&](auto &&visit, struct bv_scene_obj *object) -> void {
+	bv_clear_view_obj(object, retired);
+	if (object->s_v == retired)
+	    object->s_v = replacement;
+	for (size_t row = 0; row < BU_PTBL_LEN(&object->children); ++row)
+	    visit(visit, reinterpret_cast<struct bv_scene_obj *>(BU_PTBL_GET(&object->children, row)));
+    };
+    for (const auto &path : s_map) {
+	for (const auto &entry : path.second)
+	    retarget(retarget, entry.second);
+    }
+}
+
+void
 BViewState::clear()
 {
     s_map.clear();
     s_keys.clear();
+    path_modes.clear();
     staged.clear();
     retained_styles.clear();
     drawn_paths.clear();
@@ -2540,19 +2564,11 @@ BViewState::list_drawn_paths(int mode, bool list_collapsed)
 	    ret.push_back(std::string(bu_vls_cstr(&vpath)));
 	}
     }
-    if (mode == -1 && !list_collapsed) {
-	struct bu_vls vpath = BU_VLS_INIT_ZERO;
-	std::unordered_map<unsigned long long, std::vector<unsigned long long>>::iterator k_it;
-	for (k_it = s_keys.begin(); k_it != s_keys.end(); k_it++) {
-	    dbis->print_path(&vpath, k_it->second);
-	    ret.push_back(std::string(bu_vls_cstr(&vpath)));
-	}
-    }
-    if (mode != -1 && !list_collapsed) {
+    if (!list_collapsed) {
 	struct bu_vls vpath = BU_VLS_INIT_ZERO;
 	std::unordered_map<unsigned long long, std::unordered_map<int, struct bv_scene_obj *>>::iterator sm_it;
 	for (sm_it = s_map.begin(); sm_it != s_map.end(); sm_it++) {
-	    if (sm_it->second.find(mode) == sm_it->second.end())
+	    if (sm_it->second.empty() || (mode >= 0 && !sm_it->second.count(mode)))
 		continue;
 	    dbis->print_path(&vpath, s_keys[sm_it->first]);
 	    ret.push_back(std::string(bu_vls_cstr(&vpath)));
@@ -2574,12 +2590,9 @@ BViewState::count_drawn_paths(int mode, bool list_collapsed)
 	return paths == mode_collapsed.end() ? 0 : paths->second.size();
     }
 
-    if (mode == -1)
-	return s_keys.size();
-
     size_t count = 0;
     for (const auto &path : s_map)
-	count += path.second.count(mode);
+	count += mode < 0 ? !path.second.empty() : path.second.count(mode);
     return count;
 }
 
@@ -2717,9 +2730,6 @@ BViewState::redraw(struct bv_obj_settings *vs, std::unordered_set<struct bview *
     // changed anything.
     unsigned long long ret = 0;
 
-    if (!views.size())
-	return 0;
-
     for (const auto hash : dbis->removed)
 	forget_styles({hash}, -1);
 
@@ -2783,15 +2793,9 @@ BViewState::redraw(struct bv_obj_settings *vs, std::unordered_set<struct bview *
     // so after removing the invalid paths we categorize active paths according to
     // which modes they are being visualized with.
     std::unordered_map<int, std::unordered_set<unsigned long long>> mode_map;
-    for (sk_it = s_keys.begin(); sk_it != s_keys.end(); sk_it++) {
-	std::unordered_map<unsigned long long, std::unordered_map<int, struct bv_scene_obj *>>::iterator s_it;
-	s_it = s_map.find(sk_it->first);
-	if (s_it == s_map.end())
-	    continue;
-	std::unordered_map<int, struct bv_scene_obj *>::iterator sm_it;
-	for (sm_it = s_it->second.begin(); sm_it != s_it->second.end(); sm_it++) {
-	    mode_map[sm_it->first].insert(sk_it->first);
-	}
+    for (const auto &entry : path_modes) {
+	for (const int mode : entry.second)
+	    mode_map[mode].insert(entry.first);
     }
 
     // Changed paths we redo based on current db info - color, matrix, and
@@ -2812,6 +2816,8 @@ BViewState::redraw(struct bv_obj_settings *vs, std::unordered_set<struct bview *
 		}
 	    }
 	    if (!dbis->get_hdp(cp.back())) {
+		if (!v)
+		    continue;
 		if (s)
 		    bv_obj_reset(s);
 		else
@@ -2823,12 +2829,8 @@ BViewState::redraw(struct bv_obj_settings *vs, std::unordered_set<struct bview *
 		ret |= GED_DBISTATE_VIEW_CHANGE;
 		continue;
 	    }
-	    if (s) {
-		// Geometry is suspect - clear to prepare for regeneration
-		bv_obj_put(s);
-		s_map[*iv_it].erase(mm_it->first);
-		ret = GED_DBISTATE_VIEW_CHANGE;
-	    }
+	    erase_scene_path(*iv_it, mm_it->first);
+	    ret |= GED_DBISTATE_VIEW_CHANGE;
 	}
     }
 
@@ -2868,6 +2870,9 @@ BViewState::redraw(struct bv_obj_settings *vs, std::unordered_set<struct bview *
 	for (sz_it = draw_invalid_collapsed.begin(); sz_it != draw_invalid_collapsed.end(); sz_it++) {
 	    std::vector<unsigned long long> &path = ms_it->second[*sz_it];
 	    const auto hash = dbis->path_hash(path, 0);
+	    note_scene_path(hash, path, ms_it->first);
+	    if (!v)
+		continue;
 	    struct bv_scene_obj *&entry = s_map[hash][ms_it->first];
 	    if (entry)
 		continue;
@@ -2877,7 +2882,6 @@ BViewState::redraw(struct bv_obj_settings *vs, std::unordered_set<struct bview *
 	    s->s_v = v;
 	    s->s_os->s_dmode = ms_it->first;
 	    entry = s;
-	    s_keys[hash] = path;
 	    ret |= GED_DBISTATE_VIEW_CHANGE;
 	}
     }
