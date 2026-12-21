@@ -790,6 +790,31 @@ int boundary_and_error_tests()
     }
     bu_free(rdata, "free ws read");
 
+    struct bu_cache_txn *remove_txn = NULL;
+    if (bu_cache_remove(ws_key, c, &remove_txn) != BRLCAD_OK)
+        ret = 1;
+    bu_cache_write_abort(&remove_txn);
+    rdata = NULL;
+    if (bu_cache_get(&rdata, ws_key, c, NULL) != sizeof(val))
+        ret = 1;
+    bu_free(rdata, "aborted removal read");
+
+    if (bu_cache_remove(ws_key, c, &remove_txn) == BRLCAD_OK) {
+        if (bu_cache_write_commit(c, &remove_txn) != BRLCAD_OK)
+            ret = 1;
+    } else {
+        ret = 1;
+        bu_cache_write_abort(&remove_txn);
+    }
+    if (bu_cache_remove(ws_key, c, NULL) != BRLCAD_OK ||
+        bu_cache_remove(NULL, c, NULL) != BRLCAD_ERROR ||
+        bu_cache_remove(ws_key, NULL, NULL) != BRLCAD_ERROR)
+        ret = 1;
+    rdata = NULL;
+    if (bu_cache_get(&rdata, ws_key, c, NULL))
+        ret = 1;
+    bu_free(rdata, "committed removal read");
+
     // ---- Very large value ----
     size_t lval_size = 2 * 1024 * 1024; // 2MB
     std::vector<char> lval(lval_size, '!');
