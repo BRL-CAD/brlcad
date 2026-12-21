@@ -1008,6 +1008,25 @@ It then tries native control-bound parity at three interior witnesses before adm
 All witnesses must agree; unresolved contacts and inherited loop gaps use the ordinary tolerance path.
 Compare the `inside` and `common` inclusion endpoints with the original surface intersection when a later endpoint repair appears to have moved a cap cut.
 
+===== Checking winding recovery
+
+After an arrangement fails to form closed material boundaries, the evaluator can rebuild its atomic arcs at coordinate-roundoff precision and label the cells by winding number.
+Each directed input traversal contributes to its operand's winding across a shared arc.
+The unbounded cell supplies the starting label, with containment establishing the contribution of a disconnected operand.
+The selected boundary follows cells where the Boolean result changes membership.
+This recovers boundaries without placing offset samples inside extremely narrow cells.
+
+The trial requires consistent source flow, whole-curve coincidences, junction order and winding labels.
+An R-tree identifies neighboring atomic arcs for intersection checks at the same precision.
+Every reported contact must already be represented by the graph; an unresolved overlap or junction declines the trial.
+Straight endpoints may be normalized to their shared node only with bounds on the entire UV and model-space displacement.
+Uncertain tangent order, unsupported surface metrics and open source contours also decline recovery.
+If recovery fails, the original arrangement diagnostic is retained. Work-budget exhaustion propagates to the caller.
+
+The `winding_rejected` loop trace retains the candidate graph and its native input curves.
+With plotting enabled, the log identifies the failed consistency check and the relevant arcs, contacts or junctions.
+Validate recovered results with the same topology, trim-fit and material controls used for other Boolean results.
+
 ===== Checking a classification sample
 
 In `bool1.dplot.probes.csv`, select the same `face` and use the split piece number from the classification row's `group` as `piece`.

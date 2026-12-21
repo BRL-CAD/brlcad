@@ -1004,6 +1004,18 @@ foreach(order forward reverse)
   )
 endforeach()
 
+# Close curved cuts leave sampled trim boundaries unbalanced. Cell
+# winding must recover closed loops without losing their short connections.
+add_brep_boolean_fixture(brep_boolean_cell_winding)
+foreach(order failure reverse)
+  add_brep_boolean_success_case(
+    brep_boolean_cell_winding_${order} brep_boolean_cell_winding ${order}.r
+    --rays 65536 --require-trim-closure --max-trim-gap 0.0001
+    --require-material-match --check-trim-loops --require-distinct-corners
+    --require-connected-fans --ray-tolerance 0.000005
+  )
+endforeach()
+
 # At the end of the box the two rims meet the same side at different
 # vertices. The shortest interval between junctions is 0.000271 mm.
 add_brep_boolean_fixture(brep_boolean_split_sides)
@@ -4968,6 +4980,7 @@ cmakefiles(
   brep_boolean_partial_wall.asc
   brep_boolean_curved_roof.asc
   brep_boolean_crossing_tail.asc
+  brep_boolean_cell_winding.asc
   brep_boolean_split_sides.asc
   brep_boolean_sleeve.asc
   brep_boolean_interrupted_section.asc

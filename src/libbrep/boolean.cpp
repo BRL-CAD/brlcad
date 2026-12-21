@@ -31,6 +31,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdlib>
+#include <exception>
 #include <limits>
 #include <memory>
 #include <vector>
@@ -13191,6 +13192,7 @@ public:
     CurvePoint from, to;
     BooleanLoopTolerance tolerance;
     bool reversed;
+    std::shared_ptr<const ON_Curve> junction_curve;
     enum Location {
 	BOUNDARY,
 	INSIDE,
@@ -13232,6 +13234,9 @@ public:
 	    }
 	    return curve;
 	}
+
+	if (junction_curve)
+	    return junction_curve->DuplicateCurve();
 
 	ON_Curve *from_curve = orig_loop[from.loop_index];
 	ON_Curve *to_curve = orig_loop[to.loop_index];
@@ -13685,6 +13690,11 @@ arrangement_segment_coincidence_orientation(const CurveSegment &first,
 }
 
 
+// Both endpoints may have rounded independently before they were
+// assigned the same graph node.
+static constexpr double BOOLEAN_PAIRED_GRAPH_ROUNDOFF = 2.0;
+
+
 class BooleanArrangement {
 public:
     static constexpr size_t UNSET_EDGE = std::numeric_limits<size_t>::max();
@@ -13744,7 +13754,7 @@ public:
     }
 
     void
-    BuildCoincidentEdgeGroups(const std::vector<BooleanOverlapSpan> &spans)
+    BuildCoincidentEdgeGroups(const std::vector<BooleanOverlapSpan> &spans, bool strict = false)
     {
 	std::vector<size_t> parents(edges.size());
 	for (size_t edge_index = 0; edge_index < edges.size(); ++edge_index) {
@@ -13770,10 +13780,21 @@ public:
 	    for (size_t second_edge = first_edge + 1;
 		 second_edge < edges.size(); ++second_edge)
 	    {
-		if (arrangement_segment_coincidence_orientation(
-			edges[first_edge].segment, edges[second_edge].segment,
-			spans, first_edge, second_edge) == 0)
-		{
+		const auto &first = edges[first_edge].segment;
+		const auto &second = edges[second_edge].segment;
+		if (strict) {
+		    const int orientation = arrangement_segment_node_orientation(first, second);
+		    if (!orientation)
+			continue;
+		    std::unique_ptr<ON_Curve> a(first.Curve()), b(second.Curve());
+		    if (!a || !b)
+			continue;
+		    const double limit = BOOLEAN_PAIRED_GRAPH_ROUNDOFF *
+			std::max(first.tolerance.point, second.tolerance.point);
+		    if (!ON_CurvesAreEquivalent(a.get(), b.get(), limit, orientation < 0))
+			continue;
+		} else if (!arrangement_segment_coincidence_orientation(first, second, spans,
+			first_edge, second_edge)) {
 		    continue;
 		}
 		const size_t first_root = root(first_edge);
@@ -15106,6 +15127,513 @@ boolean_result_contains(op_type operation, bool first_inside,
 	default:
 	    return false;
     }
+}
+
+
+// The bilinear derivatives are affine in the opposite coordinate. Their
+// norms attain their bounds at the ends of the chart rectangle.
+static double
+winding_chart_lipschitz(const ON_Surface &surface, const ON_BoundingBox &bounds)
+{
+    if (const auto *plane = ON_PlaneSurface::Cast(&surface)) {
+	AffinePlanarSurface mapping;
+	if (!affine_planar_surface_mapping(plane, mapping))
+	    return 0.0;
+	return mapping.m_u_direction.Length() / mapping.m_u_domain.Length() +
+	    mapping.m_v_direction.Length() / mapping.m_v_domain.Length();
+    }
+    const auto *patch = ON_NurbsSurface::Cast(&surface);
+    if (!patch || patch->Degree(0) != 1 || patch->Degree(1) != 1 ||
+	patch->CVCount(0) != 2 || patch->CVCount(1) != 2)
+	return 0.0;
+    ON_3dPoint points[2][2];
+    const double weight = patch->Weight(0, 0);
+    if (!(weight > 0.0))
+	return 0.0;
+    for (int i : {0, 1}) {
+	for (int j : {0, 1}) {
+	    if (!EQUAL(patch->Weight(i, j), weight) || !patch->GetCV(i, j, points[i][j]))
+		return 0.0;
+	}
+    }
+    const auto u = patch->Domain(0), v = patch->Domain(1);
+    if (!u.IsIncreasing() || !v.IsIncreasing())
+	return 0.0;
+    double du = 0.0, dv = 0.0;
+    for (int end : {0, 1}) {
+	const double a = u.NormalizedParameterAt(end ? bounds.m_max.x : bounds.m_min.x);
+	const double b = v.NormalizedParameterAt(end ? bounds.m_max.y : bounds.m_min.y);
+	du = std::max(du, ((1.0-b)*(points[1][0]-points[0][0]) +
+	    b*(points[1][1]-points[0][1])).Length() / u.Length());
+	dv = std::max(dv, ((1.0-a)*(points[0][1]-points[0][0]) +
+	    a*(points[1][1]-points[1][0])).Length() / v.Length());
+    }
+    return du + dv;
+}
+
+
+static bool
+normalize_winding_lines(std::vector<std::unique_ptr<ON_Curve> > &curves,
+    BooleanArrangement &arrangement, const std::map<size_t, ON_3dPoint> &points,
+    double roundoff)
+{
+    for (size_t i = 0; i < curves.size(); ++i) {
+	auto &curve = curves[i];
+	auto &segment = arrangement.edges[i].segment;
+	if (!ON_LineCurve::Cast(curve.get()) &&
+	    !(curve->Degree() == 1 && curve->SpanCount() == 1))
+	    continue;
+	const auto first = points.at(segment.from.node_id), last = points.at(segment.to.node_id);
+	if (ZERO(curve->PointAtStart().DistanceTo(first)) &&
+	    ZERO(curve->PointAtEnd().DistanceTo(last)))
+	    continue;
+	double budget = BOOLEAN_PAIRED_GRAPH_ROUNDOFF * roundoff;
+	if (segment.tolerance.surface) {
+	    ON_BoundingBox bounds = curve->BoundingBox();
+	    bounds.Set(first, true);
+	    bounds.Set(last, true);
+	    const auto &surface = *segment.tolerance.surface;
+	    const double lipschitz = winding_chart_lipschitz(surface, bounds);
+	    const double model_budget = BOOLEAN_PAIRED_GRAPH_ROUNDOFF *
+		boolean_coordinate_roundoff_tolerance(surface.BoundingBox());
+	    if (!(lipschitz > 0.0) || !std::isfinite(lipschitz) || !(model_budget > 0.0))
+		return false;
+	    budget = std::min(budget, model_budget / lipschitz);
+	}
+	std::unique_ptr<ON_Curve> adjusted(curve->DuplicateCurve());
+	ON_NurbsCurve a, b;
+	if (!adjusted || !adjusted->SetStartPoint(first) || !adjusted->SetEndPoint(last) ||
+	    adjusted->Domain() != curve->Domain() || curve->GetNurbForm(a) != 1 ||
+	    adjusted->GetNurbForm(b) != 1 || !coincident_nurbs_range(a, b, a.Domain(), budget))
+	    return false;
+	curve.swap(adjusted);
+	segment.junction_curve.reset(curve->DuplicateCurve());
+	if (!segment.junction_curve)
+	    return false;
+	segment.from.pt = ON_2dPoint(first);
+	segment.to.pt = ON_2dPoint(last);
+    }
+    return true;
+}
+
+
+// Cell labels must satisfy every directed boundary at once. A contact
+// not represented in this graph leaves the existing failure unresolved.
+static bool
+select_arrangement_winding_cells(BooleanArrangement &output,
+    const ON_SimpleArray<ON_Curve *> &first_loop,
+    const ON_SimpleArray<ON_Curve *> &second_loop,
+    const BooleanLoopTolerance &tolerance, op_type operation)
+{
+    BooleanArrangement arrangement(output);
+    const auto reject = [&](const char *why) {
+	if (DebugPlot::current)
+	    bu_log("winding cells rejected: %s, edges %zu, face %d peer %d.\n",
+		why, arrangement.edges.size(), boolean_failure_face_index,
+		boolean_failure_peer_face_index);
+	return false;
+    };
+    const size_t unset = BooleanArrangement::UNSET_EDGE;
+    const size_t count = arrangement.edges.size();
+    if (!count)
+	return reject("empty");
+    std::vector<std::unique_ptr<ON_Curve> > curves;
+    ON_BoundingBox bounds;
+    for (const auto &edge : arrangement.edges) {
+	std::unique_ptr<ON_Curve> curve(edge.segment.Curve());
+	if (!curve || edge.segment.reversed ||
+	    !curve->GetBoundingBox(bounds, bounds.IsValid()))
+	    return reject("curve");
+	curves.push_back(std::move(curve));
+    }
+    const auto log_edge = [&](const char *event, size_t index) {
+	if (!DebugPlot::current)
+	    return;
+	const auto &segment = arrangement.edges[index].segment;
+	const auto &curve = *curves[index];
+	const auto *origin = BooleanSectionData::Get(curve);
+	const auto first = curve.PointAtStart(), last = curve.PointAtEnd();
+	const int trim = origin && origin->source ? origin->source->m_trim_index : -1;
+	const auto *edge = origin && origin->source ? origin->source->Edge() : nullptr;
+	bu_log("winding %s edge %zu source %d curve %d nodes %zu->%zu %s "
+	    "domain %.17g->%.17g endpoints (%.17g,%.17g)->(%.17g,%.17g) "
+	    "origin trim %d edge %d section %d span %.17g->%.17g.\n",
+	    event, index, segment.from.source_loop, segment.from.loop_index,
+	    segment.from.node_id, segment.to.node_id, curve.ClassId()->ClassName(),
+	    curve.Domain().Min(), curve.Domain().Max(), first.x, first.y, last.x, last.y,
+	    trim, edge ? edge->m_edge_index : -1, origin ? origin->index : -1,
+	    origin ? origin->span[0] : 0.0, origin ? origin->span[1] : 0.0);
+    };
+    const double scale = std::max({1.0, bounds.m_min.MaximumCoordinate(),
+	bounds.m_max.MaximumCoordinate()});
+    const double roundoff = boolean_uv_roundoff(scale, tolerance.point);
+    const double model_roundoff = tolerance.surface ?
+	boolean_coordinate_roundoff_tolerance(tolerance.surface->BoundingBox()) : roundoff;
+    const auto same_model_point = [&](const ON_3dPoint &first, const ON_3dPoint &second) {
+	const auto a = tolerance.surface ? boolean_surface_point_at(tolerance.surface, first) : first;
+	const auto b = tolerance.surface ? boolean_surface_point_at(tolerance.surface, second) : second;
+	return a.IsValid() && b.IsValid() &&
+	    a.DistanceTo(b) <= BOOLEAN_PAIRED_GRAPH_ROUNDOFF * model_roundoff;
+    };
+    for (const auto *loop : {&first_loop, &second_loop}) {
+	for (int i = 0; i < loop->Count(); ++i) {
+	    const ON_Curve *curve = (*loop)[i];
+	    const ON_Curve *next = (*loop)[(i + 1) % loop->Count()];
+	    if (!curve || !next || !curve->IsValid())
+		return reject("invalid source contour");
+	    const double gap = curve->PointAtEnd().DistanceTo(next->PointAtStart());
+	    if (gap > BOOLEAN_PAIRED_GRAPH_ROUNDOFF * roundoff ||
+		!same_model_point(curve->PointAtEnd(), next->PointAtStart())) {
+		if (DebugPlot::current)
+		    bu_log("winding source gap at curve %d: UV %.17g, precision %.17g.\n",
+			i, gap, roundoff);
+		return reject("open source contour");
+	    }
+	}
+    }
+    std::map<size_t, ON_3dPoint> points;
+    for (size_t i = 0; i < count; ++i) {
+	for (int end : {0, 1}) {
+	    const size_t node = end ? arrangement.edges[i].segment.to.node_id :
+		arrangement.edges[i].segment.from.node_id;
+	    const ON_3dPoint point = end ? curves[i]->PointAtEnd() : curves[i]->PointAtStart();
+	    if (node == CurvePoint::UNSET_NODE || !point.IsValid())
+		return reject("node");
+	    auto found = points.emplace(node, point);
+	    if (point.DistanceTo(found.first->second) > BOOLEAN_PAIRED_GRAPH_ROUNDOFF * roundoff ||
+		!same_model_point(point, found.first->second)) {
+		if (DebugPlot::current) {
+		    bu_log("winding junction node %zu edge %zu endpoint %d: "
+			"gap %.17g, precision %.17g.\n", node, i, end,
+			point.DistanceTo(found.first->second), roundoff);
+		    log_edge("junction", i);
+		}
+		return reject("junction spread");
+	    }
+	}
+    }
+    if (!normalize_winding_lines(curves, arrangement, points, roundoff))
+	return reject("line normalization");
+    struct Arc {
+	size_t edge;
+	int delta[2] = {0, 0};
+    };
+    std::vector<Arc> arcs;
+    std::map<size_t, size_t> groups;
+    for (size_t i = 0; i < count; ++i) {
+	const auto &edge = arrangement.edges[i];
+	const int source = edge.segment.from.source_loop - 1;
+	if (source < 0 || source > 1)
+	    return reject("source");
+	size_t arc = unset;
+	int direction = 1;
+	if (edge.coincident_group != unset) {
+	    auto found = groups.find(edge.coincident_group);
+	    if (found != groups.end()) {
+		arc = found->second;
+		const auto &owner = arrangement.edges[arcs[arc].edge].segment;
+		if (owner.from.node_id == edge.segment.from.node_id &&
+		    owner.to.node_id == edge.segment.to.node_id)
+		    direction = 1;
+		else if (owner.from.node_id == edge.segment.to.node_id &&
+		    owner.to.node_id == edge.segment.from.node_id)
+		    direction = -1;
+		else
+		    return reject("group endpoints");
+		double limit = BOOLEAN_PAIRED_GRAPH_ROUNDOFF * roundoff;
+		if (tolerance.surface) {
+		    ON_BoundingBox pair_bounds(curves[arcs[arc].edge]->BoundingBox());
+		    pair_bounds.Union(curves[i]->BoundingBox());
+		    const double lipschitz = winding_chart_lipschitz(*tolerance.surface, pair_bounds);
+		    if (!(lipschitz > 0.0) || !std::isfinite(lipschitz))
+			return reject("group surface metric");
+		    limit = std::min(limit, BOOLEAN_PAIRED_GRAPH_ROUNDOFF * model_roundoff / lipschitz);
+		}
+		if (!ON_CurvesAreEquivalent(curves[arcs[arc].edge].get(), curves[i].get(),
+		    limit, direction < 0))
+		    return reject("group locus");
+	    }
+	}
+	if (arc == unset) {
+	    arc = arcs.size();
+	    arcs.push_back({i});
+	    if (edge.coincident_group != unset)
+		groups[edge.coincident_group] = arc;
+	}
+	arcs[arc].delta[source] += direction;
+    }
+    // Recheck every potentially meeting atomic arc at the graph's own
+    // precision. A contact omitted by the coarse CCI cannot be hidden
+    // inside a cell and still permit a certified winding label.
+    if (arcs.size() > static_cast<size_t>(std::numeric_limits<int>::max()))
+	return reject("too many arcs for spatial index");
+    std::vector<ON_BoundingBox> boxes;
+    ON_RTree tree(static_cast<int>(arcs.size()));
+    for (const auto &arc : arcs) {
+	const auto box = curves[arc.edge]->BoundingBox();
+	if (!box.IsValid() || !tree.Insert(box.m_min, box.m_max, static_cast<int>(boxes.size())))
+	    return reject("arc bounds index");
+	boxes.push_back(box);
+    }
+    for (size_t i = 0; i < arcs.size(); ++i) {
+	const ON_3dVector padding(BOOLEAN_PAIRED_GRAPH_ROUNDOFF*roundoff, BOOLEAN_PAIRED_GRAPH_ROUNDOFF*roundoff, BOOLEAN_PAIRED_GRAPH_ROUNDOFF*roundoff);
+	const ON_3dPoint lower = boxes[i].m_min - padding, upper = boxes[i].m_max + padding;
+	ON_SimpleArray<int> candidates;
+	tree.Search(lower, upper, candidates);
+	if (candidates.Count() > 1) std::sort(candidates.Array(), candidates.Array() + candidates.Count());
+	for (int candidate = 0; candidate < candidates.Count(); ++candidate) {
+	    const size_t j = static_cast<size_t>(candidates[candidate]);
+	    if (j <= i || boxes[i].MinimumDistanceTo(boxes[j]) > BOOLEAN_PAIRED_GRAPH_ROUNDOFF * roundoff) continue;
+	    const auto &a = arrangement.edges[arcs[i].edge].segment;
+	    const auto &b = arrangement.edges[arcs[j].edge].segment;
+	    ON_SimpleArray<ON_X_EVENT> events;
+	    intersect_boolean_curves(curves[arcs[i].edge].get(), curves[arcs[j].edge].get(),
+		events, roundoff, BooleanEndpointMode::Project);
+	    for (int event = 0; event < events.Count(); ++event) {
+		const auto &hit = events[event];
+		if (hit.m_type != ON_X_EVENT::ccx_point) {
+		    if (DebugPlot::current) {
+			log_edge("overlap", arcs[i].edge);
+			log_edge("overlap", arcs[j].edge);
+		    }
+		    return reject("unrepresented overlap");
+		}
+		bool represented = false;
+		for (size_t node_a : {a.from.node_id, a.to.node_id})
+		    for (size_t node_b : {b.from.node_id, b.to.node_id})
+			if (node_a == node_b &&
+			    points[node_a].DistanceTo(hit.m_A[0]) <= BOOLEAN_PAIRED_GRAPH_ROUNDOFF * roundoff &&
+			    points[node_b].DistanceTo(hit.m_B[0]) <= BOOLEAN_PAIRED_GRAPH_ROUNDOFF * roundoff)
+			    represented = true;
+		if (!represented) {
+		    if (DebugPlot::current) {
+			bu_log("winding unrepresented point at precision %.17g: "
+			    "(%.17g,%.17g)/(%.17g,%.17g), parameters %.17g/%.17g.\n",
+			    roundoff, hit.m_A[0].x, hit.m_A[0].y, hit.m_B[0].x,
+			    hit.m_B[0].y, hit.m_a[0], hit.m_b[0]);
+			log_edge("crossing", arcs[i].edge);
+			log_edge("crossing", arcs[j].edge);
+		    }
+		    return reject("unrepresented crossing");
+		}
+	    }
+	}
+    }
+    struct HalfEdge {
+	size_t next, cell;
+	ON_2dVector tangent;
+    };
+    std::vector<HalfEdge> halves;
+    std::map<size_t, std::vector<size_t> > outgoing;
+    for (size_t i = 0; i < arcs.size(); ++i) {
+	const size_t edge = arcs[i].edge;
+	const auto &segment = arrangement.edges[edge].segment;
+	if (segment.from.node_id == segment.to.node_id)
+	    return reject("self edge");
+	const auto &curve = *curves[edge];
+	ON_3dVector a = curve.TangentAt(curve.Domain().Min());
+	ON_3dVector b = -curve.TangentAt(curve.Domain().Max());
+	if (ON_LineCurve::Cast(&curve) || (curve.Degree() == 1 && curve.SpanCount() == 1)) {
+	    a = curve.PointAtEnd() - curve.PointAtStart();
+	    b = -a;
+	}
+	const auto first = a, last = b;
+	if (!a.Unitize() || !b.Unitize())
+	    return reject("tangent");
+	const size_t h = halves.size();
+	halves.push_back({unset, unset,
+	    ON_2dVector(first.x, first.y)});
+	halves.push_back({unset, unset,
+	    ON_2dVector(last.x, last.y)});
+	outgoing[segment.from.node_id].push_back(h);
+	outgoing[segment.to.node_id].push_back(h + 1);
+    }
+    for (auto &node : outgoing) {
+	auto &rays = node.second;
+	const auto upper = [](const ON_2dVector &v) {
+	    return v.y > 0.0 || (ZERO(v.y) && v.x >= 0.0);
+	};
+	const auto orient = [](const ON_2dVector &a, const ON_2dVector &b) {
+	    const point2d_t origin = {0.0, 0.0}, first = {a.x, a.y}, second = {b.x, b.y};
+	    return bg_orient2d(origin, first, second);
+	};
+	std::sort(rays.begin(), rays.end(), [&](size_t a, size_t b) {
+	    const auto &first = halves[a].tangent, &second = halves[b].tangent;
+	    if (upper(first) != upper(second)) return upper(first);
+	    return orient(first, second) > 0;
+	});
+	int balance[2] = {0, 0};
+	for (size_t i = 0; i < rays.size(); ++i) {
+	    const size_t h = rays[i];
+	    const size_t previous = rays[(i + rays.size() - 1) % rays.size()];
+	    const auto &a = halves[h].tangent;
+	    const auto &b = halves[previous].tangent;
+	    if (a * b > 0.0 && orient(a, b) == 0) {
+		if (DebugPlot::current) {
+		    bu_log("winding tangent order at node %zu, half edges %zu/%zu.\n",
+			node.first, h, previous);
+		    log_edge("tangent", arcs[h/2].edge);
+		    log_edge("tangent", arcs[previous/2].edge);
+		}
+		return reject("tangent order");
+	    }
+	    halves[h ^ 1].next = previous;
+	    for (int source : {0, 1})
+		balance[source] += (h % 2 ? -1 : 1) * arcs[h / 2].delta[source];
+	}
+	if (balance[0] || balance[1])
+	    return reject("source flow");
+    }
+    struct Cell {
+	std::vector<size_t> boundary;
+	int winding[2] = {0, 0};
+	int direction = 0;
+	bool labelled = false;
+    };
+    std::vector<Cell> cells;
+    for (size_t first = 0; first < halves.size(); ++first) {
+	if (halves[first].cell != unset)
+	    continue;
+	const size_t cell = cells.size();
+	cells.emplace_back();
+	size_t h = first;
+	do {
+	    if (h >= halves.size() || halves[h].cell != unset)
+		return reject("cell walk");
+	    halves[h].cell = cell;
+	    cells.back().boundary.push_back(h);
+	    h = halves[h].next;
+	} while (h != first);
+	std::vector<std::unique_ptr<ON_Curve> > boundary;
+	for (size_t half : cells.back().boundary) {
+	    std::unique_ptr<ON_Curve> curve(curves[arcs[half / 2].edge]->DuplicateCurve());
+	    if (!curve || (half % 2 && !curve->Reverse()))
+		return reject("cell curve");
+	    boundary.push_back(std::move(curve));
+	}
+	cells.back().direction = boolean_loop_direction(static_cast<int>(boundary.size()),
+	    [&](int i) { return boundary[i].get(); });
+	if (!cells.back().direction)
+	    return reject("cell area");
+    }
+    // A separate connected component has its own unbounded face.
+    // Its constant winding contribution from the other operand is
+    // determined at a boundary point, never by stepping beside it.
+    struct Component {
+        size_t exterior;
+        int source_mask;
+    };
+    std::vector<size_t> component_ids(cells.size(), unset);
+    std::vector<Component> components;
+    for (size_t start = 0; start < cells.size(); ++start) {
+	if (component_ids[start] != unset)
+	    continue;
+	size_t exterior = unset;
+	int mask = 0;
+	std::vector<size_t> queue(1, start);
+	const size_t component = components.size();
+	component_ids[start] = component;
+	for (size_t q = 0; q < queue.size(); ++q) {
+	    const size_t c = queue[q];
+	    if (cells[c].direction < 0) {
+		if (exterior != unset)
+		    return reject("multiple exteriors");
+		exterior = c;
+	    }
+	    for (size_t half : cells[c].boundary) {
+		const auto &arc = arcs[half / 2];
+		for (int source : {0, 1})
+		    if (arc.delta[source]) mask |= 1 << source;
+		const size_t other = halves[half ^ 1].cell;
+		if (component_ids[other] == unset) {
+		    component_ids[other] = component;
+		    queue.push_back(other);
+		}
+	    }
+	}
+	if (exterior == unset)
+	    return reject("exterior");
+	components.push_back({exterior, mask});
+    }
+    int source_components[2] = {0, 0};
+    for (const auto &component : components)
+	for (int source : {0, 1})
+	    if (component.source_mask & (1 << source))
+		++source_components[source];
+    if (source_components[0] != 1 || source_components[1] != 1)
+	return reject("disconnected source");
+    for (const auto &component : components) {
+	const size_t seed = component.exterior;
+	if (component.source_mask != 3) {
+	    const int source = component.source_mask == 1 ? 1 : 0;
+	    const auto &peer = source ? second_loop : first_loop;
+	    const size_t half = cells[seed].boundary.front();
+	    const ON_3dPoint point = curves[arcs[half / 2].edge]->PointAtStart();
+	    bool inside;
+	    if (!BooleanLoopParity::classify(peer, point, roundoff, inside))
+		return reject("component containment");
+	    cells[seed].winding[source] = inside ? boolean_loop_direction(peer) : 0;
+	}
+	cells[seed].labelled = true;
+	std::vector<size_t> queue(1, seed);
+	for (size_t q = 0; q < queue.size(); ++q) {
+	    const size_t c = queue[q];
+	    for (size_t half : cells[c].boundary) {
+		const size_t other = halves[half ^ 1].cell;
+		int winding[2];
+		for (int source : {0, 1}) {
+		    winding[source] = cells[c].winding[source] -
+			(half % 2 ? -1 : 1) * arcs[half / 2].delta[source];
+		    if (cells[other].labelled && cells[other].winding[source] != winding[source])
+			return reject("inconsistent winding");
+		}
+		if (!cells[other].labelled) {
+		    for (int source : {0, 1}) cells[other].winding[source] = winding[source];
+		    cells[other].labelled = true;
+		    queue.push_back(other);
+		}
+	    }
+	}
+    }
+    const auto contains = [&](size_t cell) {
+	return boolean_result_contains(operation, cells[cell].winding[0] != 0,
+	    cells[cell].winding[1] != 0);
+    };
+    std::vector<bool> selected(halves.size(), false);
+    for (size_t h = 0; h < halves.size(); ++h)
+	selected[h] = contains(halves[h].cell) && !contains(halves[h ^ 1].cell);
+    std::vector<size_t> next(halves.size(), unset);
+    for (size_t h = 0; h < halves.size(); ++h) {
+	if (!selected[h]) continue;
+	size_t k = halves[h].next;
+	size_t steps = 0;
+	while (!selected[k]) {
+	    if (!contains(halves[k ^ 1].cell) || ++steps > halves.size())
+		return reject("result walk");
+	    k = halves[k ^ 1].next;
+	}
+	next[h] = k;
+    }
+    for (auto &edge : arrangement.edges) {
+	edge.selected = false;
+	edge.next_edge = unset;
+	edge.selection_basis = BooleanArrangement::Edge::NOT_SELECTED;
+	edge.selection_reason = "cell interior";
+    }
+    for (size_t h = 0; h < halves.size(); ++h) {
+	if (!selected[h]) continue;
+	auto &edge = arrangement.edges[arcs[h / 2].edge];
+	if (h % 2) edge.segment.Reverse();
+	edge.selected = true;
+	edge.next_edge = arcs[next[h] / 2].edge;
+	edge.selection_basis = BooleanArrangement::Edge::CERTIFIED_BOUNDARY_CELL;
+	edge.selection_reason = "directed cell winding";
+    }
+    if (DebugPlot::current)
+	bu_log("winding cells accepted: edges %zu, cells %zu, face %d peer %d.\n",
+	    count, cells.size(), boolean_failure_face_index, boolean_failure_peer_face_index);
+    output = std::move(arrangement);
+    return true;
 }
 
 
@@ -17852,9 +18380,20 @@ loop_boolean_impl(
     const ON_SimpleArray<ON_Curve *> &l2,
     op_type op,
     const BooleanLoopTolerance &tolerance,
-    bool recover_missing_boundary_endpoints, const ON_Curve *chain)
+    bool recover_missing_boundary_endpoints, const ON_Curve *chain);
+
+
+static LoopBooleanResult
+loop_boolean_attempt(
+    const ON_SimpleArray<ON_Curve *> &l1,
+    const ON_SimpleArray<ON_Curve *> &l2,
+    op_type op,
+    const BooleanLoopTolerance &tolerance,
+    bool recover_missing_boundary_endpoints, const ON_Curve *chain,
+    bool winding_only, bool &certified)
 {
     LoopBooleanResult out;
+    certified = false;
 
     if (DEBUG_BREP_BOOLEAN) {
 	bu_log("loop_boolean: operation %d, loop sizes %d/%d, point tolerance "
@@ -17900,7 +18439,7 @@ loop_boolean_impl(
 	return out;
     }
 
-    if (recover_missing_boundary_endpoints && op == BOOLEAN_INTERSECT) {
+    if (!winding_only && recover_missing_boundary_endpoints && op == BOOLEAN_INTERSECT) {
 	for (auto *loop : {&loop1, &loop2}) {
 	    cancel_partial_trim_returns(*loop, tolerance);
 	    clip_inverted_tip(*loop, tolerance);
@@ -18058,7 +18597,7 @@ loop_boolean_impl(
     loop1_segments = make_segments(loop1_points, loop1, loop2, omitted, tolerance);
     loop2_segments = make_segments(loop2_points, loop2, loop1, omitted, tolerance);
     const char *retraced_loop = nullptr;
-    if (op == BOOLEAN_INTERSECT) {
+    if (!winding_only && op == BOOLEAN_INTERSECT) {
 	if (arrangement_loop_retraces(loop1_segments, recover_missing_boundary_endpoints))
 	    retraced_loop = "retraced_first";
 	else if (arrangement_loop_retraces(loop2_segments, recover_missing_boundary_endpoints))
@@ -18084,104 +18623,111 @@ loop_boolean_impl(
 	trace(retraced_loop);
 	return out;
     }
-    arrangement.BuildCoincidentEdgeGroups(overlap_spans);
-    select_arrangement_edges(arrangement, loop1, loop2, overlap_spans, op);
-    resolve_ambiguous_sampled_boundary_conflicts(arrangement, loop1, loop2,
-	tolerance, op, recover_missing_boundary_endpoints, overlap_spans);
-    if (recover_missing_boundary_endpoints && op == BOOLEAN_INTERSECT)
-	discard_retraced_intersection_paths(arrangement);
-    if (certify_single_edge_affine_intersection_sliver(arrangement, op)) {
-	trace("sliver");
+    arrangement.BuildCoincidentEdgeGroups(overlap_spans, winding_only);
+    const bool winding_cells = winding_only && select_arrangement_winding_cells(arrangement, loop1, loop2, tolerance, op);
+    if (winding_only && !winding_cells) {
+	trace("winding_rejected");
 	return out;
     }
-	if (DEBUG_BREP_BOOLEAN) {
-	    for (size_t edge_index = 0; edge_index < arrangement.edges.size();
-		 edge_index++)
-	    {
-		const BooleanArrangement::Edge &edge = arrangement.edges[edge_index];
-		std::unique_ptr<ON_Curve> curve;
-		try {
-		    curve.reset(edge.segment.Curve());
-		} catch (InvalidInterval &) {
-		    curve.reset();
+    if (!winding_cells) {
+	select_arrangement_edges(arrangement, loop1, loop2, overlap_spans, op);
+	resolve_ambiguous_sampled_boundary_conflicts(arrangement, loop1, loop2,
+	    tolerance, op, recover_missing_boundary_endpoints, overlap_spans);
+	if (!winding_only && recover_missing_boundary_endpoints && op == BOOLEAN_INTERSECT)
+	    discard_retraced_intersection_paths(arrangement);
+	if (certify_single_edge_affine_intersection_sliver(arrangement, op)) {
+	    trace("sliver");
+	    return out;
+	}
+	    if (DEBUG_BREP_BOOLEAN) {
+		for (size_t edge_index = 0; edge_index < arrangement.edges.size();
+		     edge_index++)
+		{
+		    const BooleanArrangement::Edge &edge = arrangement.edges[edge_index];
+		    std::unique_ptr<ON_Curve> curve;
+		    try {
+			curve.reset(edge.segment.Curve());
+		    } catch (InvalidInterval &) {
+			curve.reset();
+		    }
+		    const ON_3dPoint midpoint = curve ?
+			curve->PointAt(curve->Domain().Mid()) : ON_3dPoint::UnsetPoint;
+		    ON_3dPoint model_midpoint = midpoint;
+		    if (midpoint.IsValid() && edge.segment.tolerance.surface != NULL)
+			model_midpoint = edge.segment.tolerance.surface->PointAt(
+			    midpoint.x, midpoint.y);
+		    bu_log("loop_boolean: edge %zu %s, source %d curve %d, node %zu "
+			"-> %zu, parameter %.17g -> %.17g, location %d, group %zu, "
+			"midpoint (%.17g, %.17g), model midpoint (%.17g, %.17g, "
+			"%.17g), reason %s.\n", edge_index,
+			edge.selected ? "selected" : "not selected",
+			edge.segment.from.source_loop, edge.segment.from.loop_index,
+			edge.segment.from.node_id, edge.segment.to.node_id,
+			edge.segment.from.curve_t, edge.segment.to.curve_t,
+			static_cast<int>(edge.segment.location), edge.coincident_group,
+			midpoint.x, midpoint.y, model_midpoint.x, model_midpoint.y,
+			model_midpoint.z, edge.selection_reason);
 		}
-		const ON_3dPoint midpoint = curve ?
-		    curve->PointAt(curve->Domain().Mid()) : ON_3dPoint::UnsetPoint;
-		ON_3dPoint model_midpoint = midpoint;
-		if (midpoint.IsValid() && edge.segment.tolerance.surface != NULL)
-		    model_midpoint = edge.segment.tolerance.surface->PointAt(
-			midpoint.x, midpoint.y);
-		bu_log("loop_boolean: edge %zu %s, source %d curve %d, node %zu "
-		    "-> %zu, parameter %.17g -> %.17g, location %d, group %zu, "
-		    "midpoint (%.17g, %.17g), model midpoint (%.17g, %.17g, "
-		    "%.17g), reason %s.\n", edge_index,
-		    edge.selected ? "selected" : "not selected",
-		    edge.segment.from.source_loop, edge.segment.from.loop_index,
-		    edge.segment.from.node_id, edge.segment.to.node_id,
-		    edge.segment.from.curve_t, edge.segment.to.curve_t,
-		    static_cast<int>(edge.segment.location), edge.coincident_group,
-		    midpoint.x, midpoint.y, model_midpoint.x, model_midpoint.y,
-		    model_midpoint.z, edge.selection_reason);
+	    }
+	    int unbalanced_edge = -1;
+	    int unbalanced_balance = 0;
+	    bool folded_return;
+	    if (!balance_arrangement_edge_orientations(arrangement,
+		    recover_missing_boundary_endpoints, &unbalanced_edge,
+		    &unbalanced_balance, folded_return))
+	    {
+		if (!recover_missing_boundary_endpoints) {
+		    trace("retry");
+		    return loop_boolean_impl(l1, l2, op, tolerance, true, chain);
+		}
+		// Near tangency a short apparent overlap can be the only
+		// selected edge. Prove the whole difference is empty before
+		// accepting a result without a closed boundary.
+		if (op == BOOLEAN_DIFF && boolean_loop_covered_by_polygon(loop1, loop2, tolerance.point)) {
+		    trace("covered");
+		    return out;
+		}
+		trace("unbalanced");
+		enum brep_boolean_failure_reason reason =
+		    BREP_BOOLEAN_FAILURE_REASON_ARRANGEMENT_UNBALANCED;
+		if (unbalanced_balance < 0) {
+		    reason = BREP_BOOLEAN_FAILURE_REASON_ARRANGEMENT_EXCESS_INCOMING;
+		} else if (unbalanced_balance > 0) {
+		    reason = BREP_BOOLEAN_FAILURE_REASON_ARRANGEMENT_EXCESS_OUTGOING;
+		}
+		record_boolean_failure(BREP_BOOLEAN_FAILURE_STAGE_TRIM_ARRANGEMENT,
+		    reason, -1, -1, unbalanced_edge, -1, tolerance.point);
+		if (folded_return && tolerance.arc > boolean_classification_tolerance)
+		    throw BooleanFoldedReturn("loop_boolean: coincident edges retrace an unbalanced loop.\n");
+		throw GeometryGenerationError(
+		    "loop_boolean: selected arrangement edges are not node-balanced.\n");
+	}
+	trace("balanced");
+	arrangement.BuildEndpointIncidences();
+	bool transitions_built = false;
+	BooleanArrangement closed_path_arrangement(arrangement);
+	const bool retraced = prune_retraced_branches(closed_path_arrangement);
+	if (prune_arrangement_edges_without_closed_material_paths(
+		closed_path_arrangement, loop1, loop2, tolerance, op) || retraced)
+	{
+	    closed_path_arrangement.BuildEndpointIncidences();
+	    if (build_arrangement_transitions(closed_path_arrangement, loop1, loop2,
+		    tolerance, op))
+	    {
+		arrangement = closed_path_arrangement;
+		trace("pruned");
+		transitions_built = true;
 	    }
 	}
-	int unbalanced_edge = -1;
-	int unbalanced_balance = 0;
-	bool folded_return;
-	if (!balance_arrangement_edge_orientations(arrangement,
-		recover_missing_boundary_endpoints, &unbalanced_edge,
-		&unbalanced_balance, folded_return))
+	if (!transitions_built && !build_arrangement_transitions(arrangement,
+		loop1, loop2, tolerance, op))
 	{
-	    if (!recover_missing_boundary_endpoints) {
-		trace("retry");
-		return loop_boolean_impl(l1, l2, op, tolerance, true, chain);
-	    }
-	    // Near tangency a short apparent overlap can be the only
-	    // selected edge. Prove the whole difference is empty before
-	    // accepting a result without a closed boundary.
-	    if (op == BOOLEAN_DIFF && boolean_loop_covered_by_polygon(loop1, loop2, tolerance.point)) {
-		trace("covered");
-		return out;
-	    }
-	    trace("unbalanced");
-	    enum brep_boolean_failure_reason reason =
-		BREP_BOOLEAN_FAILURE_REASON_ARRANGEMENT_UNBALANCED;
-	    if (unbalanced_balance < 0) {
-		reason = BREP_BOOLEAN_FAILURE_REASON_ARRANGEMENT_EXCESS_INCOMING;
-	    } else if (unbalanced_balance > 0) {
-		reason = BREP_BOOLEAN_FAILURE_REASON_ARRANGEMENT_EXCESS_OUTGOING;
-	    }
 	    record_boolean_failure(BREP_BOOLEAN_FAILURE_STAGE_TRIM_ARRANGEMENT,
-		reason, -1, -1, unbalanced_edge, -1, tolerance.point);
-	    if (folded_return && tolerance.arc > boolean_classification_tolerance)
-		throw BooleanFoldedReturn("loop_boolean: coincident edges retrace an unbalanced loop.\n");
+		BREP_BOOLEAN_FAILURE_REASON_ARRANGEMENT_TRANSITION, -1, -1,
+		-1, -1, tolerance.point);
 	    throw GeometryGenerationError(
-		"loop_boolean: selected arrangement edges are not node-balanced.\n");
-    }
-    trace("balanced");
-    arrangement.BuildEndpointIncidences();
-    bool transitions_built = false;
-    BooleanArrangement closed_path_arrangement(arrangement);
-    const bool retraced = prune_retraced_branches(closed_path_arrangement);
-    if (prune_arrangement_edges_without_closed_material_paths(
-	    closed_path_arrangement, loop1, loop2, tolerance, op) || retraced)
-    {
-	closed_path_arrangement.BuildEndpointIncidences();
-	if (build_arrangement_transitions(closed_path_arrangement, loop1, loop2,
-		tolerance, op))
-	{
-	    arrangement = closed_path_arrangement;
-	    trace("pruned");
-	    transitions_built = true;
+		"loop_boolean: unable to build result transitions.\n");
 	}
-    }
-    if (!transitions_built && !build_arrangement_transitions(arrangement,
-	    loop1, loop2, tolerance, op))
-    {
-	record_boolean_failure(BREP_BOOLEAN_FAILURE_STAGE_TRIM_ARRANGEMENT,
-	    BREP_BOOLEAN_FAILURE_REASON_ARRANGEMENT_TRANSITION, -1, -1,
-	    -1, -1, tolerance.point);
-	throw GeometryGenerationError(
-	    "loop_boolean: unable to build result transitions.\n");
     }
     // build result
     std::list<ON_SimpleArray<ON_Curve *> > new_loops;
@@ -18203,10 +18749,65 @@ loop_boolean_impl(
     }
 
     out = make_result_from_loops(new_loops);
+    certified = winding_cells;
 
     return out;
 }
 
+
+static LoopBooleanResult
+loop_boolean_impl(
+    const ON_SimpleArray<ON_Curve *> &l1,
+    const ON_SimpleArray<ON_Curve *> &l2,
+    op_type op,
+    const BooleanLoopTolerance &tolerance,
+    bool recover_missing_boundary_endpoints, const ON_Curve *chain)
+{
+    brep_boolean_failure_info before = BREP_BOOLEAN_FAILURE_INFO_INIT;
+    if (boolean_failure_info)
+	before = *boolean_failure_info;
+    std::exception_ptr error;
+    brep_boolean_failure_info diagnostic = before;
+    try {
+	bool certified = false;
+	return loop_boolean_attempt(l1, l2, op, tolerance,
+	    recover_missing_boundary_endpoints, chain, false, certified);
+    } catch (const GeometryGenerationError &) {
+	error = std::current_exception();
+	if (boolean_failure_info) {
+	    diagnostic = *boolean_failure_info;
+	    *boolean_failure_info = before;
+	}
+    }
+    BooleanLoopTolerance precise(tolerance);
+    ON_BoundingBox bounds;
+    for (const auto *loop : {&l1, &l2})
+	for (int i = 0; i < loop->Count(); ++i)
+	    if ((*loop)[i]) (*loop)[i]->GetBoundingBox(bounds, bounds.IsValid());
+    if (bounds.IsValid()) {
+	const double scale = std::max({1.0, bounds.m_min.MaximumCoordinate(),
+	    bounds.m_max.MaximumCoordinate()});
+	precise.point = boolean_uv_roundoff(scale, precise.point);
+	precise.curve_parameter = std::min(precise.curve_parameter, BOOLEAN_SPAN_ROUNDOFF);
+	const ON_BoundingBox model = precise.surface ? precise.surface->BoundingBox() : bounds;
+	precise.arc = std::min(precise.arc, boolean_coordinate_roundoff_tolerance(model));
+	bool certified = false;
+        // These geometry failures decline the trial and retain the original
+        // diagnosis. Work-budget exhaustion and internal errors propagate.
+	try {
+	    LoopBooleanResult trial = loop_boolean_attempt(l1, l2, op, precise,
+		false, chain, true, certified);
+	    if (certified)
+		return trial;
+	} catch (const InvalidGeometry &) {
+	} catch (const InvalidInterval &) {
+	} catch (const GeometryGenerationError &) {
+	}
+    }
+    if (boolean_failure_info)
+	*boolean_failure_info = diagnostic;
+    std::rethrow_exception(error);
+}
 
 LoopBooleanResult
 loop_boolean(
@@ -27102,6 +27703,7 @@ discard_retraced_intersection_paths(BooleanArrangement &arrangement)
 		arrangement_node_allows_coalescing(arrangement, chain.to.node_id)) {
 	    const Edge &next = edges[end];
 	    if (!next.selected || next.selection_basis != Edge::COINCIDENT_GROUP ||
+		chain.junction_curve || next.segment.junction_curve ||
 		!arrangement_segments_can_coalesce(chain, next.segment))
 		break;
 	    chain.to = next.segment.to;
@@ -27258,7 +27860,8 @@ construct_loops_from_arrangement(BooleanArrangement &arrangement,
 		    ++degree_blocked_coalesces;
 		    break;
 		}
-		if (!arrangement_segments_can_coalesce(segment,
+		if (segment.junction_curve || arrangement.edges[loop_edges[last_offset + 1]].segment.junction_curve ||
+		    !arrangement_segments_can_coalesce(segment,
 			arrangement.edges[loop_edges[last_offset + 1]].segment))
 		{
 		    ++provenance_blocked_coalesces;
