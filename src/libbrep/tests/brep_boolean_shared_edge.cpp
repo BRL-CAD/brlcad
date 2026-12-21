@@ -1423,6 +1423,56 @@ check_section_speed()
 
 
 static int
+check_subresolution_line_intervals()
+{
+    // A failed short-line extraction must not leave two graph nodes
+    // disconnected.  The spline form retains the same line and parameter.
+    const double length = ON_ZERO_TOLERANCE / 8.0;
+    const double origin = 639.0;
+    const double roundoff = 4.0 * ON_EPSILON * (origin + 1.0);
+    // The same short UV span can resolve above the model tolerance.
+    ON_PlaneSurface plane(ON_xy_plane);
+    const double scale = 16.0 * INTERSECTION_TOL / length;
+    if (!plane.SetExtents(0, ON_Interval(0.0, scale), true) ||
+	!plane.SetDomain(0, origin, origin + 1.0))
+	return 1;
+    const ON_Interval domains[] = {
+	ON_Interval(0.0, 1.0), ON_Interval(-0.02, 0.0), ON_Interval(-7.5, 2.5)
+    };
+    for (int dimension : {2, 3}) {
+	for (const auto &domain : domains) {
+	    ON_LineCurve line(ON_3dPoint(origin, 0.0, 0.0), ON_3dPoint(origin + 1.0, 0.0, 0.0));
+	    if (!line.ChangeDimension(dimension) || !line.SetDomain(domain.Min(), domain.Max()))
+		return 1;
+	    for (double start : {0.0, 0.5, 1.0 - length}) {
+		const ON_Interval span(domain.ParameterAt(start), domain.ParameterAt(start + length));
+		const auto check = [&](const ON_Surface *surface) {
+		    std::unique_ptr<ON_Curve> part(boolean_arrangement_interval(&line, span, surface,
+			INTERSECTION_TOL));
+		    if (!part || !part->IsValid() || part->Domain() != span || part->Dimension() != dimension ||
+			part->PointAtStart().DistanceTo(part->PointAtEnd()) <= roundoff)
+			return false;
+		    for (double t : {span.Min(), span.Mid(), span.Max()}) {
+			if (part->PointAt(t).DistanceTo(line.PointAt(t)) > roundoff)
+			    return false;
+		    }
+		    return true;
+		};
+		try {
+		    if (!check(nullptr) || (dimension == 2 && !check(&plane)))
+			return 1;
+		} catch (const InvalidInterval &error) {
+		    bu_log("Unable to retain a short graph interval: %s", error.what());
+		    return 1;
+		}
+	    }
+	}
+    }
+    return 0;
+}
+
+
+static int
 check_short_section_intervals()
 {
     // The model curve and its pullbacks can all have a resolved end
@@ -3048,6 +3098,7 @@ main(int, char *argv[])
     failures += check_synchronized_lines();
     failures += check_extended_support();
     failures += check_section_speed();
+    failures += check_subresolution_line_intervals();
     failures += check_short_section_intervals();
     failures += check_section_overlap_end();
     failures += check_rim_hit();

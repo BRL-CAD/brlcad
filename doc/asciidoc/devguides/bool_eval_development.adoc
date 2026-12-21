@@ -996,6 +996,12 @@ Splitting near an end knot can snap the longer retained piece across a short end
 Compare both retained domains with the parameters registered at the arrangement nodes.
 For straight and NURBS trims, the arrangement preserves the requested domain when the intervening end piece resolves on the surface at the active model-space arc tolerance.
 
+A `curve extraction failed between distinct nodes` row is not evidence that the nodes can be collapsed.
+Trimming an `ON_LineCurve` can reject a short interval whose endpoints remain distinct.
+The arrangement retries that extraction using the line's parameter-preserving degree-one NURBS form, including when a short UV span resolves on a scaled surface.
+This retains the connection so the existing whole-span and node-cluster checks can either collapse it explicitly or keep it in the graph.
+The fallback must preserve the requested domain; it does not change the intersection or collapse tolerances.
+
 An isolated proper curve/line crossing separates adjacent clipping intervals even when an exterior interval lies entirely within the boundary's proximity band.
 The clipper retains that crossing with the loop that supplied it.
 It then tries native control-bound parity at three interior witnesses before admitting an interval as a tolerance contact.

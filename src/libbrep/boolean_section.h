@@ -450,26 +450,44 @@ boolean_arrangement_interval(const ON_Curve *curve, const ON_Interval &span,
     const ON_Surface *surface, double arc_tolerance)
 {
     const ON_Interval domain = curve->Domain();
-    if (span.Min() - domain.Min() <= ON_SQRT_EPSILON ||
-	domain.Max() - span.Max() <= ON_SQRT_EPSILON) {
-	if (surface && span.IsIncreasing() && domain.Includes(span) &&
-	    (ON_NurbsCurve::Cast(curve) || ON_LineCurve::Cast(curve))) {
-	    const auto resolved = [&](double a, double b) {
-		return b > a && b - a < ON_SQRT_EPSILON &&
-		    !boolean_section_parameters_close(*curve, surface, a, b,
-			ON_SQRT_EPSILON, arc_tolerance);
-	    };
-	    const bool preserve = span.Length() < ON_SQRT_EPSILON ?
-		resolved(span.Min(), span.Max()) :
-		resolved(domain.Min(), span.Min()) || resolved(span.Max(), domain.Max());
-	    if (preserve)
-		return boolean_trim_exact_domain(*curve, span);
+
+    try {
+	if (span.Min() - domain.Min() <= ON_SQRT_EPSILON ||
+	    domain.Max() - span.Max() <= ON_SQRT_EPSILON) {
+	    if (surface && span.IsIncreasing() && domain.Includes(span) &&
+		(ON_NurbsCurve::Cast(curve) || ON_LineCurve::Cast(curve))) {
+		const auto resolved = [&](double a, double b) {
+		    return b > a && b - a < ON_SQRT_EPSILON &&
+			!boolean_section_parameters_close(*curve, surface, a, b,
+			    ON_SQRT_EPSILON, arc_tolerance);
+		};
+		const bool preserve = span.Length() < ON_SQRT_EPSILON ?
+		    resolved(span.Min(), span.Max()) :
+		    resolved(domain.Min(), span.Min()) || resolved(span.Max(), domain.Max());
+		if (preserve) {
+		    ON_Curve *part = boolean_trim_exact_domain(*curve, span);
+		    if (part)
+			return part;
+		    throw InvalidInterval("Unable to extract the resolved graph interval.\n");
+		}
+	    }
+	    return boolean_section_interval(curve, span.Min(), span.Max());
 	}
-	return boolean_section_interval(curve, span.Min(), span.Max());
+	// For two interior nodes the first split can create an end knot
+	// beside the second hit even though neither was near a boundary.
+	return boolean_resolved_interval(curve, span, false);
+    } catch (const InvalidInterval &) {
+	// LineCurve trimming rejects spans below its minimum line length.
+	// Keep the same locus and parameter as a degree-one spline so the
+	// graph can retain the connection or explicitly collapse its nodes.
+	if (!ON_LineCurve::Cast(curve) || !span.IsIncreasing() || !domain.Includes(span))
+	    throw;
+	std::unique_ptr<ON_NurbsCurve> line(new ON_NurbsCurve());
+	if (curve->GetNurbForm(*line) != 1 || !line->Trim(span) || !line->IsValid() ||
+	    line->Domain() != span || ZERO(line->PointAtStart().DistanceTo(line->PointAtEnd())))
+	    throw;
+	return line.release();
     }
-    // For two interior nodes the first split can create an end knot
-    // beside the second hit even though neither was near a boundary.
-    return boolean_resolved_interval(curve, span, false);
 }
 
 

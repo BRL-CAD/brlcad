@@ -13,6 +13,7 @@ changes made.  See document footer for additional details.
 --- 202X-XX-XX  Release 7.48.0                                     ---
 ----------------------------------------------------------------------
 
+* retained short straight connections in Boolean loop graphs - Cliff Yapp
 * improved equivalence checks for rational B-Rep curves - Cliff Yapp
 * preserved resolved straight Boolean trims near end knots - Cliff Yapp
 * retained Boolean cap crossings during trim clipping - Cliff Yapp
