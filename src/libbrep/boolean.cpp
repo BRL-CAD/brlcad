@@ -13561,7 +13561,8 @@ public:
 	    COINCIDENT_OVERLAP,
 	    SAMPLED_BOUNDARY,
 	    SAMPLED_NO_TRANSITION,
-	    CERTIFIED_PERIODIC_BOUNDARY
+	    CERTIFIED_PERIODIC_BOUNDARY,
+	    CERTIFIED_BOUNDARY_CELL
 	};
 
 	CurveSegment segment;
@@ -17656,6 +17657,51 @@ public:
 };
 
 
+// Containment does not cancel repeated traversals of one construction
+// interval. Leave those to the arrangement's overlap normalization.
+static bool
+boundary_cell_has_repeated_interval(const ON_SimpleArray<ON_Curve *> &loop)
+{
+    for (int i = 0; i < loop.Count(); ++i) {
+	const auto *a = loop[i] ? BooleanSectionData::Get(*loop[i]) : nullptr;
+	if (!a)
+	    continue;
+	for (int j = 0; j < i; ++j) {
+	    const auto *b = loop[j] ? BooleanSectionData::Get(*loop[j]) : nullptr;
+	    if (!b || !((a->index >= 0 && a->index == b->index) ||
+		(a->index < 0 && b->index < 0 && a->source && a->source == b->source)))
+		continue;
+	    ON_Interval first(a->span), second(b->span), overlap;
+	    first.MakeIncreasing();
+	    second.MakeIncreasing();
+	    if (!first.IsValid() || !second.IsValid() ||
+		(overlap.Intersection(first, second) && overlap.Length() > BOOLEAN_SPAN_ROUNDOFF))
+		return true;
+	}
+    }
+    return false;
+}
+
+
+static bool
+loop_in_boundary_cell(const ON_SimpleArray<ON_Curve *> &candidate,
+    const ON_SimpleArray<ON_Curve *> &peer, const BooleanLoopTolerance &tolerance)
+{
+    if (boolean_loop_direction(candidate) != LOOP_DIRECTION_CCW ||
+	boundary_cell_has_repeated_interval(candidate) || boundary_cell_has_repeated_interval(peer))
+	return false;
+    ON_2dPoint witness;
+    if (!boolean_loop_boundary_cell_witness(candidate, peer, tolerance.point, tolerance.surface, witness))
+	return false;
+    try {
+	return CurvePoint::PointLoopLocation(witness, peer, tolerance) == CurvePoint::INSIDE;
+    } catch (const InvalidGeometry &) {
+	// Leave an unclassifiable outline to the existing arrangement.
+	return false;
+    }
+}
+
+
 // Get the result of a boolean combination of two loops. Based on the
 // algorithm from this paper:
 //
@@ -17722,6 +17768,44 @@ loop_boolean_impl(
 	for (auto *loop : {&loop1, &loop2}) {
 	    cancel_partial_trim_returns(*loop, tolerance);
 	    clip_inverted_tip(*loop, tolerance);
+	}
+	const ON_CurveArray *contained = loop_in_boundary_cell(loop1, loop2, tolerance) ? &loop1 :
+	    (loop_in_boundary_cell(loop2, loop1, tolerance) ? &loop2 : nullptr);
+	if (contained) {
+	    if (DebugPlot::current) {
+		std::vector<BooleanTrimEvent> no_events;
+		plot_trim_events(*DebugPlot::current, loop1, loop2, tolerance, no_events);
+		DebugPlot::current->LoopSnapshot(loop1, loop2, tolerance.surface);
+		// Record the original intervals and their loop order. These
+		// nodes describe the certified outline, without new splits.
+		BooleanArrangement trace;
+		ON_SimpleArray<ON_Curve *> curves(*contained);
+		const int family = contained == &loop1 ? 1 : 2;
+		for (int i = 0; i < curves.Count(); ++i) {
+		    const auto &curve = *curves[i];
+		    const ON_Interval domain = curve.Domain();
+		    CurvePoint from(family, i, domain.Min(), ON_2dPoint(curve.PointAtStart()),
+			CurvePoint::INSIDE, tolerance);
+		    CurvePoint to(family, i, domain.Max(), ON_2dPoint(curve.PointAtEnd()),
+			CurvePoint::INSIDE, tolerance);
+		    from.node_id = i;
+		    to.node_id = (i + 1) % curves.Count();
+		    trace.edges.emplace_back(CurveSegment(curves, from, to, CurveSegment::INSIDE));
+		    auto &edge = trace.edges.back();
+		    edge.selected = true;
+		    edge.selection_basis = BooleanArrangement::Edge::CERTIFIED_BOUNDARY_CELL;
+		    edge.selection_reason = "contained boundary cell";
+		    edge.source_next = edge.next_edge = to.node_id;
+		}
+		std::vector<BooleanArrangement::Edge> no_omitted;
+		plot_boolean_arrangement(trace, no_omitted, op, tolerance,
+		    contained == &loop1 ? "contained_first_cell" : "contained_second_cell");
+	    }
+	    ON_SimpleArray<ON_Curve *> result;
+	    for (int i = 0; i < contained->Count(); ++i)
+		result.Append((*contained)[i]->Duplicate());
+	    out.outerloops.push_back(result);
+	    return out;
 	}
     }
 

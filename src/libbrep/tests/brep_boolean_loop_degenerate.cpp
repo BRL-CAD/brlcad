@@ -1508,6 +1508,160 @@ check_endpoint_motion_preserves_direction()
 
 
 static int
+check_boundary_cell_containment()
+{
+    // Resolve a strip narrower than the ordinary intersection band.
+    const double length = LOOP_LENGTH;
+    const double width = INTERSECTION_TOL / 4.0;
+    const double precision = width / 10.0;
+    ON_NurbsCurve bottom(2, false, 3, 3);
+    if (!bottom.MakeClampedUniformKnotVector() ||
+	!bottom.SetCV(0, ON_3dPoint(0, 0, 0)) ||
+	!bottom.SetCV(1, ON_3dPoint(length / 2.0, -length / 2.0, 0)) ||
+	!bottom.SetCV(2, ON_3dPoint(length, 0, 0)))
+	return 1;
+    ON_LineCurve right(ON_2dPoint(length, 0), ON_2dPoint(length, length));
+    ON_LineCurve top(ON_2dPoint(length, length), ON_2dPoint(0, length));
+    ON_LineCurve left(ON_2dPoint(0, length), ON_2dPoint(0, 0));
+    ON_SimpleArray<ON_Curve *> peer;
+    for (ON_Curve *curve : std::initializer_list<ON_Curve *>{&bottom, &right, &top, &left})
+	peer.Append(curve);
+
+    ON_LineCurve entry(ON_2dPoint(length / 5.0, length),
+	ON_2dPoint(length / 5.0, length - width));
+    ON_NurbsCurve strip(2, true, 3, 3);
+    const double middle_weight = 0.5;
+    if (!strip.MakeClampedUniformKnotVector() ||
+	!strip.SetCV(0, ON_3dPoint(length / 5.0, length - width, 0)) ||
+	!strip.SetCV(1, ON_4dPoint(middle_weight * length / 2.0,
+	    middle_weight * (length - 2.0 * width), 0, middle_weight)) ||
+	!strip.SetCV(2, ON_3dPoint(4.0 * length / 5.0, length - width / 4.0, 0)))
+	return 1;
+    ON_LineCurve exit(ON_2dPoint(4.0 * length / 5.0, length - width / 4.0),
+	ON_2dPoint(4.0 * length / 5.0, length));
+    ON_LineCurve rim(ON_2dPoint(4.0 * length / 5.0, length),
+	ON_2dPoint(length / 5.0, length));
+    ON_SimpleArray<ON_Curve *> candidate;
+    for (ON_Curve *curve : std::initializer_list<ON_Curve *>{&entry, &strip, &exit, &rim})
+	candidate.Append(curve);
+    const ON_LineCurve original_entry(entry), original_exit(exit), original_rim(rim);
+    const ON_NurbsCurve original_strip(strip);
+    const auto restore = [&]() {
+	entry = original_entry;
+	strip = original_strip;
+	exit = original_exit;
+	rim = original_rim;
+    };
+    int failures = 0;
+    const auto check = [&](const char *label, bool expected_cell, bool expected_inside,
+	const ON_Surface *surface = nullptr) {
+	ON_2dPoint witness;
+	const bool cell = boolean_loop_boundary_cell_witness(candidate, peer,
+	    precision, surface, witness);
+	bool inside = false;
+	const bool classified = cell && BooleanLoopParity::classify(peer, witness, precision, inside);
+	if (cell != expected_cell || (cell && (!classified || inside != expected_inside))) {
+	    bu_log("%s: boundary cell %d, classified %d, inside %d\n", label, cell, classified, inside);
+	    ++failures;
+	}
+    };
+    check("curved contained strip", true, true);
+
+    ON_Xform reflect(1.0);
+    reflect[1][1] = -1.0;
+    reflect[1][3] = 2.0 * length;
+    for (int i = 0; i < candidate.Count(); ++i)
+	candidate[i]->Transform(reflect);
+    check("exterior strip sharing the rim", true, false);
+    restore();
+
+    for (int i = 0; i < candidate.Count(); ++i)
+	candidate[i]->Translate(ON_3dVector(0, width / 2.0, 0));
+    check("strip crossing the rim", false, false);
+    restore();
+
+    ON_LineCurve neighboring(ON_2dPoint(0, length - width / 2.0),
+	ON_2dPoint(length, length - width / 2.0));
+    ON_LineCurve short_right(neighboring.PointAtEnd(), top.PointAtStart());
+    ON_LineCurve short_left(top.PointAtEnd(), neighboring.PointAtStart());
+    peer[0] = &neighboring;
+    peer[1] = &short_right;
+    peer[3] = &short_left;
+    check("second neighboring boundary", false, false);
+    peer[0] = &bottom;
+    peer[1] = &right;
+    peer[3] = &left;
+    ON_LineCurve gap(ON_2dPoint(length, length - 4.0 * width), ON_2dPoint(0, 0));
+    peer[3] = &gap;
+    check("unresolved peer closure", false, false);
+    peer[3] = &left;
+    candidate[1] = nullptr;
+    check("missing candidate curve", false, false);
+    candidate[1] = &strip;
+    strip.SetWeight(1, -middle_weight);
+    check("negative rational weight", false, false);
+    strip = original_strip;
+
+    ON_NurbsCurve rational_rim(2, true, 2, 2);
+    const double start_weight = 1.25, end_weight = 0.75;
+    if (!rational_rim.MakeClampedUniformKnotVector() ||
+	!rational_rim.SetCV(0, ON_4dPoint(start_weight * length,
+	    start_weight * length, 0, start_weight)) ||
+	!rational_rim.SetCV(1, ON_4dPoint(0, end_weight * length, 0, end_weight)))
+	return failures + 1;
+    peer[2] = &rational_rim;
+    check("rational straight boundary", true, true);
+    peer[2] = &top;
+
+    for (auto *outline : {&candidate, &peer}) {
+	for (int i = 0; i < outline->Count(); ++i)
+	    (*outline)[i]->Reverse();
+	outline->Reverse();
+    }
+    check("reversed outlines", true, true);
+    ON_Xform scale(1.0);
+    scale[0][0] = 1.0 / length;
+    for (auto *outline : {&candidate, &peer})
+	for (int i = 0; i < outline->Count(); ++i)
+	    (*outline)[i]->Transform(scale);
+    ON_NurbsSurface wall;
+    if (!ON_Cylinder(ON_Circle(ON_Plane::World_xy, 1.0), length).GetNurbForm(wall) ||
+	!wall.SetDomain(0, 0.0, 1.0))
+	return failures + 1;
+    check("periodic native cell", true, true, &wall);
+    for (int i = 0; i < candidate.Count(); ++i)
+	candidate[i]->Translate(ON_3dVector(-0.2, 0, 0));
+    check("periodic seam crossing", false, false, &wall);
+
+    // The homogeneous control (1,2,3) lies exactly on x+y=1.
+    // Dividing first rounds it onto the opposite side of the strip.
+    ON_LineCurve diagonal(ON_2dPoint(0, 1), ON_2dPoint(1, 0));
+    ON_LineCurve vertical(ON_2dPoint(1, 0), ON_2dPoint(1, 1));
+    ON_LineCurve horizontal(ON_2dPoint(1, 1), ON_2dPoint(0, 1));
+    peer.Empty();
+    for (ON_Curve *curve : {&diagonal, &vertical, &horizontal})
+	peer.Append(curve);
+    ON_LineCurve diagonal_entry(ON_2dPoint(0.25, 0.75),
+	ON_2dPoint(0.25 + width, 0.75 + width));
+    ON_LineCurve diagonal_inside(diagonal_entry.PointAtEnd(),
+	ON_3dPoint(0.75 + width, 0.25 + width, 0));
+    ON_LineCurve diagonal_exit(diagonal_inside.PointAtEnd(), ON_3dPoint(0.75, 0.25, 0));
+    ON_NurbsCurve diagonal_rim(2, true, 3, 3);
+    if (!diagonal_rim.MakeClampedUniformKnotVector() ||
+	!diagonal_rim.SetCV(0, ON_3dPoint(0.75, 0.25, 0)) ||
+	!diagonal_rim.SetCV(1, ON_4dPoint(1, 2, 0, 3)) ||
+	!diagonal_rim.SetCV(2, ON_3dPoint(0.25, 0.75, 0)))
+	return failures + 1;
+    candidate.Empty();
+    for (ON_Curve *curve : std::initializer_list<ON_Curve *>{&diagonal_entry,
+	&diagonal_inside, &diagonal_exit, &diagonal_rim})
+	candidate.Append(curve);
+    check("homogeneous rim contact", true, true);
+    return failures;
+}
+
+
+static int
 check_loop_reversal_preserves_edges()
 {
     const ON_3dPoint corners[] = {
@@ -1552,6 +1706,7 @@ main(int, char *argv[])
     return check_loop("empty loop", empty_loop, true) +
 	check_crescent_direction() +
 	check_endpoint_motion_preserves_direction() +
+	check_boundary_cell_containment() +
 	check_loop_reversal_preserves_edges() +
 	check_asymmetric_segmented_retrace() +
 	check_oblique_loop_bounds() +

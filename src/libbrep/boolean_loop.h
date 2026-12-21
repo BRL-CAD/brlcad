@@ -17,6 +17,7 @@
 #include <set>
 #include <vector>
 
+#include "bg/plane.h"
 #include "brep.h"
 #include "brep/intersect.h"
 #include "nurbs_overlap.h"
@@ -1185,6 +1186,141 @@ boolean_loop_is_continuous_and_closed(
     }
 
     return true;
+}
+
+
+// Positive rational controls enclose the complete locus. Keep their
+// homogeneous coordinates for exact side predicates; dividing by a
+// weight first can round a control onto the other side of a line.
+static bool
+boolean_boundary_cell_hull(const ON_Curve *curve, ON_BoundingBox &bounds,
+    std::vector<ON_4dPoint> *controls = nullptr)
+{
+    ON_NurbsCurve nurbs;
+    if (!curve || !curve->GetNurbForm(nurbs) || !nurbs.IsValid())
+	return false;
+    const double limit = std::sqrt(std::sqrt(ON_DBL_MAX));
+    const double floor = 1.0 / limit;
+    for (int i = 0; i < nurbs.CVCount(); ++i) {
+	ON_3dPoint point;
+	ON_4dPoint weighted;
+	if (!std::isfinite(nurbs.Weight(i)) || !(nurbs.Weight(i) > 0.0) ||
+	    !nurbs.GetCV(i, point) || !nurbs.GetCV(i, weighted) ||
+	    !point.IsValid() || std::fpclassify(weighted.z) != FP_ZERO)
+	    return false;
+	// Leave exponent room for the exact-sign predicate's products.
+	for (double value : {point.x, point.y, weighted.x, weighted.y, weighted.w}) {
+	    const double magnitude = std::fabs(value);
+	    if (!std::isfinite(value) || magnitude > limit ||
+		(std::fpclassify(value) != FP_ZERO && magnitude < floor))
+		return false;
+	}
+	// Enclose rounding when a homogeneous control is divided by its weight.
+	for (double direction : {-ON_DBL_MAX, ON_DBL_MAX}) {
+	    bounds.Set(ON_3dPoint(std::nextafter(point.x, direction),
+		std::nextafter(point.y, direction), 0.0), true);
+	}
+	if (controls)
+	    controls->push_back(weighted);
+    }
+    return bounds.IsValid();
+}
+
+
+// If only one straight peer boundary meets the candidate's control
+// box and every candidate control is on one side, the whole loop
+// occupies one connected boundary cell. Classification of a strict
+// witness then applies to the complete loop, without offset probes.
+// The witness need not lie inside the candidate, only in that cell.
+static bool
+boolean_loop_boundary_cell_witness(const ON_SimpleArray<ON_Curve *> &candidate,
+    const ON_SimpleArray<ON_Curve *> &peer, double point_tolerance,
+    const ON_Surface *surface, ON_2dPoint &witness)
+{
+    witness = ON_2dPoint::UnsetPoint;
+    if (!std::isfinite(point_tolerance) || !(point_tolerance > 0.0) ||
+	!candidate.Count() || !peer.Count() ||
+	!boolean_loop_is_continuous_and_closed(candidate, std::min(point_tolerance, ON_ZERO_TOLERANCE)) ||
+	!boolean_loop_is_continuous_and_closed(peer, point_tolerance))
+	return false;
+    ON_BoundingBox bounds, peer_bounds;
+    std::vector<ON_4dPoint> controls;
+    for (int i = 0; i < candidate.Count(); ++i) {
+	if (!boolean_boundary_cell_hull(candidate[i], bounds, &controls))
+	    return false;
+    }
+    const double scale = std::max({1.0, bounds.m_min.MaximumCoordinate(),
+	bounds.m_max.MaximumCoordinate()});
+    const double separation = std::max(point_tolerance,
+	boolean_uv_roundoff(scale, ON_DBL_MAX));
+    int boundary = -1;
+    for (int i = 0; i < peer.Count(); ++i) {
+	ON_BoundingBox hull;
+	if (!boolean_boundary_cell_hull(peer[i], hull))
+	    return false;
+	peer_bounds.Union(hull);
+	if (hull.MinimumDistanceTo(bounds) <= separation) {
+	    if (boundary >= 0 || peer[i]->Degree() != 1 || peer[i]->SpanCount() != 1)
+		return false;
+	    boundary = i;
+	}
+	if (!peer[(i + 1) % peer.Count()])
+	    return false;
+	ON_BoundingBox bridge;
+	bridge.Set(peer[i]->PointAtEnd());
+	bridge.Set(peer[(i + 1) % peer.Count()]->PointAtStart(), true);
+	if (!bridge.IsValid() || bridge.MinimumDistanceTo(bounds) <= separation)
+	    return false;
+    }
+    if (boundary < 0)
+	return false;
+    // A periodic translation must not introduce a second boundary into
+    // this cell. Keep both outlines in the same native representative.
+    if (surface) {
+	for (int axis : {0, 1}) {
+	    if (!surface->IsClosed(axis))
+		continue;
+	    const ON_Interval domain = surface->Domain(axis);
+	    if (!domain.IsIncreasing() || bounds.m_min[axis] <= domain.Min() + separation ||
+		bounds.m_max[axis] >= domain.Max() - separation ||
+		peer_bounds.m_min[axis] < domain.Min() - separation ||
+		peer_bounds.m_max[axis] > domain.Max() + separation)
+		return false;
+	}
+    }
+    ON_NurbsCurve line;
+    ON_4dPoint first, last;
+    if (!peer[boundary]->GetNurbForm(line) || line.Degree() != 1 || line.CVCount() != 2 ||
+	!line.GetCV(0, first) || !line.GetCV(1, last))
+	return false;
+    const ON_3dPoint start(first), end(last);
+    ON_2dVector normal(start.y - end.y, end.x - start.x);
+    if (!normal.Unitize())
+	return false;
+    const point_t origin = {0.0, 0.0, 0.0};
+    const point_t a = {first.x, first.y, first.w}, b = {last.x, last.y, last.w};
+    int side = 0;
+    double clearance = 0.0;
+    for (const auto &weighted : controls) {
+	const point_t test = {weighted.x, weighted.y, weighted.w};
+	const int orientation = bg_orient3d(origin, a, b, test);
+	const ON_3dPoint point(weighted);
+	if (!orientation)
+	    continue;
+	if (side && side != orientation)
+	    return false;
+	side = orientation;
+	const double distance = std::fabs(normal.x * (point.x - start.x) +
+	    normal.y * (point.y - start.y));
+	// The classified witness uses divided coordinates, so confirm
+	// that rounding left it in the same strict cell as its control.
+	const point_t rounded = {point.x, point.y, 1.0};
+	if (distance > clearance && bg_orient3d(origin, a, b, rounded) == side) {
+	    clearance = distance;
+	    witness = ON_2dPoint(point);
+	}
+    }
+    return side && witness.IsValid();
 }
 
 

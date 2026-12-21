@@ -4557,7 +4557,7 @@ brlcad_addexec(test_brep_curve_equivalence brep_curve_equivalence.cpp "libbrep;l
 brlcad_add_test(NAME brep_curve_equivalence COMMAND test_brep_curve_equivalence)
 set_tests_properties(brep_curve_equivalence PROPERTIES TIMEOUT 30)
 
-brlcad_addexec(test_brep_boolean_loop_degenerate brep_boolean_loop_degenerate.cpp "libbrep;libbu" TEST)
+brlcad_addexec(test_brep_boolean_loop_degenerate brep_boolean_loop_degenerate.cpp "libbrep;libbg;libbu" TEST)
 brlcad_add_test(NAME brep_boolean_loop_degenerate COMMAND test_brep_boolean_loop_degenerate)
 set_tests_properties(brep_boolean_loop_degenerate PROPERTIES TIMEOUT 30)
 

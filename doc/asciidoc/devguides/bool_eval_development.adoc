@@ -253,6 +253,16 @@ Intersection routines have finite local candidate-pair limits. A caller that wan
 
 Failures report unbalanced nodes, unmatched incidences, invalid successors, discontinuities, premature cycles, and unconsumed edges. These checks are intentionally strict: weakening them can turn an explicit indeterminate result into a valid-looking but topologically incorrect face. Coplanar/shared-face cases and coincident overlap spans use the same arrangement representation, so changes in this area should always run the shared-edge, shared-face, coplanar-overlap, and coplanar-sliver regressions.
 
+The intersection recovery pass can establish whole-loop containment before rebuilding an arrangement.
+Positive NURBS control hulls bound both complete outlines, including curved spans.
+If just one straight peer boundary meets the candidate's control box, exact orientation signs can certify that all candidate controls occupy one side of it.
+The box intersected with that half-plane is connected and contains no other peer boundary, so one strictly interior witness determines ownership throughout the cell.
+The witness can be a control point outside the candidate's own interior; its role is to identify the peer's material side.
+Use homogeneous controls for rational side predicates to avoid changing a sign when dividing by a weight.
+An unresolved closure, repeated construction interval, second neighboring boundary, mixed signs, unsafe exponent range, or periodic seam crossing leaves containment undecided.
+An accepted certificate retains the native curves and construction data and records their ordered intervals in the loop trace.
+It does not move a curve or change the intersection or classification tolerances.
+
 A full, unclipped closed SSI event supplies one model-space curve and two parameter-space curves as a matched triplet. Preserve that triplet through face splitting. Recomputing each parameter curve independently can select different representatives at a closed-surface seam or pole, opening an otherwise closed split and allowing an unsplit operand face to survive classification. Parameter-curve pullback repair remains appropriate for genuinely clipped SSI subcurves.
 
 When SSI returns multiple closed events for the same face pair, matching parameter-space loci identify duplicate descriptions of one intersection independently of model-curve parameterization. Retain the triplet whose two parameter curves have the smallest lift error against its model curve. Passing both descriptions into face splitting can manufacture tolerance-scale sliver loops and leave an otherwise valid result nonsolid.
