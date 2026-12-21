@@ -245,6 +245,9 @@ class BViewState {
 
 	// Paths supplied by commands to be incorporated into the drawn state by redraw method
 	std::vector<std::vector<unsigned long long>> staged;
+	std::map<std::vector<unsigned long long>, std::map<int, struct bv_obj_settings>> retained_styles;
+	void forget_styles(const std::vector<unsigned long long> &prefix, int mode);
+	const struct bv_obj_settings *retained_style(const std::vector<unsigned long long> &path, int mode) const;
 
 	// The collapsed drawn paths from the previous db state, organized
 	// by drawn mode

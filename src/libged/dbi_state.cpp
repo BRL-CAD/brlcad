@@ -1821,6 +1821,41 @@ BViewState::add_hpath(std::vector<unsigned long long> &path_hashes)
 }
 
 void
+BViewState::forget_styles(const std::vector<unsigned long long> &prefix, int mode)
+{
+    auto entry = retained_styles.lower_bound(prefix);
+    while (entry != retained_styles.end() && entry->first.size() >= prefix.size() &&
+	   std::equal(prefix.begin(), prefix.end(), entry->first.begin())) {
+	if (mode >= 0) {
+	    entry->second.erase(mode);
+	    if (!entry->second.empty()) {
+		++entry;
+		continue;
+	    }
+	}
+	entry = retained_styles.erase(entry);
+    }
+}
+
+const struct bv_obj_settings *
+BViewState::retained_style(const std::vector<unsigned long long> &path, int mode) const
+{
+    if (retained_styles.empty())
+	return nullptr;
+    auto prefix = path;
+    while (!prefix.empty()) {
+	const auto entry = retained_styles.find(prefix);
+	if (entry != retained_styles.end()) {
+	    const auto style = entry->second.find(mode);
+	    if (style != entry->second.end())
+		return &style->second;
+	}
+	prefix.pop_back();
+    }
+    return nullptr;
+}
+
+void
 BViewState::erase_path(int mode, int argc, const char **argv)
 {
     if (!argc || !argv)
@@ -1831,7 +1866,8 @@ BViewState::erase_path(int mode, int argc, const char **argv)
 	std::vector<unsigned long long> path_hashes = dbis->digest_path(argv[i]);
 	if (!path_hashes.size())
 	    continue;
-	unsigned long long c_hash = path_hashes[path_hashes.size() - 1];
+	forget_styles(path_hashes, mode);
+	unsigned long long c_hash = path_hashes.back();
 	path_hashes.pop_back();
 	erase_hpath(mode, c_hash, path_hashes, false);
     }
@@ -2208,8 +2244,9 @@ BViewState::scene_obj(
 	}
     }
 
-    // No pre-existing object - make a new one
-    sp = bv_obj_get(v, BV_DB_OBJS);
+    const struct bv_obj_settings *style = vs ? vs : retained_style(path_hashes, curr_mode);
+    if (style && style->draw_solid_lines_only && complemented)
+	return nullptr;
 
     // Find the leaf directory pointer
     struct directory *dp = dbis->get_hdp(path_hashes[path_hashes.size()-1]);
@@ -2217,6 +2254,7 @@ BViewState::scene_obj(
 	bu_log("dbi_state.cpp:%d - dp lookup failed!\n", __LINE__);
 	return NULL;
     }
+    sp = bv_obj_get(v, BV_DB_OBJS);
 
     // Prepare draw data
     struct rt_wdb *wdbp = wdb_dbopen(dbis->gedp->dbip, RT_WDB_TYPE_DB_DEFAULT);
@@ -2227,7 +2265,7 @@ BViewState::scene_obj(
     ud->ttol = &wdbp->wdb_ttol;
     ud->mesh_c = dbis->gedp->ged_lod;
     if ((curr_mode == 1 || curr_mode == 2) && dp->d_major_type == DB5_MAJORTYPE_BRLCAD &&
-	dp->d_minor_type == DB5_MINORTYPE_BRLCAD_BOT && !(vs && vs->color_override))
+	dp->d_minor_type == DB5_MINORTYPE_BRLCAD_BOT && !(style && style->color_override))
 	ud->texture = dbis->path_texture(path_hashes);
     sp->dp = dp;
     sp->s_i_data = (void *)ud;
@@ -2237,8 +2275,8 @@ BViewState::scene_obj(
     struct bu_color c;
     dbis->path_color(&c, path_hashes);
     bu_color_to_rgb_chars(&c, sp->s_color);
-    if (vs && vs->color_override) {
-	VMOVE(sp->s_color, vs->color);
+    if (style && style->color_override) {
+	VMOVE(sp->s_color, style->color);
     }
 
     // Set drawing mode
@@ -2267,8 +2305,8 @@ BViewState::scene_obj(
     sp->s_soldash = complemented ? 1 : 0;
 
     // Align with vs draw_non_subtract_only settings
-    if (vs && vs->s_dmode == curr_mode) {
-        if (sp->s_soldash && vs->draw_non_subtract_only) {
+    if (style && style->s_dmode == curr_mode) {
+        if (sp->s_soldash && style->draw_non_subtract_only) {
             if (sp->s_flag != DOWN)
                 sp->s_flag = DOWN;
         } else {
@@ -2278,12 +2316,12 @@ BViewState::scene_obj(
     }
 
     // Set line width, if the user specified a non-default value
-    if (vs && vs->s_line_width)
-	sp->s_os->s_line_width = vs->s_line_width;
+    if (style && style->s_line_width)
+	sp->s_os->s_line_width = style->s_line_width;
 
     // Set transparency
-    if (vs)
-	sp->s_os->transparency = vs->transparency;
+    if (style)
+	sp->s_os->transparency = style->transparency;
 
     dbis->print_path(&sp->s_name, path_hashes);
     s_map[phash][sp->s_os->s_dmode] = sp;
@@ -2382,6 +2420,7 @@ BViewState::clear()
     s_map.clear();
     s_keys.clear();
     staged.clear();
+    retained_styles.clear();
     drawn_paths.clear();
     all_drawn_paths.clear();
     partially_drawn_paths.clear();
@@ -2591,6 +2630,9 @@ BViewState::redraw(struct bv_obj_settings *vs, std::unordered_set<struct bview *
     if (!views.size())
 	return 0;
 
+    for (const auto hash : dbis->removed)
+	forget_styles({hash}, -1);
+
     // Make sure the views know how to update the oriented bounding box
     std::unordered_set<struct bview *>::iterator v_it;
     for (v_it = views.begin(); v_it != views.end(); v_it++) {
@@ -2725,10 +2767,7 @@ BViewState::redraw(struct bv_obj_settings *vs, std::unordered_set<struct bview *
 
 	// Expand active collapsed paths to solids, creating any missing path objects
 	//
-	// NOTE:  We deliberately do NOT pass the supplied vs (if any) to these scene_obj/
-	// gather_paths calls - user specified override settings should be applied only to
-	// staged paths specified by the user.  Pre-existing geometry NOT specified by
-	// those commands does not get those settings applied during redraw.
+	// The current request's settings are applied only to staged paths.
 	std::unordered_set<size_t>::iterator sz_it;
 	for (sz_it = active_collapsed.begin(); sz_it != active_collapsed.end(); sz_it++) {
 	    std::vector<unsigned long long> cpath = ms_it->second[*sz_it];
@@ -2772,6 +2811,8 @@ BViewState::redraw(struct bv_obj_settings *vs, std::unordered_set<struct bview *
 	    unsigned long long phash = dbis->path_hash(cpath, 0);
 	    if (check_status(NULL, NULL, phash, cpath, false))
 		continue;
+	    forget_styles(cpath, vs->s_dmode);
+	    retained_styles[cpath][vs->s_dmode] = *vs;
 	    mat_t m;
 	    MAT_IDN(m);
 	    dbis->get_path_matrix(m, cpath);

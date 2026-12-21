@@ -139,6 +139,10 @@ test_indexed_scene_edges(struct ged *gedp)
     draw.view = gedp->ged_gvp;
     draw.paths = paths;
     draw.path_count = 1;
+    draw.style.color_override = 1;
+    VSET(draw.style.color, 31, 127, 223);
+    draw.style.opacity = 0.35;
+    draw.style.line_width = 3;
     CHECK(ged_scene_draw(gedp, &draw, nullptr) == GED_SCENE_OK,
 	"draw the indexed occurrences");
 
@@ -159,6 +163,11 @@ test_indexed_scene_edges(struct ged *gedp)
     second = find_drawn_object(draw.view, "nested.g/sphere.s@1");
     CHECK(first && ZERO(first->s_mat[MDX]) && second && second->s_soldash,
 	"redraw drops the replaced transform and retains indexed subtraction style");
+    CHECK(first && second && VNEAR_EQUAL(first->s_color, draw.style.color, SMALL_FASTF) &&
+	VNEAR_EQUAL(second->s_color, draw.style.color, SMALL_FASTF) &&
+	EQUAL(second->s_os->transparency, draw.style.opacity) &&
+	second->s_os->s_line_width == draw.style.line_width,
+	"regenerated occurrences retain the parent draw style");
 
     struct ged_scene_erase_request erase;
     ged_scene_erase_request_init(&erase);
