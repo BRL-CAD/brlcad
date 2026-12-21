@@ -126,7 +126,8 @@ class BViewState {
 	void cache_collapsed();
 	bool retarget_paths(const std::unordered_map<unsigned long long, unsigned long long> &renamed);
 	void note_scene_path(unsigned long long hash, const std::vector<unsigned long long> &path, int mode);
-	void erase_scene_path(unsigned long long hash, int mode = -1);
+	void erase_scene_path(unsigned long long hash, int mode = -1,
+		std::unordered_set<struct bv_scene_obj *> *pending = nullptr);
 	void retire_geometry(const std::unordered_set<unsigned long long> *objects = nullptr);
 	void replace_view(struct bview *retired, struct bview *replacement);
 
@@ -165,7 +166,7 @@ class BViewState {
 		unsigned long long *ret
 		);
 
-	struct bv_scene_obj * scene_obj(
+	bool scene_obj(
 		std::unordered_set<struct bv_scene_obj *> &objs,
 		int curr_mode,
 		struct bv_obj_settings *vs,
@@ -232,7 +233,8 @@ class DbiState {
 	bool get_matrix(matp_t m, unsigned long long p_key, unsigned long long i_key);
 	bool get_path_matrix(matp_t m, std::vector<unsigned long long> &elements);
 
-	bool get_bbox(point_t *bbmin, point_t *bbmax, matp_t curr_mat, unsigned long long hash);
+	bool get_bbox(point_t *bbmin, point_t *bbmax, matp_t curr_mat,
+		unsigned long long hash, std::unordered_set<unsigned long long> &active);
 	bool get_path_bbox(point_t *bbmin, point_t *bbmax, std::vector<unsigned long long> &elements);
 
 	bool valid_hash(unsigned long long phash);

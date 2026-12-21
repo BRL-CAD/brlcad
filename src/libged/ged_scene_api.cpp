@@ -368,7 +368,7 @@ ged_scene_suppress_autoview(struct bview *view, int autoview)
 static int
 ged_scene_draw_backend_on_owner(struct ged *gedp, struct bview *view,
 	struct bv_obj_settings *settings, int argc, const char **argv,
-	int autoview)
+	int autoview, unsigned long long &effects)
 {
     if (!ged_scene_available_on_owner(gedp) || !view || !settings || argc < 0 ||
 	(argc && !argv))
@@ -383,7 +383,7 @@ ged_scene_draw_backend_on_owner(struct ged *gedp, struct bview *view,
 	for (int i = 0; i < argc; i++)
 	    view_state->add_path(argv[i]);
 	std::unordered_set<struct bview *> views = {view};
-	view_state->redraw(settings, views, suppress_autoview);
+	effects |= view_state->redraw(settings, views, suppress_autoview);
 	return BRLCAD_OK;
     }
 
@@ -402,7 +402,7 @@ ged_scene_draw_backend_on_owner(struct ged *gedp, struct bview *view,
     for (auto &view_group : view_groups) {
 	for (int i = 0; i < argc; i++)
 	    view_group.first->add_path(argv[i]);
-	view_group.first->redraw(settings, view_group.second,
+	effects |= view_group.first->redraw(settings, view_group.second,
 	    suppress_autoview);
     }
     return BRLCAD_OK;
@@ -491,7 +491,10 @@ ged_scene_draw_on_owner(struct ged *gedp, const struct ged_scene_draw_request *r
 		"draw path is empty");
 	    return GED_SCENE_INVALID;
 	}
-	if (!ged_db_index_path_exists(gedp, request->paths[i])) {
+	ged_db_index_id root = 0;
+	struct ged_db_index_record record = {};
+	if (!ged_db_index_path_resolve(gedp, request->paths[i], &root, 1) ||
+	    !ged_db_index_record_get(gedp, root, &record) || !record.dp || record.is_instance) {
 	    ged_scene_result_fail(result, GED_SCENE_NOT_FOUND,
 		"draw path was not found");
 	    return GED_SCENE_NOT_FOUND;
@@ -514,9 +517,10 @@ ged_scene_draw_on_owner(struct ged *gedp, const struct ged_scene_draw_request *r
 	GED_SCENE_STYLE_SOLID_LINES_ONLY) ? 1 : 0;
     settings.draw_non_subtract_only = (request->style.flags &
 	GED_SCENE_STYLE_NON_SUBTRACT_ONLY) ? 1 : 0;
+    unsigned long long effects = 0;
     const int ret = ged_scene_draw_backend_on_owner(gedp, request->view,
 	&settings, static_cast<int>(paths.size()), paths.data(),
-	request->autoview);
+	request->autoview, effects);
     if (ret != BRLCAD_OK) {
 	ged_scene_result_fail(result, GED_SCENE_ERROR, "draw command failed");
 	return GED_SCENE_ERROR;
@@ -524,7 +528,8 @@ ged_scene_draw_on_owner(struct ged *gedp, const struct ged_scene_draw_request *r
 
     std::vector<std::string> changed_paths;
     for (size_t i = 0; i < request->path_count; i++) {
-	if (ged_scene_path_state_get_on_owner(gedp, request->view, request->paths[i],
+	if ((effects & GED_DBISTATE_VIEW_CHANGE) ||
+	    ged_scene_path_state_get_on_owner(gedp, request->view, request->paths[i],
 		draw_mode) != before[i])
 	    changed_paths.emplace_back(request->paths[i]);
     }
@@ -548,7 +553,7 @@ ged_scene_erase_on_owner(struct ged *gedp,
     ged_scene_result_reset(result);
     if (!ged_scene_available_on_owner(gedp) || !request || !request->view ||
 	!request->path || !request->path[0] ||
-	request->match != GED_SCENE_ERASE_EXACT ||
+	(request->match != GED_SCENE_ERASE_EXACT && request->match != GED_SCENE_ERASE_SUBTREE) ||
 	request->draw_mode < GED_SCENE_DRAW_DEFAULT ||
 	request->draw_mode > GED_SCENE_DRAW_EVALUATED_POINTS) {
 	ged_scene_result_fail(result, GED_SCENE_INVALID,

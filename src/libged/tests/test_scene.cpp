@@ -85,13 +85,13 @@ find_drawn_object(struct bview *view, const char *path)
 }
 
 static union tree *
-scene_leaf(fastf_t translation)
+scene_leaf(fastf_t translation, const char *name = "sphere.s")
 {
     union tree *node;
     BU_ALLOC(node, union tree);
     RT_TREE_INIT(node);
     node->tr_l.tl_op = OP_DB_LEAF;
-    node->tr_l.tl_name = bu_strdup("sphere.s");
+    node->tr_l.tl_name = bu_strdup(name);
     if (!ZERO(translation)) {
 	mat_t matrix = MAT_INIT_IDN;
 	matrix[MDX] = translation;
@@ -179,6 +179,17 @@ test_indexed_scene_edges(struct ged *gedp)
     CHECK(first && second && third && !first->s_soldash && second->s_soldash && !third->s_soldash,
 	"only odd complement parity uses dashed lines");
 
+    VSET(draw.style.color, 223, 31, 127);
+    auto *restyle = ged_scene_result_create();
+    CHECK(ged_scene_draw(gedp, &draw, restyle) == GED_SCENE_OK &&
+	ged_scene_result_changed(restyle), "restyling an already drawn path reports a scene change");
+    first = find_drawn_object(draw.view, "nested.g/sphere.s");
+    CHECK(first && VNEAR_EQUAL(first->s_color, draw.style.color, SMALL_FASTF),
+	"an existing occurrence uses the new draw color immediately");
+    CHECK(ged_scene_draw(gedp, &draw, restyle) == GED_SCENE_OK &&
+	!ged_scene_result_changed(restyle), "repeating the updated style is a no-op");
+    ged_scene_result_destroy(restyle);
+
     CHECK(write_scene_combination(gedp, 0.0, second_translation),
 	"replace the first occurrence transform with identity");
     CHECK(!(ged_db_change_reconcile(gedp) & GED_DB_CHANGE_EFFECT_ERROR),
@@ -200,7 +211,8 @@ test_indexed_scene_edges(struct ged *gedp)
     CHECK(ged_exec(gedp, 2, kill) == BRLCAD_OK &&
 	!(ged_db_change_reconcile(gedp) & GED_DB_CHANGE_EFFECT_ERROR),
 	"remove a primitive still referenced by the drawn combination");
-    CHECK(observer.observed && ged_event_observer_remove(gedp, token),
+    const int observer_removed = ged_event_observer_remove(gedp, token);
+    CHECK(observer.observed && observer_removed,
 	"observe removal before the next scene reconciliation");
     second = find_drawn_object(draw.view, "nested.g/sphere.s@1");
     CHECK(second && !second->dp && !second->s_i_data,
@@ -285,6 +297,57 @@ test_indexed_scene_edges(struct ged *gedp)
 	"restore the fixture references");
     CHECK(ged_scene_erase(gedp, &erase, nullptr) == GED_SCENE_OK,
 	"erase the retargeted occurrence");
+
+    CHECK(ged_scene_draw(gedp, &draw, nullptr) == GED_SCENE_OK,
+	"draw the occurrence before it is removed from the parent");
+    struct rt_comb_internal *single;
+    BU_ALLOC(single, struct rt_comb_internal);
+    RT_COMB_INTERNAL_INIT(single);
+    single->tree = scene_leaf(0.0);
+    CHECK(wdb_export(writer, "nested.g", single, ID_COMBINATION, 1.0) == 0 &&
+	!ged_db_index_path_exists(gedp, paths[0]), "publish the topology without the numbered edge");
+    erase.path = paths[0];
+    CHECK(ged_scene_erase(gedp, &erase, nullptr) == GED_SCENE_OK &&
+	!find_drawn_object(draw.view, paths[0]), "erase retained coverage after its indexed edge disappears");
+}
+
+static void
+test_empty_and_cyclic_combinations(struct ged *gedp)
+{
+    struct rt_wdb *writer = wdb_dbopen(gedp->dbip, RT_WDB_TYPE_DB_DISK);
+    struct rt_comb_internal *empty;
+    BU_ALLOC(empty, struct rt_comb_internal);
+    RT_COMB_INTERNAL_INIT(empty);
+    CHECK(wdb_export(writer, "empty.g", empty, ID_COMBINATION, 1.0) == 0,
+	"create the empty combination");
+
+    struct rt_comb_internal *cyclic;
+    BU_ALLOC(cyclic, struct rt_comb_internal);
+    RT_COMB_INTERNAL_INIT(cyclic);
+    cyclic->tree = scene_leaf(0.0, "cycle.g");
+    CHECK(wdb_export(writer, "cycle.g", cyclic, ID_COMBINATION, 1.0) == 0,
+	"create the cyclic combination");
+
+    const char *paths[] = {"empty.g", "cycle.g"};
+    struct ged_scene_draw_request draw;
+    ged_scene_draw_request_init(&draw);
+    draw.view = gedp->ged_gvp;
+    draw.paths = paths;
+    draw.path_count = sizeof(paths) / sizeof(paths[0]);
+    CHECK(ged_scene_draw(gedp, &draw, nullptr) == GED_SCENE_OK,
+	"draw empty and cyclic combinations without expanding them indefinitely");
+    for (const char *path : paths) {
+	CHECK(ged_scene_path_state_get(gedp, draw.view, path, GED_SCENE_DRAW_WIRE) == GED_SCENE_PATH_DRAWN,
+	    "retain coverage for combination placeholders");
+    }
+    const auto *empty_object = find_drawn_object(draw.view, "empty.g");
+    const auto *cycle_object = find_drawn_object(draw.view, "cycle.g/cycle.g");
+    CHECK(empty_object && !empty_object->have_bbox && cycle_object && !cycle_object->have_bbox,
+	"combination placeholders do not publish bounds");
+    struct ged_scene_clear_request clear;
+    ged_scene_clear_request_init(&clear);
+    CHECK(ged_scene_clear(gedp, &clear, nullptr) == GED_SCENE_OK,
+	"clear placeholder coverage");
 }
 
 static void
@@ -513,6 +576,7 @@ main(int argc, char **argv)
 	CHECK(ged_scene_observer_remove(gedp, token) == 1,
 	    "scene observer removal succeeds");
 	test_indexed_scene_edges(gedp);
+	test_empty_and_cyclic_combinations(gedp);
 	test_view_lifetimes(gedp);
 	draw_request.style.draw_mode = GED_SCENE_DRAW_SHADED;
 	CHECK(ged_scene_draw(gedp, &draw_request, result) == GED_SCENE_OK &&

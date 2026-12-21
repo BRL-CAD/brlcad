@@ -30,6 +30,7 @@
 #include "common.h"
 
 #include <algorithm>
+#include <cmath>
 #include <cstdint>
 #include <filesystem>
 #include <map>
@@ -1043,7 +1044,8 @@ extend_instance_bbox(point_t *bbmin, point_t *bbmax, const mat_t mat,
 }
 
 bool
-DbiState::get_bbox(point_t *bbmin, point_t *bbmax, matp_t curr_mat, unsigned long long hash)
+DbiState::get_bbox(point_t *bbmin, point_t *bbmax, matp_t curr_mat,
+	unsigned long long hash, std::unordered_set<unsigned long long> &active)
 {
 
     if (UNLIKELY(!bbmin || !bbmax || hash == 0))
@@ -1052,11 +1054,7 @@ DbiState::get_bbox(point_t *bbmin, point_t *bbmax, matp_t curr_mat, unsigned lon
     bool ret = false;
     std::unordered_map<unsigned long long, std::unordered_set<unsigned long long>>::iterator pc_it;
     std::unordered_set<unsigned long long>::iterator s_it;
-    unsigned long long key = hash;
-    // First, see if this is an instance we need to translate to its canonical
-    // .g database name
-    if (i_map.find(hash) != i_map.end())
-	key = i_map[hash];
+    const auto key = canonical_hash(hash);
 
     // See if we have a direct bbox lookup available
     std::unordered_map<unsigned long long, std::vector<fastf_t>>::iterator b_it;
@@ -1078,6 +1076,8 @@ DbiState::get_bbox(point_t *bbmin, point_t *bbmax, matp_t curr_mat, unsigned lon
     // through the hierarchy to get the bboxes of the children.
     pc_it = p_c.find(key);
     if (pc_it != p_c.end()) {
+	if (!active.insert(key).second)
+	    return false;
 	// Have comb children - incorporate each one
 	for (s_it = pc_it->second.begin(); s_it != pc_it->second.end(); s_it++) {
 	    unsigned long long child_hash = *s_it;
@@ -1095,27 +1095,36 @@ DbiState::get_bbox(point_t *bbmin, point_t *bbmax, matp_t curr_mat, unsigned lon
 		    mat_t om;
 		    MAT_COPY(om, curr_mat);
 		    bn_mat_mul(curr_mat, om, nm);
-		    if (get_bbox(bbmin, bbmax, curr_mat, child_hash))
+		    if (get_bbox(bbmin, bbmax, curr_mat, child_hash, active))
 			ret = true;
 		    MAT_COPY(curr_mat, om);
 		} else {
 		    // If this is the first non-IDN matrix, we don't
 		    // need to combine it with parent matrices
-		    if (get_bbox(bbmin, bbmax, nm, child_hash))
+		    if (get_bbox(bbmin, bbmax, nm, child_hash, active))
 			ret = true;
 		}
 	    } else {
-		if (get_bbox(bbmin, bbmax, curr_mat, child_hash))
+		if (get_bbox(bbmin, bbmax, curr_mat, child_hash, active))
 		    ret = true;
 	    }
 	}
+	active.erase(key);
+	return ret;
     }
 
     // When we have an object that is not a comb, look up its pre-calculated
     // box and incorporate it into bmin/bmax.
     point_t bmin, bmax;
     struct ged_cached_bounds bounds = {};
-    const bool cached = dcache && dcache->read(hash, CACHE_OBJ_BOUNDS, bounds);
+    bool cached = dcache && dcache->read(key, CACHE_OBJ_BOUNDS, bounds);
+    if (cached) {
+	for (size_t axis = 0; axis < ELEMENTS_PER_VECT; ++axis) {
+	    if (!std::isfinite(bounds.min[axis]) || !std::isfinite(bounds.max[axis]) ||
+		bounds.min[axis] > bounds.max[axis])
+		cached = false;
+	}
+    }
     bool have_bbox = cached;
     if (cached) {
 	VMOVE(bmin, bounds.min);
@@ -1132,9 +1141,9 @@ DbiState::get_bbox(point_t *bbmin, point_t *bbmax, matp_t curr_mat, unsigned lon
     if (!have_bbox) {
 	if (dp->d_major_type == DB5_MAJORTYPE_BRLCAD &&
 	    dp->d_minor_type == DB5_MINORTYPE_BRLCAD_BOT && gedp->ged_lod) {
-	    key = bv_mesh_lod_key_get(gedp->ged_lod, dp->d_namep);
-	    if (key) {
-		struct bv_mesh_lod *lod = bv_mesh_lod_create(gedp->ged_lod, key);
+	    const auto lod_key = bv_mesh_lod_key_get(gedp->ged_lod, dp->d_namep);
+	    if (lod_key) {
+		struct bv_mesh_lod *lod = bv_mesh_lod_create(gedp->ged_lod, lod_key);
 		if (lod) {
 		    VMOVE(bmin, lod->bmin);
 		    VMOVE(bmax, lod->bmax);
@@ -1159,12 +1168,12 @@ DbiState::get_bbox(point_t *bbmin, point_t *bbmax, matp_t curr_mat, unsigned lon
 	if (dcache && !cached) {
 	    VMOVE(bounds.min, bmin);
 	    VMOVE(bounds.max, bmax);
-	    dcache->write(hash, CACHE_OBJ_BOUNDS, bounds);
+	    dcache->write(key, CACHE_OBJ_BOUNDS, bounds);
 	}
 	for (size_t j = 0; j < 3; j++)
-	    bboxes[hash].push_back(bmin[j]);
+	    bboxes[key].push_back(bmin[j]);
 	for (size_t j = 0; j < 3; j++)
-	    bboxes[hash].push_back(bmax[j]);
+	    bboxes[key].push_back(bmax[j]);
 
 	extend_instance_bbox(bbmin, bbmax, curr_mat, bmin, bmax);
 	ret = true;
@@ -1196,11 +1205,8 @@ DbiState::get_path_bbox(point_t *bbmin, point_t *bbmax, std::vector<unsigned lon
 	    have_mat = true;
 	}
     }
-    if (have_mat) {
-	return get_bbox(bbmin, bbmax, start_mat, elements[elements.size() - 1]);
-    }
-
-    return get_bbox(bbmin, bbmax, NULL, elements[elements.size() - 1]);
+    std::unordered_set<unsigned long long> active;
+    return get_bbox(bbmin, bbmax, have_mat ? start_mat : nullptr, elements.back(), active);
 }
 
 BViewState *
@@ -1832,18 +1838,24 @@ BViewState::note_scene_path(unsigned long long hash, const std::vector<unsigned 
 }
 
 void
-BViewState::erase_scene_path(unsigned long long hash, int mode)
+BViewState::erase_scene_path(unsigned long long hash, int mode,
+	std::unordered_set<struct bv_scene_obj *> *pending)
 {
+    auto retire = [&](struct bv_scene_obj *object) {
+	if (pending)
+	    pending->erase(object);
+	bv_obj_put(object);
+    };
     const auto entry = s_map.find(hash);
     if (entry != s_map.end()) {
 	if (mode < 0) {
 	    for (const auto &object : entry->second)
-		bv_obj_put(object.second);
+		retire(object.second);
 	    s_map.erase(entry);
 	} else {
 	    const auto object = entry->second.find(mode);
 	    if (object != entry->second.end()) {
-		bv_obj_put(object->second);
+		retire(object->second);
 		entry->second.erase(object);
 	    }
 	    if (entry->second.empty())
@@ -2143,7 +2155,7 @@ BViewState::cache_collapsed()
     depth_group_collapse(all_collapsed, all_drawn_paths, all_partially_drawn_paths, all_depth_groups);
 }
 
-struct bv_scene_obj *
+bool
 BViewState::scene_obj(
 	std::unordered_set<struct bv_scene_obj *> &objs,
 	int curr_mode,
@@ -2155,18 +2167,26 @@ BViewState::scene_obj(
 	)
 {
     const bool complemented = dbis->path_is_subtraction(path_hashes);
-    if (vs && vs->draw_solid_lines_only && complemented)
-	return nullptr;
+    const auto phash = dbis->path_hash(path_hashes, 0);
+    const auto *style = vs ? vs : retained_style(path_hashes, curr_mode);
+    if (style && style->draw_solid_lines_only && complemented) {
+	const auto modes = path_modes.find(phash);
+	if (modes == path_modes.end() || !modes->second.count(curr_mode))
+	    return false;
+	erase_scene_path(phash, curr_mode, &objs);
+	return true;
+    }
 
-    // Solid - scene object time
-    unsigned long long phash = dbis->path_hash(path_hashes, 0);
+    bool changed = false;
     if (vs && !vs->mixed_modes) {
 	const auto modes = path_modes.find(phash);
 	if (modes != path_modes.end()) {
 	    const auto previous = modes->second;
 	    for (const int mode : previous) {
-		if (mode != curr_mode)
-		    erase_scene_path(phash, mode);
+		if (mode != curr_mode) {
+		    erase_scene_path(phash, mode, &objs);
+		    changed = true;
+		}
 	    }
 	}
     }
@@ -2176,73 +2196,54 @@ BViewState::scene_obj(
     if (objects != s_map.end()) {
 	const auto object = objects->second.find(curr_mode);
 	if (object != objects->second.end()) {
-	    // Already have scene object - check it against vs
-	    // settings to see if we need to update
 	    sp = object->second;
-	    if (vs && vs->s_dmode == curr_mode) {
-		if (sp->s_soldash && vs->draw_non_subtract_only) {
-		    if (sp->s_flag != DOWN)
-			sp->s_flag = DOWN;
-		} else {
-		    if (sp->s_flag != UP)
-			sp->s_flag = UP;
-		}
-		if (bv_obj_settings_sync(sp->s_os, vs))
-		    objs.insert(sp);
-	    }
-
-	    // Most view setting changes won't alter geometry, and adaptive
-	    // drawing updating is handled via callbacks.  However, adaptive
-	    // plotting enablement/disablement changes which type of objects
-	    // we need.  Make sure we're synced.
-	    std::unordered_set<struct bview *>::iterator v_it;
-	    if (sp->csg_obj) {
-		for (v_it = views.begin(); v_it != views.end(); v_it++) {
-		    int have_adaptive = bv_obj_have_vo(sp, *v_it);
-		    if ((*v_it)->gv_s->adaptive_plot_csg && !have_adaptive) {
-			bv_obj_stale(sp);
-			sp->curve_scale = -1; // Make sure a rework is triggered
-			objs.insert(sp);
-		    }
-		    if (!(*v_it)->gv_s->adaptive_plot_csg && have_adaptive && bv_clear_view_obj(sp, *v_it)) {
-			bv_obj_stale(sp);
-			objs.insert(sp);
-		    }
+	    if (vs) {
+		auto current = *sp->s_os;
+		current.s_dmode = curr_mode;
+		if (bv_obj_settings_sync(&current, vs)) {
+		    erase_scene_path(phash, curr_mode, &objs);
+		    sp = nullptr;
 		}
 	    }
-	    if (sp->mesh_obj) {
-		for (v_it = views.begin(); v_it != views.end(); v_it++) {
-		    int have_adaptive = bv_obj_have_vo(sp, *v_it);
-		    if ((*v_it)->gv_s->adaptive_plot_mesh && !have_adaptive) {
-			bv_obj_stale(sp);
-			objs.insert(sp);
-		    }
-		    if (!(*v_it)->gv_s->adaptive_plot_mesh && have_adaptive && bv_clear_view_obj(sp, *v_it)) {
-			bv_obj_stale(sp);
-			objs.insert(sp);
-		    }
-		}
-	    }
-
-	    return NULL;
 	}
     }
 
-    const struct bv_obj_settings *style = vs ? vs : retained_style(path_hashes, curr_mode);
-    if (style && style->draw_solid_lines_only && complemented)
-	return nullptr;
+
+    if (sp) {
+	if (sp->csg_obj || sp->mesh_obj) {
+	    for (auto *view : views) {
+		const bool adaptive = (sp->csg_obj && view->gv_s->adaptive_plot_csg) ||
+		    (sp->mesh_obj && view->gv_s->adaptive_plot_mesh);
+		const bool have_adaptive = bv_obj_have_vo(sp, view);
+		if (adaptive == have_adaptive)
+		    continue;
+		if (have_adaptive)
+		    bv_clear_view_obj(sp, view);
+		else if (sp->csg_obj)
+		    sp->curve_scale = -1;
+		bv_obj_stale(sp);
+		objs.insert(sp);
+	    }
+	}
+	return changed;
+    }
 
     note_scene_path(phash, path_hashes, curr_mode);
     if (!v)
-	return nullptr;
+	return changed;
 
     struct directory *dp = dbis->get_hdp(path_hashes[path_hashes.size()-1]);
     sp = bv_obj_get(v, BV_DB_OBJS);
-    if (!dp) {
+    if (style)
+	*sp->s_os = *style;
+    sp->s_os->s_dmode = curr_mode;
+    if (!dp || ((dp->d_flags & RT_DIR_COMB) &&
+	curr_mode != GED_SCENE_DRAW_EVALUATED_WIRE && curr_mode != GED_SCENE_DRAW_EVALUATED_POINTS)) {
 	dbis->print_path(&sp->s_name, path_hashes);
-	sp->s_os->s_dmode = curr_mode;
+	if (m)
+	    MAT_COPY(sp->s_mat, m);
 	s_map[phash][curr_mode] = sp;
-	return nullptr;
+	return true;
     }
 
     // Prepare draw data
@@ -2268,9 +2269,6 @@ BViewState::scene_obj(
 	VMOVE(sp->s_color, style->color);
     }
 
-    // Set drawing mode
-    sp->s_os->s_dmode = curr_mode;
-
     // Tell scene object what the current matrix is
     if (m) {
 	MAT_COPY(sp->s_mat, m);
@@ -2280,7 +2278,11 @@ BViewState::scene_obj(
 
     // Assign the bounding box (needed for pre-adaptive-plot
     // autoview)
-    dbis->get_path_bbox(&sp->bmin, &sp->bmax, path_hashes);
+    sp->have_bbox = dbis->get_path_bbox(&sp->bmin, &sp->bmax, path_hashes);
+    if (!sp->have_bbox) {
+	VSETALL(sp->bmin, 0.0);
+	VSETALL(sp->bmax, 0.0);
+    }
 
     // Adaptive also needs s_size and s_center to be set
     sp->s_center[X] = (sp->bmin[X] + sp->bmax[X]) * 0.5;
@@ -2289,28 +2291,11 @@ BViewState::scene_obj(
     sp->s_size = sp->bmax[X] - sp->bmin[X];
     V_MAX(sp->s_size, sp->bmax[Y] - sp->bmin[Y]);
     V_MAX(sp->s_size, sp->bmax[Z] - sp->bmin[Z]);
-    sp->have_bbox = 1;
 
     sp->s_soldash = complemented ? 1 : 0;
 
-    // Align with vs draw_non_subtract_only settings
-    if (style && style->s_dmode == curr_mode) {
-        if (sp->s_soldash && style->draw_non_subtract_only) {
-            if (sp->s_flag != DOWN)
-                sp->s_flag = DOWN;
-        } else {
-            if (sp->s_flag != UP)
-                sp->s_flag = UP;
-        }
-    }
-
-    // Set line width, if the user specified a non-default value
-    if (style && style->s_line_width)
-	sp->s_os->s_line_width = style->s_line_width;
-
-    // Set transparency
-    if (style)
-	sp->s_os->transparency = style->transparency;
+    if (style && style->draw_non_subtract_only && complemented)
+	sp->s_flag = DOWN;
 
     dbis->print_path(&sp->s_name, path_hashes);
     s_map[phash][sp->s_os->s_dmode] = sp;
@@ -2318,7 +2303,7 @@ BViewState::scene_obj(
     // Final geometry generation is deferred - see draw_scene
     objs.insert(sp);
 
-    return sp;
+    return true;
 }
 
 
@@ -2388,13 +2373,13 @@ BViewState::gather_paths(
 	    }
 	} else {
 	    // Comb without children - (empty) scene object time
-	    scene_obj(objs, curr_mode, vs, m, path_hashes, views, v);
+	    if (scene_obj(objs, curr_mode, vs, m, path_hashes, views, v) && ret)
+		*ret |= GED_DBISTATE_VIEW_CHANGE;
 	}
     } else {
 	// Solid - scene object time
-	struct bv_scene_obj *nobj = scene_obj(objs, curr_mode, vs, m, path_hashes, views, v);
-	if (nobj && ret)
-	    (*ret) |= GED_DBISTATE_VIEW_CHANGE;
+	if (scene_obj(objs, curr_mode, vs, m, path_hashes, views, v) && ret)
+	    *ret |= GED_DBISTATE_VIEW_CHANGE;
     }
     /* Done with branch - restore path, put back the old matrix state,
      * and restore previous color settings */
@@ -2692,7 +2677,8 @@ BViewState::redraw(struct bv_obj_settings *vs, std::unordered_set<struct bview *
 	    dbis->get_path_matrix(m, cpath);
 	    if (ms_it->first == 3 || ms_it->first == 5) {
 		dbis->get_path_matrix(m, cpath);
-		scene_obj(objs, ms_it->first, NULL, m, cpath, views, v);
+		if (scene_obj(objs, ms_it->first, nullptr, m, cpath, views, v))
+		    ret |= GED_DBISTATE_VIEW_CHANGE;
 		continue;
 	    }
 	    unsigned long long ihash = cpath[cpath.size() - 1];
@@ -2736,7 +2722,8 @@ BViewState::redraw(struct bv_obj_settings *vs, std::unordered_set<struct bview *
 	    dbis->get_path_matrix(m, cpath);
 	    if ((vs->s_dmode == 3 || vs->s_dmode == 5)) {
 		dbis->get_path_matrix(m, cpath);
-		scene_obj(objs, vs->s_dmode, vs, m, cpath, views, v);
+		if (scene_obj(objs, vs->s_dmode, vs, m, cpath, views, v))
+		    ret |= GED_DBISTATE_VIEW_CHANGE;
 		continue;
 	    }
 	    unsigned long long ihash = cpath[cpath.size() - 1];
