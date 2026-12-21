@@ -25,6 +25,7 @@
 
 #include "common.h"
 
+#include <cmath>
 #include <set>
 #include <unordered_map>
 
@@ -48,6 +49,147 @@
 #include "ged/view.h"
 #include "../librt/librt_private.h"
 #include "./ged_private.h"
+
+struct annotation_view_data {
+    struct db_i *dbip;
+    struct directory *dp;
+    const struct bn_tol *tol;
+    const struct bg_tess_tol *ttol;
+    mat_t object_matrix;
+    mat_t view_matrix;
+    int width;
+    int height;
+    int view_valid;
+};
+
+
+static void
+annotation_view_free(struct bv_scene_obj *object)
+{
+    if (!object || !object->s_i_data)
+	return;
+
+    struct annotation_view_data *data =
+	static_cast<struct annotation_view_data *>(object->s_i_data);
+    BU_PUT(data, struct annotation_view_data);
+    object->s_i_data = NULL;
+}
+
+
+static int
+annotation_view_update(struct bv_scene_obj *object, struct bview *view, int force)
+{
+    if (!object || !view || !object->s_i_data)
+	return 0;
+
+    struct annotation_view_data *data =
+	static_cast<struct annotation_view_data *>(object->s_i_data);
+    const int width = view->gv_width;
+    const int height = view->gv_height;
+    if (width <= 0 || height <= 0)
+	return 0;
+    const matp_t projection = view->gv_perspective > SMALL_FASTF ?
+	view->gv_pmodel2view : view->gv_model2view;
+    if (!force && data->view_valid && data->width == width &&
+	data->height == height &&
+	!memcmp(data->view_matrix, projection, sizeof(mat_t)))
+	return 0;
+
+    struct rt_db_internal intern;
+    RT_DB_INTERNAL_INIT(&intern);
+    if (rt_db_get_internal(&intern, data->dp, data->dbip,
+	    data->object_matrix) != ID_ANNOT)
+	return 0;
+
+    struct rt_annot_internal *annotation =
+	static_cast<struct rt_annot_internal *>(intern.idb_ptr);
+    RT_ANNOT_CK_MAGIC(annotation);
+    if (annotation->flags & RT_ANNOT_MODEL_SPACE) {
+	rt_db_free_internal(&intern);
+	return 0;
+    }
+
+    mat_t clip_to_model;
+    if (!bn_mat_inverse(clip_to_model, projection)) {
+	rt_db_free_internal(&intern);
+	return 0;
+    }
+    const fastf_t clip_w = projection[12] * annotation->V[X] +
+	projection[13] * annotation->V[Y] +
+	projection[14] * annotation->V[Z] + projection[15];
+    if (!std::isfinite(clip_w) || clip_w <= 0.0) {
+	rt_db_free_internal(&intern);
+	return 0;
+    }
+    const fastf_t right_scale =
+	2.0 * clip_w * RT_ANNOT_DISPLAY_PIXELS_PER_MM / width;
+    const fastf_t up_scale =
+	2.0 * clip_w * RT_ANNOT_DISPLAY_PIXELS_PER_MM / height;
+    VSET(annotation->u_vec, clip_to_model[0] * right_scale,
+	clip_to_model[4] * right_scale, clip_to_model[8] * right_scale);
+    VSET(annotation->v_vec, clip_to_model[1] * up_scale,
+	clip_to_model[5] * up_scale, clip_to_model[9] * up_scale);
+    annotation->flags = RT_ANNOT_MODEL_SPACE;
+
+    BV_FREE_VLIST(object->vlfree, &object->s_vlist);
+    const int ret = intern.idb_meth->ft_plot(&object->s_vlist, &intern,
+	data->ttol, data->tol, view);
+    rt_db_free_internal(&intern);
+    if (ret < 0)
+	return 0;
+
+    MAT_COPY(data->view_matrix, projection);
+    data->width = width;
+    data->height = height;
+    data->view_valid = 1;
+    bv_scene_obj_bound(object, view);
+    bv_obj_stale(object);
+    return 1;
+}
+
+
+static bool
+screen_annotation_plot(struct bv_scene_obj *object, struct bview *view,
+	struct draw_update_data_t *draw_data, struct directory *dp)
+{
+    if (!object || !view || !draw_data || !dp ||
+	dp->d_major_type != DB5_MAJORTYPE_BRLCAD ||
+	dp->d_minor_type != DB5_MINORTYPE_BRLCAD_ANNOT)
+	return false;
+
+    struct rt_db_internal intern;
+    RT_DB_INTERNAL_INIT(&intern);
+    if (rt_db_get_internal(&intern, dp, draw_data->dbip,
+	    object->s_mat) != ID_ANNOT)
+	return false;
+    const struct rt_annot_internal *annotation =
+	static_cast<const struct rt_annot_internal *>(intern.idb_ptr);
+    RT_ANNOT_CK_MAGIC(annotation);
+    const bool screen_space = !(annotation->flags & RT_ANNOT_MODEL_SPACE);
+    rt_db_free_internal(&intern);
+    if (!screen_space)
+	return false;
+
+    struct bv_scene_obj *view_object = bv_obj_for_view(object, view);
+    if (!view_object) {
+	view_object = bv_obj_get_vo(object, view);
+	struct annotation_view_data *data;
+	BU_GET(data, struct annotation_view_data);
+	data->dbip = draw_data->dbip;
+	data->dp = dp;
+	data->tol = draw_data->tol;
+	data->ttol = draw_data->ttol;
+	MAT_COPY(data->object_matrix, object->s_mat);
+	MAT_ZERO(data->view_matrix);
+	data->width = 0;
+	data->height = 0;
+	data->view_valid = 0;
+	view_object->s_i_data = data;
+	view_object->s_update_callback = &annotation_view_update;
+	view_object->s_free_callback = &annotation_view_free;
+    }
+    return annotation_view_update(view_object, view, 1) > 0;
+}
 
 static int
 prim_tess(struct bv_scene_obj *s, struct rt_db_internal *ip)
@@ -586,11 +728,6 @@ draw_scene(struct bv_scene_obj *s, struct bview *v)
 
     bv_log(1, "draw_scene %s[%s]", bu_vls_cstr(&s->s_name), (v) ? bu_vls_cstr(&v->gv_name) : "NULL");
 
-    // If we're not adaptive, trigger the view insensitive drawing routines
-    if (v && !v->gv_s->adaptive_plot_csg && !v->gv_s->adaptive_plot_mesh) {
-	return draw_scene(s, NULL);
-    }
-
     // If we have a scene object without drawing data, it is most likely
     // a container holding other objects we do need to draw.  Iterate over
     // any children and trigger their drawing operations.
@@ -602,6 +739,20 @@ draw_scene(struct bv_scene_obj *s, struct bview *v)
 	}
 	return;
     }
+
+    struct db_full_path *fp = (struct db_full_path *)s->s_path;
+    if (fp && fp->fp_len <= 0)
+	return;
+    struct directory *dp = (fp) ? DB_FULL_PATH_CUR_DIR(fp) :
+	(struct directory *)s->dp;
+    if (!dp)
+	return;
+    if (v && screen_annotation_plot(s, v, d, dp))
+	return;
+
+    // If we're not adaptive, trigger the view insensitive drawing routines
+    if (v && !v->gv_s->adaptive_plot_csg && !v->gv_s->adaptive_plot_mesh)
+	return draw_scene(s, NULL);
 
     /**************************************************************************
      * A couple of the drawing modes have their own completely independent and
@@ -632,12 +783,6 @@ draw_scene(struct bv_scene_obj *s, struct bview *v)
      * special handling of difficult drawing cases.  Look for those as well.
      **************************************************************************/
     struct db_i *dbip = d->dbip;
-    struct db_full_path *fp = (struct db_full_path *)s->s_path;
-    if (fp && fp->fp_len <= 0)
-	return;
-    struct directory *dp = (fp) ? DB_FULL_PATH_CUR_DIR(fp) : (struct directory *)s->dp;
-    if (!dp)
-	return;
 
     const bool bot = dp->d_major_type == DB5_MAJORTYPE_BRLCAD &&
 	dp->d_minor_type == DB5_MINORTYPE_BRLCAD_BOT;

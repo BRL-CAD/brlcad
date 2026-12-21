@@ -60,11 +60,8 @@ constexpr fastf_t DEFAULT_LEADER_X = 6.0;
 constexpr fastf_t DEFAULT_LEADER_Y = 3.0;
 constexpr fastf_t DEFAULT_LEADER_MARGIN_SCALE = 2.0;
 constexpr fastf_t DEFAULT_SCREEN_TEXT_HEIGHT_MM = 3.0;
-/* The display-plane renderer uses this nominal density.  --dpi makes the
- * physical size explicit for displays whose effective density differs. */
-constexpr fastf_t DEFAULT_SCREEN_DPI = 96.0;
-constexpr fastf_t MILLIMETERS_PER_INCH = 25.4;
-constexpr fastf_t DISPLAY_PIXELS_PER_MM = DEFAULT_SCREEN_DPI / MILLIMETERS_PER_INCH;
+constexpr fastf_t DEFAULT_SCREEN_DPI = RT_ANNOT_SCREEN_DPI;
+constexpr fastf_t DISPLAY_PIXELS_PER_MM = RT_ANNOT_DISPLAY_PIXELS_PER_MM;
 constexpr double AUTODIM_TEXT_WIDTH_SCALE = 0.65;
 /* Layout penalties deliberately dominate the smaller rewards so avoiding
  * collisions and crossings wins over merely moving a label farther out. */

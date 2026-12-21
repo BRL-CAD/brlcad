@@ -33,6 +33,9 @@
 
 __BEGIN_DECLS
 
+#define RT_ANNOT_SCREEN_DPI 96.0
+#define RT_ANNOT_DISPLAY_PIXELS_PER_MM (RT_ANNOT_SCREEN_DPI / 25.4)
+
 RT_EXPORT extern struct rt_annot_internal *rt_copy_annot(const struct rt_annot_internal *annot_ip);
 
 /** Validate annotation topology, model-space placement, and optional segment

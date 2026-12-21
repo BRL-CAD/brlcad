@@ -137,6 +137,75 @@ capture_image(struct ged *gedp, int frame)
 }
 
 
+static void
+verify_screen_annotation_pixels(struct ged *gedp, const char *name)
+{
+    dm_refresh(gedp);
+    struct directory *dp = db_lookup(gedp->dbip, name, LOOKUP_QUIET);
+    struct rt_db_internal intern;
+    RT_DB_INTERNAL_INIT(&intern);
+    if (dp == RT_DIR_NULL ||
+	rt_db_get_internal(&intern, dp, gedp->dbip, NULL) != ID_ANNOT)
+	bu_exit(EXIT_FAILURE, "Unable to read rendered annotation %s\n", name);
+    const struct rt_annot_internal *annotation =
+	static_cast<const struct rt_annot_internal *>(intern.idb_ptr);
+    if (annotation->ant.count < 1 ||
+	*static_cast<uint32_t *>(annotation->ant.segments[0]) != CURVE_LSEG_MAGIC)
+	bu_exit(EXIT_FAILURE, "Screen annotation %s has no leader segment\n", name);
+    const struct line_seg *leader =
+	static_cast<const struct line_seg *>(annotation->ant.segments[0]);
+    vect2d_t expected_pixels;
+    V2SUB2(expected_pixels, annotation->verts[leader->end],
+	annotation->verts[leader->start]);
+    V2SCALE(expected_pixels, expected_pixels, RT_ANNOT_DISPLAY_PIXELS_PER_MM);
+
+    struct bv_scene_obj *object = bv_find_obj(gedp->ged_gvp, name);
+    object = bv_obj_for_view(object, gedp->ged_gvp);
+    if (!object || BU_LIST_IS_EMPTY(&object->s_vlist))
+	bu_exit(EXIT_FAILURE, "Screen annotation %s has no view geometry\n", name);
+    point_t rendered_start = VINIT_ZERO;
+    point_t rendered_end = VINIT_ZERO;
+    bool have_start = false;
+    bool have_end = false;
+    struct bv_vlist *vlist;
+    for (BU_LIST_FOR(vlist, bv_vlist, &object->s_vlist)) {
+	for (size_t i = 0; i < vlist->nused; ++i) {
+	    if (!have_start && vlist->cmd[i] == BV_VLIST_LINE_MOVE) {
+		VMOVE(rendered_start, vlist->pt[i]);
+		have_start = true;
+		continue;
+	    }
+	    if (have_start && vlist->cmd[i] == BV_VLIST_LINE_DRAW) {
+		VMOVE(rendered_end, vlist->pt[i]);
+		have_end = true;
+		break;
+	    }
+	}
+	if (have_end)
+	    break;
+    }
+    rt_db_free_internal(&intern);
+    if (!have_end)
+	bu_exit(EXIT_FAILURE, "Screen annotation %s leader was not plotted\n", name);
+
+    const matp_t projection = gedp->ged_gvp->gv_perspective > SMALL_FASTF ?
+	gedp->ged_gvp->gv_pmodel2view : gedp->ged_gvp->gv_model2view;
+    point_t start_view, end_view;
+    MAT4X3PNT(start_view, projection, rendered_start);
+    MAT4X3PNT(end_view, projection, rendered_end);
+    const fastf_t actual_x = (end_view[X] - start_view[X]) *
+	gedp->ged_gvp->gv_width / 2.0;
+    const fastf_t actual_y = (end_view[Y] - start_view[Y]) *
+	gedp->ged_gvp->gv_height / 2.0;
+    const fastf_t pixel_tolerance = 0.05;
+    if (!NEAR_EQUAL(actual_x, expected_pixels[X], pixel_tolerance) ||
+	!NEAR_EQUAL(actual_y, expected_pixels[Y], pixel_tolerance))
+	bu_exit(EXIT_FAILURE,
+	    "Screen annotation %s pixel offset is (%g,%g), expected (%g,%g)\n",
+	    name, actual_x, actual_y, V2ARGS(expected_pixels));
+}
+
+
 static std::string
 point_arg(const point_t point, fastf_t base2local)
 {
@@ -572,6 +641,7 @@ main(int argc, const char **argv)
 	    bu_vls_cstr(gedp->ged_result_str));
     if (!annotation_is_screen_space(gedp, "component-screen-note"))
 	bu_exit(EXIT_FAILURE, "screen-space leader was stored in model space\n");
+    verify_screen_annotation_pixels(gedp, "component-screen-note");
     if (generate)
 	capture_image(gedp, 4);
     else
