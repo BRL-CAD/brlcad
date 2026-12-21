@@ -436,7 +436,7 @@ path_elements(std::vector<std::string> &elements, const char *path)
 }
 
 std::vector<unsigned long long>
-DbiState::digest_path(const char *path)
+DbiState::digest_path(const char *path, bool validate_edges)
 {
     // If no path, nothing to process
     if (!path)
@@ -448,16 +448,14 @@ DbiState::digest_path(const char *path)
 
     // Convert the string elements into hash elements
     std::vector<unsigned long long> phe;
-    struct bu_vls hname = BU_VLS_INIT_ZERO;
-    for (size_t i = 0; i < elements.size(); i++) {
-	bu_vls_sprintf(&hname, "%s", elements[i].c_str());
-	phe.push_back(bu_data_hash(bu_vls_cstr(&hname), bu_vls_strlen(&hname)*sizeof(char)));
-    }
-    bu_vls_free(&hname);
+    for (const auto &element : elements)
+	phe.push_back(bu_data_hash(element.data(), element.size()));
 
     // If we're cyclic, path is invalid
     if (path_cyclic(phe))
 	return std::vector<unsigned long long>();
+    if (!validate_edges || phe.empty())
+	return phe;
 
     // parent/child relationship validate
     std::unordered_map<unsigned long long, std::unordered_set<unsigned long long>>::iterator pc_it;
@@ -1254,6 +1252,15 @@ DbiState::view_releasing(struct bview *view, void *data)
 	state->gedp->ged_gvp = replacement;
 }
 
+bool
+DbiState::clear_views()
+{
+    bool changed = shared_vs->clear();
+    for (const auto &entry : view_states)
+	changed |= entry.second->clear();
+    return changed;
+}
+
 void
 DbiState::gather_cyclic(
 	std::unordered_set<unsigned long long> &cyclic,
@@ -1920,7 +1927,7 @@ BViewState::erase_path(int mode, int argc, const char **argv)
 	return;
 
     for (int i = 0; i < argc; i++) {
-	std::vector<unsigned long long> path_hashes = dbis->digest_path(argv[i]);
+	std::vector<unsigned long long> path_hashes = dbis->digest_path(argv[i], false);
 	if (path_hashes.empty())
 	    continue;
 	forget_styles(path_hashes, mode);
@@ -2425,10 +2432,11 @@ BViewState::replace_view(struct bview *retired, struct bview *replacement)
     }
 }
 
-void
+bool
 BViewState::clear()
 {
-    s_map.clear();
+    const bool changed = !path_modes.empty();
+    retire_geometry();
     s_keys.clear();
     path_modes.clear();
     staged.clear();
@@ -2438,6 +2446,7 @@ BViewState::clear()
     partially_drawn_paths.clear();
     mode_collapsed.clear();
     all_collapsed.clear();
+    return changed;
 }
 
 std::vector<std::string>
@@ -2516,105 +2525,33 @@ BViewState::is_hdrawn(int mode, unsigned long long phash)
 }
 
 unsigned long long
-BViewState::refresh(struct bview *v, int argc, const char **argv)
+BViewState::refresh(std::unordered_set<struct bview *> &views,
+	const char *const *paths, size_t count)
 {
-    if (!v)
-	return 0;
-
-    bv_log(1, "BViewState::refresh");
-    // We (well, callers) need to be able to tell if the redraw pass actually
-    // changed anything.
-    unsigned long long ret = 0;
-
-    // Make sure the view knows how to update the oriented bounding box
-    v->gv_bounds_update = &bv_view_bounds;
-
-    // If we have specific paths specified, the leaves of those paths
-    // denote which paths need refreshing.  We need to process them
-    // and turn them to hashes, so we can check the s_keys hash vectors
-    // for the presence of "hashes of interest".
-    //
-    // Note - this is too aggressive, in that it will result in refreshing
-    // of objects that have the leaf in their paths but don't match the
-    // parent full path.  However, checking the full parent path is more
-    // complicated without an n^2 order performance problem, so for the
-    // moment we punt and use the more aggressive redraw solution.
-    std::unordered_set<unsigned long long> active_hashes;
-    for (int i = 0; i < argc; i++) {
-	std::vector<unsigned long long> phashes = dbis->digest_path(argv[i]);
-	active_hashes.insert(phashes[phashes.size() - 1]);
+    std::vector<std::vector<unsigned long long>> prefixes;
+    prefixes.reserve(count);
+    for (size_t index = 0; index < count; ++index) {
+	auto path = dbis->digest_path(paths[index], false);
+	if (!path.empty())
+	    prefixes.push_back(std::move(path));
     }
 
-    // Objects may be "drawn" in different ways - wireframes, shaded,
-    // evaluated.  How they must be redrawn is mode dependent.
-    std::unordered_map<int, std::unordered_set<unsigned long long>> mode_map;
-    std::unordered_map<unsigned long long, std::vector<unsigned long long>>::iterator sk_it;
-    for (sk_it = s_keys.begin(); sk_it != s_keys.end(); sk_it++) {
-	std::unordered_map<unsigned long long, std::unordered_map<int, struct bv_scene_obj *>>::iterator s_it;
-	s_it = s_map.find(sk_it->first);
-	if (s_it == s_map.end())
+    unsigned long long effects = 0;
+    for (auto entry = s_map.begin(); entry != s_map.end();) {
+	const auto &path = s_keys.at(entry->first);
+	const bool selected = !count || std::any_of(prefixes.begin(), prefixes.end(), [&](const auto &prefix) {
+	    return path.size() >= prefix.size() && std::equal(prefix.begin(), prefix.end(), path.begin());
+	});
+	if (!selected) {
+	    ++entry;
 	    continue;
-
-	// If we have specified objects, we only refresh if the path
-	// involves a hash of interest
-	if (active_hashes.size()) {
-	    int active = 0;
-	    for (size_t i = 0; i < sk_it->second.size(); i++) {
-		if (active_hashes.find(sk_it->second[i]) != active_hashes.end()) {
-		    active = 1;
-		    break;
-		}
-	    }
-	    if (!active)
-		continue;
 	}
-
-	std::unordered_map<int, struct bv_scene_obj *>::iterator sm_it;
-	for (sm_it = s_it->second.begin(); sm_it != s_it->second.end(); sm_it++) {
-	    mode_map[sm_it->first].insert(sk_it->first);
-	}
+	for (const auto &object : entry->second)
+	    bv_obj_put(object.second);
+	entry = s_map.erase(entry);
+	effects |= GED_DBISTATE_VIEW_CHANGE;
     }
-
-    // Redo drawing based on current db info - color, matrix, and geometry
-    std::unordered_map<int, std::unordered_set<unsigned long long>>::iterator mm_it;
-    for (mm_it = mode_map.begin(); mm_it != mode_map.end(); mm_it++) {
-	std::unordered_set<unsigned long long> &mkeys = mm_it->second;
-	std::unordered_set<unsigned long long>::iterator k_it;
-	for (k_it = mkeys.begin(); k_it != mkeys.end(); k_it++) {
-	    std::vector<unsigned long long> &cp = s_keys[*k_it];
-	    struct bv_scene_obj *s = NULL;
-	    if (s_map.find(*k_it) != s_map.end()) {
-		if (s_map[*k_it].find(mm_it->first) != s_map[*k_it].end())
-		    s = s_map[*k_it][mm_it->first];
-	    }
-	    if (!s)
-		continue;
-	    struct bv_scene_obj *nso = bv_obj_get(v, BV_DB_OBJS);
-	    bv_obj_sync(nso, s);
-	    nso->s_i_data = s->s_i_data;
-	    nso->s_free_callback = s->s_free_callback;
-	    s->s_i_data = NULL;
-	    s_map[*k_it].erase(mm_it->first);
-	    ret = GED_DBISTATE_VIEW_CHANGE;
-
-	    // print path name, set view - otherwise empty
-	    dbis->print_path(&nso->s_name, cp);
-	    nso->s_v = v;
-	    nso->dp = s->dp;
-	    s_map[*k_it][mm_it->first] = nso;
-
-	    //bv_log(3, "refresh %s[%s]", bu_vls_cstr(&(nso->s_name)), bu_vls_cstr(&(v->gv_name)));
-	    bu_log("refresh %s[%s]\n", bu_vls_cstr(&(nso->s_name)), bu_vls_cstr(&(v->gv_name)));
-	    draw_scene(nso, v);
-	    bv_obj_put(s);
-	}
-    }
-
-    // Do selection sync
-    if (dbis->selection_sync())
-	ret |= GED_DBISTATE_VIEW_CHANGE;
-
-    return ret;
+    return effects | redraw(nullptr, views, 1);
 }
 
 unsigned long long

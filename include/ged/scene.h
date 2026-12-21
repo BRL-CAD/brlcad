@@ -34,6 +34,8 @@ GED_EXPORT void ged_scene_erase_request_init(
     struct ged_scene_erase_request *request);
 GED_EXPORT void ged_scene_redraw_request_init(
     struct ged_scene_redraw_request *request);
+GED_EXPORT void ged_scene_clear_request_init(
+    struct ged_scene_clear_request *request);
 
 GED_EXPORT struct ged_scene_result *ged_scene_result_create(void);
 GED_EXPORT void ged_scene_result_clear(struct ged_scene_result *result);
@@ -67,6 +69,13 @@ GED_EXPORT enum ged_scene_status ged_scene_erase(
     struct ged_scene_result *result);
 GED_EXPORT enum ged_scene_status ged_scene_redraw(
     struct ged *gedp, const struct ged_scene_redraw_request *request,
+    struct ged_scene_result *result);
+/** Regenerate geometry for all or the explicitly requested drawn paths. */
+GED_EXPORT enum ged_scene_status ged_scene_refresh(
+    struct ged *gedp, const struct ged_scene_redraw_request *request,
+    struct ged_scene_result *result);
+GED_EXPORT enum ged_scene_status ged_scene_clear(
+    struct ged *gedp, const struct ged_scene_clear_request *request,
     struct ged_scene_result *result);
 
 /**

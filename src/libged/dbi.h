@@ -87,10 +87,11 @@ class BViewState {
 	int is_hdrawn(int mode, unsigned long long phash);
 
 	// Clear all drawn objects (TODO - should allow mode specification here)
-	void clear();
+	bool clear();
 
 	// A View State refresh regenerates already drawn objects.
-	unsigned long long refresh(struct bview *v, int argc, const char **argv);
+	unsigned long long refresh(std::unordered_set<struct bview *> &views,
+		const char *const *paths, size_t count);
 
 	// A View State redraw can impact multiple views with a shared state - most of
 	// the elements will be the same, but adaptive plotting will be view specific even
@@ -242,11 +243,12 @@ class DbiState {
 	const char *pathstr(std::vector<unsigned long long> &path, size_t pmax = 0);
 	const char *hashstr(unsigned long long);
 
-	std::vector<unsigned long long> digest_path(const char *path);
+	std::vector<unsigned long long> digest_path(const char *path, bool validate_edges = true);
 
 	unsigned long long path_hash(std::vector<unsigned long long> &path, size_t max_len);
 
 	BViewState *get_view_state(struct bview *);
+	bool clear_views();
 
 
 	// These maps are the ".g ground truth" of the comb structures - the set

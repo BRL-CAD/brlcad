@@ -205,6 +205,12 @@ test_indexed_scene_edges(struct ged *gedp)
     second = find_drawn_object(draw.view, "nested.g/sphere.s@1");
     CHECK(second && !second->dp && !second->s_i_data,
 	"drawing intent survives without borrowing the removed directory");
+    const char *missing[] = {"sphere.s"};
+    struct ged_scene_draw_request missing_draw = draw;
+    missing_draw.paths = missing;
+    CHECK(ged_scene_draw(gedp, &missing_draw, nullptr) == GED_SCENE_NOT_FOUND &&
+	ged_scene_path_state_get(gedp, draw.view, "nested.g/sphere.s@1", GED_SCENE_DRAW_WIRE) ==
+	GED_SCENE_PATH_DRAWN, "draw rejects missing roots without hiding retained references");
     struct rt_wdb *writer = wdb_dbopen(gedp->dbip, RT_WDB_TYPE_DB_DISK);
     point_t center = VINIT_ZERO;
     CHECK(mk_sph(writer, "sphere.s", center, 1.0) == 0 &&
@@ -351,12 +357,12 @@ test_view_lifetimes(struct ged *gedp)
     CHECK(ged_exec(gedp, 3, restore) == BRLCAD_OK &&
 	!(ged_db_change_reconcile(gedp) & GED_DB_CHANGE_EFFECT_ERROR),
 	"restore the fixture name after replacing the view");
-    struct ged_scene_erase_request erase;
-    ged_scene_erase_request_init(&erase);
-    erase.view = original;
-    erase.path = paths[0];
-    CHECK(ged_scene_erase(gedp, &erase, nullptr) == GED_SCENE_OK,
-	"erase the restored shared geometry");
+    struct ged_scene_clear_request clear;
+    ged_scene_clear_request_init(&clear);
+    CHECK(ged_scene_clear(gedp, &clear, nullptr) == GED_SCENE_OK &&
+	!find_drawn_object(original, paths[0]) &&
+	ged_scene_path_state_get(gedp, original, paths[0], GED_SCENE_DRAW_DEFAULT) ==
+	GED_SCENE_PATH_NOT_DRAWN, "clear removes both geometry and retained coverage");
 }
 
 int
@@ -472,16 +478,17 @@ main(int argc, char **argv)
 	CHECK(ged_scene_redraw(gedp, &redraw_request, result) == GED_SCENE_OK,
 	    "whole-view redraw succeeds");
 	const size_t redraw_changed = ged_scene_result_changed(result);
-	const size_t observer_calls_after_redraw = observer.calls;
+	size_t observer_calls_after_redraw = observer.calls;
 	CHECK(observer_calls_after_redraw == 1 + redraw_changed &&
 	    (!redraw_changed || observer.kind == GED_SCENE_DELTA_REDRAW),
 	    "redraw publishes a delta only when presentation changes");
-	const uint64_t revision_after_redraw = ged_scene_revision(gedp);
 	redraw_request.paths = paths;
 	redraw_request.path_count = 1;
-	CHECK(ged_scene_redraw(gedp, &redraw_request, result) ==
-	    GED_SCENE_INVALID,
-	    "legacy redraw rejects unsupported path filtering");
+	CHECK(ged_scene_refresh(gedp, &redraw_request, result) == GED_SCENE_OK &&
+	    ged_scene_result_changed(result) && observer.calls == observer_calls_after_redraw + 1,
+	    "filtered refresh regenerates the specified drawing");
+	observer_calls_after_redraw = observer.calls;
+	const uint64_t revision_after_redraw = ged_scene_revision(gedp);
 
 	struct ged_scene_erase_request erase_request;
 	ged_scene_erase_request_init(&erase_request);

@@ -21,6 +21,7 @@
 
 #include "ged.h"
 #include "ged/database.h"
+#include "ged/db_index.h"
 #include "ged/scene.h"
 
 #include "./dbi.h"
@@ -187,6 +188,15 @@ ged_scene_redraw_request_init(struct ged_scene_redraw_request *request)
     request->view = NULL;
     request->paths = NULL;
     request->path_count = 0;
+}
+
+void
+ged_scene_clear_request_init(struct ged_scene_clear_request *request)
+{
+    if (!request)
+	return;
+    request->view = nullptr;
+    request->scope = GED_SCENE_CLEAR_ALL;
 }
 
 struct ged_scene_result *
@@ -409,17 +419,6 @@ ged_scene_draw_backend_on_owner(struct ged *gedp, struct bview *view,
 }
 
 static int
-ged_scene_redraw_backend_on_owner(struct ged *gedp, struct bview *view,
-	int argc, const char **argv)
-{
-    BViewState *view_state = ged_scene_view_state(gedp, view);
-    if (!view_state)
-	return BRLCAD_ERROR;
-    view_state->refresh(view, argc, argv);
-    return BRLCAD_OK;
-}
-
-static int
 ged_scene_erase_backend_on_owner(struct ged *gedp, struct bview *view,
 	int mode, int argc, const char **argv)
 {
@@ -458,7 +457,7 @@ ged_scene_path_state_get_on_owner(struct ged *gedp, ged_view_context *view,
     auto *dbis = ged_scene_renderer(gedp);
     if (!dbis || !path || !path[0])
 	return GED_SCENE_PATH_NOT_DRAWN;
-    std::vector<unsigned long long> ids = dbis->digest_path(path);
+    std::vector<unsigned long long> ids = dbis->digest_path(path, false);
     return ids.empty() ? GED_SCENE_PATH_NOT_DRAWN :
 	ged_scene_path_state_ids_on_owner(gedp, view, ids.data(), ids.size(), mode);
 }
@@ -483,6 +482,10 @@ ged_scene_draw_on_owner(struct ged *gedp, const struct ged_scene_draw_request *r
 	return GED_SCENE_INVALID;
     }
 
+    if (ged_db_change_reconcile(gedp) & GED_DB_CHANGE_EFFECT_ERROR) {
+	ged_scene_result_fail(result, GED_SCENE_ERROR, "database reconciliation failed");
+	return GED_SCENE_ERROR;
+    }
     const uint64_t revision_before = ged_scene_revision_on_owner(gedp);
     if (result)
 	result->revision_before = revision_before;
@@ -498,8 +501,7 @@ ged_scene_draw_on_owner(struct ged *gedp, const struct ged_scene_draw_request *r
 		"draw path is empty");
 	    return GED_SCENE_INVALID;
 	}
-	DbiState *dbis = ged_scene_renderer(gedp);
-	if (dbis->digest_path(request->paths[i]).empty()) {
+	if (!ged_db_index_path_exists(gedp, request->paths[i])) {
 	    ged_scene_result_fail(result, GED_SCENE_NOT_FOUND,
 		"draw path was not found");
 	    return GED_SCENE_NOT_FOUND;
@@ -564,8 +566,10 @@ ged_scene_erase_on_owner(struct ged *gedp,
 	return GED_SCENE_INVALID;
     }
 
-    DbiState *dbis = ged_scene_renderer(gedp);
-    if (dbis->digest_path(request->path).empty()) {
+    const enum ged_scene_path_state before = ged_scene_path_state_get_on_owner(gedp,
+	request->view, request->path, request->draw_mode);
+    if (before == GED_SCENE_PATH_NOT_DRAWN &&
+	!ged_db_index_path_exists(gedp, request->path)) {
 	ged_scene_result_fail(result, GED_SCENE_NOT_FOUND,
 	    "erase path was not found");
 	return GED_SCENE_NOT_FOUND;
@@ -573,9 +577,6 @@ ged_scene_erase_on_owner(struct ged *gedp,
     const uint64_t revision_before = ged_scene_revision_on_owner(gedp);
     if (result)
 	result->revision_before = revision_before;
-    const enum ged_scene_path_state before = ged_scene_path_state_get_on_owner(gedp,
-	request->view, request->path, request->draw_mode);
-
     const char *paths[] = {request->path};
     const int ret = ged_scene_erase_backend_on_owner(gedp, request->view,
 	static_cast<int>(request->draw_mode), 1, paths);
@@ -601,20 +602,22 @@ ged_scene_erase_on_owner(struct ged *gedp,
 }
 
 static enum ged_scene_status
-ged_scene_redraw_on_owner(struct ged *gedp,
+ged_scene_update_on_owner(struct ged *gedp,
 	const struct ged_scene_redraw_request *request,
-	struct ged_scene_result *result)
+	struct ged_scene_result *result, bool regenerate)
 {
     ged_scene_result_reset(result);
-    if (!ged_scene_available_on_owner(gedp) || !request) {
+    if (!ged_scene_available_on_owner(gedp) || !request ||
+	(request->path_count && !request->paths)) {
 	ged_scene_result_fail(result, GED_SCENE_INVALID,
 	    "scene unavailable or redraw request invalid");
 	return GED_SCENE_INVALID;
     }
-    if (request->path_count) {
-	ged_scene_result_fail(result, GED_SCENE_INVALID,
-	    "legacy scene redraw does not support path filtering");
-	return GED_SCENE_INVALID;
+    for (size_t index = 0; index < request->path_count; ++index) {
+	if (!ged_db_index_path_exists(gedp, request->paths[index])) {
+	    ged_scene_result_fail(result, GED_SCENE_NOT_FOUND, "redraw path was not found");
+	    return GED_SCENE_NOT_FOUND;
+	}
     }
 
     DbiState *dbis = ged_scene_renderer(gedp);
@@ -645,9 +648,11 @@ ged_scene_redraw_on_owner(struct ged *gedp,
 
     const uint64_t revision_before = ged_scene_revision_on_owner(gedp);
     int changed = (refresh_effects & GED_DB_CHANGE_EFFECT_VIEW) ? 1 : 0;
+    const bool force = regenerate || request->path_count;
     for (auto &view_group : view_groups) {
-	if (view_group.first->redraw(NULL, view_group.second, 1) &
-		GED_DBISTATE_VIEW_CHANGE)
+	const auto effects = force ? view_group.first->refresh(view_group.second,
+	    request->paths, request->path_count) : view_group.first->redraw(nullptr, view_group.second, 1);
+	if (effects & GED_DBISTATE_VIEW_CHANGE)
 	    changed = 1;
     }
     const uint64_t revision_after = changed ?
@@ -819,15 +824,6 @@ ged_scene_draw_backend_private(struct ged *gedp, struct bview *view,
 }
 
 int
-ged_scene_redraw_backend_private(struct ged *gedp, struct bview *view,
-	int argc, const char **argv)
-{
-    return ged_scene_owner_query(gedp, BRLCAD_ERROR, [&]() {
-	return ged_scene_redraw_backend_on_owner(gedp, view, argc, argv);
-    });
-}
-
-int
 ged_scene_erase_backend_private(struct ged *gedp, struct bview *view,
 	int mode, int argc, const char **argv)
 {
@@ -903,7 +899,48 @@ ged_scene_redraw(struct ged *gedp, const struct ged_scene_redraw_request *reques
 	struct ged_scene_result *result)
 {
     return ged_scene_owner_operation(gedp, result, [&]() {
-	return ged_scene_redraw_on_owner(gedp, request, result);
+	return ged_scene_update_on_owner(gedp, request, result, false);
+    });
+}
+
+enum ged_scene_status
+ged_scene_refresh(struct ged *gedp, const struct ged_scene_redraw_request *request,
+	struct ged_scene_result *result)
+{
+    return ged_scene_owner_operation(gedp, result, [&]() {
+	return ged_scene_update_on_owner(gedp, request, result, true);
+    });
+}
+
+enum ged_scene_status
+ged_scene_clear(struct ged *gedp, const struct ged_scene_clear_request *request,
+	struct ged_scene_result *result)
+{
+    return ged_scene_owner_operation(gedp, result, [&]() {
+	ged_scene_result_reset(result);
+	auto *renderer = ged_scene_renderer(gedp);
+	if (!renderer || !request || (request->scope != GED_SCENE_CLEAR_ALL &&
+	    request->scope != GED_SCENE_CLEAR_VIEW)) {
+	    ged_scene_result_fail(result, GED_SCENE_INVALID, "invalid scene clear request");
+	    return GED_SCENE_INVALID;
+	}
+	auto *view = request->scope == GED_SCENE_CLEAR_VIEW ? request->view : nullptr;
+	auto *scope = view ? renderer->get_view_state(view) : nullptr;
+	if (request->scope == GED_SCENE_CLEAR_VIEW && !scope) {
+	    ged_scene_result_fail(result, GED_SCENE_INVALID, "invalid scene clear view");
+	    return GED_SCENE_INVALID;
+	}
+	const uint64_t before = ged_scene_revision_on_owner(gedp);
+	const bool changed = scope ? scope->clear() : renderer->clear_views();
+	const uint64_t after = changed ? ++gedp->i->i->scene_revision : before;
+	if (result) {
+	    result->changed = changed;
+	    result->revision_before = before;
+	    result->revision_after = after;
+	}
+	if (changed)
+	    ged_scene_publish(gedp, GED_SCENE_DELTA_CLEAR, view, {}, before, after);
+	return GED_SCENE_OK;
     });
 }
 

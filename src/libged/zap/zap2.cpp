@@ -101,7 +101,8 @@ ged_zap2_core(struct ged *gedp, int argc, const char *argv[])
 	int flags = BV_LOCAL_OBJS;
 	if (clear_solid_objs) {
 	    flags |= BV_DB_OBJS;
-	    ged_scene_clear_backend_private(gedp, v);
+	    if (v->independent)
+		ged_scene_clear_backend_private(gedp, v);
 	}
 
 	if (clear_view_objs)

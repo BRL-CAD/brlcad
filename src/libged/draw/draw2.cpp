@@ -206,13 +206,6 @@ ged_draw2_core(struct ged *gedp, int argc, const char *argv[])
 	!no_autoview);
 }
 
-static int
-_ged_redraw_view(struct ged *gedp, struct bview *v, int argc, const char **argv)
-{
-    if (!v || !ged_scene_available(gedp))
-	return BRLCAD_ERROR;
-    return ged_scene_redraw_backend_private(gedp, v, argc, argv);
-}
 
 extern "C" int
 ged_redraw2_core(struct ged *gedp, int argc, const char *argv[])
@@ -245,27 +238,14 @@ ged_redraw2_core(struct ged *gedp, int argc, const char *argv[])
     }
     bu_vls_free(&cvls);
 
-    int ret = BRLCAD_OK;
-    if (cv) {
-	return _ged_redraw_view(gedp, cv, argc, argv);
-    } else {
-	struct bu_ptbl *views = bv_set_views(&gedp->ged_views);
-	if (!BU_PTBL_LEN(views)) {
-	    bu_vls_printf(gedp->ged_result_str, "No views defined\n");
-	    return BRLCAD_OK;
-	}
-	for (size_t i = 0; i < BU_PTBL_LEN(views); i++) {
-	    struct bview *v = (struct bview *)BU_PTBL_GET(views, i);
-	    if (!v) {
-		bu_log("WARNING, draw2.cpp:%d - null view stored in ged_views index %zu, skipping\n", __LINE__, i);
-		continue;
-	    }
-	    int nret = _ged_redraw_view(gedp, v, argc, argv);
-	    if (nret != BRLCAD_OK)
-		ret = nret;
-	}
-    }
-    return ret;
+    if (argc < 0)
+	return BRLCAD_ERROR;
+    struct ged_scene_redraw_request request;
+    ged_scene_redraw_request_init(&request);
+    request.view = cv;
+    request.paths = argv;
+    request.path_count = static_cast<size_t>(argc);
+    return ged_scene_refresh(gedp, &request, nullptr) == GED_SCENE_OK ? BRLCAD_OK : BRLCAD_ERROR;
 }
 
 // Local Variables:

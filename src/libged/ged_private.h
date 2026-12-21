@@ -271,8 +271,6 @@ GED_EXPORT int ged_scene_path_color_private(struct ged *gedp, const char *path,
 GED_EXPORT int ged_scene_draw_backend_private(struct ged *gedp,
 	struct bview *view, struct bv_obj_settings *settings,
 	int argc, const char **argv, int autoview);
-GED_EXPORT int ged_scene_redraw_backend_private(struct ged *gedp,
-	struct bview *view, int argc, const char **argv);
 GED_EXPORT int ged_scene_erase_backend_private(struct ged *gedp,
 	struct bview *view, int mode, int argc, const char **argv);
 GED_EXPORT int ged_scene_clear_backend_private(struct ged *gedp,

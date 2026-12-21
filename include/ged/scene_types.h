@@ -111,6 +111,17 @@ struct ged_scene_redraw_request {
     size_t path_count;
 };
 
+/** Clear all database drawings, or the drawing scope of one view. */
+enum ged_scene_clear_scope {
+    GED_SCENE_CLEAR_ALL = 0,
+    GED_SCENE_CLEAR_VIEW
+};
+
+struct ged_scene_clear_request {
+    ged_view_context *view;
+    enum ged_scene_clear_scope scope;
+};
+
 enum ged_scene_delta_kind {
     GED_SCENE_DELTA_UNKNOWN = 0,
     GED_SCENE_DELTA_DRAW,
