@@ -50,15 +50,19 @@
  */
 
 /**
- * Another summary of how the vertices of ARBs are stored:
+ * Inverse mapping from logical ARB vertices to zero-based storage
+ * locations.  Each entry lists every pt[] index that stores the
+ * corresponding logical vertex from the canonical table above.
+ * Compact ARB types have fewer than eight logical vertices, so their
+ * rows end after the last logical vertex.
  *
- * Vertices:	1	2	3	4	5	6	7	8
- * Location----------------------------------------------------------------
- *	ARB8	0	1	2	3	4	5	6	7
- *	ARB7	0	1	2	3	4, 7	5	6
- *	ARB6	0	1	2	3	4, 5	6, 7
- * 	ARB5	0	1	2	3	4, 5, 6, 7
- *	ARB4	0, 3	1	2	4, 5, 6, 7
+ * Logical vertex  1     2     3     4     5     6     7     8
+ * -----------------------------------------------------------------
+ * ARB8 storage    0     1     2     3     4     5     6     7
+ * ARB7 storage    0     1     2     3     4,7   5     6
+ * ARB6 storage    0     1     2     3     4,5   6,7
+ * ARB5 storage    0     1     2     3     4,5,6,7
+ * ARB4 storage    0,3   1     2     4,5,6,7
  */
 
 
