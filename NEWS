@@ -365,6 +365,18 @@ and extensively improving existing docs.
 
 
 ----------------------------------------------------------------------
+--- 2026-10-08  Release 7.42.4                                     ---
+----------------------------------------------------------------------
+
+Follow-on patch release to 7.42.2 correcting a case where multiple
+object raytracing could result in rays whose origins start inside
+BoT primitives not backing out of the solid correctly.
+
+* fixed ray origin pnt backout behavior in BoT primitives - Cliff Yapp
+* respect-S flag redrawing a previously drawn comb - Cliff Yapp
+
+
+----------------------------------------------------------------------
 --- 2026-03-13  Release 7.42.2                                     ---
 ----------------------------------------------------------------------
 
