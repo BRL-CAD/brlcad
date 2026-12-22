@@ -158,7 +158,7 @@ Selects one or more analyses.  Combine flags without separators:
 |m
 |Weight, centroids, and moments of inertia
 |o
-|Overlaps
+|Overlaps, sorted by estimated overlap volume (largest first)
 |p
 |Overlaps, drawn as yellow lines in the active view
 |v

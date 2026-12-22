@@ -43,6 +43,7 @@
 
 #include "bu/parallel.h"
 #include "bu/getopt.h"
+#include "bu/sort.h"
 #include "vmath.h"
 #include "bn/mat.h"
 #include "raytrace.h"
@@ -181,6 +182,24 @@ struct cstate {
     fastf_t *m_poi;       /* one vector per view for collecting the partial products of inertia calculation */
 
     struct resource *resp;
+    struct bu_list overlap_list; /* list of struct gqa_overlap_pair */
+};
+
+
+/**
+ * Per-pair overlap tracking, including per-view cumulative shotline
+ * overlap lengths so overlap volume can be estimated consistently
+ * with gqa's volume calculation and sorted by volumetric significance.
+ */
+struct gqa_overlap_pair {
+    struct bu_list l;
+    struct region *r1;
+    struct region *r2;
+    unsigned long count;
+    double max_dist;
+    point_t coord;
+    double *len;   /* per-view cumulative overlap shotline length (mm) */
+    double volume; /* average overlap volume across views (mm^3) */
 };
 
 
@@ -264,23 +283,6 @@ static struct region_pair exposedAirList = {
 	(struct bu_list *)&exposedAirList
     },
     { "Exposed Air" },
-    (struct region *)NULL,
-    (unsigned long)0,
-    (double)0.0,
-    {0.0, 0.0, 0.0, }
-};
-
-
-/**
- * list of overlaps
- */
-static struct region_pair overlapList = {
-    {
-	BU_LIST_HEAD_MAGIC,
-	(struct bu_list *)&overlapList,
-	(struct bu_list *)&overlapList
-    },
-    { "Overlaps" },
     (struct region *)NULL,
     (unsigned long)0,
     (double)0.0,
@@ -771,6 +773,70 @@ parse_args(struct ged *gedp, int ac, char *av[])
 }
 
 /**
+ * Record an overlap between r1 and r2 along a ray in the given view,
+ * accumulating per-view overlap length for volume estimation while
+ * preserving hit count and maximum shotline overlap distance.
+ *
+ * Caller must hold state->sem_lists.
+ */
+static struct gqa_overlap_pair *
+gqa_add_overlap_pair(struct bu_list *list,
+		     struct region *r1,
+		     struct region *r2,
+		     double dist,
+		     const point_t pt,
+		     int view,
+		     int nviews)
+{
+    struct gqa_overlap_pair *op;
+
+    for (BU_LIST_FOR(op, gqa_overlap_pair, list)) {
+	if ((r1 == op->r1 && r2 == op->r2) || (r1 == op->r2 && r2 == op->r1)) {
+	    op->count++;
+	    if (dist > op->max_dist) {
+		op->max_dist = dist;
+		VMOVE(op->coord, pt);
+	    }
+	    if (op->len && view >= 0 && view < nviews)
+		op->len[view] += dist;
+	    return op;
+	}
+    }
+
+    BU_ALLOC(op, struct gqa_overlap_pair);
+    op->r1 = r1;
+    op->r2 = r2;
+    op->count = 1;
+    op->max_dist = dist;
+    VMOVE(op->coord, pt);
+    if (nviews > 0) {
+	op->len = (double *)bu_calloc((size_t)nviews, sizeof(double), "gqa_overlap_pair len");
+	if (view >= 0 && view < nviews)
+	    op->len[view] = dist;
+    } else {
+	op->len = NULL;
+    }
+    op->volume = 0.0;
+    BU_LIST_APPEND(list, &op->l);
+
+    return op;
+}
+
+
+static void
+gqa_free_overlap_list(struct bu_list *list)
+{
+    struct gqa_overlap_pair *op;
+
+    while (BU_LIST_WHILE(op, gqa_overlap_pair, list)) {
+	BU_LIST_DEQUEUE(&op->l);
+	bu_free(op->len, "gqa_overlap_pair len");
+	bu_free(op, "gqa_overlap_pair");
+    }
+}
+
+
+/**
  * Write end points of partition to the standard output.  If this
  * routine return !0, this partition will be dropped from the boolean
  * evaluation.
@@ -825,7 +891,7 @@ _gqa_overlap(struct application *ap,
 
     if (analysis_flags & ANALYSIS_OVERLAPS) {
 	bu_semaphore_acquire(state->sem_lists);
-	add_unique_pair(&overlapList, reg1, reg2, depth, ihit);
+	gqa_add_overlap_pair(&state->overlap_list, reg1, reg2, depth, ihit, state->curr_view, num_views);
 	bu_semaphore_release(state->sem_lists);
 
 	if (plot_overlaps) {
@@ -1600,6 +1666,130 @@ list_report(struct ged *gedp, struct region_pair *list)
 }
 
 
+static double
+gqa_view_cell_area(const struct cstate *state, int view)
+{
+    if (!state->shots || state->shots[view] == 0)
+	return 0.0;
+
+    if (state->use_azel) {
+	/* Oblique az/el rays are spaced by the final grid spacing along
+	 * orthonormal azel_u and azel_v rather than spanning state->area[0].
+	 */
+	double spacing = gridSpacing / GRIDSPACING_STEP;
+	return spacing * spacing;
+    }
+
+    return state->area[view] / (double)state->shots[view];
+}
+
+
+static int
+gqa_overlap_pair_cmp(const void *p1, const void *p2, void *UNUSED(arg))
+{
+    const struct gqa_overlap_pair *a = *(const struct gqa_overlap_pair * const *)p1;
+    const struct gqa_overlap_pair *b = *(const struct gqa_overlap_pair * const *)p2;
+    int cmp;
+
+    /* Sort descending by overlap volume so volumetrically significant
+     * overlaps appear first.
+     */
+    if (a->volume > b->volume)
+	return -1;
+    if (a->volume < b->volume)
+	return 1;
+
+    /* Deterministic tie-breakers: max overlap distance (descending),
+     * hit count (descending), and region names (ascending).
+     */
+    if (a->max_dist > b->max_dist)
+	return -1;
+    if (a->max_dist < b->max_dist)
+	return 1;
+
+    if (a->count > b->count)
+	return -1;
+    if (a->count < b->count)
+	return 1;
+
+    cmp = bu_strcmp(a->r1->reg_name, b->r1->reg_name);
+    if (cmp != 0)
+	return cmp;
+
+    if (a->r2 && b->r2)
+	return bu_strcmp(a->r2->reg_name, b->r2->reg_name);
+    if (a->r2)
+	return 1;
+    if (b->r2)
+	return -1;
+
+    return 0;
+}
+
+
+static void
+gqa_overlap_report(struct ged *gedp, struct cstate *state)
+{
+    struct gqa_overlap_pair *op;
+    struct gqa_overlap_pair **sorted;
+    size_t count = 0;
+    size_t i;
+    int view;
+    int valid_views = 0;
+
+    if (BU_LIST_IS_EMPTY(&state->overlap_list)) {
+	bu_vls_printf(gedp->ged_result_str, "No Overlaps\n");
+	return;
+    }
+
+    for (view = 0; view < num_views; view++) {
+	if (state->shots && state->shots[view] > 0)
+	    valid_views++;
+    }
+
+    for (BU_LIST_FOR(op, gqa_overlap_pair, &state->overlap_list)) {
+	double total_vol = 0.0;
+
+	if (op->len) {
+	    for (view = 0; view < num_views; view++) {
+		if (state->shots && state->shots[view] > 0)
+		    total_vol += op->len[view] * gqa_view_cell_area(state, view);
+	    }
+	}
+	op->volume = (valid_views > 0) ? (total_vol / (double)valid_views) : 0.0;
+	count++;
+    }
+
+    sorted = (struct gqa_overlap_pair **)bu_calloc(count, sizeof(struct gqa_overlap_pair *), "sorted overlaps");
+    i = 0;
+    for (BU_LIST_FOR(op, gqa_overlap_pair, &state->overlap_list)) {
+	sorted[i++] = op;
+    }
+
+    bu_sort(sorted, count, sizeof(struct gqa_overlap_pair *), gqa_overlap_pair_cmp, NULL);
+
+    bu_vls_printf(gedp->ged_result_str, "list Overlaps:\n");
+    for (i = 0; i < count; i++) {
+	op = sorted[i];
+	if (op->r2) {
+	    bu_vls_printf(gedp->ged_result_str, "%s %s count:%lu dist:%g%s @ (%g %g %g) volume:%g %s\n",
+			  op->r1->reg_name, op->r2->reg_name, op->count,
+			  op->max_dist / units[LINE]->val, units[LINE]->name,
+			  V3ARGS(op->coord),
+			  op->volume / units[VOL]->val, units[VOL]->name);
+	} else {
+	    bu_vls_printf(gedp->ged_result_str, "%s count:%lu dist:%g%s @ (%g %g %g) volume:%g %s\n",
+			  op->r1->reg_name, op->count,
+			  op->max_dist / units[LINE]->val, units[LINE]->name,
+			  V3ARGS(op->coord),
+			  op->volume / units[VOL]->val, units[VOL]->name);
+	}
+    }
+
+    bu_free(sorted, "sorted overlaps");
+}
+
+
 /**
  * Do some computations prior to raytracing based upon options the
  * user has specified
@@ -2205,7 +2395,7 @@ terminate_check(struct ged *gedp, struct cstate *state)
      * spacing limit and we ALWAYS terminate on first error/list-entry
      */
     if ((analysis_flags & ANALYSIS_OVERLAPS)) {
-	if (BU_LIST_NON_EMPTY(&overlapList.l)) {
+	if (BU_LIST_NON_EMPTY(&state->overlap_list)) {
 	    /* since we've found an overlap, we can quit */
 	    return 0;
 	} else {
@@ -2564,14 +2754,14 @@ summary_reports(struct ged *gedp, struct cstate *state)
 	avg_mass /= num_views;
 	bu_vls_printf(gedp->ged_result_str, "  Average total volume: %g %s\n", avg_mass / units[VOL]->val, units[VOL]->name);
     }
-    if (analysis_flags & ANALYSIS_OVERLAPS) list_report(gedp, &overlapList);
+    if (analysis_flags & ANALYSIS_OVERLAPS) gqa_overlap_report(gedp, state);
     if (analysis_flags & ANALYSIS_ADJ_AIR) list_report(gedp, &adjAirList);
     if (analysis_flags & ANALYSIS_GAPS) list_report(gedp, &gapList);
     if (analysis_flags & ANALYSIS_EXP_AIR) list_report(gedp, &exposedAirList);
 
     for (BU_LIST_FOR (regp, region, &(state->rtip->HeadRegion))) {
 	size_t hits;
-	struct region_pair *rp;
+	struct gqa_overlap_pair *op;
 	int is_overlap_only_hit;
 
 	RT_CK_REGION(regp);
@@ -2585,15 +2775,10 @@ summary_reports(struct ged *gedp, struct cstate *state)
 		     * Do not report zero hit regions if they are in
 		     * the overlap list.
 		     */
-		    for (BU_LIST_FOR (rp, region_pair, &(overlapList.l))) {
-			if (rp->r.r1->reg_name == regp->reg_name) {
+		    for (BU_LIST_FOR (op, gqa_overlap_pair, &state->overlap_list)) {
+			if (op->r1 == regp || op->r2 == regp) {
 			    is_overlap_only_hit = 1;
 			    break;
-			} else if (rp->r2) {
-			    if (rp->r2->reg_name == regp->reg_name) {
-				is_overlap_only_hit = 1;
-				break;
-			    }
 			}
 		    }
 		}
@@ -2616,7 +2801,9 @@ ged_gqa_core(struct ged *gedp, int argc, const char *argv[])
     struct rt_i *rtip;
     int i;
     struct cstate state;
+    memset(&state, 0, sizeof(state));
     state.gedp = gedp;
+    BU_LIST_INIT(&state.overlap_list);
     int start_objs; /* index in command line args where geom object list starts */
     struct region_pair *rp;
     struct region *regp;
@@ -2921,10 +3108,7 @@ aborted:
 	bv_vlblock_free(ged_gqa_plot.vbp);
 
     /* Clear out the lists */
-    while (BU_LIST_WHILE (rp, region_pair, &overlapList.l)) {
-	BU_LIST_DEQUEUE(&rp->l);
-	bu_free(rp, "overlapList items");
-    }
+    gqa_free_overlap_list(&state.overlap_list);
     while (BU_LIST_WHILE (rp, region_pair, &adjAirList.l)) {
 	BU_LIST_DEQUEUE(&rp->l);
 	bu_free(rp, "adjAirList items");

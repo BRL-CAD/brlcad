@@ -26,6 +26,12 @@ set(
   gqa.missing_density.out
   gqa.mged
   gqa.overlaps.plot3
+  gqa.ovlp_refine.out
+  gqa.ovlp_sort_50.out
+  gqa.ovlp_sort_100.out
+  gqa.ovlp_vol.out
+  gqa.ovlp_vol_azel.out
+  gqa.ovlp_vol_cc.out
   gqa.sphere_adaptive.out
   gqa.volume.plot3
   ovlp_overlaps.plot3
