@@ -7,7 +7,7 @@ add_custom_command(
   DEPENDS blend_fixture
   VERBATIM
 )
-add_custom_target(blend_fixture_file DEPENDS "${BLEND_FIXTURE}")
+add_custom_target(blend_fixture_file ALL DEPENDS "${BLEND_FIXTURE}")
 set_target_properties(blend_fixture_file PROPERTIES FOLDER "BRL-CAD Regression Tests/gcv")
 
 gcv_regress_util(
