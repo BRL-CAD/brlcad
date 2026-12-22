@@ -31,6 +31,8 @@
 // ---- OCCT geometry ----
 #include <Geom_BSplineCurve.hxx>
 #include <Geom_BSplineSurface.hxx>
+#include <Geom_BezierCurve.hxx>
+#include <Geom_SurfaceOfLinearExtrusion.hxx>
 #include <Geom_TrimmedCurve.hxx>
 #include <Geom_RectangularTrimmedSurface.hxx>
 #include <Geom_ConicalSurface.hxx>
@@ -836,6 +838,7 @@ occt_to_brep(const TopoDS_Shape& shape, ON_Brep& brep,
             // residual periodicity with SetU/VNotPeriodic().
             bool need_trimmed = si < 0 && (bs.IsNull() ||
                                 bs->IsUPeriodic() || bs->IsVPeriodic());
+            bool trimmed_bezier_extrusion = false;
             if (need_trimmed) {
                 Handle(Geom_BSplineSurface) bs_orig = bs; // save in case convert fails
                 try {
@@ -940,6 +943,9 @@ occt_to_brep(const TopoDS_Shape& shape, ON_Brep& brep,
                             new Geom_RectangularTrimmedSurface(
                                 gs, u1, u2, v1, v2);
                         bs = GeomConvert::SurfaceToBSplineSurface(ts);
+                        const auto extrusion = Handle(Geom_SurfaceOfLinearExtrusion)::DownCast(surface_basis(gs));
+                        trimmed_bezier_extrusion = !extrusion.IsNull() &&
+                            extrusion->BasisCurve()->IsKind(STANDARD_TYPE(Geom_BezierCurve));
                     }
                 } catch (...) {
                     // Restore original so SetUNotPeriodic() below is not
@@ -976,15 +982,12 @@ occt_to_brep(const TopoDS_Shape& shape, ON_Brep& brep,
                         ON_Interval srf_u = ns->Domain(0);
                         ON_Interval srf_v = ns->Domain(1);
                         const double kDomTol = 1e-6;
-                        // Reparameterize only when the face UV bounds fall
-                        // OUTSIDE the surface domain (surface is too small
-                        // for the face).  Do NOT reparameterize when the
-                        // surface domain is larger than the face bounds —
-                        // the rational blending functions must not change.
-                        // For full-period surfaces the Segment() call above
-                        // already made the domains match.
+                        // A segmented Bezier curve always uses [0,1]. Its
+                        // extrusion therefore needs the original U interval
+                        // even when all trim coordinates lie inside [0,1].
+                        // Keep expanded periodic domains intact otherwise.
                         if (fu2 > fu1 && srf_u.IsValid() && srf_u.Length() > 0 &&
-                            (fu1 < srf_u[0] - kDomTol ||
+                            (trimmed_bezier_extrusion || fu1 < srf_u[0] - kDomTol ||
                              fu2 > srf_u[1] + kDomTol)) {
                             double ku_scale = (fu2 - fu1) / srf_u.Length();
                             for (int k = 0; k < ns->KnotCount(0); ++k)

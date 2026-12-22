@@ -37,6 +37,8 @@
 #include <Geom2d_BSplineCurve.hxx>
 #include <Geom2d_Circle.hxx>
 #include <GeomAPI.hxx>
+#include <Geom_BezierCurve.hxx>
+#include <Geom_SurfaceOfLinearExtrusion.hxx>
 #include <Geom_RectangularTrimmedSurface.hxx>
 #include <Geom_ToroidalSurface.hxx>
 #include <TopExp_Explorer.hxx>
@@ -52,13 +54,14 @@
 static const char *document = R"xml(
 <Document SchemaVersion="4">
   <Properties><Property name="Label"><String value="Native assembly"/></Property></Properties>
-  <Objects Count="13">
+  <Objects Count="14">
     <Object name="Assembly" type="App::Part"/>
     <Object name="Definition" type="Part::Feature"/>
     <Object name="First" type="App::Link"/>
     <Object name="Second" type="App::Link"/>
     <Object name="Cylinder" type="Part::Feature"/>
     <Object name="TorusPatch" type="Part::Feature"/>
+    <Object name="BezierPatch" type="Part::Feature"/>
     <Object name="PeriodicEdges" type="Part::Feature"/>
     <Object name="Hidden" type="Part::Feature"/>
     <Object name="Projection" type="App::LinkGroup"/>
@@ -67,13 +70,13 @@ static const char *document = R"xml(
     <Object name="OffsetLink" type="App::Link"/>
     <Object name="PlacedOffsetLink" type="App::Link"/>
   </Objects>
-  <ObjectData Count="13">
+  <ObjectData Count="14">
     <Object name="Assembly"><Properties>
       <Property name="Placement"><PropertyPlacement Px="10" Py="20"
         Q2="0.7071067811865475" Q3="0.7071067811865476"/></Property>
-      <Property name="Group"><LinkList count="10">
+      <Property name="Group"><LinkList count="11">
         <Link value="First"/><Link value="Second"/><Link value="Cylinder"/><Link value="Hidden"/>
-        <Link value="TorusPatch"/><Link value="PeriodicEdges"/><Link value="Projection"/>
+        <Link value="TorusPatch"/><Link value="PeriodicEdges"/><Link value="BezierPatch"/><Link value="Projection"/>
         <Link value="OffsetDefinition"/><Link value="OffsetLink"/><Link value="PlacedOffsetLink"/>
       </LinkList></Property>
     </Properties></Object>
@@ -99,6 +102,9 @@ static const char *document = R"xml(
     </Properties></Object>
     <Object name="TorusPatch"><Properties>
       <Property name="Shape"><Part file="torus.brp"/></Property>
+    </Properties></Object>
+    <Object name="BezierPatch"><Properties>
+      <Property name="Shape"><Part file="bezier.brp"/></Property>
     </Properties></Object>
     <Object name="PeriodicEdges"><Properties>
       <Property name="Shape"><Part file="periodic.brp"/></Property>
@@ -236,6 +242,19 @@ make_torus_patch()
 }
 
 static TopoDS_Face
+make_bezier_patch()
+{
+    // Keep the whole trim strictly inside the normalized Bezier domain.
+    TColgp_Array1OfPnt poles(1, 3);
+    poles(1) = gp_Pnt(0, 0, 0);
+    poles(2) = gp_Pnt(5, 8, 0);
+    poles(3) = gp_Pnt(10, 0, 0);
+    const Handle(Geom_Curve) curve = new Geom_BezierCurve(poles);
+    const Handle(Geom_Surface) surface = new Geom_SurfaceOfLinearExtrusion(curve, gp::DZ());
+    return BRepBuilderAPI_MakeFace(surface, 0.25, 0.75, -2.0, 0.0, fixture_tolerance).Face();
+}
+
+static TopoDS_Face
 make_periodic_edge_face()
 {
     const Handle(Geom2d_Curve) circle = new Geom2d_Circle(gp_Ax2d(), 4.0);
@@ -280,11 +299,13 @@ generate_fixture()
     const TopoDS_Shape cylinder = BRepPrimAPI_MakeCylinder(5, 9).Shape();
     std::ostringstream cylinder_stream;
     BinTools::Write(cylinder, cylinder_stream);
-    std::ostringstream torus_stream, periodic_stream;
+    std::ostringstream torus_stream, periodic_stream, bezier_stream;
+    BRepTools::Write(make_bezier_patch(), bezier_stream);
     BRepTools::Write(make_torus_patch(), torus_stream);
     BRepTools::Write(make_periodic_edge_face(), periodic_stream);
     write_entry("GuiDocument.xml", gui_document);
     write_entry("cylinder.bin", cylinder_stream.str());
+    write_entry("bezier.brp", bezier_stream.str());
     write_entry("torus.brp", torus_stream.str());
     write_entry("periodic.brp", periodic_stream.str());
     write_entry("Document.xml", document);
@@ -516,6 +537,19 @@ check_fixture(const char *path)
 
     check_solid(db, "Definition.s", 6);
     check_solid(db, "Cylinder.s", 3);
+    const Internal patch(db, "BezierPatch.s", ID_BREP);
+    const auto *bezier = static_cast<struct rt_brep_internal *>(patch.object.idb_ptr)->brep;
+    if (!bezier->IsValid() || bezier->m_F.Count() != 1 || bezier->m_T.Count() != 4)
+	throw std::runtime_error("invalid trimmed Bezier extrusion");
+    for (int i = 0; i < bezier->m_T.Count(); ++i) {
+	const auto &trim = bezier->m_T[i];
+	const auto uv = trim.PointAtStart();
+	const auto point = bezier->m_F[0].PointAt(uv.x, uv.y);
+	const auto *edge = trim.Edge();
+	if (!edge || point.DistanceTo(trim.m_bRev3d ? edge->PointAtEnd() : edge->PointAtStart()) > fixture_tolerance)
+	    throw std::runtime_error("Bezier extrusion trim displaced from its edge");
+    }
+
     const Internal torus(db, "TorusPatch.s", ID_BREP);
     const auto *torus_brep = static_cast<struct rt_brep_internal *>(torus.object.idb_ptr)->brep;
     const ON_Surface *torus_surface = torus_brep->m_F[0].SurfaceOf();

@@ -117,7 +117,7 @@ file(REMOVE "${output}")
 execute_process(COMMAND "${FIXTURE}" generate
   WORKING_DIRECTORY "${WORK}" COMMAND_ERROR_IS_FATAL ANY)
 # Put shape members ahead of metadata to exercise archive order independence.
-pack_fixture("${input}" "${WORK}" box.brp GuiDocument.xml cylinder.bin torus.brp periodic.brp Document.xml)
+pack_fixture("${input}" "${WORK}" box.brp GuiDocument.xml cylinder.bin torus.brp bezier.brp periodic.brp Document.xml)
 execute_process(COMMAND "${GCV}" -i "${input}" -o "${output}" COMMAND_ERROR_IS_FATAL ANY)
 execute_process(COMMAND "${FIXTURE}" check "${output}" COMMAND_ERROR_IS_FATAL ANY)
 
