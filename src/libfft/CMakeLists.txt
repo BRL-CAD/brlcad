@@ -34,7 +34,7 @@ function(fft_gen numlist targetdir outfiles)
   set(${outfiles} "${output_files}" PARENT_SCOPE)
 endfunction(fft_gen numlist targetdir outfiles)
 
-# 512 is tough with optimized compiles, don't go higher without
+# 1024 is tough with optimized compiles, don't go higher without
 # demonstrated need.  going up to 512 lets us do convolutions on
 # default image sizes.
 set(FFT_NUMLIST "16;32;64;128;256;512")
