@@ -19,6 +19,7 @@ endfunction(gcv_plugin_library name)
 add_custom_target(gcv_plugins ALL DEPENDS gcv_plugins_sentinel)
 set_target_properties(gcv_plugins PROPERTIES FOLDER "BRL-CAD Plugins")
 
+add_subdirectory(3mf)
 add_subdirectory(asc)
 add_subdirectory(assetimport)
 add_subdirectory(decimate)

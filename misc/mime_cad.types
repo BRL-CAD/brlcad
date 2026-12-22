@@ -29,6 +29,7 @@ image/rle					rle
 image/spm					spm
 image/sun					sun
 image/yuv					yuv
+model/3mf					3mf
 model/dxf					dxf
 model/gltf					gltf glb
 model/jt					jt
@@ -45,6 +46,6 @@ model/vnd.intaval				tgf
 model/vnd.freecad				fcstd FCStd
 model/vnd.rhino					3dm
 model/vnd.gdal					gdal dem dted tif tiff
-model/vnd.assetimport				assetimport 3ds 3mf dae fbx lwo x x3d assbin json assxml
+model/vnd.assetimport				assetimport 3ds dae fbx lwo x x3d assbin json assxml
 model/vnd.vtk					vtk
 model/vnd.openscad				scad
