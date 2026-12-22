@@ -293,6 +293,16 @@ getsolid(void)
 		return -1;
 	    }
 	}
+	if (ncurves < 2 || pts_per_curve < 3) {
+	    printf("ARS %d: requires at least 2 curves and 3 points per curve\n",
+		   sol_work);
+	    for (i = 0; i < ncurves; i++) {
+		bu_free((char *)curve[i], "curve[i]");
+	    }
+	    bu_free((char **)curve, "curve");
+	    bu_free(name, "name");
+	    return -1;
+	}
 	if ((ret = mk_ars(outfp, name, ncurves, pts_per_curve, curve)) < 0) {
 	    printf("mk_ars(%s) failed\n", name);
 	    /* Need to free memory ONLY if mk_ars fails; 'ret' is returned below */
