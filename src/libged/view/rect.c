@@ -127,7 +127,7 @@ rect_zoom(struct ged *gedp)
 	return BRLCAD_OK;
 
     MAT_DELTAS_VEC_NEG(gedp->ged_gvp->gv_center, new_model_center);
-    gedp->ged_gvp->gv_scale *= scale;
+    bv_view_set_scale(gedp->ged_gvp, gedp->ged_gvp->gv_scale * scale);
     bv_update(gedp->ged_gvp);
     return BRLCAD_OK;
 }

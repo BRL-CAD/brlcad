@@ -603,6 +603,7 @@ void draw_rect(struct mged_state *);
 void set_rect(const struct bu_structparse *, const char *, void *, const char *, void *);
 void rect_view2image(struct mged_state *);
 void rect_image2view(struct mged_state *);
+void mged_rect_mark_dirty(struct mged_state *s);
 void rb_set_dirty_flag(const struct bu_structparse *, const char *, void *, const char *, void *);
 
 /* edsol.c */

@@ -89,13 +89,8 @@ mged_rect_sync(struct mged_dm *m_dmp)
 
 
 void
-rb_set_dirty_flag(const struct bu_structparse *UNUSED(sdp),
-		  const char *UNUSED(name),
-		  void *UNUSED(base),
-		  const char *UNUSED(value),
-		  void *data)
+mged_rect_mark_dirty(struct mged_state *s)
 {
-    struct mged_state *s = (struct mged_state *)data;
     MGED_CK_STATE(s);
     for (size_t di = 0; di < BU_PTBL_LEN(&active_dm_set); di++) {
 	struct mged_dm *m_dmp = (struct mged_dm *)BU_PTBL_GET(&active_dm_set, di);
@@ -105,6 +100,17 @@ rb_set_dirty_flag(const struct bu_structparse *UNUSED(sdp),
 	    dm_set_dirty(m_dmp->dm_dmp, 1);
 	}
     }
+}
+
+
+void
+rb_set_dirty_flag(const struct bu_structparse *UNUSED(sdp),
+		  const char *UNUSED(name),
+		  void *UNUSED(base),
+		  const char *UNUSED(value),
+		  void *data)
+{
+    mged_rect_mark_dirty((struct mged_state *)data);
 }
 
 
@@ -247,14 +253,7 @@ zoom_rect_area(struct mged_state *s)
 
     rect_view2image(s);
 
-    {
-	/* need dummy values for func signature--they are unused in the func */
-	const struct bu_structparse *sdp = 0;
-	const char name[] = "name";
-	void *base = 0;
-	const char value[] = "value";
-	rb_set_dirty_flag(sdp, name, base, value, NULL);
-    }
+    mged_rect_mark_dirty(s);
 }
 
 

@@ -42,7 +42,10 @@ proc ::mged::xmin::sweep_rect::drag {dm} {
     }
 
     dm m [expr {$width / 4}] [expr {$height / 4}]
-    dm motion [expr {$width * 3 / 4}] [expr {$height * 3 / 4}]
+    # Motion ends event processing; the fixture must still release the drag.
+    try {
+	dm motion [expr {$width * 3 / 4}] [expr {$height * 3 / 4}]
+    } on return {} {}
 
     lassign [rset rb dim] rect_width rect_height
     if {$rect_width == 0 || $rect_height == 0} {

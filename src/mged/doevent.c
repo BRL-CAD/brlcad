@@ -223,14 +223,7 @@ motion_event_handler(struct mged_state *s, XMotionEvent *xmotion)
 		 */
 		rect_image2view(s);
 
-		{
-		    /* need dummy values for func signature--they are unused in the func */
-		    const struct bu_structparse *sdp = 0;
-		    const char name[] = "name";
-		    void *base = 0;
-		    const char value[] = "value";
-		    rb_set_dirty_flag(sdp, name, base, value, NULL);
-		}
+		mged_rect_mark_dirty(s);
 
 		goto handled;
 	    } else if (doMotion)

@@ -78,14 +78,8 @@ common_dm(struct mged_state *s, int argc, const char *argv[])
 	if (rubber_band->rb_active) {
 	    rubber_band->rb_active = 0;
 
-	    if (mged_variables->mv_mouse_behavior == 'p') {
-		/* need dummy values for func signature--they are unused in the func */
-		const struct bu_structparse *sdp = 0;
-		const char name[] = "name";
-		void *base = 0;
-		const char value[] = "value";
-		rb_set_dirty_flag(sdp, name, base, value, NULL);
-	    }
+	    if (mged_variables->mv_mouse_behavior == 'p')
+		mged_rect_mark_dirty(s);
 	    else if (mged_variables->mv_mouse_behavior == 'r')
 		rt_rect_area(s);
 	    else if (mged_variables->mv_mouse_behavior == 'z')
@@ -168,14 +162,7 @@ common_dm(struct mged_state *s, int argc, const char *argv[])
 	    rubber_band->rb_width = 0.0;
 	    rubber_band->rb_height = 0.0;
 	    rect_view2image(s);
-	    {
-		/* need dummy values for func signature--they are unused in the func */
-		const struct bu_structparse *sdp = 0;
-		const char name[] = "name";
-		void *base = 0;
-		const char value[] = "value";
-		rb_set_dirty_flag(sdp, name, base, value, NULL);
-	    }
+	    mged_rect_mark_dirty(s);
 	} else if (mged_variables->mv_mouse_behavior == 's' && !stolen) {
 	    bu_vls_printf(&vls, "mouse_solid_edit_select %d %d", x, y);
 	} else if (mged_variables->mv_mouse_behavior == 'm' && !stolen) {
