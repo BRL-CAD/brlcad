@@ -506,6 +506,11 @@ rt_ars_tess(struct nmgregion **r, struct model *m, struct rt_db_internal *ip, co
     arip = (struct rt_ars_internal *)ip->idb_ptr;
     RT_ARS_CK_MAGIC(arip);
 
+    if (arip->ncurves < 2 || arip->pts_per_curve < 3) {
+	bu_log("ARS tessellation requires at least 2 curves and 3 points per curve.\n");
+	return -1;
+    }
+
     /* Check for a legal ARS */
     for (i = 0; i < arip->ncurves-1; i++) {
 	for (j = 2; j < arip->pts_per_curve; j++) {
