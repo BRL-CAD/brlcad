@@ -36,6 +36,8 @@ set(
   "${CBDIR}/fastgen.fast4"
   "${CBDIR}/fastgen_unix.fast4"
   "${CBDIR}/fastgen_dos.fast4"
+  "${CBDIR}/fastgen_degenerate.fast4"
+  "${CBDIR}/fastgen_degenerate.g"
 )
 foreach(of ${OUTPUT_FILES})
   execute_process(
@@ -157,6 +159,49 @@ if(gdiff_result)
   )
   message(FATAL_ERROR "[fast4-g] Failure, see ${LOGFILE} for more info.\n")
 endif(gdiff_result)
+
+# A component whose faces are all degenerate must be skipped without
+# aborting the conversion of the components that follow it.  The last
+# component gives the highest region id an exact multiple of 1000, which must
+# still fit in the table of series groups.
+file(APPEND "${LOGFILE}" "\nConverting a component with only degenerate faces:\n")
+file(
+  WRITE
+  "${CBDIR}/fastgen_degenerate.fast4"
+  "SECTION 1       1       2\n"
+  "GRID    1               0       0       0\n"
+  "CTRI    1       1       1       1       1\n"
+  "SECTION 1       2       2\n"
+  "GRID    2               1       0       0\n"
+  "GRID    3               0       1       0\n"
+  "GRID    4               0       0       1\n"
+  "CTRI    1       1       1       3       2\n"
+  "CTRI    2       1       1       2       4\n"
+  "CTRI    3       1       2       3       4\n"
+  "CTRI    4       1       1       4       3\n"
+  "SECTION 2       0       2\n"
+  "CTRI    1       1       1       3       2\n"
+  "CTRI    2       1       1       2       4\n"
+  "CTRI    3       1       2       3       4\n"
+  "CTRI    4       1       1       4       3\n"
+  "ENDDATA\n"
+)
+execute_process(
+  COMMAND "${FAST4G}" "${CBDIR}/fastgen_degenerate.fast4" "${CBDIR}/fastgen_degenerate.g"
+  RESULT_VARIABLE fastgen_result
+  OUTPUT_VARIABLE fastgen_log
+  ERROR_VARIABLE fastgen_log
+)
+file(APPEND "${LOGFILE}" "${fastgen_log}")
+if(NOT "${fastgen_result}" STREQUAL "0")
+  file(APPEND "${LOGFILE}" "\nFailure: ${fastgen_result}")
+  message(FATAL_ERROR "[fast4-g] Failure converting degenerate component, see ${LOGFILE} for more info.\n")
+endif()
+file(STRINGS "${CBDIR}/fastgen_degenerate.g" dangling_region REGEX "comp_1001\\.r")
+if(dangling_region)
+  file(APPEND "${LOGFILE}" "\nFailure: skipped component comp_1001.r is still referenced")
+  message(FATAL_ERROR "[fast4-g] Failure, see ${LOGFILE} for more info.\n")
+endif()
 
 # Success - clean up
 foreach(of ${OUTPUT_FILES})

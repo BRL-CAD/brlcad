@@ -865,7 +865,9 @@ Add_stragglers_to_groups(struct f4g_state *s)
 	 * when extending it.  just use a null-terminated list and
 	 * realloc as needed...
 	 */
-	if (!ptr->in_comp_group && ptr->region_id > 0 && !is_a_hole(ptr->region_id)) {
+	/* components without any solids never became regions */
+	if (!ptr->in_comp_group && ptr->region_id > 0 && !is_a_hole(ptr->region_id)
+	    && db_lookup(s->fpout->dbip, ptr->name, LOOKUP_QUIET) != RT_DIR_NULL) {
 	    /* add this component to a series */
 
 	    if (!s->group_head || ptr->region_id > s->region_id_max) {
@@ -2070,6 +2072,12 @@ make_bot_object(struct f4g_state *s)
 
     if (!s->pass) {
 	make_region_name(s, s->group_id, s->comp_id);
+	return;
+    }
+
+    /* every face may have been rejected as degenerate or invalid */
+    if (s->face_count == 0) {
+	bu_log("WARNING: no valid faces in group %d component %d, skipping BOT\n", s->group_id, s->comp_id);
 	return;
     }
 
