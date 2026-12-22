@@ -18,6 +18,10 @@ tasks as they are completed.
 THESE TASKS SHOULD HAPPEN BEFORE THE NEXT RELEASE
 -------------------------------------------------
 
+* review arb4 encoding per ffb4b9b7772c72f83186a265803bdf852b5b7ee2 to
+  make sure 01203333 is what we want going forward and is robust to
+  historic arb4.
+
 THESE TASKS SHOULD HAPPEN WITHIN TWO RELEASE ITERATIONS
 -------------------------------------------------------
 
