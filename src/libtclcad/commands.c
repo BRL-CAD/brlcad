@@ -1108,6 +1108,9 @@ to_deleteProc(ClientData clientData)
 	current_top = TCLCAD_OBJ_NULL;
 
     if (top->to_gedp) {
+	/* Closing the display managers releases their display lists.  Do not
+	 * invoke their callbacks when ged_close later frees the display data. */
+	top->to_gedp->ged_destroy_vlist_callback = NULL;
 
 	// Clean up the libtclcad view data.
 	struct bview *gdvp = NULL;
