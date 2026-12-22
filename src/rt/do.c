@@ -94,6 +94,7 @@ enum view_command_flag {
 static unsigned int view_command_flags = 0;
 
 
+#if defined(HAVE_SYS_STAT_H) && !defined(RT_RAW_OUTPUT)
 static int
 output_supports_restart(const char *filename)
 {
@@ -126,6 +127,7 @@ output_supports_restart(const char *filename)
     bu_vls_free(&component);
     return 1;
 }
+#endif
 
 
 /**
