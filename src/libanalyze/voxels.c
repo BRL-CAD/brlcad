@@ -102,8 +102,9 @@ hit_voxelize(struct application *ap, struct partition *PartHeadp, struct seg *UN
 
 	struct hit *hitInp      = pp->pt_inhit;
 	struct hit *hitOutp     = pp->pt_outhit;
-	fastf_t     hitDistIn   = hitInp->hit_dist - 1.;
-	fastf_t     hitDistOut  = hitOutp->hit_dist - 1.;
+
+	fastf_t     hitDistIn   = hitInp->hit_dist - sizeVoxel;
+	fastf_t     hitDistOut  = hitOutp->hit_dist - sizeVoxel;
 	int         voxelNumIn;
 	int         voxelNumOut;
 
@@ -122,7 +123,8 @@ hit_voxelize(struct application *ap, struct partition *PartHeadp, struct seg *UN
 	voxelNumIn = (int)(hitDistIn / sizeVoxel);
 	voxelNumOut = (int)(hitDistOut / sizeVoxel);
 
-	if (EQUAL((hitDistOut / sizeVoxel), floor(hitDistOut / sizeVoxel)))
+	if (voxelNumOut >= ap->a_user ||
+	    EQUAL((hitDistOut / sizeVoxel), floor(hitDistOut / sizeVoxel)))
 	    voxelNumOut = FMAX(voxelNumIn, voxelNumOut - 1);
 
 	CLAMP(voxelNumIn, 0, ap->a_user - 1);
@@ -168,7 +170,7 @@ voxelize(struct rt_i *rtip, fastf_t sizeVoxel[3], int levelOfDetail, void (*crea
 {
     struct rayInfo voxelHits;
     int            numVoxel[3];
-	int            i, j, k, rayNum;
+    int            i, j, k, rayNum;
     fastf_t        *voxelArray;
     fastf_t        rayTraceDistance;
     fastf_t        effectiveDistance;
@@ -184,7 +186,7 @@ voxelize(struct rt_i *rtip, fastf_t sizeVoxel[3], int levelOfDetail, void (*crea
 	return;
     }
 
-    for (i = 0; i < 3; i++) {
+    for (i = X; i <= Z; i++) {
 	fastf_t span = rtip->mdl_max[i] - rtip->mdl_min[i];
 	fastf_t cells;
 
@@ -198,21 +200,13 @@ voxelize(struct rt_i *rtip, fastf_t sizeVoxel[3], int levelOfDetail, void (*crea
 	    bu_log("voxelize: voxel count exceeds the supported integer range\n");
 	    return;
 	}
+
+	numVoxel[i] = (int)cells;
+	if (!EQUAL(numVoxel[i], cells))
+	    ++numVoxel[i];
+	if (numVoxel[i] == 0)
+	    return;
     }
-
-    /* calculate number of voxels in each dimension */
-    numVoxel[0] = (int)(((rtip->mdl_max)[0] - (rtip->mdl_min)[0])/sizeVoxel[0]) + 1;
-    numVoxel[1] = (int)(((rtip->mdl_max)[1] - (rtip->mdl_min)[1])/sizeVoxel[1]) + 1;
-    numVoxel[2] = (int)(((rtip->mdl_max)[2] - (rtip->mdl_min)[2])/sizeVoxel[2]) + 1;
-
-    if (EQUAL(numVoxel[0] - 1, (((rtip->mdl_max)[0] - (rtip->mdl_min)[0])/sizeVoxel[0])))
-	numVoxel[0] -=1;
-
-    if (EQUAL(numVoxel[1] - 1, (((rtip->mdl_max)[1] - (rtip->mdl_min)[1])/sizeVoxel[1])))
-	numVoxel[1] -=1;
-
-    if (EQUAL(numVoxel[2] - 1, (((rtip->mdl_max)[2] - (rtip->mdl_min)[2])/sizeVoxel[2])))
-	numVoxel[2] -=1;
 
     voxelHits.sizeVoxel = sizeVoxel[0];
 
@@ -224,8 +218,7 @@ voxelize(struct rt_i *rtip, fastf_t sizeVoxel[3], int levelOfDetail, void (*crea
      * initialize with NULLs */
     voxelHits.regionList = (struct voxelRegion *)bu_calloc(numVoxel[0], sizeof(struct voxelRegion), "voxelize:regionList");
 
-    BU_ASSERT(levelOfDetail > 0);
-    /* 1.0 / (levelOfDetail + 1) and effectiveDistance have to be used multiple times in the following loops */
+    /* Each voxel averages a square grid of samples along its X span. */
     rayTraceDistance  = 1. / levelOfDetail;
     effectiveDistance = sizeVoxel[0] * levelOfDetail * levelOfDetail;
 
@@ -249,8 +242,8 @@ voxelize(struct rt_i *rtip, fastf_t sizeVoxel[3], int levelOfDetail, void (*crea
 	    for (rayNum = 0; rayNum < levelOfDetail; ++rayNum) {
 		for (k = 0; k < levelOfDetail; ++k) {
 
-		    /* ray is hit through evenly spaced points of the unit sized voxels */
-		    VSET(ap.a_ray.r_pt, (rtip->mdl_min)[0] - 1.,
+		    /* ray is hit through evenly spaced points of each voxel */
+		    VSET(ap.a_ray.r_pt, rtip->mdl_min[X] - sizeVoxel[X],
 			                rtip->mdl_min[Y] + (j + (k + 0.5) * rayTraceDistance) * sizeVoxel[1],
 			                rtip->mdl_min[Z] + (i + (rayNum + 0.5) * rayTraceDistance) * sizeVoxel[2]);
 		    rt_shootray(&ap);

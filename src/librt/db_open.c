@@ -62,7 +62,8 @@
 int
 _db4_header_is_valid(const unsigned char *header)
 {
-    return header && header[0] == ID_IDENT && header[2] == 'v' && header[3] == '4';
+    return header && header[0] == ID_IDENT && header[1] <= ID_MI_UNIT &&
+	memcmp(header + 2, ID_VERSION, sizeof(ID_VERSION)) == 0;
 }
 
 

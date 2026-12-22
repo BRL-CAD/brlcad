@@ -83,6 +83,7 @@ static const struct id_note skip_list[] = {
     { ID_POLY,     "(deprecated) v4 polysolid (superseded by bot)" },
     { ID_HF,       "(deprecated) needs external data file (superseded by dsp)" },
     { ID_BSPLINE,  "(deprecated) asc2g no longer imports bspline (superseded by brep)" },
+    { ID_VDB,      "references external sparse-field data and medium mode is not a surface" },
 };
 static const size_t skip_list_n = sizeof(skip_list) / sizeof(skip_list[0]);
 

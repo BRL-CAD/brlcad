@@ -139,6 +139,7 @@ set(
   dir.c
   dspline.c
   edit.cpp
+  field.c
   fortray.c
   globals.c
   htbl.c
@@ -260,6 +261,7 @@ set(
   primitives/pipe/pipe_brep.cpp
   primitives/pipe/pipe_mirror.c
   primitives/pnts/pnts.c
+  primitives/pnts/pnts_field.c
   primitives/pnts/pnts_brep.cpp
   primitives/poly/poly.c
   primitives/poly/poly_brep.cpp
@@ -300,6 +302,8 @@ set(
   primitives/vol/vol.c
   primitives/vol/vol_brep.cpp
   primitives/vol/vol_mirror.c
+  primitives/vdb/vdb.c
+  primitives/vdb/vdb_openvdb.cpp
   primitives/xxx/xxx.c
   reduce.c
   reduce_db.cpp
@@ -331,6 +335,9 @@ set(
   material/materialX.cpp
   material/materialX.h
   cut_hlbvh.h
+  field_private.h
+  primitives/vdb/vdb_no_openvdb.c
+  primitives/pnts/pnts_field.h
   prcomb.c
   primitives/canonicalize_private.h
   primitives/bot/bot_edge.h
@@ -451,7 +458,7 @@ set(
 
 check_cxx_flag(fno-lto VARS LIBRT_OPENVDB_NO_LTO_FLAG)
 set_property(
-  SOURCE primitives/bot/bot_openvdb.cpp
+  SOURCE primitives/bot/bot_openvdb.cpp primitives/vdb/vdb_openvdb.cpp
   APPEND PROPERTY COMPILE_OPTIONS ${OPENVDB_NO_WARNINGS_FLAG} ${LIBRT_OPENVDB_NO_LTO_FLAG}
 )
 
@@ -493,6 +500,7 @@ brlcad_addlib(librt "${LIBRT_SOURCES}" "${RT_INCLUDE_DIRS}" "${RT_LOCAL_INCLUDE_
     rt_init.cpp
     search.cpp
     search_old.cpp
+    primitives/vdb/vdb_openvdb.cpp
     primitives/annot/annot.c
     primitives/vol/vol_brep.cpp
     primitives/dsp/dsp.c

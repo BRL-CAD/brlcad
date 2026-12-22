@@ -86,6 +86,64 @@ extract_last_number ( ) {
     ' "$file"
 }
 
+extract_overlap_volume ( ) {
+    pattern="$1"
+    file="$2"
+    awk -v pat="$pattern" '
+	index($0, pat) && match($0, /volume:[^ ]+/) {
+	    val = substr($0, RSTART + 7, RLENGTH - 7)
+	}
+	END {
+	    if (val == "") exit 1
+	    print val
+	}
+    ' "$file"
+}
+
+extract_overlap_dist ( ) {
+    pattern="$1"
+    file="$2"
+    awk -v pat="$pattern" '
+	index($0, pat) && match($0, /dist:[0-9.eE+-]+/) {
+	    val = substr($0, RSTART + 5, RLENGTH - 5)
+	}
+	END {
+	    if (val == "") exit 1
+	    print val
+	}
+    ' "$file"
+}
+
+extract_overlap_rank ( ) {
+    pattern="$1"
+    file="$2"
+    awk -v pat="$pattern" '
+	/^list Overlaps:/ { in_ovlp = 1; rank = 0; next }
+	in_ovlp {
+	    if (index($0, "count:") == 0) { in_ovlp = 0; next }
+	    rank++
+	    if (index($0, pat)) { found = rank; exit 0 }
+	}
+	END {
+	    if (!found) exit 1
+	    print found
+	}
+    ' "$file"
+}
+
+assert_equal ( ) {
+    expected="$1"
+    actual="$2"
+    desc="$3"
+
+    if test "x$expected" = "x$actual" ; then
+	log "PASS: $desc (expected=$expected actual=$actual)"
+    else
+	log "FAIL: $desc (expected=$expected actual=$actual)"
+	STATUS="`expr $STATUS + 1`"
+    fi
+}
+
 assert_close ( ) {
     expected="$1"
     actual="$2"
@@ -203,6 +261,28 @@ in sphere.s sph 0 0 0 1
 r sphere.r u sphere.s
 adjust sphere.r GIFTmater 5
 
+in ovlp_big.s rpp 1 3 1 3 1 3
+r m_big_a.r u ovlp_big.s
+r m_big_b.r u ovlp_big.s
+
+in ovlp_med.s rpp 5 6 5 6 5 6
+r z_med_a.r u ovlp_med.s
+r z_med_b.r u ovlp_med.s
+
+in ovlp_sliver.s rpp 0 10 8.01 8.09 8.0 8.1
+r a_sliver_a.r u ovlp_sliver.s
+r a_sliver_b.r u ovlp_sliver.s
+
+g ovlp_sort.g m_big_a.r m_big_b.r z_med_a.r z_med_b.r a_sliver_a.r a_sliver_b.r
+
+in ovlp_frame_lo.s rpp 0 0.1 0 0.1 0 0.1
+in ovlp_frame_hi.s rpp 9.9 10 9.9 10 9.9 10
+r ovlp_frame.r u ovlp_frame_lo.s u ovlp_frame_hi.s
+in ovlp_subgrid.s rpp 1.05 1.95 1.05 1.95 1.05 1.95
+r ovlp_subgrid_a.r u ovlp_subgrid.s
+r ovlp_subgrid_b.r u ovlp_subgrid.s
+g ovlp_refine.g ovlp_frame.r ovlp_subgrid_a.r ovlp_subgrid_b.r
+
 q
 EOF
 
@@ -266,6 +346,12 @@ run_capture gqa.mass_mix.am.out $GQABIN -u m,m^3,kg -g 250mm-50mm -Am gqa.g mass
 run_capture gqa.mass_mix.u0.out $GQABIN -u m,m^3,kg -g 250mm-50mm -U 0 -Aw gqa.g mass_air_mix.g
 run_capture gqa.sphere_adaptive.out $GQABIN -u m,m^3,kg -q -Av -g 0.05m gqa.g sphere.r
 run_capture gqa.missing_density.out expect_failure $GQABIN -u m,m^3,kg -g 250mm-50mm -f density_table.txt -Aw gqa.g missing_density.r
+run_capture gqa.ovlp_vol.out $GQABIN -u m,m^3,kg -g 100mm-100mm -Ao gqa.g overlaps
+run_capture gqa.ovlp_vol_cc.out $GQABIN -u cm,cc,g -g 250mm-50mm -Ao gqa.g overlaps
+run_capture gqa.ovlp_vol_azel.out $GQABIN -u m,m^3,kg -a 35 -e 25 -g 100mm-100mm -Ao gqa.g overlaps
+run_capture gqa.ovlp_sort_100.out $GQABIN -u m,m^3,kg -g 100mm-100mm -Ao gqa.g ovlp_sort.g
+run_capture gqa.ovlp_sort_50.out $GQABIN -u m,m^3,kg -g 50mm-50mm -Ao gqa.g ovlp_sort.g
+run_capture gqa.ovlp_refine.out $GQABIN -u m,m^3,kg -g 1m-0.25m -Ao gqa.g ovlp_refine.g
 
 MASS_AIR_AW="`extract_last_number 'Average total weight:' gqa.mass_air.aw.out`"
 MASS_AIR_AM="`extract_last_number 'Average total weight:' gqa.mass_air.am.out`"
@@ -273,6 +359,24 @@ MASS_MIX_AW="`extract_last_number 'Average total weight:' gqa.mass_mix.aw.out`"
 MASS_MIX_AM="`extract_last_number 'Average total weight:' gqa.mass_mix.am.out`"
 MASS_MIX_U0="`extract_last_number 'Average total weight:' gqa.mass_mix.u0.out`"
 SPHERE_VOLUME="`extract_last_number 'Average total volume:' gqa.sphere_adaptive.out`"
+OVLP_VOL_M3="`extract_overlap_volume '/overlaps/' gqa.ovlp_vol.out`"
+OVLP_VOL_CC="`extract_overlap_volume '/overlaps/' gqa.ovlp_vol_cc.out`"
+OVLP_VOL_AZEL="`extract_overlap_volume '/overlaps/' gqa.ovlp_vol_azel.out`"
+BIG_VOL_100="`extract_overlap_volume 'm_big_' gqa.ovlp_sort_100.out`"
+MED_VOL_100="`extract_overlap_volume 'z_med_' gqa.ovlp_sort_100.out`"
+SLIVER_VOL_100="`extract_overlap_volume 'a_sliver_' gqa.ovlp_sort_100.out`"
+SLIVER_DIST_100="`extract_overlap_dist 'a_sliver_' gqa.ovlp_sort_100.out`"
+BIG_RANK_100="`extract_overlap_rank 'm_big_' gqa.ovlp_sort_100.out`"
+MED_RANK_100="`extract_overlap_rank 'z_med_' gqa.ovlp_sort_100.out`"
+SLIVER_RANK_100="`extract_overlap_rank 'a_sliver_' gqa.ovlp_sort_100.out`"
+BIG_VOL_50="`extract_overlap_volume 'm_big_' gqa.ovlp_sort_50.out`"
+MED_VOL_50="`extract_overlap_volume 'z_med_' gqa.ovlp_sort_50.out`"
+SLIVER_VOL_50="`extract_overlap_volume 'a_sliver_' gqa.ovlp_sort_50.out`"
+SLIVER_DIST_50="`extract_overlap_dist 'a_sliver_' gqa.ovlp_sort_50.out`"
+BIG_RANK_50="`extract_overlap_rank 'm_big_' gqa.ovlp_sort_50.out`"
+MED_RANK_50="`extract_overlap_rank 'z_med_' gqa.ovlp_sort_50.out`"
+SLIVER_RANK_50="`extract_overlap_rank 'a_sliver_' gqa.ovlp_sort_50.out`"
+REFINE_VOL="`extract_overlap_volume 'ovlp_subgrid_' gqa.ovlp_refine.out`"
 
 assert_close 1 "$MASS_AIR_AW" 0.001 "pure modeled air weight with -Aw"
 assert_close "$MASS_AIR_AW" "$MASS_AIR_AM" 0.001 "-Aw and -Am agree on pure modeled air"
@@ -281,6 +385,26 @@ assert_close "$MASS_MIX_AW" "$MASS_MIX_AM" 0.001 "-Aw and -Am agree on mixed mod
 assert_close 1000 "$MASS_MIX_U0" 0.001 "-U 0 excludes modeled air from weight"
 assert_close 4.18879 "$SPHERE_VOLUME" 0.01 "adaptive sphere volume refines beyond symmetric first pass"
 assert_contains "Density 123 on region /missing_density.r is not defined in the density table." gqa.missing_density.out "undefined density produces an error"
+assert_close 64 "$OVLP_VOL_M3" 1.5 "overlap volume matches 1x8x8m analytic volume"
+assert_close 66687500 "$OVLP_VOL_CC" 1000 "overlap volume respects volume unit conversion to cc"
+assert_contains " cc" gqa.ovlp_vol_cc.out "overlap volume prints selected volume unit"
+assert_close 52.6 "$OVLP_VOL_AZEL" 2.0 "oblique az/el view calculates overlap volume"
+assert_close 8 "$BIG_VOL_100" 0.8 "big overlap volume at 100mm grid"
+assert_close 1 "$MED_VOL_100" 0.25 "medium overlap volume at 100mm grid"
+assert_close 0.08 "$SLIVER_VOL_100" 0.1 "sliver overlap volume stays small at 100mm grid"
+assert_close 0.08 "$SLIVER_DIST_100" 0.01 "sliver max distance at 100mm grid misses axial ray"
+assert_equal 1 "$BIG_RANK_100" "largest overlap volume ranked first at 100mm grid"
+assert_equal 2 "$MED_RANK_100" "medium overlap volume ranked second at 100mm grid"
+assert_equal 3 "$SLIVER_RANK_100" "sliver overlap ranked last at 100mm grid"
+assert_close 8 "$BIG_VOL_50" 0.4 "big overlap volume at 50mm grid"
+assert_close 1 "$MED_VOL_50" 0.15 "medium overlap volume at 50mm grid"
+assert_close 0.08 "$SLIVER_VOL_50" 0.08 "sliver overlap volume stays small despite 10m grazing ray at 50mm grid"
+assert_close 10 "$SLIVER_DIST_50" 0.01 "sliver max distance jumps to 10m when 50mm grid hits axial ray"
+assert_equal 1 "$BIG_RANK_50" "largest overlap volume remains first at 50mm grid"
+assert_equal 2 "$MED_RANK_50" "medium overlap volume remains second at 50mm grid"
+assert_equal 3 "$SLIVER_RANK_50" "sliver overlap remains last despite longest dist at 50mm grid"
+assert_contains "overlaps list at 1000mm is empty" gqa.ovlp_refine.out "multi-pass refinement misses overlap at coarse grid"
+assert_close 0.225 "$REFINE_VOL" 0.005 "multi-pass refined overlap uses cumulative grid cell area"
 
 
 if [ $STATUS = 0 ] ; then

@@ -25,6 +25,7 @@ if {![info exists ::env(GUI_TEST_LIBRARY)] ||
     puts stderr "GUI_TEST_LIBRARY and GUI_TEST_DIR are required"
     exit 2
 }
+source [file join [file dirname [info script]] xmin_gui_layout.tcl]
 source $::env(GUI_TEST_LIBRARY)
 ::gui::test::capture_background_errors
 
@@ -288,7 +289,7 @@ proc ::mged::xmin::search_exec::run {} {
 	return
     }
 
-    set command_widget $top.t
+    set command_widget [mged_cmd_text $id]
     set display_widget $mged_gui($id,active_dm)
     set player_id $id
     exercise

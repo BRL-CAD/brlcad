@@ -633,6 +633,18 @@ clt_get_cl_device(void)
     }
     if (error != CL_SUCCESS) bu_bomb("failed to find an OpenCL device (using this method)");
 
+#ifndef CLT_SINGLE_PRECISION
+    {
+	cl_device_fp_config fp_config;
+
+	error = clGetDeviceInfo(device, CL_DEVICE_DOUBLE_FP_CONFIG, sizeof(fp_config), &fp_config, NULL);
+	if (error != CL_SUCCESS)
+	    bu_exit(EXIT_FAILURE, "Unable to query OpenCL double precision support (error %d).\n", error);
+	if (!fp_config)
+	    bu_exit(EXIT_FAILURE, "OpenCL ray tracing requires double precision (FP64), which the selected device does not support.\nUse rt -z 0 for CPU ray tracing.\n");
+    }
+#endif
+
     if (using_cpu) bu_log("clt: no GPU devices available; using CPU for OpenCL\n");
 
     clGetDeviceInfo(device, CL_DEVICE_MAX_WORK_GROUP_SIZE, sizeof(size_t), &max_wg_size, NULL);
@@ -765,9 +777,6 @@ clt_init(void)
 	char path[MAXPATHLEN] = {0};
 	char args[MAXPATHLEN] = {0};
 
-        clt_initialized = 1;
-        atexit(clt_cleanup);
-
         clt_device = clt_get_cl_device();
 
         clt_context = clCreateContext(NULL, 1, &clt_device, NULL, NULL, &error);
@@ -802,6 +811,9 @@ clt_init(void)
 
 	clt_rand_halftab = clCreateBuffer(clt_context, CL_MEM_READ_ONLY|CL_MEM_HOST_WRITE_ONLY|CL_MEM_COPY_HOST_PTR, sizeof(bn_rand_halftab), bn_rand_halftab, &error);
 	if (error != CL_SUCCESS) bu_bomb("failed to create OpenCL rand_haltab buffer");
+
+	clt_initialized = 1;
+	atexit(clt_cleanup);
     }
     bu_semaphore_release(clt_semaphore);
 }

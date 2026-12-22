@@ -84,6 +84,12 @@ brlcad_add_test(NAME rt_canonicalize COMMAND rt_canonicalize)
 brlcad_addexec(rt_db_name db_name.c "librt;libbu" TEST)
 brlcad_add_test(NAME rt_db_name COMMAND rt_db_name)
 
+brlcad_addexec(rt_db_version db_version.c "librt;libbu;${M_LIBRARY}" TEST)
+brlcad_add_test(NAME rt_db_version COMMAND rt_db_version)
+
+brlcad_addexec(rt_db_paths db_paths.c "librt;libwdb;libbu;${M_LIBRARY}" TEST)
+brlcad_add_test(NAME rt_db_paths COMMAND rt_db_paths)
+
 brlcad_addexec(rt_bound_internal bound_internal.c "librt;libwdb;libbu;${M_LIBRARY}" TEST)
 brlcad_add_test(NAME rt_bound_internal COMMAND rt_bound_internal)
 
@@ -294,7 +300,9 @@ set(
   datum_annot_semantics.c
   db_anim.c
   db_name.c
+  db_paths.c
   db_timestamp.c
+  db_version.c
   default_object.c
   dsp_raytrace_check.c
   dsp_sa_vol_check.c

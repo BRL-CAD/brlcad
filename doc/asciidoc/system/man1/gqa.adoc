@@ -136,7 +136,7 @@ All of these calculations run until an error is detected, or until the grid refi
 [[overlap_detection]]
 == OVERLAP DETECTION
 
-For each pair of regions that overlap, the tool reports the two regions that overlap, the maximum line-of-sight thickness of the overlap, and the in-hit location of the ray that caused that maximum overlap thickness.
+For each pair of regions that overlap, the tool reports the two regions that overlap, the hit count, the maximum line-of-sight thickness of the overlap, the in-hit location of the ray that caused that maximum overlap thickness, and the estimated volume of the overlapping region. Overlaps are sorted in descending order by estimated overlap volume so that volumetrically significant overlaps are reported first.
 
 Other analyses in the error detection category behave in a similar manner.
 
@@ -194,7 +194,7 @@ moments of inertia.  Bounding-box reporting is not enabled by default.  Use
 +
 *Gaps/voids (g):* This reports when there is more than __overlap_tol_dist__ (see the *-t* option below) between objects on the ray path. Note that not all gaps are errors. For example, gaps between a wheel and a fender are expected (unless external air is modeled). Typically, users should perform gap analysis on contained subsets of a model (such as passenger compartments) rather than on whole vehicles.
 +
-*Overlaps (o):* are two regions which occupy the same space. In the real world, two objects may not occupy the same space. This check is sometimes also known as _interference checking_. Two objects must overlap by at least __overlap_tol_dist__ (see the *-t* option below) to be considered to overlap. Overlap testing causes the grid spacing to be refined until the limit is reached, or an overlap is detected. See the *-g* option below for details on setting the grid spacing. Once overlaps have been detected, grid refinement is not done, and processing stops.
+*Overlaps (o):* are two regions which occupy the same space. In the real world, two objects may not occupy the same space. This check is sometimes also known as _interference checking_. Two objects must overlap by at least __overlap_tol_dist__ (see the *-t* option below) to be considered to overlap. Overlap testing causes the grid spacing to be refined until the limit is reached, or an overlap is detected. See the *-g* option below for details on setting the grid spacing. Once overlaps have been detected, grid refinement is not done, and processing stops. Detected overlapping region pairs are reported with their estimated overlap volume (in the selected volume units) and sorted from largest to smallest overlap volume.
 +
 *Visualized overlaps (p):* Performs overlap analysis and, when invoked as an
 MGED command, draws detected overlap segments as yellow lines in the active
@@ -402,7 +402,7 @@ length: m volume: m^3 weight: kg
 grid spacing 50mm  199 x 199 x 199
 Summary:
 list Overlaps:
-/overlaps/overlap_obj.r /overlaps/closed_box.r count:32039 dist:8m @ (9050 1000 1000)
+/overlaps/overlap_obj.r /overlaps/closed_box.r count:32039 dist:8m @ (9050 1000 1000) volume:64.5342 m^3
 ----
 
 

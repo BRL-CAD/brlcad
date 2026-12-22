@@ -549,6 +549,7 @@ static struct to_cmdtab ged_cmds[] = {
     {"aet",	"[[-i] az el [tw]]", 6, to_view_func_plus, ged_exec_aet},
     {"analyze",	(char *)0, TO_UNLIMITED, to_pass_through_func, ged_exec_analyze},
     {"annotate", (char *)0, TO_UNLIMITED, to_pass_through_func, ged_exec_annotate},
+    {"pipe",		(char *)0, TO_UNLIMITED, to_pass_through_func, ged_exec_pipe},
     {"pipe_append_pnt",	(char *)0, TO_UNLIMITED, to_pass_through_func, ged_exec_pipe_append_pnt},
     {"arb",	(char *)0, TO_UNLIMITED, to_pass_through_func, ged_exec_arb},
     {"arced",	(char *)0, TO_UNLIMITED, to_pass_through_func, ged_exec_arced},
@@ -4589,7 +4590,7 @@ to_new_view(struct ged *gedp,
     if (argv[2][0] == 'X' || argv[2][0] == 'x')
 	type = argv[2];
 
-    if (BU_STR_EQUAL(argv[2], "tk"))
+    if (BU_STR_EQUAL(argv[2], "tk") || BU_STR_EQUAL(argv[2], "tkswrast"))
 	type = argv[2];
 
     if (BU_STR_EQUAL(argv[2], "ogl"))
@@ -4610,11 +4611,9 @@ to_new_view(struct ged *gedp,
 	new_gdvp = gedp->ged_gvp;
     } else {
 	BU_ALLOC(new_gdvp, struct bview);
+	/* Software display managers require an initialized view as their context. */
+	bv_init(new_gdvp, &gedp->ged_views);
     }
-
-    struct bu_ptbl *callbacks;
-    BU_GET(callbacks, struct bu_ptbl);
-    bu_ptbl_init(callbacks, 8, "bv callbacks");
 
     {
 	int i;
@@ -4638,12 +4637,12 @@ to_new_view(struct ged *gedp,
 	    av[i+newargs] = argv[i];
 	av[i+newargs] = (const char *)NULL;
 
-	new_gdvp->dmp = (void *)dm_open(NULL, (void *)current_top->to_interp, type, ac, av);
+	new_gdvp->dmp = (void *)dm_open(new_gdvp, (void *)current_top->to_interp, type, ac, av);
 	if ((struct dm *)new_gdvp->dmp == DM_NULL) {
-	    bu_ptbl_free(callbacks);
-	    BU_PUT(callbacks, struct bu_ptbl);
-	    if (new_gdvp != gedp->ged_gvp)
+	    if (new_gdvp != gedp->ged_gvp) {
+		bv_free(new_gdvp);
 		bu_free((void *)new_gdvp, "ged_view");
+	    }
 	    bu_free((void *)av, "to_new_view: av");
 
 	    bu_vls_printf(gedp->ged_result_str, "Failed to create %s\n", argv[1]);
@@ -4653,9 +4652,6 @@ to_new_view(struct ged *gedp,
 	bu_free((void *)av, "to_new_view: av");
 
     }
-
-    if (new_gdvp != gedp->ged_gvp)
-	bu_vls_init(&new_gdvp->gv_name);
 
     struct tclcad_view_data *tvd;
     BU_GET(tvd, struct tclcad_view_data);
@@ -4667,8 +4663,8 @@ to_new_view(struct ged *gedp,
     new_gdvp->u_data = (void *)tvd;
 
     bu_vls_sprintf(&new_gdvp->gv_name, "%s", argv[name_index]);
-    bv_init(new_gdvp, &current_top->to_gedp->ged_views);
-    new_gdvp->callbacks = callbacks;
+    BU_GET(new_gdvp->callbacks, struct bu_ptbl);
+    bu_ptbl_init(new_gdvp->callbacks, 8, "bv callbacks");
     bv_set_add_view(&current_top->to_gedp->ged_views, new_gdvp);
     if (new_gdvp != gedp->ged_gvp)
 	bu_ptbl_ins(&gedp->ged_free_views, (long *)new_gdvp);

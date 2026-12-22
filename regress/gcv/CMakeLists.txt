@@ -10,8 +10,8 @@ function(GCV_regress_util fmt INPUT_FILES)
   cmake_parse_arguments(
     "${fmt}"
     "EXPORTER"
-    "DEPS;EXPECTED_FILE_SIZE;EXPECTED_FILE_SIZE_DELTA"
-    "GCV_OPTIONS;CONVERTERS"
+    "EXPECTED_FILE_SIZE;EXPECTED_FILE_SIZE_DELTA"
+    "DEPS;GCV_OPTIONS;CONVERTERS"
     ${ARGN}
   )
 
@@ -203,7 +203,7 @@ endforeach(out_file \${ofiles})
   endif(${fmt}_DEPS)
 
   # create actual regression target
-  brlcad_regression_test(${TARGET_DIRECTION} ${DEPS} EXEC gcv TEST_SCRIPT "${cmake_in_path}")
+  brlcad_regression_test(${TARGET_DIRECTION} "${DEPS}" EXEC gcv TEST_SCRIPT "${cmake_in_path}")
 
   # BRLCAD_REGRESSION_TEST copies and evaluates the cmake.in - safe to get rid of it now
   file(REMOVE ${cmake_in_path})
@@ -220,6 +220,7 @@ add_subdirectory(3ds)
 add_subdirectory(3mf)
 add_subdirectory(assetimport-binary)
 add_subdirectory(assetimport-xml)
+add_subdirectory(blend)
 add_subdirectory(dae)
 add_subdirectory(dem)
 add_subdirectory(fastgen)

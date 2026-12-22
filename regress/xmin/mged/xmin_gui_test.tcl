@@ -25,6 +25,7 @@ if {![info exists ::env(GUI_TEST_LIBRARY)] ||
     puts stderr "GUI_TEST_LIBRARY and GUI_TEST_DIR are required"
     exit 2
 }
+source [file join [file dirname [info script]] xmin_gui_layout.tcl]
 source $::env(GUI_TEST_LIBRARY)
 ::gui::test::capture_background_errors
 

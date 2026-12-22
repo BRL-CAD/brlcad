@@ -460,7 +460,7 @@ dp_instance(int *comb_instance_index, const struct db_i *dbip, const char *cp)
 }
 
 int
-db_string_to_path(struct db_full_path *pp, const struct db_i *dbip, const char *str)
+_db_string_to_path(struct db_full_path *pp, const struct db_i *dbip, const char *str, int noisy)
 {
     char *cp;
     char *slashp;
@@ -474,6 +474,18 @@ db_string_to_path(struct db_full_path *pp, const struct db_i *dbip, const char *
     if (!str) {
 	db_full_path_init(pp);
 	return 0;
+    }
+
+    /* A literal object name wins unless a leading slash explicitly requests
+     * hierarchy parsing.  Although slash-containing names are discouraged,
+     * old databases containing them must remain editable. */
+    if (*str != '/') {
+	dp = _db_lookup_exact(dbip, str);
+	if (dp != RT_DIR_NULL) {
+	    db_full_path_init(pp);
+	    db_add_node_to_full_path(pp, dp);
+	    return 0;
+	}
     }
 
     while (*str == '/') str++; /* strip off leading slashes */
@@ -532,7 +544,8 @@ db_string_to_path(struct db_full_path *pp, const struct db_i *dbip, const char *
 		dp = dp_instance(&comb_instance_index, dbip, cp);
 	}
 	if (dp == RT_DIR_NULL) {
-	    bu_log("db_string_to_path() of '%s' failed on '%s'\n", str, cp);
+	    if (noisy)
+		bu_log("db_string_to_path() of '%s' failed on '%s'\n", str, cp);
 	    ret = -1; /* FAILED */
 	    /* Fall through, storing null dp in this location */
 	} else {
@@ -545,7 +558,8 @@ db_string_to_path(struct db_full_path *pp, const struct db_i *dbip, const char *
 		if (!db_comb_has_instance(&bool_op, dbip, pp->fp_names[nslash -1], dp, comb_instance_index)) {
 		    // NOT falling through here, since we do have a dp but it's
 		    // not under the parent
-		    bu_log("db_string_to_path() failed: '%s@%d' is not a child of '%s'\n", dp->d_namep, comb_instance_index, pp->fp_names[nslash -1]->d_namep);
+		    if (noisy)
+			bu_log("db_string_to_path() failed: '%s@%d' is not a child of '%s'\n", dp->d_namep, comb_instance_index, pp->fp_names[nslash -1]->d_namep);
 		    pp->fp_names[nslash++] = RT_DIR_NULL;
 		    cp = slashp+1;
 		    ret = -1; /* FAILED */
@@ -561,6 +575,13 @@ db_string_to_path(struct db_full_path *pp, const struct db_i *dbip, const char *
     BU_ASSERT(nslash == pp->fp_len);
     bu_free(copy, "db_string_to_path() duplicate string");
     return ret;
+}
+
+
+int
+db_string_to_path(struct db_full_path *pp, const struct db_i *dbip, const char *str)
+{
+    return _db_string_to_path(pp, dbip, str, LOOKUP_NOISY);
 }
 
 

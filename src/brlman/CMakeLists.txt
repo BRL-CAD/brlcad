@@ -49,17 +49,20 @@ if(BRLCAD_EXTRADOCS)
   endif()
 endif()
 if(NOT BRLCAD_ENABLE_QT AND TARGET libtclcad AND TK_LIBRARY)
-  set(reflow_test_command ${TCL_TCLSH} "${CMAKE_CURRENT_SOURCE_DIR}/reflow_test.tcl"
-    $<TARGET_FILE:libtclcad> $<TARGET_FILE:asciiquack>)
-  if(BRLCAD_X11_PROVIDER_RESOLVED STREQUAL "XMIN")
-    brlcad_add_gui_test(NAME brlman-html-reflow SCREEN 2560x1200x24
-      COMMAND ${reflow_test_command})
-  else()
-    brlcad_add_test(NAME brlman-html-reflow COMMAND ${reflow_test_command})
+  if(TARGET asciiquack)
+    set(reflow_test_command ${TCL_TCLSH} "${CMAKE_CURRENT_SOURCE_DIR}/reflow_test.tcl"
+      $<TARGET_FILE:libtclcad> $<TARGET_FILE:asciiquack>)
+    if(BRLCAD_X11_PROVIDER_RESOLVED STREQUAL "XMIN")
+      brlcad_add_gui_test(NAME brlman-html-reflow SCREEN 2560x1200x24
+        COMMAND ${reflow_test_command})
+    else()
+      brlcad_add_test(NAME brlman-html-reflow COMMAND ${reflow_test_command})
+    endif()
+    if(TEST brlman-html-reflow)
+      set_tests_properties(brlman-html-reflow PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 120)
+    endif()
   endif()
-  if(TEST brlman-html-reflow)
-    set_tests_properties(brlman-html-reflow PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 120)
-  endif()
+
   # A usable desktop is required; run this explicitly during viewer work.
   add_custom_target(brlman-navigation-test
     COMMAND ${TCL_TCLSH} "${CMAKE_CURRENT_SOURCE_DIR}/navigation_test.tcl"

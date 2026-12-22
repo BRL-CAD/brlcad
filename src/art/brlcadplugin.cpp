@@ -381,29 +381,22 @@ BrlcadObject::intersect(const asr::ShadingRay& ray) const
 void
 BrlcadObject::refine_and_offset(
     const asf::Ray3d& obj_inst_ray,
-    const asf::Vector3d& UNUSED(obj_inst_geometric_normal),
+    const asf::Vector3d& obj_inst_geometric_normal,
     asf::Vector3d& obj_inst_front_point,
     asf::Vector3d& obj_inst_back_point,
     asf::Vector3d& obj_inst_geo_normal) const
 {
-    /* Offset the spawned-ray origins off the surface so the next path segment
-     * does not immediately self-intersect.  We offset along the incoming ray
-     * direction (front = the side the ray came from), which needs neither the
-     * surface normal nor an extra ray shot. */
-    const double dlen = std::sqrt(obj_inst_ray.m_dir[0]*obj_inst_ray.m_dir[0]
-			       + obj_inst_ray.m_dir[1]*obj_inst_ray.m_dir[1]
-			       + obj_inst_ray.m_dir[2]*obj_inst_ray.m_dir[2]);
-    const double mag = std::sqrt(obj_inst_ray.m_org[0]*obj_inst_ray.m_org[0]
-			       + obj_inst_ray.m_org[1]*obj_inst_ray.m_org[1]
-			       + obj_inst_ray.m_org[2]*obj_inst_ray.m_org[2]);
-    const double eps = 1.0e-4 * (mag > 1.0 ? mag : 1.0);
-    asf::Vector3d d = (dlen > 0.0)
-	? asf::Vector3d(obj_inst_ray.m_dir[0]/dlen, obj_inst_ray.m_dir[1]/dlen, obj_inst_ray.m_dir[2]/dlen)
-	: asf::Vector3d(0.0, 0.0, 1.0);
+    // Offset away from the surface, with the front point on the incoming ray's side.
+    const asf::Vector3d toward_origin = asf::safe_normalize(-obj_inst_ray.m_dir);
+    obj_inst_geo_normal = asf::safe_normalize(obj_inst_geometric_normal, toward_origin);
+    if (asf::dot(obj_inst_geo_normal, toward_origin) < 0.0)
+	obj_inst_geo_normal = -obj_inst_geo_normal;
 
-    obj_inst_geo_normal = -d;
-    obj_inst_front_point = obj_inst_ray.m_org - eps * d;   // reflection side (toward viewer)
-    obj_inst_back_point  = obj_inst_ray.m_org + eps * d;   // transmission side
+    constexpr double offset_scale = 1.0e-4;
+    const double distance = asf::norm(obj_inst_ray.m_org);
+    const asf::Vector3d offset = offset_scale * (distance > 1.0 ? distance : 1.0) * obj_inst_geo_normal;
+    obj_inst_front_point = obj_inst_ray.m_org + offset;
+    obj_inst_back_point = obj_inst_ray.m_org - offset;
 }
 
 

@@ -1158,7 +1158,7 @@ ecmd_bot_pickt(struct rt_edit *s, const vect_t mousevec)
     vect_t dir;
     size_t i;
     int hits;
-    int v1, v2, v3;
+    int hit_verts[3] = {-1, -1, -1};
     point_t pt1, pt2, pt3;
     struct bu_vls vls = BU_VLS_INIT_ZERO;
 
@@ -1172,14 +1172,19 @@ ecmd_bot_pickt(struct rt_edit *s, const vect_t mousevec)
     bu_vls_strcat(&vls, " {");
     hits = 0;
     for (i=0; i<bot->num_faces; i++) {
-	v1 = bot->faces[i*3];
-	v2 = bot->faces[i*3+1];
-	v3 = bot->faces[i*3+2];
+	int v1 = bot->faces[i*3];
+	int v2 = bot->faces[i*3+1];
+	int v3 = bot->faces[i*3+2];
 	VMOVE(pt1, &bot->vertices[v1*3]);
 	VMOVE(pt2, &bot->vertices[v2*3]);
 	VMOVE(pt3, &bot->vertices[v3*3]);
 
 	if (bg_isect_tri_line(&tmp, start_pt, dir, pt1, pt2, pt3)) {
+	    if (hits == 0) {
+		hit_verts[0] = v1;
+		hit_verts[1] = v2;
+		hit_verts[2] = v3;
+	    }
 	    hits++;
 	    bu_vls_printf(&vls, " { %d %d %d }", v1, v2, v3);
 	}
@@ -1192,9 +1197,9 @@ ecmd_bot_pickt(struct rt_edit *s, const vect_t mousevec)
 	b->bot_verts[2] = -1;
 	bu_vls_free(&vls);
     } else if (hits == 1) {
-	b->bot_verts[0] = v1;
-	b->bot_verts[1] = v2;
-	b->bot_verts[2] = v3;
+	b->bot_verts[0] = hit_verts[0];
+	b->bot_verts[1] = hit_verts[1];
+	b->bot_verts[2] = hit_verts[2];
 	bu_vls_free(&vls);
     } else {
 	// Set bot->mode using the callback

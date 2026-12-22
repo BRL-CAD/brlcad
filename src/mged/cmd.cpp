@@ -278,12 +278,13 @@ mged_terminal_columns(struct mged_state *s)
     }
 #ifdef HAVE_TK
     else if (s->startup.ui == MGED_UI_GUI && curr_cmd_list && tkwin) {
-	struct bu_vls path = BU_VLS_INIT_ZERO;
-	bu_vls_sprintf(&path, ".%s.t", bu_vls_cstr(&curr_cmd_list->cl_name));
+	struct bu_vls key = BU_VLS_INIT_ZERO;
+	bu_vls_sprintf(&key, "%s,cmd_text", bu_vls_cstr(&curr_cmd_list->cl_name));
 	Tcl_InterpState saved = Tcl_SaveInterpState(s->interp, TCL_OK);
-	Tk_Window text = Tk_NameToWindow(s->interp, bu_vls_cstr(&path), tkwin);
+	const char *path = Tcl_GetVar2(s->interp, "mged_gui", bu_vls_cstr(&key), TCL_GLOBAL_ONLY);
+	Tk_Window text = path ? Tk_NameToWindow(s->interp, path, tkwin) : NULL;
 	if (text) {
-	    Tcl_Obj *args[3] = {Tcl_NewStringObj(bu_vls_cstr(&path), -1),
+	    Tcl_Obj *args[3] = {Tcl_NewStringObj(path, -1),
 		Tcl_NewStringObj("cget", -1), Tcl_NewStringObj("-font", -1)};
 	    for (auto *arg : args) Tcl_IncrRefCount(arg);
 	    if (Tcl_EvalObjv(s->interp, 3, args, TCL_EVAL_GLOBAL) == TCL_OK) {
@@ -299,7 +300,7 @@ mged_terminal_columns(struct mged_state *s)
 	    for (auto *arg : args) Tcl_DecrRefCount(arg);
 	}
 	Tcl_RestoreInterpState(s->interp, saved);
-	bu_vls_free(&path);
+	bu_vls_free(&key);
     }
 #endif
     ged_set_terminal_columns(s->gedp, columns > 0 ? (size_t)columns : 0);

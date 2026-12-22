@@ -129,6 +129,7 @@ __BEGIN_DECLS
 #define RT_ANNOT_INTERNAL_MAGIC		0x616e6e6f /**< anno */
 #define RT_HRT_INTERNAL_MAGIC		0x6872743f /**< hrt? */
 #define RT_SCRIPT_INTERNAL_MAGIC	0x73637269 /**< scri */
+#define RT_VDB_INTERNAL_MAGIC		0x76646269 /**< vdbi */
 
 /* n-manifold geometry */
 

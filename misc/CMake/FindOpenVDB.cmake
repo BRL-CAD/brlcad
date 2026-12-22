@@ -638,7 +638,10 @@ elseif(NOT OPENVDB_USE_STATIC_LIBS)
   unset(_OPENVDB_PREREQUISITE_LIST)
 endif()
 
-if(OpenVDB_USES_BLOSC)
+# OpenVDB 14 embeds Blosc; the feature macro no longer implies a link dependency.
+set(_OpenVDB_uses_external_blosc OFF)
+if(OpenVDB_USES_BLOSC AND OpenVDB_VERSION VERSION_LESS "14")
+  set(_OpenVDB_uses_external_blosc ON)
   _openvdb_find_target(Blosc Blosc::blosc)
 endif()
 
@@ -699,7 +702,7 @@ if(UNIX)
 endif()
 
 set(_OPENVDB_HIDDEN_DEPENDENCIES "")
-if(OpenVDB_USES_BLOSC)
+if(_OpenVDB_uses_external_blosc)
   list(APPEND _OPENVDB_HIDDEN_DEPENDENCIES Blosc::blosc)
 endif()
 if(OpenVDB_USES_ZLIB)

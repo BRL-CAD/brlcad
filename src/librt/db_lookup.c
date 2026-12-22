@@ -156,19 +156,14 @@ db_dircheck(struct db_i *dbip,
 
 
 struct directory *
-db_lookup(const struct db_i *dbip, const char *name, int noisy)
+_db_lookup_exact(const struct db_i *dbip, const char *name)
 {
-    int is_path = 0;
-    const char *pc = name;
     struct directory *dp = RT_DIR_NULL;
     char n0;
     char n1;
 
     /* No string, no lookup */
     if (UNLIKELY(!name || name[0] == '\0')) {
-	if (UNLIKELY(noisy || RT_G_DEBUG&RT_DEBUG_DB)) {
-	    bu_log("db_lookup received NULL or empty name\n");
-	}
 	return RT_DIR_NULL;
     }
     if (UNLIKELY(!dbip)) {
@@ -194,6 +189,32 @@ db_lookup(const struct db_i *dbip, const char *name, int noisy)
 	}
     }
 
+    return RT_DIR_NULL;
+}
+
+
+struct directory *
+db_lookup(const struct db_i *dbip, const char *name, int noisy)
+{
+    int is_path = 0;
+    const char *pc = name;
+    struct directory *dp = RT_DIR_NULL;
+
+    /* No string, no lookup */
+    if (UNLIKELY(!name || name[0] == '\0')) {
+	if (UNLIKELY(noisy || RT_G_DEBUG&RT_DEBUG_DB)) {
+	    bu_log("db_lookup received NULL or empty name\n");
+	}
+	return RT_DIR_NULL;
+    }
+    if (UNLIKELY(!dbip)) {
+	return RT_DIR_NULL;
+    }
+
+    dp = _db_lookup_exact(dbip, name);
+    if (dp != RT_DIR_NULL)
+	return dp;
+
     /* Anything with a forward slash is potentially a path, rather than an object
      * name.  The full path lookup is potentially more expensive, so only do it
      * when we need to.
@@ -216,7 +237,7 @@ db_lookup(const struct db_i *dbip, const char *name, int noisy)
 
 	/* db_string_to_path does the hard work */
 	db_full_path_init(&fp);
-	if (!db_string_to_path(&fp, dbip, name)) {
+	if (!_db_string_to_path(&fp, dbip, name, noisy)) {
 	    dp = DB_FULL_PATH_CUR_DIR(&fp);
 	}
 	db_free_full_path(&fp);

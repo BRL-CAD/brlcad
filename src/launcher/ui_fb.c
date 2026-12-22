@@ -171,13 +171,53 @@ load_splash(int maxw, int maxh)
 
 
 static void
+draw_button(struct fb *fbp, struct fbtext *ft, const struct app_registry *r,
+       const struct button *b, int hovered)
+{
+    int avail = 1;
+    const char *name = "Quit";
+    const char *desc = "Exit the launcher";
+    const RGBpixel *tcol = &col_text;
+    const RGBpixel *dcol = &col_text_dim;
+    int lh = fbtext_line_height(ft);
+
+    if (b->action != QUIT_ACTION) {
+	const struct app_entry *e = &r->apps[b->action];
+	name = e->name;
+	desc = e->description;
+	avail = e->available;
+    }
+
+    fill_rect(fbp, b->x, b->yb, b->w, b->h, hovered ? col_hover :
+	      (avail ? col_panel : col_panel_off));
+    draw_border(fbp, b->x, b->yb, b->w, b->h, col_border);
+
+    if (!avail) {
+	tcol = &col_text_off;
+	dcol = &col_text_off;
+    }
+
+    fbtext_draw(fbp, ft, b->x + 18, b->yb + (b->h - lh) / 2, name, *tcol);
+    if (desc && desc[0]) {
+	struct bu_vls label = BU_VLS_INIT_ZERO;
+	if (b->action != QUIT_ACTION && !avail)
+	    bu_vls_sprintf(&label, "%s  (not installed)", desc);
+	else
+	    bu_vls_sprintf(&label, "%s", desc);
+	fbtext_draw(fbp, ft, b->x + 260, b->yb + (b->h - lh) / 2,
+		    bu_vls_cstr(&label), *dcol);
+	bu_vls_free(&label);
+    }
+}
+
+
+static void
 redraw(struct fb *fbp, struct fbtext *ft, struct app_registry *r,
        icv_image_t *splash, struct button *btns, int nbtns, int hover)
 {
     int rW = fb_getwidth(fbp);
     int rH = fb_getheight(fbp);
     int i;
-    int lh = fbtext_line_height(ft);
 
     fill_rect(fbp, 0, 0, rW, rH, col_bg);
 
@@ -195,50 +235,30 @@ redraw(struct fb *fbp, struct fbtext *ft, struct app_registry *r,
     }
 
     /* Menu buttons. */
-    for (i = 0; i < nbtns; i++) {
-	struct button *b = &btns[i];
-	int avail = 1;
-	const char *name = "Quit";
-	const char *desc = "Exit the launcher";
-	const RGBpixel *tcol = &col_text;
-	const RGBpixel *dcol = &col_text_dim;
-
-	if (b->action != QUIT_ACTION) {
-	    struct app_entry *e = &r->apps[b->action];
-	    name = e->name;
-	    desc = e->description;
-	    avail = e->available;
-	}
-
-	if (i == hover)
-	    fill_rect(fbp, b->x, b->yb, b->w, b->h, col_hover);
-	else
-	    fill_rect(fbp, b->x, b->yb, b->w, b->h, avail ? col_panel : col_panel_off);
-	draw_border(fbp, b->x, b->yb, b->w, b->h, col_border);
-
-	if (!avail) {
-	    tcol = &col_text_off;
-	    dcol = &col_text_off;
-	}
-
-	/* Name at the left, description further right, vertically centered. */
-	fbtext_draw(fbp, ft, b->x + 18, b->yb + (b->h - lh) / 2, name, *tcol);
-	if (desc && desc[0]) {
-	    struct bu_vls label = BU_VLS_INIT_ZERO;
-	    if (b->action != QUIT_ACTION && !avail)
-		bu_vls_sprintf(&label, "%s  (not installed)", desc);
-	    else
-		bu_vls_sprintf(&label, "%s", desc);
-	    fbtext_draw(fbp, ft, b->x + 260, b->yb + (b->h - lh) / 2, bu_vls_cstr(&label), *dcol);
-	    bu_vls_free(&label);
-	}
-    }
+    for (i = 0; i < nbtns; i++)
+	draw_button(fbp, ft, r, &btns[i], i == hover);
 
     /* Footer hint. */
     fbtext_draw(fbp, ft, 44, 18,
 		"Click an entry, or press its number.  Press q or Esc to quit.",
 		col_text_dim);
 
+    fb_flush(fbp);
+}
+
+
+/*
+ * Hovering only changes two button states.  Repainting just those buttons
+ * avoids clearing and rebuilding the whole X11 drawable on every crossing.
+ */
+static void
+redraw_hover(struct fb *fbp, struct fbtext *ft, const struct app_registry *r,
+	     struct button *btns, int old_hover, int new_hover)
+{
+    if (old_hover >= 0)
+	draw_button(fbp, ft, r, &btns[old_hover], 0);
+    if (new_hover >= 0)
+	draw_button(fbp, ft, r, &btns[new_hover], 1);
     fb_flush(fbp);
 }
 
@@ -361,8 +381,9 @@ ui_fb_run(struct app_registry *r)
 		    {
 			int h = hit_test(btns, nbtns, e.x, e.y);
 			if (h != hover) {
+			    int old_hover = hover;
 			    hover = h;
-			    need_redraw = 1;
+			    redraw_hover(fbp, &ft, r, btns, old_hover, hover);
 			}
 		    }
 		    break;
@@ -371,7 +392,6 @@ ui_fb_run(struct app_registry *r)
 			int h = hit_test(btns, nbtns, e.x, e.y);
 			if (h >= 0)
 			    activate(r, &btns[h], &running);
-			need_redraw = 1;
 		    }
 		    break;
 		case FB_EVENT_KEY_PRESS:
@@ -383,12 +403,10 @@ ui_fb_run(struct app_registry *r)
 			    int idx = k - '1';
 			    if (idx < nbtns) {
 				activate(r, &btns[idx], &running);
-				need_redraw = 1;
 			    }
 			} else if (k == '\r' || k == '\n') {
 			    if (hover >= 0) {
 				activate(r, &btns[hover], &running);
-				need_redraw = 1;
 			    }
 			}
 		    }

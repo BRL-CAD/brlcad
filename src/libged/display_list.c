@@ -78,16 +78,15 @@ dl_add_to_display(struct bu_list *hdlp, struct db_i *dbip,
 {
     struct directory *dp = NULL;
     struct display_list *gdlp = NULL;
-    const char *cp = NULL;
     int found_namepath = 0;
     struct db_full_path namepath;
 
     if (created)
 	*created = 0;
 
-    cp = strrchr(name, '/');
+    const char *cp = strrchr(name, '/');
     if (!cp)
-        cp = (char *)name;
+        cp = name;
     else
         ++cp;
 

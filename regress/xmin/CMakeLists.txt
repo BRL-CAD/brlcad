@@ -233,6 +233,7 @@ cmakefiles(
   mged/xmin_gui_edit_interaction.tcl
   mged/xmin_gui_editors.tcl
   mged/xmin_gui_help.tcl
+  mged/xmin_gui_layout.tcl
   mged/xmin_gui_lod.tcl
   mged/xmin_gui_overlaps.tcl
   mged/xmin_gui_pipe_oracle.tcl

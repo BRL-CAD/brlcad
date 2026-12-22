@@ -24,6 +24,7 @@
 # actions arrive through the X server.
 
 set xmin_test_dir $::env(MGED_GUI_TEST_DIR)
+source [file join [file dirname [info script]] xmin_gui_layout.tcl]
 source $::env(GUI_TEST_LIBRARY)
 
 set xmin_deadline_ms 240000

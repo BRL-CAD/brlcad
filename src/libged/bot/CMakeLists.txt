@@ -44,9 +44,12 @@ set(
 
 # The OpenVDB LeafManager sentinel can trigger a false positive under LTO.
 check_cxx_flag(fno-lto VARS BOT_OPENVDB_NO_LTO_FLAG)
+# OpenVDB templates can exceed the standard COFF section limit in Debug builds.
+check_cxx_flag(bigobj VARS BOT_OPENVDB_BIGOBJ_FLAG)
 set_property(
   SOURCE bot_flood_exterior.cpp bot_flood_occupancy.cpp
-  APPEND PROPERTY COMPILE_OPTIONS ${OPENVDB_NO_WARNINGS_FLAG} ${BOT_OPENVDB_NO_LTO_FLAG}
+  APPEND PROPERTY COMPILE_OPTIONS
+    ${OPENVDB_NO_WARNINGS_FLAG} ${BOT_OPENVDB_NO_LTO_FLAG} ${BOT_OPENVDB_BIGOBJ_FLAG}
 )
 
 # altivec vectorization is broken in our bundled version of eigen.

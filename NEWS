@@ -13,6 +13,16 @@ changes made.  See document footer for additional details.
 --- 202X-XX-XX  Release 7.48.0                                     ---
 ----------------------------------------------------------------------
 
+* gqa reports overlaps by estimated volume - Sean Morrison
+* added pipe routing with keep-outs and guide points - Sean Morrison
+* added dockable mged panes with saved layouts - Sean Morrison
+* added Blender .blend geometry import - Sean Morrison
+* added OpenVDB support for volume fields - Sean Morrison
+* added a procedural tensegrity tower generator - Sean Morrison
+* added low-pass reconstruction to wavelet - Sean Morrison
+* mged get_regions handles objects with leading dashes - Sean Morrison
+* added support for voxelizing to fractional sizes - Sean Morrison
+* improved handling of object names containing slashes - Sean Morrison
 * new mged 'interior' command for inverse shrinkwrap - Sean Morrison
 * fixed sampled normals at CSG exits across solids - Cliff Yapp
 * fixed missed ray hits at repeated polynomial roots - Cliff Yapp

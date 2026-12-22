@@ -32,6 +32,7 @@
 #include <sstream>
 
 #include "bu/app.h"
+#include "bu/opt.h"
 #include "bu/path.h"
 #include "analyze.h"
 #include "ged.h"
@@ -41,7 +42,7 @@
 #include "../../librt/librt_private.h"
 
 
-static const char *mater_usage = "Usage: mater [-s] object_name shader r [g b] inherit\n"
+static const char *mater_usage = "Usage: mater [-s] object_name [shader [r [g [b [inherit]]]]]\n"
 "              -d  source\n"
 "              -d  clear\n"
 "              -d  import [-v] file.density\n"
@@ -52,6 +53,71 @@ static const char *mater_usage = "Usage: mater [-s] object_name shader r [g b] i
 "              -d  set <id, density, name> [<id, density, name>] ...\n"
 "              -d  map --ids-from-names [-d density_file] [-m map_file] [density_file] [map_file]\n"
 "              -d  map --names-from-ids [density_file]\n";
+
+
+static int
+mater_parse_rgb(struct ged *gedp, struct rt_comb_internal *comb, const char *values[])
+{
+    static const char *channel_names[] = {"RED", "GREEN", "BLUE"};
+    unsigned char rgb[3];
+    size_t i;
+
+    for (i = 0; i < 3; i++) {
+	struct bu_vls value = BU_VLS_INIT_ZERO;
+
+	bu_vls_strcpy(&value, values[i]);
+	bu_vls_trimspace(&value);
+	if (BU_STR_EQUAL(bu_vls_cstr(&value), ".")) {
+	    if (!comb->rgb_valid) {
+		bu_vls_printf(gedp->ged_result_str,
+			"Color is not set, cannot skip by using existing %s color value",
+			channel_names[i]);
+		bu_vls_free(&value);
+		return 0;
+	    }
+	    rgb[i] = comb->rgb[i];
+	} else if (!bu_opt_scan_uchar(bu_vls_cstr(&value), &rgb[i], NULL)) {
+	    bu_vls_printf(gedp->ged_result_str, "Bad color value [%s]", values[i]);
+	    bu_vls_free(&value);
+	    return 0;
+	}
+	bu_vls_free(&value);
+    }
+
+    VMOVE(comb->rgb, rgb);
+    comb->rgb_valid = 1;
+    return 1;
+}
+
+
+static int
+mater_parse_inherit(const char *value, int *inherit)
+{
+    struct bu_vls normalized = BU_VLS_INIT_ZERO;
+    int parsed;
+
+    bu_vls_strcpy(&normalized, value);
+    bu_vls_trimspace(&normalized);
+
+    if (BU_STR_EQUIV(bu_vls_cstr(&normalized), "y") ||
+	BU_STR_EQUIV(bu_vls_cstr(&normalized), "yes") ||
+	BU_STR_EQUIV(bu_vls_cstr(&normalized), "true") ||
+	BU_STR_EQUIV(bu_vls_cstr(&normalized), "on")) {
+	*inherit = 1;
+	parsed = 1;
+    } else if (BU_STR_EQUIV(bu_vls_cstr(&normalized), "n") ||
+	       BU_STR_EQUIV(bu_vls_cstr(&normalized), "no") ||
+	       BU_STR_EQUIV(bu_vls_cstr(&normalized), "false") ||
+	       BU_STR_EQUIV(bu_vls_cstr(&normalized), "off")) {
+	*inherit = 0;
+	parsed = 1;
+    } else {
+	parsed = bu_opt_scan_int_range(bu_vls_cstr(&normalized), inherit, 0, 1, NULL);
+    }
+
+    bu_vls_free(&normalized);
+    return parsed;
+}
 
 
 static int
@@ -68,7 +134,6 @@ mater_shader(struct ged *gedp, size_t argc, const char *argv[])
     };
 
     struct directory *dp = NULL;
-    int r=0, g=0, b=0;
     struct rt_comb_internal *comb = NULL;
     struct rt_db_internal intern;
     struct bu_vls vls = BU_VLS_INIT_ZERO;
@@ -94,7 +159,7 @@ mater_shader(struct ged *gedp, size_t argc, const char *argv[])
 	struct bu_vls color = BU_VLS_INIT_ZERO;
 	bu_vls_strcat(&color, argv[3]);
 	bu_vls_trimspace(&color);
-	if (bu_strncmp(bu_vls_addr(&color), "del", 3) == 0) {
+	if (BU_STR_EQUAL(bu_vls_addr(&color), "del")) {
 	    offset=2;
 	}
 	bu_vls_free(&color);
@@ -137,7 +202,7 @@ mater_shader(struct ged *gedp, size_t argc, const char *argv[])
     /* Material */
     bu_vls_strcat(&vls, argv[2]);
     bu_vls_trimspace(&vls);
-    if (bu_vls_strlen(&vls) == 0 || bu_strncmp(bu_vls_addr(&vls), "del", 3) == 0) {
+    if (bu_vls_strlen(&vls) == 0 || BU_STR_EQUAL(bu_vls_addr(&vls), "del")) {
 	/* delete the current shader string */
 	bu_vls_free(&comb->shader);
     } else {
@@ -159,85 +224,27 @@ mater_shader(struct ged *gedp, size_t argc, const char *argv[])
 	comb->rgb_valid = 0;
 	comb->rgb[0] = comb->rgb[1] = comb->rgb[2] = 0;
     } else {
-	struct bu_vls rgb = BU_VLS_INIT_ZERO;
-
-	bu_vls_strcpy(&rgb, argv[3]); /* RED */
-	bu_vls_trimspace(&rgb);
-
-	if (BU_STR_EQUAL(bu_vls_addr(&rgb), ".")) {
-	    if (!comb->rgb_valid) {
-		bu_vls_printf(gedp->ged_result_str, "Color is not set, cannot skip by using existing RED color value");
-		rt_db_free_internal(&intern);
-		bu_vls_free(&rgb);
-		return BRLCAD_ERROR;
-	    }
-	} else {
-	    if (sscanf(bu_vls_addr(&rgb), "%d", &r) != 1 || r < 0 || 255 < r) {
-		bu_vls_printf(gedp->ged_result_str, "Bad color value [%s]", argv[3]);
-		rt_db_free_internal(&intern);
-		bu_vls_free(&rgb);
-		return BRLCAD_ERROR;
-	    }
-	    comb->rgb[0] = r;
-	}
-
-	bu_vls_strcpy(&rgb, argv[4]); /* GRN */
-	bu_vls_trimspace(&rgb);
-
-	if (BU_STR_EQUAL(bu_vls_addr(&rgb), ".")) {
-	    if (!comb->rgb_valid) {
-		bu_vls_printf(gedp->ged_result_str, "Color is not set, cannot skip by using existing GREEN color value");
-		rt_db_free_internal(&intern);
-		bu_vls_free(&rgb);
-		return BRLCAD_ERROR;
-	    }
-	} else {
-	    if (sscanf(bu_vls_addr(&rgb), "%d", &g) != 1 || g < 0 || 255 < g) {
-		bu_vls_printf(gedp->ged_result_str, "Bad color value [%s]", argv[4]);
-		rt_db_free_internal(&intern);
-		bu_vls_free(&rgb);
-		return BRLCAD_ERROR;
-	    }
-	    comb->rgb[1] = g;
-	}
-
-	bu_vls_strcpy(&rgb, argv[5]); /* BLU */
-	bu_vls_trimspace(&rgb);
-
-	if (BU_STR_EQUAL(bu_vls_addr(&rgb), ".")) {
-	    if (!comb->rgb_valid) {
-		bu_vls_printf(gedp->ged_result_str, "Color is not set, cannot skip by using existing BLUE color value");
-		rt_db_free_internal(&intern);
-		bu_vls_free(&rgb);
-		return BRLCAD_ERROR;
-	    }
-	} else {
-	    if (sscanf(bu_vls_addr(&rgb), "%d", &b) != 1 || b < 0 || 255 < b) {
-		bu_vls_printf(gedp->ged_result_str, "Bad color value [%s]", argv[5]);
-		rt_db_free_internal(&intern);
-		bu_vls_free(&rgb);
-		return BRLCAD_ERROR;
-	    }
-	    comb->rgb[2] = b;
-	}
-
-	bu_vls_free(&rgb);
-	comb->rgb_valid = 1;
-    }
-
-    if (!BU_STR_EQUAL(argv[argc - 1], ".")) {
-	comb->inherit = bu_str_true(argv[argc - 1]);
-	if (comb->inherit > 1) {
-	    bu_vls_printf(gedp->ged_result_str, "Inherit value should be 0 or 1");
+	if (!mater_parse_rgb(gedp, comb, &argv[3])) {
 	    rt_db_free_internal(&intern);
 	    return BRLCAD_ERROR;
 	}
+    }
+
+    if (!BU_STR_EQUAL(argv[argc - 1], ".")) {
+	int inherit;
+	if (!mater_parse_inherit(argv[argc - 1], &inherit)) {
+	    bu_vls_printf(gedp->ged_result_str, "Inherit value should be 0 or 1, yes or no");
+	    rt_db_free_internal(&intern);
+	    return BRLCAD_ERROR;
+	}
+	comb->inherit = inherit;
     }
 
     bu_avs_init_empty(&avs);
     if (db5_get_attributes(gedp->dbip, &avs, dp)) {
 	bu_vls_printf(gedp->ged_result_str, "Cannot get attributes for object %s\n", dp->d_namep);
 	bu_avs_free(&avs);
+	rt_db_free_internal(&intern);
 	return BRLCAD_ERROR;
     }
     db5_sync_comb_to_attr(&avs, comb);

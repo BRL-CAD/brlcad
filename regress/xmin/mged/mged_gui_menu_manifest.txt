@@ -79,11 +79,11 @@ File/Render View/RT Script...|command|normal
 File/Render View|cascade|normal
 File|cascade|normal
 Help/About MGED|command|normal
-Help/Apropos|command|normal
 Help/Command Manual Pages|command|normal
 Help/Dedication|command|normal
 Help/Manual Search|command|normal
 Help/Manual|command|normal
+Help/Search Commands (Apropos)|command|normal
 Help/Shift Grips|command|normal
 Help|cascade|normal
 Misc/Depth Cueing|checkbutton|normal
@@ -238,3 +238,16 @@ ViewRing/Prev View|command|normal
 ViewRing/Select View|cascade|normal
 ViewRing|cascade|normal
 View|cascade|normal
+Windows/Combine All Windows|radiobutton|normal
+Windows/Dock Command Window|command|normal
+Windows/Dock Geometry Browser|command|normal
+Windows/Dock Graphics Window|command|normal
+Windows/Hide Geometry Browser|command|normal
+Windows/Separate All Windows|radiobutton|normal
+Windows/Show Command Window|command|normal
+Windows/Show Geometry Browser|command|normal
+Windows/Show Graphics Window|command|normal
+Windows/Tear Off Command Window|command|normal
+Windows/Tear Off Geometry Browser|command|normal
+Windows/Tear Off Graphics Window|command|normal
+Windows|cascade|normal

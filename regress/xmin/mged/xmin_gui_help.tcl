@@ -106,7 +106,7 @@ proc ::mged::xmin::help::exercise_manual_search {top} {
 proc ::mged::xmin::help::exercise_apropos {top} {
     ::mged::gui::test::with_dialog_answer $top.apropos Apropos \
 	$top.apropos.mid.ent view $top.apropos.bot.button0 \
-	[list ::mged::gui::test::invoke $top {Help Apropos}]
+	[list ::mged::gui::test::invoke $top {Help {Search Commands (Apropos)}}]
     set help_window $top.help
     ::gui::test::require {
 	[winfo exists $help_window] && [winfo ismapped $help_window] &&

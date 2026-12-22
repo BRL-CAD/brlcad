@@ -2730,10 +2730,31 @@ macro(find_package_bullet)
   # Bullet is staged from bext's install tree into the build directory,
   # so prefer that location rather than noinstall.
   set(Bullet_ROOT "${CMAKE_BINARY_DIR}")
-  if(F_REQUIRED)
-    find_package(Bullet REQUIRED)
-  else()
+  find_package(Bullet)
+
+  # CMake's FindBullet module locates the MSVC *_Debug libraries, but still
+  # requires all release-library variables before setting Bullet_FOUND.  A
+  # Debug-only bext tree intentionally has no release variants, so satisfy the
+  # module with the already discovered Debug paths and let its normal library
+  # list construction select those paths for the Debug configuration.
+  if(
+    MSVC
+    AND "${CMAKE_BUILD_TYPE}" STREQUAL "Debug"
+    AND NOT Bullet_FOUND
+    AND BULLET_DYNAMICS_LIBRARY_DEBUG
+    AND BULLET_COLLISION_LIBRARY_DEBUG
+    AND BULLET_MATH_LIBRARY_DEBUG
+    AND BULLET_SOFTBODY_LIBRARY_DEBUG
+  )
+    set(BULLET_DYNAMICS_LIBRARY "${BULLET_DYNAMICS_LIBRARY_DEBUG}" CACHE FILEPATH "Bullet dynamics library" FORCE)
+    set(BULLET_COLLISION_LIBRARY "${BULLET_COLLISION_LIBRARY_DEBUG}" CACHE FILEPATH "Bullet collision library" FORCE)
+    set(BULLET_MATH_LIBRARY "${BULLET_MATH_LIBRARY_DEBUG}" CACHE FILEPATH "Bullet math library" FORCE)
+    set(BULLET_SOFTBODY_LIBRARY "${BULLET_SOFTBODY_LIBRARY_DEBUG}" CACHE FILEPATH "Bullet soft body library" FORCE)
     find_package(Bullet)
+  endif()
+
+  if(F_REQUIRED AND NOT Bullet_FOUND)
+    find_package(Bullet REQUIRED)
   endif()
 
   if(BULLET_LIBRARIES OR Bullet_FOUND)

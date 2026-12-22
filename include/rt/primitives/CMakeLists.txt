@@ -21,6 +21,7 @@ set(
   sketch.h
   tgc.h
   tor.h
+  vdb.h
 )
 brlcad_manage_files(primitives_headers ${INCLUDE_DIR}/brlcad/rt/primitives REQUIRED librt)
 

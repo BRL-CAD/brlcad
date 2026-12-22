@@ -25,7 +25,6 @@
 
 #include <string.h>
 #include <stdlib.h>
-#include <limits.h>
 #include <math.h>
 #include "bio.h"
 
@@ -72,15 +71,14 @@ main(int argc, char *argv[])
 
     while ((n = fread(ibuf, 2, 1024, stdin)) > 0) {
 	num += n;
-	for (i = 0; i < n; i++) {
-	    long idx = ibuf[i];
-	    if (idx < 0)
-		idx = 0;
-	    else if (idx > LONG_MAX-1)
-		idx = LONG_MAX-1;
-	    zerop[idx]++;
-	}
+	for (i = 0; i < n; i++)
+	    zerop[ibuf[i]]++;
     }
+    if (ferror(stdin))
+	bu_exit(1, "ihist: error reading input\n");
+    if (num == 0)
+	bu_exit(1, "ihist: input contains no values\n");
+
     printf("%ld values\n", num);
     max = 32767;
     while (zerop[max] == 0)

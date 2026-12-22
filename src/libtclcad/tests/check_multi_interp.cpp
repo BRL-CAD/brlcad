@@ -290,6 +290,21 @@ check_initialized(Tcl_Interp *interp, const char *value, bool init_gui)
 	return false;
     }
 
+    if (init_gui) {
+	if (!eval_ok(interp,
+		"tklitehtml::browser .manual;"
+		"[.manual html] load {<p>Independent manual viewer</p>};"
+		"set manual_text [[.manual html] text];"
+		"destroy .manual;"
+		"string match {*Independent*} $manual_text") ||
+	    !result_is(interp, "1"))
+	    return false;
+    } else if (has_command(interp, "::tklitehtml::widget") ||
+	       has_command(interp, "frame")) {
+	std::fprintf(stderr, "Headless initialization registered GUI commands\n");
+	return false;
+    }
+
     const char *script =
 	"itcl::class MultiInterpClass {"
 	" variable value;"

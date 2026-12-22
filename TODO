@@ -24,6 +24,12 @@ THESE TASKS SHOULD HAPPEN WITHIN TWO RELEASE ITERATIONS
 
 * verify arb6 editing in cheese wedge tutorial
 
+* demonstrate pipe routing with keep-outs and guide points
+
+* revisit the libanalyze inverse kinematics solver
+
+* review and document MGED pane docking
+
 
 THESE ARE UNSCHEDULED BACKLOG TASKS
 -----------------------------------

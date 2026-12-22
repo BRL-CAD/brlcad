@@ -120,6 +120,8 @@ __BEGIN_DECLS
 
 #include "./rt/view.h"
 
+#include "./rt/field.h"
+
 #include "./rt/func.h"
 
 #include "./rt/functab.h"
@@ -165,6 +167,7 @@ __BEGIN_DECLS
 #include "./rt/primitives/tor.h"
 #include "./rt/primitives/rhc.h"
 #include "./rt/primitives/cline.h"
+#include "./rt/primitives/vdb.h"
 
 #include "./rt/comb.h"
 

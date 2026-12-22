@@ -174,7 +174,7 @@ proc get_player_id_t { w } {
     }
 
     foreach id $mged_players {
-	set _w .$id.t
+	set _w [mged_cmd_text $id]
 	if { $w == $_w } {
 	    return $id
 	}
@@ -484,10 +484,10 @@ proc ia_invoke { w } {
 		set mged_gui($id,more_default) [get_more_default]
 		return
 	    }
-	    .$id.t tag add oldcmd promptEnd insert
+	    $w tag add oldcmd promptEnd insert
 	    mged_print_tag $w "Error: $ia_msg\n" result
 	} else {
-	    .$id.t tag add oldcmd promptEnd insert
+	    $w tag add oldcmd promptEnd insert
 
 	    if {$ia_msg != ""} {
 		if {[string index $ia_msg end] == "\n"} {
@@ -516,6 +516,18 @@ namespace eval ::brlcad::mged::manual {
     namespace export init
 }
 
+proc ::brlcad::mged::manual::open_file {viewer parent} {
+    set directory [pwd]
+    if {![catch {::tklitehtml::local_path [$viewer location]} current]} {
+	set directory [file dirname $current]
+    }
+    set filename [tk_getOpenFile -parent $parent -initialdir $directory]
+    if {$filename ne "" &&
+	[catch {$viewer goto [::tklitehtml::file_uri $filename]} error]} {
+	tk_messageBox -parent $parent -icon error -message $error
+    }
+}
+
 proc ::brlcad::mged::manual::init {parent screen} {
     global mged_html_dir
 
@@ -534,6 +546,9 @@ proc ::brlcad::mged::manual::init {parent screen} {
     set viewer [::tklitehtml::helpviewer $w.help \
 	-contents [file join $mged_html_dir contents.html] \
 	-home [file join $mged_html_dir preface.html]]
+    button $viewer.toolbar.open -text "Go To" \
+	-command [list ::brlcad::mged::manual::open_file $viewer $w]
+    pack $viewer.toolbar.open -side left
     pack $viewer -fill both -expand yes
 
     set defaultWidth 1000

@@ -25,9 +25,6 @@
 
 #include "common.h"
 
-#include "vmath.h"
-#include "bn/dvec.h"
-
 #include <assert.h>
 #include <algorithm>
 #include <atomic>
@@ -46,12 +43,16 @@
 
 #include "bio.h"
 #include "bu/parallel.h"
+#include "vmath.h"
+#include "bn/dvec.h"
+
 #include "brep/defines.h"
 #include "brep/pullback.h"
 #include "brep/ray.h"
 
 /* interface header */
 #include "PullbackCurve.h"
+
 
 #define RANGE_HI 0.55
 #define RANGE_LO 0.45

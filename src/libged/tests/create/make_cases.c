@@ -84,6 +84,7 @@ const struct cp_case pass_cases[] = {
     { "nmg", NULL, "nmg V { { 0 0 0 } }" },
     { "extrude", NULL, "extrude V {0 0 0} H {0 0 1} A {1 0 0} B {0 1 0} S skt_0" },
     { "joint", NULL, "joint V {0 0 0}  RP1 {}  RP2 {}  V1 {0 1 0}  V2 {0 1 0}  A 0" },
+    { "vdb", NULL, "vdb schema 1 source  grid  mode medium interpolation linear iso 0 mat {1 0 0 0 0 1 0 0 0 0 1 0 0 0 0 1} digest none" },
     { NULL, NULL, NULL }
 };
 
@@ -143,11 +144,13 @@ int build_obj(struct ged *gedp, const char *name, const char *label, const char 
  * - arbn's plane normals get renormalized (make stores the literal 0.57735, not true 1/sqrt3)
  * - datum's direction vectors are transformed as points.
  * - extrude creates a new sketch (original make is skt_0, second is skt_1)
+ * - vdb creates an unresolved manifest with an identity transform.
  */
 static int trans_exempt(const char *label) {
     return BU_STR_EQUAL(label, "arbn") ||
 	   BU_STR_EQUAL(label, "datum") ||
-	   BU_STR_EQUAL(label, "extrude");
+	   BU_STR_EQUAL(label, "extrude") ||
+	   BU_STR_EQUAL(label, "vdb");
 }
 
 
