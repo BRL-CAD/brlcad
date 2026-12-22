@@ -21,7 +21,7 @@
 /** @file 3mf_write.cpp
  *
  * Write BRL-CAD regions to a 3MF file with lib3mf.  Each region
- * becomes one named mesh object.
+ * becomes one named mesh object, with its color when it has one.
  *
  */
 
@@ -42,12 +42,13 @@ struct threemf_write_state {
     const struct gcv_opts *gcv_options;
     Lib3MF::PWrapper wrapper;
     Lib3MF::PModel model;
+    Lib3MF::PBaseMaterialGroup materials;
     size_t regions_written;
 };
 
 
 static void
-nmg_to_3mf(struct nmgregion *r, const struct db_full_path *pathp, struct db_tree_state *UNUSED(tsp), void *client_data)
+nmg_to_3mf(struct nmgregion *r, const struct db_full_path *pathp, struct db_tree_state *tsp, void *client_data)
 {
     struct threemf_write_state *pstate = (struct threemf_write_state *)client_data;
     const char *region_name = DB_FULL_PATH_CUR_DIR(pathp)->d_namep;
@@ -107,6 +108,17 @@ nmg_to_3mf(struct nmgregion *r, const struct db_full_path *pathp, struct db_tree
 	Lib3MF::PMeshObject mesh = pstate->model->AddMeshObject();
 	mesh->SetName(region_name);
 	mesh->SetGeometry(positions, triangles);
+
+	if (tsp->ts_mater.ma_color_valid) {
+	    /* Created on first use, so a file without colors gets no
+	     * empty material group. */
+	    if (!pstate->materials)
+		pstate->materials = pstate->model->AddBaseMaterialGroup();
+	    Lib3MF::sColor color = pstate->wrapper->FloatRGBAToColor(tsp->ts_mater.ma_color[0], tsp->ts_mater.ma_color[1], tsp->ts_mater.ma_color[2], 1.0f);
+	    Lib3MF_uint32 material_id = pstate->materials->AddMaterial(region_name, color);
+	    mesh->SetObjectLevelProperty(pstate->materials->GetUniqueResourceID(), material_id);
+	}
+
 	pstate->model->AddBuildItem(mesh.get(), pstate->wrapper->GetIdentityTransform());
 	pstate->regions_written++;
     } catch (const Lib3MF::ELib3MFException &e) {
