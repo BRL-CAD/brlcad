@@ -64,6 +64,9 @@ main(int UNUSED(argc), const char **argv)
 
 
     bv_init(&view, NULL);
+    /* bv_init leaves the window size unset, but point spacing depends on it */
+    view.gv_width = 512;
+    view.gv_height = 512;
     fastf_t size = 2.0 * (eto.eto_r + MAGNITUDE(eto.eto_C));
     int failed = check_plot(&intern, &ttol, &tol, NULL, size) |
 	check_plot(&intern, &ttol, &tol, &view, size);
