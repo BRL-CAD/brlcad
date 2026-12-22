@@ -44,6 +44,7 @@
 #include "bu/debug.h"
 #include "bu/getopt.h"
 #include "bu/mime.h"
+#include "bu/path.h"
 #include "bu/vls.h"
 #include "vmath.h"
 #include "raytrace.h"
@@ -91,6 +92,40 @@ enum view_command_flag {
  * missing defaults once model bounds are known.
  */
 static unsigned int view_command_flags = 0;
+
+
+static int
+output_supports_restart(const char *filename)
+{
+    struct bu_vls component = BU_VLS_INIT_ZERO;
+    const char *separator;
+    int mime_type;
+
+    if (!filename)
+	return 1;
+
+    separator = strchr(filename, ':');
+    if (separator && separator != filename) {
+	bu_vls_strncpy(&component, filename, separator - filename);
+	mime_type = bu_file_mime(bu_vls_cstr(&component), BU_MIME_IMAGE);
+	bu_vls_trunc(&component, 0);
+	if (mime_type >= 0) {
+	    bu_vls_free(&component);
+	    return mime_type == BU_MIME_IMAGE_PIX;
+	}
+    }
+
+    if (bu_path_component(&component, filename, BU_PATH_EXT)) {
+	mime_type = bu_file_mime(bu_vls_cstr(&component), BU_MIME_IMAGE);
+	bu_vls_free(&component);
+	if (mime_type >= 0)
+	    return mime_type == BU_MIME_IMAGE_PIX;
+	return 1;
+    }
+
+    bu_vls_free(&component);
+    return 1;
+}
 
 
 /**
@@ -1138,7 +1173,7 @@ do_frame(int framenumber)
 	    int ret;
 	    struct stat sb;
 
-	    if (bu_file_exists(framename, NULL)) {
+	    if (output_supports_restart(framename) && bu_file_exists(framename, NULL)) {
 		/* File exists, maybe with partial results */
 		outfp = NULL;
 		fd = open(framename, O_RDWR);
