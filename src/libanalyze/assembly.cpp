@@ -48,26 +48,40 @@ using Matrix = std::array<fastf_t, MATRIX_ELEMENTS>;
 using Vector3 = std::array<fastf_t, 3>;
 using Vector6 = std::array<fastf_t, 6>;
 
-struct Body {
-    std::string name;
-    Matrix pose;
-    bool fixed;
+} /* namespace */
+
+struct analyze_assembly {
+    struct Body {
+	std::string name;
+	Matrix pose;
+	bool fixed;
+    };
+
+    struct Joint {
+	std::string name;
+	int type;
+	size_t body_a;
+	size_t body_b;
+	Matrix frame_a;
+	Matrix frame_b;
+	std::array<fastf_t, MAX_JOINT_DOFS> values{};
+	std::array<fastf_t, MAX_JOINT_DOFS> lower{};
+	std::array<fastf_t, MAX_JOINT_DOFS> upper{};
+	std::array<bool, MAX_JOINT_DOFS> limited{};
+	fastf_t screw_pitch = 0.0;
+	fastf_t tangent_distance = 0.0;
+    };
+
+    std::vector<Body> bodies;
+    std::vector<Joint> joints;
+    analyze_assembly_collision_callback_t collision_callback = NULL;
+    void *collision_callback_data = NULL;
 };
 
-struct Joint {
-    std::string name;
-    int type;
-    size_t body_a;
-    size_t body_b;
-    Matrix frame_a;
-    Matrix frame_b;
-    std::array<fastf_t, MAX_JOINT_DOFS> values{};
-    std::array<fastf_t, MAX_JOINT_DOFS> lower{};
-    std::array<fastf_t, MAX_JOINT_DOFS> upper{};
-    std::array<bool, MAX_JOINT_DOFS> limited{};
-    fastf_t screw_pitch = 0.0;
-    fastf_t tangent_distance = 0.0;
-};
+namespace {
+
+using Body = analyze_assembly::Body;
+using Joint = analyze_assembly::Joint;
 
 static Matrix
 identity_matrix()
@@ -243,17 +257,6 @@ is_rigid(const Matrix &matrix)
 	std::fabs(dot(y, z)) <= RIGID_TOLERANCE &&
 	std::fabs(dot(cross(x, y), z) - 1.0) <= RIGID_TOLERANCE;
 }
-
-} /* namespace */
-
-struct analyze_assembly {
-    std::vector<Body> bodies;
-    std::vector<Joint> joints;
-    analyze_assembly_collision_callback_t collision_callback = NULL;
-    void *collision_callback_data = NULL;
-};
-
-namespace {
 
 struct Connection {
     size_t joint_index;
