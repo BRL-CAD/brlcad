@@ -472,9 +472,9 @@ pnts_cursor_set_ray(const void *field_data, void *cursor_data,
 	    cursor->count = 0;
 	    return RT_FIELD_STATUS_RANGE;
 	}
-	if (radius_scaled == 0.0) {
+	if (ZERO(radius_scaled)) {
 	    /* A nonzero scaled miss is wider than an underflowed radius. */
-	    if (perpendicular_scaled != 0.0)
+	    if (!ZERO(perpendicular_scaled))
 		continue;
 	    perpendicular_ratio = 0.0;
 	} else {

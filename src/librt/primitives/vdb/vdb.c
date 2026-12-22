@@ -186,9 +186,9 @@ vdb_matrix_valid(const mat_t mat)
 	    return 0;
     /* Ray traversal assumes an affine map.  Tolerating even a very small
      * projective term is unsafe because its effect grows with position. */
-    if (mat[12] != 0.0 || mat[13] != 0.0 || mat[14] != 0.0)
+    if (!ZERO(mat[12]) || !ZERO(mat[13]) || !ZERO(mat[14]))
 	return 0;
-    if (mat[15] == 0.0 || !bn_mat_inverse(inverse, mat))
+    if (ZERO(mat[15]) || !bn_mat_inverse(inverse, mat))
 	return 0;
     for (i = 0; i < ELEMENTS_PER_MAT; i++)
 	if (!isfinite(inverse[i]))
@@ -539,9 +539,6 @@ rt_vdb_import5(struct rt_db_internal *ip, const struct bu_external *ep,
     if (!vdb->digest_present)
 	memset(vdb->digest, 0, RT_VDB_SHA256_LEN);
 
-    if (source_len > SIZE_MAX - header_size ||
-	grid_len > SIZE_MAX - header_size - source_len)
-	goto import_error;
     expected = header_size + (size_t)source_len + (size_t)grid_len;
     if (expected != ep->ext_nbytes)
 	goto import_error;
