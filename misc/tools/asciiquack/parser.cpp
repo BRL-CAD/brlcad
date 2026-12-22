@@ -1573,7 +1573,7 @@ std::shared_ptr<Section> Parser::parse_section(
                 numstr += std::to_string(doc_mut->secnum_at(l));
             }
             numstr += '.';
-            sect->set_sectnum_string(numstr);
+            sect->set_sectnum_string(std::move(numstr));
         }
     }
 
@@ -1656,7 +1656,7 @@ std::shared_ptr<Section> Parser::parse_section(
             if (special_names.count(sname)) {
                 sect->set_special(true);
                 sect->set_sectname(sname);
-                sect->set_style(sname);
+                sect->set_style(std::move(sname));
             }
         }
     }
