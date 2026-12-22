@@ -42,13 +42,12 @@
 static const int REQUEST_TIMEOUT_MS = 5000;
 #if defined(_WIN32)
 static const int PRESSURE_TIMEOUT_MS = 20000;
-static const int FAILURE_TIMEOUT_MS = 1000;
-static const int FAILURE_LIMIT_MS = 3000;
 #else
 static const int PRESSURE_TIMEOUT_MS = REQUEST_TIMEOUT_MS;
-static const int FAILURE_TIMEOUT_MS = 200;
-static const int FAILURE_LIMIT_MS = 2000;
 #endif
+/* failure requests include the time needed to start a new server */
+static const int FAILURE_TIMEOUT_MS = 1000;
+static const int FAILURE_LIMIT_MS = 3000;
 static const int FRAGMENT_DELAY_USEC = 1000;
 static const int CANCEL_AFTER_EVENTS = 5;
 static const size_t LARGE_PAYLOAD_SIZE = 2 * 1024 * 1024;
