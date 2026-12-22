@@ -75,9 +75,12 @@ extern "C" void draw_free_data(struct bv_scene_obj *);
 #define CACHE_COLOR "c"
 
 struct ged_draw_cache {
+    /* File clock counts may be wider than std::intmax_t. */
+    using file_time_rep = std::filesystem::file_time_type::duration::rep;
+
     struct bu_cache *store;
     std::uintmax_t file_size;
-    std::intmax_t file_time;
+    file_time_rep file_time;
     bool failed = false;
 
     ~ged_draw_cache()
@@ -88,7 +91,7 @@ struct ged_draw_cache {
 
     template <typename Value> struct entry {
 	std::uintmax_t file_size;
-	std::intmax_t file_time;
+	file_time_rep file_time;
 	Value value;
     };
 
