@@ -873,7 +873,8 @@ Add_stragglers_to_groups(struct f4g_state *s)
 		ssize_t new_cnt, i;
 		struct bu_list *list_first;
 
-		new_cnt = lrint(ceil(s->region_id_max/1000.0));
+		/* indexed by region_id/1000, so the highest index must fit */
+		new_cnt = s->region_id_max/1000 + 1;
 		new_head = (struct wmember *)bu_calloc(new_cnt, sizeof(struct wmember), "group_head list");
 		bu_log("ptr->region_id=%d region_id_max=%d new_cnt=%zd\n", ptr->region_id, s->region_id_max, new_cnt);
 
