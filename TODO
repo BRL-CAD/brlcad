@@ -18,11 +18,6 @@ tasks as they are completed.
 THESE TASKS SHOULD HAPPEN BEFORE THE NEXT RELEASE
 -------------------------------------------------
 
-* investigate why Archer Tank Wizard’s buildTurret step appears to
-  generate an arb8 that triggers a non-standard vertex ordering.
-  either the check is wrong or it's wrong, or both.
-  cmake --build /path/to/xmin-build --target regress-archer-xmin-gui
-
 THESE TASKS SHOULD HAPPEN WITHIN TWO RELEASE ITERATIONS
 -------------------------------------------------------
 

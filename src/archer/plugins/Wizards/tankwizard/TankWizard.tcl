@@ -2473,10 +2473,10 @@
 	V1 $_v1 V2 $_v2 V3 $_v3 V4 $_v4 \
 	V5 $v8 V6 $v8 V7 $v4 V8 $v4
     $archersMged put $wizardTop\_turret_rr.s arb8 \
-	V1 $v1 V2 $_v4 V3 $_v3 V4 $_v3 \
+	V1 $v1 V2 $_v4 V3 $_v3 V4 $v1 \
 	V5 $v4 V6 $v4 V7 $v4 V8 $v4
     $archersMged put $wizardTop\_turret_rf.s arb8 \
-	V1 $_v2 V2 $_v1 V3 $v5 V4 $v5 \
+	V1 $_v2 V2 $_v1 V3 $v5 V4 $_v2 \
 	V5 $v8 V6 $v8 V7 $v8 V8 $v8
 
     # extra points for left side
@@ -2506,10 +2506,10 @@
 	V1 $_v1 V2 $_v2 V3 $_v3 V4 $_v4 \
 	V5 $v7 V6 $v7 V7 $v3 V8 $v3
     $archersMged put $wizardTop\_turret_lr.s arb8 \
-	V1 $v2 V2 $_v3 V3 $_v4 V4 $_v4 \
+	V1 $v2 V2 $_v3 V3 $_v4 V4 $v2 \
 	V5 $v3 V6 $v3 V7 $v3 V8 $v3
     $archersMged put $wizardTop\_turret_lf.s arb8 \
-	V1 $_v2 V2 $_v1 V3 $v6 V4 $v6 \
+	V1 $_v2 V2 $_v1 V3 $v6 V4 $_v2 \
 	V5 $v7 V6 $v7 V7 $v7 V8 $v7
 
     $archersMged put $wizardTop\_turret.r comb \
