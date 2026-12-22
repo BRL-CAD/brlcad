@@ -404,7 +404,7 @@ ged_db_change_reconcile_on_owner(struct ged *gedp)
     unsigned int effects = GED_DB_CHANGE_EFFECT_NONE;
     for (const auto &change : pending) {
 	const unsigned int applied = reconcile ? reconcile(gedp, change, data) :
-	    GED_DB_CHANGE_EFFECT_NONE;
+	    static_cast<unsigned int>(GED_DB_CHANGE_EFFECT_NONE);
 	effects |= applied;
 	if (applied & GED_DB_CHANGE_EFFECT_ERROR)
 	    break;
@@ -429,7 +429,8 @@ ged_db_change_reconcile(struct ged *gedp)
 	pending->effects = ged_db_change_reconcile_on_owner(pending->gedp);
 	return BRLCAD_OK;
     }, &request);
-    return status == BRLCAD_OK ? request.effects : GED_DB_CHANGE_EFFECT_ERROR;
+    return status == BRLCAD_OK ? request.effects :
+	static_cast<unsigned int>(GED_DB_CHANGE_EFFECT_ERROR);
 }
 
 unsigned int
