@@ -17,6 +17,7 @@
 #include "brep/intersect.h"
 
 #include "brep_defines.h"
+#include "boolean_gap.h"
 
 
 struct BooleanBoundaryEndpointHit {
@@ -25,6 +26,26 @@ struct BooleanBoundaryEndpointHit {
     double m_boundary_parameter;
     double m_curve_parameter;
 };
+
+enum class BooleanBoundaryEndpointMatch { Unidentified, Missing, Matched };
+
+// A retained junction supplies native parameters on the actual boundary
+// use. Missing means the identified junction is not on this loop; a nearby
+// independent boundary must not replace it through a proximity search.
+BREP_EXPORT BooleanBoundaryEndpointMatch brep_boolean_boundary_endpoint(
+    const ON_Curve &, double, const ON_SimpleArray<ON_Curve *> &, double,
+    BooleanBoundaryEndpointHit &);
+
+
+static inline bool
+boolean_boundary_hit_tangents(const ON_Curve &curve, double parameter,
+    const ON_Curve &boundary, double boundary_parameter, bool allow_tangent)
+{
+    const ON_3dVector first = curve.TangentAt(parameter);
+    const ON_3dVector second = boundary.TangentAt(boundary_parameter);
+    return first.Length() > ON_ZERO_TOLERANCE && second.Length() > ON_ZERO_TOLERANCE &&
+	(allow_tangent || first.IsParallelTo(second, ANGLE_TOL) == 0);
+}
 
 
 // A repair allowance can exceed the entire gap in an open chain.
@@ -78,7 +99,7 @@ boolean_unique_section_branch(const ON_PolyCurve &first,
 }
 
 
-static bool
+static inline bool
 boolean_curve_parameter_is_endpoint(
     double curve_parameter,
     const ON_Interval &curve_domain,
@@ -97,7 +118,7 @@ boolean_curve_parameter_is_endpoint(
 }
 
 
-static bool
+static inline bool
 boolean_curve_hits_are_endpoint_only(
     const ON_SimpleArray<double> &curve_parameters,
     const ON_Interval &curve_domain,
@@ -120,7 +141,7 @@ boolean_curve_hits_are_endpoint_only(
 // A closed rim may be a single trim or a chain of smooth segments.
 // At a join both trims report the same hit. Give the forward loop
 // walk a unique location by taking the start of the outgoing trim.
-static bool
+static inline bool
 boolean_find_rim_vertex_hit(
     const ON_Curve &curve,
     double curve_parameter,
@@ -185,14 +206,15 @@ boolean_find_rim_vertex_hit(
 }
 
 
-static bool
+static inline bool
 boolean_find_exact_boundary_endpoint_hit(
     const ON_Curve *curve,
     double curve_parameter,
     const ON_SimpleArray<ON_Curve *> &boundary,
     double intersection_tolerance,
     BooleanBoundaryEndpointHit &hit,
-    bool allow_tangent = false)
+    bool allow_tangent = false,
+    const ON_Surface *support = nullptr)
 {
     /* Parameter-space tolerances are derived from the surface metric and can
      * legitimately be smaller than ON_ZERO_TOLERANCE on high-scale surfaces.
@@ -219,6 +241,14 @@ boolean_find_exact_boundary_endpoint_hit(
 	return false;
     }
 
+    const auto identified = brep_boolean_boundary_endpoint(*curve, curve_parameter,
+	boundary, intersection_tolerance, hit);
+    if (identified == BooleanBoundaryEndpointMatch::Missing)
+	return false;
+    if (identified == BooleanBoundaryEndpointMatch::Matched)
+	return boolean_boundary_hit_tangents(*curve, curve_parameter,
+	    *boundary[hit.m_boundary_curve_index], hit.m_boundary_parameter, allow_tangent);
+
     bool found = false;
     for (int boundary_index = 0; boundary_index < boundary.Count();
 	 ++boundary_index)
@@ -243,10 +273,23 @@ boolean_find_exact_boundary_endpoint_hit(
 	if (event.m_type != ON_PX_EVENT::pcx_point ||
 	    !boundary_domain.Includes(event.m_b[0]) ||
 	    !event.m_A.IsValid() || !event.m_B.IsValid() ||
-	    event.m_A.DistanceTo(endpoint) > ON_ZERO_TOLERANCE ||
-	    event.m_B.DistanceTo(endpoint) > ON_ZERO_TOLERANCE)
+	    event.m_A.DistanceTo(endpoint) > ON_ZERO_TOLERANCE)
 	{
 	    return false;
+	}
+
+	// Independent fits can round the same point differently in UV.
+	// Only recover an incidence inside the original search radius
+	// when both parameters lift to the same point at model precision.
+	const double gap = event.m_B.DistanceTo(endpoint);
+	if (gap > ON_ZERO_TOLERANCE) {
+	    if (!support || gap > intersection_tolerance)
+		return false;
+	    const ON_3dPoint cut = support->PointAt(endpoint.x, endpoint.y);
+	    const ON_3dPoint rim = support->PointAt(event.m_B.x, event.m_B.y);
+	    if (!cut.IsValid() || !rim.IsValid() ||
+		cut.DistanceTo(rim) > boolean_coordinate_roundoff_tolerance(support->BoundingBox()))
+		return false;
 	}
 
 	const ON_3dPoint boundary_start = boundary_curve->PointAtStart();
@@ -258,13 +301,8 @@ boolean_find_exact_boundary_endpoint_hit(
 	    return false;
 	}
 
-	const ON_3dVector curve_tangent = curve->TangentAt(curve_parameter);
-	const ON_3dVector boundary_tangent =
-	    boundary_curve->TangentAt(event.m_b[0]);
-    if (curve_tangent.Length() <= ON_ZERO_TOLERANCE ||
-	    boundary_tangent.Length() <= ON_ZERO_TOLERANCE ||
-	    (!allow_tangent &&
-	     curve_tangent.IsParallelTo(boundary_tangent, ANGLE_TOL) != 0))
+	if (!boolean_boundary_hit_tangents(*curve, curve_parameter,
+		*boundary_curve, event.m_b[0], allow_tangent))
 	{
 	    return false;
 	}
@@ -286,7 +324,7 @@ boolean_find_exact_boundary_endpoint_hit(
 
 // The caller has already resolved a corner to the start of its
 // outgoing trim. Only the opposite end needs a unique trim interior.
-static bool
+static inline bool
 boolean_endpoint_opposite_vertex(
     const ON_Curve *curve,
     const ON_SimpleArray<ON_Curve *> &boundary,
@@ -319,7 +357,7 @@ boolean_endpoint_opposite_vertex(
 // A section can start on a trim and cross a different trim before
 // ending outside the face. Keep the measured crossing at its own
 // parameter. Only a unique transverse endpoint can complete the cut.
-static bool
+static inline bool
 boolean_endpoint_opposite_crossing(
     const ON_Curve *curve,
     const ON_SimpleArray<ON_Curve *> &boundary,
@@ -352,7 +390,7 @@ boolean_endpoint_opposite_crossing(
 // contact at a joint of the section. Require both incident curves
 // to meet the same trim there. Two joints can bound a real run along
 // the boundary, even if they are closer than the search tolerance.
-static bool
+static inline bool
 boolean_isolated_boundary_joint(
     const ON_Curve *linked,
     const ON_SimpleArray<ON_Curve *> &boundary,
@@ -400,14 +438,15 @@ boolean_isolated_boundary_joint(
 }
 
 
-static bool
+static inline bool
 boolean_find_certified_open_curve_endpoint_pair(
     const ON_Curve *curve,
     const ON_SimpleArray<ON_Curve *> &boundary,
     double intersection_tolerance,
     BooleanBoundaryEndpointHit hits[2],
     bool allow_tangent = false,
-    bool allow_same_boundary = false)
+    bool allow_same_boundary = false,
+    const ON_Surface *support = nullptr)
 {
     if (curve == NULL || hits == NULL) {
 	return false;
@@ -424,9 +463,9 @@ boolean_find_certified_open_curve_endpoint_pair(
     if (!curve_start.IsValid() || !curve_end.IsValid() ||
 	curve_start.DistanceTo(curve_end) <= ON_ZERO_TOLERANCE ||
 	!boolean_find_exact_boundary_endpoint_hit(curve, curve_domain.Min(),
-	    boundary, intersection_tolerance, hits[0], allow_tangent) ||
+	    boundary, intersection_tolerance, hits[0], allow_tangent, support) ||
 	!boolean_find_exact_boundary_endpoint_hit(curve, curve_domain.Max(),
-	    boundary, intersection_tolerance, hits[1], allow_tangent))
+	    boundary, intersection_tolerance, hits[1], allow_tangent, support))
     {
 	return false;
     }

@@ -166,6 +166,32 @@ check_endpoint_pair(
 }
 
 
+// One end of the cut is a known crossing. The same UV miss at the
+// other end can be roundoff on one surface and a real gap on another.
+static int
+check_endpoint_lifts()
+{
+    const ON_Interval domain(0.0, 4.0);
+    ON_PlaneSurface plane(ON_Plane::World_xy);
+    ON_SimpleArray<ON_Curve *> rim;
+    const double gap = 1.5 * ON_ZERO_TOLERANCE;
+    ON_LineCurve cut(ON_3dPoint(1.0, gap, 0.0), ON_3dPoint(1.0, domain.Max(), 0.0));
+    const auto paired = [&](const ON_Surface *support) {
+	BooleanBoundaryEndpointHit hits[2];
+	return boolean_find_certified_open_curve_endpoint_pair(&cut, rim,
+	    ENDPOINT_TOLERANCE, hits, true, false, support);
+    };
+    const bool valid = make_square_boundary(rim) &&
+	plane.SetExtents(0, domain, true) && plane.SetExtents(1, domain, true) &&
+	!paired(nullptr) && paired(&plane) && cut.Reverse() && paired(&plane) &&
+	plane.SetExtents(1, ON_Interval(0.0, 4.0 * domain.Length()), false) && !paired(&plane);
+    free_boundary(rim);
+    if (!valid)
+	bu_log("Incorrect boundary endpoint incidence after scaling the support\n");
+    return valid ? 0 : 1;
+}
+
+
 static int
 check_valid_transverse_pair()
 {
@@ -466,7 +492,7 @@ main(int, char *argv[])
     return check_rim_chords() + check_strip_crossing() +
 	check_section_branch() + check_source_edge_connector() +
 	check_boundary_joints() + check_corner_contact() + check_rim_vertex() +
-	check_crossing_contact() + check_valid_transverse_pair() +
+	check_crossing_contact() + check_valid_transverse_pair() + check_endpoint_lifts() +
 	check_endpoint_pair("near endpoint pair",
 	    ON_3dPoint(1.0, ENDPOINT_TOLERANCE * 0.5, 0.0),
 	    ON_3dPoint(1.0, 4.0 - ENDPOINT_TOLERANCE * 0.5, 0.0), false) +

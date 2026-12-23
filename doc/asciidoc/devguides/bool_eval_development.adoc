@@ -273,7 +273,37 @@ A full, unclipped closed SSI event supplies one model-space curve and two parame
 
 When SSI returns multiple closed events for the same face pair, matching parameter-space loci identify duplicate descriptions of one intersection independently of model-curve parameterization. Retain the triplet whose two parameter curves have the smallest lift error against its model curve. Passing both descriptions into face splitting can manufacture tolerance-scale sliver loops and leave an otherwise valid result nonsolid.
 
-Two open SSI chains can jointly partition an annular face even though neither chain closes by itself.  The certified repair accepts this case only when exactly two unambiguous chains connect the outer boundary to the same sole inner loop.  Periodic pairs must describe opposite representatives of one closed-surface seam; planar pairs must come from distinct peer faces and have separated endpoints.  An endpoint at the seam vertex of a single closed trim has one canonical boundary representative and is therefore admissible, while vertices of multi-trim loops remain ambiguous.  The resulting loop is assembled only from the existing SSI triplets and source boundary subcurves and must be valid, closed, and nondegenerate before it replaces the two open chains.
+Two open SSI chains can jointly partition an annular face even though neither chain closes by itself.
+On a curved face both arms must come from the same cutter face.
+A periodic pair must also meet opposite representatives of one seam at the same model point.
+A planar annulus can admit arms from distinct cutters.
+Build each closure from the original SSI triplets and boundary subcurves, and validate all closures before replacing any chains.
+
+When several disjoint cuts cross an annulus, compare their cyclic order along the two oppositely oriented rims.
+The first trim of the hole can fall between the arms of a cut.
+In `brep_corpus_periodic_inner_loop_partition`, the cutter faces occur in the order A, B, B, A along that rim.
+The two A arms pair across the end of the list.
+If a proposed pair on a curved wall crosses a change of cutter, shift by one and certify every pair again.
+The shift preserves adjacency and does not relax the separation or endpoint checks.
+
+The same fixture illustrates why interval counts alone cannot establish material agreement.
+From `(1, 0.69689073166314, 0.006415459059)` along `(-0.32040396502308, 0.87218920921330, 0.36963127915447)`, the box occupies the interval from 0 to 0.347527 mm.
+Direct plane intersections and trim winding exclude both nearby crossings of the wedge.
+At a ray tolerance of 0.000005 mm the B-Rep raytracer reported an interval ending at the box entry and beginning 0.624221 mm earlier.
+Reversing the ray recovered the box interval.
+Check the same line from both ends before attributing this discrepancy to a missing face.
+
+Vary the comparison's `--ray-tolerance` on the same geometry when a ray passes close to a trim.
+On Havoc `r.tail29`, shoot along negative Y from `(800.138115, 2200, 3436.0662)` in millimetres.
+At 0.000005 mm the B-Rep raytracer split a continuous interval in two.
+At 0.0000001 mm both raytracers agreed with the reverse ray and the direct trimmed-surface intersections.
+
+Also check for real source intervals that the coarser ray tolerance suppresses.
+In Havoc `r.rot1`, the inner and outer TGCs share base centers, but their end planes have slightly different normals.
+Project the two endpoints of a short interval onto the two cap normals.
+Intervals between the caps can be much longer along a grazing ray than their separation perpendicular to the cap.
+Reducing the ray tolerance below that separation can expose source features smaller than the precision of the Boolean construction.
+Record both measurements when assessing the converted solid.
 
 After face assembly, coincident naked edges are stitched and source-edge provenance is used to reconcile split edge partitions. A seam can also cross operand and source-edge boundaries, leaving one naked edge opposite a chain of two or more naked edges. That final `1`-to-`N` repair uses the single output edge as its reference and is committed only when all chain curves project monotonically within model repair tolerance, the chain is vertex-contiguous with complete interval coverage, the face traversals are opposite, the split trim curves lift to their replacement edges, and the copied result remains valid with exactly the expected reduction in naked edges. This permits tolerance-scale contact discrepancies without accepting an ambiguous or merely nearby seam.
 
@@ -288,6 +318,44 @@ A rejected endpoint candidate leaves the stored parameter curve unchanged, and a
 These checks reject a resolved reversal even when the displacement fits the repair tolerance and OpenNURBS still accepts the topology.
 
 A subtraction result with one remaining naked-edge cycle may recover a missing cap from a unique containing source face. Planar caps use a new plane surface. A cap on a nonplanar source surface instead duplicates that surface and preferentially reuses the retained SSI parameter curve for each boundary edge, falling back to a newly certified pullback only when no unique SSI curve applies. In both paths, the cap boundary uses the B-Rep's canonical topological vertices rather than averages of independently fitted curve endpoints; endpoint averaging can invert a narrow loop into a bow tie. Numerically resolvable sub-tolerance area is retained, but complete parameter-loop validity, source-face containment, opposite edge use, `IsValid()`, and `IsSolid()` are still required transactionally. Truly zero-area, self-intersecting, ambiguous-provenance, or off-surface cycles remain indeterminate.
+
+==== Diagnosing an open union
+
+When a missing section mate and an unbalanced trim arrangement occur on successive attempts, compare the sections before comparing the classified faces.
+In the section trace, check that both sides retain the same interval through linking and splitting.
+In the probe trace, check whether an interior sample on a shared wall also falls within the contact band of a transverse face.
+Tightening that band during clipping can split the two traces differently.
+The union retry can keep the section precision through splitting and tighten the side test only when it selects the exterior faces.
+
+A merged planar outline can cover a cut that divided only one of its contributors.
+The evaluator records which input faces supplied each merged outline on a common plane.
+If an edge on that outline remains exposed, the evaluator can retry with the original pieces of that group classified separately.
+Merging all other groups as before preserves their independent contacts.
+Compare the exposed edges by source face before and after the retry.
+The total number of exposed edges alone cannot tell whether the same wall is still open.
+
+==== Trimmed Walls and Retraced Cuts
+
+An intersection work limit on two ruled walls can come from a shared line on their supporting surfaces.
+Check the extent of each face along that line.
+The two faces may reach the same height at different places along their profiles.
+For each profile interval, the boxes of the outer trims meeting that interval bound the occupied part of every ruling.
+The evaluator can discard an interval pair when the corresponding surface patches are separated by more than the intersection tolerance.
+If any pair remains unresolved, the ordinary surface intersection must still run.
+
+For STEP export, compare boxes of the isolated shells with their vertices.
+A cavity can have a supporting surface that extends outside the enclosing shell.
+An interior vertex establishes containment of a connected shell only after ruling out boundary crossings.
+In this case, `brep_boolean_boundaries_separated` subdivides the two surfaces and tests their positive-weight control hulls.
+It can also discard a parameter rectangle wholly outside the outer loop when the NURBS conversion preserves the surface parameters.
+If those tests leave any pair unresolved, the exporter still checks the Boolean difference.
+The `brep_boolean_shared_edge` test includes a nested box with an extended support, a crossing box and a touching box.
+
+When a planar loop revisits a vertex, inspect the edge indices and trim directions between visits.
+Two consecutive uses of the same edge in opposite directions can pass the solid check.
+A free tip has no other incident edge.
+Before dropping the return, verify both lifted trims follow the same segment and check that the surviving incident faces form a connected fan.
+Two distinct edges enclosing a narrow wedge need their own area and orientation checks.
 
 ==== CSG Trees, Retries, and Halfspaces
 
@@ -918,6 +986,16 @@ The evaluator can discard a synchronized point contact before mapping, so some s
 * A `corner` row identifies a point contact. Both lifted traces, both vertices and the clipped model curve fit in a ball of diameter `tolerance`.
   A `split` row records the decision to construct the curves. It is flushed before construction, so check the section trace to see which cuts reached the faces.
 
+A synchronized cut can resolve in model space while one UV trace is shorter than `ON_LineCurve` permits.
+If direct trimming rejects that trace, the evaluator can retain the same line as a degree-one NURBS curve on the requested native interval, including its source metadata.
+The existing coupled section checks still verify both lifted traces against the model curve.
+Run `ctest -R '^brep_boolean_short_ssi$'` to check this representation change across reversed curves, native domains and both ends of an interval.
+
+An endpoint edit during assembly can similarly shorten the last span of an `ON_PolylineCurve` below its UV coincidence floor.
+The exact degree-one NURBS representation preserves every span, its native parameters and its metadata.
+Deleting close UV samples can erase a feature resolved by a stretched surface chart.
+The short-SSI controls also check edits at both polyline ends; `brep_corpus_brep_boolean_polyline_endpoint_failure` exercises the complete union with topology, trim-fit and material checks.
+
 ===== Following a cut through a face
 
 If a wall disappears, check how the evaluator partitioned it before investigating the classification sample.
@@ -934,7 +1012,7 @@ Coordinates are in model space.
 * A `shared_boundary` row records a section that follows existing edges on both faces. This check runs before section numbering and can succeed on the full intersection or after clipping.
 * A `wall_rim` row records an inherited trim transferred between coincident ruled supports. The trace contains the selected interval, which can be shorter than the donor edge when an earlier Boolean cropped the receiving surface.
 * Compare `incoming` and `retained` rows to find sections removed or shortened by the face boundary filter.
-* At a junction, `arm_rim` identifies the branch selected by its connection to the rim. The fallback `arm_length` selects by bounding box diagonal. Compare the chosen branch with the following `arm_discarded` row. For these rows `group` is the other section at the junction.
+* At a junction, `arm_rim` identifies the branch that reaches the rim directly. An `arm_continuation` follows a unique neighboring section across a shared edge to the rim. The fallback `arm_length` selects by bounding box diagonal. Compare the chosen branch with the following `arm_discarded` row. For these rows `group` is the other section at the junction.
 * Each `linked` group is a chain passed to the splitter. Read its curves in order and compare their endpoints with the retained sections.
 * For subsequent rows, `group` identifies a split piece on that face. An `inside`, `outside` or `surface` row gives the classification point in `x0,y0,z0` when a point was used. Some pieces are classified by other means.
 * A `rim_cut` row follows the outline left after removing an opposing coplanar contact. The cut joins two points on the original rim. Compare the surviving edges with the boundary of `peer`.
@@ -970,6 +1048,12 @@ Compare `chain_t` with the chain domain `t0,t1` to see which end was missed.
 Each hit identifies the local rim curve, its original trim or section when available, its parameter `rim_t` and the surface coordinates `u,v`.
 The reported point tolerance is in UV space.
 Directions describe how the chain crosses the rim. An `in` followed by an `out` can partition the face even when both hits belong to one trim.
+
+When two chains each have just one hit on the outer rim, check their other ends against the holes in the input face.
+At a smooth join between two trims, both trims can report the same vertex. The forward walk starts on the outgoing trim.
+Compare all the `linked` groups on that face before diagnosing an individual gap.
+Closing a pair through one hole can use the outer rim interval needed by a second pair.
+The `brep_corpus_brep_boolean_ellipsoid_section_paired` test checks both pairs with four directed material intervals.
 
 ===== Checking competing trim overlaps
 
@@ -1012,20 +1096,67 @@ Compare the `inside` and `common` inclusion endpoints with the original surface 
 
 After an arrangement fails to form closed material boundaries, the evaluator can rebuild its atomic arcs at coordinate-roundoff precision and label the cells by winding number.
 Each directed input traversal contributes to its operand's winding across a shared arc.
+Contacts between curves of the same contour also split the atomic arcs.
+Opposite traversals with zero net winding in both operands separate no cells and are removed before building the cell graph.
 The unbounded cell supplies the starting label, with containment establishing the contribution of a disconnected operand.
 The selected boundary follows cells where the Boolean result changes membership.
 This recovers boundaries without placing offset samples inside extremely narrow cells.
+
+Before forming atomic arcs, every use of the same original trim inherits the cuts recorded on its peers.
+A third trace can intersect one use without visiting a coincident use in the same contour.
+Map each cut through the retained directed source interval, and require the independently evaluated native points to agree in UV and model space before sharing its node.
+Matching source trims supply this correspondence; the two different trims of a seam remain distinct.
+
+Construction and validation of winding contacts use the original curve controls and native intervals.
+Trimming a new curve first can round its controls and move a crossing relative to a retained cut.
+Positive-weight rational lines retain their native parameter when geometric overlap endpoints are transferred.
+For a clamped, single-span rational quadratic, exact implicit coefficients and Bernstein bounds can isolate a proper crossing and recover endpoint contacts on the other arc.
+Unresolved tangencies, multiple interior crossings and unsafe numeric ranges use the general curve-intersection path.
+The exact coefficient arithmetic is isolated in `libbg` with strict floating-point compilation.
+Run `ctest -R '^brep_boolean_native_contacts$'` for projective scaling, native parameter, reversal and guarded-fallback controls.
+
+On a union, winding can recover a contour on only one of two coplanar faces.
+If the missing mate persists as an unbalanced arrangement during refinement, try the other owner of the common support once.
+The new result must have no pinched loops or doubled planar edges.
+For an endpoint gap over the modeling tolerance, match both endpoints to an unused input displacement.
+Compare both orders in `brep_corpus_brep_boolean_native_contacts_(failure|reverse)`.
 
 The trial requires consistent source flow, whole-curve coincidences, junction order and winding labels.
 An R-tree identifies neighboring atomic arcs for intersection checks at the same precision.
 Every reported contact must already be represented by the graph; an unresolved overlap or junction declines the trial.
 Straight endpoints may be normalized to their shared node only with bounds on the entire UV and model-space displacement.
+For positive-weight NURBS supports, homogeneous derivative control hulls bound the physical surface metric over its parameter domain.
+Centering the homogeneous numerator on the control hull keeps that bound independent of the model's distance from the origin.
+The bilinear fast path requires exactly equal positive weights; an absolute epsilon on homogeneous weights would change its answer under projective scaling.
+Nonuniform positive weights use the general NURBS bound, while an unsupported inverse metric declines that estimate.
 Uncertain tangent order, unsupported surface metrics and open source contours also decline recovery.
 If recovery fails, the original arrangement diagnostic is retained. Work-budget exhaustion propagates to the caller.
+
+If the native chart still prevents recovery on an affine planar support, repeat the winding trial in centered orthonormal plane coordinates measured in model units.
+Bound the support discrepancy over the entire active UV rectangle, including any portion outside the original surface domain.
+After recovery, bound every result curve through an inverse and forward transform over its full positive rational basis.
+Short restored lines use their exact NURBS form when the native UV span falls below the line or polyline representation's length floor.
+Keep native parameters and source annotations through both transforms.
+Run `ctest -R '^brep_corpus_brep_boolean_metric_winding_(failure|reverse)$'` for both operand orders and `brep_boolean_native_contacts` for transformed curves, compressed intervals and extrapolated support bounds.
 
 The `winding_rejected` loop trace retains the candidate graph and its native input curves.
 With plotting enabled, the log identifies the failed consistency check and the relevant arcs, contacts or junctions.
 Validate recovered results with the same topology, trim-fit and material controls used for other Boolean results.
+
+If winding recovers a coplanar difference after unequal incoming and outgoing arc counts, inspect the opposite face as well.
+The recovered loop can be consistent on its own while the assembled shell lacks the other trim of an open section.
+When no other edges compete for the missing trim, a union retries the shared intersection at the same precision used for an unresolved imbalance.
+Recovering a loop while splitting an individual face does not trigger this retry, as checked by `brep_corpus_havoc_r.ant5_panel` and `brep_corpus_havoc_lt_r.roc2_clipped_section`.
+Competing matches call for resolving the nearby rims first, as in `brep_corpus_havoc_lt_r.irsup1_exposed_walls`.
+The `brep_corpus_havoc_r.ant13_union_retry` test checks the complete region because a locally valid union can leave a later cut without a mate.
+
+For a crossing inside both sections, check how many ends of each section reach the outer rim.
+During refinement, if one section spans distinct sides and the other has a single confirmed exit, the shorter branch can be the only path to the rim.
+Compare the chosen exit with the vertex and trim gaps before and after stitching.
+If only one use of a short input edge was clipped, the two uses can share both vertices while retaining different input intervals.
+The shorter interval must reach both vertices, follow the longer chord and have the same source endpoint.
+Both lifts are checked over their entire spans.
+The `brep_corpus_brep_boolean_tangent_rims_grouped` and `brep_corpus_brep_boolean_tangent_rims_flat` cases check the resulting strip and return with directed rays.
 
 ===== Checking a classification sample
 
@@ -1047,7 +1178,7 @@ It can tighten to the containment clearance when the initial and between-trim sa
 An initial edge contact alone gives no such confirmation.
 
 For surface contacts, the `orientation` sample identifies the point where the evaluator compares the two face normals.
-A `coplanar_peer` row identifies the trimmed face retained from the interior test. A `near_peer` row identifies a face found by a new proximity search.
+A `coincident_peer` row identifies the face retained from the interior test on a shared planar or curved surface. A `near_peer` row identifies a face found by a new proximity search.
 Compare its measured distance with the classification tolerance and the finer trim precision.
 A sample in the contact band can still have a resolved nonzero signed separation from the projected face.
 The evaluator retains that distinction and, if the existing recovery paths leave unmatched or ambiguous union boundaries, tries rebuilding the cuts and classification at finer precision.
@@ -1079,6 +1210,103 @@ For a bilinear support, the ordinary lift composes each rational trim span algeb
 Joining those pieces preserves the native knot intervals, including a short span beside a seam.
 A failed general pushup alone does not establish that the input arc is invalid.
 
+An existing shared edge can have a correct model carrier while a fitted parameter trace follows a slightly different boundary.
+A later cut can resolve that discrepancy even though the input is valid within its declared fits.
+On an affine plane, compare the complete lifted traces against the retained carrier.
+On a ruled surface, accept an isoparametric correction only when its entire exact lift agrees with the model edge at coordinate-roundoff precision.
+Keep the model curves and supporting surfaces, and bound every adjusted neighboring trace over a common positive-weight rational basis within its existing edge fit.
+Preserve the loop direction and validate the resulting solid before retrying the Boolean on private input copies.
+The output check still rejects new trim-to-edge gaps against the original operands.
+Run `ctest -R '^brep_corpus_brep_boolean_ruled_trim_carrier_(failure|reverse)$'` to check both operand orders, including inherited fits and material agreement.
+
+A straight model fit can also stop inside its source boundary.
+Mapping normalized trim fractions directly onto that shortened edge then selects the wrong interval.
+The evaluator may retain the exact surface image when positive ordered controls keep the entire source and selected interval on the supporting line and within the recorded finite input fit.
+At each disputed source corner, another incident model edge and a different face must independently agree with the lifted source endpoint at coordinate precision.
+Preserve nonuniform native parameters along the line; straightness alone does not justify replacing a curve with a uniformly parameterized segment.
+The `brep_boolean_trim_carrier_material` controls include supported and unsupported source corners, normal offsets and both trim directions.
+
+A transverse planar fragment can lie wholly within the coarse contact band of another plane.
+For steep crossings, resolve the fragment's side only when the oriented normal and an independent finer solid-containment test agree.
+Retaining these narrow end faces can increase the output face count.
+Check material along the restored faces: losing two end caps can fill a long cavity while remaining invisible to a broad ray sample.
+The `brep_boolean_tangent_rims_joined` and `brep_boolean_tangent_rims_reversed` corpus cases check these intervals in both operand orders.
+
+When a short cut disappears, compare the incoming section with the connector history.
+Closing a single straight span back onto itself can remove a real triangle from an adjacent wall.
+If both faces clip a line to the same point at coordinate precision, retain that point even when its parameter is close to the end of the supporting line.
+Before following a section to the rim, check its interior for a second junction.
+The `brep_boolean_tangent_rims_insert_wall` case isolates this choice before the final union in `brep_boolean_tangent_rims_inserts`.
+
+If a split fails where the stem of a T ends inside the face, look for a cut reaching the rim in both directions.
+One arm can reach it directly while the other continues across a shared edge of the cutter.
+On a refined pass, keep both arms only when the stem joins the cut on a shared cutter edge, the continuation is unique and both arms are distinct at the original intersection precision.
+The two Havoc supports `lt_r.irsup1` and `rt_r.irsup1` exercise a valid turn on the first pass and a nearby endpoint on an unrelated face.
+In `brep_boolean_tangent_rims_insert` the adjacent face uses only the short arm, about 0.00195 mm.
+Selecting the longer arm alone leaves a triangular opening.
+Compare the two faces' `retained` and `linked` rows for that section.
+
+When restoring a missing section along an existing rim, check the remaining intervals on both sides of the projected section.
+Projection can place a shared corner just inside the curve domain.
+In M35 `r967`, `r1094` and `r1113`, trimming at that parameter left a return to the same vertex between two connectors.
+Check both parameter separation and the distance between lifted points before subdividing the rim.
+The directed ray in `r1113` crosses about 0.00006345 mm of material before reaching the thicker wall.
+An approximate retry lost the first interval.
+
+For a thin wall, compare the `assembled` and `stitched` rows of the edge trace.
+In M35 `r496`, subtracting `s492` left two opposing arcs on one loop.
+Stitching paired them as a seam and joined the cap edges to each other.
+The shell closed and axial rays still saw both caps, but the cut wall was missing.
+Check the two trims in model edge order, reversing the endpoints of a reversed trim.
+Trims on opposite sides of a closed surface can form a true seam.
+For other nonadjacent pairs on one loop, separation at both lifted endpoints warrants a refined cut.
+In this case the refined cut recovers both short edges across the 0.0000305 mm wall.
+
+In `brep_boolean_paired_endpoints`, removing a false seam leaves two paths on one ruled surface.
+Each path ends in two straight trims on a common ruling with a gap shorter than either trim.
+One trim already ends at the shared vertex.
+Extend the other to that vertex and check that the incident edges form a single fan at each corner.
+The two paths now bound separate faces without moving the remaining model edges.
+
+When debugging a flat union of shells and inserts, also check the first operation that subdivides the common wall.
+The same transformed cutter can appear as a subtraction in a shell and as an intersection in an insert.
+An insert run can stop before the last shell.
+Form the matching joints first, then append any remaining shells in their original order.
+The original expression remains available if the regrouped union fails.
+
+A straight section can run beside a plate rim for the entire length of a cut.
+Compare the offsets at both ends in model space and check that both surface traces lift to the original section.
+Refitting a single trace or snapping one end to the nearby rim can turn the strip into a wedge.
+For a cut across two distinct sides, check both complementary loops before clipping them against the original boundary again.
+On the cap, look for a short interval between a corner and either an isolated crossing or the endpoint of a curved trim.
+Compare the kept sections with the assembled edges to see whether the interval survived on both faces.
+The `brep_boolean_plate_strip` cases probe the narrow strip near both ends and in the middle, in both operand orders.
+In the hollow wall cases, one end of the upper strip uses only part of a neighboring trim.
+Compare the vertex indices at assembly with those after stitching. Both ends of the short interval must stay distinct.
+
+When a long edge matches a chain, inspect the shared vertex and the source intervals before stitching.
+The first piece can cover almost the entire edge while a second piece still bounds material.
+The `brep_boolean_straight_return` tests check the trim gaps after the cut and after joining another solid.
+For a union of matching opposite caps, trace each cap through any later coplanar merges.
+Extending a neighboring face across a discarded interface can leave an opening that a cap repair closes with a second, oppositely oriented sheet.
+Such a result can pass solid validation. An oblique ray through the joint in `r.bel_arm` checks that the extension remains solid.
+
+A partial overlap can also arise when just one part of the opening follows the cap's source face.
+Check each incident trim before orienting the repaired shell.
+Two patches on the same source must traverse a shared edge in opposite directions in a common surface frame.
+A planar cap may reverse that frame, so account for the relative direction of the two surface normals.
+In the first wall union of `r.bld201`, the extra sheet passed the solid check and left three incident faces at the next cut.
+The `brep_boolean_havoc_blade_cap201` tests exercise both operand orders and check a material interval through the affected wall.
+Retain the rejected fold as evidence of an unresolved split.
+In `brep_boolean_skin_joint`, discarding the trial also removes the endpoint gap that would otherwise have requested refinement.
+Use the fold to request the same refinement while the original faces and cut intervals are still available.
+
+When checking a two-curve loop for a retraced boundary, compare both lifts in model space.
+If either lift fails, compare both original traces in the surface parameter domain.
+Divide the model distance budget by an upper bound on surface stretch over their combined parameter bounds.
+An unscaled tolerance can make both directions appear to match on a long surface.
+Without a bound, leave the loop for classification.
+
 A sampled lift can also fail because two successive model points are coincident under the polyline validator's coordinate test.
 A short diagonal step can exceed the Euclidean distance tolerance while each coordinate difference remains inside that coincidence band.
 Filter samples with the same point-coincidence predicate used by the polyline validator, retaining both exact endpoints and their parameters.
@@ -1102,10 +1330,20 @@ This partition applies to multiple peers; a unique coplanar peer retains direct 
 Keep material subtraction distinct from filled-outline clipping used by rim repair: a hole restores material in the former but does not change the clipping outline in the latter.
 Unsupported mappings or geometric arrangements retain the ordinary evaluation path; resource limits still propagate.
 
+Clipping an opposing coplanar contact changes the face domain after its transverse sections have already been attempted.
+A section with only one attachment to the old outer rim can meet the new rim and partition the remainder.
+Retain those sections through coplanar clipping and repartition each changed remainder before selecting material.
+Otherwise one interior sample can discard a narrow exterior patch together with an interior patch.
+Sewing the resulting hole can then join distinct nearby boundaries and introduce a trim-to-edge discrepancy.
+Replay the sections once after the opposing coplanar edits, preserving the existing partitions and the ordinary contact tolerances.
+Run `ctest -R '^brep_corpus_brep_boolean_coplanar_recut_(failure|reverse)$'` to check both operand orders with strict trim closure, topology and material validation.
+
 Failure snapshots retain each input face's source label in the operand attributes `brep_source_<index>`.
 The index identifies the face in the saved operand; the label records the original primitive face and CSG occurrence.
 Read those attributes before replaying the operands as new B-Rep leaves.
 The temporary face user data itself is not archived.
+Do not use an operand's `DataCRC()` alone to identify its geometry: changing parameter traces can leave that value unchanged.
+Compare the native geometry archives and their hashes when testing changes to fitted trims.
 
 ===== Distinguishing conic crossings from proximity contacts
 
@@ -1129,7 +1367,34 @@ A proximity event can otherwise displace the clipped endpoint; subsequent bounda
 The two traces then represent slightly different boundaries, and a later exact cut can turn the difference into a false sliver or invalid seam.
 Keep endpoint contacts, shared spans and uncertain crossings on the ordinary intersection path.
 
-For parallel extrusions, compare the profiles in a common transverse chart near the origin.
+Measure the incoming, clipped, repaired and boundary-snapped triplets separately when tracing a loss of agreement.
+An endpoint repair can legitimately use a larger fit allowance than the initial intersection.
+A later junction edit must retain that incoming agreement rather than retroactively requiring the initial fit.
+First check the original geometric locus at intersection precision; if that fails, measure the synchronized fit and verify the resulting allowance before using it for the edit.
+The larger repair search radius does not justify a larger new fitting error.
+For a fitted endpoint, check both the affected span and the complete edited curve, including orientation.
+Linear and spline traces can share a native parameter without having the same degree; an exact native NURBS conversion preserves the linear trace during a local knot insertion.
+If large model coordinates stall a transverse edge/surface solve, retry exact native NURBS copies in a common translated frame and verify the resulting root against the original geometry at the original precision.
+
+Stitching can identify two adjacent returns as opposite uses of the same model edge after contour cancellation has finished.
+On an affine plane, an isolated tip and coincident complete straight lifts identify a removable slit.
+Require positive rational weights, disjoint endpoint neighborhoods, and model-coordinate-roundoff agreement of both ends and the newly adjacent outline.
+Keep a polygon with at least three sides and bound the neighboring endpoint adjustments by the same roundoff.
+Periodic seams, curved lenses, resolved wedges and tips incident to other edges retain their topology.
+The paired-endpoint fixture checks the complete union against 65,536 source rays with a 0.0001 mm trim-gap limit; synthetic controls exercise compressed UV coordinates and retained wedges, lenses and periodic seams.
+
+For parallel extrusions with quadratic profiles, check for a common ruling before subdividing the surfaces.
+Factoring out the common root leaves a polynomial whose Bernstein coefficient signs can prove whether there is a second crossing.
+A single shared line can otherwise consume the intersection budget along its entire length.
+
+For coordinate-aligned extrusions the Boolean evaluator can also use the original homogeneous controls directly.
+Require identical projected coordinates and weights along each ruling and full knot multiplicity between Bezier spans.
+Use `bg_bezier2d_conic_intersect` for span pairs when the number of pairs fits within the combined profile control count.
+A complete set of empty results proves separation.
+For interior crossings, check orientation and both lifts on the finite generators.
+Leave ambiguous results and contacts at knots to the other intersection routines.
+
+For general parallel extrusions, compare the profiles in a common transverse chart near the origin.
 Projection onto a model-space plane leaves its normal coordinate large, even though that coordinate is irrelevant to the profile intersection.
 Rational controls can then round to different apparent planes and the curve query can miss a real crossing.
 Transform both profiles into the same local frame and explicitly zero the normal coordinate before intersecting them.
@@ -1141,6 +1406,20 @@ The degree-four Bernstein coefficient ratios of the squared homogeneous numerato
 Account for the resulting radial bands, center displacement, axis rotation and coordinate roundoff before certifying separation.
 Keep this proof in the local face classifier as well as the intersection stage: treating the two sides as coincident can otherwise turn a real thin shell into an empty result.
 The ordinary overlap policy of the public surface intersection routine is unchanged.
+
+An elliptical wall can start at a spheroid meridian and extend outward along the normal to that meridian's plane.
+If neither wall radius decreases, the rim is the entire contact.
+A planar cap supplies the contact only when it still shares the entire rim.
+After trimming removes part of the cap, retain the wall's exact rational arcs and split them at the spheroid poles.
+An equatorial wall seam splits one meridian in two, giving three arcs in total.
+Check that the rational weights and knots give both surfaces the same parameterization and verify both lifted curves before using the section.
+
+The remaining cap can supply a much shorter piece of the same arc.
+In the mirrored round elbow tests, compare the last included parameter on each face with the pole in the model curve.
+If one side stops just short of the pole, a single cycle of exposed edges can remain after assembly even when the individual trims fit.
+On refinement, use the ratio of endpoint speeds to propose a corresponding interval on the rim.
+Verify the complete restricted curves using their knots, weights and control points before keeping the interval.
+The opposite side of the rim reaches the same pole but runs in the wrong direction.
 
 ===== Following an open edge through assembly
 
@@ -1229,6 +1508,26 @@ A sewn vertex can be within its assigned tolerance while the incident model curv
 Such a shared vertex name does not establish the location of a precise subdivision.
 Before using that corner to split another edge, check both the proposing model endpoint and its lifted trim against the vertex at the cut precision.
 
+If a gap first appears between `prepared` and `stitched`, check for a missing open edge between the vertices that were joined.
+An earlier join can make that edge visible to both sides.
+Merging its ends would turn it into a self-edge and the subsequent collapse could move a neighboring trim.
+First check whether the candidate edges already share a vertex at the other end.
+If both ends still need joining, the edges can belong to a longer seam.
+When the candidates share a tip and a single open edge connects their distinct model endpoints, Boolean stitching checks the entire connecting curve.
+It leaves the pair open for partitioning unless the curve lies within `BN_TOL_DIST` of each of its ends.
+The search radius for possible mates can be much larger, and even a short chord can span a bowed boundary.
+Compare the model endpoints before interpreting a vertex offset as a missing interval.
+If the endpoints agree to roundoff, the offset can predate the join.
+Multiple edges between the same vertices can already bound a face and need the usual loop and collapse checks.
+
+If a gap first appears between `restitch` and `partitioned`, look for a section that runs past the end of its mate and returns along another edge.
+Match the two uses by `origin_key`, their common vertex and the directed ends of their spans.
+The shorter use supplies a candidate cut on the longer one.
+Check the retained interval against the mate and the discarded interval against the return, including their directions.
+Matching only the endpoints can erase a thin lens.
+When the repair succeeds, both trims should describe the retained interval even if their directions differ.
+Check the model endpoints too, since combining coincident edges can keep either input curve.
+
 The `edge_tolerance` and `vertex_tolerance0` and `vertex_tolerance1` fields record declared fits in model units.
 The `trim_tolerance_u` and `trim_tolerance_v` fields are in the supporting surface's parameter units.
 These values can be unset on intermediate stages; they are not additional acceptance thresholds.
@@ -1239,6 +1538,25 @@ Re-lifting each use independently can reopen a sewn input edge, even on faces un
 This preservation does not authorize a new displacement or a partial interval with mismatched parameterization.
 When optional pushup fails, complete support and trim identity can still authorize retention of an existing whole model edge.
 Keep this certificate independent of reconstructing a replacement curve.
+A sewn edge can retain an accurate model curve while its planar parameter trace still follows an older fit.
+If a later cut resolves their separation, classifying the fitted trace can disagree with the surrounding solid.
+A classification retry may follow the retained model carrier when both its support and the complete trace displacement are certified.
+For a straight edge, verify both endpoints on both incident affine planes.
+For a curved edge, verify that all controls have positive weights and lie on the receiving plane at coordinate-roundoff precision, then map the complete native curve into that plane while preserving its knot structure and rational shape.
+
+Compare the old and replacement traces over their common parameter domain using rational control bounds, including any degree elevation or knot subdivision needed for a common basis.
+Keep the displacement within the declared input edge fit.
+Only straight adjacent trims may absorb the endpoint changes, and their complete motion and fit must pass the same checks.
+Leave the model curve unchanged; bending a curved trace to close a short connector can erase material far along a grazing ray.
+Discard a trial that changes loop orientation or fails solid validation, preserve the original diagnostic if its fit cannot be proved, and propagate work-limit and internal failures.
+
+Validate this recovery against the original CSG as well as the fitted B-Rep operands.
+Broad ray samples can miss a narrow band where a moved trim fills a large cavity.
+Add focused rays on both sides of that band and set the validation ray tolerance below the local clearance before preparation.
+Keep the acceptance tolerance independent of that runtime setting.
+At tangencies, retain the full material partition count and compare endpoint motion normal to the observed surfaces; displacement along the ray alone can amplify a much smaller surface error.
+This diagnostic setting does not change standard raytracing defaults.
+
 When a cut shortens one use of a curved input rim, propagate its verified subdivision to the retained use on the adjacent face before assembly.
 The two sections meeting at that corner can have different representations.
 A degree-one NURBS has a straight end span, while a cubic needs the bounded local knot insertion and lift checks before changing its endpoint.
@@ -1256,12 +1574,103 @@ Require the ruled supports to coincide at roundoff and the entire retained model
 Transfer the original trim with its directed input interval, so assembly can propagate the subdivision to the neighboring face.
 Ambiguous donors and distinct curved borders remain on the ordinary intersection path.
 
+On coplanar caps, compare the surfaces across both input edges before intersecting the trims.
+The same wall cut can reach one cap as a polyline and the other as a longer spline.
+In Havoc `r.trot58`, intersecting those fits creates several small loops along a single 6.41 mm arc.
+When the wall supports agree, check that the affine lifts preserve the trim parameters and advance monotonically in a common direction.
+Require both ends of the shorter arc to land on the longer one at refined trim precision.
+Bound the whole overlap in model space, including the chord error of each approximation.
+Refining the chords leaves more of the existing distance budget for the difference between the fits.
+Record one directed overlap so both contours split at the same two events.
+
 Keep the identity of a retained input interval distinct from a newly generated section.
 Their native UV traces can describe different boundaries even when a model-space proximity check accepts both as the same curve.
 Replacing the inherited identity in assembly can then put the two sides of a narrow face on one shared edge.
 An explicitly recorded section must pass its lift check before reuse.
 Without that tag, an input interval must agree with the section's native parameter trace on the same face.
 That agreement still permits shared geometry at a coincident cut while preventing model-space proximity alone from replacing known input ancestry.
+
+In the duct fixture, `rim.r` joins the round inlet to a toroidal bend.
+Compare `closed_sections` and `tracked` in the edge table before looking at the stitched result.
+Two long edges on opposite sides of the narrow strip each have a shorter use of their own input edge.
+Group the uses by `input_edge` and compare the directed `input_span0` and `input_span1` values.
+At the uncut end the two uses must agree in input parameter and model position.
+At the other end look for a unique new section between the two remaining vertices.
+The two sections measure about 0.00048 and 0.00100 mm.
+Check that each section has both trim uses after partitioning.
+Sewing across the strip first can leave both sections exposed even when their vertices appear to match.
+
+In Havoc `r.fuse8`, the last union cuts across a taper about 279 mm long.
+Its exposed end measures about 0.00000674 mm.
+Check the two interior hits on the taper and the interval between them on the curved wall.
+The wall trace is straight in its chart even though the model edge curves.
+Use the original trim parameters to check the lift of the entire interval.
+In the assembled edge table, look for both uses of the short section and the corresponding subdivisions on the two long edges.
+A closed result can still lose the taper if those long edges are sewn to each other.
+For successive cuts on a panel, compare the `piece` rows in `splits.csv` to confirm that a later chord splits only the piece it traverses.
+
+In Havoc `2_r.wipe3` and `3_r.wipe3`, a cutter facet crosses a supporting plane within the intersection tolerance.
+Check the signed distances of all cutter vertices and sample the part of the polygon inside that plane.
+The center of the original facet can lie outside even when a thin wedge of material survives the cut.
+Compare the intervals immediately after subtraction and again after the round parts are added.
+On the third wiper a ray from `(13800, -251, 2216)` in direction `(1, 0, -0.7)` crosses about 0.000027 mm of material before the main wall.
+Use a ray tolerance of 0.000005 mm to resolve both intervals.
+If the first interval disappears at a later union, check the short straight edges on faces away from the new section.
+On two affine planes, compare both lifted trims and the model edge at their original vertices before collapsing either use.
+
+In Havoc `r.armor1`, the fourth subtraction leaves two edge cycles at each of two vertices.
+Walk from an incident trim across its mate and around that loop until the walk returns to the first trim.
+If some edges at the vertex remain unvisited, inspect the `planar_retry` rows for a reconstruction from the original polygons.
+Splitting the vertex alone can leave the opposite cut displaced.
+When a diagonal produces an edge too short for an OpenNURBS line at the model coordinates, check the motion of both endpoints to the midpoint and the orientation of every remaining incident triangle.
+After the curved cuts, a ray from `(14165.039039062, 526.00005, 1300)` along positive Z should cross about 0.001923 mm of material.
+Repeat at negative Y and just inside the corner at Y = 525.9 mm, where the interval shrinks to about 0.000489 mm.
+
+In Havoc `lt_r.pyl1`, two long sections return along a short polyline near the opposite rim.
+A tangent hit divides the polyline close to its first knot.
+Check both sides of the hit in the linked and retained section tables.
+If extraction of a tiny interval fails, both remaining faces can use the same long section, leaving its neighbor unmatched.
+Keep the native interval on each side, using the equivalent degree-one spline when the polyline cannot represent the shorter part.
+Check the distinct ends of the two long sections again after stitching.
+
+In Havoc `r.mid1`, mapping the same boundary hit between linked and native parameters moves it one floating-point step from the end of the polyline.
+Use the original joint only if the intervening trace also agrees with the boundary hit to coordinate roundoff.
+A compressed parameter domain can give two adjacent floating-point values resolvably different positions in the face chart.
+
+There is a second, independent check near the other edge of this pylon.
+Use a ray tolerance of 0.000005 mm with the following origin, direction and expected CSG distance intervals in mm.
+
+----
+origin      10730.274643831082 2413.4427794784697 1218.3689357626322
+direction   0.20982820704631261 -0.20445665298925042 -0.95612216822755602
+intervals   [0.956352406369, 0.999981699803] [1.000000000002, 1.000018717467]
+----
+
+Check each operand of the last union separately.
+The right operand supplies the first interval and the left supplies the second.
+The 45-face result bridges the 0.00001830 mm gap on this ray even though the broad material sample passes.
+For a straight section meeting a straight rim, compare the raw crossing in `splits.csv` to the linked section endpoint.
+In this example the endpoint lies on the rim to roundoff, yet repeating the infinite-line calculation moved the hit 0.039 mm along the section.
+When the closest points of the supporting lines fall outside the segments, compare the four endpoint projections onto the opposite finite segment.
+The corrected section retains the triangular face and the gap in the exported solid.
+The B-Rep raytracer also returns a single interval on an earlier 48-face result where independent face intersections find all four crossings.
+Compare the surface intersections before attributing a missing crossing to the Boolean operation.
+
+Distinguish a missing corner from an inaccurate trim before moving an endpoint.
+In `lt_r.ecov8`, a straight side on a plane is offset from its model edge by less than the usual intersection tolerance.
+Both lifted endpoints have the same displacement normal to the plane, and an adjacent model edge still reaches the lifted corner.
+The other trim of that adjacent edge follows a parallel path to a point where only two edges meet.
+Retry the split at trim precision and require a junction there, with a new model edge and both lifted trims following that path.
+This recovers two triangular faces that the sampled rays miss.
+Check both `grouped` and `flat` in `brep_boolean_tangent_rims` as controls.
+Refining a translated side without evidence of a missing junction can reduce the maximum gap and lose a wall in the next union.
+
+In `r.trot36` and `r.wind3`, the topology already identifies the corner.
+Walk the complete fan of edges at the vertex and check each edge against both lifted trim ends.
+Two fitted cap trims can lose the point fixed by a seam on their common wall.
+At a partition junction three incident edges can constrain the endpoint of a fourth straight section when its line and both supporting planes contain that point.
+Keep the spatial curves of the rim fixed, bound changes over the full fitted trim and validate the shell on a copy.
+The directed rays in `brep_corpus_havoc_r.trot36_open_cycle` check both ends of the narrow strip and the gap beside it.
 
 When a closed union has both an inverted retraced strip and disconnected vertex fans, check the order of normalization.
 Whole-shell validation can make either defect prevent an independent correction.
@@ -1409,6 +1818,9 @@ A short proximity overlap at the end of an open section can represent one isolat
 The splitter can retain that endpoint when the complete reported arcs have positive-weight control hulls on opposite sides of a separating line.
 Only their designated contact controls may touch the line, and the endpoint discrepancy, including parameter conversion, must fit within model-coordinate precision.
 A shared run, a returning crossing or an unresolved hull keeps the ordinary overlap treatment.
+When both spline chords are shorter than the intersection tolerance, subdivision can leave every pair inside the proximity band.
+For identical native endpoints the Boolean evaluator first tries the same separating line on both complete curves.
+If the proof succeeds it reports one point at the original parameters without subdividing either curve.
 Single-curve cuts carry their original section into later loop clipping.
 This lets the same proof resolve a repeated proximity overlap against its source rim; unsupported contacts keep the ordinary classification path.
 

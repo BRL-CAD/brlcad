@@ -177,6 +177,13 @@ add_brep_boolean_binary_fixture(precise_crossings --require-faces 6 --max-trim-g
 # fit. Preserve their distinct construction identities during assembly.
 add_brep_boolean_binary_fixture(inherited_rims TIMEOUT_SECONDS 60 --require-faces 28)
 
+# The last union in a Havoc blade divides a curved overlap and crosses
+# several neighboring faces in less than the usual section tolerance.
+# Use the actual intermediate solids to test both operand orders.
+add_brep_boolean_binary_fixture(
+  short_chain TIMEOUT_SECONDS 90 --require-faces 33 --require-trim-closure --max-trim-gap 0.00012
+)
+
 # The supports differ by less than the intersection tolerance but have
 # no common point. Retain both the separation proof and the local side.
 add_brep_boolean_binary_fixture(nested_supports --require-faces 11 --max-trim-gap 0.0001)
@@ -386,6 +393,26 @@ add_brep_boolean_success_case(
   --ray-tolerance 0.000005 --require-interval -20,8,0.000025,1,0,0,11.05572809,28.94427191
 )
 
+# The ramp crosses the floor at x = 1. The inclined ray enters
+# the taper at x = 3.5 and exits through the floor at x = 3.75.
+add_brep_boolean_success_case(
+  brep_boolean_recessed_wall_ramp brep_boolean_recessed_wall ramp.r
+  --require-faces 12 --max-trim-gap 0.000001 --require-material-match
+  --check-trim-loops --require-connected-fans --require-distinct-corners
+  --ray-tolerance 0.000005 --require-interval 6,0,-1,0,0,1,1,1.00005
+  --require-interval -20,1,0.002375,1,0,-0.0001,10,12,23.5,23.75
+)
+
+# The wedge penetrates the translated floor by 5e-10 mm. The two
+# corners are too close for an OpenNURBS line at this location.
+add_brep_boolean_success_case(
+  brep_boolean_recessed_wall_contact brep_boolean_recessed_wall contact.r
+  --require-faces 10 --max-trim-gap 0.0000000009 --require-material-match
+  --check-trim-loops --require-connected-fans --require-distinct-corners
+  --ray-tolerance 0.000005 --require-interval 14011,-5,-1,0,0,1,1,2
+  --require-interval 13990,-5,5,1,0,0,10,15,25,30
+)
+
 # A clip starting just above a cylinder cap can leave a closed
 # result with the circular edge still on the original cap.
 foreach(part clip flipped)
@@ -568,6 +595,17 @@ foreach(part join reverse inside crossed clipped angled opposite crown wide
   )
 endforeach()
 unset(meridian_faces)
+
+# The sphere's axis is transverse to the cylinder. Its far pole
+# touches the base from inside and the equator covers the cap.
+foreach(part tangent swapped)
+  add_brep_boolean_success_case(
+    brep_boolean_meridian_cap_${part} brep_boolean_meridian_cap ${part}.r
+    --require-faces 3 --max-trim-gap 0.000001 --require-material-match
+    --check-trim-loops --require-connected-fans --require-distinct-corners
+    --ray-tolerance 0.000005 --require-interval -2,1.8,2.4,1,0,0,2,11
+  )
+endforeach()
 
 # One end piece shares a plane with the block. The other cuts across
 # that plane. Either operand order must preserve both modifications.
@@ -893,6 +931,28 @@ add_brep_boolean_success_case(
   brep_boolean_duct_inlet brep_boolean_duct inlet.r TIMEOUT_SECONDS 90
   --require-faces 36 --max-trim-gap 0.0002 --require-material-match --ray-tolerance 0.000005
 )
+# Each side of the round inlet leaves a short section on the bend.
+# Sewing the long edges across the intervening strip loses both ends.
+# Check the two separated walls on either side and the joined interval
+# between them. The broad sample also grazes the inner torus away from
+# this joint, where the B-Rep tracer misses two crossings.
+add_brep_boolean_success_case(
+  brep_boolean_duct_rim brep_boolean_duct rim.r TIMEOUT_SECONDS 90
+  --require-faces 24 --max-trim-gap 0.00002 --check-trim-loops --require-distinct-corners
+  --require-connected-fans --ray-tolerance 0.000005
+  --require-interval 8875.67,1539,2119.072315,-1,1,0,1.412714028,1.413791197,1.414213562,2.446632873
+  --require-interval 8874.67,1539,2118.072915,0,1,1,1.413757515,2.405876939
+  --require-interval 8874.67,1539,2118.073715,0,1,1,1.412626144,1.413627100,1.414213562,2.404772911
+)
+
+# The rounded shell meets two walls along a previously divided
+# intersection. Refitting the rim introduced hundreds of crossings
+# and stitching across the two short returns lost a wall.
+add_brep_boolean_success_case(
+  brep_boolean_duct_shell brep_boolean_duct shell.r TIMEOUT_SECONDS 120
+  --require-faces 46 --max-trim-gap 0.0001 --check-trim-loops --require-distinct-corners
+  --require-connected-fans --require-material-match --ray-tolerance 0.000005
+)
 
 # Reduced from r.trot58. Two separate crossings of the same curved
 # edge must join a short section to the adjacent traces at both ends.
@@ -903,13 +963,221 @@ add_brep_boolean_success_case(
   --require-material-match --ray-tolerance 0.000005
 )
 
+# One cylinder ends at the sphere center. The other stops just
+# beyond it. Both handednesses must keep the partial cap at the pole.
+add_brep_boolean_fixture(brep_boolean_round_elbow)
+foreach(side left right)
+  add_brep_boolean_success_case(
+    brep_boolean_round_elbow_${side} brep_boolean_round_elbow ${side}.r TIMEOUT_SECONDS 90
+    --require-faces 5 --check-trim-loops --require-trim-closure
+    --require-connected-fans --require-distinct-corners
+    --require-material-match --ray-tolerance 0.000005
+  )
+endforeach()
+
+# The straight section on a clipped cylinder lies 0.000049 mm above
+# the bottom of the plate. Moving either end onto the rim loses the
+# strip. At the opposite wall the section ends on the cap outline
+# itself. Both the crossing and the endpoint must split the outline.
+add_brep_boolean_fixture(brep_boolean_plate_strip)
+# Boring the second wall leaves another strip at the top of the
+# plate. One end of that strip is part of a longer, unsplit edge.
+foreach(order forward reverse flush flush_rev hollow hollow_rev)
+  if(order MATCHES "^hollow")
+    set(plate_strip_faces 11)
+  else()
+    set(plate_strip_faces 10)
+  endif()
+  add_brep_boolean_success_case(
+    brep_boolean_plate_strip_${order} brep_boolean_plate_strip ${order}.r
+    --require-faces ${plate_strip_faces} --max-trim-gap 0.000005 --check-trim-loops
+    --require-connected-fans --require-distinct-corners --require-trim-closure
+    --require-material-match --ray-tolerance 0.000005
+    --require-interval 11845,-2000,-0.000038,0,1,0,1414.8755825643,2585.1241736524
+    --require-interval 12200,-2000,-0.000038,0,1,0,1414.9516126062,2585.0481689875
+    --require-interval 12339.95,-2000,-0.000038,0,1,0,1414.9815855763,2585.0182060218
+  )
+endforeach()
+unset(plate_strip_faces)
+
+# Reduced from r.ant13. A curved cut away from the joint keeps the
+# panel union on the general surface path. Its middle interval is
+# only 0.00005 mm thick. On the tapered ends a stitch can instead
+# close the loop by visiting the same corner twice. Cutting the
+# lower end away from the joint must preserve the thin cap in
+# either union order.
+add_brep_boolean_fixture(brep_boolean_hollow_joint)
+foreach(part panel panel_rev ends ends_rev clipped_ends clipped_ends_rev)
+  if(part MATCHES "^panel")
+    set(joint_rays --require-interval 15550,-325,1300,0,0,1,78.409476207,80.356326751,111.258267894,111.258317473,122.245286022,123.466051986)
+  else()
+    set(joint_rays
+      --require-interval 15660,-328,1300,0,0,1,89.916096909,91.867967206,120.144561082,121.365335765
+      --require-interval 15634.8,-338,1300,0,0,1,102.155513603,102.155610150
+    )
+  endif()
+  add_brep_boolean_success_case(
+    brep_boolean_hollow_joint_${part} brep_boolean_hollow_joint ${part}.r TIMEOUT_SECONDS 120
+    --max-trim-gap 0.00001 --check-trim-loops --require-trim-closure
+    --require-connected-fans --require-distinct-corners --require-material-match
+    --ray-tolerance 0.000005 ${joint_rays}
+  )
+endforeach()
+unset(joint_rays)
+
+# The mast touches the two ends of the panel. Check both sides of
+# the footprint and the thin back wall on the same three rays.
+foreach(part mast mast_rev)
+  add_brep_boolean_success_case(
+    brep_boolean_hollow_joint_${part} brep_boolean_hollow_joint ${part}.r
+    --rays 65536 --max-trim-gap 0.00001 --check-trim-loops --require-trim-closure
+    --require-connected-fans --require-distinct-corners --require-material-match
+    --ray-tolerance 0.000005
+    --require-interval 15564.91796875,-332.3078613281,1300,0,0,1,106.141288092,106.141301001,117.128266262,127.066111247
+    --require-interval 15494.92796875,-332.3078613281,1300,0,0,1,106.141288092,106.141301001,117.128266262,118.496219844
+    --require-interval 15634.90796875,-332.3078613281,1300,0,0,1,106.141288092,106.141301001,117.128266262,118.496219844
+  )
+endforeach()
+
+# Joining the clipped panel to its end before adding the other end
+# can leave a folded face with three edges returning along a fourth.
+# Rays alone miss this face. Probe the nearby thin material as well.
+add_brep_boolean_success_case(
+  brep_boolean_hollow_joint_partition brep_boolean_hollow_joint partition.r TIMEOUT_SECONDS 120
+  --rays 65536 --max-trim-gap 0.0001 --check-trim-loops --require-trim-closure
+  --require-connected-fans --require-distinct-corners --require-material-match
+  --ray-tolerance 0.000005
+  --require-interval 15634.91,-318,1300,0,0,1,66.719985489,68.666840981,116.159721573,116.159770918,120.772738955,120.772880547
+  --require-interval 15634.925,-318,1300,0,0,1,66.720039889,68.749855663,119.572418877,120.772880619
+)
+
+# A shell and an insert share the rim where an ellipsoid meets a
+# cylinder. Clipping a new polyline across the fitted edges fragmented
+# the rim and left four unpaired sides in either operand order.
+add_brep_boolean_fixture(brep_boolean_common_rim)
+foreach(order forward reverse)
+  add_brep_boolean_success_case(
+    brep_boolean_common_rim_${order} brep_boolean_common_rim ${order}.r TIMEOUT_SECONDS 120
+    --require-faces 9 --max-trim-gap 0.000005 --check-trim-loops --require-trim-closure
+    --require-connected-fans --require-distinct-corners --require-material-match
+    --ray-tolerance 0.000005
+    --require-interval 11000,1439.5,1910,1,0,0,680,1134.2929652552
+    --require-interval 11000,1438.5,1910,1,0,0,1134.1432709285,1136.8676894970
+    --require-interval 11000,1435.1,2000,1,0,0,680,1121.6124250191
+  )
+endforeach()
+
+# The trims of the cylindrical wall and the ellipsoid meet at a cap.
+# An interior node on just one traversal of an overlap left the
+# selected boundary with an extra incoming edge at the junction.
+# Bound the lifted trims by the surface intersection tolerance.
+# The two rays straddle the cap and check both one-millimeter walls.
+add_brep_boolean_fixture(brep_boolean_overlap_cuts)
+foreach(order forward reverse)
+  add_brep_boolean_success_case(
+    brep_boolean_overlap_cuts_${order} brep_boolean_overlap_cuts ${order}.r TIMEOUT_SECONDS 120
+    --rays 65536 --require-faces 28 --max-trim-gap 0.0001 --check-trim-loops --require-trim-closure
+    --require-connected-fans --require-distinct-corners --require-material-match
+    --ray-tolerance 0.000005
+    --require-interval 11679,-999.996,1300,0,0,1,90.0000000154,91.0000000154,1128.9999999846,1129.9999999846
+    --require-interval 11681,-999.996,1300,0,0,1,90.0003598771,91.0003600317,1128.9996399683,1129.9996401229
+  )
+endforeach()
+
+# Two cuts leave a strip about 0.000185 mm wide across the joint
+# between a taper and its rounded end. Both faces retain the same
+# corner but their independently split trim controls round differently.
+# Check the strip across its width and along the rounded end.
+add_brep_boolean_fixture(brep_boolean_retained_corner)
+foreach(order forward reverse)
+  add_brep_boolean_success_case(
+    brep_boolean_retained_corner_${order} brep_boolean_retained_corner ${order}.r TIMEOUT_SECONDS 120
+    --rays 65536 --require-faces 15 --max-trim-gap 0.000005 --check-trim-loops --require-trim-closure
+    --require-connected-fans --require-distinct-corners --require-material-match
+    --ray-tolerance 0.000005
+    --require-interval 15618.855248,600,800,0,1,0,33.602100279,33.602284791,34.629278868,120.749253525
+    --require-interval 15618.85535,633.6022,700,0,0,1,79.556387658,167.984627967
+  )
+endforeach()
+
+# The cutter crosses an elliptical rim just beside two knots. A
+# split at the knot can report the requested parameter while missing
+# the endpoint, leaving an arc in place of the straight cut. Check
+# the complementary material intervals near both ends of the taper.
+add_brep_boolean_fixture(brep_boolean_rim_knot)
+foreach(part cut common reverse)
+  if(part STREQUAL "cut")
+    set(rim_knot_limits
+      --require-faces 4
+      --require-interval 1284.7855,-632,3300,0,0,1,274.158798484,525.414499842
+      --require-interval 1628.7247,-632,3300,0,0,1,284.440703406,284.440866096
+    )
+  else()
+    set(rim_knot_limits
+      --require-faces 3
+      --require-interval 1284.7855,-632,3300,0,0,1,274.158727424,274.158798484
+      --require-interval 1628.7247,-632,3300,0,0,1,284.440610816,284.440703406
+    )
+  endif()
+  add_brep_boolean_success_case(
+    brep_boolean_rim_knot_${part} brep_boolean_rim_knot ${part}.r
+    --rays 65536 --max-trim-gap 0.000005 --check-trim-loops --require-trim-closure
+    --require-connected-fans --require-distinct-corners --require-material-match
+    --ray-tolerance 0.000005 ${rim_knot_limits}
+  )
+endforeach()
+unset(rim_knot_limits)
+
+# The wedge enters the round cap by about 0.00002 mm. A gap at
+# the joint can leave two individually closed shells. Check a ray
+# through the tip as well as one farther inside the wedge.
+add_brep_boolean_fixture(brep_boolean_tangent_joint)
+foreach(part forward reverse plate drilled)
+  if(part STREQUAL "plate" OR part STREQUAL "drilled")
+    set(joint_exit 160.00007243)
+    set(tip_exit 160.00007208)
+  else()
+    set(joint_exit 160.00000089)
+    set(tip_exit 160.00000262)
+  endif()
+  add_brep_boolean_success_case(
+    brep_boolean_tangent_joint_${part} brep_boolean_tangent_joint ${part}.r
+    --rays 65536 --max-trim-gap 0.000005 --check-trim-loops --require-trim-closure
+    --require-connected-fans --require-distinct-corners --require-material-match
+    --ray-tolerance 0.000005
+    --require-interval 1297.0156735883,-632,3690.2422817673,-0.79600198047537,0,-0.60529401705228,37.99961042,${joint_exit}
+    --require-interval 1287.9423148951,-632,3702.1743504071,-0.79600198047537,0,-0.60529401705228,79.97160129,${tip_exit}
+  )
+endforeach()
+unset(joint_exit)
+unset(tip_exit)
+
+# Two thin panels meet at a corner. Separating the lobes closes
+# the loop but can leave a displaced trim. The next curved wall
+# needs the short return as well as the two distinct lobes.
+add_brep_boolean_fixture(brep_boolean_panel_joint)
+foreach(part panels reverse)
+  add_brep_boolean_success_case(
+    brep_boolean_panel_joint_${part} brep_boolean_panel_joint ${part}.r
+    --max-trim-gap 0.000005 --check-trim-loops --require-trim-closure
+    --require-connected-fans --require-distinct-corners --require-material-match
+    --ray-tolerance 0.000005
+    --require-interval 10319.9996,-1100,350.0003,0,1,0,194.23913577913,195.23913577913
+  )
+endforeach()
+add_brep_boolean_success_case(
+  brep_boolean_panel_joint_curved brep_boolean_panel_joint joint.r TIMEOUT_SECONDS 120
+  --rays 65536 --check-trim-loops --require-trim-closure --require-connected-fans
+  --require-distinct-corners --require-material-match --ray-tolerance 0.000005
+)
+
 # Reduced from r.bel_arm. A chain returns to the same trim and
 # one straight end stops 0.000306 mm short. Joining the extension
 # requires retaining the narrow side face through a second cut.
 add_brep_boolean_fixture(brep_boolean_straight_return)
 add_brep_boolean_success_case(
   brep_boolean_straight_return_cut brep_boolean_straight_return cut.r
-  --require-faces 7 --max-trim-gap 0.00006 --require-material-match --ray-tolerance 0.000005
+  --require-faces 7 --max-trim-gap 0.00002 --require-material-match --ray-tolerance 0.000005
 )
 add_brep_boolean_success_case(
   brep_boolean_straight_return_joined brep_boolean_straight_return joined.r
@@ -1028,6 +1296,139 @@ foreach(order forward reverse)
   )
 endforeach()
 
+# A planar parameter fit can cross a nearby rim while its native model
+# curve remains correct. Check the complete result and probe the cavity
+# against the original CSG, independently of the fitted B-Rep operands.
+add_brep_boolean_fixture(brep_boolean_trim_carrier)
+foreach(order failure reverse)
+  add_brep_boolean_success_case(
+    brep_boolean_trim_carrier_${order} brep_boolean_trim_carrier ${order}.r
+    TIMEOUT_SECONDS 60 --require-faces 116 --rays 65536
+    --require-trim-closure --require-material-match --check-trim-loops
+    --require-distinct-corners --require-connected-fans --ray-tolerance 0.000005
+  )
+endforeach()
+brlcad_addexec(test_brep_boolean_trim_carrier brep_boolean_trim_carrier.cpp "libwdb;librt;libbrep;libbu" TEST)
+add_dependencies(test_brep_boolean_trim_carrier brep_boolean_trim_carrier_fixture)
+brlcad_add_test(
+  NAME brep_boolean_trim_carrier_material
+  COMMAND test_brep_boolean_trim_carrier ${CMAKE_CURRENT_BINARY_DIR}/brep_boolean_trim_carrier.g
+)
+set_tests_properties(brep_boolean_trim_carrier_material PROPERTIES TIMEOUT 60 ENVIRONMENT "LIBRT_CACHE=0")
+
+# A retained model ruling and its curved-wall trace can disagree within
+# the input fit. Keep the carrier and bound the complete trace adjustment.
+# The input already has a 0.000139 mm fit; a new gap must not replace it.
+add_brep_boolean_fixture(brep_boolean_ruled_trim_carrier)
+foreach(order failure reverse)
+  add_brep_boolean_success_case(
+    brep_boolean_ruled_trim_carrier_${order} brep_boolean_ruled_trim_carrier ${order}.r
+    TIMEOUT_SECONDS 120 --rays 65536 --require-trim-closure --max-trim-gap 0.00015
+    --require-material-match --check-trim-loops --require-distinct-corners
+    --require-connected-fans --ray-tolerance 0.000005
+  )
+endforeach()
+
+# A transverse planar strip lies inside the coarse contact band. Its
+# normal and finer solid-containment tests must resolve the same side.
+add_brep_boolean_fixture(brep_boolean_transverse_contact)
+foreach(order failure reverse)
+  add_brep_boolean_success_case(
+    brep_boolean_transverse_contact_${order} brep_boolean_transverse_contact ${order}.r
+    TIMEOUT_SECONDS 60 --rays 65536 --require-trim-closure --max-trim-gap 0.0001
+    --require-material-match --check-trim-loops --require-distinct-corners
+    --require-connected-fans --ray-tolerance 0.000005
+  )
+endforeach()
+
+# Collapsing a connector can leave adjacent polyline samples inside the
+# UV coincidence floor. Preserve their native parameters during assembly.
+# The input already has a 0.000139 mm fit.
+add_brep_boolean_fixture(brep_boolean_polyline_endpoint)
+add_brep_boolean_success_case(
+  brep_boolean_polyline_endpoint_failure brep_boolean_polyline_endpoint failure.r
+  TIMEOUT_SECONDS 60 --rays 65536 --require-trim-closure --max-trim-gap 0.00015
+  --require-material-match --check-trim-loops --require-distinct-corners
+  --require-connected-fans --ray-tolerance 0.000005
+)
+
+# A compressed planar chart hides a short self-overlap while a fitted
+# model edge selects the wrong partial source interval. The inherited
+# 0.000197 mm fit must remain bounded through the complete union.
+add_brep_boolean_fixture(brep_boolean_metric_winding)
+foreach(order failure reverse)
+  add_brep_boolean_success_case(
+    brep_boolean_metric_winding_${order} brep_boolean_metric_winding ${order}.r
+    TIMEOUT_SECONDS 120 --require-faces 294 --rays 65536
+    --require-trim-closure --max-trim-gap 0.0002 --require-material-match
+    --check-trim-loops --require-distinct-corners --require-connected-fans
+    --ray-tolerance 0.000005
+  )
+endforeach()
+
+# Independent rim projections can disagree even when the incoming SSI
+# triplet is coherent. Preserve its common endpoint, then cancel the
+# isolated planar return identified by the shared model edge.
+# The two sectors of the ruled face must remain separate. Sewing a
+# false seam between them leaves 41 faces and still passes the rays.
+add_brep_boolean_fixture(brep_boolean_paired_endpoints)
+add_brep_boolean_success_case(
+  brep_boolean_paired_endpoints_failure brep_boolean_paired_endpoints failure.r
+  TIMEOUT_SECONDS 90 --require-faces 42 --rays 65536
+  --require-trim-closure --max-trim-gap 0.0001 --require-material-match
+  --check-trim-loops --require-distinct-corners --require-connected-fans
+  --ray-tolerance 0.000005
+)
+
+# A third trace cuts one use of a retained trim. Its coincident peer
+# must inherit that cut before winding cells form their atomic arcs.
+# Keep the input fits while checking the result's topology and material.
+add_brep_boolean_fixture(brep_boolean_shared_trim_cuts)
+foreach(order failure reverse)
+  add_brep_boolean_success_case(
+    brep_boolean_shared_trim_cuts_${order} brep_boolean_shared_trim_cuts ${order}.r
+    TIMEOUT_SECONDS 60 --require-faces 215 --rays 65536
+    --require-material-match --check-trim-loops --require-distinct-corners
+    --require-connected-fans --ray-tolerance 0.000005
+  )
+endforeach()
+
+# Both model sections meet on the block edge. Their clipped spline
+# traces must lift to that same vertex on the spheroid.
+add_brep_boolean_fixture(brep_boolean_section_corner)
+foreach(part cut inside)
+  add_brep_boolean_success_case(
+    brep_boolean_section_corner_${part} brep_boolean_section_corner ${part}.r
+    --max-trim-gap 0.000000001 --require-trim-closure --check-trim-loops
+  )
+endforeach()
+
+# These toleranced closed operands require contacts on the retained
+# native curves, including rational line overlaps and conic crossings.
+# In reverse order a refined shared boundary loses its continuation.
+# Changing its owner must preserve the original trim fits.
+add_brep_boolean_fixture(brep_boolean_native_contacts)
+foreach(order failure reverse)
+  add_brep_boolean_success_case(
+    brep_boolean_native_contacts_${order} brep_boolean_native_contacts ${order}.r
+    TIMEOUT_SECONDS 120 --rays 65536 --require-material-match
+    --check-trim-loops --require-distinct-corners --require-connected-fans
+    --ray-tolerance 0.000005
+  )
+endforeach()
+
+# A coplanar difference supplies a missing endpoint of a transverse
+# cut. Repartition its remainder before classifying the narrow face.
+add_brep_boolean_fixture(brep_boolean_coplanar_recut)
+foreach(order failure reverse)
+  add_brep_boolean_success_case(
+    brep_boolean_coplanar_recut_${order} brep_boolean_coplanar_recut ${order}.r
+    TIMEOUT_SECONDS 120 --rays 65536 --require-trim-closure
+    --require-material-match --check-trim-loops --require-distinct-corners
+    --require-connected-fans --ray-tolerance 0.000005
+  )
+endforeach()
+
 # At the end of the box the two rims meet the same side at different
 # vertices. The shortest interval between junctions is 0.000271 mm.
 add_brep_boolean_fixture(brep_boolean_split_sides)
@@ -1130,16 +1531,12 @@ add_brep_boolean_success_case(
 
 # The two profiles share a ruling. The adjacent plane cuts the
 # narrower profile between its end knots, only 0.00015 mm apart.
-# Dividing the curved rims first retains one additional face in
-# the shared order, with the same material and endpoint fits.
+# Closing a single straight cut against itself loses the triangular
+# face at the shared tip. Check the end faces and fit in both orders.
 foreach(order shared swapped)
-  set(rim_faces 22)
-  if(order STREQUAL "shared")
-    set(rim_faces 23)
-  endif()
   add_brep_boolean_success_case(
     brep_boolean_tangent_rims_${order} brep_boolean_tangent_rims ${order}.r
-    --require-faces ${rim_faces} --max-trim-gap 0.00001 --check-trim-loops
+    --require-faces 23 --max-trim-gap 0.000005 --check-trim-loops
     --rays 65536 --require-distinct-corners --require-connected-fans --require-material-match
     --ray-tolerance 0.000005
   )
@@ -1155,45 +1552,66 @@ foreach(order clip clip_first)
   )
 endforeach()
 
-# The short straight connector collapses when the long edges on
-# either side are joined. A displaced end on the small planar face
-# can prevent the next wall from attaching.
-add_brep_boolean_success_case(
-  brep_boolean_tangent_rims_joined brep_boolean_tangent_rims joined.r
-  --require-faces 15 --max-trim-gap 0.00025 --require-material-match
-  --ray-tolerance 0.000005
-)
-add_brep_boolean_success_case(
-  brep_boolean_tangent_rims_reversed brep_boolean_tangent_rims reversed.r
-  --require-faces 13 --max-trim-gap 0.00025 --require-material-match
-  --ray-tolerance 0.000005
-)
+# Both orders retain the short transverse face between the long walls.
+# Probe the end caps and the long hollow interval from each direction.
+foreach(order joined reversed)
+  add_brep_boolean_success_case(
+    brep_boolean_tangent_rims_${order} brep_boolean_tangent_rims ${order}.r
+    --require-faces 16 --max-trim-gap 0.00025 --require-material-match
+    --rays 65536 --check-trim-loops --require-distinct-corners --require-connected-fans
+    --ray-tolerance 0.000005
+    --require-interval 641.74311381587859,-1000,3449.9239501348043,0,1,0,1210,1211,2999,2999.9998939064872
+    --require-interval 641.74311381587859,3000,3449.9239501348043,0,-1,0,1000.0001060935131,1001,2789,2790
+  )
+endforeach()
 
-# The extra face on the shared cut retraced one straight segment.
-add_brep_boolean_success_case(
-  brep_boolean_tangent_rims_triple brep_boolean_tangent_rims triple.r
-  --require-faces 22 --max-trim-gap 0.0003 --require-material-match
-  --ray-tolerance 0.000005
-)
-
-# Both endpoints of the long seam already match. Collapsing a
-# neighboring side as a spike leaves a three-edge opening.
-add_brep_boolean_success_case(
-  brep_boolean_tangent_rims_four brep_boolean_tangent_rims four.r
-  --require-faces 28 --max-trim-gap 0.0003 --require-material-match
-  --ray-tolerance 0.000005
-)
+# Retain the partitions along the shared cut. Check for the original
+# retraced segment directly. Collapsing the side next to the long seam
+# as a spike in the fourth union leaves a three-edge opening.
+set(rim_section_3 700,1000,3300,0,0,1,53.508557109,54.531108543,200.530102714,201.585313134)
+set(rim_section_4 400,1000,3300,0,0,1,77.674574873,78.752723279,225.525926617,226.616785971)
+foreach(stage triple four)
+  if(stage STREQUAL "triple")
+    set(rim_faces 29)
+    set(rim_section ${rim_section_3})
+  else()
+    set(rim_faces 36)
+    set(rim_section ${rim_section_4})
+  endif()
+  add_brep_boolean_success_case(
+    brep_boolean_tangent_rims_${stage} brep_boolean_tangent_rims ${stage}.r
+    --require-faces ${rim_faces} --max-trim-gap 0.0003 --require-material-match
+    --rays 65536 --check-trim-loops --require-distinct-corners --require-connected-fans
+    --ray-tolerance 0.000005 --require-interval ${rim_section}
+  )
+endforeach()
 
 # The end of the insert overlaps a chain of three sides. A second
 # junction needs a short edge between two distinct corners. The ray
 # beside that edge passes even with the corners merged, so also check
-# that the model and trim endpoints agree.
+# that the model and trim endpoints agree. The third and fourth
+# walls have no inserts and must both survive regrouping.
 add_brep_boolean_success_case(
   brep_boolean_tangent_rims_insert brep_boolean_tangent_rims insert.r
   TIMEOUT_SECONDS 180
-  --require-faces 34 --require-trim-closure --require-material-match
+  --require-faces 42 --max-trim-gap 0.0003 --require-material-match
+  --rays 65536 --check-trim-loops --require-distinct-corners --require-connected-fans
   --ray-tolerance 0.000005
+  --require-interval ${rim_section_3}
+  --require-interval ${rim_section_4}
   --require-interval 800.175680475,1998.772065868,3436.531009749,-0.086824111,0.087155858,-0.992403865,0.019860006,1.122995132
+)
+
+# The two inserts clip a line to the same endpoint. A second branch
+# on the way to the rim prevents a direct continuation across the wall.
+add_brep_boolean_success_case(
+  brep_boolean_tangent_rims_insert_wall brep_boolean_tangent_rims insert_wall.r
+  TIMEOUT_SECONDS 120
+  --require-faces 18 --max-trim-gap 0.00025 --require-material-match
+  --rays 65536 --check-trim-loops --require-distinct-corners --require-connected-fans
+  --ray-tolerance 0.000005
+  --require-interval 633.1255034,1827.742,3346.42448977,0,0,1,4.8930322785473,5.5794265184852
+  --require-interval 633.1255034,1827.742,3356.42448977,0,0,-1,4.4205734815155,5.106967721453
 )
 
 # The two inserts meet at a thin strip. Sewing across its short
@@ -1201,19 +1619,27 @@ add_brep_boolean_success_case(
 add_brep_boolean_success_case(
   brep_boolean_tangent_rims_inserts brep_boolean_tangent_rims inserts.r
   TIMEOUT_SECONDS 180
-  --require-trim-closure --check-trim-loops --require-distinct-corners --require-material-match
+  --max-trim-gap 0.00025 --require-material-match
+  --rays 65536 --check-trim-loops --require-distinct-corners --require-connected-fans
   --ray-tolerance 0.000005
+  --require-interval 641.74311381587859,-1000,3449.9239501348043,0,1,0,1210,1211,2998.0000899071,2999.9998939065
+  --require-interval 641.74311381587859,3000,3449.9239501348043,0,-1,0,1000.0001060935,1001.9999100929,2789,2790
 )
 
-# At the last union, a complete face split and a narrow strip share
-# a rim. Joining the strip across its width leaves an internal seam.
-# Exercise both the explicit grouping and the corresponding flat union.
+# The two orders preserve the same subdivisions where the inserts
+# meet the shells. Probe both ends of the recovered planar strip and
+# the short return at the crossing. Sewing to the longer branch can
+# leave a closed result with a trim almost 0.019 mm off its edge.
 foreach(order grouped flat)
   add_brep_boolean_success_case(
     brep_boolean_tangent_rims_${order} brep_boolean_tangent_rims ${order}.r
     TIMEOUT_SECONDS 180
-    --require-faces 58 --require-trim-closure --check-trim-loops --require-distinct-corners
-    --require-material-match --ray-tolerance 0.000005
+    --require-faces 67 --require-trim-closure --check-trim-loops --require-distinct-corners
+    --require-connected-fans --max-trim-gap 0.00025
+    --require-material-match --rays 65536 --ray-tolerance 0.000005
+    --require-interval 400,0,3471.53,0,1,0,210,211,1995.82717204,1998.75109871,1998.78735756,1999
+    --require-interval 700,2200,3445.3,0,-1,0,201,201.183745674,201.294720967,204.218562375,1989,1990
+    --require-interval 800.1381,0,3436.0662,0,1,0,210,211,1997.0756484,1999.99994076
   )
 endforeach()
 
@@ -1698,24 +2124,42 @@ foreach(order forward reverse)
   set_tests_properties(brep_corpus_brep_boolean_input_edge_${order} PROPERTIES TIMEOUT 135)
 endforeach()
 
+# A step between adjacent panel faces leaves a short section between
+# two cuts. Losing it discards a 922 mm strip only 0.00012 to 0.00015 mm
+# wide. Probe the strip near the corner and across its middle.
+function(add_brep_panel_test name component faces far_exit)
+  add_brep_boolean_success_case(
+    brep_boolean_${name} brep_boolean_wall_cut ${component}.r
+    TIMEOUT_SECONDS 120 --require-faces ${faces} --max-trim-gap 0.0001
+    --rays 65536 --check-trim-loops --require-distinct-corners --require-connected-fans
+    --require-material-match --ray-tolerance 0.000005
+    --require-interval 9400,904.8015836719,617.5573930469,1,0,0,37.796875,37.797211552,37.861245963,${far_exit}
+    --require-interval 9800,903.195461138,509.707510245,0,1,-1,1.4141134,2.828326962,2.828427125,2.828527287
+  )
+endfunction()
+
 # The oblique extension crosses the wall within the contact band.
 # The roof's end plane passes through the resulting strip, but its
 # trimmed face lies above it. Reversing the union used to open a gap.
 add_brep_boolean_fixture(brep_boolean_wall_cut)
 foreach(order forward reverse)
+  # One order retains an additional coplanar partition. Both orders
+  # must close at the crossing without pinching or retracing a trim.
+  if(order STREQUAL "forward")
+    set(wall_faces 20)
+  else()
+    set(wall_faces 19)
+  endif()
   add_brep_boolean_success_case(
     brep_boolean_wall_cut_${order} brep_boolean_wall_cut ${order}.r
-    --require-faces 18 --require-trim-closure --require-material-match
+    --require-faces ${wall_faces} --max-trim-gap 0.0001 --require-material-match
+    --rays 65536 --check-trim-loops --require-distinct-corners --require-connected-fans
     --ray-tolerance 0.000005
   )
   # Below the same walls two tapering patches touch at a single
   # point. The two incident faces also retain the 0.0000706 mm
   # interval from the crossing to the end of their common edge.
-  add_brep_boolean_success_case(
-    brep_boolean_wall_return_${order} brep_boolean_wall_cut return_${order}.r
-    --require-faces 27 --require-trim-closure --check-trim-loops
-    --require-material-match --ray-tolerance 0.000005
-  )
+  add_brep_panel_test(wall_return_${order} return_${order} 29 2440)
   # The two returns at the crossing locate their common tip about
   # 0.00019 mm apart. An approximate union also matches the rays.
   add_brep_boolean_success_case(
@@ -1726,30 +2170,10 @@ foreach(order forward reverse)
   )
 endforeach()
 
-# A short cut at the rim bounds two tapering faces. On the longer
-# wall a second corner splits the common edge on just one face.
-# Sewing across it leaves a 0.054 mm gap in one operand order.
 foreach(suffix "" _reverse)
-  add_brep_boolean_success_case(
-    brep_boolean_panel_corner_pair${suffix} brep_boolean_wall_cut pair${suffix}.r
-    TIMEOUT_SECONDS 90 --require-faces 30 --require-trim-closure --check-trim-loops
-    --require-material-match --ray-tolerance 0.000005
-  )
-  add_brep_boolean_success_case(
-    brep_boolean_panel_corner_longer${suffix} brep_boolean_wall_cut longer${suffix}.r
-    TIMEOUT_SECONDS 90 --require-faces 36 --require-trim-closure --check-trim-loops
-    --rays 65536 --require-distinct-corners --require-connected-fans
-    --require-material-match --ray-tolerance 0.000005
-  )
-  # The last panel leaves an exposed strip on the common cap.
-  # Its edge ends at the junction of two earlier sections. Both
-  # orders must retain every cut and agree on the subdivision.
-  add_brep_boolean_success_case(
-    brep_boolean_panel_corner_panels${suffix} brep_boolean_wall_cut panels${suffix}.r
-    TIMEOUT_SECONDS 120 --require-faces 42 --require-trim-closure --check-trim-loops
-    --rays 65536 --require-distinct-corners --require-connected-fans
-    --require-material-match --ray-tolerance 0.000005
-  )
+  add_brep_panel_test(panel_corner_pair${suffix} pair${suffix} 32 3293.817382813)
+  add_brep_panel_test(panel_corner_longer${suffix} longer${suffix} 37 3293.817382813)
+  add_brep_panel_test(panel_corner_panels${suffix} panels${suffix} 43 3293.817382813)
 endforeach()
 
 # The identical wall caps at x = 0 are internal even though the
@@ -2564,6 +2988,20 @@ add_brep_boolean_success_case(
 # The cylinder cap cuts across the equator of a triaxial ellipsoid.
 # Probe the thin wall beside the cap on each side of the seam plane.
 add_brep_boolean_fixture(brep_boolean_ellipsoid_section)
+# The plane cuts two holes on the same ellipsoid face. One pair of
+# cuts lands at smooth joins between trims. At |z| = 450 the material
+# starts at the plane. At |z| = 400 it starts on the socket wall.
+# All four rays exit through the ellipsoid.
+add_brep_boolean_success_case(
+  brep_boolean_ellipsoid_section_paired brep_boolean_ellipsoid_section paired.r
+  --require-faces 8 --require-trim-closure --check-trim-loops
+  --require-distinct-corners --require-connected-fans --require-material-match
+  --ray-tolerance 0.000005
+  --require-interval -1000,200,450,1,0,0,1000,1268.0973973507691
+  --require-interval -1000,-200,-450,1,0,0,1000,1268.0973973507691
+  --require-interval -1000,200,-400,1,0,0,1038.8307034637073,1430.818742348506
+  --require-interval -1000,-200,400,1,0,0,1038.8307034637073,1430.818742348506
+)
 # The annular face needs a finer polygon before a sample clears both
 # loops. At y = z = 10 the negative X crossings are the two ellipsoids.
 add_brep_boolean_success_case(
@@ -2901,11 +3339,40 @@ add_brep_boolean_success_fixture(
 # The three elliptical rims have the same axes but distinct centers.
 # Moving a shared endpoint to each face's nearest rim breaks the cut.
 add_brep_boolean_fixture(brep_boolean_havoc_blade_joints)
+# A repair over the uncut part of the ARB face made an eleven-face
+# solid with an internal sheet. The ray near the rim should cross
+# the whole blade, including the small extension past the ARB.
+foreach(cap IN ITEMS cap201 cap201rev)
+  add_brep_boolean_success_case(
+    brep_boolean_havoc_blade_${cap} brep_boolean_havoc_blade_joints ${cap}.r
+    --require-faces 9 --max-trim-gap 0.000005 --check-trim-loops
+    --require-distinct-corners --require-connected-fans
+    --require-material-match --ray-tolerance 0.000005
+    --require-interval 12160.761111884276,-475.00068288660566,3047.1931877447983,0.8085242259740766,-0.5877851661811541,-0.02823427757909474,59.999972484846,300.00182246668
+  )
+endforeach()
 # Two arcs cover an elliptical rim. A short edge at the parameter
 # seam connects their ends and must not force a displaced union.
 add_brep_boolean_success_case(
   brep_boolean_havoc_blade_seam brep_boolean_havoc_blade_joints joint101.r
   --require-faces 9 --max-trim-gap 0.00012 --require-material-match --ray-tolerance 0.000005
+)
+# The short section crosses the periodic seam and reaches an ARB rim.
+# One operand order lost an edge. The other closed with a gap as long
+# as the missing section, which ordinary material sampling missed.
+foreach(tip IN ITEMS tip101 tip101rev)
+  add_brep_boolean_success_case(
+    brep_boolean_havoc_blade_${tip} brep_boolean_havoc_blade_joints ${tip}.r
+    --require-faces 8 --max-trim-gap 0.000005 --check-trim-loops
+    --require-distinct-corners --require-connected-fans
+    --require-material-match --ray-tolerance 0.000005
+  )
+endforeach()
+add_brep_boolean_success_case(
+  brep_boolean_havoc_blade_trio101 brep_boolean_havoc_blade_joints trio101.r
+  TIMEOUT_SECONDS 60 --require-faces 15 --max-trim-gap 0.00001 --check-trim-loops
+  --require-distinct-corners --require-connected-fans
+  --require-material-match --ray-tolerance 0.000005
 )
 foreach(blade IN ITEMS 201 401)
   add_brep_boolean_success_case(
@@ -3057,7 +3524,9 @@ brlcad_add_test(
     --database ${BREP_BOOLEAN_PERIODIC_INNER_LOOP_DB}
     --component periodic_inner_loop_union.r
     --output ${CMAKE_CURRENT_BINARY_DIR}/brep_corpus_periodic_inner_loop.csv
-    --rays 16384
+    --rays 65536 --ray-tolerance 0.000005 --require-material-match
+    --check-trim-loops --require-distinct-corners --require-connected-fans
+    --require-trim-closure
     --timeout-ms 30000
     --require-semantic-pass
     --require-fidelity exact
@@ -3419,7 +3888,7 @@ add_exact_corpus_test(m35 r85 curved_cap_intervals 13 65536 --ray-tolerance 0.00
 
 # The first planar subtraction leaves a 0.000061 mm end wall. Keep it
 # through the later cylinder cuts and test at a distance that resolves it.
-add_exact_corpus_test(m35 r523 thin_end_wall 40 65536 --ray-tolerance 0.000005 --require-trim-closure)
+add_exact_corpus_test(m35 r523 thin_end_wall 41 65536 --ray-tolerance 0.000005 --require-trim-closure)
 
 # Cutting s828 before s826 left a step only 0.000046 mm high. The
 # fallback lost a thin end wall. The ray halfway between the caps
@@ -3451,9 +3920,17 @@ add_exact_corpus_test(m35 r121 crescent_parity 11 65536 TIMEOUT 90 --ray-toleran
 add_exact_corpus_test(havoc r.side1 polyline_boundary 122 65536 TIMEOUT 180 --ray-tolerance 0.000005 --require-trim-closure)
 
 # Trim classification must keep the narrow sides in each orientation.
-add_exact_corpus_test(havoc r.rot38 curved_trim_parity 23 65536 --ray-tolerance 0.000005 --require-trim-closure)
-add_exact_corpus_test(havoc r.rot138 curved_trim_parity 23 65536 --ray-tolerance 0.000005 --require-trim-closure)
-add_exact_corpus_test(havoc r.rot438 curved_trim_parity 22 65536 --ray-tolerance 0.000005 --require-trim-closure)
+add_exact_corpus_test(havoc r.rot38 curved_trim_parity 24 65536 --ray-tolerance 0.000005 --require-trim-closure)
+# Probe the thin exposed strips along the cutter rim. Each is over
+# 108 mm long but less than 0.00018 mm wide.
+add_exact_corpus_test(havoc r.rot138 curved_trim_parity 24 65536
+  --ray-tolerance 0.000005 --require-trim-closure --check-trim-loops --require-distinct-corners --require-connected-fans
+  --require-interval 11553.4557994911,-354.710267083893,3108.42489596585,-0.308829085565363,-0.951056406842796,0.0107845682403475,1,178.63200399
+)
+add_exact_corpus_test(havoc r.rot438 curved_trim_parity 23 65536
+  --ray-tolerance 0.000005 --require-trim-closure --check-trim-loops --require-distinct-corners --require-connected-fans
+  --require-interval 11860.4630447864,455.489327393747,3012.65207131057,-0.308828745977022,0.951056517300791,0.0107845518196578,1,178.63215734
+)
 # One of two cuts from rim to hole turns around the cutter's edge.
 # At 0.000005 mm the comparison filters thin intervals on this model.
 add_exact_corpus_test(havoc r.rot238 annular_turn 23 65536 --ray-tolerance 0.0000005 --require-trim-closure)
@@ -3514,8 +3991,8 @@ add_exact_corpus_test(m35 r70 continued_rim 12 16384 TIMEOUT 240 --ray-tolerance
 
 # A grazing plane crosses the short cylinder wall twice. Continue
 # both lines onto the shortened torus profiles on either side.
-add_exact_corpus_test(m35 r452 clipped_tire 10 16384 TIMEOUT 120 --ray-tolerance 0.000005 --require-trim-closure)
-add_exact_corpus_test(m35 r463 clipped_tire 13 16384 TIMEOUT 120 --ray-tolerance 0.000005 --require-trim-closure)
+add_exact_corpus_test(m35 r452 clipped_tire 11 16384 TIMEOUT 120 --ray-tolerance 0.000005 --require-trim-closure)
+add_exact_corpus_test(m35 r463 clipped_tire 14 16384 TIMEOUT 120 --ray-tolerance 0.000005 --require-trim-closure)
 
 # An earlier cut removed part of the profile. Intersect the remaining
 # strip obliquely, then exercise a separate case with one full ruling
@@ -3526,14 +4003,24 @@ add_exact_corpus_test(m35 r1070 boundary_ruling 12 65536
   --require-interval -1773.682035,227,904.5,0,-1,0,25.324005,49.940927
 )
 
+# Contact on a common planar mask keeps the exterior patches on each
+# side of the cut. Check the additional seams at intersection precision.
+function(add_havoc_rotor_contact component case_name faces rays)
+  add_exact_corpus_test(havoc ${component} ${case_name} ${faces} ${rays}
+    --ray-tolerance 0.000005 --max-trim-gap 0.0001 --require-trim-closure
+    --check-trim-loops --require-distinct-corners --require-connected-fans
+    ${ARGN}
+  )
+endfunction()
+
 # An oblique section touches the rail at the join of two arcs.
 # Following the original trim loop at the contact preserves the hole.
-add_exact_corpus_test(havoc 3_r.trot1 tangent_rail 22 16384 TIMEOUT 180 --ray-tolerance 0.000005 --require-trim-closure)
+add_havoc_rotor_contact(3_r.trot1 tangent_rail 25 16384 TIMEOUT 180)
 
 # The supporting line must meet the curved trim at one endpoint.
 # Enter through the flat wall and exit on the bore at x = 930.
-add_exact_corpus_test(havoc 1_r.trot1 trim_endpoint 22 16384 TIMEOUT 180
-  --ray-tolerance 0.000005 --require-trim-closure --require-interval 912,-880,3710,9,40,0,41,82)
+add_havoc_rotor_contact(1_r.trot1 trim_endpoint 25 16384 TIMEOUT 180
+  --require-interval 912,-880,3710,9,40,0,41,82)
 
 # A boss tangent to opposite sides divides the base cap into two
 # faces. Check both orders, a subsequent union and a clear rim.
@@ -3568,7 +4055,7 @@ add_exact_corpus_test(havoc 2_r.trot10 shared_bores 57 65536 TIMEOUT 300
   --require-distinct-corners --require-connected-fans)
 # Four sections retrace sampled edges of the same bore. Clipping
 # each sample separately generated hundreds of apparent crossings.
-add_exact_corpus_test(havoc 4_r.trot10 shared_bores 54 65536 TIMEOUT 300
+add_exact_corpus_test(havoc 4_r.trot10 shared_bores 56 65536 TIMEOUT 300
   --ray-tolerance 0.000005 --require-trim-closure --check-trim-loops
   --require-distinct-corners --require-connected-fans)
 
@@ -3586,6 +4073,10 @@ add_exact_corpus_test(m35 r74 shared_rim 12 16384 TIMEOUT 240
 # bore and the short flared cut used to lose the surrounding face.
 add_exact_corpus_test(m35 r481 tilted_bore 5 65536 --ray-tolerance 0.000005 --require-trim-closure)
 add_exact_corpus_test(m35 r1010 tilted_flare 7 65536 --ray-tolerance 0.000005 --require-trim-closure)
+
+# Rotating the circular taper's seam away from the adjoining cylinder
+# previously left the subtraction open at their common rim.
+add_exact_corpus_test(m35 r1007 taper_seam 4 65536 --ray-tolerance 0.000005 --require-trim-closure)
 
 # A coarser section leaves the endpoints of the bend 0.0374 mm apart.
 add_exact_corpus_test(m35 r1008 trim_gap 6 16384 TIMEOUT 90 --ray-tolerance 0.000005 --require-trim-closure)
@@ -3685,25 +4176,35 @@ add_exact_corpus_test(havoc r.wind10 split_seam 54 1048576 TIMEOUT 240 AGGREGATE
 # Join the adjacent polyhedra before cutting the curved body. The rotated
 # blade retains two narrow end strips. Normal rays through those strips
 # confirm the additional boundaries independently of the broad sample.
-add_exact_corpus_test(havoc r.bld8 shared_cutters 13 1048576 TIMEOUT 180 --ray-tolerance 0.000005 --max-trim-gap 0.00005)
+add_exact_corpus_test(havoc r.bld8 shared_cutters 15 1048576 TIMEOUT 180 --ray-tolerance 0.000005 --max-trim-gap 0.00005)
 add_exact_corpus_test(havoc r.bld408 shared_cutters 19 1048576 TIMEOUT 180
   --ray-tolerance 0.000005 --max-trim-gap 0.0002 --check-trim-loops --require-connected-fans
 )
 
-# The planar wall of the second wiper needs a group retry.
-add_exact_corpus_test(havoc 2_r.wipe3 planar_group 47 1048576 TIMEOUT 180
-  --ray-tolerance 0.000005 --require-trim-closure
+# The sphere replaces one disk. Its inner pole just touches the base.
+add_exact_corpus_test(havoc r.wipe3 tangent_cap 34 1048576 TIMEOUT 180
+  --ray-tolerance 0.000005 --max-trim-gap 0.000001
+  --check-trim-loops --require-connected-fans --require-distinct-corners
+  --require-interval 16110,149.996975708,384.9,-1,0,0,8.35424869,15,33.703125,34.203125
 )
-# Resolving the thin sides keeps three small faces and separates two
-# pairs of nearly coplanar faces. Keep this partition when joining the
-# slightly offset ellipsoid and bound the gap at section tolerance.
-add_exact_corpus_test(havoc 3_r.wipe3 rounded_end 42 1048576 TIMEOUT 180
-  --ray-tolerance 0.000005 --max-trim-gap 0.0001
+# The cutters cross the bottom of each wall. The directed rays
+# check the short first interval between the two supporting planes.
+add_exact_corpus_test(havoc 2_r.wipe3 planar_group 47 1048576 TIMEOUT 180
+  --ray-tolerance 0.000005 --max-trim-gap 0.000001
+  --check-trim-loops --require-connected-fans --require-distinct-corners
+  --require-interval 15080,-251,1600,0,0,1,105.84595799,105.84596599,111.30879586,111.91709134
+)
+# The 40 planar faces must survive the unions with two cylinders
+# and the offset ellipsoid, including the short edges at the taper.
+add_exact_corpus_test(havoc 3_r.wipe3 rounded_end 45 1048576 TIMEOUT 180
+  --ray-tolerance 0.000005 --max-trim-gap 0.000001
+  --check-trim-loops --require-connected-fans --require-distinct-corners
+  --require-interval 13800,-251,2216,1,0,-0.7,130.24905830,130.24908509,228.50120105,235.96463659
 )
 
 # Two ellipsoid shells close the sloped ends of a thin extrusion.
 # Both joins must keep the shared rim and the distinct inner edges.
-add_exact_corpus_test(havoc r.t_bum1 oblique_rims 20 1048576 TIMEOUT 360
+add_exact_corpus_test(havoc r.t_bum1 oblique_rims 25 1048576 TIMEOUT 360
   --ray-tolerance 0.000005 --require-trim-closure
 )
 
@@ -3726,11 +4227,29 @@ add_exact_corpus_test(havoc r.bld301 segmented_rim 24 1048576 TIMEOUT 300
   --ray-tolerance 0.000005 --require-trim-closure
 )
 
-# The first two tapered walls must share an accurate section for a
-# later plane cut. One grazing exit at a different seam is unresolved
-# in the dense ray comparison. Keep the aggregate and closure checks.
-add_exact_corpus_test(havoc r.bld401 shallow_section 24 1048576 TIMEOUT 300
+# The two elliptical cutters overlap at their ends by less than
+# 0.001 mm. Sorting by extent leaves their relative order unchanged.
+# Reversing the cuts keeps the thin wall without regularization.
+add_exact_corpus_test(havoc r.sgt2 overlapping_cutters 19 1048576 TIMEOUT 240
+  --ray-tolerance 0.000005 --require-trim-closure
+  --check-trim-loops --require-distinct-corners --require-connected-fans
+)
+
+# A previous union projects part of a curved rim onto a tilted plane.
+# Its wall still meets the next cap. Treating the projection as a gap
+# splits 29 material intervals in the first 65,536 rays. The isolated
+# short_chain inputs above have no inherited rim and retain their gap.
+add_exact_corpus_test(havoc r.bld101 inherited_cap 32 1048576 TIMEOUT 300
+  --ray-tolerance 0.000005 --require-trim-closure
+  --check-trim-loops --require-distinct-corners --require-connected-fans
+)
+
+# The first two tapered walls share a dense section. Keep both sides
+# of the cut through the last union. A separate native tracing miss
+# in the dense ray comparison is covered by the aggregate check.
+add_exact_corpus_test(havoc r.bld401 shallow_section 28 1048576 TIMEOUT 300
   AGGREGATE_RAY_CHECK --ray-tolerance 0.000005 --require-trim-closure
+  --check-trim-loops --require-distinct-corners --require-connected-fans
 )
 
 # A mask diverges from the panel at a shared edge by less than
@@ -3738,7 +4257,7 @@ add_exact_corpus_test(havoc r.bld401 shallow_section 24 1048576 TIMEOUT 300
 # produces a closed shell with missing material intervals.
 # An offset split at the tip can also leave one hit in both models
 # while replacing a 132 mm chord with a fraction of a millimeter.
-add_exact_corpus_test(havoc r.bld108 tapered_gap 19 1048576 TIMEOUT 180
+add_exact_corpus_test(havoc r.bld108 tapered_gap 20 1048576 TIMEOUT 180
   --ray-tolerance 0.000005 --require-trim-closure
   --require-interval 9890.8105980931,-6241.5716989665,3156.5001192249,0.33366124028563,-0.85096699556879,-0.40561724468232,10,141.84888601001
 )
@@ -3758,13 +4277,16 @@ add_exact_corpus_test(havoc r.bld308 planar_insert 32 1048576 TIMEOUT 180
   --ray-tolerance 0.000005 --require-trim-closure --check-trim-loops --require-distinct-corners
 )
 
-# A straight edge still ends at the previous corner after the wall
-# trims agree on the new one. Check the wall close to that corner.
-# On ray 23946 the native B-Rep tracer reports one extra interval.
-# Direct intersections with the trimmed surfaces agree with CSG.
-add_exact_corpus_test(havoc r.armor1 corner_lifts 31 65536 TIMEOUT 120
-  AGGREGATE_RAY_CHECK --ray-tolerance 0.000005 --require-trim-closure
+# Two disjoint edge cycles can share a vertex after the planar cut.
+# Check both the first wall corner and the thin material on each
+# side of the panel. Separating the cycles alone can displace a cut.
+add_exact_corpus_test(havoc r.armor1 corner_lifts 26 1048576 TIMEOUT 180
+  --ray-tolerance 0.000005 --max-trim-gap 0.000005 --check-trim-loops
+  --require-distinct-corners --require-connected-fans
   --require-interval 12696,580.53,1200,0,0,1,110.000474,828.931851
+  --require-interval 14165.039039062,526.00005,1300,0,0,1,10,10.001923145588
+  --require-interval 14165.039039062,-526.00005,1300,0,0,1,10,10.001923145588
+  --require-interval 14165.039039062,525.9,1300,0,0,1,10,10.000489388375
 )
 
 # Applying the same two cuts separately to each term fragments a
@@ -3831,7 +4353,7 @@ add_exact_corpus_test(havoc r.sgt2 broad_cuts 19 262144 TIMEOUT 240 --ray-tolera
 
 # Shallow cuts and their deeper counterparts share side planes.
 # Recutting the thin shell in source order exceeded five minutes.
-add_exact_corpus_test(havoc r.tur1 deeper_cuts 11 262144 TIMEOUT 120 --ray-tolerance 0.000005 --require-trim-closure)
+add_exact_corpus_test(havoc r.tur1 deeper_cuts 10 262144 TIMEOUT 120 --ray-tolerance 0.000005 --require-trim-closure)
 
 # Two other subtractions separate an enclosing cut from a covered
 # one. Evaluating both leaves four extra faces on the wall.
@@ -3854,6 +4376,25 @@ add_exact_corpus_test(havoc r.tail38 tangent_cutters 7 65536 TIMEOUT 90 --ray-to
 # plane. Verify the full union including the closely spaced cap trims.
 add_exact_corpus_test(havoc r.tail40 narrow_ruling 28 262144 TIMEOUT 180 --ray-tolerance 0.000005 --require-trim-closure)
 
+# The last two unions need the same section on both incident faces.
+# Tightening the trim band during splitting loses the common section.
+# Leaving it wide during classification selects a transverse wall.
+add_exact_corpus_test(havoc r.fuse1 shared_wall_sections 358 65536 TIMEOUT 1800
+  --ray-tolerance 0.000005 --require-trim-closure
+  --check-trim-loops --require-connected-fans --require-distinct-corners
+)
+
+# The panel now has a single planar face across the former internal
+# seam. Check the exposed corner and both tapers independently. The
+# last ray crosses a 279 mm taper with a 0.00000674 mm short edge.
+add_exact_corpus_test(havoc r.fuse8 taper_sections 470 65536 TIMEOUT 720
+  --ray-tolerance 0.000005 --require-trim-closure
+  --check-trim-loops --require-connected-fans --require-distinct-corners
+  --require-interval 8960.000239257814,129.9999607238197,2188.979028535578,0,-1,0,0.965717700022,8.71022131819,10,249.999959595,251.289700129,259.034203748
+  --require-interval 8912.1751953125,-105.5649724251123,2171.578065603511,-1,0,0,10,12.7596582951
+  --require-interval 8755.957031250002,71.55989334274533,1992.174475592025,1,0,0,10,10.0000103979
+)
+
 # Parallel oblique caps are separated by 0.0000758 mm.  At the default
 # ray tolerance the lost gap can pass aggregate semantic validation.
 add_exact_corpus_test(havoc r.rot453 oblique_gap 7 65536 --ray-tolerance 0.000005)
@@ -3868,7 +4409,10 @@ add_exact_corpus_test(havoc r.rot253 shallow_overlap 7 65536 --ray-tolerance 0.0
 
 # The trimmed ends meet at distinct corners about 0.001 mm apart.
 # Each union should retain the two small triangular faces at the joint.
-add_exact_corpus_test(havoc lt_r.ecov8 close_corners 18 65536 --ray-tolerance 0.000005 --require-trim-closure)
+add_exact_corpus_test(havoc lt_r.ecov8 close_corners 18 65536
+  --ray-tolerance 0.000005 --require-trim-closure
+  --check-trim-loops --require-distinct-corners --require-connected-fans
+)
 add_exact_corpus_test(havoc rt_r.ecov8 close_corners 18 65536 --ray-tolerance 0.000005 --require-trim-closure)
 
 # The side trim already stops at the shared vertices. The planar arc
@@ -3892,7 +4436,7 @@ endforeach()
 # The shared cutters miss the lower shell. The planar joins leave
 # small triangular faces which must survive the final curved cut.
 add_exact_corpus_test(havoc lt_r.lnch1 shared_tools 63 262144 TIMEOUT 90 --ray-tolerance 0.000005 --require-trim-closure)
-add_exact_corpus_test(havoc lt_r.lnch7 shared_tools 66 262144 TIMEOUT 90 --ray-tolerance 0.000005 --require-trim-closure)
+add_exact_corpus_test(havoc lt_r.lnch7 shared_tools 68 262144 TIMEOUT 90 --ray-tolerance 0.000005 --require-trim-closure)
 foreach(part 1 7)
   add_exact_corpus_test(
     havoc rt_r.lnch${part} shared_tools 57 262144 TIMEOUT 90
@@ -3919,7 +4463,6 @@ add_exact_corpus_test(havoc rt_r.mis51 tangent_knot 12 16384 TIMEOUT 90 --ray-to
 # meridian. Exercise both pole directions and a full spherical end.
 add_exact_corpus_test(havoc lt_r.plite1 half_sphere 6 16384 TIMEOUT 90 --ray-tolerance 0.000005 --require-trim-closure)
 add_exact_corpus_test(havoc rt_r.plite2 half_spheroid 5 16384 TIMEOUT 90 --ray-tolerance 0.000005 --require-trim-closure)
-add_exact_corpus_test(havoc r.wipe3 tangent_cap 35 16384 TIMEOUT 90 --ray-tolerance 0.000005 --require-trim-closure)
 
 # Start inside the gap between the angled end and the annular sector.
 # Fusing these faces gave a closed result with a hit behind the origin.
@@ -4016,14 +4559,23 @@ add_brep_boolean_success_case(
   --require-interval -10,-1.5,-5,1,0,0,5.4999999825,16.5000000175
   --require-interval 1,-10,-5,0,1,0,5.99999998,11.00000002
 )
+# Reduced from r.tail5. The hollow taper ends just short of the
+# outer cap. Its thin end wall must survive the clipping prism.
+set(taper_cap_ray 562,0,3428,0,0,1,3.29164983959,3.2916804276)
+add_brep_boolean_success_case(
+  brep_boolean_tgc_caps_skin brep_boolean_annular_cuts skin.r
+  --rays 65536 --check-trim-loops --require-trim-closure
+  --require-connected-fans --require-distinct-corners --require-material-match
+  --ray-tolerance 0.000005 --require-interval ${taper_cap_ray}
+)
 
 # A cutter joins the opening on a tapered wall to a short notch.
 # Refinement can lower the endpoint gap by doubling back on a plane.
 add_brep_boolean_success_case(
   annular_tapered brep_boolean_annular_cuts tapered.r
   TIMEOUT_SECONDS 180
-  --require-faces 32 --require-material-match --require-trim-closure --check-trim-loops
-  --require-distinct-corners --ray-tolerance 0.000005
+  --require-faces 31 --require-material-match --require-trim-closure --check-trim-loops
+  --require-distinct-corners --ray-tolerance 0.000005 --require-interval ${taper_cap_ray}
 )
 
 # Both walls meet the cutting plane on either side of the existing
@@ -4031,8 +4583,40 @@ add_brep_boolean_success_case(
 add_brep_boolean_success_case(
   annular_opposed brep_boolean_annular_cuts opposed.r
   TIMEOUT_SECONDS 240
-  --require-faces 37 --require-material-match --require-trim-closure --check-trim-loops
-  --require-distinct-corners --ray-tolerance 0.000005
+  --require-faces 36 --require-material-match --require-trim-closure --check-trim-loops
+  --require-distinct-corners --ray-tolerance 0.000005 --require-interval ${taper_cap_ray}
+)
+
+# The inner circular and elliptical rims meet at two poles. A ray
+# through either exposed strip must enter at the common end plane.
+foreach(part step swapped)
+  add_brep_boolean_success_case(
+    annular_${part} brep_boolean_annular_cuts ${part}.r
+    --require-faces 8 --max-trim-gap 0.000001 --check-trim-loops
+    --require-connected-fans --require-distinct-corners --require-material-match
+    --ray-tolerance 0.000005
+    --require-interval 700,198.94,3430,1,0,0,100,182.25583505138
+    --require-interval 700,-198.94,3430,1,0,0,100,182.25583505138
+  )
+endforeach()
+
+# Each strip carries two more cuts when the support is added.
+add_brep_boolean_success_case(
+  annular_leading brep_boolean_annular_cuts leading.r TIMEOUT_SECONDS 120
+  --rays 65536 --check-trim-loops --require-trim-closure --require-connected-fans
+  --require-distinct-corners --require-material-match --ray-tolerance 0.000005
+  --require-interval ${taper_cap_ray}
+)
+unset(taper_cap_ray)
+
+# Two opposed caps overlap at a fitted ruling. The intersection
+# nearest the end is only 0.000032 mm away. Keeping both caps
+# produces a closed solid that loses the next cut through the joint.
+add_brep_boolean_success_case(
+  annular_wall_taper brep_boolean_annular_cuts wall_taper.r TIMEOUT_SECONDS 120
+  --require-faces 23 --rays 65536 --check-trim-loops --require-trim-closure
+  --require-connected-fans --require-distinct-corners --require-material-match
+  --ray-tolerance 0.000005
 )
 
 # The adjoining half cones exchange sides just below the top cap.
@@ -4069,13 +4653,21 @@ add_exact_corpus_test(havoc r.tgear4 shared_bore 65 262144 TIMEOUT 90
 
 # A succession of subtractions leaves a narrow face beside a chain
 # of short connectors. Keeping the entire chain leaves an open edge.
-add_exact_corpus_test(havoc r.wind3 short_connector 47 65536 TIMEOUT 120
+add_exact_corpus_test(havoc r.wind3 short_connector 46 65536 TIMEOUT 120
   --ray-tolerance 0.000005 --max-trim-gap 0.00004
+)
+
+# A straight edge spans two uses of the same input rim. The final
+# union must keep the short transition between shared curved walls
+# and match their interiors even next to a transverse face.
+add_exact_corpus_test(havoc lt_r.pyl1_atch shared_transition 41 65536 TIMEOUT 420
+  --ray-tolerance 0.000005 --require-trim-closure --max-trim-gap 0.0002
+  --check-trim-loops --require-connected-fans --require-distinct-corners
 )
 
 # A curved cut precedes a recessed planar cutter. Intersecting the
 # first split with its parent again loses one side of the thin wall.
-add_exact_corpus_test(havoc rt_r.pyl1_atch recessed_wall 33 65536 TIMEOUT 420
+add_exact_corpus_test(havoc rt_r.pyl1_atch recessed_wall 32 65536 TIMEOUT 420
   --ray-tolerance 0.000005 --require-trim-closure
   --check-trim-loops --require-connected-fans --require-distinct-corners
   --require-interval 11627,-1345,1600,0,0,-1,81.376187123,81.376231203
@@ -4092,10 +4684,13 @@ add_exact_corpus_test(havoc lt_r.pyl1 shared_wall 48 65536 TIMEOUT 420
 )
 
 # Cutting the curved opening before hollowing the planar base can
-# lose a wall. Another shell needs its end clipped before its bore.
-add_exact_corpus_test(havoc rt_r.pyl1 planar_base 51 65536 TIMEOUT 420
+# lose a wall. Sewing the two sides together after clipping leaves
+# two planar loops doubled back on themselves. Preserve the strip
+# and its end cuts. The middle interval is about 0.000031 mm long.
+add_exact_corpus_test(havoc rt_r.pyl1 planar_base 54 65536 TIMEOUT 420
   --ray-tolerance 0.000005 --require-trim-closure
   --check-trim-loops --require-connected-fans --require-distinct-corners
+  --require-interval 11400,-1400,1700,0,0,-1,146.35902924906,146.91316302083,161.48297773915,161.48300830941,266.08843701586,267.11083540098
 )
 
 # The equator and the start of the bore differ by 1/1024 mm.  Keep
@@ -4115,29 +4710,36 @@ add_exact_corpus_test(havoc r.trot28 chained_absorption 21 65536 TIMEOUT 180 --r
 # A contained curved outline left one selected edge at tangency.
 # Probe the opposite side of the same bore, entering at y = -840
 # and exiting at x = 950.
-add_exact_corpus_test(havoc 1_r.trot1 covered_outline 22 65536 TIMEOUT 180
-  --ray-tolerance 0.000005 --require-trim-closure --require-interval 968,-880,3710,-9,40,0,41,82)
+add_havoc_rotor_contact(1_r.trot1 covered_outline 25 65536 TIMEOUT 180
+  --require-interval 968,-880,3710,-9,40,0,41,82)
 
 # The last two pieces share a pair of cutters. On failure attach
 # the wall outside the cuts before joining the rest of the region.
-add_exact_corpus_test(havoc 2_r.trot1 shared_joint 31 65536 TIMEOUT 180
-  --ray-tolerance 0.000005 --require-trim-closure)
+add_havoc_rotor_contact(2_r.trot1 shared_joint 36 65536 TIMEOUT 180)
 
 # A round end bridges two walls. Start inside the 0.00005865 mm
 # gap so filling it would move the entry behind the ray origin.
-add_exact_corpus_test(havoc 4_r.trot1 separated_walls 29 65536 TIMEOUT 300
-  --ray-tolerance 0.000005 --require-trim-closure
+add_havoc_rotor_contact(4_r.trot1 separated_walls 37 65536 TIMEOUT 300
   --require-interval 639.65646,-632,3200,-1,0,0,0.000026,199.83553656)
 
 # A 0.000105 mm section and a connector share vertices. Comparing
-# endpoint distances alone would reverse the wrong curve.
-add_exact_corpus_test(havoc r.rot128 short_connector 26 131072 TIMEOUT 90 --ray-tolerance 0.000005 --require-trim-closure)
+# endpoint distances alone would reverse the wrong curve. Check both
+# material intervals through the small circular segment on the cap.
+add_exact_corpus_test(havoc r.rot128 short_connector 27 131072 TIMEOUT 90
+  --ray-tolerance 0.000005 --require-trim-closure --check-trim-loops --require-distinct-corners --require-connected-fans
+  --require-interval 11484.1136525348,-317.066058328491,2961.75547256367,-0.0348994961675093,-1.75783299027898e-09,-0.999390827037778,1,61.00000559,121.00017574,441.00004285
+)
 
-# Two short cuts across a ruled strip must survive refinement. The
-# final union must retain the triangular tip and its 0.000072 mm
-# side. Resolve the separate cap gap of about 0.000005 mm on both
-# ray paths.
-add_exact_corpus_test(havoc r.rot328 ruled_strip 28 131072 TIMEOUT 90 --ray-tolerance 0.0000005 --require-trim-closure)
+# Keep the 0.000072 mm side on the cylindrical patch. The previous
+# repair added a separate triangle here. Probe the strip at its
+# midpoint and near both ends of the short side. The tighter ray
+# tolerance also resolves the separate cap gap of about 0.000005 mm.
+add_exact_corpus_test(havoc r.rot328 ruled_strip 27 131072 TIMEOUT 90
+  --ray-tolerance 0.0000005 --require-trim-closure --check-trim-loops --require-distinct-corners --require-connected-fans
+  --require-interval 12302.5279371743,3.95103359277817,2968.00472896902,-0.518917125981802,0.689522905974825,-0.505255557612996,10,64.7646853
+  --require-interval 12295.3309382122,14.4572377884489,2980.62929866341,-0.322684539790375,0.402721750600565,-0.856556991316684,10,59.37261294
+  --require-interval 12295.3309845892,14.4572715038165,2980.62929704389,-0.322684539790343,0.40272175060052,-0.856556991316717,10,59.37261294
+)
 
 # Two planar pieces share a bore and a countersink. Cutting them
 # separately leaves unmatched copies of the bore wall. Keep the
@@ -4149,7 +4751,7 @@ add_exact_corpus_test(havoc r.rot40 shared_bores 58 131072 TIMEOUT 180
 
 # The preceding plate is clear of the sleeve. Later pieces overlap
 # and still require surface intersections to retain the joint.
-add_exact_corpus_test(havoc r.rot240 planar_contact 61 131072 TIMEOUT 180
+add_exact_corpus_test(havoc r.rot240 planar_contact 55 131072 TIMEOUT 180
   --ray-tolerance 0.000005 --require-trim-closure
   --require-interval 12799.023,-555,2935,0,1,0,1.274044060,65.443135396
 )
@@ -4175,21 +4777,40 @@ add_exact_corpus_test(havoc r.rot440 shared_wall 53 131072 TIMEOUT 180
   --require-interval 11775,194,2900,0,0,1,40.044493578,95.583215903,225.966059814,260.724928740
 )
 
-# Keep both short sides at the branched junction. With the inset
-# resolved, the two coplanar pieces opposite the cap form one face.
-add_exact_corpus_test(havoc r.bel_arm shared_partitions 42 65536 TIMEOUT 180
+# A polyline and a spline represent the same curved rim on two caps.
+# The common mask leaves the exterior wall in two adjacent faces.
+# Probe the thin return, the clear side and the opposite wall.
+add_havoc_rotor_contact(r.trot58 curved_rim 42 65536 TIMEOUT 240
+  --require-interval 926,-300,3529.68,0,1,0,129.26149011537,129.49590151554
+  --require-interval 928.6,-170,3600,0,0,-1,69.645868870931,69.668661426252,348.7378864047,350.35413112907
+  --require-interval 929,-169.9,3600,0,0,-1,348.90359498016,350.45205688344
+  --require-interval 931.7,-169.42,3600,0,0,-1,68.935424526243,68.941561584398,350.03997739309,351.06408333696)
+
+# Keep the short sides at the branched junction and the narrow
+# returns along the upper plate. Check both plate heights, the far
+# end of the lower strip and an oblique path through the cap joint.
+add_exact_corpus_test(havoc r.bel_arm shared_partitions 44 65536 TIMEOUT 180
   --ray-tolerance 0.000005 --max-trim-gap 0.0001
+  --require-interval 11000,0,-100,0,0,1,99.99995422363,130
+  --require-interval 12000,0,-100,0,0,1,99.99995136261,129.99995136261
+  --require-interval 12339.95,-2000,-0.000038,0,1,0,1414.9815855763,2585.0182060218
+  --require-interval 11820,-900,600,0.23076923076923078,-0.3076923076923077,-0.9230769230769231,36.887552897141,114.15261521301
   --require-connected-fans --check-trim-loops --require-distinct-corners)
 
-# Rejoin the taper after a previous cut shortened the torus.
+# The two coplanar caps must clip the same rim after shortening the
+# torus. Refitting it independently moved the crossing by 0.0066 mm.
 # The B-Rep tracer misses one gap on the inner ring. Both CSG
 # endpoints lie on the torus and inside the retained face trims.
 add_exact_corpus_test(havoc r.rot1 shortened_profile 16 131072 TIMEOUT 240
-  AGGREGATE_RAY_CHECK --ray-tolerance 0.000005 --require-trim-closure --check-trim-loops)
+  AGGREGATE_RAY_CHECK --ray-tolerance 0.000005 --max-trim-gap 0.0001 --check-trim-loops
+  --require-distinct-corners --require-connected-fans)
 
 # One plate cap clears the torus by about 0.000025 mm. The other
 # intersects it twice. Keep the strip between the wall cut and cap.
-add_exact_corpus_test(havoc r.rot4 torus_latitudes 18 131072 TIMEOUT 180 --ray-tolerance 0.000005 --require-trim-closure)
+# Two complete turns of the same taper also overlap near the joint.
+add_exact_corpus_test(havoc r.rot4 torus_latitudes 18 131072 TIMEOUT 180
+  --ray-tolerance 0.000005 --max-trim-gap 0.0001 --check-trim-loops
+  --require-distinct-corners --require-connected-fans)
 
 # A short triangular face needs all three trims at the same corner.
 # Reclipping pairs the section but leaves the corner unmatched.
@@ -4201,10 +4822,15 @@ add_exact_corpus_test(havoc r.rot8 planar_corner 52 131072 TIMEOUT 180 --ray-tol
 add_exact_corpus_test(havoc r.nos1 reflected_strips 25 65536 TIMEOUT 240 --ray-tolerance 0.000005 --require-trim-closure)
 
 # Six unmatched edges form a single cycle in an intermediate union.
-# Recomputing the section recovers the missing face. Subsequent cuts
-# must retain both ends of a 20 mm strip only 0.000095 mm wide.
-add_exact_corpus_test(havoc r.trot36 open_cycle 63 65536 TIMEOUT 300
-  --ray-tolerance 0.000005 --max-trim-gap 0.00002
+# A complete section across a tiny planar patch recovers the missing
+# face. The cylinder seams fix the fitted ends on the caps. Probe both
+# ends of the 20 mm by 0.000095 mm strip and the gap beside it midway along.
+add_exact_corpus_test(havoc r.trot36 open_cycle 61 65536 TIMEOUT 300
+  --ray-tolerance 0.000005 --max-trim-gap 0.000005
+  --check-trim-loops --require-distinct-corners --require-connected-fans
+  --require-interval 1030,-1009.9,3360.04821,-1,0,0,10.393678,103.584293797
+  --require-interval 1030,-990.1,3360.04821,-1,0,0,10.393678,103.584293797
+  --require-interval 1019.60632,-1000,3200,0,0,1,105.225262975,160.048152899,160.048207589,160.048335162
 )
 
 # A planar cutter loses its matching edge on a curved shell far from
@@ -4223,15 +4849,36 @@ add_exact_corpus_test(havoc r.tail1 curved_wall_corners 36 131072 TIMEOUT 180 --
 # the two distinct outer loops at each pole of the dome. The initial
 # shell cut still loses a thin cap and B-Rep rays report extra hits
 # outside the trims. Check aggregate agreement and probe the joint.
-add_exact_corpus_test(havoc r.tail5 hollow_sections 199 1048576 TIMEOUT 600
+add_exact_corpus_test(havoc r.tail5 hollow_sections 197 1048576 TIMEOUT 600
   AGGREGATE_RAY_CHECK --ray-tolerance 0.000005 --require-trim-closure
   --check-trim-loops --require-distinct-corners
   --require-interval 275,13.8,2900,0,0,1,120.141142091,124.200994902,403.249023672,404.311531257,655.688468743,656.750976328
 )
 
+# Fitting the untrimmed section changes which side of a spherical
+# seam reaches the rim. Clip the sampled trace to both faces first.
+add_exact_corpus_test(havoc lt_r.roc2 clipped_section 30 65536 TIMEOUT 180
+  --ray-tolerance 0.000005 --require-trim-closure --check-trim-loops
+  --require-distinct-corners --require-connected-fans)
+
+# Moving the common subtraction outside the two inlet walls changes
+# their trim partitions. Only the full upstream assembly exposes the
+# missing mate when the factored pair is joined back to the support.
+# A later subtraction can double back on one straight edge. The
+# resulting solid passes IsSolid but fails the distinct corner check.
+add_exact_corpus_test(havoc rt_r.irsup1 clipped_walls 137 65536 TIMEOUT 600
+  --ray-tolerance 0.000005 --require-trim-closure --check-trim-loops
+  --require-distinct-corners --require-connected-fans)
+
+# The opposite support exposes cuts on three merged walls. Its
+# approximate fallback closed a loop through the same vertex twice.
+add_exact_corpus_test(havoc lt_r.irsup1 exposed_walls 142 65536 TIMEOUT 600
+  --ray-tolerance 0.000005 --require-trim-closure --check-trim-loops
+  --require-distinct-corners --require-connected-fans)
+
 # Two narrow patches are exact restrictions of their neighbor. The
 # spatial edges cross a rim even though both pairs of UV trims agree.
-add_exact_corpus_test(havoc lt_4_r.mis1 redundant_cuts 99 65536 TIMEOUT 300
+add_exact_corpus_test(havoc lt_4_r.mis1 redundant_cuts 85 65536 TIMEOUT 300
   --ray-tolerance 0.000005 --require-trim-closure)
 
 # Filling a four-edge hole used to project its boundary onto
@@ -4269,7 +4916,7 @@ add_exact_corpus_test(m35 r406 hole_corners 17 65536 --ray-tolerance 0.000005)
 add_exact_corpus_test(m35 r318 cap_intervals 11 65536 --ray-tolerance 0.000005 --require-trim-closure)
 
 # A coarse cut can partition just one side of a shared rim.
-add_exact_corpus_test(m35 r830 rim_partition 8 65536 --ray-tolerance 0.000005 --require-trim-closure)
+add_exact_corpus_test(m35 r830 rim_partition 9 65536 --ray-tolerance 0.000005 --require-trim-closure)
 
 # The second subtraction cuts a notch narrower than the original
 # intersection tolerance through a pipe with a slightly tilted bore.
@@ -4281,8 +4928,14 @@ add_exact_corpus_test(
 # A boundary arc linked to an interior cut can leave the annular
 # end unsplit. The two pipes put their parameter seams on opposite
 # sides of the cut.
-add_exact_corpus_test(m35 r967 pipe_rim 11 262144 TIMEOUT 90 --ray-tolerance 0.000005 --require-trim-closure)
-add_exact_corpus_test(m35 r969 pipe_rim 13 262144 TIMEOUT 90 --ray-tolerance 0.000005 --require-trim-closure)
+add_exact_corpus_test(m35 r967 pipe_rim 11 262144 TIMEOUT 90
+  --ray-tolerance 0.000005 --require-trim-closure --check-trim-loops
+  --require-distinct-corners --require-connected-fans
+)
+add_exact_corpus_test(m35 r969 pipe_rim 11 262144 TIMEOUT 90
+  --ray-tolerance 0.000005 --require-trim-closure --check-trim-loops
+  --require-distinct-corners --require-connected-fans
+)
 
 # The two cylinders meet at the common center of their end caps.
 add_exact_corpus_test(m35 r1029 tangent_caps 12 65536 --ray-tolerance 0.000005 --require-trim-closure)
@@ -4292,7 +4945,20 @@ add_exact_corpus_test(m35 r1029 tangent_caps 12 65536 --ray-tolerance 0.000005 -
 add_exact_corpus_test(m35 r995 curved_wedge 9 262144 --ray-tolerance 0.000005 --require-trim-closure)
 
 # Near-tangent sections of the two end caps follow their circular rims.
-add_exact_corpus_test(m35 r1094 cap_rims 6 65536 --ray-tolerance 0.000005 --require-trim-closure)
+add_exact_corpus_test(m35 r1094 cap_rims 7 65536
+  --ray-tolerance 0.000005 --require-trim-closure --check-trim-loops
+  --require-distinct-corners --require-connected-fans
+  --require-interval 4010.145,240,1356.10591,0,-1,0,2.63700477,2.65527811
+  --require-interval 4010.145,237.35,1357,0,0,-1,0.893997192,225.937988281
+)
+
+# A projected cut at the rim corner left two connectors to the same
+# vertex. The approximate retry lost the first 0.00006345 mm wall.
+add_exact_corpus_test(m35 r1113 projected_rim 5 65536
+  --ray-tolerance 0.000005 --require-trim-closure --check-trim-loops
+  --require-distinct-corners --require-connected-fans
+  --require-interval 3575.7226291173,163.8479798085,1394.1080810697,-0.92653231527365,-0.33241906200729,-0.17616877126168,1,1.000063449,4.247713465,14.170988600
+)
 
 # Cutting twice on a coplanar face generated thousands of near
 # crossings. The last case also has curved cuts before and after.
@@ -4322,8 +4988,11 @@ add_exact_corpus_test(m35 r1111 grazing_rim 6 65536 --ray-tolerance 0.000005 --r
 add_exact_corpus_test(m35 r139 grazing_rim 11 65536 TIMEOUT 90 --ray-tolerance 0.000005 --require-trim-closure)
 
 # A face stitched to itself along its only edge can pass both IsSolid
-# and the ray comparison.  Count faces to catch these extra shells.
-add_exact_corpus_test(m35 r206 collapsed_seam 8 16384)
+# and the ray comparison. Verify the three narrow planar sides and
+# reject folded loops or disconnected fans around their vertices.
+add_exact_corpus_test(m35 r206 collapsed_seam 11 16384
+  --require-trim-closure --check-trim-loops --require-distinct-corners --require-connected-fans
+)
 
 # Recutting the pocket ends after boring lost a thin wall in r698.
 # In r700 the former 24-face result included three planar faces
@@ -4348,7 +5017,22 @@ add_exact_corpus_test(
   m35 r176 cap_step 16 262144 TIMEOUT 60 --ray-tolerance 0.000005 --max-trim-gap 0.000001
   --require-interval 1840,280,777.874977,1,0,0,27.163771312,82.602294922
 )
-add_exact_corpus_test(m35 r496 blind_seam 12 262144 TIMEOUT 90 --ray-tolerance 0.000005 --require-trim-closure)
+
+# Sewing opposite rims to one another hid the cut through the thin
+# end wall. Its caps still gave the right interval on the axial ray.
+add_exact_corpus_test(m35 r496 blind_seam 15 262144 TIMEOUT 90
+  --ray-tolerance 0.000005 --max-trim-gap 0.000001 --check-trim-loops
+  --require-distinct-corners --require-connected-fans
+  --require-interval 2496,143,680,1,0,0,1.073944092,1.073974609,12.148374557,43.398560583,43.4921875,264.305114030
+)
+
+# A sloping cut leaves a separate wedge at the top of the plate.
+add_exact_corpus_test(m35 r639 wedge 11 65536
+  --ray-tolerance 0.000005 --require-trim-closure --check-trim-loops
+  --require-distinct-corners --require-connected-fans
+  --require-interval 4120,0,1727.17,1,0,0,1.40234375,19.671355013,32.389768749,33.15234375
+  --require-interval 4120,0,1726.99,1,0,0,1.40234375,21.473989369
+)
 
 # Two cuts join the outer rim to a hole on a trimmed spherical face.
 add_exact_corpus_test(m35 r415 curved_cycle 59 262144 TIMEOUT 90 --ray-tolerance 0.000005 --require-trim-closure)
@@ -4364,7 +5048,13 @@ add_exact_corpus_test(m35 r647 partial_cylinder 20 16384)
 
 # Flattening the oblique cut into an isocurve loses a material interval
 # on ray 52577 while still passing the aggregate comparison.
-add_exact_corpus_test(m35 r17 oblique_seam 16 65536)
+# Two equally ranked repairs of s17 have different ray planes.
+# Only one keeps the fourth corner within tolerance on every plane.
+add_exact_corpus_test(m35 r17 oblique_seam 15 65536
+  --ray-tolerance 0.000005 --require-trim-closure --check-trim-loops
+  --require-distinct-corners --require-connected-fans
+  --require-interval 4400,0,925,-1,0,0,45.5587518,118.7302053
+)
 add_exact_corpus_test(m35 r28 oblique_seam 15 65536)
 
 # Distinct cuts on the cylinder can lie closer in UV than the numerical
@@ -4490,21 +5180,31 @@ brlcad_add_test(
 )
 set_tests_properties(brep_corpus_bldg391_l1_regularized_semantics PROPERTIES TIMEOUT 30)
 
-# Moving the insert along with the accumulated union changes which side
-# of a thin wall is kept. Check the whole assembly, including later joins.
-brlcad_add_test(
-  NAME brep_corpus_havoc_r.ant13_union_retry
-  COMMAND test_brep_corpus
-    --database ${CMAKE_BINARY_DIR}/share/db/havoc.g
-    --component r.ant13
-    --output ${CMAKE_CURRENT_BINARY_DIR}/brep_corpus_havoc_r.ant13_union_retry.csv
-    --rays 1048576
-    --ray-tolerance 0.000005
-    --timeout-ms 360000
-    --require-semantic-pass
-    --require-trim-closure
-)
-set_tests_properties(brep_corpus_havoc_r.ant13_union_retry PROPERTIES TIMEOUT 375)
+# Include the mast so that later joins check the repaired panel rims.
+# The opposite orientation also exercises folded ends and staggered
+# splits on an interior interval of the same input edge.
+function(add_havoc_antenna_case panel_test antenna)
+  brlcad_add_test(
+    NAME ${panel_test}
+    COMMAND test_brep_corpus
+      --database ${CMAKE_BINARY_DIR}/share/db/havoc.g
+      --component ${antenna}
+      --output ${CMAKE_CURRENT_BINARY_DIR}/${panel_test}.csv
+      --rays 1048576
+      --ray-tolerance 0.000005
+      --timeout-ms 360000
+      --require-semantic-pass
+      --require-fidelity exact
+      --require-material-match
+      --check-trim-loops
+      --require-distinct-corners
+      --require-connected-fans
+      --require-trim-closure
+  )
+  set_tests_properties(${panel_test} PROPERTIES TIMEOUT 375)
+endfunction()
+add_havoc_antenna_case(brep_corpus_havoc_r.ant5_panel r.ant5)
+add_havoc_antenna_case(brep_corpus_havoc_r.ant13_union_retry r.ant13)
 
 # HRT and metaball conversion samples implicit surfaces into closed faceted
 # B-Reps.  Their declared sampling scales loosen only the endpoint-distance
@@ -4619,6 +5319,14 @@ set_tests_properties(brep_boolean_box_cut PROPERTIES TIMEOUT 30)
 brlcad_addexec(test_brep_boolean_shared_edge brep_boolean_shared_edge.cpp "libbrep;libbu" TEST)
 brlcad_add_test(NAME brep_boolean_shared_edge COMMAND test_brep_boolean_shared_edge)
 set_tests_properties(brep_boolean_shared_edge PROPERTIES TIMEOUT 30)
+
+brlcad_addexec(test_brep_boolean_short_ssi brep_boolean_short_ssi.cpp "libbrep;libbu" TEST)
+brlcad_add_test(NAME brep_boolean_short_ssi COMMAND test_brep_boolean_short_ssi)
+set_tests_properties(brep_boolean_short_ssi PROPERTIES TIMEOUT 30)
+
+brlcad_addexec(test_brep_boolean_native_contacts brep_boolean_native_contacts.cpp "libbrep;libbg;libbu" TEST)
+brlcad_add_test(NAME brep_boolean_native_contacts COMMAND test_brep_boolean_native_contacts)
+set_tests_properties(brep_boolean_native_contacts PROPERTIES TIMEOUT 30)
 
 brlcad_addexec(test_brep_boolean_coplanar_overlap brep_boolean_coplanar_overlap.cpp "libbrep;libbu" TEST)
 brlcad_add_test(NAME brep_boolean_coplanar_overlap COMMAND test_brep_boolean_coplanar_overlap)
@@ -5000,6 +5708,15 @@ cmakefiles(
   brep_boolean_shallow_cycle.asc
   brep_boolean_duct.asc
   brep_boolean_curved_crossing.asc
+  brep_boolean_plate_strip.asc
+  brep_boolean_hollow_joint.asc
+  brep_boolean_common_rim.asc
+  brep_boolean_overlap_cuts.asc
+  brep_boolean_retained_corner.asc
+  brep_boolean_rim_knot.asc
+  brep_boolean_tangent_joint.asc
+  brep_boolean_panel_joint.asc
+  brep_boolean_round_elbow.asc
   brep_boolean_straight_return.asc
   brep_boolean_cone_axis.asc
   brep_boolean_conic_strips.asc
@@ -5009,6 +5726,16 @@ cmakefiles(
   brep_boolean_crossing_tail.asc
   brep_boolean_cell_winding.asc
   brep_boolean_coplanar_ownership.asc
+  brep_boolean_trim_carrier.asc
+  brep_boolean_ruled_trim_carrier.asc
+  brep_boolean_transverse_contact.asc
+  brep_boolean_polyline_endpoint.asc
+  brep_boolean_metric_winding.asc
+  brep_boolean_paired_endpoints.asc
+  brep_boolean_shared_trim_cuts.asc
+  brep_boolean_section_corner.asc
+  brep_boolean_native_contacts.asc
+  brep_boolean_coplanar_recut.asc
   brep_boolean_split_sides.asc
   brep_boolean_sleeve.asc
   brep_boolean_interrupted_section.asc
@@ -5092,6 +5819,9 @@ cmakefiles(
   brep_boolean_manifold_provenance.cpp
   brep_boolean_resource_limit.cpp
   brep_boolean_shared_edge.cpp
+  brep_boolean_short_ssi.cpp
+  brep_boolean_native_contacts.cpp
+  brep_boolean_trim_carrier.cpp
   brep_boolean_tolerances.cpp
   brep_boolean_tree_retry.cmake
   brep_boolean_xor.cpp
@@ -5139,6 +5869,7 @@ cmakefiles(
   brep_boolean_parallel_profiles.g
   brep_boolean_precise_crossings.g
   brep_boolean_inherited_rims.g
+  brep_boolean_short_chain.g
   brep_boolean_nested_supports.g
   brep_boolean_nested_spheroids.asc
   plate_mode_samples.g

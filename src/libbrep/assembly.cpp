@@ -674,6 +674,55 @@ join_planar_fold(ON_Brep &brep, const edge_match &match,
 }
 
 
+// Earlier joins can leave three open edges around a narrow triangle.
+// Sewing its sides together would turn the base into a self-edge and
+// remove it before partitioning. Require a shared tip in the current
+// topology. If both ends are unresolved the sides may be independent
+// parts of a longer seam.
+bool
+stitch_collapses_open_triangle(const ON_Brep &brep, const edge_match &match)
+{
+    const auto &first = brep.m_E[match.first], &second = brep.m_E[match.second];
+    const int start = match.reversed ? 1 : 0;
+    const bool shared_start = first.m_vi[0] == second.m_vi[start];
+    const bool shared_end = first.m_vi[1] == second.m_vi[1 - start];
+    if (shared_start == shared_end)
+	return false;
+    const int end = shared_start ? 1 : 0;
+    const int peer = match.reversed ? 1 - end : end;
+    const auto *tip = first.Vertex(1 - end);
+    const auto *a = first.Vertex(end), *b = second.Vertex(peer);
+    if (!tip || !a || !b || a == tip || b == tip)
+	return false;
+
+    // Multiple connectors can bound a lens or a sewn face. Leave
+    // those to the transactional collapse and loop checks.
+    const ON_BrepEdge *base = nullptr;
+    for (int i = 0; i < a->EdgeCount(); ++i) {
+	const auto *edge = brep.Edge(a->m_ei[i]);
+	if (!edge || !edge->TrimCount() ||
+	    (edge->m_vi[0] != b->m_vertex_index && edge->m_vi[1] != b->m_vertex_index))
+	    continue;
+	if (base || edge->TrimCount() != 1)
+	    return false;
+	base = edge;
+    }
+    if (!base)
+	return false;
+
+    // An earlier vertex displacement can separate the ends of two
+    // model curves that already agree. Check the curves themselves.
+    const auto p = end ? first.PointAtEnd() : first.PointAtStart();
+    const auto q = peer ? second.PointAtEnd() : second.PointAtStart();
+    if (p.DistanceTo(q) <= std::max(edge_coordinate_roundoff_floor(first),
+	    edge_coordinate_roundoff_floor(second)))
+	return false;
+    // A short chord can still span a bowed boundary.
+    return !brep_curve_locus_within_ball(*base, base->PointAtStart(), BN_TOL_DIST) ||
+	!brep_curve_locus_within_ball(*base, base->PointAtEnd(), BN_TOL_DIST);
+}
+
+
 bool
 merge_edge_pair(ON_Brep &brep, int first_index, int second_index,
 	bool reversed, enum brep_assembly_error *error)
@@ -1052,7 +1101,11 @@ boolean_curves_match(const ON_Curve &first, const ON_Curve &second,
     if (flattened && (curve_has_separated_point(a, b, tolerance) ||
 	    curve_has_separated_point(b, a, tolerance)))
 	return false;
-    const double approximation = tolerance * CURVE_APPROXIMATION_FRACTION;
+    // Two independently fitted trims can consume nearly the whole
+    // distance budget. Halve the chord error for a known shared rim
+    // so the polygon comparison can resolve the remaining clearance.
+    const double approximation = tolerance * CURVE_APPROXIMATION_FRACTION *
+	(match == BooleanCurveMatch::SharedBoundary ? 0.5 : 1.0);
     double first_gap = 0.0, second_gap = 0.0;
     if (!curve_polygon(a, approximation, first_gap, first_polygon) ||
 	!curve_polygon(b, approximation, second_gap, second_polygon))
@@ -1433,6 +1486,15 @@ stitch_naked_edges(ON_Brep &brep, double tolerance,
 		const ON_BrepTrim *b = right.Trim(0);
 		if (!a || !b || !boolean_opposite_trim_senses(*a, *b, reversed))
 		    continue;
+		// A cut close to the rim can border a thin strip. Only the
+		// opposite side of a closed surface can mate that rim on
+		// the same loop. Leave adjacent returns to fold handling.
+		if (a->m_li == b->m_li &&
+		    (boolean_domain_side(a->m_iso) || boolean_domain_side(b->m_iso)) &&
+		    brep.NextTrim(a->m_trim_index) != b->m_trim_index &&
+		    brep.NextTrim(b->m_trim_index) != a->m_trim_index &&
+		    !opposite_boolean_seam_trims(*a, *b))
+		    continue;
 		if (const auto *base = open_triangle_base(*a, *b)) {
 		    if (base->m_vi[0] != base->m_vi[1])
 			open_bases.push_back(base->m_edge_index);
@@ -1562,6 +1624,8 @@ stitch_naked_edges(ON_Brep &brep, double tolerance,
     // Only then can we identify the ends of a short connector by vertex.
     std::vector<size_t> folds;
     const auto merge = [&](const edge_match &match) {
+	if (preserve_orientation && stitch_collapses_open_triangle(stitched, match))
+	    return true;
 	if (!merge_edge_pair(stitched, match.first, match.second, match.reversed,
 		&report.error))
 	    return false;

@@ -2,6 +2,7 @@ set(
   bg_headers
   aabb_ray.h
   ballpivot.h
+  bezier.h
   chull.h
   clip.h
   defines.h

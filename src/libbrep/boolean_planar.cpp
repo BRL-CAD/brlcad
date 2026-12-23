@@ -334,7 +334,7 @@ boundary_loops(std::vector<Loop> &loops, std::map<int, int> &next,
 // of one source face become distinct trimmed faces on the original plane.
 static bool
 assemble(ON_Brep &out, const Mesh &mesh, const std::vector<Source> &sources,
-    const ON_3dPoint &origin)
+    const ON_3dPoint &origin, double tol)
 {
     if (mesh.numProp != 3 || !mesh.mergeFromVert.empty() ||
 	mesh.faceID.size() != mesh.NumTri() ||
@@ -350,7 +350,9 @@ assemble(ON_Brep &out, const Mesh &mesh, const std::vector<Source> &sources,
 
     // A cut across a diagonal can put two corners closer than
     // OpenNURBS permits for a line. Contract only an actual mesh edge,
-    // never a gap between sheets. Abstain on chains of short edges.
+    // never a gap between sheets. Use the same coordinate-dependent
+    // coincidence test as ON_Line, and bound both endpoints' motion
+    // to the midpoint. Abstain on chains of short edges.
     const auto vertex = [&mesh](size_t tri, int side) {
 	return static_cast<int>(mesh.triVerts[3 * tri + side % 3]);
     };
@@ -358,12 +360,18 @@ assemble(ON_Brep &out, const Mesh &mesh, const std::vector<Source> &sources,
     for (size_t i = 0; i < mesh.NumTri(); ++i) {
 	for (int j = 0; j < 3; ++j) {
 	    const int p = vertex(i, j), q = vertex(i, j + 1);
-	    if (p >= q || points[p].DistanceTo(points[q]) > ON_ZERO_TOLERANCE)
+	    if (p >= q || !ON_PointsAreCoincident(points[p], points[q]))
 		continue;
-	    if (representative[p] >= 0 || representative[q] >= 0)
+	    if (representative[p] >= 0 || representative[q] >= 0 ||
+		points[p].DistanceTo(points[q]) > 2.0 * tol)
 		return false;
 	    representative[p] = representative[q] = p;
 	}
+    }
+    for (size_t i = 0; i < points.size(); ++i) {
+	const int p = representative[i];
+	if (p >= 0 && p != static_cast<int>(i))
+	    points[p] = ON_3dPoint::Midpoint(points[p], points[i]);
     }
     const auto corner = [&](size_t tri, int side) {
 	const int p = vertex(tri, side);
@@ -382,9 +390,9 @@ assemble(ON_Brep &out, const Mesh &mesh, const std::vector<Source> &sources,
 	    seen[i] = true;
 	    continue;
 	}
-	// The two incident triangles disappear. No surviving triangle
-	// may flip or acquire a duplicate oriented edge.
-	if (p != vertex(i, 0) || q != vertex(i, 1) || r != vertex(i, 2)) {
+	// The two incident triangles disappear. Check surviving triangles
+	// at both ends for flips, including those retaining their indices.
+	if (representative[p] >= 0 || representative[q] >= 0 || representative[r] >= 0) {
 	    const auto normal = ON_CrossProduct(points[q] - points[p], points[r] - points[p]);
 	    if (!(normal * sources[mesh.faceID[i]].normal > 0.0))
 		return false;
@@ -500,7 +508,7 @@ brep_boolean_planar(ON_Brep &out, const ON_Brep &a, const ON_Brep &b,
 	return operation != BOOLEAN_UNION;
     Mesh mesh = result.GetMeshGL64();
     frame.Restore(mesh);
-    return assemble(out, mesh, sources, origin);
+    return assemble(out, mesh, sources, origin, tol);
 }
 
 

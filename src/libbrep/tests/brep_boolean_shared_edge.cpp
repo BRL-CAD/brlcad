@@ -20,7 +20,10 @@
 #include "brep.h"
 #include "brep/boolean.h"
 #include "../boolean_section.h"
+#include "../boolean_shell.h"
 #include "../boolean_topology.h"
+#include "../boolean_provenance.h"
+#include "../boolean_endpoint_pair.h"
 
 
 static const double FIRST_MINIMUM = 1.4;
@@ -49,6 +52,35 @@ make_box(
 	ON_3dPoint(minimum_x, maximum_y, maximum_z)
     };
     return ON_BrepBox(corners);
+}
+
+
+static int
+check_trimmed_shells()
+{
+    std::unique_ptr<ON_Brep> outer(make_box(-2, -2, -2, 2, 2, 2));
+    std::unique_ptr<ON_Brep> inner(make_box(-1, -1, -1, 1, 1, 1));
+    std::unique_ptr<ON_Brep> crossing(make_box(-3, -0.5, -0.5, 3, 0.5, 0.5));
+    std::unique_ptr<ON_Brep> touching(make_box(-1, -1, -1, 1, 1, 2));
+    if (!outer || !inner || !crossing || !touching)
+	return 1;
+
+    // Extend the support across both walls without moving its trims.
+    auto *surface = inner->m_S[inner->m_F[0].m_si];
+    const ON_Interval u = surface->Domain(0);
+    if (!surface->Extend(0, ON_Interval(u.Min() - u.Length(), u.Max() + u.Length())))
+	return 1;
+    inner->DestroyRuntimeCache();
+    if (!inner->SetTrimIsoFlags() || !inner->IsValid() || !inner->IsSolid() ||
+	outer->BoundingBox().Includes(surface->BoundingBox(), true) ||
+	!brep_boolean_boundaries_separated(*inner, *outer) ||
+	!brep_boolean_boundaries_separated(*outer, *inner) ||
+	brep_boolean_boundaries_separated(*outer, *crossing) ||
+	brep_boolean_boundaries_separated(*outer, *touching)) {
+	bu_log("Incorrect separation of trimmed, crossing or touching shells\n");
+	return 1;
+    }
+    return 0;
 }
 
 
@@ -160,15 +192,25 @@ check_partition_section(ON_Brep model)
 	const BooleanSourceEdgeUse whole{add(x, y), -1, 0.0, 1.0};
 	BooleanSourceEdgeUse left{add(a, x), -1, fraction, 0.0};
 	BooleanSourceEdgeUse right{add(b, y), -1, 1.0 - fraction, 1.0};
+	const BooleanSourceEdgeUse from_a{add(y, a), -1, 1.0, fraction};
+	const BooleanSourceEdgeUse to_b{add(x, b), -1, 0.0, 1.0 - fraction};
 	BooleanSourceEdgeUse middle;
 	const auto found = [&]() {
 	    return boolean_partition_section(model, whole, left, right, middle);
 	};
-	if (found())
+	const auto remainder = [&](const BooleanSourceEdgeUse &full, const BooleanSourceEdgeUse &part) {
+	    return boolean_partition_remainder(model, full, part, ON_ZERO_TOLERANCE, middle);
+	};
+	if (found() || remainder(from_a, right) || remainder(to_b, left))
 	    return false;
 	model.DeleteTrim(*model.m_E[i].Trim(0), false);
-	if (!found() || middle.m_edge_index != i ||
-	    !EQUAL(middle.m_source_start, fraction) || !EQUAL(middle.m_source_end, 1.0 - fraction))
+	const auto expected = [&]() {
+	    return middle.m_edge_index == i && EQUAL(middle.m_source_start, fraction) &&
+		EQUAL(middle.m_source_end, 1.0 - fraction);
+	};
+	if (!found() || !expected() || !remainder(from_a, right) || !expected() ||
+	    !remainder(to_b, left) || !expected() || remainder(whole, left) ||
+	    remainder(whole, right) || remainder(left, to_b))
 	    return false;
 	std::swap(left.m_edge_index, right.m_edge_index);
 	if (!found() || middle.m_edge_index != i ||
@@ -406,11 +448,11 @@ has_mated_edge(const ON_Brep &brep, const ON_3dPoint &a, const ON_3dPoint &b,
 }
 
 
-// The top triangle uses a trim shorter than the intersection
-// tolerance. Its shared model edge is longer than that tolerance.
-// A notch midway up the prism must preserve all three sides.
+// The two lifts of a shared edge straddle the collapse tolerance.
+// A triangle would cease to be a polygon if one edge disappeared.
+// A rectangle can lose a side and still look like a valid loop.
 static int
-check_short_triangular_end()
+check_short_prism_end(bool triangular)
 {
     const double width = 20.0, height = 10.0;
     const double side = 0.0002, trim_length = 0.00008;
@@ -418,11 +460,12 @@ check_short_triangular_end()
 	ON_3dPoint(0, 0, 0), ON_3dPoint(width, 0, 0), ON_3dPoint(0, side, 0),
 	ON_3dPoint(0, 0, height), ON_3dPoint(width, 0, height), ON_3dPoint(0, side, height)
     };
-    std::unique_ptr<ON_Brep> prism(ON_BrepWedge(corners));
+    std::unique_ptr<ON_Brep> prism(triangular ? ON_BrepWedge(corners) :
+	make_box(0, 0, 0, width, side, height));
     std::unique_ptr<ON_Brep> cutter(make_box(-1, -2, 3, 4, 2, 6));
     if (!prism || !cutter)
 	return 1;
-    ON_BrepFace &top = prism->m_F[4];
+    ON_BrepFace &top = *prism->m_F.Last();
     ON_Xform shorten = ON_Xform::IdentityTransformation;
     shorten[1][1] = trim_length / side;
     if (!prism->m_S[top.m_si]->Transform(shorten))
@@ -440,8 +483,9 @@ check_short_triangular_end()
 	    !result.IsValid() || !result.IsSolid() || !result.IsValidTolerancesAndFlags() ||
 	    boolean_maximum_trim_gap(result) > side)
 	    return 1;
-	if (!has_mated_edge(result, corners[3], corners[5])) {
-	    bu_log("Lost the short edge of a triangular end.\n");
+	if (!has_mated_edge(result, corners[3], corners[5]) ||
+	    (!triangular && !has_mated_edge(result, corners[4], ON_3dPoint(width, side, height)))) {
+	    bu_log("Lost a shared edge on the %s end.\n", triangular ? "triangular" : "rectangular");
 	    return 1;
 	}
     }
@@ -1651,6 +1695,42 @@ check_section_joint()
 
 
 static int
+check_section_return()
+{
+    const ON_3dPoint tip(10.0, 0.0, 0.0);
+    const ON_3dPoint joint(9.96, 0.0, 0.0);
+    ON_LineCurve section(ON_3dPoint::Origin, tip);
+    const ON_LineCurve mate(ON_3dPoint::Origin, joint);
+    const ON_LineCurve back(tip, joint);
+    // The source parameter is neither a length nor a unit fraction.
+    if (!section.SetDomain(11.0, 16.0))
+	return 1;
+    const double cut = section.Domain().ParameterAt(joint.x / tip.x);
+    const ON_Interval kept(section.Domain().Min(), cut);
+    const ON_Interval tail(section.Domain().Max(), cut);
+    if (!boolean_matches_section_span(section, kept, mate, INTERSECTION_TOL) ||
+	!boolean_matches_section_span(section, tail, back, INTERSECTION_TOL) ||
+	boolean_matches_section_span(section, section.Domain(), mate, INTERSECTION_TOL) ||
+	boolean_matches_section_span(section, ON_Interval(cut, tail[0]), back, INTERSECTION_TOL)) {
+	bu_log("Incorrect interval or direction for a returning section.\n");
+	return 1;
+    }
+
+    // A control point four tolerances away places the midpoint of
+    // this quadratic two tolerances off the otherwise identical return.
+    ON_NurbsCurve lens(3, false, 3, 3);
+    if (!lens.MakeClampedUniformKnotVector() || !lens.SetCV(0, tip) ||
+	!lens.SetCV(1, ON_3dPoint((tip.x + joint.x) / 2.0, 4.0 * INTERSECTION_TOL, 0.0)) ||
+	!lens.SetCV(2, joint) || !lens.IsValid() ||
+	boolean_matches_section_span(section, tail, lens, INTERSECTION_TOL)) {
+	bu_log("A bowed return must preserve the material between its endpoints.\n");
+	return 1;
+    }
+    return 0;
+}
+
+
+static int
 check_section_partition()
 {
     // The two faces traverse a line in opposite directions.  One has a
@@ -1774,24 +1854,39 @@ check_resolved_partition_vertex()
 		bu_log("A sewn vertex was accepted as an exact partition witness\n");
 		return 1;
 	    }
+	    const auto cut = boolean_common_trim_endpoint(trim, last, precision);
+	    if (!cut.IsValid() || cut.DistanceTo(point) > ON_ZERO_TOLERANCE) {
+		bu_log("The two incident edges lost their common endpoint\n");
+		return 1;
+	    }
 	    vertex.SetPoint(point);
 	    vertex.m_tolerance = 0.0;
 
-	    ON_Curve *model = box->m_C3[edge.m_c3i];
-	    const bool model_end = last != trim.m_bRev3d;
-	    if (!(model_end ? model->SetEndPoint(point + displacement)
-	                    : model->SetStartPoint(point + displacement))
-	        || boolean_resolved_trim_vertex(trim, last, precision)) {
-		bu_log("A displaced model endpoint authorized a partition\n");
+	    const int next = last ? box->NextTrim(trim.m_trim_index) : box->PrevTrim(trim.m_trim_index);
+	    if (next < 0)
 		return 1;
+	    const ON_BrepTrim *incident[] = {&trim, &box->m_T[next]};
+	    for (const ON_BrepTrim *side_trim : incident) {
+		const auto *side_edge = side_trim->Edge();
+		const bool model_end = side_edge->m_vi[1] == vertex.m_vertex_index;
+		ON_Curve *model = box->m_C3[side_edge->m_c3i];
+		const auto move_end = [&](const ON_3dPoint &target) {
+		    return model_end ? model->SetEndPoint(target) : model->SetStartPoint(target);
+		};
+		if (!move_end(point + displacement) ||
+		    boolean_common_trim_endpoint(trim, last, precision).IsValid() ||
+		    (side_trim == &trim && boolean_resolved_trim_vertex(trim, last, precision))) {
+		    bu_log("A displaced model endpoint authorized a partition\n");
+		    return 1;
+		}
+		if (!move_end(point) || !boolean_resolved_trim_vertex(trim, last, precision))
+		    return 1;
 	    }
-	    if (!(model_end ? model->SetEndPoint(point) : model->SetStartPoint(point))
-	        || !boolean_resolved_trim_vertex(trim, last, precision))
-		return 1;
 
 	    ON_Surface *surface = box->m_S[trim.Face()->m_si];
-	    if (!surface->Translate(displacement)
-	        || boolean_resolved_trim_vertex(trim, last, precision)) {
+	    if (!surface->Translate(displacement) ||
+		boolean_common_trim_endpoint(trim, last, precision).IsValid() ||
+		boolean_resolved_trim_vertex(trim, last, precision)) {
 		bu_log("A displaced trim lift authorized a partition\n");
 		return 1;
 	    }
@@ -2297,14 +2392,14 @@ check_bezier_lift()
 	if (!trim.SetCV(i, ON_4dPoint(w * (2.0 * f - 1.0), w * (2.0 + f*f), 0, w)))
 	    return 1;
     }
-    const auto matches = [&](const std::unique_ptr<ON_NurbsCurve> &model) {
-	if (!model || model->Domain() != trim.Domain() || model->SpanCount() != trim.SpanCount())
+    const auto matches = [&](const ON_Curve &parameter, int spans, const std::unique_ptr<ON_NurbsCurve> &model) {
+	if (!model || model->Domain() != parameter.Domain() || model->SpanCount() != spans)
 	    return false;
 	// Compare more than twice the degree, including both knots.
 	const int steps = 2 * model->Degree() * model->SpanCount();
 	for (int i = 0; i <= steps; ++i) {
-	    const double t = trim.Domain().ParameterAt(static_cast<double>(i) / steps);
-	    const ON_3dPoint uv = trim.PointAt(t);
+	    const double t = parameter.Domain().ParameterAt(static_cast<double>(i) / steps);
+	    const ON_3dPoint uv = parameter.PointAt(t);
 	    if (wall.PointAt(uv.x, uv.y).DistanceTo(model->PointAt(t)) > ON_ZERO_TOLERANCE) {
 		bu_log("Bezier lift lost the trim parameter at %g\n", t);
 		return false;
@@ -2315,7 +2410,7 @@ check_bezier_lift()
     for (int direction = 0; direction < 2; ++direction) {
 	if (direction && (!trim.Reverse() || !wall.Transpose() || !trim.SwapCoordinates(0, 1)))
 	    return 1;
-	if (!matches(boolean_bezier_lift(wall, trim)))
+	if (!matches(trim, trim.SpanCount(), boolean_bezier_lift(wall, trim)))
 	    return 1;
     }
     // The reversed trim crosses a patch boundary. Only a matching
@@ -2326,9 +2421,25 @@ check_bezier_lift()
 	boolean_piecewise_trim_lift(wall, trim, controls) ||
 	!trim.InsertKnot(split, trim.Degree()) || boolean_bezier_lift(wall, trim) ||
 	boolean_piecewise_trim_lift(wall, trim, controls - 1) ||
-	!matches(boolean_piecewise_trim_lift(wall, trim, controls)))
+	!matches(trim, trim.SpanCount(), boolean_piecewise_trim_lift(wall, trim, controls)))
     {
 	bu_log("Piecewise trim lift did not respect the patch boundary or control budget.\n");
+	return 1;
+    }
+
+    // A diagonal line crosses knots in both directions. Include a
+    // short first span, as on a clipped rim next to a quadrant.
+    if (!wall.InsertKnot(0, 2.5, 1))
+	return 1;
+    const double start = trim.PointAt(split).y - ON_ZERO_TOLERANCE;
+    ON_LineCurve line(ON_2dPoint(3.0, start), ON_2dPoint(2.0, 1.0));
+    const int spans = 3;
+    const int budget = 1 + spans * (wall.Degree(0) + wall.Degree(1));
+    if (!line.SetDomain(4.0, 9.0) || boolean_piecewise_trim_lift(wall, line, budget - 1) ||
+	!matches(line, spans, boolean_piecewise_trim_lift(wall, line, budget)) ||
+	!line.Reverse() || !matches(line, spans, boolean_piecewise_trim_lift(wall, line, budget)))
+    {
+	bu_log("Linear trim lift lost a patch crossing or exceeded its control budget.\n");
 	return 1;
     }
     return 0;
@@ -2453,6 +2564,43 @@ check_fragmented_rim()
 	    return 1;
 	}
     }
+    return 0;
+}
+
+
+static int
+check_fragmented_arc()
+{
+    // Two rims share part of a quadrant. Reversed directions and a
+    // new knot domain on the shorter arc must not affect the match.
+    ON_NurbsCurve model;
+    const double radius = 4.0;
+    if (!ON_Circle(ON_3dPoint::Origin, radius).GetNurbForm(model) ||
+	!model.SetDomain(0.0, 4.0) || !model.Trim(ON_Interval(0.0, 1.0)))
+	return 1;
+    ON_NurbsCurve rim(model);
+    if (!rim.Trim(ON_Interval(0.25, 0.75)) || !rim.Reverse() || !rim.SetDomain(2.0, 3.0))
+	return 1;
+    ON_NurbsCurve arc;
+    const double limit = boolean_coordinate_roundoff_tolerance(model.BoundingBox());
+    std::vector<ON_Interval> cuts = {ON_Interval(0.3, 0.4), ON_Interval(0.6, 0.7)};
+    if (!boolean_rim_candidate(model, rim, cuts, arc) ||
+	!boolean_rim_contains_arc(model, arc, limit) || !boolean_rim_contains_arc(rim, arc, limit))
+	return 1;
+
+    // An interior displacement within the fitting tolerance can bound
+    // a real strip, even when both endpoints are identical.
+    ON_4dPoint p;
+    if (!arc.GetCV(1, p))
+	return 1;
+    p.z += p.w * INTERSECTION_TOL / 2.0;
+    if (!arc.SetCV(1, p) || boolean_rim_contains_arc(rim, arc, limit))
+	return 1;
+
+    cuts.emplace_back(0.75, 0.875);
+    if (!boolean_rim_candidate(model, rim, cuts, arc) ||
+	boolean_rim_contains_arc(rim, arc, limit))
+	return 1;
     return 0;
 }
 
@@ -2795,6 +2943,96 @@ check_retraced_trim()
 
 
 static int
+check_isolated_planar_slit(double chart_scale, double separation, bool lens)
+{
+    const double offset = 10000.0, width = 10.0;
+    std::unique_ptr<ON_Brep> box(make_box(offset, 0.0, 0.0, offset + width, width, width));
+    if (!box || !box->IsValid() || !box->IsSolid())
+	return 1;
+    const int edges = box->m_E.Count(), vertices = box->m_V.Count(), trims = box->m_T.Count();
+    auto &face = box->m_F[0];
+    auto &loop = *face.OuterLoop();
+    ON_Surface *surface = box->m_S[face.m_si];
+    ON_Xform scale(ON_Xform::IdentityTransformation);
+    scale[0][0] = chart_scale;
+    scale[1][1] = chart_scale;
+    for (int axis : {0, 1}) {
+	const ON_Interval domain = surface->Domain(axis);
+	if (!surface->SetDomain(axis, chart_scale * domain.Min(), chart_scale * domain.Max()))
+	    return 1;
+    }
+    for (int i = 0; i < loop.TrimCount(); ++i)
+	if (!box->m_C2[loop.Trim(i)->m_c2i]->Transform(scale))
+	    return 1;
+
+    const int base = loop.Trim(0)->m_vi[0];
+    const ON_2dPoint start(loop.Trim(0)->PointAtStart());
+    const ON_2dPoint tip(surface->Domain(0).Mid(), surface->Domain(1).Mid());
+    const ON_3dPoint model_tip = surface->PointAt(tip.x, tip.y);
+    auto &vertex = box->NewVertex(model_tip, 0.0);
+    const int model = box->AddEdgeCurve(new ON_LineCurve(box->m_V[base].Point(), model_tip));
+    auto &edge = box->NewEdge(box->m_V[base], vertex, model, nullptr, 0.0);
+    const int index = edge.m_edge_index;
+    const double roundoff = boolean_coordinate_roundoff_tolerance(edge.BoundingBox());
+    AffinePlanarSurface plane;
+    if (!affine_planar_surface_mapping(surface, plane, roundoff))
+	return 1;
+    const double direction = surface->Domain(0).NormalizedParameterAt(start.x) < 0.5 ? 1.0 : -1.0;
+    const double delta = direction * separation * roundoff *
+	plane.m_u_domain.Length() / plane.m_u_direction.Length();
+    const ON_2dPoint returned(start.x + delta, start.y);
+    const int out = box->AddTrimCurve(new ON_LineCurve(start, tip));
+    box->NewTrim(edge, false, loop, out);
+    std::unique_ptr<ON_Curve> back;
+    if (lens) {
+	std::unique_ptr<ON_NurbsCurve> arc(new ON_NurbsCurve(2, false, 3, 3));
+	const ON_2dPoint middle = 0.5 * (start + tip);
+	if (!arc->MakeClampedUniformKnotVector(1.0) || !arc->SetCV(0, ON_3dPoint(tip)) ||
+	    !arc->SetCV(1, ON_3dPoint(middle.x + surface->Domain(0).Length() / 8.0, middle.y, 0.0)) ||
+	    !arc->SetCV(2, ON_3dPoint(returned)))
+	    return 1;
+	back = std::move(arc);
+    } else {
+	back.reset(new ON_LineCurve(tip, returned));
+    }
+    const int return_curve = box->AddTrimCurve(back.release());
+    box->NewTrim(edge, true, loop, return_curve);
+
+    const auto original = box->DataCRC(0);
+    const bool expected = separation < 1.0 && !lens;
+    const bool removed = boolean_remove_isolated_planar_slit(*box, index);
+    if (removed != expected || (!removed && box->DataCRC(0) != original)) {
+	bu_log("Incorrect planar slit decision: chart %.17g, separation %.17g, lens %d\n",
+	    chart_scale, separation, lens);
+	return 1;
+    }
+    if (!removed)
+	return 0;
+    box->SetTrimBoundingBoxes(false);
+    return !box->SetTrimIsoFlags() || !box->SetTrimTypeFlags(false) ||
+	!box->IsValid() || !box->IsSolid() || box->m_E.Count() != edges ||
+	box->m_V.Count() != vertices || box->m_T.Count() != trims ||
+	boolean_maximum_trim_gap(*box) > roundoff;
+}
+
+
+static int
+check_periodic_slit_control()
+{
+    ON_NurbsSurface wall;
+    const ON_Cylinder cylinder(ON_Circle(ON_xy_plane, 10.0), 20.0);
+    ON_Brep brep;
+    if (!cylinder.GetNurbForm(wall) || !brep.NewFace(wall) || !brep.IsValid())
+	return 1;
+    const auto original = brep.DataCRC(0);
+    for (int i = 0; i < brep.m_E.Count(); ++i)
+	if (boolean_remove_isolated_planar_slit(brep, i))
+	    return 1;
+    return brep.DataCRC(0) != original;
+}
+
+
+static int
 check_adjusted_trim_end()
 {
     ON_PlaneSurface plane(ON_xy_plane);
@@ -3063,6 +3301,164 @@ check_collapsed_contact()
 }
 
 
+// A copied solid must retain its source geometry after the operand is
+// gone. Raising a measured tolerance must not change that geometry or
+// make a newly displaced model edge satisfy its original fit.
+static int
+check_boundary_source_record()
+{
+    std::unique_ptr<ON_Brep> input(make_box(0, 0, 0, 4, 4, 4));
+    if (!input)
+	return 1;
+    ON_BrepEdge &edge = input->m_E[0];
+    const int ti = edge.Trim(0)->m_trim_index;
+    const int mate = edge.Trim(1)->m_trim_index;
+    const ON_Interval native_model(11.0, 17.0), native_trace(23.0, 29.0);
+    if (!edge.SetDomain(native_model[0], native_model[1]) ||
+	!input->m_T[ti].SetDomain(native_trace[0], native_trace[1]))
+	return 1;
+    auto scope = std::make_shared<BooleanTopologyKeys>();
+    brep_boolean_track(*input, scope);
+    const auto first = brep_boolean_trim_origin(input->m_T[ti]);
+    const auto second = brep_boolean_trim_origin(input->m_T[mate]);
+    if (!first.boundary || first.boundary != second.boundary ||
+	first.boundary_side == second.boundary_side ||
+	first.boundary->model->Domain() != native_model ||
+	first.boundary->traces[first.boundary_side]->Domain() != native_trace ||
+	first.trace_span != native_trace ||
+	!brep_boolean_boundary_contract(*input, "source record control"))
+	return 1;
+    ON_Brep copy(*input);
+    input.reset();
+    const auto copied = brep_boolean_trim_origin(copy.m_T[ti]);
+    if (copied.boundary != first.boundary ||
+	!brep_boolean_boundary_contract(copy, "copied source record control"))
+	return 1;
+    ON_Brep placed(copy);
+    ON_Xform frame(ON_Xform::IdentityTransformation);
+    frame[0][0] = frame[1][1] = frame[2][2] = 2.0;
+    frame[0][3] = 7.0;
+    if (!placed.Transform(frame))
+	return 1;
+    const auto transformed = brep_boolean_trim_origin(placed.m_T[ti]);
+    if (!transformed.boundary || transformed.boundary == copied.boundary ||
+	transformed.boundary->model != copied.boundary->model ||
+	transformed.boundary->to_world.Compare(frame) != 0 ||
+	copied.boundary->to_world.Compare(ON_Xform::IdentityTransformation) != 0 ||
+	!EQUAL(boolean_boundary_frame_scale(transformed.boundary->to_world), 2.0) ||
+	!brep_boolean_boundary_contract(placed, "transformed source record control"))
+	return 1;
+    const ON_3dPoint original = copied.boundary->model->PointAt(native_model.Mid());
+    const double displacement = 4.0 * copied.boundary->fit[copied.boundary_side];
+    if (!copy.m_C3[copy.m_E[0].m_c3i]->Translate(ON_3dVector(0.0, 0.0, displacement)))
+	return 1;
+    copy.m_E[0].m_tolerance = BN_TOL_DIST;
+    if (!ZERO(original.DistanceTo(copied.boundary->model->PointAt(native_model.Mid()))) ||
+	brep_boolean_boundary_contract(copy, "displaced source record control"))
+	return 1;
+    return 0;
+}
+
+// A trimmed native interval and a shifted UV chart must identify the same
+// construction root after manual copying, trimming and reversal. A nearby
+// independent root must never substitute for a missing named boundary.
+static int
+check_boundary_junction_record()
+{
+    const ON_Interval native(23.0, 29.0);
+    ON_LineCurve reference(ON_2dPoint(0.0, 0.0), ON_2dPoint(4.0, 0.0));
+    ON_LineCurve section(ON_2dPoint(1.0, 0.0), ON_2dPoint(1.0, 2.0));
+    if (!reference.SetDomain(native[0], native[1]) || !section.SetDomain(11.0, 17.0))
+	return 1;
+    auto root = std::make_shared<BooleanBoundaryJunction>();
+    root->point = ON_3dPoint(1.0, 0.0, 0.0);
+    root->precision = ON_ZERO_TOLERANCE;
+    auto rim = std::make_shared<BooleanBoundarySource>();
+    rim->traces[0].reset(reference.DuplicateCurve());
+    rim->surfaces[0].reset(new ON_PlaneSurface(ON_xy_plane));
+    const double native_hit = native.ParameterAt(0.25);
+    rim->junctions.push_back({root, {{ON_UNSET_VALUE, native_hit, ON_UNSET_VALUE}}});
+    auto cut = std::make_shared<BooleanBoundarySource>();
+    cut->traces[0].reset(section.DuplicateCurve());
+    cut->surfaces = rim->surfaces;
+    cut->junctions.push_back({root, {{ON_UNSET_VALUE, section.Domain().Min(), ON_UNSET_VALUE}}});
+    BooleanSectionData::Set(reference, -1, ON_Interval(0.0, 1.0), nullptr, rim, 0);
+    BooleanSectionData::Set(section, 0, ON_Interval(0.0, 1.0), nullptr, cut, 0);
+    ON_Xform chart(ON_Xform::IdentityTransformation);
+    chart[0][0] = 2.0;
+    chart[1][1] = 3.0;
+    chart[0][3] = 5.0;
+    chart[1][3] = -7.0;
+    if (!reference.Transform(chart) || !section.Transform(chart))
+	return 1;
+    ON_NurbsCurve replacement;
+    if (reference.GetNurbForm(replacement) != 1)
+	return 1;
+    BooleanSectionData::Clear(replacement);
+    BooleanSectionData::Copy(reference, replacement);
+    const auto *data = BooleanSectionData::Get(replacement);
+    if (!data || data->m_userdata_xform.Compare(chart) != 0)
+	return 1;
+    ON_SimpleArray<ON_Curve *> boundary;
+    boundary.Append(&replacement);
+    BooleanBoundaryEndpointHit hit;
+    if (brep_boolean_boundary_endpoint(section, section.Domain().Min(), boundary,
+	ON_ZERO_TOLERANCE, hit) != BooleanBoundaryEndpointMatch::Matched ||
+	!EQUAL(hit.m_boundary_parameter, native_hit))
+	return 1;
+    const ON_Interval kept(native.ParameterAt(0.125), native.ParameterAt(0.5));
+    if (!replacement.Trim(kept))
+	return 1;
+    BooleanSectionData::Set(replacement, -1, native.NormalizedParameterAt(kept),
+	nullptr, rim, 0, chart);
+    if (!replacement.Reverse())
+	return 1;
+    BooleanSectionData::ReverseSpan(replacement);
+    data = BooleanSectionData::Get(replacement);
+    if (!data || data->Junction(replacement, -native_hit) != root ||
+	brep_boolean_boundary_endpoint(section, section.Domain().Min(), boundary,
+	    ON_ZERO_TOLERANCE, hit) != BooleanBoundaryEndpointMatch::Matched ||
+	!EQUAL(hit.m_boundary_parameter, -native_hit))
+	return 1;
+
+    ON_LineCurve tangent(ON_2dPoint(1.0, 0.0), ON_2dPoint(3.0, 0.0));
+    if (!tangent.SetDomain(section.Domain().Min(), section.Domain().Max()) ||
+	!tangent.Transform(chart))
+	return 1;
+    BooleanSectionData::Set(tangent, 0, ON_Interval(0.0, 1.0), nullptr, cut, 0, chart);
+    if (boolean_find_exact_boundary_endpoint_hit(&tangent, tangent.Domain().Min(),
+	boundary, ON_ZERO_TOLERANCE, hit) ||
+	!boolean_find_exact_boundary_endpoint_hit(&tangent, tangent.Domain().Min(),
+	    boundary, ON_ZERO_TOLERANCE, hit, true))
+	return 1;
+
+    auto ambiguous = std::make_shared<BooleanBoundarySource>(*cut);
+    auto competing = std::make_shared<BooleanBoundaryJunction>(*root);
+    ambiguous->junctions.push_back({competing, ambiguous->junctions.front().parameters});
+    BooleanSectionData::Set(section, 0, ON_Interval(0.0, 1.0), nullptr, ambiguous, 0, chart);
+    if (brep_boolean_boundary_endpoint(section, section.Domain().Min(), boundary,
+	ON_ZERO_TOLERANCE, hit) != BooleanBoundaryEndpointMatch::Missing)
+	return 1;
+    BooleanSectionData::Set(section, 0, ON_Interval(0.0, 1.0), nullptr, cut, 0, chart);
+
+    auto other = std::make_shared<BooleanBoundarySource>(*rim);
+    auto unrelated = std::make_shared<BooleanBoundaryJunction>(*root);
+    other->junctions[0].junction = unrelated;
+    BooleanSectionData::Set(replacement, -1, data->span, nullptr, other, 0, chart);
+    if (brep_boolean_boundary_endpoint(section, section.Domain().Min(), boundary,
+	ON_ZERO_TOLERANCE, hit) != BooleanBoundaryEndpointMatch::Missing)
+	return 1;
+    // The construction name does not authorize moving the geometry.
+    BooleanSectionData::Set(replacement, -1, native.NormalizedParameterAt(kept),
+	nullptr, rim, 0, chart);
+    BooleanSectionData::ReverseSpan(replacement);
+    if (!replacement.Translate(ON_3dVector(0.0, 1.0, 0.0)))
+	return 1;
+    return brep_boolean_boundary_endpoint(section, section.Domain().Min(), boundary,
+	ON_ZERO_TOLERANCE, hit) == BooleanBoundaryEndpointMatch::Missing ? 0 : 1;
+}
+
+
 int
 main(int, char *argv[])
 {
@@ -3078,8 +3474,10 @@ main(int, char *argv[])
 	    ++failures;
 	}
     }
+    failures += check_trimmed_shells();
     failures += check_unchanged_short_edges();
-    failures += check_short_triangular_end();
+    for (bool triangular : {false, true})
+	failures += check_short_prism_end(triangular);
     failures += check_coplanar_wedge();
     // Exercise sides below both the ordinary and refined section tolerances.
     failures += check_tapered_notch(0.00005);
@@ -3103,6 +3501,7 @@ main(int, char *argv[])
     failures += check_section_overlap_end();
     failures += check_rim_hit();
     failures += check_section_joint();
+    failures += check_section_return();
     failures += check_section_partition();
     failures += check_cap_chart();
     failures += check_bezier_lift();
@@ -3119,15 +3518,25 @@ main(int, char *argv[])
     failures += check_revolution_bounds();
     failures += check_rim_remainder();
     failures += check_fragmented_rim();
+    failures += check_fragmented_arc();
     failures += check_polygonal_rim();
     failures += check_divided_rim();
     failures += check_boundary_chain();
     failures += check_touching_boundaries();
+    failures += check_boundary_source_record();
+    failures += check_boundary_junction_record();
     failures += check_trim_history();
     failures += check_displaced_trim_ends(BN_TOL_DIST);
     failures += check_displaced_trim_ends(INTERSECTION_TOL);
     failures += check_partition_corner();
     failures += check_retraced_trim();
+    for (double chart_scale : {1.0, 1.0e-6}) {
+	for (double separation : {0.25, 4.0}) {
+	    for (bool lens : {false, true})
+		failures += check_isolated_planar_slit(chart_scale, separation, lens);
+	}
+    }
+    failures += check_periodic_slit_control();
     failures += check_adjusted_trim_end();
     failures += check_lifted_trim_samples();
     failures += check_trim_projection();

@@ -192,6 +192,35 @@ boolean_controls_on_side(const ON_NurbsCurve &curve, const ON_3dPoint &origin,
 }
 
 
+// When a corner approaches a straight trim, the two incident sections
+// can both trigger a proximity hit. Positive rational weights keep each
+// section inside its control hull, including between consecutive knots.
+inline bool
+boolean_corner_off_line(const ON_Curve &rim, const ON_Curve &incoming,
+    const ON_Curve &outgoing, double tolerance)
+{
+    if (rim.Degree() != 1 || rim.SpanCount() != 1)
+	return false;
+    const auto a = rim.PointAtStart(), b = rim.PointAtEnd();
+    ON_3dVector normal(a.y - b.y, b.x - a.x, 0.0);
+    if (!normal.Unitize())
+	return false;
+    const double scale = std::max({1.0, a.MaximumCoordinate(), b.MaximumCoordinate()});
+    const double clearance = boolean_uv_roundoff(scale, tolerance);
+    if (!(clearance > 0.0))
+	return false;
+    if ((incoming.PointAtEnd() - a) * normal < 0.0)
+	normal.Reverse();
+    for (const auto *cut : {&incoming, &outgoing}) {
+	ON_NurbsCurve curve;
+	if (cut->GetNurbForm(curve) <= 0 || !curve.IsValid() ||
+	    !boolean_controls_on_side(curve, a, normal, clearance))
+	    return false;
+    }
+    return true;
+}
+
+
 // A straight side of a coplanar contact can separate two parts of
 // an existing face. If every other side follows its boundary, reuse
 // that run instead of intersecting independent fits of the same rim.
@@ -326,13 +355,161 @@ boolean_section_parameters_close(const ON_Curve &curve, const ON_Surface *surfac
 }
 
 
+// Linear curve classes impose a minimum length that can hide a resolved
+// model feature in a compressed UV chart. Their exact NURBS forms retain
+// every span, native parameter, and source-boundary annotation.
+inline ON_NurbsCurve *
+boolean_linear_nurbs_form(const ON_Curve &curve)
+{
+    if (!ON_LineCurve::Cast(&curve) && !ON_PolylineCurve::Cast(&curve))
+	return nullptr;
+    std::unique_ptr<ON_NurbsCurve> equivalent(new ON_NurbsCurve);
+    if (curve.GetNurbForm(*equivalent) != 1 || !equivalent->IsValid() ||
+	equivalent->Domain() != curve.Domain())
+	return nullptr;
+    equivalent->CopyUserData(curve);
+    return equivalent.release();
+}
+
+
+// Moving a polyline end can put its final span below the UV coincidence
+// floor without making the physical boundary degenerate.
+inline bool
+boolean_set_trim_endpoint(ON_Curve *&curve, const ON_3dPoint &point, bool start)
+{
+    if (!curve || !point.IsValid() ||
+	!(start ? curve->SetStartPoint(point) : curve->SetEndPoint(point)))
+	return false;
+    if (curve->IsValid())
+	return true;
+    if (!ON_PolylineCurve::Cast(curve))
+	return false;
+    std::unique_ptr<ON_NurbsCurve> equivalent(boolean_linear_nurbs_form(*curve));
+    if (!equivalent)
+	return false;
+    delete curve;
+    curve = equivalent.release();
+    return true;
+}
+
+
+// LineCurve's minimum UV length need not resolve a physical feature on
+// a large surface. Its degree-one NURBS form retains the same native
+// interval and locus without imposing that representation's length floor.
+inline ON_Curve *
+boolean_trim_line_as_nurbs(const ON_Curve &curve, const ON_Interval &span)
+{
+    if (!ON_LineCurve::Cast(&curve) || !span.IsIncreasing() || !curve.Domain().Includes(span))
+	return nullptr;
+    std::unique_ptr<ON_NurbsCurve> line(boolean_linear_nurbs_form(curve));
+    if (!line || !line->Trim(span) || !line->IsValid() ||
+	line->Domain() != span || ZERO(line->PointAtStart().DistanceTo(line->PointAtEnd())))
+	return nullptr;
+    return line.release();
+}
+
+
 inline ON_Curve *
 boolean_trim_exact_domain(const ON_Curve &curve, const ON_Interval &span)
 {
     std::unique_ptr<ON_Curve> cut(curve.DuplicateCurve());
-    if (!cut || !cut->Trim(span) || !cut->IsValid() || cut->Domain() != span)
-	return nullptr;
-    return cut.release();
+    if (cut && cut->Trim(span) && cut->IsValid() && cut->Domain() == span)
+	return cut.release();
+    return boolean_trim_line_as_nurbs(curve, span);
+}
+
+
+// A tangent hit can divide the short return between two long cuts.
+// Split may reject one part and snap the other back to the joint.
+// Use the same native parameter on both sides, even when the shorter
+// polyline would have adjacent points below its coincidence limit.
+inline ON_Curve *
+boolean_linked_polyline_interval(const ON_PolylineCurve &path, const ON_Interval &span)
+{
+    if (!span.IsIncreasing() || !path.Domain().Includes(span))
+	throw InvalidInterval("Invalid linked polyline interval.\n");
+
+    // Trim can return the requested domain with a snapped endpoint.
+    // Copy the interior samples directly and evaluate just the two ends.
+    const double *knots = path.m_t.Array();
+    const double *end = knots + path.m_t.Count();
+    const double *first = std::upper_bound(knots, end, span.Min());
+    const double *last = std::lower_bound(first, end, span.Max());
+    std::unique_ptr<ON_PolylineCurve> part(new ON_PolylineCurve);
+    part->m_pline.Append(path.PointAt(span.Min()));
+    part->m_t.Append(span.Min());
+    if (last > first) {
+	part->m_pline.Append(int(last - first), path.m_pline.Array() + (first - knots));
+	part->m_t.Append(int(last - first), first);
+    }
+    part->m_pline.Append(path.PointAt(span.Max()));
+    part->m_t.Append(span.Max());
+    if (!part->ChangeDimension(path.Dimension()))
+	throw InvalidInterval("Unable to set the linked polyline dimension.\n");
+    part->CopyUserData(path);
+    if (part->IsValid())
+	return part.release();
+    if (ON_Curve *linear = boolean_linear_nurbs_form(*part))
+	return linear;
+    throw InvalidInterval("Unable to retain a linked polyline interval.\n");
+}
+
+
+// Split may reject a hit close to a knot or silently move it to the
+// knot. A small parameter interval can still separate distinct model
+// edges. Replace both sides together, preserving the other endpoints.
+inline bool
+boolean_recover_trim_split(const ON_Curve &rim, const ON_Interval &span,
+    double t, const ON_3dPoint &hit, double tolerance, ON_Curve *&first, ON_Curve *&last)
+{
+    const auto *path = ON_PolylineCurve::Cast(&rim);
+    if (!last || !hit.IsValid() || rim.Dimension() != 2 || (!path && !ON_NurbsCurve::Cast(&rim)) ||
+	!span.Includes(t, true) || !rim.Domain().Includes(span) ||
+	rim.PointAt(t).DistanceTo(hit) > tolerance)
+	return false;
+
+    const auto part = [&](const ON_Interval &range) -> ON_Curve * {
+	if (path) {
+	    try {
+		return boolean_linked_polyline_interval(*path, range);
+	    } catch (const InvalidInterval &) {
+		return nullptr;
+	    }
+	}
+	return boolean_trim_exact_domain(rim, range);
+    };
+    std::unique_ptr<ON_Curve> a(part(ON_Interval(span.Min(), t)));
+    std::unique_ptr<ON_Curve> b(part(ON_Interval(t, span.Max())));
+    const ON_Curve *start = first ? first : last;
+    if (!a || !b || a->PointAtEnd().DistanceTo(hit) > tolerance ||
+	b->PointAtStart().DistanceTo(hit) > tolerance ||
+	a->PointAtStart().DistanceTo(start->PointAtStart()) > tolerance ||
+	b->PointAtEnd().DistanceTo(last->PointAtEnd()) > tolerance)
+	return false;
+
+    delete first;
+    delete last;
+    first = a.release();
+    last = b.release();
+    return true;
+}
+
+
+// Check a directed part of the original carrier. In particular, the
+// return at the tip of a section must follow the entire discarded
+// interval. Matching its two endpoints would also accept a bowed lens.
+inline bool
+boolean_matches_section_span(const ON_Curve &section, ON_Interval span,
+    const ON_Curve &other, double tolerance)
+{
+    const bool reverse = span.IsDecreasing();
+    span.MakeIncreasing();
+    if (!span.IsIncreasing() || !section.Domain().Includes(span))
+	return false;
+    std::unique_ptr<ON_Curve> piece(boolean_trim_exact_domain(section, span));
+    bool backwards = false;
+    return piece && (!reverse || piece->Reverse()) &&
+	brep_curves_coincident(*piece, other, tolerance, &backwards) && !backwards;
 }
 
 
@@ -367,6 +544,30 @@ boolean_same_rim_hit(const ON_Curve &rim, double a, double b,
     }
     std::unique_ptr<ON_Curve> arc(boolean_trim_exact_domain(rim, span));
     return arc && brep_curve_locus_within_ball(*arc, hit, tolerance);
+}
+
+
+// Mapping a cut back from a polycurve can leave one floating-point
+// step between the hit and the native joint. Keep the joint only if
+// the entire intervening trace agrees with the boundary hit as well.
+inline ON_Interval
+boolean_linked_polyline_span(const ON_PolylineCurve &path, ON_Interval span,
+    const ON_3dPoint *hits, double tolerance)
+{
+    const ON_Interval domain = path.Domain();
+    if (!span.IsIncreasing() || !domain.Includes(span))
+	return span;
+    for (int end : {0, 1}) {
+	const double native = domain[end];
+	const double gap = std::fabs(span[end] - native);
+	const double step = std::fabs(std::nextafter(native, domain[1 - end]) - native);
+	if (!(gap > 0.0 && gap <= step) || !hits[end].IsValid())
+	    continue;
+	const double scale = std::max(1.0, hits[end].MaximumCoordinate());
+	if (boolean_same_rim_hit(path, native, span[end], hits[end], boolean_uv_roundoff(scale, tolerance)))
+	    span[end] = native;
+    }
+    return span;
 }
 
 
@@ -442,6 +643,29 @@ boolean_resolved_interval(const ON_Curve *curve, const ON_Interval &part,
 }
 
 
+// Distinct arrangement nodes bound an exact native interval. Split may
+// snap to an end knot even when it reports a usable curve. Retain the
+// requested domain before the graph decides whether to collapse nodes.
+inline ON_Curve *
+boolean_native_graph_interval(const ON_Curve *curve, const ON_Interval &span)
+{
+    const bool native = ON_NurbsCurve::Cast(curve) || ON_LineCurve::Cast(curve);
+    std::unique_ptr<ON_Curve> part;
+    try {
+	part.reset(boolean_section_interval(curve, span.Min(), span.Max()));
+	if (!native || (part && part->Domain() == span))
+	    return part.release();
+    } catch (const InvalidInterval &) {
+	if (!native || !span.IsIncreasing() || !curve->Domain().Includes(span))
+	    throw;
+    }
+    part.reset(boolean_trim_exact_domain(*curve, span));
+    if (part)
+	return part.release();
+    throw InvalidInterval("Unable to retain the native graph interval.\n");
+}
+
+
 // Both sides of a split must agree on the hit. When a short end
 // resolves on the surface, snapping the complementary piece back
 // to the end knot can reopen an otherwise closed loop.
@@ -480,13 +704,10 @@ boolean_arrangement_interval(const ON_Curve *curve, const ON_Interval &span,
 	// LineCurve trimming rejects spans below its minimum line length.
 	// Keep the same locus and parameter as a degree-one spline so the
 	// graph can retain the connection or explicitly collapse its nodes.
-	if (!ON_LineCurve::Cast(curve) || !span.IsIncreasing() || !domain.Includes(span))
+	ON_Curve *line = boolean_trim_line_as_nurbs(*curve, span);
+	if (!line)
 	    throw;
-	std::unique_ptr<ON_NurbsCurve> line(new ON_NurbsCurve());
-	if (curve->GetNurbForm(*line) != 1 || !line->Trim(span) || !line->IsValid() ||
-	    line->Domain() != span || ZERO(line->PointAtStart().DistanceTo(line->PointAtEnd())))
-	    throw;
-	return line.release();
+	return line;
     }
 }
 
@@ -645,6 +866,46 @@ boolean_planar_boundary_span(const ON_Surface &surface, const ON_Curve &section,
 }
 
 
+// A straight trim can cross several rational patches. Split at the
+// native knots so each piece can be composed without fitting. Keep
+// each crossed coordinate exactly on its knot, even when the crossing
+// is very close to an endpoint or shared by two knot lines.
+inline bool
+boolean_split_linear_trim(const ON_NurbsSurface &surface, ON_NurbsCurve &uv, size_t max_spans)
+{
+    const ON_Line line(uv.PointAtStart(), uv.PointAtEnd());
+    const ON_Interval domain = uv.Domain();
+    std::map<double, ON_3dPoint> points = {{0.0, line.from}, {1.0, line.to}};
+    for (int dir : {0, 1}) {
+	const ON_Interval axis(line.from[dir], line.to[dir]);
+	for (int i = surface.Degree(dir); i < surface.CVCount(dir) - 1; ++i) {
+	    const double knot = surface.Knot(dir, i);
+	    if (!axis.Includes(knot, true))
+		continue;
+	    const double fraction = axis.NormalizedParameterAt(knot);
+	    if (!(fraction > 0.0 && fraction < 1.0))
+		return false;
+	    auto it = points.emplace(fraction, line.PointAt(fraction)).first;
+	    it->second[dir] = knot;
+	    if (points.size() - 1 > max_spans)
+		return false;
+	}
+    }
+
+    if (points.size() == 2)
+	return true;
+    if (!uv.Create(2, false, 2, static_cast<int>(points.size())))
+	return false;
+    int index = 0;
+    for (const auto &point : points) {
+	if (!uv.SetCV(index, point.second) || !uv.SetKnot(index, domain.ParameterAt(point.first)))
+	    return false;
+	++index;
+    }
+    return uv.IsValid();
+}
+
+
 // A trim knot may also be a patch boundary. Select a candidate patch
 // at the span midpoint, then let boolean_bezier_lift verify containment
 // of the whole control polygon. Never extrapolate across a surface knot.
@@ -656,9 +917,15 @@ boolean_piecewise_trim_lift(const ON_Surface &surface, const ON_Curve &trim,
     ON_NurbsCurve uv;
     if (!s || trim.GetNurbForm(uv) != 1 || !uv.IsValid() || uv.Dimension() != 2)
 	return nullptr;
-    const int spans = uv.SpanCount();
     const int degree_sum = s->Degree(0) + s->Degree(1);
-    if (spans < 1 || degree_sum < 2 || uv.Degree() > (control_budget - 1) / spans / degree_sum)
+    if (uv.Degree() < 1 || degree_sum < 2 || control_budget <= degree_sum)
+	return nullptr;
+    const int max_spans = (control_budget - 1) / degree_sum / uv.Degree();
+    if (uv.Degree() == 1 && uv.SpanCount() == 1 && !uv.IsRational() &&
+	!boolean_split_linear_trim(*s, uv, max_spans))
+	return nullptr;
+    const int spans = uv.SpanCount();
+    if (spans < 1 || spans > max_spans)
 	return nullptr;
 
     std::unique_ptr<ON_NurbsCurve> model;
@@ -764,6 +1031,79 @@ boolean_retraced_trim(const ON_Surface &surface, const ON_Curve &first,
 }
 
 
+// Two adjacent uses of an isolated edge cannot bound material on an
+// affine plane when their complete straight lifts retrace to coordinate
+// roundoff. Keep resolved wedges, curved lenses and periodic seams.
+inline bool
+boolean_remove_isolated_planar_slit(ON_Brep &brep, int index)
+{
+    if (index < 0 || index >= brep.m_E.Count())
+	return false;
+    const ON_BrepEdge &edge = brep.m_E[index];
+    if (edge.m_edge_index < 0 || edge.TrimCount() != 2 || edge.IsClosed())
+	return false;
+    const ON_BrepTrim *first = edge.Trim(0), *back = edge.Trim(1);
+    if (!first || !back || first->m_li < 0 || !first->Loop() ||
+	first->m_li != back->m_li)
+	return false;
+    if (brep.NextTrim(first->m_trim_index) != back->m_trim_index)
+	std::swap(first, back);
+    if (brep.NextTrim(first->m_trim_index) != back->m_trim_index ||
+	first->m_bRev3d == back->m_bRev3d || first->m_vi[0] != back->m_vi[1] ||
+	first->m_vi[1] != back->m_vi[0] || first->m_vi[0] == first->m_vi[1] ||
+	!first->Vertex(1) || first->Vertex(1)->EdgeCount() != 1)
+	return false;
+    // Leave at least three sides of the planar polygon.
+    if (first->Loop()->TrimCount() < 5)
+	return false;
+
+    const int before = brep.PrevTrim(first->m_trim_index);
+    const int after = brep.NextTrim(back->m_trim_index);
+    if (before < 0 || after < 0 || before == after)
+	return false;
+    const ON_BrepTrim *neighbors[] = {first, back, &brep.m_T[before], &brep.m_T[after]};
+    for (const auto *trim : neighbors) {
+	ON_NurbsCurve curve;
+	if (trim->Degree() != 1 || trim->SpanCount() != 1 || trim->GetNurbForm(curve) != 1 ||
+	    curve.Dimension() != 2 || !curve.IsValid())
+	    return false;
+	for (int i = 0; i < curve.CVCount(); ++i)
+	    if (!(curve.Weight(i) > 0.0))
+		return false;
+    }
+
+    const double roundoff = boolean_coordinate_roundoff_tolerance(edge.BoundingBox());
+    AffinePlanarSurface plane;
+    if (!affine_planar_surface_mapping(first->SurfaceOf(), plane, roundoff))
+	return false;
+    const auto point = [&](const ON_3dPoint &uv) { return plane.PointAt(ON_2dPoint(uv)); };
+    const ON_3dPoint start = point(first->PointAtStart()), tip = point(first->PointAtEnd());
+    const ON_3dPoint previous = point(brep.m_T[before].PointAtEnd());
+    const ON_3dPoint next = point(brep.m_T[after].PointAtStart());
+    if (!start.IsValid() || !tip.IsValid() || !previous.IsValid() || !next.IsValid() ||
+	!(start.DistanceTo(tip) > 2.0 * roundoff) ||
+	start.DistanceTo(point(back->PointAtEnd())) > roundoff ||
+	tip.DistanceTo(point(back->PointAtStart())) > roundoff ||
+	previous.DistanceTo(next) > roundoff)
+	return false;
+
+    // MatchTrimEnds changes only the adjacent endpoint controls. Positive
+    // weights bound the whole adjustment by the model-space corner shift.
+    ON_Brep trial(brep);
+    trial.DeleteTrim(trial.m_T[first->m_trim_index], true);
+    trial.DeleteTrim(trial.m_T[back->m_trim_index], true);
+    if (!trial.MatchTrimEnds(trial.m_T[before], trial.m_T[after]) ||
+	!trial.m_C2[trial.m_T[before].m_c2i]->IsValid() ||
+	!trial.m_C2[trial.m_T[after].m_c2i]->IsValid() ||
+	point(trial.m_T[before].PointAtEnd()).DistanceTo(previous) > roundoff ||
+	point(trial.m_T[after].PointAtStart()).DistanceTo(next) > roundoff ||
+	!trial.Compact())
+	return false;
+    brep = trial;
+    return true;
+}
+
+
 // The two parameterizations need not agree. Anchor the overlap at
 // the shared end of the lifted rim, then check the complete return
 // before using the projected parameter to shorten the source trim.
@@ -827,6 +1167,22 @@ boolean_rim_candidate(const ON_Curve &model, const ON_Curve &edge,
 }
 
 
+// The model section can cover only part of a longer edge. Project
+// its ends onto that edge to propose the matching restriction. Require
+// agreement of the full rational curves at coordinate precision.
+inline bool
+boolean_rim_contains_arc(const ON_Curve &edge, const ON_NurbsCurve &arc, double limit)
+{
+    ON_NurbsCurve piece;
+    if (edge.Degree() != arc.Degree() || !boolean_rim_candidate(edge, arc, {}, piece))
+	return false;
+    if (arc.PointAtStart().DistanceTo(piece.PointAtStart()) > limit && !piece.Reverse())
+	return false;
+    return piece.SetDomain(arc.Domain().Min(), arc.Domain().Max()) &&
+	coincident_nurbs_interval(arc, piece, limit);
+}
+
+
 // A polygonal section can run along both sides of a narrow
 // face within the comparison tolerance. Identify a single edge
 // before considering what surface lies on its other side.
@@ -860,23 +1216,18 @@ boolean_polygonal_rim(const ON_BrepLoop &loop, const ON_Curve &model,
 }
 
 
-// A previous cut can divide a shared rim. Locate both ends on the
-// outer loop, then compare the complete path through the edge that
-// generated the fragmented events. A nearby vertex alone cannot
-// establish that the intervening spans follow the intersection.
-template <typename Accept>
+// Both ends must identify unique vertices before choosing a path
+// around the rim. A nearby second vertex makes that choice ambiguous.
 inline bool
-boolean_divided_rim(const ON_BrepLoop &loop, int anchor, const ON_Curve &model,
-    double tolerance, double roundoff, Accept accept)
+boolean_rim_vertices(const ON_BrepLoop &loop, const ON_Curve &model,
+    double tolerance, int &first, int &last)
 {
-    const int count = loop.TrimCount();
     const ON_3dPoint ends[] = {model.PointAtStart(), model.PointAtEnd()};
-    if (anchor < 0 || anchor >= count || model.Degree() != 1 ||
-	ends[0].DistanceTo(ends[1]) <= 2.0 * tolerance)
+    if (ends[0].DistanceTo(ends[1]) <= 2.0 * tolerance)
 	return false;
 
-    int first = -1, last = -1;
-    for (int i = 0; i < count; ++i) {
+    first = last = -1;
+    for (int i = 0; i < loop.TrimCount(); ++i) {
 	const ON_BrepTrim *trim = loop.Trim(i);
 	const ON_BrepVertex *vertex = trim ? trim->Vertex(0) : nullptr;
 	if (!vertex)
@@ -890,7 +1241,21 @@ boolean_divided_rim(const ON_BrepLoop &loop, int anchor, const ON_Curve &model,
 	    index = i;
 	}
     }
-    if (first < 0 || last < 0 || first == last)
+    return first >= 0 && last >= 0 && first != last;
+}
+
+
+// A previous cut can divide a shared rim. Compare the complete path
+// through the edge that generated the fragmented events.
+template <typename Accept>
+inline bool
+boolean_divided_rim(const ON_BrepLoop &loop, int anchor, const ON_Curve &model,
+    double tolerance, double roundoff, Accept accept)
+{
+    const int count = loop.TrimCount();
+    int first, last;
+    if (anchor < 0 || anchor >= count || model.Degree() != 1 ||
+	!boolean_rim_vertices(loop, model, tolerance, first, last))
 	return false;
 
     // Either orientation of the intersection is possible. Follow
@@ -1146,28 +1511,26 @@ struct BooleanSourceEdgeUse {
 
     double Low() const { return std::min(m_source_start, m_source_end); }
     double High() const { return std::max(m_source_start, m_source_end); }
+    int LowVertex(const ON_Brep &brep) const
+    {
+	return brep.m_E[m_edge_index].m_vi[m_source_start > m_source_end];
+    }
+    int HighVertex(const ON_Brep &brep) const
+    {
+	return brep.m_E[m_edge_index].m_vi[m_source_start < m_source_end];
+    }
 };
 
 
-// A new section can replace the middle of an operand edge on one
-// side. Only infer its interval from the two surviving ends if their
-// inner vertices identify one unambiguous section. The caller must
-// still verify the entire lifted partition against the opposite use.
-inline bool
-boolean_partition_section(const ON_Brep &brep, const BooleanSourceEdgeUse &whole,
-    const BooleanSourceEdgeUse &left, const BooleanSourceEdgeUse &right,
-    BooleanSourceEdgeUse &middle)
+// Only infer an interval when its two vertices identify a unique
+// new section. The caller must still verify the entire lifted
+// partition against the opposite use of the operand edge.
+inline const ON_BrepEdge *
+boolean_unique_section(const ON_Brep &brep, int start, int end)
 {
-    if (fabs(whole.Low() - left.Low()) > BOOLEAN_SPAN_ROUNDOFF ||
-	fabs(whole.High() - right.High()) > BOOLEAN_SPAN_ROUNDOFF ||
-	left.High() + BOOLEAN_SPAN_ROUNDOFF >= right.Low())
-	return false;
-
-    const int start = brep.m_E[left.m_edge_index].m_vi[left.m_source_end > left.m_source_start];
-    const int end = brep.m_E[right.m_edge_index].m_vi[right.m_source_end < right.m_source_start];
     const auto *vertex = brep.Vertex(start);
     if (start == end || !vertex || !brep.Vertex(end))
-	return false;
+	return nullptr;
 
     const ON_BrepEdge *section = nullptr;
     for (int i = 0; i < vertex->m_ei.Count(); ++i) {
@@ -1175,19 +1538,62 @@ boolean_partition_section(const ON_Brep &brep, const BooleanSourceEdgeUse &whole
 	if (!edge || edge->TrimCount() != 1 || edge->m_vi[edge->m_vi[0] == start] != end)
 	    continue;
 	if (section)
-	    return false;
+	    return nullptr;
 	section = edge;
     }
     if (!section)
-	return false;
+	return nullptr;
     const auto origin = brep_boolean_trim_origin(*section->Trim(0));
-    if (!origin.section || origin.input_edge || origin.trace_only)
+    return origin.section && !origin.input_edge && !origin.trace_only ? section : nullptr;
+}
+
+
+inline bool
+boolean_section_between(const ON_Brep &brep, int start, int end,
+    double low, double high, BooleanSourceEdgeUse &piece)
+{
+    if (!(low + BOOLEAN_SPAN_ROUNDOFF < high))
+	return false;
+    const auto *section = boolean_unique_section(brep, start, end);
+    if (!section)
 	return false;
 
-    middle = {section->m_edge_index, section->m_ti[0], left.High(), right.Low()};
+    piece = {section->m_edge_index, section->m_ti[0], low, high};
     if (section->m_vi[0] != start)
-	std::swap(middle.m_source_start, middle.m_source_end);
+	std::swap(piece.m_source_start, piece.m_source_end);
     return true;
+}
+
+
+inline bool
+boolean_partition_section(const ON_Brep &brep, const BooleanSourceEdgeUse &whole,
+    const BooleanSourceEdgeUse &left, const BooleanSourceEdgeUse &right,
+    BooleanSourceEdgeUse &middle)
+{
+    return fabs(whole.Low() - left.Low()) <= BOOLEAN_SPAN_ROUNDOFF &&
+	fabs(whole.High() - right.High()) <= BOOLEAN_SPAN_ROUNDOFF &&
+	boolean_section_between(brep, left.HighVertex(brep), right.LowVertex(brep),
+	    left.High(), right.Low(), middle);
+}
+
+
+// A cut reaching an end leaves just one retained interval. Require
+// agreement at the uncut end before using the other two vertices.
+inline bool
+boolean_partition_remainder(const ON_Brep &brep, const BooleanSourceEdgeUse &whole,
+    const BooleanSourceEdgeUse &part, double tolerance, BooleanSourceEdgeUse &remainder)
+{
+    const auto same_end = [&](int a, int b) {
+	return a == b || brep.m_V[a].Point().DistanceTo(brep.m_V[b].Point()) <= tolerance;
+    };
+    if (fabs(whole.Low() - part.Low()) <= BOOLEAN_SPAN_ROUNDOFF)
+	return same_end(whole.LowVertex(brep), part.LowVertex(brep)) &&
+	    boolean_section_between(brep, part.HighVertex(brep), whole.HighVertex(brep),
+		part.High(), whole.High(), remainder);
+    return fabs(whole.High() - part.High()) <= BOOLEAN_SPAN_ROUNDOFF &&
+	same_end(whole.HighVertex(brep), part.HighVertex(brep)) &&
+	boolean_section_between(brep, whole.LowVertex(brep), part.LowVertex(brep),
+	    whole.Low(), part.Low(), remainder);
 }
 
 

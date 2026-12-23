@@ -92,6 +92,9 @@ struct BooleanCircularCap {
 
 bool boolean_circular_cap(const ON_BrepFace &face, BooleanCircularCap &cap, double tol);
 
+bool brep_boolean_divide_rim(ON_Brep &out, int index, int joint, int arcs[2], double tol);
+bool brep_boolean_join_offset_rims(ON_Brep &out);
+
 bool brep_boolean_join_caps(ON_Brep &out, const ON_Brep &a,
     const ON_Brep &b, double tol, double radial_tol, double &gap_limit);
 

@@ -3238,9 +3238,10 @@ template <typename BuildPair>
 static int
 join_shared_wall(ON_Brep &result, const ON_Brep *left, const ON_Brep *right,
     const std::string &path, const bn_tol *tol, BooleanConversionState &state,
-    bool contact, bool check_neighbor_caps, UnionSplit &previous, UnionSplit *split, BuildPair build_pair)
+    bool contact, bool check_neighbor_caps, UnionSplit &previous, UnionSplit *split,
+    bool factored, BuildPair build_pair)
 {
-    BooleanConversionState trial(state);
+    const BooleanConversionState before_join(state);
     const int original = evaluate_tree_boolean(&result, left, right,
 	BOOLEAN_UNION, path, tol, nullptr, state, contact);
     if (!boolean_status_retryable(original))
@@ -3250,13 +3251,28 @@ join_shared_wall(ON_Brep &result, const ON_Brep *left, const ON_Brep *right,
 	 !breps_have_near_coplanar_planar_faces(previous.member.get(), right, *tol)))
 	return original;
 
-    trial.capture_failure_snapshot = false;
-    std::unique_ptr<ON_Brep> pair(ON_Brep::New());
-    int status = build_pair(pair.get(), trial);
+    BooleanConversionState trial(before_join);
+    std::unique_ptr<ON_Brep> pair;
     ON_Brep candidate;
-    if (status == BREP_BOOLEAN_SUCCESS)
-	status = evaluate_tree_boolean(&candidate, previous.prefix.get(),
+    const auto attach = [&](bool factor) {
+	trial.capture_failure_snapshot = false;
+	pair.reset(ON_Brep::New());
+	const int built = build_pair(pair.get(), trial, factor);
+	if (built != BREP_BOOLEAN_SUCCESS)
+	    return built;
+	return evaluate_tree_boolean(&candidate, previous.prefix.get(),
 	    pair.get(), BOOLEAN_UNION, path + ".S", tol, nullptr, trial);
+    };
+    int status = attach(factored);
+    if (factored && boolean_status_retryable(status)) {
+	// Moving a shared subtraction outside the union changes the
+	// subdivision of its boundary. Retry the same association
+	// with the two already clipped members and their original
+	// trim intervals before perturbing any geometry.
+	trial = before_join;
+	candidate.Destroy();
+	status = attach(false);
+    }
     if (status == BREP_BOOLEAN_SUCCESS) {
 	// A valid solid can still have trims sewn to the wrong endpoints.
 	// Neither association may introduce a gap and pass it off as
@@ -3780,7 +3796,7 @@ join_before_boring(const union tree *shells, const union tree *link,
 }
 
 
-enum class CutOrder { GroupPlanes, ShellFirst, Retry };
+enum class CutOrder { GroupPlanes, ShellFirst, Retry, Reverse };
 
 
 struct SubtractionCut {
@@ -4035,12 +4051,13 @@ ordered_subtractions(const union tree *node, const struct db_i *dbip,
 {
     std::vector<SubtractionCut> planar, other;
     bool curved_before_planar = false;
+    const bool retry = order == CutOrder::Retry || order == CutOrder::Reverse;
+    const bool group_planes = order == CutOrder::GroupPlanes || order == CutOrder::Retry;
     while (node && node->tr_op == OP_SUBTRACT) {
 	const union tree *cut = node->tr_b.tb_right;
-	if (!cut || (order == CutOrder::Retry && cut->tr_op != OP_DB_LEAF))
+	if (!cut || (retry && cut->tr_op != OP_DB_LEAF))
 	    return nullptr;
-	const bool is_planar = order != CutOrder::ShellFirst && polyhedral_expression(cut, dbip);
-	if (is_planar) {
+	if (group_planes && polyhedral_expression(cut, dbip)) {
 	    planar.push_back({cut, 0.0});
 	} else {
 	    // The left spine visits cutters in reverse evaluation order.
@@ -4053,7 +4070,9 @@ ordered_subtractions(const union tree *node, const struct db_i *dbip,
     if (!node || node->tr_op != OP_DB_LEAF)
 	return nullptr;
 
-    if (order == CutOrder::ShellFirst) {
+    if (order == CutOrder::Reverse) {
+	std::reverse(other.begin(), other.end());
+    } else if (order == CutOrder::ShellFirst) {
 	if (!shell_cut_first(other, node, dbip, tol) && !arb_shell_first(other, node, dbip, tol))
 	    return nullptr;
     } else if (order == CutOrder::GroupPlanes) {
@@ -4108,34 +4127,53 @@ ordered_subtractions(const union tree *node, const struct db_i *dbip,
 }
 
 
+static bool
+matching_insert(const union tree *shell, const union tree *insert)
+{
+    return insert && insert->tr_op == OP_INTERSECT && insert->tr_b.tb_right &&
+	insert->tr_b.tb_right->tr_op == OP_DB_LEAF && removes_tool(shell, insert->tr_b.tb_right);
+}
+
+
 // Matching runs of shells and inserts use each cutter with opposite
 // senses. Join adjacent shells and their inserts in the same order,
 // before unrelated cuts on the remaining shells subdivide the rims.
 static bool
 group_matching_inserts(std::vector<const union tree *> &terms, std::list<union tree> &path)
 {
-    const size_t count = terms.size() / 2;
-    if (count < 2 || terms.size() % 2)
+    // An insert run can end before the shell run. Locate the first
+    // matching cutter and verify the entire suffix before regrouping.
+    // With fewer than two pairs of terms there is no intervening wall.
+    if (terms.size() < 4)
 	return false;
-    for (size_t i = 0; i < count; ++i) {
-	const auto *insert = terms[count + i];
-	if (insert->tr_op != OP_INTERSECT || insert->tr_b.tb_right->tr_op != OP_DB_LEAF ||
-	    !removes_tool(terms[i], insert->tr_b.tb_right))
+    size_t shells = (terms.size() + 1) / 2;
+    while (shells < terms.size() && !matching_insert(terms.front(), terms[shells]))
+	++shells;
+    const size_t inserts = terms.size() - shells;
+    if (!inserts)
+	return false;
+    for (size_t i = 1; i < inserts; ++i) {
+	const auto *insert = terms[shells + i];
+	if (!matching_insert(terms[i], insert))
 	    return false;
 	for (size_t j = 0; j < i; ++j)
-	    if (trees_identical(terms[count + j]->tr_b.tb_right, insert->tr_b.tb_right))
+	    if (trees_identical(terms[shells + j]->tr_b.tb_right, insert->tr_b.tb_right))
 		return false;
     }
+
+    const auto pair = [&](size_t i, size_t end) {
+	return i + 1 < end ? join_union_terms({terms[i], terms[i + 1]}, path) : terms[i];
+    };
     std::vector<const union tree *> joints;
-    for (size_t i = 0; i < count; i += 2) {
-	const bool pair = i + 1 < count;
-	const auto local = [&](size_t j) {
-	    return pair ? join_union_terms({terms[j], terms[j + 1]}, path) : terms[j];
-	};
-	const auto *walls = local(i);
-	const auto *inserts = local(count + i);
-	joints.push_back(join_union_terms({walls, inserts}, path));
+    size_t i = 0;
+    for (; i < inserts; i += 2) {
+	const auto *walls = pair(i, shells);
+	const auto *fill = pair(shells + i, terms.size());
+	joints.push_back(join_union_terms({walls, fill}, path));
     }
+    // Preserve the source order of every remaining shell.
+    for (; i < shells; ++i)
+	joints.push_back(terms[i]);
     terms.swap(joints);
     return true;
 }
@@ -5281,9 +5319,15 @@ conv_tree(
 		const union tree *adjacent = t->tr_op == OP_UNION && !regularization &&
 		    !right_empty && t->tr_b.tb_left->tr_op == OP_UNION ?
 		    t->tr_b.tb_left->tr_b.tb_right : nullptr;
+		// A pair of inserts spans two different masks. If joining
+		// the shells first divided a shared rim, reuse the two
+		// individual shells to attach the inserts in turn. This
+		// changes only the association of already evaluated solids.
+		const auto *member = t->tr_b.tb_right;
 		const bool shared = adjacent &&
-		    (shares_cut_wall(adjacent, t->tr_b.tb_right) ||
-		     shares_cut_wall(t->tr_b.tb_right, adjacent));
+		    (shares_cut_wall(adjacent, member) || shares_cut_wall(member, adjacent) ||
+		     (member->tr_op == OP_UNION && matching_insert(adjacent, member->tr_b.tb_right) &&
+		      matching_insert(t->tr_b.tb_left->tr_b.tb_left, member->tr_b.tb_left)));
 		// A prefix need not share the tools of its two neighbors.
 		// Keep it intact while retrying just their planar union
 		// before the shared cuts. Never branch inside an exact retry.
@@ -5332,8 +5376,8 @@ conv_tree(
 		    // source term. Rebuilding only that term would lose material.
 		    if (previous.prefix && ZERO(state.maximum_regularization) &&
 			(!joint || !previous.regrouped)) {
-			const auto build_pair = [&](ON_Brep *pair, BooleanConversionState &trial) {
-			    if (!joint)
+			const auto build_pair = [&](ON_Brep *pair, BooleanConversionState &trial, bool factor) {
+			    if (!factor)
 				return evaluate_tree_boolean(pair, previous.member.get(), right,
 				    BOOLEAN_UNION, tree_path + ".S.R", tol, nullptr, trial);
 			    trial.retrying_exact = true;
@@ -5345,7 +5389,7 @@ conv_tree(
 			    return status;
 			};
 			ret = join_shared_wall(**b, left, right, tree_path, tol,
-			    state, contact, check_neighbor_caps, previous, split, build_pair);
+			    state, contact, check_neighbor_caps, previous, split, joint != nullptr, build_pair);
 		    }
 		    // A displacement in the accumulated union can resolve
 		    // the contact on its own. Try it before moving the new
@@ -5610,12 +5654,20 @@ conv_tree(
 	const union tree *alternate = local_retry ? local_retry :
 	    (t->tr_op == OP_UNION ? factored_union(t, dbip, path, separate) :
 		ordered_subtractions(t, dbip, tol, CutOrder::Retry, path));
+	if (t->tr_op == OP_SUBTRACT) {
+	    // Ordering by removed volume can leave two overlapping tools
+	    // in their original order. Reversing the chain exchanges every
+	    // pair once, so either tool can cut the unbroken wall first.
+	    const auto *reverse = ordered_subtractions(t, dbip, tol, CutOrder::Reverse, path);
+	    if (reverse && !trees_identical(reverse, t) && !trees_identical(reverse, alternate))
+		separate = reverse;
+	}
 	std::unique_ptr<ON_Brep> fallback;
 	if (perturbed && alternate)
 	    fallback.reset(ON_Brep::New(**b));
 	for (const auto *plan : {alternate, separate}) {
 	    if (!plan)
-		break;
+		continue;
 	    BooleanConversionState trial(*chain_trial);
 	    trial.retrying_exact = true;
 	    trial.capture_failure_snapshot = false;

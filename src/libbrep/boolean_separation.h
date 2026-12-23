@@ -16,6 +16,7 @@
 
 #include "boolean_caps.h"
 #include "boolean_loop.h"
+#include "boolean_shell.h"
 
 
 // A planar cut may leave much of a supporting surface on the other
@@ -190,6 +191,130 @@ public:
 	return first.IsSolid() && second.IsSolid() &&
 	    (verify(first, second, roundoff) ||
 	     (propose(first, second, roundoff) && verify(first, second, roundoff)));
+    }
+};
+
+
+// A pair of closed shells can have intersecting supports even when
+// their trimmed boundaries have a positive gap. Cover both boundaries
+// by parameter rectangles. Every discarded pair must have separated
+// control hulls or a rectangle wholly outside its face's outer loop.
+class BooleanBoundarySeparation {
+    struct Patch {
+	ON_NurbsSurface surface;
+	ON_BoundingBox box;
+	double width = 0.0;
+	int axis = 0;
+
+	bool prepare()
+	{
+	    for (int i = 0; i < surface.CVCount(0); ++i) {
+		for (int j = 0; j < surface.CVCount(1); ++j) {
+		    ON_3dPoint p;
+		    const double w = surface.Weight(i, j);
+		    if (!(w > 0.0) || !std::isfinite(w) || !surface.GetCV(i, j, p) ||
+			!p.IsValid() || !box.Set(p, box.IsValid()))
+			return false;
+		    // Control polygon lengths only choose the next split.
+		    for (int d : {0, 1}) {
+			if (!(d ? j : i))
+			    continue;
+			ON_3dPoint q;
+			if (!surface.GetCV(i - (1 - d), j - d, q))
+			    return false;
+			const double span = p.DistanceTo(q);
+			if (span > width) {
+			    width = span;
+			    axis = d;
+			}
+		    }
+		}
+	    }
+	    return box.IsValid() && std::isfinite(width);
+	}
+    };
+
+    struct Face {
+	Patch full;
+	BooleanLoopParity::OuterLoop loop;
+	bool trimmed = false;
+
+	bool prepare(const ON_BrepFace &face)
+	{
+	    const ON_Surface *support = face.SurfaceOf();
+	    if (!support)
+		return false;
+	    const int form = support->GetNurbForm(full.surface);
+	    if (form <= 0 || !full.surface.IsValid() || !full.prepare())
+		return false;
+	    // A changed parameterization (e.g. longitude on a surface of
+	    // revolution) only permits use of the untrimmed control hull.
+	    trimmed = form == 1 && loop.prepare(face);
+	    return true;
+	}
+
+	bool outside(const Patch &patch) const
+	{
+	    size_t remaining = BOOLEAN_LOOP_MAXIMUM_SUBDIVISIONS;
+	    return trimmed && loop.outside(patch.surface.Domain(0),
+		patch.surface.Domain(1), remaining);
+	}
+    };
+
+    // Charge a single budget across the entire pair of shells, including
+    // initial face pairs. A branch can refine both parameter domains.
+    size_t remaining = 32 * BOOLEAN_LOOP_MAXIMUM_SUBDIVISIONS;
+    double gap;
+
+    bool separated(const Face &a, const Patch &x, const Face &b, const Patch &y,
+	unsigned int depth)
+    {
+	if (x.width < y.width)
+	    return separated(b, y, a, x, depth);
+	if (!remaining)
+	    return false;
+	--remaining;
+	if (x.box.MinimumDistanceTo(y.box) > gap ||
+	    !brep_surface_control_hulls_may_intersect(&x.surface, &y.surface, gap) ||
+	    a.outside(x) || b.outside(y))
+	    return true;
+
+	const int axis = x.axis;
+	const ON_Interval range = x.surface.Domain(axis);
+	const double mid = range.Mid();
+	if (depth >= 2 * BOOLEAN_LOOP_MAXIMUM_DEPTH || !range.Includes(mid, true))
+	    return false;
+	for (int side : {0, 1}) {
+	    ON_Interval sub = range;
+	    sub[side] = mid;
+	    Patch child;
+	    child.surface = x.surface;
+	    if (!child.surface.Trim(axis, sub) || child.surface.Domain(axis) != sub ||
+		child.surface.Domain(1 - axis) != x.surface.Domain(1 - axis) ||
+		!child.prepare() || !separated(a, child, b, y, depth + 1))
+		return false;
+	}
+	return true;
+    }
+
+public:
+    explicit BooleanBoundarySeparation(double tolerance) : gap(tolerance) {}
+
+    bool verify(const ON_Brep &a, const ON_Brep &b)
+    {
+	std::vector<Face> right(b.m_F.Count());
+	for (int j = 0; j < b.m_F.Count(); ++j)
+	    if (!right[j].prepare(b.m_F[j]))
+		return false;
+	for (int i = 0; i < a.m_F.Count(); ++i) {
+	    Face left;
+	    if (!left.prepare(a.m_F[i]))
+		return false;
+	    for (const auto &other : right)
+		if (!separated(left, left.full, other, other.full, 0))
+		    return false;
+	}
+	return true;
     }
 };
 

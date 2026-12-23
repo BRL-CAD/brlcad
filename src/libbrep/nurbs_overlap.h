@@ -62,6 +62,38 @@ coincident_nurbs_interval(const ON_NurbsCurve &first, const ON_NurbsCurve &secon
 }
 
 
+// A cut and a trim may run at different speeds from a common end.
+// Use the speed ratio only to propose a trim interval. The knots and
+// weighted controls must certify the entire interval in the same chart.
+inline bool
+coincident_trim_end(const ON_NurbsCurve &cut, int end, const ON_Curve &trim,
+    double tolerance)
+{
+    const ON_Interval span = cut.Domain(), domain = trim.Domain();
+    const ON_3dPoint tip = cut.PointAt(span[end]);
+    if (!tip.IsValid() || !(tolerance > 0.0) || trim.Degree() != cut.Degree())
+	return false;
+    for (int side : {0, 1}) {
+	const double t = domain[side];
+	if (!(trim.PointAt(t).DistanceTo(tip) <= tolerance))
+	    continue;
+	const double speed = trim.DerivativeAt(t).Length();
+	if (!(speed > 0.0))
+	    continue;
+	const double length = span.Length() * (cut.DerivativeAt(span[end]).Length() / speed);
+	if (!(length > 0.0 && length <= domain.Length()))
+	    continue;
+	const ON_Interval part = side ? ON_Interval(t - length, t) : ON_Interval(t, t + length);
+	ON_NurbsCurve rim;
+	if (part.IsIncreasing() && domain.Includes(part) && trim.GetNurbForm(rim) == 1 &&
+	    rim.Trim(part) && rim.Domain() == part && (side == end || rim.Reverse()) &&
+	    rim.SetDomain(span.Min(), span.Max()) && coincident_nurbs_interval(cut, rim, tolerance))
+	    return true;
+    }
+    return false;
+}
+
+
 inline bool
 ordered_curve_controls(const ON_NurbsCurve &curve, const ON_3dVector &axis,
     double roundoff, double *stretch = nullptr)
@@ -111,14 +143,51 @@ struct NurbsOverlapSpan {
 };
 
 
-// Compare corresponding parameters across both knot sequences. Each
-// restriction has one common Bezier basis, so control bounds remain
-// useful when a knot moved by less than a generic parameter tolerance.
+// With unrelated rational weights the control polygons need not
+// coincide even for identical curves. Form their difference over the
+// product denominator. Its positive weights make the largest control
+// displacement a bound for the whole Bezier span.
 inline bool
-coincident_nurbs_range(const ON_NurbsCurve &first, const ON_NurbsCurve &second,
-    const ON_Interval &range, double tolerance)
+bounded_bezier_difference(const ON_NurbsCurve &a, const ON_NurbsCurve &b, double tolerance)
 {
-    if (!first.IsValid() || !second.IsValid() || first.Order() != second.Order() ||
+    const int m = a.Degree(), n = b.Degree();
+    // ON_BinomialCoefficient is exact and nonrecursive through degree 52.
+    constexpr int max_product_degree = 52;
+    if (m > max_product_degree - n || !a.IsClamped() || !b.IsClamped() ||
+	a.CVCount() != m + 1 || b.CVCount() != n + 1)
+	return false;
+    // The common binomial factor cancels when dividing by the weight.
+    for (int k = 0; k <= m + n; ++k) {
+	ON_3dVector delta = ON_3dVector::ZeroVector;
+	double weight = 0.0;
+	for (int i = std::max(0, k - n); i <= std::min(m, k); ++i) {
+	    const int j = k - i;
+	    ON_3dPoint p, q;
+	    if (!a.GetCV(i, p) || !b.GetCV(j, q) || !p.IsValid() || !q.IsValid() ||
+		!(a.Weight(i) > 0.0 && b.Weight(j) > 0.0))
+		return false;
+	    const double w = ON_BinomialCoefficient(i, m - i) *
+		ON_BinomialCoefficient(j, n - j) * a.Weight(i) * b.Weight(j);
+	    delta += (p - q) * w;
+	    weight += w;
+	}
+	if (!(weight > 0.0 && std::isfinite(weight) && delta.IsValid() &&
+		delta.Length() <= tolerance * weight))
+	    return false;
+    }
+    return true;
+}
+
+
+// Restrict at every knot of either curve. A very short span still
+// needs a bound when two nearby knots differ by less than the usual
+// parameter tolerance.
+template <typename SpanBound>
+inline bool
+bounded_nurbs_spans(const ON_NurbsCurve &first, const ON_NurbsCurve &second,
+    const ON_Interval &range, double tolerance, SpanBound bound)
+{
+    if (!first.IsValid() || !second.IsValid() ||
 	!range.IsIncreasing() || !first.Domain().Includes(range) ||
 	!second.Domain().Includes(range) || !(tolerance > 0.0) || !std::isfinite(tolerance))
 	return false;
@@ -133,11 +202,20 @@ coincident_nurbs_range(const ON_NurbsCurve &first, const ON_NurbsCurve &second,
 	const double end = std::min({left.domain.Max(), right.domain.Max(), range.Max()});
 	ON_NurbsCurve a, b;
 	if (!(end > t) || !left.restrict_to(t, end, a) || !right.restrict_to(t, end, b) ||
-	    !coincident_nurbs_interval(a, b, tolerance))
+	    !bound(a, b, tolerance))
 	    return false;
 	t = end;
     }
     return true;
+}
+
+
+inline bool
+coincident_nurbs_range(const ON_NurbsCurve &first, const ON_NurbsCurve &second,
+    const ON_Interval &range, double tolerance)
+{
+    return first.Order() == second.Order() &&
+	bounded_nurbs_spans(first, second, range, tolerance, coincident_nurbs_interval);
 }
 
 
@@ -466,6 +544,49 @@ ordered_ruled_projections(const ON_NurbsSurface &a, const ON_NurbsSurface &b,
 }
 
 
+// With a common rail domain the only unshared parts are beyond
+// the ends of the ruling interval. Each section plane separates
+// those parts from the other patch if every ruling crosses it in
+// the same direction. The two planes need not be parallel.
+inline bool
+separates_ruled_ends(const ON_NurbsSurface &a, const ON_NurbsSurface &b,
+    const ON_NurbsCurve &first, const ON_NurbsCurve &second,
+    const ON_Interval &v, double roundoff)
+{
+    ON_Plane plane;
+    if (!first.IsPlanar(&plane, roundoff) || !plane.IsValid())
+	return false;
+    for (const auto *rail : {&first, &second}) {
+	for (int i = 0; i < rail->CVCount(); ++i) {
+	    ON_3dPoint p;
+	    if (!rail->GetCV(i, p) || !(std::fabs(plane.DistanceTo(p)) <= roundoff))
+		return false;
+	}
+    }
+
+    // Positive, equal weights along each ruling make the rise
+    // across the common band a convex combination of these rises.
+    // Both ends of the band have a roundoff allowance.
+    int direction = 0;
+    for (const auto *s : {&a, &b}) {
+	const double fraction = v.Length() / s->Domain(1).Length();
+	for (int i = 0; i < s->CVCount(0); ++i) {
+	    const double w = s->Weight(i, 0);
+	    ON_3dPoint p, q;
+	    if (!(w > 0.0) || !NEAR_EQUAL(w, s->Weight(i, 1), ON_EPSILON * w) ||
+		!s->GetCV(i, 0, p) || !s->GetCV(i, 1, q))
+		return false;
+	    const double rise = ((q - p) * plane.Normal()) * fraction;
+	    if (!direction)
+		direction = rise > 0.0 ? 1 : -1;
+	    if (!(direction * rise > 2.0 * roundoff))
+		return false;
+	}
+    }
+    return true;
+}
+
+
 // Boolean trims can leave different rectangles of one ruled wall.
 // Certify its shared area and exclude additional, transverse crossings
 // outside that rectangle before treating the two supports as one.
@@ -489,6 +610,7 @@ coincident_ruled_patches(const ON_NurbsSurface &a, const ON_NurbsSurface &b,
     if (a.PointAt(u.Min(), v.Min()).DistanceTo(b.PointAt(u.Min(), v.Min())) > roundoff)
 	return result(false, "position");
 
+    const bool full_turn = a.Domain(0) == b.Domain(0) && a.IsClosed(0) && b.IsClosed(0);
     // Equal ruling weights give linear interpolation between the two
     // end sections. Compare the entire rational curves at both ends.
     for (int end : {0, 1}) {
@@ -502,7 +624,11 @@ coincident_ruled_patches(const ON_NurbsSurface &a, const ON_NurbsSurface &b,
 	    left->Domain() != u || right->Domain() != u ||
 	    !coincident_nurbs_interval(*left, *right, roundoff))
 	    return result(false, "rail");
+	if (full_turn && !separates_ruled_ends(a, b, *left, *right, v, roundoff))
+	    return result(false, "section_plane");
     }
+    if (full_turn)
+	return result(true, "closed_rails");
 
     // Parallel section planes make height select a unique ruling
     // parameter. A strictly increasing projection of both control

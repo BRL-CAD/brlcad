@@ -9,7 +9,9 @@
 
 #include "common.h"
 
+#include <algorithm>
 #include <limits>
+#include <map>
 #include <vector>
 #include "boolean_source.h"
 #include "boolean_topology.h"
@@ -30,6 +32,23 @@ public:
     {
 	m_userdata_uuid = ON_CLASS_ID(BooleanTopologyData);
 	m_userdata_copycount = 1;
+    }
+
+    bool Transform(const ON_Xform &transform) override
+    {
+	std::map<const BooleanBoundarySource *, std::shared_ptr<const BooleanBoundarySource>> transformed;
+	for (auto &origin : origins) {
+	    if (!origin.boundary)
+		continue;
+	    auto known = transformed.find(origin.boundary.get());
+	    if (known == transformed.end()) {
+		auto source = std::make_shared<BooleanBoundarySource>(*origin.boundary);
+		source->to_world = transform * source->to_world;
+		known = transformed.emplace(origin.boundary.get(), source).first;
+	    }
+	    origin.boundary = known->second;
+	}
+	return ON_UserData::Transform(transform);
     }
 
     static BooleanTopologyData *Get(const ON_Brep &brep)
@@ -111,6 +130,7 @@ brep_boolean_track(ON_Brep &brep, const BooleanTopologyScope &scope)
     // or made new ones without a trustworthy pullback to an old interval.
     std::vector<BooleanTrimOrigin> live;
     live.reserve(brep.m_T.Count());
+    std::map<int, std::shared_ptr<const BooleanBoundarySource>> boundaries;
     for (int i = 0; i < brep.m_T.Count(); ++i) {
 	ON_BrepTrim &trim = brep.m_T[i];
 	BooleanTrimOrigin origin;
@@ -120,6 +140,15 @@ brep_boolean_track(ON_Brep &brep, const BooleanTopologyScope &scope)
 	    origin.source = trim.Edge() ? trim.Edge()->m_edge_user.j[1] : data->NewKey();
 	    if (trim.m_bRev3d)
 		origin.span.Swap();
+	}
+	if (!origin.boundary && trim.Edge() && trim.Edge()->TrimCount() == 2) {
+	    const ON_BrepEdge &edge = *trim.Edge();
+	    auto found = boundaries.find(edge.m_edge_index);
+	    if (found == boundaries.end())
+		found = boundaries.emplace(edge.m_edge_index, boolean_boundary_source(edge)).first;
+	    origin.boundary = found->second;
+	    origin.boundary_side = edge.Trim(0) == &trim ? 0 : 1;
+	    origin.trace_span = trim.Domain();
 	}
 	live.push_back(origin);
 	trim.m_trim_user.j[1] = i + 1;
@@ -135,6 +164,51 @@ brep_boolean_trim_origin(const ON_BrepTrim &trim)
     auto *data = brep ? BooleanTopologyData::Get(*brep) : nullptr;
     const auto *origin = data ? data->Origin(trim) : nullptr;
     return origin ? *origin : BooleanTrimOrigin();
+}
+
+
+std::shared_ptr<const BooleanBoundaryJunction>
+brep_boolean_boundary_junction(const BooleanTrimOrigin &origin, int end)
+{
+    if (!origin.boundary || origin.boundary_side < 0 || origin.boundary_side > 1 ||
+	(end != 0 && end != 1) || !origin.trace_span.IsValid())
+	return nullptr;
+    return brep_boolean_boundary_junction(*origin.boundary, origin.boundary_side, origin.trace_span[end]);
+}
+
+
+std::shared_ptr<const BooleanBoundaryJunction>
+brep_boolean_boundary_junction(const BooleanBoundarySource &source, int side, double parameter)
+{
+    bool identified = false;
+    return brep_boolean_boundary_junction(source, side, parameter, identified);
+}
+
+
+std::shared_ptr<const BooleanBoundaryJunction>
+brep_boolean_boundary_junction(const BooleanBoundarySource &source, int side, double parameter,
+    bool &identified)
+{
+    identified = false;
+    if (side < 0 || side > 1 || !ON_IsValid(parameter))
+	return nullptr;
+    const auto &curve = source.traces[side];
+    if (!curve)
+	return nullptr;
+    const ON_Interval domain = curve->Domain();
+    const double roundoff = BOOLEAN_SPAN_ROUNDOFF * std::max({1.0,
+	std::fabs(domain.Min()), std::fabs(domain.Max())});
+    std::shared_ptr<const BooleanBoundaryJunction> found;
+    for (const auto &use : source.junctions) {
+	if (!use.junction || !ON_IsValid(use.parameters[side + 1]) ||
+	    std::fabs(use.parameters[side + 1] - parameter) > roundoff)
+	    continue;
+	identified = true;
+	if (found && found != use.junction)
+	    return nullptr;
+	found = use.junction;
+    }
+    return found;
 }
 
 
@@ -167,7 +241,13 @@ boolean_record_trim(ON_BrepTrim &trim, const BooleanTrimOrigin &origin,
     auto *data = BooleanTopologyData::Get(*trim.Brep());
     if (!data)
 	return;
-    data->Record(trim, origin);
+    auto retained = origin;
+    if (parent) {
+	const auto previous = brep_boolean_trim_origin(*parent);
+	if (retained.boundary && retained.boundary == previous.boundary && previous.trace_span.IsValid())
+	    retained.trace_span = previous.trace_span.ParameterAt(span);
+    }
+    data->Record(trim, retained);
     if (!parent)
 	return;
 
@@ -199,6 +279,7 @@ brep_boolean_flip_loop(ON_Brep &brep, ON_BrepLoop &loop)
 	    if (auto *origin = data->Origin(*loop.Trim(i))) {
 		origin->span.Swap();
 		origin->input_span.Swap();
+		origin->trace_span.Swap();
 	    }
 	}
     }

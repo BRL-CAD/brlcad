@@ -40,6 +40,7 @@
 #include "vmath.h"
 
 #include "bio.h"
+#include "bg/bezier.h"
 #include "bu/log.h"
 #include "bu/malloc.h"
 #include "brep/defines.h"
@@ -55,6 +56,7 @@
 #include "ssi_point_pair.h"
 #include "bezier_lift.h"
 #include "boolean_caps.h"
+#include "boolean_shell.h"
 #include "spheroid_bounds.h"
 
 
@@ -1816,11 +1818,12 @@ coincident_line_intervals(const ON_Line &lineA, const ON_Line &lineB,
 
 static bool
 intersect_line_segments(const ON_Line &lineA, const ON_Line &lineB,
-    double tolerance, double &ta, double &tb)
+    double tolerance, double &ta, double &tb, bool whole_segments)
 {
     const ON_3dVector a = lineA.Direction();
     const ON_3dVector b = lineB.Direction();
-    if (a.IsParallelTo(b)) {
+    const bool shallow = a.IsParallelTo(b);
+    if (shallow) {
 	// At a shallow crossing, subtracting squared dot products in the
 	// normal equations can lose the entire determinant.  Project onto
 	// the common perpendicular instead, then check the two 3D points.
@@ -1835,8 +1838,30 @@ intersect_line_segments(const ON_Line &lineA, const ON_Line &lineB,
 	}
     }
 
-    // This also handles closest points constrained to a segment endpoint.
-    return ON_IntersectLineLine(lineA, lineB, &ta, &tb, tolerance, true);
+    if (!shallow || !whole_segments)
+	return ON_IntersectLineLine(lineA, lineB, &ta, &tb, tolerance, true);
+
+    // When the closest point on either supporting line lies beyond
+    // its segment, the minimum is on the boundary of the parameter
+    // square. Retrying the ill-conditioned line solve can move a
+    // shared endpoint far along both segments.
+    double best = std::numeric_limits<double>::infinity();
+    const auto consider = [&](double u, double v) {
+	const double distance = lineA.PointAt(u).DistanceTo(lineB.PointAt(v));
+	if (distance < best) {
+	    best = distance;
+	    ta = u;
+	    tb = v;
+	}
+    };
+    for (double end : {0.0, 1.0}) {
+	double t;
+	if (lineB.ClosestPointTo(lineA.PointAt(end), &t))
+	    consider(end, std::clamp(t, 0.0, 1.0));
+	if (lineA.ClosestPointTo(lineB.PointAt(end), &t))
+	    consider(std::clamp(t, 0.0, 1.0), end);
+    }
+    return best <= tolerance;
 }
 
 
@@ -2230,6 +2255,24 @@ coincident_ordered_arcs(const ON_NurbsCurve &first, const ON_NurbsCurve &second,
     for (int end : {0, 1}) {
 	for (int i : {0, 1})
 	    ranges[i][end] = parameter(*curves[i], curves[i]->Domain(), common[end]);
+	// Inverting the projection across several spans can land one
+	// representable value before a shared knot. That would split off
+	// an extra interval on just one curve. Recover the knot only
+	// when it agrees with the opposite endpoint in all coordinates.
+	for (int i : {0, 1}) {
+	    const auto &curve = *curves[i];
+	    double &t = ranges[i][end];
+	    if (!curve.Domain().Includes(t, true) || curve.CVCount() == curve.Order())
+		continue;
+	    const auto point = curves[1 - i]->PointAt(ranges[1 - i][end]);
+	    const auto span = NurbsOverlapSpan(curve, t).domain;
+	    for (int side : {0, 1}) {
+		if (curve.PointAt(span[side]).DistanceTo(point) <= roundoff) {
+		    t = span[side];
+		    break;
+		}
+	    }
+	}
 	if (first.PointAt(ranges[0][end]).DistanceTo(curves[1]->PointAt(ranges[1][end])) > roundoff)
 	    return false;
     }
@@ -2965,6 +3008,11 @@ ON_Intersect(const ON_Curve *curveA,
 
     const bool polylineA = ON_PolylineCurve::Cast(curveA) != nullptr;
     const bool polylineB = ON_PolylineCurve::Cast(curveB) != nullptr;
+    // A subdivision chord may end inside a curved trace. Promoting
+    // that endpoint to a contact can trim away the next span.
+    const bool whole_segments = rootA->m_islinear && rootB->m_islinear &&
+	curveA->Degree() == 1 && curveA->SpanCount() == 1 &&
+	curveB->Degree() == 1 && curveB->SpanCount() == 1;
     ON_SimpleArray<ON_X_EVENT> tmp_x;
     // calculate an accurate intersection point for intersected
     // bounding boxes
@@ -2989,7 +3037,7 @@ ON_Intersect(const ON_Curve *curveA,
 		}
 		ta = a.Mid();
 		tb = b.Mid();
-	    } else if (!intersect_line_segments(lineA, lineB, isect_tol, ta, tb)) {
+	    } else if (!intersect_line_segments(lineA, lineB, isect_tol, ta, tb, whole_segments)) {
 		continue;
 	    }
 
@@ -3408,17 +3456,57 @@ boundary_t_to_uv(
 }
 
 
+// On a tapered wall an arc can follow a single isocurve within
+// tolerance while running at a slightly different speed. A midpoint
+// projection only proposes a new knot. Certify the entire span on
+// either side before accepting it, including the rational weights.
+static bool
+seam_overlap_spans(const ON_NurbsCurve &source, const ON_NurbsCurve &rail,
+    const ON_Interval &model, const ON_Interval &part, double tolerance,
+    int depth, std::vector<ON_2dPoint> &knots)
+{
+    // Both whole curves start on the same domain. After a split
+    // the source and the wall generally have different parameters.
+    ON_NurbsCurve section;
+    const ON_NurbsCurve *candidate = &rail;
+    if (depth > 0) {
+	if (rail.GetNurbForm(section, 0.0, &part) != 1 || section.Domain() != part ||
+	    !section.SetDomain(model.Min(), model.Max()))
+	    return false;
+	candidate = &section;
+    }
+    if (coincident_nurbs_range(source, *candidate, model, tolerance)) {
+	knots.emplace_back(model.Max(), part.Max());
+	return true;
+    }
+    if (depth >= MAX_CSI_DEPTH)
+	return false;
+
+    const double mid = model.Mid();
+    double t = part.Mid();
+    const ON_3dPoint point = source.PointAt(mid);
+    if (!model.Includes(mid, true) ||
+	!ON_NurbsCurve_GetClosestPoint(&t, &rail, point, tolerance, &part) ||
+	!part.Includes(t, true) || !(point.DistanceTo(rail.PointAt(t)) <= tolerance))
+	return false;
+    return seam_overlap_spans(source, rail, ON_Interval(model.Min(), mid),
+	    ON_Interval(part.Min(), t), tolerance, depth + 1, knots) &&
+	seam_overlap_spans(source, rail, ON_Interval(mid, model.Max()),
+	    ON_Interval(t, part.Max()), tolerance, depth + 1, knots);
+}
+
+
 // Both ends of a closed surface domain lift to the same seam. An
 // independently projected endpoint can therefore send a trim the long
 // way round or collapse a full turn. Only change its image if the whole
 // restricted isocurve agrees with the source, including its direction.
-static bool
+static std::unique_ptr<ON_Curve>
 align_overlap_at_seam(ON_X_EVENT &event, const ON_Curve &curve,
     const ON_Surface &surface, double u_tol, double v_tol, double tolerance)
 {
     const ON_Interval model(event.m_a[0], event.m_a[1]);
     if (!model.IsIncreasing())
-	return false;
+	return nullptr;
     const double uv_tol[] = {u_tol, v_tol};
     for (int dir = 0; dir < 2; ++dir) {
 	const int fixed = 1 - dir;
@@ -3443,11 +3531,41 @@ align_overlap_at_seam(ON_X_EVENT &event, const ON_Curve &curve,
 		continue;
 	    std::unique_ptr<ON_Curve> rail(surface.IsoCurve(dir, c));
 	    ON_NurbsCurve source, section;
+	    // Independent trims can shift an interior knot or insert
+	    // one on just one rail. Bound both sides of every break.
 	    if (!rail || curve.GetNurbForm(source, 0.0, &model) != 1 ||
 		rail->GetNurbForm(section, 0.0, &part) != 1 ||
 		(ends[0] > ends[1] && !section.Reverse()) ||
-		!section.SetDomain(model.Min(), model.Max()) ||
-		!coincident_nurbs_interval(source, section, tolerance))
+		!section.SetDomain(model.Min(), model.Max()))
+		continue;
+
+	    std::vector<ON_2dPoint> knots{ON_2dPoint(model.Min(), model.Min())};
+	    if (!seam_overlap_spans(source, section, model, model, tolerance, 0, knots))
+		continue;
+
+	    const ON_Interval image(ends[0], ends[1]);
+	    const auto uv_at = [&](double t) {
+		ON_2dPoint uv;
+		uv[dir] = image.ParameterAt(model.NormalizedParameterAt(t));
+		uv[fixed] = c;
+		return uv;
+	    };
+	    std::unique_ptr<ON_Curve> trace;
+	    if (knots.size() == 2) {
+		trace.reset(new ON_LineCurve(uv_at(model.Min()), uv_at(model.Max())));
+	    } else {
+		// Collinear vertices encode the change of speed. Fitting a
+		// line through them would lose the verified correspondence.
+		const int count = static_cast<int>(knots.size());
+		auto *map = new ON_NurbsCurve(2, false, 2, count);
+		trace.reset(map);
+		for (int k = 0; k < count; ++k) {
+		    if (!map->SetKnot(k, knots[k].x) ||
+			!map->SetCV(k, ON_3dPoint(uv_at(knots[k].y))))
+			return nullptr;
+		}
+	    }
+	    if (!trace->IsValid())
 		continue;
 	    for (int i = 0; i < 2; ++i) {
 		double *uv = event.m_b + 2 * i;
@@ -3455,10 +3573,10 @@ align_overlap_at_seam(ON_X_EVENT &event, const ON_Curve &curve,
 		uv[fixed] = c;
 		event.m_B[i] = surface.PointAt(uv[0], uv[1]);
 	    }
-	    return true;
+	    return trace;
 	}
     }
-    return false;
+    return nullptr;
 }
 
 
@@ -3871,7 +3989,7 @@ intersect_curve_surface(const ON_Curve *curveA, const ON_Surface *surfaceB,
 			// and the boundaries of the surface (CCI)
 			for (int j = 0; j < 4; j++) {
 			    double t1, t2;
-			    if (intersect_line_segments(line, boundary[j], isect_tol, t1, t2)) {
+			    if (intersect_line_segments(line, boundary[j], isect_tol, t1, t2, false)) {
 				int k;
 				for (k = 0; k < line_t.Count(); k++) {
 				    // Check duplication
@@ -4061,14 +4179,15 @@ intersect_curve_surface(const ON_Curve *curveA, const ON_Surface *surfaceB,
 		}
 	    }
 	}
-	const bool aligned = !surfaceB_udomain && !surfaceB_vdomain &&
-	    align_overlap_at_seam(pending, *curveA, *surfaceB, u_tol, v_tol, isect_tol);
+	std::unique_ptr<ON_Curve> aligned;
+	if (!surfaceB_udomain && !surfaceB_vdomain)
+	    aligned = align_overlap_at_seam(pending, *curveA, *surfaceB, u_tol, v_tol, isect_tol);
 	x.Append(pending);
 	if (overlap2d) {
 	    if (aligned) {
-		// The sampled trace may contain both images of the seam.
+		ovlp2d.push_back(aligned.release());
 		ptarrayB.Empty();
-		ptarrayB.Append(ON_3dPoint(pending.m_b[0], pending.m_b[1], 0.0));
+		return;
 	    }
 	    ptarrayB.Append(ON_3dPoint(pending.m_b[2], pending.m_b[3], 0.0));
 	    ON_PolylineCurve *polyline = new ON_PolylineCurve(ptarrayB);
@@ -5004,14 +5123,15 @@ append_ssi_segment(const SSIPolylineSample &start, const SSIPolylineSample &end,
 	const double solve_tolerance = SSI_SOLVE_FRACTION * chord_tolerance;
 	const bool valid = a.IsValid() && b.IsValid();
 	const double gap = valid ? a.DistanceTo(b) : 0.0;
-	// Tightening the chord fit must not reject a midpoint whose
-	// lifts still agree at intersection precision.
+	// Each lift can lie on a different side of the chord and still
+	// fit it. Bisection reduces chord error, but cannot close a
+	// persistent gap between the surfaces at a shallow contact.
 	const bool disagree = gap > intersection_tolerance;
 	SSIPolylineSample mid{ON_3dPoint::UnsetPoint, first_uv, second_uv};
 	const bool refined = !disagree && gap > ON_ZERO_TOLERANCE &&
 	    shallow_ssi_midpoint(*first.m_surf, *second.m_surf, chord,
 		end.point - start.point, length, chord_tolerance, solve_tolerance, mid);
-	if (valid && (refined || gap > chord_tolerance || a.DistanceTo(chord) > chord_tolerance ||
+	if (valid && (refined || disagree || a.DistanceTo(chord) > chord_tolerance ||
 		b.DistanceTo(chord) > chord_tolerance) &&
 	    (!disagree || depth < MAX_SSI_DEPTH) && budget.ConsumeCandidatePair())
 	{
@@ -6871,8 +6991,8 @@ subsurface_control_hull_projection(const Subsurface *subsurface,
 }
 
 
-static bool
-surface_control_hulls_may_intersect(const ON_Surface *a, const ON_Surface *b,
+bool
+brep_surface_control_hulls_may_intersect(const ON_Surface *a, const ON_Surface *b,
     double tolerance)
 {
     const double separation_tolerance = std::max(0.0, tolerance);
@@ -8627,9 +8747,10 @@ struct RimArc {
     bool bezier() const
     {
 	// On a reversed arc the knot preceding a repeated knot may
-	// be simple. Check both pairs by index, including the end.
+	// be simple. Only exactly repeated knots expose the original
+	// Bezier controls. Check both pairs, including the end.
 	for (int i : {start, index(2)})
-	    if (!EQUAL(surface.Knot(direction, i), surface.Knot(direction, i + 1)))
+	    if (std::fpclassify(surface.Knot(direction, i) - surface.Knot(direction, i + 1)) != FP_ZERO)
 		return false;
 	return true;
     }
@@ -8847,17 +8968,23 @@ rim_crossings(const ON_NurbsSurface &a, int u, const ON_NurbsSurface &b, int v,
 		    const RimArc first{x, dx, i, sense};
 		    ON_2dPoint hit;
 		    int orientation;
-		    if (rim_arc_crossings(first, second, axis, roundoff, hit, orientation) != RimRoots::Pair ||
+		    const auto roots = rim_arc_crossings(first, second, axis, roundoff, hit, orientation);
+		    if (roots == RimRoots::Unknown ||
 			(ny != 3 && !isolated_rim_pair(first, second, axis, roundoff, orientation)))
 			continue;
+		    // A constant sign after factoring out the common root
+		    // proves that the shared ruling is the only crossing.
 		    ON_2dPoint start(first.span()[0], second.span()[0]);
 		    if (swap) {
 			std::swap(start.x, start.y);
-			std::swap(hit.x, hit.y);
 			orientation = -orientation;
 		    }
 		    parameters.Append(start);
-		    parameters.Append(hit);
+		    if (roots == RimRoots::Pair) {
+			if (swap)
+			    std::swap(hit.x, hit.y);
+			parameters.Append(hit);
+		    }
 		    return orientation;
 		}
 	    }
@@ -8868,13 +8995,75 @@ rim_crossings(const ON_NurbsSurface &a, int u, const ON_NurbsSurface &b, int v,
 }
 
 
+// For an extrusion along a coordinate axis we can drop that coordinate
+// without rotating, translating or subdividing the original controls.
+// The signs in the implicit conic test then refer to the input itself.
+static bool
+projected_conic_sections(const ON_NurbsSurface &a, int u, const ON_NurbsSurface &b, int v,
+    const ON_3dVector &axis, double roundoff, ON_2dPointArray &parameters)
+{
+    // Double knots expose the native Bezier controls. Bound conic
+    // queries by the input control count so a pair of long profiles
+    // cannot incur quadratic work here.
+    const int first_count = a.CVCount(u), second_count = b.CVCount(v);
+    if (first_count < 3 || second_count < 3 || first_count % 2 == 0 || second_count % 2 == 0)
+	return false;
+    const size_t query_limit = static_cast<size_t>(first_count) + second_count;
+    if (static_cast<size_t>(first_count / 2) > query_limit / (second_count / 2))
+	return false;
+    const int drop = axis.MaximumCoordinateIndex();
+    const ON_3dVector &direction = ON_3dVector::UnitVector(drop);
+    const auto profile = [&](const elliptical_sections::RimArc &arc, double controls[3][3]) {
+	if (!arc.bezier())
+	    return false;
+	for (int k = 0; k < 3; ++k) {
+	    ON_4dPoint cv;
+	    if (!arc.control(k, direction, cv))
+		return false;
+	    controls[k][0] = cv[(drop + 1) % 3];
+	    controls[k][1] = cv[(drop + 2) % 3];
+	    controls[k][2] = cv.w;
+	}
+	return true;
+    };
+    const ON_Interval interior(0.0, 1.0);
+    for (int i = 0; i + 2 < a.CVCount(u); i += 2) {
+	const elliptical_sections::RimArc left{a, u, i, 1};
+	double first[3][3];
+	if (!profile(left, first))
+	    return false;
+	for (int j = 0; j + 2 < b.CVCount(v); j += 2) {
+	    const elliptical_sections::RimArc right{b, v, j, 1};
+	    double second[3][3];
+	    bg_conic_contacts hits{};
+	    if (!profile(right, second) ||
+		!bg_bezier2d_conic_intersect(&hits, first, second, 2, roundoff))
+		return false;
+	    // A knot or endpoint can be shared by adjacent spans.
+	    // Leave such contacts to the common ruling test.
+	    for (size_t k = 0; k < hits.count; ++k) {
+		const auto &hit = hits.parameters[k];
+		if (!interior.Includes(hit[0], true) || !interior.Includes(hit[1], true))
+		    return false;
+		parameters.Append(ON_2dPoint(left.span().ParameterAt(hit[0]),
+		    right.span().ParameterAt(hit[1])));
+	    }
+	}
+    }
+    return true;
+}
+
+
+enum class ExtrusionQuery { NativeProfiles, General };
+
+
 // Parallel extrusions intersect along their common ruling direction.
 // One transverse section gives all the profile crossings, including
 // on shortened or reversed rails. At a transverse crossing only the
 // shared portion of the two finite generators belongs to the result.
 static bool
 parallel_extrusion_sections(const ON_Surface *a, const ON_Surface *b,
-    ON_ClassArray<ON_SSX_EVENT> &events, double tolerance)
+    ON_ClassArray<ON_SSX_EVENT> &events, double tolerance, ExtrusionQuery query)
 {
     const int u = a->Degree(0) == 2 ? 0 : 1;
     const int v = b->Degree(0) == 2 ? 0 : 1;
@@ -8896,13 +9085,20 @@ parallel_extrusion_sections(const ON_Surface *a, const ON_Surface *b,
 
     const ON_Interval height_a = a->Domain(1 - u), height_b = b->Domain(1 - v);
     ON_2dPointArray parameters;
-    const bool circular = elliptical_sections::circular_crossings(a, b, axis, roundoff, parameters);
-    int orientation = circular ? 0 : elliptical_sections::rim_crossings(
+    const bool native = query == ExtrusionQuery::NativeProfiles;
+    const bool circular = !native &&
+	elliptical_sections::circular_crossings(a, b, axis, roundoff, parameters);
+    int orientation = (native || circular) ? 0 : elliptical_sections::rim_crossings(
 	*first_surface, u, *second_surface, v, axis, roundoff, parameters);
     if (first * second < 0.0)
 	orientation = -orientation;
     const bool analytic = circular || orientation;
-    if (!analytic) {
+    if (native) {
+	if (!projected_conic_sections(*first_surface, u, *second_surface, v, axis, roundoff, parameters))
+	    return false;
+	if (!parameters.Count())
+	    return true;
+    } else if (!analytic) {
 	std::unique_ptr<ON_Curve> rail_a(a->IsoCurve(u, height_a.Min()));
 	std::unique_ptr<ON_Curve> rail_b(b->IsoCurve(v, height_b.Min()));
 	if (!rail_a || !rail_b)
@@ -8942,10 +9138,12 @@ parallel_extrusion_sections(const ON_Surface *a, const ON_Surface *b,
 	uv_a[0][1 - u] = height_a.Min();
 	uv_b[0][1 - v] = height_b.Min();
 	if (!analytic) {
+	    // A certified interior root is simple. Only require enough
+	    // angular separation to orient its generator numerically.
 	    ON_3dVector na, nb;
 	    if (!a->EvNormal(uv_a[0].x, uv_a[0].y, na) ||
 		!b->EvNormal(uv_b[0].x, uv_b[0].y, nb) ||
-		na.IsParallelTo(nb))
+		(native ? ON_CrossProduct(na, nb).Length() <= ON_SQRT_EPSILON : na.IsParallelTo(nb)))
 		return false;
 	}
 
@@ -9634,9 +9832,16 @@ append_planar_ruled_ssi_event_ordered(
 	const bool ruled_domain_set = ruled_dimension_changed &&
 	    ruled_curve->SetDomain(model_domain.Min(), model_domain.Max());
 	const bool ruled_valid = ruled_domain_set && ruled_curve->IsValid();
+	// A complete rim is fixed by the wall, independently of how
+	// the other surface extends past its patch. In that case use
+	// the affine extension that defined the trace. Interior cuts
+	// can move with the extrapolated plane and need the full check.
+	const bool rim = !ruled->Domain(ruling_direction).Includes(ruling_parameter, true);
+	const auto *extension = rim && affine && extent == PlaneExtent::SupportingPlane ?
+	    &plane_mapping : nullptr;
 	const bool coherent = ruled_valid &&
 	    planar_ruled_event_is_coherent(*model_curve, *plane_curve,
-		*ruled_curve, *plane_surface, *ruled_surface, isect_tol);
+		*ruled_curve, *plane_surface, *ruled_surface, isect_tol, extension);
 	if (!coherent)
 	{
 	    continue;
@@ -13032,6 +13237,30 @@ struct MeridianWall {
 	return rim.center.DistanceTo(center) <= tol &&
 	    loss(rim.a, far.a, loss_a) && loss(rim.b, far.b, loss_b);
     }
+
+    // Both rational quadrants must use the same parameter. Verify
+    // the model curve and both lifts before publishing either branch.
+    bool append(ON_ClassArray<ON_SSX_EVENT> &pending, const ON_Surface &wall,
+	const ON_Surface &shell, bool wall_first, std::unique_ptr<ON_Curve> arc,
+	const ON_2dPoint &start, const ON_2dPoint &finish, double roundoff) const
+    {
+	const ON_Interval span = arc->Domain();
+	const double rim_t = wall.Domain(1)[end];
+	ON_LineCurve polar(start, finish);
+	ON_LineCurve rail(ON_2dPoint(span.Min(), rim_t), ON_2dPoint(span.Max(), rim_t));
+	if (!polar.SetDomain(span.Min(), span.Max()) || !rail.SetDomain(span.Min(), span.Max()) ||
+	    !planar_ruled_event_is_coherent(*arc, rail, polar, wall, shell, roundoff))
+	    return false;
+	ON_SSX_EVENT &event = pending.AppendNew();
+	if (set_ssx_event_from_curves(event, arc.release(),
+		wall_first ? rail.DuplicateCurve() : polar.DuplicateCurve(),
+		wall_first ? polar.DuplicateCurve() : rail.DuplicateCurve(),
+		wall_first ? &wall : &shell, wall_first ? &shell : &wall))
+	    return false;
+	if (ZERO(loss_a) && ZERO(loss_b))
+	    event.m_type = ON_SSX_EVENT::ssx_tangent;
+	return true;
+    }
 };
 
 
@@ -13106,18 +13335,9 @@ outward_meridians(const ON_Surface *first, const ON_Surface *second,
 	    continue;
 	const double meridian = shell->Knot(0, 2 * quadrant);
 	const ON_2dPoint a(meridian, v[upper ? 1 : 0]), b(meridian, v.Mid());
-	ON_LineCurve polar(first_pole ? a : b, first_pole ? b : a);
-	ON_LineCurve rail(ON_2dPoint(span.Min(), rim_t), ON_2dPoint(span.Max(), rim_t));
-	if (!polar.SetDomain(span.Min(), span.Max()) || !rail.SetDomain(span.Min(), span.Max()) ||
-	    !planar_ruled_event_is_coherent(*arc, rail, polar, *wall, *shell, roundoff))
+	if (!strip.append(pending, *wall, *shell, wall_first, std::move(arc),
+		first_pole ? a : b, first_pole ? b : a, roundoff))
 	    return false;
-	ON_SSX_EVENT &event = pending.AppendNew();
-	if (set_ssx_event_from_curves(event, arc.release(),
-		wall_first ? rail.DuplicateCurve() : polar.DuplicateCurve(),
-		wall_first ? polar.DuplicateCurve() : rail.DuplicateCurve(), first, second))
-	    return false;
-	if (ZERO(strip.loss_a) && ZERO(strip.loss_b))
-	    event.m_type = ON_SSX_EVENT::ssx_tangent;
     }
     return append_section_events(events, pending);
 }
@@ -14942,9 +15162,68 @@ ruled_torus(const ON_Surface *a, const ON_Surface *b,
 }
 
 
+// With only part of the cap left, its plane no longer supplies the
+// entire contact. An outward wall meets the spheroid only on its
+// rim. Split at the poles, where longitude changes discontinuously.
+static bool
+rim_meridians(const ON_NurbsSurface &wall, const MeridianWall &strip,
+    const SpheroidRevolutionGeometry &shape, bool wall_first, bool first_pole,
+    ON_ClassArray<ON_SSX_EVENT> &events)
+{
+    const auto &profile = shape.profile_nurbs;
+    // The complete profile has two quadratic spans with a double
+    // equator knot. Arc-length parameters require a different lift.
+    if (shape.pole_side || shape.profile_nurbs_form != 1 ||
+	!quadratic_quadrants(wall, 0, 4) || !wall.IsClosed(0) ||
+	!EQUAL(profile.Knot(2), profile.Domain().Mid()) ||
+	!EQUAL(profile.Knot(3), profile.Domain().Mid()))
+	return false;
+    // spheroid_quadrants verifies each conic. Uniform endpoint
+    // weights additionally give it the wall's parameterization.
+    const double tol = shape.identity_tolerance;
+    const double weight_tol = tol / std::max(shape.radial_radius, shape.axial_radius);
+    for (int i : {2, 4}) {
+	if (std::fabs(profile.Weight(i) / profile.Weight(0) - 1.0) > weight_tol)
+	    return false;
+    }
+
+    const double rim_t = wall.Domain(1)[strip.end];
+    const ON_Interval v = profile.Domain();
+    const double seed = shape.full_domains[shape.rotation_direction].Mid();
+    const auto latitude = [&](const ON_3dPoint &point) {
+	if (point.DistanceTo(profile.PointAtStart()) <= tol)
+	    return v.Min();
+	if (point.DistanceTo(profile.PointAtEnd()) <= tol)
+	    return v.Max();
+	return v.Mid();
+    };
+    ON_ClassArray<ON_SSX_EVENT> pending;
+    // A pole-to-pole branch spans two quadrants. An equatorial
+    // seam leaves a single quadrant at each end of the domain.
+    const int quadrants = wall.SpanCount(0);
+    for (int i = 0; i < quadrants;) {
+	const int next = std::min(quadrants, i == 0 && !first_pole ? 1 : i + 2);
+	const ON_Interval span(wall.Knot(0, 2 * i), wall.Knot(0, 2 * next));
+	std::unique_ptr<ON_Curve> arc(wall.IsoCurve(0, rim_t));
+	ON_2dPoint start;
+	if (!arc || !arc->Trim(span) || !meridian_surface_parameter(shape,
+		arc->PointAt(span.Mid()), seed, tol, start))
+	    return false;
+	ON_2dPoint finish(start);
+	start[shape.profile_direction] = latitude(arc->PointAtStart());
+	finish[shape.profile_direction] = latitude(arc->PointAtEnd());
+	if (!strip.append(pending, wall, *shape.revolution, wall_first, std::move(arc),
+		start, finish, tol))
+	    return false;
+	i = next;
+    }
+    return append_section_events(events, pending);
+}
+
+
 // In unit spheroid coordinates a ruling starts at (a,b,0) and
-// moves by (-da*a,-db*b,h). One root is the rim, already supplied
-// by the adjacent cap. Factoring it out leaves a linear equation.
+// moves by (-da*a,-db*b,h). A full cap supplies the rim root.
+// Factoring it out leaves a linear equation.
 static bool
 meridian_cap_sections(const ON_BrepFace &face, const ON_Surface *other,
     bool wall_first, ON_ClassArray<ON_SSX_EVENT> &events, double tolerance)
@@ -14974,13 +15253,15 @@ meridian_cap_sections(const ON_BrepFace &face, const ON_Surface *other,
     if ((!first_pole && !at_pole(rim.b)) ||
 	std::fabs(radial * shape.axis_direction) > tol ||
 	std::fabs(radial.Length() - shape.radial_radius) > tol ||
-	!normal.Unitize() || ON_CrossProduct(normal, strip.axis).Length() > tol ||
-	!has_matching_cap(face, 0, strip.end, shape.center, strip.axis, tol))
+	!normal.Unitize() || ON_CrossProduct(normal, strip.axis).Length() > tol)
 	return false;
 
     const double da = strip.loss_a, db = strip.loss_b;
+    const bool capped = has_matching_cap(face, 0, strip.end, shape.center, strip.axis, tol);
     if (std::max(da, db) <= 0.0)
-	return true;
+	return capped || rim_meridians(*wall, strip, shape, wall_first, first_pole, events);
+    if (!capped)
+	return false;
 
     // Since a^2 + b^2 = 1 the second root is bounded by the
     // two principal-axis roots. Only fit a complete crossing away
@@ -15213,14 +15494,17 @@ ruled_contact_on_wall_rim(const ON_BrepFace &wall, const ON_Surface *surface,
 }
 
 
+// Spend at most the split count along one ordinary two-surface
+// refinement path. A single unresolved piece requires full SSI.
+static constexpr int RULED_PROFILE_SPLITS = 2 * (MAX_SSI_DEPTH + 1);
+
+
 template <typename Separated>
 static bool
 ruled_spans_separated(const ON_Interval &span, const Separated &separated)
 {
     std::vector<ON_Interval> pending{span};
-    // Spend at most the split count along one ordinary two-surface
-    // refinement path. A single unresolved piece requires full SSI.
-    int splits_left = 2 * (MAX_SSI_DEPTH + 1);
+    int splits_left = RULED_PROFILE_SPLITS;
     while (!pending.empty()) {
 	const ON_Interval interval = pending.back();
 	pending.pop_back();
@@ -15618,7 +15902,7 @@ separated_ruled_faces(const ON_BrepFace &a, const ON_BrepFace &b, double toleran
     // A trimmed rail can clear a neighboring wall by less than the
     // section tolerance. Use the normals only to propose directions.
     // Both complete positive-weight hulls must prove the separation.
-    if (!surface_control_hulls_may_intersect(first, second, roundoff))
+    if (!brep_surface_control_hulls_may_intersect(first, second, roundoff))
 	return true;
     // Fitting a plane to a short arc can tilt it enough to put a
     // distant control point on the wrong side. Let either rail propose
@@ -15640,6 +15924,115 @@ separated_ruled_faces(const ON_BrepFace &a, const ON_BrepFace &b, double toleran
 	ruled_profile_separated(*second, rb, *first, 1 - ra, roundoff) ||
 	separated_at_rim(*first, ra, *second, rb, roundoff) ||
 	separated_at_rim(*second, rb, *first, ra, roundoff);
+}
+
+
+// At a fixed profile parameter the occupied part of a ruling ends
+// on the outer loop. Every such endpoint over a profile interval is
+// in a trim box meeting that interval. Include the gaps between
+// adjacent trims and ignore holes, enlarging the enclosure.
+static bool
+trimmed_ruled_patch(ON_NurbsSurface &surface, int profile,
+    const ON_Interval &interval, const ON_BrepLoop &loop, double &width)
+{
+    const int height = 1 - profile;
+    ON_Interval range;
+    const int count = loop.TrimCount();
+    const auto *previous = count ? loop.Trim(count - 1) : nullptr;
+    for (int i = 0; i < count; ++i) {
+	const auto *trim = loop.Trim(i);
+	if (!trim || !previous)
+	    return false;
+	ON_BoundingBox box = trim->BoundingBox();
+	if (!box.IsValid() || !box.Set(previous->PointAtEnd(), true))
+	    return false;
+	previous = trim;
+	if (box.m_min[profile] > interval.Max() || box.m_max[profile] < interval.Min())
+	    continue;
+	range.Union(box.m_min[height]);
+	range.Union(box.m_max[height]);
+    }
+    if (!range.Intersection(surface.Domain(height)) || !range.IsIncreasing() ||
+	!surface.Trim(profile, interval) || !surface.Trim(height, range))
+	return false;
+
+    // The chord only chooses which profile to subdivide next.
+    ON_3dPoint start, end;
+    const int last = surface.CVCount(profile) - 1;
+    if (!surface.GetCV(0, 0, start) || !surface.GetCV(profile ? 0 : last, profile ? last : 0, end))
+	return false;
+    width = start.DistanceTo(end);
+    return std::isfinite(width);
+}
+
+
+// A shared ruling on two supporting surfaces can fall outside the
+// trims even when both faces span its full height elsewhere. Split
+// only the profiles and bound the active heights independently in
+// each pair of intervals. A single unresolved pair requires SSI.
+static bool
+trimmed_ruled_faces_separated(const ON_BrepFace &a, const ON_BrepFace &b, double tolerance)
+{
+    const auto *first = ON_NurbsSurface::Cast(a.SurfaceOf());
+    const auto *second = ON_NurbsSurface::Cast(b.SurfaceOf());
+    if (!first || !second)
+	return false;
+    const int u = first->Degree(0) > 1 ? 0 : 1;
+    const int v = second->Degree(0) > 1 ? 0 : 1;
+    if (first->Degree(u) < 2 || second->Degree(v) < 2 ||
+	first->CVCount(1 - u) != 2 || second->CVCount(1 - v) != 2 ||
+	!a.Brep() || !b.Brep() ||
+	(a.Brep()->FaceIsSurface(a.m_face_index) && b.Brep()->FaceIsSurface(b.m_face_index)))
+	return false;
+    const auto *left = a.OuterLoop();
+    const auto *right = b.OuterLoop();
+    if (!left || !right)
+	return false;
+
+    // Both the box test and the projected hull test require positive
+    // rational weights. Check the originals before taking subpatches.
+    for (const auto *surface : {first, second}) {
+	if (!surface->IsRational())
+	    continue;
+	for (int i = 0; i < surface->CVCount(0); ++i) {
+	    for (int j = 0; j < surface->CVCount(1); ++j) {
+		ON_4dPoint cv;
+		if (!surface_control_vertex(*surface, i, j, cv))
+		    return false;
+	    }
+	}
+    }
+
+    std::vector<std::pair<ON_Interval, ON_Interval>> pending{{first->Domain(u), second->Domain(v)}};
+    int splits_left = RULED_PROFILE_SPLITS;
+    while (!pending.empty()) {
+	auto pair = pending.back();
+	pending.pop_back();
+	ON_NurbsSurface x(*first), y(*second);
+	double width_x, width_y;
+	if (!trimmed_ruled_patch(x, u, pair.first, *left, width_x) ||
+	    !trimmed_ruled_patch(y, v, pair.second, *right, width_y))
+	    return false;
+
+	const auto box_x = x.BoundingBox(), box_y = y.BoundingBox();
+	if (!box_x.IsValid() || !box_y.IsValid())
+	    return false;
+	if (box_x.MinimumDistanceTo(box_y) > tolerance ||
+	    !brep_surface_control_hulls_may_intersect(&x, &y, tolerance))
+	    continue;
+
+	const bool split_x = width_x > width_y;
+	ON_Interval &span = split_x ? pair.first : pair.second;
+	const double mid = span.Mid();
+	if (!splits_left || !span.Includes(mid, true))
+	    return false;
+	--splits_left;
+	pending.push_back(pair);
+	(split_x ? pending.back().first : pending.back().second)[1] = mid;
+	span[0] = mid;
+	pending.push_back(pair);
+    }
+    return true;
 }
 
 
@@ -15838,9 +16231,11 @@ brep_boolean_supporting_sections(const ON_BrepFace &face_a,
     if (ruled_contact_on_wall_rim(face_a, second, tolerance) ||
 	ruled_contact_on_wall_rim(face_b, first, tolerance) ||
 	separated_ruled_faces(face_a, face_b, tolerance) ||
+	parallel_extrusion_sections(first, second, events, tolerance, ExtrusionQuery::NativeProfiles) ||
 	separated_by_ruled_rim(face_a, face_b, tolerance) ||
 	separated_by_ruled_rim(face_b, face_a, tolerance) ||
-	elliptical_sections::crossed_extrusions(first, second, events, tolerance))
+	elliptical_sections::crossed_extrusions(first, second, events, tolerance) ||
+	trimmed_ruled_faces_separated(face_a, face_b, tolerance))
 	return true;
     const bool rev_second = ON_RevSurface::Cast(second) != nullptr;
     const ON_RevSurface *rev = ON_RevSurface::Cast(rev_second ? second : first);
@@ -17103,6 +17498,74 @@ open_cylinder_section_sweep(const ON_Surface &cylinder, int rotation,
 }
 
 
+// The center fitted to a short circular arc is poorly conditioned.
+// Use the revolution axis to measure the radius only if the entire
+// patch has that radius about this axis to coordinate roundoff.
+static bool
+coaxial_patch_radius(const ON_Surface &surface, int rotation,
+    const ON_3dPoint &origin, const ON_3dVector &axis, double roundoff,
+    double &radius)
+{
+    const ON_NurbsSurface *wall = ON_NurbsSurface::Cast(&surface);
+    if (!wall || wall->Degree(rotation) != 2 || wall->Degree(1 - rotation) != 1 ||
+	wall->CVCount(1 - rotation) != 2 || wall->IsClosed(rotation))
+	return false;
+
+    const ON_3dPoint corner = wall->PointAt(wall->Domain(0).Min(), wall->Domain(1).Min());
+    const double r = ON_CrossProduct(corner - origin, axis).Length();
+    if (!corner.IsValid() || !std::isfinite(r) || !(r > roundoff))
+	return false;
+
+    const double *knots = wall->m_knot[rotation];
+    bool found_span = false;
+    for (int span = 0; span < wall->CVCount(rotation) - 2; ++span) {
+	if (!(knots[span + 1] < knots[span + 2]))
+	    continue;
+	ON_BezierSurface patch;
+	if (!wall->ConvertSpanToBezier(rotation ? 0 : span, rotation ? span : 0, patch))
+	    return false;
+
+	ON_3dVector radial[2][3];
+	double weight[2][3];
+	for (int end : {0, 1}) {
+	    for (int i = 0; i < 3; ++i) {
+		ON_4dPoint cv;
+		if (!patch.GetCV(rotation ? end : i, rotation ? i : end, cv) ||
+		    !(cv.w > 0.0) || !cv.IsValid())
+		    return false;
+		radial[end][i] = ON_CrossProduct(ON_3dPoint(cv) - origin, axis);
+		weight[end][i] = i == 1 ? 2.0 * cv.w : cv.w;
+	    }
+	}
+
+	// Squaring a rational quadratic gives five Bernstein coefficients.
+	// Test both rims and their mixed product to include every ruling.
+	// Positive denominator coefficients bound the squared radius error.
+	for (int a : {0, 1}) {
+	    for (int b = a; b < 2; ++b) {
+		double error[5] = {}, denominator[5] = {};
+		for (int i = 0; i < 3; ++i) {
+		    for (int j = 0; j < 3; ++j) {
+			const double w = weight[a][i] * weight[b][j];
+			error[i + j] += w * (radial[a][i] * radial[b][j] - r * r);
+			denominator[i + j] += w;
+		    }
+		}
+		for (int i = 0; i < 5; ++i)
+		    if (!(denominator[i] > 0.0) || !std::isfinite(denominator[i]) ||
+			!(std::fabs(error[i]) <= roundoff * r * denominator[i]))
+			return false;
+	    }
+	}
+	found_span = true;
+    }
+    if (!found_span)
+	return false;
+    radius = r;
+    return true;
+}
+
+
 /* A cylinder coaxial with a surface of revolution intersects it wherever the
  * revolution profile reaches the cylinder radius.  Each isolated profile
  * point sweeps out a circle. Clip it to the cylinder before projection.
@@ -17149,7 +17612,7 @@ append_coaxial_cylinder_revolution_ssi_events_ordered(
 	return false;
     }
     ON_3dVector cylinder_axis = cylinder_geometry.axis.Direction();
-    ON_3dVector revolution_axis = revolution_geometry.axis.Direction();
+    ON_3dVector revolution_axis = revolution->m_axis.Direction();
     if (!cylinder_axis.Unitize() || !revolution_axis.Unitize())
 	return false;
 
@@ -17168,24 +17631,25 @@ append_coaxial_cylinder_revolution_ssi_events_ordered(
 		std::fabs(bounds[bounds_index].m_max[axis]));
 	}
     }
-    const double identity_tolerance = std::min(isect_tol,
-	std::max(ON_ZERO_TOLERANCE,
-	    1024.0 * ON_EPSILON * coordinate_scale));
-    const double angular_tolerance = std::max(1024.0 * ON_EPSILON,
-	isect_tol / std::max(1.0, revolution_bounds.Diagonal().Length()));
-    if (ON_CrossProduct(cylinder_axis, revolution_axis).Length() >
-	angular_tolerance)
-    {
-	return false;
-    }
-    const ON_3dVector axis_offset =
-	revolution_geometry.axis.from - cylinder_geometry.axis.from;
-    if (ON_CrossProduct(axis_offset, cylinder_axis).Length() > isect_tol)
-	return false;
+    const double identity_tolerance = ruled_identity_tolerance(coordinate_scale, isect_tol);
     const int cylinder_profile_direction =
 	cylinder_geometry.profile_direction;
     const int cylinder_rotation_direction =
 	1 - cylinder_profile_direction;
+    double cylinder_radius = std::fabs(cylinder.circle.Radius());
+    if (coaxial_patch_radius(*cylinder_surface, cylinder_rotation_direction,
+	    revolution->m_axis.from, revolution_axis, identity_tolerance, cylinder_radius)) {
+	cylinder_axis = revolution_axis;
+	cylinder_geometry.axis = revolution_geometry.axis;
+    } else {
+	const double angular_tolerance = std::max(1024.0 * ON_EPSILON,
+	    isect_tol / std::max(1.0, revolution_bounds.Diagonal().Length()));
+	const ON_3dVector offset = revolution_geometry.axis.from - cylinder_geometry.axis.from;
+	if (ON_CrossProduct(cylinder_axis, revolution_axis).Length() > angular_tolerance ||
+	    ON_CrossProduct(offset, cylinder_axis).Length() > isect_tol)
+	    return false;
+    }
+
     const int revolution_profile_direction =
 	revolution_geometry.profile_direction;
     const int revolution_rotation_direction =
@@ -17254,7 +17718,6 @@ append_coaxial_cylinder_revolution_ssi_events_ordered(
     if (ON_DotProduct(meridian_axis, cylinder_axis) < 0.0)
 	cylinder_axis.Reverse();
 
-    const double cylinder_radius = std::fabs(cylinder.circle.Radius());
     if (!(cylinder_radius > ON_ZERO_TOLERANCE) ||
 	!std::isfinite(cylinder_radius))
     {
@@ -18827,7 +19290,7 @@ ON_Intersect(const ON_Surface *surfA,
     const bool full_domains = !surfaceA_udomain && !surfaceA_vdomain &&
 	!surfaceB_udomain && !surfaceB_vdomain;
     if ((full_domains && (cylinder_plane_sections(surfA, surfB, x, isect_tol, PlaneExtent::Patch) ||
-		parallel_extrusion_sections(surfA, surfB, x, isect_tol) ||
+		parallel_extrusion_sections(surfA, surfB, x, isect_tol, ExtrusionQuery::General) ||
 		shared_ruling_section(surfA, surfB, x, isect_tol) ||
 		reflected_strip_section(surfA, surfB, x, isect_tol) ||
 		crossing_conic_strips(surfA, surfB, x, isect_tol) ||
@@ -19450,7 +19913,7 @@ ON_Intersect(const ON_Surface *surfA,
 	    (!staged_parallel_revolution_refinement ||
 	     parallel_revolution_subsurface_profiles_may_intersect(partA,
 		 partB, parallel_axis_A, parallel_axis_B, isect_tol)) &&
-	    surface_control_hulls_may_intersect(partA->m_surf, partB->m_surf, isect_tol))
+	    brep_surface_control_hulls_may_intersect(partA->m_surf, partB->m_surf, isect_tol))
 		{
 		    if (candidate_pair_count >= MAX_SSI_CANDIDATE_PAIRS ||
 			!budget_scope.ConsumeCandidatePair())

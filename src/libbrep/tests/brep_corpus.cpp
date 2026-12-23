@@ -1340,9 +1340,12 @@ trim_loop_error(const ON_Brep &brep)
     if (reversed >= 0)
 	return "Reversed trim loop " + std::to_string(reversed);
 
-    const int edge = boolean_doubled_planar_edge(brep);
+    const int edge = boolean_folded_edge(brep);
     if (edge >= 0)
-	return "Planar loop doubles back on edge " + std::to_string(edge);
+	return "Trim loop folds onto edge " + std::to_string(edge);
+    for (int i = 0; i < brep.m_L.Count(); ++i)
+	if (boolean_partitioned_return(brep.m_L[i]))
+	    return "Planar loop retraces a subdivided edge in loop " + std::to_string(i);
     return {};
 }
 

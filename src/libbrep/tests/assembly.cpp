@@ -339,13 +339,79 @@ test_narrow_cap()
 }
 
 
-// The two neighboring faces bring the ends of the short base to
-// one vertex. Only then can the long sides cancel one another.
+// A cut following the bottom rim leaves a thin strip between two
+// wider ends. The strip's long edges are the only close pair, but
+// sewing them together would create a seam on an open plane.
 bool
-test_collapsed_cap()
+test_narrow_strip()
 {
     ON_Brep brep;
     const double width = 0.5 * INTERSECTION_TOL;
+    const ON_2dPoint points[] = {
+	ON_2dPoint(0, 0), ON_2dPoint(0.25, 0), ON_2dPoint(0.75, 0),
+	ON_2dPoint(1, 0), ON_2dPoint(1, 1), ON_2dPoint(0.75, 1),
+	ON_2dPoint(0.75, width), ON_2dPoint(0.25, width),
+	ON_2dPoint(0.25, 1), ON_2dPoint(0, 1)
+    };
+    if (!make_planar_faces(brep, points, {0, 1, 2, 3, 4, 5, 6, 7, 8, 9}))
+	return false;
+    const int edges = brep.m_E.Count();
+    brep_assembly_result report;
+    return brep_stitch_oriented_edges(brep, INTERSECTION_TOL, &report) == 0 &&
+	report.remaining_naked_edges == edges && !report.ambiguous_edges && brep.IsValid();
+}
+
+
+// Open the seam of an uncapped cylinder. The two uses lie on opposite
+// sides of the parameter domain and must still stitch to one edge.
+bool
+test_periodic_seam()
+{
+    const ON_Cylinder cylinder(ON_Circle(ON_xy_plane, 1.0), 1.0);
+    std::unique_ptr<ON_Brep> brep(ON_BrepCylinder(cylinder, false, false));
+    if (!brep || !brep->IsValid())
+	return false;
+    for (int i = 0; i < brep->m_E.Count(); ++i) {
+	const auto &edge = brep->m_E[i];
+	if (edge.TrimCount() != 2 || edge.Trim(0)->m_type != ON_BrepTrim::seam)
+	    continue;
+	const int ti = edge.m_ti[1];
+	const int c3 = brep->AddEdgeCurve(edge.DuplicateCurve());
+	if (c3 < 0)
+	    return false;
+	auto &copy = brep->NewEdge(*edge.Vertex(0), *edge.Vertex(1), c3, nullptr, edge.m_tolerance);
+	brep->m_E[i].m_ti.Remove(1);
+	copy.m_ti.Append(ti);
+	brep->m_T[ti].m_ei = copy.m_edge_index;
+	// A cut seam has valid incidence but fails full validation
+	// until the two boundary trims share one edge again.
+	if (!brep->SetTrimTypeFlags(false) || !brep->IsValidTopology())
+	    return false;
+	brep_assembly_result report;
+	if (brep_stitch_oriented_edges(*brep, INTERSECTION_TOL, &report) != 1 ||
+	    report.remaining_naked_edges != 2 || !brep->SetTrimTypeFlags(false))
+	    return false;
+	// Stitching invalidates the edge fit. Both copies here are exact.
+	auto &seam = brep->m_T[ti];
+	if (seam.m_type != ON_BrepTrim::seam || !seam.Edge())
+	    return false;
+	seam.Edge()->m_tolerance = 0.0;
+	return brep->IsValid();
+    }
+    return false;
+}
+
+
+enum class CapShape { STRAIGHT, BOWED, OFFSET_VERTEX };
+
+
+// The neighboring faces can bring the two ends of the cap's base to
+// one vertex. A wider search must not also enlarge the cap we erase.
+bool
+test_collapsed_cap(double width, double tolerance, bool expect_collapse,
+    CapShape shape = CapShape::STRAIGHT)
+{
+    ON_Brep brep;
     const ON_2dPoint points[] = {
 	ON_2dPoint(0.5, 0.5), ON_2dPoint(1, 0.5), ON_2dPoint(0.5, 0.5 + width),
 	ON_2dPoint(0, 0.5), ON_2dPoint(0, 1), ON_2dPoint(0, 0)
@@ -353,16 +419,42 @@ test_collapsed_cap()
     if (!make_planar_faces(brep, points, {0, 1, 2}, {3, 0, 4}))
 	return false;
     add_planar_loop(brep, points, brep.NewFace(0), ON_BrepLoop::outer, {2, 3, 5});
+    if (shape == CapShape::OFFSET_VERTEX) {
+	// The vertex has moved on the third face, but its long model
+	// edge already agrees exactly with its mate on the second face.
+	ON_BrepEdge &side = *brep.m_F[2].OuterLoop()->Trim(1)->Edge();
+	const int model = brep.AddEdgeCurve(new ON_LineCurve(brep.m_V[0].Point(), brep.m_V[3].Point()));
+	if (!side.ChangeEdgeCurve(model))
+	    return false;
+	side.m_tolerance = width;
+	brep.SetVertexTolerances(true);
+    }
+    if (shape == CapShape::BOWED) {
+	const double bow = 2.0 * BN_TOL_DIST;
+	// The midpoint of a quadratic moves half as far as its middle pole.
+	ON_NurbsCurve base(3, false, 3, 3);
+	const ON_3dPoint pole(points[0].x + 2.0 * bow, points[0].y + 0.5 * width, 0);
+	if (!base.MakeClampedUniformKnotVector() ||
+	    !base.SetCV(0, ON_3dPoint(points[2])) || !base.SetCV(1, pole) ||
+	    !base.SetCV(2, ON_3dPoint(points[0])) ||
+	    !brep.SetEdgeCurve(brep.m_E[0], brep.AddEdgeCurve(base.DuplicateCurve())) ||
+	    !base.ChangeDimension(2) ||
+	    !brep.SetTrimCurve(brep.m_T[0], brep.AddTrimCurve(base.DuplicateCurve())))
+	    return false;
+    }
     brep.SetTrimIsoFlags();
     brep.SetTrimBoundingBoxes(false);
     if (!brep.IsValid())
 	return false;
     brep_assembly_result report;
-    const int merged = brep_stitch_oriented_edges(brep, INTERSECTION_TOL, &report);
+    const int merged = brep_stitch_oriented_edges(brep, tolerance, &report);
+    if (!expect_collapse)
+	return merged == 0 && report.remaining_naked_edges == 9 &&
+	    brep.m_F.Count() == 3 && brep.IsValid();
     brep.SetTrimIsoFlags();
     brep.SetVertexTolerances(true);
     return merged == 1 && report.remaining_naked_edges == 4 && brep.m_F.Count() == 2 &&
-	brep_set_edge_endpoint_tolerances(brep, INTERSECTION_TOL) && brep.IsValid();
+	brep_set_edge_endpoint_tolerances(brep, tolerance) && brep.IsValid();
 }
 
 
@@ -591,10 +683,18 @@ main(int UNUSED(argc), char **argv)
 	return 21;
     if (!test_folded_boundary(BoundaryCase::WEDGE))
 	return 22;
-    if (!test_collapsed_cap())
+    if (!test_collapsed_cap(0.5 * INTERSECTION_TOL, INTERSECTION_TOL, true) ||
+	!test_collapsed_cap(0.5 * BN_TOL_DIST, AMBIGUOUS_STITCH_TOLERANCE, true) ||
+	!test_collapsed_cap(2.0 * BN_TOL_DIST, AMBIGUOUS_STITCH_TOLERANCE, false) ||
+	!test_collapsed_cap(0.5 * BN_TOL_DIST, AMBIGUOUS_STITCH_TOLERANCE, false, CapShape::BOWED) ||
+	!test_collapsed_cap(2.0 * BN_TOL_DIST, AMBIGUOUS_STITCH_TOLERANCE, true, CapShape::OFFSET_VERTEX))
 	return 28;
     if (!test_narrow_cap())
 	return 27;
+    if (!test_narrow_strip())
+	return 29;
+    if (!test_periodic_seam())
+	return 30;
     if (!test_curve_matching())
 	return 15;
     if (!test_curve_ball_certificate())

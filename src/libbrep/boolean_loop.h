@@ -22,6 +22,8 @@
 #include "brep/intersect.h"
 #include "nurbs_overlap.h"
 #include "affine_surface.h"
+#include "boolean_assembly.h"
+#include "boolean_chart.h"
 #include "boolean_gap.h"
 #include "boolean_topology.h"
 
@@ -228,33 +230,16 @@ boolean_isolated_line_hit(const ON_Curve &cut, const ON_Curve &boundary,
 }
 
 
-// A proximity overlap can be a single transverse endpoint contact.
-// Opposite control hulls certify that the complete reported arcs
-// separate after that contact, even when neither curve is straight.
+// Directed intervals start at the proposed contact. For positive
+// weights, separating the remaining controls excludes a second hit
+// even if subdivision cannot shrink the proximity band.
 inline bool
-boolean_isolated_overlap_contact(const ON_Curve &rim, const ON_Curve &cut,
-    const ON_X_EVENT &event, const ON_Surface *surface, double point_tolerance,
-    double parameter_tolerance, double &rim_parameter, double &cut_parameter)
+boolean_separated_arcs(const ON_Curve &rim, const ON_Interval &rim_arc,
+    const ON_Curve &cut, const ON_Interval &cut_arc,
+    const ON_Surface *surface, double point_tolerance)
 {
-    if (event.m_type != ON_X_EVENT::ccx_overlap || rim.Dimension() != 2 ||
-	cut.Dimension() != 2 || !(point_tolerance > 0.0) ||
-	!std::isfinite(point_tolerance) || !(parameter_tolerance >= 0.0) ||
-	!std::isfinite(parameter_tolerance))
-	return false;
-    const ON_Interval domain = cut.Domain();
-    if (!domain.IsIncreasing())
-	return false;
-    const auto terminal = [&](int i) {
-	return std::fabs(event.m_b[i] - domain.Min()) <= parameter_tolerance ||
-	    std::fabs(event.m_b[i] - domain.Max()) <= parameter_tolerance;
-    };
-    if (terminal(0) == terminal(1))
-	return false;
-    const int end = terminal(0) ? 0 : 1;
-    const double parameters[] = {event.m_a[end],
-	std::fabs(event.m_b[end] - domain.Min()) <= parameter_tolerance ? domain.Min() : domain.Max()};
-    ON_Interval intervals[] = {ON_Interval(parameters[0], event.m_a[1 - end]),
-	ON_Interval(parameters[1], event.m_b[1 - end])};
+    ON_Interval intervals[] = {rim_arc, cut_arc};
+    const double parameters[] = {rim_arc[0], cut_arc[0]};
     const ON_Curve *curves[] = {&rim, &cut};
     ON_NurbsCurve pieces[2];
     ON_3dPointArray controls[2];
@@ -335,6 +320,72 @@ boolean_isolated_overlap_contact(const ON_Curve &rim, const ON_Curve &cut,
 	    }
 	}
     }
+    return true;
+}
+
+
+// Two short splines can fit entirely inside the intersection tolerance.
+// Require identical native endpoints before applying the hull test
+// without a surface to check the model-space distance.
+inline bool
+boolean_short_curve_contact(const ON_Curve &first, const ON_Curve &second,
+    double tolerance, double &a, double &b)
+{
+    if (first.Dimension() != 2 || second.Dimension() != 2 ||
+	first.Degree() <= 1 || second.Degree() <= 1 ||
+	!(tolerance > 0.0) || !std::isfinite(tolerance))
+	return false;
+    const ON_3dPoint p[] = {first.PointAtStart(), first.PointAtEnd()};
+    if (!(p[0].DistanceTo(p[1]) < tolerance))
+	return false;
+    const ON_3dPoint q[] = {second.PointAtStart(), second.PointAtEnd()};
+    if (!(q[0].DistanceTo(q[1]) < tolerance))
+	return false;
+    const ON_Interval u = first.Domain(), v = second.Domain();
+    for (int i : {0, 1}) {
+	for (int j : {0, 1}) {
+	    if (p[i] != q[j])
+		continue;
+	    if (!boolean_separated_arcs(first, ON_Interval(u[i], u[1 - i]),
+		    second, ON_Interval(v[j], v[1 - j]), nullptr, tolerance))
+		return false;
+	    a = u[i];
+	    b = v[j];
+	    return true;
+	}
+    }
+    return false;
+}
+
+
+// A proximity overlap can be a single transverse endpoint contact.
+// Opposite control hulls certify that the complete reported arcs
+// separate after that contact, even when neither curve is straight.
+inline bool
+boolean_isolated_overlap_contact(const ON_Curve &rim, const ON_Curve &cut,
+    const ON_X_EVENT &event, const ON_Surface *surface, double point_tolerance,
+    double parameter_tolerance, double &rim_parameter, double &cut_parameter)
+{
+    if (event.m_type != ON_X_EVENT::ccx_overlap || rim.Dimension() != 2 ||
+	cut.Dimension() != 2 || !(point_tolerance > 0.0) ||
+	!std::isfinite(point_tolerance) || !(parameter_tolerance >= 0.0) ||
+	!std::isfinite(parameter_tolerance))
+	return false;
+    const ON_Interval domain = cut.Domain();
+    if (!domain.IsIncreasing())
+	return false;
+    const auto terminal = [&](int i) {
+	return std::fabs(event.m_b[i] - domain.Min()) <= parameter_tolerance ||
+	    std::fabs(event.m_b[i] - domain.Max()) <= parameter_tolerance;
+    };
+    if (terminal(0) == terminal(1))
+	return false;
+    const int end = terminal(0) ? 0 : 1;
+    const double parameters[] = {event.m_a[end],
+	std::fabs(event.m_b[end] - domain.Min()) <= parameter_tolerance ? domain.Min() : domain.Max()};
+    if (!boolean_separated_arcs(rim, ON_Interval(parameters[0], event.m_a[1 - end]),
+	    cut, ON_Interval(parameters[1], event.m_b[1 - end]), surface, point_tolerance))
+	return false;
     rim_parameter = parameters[0];
     cut_parameter = parameters[1];
     return true;
@@ -622,6 +673,60 @@ static const unsigned int BOOLEAN_LOOP_MAXIMUM_DEPTH = 48;
 static const size_t BOOLEAN_LOOP_MAXIMUM_SUBDIVISIONS = 65536;
 
 
+// A plane touching the rim of an affine patch cannot partition its
+// interior if the entire rim stays on one side. Only points on the
+// curve establish that side. A straddling control hull is inconclusive
+// near a tangency, so subdivide it before giving up.
+inline bool
+boolean_curved_rim_in_halfspace(const ON_SimpleArray<ON_Curve *> &rim,
+    const AffinePlanarSurface &map, const ON_Plane &plane, double roundoff)
+{
+    int side = 0;
+    size_t remaining = BOOLEAN_LOOP_MAXIMUM_SUBDIVISIONS;
+    const auto confined = [&](const auto &self, const ON_BezierCurve &arc, unsigned depth) -> bool {
+	if (!remaining)
+	    return false;
+	--remaining;
+	double low = 0.0, high = 0.0;
+	for (int i = 0; i < arc.CVCount(); ++i) {
+	    ON_3dPoint uv;
+	    if (!(arc.Weight(i) > 0.0) || !arc.GetCV(i, uv) || !uv.IsValid())
+		return false;
+	    const auto point = map.PointAt(ON_2dPoint(uv));
+	    const double offset = (point - plane.origin) * plane.zaxis;
+	    if (!point.IsValid() || !std::isfinite(offset))
+		return false;
+	    low = std::min(low, offset);
+	    high = std::max(high, offset);
+	    if ((i == 0 || i + 1 == arc.CVCount()) && std::abs(offset) > roundoff) {
+		if (side * offset < 0.0)
+		    return false;
+		side = offset > 0.0 ? 1 : -1;
+	    }
+	}
+	if ((low >= -roundoff || side < 0) && (high <= roundoff || side > 0))
+	    return true;
+	if (depth >= BOOLEAN_LOOP_MAXIMUM_DEPTH)
+	    return false;
+	ON_BezierCurve left, right;
+	return arc.Split(0.5, left, right) &&
+	    self(self, left, depth + 1) && self(self, right, depth + 1);
+    };
+
+    bool curved = false;
+    for (int i = 0; i < rim.Count(); ++i) {
+	ON_NurbsCurve curve;
+	if (!rim[i] || rim[i]->GetNurbForm(curve) <= 0 || !curve.IsValid() ||
+	    !for_each_boolean_bezier_span(curve, [&](const ON_BezierCurve &span) {
+		return confined(confined, span, 0);
+	    }))
+	    return false;
+	curved = curved || curve.Degree() > 1;
+    }
+    return curved && side != 0;
+}
+
+
 // A positive-weight Bezier curve lies in the convex hull of its
 // controls. A span wholly to the right of the query contributes an
 // odd number of crossings precisely when its endpoint sides differ.
@@ -694,9 +799,39 @@ public:
 	std::vector<Arc> arcs;
 	double margin = 0.0;
 
+	// Entire runs of consecutive spans have the same crossing
+	// parity as their chord when the box misses the query. Build
+	// a balanced hierarchy in trim order for densely sampled rims.
+	struct Run {
+	    ON_BoundingBox bounds;
+	    size_t end, next;
+	};
+	std::vector<Run> runs;
+
+	ON_BoundingBox index_run(size_t begin, size_t end)
+	{
+	    const size_t index = runs.size();
+	    runs.emplace_back();
+	    ON_BoundingBox box;
+	    // Small groups are cheaper to test directly.
+	    constexpr size_t leaf_size = 8;
+	    if (end - begin <= leaf_size) {
+		for (size_t i = begin; i < end; ++i)
+		    box.Union(arcs[i].bounds);
+	    } else {
+		const size_t mid = begin + (end - begin) / 2;
+		box = index_run(begin, mid);
+		box.Union(index_run(mid, end));
+	    }
+	    runs[index] = {box, end, runs.size()};
+	    return box;
+	}
+
     public:
 	bool prepare(const ON_BrepFace &face)
 	{
+	    arcs.clear();
+	    runs.clear();
 	    const ON_BrepLoop *loop = face.OuterLoop();
 	    if (!loop || !loop->TrimCount())
 		return false;
@@ -704,7 +839,6 @@ public:
 	    const double scale = std::max({1.0, fabs(u.Min()), fabs(u.Max()),
 		    fabs(v.Min()), fabs(v.Max())});
 	    margin = ON_SQRT_EPSILON * scale;
-	    arcs.clear();
 	    for (int i = 0; i < loop->TrimCount(); ++i) {
 		const ON_BrepTrim *trim = loop->Trim(i);
 		ON_NurbsCurve curve;
@@ -725,6 +859,7 @@ public:
 		    return false;
 		previous_end = arc.end;
 	    }
+	    index_run(0, arcs.size());
 	    return true;
 	}
 
@@ -757,15 +892,25 @@ public:
 	bool classify_rectangle(const ON_Interval &u, const ON_Interval &v,
 	    size_t &remaining, bool &inside) const
 	{
-	    if (arcs.empty() || arcs.size() > remaining) {
+	    if (runs.empty() || arcs.size() > remaining) {
 		remaining = 0;
 		return false;
 	    }
 	    remaining -= arcs.size();
 	    BooleanLoopParity test(u, v, margin, arcs.back().end);
-	    for (const auto &arc : arcs) {
-		if (!test.excluded(arc.bounds, arc.end) && !test.span(arc.curve, 0))
-		    return false;
+	    size_t i = 0;
+	    for (size_t node = 0; node < runs.size();) {
+		const Run &run = runs[node++];
+		if (test.excluded(run.bounds, arcs[run.end - 1].end)) {
+		    i = run.end;
+		    node = run.next;
+		} else if (node == run.next) {
+		    for (; i < run.end; ++i) {
+			const Arc &arc = arcs[i];
+			if (!test.excluded(arc.bounds, arc.end) && !test.span(arc.curve, 0))
+			    return false;
+		    }
+		}
 	    }
 	    inside = test.inside;
 	    return true;
@@ -1097,8 +1242,81 @@ boolean_open_plane(const ON_BrepTrim &trim)
 }
 
 
+struct BooleanLineSpan {
+    int edge;
+    bool backwards;
+    double end;
+};
+
+
+// A stitch can consume both ends of a strip while leaving subdivisions
+// along one side. The resulting face has distinct edges and can pass
+// IsSolid. Require a monotone return along the entire longest side in
+// both parameter and model space, independent of the sewing tolerance.
+static inline const ON_BrepTrim *
+boolean_partitioned_return(const ON_BrepLoop &loop, std::vector<BooleanLineSpan> *spans = nullptr)
+{
+    if (loop.TrimCount() < 3 || loop.m_type != ON_BrepLoop::outer ||
+	!loop.Face() || loop.Face()->LoopCount() != 1)
+	return nullptr;
+
+    int longest = -1;
+    double length = 0.0;
+    for (int i = 0; i < loop.TrimCount(); ++i) {
+	const auto *trim = loop.Trim(i);
+	if (!trim || trim->Degree() != 1 || trim->SpanCount() != 1)
+	    return nullptr;
+	const double span = trim->PointAtStart().DistanceTo(trim->PointAtEnd());
+	if (span > length) {
+	    length = span;
+	    longest = i;
+	}
+    }
+    if (longest < 0)
+	return nullptr;
+
+    const auto &whole = *loop.Trim(longest);
+    const ON_Line axis(whole.PointAtEnd(), whole.PointAtStart());
+    const double scale = std::max({1.0, axis.from.MaximumCoordinate(), axis.to.MaximumCoordinate()});
+    const double precision = boolean_uv_roundoff(scale, ON_ZERO_TOLERANCE);
+    std::vector<BooleanLineSpan> parts;
+    double previous = 0.0;
+    for (int i = 1; i < loop.TrimCount(); ++i) {
+	const auto &trim = *loop.Trim((longest + i) % loop.TrimCount());
+	const auto uv = trim.PointAtEnd();
+	double fraction = 1.0;
+	if ((i + 1 < loop.TrimCount() && !axis.ClosestPointTo(uv, &fraction)) ||
+	    !(fraction > previous && fraction <= 1.0) ||
+	    axis.PointAt(previous).DistanceTo(trim.PointAtStart()) > precision ||
+	    axis.PointAt(fraction).DistanceTo(uv) > precision)
+	    return nullptr;
+	parts.push_back({trim.m_ei, trim.m_bRev3d, fraction});
+	previous = fraction;
+    }
+
+    if (!boolean_open_plane(whole) || !straight_bilinear_lift(*whole.SurfaceOf(), whole))
+	return nullptr;
+    const ON_Line lift(boolean_lifted_trim_endpoint(whole, true), boolean_lifted_trim_endpoint(whole, false));
+    const double roundoff = boolean_coordinate_roundoff_tolerance(loop.Face()->BoundingBox());
+    previous = 0.0;
+    int index = longest;
+    for (const auto &part : parts) {
+	index = (index + 1) % loop.TrimCount();
+	const auto &trim = *loop.Trim(index);
+	if (!straight_bilinear_lift(*whole.SurfaceOf(), trim) ||
+	    lift.PointAt(previous).DistanceTo(boolean_lifted_trim_endpoint(trim, false)) > roundoff ||
+	    lift.PointAt(part.end).DistanceTo(boolean_lifted_trim_endpoint(trim, true)) > roundoff)
+	    return nullptr;
+	previous = part.end;
+    }
+    if (spans)
+	spans->swap(parts);
+    return &whole;
+}
+
+
 static inline int
-boolean_doubled_planar_edge(const ON_Brep &brep)
+boolean_folded_edge(const ON_Brep &brep)
 {
     // IsSolid accepts paired trims on one face as a seam. On an open
     // planar support a loop can double back for the length of a wall
@@ -1108,10 +1326,27 @@ boolean_doubled_planar_edge(const ON_Brep &brep)
 	if (edge.TrimCount() != 2)
 	    continue;
 	const int a = edge.m_ti[0], b = edge.m_ti[1];
-	if (brep.m_T[a].m_li != brep.m_T[b].m_li ||
-	    (brep.NextTrim(a) != b && brep.NextTrim(b) != a))
+	const auto &first = brep.m_T[a], &second = brep.m_T[b];
+	if (first.m_li != second.m_li)
 	    continue;
-	if (boolean_open_plane(brep.m_T[a]))
+	if (brep.NextTrim(a) == b || brep.NextTrim(b) == a) {
+	    if (boolean_open_plane(first))
+		return i;
+	    continue;
+	}
+	// Stitching can also join opposite sides of a thin wall. A true
+	// seam follows opposite domain sides or lifts to one locus.
+	// Check both ends in edge order before treating a fit error at
+	// an isolated corner as a missing wall.
+	if (opposite_boolean_seam_trims(first, second))
+	    continue;
+	const double roundoff = boolean_coordinate_roundoff_tolerance(edge.BoundingBox());
+	const auto separated = [&](bool last) {
+	    const auto p = boolean_lifted_trim_endpoint(first, last != first.m_bRev3d);
+	    const auto q = boolean_lifted_trim_endpoint(second, last != second.m_bRev3d);
+	    return p.DistanceTo(q) > roundoff;
+	};
+	if (separated(false) && separated(true))
 	    return i;
     }
     return -1;
@@ -1328,43 +1563,6 @@ boolean_loop_boundary_cell_witness(const ON_SimpleArray<ON_Curve *> &candidate,
 	}
     }
     return side && witness.IsValid();
-}
-
-
-// Bound the speed on each rational Bezier span of the meridian.
-// In the quotient derivative, each pair i < j of controls contributes
-// (j-i) B_i B_j w_i w_j (P_j-P_i) / (t (1-t) W^2). Bound the chord
-// by j-i control steps. The sum of (j-i)^2 B_i B_j is the binomial
-// variance, degree * t * (1-t).
-inline double
-boolean_meridian_speed_bound(const ON_NurbsCurve &curve)
-{
-    double speed = 0.0;
-    for (int i = 0; i <= curve.CVCount() - curve.Order(); ++i) {
-	const int k = i + curve.Degree();
-	const double width = curve.Knot(k) - curve.Knot(k - 1);
-	if (!(width > 0.0))
-	    continue;
-	ON_BezierCurve span;
-	if (!curve.ConvertSpanToBezier(i, span))
-	    return 0.0;
-	ON_3dPoint previous;
-	double step = 0.0, low = std::numeric_limits<double>::max(), high = 0.0;
-	for (int j = 0; j < span.CVCount(); ++j) {
-	    ON_3dPoint p;
-	    const double weight = span.Weight(j);
-	    if (!(weight > 0.0) || !std::isfinite(weight) || !span.GetCV(j, p) || !p.IsValid())
-		return 0.0;
-	    if (j)
-		step = std::max(step, p.DistanceTo(previous));
-	    previous = p;
-	    low = std::min(low, weight);
-	    high = std::max(high, weight);
-	}
-	const double ratio = high / low;
-	speed = std::max(speed, step * span.Degree() * ratio * ratio / width);
-    }
-    return speed;
 }
 
 
@@ -1606,11 +1804,37 @@ public:
 };
 
 
+// Convert the trimmed surface of revolution only after restricting
+// its angular range. Its NURBS form has a different parameterization.
+static bool
+boolean_trim_patch(ON_NurbsSurface &patch, const ON_Surface &surface, const ON_BoundingBox &uv)
+{
+    const auto restrict_patch = [&uv](ON_Surface &part) {
+	for (int axis = 0; axis < 2; ++axis) {
+	    const ON_Interval range(uv.m_min[axis], uv.m_max[axis]);
+	    if (!range.IsIncreasing() || !part.Domain(axis).Includes(range) ||
+		!part.Trim(axis, range))
+		return false;
+	}
+	return true;
+    };
+    if (const auto *spline = ON_NurbsSurface::Cast(&surface)) {
+	patch = *spline;
+	return restrict_patch(patch);
+    }
+    if (const auto *rev = ON_RevSurface::Cast(&surface)) {
+	ON_RevSurface part(*rev);
+	return restrict_patch(part) && part.GetNurbForm(patch) > 0;
+    }
+    return false;
+}
+
+
 // Positive NURBS weights bound a trim by its control polygon, and
 // each corresponding surface patch by its control net. The points
 // within tolerance of the model segment form a convex set.
 static bool
-boolean_trim_inside_segment(const ON_BezierCurve &trim, const ON_NurbsSurface &surface,
+boolean_trim_inside_segment(const ON_BezierCurve &trim, const ON_Surface &surface,
     const ON_Line &line, double tolerance, unsigned int depth, size_t &subdivisions)
 {
     if (++subdivisions > BOOLEAN_LOOP_MAXIMUM_SUBDIVISIONS)
@@ -1623,13 +1847,9 @@ boolean_trim_inside_segment(const ON_BezierCurve &trim, const ON_NurbsSurface &s
 	    !trim.GetCV(i, p) || !p.IsValid() || !uv.Set(p, true))
 	    return false;
     }
-    ON_NurbsSurface patch(surface);
-    for (int axis = 0; axis < 2; ++axis) {
-	const ON_Interval range(uv.m_min[axis], uv.m_max[axis]);
-	if (!range.IsIncreasing() || !surface.Domain(axis).Includes(range) ||
-	    !patch.Trim(axis, range))
-	    return false;
-    }
+    ON_NurbsSurface patch;
+    if (!boolean_trim_patch(patch, surface, uv))
+	return false;
 
     bool inside = true;
     for (int i = 0; i < patch.CVCount(0); ++i) {
@@ -1652,6 +1872,64 @@ boolean_trim_inside_segment(const ON_BezierCurve &trim, const ON_NurbsSurface &s
     return trim.Split(0.5, left, right) &&
 	boolean_trim_inside_segment(left, surface, line, tolerance, depth + 1, subdivisions) &&
 	boolean_trim_inside_segment(right, surface, line, tolerance, depth + 1, subdivisions);
+}
+
+
+// A polyline lift reserves part of the tolerance for approximation.
+// On a straight edge we can instead bound the original trim directly.
+// Matching the endpoints in trim order also proves coverage of the
+// segment by continuity of the projection onto the line.
+static inline bool
+boolean_trim_follows_chord(const ON_BrepTrim &trim, const ON_Line &line,
+    double tolerance, size_t &subdivisions, bool reverse)
+{
+    if (trim.SpanCount() != 1)
+	return false;
+    const ON_Surface *surface = trim.SurfaceOf();
+    if (!surface || !(line.Length() > 2.0 * tolerance))
+	return false;
+
+    ON_NurbsSurface plane;
+    if (ON_PlaneSurface::Cast(surface)) {
+	if (surface->GetNurbForm(plane) != 1)
+	    return false;
+	surface = &plane;
+    }
+    for (bool last : {false, true}) {
+	const ON_3dPoint p = boolean_lifted_trim_endpoint(trim, (last != trim.m_bRev3d) != reverse);
+	if (!p.IsValid() || p.DistanceTo(last ? line.to : line.from) > tolerance)
+	    return false;
+    }
+
+    ON_NurbsCurve curve;
+    ON_BezierCurve span;
+    return trim.GetNurbForm(curve) == 1 && curve.SpanCount() == 1 &&
+	curve.ConvertSpanToBezier(0, span) &&
+	boolean_trim_inside_segment(span, *surface, line, tolerance, 0, subdivisions);
+}
+
+
+// A single rational span with positive weights stays inside its control
+// hull. Ordered projections rule out a return along the chord.
+static inline bool
+boolean_curve_follows_chord(const ON_Curve &curve, const ON_Line &line, double tolerance)
+{
+    ON_NurbsCurve spline;
+    if (curve.SpanCount() != 1 || curve.GetNurbForm(spline) != 1 || spline.SpanCount() != 1 ||
+	curve.PointAtStart().DistanceTo(line.from) > tolerance ||
+	curve.PointAtEnd().DistanceTo(line.to) > tolerance)
+	return false;
+    double previous = 0.0;
+    for (int i = 0; i < spline.CVCount(); ++i) {
+	ON_3dPoint p;
+	double t;
+	if (!(spline.Weight(i) > 0.0) || !std::isfinite(spline.Weight(i)) ||
+	    !spline.GetCV(i, p) || !p.IsValid() || !line.ClosestPointTo(p, &t) ||
+	    !(t >= previous && t <= 1.0) || !(p.DistanceTo(line.PointAt(t)) <= tolerance))
+	    return false;
+	previous = t;
+    }
+    return true;
 }
 
 

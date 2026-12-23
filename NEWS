@@ -14,8 +14,88 @@ changes made.  See document footer for additional details.
 ----------------------------------------------------------------------
 
 * stopped B-Rep rays reporting material outside trims - Cliff Yapp
+* kept distinct B-Rep corners at narrow planar joins - Cliff Yapp
+* prevented false B-Rep seams across thin walls - Cliff Yapp
 * resolved tied ARB repairs using the ray planes - Cliff Yapp
+* fixed B-Rep cuts that double back at cylinder rims - Cliff Yapp
+* preserved B-Rep walls with partially inserted ribs - Cliff Yapp
+* fixed order-dependent B-Rep unions on shared walls - Cliff Yapp
+* paired B-Rep cuts across holes in periodic walls - Cliff Yapp
+* preserved thin B-Rep walls at crossing cuts and inserts - Cliff Yapp
+* restored missing B-Rep cuts after loop recovery - Cliff Yapp
+* removed retraced edges from planar B-Rep cuts - Cliff Yapp
+* avoided B-Rep work limits on disjoint trimmed walls - Cliff Yapp
+* resolved B-Rep unions along nearly coincident walls - Cliff Yapp
+* aligned fitted B-Rep trims at shared vertices - Cliff Yapp
+* avoided duplicate B-Rep cuts along shared arcs - Cliff Yapp
+* fixed repeated B-Rep intersections at spline knots - Cliff Yapp
+* fixed B-Rep trim joins on extended and revolved faces - Cliff Yapp
+* fixed tangent cuts on narrow B-Rep cylinder walls - Cliff Yapp
+* preserved short shared B-Rep edges across curved unions - Cliff Yapp
+* kept clipped B-Rep intersections aligned on later cuts - Cliff Yapp
+* fixed B-Rep unions at short seams on shared curved walls - Cliff Yapp
+* preserved narrow gaps at curved B-Rep union boundaries - Cliff Yapp
+* kept shared B-Rep edges with unequal trim lengths - Cliff Yapp
+* fixed B-Rep unions of curved solids along planar cuts - Cliff Yapp
+* repaired folded corners in thin B-Rep unions - Cliff Yapp
+* matched split edges at hollow B-Rep panel joints - Cliff Yapp
+* fixed B-Rep unions with multiple tangent contacts - Cliff Yapp
+* kept curved B-Rep edges accurate across surface knots - Cliff Yapp
+* fixed collapsed B-Rep faces along subdivided edges - Cliff Yapp
+* avoided excessive subdivision of shallow B-Rep cuts - Cliff Yapp
+* preserved thin overlaps at tangent B-Rep joints - Cliff Yapp
+* kept B-Rep cuts near spline knots on the original rim - Cliff Yapp
+* preserved narrow strips at clipped B-Rep corners - Cliff Yapp
+* kept cuts aligned across shared B-Rep edges in unions - Cliff Yapp
+* removed internal B-Rep faces at overlapping planar joints - Cliff Yapp
+* preserved thin steps between tangent B-Rep rims - Cliff Yapp
 * kept TGC ends parallel during B-Rep conversion - Cliff Yapp
+* fixed missed B-Rep cuts when fitting dense intersections - Cliff Yapp
+* preserved thin walls at hollow B-Rep joints - Cliff Yapp
+* preserved thin planar strips during B-Rep subtraction - Cliff Yapp
+* preserved thin walls between overlapping B-Rep cutters - Cliff Yapp
+* fixed tapered curve overlaps at B-Rep surface seams - Cliff Yapp
+* closed gaps at previously projected B-Rep cap rims - Cliff Yapp
+* preserved short Boolean cuts across adjacent B-Rep faces - Cliff Yapp
+* preserved short Boolean cuts across B-Rep seams - Cliff Yapp
+* fixed B-Rep seam crossings on arcs with different knots - Cliff Yapp
+* sped up B-Rep Booleans along densely sampled curves - Cliff Yapp
+* fixed B-Rep cuts at nearly coincident planar corners - Cliff Yapp
+* preserved tapered walls during B-Rep subtraction and union - Cliff Yapp
+* fixed B-Rep unions of spheres flush with cylinder ends - Cliff Yapp
+* fixed B-Rep unions along previously divided curved rims - Cliff Yapp
+* closed Boolean joints at partially trimmed round caps - Cliff Yapp
+* sped up Boolean intersections along spheroid rims - Cliff Yapp
+* avoided Boolean work limits at isolated spline contacts - Cliff Yapp
+* fixed displaced and missed shallow B-Rep line contacts - Cliff Yapp
+* kept both sides of short B-Rep polyline and spline cuts - Cliff Yapp
+* kept narrow tapers at curved Boolean panel joints - Cliff Yapp
+* preserved Boolean cuts across multiple holes in a face - Cliff Yapp
+* prevented Boolean cap repairs over retained material - Cliff Yapp
+* joined independently fitted curved rims in Booleans - Cliff Yapp
+* preserved thin plate edges beside curved Boolean cuts - Cliff Yapp
+* prevented internal sheets at matching Boolean end caps - Cliff Yapp
+* resolved shallow Boolean cuts on parallel extrusions - Cliff Yapp
+* retained clipped Boolean cuts at branching wall seams - Cliff Yapp
+* preserved small triangular faces at Boolean cuts - Cliff Yapp
+* kept narrow overhangs at Boolean panel joints - Cliff Yapp
+* stabilized Boolean cuts across small planar patches - Cliff Yapp
+* recognized overlapping closed ruled walls in Booleans - Cliff Yapp
+* aligned shallow Boolean cuts across coplanar caps - Cliff Yapp
+* kept thin Boolean walls from stitching to their own rims - Cliff Yapp
+* preserved inherited fits at Boolean curve junctions - Cliff Yapp
+* joined mixed curve representations in Boolean cuts - Cliff Yapp
+* removed isolated planar returns after Boolean stitching - Cliff Yapp
+* resolved Boolean contour retraces in physical plane coordinates - Cliff Yapp
+* preserved source intervals beside shortened Boolean edges - Cliff Yapp
+* preserved short polyline trim spans during Boolean assembly - Cliff Yapp
+* retained fitted model carriers on ruled Boolean faces - Cliff Yapp
+* preserved narrow faces at transverse planar contacts - Cliff Yapp
+* preserved thin Boolean faces after coplanar clipping - Cliff Yapp
+* resolved native conic contacts in Boolean loop graphs - Cliff Yapp
+* retained short shared Boolean surface intersections - Cliff Yapp
+* preserved shared trim cuts in curved Boolean faces - Cliff Yapp
+* preserved Boolean cavities beside fitted planar trims - Cliff Yapp
 * fixed Boolean ownership across holed planar faces - Cliff Yapp
 * resolved ambiguous Boolean trim loops with cell winding - Cliff Yapp
 * retained short straight connections in Boolean loop graphs - Cliff Yapp

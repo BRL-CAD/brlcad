@@ -583,6 +583,52 @@ check_shallow_crossing()
 }
 
 
+// Both cubics bow to the same side of a seam, inside one tolerance
+// band. The common endpoint is exact in both parameter directions.
+static int
+check_short_curve_contact()
+{
+    const double step = INTERSECTION_TOL / 10.0;
+    const auto arc = [step](ON_NurbsCurve &curve, double rise) {
+	ON_BezierCurve bezier(2, false, 4);
+	return bezier.SetCV(0, ON_3dPoint::Origin) &&
+	    bezier.SetCV(1, ON_3dPoint(-step, rise, 0.0)) &&
+	    bezier.SetCV(2, ON_3dPoint(-step, 2.0 * rise, 0.0)) &&
+	    bezier.SetCV(3, ON_3dPoint(0.0, 3.0 * rise, 0.0)) &&
+	    bezier.GetNurbForm(curve) == 1;
+    };
+    ON_NurbsCurve lower, upper;
+    if (!arc(lower, -step) || !arc(upper, step))
+	return 1;
+    double t, u;
+    for (int i : {0, 1}) {
+	for (int j : {0, 1}) {
+	    ON_NurbsCurve a(lower), b(upper);
+	    if ((i && !a.Reverse()) || (j && !b.Reverse()) ||
+		!boolean_short_curve_contact(a, b, INTERSECTION_TOL, t, u) ||
+		!EQUAL(t, a.Domain()[i]) || !EQUAL(u, b.Domain()[j]))
+	    {
+		bu_log("Lost a shared endpoint inside the spline intersection tolerance\n");
+		return 1;
+	    }
+	}
+    }
+    // With equal x controls the modified upper arc dips below the
+    // lower one at its midpoint, then crosses back before its end.
+    ON_NurbsCurve returning(upper);
+    if (!returning.SetCV(2, ON_3dPoint(-step, -8.0 * step, 0.0)) ||
+	boolean_short_curve_contact(lower, returning, INTERSECTION_TOL, t, u) ||
+	boolean_short_curve_contact(lower, lower, INTERSECTION_TOL, t, u) ||
+	!upper.Translate(ON_3dVector(0.0, ON_EPSILON, 0.0)) ||
+	boolean_short_curve_contact(lower, upper, INTERSECTION_TOL, t, u))
+    {
+	bu_log("An unresolved short spline pair was classified as one contact\n");
+	return 1;
+    }
+    return 0;
+}
+
+
 // Shallow spline contacts can produce long proximity overlaps. The
 // certificate must distinguish separation from a returning crossing
 // and a genuinely shared run, independently of parameter direction.
@@ -828,6 +874,50 @@ check_polyline_endpoint()
 		return 1;
 	}
     }
+    return 0;
+}
+
+
+// Matching ends alone cannot certify a short seam. Check a bowed
+// model, a return along the line, and a lift that leaves the chord
+// between its ends on a cylinder.
+static int
+check_seam_chord()
+{
+    const double tolerance = INTERSECTION_TOL;
+    const ON_Line line(ON_3dPoint::Origin, ON_3dPoint(LOOP_LENGTH, 0.0, 0.0));
+    ON_NurbsCurve model(3, true, 3, 3);
+    for (int i : {0, 1}) {
+	model.SetKnot(i, 0.0);
+	model.SetKnot(i + 2, 1.0);
+	model.SetCV(2 * i, line.PointAt(i));
+    }
+    const ON_3dVector offset = tolerance * ON_3dVector::YAxis;
+    if (!model.SetCV(1, line.PointAt(0.5) + 0.5 * offset) ||
+	!boolean_curve_follows_chord(model, line, tolerance) ||
+	!model.SetCV(1, line.PointAt(0.5) + 3.0 * offset) ||
+	boolean_curve_follows_chord(model, line, tolerance) ||
+	!model.SetCV(1, line.PointAt(1.5)) ||
+	boolean_curve_follows_chord(model, line, tolerance))
+	return 1;
+
+    ON_Brep brep;
+    const ON_Cylinder cylinder(ON_Circle(ON_3dPoint::Origin, LOOP_LENGTH), LOOP_LENGTH);
+    auto *wall = cylinder.RevSurfaceForm();
+    if (!wall)
+	return 1;
+    ON_BrepFace &face = brep.NewFace(brep.AddSurface(wall));
+    ON_BrepLoop &loop = brep.NewLoop(ON_BrepLoop::outer, face);
+    const ON_2dPoint start(0.0, 0.0), end(ON_PI / 2.0, LOOP_LENGTH);
+    auto *trace = new ON_LineCurve(start, end);
+    const auto &trim = brep.NewTrim(false, loop, brep.AddTrimCurve(trace));
+    const ON_Line chord(wall->PointAt(start.x, start.y), wall->PointAt(end.x, end.y));
+    const double sag = LOOP_LENGTH * (1.0 - std::cos(end.x / 2.0));
+    size_t subdivisions = 0;
+    if (!boolean_trim_follows_chord(trim, chord, 2.0 * sag, subdivisions, false) ||
+	boolean_trim_follows_chord(trim, chord, 2.0 * sag, subdivisions, true) ||
+	boolean_trim_follows_chord(trim, chord, 0.5 * sag, subdivisions, false))
+	return 1;
     return 0;
 }
 
@@ -1697,6 +1787,41 @@ check_loop_reversal_preserves_edges()
 }
 
 
+// The quadratic has a supporting tangent at its midpoint even though
+// the control polygon crosses the plane. Moving the plane slightly
+// inward creates two real crossings on the same span.
+static int
+check_curved_rim_halfspace()
+{
+    ON_PlaneSurface surface(ON_Plane::World_xy);
+    const ON_Interval extent(-1.0, 1.0);
+    AffinePlanarSurface map;
+    ON_NurbsCurve arc(2, false, 3, 3);
+    if (!surface.SetExtents(0, extent, true) || !surface.SetExtents(1, extent, true) ||
+	!affine_planar_surface_mapping(&surface, map) ||
+	!arc.MakeClampedUniformKnotVector(1.0) ||
+	!arc.SetCV(0, ON_3dPoint(-1.0, 1.0, 0.0)) ||
+	!arc.SetCV(1, ON_3dPoint(0.0, -1.0, 0.0)) ||
+	!arc.SetCV(2, ON_3dPoint(1.0, 1.0, 0.0)))
+	return 1;
+    ON_LineCurve chord(arc.PointAtEnd(), arc.PointAtStart());
+    ON_SimpleArray<ON_Curve *> rim;
+    rim.Append(&arc);
+    rim.Append(&chord);
+    const double roundoff = boolean_coordinate_roundoff_tolerance(surface.BoundingBox());
+    for (const auto &normal : {ON_3dVector::YAxis, -ON_3dVector::YAxis}) {
+	ON_Plane tangent(ON_3dPoint::Origin, normal);
+	ON_Plane crossing(ON_3dPoint(0.0, 0.5 * INTERSECTION_TOL, 0.0), normal);
+	if (!boolean_curved_rim_in_halfspace(rim, map, tangent, roundoff) ||
+	    boolean_curved_rim_in_halfspace(rim, map, crossing, roundoff)) {
+	    bu_log("Incorrect half-space test at a curved trim tangency\n");
+	    return 1;
+	}
+    }
+    return 0;
+}
+
+
 int
 main(int, char *argv[])
 {
@@ -1704,7 +1829,7 @@ main(int, char *argv[])
 
     ON_SimpleArray<ON_Curve *> empty_loop;
     return check_loop("empty loop", empty_loop, true) +
-	check_crescent_direction() +
+	check_crescent_direction() + check_curved_rim_halfspace() +
 	check_endpoint_motion_preserves_direction() +
 	check_boundary_cell_containment() +
 	check_loop_reversal_preserves_edges() +
@@ -1719,11 +1844,13 @@ main(int, char *argv[])
 	check_near_ellipse_interval() +
 	check_ellipse_curve_locations() +
 	check_trim_rectangles() +
-	check_translated_segment() + check_collapsed_trace() + check_polyline_endpoint() +
+	check_seam_chord() + check_translated_segment() +
+	check_collapsed_trace() + check_polyline_endpoint() +
 	check_tangent_knot() + check_supporting_endpoint() + check_point_contact() + check_corner_clip() +
 	check_inverted_tip() + check_polygon_coverage() + check_revolution_coverage() +
 	check_ruled_coverage() +
-	check_shallow_crossing() + check_line_proximity() + check_isolated_overlap_contact() +
+	check_shallow_crossing() + check_line_proximity() + check_short_curve_contact() +
+	check_isolated_overlap_contact() +
 	check_corner_crossings() + check_single_collinear_retrace() +
 	check_thin_rectangle_is_retained() +
 	check_repeated_crossing_is_retained();

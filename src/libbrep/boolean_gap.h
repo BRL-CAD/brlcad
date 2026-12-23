@@ -86,6 +86,37 @@ boolean_resolved_trim_vertex(const ON_BrepTrim &trim, bool last, double toleranc
 }
 
 
+// The model curves on either side of a corner can locate a cut
+// more accurately than their sewn vertex. Require both lifts as
+// well as a mated edge to corroborate that position.
+inline ON_3dPoint
+boolean_common_trim_endpoint(const ON_BrepTrim &trim, bool last, double tolerance)
+{
+    const ON_Brep *brep = trim.Brep();
+    const auto *edge = trim.Edge();
+    if (!brep || !edge || !trim.SurfaceOf() || !std::isfinite(tolerance) || !(tolerance > 0.0))
+	return ON_3dPoint::UnsetPoint;
+    const int next = last ? brep->NextTrim(trim.m_trim_index) : brep->PrevTrim(trim.m_trim_index);
+    if (next < 0 || next >= brep->m_T.Count())
+	return ON_3dPoint::UnsetPoint;
+    const ON_BrepTrim &adjacent = brep->m_T[next];
+    const auto *boundary = adjacent.Edge();
+    if (!boundary || boundary == edge || boundary->TrimCount() != 2 || !adjacent.SurfaceOf() ||
+	adjacent.m_vi[!last] != trim.m_vi[last])
+	return ON_3dPoint::UnsetPoint;
+
+    const auto point = boolean_lifted_trim_endpoint(trim, last);
+    const auto agrees = [&](const ON_3dPoint &p) {
+	return p.IsValid() && point.DistanceTo(p) <= tolerance;
+    };
+    if (!point.IsValid() || !agrees(boolean_trim_edge_endpoint(trim, *edge, last)) ||
+	!agrees(boolean_lifted_trim_endpoint(adjacent, !last)) ||
+	!agrees(boolean_trim_edge_endpoint(adjacent, *boundary, !last)))
+	return ON_3dPoint::UnsetPoint;
+    return point;
+}
+
+
 inline double
 boolean_trim_endpoint_gap(const ON_BrepTrim &trim, const ON_BrepEdge &edge, int end)
 {
@@ -145,13 +176,24 @@ boolean_take_trim_gap(std::vector<BooleanTrimGap> &before, const BooleanTrimGap 
 
 inline bool
 boolean_has_new_trim_gaps(const ON_Brep &first, const ON_Brep &second,
-    const ON_Brep &candidate, double tolerance)
+    const ON_Brep &candidate, double tolerance, const std::vector<ON_Line> *sections = nullptr)
 {
     auto input = boolean_trim_gaps(first, &second, tolerance);
     const double roundoff = boolean_coordinate_roundoff_tolerance(candidate.BoundingBox());
-    for (const auto &gap : boolean_trim_gaps(candidate, nullptr, tolerance))
-	if (!boolean_take_trim_gap(input, gap, roundoff))
+    for (const auto &gap : boolean_trim_gaps(candidate, nullptr, tolerance)) {
+	if (boolean_take_trim_gap(input, gap, roundoff))
+	    continue;
+	if (!sections)
 	    return true;
+	// An unrelated gap of the same size gives no evidence that a
+	// dropped section was needed. Match both ends in either order.
+	const ON_Line &span = gap.displacement;
+	for (const auto &cut : *sections) {
+	    if ((span.from.DistanceTo(cut.from) <= roundoff && span.to.DistanceTo(cut.to) <= roundoff) ||
+		(span.from.DistanceTo(cut.to) <= roundoff && span.to.DistanceTo(cut.from) <= roundoff))
+		return true;
+	}
+    }
     return false;
 }
 

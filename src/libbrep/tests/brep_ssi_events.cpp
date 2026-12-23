@@ -213,12 +213,16 @@ check_sampled_section()
 	points.Append(ON_3dPoint(x, x * x, 0));
 	parameters.Append(ON_3dPoint(x, 0.5, 0));
     }
+    const auto sampled = [](ON_SSX_EVENT &section, const ON_3dPointArray &model,
+	    const ON_3dPointArray &wall) {
+	section.m_type = ON_SSX_EVENT::ssx_transverse;
+	section.m_curve3d = new ON_PolylineCurve(model);
+	section.m_curveA = new ON_PolylineCurve(model);
+	section.m_curveB = new ON_PolylineCurve(wall);
+	return section.m_curveA->ChangeDimension(2) && section.m_curveB->ChangeDimension(2);
+    };
     ON_SSX_EVENT event;
-    event.m_type = ON_SSX_EVENT::ssx_transverse;
-    event.m_curve3d = new ON_PolylineCurve(points);
-    event.m_curveA = new ON_PolylineCurve(points);
-    event.m_curveB = new ON_PolylineCurve(parameters);
-    if (!event.m_curveA->ChangeDimension(2) || !event.m_curveB->ChangeDimension(2))
+    if (!sampled(event, points, parameters))
 	return 1;
 
     // A misplaced surface must leave all three original curves intact.
@@ -226,12 +230,15 @@ check_sampled_section()
     const auto *model = event.m_curve3d;
     const auto *first = event.m_curveA;
     const auto *second = event.m_curveB;
+    const auto fit = [&](const ON_Surface &wall, double chord_tolerance) {
+	return ssi_fit::fit(event.m_curve3d, event.m_curveA, event.m_curveB,
+	    plane, wall, chord_tolerance, tolerance);
+    };
     if (!offset.Translate(ON_3dVector::YAxis) ||
-	ssi_fit::fit(event, plane, offset, tolerance, tolerance) ||
-	ssi_fit::fit(event, plane, extrusion, SSI_INTERSECTION_TOLERANCE, tolerance) ||
+	fit(offset, tolerance) || fit(extrusion, SSI_INTERSECTION_TOLERANCE) ||
 	model != event.m_curve3d || first != event.m_curveA || second != event.m_curveB)
 	return 1;
-    if (!ssi_fit::fit(event, plane, extrusion, tolerance, tolerance) ||
+    if (!fit(extrusion, tolerance) ||
 	!coherent_ssi_event(event, &plane, &extrusion, tolerance) ||
 	event.m_curve3d->PointAtStart().DistanceTo(points[0]) > ON_ZERO_TOLERANCE ||
 	event.m_curve3d->PointAtEnd().DistanceTo(*points.Last()) > ON_ZERO_TOLERANCE)
@@ -239,6 +246,49 @@ check_sampled_section()
     for (const auto *curve : {event.m_curve3d, event.m_curveA, event.m_curveB}) {
 	if (curve->Degree() != 3 || curve->SpanCount() >= spans / 4 ||
 		curve->SpanCount() != event.m_curve3d->SpanCount())
+	    return 1;
+    }
+
+    // Clip halfway along the first and last chords. The parabola is
+    // 1/(4 n^2) below each clipped end, within intersection tolerance
+    // but outside fit tolerance. Both end chords must survive exactly.
+    constexpr int n = 256;
+    ON_3dPointArray clipped, uv;
+    for (int i = 0; i <= n; ++i) {
+	const int j = i * (spans / n);
+	clipped.Append(points[j]);
+	uv.Append(parameters[j]);
+    }
+    for (auto *samples : {&clipped, &uv}) {
+	for (int i : {0, n})
+	    (*samples)[i] = 0.5 * ((*samples)[i] + (*samples)[i ? n - 1 : 1]);
+    }
+    ON_SSX_EVENT section;
+    if (!sampled(section, clipped, uv) ||
+	!ssi_fit::fit(section.m_curve3d, section.m_curveA, section.m_curveB,
+	    plane, extrusion, SSI_INTERSECTION_TOLERANCE, tolerance))
+	return 1;
+    const int count = section.m_curve3d->SpanCount();
+    std::vector<double> knots(count + 1);
+    if (count < 3 || count >= n / 4 || !section.m_curve3d->GetSpanVector(knots.data()))
+	return 1;
+    for (const auto *curve : {section.m_curve3d, section.m_curveA, section.m_curveB}) {
+	const auto &samples = curve == section.m_curveB ? uv : clipped;
+	if (curve->Degree() != 3 || curve->SpanCount() != count)
+	    return 1;
+	for (int i : {0, n}) {
+	    const int j = i ? count : 0;
+	    const ON_Interval chord(knots[j], knots[i ? j - 1 : 1]);
+	    const ON_Line line(samples[i], samples[i ? n - 1 : 1]);
+	    for (double t : {0.0, 0.25, 0.75, 1.0}) {
+		if (curve->PointAt(chord.ParameterAt(t)).DistanceTo(line.PointAt(t)) > ON_ZERO_TOLERANCE)
+		    return 1;
+	    }
+	}
+    }
+    for (int j = 1; j < count - 1; ++j) {
+	const double mid = ON_Interval(knots[j], knots[j + 1]).Mid();
+	if (!ssi_sample_agrees(section, &plane, &extrusion, mid, tolerance))
 	    return 1;
     }
     return 0;
@@ -301,13 +351,17 @@ check_curved_common_rim()
 // change of speed across the knot moves the pullback off the line's
 // corresponding model point, even with a knot at the crossing.
 static int
-check_section_knot()
+check_section_knot(bool between_samples)
 {
     ON_NurbsSurface plane, wall(3, false, 2, 2, 3, 2);
     if (!make_affine_planar_surface(plane, ON_3dPoint::Origin,
 	    ON_3dVector::XAxis, ON_3dVector::YAxis))
 	return 1;
-    constexpr double join = 3.0 / 8.0;
+    constexpr double tolerance = 1.0e-6;
+    constexpr double sample = 3.0 / 8.0;
+    // Shift the change in chart speed by a quarter tolerance. No
+    // sample then lands on the knot to tell the fitter where to split.
+    const double join = between_samples ? sample + tolerance / 4.0 : sample;
     const double widths[] = {0.0, join, 1.0};
     for (int i = 0; i < 3; ++i) {
 	wall.SetKnot(0, i, 0.5 * i);
@@ -320,23 +374,44 @@ check_section_knot()
 	return 1;
 
     constexpr int spans = 2048;
-    constexpr double tolerance = 1.0e-6;
     ON_3dPointArray points, parameters;
     for (int i = 0; i <= spans; ++i) {
 	const double x = double(i) / spans;
 	const double u = x <= join ? x / join : 1.0 + (x - join) / (1.0 - join);
 	points.Append(ON_3dPoint(x, 0.5, 0));
-	parameters.Append(ON_3dPoint(0.5 * u, 0.5, 0));
+	// The wall is two units high. A penultimate sample an eighth
+	// tolerance off the plane must not tilt the tangent at the end.
+	const double noise = between_samples && i == spans - 1 ? tolerance / 16.0 : 0.0;
+	parameters.Append(ON_3dPoint(0.5 * u, 0.5 + noise, 0));
     }
     ON_SSX_EVENT event;
     event.m_type = ON_SSX_EVENT::ssx_transverse;
     event.m_curve3d = new ON_PolylineCurve(points);
     event.m_curveA = new ON_PolylineCurve(parameters);
     event.m_curveB = new ON_PolylineCurve(points);
+    const double chord_tolerance = between_samples ? tolerance : SSI_INTERSECTION_TOLERANCE;
     if (!event.m_curveA->ChangeDimension(2) || !event.m_curveB->ChangeDimension(2) ||
-	    !ssi_fit::fit(event, wall, plane, SSI_INTERSECTION_TOLERANCE, tolerance) ||
+	    !ssi_fit::fit(event.m_curve3d, event.m_curveA, event.m_curveB,
+		wall, plane, chord_tolerance, tolerance) ||
 	    !coherent_ssi_event(event, &wall, &plane, tolerance))
 	return 1;
+    if (between_samples) {
+	// Whole-section checks skip this short transition. Inspect both
+	// adjacent chords as well as the crossing itself.
+	const ON_Interval domain = event.m_curve3d->Domain();
+	ON_3dPoint point;
+	ON_3dVector tangent;
+	if (!event.m_curveA->Ev1Der(domain.Max(), point, tangent, -1) ||
+		!ON_NearZero(tangent.y) ||
+		!ssi_sample_agrees(event, &wall, &plane, domain.ParameterAt(join), tolerance))
+	    return 1;
+	for (int i = -SSI_COHERENCE_SAMPLE_COUNT; i <= SSI_COHERENCE_SAMPLE_COUNT; ++i) {
+	    const double x = sample + double(i) / (SSI_COHERENCE_SAMPLE_COUNT * spans);
+	    if (!ssi_sample_agrees(event, &wall, &plane, domain.ParameterAt(x), tolerance))
+		return 1;
+	}
+	return 0;
+    }
     const double knot = event.m_curveA->Domain().ParameterAt(join);
     ON_3dPoint p;
     ON_3dVector left, right;
@@ -885,6 +960,61 @@ check_thin_plane_extension()
 }
 
 
+static int
+check_open_rail_extension()
+{
+    ON_NurbsSurface wall;
+    if (!make_tapered_surface(wall, 0.0) || !wall.Trim(0, ON_Interval(0.125, 0.375)))
+	return 1;
+
+    // A small patch straddles the midpoint of the open rail. A
+    // tiny displacement at the opposite corner is negligible
+    // on the patch, but bilinear extrapolation moves both distant ends.
+    const double tolerance = SSI_INTERSECTION_TOLERANCE / 100.0;
+    const double side = 0.002;
+    const ON_3dPoint center = wall.PointAt(wall.Domain(0).Mid(), wall.Domain(1).Min());
+    const ON_3dVector x(side, 0.0, 0.0), y(0.0, side, 0.0);
+    const ON_3dPoint origin = center - 0.5 * (x + y);
+    ON_NurbsSurface patch;
+    if (!make_affine_planar_surface(patch, origin, x, y) ||
+	!patch.SetCV(1, 1, origin + x + y + (0.25 * ON_ZERO_TOLERANCE) * ON_3dVector::XAxis))
+	return 1;
+
+    ON_Brep flat, strip;
+    const auto *a = flat.NewFace(patch);
+    const auto *b = strip.NewFace(wall);
+    if (!a || !b || !flat.IsValid() || !strip.IsValid())
+	return 1;
+    for (bool reverse : {false, true}) {
+	ON_ClassArray<ON_SSX_EVENT> events;
+	if (!brep_boolean_supporting_sections(reverse ? *b : *a, reverse ? *a : *b,
+		events, tolerance) || events.Count() != 1) {
+	    bu_log("Lost the open rail across a small planar patch (reverse %d)\n", reverse);
+	    return 1;
+	}
+	const auto &event = events[0];
+	const auto *plane = reverse ? event.m_curveB : event.m_curveA;
+	const auto *rail = reverse ? event.m_curveA : event.m_curveB;
+	if (!plane || !rail || !event.m_curve3d ||
+	    event.m_curve3d->SpanCount() != wall.SpanCount(0)) {
+	    bu_log("Incomplete open rail section (reverse %d)\n", reverse);
+	    return 1;
+	}
+	const auto uv = plane->PointAt(plane->Domain().Mid());
+	const auto st = rail->PointAt(rail->Domain().Mid());
+	if (!patch.Domain(0).Includes(uv.x) || !patch.Domain(1).Includes(uv.y) ||
+	    patch.PointAt(uv.x, uv.y).DistanceTo(center) > tolerance ||
+	    wall.PointAt(st.x, st.y).DistanceTo(center) > tolerance ||
+	    event.m_curve3d->PointAt(event.m_curve3d->Domain().Mid()).DistanceTo(center) > tolerance) {
+	    bu_log("Inconsistent open rail section on the patch (reverse %d)\n", reverse);
+	    return 1;
+	}
+    }
+    return 0;
+}
+
+
+
 // Adjacent portions of a tapered ellipse meet along one generator.
 // With two half ellipses the far ends meet too, so recognizing the
 // first common end must not stop the search for a second section.
@@ -1002,6 +1132,33 @@ check_straight_rail_overlap()
     // along Z, but the last ruling runs in the opposite direction.
     if (!wall.SetCV(2, 1, ON_3dPoint(-1.0, -1.0, 2.0)) || !matches(false)) {
 	bu_log("Accepted a reversing ruling beyond the shared rectangle\n");
+	return 1;
+    }
+    return 0;
+}
+
+
+static int
+check_closed_rail_overlap()
+{
+    const ON_Plane base(ON_3dPoint::Origin, ON_3dVector::XAxis, ON_3dVector::YAxis);
+    const auto matches = [&](double height, bool expected) {
+	// The rails tilt about X. At the lower height some rulings
+	// double back across the shared band.
+	const ON_Plane upper(ON_3dPoint(0.0, 0.0, height),
+	    ON_3dVector::XAxis, ON_3dVector(0.0, 1.0, 0.25));
+	ON_NurbsSurface wall;
+	if (!loft_ellipses(wall, ON_Ellipse(base, 6.0, 4.0), ON_Ellipse(upper, 3.5, 2.5), 0.0))
+	    return false;
+	ON_NurbsSurface a(wall), b(wall);
+	const ON_Interval range = wall.Domain(1);
+	return a.Trim(1, ON_Interval(range.Min(), range.ParameterAt(0.51))) &&
+	    b.Trim(1, ON_Interval(range.ParameterAt(0.49), range.Max())) &&
+	    coincident_ruled_patches(a, b, ON_ZERO_TOLERANCE) == expected &&
+	    coincident_ruled_patches(b, a, ON_ZERO_TOLERANCE) == expected;
+    };
+    if (!matches(12.0, true) || !matches(0.1, false)) {
+	bu_log("Incorrect overlap of complete ruled rings with tilted rails\n");
 	return 1;
     }
     return 0;
@@ -2142,13 +2299,22 @@ curves_form_closed_pair(const ON_Curve &first, const ON_Curve &second)
 }
 
 
-// A previous cut leaves a quarter cylinder. Its rim is tangent to
+enum class CylinderPatch { Quarter, AcrossSeam, Narrow };
+
+
+// A previous cut leaves part of a cylinder. Its rim is tangent to
 // the spheroid at a meridian knot. A slightly smaller cylinder has
 // two distinct sections despite the small radial separation.
 static int
-check_coaxial_patch(bool split, bool tangent)
+check_coaxial_patch(CylinderPatch patch, bool tangent)
 {
-    const double radius = SSI_CYLINDER_RADIUS;
+    const bool split = patch == CylinderPatch::AcrossSeam;
+    const bool narrow = patch == CylinderPatch::Narrow;
+    // A short arc on a large cylinder makes the fitted center
+    // inaccurate enough to change the number of profile roots.
+    const double radius = narrow ? 600.0 : SSI_CYLINDER_RADIUS;
+    const double end = narrow ? SSI_CYLINDER_PATCH_START + 1.0 / 2048.0 : SSI_CYLINDER_PATCH_END;
+    const double tolerance = narrow ? SSI_INTERSECTION_TOLERANCE / 100.0 : SSI_INTERSECTION_TOLERANCE;
     const double polar = 2.0 * radius;
     const double wall_radius = tangent ? radius : radius - SSI_INTERSECTION_TOLERANCE / 2.0;
     const double height = polar * std::sqrt((radius - wall_radius) * (radius + wall_radius)) / radius;
@@ -2167,25 +2333,35 @@ check_coaxial_patch(bool split, bool tangent)
     const ON_Plane frame(base, split ? -ON_3dVector::YAxis : ON_3dVector::XAxis,
 	split ? ON_3dVector::XAxis : ON_3dVector::YAxis);
     ON_NurbsSurface wall;
-    const ON_Cylinder cylinder(ON_Circle(frame, wall_radius), SSI_CYLINDER_HEIGHT);
+    const ON_Cylinder cylinder(ON_Circle(frame, wall_radius), 2.0 * radius);
     if (!cylinder.GetNurbForm(wall))
 	return 1;
     const ON_Interval u = wall.Domain(0);
     if (!wall.Trim(0, ON_Interval(u.ParameterAt(SSI_CYLINDER_PATCH_START),
-	    u.ParameterAt(SSI_CYLINDER_PATCH_END))) ||
+	    u.ParameterAt(end))) ||
 	(split && (!wall.Reverse(0) || !wall.Transpose() || !shell.Transpose())))
 	return 1;
 
+    double angle = ON_PI / 2.0;
+    if (narrow) {
+	// A fraction of the NURBS parameter is not a fraction of a turn.
+	const ON_3dPoint first = wall.PointAt(wall.Domain(0).Min(), wall.Domain(1).Min());
+	const ON_3dPoint last = wall.PointAt(wall.Domain(0).Max(), wall.Domain(1).Min());
+	angle = 2.0 * std::asin(first.DistanceTo(last) / (2.0 * wall_radius));
+    }
     const int parts = split ? 2 : 1;
     const int expected = tangent ? parts : 2 * parts;
     for (int order : {0, 1}) {
 	const ON_Surface *a = order ? static_cast<const ON_Surface *>(&wall) : &shell;
 	const ON_Surface *b = order ? static_cast<const ON_Surface *>(&shell) : &wall;
 	ON_ClassArray<ON_SSX_EVENT> events;
-	const int count = ON_Intersect(a, b, events, SSI_INTERSECTION_TOLERANCE);
+	// The analytic solution requires no candidate subdivision.
+	brlcad::SetIntersectionWorkBudget(brlcad::CreateIntersectionWorkBudget(1));
+	const int count = ON_Intersect(a, b, events, tolerance);
+	brlcad::ClearIntersectionWorkBudget();
 	if (count != expected || events.Count() != expected) {
-	    bu_log("Cylinder patch returned %d of %d arcs (split %d, tangent %d, order %d)\n",
-		count, expected, split, tangent, order);
+	    bu_log("Cylinder patch returned %d of %d arcs (radius %g, split %d, tangent %d, order %d)\n",
+		count, expected, radius, split, tangent, order);
 	    return 1;
 	}
 	int above = 0;
@@ -2199,10 +2375,10 @@ check_coaxial_patch(bool split, bool tangent)
 		!valid_ssi_curve("second", event.m_curveB) ||
 		!coherent_ssi_event(event, a, b) ||
 		!event.m_curve3d->IsArc(nullptr, &arc, ON_ZERO_TOLERANCE) ||
-		std::fabs(arc.AngleRadians() - ON_PI / (2 * parts)) > ON_ZERO_TOLERANCE ||
+		std::fabs(arc.AngleRadians() - angle / parts) > ON_ZERO_TOLERANCE ||
 		std::fabs(std::fabs(arc.Center().z) - height) > SSI_INTERSECTION_TOLERANCE) {
-		bu_log("Incorrect cylinder section %d (split %d, tangent %d, order %d)\n",
-		    i, split, tangent, order);
+		bu_log("Incorrect cylinder section %d (radius %g, split %d, tangent %d, order %d)\n",
+		    i, radius, split, tangent, order);
 		return 1;
 	    }
 	    above += arc.Center().z > 0.0;
@@ -3122,6 +3298,10 @@ check_shallow_section_chords()
 	return 1;
 
     const double section_tolerance = 0.1 * SSI_INTERSECTION_TOLERANCE;
+    // An angular step h on this quarter ellipse gives a chord error
+    // bounded by rim.x * h^2 / 8. Allow four times the span count
+    // needed for half the section tolerance to cover local refinement.
+    const int max_spans = static_cast<int>(std::ceil(ON_PI * std::sqrt(rim.x / section_tolerance)));
     for (int order = 0; order < 2; ++order) {
 	const ON_Surface *a = order ? &wall : &strip;
 	const ON_Surface *b = order ? &strip : &wall;
@@ -3134,8 +3314,13 @@ check_shallow_section_chords()
 	    if (!valid_ssi_curve("model", event.m_curve3d) ||
 		!valid_ssi_curve("first", event.m_curveA) ||
 		!valid_ssi_curve("second", event.m_curveB) ||
-		!coherent_ssi_event(event, a, b))
+		!coherent_ssi_event(event, a, b, section_tolerance))
 		return 1;
+	    if (event.m_curve3d->SpanCount() > max_spans) {
+		bu_log("Excessive subdivision between the tapered rims in order %d, %d spans\n",
+		    order, event.m_curve3d->SpanCount());
+		return 1;
+	    }
 	    if (!event.m_curve3d->IsLinear(SSI_FITTING_TOLERANCE))
 		found_arc = true;
 	}
@@ -3803,6 +3988,66 @@ sphere_with_nurbs_meridian(const ON_Sphere &ball)
 }
 
 
+// Without a full cap, a tangent wall still supplies the entire
+// meridian contact. Moving the wall seam from a pole to the equator
+// splits one of the two meridians across opposite sides of the chart.
+static int
+check_wall_meridians()
+{
+    const double radius = SSI_CYLINDER_RADIUS;
+    const ON_3dPoint center = ON_3dPoint::Origin;
+    const auto sphere = sphere_with_nurbs_meridian(ON_Sphere(center, radius));
+    ON_Brep body;
+    const auto *shell = sphere ? body.NewFace(*sphere) : nullptr;
+    if (!shell)
+	return 1;
+
+    const ON_2dVector radii(radius, radius);
+    const ON_3dPoint far = center + SSI_CYLINDER_HEIGHT * ON_3dVector::XAxis;
+    for (bool top : {false, true}) {
+	for (bool pole : {false, true}) {
+	    const auto &x = pole ? ON_3dVector::ZAxis : ON_3dVector::YAxis;
+	    const auto &y = pole ? ON_3dVector::YAxis : ON_3dVector::ZAxis;
+	    ON_Brep brep;
+	    ON_NurbsSurface wall;
+	    if (!make_elliptical_wall(wall, top ? far : center, radii,
+		    top ? center : far, radii, x, y))
+		return 1;
+	    const auto *side = brep.NewFace(wall);
+	    if (!side)
+		return 1;
+	    for (bool reverse : {false, true}) {
+		const ON_BrepFace &a = reverse ? *shell : *side;
+		const ON_BrepFace &b = reverse ? *side : *shell;
+		ON_ClassArray<ON_SSX_EVENT> events;
+		if (!brep_boolean_supporting_sections(a, b, events, SSI_INTERSECTION_TOLERANCE) ||
+		    events.Count() != (pole ? 2 : 3))
+		    return 1;
+		double u = wall.Domain(0).Min();
+		for (int i = 0; i < events.Count(); ++i) {
+		    const ON_SSX_EVENT &event = events[i];
+		    if (event.m_type != ON_SSX_EVENT::ssx_tangent ||
+			!event.m_curve3d || !event.m_curveA || !event.m_curveB ||
+			event.m_curve3d->Degree() != 2 ||
+			event.m_curveA->Degree() != 1 || event.m_curveB->Degree() != 1 ||
+			!coherent_ssi_event(event, &a, &b, ON_ZERO_TOLERANCE))
+			return 1;
+		    const auto *trace = reverse ? event.m_curveB : event.m_curveA;
+		    ON_Interval span(trace->PointAtStart().x, trace->PointAtEnd().x);
+		    span.MakeIncreasing();
+		    if (!EQUAL(u, span.Min()) || !span.IsIncreasing())
+			return 1;
+		    u = span.Max();
+		}
+		if (!EQUAL(u, wall.Domain(0).Max()))
+		    return 1;
+	    }
+	}
+    }
+    return 0;
+}
+
+
 // The oblique section crosses the rotation seam inside a quadrant.
 // Verify the ellipse in model space independently of the fitted UVs.
 static int
@@ -3953,15 +4198,17 @@ check_shallow_chords()
 }
 
 
-// The sections at y=0 and y=gap are closer than the intersection
-// tolerance. Check their positions and opposite orientations separately.
+// A negative second root lies outside both clipped strips. A positive
+// one can be closer than the intersection tolerance to the shared rim.
+// Check each section and its orientation independently.
 static bool
-check_ruling_pair(const ON_NurbsSurface &a, const ON_NurbsSurface &b, double gap)
+check_ruling_roots(const ON_NurbsSurface &a, const ON_NurbsSurface &b, double gap)
 {
+    const int expected = gap > 0.0 ? 2 : 1;
     for (int swap : {0, 1}) {
 	const auto *first = swap ? &b : &a, *second = swap ? &a : &b;
 	ON_ClassArray<ON_SSX_EVENT> events;
-	if (!transverse_sections(first, second, 2, false, events, 1))
+	if (!transverse_sections(first, second, expected, false, events, 1))
 	    return false;
 	int interior = 0;
 	for (int i = 0; i < events.Count(); ++i) {
@@ -3970,7 +4217,7 @@ check_ruling_pair(const ON_NurbsSurface &a, const ON_NurbsSurface &b, double gap
 	    const double y = line.PointAtStart().y;
 	    const bool rim = ZERO(y);
 	    if (line.Degree() != 1 || line.SpanCount() != 1 ||
-		(!rim && std::fabs(y - gap) > gap * ON_SQRT_EPSILON) ||
+		(!rim && std::fabs(y - gap) > std::fabs(gap) * ON_SQRT_EPSILON) ||
 		!oriented_ssi_event(event, first, second, line.Domain().Mid())) {
 		bu_log("Incorrect section beside common ruling at y=%.17g\n", y);
 		return false;
@@ -3978,10 +4225,105 @@ check_ruling_pair(const ON_NurbsSurface &a, const ON_NurbsSurface &b, double gap
 	    if (!rim)
 		++interior;
 	}
-	if (interior != 1)
+	if (interior != expected - 1)
 	    return false;
     }
     return true;
+}
+
+
+// The profiles x=y^2 and x=-y^2+y/2 cross at y=0 and y=1/4.
+// The notched wall reaches full height only past y=1/2. Moving
+// the other wall down restores both intersections without changing
+// either profile or the parameter bounds of the notch.
+static int
+check_trimmed_rulings()
+{
+    ON_NurbsSurface strip;
+    if (!parabolic_strip(strip, 1.0, 0.0, true))
+	return 1;
+    ON_Brep wall;
+    auto &face = wall.NewFace(wall.AddSurface(strip.DuplicateSurface()));
+    auto &loop = wall.NewLoop(ON_BrepLoop::outer, face);
+    const double step = 0.25;
+    const double corner = strip.Domain(0).ParameterAt(0.75);
+    const ON_2dPoint rim[] = {ON_2dPoint(0, 0), ON_2dPoint(1, 0), ON_2dPoint(1, 1),
+	ON_2dPoint(corner, 1), ON_2dPoint(corner, step), ON_2dPoint(0, step)};
+    ON_2dPoint previous = *std::rbegin(rim);
+    for (const auto &point : rim) {
+	auto *line = new ON_LineCurve(previous, point);
+	wall.NewTrim(false, loop, wall.AddTrimCurve(line));
+	previous = point;
+    }
+    wall.SetTrimBoundingBoxes(false);
+
+    for (bool cut : {false, true}) {
+	ON_NurbsSurface other;
+	ON_Brep peer;
+	const double height = cut ? step / 2.0 : 2.0 * step;
+	if (!parabolic_strip(other, -1.0, -0.5, true) ||
+	    !other.Translate(height * ON_3dVector::ZAxis) || !other.Transpose() || !peer.NewFace(other))
+	    return 1;
+	for (bool swap : {false, true}) {
+	    const auto &a = swap ? peer.m_F[0] : face;
+	    const auto &b = swap ? face : peer.m_F[0];
+	    ON_ClassArray<ON_SSX_EVENT> events;
+	    const bool handled = brep_boolean_supporting_sections(a, b, events, SSI_INTERSECTION_TOLERANCE);
+	    const bool separated = handled && !events.Count();
+	    if (separated == cut) {
+		bu_log("Incorrect trimmed wall separation (cut %d, swap %d, handled %d, events %d)\n",
+		    cut, swap, handled, events.Count());
+		return 1;
+	    }
+	}
+    }
+    return 0;
+}
+
+
+// Two unit parabolas with different interior knots. Translating the
+// second keeps the profiles disjoint. Tilting it through four times
+// that offset puts the sole crossing a quarter of the way along.
+static int
+check_projected_extrusions()
+{
+    const double offset = ON_SQRT_EPSILON;
+    const double crossing = 0.25;
+    ON_NurbsSurface a;
+    ON_Brep wall;
+    if (!parabolic_strip(a, 1.0, 0.0) || !a.InsertKnot(0, 0.75, 2) || !wall.NewFace(a))
+	return 1;
+    for (bool cut : {false, true}) {
+	ON_NurbsSurface b;
+	ON_Brep peer;
+	if (!parabolic_strip(b, 1.0, cut ? offset / crossing : 0.0) ||
+	    !b.Translate(ON_3dVector(offset, 0.0, 0.0)) ||
+	    !b.InsertKnot(0, 0.5, 2) || !b.Transpose() || !peer.NewFace(b))
+	    return 1;
+	for (bool swap : {false, true}) {
+	    const auto &first = swap ? peer.m_F[0] : wall.m_F[0];
+	    const auto &second = swap ? wall.m_F[0] : peer.m_F[0];
+	    ON_ClassArray<ON_SSX_EVENT> events;
+	    if (!brep_boolean_supporting_sections(first, second, events, SSI_INTERSECTION_TOLERANCE) ||
+		events.Count() != (cut ? 1 : 0)) {
+		bu_log("Incorrect projected section count (cut %d, swap %d)\n", cut, swap);
+		return 1;
+	    }
+	    if (!cut)
+		continue;
+	    const auto &event = events[0];
+	    const auto *line = event.m_curve3d;
+	    if (event.m_type != ON_SSX_EVENT::ssx_transverse || !line || !event.m_curveA || !event.m_curveB ||
+		line->Degree() != 1 || line->SpanCount() != 1 ||
+		std::fabs(line->PointAtStart().y - crossing) > ON_ZERO_TOLERANCE ||
+		!coherent_ssi_event(event, &first, &second) ||
+		!oriented_ssi_event(event, &first, &second, line->Domain().Mid())) {
+		bu_log("Incorrect projected generator (swap %d)\n", swap);
+		return 1;
+	    }
+	}
+    }
+    return 0;
 }
 
 
@@ -4034,9 +4376,20 @@ check_common_ruling()
     // y = sqrt(epsilon). Even this short arc needs a section.
     if (!separated(broad, narrow) || separated(broad, crossing) || separated(broad, broad))
 	return 1;
-    if (!check_ruling_pair(broad, crossing, ON_SQRT_EPSILON) ||
+    if (!check_ruling_roots(broad, crossing, ON_SQRT_EPSILON) ||
 	!narrow.Reverse(0) || !crossing.Reverse(0) || !separated(broad, narrow) ||
-	separated(broad, crossing) || !check_ruling_pair(broad, crossing, ON_SQRT_EPSILON))
+	separated(broad, crossing) || !check_ruling_roots(broad, crossing, ON_SQRT_EPSILON))
+	return 1;
+
+    // Reverse the tilt and clip the shorter strip near the shared
+    // ruling. The sole crossing still has a definite orientation.
+    ON_NurbsSurface clipped;
+    const double outside = -ON_SQRT_EPSILON;
+    if (!parabolic_strip(clipped, 2, outside) ||
+	!clipped.Trim(0, ON_Interval(0.0, SSI_INTERSECTION_TOLERANCE)) ||
+	!check_ruling_roots(broad, clipped, outside) ||
+	!clipped.Reverse(0) || !clipped.Transpose() ||
+	!check_ruling_roots(broad, clipped, outside))
 	return 1;
 
     // Reparameterize the short parabola with weights 1/4, 1/2, 1.
@@ -4055,17 +4408,17 @@ check_common_ruling()
 	}
     }
     if (!crossing.Reverse(1) || !crossing.Transpose() ||
-	!check_ruling_pair(broad, crossing, ON_SQRT_EPSILON))
+	!check_ruling_roots(broad, crossing, ON_SQRT_EPSILON))
 	return 1;
 
     // The same pair of lines crosses at and just beside a double
     // knot. The extra span lies beyond the end of the shorter strip.
     if (!parabolic_strip(broad, 1, 0, true) ||
 	!parabolic_strip(crossing, 2, ON_SQRT_EPSILON, true) ||
-	!check_ruling_pair(broad, crossing, ON_SQRT_EPSILON) ||
+	!check_ruling_roots(broad, crossing, ON_SQRT_EPSILON) ||
 	!broad.InsertKnot(0, 0.25, 2) || !crossing.Trim(0, ON_Interval(0.4375, 1.0)) ||
 	!broad.Reverse(0) || !crossing.Transpose() ||
-	!check_ruling_pair(broad, crossing, ON_SQRT_EPSILON))
+	!check_ruling_roots(broad, crossing, ON_SQRT_EPSILON))
 	return 1;
 
     // Straighten the negative half of the second parabola to
@@ -4767,15 +5120,17 @@ main(int, char *argv[])
     const double end_offset = 0.005;
     const ON_3dPoint rim_offset(0.000148, 0.002028, -0.000643);
     const double refinement_scale = 16.0;
-    return check_sample_order() + check_sampled_section() + check_section_knot() +
+    return check_sample_order() + check_sampled_section() +
+	check_section_knot(false) + check_section_knot(true) +
 	check_short_open_section() + check_curved_common_rim() +
 	check_affine_planar_events() + check_shallow_plane_section() +
 	check_closed_ruled_rim() + check_bilinear_rim() +
 	check_planar_ruled_events() +
 	check_planar_parallel_ruled_events() +
-	check_shared_ruling() + check_ruled_patch_overlap() + check_straight_rail_overlap() +
+	check_shared_ruling() + check_ruled_patch_overlap() +
+	check_closed_rail_overlap() + check_straight_rail_overlap() +
 	check_revolution_patch_overlap() + check_section_clearance() +
-	check_thin_plane_extension() +
+	check_thin_plane_extension() + check_open_rail_extension() +
 	check_open_ruled_sections() +
 	check_transverse_ruled_section() +
 	check_reflected_strips() +
@@ -4794,16 +5149,21 @@ main(int, char *argv[])
 	check_coaxial_tori(false) + check_coaxial_tori(true) +
 	check_offset_torus() + check_outer_torus_turn() +
 	check_taper_torus(false) + check_taper_torus(true) +
-	check_central_section() +
-	check_common_ruling() + check_offset_ruling() +
+	check_wall_meridians() + check_central_section() +
+	check_common_ruling() + check_offset_ruling() + check_projected_extrusions() +
+	check_trimmed_rulings() +
 	check_shallow_chords() + check_sphere_clearance() +
 	check_sphere_strip() + check_centered_sphere_torus() +
 	// The first strip covers the upper tube.  Moving close to the
 	// outer radius puts both branches in the same narrow UV band.
 	check_narrow_planar_section(381.0, ON_Interval(40.0, 96.0), 1) +
 	check_narrow_planar_section(430.45, ON_Interval(-80.0, 80.0), 2) +
-	check_coaxial_patch(false, true) + check_coaxial_patch(true, true) +
-	check_coaxial_patch(false, false) + check_coaxial_patch(true, false) +
+	check_coaxial_patch(CylinderPatch::Quarter, true) +
+	check_coaxial_patch(CylinderPatch::Quarter, false) +
+	check_coaxial_patch(CylinderPatch::AcrossSeam, true) +
+	check_coaxial_patch(CylinderPatch::AcrossSeam, false) +
+	check_coaxial_patch(CylinderPatch::Narrow, true) +
+	check_coaxial_patch(CylinderPatch::Narrow, false) +
 	check_coaxial_elliptical_revolution_events(false) +
 	check_coaxial_elliptical_revolution_events(true) +
 	check_sphere_cylinder_events() +

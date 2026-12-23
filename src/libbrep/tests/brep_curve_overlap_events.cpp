@@ -9,6 +9,7 @@
 
 #include "common.h"
 
+#include <algorithm>
 #include <cmath>
 #include <initializer_list>
 #include <memory>
@@ -104,6 +105,27 @@ check_line_overlap_endpoints()
 
 
 static int
+check_shallow_contact(const ON_LineCurve &rim, const ON_LineCurve &cut,
+    const ON_3dPoint &point)
+{
+    for (int order : {0, 1}) {
+	const ON_Curve *a = order ? &cut : &rim;
+	const ON_Curve *b = order ? &rim : &cut;
+	ON_SimpleArray<ON_X_EVENT> events;
+	if (ON_Intersect(a, b, events, INTERSECTION_TOL) != 1 ||
+	    events.Count() != 1 || events[0].m_type != ON_X_EVENT::ccx_point ||
+	    a->PointAt(events[0].m_a[0]).DistanceTo(point) > INTERSECTION_TOL ||
+	    b->PointAt(events[0].m_b[0]).DistanceTo(point) > INTERSECTION_TOL)
+	{
+	    bu_log("Missed shallow line contact at x=%g (order %d)\n", point.x, order);
+	    return 1;
+	}
+    }
+    return 0;
+}
+
+
+static int
 check_shallow_crossings(double length)
 {
     /* These lines are within the default angular parallelism tolerance,
@@ -115,24 +137,16 @@ check_shallow_crossings(double length)
     if (!cut.SetDomain(-2.0, 4.0))
 	return 1;
 
+    // The second cut stops just short of the rim. Its supporting
+    // line crosses beyond the tip. The tip itself is the closest
+    // point on this segment in either traversal direction.
+    ON_LineCurve approach(ON_3dPoint(0.0, rise, 0.0), ON_3dPoint(crossing.x, ON_EPSILON, 0.0));
     int failures = 0;
-    for (int direction = 0; direction < 2; ++direction) {
-	if (direction && !edge.Reverse())
+    for (int direction : {0, 1}) {
+	if (direction && (!edge.Reverse() || !approach.Reverse()))
 	    return 1;
-	for (int order = 0; order < 2; ++order) {
-	    const ON_Curve *a = order ? &cut : &edge;
-	    const ON_Curve *b = order ? &edge : &cut;
-	    ON_SimpleArray<ON_X_EVENT> events;
-	    if (ON_Intersect(a, b, events, INTERSECTION_TOL) != 1 ||
-		events.Count() != 1 || events[0].m_type != ON_X_EVENT::ccx_point ||
-		a->PointAt(events[0].m_a[0]).DistanceTo(crossing) > INTERSECTION_TOL ||
-		b->PointAt(events[0].m_b[0]).DistanceTo(crossing) > INTERSECTION_TOL)
-	    {
-		bu_log("Missed shallow line crossing (length %g, direction %d, order %d)\n",
-		    length, direction, order);
-		++failures;
-	    }
-	}
+	failures += check_shallow_contact(edge, cut, crossing);
+	failures += check_shallow_contact(edge, approach, crossing);
     }
 
     const double gap = 2.0 * INTERSECTION_TOL;
@@ -363,7 +377,7 @@ static int
 check_overlap_trace(const ON_Curve &curve, const ON_Interval &overlap,
     const ON_Surface &surface, const ON_Curve &trace, double tolerance)
 {
-    const int samples = 2 * curve.SpanCount();
+    const int samples = 2 * std::max(curve.SpanCount(), trace.SpanCount());
     for (int i = 0; i <= samples; ++i) {
 	const double fraction = (double)i / samples;
 	const ON_3dPoint uv = trace.PointAt(trace.Domain().ParameterAt(fraction));
@@ -377,8 +391,12 @@ check_overlap_trace(const ON_Curve &curve, const ON_Interval &overlap,
 }
 
 
+enum class SeamCase { Standard, Thin, Refined };
+
+
 static int
-check_closed_surface_overlap(bool transposed, bool reverse, double start, bool thin = false)
+check_closed_surface_overlap(bool transposed, bool reverse, double start,
+    SeamCase test = SeamCase::Standard)
 {
     const double height = 12.0;
     const ON_Cylinder cylinder(ON_Circle(ON_Plane::World_xy, 8.0), height);
@@ -390,12 +408,20 @@ check_closed_surface_overlap(bool transposed, bool reverse, double start, bool t
     const int around = transposed ? 1 : 0;
     // A curved strip below the physical tolerance still has its full
     // angular extent. Repeated ruling splits used to exhaust CSI.
-    if (thin && !surface.Trim(1 - around, ON_Interval(0.0, INTERSECTION_TOL / (4.0 * height))))
+    if (test == SeamCase::Thin &&
+	    !surface.Trim(1 - around, ON_Interval(0.0, INTERSECTION_TOL / (4.0 * height))))
 	return 1;
     const ON_Interval arc(start, 1.0);
     std::unique_ptr<ON_Curve> curve(surface.IsoCurve(around, surface.Domain(1 - around).Mid()));
     if (!curve || !curve->Trim(arc) || (reverse && !curve->Reverse()))
 	return 1;
+    if (test == SeamCase::Refined) {
+	// Split one quadrant of the half-circle. Knot insertion leaves
+	// its path unchanged, including the side that reaches the seam.
+	auto *nurbs = ON_NurbsCurve::Cast(curve.get());
+	if (!nurbs || !nurbs->InsertKnot(curve->Domain().ParameterAt(0.75), 1))
+	    return 1;
+    }
 
     ON_SimpleArray<ON_X_EVENT> events;
     ON_CurveArray traces;
@@ -418,12 +444,13 @@ check_closed_surface_overlap(bool transposed, bool reverse, double start, bool t
 
 
 static int
-check_tapered_surface_overlap()
+check_tapered_surface_overlap(double tolerance, bool reverse)
 {
     // The arc lies just inside the end of a tapered elliptical wall.
     // Changing its major radius shifts the parameter at the start of
     // the overlap and hence the weights after trimming. The end is
-    // still on the high side of the seam.
+    // still on the high side of the seam. At tighter tolerances a
+    // linear map to the matching isocurve fails between the ends.
     const ON_Plane plane(ON_3dPoint(100.0, 0.0, 0.0),
 	ON_3dVector::ZAxis, ON_3dVector::YAxis);
     const double minor = 1.5;
@@ -438,17 +465,16 @@ check_tapered_surface_overlap()
 
     ON_NurbsCurve arc(base);
     if (!arc.SetDomain(0.0, 1.0) || !arc.Translate(-0.001 * ON_3dVector::XAxis) ||
-	!arc.Trim(ON_Interval(0.93, 1.0)))
+	!arc.Trim(ON_Interval(0.93, 1.0)) || (reverse && !arc.Reverse()))
 	return 1;
 
-    const double tolerance = INTERSECTION_TOL / 10.0;
     ON_SimpleArray<ON_X_EVENT> events;
     ON_CurveArray traces;
     if (ON_Intersect(&arc, &wall, events, tolerance, 2.0 * tolerance,
 	    NULL, NULL, NULL, &traces) != 1 || events.Count() != 1 ||
 	events[0].m_type != ON_X_EVENT::csx_overlap ||
 	traces.Count() != 1 || !traces[0] || traces[0]->Dimension() != 2 ||
-	!NEAR_EQUAL(events[0].m_b[2], wall.Domain(0).Max(), ON_ZERO_TOLERANCE)) {
+	!NEAR_EQUAL(events[0].m_b[reverse ? 0 : 2], wall.Domain(0).Max(), ON_ZERO_TOLERANCE)) {
 	bu_log("Tapered wall overlap missed the upper seam endpoint\n");
 	return 1;
     }
@@ -815,6 +841,38 @@ check_shared_arc(ON_NurbsCurve arc, ON_Interval part,
 }
 
 
+// Multiplying both homogeneous coordinates of x = t by 1 + t
+// changes the degree and weights while preserving every point.
+static int
+check_rational_difference_bound()
+{
+    ON_NurbsCurve line(3, false, 2, 2), lifted(3, true, 3, 3);
+    if (!line.MakeClampedUniformKnotVector(1.0) ||
+	!line.SetCV(0, ON_3dPoint::Origin) || !line.SetCV(1, ON_3dPoint(1, 0, 0)) ||
+	!lifted.MakeClampedUniformKnotVector(1.0) ||
+	!lifted.SetCV(0, ON_4dPoint(0, 0, 0, 1)) ||
+	!lifted.SetCV(1, ON_4dPoint(0.5, 0, 0, 1.5)) ||
+	!lifted.SetCV(2, ON_4dPoint(2, 0, 0, 2)) ||
+	!line.InsertKnot(line.Domain().Mid(), 1))
+	return 1;
+
+    const auto agrees = [&]() {
+	return bounded_nurbs_spans(line, lifted, line.Domain(), INTERSECTION_TOL,
+	    bounded_bezier_difference);
+    };
+    if (!agrees()) {
+	bu_log("Equivalent rational traces were separated at a subdivision.\n");
+	return 1;
+    }
+    // At the midpoint y is one third of the weighted middle control.
+    if (!lifted.SetCV(1, ON_4dPoint(0.5, 6.0 * INTERSECTION_TOL, 0, 1.5)) || agrees()) {
+	bu_log("Matching endpoints hid an interior gap in a rational trace.\n");
+	return 1;
+    }
+    return 0;
+}
+
+
 // One span of the half ellipse is an independently parameterized
 // trim. The shared interval must follow the correct knot range on
 // each curve, including when the shorter arc runs backwards.
@@ -911,6 +969,32 @@ check_circle_seam(double start, double sweep, int expected)
     if (arc.IsClosed())
 	return check_changed_weight(arc, spline, 0.125);
     return 0;
+}
+
+
+// A restriction beginning at a non-dyadic knot must intersect
+// the full cubic in one interval, even after reparameterization.
+static int
+check_internal_knot_overlap()
+{
+    constexpr int degree = 3;
+    const double knot = 0.4;
+    const ON_Interval part(knot, ON_Interval(knot, 1.0).Mid());
+    ON_NurbsCurve curve(3, false, degree + 1, 2 * degree + 1);
+    for (int i = 0; i < curve.CVCount(); ++i) {
+	const double height = std::abs(i - degree) <= 1 ? 1.0 : 0.0;
+	if (!curve.SetCV(i, ON_3dPoint(i, height, 0.0)))
+	    return 1;
+    }
+    for (int i = 0; i < degree; ++i) {
+	if (!curve.SetKnot(i, 0.0) || !curve.SetKnot(i + degree, knot) ||
+	    !curve.SetKnot(i + 2 * degree, 1.0))
+	    return 1;
+    }
+    ON_NurbsCurve piece(curve);
+    if (!curve.IsValid() || !piece.Trim(part) || !piece.SetDomain(2.0, 3.0))
+	return 1;
+    return check_shared_arc(piece, piece.Domain(), curve, part);
 }
 
 
@@ -1056,6 +1140,32 @@ check_curved_curve_overlap()
 }
 
 
+static int
+check_trim_end(bool reverse)
+{
+    ON_NurbsCurve rim(2, false, 3, 3);
+    if (!rim.MakeClampedUniformKnotVector() ||
+	!rim.SetCV(0, ON_3dPoint(0.0, 0.0, 0.0)) ||
+	!rim.SetCV(1, ON_3dPoint(0.5, 0.0, 0.0)) ||
+	!rim.SetCV(2, ON_3dPoint(1.0, 1.0, 0.0)))
+	return 1;
+    // Independently parameterize part of the parabola. The second
+    // trim has the same endpoint and derivative but bends away.
+    ON_NurbsCurve cut(rim), diverging(rim);
+    if (!cut.Trim(ON_Interval(0.0, 0.25)) || !cut.SetDomain(2.0, 3.0) ||
+	(reverse && !cut.Reverse()) || !diverging.SetCV(2, ON_3dPoint(1.0, -1.0, 0.0)))
+	return 1;
+    const int end = reverse ? 1 : 0;
+    if (!coincident_trim_end(cut, end, rim, ON_ZERO_TOLERANCE) ||
+	coincident_trim_end(cut, end, diverging, ON_ZERO_TOLERANCE) ||
+	coincident_trim_end(cut, 1 - end, rim, ON_ZERO_TOLERANCE)) {
+	bu_log("Incorrect partial rim contact, reverse %d\n", reverse);
+	return 1;
+    }
+    return 0;
+}
+
+
 int
 main(int, char *argv[])
 {
@@ -1065,6 +1175,7 @@ main(int, char *argv[])
     const double long_edge = 10000.0;
     const double nearly_parallel_edge = 100000.0;
     return check_line_overlap_endpoints() +
+	check_trim_end(false) + check_trim_end(true) +
 	check_shallow_crossings(1.0) +
 	check_shallow_crossings(long_edge) +
 	check_shallow_crossings(nearly_parallel_edge) +
@@ -1075,10 +1186,15 @@ main(int, char *argv[])
 	check_closed_surface_overlap(false, false, 0.75) +
 	check_closed_surface_overlap(true, true, 0.25) +
 	check_closed_surface_overlap(false, true, 0.0) +
-	check_closed_surface_overlap(false, false, 0.125, true) +
-	check_closed_surface_overlap(true, true, 0.25, true) +
-	check_closed_surface_overlap(false, true, 0.0, true) +
-	check_tapered_surface_overlap() +
+	check_closed_surface_overlap(false, false, 0.125, SeamCase::Thin) +
+	check_closed_surface_overlap(true, true, 0.25, SeamCase::Thin) +
+	check_closed_surface_overlap(false, true, 0.0, SeamCase::Thin) +
+	check_closed_surface_overlap(false, false, 0.5, SeamCase::Refined) +
+	check_closed_surface_overlap(false, true, 0.5, SeamCase::Refined) +
+	check_tapered_surface_overlap(INTERSECTION_TOL / 10.0, false) +
+	check_tapered_surface_overlap(INTERSECTION_TOL / 100.0, false) +
+	check_tapered_surface_overlap(INTERSECTION_TOL / 100.0, true) +
+	check_tapered_surface_overlap(INTERSECTION_TOL / 1000.0, false) +
 	check_curve_samples_do_not_prove_overlap() +
 	check_near_linear_curve_overlap() +
 	// A single root, the same root with two near endpoints, and
@@ -1097,7 +1213,9 @@ main(int, char *argv[])
 	check_circle_seam(ON_PI / 3.0, ON_2PI, 2) +
 	check_circle_seam(ON_PI / 3.0, ON_PI, 1) +
 	check_circle_seam(-ON_PI / 6.0, ON_PI / 2.0, 2) +
+	check_rational_difference_bound() +
 	check_reparameterized_span() +
+	check_internal_knot_overlap() +
 	check_partial_spans() +
 	check_disjoint_line() +
 	check_reversed_rim() +

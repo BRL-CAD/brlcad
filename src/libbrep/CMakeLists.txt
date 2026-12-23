@@ -89,10 +89,14 @@ cmakefiles(
   boolean_caps.h
   PullbackCurve.h
   boolean_endpoint_pair.h
+  boolean_provenance.h
   boolean_gap.h
   boolean_loop.h
   boolean_section.h
+  boolean_contacts.h
+  boolean_chart.h
   boolean_separation.h
+  boolean_shell.h
   boolean_source.h
   boolean_topology.h
   boolean_manifold.h
