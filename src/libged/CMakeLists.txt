@@ -776,6 +776,7 @@ set(
   README
   TODO
   alphanum.h
+  assembly/assembly.cpp
   bot/ged_bot.h
   brep/ged_brep.h
   check/check_private.h

@@ -247,6 +247,8 @@ cmakefiles(
   notes/lcov.txt
   notes/struct_resource_removal.txt
   pad_file.xml.in
+  step_iges_g_entity_inventory.py
+  step_iges_g_semantic_storage_report.md
 )
 
 # Generic C/C++ examples
