@@ -191,6 +191,11 @@ struct bview;
 #define BV_LOCAL_OBJS 0x04
 #define BV_CHILD_OBJS 0x08
 
+/* Bitflags for bv_scene_obj.s_displayobj (and bv_vlist_bbox() dispmode) */
+#define BV_DISP_NONE  0x00
+#define BV_DISP_MAT   0x01 /**< @brief screen-space geometry anchored to a 3d point */
+#define BV_DISP_POINT 0x02 /**< @brief model-space points with fixed pixel size */
+
 struct bv_scene_obj_internal;
 
 struct bv_scene_obj  {
@@ -246,7 +251,7 @@ struct bv_scene_obj  {
     fastf_t s_size;		/**< @brief  Distance across solid, in model space */
     fastf_t s_csize;		/**< @brief  Dist across clipped solid (model space) */
     vect_t s_center;		/**< @brief  Center point of solid, in model space */
-    int s_displayobj;		/**< @brief  Vector list contains vertices in display context flag */
+    int s_displayobj;		/**< @brief  BV_DISP_* flags */
     point_t bmin;
     point_t bmax;
     int have_bbox;

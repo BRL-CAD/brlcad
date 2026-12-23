@@ -94,9 +94,12 @@ bv_vlist_bbox_internal(struct bv_vlist *vp, point_t *bmin, point_t *bmax, int *d
 		break;
 	    case BV_VLIST_DISPLAY_MAT:
 		*disp_mode = 1;
-		*dispmode_used = 1;
+		*dispmode_used |= BV_DISP_MAT;
 		/* fall through */
 	    case BV_VLIST_POINT_DRAW:
+		/* DISPLAY_MAT falls through for anchor bounds only */
+		if (!*disp_mode)
+		    *dispmode_used |= BV_DISP_POINT;
 		V_MIN((*bmin)[X], (*pt)[X]-1.0);
 		V_MAX((*bmax)[X], (*pt)[X]+1.0);
 		V_MIN((*bmin)[Y], (*pt)[Y]-1.0);
@@ -118,7 +121,7 @@ bv_vlist_bbox(struct bu_list *vlistp, point_t *bmin, point_t *bmax, size_t *leng
     struct bv_vlist* vp;
     int cmd = 0;
     int disp_mode = 0;
-    int dispmode_used = 0;
+    int dispmode_used = BV_DISP_NONE;
     size_t len = 0;
     for (BU_LIST_FOR(vp, bv_vlist, vlistp)) {
 	cmd = bv_vlist_bbox_internal(vp, bmin, bmax, &disp_mode, &dispmode_used);
