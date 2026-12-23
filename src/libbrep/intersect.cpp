@@ -7367,6 +7367,25 @@ affine_planar_surface_line_interval(
 }
 
 
+static double
+ruled_coordinate_scale(const ON_Surface &surface)
+{
+    const ON_BoundingBox bounds = surface.BoundingBox();
+    if (!bounds.IsValid())
+	return 1.0;
+    return std::max({1.0, bounds.m_min.MaximumCoordinate(),
+	bounds.m_max.MaximumCoordinate()});
+}
+
+
+static double
+ruled_identity_tolerance(double coordinate_scale, double intersection_tolerance)
+{
+    const double roundoff = 1024.0 * ON_EPSILON * coordinate_scale;
+    return std::min(intersection_tolerance, std::max(ON_ZERO_TOLERANCE, roundoff));
+}
+
+
 static bool
 append_affine_planar_ssi_event(
     const ON_Surface *surfA,
@@ -7452,10 +7471,22 @@ append_affine_planar_ssi_event(
 
     const ON_3dPoint line_start = line.PointAt(line_start_parameter);
     const ON_3dPoint line_end = line.PointAt(line_end_parameter);
-    if (!line_start.IsValid() || !line_end.IsValid() ||
-	line_start.DistanceTo(line_end) <= isect_tol)
-    {
+    if (!line_start.IsValid() || !line_end.IsValid())
 	return false;
+
+    // A short transverse section can join different rims. Falling
+    // back to proximity tests can then collapse one chart to a point.
+    // Preserve the common interval only when the affine maps and all
+    // four endpoint lifts agree to coordinate roundoff.
+    double lift_tolerance = isect_tol;
+    const double length = line_start.DistanceTo(line_end);
+    if (length <= isect_tol) {
+	if (!affine)
+	    return false;
+	lift_tolerance = ruled_identity_tolerance(std::max(
+	    ruled_coordinate_scale(*surfA), ruled_coordinate_scale(*surfB)), isect_tol);
+	if (length <= lift_tolerance)
+	    return false;
     }
 
     ON_2dPoint line_startA, line_endA, line_startB, line_endB;
@@ -7467,13 +7498,13 @@ append_affine_planar_ssi_event(
 	return false;
     }
     if (surfA->PointAt(line_startA.x, line_startA.y).DistanceTo(line_start) >
-	isect_tol ||
+	lift_tolerance ||
 	surfA->PointAt(line_endA.x, line_endA.y).DistanceTo(line_end) >
-	isect_tol ||
+	lift_tolerance ||
 	surfB->PointAt(line_startB.x, line_startB.y).DistanceTo(line_start) >
-	isect_tol ||
+	lift_tolerance ||
 	surfB->PointAt(line_endB.x, line_endB.y).DistanceTo(line_end) >
-	isect_tol)
+	lift_tolerance)
     {
 	return false;
     }
@@ -8318,25 +8349,6 @@ planar_ruled_section(const ON_NurbsSurface &surface, int ruling,
     }
     return offset == count - 1 && model.IsValid() && parameters.IsValid() &&
 	model.IsClosed() == closed;
-}
-
-
-static double
-ruled_coordinate_scale(const ON_Surface &surface)
-{
-    const ON_BoundingBox bounds = surface.BoundingBox();
-    if (!bounds.IsValid())
-	return 1.0;
-    return std::max({1.0, bounds.m_min.MaximumCoordinate(),
-	bounds.m_max.MaximumCoordinate()});
-}
-
-
-static double
-ruled_identity_tolerance(double coordinate_scale, double intersection_tolerance)
-{
-    const double roundoff = 1024.0 * ON_EPSILON * coordinate_scale;
-    return std::min(intersection_tolerance, std::max(ON_ZERO_TOLERANCE, roundoff));
 }
 
 
@@ -10346,6 +10358,25 @@ arc_section_parameters(const ON_ArcCurve &profile, const ON_Plane &plane,
 }
 
 
+// Trimming a planar bilinear patch can leave its fourth corner a
+// few rounding units short of a parallelogram. Charge the entire projected
+// section, including extrapolation, against the intersection tolerance.
+static ON_Curve *
+revolution_plane_trace(const ON_Curve &model, const ON_Plane &plane,
+    const AffinePlanarSurface &map, double error, double identity, double tolerance, bool closed)
+{
+    if (error <= ON_ZERO_TOLERANCE)
+	return affine_planar_parameter_curve(model, plane, map, identity, closed);
+    // Reserve half the budget for each of projection and bilinear lift.
+    const double projection = std::min(identity, 0.5 * tolerance);
+    std::unique_ptr<ON_Curve> trace(affine_planar_parameter_curve(model,
+	plane, map, projection, closed));
+    if (!trace || !bounded_bilinear_section(map, error, *trace, tolerance - projection))
+	return nullptr;
+    return trace.release();
+}
+
+
 /* A non-linear revolution profile can cross a plane normal to the revolution
  * axis more than once.  Each profile/plane point intersection sweeps out one
  * rotation isocurve, possibly shortened by an earlier cut.  This
@@ -10361,13 +10392,14 @@ append_general_planar_revolution_ssi_events_ordered(
 {
     ON_Plane plane;
     AffinePlanarSurface plane_mapping;
+    double closure;
     const ON_RevSurface *revolution =
 	ON_RevSurface::Cast(revolution_surface);
     const ON_Curve *profile = revolution ? revolution->m_curve : NULL;
     if (revolution == NULL || profile == NULL ||
 	ON_LineCurve::Cast(profile) != NULL ||
 	!plane_surface->IsPlanar(&plane) ||
-	!affine_planar_surface_mapping(plane_surface, plane_mapping))
+	!affine_planar_surface_mapping(plane_surface, plane_mapping, isect_tol, &closure))
     {
 	return false;
     }
@@ -10446,10 +10478,24 @@ append_general_planar_revolution_ssi_events_ordered(
     const ON_ArcCurve *arc = ON_ArcCurve::Cast(profile);
     const bool circular = arc && arc_section_parameters(*arc, plane,
 	revolution_domains[profile_direction], roots);
-    if (!circular && (!closed || !section_plane_roots(profile, plane,
-	    revolution_domains[profile_direction], coordinate_scale, isect_tol, roots) ||
-	    roots.empty()))
-	return false;
+    if (!circular) {
+	if (!closed)
+	    return false;
+	// A finite plane patch can be tiny compared with its meridian.
+	// Solve the homogeneous quadratic before constructing a plane
+	// spanning the model, which can lose the root at large scales.
+	std::vector<double> tangencies;
+	if (quadratic_meridian_roots(*profile, plane, identity_tolerance, roots, tangencies)) {
+	    roots.insert(roots.end(), tangencies.begin(), tangencies.end());
+	} else {
+	    roots.clear();
+	    if (!section_plane_roots(profile, plane, revolution_domains[profile_direction],
+		    coordinate_scale, isect_tol, roots))
+		return false;
+	}
+	if (roots.empty())
+	    return false;
+    }
 
     // Two distinct roots are crossings even when their normals
     // are within the generic angular tolerance for tangency.
@@ -10525,8 +10571,8 @@ append_general_planar_revolution_ssi_events_ordered(
 	}
 
 	std::unique_ptr<ON_Curve> plane_curve(
-	    affine_planar_parameter_curve(*model_curve, plane, plane_mapping,
-		identity_tolerance, closed));
+	    revolution_plane_trace(*model_curve, plane, plane_mapping, closure,
+		identity_tolerance, isect_tol, closed));
 	// An affine map can turn the arc into a rational conic
 	// with a different parameterization.  Only take the new
 	// open-arc path when both traces keep the sweep angle.
@@ -12820,15 +12866,38 @@ static constexpr double section_fit_fraction = 0.05;
 
 namespace torus_sections {
 
+struct Sweep {
+    const ON_RevSurface *surface;
+    int rotation;
+    ON_3dVector axis, x, y;
+
+    ON_3dVector seam() const
+    {
+	return std::cos(surface->m_angle.Min()) * x + std::sin(surface->m_angle.Min()) * y;
+    }
+
+    double turn(const ON_3dVector &radial) const
+    {
+	const double a = std::atan2(radial * y, radial * x);
+	return surface->m_angle.NormalizedParameterAt(angle_near(a, surface->m_angle.Mid()));
+    }
+
+    ON_2dPoint point(double fraction, double profile) const
+    {
+	ON_2dPoint p;
+	p[rotation] = surface->m_t.ParameterAt(fraction);
+	p[1 - rotation] = profile;
+	return p;
+    }
+};
+
+
 // The generating arc can be shortened after an earlier cut. Recover
 // the frame directly from the profile so a trim still has the correct
 // angular parameterization on that patch.
-struct Ring {
-    const ON_RevSurface *surface;
+struct Ring : Sweep {
     const ON_Arc *arc;
-    int rotation;
     ON_3dPoint center;
-    ON_3dVector axis, x, y;
     double major, minor;
 
     bool load_support(const ON_Surface *input, double roundoff)
@@ -12859,17 +12928,6 @@ struct Ring {
 	    std::fabs(surface->m_angle.Length() - 2.0 * ON_PI) <= ON_ZERO_TOLERANCE;
     }
 
-    ON_3dVector seam() const
-    {
-	return std::cos(surface->m_angle.Min()) * x + std::sin(surface->m_angle.Min()) * y;
-    }
-
-    double turn(const ON_3dVector &radial) const
-    {
-	const double a = std::atan2(radial * y, radial * x);
-	return surface->m_angle.NormalizedParameterAt(angle_near(a, surface->m_angle.Mid()));
-    }
-
     double profile_angle(double dr, double h) const
     {
 	const ON_3dVector v = dr * x + h * axis;
@@ -12895,15 +12953,58 @@ struct Ring {
 	    angle > domain.Max() + tolerance / minor;
     }
 
+    double profile_parameter(double angle) const
+    {
+	return surface->Domain(1 - rotation).ParameterAt(arc->Domain().NormalizedParameterAt(angle));
+    }
+
     ON_2dPoint uv(double fraction, double angle) const
     {
-	ON_2dPoint p;
-	p[rotation] = surface->m_t.ParameterAt(fraction);
-	p[1 - rotation] = surface->Domain(1 - rotation).ParameterAt(
-	    arc->Domain().NormalizedParameterAt(angle));
-	return p;
+	return point(fraction, profile_parameter(angle));
     }
 };
+
+
+static bool
+append_latitude(const Sweep &first, double alpha, const Sweep &second, double beta,
+    double scale, double roundoff, ON_ClassArray<ON_SSX_EVENT> &pending)
+{
+    const auto *a = first.surface;
+    const auto *b = second.surface;
+    // Splitting at the second seam keeps both angular trims linear.
+    // Reversing the second axis reverses the traversal of its chart.
+    const double sense = first.axis * second.axis < 0.0 ? -1.0 : 1.0;
+    double split = first.turn(second.seam());
+    if ((first.seam() - second.seam()).Length() * scale <= roundoff)
+	split = 0.0;
+
+    if (!(split >= 0.0 && split < 1.0))
+	return false;
+    for (const ON_Interval &span : {ON_Interval(0.0, split), ON_Interval(split, 1.0)}) {
+	if (!span.IsIncreasing())
+	    continue;
+	const double offset = span.Min() < split ? 1.0 - split : -split;
+	const auto parameter = [&](double t) {
+	    return sense > 0.0 ? t + offset : 1.0 - (t + offset);
+	};
+	const ON_2dPoint a0 = first.point(span.Min(), alpha);
+	const ON_2dPoint a1 = first.point(span.Max(), alpha);
+	const ON_2dPoint b0 = second.point(parameter(span.Min()), beta);
+	const ON_2dPoint b1 = second.point(parameter(span.Max()), beta);
+	std::unique_ptr<ON_Curve> circle(
+	    a->IsoCurve(first.rotation, a0[1 - first.rotation]));
+	if (!circle || !ON_ArcCurve::Cast(circle.get()) ||
+	    !circle->Trim(ON_Interval(a0[first.rotation], a1[first.rotation])) ||
+	    !circle->IsValid() ||
+	    circle->PointAtStart().DistanceTo(b->PointAt(b0.x, b0.y)) > roundoff ||
+	    circle->PointAtEnd().DistanceTo(b->PointAt(b1.x, b1.y)) > roundoff)
+	    return false;
+	if (set_ssx_event_from_curves(pending.AppendNew(), circle.release(),
+		new ON_LineCurve(a0, a1), new ON_LineCurve(b0, b1), a, b, true))
+	    return false;
+    }
+    return true;
+}
 
 
 static bool
@@ -12938,15 +13039,7 @@ coaxial(const ON_Surface *a, const ON_Surface *b,
     if (!std::isfinite(across) || across <= tolerance)
 	return false;
 
-    // Splitting at the second seam keeps both angular trims linear.
-    // Reversing the second axis reverses the traversal of its chart.
     const double sense = first.axis * second.axis < 0.0 ? -1.0 : 1.0;
-    double split = first.turn(second.seam());
-    if ((first.seam() - second.seam()).Length() * scale <= roundoff)
-	split = 0.0;
-
-    if (!(split >= 0.0 && split < 1.0))
-	return false;
     ON_ClassArray<ON_SSX_EVENT> pending;
     for (int side : {-1, 1}) {
 	const double r = (along * dr - side * across * dz) / distance;
@@ -12961,31 +13054,159 @@ coaxial(const ON_Surface *a, const ON_Surface *b,
 	    return false;
 	}
 
-	for (const ON_Interval &span : {ON_Interval(0.0, split), ON_Interval(split, 1.0)}) {
-	    if (!span.IsIncreasing())
-		continue;
-	    const double offset = span.Min() < split ? 1.0 - split : -split;
-	    const auto parameter = [&](double t) {
-		return sense > 0.0 ? t + offset : 1.0 - (t + offset);
-	    };
-	    const ON_2dPoint a0 = first.uv(span.Min(), alpha);
-	    const ON_2dPoint a1 = first.uv(span.Max(), alpha);
-	    const ON_2dPoint b0 = second.uv(parameter(span.Min()), beta);
-	    const ON_2dPoint b1 = second.uv(parameter(span.Max()), beta);
-	    std::unique_ptr<ON_Curve> circle(
-		a->IsoCurve(first.rotation, a0[1 - first.rotation]));
-	    if (!circle || !ON_ArcCurve::Cast(circle.get()) ||
-		!circle->Trim(ON_Interval(a0[first.rotation], a1[first.rotation])) ||
-		!circle->IsValid() ||
-		circle->PointAtStart().DistanceTo(b->PointAt(b0.x, b0.y)) > roundoff ||
-		circle->PointAtEnd().DistanceTo(b->PointAt(b1.x, b1.y)) > roundoff)
-		return false;
-	    if (set_ssx_event_from_curves(pending.AppendNew(), circle.release(),
-		    new ON_LineCurve(a0, a1), new ON_LineCurve(b0, b1), a, b, true))
-		return false;
-	}
+	if (!append_latitude(first, first.profile_parameter(alpha),
+		second, second.profile_parameter(beta), scale, roundoff, pending))
+	    return false;
     }
 
+    return !pending.Count() || append_section_events(events, pending);
+}
+
+
+// Project each meridian to a common (radius, height) half-plane.
+// Unlike a circular profile, a tilted ellipse can have a control
+// across the axis even though the entire arc stays on one side.
+struct Meridian {
+    ON_Interval span;
+    double controls[3][3];
+
+    // Subdivide in homogeneous coordinates so the two halves retain
+    // their original parameter speeds, including the middle weight.
+    bool bisect(Meridian &right)
+    {
+	const double mid = span.Mid();
+	if (!span.Includes(mid, true))
+	    return false;
+	right = *this;
+	span[1] = right.span[0] = mid;
+	for (int i = 0; i < 3; ++i) {
+	    controls[1][i] = 0.5 * (controls[0][i] + controls[1][i]);
+	    right.controls[1][i] = 0.5 * (right.controls[1][i] + right.controls[2][i]);
+	    controls[2][i] = right.controls[0][i] = 0.5 * (controls[1][i] + right.controls[1][i]);
+	}
+	return true;
+    }
+
+    bool load(const RevolutionFrame &frame, int knot, const RevolutionFrame &reference, double roundoff)
+    {
+	const auto &curve = frame.profile_nurbs;
+	span = ON_Interval(curve.Knot(knot + 1), curve.Knot(knot + 2));
+	ON_BezierCurve bez;
+	if (!curve.ConvertSpanToBezier(knot, bez))
+	    return false;
+	double radius[3];
+	for (int i = 0; i < 3; ++i) {
+	    ON_3dPoint p;
+	    const double w = bez.Weight(i);
+	    if (!bez.GetCV(i, p) || !(w > 0.0))
+		return false;
+	    const ON_3dVector v = p - reference.revolution->m_axis.from;
+	    controls[i][0] = w * (v * frame.radial_direction);
+	    controls[i][1] = w * (v * reference.axis_direction);
+	    controls[i][2] = w;
+	    radius[i] = controls[i][0] - w * roundoff;
+	}
+	// A pole at a profile end is admissible if the span
+	// immediately leaves the axis. An interior crossing would
+	// require intersecting the reflected meridian as well.
+	for (int end : {0, 1}) {
+	    const int i = end * 2;
+	    if (radius[i] > 0.0)
+		continue;
+	    if (std::fabs(controls[i][0]) > roundoff * controls[i][2] ||
+		!EQUAL(span[end], curve.Domain()[end]) || !(radius[1] > 0.0))
+		return false;
+	    radius[i] = 0.0;
+	}
+	// Completing the square proves positivity even with a
+	// negative middle Bernstein coefficient.
+	return radius[1] > -std::sqrt(radius[0]) * std::sqrt(radius[2]);
+    }
+};
+
+
+static bool
+coaxial_conics(const ON_Surface *a, const ON_Surface *b,
+    ON_ClassArray<ON_SSX_EVENT> &events, double tolerance)
+{
+    const auto *left = ON_RevSurface::Cast(a);
+    const auto *right = ON_RevSurface::Cast(b);
+    if (!left || !right || !left->m_curve || !right->m_curve ||
+	(!ON_NurbsCurve::Cast(left->m_curve) && !ON_NurbsCurve::Cast(right->m_curve)))
+	return false;
+    const double scale = std::max(ruled_coordinate_scale(*a), ruled_coordinate_scale(*b));
+    const double roundoff = ruled_identity_tolerance(scale, tolerance);
+    RevolutionFrame frames[2];
+    if (!complete_revolution_frame(a, tolerance, ON_ZERO_TOLERANCE, nullptr, nullptr, frames[0]) ||
+	!complete_revolution_frame(b, tolerance, ON_ZERO_TOLERANCE, nullptr, nullptr, frames[1]))
+	return false;
+    const auto &axis = frames[0].axis_direction;
+    if (ON_CrossProduct(axis, frames[1].axis_direction).Length() * scale > roundoff ||
+	ON_CrossProduct(axis, right->m_axis.from - left->m_axis.from).Length() > roundoff)
+	return false;
+    Sweep sweep[2];
+    std::vector<Meridian> profiles[2];
+    for (int side : {0, 1}) {
+	const auto &frame = frames[side];
+	const auto &curve = frame.profile_nurbs;
+	// One quadrant per span suffices for a complete ellipse.
+	// Bound the pair search even for arbitrary imported splines.
+	constexpr int quadrants = 4;
+	if (curve.Degree() != 2 || curve.SpanCount() > quadrants)
+	    return false;
+	sweep[side] = {frame.revolution, frame.rotation_direction, frame.axis_direction,
+	    frame.radial_direction, frame.azimuthal_direction};
+	for (int i = 0; i <= curve.CVCount() - curve.Order(); ++i) {
+	    if (curve.Knot(i + 1) >= curve.Knot(i + 2))
+		continue;
+	    Meridian arc;
+	    if (!arc.load(frame, i, frames[0], roundoff))
+		return false;
+	    profiles[side].push_back(arc);
+	}
+    }
+    // A transverse crossing sweeps out a latitude circle. Commit
+    // only a complete set, leaving tangencies, shared knots and
+    // uncertified span pairs to the general solver.
+    ON_ClassArray<ON_SSX_EVENT> pending;
+    for (const auto &p : profiles[0]) {
+	// A quartic restriction can have multiple crossings in one
+	// quadrant. Isolate them on the second meridian, bounding the
+	// total work even if the conics coincide.
+	auto arcs = profiles[1];
+	int splits = std::numeric_limits<double>::digits;
+	while (!arcs.empty()) {
+	    Meridian q = arcs.back();
+	    arcs.pop_back();
+	    bg_conic_contacts hits{};
+	    const bool swapped = !bg_bezier2d_conic_intersect(&hits, p.controls, q.controls, 2, roundoff);
+	    if (swapped && !bg_bezier2d_conic_intersect(&hits, q.controls, p.controls, 2, roundoff)) {
+		Meridian right_half;
+		if (--splits < 0 || !q.bisect(right_half))
+		    return false;
+		arcs.push_back(right_half);
+		arcs.push_back(q);
+		continue;
+	    }
+	    for (size_t k = 0; k < hits.count; ++k) {
+		double parameters[2];
+		for (int side : {0, 1}) {
+		    const auto &frame = frames[side];
+		    const double fraction = hits.parameters[k][swapped ? 1 - side : side];
+		    if (!(fraction > 0.0 && fraction < 1.0))
+			return false;
+		    const double t = (side ? q : p).span.ParameterAt(fraction);
+		    parameters[side] = t;
+		    if (frame.profile_nurbs_form == 2 &&
+			!frame.profile->GetCurveParameterFromNurbFormParameter(t, &parameters[side]))
+			return false;
+		}
+		if (!append_latitude(sweep[0], parameters[0], sweep[1], parameters[1],
+			scale, roundoff, pending))
+		    return false;
+	    }
+	}
+    }
     return !pending.Count() || append_section_events(events, pending);
 }
 
@@ -14385,15 +14606,16 @@ struct Section {
     ON_3dVector normal;
     double cross_length;
     ON_Interval range;
+    bool equal_cylinders = false;
 
     double lower_margin(const Profile &p) const
     {
-	return range.Min() - (p.offset - p.radius);
+	return equal_cylinders ? 0.0 : range.Min() - (p.offset - p.radius);
     }
 
     double upper_margin(const Profile &p) const
     {
-	return (p.offset + p.radius) - range.Max();
+	return equal_cylinders ? 0.0 : (p.offset + p.radius) - range.Max();
     }
 
     // Recovering the distance to a support from 1 +/- cos(angle)
@@ -14404,8 +14626,9 @@ struct Section {
     {
 	const double s = std::sin(0.5 * angle);
 	const double c = std::cos(0.5 * angle);
-	const double below = lower_margin(p) + range.Length() * s * s;
-	const double above = upper_margin(p) + range.Length() * c * c;
+	const double width = equal_cylinders ? 2.0 * p.radius : range.Length();
+	const double below = lower_margin(p) + width * s * s;
+	const double above = upper_margin(p) + width * c * c;
 	return p.generator(below, above, fraction);
     }
 
@@ -14419,9 +14642,51 @@ struct Section {
 	return {p + s * first.ruling, first.parameter(u, s), second.parameter(v, t)};
     }
 
-    bool branch(ON_ClassArray<ON_SSX_EVENT> &events, const SectionFit &fit)
+    // Equal cylinders with intersecting axes meet in the two bisector
+    // planes. At either common support the axial coordinates equal
+    // those of the axis intersection. Each signed branch therefore has
+    // height h + k sin(angle) on both cylinders. Clip against the four
+    // finite rims before fitting, including a rim touched at mid-arc.
+    bool rim_cuts(std::vector<double> &cuts, double roundoff) const
+    {
+	const ON_3dVector delta = second.center - first.center;
+	// At mid-arc the generating radii are perpendicular to the
+	// common normal. Project their difference onto each ruling.
+	const auto radial = [](const Profile &p) {
+	    return (p.side / p.radius) * (p.x * p.b - p.y * p.a);
+	};
+	const ON_3dVector swing = radial(second) - radial(first);
+	for (const Profile *other : {&first, &second}) {
+	    const ON_3dVector n = ON_CrossProduct(other->ruling, normal) / cross_length;
+	    const double origin = delta * n;
+	    const double amplitude = swing * n;
+	    const double error = roundoff * n.Length();
+	    if (std::fabs(amplitude) <= error)
+		return false;
+	    for (double rim : {0.0, 1.0}) {
+		const double offset = rim - origin;
+		if (std::fabs(offset) <= error)
+		    continue;
+		if (std::fabs(offset - amplitude) <= error) {
+		    cuts.push_back(M_PI_2);
+		    continue;
+		}
+		const double ratio = offset / amplitude;
+		if (ratio > 0.0 && ratio < 1.0) {
+		    const double t = std::asin(ratio);
+		    cuts.push_back(t);
+		    cuts.push_back(ON_PI - t);
+		}
+	    }
+	}
+	return true;
+    }
+
+    bool branch(ON_ClassArray<ON_SSX_EVENT> &events, const SectionFit &fit, double roundoff)
     {
 	std::vector<double> cuts = {0.0, ON_PI};
+	if (equal_cylinders && !rim_cuts(cuts, roundoff))
+	    return false;
 	for (const Profile *p : {&first, &second}) {
 	    if (p->side * p->y >= 0.0)
 		continue;
@@ -14441,6 +14706,12 @@ struct Section {
 		continue;
 	    generator(first, span.Mid(), first.reference);
 	    generator(second, span.Mid(), second.reference);
+	    if (equal_cylinders) {
+		const auto mid = sample(span.Mid());
+		if (!first.surface->Domain(1).Includes(mid.uv1.y, true) ||
+		    !second.surface->Domain(1).Includes(mid.uv2.y, true))
+		    continue;
+	    }
 	    // At a common support plane the surface normals are parallel.
 	    // The orientation is determined in the open branch.
 	    constexpr double interior = 0.5;
@@ -14479,21 +14750,28 @@ crossed_extrusions(const ON_Surface *a, const ON_Surface *b,
     // along the common normal. The bounded solver tests for overlap
     // beyond the point tolerance and can join separate branches there.
     // Keep the same construction on a tighter retry, but fit to the
-    // requested accuracy. Leave double contact to the bounded solver.
+    // requested accuracy. Both supports coincide for equal circular
+    // cylinders with intersecting axes. Only use the bisector planes
+    // when that identity holds to coordinate roundoff.
     const double delta = std::fabs(cut.first.radius - cut.second.radius);
     const double offset = std::fabs(cut.second.offset);
     const double near_gap = std::fabs(delta - offset);
     const double far_gap = delta + offset;
     const double turn_tolerance = std::max(INTERSECTION_TOL, tolerance);
-    if (near_gap > default_overlap_tolerance(turn_tolerance) ||
-	(far_gap <= turn_tolerance && near_gap <= 2.0 * roundoff))
-	return false;
-    // With two rims at the same station the finite ends determine
-    // which branches meet. Intersect the bounded patches directly.
-    for (const auto &p : {cut.first.center, cut.first.center + cut.first.ruling}) {
-	for (const auto &q : {cut.second.center, cut.second.center + cut.second.ruling}) {
-	    if (p.DistanceTo(q) <= tolerance)
-		return false;
+    cut.equal_cylinders = far_gap <= roundoff && roundoff < tolerance &&
+	cut.first.circular(cut.first.ruling / cut.first.ruling.Length(), roundoff) &&
+	cut.second.circular(cut.second.ruling / cut.second.ruling.Length(), roundoff);
+    if (!cut.equal_cylinders) {
+	if (near_gap > default_overlap_tolerance(turn_tolerance) ||
+	    (far_gap <= turn_tolerance && near_gap <= 2.0 * roundoff))
+	    return false;
+	// For other profiles leave double contact and common end
+	// stations to the bounded solver.
+	for (const auto &p : {cut.first.center, cut.first.center + cut.first.ruling}) {
+	    for (const auto &q : {cut.second.center, cut.second.center + cut.second.ruling}) {
+		if (p.DistanceTo(q) <= tolerance)
+		    return false;
+	    }
 	}
     }
     cut.range.Set(std::max(-cut.first.radius, cut.second.offset - cut.second.radius),
@@ -14506,7 +14784,7 @@ crossed_extrusions(const ON_Surface *a, const ON_Surface *b,
 	cut.first.side = i;
 	for (int j : {-1, 1}) {
 	    cut.second.side = j;
-	    if (!cut.branch(pending, fit))
+	    if (!cut.branch(pending, fit, roundoff))
 		return false;
 	}
     }
@@ -15221,6 +15499,104 @@ rim_meridians(const ON_NurbsSurface &wall, const MeridianWall &strip,
 }
 
 
+// A capped taper can cut a spheroid twice, once at the equator and
+// again just inside the wall. In unit spheroid coordinates the ruling
+// starts at e = (cos u, sin u, 0) and advances by (w, h). Factoring
+// out the cap root gives t = -2 e.w / (h^2 + |w|^2).
+static bool
+equatorial_cap_sections(const ON_BrepFace &face, const ON_NurbsSurface &wall,
+    const MeridianWall &strip, const SpheroidRevolutionGeometry &shape, bool wall_first,
+    ON_ClassArray<ON_SSX_EVENT> &events, double tolerance)
+{
+    const double tol = shape.identity_tolerance;
+    const ON_3dVector &axis = shape.axis_direction;
+    if (shape.pole_side || !elliptical_strip(&wall) ||
+	!has_matching_cap(face, 0, strip.end, shape.center, axis, tol))
+	return false;
+
+    const Rail &rim = strip.rim;
+    const double r = shape.radial_radius;
+    const double h = (strip.axis * axis) / shape.axial_radius;
+    const double height = std::fabs(h) * shape.axial_radius;
+    if (height <= tolerance)
+	return false;
+    const double da = strip.loss_a, db = strip.loss_b;
+    const double x = (strip.axis * rim.a) / (r*r);
+    const double y = (strip.axis * rim.b) / (r*r);
+    const double drift = std::hypot(x, y);
+    // Bound -e.w = da cos^2 + db sin^2 - x cos - y sin.
+    // Completing the square along the steeper taper sharpens the
+    // bound when the axis leans farther than the smaller radial loss.
+    double lower = std::min(da, db) - drift;
+    if (da > db)
+	lower = std::max(lower, db - std::fabs(y) - x*x / (4.0 * (da - db)));
+    if (db > da)
+	lower = std::max(lower, da - std::fabs(x) - y*y / (4.0 * (db - da)));
+    const double taper = std::max(std::fabs(da), std::fabs(db));
+    const double width = drift + taper;
+    const double limit = 2.0 * width / (h*h);
+    if (2.0 * lower * height <= tolerance * (h*h + width*width) ||
+	(1.0 - limit) * height <= tolerance)
+	return false;
+
+    // A positive angular derivative guarantees just one seam crossing.
+    // Bound the change in det(e,e') = 1 from adding t*w to e.
+    const double rate = 2.0 * (drift + std::fabs(da - db) + limit * width * taper) / (h*h);
+    const double displacement = limit * width;
+    const double change = rate * width + limit * taper;
+    if (displacement + change + displacement * change >= 1.0)
+	return false;
+
+    const ON_Interval v = wall.Domain(1);
+    const auto parameter = [&](double u) {
+	const ON_3dVector e = wall.PointAt(u, v[strip.end]) - rim.center;
+	const double a = (e * rim.a) / (r*r), b = (e * rim.b) / (r*r);
+	const double p = x - da*a, q = y - db*b;
+	const double t = -2.0 * (a*p + b*q) / (h*h + p*p + q*q);
+	return ON_3dPoint(u, v.ParameterAt(strip.end ? 1.0 - t : t), 0.0);
+    };
+    const ON_Interval domain = wall.Domain(0);
+    const auto angle = [&](double u) {
+	const ON_3dPoint uv = parameter(u);
+	const ON_3dVector p = wall.PointAt(uv.x, uv.y) - shape.center;
+	return std::atan2(p * shape.azimuthal_direction, p * shape.radial_direction)
+	    - shape.angle_domain.Min();
+    };
+    const double turn = 2.0 * ON_PI;
+    const int direction = ON_CrossProduct(rim.a, rim.b) * axis > 0.0 ? 1 : -1;
+    const double start = angle_near(angle(domain.Min()), ON_PI);
+    const auto phase = [&](double u) {
+	return angle_near(angle(u), start + direction * turn * domain.NormalizedParameterAt(u));
+    };
+    double split = domain.Min();
+    if (std::min(start, turn - start) * r > tol) {
+	split = section_transition(domain, [&](double u) {
+	    return direction > 0 ? phase(u) < turn : phase(u) > 0.0;
+	});
+    }
+    const ON_Surface &other = *shape.revolution;
+    const SectionFit fit(wall_first ? wall : other, wall_first ? other : wall, tolerance);
+    ON_ClassArray<ON_SSX_EVENT> pending;
+    for (const ON_Interval &span : {ON_Interval(domain.Min(), split), ON_Interval(split, domain.Max())}) {
+	if (!span.IsIncreasing())
+	    continue;
+	const double offset = std::floor(phase(span.Mid()) / turn);
+	const auto sample = [&](double u) -> Sample {
+	    const ON_3dPoint uv = parameter(u);
+	    const ON_3dPoint point = wall.PointAt(uv.x, uv.y);
+	    const double seed = shape.revolution->m_t.ParameterAt(phase(u) / turn - offset);
+	    ON_2dPoint st;
+	    if (!meridian_surface_parameter(shape, point, seed, tolerance, st))
+		return {ON_3dPoint::UnsetPoint, uv, uv};
+	    return {point, wall_first ? uv : ON_3dPoint(st), wall_first ? ON_3dPoint(st) : uv};
+	};
+	if (!fit.append(pending, span, sample, 0.5))
+	    return false;
+    }
+    return append_section_events(events, pending);
+}
+
+
 // In unit spheroid coordinates a ruling starts at (a,b,0) and
 // moves by (-da*a,-db*b,h). A full cap supplies the rim root.
 // Factoring it out leaves a linear equation.
@@ -15241,6 +15617,10 @@ meridian_cap_sections(const ON_BrepFace &face, const ON_Surface *other,
     MeridianWall strip;
     if (!strip.load(*wall, shape.center, tol, weight_tol) || strip.axis.Length() <= tolerance)
 	return false;
+
+    if (strip.rim.circular(shape.axis_direction, tol) &&
+	std::fabs(strip.rim.a.Length() - shape.radial_radius) <= tol)
+	return equatorial_cap_sections(face, *wall, strip, shape, wall_first, events, tolerance);
 
     const ON_3dVector pole = shape.axial_radius * shape.axis_direction;
     const auto at_pole = [&](const ON_3dVector &v) {
@@ -15430,6 +15810,39 @@ ruled_face_range(const ON_BrepFace &face, const ON_NurbsSurface &surface,
 	std::swap(rails[0], rails[1]);
     range.Set(rails[0].Min(), rails[1].Max());
     return rails[0].Max() + roundoff < rails[1].Min();
+}
+
+
+// Projection onto the plane normal to a cylinder's axis cannot increase
+// the radius of a centered disk. At equal radii an oblique disk touches
+// the cylinder only at the two ends of its unforeshortened diameter.
+static bool
+disk_inside_cylinder(const ON_BrepFace &face, const ON_Surface *wall, double tolerance)
+{
+    const ON_Surface *flat = face.SurfaceOf();
+    if (!flat || !wall || flat->Degree(0) != 1 || flat->Degree(1) != 1 ||
+	wall->Degree(0) != 2 || wall->Degree(1) != 1)
+	return false;
+    const ON_BrepLoop *loop = face.OuterLoop();
+    const ON_BrepTrim *trim = loop && loop->TrimCount() == 1 ? loop->Trim(0) : nullptr;
+    const ON_BrepEdge *edge = trim ? trim->Edge() : nullptr;
+    if (!edge || !edge->IsClosed())
+	return false;
+
+    const double scale = std::max(ruled_coordinate_scale(*flat), ruled_coordinate_scale(*wall));
+    const double roundoff = ruled_identity_tolerance(scale, tolerance);
+    elliptical_sections::Profile cylinder;
+    ON_Plane plane;
+    ON_Arc rim;
+    if (roundoff >= tolerance || !cylinder.load(wall, roundoff) ||
+	!cylinder.ruling.Unitize() || !cylinder.circular(cylinder.ruling, roundoff) ||
+	!flat->IsPlanar(&plane, roundoff) ||
+	!edge->IsArc(&plane, &rim, roundoff) || !rim.IsCircle())
+	return false;
+
+    return ON_CrossProduct(rim.Center() - cylinder.center, cylinder.ruling).Length() <= roundoff &&
+	rim.Radius() <= cylinder.a.Length() + roundoff &&
+	ON_CrossProduct(plane.Normal(), cylinder.ruling).Length() * rim.Radius() > tolerance;
 }
 
 
@@ -16228,7 +16641,9 @@ brep_boolean_supporting_sections(const ON_BrepFace &face_a,
 {
     const ON_Surface *first = face_a.SurfaceOf();
     const ON_Surface *second = face_b.SurfaceOf();
-    if (ruled_contact_on_wall_rim(face_a, second, tolerance) ||
+    if (disk_inside_cylinder(face_a, second, tolerance) ||
+	disk_inside_cylinder(face_b, first, tolerance) ||
+	ruled_contact_on_wall_rim(face_a, second, tolerance) ||
 	ruled_contact_on_wall_rim(face_b, first, tolerance) ||
 	separated_ruled_faces(face_a, face_b, tolerance) ||
 	parallel_extrusion_sections(first, second, events, tolerance, ExtrusionQuery::NativeProfiles) ||
@@ -16807,10 +17222,11 @@ append_planar_spheroid_ssi_events_ordered(
 {
     ON_Plane plane;
     AffinePlanarSurface plane_mapping;
+    double closure;
     SpheroidRevolutionGeometry geometry;
     if (plane_surface == NULL || revolution_surface == NULL ||
 	!plane_surface->IsPlanar(&plane) || !plane.IsValid() ||
-	!affine_planar_surface_mapping(plane_surface, plane_mapping))
+	!affine_planar_surface_mapping(plane_surface, plane_mapping, isect_tol, &closure))
 	return false;
 
     const bool supporting = extent == PlaneExtent::SupportingPlane;
@@ -16917,8 +17333,8 @@ append_planar_spheroid_ssi_events_ordered(
 	}
 
 	std::unique_ptr<ON_Curve> plane_curve(
-	    affine_planar_parameter_curve(*model_curve, plane,
-		plane_mapping, geometry.identity_tolerance, false));
+	    revolution_plane_trace(*model_curve, plane, plane_mapping, closure,
+		geometry.identity_tolerance, isect_tol, false));
 	std::unique_ptr<ON_Curve> revolution_curve(
 	    meridian_parameter_curve(geometry, *model_curve, isect_tol));
 	if (!plane_curve || !revolution_curve ||
@@ -19300,6 +19716,7 @@ ON_Intersect(const ON_Surface *surfA,
 		elliptical_sections::outward_meridians(surfA, surfB, x, isect_tol) ||
 		elliptical_sections::mirrored(surfA, surfB, x, isect_tol) ||
 		torus_sections::coaxial(surfA, surfB, x, overlap_tol) ||
+		torus_sections::coaxial_conics(surfA, surfB, x, isect_tol) ||
 		torus_sections::centered_sphere(surfA, surfB, x, isect_tol, overlap_tol) ||
 		elliptical_sections::ruled_torus(surfA, surfB, x, isect_tol, overlap_tol))) ||
 	append_affine_planar_ssi_event(surfA, surfB, x, isect_tol, overlap_tol,

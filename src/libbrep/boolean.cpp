@@ -29971,6 +29971,21 @@ trimmed_face_point_brep_location(const ON_2dPoint &parameter,
 	if (planar_source && (brep_boolean_spheroid_side(*brep, point,
 		BOOLEAN_REFINED_SSI_TOL, inside) || ring_torus_side(*brep, point, inside)))
 	    return inside ? INSIDE_BREP : OUTSIDE_BREP;
+	// A narrow curved strip near a tangent can lie entirely in
+	// the contact band. Require two interior projections on the
+	// same face, with the second resolving a transverse gap.
+	// Verify the common side independently by solid containment.
+	if (!planar_source && initial && initial->face == interior.face) {
+	    const double roundoff = boolean_coordinate_roundoff_tolerance(brep_bbox);
+	    const int side = initial->normal_side(roundoff);
+	    ON_3dVector source_normal, peer_normal;
+	    if (side != INDETERMINATE_BREP &&
+		interior.normal_side(std::max(roundoff, BOOLEAN_REFINED_TRIM_TOL)) == side &&
+		source->EvNormal(parameter.x, parameter.y, source_normal) &&
+		interior_surface->EvNormal(interior.uv.x, interior.uv.y, peer_normal) &&
+		!source_normal.IsParallelTo(peer_normal, ANGLE_TOL) && contact_side(roundoff) == side)
+		return side;
+	}
 	if (!probe_strip && planar_source) {
 	    const int side = contact_side(BOOLEAN_REFINED_TRIM_TOL);
 	    if (side != INDETERMINATE_BREP)
@@ -56087,10 +56102,11 @@ boolean_in_order(ON_Brep *evaluated_brep, const ON_Brep *brep1,
 		boolean_missing_junction(*evaluated_brep, missing_side);
 	    // Scaling separates an inset plane from a curved body's cap,
 	    // but endpoint repair can still move a clipped section back
-	    // onto the cap. Check the gap in the original units against
-	    // the resolution that distinguished those planes.
-	    const double split_limit = evidence.inset_clip ? BOOLEAN_PROJECTED_SSI_TOL :
-		evidence.caps.diverging ? BOOLEAN_REFINED_TRIM_TOL :
+	    // onto the cap. Check closure at the trim precision used by
+	    // the unscaled split, even if the coarser section resolved
+	    // the two planes.
+	    const double split_limit = (evidence.inset_clip || evidence.caps.diverging) ?
+		BOOLEAN_REFINED_TRIM_TOL :
 		missing_junction ? BOOLEAN_REFINED_SSI_TOL :
 		offset_side ? side_limit : INTERSECTION_TOL;
 	    // Closure can hide a new displacement below the modeling limit.

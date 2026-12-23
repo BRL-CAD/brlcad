@@ -936,6 +936,11 @@ check_circle_seam(double start, double sweep, int expected)
 	    return 1;
 	const ON_Curve *curves[] = {&arc, &spline};
 	for (int order : {0, 1}) {
+	    if (arc.IsClosed() && !closed_curve_loci_coincident(*curves[order],
+		    *curves[1 - order], INTERSECTION_TOL)) {
+		bu_log("Lost a circular rim at seam angle %g in order %d\n", start, order);
+		return 1;
+	    }
 	    ON_SimpleArray<ON_X_EVENT> events;
 	    const int count = intersect_initial_pair(curves[order], curves[1 - order], events);
 	    if (count != expected || events.Count() != expected) {

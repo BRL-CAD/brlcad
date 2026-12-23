@@ -814,8 +814,8 @@ closed_curve_loci_coincident(
     }
 
     ON_NurbsCurve second_nurbs;
-    if (second.GetNurbForm(second_nurbs) <= 0 ||
-	!second_nurbs.IsValid())
+    const int form = second.GetNurbForm(second_nurbs);
+    if (form <= 0 || !second_nurbs.IsValid())
     {
 	return false;
     }
@@ -826,6 +826,16 @@ closed_curve_loci_coincident(
 	second_nurbs.PointAt(seam_parameter).DistanceTo(first_start) > tolerance)
     {
 	return false;
+    }
+
+    // An arc and its rational spline can share a domain while running
+    // at different speeds. Move the seam on the original curve using
+    // its own parameter, including any edge proxy transformation.
+    if (form == 2) {
+	double original;
+	if (!second.GetCurveParameterFromNurbFormParameter(seam_parameter, &original))
+	    return false;
+	seam_parameter = original;
     }
 
     std::unique_ptr<ON_Curve> reseamed(second.DuplicateCurve());

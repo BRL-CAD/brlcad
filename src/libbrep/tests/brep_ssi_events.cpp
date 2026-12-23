@@ -467,6 +467,42 @@ check_short_open_section()
 }
 
 
+// A vertical patch ending at y = 0 clips half the horizontal
+// diamond's chord. Both endpoints fit inside the contact band, but
+// the line has a distinct, representable interval in each chart.
+static int
+check_short_plane_section()
+{
+    const double width = 0.75 * SSI_INTERSECTION_TOLERANCE;
+    ON_NurbsSurface vertical, diamond;
+    if (!make_affine_planar_surface(vertical, ON_3dPoint(-width, 0, 0),
+	    -ON_3dVector::YAxis, ON_3dVector::ZAxis) ||
+	!make_affine_planar_surface(diamond, ON_3dPoint::Origin,
+	    ON_3dVector(-1, -1, 0), ON_3dVector(-1, 1, 0)))
+	return 1;
+
+    for (bool swap : {false, true}) {
+	const ON_Surface *a = swap ? &vertical : &diamond;
+	const ON_Surface *b = swap ? &diamond : &vertical;
+	ON_ClassArray<ON_SSX_EVENT> events;
+	if (ON_Intersect(a, b, events, SSI_INTERSECTION_TOLERANCE) != 1 || events.Count() != 1)
+	    return 1;
+	const auto &event = events[0];
+	const auto *line = event.m_curve3d;
+	if (event.m_type != ON_SSX_EVENT::ssx_transverse || !line ||
+	    !event.m_curveA || !event.m_curveB ||
+	    !coherent_ssi_event(event, a, b, ON_ZERO_TOLERANCE) ||
+	    !NEAR_EQUAL(line->PointAtStart().DistanceTo(line->PointAtEnd()), width, ON_ZERO_TOLERANCE) ||
+	    line->PointAt(line->Domain().Mid()).DistanceTo(
+		ON_3dPoint(-width, -0.5 * width, 0)) > ON_ZERO_TOLERANCE) {
+	    bu_log("Lost the short common interval at a planar corner (swap %d)\n", swap);
+	    return 1;
+	}
+    }
+    return 0;
+}
+
+
 static int
 check_shallow_plane_section()
 {
@@ -1750,6 +1786,41 @@ check_cylinder_sections()
 }
 
 
+// A planet-scale meridian can lose a near-equator root when intersected
+// against a synthetic plane surface spanning the entire sphere.
+static int
+check_large_latitude()
+{
+    const double km = 1.0e6;
+    const double radius = 1210.0 * km;
+    std::unique_ptr<ON_RevSurface> sphere(ON_Sphere(ON_3dPoint::Origin, radius).RevSurfaceForm());
+    std::unique_ptr<ON_NurbsCurve> meridian(ON_NurbsCurve::New());
+    if (!sphere || !sphere->m_curve || !sphere->m_curve->GetNurbForm(*meridian))
+	return 1;
+    delete sphere->m_curve;
+    sphere->m_curve = meridian.release();
+
+    // A trimmed bilinear patch can retain a few units of roundoff
+    // at the fourth corner even when all four points lie on z = km.
+    ON_NurbsSurface plane;
+    const double shift = 4.0 * ON_EPSILON * radius;
+    if (!make_affine_planar_surface(plane, ON_3dPoint(-radius, -radius, km),
+	    ON_3dVector(2.0 * radius, 0.0, 0.0), ON_3dVector(0.0, 2.0 * radius, 0.0)) ||
+	!plane.SetCV(1, 1, ON_3dPoint(radius + shift, radius, km)))
+	return 1;
+    ON_ClassArray<ON_SSX_EVENT> events;
+    if (ON_Intersect(&plane, sphere.get(), events, SSI_INTERSECTION_TOLERANCE,
+	    SSI_OVERLAP_TOLERANCE, SSI_FITTING_TOLERANCE) != 1 || events.Count() != 1 ||
+	!ON_ArcCurve::Cast(events[0].m_curve3d) || !events[0].m_curve3d->IsClosed() ||
+	!ON_LineCurve::Cast(events[0].m_curveB) ||
+	!coherent_ssi_event(events[0], &plane, sphere.get(), SSI_INTERSECTION_TOLERANCE)) {
+	bu_log("Lost the circular section of a large rational meridian\n");
+	return 1;
+    }
+    return 0;
+}
+
+
 static int
 check_planar_revolution_events()
 {
@@ -2391,6 +2462,62 @@ check_coaxial_patch(CylinderPatch patch, bool tangent)
 }
 
 
+// Concentric circular and elliptical meridians meet four times.
+// Offset seams split each parallel in two. Reversing the axis of
+// the second surface also reverses the angular parameter direction.
+static int
+check_coaxial_conics()
+{
+    ON_RevSurface ellipse;
+    if (!make_elliptical_revolution(ellipse) || !ellipse.Transpose())
+	return 1;
+    const ON_Plane frame(ON_3dPoint::Origin, ON_3dVector::YAxis, ON_3dVector::XAxis);
+    const double major = 8.0;
+    const double minor = 2.5;
+    std::unique_ptr<ON_RevSurface> circle(ON_Torus(frame, major, minor).RevSurfaceForm());
+    if (!circle)
+	return 1;
+
+    const ON_Surface *surfaces[] = {circle.get(), &ellipse};
+    for (int order : {0, 1}) {
+	const auto *a = surfaces[order];
+	const auto *b = surfaces[1 - order];
+	ON_ClassArray<ON_SSX_EVENT> events;
+	if (ON_Intersect(a, b, events, SSI_INTERSECTION_TOLERANCE, SSI_OVERLAP_TOLERANCE,
+		SSI_FITTING_TOLERANCE) != 8 || events.Count() != 8) {
+	    bu_log("Expected four split latitude circles, got %d arcs\n", events.Count());
+	    return 1;
+	}
+	const ON_Curve *halves[2][2]{};
+	bool complete[2][2]{};
+	for (int i = 0; i < events.Count(); ++i) {
+	    const auto &event = events[i];
+	    if (event.m_type != ON_SSX_EVENT::ssx_transverse ||
+		!ON_ArcCurve::Cast(event.m_curve3d) || !ON_LineCurve::Cast(event.m_curveA) ||
+		!ON_LineCurve::Cast(event.m_curveB) ||
+		!coherent_ssi_event(event, a, b, ON_ZERO_TOLERANCE) ||
+		!oriented_ssi_event(event, a, b, event.m_curve3d->Domain().Mid()))
+		return 1;
+	    const ON_3dPoint p = event.m_curve3d->PointAtStart();
+	    const int top = p.z > 0.0;
+	    const int outer = std::hypot(p.x, p.y) > major;
+	    auto &peer = halves[top][outer];
+	    if (!peer) {
+		peer = event.m_curve3d;
+	    } else if (complete[top][outer] || !curves_form_closed_pair(*peer, *event.m_curve3d)) {
+		return 1;
+	    } else {
+		complete[top][outer] = true;
+	    }
+	}
+	for (const auto &row : complete)
+	    if (!row[0] || !row[1])
+		return 1;
+    }
+    return 0;
+}
+
+
 static int
 check_coaxial_elliptical_revolution_events(bool offset_seam)
 {
@@ -2997,6 +3124,81 @@ check_grazing_cylinder_rim()
     const ON_3dPoint seam(-outer, 0, radius);
     const ON_3dPoint rim(-std::sqrt(outer * outer - radius * radius), radius, 0);
     return check_cylinder_rim(vertical, horizontal, seam, rim);
+}
+
+
+// The cylinders start at the origin and extend in +X and +Z. Of the
+// two bisectors x = +/-z only the positive half of x = z is present.
+// Shortening the X cylinder clips the middle of this half ellipse.
+static int
+check_cylinder_joint()
+{
+    const double radius = 2.0;
+    const ON_Plane bottom(ON_3dPoint::Origin, ON_3dVector::YAxis, -ON_3dVector::XAxis);
+    const ON_Plane base(ON_3dPoint::Origin, ON_3dVector::YAxis, ON_3dVector::ZAxis);
+    const ON_Cylinder vertical(ON_Circle(bottom, radius), 2.0 * radius);
+    // The perpendicular end disk touches the wall only at y = +/-r.
+    // A larger disk contains two real line sections instead.
+    ON_NurbsSurface surface;
+    ON_Brep wall;
+    if (!vertical.GetNurbForm(surface) || !wall.NewFace(surface))
+	return 1;
+    for (double size : {radius, 2.0 * radius}) {
+	const ON_Cylinder cylinder(ON_Circle(base, size), 2.0 * radius);
+	std::unique_ptr<ON_Brep> capped(ON_BrepCylinder(cylinder, true, false));
+	if (!capped)
+	    return 1;
+	const ON_BrepFace *cap = nullptr;
+	for (int i = 0; i < capped->m_F.Count(); ++i)
+	    if (capped->m_F[i].IsPlanar())
+		cap = &capped->m_F[i];
+	if (!cap)
+	    return 1;
+	ON_ClassArray<ON_SSX_EVENT> events;
+	const bool separated = brep_boolean_supporting_sections(*cap, wall.m_F[0],
+	    events, SSI_INTERSECTION_TOLERANCE) && !events.Count();
+	if (separated != (size <= radius)) {
+	    bu_log("Incorrect cylinder contact with disk of radius %g\n", size);
+	    return 1;
+	}
+    }
+
+    for (double length : {2.0 * radius, 0.5 * radius}) {
+	const ON_Cylinder horizontal(ON_Circle(base, radius), length);
+	ON_NurbsSurface upright, cross;
+	ON_Brep a, b;
+	if (!normalized_cylinders(vertical, horizontal, upright, cross) ||
+	    !a.NewFace(upright) || !b.NewFace(cross))
+	    return 1;
+	for (bool swap : {false, true}) {
+	    const auto &first = swap ? a.m_F[0] : b.m_F[0];
+	    const auto &second = swap ? b.m_F[0] : a.m_F[0];
+	    ON_ClassArray<ON_SSX_EVENT> events;
+	    const int expected = length < radius ? 2 : 1;
+	    if (!brep_boolean_supporting_sections(first, second, events, SSI_INTERSECTION_TOLERANCE) ||
+		events.Count() != expected) {
+		bu_log("Incorrect finite cylinder section count (length %g, swap %d)\n", length, swap);
+		return 1;
+	    }
+	    for (int i = 0; i < events.Count(); ++i) {
+		const auto &event = events[i];
+		const auto *arc = event.m_curve3d;
+		if (!arc || !event.m_curveA || !event.m_curveB ||
+		    !coherent_ssi_event(event, &first, &second) ||
+		    !oriented_ssi_event(event, &first, &second, arc->Domain().Mid()))
+		    return 1;
+		const ON_3dPoint mid = arc->PointAt(arc->Domain().Mid());
+		if (!(mid.x > 0.0 && mid.x < length) ||
+		    std::fabs(mid.x - mid.z) > SSI_INTERSECTION_TOLERANCE ||
+		    std::fabs(arc->PointAtStart().x + arc->PointAtEnd().x -
+			(length < radius ? length : 0.0)) > SSI_INTERSECTION_TOLERANCE) {
+		    bu_log("Cylinder section left its bisector or missed a rim\n");
+		    return 1;
+		}
+	    }
+	}
+    }
+    return 0;
 }
 
 
@@ -5123,7 +5325,8 @@ main(int, char *argv[])
     return check_sample_order() + check_sampled_section() +
 	check_section_knot(false) + check_section_knot(true) +
 	check_short_open_section() + check_curved_common_rim() +
-	check_affine_planar_events() + check_shallow_plane_section() +
+	check_affine_planar_events() + check_short_plane_section() +
+	check_shallow_plane_section() +
 	check_closed_ruled_rim() + check_bilinear_rim() +
 	check_planar_ruled_events() +
 	check_planar_parallel_ruled_events() +
@@ -5139,7 +5342,7 @@ main(int, char *argv[])
 	check_taper_turn() +
 	check_planar_oblique_tapered_ruled_events() +
 	check_cylinder_sections() +
-	check_planar_revolution_events() +
+	check_planar_revolution_events() + check_large_latitude() +
 	check_planar_elliptical_revolution_events() +
 	check_trimmed_ellipsoid_sections() + check_ellipsoid_seam_sections() +
 	check_polar_sections() + check_tangent_meridians() +
@@ -5164,10 +5367,11 @@ main(int, char *argv[])
 	check_coaxial_patch(CylinderPatch::AcrossSeam, false) +
 	check_coaxial_patch(CylinderPatch::Narrow, true) +
 	check_coaxial_patch(CylinderPatch::Narrow, false) +
+	check_coaxial_conics() +
 	check_coaxial_elliptical_revolution_events(false) +
 	check_coaxial_elliptical_revolution_events(true) +
 	check_sphere_cylinder_events() +
-	check_cylinder_seam_branches() +
+	check_cylinder_joint() + check_cylinder_seam_branches() +
 	check_cylinder_seam_to_end() +
 	check_grazing_cylinder_rim() +
 	check_open_strip_plane_contacts() + check_warped_plane_contacts() +

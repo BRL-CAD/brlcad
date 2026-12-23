@@ -3079,6 +3079,48 @@ shared_wall_union(const union tree *root, std::list<union tree> &path)
 }
 
 
+// Two branches can contain separately named copies of one solid.
+// After clipping, their common wall may have incompatible trims at
+// both ends. On an exact retry use A union A = A before either cut.
+// Compare complete v5 records with only the name removed. Include the
+// instance transform and leave non-union subexpressions intact.
+static const union tree *
+without_duplicate_solids(const union tree *node, const db_i *dbip,
+    std::set<std::string> &seen, std::list<union tree> &path)
+{
+    if (node->tr_op == OP_UNION) {
+	const auto &pair = node->tr_b;
+	const auto *left = without_duplicate_solids(pair.tb_left, dbip, seen, path);
+	const auto *right = without_duplicate_solids(pair.tb_right, dbip, seen, path);
+	if (!left || !right)
+	    return left ? left : right;
+	if (left == pair.tb_left && right == pair.tb_right)
+	    return node;
+	path.emplace_back();
+	borrow_binary_operands(path.back(), OP_UNION, left, right);
+	return &path.back();
+    }
+    if (node->tr_op != OP_DB_LEAF || !node->tr_l.tl_name)
+	return node;
+    const auto *dp = db_lookup(dbip, node->tr_l.tl_name, LOOKUP_QUIET);
+    if (!dp || !(dp->d_flags & RT_DIR_SOLID) || dp->d_major_type != DB5_MAJORTYPE_BRLCAD)
+	return node;
+
+    struct bu_external record = BU_EXTERNAL_INIT_ZERO;
+    if (db_get_external(&record, dp, dbip) < 0)
+	return node;
+    if (db_wrap_v5_external(&record, "") < 0) {
+	bu_free_external(&record);
+	return node;
+    }
+    const auto *matrix = node->tr_l.tl_mat ? node->tr_l.tl_mat : bn_mat_identity;
+    std::string key(reinterpret_cast<const char *>(matrix), sizeof(mat_t));
+    key.append(reinterpret_cast<const char *>(record.ext_buf), record.ext_nbytes);
+    bu_free_external(&record);
+    return seen.insert(std::move(key)).second ? node : nullptr;
+}
+
+
 static const union tree *
 factored_union(const union tree *root, const db_i *dbip, std::list<union tree> &path,
     const union tree *&separate)
@@ -3086,6 +3128,13 @@ factored_union(const union tree *root, const db_i *dbip, std::list<union tree> &
     std::vector<const union tree *> terms;
     if (!collect_union_terms(root, terms))
 	return NULL;
+
+    if (db_version(dbip) == 5) {
+	std::set<std::string> seen;
+	const auto *reduced = without_duplicate_solids(root, dbip, seen, path);
+	if (reduced != root)
+	    return reduced;
+    }
 
     // Clipping one leaf twice can leave coincident walls with different
     // limits. Only pay for the union of its masks after the original

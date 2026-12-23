@@ -272,7 +272,7 @@ usage(const char *program)
 	"  --rays count               deterministic semantic rays per component\n"
 	"  --ray-tolerance mm         override both ray tolerances, keep default rays\n"
 	"                             for diagnosis (default: use librt settings)\n"
-	"  --max-rays count           retry borderline endpoint percentiles up to\n"
+	"  --max-rays count           retry empty samples or borderline endpoints up to\n"
 	"                             this many rays (default: no retry)\n"
 	"  --timeout-ms milliseconds  child timeout per component\n"
 	"  --max-components count     stop after this many components\n"
@@ -861,6 +861,14 @@ enumerate_components(const std::string &database,
 }
 
 
+static void
+set_ray_tolerance(struct rt_i *rtip, double distance)
+{
+    rtip->rti_tol.dist = distance;
+    rtip->rti_tol.dist_sq = distance * distance;
+}
+
+
 static struct rt_i *
 prepare_object(struct db_i *dbip, const char *name, double ray_tolerance)
 {
@@ -871,13 +879,8 @@ prepare_object(struct db_i *dbip, const char *name, double ray_tolerance)
      * the reference too, even when the entire component is air. */
     rtip->useair = 1;
 
-    /* Set this before prep so primitive hit filtering and partition
-     * processing use the same distance.  The conversion and acceptance
-     * thresholds remain independent of this diagnostic setting. */
-    if (ray_tolerance > 0.0) {
-	rtip->rti_tol.dist = ray_tolerance;
-	rtip->rti_tol.dist_sq = ray_tolerance * ray_tolerance;
-    }
+    if (ray_tolerance > 0.0)
+	set_ray_tolerance(rtip, ray_tolerance);
     if (rt_gettree(rtip, name) != 0) {
 	rt_i_destroy(rtip);
 	return NULL;
@@ -891,9 +894,10 @@ prepare_object(struct db_i *dbip, const char *name, double ray_tolerance)
 }
 
 
-static bool
-prepared_bounds(point_t minimum, point_t maximum, struct rt_i *rtip)
+static ON_BoundingBox
+prepared_bounds(struct rt_i *rtip)
 {
+    point_t minimum, maximum;
     VSETALL(minimum, MAX_FASTF);
     VSETALL(maximum, -MAX_FASTF);
     struct soltab *solid;
@@ -901,8 +905,7 @@ prepared_bounds(point_t minimum, point_t maximum, struct rt_i *rtip)
 	VMIN(minimum, solid->st_min);
 	VMAX(maximum, solid->st_max);
     } RT_VISIT_ALL_SOLTABS_END;
-    return minimum[X] < MAX_FASTF && minimum[X] <= maximum[X] &&
-	minimum[Y] <= maximum[Y] && minimum[Z] <= maximum[Z];
+    return ON_BoundingBox(ON_3dPoint(minimum), ON_3dPoint(maximum));
 }
 
 
@@ -929,6 +932,20 @@ prepared_region_bounds(struct rt_i *rtip)
 }
 
 
+// nsolids also counts slots left by primitives rejected during prep.
+// Count the live instances of each leaf, including transformed copies.
+static std::multiset<const struct directory *>
+prepared_instances(struct rt_i *rtip)
+{
+    std::multiset<const struct directory *> instances;
+    struct soltab *solid;
+    RT_VISIT_ALL_SOLTABS_START(solid, rtip) {
+	instances.insert(solid->st_dp);
+    } RT_VISIT_ALL_SOLTABS_END;
+    return instances;
+}
+
+
 // Prep can pad solid bounds by the tracing tolerance.  Keep the default
 // bounds for both the sampling sphere and the endpoint error threshold,
 // so changing the diagnostic tolerance replays exactly the same rays.
@@ -940,17 +957,43 @@ prepare_comparison_object(struct db_i *dbip, const char *name,
     struct rt_i *rtip = prepare_object(dbip, name, 0.0);
     if (!rtip)
 	return NULL;
-    if (!prepared_bounds(minimum, maximum, rtip)) {
+    // A half-space cutter has infinite bounds even when the resulting
+    // region is finite. Use the Boolean tree in that case, never the
+    // candidate alone, so missing source material stays in view.
+    auto bounds = prepared_bounds(rtip);
+    if (region_bounds || !bounds.IsValid()) {
+	const auto regions = prepared_region_bounds(rtip);
+	if (region_bounds)
+	    *region_bounds = regions;
+	if (!bounds.IsValid())
+	    bounds = regions;
+    }
+    if (!bounds.IsValid()) {
 	rt_i_destroy(rtip);
 	return NULL;
     }
-    if (region_bounds)
-	*region_bounds = prepared_region_bounds(rtip);
+    VMOVE(minimum, bounds.m_min);
+    VMOVE(maximum, bounds.m_max);
     if (!(ray_tolerance > 0.0))
 	return rtip;
 
+    // Tight prep can resolve a slight shear that would otherwise be
+    // approximated by a right cylinder.  It can also reject a rounded
+    // ellipsoid on its axis dot products, silently deleting a leaf.
+    // In the latter case keep the original geometry and tighten just
+    // the ray filters.  A wider tolerance requires fresh bounds.
+    const bool tighter = ray_tolerance < rtip->rti_tol.dist;
+    const auto instances = prepared_instances(rtip);
     rt_i_destroy(rtip);
-    return prepare_object(dbip, name, ray_tolerance);
+    rtip = prepare_object(dbip, name, ray_tolerance);
+    if (!tighter || (rtip && prepared_instances(rtip) == instances))
+	return rtip;
+    if (rtip)
+	rt_i_destroy(rtip);
+    rtip = prepare_object(dbip, name, 0.0);
+    if (rtip)
+	set_ray_tolerance(rtip, ray_tolerance);
+    return rtip;
 }
 
 
@@ -960,6 +1003,20 @@ delete_conversion(ON_Brep *converted, ON_Brep *owner)
     if (converted && converted != owner)
 	delete converted;
     delete owner;
+}
+
+
+static bool
+empty_sample(const struct rt_crofton_comparison &comparison)
+{
+    return !comparison.source_hit_rays && !comparison.candidate_hit_rays;
+}
+
+
+static bool
+material_match(const struct rt_crofton_comparison &comparison)
+{
+    return comparison.source_hit_rays && !comparison.material_partition_mismatch_rays;
 }
 
 
@@ -1161,6 +1218,20 @@ run_classification_self_test(const Options &options)
 
     struct rt_crofton_comparison comparison = RT_CROFTON_COMPARISON_INIT;
     comparison.ray_count = 4096;
+    if (!empty_sample(comparison) || material_match(comparison)) {
+	std::fprintf(stderr, "accepted an empty material sample\n");
+	return 1;
+    }
+    comparison.candidate_hit_rays = 1;
+    if (empty_sample(comparison) || material_match(comparison)) {
+	std::fprintf(stderr, "lost a candidate-only hit\n");
+	return 1;
+    }
+    comparison.source_hit_rays = 1;
+    if (!material_match(comparison)) {
+	std::fprintf(stderr, "rejected matching material samples\n");
+	return 1;
+    }
     comparison.partition_mismatch_rays = 64;
     comparison.sub_tolerance_partition_mismatch_rays = 64;
     comparison.material_partition_mismatch_rays = 0;
@@ -1184,7 +1255,7 @@ run_classification_self_test(const Options &options)
     }
 
     comparison.material_partition_mismatch_rays = 1;
-    if (thin_partition_divergence(comparison, BN_TOL_DIST)) {
+    if (material_match(comparison) || thin_partition_divergence(comparison, BN_TOL_DIST)) {
 	std::fprintf(stderr, "material partition mismatch was retained\n");
 	return 1;
     }
@@ -1593,8 +1664,7 @@ evaluate_component(const Options &options)
     int semantic_result = rt_crofton_compare(&result.comparison,
 	source, candidate, &parameters, 0, common_min, common_max);
     bool retried_bounds = false;
-    if (semantic_result >= 0 && !result.comparison.source_hit_rays &&
-	!result.comparison.candidate_hit_rays && region_bounds.IsValid())
+    if (semantic_result >= 0 && empty_sample(result.comparison) && region_bounds.IsValid())
     {
 	// Keep the entire candidate in view, including any extra material.
 	// Never replace evidence of a hit on either side.
@@ -1614,10 +1684,16 @@ evaluate_component(const Options &options)
     result.semantic_ms = last_comparison_ms;
     size_t adaptive_retry_count = 0;
     std::string adaptive_detail;
-    while (semantic_result >= 0 && parameters.n_rays < options.max_rays &&
-	borderline_endpoint_percentile_failure(result.comparison,
-	    endpoint_tolerance))
+    while (semantic_result >= 0 && parameters.n_rays < options.max_rays)
     {
+	// Resample a missed thin part only if neither side saw material.
+	// A one-sided hit is evidence of a difference.
+	if (!empty_sample(result.comparison)) {
+	    if (options.require_material_match && !material_match(result.comparison))
+		break;
+	    if (!borderline_endpoint_percentile_failure(result.comparison, endpoint_tolerance))
+		break;
+	}
 	const size_t retry_rays = next_semantic_ray_count(parameters.n_rays,
 	    options.max_rays);
 	if (retry_rays <= parameters.n_rays)
@@ -1633,14 +1709,13 @@ evaluate_component(const Options &options)
 	if (elapsed_ms + estimated_retry_ms + timeout_reserve_ms >=
 		static_cast<double>(options.timeout_ms))
 	{
-	    adaptive_detail = "borderline endpoint percentile retry skipped to "
+	    adaptive_detail = "adaptive semantic retry skipped to "
 		"preserve the component timeout budget";
 	    break;
 	}
 
 	parameters.n_rays = retry_rays;
-	record_stage(options,
-	    "retrying borderline endpoint percentiles with more rays");
+	record_stage(options, "retrying semantic comparison with more rays");
 	struct rt_crofton_comparison retry_comparison =
 	    RT_CROFTON_COMPARISON_INIT;
 	const int64_t retry_start = bu_gettime();
@@ -1681,6 +1756,13 @@ evaluate_component(const Options &options)
 	result.outcome = "semantic_mismatch";
 	result.semantic_status = "fail";
 	result.detail = interval_failure;
+    } else if (options.require_material_match && empty_sample(result.comparison)) {
+	result.outcome = "semantic_unavailable";
+	result.detail = "no sampled ray hit either solid";
+    } else if (options.require_material_match && !material_match(result.comparison)) {
+	result.outcome = "semantic_mismatch";
+	result.semantic_status = "fail";
+	result.detail = "required material partitions differed";
     } else if (semantic_passes(result.comparison, endpoint_tolerance)) {
 	result.outcome = result.conversion_info.fidelity ==
 	    RT_BREP_CONVERSION_FIDELITY_APPROXIMATE ?
@@ -1780,8 +1862,7 @@ run_child(const Options &options)
     if (result.outcome == "invalid_source_arb" ||
 	(options.max_trim_gap > 0.0 && (!result.solid || result.outcome == "trim_gap")) ||
 	(options.require_semantic_pass && !accepted_semantics(result)) ||
-	(options.require_material_match && (!result.comparison.source_hit_rays ||
-	    result.comparison.material_partition_mismatch_rays)) ||
+	(options.require_material_match && !material_match(result.comparison)) ||
 	(options.required_faces && static_cast<size_t>(result.faces) != options.required_faces) ||
 	(options.max_edge_spans && (!result.solid || result.outcome == "edge_span_limit")) ||
 	((options.check_trim_loops || options.require_distinct_corners || options.require_connected_fans) &&

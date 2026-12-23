@@ -596,6 +596,24 @@ foreach(part join reverse inside crossed clipped angled opposite crown wide
 endforeach()
 unset(meridian_faces)
 
+# The oblique taper shares the equator and crosses the sphere a
+# second time. An axial ray should see the two pieces meet at the
+# pole, even with the two longitude seams a quarter turn apart.
+foreach(part lean socket)
+  if(part STREQUAL "lean")
+    set(axial_interval 40,200)
+  else()
+    set(axial_interval 10,40)
+  endif()
+  add_brep_boolean_success_case(
+    brep_boolean_meridian_cap_${part} brep_boolean_meridian_cap ${part}.r
+    --require-faces 3 --require-trim-closure --require-material-match
+    --check-trim-loops --require-connected-fans --require-distinct-corners
+    --ray-tolerance 0.000005 --require-interval 0,0,10,0,0,-1,${axial_interval}
+  )
+endforeach()
+unset(axial_interval)
+
 # The sphere's axis is transverse to the cylinder. Its far pole
 # touches the base from inside and the equator covers the cap.
 foreach(part tangent swapped)
@@ -685,19 +703,45 @@ add_brep_boolean_success_case(
   --ray-tolerance 0.000005 --require-interval 7999.999984,0,-6500,0,0,1,500,12500
 )
 
+# Rotate the upright seam by twice atan(1/100) from a common tangent.
+# The strip between the seam and the cut lies in the contact band.
+# The bent wall sets both endpoints at y = +/-sqrt(4 - 0.0184^2).
+foreach(order elbow reversed)
+  add_brep_boolean_success_case(
+    brep_boolean_crossed_cylinders_${order} brep_boolean_crossed_cylinders ${order}.r
+    --require-faces 6 --require-trim-closure --require-material-match
+    --check-trim-loops --require-connected-fans --require-distinct-corners
+    --ray-tolerance 0.000005 --require-interval 0.02,-3,-0.004,0,1,0,1.0000846418,4.9999153582
+  )
+endforeach()
+
+# Two elbows share a cylinder under different names. Keep the
+# translated instance and probe both copies of the middle wall.
+add_brep_boolean_success_case(
+  brep_boolean_crossed_cylinders_duplicate brep_boolean_crossed_cylinders duplicate.r TIMEOUT_SECONDS 60
+  --require-faces 12 --require-trim-closure --require-material-match
+  --check-trim-loops --require-connected-fans --require-distinct-corners
+  --ray-tolerance 0.000005 --require-interval 0,-25,-5,0,0,1,3,7,103,107
+)
+
 # Refer to the bore through a combination on one side to prevent
-# factoring it out of the union. The inner trim on the round wall
-# must survive a second encounter with the same cylindrical surface.
+# factoring it out of the union. The continuous bore has one wall.
+# Shoot across the rounded end through the center of the bore to
+# verify both material intervals after the common surface is merged.
 foreach(order common opposite)
   add_brep_boolean_success_case(
     brep_boolean_shared_bore_${order} brep_boolean_crossed_cylinders ${order}.r
-    --require-faces 11 --require-trim-closure --require-material-match
+    --require-faces 10 --require-trim-closure --require-material-match
+    --check-trim-loops --require-connected-fans --require-distinct-corners
     --ray-tolerance 0.000005
+    --require-interval 1148.138289998,-632,3671.254196050,0.605293956626,0,-0.796002026425,20.00004049,80,100,159.99993171
   )
 endforeach()
 
 # Equal elliptical profiles with a small relative shear used to exhaust
 # the intersection budget. Probe the thin wall, common core and outer span.
+# Keep the ray tolerance below the shear so the reference must resolve
+# the displaced rim instead of using the right cylinder approximation.
 set(shear_parts web shared both)
 set(shear_faces 7 5 6)
 set(shear_rays 29.99935,0.01,-100,0,0,1,5,195 0,0,-100,0,0,1,15,185 -40,0,0,1,0,0,9.998701,70)
@@ -705,7 +749,7 @@ foreach(part faces ray IN ZIP_LISTS shear_parts shear_faces shear_rays)
   add_brep_boolean_success_case(
     brep_boolean_crossed_cylinders_${part} brep_boolean_crossed_cylinders ${part}.r
     --require-faces ${faces} --require-trim-closure --require-material-match
-    --ray-tolerance 0.000005 --require-interval ${ray}
+    --ray-tolerance 0.0000005 --require-interval ${ray}
   )
 endforeach()
 unset(shear_parts)
@@ -3013,10 +3057,12 @@ add_brep_boolean_success_case(
 # A rounded B axis shifts the unit-sphere coordinate by x * 0.0001
 # divided by its squared length. At x = 600 the Y interval has
 # midpoint -0.0003 and half length 0.8 * |B|^2 / 200.
+# Tightening the ray tolerance below the normalized axis dot product
+# must leave the ellipsoid in the prepared source tree.
 add_brep_boolean_success_case(
   brep_boolean_ellipsoid_section_rounded brep_boolean_ellipsoid_section rounded.r
   --require-faces 1 --require-trim-closure --require-material-match
-  --ray-tolerance 0.000005 --require-interval 600,-400,0,0,1,0,239.99969999996,559.99970000004
+  --ray-tolerance 0.00000005 --require-interval 600,-400,0,0,1,0,239.99969999996,559.99970000004
 )
 foreach(side upper lower)
   if(side STREQUAL "upper")
@@ -3875,6 +3921,11 @@ function(add_exact_corpus_test database component case_name faces rays)
   )
   set_tests_properties(${test_name} PROPERTIES TIMEOUT ${test_timeout})
 endfunction()
+
+# The infinite cutting plane leaves a finite shell. The sampling
+# sphere must enclose the evaluated region, including its flat rim.
+add_exact_corpus_test(cube cloud.r.bak bounded_halfspace 3 16384
+  --ray-tolerance 0.000005 --require-trim-closure)
 
 # Explicitly requested air regions have geometry on both sides of the
 # comparison.  Default ray prep used to discard the CSG reference.
