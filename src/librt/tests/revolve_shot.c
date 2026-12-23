@@ -217,6 +217,8 @@ benchmark_profile(const char *profile_name, int population)
     if (object_id == ID_REVOLVE)
 	bu_vls_free(&revolve.sketch_name);
     rt_i_destroy(rtip);
+    bu_log("%s: %d rays, %zu segments, %zu shot failures\n",
+	profile_name, REVOLVE_BENCH_RAYS, segment_count, shot_failures);
     return shot_failures != 0 || segment_count == 0;
 }
 
@@ -313,6 +315,8 @@ shoot_profile(struct rt_sketch_internal *sketch, fastf_t angle,
 	    validate_hit(&application, &solid, &ray, &segment->seg_out, 0))
 	    failed = 1;
 	if (interval_count < 4) {
+	    if (segment->seg_out.hit_dist <= segment->seg_in.hit_dist)
+		failed = 1;
 	    intervals[interval_count][0] = segment->seg_in.hit_dist;
 	    intervals[interval_count][1] = segment->seg_out.hit_dist;
 	    interval_count++;
@@ -332,10 +336,13 @@ shoot_profile(struct rt_sketch_internal *sketch, fastf_t angle,
     }
     if (interval_count != expected_count)
 	failed = 1;
-    for (size_t index = 0; index < expected_count && !failed; ++index)
-	if (!NEAR_EQUAL(intervals[index][0], expected[index][0], RT_LEN_TOL) ||
-	    !NEAR_EQUAL(intervals[index][1], expected[index][1], RT_LEN_TOL))
+    for (size_t index = 0; index < expected_count && !failed; ++index) {
+	const fastf_t tolerance = FMIN(RT_LEN_TOL,
+	    0.25 * (expected[index][1] - expected[index][0]));
+	if (!NEAR_EQUAL(intervals[index][0], expected[index][0], tolerance) ||
+	    !NEAR_EQUAL(intervals[index][1], expected[index][1], tolerance))
 	    failed = 1;
+    }
 
     OBJ[ID_REVOLVE].ft_free(&solid);
     bu_vls_free(&revolve.sketch_name);
@@ -654,6 +661,22 @@ check_line_corner_tangencies(void)
 	bu_log("line-profile isolated corner tangency is incorrect\n");
 	return 1;
     }
+
+    /* A tangent to the bore leaves one continuous chord. A tangent
+     * to the outer cylinder has no material on either side. */
+    VSET(ray_origin, -10.0, 3.0, -2.997);
+    const fastf_t half_chord = sqrt(49.0 - 9.0);
+    const fastf_t chord[][2] = {{(10.0 - half_chord) / ray_direction[X],
+	(10.0 + half_chord) / ray_direction[X]}};
+    if (shoot_profile(&sketch, M_2PI, ray_origin, ray_direction, chord, 1)) {
+	bu_log("oblique tangent split the bore chord\n");
+	return 1;
+    }
+    VSET(ray_origin, -10.0, 7.0, -2.979);
+    if (shoot_profile(&sketch, M_2PI, ray_origin, ray_direction, NULL, 0)) {
+	bu_log("oblique tangent produced a spurious outer chord\n");
+	return 1;
+    }
     return 0;
 }
 
@@ -727,6 +750,71 @@ check_partial_sweep_near_seams(void)
     direction[Z] = -direction[Z];
     if (shoot_profile(&sketch, M_PI_2, ray_origin, direction, profile_entry, 1)) {
 	bu_log("partial sweep retained a cap hit outside the profile\n");
+	return 1;
+    }
+
+    const fastf_t seam_entry[][2] = {{diagonal, 2.0 * diagonal}};
+    VSET(ray_origin, -1.0, 3.0, 2.0);
+    direction[Z] = -direction[Z];
+    if (shoot_profile(&sketch, M_PI_2, ray_origin, direction, seam_entry, 1)) {
+	bu_log("partial sweep did not retain exactly one seam crossing\n");
+	return 1;
+    }
+
+    const fastf_t offsets[] = {0.0001, 0.25 * RT_LEN_TOL, 0.0, -0.25 * RT_LEN_TOL};
+    for (size_t index = 0; index < sizeof(offsets) / sizeof(offsets[0]); ++index) {
+	const fastf_t offset = offsets[index];
+	const size_t count = offset > 0.0 ? 1 : 0;
+	const fastf_t exit = (1.0 + offset) * diagonal;
+	const fastf_t forward[][2] = {{diagonal, exit}};
+	const fastf_t backward[][2] = {{-exit, -diagonal}};
+	for (int cap = 0; cap <= 1; ++cap) {
+	    ray_origin[X] = cap ? -1.0 :
+		sqrt(16.0 - ray_origin[Y] * ray_origin[Y]) + 1.0;
+	    ray_origin[Z] = 1.0 + offset;
+	    VSET(direction, (cap ? 1.0 : -1.0) / diagonal, 0.0, -1.0 / diagonal);
+	    const int failed_forward = shoot_profile(&sketch, M_PI_2, ray_origin,
+		direction, forward, count);
+	    VREVERSE(direction, direction);
+	    if (failed_forward || shoot_profile(&sketch, M_PI_2, ray_origin,
+		    direction, backward, count)) {
+		bu_log("partial sweep misclassified %s contacts at offset %.17g\n",
+		    cap ? "cap/profile" : "profile/profile", offset);
+		return 1;
+	    }
+	}
+    }
+
+    VSET(ray_origin, -1.0, 4.0, 0.5);
+    VSET(direction, 1.0, 0.0, 0.0);
+    if (shoot_profile(&sketch, M_PI_2, ray_origin, direction, NULL, 0)) {
+	bu_log("partial sweep retained an isolated cap graze\n");
+	return 1;
+    }
+
+    const fastf_t slope = 0.1;
+    const fastf_t inner = sqrt(3.0);
+    const fastf_t outer = sqrt(15.0);
+    const fastf_t chord_height = 0.25 * RT_LEN_TOL * slope;
+    VSET(ray_origin, -5.0, 1.0, 1.0 - chord_height - slope * (5.0 + inner));
+    VSET(direction, 1.0, 0.0, slope);
+    VUNITIZE(direction);
+    const fastf_t two_chords[][2] = {
+	{(5.0 - outer) / direction[X], (5.0 - inner) / direction[X]},
+	{(5.0 + inner) / direction[X], (1.0 - ray_origin[Z]) / direction[Z]}
+    };
+    if (shoot_profile(&sketch, M_2PI, ray_origin, direction, two_chords, 2)) {
+	bu_log("a short REVOLVE chord changed a separate interval\n");
+	return 1;
+    }
+    // Cross the start plane at mid-height, then leave through the top.
+    const fastf_t lean = 0.5 * RT_DOT_TOL;
+    VSET(ray_origin, 3.0, -lean, -0.5);
+    VSET(direction, 0.0, lean, 1.0);
+    VUNITIZE(direction);
+    const fastf_t shallow[][2] = {{1.0 / direction[Z], 1.5 / direction[Z]}};
+    if (shoot_profile(&sketch, M_PI_2, ray_origin, direction, shallow, 1)) {
+	bu_log("partial REVOLVE missed a shallow start-plane crossing\n");
 	return 1;
     }
     return 0;
@@ -813,6 +901,16 @@ check_open_profile(void)
     if (shoot_profile(&sketch, M_PI_2, ray_origin, ray_direction,
 	    expected, 1)) {
 	bu_log("positive-sweep open REVOLVE profile is incorrect\n");
+	return 1;
+    }
+    // Enter through the implicit disk at z = -2, then exit at r = 7.
+    const fastf_t lean = 0.5 * RT_DOT_TOL;
+    VSET(ray_origin, 1.0, 0.0, -2.0 - lean);
+    VSET(ray_direction, 1.0, 0.0, lean);
+    VUNITIZE(ray_direction);
+    const fastf_t shallow[][2] = {{1.0 / ray_direction[X], 6.0 / ray_direction[X]}};
+    if (shoot_profile(&sketch, M_2PI, ray_origin, ray_direction, shallow, 1)) {
+	bu_log("open REVOLVE missed a shallow closure crossing\n");
 	return 1;
     }
     return 0;

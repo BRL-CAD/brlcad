@@ -108,13 +108,14 @@ rt_brep_mate_planar_cap(ON_Brep &brep, int side_edge_index,
 }
 
 
-/* Add a planar cap with one outer closed edge and zero or more closed inner
+/* Add a planar cap with one outer profile and zero or more closed inner
  * edges.  Every cap curve is copied from its corresponding swept boundary,
- * and each duplicate is immediately merged back into that boundary edge. */
+ * and each duplicate is immediately merged back into that boundary edge.
+ * A profile from pole to pole closes along the shared rotation axis. */
 static inline bool
 rt_brep_mate_planar_cap_loops(ON_Brep &brep,
 	const ON_SimpleArray<int> &side_edge_indices, const ON_Plane &plane,
-	bool flip_face, const struct bn_tol *tol, int *cap_face_index)
+	bool flip_face, const struct bn_tol *tol, int *cap_face_index, bool mate_axis)
 {
     if (side_edge_indices.Count() < 1)
 	return false;
@@ -125,8 +126,7 @@ rt_brep_mate_planar_cap_loops(ON_Brep &brep,
     for (int position = 0; position < side_edge_indices.Count(); ++position) {
 	const int edge_index = side_edge_indices[position];
 	if (edge_index < 0 || edge_index >= brep.m_E.Count() ||
-	    brep.m_E[edge_index].m_ti.Count() != 1 ||
-	    !brep.m_E[edge_index].IsClosed())
+	    brep.m_E[edge_index].m_ti.Count() != 1)
 	    return false;
 	const ON_BoundingBox edge_bbox = brep.m_E[edge_index].BoundingBox();
 	if (!edge_bbox.IsValid())
@@ -186,14 +186,21 @@ rt_brep_mate_planar_cap_loops(ON_Brep &brep,
 	    return false;
 	ON_SimpleArray<ON_Curve *> boundary;
 	boundary.Append(cap_curve);
+	const bool pole_to_pole = !cap_curve->IsClosed();
+	ON_LineCurve axis_edge;
+	if (pole_to_pole) {
+	    axis_edge = ON_LineCurve(cap_curve->PointAtEnd(), cap_curve->PointAtStart());
+	    boundary.Append(&axis_edge);
+	}
 	const ON_BrepLoop::TYPE loop_type = (position == outer_position) ?
 	    ON_BrepLoop::outer : ON_BrepLoop::inner;
 	const bool loop_created = brep.NewPlanarFaceLoop(face_index, loop_type,
 	    boundary, true);
 	delete cap_curve;
-	const double tolerance = (tol && tol->dist > 0.0) ?
-	    tol->dist : RT_LEN_TOL;
-	if (!loop_created || brep_stitch_naked_edges(brep, tolerance) != 1)
+	// The first cap leaves the axis naked. The second mates it
+	// as well as the edge shared with the swept wall.
+	const int expected = pole_to_pole && mate_axis ? 2 : 1;
+	if (!loop_created || brep_stitch_naked_edges(brep, padding) != expected)
 	    return false;
     }
 

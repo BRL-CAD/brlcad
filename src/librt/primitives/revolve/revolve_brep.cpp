@@ -25,6 +25,7 @@
 
 #include "common.h"
 
+#include <utility>
 #include <vector>
 
 #include "raytrace.h"
@@ -77,8 +78,29 @@ FindLoops(ON_Brep **b, const ON_Line *revaxis, fastf_t ang,
 
     for (size_t i = 0; i < loops.size(); ++i) {
 	ON_PolyCurve *poly_curve = new ON_PolyCurve();
-	for (int j = 0; j < loops[i].Count(); ++j) {
-	    ON_Curve *segment = loops[i][j]->DuplicateCurve();
+	// Sweeping an edge on the axis gives a zero-area strip. Leave the
+	// wall open at its poles and use this edge between the caps.
+	int first = 0;
+	int count = loops[i].Count();
+	if (closed[i]) {
+	    for (int j = 0; j < count; ++j) {
+		const ON_Curve &curve = *loops[i][j];
+		const ON_3dPoint a = curve.PointAtStart(), tip = curve.PointAtEnd();
+		const bool start_on_axis = a.DistanceTo(axis_projection(a)) <= ON_ZERO_TOLERANCE;
+		const bool end_on_axis = tip.DistanceTo(axis_projection(tip)) <= ON_ZERO_TOLERANCE;
+		if (start_on_axis && end_on_axis && curve.IsLinear(ON_ZERO_TOLERANCE)) {
+		    first = j + 1;
+		    --count;
+		    break;
+		}
+		// Keep a closed profile's angular seam away from a pole.
+		if (start_on_axis && !end_on_axis)
+		    first = j + 1;
+	    }
+	}
+	for (int j = 0; j < count; ++j) {
+	    const int index = (first + j) % loops[i].Count();
+	    ON_Curve *segment = loops[i][index]->DuplicateCurve();
 	    if (!segment || !poly_curve->Append(segment)) {
 		delete segment;
 		delete poly_curve;
@@ -90,15 +112,20 @@ FindLoops(ON_Brep **b, const ON_Line *revaxis, fastf_t ang,
 	    const ON_3dPoint end = poly_curve->PointAtEnd();
 	    const ON_3dPoint end_axis = axis_projection(end);
 	    const ON_3dPoint start_axis = axis_projection(start);
-	    const ON_3dPoint closure[] = {end, end_axis, start_axis, start};
-	    for (size_t j = 0; j < 3; ++j) {
-		if (closure[j].DistanceTo(closure[j + 1]) <= tolerance)
-		    continue;
-		if (!poly_curve->Append(new ON_LineCurve(closure[j],
-			closure[j + 1]))) {
-		    delete poly_curve;
-		    return false;
-		}
+	    // Keep the implicit closure in the same pole-to-pole form.
+	    const auto radial = [&](const ON_3dPoint &from, const ON_3dPoint &to,
+		    bool prepend) {
+		if (from.DistanceTo(to) <= tolerance)
+		    return true;
+		ON_Curve *line = new ON_LineCurve(from, to);
+		if (prepend ? poly_curve->Prepend(line) : poly_curve->Append(line))
+		    return true;
+		delete line;
+		return false;
+	    };
+	    if (!radial(start_axis, start, true) || !radial(end, end_axis, false)) {
+		delete poly_curve;
+		return false;
 	    }
 	}
 	poly_curve->SynchronizeSegmentDomains();
@@ -125,20 +152,6 @@ FindLoops(ON_Brep **b, const ON_Line *revaxis, fastf_t ang,
     }
     if (profile_loop_count)
 	*profile_loop_count = static_cast<int>(loops.size());
-    return true;
-}
-
-
-static bool
-CurveOnPlane(const ON_Curve &curve, const ON_Plane &plane, double tolerance)
-{
-    const ON_Interval domain = curve.Domain();
-    const double parameters[] = {0.0, 0.173, 0.419, 0.731, 1.0};
-    for (size_t i = 0; i < sizeof(parameters) / sizeof(parameters[0]); ++i) {
-	if (fabs(plane.DistanceTo(curve.PointAt(
-		domain.ParameterAt(parameters[i])))) > tolerance)
-	    return false;
-    }
     return true;
 }
 
@@ -227,17 +240,24 @@ rt_revolve_brep(ON_Brep **b, const struct rt_db_internal *ip, const struct bn_to
 
 	const double tolerance = (tol && tol->dist > 0.0) ?
 	    tol->dist : RT_LEN_TOL;
+	(*b)->SetTrimIsoFlags();
 	ON_SimpleArray<int> start_edges;
 	ON_SimpleArray<int> end_edges;
 	for (int i = 0; i < (*b)->m_E.Count(); ++i) {
 	    const ON_BrepEdge &edge = (*b)->m_E[i];
-	    if (edge.m_ti.Count() != 1 || !edge.IsClosed())
+	    if (edge.m_ti.Count() != 1)
 		continue;
-	    const bool on_start = CurveOnPlane(edge, sketch_plane, tolerance);
-	    const bool on_end = CurveOnPlane(edge, end_plane, tolerance);
-	    if (on_start && !on_end)
+	    if (!edge.IsClosed() &&
+		(revaxis.DistanceTo(edge.PointAtStart()) > tolerance ||
+		 revaxis.DistanceTo(edge.PointAtEnd()) > tolerance))
+		continue;
+	    // The untransposed revolution parameter runs west to east.
+	    // These trims distinguish the caps even when both occupy
+	    // the same plane at a half turn or the profile has negative radii.
+	    const ON_BrepTrim &trim = (*b)->m_T[edge.m_ti[0]];
+	    if (trim.m_iso == ON_Surface::W_iso)
 		start_edges.Append(i);
-	    else if (on_end && !on_start)
+	    else if (trim.m_iso == ON_Surface::E_iso)
 		end_edges.Append(i);
 	}
 	if (start_edges.Count() != profile_loop_count ||
@@ -247,33 +267,41 @@ rt_revolve_brep(ON_Brep **b, const struct rt_db_internal *ip, const struct bn_to
 	    return;
 	}
 
-	int start_face = -1;
-	int end_face = -1;
+	// Face normals follow the sweep direction and the signed radius.
+	bool flip_start = rip->ang < 0.0;
+	for (int i = 0; i < start_edges.Count(); ++i) {
+	    const auto &edge = (*b)->m_E[start_edges[i]];
+	    const double radius = (edge.PointAt(edge.Domain().Mid()) - plane_origin) * plane_x_dir;
+	    if (fabs(radius) > tolerance) {
+		flip_start = (radius < 0.0) != (rip->ang < 0.0);
+		break;
+	    }
+	}
+	int start_face = -1, end_face = -1;
 	if (!rt_brep_mate_planar_cap_loops(**b, start_edges, sketch_plane,
-		false, tol, &start_face) ||
+		flip_start, tol, &start_face, false) ||
 	    !rt_brep_mate_planar_cap_loops(**b, end_edges, end_plane,
-		true, tol, &end_face)) {
+		!flip_start, tol, &end_face, true)) {
 	    (*b)->Destroy();
 	    return;
 	}
-	(*b)->Compact();
-	(*b)->SetTolerancesBoxesAndFlags(false);
-	for (int i = 0; i < (*b)->m_E.Count(); ++i)
-	    if ((*b)->m_E[i].m_tolerance < 0.0)
-		(*b)->m_E[i].m_tolerance = tolerance;
-	if (!(*b)->IsSolid()) {
-	    (*b)->FlipFace((*b)->m_F[start_face]);
-	    if (!(*b)->IsSolid()) {
-		(*b)->FlipFace((*b)->m_F[end_face]);
-		if (!(*b)->IsSolid()) {
-		    (*b)->FlipFace((*b)->m_F[start_face]);
-		    if (!(*b)->IsSolid()) {
-			bu_log("rt_revolve_brep: cap orientations do not form a solid\n");
-			(*b)->Destroy();
-			return;
-		    }
-		}
-	    }
+
+	// Each profile wall must traverse its shared edge opposite the
+	// start cap. Sketch chains can have either winding, independently.
+	for (int i = 0; i < (*b)->m_E.Count(); ++i) {
+	    const ON_BrepEdge &edge = (*b)->m_E[i];
+	    if (edge.m_ti.Count() != 2)
+		continue;
+	    const ON_BrepTrim *cap = edge.Trim(0);
+	    const ON_BrepTrim *wall = edge.Trim(1);
+	    if (wall->Face()->m_face_index == start_face)
+		std::swap(cap, wall);
+	    if (cap->Face()->m_face_index != start_face ||
+		wall->Face()->m_face_index == end_face)
+		continue;
+	    if ((cap->m_bRev3d != cap->Face()->m_bRev) ==
+		(wall->m_bRev3d != wall->Face()->m_bRev))
+		(*b)->FlipFace(*wall->Face());
 	}
     }
 

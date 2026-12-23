@@ -391,6 +391,13 @@ compare_revolve(const char *name, struct rt_sketch_internal *sketch,
     }
     result |= compare_bounds(name, &pair.native_solid.solid,
 	pair.brep_minimum, pair.brep_maximum);
+    // Default model tolerance lets the BRep solver stop before the
+    // endpoint precision required by this comparison. Tighten both
+    // shots after prep so the geometry and benchmark stay unchanged.
+    for (auto *solid : {&pair.native_solid, &pair.brep_solid}) {
+	solid->rtip->rti_tol.dist = RT_LEN_TOL;
+	solid->rtip->rti_tol.dist_sq = RT_LEN_TOL * RT_LEN_TOL;
+    }
     result |= compare_ray_grid(name, &pair.native_solid, &pair.brep_solid,
 	pair.brep_minimum, pair.brep_maximum);
     free_revolve_pair(&pair);
@@ -498,6 +505,36 @@ check_circle_revolve(void)
     sketch.curve.reverse = reverse;
     sketch.curve.segment = segments;
     return compare_revolve("full-circle REVOLVE", &sketch, M_2PI,
+	vertex, axis, radial);
+}
+
+
+// The outer triangle reaches the axis. At a half turn its two caps
+// share a plane and each has an interior loop.
+static int
+check_half_turn_revolve(void)
+{
+    point2d_t vertices[] = {
+	{0.0, 0.0}, {5.0, 10.0}, {0.0, 10.0},
+	{1.0, 4.0}, {1.0, 9.0}, {3.5, 9.0}
+    };
+    struct line_seg lines[] = {
+	{CURVE_LSEG_MAGIC, 0, 1}, {CURVE_LSEG_MAGIC, 1, 2}, {CURVE_LSEG_MAGIC, 2, 0},
+	{CURVE_LSEG_MAGIC, 3, 4}, {CURVE_LSEG_MAGIC, 4, 5}, {CURVE_LSEG_MAGIC, 5, 3}
+    };
+    void *segments[] = {&lines[0], &lines[1], &lines[2], &lines[3], &lines[4], &lines[5]};
+    int reverse[6] = {};
+    struct rt_sketch_internal sketch = {};
+    const point_t vertex = {0.0, 0.0, 0.0};
+    const vect_t axis = {0.0, 1.0, 0.0};
+    const vect_t radial = {0.0, 0.0, 1.0};
+    sketch.magic = RT_SKETCH_INTERNAL_MAGIC;
+    sketch.vert_count = sizeof(vertices) / sizeof(vertices[0]);
+    sketch.verts = vertices;
+    sketch.curve.count = sizeof(lines) / sizeof(lines[0]);
+    sketch.curve.reverse = reverse;
+    sketch.curve.segment = segments;
+    return compare_revolve("half-turn hollow REVOLVE", &sketch, M_PI,
 	vertex, axis, radial);
 }
 
@@ -664,6 +701,7 @@ main(int argc, char **argv)
 	return 1;
     }
     int result = check_circle_revolve();
+    result |= check_half_turn_revolve();
     result |= check_open_line_revolve();
     result |= check_nested_open_revolve();
     result |= check_bezier_revolve(false);

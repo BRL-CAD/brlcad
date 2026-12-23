@@ -434,6 +434,87 @@ binomial_coefficient(int degree, int index)
 }
 
 
+/* A straight profile sweeps a cone, cylinder or planar annulus. Solve
+ * directly in ray distance. Eliminating that distance with the axial
+ * coordinate loses precision for shallow rays, and treating them as
+ * horizontal can move a crossing or skip an entire cap. */
+static int
+revolve_line_roots(fastf_t *parameters, fastf_t *distances,
+    const struct rt_sketch_bezier_span *span, const point_t start,
+    const vect_t direction)
+{
+    const fastf_t *p = span->ctl_points[0];
+    const fastf_t *q = span->ctl_points[1];
+    const fastf_t dr = q[X] - p[X];
+    const fastf_t dz = q[Y] - p[Y];
+    const int planar = ZERO(dz);
+    const fastf_t tolerance = REVOLVE_ROOT_ZERO_SCALE * DBL_EPSILON;
+    fastf_t candidates[2];
+    fastf_t offset = 0.0;
+    point_t origin;
+    int count = 0;
+    int kept = 0;
+
+    if (planar) {
+	if (ZERO(dr) || ZERO(direction[Z]))
+	    return 0;
+	/* Both signs of the radius can occur in a sketch. */
+	VMOVE(origin, start);
+	candidates[0] = candidates[1] = (p[Y] - start[Z]) / direction[Z];
+	count = 2;
+    } else {
+	/* Shift near the profile before expanding
+	 * dz^2 (x^2 + y^2) = (dz r0 + dr (z - z0))^2. */
+	offset = -(V2DOT(start, direction) +
+	    (start[Z] - p[Y]) * direction[Z]) / MAGSQ(direction);
+	VJOIN1(origin, start, offset, direction);
+	const fastf_t r = dz*p[X] + dr*(origin[Z] - p[Y]);
+	const fastf_t v = dr*direction[Z];
+	const fastf_t a = dz*dz*V2DOT(direction, direction) - v*v;
+	const fastf_t b = dz*dz*V2DOT(origin, direction) - r*v;
+	const fastf_t radius_squared = dz*dz*V2DOT(origin, origin);
+	const fastf_t c = radius_squared - r*r;
+	if (ZERO(a)) {
+	    if (ZERO(b))
+		return 0;
+	    candidates[count++] = -0.5*c/b;
+	} else {
+	    const fastf_t discriminant = b*b - a*c;
+	    /* A ray tangent to a cylinder can cancel nearly all of c.
+	     * Bound roundoff from the terms before that subtraction. */
+	    const fastf_t error = tolerance * (b*b + fabs(a)*(radius_squared + r*r));
+	    if (!(discriminant > error))
+		return 0;
+	    const fastf_t root = -b - copysign(sqrt(discriminant), b);
+	    candidates[count++] = root/a;
+	    candidates[count++] = c/root;
+	}
+    }
+
+    for (int index = 0; index < count; ++index) {
+	fastf_t fraction;
+	if (planar) {
+	    const fastf_t radius = hypot(origin[X] + candidates[index]*direction[X],
+		origin[Y] + candidates[index]*direction[Y]);
+	    fraction = ((index ? -radius : radius) - p[X]) / dr;
+	} else {
+	    fraction = ((origin[Z] - p[Y]) + candidates[index]*direction[Z]) / dz;
+	}
+	if (!isfinite(fraction) || fraction < -tolerance || fraction > 1.0 + tolerance)
+	    continue;
+	fraction = FMAX(0.0, FMIN(1.0, fraction));
+	/* A rational line has a linear locus but a nonlinear parameter. */
+	if (span->weights) {
+	    const fastf_t numerator = fraction * span->weights[0];
+	    fraction = numerator / (numerator + (1.0 - fraction) * span->weights[1]);
+	}
+	parameters[kept] = fraction;
+	distances[kept++] = offset + candidates[index];
+    }
+    return kept;
+}
+
+
 /* Substitute the ray into a rational profile span without dehomogenizing.
  * For a ray with nonzero axial direction, eliminating ray distance gives
  *
@@ -536,58 +617,6 @@ revolve_span_roots(fastf_t *roots, size_t capacity,
 	    controls[product_index] = (fastf_t)coefficient;
 	}
     }
-    if (span->degree == 1) {
-	size_t root_count = 0;
-	const fastf_t tolerance = REVOLVE_ROOT_ZERO_SCALE * DBL_EPSILON;
-	if (equation_degree == 1) {
-	    const fastf_t slope = controls[1] - controls[0];
-	    if (!NEAR_ZERO(slope, tolerance)) {
-		const fastf_t parameter = -controls[0] / slope;
-		if (parameter >= -tolerance && parameter <= 1.0 + tolerance &&
-		    store_root(roots, &root_count, capacity, parameter))
-		    root_count = capacity + 1;
-	    }
-	} else {
-	    const fastf_t quadratic = controls[0] - 2.0 * controls[1] +
-		controls[2];
-	    const fastf_t linear = 2.0 * (controls[1] - controls[0]);
-	    const fastf_t constant = controls[0];
-	    if (NEAR_ZERO(quadratic, tolerance)) {
-		if (!NEAR_ZERO(linear, tolerance)) {
-		    const fastf_t parameter = -constant / linear;
-		    if (parameter >= -tolerance &&
-			parameter <= 1.0 + tolerance &&
-			store_root(roots, &root_count, capacity, parameter))
-			root_count = capacity + 1;
-		}
-	    } else {
-		const fastf_t discriminant = linear * linear -
-		    4.0 * quadratic * constant;
-		if (discriminant > tolerance) {
-		    const fastf_t square_root = sqrt(discriminant);
-		    const fastf_t q = -0.5 *
-			(linear + copysign(square_root, linear));
-		    const fastf_t parameters[2] = {
-			q / quadratic,
-			NEAR_ZERO(q, tolerance) ?
-			    (-linear + square_root) / (2.0 * quadratic) :
-			    constant / q
-		    };
-		    for (int root_index = 0; root_index < 2; ++root_index)
-			if (parameters[root_index] >= -tolerance &&
-			    parameters[root_index] <= 1.0 + tolerance &&
-			    store_root(roots, &root_count, capacity,
-				parameters[root_index])) {
-			    root_count = capacity + 1;
-			    break;
-			}
-		}
-	    }
-	}
-	if (heap_work)
-	    bu_free(work, "REVOLVE equation workspace");
-	return root_count <= capacity ? (int)root_count : -1;
-    }
     const int root_count = bernstein_roots(roots, capacity, controls,
 	equation_degree);
     if (heap_work)
@@ -597,8 +626,8 @@ revolve_span_roots(fastf_t *roots, size_t capacity,
 
 
 static int
-revolve_sweep_angle(fastf_t *angle, const point_t local_hit,
-    fastf_t profile_radius, fastf_t sweep)
+revolve_sweep_angle_tol(fastf_t *angle, const point_t local_hit,
+    fastf_t profile_radius, fastf_t sweep, fastf_t angular_tolerance)
 {
     fastf_t candidate = atan2(local_hit[Y], local_hit[X]);
     if (profile_radius < 0.0)
@@ -614,9 +643,8 @@ revolve_sweep_angle(fastf_t *angle, const point_t local_hit,
 
     const fastf_t start = FMIN(0.0, sweep);
     const fastf_t end = FMAX(0.0, sweep);
-    const fastf_t angular_roundoff = sqrt(DBL_EPSILON);
-    candidate += ceil((start - candidate - angular_roundoff) / M_2PI) * M_2PI;
-    if (candidate < start - angular_roundoff || candidate > end + angular_roundoff)
+    candidate += ceil((start - candidate - angular_tolerance) / M_2PI) * M_2PI;
+    if (candidate < start - angular_tolerance || candidate > end + angular_tolerance)
 	return 0;
     *angle = FMAX(start, FMIN(end, candidate));
     return 1;
@@ -624,17 +652,22 @@ revolve_sweep_angle(fastf_t *angle, const point_t local_hit,
 
 
 static int
+revolve_sweep_angle(fastf_t *angle, const point_t local_hit,
+    fastf_t profile_radius, fastf_t sweep)
+{
+    return revolve_sweep_angle_tol(angle, local_hit, profile_radius, sweep,
+	sqrt(DBL_EPSILON));
+}
+
+
+static int
 store_revolve_hit(struct hit *hits, size_t *hit_count, fastf_t distance,
     size_t segment_index, size_t span_index, fastf_t parameter,
-    const point2d_t profile_point, const point_t local_hit, fastf_t sweep,
-    fastf_t distance_tolerance)
+    const point2d_t profile_point, const point_t local_hit, fastf_t sweep)
 {
     fastf_t angle;
     if (!revolve_sweep_angle(&angle, local_hit, profile_point[X], sweep))
 	return 0;
-    for (size_t index = 0; index < *hit_count; ++index)
-	if (fabs(hits[index].hit_dist - distance) <= distance_tolerance)
-	    return 0;
     if (*hit_count >= MAX_HITS)
 	return -1;
 
@@ -726,7 +759,7 @@ revolve_ray_misses_span(const struct revolve_span_bounds *bounds,
     const fastf_t maximum_radius =
 	bounds->maximum_radius + distance_tolerance;
 
-    if (fabs(ray_direction[Z]) <= RT_DOT_TOL)
+    if (ZERO(ray_direction[Z]))
 	return ray_start[Z] < minimum_height ||
 	    ray_start[Z] > maximum_height;
 
@@ -920,8 +953,7 @@ revolve_conic_hits(struct hit *hits, size_t *hit_count,
 	    };
 	    if (store_revolve_hit(hits, hit_count,
 		    distances[distance_index], segment_index, span_index,
-		    span_parameter, profile_point, local_hit, revolve->ang,
-		    distance_tolerance))
+		    span_parameter, profile_point, local_hit, revolve->ang))
 		return -1;
 	    break;
 	}
@@ -967,8 +999,10 @@ revolve_curve_hits(struct hit *hits, size_t *hit_count,
 	fastf_t inline_work[3 * (REVOLVE_ROOT_INLINE_DEGREE + 1)];
 	fastf_t *evaluate_work = inline_work;
 	int heap_work = 0;
-	const int root_count = revolve_span_roots(parameters, MAX_HITS, span,
-	    ray_start, ray_direction);
+	fastf_t line_distances[2];
+	const int root_count = span->degree == 1 ?
+	    revolve_line_roots(parameters, line_distances, span, ray_start, ray_direction) :
+	    revolve_span_roots(parameters, MAX_HITS, span, ray_start, ray_direction);
 	if (root_count < 0)
 	    return -1;
 	if (span->degree > REVOLVE_ROOT_INLINE_DEGREE) {
@@ -984,15 +1018,14 @@ revolve_curve_hits(struct hit *hits, size_t *hit_count,
 		    profile_point, profile_tangent, evaluate_work))
 		continue;
 
-	    if (fabs(ray_direction[Z]) > RT_DOT_TOL) {
-		const fastf_t distance =
+	    if (span->degree == 1 || fabs(ray_direction[Z]) > RT_DOT_TOL) {
+		const fastf_t distance = span->degree == 1 ? line_distances[root_index] :
 		    (profile_point[Y] - ray_start[Z]) / ray_direction[Z];
 		point_t local_hit;
 		VJOIN1(local_hit, ray_start, distance, ray_direction);
 		if (store_revolve_hit(hits, hit_count, distance,
 			segment_index, span_index, parameters[root_index],
-			profile_point, local_hit, revolve->ang,
-			distance_tolerance)) {
+			profile_point, local_hit, revolve->ang)) {
 		    if (heap_work)
 			bu_free(evaluate_work,
 			    "REVOLVE Bezier evaluation workspace");
@@ -1030,7 +1063,7 @@ revolve_curve_hits(struct hit *hits, size_t *hit_count,
 		if (store_revolve_hit(hits, hit_count,
 			distances[distance_index], segment_index, span_index,
 			parameters[root_index], profile_point, local_hit,
-			revolve->ang, distance_tolerance)) {
+			revolve->ang)) {
 		    if (heap_work)
 			bu_free(evaluate_work,
 			    "REVOLVE Bezier evaluation workspace");
@@ -1287,7 +1320,8 @@ revolve_cap_hit(struct hit *hits, size_t *hit_count,
     fastf_t distance;
     int contains;
 
-    if (NEAR_ZERO(denominator, RT_DOT_TOL))
+    /* Only discard parallelism within roundoff of the unit directions. */
+    if (NEAR_ZERO(denominator, DBL_EPSILON))
 	return 0;
     distance = -(tangent[X] * ray_start[X] +
 	tangent[Y] * ray_start[Y]) / denominator;
@@ -1315,9 +1349,6 @@ revolve_cap_hit(struct hit *hits, size_t *hit_count,
 	    return 0;
     }
 
-    for (size_t hit_index = 0; hit_index < *hit_count; ++hit_index)
-	if (fabs(hits[hit_index].hit_dist - distance) <= distance_tolerance)
-	    return 0;
     if (*hit_count >= MAX_HITS)
 	return -1;
 
@@ -1330,6 +1361,7 @@ revolve_cap_hit(struct hit *hits, size_t *hit_count,
 	(positive_normal ? START_FACE_POS : START_FACE_NEG) :
 	(positive_normal ? END_FACE_POS : END_FACE_NEG);
     VSET(hit->hit_vpriv, profile_point[X], profile_point[Y], 0.0);
+    VSET(hit->hit_point, profile_point[X], profile_point[Y], cap_angle);
     return 0;
 }
 
@@ -1342,36 +1374,118 @@ revolve_local_contains(const struct revolve_specific *revolve,
     const fastf_t radii[2] = {radius, -radius};
     const size_t radius_count = radius <= distance_tolerance ? 1 : 2;
 
-    for (size_t radius_index = 0; radius_index < radius_count;
-	    ++radius_index) {
+    for (size_t radius_index = 0; radius_index < radius_count; ++radius_index) {
 	point2d_t profile_point = {radii[radius_index], point[Z]};
 	fastf_t angle;
+	if (!revolve_sweep_angle_tol(&angle, point, radii[radius_index],
+		revolve->ang, 0.0))
+	    continue;
 	const int contains = revolve_profile_contains(revolve, profile_point,
 	    distance_tolerance);
-	if (contains < 0)
-	    return -1;
-	if (contains && revolve_sweep_angle(&angle, point,
-		radii[radius_index], revolve->ang))
-	    return 1;
+	if (contains)
+	    return contains;
     }
     return 0;
 }
 
 
-/* A prepared-span endpoint or repeated conic root may be a touch rather than
- * a boundary crossing.  Classify only odd hit sets using points immediately
- * before and after candidates; keeping this out of the ordinary path avoids
- * imposing profile containment work on every ray. */
+static fastf_t
+revolve_ray_roundoff(const point_t ray_start, fastf_t distance)
+{
+    const fastf_t roundoff_scale = 8.0 * DBL_EPSILON;
+    return roundoff_scale * FMAX(1.0, FMAX(fabs(distance),
+	FMAX(fabs(ray_start[X]), FMAX(fabs(ray_start[Y]), fabs(ray_start[Z])))));
+}
+
+
+static int
+revolve_gap_contains(const struct revolve_specific *revolve,
+    const point_t ray_start, const vect_t ray_direction,
+    fastf_t first, fastf_t last)
+{
+    point_t midpoint;
+    const fastf_t distance = first + 0.5 * (last - first);
+    VJOIN1(midpoint, ray_start, distance, ray_direction);
+    return revolve_local_contains(revolve, midpoint,
+	revolve_ray_roundoff(ray_start, distance));
+}
+
+
+/* Proximity selects candidates for inspection, not deletion.  The open
+ * intervals on either side of each event distinguish crossings from a
+ * shared edge reported by multiple faces or an isolated grazing contact.
+ * Distances indistinguishable at ray-coordinate precision form one event. */
+static int
+revolve_resolve_close_hits(struct hit **hits, size_t *hit_count,
+    const struct revolve_specific *revolve, const point_t ray_start,
+    const vect_t ray_direction, fastf_t close_tolerance)
+{
+    size_t output_count = 0;
+    fastf_t previous = 0.0;
+
+    for (size_t first = 0; first < *hit_count;) {
+	size_t end = first + 1;
+	const fastf_t start = hits[first]->hit_dist;
+	const fastf_t roundoff = revolve_ray_roundoff(ray_start, start);
+	const fastf_t neighborhood = FMAX(close_tolerance, 2.0 * roundoff);
+	while (end < *hit_count && hits[end]->hit_dist -
+		hits[end - 1]->hit_dist <= neighborhood)
+	    ++end;
+	if (end == first + 1) {
+	    hits[output_count++] = hits[first];
+	    previous = start;
+	    first = end;
+	    continue;
+	}
+
+	const fastf_t last = hits[end - 1]->hit_dist;
+	int before = first ? revolve_gap_contains(revolve, ray_start,
+	    ray_direction, previous, start) : 0;
+	if (before < 0)
+	    return -1;
+	for (size_t event = first; event < end;) {
+	    size_t next = event + 1;
+	    struct hit *representative = hits[event];
+	    while (next < end && hits[next]->hit_dist - hits[event]->hit_dist <=
+		    2.0 * roundoff) {
+		if (hits[next] < representative)
+		    representative = hits[next];
+		++next;
+	    }
+	    const int after = next < *hit_count ? revolve_gap_contains(revolve,
+		ray_start, ray_direction, hits[next - 1]->hit_dist,
+		hits[next]->hit_dist) : 0;
+	    if (after < 0)
+		return -1;
+	    if (before != after)
+		hits[output_count++] = representative;
+	    before = after;
+	    event = next;
+	}
+	previous = last;
+	first = end;
+    }
+
+    *hit_count = output_count;
+    return 0;
+}
+
+
+/* A cap edge, prepared-span endpoint or repeated conic root can report an
+ * isolated touch.  Check these candidates on the odd-hit recovery path. */
 static int
 revolve_filter_tangencies(struct hit **hits, size_t *hit_count,
     const struct revolve_specific *revolve, const point_t ray_start,
     const vect_t ray_direction, fastf_t distance_tolerance)
 {
     size_t output_count = 0;
+    fastf_t previous = 0.0;
 
     for (size_t hit_index = 0; hit_index < *hit_count; ++hit_index) {
 	struct hit *hit = hits[hit_index];
-	int needs_classification = 0;
+	const fastf_t distance = hit->hit_dist;
+	int needs_classification = hit->hit_surfno <= START_FACE_POS &&
+	    hit->hit_surfno >= END_FACE_NEG;
 	if (hit->hit_surfno >= PREPARED_SURF_BASE) {
 	    const size_t segment_index = (size_t)(hit->hit_surfno -
 		PREPARED_SURF_BASE);
@@ -1393,32 +1507,25 @@ revolve_filter_tangencies(struct hit **hits, size_t *hit_count,
 	    }
 	}
 	if (needs_classification) {
-	    fastf_t probe_distance = FMAX(16.0 * distance_tolerance,
-		sqrt(DBL_EPSILON) * FMAX(1.0, fabs(hit->hit_dist)));
-	    for (size_t other_index = 0; other_index < *hit_count;
-		    ++other_index) {
-		if (other_index == hit_index)
-		    continue;
-		const fastf_t separation = fabs(hit->hit_dist -
-		    hits[other_index]->hit_dist);
-		if (separation > distance_tolerance)
-		    probe_distance = FMIN(probe_distance, 0.25 * separation);
-	    }
-	    point_t before;
-	    point_t after;
-	    VJOIN1(before, ray_start, hit->hit_dist - probe_distance,
-		ray_direction);
-	    VJOIN1(after, ray_start, hit->hit_dist + probe_distance,
-		ray_direction);
-	    const int before_inside = revolve_local_contains(revolve, before,
-		distance_tolerance);
-	    const int after_inside = revolve_local_contains(revolve, after,
-		distance_tolerance);
+	    const fastf_t probe_distance = FMAX(16.0 * distance_tolerance,
+		sqrt(DBL_EPSILON) * FMAX(1.0, fabs(distance)));
+	    const fastf_t left = hit_index ? FMAX(previous, distance - probe_distance) :
+		distance - probe_distance;
+	    const fastf_t right = hit_index + 1 < *hit_count ?
+		FMIN(hits[hit_index + 1]->hit_dist, distance + probe_distance) :
+		distance + probe_distance;
+	    const int before_inside = revolve_gap_contains(revolve, ray_start,
+		ray_direction, left, distance);
+	    const int after_inside = revolve_gap_contains(revolve, ray_start,
+		ray_direction, distance, right);
 	    if (before_inside < 0 || after_inside < 0)
 		return -1;
-	    if (before_inside == after_inside)
+	    if (before_inside == after_inside) {
+		previous = distance;
 		continue;
+	    }
 	}
+	previous = distance;
 	hits[output_count++] = hit;
     }
     *hit_count = output_count;
@@ -1832,19 +1939,15 @@ rt_revolve_shot(struct soltab *stp, struct xray *rp, struct application *ap, str
     struct hit *hitp;
     struct hit *hits[MAX_HITS], hit[MAX_HITS];
 
-    size_t i, j, nseg, nhits;
-    int in, out;
+    size_t i, nseg, nhits;
 
-    fastf_t k, h, aa, bb;
-    point_t dp, pr, xlated;
-    vect_t vr, ur, norm;
+    point_t pr, xlated;
+    vect_t vr;
 
     fastf_t angle;
     point2d_t hit2d, pt1;
 
     nhits = 0;
-
-    for (i=0; i<MAX_HITS; i++) hits[i] = &hit[i];
 
     vr[X] = VDOT(rev->xUnit, rp->r_dir);
     vr[Y] = VDOT(rev->yUnit, rp->r_dir);
@@ -1855,12 +1958,9 @@ rt_revolve_shot(struct soltab *stp, struct xray *rp, struct application *ap, str
     pr[Y] = VDOT(rev->yUnit, xlated);
     pr[Z] = VDOT(rev->zUnit, xlated);
 
-    VMOVE(ur, vr);
-    VUNITIZE(ur);
-
+    const fastf_t distance_tolerance = ap && ap->a_rt_i ?
+	ap->a_rt_i->rti_tol.dist : RT_LEN_TOL;
     if (fabs(rev->ang) < M_2PI) {
-	const fastf_t distance_tolerance = ap && ap->a_rt_i ?
-	    ap->a_rt_i->rti_tol.dist : RT_LEN_TOL;
 	if (revolve_cap_hit(hit, &nhits, rev, pr, vr, 0.0, 1,
 		distance_tolerance) ||
 	    revolve_cap_hit(hit, &nhits, rev, pr, vr, rev->ang, 0,
@@ -1868,61 +1968,23 @@ rt_revolve_shot(struct soltab *stp, struct xray *rp, struct application *ap, str
 	    return -1;
     }
 
-    /**
-     * calculate hyperbola parameters
-     *
-     * [ (x*x) / aa^2 ] - [ (y-h)^2 / bb^2 ] = 1
-     *
-     * x = aa cosh(t - k);
-     * y = h + bb sinh(t - k);
-     */
-
-    VREVERSE(dp, pr);
-    VSET(norm, ur[X], ur[Y], 0);
-
-    k = VDOT(dp, norm) / VDOT(ur, norm);
-    h = pr[Z] + k*vr[Z];
-
-    if (NEAR_EQUAL(fabs(ur[Z]), 1.0, RT_DOT_TOL)) {
-	aa = sqrt(pr[X]*pr[X] + pr[Y]*pr[Y]);
-	bb = MAX_FASTF;
-    } else {
-	aa = sqrt((pr[X] + k*vr[X])*(pr[X] + k*vr[X]) + (pr[Y] + k*vr[Y])*(pr[Y] + k*vr[Y]));
-	bb = sqrt(aa*aa * (1.0/(1 - ur[Z]*ur[Z]) - 1.0));
-    }
-
-    /**
-     * if (ur[Z] == 1) {
-     *	    bb = inf;
-     *	    // ray becomes a line parallel to sketch's y-axis instead of a hyberbola
-     * }
-     * if (ur[Z] == 0) {
-     *	    bb = 0;
-     *	    // ray becomes a line parallel to sketch's x-axis instead of a hyperbola
-     *	    // all hits must have x > aa
-     * }
-     */
-
-    /* handle open sketches */
-    if (!NEAR_ZERO(ur[Z], RT_DOT_TOL)) {
+    /* Open chains close in planes of constant height. Intersect them
+     * directly, including shallow rays and rays through the axis. */
+    if (!NEAR_ZERO(vr[Z], DBL_EPSILON)) {
 	for (i=0; i<rev->skt->vert_count && rev->ends[i] != -1; i++) {
 	    V2MOVE(pt1, rev->skt->verts[rev->ends[i]]);
+	    const fastf_t distance = (pt1[Y] - pr[Z]) / vr[Z];
+	    point_t local_hit;
+	    VJOIN1(local_hit, pr, distance, vr);
 	    hit2d[Y] = pt1[Y];
-	    if (NEAR_EQUAL(fabs(ur[Z]), 1.0, RT_DOT_TOL)) {
-		/* ur[Z] == 1 */
-		hit2d[X] = aa;
-	    } else {
-		hit2d[X] = aa*sqrt((hit2d[Y]-h)*(hit2d[Y]-h)/(bb*bb) + 1);
-	    }
-	    if (pt1[X] < 0) hit2d[X] = -fabs(hit2d[X]);
+	    hit2d[X] = copysign(hypot(local_hit[X], local_hit[Y]), pt1[X]);
 	    if (fabs(hit2d[X]) < fabs(pt1[X])) {
 		/* valid hit */
 		if (nhits >= MAX_HITS) return -1; /* too many hits */
-		hitp = hits[nhits++];
+		hitp = &hit[nhits++];
 		hitp->hit_magic = RT_HIT_MAGIC;
-		hitp->hit_dist = (hit2d[Y] - pr[Z]) / vr[Z];
-		hitp->hit_surfno = HORIZ_SURF_POS;
-		VJOIN1(hitp->hit_vpriv, pr, hitp->hit_dist, vr);
+		hitp->hit_dist = distance;
+		VMOVE(hitp->hit_vpriv, local_hit);
 		hitp->hit_point[X] = hit2d[X];
 		hitp->hit_point[Y] = hit2d[Y];
 		hitp->hit_point[Z] = 0;
@@ -1963,15 +2025,22 @@ rt_revolve_shot(struct soltab *stp, struct xray *rp, struct application *ap, str
     /* Intersect every prepared profile span with the ray surface. */
     nseg = rev->skt->curve.count;
     for (i=0; i<nseg; i++) {
-	const fastf_t distance_tolerance = ap && ap->a_rt_i ?
-	    ap->a_rt_i->rti_tol.dist : RT_LEN_TOL;
 	if (revolve_curve_hits(hit, &nhits, rev, i, pr, vr,
 		distance_tolerance))
 	    return -1;
     }
 
-    const fastf_t distance_tolerance = ap && ap->a_rt_i ?
-	ap->a_rt_i->rti_tol.dist : RT_LEN_TOL;
+    for (i = 0; i < nhits; ++i) {
+	size_t position = i;
+	while (position && hits[position - 1]->hit_dist > hit[i].hit_dist) {
+	    hits[position] = hits[position - 1];
+	    --position;
+	}
+	hits[position] = &hit[i];
+    }
+    if (nhits > 1 && revolve_resolve_close_hits(hits, &nhits, rev, pr, vr,
+	    FMIN(distance_tolerance, RT_LEN_TOL)))
+	return -1;
     if ((nhits % 2) && revolve_filter_tangencies(hits, &nhits,
 	    rev, pr, vr, distance_tolerance))
 	return -1;
@@ -1985,41 +2054,11 @@ rt_revolve_shot(struct soltab *stp, struct xray *rp, struct application *ap, str
 	return -1;
     }
 
-    /* sort hitpoints (an arbitrary number of hits depending on sketch) */
-    for (i=0; i<nhits; i+=2) {
-	in = out = -1;
-	for (j=0; j<nhits; j++) {
-	    if (hits[j] == NULL) continue;
-	    if (in == -1) {
-		in = j;
-		continue;
-	    }
-	    /* store shortest dist as 'in', second shortest as 'out' */
-	    if (hits[j]->hit_dist <= hits[in]->hit_dist) {
-		out = in;
-		in = j;
-	    } else if (out == -1 || hits[j]->hit_dist <= hits[out]->hit_dist) {
-		out = j;
-	    }
-	}
-	if (in == -1 || out == -1) {
-	    bu_log("failed to find valid segment. nhits: %zu\n", nhits);
-	    break;
-	}
-
-	if (ZERO(hits[in]->hit_dist - hits[out]->hit_dist)) {
-	    hits[in] = NULL;
-	    hits[out] = NULL;
-	    continue;
-	}
-
+    for (i = 0; i < nhits; i += 2) {
 	RT_GET_SEG(segp, ap->a_resource);
 	segp->seg_stp = stp;
-
-	segp->seg_in = *hits[in];
-	hits[in] = NULL;
-	segp->seg_out = *hits[out];
-	hits[out] = NULL;
+	segp->seg_in = *hits[i];
+	segp->seg_out = *hits[i + 1];
 	BU_LIST_INSERT(&(seghead->l), &(segp->l));
     }
 

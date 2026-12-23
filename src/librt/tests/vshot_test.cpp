@@ -626,6 +626,126 @@ check_tor_hits(struct rt_i *rtip, struct resource *resp)
 }
 
 
+static bool
+check_hit_distances(struct soltab *stp, struct xray *ray, struct application *ap,
+	const std::vector<double> &expected, struct seg *result = nullptr)
+{
+    struct seg head;
+    BU_LIST_INIT(&head.l);
+    const int hit_count = stp->st_meth->ft_shot(stp, ray, ap, &head);
+    struct seg *segment;
+    std::vector<double> hits;
+    while (BU_LIST_WHILE(segment, seg, &head.l)) {
+	hits.push_back(segment->seg_in.hit_dist);
+	hits.push_back(segment->seg_out.hit_dist);
+	BU_LIST_DEQUEUE(&segment->l);
+	RT_FREE_SEG(segment, ap->a_resource);
+    }
+    std::sort(hits.begin(), hits.end());
+    const double tolerance = ap->a_rt_i->rti_tol.dist;
+    if (hit_count != static_cast<int>(expected.size()) || hits.size() != expected.size() ||
+	!std::equal(hits.begin(), hits.end(), expected.begin(),
+	    [tolerance](double a, double b) { return NEAR_EQUAL(a, b, tolerance); }))
+    {
+	bu_log("Unexpected %s intersections (%zu hits, expected %zu)\n",
+		stp->st_name, hits.size(), expected.size());
+	return false;
+    }
+    struct seg span = {};
+    stp->st_meth->ft_vshot(&stp, &ray, &span, 1, ap);
+    if (!check_batch_span(stp, ray, ap, &span, static_cast<int>(expected.size() / 2)))
+	return false;
+    if (result)
+	*result = span;
+    return true;
+}
+
+
+// A cone z = 2r with a cylindrical bore r = 100. Shallow rays
+// must resolve the lean, and a vertical line in the sketch must
+// remain a cylinder even for an exactly horizontal ray.
+static int
+check_revolve_hits(struct rt_i *rtip, struct resource *resp, double sign)
+{
+    point2d_t vertices[] = {{100, 200}, {500, 1000}, {100, 1000}};
+    for (auto &vertex : vertices)
+	vertex[X] *= sign;
+    struct line_seg lines[3] = {};
+    void *segments[3];
+    int reverse[3] = {};
+    for (int i = 0; i < 3; ++i) {
+	lines[i].magic = CURVE_LSEG_MAGIC;
+	lines[i].start = i;
+	lines[i].end = (i + 1) % 3;
+	segments[i] = &lines[i];
+    }
+    struct rt_sketch_internal sketch = {};
+    sketch.magic = RT_SKETCH_INTERNAL_MAGIC;
+    sketch.vert_count = 3;
+    sketch.verts = vertices;
+    sketch.curve.count = 3;
+    sketch.curve.segment = segments;
+    sketch.curve.reverse = reverse;
+    struct rt_revolve_internal solid = {};
+    solid.magic = RT_REVOLVE_INTERNAL_MAGIC;
+    VSET(solid.axis3d, 0.0, 0.0, 1.0);
+    VSET(solid.r, 1.0, 0.0, 0.0);
+    solid.ang = M_2PI;
+    solid.skt = &sketch;
+    BU_VLS_INIT(&solid.sketch_name);
+    struct directory entry;
+    struct soltab *stp = prep_solid(rtip, ID_REVOLVE, &solid, &entry, "bored.s");
+    bu_vls_free(&solid.sketch_name);
+    if (!stp)
+	return 1;
+
+    struct application ap;
+    RT_APPLICATION_INIT(&ap);
+    ap.a_rt_i = rtip;
+    ap.a_resource = resp;
+    int failures = 0;
+    for (double lean : {0.0, 0.5 * RT_DOT_TOL}) {
+	struct xray ray = {};
+	ray.magic = RT_RAY_MAGIC;
+	VSET(ray.r_pt, -1000.0, 0.0, 600.0);
+	VSET(ray.r_dir, 1.0, 0.0, lean);
+	VUNITIZE(ray.r_dir);
+	const double x = ray.r_dir[X], z = ray.r_dir[Z];
+	if (!check_hit_distances(stp, &ray, &ap, {700.0 / (x + 0.5*z),
+		    900.0 / x, 1100.0 / x, 1300.0 / (x - 0.5*z)}))
+	    ++failures;
+
+	VSET(ray.r_pt, 200.0, 0.0, -100.0);
+	VSET(ray.r_dir, lean, 0.0, 1.0);
+	VUNITIZE(ray.r_dir);
+	struct seg span = {};
+	if (!check_hit_distances(stp, &ray, &ap, {500.0 / (ray.r_dir[Z] - 2.0*ray.r_dir[X]),
+		    1100.0 / ray.r_dir[Z]}, &span)) {
+	    ++failures;
+	    continue;
+	}
+
+	// The cap and cone have different normals even at the same
+	// azimuth. The cap interpolates from radius 500 down to 100.
+	struct uvcoord uv = {};
+	span.seg_out.hit_rayp = &ray;
+	stp->st_meth->ft_uv(&ap, stp, &span.seg_out, &uv);
+	const double radius = ray.r_pt[X] + 1100.0 * lean;
+	const double tol = rtip->rti_tol.perp;
+	if (!NEAR_EQUAL(span.seg_in.hit_normal[Z], -1.0 / sqrt(5.0), tol) ||
+	    !NEAR_EQUAL(span.seg_out.hit_normal[Z], 1.0, tol) ||
+	    !NEAR_EQUAL(uv.uv_v, (500.0 - radius) / 400.0, tol)) {
+	    bu_log("REVOLVE profile sign %g lean %g: normals Z %g and %g, cap V %g\n",
+		sign, lean, span.seg_in.hit_normal[Z], span.seg_out.hit_normal[Z], uv.uv_v);
+	    ++failures;
+	}
+    }
+    stp->st_meth->ft_free(stp);
+    bu_free(stp, "vshot soltab");
+    return failures;
+}
+
+
 /* In the z = -3 section the tilted ellipse crosses the rotation axis.
  * Its signed radial coordinates satisfy 73r^2 - 222r - 148 = 0.  Only
  * the positive root bounds the solid.  At z = 0 both radii are valid. */
@@ -657,44 +777,14 @@ check_eto_hits(struct rt_i *rtip, struct resource *resp)
 	VSET(ray.r_pt, -origin, 0.0, height);
 	VSET(ray.r_dir, 1.0, 0.0, 0.0);
 
-	struct seg head;
-	BU_LIST_INIT(&head.l);
-	stp->st_meth->ft_shot(stp, &ray, &ap, &head);
-	struct seg *segment;
-	std::vector<double> hits;
-	while (BU_LIST_WHILE(segment, seg, &head.l)) {
-	    hits.push_back(segment->seg_in.hit_dist - origin);
-	    hits.push_back(segment->seg_out.hit_dist - origin);
-	    BU_LIST_DEQUEUE(&segment->l);
-	    RT_FREE_SEG(segment, resp);
-	}
-	std::sort(hits.begin(), hits.end());
-	const std::vector<double> expected = ZERO(height) ?
-	    std::vector<double>{-torus.eto_r - half_width,
-		-torus.eto_r + half_width,
+	std::vector<double> expected = ZERO(height) ?
+	    std::vector<double>{-torus.eto_r - half_width, -torus.eto_r + half_width,
 		torus.eto_r - half_width, torus.eto_r + half_width} :
 	    std::vector<double>{-outer, outer};
-	const double tolerance = rtip->rti_tol.dist;
-	if (hits.size() != expected.size() ||
-	    !std::equal(hits.begin(), hits.end(), expected.begin(),
-		[tolerance](double a, double b) {
-		    return NEAR_EQUAL(a, b, tolerance);
-		}))
-	{
-	    bu_log("Unexpected ETO intersections at z=%g (%zu hits, expected %zu)\n",
-		height, hits.size(), expected.size());
+	for (double &distance : expected)
+	    distance += origin;
+	if (!check_hit_distances(stp, &ray, &ap, expected))
 	    ++failures;
-	}
-
-	struct seg span = {};
-	struct xray *rayp = &ray;
-	stp->st_meth->ft_vshot(&stp, &rayp, &span, 1, &ap);
-	if (!check_batch_span(stp, &ray, &ap, &span,
-		static_cast<int>(expected.size() / 2)))
-	{
-	    bu_log("Unexpected ETO batch span at z=%g\n", height);
-	    ++failures;
-	}
     }
 
     struct xray contract_hit = {};
@@ -788,6 +878,11 @@ main(int argc, char *argv[])
 
     if (check_tor_hits(rtip, resp))
 	bu_exit(1, "FAIL: TOR skipped-slot regression\n");
+
+    for (double sign : {1.0, -1.0}) {
+	if (check_revolve_hits(rtip, resp, sign))
+	    bu_exit(1, "FAIL: REVOLVE scalar/vshot intersection regression\n");
+    }
 
     if (check_eto_hits(rtip, resp))
 	bu_exit(1, "FAIL: ETO scalar/vshot intersection regression\n");
