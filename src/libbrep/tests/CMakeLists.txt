@@ -3446,6 +3446,10 @@ add_exact_corpus_test(m35 r485 shallow_torus_cut 5 65536 --ray-tolerance 0.00000
 # an unmatched pair of arcs with exactly the same endpoints.
 add_exact_corpus_test(m35 r121 crescent_parity 11 65536 TIMEOUT 90 --ray-tolerance 0.000005 --require-trim-closure)
 
+# On ray 4986 a distant polyline on the same face kept an unrelated
+# near miss eligible for crack recovery, adding 3.31 mm of material.
+add_exact_corpus_test(havoc r.side1 polyline_boundary 122 65536 TIMEOUT 180 --ray-tolerance 0.000005 --require-trim-closure)
+
 # Trim classification must keep the narrow sides in each orientation.
 add_exact_corpus_test(havoc r.rot38 curved_trim_parity 23 65536 --ray-tolerance 0.000005 --require-trim-closure)
 add_exact_corpus_test(havoc r.rot138 curved_trim_parity 23 65536 --ray-tolerance 0.000005 --require-trim-closure)
@@ -3622,10 +3626,10 @@ endforeach()
 # than four millionths of a millimeter. Joining by proximity swaps
 # the two branches at a turn and leaves unmatched edges.
 add_exact_corpus_test(m35 r488 crossing_extrusions 11 65536 TIMEOUT 90 --ray-tolerance 0.000005 --require-trim-closure)
-# Use the standard corpus sample for r489. In the larger trace, ray
-# 43868 reports two native B-Rep hits outside the cutter face trim.
-# The source and four successive tessellations agree on a miss.
-add_exact_corpus_test(m35 r489 crossing_extrusions 5 16384 TIMEOUT 90 --ray-tolerance 0.000005 --require-trim-closure)
+# Ray 43868 misses the cutter on both sides. The source and four
+# successive tessellations agree. UV proximity alone used to turn
+# the misses into a material interval nearly 17 mm long.
+add_exact_corpus_test(m35 r489 crossing_extrusions 5 65536 TIMEOUT 90 --ray-tolerance 0.000005 --require-trim-closure)
 # The projected turns are 0.000116 mm apart, within the overlap
 # tolerance even though a point on one does not lie on the other.
 add_exact_corpus_test(m35 r1022 crossing_extrusions 15 65536 TIMEOUT 90 --ray-tolerance 0.000005 --require-trim-closure)

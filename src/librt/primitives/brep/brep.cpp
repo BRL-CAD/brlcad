@@ -886,6 +886,64 @@ utah_newton_4corner_solver(const BBNode* sbv, const ON_Surface* surf,
 }
 
 
+// A NURBS span with positive weights lies in the convex hull of its
+// active controls. Bounding the full curve is conservative even when
+// the edge uses only a reversed subinterval. If the bounds are unknown,
+// leave the decision to crack recovery.
+static bool
+brep_edge_may_reach(const ON_BrepEdge &edge, const ON_3dPoint &point, double tolerance)
+{
+    if (!(edge.m_tolerance >= 0.0))
+	return true;
+    const double limit = tolerance + edge.m_tolerance;
+    if (edge.Degree() == 1 && edge.SpanCount() == 1) {
+	const ON_Line line(edge.PointAtStart(), edge.PointAtEnd());
+	return line.MinimumDistanceTo(point) <= limit;
+    }
+
+    const auto *curve = ON_NurbsCurve::Cast(edge.EdgeCurveOf());
+    if (!curve) {
+	const auto *polyline = ON_PolylineCurve::Cast(edge.EdgeCurveOf());
+	double t;
+	if (!polyline || !polyline->m_pline.ClosestPointTo(point, &t))
+	    return true;
+	return polyline->m_pline.PointAt(t).DistanceTo(point) <= limit;
+    }
+    const int order = curve->Order();
+    for (int k = 0; k <= curve->CVCount() - order; ++k) {
+	if (!(curve->Knot(k + order - 2) < curve->Knot(k + order - 1)))
+	    continue;
+	ON_BoundingBox box;
+	for (int c = k; c < k + order; ++c) {
+	    ON_3dPoint cv;
+	    if (!(curve->Weight(c) > 0.0) || !curve->GetCV(c, cv) || !box.Set(cv, c != k))
+		return true;
+	}
+	if (box.MinimumDistanceTo(point) <= limit)
+	    return true;
+    }
+    return false;
+}
+
+
+// A near miss in UV can lie millimetres outside the trimmed face.
+// Check every boundary since the closest trim in UV need not be the
+// closest in space. Only misses eligible for recovery pay this cost.
+static bool
+brep_near_boundary(const ON_BrepFace &face, const ON_3dPoint &point, double tolerance)
+{
+    for (int i = 0; i < face.LoopCount(); ++i) {
+	const auto *loop = face.Loop(i);
+	for (int j = 0; j < loop->TrimCount(); ++j) {
+	    const auto *edge = loop->Trim(j)->Edge();
+	    if (!edge || brep_edge_may_reach(*edge, point, tolerance))
+		return true;
+	}
+    }
+    return false;
+}
+
+
 static int
 utah_brep_intersect(const BBNode* sbv, const ON_BrepFace* face,
     const ON_Surface* surf, pt2d_t& uv, const ON_Ray& ray,
@@ -955,6 +1013,8 @@ utah_brep_intersect(const BBNode* sbv, const ON_BrepFace* face,
 		vect_t vpt;
 		vect_t vnorm;
 		_pt = ray.m_origin + (ray.m_dir * t[i]);
+		if (!brep_near_boundary(*face, _pt, std::max(model_tolerance, BREP_EDGE_MISS_TOLERANCE)))
+		    continue;
 		VMOVE(vpt, _pt);
 		if (face->m_bRev) {
 		    //bu_log("Reversing normal for Face:%d\n", face->m_face_index);
