@@ -781,6 +781,7 @@ rt_ars_bbox(struct rt_db_internal *ip, point_t *min, point_t *max, const struct 
 C_DECL int
 rt_ars_prep(struct soltab *stp, struct rt_db_internal *ip, struct rt_i *rtip)
 {
+    const char *name = stp->st_dp ? stp->st_dp->d_namep : "unnamed";
     struct rt_db_internal intern;
     struct rt_bot_internal *bot;
     struct model *m;
@@ -796,7 +797,7 @@ rt_ars_prep(struct soltab *stp, struct rt_db_internal *ip, struct rt_i *rtip)
     r = BU_LIST_FIRST(nmgregion, &m->r_hd);
 
     if (rt_ars_tess(&r, m, ip, &rtip->rti_ttol, &rtip->rti_tol)) {
-	bu_log("Failed to tessellate ARS (%s)\n", stp->st_dp->d_namep);
+	bu_log("Failed to tessellate ARS (%s)\n", name);
 	nmg_km(m);
 	return -1;
     }
@@ -805,7 +806,7 @@ rt_ars_prep(struct soltab *stp, struct rt_db_internal *ip, struct rt_i *rtip)
     bot = nmg_bot(s, vlfree, &rtip->rti_tol);
 
     if (!bot) {
-	bu_log("Failed to convert ARS to BOT (%s)\n", stp->st_dp->d_namep);
+	bu_log("Failed to convert ARS to BOT (%s)\n", name);
 	nmg_km(m);
 	return -1;
     }
