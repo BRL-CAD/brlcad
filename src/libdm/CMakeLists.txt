@@ -77,14 +77,15 @@ set_target_properties(libdm PROPERTIES
   SOVERSION 20
 )
 
+# Variants which compile the libdm sources, depending on configuration.
+set(LIBDM_TARGETS libdm libdm-obj libdm-static libdm-brlcad-obj)
+
 if(OpenSSL_FOUND OR OPENSSL_FOUND)
-  target_compile_definitions(libdm PRIVATE HAVE_PKG_TLS=1)
-  if(TARGET libdm-obj)
-    target_compile_definitions(libdm-obj PRIVATE HAVE_PKG_TLS=1)
-  endif()
-  if(TARGET libdm-brlcad-obj)
-    target_compile_definitions(libdm-brlcad-obj PRIVATE HAVE_PKG_TLS=1)
-  endif()
+  foreach(dm_target ${LIBDM_TARGETS})
+    if(TARGET ${dm_target})
+      target_compile_definitions(${dm_target} PRIVATE HAVE_PKG_TLS=1)
+    endif()
+  endforeach()
 endif()
 
 if(TARGET profont_ProFont_ttf_cp)
@@ -208,7 +209,7 @@ foreach(backend ${DM_BUILTIN_FRAMEBUFFERS})
   string(APPEND DM_BUILTIN_FRAMEBUFFER_ENTRIES "    &${backend},\n")
 endforeach()
 configure_file(dm_builtin.h.in dm_builtin.h @ONLY)
-foreach(dm_target libdm libdm-obj libdm-static libdm-brlcad-obj)
+foreach(dm_target ${LIBDM_TARGETS})
   if(TARGET ${dm_target})
     target_include_directories(${dm_target} PRIVATE ${CMAKE_CURRENT_BINARY_DIR})
   endif()

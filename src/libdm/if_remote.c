@@ -70,6 +70,7 @@ static struct pkg_switch pkgswitch[] = {
 };
 
 
+#ifdef HAVE_PKG_TLS
 static int
 rem_tls_negotiate(struct pkg_conn *connection)
 {
@@ -81,6 +82,7 @@ rem_tls_negotiate(struct pkg_conn *connection)
 	pkg_waitfor(MSG_FBTLS, &response, sizeof(response), connection) ==
 	(int)sizeof(response) && response == 1;
 }
+#endif
 
 
 /* True if the non-null string s is all digits */
