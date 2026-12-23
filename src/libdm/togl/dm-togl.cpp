@@ -73,7 +73,7 @@ struct dm_toglvars {
 struct togl_vars {
     struct dm *dmp;
     Tcl_Interp *interp;
-    struct bu_vls widget;	/* Togl widget path */
+    struct bu_vls widget;	/* Togl widget command */
     struct bu_vls owned;	/* window destroyed on close */
     struct FONScontext *fs;
     int font;
@@ -281,6 +281,13 @@ togl_open(void *UNUSED(ctx), void *vinterp, int argc, const char **argv)
 	    "-width", bu_vls_cstr(&width), "-height", bu_vls_cstr(&height),
 	    "-rgba", "true", "-double", "true", "-depth", "true"};
 	ok = togl_eval(interp, sizeof(create) / sizeof(create[0]), create) == TCL_OK;
+    }
+    /* The widget dies with its command, and applications name their own
+     * commands after the display's path, so keep Togl's under another name. */
+    if (ok && !dmp->i->dm_top) {
+	bu_vls_strcat(&vars->widget, ".togl");
+	const char *rename[] = {"rename", path, bu_vls_cstr(&vars->widget)};
+	ok = togl_eval(interp, sizeof(rename) / sizeof(rename[0]), rename) == TCL_OK;
     }
     if (ok && dmp->i->dm_top) {
 	const char *pack[] = {"pack", bu_vls_cstr(&vars->widget),
