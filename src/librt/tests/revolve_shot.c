@@ -313,6 +313,8 @@ shoot_profile(struct rt_sketch_internal *sketch, fastf_t angle,
 	    validate_hit(&application, &solid, &ray, &segment->seg_out, 0))
 	    failed = 1;
 	if (interval_count < 4) {
+	    if (segment->seg_out.hit_dist <= segment->seg_in.hit_dist)
+		failed = 1;
 	    intervals[interval_count][0] = segment->seg_in.hit_dist;
 	    intervals[interval_count][1] = segment->seg_out.hit_dist;
 	    interval_count++;
@@ -332,10 +334,13 @@ shoot_profile(struct rt_sketch_internal *sketch, fastf_t angle,
     }
     if (interval_count != expected_count)
 	failed = 1;
-    for (size_t index = 0; index < expected_count && !failed; ++index)
-	if (!NEAR_EQUAL(intervals[index][0], expected[index][0], RT_LEN_TOL) ||
-	    !NEAR_EQUAL(intervals[index][1], expected[index][1], RT_LEN_TOL))
+    for (size_t index = 0; index < expected_count && !failed; ++index) {
+	const fastf_t tolerance = FMIN(RT_LEN_TOL,
+	    0.25 * (expected[index][1] - expected[index][0]));
+	if (!NEAR_EQUAL(intervals[index][0], expected[index][0], tolerance) ||
+	    !NEAR_EQUAL(intervals[index][1], expected[index][1], tolerance))
 	    failed = 1;
+    }
 
     OBJ[ID_REVOLVE].ft_free(&solid);
     bu_vls_free(&revolve.sketch_name);
@@ -727,6 +732,61 @@ check_partial_sweep_near_seams(void)
     direction[Z] = -direction[Z];
     if (shoot_profile(&sketch, M_PI_2, ray_origin, direction, profile_entry, 1)) {
 	bu_log("partial sweep retained a cap hit outside the profile\n");
+	return 1;
+    }
+
+    const fastf_t seam_entry[][2] = {{diagonal, 2.0 * diagonal}};
+    VSET(ray_origin, -1.0, 3.0, 2.0);
+    direction[Z] = -direction[Z];
+    if (shoot_profile(&sketch, M_PI_2, ray_origin, direction, seam_entry, 1)) {
+	bu_log("partial sweep did not retain exactly one seam crossing\n");
+	return 1;
+    }
+
+    const fastf_t offsets[] = {0.0001, 0.25 * RT_LEN_TOL, 0.0, -0.25 * RT_LEN_TOL};
+    for (size_t index = 0; index < sizeof(offsets) / sizeof(offsets[0]); ++index) {
+	const fastf_t offset = offsets[index];
+	const size_t count = offset > 0.0 ? 1 : 0;
+	const fastf_t exit = (1.0 + offset) * diagonal;
+	const fastf_t forward[][2] = {{diagonal, exit}};
+	const fastf_t backward[][2] = {{-exit, -diagonal}};
+	for (int cap = 0; cap <= 1; ++cap) {
+	    ray_origin[X] = cap ? -1.0 :
+		sqrt(16.0 - ray_origin[Y] * ray_origin[Y]) + 1.0;
+	    ray_origin[Z] = 1.0 + offset;
+	    VSET(direction, (cap ? 1.0 : -1.0) / diagonal, 0.0, -1.0 / diagonal);
+	    const int failed_forward = shoot_profile(&sketch, M_PI_2, ray_origin,
+		direction, forward, count);
+	    VREVERSE(direction, direction);
+	    if (failed_forward || shoot_profile(&sketch, M_PI_2, ray_origin,
+		    direction, backward, count)) {
+		bu_log("partial sweep misclassified %s contacts at offset %.17g\n",
+		    cap ? "cap/profile" : "profile/profile", offset);
+		return 1;
+	    }
+	}
+    }
+
+    VSET(ray_origin, -1.0, 4.0, 0.5);
+    VSET(direction, 1.0, 0.0, 0.0);
+    if (shoot_profile(&sketch, M_PI_2, ray_origin, direction, NULL, 0)) {
+	bu_log("partial sweep retained an isolated cap graze\n");
+	return 1;
+    }
+
+    const fastf_t slope = 0.1;
+    const fastf_t inner = sqrt(3.0);
+    const fastf_t outer = sqrt(15.0);
+    const fastf_t chord_height = 0.25 * RT_LEN_TOL * slope;
+    VSET(ray_origin, -5.0, 1.0, 1.0 - chord_height - slope * (5.0 + inner));
+    VSET(direction, 1.0, 0.0, slope);
+    VUNITIZE(direction);
+    const fastf_t two_chords[][2] = {
+	{(5.0 - outer) / direction[X], (5.0 - inner) / direction[X]},
+	{(5.0 + inner) / direction[X], (1.0 - ray_origin[Z]) / direction[Z]}
+    };
+    if (shoot_profile(&sketch, M_2PI, ray_origin, direction, two_chords, 2)) {
+	bu_log("a short REVOLVE chord changed a separate interval\n");
 	return 1;
     }
     return 0;
