@@ -43,6 +43,7 @@ if(BUILD_TESTING AND TARGET libdm)
     DEPENDS ged-dm
     VERBATIM
   )
+  distclean("${_ged_dm_test_root}")
   brlcad_addexec(ged_test_dm_plugin dm_plugin.cpp "libged;libdm" TEST)
   add_dependencies(ged_test_dm_plugin ged_dm_test_plugins)
   brlcad_add_test(NAME ged_dm_plugin COMMAND ged_test_dm_plugin automatic)

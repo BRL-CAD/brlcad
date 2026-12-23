@@ -56,6 +56,7 @@ if(TARGET libged)
   brlcad_addexec(regress_graph regress_graph.cpp "libged;libwdb;librt;libbu" TEST_USESDATA)
   brlcad_regression_test(regress-ged_graph "regress_graph;ged-graph;ged_exec" EXEC regress_graph)
   distclean("${CMAKE_CURRENT_BINARY_DIR}/regress_graph.g")
+  distclean("${CMAKE_CURRENT_BINARY_DIR}/regress-ged_graph.log")
 endif(TARGET libged)
 
 cmakefiles(

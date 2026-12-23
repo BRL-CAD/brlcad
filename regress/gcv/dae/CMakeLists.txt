@@ -15,6 +15,7 @@ if(TARGET gcv AND TARGET gcv-assetimport AND TARGET mged)
   )
   brlcad_regression_test(regress-assetimport-scene "gcv;gcv-assetimport;mged" TEST_DEFINED)
   distclean("${CMAKE_CURRENT_BINARY_DIR}/assetimport-scene.g")
+  distclean("${CMAKE_CURRENT_BINARY_DIR}/cache")
 endif()
 
 cmakefiles(

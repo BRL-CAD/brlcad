@@ -7,6 +7,7 @@ foreach(source ${DM_GL_IMPLEMENTATION_SRCS})
   get_filename_component(source_name "${source}" NAME)
   set(wrapper "${CMAKE_CURRENT_BINARY_DIR}/osmesa-${source_name}")
   file(CONFIGURE OUTPUT "${wrapper}" CONTENT "#include \"${source}\"\n" @ONLY)
+  distclean("${wrapper}")
   list(APPEND SWRAST_SRCS "${wrapper}")
 endforeach()
 
