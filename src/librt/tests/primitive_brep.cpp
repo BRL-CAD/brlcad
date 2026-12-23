@@ -906,6 +906,40 @@ check_arb_face_planes(int type)
 
 
 static int
+check_reordered_arb_planes()
+{
+    // Two inverse permutations have the same displacement score.
+    // The tapered wall doubles the fourth corner's distance from
+    // the ray plane in one ordering, putting it outside tolerance.
+    struct bn_tol tol = BN_TOL_INIT_TOL;
+    const double offset = 0.8 * tol.dist;
+    struct rt_arb_internal legacy = {};
+    legacy.magic = RT_ARB_INTERNAL_MAGIC;
+    VSET(legacy.pt[0], 8, 0, 0);
+    VSET(legacy.pt[1], 8, -11, 0);
+    VSET(legacy.pt[2], 7 + offset, -11, 9);
+    VSET(legacy.pt[3], 6, 0, 18);
+    VSET(legacy.pt[4], 0, 0, 1);
+    VSET(legacy.pt[5], 0, -11, 1);
+    VSET(legacy.pt[6], -1, -11, 10);
+    VSET(legacy.pt[7], -2, 0, 19);
+
+    struct rt_arb_internal repaired = {};
+    if (rt_arb_repair(&repaired, &legacy, &tol, 0) != ARB8) {
+	bu_log("ERROR: unable to reorder the tapered ARB8\n");
+	return 1;
+    }
+    struct rt_db_internal intern;
+    RT_DB_INTERNAL_INIT(&intern);
+    intern.idb_major_type = DB5_MAJORTYPE_BRLCAD;
+    intern.idb_minor_type = ID_ARB8;
+    intern.idb_ptr = &repaired;
+    intern.idb_meth = &OBJ[ID_ARB8];
+    return check_brep("reordered tapered ARB8", &intern, 6);
+}
+
+
+static int
 check_perturbed_thin_arb()
 {
     struct rt_arb_internal arb = {};
@@ -1138,6 +1172,7 @@ main(int argc, char **argv)
     result |= check_vol();
     for (int type = ARB5; type <= ARB8; ++type)
 	result |= check_arb_face_planes(type);
+    result |= check_reordered_arb_planes();
     result |= check_perturbed_thin_arb();
     result |= check_perturbed_arb6();
     result |= check_concave_arb();

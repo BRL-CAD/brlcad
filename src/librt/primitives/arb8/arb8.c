@@ -2999,6 +2999,29 @@ arb_repair_score(const struct rt_arb_internal *candidate, const struct rt_arb_in
 }
 
 
+/* Validation checks coplanarity without privileging any three corners.
+ * Ray prep uses the first three distinct corners in face order. Two
+ * valid permutations can therefore disagree at the fourth corner. */
+static int
+arb_repair_fits_planes(struct rt_arb_internal *candidate, const struct bn_tol *tol)
+{
+    struct prep_arb pa;
+    memset(&pa, 0, sizeof(pa));
+    pa.pa_tol_sq = tol->dist_sq;
+    if (rt_arb_mk_planes(&pa, candidate, "(repair)") < 0)
+	return 0;
+
+    for (int i = 0; i < pa.pa_faces; ++i) {
+	if (pa.pa_npts[i] != 4)
+	    continue;
+	const fastf_t *fourth = candidate->pt[pa.pa_pindex[3][i]];
+	if (fabs(DIST_PNT_PLANE(fourth, pa.pa_face[i].peqn)) > tol->dist)
+	    return 0;
+    }
+    return 1;
+}
+
+
 static int
 arb_try_permutations(struct rt_arb_internal *best_arb, fastf_t *best_score,
 		     const point_t src[8], int nsrc, const struct rt_arb_internal *arb,
@@ -3013,8 +3036,17 @@ arb_try_permutations(struct rt_arb_internal *best_arb, fastf_t *best_score,
 	arb_make_candidate(&candidate, src, nsrc, perm);
 	(void)rt_arb_validate(NULL, &candidate, tol, &issues);
 	if (!issues) {
-	    fastf_t score = arb_repair_score(&candidate, arb);
-	    if (score < *best_score) {
+	    const fastf_t score = arb_repair_score(&candidate, arb);
+	    int better = score < *best_score;
+	    /* Inverse permutations can sum the same eight squared
+	     * lengths in different orders. Resolve only rounding ties. */
+	    const double roundoff = 8.0 * DBL_EPSILON * score;
+	    if (isfinite(score) && isfinite(*best_score) && fabs(score - *best_score) <= roundoff) {
+		const int fit = arb_repair_fits_planes(&candidate, tol);
+		if (fit != arb_repair_fits_planes(best_arb, tol))
+		    better = fit;
+	    }
+	    if (better) {
 		memcpy(best_arb, &candidate, sizeof(struct rt_arb_internal));
 		*best_score = score;
 	    }
