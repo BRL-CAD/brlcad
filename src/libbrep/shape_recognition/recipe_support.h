@@ -215,8 +215,9 @@ band_difference(floor_node stock, floor_node tool)
 }
 
 void replace_nested_nucleus(struct subbrep_island_data &island, floor_node root, char operation);
+bool band_recipe_contains(const csg_recipe_node &node, const ON_3dPoint &point);
 struct subbrep_island_data *make_nested_partition_recipe(const ON_Brep &part, floor_node root, int &next_id);
-struct subbrep_island_data *recognize_blend_band(const ON_Brep &part, int &next_id, struct bu_vls *msgs);
+struct subbrep_island_data *recognize_blend_band(const ON_Brep &part, int &next_id, struct bu_vls *msgs, double deviation);
 bool try_rounded_shoulder(struct bu_vls *msgs, struct subbrep_island_data &island, int bool_flag);
 bool try_offset_floor_cutter(struct bu_vls *msgs, struct subbrep_island_data &island);
 

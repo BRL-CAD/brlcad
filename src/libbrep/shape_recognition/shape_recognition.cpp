@@ -1060,7 +1060,7 @@ install_partition_recipe(struct subbrep_island_data &island,
 	}
     }
 
-    pending_recipe residual_recipe(optional_core ? recognize_blend_band(*residual, next_id, msgs) : nullptr, free_recipe);
+    pending_recipe residual_recipe(optional_core ? recognize_blend_band(*residual, next_id, msgs, deviation) : nullptr, free_recipe);
     if (!residual_recipe && deviation > 0.0)
 	residual_recipe.reset(recognize_tangent_envelopes(*residual, next_id, deviation, msgs));
     discard_island_recipe(&island);
@@ -3109,6 +3109,12 @@ append_axial_cap(ON_Brep &remainder, const ON_Brep &part, const axial_end_plan &
 }
 }
 
+bool
+brep_csg::band_recipe_contains(const csg_recipe_node &node, const ON_3dPoint &point)
+{
+    return rounded_end_contains(node, {}, point);
+}
+
 static floor_node crossed_rail_middle(const ON_Brep &part, const ON_Plane &low, const ON_Plane &high,
     double deviation, struct bu_vls *msgs);
 
@@ -3408,7 +3414,7 @@ try_saddle_bore_cutter(struct bu_vls *msgs, struct subbrep_island_data &island)
 }
 
 static bool
-try_cutter_cap_recipe(struct bu_vls *msgs, struct subbrep_island_data &island)
+try_cutter_cap_recipe(struct bu_vls *msgs, struct subbrep_island_data &island, double deviation)
 {
     std::unique_ptr<ON_Brep> cutter(subbrep_make_brep_from_loops(island.brep,
 	island.island_loops, island.island_loops_cnt, island.fil, island.fil_cnt));
@@ -3439,7 +3445,7 @@ try_cutter_cap_recipe(struct bu_vls *msgs, struct subbrep_island_data &island)
 	    if (first_analytic != last_analytic) {
 		auto &candidate = first_analytic ? ends.front() : ends.back();
 		auto &residual = first_analytic ? ends.back() : ends.front();
-		installed = install_partition_recipe(island, caps, residual, CSG_BOOL_SUBTRACT, &candidate, msgs);
+		installed = install_partition_recipe(island, caps, residual, CSG_BOOL_SUBTRACT, &candidate, msgs, deviation);
 	    } else {
 		ends.front()->Append(*ends.back());
 		installed = install_partition_recipe(island, caps, ends.front(), CSG_BOOL_SUBTRACT);
@@ -7615,7 +7621,7 @@ brep_to_csg_impl(struct bu_vls *msgs, const ON_Brep *brep, csg_audit_json *audit
 		    audit ? 0.0 : max_deviation_mm)) ||
 		(max_deviation_mm > 0.0 && !audit && try_corrugation_window(msgs, *sb, max_deviation_mm)))) ||
 	     (bool_flag == -1 && (audit_attempt(trace, "offset_floor_cutter", try_offset_floor_cutter(msgs, *sb)) ||
-		audit_attempt(trace, "cutter_cap_partition", try_cutter_cap_recipe(msgs, *sb)))));
+		audit_attempt(trace, "cutter_cap_partition", try_cutter_cap_recipe(msgs, *sb, audit ? 0.0 : max_deviation_mm)))));
 
 	// If our object count is growing beyond reason, bail
 	if (obj_cnt > CSG_BREP_MAX_OBJS) {

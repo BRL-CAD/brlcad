@@ -440,8 +440,54 @@ band_blend_window(ON_BoundingBox &bounds, const ON_BrepFace &face, const ON_Xfor
 }
 
 bool
+check_band_cut(const csg_recipe_node &stock, const csg_recipe_node &cut, const ON_Brep &shell,
+    const ON_BoundingBox &box, const ON_Xform &to_local, double deviation, int blend, struct bu_vls *msgs)
+{
+    const auto contains = [&](const ON_3dPoint &point) {
+	return brep_csg::band_recipe_contains(stock, point) && !brep_csg::band_recipe_contains(cut, point);
+    };
+    const auto in_window = [&](const ON_3dPoint &point) {
+	return box.IsPointIn(to_local * point, true);
+    };
+    const ON_3dVector margin(deviation, deviation, deviation);
+    const ON_BoundingBox probe_box(box.Min() - margin, box.Max() + margin);
+    constexpr int validation_grid = 37;
+    size_t interior = 0;
+    size_t seams = 0;
+    for (int index = 0; index < shell.m_F.Count(); ++index) {
+	const auto &face = shell.m_F[index];
+	ON_BoundingBox bounds;
+	if (band_blend_window(bounds, face, to_local) && bounds.IsDisjoint(probe_box))
+	    continue;
+	std::vector<trimmed_face_sample> samples;
+	if (!sample_trimmed_face(samples, face, validation_grid)) {
+	    if (msgs)
+		bu_vls_printf(msgs, "Blend-band patch %d could not sample shell face %d\n", blend, index);
+	    return false;
+	}
+	for (const auto &sample : samples) {
+	    const auto normal = face.m_bRev ? -sample.normal : sample.normal;
+	    const auto inside = sample.position - deviation * normal;
+	    const auto outside = sample.position + deviation * normal;
+	    if (!in_window(sample.position) && !in_window(inside) && !in_window(outside))
+		continue;
+	    if (!contains(inside) || contains(outside)) {
+		if (msgs)
+		    bu_vls_printf(msgs, "Blend-band patch %d failed boundary check on shell face %d\n", blend, index);
+		return false;
+	    }
+	    if (sample.on_trim)
+		++seams;
+	    else
+		++interior;
+	}
+    }
+    return interior && seams;
+}
+
+bool
 band_blend_patch(csg_recipe_node &analytic, csg_recipe_node &patches, const band_layout &band,
-    int blend, struct bu_vls *msgs)
+    int blend, struct bu_vls *msgs, double deviation, double &support_peak)
 {
     const auto &part = band.topology.part;
     const auto &face = part.m_F[blend];
@@ -486,12 +532,23 @@ band_blend_patch(csg_recipe_node &analytic, csg_recipe_node &patches, const band
     auto shell = csg_projected_face_shell(part, blend, projection, window, msgs);
     if (!shell)
 	return false;
-
     std::vector<ON_Plane> planes;
     for (int coordinate = 0; coordinate < static_cast<int>(axes.size()); ++coordinate) {
 	const auto &axis = axes[coordinate];
 	planes.emplace_back(band.frame.origin + box.Min()[coordinate] * axis, -axis);
 	planes.emplace_back(band.frame.origin + box.Max()[coordinate] * axis, axis);
+    }
+    torus_seam_fit seamed{};
+    if (deviation > 0.0 && fit_torus_face(nullptr, seamed, face) && seamed.fit.peak <= deviation) {
+	const auto &fit = seamed.fit;
+	auto cut = std::make_unique<csg_recipe_node>();
+	if (floor_add(*cut, band.guards.bounded(planes)) &&
+	    floor_add(*cut, band.guards.cylinder(fit.center, fit.axis, fit.ring_radius, band.frame.origin), CSG_BOOL_INTERSECT) &&
+	    floor_add(*cut, floor_primitive(TORUS, fit.center, fit.axis, fit.ring_radius, fit.tube_radius), CSG_BOOL_SUBTRACT) &&
+	    check_band_cut(analytic, *cut, *shell, box, to_local, deviation, blend, msgs)) {
+	    support_peak = std::max(support_peak, fit.peak);
+	    return floor_add(analytic, std::move(cut), CSG_BOOL_SUBTRACT);
+	}
     }
     auto patch = std::make_unique<csg_recipe_node>();
     auto exact = std::make_unique<csg_recipe_node>();
@@ -505,7 +562,7 @@ band_blend_patch(csg_recipe_node &analytic, csg_recipe_node &patches, const band
 }
 
 struct subbrep_island_data *
-brep_csg::recognize_blend_band(const ON_Brep &part, int &next_id, struct bu_vls *msgs)
+brep_csg::recognize_blend_band(const ON_Brep &part, int &next_id, struct bu_vls *msgs, double deviation)
 {
     const auto reject = [&](const char *reason, int face = -1) -> struct subbrep_island_data * {
 	if (msgs)
@@ -569,14 +626,23 @@ brep_csg::recognize_blend_band(const ON_Brep &part, int &next_id, struct bu_vls 
 	floor_add(*cell_union, std::move(cell));
     floor_add(*analytic, std::move(cell_union));
     auto patches = std::make_unique<csg_recipe_node>();
+    double support_peak = 0.0;
     for (int blend : band.blends) {
-	if (!band_blend_patch(*analytic, *patches, band, blend, msgs))
-	    return reject("exact blend patch", blend);
+	if (!band_blend_patch(*analytic, *patches, band, blend, msgs, deviation, support_peak))
+	    return reject("blend patch", blend);
     }
+    const size_t exact_patches = patches->children.size();
+    const size_t fitted_patches = band.blends.size() - exact_patches;
     auto root = std::make_unique<csg_recipe_node>();
     floor_add(*root, std::move(analytic));
-    floor_add(*root, std::move(patches));
-    if (msgs)
-	bu_vls_printf(msgs, "Localized blend band to %zu windowed exact BRep shells\n", band.blends.size());
+
+    if (exact_patches) {
+	floor_add(*root, std::move(patches));
+	if (msgs)
+	    bu_vls_printf(msgs, "Localized blend band to %zu windowed exact BRep shells\n", exact_patches);
+    }
+    if (msgs && fitted_patches)
+	bu_vls_printf(msgs, "Approximated %zu blend-band patches with seam-constrained tori (sampled support maximum %.9g mm)\n",
+	    fitted_patches, support_peak);
     return make_nested_partition_recipe(part, std::move(root), next_id);
 }

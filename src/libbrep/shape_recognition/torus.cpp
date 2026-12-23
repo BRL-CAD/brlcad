@@ -135,6 +135,26 @@ measure_torus_fit(torus_face_fit &fit, const std::vector<torus_fit_point> &point
     return true;
 }
 
+void
+center_torus_tube(torus_face_fit &fit, const std::vector<torus_fit_point> &training,
+    const std::vector<torus_fit_point> &validation)
+{
+    if (fit.tube_radius >= fit.ring_radius)
+	return;
+    double low = std::numeric_limits<double>::infinity();
+    double high = -low;
+    for (const auto &point : training) {
+	const double error = torus_residual(fit, point.position);
+	low = std::min(low, error);
+	high = std::max(high, error);
+    }
+    auto centered = fit;
+    centered.tube_radius += (low + high) / 2.0;
+    if (centered.tube_radius > 0.0 && centered.tube_radius < centered.ring_radius &&
+	measure_torus_fit(centered, validation) && centered.peak < fit.peak)
+	fit = centered;
+}
+
 bool
 torus_cylinder_seam(ON_Arc &arc, const ON_BrepTrim &trim, double tolerance)
 {
@@ -420,7 +440,10 @@ fit_torus_face(torus_face_fit *fit, torus_seam_fit &seamed, const ON_BrepFace &f
 		if (!candidate.axis.IsUnitVector() || !candidate.center.IsValid() ||
 		    !std::isfinite(candidate.ring_radius) || !std::isfinite(candidate.tube_radius))
 		    continue;
-		if (!measure_torus_fit(candidate, validation) || candidate.peak * scale >= fit->peak)
+		if (!measure_torus_fit(candidate, validation))
+		    continue;
+		center_torus_tube(candidate, training, validation);
+		if (candidate.peak * scale >= fit->peak)
 		    continue;
 		candidate.center = center + scale * (candidate.center - ON_3dPoint::Origin);
 		candidate.ring_radius *= scale;
