@@ -33,12 +33,45 @@
 #include <string>
 #include <vector>
 
-#include "bu/opt.h"
+#include "bu/arg.h"
 #include "bu/str.h"
 #include "rt/func.h"
 
 #include "../canonicalize_private.h"
 #include "../ged_private.h"
+
+struct unpush_args {
+    int help;
+    int dry_run;
+    int local;
+    long verbosity;
+    const char *mode;
+};
+
+static const struct bu_arg_option unpush_options[] = {
+    BU_ARG_FLAG("h", "help", struct unpush_args, help,
+	"Print help and exit"),
+    BU_ARG_ALIAS("?", NULL, "help", 1),
+    BU_ARG_FLAG("D", "dry-run", struct unpush_args, dry_run,
+	"Analyze without modifying the database"),
+    BU_ARG_FLAG("L", "local", struct unpush_args, local,
+	"Preserve uses outside the selected trees"),
+    BU_ARG_COUNTING_FLAG("v", "verbosity", struct unpush_args, verbosity,
+	BU_ARG_VALUE_LONG, "Increase reporting verbosity"),
+    BU_ARG_VALUE("m", "mode", struct unpush_args, mode,
+	BU_ARG_VALUE_STRING, BU_ARG_REQUIRED, "rigid|similarity|affine",
+	"Maximum transform class to factor out"),
+    BU_ARG_OPTION_NULL
+};
+static const struct bu_arg_operand unpush_operands[] = {
+    GED_CMD_OPERAND_DB_OBJECT("object", 1, BU_ARG_COUNT_UNLIMITED,
+	"Root objects to reconstruct"),
+    BU_ARG_OPERAND_NULL
+};
+extern "C" const struct bu_arg_schema ged_unpush_schema = BU_ARG_SCHEMA(
+    "unpush", "Restore shared definitions from pushed geometry",
+    unpush_options, unpush_operands, BU_ARG_PARSE_INTERSPERSED,
+    BU_ARG_SCHEMA_META(NULL, NULL, NULL, NULL));
 
 
 namespace {
@@ -1335,19 +1368,17 @@ apply_groups(struct ged *gedp, struct rt_wdb *wdbp,
 
 
 void
-unpush_usage(struct bu_vls *output, struct bu_opt_desc *options)
+unpush_usage(struct bu_vls *output)
 {
-    char *option_help = bu_opt_describe(options, nullptr);
-    bu_vls_sprintf(output, "Usage: unpush [options] object...\n\n");
+    char *help = bu_arg_schema_help(&ged_unpush_schema, "unpush");
+    bu_vls_sprintf(output, "%s", help ? help : "Usage: unpush [options] object...\n");
     bu_vls_printf(output,
-	"Restores shared primitive objects and reference matrices inferred from "
+	"\nRestores shared primitive objects and reference matrices inferred from "
 	"pushed geometry.  Use -D to analyze without modifying the database.  "
 	"Writes constrain affine requests to similarity transforms because stored "
 	"combination matrices cannot represent general shear.\n\n");
-    if (option_help) {
-	bu_vls_printf(output, "Options:\n%s\n", option_help);
-	bu_free(option_help, "unpush option help");
-    }
+    if (help)
+	bu_free(help, "unpush schema help");
 }
 
 }
@@ -1358,47 +1389,39 @@ unpush_pass(struct ged *gedp, int argc, const char *argv[],
 	    bool &database_changed, std::set<std::string> &protected_wrappers)
 {
     database_changed = false;
-    int print_help = 0;
-    int dry_run = 0;
-    int local_changes_only = 0;
-    int verbosity = 0;
+    struct unpush_args args = {0, 0, 0, 0, "affine"};
     bool write_mode_constrained = false;
-    const char *mode_argument = "affine";
-    struct bu_opt_desc options[7];
-    BU_OPT(options[0], "h", "help", "", nullptr, &print_help, "Print help and exit");
-    BU_OPT(options[1], "?", "", "", nullptr, &print_help, "");
-    BU_OPT(options[2], "D", "dry-run", "", nullptr, &dry_run, "Analyze without modifying the database");
-    BU_OPT(options[3], "L", "local", "", nullptr, &local_changes_only, "Preserve uses outside the selected trees");
-    BU_OPT(options[4], "v", "verbosity", "", &bu_opt_incr_long, &verbosity, "Increase reporting verbosity");
-    BU_OPT(options[5], "m", "mode", "rigid|similarity|affine", &bu_opt_str, &mode_argument, "Maximum transform class to factor out");
-    BU_OPT_NULL(options[6]);
 
     argc--;
     argv++;
-    int option_result = bu_opt_parse(nullptr, argc, argv, options);
-    argc = option_result;
+    int operand_index = bu_arg_schema_parse(&ged_unpush_schema, &args,
+	gedp->ged_result_str, argc, argv);
+    if (operand_index < 0)
+	return BRLCAD_ERROR;
+    argc -= operand_index;
+    argv += operand_index;
 
-    if (print_help || argc == 0) {
-	unpush_usage(gedp->ged_result_str, options);
+    if (args.help || argc == 0) {
+	unpush_usage(gedp->ged_result_str);
 	return BRLCAD_OK;
     }
 
     GED_CHECK_DATABASE_OPEN(gedp, BRLCAD_ERROR);
     GED_CHECK_ARGC_GT_0(gedp, argc, BRLCAD_ERROR);
     bu_vls_trunc(gedp->ged_result_str, 0);
-    if (!dry_run)
+    if (!args.dry_run)
 	GED_CHECK_READ_ONLY(gedp, BRLCAD_ERROR);
 
     enum rt_canonicalize_mode mode = RT_CANONICALIZE_AFFINE;
-    if (BU_STR_EQUAL(mode_argument, "rigid"))
+    if (BU_STR_EQUAL(args.mode, "rigid"))
 	mode = RT_CANONICALIZE_RIGID;
-    else if (BU_STR_EQUAL(mode_argument, "similarity"))
+    else if (BU_STR_EQUAL(args.mode, "similarity"))
 	mode = RT_CANONICALIZE_SIMILARITY;
-    else if (!BU_STR_EQUAL(mode_argument, "affine")) {
-	bu_vls_printf(gedp->ged_result_str, "unpush: unknown mode '%s'\n", mode_argument);
+    else if (!BU_STR_EQUAL(args.mode, "affine")) {
+	bu_vls_printf(gedp->ged_result_str, "unpush: unknown mode '%s'\n", args.mode);
 	return BRLCAD_ERROR;
     }
-    if (!dry_run && mode == RT_CANONICALIZE_AFFINE) {
+    if (!args.dry_run && mode == RT_CANONICALIZE_AFFINE) {
 	/* General affine canonical placements may contain shear, which librt
 	 * deliberately rejects in stored combination matrices.  Similarity is
 	 * the strongest transform class accepted for every orientation. */
@@ -1505,7 +1528,7 @@ unpush_pass(struct ged *gedp, int argc, const char *argv[],
 
     std::map<struct directory *, std::vector<indexed_reference>> local_references;
     const auto *rewrite_references = &database_references.references;
-    if (local_changes_only) {
+    if (args.local) {
 	for (const unpush_reference &reference : walk.references) {
 	    if (exposed.find(reference.parent) != exposed.end())
 		continue;
@@ -1596,10 +1619,10 @@ unpush_pass(struct ged *gedp, int argc, const char *argv[],
 	"  grouped combination objects: %zu\n"
 	"  duplicate combination objects: %zu\n"
 	"  potential facetize boolean reuses: %zu\n",
-	dry_run ? "dry-run" : "rewrite", mode_name(mode),
+	args.dry_run ? "dry-run" : "rewrite", mode_name(mode),
 	write_mode_constrained ?
 	    "  requested affine mode constrained to similarity for database writes\n" : "",
-	local_changes_only ? "yes" : "no", walk.primitives.size(),
+	args.local ? "yes" : "no", walk.primitives.size(),
 	records.size(), unsupported, failures, groups.size(), grouped_objects,
 	duplicate_objects, rewritable_references, walk.root_primitives.size(),
 	grouped_exposed.size(), estimated_granule_reduction, potential_reuse,
@@ -1612,7 +1635,7 @@ unpush_pass(struct ged *gedp, int argc, const char *argv[],
 	bu_vls_printf(gedp->ged_result_str, "  pre-existing missing references: %zu\n",
 	    walk.missing_references);
 
-    if (verbosity > 0) {
+    if (args.verbosity > 0) {
 	for (const auto &type_count : unsupported_types) {
 	    const char *label = (type_count.first >= 0 && type_count.first <= ID_MAX_SOLID) ?
 		OBJ[type_count.first].ft_label : "unknown";
@@ -1653,7 +1676,7 @@ unpush_pass(struct ged *gedp, int argc, const char *argv[],
 	}
     }
 
-    if (verbosity > 1) {
+    if (args.verbosity > 1) {
 	for (const unpush_reference &reference : walk.references) {
 	    auto record_it = grouped_record_indices.find(reference.child);
 	    if (record_it == grouped_record_indices.end())
@@ -1685,7 +1708,7 @@ unpush_pass(struct ged *gedp, int argc, const char *argv[],
 	}
     }
 
-    if (!dry_run) {
+    if (!args.dry_run) {
 	if (walk.missing_references) {
 	    bu_vls_printf(gedp->ged_result_str,
 		"unpush: refusing to rewrite a tree with pre-existing missing references\n");
@@ -1693,7 +1716,7 @@ unpush_pass(struct ged *gedp, int argc, const char *argv[],
 	}
 	return apply_groups(gedp, wdbp, walk, records, groups,
 	    combination_analysis, *rewrite_references, tol, mode,
-	    local_changes_only != 0, verbosity, database_changed,
+	    args.local != 0, (int)args.verbosity, database_changed,
 	    protected_wrappers);
     }
 

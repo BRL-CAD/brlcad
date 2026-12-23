@@ -73,13 +73,147 @@
 #include <tuple>
 
 #include "bu/vls.h"
+#include "bu/arg.h"
 #include "bu/log.h"
 #include "bu/malloc.h"
 #include "bu/hash.h"
-#include "bu/opt.h"
 #include "bu/cv.h"
 #include "ged.h"
+#include "ged/commands.h"
 #include "../../libbu/json.hpp"
+
+struct graph_args {
+    int print_help;
+    int tree_mode;
+    int skip_routing;
+    int depth_limit;
+    std::vector<std::string> roots;
+    std::vector<std::pair<std::string, std::string>> layout_options;
+    const char *layout;
+    const char *format;
+    int igraph_mode;
+};
+
+static int
+graph_root_object_parse(struct bu_vls *msg, const char *arg, void *storage)
+{
+    if (!arg || !arg[0]) {
+	if (msg)
+	    bu_vls_printf(msg, "root object is required\n");
+	return -1;
+    }
+    if (storage)
+	static_cast<std::vector<std::string> *>(storage)->emplace_back(arg);
+    return 0;
+}
+
+static int
+graph_layout_option_parse(struct bu_vls *msg, const char *arg, void *storage)
+{
+    std::string setting = arg ? arg : "";
+    size_t separator = setting.find('=');
+    if (separator == std::string::npos || separator == 0 ||
+	separator == setting.size() - 1) {
+	if (msg)
+	    bu_vls_printf(msg, "invalid layout option: %s\n", arg ? arg : "");
+	return -1;
+    }
+    std::string name = setting.substr(0, separator);
+    std::string value = setting.substr(separator + 1);
+    std::transform(name.begin(), name.end(), name.begin(),
+	    [](unsigned char c) { return (char)std::tolower(c); });
+    std::transform(value.begin(), value.end(), value.begin(),
+	    [](unsigned char c) { return (char)std::tolower(c); });
+    if (storage)
+	static_cast<std::vector<std::pair<std::string, std::string>> *>(storage)->emplace_back(name, value);
+    return 0;
+}
+
+static const struct bu_arg_value_keyword graph_layout_values[] = {
+    {"hierarchy", NULL, "Hierarchical tree layout"},
+    {"cola", NULL, "Constraint-based layout"},
+    {"hola", NULL, "Human-like orthogonal layout"},
+    {NULL, NULL, NULL}
+};
+static const struct bu_arg_value_keyword graph_format_values[] = {
+    {"svg", NULL, "Scalable Vector Graphics"},
+    {"json", NULL, "Structured JSON"},
+    {"ascii", NULL, "ASCII tree"},
+    {"plain", NULL, "Plain text"},
+    {NULL, NULL, NULL}
+};
+static const struct bu_arg_option graph_options[] = {
+    BU_ARG_FLAG("h", "help", struct graph_args, print_help,
+	"Show help and exit"),
+    BU_ARG_FLAG(NULL, "tree", struct graph_args, tree_mode,
+	"Collapse layout to a spanning tree"),
+    BU_ARG_FLAG(NULL, "skip-routing", struct graph_args, skip_routing,
+	"Skip connector routing"),
+    BU_ARG_VALUE_VALIDATE(NULL, "depth", struct graph_args, depth_limit, BU_ARG_VALUE_INTEGER, bu_arg_nonnegative_integer_validate,
+	"depth", "Limit traversal depth"),
+    {NULL, "root-obj", "root-obj", "object", "Specify a traversal root",
+	BU_ARG_VALUE_CUSTOM, offsetof(struct graph_args, roots), graph_root_object_parse,
+	NULL, GED_CMD_PROVIDER_DB_OBJECT, NULL, 1, 0, NULL, BU_ARG_REQUIRED, NULL, NULL, NULL,
+	BU_ARG_VALUE_RANGE_NONE, BU_ARG_SHAPE_SCALAR},
+    BU_ARG_KEYWORD_VALUES("l", "layout", struct graph_args, layout, "method",
+	"Layout method", graph_layout_values),
+    BU_ARG_CUSTOM(NULL, "layout-option", struct graph_args, layout_options,
+	graph_layout_option_parse, "name=value", "Algorithm-specific layout option"),
+    BU_ARG_KEYWORD_VALUES("f", "format", struct graph_args, format, "format",
+	"Output format", graph_format_values),
+    BU_ARG_FLAG(NULL, "igraph", struct graph_args, igraph_mode,
+	"Use legacy textual graph mode"),
+    BU_ARG_OPTION_NULL
+};
+static const struct bu_arg_operand graph_output_operands[] = {
+    BU_ARG_OPERAND("output_file", BU_ARG_VALUE_FILE, 0, 1,
+	"Optional SVG, JSON, or text output file", GED_CMD_PROVIDER_FILE_PATH),
+    BU_ARG_OPERAND_NULL
+};
+static const char * const graph_igraph_keywords[] = {"show", "positions", NULL};
+static const struct bu_arg_operand graph_igraph_operands[] = {
+    BU_ARG_OPERAND_KEYWORDS("igraph_command", BU_ARG_VALUE_KEYWORD, 1, 1,
+	"Legacy graph operation", NULL, graph_igraph_keywords),
+    BU_ARG_OPERAND_NULL
+};
+static const struct bu_arg_operand graph_native_operands[] = {
+    BU_ARG_OPERAND("output_or_operation", BU_ARG_VALUE_RAW, 0, 1,
+	"Output file or legacy graph operation", NULL),
+    BU_ARG_OPERAND_NULL
+};
+
+static int
+graph_schema_validate(const struct bu_arg_schema *schema, size_t argc,
+	const char **argv, size_t cursor_arg, struct bu_arg_validate_result *result)
+{
+    struct bu_arg_schema mode = *schema;
+    int igraph;
+    int ret;
+
+    igraph = bu_arg_schema_option_present(schema, argc, argv, "igraph");
+    mode.operands = igraph ? graph_igraph_operands : graph_output_operands;
+    ret = bu_arg_schema_validate_syntax(&mode, argc, argv, cursor_arg, result);
+    if (ret || !igraph || bu_arg_schema_operand_count(schema, argc, argv) ||
+	cursor_arg < argc)
+	return ret;
+
+    /* Once legacy mode is selected, the next meaningful word is its
+     * operation.  Prefer that vocabulary over interspersed root options. */
+    bu_arg_validate_result_clear(result);
+    result->state = BU_ARG_VALIDATE_INCOMPLETE;
+    result->token_start = cursor_arg;
+    result->token_end = cursor_arg;
+    result->expected = BU_ARG_EXPECT_OPERAND;
+    result->completion_type = BU_ARG_VALUE_KEYWORD;
+    result->hint = "legacy graph operation";
+    bu_arg_keyword_candidates(result, graph_igraph_keywords, "");
+    return 0;
+}
+
+static const struct bu_arg_schema graph_cmd_schema = BU_ARG_SCHEMA(
+    "graph", "Generate hierarchy graph data or legacy graph positions",
+    graph_options, graph_native_operands, BU_ARG_PARSE_INTERSPERSED,
+    BU_ARG_SCHEMA_META_HELP(NULL, NULL, graph_schema_validate, NULL, NULL));
 
 #ifdef HAVE_ADAPTAGRAMS
 
@@ -1591,133 +1725,19 @@ write_graph_output(struct ged *gedp, const graph_opts &opts,
     return BRLCAD_OK;
 }
 
-/* -------------------------------------------------------------------- */
-/* bu_opt option parsing callbacks                                      */
-/* -------------------------------------------------------------------- */
-/* Signature: int cb(struct bu_vls *msgs, size_t argc, const char **argv, void *set)
- * Return the number of callback argv entries consumed, or -1 on error.
- */
-
-static int
-opt_igraph_cb(struct bu_vls * /*msgs*/, size_t argc, const char **argv, void *set)
+static void
+graph_usage(struct ged *gedp)
 {
-    (void)argc;
-    (void)argv;
-    graph_opts *go = (graph_opts *)set;
-    go->igraph_mode = true;
-    return 0;
-}
-
-static int
-opt_tree_cb(struct bu_vls * /*msgs*/, size_t argc, const char **argv, void *set)
-{
-    (void)argc;
-    (void)argv;
-    graph_opts *go = (graph_opts *)set;
-    go->tree_mode = true;
-    return 0;
-}
-
-static int
-opt_skip_rt_cb(struct bu_vls * /*msgs*/, size_t argc, const char **argv, void *set)
-{
-    (void)argc;
-    (void)argv;
-    graph_opts *go = (graph_opts *)set;
-    go->skip_routing = true;
-    return 0;
-}
-
-static int
-opt_depth_cb(struct bu_vls *msgs, size_t argc, const char **argv, void *set)
-{
-    if (argc < 1) {
-	if (msgs) bu_vls_printf(msgs, "--depth requires a value\n");
-	return -1;
+    char *help = bu_arg_schema_help(&graph_cmd_schema, "graph");
+    if (help) {
+	bu_vls_strcat(gedp->ged_result_str, help);
+	bu_free(help, "native graph help");
     }
-    char *endp = NULL;
-    long v = strtol(argv[0], &endp, 10);
-    if (!endp || *endp != '\0' || v < 0) {
-	if (msgs) bu_vls_printf(msgs, "Invalid depth value: %s\n", argv[0]);
-	return -1;
-    }
-    graph_opts *go = (graph_opts *)set;
-    go->have_depth_limit = true;
-    go->depth_limit = (int)v;
-    return 1;
-}
-
-static int
-opt_root_cb(struct bu_vls * /*msgs*/, size_t argc, const char **argv, void *set)
-{
-    if (argc < 1) return -1;
-    graph_opts *go = (graph_opts *)set;
-    go->roots.emplace_back(argv[0]);
-    return 1;
-}
-
-static int
-opt_layout_option_cb(struct bu_vls *msgs, size_t argc, const char **argv, void *set)
-{
-    if (argc < 1) {
-	if (msgs) bu_vls_printf(msgs, "--layout-option requires name=value\n");
-	return -1;
-    }
-    std::string setting = argv[0];
-    size_t separator = setting.find('=');
-    if (separator == std::string::npos || separator == 0 ||
-	    separator == setting.size() - 1) {
-	if (msgs) bu_vls_printf(msgs, "Invalid layout option: %s\n", argv[0]);
-	return -1;
-    }
-    std::string name = setting.substr(0, separator);
-    std::string value = setting.substr(separator + 1);
-    std::transform(name.begin(), name.end(), name.begin(),
-	    [](unsigned char c) { return (char)std::tolower(c); });
-    std::transform(value.begin(), value.end(), value.begin(),
-	    [](unsigned char c) { return (char)std::tolower(c); });
-    graph_opts *go = (graph_opts *)set;
-    go->layout_options.emplace_back(name, value);
-    return 1;
-}
-
-static int
-opt_layout_cb(struct bu_vls *msgs, size_t argc, const char **argv, void *set)
-{
-    if (argc < 1) {
-	if (msgs) bu_vls_printf(msgs, "--layout requires a value\n");
-	return -1;
-    }
-    std::string layout = argv[0];
-    std::transform(layout.begin(), layout.end(), layout.begin(),
-	    [](unsigned char c) { return (char)std::tolower(c); });
-    if (layout != "hierarchy" && layout != "cola" && layout != "hola") {
-	if (msgs) bu_vls_printf(msgs, "Unsupported graph layout: %s\n", argv[0]);
-	return -1;
-    }
-    graph_opts *go = (graph_opts *)set;
-    go->layout = layout;
-    return 1;
-}
-
-static int
-opt_format_cb(struct bu_vls *msgs, size_t argc, const char **argv, void *set)
-{
-    if (argc < 1) {
-	if (msgs) bu_vls_printf(msgs, "--format requires a value\n");
-	return -1;
-    }
-    std::string format = argv[0];
-    std::transform(format.begin(), format.end(), format.begin(),
-	    [](unsigned char c) { return (char)std::tolower(c); });
-    if (format != "svg" && format != "json" && format != "ascii" &&
-	    format != "plain") {
-	if (msgs) bu_vls_printf(msgs, "Unsupported graph format: %s\n", argv[0]);
-	return -1;
-    }
-    graph_opts *go = (graph_opts *)set;
-    go->format = format;
-    return 1;
+    bu_vls_strcat(gedp->ged_result_str,
+	"\nForms:\n"
+	"  graph [options] [output.{svg,json,txt}]\n"
+	"  graph --igraph show|positions\n"
+	"Without an output file, JSON is returned in the command result.\n");
 }
 
 /* -------------------------------------------------------------------- */
@@ -1730,72 +1750,62 @@ ged_graph(struct ged *gedp, int argc, const char *argv[])
     GED_CHECK_ARGC_GT_0(gedp, argc, BRLCAD_ERROR);
     bu_vls_trunc(gedp->ged_result_str, 0);
 
+    graph_args args = {};
     graph_opts opts;
-    int print_help = 0;
+    const char **operands;
+    int operand_index;
+    int operand_count;
 
-    const struct bu_opt_desc d[] = {
-	{"h", "help",        "",    NULL,    (void *)&print_help, "Show help and exit"},
-	{"",  "tree",        "",    opt_tree_cb,   (void *)&opts, "Collapse layout to spanning tree"},
-	{"",  "skip-routing","",    opt_skip_rt_cb,(void *)&opts, "Skip connector routing in new mode"},
-	{"",  "depth",       "D",   opt_depth_cb,  (void *)&opts, "Limit traversal depth (non-negative)"},
-	{"",  "root-obj",    "OBJ", opt_root_cb,   (void *)&opts, "Specify a root object (repeatable)"},
-	{"l", "layout",      "METHOD", opt_layout_cb, (void *)&opts, "Layout: hierarchy, cola, or hola"},
-	{"",  "layout-option", "N=V", opt_layout_option_cb, (void *)&opts, "Algorithm-specific layout option"},
-	{"f", "format",      "FMT", opt_format_cb, (void *)&opts, "Output format: svg, json, ascii, or plain"},
-	{"",  "igraph",      "",    opt_igraph_cb, (void *)&opts, "Enable legacy igraph textual mode"},
-	BU_OPT_DESC_NULL
-    };
-
+    args.depth_limit = -1;
     argc-=(argc>0); argv+=(argc>0); /* skip command name argv[0] */
 
-    int optargc = bu_opt_parse(NULL, (size_t)argc, argv, d);
-    if (optargc < 0) {
-	bu_vls_printf(gedp->ged_result_str, "graph: option parse error\n");
+    operand_index = bu_arg_schema_parse(&graph_cmd_schema, &args,
+	gedp->ged_result_str, argc, argv);
+    if (operand_index < 0)
 	return BRLCAD_ERROR;
-    }
+    operand_count = argc - operand_index;
+    operands = argv + operand_index;
 
-    if (print_help) {
-	bu_vls_printf(gedp->ged_result_str,
-		"Usage: graph [options] [output.{svg,json,txt}]\n"
-		"       graph --igraph [show|positions]\n"
-		"Options:\n"
-		"  -f, --format FMT       svg, json, ascii, or plain\n"
-		"  -l, --layout METHOD    hierarchy, cola, or hola\n"
-		"      --layout-option N=V algorithm-specific option (repeatable)\n"
-		"      --tree             collapse to a spanning tree\n"
-		"      --skip-routing     omit routed edge points\n"
-		"      --depth D          limit traversal depth\n"
-		"      --root-obj OBJ     select a root (repeatable)\n"
-		"      --igraph           legacy textual mode\n"
-		"Without an output file, JSON is returned in the command result.\n");
+    if (args.print_help) {
+	graph_usage(gedp);
 	return BRLCAD_OK;
     }
 
+    opts.igraph_mode = args.igraph_mode;
+    opts.tree_mode = args.tree_mode;
+    opts.skip_routing = args.skip_routing;
+    opts.have_depth_limit = args.depth_limit >= 0;
+    opts.depth_limit = args.depth_limit;
+    opts.roots.swap(args.roots);
+    opts.layout_options.swap(args.layout_options);
+    if (args.layout)
+	opts.layout = args.layout;
+    if (args.format)
+	opts.format = args.format;
+
     if (opts.igraph_mode) {
-	if (optargc != 1) {
-	    bu_vls_printf(gedp->ged_result_str,
-		    "Usage (igraph): graph --igraph [show|positions]\n");
+	if (operand_count != 1) {
+	    graph_usage(gedp);
 	    return BRLCAD_ERROR;
 	}
-	opts.igraph_subcmd = argv[0];
-	if (BU_STR_EQUAL(opts.igraph_subcmd.c_str(), "show")) {
+	opts.igraph_subcmd = operands[0];
+	if (BU_STR_EQUAL(opts.igraph_subcmd.c_str(), "show"))
 	    return legacy::show(gedp);
-	} else if (BU_STR_EQUAL(opts.igraph_subcmd.c_str(), "positions")) {
+	if (BU_STR_EQUAL(opts.igraph_subcmd.c_str(), "positions"))
 	    return legacy::positions(gedp);
-	} else {
-	    bu_vls_printf(gedp->ged_result_str,
-		    "graph: unknown igraph subcommand '%s'\n",
-		    opts.igraph_subcmd.c_str());
-	    return BRLCAD_ERROR;
-	}
+	bu_vls_printf(gedp->ged_result_str,
+		"graph: unknown igraph subcommand '%s'\n",
+		opts.igraph_subcmd.c_str());
+	return BRLCAD_ERROR;
     }
 
-    if (optargc > 1) {
+    if (operand_count > 1) {
 	bu_vls_printf(gedp->ged_result_str,
 		"graph: expected at most one output file\n");
 	return BRLCAD_ERROR;
     }
-    if (optargc == 1) opts.output_filename = argv[0];
+    if (operand_count == 1)
+	opts.output_filename = operands[0];
 
     if (opts.format.empty()) {
 	if (opts.output_filename.size() >= 5 &&
@@ -1817,17 +1827,15 @@ ged_graph(struct ged *gedp, int argc, const char *argv[])
     }
 
     graph_layout layout;
-    if (!hl_layout(gedp, opts, layout)) return BRLCAD_ERROR;
+    if (!hl_layout(gedp, opts, layout))
+	return BRLCAD_ERROR;
 
-    if (opts.format == "svg") {
+    if (opts.format == "svg")
 	return write_graph_output(gedp, opts, layout_to_svg(layout));
-    }
-    if (opts.format == "json") {
+    if (opts.format == "json")
 	return write_graph_output(gedp, opts, layout_to_json(layout));
-    }
-    if (opts.format == "ascii") {
+    if (opts.format == "ascii")
 	return write_graph_output(gedp, opts, layout_to_ascii(layout));
-    }
     return write_graph_output(gedp, opts, layout_to_plain(layout));
 }
 
@@ -1859,11 +1867,11 @@ ged_graph(struct ged *gedp, int argc, const char *argv[])
 
 #include "../include/plugin.h"
 
-#define GED_GRAPH_COMMANDS(X, XID) \
-    X(graph,  ged_graph,   GED_CMD_DEFAULT)
+#define GED_GRAPH_COMMANDS(N, NID, G, GID) \
+    N(graph, ged_graph, GED_CMD_DEFAULT, &graph_cmd_schema)
 
-GED_DECLARE_COMMAND_SET(GED_GRAPH_COMMANDS)
-GED_DECLARE_PLUGIN_MANIFEST("libged_graph", 1, GED_GRAPH_COMMANDS)
+GED_DECLARE_COMMAND_SET_WITH_NATIVE_SCHEMA_AND_GRAMMAR(GED_GRAPH_COMMANDS)
+GED_DECLARE_PLUGIN_MANIFEST_WITH_NATIVE_SCHEMA_AND_GRAMMAR("libged_graph", 1, GED_GRAPH_COMMANDS)
 
 // Local Variables:
 // tab-width: 8

@@ -32,6 +32,20 @@
 
 extern "C" void libged_init(void);
 
+namespace {
+
+class ged_command_reference {
+    public:
+	explicit ged_command_reference(const char *name) : func(_ged_cmd_acquire(name)) {}
+	~ged_command_reference() { if (func) _ged_cmd_release(); }
+	ged_func_ptr get() const { return func; }
+
+    private:
+	ged_func_ptr func;
+};
+
+}
+
 extern "C" int
 ged_exec_owner_dispatch_set(struct ged *gedp, ged_exec_owner_dispatch_t dispatch,
     void *client_data)
@@ -165,7 +179,8 @@ ged_exec(struct ged *gedp, int argc, const char *argv[])
     bu_vls_free(&cmdvls);
 
     /* Lookup command via generalized registry */
-    bu_plugin_cmd_impl fn = bu_plugin_cmd_get(cmdname.c_str());
+    ged_command_reference command(cmdname.c_str());
+    ged_func_ptr fn = command.get();
     if (!fn) {
         bu_vls_printf(gedp->ged_result_str, "unknown command: %s", cmdname.c_str());
 	gedp->ged_results->ret = (BRLCAD_ERROR | GED_UNKNOWN);

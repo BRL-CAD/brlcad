@@ -2708,7 +2708,8 @@ hoc_register_menu_data "Create" "$ptype..." "Make a $ptype" $ksl
 
     $cmd_text tag configure sel -background #fefe8e
     $cmd_text tag configure result -foreground blue3
-    $cmd_text tag configure oldcmd -foreground red3
+    $cmd_text tag configure error_result -foreground red3
+    $cmd_text tag configure oldcmd -foreground gray35
     $cmd_text tag configure prompt -foreground red1
 
     #==============================================================================

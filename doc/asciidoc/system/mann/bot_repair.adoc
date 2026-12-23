@@ -8,11 +8,11 @@ bot repair - Try to generate a manifold solid mesh from an existing BoT.
 
 == SYNOPSIS
 
-[source]
-----
-bot repair [-h] [-a #] [-p #] [--method default|openvdb] [--voxel-size #] [-o output_obj] {input_bot}...
-----
-
+// BEGIN GENERATED BU_ARG SYNOPSIS
+[verse]
+*bot repair* [*-p* _percent_] [*-a* _area_] [*--method* _default|openvdb_]
+        [*--voxel-size* _size_] [*-o* _name_] _input_bot_ ...
+// END GENERATED BU_ARG SYNOPSIS
 
 [[description]]
 == DESCRIPTION
@@ -38,26 +38,28 @@ Note that this command will _not_ (currently) perform any work on plate mode or 
 == OPTIONS
 
 
-*-a #*::
-Specify an absolute maximum area in mm for a hole size on which repair will be attempted. Unset by default. Overrides the *p* if specified.
+// BEGIN GENERATED BU_ARG OPTIONS
+*-h*, *--help*::
+  Print command help.
 
+*-p* _percent_, *--max-hole-percent*=_percent_::
+  Maximum hole area as a percentage of mesh area.
 
-*-h*::
-Print command help.
+*-a* _area_, *--max-hole-area*=_area_::
+  Maximum hole area in mm.
 
+*--method* _default|openvdb_::
+  Select the repair backend. The default method preserves topology while
+  filling holes; the OpenVDB method performs approximate voxel reconstruction.
 
-*--method default|openvdb*::
-Select the repair backend. The *default* method performs the normal topology-preserving and hole-filling repair sequence. The *openvdb* method explicitly performs an approximate voxel reconstruction. OpenVDB is never selected as an automatic fallback.
+*--voxel-size* _size_::
+  Set the nonnegative OpenVDB voxel edge length in model units. Zero selects
+  automatic sizing.
 
+*-o* _name_, *--output-name*=_name_::
+  Output object name instead of overwriting the input.
 
-*-p #*::
-Specify the largest viable hole size for repair as a percentage (0-100) of the mesh area. By default the limit is set to 5 percent. 0 and 100 are interpreted as attempting to fill all holes, which may produce unexpected results. If the *a* is specified it overrides this option.
-
-
-*--voxel-size #*::
-Set the OpenVDB voxel edge length in model units. Smaller values preserve finer details but require more memory and processing time. Non-positive values select automatic sizing based on one percent of the input bounding-box diagonal.
-
-
+// END GENERATED BU_ARG OPTIONS
 
 
 [[examples]]

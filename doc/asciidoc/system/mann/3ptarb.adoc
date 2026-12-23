@@ -8,10 +8,10 @@
 
 == SYNOPSIS
 
-[source]
-----
-3ptarb [arguments]
-----
+// BEGIN GENERATED BU_ARG SYNOPSIS
+[verse]
+*3ptarb* _name_ _face_points_ ... (*x* | *y* | *z*) _fourth_point_coordinates_ ... _thickness_
+// END GENERATED BU_ARG SYNOPSIS
 
 == DESCRIPTION
 

@@ -601,8 +601,8 @@ _nirt_core_fmt_sp_width_precision_check(struct nirt_core_state *nss, std::string
 	struct bu_vls optparse_msg = BU_VLS_INIT_ZERO;
 	int w = 0;
 	const char *wn_cstr = wn.c_str();
-	if (bu_opt_int(&optparse_msg, 1, (const char **)&wn_cstr, (void *)&w) == -1) {
-	    nirt_core_err(nss, "Error: bu_opt value read failure reading format specifier width from substring \042%s\042 of specifier \042%s\042: %s\n", wn.c_str(), fmt_sp.c_str(), bu_vls_cstr(&optparse_msg));
+	if (!bu_arg_integer_from_str(&optparse_msg, &w, wn_cstr, 10)) {
+	    nirt_core_err(nss, "Error reading format specifier width from substring \042%s\042 of specifier \042%s\042: %s\n", wn.c_str(), fmt_sp.c_str(), bu_vls_cstr(&optparse_msg));
 	    bu_vls_free(&optparse_msg);
 	    return -1;
 	}
@@ -617,8 +617,8 @@ _nirt_core_fmt_sp_width_precision_check(struct nirt_core_state *nss, std::string
 	struct bu_vls optparse_msg = BU_VLS_INIT_ZERO;
 	int p_num = 0;
 	const char *pn_cstr = pn.c_str();
-	if (bu_opt_int(&optparse_msg, 1, (const char **)&pn_cstr, (void *)&p_num) == -1) {
-	    nirt_core_err(nss, "Error: bu_opt value read failure reading format specifier precision from substring \042%s\042 of specifier \042%s\042: %s\n", pn.c_str(), fmt_sp.c_str(), bu_vls_cstr(&optparse_msg));
+	if (!bu_arg_integer_from_str(&optparse_msg, &p_num, pn_cstr, 10)) {
+	    nirt_core_err(nss, "Error reading format specifier precision from substring \042%s\042 of specifier \042%s\042: %s\n", pn.c_str(), fmt_sp.c_str(), bu_vls_cstr(&optparse_msg));
 	    bu_vls_free(&optparse_msg);
 	    return -1;
 	}
@@ -1565,42 +1565,62 @@ _nirt_core_cmd_attr(void *ns, int argc, const char *argv[])
 {
     if (!ns) return -1;
     struct nirt_core_state *nss = (struct nirt_core_state *)ns;
+    struct nirt_attr_args {
+	int print_help;
+	int print;
+	int flush;
+	int validate;
+    } args = {0, 0, 0, 0};
+    static const struct bu_arg_option options[] = {
+	BU_ARG_FLAG("h", "help", struct nirt_attr_args, print_help,
+	    "Print help and exit"),
+	BU_ARG_FLAG("p", "print", struct nirt_attr_args, print,
+	    "Print active attributes"),
+	BU_ARG_FLAG("f", "flush", struct nirt_attr_args, flush,
+	    "Clear the attribute list"),
+	BU_ARG_FLAG("v", NULL, struct nirt_attr_args, validate,
+	    "Accept only attributes used by active database objects"),
+	BU_ARG_OPTION_NULL
+    };
+    static const struct bu_arg_operand operands[] = {
+	BU_ARG_OPERAND("attributes", BU_ARG_VALUE_STRING, 0,
+	    BU_ARG_COUNT_UNLIMITED, "Attributes to activate", NULL),
+	BU_ARG_OPERAND_NULL
+    };
+    static const struct bu_arg_schema schema = BU_ARG_SCHEMA(
+	"attr", "Manage reported attributes", options, operands,
+	BU_ARG_PARSE_INTERSPERSED,
+	BU_ARG_SCHEMA_META_HELP(NULL, NULL, NULL, NULL, NULL));
     int i = 0;
     int ac = 0;
-    int print_help = 0;
-    int attr_print = 0;
-    int attr_flush = 0;
-    int val_attrs = 0;
     size_t orig_size = nss->i->attrs.size();
     struct bu_vls optparse_msg = BU_VLS_INIT_ZERO;
-    struct bu_opt_desc d[5];
-    BU_OPT(d[0],  "h", "help",  "",  NULL,   &print_help, "print help and exit");
-    BU_OPT(d[1],  "p", "print", "",  NULL,   &attr_print, "print active attributes");
-    BU_OPT(d[2],  "f", "flush", "",  NULL,   &attr_flush, "clear attribute list");
-    BU_OPT(d[3],  "v", "",      "",  NULL,   &val_attrs,  "validate attributes - only accept attributes used by one or more objects in the active database");
-    BU_OPT_NULL(d[4]);
-    const char *ustr = "Usage: attr <opts> <attribute_name_1> <attribute_name_2> ...\nNote: attr with no options and no attributes to add will print the list of active attributes.\nOptions:";
 
     argv++; argc--;
 
-    if ((ac = bu_opt_parse(&optparse_msg, argc, (const char **)argv, d)) == -1) {
-	char *help = bu_opt_describe(d, NULL);
-	nirt_core_err(nss, "Error: bu_opt value read failure: %s\n\n%s\n%s\n", bu_vls_cstr(&optparse_msg), ustr, help);
+    int operand_index = bu_arg_schema_parse(&schema, &args, &optparse_msg,
+	argc, (const char **)argv);
+    if (operand_index < 0) {
+	char *help = bu_arg_schema_help(&schema, "attr");
+	nirt_core_err(nss, "Error parsing attr arguments: %s\n\n%s\n",
+		bu_vls_cstr(&optparse_msg), help ? help : "");
 	if (help) bu_free(help, "help str");
 	bu_vls_free(&optparse_msg);
 	return -1;
     }
     bu_vls_free(&optparse_msg);
+    ac = argc - operand_index;
+    argv += operand_index;
 
-    if (attr_flush) nss->i->attrs.clear();
+    if (args.flush) nss->i->attrs.clear();
 
-    if (print_help || (attr_print && ac > 0)) {
-	char *help = bu_opt_describe(d, NULL);
-	nirt_core_err(nss, "%s\n%s", ustr, help);
+    if (args.print_help || (args.print && ac > 0)) {
+	char *help = bu_arg_schema_help(&schema, "attr");
+	nirt_core_err(nss, "%s", help ? help : "");
 	if (help) bu_free(help, "help str");
 	return -1;
     }
-    if (attr_print || ac == 0) {
+    if (args.print || ac == 0) {
 	std::set<std::string>::iterator a_it;
 	for (a_it = nss->i->attrs.begin(); a_it != nss->i->attrs.end(); a_it++) {
 	    nirt_core_out(nss, "\042%s\042\n", (*a_it).c_str());
@@ -1610,7 +1630,7 @@ _nirt_core_cmd_attr(void *ns, int argc, const char *argv[])
 
     for (i = 0; i < ac; i++) {
 	const char *sattr = db5_standard_attribute(db5_standardize_attribute(argv[i]));
-	if (val_attrs) {
+	if (args.validate) {
 	    //TODO - check against the .g for any usage of the attribute
 	}
 	/* If there is a standardized version of this attribute that is
@@ -1632,8 +1652,8 @@ _nirt_core_cmd_attr(void *ns, int argc, const char *argv[])
 extern "C" int
 _nirt_core_cmd_az_el(void *ns, int argc, const char *argv[])
 {
-    double az = 0.0;
-    double el = 0.0;
+    fastf_t az = 0.0;
+    fastf_t el = 0.0;
     int ret = 0;
     struct bu_vls opt_msg = BU_VLS_INIT_ZERO;
     struct nirt_core_state *nss = (struct nirt_core_state *)ns;
@@ -1651,8 +1671,9 @@ _nirt_core_cmd_az_el(void *ns, int argc, const char *argv[])
 	return -1;
     }
 
-    if ((ret = bu_opt_fastf_t(&opt_msg, 1, argv, (void *)&az)) == -1) {
-	nirt_core_err(nss, "Error: bu_opt value read failure: %s\n", bu_vls_cstr(&opt_msg));
+    if (!bu_arg_number_from_str(&opt_msg, &az, argv[0])) {
+	nirt_core_err(nss, "Error reading azimuth: %s\n", bu_vls_cstr(&opt_msg));
+	ret = -1;
 	goto azel_done;
     }
 
@@ -1663,8 +1684,9 @@ _nirt_core_cmd_az_el(void *ns, int argc, const char *argv[])
     }
 
     argc--; argv++;
-    if ((ret = bu_opt_fastf_t(&opt_msg, 1, argv, (void *)&el)) == -1) {
+    if (!bu_arg_number_from_str(&opt_msg, &el, argv[0])) {
 	nirt_core_err(nss, "%s\n", bu_vls_cstr(&opt_msg));
+	ret = -1;
 	goto azel_done;
     }
 
@@ -1704,7 +1726,7 @@ _nirt_core_cmd_dir_vect(void *ns, int argc, const char *argv[])
 	return -1;
     }
 
-    if (bu_opt_vect_t(&opt_msg, 3, argv, (void *)&dir) == -1) {
+    if (bu_arg_vector3_from_argv(dir, 3, argv) != 3) {
 	nirt_core_err(nss, "%s\n", bu_vls_cstr(&opt_msg));
 	bu_vls_free(&opt_msg);
 	return -1;
@@ -1737,20 +1759,20 @@ _nirt_core_cmd_grid_coor(void *ns, int argc, const char *argv[])
 	nirt_core_err(nss, "Usage:  hv %s\n", _nirt_core_get_desc_args("hv"));
 	return -1;
     }
-    if (bu_opt_fastf_t(&opt_msg, 1, argv, (void *)&grid[0]) == -1) {
+    if (!bu_arg_number_from_str(&opt_msg, &grid[0], argv[0])) {
 	nirt_core_err(nss, "%s\n", bu_vls_cstr(&opt_msg));
 	bu_vls_free(&opt_msg);
 	return -1;
     }
     argc--; argv++;
-    if (bu_opt_fastf_t(&opt_msg, 1, argv, (void *)&grid[1]) == -1) {
+    if (!bu_arg_number_from_str(&opt_msg, &grid[1], argv[0])) {
 	nirt_core_err(nss, "%s\n", bu_vls_cstr(&opt_msg));
 	bu_vls_free(&opt_msg);
 	return -1;
     }
     argc--; argv++;
     if (argc) {
-	if (bu_opt_fastf_t(&opt_msg, 1, argv, (void *)&grid[2]) == -1) {
+	if (!bu_arg_number_from_str(&opt_msg, &grid[2], argv[0])) {
 	    nirt_core_err(nss, "%s\n", bu_vls_cstr(&opt_msg));
 	    bu_vls_free(&opt_msg);
 	    return -1;
@@ -1790,7 +1812,7 @@ _nirt_core_cmd_target_coor(void *ns, int argc, const char *argv[])
 	return -1;
     }
 
-    if (bu_opt_vect_t(&opt_msg, 3, argv, (void *)&target) == -1) {
+    if (bu_arg_vector3_from_argv(target, 3, argv) != 3) {
 	nirt_core_err(nss, "%s\n", bu_vls_cstr(&opt_msg));
 	bu_vls_free(&opt_msg);
 	return -1;
@@ -1919,7 +1941,7 @@ _nirt_core_cmd_color_plot(void *ns, int argc, const char *argv[])
 
     if (argc) {
 	// More args - reading a color in
-	int ret_c = bu_opt_color(NULL, argc, argv, c);
+	int ret_c = bu_arg_color_from_argv(c, argc, argv);
 	if (ret_c != 1 && ret_c != 3) {
 	    nirt_core_err(nss, "Usage:  color %s\n", _nirt_core_get_desc_args("color"));
 	    return -1;
@@ -1951,8 +1973,8 @@ _nirt_core_cmd_use_air(void *ns, int argc, const char *argv[])
 	nirt_core_err(nss, "Usage:  useair %s\n", _nirt_core_get_desc_args("useair"));
 	return -1;
     }
-    if (bu_opt_int(&optparse_msg, 1, (const char **)&(argv[1]), (void *)&use_air) == -1) {
-	nirt_core_err(nss, "Error: bu_opt value read failure: %s\n\nUsage:  useair %s\n", bu_vls_cstr(&optparse_msg), _nirt_core_get_desc_args("useair"));
+    if (!bu_arg_integer_from_str(&optparse_msg, &use_air, argv[1], 0)) {
+	nirt_core_err(nss, "Error reading useair value: %s\n\nUsage:  useair %s\n", bu_vls_cstr(&optparse_msg), _nirt_core_get_desc_args("useair"));
 	bu_vls_free(&optparse_msg);
 	return -1;
     }
@@ -2440,8 +2462,8 @@ _nirt_core_cmd_state(void *ns, int argc, const char *argv[])
 	    nirt_core_out(nss, "%d %d %d\n", rgb[RED], rgb[GRN], rgb[BLU]);
 	    return 0;
 	}
-	if (bu_opt_color(&optmsg, argc, argv, (void *)&nss->color_odd) == -1) {
-	    nirt_core_err(nss, "Error: bu_opt color read failure reading parsing");
+	if (bu_arg_color_from_argv(&nss->color_odd, argc - 1, argv + 1) != argc - 1) {
+	    nirt_core_err(nss, "Error parsing color");
 	    for (int i = 0; i < argc; i++) {nirt_core_err(nss, " %s", argv[i]);}
 	    nirt_core_err(nss, ": %s\n", bu_vls_cstr(&optmsg));
 	    bu_vls_free(&optmsg);
@@ -2455,8 +2477,8 @@ _nirt_core_cmd_state(void *ns, int argc, const char *argv[])
 	    nirt_core_out(nss, "%d %d %d\n", rgb[RED], rgb[GRN], rgb[BLU]);
 	    return 0;
 	}
-	if (bu_opt_color(&optmsg, argc, argv, (void *)&nss->color_even) == -1) {
-	    nirt_core_err(nss, "Error: bu_opt color read failure reading parsing");
+	if (bu_arg_color_from_argv(&nss->color_even, argc - 1, argv + 1) != argc - 1) {
+	    nirt_core_err(nss, "Error parsing color");
 	    for (int i = 0; i < argc; i++) {nirt_core_err(nss, " %s", argv[i]);}
 	    nirt_core_err(nss, ": %s\n", bu_vls_cstr(&optmsg));
 	    bu_vls_free(&optmsg);
@@ -2470,8 +2492,8 @@ _nirt_core_cmd_state(void *ns, int argc, const char *argv[])
 	    nirt_core_out(nss, "%d %d %d\n", rgb[RED], rgb[GRN], rgb[BLU]);
 	    return 0;
 	}
-	if (bu_opt_color(&optmsg, argc, argv, (void *)&nss->color_gap) == -1) {
-	    nirt_core_err(nss, "Error: bu_opt color read failure reading parsing");
+	if (bu_arg_color_from_argv(&nss->color_gap, argc - 1, argv + 1) != argc - 1) {
+	    nirt_core_err(nss, "Error parsing color");
 	    for (int i = 0; i < argc; i++) {nirt_core_err(nss, " %s", argv[i]);}
 	    nirt_core_err(nss, ": %s\n", bu_vls_cstr(&optmsg));
 	    bu_vls_free(&optmsg);
@@ -2485,8 +2507,8 @@ _nirt_core_cmd_state(void *ns, int argc, const char *argv[])
 	    nirt_core_out(nss, "%d %d %d\n", rgb[RED], rgb[GRN], rgb[BLU]);
 	    return 0;
 	}
-	if (bu_opt_color(&optmsg, argc, argv, (void *)&nss->color_ovlp) == -1) {
-	    nirt_core_err(nss, "Error: bu_opt color read failure reading parsing");
+	if (bu_arg_color_from_argv(&nss->color_ovlp, argc - 1, argv + 1) != argc - 1) {
+	    nirt_core_err(nss, "Error parsing color");
 	    for (int i = 0; i < argc; i++) {nirt_core_err(nss, " %s", argv[i]);}
 	    nirt_core_err(nss, ": %s\n", bu_vls_cstr(&optmsg));
 	    bu_vls_free(&optmsg);
@@ -2514,21 +2536,31 @@ _nirt_core_cmd_state(void *ns, int argc, const char *argv[])
 
     if (BU_STR_EQUAL(argv[0], "out_accumulate")) {
 	int setting = 0;
-	if (argc == 2) {
+	if (argc == 1) {
 	    nirt_core_out(nss, "%d\n", nss->i->out_accumulate);
 	    return 0;
 	}
-	(void)bu_opt_int(NULL, 1, (const char **)&(argv[2]), (void *)&setting);
+	if (argc != 2 || !bu_arg_integer_from_str(&optmsg, &setting, argv[1], 0)) {
+	    nirt_core_err(nss, "Error parsing out_accumulate value: %s\n",
+		    bu_vls_cstr(&optmsg));
+	    bu_vls_free(&optmsg);
+	    return -1;
+	}
 	nss->i->out_accumulate = setting;
 	return 0;
     }
     if (BU_STR_EQUAL(argv[0], "err_accumulate")) {
 	int setting = 0;
-	if (argc == 2) {
+	if (argc == 1) {
 	    nirt_core_out(nss, "%d\n", nss->i->err_accumulate);
 	    return 0;
 	}
-	(void)bu_opt_int(NULL, 1, (const char **)&(argv[2]), (void *)&setting);
+	if (argc != 2 || !bu_arg_integer_from_str(&optmsg, &setting, argv[1], 0)) {
+	    nirt_core_err(nss, "Error parsing err_accumulate value: %s\n",
+		    bu_vls_cstr(&optmsg));
+	    bu_vls_free(&optmsg);
+	    return -1;
+	}
 	nss->i->err_accumulate = setting;
 	return 0;
     }

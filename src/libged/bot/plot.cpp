@@ -20,8 +20,8 @@
 #include <set>
 #include <vector>
 
+#include "bu/arg.h"
 #include "bu/cmd.h"
-#include "bu/opt.h"
 #include "bv/vlist.h"
 #include "rt/primitives/bot.h"
 
@@ -34,6 +34,42 @@ struct _ged_bot_iplot {
     const struct bu_cmdtab *cmds;
     const struct rt_bot_internal *bot;
 };
+
+static const struct bu_arg_operand bot_plot_indices_operands[] = {
+    BU_ARG_OPERAND("indices", BU_ARG_VALUE_RAW, 0, BU_ARG_COUNT_UNLIMITED,
+	"Index or index-list/range specification", NULL),
+    BU_ARG_OPERAND_NULL
+};
+
+struct bot_plot_face_args {
+    int outline;
+};
+
+static const struct bu_arg_option bot_plot_face_options[] = {
+    BU_ARG_FLAG("", "outline", struct bot_plot_face_args, outline,
+	"Draw boundaries without crosshatching"),
+    BU_ARG_OPTION_NULL
+};
+
+static const struct bu_arg_schema bot_plot_face_schema = BU_ARG_SCHEMA(
+    "F", "Plot triangle faces", bot_plot_face_options,
+    bot_plot_indices_operands, BU_ARG_PARSE_INTERSPERSED,
+    BU_ARG_SCHEMA_META(NULL, NULL, NULL, NULL));
+
+struct bot_plot_normal_args {
+    fastf_t scale;
+};
+
+static const struct bu_arg_option bot_plot_normal_options[] = {
+    BU_ARG_VALUE("s", "scale", struct bot_plot_normal_args, scale,
+	BU_ARG_VALUE_NUMBER, BU_ARG_REQUIRED, "length", "Normal vector length"),
+    BU_ARG_OPTION_NULL
+};
+
+static const struct bu_arg_schema bot_plot_normal_schema = BU_ARG_SCHEMA(
+    "normal", "Plot surface normals", bot_plot_normal_options,
+    bot_plot_indices_operands, BU_ARG_PARSE_INTERSPERSED,
+    BU_ARG_SCHEMA_META(NULL, NULL, NULL, NULL));
 
 static int
 _bot_plot_msgs(void *bs, int argc, const char **argv, const char *usage, const char *purpose)
@@ -185,15 +221,15 @@ _bot_cmd_face_plot(void *bs, int argc, const char **argv)
 	return BRLCAD_OK;
     argc--; argv++;
 
-    int outline = 0;
-    struct bu_opt_desc options[2];
-    BU_OPT(options[0], "", "outline", "", NULL, &outline, "Draw boundaries without crosshatching");
-    BU_OPT_NULL(options[1]);
-    argc = bu_opt_parse(((struct _ged_bot_iplot *)bs)->vls, argc, argv, options);
-    if (argc < 0)
-	return BRLCAD_ERROR;
-
     struct _ged_bot_iplot *gib = (struct _ged_bot_iplot *)bs;
+    struct bot_plot_face_args args = {0};
+    int operand_index = bu_arg_schema_parse_complete(&bot_plot_face_schema,
+	&args, gib->vls, argc, argv);
+    if (operand_index < 0)
+	return BRLCAD_ERROR;
+    argc -= operand_index;
+    argv += operand_index;
+
     std::set<int> faces;
     if (_bot_plot_indices(faces, gib, argc, argv, gib->bot->num_faces, "face") != BRLCAD_OK)
 	return BRLCAD_ERROR;
@@ -202,7 +238,7 @@ _bot_cmd_face_plot(void *bs, int argc, const char **argv)
 	point_t vertices[3];
 	if (_bot_plot_face_vertices(vertices, gib, face_index) != BRLCAD_OK)
 	    return BRLCAD_ERROR;
-	_bot_plot_hatched_face(gib, vhead, vertices, !outline);
+	_bot_plot_hatched_face(gib, vhead, vertices, !args.outline);
     }
     _bot_plot_output(gib, "F");
     return BRLCAD_OK;
@@ -264,16 +300,6 @@ _bot_cmd_vertex_plot(void *bs, int argc, const char **argv)
     return BRLCAD_OK;
 }
 
-static int
-_bot_plot_normal_options(struct _ged_bot_iplot *gib, int argc, const char **argv,
-	fastf_t *scale)
-{
-    struct bu_opt_desc options[2];
-    BU_OPT(options[0], "s", "scale", "length", &bu_opt_fastf_t, scale, "Normal vector length");
-    BU_OPT_NULL(options[1]);
-    return bu_opt_parse(gib->vls, argc, argv, options);
-}
-
 extern "C" int
 _bot_cmd_face_normal_plot(void *bs, int argc, const char **argv)
 {
@@ -283,9 +309,14 @@ _bot_cmd_face_normal_plot(void *bs, int argc, const char **argv)
 	return BRLCAD_OK;
     argc--; argv++;
     struct _ged_bot_iplot *gib = (struct _ged_bot_iplot *)bs;
-    fastf_t scale = _bot_plot_scale(gib->bot);
-    argc = _bot_plot_normal_options(gib, argc, argv, &scale);
-    if (argc < 0 || !std::isfinite(scale) || scale <= 0.0) {
+    struct bot_plot_normal_args args = {_bot_plot_scale(gib->bot)};
+    int operand_index = bu_arg_schema_parse_complete(&bot_plot_normal_schema,
+	&args, gib->vls, argc, argv);
+    if (operand_index < 0)
+	return BRLCAD_ERROR;
+    argc -= operand_index;
+    argv += operand_index;
+    if (!std::isfinite(args.scale) || args.scale <= 0.0) {
 	bu_vls_printf(gib->vls, "normal scale must be positive\n");
 	return BRLCAD_ERROR;
     }
@@ -300,7 +331,7 @@ _bot_cmd_face_normal_plot(void *bs, int argc, const char **argv)
 	    return BRLCAD_ERROR;
 	VADD3(centroid, vertices[0], vertices[1], vertices[2]);
 	VSCALE(centroid, centroid, 1.0 / 3.0);
-	VJOIN1(endpoint, centroid, scale, normal);
+	VJOIN1(endpoint, centroid, args.scale, normal);
 	_bot_plot_line(gib, vhead, centroid, endpoint);
     }
     _bot_plot_output(gib, "FN");
@@ -321,9 +352,14 @@ _bot_cmd_stored_normal_plot(void *bs, int argc, const char **argv)
 	bu_vls_printf(gib->vls, "BoT has no stored surface normals\n");
 	return BRLCAD_ERROR;
     }
-    fastf_t scale = _bot_plot_scale(gib->bot);
-    argc = _bot_plot_normal_options(gib, argc, argv, &scale);
-    if (argc < 0 || !std::isfinite(scale) || scale <= 0.0) {
+    struct bot_plot_normal_args args = {_bot_plot_scale(gib->bot)};
+    int operand_index = bu_arg_schema_parse_complete(&bot_plot_normal_schema,
+	&args, gib->vls, argc, argv);
+    if (operand_index < 0)
+	return BRLCAD_ERROR;
+    argc -= operand_index;
+    argv += operand_index;
+    if (!std::isfinite(args.scale) || args.scale <= 0.0) {
 	bu_vls_printf(gib->vls, "normal scale must be positive\n");
 	return BRLCAD_ERROR;
     }
@@ -346,7 +382,7 @@ _bot_cmd_stored_normal_plot(void *bs, int argc, const char **argv)
 	    }
 	    point_t endpoint;
 	    const fastf_t *start = &gib->bot->vertices[vertex_index * 3];
-	    VJOIN1(endpoint, start, scale, &gib->bot->normals[normal_index * 3]);
+	    VJOIN1(endpoint, start, args.scale, &gib->bot->normals[normal_index * 3]);
 	    _bot_plot_line(gib, vhead, start, endpoint);
 	}
     }

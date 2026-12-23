@@ -33,6 +33,7 @@
 #include <vector>
 
 #include "bu.h"
+#include "bu/arg.h"
 #include "vmath.h"
 #include "raytrace.h"
 #include "rt/db_fullpath.h"
@@ -5810,22 +5811,31 @@ test_unit_sensitive_knob_translation(struct ged *gedp)
 int
 main(int ac, char *av[])
 {
-    int need_help = 0;
-    int brep_repair_only = 0;
+    struct test_edit_args {
+	int need_help;
+	int brep_repair_only;
+    } args = {};
 
     bu_setprogname(av[0]);
 
-    struct bu_opt_desc d[3];
-    BU_OPT(d[0], "h", "help", "", NULL, &need_help, "Print help and exit");
-    BU_OPT(d[1], "", "brep-repair", "", NULL, &brep_repair_only, "Test BRep edge repair only");
-    BU_OPT_NULL(d[2]);
+    static const struct bu_arg_option options[] = {
+	BU_ARG_FLAG("h", "help", struct test_edit_args, need_help, "Print help and exit"),
+	BU_ARG_FLAG(NULL, "brep-repair", struct test_edit_args, brep_repair_only,
+	    "Test BRep edge repair only"),
+	BU_ARG_OPTION_NULL
+    };
+    static const struct bu_arg_schema schema = {
+	"test_edit", "Run edit command regression tests", options, NULL,
+	BU_ARG_PARSE_INTERSPERSED, BU_ARG_SCHEMA_CONSTRAINTS(NULL, NULL)
+    };
 
-    int opt_ret = bu_opt_parse(NULL, ac, (const char **)av, d);
-    if (need_help || opt_ret < 0) {
-        bu_log("Usage: %s [-h] [--brep-repair]\n", av[0]);
-        return (need_help) ? 0 : 1;
+    int opt_index = bu_arg_schema_parse(&schema, &args, NULL, ac - 1,
+	(const char **)(av + 1));
+    if (args.need_help || opt_index < 0 || opt_index != ac - 1) {
+	bu_log("Usage: %s [-h] [--brep-repair]\n", av[0]);
+        return args.need_help ? 0 : 1;
     }
-    if (brep_repair_only)
+    if (args.brep_repair_only)
 	return test_brep_edge_repair();
 
     /* ---------------------------------------------------------------- *

@@ -30,7 +30,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-#include "bu/opt.h"
+#include "bu/arg.h"
 #include "bu/sort.h"
 #include "bv/view_sets.h"
 #include "ged/database.h"
@@ -48,9 +48,10 @@
 extern "C" int
 ged_erase2_core(struct ged *gedp, int argc, const char *argv[])
 {
-    static const char *usage = "[object(s)]";
     const char *cmdName = argv[0];
     struct bview *v = gedp->ged_gvp;
+    int operand_index;
+    struct ged_erase_new_args args = {NULL, -1};
 
     GED_CHECK_DATABASE_OPEN(gedp, BRLCAD_ERROR);
     GED_CHECK_DRAWABLE(gedp, BRLCAD_ERROR);
@@ -59,35 +60,33 @@ ged_erase2_core(struct ged *gedp, int argc, const char *argv[])
     /* initialize result */
     bu_vls_trunc(gedp->ged_result_str, 0);
 
-    /* Erase may operate on a specific user specified view.  If it does so,
-     * we want the default settings to reflect those set in that particular
-     * view.  In order to set up the correct default views, we need to know
-     * if a specific view has in fact been specified.  We do a preliminary
-     * option check to figure this out */
-    struct bu_vls cvls = BU_VLS_INIT_ZERO;
-    struct bu_opt_desc vd[3];
-    int mode = -1;
-    BU_OPT(vd[0],  "V", "view",    "name",      &bu_opt_vls, &cvls,   "specify view to draw on");
-    BU_OPT(vd[1],  "m", "mode",    "#",         &bu_opt_int, &mode,   "erase objects drawn in the specified drawing mode");
-    BU_OPT_NULL(vd[2]);
-    int opt_ret = bu_opt_parse(NULL, argc, argv, vd);
-    argc = opt_ret;
-    if (bu_vls_strlen(&cvls)) {
-	v = bv_set_find_view(&gedp->ged_views, bu_vls_cstr(&cvls));
+    operand_index = bu_arg_schema_parse(&ged_erase_new_schema, &args,
+	gedp->ged_result_str, argc - 1, argv + 1);
+    if (operand_index < 0) {
+	char *help = bu_arg_schema_help(&ged_erase_new_schema, cmdName);
+	if (help) {
+	    bu_vls_strcat(gedp->ged_result_str, help);
+	    bu_free(help, "erase native help");
+	}
+	return BRLCAD_ERROR;
+    }
+    argc -= operand_index + 1;
+    argv += operand_index + 1;
+
+    /* Erase may operate on a particular independent view.  Resolve it before
+     * the no-object help case so an explicitly invalid view remains an error. */
+    if (args.view) {
+	v = bv_set_find_view(&gedp->ged_views, args.view);
 	if (!v) {
-	    bu_vls_printf(gedp->ged_result_str, "Specified view %s not found\n", bu_vls_cstr(&cvls));
-	    bu_vls_free(&cvls);
+	    bu_vls_printf(gedp->ged_result_str, "Specified view %s not found\n", args.view);
 	    return BRLCAD_ERROR;
 	}
 
 	if (!v->independent) {
-	    bu_vls_printf(gedp->ged_result_str, "Specified view %s is not an independent view, and as such does not support specifying db objects for display in only this view.  To change the view's status, the command 'view independent %s 1' may be applied.\n", bu_vls_cstr(&cvls), bu_vls_cstr(&cvls));
-	    bu_vls_free(&cvls);
+	    bu_vls_printf(gedp->ged_result_str, "Specified view %s is not an independent view, and as such does not support specifying db objects for display in only this view.  To change the view's status, the command 'view independent %s 1' may be applied.\n", args.view, args.view);
 	    return BRLCAD_ERROR;
 	}
     }
-    bu_vls_free(&cvls);
-
 
     /* Check that we have a view */
     if (!v) {
@@ -96,13 +95,10 @@ ged_erase2_core(struct ged *gedp, int argc, const char *argv[])
     }
 
     /* must be wanting help */
-    if (argc == 1) {
-	bu_vls_printf(gedp->ged_result_str, "Usage: %s %s", cmdName, usage);
+    if (argc == 0) {
+	bu_vls_printf(gedp->ged_result_str, "Usage: %s [--view name] [--mode number] object ...", cmdName);
 	return GED_HELP;
     }
-
-    /* skip past cmd */
-    argc--; argv++;
 
     if (!ged_scene_available(gedp))
 	return BRLCAD_OK;
@@ -110,7 +106,7 @@ ged_erase2_core(struct ged *gedp, int argc, const char *argv[])
     struct ged_scene_erase_request request;
     ged_scene_erase_request_init(&request);
     request.view = v;
-    request.draw_mode = static_cast<enum ged_scene_draw_mode>(mode);
+    request.draw_mode = static_cast<enum ged_scene_draw_mode>(args.mode);
     for (int index = 0; index < argc; ++index) {
 	request.path = argv[index];
 	const auto status = ged_scene_erase(gedp, &request, nullptr);
@@ -128,4 +124,3 @@ ged_erase2_core(struct ged *gedp, int argc, const char *argv[])
 // c-file-style: "stroustrup"
 // End:
 // ex: shiftwidth=4 tabstop=8
-

@@ -44,181 +44,183 @@
 
 
 static int
-decode_overlap(struct bu_vls *msg, size_t argc, const char **argv, void *set_var)
+decode_overlap(struct bu_vls *msg, const char *arg, void *storage)
 {
-    int *oval = (int *)set_var;
+    int *overlap = (int *)storage;
 
-    BU_OPT_CHECK_ARGV0(msg, argc, argv, "nirt overlap handle");
-
-    if (BU_STR_EQUAL(argv[0], "resolve") || BU_STR_EQUAL(argv[0], "0")) {
-	if (oval) {
-	    (*oval) = NIRT_CLI_OVLP_RESOLVE;
-	}
-    } else if (BU_STR_EQUAL(argv[0], "rebuild_fastgen") || BU_STR_EQUAL(argv[0], "1")) {
-	if (oval) {
-	    (*oval) = NIRT_CLI_OVLP_REBUILD_FASTGEN;
-	}
-    } else if (BU_STR_EQUAL(argv[0], "rebuild_all") || BU_STR_EQUAL(argv[0], "2")) {
-	if (oval) {
-	    (*oval) = NIRT_CLI_OVLP_REBUILD_ALL;
-	}
-    } else if (BU_STR_EQUAL(argv[0], "retain") || BU_STR_EQUAL(argv[0], "3")) {
-	if (oval) {
-	    (*oval) = NIRT_CLI_OVLP_RETAIN;
-	}
-    } else {
-	bu_log("Illegal overlap_claims specification: '%s'\n", argv[0]);
+    if (BU_STR_EQUAL(arg, "resolve") || BU_STR_EQUAL(arg, "0"))
+	*overlap = NIRT_CLI_OVLP_RESOLVE;
+    else if (BU_STR_EQUAL(arg, "rebuild_fastgen") || BU_STR_EQUAL(arg, "1"))
+	*overlap = NIRT_CLI_OVLP_REBUILD_FASTGEN;
+    else if (BU_STR_EQUAL(arg, "rebuild_all") || BU_STR_EQUAL(arg, "2"))
+	*overlap = NIRT_CLI_OVLP_REBUILD_ALL;
+    else if (BU_STR_EQUAL(arg, "retain") || BU_STR_EQUAL(arg, "3"))
+	*overlap = NIRT_CLI_OVLP_RETAIN;
+    else {
+	if (msg)
+	    bu_vls_printf(msg, "illegal overlap action: '%s'\n", arg);
 	return -1;
     }
-    return 1;
-}
-
-
-static int
-dequeue_scripts(struct bu_vls *UNUSED(msg), size_t UNUSED(argc), const char **UNUSED(argv), void *set_var)
-{
-    if (!set_var)
-	return 0;
-
-    struct nirt_cli_opt_vals *v = (struct nirt_cli_opt_vals *)set_var;
-    for (size_t i = 0; i < BU_PTBL_LEN(&v->init_scripts); i++) {
-	char *s = (char *)BU_PTBL_GET(&v->init_scripts, i);
-	bu_free(s, "script");
-    }
-    bu_ptbl_reset(&v->init_scripts);
-    v->fmt_set = 0;
-    v->script_set = 0;
-
     return 0;
 }
 
-
 static int
-enqueue_script(struct bu_vls *msg, size_t argc, const char **argv, void *set_var)
+dequeue_scripts(struct bu_vls *UNUSED(msg), const char *UNUSED(arg), void *storage)
 {
-    struct nirt_cli_opt_vals *v = (struct nirt_cli_opt_vals *)set_var;
-    BU_OPT_CHECK_ARGV0(msg, argc, argv, "nirt script enqueue");
-    if (set_var) {
-	char *script = bu_strdup(argv[0]);
-	bu_ptbl_ins(&v->init_scripts, (long *)script);
-	v->script_set = 1;
+    struct nirt_cli_opt_vals *values = (struct nirt_cli_opt_vals *)storage;
+    for (size_t i = 0; i < BU_PTBL_LEN(&values->init_scripts); i++) {
+	char *script = (char *)BU_PTBL_GET(&values->init_scripts, i);
+	bu_free(script, "script");
     }
-    return 1;
+    bu_ptbl_reset(&values->init_scripts);
+    values->fmt_set = 0;
+    values->script_set = 0;
+    return 0;
 }
 
-
 static int
-enqueue_attrs(struct bu_vls *msg, size_t argc, const char **argv, void *set_var)
+enqueue_script(struct bu_vls *UNUSED(msg), const char *arg, void *storage)
 {
-    struct bu_ptbl *attrs = (struct bu_ptbl *)set_var;
-    BU_OPT_CHECK_ARGV0(msg, argc, argv, "nirt attr enqueue");
-    if (set_var) {
-	// Original container was a C++ set, so mimic sorted uniqueness
-	// while keeping the vls pointers and bu_ptbl container.
-	std::map<std::string, char *> vlsmp;
-	for (size_t i = 0; i < BU_PTBL_LEN(attrs); i++) {
-	    char *a = (char *)BU_PTBL_GET(attrs, i);
-	    vlsmp[std::string(a)] = a;
-	}
-
-	if (vlsmp.find(std::string(argv[0])) == vlsmp.end()) {
-	    char *attr = bu_strdup(argv[0]);
-	    vlsmp[std::string(attr)] = attr;
-
-	    bu_ptbl_reset(attrs);
-
-	    std::map<std::string, char *>::iterator v_it;
-	    for (v_it = vlsmp.begin(); v_it != vlsmp.end(); v_it++) {
-		char *vp = v_it->second;
-		bu_ptbl_ins(attrs, (long *)vp);
-	    }
-	}
-    }
-    return 1;
+    struct nirt_cli_opt_vals *values = (struct nirt_cli_opt_vals *)storage;
+    bu_ptbl_ins(&values->init_scripts, (long *)bu_strdup(arg));
+    values->script_set = 1;
+    return 0;
 }
 
+static int
+enqueue_attrs(struct bu_vls *UNUSED(msg), const char *arg, void *storage)
+{
+    struct bu_ptbl *attrs = (struct bu_ptbl *)storage;
+    std::map<std::string, char *> sorted_attrs;
+
+    for (size_t i = 0; i < BU_PTBL_LEN(attrs); i++) {
+	char *attr = (char *)BU_PTBL_GET(attrs, i);
+	sorted_attrs[std::string(attr)] = attr;
+    }
+    if (sorted_attrs.find(std::string(arg)) == sorted_attrs.end())
+	sorted_attrs[std::string(arg)] = bu_strdup(arg);
+
+    bu_ptbl_reset(attrs);
+    for (const auto &entry : sorted_attrs)
+	bu_ptbl_ins(attrs, (long *)entry.second);
+    return 0;
+}
 
 static int
-enqueue_format(struct bu_vls *msg, size_t argc, const char **argv, void *set_var)
+enqueue_format(struct bu_vls *msg, const char *arg, void *storage)
 {
-    std::string s;
-    std::ifstream file;
-    struct nirt_cli_opt_vals *v = (struct nirt_cli_opt_vals *)set_var;
-    BU_OPT_CHECK_ARGV0(msg, argc, argv, "nirt script file");
+    struct nirt_cli_opt_vals *values = (struct nirt_cli_opt_vals *)storage;
+    std::ifstream file(arg);
+    std::string line;
 
-    if (!v)
-	return 1;
-
-    file.open(argv[0]);
     if (!file.is_open()) {
-	struct bu_vls str = BU_VLS_INIT_ZERO;
-
-	bu_vls_printf(&str, "%s/%s.nrt", bu_dir(NULL, 0, BU_DIR_DATA, "nirt", NULL), argv[0]);
-	file.open(bu_vls_cstr(&str));
-	bu_vls_free(&str);
-
-	if (!file.is_open()) {
-	    if (msg)
-		bu_vls_printf(msg, "ERROR: -f [%s] does not exist as a file or predefined format\n", argv[0]);
-	    return -1;
-	}
-
-	while (std::getline(file, s)) {
-	    char *script = bu_strdup(s.c_str());
-	    bu_ptbl_ins(&v->init_scripts, (long *)script);
-	}
-    } else {
-	while (std::getline(file, s)) {
-	    char *script = bu_strdup(s.c_str());
-	    bu_ptbl_ins(&v->init_scripts, (long *)script);
-	}
+	struct bu_vls path = BU_VLS_INIT_ZERO;
+	bu_vls_printf(&path, "%s/%s.nrt",
+		bu_dir(NULL, 0, BU_DIR_DATA, "nirt", NULL), arg);
+	file.open(bu_vls_cstr(&path));
+	bu_vls_free(&path);
     }
-    file.close();
+    if (!file.is_open()) {
+	if (msg)
+	    bu_vls_printf(msg,
+		    "ERROR: -f [%s] does not exist as a file or predefined format\n",
+		    arg);
+	return -1;
+    }
+    while (std::getline(file, line))
+	bu_ptbl_ins(&values->init_scripts, (long *)bu_strdup(line.c_str()));
 
-    bu_vls_sprintf(&v->filename, "%s", argv[0]);
-    v->file_cnt++;
-
-    v->fmt_set = 1;
-
-    return 1;
+    bu_vls_sprintf(&values->filename, "%s", arg);
+    values->file_cnt++;
+    values->fmt_set = 1;
+    return 0;
 }
 
-
-struct bu_opt_desc *
-nirt_cli_opt_desc(struct nirt_cli_opt_vals *v)
+static int
+parse_vls(struct bu_vls *UNUSED(msg), const char *arg, void *storage)
 {
-    if (!v)
-	return NULL;
+    bu_vls_sprintf((struct bu_vls *)storage, "%s", arg);
+    return 0;
+}
 
-    struct bu_opt_desc *d = (struct bu_opt_desc *)bu_calloc(26, sizeof(struct bu_opt_desc), "opt array");
-    BU_OPT(d[0],  "h", "help",      "",         NULL,             &v->print_help,     "print help and exit");
-    BU_OPT(d[1],  "?", "",          "",         NULL,             &v->print_help,     "print help and exit");
-    BU_OPT(d[2],  "A", "",          "n",        &enqueue_attrs,   &v->attrs,          "add attribute_name=n");
-    BU_OPT(d[3],  "M", "",          "",         NULL,             &v->read_matrix,    "read matrix, cmds on stdin");
-    BU_OPT(d[4],  "b", "",          "",         NULL,             NULL,               "back out of geometry before first shot (deprecated, default behavior)");
-    BU_OPT(d[5],  "c", "",          "",         NULL,             &v->current_center, "shoot ray from current center");
-    BU_OPT(d[6],  "e", "",          "script",   &enqueue_script,  v,                  "run script before interacting");
-    BU_OPT(d[7],  "f", "",          "format",   &enqueue_format,  v,                  "load predefined format (see -L) or file");
-    BU_OPT(d[8],  "E", "",          "",         &dequeue_scripts, v,                  "ignore any -e or -f options specified earlier on the command line");
-    BU_OPT(d[9],  "L", "",          "",         NULL,             &v->show_formats,   "list output formatting options");
-    BU_OPT(d[10], "s", "",          "",         NULL,             &v->silent_mode,    "run in silent (non-verbose) mode");
-    BU_OPT(d[11], "v", "",          "",         NULL,             &v->verbose_mode,   "run in verbose mode");
-    BU_OPT(d[12], "H", "",          "n",        &bu_opt_int,      &v->header_mode,    "flag (n) for enable/disable informational header - (n=1 [on] by default, always off in silent mode)");
-    BU_OPT(d[13], "u", "",          "n",        &bu_opt_int,      &v->use_air,        "set use_air=n (default 0)");
-    BU_OPT(d[14], "O", "",          "action",   &decode_overlap,  &v->overlap_claims, "handle overlap claims via action");
-    BU_OPT(d[15], "x", "",          "v",        &bu_opt_int,      &rt_debug,          "set librt(3) diagnostic flag=v");
-    BU_OPT(d[16], "X", "",          "v",        &bu_opt_vls,      &v->nirt_debug,     "set nirt diagnostic flag=v");
-    BU_OPT(d[17], "", "center",     "x,y,z",    &bu_opt_vect_t,   &v->center_model,   "specify xyz center point");
-    BU_OPT(d[18], "", "xyz",        "x,y,z",    &bu_opt_vect_t,   &v->center_model,   "specify xyz center point");
-    BU_OPT(d[19], "", "plotfile",   "filename", &bu_opt_vls,      &v->plotfile,       "optional file for graphical plots of segment outputs");
-    BU_OPT(d[20], "", "color_odd",  "r/g/b",    &bu_opt_color,    &v->color_odd,      "Color to use when plotting odd segments (default rgb:0/255/255");
-    BU_OPT(d[21], "", "color_even", "r/g/b",    &bu_opt_color,    &v->color_even,     "Color to use when plotting even segments (default rgb:255/255/0");
-    BU_OPT(d[22], "", "color_gap",  "r/g/b",    &bu_opt_color,    &v->color_gap,      "Color to use when plotting gaps between segments (default rgb:255/0/255");
-    BU_OPT(d[23], "", "color_ovlp", "r/g/b",    &bu_opt_color,    &v->color_ovlp,     "Color to use when plotting overlap segments (default rgb:255/255/255");
-    BU_OPT(d[24], "B", "",          "",         NULL,             NULL, "(DEPRECATED, no longer used)");
-    BU_OPT_NULL(d[25]);
+static int
+ignore_deprecated(struct bu_vls *UNUSED(msg), const char *UNUSED(arg), void *UNUSED(storage))
+{
+    return 0;
+}
 
-    return d;
+static const struct bu_arg_option nirt_cli_options[] = {
+    BU_ARG_FLAG("h", "help", struct nirt_cli_opt_vals, print_help,
+	"Print help and exit"),
+    BU_ARG_ALIAS("?", NULL, "help", 1),
+    BU_ARG_CUSTOM("A", NULL, struct nirt_cli_opt_vals, attrs,
+	enqueue_attrs, "attribute", "Add an attribute to report"),
+    BU_ARG_FLAG("M", NULL, struct nirt_cli_opt_vals, read_matrix,
+	"Read a matrix and commands from standard input"),
+    BU_ARG_CUSTOM_FLAG("b", NULL, "b", struct nirt_cli_opt_vals,
+	current_center, ignore_deprecated,
+	"Deprecated; backing out before the first shot is the default"),
+    BU_ARG_FLAG("c", NULL, struct nirt_cli_opt_vals, current_center,
+	"Shoot from the current center"),
+    BU_ARG_CUSTOM("e", NULL, struct nirt_cli_opt_vals, current_center,
+	enqueue_script, "script", "Run a script before interacting"),
+    BU_ARG_CUSTOM("f", NULL, struct nirt_cli_opt_vals, current_center,
+	enqueue_format, "format", "Load a predefined format or file"),
+    BU_ARG_CUSTOM_FLAG("E", NULL, "E", struct nirt_cli_opt_vals,
+	current_center, dequeue_scripts,
+	"Ignore earlier -e and -f options"),
+    BU_ARG_FLAG("L", NULL, struct nirt_cli_opt_vals, show_formats,
+	"List output formatting options"),
+    BU_ARG_FLAG("s", NULL, struct nirt_cli_opt_vals, silent_mode,
+	"Run in silent mode"),
+    BU_ARG_FLAG("v", NULL, struct nirt_cli_opt_vals, verbose_mode,
+	"Run in verbose mode"),
+    BU_ARG_VALUE("H", NULL, struct nirt_cli_opt_vals, header_mode,
+	BU_ARG_VALUE_INTEGER, BU_ARG_REQUIRED, "n",
+	"Enable or disable the informational header"),
+    BU_ARG_VALUE("u", NULL, struct nirt_cli_opt_vals, use_air,
+	BU_ARG_VALUE_INTEGER, BU_ARG_REQUIRED, "n", "Set use_air"),
+    BU_ARG_CUSTOM("O", NULL, struct nirt_cli_opt_vals, overlap_claims,
+	decode_overlap, "action", "Select overlap claim handling"),
+    BU_ARG_VALUE("x", NULL, struct nirt_cli_opt_vals, rt_debug_value,
+	BU_ARG_VALUE_INTEGER, BU_ARG_REQUIRED, "value",
+	"Set librt diagnostic flags"),
+    BU_ARG_CUSTOM("X", NULL, struct nirt_cli_opt_vals, nirt_debug,
+	parse_vls, "value", "Set NIRT diagnostic flags"),
+    BU_ARG_VECTOR3(NULL, "center", struct nirt_cli_opt_vals, center_model,
+	"x,y,z", "Specify the model-space center point"),
+    BU_ARG_VECTOR3(NULL, "xyz", struct nirt_cli_opt_vals, center_model,
+	"x,y,z", "Specify the model-space center point"),
+    BU_ARG_CUSTOM(NULL, "plotfile", struct nirt_cli_opt_vals, plotfile,
+	parse_vls, "filename", "Write graphical segment plots to a file"),
+    BU_ARG_COLOR_COMPAT(NULL, "color_odd", struct nirt_cli_opt_vals,
+	color_odd, "r/g/b", "Set the odd-segment plot color"),
+    BU_ARG_COLOR_COMPAT(NULL, "color_even", struct nirt_cli_opt_vals,
+	color_even, "r/g/b", "Set the even-segment plot color"),
+    BU_ARG_COLOR_COMPAT(NULL, "color_gap", struct nirt_cli_opt_vals,
+	color_gap, "r/g/b", "Set the gap plot color"),
+    BU_ARG_COLOR_COMPAT(NULL, "color_ovlp", struct nirt_cli_opt_vals,
+	color_ovlp, "r/g/b", "Set the overlap plot color"),
+    BU_ARG_CUSTOM_FLAG("B", NULL, "B", struct nirt_cli_opt_vals,
+	current_center, ignore_deprecated, "Deprecated; no longer used"),
+    BU_ARG_OPTION_NULL
+};
+
+static const struct bu_arg_operand nirt_cli_operands[] = {
+    BU_ARG_OPERAND("database_and_objects", BU_ARG_VALUE_RAW, 0,
+	BU_ARG_COUNT_UNLIMITED, "Database and object names", NULL),
+    BU_ARG_OPERAND_NULL
+};
+
+static const struct bu_arg_schema nirt_cli_schema = BU_ARG_SCHEMA(
+    "nirt", "Interactively ray trace geometry", nirt_cli_options,
+    nirt_cli_operands, BU_ARG_PARSE_INTERSPERSED,
+    BU_ARG_SCHEMA_META_HELP(NULL, NULL, NULL, NULL, NULL));
+
+const struct bu_arg_schema *
+nirt_cli_arg_schema(void)
+{
+    return &nirt_cli_schema;
 }
 
 void
@@ -238,6 +240,7 @@ nirt_cli_opt_vals_reset(struct nirt_cli_opt_vals *v)
     v->silent_mode = opt_defaults.silent_mode;
     v->use_air = opt_defaults.use_air;
     v->verbose_mode = opt_defaults.verbose_mode;
+    v->rt_debug_value = opt_defaults.rt_debug_value;
 
     // Reset colors
     struct bu_color cyan = BU_COLOR_CYAN;
