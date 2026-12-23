@@ -84,10 +84,21 @@ int run_search_check_count(struct ged *dbp, int expected_count, int num_args, ..
 }
 
 static int
+run_search_options(struct ged *gedp, const char *args[])
+{
+    int argc = 0;
+
+    while (args[argc])
+	argc++;
+    return ged_exec_search(gedp, argc, args);
+}
+
+
+static int
 check_search_options(struct ged *gedp)
 {
     enum { MAX_ARGS = 8 };
-    const struct {
+    const struct search_options_case {
 	const char *args[MAX_ARGS];
 	const char *equivalent[MAX_ARGS];
     } cases[] = {
@@ -107,24 +118,14 @@ check_search_options(struct ged *gedp)
     };
     int failures = 0;
 
-    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
-	const char *args[MAX_ARGS];
-	int argc = 0;
-	int ret;
-	char *result;
-	memcpy(args, cases[i].args, sizeof(args));
-	while (args[argc])
-	    argc++;
-	ret = ged_exec_search(gedp, argc, args);
-	result = bu_strdup(bu_vls_cstr(gedp->ged_result_str));
-	memcpy(args, cases[i].equivalent, sizeof(args));
-	argc = 0;
-	while (args[argc])
-	    argc++;
-	int equivalent_ret = ged_exec_search(gedp, argc, args);
+    for (size_t case_index = 0; case_index < sizeof(cases) / sizeof(cases[0]); case_index++) {
+	struct search_options_case test_case = cases[case_index];
+	int ret = run_search_options(gedp, test_case.args);
+	char *result = bu_strdup(bu_vls_cstr(gedp->ged_result_str));
+	int equivalent_ret = run_search_options(gedp, test_case.equivalent);
 	if (ret != BRLCAD_OK || equivalent_ret != BRLCAD_OK ||
 	    !BU_STR_EQUAL(result, bu_vls_cstr(gedp->ged_result_str))) {
-	    bu_log("FAIL: search option compatibility case %zu\n", i);
+	    bu_log("FAIL: search option compatibility case %zu\n", case_index);
 	    failures++;
 	}
 	bu_free(result, "search result");

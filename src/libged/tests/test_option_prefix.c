@@ -32,7 +32,7 @@ int
 main(int argc, char **argv)
 {
     enum { MAX_ARGS = 12 };
-    const struct {
+    const struct option_prefix_case {
 	const char *args[MAX_ARGS];
 	const char *expected;
     } cases[] = {
@@ -89,19 +89,18 @@ main(int argc, char **argv)
     gedp->new_cmd_forms = 1;
     bu_vls_strcpy(&gedp->ged_gvp->gv_name, "size");
 
-    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
-	const char *args[MAX_ARGS];
-	int ac = 0;
+    for (size_t case_index = 0; case_index < sizeof(cases) / sizeof(cases[0]); case_index++) {
+	struct option_prefix_case test_case = cases[case_index];
+	int command_argc = 0;
 	int ret;
 	const char *result;
-	memcpy(args, cases[i].args, sizeof(args));
-	while (args[ac])
-	    ac++;
-	ret = ged_exec(gedp, ac, args);
+	while (test_case.args[command_argc])
+	    command_argc++;
+	ret = ged_exec(gedp, command_argc, test_case.args);
 	result = bu_vls_cstr(gedp->ged_result_str);
 	if (ret != BRLCAD_OK ||
-	    (cases[i].expected[0] ? !strstr(result, cases[i].expected) : result[0] != '\0')) {
-	    bu_log("FAIL option prefix case %zu: ret %d, result [%s]\n", i, ret, result);
+	    (test_case.expected[0] ? !strstr(result, test_case.expected) : result[0] != '\0')) {
+	    bu_log("FAIL option prefix case %zu: ret %d, result [%s]\n", case_index, ret, result);
 	    failures++;
 	}
     }

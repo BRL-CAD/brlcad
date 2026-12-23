@@ -4824,9 +4824,10 @@ single_segment_avoids_native_seam(const PBCData &data, double tolerance)
 	}
     }
     for (int endpoint = 0; endpoint < 2; ++endpoint) {
-	const ON_2dPoint &uv = (*samples)[endpoint ? samples->Count() - 1 : 0];
+	const bool last_sample = endpoint != 0;
+	const ON_2dPoint &uv = (*samples)[last_sample ? samples->Count() - 1 : 0];
 	const ON_3dPoint lift = data.surf->PointAt(uv.x, uv.y);
-	const ON_3dPoint vertex = (endpoint != data.order_reversed) ?
+	const ON_3dPoint vertex = (last_sample != data.order_reversed) ?
 	    data.curve->PointAtEnd() : data.curve->PointAtStart();
 	if (!lift.IsValid() || !vertex.IsValid() ||
 		lift.DistanceTo(vertex) > std::min(tolerance, ON_ZERO_TOLERANCE))

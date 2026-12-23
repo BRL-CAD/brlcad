@@ -102,7 +102,7 @@ main(int argc, char **argv)
 	{-318, 224, 0}, {-248, 298, 0}, {-248, 298, 180}, {-318, 224, 180},
 	{-318, 298, 0}, {-248, 298, 0}, {-248, 298, 180}, {-318, 298, 180}
     };
-    const struct {
+    const struct repair_case {
 	const char *args[MAX_REPAIR_ARGS];
 	int expected;
 	const char *message;
@@ -152,12 +152,11 @@ main(int argc, char **argv)
     if (!gedp)
 	bu_exit(1, "Could not open repair fixture\n");
 
-    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
-	const char *args[sizeof(cases[i].args) / sizeof(cases[i].args[0])];
-	memcpy(args, cases[i].args, sizeof(args));
-	failures += check_command(gedp, args, cases[i].expected, cases[i].message);
-	if (cases[i].output)
-	    failures += check_arb(gedp, cases[i].output, vertices, 1);
+    for (size_t case_index = 0; case_index < sizeof(cases) / sizeof(cases[0]); case_index++) {
+	struct repair_case test_case = cases[case_index];
+	failures += check_command(gedp, test_case.args, test_case.expected, test_case.message);
+	if (test_case.output)
+	    failures += check_arb(gedp, test_case.output, vertices, 1);
 	failures += check_arb(gedp, "blastsectionD", vertices, 0);
     }
     if (db_lookup(gedp->dbip, "query.s", LOOKUP_QUIET) != RT_DIR_NULL ||
