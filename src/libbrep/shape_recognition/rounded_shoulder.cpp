@@ -24,9 +24,11 @@
 
 #include "recipe_support.h"
 
+using brep_csg::band_difference;
 using brep_csg::band_parallel;
 using brep_csg::bounded_recipe_guards;
 using brep_csg::floor_add;
+using brep_csg::floor_cylinder_tangent;
 using brep_csg::floor_guards;
 using brep_csg::floor_halfspace;
 using brep_csg::floor_node;
@@ -34,6 +36,8 @@ using brep_csg::floor_primitive;
 using brep_csg::floor_recipe_tol;
 using brep_csg::floor_sphere_tangent;
 using brep_csg::floor_topology;
+using brep_csg::offset_face_footprint;
+using brep_csg::outward_support_plane;
 using brep_csg::partition_edge_arc;
 using brep_csg::replace_nested_nucleus;
 
@@ -1068,6 +1072,613 @@ drafted_flange_recipe(const ON_Brep &part)
     return root;
 }
 
+}
+
+namespace {
+
+bool
+mount_plane_intersection(ON_3dPoint &point, const ON_Plane &first, const ON_Plane &second, const ON_Plane &third)
+{
+    const auto cross = ON_CrossProduct(first.Normal(), second.Normal());
+    const double determinant = third.Normal() * cross;
+    if (NEAR_ZERO(determinant, ON_SQRT_EPSILON))
+	return false;
+    const auto &site = first.Origin();
+    point = site - (second.DistanceTo(site) * ON_CrossProduct(third.Normal(), first.Normal()) +
+	third.DistanceTo(site) * cross) / determinant;
+    return point.IsValid();
+}
+
+ON_Plane
+mount_offset(const ON_Plane &plane, double distance)
+{
+    return ON_Plane(plane.Origin() + distance * plane.Normal(), plane.Normal());
+}
+
+bool
+mount_convex_vertex(const ON_3dPoint &point, const std::vector<ON_Plane> &planes)
+{
+    return std::all_of(planes.begin(), planes.end(), [&](const ON_Plane &plane) {
+	return plane.DistanceTo(point) <= floor_recipe_tol;
+    });
+}
+
+floor_node
+mount_rounded_stock(const floor_guards &guards, const std::vector<ON_Plane> &rounded, double radius)
+{
+    std::vector<ON_Plane> inset;
+    for (const auto &plane : rounded)
+	inset.push_back(mount_offset(plane, -radius));
+    inset.insert(inset.end(), guards.box.begin(), guards.box.end());
+    auto stock = std::make_unique<csg_recipe_node>();
+    if (!floor_add(*stock, guards.bounded(inset)))
+	return nullptr;
+    for (size_t first = 0; first < rounded.size(); ++first) {
+	const auto &plane = inset[first];
+	std::vector<ON_Plane> panel{rounded[first]};
+	if (!offset_face_footprint(panel, inset, first) || !floor_add(*stock, guards.bounded(std::move(panel))))
+	    return nullptr;
+	for (size_t second = first + 1; second < rounded.size(); ++second) {
+	    std::vector<ON_3dPoint> ends;
+	    for (size_t third = 0; third < inset.size(); ++third) {
+		ON_3dPoint point;
+		if (third == first || third == second || !mount_plane_intersection(point, plane, inset[second], inset[third]) ||
+		    !mount_convex_vertex(point, inset))
+		    continue;
+		if (std::any_of(ends.begin(), ends.end(), [&](const ON_3dPoint &end) {
+			return end.DistanceTo(point) <= floor_recipe_tol;
+		    }))
+		    continue;
+		ends.push_back(point);
+		if (third > second && third < rounded.size())
+		    floor_add(*stock, floor_primitive(SPHERE, point, ON_3dVector::ZeroVector, radius));
+	    }
+	    if (ends.empty())
+		continue;
+	    if (ends.size() != 2)
+		return nullptr;
+	    floor_add(*stock, floor_primitive(CYLINDER, ends.front(), ends.back() - ends.front(), radius));
+	}
+    }
+    return stock;
+}
+
+floor_node
+mount_cylinder_fillet(const floor_guards &guards, const ON_Cylinder &support, const ON_Plane &first,
+    const ON_Plane &second, std::vector<ON_Plane> bounds, bool reflex)
+{
+    auto first_tangent = first, second_tangent = second;
+    if (reflex) {
+	first_tangent.Flip();
+	second_tangent.Flip();
+	bounds.push_back(first_tangent);
+	bounds.push_back(second_tangent);
+    }
+    if (!floor_cylinder_tangent(support, first_tangent) || !floor_cylinder_tangent(support, second_tangent))
+	return nullptr;
+    const auto &first_normal = first_tangent.Normal();
+    const auto &second_normal = second_tangent.Normal();
+    const double alignment = first_normal * second_normal;
+    const auto &site = support.Center();
+    bounds.emplace_back(site, alignment * first_normal - second_normal);
+    bounds.emplace_back(site, alignment * second_normal - first_normal);
+    return band_difference(guards.bounded(std::move(bounds)),
+	guards.cylinder(site, support.Axis(), support.circle.Radius(), site));
+}
+
+floor_node
+mount_ellipse_fillet(const floor_guards &guards, const ON_Plane &host, const ON_Cylinder &rail,
+    const ON_Arc &leading, const ON_Arc *trailing, const ON_3dVector &end_radial,
+    const std::vector<ON_Plane> &limits)
+{
+    const double tube = leading.Radius();
+    const auto ball_plane = mount_offset(host, tube);
+    const auto &normal = host.Normal();
+    const auto axis = rail.Axis();
+    const double alignment = normal * axis;
+    if (NEAR_ZERO(alignment, ON_SQRT_EPSILON) || (trailing && !NEAR_EQUAL(tube, trailing->Radius(), floor_recipe_tol)))
+	return nullptr;
+    const auto site = rail.Center() - (ball_plane.DistanceTo(rail.Center()) / alignment) * axis;
+    const auto radial = [&](const ON_3dPoint &point) {
+	const auto diff = point - site;
+	return (diff - (diff * axis) * axis).UnitVector();
+    };
+    const auto first_radial = radial(leading.Center());
+    const auto last_radial = trailing ? radial(trailing->Center()) : (end_radial - (end_radial * axis) * axis).UnitVector();
+    if (!first_radial.IsUnitVector() || !last_radial.IsUnitVector())
+	return nullptr;
+    const auto lateral = ON_CrossProduct(axis, first_radial);
+    const double sweep = atan2(lateral * last_radial, first_radial * last_radial);
+    if (NEAR_ZERO(sweep, ON_SQRT_EPSILON))
+	return nullptr;
+    const auto ball = [&](double angle, ON_3dVector *arm = nullptr) {
+	const auto ray = cos(angle) * first_radial + sin(angle) * lateral;
+	if (arm)
+	    *arm = ray;
+	const auto offset = (rail.circle.Radius() + tube) * ray;
+	return site + offset - ((normal * offset) / alignment) * axis;
+    };
+    constexpr int sectors = 8;
+    const double step = sweep / sectors;
+    auto stock = std::make_unique<csg_recipe_node>();
+    auto first = leading.Center();
+    for (int sector = 0; sector < sectors; ++sector) {
+	ON_3dVector arm;
+	const auto midpoint = ball((sector + 0.5) * step, &arm);
+	const auto last = sector + 1 == sectors && trailing ? trailing->Center() : ball((sector + 1) * step);
+	const auto chord = last - first;
+	const auto half = midpoint - first;
+	ON_3dPoint center;
+	if (!mount_plane_intersection(center, ball_plane, ON_Plane(first + 0.5 * chord, chord),
+		ON_Plane(first + 0.5 * half, half)))
+	    return nullptr;
+	const double ring = center.DistanceTo(first);
+	const double height = host.DistanceTo(midpoint - tube * arm);
+	if (ring <= tube || height <= floor_recipe_tol)
+	    return nullptr;
+	auto window = limits;
+	window.push_back(floor_halfspace(first, sector == 0 ? leading.plane.Normal() : ON_CrossProduct(first - site, normal), midpoint));
+	window.push_back(floor_halfspace(last, sector + 1 == sectors && trailing ? trailing->plane.Normal() :
+		ON_CrossProduct(last - site, normal), midpoint));
+	auto slice = std::make_unique<csg_recipe_node>();
+	if (!floor_add(*slice, floor_primitive(CYLINDER, center - tube * normal, height * normal, ring)) ||
+	    !floor_add(*slice, guards.bounded(std::move(window)), CSG_BOOL_INTERSECT) ||
+	    !floor_add(*slice, floor_primitive(TORUS, center, normal, ring, tube), CSG_BOOL_SUBTRACT) ||
+	    !floor_add(*stock, std::move(slice)))
+	    return nullptr;
+	first = last;
+    }
+    return stock;
+}
+
+struct drafted_mount {
+    const floor_topology &topology;
+    const std::set<int> &faces;
+    int host, underside;
+    std::map<int, ON_Plane> planes;
+    std::map<int, ON_Cylinder> rolls;
+    std::vector<int> wings;
+    int web = -1, floor = -1, roof = -1, web_roll = -1, roof_roll = -1;
+    double radius = 0.0;
+    ON_Plane frame;
+    floor_guards guards;
+
+    bool separates(int index, int first, int second, bool reflex) const
+    {
+	const auto &links = topology.links[index];
+	if (!links.count(first) || !links.count(second))
+	    return false;
+	const auto &roll = rolls.at(index);
+	for (int face : {first, second}) {
+	    auto plane = planes.at(face);
+	    if (reflex)
+		plane.Flip();
+	    if (!floor_cylinder_tangent(roll, plane))
+		return false;
+	}
+	return true;
+    }
+
+    int rail(int first, int second, bool reflex) const
+    {
+	int match = -1;
+	for (const auto &[index, cylinder] : rolls) {
+	    if (!separates(index, first, second, reflex))
+		continue;
+	    if (match >= 0)
+		return -1;
+	    match = index;
+	}
+	return match;
+    }
+
+    bool read(const ON_Plane &host_plane, const ON_Plane &bottom)
+    {
+	const auto &part = topology.part;
+	const auto up = -bottom.Normal();
+	const auto forward = (host_plane.Normal() - (host_plane.Normal() * up) * up).UnitVector();
+	if (!forward.IsUnitVector())
+	    return false;
+	const auto across = ON_CrossProduct(forward, up);
+	frame = ON_Plane(bottom.Origin(), across, forward);
+	planes.emplace(host, host_plane);
+	planes.emplace(underside, bottom);
+	for (int index : faces) {
+	    if (topology.types[index] == SURFACE_PLANE) {
+		ON_Plane plane;
+		if (!outward_support_plane(plane, part.m_F[index]))
+		    return false;
+		planes.emplace(index, plane);
+	    } else if (topology.types[index] == SURFACE_CYLINDER) {
+		ON_Cylinder cylinder;
+		if (!part.m_F[index].IsCylinder(&cylinder, floor_recipe_tol))
+		    return false;
+		rolls.emplace(index, cylinder);
+	    }
+	}
+	for (const auto &[index, plane] : planes) {
+	    if (!faces.count(index))
+		continue;
+	    if (plane.Normal().IsParallelTo(forward, ON_SQRT_EPSILON) == -1) {
+		const int roll = rail(index, underside, true);
+		if (roll >= 0) {
+		    if (web >= 0)
+			return false;
+		    web = index;
+		    web_roll = roll;
+		}
+	    }
+	    if (plane.Normal() * up > fabs(plane.Normal() * forward)) {
+		const int roll = rail(index, host, true);
+		if (roll >= 0) {
+		    if (roof >= 0)
+			return false;
+		    roof = index;
+		    roof_roll = roll;
+		}
+	    }
+	}
+	if (web < 0 || roof < 0)
+	    return false;
+	for (int index : topology.mates(web, SURFACE_PLANE)) {
+	    if (!faces.count(index))
+		return false;
+	    if (planes.at(index).Normal().IsParallelTo(up, ON_SQRT_EPSILON) == -1) {
+		if (floor >= 0 || bottom.DistanceTo(planes.at(index).Origin()) <= floor_recipe_tol)
+		    return false;
+		floor = index;
+	    } else if (topology.links[index].count(underside) && rail(index, host, true) >= 0) {
+		wings.push_back(index);
+	    } else {
+		return false;
+	    }
+	}
+	if (floor < 0 || wings.size() != 2)
+	    return false;
+	radius = rolls.at(roof_roll).circle.Radius();
+	if (radius <= floor_recipe_tol)
+	    return false;
+	ON_Xform to_frame;
+	if (!to_frame.ChangeBasis(ON_xy_plane, frame))
+	    return false;
+	ON_BoundingBox bounds;
+	for (const auto &[mates, edges] : topology.edges) {
+	    if (!faces.count(mates.first) && !faces.count(mates.second))
+		continue;
+	    for (int index : edges) {
+		ON_BoundingBox edge;
+		if (!brep_csg::projected_edge_bounds(edge, part.m_E[index], to_frame))
+		    return false;
+		bounds.Union(edge);
+	    }
+	}
+	if (!bounds.IsValid())
+	    return false;
+	const double margin = 2.0 * radius;
+	guards.span = bounds.Diagonal().Length() + 2.0 * margin;
+	const ON_3dVector axes[] = {frame.xaxis, frame.yaxis, frame.zaxis};
+	for (int coordinate = 0; coordinate < 3; ++coordinate) {
+	    const auto &axis = axes[coordinate];
+	    guards.box.emplace_back(frame.Origin() + (bounds.Max()[coordinate] + margin) * axis, axis);
+	    guards.box.emplace_back(frame.Origin() + (bounds.Min()[coordinate] - margin) * axis, -axis);
+	}
+	return true;
+    }
+
+    floor_node root_blends(struct bu_vls *msgs) const
+    {
+	auto fills = std::make_unique<csg_recipe_node>();
+	const auto &bottom = planes.at(underside);
+	const auto &wall = planes.at(host);
+	const auto &cap = planes.at(roof);
+	const auto &base = planes.at(floor);
+	if (!floor_add(*fills, mount_cylinder_fillet(guards, rolls.at(web_roll), bottom, planes.at(web),
+		{planes.at(wings.front()), planes.at(wings.back()), base}, true)))
+	    return nullptr;
+	std::vector<ON_Arc> cap_seams;
+	for (int wing : wings) {
+	    const int wing_roll = rail(wing, host, true);
+	    const int convex = rail(wing, roof, false);
+	    if (wing_roll < 0 || convex < 0)
+		return nullptr;
+	    int junction = -1;
+	    for (int index : topology.links[wing_roll]) {
+		if (topology.types[index] != SURFACE_GENERAL || topology.links[index] != std::set<int>{host, convex, wing_roll, roof_roll})
+		    continue;
+		if (junction >= 0)
+		    return nullptr;
+		junction = index;
+	    }
+	    ON_Arc lead, end;
+	    if (junction < 0 || !topology.rim(lead, wing_roll, junction) || !topology.rim(end, roof_roll, junction)) {
+		if (msgs)
+		    bu_vls_printf(msgs, "Drafted mount is missing a circular root seam at face %d\n", wing_roll);
+		return nullptr;
+	    }
+	    const auto normal = lead.plane.Normal();
+	    const auto end_limit = ON_Plane(lead.Center(), normal * bottom.Normal() <= 0.0 ? normal : -normal);
+	    if (!floor_add(*fills, mount_cylinder_fillet(guards, rolls.at(wing_roll), wall, planes.at(wing),
+		    {bottom, end_limit, base}, true)) ||
+		!floor_add(*fills, mount_ellipse_fillet(guards, wall, rolls.at(convex), lead, &end, ON_3dVector::ZeroVector, {base})))
+		return nullptr;
+	    cap_seams.push_back(end);
+	}
+	const auto midpoint = cap_seams.front().Center() + 0.5 * (cap_seams.back().Center() - cap_seams.front().Center());
+	return floor_add(*fills, mount_cylinder_fillet(guards, rolls.at(roof_roll), wall, cap,
+	    {floor_halfspace(cap_seams.front().Center(), cap_seams.front().plane.Normal(), midpoint),
+	     floor_halfspace(cap_seams.back().Center(), cap_seams.back().plane.Normal(), midpoint), base}, true)) ?
+	    std::move(fills) : nullptr;
+    }
+
+    floor_node notch(int recessed, int side, double deviation) const
+    {
+	const int upright = rail(recessed, side, true);
+	const int across = rail(recessed, roof, false);
+	if (upright < 0 || across < 0 || !topology.links[upright].count(floor))
+	    return nullptr;
+	int blend = -1;
+	for (int index : topology.links[upright]) {
+	    if (topology.types[index] != SURFACE_GENERAL || !topology.links[index].count(across) ||
+		!topology.links[index].count(roof))
+		continue;
+	    if (blend >= 0)
+		return nullptr;
+	    blend = index;
+	}
+	if (blend < 0)
+	    return nullptr;
+	const auto &cap = planes.at(roof);
+	const auto &base = planes.at(floor);
+	const auto &up = frame.Normal();
+	const auto &corner = rolls.at(upright);
+	ON_Arc leading;
+	floor_node top;
+	ON_Plane split;
+	if (topology.rim(leading, blend, upright) && topology.links[blend].count(side)) {
+	    auto normal = leading.plane.Normal();
+	    if (normal * up < 0.0)
+		normal = -normal;
+	    split = ON_Plane(leading.Center(), normal);
+	    top = mount_ellipse_fillet(guards, planes.at(side), rolls.at(across), leading, nullptr, cap.Normal(), {base, cap});
+	} else {
+	    const int side_roll = rail(side, roof, false);
+	    ON_Arc trailing;
+	    if (side_roll < 0 || !topology.rim(leading, blend, across) || !topology.rim(trailing, blend, side_roll))
+		return nullptr;
+	    torus_face_fit fit = {};
+	    torus_seam_fit seamed = {};
+	    const auto &face = topology.part.m_F[blend];
+	    if (!fit_torus_face(&fit, seamed, face) || fit.peak > deviation || fit.ring_radius <= fit.tube_radius)
+		return nullptr;
+	    const auto joint = topology.edges.find(std::minmax(upright, blend));
+	    if (joint == topology.edges.end() || joint->second.size() != 1)
+		return nullptr;
+	    const auto &edge = topology.part.m_E[joint->second.front()];
+	    if (!split.CreateFromPoints(edge.PointAtStart(), edge.PointAt(edge.Domain().Mid()), edge.PointAtEnd()))
+		return nullptr;
+	    if (split.Normal() * up < 0.0)
+		split.Flip();
+	    const auto &normal = cap.Normal();
+	constexpr double seam_overlap_fraction = 0.1;
+	const double overlap = fit.tube_radius * seam_overlap_fraction;
+	    const auto middle = leading.Center() + 0.5 * (trailing.Center() - leading.Center()) +
+	    (fabs(cap.DistanceTo(leading.Center()) - cap.DistanceTo(trailing.Center())) + 2.0 * overlap) * normal;
+	    std::vector<ON_Plane> limits{base, cap,
+	    ON_Plane(fit.center - overlap * normal, -normal),
+		floor_halfspace(leading.Center(), leading.plane.Normal(), middle),
+		floor_halfspace(trailing.Center(), trailing.plane.Normal(), middle)};
+	    const double width = fit.ring_radius + fit.tube_radius;
+	    for (const auto &axis : {frame.xaxis, frame.yaxis}) {
+		limits.emplace_back(fit.center + width * axis, axis);
+		limits.emplace_back(fit.center - width * axis, -axis);
+	    }
+	    auto ring = std::make_unique<csg_recipe_node>();
+	    auto fill = band_difference(guards.bounded(limits), guards.cylinder(fit.center, fit.axis, fit.ring_radius, fit.center));
+	    if (!floor_add(*ring, floor_primitive(TORUS, fit.center, fit.axis, fit.ring_radius, fit.tube_radius)) ||
+		!floor_add(*ring, guards.bounded(limits), CSG_BOOL_INTERSECT) || !fill || !floor_add(*fill, std::move(ring)))
+		return nullptr;
+	    top = std::move(fill);
+	}
+	auto result = std::make_unique<csg_recipe_node>();
+	if (!floor_add(*result, mount_cylinder_fillet(guards, corner, planes.at(recessed), planes.at(side), {base, split}, true)) ||
+	    !floor_add(*result, std::move(top)))
+	    return nullptr;
+	return result;
+    }
+
+    floor_node exterior(double deviation) const
+    {
+	const auto &cap = planes.at(roof);
+	const auto &base = planes.at(floor);
+	const auto &up = frame.Normal();
+	const auto &forward = frame.yaxis;
+	std::set<int> ends;
+	for (const auto &[index, plane] : planes) {
+	    const auto normal = plane.Normal() - (plane.Normal() * up) * up;
+	    if (faces.count(index) && index != roof && normal.IsParallelTo(forward, ON_SQRT_EPSILON) == 1)
+		ends.insert(index);
+	}
+	if (ends.empty())
+	    return nullptr;
+	const auto make_cell = [&](const std::vector<int> &indices) -> floor_node {
+	    std::vector<ON_Plane> rounded{cap};
+	    std::vector<int> sharp;
+	    for (int index : indices) {
+		if (rail(index, roof, false) >= 0)
+		    rounded.push_back(planes.at(index));
+		else if (topology.links[index].count(roof))
+		    sharp.push_back(index);
+		else
+		    return nullptr;
+	    }
+	    auto cell = std::make_unique<csg_recipe_node>();
+	    if (!floor_add(*cell, mount_rounded_stock(guards, rounded, radius)))
+		return nullptr;
+	    for (int index : sharp) {
+		if (!floor_add(*cell, guards.bounded({planes.at(index)}), CSG_BOOL_INTERSECT))
+		    return nullptr;
+		for (int side : indices) {
+		    if (side == index || std::find(sharp.begin(), sharp.end(), side) != sharp.end())
+			continue;
+		    const int fillet = rail(index, side, false);
+		    if (fillet >= 0 && !floor_add(*cell, mount_cylinder_fillet(guards, rolls.at(fillet), planes.at(index),
+			    planes.at(side), {base}, false), CSG_BOOL_SUBTRACT))
+			return nullptr;
+		}
+	    }
+	    return cell;
+	};
+	if (ends.size() == 1)
+	    return make_cell({wings.front(), wings.back(), *ends.begin()});
+	if (ends.size() != wings.size() + 1)
+	    return nullptr;
+	std::vector<std::pair<int, int>> fingers;
+	for (int wing : wings) {
+	    int end = -1;
+	    for (int index : ends) {
+		if (rail(index, wing, false) < 0)
+		    continue;
+		if (end >= 0)
+		    return nullptr;
+		end = index;
+	    }
+	    if (end < 0)
+		return nullptr;
+	    ends.erase(end);
+	    fingers.emplace_back(wing, end);
+	}
+	const int recessed = *ends.begin();
+	auto stock = std::make_unique<csg_recipe_node>();
+	if (!floor_add(*stock, make_cell({wings.front(), wings.back(), recessed})))
+	    return nullptr;
+	for (const auto &[wing, end] : fingers) {
+	    int side = -1;
+	    for (const auto &[index, plane] : planes) {
+		if (!faces.count(index) || index == floor || index == wing || index == roof ||
+		    rail(index, end, false) < 0 || (!topology.links[index].count(recessed) && rail(index, recessed, true) < 0))
+		    continue;
+		if (side >= 0)
+		    return nullptr;
+		side = index;
+	    }
+	    if (side < 0 || !floor_add(*stock, make_cell({wing, side, end})))
+		return nullptr;
+	    if (rail(recessed, side, true) >= 0 && !floor_add(*stock, notch(recessed, side, deviation)))
+		return nullptr;
+	}
+	return stock;
+    }
+
+    bool recesses(csg_recipe_node &stock) const
+    {
+	const auto up = frame.Normal();
+	for (const auto &[index, plane] : planes) {
+	    if (!faces.count(index) || plane.Normal().IsParallelTo(up, ON_SQRT_EPSILON) != 1)
+		continue;
+	    int bore = -1;
+	    for (int neighbor : topology.links[index]) {
+		if (!rolls.count(neighbor) || !topology.links[neighbor].count(roof) || !band_parallel(rolls.at(neighbor).Axis(), up))
+		    continue;
+		if (bore >= 0)
+		    return false;
+		bore = neighbor;
+	    }
+	    if (bore < 0)
+		return false;
+	    const auto &cylinder = rolls.at(bore);
+	    const auto start = cylinder.Center() - plane.DistanceTo(cylinder.Center()) * up;
+	    floor_add(stock, floor_primitive(CYLINDER, start, guards.span * up, cylinder.circle.Radius()), CSG_BOOL_SUBTRACT);
+	}
+	return true;
+    }
+
+    floor_node recipe(double deviation, struct bu_vls *msgs) const
+    {
+	const auto reject = [&](const char *feature) -> floor_node {
+	    if (msgs)
+		bu_vls_printf(msgs, "Drafted mount on face %d rejected at %s\n", host, feature);
+	    return nullptr;
+	};
+	auto blank = exterior(deviation);
+	if (!blank)
+	    return reject("exterior stock");
+	auto core = std::make_unique<csg_recipe_node>();
+	const auto &bottom = planes.at(underside);
+	const auto &base = planes.at(floor);
+	if (!floor_add(*core, guards.bounded({base, ON_Plane(bottom.Origin(), -bottom.Normal()), planes.at(web)})) ||
+	    !floor_add(*core, guards.bounded({base, bottom})))
+	    return reject("web stock");
+	auto stock = std::make_unique<csg_recipe_node>();
+	if (!floor_add(*stock, std::move(blank)) || !floor_add(*stock, std::move(core), CSG_BOOL_INTERSECT) || !recesses(*stock))
+	    return reject("recesses");
+	auto root = std::make_unique<csg_recipe_node>();
+	if (!floor_add(*root, std::move(stock)) || !floor_add(*root, root_blends(msgs)))
+	    return reject("root blends");
+	return root;
+    }
+};
+
+}
+
+floor_node
+brep_csg::drafted_mounts(ON_Plane &bottom, int &lower, const floor_topology &topology,
+    const std::set<int> &shell_faces, const std::map<int, ON_Plane> &walls, const ON_Plane &top,
+    double deviation, struct bu_vls *msgs)
+{
+    lower = -1;
+    for (int face : topology.mates(walls.begin()->first, SURFACE_PLANE)) {
+	ON_Plane plane;
+	if (shell_faces.count(face) || !outward_support_plane(plane, topology.part.m_F[face]) ||
+	    plane.Normal().IsParallelTo(top.Normal(), ON_SQRT_EPSILON) != -1 || top.DistanceTo(plane.Origin()) >= 0.0 ||
+	    !std::all_of(walls.begin(), walls.end(), [&](const auto &wall) { return topology.links[wall.first].count(face); }))
+	    continue;
+	if (lower >= 0)
+	    return nullptr;
+	lower = face;
+	bottom = plane;
+    }
+    if (lower < 0)
+	return nullptr;
+
+    auto assigned = shell_faces;
+    assigned.insert(lower);
+    auto result = std::make_unique<csg_recipe_node>();
+    std::set<int> attached;
+    for (int face = 0; face < topology.part.m_F.Count(); ++face) {
+	if (!assigned.insert(face).second)
+	    continue;
+	std::vector<int> frontier{face};
+	std::set<int> group{face};
+	int host = -1;
+	bool meets_floor = false;
+	while (!frontier.empty()) {
+	    const int current = frontier.back();
+	    frontier.pop_back();
+	    for (int neighbor : topology.links[current]) {
+		if (neighbor == lower) {
+		    meets_floor = true;
+		} else if (shell_faces.count(neighbor)) {
+		    if (!walls.count(neighbor) || (host >= 0 && host != neighbor))
+			return nullptr;
+		    host = neighbor;
+		} else if (assigned.insert(neighbor).second) {
+		    group.insert(neighbor);
+		    frontier.push_back(neighbor);
+		}
+	    }
+	}
+	if (!meets_floor || host < 0 || !attached.insert(host).second)
+	    return nullptr;
+	drafted_mount mount{topology, group, host, lower};
+	if (!mount.read(walls.at(host), bottom)) {
+	    if (msgs)
+		bu_vls_printf(msgs, "Drafted mount on face %d rejected at support layout\n", host);
+	    return nullptr;
+	}
+	if (!floor_add(*result, mount.recipe(deviation, msgs)))
+	    return nullptr;
+    }
+    return result->children.empty() ? nullptr : std::move(result);
 }
 
 bool

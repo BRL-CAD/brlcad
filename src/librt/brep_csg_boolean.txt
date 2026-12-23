@@ -207,9 +207,10 @@ The degenerate planar-nucleus path handles only a narrow mixed-polarity case:
 two cylinders may be ordered by radius and half-cylinder status.  Other
 mixed-polarity shoals are unresolved.
 
-The current recognizer also aborts if obj_cnt exceeds CSG_BREP_MAX_OBJS,
-currently 1500.  This is a useful defense against pathological expansion, but
-it is a count of partially constructed output objects rather than a complete
+The current recognizer also aborts if obj_cnt exceeds the object limit:
+1500 in exact mode and 3000 with approximation. This is a defense against
+pathological expansion, but it counts partially constructed output objects
+rather than tracking a complete
 work budget.  The new result should report the limit and partial analysis as
 BUDGET_EXCEEDED instead of jumping to a generic cleanup path.
 

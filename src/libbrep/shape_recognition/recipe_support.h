@@ -105,6 +105,30 @@ floor_halfspace(const ON_3dPoint &origin, ON_3dVector normal, const ON_3dPoint &
     return ON_Plane(origin, normal);
 }
 
+inline bool
+offset_face_footprint(std::vector<ON_Plane> &bounds, const std::vector<ON_Plane> &inset, size_t face)
+{
+    const auto &base = inset[face];
+    const auto &normal = base.Normal();
+    const auto &origin = base.Origin();
+    bounds.emplace_back(origin, -normal);
+    for (size_t index = 0; index < inset.size(); ++index) {
+	if (index == face)
+	    continue;
+	const auto &other = inset[index];
+	auto direction = other.Normal() - (other.Normal() * normal) * normal;
+	const double length = direction.Length();
+	if (length <= ON_SQRT_EPSILON) {
+	    if (other.DistanceTo(origin) >= -floor_recipe_tol)
+		return false;
+	    continue;
+	}
+	direction /= length;
+	bounds.emplace_back(origin - (other.DistanceTo(origin) / length) * direction, direction);
+    }
+    return true;
+}
+
 struct floor_guards {
     std::vector<ON_Plane> box;
     double span;
@@ -187,6 +211,17 @@ floor_cylinder_tangent(const ON_Cylinder &cylinder, const ON_Plane &plane)
 }
 
 inline bool
+outward_support_plane(ON_Plane &plane, const ON_BrepFace &face)
+{
+    if (!face.IsPlanar(&plane, floor_recipe_tol))
+	return false;
+    const auto normal = face.NormalAt(face.Domain(0).Mid(), face.Domain(1).Mid());
+    if ((plane.Normal() * normal < 0.0) != face.m_bRev)
+	plane.Flip();
+    return true;
+}
+
+inline bool
 floor_sphere_tangent(const ON_Sphere &sphere, const ON_Cylinder &cylinder)
 {
     return NEAR_EQUAL(sphere.Radius(), cylinder.circle.Radius(), floor_recipe_tol) &&
@@ -216,8 +251,12 @@ band_difference(floor_node stock, floor_node tool)
 
 void replace_nested_nucleus(struct subbrep_island_data &island, floor_node root, char operation);
 bool band_recipe_contains(const csg_recipe_node &node, const ON_3dPoint &point);
+floor_node drafted_mounts(ON_Plane &bottom, int &lower, const floor_topology &topology,
+    const std::set<int> &shell_faces, const std::map<int, ON_Plane> &walls, const ON_Plane &top,
+    double deviation, struct bu_vls *msgs);
 struct subbrep_island_data *make_nested_partition_recipe(const ON_Brep &part, floor_node root, int &next_id);
 struct subbrep_island_data *recognize_blend_band(const ON_Brep &part, int &next_id, struct bu_vls *msgs, double deviation);
+bool try_oblique_roll(struct bu_vls *msgs, struct subbrep_island_data &island, double deviation);
 bool try_rounded_shoulder(struct bu_vls *msgs, struct subbrep_island_data &island, int bool_flag);
 bool try_offset_floor_cutter(struct bu_vls *msgs, struct subbrep_island_data &island);
 

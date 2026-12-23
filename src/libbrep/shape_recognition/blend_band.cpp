@@ -559,6 +559,732 @@ band_blend_patch(csg_recipe_node &analytic, csg_recipe_node &patches, const band
 	floor_add(*patch, std::move(exact), CSG_BOOL_INTERSECT) && floor_add(patches, std::move(patch));
 }
 
+using roll_face_samples = std::vector<std::vector<trimmed_face_sample>>;
+
+bool
+sample_roll_faces(roll_face_samples &samples, const ON_Brep &part)
+{
+    constexpr int validation_grid = 37;
+    samples.resize(part.m_F.Count());
+    for (int index = 0; index < part.m_F.Count(); ++index) {
+	if (!sample_trimmed_face(samples[index], part.m_F[index], validation_grid))
+	    return false;
+    }
+    return true;
+}
+
+struct oblique_cone_roll {
+    ON_Cone cone;
+    ON_Plane cap;
+    ON_Plane back;
+    ON_Plane frame;
+    double radius = 0.0;
+
+    static double cone_distance(const ON_Cone &support, const ON_3dPoint &point)
+    {
+	const auto offset = point - support.ApexPoint();
+	const double height = offset * support.Axis();
+	return (offset - height * support.Axis()).Length() * cos(support.AngleInRadians()) -
+	    height * sin(support.AngleInRadians());
+    }
+
+    ON_3dPoint center(const ON_Cone &support, const ON_3dVector &radial) const
+    {
+	const auto offset_apex = support.ApexPoint() - (radius / sin(support.AngleInRadians())) * support.Axis();
+	const auto ray = support.Axis() + tan(support.AngleInRadians()) * radial;
+	return offset_apex - ((cap.DistanceTo(offset_apex) + radius) / (ray * cap.Normal())) * ray;
+    }
+
+    double rim_radius(const ON_Cone &support, const ON_3dPoint &point, double depth) const;
+    floor_node cone_stock(const ON_Cone &support) const;
+    ON_3dPoint tangency(const ON_Cone &support, const ON_3dVector &radial) const;
+    floor_node sector_roll(const ON_Circle &ring, const ON_3dPoint &tangent,
+	const floor_guards &guards, std::vector<ON_Plane> window, floor_node cutter = nullptr) const;
+    bool match(const floor_topology &topology);
+    floor_node recipe(const ON_Brep &part, int sectors) const;
+
+    bool verify(const floor_topology &topology, const roll_face_samples &samples, const csg_recipe_node &root,
+	double deviation, struct bu_vls *msgs,
+	std::vector<ON_3dPoint> *misses = nullptr) const;
+};
+
+double
+oblique_cone_roll::rim_radius(const ON_Cone &support, const ON_3dPoint &point, double depth) const
+{
+    double low = 0.0, high = depth;
+    if (cone_distance(support, point) <= 0.0 || cone_distance(support, point - high * cap.Normal()) >= high)
+	return 0.0;
+    constexpr int radius_iterations = 32;
+    for (int iteration = 0; iteration < radius_iterations; ++iteration) {
+	const double trial = ON_Interval(low, high).Mid();
+	if (cone_distance(support, point - trial * cap.Normal()) > trial)
+	    low = trial;
+	else
+	    high = trial;
+    }
+    return ON_Interval(low, high).Mid();
+}
+
+bool
+oblique_cone_roll::match(const floor_topology &topology)
+{
+    const auto &part = topology.part;
+    std::vector<int> rolls, cones, planes;
+    for (int index = 0; index < part.m_F.Count(); ++index) {
+	if (part.m_F[index].LoopCount() != 1)
+	    return false;
+	switch (topology.types[index]) {
+	    case SURFACE_GENERAL: rolls.push_back(index); break;
+	    case SURFACE_CONE: cones.push_back(index); break;
+	    case SURFACE_PLANE: planes.push_back(index); break;
+	    default: return false;
+	}
+    }
+    if (rolls.empty() || cones.empty() || planes.size() != 2 ||
+	!part.m_F[cones.front()].IsCone(&cone, floor_recipe_tol))
+	return false;
+    for (int index : cones) {
+	ON_Cone support;
+	if (!part.m_F[index].IsCone(&support, floor_recipe_tol) ||
+	    support.ApexPoint().DistanceTo(cone.ApexPoint()) > floor_recipe_tol ||
+	    support.Axis().IsParallelTo(cone.Axis(), ON_SQRT_EPSILON) != 1 ||
+	    !NEAR_EQUAL(support.AngleInRadians(), cone.AngleInRadians(), ON_SQRT_EPSILON))
+	    return false;
+    }
+    if (topology.mates(planes.front(), SURFACE_GENERAL).empty())
+	std::swap(planes.front(), planes.back());
+    if (topology.mates(planes.front(), SURFACE_GENERAL).size() != rolls.size() ||
+	topology.links[planes.front()].size() != rolls.size() ||
+	topology.mates(planes.back(), SURFACE_CONE).size() != cones.size() ||
+	topology.links[planes.back()].size() != cones.size() ||
+	!part.m_F[planes.front()].IsPlanar(&cap, floor_recipe_tol) ||
+	!part.m_F[planes.back()].IsPlanar(&back, floor_recipe_tol))
+	return false;
+    const auto inside = part.BoundingBox().Center();
+    cap = floor_halfspace(cap.Origin(), cap.Normal(), inside);
+    back = floor_halfspace(back.Origin(), back.Normal(), inside);
+    frame = ON_Plane(back.ClosestPointTo(cone.ApexPoint()), cone.Axis());
+    const double angle = cone.AngleInRadians();
+    if (!(angle > ON_SQRT_EPSILON && cap.Normal() * cone.Axis() > cos(angle)) ||
+	cap.Normal().IsParallelTo(cone.Axis(), ON_SQRT_EPSILON) ||
+	back.Normal().IsParallelTo(cone.Axis(), ON_SQRT_EPSILON) != -1)
+	return false;
+
+    const double depth = -cap.DistanceTo(back.ClosestPointTo(cone.ApexPoint()));
+    if (depth <= floor_recipe_tol)
+	return false;
+    constexpr int rim_samples = 8;
+    const auto sample_rim = [&](int face, const auto &check) {
+	const auto &rim = *part.m_F[face].OuterLoop();
+	for (int index = 0; index < rim.TrimCount(); ++index) {
+	    const auto *edge = rim.Trim(index)->Edge();
+	    if (!edge)
+		return false;
+	    for (int step = 0; step < rim_samples; ++step) {
+		const auto point = edge->PointAt(edge->Domain().ParameterAt(static_cast<double>(step) / rim_samples));
+		if (!check(point))
+		    return false;
+	    }
+	}
+	return true;
+    };
+    if (!sample_rim(planes.back(), [&](const ON_3dPoint &point) {
+	    return fabs(back.DistanceTo(point)) <= floor_recipe_tol && fabs(cone_distance(cone, point)) <= floor_recipe_tol;
+	}))
+	return false;
+
+    std::vector<double> radii;
+    const bool fitted = sample_rim(planes.front(), [&](const ON_3dPoint &point) {
+	const double fit = rim_radius(cone, point, depth);
+	if (fit <= floor_recipe_tol)
+	    return false;
+	radii.push_back(fit);
+	return true;
+    });
+    if (!fitted || radii.empty())
+	return false;
+    const auto middle = radii.begin() + radii.size() / 2;
+    std::nth_element(radii.begin(), middle, radii.end());
+    radius = *middle;
+    return radius > floor_recipe_tol;
+}
+
+floor_node
+oblique_cone_roll::cone_stock(const ON_Cone &support) const
+{
+    const auto &axis = support.Axis();
+    const auto apex = support.ApexPoint();
+    const double slope = tan(support.AngleInRadians());
+    const double start = (back.Origin() - apex) * axis - radius;
+
+    const auto minimum_distance_rate = [&](const ON_3dVector &normal) {
+	return normal * axis - slope * ON_CrossProduct(normal, axis).Length();
+    };
+    const double rate = minimum_distance_rate(cap.Normal());
+    if (start <= floor_recipe_tol || rate <= ON_SQRT_EPSILON)
+	return nullptr;
+    const double end = (brep_support_tol - cap.DistanceTo(apex)) / rate;
+    if (end - start <= floor_recipe_tol)
+	return nullptr;
+    auto stock = floor_primitive(CONE, apex + start * axis, axis, start * slope, end * slope);
+    stock->params.height = end - start;
+    return stock;
+}
+
+ON_3dPoint
+oblique_cone_roll::tangency(const ON_Cone &support, const ON_3dVector &radial) const
+{
+    const double angle = support.AngleInRadians();
+    return center(support, radial) - radius * (cos(angle) * radial - sin(angle) * support.Axis());
+}
+
+floor_node
+oblique_cone_roll::sector_roll(const ON_Circle &ring, const ON_3dPoint &tangent,
+    const floor_guards &guards, std::vector<ON_Plane> window, floor_node cutter) const
+{
+    const double height = -cap.DistanceTo(tangent);
+    if (ring.Radius() <= radius || height <= floor_recipe_tol)
+	return nullptr;
+    const auto &normal = cap.Normal();
+    const auto base = ring.Center() - ((ring.Center() - tangent) * normal) * normal;
+    auto sector = std::make_unique<csg_recipe_node>();
+    if (!floor_add(*sector, floor_primitive(CYLINDER, base, height * normal, ring.Radius())))
+	return nullptr;
+    if (!window.empty()) {
+	window.emplace_back(tangent, -normal);
+	window.push_back(cap);
+	if (!floor_add(*sector, guards.bounded(std::move(window)), CSG_BOOL_INTERSECT))
+	    return nullptr;
+    }
+    if (!cutter)
+	cutter = floor_primitive(TORUS, ring.Center(), normal, ring.Radius(), radius);
+    if (!floor_add(*sector, std::move(cutter), CSG_BOOL_SUBTRACT))
+	return nullptr;
+    return sector;
+}
+
+floor_node
+oblique_cone_roll::recipe(const ON_Brep &part, int sectors) const
+{
+    const auto &axis = cone.Axis();
+    const auto radial = [&](double angle) {
+	return cos(angle) * frame.xaxis + sin(angle) * frame.yaxis;
+    };
+    const auto guards = bounded_recipe_guards(part, ON_Plane(part.BoundingBox().Center(), axis));
+    auto solid = std::make_unique<csg_recipe_node>();
+    if (!floor_add(*solid, cone_stock(cone)))
+	return nullptr;
+    const double span = (2.0 * ON_PI) / sectors;
+    for (int index = 0; index < sectors; ++index) {
+	const auto first = radial(span * index);
+	const auto last = radial(span * (index + 1));
+	const auto mid = radial(span * (index + 0.5));
+	ON_Circle ring;
+	if (!ring.Create(center(cone, first), center(cone, mid), center(cone, last)) ||
+	    !floor_add(*solid, sector_roll(ring, tangency(cone, mid), guards,
+		{ON_Plane(frame.origin, ON_CrossProduct(first, axis)), ON_Plane(frame.origin, ON_CrossProduct(axis, last))})))
+	    return nullptr;
+    }
+    if (!floor_add(*solid, guards.bounded({cap, back}), CSG_BOOL_INTERSECT))
+	return nullptr;
+    return solid;
+}
+
+bool
+oblique_cone_roll::verify(const floor_topology &topology, const roll_face_samples &samples, const csg_recipe_node &root,
+    double deviation, struct bu_vls *msgs,
+    std::vector<ON_3dPoint> *misses) const
+{
+    const auto &part = topology.part;
+    const auto contains = [&](const ON_3dPoint &point) { return brep_csg::band_recipe_contains(root, point); };
+    const double nudge = ON_ZERO_TOLERANCE * part.BoundingBox().Diagonal().Length();
+    const auto rim_radial = [&](const ON_Plane &plane, const ON_3dPoint &point) {
+	const auto axial = frame.origin - (plane.DistanceTo(frame.origin) / (plane.Normal() * frame.zaxis)) * frame.zaxis;
+	return (point - axial).UnitVector();
+    };
+    const auto check_rim = [&](const ON_Plane &plane, const ON_3dPoint &sample) {
+	const auto projected = plane.ClosestPointTo(sample);
+	const auto radial = rim_radial(plane, projected);
+	const auto point = projected - nudge * plane.Normal();
+	return contains(point - deviation * radial) && !contains(point + deviation * radial);
+    };
+    const auto near_cap = [&](const ON_Plane &plane, const ON_3dPoint &point) {
+	const double depth = fabs(plane.DistanceTo(point) + nudge);
+	if (depth >= deviation)
+	    return false;
+	const auto projected = plane.ClosestPointTo(point);
+	const auto inward = projected - nudge * plane.Normal();
+	const double radial_budget = sqrt((deviation - depth) * (deviation + depth));
+	return contains(inward) || contains(inward - radial_budget * rim_radial(plane, projected));
+    };
+    for (int index = 0; index < part.m_F.Count(); ++index) {
+	const auto &face = part.m_F[index];
+	const auto report_miss = [&](const ON_3dPoint &point, const char *kind) {
+	    if (misses) {
+		misses->push_back(point);
+		return;
+	    }
+	    if (msgs)
+		bu_vls_printf(msgs, "Oblique cone roll %s check failed at face %d (%.9g, %.9g, %.9g)\n",
+		    kind, index, point.x, point.y, point.z);
+	};
+	bool checked = false;
+	for (const auto &sample : samples[index]) {
+	    if (topology.types[index] == SURFACE_CONE && back.DistanceTo(sample.position) > floor_recipe_tol)
+		continue;
+	    if (sample.on_trim && topology.types[index] == SURFACE_PLANE) {
+		const auto &plane = fabs(cap.DistanceTo(sample.position)) < fabs(back.DistanceTo(sample.position)) ? cap : back;
+		if (!check_rim(plane, sample.position)) {
+		    report_miss(sample.position, "rim");
+		    if (!misses)
+			return false;
+		}
+		continue;
+	    }
+	    const auto normal = face.m_bRev ? -sample.normal : sample.normal;
+	    if (topology.types[index] == SURFACE_PLANE) {
+		const auto &plane = fabs(cap.DistanceTo(sample.position)) < fabs(back.DistanceTo(sample.position)) ? cap : back;
+		if (!near_cap(plane, sample.position) || contains(sample.position + deviation * normal)) {
+		    report_miss(sample.position, "cap");
+		    if (!misses)
+			return false;
+		}
+		checked = true;
+		continue;
+	    }
+	    const auto inside = sample.position - deviation * normal;
+	    if ((!contains(inside) && !near_cap(cap, sample.position) && !near_cap(back, sample.position)) ||
+		contains(sample.position + deviation * normal)) {
+		report_miss(sample.position, sample.on_trim ? "trim" : "interior");
+		if (!misses)
+		    return false;
+	    }
+	    checked |= !sample.on_trim;
+	}
+	if (!checked)
+	    return false;
+    }
+    return !misses || misses->empty();
+}
+
+struct rim_span {
+    const ON_BrepEdge *edge;
+    ON_Interval domain;
+    ON_3dPoint start;
+    ON_3dPoint end;
+};
+
+std::vector<rim_span>
+sample_rim_spans(const ON_BrepLoop &rim, ON_BoundingBox *bounds = nullptr)
+{
+    std::vector<rim_span> spans;
+    constexpr int spans_per_edge = 16;
+    for (int index = 0; index < rim.TrimCount(); ++index) {
+	const auto *edge = rim.Trim(index)->Edge();
+	if (!edge)
+	    return {};
+	const auto domain = edge->Domain();
+	auto start = edge->PointAtStart();
+	for (int step = 0; step < spans_per_edge; ++step) {
+	    const auto range = ON_Interval(domain.ParameterAt(static_cast<double>(step) / spans_per_edge),
+		domain.ParameterAt(static_cast<double>(step + 1) / spans_per_edge));
+	    const auto end = edge->PointAt(range.Max());
+	    spans.push_back({edge, range, start, end});
+	    if (bounds)
+		bounds->Set(start, bounds->IsValid());
+	    start = end;
+	}
+    }
+    return spans;
+}
+
+bool
+rim_station(ON_3dPoint &hit, const std::vector<rim_span> &spans, const ON_Plane &frame, const ON_3dVector &radial)
+{
+    const auto cross = ON_CrossProduct(frame.zaxis, radial);
+    const auto distance = [&](const ON_3dPoint &point) { return (point - frame.origin) * cross; };
+    const double roundoff = ON_ZERO_TOLERANCE * std::max(1.0, frame.origin.MaximumCoordinate());
+    bool found = false;
+    for (const auto &span : spans) {
+	const double first = distance(span.start), last = distance(span.end);
+	ON_3dPoint point;
+	if (NEAR_ZERO(first, roundoff)) {
+	    point = span.start;
+	} else if (NEAR_ZERO(last, roundoff)) {
+	    point = span.end;
+	} else {
+	    if ((first < 0.0) == (last < 0.0))
+		continue;
+	    ON_Interval domain = span.domain;
+	    constexpr int crossing_iterations = 32;
+	    for (int step = 0; step < crossing_iterations; ++step) {
+		const auto mid = span.edge->PointAt(domain.Mid());
+		if ((distance(mid) < 0.0) == (first < 0.0))
+		    domain.Set(domain.Mid(), domain.Max());
+		else
+		    domain.Set(domain.Min(), domain.Mid());
+	    }
+	    point = span.edge->PointAt(domain.Mid());
+	}
+	if ((point - frame.origin) * radial <= 0.0)
+	    continue;
+	if (found && hit.DistanceTo(point) > floor_recipe_tol)
+	    return false;
+	hit = point;
+	found = true;
+    }
+    return found;
+}
+
+floor_node
+bounded_roll_cutter(const ON_Circle &ring, const ON_3dVector &axis, double tube, const std::vector<ON_Plane> &window)
+{
+    const double inner = ring.Radius() - tube;
+    const double outer = ring.Radius() + tube;
+    if (inner <= floor_recipe_tol)
+	return nullptr;
+    constexpr double turn = 2.0 * ON_PI;
+    const ON_Plane frame(ring.Center(), axis);
+    struct angular_constraint {
+	ON_2dVector normal;
+	double limit;
+    };
+    std::vector<angular_constraint> constraints;
+    std::vector<double> events{0.0, turn};
+    for (const auto &plane : window) {
+	const auto &normal = plane.Normal();
+	const ON_2dVector radial(normal * frame.xaxis, normal * frame.yaxis);
+	const double amplitude = radial.Length();
+	const double offset = brep_support_tol - plane.DistanceTo(ring.Center()) + tube * std::abs(normal * axis);
+	const double limit = offset / (offset < 0.0 ? outer : inner);
+	if (limit >= amplitude)
+	    continue;
+	if (limit <= -amplitude)
+	    return nullptr;
+	constraints.push_back({radial, limit});
+	const double azimuth = std::atan2(radial.y, radial.x);
+	const double half = std::acos(limit / amplitude);
+	for (double angle : {azimuth - half, azimuth + half})
+	    events.push_back(angle < 0.0 ? angle + turn : angle);
+    }
+    std::sort(events.begin(), events.end());
+    const auto inside = [&](double angle) {
+	const ON_2dVector direction(std::cos(angle), std::sin(angle));
+	return std::all_of(constraints.begin(), constraints.end(), [&](const angular_constraint &constraint) {
+	    return constraint.normal * direction <= constraint.limit + ON_ZERO_TOLERANCE;
+	});
+    };
+    std::vector<ON_Interval> spans;
+    for (size_t index = 0; index < events.size(); ++index) {
+	const double first = events[index];
+	if (index + 1 < events.size() && inside(0.5 * (first + events[index + 1])))
+	    spans.emplace_back(first, events[index + 1]);
+	else if (inside(first))
+	    spans.emplace_back(first, first);
+    }
+    if (spans.empty())
+	return nullptr;
+    double gap = spans.front().Min() + turn - spans.back().Max();
+    double start = spans.front().Min();
+    for (size_t index = 1; index < spans.size(); ++index) {
+	const double width = spans[index].Min() - spans[index - 1].Max();
+	if (width > gap) {
+	    gap = width;
+	    start = spans[index].Min();
+	}
+    }
+    const double padding = std::atan2(brep_support_tol, inner);
+    const double sweep = turn - gap + 2.0 * padding;
+    if (sweep >= ON_PI)
+	return nullptr;
+    start -= padding;
+    auto cutter = floor_primitive(REVOLUTION, ring.Center(), axis, ring.Radius(), tube);
+    cutter->params.angle = sweep;
+    const auto radial = std::cos(start) * frame.xaxis + std::sin(start) * frame.yaxis;
+    BN_VMOVE(cutter->params.u_vec, radial);
+    return cutter;
+}
+
+struct drafted_roll_sector {
+    ON_Cone support;
+    ON_Circle rim;
+    ON_3dVector middle_radial;
+    std::vector<ON_Plane> window;
+    double radius = 0.0;
+};
+
+bool
+fit_drafted_roll_sector(drafted_roll_sector &patch, const oblique_cone_roll &layout,
+    const std::vector<rim_span> &profile, const std::vector<rim_span> &cap, double draft,
+    const ON_Interval &sector)
+{
+    const auto &frame = layout.frame;
+    const auto &axis = frame.zaxis;
+    std::array<ON_3dVector, 3> radials;
+    std::array<ON_3dPoint, 3> points, rim;
+    for (size_t sample = 0; sample < radials.size(); ++sample) {
+	const double angle = sector.ParameterAt(static_cast<double>(sample) / (radials.size() - 1));
+	radials[sample] = cos(angle) * frame.xaxis + sin(angle) * frame.yaxis;
+	if (!rim_station(points[sample], profile, frame, radials[sample]) ||
+	    !rim_station(rim[sample], cap, frame, radials[sample]))
+	    return false;
+	points[sample] = layout.back.ClosestPointTo(points[sample]);
+	rim[sample] = layout.cap.ClosestPointTo(rim[sample]);
+    }
+
+    ON_Circle circle;
+    if (!circle.Create(points.front(), points[1], points.back()) ||
+	circle.Center().DistanceTo(frame.origin) >= circle.Radius())
+	return false;
+    const double height = circle.Radius() / tan(draft);
+    patch.support = ON_Cone(ON_Plane(circle.Center() - height * axis, axis), height, circle.Radius());
+    patch.radius = layout.rim_radius(patch.support, rim[1], -layout.cap.DistanceTo(frame.origin));
+    if (patch.radius <= floor_recipe_tol || !patch.rim.Create(rim.front(), rim[1], rim.back()))
+	return false;
+    patch.middle_radial = (points[1] - circle.Center()).UnitVector();
+    patch.window = {ON_Plane(frame.origin, ON_CrossProduct(radials.front(), axis)),
+	ON_Plane(frame.origin, ON_CrossProduct(axis, radials.back())), layout.back, layout.cap};
+    return true;
+}
+
+floor_node
+make_drafted_roll_sector(const oblique_cone_roll &layout, const floor_guards &guards, drafted_roll_sector patch)
+{
+    patch.rim.Translate(-layout.radius * layout.cap.Normal());
+    auto cutter = bounded_roll_cutter(patch.rim, layout.cap.Normal(), layout.radius, patch.window);
+    auto stock = layout.sector_roll(patch.rim, layout.tangency(patch.support, patch.middle_radial), guards, {}, std::move(cutter));
+    auto sector = std::make_unique<csg_recipe_node>();
+    auto window = guards.bounded(std::move(patch.window));
+    if (!stock || !window || !floor_add(*stock, layout.cone_stock(patch.support)) ||
+     !floor_add(*sector, std::move(window)) ||
+	!floor_add(*sector, std::move(stock), CSG_BOOL_INTERSECT))
+	return nullptr;
+    return sector;
+}
+
+floor_node
+drafted_roll_sectors(oblique_cone_roll &layout, const floor_guards &guards, const std::vector<rim_span> &profile,
+    const std::vector<rim_span> &cap, double draft, const std::vector<ON_Interval> &sectors)
+{
+    std::vector<drafted_roll_sector> patches;
+    std::vector<double> radii;
+    for (const auto &sector : sectors) {
+	drafted_roll_sector patch;
+	if (!fit_drafted_roll_sector(patch, layout, profile, cap, draft, sector))
+	    return nullptr;
+	radii.push_back(patch.radius);
+	patches.push_back(std::move(patch));
+    }
+    const auto median = radii.begin() + radii.size() / 2;
+    std::nth_element(radii.begin(), median, radii.end());
+    layout.radius = *median;
+    auto solid = std::make_unique<csg_recipe_node>();
+    for (auto &patch : patches) {
+	if (!floor_add(*solid, make_drafted_roll_sector(layout, guards, std::move(patch))))
+	    return nullptr;
+    }
+    return solid;
+}
+
+bool
+refine_roll_sectors(std::vector<ON_Interval> &sectors, const ON_Plane &frame,
+    const std::vector<ON_3dPoint> &misses, double deviation, size_t max_sectors)
+{
+    std::vector<bool> split(sectors.size(), false);
+    constexpr double turn = 2.0 * ON_PI;
+    for (const auto &point : misses) {
+	const auto offset = point - frame.origin;
+	const double horizontal = offset * frame.xaxis, vertical = offset * frame.yaxis;
+	const double radial = std::hypot(horizontal, vertical);
+	if (radial <= deviation)
+	    return false;
+	double azimuth = atan2(vertical, horizontal);
+	if (azimuth < 0.0)
+	    azimuth += turn;
+	const double margin = asin(deviation / radial);
+	for (size_t index = 0; index < sectors.size(); ++index) {
+	    const ON_Interval expanded(sectors[index].Min() - margin, sectors[index].Max() + margin);
+	    split[index] = split[index] || expanded.Includes(azimuth) ||
+		expanded.Includes(azimuth - turn) || expanded.Includes(azimuth + turn);
+	}
+    }
+    const size_t extra = std::count(split.begin(), split.end(), true);
+    if (!extra || sectors.size() + extra > max_sectors)
+	return false;
+    std::vector<ON_Interval> refined;
+    refined.reserve(sectors.size() + extra);
+    for (size_t index = 0; index < sectors.size(); ++index) {
+	const auto &sector = sectors[index];
+	if (split[index]) {
+	    refined.emplace_back(sector.Min(), sector.Mid());
+	    refined.emplace_back(sector.Mid(), sector.Max());
+	} else {
+	    refined.push_back(sector);
+	}
+    }
+    sectors.swap(refined);
+    return true;
+}
+
+bool
+count_roll_nodes(const csg_recipe_node &node, int &available)
+{
+    if (available <= 0)
+	return false;
+    --available;
+    return std::all_of(node.children.begin(), node.children.end(), [&](const auto &child) {
+	return count_roll_nodes(*child, available);
+    });
+}
+
+floor_node
+drafted_roll_recipe(const floor_topology &topology, struct bu_vls *msgs, double deviation, int object_budget)
+{
+    const auto &part = topology.part;
+    std::vector<int> planes;
+    for (int index = 0; index < part.m_F.Count(); ++index) {
+	if (part.m_F[index].LoopCount() != 1)
+	    return nullptr;
+	if (topology.types[index] == SURFACE_PLANE)
+	    planes.push_back(index);
+	else if (topology.types[index] != SURFACE_GENERAL)
+	    return nullptr;
+    }
+    if (planes.size() != 2)
+	return nullptr;
+    for (int back_index : planes) {
+	const int cap_index = back_index == planes.front() ? planes.back() : planes.front();
+	const auto walls = topology.mates(back_index, SURFACE_GENERAL);
+	const auto rolls = topology.mates(cap_index, SURFACE_GENERAL);
+	if (walls.empty() || rolls.empty() || walls.size() + rolls.size() + planes.size() !=
+	    static_cast<size_t>(part.m_F.Count()) || std::any_of(walls.begin(), walls.end(), [&](int face) {
+		return topology.links[cap_index].count(face);
+	    }))
+	    return nullptr;
+	oblique_cone_roll layout;
+	if (!part.m_F[back_index].IsPlanar(&layout.back, floor_recipe_tol) ||
+	    !part.m_F[cap_index].IsPlanar(&layout.cap, floor_recipe_tol))
+	    return nullptr;
+	const auto inside = part.BoundingBox().Center();
+	layout.back = floor_halfspace(layout.back.origin, layout.back.Normal(), inside);
+	layout.cap = floor_halfspace(layout.cap.origin, layout.cap.Normal(), inside);
+	const auto axis = -layout.back.Normal();
+	const double cap_alignment = layout.cap.Normal() * axis;
+	if (cap_alignment <= 0.0 || layout.cap.Normal().IsParallelTo(axis, ON_SQRT_EPSILON))
+	    return nullptr;
+	std::vector<double> tilts;
+	constexpr int draft_grid = 5;
+	for (int face : walls) {
+	    const auto &wall = part.m_F[face];
+	    std::vector<trimmed_face_sample> samples;
+	    if (!sample_trimmed_face(samples, wall, draft_grid))
+		return nullptr;
+	    for (const auto &sample : samples) {
+		if (!sample.on_trim)
+		    tilts.push_back((wall.m_bRev ? sample.normal : -sample.normal) * axis);
+	    }
+	}
+	if (tilts.empty())
+	    continue;
+	const auto median = tilts.begin() + tilts.size() / 2;
+	std::nth_element(tilts.begin(), median, tilts.end());
+	if (*median <= ON_SQRT_EPSILON || *median >= 1.0)
+	    continue;
+	const double draft = asin(*median);
+	if (cap_alignment <= cos(draft))
+	    continue;
+	ON_BoundingBox profile_bounds;
+	const auto profile = sample_rim_spans(*part.m_F[back_index].OuterLoop(), &profile_bounds);
+	const auto cap = sample_rim_spans(*part.m_F[cap_index].OuterLoop());
+	if (profile.empty() || cap.empty() || !profile_bounds.IsValid())
+	    return nullptr;
+	layout.frame = ON_Plane(layout.back.ClosestPointTo(profile_bounds.Center()), axis);
+	if (layout.cap.DistanceTo(layout.frame.origin) >= -floor_recipe_tol)
+	    continue;
+	roll_face_samples samples;
+	if (!sample_roll_faces(samples, part))
+	    return nullptr;
+	constexpr int initial_sectors = 16;
+	constexpr size_t max_sectors = 64;
+	constexpr int refinement_rounds = 3;
+	const double step = (2.0 * ON_PI) / initial_sectors;
+	const auto guards = bounded_recipe_guards(part, ON_Plane(part.BoundingBox().Center(), axis));
+	std::vector<ON_Interval> sectors;
+	for (int index = 0; index < initial_sectors; ++index)
+	    sectors.emplace_back(index * step, (index + 1) * step);
+	for (int round = 0; round <= refinement_rounds; ++round) {
+	    auto root = drafted_roll_sectors(layout, guards, profile, cap, draft, sectors);
+	    int available = object_budget;
+	    if (!root || !count_roll_nodes(*root, available))
+		break;
+	    std::vector<ON_3dPoint> misses;
+	    if (!layout.verify(topology, samples, *root, deviation, nullptr, &misses)) {
+		if (round == refinement_rounds || !refine_roll_sectors(sectors, layout.frame, misses, deviation, max_sectors))
+		    break;
+		continue;
+	    }
+	    if (msgs)
+		bu_vls_printf(msgs, "Approximated a drafted profile roll with %zu bounded cone and torus sectors (sampled within %.9g mm)\n",
+		    sectors.size(), deviation);
+	    return root;
+	}
+    }
+    return nullptr;
+}
+
+}
+
+bool
+brep_csg::try_oblique_roll(struct bu_vls *msgs, struct subbrep_island_data &island, double deviation)
+{
+    if (deviation <= 0.0 || island.island_loops_cnt != island.island_faces_cnt)
+	return false;
+    const auto *types = static_cast<const surface_t *>(island.face_surface_types);
+    int planes = 0, blends = 0;
+    for (int index = 0; index < island.island_faces_cnt; ++index) {
+	switch (types[island.island_faces[index]]) {
+	    case SURFACE_PLANE: ++planes; break;
+	    case SURFACE_GENERAL: ++blends; break;
+	    case SURFACE_CONE: break;
+	    default: return false;
+	}
+    }
+    if (planes != 2 || !blends)
+	return false;
+    const int object_budget = csg_approximate_object_limit - *island.obj_cnt;
+    if (object_budget <= 0)
+	return false;
+    std::unique_ptr<ON_Brep> part(subbrep_make_brep_from_loops(island.brep,
+	island.island_loops, island.island_loops_cnt, island.fil, island.fil_cnt));
+    if (!part || part->m_F.Count() != island.island_faces_cnt || !part->IsValid() || !part->IsSolid())
+	return false;
+    const floor_topology topology(*part);
+    oblique_cone_roll roll;
+    if (!roll.match(topology)) {
+	if (auto root = drafted_roll_recipe(topology, msgs, deviation, object_budget)) {
+	    replace_nested_nucleus(island, std::move(root), CSG_BOOL_UNION);
+	    return true;
+	}
+	return false;
+    }
+    roll_face_samples samples;
+    if (!sample_roll_faces(samples, *part))
+	return false;
+    constexpr std::array<int, 3> sector_counts{8, 16, 32};
+    for (int sectors : sector_counts) {
+	auto root = roll.recipe(*part, sectors);
+	int available = object_budget;
+	if (!root || !count_roll_nodes(*root, available))
+	    return false;
+	if (!roll.verify(topology, samples, *root, deviation, sectors == sector_counts.back() ? msgs : nullptr))
+	    continue;
+	if (msgs)
+	    bu_vls_printf(msgs, "Approximated an oblique cone roll with %d bounded torus sectors (sampled within %.9g mm)\n",
+		sectors, deviation);
+	replace_nested_nucleus(island, std::move(root), CSG_BOOL_UNION);
+	return true;
+    }
+    return false;
 }
 
 struct subbrep_island_data *

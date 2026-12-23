@@ -355,6 +355,23 @@ profile_sketch(struct bu_vls *msgs, struct rt_sketch_internal *sketch,
     VMOVE(sketch->V, data->origin);
     VMOVE(sketch->u_vec, horizontal);
     VMOVE(sketch->v_vec, vertical);
+    if (circular_revolution(*data)) {
+	sketch->vert_count = 2;
+	sketch->verts = (point2d_t *)bu_calloc(sketch->vert_count, sizeof(point2d_t), "circular profile vertices");
+	V2SET(sketch->verts[0], data->radius + data->r2, 0.0);
+	V2SET(sketch->verts[1], data->radius, 0.0);
+	struct carc_seg *segment;
+	BU_ALLOC(segment, struct carc_seg);
+	segment->magic = CURVE_CARC_MAGIC;
+	segment->start = 0;
+	segment->end = 1;
+	segment->radius = -1.0;
+	sketch->curve.count = 1;
+	sketch->curve.segment = (void **)bu_calloc(sketch->curve.count, sizeof(void *), "circular profile segments");
+	sketch->curve.reverse = (int *)bu_calloc(sketch->curve.count, sizeof(int), "circular profile orientations");
+	sketch->curve.segment[0] = segment;
+	return 1;
+    }
     for (size_t curve_index = 0; curve_index < data->profile_curve_cnt;
 	    ++curve_index)
 	sketch->vert_count += data->profile_curves[curve_index]->CVCount();
@@ -513,9 +530,9 @@ static int
 subbrep_to_csg_revolution(struct bu_vls *msgs,
     struct csg_object_params *data, struct rt_wdb *wdbp, const char *pname)
 {
-    if (!msgs || !data || !wdbp || !pname ||
-	data->csg_type != REVOLUTION || !data->profile_curves ||
-	data->profile_curve_cnt == 0)
+    if (!msgs || !data || !wdbp || !pname || data->csg_type != REVOLUTION)
+	return 0;
+    if (!circular_revolution(*data) && (!data->profile_curves || !data->profile_curve_cnt))
 	return 0;
 
     struct rt_sketch_internal sketch = {};
@@ -526,8 +543,7 @@ subbrep_to_csg_revolution(struct bu_vls *msgs,
     bu_vls_printf(&sketch_name, "%s-revolve_%d.sketch", pname,
 	data->csg_id);
     int written = 0;
-    if (!profile_sketch(msgs, &sketch, data, data->u_vec, data->hv,
-	    "revolution")) {
+    if (!profile_sketch(msgs, &sketch, data, data->u_vec, data->hv, "revolution")) {
 	bu_vls_printf(msgs, "invalid revolution profile for %s\n",
 	    bu_vls_addr(&primitive_name));
     } else if (mk_sketch(wdbp, bu_vls_addr(&sketch_name), &sketch)) {

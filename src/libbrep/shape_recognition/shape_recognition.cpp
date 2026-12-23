@@ -62,6 +62,8 @@ using brep_csg::floor_sphere_tangent;
 using brep_csg::floor_topology;
 using brep_csg::make_nested_partition_recipe;
 using brep_csg::make_partition_solid;
+using brep_csg::offset_face_footprint;
+using brep_csg::outward_support_plane;
 using brep_csg::partition_edge_arc;
 using brep_csg::projected_edge_bounds;
 using brep_csg::recognize_blend_band;
@@ -2100,6 +2102,8 @@ sweep_face_windows(csg_recipe_node &remainder, csg_recipe_node &recipe, const ON
 static size_t append_torus_corner_windows(struct bu_vls *msgs, csg_recipe_node &remainder,
     csg_recipe_node &root, const ON_Brep &part, double max_deviation_mm);
 static floor_node drafted_shell_recipe(const ON_Brep &part, double deviation, double &peak);
+static floor_node drafted_cap_recipe(const ON_Brep &part, double deviation, double &peak, struct bu_vls *msgs,
+    ON_Plane *partition = nullptr);
 
 static bool
 try_rebuilt_cylindrical_island(struct bu_vls *msgs, struct subbrep_island_data &island,
@@ -2148,6 +2152,9 @@ try_sweep_window_partition(struct bu_vls *msgs, struct subbrep_island_data &isla
 	return false;
     if (try_rebuilt_cylindrical_island(msgs, island, part, max_deviation_mm))
 	return true;
+    floor_node cap;
+    floor_node lower_slab;
+    double cap_peak = 0.0;
     if (max_deviation_mm > 0.0) {
 	double peak = 0.0;
 	auto shell = drafted_shell_recipe(*part, max_deviation_mm, peak);
@@ -2156,6 +2163,14 @@ try_sweep_window_partition(struct bu_vls *msgs, struct subbrep_island_data &isla
 	    if (msgs)
 		bu_vls_printf(msgs, "Approximated a closed drafted roll shell (sampled maximum %.9g mm)\n", peak);
 	    return true;
+	}
+	ON_Plane partition;
+	cap = drafted_cap_recipe(*part, max_deviation_mm, cap_peak, msgs, &partition);
+	if (cap) {
+	    const ON_Plane frame(part->BoundingBox().Center(), partition.Normal());
+	    lower_slab = bounded_recipe_guards(*part, frame).bounded({partition});
+	    if (!lower_slab)
+		cap.reset();
 	}
     }
     auto retained = std::make_unique<csg_recipe_node>();
@@ -2170,9 +2185,18 @@ try_sweep_window_partition(struct bu_vls *msgs, struct subbrep_island_data &isla
 	windows += sweep_face_windows(remainder, *root, *part, part->m_F[index]);
     const size_t approximate = max_deviation_mm > 0.0 ?
 	append_torus_corner_windows(msgs, remainder, *root, *part, max_deviation_mm) : 0;
-    if (!windows && !approximate)
+    if (!windows && !approximate && !cap)
 	return false;
     remainder.children.front()->brep = std::move(part);
+    if (cap) {
+	floor_add(*root, std::move(lower_slab), CSG_BOOL_INTERSECT);
+	auto combined = std::make_unique<csg_recipe_node>();
+	floor_add(*combined, std::move(root));
+	floor_add(*combined, std::move(cap));
+	root = std::move(combined);
+	if (msgs)
+	    bu_vls_printf(msgs, "Approximated a partitioned drafted cap with reflex rolls (sampled maximum %.9g mm)\n", cap_peak);
+    }
     replace_nested_nucleus(island, std::move(root), CSG_BOOL_UNION);
     if (msgs)
 	bu_vls_printf(msgs, "Partitioned island %s into %zu exact extrusion windows and a BRep remainder\n",
@@ -2183,30 +2207,6 @@ try_sweep_window_partition(struct bu_vls *msgs, struct subbrep_island_data &isla
 namespace {
 constexpr double axial_slab_overlap = 4.0 * brep_support_tol;
 enum class end_partition_recipe { slab_pair, rounded_polyhedron };
-
-bool
-offset_face_footprint(std::vector<ON_Plane> &bounds, const std::vector<ON_Plane> &inset, size_t face)
-{
-    const auto &base = inset[face];
-    const auto &normal = base.Normal();
-    const auto &origin = base.Origin();
-    bounds.emplace_back(origin, -normal);
-    for (size_t index = 0; index < inset.size(); ++index) {
-	if (index == face)
-	    continue;
-	const auto &other = inset[index];
-	auto direction = other.Normal() - (other.Normal() * normal) * normal;
-	const double length = direction.Length();
-	if (length <= ON_SQRT_EPSILON) {
-	    if (other.DistanceTo(origin) >= -floor_recipe_tol)
-		return false;
-	    continue;
-	}
-	direction /= length;
-	bounds.emplace_back(origin - (other.DistanceTo(origin) / length) * direction, direction);
-    }
-    return true;
-}
 
 struct rail_meridian {
     ON_3dPoint origin;
@@ -2416,17 +2416,25 @@ rounded_end_contains(const csg_recipe_node &node, const rail_profiles &profiles,
 	    return fabs(angle) > ON_PI;
 	}
 	case SPHERE: return point.DistanceTo(ON_3dPoint(params.origin)) <= params.radius;
+	case REVOLUTION:
+	    if (!circular_revolution(params)) {
+		const auto &fit = profiles.at(&node);
+		const auto local = fit.project(point);
+		return fit.extent.Includes(local.y) && local.x <= fit.radius(local.y);
+	    }
+	    [[fallthrough]];
 	case TORUS: {
 	    const auto offset = point - ON_3dPoint(params.origin);
 	    const ON_3dVector axis(params.hv);
 	    const double height = offset * axis;
-	    const double radial = (offset - height * axis).Length();
-	    return std::hypot(radial - params.radius, height) <= params.r2;
-	}
-	case REVOLUTION: {
-	    const auto &fit = profiles.at(&node);
-	    const auto local = fit.project(point);
-	    return fit.extent.Includes(local.y) && local.x <= fit.radius(local.y);
+	    const auto radial = offset - height * axis;
+	    if (std::hypot(radial.Length() - params.radius, height) > params.r2)
+		return false;
+	    if (params.csg_type == TORUS)
+		return true;
+	    const ON_3dVector start(params.u_vec);
+	    const double angle = std::atan2(radial * ON_CrossProduct(axis, start), radial * start);
+	    return (angle < 0.0 ? angle + 2.0 * ON_PI : angle) <= params.angle;
 	}
 	case COMB: {
 	    bool inside = false;
@@ -4248,10 +4256,35 @@ drafted_skin_probe(double &peak, const Contains &contains, const ON_3dPoint &poi
     return false;
 }
 
+static bool
+drafted_recess_seam(ON_Plane &base, ON_Cylinder &bore, const ON_BrepEdge &edge, int cylinder_side)
+{
+    if (edge.TrimCount() != 2)
+	return false;
+    const auto &face = *edge.Trim(cylinder_side)->Face();
+    const auto &floor_trim = *edge.Trim(1 - cylinder_side);
+    if (floor_trim.Loop()->m_type != ON_BrepLoop::outer)
+	return false;
+    const auto &floor = *floor_trim.Face();
+    ON_Arc arc;
+    if (!partition_edge_arc(arc, edge) || !face.IsCylinder(&bore, floor_recipe_tol) ||
+	!outward_support_plane(base, floor) || !band_parallel(base.Normal(), bore.Axis()) ||
+	!band_parallel(arc.plane.Normal(), bore.Axis()) || !NEAR_EQUAL(arc.Radius(), bore.circle.Radius(), floor_recipe_tol) ||
+	fabs(base.DistanceTo(arc.Center())) > floor_recipe_tol ||
+	ON_CrossProduct(arc.Center() - bore.Center(), bore.Axis()).Length() > floor_recipe_tol)
+	return false;
+    ON_3dPoint point;
+    ON_3dVector normal;
+    if (!face.EvNormal(face.Domain(0).Mid(), face.Domain(1).Mid(), point, normal))
+	return false;
+    const auto radial = point - bore.Center();
+    return (face.m_bRev ? -normal : normal) * radial < 0.0;
+}
+
 template <typename Contains>
 static bool
 check_drafted_seams(double &peak, const ON_Brep &part, const Contains &contains, double deviation,
-    const drafted_shell_layout &layout, int cap, int lower, int &edge_index)
+    const drafted_shell_layout &layout, int cap, int lower, int &edge_index, const ON_Plane *partition, bool mounted)
 {
     constexpr int seam_samples = 24;
     const double nudge = ON_ZERO_TOLERANCE * layout.guards.span;
@@ -4259,9 +4292,22 @@ check_drafted_seams(double &peak, const ON_Brep &part, const Contains &contains,
 	const auto &edge = part.m_E[edge_index];
 	if (edge.TrimCount() != 2)
 	    return false;
+	ON_Plane recess_floor;
+	ON_Cylinder recess_bore;
+	const bool recess_seam = mounted && (drafted_recess_seam(recess_floor, recess_bore, edge, 0) ||
+	    drafted_recess_seam(recess_floor, recess_bore, edge, 1));
 	for (int sample = 0; sample < seam_samples; ++sample) {
 	    const double parameter = edge.Domain().ParameterAt((sample + 0.5) / seam_samples);
 	    const auto point = edge.PointAt(parameter);
+	    if (partition && partition->DistanceTo(point) <= deviation)
+		continue;
+	    if (recess_seam) {
+		const auto offset = point - recess_bore.Center();
+		const auto radial = (offset - (offset * recess_bore.Axis()) * recess_bore.Axis()).UnitVector();
+		if (!drafted_probe(peak, contains, point, (recess_floor.Normal() - radial).UnitVector(), deviation))
+		    return false;
+		continue;
+	    }
 	    ON_3dVector first, second;
 	    ON_3dPoint first_position, second_position;
 	    if (!drafted_seam_sample(first_position, first, *edge.Trim(0), point, deviation) ||
@@ -4325,19 +4371,37 @@ drafted_sample_on_linear_seam(const ON_BrepFace &face, const ON_3dPoint &point, 
 
 static bool
 check_drafted_shell(double &peak, const csg_recipe_node &root, const ON_Brep &part, double deviation,
-    const drafted_shell_layout &layout, int cap, int lower, struct bu_vls *msgs = nullptr)
+    const drafted_shell_layout &layout, int cap, int lower, struct bu_vls *msgs = nullptr,
+    const struct csg_face_partition *partition = nullptr, bool mounted = false)
 {
     const rail_profiles profiles;
     const auto contains = [&](const ON_3dPoint &point) { return rounded_end_contains(root, profiles, point); };
     constexpr int validation_grid = 32;
     for (int index = 0; index < part.m_F.Count(); ++index) {
+	if (partition && !partition->cut_faces.count(index) && !partition->outside_faces.count(index))
+	    continue;
 	const auto &face = part.m_F[index];
 	std::vector<trimmed_face_sample> samples;
 	if (!sample_trimmed_face(samples, face, validation_grid))
 	    return false;
+	std::vector<ON_Plane> recess_floors;
+	const auto *loop = face.OuterLoop();
+	if (mounted && loop) {
+	    for (int trim = 0; trim < loop->TrimCount(); ++trim) {
+		const auto *boundary = loop->Trim(trim);
+		const auto *edge = boundary->Edge();
+		ON_Plane base;
+		ON_Cylinder bore;
+		if (edge && drafted_recess_seam(base, bore, *edge, edge->Trim(0) == boundary ? 0 : 1))
+		    recess_floors.push_back(base);
+	    }
+	}
 	bool checked = false;
 	for (const auto &sample : samples) {
-	    if (sample.on_trim)
+	    if (sample.on_trim || (partition && partition->plane.DistanceTo(sample.position) <= deviation) ||
+		std::any_of(recess_floors.begin(), recess_floors.end(), [&](const ON_Plane &base) {
+		    return base.DistanceTo(sample.position) < -floor_recipe_tol;
+	}))
 		continue;
 	    const auto normal = face.m_bRev ? -sample.normal : sample.normal;
 	    if (!drafted_skin_probe(peak, contains, sample.position, normal, deviation, layout)) {
@@ -4354,7 +4418,8 @@ check_drafted_shell(double &peak, const csg_recipe_node &root, const ON_Brep &pa
 	    return false;
     }
     int edge_index = -1;
-    const bool valid = check_drafted_seams(peak, part, contains, deviation, layout, cap, lower, edge_index);
+    const bool valid = check_drafted_seams(peak, part, contains, deviation, layout, cap, lower, edge_index,
+	partition ? &partition->plane : nullptr, mounted);
     if (!valid && msgs)
 	bu_vls_printf(msgs, "Assembled stock does not mate at edge %d\n", edge_index);
     return valid;
@@ -4443,20 +4508,9 @@ struct drafted_cap_corner {
 };
 
 bool
-outward_support_plane(ON_Plane &plane, const ON_BrepFace &face)
-{
-    if (!face.IsPlanar(&plane, floor_recipe_tol))
-	return false;
-    const auto normal = face.NormalAt(face.Domain(0).Mid(), face.Domain(1).Mid());
-    if ((plane.Normal() * normal < 0.0) != face.m_bRev)
-	plane.Flip();
-    return true;
-}
-
-bool
 drafted_cap_layout(std::map<int, drafted_cap_wall> &walls, std::vector<drafted_cap_corner> &corners,
     ON_Plane &bottom, double &radius, double &draft, int &lower, const floor_topology &topology, int cap,
-    const ON_Plane &top, double deviation)
+    const ON_Plane &top, double deviation, struct csg_face_partition *partition)
 {
     const auto &part = topology.part;
     const auto &up = top.Normal();
@@ -4486,10 +4540,12 @@ drafted_cap_layout(std::map<int, drafted_cap_wall> &walls, std::vector<drafted_c
 	    return false;
 	wall.inset = ON_Plane(wall.rail.Center(), planar);
 	wall.roll = roll;
-	const auto bases = topology.mates(index, SURFACE_PLANE);
-	if (bases.size() != 1 || (lower >= 0 && lower != bases.front()))
-	    return false;
-	lower = bases.front();
+	if (!partition) {
+	    const auto bases = topology.mates(index, SURFACE_PLANE);
+	    if (bases.size() != 1 || (lower >= 0 && lower != bases.front()))
+		return false;
+	    lower = bases.front();
+	}
 	if (!walls.emplace(index, std::move(wall)).second)
 	    return false;
 	used.insert({roll, index});
@@ -4498,11 +4554,17 @@ drafted_cap_layout(std::map<int, drafted_cap_wall> &walls, std::vector<drafted_c
 		uprights.insert(face);
 	}
     }
-    if (walls.size() < 3 || uprights.size() != walls.size() || lower < 0 ||
-	!outward_support_plane(bottom, part.m_F[lower]) || !band_parallel(bottom.Normal(), up) ||
-	bottom.Normal() * up >= 0.0 || top.DistanceTo(bottom.Origin()) >= -radius)
+    if (walls.size() < 3)
 	return false;
+    if (!partition) {
+	if (uprights.size() != walls.size() || lower < 0 || !outward_support_plane(bottom, part.m_F[lower]) ||
+	    !band_parallel(bottom.Normal(), up) || bottom.Normal() * up >= 0.0 || top.DistanceTo(bottom.Origin()) >= -radius)
+	    return false;
 	used.insert(lower);
+    } else {
+	for (const auto &[index, wall] : walls)
+	    partition->cut_faces.insert(index);
+    }
 
     std::map<int, int> incidence;
     std::set<int> reflex_walls;
@@ -4510,16 +4572,16 @@ drafted_cap_layout(std::map<int, drafted_cap_wall> &walls, std::vector<drafted_c
 	drafted_cap_corner corner;
 	const auto &neighbors = topology.links[index];
 	const auto planes = topology.mates(index, SURFACE_PLANE);
-	if (neighbors.size() != 4 || planes.size() != 3 || !neighbors.count(lower) ||
-	    !part.m_F[index].IsCylinder(&corner.upright, floor_recipe_tol) ||
-	    !NEAR_EQUAL(radius, corner.upright.circle.Radius(), floor_recipe_tol))
-	    return false;
 	std::vector<int> sides;
 	for (int wall : planes) {
 	    if (walls.count(wall))
 		sides.push_back(wall);
 	}
-	if (sides.size() != 2)
+	if (partition && sides.size() < 2)
+	    continue;
+	if (sides.size() != 2 || (!partition && (neighbors.size() != 4 || planes.size() != 3 || !neighbors.count(lower))) ||
+	    !part.m_F[index].IsCylinder(&corner.upright, floor_recipe_tol) ||
+	    !NEAR_EQUAL(radius, corner.upright.circle.Radius(), floor_recipe_tol))
 	    return false;
 	corner.first = sides.front();
 	corner.second = sides.back();
@@ -4527,8 +4589,11 @@ drafted_cap_layout(std::map<int, drafted_cap_wall> &walls, std::vector<drafted_c
 	const auto &second = walls.at(corner.second);
 	int blend = -1;
 	for (int face : neighbors) {
-	    if (face != lower && face != corner.first && face != corner.second)
+	    if (topology.links[first.roll].count(face) && topology.links[second.roll].count(face)) {
+		if (blend >= 0)
+		    return false;
 		blend = face;
+	    }
 	}
 	const std::set<int> supports{index, first.roll, second.roll};
 	if (blend < 0 || !used.insert(blend).second)
@@ -4563,10 +4628,38 @@ drafted_cap_layout(std::map<int, drafted_cap_wall> &walls, std::vector<drafted_c
 	++incidence[corner.first];
 	++incidence[corner.second];
 	used.insert(index);
+	if (partition)
+	    partition->cut_faces.insert(index);
 	corners.push_back(std::move(corner));
     }
-    return !reflex_walls.empty() && used.size() == static_cast<size_t>(part.m_F.Count()) &&
-	std::all_of(walls.begin(), walls.end(), [&](const auto &wall) { return incidence[wall.first] == 2; });
+    if (reflex_walls.empty() || !std::all_of(walls.begin(), walls.end(),
+	    [&](const auto &wall) { return incidence[wall.first] == 2; }))
+	return false;
+    if (!partition)
+	return used.size() == static_cast<size_t>(part.m_F.Count());
+
+    double below = -DBL_MAX, above = DBL_MAX;
+    for (int index = 0; index < part.m_F.Count(); ++index) {
+	if (partition->cut_faces.count(index))
+	    continue;
+	ON_Interval range;
+	if (!partition_face_range(range, part.m_F[index], top))
+	    return false;
+	if (used.count(index)) {
+	    partition->outside_faces.insert(index);
+	    above = std::min(above, range.Min());
+	} else {
+	    below = std::max(below, range.Max());
+	}
+    }
+    if (below <= -DBL_MAX || above - below <= 2.0 * brep_support_tol)
+	return false;
+    bottom = ON_Plane(top.Origin() + (0.5 * (above + below)) * up, -up);
+    partition->plane = bottom;
+    partition->plane.Flip();
+    return std::all_of(partition->cut_faces.begin(), partition->cut_faces.end(), [&](int index) {
+	return partition_face_boundary(part.m_F[index], bottom) == PARTITION_CROSSES;
+    });
 }
 
 floor_node
@@ -4584,22 +4677,53 @@ tangent_wedge(const floor_guards &guards, const ON_3dPoint &origin, const ON_3dV
 
 floor_node
 drafted_cap_slab(const std::map<int, drafted_cap_wall> &walls, const std::vector<drafted_cap_corner> &corners,
-    const floor_guards &guards, const ON_Plane &base, const ON_Plane &limit, bool cap)
+    floor_guards guards, const ON_Plane &base, const ON_Plane &limit, bool cap)
 {
+    guards.box.push_back(base);
+    guards.box.push_back(limit);
+    const auto cylinder = [&](const ON_3dPoint &site, const ON_3dVector &axis, double radius) -> floor_node {
+	const auto middle = site + ((base.Origin() - site) * axis) * axis;
+	double start = -guards.span, end = guards.span;
+	for (const auto &plane : guards.box) {
+	    const double speed = plane.Normal() * axis;
+	    if (NEAR_ZERO(speed, ON_SQRT_EPSILON))
+		continue;
+	    const double offset = radius * ON_CrossProduct(plane.Normal(), axis).Length();
+	    const double station = (offset + brep_support_tol - plane.DistanceTo(middle)) / speed;
+	    if (speed > 0.0)
+		end = std::min(end, station);
+	    else
+		start = std::max(start, station);
+	}
+	if (end - start <= floor_recipe_tol)
+	    return nullptr;
+	return floor_primitive(CYLINDER, middle + start * axis, (end - start) * axis, radius);
+    };
     const auto make_wall = [&](int index) -> floor_node {
 	const auto &wall = walls.at(index);
 	if (!cap)
 	    return guards.bounded({wall.side});
 	auto root = std::make_unique<csg_recipe_node>();
 	if (!floor_add(*root, guards.bounded({wall.inset})) ||
-	    !floor_add(*root, guards.cylinder(wall.rail.Center(), wall.rail.Axis(), wall.rail.circle.Radius(), base.Origin())))
+	    !floor_add(*root, cylinder(wall.rail.Center(), wall.rail.Axis(), wall.rail.circle.Radius())))
 	    return nullptr;
 	return root;
     };
     auto stock = std::make_unique<csg_recipe_node>();
-    if (!floor_add(*stock, guards.bounded({})))
-	return nullptr;
     std::set<int> joined;
+    for (const auto &corner : corners) {
+	if (corner.reflex.sample_count)
+	    joined.insert({corner.first, corner.second});
+    }
+    std::vector<ON_Plane> base_planes;
+    if (!cap) {
+	for (const auto &[index, wall] : walls) {
+	    if (!joined.count(index))
+		base_planes.push_back(wall.side);
+	}
+    }
+    if (!floor_add(*stock, guards.bounded(std::move(base_planes))))
+	return nullptr;
     for (const auto &corner : corners) {
 	if (!corner.reflex.sample_count)
 	    continue;
@@ -4607,11 +4731,12 @@ drafted_cap_slab(const std::map<int, drafted_cap_wall> &walls, const std::vector
 	if (!floor_add(*walls_union, make_wall(corner.first)) || !floor_add(*walls_union, make_wall(corner.second)) ||
 	    !floor_add(*stock, std::move(walls_union), CSG_BOOL_INTERSECT))
 	    return nullptr;
-	joined.insert({corner.first, corner.second});
     }
-    for (const auto &wall : walls) {
-	if (!joined.count(wall.first) && !floor_add(*stock, make_wall(wall.first), CSG_BOOL_INTERSECT))
-	    return nullptr;
+    if (cap) {
+	for (const auto &wall : walls) {
+	    if (!joined.count(wall.first) && !floor_add(*stock, make_wall(wall.first), CSG_BOOL_INTERSECT))
+		return nullptr;
+	}
     }
     for (const auto &corner : corners) {
 	const bool reflex = corner.reflex.sample_count > 0;
@@ -4625,15 +4750,15 @@ drafted_cap_slab(const std::map<int, drafted_cap_wall> &walls, const std::vector
 	const double radius = corner.upright.circle.Radius();
 	if (!reflex) {
 	    auto roll = cap ? floor_primitive(SPHERE, site, ON_3dVector::ZeroVector, radius) :
-		guards.cylinder(site, corner.upright.Axis(), radius, base.Origin());
+		cylinder(site, corner.upright.Axis(), radius);
 	    if (!floor_add(*stock, band_difference(sector(), std::move(roll)), CSG_BOOL_SUBTRACT))
 		return nullptr;
 	    continue;
 	}
 	auto fill = std::make_unique<csg_recipe_node>();
 	const auto &fit = corner.reflex;
-	if (!floor_add(*fill, band_difference(sector(), cap ? guards.cylinder(site, fit.axis, fit.ring_radius, base.Origin()) :
-		guards.cylinder(site, corner.upright.Axis(), radius, base.Origin()))))
+	if (!floor_add(*fill, band_difference(sector(), cap ? cylinder(site, fit.axis, fit.ring_radius) :
+		cylinder(site, corner.upright.Axis(), radius))))
 	    return nullptr;
 	if (cap) {
 	    auto torus = std::make_unique<csg_recipe_node>();
@@ -4647,12 +4772,12 @@ drafted_cap_slab(const std::map<int, drafted_cap_wall> &walls, const std::vector
 	    !floor_add(*patch, make_wall(corner.second), CSG_BOOL_SUBTRACT) || !floor_add(*stock, std::move(patch)))
 	    return nullptr;
     }
-    return floor_add(*stock, guards.bounded({base, limit}), CSG_BOOL_INTERSECT) ? std::move(stock) : nullptr;
+    return stock;
 }
 }
 
 static floor_node
-drafted_cap_recipe(const ON_Brep &part, double deviation, double &peak, struct bu_vls *msgs)
+drafted_cap_recipe(const ON_Brep &part, double deviation, double &peak, struct bu_vls *msgs, ON_Plane *partition)
 {
     const floor_topology topology(part);
     for (int cap = 0; cap < part.m_F.Count(); ++cap) {
@@ -4664,23 +4789,64 @@ drafted_cap_recipe(const ON_Brep &part, double deviation, double &peak, struct b
 	std::vector<drafted_cap_corner> corners;
 	double radius = 0.0, draft = 0.0;
 	int lower = -1;
-	if (!drafted_cap_layout(walls, corners, bottom, radius, draft, lower, topology, cap, top, deviation))
-	    continue;
+	csg_face_partition plan;
+	const auto closed = !partition && drafted_cap_layout(walls, corners, bottom, radius, draft, lower,
+	    topology, cap, top, deviation, nullptr);
+	floor_node mounts;
+	if (!closed) {
+	    walls.clear();
+	    corners.clear();
+	    if (!drafted_cap_layout(walls, corners, bottom, radius, draft, lower, topology, cap, top, deviation, &plan))
+		continue;
+	    if (!partition) {
+		std::map<int, ON_Plane> sides;
+		for (const auto &[index, wall] : walls)
+		    sides.emplace(index, wall.side);
+		std::set<int> shell_faces = plan.cut_faces;
+		shell_faces.insert(plan.outside_faces.begin(), plan.outside_faces.end());
+		mounts = brep_csg::drafted_mounts(bottom, lower, topology, shell_faces, sides, top, deviation, msgs);
+		if (!mounts)
+		    continue;
+	    }
+	}
 	const auto &up = top.Normal();
+	const bool mounted = static_cast<bool>(mounts);
 	const auto split = top.Origin() - (1.0 - draft) * radius * up;
 	drafted_shell_layout witness;
 	witness.frame = top;
 	witness.levels = {top.DistanceTo(bottom.Origin()), 0.0};
 	witness.guards = bounded_recipe_guards(part, top);
+	ON_3dPoint corners_box[8];
+	if (!part.BoundingBox().GetCorners(corners_box))
+	    continue;
+	for (auto &plane : witness.guards.box) {
+	    const auto normal = plane.Normal();
+	    double extent = -std::numeric_limits<double>::infinity();
+	    for (const auto &corner : corners_box)
+		extent = std::max(extent, (corner - top.Origin()) * normal);
+	    plane = ON_Plane(top.Origin() + (extent + deviation + brep_support_tol) * normal, normal);
+	}
+	if (mounts) {
+	    for (const auto &corner : corners_box)
+		witness.levels.front() = std::min(witness.levels.front(), top.DistanceTo(corner));
+	}
 	auto shell = std::make_unique<csg_recipe_node>();
 	if (!floor_add(*shell, drafted_cap_slab(walls, corners, witness.guards, bottom, ON_Plane(split, up), false)) ||
 	    !floor_add(*shell, drafted_cap_slab(walls, corners, witness.guards, top, ON_Plane(split, -up), true)))
 	    continue;
+	if (mounts && !floor_add(*shell, std::move(mounts)))
+	    continue;
 	peak = 0.0;
 	for (const auto &corner : corners)
 	    peak = std::max(peak, corner.reflex.peak);
-	if (check_drafted_shell(peak, *shell, part, deviation, witness, cap, lower, msgs))
+	if (check_drafted_shell(peak, *shell, part, deviation, witness, cap, lower, msgs, partition ? &plan : nullptr, mounted)) {
+	    if (partition)
+		*partition = plan.plane;
+	    else if (msgs)
+		bu_vls_printf(msgs, "Approximated %s (sampled maximum %.9g mm)\n", mounted ?
+		    "a drafted housing with rounded mounts" : "a closed drafted cap with reflex rolls", peak);
 	    return shell;
+	}
     }
     return nullptr;
 }
@@ -4701,8 +4867,6 @@ try_drafted_cap(struct bu_vls *msgs, struct subbrep_island_data &island, int rol
     if (!root)
 	return false;
     replace_nested_nucleus(island, std::move(root), role == -1 ? CSG_BOOL_SUBTRACT : CSG_BOOL_UNION);
-    if (msgs)
-	bu_vls_printf(msgs, "Approximated a closed drafted cap with reflex rolls (sampled maximum %.9g mm)\n", peak);
     return true;
 }
 
@@ -7426,6 +7590,7 @@ brep_to_csg_impl(struct bu_vls *msgs, const ON_Brep *brep, csg_audit_json *audit
     int successes = 0;
     /* Overall object counter */
     int obj_cnt = 0;
+    const int object_limit = max_deviation_mm > 0.0 && !audit ? csg_approximate_object_limit : csg_exact_object_limit;
     /* Container to hold island data structures */
     struct bu_ptbl *subbreps;
 
@@ -7577,6 +7742,7 @@ brep_to_csg_impl(struct bu_vls *msgs, const ON_Brep *brep, csg_audit_json *audit
 	if (audit_attempt(trace, "revolution", island_revolution(sb, bool_flag)) ||
 	    audit_attempt(trace, "rounded_draft", island_rounded_draft(sb, bool_flag)) ||
 	    audit_attempt(trace, "extrusion", island_extrusion(sb, bool_flag)) ||
+	    (bool_flag == 1 && !audit && brep_csg::try_oblique_roll(msgs, *sb, max_deviation_mm)) ||
 	    (bool_flag == -1 && audit_attempt(trace, "joined_bore_cutter", try_joined_bore_cutter(msgs, *sb))) ||
 	    (bool_flag <= 0 && audit_attempt(trace, "saddle_bore_cutter", try_saddle_bore_cutter(msgs, *sb)))) {
 	    successes++;
@@ -7624,9 +7790,9 @@ brep_to_csg_impl(struct bu_vls *msgs, const ON_Brep *brep, csg_audit_json *audit
 		audit_attempt(trace, "cutter_cap_partition", try_cutter_cap_recipe(msgs, *sb, audit ? 0.0 : max_deviation_mm)))));
 
 	// If our object count is growing beyond reason, bail
-	if (obj_cnt > CSG_BREP_MAX_OBJS) {
+	if (obj_cnt > object_limit) {
 	    if (msgs)
-		bu_vls_printf(msgs, "Error - BRep exceeded the limit of %d CSG objects\n", CSG_BREP_MAX_OBJS);
+		bu_vls_printf(msgs, "Error - BRep exceeded the limit of %d CSG objects\n", object_limit);
 	    if (audit)
 		(*audit)["status"] = "object_limit";
 	    record(true);

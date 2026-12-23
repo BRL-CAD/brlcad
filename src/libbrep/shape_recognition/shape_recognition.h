@@ -39,7 +39,8 @@
 #ifndef SHAPE_RECOGNITION_H
 #define SHAPE_RECOGNITION_H
 
-#define CSG_BREP_MAX_OBJS 1500
+constexpr int csg_exact_object_limit = 1500;
+constexpr int csg_approximate_object_limit = 2 * csg_exact_object_limit;
 
 #define BREP_PLANAR_TOL 0.05
 #define BREP_CYLINDRICAL_TOL 0.05
@@ -101,6 +102,13 @@ typedef enum {
     //Insert any new types here
     BREP /* A brep is a complex solid that cannot be represented by CSG */
 } volume_t;
+
+inline bool
+circular_revolution(const struct csg_object_params &params)
+{
+    return params.csg_type == REVOLUTION && !params.profile_curves && !params.profile_curve_cnt &&
+	params.radius > params.r2 && params.r2 > 0.0;
+}
 
 struct csg_recipe_node {
     csg_recipe_node() { params.csg_type = COMB; }
