@@ -4006,6 +4006,17 @@ foreach(order bore_first notch_first)
   )
 endforeach()
 
+# Rounded C/D directions must not tilt the end of an oblique TGC.
+# Probe the end plane and both radii halfway up the ruled surface.
+add_brep_boolean_success_case(
+  brep_boolean_tgc_caps_oblique brep_boolean_annular_cuts oblique.r
+  --require-faces 3 --require-trim-closure --require-material-match
+  --ray-tolerance 0.000005
+  --require-interval 3,-1.5,1,0,0,-1,1,11
+  --require-interval -10,-1.5,-5,1,0,0,5.4999999825,16.5000000175
+  --require-interval 1,-10,-5,0,1,0,5.99999998,11.00000002
+)
+
 # A cutter joins the opening on a tapered wall to a short notch.
 # Refinement can lower the endpoint gap by doubling back on a plane.
 add_brep_boolean_success_case(

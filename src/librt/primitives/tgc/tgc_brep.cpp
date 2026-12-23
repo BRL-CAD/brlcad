@@ -32,55 +32,48 @@
 extern "C" void
 rt_tgc_brep(ON_Brep **b, const struct rt_db_internal *ip, const struct bn_tol *UNUSED(tol))
 {
-    struct rt_tgc_internal *eip;
-
     RT_CK_DB_INTERNAL(ip);
-    eip = (struct rt_tgc_internal *)ip->idb_ptr;
+    const auto *eip = static_cast<const rt_tgc_internal *>(ip->idb_ptr);
     RT_TGC_CK_MAGIC(eip);
 
-    point_t p1_origin, p2_origin;
-    ON_3dPoint plane1_origin, plane2_origin;
-    ON_3dVector plane1_x_dir, plane1_y_dir, plane2_x_dir, plane2_y_dir;
+    const double a_len = MAGNITUDE(eip->a);
+    const double b_len = MAGNITUDE(eip->b);
+    const double c_len = MAGNITUDE(eip->c);
+    const double d_len = MAGNITUDE(eip->d);
+    const ON_3dPoint base(eip->v);
+    const ON_3dPoint top = base + ON_3dVector(eip->h);
 
-    double ell1_axis_len_1, ell1_axis_len_2, ell2_axis_len_1, ell2_axis_len_2;
-
-    // First, find planes in 3 space with x and y axes along the axis
-    // of the ellipses defining the top and bottom of the TGC, with
-    // coordinate origins at the center of the ellipses.  This
-    // information will be needed for the ruled surface definition
-    // (for the sides) and also for the trimmed planes needed for the
-    // top and bottom of the volume.
-
-    vect_t tmp, x1_dir, y1_dir, x2_dir, y2_dir;
-
-    VMOVE(x1_dir, eip->a);
-    VMOVE(y1_dir, eip->b);
-
-    VMOVE(x2_dir, eip->c);
-    VMOVE(y2_dir, eip->d);
-
-    VMOVE(p1_origin, eip->v);
-    VMOVE(tmp, eip->v);
-    VADD2(p2_origin, tmp, eip->h);
-    plane1_origin = ON_3dPoint(p1_origin);
-    plane1_x_dir = ON_3dVector(x1_dir);
-    plane1_y_dir = ON_3dVector(y1_dir);
-    plane2_origin = ON_3dPoint(p2_origin);
-    plane2_x_dir = ON_3dVector(x2_dir);
-    plane2_y_dir = ON_3dVector(y2_dir);
-
-    const ON_Plane ell1_plane = ON_Plane(plane1_origin, plane1_x_dir, plane1_y_dir);
-    const ON_Plane ell2_plane = ON_Plane(plane2_origin, plane2_x_dir, plane2_y_dir);
-
-    // Once the planes have been created, create the ellipses within
-    // the planes.
-    ell1_axis_len_1 = MAGNITUDE(eip->a);
-    ell1_axis_len_2 = MAGNITUDE(eip->b);
-    ell2_axis_len_1 = MAGNITUDE(eip->c);
-    ell2_axis_len_2 = MAGNITUDE(eip->d);
-
-    ON_Ellipse ellipse1 = ON_Ellipse(ell1_plane, ell1_axis_len_1, ell1_axis_len_2);
-    ON_Ellipse ellipse2 = ON_Ellipse(ell2_plane, ell2_axis_len_1, ell2_axis_len_2);
+    // rt_tgc_prep uses the A/B directions for both ends and the C/D
+    // lengths for the top radii. Independent frames can turn roundoff
+    // in the stored directions into a wedge across a thin cap. For
+    // skew A/B inputs, ON_Plane orthogonalizes B while rt_tgc_rotate
+    // projects onto both input axes. Preserve the existing conversion
+    // in that case and for degenerate or nonparallel axis pairs.
+    const double ab = a_len * b_len;
+    const double ac = a_len * c_len;
+    const double bd = b_len * d_len;
+    const ON_Plane ell1_plane(base, ON_3dVector(eip->a), ON_3dVector(eip->b));
+    ON_Plane ell2_plane(top, ON_3dVector(eip->c), ON_3dVector(eip->d));
+    const bool shared_frame = ab > SQRT_SMALL_FASTF &&
+	ac > SQRT_SMALL_FASTF && bd > SQRT_SMALL_FASTF &&
+	NEAR_ZERO(VDOT(eip->a, eip->b) / ab, ON_ZERO_TOLERANCE) &&
+	NEAR_EQUAL(VDOT(eip->a, eip->c) / ac, 1.0, RT_DOT_TOL) &&
+	NEAR_EQUAL(VDOT(eip->b, eip->d) / bd, 1.0, RT_DOT_TOL);
+    if (shared_frame) {
+	// Circular sections can share a seam with the next solid. Keep
+	// both stored seams when the planes are parallel and the twist
+	// changes intermediate radii by less than coordinate precision.
+	// Projecting a ruling onto the base radius bounds that loss by
+	// c_len * (1 - cos(angle)), evaluated without cancellation.
+	const double twist = (ell1_plane.xaxis - ell2_plane.xaxis).LengthSquared();
+	const bool same_circles = EQUAL(a_len, b_len) && EQUAL(c_len, d_len) &&
+	    c_len * (ell1_plane.zaxis - ell2_plane.zaxis).Length() <= ON_ZERO_TOLERANCE &&
+	    0.5 * c_len * twist <= ON_ZERO_TOLERANCE;
+	if (!same_circles)
+	    ell2_plane = ON_Plane(top, ON_3dVector(eip->a), ON_3dVector(eip->b));
+    }
+    ON_Ellipse ellipse1(ell1_plane, a_len, b_len);
+    ON_Ellipse ellipse2(ell2_plane, c_len, d_len);
 
     // Generate an ON_Curves from the ellipses
     ON_NurbsCurve* ellcurve1 = ON_NurbsCurve::New();
