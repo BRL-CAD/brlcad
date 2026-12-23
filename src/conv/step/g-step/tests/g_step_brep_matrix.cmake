@@ -223,10 +223,43 @@ foreach(schema ap203 ap203e2 ap214 ap242)
     "${schema} BRep matrix representations")
   require_entity_count("${step_text}" "MANIFOLD_SOLID_BREP" ${product_count}
     "${schema} BRep matrix solids")
+  # The box has edges of lengths 20 and 30. The supporting LINE
+  # must use a direction independent of the endpoint separation.
+  string(REGEX MATCHALL "=VECTOR\\([^)]*\\)" vectors "${step_text}")
+  if(NOT vectors)
+    message(FATAL_ERROR "${schema} BRep matrix has no line vectors")
+  endif()
+  foreach(vector IN LISTS vectors)
+    if(NOT vector MATCHES ",1[.]0*\\)$")
+      message(FATAL_ERROR "${schema} expected a unit line vector in ${vector}")
+    endif()
+  endforeach()
   # The cylinder and cone have two complete rims each. The torus
   # contributes two circular seams. The crescent has only partial arcs.
   require_entity_count("${step_text}" "CIRCLE" 6
     "${schema} complete circular edges")
+  # Each of the cylinder, cone, box and crescent has its own parameter
+  # context. The sphere and torus change parameterization on conversion
+  # to splines, so their original trims would describe different curves.
+  require_token_count("${step_text}" "PARAMETRIC_REPRESENTATION_CONTEXT" 4
+    "${schema} parameter contexts")
+  require_text("${step_text}" "GEOMETRIC_REPRESENTATION_CONTEXT(2)"
+    "${schema} two-dimensional parameter space")
+  # The cylinder and cone each have two rims and one seam. The box
+  # contributes twelve edges. Keep both trims on the crescent's three
+  # axial edges and on all six arcs of its two pointed caps.
+  require_entity_count("${step_text}" "SEAM_CURVE" 2
+    "${schema} closed surface seams")
+  require_entity_count("${step_text}" "SURFACE_CURVE" 25
+    "${schema} ordinary surface curves")
+  require_entity_count("${step_text}" "PCURVE" 54
+    "${schema} paired face trims")
+  require_entity_count("${step_text}" "DEFINITIONAL_REPRESENTATION" 54
+    "${schema} trim definitions")
+  # The radius-six cylinder cap has a rational quarter-circle control
+  # point at (6,6) in plane coordinates, independent of its placement.
+  require_text("${step_text}" "CARTESIAN_POINT('',(6.,6.))"
+    "${schema} two-dimensional cap control point")
   # Preserve the two analytic caps of both the cylinder and the cone.
   # Projecting their circular rims onto spline patches can distort trims.
   require_entity_count("${step_text}" "PLANE" 4

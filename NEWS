@@ -13,14 +13,19 @@ changes made.  See document footer for additional details.
 --- 202X-XX-XX  Release 7.48.0                                     ---
 ----------------------------------------------------------------------
 
+* preserved thin curved tips on planar STEP faces - Cliff Yapp
 * stopped B-Rep rays reporting material outside trims - Cliff Yapp
 * kept distinct B-Rep corners at narrow planar joins - Cliff Yapp
+* improved STEP transfer of unevenly weighted curves - Cliff Yapp
 * prevented false B-Rep seams across thin walls - Cliff Yapp
 * resolved tied ARB repairs using the ray planes - Cliff Yapp
 * fixed B-Rep cuts that double back at cylinder rims - Cliff Yapp
 * preserved B-Rep walls with partially inserted ribs - Cliff Yapp
 * fixed order-dependent B-Rep unions on shared walls - Cliff Yapp
 * paired B-Rep cuts across holes in periodic walls - Cliff Yapp
+* preserved B-Rep face trims and seams in STEP exports - Cliff Yapp
+* kept short STEP line edges connected on import - Cliff Yapp
+* preserved enclosed cavities with trimmed STEP faces - Cliff Yapp
 * preserved thin B-Rep walls at crossing cuts and inserts - Cliff Yapp
 * restored missing B-Rep cuts after loop recovery - Cliff Yapp
 * removed retraced edges from planar B-Rep cuts - Cliff Yapp

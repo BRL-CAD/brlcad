@@ -49,13 +49,7 @@
 //                        vertex_point
 //                        cartesian_point
 //
-// 2d points -> point_on_surface
-// 1d points to bound curve -> point_on_curve
-//
-// 2d trimming curves -> pcurve using point_on_surface? almost doesn't
-// look as if there is a good AP203 way to represent 2d trimming
-// curves...
-//
+// 2d trimming curves -> PCURVE associated with the 3D edge geometry
 //
 // Note that STEPentity is the same thing as
 // SDAI_Application_instance... see src/clstepcore/sdai.h line 220
@@ -67,6 +61,9 @@
 #include "Shape_Definition_Representation.h"
 #include "Default_Geometric_Context.h"
 #include "brep/boolean.h"
+#include "brep/defines.h"
+#include "boolean_shell.h"
+#include "curve_spans.h"
 
 #include <algorithm>
 #include <memory>
@@ -209,8 +206,19 @@ build_shell_plan(const ON_Brep &brep, BrepShellPlan &plan,
     for (size_t i = 0; i < count; ++i) {
 	const ON_Brep *inner = component_breps[i].get();
 	for (size_t j = 0; j < count; ++j) {
-	    if (i == j || !bounds[j].Includes(bounds[i], true))
+	    if (i == j || bounds[i].IsDisjoint(bounds[j]))
 		continue;
+	    // The supporting surface of a trimmed face can extend beyond
+	    // the enclosing shell. Only actual geometry, such as a vertex
+	    // outside the enclosing box, can rule out containment here.
+	    const bool enclosed = bounds[j].Includes(bounds[i], true);
+	    if (!enclosed) {
+		int v = 0;
+		while (v < inner->m_V.Count() && bounds[j].IsPointIn(inner->m_V[v].Point()))
+		    ++v;
+		if (v != inner->m_V.Count())
+		    continue;
+	    }
 	    // A vertex within the boundary tolerance of a thin wall may
 	    // not classify as interior. Shell ordering is arbitrary.
 	    int vertex = 0;
@@ -219,9 +227,12 @@ build_shell_plan(const ON_Brep &brep, BrepShellPlan &plan,
 		++vertex;
 	    if (vertex == inner->m_V.Count())
 		continue;
-	    // A single interior vertex does not rule out a crossing shell.
+	    // A connected boundary with an interior vertex lies entirely
+	    // inside if the two boundaries cannot meet. In the loose-box
+	    // case avoid intersecting the overhanging supports themselves.
 	    ON_Brep remainder;
-	    if (ON_Boolean(&remainder, inner, component_breps[j].get(),
+	    if ((enclosed || !brep_boolean_boundaries_separated(*inner, *component_breps[j])) &&
+		ON_Boolean(&remainder, inner, component_breps[j].get(),
 		    BOOLEAN_DIFF) != BREP_BOOLEAN_EMPTY) {
 		diagnostic = "could not verify containment of a nested BRep shell";
 		return false;
@@ -286,6 +297,230 @@ placed_geometry(ON_Brep_Info_AP203 *info, const char *type, const ON_Plane &fram
     return geometry;
 }
 
+// The parameter space of the STEP support can differ from that of the
+// original face. Leave it unset for a non-affine reparameterization.
+struct ParameterSpace {
+    ON_Interval uv[2];
+};
+
+bool
+export_surface(ON_Surface *surface, int index, bool bounded_plane,
+	       ParameterSpace &space, ON_Brep_Info_AP203 *info)
+{
+    const ON_PlaneSurface *plane = ON_PlaneSurface::Cast(surface);
+    if (plane && !bounded_plane) {
+	// An unbounded PLANE uses distances in the local frame.
+	for (int dir = 0; dir < 2; ++dir)
+	    space.uv[dir] = plane->Extents(dir);
+	info->surfaces.at(index) = placed_geometry(info, "PLANE", plane->m_plane);
+	return info->surfaces.at(index) != nullptr;
+    }
+
+    ON_NurbsSurface converted;
+    ON_NurbsSurface *spline = ON_NurbsSurface::Cast(surface);
+    const int form = spline ? 1 : surface->GetNurbForm(converted);
+    if (!form)
+	return false;
+    if (!spline)
+	spline = &converted;
+    if (!ON_NurbsSurface_to_STEP(spline, info, index))
+	return false;
+
+    // GetNurbForm == 2 preserves the locus but changes the parameterization.
+    if (form == 1)
+	for (int dir = 0; dir < 2; ++dir)
+	    space.uv[dir] = STEP_surface_domain(*spline, dir);
+
+    return !plane || brlcad::step::SetEnum(info->surfaces.at(index), "surface_form", "PLANE_SURF");
+}
+
+STEPentity *
+parameter_context(ON_Brep_Info_AP203 *info)
+{
+    if (info->parameter_context)
+	return info->parameter_context;
+
+    const char *types[] = {"geometric_representation_context",
+	"parametric_representation_context", "representation_context", "*"};
+    auto *context = new STEPcomplex(info->registry, types, info->registry->GetEntityCnt() + 1);
+    STEPentity *representation = context->EntityPart("representation_context");
+    if (!brlcad::step::SetInteger(context->EntityPart("geometric_representation_context"),
+	    "coordinate_space_dimension", 2) ||
+	!brlcad::step::SetString(representation, "context_identifier", "") ||
+	!brlcad::step::SetString(representation, "context_type", "2D")) {
+	delete context;
+	return nullptr;
+    }
+    info->instance_list->Append(context, completeSE);
+    info->parameter_context = context;
+    return context;
+}
+
+STEPentity *
+export_pcurve(const ON_BrepTrim &trim, bool reversed, const ParameterSpace &space, bool conic_cusp,
+	      ON_Brep_Info_AP203 *info)
+{
+    ON_NurbsCurve curve;
+    if (!trim.GetNurbForm(curve) || curve.Dimension() != 2)
+	return nullptr;
+    // All representations follow curve_3d, even for the opposite face
+    // and for an edge whose topology reverses its underlying curve.
+    if (bool(trim.m_bRev3d) != reversed && !curve.Reverse())
+	return nullptr;
+
+    // Keep both sides synchronized with curve_3d when the planar side
+    // gets extra knots. Reversing a trim can also negate its domain.
+    if (conic_cusp) {
+	const ON_Interval domain = trim.Edge()->ProxyCurveDomain();
+	if (domain != curve.Domain() && !curve.SetDomain(domain.Min(), domain.Max()))
+	    return nullptr;
+    }
+
+    const ON_BrepFace *face = trim.Face();
+    for (int dir = 0; dir < 2; ++dir) {
+	const ON_Interval source = face->SurfaceOf()->Domain(dir);
+	const ON_Interval &target = space.uv[dir];
+	if (source == target)
+	    continue;
+	if (!source.IsIncreasing())
+	    return nullptr;
+	for (int i = 0; i < curve.CVCount(); ++i) {
+	    ON_4dPoint cv;
+	    if (!curve.GetCV(i, cv) || ZERO(cv.w))
+		return nullptr;
+	    const double t = source.NormalizedParameterAt(cv[dir] / cv.w);
+	    cv[dir] = target.ParameterAt(t) * cv.w;
+	    if (!curve.SetCV(i, cv))
+		return nullptr;
+	}
+    }
+
+    using namespace brlcad::step;
+    STEPentity *context = parameter_context(info);
+    if (!context)
+	return nullptr;
+    ON_NurbsCurve refined;
+    const bool refine = conic_cusp && ON_PlaneSurface::Cast(face->SurfaceOf());
+    STEPentity *spline = ON_NurbsCurve_to_STEP(refine ? export_cusp_spans(curve, refined) : curve, info);
+    if (!spline)
+	return nullptr;
+    info->instance_list->Append(spline, completeSE);
+    STEPentity *rep = CreateEntity(info->registry, info->instance_list, "DEFINITIONAL_REPRESENTATION");
+    STEPentity *pcurve = CreateEntity(info->registry, info->instance_list, "PCURVE");
+    if (!SetString(rep, "name", "") || !AddEntity(rep, "items", spline) ||
+	!SetEntity(rep, "context_of_items", context) ||
+	!SetString(pcurve, "name", "") ||
+	!SetEntity(pcurve, "basis_surface", info->surfaces.at(face->m_si)) ||
+	!SetEntity(pcurve, "reference_to_curve", rep))
+	return nullptr;
+    return pcurve;
+}
+
+// A planar loop usually has an exact affine projection of each model
+// edge. If the spatial curve lost degree during fitting, or the loop
+// has a single closed edge, preserve its complete parameter boundary.
+// On a bounded patch a gap at a vertex can project outside the
+// patch. Retain the opposite face's UV data in that case.
+enum class PlaneBoundary { Project, KeepMate, KeepLoop, ConicCusp };
+
+PlaneBoundary
+plane_boundary(const ON_BrepLoop &loop, bool bounded)
+{
+    // Preserve the complete loop. Reprojecting just one of two nearly
+    // tangent arcs can displace it across its neighbor on import.
+    if (bounded) {
+	for (int i = 0; i < loop.TrimCount(); ++i) {
+	    const ON_NurbsCurve *arc = ON_NurbsCurve::Cast(loop.Trim(i)->TrimCurveOf());
+	    if (arc && arc->Degree() == 2 && arc->IsRational())
+		return PlaneBoundary::ConicCusp;
+	}
+    }
+    PlaneBoundary result = PlaneBoundary::Project;
+    for (int i = 0; i < loop.TrimCount(); ++i) {
+	const ON_BrepTrim &trim = *loop.Trim(i);
+	const ON_BrepEdge *edge = trim.Edge();
+	if (!edge)
+	    continue;
+	if (edge->IsClosed() || (bounded && trim.SpanCount() == 1 && edge->Degree() < trim.Degree()))
+	    return PlaneBoundary::KeepLoop;
+	if (!bounded || result == PlaneBoundary::KeepMate)
+	    continue;
+
+	for (int j = 0; j < edge->TrimCount(); ++j) {
+	    const ON_BrepTrim &side = *edge->Trim(j);
+	    for (int end = 0; end < 2; ++end) {
+		const ON_3dPoint uv = side.PointAt(side.Domain()[end]);
+		const ON_3dPoint p = side.Face()->PointAt(uv.x, uv.y);
+		const ON_3dPoint q = edge->PointAt(edge->Domain()[side.m_bRev3d ? 1 - end : end]);
+		if (p.DistanceTo(q) > BREP_SAME_POINT_TOLERANCE)
+		    result = PlaneBoundary::KeepMate;
+	    }
+	}
+    }
+    return result;
+}
+
+STEPentity *
+edge_geometry(const ON_BrepEdge &edge, const std::vector<ParameterSpace> &spaces,
+	      const std::vector<PlaneBoundary> &boundaries, ON_Brep_Info_AP203 *info)
+{
+    STEPentity *model_curve = info->three_dimensional_curves.at(edge.EdgeCurveIndexOf());
+    // STEP permits at most two associated pcurves. A redundant planar
+    // trim at a cusp can make a reader introduce a crossing, even when
+    // its 3D master would project exactly.
+    if (edge.TrimCount() > 2)
+	return model_curve;
+    const ON_BrepTrim *trims[2];
+    int count = 0;
+    bool has_plane = false;
+    bool conic_cusp = false;
+    for (int i = 0; i < edge.TrimCount(); ++i) {
+	const ON_BrepTrim *trim = edge.Trim(i);
+	const ON_BrepFace *face = trim->Face();
+	const ParameterSpace &space = spaces.at(face->m_si);
+	if (!space.uv[0].IsIncreasing() || !space.uv[1].IsIncreasing())
+	    continue;
+	if (ON_PlaneSurface::Cast(face->SurfaceOf())) {
+	    has_plane = true;
+	    const PlaneBoundary policy = boundaries.at(trim->Loop()->m_loop_index);
+	    if (policy == PlaneBoundary::Project)
+		return model_curve;
+	    if (policy == PlaneBoundary::KeepMate)
+		continue;
+	    if (policy == PlaneBoundary::ConicCusp)
+		conic_cusp = true;
+	} else {
+	    // Sampled intersection curves can carry thousands of spans
+	    // with knots unrelated to the 3D master's. Preserve compact
+	    // linear and degree-changing trims on curved supports.
+	    if (trim->SpanCount() != 1 ||
+		(trim->Degree() > 1 && trim->Degree() == edge.Degree()))
+		continue;
+	}
+	trims[count++] = trim;
+    }
+    // For two curved supports, avoid mixing an imported trim with
+    // one reconstructed from a different parameterization.
+    if (!count || (!has_plane && count != edge.TrimCount()))
+	return model_curve;
+
+    using namespace brlcad::step;
+    const bool seam = count == 2 && trims[0]->Face() == trims[1]->Face();
+    STEPentity *curve = CreateEntity(info->registry, info->instance_list,
+	seam ? "SEAM_CURVE" : "SURFACE_CURVE");
+    if (!SetString(curve, "name", "") || !SetEntity(curve, "curve_3d", model_curve) ||
+	!SetEnum(curve, "master_representation", "CURVE_3D"))
+	return nullptr;
+    for (int i = 0; i < count; ++i) {
+	const ON_BrepTrim &trim = *trims[i];
+	STEPentity *pc = export_pcurve(trim, edge.ProxyCurveIsReversed(),
+	    spaces.at(trim.Face()->m_si), conic_cusp, info);
+	if (!pc || !AddEntity(curve, "associated_geometry", pc))
+	    return nullptr;
+    }
+    return curve;
+}
+
 } // namespace
 
 void
@@ -306,24 +541,17 @@ void
 Add_Edge(ON_BrepTrim *trim, STEPentity *edge_loop, ON_Brep_Info_AP203 *info)
 {
     ON_BrepEdge *edge = trim->Edge();
-    int i = -1;
+    if (!edge)
+	return; // A singular trim has no model-space edge.
 
-    // Some trims don't have an associated edge - allow for that
-    if (edge) {
-	int ec_index = edge->EdgeCurveIndexOf();
-	if (ec_index < (int)info->edge_curves.size()) {
-	    STEPentity *new_oriented_edge = info->registry->ObjCreate("ORIENTED_EDGE");
-	    brlcad::step::SetString(new_oriented_edge, "name", "");
-	    brlcad::step::SetEntity(new_oriented_edge, "edge_element",
-		info->edge_curves.at(ec_index));
-	    brlcad::step::SetBoolean(new_oriented_edge, "orientation",
-		trim->m_bRev3d ? BFalse : BTrue);
-	    info->oriented_edges.push_back(new_oriented_edge);
-	    i = (int)info->oriented_edges.size() - 1;
-	    brlcad::step::AddEntity(edge_loop, "edge_list",
-		info->oriented_edges.at(i));
-	}
-    }
+    // Several edges can reference a single m_C3 curve. The loop refers
+    // to the topological edge, which carries its own vertices and trims.
+    STEPentity *oriented = info->registry->ObjCreate("ORIENTED_EDGE");
+    brlcad::step::SetString(oriented, "name", "");
+    brlcad::step::SetEntity(oriented, "edge_element", info->edge_curves.at(edge->m_edge_index));
+    brlcad::step::SetBoolean(oriented, "orientation", trim->m_bRev3d ? BFalse : BTrue);
+    info->oriented_edges.push_back(oriented);
+    brlcad::step::AddEntity(edge_loop, "edge_list", oriented);
 }
 
 /* Rather than have the organization of elements in the step file be
@@ -473,14 +701,13 @@ ON_BRep_to_STEP(struct directory *dp, ON_Brep *brep, AP203_Contents *sc,
 
     // 3D curves
     for (int i = 0; i < brep->m_C3.Count(); ++i) {
-	bool curve_converted = false;
+	STEPentity *&geometry = info->three_dimensional_curves.at(i);
 	ON_Curve* curve = brep->m_C3[i];
 
 	/* Supported curve types */
 	ON_ArcCurve *a_curve = ON_ArcCurve::Cast(curve);
 	ON_LineCurve *l_curve = ON_LineCurve::Cast(curve);
 	ON_NurbsCurve *n_curve = ON_NurbsCurve::Cast(curve);
-	ON_PolyCurve *p_curve = ON_PolyCurve::Cast(curve);
 
 	// Reconstructing a circular trim from spline samples can make
 	// two distinct rims of a thin annulus cross. Keep complete
@@ -496,17 +723,11 @@ ON_BRep_to_STEP(struct directory *dp, ON_Brep *brep, AP203_Contents *sc,
 		delete info;
 		return false;
 	    }
-	    info->three_dimensional_curves.at(i) = circle;
-	    curve_converted = true;
+	    geometry = circle;
+	    continue;
 	}
 
-	if (a_curve && !curve_converted) {
-	    ON_NurbsCurve arc_nurb;
-	    a_curve->GetNurbForm(arc_nurb);
-	    curve_converted = ON_NurbsCurve_to_STEP(&arc_nurb, info, i);
-	}
-
-	if (l_curve && !curve_converted) {
+	if (l_curve) {
 	    ON_Line *m_line = &(l_curve->m_line);
 
 	    /* In STEP, a line consists of a cartesian point and a 3D
@@ -515,50 +736,41 @@ ON_BRep_to_STEP(struct directory *dp, ON_Brep *brep, AP203_Contents *sc,
 	     * create our own
 	     */
 
-	    info->three_dimensional_curves.at(i) = info->registry->ObjCreate("LINE");
-
-	    STEPentity *curr_line = info->three_dimensional_curves.at(i);
+	    geometry = info->registry->ObjCreate("LINE");
 	    STEPentity *point = info->registry->ObjCreate("CARTESIAN_POINT");
 	    STEPentity *curr_dir = info->registry->ObjCreate("VECTOR");
 	    STEPentity *orientation = info->registry->ObjCreate("DIRECTION");
-	    brlcad::step::SetEntity(curr_line, "pnt", point);
+	    brlcad::step::SetEntity(geometry, "pnt", point);
 	    ON_3dPoint_to_Cartesian_point(&(m_line->from), point);
-	    brlcad::step::SetEntity(curr_line, "dir", curr_dir);
+	    brlcad::step::SetEntity(geometry, "dir", curr_dir);
 	    brlcad::step::SetEntity(curr_dir, "orientation", orientation);
 	    ON_3dVector on_dir = m_line->Direction();
 	    ON_3dVector_to_Direction(&(on_dir), orientation);
-	    brlcad::step::SetReal(curr_dir, "magnitude", m_line->Length());
+	    // EDGE_CURVE vertices bound the segment. A direction scaled
+	    // by a short edge length can fall below the reader's vector
+	    // resolution and disconnect the two incident faces.
+	    brlcad::step::SetReal(curr_dir, "magnitude", 1.0);
 	    brlcad::step::SetString(point, "name", "");
 	    brlcad::step::SetString(orientation, "name", "");
 	    brlcad::step::SetString(curr_dir, "name", "");
-	    brlcad::step::SetString(curr_line, "name", "");
+	    brlcad::step::SetString(geometry, "name", "");
 
 	    info->cartesian_pnts.push_back(point);
 	    info->directions.push_back(orientation);
 	    info->vectors.push_back(curr_dir);
-	    curve_converted = true;
+	    continue;
 	}
 
-	if (p_curve && !curve_converted) {
-	    ON_NurbsCurve poly_nurb;
-	    p_curve->GetNurbForm(poly_nurb);
-	    curve_converted = ON_NurbsCurve_to_STEP(&poly_nurb, info, i);
+	ON_NurbsCurve converted;
+	if (!n_curve && curve->GetNurbForm(converted))
+	    n_curve = &converted;
+	if (n_curve)
+	    geometry = ON_NurbsCurve_to_STEP(*n_curve, info);
+	if (!geometry) {
+	    if (diagnostic) *diagnostic = "could not export STEP edge spline";
+	    delete info;
+	    return false;
 	}
-
-	if (n_curve && !curve_converted) {
-	    curve_converted = ON_NurbsCurve_to_STEP(n_curve, info, i);
-	}
-
-	/* Whatever this is, if it's not a supported type and it does
-	 * have a NURBS form, use that
-	 */
-	if (!curve_converted) {
-	    ON_NurbsCurve nurb_form;
-	    curve->GetNurbForm(nurb_form);
-	    curve_converted = ON_NurbsCurve_to_STEP(&nurb_form, info, i);
-	    if (!curve_converted) std::cout << "Curve not converted! " << i << "\n";
-	}
-
     }
 
     // edge topology - ON_BrepEdge -> edge curve
@@ -568,8 +780,6 @@ ON_BRep_to_STEP(struct directory *dp, ON_Brep *brep, AP203_Contents *sc,
 
 	STEPentity *e_curve = info->edge_curves.at(i);
 	brlcad::step::SetString(e_curve, "name", "");
-	brlcad::step::SetEntity(e_curve, "edge_geometry",
-	    info->three_dimensional_curves.at(edge->EdgeCurveIndexOf()));
 	/* ON_BrepEdge is a proxy over m_C3.  Its topological start/end can run
 	 * opposite the stored curve, particularly after STEP import.  STEP's
 	 * same_sense records precisely that relationship. */
@@ -587,12 +797,16 @@ ON_BRep_to_STEP(struct directory *dp, ON_Brep *brep, AP203_Contents *sc,
     // get the index of its corresponding edge, and add that edge to
     // the _edge_list for the loop.
     std::set<int> bounded_planes;
+    std::vector<PlaneBoundary> boundaries(brep->m_L.Count(), PlaneBoundary::Project);
     for (int i = 0; i < brep->m_L.Count(); ++i) {
 	ON_BrepLoop *loop= &(brep->m_L[i]);
 	const ON_BrepFace *face = loop->Face();
-	if (face && ON_PlaneSurface::Cast(face->SurfaceOf()) &&
-	    needs_bounded_plane(*loop))
-	    bounded_planes.insert(face->m_si);
+	if (face && ON_PlaneSurface::Cast(face->SurfaceOf())) {
+	    const bool bounded = needs_bounded_plane(*loop);
+	    if (bounded)
+		bounded_planes.insert(face->m_si);
+	    boundaries[i] = plane_boundary(*loop, bounded);
+	}
 	info->edge_loops.at(i) = info->registry->ObjCreate("EDGE_LOOP");
 	brlcad::step::SetString(info->edge_loops.at(i), "name", "");
 	for (int l = 0; l < loop->TrimCount(); ++l) {
@@ -600,96 +814,23 @@ ON_BRep_to_STEP(struct directory *dp, ON_Brep *brep, AP203_Contents *sc,
 	}
     }
 
-    // surfaces - TODO - need to handle cylindrical, conical,
-    // toroidal, etc. types that are enumerated
+    std::vector<ParameterSpace> spaces(brep->m_S.Count());
     for (int i = 0; i < brep->m_S.Count(); ++i) {
-	bool surface_converted = false;
-	ON_Surface* surface = brep->m_S[i];
-	/* Supported surface types */
-	ON_OffsetSurface *o_surface = ON_OffsetSurface::Cast(surface);
-	ON_PlaneSurface *p_surface = ON_PlaneSurface::Cast(surface);
-	ON_ClippingPlaneSurface *pc_surface = ON_ClippingPlaneSurface::Cast(surface);
-	ON_NurbsSurface *n_surface = ON_NurbsSurface::Cast(surface);
-	ON_RevSurface *rev_surface = ON_RevSurface::Cast(surface);
-	ON_SumSurface *sum_surface = ON_SumSurface::Cast(surface);
-	ON_SurfaceProxy *surface_proxy = ON_SurfaceProxy::Cast(surface);
-
-	if (o_surface && !surface_converted) {
-	    ON_NurbsSurface o_nurb;
-	    o_surface->GetNurbForm(o_nurb);
-	    surface_converted = ON_NurbsSurface_to_STEP(&o_nurb, info, i);
+	if (!export_surface(brep->m_S[i], i, bounded_planes.count(i), spaces[i], info)) {
+	    if (diagnostic) *diagnostic = "could not export STEP face support";
+	    delete info;
+	    return false;
 	}
+    }
 
-	if (p_surface && !surface_converted && !bounded_planes.count(i)) {
-	    // Readers reconstruct trims from the 3D edges. On a spline
-	    // patch that projection can distort even a circular rim.
-	    // Preserve the plane's frame. ADVANCED_FACE carries reversal.
-	    STEPentity *plane = placed_geometry(info, "PLANE", p_surface->m_plane);
-	    if (!plane) {
-		if (diagnostic) *diagnostic = "could not assign STEP plane placement";
-		delete info;
-		return false;
-	    }
-	    info->surfaces.at(i) = plane;
-	    surface_converted = true;
+    // Build curve-on-surface references once both supports are available.
+    for (int i = 0; i < brep->m_E.Count(); ++i) {
+	STEPentity *geometry = edge_geometry(brep->m_E[i], spaces, boundaries, info);
+	if (!geometry || !brlcad::step::SetEntity(info->edge_curves.at(i), "edge_geometry", geometry)) {
+	    if (diagnostic) *diagnostic = "could not export STEP edge geometry";
+	    delete info;
+	    return false;
 	}
-
-	if (pc_surface && !surface_converted) {
-	    std::cout << "Have CuttingPlaneSurface\n";
-	}
-
-	if (n_surface && !surface_converted) {
-	    surface_converted = ON_NurbsSurface_to_STEP(n_surface, info, i);
-	}
-
-	if (rev_surface && !surface_converted) {
-	    ON_NurbsSurface rev_nurb;
-	    rev_surface->GetNurbForm(rev_nurb);
-	    surface_converted = ON_NurbsSurface_to_STEP(&rev_nurb, info, i);
-	    /* Surfaces of revolution can satisfy several of the surface types
-	     * offered by STEP - check*/
-	    /* TODO - need to also expose the surface type via a map, since rational
-	     * surface composites do not offer a hook that is compatible with the C++
-	     * surface_form_ method.*/
-	    /*
-	    if (rev_surface->IsPlanar()) {
-	    }
-	    if (rev_surface->IsSphere()) {
-	    }
-	    if (rev_surface->IsCylinder()) {
-	    }
-	    if (rev_surface->IsCone()) {
-	    }
-	    if (rev_surface->IsTorus()) {
-	    }*/
-	    /* If none of the other conditions are satisfied, by definition we still have
-	     * a surface of revolution...*/
-	}
-
-	if (sum_surface && !surface_converted) {
-	    ON_NurbsSurface sum_nurb;
-	    sum_surface->GetNurbForm(sum_nurb);
-	    surface_converted = ON_NurbsSurface_to_STEP(&sum_nurb, info, i);
-	}
-
-	if (surface_proxy && !surface_converted) {
-	    std::cout << "Have SurfaceProxy\n";
-	}
-
-	if (!surface_converted) {
-	    ON_NurbsSurface nurb_surf_form;
-	    if (!surface->GetNurbForm(nurb_surf_form) ||
-		!ON_NurbsSurface_to_STEP(&nurb_surf_form, info, i) ||
-		!info->surfaces.at(i)) {
-		if (diagnostic) *diagnostic = "could not export STEP spline surface";
-		delete info;
-		return false;
-	    }
-	    if (p_surface)
-		brlcad::step::SetEnum(info->surfaces.at(i), "surface_form", "PLANE_SURF");
-	}
-
-
     }
 
     /* A BRL-CAD BRep stores a cavity shell with its faces already directed

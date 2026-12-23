@@ -46,6 +46,9 @@ if(BRLCAD_ENABLE_STEP)
   brlcad_addexec(g-step "../StepExportHost.cpp" "libbu" NO_STRICT FOLDER Conv)
   target_include_directories(g-step BEFORE PRIVATE ${gstep_INCLUDE_DIRS})
 
+  brlcad_addexec(test_step_curve_spans tests/curve_spans.cpp "libbrep;libbu" TEST)
+  brlcad_add_test(NAME g_step_curve_spans COMMAND test_step_curve_spans)
+
   # Converters are configured before MGED, including in component builds.
   # Resolve the export tests' optional dependencies after target creation.
   function(STEP_ADD_EXPORT_TESTS)
@@ -251,6 +254,8 @@ set(
   Default_Geometric_Context.h
   G_Objects.h
   ON_Brep.h
+  curve_spans.h
+  tests/curve_spans.cpp
   Shape_Definition_Representation.h
   Shape_Representation.h
   Shape_Representation_Relationship.h

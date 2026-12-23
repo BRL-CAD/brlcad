@@ -26,7 +26,6 @@
 #include "AP_Common.h"
 #include "ON_Brep.h"
 #include "STEPGeneratedAPI.h"
-#include "brep/defines.h"
 
 /* Unlike most of the structures we're working with, GenericAggregate seems to require that we manually
  * build its final string with the step file id numbers that identify each control point.  To allow for
@@ -51,39 +50,31 @@ ON_NurbsSurfaceCV_Initialize(ON_NurbsSurface *insrf, STEPentity *step_srf, ON_Br
 }
 
 
-void
-ON_NurbsSurfaceKnots_to_Aggregates(
-	IntAggregate *u_knot_multiplicities,
-	IntAggregate *v_knot_multiplicities,
-	RealAggregate *u_knots,
-	RealAggregate *v_knots,
-	ON_NurbsSurface *insrf)
+// Expand compressed Bezier patches to their natural unit interval.
+// A reader can otherwise collapse two trims within a short parameter
+// span even when the 3D edges are well separated. The knots and all
+// incident pcurves must undergo the same affine change of coordinates.
+ON_Interval
+STEP_surface_domain(const ON_NurbsSurface &surface, int dir)
 {
+    const ON_Interval domain = surface.Domain(dir);
+    if (domain.IsIncreasing() && domain.Length() < 1.0 &&
+	surface.SpanCount(dir) == 1 && surface.IsClamped(dir))
+	return ON_Interval(0.0, 1.0);
+    return domain;
+}
 
-    // The STEP face is trimmed by 3D edges. Readers project those
-    // edges onto the surface and can collapse a very short knot
-    // interval. For a single clamped span the only distinct knots
-    // are its ends. Mapping them to 0 and 1 preserves the patch.
-    const auto add_knots = [insrf](int dir, IntAggregate *multiplicities, RealAggregate *knots) {
-	const ON_Interval domain = insrf->Domain(dir);
-	const bool unit_span = domain.IsIncreasing() && domain.Length() < BREP_UV_DIST_FUZZ &&
-	    insrf->SpanCount(dir) == 1 && insrf->IsClamped(dir);
-	const int count = insrf->KnotCount(dir);
-	for (int i = 0; i < count;) {
-	    const int repeats = insrf->KnotMultiplicity(dir, i);
-	    RealNode *knot = new RealNode();
-	    knot->value = unit_span ? (i ? 1.0 : 0.0) : insrf->Knot(dir, i);
-	    knots->AddNode(knot);
 
-	    // OpenNURBS omits one copy of each end knot.
-	    IntNode *multiplicity = new IntNode();
-	    multiplicity->value = repeats + ((i == 0 || i + repeats == count) ? 1 : 0);
-	    multiplicities->AddNode(multiplicity);
-	    i += repeats;
-	}
-    };
-    add_knots(0, u_knot_multiplicities, u_knots);
-    add_knots(1, v_knot_multiplicities, v_knots);
+static bool
+surface_knots(STEPentity *spline, const ON_NurbsSurface &surface)
+{
+    for (int dir = 0; dir < 2; ++dir) {
+	if (!STEP_spline_knots(spline, dir ? "v_multiplicities" : "u_multiplicities",
+		dir ? "v_knots" : "u_knots", surface.Order(dir), surface.CVCount(dir),
+		surface.Knot(dir), STEP_surface_domain(surface, dir) != surface.Domain(dir)))
+	    return false;
+    }
+    return brlcad::step::SetEnum(spline, "knot_spec", "UNSPECIFIED");
 }
 
 
@@ -128,22 +119,10 @@ Create_Rational_Surface_Aggregate(ON_NurbsSurface *nsurface, ON_Brep_Info_AP203 
 
     /* Set knots */
     stepcomplex = complex_entity->EntityPart("b_spline_surface_with_knots");
-    IntAggregate *u_multiplicities = dynamic_cast<IntAggregate *>(
-	brlcad::step::Aggregate(stepcomplex, "u_multiplicities"));
-    IntAggregate *v_multiplicities = dynamic_cast<IntAggregate *>(
-	brlcad::step::Aggregate(stepcomplex, "v_multiplicities"));
-    RealAggregate *u_knots = dynamic_cast<RealAggregate *>(
-	brlcad::step::Aggregate(stepcomplex, "u_knots"));
-    RealAggregate *v_knots = dynamic_cast<RealAggregate *>(
-	brlcad::step::Aggregate(stepcomplex, "v_knots"));
-    if (!u_multiplicities || !v_multiplicities || !u_knots || !v_knots) {
+    if (!surface_knots(stepcomplex, *nsurface)) {
 	delete complex_entity;
-	return NULL;
+	return nullptr;
     }
-
-    ON_NurbsSurfaceKnots_to_Aggregates(u_multiplicities, v_multiplicities, u_knots, v_knots, nsurface);
-
-    brlcad::step::SetEnum(stepcomplex, "knot_spec", "UNSPECIFIED");
 
     /* The nested aggregate holds text.  Use the same STEP real writer
      * as the boundary curves so stream rounding doesn't move the surface. */
@@ -203,7 +182,6 @@ ON_NurbsSurfaceCV_Finalize_GenericAggregates(ON_Brep_Info_AP203 *info)
 bool
 ON_NurbsSurface_to_STEP(ON_NurbsSurface *n_surface, ON_Brep_Info_AP203 *info, int i)
 {
-    bool surface_converted = true;
     if (n_surface->IsRational()) {
 	info->surfaces.at(i) = Create_Rational_Surface_Aggregate(n_surface, info);
     } else {
@@ -217,17 +195,10 @@ ON_NurbsSurface_to_STEP(ON_NurbsSurface *n_surface, ON_Brep_Info_AP203 *info, in
 	info->surf_genagg[curr_surface] = dynamic_cast<GenericAggregate *>(
 	    brlcad::step::Aggregate(curr_surface, "control_points_list"));
 
-	ON_NurbsSurfaceKnots_to_Aggregates(
-	    dynamic_cast<IntAggregate *>(brlcad::step::Aggregate(curr_surface,
-		"u_multiplicities")),
-	    dynamic_cast<IntAggregate *>(brlcad::step::Aggregate(curr_surface,
-		"v_multiplicities")),
-	    dynamic_cast<RealAggregate *>(brlcad::step::Aggregate(curr_surface, "u_knots")),
-	    dynamic_cast<RealAggregate *>(brlcad::step::Aggregate(curr_surface, "v_knots")),
-	    n_surface);
+	if (!surface_knots(curr_surface, *n_surface))
+	    return false;
 
 	brlcad::step::SetEnum(curr_surface, "surface_form", "UNSPECIFIED");
-	brlcad::step::SetEnum(curr_surface, "knot_spec", "UNSPECIFIED");
 	/* TODO - for now, assume the surfaces don't self-intersect - need to figure out how to test this */
 	brlcad::step::SetLogical(curr_surface, "self_intersect", LFalse);
 	brlcad::step::SetLogical(curr_surface, "u_closed",
@@ -235,7 +206,7 @@ ON_NurbsSurface_to_STEP(ON_NurbsSurface *n_surface, ON_Brep_Info_AP203 *info, in
 	brlcad::step::SetLogical(curr_surface, "v_closed",
 	    n_surface->IsClosed(1) ? LTrue : LFalse);
     }
-    return surface_converted;
+    return info->surfaces.at(i) != nullptr;
 }
 
 
