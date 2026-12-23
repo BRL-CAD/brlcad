@@ -106,6 +106,25 @@ untrimmed_surface_tree_contract()
 }
 
 static bool
+singular_midpoint_tree_contract()
+{
+    // Revolving a circle tangent to the axis puts a horn torus's
+    // singularity exactly at the surface tree's usual starting point.
+    ON_Brep brep;
+    const ON_Plane section(ON_3dPoint(1.0, 0.0, 0.0),
+	    ON_3dVector::XAxis, ON_3dVector::ZAxis);
+    ON_RevSurface *surface = new ON_RevSurface();
+    surface->m_curve = new ON_ArcCurve(ON_Circle(section, 1.0));
+    surface->m_axis = ON_Line(ON_3dPoint::Origin, ON_3dPoint(0.0, 0.0, 1.0));
+    surface->m_angle.Set(0.0, 2.0 * ON_PI);
+    surface->m_t = surface->m_angle;
+    ON_BrepFace &face = brep.NewFace(brep.AddSurface(surface));
+    brlcad::SurfaceTree tree(&face, true);
+    return tree.Valid() && tree.getRootNode()->m_estimate.IsValid() &&
+	tree.getRootNode()->m_normal.IsUnitVector();
+}
+
+static bool
 mesh_get(mesh_output &output, struct ON_Brep_CDT_State *state)
 {
     int *faces = NULL;
@@ -735,6 +754,7 @@ main(int argc, const char **argv)
     bool empty_rejected = empty_mesh_contract();
     bool thin_cylinder = thin_cylinder_contract();
     bool untrimmed_tree = untrimmed_surface_tree_contract();
+    bool singular_midpoint_tree = singular_midpoint_tree_contract();
     bool repaired = repair_contract();
     bool relaxed_fidelity_settings = relaxed_fidelity_settings_contract();
     bool relaxed_fidelity_acceptance =
@@ -777,7 +797,7 @@ main(int argc, const char **argv)
     ON_Brep_CDT_Destroy(state);
 
     return initial && first_ok && second_ok && unused_edge && empty_rejected &&
-	untrimmed_tree && repaired && local_surface_repaired &&
+	untrimmed_tree && singular_midpoint_tree && repaired && local_surface_repaired &&
 	relaxed_fidelity_settings && relaxed_fidelity_acceptance &&
 	relaxed_invalid && relaxed_outer &&
 	paired_edge && thin_cylinder &&
